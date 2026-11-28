@@ -561,8 +561,10 @@ impl LiveGainRampState {
 
     /// 推进一帧并返回本帧实际使用的增益。
     ///
-    /// 目标在斜坡中途再次变化时，从**当前值**重新起一段 5ms 斜坡；总时长不会
-    /// 因为分块而被拉长（remaining 跨块保留）。
+    /// 【中途换目标的语义】斜坡进行中（remaining > 0）来的新目标**不打断**当前段：
+    /// 先走完手头这段 5ms（落到旧目标），下一帧再从那里对新目标起一段。于是目标
+    /// 变化的生效延迟最多一段 5ms —— 拖动试听下不可闻；remaining 跨块保留，总时长
+    /// 不会因为分块而被拉长。
     #[inline]
     fn gain_at(&mut self, index: usize, target: f32, sample_rate: u32) -> f32 {
         if !self.enabled || index >= self.current.len() {
