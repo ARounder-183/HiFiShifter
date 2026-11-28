@@ -239,26 +239,27 @@ fn publish(source_dir: &Path, manifest: &ModelManifest, target_dir: &Path) -> Re
 ///
 /// **绝不因为共享库不可用而失败**：最坏情况就是退回 bundle —— 那正是今天的行为。
 pub fn resolve_and_register(bundle_models: &Path) -> Result<ModelOrigin, String> {
-    resolve_models(bundle_models, true, &user_models_dir())
+    resolve_models(bundle_models, true, &user_models_dir(), true)
 }
 
 /// Plug-in initialization cannot copy a model library on the host UI thread.
 /// Prefer an existing shared version, otherwise register the self-contained bundle.
 pub fn resolve_and_register_without_publish(bundle_models: &Path) -> Result<ModelOrigin, String> {
-    resolve_models(bundle_models, false, &user_models_dir())
+    resolve_models(bundle_models, false, &user_models_dir(), true)
 }
 
 fn resolve_models(
     bundle_models: &Path,
     allow_publish: bool,
     user_dir: &Path,
+    do_register: bool,
 ) -> Result<ModelOrigin, String> {
     // 1) 显式覆盖：直接用它，不参与共享库的建立（用户可能故意指向别处）。
     if let Some(raw) = std::env::var_os(MODELS_DIR_ENV) {
         let raw = raw.to_string_lossy().trim().to_owned();
         if !raw.is_empty() {
             let dir = PathBuf::from(raw);
-            if register(&dir) {
+            if survey_models(&dir, do_register) {
                 return Ok(ModelOrigin {
                     version: read_manifest(&dir).map(|manifest| manifest.version),
                     dir,
@@ -282,7 +283,7 @@ fn resolve_models(
     // 【为什么不做完整性校验】安装的模型用清单闸（版本 + 字节数）挡拷贝中断；自备
     // 权重没有清单可言，闸只会把人挡在门外 —— 它的"校验"就是推理加载本身，加载
     // 失败会在日志与界面上如实报错（见 `nsf_hifigan_onnx::probe_load` 一族）。
-    let user_dir_used = register(user_dir);
+    let user_dir_used = survey_models(user_dir, do_register);
     if user_dir_used {
         log::info!(
             "models: 用户自备模型目录已生效（按件覆盖，缺的件用安装的模型兜底）：{}",
@@ -345,7 +346,7 @@ fn resolve_models(
                     user_dir.display()
                 );
             }
-            if shared_usable && register(shared) {
+            if shared_usable && survey_models(shared, do_register) {
                 if user_dir_used {
                     log::info!(
                         "models: 其余模型来自共享库 {}（用户自备目录覆盖的件不受影响）",
@@ -369,7 +370,7 @@ fn resolve_models(
             if let Some(shared) = shared_dirs.first() {
                 match publish(bundle_models, manifest, shared) {
                     Ok(()) => {
-                        if register(shared) {
+                        if survey_models(shared, do_register) {
                             return Ok(ModelOrigin {
                                 dir: shared.clone(),
                                 source: ModelSource::Shared,
@@ -387,7 +388,7 @@ fn resolve_models(
         }
     }
     // 5) 兜底：bundle 里的副本（便携版、手动安装、以及全部非 Windows 交付形态）。
-    if register(bundle_models) {
+    if survey_models(bundle_models, do_register) {
         return Ok(ModelOrigin {
             dir: bundle_models.to_path_buf(),
             source: ModelSource::Bundle,
@@ -405,27 +406,42 @@ fn resolve_models(
     ))
 }
 
-/// 按目录布局登记三处模型路径；目录里没有任何模型时返回 false。
-fn register(dir: &Path) -> bool {
+/// 按目录布局清点可识别的模型件；`do_register` 时顺手登记到 [`crate::model_paths`]。
+/// 返回"至少认出一件"（与是否登记无关，判据完全一致 —— 两者共用同一张清单）。
+///
+/// 【为什么要能不登记】登记处是**进程级只写一次**的（`OnceLock`，先到先得不覆盖）。
+/// 生产路径每一次进程只解析一次，登记没有问题；测试却会在一个进程里反复解析
+/// **伪造的**临时目录 —— 一旦登记进去，同进程后面按默认位置找真模型的测试就全被
+/// 拖到伪造目录上（有真实权重的开发机上必现；CI 没有权重、摘要测试直接跳过，
+/// 所以一直没暴露）。
+fn survey_models(dir: &Path, do_register: bool) -> bool {
     let fcpe = dir.join("fcpe/fcpe.onnx");
     let nsf = dir.join("nsf_hifigan");
     let hnsep = dir.join("hnsep");
     let game = dir.join("GAME");
     let mut any = false;
     if fcpe.is_file() {
-        crate::model_paths::set_fcpe_onnx_path(fcpe);
+        if do_register {
+            crate::model_paths::set_fcpe_onnx_path(fcpe);
+        }
         any = true;
     }
     if nsf.join("pc_nsf_hifigan.onnx").is_file() {
-        crate::model_paths::set_nsf_hifigan_model_dir(nsf);
+        if do_register {
+            crate::model_paths::set_nsf_hifigan_model_dir(nsf);
+        }
         any = true;
     }
     if hnsep.join("hnsep.onnx").is_file() {
-        crate::model_paths::set_hnsep_model_dir(hnsep);
+        if do_register {
+            crate::model_paths::set_hnsep_model_dir(hnsep);
+        }
         any = true;
     }
     if crate::game_onnx::models_present(&game) {
-        crate::model_paths::set_game_model_dir(game);
+        if do_register {
+            crate::model_paths::set_game_model_dir(game);
+        }
         any = true;
     }
     any
@@ -632,6 +648,7 @@ mod tests {
             &bundle,
             false,
             Path::new("hfs-test-no-such-user-models-dir"),
+            false,
         )
         .expect("bundle models are usable");
         assert_eq!(origin.source, ModelSource::Bundle);
@@ -663,7 +680,8 @@ mod tests {
         std::fs::create_dir_all(&nsf).unwrap();
         std::fs::write(nsf.join("pc_nsf_hifigan.onnx"), vec![9u8; 128]).unwrap();
 
-        let origin = resolve_models(&bundle, false, &user).expect("bundle fallback is usable");
+        let origin =
+            resolve_models(&bundle, false, &user, false).expect("bundle fallback is usable");
         assert!(origin.user_overlay, "自备目录放了一件就该生效");
         assert_eq!(
             origin.source,
@@ -674,10 +692,10 @@ mod tests {
 
         // 空目录/不存在：不生效，也不报错。
         let empty = scratch("overlay-empty");
-        let origin = resolve_models(&bundle, false, &empty).expect("usable");
+        let origin = resolve_models(&bundle, false, &empty, false).expect("usable");
         assert!(!origin.user_overlay, "空的自备目录不该生效");
-        let origin =
-            resolve_models(&bundle, false, Path::new("hfs-test-no-such-dir")).expect("usable");
+        let origin = resolve_models(&bundle, false, Path::new("hfs-test-no-such-dir"), false)
+            .expect("usable");
         assert!(!origin.user_overlay, "不存在的自备目录不该生效");
 
         let _ = std::fs::remove_dir_all(&bundle);
