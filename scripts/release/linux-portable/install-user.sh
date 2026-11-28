@@ -123,7 +123,14 @@ cleanup() {
     fi
     rm -rf -- "$WORK"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+# [Why the signals get their own exit traps] A signal trap that only runs the handler and
+# returns makes bash resume the script right after the interrupted command: a SIGTERM in the
+# middle of a copy would "complete" the install with whatever half-written state that copy
+# had. exit still fires the EXIT trap above, so the failure path cleans up as usual; the
+# codes are the conventional 128+signal.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # [Why the old manifest is read before anything is written] Reinstalling must not accumulate:
 # choosing "no CLAP" on the second run would otherwise leave the first run's HiFiShifter.clap
@@ -145,12 +152,28 @@ install_file() {
     hfs_is_safe_remove "$dst" || hfs_die "refusing to write outside the install roots: $dst"
     [ -f "$src" ] || hfs_die "missing payload file: $src"
     [ -e "$dst" ] || NEW_PATHS+=("$dst")
+    # [Why the same-file short circuit] A reinstall with --prefix inside the bundle directory
+    # makes src and dst the same file: rm would destroy the bundle's only copy and cp would
+    # then fail on the missing source. The file is already where it belongs -- just confirm the
+    # mode and record it for the manifest.
+    if [ "$src" -ef "$dst" ]; then
+        chmod "$mode" -- "$dst" || return 1
+        HFS_PATHS+=("$dst")
+        printf '  installed %s (already in place)\n' "$dst"
+        return 0
+    fi
     mkdir -p -- "$(dirname -- "$dst")" || return 1
-    # [Why rm -f first] cp refuses to copy a file onto itself, and a reinstall from the same
-    # bundle directory is exactly that when the app folder is the bundle folder.
-    rm -f -- "$dst" || return 1
-    cp -f -- "$src" "$dst" || return 1
-    chmod "$mode" -- "$dst" || return 1
+    # [Why stage-then-swap] Copying straight onto $dst destroys the previous install the moment
+    # the copy starts, and the NEW_PATHS contract above cannot restore it (an overwritten path
+    # is deliberately not registered). Copy to a staged sibling first, registered for cleanup,
+    # and land it with a same-directory rename -- that mv cannot fail for any reason the copy
+    # did not already surface, so $dst only ever changes atomically, old or new, never absent.
+    local staged="$dst.incoming.$$"
+    rm -f -- "$staged" || return 1
+    NEW_PATHS+=("$staged")
+    cp -f -- "$src" "$staged" || return 1
+    chmod "$mode" -- "$staged" || return 1
+    mv -f -- "$staged" "$dst" || return 1
     HFS_PATHS+=("$dst")
     printf '  installed %s\n' "$dst"
 }
@@ -161,9 +184,17 @@ install_tree() {
     hfs_is_safe_remove "$dst" || hfs_die "refusing to write outside the install roots: $dst"
     [ -d "$src" ] || hfs_die "missing payload folder: $src"
     [ -e "$dst" ] || NEW_PATHS+=("$dst")
-    rm -rf -- "$dst" || return 1
     mkdir -p -- "$(dirname -- "$dst")" || return 1
-    cp -R -- "$src" "$dst" || return 1
+    # [Why stage-then-swap] Same contract as install_file: on an upgrade the old tree must
+    # survive a copy that fails halfway -- a ~2 GB model store on a full disk must not leave
+    # the user with neither version. The staged sibling is registered for cleanup and moved
+    # into place with a same-directory rename once it is complete.
+    local staged="$dst.incoming.$$"
+    rm -rf -- "$staged" || return 1
+    NEW_PATHS+=("$staged")
+    cp -R -- "$src" "$staged" || return 1
+    rm -rf -- "$dst" || return 1
+    mv -- "$staged" "$dst" || return 1
     HFS_PATHS+=("$dst")
     printf '  installed %s\n' "$dst"
 }
