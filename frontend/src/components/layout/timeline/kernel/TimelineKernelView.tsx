@@ -790,6 +790,11 @@ export const TimelineKernelView: React.FC<TimelineKernelViewProps> = (props) => 
             host?.dispose();
             localHostRef.current = null;
             if (hostRef !== undefined) hostRef.current = null;
+            if (import.meta.env.DEV) {
+                // 与钢琴卷帘的 `__hsPianoRollKernel` 同一条纪律：宿主一旦销毁，调试
+                // 全局也必须跟着摘掉 —— 否则 dev 工具读到的是带陈旧场景缓冲的死宿主。
+                delete (window as unknown as { __hfsKernel?: TimelineKernelHost }).__hfsKernel;
+            }
             setHostReady(false);
         };
         // 只在挂载时创建：宿主是长生命周期运行时对象，数据经 dataRef 流入。
