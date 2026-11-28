@@ -21,7 +21,7 @@ vendor: HiFiShifter
 homepage: ${HFS_PKG_HOMEPAGE}
 license: MIT
 description: |
-  The model library HiFiShifter's app and plug-ins share: pitch detection, note separation
-  and the neural vocoder. Installing it once serves every form of the product, and its
-  version is the content hash recorded in models.json, so an app that needs newer weights
-  simply depends on a newer version of this package.
+    The model library HiFiShifter's app and plug-ins share: pitch detection, note separation
+    and the neural vocoder. Installing it once serves every form of the product, and its
+    version is the content hash recorded in models.json, so an app that needs newer weights
+    simply depends on a newer version of this package.
