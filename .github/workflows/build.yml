@@ -838,8 +838,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          TARBALL="$(find dist -maxdepth 1 -name '*-portable.tar.xz' -print -quit)"
-          [ -n "$TARBALL" ] || { echo "ERROR: no *-portable.tar.xz under dist/" >&2; exit 1; }
+          # [Why the bundle is looked up inside -packages] The tarball is part of the same
+          # directory the .deb/.rpm files are in -- it is one distribution, not two.
+          PKG_DIR="$(find dist -maxdepth 1 -type d -name '*-packages' -print -quit)"
+          [ -n "$PKG_DIR" ] || { echo "ERROR: no *-packages directory under dist/" >&2; exit 1; }
+          TARBALL="$(find "$PKG_DIR" -maxdepth 1 -name '*-portable.tar.xz' -print -quit)"
+          [ -n "$TARBALL" ] || { echo "ERROR: no *-portable.tar.xz under $PKG_DIR" >&2; exit 1; }
           echo "portable bundle: $TARBALL ($(du -h "$TARBALL" | cut -f1))"
 
           WORK="$(mktemp -d)"
