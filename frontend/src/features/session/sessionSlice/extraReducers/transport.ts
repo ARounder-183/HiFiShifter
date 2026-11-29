@@ -29,9 +29,20 @@ export interface TransportSample {
     seek_pending?: boolean;
     /** 单调读数序号：推送与轮询共用的乱序判据（见后端 `TransportView::sample_seq`）。 */
     sample_seq?: number;
+    /**
+     * 采样到达本窗口的墙钟时刻（`Date.now()`，毫秒）。
+     *
+     * 【为什么由前端打点并随动作携带】时延外推（"派发→到达"）与"本地写入避让"
+     * （"到达→本地写"）都要比较到达时刻。时钟读取放在 thunk / 派发点而不放在
+     * reducer 里：卫星窗口会重放广播动作（detachBridge），"同一 action 必须得到
+     * 同一新状态" —— reducer 读时钟会让卫星按自己的 performance.now() 原点把
+     * 时延钳到 0，分离窗口的光标系统性落后主窗口一个往返时延。墙钟（而非
+     * performance.now()）是因为两窗口的 performance.now() 原点不同、不可比较。
+     */
+    receivedAtMs?: number;
 }
 
-/** 轮询采样携带的派发时刻（推送没有）。 */
+/** 轮询采样携带的派发时刻（推送没有）。墙钟 `Date.now()`，与 `receivedAtMs` 同基。 */
 export interface TransportSampleMeta {
     epoch?: number;
     dispatchedAtMs?: number;
@@ -43,8 +54,20 @@ export interface TransportSampleMeta {
  * 【为什么 action 定义在这里】它在**本文件**的 extraReducers 里被消费，而
  * `sessionSlice.ts` 又 import 了本文件 —— 反过来 import 会形成环。定义在消费它的
  * 同一个模块里，环就不存在。
+ *
+ * 【为什么走 prepare 打点】到达时刻在派发点读取、随动作携带（见
+ * `TransportSample.receivedAtMs`），reducer 保持纯 —— 卫星窗口重放这条动作时
+ * 用的是同一个时刻，而不是各自时钟原点下的"现在"。
  */
-export const transportPushed = createAction<TransportSample>("session/transportPushed");
+export const transportPushed = createAction(
+    "session/transportPushed",
+    (sample: TransportSample) => ({ payload: sample, meta: { receivedAtMs: Date.now() } }),
+);
+
+/** `transportPushed` 的 meta：派发点读取的到达时刻。 */
+interface TransportPushMeta {
+    receivedAtMs: number;
+}
 
 export function registerTransport(builder: ActionReducerMapBuilder<SessionState>) {
     builder
@@ -202,16 +225,16 @@ export function registerTransport(builder: ActionReducerMapBuilder<SessionState>
                 state,
                 action.payload as TransportSample,
                 action.meta.arg as TransportSampleMeta | undefined,
-                performance.now(),
+                (action.payload as TransportSample).receivedAtMs,
             );
         })
         .addCase(transportPushed, (state, action) => {
             // 推送没有"派发时刻"：它由宿主侧的视图定时器产生，到达即代表此刻。
             applyTransportSample(
                 state,
-                action.payload as TransportSample,
+                action.payload,
                 undefined,
-                performance.now(),
+                (action.meta as TransportPushMeta | undefined)?.receivedAtMs,
             );
         });
 }
@@ -221,12 +244,18 @@ export function registerTransport(builder: ActionReducerMapBuilder<SessionState>
  *
  * 【为什么抽成纯函数】轮询与推送是两条通道、一份语义。两份实现迟早会漂移，而漂移
  * 的形态是"同一个宿主状态，两条通道画出两条不同的光标"。
+ *
+ * 【为什么没有时钟读取】决策时间戳（时延外推、本地写入避让）全部来自动作携带的
+ * 墙钟读数（见 `TransportSample.receivedAtMs`）—— 本函数必须对"同一动作"给出
+ * 同一结果，卫星窗口会原样重放它们。唯一的例外是采样锚点
+ * （`playheadSampledAtMs`）：它锚定视觉插值，必须与消费方（RAF）同时钟源，
+ * 由 reducer 现场读 `performance.now()`，见写入处的注释。
  */
 function applyTransportSample(
     state: SessionState,
     payload: TransportSample,
     arg: TransportSampleMeta | undefined,
-    sampledNowMs: number,
+    receivedAtMs: number | undefined,
 ): void {
     if (!payload.ok) {
         return;
@@ -324,19 +353,24 @@ function applyTransportSample(
     }
 
     // 采样外推：payload 的 base+position 是"后端执行命令那一刻"
-    // 的引擎位置；从派发到本 reducer 处理（≈IPC 到达）的往返时延
-    // 内引擎继续前进。把它外推到处理时刻才是此刻的真实可听位置
-    // —— 否则视觉插值会系统性滞后一个往返时延（后台预渲染负载下
-    // 可达数十~数百毫秒），且时延抖动会让光标在每次采样到达时
-    // 反复回跳、暂停时前跳、播放时后跳。外推后"采样值=到达时刻
-    // 位置"与锚定时刻严格配对，插值逐样本精确（见
-    // useVisualPlayhead 的锚定注释）。
+    // 的引擎位置；从派发到采样到达（≈IPC 往返）的时延内引擎继续
+    // 前进。把它外推到到达时刻才是此刻的真实可听位置 —— 否则视觉
+    // 插值会系统性滞后一个往返时延（后台预渲染负载下可达数十~数百
+    // 毫秒），且时延抖动会让光标在每次采样到达时反复回跳、暂停时
+    // 前跳、播放时后跳。外推后"采样值=到达时刻位置"与锚定时刻严格
+    // 配对，插值逐样本精确（见 useVisualPlayhead 的锚定注释）。
+    // 【两个时刻都随动作携带、都是墙钟】reducer 不读时钟，卫星窗口
+    // 重放同一条动作才能得到与主窗口相同的外推（性能时钟原点不同，
+    // 比较无意义；墙钟跨窗口可比）。
     // 引擎已冻结（停止/自动暂停）时不外推：冻结位置是真实停止点。
     const dispatchedAtMs = arg?.dispatchedAtMs;
     const latencySec =
         // 宿主值在回复时读取；排队等待合成不是采样年龄，不能把整段RTT加到DAW位置。
-        nextIsPlaying && !payload.host_authoritative && typeof dispatchedAtMs === "number"
-            ? Math.max(0, (sampledNowMs - dispatchedAtMs) / 1000)
+        nextIsPlaying &&
+        !payload.host_authoritative &&
+        typeof dispatchedAtMs === "number" &&
+        typeof receivedAtMs === "number"
+            ? Math.max(0, (receivedAtMs - dispatchedAtMs) / 1000)
             : 0;
 
     // 0.5ms 阈值：避免轮询带来的浮点抖动导致无意义的 Redux 更新
@@ -414,16 +448,26 @@ function applyTransportSample(
     // 【为什么停止态要避让本地写入】见 `playheadLocalAtMs` 的注释：
     // 拖拽/seek 之后宿主光标还没跟上，这一拍读到的旧值会把光标拽回去。
     // 300 ms 覆盖"拖拽过程中"与"seek 刚发出"两个窗口；播放态不受影响。
+    // 两个时刻都是动作携带的墙钟读数（见 receivedAtMs / setPlayheadSec 的
+    // prepare），重放确定；缺省（手造动作）视为"从未本地写入"，不避让。
     // 残值没有资格改光标：`stale` 说的是"这个位置是上一次观测"，不是"现在在哪"。
     const stale = payload.position_source === "stale";
-    const localWriteRecent = !nextIsPlaying && sampledNowMs - state.playheadLocalAtMs < 300;
+    const localWriteRecent =
+        !nextIsPlaying &&
+        typeof receivedAtMs === "number" &&
+        receivedAtMs - state.playheadLocalAtMs < 300;
     if (!stale && !localWriteRecent && (nextIsPlaying || nextplayheadSec > 0)) {
         state.runtime.playbackPositionSec = nextPositionSec;
         if (nextplayheadSec !== state.playheadSec) {
             state.playheadSec = nextplayheadSec;
-            // 记录采样时刻：视觉插值据此把外推直线锚定在该时刻
+            // 记录采样锚点时刻：视觉插值据此把外推直线锚定在该时刻
             // （而非 React 提交时刻），使采样值与锚定时刻严格配对。
-            state.playheadSampledAtMs = sampledNowMs;
+            // 【为什么这里读本地性能时钟而不是用 receivedAtMs】锚点必须与
+            // 消费方（rAF / useVisualPlayhead 的 performance.now()）同时钟源
+            // —— 每个窗口存自己的原点，插值才有意义。卫星窗口禁用插值
+            // （enabled=false，见 useVisualPlayhead 的参数注释），不消费该
+            // 字段；两窗口该字段数值不同是设计使然，不构成重放分歧。
+            state.playheadSampledAtMs = performance.now();
         }
     }
     if (!nextIsPlaying) {
