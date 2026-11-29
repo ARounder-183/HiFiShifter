@@ -1655,6 +1655,14 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                                           setContextMenu(null);
                                           openMidiEditor(dispatch, store.getState, clipId, takeId);
                                       }}
+                                      onCopyMidi={(clipId, takeId) => {
+                                          setContextMenu(null);
+                                          void webApi.copyMidiTake(clipId, takeId);
+                                      }}
+                                      onOpenHostMidiEditor={(clipId) => {
+                                          setContextMenu(null);
+                                          void webApi.openHostMidiEditor(clipId);
+                                      }}
                                       onQuickExport={(ids) => {
                                           setQuickExportDialog({
                                               open: true,

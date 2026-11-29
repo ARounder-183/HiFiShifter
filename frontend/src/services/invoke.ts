@@ -952,6 +952,7 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
                 ...(args[3] !== undefined ? { gainDb: args[3] } : {}),
                 ...(args[4] !== undefined ? { timbre: args[4] } : {}),
                 ...(args[5] !== undefined ? { polyphony: args[5] } : {}),
+                ...(args[6] !== undefined ? { channels: args[6] } : {}),
             };
 
         case "get_midi_take":
@@ -985,6 +986,12 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
 
         case "export_midi_take":
             return { clipId: args[0], outputPath: args[1] };
+
+        case "copy_midi_take":
+            return { clipId: args[0], takeId: args[1] ?? null };
+
+        case "open_host_midi_editor":
+            return { clipId: args[0] };
 
         case "replace_midi_host_take":
             return {

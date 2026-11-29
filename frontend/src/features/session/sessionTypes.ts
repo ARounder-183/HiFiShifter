@@ -201,6 +201,8 @@ export interface TimelineSnapSettings {
     showMidiNotesInParamEditor: boolean;
     /** MIDI 音高吸附范围。 */
     midiPitchSnapScope: "clip" | "root" | "reference";
+    /** REAPER 工程 / 剪贴板导入的 MIDI item 落到哪种角色。 */
+    reaperMidiImportRole: "midi_take" | "pitch_reference";
 }
 
 export interface TrackInfo {

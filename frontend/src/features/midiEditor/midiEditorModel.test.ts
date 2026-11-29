@@ -1,5 +1,5 @@
 /**
- * MIDI 编辑器里"整批音符"的四个纯函数：复制、粘贴、重复、微移。
+ * MIDI 编辑器里"整批音符"的纯函数：复制、粘贴、重复、微移、分割、合并。
  *
  * 【要钉死什么】
  * 1. 剪贴板以**最早起点为 0** 存放 —— 跨片段粘贴时音符之间的相对位置不能变；
@@ -13,8 +13,10 @@ import { expect, test } from "vitest";
 import {
     copyNotesRelative,
     duplicateNotes,
+    joinNotes,
     nudgeNotes,
     pasteNotesRelative,
+    splitNotesAt,
 } from "./midiEditorModel";
 import type { MidiNote } from "./types";
 
@@ -88,4 +90,51 @@ test("nudgeNotes 起点夹在 0，音高越界整批拒绝", () => {
     expect(nudgeNotes(notes, [0], 0, -1)).toBeNull();
     expect(nudgeNotes([note({ note: 127 })], [0], 0, 1)).toBeNull();
     expect(nudgeNotes(notes, [], 1, 1)).not.toBeNull();
+});
+
+test("splitNotesAt 只切被跨过的音符，并保留其余字段", () => {
+    const notes = [
+        note({ startSec: 1, endSec: 4, note: 60, velocity: 90, channel: 2 }),
+        note({ startSec: 5, endSec: 6, note: 62 }),
+    ];
+    const { updates, inserts } = splitNotesAt(notes, [0, 1], 2.5);
+    expect(updates).toHaveLength(1);
+    expect(updates[0]!.index).toBe(0);
+    expect(updates[0]!.note.endSec).toBe(2.5);
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0]!.startSec).toBe(2.5);
+    expect(inserts[0]!.endSec).toBe(4);
+    expect(inserts[0]!.velocity).toBe(90);
+    expect(inserts[0]!.channel).toBe(2);
+});
+
+test("splitNotesAt 不切未选中的音符，也不切正好落在端点上的", () => {
+    const notes = [note({ startSec: 1, endSec: 3 })];
+    expect(splitNotesAt(notes, [], 2).updates).toHaveLength(0);
+    expect(splitNotesAt(notes, [0], 1).updates).toHaveLength(0);
+    expect(splitNotesAt(notes, [0], 3).updates).toHaveLength(0);
+    expect(splitNotesAt(notes, [0], 2).updates).toHaveLength(1);
+});
+
+test("joinNotes 合并同音高音符并保留 keep 位", () => {
+    const notes = [
+        note({ startSec: 0, endSec: 1, note: 60 }),
+        note({ startSec: 5, endSec: 9, note: 60, velocity: 70 }),
+        note({ startSec: 2, endSec: 3, note: 64 }),
+    ];
+    const merged = joinNotes(notes, [0, 1]);
+    expect(merged).not.toBeNull();
+    expect(merged!.notes).toHaveLength(2);
+    expect(merged!.notes[0]!.startSec).toBe(0);
+    expect(merged!.notes[0]!.endSec).toBe(9);
+    expect(merged!.notes[0]!.note).toBe(60);
+    expect(merged!.notes[1]!.note).toBe(64);
+    expect(merged!.selection).toEqual([0]);
+});
+
+test("joinNotes 拒绝跨音高与不足两枚的选择", () => {
+    const notes = [note({ note: 60 }), note({ note: 64, startSec: 3 })];
+    expect(joinNotes(notes, [0, 1])).toBeNull();
+    expect(joinNotes(notes, [0])).toBeNull();
+    expect(joinNotes(notes, [])).toBeNull();
 });

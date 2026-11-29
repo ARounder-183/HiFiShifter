@@ -19,6 +19,7 @@ import {
     canReverseHostClips,
     canBridgeHostTakePitch,
     canExportAudio,
+    canReadHostMidi,
     canWriteHostMidi,
 } from "../../../services/hostCapabilities";
 import { FadeShapeIcon } from "./FadeShapeIcon";
@@ -255,6 +256,10 @@ export const ClipContextMenu: React.FC<{
     onReplaceMidi?: (ids: string[]) => void;
     /** 打开 MIDI 音符编辑器（以当前 Clip/Take 为上下文）。 */
     onEditMidi?: (clipId: string, takeId: string | null) => void;
+    /** 把该 Clip/Take 的 MIDI 内容以 SMF 写进系统剪贴板。 */
+    onCopyMidi?: (clipId: string, takeId: string | null) => void;
+    /** 在宿主自己的 MIDI 编辑器里打开该 item（插件模式）。 */
+    onOpenHostMidiEditor?: (clipId: string) => void;
     onQuickExport: (ids: string[]) => void;
     onSplit: (clipIds: string[]) => void;
     /** 在指定时间点分割（落点 = 右键 / 长按位置）。 */
@@ -307,6 +312,8 @@ export const ClipContextMenu: React.FC<{
     onReplace,
     onReplaceMidi,
     onEditMidi,
+    onCopyMidi,
+    onOpenHostMidiEditor,
     onQuickExport,
     onSplit,
     onSplitHere,
@@ -442,6 +449,8 @@ export const ClipContextMenu: React.FC<{
             midiTake: true,
             midiPreview: true,
             editMidi: onEditMidi != null && (!pluginMode || canWriteHostMidi()),
+            copyMidi: onCopyMidi != null,
+            openHostMidiEditor: onOpenHostMidiEditor != null && pluginMode && canReadHostMidi(),
             addToParamSelection: onAddToParamSelection != null,
             silenceDetection: onSilenceDetection != null,
             scanFakeStereo: onScanFakeStereo != null,
@@ -513,6 +522,12 @@ export const ClipContextMenu: React.FC<{
                 clip.takes?.find((take) => take.id === clip.activeTakeId) ?? clip.takes?.[0];
             onEditMidi?.(clip.id, active?.id ?? null);
         },
+        "copy-midi": () => {
+            const active =
+                clip.takes?.find((take) => take.id === clip.activeTakeId) ?? clip.takes?.[0];
+            onCopyMidi?.(clip.id, active?.id ?? null);
+        },
+        "host-midi-editor": () => onOpenHostMidiEditor?.(clip.id),
         "scan-fake-stereo": () => onScanFakeStereo?.(ids),
         reverse: () => onToggleReverse(ids, !allReversed),
         loop: () => onToggleLoop?.(ids, !allLooped),

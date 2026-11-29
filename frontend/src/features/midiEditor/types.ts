@@ -38,6 +38,8 @@ export interface MidiPreviewSettings {
     gainDb: number;
     timbre: "soft_sine" | "triangle" | "saw";
     polyphony: number;
+    /** 试听通道掩码：bit i 置位 = 通道 i 参与试听。0xFFFF = 全开。 */
+    channels: number;
 }
 export interface MidiTakeData {
     role: "midi_take" | "pitch_reference";
@@ -212,6 +214,10 @@ export function normalizeMidiTakeSnapshot(raw: unknown): MidiTakeSnapshot {
                         ? preview.timbre
                         : "soft_sine",
                 polyphony: num(preview.polyphony, 32),
+                channels: (() => {
+                    const raw = num(preview.channels, 0xffff);
+                    return Math.max(0, Math.min(0xffff, Math.round(raw)));
+                })(),
             },
         },
     };

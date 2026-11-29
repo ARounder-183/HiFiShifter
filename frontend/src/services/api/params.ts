@@ -426,6 +426,7 @@ export const paramsApi = {
         gainDb?: number,
         timbre?: string,
         polyphony?: number,
+        channels?: number,
     ) =>
         invoke<TimelineResult & { ok: boolean; error?: string }>(
             "set_midi_preview",
@@ -435,6 +436,7 @@ export const paramsApi = {
             gainDb,
             timbre,
             polyphony,
+            channels,
         ),
 
     exportMidiTake: (clipId: string, outputPath: string) =>
@@ -442,6 +444,28 @@ export const paramsApi = {
             "export_midi_take",
             clipId,
             outputPath,
+        ),
+
+    /**
+     * 在宿主自己的 MIDI 编辑器里打开这条 item（插件模式专用）。
+     *
+     * 宿主 MIDI 里有一部分语义（MPE、articulation、item 级量化、take FX 链）
+     * 不在 HiFiShifter 的模型里；这条命令是"回到宿主改"的出口。
+     */
+    openHostMidiEditor: (clipId: string) =>
+        invoke<{ ok: boolean; error?: string }>("open_host_midi_editor", clipId),
+
+    /**
+     * 把一条 MIDI Take 以 Standard MIDI File 写进系统剪贴板。
+     *
+     * 与 exportMidiTake 共用同一份编码器（内核 build_midi_take_bytes），
+     * 所以"导出 .mid"和"复制到 DAW"的字节完全一致。
+     */
+    copyMidiTake: (clipId: string, takeId?: string | null) =>
+        invoke<{ ok: boolean; error?: string; bytes?: number; notes?: number }>(
+            "copy_midi_take",
+            clipId,
+            takeId ?? null,
         ),
 
     getMidiTake: (clipId: string, takeId?: string | null) =>

@@ -139,6 +139,8 @@ export interface ClipMenuAvailability {
     midiTake?: boolean;
     midiPreview?: boolean;
     editMidi?: boolean;
+    copyMidi?: boolean;
+    openHostMidiEditor?: boolean;
     addToParamSelection?: boolean;
     silenceDetection?: boolean;
     scanFakeStereo?: boolean;
@@ -604,6 +606,16 @@ export function buildClipMenuModel(input: ClipMenuInput): ClipMenuEntry[] {
         const out: ClipMenuEntry[] = [];
         if (!isMulti && isMidiContentClip(clip) && available.editMidi) {
             out.push(item("edit-midi", t("midi_context_edit")));
+        }
+        // 【复制 MIDI 不需要宿主写能力】它只读快照、写系统剪贴板，与「导出 MIDI」
+        // 同一类纯数据变换。因此判据只是"这个片段有 MIDI 内容"，不挂宿主能力位。
+        if (!isMulti && isMidiContentClip(clip) && available.copyMidi) {
+            out.push(item("copy-midi", t("ctx_copy_midi")));
+        }
+        // 【宿主原生编辑器只在插件里存在】它是"回到 REAPER 改 MPE/articulation"
+        // 的出口；独立 App 没有宿主，这一条自然不出现。
+        if (!isMulti && isMidiContentClip(clip) && available.openHostMidiEditor) {
+            out.push(item("host-midi-editor", t("ctx_open_host_midi_editor")));
         }
         if (!isMulti && isMidiTakeClip(clip) && available.midiTake) {
             out.push(

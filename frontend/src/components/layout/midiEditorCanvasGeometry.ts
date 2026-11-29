@@ -37,3 +37,16 @@ export function midiPitchAtY(view: MidiEditorView, y: number): number {
 export function midiTimeAtX(view: MidiEditorView, x: number): number {
     return Math.max(0, view.viewStartSec + (x - MIDI_KEYBOARD_WIDTH) / Math.max(1, view.pxPerSec));
 }
+
+/**
+ * 参考波形切片（源域秒 + 每像素一列的 min/max）。
+ *
+ * 【为什么由面板算好再传进来】画布不该认识波形存储与预加载；它只负责把
+ * 已经算好的包络画到正确的 x 上。
+ */
+export interface MidiWaveformSlice {
+    min: Float32Array;
+    max: Float32Array;
+    dataStartSec: number;
+    dataDurationSec: number;
+}

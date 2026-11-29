@@ -13,12 +13,24 @@ import {
     MIDI_RULER_HEIGHT,
     midiNoteRect,
     type MidiEditorView,
+    type MidiWaveformSlice,
 } from "./midiEditorCanvasGeometry";
 
 interface Props {
     canvasRef: React.RefObject<HTMLCanvasElement | null>;
     view: MidiEditorView;
     notes: readonly MidiNote[];
+    /**
+     * 其他 take 的音符（只读鬼影）。
+     *
+     * 画在真音符之下、透明度更低：用户看得到"同一位置的另一版"，
+     * 但它不参与命中测试与选择 —— 看得见 ≠ 可点。
+     */
+    ghostNotes?: readonly MidiNote[];
+    /** 试听通道掩码；被关掉的通道画得更淡（听到什么就看到什么）。 */
+    audibleChannels?: number;
+    /** 片段源媒体的参考波形（只有音频源才有）。 */
+    waveform?: MidiWaveformSlice | null;
     selection: ReadonlySet<number>;
     clip: ClipInfo | null;
     lengthSec: number;
@@ -49,6 +61,9 @@ export function MidiEditorCanvas(props: Props) {
         beatsPerBar,
         playheadSec,
         marquee,
+        ghostNotes,
+        audibleChannels,
+        waveform,
     } = props;
     const drawRef = React.useRef(props);
     drawRef.current = props;
@@ -172,13 +187,47 @@ export function MidiEditorCanvas(props: Props) {
                 }
             }
         }
+        // 参考波形：垫在最底层，让人声的起伏与音符对齐着看
+        if (waveform && waveform.min.length > 0 && waveform.dataDurationSec > 1e-9) {
+            const center = MIDI_RULER_HEIGHT + usable / 2;
+            const half = Math.max(1, usable / 2 - 2);
+            const count = waveform.min.length;
+            ctx.fillStyle = "rgba(126,135,152,0.30)";
+            for (let index = 0; index < count; index += 1) {
+                const sec = waveform.dataStartSec + (index / count) * waveform.dataDurationSec;
+                const x = contentLeft + (sec - view.viewStartSec) * view.pxPerSec;
+                if (x < contentLeft || x > width) continue;
+                const top = center - (waveform.max[index] ?? 0) * half;
+                const bottom = center - (waveform.min[index] ?? 0) * half;
+                ctx.fillRect(Math.round(x), top, 1, Math.max(1, bottom - top));
+            }
+        }
+        // 鬼影音符（其他 take）：先画，压在真音符下面
+        if (ghostNotes && ghostNotes.length > 0) {
+            for (const note of ghostNotes) {
+                const rect = midiNoteRect(note, view, lengthSec);
+                if (rect.x + rect.width < contentLeft || rect.x > width) continue;
+                ctx.globalAlpha = 0.18;
+                ctx.fillStyle = channelColor(note.channel);
+                const radius = Math.min(4, rect.height / 2);
+                ctx.beginPath();
+                ctx.roundRect(rect.x, rect.y, rect.width, rect.height, radius);
+                ctx.fill();
+            }
+            ctx.globalAlpha = 1;
+        }
         // 音符
         for (let index = 0; index < notes.length; index += 1) {
             const note = notes[index]!;
             const rect = midiNoteRect(note, view, lengthSec);
             if (rect.x + rect.width < contentLeft || rect.x > width) continue;
             const selected = selection.has(index);
-            ctx.globalAlpha = note.muted ? 0.32 : velocityAlpha(note.velocity);
+            const audible =
+                audibleChannels == null ||
+                note.channel >= 16 ||
+                (audibleChannels & (1 << note.channel)) !== 0;
+            const alpha = note.muted ? 0.32 : velocityAlpha(note.velocity);
+            ctx.globalAlpha = audible ? alpha : alpha * 0.35;
             ctx.fillStyle = note.muted ? "#6b7280" : channelColor(note.channel);
             const radius = Math.min(4, rect.height / 2);
             ctx.beginPath();
@@ -218,11 +267,14 @@ export function MidiEditorCanvas(props: Props) {
             ctx.strokeRect(x + 0.5, y + 0.5, w, h);
         }
     }, [
+        audibleChannels,
         bpm,
         beatsPerBar,
         canvasRef,
         clip,
+        ghostNotes,
         gridSec,
+        waveform,
         lengthSec,
         marquee,
         notes,

@@ -97,6 +97,7 @@ export function createDefaultTimelineSnapSettings(): TimelineSnapSettings {
         doubleClickMidiClipOpensEditor: true,
         showMidiNotesInParamEditor: true,
         midiPitchSnapScope: "root",
+        reaperMidiImportRole: "pitch_reference",
     };
 }
 
@@ -182,6 +183,11 @@ export function normalizeTimelineSnapSettings(
             patch.midiPitchSnapScope === "root"
                 ? patch.midiPitchSnapScope
                 : base.midiPitchSnapScope,
+        reaperMidiImportRole:
+            patch.reaperMidiImportRole === "midi_take" ||
+            patch.reaperMidiImportRole === "pitch_reference"
+                ? patch.reaperMidiImportRole
+                : base.reaperMidiImportRole,
     };
 }
 

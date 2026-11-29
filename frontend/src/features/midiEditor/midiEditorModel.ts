@@ -317,3 +317,61 @@ export function nudgeNotes(
         };
     });
 }
+
+/**
+ * 在 `atSec` 处切开选中的音符（跨越切点的那些）。
+ *
+ * 只切**真正被跨过**的音符：起点早于切点、终点晚于切点。正好落在切点上或
+ * 完全不跨的保持原样 —— 否则一次"在播放头处分割"会把整段都切成零长度碎片。
+ */
+export function splitNotesAt(
+    notes: readonly MidiNote[],
+    indices: readonly number[],
+    atSec: number,
+): { updates: Array<{ index: number; note: MidiNote }>; inserts: MidiNote[] } {
+    const selected = new Set(indices);
+    const updates: Array<{ index: number; note: MidiNote }> = [];
+    const inserts: MidiNote[] = [];
+    if (!Number.isFinite(atSec)) return { updates, inserts };
+    notes.forEach((note, index) => {
+        if (!selected.has(index)) return;
+        if (!(atSec > note.startSec + 1e-4 && atSec < note.endSec - 1e-4)) return;
+        updates.push({ index, note: { ...note, endSec: atSec } });
+        inserts.push({ ...note, startSec: atSec });
+    });
+    return { updates, inserts };
+}
+
+/**
+ * 把选中的同音高音符并成一枚（覆盖它们合起来的时间跨度）。
+ *
+ * 【为什么要求同音高】合并不同音高会把两个音压成一个 —— 那不是在"合并"，
+ * 是在**丢音**。跨音高的合并返回 null，由调用方给出明确的拒绝。
+ */
+export function joinNotes(
+    notes: readonly MidiNote[],
+    indices: readonly number[],
+): { notes: MidiNote[]; selection: number[] } | null {
+    const picked = [...new Set(indices)]
+        .filter((index) => notes[index] != null)
+        .sort((a, b) => a - b);
+    if (picked.length < 2) return null;
+    const pitches = new Set(picked.map((index) => Math.round(notes[index]!.note)));
+    if (pitches.size > 1) return null;
+    const keep = picked[0]!;
+    const start = Math.min(...picked.map((index) => notes[index]!.startSec));
+    const end = Math.max(...picked.map((index) => notes[index]!.endSec));
+    const merged: MidiNote = { ...notes[keep]!, startSec: start, endSec: end };
+    const removed = new Set(picked.slice(1));
+    const out: MidiNote[] = [];
+    notes.forEach((note, index) => {
+        if (index === keep) {
+            out.push(merged);
+            return;
+        }
+        if (removed.has(index)) return;
+        out.push(note);
+    });
+    // 被删掉的下标都大于 keep（picked 已排序），所以合并后的音符仍停在 keep 位。
+    return { notes: out, selection: [keep] };
+}
