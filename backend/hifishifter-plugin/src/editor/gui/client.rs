@@ -2355,6 +2355,29 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
             })();
             match outcome {Ok(reply)=>{let mut state=state.borrow_mut();state.mark_pending(id,false);state.host_replies.insert(id,reply);return;},Err(error)=>Err(error)}
         },
+        // 在宿主自己的 MIDI 编辑器里打开这条 item（逃生口）。
+        //
+        // 【为什么不需要 undo / 刷新】这条命令不写工程数据：它只把用户送到宿主那个
+        // 能编 MPE / articulation / item 级量化的界面。宿主改完之后由常规清单轮询
+        // 把新音符带回来，因此这里既不 checkpoint 也不 enqueue get_timeline_state。
+        Some("open_host_midi_editor")=>{
+            let (link,sink,full)={let mut state=state.borrow_mut();(state.link.clone(),state.sink.clone(),state.pending_full(id,false))};
+            let outcome=(||->Result<HostReply,String>{
+                if full {return Err("native MIDI open request budget exceeded".into());}
+                let owner=link.owner()?;let document=owner.editor_document()?;let lease=link.authorize(&document)?;
+                let editor=owner.editor_session()?;
+                let allowed=||link.authorize(&document).is_ok_and(|current|current==lease);
+                if owner.project_history_host().is_none_or(|host| !host.capabilities_for(host.placement()).midi_read) {
+                    return Err("host MIDI is unavailable".into());
+                }
+                let clip_id=request["args"]["clipId"].as_str().ok_or("clipId missing")?;
+                let bare=clip_id.strip_prefix(&editor.namespace).unwrap_or(clip_id);
+                let target=owner.host_edit_target(bare)?;
+                target.open_host_midi_editor(&allowed)?;
+                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),jump:None,imported:None,geometry:None,split:None,media:None,action:None})
+            })();
+            match outcome {Ok(reply)=>{let mut state=state.borrow_mut();state.mark_pending(id,false);state.host_replies.insert(id,reply);return;},Err(error)=>Err(error)}
+        },
         // 替换已有宿主 MIDI take 的内容。目标 take 由同一 ARA/item 绑定认领，
         // 不接受前端传来的地址，也不按 clip 名字搜索。
         Some("replace_midi_host_take")=>{

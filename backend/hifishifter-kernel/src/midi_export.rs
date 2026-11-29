@@ -30,6 +30,16 @@ pub fn export_midi_take_to_file(
     output_path: &Path,
     fallback_bpm: f64,
 ) -> Result<(), String> {
+    let bytes = build_midi_take_bytes(data, fallback_bpm)?;
+    fs::write(output_path, bytes).map_err(|e| e.to_string())
+}
+
+/// 与 [export_midi_take_to_file] 同源，但把 SMF 留在内存里。
+///
+/// 【为什么要有】"复制 MIDI 到系统剪贴板"要的正是这串字节，而它必须和"导出
+/// MIDI 文件"逐字节一致 —— 两处各写一遍编码器，迟早会出现"导出的能往返、
+/// 复制的不能"。这里只把落盘换成 Vec<u8>。
+pub fn build_midi_take_bytes(data: &MidiTakeData, fallback_bpm: f64) -> Result<Vec<u8>, String> {
     let bpm = if data.source_bpm.is_finite() && data.source_bpm > 0.0 {
         data.source_bpm
     } else if fallback_bpm.is_finite() && fallback_bpm > 0.0 {
@@ -238,7 +248,7 @@ pub fn export_midi_take_to_file(
     };
     let mut bytes = Vec::new();
     smf.write(&mut bytes).map_err(|e| e.to_string())?;
-    fs::write(output_path, bytes).map_err(|e| e.to_string())
+    Ok(bytes)
 }
 
 /// Take 的秒→tick 转换器（Tempo Map 感知）。
@@ -1484,5 +1494,86 @@ mod tests {
         let (pitch, fp) = read_pitch_for_export(&timeline, &entry).expect("clip fallback export");
         assert_eq!(fp, EXPORT_FRAME_PERIOD_MS);
         assert!(pitch.iter().any(|value| *value > 0.0));
+    }
+
+    /// "复制 MIDI 到剪贴板" 与 "导出 .mid" 必须逐字节同源。
+    ///
+    /// 钉三件事：字节能被 midly 解析回来；音符数一致；tempo/拍号/调号在
+    /// conductor 轨道里（Format 1），而不是被压进唯一轨道。
+    #[test]
+    fn build_midi_take_bytes_round_trips_through_midly() {
+        let notes = vec![
+            crate::midi_import::MidiNoteEvent {
+                start_sec: 0.0,
+                end_sec: 0.5,
+                note: 60.0,
+                velocity: 100,
+                channel: 0,
+                muted: false,
+                release_velocity: 0,
+            },
+            crate::midi_import::MidiNoteEvent {
+                start_sec: 0.5,
+                end_sec: 1.0,
+                note: 64.0,
+                velocity: 90,
+                channel: 0,
+                muted: false,
+                release_velocity: 0,
+            },
+        ];
+        let mut data = crate::midi_take::MidiTakeData::from_legacy_notes(notes, false, "T".into());
+        data.role = crate::midi_take::MidiTakeRole::MidiTake;
+        data.source_bpm = 120.0;
+        data.ticks_per_beat = 480;
+        data.length_sec = 1.0;
+        data.tempo_map = vec![crate::midi_take::MidiTempoEvent {
+            time_sec: 0.0,
+            bpm: 120.0,
+        }];
+        data.time_signatures = vec![crate::midi_take::MidiTimeSignatureEvent {
+            time_sec: 0.0,
+            numerator: 3,
+            denominator: 4,
+        }];
+        data.key_signatures = vec![crate::midi_take::MidiKeySignatureEvent {
+            time_sec: 0.0,
+            sharps_flats: -3,
+            minor: true,
+        }];
+
+        let bytes = super::build_midi_take_bytes(&data, 120.0).expect("encode");
+        let smf = midly::Smf::parse(&bytes).expect("parse");
+        assert_eq!(smf.header.format, midly::Format::Parallel);
+        assert_eq!(smf.tracks.len(), 2);
+
+        let mut note_on = 0;
+        let mut tempos = 0;
+        let mut time_sigs = 0;
+        let mut key_sigs = 0;
+        for track in &smf.tracks {
+            for event in track {
+                match event.kind {
+                    midly::TrackEventKind::Midi {
+                        message: midly::MidiMessage::NoteOn { vel, .. },
+                        ..
+                    } if vel.as_int() > 0 => note_on += 1,
+                    midly::TrackEventKind::Meta(midly::MetaMessage::Tempo(_)) => tempos += 1,
+                    midly::TrackEventKind::Meta(midly::MetaMessage::TimeSignature(..)) => {
+                        time_sigs += 1
+                    }
+                    midly::TrackEventKind::Meta(midly::MetaMessage::KeySignature(sf, minor)) => {
+                        assert_eq!(sf, -3);
+                        assert!(minor);
+                        key_sigs += 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(note_on, 2);
+        assert_eq!(tempos, 1);
+        assert_eq!(time_sigs, 1);
+        assert_eq!(key_sigs, 1);
     }
 }

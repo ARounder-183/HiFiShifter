@@ -1170,6 +1170,23 @@ impl HostClipTarget {
         )
     }
 
+    /// 在宿主自己的 MIDI 编辑器里打开这条 item。
+    ///
+    /// 【为什么不是"写回"】这条命令不碰工程数据：它只是把用户送到宿主那个能编
+    /// MPE / articulation / item 级量化的界面。因此不需要 undo block，也不刷新
+    /// 时间线；宿主改完之后由常规的清单轮询把新音符带回来。
+    pub(crate) fn open_host_midi_editor(
+        &self,
+        authorized: &impl Fn() -> bool,
+    ) -> Result<(), String> {
+        self.host.run_item_action(
+            self.item as *mut c_void,
+            self.take as *mut c_void,
+            &super::host_action::OPEN_MIDI_EDITOR,
+            authorized,
+        )
+    }
+
     /// 按 take GUID 在**同一 item**上解析另一条 take 的指针（逐 take 写回用）。
     ///
     /// 【为什么在写回时才解析】UI 清单的 `UiItem.takes` 只保存几何、不保存指针；

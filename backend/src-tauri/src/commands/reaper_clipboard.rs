@@ -165,6 +165,14 @@ pub(crate) fn read_midi_clipboard() -> Result<Vec<u8>, String> {
     hifishifter_clipboard::read_standard_midi_file()
 }
 
+/// 把一段 Standard MIDI File 写进系统剪贴板（"复制 MIDI"）。
+///
+/// 与读路径对称：平台格式名与平台分支只存在于共享剪贴板 crate 里，
+/// App 与插件复制出去的字节因此能被对方/宿主原样读回。
+pub(crate) fn write_midi_clipboard(bytes: &[u8]) -> Result<(), String> {
+    hifishifter_clipboard::write_standard_midi_file(bytes)
+}
+
 /// 系统剪贴板中是否存在可解析的 "REAPERMedia" 数据。
 pub(super) fn has_reaper_clipboard() -> bool {
     // 序列号未变化时用缓存应答，避免重复打开系统剪贴板。
@@ -237,6 +245,7 @@ pub(super) fn paste_reaper_clipboard(
     };
 
     // 解析并转换
+    let midi_role = state.ui_settings_snapshot().timeline_snap.reaper_midi_role();
     let result = match reaper_import::import_reaper_clipboard(
         &data,
         playhead_sec,
@@ -245,6 +254,7 @@ pub(super) fn paste_reaper_clipboard(
         &ordered_track_volumes,
         project_bpm,
         next_track_order,
+        midi_role,
     ) {
         Ok(r) => r,
         Err(e) => {

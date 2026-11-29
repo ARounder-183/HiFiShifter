@@ -130,3 +130,83 @@ pub fn read_standard_midi_file() -> Result<Vec<u8>, String> {
 pub fn read_standard_midi_file() -> Result<Vec<u8>, String> {
     Err("clipboard_unsupported_platform".to_string())
 }
+
+// ---------------------------------------------------------------------------
+// 写入
+// ---------------------------------------------------------------------------
+
+/// 把一段 Standard MIDI File 写进系统剪贴板，替换整份逻辑剪贴板。
+///
+/// 【为什么是"替换"而不是"追加"】系统剪贴板是一次性所有权模型：Ctrl+C 的语义
+/// 就是"剪贴板现在只有我这一份"。REAPER / FL Studio / Studio One 复制 MIDI 时
+/// 也是清空后只放这一个格式，粘贴方才能确定拿到的是"刚复制的那段"。
+///
+/// 【为什么不附带文本摘要】本应用的其它复制会附带一段可读文本（给文本编辑器
+/// 用），但 MIDI 是二进制：往纯文本框里粘一段 "MIDI" 只会让用户以为粘贴坏了。
+/// 这里只发布 MIDI 格式。
+#[cfg(target_os = "windows")]
+pub fn write_standard_midi_file(bytes: &[u8]) -> Result<(), String> {
+    use clipboard_win::{raw, register_format};
+
+    let format = register_format(STANDARD_MIDI_FILE_FORMAT)
+        .ok_or_else(|| "midi_clipboard_format_not_found".to_string())?;
+
+    // 整个 open → empty → set 走同一把进程锁与退避重试：外部程序（剪贴板管理器、
+    // RDP、别的 DAW）短暂独占剪贴板时，用户看到的应该是"复制成功"，而不是
+    // "剪贴板被占用"。与 system_clipboard::write_contents 同一套纪律。
+    crate::system_clipboard::clipboard_session(|_clip| {
+        raw::empty().map_err(|e| format!("clipboard_empty_failed: {}", e))?;
+        raw::set_without_clear(format.get(), bytes)
+            .map_err(|e| format!("midi_clipboard_write_failed: {}", e))
+    })?;
+    crate::system_clipboard::invalidate_clipboard_cache();
+    Ok(())
+}
+
+/// macOS：通过 NSPasteboard 写自定义类型 "Standard MIDI File"。
+#[cfg(target_os = "macos")]
+pub fn write_standard_midi_file(bytes: &[u8]) -> Result<(), String> {
+    use objc2_app_kit::NSPasteboard;
+    use objc2_foundation::{NSData, NSString};
+
+    // 与读路径持**同一把**锁：clearContents + setData 不是原子的，不串行化时
+    // 并发的读取会落在"已清空、未写入"的窗口里。
+    let _guard = crate::system_clipboard::CLIPBOARD_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
+    let pasteboard = NSPasteboard::generalPasteboard();
+    let _ = pasteboard.clearContents();
+    let data = NSData::with_bytes(bytes);
+    let pb_type = NSString::from_str(STANDARD_MIDI_FILE_FORMAT);
+    if !pasteboard.setData_forType(Some(&data), &pb_type) {
+        return Err("midi_clipboard_write_failed".to_string());
+    }
+    crate::system_clipboard::invalidate_clipboard_cache();
+    Ok(())
+}
+
+/// Linux：同时发布 SWELL 的 MIME 名与旧版短名。
+///
+/// 只写一个目标是不够的：REAPER 的 Linux 构建按 application/swell-... 取，
+/// 而部分工具按短名取。一次 write_multi 把两个目标放进同一次所有权会话，
+/// 谁先问都能拿到同一份字节。
+#[cfg(target_os = "linux")]
+pub fn write_standard_midi_file(bytes: &[u8]) -> Result<(), String> {
+    crate::linux_clipboard::write_multi(&[
+        (
+            crate::linux_clipboard::STANDARD_MIDI_FILE_LINUX_FORMAT,
+            bytes,
+        ),
+        (
+            crate::linux_clipboard::STANDARD_MIDI_FILE_LEGACY_FORMAT,
+            bytes,
+        ),
+    ])
+}
+
+/// 不支持的平台回退。
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+pub fn write_standard_midi_file(_bytes: &[u8]) -> Result<(), String> {
+    Err("clipboard_unsupported_platform".to_string())
+}

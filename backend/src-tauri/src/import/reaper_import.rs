@@ -4,7 +4,7 @@
 
 use crate::audio_utils::try_read_audio_header_only;
 use crate::midi_import::MidiNoteEvent;
-use hifishifter_kernel::midi_take::{MidiExpressionEvent, MidiExpressionKind};
+use hifishifter_kernel::midi_take::{MidiExpressionEvent, MidiExpressionKind, MidiTakeRole};
 use crate::models::PitchRange;
 use crate::reaper_parser::{
     self, item_time_to_take_env_u, reaper_fade_auto_length_sec, reaper_fade_effective_length_sec,
@@ -430,10 +430,40 @@ pub struct ReaperImportResult {
 }
 
 /// 导入 Reaper 工程文件（.rpp）。
-pub fn import_rpp(path: &Path) -> Result<ReaperImportResult, String> {
+///
+/// `midi_role` 决定工程里的 MIDI item 落到哪种角色：默认是 `pitch_reference`
+/// （给音频当参考线，覆盖 pitch 曲线），可切换成 `midi_take`（把 MIDI 本身当
+/// 内容）。**为什么用后置改写而不是把参数一路传下去**：角色只是 `MidiTakeData`
+/// 上的一个字段，转换过程对两种角色完全相同；把参数塞进 6 层私有函数只会让
+/// 每个调用点都要多传一个它们并不关心的值。
+pub fn import_rpp(
+    path: &Path,
+    midi_role: MidiTakeRole,
+) -> Result<ReaperImportResult, String> {
     let data = reaper_parser::parse_rpp_file(path)?;
     let rpp_dir = path.parent().unwrap_or_else(|| Path::new("."));
-    convert_reaper_data(data, Some(rpp_dir), 120.0)
+    let mut result = convert_reaper_data(data, Some(rpp_dir), 120.0)?;
+    apply_midi_import_role(&mut result, midi_role);
+    Ok(result)
+}
+
+/// 把导入结果里的 MIDI 内容整体改成指定角色。
+///
+/// 同时刷新 legacy 镜像：`midi_note_data` 只对音高参考有意义，切成 MIDI Take
+/// 后必须清掉（与 `ClipTake::sync_legacy_midi_mirror` 同一套语义），否则前端
+/// 的兼容读取会看到一份"角色是 MIDI Take、却还带着音高参考音符"的片段。
+fn apply_midi_import_role(result: &mut ReaperImportResult, role: MidiTakeRole) {
+    if role == MidiTakeRole::PitchReference {
+        return;
+    }
+    for clip in &mut result.timeline.clips {
+        if let Some(data) = clip.midi_take.as_mut() {
+            data.role = role;
+        }
+        if clip.midi_take.is_some() {
+            clip.sync_legacy_midi_mirror();
+        }
+    }
 }
 
 /// 导入 Reaper 剪贴板数据。
@@ -449,9 +479,10 @@ pub fn import_reaper_clipboard(
     ordered_track_volumes: &[f32],
     project_bpm: f64,
     next_track_order: i32,
+    midi_role: MidiTakeRole,
 ) -> Result<ReaperImportResult, String> {
     let reaper_data = reaper_parser::parse_clipboard_bytes(data)?;
-    convert_reaper_data_clipboard(
+    let mut result = convert_reaper_data_clipboard(
         reaper_data,
         playhead_sec,
         selected_track_idx,
@@ -459,7 +490,9 @@ pub fn import_reaper_clipboard(
         ordered_track_volumes,
         project_bpm,
         next_track_order,
-    )
+    )?;
+    apply_midi_import_role(&mut result, midi_role);
+    Ok(result)
 }
 
 /// 剪贴板导入逻辑：

@@ -42,7 +42,10 @@ pub(super) fn import_reaper_project(
 ) -> serde_json::Value {
     let path = Path::new(&rpp_path);
 
-    let mut result = match reaper_import::import_rpp(path) {
+    // MIDI item 落到哪种角色由 UI 设置决定（默认音高参考，与既有行为一致）。
+    // 设置读取可能触发一次磁盘 IO，放在取时间线锁之前。
+    let midi_role = state.ui_settings_snapshot().timeline_snap.reaper_midi_role();
+    let mut result = match reaper_import::import_rpp(path, midi_role) {
         Ok(r) => r,
         Err(_e) => {
             let mut payload = get_timeline_state_from_ref(state);

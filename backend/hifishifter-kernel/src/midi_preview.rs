@@ -122,10 +122,11 @@ impl MidiPreviewSchedule {
                 .then(|| global_fade_lut(clip.fade_in_shape, clip.fade_in_dir, false));
             let fade_out_lut = (fade_out_sec > 1e-9)
                 .then(|| global_fade_lut(clip.fade_out_shape, clip.fade_out_dir, true));
+            // 通道掩码只影响试听：音符本身仍留在 data.notes 里，编辑器照常显示。
             let notes = data
                 .notes
                 .iter()
-                .filter(|note| !note.muted)
+                .filter(|note| !note.muted && data.preview.channel_enabled(note.channel))
                 .map(|note| {
                     let (bends, initial_bend) =
                         preview_bends(data, note, clip.reversed, loop_period_sec);
@@ -511,7 +512,8 @@ pub fn clip_from_take(
         notes: data
             .notes
             .iter()
-            .filter(|note| !note.muted)
+            // 与时间线试听同一套通道掩码：编辑器里听到的与播放时听到的必须是同一批音符。
+            .filter(|note| !note.muted && data.preview.channel_enabled(note.channel))
             .map(|note| {
                 // 【与时间线试听同一套弯音语义】只读模式/测试会走这个入口；如果这里
                 // 丢掉 expression，同一份数据在编辑器试听与时间线试听里会差一条弯音。
@@ -585,6 +587,30 @@ mod tests {
         let mut out = vec![0.0f32; 4800];
         mix_into_interleaved(&mut out, &schedule, 0, 2400, 48_000);
         assert!(out.iter().all(|v| v.abs() < 1e-9));
+    }
+
+    /// 通道掩码只影响试听：被关掉的通道不出声，但音符本身仍在数据里。
+    #[test]
+    fn preview_channel_mask_silences_only_the_masked_channel() {
+        let mut data = MidiTakeData::new_midi_take(vec![note()], 1.0, "x".into());
+        data.preview.enabled = true;
+        data.preview.channels = 0xffff;
+        assert_eq!(
+            clip_from_take("c".into(), 0.0, 1.0, &data)
+                .expect("audible")
+                .notes
+                .len(),
+            1
+        );
+        data.preview.channels = 0xfffe; // 关掉通道 0
+        assert!(
+            clip_from_take("c".into(), 0.0, 1.0, &data)
+                .expect("clip still exists")
+                .notes
+                .is_empty(),
+            "masked channel must not reach the mixer"
+        );
+        assert_eq!(data.notes.len(), 1, "the note itself must survive");
     }
 
     #[test]

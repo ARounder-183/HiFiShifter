@@ -83,6 +83,17 @@ pub struct TimelineSnapSettings {
     /// MIDI 音高吸附范围：clip / root / reference。
     #[serde(default = "default_midi_pitch_snap_scope")]
     pub midi_pitch_snap_scope: String,
+    /// REAPER 工程 / REAPER 剪贴板导入的 MIDI item 落到哪种角色。
+    ///
+    /// 【为什么默认仍是 pitch_reference】REAPER 里 MIDI item 最常见的用途是给
+    /// 人声当参考线（覆盖 pitch 曲线）；改成 midi_take 会静默改变既有工程的
+    /// 打开效果。想要 MIDI 内容本身，用户在片段右键菜单里一键转换即可。
+    #[serde(default = "default_reaper_midi_import_role")]
+    pub reaper_midi_import_role: String,
+}
+
+fn default_reaper_midi_import_role() -> String {
+    "pitch_reference".to_string()
 }
 
 fn default_midi_pitch_snap_scope() -> String {
@@ -133,6 +144,7 @@ impl Default for TimelineSnapSettings {
             double_click_midi_clip_opens_editor: true,
             show_midi_notes_in_param_editor: true,
             midi_pitch_snap_scope: default_midi_pitch_snap_scope(),
+            reaper_midi_import_role: default_reaper_midi_import_role(),
         }
     }
 }
@@ -192,6 +204,23 @@ impl TimelineSnapSettings {
         }
         if !Self::valid_grid(&self.selection_multiple) {
             self.selection_multiple = default_grid_size();
+        }
+        if !Self::valid_midi_role(&self.reaper_midi_import_role) {
+            self.reaper_midi_import_role = default_reaper_midi_import_role();
+        }
+    }
+
+    /// 合法的 MIDI 角色取值（手改坏的配置不能落到导入路径上）。
+    pub fn valid_midi_role(value: &str) -> bool {
+        matches!(value, "midi_take" | "pitch_reference")
+    }
+
+    /// REAPER 导入时 MIDI item 应落到的角色（非法值按音高参考处理）。
+    pub fn reaper_midi_role(&self) -> crate::midi_take::MidiTakeRole {
+        if self.reaper_midi_import_role == "midi_take" {
+            crate::midi_take::MidiTakeRole::MidiTake
+        } else {
+            crate::midi_take::MidiTakeRole::PitchReference
         }
     }
 }

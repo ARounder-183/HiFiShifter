@@ -2610,6 +2610,34 @@ pub(super) fn dispatch(
                 .map_err(|error| error.to_string())?;
             Ok(serde_json::json!({"ok": true, "snapshot": snapshot}))
         }
+        // "复制 MIDI"：把快照编码成 Standard MIDI File 写进系统剪贴板。
+        // 与独立 App 走同一个编码器（build_midi_take_bytes），因此从插件复制
+        // 出去的字节和从 App 复制出去的逐字节一致，宿主/别的 DAW 都能粘回去。
+        "copy_midi_take" => {
+            let clip_id = input["clipId"].as_str().ok_or("clipId missing")?;
+            let take_id = input["takeId"].as_str();
+            let (bytes, notes) = {
+                let timeline = session.timeline.lock_or_recover();
+                let snapshot = timeline
+                    .midi_take_snapshot(clip_id, take_id)
+                    .map_err(|error| error.to_string())?;
+                let notes = snapshot.data.notes.len();
+                let bytes = hifishifter_kernel::midi_export::build_midi_take_bytes(
+                    &snapshot.data,
+                    timeline.bpm,
+                )
+                .map_err(|error| error.to_string())?;
+                (bytes, notes)
+            };
+            match hifishifter_clipboard::write_standard_midi_file(&bytes) {
+                Ok(()) => Ok(serde_json::json!({
+                    "ok": true,
+                    "bytes": bytes.len(),
+                    "notes": notes,
+                })),
+                Err(error) => Ok(serde_json::json!({"ok": false, "error": error})),
+            }
+        }
         "set_midi_take_role" | "set_midi_preview" => {
             let clip_id = input["clipId"].as_str().ok_or("clipId missing")?.to_owned();
             let take_id = input["takeId"].as_str().map(str::to_owned);
@@ -2665,6 +2693,9 @@ pub(super) fn dispatch(
                     polyphony: input["polyphony"]
                         .as_u64()
                         .map(|value| value.clamp(1, 64) as u16),
+                    channels: input["channels"]
+                        .as_u64()
+                        .map(|value| value as u16),
                 };
                 tl.set_midi_preview_patch(&mutable_id, take_id.as_deref(), patch)
                     .map_err(|error| error.to_string())?;

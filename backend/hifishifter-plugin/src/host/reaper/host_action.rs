@@ -108,6 +108,19 @@ pub(super) const TAKE_REVERSE: HostAction = HostAction {
     fallback_id: 41_051,
 };
 
+/// `Item: Open in built-in MIDI editor` —— 在宿主自己的 MIDI 编辑器里打开这条 item。
+///
+/// 【为什么需要它】插件的 MIDI 写回是"读-改-写"：宿主 MIDI 里有些语义（MPE、
+/// articulation、item 级量化、take FX 链）不在我们的模型里。与其假装全都能编，
+/// 不如给用户一个"回到宿主改"的出口 —— 这条动作就是那个出口。
+///
+/// 【为什么它也走"只选中目标"那套】宿主的内置 MIDI 编辑器认的是**选中 item 的
+/// active take**；不先把选区收敛到目标，用户可能打开的是别人。
+pub(super) const OPEN_MIDI_EDITOR: HostAction = HostAction {
+    name: c"Item: Open in built-in MIDI editor",
+    fallback_id: 40_153,
+};
+
 /// `Item: Build peaks for selected items` —— 让宿主为选中的 item 建峰值。
 ///
 /// 【为什么需要它】`PCM_Source_BuildPeaks` 在部分宿主版本上缺席；那条路要求"先选中、

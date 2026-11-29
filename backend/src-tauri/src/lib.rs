@@ -991,6 +991,7 @@ pub fn run() {
             commands::midi_commands::create_midi_clip,
             commands::midi_commands::replace_midi_take,
             commands::midi_commands::export_midi_take,
+        commands::midi_commands::copy_midi_take,
             commands::midi_commands::set_midi_take_role,
             commands::midi_commands::set_midi_preview,
             commands::midi_commands::replace_midi_clip_data,

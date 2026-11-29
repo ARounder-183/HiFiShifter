@@ -1032,6 +1032,7 @@ pub(super) fn set_midi_preview(
     gain_db: Option<f32>,
     timbre: Option<String>,
     polyphony: Option<u16>,
+    channels: Option<u16>,
 ) -> crate::models::TimelineStatePayload {
     let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
     // 补丁语义：只改传入字段，保留音色/复音数等未传字段。
@@ -1045,6 +1046,7 @@ pub(super) fn set_midi_preview(
             _ => None,
         }),
         polyphony: polyphony.map(|value| value.clamp(1, 64)),
+        channels,
     };
     if let Err(error) = tl.set_midi_preview_patch(&clip_id, take_id.as_deref(), patch) {
         return error_payload(&error);
@@ -1076,6 +1078,37 @@ pub(super) fn export_midi_take(
     match crate::midi_export::export_midi_take_to_file(data, path, tl.bpm) {
         Ok(()) => serde_json::json!({"ok":true,"path":output_path}),
         Err(error) => serde_json::json!({"ok":false,"error":error}),
+    }
+}
+
+/// 把某个 MIDI Take 以 Standard MIDI File 写进系统剪贴板。
+///
+/// 【为什么要和导出共用编码器】"导出 .mid" 与 "复制到 DAW" 必须是同一份字节：
+/// 两条路各写一遍 SMF 编码器，迟早会出现"导出的能往返、复制的不能"。这里走
+/// build_midi_take_bytes —— 与 export_midi_take 逐字节同源。
+///
+/// 【为什么先 drop 锁再写剪贴板】写系统剪贴板可能因为外部程序独占而退避重试
+/// 到 800ms 量级；攥着时间线锁等它，会让播放轮询与所有编辑一起卡住。
+pub(super) fn copy_midi_take(
+    state: &AppState,
+    clip_id: String,
+    take_id: Option<String>,
+) -> serde_json::Value {
+    let (bytes, notes) = {
+        let tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+        let snapshot = match tl.midi_take_snapshot(&clip_id, take_id.as_deref()) {
+            Ok(snapshot) => snapshot,
+            Err(error) => return serde_json::json!({"ok": false, "error": error}),
+        };
+        let notes = snapshot.data.notes.len();
+        match crate::midi_export::build_midi_take_bytes(&snapshot.data, tl.bpm) {
+            Ok(bytes) => (bytes, notes),
+            Err(error) => return serde_json::json!({"ok": false, "error": error}),
+        }
+    };
+    match crate::commands::reaper_clipboard::write_midi_clipboard(&bytes) {
+        Ok(()) => serde_json::json!({"ok": true, "bytes": bytes.len(), "notes": notes}),
+        Err(error) => serde_json::json!({"ok": false, "error": error}),
     }
 }
 

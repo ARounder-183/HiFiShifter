@@ -109,6 +109,28 @@ pub struct MidiPreviewSettings {
     pub timbre: MidiPreviewTimbre,
     #[serde(default = "default_preview_polyphony")]
     pub polyphony: u16,
+    /// 试听通道掩码：bit i 置位表示通道 i 参与试听（默认全开）。
+    ///
+    /// 【为什么属于试听而不是片段属性】它回答的是"这段 MIDI 我想听哪几路"，
+    /// 不是"这段 MIDI 是什么"。放在这里，切通道就只是一次试听设置变更，
+    /// 不触碰音符、不改 content_hash、也不会被写回宿主。
+    #[serde(default = "default_preview_channels")]
+    pub channels: u16,
+}
+
+/// 全部 16 个通道都参与试听。
+fn default_preview_channels() -> u16 {
+    0xFFFF
+}
+
+impl MidiPreviewSettings {
+    /// 该通道是否参与试听（越界通道按"开"处理，避免旧数据把音符吞掉）。
+    pub fn channel_enabled(&self, channel: u8) -> bool {
+        if channel >= 16 {
+            return true;
+        }
+        self.channels & (1 << channel) != 0
+    }
 }
 
 fn default_preview_enabled() -> bool {
@@ -135,6 +157,9 @@ pub struct MidiPreviewPatch {
     pub timbre: Option<MidiPreviewTimbre>,
     #[serde(default)]
     pub polyphony: Option<u16>,
+    /// 试听通道掩码（bit i = 通道 i）。
+    #[serde(default)]
+    pub channels: Option<u16>,
 }
 
 impl MidiPreviewPatch {
@@ -151,6 +176,9 @@ impl MidiPreviewPatch {
         if let Some(polyphony) = self.polyphony {
             settings.polyphony = polyphony.clamp(1, 64);
         }
+        if let Some(channels) = self.channels {
+            settings.channels = channels;
+        }
     }
 }
 
@@ -161,6 +189,7 @@ impl Default for MidiPreviewSettings {
             gain_db: -12.0,
             timbre: MidiPreviewTimbre::default(),
             polyphony: 32,
+            channels: default_preview_channels(),
         }
     }
 }

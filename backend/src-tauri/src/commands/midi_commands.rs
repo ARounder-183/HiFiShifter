@@ -299,6 +299,19 @@ pub fn export_midi_take(
 }
 
 #[tauri::command(rename_all = "camelCase")]
+pub fn copy_midi_take(
+    state: State<'_, AppState>,
+    clip_id: String,
+    take_id: Option<String>,
+) -> serde_json::Value {
+    common::guard_command(
+        "copy_midi_take",
+        serde_json::json!({"ok": false, "error": "panic in command: copy_midi_take"}),
+        || midi::copy_midi_take(state.inner(), clip_id, take_id),
+    )
+}
+
+#[tauri::command(rename_all = "camelCase")]
 pub fn set_midi_take_role(
     state: State<'_, AppState>,
     clip_id: String,
@@ -321,6 +334,7 @@ pub fn set_midi_preview(
     gain_db: Option<f32>,
     timbre: Option<String>,
     polyphony: Option<u16>,
+    channels: Option<u16>,
 ) -> crate::models::TimelineStatePayload {
     common::guard_command(
         "set_midi_preview",
@@ -334,6 +348,7 @@ pub fn set_midi_preview(
                 gain_db,
                 timbre,
                 polyphony,
+                channels,
             )
         },
     )
