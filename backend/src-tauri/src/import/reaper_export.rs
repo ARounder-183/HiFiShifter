@@ -104,20 +104,22 @@ fn audio_source(take: &ClipTake, section: Option<(i32, f64, f64)>) -> ReaperSour
 }
 
 fn midi_source(take: &ClipTake, bpm: f64) -> ReaperSource {
-    const PPQ: u32 = 960;
-
+    let data = take.midi_take.as_ref();
+    let ppq = data
+        .map(|data| data.ticks_per_beat.max(1) as u32)
+        .unwrap_or(960)
+        .clamp(24, 32767);
     let owned_notes;
-    let notes: &[hifishifter_kernel::midi_import::MidiNoteEvent] =
-        if let Some(data) = take.midi_take.as_ref() {
-            owned_notes = if data.is_pitch_reference() {
-                data.baked_notes()
-            } else {
-                data.notes.clone()
-            };
-            owned_notes.as_slice()
+    let notes: &[hifishifter_kernel::midi_import::MidiNoteEvent] = if let Some(data) = data {
+        owned_notes = if data.is_pitch_reference() {
+            data.baked_notes()
         } else {
-            take.midi_note_data.as_deref().unwrap_or(&[])
+            data.notes.clone()
         };
+        owned_notes.as_slice()
+    } else {
+        take.midi_note_data.as_deref().unwrap_or(&[])
+    };
     let mut events: Vec<ReaperMidiEvent> = Vec::new();
     let mut raw_events: Vec<(u64, u8, u8, u8)> = Vec::new();
 
@@ -126,12 +128,62 @@ fn midi_source(take: &ClipTake, bpm: f64) -> ReaperSource {
         let velocity = note.velocity;
         let channel = note.channel.min(15);
         let start_tick =
-            (note.start_sec.max(0.0) * PPQ as f64 * bpm.max(1.0) / 60.0).round() as u64;
-        let end_tick = ((note.end_sec.max(note.start_sec) * PPQ as f64 * bpm.max(1.0) / 60.0)
+            (note.start_sec.max(0.0) * ppq as f64 * bpm.max(1.0) / 60.0).round() as u64;
+        let end_tick = ((note.end_sec.max(note.start_sec) * ppq as f64 * bpm.max(1.0) / 60.0)
             .round() as u64)
             .max(start_tick);
         raw_events.push((start_tick, 0x90 | channel, note_number, velocity));
         raw_events.push((end_tick, 0x80 | channel, note_number, 0));
+    }
+
+    // 【表情事件必须跟着走】CC/弯音/程序切换/触后是 MIDI 内容的一半；此前只写
+    // 音符，RPP 往返后所有表情都消失（用户听到的是“没有揉弦/踏板”的干声）。
+    if let Some(data) = data {
+        let tick_at = |sec: f64| -> u64 {
+            (sec.max(0.0) * ppq as f64 * bpm.max(1.0) / 60.0).round() as u64
+        };
+        for event in &data.expression {
+            let tick = tick_at(event.time_sec);
+            let (status, data1, data2) = match &event.kind {
+                hifishifter_kernel::midi_take::MidiExpressionKind::ControlChange {
+                    channel,
+                    controller,
+                    value,
+                } => (0xB0 | channel.min(&15), *controller & 0x7F, *value & 0x7F),
+                hifishifter_kernel::midi_take::MidiExpressionKind::PitchBend {
+                    channel,
+                    value,
+                } => {
+                    let raw = (*value as i32 + 8192).clamp(0, 16383) as u16;
+                    (
+                        0xE0 | channel.min(&15),
+                        (raw & 0x7F) as u8,
+                        ((raw >> 7) & 0x7F) as u8,
+                    )
+                }
+                hifishifter_kernel::midi_take::MidiExpressionKind::ProgramChange {
+                    channel,
+                    program,
+                } => (0xC0 | channel.min(&15), *program & 0x7F, 0),
+                hifishifter_kernel::midi_take::MidiExpressionKind::ChannelAftertouch {
+                    channel,
+                    value,
+                } => (0xD0 | channel.min(&15), *value & 0x7F, 0),
+                hifishifter_kernel::midi_take::MidiExpressionKind::PolyAftertouch {
+                    channel,
+                    key,
+                    value,
+                } => (
+                    0xA0 | channel.min(&15),
+                    *key & 0x7F,
+                    *value & 0x7F,
+                ),
+                // 3 字节 RPP E 行表达不了 SysEx/Meta；它们仍保留在 Take 里，
+                // 只是不写进这一类事件流（不伪造数据）。
+                _ => continue,
+            };
+            raw_events.push((tick, status, data1, data2));
+        }
     }
 
     raw_events.sort_by_key(|event| (event.0, event.1));
@@ -149,7 +201,7 @@ fn midi_source(take: &ClipTake, bpm: f64) -> ReaperSource {
     let mut source = ReaperSource::new();
     source.source_type = "MIDI".to_string();
     source.midi_source = Some(ReaperMidiSourceData {
-        ticks_per_qn: PPQ,
+        ticks_per_qn: ppq,
         events,
         igntempo: Some(ReaperIgnTempo {
             ignore_project: false,

@@ -4,6 +4,7 @@
 
 use crate::audio_utils::try_read_audio_header_only;
 use crate::midi_import::MidiNoteEvent;
+use hifishifter_kernel::midi_take::{MidiExpressionEvent, MidiExpressionKind};
 use crate::models::PitchRange;
 use crate::reaper_parser::{
     self, item_time_to_take_env_u, reaper_fade_auto_length_sec, reaper_fade_effective_length_sec,
@@ -2236,6 +2237,55 @@ fn reaper_midi_events_to_notes(
     notes
 }
 
+/// 把 REAPER MIDI 源里的 CC / 弯音 / 程序切换 / 触后事件转成表达式事件。
+///
+/// 时间用与音符完全相同的 delta-tick 累计与 BPM 换算；返回值仍在“源域绝对秒”
+/// 坐标系，调用方随后与音符一起应用 SOFFS / 倒放 / 首音对齐。
+fn reaper_midi_events_to_expression(
+    events: &[ReaperMidiEvent],
+    ticks_per_qn: u32,
+    bpm: f64,
+) -> Vec<MidiExpressionEvent> {
+    let mut out = Vec::new();
+    let mut cumulative_ticks: u64 = 0;
+    for event in events {
+        cumulative_ticks += event.tick_offset;
+        let channel = event.status & 0x0F;
+        let kind = match event.status & 0xF0 {
+            0xB0 => Some(MidiExpressionKind::ControlChange {
+                channel,
+                controller: event.data1,
+                value: event.data2,
+            }),
+            0xE0 => Some(MidiExpressionKind::PitchBend {
+                channel,
+                value: (((event.data2 as i16) << 7) | event.data1 as i16) - 8192,
+            }),
+            0xC0 => Some(MidiExpressionKind::ProgramChange {
+                channel,
+                program: event.data1,
+            }),
+            0xD0 => Some(MidiExpressionKind::ChannelAftertouch {
+                channel,
+                value: event.data1,
+            }),
+            0xA0 => Some(MidiExpressionKind::PolyAftertouch {
+                channel,
+                key: event.data1,
+                value: event.data2,
+            }),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            out.push(MidiExpressionEvent {
+                time_sec: midi_ticks_to_seconds(cumulative_ticks, ticks_per_qn, bpm),
+                kind,
+            });
+        }
+    }
+    out
+}
+
 fn process_midi_item(
     item: &ReaperItem,
     take: &ReaperTake,
@@ -2249,6 +2299,7 @@ fn process_midi_item(
     let bpm = resolve_midi_bpm(midi_source, project_bpm);
 
     let mut notes = reaper_midi_events_to_notes(&midi_source.events, midi_source.ticks_per_qn, bpm);
+    let mut expression = reaper_midi_events_to_expression(&midi_source.events, midi_source.ticks_per_qn, bpm);
 
     if notes.is_empty() {
         return;
@@ -2263,6 +2314,9 @@ fn process_midi_item(
     for note in &mut notes {
         note.start_sec -= soffs;
         note.end_sec -= soffs;
+    }
+    for event in &mut expression {
+        event.time_sec -= soffs;
     }
 
     let item_length = clamp_import_length(item.length);
@@ -2286,6 +2340,10 @@ fn process_midi_item(
                 .partial_cmp(&b.start_sec)
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
+        for event in &mut expression {
+            event.time_sec = (span - event.time_sec).clamp(0.0, span);
+        }
+        expression.retain(|event| event.time_sec >= 0.0 && event.time_sec <= span);
     }
 
     if notes.is_empty() {
@@ -2301,6 +2359,11 @@ fn process_midi_item(
         note.start_sec -= first_start;
         note.end_sec -= first_start;
     }
+    expression.retain(|event| event.time_sec >= first_start - 1e-9);
+    for event in &mut expression {
+        event.time_sec = (event.time_sec - first_start).max(0.0);
+    }
+    expression.sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
 
     let min_note = notes.iter().fold(127.0f32, |m, n| m.min(n.note));
     let max_note = notes.iter().fold(0.0f32, |m, n| m.max(n.note));
@@ -2373,13 +2436,19 @@ fn process_midi_item(
         extra_curves: None,
         extra_params: None,
         formant_morph: None,
-        midi_take: Some(
-            hifishifter_kernel::midi_take::MidiTakeData::from_legacy_notes(
+        midi_take: Some({
+            let mut data = hifishifter_kernel::midi_take::MidiTakeData::from_legacy_notes(
                 notes.clone(),
                 false,
                 "MIDI".to_string(),
-            ),
-        ),
+            );
+            data.expression = expression;
+            data.ticks_per_beat = midi_source.ticks_per_qn.min(u16::MAX as u32) as u16;
+            data.source_bpm = bpm;
+            data.length_sec = item_length * play_rate;
+            data.refresh_hash();
+            data
+        }),
         midi_note_data: Some(notes),
         midi_fill_gaps: false,
     });

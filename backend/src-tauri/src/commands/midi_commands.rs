@@ -201,6 +201,91 @@ pub fn import_midi_as_take(
 }
 
 #[tauri::command(rename_all = "camelCase")]
+pub fn get_midi_take(
+    state: State<'_, AppState>,
+    clip_id: String,
+    take_id: Option<String>,
+) -> serde_json::Value {
+    common::guard_command(
+        "get_midi_take",
+        serde_json::json!({"ok": false, "error": "panic in command: get_midi_take"}),
+        || midi::get_midi_take(state.inner(), clip_id, take_id),
+    )
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn edit_midi_take(
+    state: State<'_, AppState>,
+    clip_id: String,
+    take_id: Option<String>,
+    patch: serde_json::Value,
+) -> serde_json::Value {
+    common::guard_command(
+        "edit_midi_take",
+        serde_json::json!({"ok": false, "error": "panic in command: edit_midi_take"}),
+        || midi::edit_midi_take(state.inner(), clip_id, take_id, patch),
+    )
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn create_midi_clip(
+    state: State<'_, AppState>,
+    track_id: Option<String>,
+    start_sec: f64,
+    length_sec: f64,
+    name: String,
+    role: String,
+) -> crate::models::TimelineStatePayload {
+    common::guard_command(
+        "create_midi_clip",
+        common::timeline_error_payload("panic in command: create_midi_clip"),
+        || {
+            midi::create_midi_clip(
+                state.inner(),
+                track_id,
+                start_sec,
+                length_sec,
+                name,
+                role,
+            )
+        },
+    )
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn replace_midi_take(
+    state: State<'_, AppState>,
+    clip_id: String,
+    midi_path: String,
+    track_indices: Vec<usize>,
+    note_bpm_mode: Option<String>,
+    specified_bpm: Option<f64>,
+    import_midi_bpm_as_project: Option<bool>,
+    clipboard_guid: Option<String>,
+    close_leading_gap: Option<bool>,
+    multi_track_merge: Option<bool>,
+) -> crate::models::TimelineStatePayload {
+    common::guard_command(
+        "replace_midi_take",
+        common::timeline_error_payload("panic in command: replace_midi_take"),
+        || {
+            midi::replace_midi_take(
+                state.inner(),
+                clip_id,
+                midi_path,
+                track_indices,
+                note_bpm_mode,
+                specified_bpm,
+                import_midi_bpm_as_project,
+                clipboard_guid,
+                close_leading_gap,
+                multi_track_merge,
+            )
+        },
+    )
+}
+
+#[tauri::command(rename_all = "camelCase")]
 pub fn export_midi_take(
     state: State<'_, AppState>,
     clip_id: String,
@@ -234,10 +319,22 @@ pub fn set_midi_preview(
     take_id: Option<String>,
     enabled: bool,
     gain_db: Option<f32>,
+    timbre: Option<String>,
+    polyphony: Option<u16>,
 ) -> crate::models::TimelineStatePayload {
     common::guard_command(
         "set_midi_preview",
         common::timeline_error_payload("panic in command: set_midi_preview"),
-        || midi::set_midi_preview(state.inner(), clip_id, take_id, enabled, gain_db),
+        || {
+            midi::set_midi_preview(
+                state.inner(),
+                clip_id,
+                take_id,
+                enabled,
+                gain_db,
+                timbre,
+                polyphony,
+            )
+        },
     )
 }
