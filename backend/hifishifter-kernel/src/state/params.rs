@@ -1,0 +1,921 @@
+//! `TimelineState` 的 **参数线命令层**：linked param curves 的读写、区间裁剪、
+//! 拉伸重采样、clip ↔ root track 之间的提取/回写，以及旧版参数曲线的迁移。
+//!
+//! 【为什么单独一个文件】参数线是内核最热的编辑路径（三层模型与不变量见
+//! `docs/param-blocks.md`）。方法从 `model.rs` 的巨型 `impl` 块机械搬家而来
+//! —— 零行为变化；类型真值仍在 [`super::model`]。
+
+use super::model::*;
+
+impl TimelineState {
+    fn linked_param_frame_len(linked_params: &LinkedParamCurvesPayload) -> usize {
+        let mut frame_len = linked_params
+            .pitch_edit
+            .len()
+            .max(linked_params.tension_edit.len());
+        for curve in linked_params.extra_curves.values() {
+            frame_len = frame_len.max(curve.len());
+        }
+        frame_len.max(1)
+    }
+
+    fn clear_curve_range(
+        curve: &mut Vec<f32>,
+        required_len: usize,
+        start_frame: usize,
+        end_frame: usize,
+        default_value: f32,
+    ) {
+        if curve.len() < required_len {
+            curve.resize(required_len, default_value);
+        }
+        let start = start_frame.min(curve.len());
+        let end = end_frame.min(curve.len());
+        if start >= end {
+            return;
+        }
+        for value in &mut curve[start..end] {
+            *value = default_value;
+        }
+    }
+
+    fn write_curve_range(
+        curve: &mut Vec<f32>,
+        required_len: usize,
+        start_frame: usize,
+        values: &[f32],
+        default_value: f32,
+    ) {
+        if curve.len() < required_len {
+            curve.resize(required_len, default_value);
+        }
+        for (offset, value) in values.iter().copied().enumerate() {
+            let idx = start_frame.saturating_add(offset);
+            if idx >= curve.len() {
+                break;
+            }
+            curve[idx] = value;
+        }
+    }
+
+    pub fn extract_linked_params_from_root_range(
+        &mut self,
+        root_track_id: &str,
+        start_sec: f64,
+        length_sec: f64,
+    ) -> Option<LinkedParamCurvesPayload> {
+        self.ensure_params_for_root(root_track_id);
+        let frame_period_ms = self.frame_period_ms().max(0.1);
+        // 【抽取用**定位**窗口】搬走的就是这个片段自己的那几帧 —— 与组装侧写入的
+        // 窗口逐帧相同。用覆盖窗口会多带一帧邻居的数据，粘贴后变成 1 帧串音。
+        let (start_frame, end_frame) =
+            crate::frame_grid::clip_frame_window(start_sec, length_sec, frame_period_ms);
+        let kind = self.root_track_kind(root_track_id);
+        let entry = self.params_by_root_track.get(root_track_id)?;
+
+        // ⚠ 必须用带填充的切片，禁止 `get(start..end)`：
+        // extra_curves 不是工程长度 —— set_param_frames 只把它增长到最后一次
+        // 写入的帧，`ensure_params_for_root` 也不补齐它们。因此当剪辑范围
+        // 超出曲线数组末尾（即剪辑包含该参数的最后一个有效点、其后全是
+        // 默认值）时，`get()` 返回 None → 提取出空曲线 → 移动/复制时旧范围
+        // 被清除而新范围什么都没写，用户数据被整体销毁（表现为"被初始化"）。
+        // pitch/tension 始终保持工程长度所以未受影响；这里统一改为
+        // 不足处补参考值（pitch/tension 补 0，extra 补参数默认值）。
+        let frame_count = end_frame.saturating_sub(start_frame);
+        // 【T11：搬的是**编辑**，不是显示数组】显示数组里未编辑的帧等于 pitch_orig，
+        // 直接整段搬走会把**旧的**原始值带到新位置（用户看到"移动之后原始线还是旧的"）。
+        // 先提取编辑曲线，再按"未编辑 = 默认值"渲染成 payload，接收侧才有机会用
+        // **目标位置自己的**原始值填满那些帧。
+        let edits = crate::editor::param_edit::extract_edit_curves(entry);
+        let dense = |key: &str, pad_value: f32| -> Vec<f32> {
+            let mut values = vec![pad_value; frame_count];
+            if let Some(curve) = edits.get(key) {
+                for (offset, value) in values.iter_mut().enumerate() {
+                    if let Some(sample) = curve.value_at((start_frame + offset) as f64, key) {
+                        *value = sample;
+                    }
+                }
+            }
+            values
+        };
+        let pitch_edit = if entry.pitch_edit_user_modified {
+            dense("pitch_edit", 0.0)
+        } else {
+            Vec::new()
+        };
+        let tension_edit = dense("tension_edit", 0.0);
+        let extra_curves = entry
+            .extra_curves
+            .keys()
+            .map(|param| {
+                let key = format!("extra:{param}");
+                let default_value =
+                    crate::renderer::common_params::automation_curve_pad_value(kind, param);
+                (param.clone(), dense(&key, default_value))
+            })
+            .collect();
+
+        Some(LinkedParamCurvesPayload {
+            frame_period_ms,
+            pitch_edit,
+            tension_edit,
+            extra_curves,
+        })
+    }
+
+    pub(super) fn clear_linked_params_in_root_range(
+        &mut self,
+        root_track_id: &str,
+        start_sec: f64,
+        length_sec: f64,
+        clear_pitch: bool,
+        extra_curve_keys: Option<&[String]>,
+    ) {
+        self.ensure_params_for_root(root_track_id);
+        let frame_period_ms = self.frame_period_ms().max(0.1);
+        // 【清空用**覆盖**窗口】宁可多清一帧，也不能留下片段自己最后一帧的残渣
+        // （用户看到的是"移动之后旧位置还有一小截曲线删不掉"）。见
+        // `frame_grid::clip_frame_cover` 的说明：覆盖终点与定位终点会各差一帧。
+        let (start_frame, end_frame) =
+            crate::frame_grid::clip_frame_cover(start_sec, length_sec, frame_period_ms);
+        let kind = self.root_track_kind(root_track_id);
+        let Some(entry) = self.params_by_root_track.get_mut(root_track_id) else {
+            return;
+        };
+
+        let required_len = entry.pitch_edit.len().max(end_frame);
+        if clear_pitch {
+            Self::clear_curve_range(
+                &mut entry.pitch_edit,
+                required_len,
+                start_frame,
+                end_frame,
+                0.0,
+            );
+        }
+        Self::clear_curve_range(
+            &mut entry.tension_edit,
+            required_len,
+            start_frame,
+            end_frame,
+            0.0,
+        );
+
+        let keys = extra_curve_keys
+            .map(|keys| keys.to_vec())
+            .unwrap_or_else(|| entry.extra_curves.keys().cloned().collect());
+        for key in keys {
+            let default_value =
+                crate::renderer::common_params::automation_curve_pad_value(kind, &key);
+            let curve = entry
+                .extra_curves
+                .entry(key)
+                .or_insert_with(|| vec![default_value; required_len]);
+            Self::clear_curve_range(curve, required_len, start_frame, end_frame, default_value);
+        }
+
+        if clear_pitch {
+            entry.pitch_edit_user_modified = entry.pitch_edit.iter().any(|value| *value > 0.0);
+        }
+    }
+
+    pub fn apply_linked_params_to_root_range(
+        &mut self,
+        root_track_id: &str,
+        start_sec: f64,
+        linked_params: &LinkedParamCurvesPayload,
+    ) {
+        self.ensure_params_for_root(root_track_id);
+        let frame_period_ms = self.frame_period_ms().max(0.1);
+        // 与 `extract_linked_params_from_root_range` 的起点同一算式：抽取与写回
+        // 必须落在同一个帧号上，否则"移动片段"会把参数线整体挪一帧。
+        let start_frame = crate::frame_grid::frame_at_time(start_sec, frame_period_ms);
+        let frame_len = Self::linked_param_frame_len(linked_params);
+        let end_frame = start_frame.saturating_add(frame_len);
+        let kind = self.root_track_kind(root_track_id);
+        let has_pitch = !linked_params.pitch_edit.is_empty();
+
+        // 粘贴/导入带 pitch_edit 的曲线时，目标根轨道必须进入合成模式，
+        // 否则后续异步 pitch_orig 分析会跳过该轨道，声码器也会直接返回原声。
+        if has_pitch {
+            if let Some(track) = self
+                .tracks
+                .iter_mut()
+                .find(|track| track.id == root_track_id)
+            {
+                track.compose_enabled = true;
+            }
+        }
+
+        let target_existing_keys = self
+            .params_by_root_track
+            .get(root_track_id)
+            .map(|entry| entry.extra_curves.keys().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+
+        let Some(entry) = self.params_by_root_track.get_mut(root_track_id) else {
+            return;
+        };
+
+        let required_len = entry.pitch_edit.len().max(end_frame);
+        if has_pitch {
+            // 先清空目标窗口，再只写 payload 中的显式目标；0 保持 0。
+            // 未编辑帧的显示回退由读取侧按 pitch_orig 完成。
+            Self::clear_curve_range(
+                &mut entry.pitch_edit,
+                required_len,
+                start_frame,
+                end_frame,
+                0.0,
+            );
+        }
+        Self::clear_curve_range(
+            &mut entry.tension_edit,
+            required_len,
+            start_frame,
+            end_frame,
+            0.0,
+        );
+        if has_pitch {
+            Self::write_curve_range(
+                &mut entry.pitch_edit,
+                required_len,
+                start_frame,
+                &linked_params.pitch_edit,
+                0.0,
+            );
+            entry.pitch_edit_user_modified = entry.pitch_edit.iter().any(|value| *value > 0.0);
+        }
+        Self::write_curve_range(
+            &mut entry.tension_edit,
+            required_len,
+            start_frame,
+            &linked_params.tension_edit,
+            0.0,
+        );
+
+        let mut all_keys = target_existing_keys;
+        for key in linked_params.extra_curves.keys() {
+            if !all_keys.iter().any(|existing| existing == key) {
+                all_keys.push(key.clone());
+            }
+        }
+        for key in &all_keys {
+            let default_value =
+                crate::renderer::common_params::automation_curve_pad_value(kind, key);
+            let curve = entry
+                .extra_curves
+                .entry(key.clone())
+                .or_insert_with(|| vec![default_value; required_len]);
+            Self::clear_curve_range(curve, required_len, start_frame, end_frame, default_value);
+        }
+        for (key, values) in &linked_params.extra_curves {
+            let default_value =
+                crate::renderer::common_params::automation_curve_pad_value(kind, key);
+            let curve = entry
+                .extra_curves
+                .entry(key.clone())
+                .or_insert_with(|| vec![default_value; required_len]);
+            Self::write_curve_range(curve, required_len, start_frame, values, default_value);
+        }
+
+        if has_pitch {
+            entry.pitch_edit_user_modified = true;
+        }
+    }
+
+    pub fn extract_clip_linked_params(
+        &mut self,
+        clip_id: &str,
+    ) -> Option<LinkedParamCurvesPayload> {
+        let clip = self.clips.iter().find(|clip| clip.id == clip_id)?;
+        let root_track_id = self.resolve_root_track_id(&clip.track_id)?;
+        self.extract_linked_params_from_root_range(&root_track_id, clip.start_sec, clip.length_sec)
+    }
+
+    pub fn apply_linked_params_to_clip(
+        &mut self,
+        clip_id: &str,
+        linked_params: &LinkedParamCurvesPayload,
+    ) -> bool {
+        let Some(clip) = self.clips.iter().find(|clip| clip.id == clip_id) else {
+            return false;
+        };
+        let Some(root_track_id) = self.resolve_root_track_id(&clip.track_id) else {
+            return false;
+        };
+        self.apply_linked_params_to_root_range(&root_track_id, clip.start_sec, linked_params);
+        true
+    }
+
+    /// 把旧范围内的曲线段取出（不足处补 pad 值），与 get_param_frames 的
+    /// 越界回退语义一致。
+    fn curve_slice(curve: &[f32], start: usize, count: usize, pad: f32) -> Vec<f32> {
+        let mut out = Vec::with_capacity(count);
+        for offset in 0..count {
+            out.push(
+                curve
+                    .get(start.saturating_add(offset))
+                    .copied()
+                    .unwrap_or(pad),
+            );
+        }
+        out
+    }
+
+    /// 线性时域重采样。`pitch_zero_semantics` 时 0 视为"无声帧"，
+    /// 不跨 0 插值（与前端旧 stretchLinkedParams 的行为逐位一致）。
+    fn resample_curve(values: &[f32], target_len: usize, pitch_zero_semantics: bool) -> Vec<f32> {
+        let mut out = vec![0.0f32; target_len];
+        if values.is_empty() || target_len == 0 {
+            return out;
+        }
+        let old_max_idx = values.len() - 1;
+        let new_max_idx: f32 = if target_len > 1 {
+            (target_len - 1) as f32
+        } else {
+            1.0
+        };
+        let ratio = old_max_idx as f32 / new_max_idx;
+        for (i, slot) in out.iter_mut().enumerate() {
+            let old_idxf = i as f32 * ratio;
+            let lo = (old_idxf as usize).min(old_max_idx);
+            let hi = if lo < old_max_idx {
+                lo + 1
+            } else {
+                old_max_idx
+            };
+            let frac = old_idxf - lo as f32;
+            let lo_val = values[lo];
+            let hi_val = values[hi];
+            *slot = if pitch_zero_semantics {
+                if lo_val == 0.0 {
+                    // lo 无声 ⇒ 结果无声（与 hi 同时无声的分支合并：二者等价）。
+                    0.0
+                } else if hi_val == 0.0 {
+                    if frac < 0.5 {
+                        lo_val
+                    } else {
+                        0.0
+                    }
+                } else {
+                    lo_val + (hi_val - lo_val) * frac
+                }
+            } else {
+                lo_val + (hi_val - lo_val) * frac
+            };
+        }
+        out
+    }
+
+    /// 计算"旧范围中不被任何新范围覆盖"的帧段（闭区间），用于恢复参考值。
+    /// 与前端旧 subtractIntervals 的批量语义一致：先写全部新范围，再恢复
+    /// 未被覆盖的旧帧，避免相邻剪辑的恢复互相擦除新写入的值。
+    fn uncovered_old_segments(mappings: &[(usize, usize, usize, usize)]) -> Vec<(usize, usize)> {
+        // (old_start, old_count, new_start, new_count)
+        let mut segments: Vec<(usize, usize)> = Vec::new();
+        for &(old_start, old_count, _, _) in mappings {
+            let old_end = old_start.saturating_add(old_count).saturating_sub(1);
+            let mut excluded: Vec<(usize, usize)> = mappings
+                .iter()
+                .map(|&(_, _, new_start, new_count)| {
+                    (
+                        new_start,
+                        new_start.saturating_add(new_count).saturating_sub(1),
+                    )
+                })
+                .filter(|&(s, e)| e >= old_start && s <= old_end)
+                .collect();
+            excluded.sort_unstable();
+            let mut cursor = old_start;
+            for (s, e) in excluded {
+                if cursor > old_end {
+                    break;
+                }
+                if s > cursor {
+                    let end = (s - 1).min(old_end);
+                    if end >= cursor {
+                        segments.push((cursor, end));
+                    }
+                }
+                cursor = cursor.max(e.saturating_add(1));
+            }
+            if cursor <= old_end {
+                segments.push((cursor, old_end));
+            }
+        }
+        segments
+    }
+
+    /// "锁定参数线"：剪辑拉伸后把旧范围内的参数曲线时域映射到新范围。
+    ///
+    /// 支持该剪辑范围涉及到的**所有**参数曲线——无论参数是否在 UI 中被
+    /// 激活、是否有描述符、是否已有用户数据：
+    /// - `pitch`：仅当用户手动编辑过时映射（否则由后端按剪辑几何重建）；
+    /// - `tension`：始终映射；
+    /// - `extra_curves`：映射所有已存在的曲线（volume/pan/气声/子轨道偏移等）。
+    ///
+    /// 批量语义：先写全部新范围，再把不被任何新范围覆盖的旧范围帧恢复为
+    /// 参考值（pitch → pitch_orig；tension/extra → 参数默认值）。
+    pub fn stretch_linked_params_in_root_range(
+        &mut self,
+        root_track_id: &str,
+        mappings: &[StretchLinkedRangeSec],
+    ) {
+        if mappings.is_empty() {
+            return;
+        }
+        self.ensure_params_for_root(root_track_id);
+        let fp = self.frame_period_ms().max(0.1);
+
+        // 秒 → 帧；跳过几何没有变化的映射。
+        let mut frame_mappings: Vec<(usize, usize, usize, usize)> = Vec::new();
+        for m in mappings {
+            let (old_start_sec, old_len, new_start_sec, new_len) = (
+                m.old_start_sec,
+                m.old_length_sec,
+                m.new_start_sec,
+                m.new_length_sec,
+            );
+            if !old_len.is_finite() || !new_len.is_finite() {
+                continue;
+            }
+            let old_start = (old_start_sec.max(0.0) * 1000.0 / fp).round() as usize;
+            let old_end =
+                ((old_start_sec.max(0.0) + old_len.max(0.0)) * 1000.0 / fp).round() as usize;
+            let new_start = (new_start_sec.max(0.0) * 1000.0 / fp).round() as usize;
+            let new_end =
+                ((new_start_sec.max(0.0) + new_len.max(0.0)) * 1000.0 / fp).round() as usize;
+            let old_count = old_end.saturating_sub(old_start).max(1);
+            let new_count = new_end.saturating_sub(new_start).max(1);
+            if old_start == new_start && old_count == new_count {
+                continue;
+            }
+            frame_mappings.push((old_start, old_count, new_start, new_count));
+        }
+        if frame_mappings.is_empty() {
+            return;
+        }
+
+        let max_new_end = frame_mappings
+            .iter()
+            .map(|&(_, _, new_start, new_count)| new_start.saturating_add(new_count))
+            .max()
+            .unwrap_or(0);
+        let kind = self.root_track_kind(root_track_id);
+        let pitch_user_modified = self
+            .params_by_root_track
+            .get(root_track_id)
+            .map(|entry| entry.pitch_edit_user_modified)
+            .unwrap_or(false);
+
+        let Some(entry) = self.params_by_root_track.get_mut(root_track_id) else {
+            return;
+        };
+
+        // 写入前先取出旧范围快照，避免写/读互相覆盖。
+        // 【T11：重采样的是**编辑层**】显示数组里未编辑的帧等于旧 `pitch_orig`；
+        // 把它一起重采样会把旧原始值拉到新位置。这里只取编辑，未编辑帧留 0。
+        let pitch_sources: Vec<Vec<f32>> = if pitch_user_modified {
+            let edits = crate::editor::param_edit::extract_edit_curves(entry);
+            frame_mappings
+                .iter()
+                .map(|&(old_start, old_count, _, _)| {
+                    let mut values = vec![0.0; old_count];
+                    if let Some(curve) = edits.get("pitch_edit") {
+                        for (offset, value) in values.iter_mut().enumerate() {
+                            if let Some(sample) =
+                                curve.value_at((old_start + offset) as f64, "pitch_edit")
+                            {
+                                *value = sample;
+                            }
+                        }
+                    }
+                    values
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let tension_sources: Vec<Vec<f32>> = frame_mappings
+            .iter()
+            .map(|&(old_start, old_count, _, _)| {
+                Self::curve_slice(&entry.tension_edit, old_start, old_count, 0.0)
+            })
+            .collect();
+        let extra_keys: Vec<String> = entry.extra_curves.keys().cloned().collect();
+        let extra_sources: Vec<(String, f32, Vec<Vec<f32>>)> = extra_keys
+            .iter()
+            .map(|key| {
+                let default_value =
+                    crate::renderer::common_params::automation_curve_pad_value(kind, key);
+                let slices = frame_mappings
+                    .iter()
+                    .map(|&(old_start, old_count, _, _)| {
+                        entry
+                            .extra_curves
+                            .get(key)
+                            .map(|curve| {
+                                Self::curve_slice(curve, old_start, old_count, default_value)
+                            })
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                (key.clone(), default_value, slices)
+            })
+            .collect();
+
+        let required_len = entry
+            .pitch_edit
+            .len()
+            .max(entry.tension_edit.len())
+            .max(max_new_end);
+
+        // 写入阶段：先把所有新范围写满，恢复阶段才不会擦掉新值。
+        if pitch_user_modified {
+            if entry.pitch_edit.len() < required_len {
+                entry.pitch_edit.resize(required_len, 0.0);
+            }
+            for (slice, &(.., new_start, new_count)) in
+                pitch_sources.iter().zip(frame_mappings.iter())
+            {
+                let values = Self::resample_curve(slice, new_count, true);
+                for (offset, value) in values.into_iter().enumerate() {
+                    entry.pitch_edit[new_start.saturating_add(offset)] = value;
+                }
+            }
+        }
+        if entry.tension_edit.len() < required_len {
+            entry.tension_edit.resize(required_len, 0.0);
+        }
+        for (slice, &(.., new_start, new_count)) in
+            tension_sources.iter().zip(frame_mappings.iter())
+        {
+            let values = Self::resample_curve(slice, new_count, false);
+            for (offset, value) in values.into_iter().enumerate() {
+                entry.tension_edit[new_start.saturating_add(offset)] = value;
+            }
+        }
+        for (key, default_value, slices) in &extra_sources {
+            let curve = entry
+                .extra_curves
+                .entry(key.clone())
+                .or_insert_with(|| vec![*default_value; required_len]);
+            if curve.len() < required_len {
+                curve.resize(required_len, *default_value);
+            }
+            // `dyn` 的 `-1` 是「沿用原声」哨兵而非数值：通用线性重采样会在它与
+            // 真实目标电平之间插出一串负数 / 近 0 的中间值，被增益语义读成
+            // "压平到静音"（详见 `resample_dyn_curve` 的说明）。两条路径在
+            // "两端都是显式目标"时逐值相同，只在跨越哨兵处分叉。
+            let is_dyn = key == crate::renderer::common_params::DYN_PARAM_ID;
+            for (slice, &(.., new_start, new_count)) in slices.iter().zip(frame_mappings.iter()) {
+                let values = if is_dyn {
+                    crate::renderer::common_params::resample_dyn_curve(slice, new_count)
+                } else {
+                    Self::resample_curve(slice, new_count, false)
+                };
+                for (offset, value) in values.into_iter().enumerate() {
+                    curve[new_start.saturating_add(offset)] = value;
+                }
+            }
+        }
+
+        // 新范围里"没有编辑"的帧取**目标位置**这一代分析出的原始值。
+        if pitch_user_modified {
+            let original = entry.pitch_orig.clone();
+            for &(_, _, new_start, new_count) in &frame_mappings {
+                for offset in 0..new_count {
+                    let idx = new_start.saturating_add(offset);
+                    if idx >= entry.pitch_edit.len() {
+                        break;
+                    }
+                    if entry.pitch_edit[idx] == 0.0 {
+                        if let Some(value) = original.get(idx).copied() {
+                            entry.pitch_edit[idx] = value;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 恢复阶段：旧范围中不被任何新范围覆盖的帧还原为参考值。
+        let segments = Self::uncovered_old_segments(&frame_mappings);
+        if pitch_user_modified {
+            for (start, end) in &segments {
+                for idx in *start..=*end {
+                    if idx >= entry.pitch_edit.len() {
+                        break;
+                    }
+                    entry.pitch_edit[idx] = entry.pitch_orig.get(idx).copied().unwrap_or(0.0);
+                }
+            }
+        }
+        for (start, end) in &segments {
+            for idx in *start..=(*end).min(entry.tension_edit.len().saturating_sub(1)) {
+                entry.tension_edit[idx] = 0.0;
+            }
+        }
+        for (key, default_value, _) in &extra_sources {
+            if let Some(curve) = entry.extra_curves.get_mut(key) {
+                for (start, end) in &segments {
+                    for idx in *start..=(*end).min(curve.len().saturating_sub(1)) {
+                        curve[idx] = *default_value;
+                    }
+                }
+            }
+        }
+
+        // 与 restore_param_frames 一致：恢复后重算用户编辑标记。
+        if pitch_user_modified {
+            let len = entry.pitch_orig.len().min(entry.pitch_edit.len());
+            let mut modified = false;
+            for i in 0..len {
+                let o = entry.pitch_orig[i];
+                let e = entry.pitch_edit[i];
+                if (e.is_finite() && e > 0.0)
+                    && (!(o.is_finite() && o > 0.0) || (e - o).abs() > 1e-3)
+                {
+                    modified = true;
+                    break;
+                }
+            }
+            entry.pitch_edit_user_modified = modified;
+        }
+
+        // 与 apply_linked_params_to_root_range 一致：写入了用户 pitch 数据时，
+        // 根轨道必须处于合成模式，否则曲线不会参与渲染。
+        if pitch_user_modified {
+            if let Some(track) = self
+                .tracks
+                .iter_mut()
+                .find(|track| track.id == root_track_id)
+            {
+                track.compose_enabled = true;
+            }
+        }
+    }
+
+    pub fn target_param_frames(&self, frame_period_ms: f64) -> usize {
+        let fp = frame_period_ms.max(0.1);
+        let sec = self.project_duration_sec();
+        let frames = (sec * 1000.0 / fp).ceil();
+        if !(frames.is_finite() && frames > 0.0) {
+            return 1;
+        }
+        (frames as usize).max(1)
+    }
+
+    pub fn ensure_params_for_root(&mut self, root_track_id: &str) {
+        let fp = self.frame_period_ms();
+        let target = self.target_param_frames(fp);
+
+        // Calculate expected cache key to detect when timeline changed
+        let expected_key = crate::pitch_analysis::build_root_pitch_key(self, root_track_id);
+
+        let entry = self
+            .params_by_root_track
+            .entry(root_track_id.to_string())
+            .or_insert_with(|| TrackParamsState {
+                frame_period_ms: fp,
+                ..TrackParamsState::default()
+            });
+
+        // 旧工程使用算法专有的 `hifigan_volume`；统一迁移到共通 `volume`，
+        // 保证切换算法时曲线仍然生效。
+        Self::migrate_legacy_common_curves_in_entry(entry);
+
+        entry.frame_period_ms = fp;
+
+        // 【缓存失效 ≠ 用户数据消失】这里此前把 `pitch_orig` 与 `pitch_edit` 一起清空。
+        // 而"键变了"只说明**我们手上的原线可能是旧的**，不说明用户画的那条线无效：
+        // 键会因为一次素材重发布、一次采样率变化、甚至一次会话重建而变。清空之后，
+        // 用户看到的是自己的曲线凭空消失，随后被重新分析的结果覆盖回一条**不一样**的
+        // 曲线 —— 一次可见的闪烁 + 一次数据丢失。
+        //
+        // 现在只把键置 None（下次组装会重算），曲线原样保留：绘制侧按 `pitch_orig_key`
+        // 是否为空决定透明度，重分析完成后被**更完整**的值替换。纪律：同一条根的
+        // `pitch_edit` 只允许被"更完整"的值替换，不允许被空值替换。
+        let key_changed = entry.pitch_orig_key.as_deref() != Some(&expected_key);
+
+        if key_changed && entry.pitch_orig_key.is_some() {
+            entry.pitch_orig_key = None;
+
+            if crate::log_policy::probes_enabled() {
+                log::warn!(
+                    "state: [INVALIDATE] invalidated the original-pitch cache key for root_track={} (key changed, curves preserved, user_modified={})",
+                    root_track_id, entry.pitch_edit_user_modified
+                );
+            }
+        }
+
+        /// 只增长、**绝不截断**。
+        ///
+        /// 【为什么必须去掉截断】数组长度是**存储**，工程时长是**几何**。让几何去裁剪
+        /// 数据，等于"把最后一个 clip 往左拖一格，整条轨的参数线就短一格" —— 而那条
+        /// 线是用户画的东西，不是可以随窗口变小的缓存。
+        ///
+        /// 【它为什么会命中"编辑 clip 就重置"】`target` 来自 `project_duration_sec()`，
+        /// 而把最后一个 clip 左移 / 裁短都会让它变小 ⇒ `pitch_edit` / `tension_edit` /
+        /// 所有 `extra_curves` 一起被截断，且**移回去也补不回来**（只补 `fill`）。
+        ///
+        /// 【渲染窗口怎么办】裁剪是**读取方**的事：合成只看它需要的那一段。存储保持
+        /// 单调，才可能让"改回去"恢复原样。
+        #[allow(clippy::ptr_arg)]
+        fn resize_curve(v: &mut Vec<f32>, target: usize, fill: f32) {
+            if v.len() < target {
+                v.extend(std::iter::repeat_n(fill, target - v.len()));
+            }
+        }
+
+        /// 分析产物的缩放：**两端都裁**，长度恒等于本轮窗口。
+        #[allow(clippy::ptr_arg)]
+        fn resize_exact(v: &mut Vec<f32>, target: usize, fill: f32) {
+            if v.len() < target {
+                v.extend(std::iter::repeat_n(fill, target - v.len()));
+            } else if v.len() > target {
+                v.truncate(target);
+            }
+        }
+
+        // 【为什么分析产物与用户曲线用两种缩放】`*_orig` 是**缓存**（分析结果），
+        // 它的长度必须等于本轮窗口 —— 分析调度与门禁都按 `pitch_orig.len() == target`
+        // 判"是否最新"，截断与补零都是正确语义。
+        //
+        // `*_edit` 是**用户数据**，只能增长（见 `resize_curve` 的说明）。
+        resize_exact(&mut entry.pitch_orig, target, 0.0);
+        resize_curve(&mut entry.pitch_edit, target, 0.0);
+        resize_exact(&mut entry.tension_orig, target, 0.0);
+        resize_curve(&mut entry.tension_edit, target, 0.0);
+
+        // 一次性把旧格式的“pitch_edit = pitch_orig 全量副本”规整为稀疏 0 哨兵。
+        // 0 = 没有用户目标，读取/渲染回退到 pitch_orig；非零才是显式编辑。
+        let len = entry.pitch_orig.len().min(entry.pitch_edit.len());
+        for i in 0..len {
+            let e = entry.pitch_edit[i];
+            let o = entry.pitch_orig[i];
+            if !e.is_finite() || e <= 0.0 || (o.is_finite() && o > 0.0 && (e - o).abs() <= 1e-3) {
+                entry.pitch_edit[i] = 0.0;
+            }
+        }
+        entry.pitch_edit_user_modified = entry.pitch_edit.iter().any(|value| *value > 0.0);
+    }
+
+    fn migrate_legacy_common_curves_in_entry(entry: &mut TrackParamsState) {
+        // `hifigan_volume` → 共通 `volume`。
+        if !entry.extra_curves.contains_key("volume") {
+            if let Some(legacy) = entry.extra_curves.remove("hifigan_volume") {
+                entry.extra_curves.insert("volume".to_string(), legacy);
+            }
+        } else {
+            // 已存在共通曲线时，旧键不再参与渲染，直接移除避免缓存键重复计算。
+            entry.extra_curves.remove("hifigan_volume");
+        }
+        // 旧 VocalShifter 导入曾把 `dyn_orig` / `dyn_edit` 两条曲线直接写进
+        // extra_curves。现在动态由 `dyn`（目标电平）+ 后台分析出的原声基线表达，
+        // 那两个旧键已无任何消费点 —— 必须删除，否则它们会继续占着
+        // `extra_curves` 的键位（污染渲染缓存键，并让参数下拉多出两个幽灵参数）。
+        // 数值本身没有丢失：导入时已按 `volume × dyn_edit/dyn_orig` 折算进
+        // `volume` 曲线，响度不变。
+        entry.extra_curves.remove("dyn_edit");
+        entry.extra_curves.remove("dyn_orig");
+    }
+
+    /// 工程加载/导入时执行参数迁移：
+    /// 旧版 NSF-HiFiGAN 的 `hifigan_volume` 曲线统一迁移到共通 `volume` 曲线。
+    pub fn migrate_legacy_common_param_curves(&mut self) {
+        for entry in self.params_by_root_track.values_mut() {
+            Self::migrate_legacy_common_curves_in_entry(entry);
+        }
+        for clip in &mut self.clips {
+            if let Some(curves) = clip.extra_curves.as_mut() {
+                if !curves.contains_key("volume") {
+                    if let Some(legacy) = curves.remove("hifigan_volume") {
+                        curves.insert("volume".to_string(), legacy);
+                    }
+                } else {
+                    curves.remove("hifigan_volume");
+                }
+                // 与轨道级同理：clip 级覆盖里的旧 dyn 键一并清除。
+                curves.remove("dyn_edit");
+                curves.remove("dyn_orig");
+            }
+        }
+    }
+
+    /// 旧工程迁移：曲线非默认却未开「气声分离」时，自动置位开关。
+    ///
+    /// # 为什么需要这一步
+    /// 在本次参数对齐之前，张力是**渲染后处理**，与 HNSEP 无关
+    /// （`ensure_hifigan_tension_cache` 独立于 `breath_enabled` 调用）。
+    /// 也就是说：**旧版即使开关关闭，张力曲线也照常生效**。
+    ///
+    /// 而现在张力改成了 Rd 声门模型（只重塑谐波支），必须经由分离；
+    /// 且开关关闭时曲线会被剥离、彻底不参与合成（见
+    /// `pitch_editing::gate_separation_curves`）。若不迁移，
+    /// 那些「画了张力但没开开关」的工程会**静默失去张力效果** ——
+    /// 用户会以为工程坏了。
+    ///
+    /// # 判据
+    /// 曲线**偏离默认值**才算"用户真的编辑过"：
+    /// - `hifigan_tension` 默认 `0.0`
+    /// - `hifigan_growl` 默认 `0.0`
+    /// - `breath_gain` 默认 `1.0`
+    ///
+    /// 刻意不用"曲线是否存在"作为判据：空曲线与全默认值曲线语义等价，
+    /// 按存在性判断会让仅被物化过、实际未编辑的曲线也触发开关，
+    /// 从而无端产生一次 HNSEP 分离开销。
+    ///
+    /// 开关**已开启**时不做任何事（保持用户既有选择）。
+    /// 非有限值（NaN/Inf）不算偏离，与 `TENSION_ACTIVE_EPSILON` 的口径一致。
+    ///
+    /// # 必须只跑一次（`project_file_version` 门控）
+    /// 本迁移是"把旧工程的开关打开"，而**不是**"保证开关是打开的"。
+    /// 二者差别在于：用户可以在打开旧工程后**手动关掉**开关 —— 那是合法且被
+    /// 设计支持的（关掉后曲线仍保留，只是不参与合成）。若每次打开工程都重跑，
+    /// 这个手动选择会在下次打开时被静默改回"开"，张力又出现、音频又变化。
+    ///
+    /// 因此仅在 `project_file_version < 6`（引入本开关语义的版本）时执行；
+    /// 工程一旦以 v6 保存，开关状态就完全由用户决定。
+    /// **不要**改用"开关键是否存在"判断：旧工程里用户把开关关掉时该键同样
+    /// 存在且为 0.0，而那恰是本迁移需要覆盖的情形。
+    pub fn migrate_legacy_breath_separation(&mut self, project_file_version: u32) {
+        use crate::pitch_editing::extra_param_enabled;
+
+        // v6 起开关状态由用户全权决定，不再迁移（见上方 one-shot 说明）。
+        if project_file_version >= 6 {
+            return;
+        }
+
+        /// 曲线是否偏离默认值（全区间）。非有限值不参与判定。
+        ///
+        /// 阈值用与其余"曲线是否生效"判定一致的 `TENSION_ACTIVE_EPSILON`（1e-3），
+        /// **不是** `f32::EPSILON`（1.19e-7）：后者会把肉眼不可见、且按全codebase
+        /// 口径都算"未编辑"的极小值也判为偏离，从而无端打开开关、触发一次
+        /// 昂贵的 HNSEP 渲染并改变音频。
+        fn curve_edited(curve: Option<&Vec<f32>>, default_value: f32) -> bool {
+            curve.is_some_and(|c| {
+                c.iter().any(|v| {
+                    v.is_finite()
+                        && (v - default_value).abs()
+                            > crate::renderer::chain::TENSION_ACTIVE_EPSILON
+                })
+            })
+        }
+
+        let has_edited_curves = |curves: &std::collections::HashMap<String, Vec<f32>>| {
+            curve_edited(curves.get("hifigan_tension"), 0.0)
+                || curve_edited(curves.get("hifigan_growl"), 0.0)
+                || curve_edited(curves.get("breath_gain"), 1.0)
+        };
+
+        // ── 1. 轨道级：决定哪些 root track 需要置位 ────────────────────────
+        let mut needs_switch: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+        for (root_id, entry) in self.params_by_root_track.iter() {
+            if extra_param_enabled(&entry.extra_params, "breath_enabled") {
+                continue; // 已开启，尊重用户选择
+            }
+            if has_edited_curves(&entry.extra_curves) {
+                needs_switch.insert(root_id.clone());
+            }
+        }
+
+        // ── 2. clip 级覆盖：clip 自带曲线时，其所属 root track 也要置位 ────
+        for clip in &self.clips {
+            let Some(curves) = clip.extra_curves.as_ref() else {
+                continue;
+            };
+            if !has_edited_curves(curves) {
+                continue;
+            }
+            if let Some(root_id) = self.resolve_root_track_id(&clip.track_id) {
+                let already_on = self
+                    .params_by_root_track
+                    .get(&root_id)
+                    .is_some_and(|e| extra_param_enabled(&e.extra_params, "breath_enabled"));
+                if !already_on {
+                    needs_switch.insert(root_id);
+                }
+            }
+        }
+
+        // ── 3. 写入 ────────────────────────────────────────────────────────
+        //
+        // 必须用 `entry().or_default()` 而非 `get_mut()`：只有 clip 级曲线、
+        // 轨道级尚无参数记录的工程，`params_by_root_track` 里**没有**该 root 的条目，
+        // `get_mut` 会返回 `None` 从而**静默跳过**写入 —— 而那正是本迁移要覆盖的
+        // 场景之一（clip 自带曲线绕过轨道级设置）。
+        for root_id in needs_switch {
+            log::info!(
+                "migrate: enabling harmonic separation for root track {root_id} \
+                 (legacy project has non-default breath/tension curves)"
+            );
+            self.params_by_root_track
+                .entry(root_id)
+                .or_default()
+                .extra_params
+                .insert("breath_enabled".to_string(), 1.0);
+        }
+    }
+}
