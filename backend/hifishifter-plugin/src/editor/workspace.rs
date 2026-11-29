@@ -174,6 +174,7 @@ fn sync_host_takes(
     // （`ara-region-*` 升级成 `ara-item-*`）时"上一轮"已经不存在了，而 region → source →
     // PCM 这条链仍然在。这正是"重开工程后全部 Clip 都在等音频"的那条断链。
     pcm_media: Option<&crate::editor::media_identity::PcmFacts>,
+    track_has_instrument: bool,
 ) {
     let expected: Vec<String> = item
         .takes
@@ -249,7 +250,13 @@ fn sync_host_takes(
                 "midi_take": take
                     .midi
                     .as_ref()
-                    .map(|snapshot| snapshot.data.clone())
+                    .map(|snapshot| {
+                        let mut data = snapshot.data.clone();
+                        // 【宿主乐器检测】有 VSTi 时默认关闭 HFS 试听，避免叠音。
+                        // 用户显式设置由 EditState.midi_previews 覆盖（它 apply 在后）。
+                        data.preview.enabled = !track_has_instrument;
+                        data
+                    })
                     .or_else(|| old.and_then(|take| take.midi_take.clone())),
                 "syllable_analysis": old.and_then(|take| take.syllable_analysis.clone()),
                 "stretch_markers": old.map(|take| take.stretch_markers.clone()).unwrap_or_default(),
@@ -1284,6 +1291,7 @@ impl DocumentSession {
                     authorized_sources.get(&g.item_id).map(String::as_str),
                     inherited_media.get(&g.item_id),
                     media_by_item.get(&g.item_id),
+                    host.has_instrument,
                 );
                 // 【只增不减】把这一轮学到的身份记进事实表（没有 PCM 时 has_pcm=false）。
                 if let Some(id) = clip.source_path.clone() {

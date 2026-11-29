@@ -2598,6 +2598,18 @@ pub(super) fn dispatch(
         // MIDI 角色/试听是**插件私有**状态：宿主只提供音符，不知道“音高参考”。
         // 写进 EditState 的持久化 map，同时投影到当前时间线，下一次宿主重建
         // 由 EditState::apply 重新播种。
+        // 编辑器加载所需的完整 MIDI 快照。插件的时间线已经由宿主清单投影出
+        // midi_take（含 expression），因此这里直接读会话即可；冲突检测用
+        // edit_midi_take 在宿主线程重新读取的 hash。
+        "get_midi_take" => {
+            let clip_id = input["clipId"].as_str().ok_or("clipId missing")?;
+            let take_id = input["takeId"].as_str();
+            let timeline = session.timeline.lock_or_recover();
+            let snapshot = timeline
+                .midi_take_snapshot(clip_id, take_id)
+                .map_err(|error| error.to_string())?;
+            Ok(serde_json::json!({"ok": true, "snapshot": snapshot}))
+        }
         "set_midi_take_role" | "set_midi_preview" => {
             let clip_id = input["clipId"].as_str().ok_or("clipId missing")?.to_owned();
             let take_id = input["takeId"].as_str().map(str::to_owned);
@@ -2639,13 +2651,37 @@ pub(super) fn dispatch(
                     .midi_roles
                     .insert(take_key, role);
             } else {
-                let mut preview = hifishifter_kernel::midi_take::MidiPreviewSettings::default();
-                preview.enabled = enabled;
-                if let Some(gain) = gain_db.filter(|value| value.is_finite()) {
-                    preview.gain_db = gain.clamp(-60.0, 12.0);
-                }
-                tl.set_midi_preview(&mutable_id, take_id.as_deref(), preview)
+                // 【补丁语义】只改用户真正动过的字段；音色/复音数等未传字段
+                // 保持原值，不被 MidiPreviewSettings::default() 重置。
+                let patch = hifishifter_kernel::midi_take::MidiPreviewPatch {
+                    enabled: Some(enabled),
+                    gain_db: gain_db.filter(|value| value.is_finite()),
+                    timbre: input["timbre"].as_str().and_then(|value| match value {
+                        "triangle" => Some(hifishifter_kernel::midi_take::MidiPreviewTimbre::Triangle),
+                        "saw" => Some(hifishifter_kernel::midi_take::MidiPreviewTimbre::Saw),
+                        "soft_sine" => Some(hifishifter_kernel::midi_take::MidiPreviewTimbre::SoftSine),
+                        _ => None,
+                    }),
+                    polyphony: input["polyphony"]
+                        .as_u64()
+                        .map(|value| value.clamp(1, 64) as u16),
+                };
+                tl.set_midi_preview_patch(&mutable_id, take_id.as_deref(), patch)
                     .map_err(|error| error.to_string())?;
+                // EditState 里保存的是整份设置：读回刚写入的那一份，而不是用
+                // 默认值重新构造。
+                let preview = {
+                    let clip = tl.clips.iter().find(|clip| clip.id == mutable_id);
+                    clip.and_then(|clip| {
+                        clip.takes
+                            .iter()
+                            .find(|take| {
+                                take_id.as_deref().is_none_or(|id| take.id == id)
+                            })
+                            .and_then(|take| take.midi_take.as_ref().map(|data| data.preview))
+                    })
+                    .unwrap_or_default()
+                };
                 document
                     .edits
                     .lock_or_recover()

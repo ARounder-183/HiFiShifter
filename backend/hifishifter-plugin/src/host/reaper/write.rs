@@ -94,6 +94,17 @@ impl HostClipTarget {
             .write_midi_take(self.take as *mut c_void, &self.geometry, data, authorized)
     }
 
+    /// 读取本 target 绑定 take 的 MIDI 快照（用于写回前 CAS 校验）。
+    pub(crate) fn read_midi_take(
+        &self,
+        authorized: &impl Fn() -> bool,
+    ) -> Result<Option<std::sync::Arc<super::midi::MidiTakeSnapshot>>, String> {
+        self.verify(authorized)?;
+        Ok(self
+            .host
+            .read_midi_take(self.take as *mut c_void, &self.geometry, authorized))
+    }
+
     /// 记下"插件为这条 item 写下的自动交叉淡化"（见 `NativeHost::model_auto_fades`）。
     ///
     /// 【为什么放在 target 上】它需要 item 身份与宿主适配器两样东西，而这两样都属于

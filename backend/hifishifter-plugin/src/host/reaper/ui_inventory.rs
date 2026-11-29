@@ -57,6 +57,9 @@ pub(crate) struct UiTrack {
     /// 时间线据此设置 `Track.parent_id`，于是参数根、合成开关与分析算法的既有继承
     /// 逻辑零改动即可工作 —— 注意它只决定**参数根**，与 REAPER 的音频路由无关。
     pub parent_guid: Option<String>,
+    /// 本轨是否有 VSTi（TrackFX_GetInstrument >= 0）。用于 MIDI 试听默认值：
+    /// 有乐器时默认关闭 HFS 正弦试听，避免与宿主乐器叠音。
+    pub has_instrument: bool,
     // 宿主 change 代次字段保留，随 UiTrack 一起快照（当前无读取方）。
     #[allow(dead_code)]
     pub change: i32,
@@ -71,6 +74,7 @@ impl UiTrack {
             && self.name == other.name
             && self.order == other.order
             && self.parent_guid == other.parent_guid
+            && self.has_instrument == other.has_instrument
             && self.items.len() == other.items.len()
             && self
                 .items
@@ -499,6 +503,7 @@ impl NativeHost {
             return Err("host changed during UI inventory".into());
         }
         let target = self.track_target(project as usize, track as usize, authorized)?;
+        let has_instrument = self.track_has_instrument(track, authorized);
         let name = if name.is_empty() {
             format!("Track {order}")
         } else {
@@ -511,6 +516,7 @@ impl NativeHost {
             order,
             items,
             parent_guid,
+            has_instrument,
             change,
             target,
         })

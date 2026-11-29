@@ -253,10 +253,14 @@ fn encode_events_for_take(
     authorized: &impl Fn() -> bool,
 ) -> Result<Vec<u8>, String> {
     // 已有 take 的 tick 是 take 源域；source_sec 先回到工程时间。
+    //
+    // 【为什么用 source_start 而不是“最早音符”】源域 0 对应工程
+    // start_sec - source_start/rate；用最早音符当锚点会把整段内容按
+    // “第一个音符之前有多少静音”平移，换一个 MIDI 文件就会整体偏移。
+    // 倒放 take 的源域在宿主里反向消费，本函数只处理正放写回（倒放由
+    // 宿主自身的方向语义负责；编辑器在倒放 take 上只读提示）。
     let rate = geometry.play_rate_signed.abs().max(1e-6);
-    let project_start = geometry.start_sec
-        + (data.notes.iter().map(|n| n.start_sec).fold(0.0, f64::min) - geometry.source_start_sec)
-            / rate;
+    let project_start = geometry.start_sec - geometry.source_start_sec / rate;
     encode_events(data, project_start, api, take, authorized)
 }
 
