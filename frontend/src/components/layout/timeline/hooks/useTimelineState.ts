@@ -477,9 +477,6 @@ export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineState
 
     const [viewportWidth, setViewportWidth] = useState(0);
     const viewportWidthRef = useRef(0);
-    // 竖直视口的帧紧来源：sticky 画布层从这里取 scrollTop（经总线），
-    // React state 仅驱动窗口化等非视觉更新。
-    const scrollTopPxRef = useRef(0);
     useEffect(() => {
         viewportWidthRef.current = viewportWidth;
     }, [viewportWidth]);
@@ -541,8 +538,15 @@ export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineState
         },
         scrollLeft: (): number =>
             kernelHostRef.current?.getViewport().scrollLeft ?? scrollLeftRef.current,
+        scrollTop: (): number => kernelHostRef.current?.getViewport().scrollTop ?? 0,
     });
     const livePxPerSec = React.useCallback(() => liveReadersRef.current.pxPerSec(), []);
+    // 总线 emit 的竖直轴读数：内核模式下竖直滚动由内核自绘（原生 scroller 已删），
+    // scrollTop 只存在于内核视口里。此前这里读一个从未被写入的 ref，总线永远
+    // 广播 scrollTopPx=0 —— 今天的 sticky 图层恰好都不消费它，但总线契约承诺
+    // 该字段是活的（timelineViewportBus 的数据流文档），晚挂载的 sticky 层一旦
+    // 订阅就会画在内容顶端。
+    const liveScrollTopPx = React.useCallback(() => liveReadersRef.current.scrollTop(), []);
 
     /**
      * 立刻把实时滚动值提交给 React（只用于手势结束/静默收尾）。
@@ -594,7 +598,7 @@ export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineState
                 // 新缩放排版的标尺错位。
                 livePxPerSec(),
                 viewportWidthRef.current,
-                scrollTopPxRef.current,
+                liveScrollTopPx(),
                 rowHeightRef.current,
             );
             // 背景网格无需在这里单独通知：它已注册为统一帧提交的图层，上面的
@@ -629,7 +633,7 @@ export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineState
                 commitScrollLeftNow();
             }, 120);
         },
-        [livePxPerSec, commitScrollLeftNow],
+        [livePxPerSec, liveScrollTopPx, commitScrollLeftNow],
     );
 
     /**
@@ -656,7 +660,7 @@ export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineState
                 // 同上：与位置同源（内核真值）。
                 livePxPerSec(),
                 viewportWidthRef.current,
-                scrollTopPxRef.current,
+                liveScrollTopPx(),
                 rowHeightRef.current,
             );
             if (paramEditorSyncTimelineRef.current && !timelineSyncApplyingRef.current) {
@@ -669,7 +673,7 @@ export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineState
                 );
             }
         },
-        [livePxPerSec],
+        [livePxPerSec, liveScrollTopPx],
     );
 
     /**

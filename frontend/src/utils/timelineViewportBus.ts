@@ -9,11 +9,11 @@
  * 前完成重绘（scroll 事件在 paint 前触发）。任何 rAF / state 延迟都会造成可见
  * 的一帧以上错位，严禁改回异步派发。
  *
- * 数据流：
- *   水平滚动/缩放 → useTimelineState.syncScrollLeft()
- *   竖直滚动     → useTimelineState.syncScrollTop()
- *     → scrollLeftRef/scrollTopPxRef/pxPerSecRef 立即更新
- *     → timelineViewportBus.emit(...)（同步）
+ * 数据流（渲染内核唯一路径下，水平与竖直滚动都由内核自绘维护，原生 scroller
+ * 已删除，`syncScrollTop` 随之不存在）：
+ *   水平滚动/缩放 → useTimelineState.syncScrollLeft() / syncScrollLeftFrame()
+ *     → scrollLeftRef/pxPerSecRef 立即更新（内核真值经 liveReadersRef 回读）
+ *     → timelineViewportBus.emit(...)（同步，竖直轴携带内核视口的 scrollTopPx）
  *       → 帧提交器按固定层序同步调用所有已注册图层（见 timelineFrameCommitter）
  *     → rAF/React state 仅驱动裁剪/窗口化等非视觉更新
  *
