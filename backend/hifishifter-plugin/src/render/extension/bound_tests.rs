@@ -1233,7 +1233,7 @@ fn cold_restores_are_merged_document_wide_before_background_jobs_start() {
         Some(0.25)
     );
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    for (index, owner) in owners.iter().enumerate() {
+    for owner in owners.iter() {
         while owner.preparation_state().0 {
             assert!(std::time::Instant::now() < deadline);
             std::thread::yield_now();
@@ -1251,11 +1251,7 @@ fn cold_restores_are_merged_document_wide_before_background_jobs_start() {
         assert!(unsafe {
             owner.snapshots[0].copy_block(0, 44100, &mut crate::audio_abi::output_bus(&mut bus), 4)
         });
-        for (actual, expected) in left.iter().zip(if index == 0 {
-            [0.1, 0.2, 0.3, 0.4]
-        } else {
-            [0.1, 0.2, 0.3, 0.4]
-        }) {
+        for (actual, expected) in left.iter().zip([0.1, 0.2, 0.3, 0.4]) {
             assert!((*actual - expected).abs() < 1e-6);
         }
     }

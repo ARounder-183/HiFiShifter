@@ -81,10 +81,19 @@ test("host position never includes queue or round-trip delay and backward seeks 
         const next = received(first, 4.3, 9950);
         expect(next.playheadSec).toBe(4.3);
         expect(received(next, 1.5, 9000).playheadSec).toBe(1.5);
+        // 时延外推的两个时刻都随动作携带（墙钟）：到达时刻（载荷）减派发时刻
+        // （meta.arg）。宿主权威值不外推，独立 app 的引擎值外推 —— 100ms 往返
+        // 即 4 + 0.1 = 4.1。
         const standalone = reducer(
             base,
             syncPlaybackState.fulfilled(
-                { ok: true, is_playing: true, position_sec: 4, base_sec: 0 } as never,
+                {
+                    ok: true,
+                    is_playing: true,
+                    position_sec: 4,
+                    base_sec: 0,
+                    receivedAtMs: 10000,
+                } as never,
                 "app-poll",
                 { epoch: base._transportEpoch, dispatchedAtMs: 9900 },
             ),

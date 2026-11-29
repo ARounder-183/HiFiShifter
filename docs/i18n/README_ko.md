@@ -15,7 +15,7 @@ HiFiShifter는 그래픽 보컬 편집 및 합성 도구입니다. 멀티트랙 
 - **세 가지 보코더 알고리즘**: nsf-hifigan(PC-NSF-HiFiGAN), World, VsLib. 자세한 내용은 [알고리즘](#알고리즘)을 참고하세요.
 - **상호 운용성**: REAPER(`.rpp`)와 VocalShifter(`.vshp` / `.vsp`) 프로젝트 가져오기, REAPER·VocalShifter 클립보드 양방향 읽기/쓰기를 지원합니다. MIDI는 음높이 참조 블록 / 음높이 파라미터 / 템포 맵으로 가져올 수 있고, 오디오 클립과 피치 라인을 MIDI로 내보낼 수 있습니다.
 - **가져오기 / 내보내기**: 일반적인 오디오 / 비디오 포맷 가져오기(비디오는 오디오 트랙 자동 추출), 프로젝트와 분리 트랙을 `wav` / `mp3` / `flac`으로 내보냅니다.
-- **VST3 ARA 플러그인과 CLAP 플러그인**: 독립 실행형 앱 외에도 세 플랫폼의 통합 설치 패키지에 VST3·CLAP 플러그인이 포함됩니다. VST3 플러그인은 REAPER에서 ARA를 통해 동일한 편집 인터페이스를 바로 열 수 있습니다. 호스트가 클립 지오메트리, BPM과 페이드 오디오를 담당하고 HiFiShifter가 파라미터 곡선을 담당하며, 편집은 자동으로 호스트에 다시 적용됩니다. CLAP 플러그인은 같은 편집기의 인서트 이펙트 형태입니다(REAPER와 ARA 바인딩을 맺지 않음). 자세한 내용은 사용자 매뉴얼의 [플러그인](USERMANUAL_ko.md#8-vst3-ara-플러그인과-clap-플러그인-reaper) 장을 참고하세요.
+- **VST3 ARA 플러그인과 CLAP 플러그인**: 독립 실행형 앱 외에도 세 플랫폼의 설치 패키지에 VST3·CLAP 플러그인이 포함됩니다. VST3 플러그인은 REAPER에서 ARA를 통해 동일한 편집 인터페이스를 바로 열 수 있습니다. 호스트가 클립 지오메트리, BPM과 페이드 오디오를 담당하고 HiFiShifter가 파라미터 곡선을 담당하며, 편집은 자동으로 호스트에 다시 적용됩니다. CLAP 플러그인은 같은 편집기의 인서트 이펙트 형태입니다(REAPER와 ARA 바인딩을 맺지 않음). 자세한 내용은 사용자 매뉴얼의 [플러그인](USERMANUAL_ko.md#8-vst3-ara-플러그인과-clap-플러그인-reaper) 장을 참고하세요.
 - **기타**: 내장 파일 브라우저와 빠른 검색, 노트, 자동 백업, 다국어 인터페이스(简体中文 / 繁體中文 / English / 日本語 / 한국어), 다크/라이트 테마, 추론 장치 선택과 벤치마크.
 
 ## 설치
@@ -23,8 +23,8 @@ HiFiShifter는 그래픽 보컬 편집 및 합성 도구입니다. 멀티트랙 
 [Releases](https://github.com/ARounder-183/HiFiShifter/releases) 페이지에서 운영체제와 아키텍처에 맞는 설치 패키지를 다운로드하세요:
 
 - **Windows**: NSIS 설치 관리자(`installer`) 또는 포터블 ZIP(`portable`), x86_64와 arm64 아키텍처를 제공합니다. 설치 관리자에는 독립 실행형 앱, VST3/CLAP 플러그인과 공유 모델 라이브러리가 포함됩니다.
-- **macOS**: 서명되지 않은 통합 `.pkg`(Apple Silicon은 `arm64`, Intel은 `x86_64`)로 앱, VST3/CLAP 플러그인과 공유 모델 라이브러리를 한 번에 설치합니다. 첫 실행 시 수동으로 허용해야 합니다. "파일이 손상되었습니다"라는 메시지가 표시되면 [사용자 매뉴얼](USERMANUAL_ko.md#1-설치)의 절차에 따라 처리하세요.
-- **Linux**: 통합 `.tar.gz`(x86_64 / arm64)로 AppImage, VST3/CLAP 플러그인, 공유 모델 라이브러리와 `install.sh`를 포함합니다. `./install.sh`는 사용자 단위, `sudo ./install.sh --system`은 시스템 단위로 설치합니다. 실행하려면 시스템의 `webkit2gtk-4.1` 이 필요합니다(Arch/CachyOS, Ubuntu 24.04+, Fedora 39+, Debian 13+ 등 제공. Ubuntu 22.04 는 `webkit2gtk-4.0` 만 있어 미지원).
+- **macOS**: `macos-universal` 통합 `.pkg`(Intel과 Apple Silicon 공용 단일 파일)로 `/Applications/HiFiShifter.app`, VST3/CLAP 플러그인과 공유 모델 라이브러리를 설치합니다. 마법사에서 필요한 플러그인 형식만 선택할 수 있으며 앱과 모델 라이브러리는 항상 설치됩니다. `/Library/Application Support/HiFiShifter`에 제거 프로그램이 함께 설치되고, 같은 `-uninstaller.pkg`를 다운로드 페이지에서도 받을 수 있습니다 —— 프로젝트, 오디오 파일, 설정은 건드리지 않고 앱·플러그인·모델 라이브러리·캐시를 지웁니다. 패키지가 서명되지 않아 첫 설치 시 수동으로 허용해야 합니다. "파일이 손상되었습니다"가 표시되면 [사용자 매뉴얼](USERMANUAL_ko.md#1-설치)의 절차를 따르세요.
+- **Linux**: 배포판별 네이티브 패키지(x86_64 / arm64)입니다. Debian/Ubuntu에서는 `.deb`를 `sudo apt install ./hifishifter*.deb`(또는 파일 관리자에서 더블 클릭해 소프트웨어 센터로) 설치하고, Fedora/RHEL에서는 `.rpm`을 `sudo dnf install ./hifishifter*.rpm`으로 설치합니다. 다운로드에는 네 개의 패키지가 들어 있습니다 — `hifishifter`(앱과 데스크톱 항목), `hifishifter-models`(공유 모델 라이브러리), `hifishifter-vst3`, `hifishifter-clap`. 한 번에 모두 설치하면 됩니다. 플러그인은 `/usr/lib/vst3`와 `/usr/lib/clap`에 설치되므로 DAW에서 플러그인을 다시 스캔하세요. 제거는 `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`(모델 패키지는 이어서 `apt autoremove`) 또는 해당 `dnf remove`로 합니다. 설정, 프로젝트, 직접 추가한 모델(`~/.local/share/HiFiShifter/models-user`)은 삭제되지 않습니다. 패키지가 없는 배포판에서는 `-portable.tar.xz`를 풀고 `./install-user.sh`를 실행하면 현재 사용자(`~/.local`, `~/.vst3`, `~/.clap`, `--yes`는 무인)에 설치되며 `~/.local/bin/hifishifter-uninstall`로 제거합니다. 안에 있는 AppImage는 단독으로도 실행됩니다. 네이티브 패키지는 의존성을 선언하며, AppImage와 포터블 번들은 호스트의 `webkit2gtk-4.1`이 필요합니다(Arch/CachyOS, Ubuntu 24.04+, Fedora 39+, Debian 13+ 등 제공. Ubuntu 22.04는 `webkit2gtk-4.0`만 있어 미지원).
 
 **VST3 ARA 플러그인과 CLAP 플러그인**: 세 플랫폼 모두 두 가지 형태가 있습니다. REAPER에서는 VST3 플러그인을 ARA 임베디드 인터페이스로 사용하고(현재 REAPER에서만 검증), CLAP 플러그인은 일반 인서트 이펙트로 사용할 수 있습니다. 설치 방법, 실행 종속성과 사용 제한은 사용자 매뉴얼의 [플러그인](USERMANUAL_ko.md#8-vst3-ara-플러그인과-clap-플러그인-reaper) 장을 참고하세요.
 

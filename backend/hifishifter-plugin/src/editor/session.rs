@@ -1957,6 +1957,12 @@ impl EditorSession {
                     owner.log_click_report();
                     owner.log_capture_context();
                     owner.log_capture_report();
+                    // 播放升起打断冻结预览的 `run end` 由音频线程存进待发槽位
+                    // （`ProcessingPass::end_run` 不在 RT 线程上 format!）；这里是非
+                    // 实时侧的定期读者，整行在这里补打。
+                    if let Some(line) = owner.take_pending_run_end_log() {
+                        log::info!("{line}");
+                    }
                     owner.log_buffer_audit();
                     // 【B4】版本推进的归因。上面几行回答"输出了什么"，这一行回答
                     // "谁让它重算的" —— 后者此前只能靠猜。

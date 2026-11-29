@@ -1480,7 +1480,7 @@ function AppInner() {
                                 dispatch(
                                     syncPlaybackState({
                                         epoch: store.getState().session._transportEpoch,
-                                        dispatchedAtMs: performance.now(),
+                                        dispatchedAtMs: Date.now(),
                                     }),
                                 );
                             }, 200);
@@ -3955,9 +3955,11 @@ function AppInner() {
             const ticket = (playbackSyncTicketRef.current += 1);
             // 派发时刻的传输纪元与时钟读数：响应迟到且期间发生过
             // 播放/停止/seek/isPlaying 翻转时，reducer 把该响应按乱序丢弃；
-            // 时钟读数用于把采样位置外推到处理时刻（消除 IPC 时延滞后/抖动
-            // 造成的视觉跳变）。
-            const dispatchedAtMs = performance.now();
+            // 时钟读数用于把采样位置外推到到达时刻（消除 IPC 时延滞后/抖动
+            // 造成的视觉跳变）。墙钟（而非 performance.now()）：读数随动作
+            // 广播给卫星窗口重放，两窗口的 performance.now() 原点不同、
+            // 不可比较（见 transport.ts 的 receivedAtMs 注释）。
+            const dispatchedAtMs = Date.now();
             const p = dispatch(
                 syncPlaybackState({
                     epoch: store.getState().session._transportEpoch,
