@@ -236,3 +236,84 @@ export function projectToSource(clip: ClipInfo, projectSec: number): number | nu
 export function noteDurationText(startSec: number, endSec: number): string {
     return `${Math.max(0, endSec - startSec).toFixed(3)}s`;
 }
+
+/** 选中音符 → 以最早起点为 0 的剪贴板快照（跨片段粘贴时保持内部相对位置）。 */
+export function copyNotesRelative(
+    notes: readonly MidiNote[],
+    indices: readonly number[],
+): MidiNote[] {
+    const picked = [...new Set(indices)]
+        .sort((a, b) => a - b)
+        .map((index) => notes[index])
+        .filter((note): note is MidiNote => note != null);
+    if (picked.length === 0) return [];
+    const base = Math.min(...picked.map((note) => note.startSec));
+    return picked.map((note) => ({
+        ...note,
+        startSec: note.startSec - base,
+        endSec: note.endSec - base,
+    }));
+}
+
+/** 剪贴板快照 → 落到时间轴 atSec 处的一组新音符。 */
+export function pasteNotesRelative(clipboard: readonly MidiNote[], atSec: number): MidiNote[] {
+    const base = Number.isFinite(atSec) ? Math.max(0, atSec) : 0;
+    return clipboard.map((note) => ({
+        ...note,
+        startSec: note.startSec + base,
+        endSec: note.endSec + base,
+    }));
+}
+
+/** 复制选中音符并整体后移 offsetSec（少于 1ms 时按 1ms 处理）。 */
+export function duplicateNotes(
+    notes: readonly MidiNote[],
+    indices: readonly number[],
+    offsetSec: number,
+): MidiNote[] {
+    const offset = Math.max(1e-3, Number.isFinite(offsetSec) ? offsetSec : 0);
+    // 【为什么不复用 copyNotesRelative】那条路会把最早起点归零（跨片段粘贴需要），
+    // 而"重复"必须保留原件的时间位置 —— 归零后再平移会把整批副本拖回片段开头。
+    return [...new Set(indices)]
+        .sort((a, b) => a - b)
+        .map((index) => notes[index])
+        .filter((note): note is MidiNote => note != null)
+        .map((note) => ({
+            ...note,
+            startSec: note.startSec + offset,
+            endSec: note.endSec + offset,
+        }));
+}
+
+/**
+ * 选中集合整体微移：时间按 deltaSec、音高按 deltaPitch（半音）。
+ *
+ * 任一枚音符移出 0..127 时返回 null —— 调用方据此拒绝整批操作，
+ * 而不是把越界的那一枚夹到边上（那会让和弦变形）。
+ */
+export function nudgeNotes(
+    notes: readonly MidiNote[],
+    indices: readonly number[],
+    deltaSec: number,
+    deltaPitch: number,
+): MidiNote[] | null {
+    const selected = new Set(indices);
+    const step = Number.isFinite(deltaSec) ? deltaSec : 0;
+    const pitchStep = Number.isFinite(deltaPitch) ? deltaPitch : 0;
+    for (const index of selected) {
+        const note = notes[index];
+        if (!note) continue;
+        const pitch = note.note + pitchStep;
+        if (pitch < 0 || pitch > 127) return null;
+    }
+    return notes.map((note, index) => {
+        if (!selected.has(index)) return note;
+        const start = Math.max(0, note.startSec + step);
+        return {
+            ...note,
+            startSec: start,
+            endSec: Math.max(start + 1e-4, note.endSec + step),
+            note: clampPitch(note.note + pitchStep),
+        };
+    });
+}

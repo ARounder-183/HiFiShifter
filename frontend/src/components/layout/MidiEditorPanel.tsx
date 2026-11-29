@@ -13,10 +13,15 @@ import { canImportMidiAsClip, hostMode } from "../../services/hostCapabilities";
 import { resolveClipContentKind } from "../../utils/clipContentKind";
 import type { GridSize } from "../../features/session/sessionTypes";
 import {
+    copyNotesRelative,
     createNote,
+    duplicateNotes,
     gridSecFor,
     legatoNotesLocal,
     moveNotes,
+    nudgeNotes,
+    pasteNotesRelative,
+    projectToSource,
     quantizeNotesLocal,
     resizeNotes,
     snapSec,
@@ -147,6 +152,8 @@ export function MidiEditorPanel({ panelProps = {} }: Props) {
     notesRef.current = notes;
     const pendingCommitRef = React.useRef<number | null>(null);
     const pendingOpsRef = React.useRef<MidiEditOp[] | null>(null);
+    const rootRef = React.useRef<HTMLDivElement | null>(null);
+    const [noteClipboard, setNoteClipboard] = React.useState<MidiNote[]>([]);
 
     React.useEffect(() => {
         setTakeId(activeTakeId);
@@ -213,7 +220,11 @@ export function MidiEditorPanel({ panelProps = {} }: Props) {
     const lengthSec = Math.max(0.1, snapshot?.data.lengthSec ?? 4);
 
     const commitOps = React.useCallback(
-        async (ops: MidiEditOp[], currentSnapshot: MidiTakeSnapshot | null = snapshot) => {
+        async (
+            ops: MidiEditOp[],
+            currentSnapshot: MidiTakeSnapshot | null = snapshot,
+            nextSelection: readonly number[] | null = null,
+        ) => {
             if (!currentSnapshot || ops.length === 0) return;
             setBusy(true);
             setError("");
@@ -239,7 +250,7 @@ export function MidiEditorPanel({ panelProps = {} }: Props) {
                     });
                     setSnapshot(next);
                     setNotes(next.data.notes);
-                    setSelection(new Set());
+                    setSelection(new Set(nextSelection ?? []));
                 } else {
                     await loadSnapshot();
                 }
@@ -538,6 +549,198 @@ export function MidiEditorPanel({ panelProps = {} }: Props) {
         await loadSnapshot();
     }
 
+    function selectedIndices(): number[] {
+        return [...selection].sort((a, b) => a - b);
+    }
+
+    /** 粘贴锚点：播放头落在片段内就用它（工程域 → 源域），否则退回视图左缘。 */
+    function pasteAnchorSec(): number {
+        if (clip) {
+            const source = projectToSource(clip, playheadSec);
+            if (source != null) return Math.max(0, source);
+        }
+        return Math.max(0, viewStartSec);
+    }
+
+    async function insertNotesAt(inserted: MidiNote[]) {
+        if (inserted.length === 0 || !snapshot) return;
+        const ops: MidiEditOp[] = [{ type: "insert_notes", notes: inserted.map(toBackendNote) }];
+        const end = Math.max(...inserted.map((note) => note.endSec));
+        if (end > snapshot.data.lengthSec + 1e-9) {
+            ops.push({ type: "set_length", lengthSec: end });
+        }
+        // 内核把 insert_notes 追加到表尾，因此新音符的下标从旧长度开始连续排布。
+        const first = snapshot.data.notes.length;
+        await commitOps(
+            ops,
+            snapshot,
+            inserted.map((_, offset) => first + offset),
+        );
+    }
+
+    async function deleteSelectedNotes() {
+        const indices = selectedIndices();
+        if (indices.length === 0) return;
+        const doomed = new Set(indices);
+        setNotes((current) => current.filter((_, index) => !doomed.has(index)));
+        setSelection(new Set());
+        await commitOps([{ type: "remove_notes", indices }]);
+    }
+
+    function copySelectedNotes() {
+        const clipboard = copyNotesRelative(notes, selectedIndices());
+        if (clipboard.length === 0) return;
+        setNoteClipboard(clipboard);
+    }
+
+    async function cutSelectedNotes() {
+        const indices = selectedIndices();
+        if (indices.length === 0) return;
+        copySelectedNotes();
+        const doomed = new Set(indices);
+        setNotes((current) => current.filter((_, index) => !doomed.has(index)));
+        setSelection(new Set());
+        await commitOps([{ type: "remove_notes", indices }]);
+    }
+
+    async function pasteClipboardNotes() {
+        await insertNotesAt(pasteNotesRelative(noteClipboard, pasteAnchorSec()));
+    }
+
+    async function duplicateSelectedNotes() {
+        const indices = selectedIndices();
+        if (indices.length === 0) return;
+        const picked = indices
+            .map((index) => notes[index])
+            .filter((note): note is MidiNote => note != null);
+        if (picked.length === 0) return;
+        const span =
+            Math.max(...picked.map((note) => note.endSec)) -
+            Math.min(...picked.map((note) => note.startSec));
+        await insertNotesAt(duplicateNotes(notes, indices, span > 1e-6 ? span : gridSec));
+    }
+
+    async function nudgeSelectedNotes(deltaSec: number, deltaPitch: number) {
+        const indices = selectedIndices();
+        if (indices.length === 0) return;
+        const next = nudgeNotes(notes, indices, deltaSec, deltaPitch);
+        if (!next) {
+            setError(t("midi_transpose_out_of_range"));
+            return;
+        }
+        setNotes(next);
+        await commitOps(
+            [
+                {
+                    type: "update_notes",
+                    updates: indices.map((index) => ({
+                        index,
+                        note: toBackendNote(next[index]!),
+                    })),
+                },
+            ],
+            snapshot,
+            indices,
+        );
+    }
+
+    /**
+     * 键盘手势表。
+     *
+     * 【为什么走 ref 而不是进 effect 依赖】键位处理要读当下的 notes/selection/snapshot，
+     * 而这些每帧都换新引用；把它们放进依赖会让监听器反复解绑重绑。ref 每渲染更新一次，
+     * 监听器只装一次。
+     */
+    const shortcutsRef = React.useRef<(event: KeyboardEvent) => void>(() => {});
+    shortcutsRef.current = (event: KeyboardEvent) => {
+        if (event.defaultPrevented || !snapshot) return;
+        const target = event.target as HTMLElement | null;
+        if (target) {
+            const tag = target.tagName;
+            if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+            if (target.isContentEditable) return;
+        }
+        const mod = event.ctrlKey || event.metaKey;
+        const key = event.key;
+        if (mod && (key === "a" || key === "A")) {
+            event.preventDefault();
+            setSelection(new Set(notes.map((_, index) => index)));
+            return;
+        }
+        if (mod && (key === "c" || key === "C")) {
+            event.preventDefault();
+            copySelectedNotes();
+            return;
+        }
+        if (mod && (key === "x" || key === "X")) {
+            event.preventDefault();
+            void cutSelectedNotes();
+            return;
+        }
+        if (mod && (key === "v" || key === "V")) {
+            event.preventDefault();
+            void pasteClipboardNotes();
+            return;
+        }
+        if (mod && (key === "d" || key === "D")) {
+            event.preventDefault();
+            void duplicateSelectedNotes();
+            return;
+        }
+        if (mod) return;
+        if (key === "Delete" || key === "Backspace") {
+            event.preventDefault();
+            void deleteSelectedNotes();
+            return;
+        }
+        if (key === "Escape") {
+            setSelection(new Set());
+            return;
+        }
+        if (key === "q" || key === "Q") {
+            event.preventDefault();
+            setQuantizeOpen(true);
+            return;
+        }
+        if (key === "t" || key === "T") {
+            event.preventDefault();
+            setTransposeOpen(true);
+            return;
+        }
+        if (key === "l" || key === "L") {
+            event.preventDefault();
+            setLegatoOpen(true);
+            return;
+        }
+        if (key === "ArrowLeft") {
+            event.preventDefault();
+            void nudgeSelectedNotes(event.altKey ? -1e-3 : -gridSec, 0);
+            return;
+        }
+        if (key === "ArrowRight") {
+            event.preventDefault();
+            void nudgeSelectedNotes(event.altKey ? 1e-3 : gridSec, 0);
+            return;
+        }
+        if (key === "ArrowUp") {
+            event.preventDefault();
+            void nudgeSelectedNotes(0, event.shiftKey ? 12 : 1);
+            return;
+        }
+        if (key === "ArrowDown") {
+            event.preventDefault();
+            void nudgeSelectedNotes(0, event.shiftKey ? -12 : -1);
+        }
+    };
+
+    React.useEffect(() => {
+        const root = rootRef.current;
+        if (!root) return;
+        const onKeyDown = (event: KeyboardEvent) => shortcutsRef.current(event);
+        root.addEventListener("keydown", onKeyDown);
+        return () => root.removeEventListener("keydown", onKeyDown);
+    }, []);
+
     const selectedNotes = [...selection];
 
     if (!clip || !isMidi) {
@@ -569,7 +772,11 @@ export function MidiEditorPanel({ panelProps = {} }: Props) {
     }
 
     return (
-        <div className="flex h-full min-h-0 flex-col bg-qt-graph-bg text-qt-text">
+        <div
+            ref={rootRef}
+            tabIndex={0}
+            className="flex h-full min-h-0 flex-col bg-qt-graph-bg text-qt-text outline-none"
+        >
             <div className="flex flex-wrap items-center gap-2 border-b border-qt-border bg-qt-window px-2 py-1 text-qt-xs">
                 <span className="max-w-48 truncate font-medium" data-tooltip={clip.name}>
                     {clip.name}
@@ -655,6 +862,46 @@ export function MidiEditorPanel({ panelProps = {} }: Props) {
                     {t("midi_legato")}
                 </button>
                 <button
+                    className="rounded border border-qt-border bg-qt-button px-2 py-0.5 disabled:opacity-50"
+                    disabled={selection.size === 0}
+                    data-tooltip={t("midi_copy") + " (Ctrl+C)"}
+                    onClick={() => copySelectedNotes()}
+                >
+                    {t("midi_copy")}
+                </button>
+                <button
+                    className="rounded border border-qt-border bg-qt-button px-2 py-0.5 disabled:opacity-50"
+                    disabled={selection.size === 0}
+                    data-tooltip={t("midi_cut") + " (Ctrl+X)"}
+                    onClick={() => void cutSelectedNotes()}
+                >
+                    {t("midi_cut")}
+                </button>
+                <button
+                    className="rounded border border-qt-border bg-qt-button px-2 py-0.5 disabled:opacity-50"
+                    disabled={noteClipboard.length === 0}
+                    data-tooltip={t("midi_paste") + " (Ctrl+V)"}
+                    onClick={() => void pasteClipboardNotes()}
+                >
+                    {t("midi_paste")}
+                </button>
+                <button
+                    className="rounded border border-qt-border bg-qt-button px-2 py-0.5 disabled:opacity-50"
+                    disabled={selection.size === 0}
+                    data-tooltip={t("midi_duplicate") + " (Ctrl+D)"}
+                    onClick={() => void duplicateSelectedNotes()}
+                >
+                    {t("midi_duplicate")}
+                </button>
+                <button
+                    className="rounded border border-qt-border bg-qt-button px-2 py-0.5 disabled:opacity-50"
+                    disabled={selection.size === 0}
+                    data-tooltip={t("midi_delete") + " (Delete)"}
+                    onClick={() => void deleteSelectedNotes()}
+                >
+                    {t("midi_delete")}
+                </button>
+                <button
                     className="rounded border border-qt-border bg-qt-button px-2 py-0.5"
                     onClick={() => void dispatch(undoRemote())}
                 >
@@ -675,7 +922,11 @@ export function MidiEditorPanel({ panelProps = {} }: Props) {
                     {t("midi_velocity_lane")}
                 </label>
             </div>
-            <div ref={wrapRef} className="relative min-h-0 flex-1">
+            <div
+                ref={wrapRef}
+                className="relative min-h-0 flex-1"
+                onPointerDown={() => rootRef.current?.focus({ preventScroll: true })}
+            >
                 <MidiEditorCanvas
                     canvasRef={canvasRef}
                     view={view}
