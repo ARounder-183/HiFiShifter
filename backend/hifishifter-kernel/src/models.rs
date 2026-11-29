@@ -97,6 +97,10 @@ pub struct TimelineClipTake {
     pub midi_preview_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub midi_preview_gain_db: Option<f32>,
+    /// MIDI 内容哈希（短字符串）。lite 载荷也携带，编辑器据此判断缓存是否失效；
+    /// 完整内容仍走 `get_midi_take` 按需读取，不进入常规载荷。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi_take_content_hash: Option<String>,
     /// 源域音节区间；前端据此派生参数块，不重复做时间映射。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub syllable_spans_sec: Option<Vec<[f64; 2]>>,
@@ -162,6 +166,11 @@ impl TimelineClipTake {
             },
             midi_preview_enabled: take.midi_take.as_ref().map(|data| data.preview.enabled),
             midi_preview_gain_db: take.midi_take.as_ref().map(|data| data.preview.gain_db),
+            midi_take_content_hash: take
+                .midi_take
+                .as_ref()
+                .map(|data| data.content_hash.clone())
+                .filter(|hash| !hash.is_empty()),
             // 音节区间是参数块的前端输入，不是 MIDI 内容。它必须在 lite
             // 轮询里照常下发，否则插件/App 的常规刷新会把刚写回的缓存
             // 当成“尚未分析”，触发无限重分析（编辑器表现为卡死）。
@@ -284,6 +293,10 @@ pub struct TimelineClip {
     pub midi_preview_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub midi_preview_gain_db: Option<f32>,
+    /// MIDI 内容哈希（短字符串）。lite 载荷也携带，编辑器据此判断缓存是否失效；
+    /// 完整内容仍走 `get_midi_take` 按需读取，不进入常规载荷。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi_take_content_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

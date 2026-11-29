@@ -19,7 +19,12 @@ use std::path::Path;
 
 use crate::midi_take::{MidiExpressionKind, MidiTakeData};
 
-/// 直接导出 MIDI Take（复调/通道/力度/CC/弯音），不经过“音高曲线压成单线”。
+/// 直接导出 MIDI Take（复调/通道/力度/CC/弯音/tempo/拍号/调号），不经过
+/// “音高曲线压成单线”。
+///
+/// 【与音高曲线导出的分工】这里导出的是 **Take 的原样内容**：音符仍按
+/// `data.notes` 写，不压平、不量化；表情事件按时间写入；tempo/拍号/调号写入
+/// conductor 轨道。这样“导入 → 修正 → 导出”才是真正的往返。
 pub fn export_midi_take_to_file(
     data: &MidiTakeData,
     output_path: &Path,
@@ -32,22 +37,65 @@ pub fn export_midi_take_to_file(
     } else {
         120.0
     };
-    let ticks_per_beat = 480u16;
-    let sec_to_tick =
-        |sec: f64| -> u64 { ((sec.max(0.0) * bpm / 60.0) * ticks_per_beat as f64).round() as u64 };
-    let mut events: Vec<(u64, TrackEventKind<'static>)> = Vec::new();
-    events.push((
-        0,
-        TrackEventKind::Meta(MetaMessage::TrackName(
-            Box::leak(data.name.clone().into_boxed_str()).as_bytes(),
-        )),
-    ));
-    events.push((
-        0,
-        TrackEventKind::Meta(MetaMessage::Tempo(midly::num::u24::new(tempo_us_per_beat(
-            bpm,
-        )))),
-    ));
+    // 【时基】优先沿用原始文件的 PPQ；SMPTE 时基在导入时已经换算成秒，这里
+    // 只能按拍号时基写出（不伪造 SMPTE 头）。
+    let ticks_per_beat = if data.ticks_per_beat > 0 {
+        data.ticks_per_beat
+    } else {
+        480
+    };
+    let converter = TakeTickConverter::new(data, bpm, ticks_per_beat);
+
+    let mut conductor: Vec<(u64, u8, TrackEventKind<'static>)> = Vec::new();
+    let has_conductor = !data.tempo_map.is_empty()
+        || !data.time_signatures.is_empty()
+        || !data.key_signatures.is_empty();
+
+    // conductor：tempo / time signature / key signature
+    if !data.tempo_map.is_empty() {
+        for point in &data.tempo_map {
+            if !point.bpm.is_finite() || point.bpm <= 0.0 {
+                continue;
+            }
+            conductor.push((
+                converter.sec_to_tick(point.time_sec),
+                1,
+                TrackEventKind::Meta(MetaMessage::Tempo(midly::num::u24::new(
+                    tempo_us_per_beat(point.bpm),
+                ))),
+            ));
+        }
+    } else {
+        conductor.push((
+            0,
+            1,
+            TrackEventKind::Meta(MetaMessage::Tempo(midly::num::u24::new(
+                tempo_us_per_beat(bpm),
+            ))),
+        ));
+    }
+    for signature in &data.time_signatures {
+        let numerator = signature.numerator.clamp(1, 32) as u8;
+        let denominator = denominator_to_midi_pow2(signature.denominator);
+        conductor.push((
+            converter.sec_to_tick(signature.time_sec),
+            1,
+            TrackEventKind::Meta(MetaMessage::TimeSignature(numerator, denominator, 24, 8)),
+        ));
+    }
+    for signature in &data.key_signatures {
+        conductor.push((
+            converter.sec_to_tick(signature.time_sec),
+            1,
+            TrackEventKind::Meta(MetaMessage::KeySignature(
+                signature.sharps_flats.clamp(-7, 7),
+                signature.minor,
+            )),
+        ));
+    }
+
+    // music：notes + expression
+    let mut music: Vec<(u64, u8, TrackEventKind<'static>)> = Vec::new();
     for note in &data.notes {
         if note.muted || note.end_sec <= note.start_sec {
             continue;
@@ -55,15 +103,17 @@ pub fn export_midi_take_to_file(
         let channel = midly::num::u4::new(note.channel.min(15));
         let key = midly::num::u7::new(note.note.round().clamp(0.0, 127.0) as u8);
         let velocity = midly::num::u7::new(note.velocity.min(127));
-        events.push((
-            sec_to_tick(note.start_sec),
+        music.push((
+            converter.sec_to_tick(note.start_sec),
+            2,
             TrackEventKind::Midi {
                 channel,
                 message: MidiMessage::NoteOn { key, vel: velocity },
             },
         ));
-        events.push((
-            sec_to_tick(note.end_sec),
+        music.push((
+            converter.sec_to_tick(note.end_sec),
+            0,
             TrackEventKind::Midi {
                 channel,
                 message: MidiMessage::NoteOff {
@@ -74,71 +124,196 @@ pub fn export_midi_take_to_file(
         ));
     }
     for event in &data.expression {
-        let channel = match &event.kind {
-            MidiExpressionKind::ControlChange { channel, .. }
-            | MidiExpressionKind::PitchBend { channel, .. }
-            | MidiExpressionKind::ProgramChange { channel, .. }
-            | MidiExpressionKind::ChannelAftertouch { channel, .. }
-            | MidiExpressionKind::PolyAftertouch { channel, .. } => *channel,
-            _ => continue,
-        };
-        let message = match &event.kind {
+        let tick = converter.sec_to_tick(event.time_sec);
+        match &event.kind {
             MidiExpressionKind::ControlChange {
-                controller, value, ..
-            } => MidiMessage::Controller {
-                controller: midly::num::u7::new(*controller & 0x7F),
-                value: midly::num::u7::new(*value & 0x7F),
-            },
-            MidiExpressionKind::PitchBend { value, .. } => MidiMessage::PitchBend {
-                bend: midly::PitchBend(midly::num::u14::new(
-                    (*value as i32 + 8192).clamp(0, 16383) as u16,
-                )),
-            },
-            MidiExpressionKind::ProgramChange { program, .. } => MidiMessage::ProgramChange {
-                program: midly::num::u7::new(*program & 0x7F),
-            },
-            MidiExpressionKind::ChannelAftertouch { value, .. } => MidiMessage::ChannelAftertouch {
-                vel: midly::num::u7::new(*value & 0x7F),
-            },
-            MidiExpressionKind::PolyAftertouch { key, value, .. } => MidiMessage::Aftertouch {
-                key: midly::num::u7::new(*key & 0x7F),
-                vel: midly::num::u7::new(*value & 0x7F),
-            },
-            _ => continue,
-        };
-        events.push((
-            sec_to_tick(event.time_sec),
-            TrackEventKind::Midi {
-                channel: midly::num::u4::new(channel.min(15)),
-                message,
-            },
+                channel,
+                controller,
+                value,
+            } => music.push((
+                tick,
+                2,
+                TrackEventKind::Midi {
+                    channel: midly::num::u4::new((*channel).min(15)),
+                    message: MidiMessage::Controller {
+                        controller: midly::num::u7::new(*controller & 0x7F),
+                        value: midly::num::u7::new(*value & 0x7F),
+                    },
+                },
+            )),
+            MidiExpressionKind::PitchBend { channel, value } => music.push((
+                tick,
+                2,
+                TrackEventKind::Midi {
+                    channel: midly::num::u4::new((*channel).min(15)),
+                    message: MidiMessage::PitchBend {
+                        bend: midly::PitchBend(midly::num::u14::new(
+                            (*value as i32 + 8192).clamp(0, 16383) as u16,
+                        )),
+                    },
+                },
+            )),
+            MidiExpressionKind::ProgramChange { channel, program } => music.push((
+                tick,
+                2,
+                TrackEventKind::Midi {
+                    channel: midly::num::u4::new((*channel).min(15)),
+                    message: MidiMessage::ProgramChange {
+                        program: midly::num::u7::new(*program & 0x7F),
+                    },
+                },
+            )),
+            MidiExpressionKind::ChannelAftertouch { channel, value } => music.push((
+                tick,
+                2,
+                TrackEventKind::Midi {
+                    channel: midly::num::u4::new((*channel).min(15)),
+                    message: MidiMessage::ChannelAftertouch {
+                        vel: midly::num::u7::new(*value & 0x7F),
+                    },
+                },
+            )),
+            MidiExpressionKind::PolyAftertouch {
+                channel,
+                key,
+                value,
+            } => music.push((
+                tick,
+                2,
+                TrackEventKind::Midi {
+                    channel: midly::num::u4::new((*channel).min(15)),
+                    message: MidiMessage::Aftertouch {
+                        key: midly::num::u7::new(*key & 0x7F),
+                        vel: midly::num::u7::new(*value & 0x7F),
+                    },
+                },
+            )),
+            // SysEx / Meta 需要 static 切片；只接受 64 KiB 以内的事件，避免
+            // 恶意文件把导出变成无界泄漏。
+            MidiExpressionKind::SysEx { data: bytes } if bytes.len() <= 64 * 1024 => {
+                let leaked: &'static [u8] = Box::leak(bytes.clone().into_boxed_slice());
+                music.push((tick, 2, TrackEventKind::SysEx(leaked)));
+            }
+            MidiExpressionKind::Meta { kind, data: bytes } if bytes.len() <= 64 * 1024 => {
+                let leaked: &'static [u8] = Box::leak(bytes.clone().into_boxed_slice());
+                music.push((tick, 2, TrackEventKind::Meta(MetaMessage::Unknown(*kind, leaked))));
+            }
+            _ => {}
+        }
+    }
+
+    if !has_conductor {
+        // 没有 tempo map 时 conductor 轨道不单独存在：把默认速度写进唯一的
+        // music 轨道，否则消费方会按 120 BPM 解释这份文件。
+        music.push((
+            0,
+            1,
+            TrackEventKind::Meta(MetaMessage::Tempo(midly::num::u24::new(
+                tempo_us_per_beat(bpm),
+            ))),
         ));
     }
-    events.sort_by_key(|(tick, _)| *tick);
-    events.push((
-        events.last().map_or(0, |(tick, _)| *tick),
-        TrackEventKind::Meta(MetaMessage::EndOfTrack),
-    ));
-    let mut track: Vec<TrackEvent<'static>> = Vec::with_capacity(events.len());
+
+    let conductor_track = if has_conductor {
+        Some(build_track("Conductor", conductor)?)
+    } else {
+        None
+    };
+    let music_track = build_track(
+        if data.name.trim().is_empty() {
+            "MIDI"
+        } else {
+            data.name.as_str()
+        },
+        music,
+    )?;
+
+    let (format, tracks) = match conductor_track {
+        Some(conductor) => (Format::Parallel, vec![conductor, music_track]),
+        None => (Format::SingleTrack, vec![music_track]),
+    };
+    let smf = Smf {
+        header: Header::new(format, Timing::Metrical(midly::num::u15::new(ticks_per_beat))),
+        tracks,
+    };
+    let mut bytes = Vec::new();
+    smf.write(&mut bytes).map_err(|e| e.to_string())?;
+    fs::write(output_path, bytes).map_err(|e| e.to_string())
+}
+
+/// Take 的秒→tick 转换器（Tempo Map 感知）。
+///
+/// 与 TempoTickConverter 的区别只在数据来源：编辑器导出的 MIDI Take 自带
+/// tempo_map，不需要时间线。两者都按“分段积分”换算，避免变速工程里
+/// 音符越到后面偏得越多。
+struct TakeTickConverter {
+    points: Vec<(f64, f64)>,
+    cumulative_ticks: Vec<f64>,
+    ticks_per_beat: f64,
+}
+
+impl TakeTickConverter {
+    fn new(data: &MidiTakeData, fallback_bpm: f64, ticks_per_beat: u16) -> Self {
+        let mut points: Vec<(f64, f64)> = data
+            .tempo_map
+            .iter()
+            .filter(|point| point.time_sec.is_finite() && point.bpm.is_finite() && point.bpm > 0.0)
+            .map(|point| (point.time_sec.max(0.0), point.bpm.clamp(10.0, 960.0)))
+            .collect();
+        points.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if points.is_empty() || points[0].0 > 1e-9 {
+            points.insert(0, (0.0, fallback_bpm.clamp(10.0, 960.0)));
+        }
+        let mut cumulative_ticks = Vec::with_capacity(points.len());
+        let mut cumulative = 0.0f64;
+        cumulative_ticks.push(cumulative);
+        for pair in points.windows(2) {
+            cumulative +=
+                (pair[1].0 - pair[0].0).max(0.0) * (pair[0].1 / 60.0) * ticks_per_beat as f64;
+            cumulative_ticks.push(cumulative);
+        }
+        Self {
+            points,
+            cumulative_ticks,
+            ticks_per_beat: ticks_per_beat as f64,
+        }
+    }
+
+    fn sec_to_tick(&self, sec: f64) -> u64 {
+        let sec = sec.max(0.0);
+        let index = self.points.partition_point(|&(time, _)| time < sec);
+        let (base_ticks, last_sec, bpm) = if index == 0 {
+            (0.0, 0.0, self.points[0].1)
+        } else {
+            let (time, bpm) = self.points[index - 1];
+            (self.cumulative_ticks[index - 1], time, bpm)
+        };
+        (base_ticks + (sec - last_sec).max(0.0) * (bpm / 60.0) * self.ticks_per_beat).round() as u64
+    }
+}
+
+fn build_track(
+    name: &str,
+    mut events: Vec<(u64, u8, TrackEventKind<'static>)>,
+) -> Result<Vec<TrackEvent<'static>>, String> {
+    let name: &'static [u8] = Box::leak(name.as_bytes().to_vec().into_boxed_slice());
+    events.push((0, 1, TrackEventKind::Meta(MetaMessage::TrackName(name))));
+    events.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let mut track = Vec::with_capacity(events.len() + 1);
     let mut previous = 0u64;
-    for (tick, kind) in events {
-        let delta = tick.saturating_sub(previous).min(0x0FFF_FFFF);
+    for (tick, _priority, kind) in events {
+        let delta = tick.saturating_sub(previous);
         previous = tick;
         track.push(TrackEvent {
             delta: delta_u28(delta),
             kind,
         });
     }
-    let smf = Smf {
-        header: Header::new(
-            Format::SingleTrack,
-            Timing::Metrical(midly::num::u15::new(ticks_per_beat)),
-        ),
-        tracks: vec![track],
-    };
-    let mut bytes = Vec::new();
-    smf.write(&mut bytes).map_err(|e| e.to_string())?;
-    fs::write(output_path, bytes).map_err(|e| e.to_string())
+    track.push(TrackEvent {
+        delta: delta_u28(0),
+        kind: TrackEventKind::Meta(MetaMessage::EndOfTrack),
+    });
+    Ok(track)
 }
 
 // ── 请求数据结构 ──────────────────────────────────────────────────────────────

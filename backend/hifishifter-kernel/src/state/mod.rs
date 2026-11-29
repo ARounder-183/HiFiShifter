@@ -8,6 +8,7 @@ pub mod model;
 // `impl TimelineState` 按域拆分出的 `impl` 块（Rust 允许同一类型跨文件 impl）。
 // 类型真值与自由函数仍在 `model.rs`；各文件只承载对应域的方法实现。
 mod clips;
+mod midi;
 mod params;
 mod payload;
 mod source_files;
@@ -15,6 +16,7 @@ mod takes;
 mod tempo;
 mod tracks;
 
+pub use midi::MidiTakeSnapshot;
 pub use model::*;
 pub use tracks::{compute_track_output_gains, TrackOutputGain};
 

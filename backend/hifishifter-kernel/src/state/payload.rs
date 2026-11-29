@@ -70,6 +70,11 @@ impl TimelineState {
                 midi_take_note_data: c.midi_take.as_ref().map(|data| data.notes.clone()),
                 midi_preview_enabled: c.midi_take.as_ref().map(|data| data.preview.enabled),
                 midi_preview_gain_db: c.midi_take.as_ref().map(|data| data.preview.gain_db),
+                midi_take_content_hash: c
+                    .midi_take
+                    .as_ref()
+                    .map(|data| data.content_hash.clone())
+                    .filter(|hash| !hash.is_empty()),
 
                 midi_fill_gaps: if c.midi_note_data.is_some() {
                     Some(c.midi_fill_gaps)
@@ -178,6 +183,11 @@ impl TimelineState {
                 midi_take_note_data: None, // skip — 由内容哈希按需加载,
                 midi_preview_enabled: c.midi_take.as_ref().map(|data| data.preview.enabled),
                 midi_preview_gain_db: c.midi_take.as_ref().map(|data| data.preview.gain_db),
+                midi_take_content_hash: c
+                    .midi_take
+                    .as_ref()
+                    .map(|data| data.content_hash.clone())
+                    .filter(|hash| !hash.is_empty()),
 
                 midi_fill_gaps: if c.midi_note_data.is_some() {
                     Some(c.midi_fill_gaps)

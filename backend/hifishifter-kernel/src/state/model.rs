@@ -1244,6 +1244,9 @@ impl ClipTake {
     pub fn normalize_midi_take(&mut self) {
         if let Some(mut data) = self.midi_take.take() {
             data.normalize();
+            if data.content_hash.is_empty() {
+                data.refresh_hash();
+            }
             self.midi_take = Some(data);
         } else if let Some(notes) = self.midi_note_data.clone() {
             self.midi_take = Some(MidiTakeData::from_legacy_notes(

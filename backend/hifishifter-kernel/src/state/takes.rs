@@ -6,7 +6,7 @@
 //! 搬家而来 —— 零行为变化；类型真值仍在 [`super::model`]。
 
 use super::model::*;
-use crate::midi_take::{MidiPreviewSettings, MidiTakeRole};
+use crate::midi_take::{MidiPreviewPatch, MidiPreviewSettings, MidiTakeRole};
 
 impl TimelineState {
     /// 全部 Clip 统一规范化 Take：旧工程（takes 为空）由 active 投影生成
@@ -60,8 +60,46 @@ impl TimelineState {
             .as_mut()
             .ok_or_else(|| "not_a_midi_take".to_string())?;
         data.role = role;
-        data.preview.enabled = role == MidiTakeRole::MidiTake;
+        // 【不要覆盖试听开关】角色与试听是两根正交的轴：用户可以在 MIDI Take 上
+        // 关掉试听，也可以让音高参考试听。切换角色只改角色。
         take.sync_legacy_midi_mirror();
+        let active = clip.active_take().clone();
+        active.apply_to_clip(clip);
+        Ok(())
+    }
+
+    /// 以**补丁语义**修改 MIDI 试听设置：只改传入字段，其余保留。
+    ///
+    /// 只影响监听，不参与 `pitch_orig`。
+    pub fn set_midi_preview_patch(
+        &mut self,
+        clip_id: &str,
+        take_id: Option<&str>,
+        patch: MidiPreviewPatch,
+    ) -> Result<(), String> {
+        let clip = self
+            .clips
+            .iter_mut()
+            .find(|clip| clip.id == clip_id)
+            .ok_or_else(|| format!("clip_not_found: {clip_id}"))?;
+        let take = match take_id.filter(|id| !id.is_empty()) {
+            Some(id) => clip
+                .takes
+                .iter_mut()
+                .find(|take| take.id == id)
+                .ok_or_else(|| format!("take_not_found: {id}"))?,
+            None => {
+                let index = clip.active_take_index();
+                clip.takes
+                    .get_mut(index)
+                    .ok_or_else(|| "take_not_found".to_string())?
+            }
+        };
+        let data = take
+            .midi_take
+            .as_mut()
+            .ok_or_else(|| "not_a_midi_take".to_string())?;
+        patch.apply(&mut data.preview);
         let active = clip.active_take().clone();
         active.apply_to_clip(clip);
         Ok(())

@@ -80,7 +80,7 @@ pub struct MidiParseResult {
     /// 全局拍号事件：(abs_tick, 分子, 分母)。
     pub time_signature_events: Vec<(u64, u32, u32)>,
     /// 全局音阶（调号）事件：(abs_tick, 升降号数 -7..=7)。
-    pub key_signature_events: Vec<(u64, i8)>,
+    pub key_signature_events: Vec<(u64, i8, bool)>,
     /// 每四分音符 tick 数（SMTPE 时为每秒 tick 数）。
     pub ticks_per_beat: f64,
     pub is_smpte: bool,
@@ -195,7 +195,7 @@ fn parse_midi_data(data: &[u8], fallback_bpm: Option<f64>) -> Result<MidiParseRe
     // 就是原始指数字节，需要转换成实际分母值。
     let mut time_signature_events: Vec<(u64, u32, u32)> = Vec::new();
     // 收集全局音阶/调号事件（FF 59 02 sf mi）
-    let mut key_signature_events: Vec<(u64, i8)> = Vec::new();
+    let mut key_signature_events: Vec<(u64, i8, bool)> = Vec::new();
     for track in &smf.tracks {
         let mut abs_tick: u64 = 0;
         for event in track {
@@ -208,15 +208,15 @@ fn parse_midi_data(data: &[u8], fallback_bpm: Option<f64>) -> Result<MidiParseRe
                         .unwrap_or(4);
                     time_signature_events.push((abs_tick, num as u32, denominator));
                 }
-                TrackEventKind::Meta(MetaMessage::KeySignature(sf, _mi)) => {
-                    key_signature_events.push((abs_tick, sf));
+                TrackEventKind::Meta(MetaMessage::KeySignature(sf, mi)) => {
+                    key_signature_events.push((abs_tick, sf, mi));
                 }
                 _ => {}
             }
         }
     }
     time_signature_events.sort_by_key(|&(tick, _, _)| tick);
-    key_signature_events.sort_by_key(|&(tick, _)| tick);
+    key_signature_events.sort_by_key(|&(tick, _, _)| tick);
 
     let has_tempo = !tempo_events.is_empty();
 
@@ -533,7 +533,7 @@ fn build_track_data(
     tempo_events: &[(u64, f64)],
     initial_bpm: f64,
     time_signature_events: &[(u64, u32, u32)],
-    key_signature_events: &[(u64, i8)],
+    key_signature_events: &[(u64, i8, bool)],
 ) -> Vec<crate::midi_take::MidiTakeData> {
     use crate::midi_take::{
         MidiExpressionEvent, MidiExpressionKind, MidiKeySignatureEvent, MidiTakeData,
@@ -564,10 +564,10 @@ fn build_track_data(
         .collect();
     let key_signatures: Vec<MidiKeySignatureEvent> = key_signature_events
         .iter()
-        .map(|&(tick, sharps_flats)| MidiKeySignatureEvent {
+        .map(|&(tick, sharps_flats, minor)| MidiKeySignatureEvent {
             time_sec: to_sec(tick),
             sharps_flats,
-            minor: false,
+            minor,
         })
         .collect();
 
@@ -900,7 +900,7 @@ pub fn build_tempo_map_points_from_midi(
         }
     }
     if import_key_signature {
-        for &(tick, sf) in &result.key_signature_events {
+        for &(tick, sf, _minor) in &result.key_signature_events {
             if let Some(key) = key_signature_to_scale_key(sf) {
                 events.push(Event {
                     sec: to_sec(tick),

@@ -512,14 +512,20 @@ pub fn clip_from_take(
             .notes
             .iter()
             .filter(|note| !note.muted)
-            .map(|note| PreviewNote {
-                start_sec: note.start_sec,
-                end_sec: note.end_sec,
-                note: note.note,
-                velocity: note.velocity,
-                channel: note.channel,
-                bends: Vec::new(),
-                initial_bend: 0.0,
+            .map(|note| {
+                // 【与时间线试听同一套弯音语义】只读模式/测试会走这个入口；如果这里
+                // 丢掉 expression，同一份数据在编辑器试听与时间线试听里会差一条弯音。
+                let (bends, initial_bend) =
+                    preview_bends(data, note, false, Some(content_length));
+                PreviewNote {
+                    start_sec: note.start_sec,
+                    end_sec: note.end_sec,
+                    note: note.note,
+                    velocity: note.velocity,
+                    channel: note.channel,
+                    bends,
+                    initial_bend,
+                }
             })
             .collect(),
         settings: data.preview,

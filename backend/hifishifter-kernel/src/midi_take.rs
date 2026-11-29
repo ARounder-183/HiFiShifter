@@ -120,6 +120,40 @@ fn default_preview_gain_db() -> f32 {
 fn default_preview_polyphony() -> u16 {
     32
 }
+/// 试听设置的**补丁**：只改传入的字段，其余保持不变。
+///
+/// 【为什么不是整份设置】试听设置还有音色/复音数等字段；每次开关都构造一份
+/// `MidiPreviewSettings::default()` 会把用户调过的音色与复音数静默重置。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MidiPreviewPatch {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub gain_db: Option<f32>,
+    #[serde(default)]
+    pub timbre: Option<MidiPreviewTimbre>,
+    #[serde(default)]
+    pub polyphony: Option<u16>,
+}
+
+impl MidiPreviewPatch {
+    pub fn apply(self, settings: &mut MidiPreviewSettings) {
+        if let Some(enabled) = self.enabled {
+            settings.enabled = enabled;
+        }
+        if let Some(gain) = self.gain_db.filter(|gain| gain.is_finite()) {
+            settings.gain_db = gain.clamp(-60.0, 12.0);
+        }
+        if let Some(timbre) = self.timbre {
+            settings.timbre = timbre;
+        }
+        if let Some(polyphony) = self.polyphony {
+            settings.polyphony = polyphony.clamp(1, 64);
+        }
+    }
+}
+
 impl Default for MidiPreviewSettings {
     fn default() -> Self {
         Self {

@@ -74,6 +74,19 @@ pub struct TimelineSnapSettings {
     pub selection_multiple: String,
     #[serde(default = "default_true")]
     pub sync_arrange_and_midi_grid: bool,
+    /// 双击 MIDI Clip 主体是否打开 MIDI 编辑器（默认开）。
+    #[serde(default = "default_true")]
+    pub double_click_midi_clip_opens_editor: bool,
+    /// 参数编辑器是否绘制只读 MIDI 音符层（默认开）。
+    #[serde(default = "default_true")]
+    pub show_midi_notes_in_param_editor: bool,
+    /// MIDI 音高吸附范围：clip / root / reference。
+    #[serde(default = "default_midi_pitch_snap_scope")]
+    pub midi_pitch_snap_scope: String,
+}
+
+fn default_midi_pitch_snap_scope() -> String {
+    "root".to_string()
 }
 
 fn default_grid_min_spacing_px() -> u32 {
@@ -117,6 +130,9 @@ impl Default for TimelineSnapSettings {
             force_selections_to_multiples: false,
             selection_multiple: default_grid_size(),
             sync_arrange_and_midi_grid: true,
+            double_click_midi_clip_opens_editor: true,
+            show_midi_notes_in_param_editor: true,
+            midi_pitch_snap_scope: default_midi_pitch_snap_scope(),
         }
     }
 }
