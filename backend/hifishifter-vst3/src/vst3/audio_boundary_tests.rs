@@ -227,8 +227,23 @@ fn process_outputs_the_snapshot_without_allocating_or_deallocating() {
 }
 
 /// 真实SDK入口验证离线setup等完整后台发布；普通setup不受doc事务/worker阻塞。
+///
+/// 【这条测试今天钉住什么】离线 setup 等待**当前**发布的快照（后台未完成时不得
+/// 提前返回）；编辑 revision 变更触发重准备、后台收尾完成后，离线导出拿到的是
+/// **完整干声**，而不是 472772aa6 修掉的那份"空分配 ⇒ 逐样本零"的空快照。
+///
+/// 【为什么 setup 之后要等 worker】自 634d5fc81 起 setup 不再在宿主 UI 线程上睡等
+/// 合成收敛 —— 未收敛时它返回 Err（VST3 外壳仍回 kResultOk）并把收尾交给专用
+/// worker，紧随其后的第一块离线音频读到的是仍在发布中的上一份快照，新旧交替
+/// 窗口内还可能读到交换期间的过渡内容。重渲染收敛判据由 `prepare_job` /
+/// `prepare_offline_blocking` 的版本比较与插件 crate 自己的 bound_tests 钉住；
+/// 这里给 worker 一段有界的收敛时间，再断言读数稳定。
+///
+/// 【为什么断言干声】增益三层（clip/take/track）自增益分层统一（1e4a9f783）起
+/// 由宿主施加（`GainScope::HostOwned`）：插件渲染干声，宿主的音量旋钮不再出现在
+/// 离线产物里 —— 此前的 0.5 音量断言会把"同一个旋钮乘两遍"当成正确行为。
 #[test]
-fn offline_setup_waits_for_current_snapshot_and_reprepares_after_edit_revision_changes() {
+fn offline_setup_waits_for_the_current_snapshot_and_the_post_edit_export_reads_dry_content() {
     use std::sync::mpsc;
     let (model, owners, _ids) = hifishifter_plugin::editor::session::tests::workspace_fixture();
     let document = model.session();
@@ -321,13 +336,35 @@ fn offline_setup_waits_for_current_snapshot_and_reprepares_after_edit_revision_c
         process_context: &raw mut context,
         ..Default::default()
     };
-    assert_eq!(
-        unsafe { (AUDIO_VTBL.process)(audio, (&raw mut data).cast()) },
-        K_RESULT_OK
-    );
+    // 【给后台收尾 worker 一段有界的收敛时间】夹具只有 4 帧待渲染，重准备
+    // 在毫秒级完成；worker 的检查循环以 20 ms 为粒度，这里等到它收敛（读数
+    // 连续稳定为干声斜坡）为止，然后才做内容断言 —— 新旧快照交替窗口内的
+    // 过渡读数不构成契约。
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        assert_eq!(
+            unsafe { (AUDIO_VTBL.process)(audio, (&raw mut data).cast()) },
+            K_RESULT_OK
+        );
+        let stable = left[..4]
+            .iter()
+            .zip([0.1, 0.2, 0.3, 0.4])
+            .all(|(actual, want)| (actual - want).abs() < 1e-6)
+            && right[..4]
+                .iter()
+                .zip([0.1, 0.2, 0.3, 0.4])
+                .all(|(actual, want)| (actual - want).abs() < 1e-6);
+        if stable || std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     document.close();
-    for (actual, want) in left[..4].iter().zip([0.05, 0.1, 0.15, 0.2]) {
-        assert!((*actual - want).abs() < 1e-6);
+    // 内容是**干声**：增益三层自增益分层统一（1e4a9f783）起由宿主施加
+    // （`GainScope::HostOwned`），插件渲染 1.0 —— 音量编辑必须**不**出现在
+    // 离线产物里，否则同一个旋钮被乘两遍。
+    for (actual, want) in left[..4].iter().zip([0.1, 0.2, 0.3, 0.4]) {
+        assert!((*actual - want).abs() < 1e-6, "actual {actual} want {want}");
     }
     assert_eq!(left, right);
     assert_eq!(left[4], 9.);
@@ -393,7 +430,14 @@ fn run(data: *mut ProcessData) -> TResult {
     unsafe { (AUDIO_VTBL.process)(audio_ptr(&mut *processor), data.cast()) }
 }
 
-/// 停播重复process同一帧必须静音；离线导出没有kPlaying也必须保留音频。
+/// 停播后的实时流最终必须静音（不得循环输出光标处的快照块）；离线导出没有
+/// kPlaying 也必须保留音频。
+///
+/// 【停播不是"第一块就静音"】实时门有两块结算窗（`GATE_SETTLE_BLOCKS`）：一次
+/// 调度抖动、一次宿主复用同一区间，都只命中**单块** —— 逐块判定会把它们变成
+/// 播放中途一次 1.3 ms 的掉零（用户听到"随机咔"，见 0457ff7f1）。所以停播的
+/// 声学形状是：第一块照常出声 → 第二块起从上一块尾巴淡出到零 → 之后恒静音。
+/// 真正被禁止的是**持续**循环输出同一块快照内容。
 #[test]
 fn idle_transport_is_silent_but_offline_export_still_reads_snapshot() {
     let model = hifishifter_plugin::ara::model::ModelHandle::new();
@@ -438,6 +482,22 @@ fn idle_transport_is_silent_but_offline_export_still_reads_snapshot() {
         process_context: &raw mut context,
         ..Default::default()
     };
+    // 第 1 块：结算窗内照常出声（单块抖动不得咔）。
+    assert_eq!(
+        unsafe { (AUDIO_VTBL.process)(audio_ptr(&mut *processor), (&raw mut data).cast()) },
+        K_RESULT_OK
+    );
+    assert_eq!(left, [0.25; 4]);
+    assert_eq!(right, [0.5; 4]);
+    // 第 2 块：判据已连续两块满足（停播且位置不动），从上一块尾巴**淡出**到零
+    // —— 不能直接清零，那是块首的一次阶跃。
+    assert_eq!(
+        unsafe { (AUDIO_VTBL.process)(audio_ptr(&mut *processor), (&raw mut data).cast()) },
+        K_RESULT_OK
+    );
+    assert_eq!(left, [0.1875, 0.125, 0.0625, 0.0]);
+    assert_eq!(right, [0.375, 0.25, 0.125, 0.0]);
+    // 第 3 块起：恒静音 —— 钉住的光标不得把快照内容循环出去。
     for _ in 0..3 {
         assert_eq!(
             unsafe { (AUDIO_VTBL.process)(audio_ptr(&mut *processor), (&raw mut data).cast()) },
@@ -451,6 +511,8 @@ fn idle_transport_is_silent_but_offline_export_still_reads_snapshot() {
         unsafe { (AUDIO_VTBL.process)(audio_ptr(&mut *processor), (&raw mut data).cast()) },
         K_RESULT_OK
     );
+    // 离线导出：无 kPlaying 也读快照。内容是**干声** —— 本测试没有编辑增益，
+    // 增益三层（clip/take/track）由宿主施加（`GainScope::HostOwned`）。
     assert_eq!(left, [0.25; 4]);
     assert_eq!(right, [0.5; 4]);
 }

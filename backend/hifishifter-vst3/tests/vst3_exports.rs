@@ -100,6 +100,7 @@ fn is_system_module(name: &str) -> bool {
             name,
             "kernel32.dll"
                 | "user32.dll"
+                | "gdi32.dll"
                 | "ole32.dll"
                 | "oleaut32.dll"
                 | "shell32.dll"
