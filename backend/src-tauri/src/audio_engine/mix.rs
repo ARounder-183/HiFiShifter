@@ -738,7 +738,12 @@ fn mix_snapshot_clips_into_scratch_with_live(
                 // 内容耗尽：淡出激活时保持末帧内容按淡出增益继续衰减（E
                 // 处及其后增益从 ~1 平滑走到 0），杜绝“增益还很大时内容
                 // 硬切”的 Click。淡出未激活时维持越界静音语义。
-                if clip.fade_out_frames > 0
+                // 【判据必须与 fade_zone_start 同源】两者都读**生效**淡出
+                // （`fade_out_frames`，含实时拖拽覆盖）。此前这里读持久
+                // `clip.fade_out_frames`，实时把淡出拖到 0 时会以满增益保持
+                // 末帧（恒定偏移），实时拖出淡出而持久为 0 时会在增益高位
+                // 硬切（Click）。
+                if fade_out_frames > 0
                     && local >= fade_zone_start
                     && local < clip.length_frames
                     && has_last
