@@ -1,0 +1,161 @@
+// @vitest-environment jsdom
+/**
+ * MIDI 菜单**渲染层**的契约。
+ *
+ * 条目本身由 `midiMenuModel` 的纯函数算好（能力位、情境禁用、分隔线收敛都在那边
+ * 有单测）。这里只钉渲染层的四件事 —— 它们都是"数据对了但画面还是错"的地方：
+ *
+ * 1. **挂载位置**：菜单必须进 `menuPortalContainer()`。渲染在面板内部会被
+ *    `overflow: hidden` 的滚动区裁掉（右键靠近底部时只露半行），而这类缺陷在
+ *    数据层完全看不出来。
+ * 2. **快捷键列**：`entry.shortcut` 必须真的画出来。它是"命令只有一份词汇表"的
+ *    可见证据 —— 用户改了键，菜单上的提示跟着变。
+ * 3. **禁用项的原因**：`disabled` 的条目要把 `hint` 显示成可读说明，而不是留一个
+ *    点了没反应的灰行。
+ * 4. **关闭与派发**：Esc 走 `onClose`；点条目把 `command` + `payload` 原样交回。
+ */
+import { act, type ComponentProps } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+
+import { I18nProvider } from "../../../i18n/I18nProvider";
+import { AppThemeProvider } from "../../../theme/AppThemeProvider";
+import { menuPortalContainer } from "../../../ui/portalContainer";
+import { MidiEditorMenu } from "./MidiEditorMenu";
+import type { MidiMenuEntry } from "./midiMenuModel";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+class ResizeObserverStub {
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+}
+(globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= ResizeObserverStub;
+
+let host: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+    localStorage.setItem("hifishifter.locale", "en-US");
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+});
+
+afterEach(async () => {
+    await act(async () => root.unmount());
+    document.body.innerHTML = "";
+});
+
+const ENTRIES: readonly MidiMenuEntry[] = [
+    { key: "cut", label: "Cut", command: "cut", shortcut: "Ctrl+X" },
+    { key: "copy", label: "Copy", command: "copy", shortcut: "Ctrl+C" },
+    {
+        key: "quantize",
+        label: "Quantize...",
+        command: "quantize",
+        payload: "1/16",
+        disabled: true,
+        hint: "Playhead is outside this clip",
+    },
+    {
+        key: "lane",
+        label: "Lane",
+        items: [
+            { key: "lane-velocity", label: "Velocity", command: "setLane", payload: "velocity" },
+        ],
+    },
+];
+
+async function mountMenu(overrides: Partial<ComponentProps<typeof MidiEditorMenu>> = {}) {
+    const onCommand = vi.fn();
+    const onClose = vi.fn();
+    await act(async () => {
+        root.render(
+            <AppThemeProvider>
+                <I18nProvider>
+                    <MidiEditorMenu
+                        menu={{ x: 40, y: 60 }}
+                        entries={ENTRIES}
+                        onCommand={onCommand}
+                        onClose={onClose}
+                        ariaLabel="MIDI menu"
+                        {...overrides}
+                    />
+                </I18nProvider>
+            </AppThemeProvider>,
+        );
+    });
+    return { onCommand, onClose };
+}
+
+/** 菜单只在这里查 —— 它被 portal 到容器里，不在挂载点。 */
+function menuEl(): HTMLElement {
+    const el = document.querySelector<HTMLElement>('[role="menu"]');
+    expect(el, "菜单没有渲染出 role=menu 的容器").not.toBeNull();
+    return el!;
+}
+
+function itemsNamed(text: string): HTMLElement[] {
+    return Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).filter((node) =>
+        (node.textContent ?? "").includes(text),
+    );
+}
+
+test("菜单进的是弹出面容器，不是挂载点内部", async () => {
+    /*
+     * 【为什么在挂载**之前**取容器】`createPortal` 的目标在渲染阶段解析，那一刻
+     * `.radix-themes` 还没进 DOM（主题 provider 的节点与本子树同一次提交才出现），
+     * 因此这里解析到的是兜底容器 `document.body`。生产环境里主题壳早就挂好了，
+     * 菜单落在 `.radix-themes` 内、能拿到完整的 `--qt-*` 令牌 —— 这条断言要验的
+     * 只是"它不在挂载点里"，而不是"它一定在某个具体容器里"。
+     */
+    const portal = menuPortalContainer();
+    await mountMenu();
+    expect(portal.contains(menuEl())).toBe(true);
+    // 挂载点里只剩一个空壳：菜单被裁切的前提就是它留在面板的滚动区里。
+    expect(host.querySelector('[role="menu"]')).toBeNull();
+});
+
+test("快捷键列来自条目数据（用户改键后菜单跟着变）", async () => {
+    await mountMenu();
+    const cut = itemsNamed("Cut")[0]!;
+    expect(cut.textContent).toContain("Ctrl+X");
+    const copy = itemsNamed("Copy")[0]!;
+    expect(copy.textContent).toContain("Ctrl+C");
+});
+
+test("禁用项显示原因，而不是一个点了没反应的灰行", async () => {
+    await mountMenu();
+    const quantize = itemsNamed("Quantize")[0]!;
+    expect(quantize.textContent).toContain("Playhead is outside this clip");
+    // 原语用按钮的 `disabled`（不是 `aria-disabled`）：原生禁用同时挡住点击与
+    // 键盘激活，读屏也会跳过它 —— 两套标记并存只会分叉。
+    expect((quantize as HTMLButtonElement).disabled).toBe(true);
+});
+
+test("点条目把 command 与 payload 原样交回", async () => {
+    const { onCommand } = await mountMenu();
+    const copy = itemsNamed("Copy")[0]!;
+    await act(async () => {
+        copy.click();
+    });
+    expect(onCommand).toHaveBeenCalledWith("copy", undefined);
+});
+
+test("Esc 走 onClose，而不是留给面板自己猜", async () => {
+    const { onClose } = await mountMenu();
+    const menu = menuEl();
+    await act(async () => {
+        menu.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+    });
+    expect(onClose).toHaveBeenCalled();
+});
+
+test("menu 为 null 时什么都不渲染（关闭后不留残影）", async () => {
+    await mountMenu({ menu: null });
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+});
