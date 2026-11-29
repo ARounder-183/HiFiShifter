@@ -2135,6 +2135,40 @@ mod tests {
     use super::{acquire_config_file_lock, UiSettings};
     use crate::time_stretch::UserStretchAlgorithm;
 
+    /// REAPER 导入的 MIDI 角色：默认音高参考，只有显式写 `midi_take` 才变。
+    ///
+    /// 【为什么要钉死默认值】它决定"打开一个旧 .rpp"看到的是音高参考还是 MIDI 内容；
+    /// 默认值一变，所有既有工程的打开效果都会跟着变。
+    #[test]
+    fn reaper_midi_import_role_defaults_to_pitch_reference() {
+        let settings: UiSettings = serde_json::from_value(serde_json::json!({}))
+            .expect("空配置必须能读");
+        assert_eq!(settings.timeline_snap.reaper_midi_import_role, "pitch_reference");
+        assert_eq!(
+            settings.timeline_snap.reaper_midi_role(),
+            crate::midi_take::MidiTakeRole::PitchReference
+        );
+
+        let explicit: UiSettings = serde_json::from_value(serde_json::json!({
+            "timelineSnap": { "reaperMidiImportRole": "midi_take" }
+        }))
+        .expect("显式配置必须能读");
+        assert_eq!(
+            explicit.timeline_snap.reaper_midi_role(),
+            crate::midi_take::MidiTakeRole::MidiTake
+        );
+
+        // 手改坏的取值不能落到导入路径上：按音高参考处理。
+        let broken: UiSettings = serde_json::from_value(serde_json::json!({
+            "timelineSnap": { "reaperMidiImportRole": "nonsense" }
+        }))
+        .expect("坏值也必须能读");
+        assert_eq!(
+            broken.timeline_snap.reaper_midi_role(),
+            crate::midi_take::MidiTakeRole::PitchReference
+        );
+    }
+
     /// 新旧配置都必须能反序列化出 `dockPlugin` 键（旧文件里没有它）。
     #[test]
     fn a_config_without_the_plugin_layout_still_loads() {
