@@ -312,9 +312,11 @@ impl MidiTakeData {
                     MidiExpressionKind::ChannelAftertouch { channel, value } => {
                         *channel < 16 && *value <= 127
                     }
-                    MidiExpressionKind::PolyAftertouch { channel, key, value } => {
-                        *channel < 16 && *key <= 127 && *value <= 127
-                    }
+                    MidiExpressionKind::PolyAftertouch {
+                        channel,
+                        key,
+                        value,
+                    } => *channel < 16 && *key <= 127 && *value <= 127,
                     MidiExpressionKind::SysEx { .. } | MidiExpressionKind::Meta { .. } => true,
                 }
         });

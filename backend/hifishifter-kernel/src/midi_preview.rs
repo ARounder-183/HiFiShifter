@@ -82,14 +82,13 @@ impl MidiPreviewSchedule {
             if !data.preview.enabled || data.notes.is_empty() {
                 continue;
             }
-            let track_output = track_outputs
-                .get(&clip.track_id)
-                .copied()
-                .unwrap_or(crate::state::TrackOutputGain {
+            let track_output = track_outputs.get(&clip.track_id).copied().unwrap_or(
+                crate::state::TrackOutputGain {
                     gain: 1.0,
                     muted: false,
                     solo_ok: true,
-                });
+                },
+            );
             if track_output.muted || !track_output.solo_ok {
                 continue;
             }
@@ -119,10 +118,10 @@ impl MidiPreviewSchedule {
             let loop_enabled = clip.loop_enabled && loop_period_sec.is_some();
             let fade_in_sec = clip.effective_fade_in_sec().clamp(0.0, length);
             let fade_out_sec = clip.effective_fade_out_sec().clamp(0.0, length);
-            let fade_in_lut =
-                (fade_in_sec > 1e-9).then(|| global_fade_lut(clip.fade_in_shape, clip.fade_in_dir, false));
-            let fade_out_lut =
-                (fade_out_sec > 1e-9).then(|| global_fade_lut(clip.fade_out_shape, clip.fade_out_dir, true));
+            let fade_in_lut = (fade_in_sec > 1e-9)
+                .then(|| global_fade_lut(clip.fade_in_shape, clip.fade_in_dir, false));
+            let fade_out_lut = (fade_out_sec > 1e-9)
+                .then(|| global_fade_lut(clip.fade_out_shape, clip.fade_out_dir, true));
             let notes = data
                 .notes
                 .iter()
@@ -174,8 +173,7 @@ fn preview_bends(
     let channel = note.channel.min(15);
     let range = data.pitch_bend_ranges[channel as usize];
     let note_len = (note.end_sec - note.start_sec).max(0.0);
-    let semitones =
-        |value: i16| -> f32 { (value as f32 / 8192.0 * range).clamp(-96.0, 96.0) };
+    let semitones = |value: i16| -> f32 { (value as f32 / 8192.0 * range).clamp(-96.0, 96.0) };
     let mut bends = Vec::new();
     for event in &data.expression {
         let MidiExpressionKind::PitchBend {
@@ -205,7 +203,11 @@ fn preview_bends(
     // 起点处已生效的弯音：正放取音符起点之前最近的一条；倒放取音符终点之前
     // 最近的一条（倒放从终点开始向下读源）。Loop 下若没有“之前”的事件，
     // 取整圈最后一条，避免循环接缝处弯音突然归零。
-    let reference = if reversed { note.end_sec } else { note.start_sec };
+    let reference = if reversed {
+        note.end_sec
+    } else {
+        note.start_sec
+    };
     let before = data
         .expression
         .iter()
@@ -670,5 +672,4 @@ mod tests {
         timeline.tracks[0].muted = true;
         assert!(MidiPreviewSchedule::from_timeline(&timeline).is_empty());
     }
-
 }

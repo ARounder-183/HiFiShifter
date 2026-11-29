@@ -1,6 +1,7 @@
 //! 离线时间线混音：文件入口保持独立，宿主入口仅消费显式授权的 PCM。
 
 use crate::encode::{create_encoder, ChannelMode, EncodeError, OutputSpec};
+use crate::gain::GainScope;
 use crate::state::{TimelineState, Track};
 use crate::time_stretch::{time_stretch_interleaved, StretchAlgorithm};
 use std::collections::{HashMap, HashSet};
@@ -60,6 +61,8 @@ pub struct MixdownOptions {
     /// 单例，与后台渲染 pass 并发会互相污染计数器/回调；导出走 `spawn_blocking`，
     /// 必须与之隔离。
     pub progress: Option<ProgressCallback>,
+    /// 增益所有权：AppOwned 自己乘 item×take×track；HostOwned（ARA）保持干声。
+    pub gain_scope: GainScope,
     /// 可选：整 Clip 渲染缓存的复用/回填统计。
     ///
     /// 导出命令用它向用户与日志上报"复用了 N 个片段"（与后台预渲染的
@@ -464,11 +467,23 @@ pub fn build_loop_tiled_segment(
     out
 }
 
-fn compute_track_gains(tracks: &[Track]) -> HashMap<String, (f32, bool, bool)> {
-    // 与实时播放 / MIDI 试听共用 kernel 的唯一实现。
+fn compute_track_gains(
+    tracks: &[Track],
+    gain_scope: GainScope,
+) -> HashMap<String, (f32, bool, bool)> {
+    // 与实时播放 / MIDI 试听共用 kernel 的唯一实现：父子链、静音与 solo 规则
+    // 只有一份（[crate::state::compute_track_output_gains]）。这里只负责收敛
+    // 本作用域的差异 —— 宿主已施加轨道推子时渲染必须保持 1.0。
     crate::state::compute_track_output_gains(tracks)
         .into_iter()
-        .map(|(id, output)| (id, (output.gain, output.muted, output.solo_ok)))
+        .map(|(id, output)| {
+            let gain = if gain_scope == GainScope::HostOwned {
+                1.0
+            } else {
+                output.gain
+            };
+            (id, (gain, output.muted, output.solo_ok))
+        })
         .collect()
 }
 
@@ -1164,7 +1179,7 @@ fn render_mixdown_internal(
     let out_frames = (duration_sec * out_rate as f64).round().max(1.0) as usize;
     let mut mix = vec![0.0f32; out_frames * out_channels as usize];
 
-    let track_gain = compute_track_gains(&timeline.tracks);
+    let track_gain = compute_track_gains(&timeline.tracks, opts.gain_scope);
 
     // Precompute audible tracks set.
     let mut audible_tracks: HashSet<String> = HashSet::new();
@@ -1213,7 +1228,7 @@ fn render_mixdown_internal(
                 .get(&clip.track_id)
                 .cloned()
                 .unwrap_or((1.0, false, true));
-            if crate::gain::clamp_gain(clip.audible_gain() * track_gain_value) <= 0.0 {
+            if clip.render_gain(opts.gain_scope) * track_gain_value == 0.0 {
                 continue;
             }
             let clip_timeline_len_sec = clip.length_sec.max(0.0);
@@ -1262,9 +1277,10 @@ fn render_mixdown_internal(
             .get(&clip.track_id)
             .cloned()
             .unwrap_or((1.0, false, true));
-        // item × take：两层增益都要算进来（见 Clip::audible_gain）。
-        let gain = crate::gain::clamp_gain(clip.audible_gain() * track_gain_value);
-        if gain <= 0.0 {
+        // item × take：AppOwned 两层都要算进来；HostOwned 保持干声（1.0）。
+        // 负增益是反相，不能当静音跳过 —— 只跳过真正的 0。
+        let gain = clip.render_gain(opts.gain_scope) * track_gain_value;
+        if gain == 0.0 {
             continue;
         }
 
@@ -2268,6 +2284,7 @@ mod tests {
                 cancel_flag: None,
                 progress: None,
                 cache_stats: None,
+                gain_scope: crate::gain::GainScope::AppOwned,
             }
         }
 
@@ -2781,8 +2798,8 @@ mod tests {
                 formant_morph: None,
                 midi_note_data: None,
                 midi_fill_gaps: false,
-            midi_take: None,
-        };
+                midi_take: None,
+            };
             tl.clips.push(clip);
             tl.normalize_clip_takes();
             tl
@@ -2802,6 +2819,7 @@ mod tests {
                     cancel_flag: None,
                     progress: None,
                     cache_stats: None,
+                    gain_scope: crate::gain::GainScope::AppOwned,
                 },
             )
             .unwrap();
@@ -2920,8 +2938,8 @@ mod tests {
                 formant_morph: None,
                 midi_note_data: None,
                 midi_fill_gaps: false,
-            midi_take: None,
-        };
+                midi_take: None,
+            };
             tl.clips.push(clip);
             tl.normalize_clip_takes();
             tl
@@ -2941,6 +2959,7 @@ mod tests {
                     cancel_flag: None,
                     progress: None,
                     cache_stats: None,
+                    gain_scope: crate::gain::GainScope::AppOwned,
                 },
             )
             .unwrap();
@@ -3044,8 +3063,8 @@ mod tests {
                 formant_morph: None,
                 midi_note_data: None,
                 midi_fill_gaps: false,
-            midi_take: None,
-        };
+                midi_take: None,
+            };
             tl.clips.push(clip);
         }
         tl.normalize_clip_takes();
@@ -3067,6 +3086,7 @@ mod tests {
                     sink.lock().unwrap().push(value);
                 })),
                 cache_stats: None,
+                gain_scope: crate::gain::GainScope::AppOwned,
             },
         )
         .unwrap();
@@ -3257,6 +3277,7 @@ mod tests {
             cancel_flag: None,
             progress: None,
             cache_stats: None,
+            gain_scope: crate::gain::GainScope::AppOwned,
         };
         let run = |tl: &TimelineState| {
             render_mixdown_with_pcm(tl, options.clone(), &src)
@@ -3351,6 +3372,7 @@ mod tests {
                     cancel_flag: None,
                     progress: None,
                     cache_stats: Some(Arc::clone(stats)),
+                    gain_scope: crate::gain::GainScope::AppOwned,
                 },
             )
             .expect("render ok");
@@ -3506,6 +3528,7 @@ mod tests {
                     cancel_flag: None,
                     progress: None,
                     cache_stats: Some(Arc::clone(&stats)),
+                    gain_scope: crate::gain::GainScope::AppOwned,
                 },
             )
             .expect("render ok");
@@ -3695,6 +3718,7 @@ mod tests {
                     cancel_flag: None,
                     progress: None,
                     cache_stats: None,
+                    gain_scope: crate::gain::GainScope::AppOwned,
                 };
                 let (r, ch, _dur, mix) = render_mixdown_interleaved(&tl, opts).expect("render ok");
                 let ch = ch as usize;
@@ -3809,6 +3833,7 @@ mod tests {
                 cancel_flag: None,
                 progress: None,
                 cache_stats: None,
+                gain_scope: crate::gain::GainScope::AppOwned,
             }
         }
 
@@ -4039,6 +4064,7 @@ mod tests {
                 cancel_flag: None,
                 progress: None,
                 cache_stats: None,
+                gain_scope: crate::gain::GainScope::AppOwned,
             };
             let (_, _, _, forward) =
                 render_mixdown_interleaved(&build(false), options.clone()).unwrap();

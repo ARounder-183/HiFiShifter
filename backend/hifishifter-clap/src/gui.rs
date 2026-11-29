@@ -362,6 +362,12 @@ unsafe extern "C" fn set_parent(p: *const clap_plugin_t, window: *const clap_win
         if window.handle.is_null() {
             return false;
         }
+        // api 字符串与 handle 一样来自宿主：NULL 时 `CStr::from_ptr` 读地址 0，
+        // 那是硬性访存违例，`guard_ffi` 拦不住（它只接得住 unwind panic）——
+        // 整个 DAW 进程直接死。与 `is_api_supported` 的空检查保持一致。
+        if window.api.is_null() {
+            return false;
+        }
         let Ok(api) = unsafe { CStr::from_ptr(window.api) }.to_str() else {
             return false;
         };

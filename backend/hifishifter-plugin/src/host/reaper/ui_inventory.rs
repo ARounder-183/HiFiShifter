@@ -1059,8 +1059,7 @@ mod tests {
         .unwrap();
         clip.normalize_takes();
         clip
-
-}
+    }
 
     /// "宿主换了 active take"是**可证明**的事实：我们同时有"授权那一刻的 take GUID"
     /// 与"宿主现在报的 take GUID"，两者不同就立刻能说，不必等超时。

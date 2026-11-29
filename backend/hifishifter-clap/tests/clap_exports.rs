@@ -38,6 +38,11 @@ fn is_system_module(name: &str) -> bool {
             name,
             "kernel32.dll"
                 | "user32.dll"
+                // 编辑器窗口代码（editor/gui/windows.rs）对 GDI 的使用是刻意的：
+                // 窗口类背景刷（CreateSolidBrush）、显示器判定（MonitorFromWindow）、
+                // 驻留定位（ClientToScreen）。gdi32.dll 与 user32 同级，每台 Windows
+                // 都有 —— 随包分发反而是错的。
+                | "gdi32.dll"
                 | "ole32.dll"
                 | "oleaut32.dll"
                 | "shell32.dll"

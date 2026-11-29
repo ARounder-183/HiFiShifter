@@ -83,8 +83,24 @@ pub(crate) struct HostClipGeometry {
     pub fade_out_dir2_new: f64,
     /// 官方版本决定轴语义；版本无法读取时不把旧shape假报成7.81曲线。
     pub fade_axes_v2: Option<bool>,
+    /// **插件模型**的自动交叉淡化长度（秒）。
+    ///
+    /// 【权威归属】淡变只有一个权威 —— 插件。宿主那两个 `*_AUTO` 字段是
+    /// **派生值**：REAPER 会按工程级 auto-crossfade 在 `D_POSITION` 落下的那一刻
+    /// 自己写上它，而插件随后才用自己的算法写回。把宿主那份镜像进模型，就会出现
+    /// "关掉自动交叉淡化后包络先闪一下再变回去"（两个权威同时存在）。
+    ///
+    /// 读取时：本会话里插件**写过**这条 item ⇒ 用插件记下的值（`NativeHost::auto_fade_intent`）；
+    /// 没写过（冷加载）⇒ 用宿主值播种，不丢工程里已有的交叉淡化。
     pub auto_fade_in_sec: f64,
     pub auto_fade_out_sec: f64,
+    /// 宿主 `D_FADEINLEN_AUTO` 的**镜像读数**：只进诊断与漂移比较，绝不进模型。
+    ///
+    /// 【为什么必须单独留一格】"宿主和模型不一致"本身是有用的事实（用户可能真在
+    /// REAPER 里拖过），但它**不是**用户意图 —— 见上面那条注释。分开存之后，自愈
+    /// （下一次写入把两侧 auto 一起写回）才有判据可用。
+    pub auto_fade_in_sec_host: f64,
+    pub auto_fade_out_sec_host: f64,
     /// 宿主 item 的 `B_LOOPSRC`（"循环源"）。
     ///
     /// 【为什么是 item 级】REAPER 的循环源是 **item** 属性（官方头文件里
@@ -196,28 +212,33 @@ pub(crate) fn item_row_from_host(
 ) -> hifishifter_kernel::editor::assembly::ItemRow {
     use hifishifter_kernel::editor::assembly::{ItemRow, TakeRow};
     use hifishifter_kernel::take_geometry::TakeGeometry;
-    let take_of = |geometry: &HostClipGeometry, name: &str, active: bool, reversed: bool, midi_take: Option<hifishifter_kernel::midi_take::MidiTakeData>| TakeRow {
-        id: geometry.take_id.clone(),
-        name: name.to_string(),
-        active,
-        geometry: TakeGeometry {
-            start_offset_sec: geometry.source_start_sec,
-            item_length_sec: geometry.duration_sec,
-            play_rate_signed: geometry.play_rate_signed,
-            // 【宿主自己报的源总长优先】它来自 `GetMediaSourceLength`，不依赖 ARA
-            // 是否已经认领到这个 item —— 于是"宿主刚把 item 拖出 region 的几何范围"
-            // 那一刻，倒放的镜像轴与循环的回绕周期仍然是已知的（真机上观测到过
-            // `ara.loop-period-unknown`：那一条 clip 因此完全不循环、后半段静音）。
-            // 读不到才留 `None`，由装配器在"挂过一次 region"之后按 ARA 侧补齐（见
-            // `DocumentSession::rebuild_timeline_locked`）。
-            media_duration_sec: geometry.source_length_sec,
-            section: geometry.section,
-            reversed: Some(reversed),
-            loop_enabled: geometry.loop_source,
-        },
-        channel_mode: geometry.channel_mode,
-        midi_take,
-    };
+    let take_of =
+        |geometry: &HostClipGeometry,
+         name: &str,
+         active: bool,
+         reversed: bool,
+         midi_take: Option<hifishifter_kernel::midi_take::MidiTakeData>| TakeRow {
+            id: geometry.take_id.clone(),
+            name: name.to_string(),
+            active,
+            geometry: TakeGeometry {
+                start_offset_sec: geometry.source_start_sec,
+                item_length_sec: geometry.duration_sec,
+                play_rate_signed: geometry.play_rate_signed,
+                // 【宿主自己报的源总长优先】它来自 `GetMediaSourceLength`，不依赖 ARA
+                // 是否已经认领到这个 item —— 于是"宿主刚把 item 拖出 region 的几何范围"
+                // 那一刻，倒放的镜像轴与循环的回绕周期仍然是已知的（真机上观测到过
+                // `ara.loop-period-unknown`：那一条 clip 因此完全不循环、后半段静音）。
+                // 读不到才留 `None`，由装配器在"挂过一次 region"之后按 ARA 侧补齐（见
+                // `DocumentSession::rebuild_timeline_locked`）。
+                media_duration_sec: geometry.source_length_sec,
+                section: geometry.section,
+                reversed: Some(reversed),
+                loop_enabled: geometry.loop_source,
+            },
+            channel_mode: geometry.channel_mode,
+            midi_take,
+        };
     let mut takes: Vec<TakeRow> = item
         .takes
         .iter()

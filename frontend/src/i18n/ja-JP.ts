@@ -61,6 +61,7 @@ export const jaJP = {
     export_dialog_browse: "参照",
     export_dialog_example_path: "出力パスの例：{path}",
     export_dialog_open_folder: "フォルダを開く",
+    export_dialog_save_to_location: "別の場所に保存...",
     export_dialog_name_pattern: "分離トラック命名パターン",
     export_pattern_placeholders: "プレースホルダー：",
     import_files_selected: "{count} 件のファイルを選択中",
@@ -597,6 +598,9 @@ export const jaJP = {
     status_clip_edit_rejected: "クリップ編集が拒否されました",
     status_track_edit_rejected: "トラック編集が拒否されました",
     status_import_done: "インポート完了",
+    status_import_waiting_host: "ホストからの音声を待機中",
+    status_import_audio_stalled:
+        "ホストの Item は作成されましたが、その音声を受け取れませんでした。ホスト側で編集をやり直すか、インポートを元に戻してください",
     status_import_failed: "インポートに失敗しました",
     status_project_imported: "プロジェクトをインポートしました",
     status_vocalshifter_project_imported: "VocalShifter プロジェクトをインポートしました",
@@ -876,6 +880,7 @@ export const jaJP = {
     ctx_replace_midi: "MIDIを置換",
     ctx_replace_midi_all: "すべてのMIDIを置換",
     ctx_split_at_playhead: "再生ヘッドで分割",
+    ctx_split_here: "ここで分割",
     ctx_silence_detection: "無音検出...",
     silence_method: "検出方式",
     silence_method_rms: "RMS（エネルギー）",
@@ -993,8 +998,9 @@ export const jaJP = {
     fade_info_side_type_label: "{side}{type}",
     common_length: "長さ",
 
-    gain_value_tooltip: "ゲイン：{gain} dB",
-    gain_value_tooltip_drag: "ゲイン：{gain} dB（{delta} dB）",
+    gain_value_tooltip: "ゲイン：{gain}",
+    gain_value_tooltip_drag: "ゲイン：{gain}（{delta}）",
+    gain_host_controlled: "このゲインはホストが管理します",
     clip_pitch_drag_tooltip: "ピッチオフセット：{delta} ct",
     track_change_color: "トラックの色を変更",
     track_clone: "トラックを複製",
@@ -1165,6 +1171,7 @@ export const jaJP = {
     kb_modifier_crossfade_grip:
         "クロスフェード反転モード（クロスフェードグリップドラッグ中に押す）",
     kb_modifier_fade_curvature: "フェードカーブ（フェード包絡線 / 交点をドラッグ中に押す）",
+    fade_axis_s: "S 軸",
     fade_menu_curvature_hint: "フェードカーブ（{keys} を押しながらドラッグ）",
     kb_modifier_fade_shape_cycle: "フェード形状を切り替え（フェード包絡線をクリック中に押す）",
     kb_modifier_horizontal_zoom:
@@ -1406,7 +1413,13 @@ export const jaJP = {
     kernel_unavailable_diagnostics: "診断情報をコピー",
     kernel_unavailable_copied: "コピーしました",
     ruler_label_spacing: "ラベル間隔",
-    show_playhead_time_in_track_header: "トラックヘッダーに再生ヘッド時間を表示",
+    playhead_time_readout: "再生ヘッド時間",
+    playhead_time_placement: "再生ヘッド時間の位置",
+    playhead_time_placement_auto: "自動",
+    playhead_time_placement_toolbar: "ツールバー",
+    playhead_time_placement_status_bar: "ステータスバー",
+    playhead_time_placement_track_header: "トラックヘッダー",
+    playhead_time_placement_hidden: "非表示",
     copy_playhead_time: "再生ヘッド時間をコピー",
     sync_timeline_view: "タイムライン表示に同期",
     sync_timeline_view_tooltip: "パラメータエディタの水平位置とズームをタイムラインに同期します",
@@ -2372,6 +2385,32 @@ export const jaJP = {
     cap_reason_plugin_only: "プラグインでのみ使用できます",
     cap_reason_piano_roll_only: "パラメータエディタでのみ有効です",
     cap_reason_not_in_plugin: "プラグインでは利用できません",
+    // ── 形態能力（surface capabilities）─────────────────────────────
+    surface_reason_touch_input: "タッチ入力にはこのチャンネルがありません",
+    surface_reason_no_path_access: "このプラットフォームでは任意のフォルダーを参照できません",
+    surface_reason_not_on_this_surface: "このプラットフォームでは利用できません",
+    mobile_section_playback: "再生",
+    mobile_section_mode: "モード",
+    mobile_section_clip: "クリップ",
+    mobile_section_param_block: "パラメータブロック",
+    mobile_section_project: "プロジェクト",
+    mobile_section_param_editor: "パラメータエディタ",
+    mobile_section_piano_roll: "ピアノロール",
+    mobile_project_library: "プロジェクトライブラリ",
+    mobile_project_import: "デバイスから読み込む...",
+    mobile_project_loading: "読み込み中...",
+    mobile_project_empty: "プロジェクトはまだありません。保存するとここに表示されます。",
+    log_file_disabled_hint:
+        "ログの詳細度が「なし」のため、ログファイルは書き出されていません。「低」以上に変更してアプリを再起動してください。",
+    mobile_menu_title: "メニュー",
+    mobile_toolbar_title: "ツールバー",
+    mobile_actions_title: "操作",
+    mobile_windows_section: "ウィンドウ",
+    mobile_window_shown: "表示中",
+    mobile_window_hidden: "閉じています",
+    mobile_window_close_current: "現在のウィンドウを閉じる",
+    mobile_search_placeholder: "操作を検索...",
+    mobile_search_empty: "一致する操作がありません",
     // ── クリップメニュー：REAPER テイクのピッチ変換 ────────────────
     ctx_host_pitch: "REAPER ピッチ",
     ctx_host_pitch_import: "REAPER テイクのピッチを読み込む",
@@ -2460,4 +2499,39 @@ export const jaJP = {
     installer_reinstall_uninstalling: "旧バージョンをアンインストール中...",
     installer_reinstall_failed:
         "旧バージョンをアンインストールできませんでした。手動でアンインストールしてから再試行してください。",
+    // ── インストーラ（macOS pkg） ─────────────────────────────────────────────────
+    //
+    // 【为什么这些文案也在词表里】macOS 的 Distribution 只有两条本地化通道：'.lproj'
+    // 下的 welcome/readme/conclusion HTML，以及 'Localizable.strings'（choice 的
+    // title/description 是**本地化键**）。两条通道都由
+    // scripts/release/build-macos-pkg.mjs 从这一组条目生成 —— 与 NSIS 共用同一份五语
+    // 词表，因此"新增一种语言"只改词典一处，漏译则在打包时直接失败。
+    //
+    // 正文用 \n 分段：welcome / conclusion 的每行渲染成一个段落，readme 的每行渲染成
+    // 一条列表项。这样译文不需要写 HTML，也就不会有人把标签写错。
+
+    installer_macos_welcome_title: "HiFiShifter のインストールへようこそ",
+    installer_macos_welcome_body:
+        "このインストーラは HiFiShifter 本体、VST3・CLAP プラグイン、共有モデルライブラリをこの Mac に導入します。\n続行する前に HiFiShifter と、プラグインを読み込んでいるすべての DAW を終了してください。\nモデルライブラリは 1 か所だけに導入し、本体とすべてのプラグインで共有します。省略できません。本体側にモデルの個別ダウンロードはありません。\nNSF-HiFiGAN の重みは CC BY-NC-SA 4.0 で非商用のみ。詳細は LICENSE を参照してください。",
+    installer_macos_readme_title: "導入されるもの",
+    installer_macos_readme_body:
+        "/Applications/HiFiShifter.app — スタンドアロン版エディター。\n/Library/Application Support/HiFiShifter — 共有モデルライブラリ、LICENSE、サードパーティライセンス。\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3 — VST3 プラグイン（ARA + Capture）。\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap — CLAP プラグイン（ARA + Capture）。\nインストール後に DAW を再起動するか、DAW 側でプラグインを再スキャンすると HiFiShifter が見つかります。\nあとで完全に削除するには /Library/Application Support/HiFiShifter/Uninstall HiFiShifter.pkg を開いてください。",
+    installer_macos_conclusion_title: "HiFiShifter をインストールしました",
+    installer_macos_conclusion_body:
+        "DAW を再起動するか、DAW 側でプラグインを再スキャンすると HiFiShifter が見つかります。\n本体は /Applications にあります。あとで削除するには /Library/Application Support/HiFiShifter の Uninstall HiFiShifter.pkg を開いてください。",
+    installer_macos_desc_vst3:
+        "VST3 プラグイン（ARA + Capture）。/Library/Audio/Plug-Ins/VST3 に導入します。",
+    installer_macos_desc_clap:
+        "CLAP プラグイン（ARA + Capture）。/Library/Audio/Plug-Ins/CLAP に導入します。",
+    installer_macos_desc_models_required:
+        "必須：本体とすべてのプラグインがこの 1 か所を読みます。モデルの個別ダウンロードはありません。",
+    installer_macos_uninstall_welcome_title: "HiFiShifter を削除",
+    installer_macos_uninstall_welcome_body:
+        "この Mac にある HiFiShifter 本体、VST3・CLAP プラグイン、共有モデルライブラリ、キャッシュとログを削除します。\n続行する前に HiFiShifter と、プラグインを読み込んでいるすべての DAW を終了してください。\nプロジェクト（.hshp/.hsp）、音声ファイル、設定、ご自身で追加したモデルファイルは保持されます。",
+    installer_macos_uninstall_readme_title: "削除されるもの",
+    installer_macos_uninstall_readme_body:
+        "/Applications/HiFiShifter.app\n/Library/Application Support/HiFiShifter — モデルライブラリ、LICENSE、ライセンス類、アンインストーラのコピー。\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap\n~/Library/Caches/HiFiShifter、~/Library/Logs/HiFiShifter、WebView データ、ウインドウ状態。\n旧レイアウトの残骸と、インストーラのレシート。",
+    installer_macos_uninstall_conclusion_title: "HiFiShifter を削除しました",
+    installer_macos_uninstall_conclusion_body:
+        "DAW を再起動すると、プラグイン一覧から HiFiShifter が消えます。\n設定、プラグインノート、ご自身のモデルファイルは ~/Library/Application Support/HiFiShifter に残ります。不要ならこのフォルダーを削除してください。",
 } as const;

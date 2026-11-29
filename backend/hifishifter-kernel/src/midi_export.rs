@@ -33,9 +33,8 @@ pub fn export_midi_take_to_file(
         120.0
     };
     let ticks_per_beat = 480u16;
-    let sec_to_tick = |sec: f64| -> u64 {
-        ((sec.max(0.0) * bpm / 60.0) * ticks_per_beat as f64).round() as u64
-    };
+    let sec_to_tick =
+        |sec: f64| -> u64 { ((sec.max(0.0) * bpm / 60.0) * ticks_per_beat as f64).round() as u64 };
     let mut events: Vec<(u64, TrackEventKind<'static>)> = Vec::new();
     events.push((
         0,
@@ -45,9 +44,9 @@ pub fn export_midi_take_to_file(
     ));
     events.push((
         0,
-        TrackEventKind::Meta(MetaMessage::Tempo(
-            midly::num::u24::new(tempo_us_per_beat(bpm)),
-        )),
+        TrackEventKind::Meta(MetaMessage::Tempo(midly::num::u24::new(tempo_us_per_beat(
+            bpm,
+        )))),
     ));
     for note in &data.notes {
         if note.muted || note.end_sec <= note.start_sec {
@@ -91,16 +90,16 @@ pub fn export_midi_take_to_file(
                 value: midly::num::u7::new(*value & 0x7F),
             },
             MidiExpressionKind::PitchBend { value, .. } => MidiMessage::PitchBend {
-                bend: midly::PitchBend(midly::num::u14::new((*value as i32 + 8192).clamp(0, 16383) as u16)),
+                bend: midly::PitchBend(midly::num::u14::new(
+                    (*value as i32 + 8192).clamp(0, 16383) as u16,
+                )),
             },
             MidiExpressionKind::ProgramChange { program, .. } => MidiMessage::ProgramChange {
                 program: midly::num::u7::new(*program & 0x7F),
             },
-            MidiExpressionKind::ChannelAftertouch { value, .. } => {
-                MidiMessage::ChannelAftertouch {
-                    vel: midly::num::u7::new(*value & 0x7F),
-                }
-            }
+            MidiExpressionKind::ChannelAftertouch { value, .. } => MidiMessage::ChannelAftertouch {
+                vel: midly::num::u7::new(*value & 0x7F),
+            },
             MidiExpressionKind::PolyAftertouch { key, value, .. } => MidiMessage::Aftertouch {
                 key: midly::num::u7::new(*key & 0x7F),
                 vel: midly::num::u7::new(*value & 0x7F),
@@ -116,7 +115,10 @@ pub fn export_midi_take_to_file(
         ));
     }
     events.sort_by_key(|(tick, _)| *tick);
-    events.push((events.last().map_or(0, |(tick, _)| *tick), TrackEventKind::Meta(MetaMessage::EndOfTrack)));
+    events.push((
+        events.last().map_or(0, |(tick, _)| *tick),
+        TrackEventKind::Meta(MetaMessage::EndOfTrack),
+    ));
     let mut track: Vec<TrackEvent<'static>> = Vec::with_capacity(events.len());
     let mut previous = 0u64;
     for (tick, kind) in events {
@@ -128,7 +130,10 @@ pub fn export_midi_take_to_file(
         });
     }
     let smf = Smf {
-        header: Header::new(Format::SingleTrack, Timing::Metrical(midly::num::u15::new(ticks_per_beat))),
+        header: Header::new(
+            Format::SingleTrack,
+            Timing::Metrical(midly::num::u15::new(ticks_per_beat)),
+        ),
         tracks: vec![track],
     };
     let mut bytes = Vec::new();
@@ -1286,8 +1291,8 @@ mod tests {
                 note: 60.0,
                 velocity: 100,
                 channel: 0,
-muted: false,
-release_velocity: 0,
+                muted: false,
+                release_velocity: 0,
             }]);
         }
 

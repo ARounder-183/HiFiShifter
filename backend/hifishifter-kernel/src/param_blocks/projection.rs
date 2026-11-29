@@ -796,8 +796,7 @@ mod tests {
         let mut clip: Clip = serde_json::from_value(json).unwrap();
         clip.normalize_takes();
         clip
-
-}
+    }
 
     fn span(start: f64, end: f64) -> TakeSpan {
         TakeSpan {

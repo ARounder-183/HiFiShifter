@@ -48,6 +48,8 @@ fn error_payload(error: &str) -> crate::models::TimelineStatePayload {
         redo_depth: None,
         notes_markdown: None,
         param_selection_restore: None,
+        // 合成载荷（错误/占位）：不带版本号，前端不会拿它去覆盖真实状态。
+        revision: None,
     }
 }
 
@@ -377,8 +379,8 @@ pub(super) fn import_midi_as_clip(
                 note: n.note,
                 velocity: n.velocity,
                 channel: n.channel,
-muted: false,
-release_velocity: 0,
+                muted: false,
+                release_velocity: 0,
             })
             .collect();
 
@@ -430,7 +432,7 @@ release_velocity: 0,
         );
         tl.sync_clip_takes_from_flat();
         state.audio_engine.update_timeline(tl.clone());
-        let mut payload = tl.to_payload();
+        let mut payload = state.timeline_payload(&tl);
         payload.created_clip_ids = Some(vec![clip_id]);
         payload.project = Some(state.project_meta_payload());
         drop(tl);
@@ -508,8 +510,8 @@ release_velocity: 0,
                         note: n.note,
                         velocity: n.velocity,
                         channel: n.channel,
-muted: false,
-release_velocity: 0,
+                        muted: false,
+                        release_velocity: 0,
                     })
                     .collect();
 
@@ -599,7 +601,7 @@ release_velocity: 0,
         }
         tl.sync_clip_takes_from_flat();
         state.audio_engine.update_timeline(tl.clone());
-        let mut payload = tl.to_payload();
+        let mut payload = state.timeline_payload(&tl);
         payload.created_clip_ids = Some(created_clip_ids);
         payload.created_track_ids = Some(created_track_ids);
         payload.project = Some(state.project_meta_payload());
@@ -674,7 +676,8 @@ pub(super) fn import_midi_as_take(
         Some("pitch_reference") => crate::midi_take::MidiTakeRole::PitchReference,
         _ => crate::midi_take::MidiTakeRole::MidiTake,
     };
-    let close_gap = close_leading_gap.unwrap_or(role == crate::midi_take::MidiTakeRole::PitchReference);
+    let close_gap =
+        close_leading_gap.unwrap_or(role == crate::midi_take::MidiTakeRole::PitchReference);
     let merge = multi_track_merge.unwrap_or(true);
     let indices: Vec<usize> = if track_indices.is_empty() {
         (0..parse_result.track_data.len()).collect()
@@ -1002,8 +1005,8 @@ pub(super) fn replace_midi_clip_data(
             note: n.note,
             velocity: n.velocity,
             channel: n.channel,
-muted: false,
-release_velocity: 0,
+            muted: false,
+            release_velocity: 0,
         })
         .collect();
 
@@ -1057,7 +1060,7 @@ release_velocity: 0,
     );
     tl.sync_clip_takes_from_flat();
     state.audio_engine.update_timeline(tl.clone());
-    let mut payload = tl.to_payload();
+    let mut payload = state.timeline_payload(&tl);
     payload.project = Some(state.project_meta_payload());
     drop(tl);
     if let Some(root) = root_track_id {

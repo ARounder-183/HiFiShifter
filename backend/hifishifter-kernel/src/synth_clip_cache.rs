@@ -85,11 +85,23 @@ macro_rules! mix_hold_last_tail {
 ///
 /// 输入覆盖：
 /// - `clip_id`：clip 唯一标识
-/// - `start_frame` / `end_frame`：clip 在时间轴上的帧范围
+/// - `start_frame` / `end_frame`：查询窗口在时间轴上的帧范围
 /// - `sr`：采样率
-/// - `pitch_edit` 曲线中与 clip 时间范围重叠的片段
+/// - `pitch_edit` 曲线中与窗口时间范围重叠的片段（时间轴绝对索引）
+/// - `pitch_orig` 曲线中与窗口时间范围重叠的片段；其索引原点由
+///   `pitch_orig_origin_sec` 声明（见下）
 /// - `extra_curves`：声码器专属自动化曲线（AutomationCurve 类型）
 /// - `extra_params`：声码器专属静态参数（StaticEnum 类型）
+///
+/// 【`pitch_orig_origin_sec` 为什么必须显式声明】`pitch_orig` 有两套并存的时间
+/// 口径：整 clip 渲染键里的 `entry.pitch_orig` 是**时间轴绝对**（索引 0 ↔ 时间轴
+/// 0s），而分块推理路径传入的 `ctx.clip_midi` 是 **clip 本地**（索引 0 ↔ clip
+/// 起点，见 `build_clip_input_pitch_curve` 与 `clip_midi_at_time` 的本地化读取）。
+/// 哈希切片若按绝对索引切一条本地曲线，窗口会整体前移 `clip_start_sec·1000/fp`
+/// 个点：clip 越靠后，"哈希覆盖的曲线区间"与"渲染实际读取的区间"错得越远；
+/// `clip_start ≥ clip 长度` 时切片甚至恒为空，重跑音高分析不再让任何块失效
+/// （陈旧 F0 的音频被当作新渲染写回缓存）。调用方必须声明曲线索引 0 对应的
+/// 时间轴秒数，本函数据此换算切片窗口；时间轴绝对曲线传 0。
 ///
 /// 任意参数变化 → hash 变化 → 缓存失效 → 重新合成。
 pub fn compute_param_hash<K, V, I>(
@@ -100,6 +112,7 @@ pub fn compute_param_hash<K, V, I>(
     channel_index: u16,
     renderer_id: &str,
     curves: &PitchCurvesSnapshot<'_>,
+    pitch_orig_origin_sec: f64,
     extra_curves: I,
     extra_params: &std::collections::HashMap<String, f64>,
 ) -> u64
@@ -143,11 +156,25 @@ where
     // 却**保持** `pitch_edit` 不变（用户已编辑的曲线不被覆盖）—— 若不纳入，
     // 该 clip 的推理块会以"参数未变"为由命中用旧 F0 渲染的音频。
     // 切片而非整条，与 `pitch_edit` 同理：保证编辑局部性。
+    //
+    // 【切片索引必须换算回曲线自己的时间口径】`start_idx`/`end_idx` 是时间轴
+    // 绝对索引；`pitch_orig` 的索引 0 位于 `pitch_orig_origin_sec`（clip 本地
+    // 曲线时 = clip 起点）。先用原点把窗口平移回曲线本地，再钳制切片 ——
+    // 否则哈希覆盖的区间与渲染实际读取的区间整体错位一个 clip 起点
+    // （见本函数文档的失效场景）。
     {
         let orig = &curves.pitch_orig;
-        let lo = start_idx.min(orig.len());
-        let hi = end_idx.min(orig.len());
-        for &v in &orig[lo..hi] {
+        let origin = if pitch_orig_origin_sec.is_finite() {
+            pitch_orig_origin_sec.max(0.0)
+        } else {
+            0.0
+        };
+        let local_lo_sec = (start_sec - origin).max(0.0);
+        let local_hi_sec = (end_sec - origin).max(0.0);
+        let orig_lo = (((local_lo_sec * 1000.0) / fp).floor().max(0.0) as usize).min(orig.len());
+        let orig_hi = (((local_hi_sec * 1000.0) / fp).ceil().max(0.0) as usize).min(orig.len());
+        let orig_lo = orig_lo.min(orig_hi);
+        for &v in &orig[orig_lo..orig_hi] {
             mix_bytes!(&v.to_bits().to_le_bytes());
         }
     }
@@ -1528,6 +1555,7 @@ mod tests {
                 0,
                 "nsf_hifigan_onnx",
                 &snapshot,
+                0.0,
                 extra,
                 &std::collections::HashMap::new(),
             )
@@ -1577,6 +1605,7 @@ mod tests {
                 0,
                 "nsf_hifigan_onnx",
                 &snapshot,
+                0.0,
                 extra,
                 &std::collections::HashMap::new(),
             )
@@ -1620,6 +1649,7 @@ mod tests {
                 0,
                 "nsf_hifigan_onnx",
                 &snapshot,
+                0.0,
                 extra,
                 &std::collections::HashMap::new(),
             )
@@ -1654,6 +1684,7 @@ mod tests {
                 0,
                 "nsf_hifigan_onnx",
                 &snapshot,
+                0.0,
                 extra,
                 &std::collections::HashMap::new(),
             )
@@ -1679,6 +1710,7 @@ mod tests {
                 0,
                 "nsf_hifigan_onnx",
                 &snapshot,
+                0.0,
                 extra,
                 &std::collections::HashMap::new(),
             )
@@ -1687,6 +1719,103 @@ mod tests {
         let _ = hash(&[]);
         let _ = hash(&[1.0]);
         assert_ne!(hash(&[]), hash(&[1.0]), "curve content must matter");
+    }
+
+    // ── pitch_orig 的索引原点（clip 本地 vs 时间轴绝对）───────────────────
+
+    /// clip 本地的 `pitch_orig` 必须按**声明的原点**换算切片窗口。
+    ///
+    /// 【为什么这条测试至关重要】分块推理路径传入的 `ctx.clip_midi` 是 clip 本地
+    /// 曲线（索引 0 ↔ clip 起点），而查询窗口是时间轴绝对秒。此前按绝对索引切
+    /// 本地曲线，窗口整体前移一个 clip 起点：改 clip 内某处的音高，失效的是
+    /// "读它后面 cs 秒内容"的块，真正读被改区间的块照样命中陈旧 F0 的渲染。
+    #[test]
+    fn a_clip_local_pitch_orig_is_sliced_relative_to_its_origin() {
+        // 曲线按 frame_period_ms=5ms 采样：索引 i 对应 clip 本地 5*i 毫秒。
+        // clip 摆在时间轴 2s 处；查询窗口取绝对 [2s, 3s) ⇒ clip 本地 [0s, 1s)。
+        let hash_with = |curve: &[f32], origin_sec: f64| {
+            let snapshot = crate::pitch_editing::PitchCurvesSnapshot {
+                frame_period_ms: 5.0,
+                pitch_orig: curve,
+                pitch_edit: &[],
+            };
+            compute_param_hash(
+                "clip-x",
+                44_100 * 2, // 绝对 2s
+                44_100 * 3, // 绝对 3s
+                44_100,
+                0,
+                "nsf_hifigan_onnx",
+                &snapshot,
+                origin_sec,
+                std::iter::empty::<(&str, &[f32])>(),
+                &std::collections::HashMap::new(),
+            )
+        };
+
+        let a = vec![60.0f32; 600];
+        let mut edited_inside = a.clone();
+        // clip 本地 0.5s（绝对 2.5s，窗口内）改动 ⇒ 读这条块必须失效。
+        edited_inside[100] = 70.0;
+        assert_ne!(
+            hash_with(&a, 2.0),
+            hash_with(&edited_inside, 2.0),
+            "an edit inside the chunk's clip-local read window MUST invalidate"
+        );
+
+        let mut edited_outside = a.clone();
+        // clip 本地 2.5s（绝对 4.5s，窗口外）改动 ⇒ 不得影响本块。
+        edited_outside[500] = 70.0;
+        assert_eq!(
+            hash_with(&a, 2.0),
+            hash_with(&edited_outside, 2.0),
+            "an edit outside the chunk's clip-local read window must not invalidate"
+        );
+
+        // 对照：同一曲线若声明为时间轴绝对（origin=0），窗口内改动点不同 ——
+        // 钉住"原点真的参与了换算"，而不是参数被静默忽略。
+        assert_ne!(
+            hash_with(&edited_inside, 2.0),
+            hash_with(&edited_inside, 0.0),
+            "the declared origin must change which curve region the window covers"
+        );
+    }
+
+    /// clip 离时间轴原点≥自身长度时，按绝对索引切本地曲线会得到**恒空**切片 ——
+    /// 音高分析结果从此完全不在哈希里。修复后必须仍然覆盖本地读取窗口。
+    #[test]
+    fn a_clip_far_from_the_origin_still_hashes_its_local_pitch_orig() {
+        // clip 摆在时间轴 10s 处、长 1s；曲线只有 1s（200 点 @5ms）。
+        // 旧代码切绝对索引 [10s·200, 11s·200) = [2000, 2200) —— 越过曲线末尾，
+        // 切片恒空：改任何点的 F0 都不会让块失效。
+        let hash_with = |curve: &[f32]| {
+            let snapshot = crate::pitch_editing::PitchCurvesSnapshot {
+                frame_period_ms: 5.0,
+                pitch_orig: curve,
+                pitch_edit: &[],
+            };
+            compute_param_hash(
+                "clip-x",
+                44_100 * 10, // 绝对 10s
+                44_100 * 11, // 绝对 11s
+                44_100,
+                0,
+                "nsf_hifigan_onnx",
+                &snapshot,
+                10.0, // clip 本地原点
+                std::iter::empty::<(&str, &[f32])>(),
+                &std::collections::HashMap::new(),
+            )
+        };
+
+        let a = vec![60.0f32; 200];
+        let mut b = a.clone();
+        b[100] = 72.0; // clip 本地 0.5s —— 本块（本地 [0s,1s)）实际读取的区间
+        assert_ne!(
+            hash_with(&a),
+            hash_with(&b),
+            "re-analysis changing the clip-local F0 MUST invalidate the chunk that reads it"
+        );
     }
 
     /// 垫音的长度守卫必须比对 `pcm_stereo` 的**实际**长度，而不是声明字段

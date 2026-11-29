@@ -118,8 +118,8 @@ fn split_active_notes_on_channel(
                     note: adjusted_note,
                     velocity,
                     channel: note_ch,
-muted: false,
-release_velocity: 0,
+                    muted: false,
+                    release_velocity: 0,
                 });
                 // 开启新段（从当前时间继续）
                 active_notes[note_idx as usize] = Some((split_time_sec, velocity, note_ch));
@@ -299,8 +299,8 @@ fn parse_midi_data(data: &[u8], fallback_bpm: Option<f64>) -> Result<MidiParseRe
                                         note: adjusted_note,
                                         velocity: start_vel,
                                         channel: note_ch,
-muted: false,
-release_velocity: 0,
+                                        muted: false,
+                                        release_velocity: 0,
                                     });
                                 }
                             } else {
@@ -319,8 +319,8 @@ release_velocity: 0,
                                         note: adjusted_note,
                                         velocity: start_vel,
                                         channel: prev_ch,
-muted: false,
-release_velocity: 0,
+                                        muted: false,
+                                        release_velocity: 0,
                                     });
                                 }
                                 active_notes[raw_note as usize] = Some((current_sec, velocity, ch));
@@ -344,8 +344,8 @@ release_velocity: 0,
                                     note: adjusted_note,
                                     velocity: start_vel,
                                     channel: note_ch,
-muted: false,
-release_velocity: 0,
+                                    muted: false,
+                                    release_velocity: 0,
                                 });
                             }
                         }
@@ -419,8 +419,8 @@ release_velocity: 0,
                     note: adjusted_note,
                     velocity,
                     channel: ch,
-muted: false,
-release_velocity: 0,
+                    muted: false,
+                    release_velocity: 0,
                 });
             }
         }
@@ -480,10 +480,12 @@ release_velocity: 0,
             channel_mask |= 1u16 << note.channel.min(15);
         }
         info.channel_mask = channel_mask;
-        info.has_pitch_bend = data
-            .expression
-            .iter()
-            .any(|event| matches!(event.kind, crate::midi_take::MidiExpressionKind::PitchBend { .. }));
+        info.has_pitch_bend = data.expression.iter().any(|event| {
+            matches!(
+                event.kind,
+                crate::midi_take::MidiExpressionKind::PitchBend { .. }
+            )
+        });
         info.has_cc = data.expression.iter().any(|event| {
             matches!(
                 event.kind,
@@ -613,7 +615,9 @@ fn build_track_data(
                     TrackEventKind::SysEx(data) => {
                         expression.push(MidiExpressionEvent {
                             time_sec: now,
-                            kind: MidiExpressionKind::SysEx { data: data.to_vec() },
+                            kind: MidiExpressionKind::SysEx {
+                                data: data.to_vec(),
+                            },
                         });
                     }
                     TrackEventKind::Escape(data) => {
@@ -667,8 +671,8 @@ fn build_track_data(
                                     time_sec: now,
                                     kind: MidiExpressionKind::PitchBend {
                                         channel: ch,
-                                        value: (bend.0.as_int() as i32 - 8192)
-                                            .clamp(-8192, 8191) as i16,
+                                        value: (bend.0.as_int() as i32 - 8192).clamp(-8192, 8191)
+                                            as i16,
                                     },
                                 });
                             }
@@ -687,12 +691,14 @@ fn build_track_data(
                                     101 => rpn_msb[ch as usize] = val,
                                     100 => rpn_lsb[ch as usize] = val,
                                     6 if rpn_msb[ch as usize] == 0 && rpn_lsb[ch as usize] == 0 => {
-                                        bend_ranges[ch as usize] =
-                                            (val as f32 + pending_cents[ch as usize])
-                                                .clamp(0.0, 96.0);
+                                        bend_ranges[ch as usize] = (val as f32
+                                            + pending_cents[ch as usize])
+                                            .clamp(0.0, 96.0);
                                         pending_cents[ch as usize] = 0.0;
                                     }
-                                    38 if rpn_msb[ch as usize] == 0 && rpn_lsb[ch as usize] == 0 => {
+                                    38 if rpn_msb[ch as usize] == 0
+                                        && rpn_lsb[ch as usize] == 0 =>
+                                    {
                                         pending_cents[ch as usize] = val as f32 / 100.0;
                                     }
                                     _ => {}

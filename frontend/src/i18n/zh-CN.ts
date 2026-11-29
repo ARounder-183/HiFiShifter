@@ -60,6 +60,7 @@ export const zhCN = {
     export_dialog_browse: "浏览",
     export_dialog_example_path: "导出路径示例：{path}",
     export_dialog_open_folder: "打开文件夹",
+    export_dialog_save_to_location: "保存到其它位置...",
     export_dialog_name_pattern: "分轨命名格式",
     export_pattern_placeholders: "占位符：",
     import_files_selected: "已选择 {count} 个文件",
@@ -569,6 +570,9 @@ export const zhCN = {
     status_clip_edit_rejected: "音频块编辑被拒绝",
     status_track_edit_rejected: "轨道编辑被拒绝",
     status_import_done: "导入完成",
+    status_import_waiting_host: "等待宿主提供音频",
+    status_import_audio_stalled:
+        "宿主的 Item 已建立，但插件没有收到它的音频；请在宿主里重做一次编辑，或撤销这次导入",
     status_import_failed: "导入失败",
     status_project_imported: "工程已导入",
     status_vocalshifter_project_imported: "VocalShifter 工程已导入",
@@ -842,6 +846,7 @@ export const zhCN = {
     ctx_replace_midi: "替换 MIDI",
     ctx_replace_midi_all: "替换全部 MIDI",
     ctx_split_at_playhead: "在播放头处分割",
+    ctx_split_here: "在此处分割",
     ctx_silence_detection: "静音检测...",
     silence_method: "检测方式",
     silence_method_rms: "RMS（能量）",
@@ -958,8 +963,9 @@ export const zhCN = {
     fade_info_side_type_label: "{side}{type}",
     common_length: "长度",
 
-    gain_value_tooltip: "增益：{gain} dB",
-    gain_value_tooltip_drag: "增益：{gain} dB [{delta} dB]",
+    gain_value_tooltip: "增益：{gain}",
+    gain_value_tooltip_drag: "增益：{gain} [{delta}]",
+    gain_host_controlled: "该增益由宿主控制",
     clip_pitch_drag_tooltip: "音高偏移：{delta} ct",
     track_change_color: "更改轨道颜色",
     track_clone: "克隆轨道",
@@ -1135,6 +1141,7 @@ export const zhCN = {
     kb_modifier_copy_drag: "复制拖动（拖动音频块主体时按住）",
     kb_modifier_crossfade_grip: "交叉淡化反向模式（拖动交叉点手柄时按住）",
     kb_modifier_fade_curvature: "淡化曲率（拖动淡化包络线 / 交叉点时按住）",
+    fade_axis_s: "S 轴",
     fade_menu_curvature_hint: "淡化曲率（按住 {keys} 并拖动包络线）",
     kb_modifier_fade_shape_cycle: "循环切换淡化形状（点击淡化包络线时按住）",
     kb_modifier_horizontal_zoom: "画布水平缩放（时间轴 / 钢琴卷帘 / 琴键区滚轮）",
@@ -1353,7 +1360,13 @@ export const zhCN = {
     kernel_unavailable_diagnostics: "复制诊断信息",
     kernel_unavailable_copied: "已复制",
     ruler_label_spacing: "标签间距",
-    show_playhead_time_in_track_header: "在轨道头显示播放光标时间",
+    playhead_time_readout: "播放光标时间",
+    playhead_time_placement: "播放光标时间位置",
+    playhead_time_placement_auto: "自动",
+    playhead_time_placement_toolbar: "工具栏",
+    playhead_time_placement_status_bar: "状态栏",
+    playhead_time_placement_track_header: "轨道头",
+    playhead_time_placement_hidden: "隐藏",
     copy_playhead_time: "复制播放光标时间",
     sync_timeline_view: "同步时间轴视图",
     sync_timeline_view_tooltip: "将参数编辑器的水平位置与缩放同步到时间轴",
@@ -2284,6 +2297,32 @@ export const zhCN = {
     cap_reason_plugin_only: "只在插件中可用",
     cap_reason_piano_roll_only: "只适用于参数编辑器",
     cap_reason_not_in_plugin: "插件里没有这个功能",
+    // ── 形态能力（surface capabilities）─────────────────────────────
+    surface_reason_touch_input: "触摸输入没有这个通道",
+    surface_reason_no_path_access: "本平台不允许应用浏览任意目录",
+    surface_reason_not_on_this_surface: "本平台不提供此功能",
+    mobile_section_playback: "播放",
+    mobile_section_mode: "模式",
+    mobile_section_clip: "音频块",
+    mobile_section_param_block: "参数块",
+    mobile_section_project: "工程",
+    mobile_section_param_editor: "参数编辑器",
+    mobile_section_piano_roll: "钢琴卷帘",
+    mobile_project_library: "工程库",
+    mobile_project_import: "从设备导入...",
+    mobile_project_loading: "正在加载...",
+    mobile_project_empty: "还没有工程。保存一个就会出现在这里。",
+    log_file_disabled_hint:
+        "日志详细程度是「无」，没有写入任何日志文件。把它改成「低」或更高，并重启应用。",
+    mobile_menu_title: "菜单",
+    mobile_toolbar_title: "工具栏",
+    mobile_actions_title: "操作",
+    mobile_windows_section: "窗口",
+    mobile_window_shown: "显示中",
+    mobile_window_hidden: "已关闭",
+    mobile_window_close_current: "关闭当前窗口",
+    mobile_search_placeholder: "搜索操作...",
+    mobile_search_empty: "没有匹配的操作",
     // ── 片段菜单：REAPER take 音高互转 ─────────────────────────────
     ctx_host_pitch: "REAPER 音高",
     ctx_host_pitch_import: "导入 REAPER Take 音高",
@@ -2360,4 +2399,37 @@ export const zhCN = {
         "检测到已安装的 HiFiShifter。安装新版本前将先卸载旧版本，并沿用原来的安装目录。",
     installer_reinstall_uninstalling: "正在卸载旧版本...",
     installer_reinstall_failed: "卸载旧版本失败，请先手动卸载后重试。",
+    // ── 安装器（macOS pkg） ─────────────────────────────────────────────────
+    //
+    // 【为什么这些文案也在词表里】macOS 的 Distribution 只有两条本地化通道：'.lproj'
+    // 下的 welcome/readme/conclusion HTML，以及 'Localizable.strings'（choice 的
+    // title/description 是**本地化键**）。两条通道都由
+    // scripts/release/build-macos-pkg.mjs 从这一组条目生成 —— 与 NSIS 共用同一份五语
+    // 词表，因此"新增一种语言"只改词典一处，漏译则在打包时直接失败。
+    //
+    // 正文用 \n 分段：welcome / conclusion 的每行渲染成一个段落，readme 的每行渲染成
+    // 一条列表项。这样译文不需要写 HTML，也就不会有人把标签写错。
+
+    installer_macos_welcome_title: "欢迎安装 HiFiShifter",
+    installer_macos_welcome_body:
+        "本安装包会把 HiFiShifter 独立 App、VST3 与 CLAP 插件，以及共享模型库装到这台 Mac 上。\n继续之前请先退出 HiFiShifter，以及所有已加载插件的 DAW。\n模型库只装一份，供独立 App 与全部插件共用。它是必装的：App 内没有单独的模型下载。\nNSF-HiFiGAN 权重采用 CC BY-NC-SA 4.0，仅限非商业使用，详见 LICENSE。",
+    installer_macos_readme_title: "会装上哪些东西",
+    installer_macos_readme_body:
+        "/Applications/HiFiShifter.app —— 独立编辑器。\n/Library/Application Support/HiFiShifter —— 共享模型库、LICENSE 与第三方许可。\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3 —— VST3 插件（ARA + Capture）。\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap —— CLAP 插件（ARA + Capture）。\n装完请重启 DAW，或在 DAW 内重新扫描插件，它才会找到 HiFiShifter。\n日后要全部移除，请打开 /Library/Application Support/HiFiShifter/Uninstall HiFiShifter.pkg。",
+    installer_macos_conclusion_title: "HiFiShifter 已安装",
+    installer_macos_conclusion_body:
+        "请重启 DAW，或在 DAW 内重新扫描插件，它才会找到 HiFiShifter。\n独立 App 在 /Applications 里。日后卸载请打开 /Library/Application Support/HiFiShifter 里的 Uninstall HiFiShifter.pkg。",
+    installer_macos_desc_vst3: "VST3 插件（ARA + Capture），装入 /Library/Audio/Plug-Ins/VST3。",
+    installer_macos_desc_clap: "CLAP 插件（ARA + Capture），装入 /Library/Audio/Plug-Ins/CLAP。",
+    installer_macos_desc_models_required:
+        "必装：独立 App 与全部插件共用这一份，App 内没有单独的模型下载。",
+    installer_macos_uninstall_welcome_title: "卸载 HiFiShifter",
+    installer_macos_uninstall_welcome_body:
+        "这会移除这台 Mac 上的 HiFiShifter 本体、VST3 与 CLAP 插件、共享模型库，以及缓存与日志。\n继续之前请先退出 HiFiShifter，以及所有已加载插件的 DAW。\n工程文件（.hshp/.hsp）、音频文件、你的设置，以及你自己放进去的模型文件一律保留。",
+    installer_macos_uninstall_readme_title: "会被移除的内容",
+    installer_macos_uninstall_readme_body:
+        "/Applications/HiFiShifter.app\n/Library/Application Support/HiFiShifter —— 模型库、LICENSE、第三方许可与卸载包副本。\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap\n~/Library/Caches/HiFiShifter、~/Library/Logs/HiFiShifter、WebView 数据与窗口状态。\n旧布局留下的残余，以及安装器登记的回执。",
+    installer_macos_uninstall_conclusion_title: "HiFiShifter 已移除",
+    installer_macos_uninstall_conclusion_body:
+        "请重启 DAW，它才会把 HiFiShifter 从插件列表里去掉。\n你的设置、插件记事本与你自备的模型文件仍留在 ~/Library/Application Support/HiFiShifter；要一并清掉，删除这个文件夹即可。",
 } as const;

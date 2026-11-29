@@ -41,12 +41,17 @@
 //! periodic availability poll stops opening the OS clipboard at all unless
 //! its content actually changed.
 
+// 【为什么 base64 也要跟着 cfg】它唯一的使用者是 `decode_text_envelope`（文本信封
+// 解码）。移动端走文件末尾的 "Unsupported platform" 桩，信封协议在那里没有使用者，
+// 留着这条 import 就会在 Android / iOS 构建上多出一条 unused import 警告。
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use base64::Engine;
 use std::sync::Mutex;
 
 pub const OBJECT_FORMAT: &str = "application/x-hifishifter-object";
 #[cfg(not(target_os = "linux"))]
 pub const REAPER_MEDIA_FORMAT: &str = "REAPERMedia";
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const TEXT_PREFIX: &str = "HIFISHIFTER_CLIPBOARD_V1:";
 
 /// Upper bound for a plain-text clipboard payload (1 MiB).
@@ -73,6 +78,10 @@ pub fn validate_clipboard_text(text: &str) -> Result<(), &'static str> {
 /// held only around the raw Win32 session, never during encode/decode.
 /// `pub(crate)` so `midi_clipboard`'s macOS reader takes the SAME lock (a
 /// separate lock would not serialize against this module's write path).
+// 【为什么移动端没有这把锁】它序列化的是"独占打开系统剪贴板"这件事，而三个桌面
+// 平台是唯一有该实现的平台；移动端的写路径直接返回 `clipboard_unsupported_platform`
+// （见文件末尾），没有需要序列化的东西。
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) static CLIPBOARD_LOCK: Mutex<()> = Mutex::new(());
 
 /// `clipboard-win::Clipboard::new_attempts` retries with `Sleep(0)` — it
@@ -91,6 +100,8 @@ const OPEN_RETRY_MAX_MS: u64 = 150;
 #[cfg(target_os = "windows")]
 const WRITE_SESSION_ATTEMPTS: u32 = 3;
 
+// 只有读路径会解信封（Windows / macOS / Linux 各自的 `read_bytes`）。
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn decode_text_envelope(text: &str) -> Option<Vec<u8>> {
     let body = text.strip_prefix(TEXT_PREFIX)?;
     base64::engine::general_purpose::STANDARD.decode(body).ok()
@@ -397,12 +408,22 @@ pub fn peek_bytes() -> Option<Vec<u8>> {
         if let Some(format) = clipboard_win::register_format(OBJECT_FORMAT) {
             if raw::is_format_avail(format.get()) {
                 if let Some(size) = raw::size(format.get()) {
-                    let mut buf = vec![0u8; size.get()];
-                    if let Ok(read) = raw::get(format.get(), &mut buf) {
-                        buf.truncate(read);
-                        if !buf.is_empty() {
-                            return Some(buf);
+                    // 大小由剪贴板持有者声明：超限按"没有该格式"处理，避免为一块
+                    // 恶意/失控的巨型全局内存分配缓冲（见 MAX_CLIPBOARD_BYTES）。
+                    if size.get() <= MAX_CLIPBOARD_BYTES {
+                        let mut buf = vec![0u8; size.get()];
+                        if let Ok(read) = raw::get(format.get(), &mut buf) {
+                            buf.truncate(read);
+                            if !buf.is_empty() {
+                                return Some(buf);
+                            }
                         }
+                    } else {
+                        log::warn!(
+                            "[clipboard] ignoring a {}-byte object format blob (limit {})",
+                            size.get(),
+                            MAX_CLIPBOARD_BYTES
+                        );
                     }
                 }
             }
@@ -412,17 +433,25 @@ pub fn peek_bytes() -> Option<Vec<u8>> {
         const CF_UNICODETEXT: u32 = 13;
         if raw::is_format_avail(CF_UNICODETEXT) {
             if let Some(size) = raw::size(CF_UNICODETEXT) {
-                let mut buf = vec![0u8; size.get()];
-                if let Ok(read) = raw::get(CF_UNICODETEXT, &mut buf) {
-                    buf.truncate(read);
-                    // UTF-16LE，去掉 NUL 终止符。
-                    let units: Vec<u16> = buf
-                        .chunks_exact(2)
-                        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-                        .take_while(|unit| *unit != 0)
-                        .collect();
-                    let text = String::from_utf16_lossy(&units);
-                    return decode_text_envelope(text.trim());
+                if size.get() <= MAX_CLIPBOARD_BYTES {
+                    let mut buf = vec![0u8; size.get()];
+                    if let Ok(read) = raw::get(CF_UNICODETEXT, &mut buf) {
+                        buf.truncate(read);
+                        // UTF-16LE，去掉 NUL 终止符。
+                        let units: Vec<u16> = buf
+                            .chunks_exact(2)
+                            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                            .take_while(|unit| *unit != 0)
+                            .collect();
+                        let text = String::from_utf16_lossy(&units);
+                        return decode_text_envelope(text.trim());
+                    }
+                } else {
+                    log::warn!(
+                        "[clipboard] ignoring a {}-byte CF_UNICODETEXT blob (limit {})",
+                        size.get(),
+                        MAX_CLIPBOARD_BYTES
+                    );
                 }
             }
         }
@@ -459,12 +488,23 @@ pub fn read_bytes() -> Result<Option<Vec<u8>>, String> {
     if let Some(format) = register_format(OBJECT_FORMAT) {
         if raw::is_format_avail(format.get()) {
             let size = raw::size(format.get()).ok_or_else(|| "clipboard_empty".to_string())?;
-            let mut buf = vec![0u8; size.get()];
-            let bytes_read = raw::get(format.get(), &mut buf)
-                .map_err(|e| format!("clipboard_read_failed: {}", e))?;
-            buf.truncate(bytes_read);
-            if !buf.is_empty() {
-                return Ok(Some(buf));
+            // 大小由剪贴板持有者声明：超限按"没有该格式"处理（落到文本信封
+            // 回退路径），避免为一块恶意/失控的巨型全局内存分配缓冲
+            // （见 MAX_CLIPBOARD_BYTES）。
+            if size.get() > MAX_CLIPBOARD_BYTES {
+                log::warn!(
+                    "[clipboard] ignoring a {}-byte object format blob (limit {})",
+                    size.get(),
+                    MAX_CLIPBOARD_BYTES
+                );
+            } else {
+                let mut buf = vec![0u8; size.get()];
+                let bytes_read = raw::get(format.get(), &mut buf)
+                    .map_err(|e| format!("clipboard_read_failed: {}", e))?;
+                buf.truncate(bytes_read);
+                if !buf.is_empty() {
+                    return Ok(Some(buf));
+                }
             }
         }
     }
@@ -477,14 +517,16 @@ pub fn read_bytes() -> Result<Option<Vec<u8>>, String> {
     }
 }
 
-/// 单张剪贴板位图的字节上限（256 MiB ≈ 8K×8K×32bpp，正常截图远小于此）。
+/// 单次按格式读剪贴板的字节上限（256 MiB ≈ 8K×8K×32bpp，正常截图远小于此）。
 ///
-/// 【为什么要有】`CF_DIB` 的大小由**剪贴板持有者**决定，任何以同一用户身份运行的
-/// 进程都能往剪贴板里放一块任意大的全局内存。此前这里直接 `vec![0u8; size]`：一块
-/// 4 GiB 的位图就足以把宿主进程拖进分配失败（Windows 上即 abort）。读之前先看大小，
-/// 超限按"没有位图"处理 —— 记事本的粘贴本来就有其它来源（File / 纯文本）。
+/// 【为什么要有】`raw::size` 报告的大小由**剪贴板持有者**决定，任何以同一用户
+/// 身份运行的进程（剪贴板管理器、RDP 会话、别的应用）都能往剪贴板里放一块任意
+/// 大的全局内存。此前各读取处直接 `vec![0u8; size]`：一块 4 GiB 的数据就足以把
+/// 宿主进程拖进分配失败（Windows 上即 abort，插件形态下就是 DAW 崩溃）。读之前
+/// 先看大小，超限按"没有该格式"处理 —— 粘贴本来就有其它来源（File / 纯文本）。
+/// 本 crate 的自家数据（对象格式、MIDI 文件）与用户截图都远小于此限。
 #[cfg(target_os = "windows")]
-const MAX_CLIPBOARD_BITMAP_BYTES: usize = 256 * 1024 * 1024;
+pub(crate) const MAX_CLIPBOARD_BYTES: usize = 256 * 1024 * 1024;
 
 /// 读系统剪贴板里的位图（Windows `CF_DIB`）。
 ///
@@ -509,11 +551,11 @@ pub fn read_bitmap_dib() -> Result<Option<ClipboardBitmap>, String> {
         return Ok(None);
     }
     let size = raw::size(CF_DIB).ok_or_else(|| "clipboard_empty".to_string())?;
-    if size.get() > MAX_CLIPBOARD_BITMAP_BYTES {
+    if size.get() > MAX_CLIPBOARD_BYTES {
         log::warn!(
             "[clipboard] refusing a {}-byte CF_DIB (limit {})",
             size.get(),
-            MAX_CLIPBOARD_BITMAP_BYTES
+            MAX_CLIPBOARD_BYTES
         );
         return Ok(None);
     }

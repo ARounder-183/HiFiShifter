@@ -107,16 +107,17 @@ fn midi_source(take: &ClipTake, bpm: f64) -> ReaperSource {
     const PPQ: u32 = 960;
 
     let owned_notes;
-    let notes: &[hifishifter_kernel::midi_import::MidiNoteEvent] = if let Some(data) = take.midi_take.as_ref() {
-        owned_notes = if data.is_pitch_reference() {
-            data.baked_notes()
+    let notes: &[hifishifter_kernel::midi_import::MidiNoteEvent] =
+        if let Some(data) = take.midi_take.as_ref() {
+            owned_notes = if data.is_pitch_reference() {
+                data.baked_notes()
+            } else {
+                data.notes.clone()
+            };
+            owned_notes.as_slice()
         } else {
-            data.notes.clone()
+            take.midi_note_data.as_deref().unwrap_or(&[])
         };
-        owned_notes.as_slice()
-    } else {
-        take.midi_note_data.as_deref().unwrap_or(&[])
-    };
     let mut events: Vec<ReaperMidiEvent> = Vec::new();
     let mut raw_events: Vec<(u64, u8, u8, u8)> = Vec::new();
 
@@ -195,7 +196,10 @@ fn fill_reaper_take(
         .midi_take
         .as_ref()
         .is_some_and(|data| !data.notes.is_empty())
-        || take.midi_note_data.as_ref().is_some_and(|notes| !notes.is_empty());
+        || take
+            .midi_note_data
+            .as_ref()
+            .is_some_and(|notes| !notes.is_empty());
     if has_midi {
         dest.s_offs = 0.0;
         dest.source = Some(midi_source(take, bpm));

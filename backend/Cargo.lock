@@ -2024,7 +2024,6 @@ dependencies = [
  "libc",
  "log",
  "serde_json",
- "trash",
  "windows",
 ]
 

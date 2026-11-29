@@ -60,6 +60,7 @@ export const koKR = {
     export_dialog_browse: "찾아보기",
     export_dialog_example_path: "출력 경로 예시: {path}",
     export_dialog_open_folder: "폴더 열기",
+    export_dialog_save_to_location: "다른 위치에 저장...",
     export_dialog_name_pattern: "분리 트랙 이름 패턴",
     export_pattern_placeholders: "플레이스홀더:",
     import_files_selected: "{count}개 파일 선택됨",
@@ -658,6 +659,9 @@ export const koKR = {
     status_clip_edit_rejected: "클립 편집이 거부되었습니다",
     status_track_edit_rejected: "트랙 편집이 거부되었습니다",
     status_import_done: "가져오기 완료",
+    status_import_waiting_host: "호스트의 오디오를 기다리는 중",
+    status_import_audio_stalled:
+        "호스트의 Item은 만들어졌지만 그 오디오를 받지 못했습니다. 호스트에서 편집을 다시 하거나 가져오기를 취소하세요",
     status_import_failed: "가져오기 실패",
     status_project_imported: "프로젝트를 가져왔습니다",
     status_vocalshifter_project_imported: "VocalShifter 프로젝트를 가져왔습니다",
@@ -938,6 +942,7 @@ export const koKR = {
     ctx_replace_midi: "MIDI 교체",
     ctx_replace_midi_all: "모든 MIDI 교체",
     ctx_split_at_playhead: "재생 위치에서 분할",
+    ctx_split_here: "여기서 분할",
     ctx_silence_detection: "무음 감지...",
     silence_method: "감지 방식",
     silence_method_rms: "RMS(에너지)",
@@ -1054,8 +1059,9 @@ export const koKR = {
     fade_info_side_type_label: "{side} {type}",
     common_length: "길이",
 
-    gain_value_tooltip: "게인: {gain} dB",
-    gain_value_tooltip_drag: "게인: {gain} dB ({delta} dB)",
+    gain_value_tooltip: "게인: {gain}",
+    gain_value_tooltip_drag: "게인: {gain} ({delta})",
+    gain_host_controlled: "이 게인은 호스트가 제어합니다",
     clip_pitch_drag_tooltip: "피치 오프셋: {delta} ct",
     track_change_color: "트랙 색상 변경",
     track_clone: "트랙 복제",
@@ -1224,6 +1230,7 @@ export const koKR = {
     kb_modifier_copy_drag: "복사 드래그 (클립 본체 드래그 중 누르기)",
     kb_modifier_crossfade_grip: "크로스페이드 반전 모드 (크로스페이드 그립 드래그 중 누르기)",
     kb_modifier_fade_curvature: "페이드 곡률 (페이드 엔벨로프 / 교차점 드래그 중 누르기)",
+    fade_axis_s: "S 축",
     fade_menu_curvature_hint: "곡률({keys}를 누른 채 드래그)",
     kb_modifier_fade_shape_cycle: "페이드 형태 순환 (페이드 엔벨로프 클릭 중 누르기)",
     kb_modifier_horizontal_zoom: "캔버스 수평 줌 (타임라인 / 피아노 롤 / 피아노 키 휠)",
@@ -1458,7 +1465,13 @@ export const koKR = {
     kernel_unavailable_diagnostics: "진단 정보 복사",
     kernel_unavailable_copied: "복사됨",
     ruler_label_spacing: "라벨 간격",
-    show_playhead_time_in_track_header: "트랙 헤더에 재생 헤드 시간 표시",
+    playhead_time_readout: "재생 헤드 시간",
+    playhead_time_placement: "재생 헤드 시간 위치",
+    playhead_time_placement_auto: "자동",
+    playhead_time_placement_toolbar: "툴바",
+    playhead_time_placement_status_bar: "상태 표시줄",
+    playhead_time_placement_track_header: "트랙 헤더",
+    playhead_time_placement_hidden: "숨김",
     copy_playhead_time: "재생 헤드 시간 복사",
     sync_timeline_view: "타임라인 뷰 동기화",
     sync_timeline_view_tooltip: "파라미터 에디터의 가로 위치와 확대/축소를 타임라인에 동기화합니다",
@@ -2341,6 +2354,32 @@ export const koKR = {
     cap_reason_plugin_only: "플러그인에서만 사용할 수 있습니다",
     cap_reason_piano_roll_only: "매개변수 편집기에서만 적용됩니다",
     cap_reason_not_in_plugin: "플러그인에서는 사용할 수 없습니다",
+    // ── 形態能力（surface capabilities）─────────────────────────────
+    surface_reason_touch_input: "터치 입력에는 이 채널이 없습니다",
+    surface_reason_no_path_access: "이 플랫폼에서는 임의의 폴더를 탐색할 수 없습니다",
+    surface_reason_not_on_this_surface: "이 플랫폼에서는 제공되지 않습니다",
+    mobile_section_playback: "재생",
+    mobile_section_mode: "모드",
+    mobile_section_clip: "클립",
+    mobile_section_param_block: "파라미터 블록",
+    mobile_section_project: "프로젝트",
+    mobile_section_param_editor: "파라미터 편집기",
+    mobile_section_piano_roll: "피아노 롤",
+    mobile_project_library: "프로젝트 라이브러리",
+    mobile_project_import: "기기에서 가져오기...",
+    mobile_project_loading: "불러오는 중...",
+    mobile_project_empty: "아직 프로젝트가 없습니다. 저장하면 여기에 표시됩니다.",
+    log_file_disabled_hint:
+        "로그 상세 수준이 '없음'이므로 로그 파일이 기록되지 않습니다. '낮음' 이상으로 변경한 뒤 앱을 다시 시작하세요.",
+    mobile_menu_title: "메뉴",
+    mobile_toolbar_title: "도구 모음",
+    mobile_actions_title: "작업",
+    mobile_windows_section: "창",
+    mobile_window_shown: "표시 중",
+    mobile_window_hidden: "닫힘",
+    mobile_window_close_current: "현재 창 닫기",
+    mobile_search_placeholder: "작업 검색...",
+    mobile_search_empty: "일치하는 작업이 없습니다",
     // ── 클립 메뉴: REAPER 테이크 피치 변환 ─────────────────────────
     ctx_host_pitch: "REAPER 피치",
     ctx_host_pitch_import: "REAPER 테이크 피치 가져오기",
@@ -2425,4 +2464,39 @@ export const koKR = {
         "이전 버전의 HiFiShifter가 있습니다. 새 버전을 설치하기 전에 먼저 제거하며 같은 설치 폴더를 사용합니다.",
     installer_reinstall_uninstalling: "이전 버전을 제거하는 중...",
     installer_reinstall_failed: "이전 버전을 제거하지 못했습니다. 직접 제거한 뒤 다시 시도하세요.",
+    // ── 설치 프로그램 (macOS pkg) ─────────────────────────────────────────────────
+    //
+    // 【为什么这些文案也在词表里】macOS 的 Distribution 只有两条本地化通道：'.lproj'
+    // 下的 welcome/readme/conclusion HTML，以及 'Localizable.strings'（choice 的
+    // title/description 是**本地化键**）。两条通道都由
+    // scripts/release/build-macos-pkg.mjs 从这一组条目生成 —— 与 NSIS 共用同一份五语
+    // 词表，因此"新增一种语言"只改词典一处，漏译则在打包时直接失败。
+    //
+    // 正文用 \n 分段：welcome / conclusion 的每行渲染成一个段落，readme 的每行渲染成
+    // 一条列表项。这样译文不需要写 HTML，也就不会有人把标签写错。
+
+    installer_macos_welcome_title: "HiFiShifter 설치를 시작합니다",
+    installer_macos_welcome_body:
+        "이 설치 프로그램은 HiFiShifter 앱, VST3·CLAP 플러그인, 공유 모델 라이브러리를 이 Mac에 설치합니다.\n계속하기 전에 HiFiShifter와 플러그인을 불러온 모든 DAW를 종료하세요.\n모델 라이브러리는 한 번만 설치되어 앱과 모든 플러그인이 함께 사용합니다. 건너뛸 수 없습니다. 앱 안에 모델을 따로 내려받는 기능은 없습니다.\nNSF-HiFiGAN 가중치는 CC BY-NC-SA 4.0으로 비상업적 용도로만 사용할 수 있습니다. 자세한 내용은 LICENSE를 참조하세요.",
+    installer_macos_readme_title: "설치되는 항목",
+    installer_macos_readme_body:
+        "/Applications/HiFiShifter.app — 독립 실행형 편집기.\n/Library/Application Support/HiFiShifter — 공유 모델 라이브러리, LICENSE, 서드파티 라이선스.\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3 — VST3 플러그인(ARA + Capture).\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap — CLAP 플러그인(ARA + Capture).\n설치 후 DAW를 다시 시작하거나 DAW에서 플러그인을 다시 검사해야 HiFiShifter를 찾습니다.\n나중에 모두 제거하려면 /Library/Application Support/HiFiShifter/Uninstall HiFiShifter.pkg를 여세요.",
+    installer_macos_conclusion_title: "HiFiShifter 설치 완료",
+    installer_macos_conclusion_body:
+        "DAW를 다시 시작하거나 DAW에서 플러그인을 다시 검사해야 HiFiShifter를 찾습니다.\n앱은 /Applications에 있습니다. 나중에 제거하려면 /Library/Application Support/HiFiShifter의 Uninstall HiFiShifter.pkg를 여세요.",
+    installer_macos_desc_vst3:
+        "VST3 플러그인(ARA + Capture). /Library/Audio/Plug-Ins/VST3에 설치합니다.",
+    installer_macos_desc_clap:
+        "CLAP 플러그인(ARA + Capture). /Library/Audio/Plug-Ins/CLAP에 설치합니다.",
+    installer_macos_desc_models_required:
+        "필수: 앱과 모든 플러그인이 이 한 곳을 읽습니다. 모델을 따로 내려받는 기능은 없습니다.",
+    installer_macos_uninstall_welcome_title: "HiFiShifter 제거",
+    installer_macos_uninstall_welcome_body:
+        "이 Mac에 있는 HiFiShifter 앱, VST3·CLAP 플러그인, 공유 모델 라이브러리, 캐시와 로그를 제거합니다.\n계속하기 전에 HiFiShifter와 플러그인을 불러온 모든 DAW를 종료하세요.\n프로젝트(.hshp/.hsp), 오디오 파일, 설정, 직접 추가한 모델 파일은 유지됩니다.",
+    installer_macos_uninstall_readme_title: "제거되는 항목",
+    installer_macos_uninstall_readme_body:
+        "/Applications/HiFiShifter.app\n/Library/Application Support/HiFiShifter — 모델 라이브러리, LICENSE, 라이선스, 제거 프로그램 사본.\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap\n~/Library/Caches/HiFiShifter, ~/Library/Logs/HiFiShifter, WebView 데이터, 창 상태.\n이전 레이아웃의 잔여물과 설치 프로그램의 영수증.",
+    installer_macos_uninstall_conclusion_title: "HiFiShifter 제거 완료",
+    installer_macos_uninstall_conclusion_body:
+        "DAW를 다시 시작하면 플러그인 목록에서 HiFiShifter가 사라집니다.\n설정, 플러그인 노트, 직접 추가한 모델 파일은 ~/Library/Application Support/HiFiShifter에 남습니다. 필요 없으면 이 폴더를 삭제하세요.",
 } as const;
