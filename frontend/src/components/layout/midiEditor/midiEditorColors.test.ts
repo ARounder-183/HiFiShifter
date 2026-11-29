@@ -53,7 +53,7 @@ function composite(
 }
 
 /** WCAG 相对亮度。 */
-function relativeLuminance(rgb: readonly [number, number, number]): number {
+function relativeLuminance(rgb: readonly number[]): number {
     const channel = (value: number) => {
         const v = value / 255;
         return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
@@ -61,7 +61,7 @@ function relativeLuminance(rgb: readonly [number, number, number]): number {
     return 0.2126 * channel(rgb[0]) + 0.7152 * channel(rgb[1]) + 0.0722 * channel(rgb[2]);
 }
 
-function contrastRatio(a: readonly [number, number, number], b: readonly [number, number, number]): number {
+function contrastRatio(a: readonly number[], b: readonly number[]): number {
     const la = relativeLuminance(a);
     const lb = relativeLuminance(b);
     const high = Math.max(la, lb);
@@ -69,7 +69,7 @@ function contrastRatio(a: readonly [number, number, number], b: readonly [number
     return (high + 0.05) / (low + 0.05);
 }
 
-function toLab(rgb: readonly [number, number, number]): [number, number, number] {
+function toLab(rgb: readonly number[]): [number, number, number] {
     const f = (value: number) => {
         const v = value / 255;
         return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
