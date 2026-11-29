@@ -532,6 +532,138 @@ function buildMockTimeline(): Record<string, unknown> {
     };
 }
 
+/**
+ * ── 假后端的 MIDI Take ────────────────────────────────────────────────
+ *
+ * 【为什么假后端必须有这一层】没有它，MIDI 编辑器在 `?mock=1` 下只能走到
+ * "快照不可用" —— 于是这个面板的**几何**（工具条高度、标尺与参数编辑器的对齐、
+ * 画布尺寸是否等于绘制尺寸）在纯浏览器里一条都验不了，而它恰恰是最靠几何吃饭的
+ * 面板。更糟的是兜底代理对 `get_midi_take` 会返回 `{ ok: true }`：前端看到
+ * `ok` 却没有 `snapshot`，最终只显示一条错误提示 —— 一个**假成功**。
+ *
+ * 音符从时间线夹具里那条 MIDI clip 自己的 `midi_note_data` 播种，因此"时间线上
+ * 的音符折线"与"编辑器里的音符"同源：改夹具不会出现两处不一致。
+ *
+ * 覆盖范围：读取、编辑（含哈希 CAS）。角色切换 / 导出 / 宿主编辑器仍走兜底
+ * `{ ok: true }` —— 它们在浏览器里没有可观察的结果，不假装支持。
+ */
+const mockMidiNotes = new Map<string, Array<Record<string, unknown>>>();
+
+/** 与内核同一排序：起点升序，同起点按音高。下标操作依赖这个顺序。 */
+function sortMockNotes(notes: Array<Record<string, unknown>>): void {
+    notes.sort((left, right) => {
+        const start = Number(left.start_sec ?? 0) - Number(right.start_sec ?? 0);
+        if (start !== 0) return start;
+        return Number(left.note ?? 0) - Number(right.note ?? 0);
+    });
+}
+
+/** 取（或惰性播种）某条 clip 的音符表；不是 MIDI clip 时返回 null。 */
+function mockMidiNotesFor(clipId: string): Array<Record<string, unknown>> | null {
+    const existing = mockMidiNotes.get(clipId);
+    if (existing) return existing;
+    const timeline = buildMockTimeline() as {
+        clips?: Array<{ id: string; midi_note_data?: Array<Record<string, unknown>> }>;
+    };
+    const clip = timeline.clips?.find((item) => item.id === clipId);
+    if (!clip?.midi_note_data) return null;
+    const notes = clip.midi_note_data.map((note) => ({ ...note }));
+    sortMockNotes(notes);
+    mockMidiNotes.set(clipId, notes);
+    return notes;
+}
+
+/**
+ * 内容哈希（CAS 用）。
+ *
+ * 不是真哈希，但**同职责**：音符一变就变。于是"拿着旧哈希提交"在假后端上也会被
+ * 拒 —— 与真实路径同一形状，前端处理冲突的那条分支因此在浏览器里可复现。
+ */
+function mockMidiHash(notes: Array<Record<string, unknown>>): string {
+    let hash = 2166136261;
+    for (const note of notes) {
+        const text = [note.start_sec, note.end_sec, note.note, note.velocity, note.channel].join(
+            ":",
+        );
+        for (let index = 0; index < text.length; index += 1) {
+            hash ^= text.charCodeAt(index);
+            hash = Math.imul(hash, 16777619);
+        }
+    }
+    return (hash >>> 0).toString(16);
+}
+
+/** 应用一条编辑 op（只覆盖前端实际会发的几种）。 */
+function applyMockMidiOp(notes: Array<Record<string, unknown>>, op: Record<string, unknown>): void {
+    switch (op.type) {
+        case "insert_notes": {
+            const incoming = (op.notes ?? []) as Array<Record<string, unknown>>;
+            notes.push(...incoming.map((note) => ({ ...note })));
+            return;
+        }
+        case "remove_notes": {
+            // 从后往前删：下标是相对提交时的快照算的，正序删会串位。
+            const indices = [...new Set((op.indices ?? []) as number[])].sort((a, b) => b - a);
+            for (const index of indices) notes.splice(index, 1);
+            return;
+        }
+        case "update_notes": {
+            const updates = (op.updates ?? []) as Array<{
+                index: number;
+                note: Record<string, unknown>;
+            }>;
+            for (const update of updates) {
+                if (notes[update.index]) notes[update.index] = { ...update.note };
+            }
+            return;
+        }
+        case "replace_notes": {
+            const incoming = (op.notes ?? []) as Array<Record<string, unknown>>;
+            notes.length = 0;
+            notes.push(...incoming.map((note) => ({ ...note })));
+            return;
+        }
+        default:
+            // set_expression / set_length / set_name：假后端里没有可观察结果。
+            return;
+    }
+}
+
+/** 组装一条快照（字段名用后端的 snake_case，前端归一化器两种都认）。 */
+function mockMidiSnapshot(clipId: string, takeId: string): Record<string, unknown> | null {
+    const notes = mockMidiNotesFor(clipId);
+    if (!notes) return null;
+    const lengthSec = notes.reduce((max, note) => Math.max(max, Number(note.end_sec ?? 0)), 0);
+    return {
+        clipId,
+        takeId,
+        role: "midi_take",
+        contentHash: mockMidiHash(notes),
+        data: {
+            role: "midi_take",
+            notes,
+            expression: [],
+            // 空 take 的长度不能是 0（空内容仍是 MIDI take），至少给一个 4 秒窗口。
+            length_sec: lengthSec > 0 ? lengthSec : 4,
+            source_bpm: 120,
+            ticks_per_beat: 480,
+            pitch_bend_ranges: Array.from({ length: 16 }, () => 2),
+            tempo_map: [],
+            time_signatures: [],
+            key_signatures: [],
+            name: "MIDI 1",
+            pitch_reference: { fill_gaps: false, flatten: null },
+            preview: {
+                enabled: false,
+                gain_db: 0,
+                timbre: "soft_sine",
+                polyphony: 8,
+                channels: 0xffff,
+            },
+        },
+    };
+}
+
 /** 显式实现的 mock 方法表；未命中的方法由 Proxy 兜底。 */
 function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
     /**
@@ -542,6 +674,33 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
      */
     const timeline = buildMockTimeline();
     return {
+        /*
+         * ── MIDI Take（见上方 mockMidiNotes 的说明）─────────────────────────
+         */
+        get_midi_take: (...args: unknown[]) => {
+            const clipId = String(args[0] ?? "");
+            const takeId = args[1] == null ? "" : String(args[1]);
+            const snapshot = mockMidiSnapshot(clipId, takeId);
+            return snapshot ? { ok: true, snapshot } : { ok: false, error: "clip_not_found" };
+        },
+        edit_midi_take: (...args: unknown[]) => {
+            const clipId = String(args[0] ?? "");
+            const takeId = args[1] == null ? "" : String(args[1]);
+            const patch = (args[2] ?? {}) as {
+                expectedHash?: string;
+                ops?: Array<Record<string, unknown>>;
+            };
+            const notes = mockMidiNotesFor(clipId);
+            if (!notes) return { ok: false, error: "clip_not_found" };
+            // 与内核同一判据：哈希不符就**整体拒绝**，绝不部分应用。
+            if (patch.expectedHash && patch.expectedHash !== mockMidiHash(notes)) {
+                return { ok: false, error: "midi_take_conflict" };
+            }
+            for (const op of patch.ops ?? []) applyMockMidiOp(notes, op);
+            sortMockNotes(notes);
+            const snapshot = mockMidiSnapshot(clipId, takeId);
+            return { ok: true, data: snapshot?.data, contentHash: snapshot?.contentHash };
+        },
         get_clip_syllable_spans: (...args: unknown[]) => {
             const clipId = String(args[0] ?? "");
             const spans = mockSyllableSpans.get(clipId) ?? [];
