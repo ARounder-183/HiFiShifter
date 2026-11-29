@@ -208,6 +208,35 @@ game baseline                      playback_rate / reverse        参数块编�
 - `source_note_spans` 的优先级不变（`syllable_analysis` → `game_block_baseline` →
   `midi_note_data`）：只读音符层是另一条渲染路径，不参与音符块的来源判定。
 
+## MIDI 编辑器与参数编辑器的几何同构
+
+MIDI 音符编辑器（`components/layout/midiEditor/`）不是"又一个类似钢琴卷帘的面板"，它是参数编辑器
+**同一副骨架的第二个实例**：同一套左列宽、同一套标尺、同一套底部滚动条、同一套 sticky 视口。
+两者并排停靠时，两条标尺的刻度基线、网格竖线与播放头竖线必须落在同一屏幕 x 上。
+
+骨架度量（三处 chrome 相加就是内容区之外的固定高度）：
+
+| 块 | 高度 | 唯一来源 |
+| --- | --- | --- |
+| 工具条（单行，永不换行） | 26px | `MidiEditorToolbar.tsx` + `midiToolbarSlots.ts` |
+| 标尺 | `RULER_BASE_HEIGHT_PX = 48`（Tempo 行可见时再加 `TEMPO_ROW_TOTAL_PX`） | `timeline/rulerHeight.ts`（与参数编辑器同一个函数） |
+| 底部自绘横向滚动条 | `PARAM_EDITOR_BOTTOM_BAR_PX = 8` | `pianoRoll/constants.ts` |
+
+- 左列宽 `AXIS_W = 56`：MIDI 编辑器里是琴键列（`buildKeyboardInstances`），参数编辑器里是值轴。
+  两者同宽，因此左缘对齐时内容区起点重合。
+- 纵向坐标**只有一份真值**（`midiEditor/midiViewport.ts`）：行中心 = 音高中心，可见半音数 =
+  视口高度 / 行高，行高本身就是缩放值。命中测试（`midiHitTest.ts`）与绘制（`noteRect`）读同一份
+  投影，**不允许任何一方再算一遍** —— 否则"看得见的位置"和"点得到的位置"会分家。
+- 画布 CSS 高度必须等于绘制高度（`k ≡ 1`）。旧实现的 `view.height = size.h - 72` 把力度 lane 的
+  高度从画布高度里减掉、CSS 却仍按 `size.h` 拉伸，纵向被放大约 16–25%，而命中判定按未缩放坐标
+  解释指针 —— 这就是"左键选择有偏移"的全部来源。现在画布画多大就是多大，`MidiEditorNotesCanvas`
+  里有一条运行期断言在 `k ≠ 1` 时点名两个数字（走 `frontendLog`，60s 去重）。
+- 网格与标尺同源：`BackgroundGrid` 画在音符画布**下面**，画布自己不再画竖线 —— 画两遍必然分叉。
+- 两个面板都**不新增持久化视图字段**：缩放 / 滚动是会话态，由视口状态机在切标签、重开面板时恢复。
+
+参数编辑器里的 MIDI 音符层（上一节）与 MIDI 编辑器读的是**同一份** `midi_take`、同一套投影，
+区别只在可写性：前者是只读叠加，后者是权威编辑器。任何一边新增投影分支都必须同时改另一边。
+
 ## 维护约束
 
 - 投影公式只允许在 `param_blocks/projection.rs` 出现一份；前端 `paramBlockProjection.ts` 是预览端口，必须用 golden fixture 对拍。

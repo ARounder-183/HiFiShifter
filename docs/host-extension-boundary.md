@@ -124,6 +124,30 @@ MIDI item，靠的是宿主把 `MIDI_*` 一族开给扩展；ARA 2.0 本身既�
 而不是"功能坏了"。take FX 放置下能读不能写 —— 写回要重写 item state chunk，而挂着在线 ARA
 FX 的 item 会拒绝 `SetItemStateChunk`。
 
+### 2.1 MIDI 编辑器的只读形态
+
+MIDI 编辑器不自己猜"能不能写"：它读宿主能力表，并把结论**长在界面上**。
+
+| 放置位置 | 读音符 | 写音符 | 界面形态 |
+|---|---|---|---|
+| 独立版 / 本地工程 | 本地 `midi_take` | 可写 | 全功能 |
+| 轨道 FX（REAPER 原生扩展可用） | `MIDI_GetAllEvts` | `MIDI_SetAllEvts` | 全功能 |
+| take FX | `MIDI_GetAllEvts` | **不可写**：写回要重写 item state chunk，而挂着在线 ARA FX 的 item 会拒绝 `SetItemStateChunk` | 工具条右簇显示 `只读`（`midi_readonly_host` / `midi_readonly_host_hint`），全部写入项禁用；看 / 选 / 缩放 / 试听照常 |
+| 纯 ARA 宿主 | 无 | 无 | 空态直接说明"此宿主不提供 MIDI item"，不摆一个点了就报错的按钮 |
+
+宿主侧的能力探针是 `MidiApi::has_read` / `has_create` / `has_write`（`can_read_midi` /
+`can_create_midi` / `can_write_midi`）。三条约束：
+
+- **只读是能力位，不是 try/catch 的结果。** `services/hostCapabilities.ts` 的
+  `pluginAllowsEditChannel` 只放行 `hifi:midiEditOp` 与既有的参数编辑通道；通道不通时前端
+  **根本不发**这条 IPC，而不是发出去再处理一个 `denied`。
+- **冲突整体拒绝，不部分应用。** 每次提交携带 `expected_hash`（上次快照的 `content_hash`），
+  内核 `midi_edit::apply_patch` 在校验阶段比对；不符直接返回 `midi_take_conflict` 并**丢弃全部
+  op**，前端提示"内容已被别处修改，已重新载入"后重读快照。用户在宿主自己的 MIDI 编辑器里改过
+  之后，我们不会用陈旧下标把改动覆盖掉。
+- **写回失败不静默。** `write_midi_take` 失败时返回可操作错误（哪一步、哪个 item），前端显示在
+  状态条上，并按快照回滚乐观上屏的结果。
+
 ---
 
 ## 3. ARA-only 上仍然完整的功能

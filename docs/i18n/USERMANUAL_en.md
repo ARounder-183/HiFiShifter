@@ -378,32 +378,37 @@ A MIDI clip has no audio file, so an empty `source` field is normal — do not r
 
 **Open**: double-click a MIDI clip (the behaviour can be turned off in `Snap / Grid Settings`), pick `Edit MIDI...` in the clip context menu, or open the panel from `View → MIDI Note Editor` and then pick a clip. In plug-in mode, double-clicking a host MIDI item works too.
 
-**What the editor does**:
+**What the panel looks like**: the top is a **single 26px toolbar** — grid and the three tools (select / draw / erase) on the left, note count, follow-playhead, lane switch, channel filter and `⋯` on the right. Every command (copy / cut / paste / duplicate / delete / split / join / quantize / transpose / legato / zoom / preview settings / MIDI info / role / copy MIDI / export MIDI / open in host editor) lives in the **context menus** and the `⋯` menu, each showing its current shortcut. The ruler, grid, key column and scrollbars are **pixel-identical** to the parameter editor: side by side, the two rulers share the same tick baseline.
+
+**Where the panel docks**: by default it shares the **tab group of the parameter editor** — MIDI editing and parameter editing are the same kind of work, so they belong on the same tab strip.
+
+**Context menus**: right-clicking a note gives seven groups (clipboard, structure, transform, velocity, channel, properties, selection); right-clicking empty space gives "new note here / paste at pointer / select all", view, grid, lane, preview, clip and info. Items whose capability is unavailable **do not appear at all**; items whose context is unmet are **greyed out with a reason** (for example "the playhead is outside this clip").
 
 | Action | How |
 | --- | --- |
-| Draw a note | Switch to the `Draw` tool, press on empty space and drag to set the length |
-| Erase notes | Switch to `Erase` and drag across them, or select them and press `Delete` |
-| Select | Click, `Shift` to add, `Ctrl` to toggle, drag a marquee, `Ctrl + A` for everything |
-| Change pitch / time | Drag the note body (snapped to the grid by default, hold `Alt` to move freely) |
+| Draw a note | The `Draw` tool (`D`): press on empty space and drag to set the length; double-clicking empty space also creates one |
+| Erase notes | The `Erase` tool (`E`), or select and press `Delete` |
+| Select | Click, `Shift` to add, drag a marquee, `Shift` + marquee to add, `Ctrl + A` for all, `Esc` to clear |
+| Change pitch / time | Drag the note body (snapped to the grid; hold `Ctrl` to move freely; hold `Alt` while dragging to copy) |
 | Change length | Drag either end of the note |
-| Change velocity | Drag up or down in the velocity lane below |
-| Exact values | Use the inspector on the right: start, end, velocity, channel, mute |
-| Quantize / transpose / legato | The toolbar buttons, or `Q` / `T` / `L` |
-| Copy / cut / paste / duplicate | `Ctrl + C` / `X` / `V` / `D`, or the toolbar buttons |
-| Undo / redo | The toolbar buttons, or the `Edit` menu |
+| Change velocity | Drag up or down in the velocity lane (hold `Ctrl` for fine adjustment) |
+| Exact values | Double-click the note, or right-click → `Note properties...` |
+| Quantize / transpose / legato | `Q` / `T` / `L`, or the context menu |
+| Copy / cut / paste / duplicate | `Ctrl + C` / `X` / `V` / `D` |
+| Split / join | `S` / `J` |
+| Nudge | Arrow keys (grid / semitone), `Shift + Up/Down` for an octave, `Alt + Up/Down` for velocity ±10 |
+| Zoom | `Ctrl + wheel` horizontally (anchored on the time under the pointer), `Alt + wheel` vertically (anchored on the pitch under the pointer), `Shift + Z` zooms to the clip |
+| Undo / redo | The global `Ctrl + Z` / `Ctrl + Shift + Z` (one gesture = one undo step) |
 
-**More tools**: the toolbar also carries `Split` (cut the selected notes at the playhead), `Join` (merge selected notes of the same pitch), `Preview settings` (timbre, polyphony, gain, channel mask), `MIDI info` (time base, tempo, time and key signatures, expression counts) and `Copy MIDI` (write a Standard MIDI File to the system clipboard so another DAW can paste it). Turning on `Ghost notes` draws the notes of the other takes of the same clip faintly, `Expression` adds a read-only pitch-bend / CC lane, and when the clip has an audio source a reference waveform is drawn behind the notes. In plug-in mode the context menu also offers `Open in Host MIDI Editor`, which hands MPE, articulation and similar content this application does not model back to the host.
+**Lane**: the drop-down on the right switches between `No lane` / `Velocity` / `Expression` (only one is shown at a time). The velocity lane is editable; the expression lane is read-only for now, and the button at its left end switches between pitch bend and CC 1 / 7 / 11 / 64 as well as the channel.
 
-`REAPER MIDI import as` in `Snap / Grid Settings` decides whether a MIDI item becomes a `Pitch reference` or a `MIDI take` when an `.rpp` or the REAPER clipboard is imported; the default is still pitch reference, matching existing projects.
+**View switches**: `Follow playhead` (scrolls only when the playhead leaves the viewport), `Ghost notes` (notes of the other takes of the same clip), `Show MIDI notes in the parameter editor`, and the channel filter (it drives **both** preview and note brightness: notes on an inaudible channel are dimmed).
 
-**Keyboard**: the arrow keys move by the grid and transpose by a semitone, `Shift + Up/Down` moves an octave, `Alt + Left/Right` nudges by one millisecond, `Esc` clears the selection.
+**Colours**: the note fill comes from the theme accent, and **channel identity** is a 2px stripe on the note's left edge — switching themes never reshuffles "which channel is which", and nothing glares in the light theme.
 
-**Zoom and scroll**: `Ctrl + wheel` zooms horizontally, `Alt + wheel` scrolls vertically, a plain wheel scrolls horizontally.
+**Role and preview**: `⋯ → Role` switches between `MIDI take` and `Pitch reference`. Only `Pitch reference` overrides the pitch curve of the clip; a `MIDI take` never touches pitch parameters. Preview only affects monitoring — it never enters export, the render cache, or the offline render of the plug-in.
 
-**Role and preview**: the drop-down in the toolbar switches between `MIDI take` and `Pitch reference`. Only `Pitch reference` overrides the pitch curve of the clip; a `MIDI take` never touches pitch parameters. The preview button only affects monitoring — it never enters export, the render cache, or the offline render of the plug-in.
-
-**Plug-in boundaries**: under track FX the host MIDI item can be read, created and written; under take FX it is read-only; an ARA-only host has no MIDI item layer at all and the editor says so. When writeback fails, edit the notes in the MIDI editor of the host first.
+**Plug-in boundaries**: under track FX the host MIDI item can be read, created and written; under take FX it is read-only (the right cluster of the toolbar shows `Read-only` and disables every writing item); an ARA-only host has no MIDI item layer at all and the editor says so. When writeback fails, edit the notes in the MIDI editor of the host first.
 
 ## 4. File Browser
 

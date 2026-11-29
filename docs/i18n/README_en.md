@@ -101,6 +101,7 @@ For detailed operations on the track and parameter panels (fade editing, snap se
 | Quick search | `Ctrl + F` |
 | Shift the whole param line up / down | `=` / `-` (`[` / `]` for the selected range), `Shift` for large steps, `Ctrl` for fine steps |
 | Multi-range selection in the param editor | Hold `Ctrl` and drag to add a range; click an existing range to remove it |
+| Open the MIDI note editor / pick a tool | Double-click a MIDI clip; `V` / `D` / `E` for select / draw / erase |
 
 For the complete list of shortcuts and modifier keys, see the [user manual](USERMANUAL_en.md#3-track-view) or the in-app shortcut settings.
 
