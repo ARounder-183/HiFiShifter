@@ -907,13 +907,24 @@ const sessionSlice = createSlice({
         setEdgeSmoothnessPercent(state, action: PayloadAction<number>) {
             state.edgeSmoothnessPercent = clamp(Number(action.payload) || 0, 0, 100);
         },
-        setPlayheadSec(state, action: PayloadAction<number>) {
-            // 【为什么这里是全仓的单一闸门】乐观写播放光标只有这一个入口，而"跳转"
-            // 在非 ARA 宿主里必然失败（`set_transport` 需要 ARA 播放请求）。闸在
-            // 入口上，十几处"先写乐观值再打后端"的调用点就一起被覆盖 —— 否则每一处
-            // 都要自己判一次，而漏掉任何一处都会重现"先跳过去再跳回来"。
-            if (!intentPlayheadSec(state, action.payload)) return;
-            state.playheadLocalAtMs = performance.now();
+        setPlayheadSec: {
+            reducer(state, action: PayloadAction<{ sec: number; atMs: number }>) {
+                // 【为什么这里是全仓的单一闸门】乐观写播放光标只有这一个入口，而"跳转"
+                // 在非 ARA 宿主里必然失败（`set_transport` 需要 ARA 播放请求）。闸在
+                // 入口上，十几处"先写乐观值再打后端"的调用点就一起被覆盖 —— 否则每一处
+                // 都要自己判一次，而漏掉任何一处都会重现"先跳过去再跳回来"。
+                if (!intentPlayheadSec(state, action.payload.sec)) return;
+                state.playheadLocalAtMs = action.payload.atMs;
+            },
+            // 【为什么时间戳走 `prepare`】reducer 必须纯：卫星窗口会重放广播动作
+            // （detachBridge），"同一 action 对象必须得到同一新状态"。此前在 reducer
+            // 里读时钟，两个窗口为同一条跳转算出不同的避让窗口。墙钟（而非
+            // performance.now()）是因为它跨窗口可比 —— 比较对象是轮询采样携带的
+            // 到达时刻（见 transport.ts 的 localWriteRecent），两者必须同一时间基
+            // （与 saveDockPreset 的 createdAtMs 同一模式）。
+            prepare(sec: number) {
+                return { payload: { sec, atMs: Date.now() } };
+            },
         },
         /** 设置/清除待执行的“聚焦播放光标”请求（见 pendingPlayheadRevealSec 注释）。 */
         setPendingPlayheadReveal(state, action: PayloadAction<number | null>) {

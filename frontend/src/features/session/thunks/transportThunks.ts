@@ -159,8 +159,11 @@ export const updateTransportBpm = createAsyncThunk(
 export interface SyncPlaybackStateArgs {
     /** 派发时刻的传输纪元（乱序防护，见 sessionSlice._transportEpoch）。 */
     epoch: number;
-    /** 派发时刻的 performance.now()（毫秒）：轮询载荷按"派发→处理"时延
-     * 外推到处理时刻（真实可听位置），消除 IPC 往返时延造成的视觉滞后。 */
+    /** 派发时刻的墙钟读数（`Date.now()`，毫秒）：轮询载荷按"派发→到达"时延
+     * 外推到到达时刻（真实可听位置），消除 IPC 往返时延造成的视觉滞后。
+     * 【为什么是墙钟而不是 performance.now()】该读数会随动作广播给卫星窗口
+     * 重放（detachBridge），而卫星的 performance.now() 是另一个时钟原点 ——
+     * 用墙钟才能让"同一动作在两个窗口算出同一时延"。 */
     dispatchedAtMs: number;
 }
 
@@ -169,14 +172,20 @@ export interface SyncPlaybackStateArgs {
  *
  * 调用方必须传入派发时刻的传输纪元与时钟读数（见 `SyncPlaybackStateArgs`）：
  * fulfilled reducer 据此丢弃跨 播放/停止/seek 传输操作的迟到响应（乱序
- * 防护），并把采样位置外推到处理时刻（光标跳变防护，见 reducer 内注释）。
+ * 防护），并把采样位置外推到到达时刻（光标跳变防护，见 reducer 内注释）。
  */
 export const syncPlaybackState = createAsyncThunk(
     "session/syncPlaybackState",
     // 纪元/时戳仅通过 meta.arg 传递给 fulfilled reducer，payload creator
     // 本身不需要读取它们（`_` 前缀即表示有意不用的参数，eslint 已配置忽略）。
     async (_args: SyncPlaybackStateArgs) => {
-        return webApi.getPlaybackState();
+        const sample = await webApi.getPlaybackState();
+        // 【到达时刻随载荷携带】reducer 里的时延外推与"本地写入避让"判据
+        // 都要比较"到达时刻"；把读取放在 thunk 里（IPC 返回的那一拍）而不是
+        // reducer 里，卫星窗口重放同一条 fulfilled 动作才能得到与主窗口
+        // 相同的外推结果 —— reducer 读时钟会让卫星按自己的时钟原点把时延
+        // 钳到 0，分离窗口的光标因此系统性落后主窗口一个往返时延。
+        return { ...sample, receivedAtMs: Date.now() };
     },
 );
 
