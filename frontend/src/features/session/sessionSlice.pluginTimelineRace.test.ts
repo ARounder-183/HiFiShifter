@@ -143,6 +143,7 @@ test("plugin seek is not undone by a poll that was dispatched before it", () => 
         position_sec: 1,
         playhead_sec: 1,
         duration_sec: 10,
+        receivedAtMs: 0,
     };
     state = reducer(
         state,

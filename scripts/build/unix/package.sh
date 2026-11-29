@@ -27,8 +27,21 @@
 # under models/<version>. Without these flags, the original plugins-only behavior is kept.
 #
 # Artifacts:
-#   Linux   dist/HiFiShifter_v<version>_<os>-<arch>-unified.tar.gz (includes install.sh)
-#   macOS   dist/HiFiShifter_v<version>_<os>-<arch>-unified.pkg (installs to /Applications and /Library)
+#   Linux   dist/HiFiShifter_v<version>_<os>-<arch>-packages/
+#             the native packages (scripts/release/linux-packages): one .deb and one .rpm each
+#             for hifishifter, hifishifter-models, hifishifter-vst3 and hifishifter-clap, plus
+#             the portable AppImage, the portable bundle and SHA256SUMS. This is what a Linux
+#             user installs: "apt install ./hifishifter*.deb" or "dnf install ./hifishifter*.rpm".
+#           dist/HiFiShifter_v<version>_<os>-<arch>-plugins/
+#             the same two packages for the plug-in formats only (local builds without an app).
+#   macOS   dist/HiFiShifter_v<version>_<os>-<arch>-unified.pkg
+#             a product archive: welcome / readme / licence / conclusion pages, one
+#             selectable choice per plug-in format, and the payload split so that "app
+#             only" is a real answer. Installs to /Applications and /Library.
+#           dist/HiFiShifter_v<version>_<os>-<arch>-uninstaller.pkg
+#             removes every file and receipt the installer wrote, system-wide and
+#             per-user. A copy also rides in the payload, so it is still on the machine
+#             after the download is gone.
 #   Plugins dist/HiFiShifter_v<version>_<os>-<arch>-plugins.tar.gz / .pkg
 #
 # Signing and notarization: once HIFISHIFTER_CODESIGN_IDENTITY is set, macOS signs with Developer
@@ -54,6 +67,7 @@ SKIP_VERIFY=0
 MERGE_ARCH=""
 MERGE_APP_ARCH=""
 APPIMAGE=""
+APP_DIR=""
 APP_BUNDLE=""
 
 log()  { printf '[package] %s\n' "$*"; }
@@ -73,8 +87,11 @@ Usage: scripts/build/unix/package.sh [options]
   --merge-app-arch=DIR  merge the App's single-arch Mach-Os from one architecture's cargo
                         output directory (backend/target/<triple>/<profile>); repeat once per
                         architecture. macOS only
-  --appimage=FILE       Linux unified: install an existing AppImage into the tar.gz too
+  --appimage=FILE       Linux packages: the AppImage to ship next to the .deb/.rpm files
+  --app-dir=DIR         the AppDir that AppImage was built from (default: HiFiShifter.AppDir
+                        next to it); it is where the binary and its libraries come from
   --app-bundle=DIR      macOS unified: install an existing .app into the pkg too
+                        (macOS always also produces the -uninstaller.pkg artifact)
   -h, --help
 USAGE
 }
@@ -99,6 +116,8 @@ while [ $# -gt 0 ]; do
         --merge-app-arch) [ $# -ge 2 ] || die "--merge-app-arch requires a value"; MERGE_APP_ARCH="${MERGE_APP_ARCH}${2}"$'\n'; shift 2 ;;
         --appimage=*)     APPIMAGE="${1#*=}"; shift ;;
         --appimage)       [ $# -ge 2 ] || die "--appimage requires a value"; APPIMAGE="$2"; shift 2 ;;
+        --app-dir=*)      APP_DIR="${1#*=}"; shift ;;
+        --app-dir)        [ $# -ge 2 ] || die "--app-dir requires a value"; APP_DIR="$2"; shift 2 ;;
         --app-bundle=*)   APP_BUNDLE="${1#*=}"; shift ;;
         --app-bundle)     [ $# -ge 2 ] || die "--app-bundle requires a value"; APP_BUNDLE="$2"; shift 2 ;;
         -h|--help)        usage; exit 0 ;;
@@ -111,7 +130,13 @@ PRODUCT_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]
 MODEL_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$MODELS_SRC/models.json")"
 readonly PRODUCT_VERSION MODEL_VERSION
 ARTIFACT_BASE="$OUT_DIR/HiFiShifter_v${PRODUCT_VERSION}_${HFS_TAG}-plugins"
+PACKAGES_BASE="$OUT_DIR/HiFiShifter_v${PRODUCT_VERSION}_${HFS_TAG}-packages"
+PORTABLE_BASE="$PACKAGES_BASE/HiFiShifter_v${PRODUCT_VERSION}_${HFS_TAG}-portable.tar.xz"
 UNIFIED_BASE="$OUT_DIR/HiFiShifter_v${PRODUCT_VERSION}_${HFS_TAG}-unified"
+UNINSTALLER_BASE="$OUT_DIR/HiFiShifter_v${PRODUCT_VERSION}_${HFS_TAG}-uninstaller"
+# CFBundleVersion and pkg versions only accept dot-separated integers; the full version
+# (including -beta) travels in the artifact name and in the bundles' custom Info.plist key.
+MACOS_NUMERIC_VERSION="$(hfs_numeric_version "$PRODUCT_VERSION")"
 
 log "Platform ${HFS_TAG} | Version ${PRODUCT_VERSION} | Models ${MODEL_VERSION} | Formats ${FORMATS} | profile $PROFILE"
 
@@ -311,37 +336,35 @@ merge_app_arch() {
 
 # ── Stage 4: assemble distribution artifacts ────────────────────────────────
 package_linux_plugins() {
-    local stage="$OUT_DIR/stage-plugins" entries=()
-    step "packaging the Linux plugins package"
+    local stage="$OUT_DIR/stage-linux-plugins" only=""
+    step "packaging the Linux plug-in packages"
     rm -rf "$stage"
-    mkdir -p "$stage"
+    mkdir -p "$stage/models"
     if wants vst3; then
         [ -d "$OUT_DIR/HiFiShifter.vst3" ] || die "missing $OUT_DIR/HiFiShifter.vst3"
-        cp -R "$OUT_DIR/HiFiShifter.vst3" "$stage/"
-        entries+=("HiFiShifter.vst3")
+        mkdir -p "$stage/vst3"
+        cp -R "$OUT_DIR/HiFiShifter.vst3" "$stage/vst3/"
+        hfs_strip_models_to_manifest "$stage/vst3/HiFiShifter.vst3/Contents/Resources/models"
     fi
     if wants clap; then
         [ -f "$OUT_DIR/clap/HiFiShifter.clap" ] || die "missing $OUT_DIR/clap/HiFiShifter.clap"
-        cp "$OUT_DIR/clap/HiFiShifter.clap" "$stage/"
-        cp -R "$OUT_DIR/clap/HiFiShifter-resources" "$stage/"
-        entries+=("HiFiShifter.clap" "HiFiShifter-resources")
+        mkdir -p "$stage/clap"
+        cp -R "$OUT_DIR/clap/HiFiShifter.clap" "$OUT_DIR/clap/HiFiShifter-resources" "$stage/clap/"
+        hfs_strip_models_to_manifest "$stage/clap/HiFiShifter-resources/models"
     fi
-    # Plugins-only mode stays "self-contained per format": hard links in the staging directory
-    # let the two formats share inodes, so tar stores the second copy as a hard-link entry.
-    # Unified mode instead lifts the weights to the top-level models/, written into the shared
-    # store by install.sh; no hard links here.
-    if wants vst3 && wants clap; then
-        rm -rf "$stage/HiFiShifter-resources/models"
-        cp -al "$stage/HiFiShifter.vst3/Contents/Resources/models" "$stage/HiFiShifter-resources/models"
-    fi
-    # [Why the emptiness check] macOS ships bash 3.2, where ${arr[@]} on an empty array exits
-    # with "unbound variable" (set -u). An empty array can only come from a mistyped --formats;
-    # give a human-readable message in that case instead of making the user decode array expansion.
-    [ ${#entries[@]} -gt 0 ] || die "no format selected: --formats=$FORMATS"
-    cp "$REPO_ROOT/scripts/plugin/unix/install.sh" "$stage/install.sh"
-    chmod +x "$stage/install.sh"
+    # [Why only the manifest is staged here] build.sh reads the model version from
+    # models.json to write the packages' exact dependency; the weights themselves are the
+    # hifishifter-models package's payload, not the plug-ins'.
+    cp -f "$MODELS_SRC/models.json" "$stage/models/models.json"
     hfs_stage_licenses "$stage" "$REPO_ROOT"
-    hfs_tarball "$ARTIFACT_BASE.tar.gz" "$stage" "${entries[@]}" install.sh LICENSE licenses
+    if wants vst3; then only="vst3"; fi
+    if wants clap; then only="${only:+$only,}clap"; fi
+    [ -n "$only" ] || die "no format selected: --formats=$FORMATS"
+    rm -rf "$ARTIFACT_BASE"
+    mkdir -p "$ARTIFACT_BASE"
+    bash "$REPO_ROOT/scripts/release/linux-packages/build.sh" \
+        --arch="$HFS_ARCH" --version="$PRODUCT_VERSION" --only="$only" \
+        --stage="$stage" --out="$ARTIFACT_BASE" || die "building the plug-in packages failed"
     rm -rf "$stage"
 }
 
@@ -396,44 +419,279 @@ sign_macos_pkg() {
     log "artifact $(du -h "$pkg" | cut -f1): $pkg"
 }
 
-# Linux unified: AppImage + VST3 + CLAP + one shared model store + install.sh.
-# All bundles keep only models.json; the weights live in the top-level models/<version>,
-# installed by install.sh into the XDG data directory (with --system: /usr/local/share/HiFiShifter).
-package_linux_unified() {
-    local stage="$OUT_DIR/stage-unified" entries=(
-        "HiFiShifter.AppImage" "models" "install.sh" "LICENSE" "licenses"
-    )
-    step "packaging the Linux unified installer"
-    [ -f "$APPIMAGE" ] || die "--appimage file does not exist: $APPIMAGE"
+# ── Linux payload assembly ─────────────────────────────────────────────────
+#
+# [Why the payload is assembled here and not inside the packager] Everything Linux ships is a
+# function of one tree: the app binary and its private libraries, the model store, the two plug-in
+# bundles and the icons/licenses. Building that tree once means the .deb, the .rpm and the
+# portable bundle cannot disagree about what the product is.
+
+# <stage>: the payload every Linux artifact is built from.
+#
+# Layout (see scripts/release/linux-packages/build.sh for how it maps onto the FHS):
+#   app/hifishifter, app/lib/*.so     the executable and its private libraries
+#   models/...                        the model store, models.json at its root
+#   vst3/HiFiShifter.vst3             the VST3 bundle (weights stripped to the manifest)
+#   clap/HiFiShifter.clap + -resources
+#   icons/, LICENSE, licenses/
+stage_linux_payload() {
+    local stage="$1" app_dir="$2" lib icon
     rm -rf "$stage"
-    mkdir -p "$stage"
-    cp -f "$APPIMAGE" "$stage/HiFiShifter.AppImage"
-    chmod +x "$stage/HiFiShifter.AppImage"
+    mkdir -p "$stage/app/lib" "$stage/models" "$stage/icons"
+
+    # [Why the AppDir is the source] It is the tree linuxdeploy produced and the AppImage smoke
+    # test ran against: the binary there is already relinked for a relocatable lib/ layout, and
+    # usr/lib/HiFiShifter holds exactly the libraries the build decided to ship.
+    [ -f "$app_dir/usr/bin/HiFiShifter" ] || die "missing $app_dir/usr/bin/HiFiShifter"
+    cp -f "$app_dir/usr/bin/HiFiShifter" "$stage/app/hifishifter"
+    chmod 755 "$stage/app/hifishifter"
+    while IFS= read -r lib; do
+        [ -n "$lib" ] || continue
+        [ -f "$app_dir/usr/lib/HiFiShifter/$lib" ] \
+            || die "missing runtime library: $app_dir/usr/lib/HiFiShifter/$lib"
+        cp -f "$app_dir/usr/lib/HiFiShifter/$lib" "$stage/app/lib/$lib"
+        chmod 755 "$stage/app/lib/$lib"
+    done <<< "$(hfs_runtime_deps)"
+
+    # [Why the rpath is rewritten] linuxdeploy gave the AppImage binary "$ORIGIN/../lib", which
+    # is /usr/lib once installed -- but these private libraries live in /usr/lib/HiFiShifter.
+    # Without this the app starts and then dies on "libwebgpu_dawn.so: cannot open shared object
+    # file", which is exactly the kind of failure that only shows up on a user's machine.
+    command -v patchelf >/dev/null 2>&1 || die "patchelf missing (needed to point the binary at /usr/lib/HiFiShifter)"
+    patchelf --set-rpath '$ORIGIN/../lib:$ORIGIN/../lib/HiFiShifter' "$stage/app/hifishifter" \
+        || die "patchelf failed on $stage/app/hifishifter"
+
+    cp -R "$MODELS_SRC/." "$stage/models/"
+    [ -f "$stage/models/models.json" ] || die "models.json missing from the model store"
 
     if wants vst3; then
         [ -d "$OUT_DIR/HiFiShifter.vst3" ] || die "missing $OUT_DIR/HiFiShifter.vst3"
-        cp -R "$OUT_DIR/HiFiShifter.vst3" "$stage/"
-        hfs_strip_models_to_manifest "$stage/HiFiShifter.vst3/Contents/Resources/models"
-        entries+=("HiFiShifter.vst3")
+        mkdir -p "$stage/vst3"
+        cp -R "$OUT_DIR/HiFiShifter.vst3" "$stage/vst3/"
+        hfs_strip_models_to_manifest "$stage/vst3/HiFiShifter.vst3/Contents/Resources/models"
     fi
     if wants clap; then
         [ -f "$OUT_DIR/clap/HiFiShifter.clap" ] || die "missing $OUT_DIR/clap/HiFiShifter.clap"
-        cp "$OUT_DIR/clap/HiFiShifter.clap" "$stage/"
-        cp -R "$OUT_DIR/clap/HiFiShifter-resources" "$stage/"
-        hfs_strip_models_to_manifest "$stage/HiFiShifter-resources/models"
-        entries+=("HiFiShifter.clap" "HiFiShifter-resources")
+        mkdir -p "$stage/clap"
+        cp -R "$OUT_DIR/clap/HiFiShifter.clap" "$OUT_DIR/clap/HiFiShifter-resources" "$stage/clap/"
+        hfs_strip_models_to_manifest "$stage/clap/HiFiShifter-resources/models"
     fi
 
-    mkdir -p "$stage/models/$MODEL_VERSION"
-    cp -R "$MODELS_SRC/." "$stage/models/$MODEL_VERSION/"
-    [ -f "$stage/models/$MODEL_VERSION/models.json" ] \
-        || die "models.json missing from the shared model directory"
+    # Icons for the application menu entry: the same PNG sizes the Tauri bundle ships.
+    # [Why 256x256 is icons/icon.png] That file is the large master; hicolor resolves by the
+    # directory name, not by the pixel size, so this is the size a theme lookup will find.
+    cp -f "$REPO_ROOT/backend/src-tauri/icons/32x32.png" "$stage/icons/32x32.png"
+    cp -f "$REPO_ROOT/backend/src-tauri/icons/128x128.png" "$stage/icons/128x128.png"
+    cp -f "$REPO_ROOT/backend/src-tauri/icons/icon.png" "$stage/icons/256x256.png"
 
-    cp "$REPO_ROOT/scripts/plugin/unix/install.sh" "$stage/install.sh"
-    chmod +x "$stage/install.sh"
     hfs_stage_licenses "$stage" "$REPO_ROOT"
-    hfs_tarball "$UNIFIED_BASE.tar.gz" "$stage" "${entries[@]}"
+}
+
+# <stage> <output.tar.xz>: the no-root bundle.
+#
+# [Why it still exists] The distribution packages cover Debian/Ubuntu and Fedora/RHEL. A user on
+# Arch, openSUSE or an unknown distribution, or one who simply wants the app in their home folder,
+# has no package to install -- and the AppImage alone cannot carry the plug-ins or the shared
+# weights. The bundle is that path, and it is deliberately dumb: a plain tree plus a text
+# installer with no dialog backend.
+make_linux_portable() {
+    local stage="$1" out="$2" work="$OUT_DIR/stage-portable" src="$REPO_ROOT/scripts/release/linux-portable"
+    local components="app,models"
+    step "assembling the portable bundle"
+    rm -rf "$work"
+    mkdir -p "$work/models"
+    cp -f "$APPIMAGE" "$work/HiFiShifter.AppImage"
+    chmod 755 "$work/HiFiShifter.AppImage"
+    if wants vst3; then
+        cp -R "$stage/vst3/HiFiShifter.vst3" "$work/"
+        components="$components,vst3"
+    fi
+    if wants clap; then
+        cp -R "$stage/clap/HiFiShifter.clap" "$stage/clap/HiFiShifter-resources" "$work/"
+        components="$components,clap"
+    fi
+    cp -R "$stage/models" "$work/models/$MODEL_VERSION"
+    cp -R "$stage/icons" "$work/icons"
+    cp -f "$stage/LICENSE" "$work/LICENSE"
+    cp -R "$stage/licenses" "$work/licenses"
+    cp -f "$src/install-user.sh" "$src/uninstall-user.sh" "$src/lib.sh" "$src/README.txt" "$work/"
+    printf '%s\n' "$PRODUCT_VERSION" >"$work/version"
+    printf '%s\n' "$MODEL_VERSION" >"$work/model-version"
+    # [Why the component list is a file] A bundle built with --formats=vst3 has no CLAP module;
+    # an installer whose default list names it would stop halfway through and leave a partial
+    # install. The bundle describes what it holds, and install-user.sh defaults to that.
+    printf '%s\n' "$components,menu,mime" >"$work/components"
+
+    # [Why the modes are set here] The tree is assembled on whatever machine runs the build
+    # (a Windows checkout mounted into WSL reports 0777 for every file), and a tarball is the
+    # one artifact that carries those modes to the user. Packages get their modes from nfpm.
+    find "$work" -type d -exec chmod 755 {} +
+    find "$work" -type f -exec chmod 644 {} +
+    find "$work" -type f \( -name '*.clap' -o -name '*.so' \) -exec chmod 755 {} +
+    chmod 755 "$work/HiFiShifter.AppImage" "$work/install-user.sh" "$work/uninstall-user.sh"
+
+    rm -f "$out"
+    tar -C "$work" -cJf "$out" . || die "failed to write $out"
+    rm -rf "$work"
+    log "artifact $(du -h "$out" | cut -f1): $out"
+}
+
+# Linux: four native packages + the portable AppImage and bundle.
+#
+# [Why a directory and not one file] There is no single Linux installer that serves every
+# distribution; a .deb cannot be installed on Fedora and a .rpm needs rpm on Debian. The directory
+# holds both formats plus the two portable fallbacks, and SHA256SUMS so a user can check what they
+# downloaded.
+package_linux_packages() {
+    local stage="$OUT_DIR/stage-linux" app_dir
+    step "packaging the Linux native packages"
+    [ -f "$APPIMAGE" ] || die "--appimage file does not exist: $APPIMAGE"
+    if [ -z "$APP_DIR" ]; then
+        APP_DIR="$(dirname -- "$APPIMAGE")/HiFiShifter.AppDir"
+    fi
+    [ -d "$APP_DIR" ] || die "--app-dir not found: $APP_DIR (run scripts/build/linux-appimage.sh package first)"
+
+    stage_linux_payload "$stage" "$APP_DIR"
+
+    rm -rf "$PACKAGES_BASE"
+    mkdir -p "$PACKAGES_BASE"
+    # --formats still decides which plug-in packages exist; the app and the model library are
+    # always part of a Linux distribution.
+    local only="app,models"
+    if wants vst3; then only="$only,vst3"; fi
+    if wants clap; then only="$only,clap"; fi
+    bash "$REPO_ROOT/scripts/release/linux-packages/build.sh" \
+        --arch="$HFS_ARCH" --version="$PRODUCT_VERSION" --only="$only" \
+        --stage="$stage" --out="$PACKAGES_BASE" || die "building the Linux packages failed"
+
+    cp -f "$APPIMAGE" "$PACKAGES_BASE/HiFiShifter_v${PRODUCT_VERSION}_${HFS_TAG}.AppImage"
+    chmod 755 "$PACKAGES_BASE/HiFiShifter_v${PRODUCT_VERSION}_${HFS_TAG}.AppImage"
+    make_linux_portable "$stage" "$PORTABLE_BASE"
+
+    # [Why the sums are written last] They cover every file above; a sums file that lists a file
+    # which was not written yet is worse than none at all.
+    (
+        cd "$PACKAGES_BASE" || exit 1
+        find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | LC_ALL=C sort \
+            | xargs -r sha256sum >SHA256SUMS
+    ) || die "failed to write $PACKAGES_BASE/SHA256SUMS"
+
     rm -rf "$stage"
+    log "artifact: $PACKAGES_BASE"
+}
+
+# macOS: component packages + a product archive, and the standalone uninstaller.
+#
+# [Why the payload is split into component packages] A product archive is assembled from
+# component packages, one per choice. Installer records a receipt per component and installs
+# only the ones the user left selected, so the split is what makes "I only want the app" a
+# real answer -- "pkgbuild --root" over one tree can only produce one all-or-nothing choice,
+# which is exactly what this script used to do.
+#
+# [Why the Distribution XML and its resources are generated] Installer localizes in exactly
+# two ways: .lproj folders, and Localizable.strings -- the choice title/description
+# attributes are localization keys. Both are derived from the same five-language catalog the
+# Windows installer reads, by scripts/release/build-macos-pkg.mjs.
+#
+# [Why each component package is named after its choice] The Distribution references
+# "<choice>.pkg" and this script writes "$pkgs/<choice>.pkg", so there is no third list of
+# filenames to keep in step.
+
+# <choice> <root-dir> <output-pkg> [<bundle, relative to the root>]...
+#
+# [Why the bundle list and the component plist] pkgbuild treats every .app/.vst3/.clap in the
+# payload as a bundle component and marks it relocatable. A relocatable bundle makes Installer
+# look the bundle identifier up on disk and "upgrade" the copy it finds instead of writing the
+# payload path -- so on a build machine, where the same App bundle also sits in the build tree,
+# the install writes there, records the receipt, and leaves /Applications empty. A component
+# plist with BundleIsRelocatable=false pins each bundle to the path the payload names, which is
+# the only behaviour a downloadable installer may have.
+macos_component_pkg() {
+    local choice="$1" root="$2" out="$3"
+    shift 3
+    local plist="$OUT_DIR/pkg-component-$choice.plist"
+    local -a args=(
+        --root "$root"
+        --identifier "com.arounder.hifishifter.$choice"
+        --version "$MACOS_NUMERIC_VERSION"
+        --install-location /
+        --ownership recommended
+    )
+    rm -f "$out" "$plist"
+    if [ "$#" -gt 0 ]; then
+        local bundle
+        {
+            printf '%s\n' \
+                '<?xml version="1.0" encoding="UTF-8"?>' \
+                '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+                '<plist version="1.0">' \
+                '<array>'
+            for bundle in "$@"; do
+                printf '%s\n' \
+                    '<dict>' \
+                    '    <key>BundleIsRelocatable</key>' \
+                    '    <false/>' \
+                    '    <key>BundleOverwriteAction</key>' \
+                    '    <string>upgrade</string>' \
+                    '    <key>RootRelativeBundlePath</key>' \
+                    "    <string>$bundle</string>" \
+                    '</dict>'
+            done
+            printf '%s\n' '</array>' '</plist>'
+        } >"$plist"
+        args+=(--component-plist "$plist")
+    fi
+    pkgbuild "${args[@]}" "$out" >/dev/null \
+        || die "pkgbuild failed for the '$choice' component"
+    rm -f "$plist"
+}
+
+# <tool>... : the pkg tools are Xcode command line tools, node runs the layout generator.
+# Checked together so the failure names the reason instead of "command not found".
+require_macos_pkg_tools() {
+    command -v pkgbuild >/dev/null 2>&1 || die "pkgbuild missing (Xcode command line tools required)"
+    command -v productbuild >/dev/null 2>&1 || die "productbuild missing (Xcode command line tools required)"
+    command -v node >/dev/null 2>&1 || die "node missing: the installer pages are generated from frontend/src/i18n"
+}
+
+# The layout generator compiles frontend/src/i18n/*.ts with the esbuild the frontend already
+# depends on (see scripts/release/catalog.mjs for why it is compiled rather than parsed).
+#
+# [Why this installs instead of failing] --reuse-frontend exists precisely to skip the
+# frontend build, so it never installs anything: on a fresh checkout there is no esbuild to
+# compile the catalog with. The workflow happens to run "npm --prefix frontend ci" before this
+# step, which makes the function a no-op there; locally it is the difference between a clear
+# wait and "Cannot find module 'esbuild'".
+ensure_macos_pkg_node_deps() {
+    [ -d "$REPO_ROOT/frontend/node_modules/esbuild" ] && return 0
+    log "frontend/node_modules is missing: installing it (the installer pages come from frontend/src/i18n)"
+    ( cd "$REPO_ROOT/frontend" && npm ci --include=dev --no-audit --no-fund ) \
+        || die "npm ci failed: the installer pages are generated from frontend/src/i18n"
+}
+
+# The uninstaller: a product archive whose single component package carries no payload, only
+# the removal script. Published next to the installer and copied into the installer's payload.
+package_macos_uninstaller() {
+    local work="$OUT_DIR/pkg-uninstaller"
+    step "packaging the macOS uninstaller pkg"
+    require_macos_pkg_tools
+    ensure_macos_pkg_node_deps
+    rm -rf "$work"
+    mkdir -p "$work/pkgs" "$work/scripts"
+    cp -f "$REPO_ROOT/scripts/release/macos-pkg/uninstall.sh" "$work/scripts/postinstall"
+    chmod +x "$work/scripts/postinstall"
+    pkgbuild --nopayload --identifier com.arounder.hifishifter.uninstaller \
+        --version "$MACOS_NUMERIC_VERSION" --scripts "$work/scripts" \
+        "$work/pkgs/uninstaller.pkg" >/dev/null || die "pkgbuild failed (uninstaller)"
+    node "$REPO_ROOT/scripts/release/build-macos-pkg.mjs" --kind=uninstall \
+        --out="$work/resources" --version="$MACOS_NUMERIC_VERSION" \
+        || die "generating the macOS uninstaller layout failed"
+    rm -f "$UNINSTALLER_BASE.pkg"
+    productbuild --distribution "$work/resources/distribution.xml" \
+        --package-path "$work/pkgs" --resources "$work/resources" \
+        "$UNINSTALLER_BASE.pkg" >/dev/null || die "productbuild failed (uninstaller)"
+    rm -rf "$work"
+    sign_macos_pkg "$UNINSTALLER_BASE.pkg"
 }
 
 # macOS unified: /Applications/HiFiShifter.app + VST3 + CLAP + one shared model store.
@@ -441,53 +699,84 @@ package_linux_unified() {
 # plugin bundles keep only models.json, and the weights go to
 # /Library/Application Support/HiFiShifter/models/<version>.
 package_macos_unified() {
-    local root="$OUT_DIR/pkgroot-unified" numeric app
+    local work="$OUT_DIR/pkg-unified" pkgs="$OUT_DIR/pkg-unified/pkgs"
+    local app_root="$work/root-app" models_root="$work/root-models"
+    local vst3_root="$work/root-vst3" clap_root="$work/root-clap"
+    local app shared="$work/root-app/Library/Application Support/HiFiShifter"
+
     step "packaging the macOS unified pkg"
-    command -v pkgbuild >/dev/null 2>&1 || die "pkgbuild missing (Xcode command line tools required)"
+    require_macos_pkg_tools
+    ensure_macos_pkg_node_deps
     [ -d "$APP_BUNDLE" ] || die "--app-bundle directory does not exist: $APP_BUNDLE"
     [ "$(basename "$APP_BUNDLE")" = "HiFiShifter.app" ] \
         || die "--app-bundle must be HiFiShifter.app: $APP_BUNDLE"
+    [ -f "$UNINSTALLER_BASE.pkg" ] \
+        || die "the uninstaller pkg is missing: $UNINSTALLER_BASE.pkg"
 
-    rm -rf "$root"
-    mkdir -p "$root/Applications" \
-             "$root/Library/Audio/Plug-Ins/VST3" \
-             "$root/Library/Audio/Plug-Ins/CLAP" \
-             "$root/Library/Application Support/HiFiShifter/models/$MODEL_VERSION"
+    rm -rf "$work"
+    mkdir -p "$pkgs" \
+             "$app_root/Applications" \
+             "$models_root/Library/Application Support/HiFiShifter/models/$MODEL_VERSION" \
+             "$vst3_root/Library/Audio/Plug-Ins/VST3" \
+             "$clap_root/Library/Audio/Plug-Ins/CLAP"
 
-    cp -R "$APP_BUNDLE" "$root/Applications/"
-    app="$root/Applications/HiFiShifter.app"
+    # The App bundle: strip its weights to the manifest (they exist once, in the shared
+    # store), then sign -- after the copy, because the signature covers every file inside.
+    cp -R "$APP_BUNDLE" "$app_root/Applications/"
+    app="$app_root/Applications/HiFiShifter.app"
     hfs_strip_models_to_manifest "$app/Contents/Resources/models"
     hfs_sign_bundle "$app" "$app/Contents/MacOS/HiFiShifter"
 
+    # Licences and the uninstaller ride with the App component: it cannot be deselected, so
+    # they are always there, and the removal script deletes them together with it.
+    mkdir -p "$shared"
+    cp -f "$REPO_ROOT/LICENSE" "$shared/LICENSE"
+    cp -R "$REPO_ROOT/licenses" "$shared/licenses"
+    cp -f "$UNINSTALLER_BASE.pkg" "$shared/Uninstall HiFiShifter.pkg"
+
+    cp -R "$MODELS_SRC/." \
+        "$models_root/Library/Application Support/HiFiShifter/models/$MODEL_VERSION/"
+
     if wants vst3; then
         [ -d "$OUT_DIR/HiFiShifter.vst3" ] || die "missing $OUT_DIR/HiFiShifter.vst3"
-        cp -R "$OUT_DIR/HiFiShifter.vst3" "$root/Library/Audio/Plug-Ins/VST3/"
+        cp -R "$OUT_DIR/HiFiShifter.vst3" "$vst3_root/Library/Audio/Plug-Ins/VST3/"
         hfs_strip_models_to_manifest \
-            "$root/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3/Contents/Resources/models"
+            "$vst3_root/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3/Contents/Resources/models"
         hfs_sign_bundle \
-            "$root/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3" \
-            "$root/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3/Contents/MacOS/HiFiShifter"
+            "$vst3_root/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3" \
+            "$vst3_root/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3/Contents/MacOS/HiFiShifter"
     fi
     if wants clap; then
         [ -d "$OUT_DIR/clap/HiFiShifter.clap" ] || die "missing $OUT_DIR/clap/HiFiShifter.clap"
-        cp -R "$OUT_DIR/clap/HiFiShifter.clap" "$root/Library/Audio/Plug-Ins/CLAP/"
+        cp -R "$OUT_DIR/clap/HiFiShifter.clap" "$clap_root/Library/Audio/Plug-Ins/CLAP/"
         hfs_strip_models_to_manifest \
-            "$root/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap/Contents/Resources/models"
+            "$clap_root/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap/Contents/Resources/models"
         hfs_sign_bundle \
-            "$root/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap" \
-            "$root/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap/Contents/MacOS/HiFiShifter"
+            "$clap_root/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap" \
+            "$clap_root/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap/Contents/MacOS/HiFiShifter"
     fi
 
-    cp -R "$MODELS_SRC/." "$root/Library/Application Support/HiFiShifter/models/$MODEL_VERSION/"
-    cp -f "$REPO_ROOT/LICENSE" "$root/Library/Application Support/HiFiShifter/LICENSE"
-    cp -R "$REPO_ROOT/licenses" "$root/Library/Application Support/HiFiShifter/licenses"
+    macos_component_pkg app "$app_root" "$pkgs/app.pkg" \
+        "Applications/HiFiShifter.app"
+    macos_component_pkg models "$models_root" "$pkgs/models.pkg"
+    if wants vst3; then
+        macos_component_pkg vst3 "$vst3_root" "$pkgs/vst3.pkg" \
+            "Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3"
+    fi
+    if wants clap; then
+        macos_component_pkg clap "$clap_root" "$pkgs/clap.pkg" \
+            "Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap"
+    fi
 
-    numeric="$(hfs_numeric_version "$PRODUCT_VERSION")"
+    node "$REPO_ROOT/scripts/release/build-macos-pkg.mjs" --kind=install \
+        --out="$work/resources" --version="$MACOS_NUMERIC_VERSION" --formats="$FORMATS" \
+        || die "generating the macOS pkg layout failed"
+
     rm -f "$UNIFIED_BASE.pkg"
-    pkgbuild --root "$root" --identifier com.hifishifter.unified --version "$numeric" \
-        --install-location / --ownership recommended "$UNIFIED_BASE.pkg" >/dev/null \
-        || die "pkgbuild failed"
-    rm -rf "$root"
+    productbuild --distribution "$work/resources/distribution.xml" \
+        --package-path "$pkgs" --resources "$work/resources" \
+        "$UNIFIED_BASE.pkg" >/dev/null || die "productbuild failed"
+    rm -rf "$work"
     sign_macos_pkg "$UNIFIED_BASE.pkg"
 }
 
@@ -500,6 +789,9 @@ if [ -n "$APP_BUNDLE" ] && [ "$HFS_OS" != "macos" ]; then
 fi
 if [ -n "$APPIMAGE" ] && [ ! -f "$APPIMAGE" ]; then
     die "--appimage file does not exist: $APPIMAGE"
+fi
+if [ -n "$APP_DIR" ] && [ ! -d "$APP_DIR" ]; then
+    die "--app-dir is not a directory: $APP_DIR"
 fi
 if [ -n "$APP_BUNDLE" ] && [ ! -d "$APP_BUNDLE" ]; then
     die "--app-bundle directory does not exist: $APP_BUNDLE"
@@ -515,8 +807,11 @@ if [ -n "$MERGE_ARCH" ]; then merge_arch "$MERGE_ARCH"; fi
 if [ -n "$MERGE_APP_ARCH" ]; then merge_app_arch "$MERGE_APP_ARCH"; fi
 
 if [ "$HFS_OS" = "linux" ]; then
-    if [ -n "$APPIMAGE" ]; then package_linux_unified; else package_linux_plugins; fi
+    if [ -n "$APPIMAGE" ]; then package_linux_packages; else package_linux_plugins; fi
 else
+    # The uninstaller comes first: the unified package embeds a copy of it, and a
+    # plugins-only package still needs one published next to it.
+    package_macos_uninstaller
     if [ -n "$APP_BUNDLE" ]; then package_macos_unified; else package_macos_plugins; fi
 fi
 

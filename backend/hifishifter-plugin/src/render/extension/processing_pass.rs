@@ -447,6 +447,17 @@ pub(crate) struct ProcessingPass {
     feed_total_frames: AtomicU64,
     /// 最近一次算出的喂入速度（× 100，即 `416500` = 4165×；0 = 还没算出来）。
     feed_speed_x100: AtomicU64,
+    // ── `run end` 诊断行的待发槽位（音频线程只写原子量，非实时线程读它打印）──
+    // 字段与 run end 行一一对应；`pending_end_reason` 是发布哨兵，**最后写**。
+    /// 待发行的原因编码（0 = 没有待发行；见 `end_reason_code`）。
+    pending_end_reason: AtomicU8,
+    pending_end_run_id: AtomicU64,
+    pending_end_passes: AtomicU32,
+    pending_end_frames: AtomicI64,
+    pending_end_first_seen: AtomicBool,
+    pending_end_first_raw: AtomicI64,
+    pending_end_first_local: AtomicI64,
+    pending_end_ended_at: AtomicI64,
 }
 
 /// 渲染 run 的**行为**开关（环境变量 `HFS_RENDER_RUN=0` 关闭）。
@@ -582,33 +593,100 @@ impl ProcessingPass {
     /// 【为什么单独一个入口】`end()` 是 chunk 边界的语义（"这一段写完了，尾巴留给下一
     /// 段"）。终止语义必须显式分开，否则"哪种结束"就只剩调用点的注释来区分 —— 那正是
     /// R-run-3 出错的方式。
+    ///
+    /// 【为什么这里只写原子量、不 format!/log】`note_preview_block` 会在宿主的音频线程
+    /// 上走到这里（起播打断冻结预览）：`run end` 行要 format!（堆分配）再抢日志管线，
+    /// 正是 RT 纪律禁止的事。读数先存进待发槽位，整行留给 `take_pending_end_log` ——
+    /// 与 `[click]` 账本同一条分工（"音频线程只写原子量，非实时线程读它打印"）。
     pub(crate) fn end_run(&self, reason: &'static str) {
-        let run = self.run_id.load(Ordering::Acquire);
-        let passes = self.run_passes.load(Ordering::Acquire);
-        let frames = self.render_run_frames.load(Ordering::Acquire);
-        if self.is_preview() || self.kind() == ProcessingKind::Offline {
-            // 【`first_block` 与 `ended_at_pass_local` 是给 `frames=0` 用的】前者回答
-            // "这个 run 到底写过块没有"，后者回答"本 pass 结束时游标停在哪" —— 两个数
-            // 一起看，"开了 pass 却 0 帧"就不会再是一句需要猜的话。
-            let first_block = if self.run_first_seen.load(Ordering::Acquire) {
-                format!(
-                    "{}:{}",
-                    self.run_first_raw.load(Ordering::Acquire),
-                    self.run_first_local.load(Ordering::Acquire)
-                )
-            } else {
-                "none".to_string()
-            };
-            let ended_at = self.cursor_frames.load(Ordering::Acquire);
-            log::info!(
-                "[capture] run end id={run} passes={passes} frames={frames} first_block={first_block} ended_at_pass_local={ended_at} reason={reason}"
+        let code = Self::end_reason_code(reason);
+        if code != 0 && (self.is_preview() || self.kind() == ProcessingKind::Offline) {
+            // 【先存读数、最后发哨兵】`take` 以哨兵为准；读数先落，取到的才是完整一组。
+            self.pending_end_run_id
+                .store(self.run_id.load(Ordering::Acquire), Ordering::Release);
+            self.pending_end_passes
+                .store(self.run_passes.load(Ordering::Acquire), Ordering::Release);
+            self.pending_end_frames.store(
+                self.render_run_frames.load(Ordering::Acquire),
+                Ordering::Release,
             );
+            self.pending_end_first_seen.store(
+                self.run_first_seen.load(Ordering::Acquire),
+                Ordering::Release,
+            );
+            self.pending_end_first_raw.store(
+                self.run_first_raw.load(Ordering::Acquire),
+                Ordering::Release,
+            );
+            self.pending_end_first_local.store(
+                self.run_first_local.load(Ordering::Acquire),
+                Ordering::Release,
+            );
+            self.pending_end_ended_at.store(
+                self.cursor_frames.load(Ordering::Acquire),
+                Ordering::Release,
+            );
+            self.pending_end_reason.store(code, Ordering::Release);
         }
         self.end();
         self.invalidate_render_run();
         self.run_passes.store(0, Ordering::Release);
         self.render_run_frames.store(0, Ordering::Release);
         self.run_first_seen.store(false, Ordering::Release);
+    }
+
+    /// `run end` 原因的传输编码（0 = 没有待发行）。
+    fn end_reason_code(reason: &str) -> u8 {
+        match reason {
+            "play" => 1,
+            "idle" => 2,
+            "stop" => 3,
+            _ => 0,
+        }
+    }
+
+    fn end_reason_str(code: u8) -> &'static str {
+        match code {
+            1 => "play",
+            2 => "idle",
+            3 => "stop",
+            _ => "unknown",
+        }
+    }
+
+    /// 非实时线程：取走待发的 `run end` 行；没有就返回 `None`。
+    ///
+    /// 【谁在调】"idle"/"stop" 的调用点本来就在非实时线程上，取走后当场打，行为与
+    /// 搬走前一致；"play"（音频线程）的行由会话 actor 心跳补打 —— 比实时回调晚一拍
+    /// 无妨，诊断行要的是"有没有、为什么"，不是"准点"。
+    ///
+    /// 【为什么返回行而不是自己 log】测试要能逐字断言；日志档位由调用方决定。
+    pub(crate) fn take_pending_end_log(&self) -> Option<String> {
+        let code = self.pending_end_reason.swap(0, Ordering::AcqRel);
+        if code == 0 {
+            return None;
+        }
+        // 【`first_block` 与 `ended_at` 是给 `frames=0` 用的】前者回答"这个 run 到底写过
+        // 块没有"，后者回答"本 pass 结束时游标停在哪" —— 两个数一起看，"开了 pass 却
+        // 0 帧"就不会再是一句需要猜的话。
+        let first_block = if self.pending_end_first_seen.load(Ordering::Acquire) {
+            format!(
+                "{}:{}",
+                self.pending_end_first_raw.load(Ordering::Acquire),
+                self.pending_end_first_local.load(Ordering::Acquire)
+            )
+        } else {
+            "none".to_string()
+        };
+        Some(format!(
+            "[capture] run end id={} passes={} frames={} first_block={first_block} \
+             ended_at_pass_local={} reason={}",
+            self.pending_end_run_id.load(Ordering::Acquire),
+            self.pending_end_passes.load(Ordering::Acquire),
+            self.pending_end_frames.load(Ordering::Acquire),
+            self.pending_end_ended_at.load(Ordering::Acquire),
+            Self::end_reason_str(code),
+        ))
     }
 
     /// 记下本 run 的**第一块**（只在第一次生效）。
@@ -1212,6 +1290,10 @@ impl ProcessingPass {
             return false;
         }
         self.end_run("idle");
+        // 非实时线程：`run end` 行当场打，不留给心跳（行为与搬走前一致）。
+        if let Some(line) = self.take_pending_end_log() {
+            log::info!("{line}");
+        }
         true
     }
 
@@ -1366,6 +1448,16 @@ impl ExtensionOwner {
         self.processing_pass.is_active() || self.processing_pass.is_suspended_preview()
     }
 
+    /// 非实时线程：取走待发的 `run end` 行（会话 actor 心跳调用）。
+    ///
+    /// 【为什么挂到心跳】"play" 这一种结束发生在宿主音频线程上（起播打断冻结预览），
+    /// 那里只允许写原子量（见 `ProcessingPass::end_run`）；actor 是唯一"与窗口开没开
+    /// 无关、又不在音频线程上"的定期读者，与 `[capture] pass` / `[capture] clock`
+    /// 同一条补给线。
+    pub fn take_pending_run_end_log(&self) -> Option<String> {
+        self.processing_pass.take_pending_end_log()
+    }
+
     /// 本实例当前是否处于冻结预览（含挂起）。
     pub(crate) fn processing_pass_is_preview(&self) -> bool {
         self.processing_pass.is_preview()
@@ -1378,6 +1470,10 @@ impl ExtensionOwner {
     /// 段**渲染 —— 接着上一次的游标写，新文件会从中间开始。
     pub(crate) fn end_processing_pass(&self) {
         self.processing_pass.end_run("stop");
+        // 非实时线程（用户动作）：`run end` 行当场打，不留给心跳。
+        if let Some(line) = self.processing_pass.take_pending_end_log() {
+            log::info!("{line}");
+        }
         self.capture().set_preview_active(false);
     }
 
@@ -2043,6 +2139,51 @@ mod tests {
         assert!(!pass.continues_render_run());
         assert_ne!(pass.run_id(), run);
         assert_eq!(pass.cursor_frames(), 40_000, "新 run 必须从 0 起算");
+    }
+
+    /// **回归："play" 的 `run end` 行必须延迟到非实时线程打。**
+    ///
+    /// 【为什么钉】"play" 这一种结束发生在宿主音频线程上（起播打断冻结预览）。旧行为
+    /// 在那里 format! + log::info! —— 堆分配加日志管线锁，正是 RT 纪律禁止的事。现在
+    /// 音频线程只把读数存进待发槽位；行由 `take_pending_end_log` 的读者（调用点或会话
+    /// actor 心跳）补打，且一条只能被取走一次。
+    #[test]
+    fn the_play_end_line_is_deferred_to_a_non_realtime_reader() {
+        let pass = ProcessingPass::default();
+        let sequence = sequence();
+        let mut confirmed = None;
+        for index in 0..45 {
+            if let PreviewDecision::Block(_) =
+                candidate_block(&pass, &sequence, 3_378_000, index as u64 + 1)
+            {
+                confirmed = Some(());
+                break;
+            }
+        }
+        confirmed.expect("0.75 s 之后必须确认预览");
+        assert!(pass.is_preview());
+        pass.end_run("play");
+        let line = pass
+            .take_pending_end_log()
+            .expect("音频线程结束的 run 必须留下待发行");
+        assert!(line.starts_with("[capture] run end id="), "{line}");
+        assert!(line.contains(" reason=play"), "{line}");
+        assert!(
+            !line.contains("first_block=none"),
+            "确认过的 pass 写过块账，first_block 不该是 none：{line}"
+        );
+        assert!(
+            pass.take_pending_end_log().is_none(),
+            "一条待发行只能被取走一次"
+        );
+    }
+
+    /// 非预览 pass 的 `end_run` 不产生待发行：与旧行为一致（那时也不打日志）。
+    #[test]
+    fn a_non_preview_end_run_leaves_no_pending_line() {
+        let pass = ProcessingPass::default();
+        pass.end_run("stop");
+        assert!(pass.take_pending_end_log().is_none());
     }
 
     /// **兜底：pass 数超过上界就开新 run。**

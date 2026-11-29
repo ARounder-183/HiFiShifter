@@ -11,13 +11,13 @@ HiFiShifter는 그래픽 보컬 편집 및 합성 도구입니다. 멀티트랙 
 - Windows 버전은 NSIS 설치 프로그램(`installer`)과 포터블 압축 파일(`portable`) 두 가지를 제공합니다. 일반 사용자는 설치 프로그램 버전을 선택하여 설치하면 됩니다.  
   Windows 사용자로서 `x86_64`와 `arm64`의 차이를 모르신다면 `x86_64` 버전을 선택하세요. `arm64`가 무엇인지 잘 알고 있고 실제로 Windows ARM 장치를 보유하고 있는 경우에만 `arm64` 버전을 다운로드하여 사용하세요.
 
-- macOS 버전은 서명되지 않은 통합 `pkg` 설치 패키지를 제공합니다. 앱, VST3/CLAP 플러그인과 공유 모델 라이브러리를 한 번에 설치합니다. 아직 서명되지 않았기 때문에 설치 시 약간 복잡한 절차를 거쳐 설치를 허용해야 합니다.  
-  M 칩 macOS 사용자는 `arm64` 버전을 설치하세요. 오래된 Intel 사용자만 `x86_64` 버전이 필요합니다.  
-  dmg를 더블 클릭한 후 "파일이 손상되었습니다"라는 메시지가 표시되면 다음 단계를 따르세요:
+- macOS 버전은 서명되지 않은 통합 `pkg` 설치 프로그램이며, `macos-universal` 한 파일이 Intel과 Apple Silicon을 모두 지원합니다. 마법사에 설치 항목이 나열되고, 독립 실행형 앱과 모델 라이브러리는 필수(앱 안에 모델을 따로 내려받는 기능은 없습니다), `VST3`와 `CLAP`은 사용하는 DAW가 지원하는 것만 선택할 수 있습니다. 아직 서명되지 않았기 때문에 설치 시 약간 복잡한 절차를 거쳐 설치를 허용해야 합니다.  
+  설치 후 `/Library/Application Support/HiFiShifter`에 제거 프로그램(`Uninstall HiFiShifter.pkg`)이 함께 설치되고, 같은 `-uninstaller.pkg`를 다운로드 페이지에서도 받을 수 있습니다. 앱, 플러그인, 모델 라이브러리, 캐시를 한 번에 지우며 프로젝트, 오디오 파일, 설정, 직접 추가한 모델 파일은 건드리지 않습니다.  
+  pkg를 더블 클릭한 후 "파일이 손상되었습니다"라는 메시지가 표시되면 다음 단계를 따르세요:
     1. 터미널에서 `xattr -cr /Applications/HiFiShifter.app` 입력；
     2. `시스템 설정` -> `개인정보 보호 및 보안` -> `그래도 열기`를 클릭하여 앱 실행을 허용합니다.
 
-- Linux 버전은 통합 `.tar.gz`를 제공합니다. AppImage, VST3/CLAP 플러그인, 공유 모델 라이브러리와 `install.sh`를 포함합니다. `./install.sh`는 사용자 단위, `sudo ./install.sh --system`은 시스템 단위로 설치합니다. 실행 전에 시스템에 **WebKitGTK 4.1** 이 있는지 확인하세요(아래 "WebView 안내" 참고). AppImage 가 호스트에 요구하는 유일한 대형 의존성입니다.
+- Linux 버전은 배포판별 네이티브 패키지를 제공합니다. Debian/Ubuntu는 `.deb`(`sudo apt install ./hifishifter*.deb`, 또는 소프트웨어 센터에서 더블 클릭), Fedora/RHEL은 `.rpm`(`sudo dnf install ./hifishifter*.rpm`)을 사용합니다. 다운로드에는 네 개의 패키지가 들어 있습니다 — `hifishifter`(앱과 데스크톱 항목), `hifishifter-models`(공유 모델 라이브러리), `hifishifter-vst3`, `hifishifter-clap`. 한 번에 모두 설치하세요. 플러그인은 `/usr/lib/vst3`와 `/usr/lib/clap`에 설치되므로 DAW에서 다시 스캔합니다. 제거는 `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`(모델은 이어서 `apt autoremove`) 또는 해당 `dnf remove`로 합니다. 설정, 프로젝트, 직접 추가한 모델(`~/.local/share/HiFiShifter/models-user`)은 삭제되지 않습니다. 패키지가 없는 배포판에서는 `-portable.tar.xz`를 풀고 `./install-user.sh`를 실행하세요(`--yes`는 무인, `--prefix=<폴더>`는 설치 위치 변경). 현재 사용자(`~/.local`, `~/.vst3`, `~/.clap`)에 설치되며 `~/.local/bin/hifishifter-uninstall`로 제거합니다. 안에 있는 AppImage는 단독으로도 실행됩니다. 네이티브 패키지는 의존성을 선언하며, AppImage와 포터블 번들은 시스템의 **WebKitGTK 4.1**이 필요합니다(아래 "WebView 안내" 참고).
 
 **GPU 가속 정보**: HiFiShifter는 각 플랫폼별로 다양한 GPU 가속 옵션을 제공합니다:
 
@@ -37,7 +37,7 @@ HiFiShifter는 그래픽 보컬 편집 및 합성 도구입니다. 멀티트랙 
 
 Windows에서는 HiFiShifter가 WebView2 자체의 브라우저 단축키(`Ctrl + F`, `Ctrl + P`, `F5`, 그리고 `Ctrl`과 `+` / `-`를 이용한 페이지 확대/축소)를 비활성화했으므로, 이 키들은 HiFiShifter로 정상 전달되어 편집 작업을 방해하지 않습니다.
 
-**플러그인 정보**: 독립 실행형 앱 외에도 HiFiShifter는 VST3·CLAP 플러그인 형태를 제공하며, 동일한 편집 인터페이스를 REAPER 프로젝트 안에서 바로 열 수 있습니다. REAPER에서는 ARA에 VST3 형태를 사용하고, CLAP 형태는 일반 인서트 이펙트로 사용할 수 있습니다. 세 플랫폼의 통합 설치 패키지에 VST3와 CLAP 플러그인이 포함되어 있습니다. 현재는 주로 REAPER에서 검증되었습니다. 설치와 사용 방법은 [VST3 ARA 플러그인과 CLAP 플러그인](#8-vst3-ara-플러그인과-clap-플러그인-reaper) 장을 참고하세요.
+**플러그인 정보**: 독립 실행형 앱 외에도 HiFiShifter는 VST3·CLAP 플러그인 형태를 제공하며, 동일한 편집 인터페이스를 REAPER 프로젝트 안에서 바로 열 수 있습니다. REAPER에서는 ARA에 VST3 형태를 사용하고, CLAP 형태는 일반 인서트 이펙트로 사용할 수 있습니다. 세 플랫폼의 설치 패키지에 VST3와 CLAP 플러그인이 포함되어 있습니다. 현재는 주로 REAPER에서 검증되었습니다. 설치와 사용 방법은 [VST3 ARA 플러그인과 CLAP 플러그인](#8-vst3-ara-플러그인과-clap-플러그인-reaper) 장을 참고하세요.
 
 ## 2. 메뉴
 
@@ -749,7 +749,7 @@ REAPER의 ARA-over-CLAP 구현(2022 비공개 초안)이 타임라인에 오디�
 ARA SDK 정식 프로토콜을 구현한 CLAP 호스트에만 ARA를 제공합니다. REAPER에서 ARA가
 필요하면 VST3 형태를 사용하세요.
 
-세 플랫폼의 통합 설치 패키지에 VST3와 CLAP 플러그인이 포함되어 있습니다. 현재는 주로 REAPER에서 검증되었습니다.
+세 플랫폼의 설치 패키지에 VST3와 CLAP 플러그인이 포함되어 있습니다. 현재는 주로 REAPER에서 검증되었습니다.
 
 ### 설치 및 연결
 
@@ -778,7 +778,7 @@ REAPER는 ARA 플러그인을 **트랙 단위**로 관리합니다. 플러그인
 
 ### 모델 파일과 공유
 
-플러그인에는 FCPE, HNSEP, HiFiGAN 등의 모델이 필요합니다(크기는 모델 매니페스트가 유일한 근거입니다). 통합 설치 프로그램은 모델을 플랫폼 공유 라이브러리(Windows `%ProgramData%\HiFiShifter\models\<모델 버전>`, macOS `/Library/Application Support/HiFiShifter/models/<모델 버전>`, Linux `$XDG_DATA_HOME/HiFiShifter/models/<모델 버전>` 또는 `/usr/local/share/HiFiShifter/models/<모델 버전>`)에 설치하며, 독립 실행형 앱과 모든 플러그인이 같은 것을 읽습니다 —— 이 가중치는 중복되지 않습니다. 수동 복사 버전은 자체적으로 모델을 포함하며 공유 라이브러리에 의존하지 않습니다.
+플러그인에는 FCPE, HNSEP, HiFiGAN 등의 모델이 필요합니다(크기는 모델 매니페스트가 유일한 근거입니다). 설치 패키지는 모델을 플랫폼 공유 라이브러리(Windows `%ProgramData%\HiFiShifter\models\<모델 버전>`, macOS `/Library/Application Support/HiFiShifter/models/<모델 버전>`, Linux `$XDG_DATA_HOME/HiFiShifter/models/<모델 버전>` 또는 `/usr/local/share/HiFiShifter/models/<모델 버전>`)에 설치하며, 독립 실행형 앱과 모든 플러그인이 같은 것을 읽습니다 —— 이 가중치는 중복되지 않습니다. 수동 복사 버전은 자체적으로 모델을 포함하며 공유 라이브러리에 의존하지 않습니다.
 
 - 모델 버전은 모델 내용에서 파생됩니다: 업그레이드하면 새 버전이 새 디렉터리에 배치되고, 같은 버전의 재설치는 건너뜁니다.
 - 플러그인을 제거해도 공유 모델 라이브러리는 **삭제되지 않습니다**(독립 실행형 앱도 사용하기 때문입니다). 정말 지우고 싶다면 각 플랫폼의 공유 모델 디렉터리를 직접 삭제하세요.
@@ -833,7 +833,7 @@ REAPER는 ARA 플러그인을 **트랙 단위**로 관리합니다. 플러그인
 - 파라미터가 적용되지 않거나 프로젝트를 다시 열었을 때 일치하지 않음: 프로젝트 사본과 상태 표시줄의 오류 내용을 보관하고, 프로젝트를 덮어쓰거나 강제 다시 로드를 반복하지 마세요.
 - 메모리 부족 알림이 표시됨: 이번에는 하모닉 분리가 실행되지 않았다는 뜻이며, `하모닉 분리` 관련 효과가 조용히 무시되지는 않습니다. 더 짧은 소재를 사용하거나 먼저 `하모닉 분리`를 끄세요.
 - 로그 제출이나 문제 해결: 플러그인 로그와 독립 실행형 앱의 로그는 **같은 폴더**에 저장됩니다(플러그인은 `plugin-<format>-<host>.log`(예: `plugin-vst3-reaper.log`), 앱은 `hifishifter.log`. 파일 이름이 달라 서로 덮어쓰지 않고 로테이션도 각자 수행합니다). 메뉴 `도움말 → 로그 폴더 열기`가 이 폴더를 열어 줍니다. 호스트 환경이 허용하지 않으면 경로를 표시하므로 바로 복사할 수 있습니다. `도움말 → 진단 정보 내보내기...`와 `옵션 → 추론 장치 벤치마크`는 독립 실행형 앱의 기능이며 플러그인에서는 사용할 수 없습니다.
-- 제거: 설치 프로그램 버전을 설치했다면 Windows의 "프로그램 및 기능 / 설치된 앱"에서 HiFiShifter를 제거합니다. 폴더를 직접 복사했다면 `HiFiShifter.vst3` 폴더를 삭제하면 됩니다. 두 경우 모두 설정과 공유 모델 라이브러리는 유지됩니다([모델 파일과 공유](#모델-파일과-공유) 참고).
+- 제거: Windows는 "프로그램 및 기능 / 설치된 앱"에서 HiFiShifter를 제거합니다. macOS는 `/Library/Application Support/HiFiShifter/Uninstall HiFiShifter.pkg`(또는 함께 배포되는 `-uninstaller.pkg`)를 실행합니다. Linux는 패키지 관리자로 제거합니다 — `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`(모델 라이브러리는 이어서 `sudo apt autoremove`) 또는 해당 `dnf remove`, 포터블 설치라면 `~/.local/bin/hifishifter-uninstall`입니다. 이 제거 경로는 앱, 플러그인, 공유 모델 라이브러리와 캐시를 지우고 설정, 프로젝트, 직접 추가한 모델 파일은 유지합니다. 폴더를 직접 복사했다면 `HiFiShifter.vst3` 폴더를 삭제하면 됩니다. 직접 복사한 경우 설정과 공유 모델 라이브러리는 유지됩니다([모델 파일과 공유](#모델-파일과-공유) 참고).
 
 ### 독립 실행형 앱에서 호스트 연결
 

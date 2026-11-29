@@ -180,7 +180,7 @@ test("features/session/sessionSlice.playheadGuard.test.ts sync aligns the playhe
         };
     }
 
-    const syncPayload = (isPlaying: boolean, positionSec: number) =>
+    const syncPayload = (isPlaying: boolean, positionSec: number, receivedAtMs?: number) =>
         ({
             ok: true,
             is_playing: isPlaying,
@@ -188,14 +188,15 @@ test("features/session/sessionSlice.playheadGuard.test.ts sync aligns the playhe
             base_sec: 0,
             position_sec: positionSec,
             duration_sec: 200,
+            receivedAtMs,
         }) as any;
 
-    // 播放中：轮询推进光标。播放分支的采样会按"派发→处理"时延外推，因此
+    // 播放中：轮询推进光标。播放分支的采样会按"派发→到达"时延外推，因此
     // 用容差断言（测试里时延 ≈ 0）。
     {
         const next = reducer(
             playingState(50),
-            syncPlaybackState.fulfilled(syncPayload(true, 50.02), "req", {
+            syncPlaybackState.fulfilled(syncPayload(true, 50.02, performance.now()), "req", {
                 epoch: 0,
                 dispatchedAtMs: performance.now(),
             }),
@@ -204,13 +205,15 @@ test("features/session/sessionSlice.playheadGuard.test.ts sync aligns the playhe
     }
 
     // 采样外推：payload 是"后端执行命令那一刻"的位置，reducer 必须把它按时延
-    // 外推到处理时刻 —— 100ms 前派发的采样应落在 采样值+0.1s。
+    // 外推到到达时刻 —— 100ms 往返（派发时刻与随载荷携带的到达时刻之差）
+    // 应落在 采样值+0.1s。两个时刻都随动作携带（墙钟），重放确定。
     {
+        const dispatchedAtMs = performance.now() - 100;
         const next = reducer(
             playingState(50),
-            syncPlaybackState.fulfilled(syncPayload(true, 50.0), "req", {
+            syncPlaybackState.fulfilled(syncPayload(true, 50.0, dispatchedAtMs + 100), "req", {
                 epoch: 0,
-                dispatchedAtMs: performance.now() - 100,
+                dispatchedAtMs,
             }),
         );
         assertNear(next.playheadSec, 50.1, "playing sample is extrapolated to arrival time", 0.05);
@@ -1178,6 +1181,7 @@ test("features/session/sessionSlice.playheadGuard.test.ts playback advances mono
                     base_sec: 0,
                     position_sec: positionSec,
                     duration_sec: 200,
+                    receivedAtMs: performance.now(),
                 },
                 "req",
                 { epoch: state._transportEpoch, dispatchedAtMs: performance.now() },

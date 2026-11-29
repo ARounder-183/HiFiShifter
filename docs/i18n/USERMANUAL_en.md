@@ -11,13 +11,13 @@ Download the HiFiShifter installer corresponding to your operating system and ar
 - For Windows, NSIS installer (`installer`) and portable zip (`portable`) are provided. General users can directly use the installer.  
   If you are a Windows user and do not know the difference between `x86_64` and `arm64`, choose `x86_64`. Only if you clearly understand `arm64` and have a Windows ARM device, you may download the `arm64` version.
 
-- For macOS, an unsigned unified `pkg` installer is provided: one package installs `/Applications/HiFiShifter.app`, the VST3/CLAP plug-ins, and the shared model library. Since it is not signed, installation requires a few extra steps to allow the app to run.  
-  macOS users with M-series chips should install the `arm64` version. Only older Intel users need the `x86_64` version.  
+- For macOS, an unsigned unified `pkg` installer is provided; one `macos-universal` package covers both Intel and Apple Silicon. The wizard lists what it will install: the standalone app and the model library are required (the app has no separate model download), while `VST3` and `CLAP` can be left out if your DAW does not use them. Since it is not signed, installation requires a few extra steps to allow the app to run.  
+  After installing, `/Library/Application Support/HiFiShifter` holds an uninstaller (`Uninstall HiFiShifter.pkg`), and the same `-uninstaller.pkg` is published with the download. It removes the app, the plug-ins, the model library and the caches in one step, and never touches your projects, your audio files, your settings or any model files you added yourself.  
   If you see a "file is damaged" error after installation, follow these steps:
     1. Run `xattr -cr /Applications/HiFiShifter.app` in Terminal;
     2. Allow the app to run via `System Settings` -> `Privacy & Security` -> click `Open Anyway`.
 
-- For Linux, a unified `.tar.gz` is provided containing the AppImage, VST3/CLAP plug-ins, the shared model library, and `install.sh`. Extract it and run `./install.sh` to install for the current user (`~/.local`, `~/.vst3`, `~/.clap`), or `sudo ./install.sh --system` for system-wide installation (`/opt`, `/usr/lib/vst3`, `/usr/lib/clap`). Before launching, make sure the system provides **WebKitGTK 4.1** (see "About WebView" below) — it is the only large dependency the AppImage expects from the host.
+- For Linux, the download contains native packages: `.deb` files for Debian/Ubuntu (`sudo apt install ./hifishifter*.deb`, or double-click them in the software centre) and `.rpm` files for Fedora/RHEL (`sudo dnf install ./hifishifter*.rpm`). The four packages are `hifishifter` (the app and its desktop entry), `hifishifter-models` (the shared model library), `hifishifter-vst3` and `hifishifter-clap`; install them all in one go. The plug-ins land in `/usr/lib/vst3` and `/usr/lib/clap`, so let your DAW rescan them. Remove them with `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap` (the model package follows with `apt autoremove`) or the matching `dnf remove`; settings, projects and the models you added yourself (`~/.local/share/HiFiShifter/models-user`) are never touched. Distributions without a package can use the portable bundle: extract `-portable.tar.xz` and run `./install-user.sh` (`--yes` for unattended, `--prefix=<dir>` to move the app), which installs into your home folder (`~/.local`, `~/.vst3`, `~/.clap`); `~/.local/bin/hifishifter-uninstall` removes it, and the AppImage inside runs on its own too. The native packages declare their dependencies; the AppImage and the portable bundle need **WebKitGTK 4.1** from the system (see "About WebView" below).
 
 **About GPU Acceleration**: HiFiShifter provides multiple GPU acceleration options across platforms:
 
@@ -37,7 +37,7 @@ In the menu `Options → Inference Device`, you can select `Auto`, `CPU`, or `GP
 
 On Windows, HiFiShifter disables the browser shortcuts that WebView2 normally intercepts (such as `Ctrl + F`, `Ctrl + P`, `F5`, and `Ctrl` with `+` / `-` for page zoom), so those key combinations reach HiFiShifter normally and never interrupt your editing.
 
-**About the plug-ins**: Besides the standalone app, HiFiShifter is also available as VST3 and CLAP plug-ins, which opens the same editing interface directly inside a REAPER project. In REAPER, use the VST3 form for ARA; the CLAP form works as an ordinary insert effect. The unified installers for all three platforms include the VST3 and CLAP plug-ins; they are currently verified primarily against REAPER. See the [VST3 ARA Plug-in and CLAP Plug-in](#8-vst3-ara-plug-in-and-clap-plug-in-reaper) chapter for installation and usage.
+**About the plug-ins**: Besides the standalone app, HiFiShifter is also available as VST3 and CLAP plug-ins, which opens the same editing interface directly inside a REAPER project. In REAPER, use the VST3 form for ARA; the CLAP form works as an ordinary insert effect. The installers for all three platforms include the VST3 and CLAP plug-ins; they are currently verified primarily against REAPER. See the [VST3 ARA Plug-in and CLAP Plug-in](#8-vst3-ara-plug-in-and-clap-plug-in-reaper) chapter for installation and usage.
 
 ## 2. Menu
 
@@ -771,13 +771,13 @@ inside REAPER's own code as soon as the timeline contains audio; this is unrelat
 plug-in. The plug-in therefore offers ARA only to CLAP hosts that implement the finalized
 ARA SDK protocol. If you need ARA in REAPER, use the VST3 form.
 
-The unified installers for all three platforms include the VST3 and CLAP plug-ins; they are currently verified primarily against REAPER.
+The installers for all three platforms include the VST3 and CLAP plug-ins; they are currently verified primarily against REAPER.
 
 ### Installation and Connection
 
 There are two ways to install the plugin; pick either one:
 
-- **Unified installer (recommended)**: on Windows run `HiFiShifter_v<version>_windows-x86_64-setup.exe`; on macOS run `HiFiShifter_v<version>_macos-<arch>-unified.pkg`; on Linux extract `HiFiShifter_v<version>_linux-<arch>-unified.tar.gz` and run `./install.sh` (or `sudo ./install.sh --system`). **One package installs the standalone app, the VST3/ARA and CLAP plug-ins**; the models are installed only once (shared library, see [Model Files and Sharing](#model-files-and-sharing)). The Windows installer first verifies that REAPER and HiFiShifter are closed.
+- **Installers (recommended)**: on Windows run `HiFiShifter_v<version>_windows-x86_64-setup.exe`; on macOS run `HiFiShifter_v<version>_macos-universal-unified.pkg` (the wizard lets you leave out the plug-in formats you do not need; the app and the model library are always installed); on Linux install all four packages with `sudo apt install ./hifishifter*.deb` or `sudo dnf install ./hifishifter*.rpm`, which brings the app, the model library and both `hifishifter-vst3` / `hifishifter-clap` packages. **One installation brings the standalone app, the VST3/ARA and CLAP plug-ins**; the models are installed only once (shared library, see [Model Files and Sharing](#model-files-and-sharing)). The Windows installer first verifies that REAPER and HiFiShifter are closed.
 - **Manual copy**: close REAPER and copy the **entire** `HiFiShifter.vst3` folder into a VST3 directory (for example `C:\Program Files\Common Files\VST3` on Windows, `~/Library/Audio/Plug-Ins/VST3` on macOS, or `~/.vst3` on Linux), or add its parent directory to REAPER's VST scan path. Do not copy only a single file from the folder — the UI and runtime dependencies live inside the bundle. A manual copy needs its own model files (or `HIFISHIFTER_MODELS_DIR` pointing at a model directory).
 
 Both ways require the WebView2 runtime and the VC++ x64 runtime to be installed.
@@ -857,7 +857,7 @@ Parameter editing works exactly as in the standalone app (see the [Parameter Edi
 - Parameters did not take effect, or differ after reopening the project: keep a copy of the project and the error text shown in the status bar; do not overwrite the project or force a reload repeatedly.
 - An out-of-memory notice appears: it means the harmonic separation did not run this time, and the `Harmonic Separation`-related results are not silently dropped; use shorter material or turn `Harmonic Separation` off first.
 - To submit logs or troubleshoot: the plugin log and the standalone app's log live in the **same folder** (the plugin writes `plugin-<format>-<host>.log` (for example `plugin-vst3-reaper.log`), the app writes `hifishifter.log`; different names, so neither overwrites the other and each rotates on its own). The menu `Help → Open Log Folder` opens that folder for you; if the host environment does not allow it, the path is shown so you can copy it. `Help → Export Diagnostics...` and `Options → Inference Device Benchmark` belong to the standalone app and are not available in the plugin.
-- Uninstalling: if you installed via the installer, uninstall HiFiShifter from Windows "Programs and Features / Installed apps"; if you copied the folder by hand, just delete the `HiFiShifter.vst3` folder. In both cases the settings and the shared model library are kept (see [Model Files and Sharing](#model-files-and-sharing)).
+- Uninstalling: on Windows, uninstall HiFiShifter from "Programs and Features / Installed apps"; on macOS run `/Library/Application Support/HiFiShifter/Uninstall HiFiShifter.pkg` (or the `-uninstaller.pkg` published with the download); on Linux remove the packages — `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap` (the model library follows with `sudo apt autoremove`) or the matching `dnf remove`, and for a portable install run `~/.local/bin/hifishifter-uninstall`. Those entry points remove the app, the plug-ins, the shared model library and the caches, and keep your settings, projects and any model files you added yourself; if you copied the folder by hand, just delete the `HiFiShifter.vst3` folder. A hand-copied install keeps the settings and the shared model library (see [Model Files and Sharing](#model-files-and-sharing)).
 
 ### Connecting to the Host from the Standalone App
 

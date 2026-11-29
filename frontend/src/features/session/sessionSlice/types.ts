@@ -374,13 +374,17 @@ export interface SessionState {
     playheadSec: number;
     /**
      * playheadSec 最近一次由**本地写入**（拖拽 / seek / 粘贴）设置时的
-     * `performance.now()`；0 表示从未。
+     * 墙钟读数（`Date.now()`，毫秒）；`-Infinity` 表示从未。
      *
      * 【为什么需要它】拖拽播放头时前端连续写 playheadSec，而 4~5 Hz 的
      * `get_playback_state` 轮询同时在读**宿主**的编辑光标 —— 那个光标要等
      * `set_transport` 回写之后才会跟上。于是拖拽期间每一个轮询都会把光标
      * 拽回旧位置，下一帧拖拽又把它拉回鼠标处：用户看到的就是"跳回去再跳回来"。
      * 本地写入之后的一小段窗口内，停止态的轮询不再覆盖光标。
+     *
+     * 【为什么是墙钟并随动作携带】比较对象是轮询采样的"到达时刻"（墙钟，随
+     * 动作携带，见 TransportSample.receivedAtMs），两者必须同一时间基；reducer
+     * 读时钟会让卫星窗口为同一条广播动作算出不同的避让窗口（重放确定性）。
      */
     playheadLocalAtMs: number;
     /**

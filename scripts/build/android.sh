@@ -192,12 +192,29 @@ export_android_triple i686-linux-android i686-linux-android
 export_android_triple x86_64-linux-android x86_64-linux-android
 
 # ── Build ────────────────────────────────────────────────────────────────────
-# `cargo tauri` is what this repository uses for desktop builds; a clean CI runner only
-# has npm. `npx tauri` is not an option -- no such executable exists on npm.
-if command -v cargo-tauri >/dev/null 2>&1; then
-  tauri_cli=(cargo tauri)
-else
-  tauri_cli=(npx --yes --package @tauri-apps/cli@2 tauri)
+# [Why the npm CLI cannot replace this] `tauri android build` is only the first half of
+# the work: it drives Gradle, and Gradle's rustBuild* task shells out to
+#   cargo tauri android android-studio-script --target aarch64
+# (gen/android/buildSrc/.../BuildTask.kt). cargo resolves that subcommand by looking
+# for `cargo-tauri` on PATH; the npm package installs a binary called `tauri`, not
+# that. With npx as the CLI the compile succeeded and Gradle then died on
+#   error: no such command: `tauri`
+# several minutes in, which reads like a broken toolchain instead of a missing package.
+if ! command -v cargo-tauri >/dev/null 2>&1; then
+  echo "cargo-tauri is required: Gradle runs 'cargo tauri android android-studio-script'." >&2
+  echo "Install it once with: cargo install tauri-cli --version '^2' --locked" >&2
+  exit 1
+fi
+tauri_cli=(cargo tauri)
+
+# [Why the optional config passthrough] CI packages the frontend-dist artifact produced by
+# the frontend job, so the CLI must not run build.beforeBuildCommand again -- that command
+# needs frontend/node_modules, which the artifact does not carry. tauri.conf.ci.json blanks
+# it, and build.yml hands the same file to the desktop legs. The path is absolute so it does
+# not depend on how the CLI resolves relative --config values.
+config_args=()
+if [ -n "${HIFISHIFTER_TAURI_CONFIG:-}" ]; then
+  config_args=(--config "$HIFISHIFTER_TAURI_CONFIG")
 fi
 
 rust_target="aarch64-linux-android"
@@ -223,12 +240,25 @@ for pair in "arm64-v8a:aarch64-linux-android" "armeabi-v7a:armv7-linux-androidea
   triple="${pair##*:}"
   src="$prebuilt/sysroot/usr/lib/$triple/libc++_shared.so"
   [ -f "$src" ] || continue
+  dst="$jni_root/$jni_abi/libc++_shared.so"
   mkdir -p "$jni_root/$jni_abi"
-  cp -f "$src" "$jni_root/$jni_abi/libc++_shared.so"
+  # [Why the -ef guard] tauri-cli symlinks libc++_shared.so from the NDK into jniLibs.
+  # A second `tauri android build` in the same worktree (release AAB, then release APK)
+  # would then copy the NDK file over a symlink that points at it, and GNU cp refuses:
+  #   cp: '.../libc++_shared.so' and '.../libc++_shared.so' are the same file
+  # which aborts the script under set -e although nothing is wrong.
+  if [ -e "$dst" ] && [ "$src" -ef "$dst" ]; then
+    echo "== libc++_shared.so for $jni_abi already links to the NDK copy"
+    continue
+  fi
+  rm -f "$dst"
+  cp -f "$src" "$dst"
   echo "== bundled libc++_shared.so for $jni_abi"
 done
 
-args=(android build --target aarch64 --features onnx)
+args=(android build)
+if [ "${#config_args[@]}" -gt 0 ]; then args+=("${config_args[@]}"); fi
+args+=(--target aarch64 --features onnx)
 if [ "$bundle" -eq 1 ]; then args+=(--aab); else args+=(--apk); fi
 if [ "$debug" -eq 1 ]; then args+=(--debug); fi
 

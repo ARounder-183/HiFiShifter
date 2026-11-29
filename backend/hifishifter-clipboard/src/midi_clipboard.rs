@@ -25,6 +25,17 @@ pub fn read_standard_midi_file() -> Result<Vec<u8>, String> {
 
     crate::system_clipboard::clipboard_session(|_clip| {
         let size = raw::size(format.get()).ok_or_else(|| "midi_clipboard_empty".to_string())?;
+        // 大小由剪贴板持有者声明：超限按"剪贴板里没有 MIDI"处理，避免为一块
+        // 恶意/失控的巨型全局内存分配缓冲（见 system_clipboard::MAX_CLIPBOARD_BYTES
+        // 的说明 —— 分配失败在 Windows 上即 abort，插件形态下就是 DAW 崩溃）。
+        if size.get() > crate::system_clipboard::MAX_CLIPBOARD_BYTES {
+            log::warn!(
+                "[clipboard] refusing a {}-byte Standard MIDI File (limit {})",
+                size.get(),
+                crate::system_clipboard::MAX_CLIPBOARD_BYTES
+            );
+            return Err("midi_clipboard_empty".to_string());
+        }
 
         let mut buf = vec![0u8; size.get()];
         let bytes_read = raw::get(format.get(), &mut buf)

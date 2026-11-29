@@ -561,8 +561,10 @@ impl LiveGainRampState {
 
     /// 推进一帧并返回本帧实际使用的增益。
     ///
-    /// 目标在斜坡中途再次变化时，从**当前值**重新起一段 5ms 斜坡；总时长不会
-    /// 因为分块而被拉长（remaining 跨块保留）。
+    /// 【中途换目标的语义】斜坡进行中（remaining > 0）来的新目标**不打断**当前段：
+    /// 先走完手头这段 5ms（落到旧目标），下一帧再从那里对新目标起一段。于是目标
+    /// 变化的生效延迟最多一段 5ms —— 拖动试听下不可闻；remaining 跨块保留，总时长
+    /// 不会因为分块而被拉长。
     #[inline]
     fn gain_at(&mut self, index: usize, target: f32, sample_rate: u32) -> f32 {
         if !self.enabled || index >= self.current.len() {
@@ -736,7 +738,12 @@ fn mix_snapshot_clips_into_scratch_with_live(
                 // 内容耗尽：淡出激活时保持末帧内容按淡出增益继续衰减（E
                 // 处及其后增益从 ~1 平滑走到 0），杜绝“增益还很大时内容
                 // 硬切”的 Click。淡出未激活时维持越界静音语义。
-                if clip.fade_out_frames > 0
+                // 【判据必须与 fade_zone_start 同源】两者都读**生效**淡出
+                // （`fade_out_frames`，含实时拖拽覆盖）。此前这里读持久
+                // `clip.fade_out_frames`，实时把淡出拖到 0 时会以满增益保持
+                // 末帧（恒定偏移），实时拖出淡出而持久为 0 时会在增益高位
+                // 硬切（Click）。
+                if fade_out_frames > 0
                     && local >= fade_zone_start
                     && local < clip.length_frames
                     && has_last
