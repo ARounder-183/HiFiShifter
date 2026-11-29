@@ -483,10 +483,14 @@ export function handleParamLineNearDrag(
         // 右键换向被执行两次。
         window.removeEventListener("contextmenu", onContextMenuDuringDrag, true);
         window.removeEventListener("mousedown", onMouseDownDuringDrag, true);
+        // 与手势开始处的激活条件保持同一组参数：子轨共振峰差也参与 snap 量化
+        // （上方 50 音分步进），若漏掉它，选择拖拽结束后 snap 高亮会一直挂着，
+        // 直到下一次音高族手势收尾才复位。
         if (
             editParam === "pitch" ||
             isChildPitchOffsetCentsParam(editParam) ||
-            isChildPitchOffsetDegreesParam(editParam)
+            isChildPitchOffsetDegreesParam(editParam) ||
+            isChildFormantOffsetCentsParam(editParam)
         ) {
             onPitchSnapGestureActiveChange?.(false);
         }

@@ -403,6 +403,15 @@ export function handleVibratoPointerDown(
         finishVibratoDrag();
         liveEditOverrideRef.current = null;
         if (liveEditActiveRef) liveEditActiveRef.current = false;
+        // snap 高亮的复位是纯清理（与 finishUp 里的条件一致）：pointercancel
+        // 同样要跑，否则被取消的手势会把临时 snap 状态一直留在面板上。
+        if (
+            editParam === "pitch" ||
+            isChildPitchOffsetCentsParam(editParam) ||
+            isChildPitchOffsetDegreesParam(editParam)
+        ) {
+            onPitchSnapGestureActiveChange?.(false);
+        }
         invalidate();
     };
 
