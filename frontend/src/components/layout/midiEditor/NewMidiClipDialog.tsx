@@ -36,6 +36,9 @@ export function NewMidiClipDialog({ open, onOpenChange, onCreated }: Props) {
     const [role, setRole] = React.useState<"midi_take" | "pitch_reference">("midi_take");
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState("");
+    // 名称输入框的 id：`AppField` 靠 `htmlFor` 把标签和控件连起来，点标签即聚焦。
+    // 用 `useId` 而不是写死字符串 —— 两个 MIDI 面板同时开着时静态 id 会撞。
+    const nameFieldId = React.useId();
 
     React.useEffect(() => {
         if (!open) return;
@@ -120,9 +123,12 @@ export function NewMidiClipDialog({ open, onOpenChange, onCreated }: Props) {
                         onCommit={(value) => setLengthSec(Math.max(0.1, value))}
                     />
                 </AppField>
-                <AppField label={tf("midi_new_clip_name")}>
+                <AppField label={tf("midi_new_clip_name")} htmlFor={nameFieldId}>
                     <input
-                        className="w-full rounded border border-qt-border bg-qt-window px-2 py-1"
+                        id={nameFieldId}
+                        type="text"
+                        maxLength={200}
+                        className="w-full rounded border border-qt-border bg-qt-base px-2 py-1 text-qt-xs text-qt-text"
                         value={name}
                         onChange={(event) => setName(event.target.value)}
                     />
