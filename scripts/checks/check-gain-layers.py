@@ -59,7 +59,7 @@ PATCH = "backend/hifishifter-kernel/src/state/model.rs"
 HOST_EDIT = "backend/hifishifter-plugin/src/host/reaper/host_edit.rs"
 # The IPC surface: the command wrapper (`#[tauri::command(rename_all = "camelCase")]`,
 # so `take_gain` is the `takeGain` key the frontend sends) and its implementation.
-COMMAND_SURFACE = "backend/src-tauri/src/commands.rs"
+COMMAND_SURFACE = "backend/src-tauri/src/commands/timeline_commands.rs"
 COMMAND_IMPL = "backend/src-tauri/src/commands/timeline.rs"
 
 # Where a `ClipStatePatch` literal can be written: every workspace member's source tree.
@@ -219,12 +219,12 @@ REQUIRED = (
         "the dyn cache key must hash the item layer",
     ),
     (
-        "backend/hifishifter-kernel/src/state/model.rs",
+        "backend/hifishifter-kernel/src/state/clips.rs",
         r"glued\.clip_gain\s*=\s*1\.0;",
         "glue must reset the item layer after baking it into the WAV",
     ),
     (
-        "backend/hifishifter-kernel/src/state/model.rs",
+        "backend/hifishifter-kernel/src/state/takes.rs",
         r"source\.item_gain\(\)",
         "packing clips into takes must fold the old item layer into each take",
     ),
