@@ -192,6 +192,22 @@ game baseline                      playback_rate / reverse        参数块编�
 - 参数块与静音检测共享 `note_blocks::source_note_spans` 的优先级：`syllable_analysis` → `game_block_baseline` → `midi_note_data`；空来源不伪造整段一块。
 - 静音检测的 `note_blocks` 方式只消费这份来源与 `projected_note_spans`，缺失分析时返回可操作错误，不重新启动 GAME 推理。
 
+## MIDI 音符层与 MIDI 吸附
+
+参数编辑器在编辑 `音高` 参数时，会把当前片段（或参考片段）的 MIDI 音符叠加成一层
+**只读**方块（`pianoRoll/MidiNoteOverlay.tsx`）。
+
+- 数据来源：`midi_take`（`ClipTake.midi_take` 是权威，`midi_note_data` 只是兼容镜像），
+  经 `buildMidiNoteOccurrences` 投影成与钢琴卷帘同一套视口坐标的矩形。
+- 它**不参与命中测试、不参与编辑、不写入任何数据**。看得见 ≠ 可点：想改音符必须
+  打开 MIDI 编辑器。
+- 开关是 UI 设置里的 `在参数编辑器中显示 MIDI 音符`；关掉后不取数、不绘制。
+- 音高吸附新增 `MIDI 音符` 单位（`PitchSnapUnit = "midi_note"`）：绘制音高曲线时，
+  落笔取值会吸附到时间上最近的 MIDI 音符。范围由 `MIDI 吸附范围` 决定
+  （`当前 MIDI 片段` / `根音` / `参考`），只影响绘制工具的取值，**不改任何 MIDI 数据**。
+- `source_note_spans` 的优先级不变（`syllable_analysis` → `game_block_baseline` →
+  `midi_note_data`）：只读音符层是另一条渲染路径，不参与音符块的来源判定。
+
 ## 维护约束
 
 - 投影公式只允许在 `param_blocks/projection.rs` 出现一份；前端 `paramBlockProjection.ts` 是预览端口，必须用 golden fixture 对拍。

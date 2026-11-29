@@ -393,6 +393,10 @@ A MIDI clip has no audio file, so an empty `source` field is normal — do not r
 | Copy / cut / paste / duplicate | `Ctrl + C` / `X` / `V` / `D`, or the toolbar buttons |
 | Undo / redo | The toolbar buttons, or the `Edit` menu |
 
+**More tools**: the toolbar also carries `Split` (cut the selected notes at the playhead), `Join` (merge selected notes of the same pitch), `Preview settings` (timbre, polyphony, gain, channel mask), `MIDI info` (time base, tempo, time and key signatures, expression counts) and `Copy MIDI` (write a Standard MIDI File to the system clipboard so another DAW can paste it). Turning on `Ghost notes` draws the notes of the other takes of the same clip faintly, `Expression` adds a read-only pitch-bend / CC lane, and when the clip has an audio source a reference waveform is drawn behind the notes. In plug-in mode the context menu also offers `Open in Host MIDI Editor`, which hands MPE, articulation and similar content this application does not model back to the host.
+
+`REAPER MIDI import as` in `Snap / Grid Settings` decides whether a MIDI item becomes a `Pitch reference` or a `MIDI take` when an `.rpp` or the REAPER clipboard is imported; the default is still pitch reference, matching existing projects.
+
 **Keyboard**: the arrow keys move by the grid and transpose by a semitone, `Shift + Up/Down` moves an octave, `Alt + Left/Right` nudges by one millisecond, `Esc` clears the selection.
 
 **Zoom and scroll**: `Ctrl + wheel` zooms horizontally, `Alt + wheel` scrolls vertically, a plain wheel scrolls horizontally.
