@@ -83,7 +83,7 @@ import { formatPitchDragCents } from "./timeline/clipPitchDrag";
 import { QuickClipExportDialog } from "./QuickClipExportDialog";
 import { SilenceDetectionDialog } from "./timeline/SilenceDetectionDialog";
 import { MidiTrackSelectDialog } from "./MidiTrackSelectDialog";
-import { NewMidiClipDialog } from "./NewMidiClipDialog";
+import { NewMidiClipDialog } from "./midiEditor/NewMidiClipDialog";
 import { openMidiEditor } from "../../features/midiEditor/openMidiEditor";
 import { store } from "../../app/store";
 import { ClipContextMenu, TrackAreaContextMenu, TimeRuler, TrackList } from "./timeline";

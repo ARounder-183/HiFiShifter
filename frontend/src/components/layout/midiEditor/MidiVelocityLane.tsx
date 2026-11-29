@@ -1,0 +1,117 @@
+/**
+ * 力度 lane（可写）。
+ *
+ * 柱子位置取音符**起点**的 `secToX`（与卷帘同一投影），因此横向滚动、缩放、
+ * 改变行高都不会让柱子与音符错位。柱宽 3px 是刻意的：再宽会在密集和弦上糊成一片。
+ *
+ * 拖动改力度由面板模型处理（窗口级手势），本组件只负责画与"按下"。
+ */
+
+import React from "react";
+
+import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
+import type { MidiNote } from "../../../features/midiEditor/types";
+import { noteId } from "./midiEditorState";
+import type { MidiEditorColors } from "./midiEditorColors";
+import { secToX, type MidiViewport } from "./midiViewport";
+
+/** 柱子宽度（CSS px）。 */
+const BAR_WIDTH_PX = 3;
+/** 上下留白（顶部给 127 的柱子、底部给 0 的柱子）。 */
+const LANE_PADDING_PX = 6;
+
+export function MidiVelocityLane({
+    notes,
+    selectedIds,
+    colors,
+    readViewport,
+    subscribePaint,
+    onPointerDown,
+}: {
+    notes: readonly MidiNote[];
+    selectedIds: ReadonlySet<string>;
+    colors: MidiEditorColors;
+    readViewport: () => MidiViewport;
+    subscribePaint: (listener: () => void) => () => void;
+    onPointerDown: (event: React.PointerEvent<HTMLCanvasElement>) => void;
+}) {
+    const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
+    const dataRef = React.useRef({ notes, selectedIds, colors });
+    React.useEffect(() => {
+        dataRef.current = { notes, selectedIds, colors };
+    }, [colors, notes, selectedIds]);
+
+    const paint = React.useCallback(() => {
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const rect = canvas.getBoundingClientRect();
+        const width = Math.max(1, Math.round(rect.width));
+        const height = Math.max(1, Math.round(rect.height));
+        const dpr = readDevicePixelRatio();
+        if (
+            canvas.width !== Math.round(width * dpr) ||
+            canvas.height !== Math.round(height * dpr)
+        ) {
+            canvas.width = Math.round(width * dpr);
+            canvas.height = Math.round(height * dpr);
+        }
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, width, height);
+
+        const d = dataRef.current;
+        const view: MidiViewport = {
+            ...readViewport(),
+            viewportWidthPx: width,
+            viewportHeightPx: height,
+        };
+
+        ctx.fillStyle = d.colors.laneBackground;
+        ctx.fillRect(0, 0, width, height);
+
+        const usable = Math.max(1, height - LANE_PADDING_PX * 2);
+        const yFor = (velocity: number) =>
+            LANE_PADDING_PX + (1 - Math.max(0, Math.min(127, velocity)) / 127) * usable;
+
+        // 参考线：127 / 64 / 0 三档，只画横线不写数字（数字在读数气泡里）。
+        ctx.strokeStyle = d.colors.laneGrid;
+        ctx.lineWidth = 1;
+        for (const value of [127, 64, 0]) {
+            const y = Math.round(yFor(value)) + 0.5;
+            ctx.beginPath();
+            ctx.moveTo(0, y);
+            ctx.lineTo(width, y);
+            ctx.stroke();
+        }
+
+        for (const note of d.notes) {
+            const x = secToX(view, note.startSec);
+            if (x < -BAR_WIDTH_PX || x > width) continue;
+            const selected = d.selectedIds.has(noteId(note));
+            const top = yFor(note.velocity);
+            const bottom = yFor(0);
+            ctx.fillStyle = note.muted
+                ? d.colors.noteMutedFill
+                : selected
+                  ? d.colors.velocityBarSelected
+                  : d.colors.velocityBar;
+            ctx.fillRect(Math.round(x), top, BAR_WIDTH_PX, Math.max(1, bottom - top));
+        }
+    }, [readViewport]);
+
+    React.useLayoutEffect(() => {
+        paint();
+    });
+    React.useEffect(() => subscribePaint(paint), [paint, subscribePaint]);
+
+    return (
+        <canvas
+            ref={canvasRef}
+            data-hs-midi-velocity-lane
+            className="absolute inset-0 h-full w-full"
+            style={{ touchAction: "none" }}
+            onPointerDown={onPointerDown}
+        />
+    );
+}

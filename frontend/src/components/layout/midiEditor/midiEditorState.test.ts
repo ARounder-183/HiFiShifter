@@ -148,10 +148,7 @@ describe("移动", () => {
     });
 
     it("越界时整组停：不逐个夹紧（和弦不变形）", () => {
-        const low = [
-            note({ startSec: 0.1, note: 1 }),
-            note({ startSec: 0.2, note: 5 }),
-        ];
+        const low = [note({ startSec: 0.1, note: 1 }), note({ startSec: 0.2, note: 5 })];
         const plan = planMoveNotes({
             base: low,
             indices: [0, 1],

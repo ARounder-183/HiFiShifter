@@ -1,0 +1,130 @@
+/**
+ * MIDI 音符编辑器面板（装配层）。
+ *
+ * # 它只做三件事
+ *
+ * 1. 解析绑定（片段 / take）并把面板模型接起来；
+ * 2. 摆三段视图（工具条 / 卷帘 / 浮层）；
+ * 3. 声明焦点表面与"活跃实例"，让快捷键与命令路由到正确的面板。
+ *
+ * 所有行为都在 `useMidiEditorModel` 与各子组件里，这里没有业务逻辑 ——
+ * 旧实现把快照读写、手势、绘制、菜单、对话框全塞进一个 1716 行的函数，
+ * 任何一处改动都要先读懂另外六处。
+ *
+ * # 为什么根节点声明 `data-hs-surface`
+ *
+ * `resolveSurfaceFromTarget` 只认 `EditSurfaceId` 的合法值。旧面板写的是
+ * `"midiEditor"`，而那个值当时**不在**联合类型里 —— 它被静默丢弃并返回 null，
+ * 于是"在 MIDI 编辑器里按 Ctrl+C"归属到上一个被点过的表面（通常是时间轴）。
+ * 声明一个系统不认识的表面比不声明更糟：它看起来是对的。
+ */
+
+import React from "react";
+
+import { useAppSelector } from "../../../app/hooks";
+import { AppButton, AppEmptyState } from "../../../ui";
+import { useI18n } from "../../../i18n/I18nProvider";
+import { MidiEditorToolbar } from "./MidiEditorToolbar";
+import { MidiEditorArea } from "./MidiEditorArea";
+import { MidiEditorMenu } from "./MidiEditorMenu";
+import { NewMidiClipDialog } from "./NewMidiClipDialog";
+import { MidiNoteInspectorDialog } from "./MidiNoteInspectorDialog";
+import { MidiPreviewSettingsDialog } from "./MidiPreviewSettingsDialog";
+import { MidiInfoDialog } from "./MidiInfoDialog";
+import {
+    MidiLegatoDialog,
+    MidiQuantizeDialog,
+    MidiTransposeDialog,
+    MidiVelocityFixedDialog,
+} from "./MidiTransformDialogs";
+import { setActiveMidiEditorRoot, useMidiEditorModel } from "./useMidiEditorModel";
+
+interface Props {
+    dockFormId?: string;
+    panelProps?: Record<string, unknown>;
+}
+
+export function MidiEditorPanel({ panelProps = {} }: Props) {
+    const { t } = useI18n();
+    const clips = useAppSelector((state) => state.session.clips);
+    const selectedClipId = useAppSelector((state) => state.session.selectedClipId);
+    const clipId = String(panelProps.clipId ?? selectedClipId ?? "");
+    const clip = clips.find((entry) => entry.id === clipId) ?? null;
+    const takeId = String(panelProps.takeId ?? clip?.activeTakeId ?? "");
+
+    const rootRef = React.useRef<HTMLDivElement | null>(null);
+    const model = useMidiEditorModel({ clipId, takeId, rootRef });
+    const [newClipOpen, setNewClipOpen] = React.useState(false);
+
+    if (!model.isMidiClip) {
+        return (
+            <div
+                className="flex h-full flex-col items-center justify-center gap-3 bg-qt-graph-bg p-6 text-qt-text"
+                data-hs-surface="midiEditor"
+            >
+                <AppEmptyState>{t("midi_editor_empty")}</AppEmptyState>
+                <AppButton
+                    disabled={!model.canImportMidiAsClip()}
+                    onClick={() => setNewClipOpen(true)}
+                >
+                    {t("midi_new_clip_create")}
+                </AppButton>
+                <div className="text-qt-xs text-qt-text-muted">
+                    {model.canImportMidiAsClip()
+                        ? t("midi_editor_empty_hint")
+                        : t("midi_editor_requires_midi_item")}
+                </div>
+                <NewMidiClipDialog
+                    open={newClipOpen}
+                    onOpenChange={setNewClipOpen}
+                    onCreated={(createdClipId) => {
+                        if (createdClipId) setNewClipOpen(false);
+                    }}
+                />
+            </div>
+        );
+    }
+
+    return (
+        <div
+            ref={rootRef}
+            data-hs-surface="midiEditor"
+            className="relative flex h-full min-h-0 flex-col bg-qt-graph-bg text-qt-text outline-none"
+            onPointerDownCapture={() => setActiveMidiEditorRoot(rootRef.current)}
+        >
+            <MidiEditorToolbar model={model} />
+            <MidiEditorArea model={model} />
+
+            {/* 冲突 / 失败提示：行内一条，不弹模态（弹窗会打断拖动后的下一次操作）。 */}
+            {model.error ? (
+                <div className="pointer-events-none absolute inset-x-2 bottom-3 z-30 rounded bg-qt-window px-2 py-1 text-qt-xs text-qt-danger-text">
+                    {model.error}
+                </div>
+            ) : null}
+            {!model.error && model.notice ? (
+                <div className="pointer-events-none absolute inset-x-2 bottom-3 z-30 rounded bg-qt-window px-2 py-1 text-qt-xs text-qt-text-muted">
+                    {model.notice}
+                </div>
+            ) : null}
+
+            <MidiEditorMenu
+                menu={model.menu}
+                entries={model.menuEntries}
+                onCommand={(command, payload) => {
+                    model.runCommand(command, payload);
+                    model.setMenu(null);
+                }}
+                onClose={() => model.setMenu(null)}
+                ariaLabel={t("midi_editor_empty")}
+            />
+
+            <MidiNoteInspectorDialog model={model} />
+            <MidiPreviewSettingsDialog model={model} />
+            <MidiInfoDialog model={model} />
+            <MidiQuantizeDialog model={model} />
+            <MidiTransposeDialog model={model} />
+            <MidiLegatoDialog model={model} />
+            <MidiVelocityFixedDialog model={model} />
+        </div>
+    );
+}

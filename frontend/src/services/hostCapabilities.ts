@@ -721,6 +721,10 @@ export function pluginAllowsEditChannel(channel: string | null, op?: string): ch
         (!isPluginMode() ||
             channel === "hifi:editOp" ||
             channel === "hifi:paramBlockEditOp" ||
+            // MIDI 音符编辑是**面板内**的数据编辑（与参数线同一类）：写回是否
+            // 可行由面板自己的能力位判定（`canWriteHostMidi`），通道本身不该
+            // 被插件形态一刀切挡掉 —— 否则只读形态连"全选音符"都按不动。
+            channel === "hifi:midiEditOp" ||
             (channel === "hifi:timelineEditOp" && op === "split" && canSplitHostClips()) ||
             (channel === "hifi:timelineEditOp" &&
                 ["copy", "cut", "paste", "pasteTracks", "delete"].includes(op ?? "") &&

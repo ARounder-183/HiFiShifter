@@ -42,7 +42,9 @@ const PianoRollPanel = lazy(() =>
     import("../layout/PianoRollPanel").then((module) => ({ default: module.PianoRollPanel })),
 );
 const MidiEditorPanel = lazy(() =>
-    import("../layout/MidiEditorPanel").then((module) => ({ default: module.MidiEditorPanel })),
+    import("../layout/midiEditor/MidiEditorPanel").then((module) => ({
+        default: module.MidiEditorPanel,
+    })),
 );
 function DetachedMidiEditorPanel({ formId, props }: DockPanelProps) {
     return createElement(MidiEditorPanel, { dockFormId: formId, panelProps: props });

@@ -1,0 +1,343 @@
+/**
+ * 音符画布：网格之上、播放头之下的**全部内容层**。
+ *
+ * # 层序（从下到上，与设计文档 §6.9 一致）
+ *
+ * 1. 黑键行背景带（复刻钢琴黑白交替）
+ * 2. 参考波形（片段有音频源时）
+ * 3. 鬼影音符（同片段的其他 take）
+ * 4. 消费窗口遮罩（片段源窗口之外压暗）
+ * 5. 音符（通道条纹 + 状态描边）
+ * 6. 框选矩形 / 吸附提示线
+ * 7. 播放头
+ *
+ * 网格由 `BackgroundGrid`（SVG）画在本画布**下面**，因此这里不画竖线 ——
+ * 网格与标尺必须同源，画两遍必然分叉。
+ *
+ * # 为什么尺寸来自画布自己
+ *
+ * `getBoundingClientRect()` 量的是**这块画布**，不是父容器。旧实现的
+ * `view.height = size.h - 72` 把力度 lane 的高度从画布高度里减掉，而 CSS 仍按
+ * `size.h` 拉伸，于是纵向被放大约 16–25%，命中判定却按未缩放坐标解释指针 ——
+ * 这就是"左键选择有偏移"的全部来源。这里画布画多大就是多大（`k ≡ 1`）。
+ *
+ * # 为什么绘制由订阅驱动而不是 React 渲染驱动
+ *
+ * 滚动、缩放、拖动都只改 ref。React 重渲染只发生在"选区 / 工具 / 快照"变化时，
+ * 因此拖动 1000 个音符里的 3 个不会重渲染整棵面板。
+ */
+
+import React from "react";
+
+import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
+import { frontendLog } from "../../../services/frontendLog";
+import { noteName } from "../../../features/midiEditor/types";
+import type { MidiNote } from "../../../features/midiEditor/types";
+import { noteId } from "./midiEditorState";
+import type { MidiEditorColors } from "./midiEditorColors";
+import {
+    noteRect,
+    rowTopAtPitch,
+    secToX,
+    visiblePitchBounds,
+    type MidiViewport,
+} from "./midiViewport";
+
+export interface MidiWaveformSlice {
+    readonly min: Float32Array;
+    readonly max: Float32Array;
+    readonly dataStartSec: number;
+    readonly dataDurationSec: number;
+}
+
+export interface MidiNotesCanvasData {
+    readonly readNotes: () => readonly MidiNote[];
+    readonly selectedIds: ReadonlySet<string>;
+    readonly ghostNotes: readonly MidiNote[];
+    /** 试听通道掩码：bit i 置位 = 通道 i 可听（不可听音符整体降 alpha）。 */
+    readonly audibleChannels: number;
+    readonly colors: MidiEditorColors;
+    readonly showGhosts: boolean;
+    readonly consumeWindow: { readonly startSec: number; readonly endSec: number } | null;
+    readonly playheadSourceSec: number | null;
+    readonly waveform: MidiWaveformSlice | null;
+    readonly readMarquee: () => { x0: number; y0: number; x1: number; y1: number } | null;
+    readonly readSnapGuide: () => number | null;
+}
+
+/** 音符左缘通道条纹宽度（CSS px）。 */
+const CHANNEL_STRIPE_PX = 2;
+
+/** 不可听通道的判定（掩码为 0xFFFF 时全部可听）。 */
+function channelAudible(mask: number, channel: number): boolean {
+    if (!Number.isFinite(mask)) return true;
+    if (mask === 0xffff) return true;
+    return (mask & (1 << (Math.round(channel) & 15))) !== 0;
+}
+
+export function MidiEditorNotesCanvas({
+    data,
+    readViewport,
+    subscribePaint,
+    reportCanvasSize,
+    onPointerDown,
+    onDoubleClick,
+    onContextMenu,
+}: {
+    data: MidiNotesCanvasData;
+    readViewport: () => MidiViewport;
+    subscribePaint: (listener: () => void) => () => void;
+    reportCanvasSize: (widthPx: number, heightPx: number) => void;
+    onPointerDown: (event: React.PointerEvent<HTMLCanvasElement>) => void;
+    onDoubleClick: (event: React.MouseEvent<HTMLCanvasElement>) => void;
+    onContextMenu: (event: React.MouseEvent<HTMLCanvasElement>) => void;
+}) {
+    const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
+    const dataRef = React.useRef(data);
+    React.useEffect(() => {
+        dataRef.current = data;
+    }, [data]);
+
+    const paint = React.useCallback(() => {
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const rect = canvas.getBoundingClientRect();
+        const width = Math.max(1, Math.round(rect.width));
+        const height = Math.max(1, Math.round(rect.height));
+        const dpr = readDevicePixelRatio();
+        if (
+            canvas.width !== Math.round(width * dpr) ||
+            canvas.height !== Math.round(height * dpr)
+        ) {
+            canvas.width = Math.round(width * dpr);
+            canvas.height = Math.round(height * dpr);
+        }
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, width, height);
+
+        const view: MidiViewport = {
+            ...readViewport(),
+            viewportWidthPx: width,
+            viewportHeightPx: height,
+        };
+        const d = dataRef.current;
+        const colors = d.colors;
+
+        // ── 1. 黑键行背景带 ────────────────────────────────────────
+        const bounds = visiblePitchBounds(view);
+        ctx.fillStyle = colors.blackKeyRowBand;
+        for (let pitch = bounds.low; pitch <= bounds.high; pitch += 1) {
+            const isBlack = [1, 3, 6, 8, 10].includes(((pitch % 12) + 12) % 12);
+            if (!isBlack) continue;
+            const top = rowTopAtPitch(view, pitch);
+            if (top > height || top + view.rowHeightPx < 0) continue;
+            ctx.fillRect(0, top, width, view.rowHeightPx);
+        }
+
+        // ── 2. 参考波形 ───────────────────────────────────────────
+        if (d.waveform && d.waveform.min.length > 0) {
+            const w = d.waveform;
+            const centerY = height / 2;
+            const amplitude = height * 0.42;
+            ctx.fillStyle = "rgba(120,150,190,0.22)";
+            for (let x = 0; x < width; x += 1) {
+                const sec = (x + view.scrollLeftPx) / view.pxPerSec;
+                const t = (sec - w.dataStartSec) / Math.max(1e-9, w.dataDurationSec);
+                if (t < 0 || t >= 1) continue;
+                const index = Math.min(
+                    w.min.length - 1,
+                    Math.max(0, Math.round(t * (w.min.length - 1))),
+                );
+                const lo = w.min[index] ?? 0;
+                const hi = w.max[index] ?? 0;
+                const top = centerY - hi * amplitude;
+                const bottom = centerY - lo * amplitude;
+                ctx.fillRect(x, top, 1, Math.max(1, bottom - top));
+            }
+        }
+
+        // ── 3. 鬼影音符 ───────────────────────────────────────────
+        if (d.showGhosts) {
+            ctx.globalAlpha = colors.ghostAlpha;
+            ctx.fillStyle = colors.noteFill;
+            for (const note of d.ghostNotes) {
+                const box = noteRect(view, note);
+                if (box.left > width || box.left + box.width < 0) continue;
+                ctx.fillRect(box.left, box.top, box.width, box.height);
+            }
+            ctx.globalAlpha = 1;
+        }
+
+        // ── 4. 消费窗口遮罩 ───────────────────────────────────────
+        if (d.consumeWindow) {
+            const startX = secToX(view, d.consumeWindow.startSec);
+            const endX = secToX(view, d.consumeWindow.endSec);
+            ctx.fillStyle = colors.consumeMask;
+            if (startX > 0) ctx.fillRect(0, 0, Math.min(startX, width), height);
+            if (endX < width) ctx.fillRect(Math.max(0, endX), 0, width - Math.max(0, endX), height);
+        }
+
+        // ── 5. 音符 ───────────────────────────────────────────────
+        const notes = d.readNotes();
+        const minHeight = Math.max(1, view.rowHeightPx - 1);
+        for (const note of notes) {
+            const box = noteRect(view, note);
+            if (box.left > width || box.left + box.width < 0) continue;
+            if (box.top > height || box.top + box.height < 0) continue;
+            const selected = d.selectedIds.has(noteId(note));
+            const audible = channelAudible(d.audibleChannels, note.channel);
+            ctx.globalAlpha = audible ? 1 : colors.noteInaudibleAlpha;
+            ctx.fillStyle = note.muted
+                ? colors.noteMutedFill
+                : selected
+                  ? colors.noteSelectedFill
+                  : colors.noteFill;
+            ctx.fillRect(box.left, box.top, box.width, box.height);
+
+            // 通道身份条纹（2px，贴在音符左缘）
+            if (box.width >= 4 && minHeight >= 3) {
+                ctx.fillStyle =
+                    d.selectedIds.size > 0 && selected
+                        ? colors.noteSelectedBorder
+                        : colors.noteBorder;
+                ctx.globalAlpha = audible ? 0.35 : colors.noteInaudibleAlpha * 0.5;
+                ctx.fillRect(box.left, box.top, CHANNEL_STRIPE_PX, box.height);
+            }
+
+            // 静音：斜线（与时间轴的静音片段同一语义）
+            if (note.muted) {
+                ctx.globalAlpha = 0.55;
+                ctx.strokeStyle = colors.noteBorder;
+                ctx.lineWidth = 1;
+                ctx.save();
+                ctx.beginPath();
+                ctx.rect(box.left, box.top, box.width, box.height);
+                ctx.clip();
+                ctx.beginPath();
+                for (let offset = -box.height; offset < box.width; offset += 6) {
+                    ctx.moveTo(box.left + offset, box.top + box.height);
+                    ctx.lineTo(box.left + offset + box.height, box.top);
+                }
+                ctx.stroke();
+                ctx.restore();
+            }
+
+            if (selected) {
+                ctx.globalAlpha = 1;
+                ctx.strokeStyle = colors.noteSelectedBorder;
+                ctx.lineWidth = 1;
+                ctx.strokeRect(
+                    box.left + 0.5,
+                    box.top + 0.5,
+                    Math.max(1, box.width - 1),
+                    Math.max(1, box.height - 1),
+                );
+            }
+            ctx.globalAlpha = 1;
+        }
+
+        // 高缩放时给音符写音名（行高够大才有意义）
+        if (view.rowHeightPx >= 18) {
+            ctx.font = "10px system-ui, sans-serif";
+            ctx.textBaseline = "middle";
+            ctx.fillStyle = colors.noteSelectedBorder;
+            ctx.globalAlpha = 0.85;
+            for (const note of notes) {
+                const box = noteRect(view, note);
+                if (box.left > width || box.left + box.width < 0) continue;
+                if (box.width < 28) continue;
+                ctx.fillText(noteName(note.note), box.left + 5, box.top + box.height / 2);
+            }
+            ctx.globalAlpha = 1;
+        }
+
+        // ── 6. 框选与吸附线 ───────────────────────────────────────
+        const marquee = d.readMarquee();
+        if (marquee) {
+            const left = Math.min(marquee.x0, marquee.x1);
+            const top = Math.min(marquee.y0, marquee.y1);
+            const w = Math.abs(marquee.x1 - marquee.x0);
+            const h = Math.abs(marquee.y1 - marquee.y0);
+            ctx.fillStyle = colors.selectionBand;
+            ctx.fillRect(left, top, w, h);
+            ctx.strokeStyle = colors.selectionBorder;
+            ctx.lineWidth = 1;
+            ctx.strokeRect(left + 0.5, top + 0.5, Math.max(1, w - 1), Math.max(1, h - 1));
+        }
+        const snapSec = d.readSnapGuide();
+        if (snapSec != null) {
+            const x = Math.round(secToX(view, snapSec)) + 0.5;
+            ctx.strokeStyle = colors.snapGuide;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(x, 0);
+            ctx.lineTo(x, height);
+            ctx.stroke();
+        }
+
+        // ── 7. 播放头 ─────────────────────────────────────────────
+        if (d.playheadSourceSec != null) {
+            const x = Math.round(secToX(view, d.playheadSourceSec)) + 0.5;
+            if (x >= 0 && x <= width) {
+                ctx.strokeStyle = colors.playheadLine;
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.moveTo(x, 0);
+                ctx.lineTo(x, height);
+                ctx.stroke();
+            }
+        }
+
+        // 不变式断言：画布 CSS 高度必须等于绘制高度（k ≡ 1）。
+        //
+        // 【为什么这里必须留一条运行期检查】k ≠ 1 正是旧实现"左键选择偏移"的根因，
+        // 而它只在真实布局里才暴露 —— 单元测试量的是投影函数，量不到浏览器给出的
+        // 画布矩形。一旦某次重构又把"减去 lane 高度"之类的算式塞回绘制路径，这条
+        // 日志会在第一次绘制就点名两个数字，而不是等用户报"点不准"。
+        //
+        // 走 frontendLog 而不是 console：全仓唯一日志出口，按用户档位过滤、
+        // 60s 去重（每帧调用也只留一条），并且会进文件日志。
+        if (Math.abs(rect.height - view.viewportHeightPx) > 1) {
+            frontendLog("error", "MIDI 画布尺寸与绘制高度不一致（k != 1）", {
+                canvasHeight: rect.height,
+                drawHeight: view.viewportHeightPx,
+            });
+        }
+    }, [readViewport]);
+
+    // 上报尺寸（视口投影依赖它），并在每次提交后重绘。
+    React.useLayoutEffect(() => {
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const rect = canvas.getBoundingClientRect();
+        reportCanvasSize(rect.width, rect.height);
+        paint();
+    });
+    React.useEffect(() => subscribePaint(paint), [paint, subscribePaint]);
+
+    React.useEffect(() => {
+        const canvas = canvasRef.current;
+        if (!canvas || typeof ResizeObserver === "undefined") return;
+        const observer = new ResizeObserver(() => {
+            const rect = canvas.getBoundingClientRect();
+            reportCanvasSize(rect.width, rect.height);
+            paint();
+        });
+        observer.observe(canvas);
+        return () => observer.disconnect();
+    }, [paint, reportCanvasSize]);
+
+    return (
+        <canvas
+            ref={canvasRef}
+            data-hs-midi-canvas
+            className="absolute inset-0 h-full w-full"
+            style={{ touchAction: "none" }}
+            onPointerDown={onPointerDown}
+            onDoubleClick={onDoubleClick}
+            onContextMenu={onContextMenu}
+        />
+    );
+}

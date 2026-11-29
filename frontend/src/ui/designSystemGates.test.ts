@@ -901,9 +901,18 @@ describe("禁止浏览器原生 affordance", () => {
     });
 
     test('没有裸 <input type="checkbox">（跨行、覆盖 .ts 与 .tsx）', () => {
+        /*
+         * 【为什么这里必须 `keepStrings = true`】`type="checkbox"` 是**字符串字面量**，
+         * 默认的 `stripCommentsAndStrings` 会把字符串内容整段剥掉 —— 于是这条正则
+         * **结构上不可能匹配**。规则从落地那天起就从未失败过，而它本该挡住的四处
+         * 裸复选框（MIDI 编辑器面板与音符检查器）一直活在那里。
+         *
+         * 这与"调色板"那条规则踩的是同一个坑（见那里的说明）：检查"字符串里的东西"
+         * 时剥掉字符串，等于把断言变成恒真。注释仍然剥掉，否则文档里提一句就算违规。
+         */
         const offenders: string[] = [];
         for (const file of consumerFiles()) {
-            const source = stripCommentsAndStrings(readFileSync(file, "utf8"));
+            const source = stripCommentsAndStrings(readFileSync(file, "utf8"), true);
             const matches =
                 source.match(/<input\b[^>]*?type\s*=\s*\{?\s*["'`]checkbox["'`]/g) ?? [];
             if (matches.length > 0) offenders.push(`${file}: ${matches.length} 处`);

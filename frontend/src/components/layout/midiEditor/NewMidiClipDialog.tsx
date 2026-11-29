@@ -1,12 +1,21 @@
-import { useEffect, useState } from "react";
-import { useAppDispatch, useAppSelector } from "../../app/hooks";
-import { useI18n } from "../../i18n/I18nProvider";
-import { fetchTimeline } from "../../features/session/sessionSlice";
-import { paramsApi } from "../../services/api/params";
-import { hostMode } from "../../services/hostCapabilities";
-import { AppDialog } from "../../ui/Dialog";
-import { AppField, AppForm } from "../../ui/Field";
-import { AppNumberField, AppSelect } from "../../ui";
+/**
+ * 新建 MIDI 片段对话框。
+ *
+ * 【为什么在插件里走 `createMidiItem`】插件的片段是宿主清单的投影，只能通过
+ * "在宿主里建一个 MIDI item"来创建；独立 App 直接建本地片段。两条路径的差别
+ * 只在这里，UI 完全一致。
+ */
+
+import React from "react";
+
+import { useAppDispatch, useAppSelector } from "../../../app/hooks";
+import { useI18n } from "../../../i18n/I18nProvider";
+import { fetchTimeline } from "../../../features/session/sessionSlice";
+import { paramsApi } from "../../../services/api/params";
+import { hostMode } from "../../../services/hostCapabilities";
+import { AppDialog } from "../../../ui/Dialog";
+import { AppField, AppForm } from "../../../ui/Field";
+import { AppNumberField, AppSelect } from "../../../ui";
 
 interface Props {
     open: boolean;
@@ -20,15 +29,15 @@ export function NewMidiClipDialog({ open, onOpenChange, onCreated }: Props) {
     const tracks = useAppSelector((state) => state.session.tracks);
     const selectedTrackId = useAppSelector((state) => state.session.selectedTrackId);
     const playheadSec = useAppSelector((state) => state.session.playheadSec);
-    const [trackId, setTrackId] = useState<string>("");
-    const [startSec, setStartSec] = useState(0);
-    const [lengthSec, setLengthSec] = useState(4);
-    const [name, setName] = useState("MIDI 1");
-    const [role, setRole] = useState<"midi_take" | "pitch_reference">("midi_take");
-    const [busy, setBusy] = useState(false);
-    const [error, setError] = useState("");
+    const [trackId, setTrackId] = React.useState<string>("");
+    const [startSec, setStartSec] = React.useState(0);
+    const [lengthSec, setLengthSec] = React.useState(4);
+    const [name, setName] = React.useState("MIDI 1");
+    const [role, setRole] = React.useState<"midi_take" | "pitch_reference">("midi_take");
+    const [busy, setBusy] = React.useState(false);
+    const [error, setError] = React.useState("");
 
-    useEffect(() => {
+    React.useEffect(() => {
         if (!open) return;
         setTrackId(selectedTrackId ?? tracks[0]?.id ?? "");
         setStartSec(Math.max(0, Number(playheadSec) || 0));

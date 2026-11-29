@@ -73,7 +73,118 @@ export type MidiEditCommand =
     | "copyMidiToClipboard"
     | "exportMidi"
     | "openHostEditor"
-    | "midiInfo";
+    | "midiInfo"
+    | "nudgeLeft"
+    | "nudgeRight"
+    | "nudgeUp"
+    | "nudgeDown"
+    | "nudgeOctaveUp"
+    | "nudgeOctaveDown"
+    | "toolSelect"
+    | "toolDraw"
+    | "toolErase";
+
+/**
+ * 全部命令的运行时清单（与联合类型同源）。
+ *
+ * 【为什么需要它】快捷键把 `midiEditor.copy` 这类 ActionId 截成后缀字符串再派发，
+ * 而字符串在类型上是 `string`。没有这张表就只能 `as MidiEditCommand` 强转 ——
+ * 拼错一个字母会静默变成"按了没反应"。有了它，未知后缀被显式丢弃。
+ */
+export const MIDI_EDIT_COMMANDS: readonly MidiEditCommand[] = [
+    "cut",
+    "copy",
+    "paste",
+    "pasteAtPointer",
+    "duplicate",
+    "delete",
+    "split",
+    "join",
+    "quantize",
+    "transpose",
+    "legato",
+    "velocityUp",
+    "velocityDown",
+    "velocityFixed",
+    "mute",
+    "noteProperties",
+    "selectAll",
+    "deselect",
+    "newNoteHere",
+    "zoomIn",
+    "zoomOut",
+    "zoomToSelection",
+    "zoomToFit",
+    "toggleFollow",
+    "toggleGhosts",
+    "toggleMidiLayer",
+    "setGrid",
+    "setLane",
+    "setChannel",
+    "togglePreview",
+    "previewSettings",
+    "roleMidiTake",
+    "rolePitchReference",
+    "copyMidiToClipboard",
+    "exportMidi",
+    "openHostEditor",
+    "midiInfo",
+    "nudgeLeft",
+    "nudgeRight",
+    "nudgeUp",
+    "nudgeDown",
+    "nudgeOctaveUp",
+    "nudgeOctaveDown",
+    "toolSelect",
+    "toolDraw",
+    "toolErase",
+];
+
+const MIDI_EDIT_COMMAND_SET: ReadonlySet<string> = new Set<string>(MIDI_EDIT_COMMANDS);
+
+/** 运行时的命令类型守卫（快捷键后缀、事件载荷都过它）。 */
+export function isMidiEditCommand(value: string): value is MidiEditCommand {
+    return MIDI_EDIT_COMMAND_SET.has(value);
+}
+
+/**
+ * 命令 → 快捷键动作。
+ *
+ * 【为什么只有一部分】"音符属性"「在此新建」这类命令没有独立键位（它们要么
+ * 需要对话框、要么只能由菜单发起）。映射只覆盖**真的绑了键**的那些，
+ * 菜单的快捷键列因此不会显示一个不存在的键。
+ */
+export const MIDI_COMMAND_ACTION_IDS: Partial<Record<MidiEditCommand, string>> = {
+    copy: "midiEditor.copy",
+    cut: "midiEditor.cut",
+    paste: "midiEditor.paste",
+    duplicate: "midiEditor.duplicate",
+    delete: "midiEditor.delete",
+    selectAll: "midiEditor.selectAll",
+    deselect: "midiEditor.deselect",
+    quantize: "midiEditor.quantize",
+    transpose: "midiEditor.transpose",
+    legato: "midiEditor.legato",
+    split: "midiEditor.split",
+    join: "midiEditor.join",
+    nudgeLeft: "midiEditor.nudgeLeft",
+    nudgeRight: "midiEditor.nudgeRight",
+    nudgeUp: "midiEditor.nudgeUp",
+    nudgeDown: "midiEditor.nudgeDown",
+    nudgeOctaveUp: "midiEditor.nudgeOctaveUp",
+    nudgeOctaveDown: "midiEditor.nudgeOctaveDown",
+    mute: "midiEditor.toggleMute",
+    velocityUp: "midiEditor.velocityUp",
+    velocityDown: "midiEditor.velocityDown",
+    zoomIn: "midiEditor.zoomIn",
+    zoomOut: "midiEditor.zoomOut",
+    zoomToFit: "midiEditor.zoomToFit",
+    toggleFollow: "midiEditor.toggleFollow",
+    openHostEditor: "midiEditor.openHostEditor",
+    toolSelect: "midiEditor.toolSelect",
+    toolDraw: "midiEditor.toolDraw",
+    toolErase: "midiEditor.toolErase",
+};
 
 /** 菜单表面：右键点中音符 / 右键点空白。 */
 export type MidiMenuSurface = "note" | "empty";
@@ -642,9 +753,7 @@ export function buildMidiMenu(input: MidiMenuInput): MidiMenuEntry[] {
 }
 
 /** 拍平（含子项）：渲染端与测试都需要一份"所有条目"的线性视图。 */
-export function flattenMidiMenuEntries(
-    entries: readonly MidiMenuEntry[],
-): MidiMenuEntry[] {
+export function flattenMidiMenuEntries(entries: readonly MidiMenuEntry[]): MidiMenuEntry[] {
     const out: MidiMenuEntry[] = [];
     for (const entry of entries) {
         out.push(entry);

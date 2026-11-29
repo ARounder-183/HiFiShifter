@@ -186,10 +186,9 @@ describe("黑键行背景带", () => {
                 getBuiltinThemeColors(isDark ? "dark" : "light")["qt-graph-bg"],
             );
             const band = composite(parseCssColor(colors.blackKeyRowBand), background);
-            expect(
-                relativeLuminance(band),
-                `isDark=${isDark}`,
-            ).toBeLessThan(relativeLuminance(background));
+            expect(relativeLuminance(band), `isDark=${isDark}`).toBeLessThan(
+                relativeLuminance(background),
+            );
         }
     });
 

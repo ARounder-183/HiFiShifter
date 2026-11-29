@@ -107,6 +107,13 @@ export function registerBuiltinPanels(): void {
         minHeight: 220,
         minWidth: 480,
         order: 25,
+        /*
+         * 【为什么必须声明 tabWith】没有它时 `openPanelInLayout` 取
+         * `{ side: "center" }`，`placeForm` 于是并入**主标签组**（独立 App 里
+         * 就是时间轴那一组）—— 用户双击 MIDI 片段后，编辑器出现在"时间轴"旁边。
+         * MIDI 编辑与参数编辑是同一类工作，应该在同一位置切换标签。
+         */
+        defaultPlacement: { side: "center", tabWith: PANEL_PARAM_EDITOR },
     });
 
     registerPanel({

@@ -115,6 +115,9 @@ const SECTION_ORDER: Array<{ id: string; titleKey: MessageKey }> = [
     // 症状是"手机上找不到平滑 / 移调"，而界面上看不出任何异常。
     { id: "paramEditor", titleKey: "mobile_section_param_editor" },
     { id: "pianoRoll", titleKey: "mobile_section_piano_roll" },
+    // MIDI 编辑器与钢琴卷帘是**同一类**面板（都是音符编辑面），抽屉里必须同进同出：
+    // 它的 31 条动作同样没有任何按钮，只有键盘能触发。
+    { id: "midiEditor", titleKey: "mobile_section_midi_editor" },
     { id: "paramBlock", titleKey: "mobile_section_param_block" },
     { id: "project", titleKey: "mobile_section_project" },
     { id: "layout", titleKey: "menu_view" },

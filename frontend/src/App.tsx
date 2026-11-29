@@ -48,7 +48,7 @@ const PianoRollPanel = lazy(() =>
     })),
 );
 const MidiEditorPanel = lazy(() =>
-    import("./components/layout/MidiEditorPanel").then((module) => ({
+    import("./components/layout/midiEditor/MidiEditorPanel").then((module) => ({
         default: module.MidiEditorPanel,
     })),
 );
@@ -196,6 +196,7 @@ import {
     resolvePasteRoute,
     type EditOpChannel,
 } from "./features/keybindings/focusRouting";
+import { isMidiEditCommand } from "./components/layout/midiEditor/midiMenuModel";
 import {
     installFocusSurfaceTracking,
     getActiveSurface,
@@ -2185,6 +2186,26 @@ function AppInner() {
                 );
                 if (pluginAllowsEditChannel(channel, editOp)) {
                     window.dispatchEvent(new CustomEvent(channel, { detail: { op: editOp } }));
+                }
+                return;
+            }
+            /*
+             * MIDI 音符编辑器命令。
+             *
+             * 【为什么在这里而不是面板自己的 keydown】面板内的监听与全局分发器会
+             * **同时**响应同一个按键（旧实现就是这样：在 MIDI 编辑器里按 Delete
+             * 连片段一起删掉）。走全局系统之后，键位可改、菜单能显示快捷键、
+             * 焦点裁决只有一处。
+             *
+             * 【为什么先判前缀再看类型】ActionId 的字符串前缀就是通道归属；
+             * 后缀由 `isMidiEditCommand` 收窄，未知后缀被显式丢弃而不是强转。
+             */
+            if (actionId.startsWith("midiEditor.")) {
+                const command = actionId.slice("midiEditor.".length);
+                if (isMidiEditCommand(command)) {
+                    window.dispatchEvent(
+                        new CustomEvent("hifi:midiEditOp", { detail: { op: command } }),
+                    );
                 }
                 return;
             }

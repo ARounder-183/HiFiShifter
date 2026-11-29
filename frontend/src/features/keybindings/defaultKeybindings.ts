@@ -163,6 +163,42 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
     "paramBlock.restoreDeleted": [{ key: "__none__" }],
     "paramBlock.normalizePitch": [{ key: "__none__" }],
 
+    // MIDI 音符编辑器
+    // 【为什么每条都带 scopedContext】这些键与时间轴/参数编辑器**同键异义**
+    // （S 分割音符 vs 分割片段、Delete 删音符 vs 删片段）。作用域让焦点裁决，
+    // 而不是让两组绑定互相抢占 —— 见 focusRouting.scopePriority 的 midiEditorSelect。
+    "midiEditor.toolSelect": [{ key: "v" }],
+    "midiEditor.toolDraw": [{ key: "d" }],
+    "midiEditor.toolErase": [{ key: "e" }],
+    "midiEditor.copy": [{ key: "c", ctrl: true }],
+    "midiEditor.cut": [{ key: "x", ctrl: true }],
+    "midiEditor.paste": [{ key: "v", ctrl: true }],
+    "midiEditor.duplicate": [{ key: "d", ctrl: true }],
+    "midiEditor.delete": [{ key: "delete" }, { key: "backspace" }],
+    "midiEditor.selectAll": [{ key: "a", ctrl: true }],
+    "midiEditor.deselect": [{ key: "escape" }],
+    "midiEditor.quantize": [{ key: "q" }],
+    "midiEditor.transpose": [{ key: "t" }],
+    "midiEditor.legato": [{ key: "l" }],
+    "midiEditor.split": [{ key: "s" }],
+    "midiEditor.join": [{ key: "j" }],
+    "midiEditor.nudgeLeft": [{ key: "arrowleft" }],
+    "midiEditor.nudgeRight": [{ key: "arrowright" }],
+    "midiEditor.nudgeUp": [{ key: "arrowup" }],
+    "midiEditor.nudgeDown": [{ key: "arrowdown" }],
+    "midiEditor.nudgeOctaveUp": [{ key: "arrowup", shift: true }],
+    "midiEditor.nudgeOctaveDown": [{ key: "arrowdown", shift: true }],
+    "midiEditor.toggleMute": [{ key: "m" }],
+    "midiEditor.velocityUp": [{ key: "arrowup", alt: true }],
+    "midiEditor.velocityDown": [{ key: "arrowdown", alt: true }],
+    "midiEditor.zoomIn": [{ key: "=" }],
+    "midiEditor.zoomOut": [{ key: "-" }],
+    "midiEditor.zoomToFit": [{ key: "z", shift: true }],
+    "midiEditor.toggleFollow": [{ key: "f" }],
+    // 【为什么不绑 Tab】Tab 是焦点导航键，抢占它会破坏键盘可达性。
+    "midiEditor.cycleLane": [{ key: "__none__" }],
+    "midiEditor.openHostEditor": [{ key: "__none__" }],
+
     // 修饰键行为
     // 多选切换默认为主修饰键（Windows: Ctrl / macOS: ⌘），对齐文件管理器
     // 与 DAW 的"按住主修饰键点击追加选择"惯例；ctrl 字段在 macOS 上自动
@@ -263,6 +299,14 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
     // macOS 上由 ctrl 字段自动映射为 ⌘（见 platform.ts）—— 与浏览器/设计工具的
     // ⌘+滚轮缩放同源，而不是 macOS 上留给系统辅助功能的 Ctrl+滚轮。
     "modifier.notebookFontZoom": [{ key: "control", modifierOnly: true, ctrl: true }],
+    // MIDI 音符编辑器：点击多选 / 框选追加 / 复制拖动 / 不吸附 / 力度精细调整。
+    // 默认值与时间轴的同类手势对齐（Shift 多选与范围、Alt 复制、Ctrl 不吸附），
+    // 但它们各自是**独立可改键**的动作 —— 用户改时间轴的 Shift 不该连带改 MIDI。
+    "modifier.noteMultiSelect": [{ key: "shift", modifierOnly: true, shift: true }],
+    "modifier.noteRangeSelect": [{ key: "shift", modifierOnly: true, shift: true }],
+    "modifier.noteCopyDrag": [{ key: "alt", modifierOnly: true, alt: true }],
+    "modifier.noteNoSnap": [{ key: "control", modifierOnly: true, ctrl: true }],
+    "modifier.noteFineAdjust": [{ key: "control", modifierOnly: true, ctrl: true }],
 
     // 快速搜索
     "quickSearch.open": [{ key: "f", ctrl: true }],
@@ -577,6 +621,193 @@ export const ACTION_META: Record<ActionId, ActionMeta> = {
         scopedContext: "paramEditorBlock",
     },
 
+    // ── MIDI 音符编辑器 ───────────────────────────────────────────
+    // 作用域统一为 `midiEditorSelect`：焦点不在 MIDI 编辑器时**硬排除**
+    // （scopePriority 返回 Infinity），因此 S / Delete / Ctrl+C 这些与时间轴
+    // 同键的动作不会互相抢占。
+    "midiEditor.toolSelect": {
+        labelKey: "kb_midi_editor_tool_select",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.toolDraw": {
+        labelKey: "kb_midi_editor_tool_draw",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.toolErase": {
+        labelKey: "kb_midi_editor_tool_erase",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.copy": {
+        labelKey: "kb_midi_editor_copy",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.cut": {
+        labelKey: "kb_midi_editor_cut",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.paste": {
+        labelKey: "kb_midi_editor_paste",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.duplicate": {
+        labelKey: "kb_midi_editor_duplicate",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.delete": {
+        labelKey: "kb_midi_editor_delete",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.selectAll": {
+        labelKey: "kb_midi_editor_select_all",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.deselect": {
+        labelKey: "kb_midi_editor_deselect",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.quantize": {
+        labelKey: "kb_midi_editor_quantize",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.transpose": {
+        labelKey: "kb_midi_editor_transpose",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.legato": {
+        labelKey: "kb_midi_editor_legato",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.split": {
+        labelKey: "kb_midi_editor_split",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.join": {
+        labelKey: "kb_midi_editor_join",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.nudgeLeft": {
+        labelKey: "kb_midi_editor_nudge_left",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.nudgeRight": {
+        labelKey: "kb_midi_editor_nudge_right",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.nudgeUp": {
+        labelKey: "kb_midi_editor_nudge_up",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.nudgeDown": {
+        labelKey: "kb_midi_editor_nudge_down",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.nudgeOctaveUp": {
+        labelKey: "kb_midi_editor_nudge_octave_up",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.nudgeOctaveDown": {
+        labelKey: "kb_midi_editor_nudge_octave_down",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.toggleMute": {
+        labelKey: "kb_midi_editor_toggle_mute",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.velocityUp": {
+        labelKey: "kb_midi_editor_velocity_up",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.velocityDown": {
+        labelKey: "kb_midi_editor_velocity_down",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.zoomIn": {
+        labelKey: "kb_midi_editor_zoom_in",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.zoomOut": {
+        labelKey: "kb_midi_editor_zoom_out",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.zoomToFit": {
+        labelKey: "kb_midi_editor_zoom_to_fit",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.toggleFollow": {
+        labelKey: "kb_midi_editor_toggle_follow",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.cycleLane": {
+        labelKey: "kb_midi_editor_cycle_lane",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.openHostEditor": {
+        labelKey: "kb_midi_editor_open_host",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+
+    // ── 修饰键 · MIDI 音符编辑 ─────────────────────────────────────
+    "modifier.noteMultiSelect": {
+        labelKey: "kb_modifier_note_multi_select",
+        group: "modEdit",
+        modifierOperationType: "click",
+        conflictScenes: ["note.select"],
+    },
+    "modifier.noteRangeSelect": {
+        labelKey: "kb_modifier_note_range_select",
+        group: "modEdit",
+        modifierOperationType: "drag",
+        conflictScenes: ["note.select"],
+    },
+    "modifier.noteCopyDrag": {
+        labelKey: "kb_modifier_note_copy_drag",
+        group: "modEdit",
+        modifierOperationType: "drag",
+        conflictScenes: ["note.move"],
+    },
+    "modifier.noteNoSnap": {
+        labelKey: "kb_modifier_note_no_snap",
+        group: "modEdit",
+        modifierOperationType: "drag",
+        conflictScenes: ["note.move", "note.edge"],
+    },
+    "modifier.noteFineAdjust": {
+        labelKey: "kb_modifier_note_fine_adjust",
+        group: "modEdit",
+        modifierOperationType: "drag",
+        conflictScenes: ["note.velocity"],
+    },
+
     // ── 修饰键 · 音频块选择与拖拽（时间轴） ────────────────────
     "modifier.clipMultiSelectToggle": {
         labelKey: "kb_modifier_clip_multi_select_toggle",
@@ -863,12 +1094,14 @@ export const GROUP_LABEL_KEYS: Record<ActionMeta["group"], string> = {
     project: "kb_group_project",
     clip: "kb_group_clip",
     pianoRoll: "kb_group_pianoroll",
+    midiEditor: "kb_group_midi_editor",
     paramEditor: "kb_group_param_editor",
     paramBlock: "kb_group_param_block",
     quickSearch: "kb_group_quick_search",
     layout: "kb_group_layout",
     host: "kb_group_host",
     modClip: "kb_group_mod_clip",
+    modEdit: "kb_group_mod_edit",
     modFade: "kb_group_mod_fade",
     modParam: "kb_group_mod_param",
     modWheel: "kb_group_mod_wheel",
@@ -904,8 +1137,9 @@ export const GROUP_NAV_LABEL_KEYS: Partial<Record<ActionMeta["group"], string>> 
 
 /**
  * 设置面板中的分组展示顺序：
- * 先键盘快捷键（按全局 → 时间轴 → 钢琴卷帘 → 快速搜索的场景排列），
- * 再修饰键（按音频块 → 淡化 → 参数编辑 → 滚轮 → 全局微调的场景排列）。
+ * 先键盘快捷键（按全局 → 时间轴 → 钢琴卷帘 → MIDI 音符编辑器 → 快速搜索的
+ * 场景排列），再修饰键（按音频块 → 音符 → 淡化 → 参数编辑 → 滚轮 → 全局微调
+ * 的场景排列）。
  */
 export const ACTION_GROUP_ORDER: ActionMeta["group"][] = [
     "playback",
@@ -914,12 +1148,14 @@ export const ACTION_GROUP_ORDER: ActionMeta["group"][] = [
     "project",
     "clip",
     "pianoRoll",
+    "midiEditor",
     "paramEditor",
     "paramBlock",
     "quickSearch",
     "layout",
     "host",
     "modClip",
+    "modEdit",
     "modFade",
     "modParam",
     "modWheel",

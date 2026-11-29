@@ -29,7 +29,7 @@ import { isBlockSelectionActive } from "../session/toolMode";
 import type { SelectToolMode, ToolMode } from "../session/sessionTypes";
 
 /** 全局快捷键路由关心的焦点域。 */
-export type KeybindingFocusDomain = "pianoRoll" | "timeline" | "trackHeader" | null;
+export type KeybindingFocusDomain = "pianoRoll" | "midiEditor" | "timeline" | "trackHeader" | null;
 
 /** 硬排除的作用域：即使按键唯一匹配也绝不由此全局路由触发。 */
 const HARD_EXCLUDED_CONTEXTS = new Set(["quickSearch", "pianoRollVibratoDrag"]);
@@ -55,6 +55,17 @@ export function scopePriority(
             if (toolMode === "select") return 0;
             if (toolMode === "block") return SCOPE_PRIORITY_SHARED;
             return Infinity;
+        case "midiEditorSelect":
+            /*
+             * MIDI 编辑器的作用域：**只在 MIDI 编辑器表面激活**，在别处硬排除。
+             *
+             * 【为什么不能像 timelineFocus 那样"兜底 2"】它和全局绑定大量同键
+             * （S 分割音符 vs 分割片段、Delete 删音符 vs 删片段、Ctrl+C 复制音符
+             * vs 复制片段）。若在时间轴上仍以兜底优先级参与竞争，一旦 MIDI 面板
+             * 还开着，"在时间轴按 S"就可能被路由到 MIDI 面板。硬排除是唯一
+             * 不会串台的取值。
+             */
+            return domain === "midiEditor" ? 0 : Infinity;
         case "paramEditorBlock":
             // 块专用动作只叠加在派生的 block scope；焦点在时间轴时 S 仍只切 Clip。
             return domain === "pianoRoll" && toolMode === "block" ? 0 : Infinity;
@@ -162,7 +173,8 @@ export type EditOp =
     | "removeClipsFromParamSelection";
 
 /** 事件通道即契约：hifi:editOp 只属于参数编辑器，hifi:timelineEditOp 只属于时间轴。 */
-export type EditOpChannel = "hifi:editOp" | "hifi:timelineEditOp" | "hifi:paramBlockEditOp";
+export type EditOpChannel =
+    "hifi:editOp" | "hifi:timelineEditOp" | "hifi:paramBlockEditOp" | "hifi:midiEditOp";
 
 /**
  * 快捷键 actionId → 编辑操作。clip.* 与 pianoRoll.* 的同义操作归一为同一
@@ -291,6 +303,7 @@ export function resolveEditOpRoute(
     switch (op) {
         case "copy":
         case "cut":
+            if (surface === "midiEditor") return "hifi:midiEditOp";
             if (surface === "pianoRoll") return "hifi:editOp";
             if (surface === "timeline" || surface === "trackHeader") {
                 return "hifi:timelineEditOp";
@@ -298,6 +311,7 @@ export function resolveEditOpRoute(
             return null;
         case "paste":
             // 兜底路径：见 resolvePasteRoute（内容路由的主裁决在它之上）。
+            if (surface === "midiEditor") return "hifi:midiEditOp";
             if (surface === "pianoRoll") return "hifi:editOp";
             if (surface === "timeline" || surface === "trackHeader") {
                 return "hifi:timelineEditOp";
@@ -305,13 +319,22 @@ export function resolveEditOpRoute(
             return null;
         case "selectAll":
         case "deselect":
+            if (surface === "midiEditor") return "hifi:midiEditOp";
             if (surface === "pianoRoll" && (toolMode === "select" || toolMode === "block")) {
                 return "hifi:editOp";
             }
             return "hifi:timelineEditOp";
-        case "pasteTracks":
         case "delete":
         case "split":
+            /*
+             * 【为什么这两条必须由表面裁决】Delete 与 S 在时间轴是"删除片段 /
+             * 分割片段"，在 MIDI 编辑器是"删除音符 / 分割音符"。旧实现让面板自己
+             * 监听 keydown，于是两边**同时**触发 —— 实测在 MIDI 编辑器里按 Delete
+             * 会把整个片段一起删掉。这里是"同键异义"的唯一裁决点。
+             */
+            if (surface === "midiEditor") return "hifi:midiEditOp";
+            return "hifi:timelineEditOp";
+        case "pasteTracks":
         case "normalize":
         case "group":
         case "ungroup":

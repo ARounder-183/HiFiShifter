@@ -65,7 +65,9 @@ function find(entries: readonly MidiMenuEntry[], key: string): MidiMenuEntry | u
 
 describe("能力位决定可见性", () => {
     it("只读形态下所有写入项消失（不是禁用，是消失）", () => {
-        const menu = buildNoteMenu(input({ canWrite: false, caps: { ...input().caps, canWrite: false } }));
+        const menu = buildNoteMenu(
+            input({ canWrite: false, caps: { ...input().caps, canWrite: false } }),
+        );
         expect(find(menu, "cut")).toBeUndefined();
         expect(find(menu, "paste")).toBeUndefined();
         expect(find(menu, "delete")).toBeUndefined();
@@ -77,7 +79,9 @@ describe("能力位决定可见性", () => {
     });
 
     it("只读形态下静音仍然出现但被禁用（它属于属性而不是写入）", () => {
-        const menu = buildNoteMenu(input({ canWrite: false, caps: { ...input().caps, canWrite: false } }));
+        const menu = buildNoteMenu(
+            input({ canWrite: false, caps: { ...input().caps, canWrite: false } }),
+        );
         const mute = find(menu, "mute");
         expect(mute).toBeDefined();
         expect(mute!.disabled).toBe(true);
@@ -122,7 +126,15 @@ describe("情境决定禁用与说明", () => {
 
     it("选区为空时剪贴板与变换项禁用", () => {
         const menu = buildNoteMenu(input({ selectionCount: 0, single: null }));
-        for (const key of ["cut", "copy", "duplicate", "delete", "quantize", "transpose", "legato"]) {
+        for (const key of [
+            "cut",
+            "copy",
+            "duplicate",
+            "delete",
+            "quantize",
+            "transpose",
+            "legato",
+        ]) {
             expect(find(menu, key)?.disabled, key).toBe(true);
         }
     });
@@ -166,9 +178,9 @@ describe("情境决定禁用与说明", () => {
     it("单枚音符时勾选它所属的通道", () => {
         const menu = buildNoteMenu(input());
         const channelItems = find(menu, "channel")!.items!;
-        expect(channelItems.filter((item) => item.checked === true).map((item) => item.payload)).toEqual([
-            0,
-        ]);
+        expect(
+            channelItems.filter((item) => item.checked === true).map((item) => item.payload),
+        ).toEqual([0]);
     });
 });
 
@@ -193,7 +205,12 @@ describe("勾选态与视图开关", () => {
         const menu = buildEmptyMenu(
             input({
                 surface: "empty",
-                view: { followPlayhead: true, ghostNotes: true, showMidiLayer: false, lane: "none" },
+                view: {
+                    followPlayhead: true,
+                    ghostNotes: true,
+                    showMidiLayer: false,
+                    lane: "none",
+                },
             }),
         );
         expect(find(menu, "toggleFollow")!.checked).toBe(true);
@@ -202,12 +219,18 @@ describe("勾选态与视图开关", () => {
     });
 
     it("试听开关的标签随状态取反", () => {
-        expect(find(buildEmptyMenu(input({ surface: "empty", previewEnabled: true })), "togglePreview")!.label).toBe(
-            "midi_preview_off",
-        );
-        expect(find(buildEmptyMenu(input({ surface: "empty", previewEnabled: false })), "togglePreview")!.label).toBe(
-            "midi_preview_on",
-        );
+        expect(
+            find(
+                buildEmptyMenu(input({ surface: "empty", previewEnabled: true })),
+                "togglePreview",
+            )!.label,
+        ).toBe("midi_preview_off");
+        expect(
+            find(
+                buildEmptyMenu(input({ surface: "empty", previewEnabled: false })),
+                "togglePreview",
+            )!.label,
+        ).toBe("midi_preview_on");
     });
 
     it("角色子菜单勾选当前角色", () => {
@@ -290,7 +313,11 @@ describe("按表面构建", () => {
 
     it("只读形态的空白菜单仍保留选择与视图", () => {
         const menu = buildEmptyMenu(
-            input({ surface: "empty", canWrite: false, caps: { ...input().caps, canWrite: false } }),
+            input({
+                surface: "empty",
+                canWrite: false,
+                caps: { ...input().caps, canWrite: false },
+            }),
         );
         expect(find(menu, "newNoteHere")).toBeUndefined();
         expect(find(menu, "selectAll")).toBeDefined();

@@ -1,40 +1,6 @@
 import type { ClipInfo } from "../session/sessionTypes";
 import { clampPitch, type MidiNote } from "./types";
 
-export interface MidiGridPoint {
-    bar: number;
-    beat: number;
-    sec: number;
-    strong: boolean;
-}
-
-/** 工程秒 → 小节/拍网格点（仅用于编辑器标尺与网格线）。 */
-export function buildMidiGrid(args: {
-    bpm: number;
-    beatsPerBar: number;
-    endSec: number;
-    subdivision?: number;
-}): MidiGridPoint[] {
-    const bpm = Number.isFinite(args.bpm) && args.bpm > 1 ? args.bpm : 120;
-    const beatsPerBar = Math.max(1, Math.round(args.beatsPerBar || 4));
-    const subdivision = Math.max(1, args.subdivision ?? 4);
-    const beatSec = 60 / bpm;
-    const stepSec = beatSec / subdivision;
-    const out: MidiGridPoint[] = [];
-    const total = Math.max(0, args.endSec);
-    for (let index = 0; index * stepSec <= total + 1e-9; index += 1) {
-        const sec = index * stepSec;
-        const beatIndex = index / subdivision;
-        out.push({
-            bar: Math.floor(beatIndex / beatsPerBar) + 1,
-            beat: (beatIndex % beatsPerBar) + 1,
-            sec,
-            strong: index % (subdivision * beatsPerBar) === 0,
-        });
-    }
-    return out;
-}
-
 export function snapSec(value: number, gridSec: number): number {
     if (!Number.isFinite(value) || !Number.isFinite(gridSec) || gridSec <= 1e-9)
         return Math.max(0, value);

@@ -175,9 +175,7 @@ describe("hitNote 与绘制几何一致", () => {
 
     it("空白处返回 null", () => {
         const v = view();
-        expect(
-            hitNote({ notes: NOTES, v, xPx: 700, yPx: 400, edgeBandPx: 5 }),
-        ).toBeNull();
+        expect(hitNote({ notes: NOTES, v, xPx: 700, yPx: 400, edgeBandPx: 5 })).toBeNull();
     });
 });
 
@@ -230,9 +228,7 @@ describe("力度柱命中", () => {
 
     it("非有限输入返回 null", () => {
         const v = view();
-        expect(
-            hitVelocityBar({ notes: NOTES, v, xPx: Number.NaN, tolerancePx: 6 }),
-        ).toBeNull();
+        expect(hitVelocityBar({ notes: NOTES, v, xPx: Number.NaN, tolerancePx: 6 })).toBeNull();
     });
 });
 

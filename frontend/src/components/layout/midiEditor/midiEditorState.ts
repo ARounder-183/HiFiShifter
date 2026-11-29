@@ -60,10 +60,7 @@ export function minNoteLengthSec(gridSec: number): number {
 }
 
 /** 把一组下标归一为去重、升序、只含合法下标的数组。 */
-export function normalizeIndices(
-    indices: readonly number[],
-    length: number,
-): number[] {
+export function normalizeIndices(indices: readonly number[], length: number): number[] {
     const out: number[] = [];
     const seen = new Set<number>();
     for (const index of indices) {
@@ -134,10 +131,7 @@ export function indicesToSelection(
 }
 
 /** 主音符：选区里最早开始的那一枚（同起点时取下标最小者）。 */
-export function primaryIndexOf(
-    notes: readonly MidiNote[],
-    indices: readonly number[],
-): number {
+export function primaryIndexOf(notes: readonly MidiNote[], indices: readonly number[]): number {
     let best = -1;
     for (const index of indices) {
         const note = notes[index];
@@ -153,7 +147,10 @@ export function primaryIndexOf(
 }
 
 /** 一组音符的纵向范围（用于"整组停"的边界夹紧）。 */
-function pitchRange(notes: readonly MidiNote[], indices: readonly number[]): { min: number; max: number } {
+function pitchRange(
+    notes: readonly MidiNote[],
+    indices: readonly number[],
+): { min: number; max: number } {
     let min = Infinity;
     let max = -Infinity;
     for (const index of indices) {
@@ -195,7 +192,8 @@ export function planMoveNotes(args: {
     if (indices.length === 0) return null;
     const primary = args.base[args.primaryIndex] ?? args.base[indices[0]!]!;
     const pxPerSec = Number.isFinite(args.pxPerSec) && args.pxPerSec > 0 ? args.pxPerSec : 1;
-    const rowHeight = Number.isFinite(args.rowHeightPx) && args.rowHeightPx > 0 ? args.rowHeightPx : 1;
+    const rowHeight =
+        Number.isFinite(args.rowHeightPx) && args.rowHeightPx > 0 ? args.rowHeightPx : 1;
 
     const rawSec = (Number.isFinite(args.dxPx) ? args.dxPx : 0) / pxPerSec;
     const targetStart = primary.startSec + rawSec;
@@ -258,7 +256,10 @@ export function planResizeNotes(args: {
     const notes = args.base.map((note, index) => {
         if (!selected.has(index)) return note;
         if (args.edge === "left") {
-            const startSec = Math.max(0, Math.min(note.endSec - minLength, note.startSec + deltaSec));
+            const startSec = Math.max(
+                0,
+                Math.min(note.endSec - minLength, note.startSec + deltaSec),
+            );
             return { ...note, startSec };
         }
         const endSec = Math.max(note.startSec + minLength, note.endSec + deltaSec);
@@ -295,7 +296,12 @@ export function planDrawNote(args: {
 }
 
 /** 绘制工具拖长时的落点（起点不变，只改终点）。 */
-export function planDrawResize(note: MidiNote, endSec: number, gridSec: number, snapEnabled: boolean): MidiNote {
+export function planDrawResize(
+    note: MidiNote,
+    endSec: number,
+    gridSec: number,
+    snapEnabled: boolean,
+): MidiNote {
     const grid = Number.isFinite(gridSec) && gridSec > 0 ? gridSec : 0.25;
     const target = snapEnabled ? snapSec(endSec, grid) : Math.max(0, endSec);
     return { ...note, endSec: Math.max(note.startSec + minNoteLengthSec(grid), target) };
@@ -429,7 +435,10 @@ export function buildOpsForNextNotes(
     return [
         {
             type: "update_notes",
-            updates: updates.map((entry) => ({ index: entry.index, note: toBackendNote(entry.note) })),
+            updates: updates.map((entry) => ({
+                index: entry.index,
+                note: toBackendNote(entry.note),
+            })),
         },
     ];
 }
