@@ -364,6 +364,43 @@ The metronome gives you a steady click reference while playing, which helps when
     - `Accent Downbeats`: when enabled, the first beat of each bar is louder so the meter is easy to hear.
 - When the project has a Tempo Map, the metronome follows every BPM change point automatically, so the clicks never drift out of sync with the music.
 
+### MIDI Clips and the MIDI Note Editor
+
+A clip can carry **MIDI** as well as audio. Its content type is one of three:
+
+- **Audio**: an ordinary waveform clip;
+- **MIDI take**: MIDI note data stored inside the clip, played and exported as musical content;
+- **Pitch reference**: the same MIDI data in a different role, used only to override the pitch curve of the clip.
+
+A MIDI clip has no audio file, so an empty `source` field is normal — do not read it as "the host has not assigned audio yet".
+
+**Create**: `File → New MIDI Clip...`, or the `New MIDI Clip...` button on the empty MIDI editor. In plug-in mode the clip is created as a MIDI item in the host project, and the host still owns the notes.
+
+**Open**: double-click a MIDI clip (the behaviour can be turned off in `Snap / Grid Settings`), pick `Edit MIDI...` in the clip context menu, or open the panel from `View → MIDI Note Editor` and then pick a clip. In plug-in mode, double-clicking a host MIDI item works too.
+
+**What the editor does**:
+
+| Action | How |
+| --- | --- |
+| Draw a note | Switch to the `Draw` tool, press on empty space and drag to set the length |
+| Erase notes | Switch to `Erase` and drag across them, or select them and press `Delete` |
+| Select | Click, `Shift` to add, `Ctrl` to toggle, drag a marquee, `Ctrl + A` for everything |
+| Change pitch / time | Drag the note body (snapped to the grid by default, hold `Alt` to move freely) |
+| Change length | Drag either end of the note |
+| Change velocity | Drag up or down in the velocity lane below |
+| Exact values | Use the inspector on the right: start, end, velocity, channel, mute |
+| Quantize / transpose / legato | The toolbar buttons, or `Q` / `T` / `L` |
+| Copy / cut / paste / duplicate | `Ctrl + C` / `X` / `V` / `D`, or the toolbar buttons |
+| Undo / redo | The toolbar buttons, or the `Edit` menu |
+
+**Keyboard**: the arrow keys move by the grid and transpose by a semitone, `Shift + Up/Down` moves an octave, `Alt + Left/Right` nudges by one millisecond, `Esc` clears the selection.
+
+**Zoom and scroll**: `Ctrl + wheel` zooms horizontally, `Alt + wheel` scrolls vertically, a plain wheel scrolls horizontally.
+
+**Role and preview**: the drop-down in the toolbar switches between `MIDI take` and `Pitch reference`. Only `Pitch reference` overrides the pitch curve of the clip; a `MIDI take` never touches pitch parameters. The preview button only affects monitoring — it never enters export, the render cache, or the offline render of the plug-in.
+
+**Plug-in boundaries**: under track FX the host MIDI item can be read, created and written; under take FX it is read-only; an ARA-only host has no MIDI item layer at all and the editor says so. When writeback fails, edit the notes in the MIDI editor of the host first.
+
 ## 4. File Browser
 
 The file browser allows you to open a specific folder, search and sort audio and video media files within it, and drag them into the HiFiShifter track view. Video files use a purple icon; audio files use a blue icon. Search supports regular expressions. Clicking a media file automatically plays a preview (videos preview their audio track). You can hold `Ctrl` and `Shift` for multi-selection. Left-dragging files adds one or more media files across time into the timeline. Right-dragging files brings up a menu with `Add Across Time` / `Add Across Tracks`. `Add Across Tracks` allows you to add multiple media audio clips vertically across multiple tracks.
@@ -669,6 +706,12 @@ Parameter blocks divide a parameter line into editable segments anchored to Clip
 - **While a Clip is being dragged**: the block layer stays where the gesture started and snaps into place in one step once the edit is committed. The parameter line itself also only refreshes after the commit, so the two always stay aligned — blocks no longer slide off the line they annotate.
 
 When a block action's preconditions are not met the menu item is greyed out (same as splitting / grouping audio clips). The one exception is “playhead inside the block but too close to its edge”, which now shows a status-bar hint instead of failing silently. Edits that the backend actually rejects appear in the bottom-left status bar; hover to read the backend detail.
+
+### 12. MIDI Note Layer and MIDI Pitch Snap
+
+While the `Pitch` parameter is being edited, the parameter editor overlays the MIDI notes of the current clip (or of the reference clips) as a read-only layer of blocks, so you can tune against the notes. The layer is view-only: it cannot be dragged and it never modifies MIDI data. The switch lives in `Snap / Grid Settings` as "Show MIDI notes in the parameter editor".
+
+Pitch snap gained a `MIDI note` unit: with the draw tool the pitch snaps to the MIDI note nearest in time. The range is set by `MIDI snap range` — `Current MIDI clip` looks at the current clip only, `Root` looks at the pitch reference that holds the root, `Reference` looks at all reference clips. It only affects the value written by the draw tool and changes no MIDI data.
 
 ## 6. Export Audio
 

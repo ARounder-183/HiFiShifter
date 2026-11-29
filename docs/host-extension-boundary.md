@@ -113,9 +113,16 @@ take 切成 active，跑完原样回填 —— 否则"转换一次"就等于给�
 | take / lane 枚举 | ARA 只认 region，不认"一个 item 有多个 take" | `GetMediaItemNumTakes` / `GetMediaItemTake` |
 | 轨道层级（folder / Track Stack） | ARA 没有 folder 概念 | `I_FOLDERDEPTH` + `GetTrack` 遍历 |
 | 倒放 / 循环源 / 拉伸标记 / 源文件指纹 / item 增益 | 这些是 **item / take 级**属性，ARA 表达不到 | `PCM_Source_GetSectionInfo`（revOut）/ `B_LOOPSRC` / `I_CHANMODE` / `D_VOL` |
+| 宿主 MIDI item 的音符读写 | ARA 2.0 没有 MIDI item 对象（也没有 `ARAMidiSourceRef`）；`kARAContentTypeNotes` 是**音频源上的音符内容**，不是宿主的 MIDI item | `TakeIsMidi` / `MIDI_GetAllEvts` / `MIDI_SetAllEvts` / `MIDI_GetHash` / `CreateNewMIDIItemInProj` |
 
 > `ara::mapping::LOST_FIELDS` 是上表在代码里的登记处。**注意**：那里的注释曾写成
 > "都补回来了"——对 ARA-only 是**假的**。正确措辞是"**在存在原生扩展时**补回"。
+
+MIDI 那一行是 2026-11 新增的：**MIDI 的归属永远是宿主**。插件在轨道 FX 下能读写宿主的
+MIDI item，靠的是宿主把 `MIDI_*` 一族开给扩展；ARA 2.0 本身既没有 MIDI item 对象，也没有
+"给某个 region 挂一段 MIDI"的概念，所以 ARA-only 宿主上 MIDI 编辑入口是**诚实的不存在**，
+而不是"功能坏了"。take FX 放置下能读不能写 —— 写回要重写 item state chunk，而挂着在线 ARA
+FX 的 item 会拒绝 `SetItemStateChunk`。
 
 ---
 
