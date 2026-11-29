@@ -258,8 +258,9 @@ describe("表单控件：走设计系统原语", () => {
          * select 补滚轮支持的局部包装，迁移它属于另一件事，不在本轮的回归类别里。
          */
         const ALLOWED: Record<string, string> = {
-            [join("src", "App.tsx")]:
-                "局部组件 WheelSelect：给原生 <select> 补滚轮换项，早于 AppSelect 存在。",
+            [join("src", "components", "layout", "WheelSelect.tsx")]:
+                "局部组件 WheelSelect：给原生 <select> 补滚轮换项，早于 AppSelect 存在。" +
+                "自 App.tsx 拆分为独立组件后随之移动——数量没有变化，仍是这一处。",
             [join("src", "components", "layout", "pianoRoll", "panel", "SmoothingSlider.tsx")]:
                 "边缘平滑度的裸 range（带 .qt-range），早于 AppSlider；迁移要单独核对步长语义。" +
                 "该控件原先在 ParamToolbar.tsx 里，拆分为独立组件后随之移动——数量没有变化，仍是这一处。",

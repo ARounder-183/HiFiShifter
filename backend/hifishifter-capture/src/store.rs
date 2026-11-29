@@ -1090,7 +1090,8 @@ impl CaptureStore {
         self.discard_bypass();
         *self.capture.lock_or_recover() = Capture::default();
         for take in self.takes.lock_or_recover().drain(..) {
-            // 移入回收站而不是直接删：录了几分钟的东西被误删是不可接受的。
+            // 永久删除落盘副本：sidecar 是可丢弃的捕获缓存（见 `sidecar::remove`），
+            // 留在回收站里只会积累无人引用的音频文件。
             if let Some(path) = take.sidecar {
                 sidecar::remove(&path);
             }
@@ -1264,8 +1265,8 @@ impl CaptureStore {
 
     /// 删掉一个 take。
     ///
-    /// 【为什么落盘副本进回收站而不是直接删】录了几分钟的东西被误删是不可接受的，
-    /// 与 [`Self::clear`] 同一处置。
+    /// 【为什么落盘副本直接删除】sidecar 是可丢弃的捕获缓存，且清单是它唯一的引用者；
+    /// 与 [`Self::clear`] 同一处置（见 `sidecar::remove`）。
     ///
     /// 【为什么没有"选择 take"】投影跨全部 take（后录的胜出），所以"哪一个是活动的"
     /// 不再决定任何事 —— 保留一个不决定行为的开关只会让用户以为它有用。要换一条录音

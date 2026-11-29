@@ -354,15 +354,20 @@ pub fn read_with_hash(path: &Path) -> Result<(Vec<Segment>, [u8; 32]), String> {
     Ok((segments, hash))
 }
 
-/// 删除一个 sidecar。
+/// 永久删除一个 sidecar。
 ///
-/// 【为什么移入回收站而不是直接删】录了几分钟的东西被误删是不可接受的；
-/// 与文件浏览器的删除语义保持一致（同一个 `trash` 依赖）。
+/// 【为什么不再进回收站】sidecar 是**可丢弃的捕获缓存**：清单是它唯一的引用者，
+/// 而被删掉的 take 在工程里已经没有任何入口 —— 回收站里那份既不会被本应用再读，
+/// 也不会自动过期。每个 take 一个文件（文件名带 nonce），反复"丢弃全部录音"就会
+/// 在用户的系统回收站里堆出一座认不出来的音频垃圾山，且只有手工清理才能收场。
+///
+/// 【为什么文件不存在不算失败】清单里存的是绝对路径，它可能来自另一台机器，
+/// 也可能已被用户手工清掉。此时"目标状态已达成"，再报一次错只会污染日志。
 pub fn remove(path: &Path) {
-    if path.exists() {
-        if let Err(error) = trash::delete(path) {
-            log::warn!("[capture] could not trash {}: {error}", path.display());
-        }
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => log::warn!("[capture] could not delete {}: {error}", path.display()),
     }
 }
 
@@ -568,6 +573,28 @@ mod tests {
         assert_ne!(first, second, "同号 take 必须落在不同文件上");
         assert_eq!(read(&first).unwrap()[0].planes[0], vec![0.1]);
         assert_eq!(read(&second).unwrap()[0].planes[0], vec![0.9]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **删除必须真的把文件从磁盘上拿掉**：这是"回收站改永久删除"的回归。
+    ///
+    /// 【为什么值得一条测试】此前 `remove` 走 `trash::delete`，文件只是换了位置；
+    /// 这条断言把"删完之后路径不存在"钉成契约，防止以后有人把回收站语义加回来。
+    #[test]
+    fn remove_deletes_the_file_from_disk() {
+        let dir = temp_dir();
+        let path = write(&dir, 8, &[segment(0, &[0.5])]).unwrap();
+        remove(&path);
+        assert!(!path.exists(), "删除后文件必须从磁盘上消失");
+        assert!(dir.exists(), "只删文件，不删 sidecar 目录");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 目标文件本来就不在时，删除不算失败（清单可能指向另一台机器的路径）。
+    #[test]
+    fn removing_a_missing_file_is_not_an_error() {
+        let dir = temp_dir();
+        remove(&dir.join("never-written.hfscap"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
