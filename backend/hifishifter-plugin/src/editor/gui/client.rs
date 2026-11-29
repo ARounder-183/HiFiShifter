@@ -2361,7 +2361,8 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
         // 能编 MPE / articulation / item 级量化的界面。宿主改完之后由常规清单轮询
         // 把新音符带回来，因此这里既不 checkpoint 也不 enqueue get_timeline_state。
         Some("open_host_midi_editor")=>{
-            let (link,sink,full)={let mut state=state.borrow_mut();(state.link.clone(),state.sink.clone(),state.pending_full(id,false))};
+            // 这条命令不产生新的时间线快照，因此不需要 sink（其余 MIDI 命令会 enqueue）。
+            let (link,full)={let mut state=state.borrow_mut();(state.link.clone(),state.pending_full(id,false))};
             let outcome=(||->Result<HostReply,String>{
                 if full {return Err("native MIDI open request budget exceeded".into());}
                 let owner=link.owner()?;let document=owner.editor_document()?;let lease=link.authorize(&document)?;
