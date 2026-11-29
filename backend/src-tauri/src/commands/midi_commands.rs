@@ -1,0 +1,160 @@
+// 本文件由 commands.rs 门面按域迁出：命令包装保持逐字不变，
+// 具体实现仍在 commands/midi.rs。
+use super::*;
+use crate::state::AppState;
+use tauri::State;
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn get_midi_tracks(
+    state: State<'_, AppState>,
+    midi_path: String,
+    clipboard_guid: Option<String>,
+) -> serde_json::Value {
+    {
+        // 【panic 守卫】同步命令在 WebView IPC 线程内联执行：panic 越过
+        // Win32 消息循环的 FFI 边界 = abort 整个 App。拦成明确的失败值。
+        common::guard_command(
+            "get_midi_tracks",
+            serde_json::json!({ "ok": false, "error": "panic in command: get_midi_tracks" }),
+            || midi::get_midi_tracks(state.inner(), midi_path, clipboard_guid),
+        )
+    }
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn read_midi_clipboard_to_memory(state: State<'_, AppState>) -> serde_json::Value {
+    {
+        // 【panic 守卫】同步命令在 WebView IPC 线程内联执行：panic 越过
+        // Win32 消息循环的 FFI 边界 = abort 整个 App。拦成明确的失败值。
+        common::guard_command(
+            "read_midi_clipboard_to_memory",
+            serde_json::json!({ "ok": false, "error": "panic in command: read_midi_clipboard_to_memory" }),
+            || midi::read_midi_clipboard_to_memory(state.inner()),
+        )
+    }
+}
+
+/// 导入 MIDI 到参数线（pitch）。`selectionRanges` 为参数编辑器多选区：
+/// 音符对齐首段起点，且只写入落在任一段内的帧（断层保持原值）。
+#[tauri::command(rename_all = "camelCase")]
+pub fn import_midi_to_pitch(
+    state: State<'_, AppState>,
+    midi_path: String,
+    track_indices: Vec<usize>,
+    selection_ranges: Option<Vec<param_selection_window::SelectionFrameRange>>,
+    fill_gaps: Option<bool>,
+    note_bpm_mode: Option<String>,
+    specified_bpm: Option<f64>,
+    import_midi_bpm_as_project: Option<bool>,
+    clipboard_guid: Option<String>,
+    close_leading_gap: Option<bool>,
+) -> serde_json::Value {
+    {
+        // 【panic 守卫】同步命令在 WebView IPC 线程内联执行：panic 越过
+        // Win32 消息循环的 FFI 边界 = abort 整个 App。拦成明确的失败值。
+        common::guard_command(
+            "import_midi_to_pitch",
+            serde_json::json!({ "ok": false, "error": "panic in command: import_midi_to_pitch" }),
+            || {
+                midi::import_midi_to_pitch(
+                    state.inner(),
+                    midi_path,
+                    track_indices,
+                    selection_ranges,
+                    fill_gaps,
+                    note_bpm_mode,
+                    specified_bpm,
+                    import_midi_bpm_as_project,
+                    clipboard_guid,
+                    close_leading_gap,
+                )
+            },
+        )
+    }
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn import_midi_as_clip(
+    state: State<'_, AppState>,
+    midi_path: String,
+    track_indices: Vec<usize>,
+    track_id: Option<String>,
+    start_sec: f64,
+    fill_gaps: Option<bool>,
+    multi_track_merge: Option<bool>,
+    note_bpm_mode: Option<String>,
+    specified_bpm: Option<f64>,
+    import_midi_bpm_as_project: Option<bool>,
+    clipboard_guid: Option<String>,
+    close_leading_gap: Option<bool>,
+    import_midi_as_tempo_map: Option<bool>,
+    import_midi_tempo: Option<bool>,
+    import_midi_time_signature: Option<bool>,
+    import_midi_key_signature: Option<bool>,
+) -> crate::models::TimelineStatePayload {
+    {
+        // 【panic 守卫】同步命令在 WebView IPC 线程内联执行：panic 越过
+        // Win32 消息循环的 FFI 边界 = abort 整个 App。拦成明确的失败值。
+        common::guard_command(
+            "import_midi_as_clip",
+            common::timeline_error_payload("panic in command: import_midi_as_clip"),
+            || {
+                midi::import_midi_as_clip(
+                    state.inner(),
+                    midi_path,
+                    track_indices,
+                    track_id,
+                    start_sec,
+                    fill_gaps,
+                    multi_track_merge,
+                    note_bpm_mode,
+                    specified_bpm,
+                    import_midi_bpm_as_project,
+                    clipboard_guid,
+                    close_leading_gap,
+                    import_midi_as_tempo_map,
+                    import_midi_tempo,
+                    import_midi_time_signature,
+                    import_midi_key_signature,
+                )
+            },
+        )
+    }
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn replace_midi_clip_data(
+    state: State<'_, AppState>,
+    clip_id: String,
+    midi_path: String,
+    track_indices: Vec<usize>,
+    fill_gaps: Option<bool>,
+    note_bpm_mode: Option<String>,
+    specified_bpm: Option<f64>,
+    import_midi_bpm_as_project: Option<bool>,
+    clipboard_guid: Option<String>,
+    close_leading_gap: Option<bool>,
+) -> crate::models::TimelineStatePayload {
+    {
+        // 【panic 守卫】同步命令在 WebView IPC 线程内联执行：panic 越过
+        // Win32 消息循环的 FFI 边界 = abort 整个 App。拦成明确的失败值。
+        common::guard_command(
+            "replace_midi_clip_data",
+            common::timeline_error_payload("panic in command: replace_midi_clip_data"),
+            || {
+                midi::replace_midi_clip_data(
+                    state.inner(),
+                    clip_id,
+                    midi_path,
+                    track_indices,
+                    fill_gaps,
+                    note_bpm_mode,
+                    specified_bpm,
+                    import_midi_bpm_as_project,
+                    clipboard_guid,
+                    close_leading_gap,
+                )
+            },
+        )
+    }
+}
