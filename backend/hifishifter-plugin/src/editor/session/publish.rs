@@ -1,0 +1,521 @@
+//! `EditorSession` 的 **出站发布域命令**：UI 时间线/播放头/应用状态的出站投递、
+//! 显示波形保留。
+//!
+//! 【为什么单独一个文件】出站桥的预算/去重/最新者胜语义集中在这一层。
+//! 方法自 `session.rs` 的巨型 `impl` 块机械搬家而来 —— 会话语义不动。
+
+use super::*;
+impl EditorSession {
+    pub(in crate::editor) fn ui_clip_id(&self, native: &str) -> String {
+        format!("{}{native}", self.namespace)
+    }
+
+    pub(in crate::editor) fn param_block_view_payload(&self, root: &str) -> Result<Value, String> {
+        // 【锁序】先取时间线快照并释放，再读文档编辑集；绝不在持时间线锁时取 edits。
+        let timeline = self.timeline.lock_or_recover().clone();
+        if !timeline.tracks.iter().any(|track| track.id == root) {
+            return Err("unknown root parameter line".into());
+        }
+        let native = root.strip_prefix(&self.namespace).unwrap_or(root);
+        let edits = if let Some(document) = self.document() {
+            document
+                .edits
+                .lock_or_recover()
+                .param_block_edits
+                .get(native)
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            timeline
+                .params_by_root_track
+                .get(root)
+                .map(|params| params.param_block_edits.clone())
+                .unwrap_or_default()
+        };
+        let view = hifishifter_kernel::param_blocks::compose_param_block_view(
+            &timeline,
+            root,
+            &edits,
+            timeline.frame_period_ms(),
+        )?;
+        Ok(json!({
+            "ok": true,
+            "editRevision": view.edit_revision,
+            "layoutKey": view.layout_key,
+            "framePeriodMs": view.frame_period_ms,
+            "blocks": view.blocks,
+            "orphanCount": view.orphan_count,
+            "analysisPending": view.analysis_pending,
+            "curveRevision": self.authority_revision(),
+            "edits": edits,
+        }))
+    }
+
+    /// 重建并发布 GUI 线程可读的片段索引。
+    ///
+    /// 【调用点】凡是"时间线内容可能变了"的发布点。多调一次只是重建一份几百字节的
+    /// 索引；漏调一次的表现是"关闭间隙算错位 / 改名说不是 active take"。
+    pub(super) fn publish_ui_clips(&self, timeline: &hifishifter_kernel::state::TimelineState) {
+        let clips = timeline
+            .clips
+            .iter()
+            .map(|clip| UiClip {
+                id: clip.id.clone(),
+                track_id: clip.track_id.clone(),
+                start_sec: clip.start_sec,
+                length_sec: clip.length_sec,
+                active_take_id: clip.active_take_id.clone(),
+            })
+            .collect::<Vec<_>>();
+        *self.ui_clips.lock_or_recover() = Arc::new(clips);
+    }
+
+    /// GUI 线程可读的片段索引快照（**不会等待投影**）。
+    pub(crate) fn ui_clips(&self) -> Arc<Vec<UiClip>> {
+        self.ui_clips.lock_or_recover().clone()
+    }
+
+    /// 把文档合成出来的显示数组装进本会话的时间线（**只读**，不提交任何编辑）。
+    pub(super) fn refresh_display_from_document(&self) {
+        let Some(document) = self.document() else {
+            return;
+        };
+        let Ok(view) = document.workspace_view() else {
+            return;
+        };
+        {
+            let mut timeline = self.timeline.lock_or_recover();
+            self.install_document_params(&mut timeline, view.params.as_ref());
+        }
+        // 【票据必须一起前进】这份视图就是"编辑器此刻读到的"那一份；不同步
+        // `loaded`，下一次提交的差分基线就落后一代（把宿主几何差异当成用户改动），
+        // 而渲染入口也会拿到过期的 edit/model/scope。
+        if let Ok(versions) = document.editor_versions() {
+            let mut loaded = self.loaded.lock_or_recover();
+            if loaded.initialized {
+                loaded.edit = versions.0;
+                loaded.model = versions.1;
+                loaded.scope = versions.2;
+                loaded.view = Some(view);
+            }
+        }
+        self.publish_timeline_derived();
+    }
+
+    /// 派生发布：只让 GUI / 渲染看到新数组，**绝不**把它当成用户编辑提交。
+    ///
+    /// 【为什么只有**真的变了**才推进版本】本函数会被渲染入口在每一轮
+    /// `complete_cached_analysis` 里调用；而 Capture 的渲染版本闸读
+    /// `timeline_revision`。若在这里无条件推进，一次渲染刚结束就又把版本推高一格，
+    /// 下一轮准备立刻判定"输入变了"并重渲染 —— 自激循环，状态栏会永远显示「渲染中」。
+    /// 内容没变时连 `revision_bumps_publish` 也不该涨：它存在的意义正是把这种
+    /// "内部路径每轮都在推进版本"从健康状态里区分出来（见 `log_revision_bumps`）。
+    pub(super) fn publish_timeline_derived(&self) {
+        let (clip_count, mut fingerprint) = {
+            use std::hash::{Hash, Hasher};
+            let timeline = self.timeline.lock_or_recover();
+            let mut audio = std::collections::hash_map::DefaultHasher::new();
+            // 【为什么用渲染指纹而不是 GUI 指纹】这一份指纹的唯一读者是"要不要重渲染"，
+            // 而渲染输入是曲线本身，不含分析键。键的 presence 位与键字符串此前都进了
+            // 这份哈希：一次 INVALIDATE（键清空又立即被缓存组装填回**同样的曲线**）或
+            // 一次重载清键，都会让指纹推进 ⇒ 版本闸永远追不上 ⇒ 每次播放/重载都排一轮
+            // 输出逐位相同的真渲染（REAPER 23:40:34 与 VEGAS 23:43:56~23:44:30 实测，
+            // 后者 30 秒 15 轮 mixdown）。曲线内容变化仍会推进 —— 真重算不漏。
+            hifishifter_kernel::state::timeline_render_fingerprint(&timeline).hash(&mut audio);
+            // Baseline completion can affect audio even when an explicit pitch
+            // edit stays unchanged, including Capture's derived dynamics.
+            // `pitch_assembly_partial` 保留：它标记"组装还没收口"，此刻的曲线不是成品。
+            let mut roots: Vec<_> = timeline.params_by_root_track.iter().collect();
+            roots.sort_by_key(|(root, _)| *root);
+            for (root, params) in roots {
+                root.hash(&mut audio);
+                params.pitch_assembly_partial.hash(&mut audio);
+            }
+            self.publish_ui_clips(&timeline);
+            (timeline.clips.len(), audio.finish())
+        };
+        self.clip_count.store(clip_count as u64, Ordering::Release);
+        if let Some(document) = self.document() {
+            fingerprint ^= document
+                .editor_audio_revision
+                .load(Ordering::Acquire)
+                .rotate_left(31);
+        }
+        let changed = {
+            let mut previous = self.derived_audio_fingerprint.lock_or_recover();
+            if *previous == Some(fingerprint) {
+                false
+            } else {
+                *previous = Some(fingerprint);
+                true
+            }
+        };
+        if changed {
+            self.revision_bumps_publish.fetch_add(1, Ordering::Relaxed);
+            self.timeline_revision.fetch_add(1, Ordering::AcqRel);
+            self.render_requested.store(true, Ordering::Release);
+        }
+        self.notify_timeline();
+    }
+
+    /// 清单结构与普通fade独立同步；ARA未ready时也通知新增/删除，不清空曲线、选择或历史。
+    /// `adopt_view` 只在 `refresh_host` 这条路径上为真：那里补丁之后需要立刻换一份
+    /// 基线。`ensure_loaded` 内部那次调用传 false —— 它的末尾会用快照自己的视图覆盖，
+    /// 重复取一次只是白做一次投影。
+    pub(in crate::editor) fn refresh_ui_geometry(
+        &self,
+        document: &DocumentSession,
+        adopt_view: bool,
+    ) {
+        let version = document.ui_geometry_revision.load(Ordering::Acquire);
+        let presentation = document.presentation_revision.load(Ordering::Acquire);
+        // 【两个代次都要比】几何没变而内容变了（装配发布 / 源状态变化 / 宿主写回后的
+        // fade 投影）恰恰是本轮要修的那一类：只看几何会让它永远等不到重画。
+        if version == self.ui_geometry_version.load(Ordering::Acquire)
+            && presentation == self.ui_presentation_version.load(Ordering::Acquire)
+        {
+            return;
+        }
+        // 先冻结可用fade，再合并清单；只确认开始时的代次，期间的新变化留到下一轮。
+        let fades = document.ui_fade_projection().ok();
+        let reverse_paths = self.loaded.lock_or_recover().reverse_paths.clone();
+        // 这一轮淡变发布的读数（在时间线作用域里算，出了作用域再写日志）。
+        let mut fade_readout: Option<FadeReadout> = None;
+        {
+            let mut timeline = self.timeline.lock_or_recover();
+            self.retain_display_waveforms(&mut timeline, false);
+            document.present_host_inventory(&mut timeline, &self.namespace);
+            document.present_private_groups(&mut timeline, &self.namespace);
+            // 与 `ensure_loaded` 同一条不变量：清单之后必须补一次事实投影，
+            // 否则增量刷新会把已经复原的正向窗口重新打回镜像。
+            document.project_host_take_facts_locked(&mut timeline);
+            Self::restore_materialized_source_paths(&mut timeline, &reverse_paths);
+            self.retain_display_waveforms(&mut timeline, true);
+            // 【补丁，不是替换】见 `FadeProjection`：只有这一轮宿主几何真的说得出来的
+            // clip 在补丁里。不在里面的 clip **保持清单刚写下的宿主真值** —— 此前这里
+            // 是「整份工作区时间线覆盖上来」，而那份时间线的淡变值在装配重跑之后是 0，
+            // 于是宿主几何缓存一失效（一次装配发布就会让它失效），**所有** clip 的淡变
+            // 包络同时闪回 0 长度。
+            //
+            // 【为什么不再顺手抄 muted / gain / take.gain】`present_host_inventory` 上面
+            // 已经按同一个 `UiItem` 写过 muted 与 gain；而 `take.gain = clip.gain` 那一行
+            // 违反 `decorate_item_gain` 的契约（take 增益是**另一个旋钮**，不该被 item
+            // 增益顶替）。淡变补丁只做它自己那件事。
+            if let Some(projection) = fades {
+                crate::editor::workspace::apply_fade_projection(
+                    &mut timeline,
+                    &projection,
+                    &self.namespace,
+                );
+                fade_readout = Some(Self::fade_readout(&timeline, &projection));
+            }
+            self.publish_duration(timeline.project_sec);
+            self.publish_ui_clips(&timeline);
+        }
+        // 【读数必须在释放时间线之后写】`emit_limited_key` 自己有一把锁，而这里已经
+        // 踩过一次「在时间线作用域里再取一把锁」的亏（见 `sync` 的模块文档）。
+        if let Some(readout) = fade_readout {
+            Self::emit_fade_readout(readout);
+        }
+        // 宿主清单已经换成这一轮几何：先做一次参数几何事务，再读派生视图。
+        // 失败时不推进版本，下一轮重试同一 delta。
+        if let Err(error) = document.reconcile_parameter_geometry() {
+            // 【为什么必须限流】这条路径由 20 ms 的视图定时器驱动，而"工作区轨道身份
+            // 还没长成"会连续成立几百毫秒到几秒。逐轮 `warn!` 在一份现场日志里留下过
+            // 3493 行同一条消息 —— 它把真正有用的那几行淹掉了，而它要表达的信息只是
+            // "还在等，还没好"。改成按 key 限流之后，同一个窗口内只出现一条，并在下一条
+            // 真的写出去时带上"期间被压掉了多少条"的计数（见 `emit_limited_key`）。
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "ara.geometry.deferred",
+                format_args!("[ara] parameter geometry deferred: {error}"),
+            );
+            return;
+        }
+        // 【版本号必须在 adopt **成功之后**才推进】否则一次失败的 adopt 会把
+        // `ui_geometry_version` 推到最新，之后每轮都早退 —— 会话永久停在旧数组上，
+        // 用户看到的就是"切屏回来参数线回退"。
+        // 清单与完整加载都会重建 Takes，必须用同一个恢复入口。
+        {
+            let edits = document.edits.lock_or_recover();
+            let mut timeline = self.timeline.lock_or_recover();
+            self.restore_take_syllables(&edits, &mut timeline);
+        }
+        let mut adopted = !adopt_view;
+        // 【take 事实也是几何】清单改写了 clip 的方向 / Loop / 窗口 ⇒ 图集几何变了 ⇒
+        // 视图（`edits.params`）必须重建，基线必须跟着换。否则下一次提交会拿
+        // "旧方向下的数组"当基线 —— 那正是"改完倒放再改参数，线整体错位"的形状。
+        if adopt_view {
+            if let (Ok(view), Ok(versions)) =
+                (document.workspace_view(), document.editor_versions())
+            {
+                let initialized = {
+                    let mut loaded = self.loaded.lock_or_recover();
+                    let initialized = loaded.initialized;
+                    if initialized {
+                        loaded.view = Some(view.clone());
+                        loaded.edit = versions.0;
+                        loaded.model = versions.1;
+                        loaded.scope = versions.2;
+                    }
+                    initialized
+                };
+                if initialized {
+                    // 【写点 B 的实体】视图重建了，就必须落到 **GUI 读的那份数组** 上。
+                    //
+                    // 少这一句，"移动 item" 只会把 clip 挪走、把曲线留在原地（用户
+                    // 报的"参数线不跟随"）；而"分割"因为推进了 edit/scope、走了
+                    // 整份重载，看起来又是对的 —— 两条路径在这里分叉。
+                    let roots = {
+                        let mut timeline = self.timeline.lock_or_recover();
+                        // 视图里的参数**就是**这一轮的完整显示（基线 + 编辑），
+                        // 因此整份装上即可 —— 但必须映射 id 空间（见 `install_document_params`）。
+                        self.install_document_params(&mut timeline, view.params.as_ref());
+                        timeline.params_by_root_track.len()
+                    };
+                    adopted = true;
+                    hifishifter_kernel::log_limiter::emit_limited_key(
+                        log::Level::Warn,
+                        "ara.projection",
+                        format_args!(
+                            "[ara] projection epoch={} roots={roots}",
+                            self.ui_geometry_version.load(Ordering::Acquire)
+                        ),
+                    );
+                }
+            }
+        }
+        if adopted {
+            // 与 `ui_geometry_version` 同一条纪律：**投影成功之后**才推进，失败留给下一轮。
+            // 这里重新读一次呈现代次而不是用函数开头那个快照：投影期间到来的新一代必须
+            // 留到下一轮（否则那一代会被静默吞掉，界面上永远差一次更新）。
+            self.ui_geometry_version.store(version, Ordering::Release);
+            self.ui_presentation_version
+                .store(presentation, Ordering::Release);
+        }
+        self.notify_timeline();
+    }
+
+    /// mute只撤销播放分配，不撤销已经生成的显示波形；take更换/真实删除不沿旧缓存猜。
+    pub(super) fn retain_display_waveforms(&self, timeline: &mut TimelineState, restore: bool) {
+        let Some(document) = self.document() else {
+            return;
+        };
+        let tracks = document.ui_tracks.lock_or_recover();
+        let mut cache = self.display_waveforms.lock_or_recover();
+        let actual = tracks
+            .values()
+            .flat_map(|track| &track.items)
+            .map(|item| {
+                (
+                    format!("{}ara-item-{}", self.namespace, item.geometry.item_id),
+                    item.geometry.take_id.clone(),
+                )
+            })
+            .collect::<HashMap<_, _>>();
+        cache.retain(|id, (take, _)| actual.get(id) == Some(take));
+        for clip in &mut timeline.clips {
+            let Some(take) = actual.get(&clip.id) else {
+                continue;
+            };
+            if !restore && clip.source_path.is_some() {
+                cache.insert(clip.id.clone(), (take.clone(), clip.clone()));
+            }
+            // 【T-C3：任何"这一轮丢了源"的 clip 都复用上一份显示波形，不再只限 mute】
+            //
+            // 【为什么】占位（"等待宿主提供音频"）与"波形稍旧"是两个量级完全不同的
+            // 体验：前者让用户以为片段坏了，后者只是一次短暂的内容过期。缓存键含
+            // take GUID（见上面的 `retain`），所以换了 take 绝不会复用旧波形。
+            // 物化出来的文件是**内容哈希**命名的，旧路径指向的是上一版内容，不会错位。
+            if restore && clip.source_path.is_none() {
+                if let Some((_, old)) = cache.get(&clip.id) {
+                    clip.source_path = old.source_path.clone();
+                    clip.duration_sec = old.duration_sec;
+                    clip.duration_frames = old.duration_frames;
+                    clip.source_sample_rate = old.source_sample_rate;
+                    clip.source_channels = old.source_channels;
+                    clip.waveform_preview = old.waveform_preview.clone();
+                    for current in &mut clip.takes {
+                        current.source_path = old.source_path.clone();
+                        current.duration_sec = old.duration_sec;
+                        current.duration_frames = old.duration_frames;
+                        current.source_sample_rate = old.source_sample_rate;
+                        current.source_channels = old.source_channels;
+                        current.waveform_preview = old.waveform_preview.clone();
+                    }
+                }
+            }
+        }
+    }
+
+    /// 本会话的宿主时钟：ARA 形态是文档的，Capture 形态是 owner 自己的。
+    ///
+    /// 【为什么必须有这一条】`transport()` 与 `playback_state()` 此前只读**文档**时钟，
+    /// 而 Capture 形态没有文档 —— 于是两者恒定返回 `(0, false)`：插件 UI 的播放光标
+    /// 钉在 0，且永远认为宿主没在播放。而宿主位置其实一直写着（`observe_transport` 在
+    /// **每个音频块**上写 owner 的时钟），只是没有任何一条命令去读它。
+    ///
+    /// 【为什么 owner 的时钟在这里就一定有值】它由 `setupProcessing` 装载
+    /// （见 `ExtensionOwner::arm_capture_rendering` 的调用点），而那是宿主在任何
+    /// `process` 之前的确定性时刻 —— 与窗口开没开无关。
+    /// 把工程时长同时写进本地原子与宿主时钟。
+    ///
+    /// 【为什么两处都要】`playback_state`（轮询）读本地那个；推送载荷由 GUI 线程直接从
+    /// 时钟构造，它读不到会话 —— 而两条通道的载荷必须**同形**，否则前端 reducer 就会
+    /// 为同一份语义写两套实现（那正是推送通道"缺 `ok` 就整条死掉"的成因）。
+    pub(super) fn publish_duration(&self, seconds: f64) {
+        self.project_duration
+            .store(seconds.to_bits(), Ordering::Release);
+        if let Some(clock) = self.host_clock() {
+            clock.publish_duration(seconds);
+        }
+    }
+
+    /// 只读宿主原子时钟；重合成阻塞actor时UI仍取得新鲜播放态，不借编辑timeline锁。
+    ///
+    /// 【为什么载荷要带 `position_source`】"位置是 0"有四种含义（见 `Provenance`），
+    /// 而界面上它们都画成同一条竖线。把来源与年龄一起交出去之后，下一次现场不必再
+    /// 从"光标不动"反推是宿主没给、还是我们没读。
+    pub(in crate::editor) fn playback_state(&self) -> Value {
+        let clock = self.host_clock();
+        let view = clock.as_ref().map(|clock| clock.read_view());
+        let (position, playing) =
+            view.map_or((0., false), |view| (view.position_sec, view.playing));
+        self.note_playhead_sample(playing);
+        self.note_transport_stall(position, playing);
+        let mut payload = json!({"ok":true,"is_playing":playing,"waiting_for_render":false,
+            "target":if playing {Some("synthesized")} else {None},"base_sec":0.,
+            "position_sec":position,"duration_sec":f64::from_bits(self.project_duration.load(Ordering::Acquire)),
+            // 【为什么如实报而不是恒真】这个字段的语义是"上面那个位置来自宿主"。
+            // Capture 形态下时钟来自 owner（同样是宿主写入的），因此也为真；
+            // 两条都没有时它是假 —— 前端据此知道那个 0 不是"宿主在 0"。
+            "host_authoritative":clock.is_some()});
+        if let Some(view) = view {
+            payload["position_source"] = json!(view.provenance.as_str());
+            payload["position_age_ms"] = json!(view.age_ms);
+            payload["seek_pending"] = json!(view.seek_pending);
+            // 【两条通道共用同一个乱序判据】推送与轮询是同一份语义的两个来源；
+            // 只有轮询带序号时，晚到的推送仍然能把光标拽回去。
+            payload["sample_seq"] = json!(view.sample_seq);
+        }
+        payload
+    }
+
+    pub(in crate::editor) fn emit(&self, event: &str, payload: Value) {
+        let document = self.document();
+        let views = {
+            // 【只筛不删】删除一条视图是 `revoke_closed_views` / `close` 的职责 ——
+            // 它们删除时**同时关掉回信口**。这里顺手删掉的旧写法有两个后果：视图被
+            // 静默丢弃（前端永远等一条不会来的回复，而 `enqueue`/`response` 都以为
+            // 它还活着），以及"组件 stop 同步撤销"这条契约时对时错（actor 的一次
+            // `emit` 与 stop 撞上就赢）。发通知的路径不该改动会话状态。
+            self.views
+                .lock_or_recover()
+                .values()
+                .filter(|view| {
+                    !view.sink.closed.load(Ordering::Acquire)
+                        && view.route_is_live(document.as_ref())
+                })
+                .map(|view| view.sink.clone())
+                .collect::<Vec<_>>()
+        };
+        for sink in views {
+            sink.event(json!({"version":1,"viewId":sink.view_id,"event":event,"payload":payload}));
+        }
+    }
+
+    /// 复用原GUI已订阅的刷新事件；共享选轨/曲线变化让所有视图重取同一个权威payload。
+    ///
+    /// 【内容没变就不通知】判据是 [`Self::published_fingerprint`]：只要用户能看出
+    /// 区别的量没变，前端手上那份就是最新的 —— 再让它取一次只会多造一棵对象图。
+    /// 这条判据是"通知 → 前端重取 → 重取推动上游 → 再通知"那个环的**唯一**出口。
+    pub(in crate::editor) fn mark_metadata_dirty(&self) {
+        // 见 `timeline_revision` 的字段说明：它是"编辑 ∪ 发布"的并集。
+        self.timeline_revision.fetch_add(1, Ordering::AcqRel);
+        let views = self.views.lock_or_recover();
+        for view in views.values() {
+            if let Some((link, _)) = &view.route {
+                link.mark_dirty();
+            }
+        }
+    }
+
+    pub(in crate::editor) fn notify_timeline(&self) -> bool {
+        let fingerprint = self.published_fingerprint();
+        {
+            let mut last = self.notified_fingerprint.lock_or_recover();
+            if *last == Some(fingerprint) {
+                return false;
+            }
+            *last = Some(fingerprint);
+        }
+        self.host_version.fetch_add(1, Ordering::AcqRel);
+        self.emit(
+            "plugin_host_changed",
+            json!({"version":self.host_version.load(Ordering::Acquire)}),
+        );
+        true
+    }
+
+    pub(super) fn emit_state(&self) {
+        let state = self.state();
+        // 【顺序：先存缓存、再投递事件】事件投递可能失败（队列满 / 视图已关），
+        // 而缓存是状态栏 250 ms 轮询的唯一读源 —— 它必须总是有值可答。
+        self.store_apply_state(&state);
+        self.emit("plugin_apply_state", state);
+    }
+
+    /// 立刻重算一次状态并放进缓存（构造、命令收尾、渲染阶段变化时调用）。
+    pub(crate) fn publish_apply_state(&self) {
+        let state = self.state();
+        self.store_apply_state(&state);
+    }
+
+    /// 把一份算好的状态放进叶子缓存。
+    fn store_apply_state(&self, state: &Value) {
+        let mut cache = self
+            .apply_cache
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
+        *cache = Some(std::sync::Arc::new(state.clone()));
+    }
+
+    /// 状态快照的**无锁**读源（GUI 线程用）。
+    ///
+    /// 【为什么是 "没有就答 busy" 而不是 "没有就现算"】现算就是回到 `state()`，
+    /// 也就是回到那组会与编辑命令互锁的时间线/文档锁。宁可让前端多等一拍（它本来
+    /// 就 250 ms 轮询一次），也不要在 GUI 线程上制造一次 ABBA。
+    pub(crate) fn apply_state(&self) -> Value {
+        let cached = self
+            .apply_cache
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        match cached {
+            Some(state) => (*state).clone(),
+            None => Self::busy_apply_state(),
+        }
+    }
+
+    /// "状态还没算出来"的同形载荷。
+    ///
+    /// 【为什么它是 `busy` 而不是一个错误】一个刚插上、还没有任何命令跑过的
+    /// 会话**不是**故障。把它答成 Err，状态栏就会画一条红条
+    /// （`尚未应用：BackendInvokeError: ...`），而用户什么都没做错。
+    /// 同形载荷让前端不需要任何特判：它只多认一个 `busy` 位。
+    pub(crate) fn busy_apply_state() -> Value {
+        json!({
+            "mode": "ara",
+            "generation": 0,
+            "applied_generation": 0,
+            "pending": false,
+            "analysis_pending": false,
+            "rendering_active": false,
+            "host_version": 0,
+            "error": Value::Null,
+            "connected": true,
+            "ready": false,
+            "busy": true,
+        })
+    }
+}
