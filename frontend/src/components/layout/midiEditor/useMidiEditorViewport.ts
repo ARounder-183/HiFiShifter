@@ -273,6 +273,32 @@ export function useMidiEditorViewport(args: MidiEditorViewportArgs): MidiEditorV
         [notify, syncLayers],
     );
 
+    /**
+     * 视口尺寸的唯一来源：**滚动容器自己**。
+     *
+     * 【为什么不是量画布】画布的 CSS 尺寸由 `canvasWidthPx` / `canvasHeightPx` 决定，
+     * 而那两个值又来自量测结果 —— 量画布是**循环定义**：初值 0 ⇒ 画布塌成 0 ⇒ 报回
+     * 1×1 ⇒ 永远 1×1。实测症状就是"卷帘一片空白、只有琴键列与力度 lane 正常"。
+     * 参数编辑器量的是 scroller（`clientWidth/Height`），这里照抄同一口径。
+     *
+     * 【为什么用 clientWidth 而不是 getBoundingClientRect】整数 CSS 宽同时是 sticky
+     * 包裹层的 `width`；分数宽会让包裹层与画布落在不同的亚像素相位上，边缘露缝
+     * （同 `usePianoRollPanelModel` 的注释）。
+     *
+     * 【为什么放在 hook 里而不是画布里】尺寸是**视口**的属性，不是某一块画布的。
+     * 画布随 lane / 标尺变化而变，用它当尺子会把"布局变了"误当成"视口变了"。
+     */
+    React.useLayoutEffect(() => {
+        const scroller = scrollerRef.current;
+        if (!scroller) return;
+        const measure = () => reportCanvasSize(scroller.clientWidth, scroller.clientHeight);
+        measure();
+        if (typeof ResizeObserver === "undefined") return;
+        const observer = new ResizeObserver(measure);
+        observer.observe(scroller);
+        return () => observer.disconnect();
+    }, [reportCanvasSize, scrollerRef]);
+
     /** 横向缩放，锚定指针下的时间。 */
     const zoomBy = React.useCallback(
         (factor: number, anchorClientX?: number | null) => {

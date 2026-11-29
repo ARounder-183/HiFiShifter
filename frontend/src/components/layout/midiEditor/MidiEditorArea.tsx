@@ -36,7 +36,6 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
         viewportApi,
         readViewport,
         subscribePaint,
-        reportCanvasSize,
         draftRef,
         marqueeRef,
         snapGuideRef,
@@ -134,8 +133,14 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
 
     return (
         <Flex className="relative min-h-0 flex-1 overflow-hidden">
-            {/* 左列：角框 + 琴键 + lane 标签 */}
-            <Flex direction="column" className="shrink-0">
+            {/* 左列：角框 + 琴键 + lane 标签。
+                底部预留自绘横向滚动条那一行 —— 不预留的话琴键列会比卷帘高 8px，
+                它下面的 lane 标签也跟着低 8px，"两个面板同构"当场破功。 */}
+            <Flex
+                direction="column"
+                className="shrink-0"
+                style={{ paddingBottom: PARAM_EDITOR_BOTTOM_BAR_PX }}
+            >
                 <Box
                     className="bg-qt-window border-b border-r border-qt-border"
                     style={{ width: AXIS_W, height: rulerHeight }}
@@ -160,8 +165,12 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                 ) : null}
             </Flex>
 
-            {/* 右列：标尺 + 卷帘 + lane + 滚动条 */}
-            <Flex direction="column" className="min-w-0 flex-1 select-none">
+            {/* 右列：标尺 + 卷帘 + lane（滚动条是**外层**的绝对定位浮层，见下） */}
+            <Flex
+                direction="column"
+                className="min-w-0 flex-1 select-none"
+                style={{ paddingBottom: PARAM_EDITOR_BOTTOM_BAR_PX }}
+            >
                 <div className="relative shrink-0">
                     <TimeRuler
                         scrollLeft={viewportApi.viewport.scrollLeftPx}
@@ -240,7 +249,6 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                                     data={canvasData}
                                     readViewport={readViewport}
                                     subscribePaint={subscribePaint}
-                                    reportCanvasSize={reportCanvasSize}
                                     onPointerDown={onCanvasPointerDown}
                                     onDoubleClick={onCanvasDoubleClick}
                                     onContextMenu={onCanvasContextMenu}
@@ -284,7 +292,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                         ref={viewportApi.vScrollbarTrackRef}
                         data-hs-scrollbar="1"
                         className="absolute right-0 top-0 z-20 w-2 cursor-default"
-                        style={{ bottom: 0 }}
+                        style={{ bottom: PARAM_EDITOR_BOTTOM_BAR_PX }}
                     >
                         <div
                             ref={viewportApi.vScrollbarThumbRef}
@@ -302,21 +310,28 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                         <MidiEditorLane model={model} />
                     </div>
                 ) : null}
-
-                {/* 水平滚动条（独占最后一行，与参数编辑器同一个契约） */}
-                <div
-                    ref={viewportApi.hScrollbarTrackRef}
-                    data-hs-scrollbar="1"
-                    className="relative z-20 w-full shrink-0 cursor-default"
-                    style={{ height: PARAM_EDITOR_BOTTOM_BAR_PX }}
-                >
-                    <div
-                        ref={viewportApi.hScrollbarThumbRef}
-                        data-hs-scrollbar="1"
-                        className="absolute top-0 h-full cursor-grab rounded-full bg-(--qt-scrollbar-thumb)"
-                    />
-                </div>
             </Flex>
+
+            {/*
+             * 水平滚动条：**整块区域的绝对定位浮层**，横跨琴键列与卷帘列。
+             *
+             * 【为什么不是右列里的一个 flex 子项】那样只有右列让出 8px，左列（角框 +
+             * 琴键 + lane 标签）仍占满高度 —— 实测琴键列比卷帘高 8px，lane 标签比
+             * 卷帘的 lane 低 8px。参数编辑器的做法正是"两列都 padding-bottom，条浮在
+             * 上面"，这里照抄，两个面板的底部契约因此一致。
+             */}
+            <div
+                ref={viewportApi.hScrollbarTrackRef}
+                data-hs-scrollbar="1"
+                className="absolute bottom-0 left-0 right-0 z-20 cursor-default"
+                style={{ height: PARAM_EDITOR_BOTTOM_BAR_PX }}
+            >
+                <div
+                    ref={viewportApi.hScrollbarThumbRef}
+                    data-hs-scrollbar="1"
+                    className="absolute top-0 h-full cursor-grab rounded-full bg-(--qt-scrollbar-thumb)"
+                />
+            </div>
         </Flex>
     );
 }

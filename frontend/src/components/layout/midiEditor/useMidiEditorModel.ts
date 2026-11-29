@@ -311,6 +311,20 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     });
     const { readViewport, reportCanvasSize, subscribe } = viewportApi;
 
+    /**
+     * 视口 API 的**最新值**（命令式访问用）。
+     *
+     * 【为什么不能把 `viewportApi` 放进 effect 的依赖】`useMidiEditorViewport` 每次
+     * 渲染都返回一个新的对象字面量（成员都是稳定的 `useCallback`，但**袋子本身**
+     * 每次都是新的）。把它写进依赖等于"每次渲染都变"：`loadSnapshot` 与"跟随播放头"
+     * 两个 effect 会因此每渲染后重跑一次，各自 setState，再渲染 —— 浏览器里报
+     * `Maximum update depth exceeded`，面板尺寸停在 1×1。
+     *
+     * 依赖只写**值**（clipId / takeId / playheadSec…），需要命令式调用时读这个 ref。
+     */
+    const viewportRef = React.useRef(viewportApi);
+    viewportRef.current = viewportApi;
+
     const colors = React.useMemo(() => resolveMidiEditorColors(isDark), [isDark]);
     /** 标尺的时间格式上下文（与时间轴/参数编辑器同一份形状）。 */
     const timeContext = React.useMemo<TimeFormatContext>(
@@ -403,13 +417,13 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 pitches.length === 0
                     ? 60
                     : [...pitches].sort((a, b) => a - b)[Math.floor(pitches.length / 2)]!;
-            viewportApi.centerOnPitch(center);
+            viewportRef.current.centerOnPitch(center);
         } catch (cause) {
             setError(String(cause));
         } finally {
             setLoading(false);
         }
-    }, [applySnapshot, clipId, isMidiClip, takeId, viewportApi]);
+    }, [applySnapshot, clipId, isMidiClip, takeId]);
 
     React.useEffect(() => {
         void loadSnapshot();
@@ -825,23 +839,23 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     }, [clip]);
 
     const zoomToFit = React.useCallback(() => {
-        viewportApi.zoomToRange(0, lengthSec);
+        viewportRef.current.zoomToRange(0, lengthSec);
         const pitches = notesRef.current.map((note) => note.note);
         if (pitches.length > 0) {
-            viewportApi.zoomToPitchRange(Math.min(...pitches), Math.max(...pitches));
+            viewportRef.current.zoomToPitchRange(Math.min(...pitches), Math.max(...pitches));
         }
-    }, [lengthSec, viewportApi]);
+    }, [lengthSec]);
 
     const zoomToSelection = React.useCallback(() => {
         const indices = selectedIndices();
         const base = notesRef.current;
         const picked = indices.map((index) => base[index]).filter(Boolean) as MidiNote[];
         if (picked.length === 0) return;
-        viewportApi.zoomToRange(
+        viewportRef.current.zoomToRange(
             Math.min(...picked.map((note) => note.startSec)),
             Math.max(...picked.map((note) => note.endSec)),
         );
-    }, [selectedIndices, viewportApi]);
+    }, [selectedIndices]);
 
     /** 命令入口（菜单 / 快捷键 / 工具条溢出共用）。 */
     const runCommand = React.useCallback(
@@ -932,10 +946,10 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                     setDialogs((previous) => ({ ...previous, inspector: true }));
                     return;
                 case "zoomIn":
-                    viewportApi.zoomBy(1.25);
+                    viewportRef.current.zoomBy(1.25);
                     return;
                 case "zoomOut":
-                    viewportApi.zoomBy(1 / 1.25);
+                    viewportRef.current.zoomBy(1 / 1.25);
                     return;
                 case "zoomToFit":
                     zoomToFit();
@@ -1046,7 +1060,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             takeId,
             timelineSnap.showMidiNotesInParamEditor,
             toggleMuteSelected,
-            viewportApi,
             zoomToFit,
             zoomToSelection,
             noteClipboard,
@@ -1601,8 +1614,8 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         if (!followPlayhead || !clip) return;
         const source = projectToSource(clip, playheadSec);
         if (source == null) return;
-        viewportApi.followPlayhead(source);
-    }, [clip, followPlayhead, playheadSec, viewportApi]);
+        viewportRef.current.followPlayhead(source);
+    }, [clip, followPlayhead, playheadSec]);
 
     // ── 快捷键列 ────────────────────────────────────────────────────
     const shortcutLabels = React.useMemo<MidiMenuShortcuts>(() => {

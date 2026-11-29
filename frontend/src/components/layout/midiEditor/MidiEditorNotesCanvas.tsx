@@ -79,7 +79,6 @@ export function MidiEditorNotesCanvas({
     data,
     readViewport,
     subscribePaint,
-    reportCanvasSize,
     onPointerDown,
     onDoubleClick,
     onContextMenu,
@@ -87,7 +86,6 @@ export function MidiEditorNotesCanvas({
     data: MidiNotesCanvasData;
     readViewport: () => MidiViewport;
     subscribePaint: (listener: () => void) => () => void;
-    reportCanvasSize: (widthPx: number, heightPx: number) => void;
     onPointerDown: (event: React.PointerEvent<HTMLCanvasElement>) => void;
     onDoubleClick: (event: React.MouseEvent<HTMLCanvasElement>) => void;
     onContextMenu: (event: React.MouseEvent<HTMLCanvasElement>) => void;
@@ -307,27 +305,18 @@ export function MidiEditorNotesCanvas({
         }
     }, [readViewport]);
 
-    // 上报尺寸（视口投影依赖它），并在每次提交后重绘。
+    /*
+     * 每次提交后重绘。
+     *
+     * 【为什么不在这里上报尺寸】画布的 CSS 尺寸由视口尺寸决定，视口尺寸又来自
+     * 量测 —— 量画布是循环定义（初值 0 ⇒ 画布 0 ⇒ 报回 1×1 ⇒ 永远 1×1，卷帘一片
+     * 空白）。尺子是**滚动容器**，由 `useMidiEditorViewport` 统一量；
+     * 尺寸变化会经 `subscribePaint` 的 `notify()` 回到这里重绘。
+     */
     React.useLayoutEffect(() => {
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        const rect = canvas.getBoundingClientRect();
-        reportCanvasSize(rect.width, rect.height);
         paint();
     });
     React.useEffect(() => subscribePaint(paint), [paint, subscribePaint]);
-
-    React.useEffect(() => {
-        const canvas = canvasRef.current;
-        if (!canvas || typeof ResizeObserver === "undefined") return;
-        const observer = new ResizeObserver(() => {
-            const rect = canvas.getBoundingClientRect();
-            reportCanvasSize(rect.width, rect.height);
-            paint();
-        });
-        observer.observe(canvas);
-        return () => observer.disconnect();
-    }, [paint, reportCanvasSize]);
 
     return (
         <canvas

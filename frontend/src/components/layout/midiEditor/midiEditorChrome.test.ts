@@ -86,6 +86,57 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         }
     });
 
+    /*
+     * ★ 这三条钉的是 2026-11-30 在真实浏览器（`?mock=1` + dev-shot）里发现的三个
+     * 缺陷。它们全都**不是**类型错误、也不在 jsdom 能覆盖的范围里：
+     *
+     * 1. 画布量自己 ⇒ 循环定义（画布尺寸来自视口，视口尺寸来自量画布）⇒ 停在 1×1，
+     *    卷帘一片空白，只有琴键列与力度 lane 正常。
+     * 2. 视口 API 每次渲染都是新对象 ⇒ 进 effect 依赖 ⇒ 每次渲染后重跑 ⇒ 它 setState
+     *    ⇒ 再渲染 ⇒ `Maximum update depth exceeded`。
+     * 3. 横向滚动条只让右列让出 8px ⇒ 琴键列比卷帘高 8px，lane 标签比 lane 低 8px。
+     */
+    it("★ 画布不量自己：视口尺寸只由滚动容器给出", () => {
+        const canvas = midiSource("MidiEditorNotesCanvas.tsx");
+        expect(
+            canvas.includes("reportCanvasSize"),
+            "画布又在量自己的尺寸了 —— 那会让卷帘永远停在 1×1（见上方注释 1）",
+        ).toBe(false);
+        const viewport = readFileSync(join(MIDI_DIR, "useMidiEditorViewport.ts"), "utf8");
+        expect(
+            viewport.includes("scroller.clientWidth"),
+            "视口尺寸必须来自滚动容器的 clientWidth（与参数编辑器同一口径）",
+        ).toBe(true);
+        expect(
+            viewport.includes("new ResizeObserver"),
+            "滚动容器变化要靠 ResizeObserver 跟上",
+        ).toBe(true);
+    });
+
+    it("★ 视口 API 不得进 effect 依赖（它每次渲染都是新对象）", () => {
+        const model = midiSource("useMidiEditorModel.ts");
+        // 依赖数组以 `viewportApi` 结尾 ⇒ 每次渲染都变 ⇒ effect 每帧重跑。
+        const offenders = model
+            .split("\n")
+            .map((line, index) => ({ line, number: index + 1 }))
+            .filter((entry) => /\[[^\]]*,\s*viewportApi\s*\]/.test(entry.line));
+        expect(
+            offenders.map((entry) => String(entry.number)),
+            "把 viewportApi 放进依赖数组会让 effect 每次渲染都重跑（见上方注释 2）",
+        ).toEqual([]);
+        expect(model.includes("viewportRef.current"), "命令式调用应走 viewportRef.current").toBe(
+            true,
+        );
+    });
+
+    it("★ 两列都让出横向滚动条那一行（否则琴键列高 8px）", () => {
+        const area = midiSource("MidiEditorArea.tsx");
+        const paddings = area.match(/paddingBottom: PARAM_EDITOR_BOTTOM_BAR_PX/g) ?? [];
+        expect(paddings.length, "左列与右列都要 padding-bottom（见上方注释 3）").toBe(2);
+        // 水平条是整块区域的绝对定位浮层，不是右列里的 flex 子项。
+        expect(area).toContain("absolute bottom-0 left-0 right-0 z-20");
+    });
+
     it("固定 chrome 的预算仍是 26 + 48 + 8 = 82（设计文档 §3.2）", () => {
         // 标尺：从共享模块的源码里读声明值（不 import，避免把 Tempo 行组件拖进
         // node 环境；这条断言的对象就是"声明值"本身）。
