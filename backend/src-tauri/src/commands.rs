@@ -562,10 +562,15 @@ pub async fn save_project(
 ///
 /// 【为什么不需要 spawn_blocking】它只读目录元数据，不解析工程内容 —— 20 个
 /// 工程的列表在毫秒级返回（见 `project_library_entries` 的说明）。
+/// 【为什么包守卫】同步命令在 WebView IPC 线程内联执行，panic 会越过 Win32
+/// 边界 abort 整个 App（docs/thread-model.md 铁律 1）—— 目录枚举虽只做读，
+/// 新增代码路径不应依赖"当前恰好不会 panic"这一事实。
 #[tauri::command(rename_all = "camelCase")]
 pub fn list_projects(app: tauri::AppHandle) -> serde_json::Value {
-    let state: State<'_, AppState> = app.state();
-    project::list_projects(&app, state)
+    common::guard_json_command("list_projects", || {
+        let state: State<'_, AppState> = app.state();
+        project::list_projects(&app, state)
+    })
 }
 
 // ===================== 记事本（附件 / 剪贴板暂存 / 导出） =====================
