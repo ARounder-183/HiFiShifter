@@ -53,6 +53,7 @@ import { paramsApi } from "../../../services/api/params";
 import { fetchTimeline } from "../../../features/session/thunks/transportThunks";
 import {
     buildClipMenuModel,
+    isMidiContentClip,
     isMidiTakeClip,
     isPitchClip,
     type ClipMenuEntry,
@@ -252,6 +253,8 @@ export const ClipContextMenu: React.FC<{
     onCut: (ids: string[]) => void;
     onReplace: (ids: string[]) => void;
     onReplaceMidi?: (ids: string[]) => void;
+    /** 打开 MIDI 音符编辑器（以当前 Clip/Take 为上下文）。 */
+    onEditMidi?: (clipId: string, takeId: string | null) => void;
     onQuickExport: (ids: string[]) => void;
     onSplit: (clipIds: string[]) => void;
     /** 在指定时间点分割（落点 = 右键 / 长按位置）。 */
@@ -303,6 +306,7 @@ export const ClipContextMenu: React.FC<{
     onCut,
     onReplace,
     onReplaceMidi,
+    onEditMidi,
     onQuickExport,
     onSplit,
     onSplitHere,
@@ -346,6 +350,7 @@ export const ClipContextMenu: React.FC<{
         .filter((c) => !isPitchClip(c) && !isMidiTakeClip(c))
         .map((c) => c.id);
     const pitchOnlyIds = selectedClips.filter(isPitchClip).map((c) => c.id);
+    const midiContentIds = selectedClips.filter(isMidiContentClip).map((c) => c.id);
     const anyPitch = pitchOnlyIds.length > 0;
 
     // 菜单项右侧的快捷键提示：从快捷键注册表读取当前生效的绑定
@@ -436,6 +441,7 @@ export const ClipContextMenu: React.FC<{
             // 那一条仍在 `clipMenuModel` 里按能力位把关。
             midiTake: true,
             midiPreview: true,
+            editMidi: onEditMidi != null && (!pluginMode || canWriteHostMidi()),
             addToParamSelection: onAddToParamSelection != null,
             silenceDetection: onSilenceDetection != null,
             scanFakeStereo: onScanFakeStereo != null,
@@ -500,8 +506,13 @@ export const ClipContextMenu: React.FC<{
         "take-explode": () => void dispatch(explodeClipTakesRemote({ clipId: clip.id })),
         replace: () => onReplace(anyPitch ? audioOnlyIds : ids),
         "replace-all": () => onReplace(anyPitch ? audioOnlyIds : ids),
-        "replace-midi": () => onReplaceMidi?.(pitchOnlyIds),
-        "replace-midi-all": () => onReplaceMidi?.(pitchOnlyIds),
+        "replace-midi": () => onReplaceMidi?.(midiContentIds),
+        "replace-midi-all": () => onReplaceMidi?.(midiContentIds),
+        "edit-midi": () => {
+            const active =
+                clip.takes?.find((take) => take.id === clip.activeTakeId) ?? clip.takes?.[0];
+            onEditMidi?.(clip.id, active?.id ?? null);
+        },
         "scan-fake-stereo": () => onScanFakeStereo?.(ids),
         reverse: () => onToggleReverse(ids, !allReversed),
         loop: () => onToggleLoop?.(ids, !allLooped),

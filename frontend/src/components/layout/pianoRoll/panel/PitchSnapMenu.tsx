@@ -64,7 +64,11 @@ export function PitchSnapMenu({ m }: Props) {
 
     /** 当前量化单位的本地化名字（tooltip 用它；图标与菜单勾选直接看 `pitchSnapUnit`）。 */
     const unitLabel =
-        s.pitchSnapUnit === "semitone" ? tf("quantize_semitone") : tf("quantize_scale");
+        s.pitchSnapUnit === "semitone"
+            ? tf("quantize_semitone")
+            : s.pitchSnapUnit === "midi_note"
+              ? tf("quantize_midi_note")
+              : tf("quantize_scale");
 
     return (
         // 锚点外壳：菜单贴在这个盒子下方展开（与工具栏上的其它按钮同一种弹出面）。
@@ -86,7 +90,7 @@ export function PitchSnapMenu({ m }: Props) {
                     e.preventDefault();
                     setPitchSnapMenuOpen(true);
                 }}
-                icon={s.pitchSnapUnit === "semitone" ? pitchSnapSemitoneIcon : pitchSnapScaleIcon}
+                icon={s.pitchSnapUnit === "scale" ? pitchSnapScaleIcon : pitchSnapSemitoneIcon}
             />
 
             <AppAnchoredMenu
@@ -117,6 +121,17 @@ export function PitchSnapMenu({ m }: Props) {
                         checked: s.pitchSnapUnit === "scale",
                         onSelect: () => {
                             dispatch(setPitchSnapUnit("scale"));
+                            if (!s.pitchSnapEnabled) dispatch(togglePitchSnap());
+                            void dispatch(persistUiSettings());
+                        },
+                    },
+                    {
+                        key: "pitch-snap-midi-note",
+                        label: tf("quantize_midi_note"),
+                        icon: pitchSnapSemitoneIcon,
+                        checked: s.pitchSnapUnit === "midi_note",
+                        onSelect: () => {
+                            dispatch(setPitchSnapUnit("midi_note"));
                             if (!s.pitchSnapEnabled) dispatch(togglePitchSnap());
                             void dispatch(persistUiSettings());
                         },

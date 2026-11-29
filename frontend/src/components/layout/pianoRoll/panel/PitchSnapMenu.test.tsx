@@ -158,7 +158,7 @@ test("右键菜单：两个模式项 + 设置项，当前项打勾，没有标�
     const menu = await openMenu();
     expect(menu.querySelector(".hs-menu__label")).toBeNull();
     const items = Array.from(menu.querySelectorAll<HTMLElement>("[role=menuitemcheckbox]"));
-    expect(items.map((item) => item.textContent)).toEqual(["Semitone", "Scale"]);
+    expect(items.map((item) => item.textContent)).toEqual(["Semitone", "Scale", "MIDI note"]);
     expect(menuItem(menu, "Semitone").getAttribute("aria-checked")).toBe("true");
     expect(menuItem(menu, "Scale").getAttribute("aria-checked")).toBe("false");
     expect(menu.textContent).toContain("Pitch Snap Settings...");

@@ -366,6 +366,10 @@ export const paramsApi = {
         midiPath: string,
         trackIndices: number[],
         clipboardGuid?: string,
+        noteBpmMode?: string,
+        specifiedBpm?: number,
+        importBpmAsProject?: boolean,
+        closeLeadingGap?: boolean,
     ) =>
         invoke<TimelineResult & { ok: boolean; error?: string }>(
             "replace_midi_host_take",
@@ -373,6 +377,10 @@ export const paramsApi = {
             midiPath,
             trackIndices,
             clipboardGuid ?? null,
+            noteBpmMode,
+            specifiedBpm,
+            importBpmAsProject,
+            closeLeadingGap,
         ),
 
     replaceMidiClipData: (
@@ -411,13 +419,22 @@ export const paramsApi = {
             role,
         ),
 
-    setMidiPreview: (clipId: string, takeId: string | null, enabled: boolean, gainDb?: number) =>
+    setMidiPreview: (
+        clipId: string,
+        takeId: string | null,
+        enabled: boolean,
+        gainDb?: number,
+        timbre?: string,
+        polyphony?: number,
+    ) =>
         invoke<TimelineResult & { ok: boolean; error?: string }>(
             "set_midi_preview",
             clipId,
             takeId,
             enabled,
             gainDb,
+            timbre,
+            polyphony,
         ),
 
     exportMidiTake: (clipId: string, outputPath: string) =>
@@ -425,6 +442,84 @@ export const paramsApi = {
             "export_midi_take",
             clipId,
             outputPath,
+        ),
+
+    getMidiTake: (clipId: string, takeId?: string | null) =>
+        invoke<{
+            ok: boolean;
+            error?: string;
+            snapshot?: {
+                clipId: string;
+                takeId: string;
+                role: "midi_take" | "pitch_reference";
+                contentHash: string;
+                data: Record<string, unknown>;
+            };
+        }>("get_midi_take", clipId, takeId ?? null),
+
+    editMidiTake: (clipId: string, takeId: string | null, patch: Record<string, unknown>) =>
+        invoke<{
+            ok: boolean;
+            error?: string;
+            data?: Record<string, unknown>;
+            contentHash?: string;
+            payload?: TimelineResult;
+        }>("edit_midi_take", clipId, takeId, patch),
+
+    createMidiClip: (
+        trackId: string | null,
+        startSec: number,
+        lengthSec: number,
+        name: string,
+        role: "midi_take" | "pitch_reference",
+    ) =>
+        invoke<TimelineResult & { ok: boolean; error?: string }>(
+            "create_midi_clip",
+            trackId,
+            startSec,
+            lengthSec,
+            name,
+            role,
+        ),
+
+    createMidiItem: (
+        trackId: string | null,
+        startSec: number,
+        lengthSec: number,
+        name: string,
+        role: "midi_take" | "pitch_reference",
+    ) =>
+        invoke<{ ok: boolean; error?: string }>(
+            "create_midi_item",
+            trackId,
+            startSec,
+            lengthSec,
+            name,
+            role,
+        ),
+
+    replaceMidiTake: (payload: {
+        clipId: string;
+        midiPath: string;
+        trackIndices: number[];
+        noteBpmMode?: string;
+        specifiedBpm?: number;
+        importMidiBpmAsProject?: boolean;
+        clipboardGuid?: string;
+        closeLeadingGap?: boolean;
+        multiTrackMerge?: boolean;
+    }) =>
+        invoke<TimelineResult & { ok: boolean; error?: string }>(
+            "replace_midi_take",
+            payload.clipId,
+            payload.midiPath,
+            payload.trackIndices,
+            payload.noteBpmMode,
+            payload.specifiedBpm,
+            payload.importMidiBpmAsProject,
+            payload.clipboardGuid ?? null,
+            payload.closeLeadingGap,
+            payload.multiTrackMerge,
         ),
 
     exportPitchToMidi: (request: {

@@ -76,6 +76,7 @@ export function parseTimelineClipTake(take: TimelineClipTake): ClipTakeInfo {
         midiRole: take.midi_role,
         midiPreviewEnabled: take.midi_preview_enabled,
         midiPreviewGainDb: take.midi_preview_gain_db,
+        midiTakeContentHash: take.midi_take_content_hash,
         syllableSpansSec: take.syllable_spans_sec?.map(([startSec, endSec], index) => ({
             startSec,
             endSec,
@@ -292,6 +293,7 @@ export function applyActiveTakeToFlat(clip: ClipInfo, take: ClipTakeInfo): void 
     clip.midiRole = take.midiRole;
     clip.midiPreviewEnabled = take.midiPreviewEnabled;
     clip.midiPreviewGainDb = take.midiPreviewGainDb;
+    clip.midiTakeContentHash = take.midiTakeContentHash;
     if (take.syllableSpansSec !== undefined) clip.syllableSpansSec = take.syllableSpansSec;
     if (take.syllableNotes !== undefined) clip.syllableNotes = take.syllableNotes;
     if (take.syllableEventIds !== undefined) clip.syllableEventIds = take.syllableEventIds;
@@ -387,6 +389,7 @@ export type TakeOptimisticFlat = Pick<
     | "midiRole"
     | "midiPreviewEnabled"
     | "midiPreviewGainDb"
+    | "midiTakeContentHash"
     | "syllableSpansSec"
 >;
 
@@ -431,6 +434,7 @@ export const TAKE_FLAT_KEYS = [
     "midiRole",
     "midiPreviewEnabled",
     "midiPreviewGainDb",
+    "midiTakeContentHash",
     "syllableSpansSec",
 ] as const satisfies readonly (keyof TakeOptimisticFlat)[];
 

@@ -244,6 +244,7 @@ export function applyTimelineState(
             midiTakeNoteCount: clip.midi_take_note_count,
             midiTakeLengthSec: clip.midi_take_length_sec,
             midiRole: clip.midi_role,
+            midiTakeContentHash: clip.midi_take_content_hash,
             midiPreviewEnabled: clip.midi_preview_enabled,
             midiPreviewGainDb: clip.midi_preview_gain_db,
             syllableSpansSec: activeTake?.syllable_spans_sec?.map(([startSec, endSec], index) => ({

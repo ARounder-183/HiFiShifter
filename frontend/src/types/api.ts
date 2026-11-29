@@ -81,6 +81,7 @@ export interface TimelineClipTake {
     }>;
     midi_preview_enabled?: boolean;
     midi_preview_gain_db?: number;
+    midi_take_content_hash?: string;
     /** 源域音节区间 [start_sec, end_sec]；缺省表示尚未分析。 */
     syllable_spans_sec?: Array<[number, number]>;
     /** 与 syllable_spans_sec 平行的源音符（MIDI）；null 表示该段无音高。 */
@@ -194,6 +195,7 @@ export interface TimelineClip {
     }>;
     midi_preview_enabled?: boolean;
     midi_preview_gain_db?: number;
+    midi_take_content_hash?: string;
     midi_note_data?: Array<{
         start_sec: number;
         end_sec: number;

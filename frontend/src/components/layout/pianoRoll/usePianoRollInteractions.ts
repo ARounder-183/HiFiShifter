@@ -425,7 +425,7 @@ export function usePianoRollInteractions(args: {
     /** 是否启用绘制时音高吸附 */
     pitchSnapEnabled?: boolean;
     /** 音高吸附方式 */
-    pitchSnapUnit?: "semitone" | "scale";
+    pitchSnapUnit?: "semitone" | "scale" | "midi_note";
     /** 音高吸附调式（支持内置与自定义） */
     projectScale?: ScaleLike;
     /**
@@ -435,6 +435,8 @@ export function usePianoRollInteractions(args: {
     scaleAtSec?: (sec: number) => ScaleLike | undefined;
     /** 音高吸附容差（音分） */
     pitchSnapToleranceCents?: number;
+    /** MIDI 音符吸附：给定工程秒与当前值，返回吸附后的音高（null = 不吸附）。 */
+    midiSnapPitchAtSec?: (sec: number, value: number, toleranceSemitone: number) => number | null;
     /** 快捷键映射表 */
     keybindingMap?: KeybindingMap;
     /** 参数编辑操作回调 (op: selectAll, deselect, initialize, ...) */
@@ -555,6 +557,7 @@ export function usePianoRollInteractions(args: {
         projectScale,
         scaleAtSec,
         pitchSnapToleranceCents,
+        midiSnapPitchAtSec,
         keybindingMap,
         onEditAction,
         dragDirection,
@@ -1257,6 +1260,21 @@ export function usePianoRollInteractions(args: {
             }
 
             if (editParam !== "pitch") return v;
+            const toleranceSemitone = Math.max(0, Number(pitchSnapToleranceCents ?? 0) / 100);
+            const midiFramePeriodMs = paramViewRef.current?.framePeriodMs;
+            if (
+                pitchSnapUnit === "midi_note" &&
+                frame != null &&
+                midiFramePeriodMs != null &&
+                midiSnapPitchAtSec
+            ) {
+                const snapped = midiSnapPitchAtSec(
+                    (frame * midiFramePeriodMs) / 1000,
+                    v,
+                    toleranceSemitone,
+                );
+                return snapped == null ? v : snapped;
+            }
             // Tempo Map 感知：优先按帧时刻解析生效音阶。
             const framePeriodMs = paramViewRef.current?.framePeriodMs;
             const effectiveScale =
@@ -1269,7 +1287,6 @@ export function usePianoRollInteractions(args: {
                 pitchSnapUnit === "scale" && effectiveScale
                     ? snapToScale(v, effectiveScale)
                     : snapToSemitone(v);
-            const toleranceSemitone = Math.max(0, Number(pitchSnapToleranceCents ?? 0) / 100);
             if (Math.abs(v - snapped) <= toleranceSemitone) {
                 return v;
             }
@@ -1281,6 +1298,7 @@ export function usePianoRollInteractions(args: {
             projectScale,
             scaleAtSec,
             pitchSnapToleranceCents,
+            midiSnapPitchAtSec,
             editParam,
             paramViewRef,
         ],

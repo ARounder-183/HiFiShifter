@@ -1,0 +1,266 @@
+export interface MidiNote {
+    startSec: number;
+    endSec: number;
+    note: number;
+    velocity: number;
+    channel: number;
+    muted: boolean;
+    releaseVelocity: number;
+}
+export type MidiExpressionKind =
+    | { type: "control_change"; channel: number; controller: number; value: number }
+    | { type: "pitch_bend"; channel: number; value: number }
+    | { type: "program_change"; channel: number; program: number }
+    | { type: "channel_aftertouch"; channel: number; value: number }
+    | { type: "poly_aftertouch"; channel: number; key: number; value: number }
+    | { type: "sys_ex"; data: number[] }
+    | { type: "meta"; kind: number; data: number[] };
+export interface MidiExpressionEvent {
+    timeSec: number;
+    kind: MidiExpressionKind;
+}
+export interface MidiTempoEvent {
+    timeSec: number;
+    bpm: number;
+}
+export interface MidiTimeSignatureEvent {
+    timeSec: number;
+    numerator: number;
+    denominator: number;
+}
+export interface MidiKeySignatureEvent {
+    timeSec: number;
+    sharpsFlats: number;
+    minor: boolean;
+}
+export interface MidiPreviewSettings {
+    enabled: boolean;
+    gainDb: number;
+    timbre: "soft_sine" | "triangle" | "saw";
+    polyphony: number;
+}
+export interface MidiTakeData {
+    role: "midi_take" | "pitch_reference";
+    notes: MidiNote[];
+    expression: MidiExpressionEvent[];
+    lengthSec: number;
+    sourceBpm: number;
+    ticksPerBeat: number;
+    pitchBendRanges: number[];
+    tempoMap: MidiTempoEvent[];
+    timeSignatures: MidiTimeSignatureEvent[];
+    keySignatures: MidiKeySignatureEvent[];
+    name: string;
+    pitchReference: { fillGaps: boolean; flatten: unknown };
+    preview: MidiPreviewSettings;
+}
+export interface MidiTakeSnapshot {
+    clipId: string;
+    takeId: string;
+    role: "midi_take" | "pitch_reference";
+    contentHash: string;
+    data: MidiTakeData;
+}
+export type MidiEditOp =
+    | { type: "insert_notes"; notes: Record<string, unknown>[] }
+    | { type: "remove_notes"; indices: number[] }
+    | { type: "update_notes"; updates: Array<{ index: number; note: Record<string, unknown> }> }
+    | { type: "replace_notes"; notes: Record<string, unknown>[] }
+    | { type: "set_expression"; expression: Record<string, unknown>[] }
+    | { type: "set_length"; lengthSec: number }
+    | { type: "set_name"; name: string };
+export interface MidiEditPatch {
+    expectedHash: string;
+    ops: MidiEditOp[];
+}
+
+const num = (value: unknown, fallback: number): number =>
+    typeof value === "number" && Number.isFinite(value) ? value : fallback;
+const rec = (value: unknown): Record<string, unknown> =>
+    value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+
+function normalizeNote(raw: Record<string, unknown>): MidiNote {
+    return {
+        startSec: num(raw.start_sec ?? raw.startSec, 0),
+        endSec: num(raw.end_sec ?? raw.endSec, 0.1),
+        note: num(raw.note, 60),
+        velocity: Math.max(0, Math.min(127, Math.round(num(raw.velocity, 100)))),
+        channel: Math.max(0, Math.min(15, Math.round(num(raw.channel, 0)))),
+        muted: raw.muted === true,
+        releaseVelocity: Math.max(
+            0,
+            Math.min(127, Math.round(num(raw.release_velocity ?? raw.releaseVelocity, 0))),
+        ),
+    };
+}
+
+function normalizeExpression(raw: Record<string, unknown>): MidiExpressionEvent | null {
+    const kind = rec(raw.kind);
+    const type = String(kind.type ?? "");
+    const timeSec = num(raw.time_sec ?? raw.timeSec, 0);
+    switch (type) {
+        case "control_change":
+            return {
+                timeSec,
+                kind: {
+                    type,
+                    channel: num(kind.channel, 0),
+                    controller: num(kind.controller, 0),
+                    value: num(kind.value, 0),
+                },
+            };
+        case "pitch_bend":
+            return {
+                timeSec,
+                kind: { type, channel: num(kind.channel, 0), value: num(kind.value, 0) },
+            };
+        case "program_change":
+            return {
+                timeSec,
+                kind: { type, channel: num(kind.channel, 0), program: num(kind.program, 0) },
+            };
+        case "channel_aftertouch":
+            return {
+                timeSec,
+                kind: { type, channel: num(kind.channel, 0), value: num(kind.value, 0) },
+            };
+        case "poly_aftertouch":
+            return {
+                timeSec,
+                kind: {
+                    type,
+                    channel: num(kind.channel, 0),
+                    key: num(kind.key, 0),
+                    value: num(kind.value, 0),
+                },
+            };
+        case "sys_ex":
+            return {
+                timeSec,
+                kind: { type, data: Array.isArray(kind.data) ? kind.data.map(Number) : [] },
+            };
+        case "meta":
+            return {
+                timeSec,
+                kind: {
+                    type,
+                    kind: num(kind.kind, 0),
+                    data: Array.isArray(kind.data) ? kind.data.map(Number) : [],
+                },
+            };
+        default:
+            return null;
+    }
+}
+
+export function normalizeMidiTakeSnapshot(raw: unknown): MidiTakeSnapshot {
+    const value = rec(raw);
+    const data = rec(value.data);
+    const notes = (Array.isArray(data.notes) ? data.notes : [])
+        .map((note) => normalizeNote(rec(note)))
+        .sort((a, b) => a.startSec - b.startSec || a.note - b.note || a.channel - b.channel);
+    const expression = (Array.isArray(data.expression) ? data.expression : [])
+        .map((event) => normalizeExpression(rec(event)))
+        .filter((event): event is MidiExpressionEvent => event !== null);
+    const preview = rec(data.preview);
+    return {
+        clipId: String(value.clipId ?? value.clip_id ?? ""),
+        takeId: String(value.takeId ?? value.take_id ?? ""),
+        role: value.role === "pitch_reference" ? "pitch_reference" : "midi_take",
+        contentHash: String(value.contentHash ?? value.content_hash ?? ""),
+        data: {
+            role: data.role === "pitch_reference" ? "pitch_reference" : "midi_take",
+            notes,
+            expression,
+            lengthSec: num(
+                data.length_sec ?? data.lengthSec,
+                notes.reduce((max, note) => Math.max(max, note.endSec), 0),
+            ),
+            sourceBpm: num(data.source_bpm ?? data.sourceBpm, 0),
+            ticksPerBeat: num(data.ticks_per_beat ?? data.ticksPerBeat, 0),
+            pitchBendRanges: Array.isArray(data.pitch_bend_ranges)
+                ? (data.pitch_bend_ranges as unknown[]).map((entry) => num(entry, 2))
+                : Array.from({ length: 16 }, () => 2),
+            tempoMap: (Array.isArray(data.tempo_map) ? data.tempo_map : []).map((event) => ({
+                timeSec: num(rec(event).time_sec ?? rec(event).timeSec, 0),
+                bpm: num(rec(event).bpm, 120),
+            })),
+            timeSignatures: (Array.isArray(data.time_signatures) ? data.time_signatures : []).map(
+                (event) => ({
+                    timeSec: num(rec(event).time_sec ?? rec(event).timeSec, 0),
+                    numerator: num(rec(event).numerator, 4),
+                    denominator: num(rec(event).denominator, 4),
+                }),
+            ),
+            keySignatures: (Array.isArray(data.key_signatures) ? data.key_signatures : []).map(
+                (event) => ({
+                    timeSec: num(rec(event).time_sec ?? rec(event).timeSec, 0),
+                    sharpsFlats: num(rec(event).sharps_flats ?? rec(event).sharpsFlats, 0),
+                    minor: rec(event).minor === true,
+                }),
+            ),
+            name: String(data.name ?? "MIDI"),
+            pitchReference: {
+                fillGaps: rec(data.pitch_reference).fill_gaps === true,
+                flatten: rec(data.pitch_reference).flatten,
+            },
+            preview: {
+                enabled: preview.enabled !== false,
+                gainDb: num(preview.gain_db ?? preview.gainDb, -12),
+                timbre:
+                    preview.timbre === "triangle" || preview.timbre === "saw"
+                        ? preview.timbre
+                        : "soft_sine",
+                polyphony: num(preview.polyphony, 32),
+            },
+        },
+    };
+}
+
+export function toBackendNote(note: MidiNote): Record<string, unknown> {
+    return {
+        start_sec: note.startSec,
+        end_sec: note.endSec,
+        note: note.note,
+        velocity: note.velocity,
+        channel: note.channel,
+        muted: note.muted,
+        release_velocity: note.releaseVelocity,
+    };
+}
+
+export function noteName(pitch: number): string {
+    const names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+    const safe = Math.round(pitch);
+    return `${names[((safe % 12) + 12) % 12]}${Math.floor(safe / 12) - 1}`;
+}
+export function isBlackKey(pitch: number): boolean {
+    return [1, 3, 6, 8, 10].includes(((Math.round(pitch) % 12) + 12) % 12);
+}
+export const MIDI_NOTE_COLORS = [
+    "#4f8ef7",
+    "#43a875",
+    "#cf6f2e",
+    "#b845a5",
+    "#f0d25e",
+    "#4fc3f7",
+    "#d94f4a",
+    "#7b6bc4",
+    "#2fa8a0",
+    "#e07a5f",
+    "#81b29a",
+    "#9b5de5",
+    "#f15bb5",
+    "#00bbf9",
+    "#00f5d4",
+    "#fee440",
+];
+export function channelColor(channel: number): string {
+    return MIDI_NOTE_COLORS[((channel % 16) + 16) % 16]!;
+}
+export function velocityAlpha(velocity: number): number {
+    return 0.35 + 0.65 * (Math.max(0, Math.min(127, velocity)) / 127);
+}
+export function clampPitch(pitch: number): number {
+    return Math.max(0, Math.min(127, pitch));
+}

@@ -1094,7 +1094,10 @@ export function useParamBlockPointerDown(deps: ParamBlockPointerDownDeps) {
                                   editParam: "pitch",
                                   rawValue: value,
                                   effectiveSnap: true,
-                                  pitchSnapUnit: s.pitchSnapUnit,
+                                  pitchSnapUnit:
+                                      s.pitchSnapUnit === "midi_note"
+                                          ? "semitone"
+                                          : s.pitchSnapUnit,
                                   projectScale:
                                       s.pitchSnapUnit === "scale"
                                           ? (projectScaleAtSec(createSpan.startSec) ??
@@ -1189,7 +1192,8 @@ export function useParamBlockPointerDown(deps: ParamBlockPointerDownDeps) {
                             pointerValue: editParam === "pitch" ? axisValue - 0.5 : axisValue,
                             param: editParam,
                             pitchSnapEnabled: s.pitchSnapEnabled,
-                            pitchSnapUnit: s.pitchSnapUnit,
+                            pitchSnapUnit:
+                                s.pitchSnapUnit === "midi_note" ? "semitone" : s.pitchSnapUnit,
                             pitchSnapToleranceCents: s.pitchSnapToleranceCents,
                             projectScale:
                                 projectScaleAtSec(createSpan.startSec) ?? effectiveProjectScale,

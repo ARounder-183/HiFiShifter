@@ -656,6 +656,9 @@ export interface TimelineKernelInteractions {
      *   capture 或坐标换算）。
      * @returns true = 面板已接管本次按下。
      */
+    /** 双击 clip 主体：面板可接管（例如 MIDI Clip 打开音符编辑器）。 */
+    readonly onClipDoubleClick?: (args: { readonly clipId: string }) => boolean;
+
     readonly onClipPointerDownIntercept?: (args: {
         readonly clipId: string;
         readonly clientX: number;
@@ -4261,8 +4264,9 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
                         anchor.y,
                     );
                 } else {
-                    // clip 主体双击：不拦截，交给下方的选中 / 拖拽逻辑。
-                    handled = false;
+                    // clip 主体双击：先问面板（MIDI Clip 打开音符编辑器），
+                    // 没有任何接管者时仍退回普通点击。
+                    handled = interactions?.onClipDoubleClick?.({ clipId: hit.clip.id }) === true;
                 }
                 if (handled) return;
             }

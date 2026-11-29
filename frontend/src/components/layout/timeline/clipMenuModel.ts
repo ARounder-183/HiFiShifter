@@ -138,6 +138,7 @@ export interface ClipMenuAvailability {
     exportMidi?: boolean;
     midiTake?: boolean;
     midiPreview?: boolean;
+    editMidi?: boolean;
     addToParamSelection?: boolean;
     silenceDetection?: boolean;
     scanFakeStereo?: boolean;
@@ -273,7 +274,6 @@ export function buildClipMenuModel(input: ClipMenuInput): ClipMenuEntry[] {
     const activeTake = takes.find((take) => take.id === clip.activeTakeId) ?? takes[0];
 
     const allPitch = selectedClips.length > 0 && selectedClips.every(isPitchClip);
-    const anyPitch = selectedClips.some(isPitchClip);
     const allMidiContent = selectedClips.length > 0 && selectedClips.every(isMidiContentClip);
     const anyMidiContent = selectedClips.some(isMidiContentClip);
     const hasMixedTypes = anyMidiContent && !allMidiContent;
@@ -450,7 +450,7 @@ export function buildClipMenuModel(input: ClipMenuInput): ClipMenuEntry[] {
             // 【为什么按 pluginMode 分支而不是 `??`】能力位在独立 App 里是 `false`
             // 而不是 `undefined`，用空值合并会把独立 App 的入口整条吃掉。
             if (
-                anyPitch &&
+                anyMidiContent &&
                 available.replaceMidi &&
                 (pluginMode ? caps.midiWrite === true : caps.midiAsClip)
             ) {
@@ -602,6 +602,9 @@ export function buildClipMenuModel(input: ClipMenuInput): ClipMenuEntry[] {
     // ── MIDI Take / 音高参考 ───────────────────────────────────────────────
     section(() => {
         const out: ClipMenuEntry[] = [];
+        if (!isMulti && isMidiContentClip(clip) && available.editMidi) {
+            out.push(item("edit-midi", t("midi_context_edit")));
+        }
         if (!isMulti && isMidiTakeClip(clip) && available.midiTake) {
             out.push(
                 item(

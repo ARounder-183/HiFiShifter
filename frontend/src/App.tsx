@@ -47,6 +47,11 @@ const PianoRollPanel = lazy(() =>
         default: module.PianoRollPanel,
     })),
 );
+const MidiEditorPanel = lazy(() =>
+    import("./components/layout/MidiEditorPanel").then((module) => ({
+        default: module.MidiEditorPanel,
+    })),
+);
 import { useAppDispatch, useAppSelector } from "./app/hooks";
 import {
     runSaveAsFormatAction,
@@ -127,6 +132,7 @@ import {
     PANEL_HOST_LINK,
     PANEL_FILE_BROWSER,
     PANEL_NOTEBOOK,
+    PANEL_MIDI_EDITOR,
     PANEL_PARAM_EDITOR,
     PANEL_TIMELINE,
     PANEL_UNDO_HISTORY,
@@ -3283,6 +3289,13 @@ function AppInner() {
     setPanelRenderer(PANEL_PARAM_EDITOR, (form) => (
         <Suspense fallback={null}>
             <PianoRollPanel dockFormId={form.id} />
+        </Suspense>
+    ));
+    // MIDI 音符编辑器：与参数编辑器同级的工作面板；面板内部从 Redux 读目标
+    // Clip/Take，面板 props 只记绑定身份（多实例时各绑各的）。
+    setPanelRenderer(PANEL_MIDI_EDITOR, (form) => (
+        <Suspense fallback={null}>
+            <MidiEditorPanel dockFormId={form.id} panelProps={form.props} />
         </Suspense>
     ));
     setPanelRenderer(PANEL_FILE_BROWSER, () => (

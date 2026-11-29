@@ -4,6 +4,7 @@ import {
     canImportHostAudio,
     canCreateHostTracks,
     canImportAsTakes,
+    canImportMidiAsClip,
 } from "../../services/hostCapabilities";
 import { Flex } from "@radix-ui/themes";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -122,7 +123,12 @@ import type { AutoBackupSettings } from "../../services/api/project";
 import { AppDialog } from "../../ui/Dialog";
 import { AppChoiceList } from "../../ui/ChoiceList";
 import { togglePanelVisible } from "../../features/dock/dockApi";
-import { PANEL_APPEARANCE, PANEL_HOST_LINK } from "../dock/registerBuiltinPanels";
+import {
+    PANEL_APPEARANCE,
+    PANEL_HOST_LINK,
+    PANEL_MIDI_EDITOR,
+} from "../dock/registerBuiltinPanels";
+import { openPanelById } from "../../features/dock/dockApi";
 import { openCaptureSettings } from "../../features/capture/captureSettingsBus";
 import {
     AppBusy,
@@ -674,6 +680,12 @@ export const MenuBar: React.FC<MenuBarProps> = ({
                   onSelect: () => void handleImportMidiFromMenu(),
               },
               {
+                  key: "new-midi-clip",
+                  label: t("menu_new_midi_clip"),
+                  disabled: !canImportMidiAsClip(),
+                  onSelect: () => window.dispatchEvent(new CustomEvent("hifi:newMidiClip")),
+              },
+              {
                   key: "export-audio",
                   label: t("menu_export_audio"),
                   shortcut: shortcutLabel("project.export"),
@@ -768,6 +780,12 @@ export const MenuBar: React.FC<MenuBarProps> = ({
                   label: t("menu_import_midi"),
                   shortcut: shortcutLabel("project.importMidi"),
                   onSelect: () => void handleImportMidiFromMenu(),
+              },
+              {
+                  key: "new-midi-clip",
+                  label: t("menu_new_midi_clip"),
+                  disabled: !canImportMidiAsClip(),
+                  onSelect: () => window.dispatchEvent(new CustomEvent("hifi:newMidiClip")),
               },
               // 导入外部工程（HiFiShifter / Reaper / VocalShifter）
               {
@@ -970,6 +988,11 @@ export const MenuBar: React.FC<MenuBarProps> = ({
         // 窗口 / 布局：原顶层「布局」选项卡并入视图。窗体显隐收进「窗口」，其余布局级
         // 操作收进「布局」二级菜单 —— 两个子菜单的停靠订阅都在 DockLayoutMenu 模块内部。
         ...dockLayoutItems,
+        {
+            key: "view-midi-editor",
+            label: t("menu_view_midi_editor"),
+            onSelect: () => openPanelById(dispatch, store.getState, PANEL_MIDI_EDITOR),
+        },
         {
             key: "view-tempo-map",
             label: withCheck(s.tempoMapVisible, tf("menu_view_tempo_map")),

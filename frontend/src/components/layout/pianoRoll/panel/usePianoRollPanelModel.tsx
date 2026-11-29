@@ -2532,6 +2532,51 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         canvasRef,
         setPreview: setParamValuePreview,
     });
+    /** MIDI 音高吸附：按当前范围找覆盖该时刻的最近音符。 */
+    const midiSnapPitchAtSec = useCallback(
+        (sec: number, value: number, toleranceSemitone: number): number | null => {
+            const scope = s.timelineSnap.midiPitchSnapScope;
+            let best: { distance: number; note: number } | null = null;
+            for (const clip of s.clips) {
+                if (clip.muted) continue;
+                const root = resolveRootTrackId(s.tracks, clip.trackId);
+                if (scope === "clip" && clip.id !== s.selectedClipId) continue;
+                if (scope === "root" && root !== rootTrackId) continue;
+                if (scope === "reference" && root === rootTrackId) continue;
+                const notes = clip.midiTakeNoteData;
+                if (!notes || notes.length === 0) continue;
+                const rate =
+                    Number.isFinite(clip.playbackRate) && clip.playbackRate > 1e-6
+                        ? clip.playbackRate
+                        : 1;
+                const local = sec - clip.startSec;
+                if (!Number.isFinite(local) || local < -1e-9 || local > clip.lengthSec + 1e-9)
+                    continue;
+                const end =
+                    Number.isFinite(clip.sourceEndSec) && clip.sourceEndSec > 0
+                        ? clip.sourceEndSec
+                        : clip.lengthSec * rate;
+                const source = clip.reversed
+                    ? end - local * rate
+                    : Math.max(0, clip.sourceStartSec) + local * rate;
+                for (const note of notes) {
+                    if (source < note.startSec - 1e-6 || source > note.endSec + 1e-6) continue;
+                    const distance = Math.abs(note.note - value);
+                    if (distance > toleranceSemitone + 1e-9) continue;
+                    if (
+                        best == null ||
+                        distance < best.distance ||
+                        (distance === best.distance && note.note > best.note)
+                    ) {
+                        best = { distance, note: note.note };
+                    }
+                }
+            }
+            return best?.note ?? null;
+        },
+        [rootTrackId, s.clips, s.selectedClipId, s.timelineSnap.midiPitchSnapScope, s.tracks],
+    );
+
     const interactions = usePianoRollInteractions({
         dispatch,
         rootTrackId,
@@ -2622,11 +2667,12 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         playheadZoomEnabled: s.playheadZoomEnabled,
         paramEditorSeekPlayheadEnabled: s.paramEditorSeekPlayheadEnabled,
         pitchSnapEnabled: s.pitchSnapEnabled,
-        pitchSnapUnit: s.pitchSnapUnit,
+        pitchSnapUnit: s.pitchSnapUnit === "midi_note" ? "semitone" : s.pitchSnapUnit,
         projectScale: effectiveProjectScale,
         /** Tempo Map 感知：按帧时刻解析生效音阶。 */
         scaleAtSec: projectScaleAtSec,
         pitchSnapToleranceCents: s.pitchSnapToleranceCents,
+        midiSnapPitchAtSec,
         keybindingMap: mergedKeybindings,
         onEditAction: stableEditAction,
         dragDirection: activeDragDirection,
@@ -3692,7 +3738,8 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
                             startValue,
                             rawDelta,
                             pitchSnapEnabled: s.pitchSnapEnabled,
-                            pitchSnapUnit: s.pitchSnapUnit,
+                            pitchSnapUnit:
+                                s.pitchSnapUnit === "midi_note" ? "semitone" : s.pitchSnapUnit,
                             pitchSnapToleranceCents: s.pitchSnapToleranceCents,
                             projectScale: effectiveProjectScale,
                             scaleAtSec: (sec) => projectScaleAtSec(sec) ?? effectiveProjectScale,

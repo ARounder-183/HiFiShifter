@@ -311,7 +311,7 @@ export type PointerDeps = {
     paramViewsRef: MutableRefObject<Record<string, ValueViewport>>;
     pitchEnabled: boolean;
     pitchSnapToleranceCents: number | undefined;
-    pitchSnapUnit: "semitone" | "scale" | undefined;
+    pitchSnapUnit: "semitone" | "scale" | "midi_note" | undefined;
     pitchViewRef: MutableRefObject<ValueViewport>;
     playheadZoomEnabled: boolean | undefined;
     pointerFrame: (clientX: number) => number;

@@ -48,6 +48,7 @@ import { DEFAULT_GUTTER_SIZES, GUTTER_LIMITS } from "../../features/dock/dockSch
 import { setGutterSize } from "../../features/dock/dockSlice";
 import { isModifierActive } from "../../features/keybindings/keybindingsSlice";
 import { isClipSplittableAtSec, resolveSplitTargetsAtSec } from "./timeline/splitTargets";
+import { resolveClipContentKind } from "../../utils/clipContentKind";
 import { normalizedTrackColorCss } from "./timeline/runtime/timelineCanvasStyle";
 import { defaultFadeDirFor, FADE_PRESETS } from "./timeline/reaperFade";
 import { hostFadeDisplayShape } from "./timeline/hostFadeDisplay";
@@ -82,6 +83,9 @@ import { formatPitchDragCents } from "./timeline/clipPitchDrag";
 import { QuickClipExportDialog } from "./QuickClipExportDialog";
 import { SilenceDetectionDialog } from "./timeline/SilenceDetectionDialog";
 import { MidiTrackSelectDialog } from "./MidiTrackSelectDialog";
+import { NewMidiClipDialog } from "./NewMidiClipDialog";
+import { openMidiEditor } from "../../features/midiEditor/openMidiEditor";
+import { store } from "../../app/store";
 import { ClipContextMenu, TrackAreaContextMenu, TimeRuler, TrackList } from "./timeline";
 import { timeRulerHeightPx } from "./timeline/rulerHeight";
 import { requestResetFadeCurvature } from "./timeline/fadeContextMenuBus";
@@ -190,6 +194,12 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     }>({ open: false, clipIds: [] });
     const [silenceDialogIds, setSilenceDialogIds] = React.useState<string[] | null>(null);
 
+    const [newMidiClipOpen, setNewMidiClipOpen] = React.useState(false);
+    React.useEffect(() => {
+        const handler = () => setNewMidiClipOpen(true);
+        window.addEventListener("hifi:newMidiClip", handler);
+        return () => window.removeEventListener("hifi:newMidiClip", handler);
+    }, []);
     const [replaceMidiDialog, setReplaceMidiDialog] = React.useState<{
         open: boolean;
         clipId: string | null;
@@ -785,6 +795,17 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
             onRenameClipStart: handleKernelRenameClipStart,
             onBadgeEditStart: handleKernelBadgeEditStart,
             // 拦截经 ref 中转：面板的接管实现（音高拖拽）在渲染后段才实例化。
+            onClipDoubleClick: ({ clipId }: { clipId: string }) => {
+                const current = sessionRef.current;
+                const target = current.clips.find((entry) => entry.id === clipId);
+                if (!target || resolveClipContentKind(target) === "audio") return false;
+                if (!current.timelineSnap.doubleClickMidiClipOpensEditor) return false;
+                const take =
+                    target.takes?.find((entry) => entry.id === target.activeTakeId) ??
+                    target.takes?.[0];
+                openMidiEditor(dispatch, store.getState, clipId, take?.id ?? null);
+                return true;
+            },
             onClipPointerDownIntercept: (args: {
                 clipId: string;
                 clientX: number;
@@ -869,6 +890,8 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
             handleKernelCrossfadeGripCommit,
             handleFadeShapeCycleClick,
             handleCrossfadeCycleClick,
+            dispatch,
+            sessionRef,
         ],
     );
 
@@ -1628,6 +1651,10 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                                               void openReplaceMidiForClip(ids[0]);
                                           }
                                       }}
+                                      onEditMidi={(clipId, takeId) => {
+                                          setContextMenu(null);
+                                          openMidiEditor(dispatch, store.getState, clipId, takeId);
+                                      }}
                                       onQuickExport={(ids) => {
                                           setQuickExportDialog({
                                               open: true,
@@ -1947,6 +1974,15 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                         onImportTempoMapKeySignatureChange={onImportTempoMapKeySignatureChange}
                     />
 
+                    <NewMidiClipDialog
+                        open={newMidiClipOpen}
+                        onOpenChange={setNewMidiClipOpen}
+                        onCreated={(clipId) => {
+                            if (clipId) {
+                                openMidiEditor(dispatch, store.getState, clipId);
+                            }
+                        }}
+                    />
                     <MidiTrackSelectDialog
                         open={replaceMidiDialog.open}
                         onOpenChange={(open) => {

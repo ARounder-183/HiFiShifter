@@ -950,6 +950,37 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
                 takeId: args[1] ?? null,
                 enabled: args[2],
                 ...(args[3] !== undefined ? { gainDb: args[3] } : {}),
+                ...(args[4] !== undefined ? { timbre: args[4] } : {}),
+                ...(args[5] !== undefined ? { polyphony: args[5] } : {}),
+            };
+
+        case "get_midi_take":
+            return { clipId: args[0], takeId: args[1] ?? null };
+
+        case "edit_midi_take":
+            return { clipId: args[0], takeId: args[1] ?? null, patch: args[2] };
+
+        case "create_midi_clip":
+        case "create_midi_item":
+            return {
+                trackId: args[0] ?? null,
+                startSec: args[1],
+                lengthSec: args[2],
+                name: args[3],
+                role: args[4],
+            };
+
+        case "replace_midi_take":
+            return {
+                clipId: args[0],
+                midiPath: args[1],
+                trackIndices: args[2],
+                ...(args[3] !== undefined ? { noteBpmMode: args[3] } : {}),
+                ...(args[4] !== undefined ? { specifiedBpm: args[4] } : {}),
+                ...(args[5] !== undefined ? { importMidiBpmAsProject: args[5] } : {}),
+                ...(args[6] != null ? { clipboardGuid: args[6] } : {}),
+                ...(args[7] !== undefined ? { closeLeadingGap: args[7] } : {}),
+                ...(args[8] !== undefined ? { multiTrackMerge: args[8] } : {}),
             };
 
         case "export_midi_take":
@@ -961,6 +992,10 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
                 midiPath: args[1],
                 trackIndices: args[2],
                 ...(args[3] != null ? { clipboardGuid: args[3] } : {}),
+                ...(args[4] !== undefined ? { noteBpmMode: args[4] } : {}),
+                ...(args[5] !== undefined ? { specifiedBpm: args[5] } : {}),
+                ...(args[6] !== undefined ? { importBpmAsProject: args[6] } : {}),
+                ...(args[7] !== undefined ? { closeLeadingGap: args[7] } : {}),
             };
 
         case "set_timeline_tempo_map":

@@ -94,6 +94,9 @@ export function createDefaultTimelineSnapSettings(): TimelineSnapSettings {
         forceSelectionsToMultiples: false,
         selectionMultiple: "1/4",
         syncArrangeAndMidiGrid: true,
+        doubleClickMidiClipOpensEditor: true,
+        showMidiNotesInParamEditor: true,
+        midiPitchSnapScope: "root",
     };
 }
 
@@ -165,6 +168,20 @@ export function normalizeTimelineSnapSettings(
         ),
         selectionMultiple: grid(patch.selectionMultiple ?? base.selectionMultiple),
         syncArrangeAndMidiGrid: bool(patch.syncArrangeAndMidiGrid, base.syncArrangeAndMidiGrid),
+        doubleClickMidiClipOpensEditor: bool(
+            patch.doubleClickMidiClipOpensEditor,
+            base.doubleClickMidiClipOpensEditor,
+        ),
+        showMidiNotesInParamEditor: bool(
+            patch.showMidiNotesInParamEditor,
+            base.showMidiNotesInParamEditor,
+        ),
+        midiPitchSnapScope:
+            patch.midiPitchSnapScope === "clip" ||
+            patch.midiPitchSnapScope === "reference" ||
+            patch.midiPitchSnapScope === "root"
+                ? patch.midiPitchSnapScope
+                : base.midiPitchSnapScope,
     };
 }
 

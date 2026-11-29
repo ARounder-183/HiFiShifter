@@ -562,6 +562,24 @@ export function SnapGridSettingsDialog({ open, onOpenChange }: Props) {
                             persist();
                         }}
                     />
+                    <AppSwitchRow
+                        control="checkbox"
+                        label={t("midi_double_click_opens_editor")}
+                        checked={snap.doubleClickMidiClipOpensEditor}
+                        onCheckedChange={(v) => {
+                            patch({ doubleClickMidiClipOpensEditor: v });
+                            persist();
+                        }}
+                    />
+                    <AppSwitchRow
+                        control="checkbox"
+                        label={t("midi_show_notes_in_param_editor")}
+                        checked={snap.showMidiNotesInParamEditor}
+                        onCheckedChange={(v) => {
+                            patch({ showMidiNotesInParamEditor: v });
+                            persist();
+                        }}
+                    />
                 </AppFormSection>
             </AppForm>
         </AppDialog>

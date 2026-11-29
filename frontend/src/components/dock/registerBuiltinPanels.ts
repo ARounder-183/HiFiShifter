@@ -26,6 +26,7 @@ const TIMELINE_PANEL_MIN_HEIGHT_PX = RULER_BASE_HEIGHT_PX + MIN_ROW_HEIGHT;
 /** 面板 id 常量（同时是持久化 JSON 里的键，一旦发布不可更改）。 */
 export const PANEL_TIMELINE = MAIN_FORM_TIMELINE;
 export const PANEL_PARAM_EDITOR = MAIN_FORM_PARAM_EDITOR;
+export const PANEL_MIDI_EDITOR = "midiEditor";
 export const PANEL_FILE_BROWSER = "fileBrowser";
 export const PANEL_NOTEBOOK = "notebook";
 export const PANEL_UNDO_HISTORY = "undoHistory";
@@ -93,6 +94,19 @@ export function registerBuiltinPanels(): void {
         minHeight: 150,
         minWidth: 320,
         order: 20,
+    });
+
+    registerPanel({
+        id: PANEL_MIDI_EDITOR,
+        titleKey: "panel_midi_editor",
+        // 与参数编辑器同级：多实例（每个实例绑定一个 Clip/Take），默认可拆独立窗口。
+        singleton: false,
+        detachable: true,
+        defaultWidth: 1000,
+        defaultHeight: 420,
+        minHeight: 220,
+        minWidth: 480,
+        order: 25,
     });
 
     registerPanel({

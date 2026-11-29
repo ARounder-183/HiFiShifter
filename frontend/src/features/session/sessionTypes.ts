@@ -27,7 +27,7 @@ export type ToolMode = "select" | DrawToolMode;
 export const DRAW_TOOL_MODES = ["draw", "line", "vibrato"] as const;
 export const SELECT_TOOL_MODES = ["range", "block"] as const;
 export const TOOL_MODES = ["select", ...DRAW_TOOL_MODES] as const;
-export type PitchSnapUnit = "semitone" | "scale";
+export type PitchSnapUnit = "semitone" | "scale" | "midi_note";
 export type ScaleHighlightMode = "always" | "off";
 export type DragDirection = "free" | "x-only" | "y-only";
 export type DrawDragDirection = "free" | "x-only";
@@ -195,6 +195,12 @@ export interface TimelineSnapSettings {
     selectionMultiple: GridSize;
     /** Arrange 视图与 MIDI/参数编辑器共用同一网格划分。 */
     syncArrangeAndMidiGrid: boolean;
+    /** 双击 MIDI Clip 主体是否打开 MIDI 编辑器。 */
+    doubleClickMidiClipOpensEditor: boolean;
+    /** 参数编辑器是否绘制只读 MIDI 音符层。 */
+    showMidiNotesInParamEditor: boolean;
+    /** MIDI 音高吸附范围。 */
+    midiPitchSnapScope: "clip" | "root" | "reference";
 }
 
 export interface TrackInfo {
@@ -273,6 +279,8 @@ export interface ClipTakeInfo {
     midiRole?: "midi_take" | "pitch_reference";
     midiPreviewEnabled?: boolean;
     midiPreviewGainDb?: number;
+    /** MIDI 内容哈希（lite 载荷也携带；编辑器判断缓存是否失效用）。 */
+    midiTakeContentHash?: string;
     /** 源域音节区间；显示时再按裁切 / 速率 / 倒放 / Loop 投影。 */
     syllableSpansSec?: Array<{
         startSec: number;
@@ -396,6 +404,8 @@ export interface ClipInfo {
     midiRole?: "midi_take" | "pitch_reference";
     midiPreviewEnabled?: boolean;
     midiPreviewGainDb?: number;
+    /** MIDI 内容哈希（lite 载荷也携带；编辑器判断缓存是否失效用）。 */
+    midiTakeContentHash?: string;
     /** 当前 Take 的源域音节区间（主投影字段的镜像）。 */
     syllableSpansSec?: Array<{
         startSec: number;

@@ -1860,7 +1860,7 @@ export function resolveCreatedParamBlockValue(args: {
     readonly pointerValue: number;
     readonly param: string;
     readonly pitchSnapEnabled: boolean;
-    readonly pitchSnapUnit: "semitone" | "scale";
+    readonly pitchSnapUnit: "semitone" | "scale" | "midi_note";
     readonly pitchSnapToleranceCents?: number;
     readonly projectScale?: ScaleLike | null;
     readonly toggleModifierActive: boolean;

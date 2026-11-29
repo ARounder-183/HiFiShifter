@@ -3,6 +3,7 @@ import {
     setTrackStateRemote,
     importMidiAsClip,
     replaceMidiClipDataRemote,
+    fetchTimeline,
 } from "../../../../features/session/sessionSlice";
 import { webApi } from "../../../../services/webviewApi";
 import { hostMode } from "../../../../services/hostCapabilities";
@@ -116,7 +117,28 @@ export function useTimelineMidiActions({
                     result.midiPath,
                     result.trackIndices,
                     result.clipboardGuid,
+                    result.noteBpmMode,
+                    result.specifiedBpm,
+                    result.importBpmAsProject,
+                    result.closeLeadingGap,
                 );
+                setReplaceMidiDialog({ open: false, clipId: null, midiPath: null });
+                return;
+            }
+            const target = sessionRef.current.clips.find((clip) => clip.id === clipId);
+            if (target?.midiRole === "midi_take") {
+                void paramsApi
+                    .replaceMidiTake({
+                        clipId,
+                        midiPath: result.midiPath,
+                        trackIndices: result.trackIndices,
+                        noteBpmMode: result.noteBpmMode,
+                        specifiedBpm: result.specifiedBpm,
+                        importMidiBpmAsProject: result.importBpmAsProject,
+                        clipboardGuid: result.clipboardGuid,
+                        closeLeadingGap: result.closeLeadingGap,
+                    })
+                    .then(() => void dispatch(fetchTimeline()));
                 setReplaceMidiDialog({ open: false, clipId: null, midiPath: null });
                 return;
             }
@@ -134,7 +156,7 @@ export function useTimelineMidiActions({
             );
             setReplaceMidiDialog({ open: false, clipId: null, midiPath: null });
         },
-        [dispatch, replaceMidiDialog.clipId, setReplaceMidiDialog],
+        [dispatch, replaceMidiDialog.clipId, sessionRef, setReplaceMidiDialog],
     );
 
     const openReplaceMidiForClip = React.useCallback(

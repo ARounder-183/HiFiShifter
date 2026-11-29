@@ -222,7 +222,7 @@ export function registerRuntime(builder: ActionReducerMapBuilder<SessionState>) 
             }
             if (s.pitchSnap != null) state.pitchSnapEnabled = Boolean(s.pitchSnap);
             // Validate pitchSnapUnit
-            const validUnits: PitchSnapUnit[] = ["semitone", "scale"];
+            const validUnits: PitchSnapUnit[] = ["semitone", "scale", "midi_note"];
             state.pitchSnapUnit = validUnits.includes(s.pitchSnapUnit as PitchSnapUnit)
                 ? (s.pitchSnapUnit as PitchSnapUnit)
                 : "semitone";

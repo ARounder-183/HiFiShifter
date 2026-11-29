@@ -108,6 +108,11 @@ export const webApi = {
     importMidiAsHostTake: paramsApi.importMidiAsHostTake,
     replaceMidiAsHostTake: paramsApi.replaceMidiAsHostTake,
     replaceMidiClipData: paramsApi.replaceMidiClipData,
+    replaceMidiTake: paramsApi.replaceMidiTake,
+    getMidiTake: paramsApi.getMidiTake,
+    editMidiTake: paramsApi.editMidiTake,
+    createMidiClip: paramsApi.createMidiClip,
+    createMidiItem: paramsApi.createMidiItem,
     getMidiTracks: paramsApi.getMidiTracks,
     readMidiClipboardToMemory: paramsApi.readMidiClipboardToMemory,
 

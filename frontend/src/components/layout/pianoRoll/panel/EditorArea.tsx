@@ -14,6 +14,7 @@ import { timeRulerHeightPx } from "../../timeline/rulerHeight";
 import { TempoMapCornerButton } from "../../timeline/TempoMapCornerButton";
 import { AXIS_W, PARAM_EDITOR_BOTTOM_BAR_PX } from "../constants";
 import { PianoRollWaveformSurface } from "../PianoRollWaveformSurface";
+import { MidiNoteOverlay } from "../MidiNoteOverlay";
 import { PianoRollSnapGuideLayer } from "./PianoRollSnapGuideLayer";
 import { pianoRollViewportBus } from "../pianoRollViewportBus";
 import { pointerOverlayStyle } from "../../pointerOverlayStyle";
@@ -79,6 +80,7 @@ type Props = {
         | "pxPerBeat"
         | "pxPerSec"
         | "resolvedVibratoPresets"
+        | "rootTrackId"
         | "rulerContentRef"
         | "s"
         | "scrollLeft"
@@ -138,6 +140,7 @@ export function EditorArea({ m }: Props) {
         pxPerBeat,
         pxPerSec,
         resolvedVibratoPresets,
+        rootTrackId,
         rulerContentRef,
         s,
         scrollLeft,
@@ -414,6 +417,17 @@ export function EditorArea({ m }: Props) {
                                     pxPerSec={pxPerSec}
                                     colors={waveformColors}
                                     amplitudeMap={pianoRollAmplitudeMap}
+                                />
+
+                                <MidiNoteOverlay
+                                    clips={s.clips}
+                                    tracks={s.tracks}
+                                    rootTrackId={rootTrackId}
+                                    enabled={
+                                        s.timelineSnap.showMidiNotesInParamEditor &&
+                                        editParam === "pitch"
+                                    }
+                                    focusedClipId={s.selectedClipId ?? null}
                                 />
 
                                 {/* GL 静态层（阶段 2）：网格等静态图层。

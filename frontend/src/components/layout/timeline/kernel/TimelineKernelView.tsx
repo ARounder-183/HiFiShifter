@@ -628,6 +628,8 @@ export const TimelineKernelView: React.FC<TimelineKernelViewProps> = (props) => 
                 interactionsRef.current?.onBadgeEditStart?.(clipId, field, screenX, screenY),
             onClipPointerDownIntercept: (args) =>
                 interactionsRef.current?.onClipPointerDownIntercept?.(args) ?? false,
+            onClipDoubleClick: (args) =>
+                interactionsRef.current?.onClipDoubleClick?.(args) ?? false,
             onGainDragPreview: (args) => interactionsRef.current?.onGainDragPreview?.(args),
             onGainDragCommit: (args) => interactionsRef.current?.onGainDragCommit?.(args),
             onGainReset: (clipId) => interactionsRef.current?.onGainReset?.(clipId),

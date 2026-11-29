@@ -34,7 +34,7 @@ export function getSelectDragPreviewValue(args: {
     currentValue: number;
     fineScale: number;
     effectiveSnap: boolean;
-    pitchSnapUnit?: "semitone" | "scale";
+    pitchSnapUnit?: "semitone" | "scale" | "midi_note";
     projectScale?: ScaleLike;
 }): number {
     const {
@@ -84,7 +84,7 @@ export function getDrawPreviewValue(args: {
     editParam: string;
     rawValue: number;
     effectiveSnap: boolean;
-    pitchSnapUnit?: "semitone" | "scale";
+    pitchSnapUnit?: "semitone" | "scale" | "midi_note";
     projectScale?: ScaleLike;
     pitchSnapToleranceCents?: number;
 }): number {
