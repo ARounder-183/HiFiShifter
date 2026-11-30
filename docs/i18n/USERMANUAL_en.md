@@ -374,41 +374,96 @@ A clip can carry **MIDI** as well as audio. Its content type is one of three:
 
 A MIDI clip has no audio file, so an empty `source` field is normal — do not read it as "the host has not assigned audio yet".
 
-**Create**: `File → New MIDI Clip...`, or the `New MIDI Clip...` button on the empty MIDI editor. In plug-in mode the clip is created as a MIDI item in the host project, and the host still owns the notes.
+**Create**: `File → New MIDI Clip...`, or the `New MIDI Clip` button on the empty MIDI editor. In plug-in mode the clip is created as a MIDI item in the host project, and the host still owns the notes.
 
 **Open**: double-click a MIDI clip (the behaviour can be turned off in `Snap / Grid Settings`), pick `Edit MIDI...` in the clip context menu, or open the panel from `View → MIDI Note Editor` and then pick a clip. In plug-in mode, double-clicking a host MIDI item works too.
 
-**What the panel looks like**: the top is a **single 26px toolbar** — grid and the three tools (select / draw / erase) on the left, note count, follow-playhead, lane switch, channel filter and `⋯` on the right. Every command (copy / cut / paste / duplicate / delete / split / join / quantize / transpose / legato / zoom / preview settings / MIDI info / role / copy MIDI / export MIDI / open in host editor) lives in the **context menus** and the `⋯` menu, each showing its current shortcut. The ruler, grid, key column and scrollbars are **pixel-identical** to the parameter editor: side by side, the two rulers share the same tick baseline.
+**Title**: the tab title is derived from the content and reads `MIDI Note Editor · Fn`; when the clip has several takes the take name is appended, as in `MIDI Note Editor · Fn (Take 2)` (CJK locales use full-width brackets). Renaming the clip updates the title; **a title you typed yourself always wins**, and clearing it brings the derived title back.
+
+**One instance per clip**: opening the same clip (same take) again switches to the existing instance instead of opening a second one; different clips each get their own instance, with independent scroll position, zoom and selection.
+
+**There are three empty states**, and they are not the same problem: with no clip selected it reads `No MIDI clip selected`; with an audio clip selected it reads `The selected clip is not a MIDI clip` (convert or create one from the clip context menu); when the host does not allow MIDI items it reads `This host does not allow creating MIDI items. Import as a pitch reference instead.`
+
+**What the panel looks like**: the top is a **single 32px toolbar** that shares the **same shell** as the parameter editor — the same height, the same background, the same 24×24 buttons and 14px icons. The ruler, grid, key column and scrollbars are also **pixel-identical** to the parameter editor: side by side, both rulers share the tick baseline and both toolbars share their bottom edge.
+
+From left to right:
+
+| Cluster | Contents |
+| --- | --- |
+| Transport | `Go to clip start` / `Play · Pause` / `Stop` |
+| Tools | `Select tool` (`V`) / `Draw tool` (`D`) / `Erase tool` (`E`) |
+| Grid | grid value drop-down (`1/4` … `1/16t`) |
+| Controller lane | icon button; opens `Hidden` / `Velocity` / `Controller` |
+| Readout | `N notes`; becomes `M of N selected` while a selection exists |
+| Status chips | `Pitch Reference` / `Read-only` / `Saving...` / errors and notices |
+| Preview | `Preview: On` / `Preview: Off` (right-click = preview settings) |
+| Audition channels | the 16-channel audition filter |
+
+**There is no `⋯`**: frequent commands sit on the toolbar, infrequent ones in the context menus and the menu bar, and commands that have a shortcut show it — there is no third "catch-all menu". When the panel gets too narrow the **readout** yields first and every other control stays visible; the toolbar never wraps and never grows a horizontal scrollbar.
 
 **Where the panel docks**: by default it shares the **tab group of the parameter editor** — MIDI editing and parameter editing are the same kind of work, so they belong on the same tab strip.
 
-**Context menus**: right-clicking a note gives seven groups (clipboard, structure, transform, velocity, channel, properties, selection); right-clicking empty space gives "new note here / paste at pointer / select all", view, grid, lane, preview, clip and info. Items whose capability is unavailable **do not appear at all**; items whose context is unmet are **greyed out with a reason** (for example "the playhead is outside this clip").
+**Context menus**: three surfaces, each with one job, and none of them explains itself.
+
+- **Right-click a note**: cut / copy / paste / duplicate / delete, split at playhead / join notes, quantize / transpose / legato, velocity ± / set velocity, `MIDI channel` (1–16), mute / note properties. Select-all and the view switches are deliberately absent — they are not about *this* note.
+- **Right-click empty space**: new note here / paste at pointer, select all / deselect, zoom (in / out / to selection / to clip), reference notes, show MIDI notes in the parameter editor, the role and clip group (switch between MIDI take and pitch reference, copy MIDI, export MIDI, open in host editor), and MIDI info.
+- **Right-click the ruler**: time unit / readout / copy, provided by the ruler itself; the editor does not reimplement it.
+
+**Unavailable items carry no explanation**: commands that are structurally impossible **do not appear at all** (every writing item under a read-only host, `Open in host editor` when the host offers no MIDI writes); commands that are merely out of context are **greyed out**, with **no second line of prose** (paste with an empty clipboard, split with the playhead outside the clip, join when the selection mixes pitches).
 
 | Action | How |
 | --- | --- |
-| Draw a note | The `Draw` tool (`D`): press on empty space and drag to set the length; double-clicking empty space also creates one |
-| Erase notes | The `Erase` tool (`E`), or select and press `Delete` |
+| Play / pause | The play button at the left end of the toolbar (the same transport state as the main toolbar and the space bar — there is no second one) |
+| Stop / go to clip start | The stop and go-to-start buttons on the toolbar |
+| Draw a note | The `Draw tool` (`D`): press on empty space and drag to set the length; double-clicking empty space also creates one |
+| Erase notes | The `Erase tool` (`E`), or select and press `Delete` |
 | Select | Click, `Shift` to add, drag a marquee, `Shift` + marquee to add, `Ctrl + A` for all, `Esc` to clear |
 | Change pitch / time | Drag the note body (snapped to the grid; hold `Ctrl` to move freely; hold `Alt` while dragging to copy) |
 | Change length | Drag either end of the note |
 | Change velocity | Drag up or down in the velocity lane (hold `Ctrl` for fine adjustment) |
-| Exact values | Double-click the note, or right-click → `Note properties...` |
+| Exact values | Double-click the note, or right-click → `Note properties...`. **With several notes selected** only velocity / channel / mute are offered — pitch and start/end are per-note, and pushing the first note's pitch onto a chord would flatten it |
 | Quantize / transpose / legato | `Q` / `T` / `L`, or the context menu |
 | Copy / cut / paste / duplicate | `Ctrl + C` / `X` / `V` / `D` |
-| Split / join | `S` / `J` |
-| Nudge | Arrow keys (grid / semitone), `Shift + Up/Down` for an octave, `Alt + Up/Down` for velocity ±10 |
-| Zoom | `Ctrl + wheel` horizontally (anchored on the time under the pointer), `Alt + wheel` vertically (anchored on the pitch under the pointer), `Shift + Z` zooms to the clip |
-| Undo / redo | The global `Ctrl + Z` / `Ctrl + Shift + Z` (one gesture = one undo step) |
+| Split / join | `S` (split at playhead) / `J` (join notes) |
+| Nudge | With a selection, the arrow keys nudge (grid / semitone), `Shift + Up/Down` moves an octave, `Alt + Up/Down` changes velocity by ±10; **with no selection the arrow keys scroll the view** instead of silently doing nothing |
+| Zoom | `=` / `-`, or `Shift + Z` to zoom to the clip; the context menu also has `Zoom to selection` (time and pitch together) |
+| Undo / redo | The global `Ctrl + Z` / `Ctrl + Shift + Z` (one gesture = one IPC = one undo step; cancelling a gesture rolls the whole thing back) |
 
-**Lane**: the drop-down on the right switches between `No lane` / `Velocity` / `Expression` (only one is shown at a time). The velocity lane is editable; the expression lane is read-only for now, and the button at its left end switches between pitch bend and CC 1 / 7 / 11 / 64 as well as the channel.
+**Wheel** (the modifiers are configurable under `Options → Keyboard Shortcuts...`; these are the defaults, and the `Preset` menu's REAPER / VEGAS Pro / Touchpad / VocalShifter entries rewrite all four at once):
 
-**View switches**: `Follow playhead` (scrolls only when the playhead leaves the viewport), `Ghost notes` (notes of the other takes of the same clip), `Show MIDI notes in the parameter editor`, and the channel filter (it drives **both** preview and note brightness: notes on an inaudible channel are dimmed).
+| Input | Behaviour |
+| --- | --- |
+| No modifier | Vertical scroll — the pitch axis has 128 rows, so looking up and down is the one thing that must always work |
+| `Ctrl` / `⌘` | Vertical zoom, anchored on the pitch under the pointer |
+| `Shift` | Horizontal scroll |
+| `Alt` | Vertical scroll (the symmetric partner of `Shift`) |
 
-**Colours**: the note fill comes from the theme accent, and **channel identity** is a 2px stripe on the note's left edge — switching themes never reshuffles "which channel is which", and nothing glares in the light theme.
+Horizontal zoom has no wheel entry on the canvas by default: use `=` / `-`, `Zoom to selection` or `Zoom to clip`; on the **ruler**, `Ctrl` / `⌘` + wheel also zooms horizontally (the ruler is time-only, so vertical gestures there are treated as horizontal). When no binding matches, the editor **does not intercept** the wheel and hands it back to the native scroller.
 
-**Role and preview**: `⋯ → Role` switches between `MIDI take` and `Pitch reference`. Only `Pitch reference` overrides the pitch curve of the clip; a `MIDI take` never touches pitch parameters. Preview only affects monitoring — it never enters export, the render cache, or the offline render of the plug-in.
+**Pointer**: with the select tool, the note body shows the move cursor, the two ends show the horizontal-resize cursor (`ew-resize`) and empty space shows the default cursor; the draw tool is always a crosshair; the erase tool is a hand (`pointer`) over a note and the default elsewhere; dragging is always a grab; hovering a velocity bar shows `ns-resize`; **in read-only form the cursor is always the default** — no cursor promises an action that cannot happen. **Middle-drag** pans the view without touching a single note; dragging a note to the left or right edge of the viewport auto-scrolls, and releasing commits exactly one undo step.
 
-**Plug-in boundaries**: under track FX the host MIDI item can be read, created and written; under take FX it is read-only (the right cluster of the toolbar shows `Read-only` and disables every writing item); an ARA-only host has no MIDI item layer at all and the editor says so. When writeback fails, edit the notes in the MIDI editor of the host first.
+**Preview**: clicking a note plays it briefly; clicking the key column sounds a note, dragging while held glides, releasing stops; double-clicking a key centres that pitch. Preview only affects monitoring — it never enters export, the render cache, or the offline render of the plug-in.
+
+**Controller lane** (the icon button on the toolbar; only one is shown at a time):
+
+- `Hidden`: takes no vertical space;
+- `Velocity`: editable, drag up or down to change it;
+- `Controller`: **read-only** for now (a lock icon and `The controller lane is read-only. Edit it in the host MIDI editor.` sit at its left end), and the left end switches between pitch bend and CC 1 / 7 / 11 / 64 as well as the channel.
+
+On a short panel, switching the controller lane to `Hidden` hands 72px straight back to the roll.
+
+**View switches**:
+
+- **Auto-scroll** (`F`): a global switch, the **same state** as the auto-scroll button on the main toolbar; during playback it follows in `Continuous` or `Page` mode (change the mode from the context menu of that toolbar button). The editor has no second "follow playhead".
+- **Reference notes**: shows the notes of the **other takes** of the same clip as grey alignment guides. They cannot be selected or edited.
+- **Show MIDI notes in the parameter editor**: overlays a read-only note layer on the parameter editor's waveform.
+- **Audition channels**: a 16-channel filter that drives both preview and note brightness — notes on an inaudible channel are dimmed. It only affects **monitoring**, never export. Note that it is not the same thing as a note's own `MIDI channel`: one is "which notes do I want to hear right now", the other is "which channel does this note belong to".
+
+**Colours**: the note fill comes from the theme accent, and **channel identity** is a 2px stripe on the note's left edge. Those sixteen colours are one shared identity palette: identical hues in the dark and light themes, differing only in lightness, and the same palette paints the note layer on the parameter editor's waveform — a note keeps the same colour in both panels. Muted notes use the mute colour, and notes on an inaudible channel are dimmed.
+
+**Role**: the `Role` group in the context menu switches between `MIDI take` and `Pitch reference` (the current one is radio-checked). Only `Pitch reference` overrides the pitch curve of the clip; a `MIDI take` never touches pitch parameters — while the clip is a pitch reference, the right cluster of the toolbar shows a `Pitch Reference` chip whose tooltip reads `This take overrides the clip pitch. A MIDI take does not.`
+
+**Plug-in boundaries**: under track FX the host MIDI item can be read, created and written; under take FX it is read-only — the right cluster of the toolbar shows a `Read-only` chip, and the draw / erase tools and every writing command are **disabled or simply not rendered** (none of them gets a line of prose explaining why); an ARA-only host has no MIDI item layer at all and the editor says so. When writeback fails the error appears as a red chip on the toolbar; edit the notes in the MIDI editor of the host first.
 
 ## 4. File Browser
 

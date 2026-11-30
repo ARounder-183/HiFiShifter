@@ -218,9 +218,13 @@ MIDI 音符编辑器（`components/layout/midiEditor/`）不是"又一个类似�
 
 | 块 | 高度 | 唯一来源 |
 | --- | --- | --- |
-| 工具条（单行，永不换行） | 26px | `MidiEditorToolbar.tsx` + `midiToolbarSlots.ts` |
+| 工具条（单行，永不换行） | 32px | `EDITOR_TOOLBAR_CLASS`（`layout/shared/editorToolbar.ts`，参数编辑器与 MIDI 编辑器**同一个字符串**） |
 | 标尺 | `RULER_BASE_HEIGHT_PX = 48`（Tempo 行可见时再加 `TEMPO_ROW_TOTAL_PX`） | `timeline/rulerHeight.ts`（与参数编辑器同一个函数） |
 | 底部自绘横向滚动条 | `PARAM_EDITOR_BOTTOM_BAR_PX = 8` | `pianoRoll/constants.ts` |
+
+合计 **32 + 48 + 8 = 88px**。旧实现是 26px 的 `--qt-bar-compact` + `--qt-window` 底色 + 20px 的
+`PanelToolbarButton` + 12px 的手绘填充图标：两个面板并排时工具条差 6px，按钮的盒模型与图标语言
+也完全是另一套。现在两边共用同一串 class、同一种按钮、同一套图标。
 
 - 左列宽 `AXIS_W = 56`：MIDI 编辑器里是琴键列（`buildKeyboardInstances`），参数编辑器里是值轴。
   两者同宽，因此左缘对齐时内容区起点重合。
@@ -233,6 +237,19 @@ MIDI 音符编辑器（`components/layout/midiEditor/`）不是"又一个类似�
   里有一条运行期断言在 `k ≠ 1` 时点名两个数字（走 `frontendLog`，60s 去重）。
 - 网格与标尺同源：`BackgroundGrid` 画在音符画布**下面**，画布自己不再画竖线 —— 画两遍必然分叉。
 - 两个面板都**不新增持久化视图字段**：缩放 / 滚动是会话态，由视口状态机在切标签、重开面板时恢复。
+
+同构不止于尺寸 —— **按钮、图标与滚轮也是同一份来源**：
+
+| 项 | 唯一来源 |
+| --- | --- |
+| 工具条外壳 | `EDITOR_TOOLBAR_CLASS`（32px / `bg-qt-base` / `border-qt-border` / `px-2`） |
+| 图标按钮 | `AppIconButton`：24×24，图标 14px（`--qt-icon-md`），一律由 `AppIconButton` 注入尺寸 |
+| 图标语言 | `@radix-ui/react-icons`；工具条里不再有手绘 SVG |
+| 传输按钮 | `TransportIconButton`（主工具栏同一套） |
+| 分隔线 | `AppToolbarSeparator`，宽度取整数个物理像素（`--hs-toolbar-hairline`） |
+| 让位层级 | `useToolbarOverflowTier` + `MIDI_TOOLBAR_SLOTS`（`MIDI_TOOLBAR_MAX_TIER = 1`：只让位读数） |
+| 滚轮语义 | `midiWheel.ts` 的 `classifyMidiWheel` 读键位设置里的 `modifier.*` 绑定；**未命中就返回 null，不拦截滚轮** |
+| 光标 | `midiCursor.ts` 的 `midiCursorFor`，与命中测试共用同一份几何 |
 
 参数编辑器里的 MIDI 音符层（上一节）与 MIDI 编辑器读的是**同一份** `midi_take`、同一套投影，
 区别只在可写性：前者是只读叠加，后者是权威编辑器。任何一边新增投影分支都必须同时改另一边。
