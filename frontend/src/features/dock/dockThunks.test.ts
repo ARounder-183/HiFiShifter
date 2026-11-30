@@ -126,7 +126,8 @@ test("a plugin with no stored layout gets the plugin default layout", async () =
     const root = layout.roots.main;
     expect(root.t).toBe("tabset");
     if (root.t !== "tabset") throw new Error("unreachable");
-    expect(root.tabs).toEqual(["timeline", "paramEditor"]);
+    // MIDI 编辑器在出厂标签组里（否则用户第一次打开插件根本看不到它）。
+    expect(root.tabs).toEqual(["timeline", "paramEditor", "midiEditor"]);
     expect(root.active, "插件默认停在参数编辑器上").toBe("paramEditor");
 });
 

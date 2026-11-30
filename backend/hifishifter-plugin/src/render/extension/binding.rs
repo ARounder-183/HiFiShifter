@@ -1632,9 +1632,16 @@ impl ExtensionOwner {
             .host_geometry_readout(&stamp.0)
             .map(|(assigned, bound)| (assigned, assigned.saturating_sub(bound)))
             .unwrap_or((0, 0));
+        // MIDI item 不计入"等待音频"（ARA 2.0 没有 MIDI region，它们永远不会被认领）。
+        let midi_item_count = tracks
+            .values()
+            .flat_map(|track| track.items.iter())
+            .filter(|item| item.takes.iter().any(|take| take.midi_is_midi))
+            .count();
         let status = classify_host_audio(
             fx_folder_depth.is_some_and(|depth| depth >= 1),
             item_count,
+            midi_item_count,
             claimed_items,
             regions_assigned,
             regions_unmatched,

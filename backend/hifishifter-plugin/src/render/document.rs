@@ -5790,16 +5790,43 @@ impl DocumentSession {
         // 【为什么要求"已经准备好"】没准备过的实例没有可发布的快照，提升它只会把
         // 静音从"一个实例"扩大成"另一个实例"。挑不到的场合保持 `covered = false`，
         // 让所有实例都透传宿主原声 —— 至少不是静音。
-        let promoted = owners
-            .iter()
-            .find(|owner| owner.has_prepared_snapshot())
-            .or_else(|| owners.first());
-        for owner in &owners {
-            owner.set_playback_covered(false);
-        }
+        /*
+         * 【只提升"已经准备好快照"的实例 —— 绝不提升第一个】
+         *
+         * 旧实现在"没有任何实例准备过快照"时退到 `owners.first()`：把编辑实例提成
+         * 渲染者，而它的快照是空的 —— 于是每一个音频块都是纯零。现场（2026-12-01
+         * 01:39:59，REAPER）正是这个形状：`writer 1 takes over rendering: no instance
+         * ... holds the playback role (roles=0x6)`，随后 40 秒的
+         * `snapshot readout: misses=3074`，用户听到的是"前 40 秒没有声音"。
+         *
+         * 没有任何实例可提升时保持 `covered = false`：所有实例透传宿主原声，
+         * 至少不是静音。等真正的 playback 实例出现（REAPER 在 01:40:39 才给出）
+         * 或某个实例完成一次 prepare 之后，这条路径会再跑一次并正确提升。
+         */
+        let promoted = owners.iter().find(|owner| owner.has_prepared_snapshot());
         if let Some(promoted) = promoted {
+            for owner in &owners {
+                owner.set_playback_covered(false);
+            }
             promoted.set_playback_covered(false);
             promoted.promote_to_renderer();
+        } else {
+            /*
+             * 【没有任何实例能出声时，**不要**接管渲染】
+             *
+             * 让编辑实例接管只会把"宿主原声"换成"一串零"：它的 `prepare()` 在
+             * `!renders_playback()` 时直接返回，快照永远是空的。现场（REAPER，
+             * 2026-12-01 01:39:59）就是这个形状 —— `writer 1 takes over rendering`
+             * 之后 40 秒 `snapshot readout: misses=3074`，用户听到的是"插件一装上
+             * 就没声音"，直到宿主在 01:40:39 才给第二个实例分配 playback 角色。
+             *
+             * 这里的取舍是明确的：**透传宿主原声**（用户至少听得到素材）优于
+             * **发布零**（听起来像插件坏了）。等真正的 playback 实例出现、或某个
+             * 实例完成一次 prepare，这条路径会再跑一次并正确接管。
+             */
+            for owner in &owners {
+                owner.set_playback_covered(true);
+            }
         }
         // 限流：绑定与分配都可能连续触发，这条读数不需要每次都打。
         //
@@ -5812,9 +5839,9 @@ impl DocumentSession {
             "ara.playback.no-renderer",
             format_args!(
                 "[ara] playback ownership: {} live renderer instance(s) but NONE holds the \
-                 playback role (writers/roles: {:?}); an instance takes over rendering so that \
-                 edits are audible. If this host meant to provide a playback renderer, its role \
-                 assignment is the thing to check",
+                 playback role and none has a prepared snapshot (writers/roles: {:?}); audio \
+                 passes through the host until a playback instance appears. If this host meant \
+                 to provide a playback renderer, its role assignment is the thing to check",
                 owners.len(),
                 owners
                     .iter()

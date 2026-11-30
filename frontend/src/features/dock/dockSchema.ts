@@ -137,6 +137,9 @@ export function dockModeForForm(form: "desktop" | "plugin" | "mobile"): DockMode
     return "standalone";
 }
 
+/** MIDI 编辑器面板 id（与 `registerBuiltinPanels.PANEL_MIDI_EDITOR` 同一个值）。 */
+const MIDI_EDITOR_FORM_ID = "midiEditor";
+
 /** 独立 App 的出厂布局：上时间轴 / 下参数编辑器（与重构前的默认视觉一致）。 */
 function createStandaloneDefaultDockLayout(): DockLayout {
     const tree: DockSplitNode = {
@@ -190,10 +193,16 @@ function createStandaloneDefaultDockLayout(): DockLayout {
  * 与独立 App 的上下顺序一致。
  */
 function createPluginDefaultDockLayout(): DockLayout {
+    /*
+     * 【MIDI 编辑器必须在出厂标签组里】插件布局是**用户第一次打开插件**看到的唯一
+     * 东西。它此前只有"时间轴、参数编辑器"两个标签，MIDI 编辑器只能由"双击 MIDI
+     * 片段"打开 —— 而现场那份配置里 `dockPlugin` 的 tabs 正是只有这两项，用户
+     * 因此完全看不到 MIDI 编辑器（旧窗体还绑着上一次 ARA 会话的 GUID）。
+     */
     const tree: DockTabsetNode = {
         t: "tabset",
         id: "z1",
-        tabs: [MAIN_FORM_TIMELINE, MAIN_FORM_PARAM_EDITOR],
+        tabs: [MAIN_FORM_TIMELINE, MAIN_FORM_PARAM_EDITOR, MIDI_EDITOR_FORM_ID],
         active: MAIN_FORM_PARAM_EDITOR,
     };
     return {
@@ -210,8 +219,13 @@ function createPluginDefaultDockLayout(): DockLayout {
                 panelId: MAIN_FORM_PARAM_EDITOR,
                 float: null,
             },
+            [MIDI_EDITOR_FORM_ID]: {
+                id: MIDI_EDITOR_FORM_ID,
+                panelId: MIDI_EDITOR_FORM_ID,
+                float: null,
+            },
         },
-        order: [MAIN_FORM_TIMELINE, MAIN_FORM_PARAM_EDITOR],
+        order: [MAIN_FORM_TIMELINE, MAIN_FORM_PARAM_EDITOR, MIDI_EDITOR_FORM_ID],
         floatOrder: [],
         // 轨道头宽度直接并进来 —— 此前由 `hydrateDock` 的 `pluginFirstRun` 补丁单独
         // 覆盖，那是"两处表达同一件事"，必然有一处会漏。

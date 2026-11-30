@@ -1029,9 +1029,22 @@ fn push_transport(state: &Rc<RefCell<EditorClient>>) {
             since.elapsed().as_millis()
         );
     }
-    // 【载荷与 `get_playback_state` 同形】见 `TransportView::to_json`：缺 `ok` 的那一版
-    // 让前端 reducer 把**每一条**推送都丢掉了。
-    push_view_event(state, "transport", view.to_json(clock.duration(), true));
+    /*
+     * 【载荷与 `get_playback_state` 同形】见 `TransportView::to_json`：缺 `ok` 的那一版
+     * 让前端 reducer 把**每一条**推送都丢掉了。
+     *
+     * 【位置冻结 ⇒ 让前端停止外推】`is_playing=true` 但位置在 `TRANSPORT_FROZEN` 内
+     * 没有前进，说明宿主自己卡住了（或正在等它自己的渲染）。旧实现只在日志里报
+     * `transport pinned`，界面仍按 1x 外推 —— 用户看到"光标在走、声音不在"，然后
+     * 恢复时一次跳变。复用前端已有的 `waiting_for_render` 语义（保持播放态、冻结
+     * 光标、归零外推锚点）就是这件事的正确表达；`waiting_reason` 说明是谁在等。
+     */
+    let mut payload = view.to_json(clock.duration(), true);
+    if frozen_for >= TRANSPORT_FROZEN {
+        payload["waiting_for_render"] = serde_json::json!(true);
+        payload["waiting_reason"] = serde_json::json!("host_position_frozen");
+    }
+    push_view_event(state, "transport", payload);
 }
 
 /// 宽限期到了还没绑定 ⇒ 试一次「进程内唯一活实例」兜底。

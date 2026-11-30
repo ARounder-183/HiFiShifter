@@ -389,16 +389,39 @@ pub(crate) struct HostAudioStatus {
 pub(crate) fn classify_host_audio(
     fx_is_folder_parent: bool,
     item_count: usize,
+    midi_item_count: usize,
     claimed_items: usize,
     regions_assigned: usize,
     regions_unmatched: usize,
 ) -> HostAudioStatus {
-    let waiting_items = item_count.saturating_sub(claimed_items);
+    /*
+     * 【MIDI item 不是"等待音频的 item"】ARA 2.0 没有 MIDI：MIDI item 永远不会被
+     * 分配 region，把它算进 `item_count - claimed_items` 就等于让**一个 MIDI item
+     * 把整份文档锁死在 `AwaitingRegions`**：
+     *
+     *   MIDI item 未认领 → claimed=0 → AwaitingRegions → 文档不发布
+     *   → 宿主不会给音频 item 分配 region → claimed 永远是 0（自锁）
+     *
+     * 现场（2026-12-01 01:40）就是这个形状：`1 track, 1 item, 0 claimed` 之后
+     * 10 秒红字；同一工程里 7 条 MIDI + 1 条音频时，`8 item(s), 1 claimed` 仍然
+     * 报"7 条还在等"。
+     *
+     * 因此等待量只在**音频 item** 上计算；MIDI-only 工程直接 Ready（它的静音是
+     * 预期结果，见 `RenderOutcome::Silence`）。
+     */
+    let audio_items = item_count.saturating_sub(midi_item_count);
+    let waiting_items = audio_items.saturating_sub(claimed_items);
     let state = if regions_assigned > 0 && regions_unmatched > 0 && claimed_items == 0 {
         // 拿到了 region，但一条都没绑上 —— 比"还没拿到"更具体，优先报它。
         HostAudioState::UnmatchedRegions
-    } else if claimed_items > 0 || item_count == 0 {
-        // 有认领 = 正常；一个 item 都没有 = 没有"等待"可言（空工程不该报障）。
+    } else if claimed_items > 0 || audio_items == 0 {
+        /*
+         * 有认领 = 正常；没有音频 item = 没有"等待"可言（MIDI-only / 空工程）。
+         *
+         * 【为什么不是"必须全部认领"】宿主可能有一些 item 永远不会拿到 region
+         * （不在 ARA 轨上、被禁用、离线……）。要求"全部认领"会把这类工程永久钉在
+         * `AwaitingRegions`，10 秒后又是一条红字 —— 那正是这一轮要消灭的症状。
+         */
         HostAudioState::Ready
     } else if fx_is_folder_parent {
         HostAudioState::FolderParentWithoutRegions

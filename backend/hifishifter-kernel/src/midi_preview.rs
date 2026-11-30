@@ -672,6 +672,56 @@ mod tests {
         data.preview.enabled = true;
         assert!(clip_from_take("c".into(), 0.0, 1.0, &data).is_some());
     }
+    /// **MIDI-only 工程的试听必须真的出声。**
+    ///
+    /// 【为什么这条必须存在】`RenderOutcome::Silence` 只描述**音频快照**：MIDI-only
+    /// 时间线没有可发布的音频，10 秒看门狗因此不该报错（已修）。但"静音"这个词很容易
+    /// 被读成"整条链路都不出声"—— 而试听是**独立混音路径**（`render_block` 在非
+    /// Offline 流里调 `mix_into_planar`）。这条用例把"时间线 → 计划 → 输出缓冲"
+    /// 整条链钉住：只要有一个音符可听，输出就必须非零。
+    #[test]
+    fn midi_only_preview_is_audible() {
+        let mut timeline = crate::state::TimelineState::default();
+        let mut data = MidiTakeData::new_midi_take(vec![note()], 0.5, "x".into());
+        data.preview.enabled = true;
+        data.preview.gain_db = 0.0;
+        let clip_id = timeline.add_clip(
+            Some("track_main".to_string()),
+            Some("midi".to_string()),
+            Some(0.0),
+            Some(0.5),
+            None,
+        );
+        let clip = timeline
+            .clips
+            .iter_mut()
+            .find(|clip| clip.id == clip_id)
+            .unwrap();
+        clip.set_midi_take(data);
+
+        let schedule = MidiPreviewSchedule::from_timeline(&timeline);
+        assert!(
+            !schedule.is_empty(),
+            "MIDI-only 时间线必须产出非空试听计划（否则播放时一片静音）"
+        );
+
+        let frames = 4800usize;
+        let mut left = vec![0.0f32; frames];
+        let mut right = vec![0.0f32; frames];
+        mix_into_planar(
+            [left.as_mut_ptr(), right.as_mut_ptr()],
+            frames,
+            &schedule,
+            0,
+            frames as u64,
+            48_000,
+        );
+        assert!(
+            left.iter().chain(right.iter()).any(|sample| sample.abs() > 1e-6),
+            "试听输出必须非零：Silence 只描述音频快照，不是预览"
+        );
+    }
+
     #[test]
     fn timeline_schedule_uses_clip_and_track_parameters() {
         let mut timeline = crate::state::TimelineState::default();
