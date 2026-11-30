@@ -27,6 +27,7 @@ import {
     DEFAULT_RENDER_CACHE_SETTINGS,
 } from "../../../../services/api/settings";
 import { normalizeAutoScrollMode } from "../../../../utils/autoFollowScroll";
+import { readMidiEditorSettings } from "../../../midiEditor/settings";
 import { hydrateRippleState } from "../../rippleMode";
 import { isDragDirectionForTool } from "../../dragDirection";
 import { SCALE_KEYS } from "../../../../utils/musicalScales";
@@ -185,6 +186,11 @@ export function registerRuntime(builder: ActionReducerMapBuilder<SessionState>) 
                 state.timelineSnap.enabled = Boolean(loadedSnapEnabled);
                 state.snapEnabled = state.timelineSnap.enabled;
             }
+            /*
+             * MIDI 编辑器设置片：缺失 / 损坏都退回**当前**值（= 默认值），
+             * 而不是写 undefined —— 与相邻字段同一条守卫。
+             */
+            state.midiEditor = readMidiEditorSettings((s as { midiEditor?: unknown }).midiEditor);
             if (s.tempoMapVisible != null) {
                 state.tempoMapVisible = Boolean(s.tempoMapVisible);
             }

@@ -15,7 +15,8 @@ import {
     indicesToSelection,
     minNoteLengthSec,
     normalizeIndices,
-    normalizeMarquee,
+    normalizeContentRect,
+    noteKey,
     noteId,
     notesDiffer,
     planCopyMoveNotes,
@@ -70,11 +71,26 @@ describe("身份键与选区映射", () => {
         expect(selectionToIndices(afterRemoval, selection)).toEqual([0, 1]);
     });
 
-    it("buildNoteIndex 对重复键保留第一个", () => {
+    it("buildNoteIndex 用“值 + 同值序号”区分完全重复的音符", () => {
         const notes = [note({ startSec: 0 }), note({ startSec: 0 })];
         const map = buildNoteIndex(notes);
-        expect(map.size).toBe(1);
-        expect(map.get(noteId(notes[0]!))).toBe(0);
+        // 两枚逐字段相同的音符必须各有一个键：共用键会让“选中第二枚”变成不可能。
+        expect(map.size).toBe(2);
+        expect(map.get(noteKey(notes, 0))).toBe(0);
+        expect(map.get(noteKey(notes, 1))).toBe(1);
+        // 值键本身仍然相同（noteId 不含序号）。
+        expect(noteId(notes[0]!)).toBe(noteId(notes[1]!));
+        expect(noteKey(notes, 0)).not.toBe(noteKey(notes, 1));
+    });
+
+    it("删除第一枚重复音符后，第二枚的键收敛为 #0", () => {
+        const notes = [note({ startSec: 0 }), note({ startSec: 0 })];
+        const second = noteKey(notes, 1);
+        const afterRemoval = [notes[1]!];
+        // 选区按“值 + 序号”收敛：它指的是“这个值的第 1 枚”，删掉 #0 之后
+        // 剩下的那一枚现在就是第 0 枚 —— 于是旧键自然失效，不会指到别的音符。
+        expect(noteKey(afterRemoval, 0)).not.toBe(second);
+        expect(noteKey(afterRemoval, 0).endsWith("#0")).toBe(true);
     });
 
     it("normalizeIndices 去重、排序、过滤越界", () => {
@@ -416,12 +432,12 @@ describe("提交补丁最小化", () => {
 });
 
 describe("框选矩形归一化", () => {
-    it("从右下往左上框也得到正尺寸", () => {
-        expect(normalizeMarquee(100, 80, 20, 10)).toEqual({
-            left: 20,
-            top: 10,
-            width: 80,
-            height: 70,
+    it("内容坐标的框选矩形从右下往左上也是正区间", () => {
+        expect(normalizeContentRect({ sec: 4, pitch: 72 }, { sec: 1, pitch: 60 })).toEqual({
+            startSec: 1,
+            endSec: 4,
+            lowPitch: 60,
+            highPitch: 72,
         });
     });
 });

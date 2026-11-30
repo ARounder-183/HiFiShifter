@@ -170,9 +170,6 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
     // 【为什么每条都带 scopedContext】这些键与时间轴/参数编辑器**同键异义**
     // （S 分割音符 vs 分割片段、Delete 删音符 vs 删片段）。作用域让焦点裁决，
     // 而不是让两组绑定互相抢占 —— 见 focusRouting.scopePriority 的 midiEditorSelect。
-    "midiEditor.toolSelect": [{ key: "v" }],
-    "midiEditor.toolDraw": [{ key: "d" }],
-    "midiEditor.toolErase": [{ key: "e" }],
     "midiEditor.copy": [{ key: "c", ctrl: true }],
     "midiEditor.cut": [{ key: "x", ctrl: true }],
     "midiEditor.paste": [{ key: "v", ctrl: true }],
@@ -281,6 +278,16 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
     "modifier.scrollbarZoom": [{ key: "alt", modifierOnly: true, alt: true }],
     "modifier.pianoKeysVerticalScroll": [{ key: "__none__", modifierOnly: true }],
     "modifier.pianoKeysVerticalZoom": [{ key: "alt", modifierOnly: true, alt: true }],
+    // 琴键列上的横向缩放。参数编辑器左轴没有这个入口（它的横向就是时间轴，
+    // 由主画布承担）；MIDI 卷帘的琴键列独立于横向滚动容器，需要一个前向入口，
+    // 否则 Ctrl 在琴键上“什么都不发生”。
+    "modifier.pianoKeysHorizontalZoom": [
+        {
+            key: "control",
+            modifierOnly: true,
+            ctrl: true,
+        },
+    ],
     "modifier.paramMorph": [{ key: "alt", modifierOnly: true, alt: true }],
     // 参数编辑器多选区：按住 + 拖动 = 追加一段选区，按住 + 点击已有段 = 取消该段
     // （与时间轴 ⌘/Ctrl + 点击的多选切换同源语义）。默认主修饰键，macOS 上
@@ -300,13 +307,32 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
     // macOS 上由 ctrl 字段自动映射为 ⌘（见 platform.ts）—— 与浏览器/设计工具的
     // ⌘+滚轮缩放同源，而不是 macOS 上留给系统辅助功能的 Ctrl+滚轮。
     "modifier.notebookFontZoom": [{ key: "control", modifierOnly: true, ctrl: true }],
-    // MIDI 音符编辑器：点击多选 / 框选追加 / 复制拖动 / 不吸附 / 力度精细调整。
-    // 默认值与时间轴的同类手势对齐（Shift 多选与范围、Alt 复制、Ctrl 不吸附），
-    // 但它们各自是**独立可改键**的动作 —— 用户改时间轴的 Shift 不该连带改 MIDI。
-    "modifier.noteMultiSelect": [{ key: "shift", modifierOnly: true, shift: true }],
+    // MIDI 音符编辑器：**完全镜像 Clip 的选择语言**。
+    //
+    // 旧默认把 noteMultiSelect 与 noteRangeSelect 都绑到 Shift：两个布尔同时为真、
+    // 互相覆盖，于是“Shift 点击”到底是切换还是范围取决于判断顺序 —— 用户看到的
+    // 就是“选择逻辑很奇怪”。现在与时间轴逐条对齐：
+    //   Ctrl/⌘ 点击 = 切换多选（modifier.clipMultiSelectToggle 同义）
+    //   Shift  点击 = 从锚点范围选择（modifier.clipRangeSelect 同义）
+    //   互斥（同时按 = 普通单选）、Alt 旁路（用于擦除）
+    // 拖拽语义独立：Ctrl 拖 = 复制（与 clipCopyDrag 同义）、Shift 拖 = 免吸附
+    // （与 clipNoSnap 同义）。点击与拖拽是两种手势，同一个键因此可以承担两义。
+    "modifier.noteMultiSelect": [
+        {
+            key: "control",
+            modifierOnly: true,
+            ctrl: true,
+        },
+    ],
     "modifier.noteRangeSelect": [{ key: "shift", modifierOnly: true, shift: true }],
-    "modifier.noteCopyDrag": [{ key: "alt", modifierOnly: true, alt: true }],
-    "modifier.noteNoSnap": [{ key: "control", modifierOnly: true, ctrl: true }],
+    "modifier.noteCopyDrag": [
+        {
+            key: "control",
+            modifierOnly: true,
+            ctrl: true,
+        },
+    ],
+    "modifier.noteNoSnap": [{ key: "shift", modifierOnly: true, shift: true }],
     "modifier.noteFineAdjust": [{ key: "control", modifierOnly: true, ctrl: true }],
 
     // 快速搜索
@@ -630,21 +656,6 @@ export const ACTION_META: Record<ActionId, ActionMeta> = {
     // 作用域统一为 `midiEditorSelect`：焦点不在 MIDI 编辑器时**硬排除**
     // （scopePriority 返回 Infinity），因此 S / Delete / Ctrl+C 这些与时间轴
     // 同键的动作不会互相抢占。
-    "midiEditor.toolSelect": {
-        labelKey: "kb_midi_editor_tool_select",
-        group: "midiEditor",
-        scopedContext: "midiEditorSelect",
-    },
-    "midiEditor.toolDraw": {
-        labelKey: "kb_midi_editor_tool_draw",
-        group: "midiEditor",
-        scopedContext: "midiEditorSelect",
-    },
-    "midiEditor.toolErase": {
-        labelKey: "kb_midi_editor_tool_erase",
-        group: "midiEditor",
-        scopedContext: "midiEditorSelect",
-    },
     "midiEditor.copy": {
         labelKey: "kb_midi_editor_copy",
         group: "midiEditor",
@@ -776,12 +787,15 @@ export const ACTION_META: Record<ActionId, ActionMeta> = {
         labelKey: "kb_modifier_note_multi_select",
         group: "modEdit",
         modifierOperationType: "click",
+        // 与 Clip 的 clipMultiSelectToggle 同一个场景名：两者是**同一套选择语言**
+        // 在两个表面上的实例，键位设置里的冲突提示只在该表面内部比较。
         conflictScenes: ["note.select"],
     },
     "modifier.noteRangeSelect": {
         labelKey: "kb_modifier_note_range_select",
         group: "modEdit",
-        modifierOperationType: "drag",
+        // 点击语义（从锚点扩展范围）；拖拽的“免吸附”是另一个 action。
+        modifierOperationType: "click",
         conflictScenes: ["note.select"],
     },
     "modifier.noteCopyDrag": {
@@ -998,6 +1012,12 @@ export const ACTION_META: Record<ActionId, ActionMeta> = {
     },
     "modifier.pianoKeysVerticalZoom": {
         labelKey: "kb_modifier_piano_keys_zoom_v",
+        group: "modWheel",
+        modifierOperationType: "wheel",
+        conflictScenes: ["wheel.pianoKeys"],
+    },
+    "modifier.pianoKeysHorizontalZoom": {
+        labelKey: "kb_modifier_piano_keys_zoom_h",
         group: "modWheel",
         modifierOperationType: "wheel",
         conflictScenes: ["wheel.pianoKeys"],

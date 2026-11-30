@@ -54,6 +54,14 @@ function Probe() {
 let container: HTMLDivElement;
 let root: Root;
 
+/*
+ * 这两个测试都在模拟 **Tauri WebView**：`hostEvents.listen/emit` 在没有
+ * `window.__TAURI_INTERNALS__` 的纯浏览器里会主动 no-op（那条守卫是为了让
+ * vite dev harness 不再刷 transformCallback 报错）。测试要验证的是 WebView 路径，
+ * 因此这里显式声明内部桥存在。
+ */
+(globalThis as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ ??= {};
+
 beforeEach(async () => {
     handlers.clear();
     container = document.createElement("div");

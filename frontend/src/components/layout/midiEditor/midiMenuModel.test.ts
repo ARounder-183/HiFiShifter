@@ -45,6 +45,8 @@ function input(overrides: Partial<MidiMenuInput> = {}): MidiMenuInput {
             canChangeRole: true,
         },
         view: { ghostNotes: false, showMidiLayer: true },
+        midiSnapEnabled: true,
+        midiGrid: "1/16",
         role: "midi_take",
         clipboardCount: 2,
         shortcuts: { copy: "Ctrl+C", paste: "Ctrl+V" },

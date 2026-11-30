@@ -23,20 +23,15 @@
 
 import {
     clampPitch,
+    fromBackendNote,
     toBackendNote,
     type MidiEditOp,
     type MidiNote,
 } from "../../../features/midiEditor/types";
 import { snapSec } from "../../../features/midiEditor/midiEditorModel";
 
-/** 编辑工具（与工具条上的三个槽位一一对应）。 */
-export type MidiEditorTool = "select" | "draw" | "erase";
-
 /** lane 类型：**同一时刻只有一条**（三条叠起来正是"吃掉半个面板"的来源之一）。 */
 export type MidiLaneKind = "none" | "velocity" | "expression";
-
-/** 工具清单（运行时常量，供键位与工具条共用）。 */
-export const MIDI_EDITOR_TOOLS: readonly MidiEditorTool[] = ["select", "draw", "erase"];
 
 /** lane 清单（运行时常量）。 */
 export const MIDI_LANE_KINDS: readonly MidiLaneKind[] = ["none", "velocity", "expression"];
@@ -74,26 +69,10 @@ export function normalizeIndices(indices: readonly number[], length: number): nu
 }
 
 /**
- * 音符的稳定身份键。
+ * 音符的**值键**：起点 + 终点 + 音高 + 通道（不含序号）。
  *
- * 【为什么是"起点 + 终点 + 音高 + 通道"】选区必须在下标平移（`remove_notes`）之后
- * 仍然指向同一批音符。旧实现存数组下标，于是"删一个音符"会让其余下标整体前移，
- * 只能靠"每次提交后清空选区"绕开 —— 代价是连续删除要重新框选。
- *
- * 完全相同的两枚音符（同起点同终点同音高同通道）本来就不可区分，共用一个键
- * 不会丢信息。
- *
- * # 已知限制：完全重复的音符共用一个身份键
- *
- * 两枚**逐字段相同**的音符（同一网格位置叠了两笔）会映射到同一个键，于是：
- * 选中其中一枚时另一枚看起来也被选中（它们本来就画在同一个像素上），
- * 删除时按"身份"选中的那一枚会被删掉、另一枚留下。这不是数据损坏，而是
- * "两枚音符在视觉与语义上都不可区分"的直接后果。
- *
- * 要彻底分开，需要后端给每枚音符一个 uid，并把所有编辑 op 从"按下标"改成
- * "按 uid" —— 那是一次跨前后端的协议变更（工程文件、插件状态、撤销栈都受影响），
- * 不属于"编辑器外观与交互"这一轮。因此本轮把它记为已知限制，而不是在
- * 前端伪造一个（下标派生的 uid 会在排序变化后失效，比共用键更糟）。
+ * 它单独存在只为两件事：判断“两枚音符是否逐字段相同”，以及作为 noteKey 的前缀。
+ * **不要**直接拿它当选区身份 —— 完全重复的两枚音符会共用一个键（见 noteKey）。
  */
 export function noteId(note: {
     readonly startSec: number;
@@ -105,13 +84,47 @@ export function noteId(note: {
     return `${fixed(note.startSec)}:${fixed(note.endSec)}:${Math.round(note.note)}:${Math.round(note.channel)}`;
 }
 
+/**
+ * 音符的**选区身份键**：值键 + 同值出现序号。
+ *
+ * # 为什么需要序号
+ *
+ * 旧实现直接用值键当身份。两枚**逐字段相同**的音符（同一网格位置叠了两笔）因此
+ * 共用一个键，于是“选中其中一枚”看起来像两枚都被选中，删除时按身份找到的也是
+ * 第一枚 —— 用户根本无法单独处理第二枚。
+ *
+ * 序号 = “在排序后的音符表里，这个值键第几次出现”。它满足三条要求：
+ * 1. **稳定**：同一份音符表里，同一个下标永远得到同一个键；
+ * 2. **可区分**：同值音符按出现顺序拿到 #0 / #1 / …；
+ * 3. **无需协议变更**：后端编辑 op 仍按下标，工程文件与插件状态都不受影响。
+ *
+ * # 交换律的边界
+ *
+ * 删除 #0 之后 #1 会变成 #0 —— 这正是“值 + 序号”语义的必然结果：剩下的那一枚
+ * 现在就是该值的第一枚。选区按“值 + 序号”收敛时因此不会指错（它指的仍是
+ * “这个值的第 0 枚”，而不是某个具体对象）。
+ *
+ * @param notes 已按 (起点, 音高, 通道) 稳定排序的音符表。
+ * @param index 目标音符在表里的下标。
+ */
+export function noteKey(notes: readonly MidiNote[], index: number): string {
+    const target = notes[index];
+    if (!target) return "";
+    const base = noteId(target);
+    let occurrence = 0;
+    for (let i = 0; i < index; i += 1) {
+        const other = notes[i];
+        if (other && noteId(other) === base) occurrence += 1;
+    }
+    return base + "#" + String(occurrence);
+}
+
 /** 建立"身份键 → 下标"的映射（每次快照刷新重建）。 */
 export function buildNoteIndex(notes: readonly MidiNote[]): Map<string, number> {
     const map = new Map<string, number>();
-    notes.forEach((note, index) => {
-        const key = noteId(note);
-        // 重复键保留**第一个**：稳定、与数组顺序一致，且不会让"全选"漏项。
-        if (!map.has(key)) map.set(key, index);
+    notes.forEach((_note, index) => {
+        // noteKey 已按“值 + 同值序号”区分重复音符，因此这里不再需要“保留第一个”。
+        map.set(noteKey(notes, index), index);
     });
     return map;
 }
@@ -123,9 +136,9 @@ export function selectionToIndices(
 ): number[] {
     if (selection.size === 0) return [];
     const out: number[] = [];
-    notes.forEach((note, index) => {
-        if (selection.has(noteId(note))) out.push(index);
-    });
+    for (let index = 0; index < notes.length; index += 1) {
+        if (selection.has(noteKey(notes, index))) out.push(index);
+    }
     return out;
 }
 
@@ -136,8 +149,7 @@ export function indicesToSelection(
 ): Set<string> {
     const out = new Set<string>();
     for (const index of indices) {
-        const note = notes[index];
-        if (note) out.add(noteId(note));
+        if (notes[index]) out.add(noteKey(notes, index));
     }
     return out;
 }
@@ -382,21 +394,69 @@ export function planCopyMoveNotes(args: {
     return out;
 }
 
-/** 框选矩形归一化（左上 → 右下），供命中测试与绘制共用。 */
-export function normalizeMarquee(
-    x0: number,
-    y0: number,
-    x1: number,
-    y1: number,
-): { left: number; top: number; width: number; height: number } {
-    const left = Math.min(x0, x1);
-    const top = Math.min(y0, y1);
+/**
+ * 框选矩形在**内容坐标**里的归一化。
+ *
+ * 【为什么不是像素】框选的锚点属于内容：滚动只改变它的屏幕投影，不改变它指向的
+ * 那一刻。旧实现存视口坐标，于是“拖到边缘自动滚屏”时锚点留在屏幕上不动，框看
+ * 起来不跟时间轴走（见计划 §1.6）。
+ */
+export function normalizeContentRect(
+    a: { readonly sec: number; readonly pitch: number },
+    b: { readonly sec: number; readonly pitch: number },
+): { startSec: number; endSec: number; lowPitch: number; highPitch: number } {
     return {
-        left,
-        top,
-        width: Math.abs(x1 - x0),
-        height: Math.abs(y1 - y0),
+        startSec: Math.min(a.sec, b.sec),
+        endSec: Math.max(a.sec, b.sec),
+        lowPitch: Math.min(a.pitch, b.pitch),
+        highPitch: Math.max(a.pitch, b.pitch),
     };
+}
+
+/**
+ * 把"改完之后的编辑补丁"在本地套用一遍（乐观层用）。
+ *
+ * 【为什么需要】手势松手到 IPC ack 之间，画布必须画**改完之后**的样子。若只有
+ * ops、没有本地结果，就只能先清掉草稿回到旧快照 —— 用户看到的正是"先闪回原位、
+ * 再跳到新位置"（见计划 §1.4）。
+ *
+ * 返回 null = 含未知 op（本地不敢猜）。调用方应当退回“等 ack 再重读”，
+ * 而不是画一个猜出来的结果。
+ */
+export function applyMidiOpsLocally(
+    base: readonly MidiNote[],
+    ops: readonly MidiEditOp[],
+): MidiNote[] | null {
+    let notes: MidiNote[] = [...base];
+    for (const op of ops) {
+        switch (op.type) {
+            case "replace_notes":
+                notes = op.notes.map(fromBackendNote);
+                break;
+            case "update_notes": {
+                const next = [...notes];
+                for (const update of op.updates) {
+                    if (update.index < 0 || update.index >= next.length) return null;
+                    next[update.index] = fromBackendNote(update.note);
+                }
+                notes = next;
+                break;
+            }
+            case "insert_notes":
+                notes = [...notes, ...op.notes.map(fromBackendNote)];
+                break;
+            case "remove_notes": {
+                const drop = new Set(op.indices);
+                notes = notes.filter((_note, index) => !drop.has(index));
+                break;
+            }
+            case "set_length":
+                break;
+            default:
+                return null;
+        }
+    }
+    return notes;
 }
 
 /** 两枚音符是否在"会写进后端"的字段上不同。 */

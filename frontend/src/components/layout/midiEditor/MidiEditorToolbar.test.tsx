@@ -40,9 +40,14 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
                 String(vars[name] ?? ""),
             );
         },
-        tool: "select",
         runCommand: vi.fn(),
         grid: "1/16",
+        snapEnabled: true,
+        phase: "ready",
+        isMidiClip: true,
+        clip: null,
+        canImportMidiAsClip: () => true,
+        patchMidiSettings: vi.fn(),
         lane: "velocity",
         setLane: vi.fn(),
         expressionKind: "pitch_bend",
@@ -103,14 +108,14 @@ function byLabel(label: string): HTMLButtonElement | null {
     return host.querySelector<HTMLButtonElement>('button[aria-label="' + label + '"]');
 }
 
-test("传输 / 工具 / 网格 / 控制器行 / 试听 / 试听通道 全部在场", async () => {
+test("传输 / 网格 / 吸附 / 控制器行 / 试听 / 试听通道 全部在场", async () => {
     await mount(makeModel());
     expect(byLabel(enUS.midi_transport_locate)).not.toBeNull();
     expect(byLabel(enUS.midi_transport_play)).not.toBeNull();
     expect(byLabel(enUS.midi_transport_stop)).not.toBeNull();
-    expect(host.querySelector('[data-hs-tool="select"]')).not.toBeNull();
-    expect(host.querySelector('[data-hs-tool="draw"]')).not.toBeNull();
-    expect(host.querySelector('[data-hs-tool="erase"]')).not.toBeNull();
+    // 没有工具模式：三个工具按钮已删除。
+    expect(host.querySelector("[data-hs-tool]")).toBeNull();
+    expect(host.querySelector('[data-toolbar-control="midiSnap"]')).not.toBeNull();
     expect(host.querySelector('[data-toolbar-control="midiGrid"]')).not.toBeNull();
     expect(host.querySelector('[data-toolbar-control="midiLane"]')).not.toBeNull();
     expect(host.querySelector('[data-toolbar-control="midiPreview"]')).not.toBeNull();
@@ -165,15 +170,24 @@ test("停止键发 playback.stop，定位键调 locateClipStart", async () => {
     expect(model.locateClipStart).toHaveBeenCalledTimes(1);
 });
 
-test("只读形态：绘制与擦除禁用、选择仍可用、出现只读片", async () => {
+test("只读形态：出现只读片，吸附开关仍然可用（它是视图偏好）", async () => {
     await mount(makeModel({ canWrite: false }));
-    const select = host.querySelector<HTMLButtonElement>('[data-hs-tool="select"]')!;
-    const draw = host.querySelector<HTMLButtonElement>('[data-hs-tool="draw"]')!;
-    const erase = host.querySelector<HTMLButtonElement>('[data-hs-tool="erase"]')!;
-    expect(select.disabled).toBe(false);
-    expect(draw.disabled).toBe(true);
-    expect(erase.disabled).toBe(true);
     expect(host.textContent ?? "").toContain(enUS.midi_readonly_host);
+    const snap = host.querySelector<HTMLButtonElement>('[data-toolbar-control="midiSnap"]');
+    expect(snap).not.toBeNull();
+    expect(snap!.disabled).toBe(false);
+});
+
+test("吸附按钮：左键开关、右键展开划分菜单；tooltip 固定为「MIDI 吸附：1/16」", async () => {
+    const model = makeModel();
+    await mount(model);
+    const snap = host.querySelector<HTMLButtonElement>('[data-toolbar-control="midiSnap"]')!;
+    expect(snap.getAttribute("aria-label")).toBe(enUS.midi_snap + "：1/16");
+    expect(snap.getAttribute("aria-pressed")).toBe("true");
+    await act(async () => {
+        snap.click();
+    });
+    expect(model.runCommand).toHaveBeenCalledWith("toggleMidiSnap");
 });
 
 test("有选区时读数是「已选 x / y」", async () => {

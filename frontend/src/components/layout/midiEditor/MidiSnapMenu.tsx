@@ -1,0 +1,90 @@
+/**
+ * MIDI 吸附按钮（左键开关、右键选划分）。
+ *
+ * # 为什么不是一个普通开关 + 一个下拉
+ *
+ * 工具条只有 32px 高，而“吸附”与“吸附到哪一格”是同一个心智模型的两半：
+ * 分成两个控件会让“我要 1/16”变成两步（先找下拉、再找开关），而 DAW 里的
+ * 惯例是**一个磁铁按钮**：点一下开关，右键改划分。
+ *
+ * # 与网格下拉的分工
+ *
+ * - 网格下拉（工具条左侧）= **显示**网格的划分；
+ * - 本按钮（磁铁）= **吸附**开关 + 吸附划分。
+ *
+ * 两者默认同步（改任一个都改 `midiEditor.grid`），但开关是独立的：关掉吸附之后
+ * 网格仍然显示，只是不再吸。这样“我看到格子但不想吸”和“我不要看格子”是两件事。
+ *
+ * # tooltip 为什么不写“开 / 关”
+ *
+ * 与项目其余按钮一致：**功能名：模式名**。状态由 `aria-pressed` 与高亮表达，
+ * 写进 tooltip 会让同一句话在两种状态间跳变，读屏与截图都更难对齐。
+ */
+
+import React from "react";
+import { ViewGridIcon } from "@radix-ui/react-icons";
+
+import { AppIconButton } from "../../../ui";
+import { AppAnchoredMenu, type AppMenuItemSpec } from "../../../ui/Menu";
+import type { GridSize } from "../../../features/session/sessionTypes";
+
+export function MidiSnapMenu({
+    enabled,
+    grid,
+    label,
+    menuLabel,
+    choices,
+    onToggle,
+    onSelectGrid,
+}: {
+    enabled: boolean;
+    grid: GridSize;
+    /** 固定文案“MIDI 吸附：1/16”。 */
+    label: string;
+    /** 右键菜单的无障碍名（同一个 tooltip 即可）。 */
+    menuLabel: string;
+    choices: readonly GridSize[];
+    onToggle: () => void;
+    onSelectGrid: (grid: GridSize) => void;
+}) {
+    const anchorRef = React.useRef<HTMLButtonElement | null>(null);
+    const menuRef = React.useRef<HTMLDivElement | null>(null);
+    const [open, setOpen] = React.useState(false);
+
+    const items: AppMenuItemSpec[] = choices.map((choice) => ({
+        key: choice,
+        label: choice,
+        radio: true,
+        checked: choice === grid,
+        onSelect: () => onSelectGrid(choice),
+    }));
+
+    return (
+        <>
+            <AppIconButton
+                ref={anchorRef}
+                className="shrink-0"
+                icon={<ViewGridIcon />}
+                tooltip={label}
+                active={enabled}
+                emphasis="accent"
+                tabIndex={-1}
+                data-toolbar-control="midiSnap"
+                aria-pressed={enabled}
+                onClick={onToggle}
+                onContextMenu={(event) => {
+                    event.preventDefault();
+                    setOpen(true);
+                }}
+            />
+            <AppAnchoredMenu
+                open={open}
+                anchorRef={anchorRef}
+                menuRef={menuRef}
+                items={items}
+                onClose={() => setOpen(false)}
+                ariaLabel={menuLabel}
+            />
+        </>
+    );
+}

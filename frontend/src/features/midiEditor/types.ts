@@ -223,6 +223,19 @@ export function normalizeMidiTakeSnapshot(raw: unknown): MidiTakeSnapshot {
     };
 }
 
+/**
+ * 后端音符对象 → 前端音符。
+ *
+ * 【为什么需要导出版】乐观层要在本地把编辑补丁套用一遍（见
+ * `midiEditorState.applyMidiOpsLocally`）。补丁里的音符是后端形状（snake_case），
+ * 不换算就直接塞进画布会让所有字段变成 undefined。换算规则必须与快照读取
+ * **同一份**（`normalizeNote`），否则「刚画完的音符」与「重读回来的音符」
+ * 会在细节上分叉。
+ */
+export function fromBackendNote(raw: Record<string, unknown>): MidiNote {
+    return normalizeNote(raw);
+}
+
 export function toBackendNote(note: MidiNote): Record<string, unknown> {
     return {
         start_sec: note.startSec,

@@ -1,37 +1,55 @@
 /**
- * MIDI 卷帘的视口：原生 scroller 的镜像、刻度轴、缩放锚点、自绘滚动条。
+ * MIDI 卷帘的视口：原生 scroller 的镜像、刻度轴、缩放锚点、自绘滚动条、六表面滚轮。
  *
  * # 为什么滚动位置有两份
  *
- * - **真值**是原生 scroller 的 `scrollLeft / scrollTop`。它同时承载滚轮、
- *   触摸、键盘 PageDown 与程序化写入，任何"自己维护一个 scrollLeft"的做法
- *   最终都会与它分叉（滚动条拖不动、缩放后位置漂移）。
+ * - **真值**是原生 scroller 的 `scrollLeft / scrollTop`。它同时承载滚轮、触摸、
+ *   键盘 PageDown 与程序化写入，任何“自己维护一个 scrollLeft”的做法最终都会
+ *   与它分叉（滚动条拖不动、缩放后位置漂移）。
  * - **镜像**是一对 ref（`scrollLeftRef / scrollTopRef`），在 `onScroll` 里同步。
  *   绘制读它，因此**滚动不触发 React 重渲染**。
  * - React 只持有**量化**后的滚动锚点（`quantizeTickAnchor` 的 256px 步长，
  *   与时间轴/参数编辑器同一个函数）。刻度与标尺只在锚点跨越时重算，滚动过程中
  *   标尺内容层由命令式 transform 平移 —— 与 `EditorArea` 完全一致。
  *
+ * # 网格为什么不靠这个量化锚点
+ *
+ * MIDI 网格走 `gridRedrawBridge` 的命令式重绘（`invokeGridRedrawHandler`），
+ * 用的是 `readViewport().scrollLeftPx` 的**精确值**。量化锚点只服务 React 侧
+ * 的刻度窗口；两者混用就会出现“滚动时网格停在旧位置、跨过 256px 才跳一次”。
+ *
  * # 缩放锚点必须先转成内容值
  *
- * `Ctrl+滚轮` 缩放时，若先改 `pxPerSec` 再按新比例反算滚动量，指针下的时间会漂移
- * （连续缩放能偏出一整个小节）。正确顺序是：先把指针位置转成**内容秒**，
- * 缩放后再反算 `scrollLeft` 让那个秒数回到原像素处。
+ * 缩放时若先改 `pxPerSec` 再按新比例反算滚动量，指针下的时间会漂移（连续缩放能
+ * 偏出一整个小节）。正确顺序是：先把指针位置转成**内容秒**，缩放后再反算
+ * `scrollLeft` 让那个秒数回到原像素处。
+ *
+ * # 滚轮按表面分派
+ *
+ * 语义全部在 `midiWheelMatrix`（纯函数）里，这里只负责把意图落到视口操作上，
+ * 以及**死区累积**：鼠标一格 = 一步，触控板的小 delta 先累积再出手。
  */
 
 import React from "react";
 
 import { resolveAutoScrollTarget, type AutoScrollMode } from "../../../utils/autoFollowScroll";
 import {
-    classifyMidiWheel,
-    wheelDeltaFor,
-    wheelZoomFactor,
+    midiWheelDelta,
+    resolveMidiWheel,
     type MidiWheelBindings,
-} from "./midiWheel";
+    type MidiWheelSurface,
+} from "./midiWheelMatrix";
+import {
+    createWheelZoomAccumulator,
+    resolveWheelZoomStep,
+    type WheelZoomAccumulator,
+} from "../timeline/kernel/input/wheelZoomIntent";
+import { normalizeWheelDelta } from "../timeline/kernel/input/normalizeWheel";
 import { buildTimelineTicks, type TimelineTick } from "../timeline/runtime/buildTimelineTicks";
 import { createTickAxis, quantizeTickAnchor } from "../timeline/runtime/tickAxis";
 import type { GridSize } from "../../../features/session/sessionTypes";
 import type { TempoMap } from "../../../utils/tempoMap";
+import type { MidiEditorSessionViewport } from "./midiEditorSessionCache";
 import {
     MIDI_DEFAULT_PX_PER_SEC,
     MIDI_DEFAULT_ROW_HEIGHT_PX,
@@ -51,12 +69,16 @@ import type { TimeUnit, TimeUnitChoice } from "../timeline/timeFormat";
 /** 自绘滚动条的最小拇指长度（CSS px）：再短就抓不住了。 */
 const MIN_THUMB_PX = 24;
 
-/** 竖直滚动锚点的量化步长（CSS px）：只为让"内容层跟随"不逐像素重渲。 */
+/** 竖直滚动锚点的量化步长（CSS px）：只为让“内容层跟随”不逐像素重渲。 */
 const VERTICAL_ANCHOR_STEP_PX = 64;
+
+/** 一次滚轮 = 一步的缩放倍率。 */
+const WHEEL_ZOOM_IN_FACTOR = 1.15;
+const WHEEL_VERTICAL_ZOOM_IN_FACTOR = 1.12;
 
 /** 卷帘的实时视口（绘制读它，不经过 React）。 */
 export interface MidiLiveViewport extends MidiViewport {
-    /** 画布 CSS 尺寸（用于断言"画布尺寸 === 绘制尺寸"）。 */
+    /** 画布 CSS 尺寸（用于断言“画布尺寸 === 绘制尺寸”）。 */
     readonly canvasWidthPx: number;
     readonly canvasHeightPx: number;
 }
@@ -73,8 +95,16 @@ export interface MidiEditorViewportArgs {
     readonly minGridSpacingPx: number;
     readonly swingPercent: number;
     readonly tempoMap: TempoMap | null;
-    /** 滚轮语义的修饰键绑定（来自键位设置，见 midiWheel）。 */
+    /** 滚轮语义的修饰键绑定（来自键位设置，见 midiWheelMatrix）。 */
     readonly wheelBindings: MidiWheelBindings;
+    /**
+     * 打开绑定时要恢复的视口（会话缓存）。
+     *
+     * 【为什么带一个 restoreKey】对象本身每次渲染都可能是新字面量；用绑定键当
+     * 令牌，只有“换了一条绑定”才恢复一次，之后的刷新绝不重置用户滚动位置。
+     */
+    readonly initialViewport?: MidiEditorSessionViewport | null;
+    readonly restoreKey?: string;
 }
 
 export interface MidiEditorViewportApi {
@@ -95,31 +125,40 @@ export interface MidiEditorViewportApi {
     readViewport: () => MidiLiveViewport;
     /** 读取精确滚动位置（标尺的 `scrollLeftLive`）。 */
     readScrollLeft: () => number;
-    /** 订阅"视口变了"（滚动 / 缩放 / 尺寸变化），供画布同步重绘。 */
+    /** 订阅“视口变了”（滚动 / 缩放 / 尺寸变化），供画布同步重绘。 */
     subscribe: (listener: () => void) => () => void;
     /** 画布上报自己的 CSS 尺寸。 */
     reportCanvasSize: (widthPx: number, heightPx: number) => void;
     onScroll: () => void;
+    /** 六表面滚轮总入口。 */
+    handleSurfaceWheel: (
+        surface: MidiWheelSurface,
+        event: WheelEvent,
+        scrollbarZone?: "horizontal" | "vertical" | null,
+    ) => void;
+    /** 兼容入口：标尺表面。 */
     handleRulerWheel: (event: WheelEvent) => void;
+    /** 兼容入口：卷帘表面。 */
     handleRollWheel: (event: WheelEvent) => void;
+    /** 滚动条悬停滚轮（无修饰键轴滚动、scrollbarZoom 轴缩放）。 */
+    handleScrollbarWheel: (zone: "horizontal" | "vertical", event: WheelEvent) => void;
     zoomBy: (factor: number, anchorClientX?: number | null) => void;
     zoomVerticalBy: (factor: number, anchorClientY?: number | null) => void;
     zoomToRange: (startSec: number, endSec: number) => void;
     zoomToPitchRange: (lowPitch: number, highPitch: number) => void;
     scrollToSec: (sec: number) => void;
-    /**
-     * 自动滚屏：按全局模式（滚动式 / 翻页式）把播放头带进视口。
-     *
-     * 与时间轴、参数编辑器共用 `resolveAutoScrollTarget` 这一个入口 ——
-     * 三种面板的"跟随"因此是同一套手感，而不是三份各自调过的系数。
-     */
+    /** 自动滚屏：按全局模式（滚动式 / 翻页式）把播放头带进视口。 */
     autoScrollTo: (sec: number, mode: AutoScrollMode) => void;
-    /** 让某个音高落在视口中心（初始视图 / 双击琴键列）。 */
+    /** 让某个音高落在视口中心（双击琴键列）。 */
     centerOnPitch: (pitch: number) => void;
     /** 相对滚动（滚动条拖动 / 轨道翻页）。 */
     scrollBy: (deltaLeftPx: number, deltaTopPx: number) => void;
     /** 绝对滚动（中键平移：一次写入目标位置，不累加）。 */
     scrollToPx: (leftPx: number, topPx: number) => void;
+    /** 会话缓存：抓取当前几何。 */
+    captureViewport: () => MidiEditorSessionViewport;
+    /** 会话缓存：恢复几何（会夹进合法范围）。 */
+    applyViewport: (state: MidiEditorSessionViewport) => void;
 }
 
 /**
@@ -140,6 +179,8 @@ export function useMidiEditorViewport(args: MidiEditorViewportArgs): MidiEditorV
         swingPercent,
         tempoMap,
         wheelBindings,
+        initialViewport,
+        restoreKey,
     } = args;
 
     const [pxPerSec, setPxPerSec] = React.useState(MIDI_DEFAULT_PX_PER_SEC);
@@ -162,6 +203,10 @@ export function useMidiEditorViewport(args: MidiEditorViewportArgs): MidiEditorV
     const rowHeightRef = React.useRef(MIDI_DEFAULT_ROW_HEIGHT_PX);
     const lengthRef = React.useRef(lengthSec);
     const listenersRef = React.useRef(new Set<() => void>());
+
+    // 滚轮累积器：鼠标一格 = 一步，触控板小 delta 先攒。
+    const hZoomAccumulatorRef = React.useRef<WheelZoomAccumulator>(createWheelZoomAccumulator());
+    const vZoomAccumulatorRef = React.useRef<WheelZoomAccumulator>(createWheelZoomAccumulator());
 
     // 渲染期不写 ref（React 编译器规则）：这些镜像只影响绘制，
     // 每次提交后绘制都会因 props 变化再跑一次，effect 同步足够。
@@ -295,15 +340,7 @@ export function useMidiEditorViewport(args: MidiEditorViewportArgs): MidiEditorV
      *
      * 【为什么不是量画布】画布的 CSS 尺寸由 `canvasWidthPx` / `canvasHeightPx` 决定，
      * 而那两个值又来自量测结果 —— 量画布是**循环定义**：初值 0 ⇒ 画布塌成 0 ⇒ 报回
-     * 1×1 ⇒ 永远 1×1。实测症状就是"卷帘一片空白、只有琴键列与力度 lane 正常"。
-     * 参数编辑器量的是 scroller（`clientWidth/Height`），这里照抄同一口径。
-     *
-     * 【为什么用 clientWidth 而不是 getBoundingClientRect】整数 CSS 宽同时是 sticky
-     * 包裹层的 `width`；分数宽会让包裹层与画布落在不同的亚像素相位上，边缘露缝
-     * （同 `usePianoRollPanelModel` 的注释）。
-     *
-     * 【为什么放在 hook 里而不是画布里】尺寸是**视口**的属性，不是某一块画布的。
-     * 画布随 lane / 标尺变化而变，用它当尺子会把"布局变了"误当成"视口变了"。
+     * 1×1 ⇒ 永远 1×1。实测症状就是“卷帘一片空白、只有琴键列与力度 lane 正常”。
      */
     React.useLayoutEffect(() => {
         const scroller = scrollerRef.current;
@@ -315,6 +352,48 @@ export function useMidiEditorViewport(args: MidiEditorViewportArgs): MidiEditorV
         observer.observe(scroller);
         return () => observer.disconnect();
     }, [reportCanvasSize, scrollerRef]);
+
+    /** 恢复一条会话视口（夹进合法范围；非法值退回默认）。 */
+    const applyViewport = React.useCallback(
+        (state: MidiEditorSessionViewport) => {
+            const px = clampPxPerSec(state.pxPerSec);
+            const rh = clampRowHeightPx(state.rowHeightPx);
+            pxPerSecRef.current = px;
+            setPxPerSec(px);
+            rowHeightRef.current = rh;
+            setRowHeightPx(rh);
+            applyScroll(state.scrollLeftPx, state.scrollTopPx);
+        },
+        [applyScroll],
+    );
+
+    /** 会话缓存：抓取当前几何。 */
+    const captureViewport = React.useCallback((): MidiEditorSessionViewport => {
+        const view = readViewport();
+        return {
+            pxPerSec: view.pxPerSec,
+            rowHeightPx: view.rowHeightPx,
+            scrollLeftPx: view.scrollLeftPx,
+            scrollTopPx: view.scrollTopPx,
+        };
+    }, [readViewport]);
+
+    /*
+     * 绑定切换时恢复一次视口。
+     *
+     * 【为什么是“一次”】用户滚动、缩放、编辑都会改视口；若每次渲染都按缓存恢复，
+     * 滚动会立刻被拉回去（那正是旧实现“滚动位置被重置”的第二种成因）。
+     * restoreKey 只在绑定键变化时变化。
+     */
+    const restoredKeyRef = React.useRef<string | null>(null);
+    React.useLayoutEffect(() => {
+        const key = restoreKey ?? "";
+        if (restoredKeyRef.current === key) return;
+        // 等容器有真实尺寸再恢复：初值 0 时 applyScroll 会把位置夹成 0。
+        if (canvasSizeRef.current.w <= 1 || canvasSizeRef.current.h <= 1) return;
+        restoredKeyRef.current = key;
+        if (initialViewport) applyViewport(initialViewport);
+    }, [applyViewport, canvasSize.h, canvasSize.w, initialViewport, restoreKey]);
 
     /** 横向缩放，锚定指针下的时间。 */
     const zoomBy = React.useCallback(
@@ -453,7 +532,7 @@ export function useMidiEditorViewport(args: MidiEditorViewportArgs): MidiEditorV
     /**
      * 绝对滚动。
      *
-     * 【为什么中键平移需要它】平移的位移是"相对按下时的锚点"，若用 scrollBy 累加，
+     * 【为什么中键平移需要它】平移的位移是“相对按下时的锚点”，若用 scrollBy 累加，
      * 指针回到原点时视图回不到原点（每次 move 的增量叠加会漂移）；写绝对值则天然
      * 可逆。
      */
@@ -465,84 +544,88 @@ export function useMidiEditorViewport(args: MidiEditorViewportArgs): MidiEditorV
     );
 
     /**
-     * 标尺滚轮：**横向缩放与横向滚动**（时间轴方向）。
+     * 六表面滚轮总入口。
      *
-     * 分类与画布共用 classifyMidiWheel，只是把"横向缩放"固定绑到标尺：
-     * 标尺的语义就是时间轴，纵向缩放 / 纵向滚动在那里没有意义。
-     * 因此这里只区分"缩放 / 滚动"两件事，修饰键仍读同一份绑定。
+     * 语义由 `midiWheelMatrix.resolveMidiWheel` 决定（纯函数、表驱动、有单测）；
+     * 这里只做三件事：归一化量纲、死区累积、落到视口操作。**未命中不 preventDefault**，
+     * 触摸板惯性因此保持原生。
      */
-    const handleRulerWheel = React.useCallback(
-        (event: WheelEvent) => {
-            const intent = classifyMidiWheel(event, wheelBindings);
+    const handleSurfaceWheel = React.useCallback(
+        (
+            surface: MidiWheelSurface,
+            event: WheelEvent,
+            scrollbarZone?: "horizontal" | "vertical" | null,
+        ) => {
+            const intent = resolveMidiWheel({
+                surface,
+                event,
+                bindings: wheelBindings,
+                scrollbarZone: scrollbarZone ?? null,
+            });
+            if (intent === "none") return;
+            event.preventDefault();
+            const view = readViewport();
+            const ctx = {
+                lineHeightPx: view.rowHeightPx,
+                pageHeightPx: view.viewportHeightPx,
+            };
+            const dx = normalizeWheelDelta(event.deltaX, event.deltaMode, ctx);
+            const dy = normalizeWheelDelta(event.deltaY, event.deltaMode, ctx);
+
             if (intent === "horizontal-zoom" || intent === "vertical-zoom") {
-                event.preventDefault();
-                zoomBy(wheelZoomFactor("horizontal-zoom", event), event.clientX);
+                const vertical = intent === "vertical-zoom";
+                const accumulator = vertical
+                    ? vZoomAccumulatorRef.current
+                    : hZoomAccumulatorRef.current;
+                const step = resolveWheelZoomStep({
+                    accumulator,
+                    deltaX: dx,
+                    deltaY: dy,
+                });
+                if (vertical) vZoomAccumulatorRef.current = step.accumulator;
+                else hZoomAccumulatorRef.current = step.accumulator;
+                if (step.direction === 0) return;
+                const factor =
+                    step.direction < 0
+                        ? vertical
+                            ? WHEEL_VERTICAL_ZOOM_IN_FACTOR
+                            : WHEEL_ZOOM_IN_FACTOR
+                        : 1 / (vertical ? WHEEL_VERTICAL_ZOOM_IN_FACTOR : WHEEL_ZOOM_IN_FACTOR);
+                if (vertical) zoomVerticalBy(factor, event.clientY);
+                else zoomBy(factor, event.clientX);
                 return;
             }
-            if (intent === "vertical-scroll") {
-                // 标尺没有纵向可滚的东西：纵向滚动手势在那里按横向滚动处理，
-                // 否则滚轮会在标尺上"什么都不做"。
-                event.preventDefault();
-                scrollBy(wheelDeltaFor("vertical-scroll", event), 0);
+
+            if (intent === "free-scroll") {
+                scrollBy(dx, dy);
                 return;
             }
             if (intent === "horizontal-scroll") {
-                event.preventDefault();
-                scrollBy(wheelDeltaFor("horizontal-scroll", event), 0);
+                scrollBy(midiWheelDelta(intent, { x: dx, y: dy }), 0);
                 return;
             }
-            // 没有命中任何绑定：Ctrl/⌘ 仍然缩放（触摸板捏合与 DAW 惯例），
-            // 其余交给浏览器（标尺没有可滚容器，等于无操作）。
-            if (event.ctrlKey || event.metaKey) {
-                event.preventDefault();
-                zoomBy(event.deltaY < 0 ? 1.15 : 1 / 1.15, event.clientX);
-                return;
-            }
-            scrollBy(
-                Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY,
-                0,
-            );
+            scrollBy(0, midiWheelDelta("vertical-scroll", { x: dx, y: dy }));
         },
-        [scrollBy, wheelBindings, zoomBy],
+        [readViewport, scrollBy, wheelBindings, zoomBy, zoomVerticalBy],
     );
 
-    /**
-     * 卷帘滚轮。
-     *
-     * 分类走 classifyMidiWheel（唯一的修饰键判据，读键位设置）；
-     * **只有命中绑定才 preventDefault** —— 未命中时让原生 scroller 走，
-     * 触摸板的惯性滚动与触控板双指滚动因此保持原生手感。
-     *
-     * | 输入（出厂绑定） | 行为 |
-     * |---|---|
-     * | 无修饰键 | 纵向滚动（原生） |
-     * | Ctrl / ⌘ | 纵向缩放，锚定指针下的音高 |
-     * | Shift | 横向滚动 |
-     * | Alt | 纵向滚动 |
-     */
+    /** 兼容入口：标尺表面。 */
+    const handleRulerWheel = React.useCallback(
+        (event: WheelEvent) => handleSurfaceWheel("ruler", event),
+        [handleSurfaceWheel],
+    );
+
+    /** 兼容入口：卷帘表面。 */
     const handleRollWheel = React.useCallback(
-        (event: WheelEvent) => {
-            const intent = classifyMidiWheel(event, wheelBindings);
-            if (intent === null) return;
-            event.preventDefault();
-            switch (intent) {
-                case "horizontal-zoom":
-                    zoomBy(wheelZoomFactor(intent, event), event.clientX);
-                    return;
-                case "vertical-zoom":
-                    zoomVerticalBy(wheelZoomFactor(intent, event), event.clientY);
-                    return;
-                case "horizontal-scroll":
-                    scrollBy(wheelDeltaFor(intent, event), 0);
-                    return;
-                case "vertical-scroll":
-                    scrollBy(0, wheelDeltaFor(intent, event));
-                    return;
-                default:
-                    return;
-            }
-        },
-        [scrollBy, wheelBindings, zoomBy, zoomVerticalBy],
+        (event: WheelEvent) => handleSurfaceWheel("roll", event),
+        [handleSurfaceWheel],
+    );
+
+    /** 滚动条悬停滚轮。 */
+    const handleScrollbarWheel = React.useCallback(
+        (zone: "horizontal" | "vertical", event: WheelEvent) =>
+            handleSurfaceWheel(zone === "horizontal" ? "hScrollbar" : "vScrollbar", event, zone),
+        [handleSurfaceWheel],
     );
 
     // 内容宽度或视口变化时，滚动位置可能越界（缩小窗口 / 放大后内容变短）。
@@ -644,8 +727,10 @@ export function useMidiEditorViewport(args: MidiEditorViewportArgs): MidiEditorV
         subscribe,
         reportCanvasSize,
         onScroll,
+        handleSurfaceWheel,
         handleRulerWheel,
         handleRollWheel,
+        handleScrollbarWheel,
         zoomBy,
         zoomVerticalBy,
         zoomToRange,
@@ -655,5 +740,7 @@ export function useMidiEditorViewport(args: MidiEditorViewportArgs): MidiEditorV
         centerOnPitch,
         scrollBy,
         scrollToPx,
+        captureViewport,
+        applyViewport,
     };
 }

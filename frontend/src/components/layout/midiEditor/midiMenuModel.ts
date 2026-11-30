@@ -82,9 +82,8 @@ export type MidiEditCommand =
     | "nudgeDown"
     | "nudgeOctaveUp"
     | "nudgeOctaveDown"
-    | "toolSelect"
-    | "toolDraw"
-    | "toolErase";
+    | "toggleMidiSnap"
+    | "setMidiSnapGrid";
 
 /**
  * 全部命令的运行时清单（与联合类型同源）。
@@ -136,9 +135,8 @@ export const MIDI_EDIT_COMMANDS: readonly MidiEditCommand[] = [
     "nudgeDown",
     "nudgeOctaveUp",
     "nudgeOctaveDown",
-    "toolSelect",
-    "toolDraw",
-    "toolErase",
+    "toggleMidiSnap",
+    "setMidiSnapGrid",
 ];
 
 const MIDI_EDIT_COMMAND_SET: ReadonlySet<string> = new Set<string>(MIDI_EDIT_COMMANDS);
@@ -181,9 +179,6 @@ export const MIDI_COMMAND_ACTION_IDS: Partial<Record<MidiEditCommand, string>> =
     zoomOut: "midiEditor.zoomOut",
     zoomToFit: "midiEditor.zoomToFit",
     openHostEditor: "midiEditor.openHostEditor",
-    toolSelect: "midiEditor.toolSelect",
-    toolDraw: "midiEditor.toolDraw",
-    toolErase: "midiEditor.toolErase",
 };
 
 /** 菜单表面：右键点中音符 / 右键点空白。 */
@@ -259,6 +254,10 @@ export interface MidiMenuInput {
         readonly ghostNotes: boolean;
         readonly showMidiLayer: boolean;
     };
+    /** MIDI 自己的吸附开关（工具条磁铁的状态来源）。 */
+    readonly midiSnapEnabled: boolean;
+    /** MIDI 自己的网格划分（吸附菜单的勾选项）。 */
+    readonly midiGrid: GridSize;
     readonly role: "midi_take" | "pitch_reference";
     /** 音符剪贴板里有多少枚音符（0 = 粘贴禁用）。 */
     readonly clipboardCount: number;

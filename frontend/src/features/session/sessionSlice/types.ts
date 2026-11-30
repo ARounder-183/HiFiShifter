@@ -1,4 +1,5 @@
 // Session 状态类型。拆自 sessionSlice，供 reducer / helper / thunk 共享。
+import type { MidiEditorSettings } from "../../midiEditor/settings";
 import type { DeferredSnapshot, GestureKind } from "../gestureSession";
 import type { HistoryRecordSummary, HostAudioPayload } from "../../../types/api";
 import type {
@@ -132,6 +133,14 @@ export interface SessionState {
     snapEnabled: boolean;
     /** 完整的时间轴吸附/网格设置（snapEnabled 仅作为旧字段镜像 enabled）。 */
     timelineSnap: TimelineSnapSettings;
+    /**
+     * MIDI 编辑器自己的网格 / 吸附 / 默认值设置片。
+     *
+     * 【为什么与 timelineSnap 并列而不是塞进它】两者服务不同的编辑对象：
+     * 时间轴吸附对 clip 边界与光标，MIDI 吸附对音符起止。共用一份会让
+     * “为把音符对到 1/16 而改整个工程网格”成为唯一路径（见 features/midiEditor/settings.ts）。
+     */
+    midiEditor: MidiEditorSettings;
     /**
      * Tempo Map 数据（null = 无 Tempo Map，使用工程全局 BPM/拍号/音阶）。
      * 变化点按秒锚定；0 位置点始终存在。
@@ -654,6 +663,17 @@ export interface SessionState {
 
     /** 重做栈深度镜像。0 = 无可重做。 */
     historyRedoDepth: number;
+
+    /**
+     * 历史跳转版本号：每次 undo / redo / 操作记录跳转成功后 +1。
+     *
+     * 【为什么需要它】MIDI 编辑器此前只订阅 `clip.midiTakeContentHash`，而宿主
+     * undo 的载荷是时间线快照 —— 它**不保证**推进 MIDI take 的 hash（尤其宿主 MIDI
+     * take 要等下一次清单枚举才更新）。于是“撤销之后画布继续画旧音符，直到用户
+     * 再点一下”。版本号是一个**无条件**的重读信号：不看 hash，只看“发生过一次
+     * 历史跳转”。
+     */
+    historyRevision: number;
 
     /**
      * 「操作记录」条目（后端权威：`history_state` 事件同步）。

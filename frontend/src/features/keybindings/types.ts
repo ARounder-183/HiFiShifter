@@ -102,9 +102,6 @@ export type ActionId =
     | "paramBlock.restoreDeleted" // 恢复删除的参数块
     | "paramBlock.normalizePitch" // 参数块音高归一化
     // MIDI 音符编辑器（面板级：焦点在 MIDI 编辑器时才响应）
-    | "midiEditor.toolSelect" // 选择工具
-    | "midiEditor.toolDraw" // 绘制工具
-    | "midiEditor.toolErase" // 擦除工具
     | "midiEditor.copy" // 复制选中音符
     | "midiEditor.cut" // 剪切选中音符
     | "midiEditor.paste" // 在播放头处粘贴音符
@@ -156,6 +153,7 @@ export type ActionId =
     | "modifier.scrollbarZoom" // 悬停滚动条+滚轮 = 该轴缩放（按住）
     | "modifier.pianoKeysVerticalScroll" // 钢琴键垂直滚动（按住+滚轮）
     | "modifier.pianoKeysVerticalZoom" // 钢琴键垂直缩放（按住+滚轮）
+    | "modifier.pianoKeysHorizontalZoom" // 钢琴键横向缩放（按住+滚轮；MIDI 琴键列的前向入口）
     | "modifier.paramMorph" // 参数编辑器形变模式（按住）
     | "modifier.paramMultiSelect" // 参数编辑器多选区（按住拖动追加一段；按住点击已有段取消该段）
     | "modifier.paramRangeSelect" // 参数块范围选择（按住并点击，从锚点扩展）

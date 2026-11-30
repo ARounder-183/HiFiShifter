@@ -1,21 +1,20 @@
 // @vitest-environment jsdom
 /**
- * MIDI 面板**装配层**的契约（空态分支）。
+ * MIDI 面板**装配层**的契约。
  *
- * 【为什么先钉这一段】用户实际撞到的是这里的两种失败形态：
+ * 【这一轮的核心变化】面板不再有“三态空态页”。没有绑定 MIDI 片段时它仍然渲染
+ * 完整的外壳（工具条 + 卷帘 + 琴键 + 标尺），只是内容为空：
  *
- * 1. **"这个宿主没有 MIDI item"与"面板坏了"长得一模一样** —— 纯 ARA 宿主上
- *    根本没有 MIDI item 这一层，新建按钮必须**禁用并说明**，而不是让用户点一次
- *    吃一个字符串错误。反过来，能建的时候必须真的可点。
- * 2. **片段被删之后面板炸掉** —— 面板按 `clipId` 从 store 里找片段，删掉之后
- *    查找结果是 `null`；这条路径必须回到空态，而不是对着 `undefined` 继续渲染。
+ * | 绑定 | 外壳 | 状态片 |
+ * |---|---|---|
+ * | 无片段 | 完整 | “未选择 MIDI 片段”chip（**不是**居中海报） |
+ * | 音频片段 | 完整 | “所选片段不是 MIDI”chip |
+ * | 宿主不支持 MIDI item | 完整 | 新建按钮禁用，原因进 tooltip |
  *
  * 另外钉住焦点面的声明：根节点上的 `data-hs-surface="midiEditor"` 曾经是一个
- * **系统不认识**的值（不在 `EditSurfaceId` 里），于是面板里按 Ctrl+C 复制的是
- * 片段。声明一个系统不认识的表面比不声明更糟 —— 它看起来是对的。
+ * **系统不认识**的值（不在 `EditSurfaceId` 里），于是面板里按 Ctrl+C 复制的是片段。
  *
- * 有 MIDI 内容的完整形态由 `useMidiEditorModel` 的测试与集成路径覆盖；这里
- * 只验证"给定一个没有 MIDI 内容的面板，它必须长成这样"。
+ * 卷帘区域由 `MidiEditorArea` 覆盖（它依赖完整视口），这里 mock 掉，只验证装配。
  */
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -47,9 +46,57 @@ const store = vi.hoisted(() => ({
     },
 }));
 
-/** 面板真正读到的模型字段（空态分支只读两个）。 */
+/** 工具条真正读到的模型字段。 */
+function makeModel(overrides: Partial<MidiEditorModel> = {}): MidiEditorModel {
+    const noop = () => undefined;
+    return {
+        clip: null,
+        isMidiClip: false,
+        takeId: "",
+        snapshot: null,
+        notes: [],
+        selection: new Set<string>(),
+        selectedNotes: [],
+        noteCount: 0,
+        selectedCount: 0,
+        grid: "1/16",
+        snapEnabled: true,
+        midiSettings: { showGhosts: false, swingEnabled: false, swingPercent: 0 },
+        patchMidiSettings: noop,
+        phase: "idle",
+        loading: false,
+        pending: null,
+        busy: false,
+        error: "",
+        notice: "",
+        preview: { enabled: true, channels: 0xffff },
+        patchPreview: noop,
+        isPlaying: false,
+        locateClipStart: noop,
+        lane: "velocity",
+        setLane: noop,
+        expressionKind: "pitch_bend",
+        setExpressionKind: noop,
+        expressionController: 1,
+        setExpressionController: noop,
+        expressionChannel: null,
+        setExpressionChannel: noop,
+        canWrite: true,
+        canImportMidiAsClip: () => true,
+        runCommand: noop,
+        menu: null,
+        setMenu: noop,
+        menuEntries: [],
+        setDialogs: noop,
+        dialogs: {},
+        t: (key: keyof typeof enUS) => String(enUS[key] ?? key),
+        tVars: (key: keyof typeof enUS) => String(enUS[key] ?? key),
+        ...overrides,
+    } as unknown as MidiEditorModel;
+}
+
 const model = vi.hoisted(() => ({
-    value: { isMidiClip: false, canImportMidiAsClip: () => true } as Partial<MidiEditorModel>,
+    value: null as unknown as MidiEditorModel,
 }));
 
 vi.mock("../../../app/hooks", () => ({
@@ -58,8 +105,12 @@ vi.mock("../../../app/hooks", () => ({
 }));
 
 vi.mock("./useMidiEditorModel", () => ({
-    useMidiEditorModel: () => model.value as MidiEditorModel,
+    useMidiEditorModel: () => model.value,
     setActiveMidiEditorRoot: () => undefined,
+}));
+
+vi.mock("./MidiEditorArea", () => ({
+    MidiEditorArea: () => <div data-testid="midi-area" />,
 }));
 
 let host: HTMLDivElement;
@@ -69,7 +120,7 @@ beforeEach(() => {
     localStorage.setItem("hifishifter.locale", "en-US");
     store.session.clips = [];
     store.session.selectedClipId = "";
-    model.value = { isMidiClip: false, canImportMidiAsClip: () => true };
+    model.value = makeModel();
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
@@ -94,12 +145,8 @@ function surfaceRoot(): HTMLElement | null {
     return host.querySelector<HTMLElement>('[data-hs-surface="midiEditor"]');
 }
 
-function buttonLabelled(label: string): HTMLButtonElement | null {
-    return (
-        Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(
-            (node) => (node.textContent ?? "").trim() === label,
-        ) ?? null
-    );
+function createButton(): HTMLButtonElement | null {
+    return host.querySelector<HTMLButtonElement>('[data-toolbar-control="midiNewClip"]');
 }
 
 test("根节点声明了系统认识的焦点面", async () => {
@@ -107,30 +154,40 @@ test("根节点声明了系统认识的焦点面", async () => {
     expect(surfaceRoot()).not.toBeNull();
 });
 
-test("没有 MIDI 内容时是空态，且能建片段时按钮可点", async () => {
+test("没有 MIDI 内容时仍然渲染完整外壳，不写居中说明", async () => {
     await mount();
-    const text = host.textContent ?? "";
-    expect(text).toContain(enUS.midi_editor_empty);
-    expect(text).toContain(enUS.midi_editor_empty_hint);
-    // 按钮要说出**建什么**，而不是一个没有宾语的「创建」。
-    const create = buttonLabelled(enUS.midi_new_clip_title);
-    expect(create, "空态里没有新建按钮").not.toBeNull();
-    expect(create!.disabled).toBe(false);
-    expect(buttonLabelled(enUS.midi_new_clip_create)).toBeNull();
+    // 外壳在：工具条（传输）与卷帘都在。
+    expect(host.querySelector('[data-toolbar-control="midiSnap"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="midi-area"]')).not.toBeNull();
+    // 状态片表达“没有绑定”，但**没有**页面级标题 / hint。
+    expect(host.textContent ?? "").toContain(enUS.midi_editor_empty);
+    // 行动入口在工具条上。
+    expect(createButton()).not.toBeNull();
+    expect(createButton()!.disabled).toBe(false);
 });
 
-test("宿主不提供 MIDI item 时：按钮禁用并说明原因", async () => {
-    model.value = { isMidiClip: false, canImportMidiAsClip: () => false };
+test("宿主不提供 MIDI item 时：新建按钮禁用，原因进 tooltip", async () => {
+    model.value = makeModel({ canImportMidiAsClip: () => false });
     await mount();
-    const create = buttonLabelled(enUS.midi_new_clip_title);
-    expect(create, "空态里没有新建按钮").not.toBeNull();
+    const create = createButton();
+    expect(create).not.toBeNull();
     expect(create!.disabled).toBe(true);
-    expect(host.textContent ?? "").toContain(enUS.midi_editor_requires_midi_item);
-    // 不可用的时候**不能**再给一句"点这里新建"的诱导文案。
-    expect(host.textContent ?? "").not.toContain(enUS.midi_editor_empty_hint);
+    expect(create!.getAttribute("aria-label") ?? create!.title ?? "").toContain(
+        enUS.midi_editor_requires_midi_item,
+    );
 });
 
-test("片段被删（选中 id 还在、clip 已不在）时回到空态，不崩", async () => {
+test("音频片段：状态片说明“不是 MIDI”，外壳仍在", async () => {
+    model.value = makeModel({
+        clip: { id: "clip-a", name: "Vox", takes: [] } as never,
+        isMidiClip: false,
+    });
+    await mount();
+    expect(host.textContent ?? "").toContain(enUS.midi_editor_not_midi);
+    expect(host.querySelector('[data-testid="midi-area"]')).not.toBeNull();
+});
+
+test("片段被删（选中 id 还在、clip 已不在）时回到空外壳，不崩", async () => {
     store.session.selectedClipId = "clip-gone";
     store.session.clips = [];
     await mount();

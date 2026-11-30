@@ -192,7 +192,8 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
 
     it("★ 标尺 seek 必须做源域 → 工程域映射", () => {
         const model = midiSource("useMidiEditorModel.ts");
-        expect(model).toContain("sourceToProject(clip, sec)");
+        // 吸附后的源域秒也必须走同一个映射入口（形参名可以不同，函数必须同一个）。
+        expect(model).toMatch(/sourceToProject\(clip,/);
         expect(model).not.toContain("dispatch(setPlayheadSec(sec))");
     });
 
@@ -206,11 +207,12 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
     it("★ 滚轮真的挂在滚动容器上（非被动监听）", () => {
         const area = midiSource("MidiEditorArea.tsx");
         expect(area).toContain("useNonPassiveWheel");
-        expect(area).toContain("handleRollWheel");
+        // 卷帘表面走六表面矩阵的 roll 分支（标尺 / 琴键 / 滚动条各走自己的）。
+        expect(area).toContain('handleSurfaceWheel("roll"');
         expect(area).toContain("ref={setScroller}");
-        // 分类逻辑只有一份，且读键位设置。
-        const wheel = midiSource("midiWheel.ts");
-        expect(wheel).toContain("classifyMidiWheel");
+        // 分类逻辑只有一份（六表面矩阵），且读键位设置。
+        const wheel = midiSource("midiWheelMatrix.ts");
+        expect(wheel).toContain("resolveMidiWheel");
         expect(wheel).toContain("isModifierActive");
     });
 
@@ -231,7 +233,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(model).toContain("createEdgeScrollDriver");
         expect(model).toContain("pianoKeySound");
         // 中键平移：button === 1 且不改数据。
-        expect(model).toContain("event.button === 1");
+        expect(model).toContain("native.button === 1");
         expect(model).toContain("scrollToPx");
         // 琴键试听五条收尾（含窗口失焦）。
         const keys = midiSource("MidiEditorKeys.tsx");

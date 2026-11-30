@@ -4,6 +4,7 @@ import type { SearchSettings } from "../../features/search/searchSettings";
 import type { FileBrowserViewOptions } from "../../features/fileBrowser/fileBrowserViewOptions";
 import type { FolderImportOptions } from "../../features/fileBrowser/folderImportOptions";
 import type { DockPersistedSettings } from "../../features/dock/dockSettings";
+import type { MidiEditorSettings } from "../../features/midiEditor/settings";
 import type { TimelineSnapSettings } from "../../features/session/sessionTypes";
 import type { VibratoPreset } from "../../features/vibrato/vibratoTypes";
 import type { AutoScrollMode } from "../../utils/autoFollowScroll";
@@ -142,6 +143,8 @@ export interface UiSettings {
     gridSnap?: boolean;
     gridSize?: string;
     timelineSnap?: TimelineSnapSettings;
+    /** MIDI 编辑器自己的网格 / 吸附 / 默认值设置片（见 features/midiEditor/settings）。 */
+    midiEditor?: MidiEditorSettings;
     /** Tempo Map 标尺行可见性（默认开启）。 */
     tempoMapVisible?: boolean;
     primaryTimeUnit?: string;

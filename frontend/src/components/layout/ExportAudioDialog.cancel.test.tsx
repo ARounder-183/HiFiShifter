@@ -70,6 +70,13 @@ vi.mock("../../services/api/core", async () => {
 let host: HTMLDivElement;
 let root: Root;
 
+/*
+ * 本测试模拟 **Tauri WebView**：`hostEvents.listen` 在没有
+ * `window.__TAURI_INTERNALS__` 的纯浏览器里会主动 no-op（那条守卫是为了让
+ * vite dev harness 不再刷 transformCallback 报错）。要验证的是 WebView 路径。
+ */
+(globalThis as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ ??= {};
+
 beforeEach(() => {
     mocks.cancelExportAudio.mockClear();
     mocks.progressListener = null;

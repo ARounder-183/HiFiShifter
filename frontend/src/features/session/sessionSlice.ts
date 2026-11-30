@@ -90,6 +90,7 @@ import {
     VALID_TIME_UNITS,
     MAX_TRACK_VOLUME,
 } from "./sessionSlice/settings";
+import { normalizeMidiEditorSettings, type MidiEditorSettings } from "../midiEditor/settings";
 import { clamp, normalizeClipColor } from "./sessionSlice/helpersCore";
 import { applyHostFadeAxesPreviewToClip } from "./fadeAxesPreview";
 import { getClipRateMultiplier, updateActiveTakeFromFlat } from "./sessionSlice/helpersTakes";
@@ -466,6 +467,15 @@ const sessionSlice = createSlice({
         setTimelineSnapSettings(state, action: PayloadAction<Partial<TimelineSnapSettings>>) {
             state.timelineSnap = normalizeTimelineSnapSettings(state.timelineSnap, action.payload);
             state.snapEnabled = state.timelineSnap.enabled;
+        },
+        /**
+         * MIDI 编辑器自己的设置片。
+         *
+         * 【为什么不复用 setTimelineSnapSettings】那份会写回 `state.snapEnabled`
+         * —— 改 MIDI 网格顺手关掉时间轴吸附，正是这一轮要删掉的行为。
+         */
+        setMidiEditorSettings(state, action: PayloadAction<Partial<MidiEditorSettings>>) {
+            state.midiEditor = normalizeMidiEditorSettings(state.midiEditor, action.payload);
         },
         togglePitchSnap(state) {
             state.pitchSnapEnabled = !state.pitchSnapEnabled;
@@ -1356,6 +1366,7 @@ export const {
     setSplitTransitionOverlapCrossfade,
     toggleSnap,
     setTimelineSnapSettings,
+    setMidiEditorSettings,
     setTempoMap,
     setTempoMapVisible,
     toggleTempoMapVisible,

@@ -1197,6 +1197,7 @@ export const jaJP = {
     kb_modifier_vibrato_frequency_adjust: "ビブラート周波数調整（ビブラートドラッグ中ホイール）",
     kb_modifier_piano_keys_scroll_v: "鍵盤エリア垂直スクロール（ホイール）",
     kb_modifier_piano_keys_zoom_v: "鍵盤エリア垂直ズーム（ホイール）",
+    kb_modifier_piano_keys_zoom_h: "鍵盤エリアの横方向ズーム（ホイール）",
     kb_group_mode: "モードとツール",
     kb_mode_toggle: "モード切替",
     kb_mode_select_tool: "選択ツールに切替",
@@ -2538,8 +2539,6 @@ export const jaJP = {
 
     panel_midi_editor: "MIDI ノートエディター",
     midi_editor_empty: "MIDI クリップが選択されていません",
-    midi_editor_empty_hint:
-        "タイムラインで MIDI クリップを選択するか、空の MIDI クリップを作成します。",
     midi_new_clip_title: "新しい MIDI クリップ",
     midi_new_clip_track: "トラック",
     midi_new_clip_start: "開始",
@@ -2552,9 +2551,6 @@ export const jaJP = {
     midi_role_pitch_reference: "ピッチ参照",
     midi_preview_on: "試聴：オン",
     midi_preview_off: "試聴：オフ",
-    midi_tool_select: "選択ツール",
-    midi_tool_draw: "描画ツール",
-    midi_tool_erase: "消しゴムツール",
     midi_quantize: "クオンタイズ...",
     midi_quantize_target: "クオンタイズ対象",
     midi_quantize_start: "開始",
@@ -2650,8 +2646,6 @@ export const jaJP = {
     midi_lane_menu: "コントローラーレーン",
     midi_note_channel: "MIDI チャンネル",
     midi_editor_not_midi: "選択したクリップは MIDI クリップではありません",
-    midi_editor_not_midi_hint:
-        "このエディターは MIDI テイクとピッチ参照のみを編集します。クリップのコンテキストメニューから変換または作成してください。",
     midi_expression_readonly:
         "コントローラーレーンは編集できません。ホストの MIDI エディターで変更してください。",
     midi_role_pitch_reference_hint:
@@ -2665,13 +2659,11 @@ export const jaJP = {
     midi_readonly_host: "読み取り専用",
     midi_readonly_host_hint: "ホストがこのアイテムの MIDI 書き込みを提供していません",
     midi_saving: "保存中...",
+    midi_snap: "MIDI スナップ",
     midi_conflict_reloaded: "クリップが別の場所で変更されたため再読み込みしました",
     midi_note_count: "{n} 個のノート",
     midi_export_failed: "MIDI ファイルを書き出せませんでした",
     midi_toolbar_grid: "グリッド",
-    kb_midi_editor_tool_select: "選択ツール",
-    kb_midi_editor_tool_draw: "描画ツール",
-    kb_midi_editor_tool_erase: "消しゴムツール",
     kb_midi_editor_copy: "ノートをコピー",
     kb_midi_editor_cut: "ノートを切り取り",
     kb_midi_editor_paste: "ノートを貼り付け",

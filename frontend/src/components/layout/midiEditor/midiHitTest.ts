@@ -114,6 +114,40 @@ export function hitNotesInRect(args: {
 }
 
 /**
+ * 框选命中（**内容坐标**）。
+ *
+ * 与 `hitNotesInRect` 的区别：这里的矩形是“时间区间 × 音高区间”，不是像素矩形。
+ * 因此在自动滚屏 / 缩放 / 窗口尺寸变化之后，同一个框仍然覆盖同一批音符 ——
+ * 这正是“框选随内容扩展/伸缩”的实现基础。
+ *
+ * 语义与参数编辑器一致：**相交即命中**（不要求完全包含）。
+ */
+export function hitNotesInContentRect(args: {
+    readonly notes: readonly MidiNoteLike[];
+    readonly startSec: number;
+    readonly endSec: number;
+    readonly lowPitch: number;
+    readonly highPitch: number;
+}): number[] {
+    const { notes } = args;
+    const startSec = Math.min(args.startSec, args.endSec);
+    const endSec = Math.max(args.startSec, args.endSec);
+    const lowPitch = Math.min(args.lowPitch, args.highPitch);
+    const highPitch = Math.max(args.lowPitch, args.highPitch);
+    if (!finite(startSec, endSec, lowPitch, highPitch)) return [];
+    const out: number[] = [];
+    for (let index = 0; index < notes.length; index += 1) {
+        const note = notes[index]!;
+        if (!finite(note.startSec, note.endSec, note.note)) continue;
+        // 音符占 [startSec, endSec] × [note, note + 1) —— 与绘制时的整行语义一致。
+        if (note.endSec < startSec || note.startSec > endSec) continue;
+        if (note.note + 1 <= lowPitch || note.note >= highPitch) continue;
+        out.push(index);
+    }
+    return out;
+}
+
+/**
  * 力度 lane 的命中：返回"柱子在横向 `tolerancePx` 内且最近"的音符下标。
  *
  * 【为什么只看横向】lane 的纵向是力度值（0–127），点哪一行都应该改同一个音符 ——

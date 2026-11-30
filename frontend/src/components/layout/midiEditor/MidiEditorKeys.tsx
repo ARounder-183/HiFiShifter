@@ -53,12 +53,21 @@ export function MidiEditorKeys({
     readViewport,
     subscribePaint,
     onCenterPitch,
+    onWheel,
 }: {
     isDark: boolean;
     readViewport: () => MidiViewport;
     subscribePaint: (listener: () => void) => () => void;
     /** 双击琴键：把该音高滚到视口中心。 */
     onCenterPitch?: (pitch: number) => void;
+    /**
+     * 滚轮：**必须接**。
+     *
+     * 琴键列是 56px 的独立画布，不在卷帘的滚动容器里 —— 滚轮事件不会冒泡到那里。
+     * 旧实现完全没挂监听，于是“在琴键上滚动什么都不发生”。语义由六表面矩阵决定：
+     * 无修饰键纵向滚动、Alt 纵向缩放、Shift 横向滚动、Ctrl 横向缩放。
+     */
+    onWheel?: (event: WheelEvent) => void;
 }) {
     const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
     const colors = React.useMemo(() => resolvePianoRollColors(isDark), [isDark]);
@@ -136,6 +145,15 @@ export function MidiEditorKeys({
         paint();
     });
     React.useEffect(() => subscribePaint(paint), [paint, subscribePaint]);
+
+    // 非被动滚轮监听：React 的合成 wheel 在 root 上是 passive，preventDefault 无效。
+    React.useEffect(() => {
+        const canvas = canvasRef.current;
+        if (!canvas || !onWheel) return;
+        const listener = (event: WheelEvent) => onWheel(event);
+        canvas.addEventListener("wheel", listener, { passive: false });
+        return () => canvas.removeEventListener("wheel", listener);
+    }, [onWheel]);
 
     /*
      * 试听：按下发声、按住拖动换音、抬起 / 离开 / 失焦停止。

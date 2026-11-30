@@ -60,6 +60,7 @@ export const persistUiSettings = createAsyncThunk(
             splitTransitionOverlapCrossfade: s.splitTransitionOverlapCrossfade,
             snapEnabled: s.snapEnabled,
             timelineSnap: s.timelineSnap,
+            midiEditor: s.midiEditor,
             tempoMapVisible: s.tempoMapVisible,
             primaryTimeUnit: s.primaryTimeUnit,
             secondaryTimeUnit: s.secondaryTimeUnit,

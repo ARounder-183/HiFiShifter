@@ -9,7 +9,10 @@
  * 4. 消费窗口遮罩（片段源窗口之外压暗）
  * 5. 音符（通道条纹 + 状态描边）
  * 6. 框选矩形 / 吸附提示线
- * 7. 播放头
+ *
+ * 播放头**不在这里**：它由 `MidiPlayheadOverlay` 单独一层逐帧绘制（见该模块头注）。
+ * 画在一起意味着播放时每帧重画 1000 个音符；画在这里还会让 `ctx.strokeStyle`
+ * 拿到 `var(--qt-playhead)`（Canvas2D 不解析 CSS 变量，赋值被静默忽略）。
  *
  * 网格由 `BackgroundGrid`（SVG）画在本画布**下面**，因此这里不画竖线 ——
  * 网格与标尺必须同源，画两遍必然分叉。
@@ -59,9 +62,17 @@ export interface MidiNotesCanvasData {
     readonly colors: MidiEditorColors;
     readonly showGhosts: boolean;
     readonly consumeWindow: { readonly startSec: number; readonly endSec: number } | null;
-    readonly playheadSourceSec: number | null;
     readonly waveform: MidiWaveformSlice | null;
-    readonly readMarquee: () => { x0: number; y0: number; x1: number; y1: number } | null;
+    /**
+     * 框选：**内容坐标**。
+     *
+     * 【为什么不是像素】锚点属于内容：滚动只改变它的屏幕投影。旧实现存视口坐标，
+     * 于是“拖到边缘自动滚屏”时锚点留在屏幕上不动，框看起来不跟时间轴走。
+     */
+    readonly readMarquee: () => {
+        readonly anchor: { readonly sec: number; readonly pitch: number };
+        readonly current: { readonly sec: number; readonly pitch: number };
+    } | null;
     readonly readSnapGuide: () => number | null;
     /**
      * 通道身份色（16 色身份调色板，跟随主题）。
@@ -270,10 +281,15 @@ export function MidiEditorNotesCanvas({
         // ── 6. 框选与吸附线 ───────────────────────────────────────
         const marquee = d.readMarquee();
         if (marquee) {
-            const left = Math.min(marquee.x0, marquee.x1);
-            const top = Math.min(marquee.y0, marquee.y1);
-            const w = Math.abs(marquee.x1 - marquee.x0);
-            const h = Math.abs(marquee.y1 - marquee.y0);
+            // 内容坐标 → 视口投影。滚动 / 缩放后框会跟着内容伸/缩，而不是留在屏幕上。
+            const x0 = secToX(view, marquee.anchor.sec);
+            const x1 = secToX(view, marquee.current.sec);
+            const y0 = rowTopAtPitch(view, marquee.anchor.pitch);
+            const y1 = rowTopAtPitch(view, marquee.current.pitch);
+            const left = Math.min(x0, x1);
+            const top = Math.min(y0, y1);
+            const w = Math.abs(x1 - x0);
+            const h = Math.abs(y1 - y0);
             ctx.fillStyle = colors.selectionBand;
             ctx.fillRect(left, top, w, h);
             ctx.strokeStyle = colors.selectionBorder;
@@ -289,19 +305,6 @@ export function MidiEditorNotesCanvas({
             ctx.moveTo(x, 0);
             ctx.lineTo(x, height);
             ctx.stroke();
-        }
-
-        // ── 7. 播放头 ─────────────────────────────────────────────
-        if (d.playheadSourceSec != null) {
-            const x = Math.round(secToX(view, d.playheadSourceSec)) + 0.5;
-            if (x >= 0 && x <= width) {
-                ctx.strokeStyle = colors.playheadLine;
-                ctx.lineWidth = 1;
-                ctx.beginPath();
-                ctx.moveTo(x, 0);
-                ctx.lineTo(x, height);
-                ctx.stroke();
-            }
         }
 
         // 不变式断言：画布 CSS 高度必须等于绘制高度（k ≡ 1）。

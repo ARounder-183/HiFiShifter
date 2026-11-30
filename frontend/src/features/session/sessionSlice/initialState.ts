@@ -19,6 +19,7 @@ import {
 } from "./settings";
 import { createDefaultTimelineSnapSettings } from "./settings";
 import { SILENCE_DETECT_DEFAULTS } from "../sessionTypes";
+import { DEFAULT_MIDI_EDITOR_SETTINGS } from "../../midiEditor/settings";
 import type { SessionState } from "./types";
 
 export const initialState: SessionState = {
@@ -50,6 +51,7 @@ export const initialState: SessionState = {
     splitTransitionOverlapCrossfade: "auto",
     snapEnabled: true,
     timelineSnap: createDefaultTimelineSnapSettings(),
+    midiEditor: { ...DEFAULT_MIDI_EDITOR_SETTINGS },
     tempoMap: null,
     tempoMapVisible: true,
     pitchSnapEnabled: false,
@@ -231,6 +233,7 @@ export const initialState: SessionState = {
     _latestHistoryOpRequestId: null,
     historyUndoDepth: 0,
     historyRedoDepth: 0,
+    historyRevision: 0,
     historyRecords: [],
     pendingParamSelectionRestore: null,
     _paramSelectionRestoreSeq: 0,
