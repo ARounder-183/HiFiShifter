@@ -74,35 +74,38 @@ HiFiShifter 大致分为上部的轨道面板和下部的参数面板：轨道�
 
 > 快捷键均可在应用内 `选项 → 快捷键设置` 中自定义，下表为默认值；macOS 上 `Ctrl` 对应 `⌘`、`Alt` 对应 `⌥`。macOS 的 Delete 键是 `⌫`，默认 Delete / Backspace 快捷键按 `⌫` 使用（`Fn+Delete` 为前向删除）。
 
-| 操作                           | 快捷键 / 鼠标                                        |
-| :----------------------------- | :--------------------------------------------------- |
-| 播放 / 暂停（不返回起播点）    | `Space`                                              |
-| 播放 / 停止（返回起播点）      | `Enter`                                              |
-| 开关节拍器                     | `K`                                                  |
-| 平移视图                       | 鼠标中键拖动                                         |
-| 滚动时间轴                     | 鼠标滚轮（双轴自由滚动）                             |
-| 横向 / 纵向滚动                | `Shift` / `Alt` + 鼠标滚轮                           |
-| 缩放轨道高度                   | `Ctrl` + 鼠标滚轮                                    |
-| 撤销 / 重做                    | `Ctrl + Z` / `Ctrl + Shift + Z`（或 `Ctrl + Y`）     |
-| 剪切 / 复制 / 粘贴             | `Ctrl + X` / `Ctrl + C` / `Ctrl + V`                 |
-| 删除选中音频块                 | `Delete`                                             |
-| 分割音频块（播放头处）         | `S`                                                  |
-| 编组 / 解组                    | `G` / `U`                                            |
-| 循环切换 Take                  | `T`（`Shift + T` 切换上一个）                        |
-| 框选多选                       | 在时间线空白处按住鼠标右键拖动                       |
-| 复制拖动                       | 按住 `Ctrl` 拖动音频块                               |
-| 拉伸音频块 / Slip 编辑         | 按住 `Alt` 拖动音频块边缘 / 主体                     |
-| 临时切换吸附                   | 按住 `Shift` 拖动                                    |
-| 新建工程 / 打开工程            | `Ctrl + N` / `Ctrl + Shift + O`                      |
-| 导入媒体文件 / 导出音频        | `Ctrl + O` / `Ctrl + E`                              |
-| 保存 / 另存为                  | `Ctrl + S` / `Ctrl + Shift + S`                      |
-| 新建轨道 / 录音                | `Ctrl + T` / `Ctrl + R`                              |
-| 模式切换（选择 ↔ 绘制类工具）  | `Tab`                                                |
-| 快速搜索                       | `Ctrl + F`                                           |
-| 参数线整体上移 / 下移          | `=` / `-`（选中范围用 `[` / `]`），`Shift` 大幅、`Ctrl` 微调 |
-| 参数编辑器多选区               | 按住 `Ctrl` 拖动追加选区、点击已有选区取消           |
-| 打开 MIDI 音符编辑器 / 选工具  | 双击 MIDI 片段；`V` / `D` / `E` 切换选择 / 绘制 / 擦除 |
-| 自动滚屏开关                  | `F`（与主工具栏的自动滚屏按钮同一个状态） |
+| 操作                            | 快捷键 / 鼠标                                                                                                  |
+| :------------------------------ | :------------------------------------------------------------------------------------------------------------- |
+| 播放 / 暂停（不返回起播点）     | `Space`                                                                                                        |
+| 播放 / 停止（返回起播点）       | `Enter`                                                                                                        |
+| 开关节拍器                      | `K`                                                                                                            |
+| 平移视图                        | 鼠标中键拖动                                                                                                   |
+| 滚动时间轴                      | 鼠标滚轮（双轴自由滚动）                                                                                       |
+| 横向 / 纵向滚动                 | `Shift` / `Alt` + 鼠标滚轮                                                                                     |
+| 缩放轨道高度                    | `Ctrl` + 鼠标滚轮                                                                                              |
+| 撤销 / 重做                     | `Ctrl + Z` / `Ctrl + Shift + Z`（或 `Ctrl + Y`）                                                               |
+| 剪切 / 复制 / 粘贴              | `Ctrl + X` / `Ctrl + C` / `Ctrl + V`                                                                           |
+| 删除选中音频块                  | `Delete`                                                                                                       |
+| 分割音频块（播放头处）          | `S`                                                                                                            |
+| 编组 / 解组                     | `G` / `U`                                                                                                      |
+| 循环切换 Take                   | `T`（`Shift + T` 切换上一个）                                                                                  |
+| 框选多选                        | 在时间线空白处按住鼠标右键拖动                                                                                 |
+| 复制拖动                        | 按住 `Ctrl` 拖动音频块                                                                                         |
+| 拉伸音频块 / Slip 编辑          | 按住 `Alt` 拖动音频块边缘 / 主体                                                                               |
+| 临时切换吸附                    | 按住 `Shift` 拖动                                                                                              |
+| 新建工程 / 打开工程             | `Ctrl + N` / `Ctrl + Shift + O`                                                                                |
+| 导入媒体文件 / 导出音频         | `Ctrl + O` / `Ctrl + E`                                                                                        |
+| 保存 / 另存为                   | `Ctrl + S` / `Ctrl + Shift + S`                                                                                |
+| 新建轨道 / 录音                 | `Ctrl + T` / `Ctrl + R`                                                                                        |
+| 模式切换（选择 ↔ 绘制类工具）   | `Tab`                                                                                                          |
+| 快速搜索                        | `Ctrl + F`                                                                                                     |
+| 参数线整体上移 / 下移           | `=` / `-`（选中范围用 `[` / `]`），`Shift` 大幅、`Ctrl` 微调                                                   |
+| 参数编辑器多选区                | 按住 `Ctrl` 拖动追加选区、点击已有选区取消                                                                     |
+| 打开 MIDI 音符编辑器            | 双击 MIDI 片段（或在片段右键菜单里选 `编辑 MIDI`）                                                             |
+| MIDI 音符：画 / 删 / 选         | 左拖空白 = 画；双击音符或 `Alt` + 左拖 = 删；点击 = 选，`Ctrl` 点击 = 切换，`Shift` 点击 = 范围，右键拖 = 框选 |
+| MIDI 音符：移动 / 复制 / 免吸附 | 左拖音符 = 移动；`Ctrl` 拖 = 复制；`Shift` 拖 = 免吸附                                                         |
+| MIDI 吸附开关                   | 工具条磁铁按钮（左键开关，右键选划分）；与时间轴吸附**互不影响**                                               |
+| 自动滚屏开关                    | `F`（与主工具栏的自动滚屏按钮同一个状态）                                                                      |
 
 完整快捷键与修饰键列表见[使用手册](docs/i18n/USERMANUAL.md#三轨道界面)或应用内快捷键设置。
 
@@ -320,12 +323,12 @@ ONNX Runtime 二进制文件由 ort crate 在编译时通过 `download-binaries`
 
 应用会在**帮助 → 日志详细程度**子菜单里提供四档单选项（无 / 低 / 中 / 高，出厂默认「低」）；一级菜单只显示一行带当前档位，展开后仅有这四项，改动立即生效，不需要重启 App 或重开 DAW。独立 App 与插件共用同一份设置和同一个日志目录，但各自使用不同文件名。
 
-| 档位 | 内容 |
-| --- | --- |
-| 无 | 严格零产出：不创建日志文件/目录、不接管 stderr、不回显控制台、前端不上报错误 |
-| 低（默认） | 故障信号：panic、命令失败、宿主拒绝、资源缺失、前端异常 |
-| 中 | 低 + 会话边界、用户操作、关键生命周期、设置变更、诊断导出 |
-| 高 | 中 + 逐回调/逐块跟踪、ORT/渲染缓存明细、前端开发诊断（仍限流） |
+| 档位       | 内容                                                                         |
+| ---------- | ---------------------------------------------------------------------------- |
+| 无         | 严格零产出：不创建日志文件/目录、不接管 stderr、不回显控制台、前端不上报错误 |
+| 低（默认） | 故障信号：panic、命令失败、宿主拒绝、资源缺失、前端异常                      |
+| 中         | 低 + 会话边界、用户操作、关键生命周期、设置变更、诊断导出                    |
+| 高         | 中 + 逐回调/逐块跟踪、ORT/渲染缓存明细、前端开发诊断（仍限流）               |
 
 选择「无」后，帮助菜单仍可读取设置并改回来。若档位由启动参数或环境变量覆盖，子菜单里的四个单选项会禁用。
 
@@ -339,7 +342,7 @@ ONNX Runtime 二进制文件由 ort crate 在编译时通过 `download-binaries`
 
 - 在应用内通过 **帮助 → 打开日志文件夹** 可以直接定位日志；**帮助 → 导出诊断信息** 可以一键生成诊断包（系统信息 + 全部日志 + 推理设备基准测试结果），提交 issue 时附上即可。
 - 日志按大小自动轮转：单个文件上限 8 MiB，「低/中」保留 3 份历史，「高」保留 5 份；每行有长度上限，缓冲写降低 I/O 放大。
-  - 高频重复的错误 / 警告会自动限流：同一位置的日志默认每 10 秒最多输出一条，被抑制的条数会在下一条输出前以 `[throttled]` 汇总行补记。
+    - 高频重复的错误 / 警告会自动限流：同一位置的日志默认每 10 秒最多输出一条，被抑制的条数会在下一条输出前以 `[throttled]` 汇总行补记。
 - 前端与后端的错误都会统一记录在同一份日志文件里，方便按时间轴对照排查。
 
 高级选项：
@@ -357,12 +360,12 @@ ONNX Runtime 二进制文件由 ort crate 在编译时通过 `download-binaries`
 
 除日志之外，其余用户数据的位置如下（独立 App 与插件共用同一套目录）：
 
-| 用途 | Windows | macOS | Linux |
-| --- | --- | --- | --- |
-| 设置 | `%APPDATA%\HiFiShifter` | `~/Library/Application Support/HiFiShifter` | `$XDG_CONFIG_HOME/HiFiShifter`（缺省 `~/.config/HiFiShifter`） |
-| 缓存（波形 / 整段渲染） | `%LOCALAPPDATA%\HiFiShifter\cache` | `~/Library/Caches/HiFiShifter` | `$XDG_CACHE_HOME/HiFiShifter`（缺省 `~/.cache/HiFiShifter`） |
-| 未保存会话的导入素材 | `%LOCALAPPDATA%\HiFiShifter\unsaved\<会话>` | `~/Library/Application Support/HiFiShifter/unsaved/<会话>` | `$XDG_DATA_HOME/HiFiShifter/unsaved/<会话>` |
-| 共享模型库（由安装器写入） | `%PROGRAMDATA%\HiFiShifter\models\<版本>` | `/Library/Application Support/HiFiShifter/models/<版本>` | `$XDG_DATA_HOME/HiFiShifter/models/<版本>` 或 `/usr/local/share/HiFiShifter/models/<版本>` |
+| 用途                       | Windows                                     | macOS                                                      | Linux                                                                                      |
+| -------------------------- | ------------------------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| 设置                       | `%APPDATA%\HiFiShifter`                     | `~/Library/Application Support/HiFiShifter`                | `$XDG_CONFIG_HOME/HiFiShifter`（缺省 `~/.config/HiFiShifter`）                             |
+| 缓存（波形 / 整段渲染）    | `%LOCALAPPDATA%\HiFiShifter\cache`          | `~/Library/Caches/HiFiShifter`                             | `$XDG_CACHE_HOME/HiFiShifter`（缺省 `~/.cache/HiFiShifter`）                               |
+| 未保存会话的导入素材       | `%LOCALAPPDATA%\HiFiShifter\unsaved\<会话>` | `~/Library/Application Support/HiFiShifter/unsaved/<会话>` | `$XDG_DATA_HOME/HiFiShifter/unsaved/<会话>`                                                |
+| 共享模型库（由安装器写入） | `%PROGRAMDATA%\HiFiShifter\models\<版本>`   | `/Library/Application Support/HiFiShifter/models/<版本>`   | `$XDG_DATA_HOME/HiFiShifter/models/<版本>` 或 `/usr/local/share/HiFiShifter/models/<版本>` |
 
 - 已保存工程的导入素材放在工程文件旁边的 `<工程名>_media` 目录里，随工程一起拷走即可。
 - 从旧版本升级时，首次启动会自动把原来的 `com.arounder.hifishifter` 目录搬到新位置；若新旧目录同时存在则**不合并**（两边原样保留），并在日志里记一条说明。

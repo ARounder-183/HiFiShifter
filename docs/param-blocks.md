@@ -39,11 +39,11 @@ game baseline                      playback_rate / reverse        参数块编�
 - 非 Loop 正放：`project = clip.start + (source - windowStart) / rate`。
 - 非 Loop 倒放：以 `windowEnd` 镜像。
 - Loop：按源域周期 `D` 取模，每周期一个 `ProjectedInterval`。
-  - `TakeSpan.cycle` 是**相对当前 loop anchor** 的循环序号，不是源域属性；anchor 随 Clip 左裁一起前进。
-  - 跨 anchor 的源域区间拆成 head（`[anchor, hi)`，落在**本周期开头**）与 tail（`[lo, anchor)`，落在**本周期末尾**），两段属于**同一个 cycle**。只有真正跨过一个完整周期（`width > D`）才递增 cycle。
-  - `split_loop_span_parts`（Rust）/ `splitLoopTakeSpanParts`（TS）是唯一拆分点：它同时处理 anchor 缝、媒体回绕与超宽区间，并给出与时间轴方向一致的 `cut_start`/`cut_end`。
-  - `normalize_loop_span` 只负责持久化/编辑层的“单周期片段”规整；`project_span` **必须自己调用拆分**，不能假设调用方已经 normalize（golden 与编辑原语会直接传原始 span）。
-  - 由 anchor 截断出的片段在工程时间轴上是不完整的边，投影结果为 `cut_start = true`（或倒放时对应的另一侧），渲染层据此画平边而不是圆角。
+    - `TakeSpan.cycle` 是**相对当前 loop anchor** 的循环序号，不是源域属性；anchor 随 Clip 左裁一起前进。
+    - 跨 anchor 的源域区间拆成 head（`[anchor, hi)`，落在**本周期开头**）与 tail（`[lo, anchor)`，落在**本周期末尾**），两段属于**同一个 cycle**。只有真正跨过一个完整周期（`width > D`）才递增 cycle。
+    - `split_loop_span_parts`（Rust）/ `splitLoopTakeSpanParts`（TS）是唯一拆分点：它同时处理 anchor 缝、媒体回绕与超宽区间，并给出与时间轴方向一致的 `cut_start`/`cut_end`。
+    - `normalize_loop_span` 只负责持久化/编辑层的“单周期片段”规整；`project_span` **必须自己调用拆分**，不能假设调用方已经 normalize（golden 与编辑原语会直接传原始 span）。
+    - 由 anchor 截断出的片段在工程时间轴上是不完整的边，投影结果为 `cut_start = true`（或倒放时对应的另一侧），渲染层据此画平边而不是圆角。
 - 所有区间半开 `[startFrame, endFrameExclusive)`；投影后裁剪到 Clip 可见窗口。
 - 编辑已有成员时不再调用全局 `inverse_project`：由成员的 `frameSource*` 局部仿射映射直接求源坐标，避免 Loop 回绕 / 周期边界 / 倒放跳到成员外。
 - 与可听窗口交叠为正但取整后不足 1 帧的 base 块提升为 1 帧保留（`positive_interval_to_frames`）；落在 Clip 可见范围之外的残片（右缘取整越过 `visible_end`）丢弃，绝不画出 Clip 外的一帧。用户块 resize 至少保留 1 帧。
@@ -89,10 +89,10 @@ game baseline                      playback_rate / reverse        参数块编�
 - **权威代次只有一个单位**：后端 `param_curve_revision`（`ParamAuthoritySnapshot.curveRevision`）。旧实现同时存在「本地取数计数器」与「后端代次」两个数，过渡手柄存前者、比后者，判据几乎永远为假 —— 每次拖完过渡手柄都要等满 2s 超时才释放预览。提交回包里的新代次（`curveRevisionCommitted`）是唯一证据：没有它就不放行，本地计数器再大也没用。
 - 新建 / 伸缩 / 过渡的预览事务在提交时记下「依据的曲线代次」「提交时的权威水位」与「提交的曲线片段」（`curveRevisionAtStart` / `authorityRequestSeqAtCommit` / `committedSegments`），提交成功后补上回包里的新代次（`curveRevisionCommitted`）；没有这四个字段就无法回答「权威有没有前进过」。
 - **音高视图有三层语义不同的线**，不得合并：
-  - 灰色虚线 `pv.orig`：根轨道组的**单值合成**原始线（`assemble_pitch_orig_from_cache`）。重叠 Clip 与音高参考块在同一帧竞争后只留一个值。
-  - 白色主线 `pv.edit`：当前编辑目标。
-  - 彩色细线（Clip 源音高参考线）：每个 Clip 自己的 `clipPitchCurves` 曲线，按 **Clip 身份**稳定着色（见下）；焦点 Clip 最后绘制。它只读、不参与编辑与渲染。
-  - **强度顺序必须单调**：`pv.edit`（0.92 / 2.6px）> `pv.orig`（0.55 / 1.8px）> Clip 参考线（≤0.50 / ≤1.35px）。参考线的折算亮度不得超过 `pv.orig` —— 上一版焦点用 0.95 / 1.8px，与基线同宽、比基线还亮，用户的原话是「分不清主次」。
+    - 灰色虚线 `pv.orig`：根轨道组的**单值合成**原始线（`assemble_pitch_orig_from_cache`）。重叠 Clip 与音高参考块在同一帧竞争后只留一个值。
+    - 白色主线 `pv.edit`：当前编辑目标。
+    - 彩色细线（Clip 源音高参考线）：每个 Clip 自己的 `clipPitchCurves` 曲线，按 **Clip 身份**稳定着色（见下）；焦点 Clip 最后绘制。它只读、不参与编辑与渲染。
+    - **强度顺序必须单调**：`pv.edit`（0.92 / 2.6px）> `pv.orig`（0.55 / 1.8px）> Clip 参考线（≤0.50 / ≤1.35px）。参考线的折算亮度不得超过 `pv.orig` —— 上一版焦点用 0.95 / 1.8px，与基线同宽、比基线还亮，用户的原话是「分不清主次」。
 - Clip 源音高参考线由 `clipPitchOverlay.ts` 统一派生：数据有效性（`round(curveStartSec·1000/fp)` 必须等于 `round(clip.startSec·1000/fp)`、曲线帧数必须覆盖 Clip 帧数、帧周期必须与工程一致）、`kind`（`sourceF0` / `midiReference`）与**有声音段切分**（`runs`）都在那里完成。禁止在绘制层再把 `midi <= 0` 的前后点连成一条线（那会画出贯穿静音的假斜线）。
 - **切段只有一个理由：该帧没有数据（`midi <= 0`）**。每一刀在绘制层都会变成两条**独立折线**，两段之间不会连线；而切点一旦落在两个采样之间（重合带边界是连续秒、采样点是量化帧，几乎必然如此），画面上就是一帧宽的洞。旧实现还按「重合深度变化」切段：前一条曲线在重合处断一帧，后一条的首段只有 1 个采样被 `>= 2` 判据整段丢掉（曲线晚一帧开始）—— 两者同时出现在后一条 Clip 的起点上，用户读到的是「两条曲线都在这里断了一小段」。
 - **重合不改变不透明度**：身份色已经回答「这条线属于哪个 Clip」，重合时两条不同颜色的线同时出现本身就是信号。再叠一层明暗会让同一条线在同一段里忽明忽暗，既和焦点高亮抢同一个视觉通道，也是上面那个切段 bug 的直接成因。
@@ -168,11 +168,11 @@ game baseline                      playback_rate / reverse        参数块编�
 - App：`backend/src-tauri/src/commands/param_blocks.rs`
 - 插件：`backend/hifishifter-plugin/src/editor/session.rs`
 - 前端：`frontend/src/components/layout/pianoRoll/paramBlock*.ts`
-  - 菜单描述：`paramBlockCommandMenu.ts`
-  - **命令执行表（唯一）**：`panel/paramBlockEditOps.ts` —— 键盘通道与右键菜单共用；新增块命令只改这里。
-  - 键盘通道：`panel/useParamBlockEditOpChannel.ts`（只把 stroke 折成 `snapToggleHeld`，不 switch op）。
-  - 渲染规格的唯一派生点：`panel/useParamBlockRenderSpec.ts`。
-  - 指针 hover / 光标：`panel/paramBlockHover.ts`。
+    - 菜单描述：`paramBlockCommandMenu.ts`
+    - **命令执行表（唯一）**：`panel/paramBlockEditOps.ts` —— 键盘通道与右键菜单共用；新增块命令只改这里。
+    - 键盘通道：`panel/useParamBlockEditOpChannel.ts`（只把 stroke 折成 `snapToggleHeld`，不 switch op）。
+    - 渲染规格的唯一派生点：`panel/useParamBlockRenderSpec.ts`。
+    - 指针 hover / 光标：`panel/paramBlockHover.ts`。
 - Golden fixture：`frontend/src/components/layout/pianoRoll/__fixtures__/paramBlockProjection.golden.json`
 
 ## 交叉 Clip 的块层级
@@ -216,11 +216,11 @@ MIDI 音符编辑器（`components/layout/midiEditor/`）不是"又一个类似�
 
 骨架度量（三处 chrome 相加就是内容区之外的固定高度）：
 
-| 块 | 高度 | 唯一来源 |
-| --- | --- | --- |
-| 工具条（单行，永不换行） | 32px | `EDITOR_TOOLBAR_CLASS`（`layout/shared/editorToolbar.ts`，参数编辑器与 MIDI 编辑器**同一个字符串**） |
-| 标尺 | `RULER_BASE_HEIGHT_PX = 48`（Tempo 行可见时再加 `TEMPO_ROW_TOTAL_PX`） | `timeline/rulerHeight.ts`（与参数编辑器同一个函数） |
-| 底部自绘横向滚动条 | `PARAM_EDITOR_BOTTOM_BAR_PX = 8` | `pianoRoll/constants.ts` |
+| 块                       | 高度                                                                   | 唯一来源                                                                                             |
+| ------------------------ | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| 工具条（单行，永不换行） | 32px                                                                   | `EDITOR_TOOLBAR_CLASS`（`layout/shared/editorToolbar.ts`，参数编辑器与 MIDI 编辑器**同一个字符串**） |
+| 标尺                     | `RULER_BASE_HEIGHT_PX = 48`（Tempo 行可见时再加 `TEMPO_ROW_TOTAL_PX`） | `timeline/rulerHeight.ts`（与参数编辑器同一个函数）                                                  |
+| 底部自绘横向滚动条       | `PARAM_EDITOR_BOTTOM_BAR_PX = 8`                                       | `pianoRoll/constants.ts`                                                                             |
 
 合计 **32 + 48 + 8 = 88px**。旧实现是 26px 的 `--qt-bar-compact` + `--qt-window` 底色 + 20px 的
 `PanelToolbarButton` + 12px 的手绘填充图标：两个面板并排时工具条差 6px，按钮的盒模型与图标语言
@@ -240,16 +240,18 @@ MIDI 音符编辑器（`components/layout/midiEditor/`）不是"又一个类似�
 
 同构不止于尺寸 —— **按钮、图标与滚轮也是同一份来源**：
 
-| 项 | 唯一来源 |
-| --- | --- |
-| 工具条外壳 | `EDITOR_TOOLBAR_CLASS`（32px / `bg-qt-base` / `border-qt-border` / `px-2`） |
-| 图标按钮 | `AppIconButton`：24×24，图标 14px（`--qt-icon-md`），一律由 `AppIconButton` 注入尺寸 |
-| 图标语言 | `@radix-ui/react-icons`；工具条里不再有手绘 SVG |
-| 传输按钮 | `TransportIconButton`（主工具栏同一套） |
-| 分隔线 | `AppToolbarSeparator`，宽度取整数个物理像素（`--hs-toolbar-hairline`） |
-| 让位层级 | `useToolbarOverflowTier` + `MIDI_TOOLBAR_SLOTS`（`MIDI_TOOLBAR_MAX_TIER = 1`：只让位读数） |
-| 滚轮语义 | `midiWheel.ts` 的 `classifyMidiWheel` 读键位设置里的 `modifier.*` 绑定；**未命中就返回 null，不拦截滚轮** |
-| 光标 | `midiCursor.ts` 的 `midiCursorFor`，与命中测试共用同一份几何 |
+| 项         | 唯一来源                                                                                                                                                        |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 工具条外壳 | `EDITOR_TOOLBAR_CLASS`（32px / `bg-qt-base` / `border-qt-border` / `px-2`）                                                                                     |
+| 图标按钮   | `AppIconButton`：24×24，图标 14px（`--qt-icon-md`），一律由 `AppIconButton` 注入尺寸                                                                            |
+| 图标语言   | `@radix-ui/react-icons`；工具条里不再有手绘 SVG                                                                                                                 |
+| 传输按钮   | `TransportIconButton`（主工具栏同一套）                                                                                                                         |
+| 分隔线     | `AppToolbarSeparator`，宽度取整数个物理像素（`--hs-toolbar-hairline`）                                                                                          |
+| 让位层级   | `useToolbarOverflowTier` + `MIDI_TOOLBAR_SLOTS`（`MIDI_TOOLBAR_MAX_TIER = 1`：只让位读数）                                                                      |
+| 滚轮语义   | `midiWheelMatrix.ts` 的 `resolveMidiWheel`（六表面 × 修饰键的纯函数表）读键位设置里的 `modifier.*` 绑定；**未命中返回 `none`，不拦截滚轮**                      |
+| 网格重绘   | `timeline/gridRedrawBridge` 的 `invokeGridRedrawHandler`，传入 `readViewport().scrollLeftPx` 的**精确值**（不向量化锚点）                                       |
+| 播放头     | `MidiPlayheadOverlay`（卷帘，独立 canvas）+ `TimeRuler` 的 `playheadLineRef` / `playheadHeadRef`，两者都走 `playheadLineLeftViewportPx` + `wholeDevicePxLength` |
+| 光标       | `midiCursor.ts` 的 `midiCursorFor`，与命中测试共用同一份几何                                                                                                    |
 
 参数编辑器里的 MIDI 音符层（上一节）与 MIDI 编辑器读的是**同一份** `midi_take`、同一套投影，
 区别只在可写性：前者是只读叠加，后者是权威编辑器。任何一边新增投影分支都必须同时改另一边。
