@@ -1528,6 +1528,83 @@ fn budget(start: u32, count: usize) -> Result<(), String> {
     }
     Ok(())
 }
+/// 加载窗口里 `get_param_frames` 的**可重试中性值**。
+///
+/// 【为什么不是 Err】会话尚未物化（宿主正在准备素材 / 这一轮没有 PCM）时，"读不到
+/// 参数"是**状态**，不是命令错误。返回 Err 会让前端把它记成 `Invoke failed`（ERROR），
+/// 并在面板上弹错；而它下一秒就会自己好。中性值 + `retryable` 让前端保持空帧、按自己的
+/// 节奏重试，日志里也不再出现那一片 `missing host PCM`。
+fn neutral_param_frames(input: &Value) -> Value {
+    json!({
+        "ok": false,
+        "retryable": true,
+        "retryAfterMs": 250,
+        "root_track_id": "",
+        "param": input["param"].as_str().unwrap_or_default(),
+        "frame_period_ms": 5.0,
+        "start_frame": input["startFrame"].as_u64().unwrap_or(0),
+        "orig": [],
+        "edit": [],
+        "edited": [],
+    })
+}
+
+/// 加载窗口里 `get_static_param` 的可重试中性值（与 `neutral_param_frames` 同一契约）。
+fn neutral_static_param(input: &Value) -> Value {
+    json!({
+        "ok": false,
+        "retryable": true,
+        "retryAfterMs": 250,
+        "root_track_id": "",
+        "param": input["param"].as_str().unwrap_or_default(),
+        "value": 0.0,
+    })
+}
+
+/// 插件形态的**形态剖面**（与独立 App 的 `get_surface_profile` 同形）。
+///
+/// 【为什么插件必须自己回答】插件没有 Tauri 的 `platform` 模块，这条命令此前落到
+/// `dispatch` 的兜底 arm —— 而它在加载闸**之后**，于是宿主准备素材的那几秒里前端拿到
+/// 的是 `missing host PCM`（现场日志 01:40:00.081）。形态剖面是**进程级常量**，与
+/// 时间线毫无关系，必须在闸前回答。
+fn plugin_surface_profile() -> Value {
+    json!({
+        "form": "desktop",
+        "os": std::env::consts::OS,
+        "input": {
+            "primary": "pointer",
+            "hover": true,
+            "wheel": true,
+            "secondary_button": true,
+            "modifier_keys": true,
+            "pressure": true,
+            "multi_touch": true,
+            "two_finger_gesture": false,
+            "long_press_menu": false,
+        },
+        "viewport": {
+            "safe_area": false,
+            "insets": {"top": 0, "right": 0, "bottom": 0, "left": 0},
+            "resizable": true,
+            "multi_window": true,
+        },
+        "storage": {
+            "path_access": true,
+            "sandboxed": false,
+            "import_copies": false,
+            "reveal_in_folder": true,
+            "share_sheet": true,
+        },
+        "audio": {
+            "output": true,
+            "microphone": false,
+            "background": false,
+            "focus_events": false,
+        },
+        "capabilities": {},
+    })
+}
+
 fn after_write(session: &EditorSession, result: Value) -> Result<Value, String> {
     // 【为什么在这里留一行】这是**所有**曲线写入命令的统一收尾，而它此前是静默的：
     // 前端只看到一句 `Invoke failed: set_param_frames`，插件侧没有任何一行说明被什么
@@ -2053,6 +2130,14 @@ pub(super) fn dispatch(
                     .unwrap_or(Value::Null),
             )
         }
+        // 【进程级 / 只读探针：必须在加载闸**之前**】它们回答的是"这是什么形态 /
+        // 这台机器有哪些推理设备"，与时间线是否就绪无关。放在闸后会变成
+        // "宿主准备素材时前端每次轮询都记一条 missing host PCM"（现场日志
+        // 01:40:00.081 的 `get_surface_profile` 正是这一条）。
+        "get_surface_profile" => return Ok(plugin_surface_profile()),
+        "get_dml_adapters" => {
+            return value(hifishifter_kernel::dml_adapters::enumerate_dml_adapters())
+        }
         _ => {}
     }
     if let Err(error) = session.ensure_loaded(false) {
@@ -2089,6 +2174,16 @@ pub(super) fn dispatch(
                 | "redo_timeline"
                 | "set_history_position"
         );
+        /*
+         * 【"未就绪"是状态，不是错误】读参数的两条命令在加载窗口返回**可重试的
+         * 中性值**：前端保持空帧、按 `retryAfterMs` 重试，不记 ERROR、不弹错。
+         * 其余命令保持原有语义（写入必须失败 —— 在没准备好的会话上写曲线是错的）。
+         */
+        match command {
+            "get_param_frames" => return Ok(neutral_param_frames(&input)),
+            "get_static_param" => return Ok(neutral_static_param(&input)),
+            _ => {}
+        }
         if !session.source_files_pending() || !inventory_command {
             return Err(error);
         }
@@ -2264,7 +2359,6 @@ pub(super) fn dispatch(
         "get_timeline_state_lite" => payload(session, true),
         "get_project_meta" => Ok(payload(session, true)?["project"].clone()),
         "get_gpu_devices" => value(hifishifter_kernel::gpu_info::enumerate_gpus()),
-        "get_dml_adapters" => value(hifishifter_kernel::dml_adapters::enumerate_dml_adapters()),
         // 记事本正文：独立 App 把它写进工程文件；插件没有工程文件，写进插件自己的
         // 数据目录（见 `editor/notebook.rs`）。此前这条落到 `Command unavailable`，
         // 而前端把失败吞掉 —— 症状是"在插件里写的笔记重载即消失"。
@@ -2437,6 +2531,10 @@ pub(super) fn dispatch(
                 "playback_target": if playing { Some("synthesized") } else { None },
                 "gpu_backend": "",
                 "clip_count": clip_count,
+                "build": hifishifter_kernel::build_info::about_payload(
+                    "VST3 / ARA plug-in",
+                    env!("CARGO_PKG_VERSION"),
+                ),
             }))
         }
         "get_history_state" => Ok(history_state(session)),

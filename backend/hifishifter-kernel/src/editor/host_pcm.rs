@@ -321,7 +321,25 @@ fn materialize_impl(
             .and_then(|id| paths.get(id).cloned());
         clip.source_path_relative = None;
         for take in &mut clip.takes {
-            let pcm = known[take.source_path.as_deref().ok_or("missing host PCM")?];
+            /*
+             * 【没有源的 take 不是"缺 PCM"】MIDI take（以及宿主侧的占位 take）本来
+             * 就没有音频源：它们的内容在 `midi_take` 里，PCM 与它们无关。
+             *
+             * 旧实现用 `ok_or("missing host PCM")?` 把"没有源"当成致命错误 —— 而上面
+             * 第一趟已经明确把 `None` 当作"占位、不是缺 PCM"。两趟判据分叉的后果是：
+             * 时间线里只要有一条 MIDI clip，整份 `materialize_with_byte_limit` 就返回
+             * `Err`，`ensure_loaded` 随之失败，所有依赖会话的命令（参数帧、音高、
+             * 波形、选择、编辑）全部报 `missing host PCM` —— **连音频 clip 也一起死**。
+             * 现场日志里 42 条 `missing host PCM` 全部来自这一行。
+             */
+            let Some(source_id) = take.source_path.clone() else {
+                take.source_path = None;
+                take.source_path_relative = None;
+                continue;
+            };
+            let pcm = known
+                .get(source_id.as_str())
+                .ok_or_else(|| format!("missing host PCM for take source {source_id}"))?;
             take.source_path = Some(paths[pcm.persistent_id].clone());
             take.source_path_relative = None;
             take.source_sample_rate = Some(pcm.sample_rate);
@@ -554,6 +572,63 @@ mod tests {
         assert!(
             out.clips[1].source_path.is_none(),
             "缺 PCM 的 clip 只在这份快照里没有源，其余照常"
+        );
+    }
+
+    /// **MIDI take 不得让整份时间线物化失败。**
+    ///
+    /// 【现场】2026-12-01 01:40，工程里 1 条音频 + 7 条 MIDI：`materialize` 在第二条
+    /// （MIDI）take 上返回 `Err("missing host PCM")`，于是 `ensure_loaded` 失败，参数帧 /
+    /// 音高 / 波形 / 选择 / 编辑全部报同一个错误 —— 连**有 PCM 的音频 clip** 也一起死。
+    ///
+    /// 这条用例把"一条音频 + 一条 MIDI"钉在一起：音频 take 必须拿到源路径，MIDI take
+    /// 必须原样保留 `source_path = None`，整份物化必须成功。
+    #[test]
+    fn midi_clip_does_not_block_audio_materialization() {
+        let dir = std::env::temp_dir().join(format!(
+            "hfs-host-pcm-midi-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let timeline: TimelineState = serde_json::from_value(serde_json::json!({
+            "tracks":[{"id":"track","name":"T","order":0}],"bpm":120,"project_sec":2,
+            "clips":[
+                {"id":"audio","name":"A","track_id":"track","start_sec":0,"length_sec":0.1,
+                 "takes":[{"id":"t1","source_path":"known","source_end_sec":0.1}]},
+                {"id":"midi","name":"M","track_id":"track","start_sec":1,"length_sec":1,
+                 "takes":[{"id":"t2","source_end_sec":1,
+                           "midi_take":{"role":"midi_take","notes":[{"note":60,"start_sec":0,
+                               "end_sec":0.5,"velocity":100,"channel":0}],
+                               "length_sec":1,"source_bpm":120,"preview":{"enabled":true,
+                               "channels":65535,"gain":0.5,"waveform":"sine"}}}]}
+            ]
+        }))
+        .unwrap();
+        let planes = vec![vec![0.1, 0.2, 0.3, 0.4]];
+        let view = PcmView {
+            persistent_id: "known",
+            sample_rate: 44100,
+            planes: &planes,
+        };
+        let (out, _) = materialize(timeline, &[view], &dir).expect(
+            "一条 MIDI take 不得让整份物化失败：它本来就没有音频源，不是\"缺 PCM\"",
+        );
+        let audio = out.clips.iter().find(|clip| clip.id == "audio").unwrap();
+        assert!(
+            audio.source_path.is_some(),
+            "音频 clip 必须照常物化（这正是旧实现被 MIDI 拖死的那一条）"
+        );
+        let midi = out.clips.iter().find(|clip| clip.id == "midi").unwrap();
+        assert!(
+            midi.takes.iter().all(|take| take.source_path.is_none()),
+            "MIDI take 保持无源：它的内容在 midi_take 里，PCM 与它无关"
+        );
+        assert!(
+            midi.takes[0].midi_take.is_some(),
+            "物化不得丢掉 MIDI 内容"
         );
     }
 

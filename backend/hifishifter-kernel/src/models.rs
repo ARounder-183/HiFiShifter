@@ -587,6 +587,12 @@ pub struct RuntimeInfoPayload {
     /// Empty until the first session has been built (or after an EP switch
     /// that has not been picked up by a render yet).
     pub gpu_backend: String,
+    /// 构建身份（`{version, commit, commitShort, dirty, repoUrl, host}`）。
+    ///
+    /// 【为什么运行时状态必须带它】日志头是判断"宿主到底加载了哪个构建"的唯一权威，
+    /// 而用户在界面里看不到它 —— 于是"我装了新包但还是旧行为"只能靠翻日志排除。
+    /// 这一条让前端（关于对话框 / MIDI 信息对话框）能直接显示短哈希。
+    pub build: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Serialize)]

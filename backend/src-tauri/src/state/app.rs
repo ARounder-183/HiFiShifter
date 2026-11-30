@@ -1403,6 +1403,7 @@ impl AppState {
             playback_target: pb.target.clone(),
             timeline: None,
             gpu_backend: gpu_backend.to_string(),
+            build: hifishifter_kernel::build_info::about_payload("", env!("CARGO_PKG_VERSION")),
         }
     }
 

@@ -114,6 +114,16 @@ impl ExtensionOwner {
 
     /// 组件进入激活状态（VST3 `setActive(true)` / CLAP `activate`）。
     pub fn component_activated(&self) {
+        /*
+         * 【每次激活都报一次构建身份】日志头只在**进程启动**写一次，而宿主可以在
+         * 同一进程里卸载/重载插件、也可以在一次会话里多次 setActive。用户报"我装了
+         * 新包但还是旧行为"时，需要一条与这次激活同时刻的证据。
+         */
+        log::info!(
+            "[build] loaded {} (dirty={})",
+            hifishifter_kernel::build_info::display_version(env!("CARGO_PKG_VERSION")),
+            hifishifter_kernel::build_info::dirty()
+        );
         self.note_component_activated();
         // 【预览跨失活保留 cursor】重新激活时若有一个挂起的预览，恢复它；否则清掉
         // 上一轮的几何（同一 raw 的第一块会被判成 Resting，输出继续读上一张 take）。

@@ -1434,11 +1434,55 @@ impl DocumentSession {
             let lineage = self.split_media_from.lock_or_recover().clone();
             derive_split_media(&mut *timeline, &lineage, &prefix);
         }
+        /*
+         * 【一个宿主轨只对应一条 HFS 轨】
+         *
+         * 旧条件 `!known.any(...) || owned.contains(...)` 会把"**既不是**宿主轨、
+         * 又没有任何 clip"的轨道留下 —— 而 `ara-sequence-*`（region 侧的轨道身份）
+         * 恰好就是这个形状：宿主清单给出的是 `host-track-{guid}`，region 侧给的是
+         * `ara-sequence-{key}`，两者是同一个宿主实体的两个名字。
+         *
+         * 现场（2026-12-01 01:40）因此多出一条空轨：
+         * `[ara] presenting 2 track(s), 1 of them without any clip:
+         * ["hfs-ui-43632-1-ara-sequence-317438816"]`，随后 `selected_track_id` 取
+         * `tracks.first()` 正好选中它 —— 前端的参数/波形请求全部打向一条没有 PCM 的
+         * 空轨，`missing host PCM` 被进一步放大。
+         *
+         * 判据只有两条：
+         * 1. 宿主清单里有的轨（哪怕是空 folder 父轨）一律保留；
+         * 2. 其余轨只有"确实有 clip"才保留；`ara-sequence-*` 且无 clip = 别名，删掉。
+         *    私有分组根不叫这个名字，因此不受影响。
+         */
+        let tracks_with_clips: std::collections::BTreeSet<String> =
+            timeline.clips.iter().map(|clip| clip.track_id.clone()).collect();
         {
             let known = self.ui_known_tracks.lock_or_recover();
+            let mut dropped_aliases: Vec<String> = Vec::new();
             timeline.tracks.retain(|track| {
-                !known.iter().any(|id| prefix(id) == track.id) || owned.contains(&track.id)
+                if known.iter().any(|id| prefix(id) == track.id) {
+                    return true;
+                }
+                if owned.contains(&track.id) || tracks_with_clips.contains(&track.id) {
+                    return true;
+                }
+                if track.id.contains("-ara-sequence-") || track.id.starts_with("ara-sequence-") {
+                    dropped_aliases.push(track.id.clone());
+                    return false;
+                }
+                true
             });
+            if !dropped_aliases.is_empty() {
+                hifishifter_kernel::log_limiter::emit_limited_key(
+                    log::Level::Info,
+                    "ara.inventory.alias-track-dropped",
+                    format_args!(
+                        "[ara] dropped {} empty region-sequence alias track(s) (one host track \
+                         must yield exactly one workspace track): {:?}",
+                        dropped_aliases.len(),
+                        dropped_aliases
+                    ),
+                );
+            }
         }
         // 【为什么在这里把 `known` 推进到本轮清单，而不是只做并集】`known` 的语义是
         // "宿主清单里的轨道"，用来剔除**宿主已不再报告**的轨道。只做并集的话，一条曾经
@@ -1476,8 +1520,23 @@ impl DocumentSession {
             }
         }
         timeline.tracks.sort_by_key(|track| track.order);
-        if timeline.selected_track_id.is_none() {
-            timeline.selected_track_id = timeline.tracks.first().map(|track| track.id.clone());
+        /*
+         * 【默认选中轨必须有 clip】空轨（别名、folder 父轨）不得成为当前轨：前端按
+         * `selected_track_id` 取参数帧与波形，选中一条没有内容的轨等于让整块面板
+         * 报"读不到数据"。保留用户已经选中的轨（只要它有 clip），否则退到第一条
+         * 有 clip 的轨，再否则才退到第一条。
+         */
+        let selected_has_clips = timeline
+            .selected_track_id
+            .as_ref()
+            .is_some_and(|id| tracks_with_clips.contains(id));
+        if !selected_has_clips {
+            timeline.selected_track_id = timeline
+                .tracks
+                .iter()
+                .find(|track| tracks_with_clips.contains(&track.id))
+                .or_else(|| timeline.tracks.first())
+                .map(|track| track.id.clone());
         }
         // 【为什么导入的转正要挂在这一步之后】清单刚把 item 变成一条可见的占位 clip，
         // 这是"用户现在能看见它了"的第一个时刻。待定导入如果只在 ARA 发布时对账，
