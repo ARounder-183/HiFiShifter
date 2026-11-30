@@ -401,6 +401,26 @@ impl NativeHost {
                 placement.take().unwrap_or(0),
             ),
         );
+        // 【能力位必须跟着**求值后的**位置一起打】take FX 与 track FX 能做的事不同
+        // （take FX 下不能建轨 / 导入 / 新建 MIDI item），而"这个位置能不能写 MIDI"
+        // 是 REAPER MIDI 探针的判据。用缓存里的 `placement()` 在别处打，会在"还没
+        // 求值"时打出 `unbound` 的那一套 —— 把"不知道"写成"什么都能做"（实测：
+        // 同一份日志里先出现 `placement=unbound midi_create=true`，随后才是
+        // `take-fx`）。这里的位置就是刚刚求值出来的那一个。
+        let caps = self.capabilities_for(placement);
+        log::info!(
+            "[hfs] host capabilities: placement={} midi_read={} midi_create={} midi_write={} clip_write={} clip_geometry={} undo_stack={} media_import={} track_create={} capture={}",
+            placement.as_str(),
+            caps.midi_read,
+            caps.midi_create,
+            caps.midi_write,
+            caps.clip_write,
+            caps.clip_geometry,
+            caps.undo_stack,
+            caps.media_import,
+            caps.track_create,
+            caps.capture
+        );
     }
 
     /// 一个链指针还活着吗；活着就返回它，否则 `None`。
