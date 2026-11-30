@@ -467,6 +467,90 @@ impl Default for FileBrowserViewSettings {
     }
 }
 
+/// MIDI 编辑器自己的网格 / 吸附 / 默认值设置片。
+///
+/// 字段与前端 `features/midiEditor/settings.ts` 一一对应（camelCase 序列化后同名）。
+/// 与 `TimelineSnapSettings` 同样的分工：后端只做透传存储，取值合法性由前端的
+/// `normalizeMidiEditorSettings` 收口 —— 这里再写一份校验会让"支持哪些网格"的
+/// 业务知识在两处各写一遍。
+///
+/// 【为什么必须是独立字段而不是复用 `snap_enabled` / `grid_size`】时间轴吸附服务
+/// 于 clip 边界与光标，MIDI 吸附服务于音符起止：常用划分不同（时间轴 1/4、MIDI 1/16）、
+/// 作用对象不同。共用一份会让"为了把音符对到 1/16 而改整个工程网格"成为唯一路径。
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct MidiEditorSettings {
+    /// 显示网格 / 吸附划分（`1/16` 等，与前端 `GridSize` 同一词表）。
+    #[serde(default = "default_midi_editor_grid")]
+    pub grid: String,
+    /// MIDI 吸附总开关（与时间轴 `snap_enabled` 无关）。
+    #[serde(default = "default_true")]
+    pub snap_enabled: bool,
+    /// Swing 网格开关。
+    #[serde(default)]
+    pub swing_enabled: bool,
+    /// Swing 强度 0..100。
+    #[serde(default)]
+    pub swing_percent: f64,
+    /// 新音符默认长度。
+    #[serde(default = "default_midi_editor_grid")]
+    pub note_length: String,
+    /// 新音符默认力度 0..127。
+    #[serde(default = "default_midi_editor_velocity")]
+    pub default_velocity: u8,
+    /// 新音符默认通道 0..15。
+    #[serde(default)]
+    pub default_channel: u8,
+    /// 是否显示同片段其他 take 的鬼影音符。
+    #[serde(default)]
+    pub show_ghosts: bool,
+    /// 显示网格是否跟随工程全局网格（只影响显示，不影响吸附）。
+    #[serde(default)]
+    pub follow_arrange_grid: bool,
+}
+
+fn default_midi_editor_grid() -> String {
+    "1/16".to_string()
+}
+
+fn default_midi_editor_velocity() -> u8 {
+    100
+}
+
+impl Default for MidiEditorSettings {
+    fn default() -> Self {
+        Self {
+            grid: default_midi_editor_grid(),
+            snap_enabled: true,
+            swing_enabled: false,
+            swing_percent: 0.0,
+            note_length: default_midi_editor_grid(),
+            default_velocity: default_midi_editor_velocity(),
+            default_channel: 0,
+            show_ghosts: false,
+            follow_arrange_grid: false,
+        }
+    }
+}
+
+impl MidiEditorSettings {
+    /// 收敛越界值（配置是运行时不可信输入）。
+    pub fn normalize(&mut self) {
+        if !TimelineSnapSettings::valid_grid(&self.grid) {
+            self.grid = default_midi_editor_grid();
+        }
+        if !TimelineSnapSettings::valid_grid(&self.note_length) {
+            self.note_length = default_midi_editor_grid();
+        }
+        if !self.swing_percent.is_finite() {
+            self.swing_percent = 0.0;
+        }
+        self.swing_percent = self.swing_percent.clamp(0.0, 100.0);
+        self.default_velocity = self.default_velocity.min(127);
+        self.default_channel = self.default_channel.min(15);
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct UiSettings {
@@ -496,6 +580,12 @@ pub struct UiSettings {
     /// 完整时间轴吸附/网格设置。
     #[serde(default)]
     pub timeline_snap: TimelineSnapSettings,
+    /// MIDI 编辑器自己的网格 / 吸附 / 默认值设置片。
+    ///
+    /// 【为什么必须在这里有字段】`save_ui_settings` 是「读-改-写整个配置文件」：
+    /// 本结构缺字段时前端每次保存都会把它**静默丢弃**，用户改完 MIDI 吸附重开就回到默认。
+    #[serde(default)]
+    pub midi_editor: MidiEditorSettings,
     /// Tempo Map 标尺行可见性（默认开启）。
     #[serde(default = "default_true")]
     pub tempo_map_visible: bool,
@@ -1919,6 +2009,7 @@ impl Default for UiSettings {
             snap_enabled: true,
             grid_size: default_grid_size(),
             timeline_snap: TimelineSnapSettings::default(),
+            midi_editor: MidiEditorSettings::default(),
             tempo_map_visible: true,
             primary_time_unit: default_primary_time_unit(),
             secondary_time_unit: default_secondary_time_unit(),
@@ -2058,6 +2149,7 @@ impl UiSettings {
         self.normalize_time_display();
         self.normalize_playhead_time_placement();
         self.timeline_snap.normalize();
+        self.midi_editor.normalize();
         self.normalize_ripple_mode();
         self.normalize_auto_scroll_mode();
     }

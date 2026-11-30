@@ -911,6 +911,16 @@ impl ExtensionOwner {
                 );
                 return Ok(());
             }
+            crate::render::input::RenderOutcome::Silence => {
+                // 预期静音（只有 MIDI / 没有音频内容）：不发布、不报错，上一份快照
+                // 继续沿用。与 Nothing 的区别只在**语义**上（这条不是"还在等"）。
+                hifishifter_kernel::log_limiter::emit_limited_key(
+                    log::Level::Debug,
+                    "ara.prepare.silence",
+                    format_args!("[ara] timeline has no audio content; silence is expected"),
+                );
+                return Ok(());
+            }
         };
         Self::log_snapshot_integrity(&snapshots);
         // 【重排必须发生在**出锁之后**】`prepare()` 会走一串取锁路径（诊断行、形态

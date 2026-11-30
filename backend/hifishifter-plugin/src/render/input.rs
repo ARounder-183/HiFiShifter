@@ -33,8 +33,19 @@ use std::sync::Arc;
 pub(crate) enum RenderOutcome {
     /// 有内容：交给发布器。
     Snapshots(Vec<Arc<PlaybackSnapshot>>),
-    /// 这一轮没有可渲染的 clip。**不是失败**，是"没有新东西要发布"。
+    /// 有音频内容，但这一轮还没有可渲染的 clip（拖动 / 未授权 / 宿主尚未补 region）。
+    /// **不是失败**，是"没有新东西要发布"。
     Nothing,
+    /// 时间线上**只有 MIDI / 完全没有音频内容**：预期静音。
+    ///
+    /// # 为什么必须有这个第三态
+    ///
+    /// MIDI item 在 ARA 里没有音频源，于是"整条工程只有 MIDI"时 region 集合为空、
+    /// 渲染跨度为 0。旧实现把它归到 `Nothing`，而 `Nothing` 是"正在等待"的语义 ——
+    /// 会话 actor 连续 10 秒收到空轮就报 `NoRenderableClip`，用户看到
+    /// "No audio reached the renderer for 10 s"。但那个工程本来就是静音的：没有音频
+    /// 不是故障，是**正确结果**。把它和"还在等宿主"分开，看门狗才不会误报。
+    Silence,
 }
 
 impl RenderOutcome {
@@ -46,7 +57,7 @@ impl RenderOutcome {
     pub(crate) fn into_snapshots(self) -> Vec<Arc<PlaybackSnapshot>> {
         match self {
             Self::Snapshots(snapshots) => snapshots,
-            Self::Nothing => Vec::new(),
+            Self::Nothing | Self::Silence => Vec::new(),
         }
     }
 }
@@ -272,6 +283,34 @@ impl RenderInput {
         self.render_with_progress(cancel, None)
     }
 
+    /// 时间线上是否存在**音频内容**。
+    ///
+    /// # 判据
+    ///
+    /// - 宿主已经发布了 region ⇒ 有（region 本身就是音频）；
+    /// - 否则看内核时间线：存在 `source_path.is_some()` 且 `midi_role().is_none()`
+    ///   的 clip ⇒ 有；
+    /// - 两者都没有 ⇒ **没有音频内容**。
+    ///
+    /// # 为什么用 `midi_role` 而不是 `source_path`
+    ///
+    /// MIDI take 也可以带 `source_path`（导入的 .mid 落在源文件名上），但它**不产生
+    /// 音频**。把它算成音频内容，会让 MIDI-only 工程继续走"等待渲染"的分支 —— 也就是
+    /// 这一轮要消灭的 10 秒误报。
+    pub(crate) fn has_audio_content(&self) -> bool {
+        if !self.regions.is_empty() {
+            return true;
+        }
+        let Some(timeline) = &self.timeline else {
+            // 没有内核时间线时唯一的音频来源就是已发布的源。
+            return !self.sources.is_empty();
+        };
+        timeline
+            .clips
+            .iter()
+            .any(|clip| clip.source_path.is_some() && clip.midi_role().is_none())
+    }
+
     /// 宿主声明的工程率（Hz）；缺席/非法时退回 44100。
     fn project_rate(&self) -> u32 {
         let rate = self.project_sample_rate.unwrap_or(44100.0);
@@ -326,6 +365,15 @@ impl RenderInput {
             let shared = Arc::new(snapshot);
             return Ok(RenderOutcome::Snapshots(vec![Arc::clone(&shared), shared]));
         };
+        /*
+         * 【顺序很重要】“没有音频内容”必须排在“region 为空”之前。
+         *
+         * 只有 MIDI 的工程两个条件同时成立；先判 region 会把常态的静音工程
+         * 归到“等待宿主补 region”，10 秒后就是一条红字。
+         */
+        if !self.has_audio_content() {
+            return Ok(RenderOutcome::Silence);
+        }
         if self.regions.is_empty() {
             // 【为什么不是空快照】见 `RenderOutcome`：发布空快照会把上一份好快照换掉。
             return Ok(RenderOutcome::Nothing);
@@ -335,6 +383,8 @@ impl RenderInput {
         // `unsupported host region: MissingSource` —— 一句纯内部诊断，既不该进状态栏，
         // 也不该让这一轮变成失败。没有 clip 就没有活。
         if timeline.clips.is_empty() {
+            // 走到这里说明 `has_audio_content` 已经为真（region 非空），
+            // 而内核时间线是空的：宿主发布了 region 但模型还没装配好 —— 等下一轮。
             return Ok(RenderOutcome::Nothing);
         }
         // 只放行原kernel负责的真实正向时间拉伸；普通PCM mixer不放行，content-based fades另有契约。
@@ -1789,6 +1839,68 @@ mod tests {
             );
         }
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// 【回归】"时间线上只有 MIDI"是**预期静音**，不是失败。
+    ///
+    /// 现场：工程里只有一条 MIDI item。它没有 ARA 音频 region，于是 `regions` 为空、
+    /// 渲染跨度为 0，会话 actor 连续 10 秒收到空轮 → 状态栏
+    /// "No audio reached the renderer for 10 s"。但那个工程本来就是静音的。
+    #[test]
+    fn a_midi_only_timeline_is_expected_silence() {
+        let mut timeline = plain_clip();
+        for clip in &mut timeline.clips {
+            // MIDI take 也可以带 source_path（导入的 .mid 落在源文件名上），
+            // 但它不产生音频 —— 判据必须用 midi_role 而不是 source_path。
+            clip.source_path = Some("imported.mid".into());
+            clip.midi_note_data = Some(Vec::new());
+        }
+        let input = RenderInput {
+            timeline: Some(timeline),
+            regions: Vec::new(),
+            sources: HashMap::new(),
+            project_sample_rate: None,
+            clip_parameters: BTreeMap::new(),
+            window: None,
+            gain_scope: hifishifter_kernel::gain::GainScope::HostOwned,
+        };
+        assert!(
+            !input.has_audio_content(),
+            "只有 MIDI 的时间线没有音频内容"
+        );
+        assert!(
+            matches!(
+                input.render(Arc::new(AtomicBool::new(false))).unwrap(),
+                RenderOutcome::Silence
+            ),
+            "没有音频内容 ⇒ 预期静音（不是 Nothing，也不是 Err）"
+        );
+    }
+
+    /// 有音频 clip 时不能误判成静音。
+    #[test]
+    fn an_audio_timeline_is_not_silence() {
+        let timeline = plain_clip();
+        assert!(
+            timeline
+                .clips
+                .iter()
+                .any(|clip| clip.source_path.is_some() && clip.midi_role().is_none()),
+            "夹具必须是一条真正的音频 clip，否则这条测试什么也没证明"
+        );
+        let input = RenderInput {
+            timeline: Some(timeline),
+            regions: Vec::new(),
+            sources: HashMap::new(),
+            project_sample_rate: None,
+            clip_parameters: BTreeMap::new(),
+            window: None,
+            gain_scope: hifishifter_kernel::gain::GainScope::HostOwned,
+        };
+        assert!(
+            input.has_audio_content(),
+            "有音频源的 clip ⇒ 有音频内容（即使这一轮 regions 还没到）"
+        );
     }
 
     /// 【回归】"这一轮时间线里一条 clip 都没有"是**常态**，不是故障。

@@ -460,6 +460,10 @@ impl ExtensionOwner {
                 log::debug!("[capture] this round has no renderable clip; nothing is published");
                 return Ok(());
             }
+            crate::render::input::RenderOutcome::Silence => {
+                log::debug!("[capture] timeline has no audio content; silence is expected");
+                return Ok(());
+            }
         };
         let render_ms = render_started.elapsed().as_millis() as u64;
         if self.is_closed() {

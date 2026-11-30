@@ -24,6 +24,17 @@ pub(crate) struct UiTake {
     /// MIDI take 的只读快照；None = 音频 take 或宿主未提供 MIDI API。
     pub midi: Option<Arc<MidiTakeSnapshot>>,
     pub midi_hash: Option<String>,
+    /// 宿主是否把这条 take 报告成 MIDI take。
+    ///
+    /// 【为什么与 `midi` 分开】空 MIDI take 的快照是 `Some`（0 个音符也是 MIDI），
+    /// 但"宿主 MIDI API 不可用"时两者都是 `None`。这个布尔让下游能区分
+    /// "这是 MIDI，只是没有内容"与"这是音频"。
+    pub midi_is_midi: bool,
+    /// 宿主读取降级的原因；`Some` = 这条 take 的某些字段读不出来。
+    ///
+    /// 【为什么不是 Err】一条 take 的字段问题不允许让同轨其他 item 一起消失
+    /// （见 `read_take` 的说明）。降级项仍然进清单，前端据它显示"宿主读取失败"。
+    pub degraded: Option<String>,
 }
 
 #[derive(Clone)]
@@ -104,6 +115,20 @@ impl UiTake {
             && self.name == other.name
             && self.active == other.active
             && self.reversed == other.reversed
+            /*
+             * 【为什么必须比 midi_hash】此前清单只比几何 / 名字 / active / reversed：
+             * 用户在 REAPER 的 MIDI 编辑器里改了一个音符，`MIDI_GetHash` 变了，但
+             * `inventory_content_matches` 仍然判"逐字相同" —— 于是不发布新清单、
+             * 不推进 revision，前端也就永远不会重读 MIDI。用户看到的是"插件不反映
+             * REAPER 的修改"。
+             *
+             * `midi.is_some()` 与 `degraded` 同理：快照从"没有"变成"有"（或反过来）
+             * 也是内容变化。
+             */
+            && self.midi_hash == other.midi_hash
+            && self.midi.is_some() == other.midi.is_some()
+            && self.midi_is_midi == other.midi_is_midi
+            && self.degraded == other.degraded
     }
 }
 
@@ -420,11 +445,46 @@ impl NativeHost {
                 }
                 Ok(value.to_str().map_err(|_| "invalid take UTF-8")?.to_owned())
             };
-            let read_take = |take: *mut c_void, is_active: bool| -> Result<UiTake, String> {
-                let geometry = self.geometry_for_take(take, authorized)?;
+            /*
+             * 【为什么不返回 Result】旧实现每个字段都 `?`：一个 MIDI take 的某个字段
+             * 读不出来（空 take 的 D_LENGTH、宿主版本差异导致的 D_PLAYRATE=0…），
+             * 整个 `read_take` 失败 ⇒ 整个 item 失败 ⇒ `ui_track_at` 失败 ⇒
+             * `refresh_ui_inventory` 把整个 owner 都 `continue` 掉。用户看到的是
+             * "一个 MIDI item 让同轨的音频 item 一起消失了"。
+             *
+             * 现在：几何读不出来 = 这条 take 不存在（跳过它，记一条日志，item 仍在）；
+             * 名字读不出来 = 降级为空串 + degraded 原因（仍可编辑）。MIDI take 的几何
+             * 另有宽松路径（`geometry_for_midi_take`），因此它不再是最常见的失败点。
+             */
+            let read_take = |take: *mut c_void, is_active: bool| -> Option<UiTake> {
+                let geometry = match self.geometry_for_take(take, authorized) {
+                    Ok(geometry) => geometry,
+                    Err(reason) => {
+                        crate::log_line(&format!(
+                            "[host] take skipped from UI inventory: {reason}"
+                        ));
+                        return None;
+                    }
+                };
+                let midi_is_midi = self
+                    .midi
+                    .as_ref()
+                    .is_some_and(|api| {
+                        checked(authorized, || unsafe { (api.take_is_midi)(take) })
+                            .unwrap_or(false)
+                    });
                 let midi = self.read_midi_take(take, &geometry, authorized);
-                Ok(UiTake {
-                    name: read_name(take)?,
+                let (name, degraded) = match read_name(take) {
+                    Ok(name) => (name, None),
+                    Err(reason) => {
+                        crate::log_line(&format!(
+                            "[host] take name degraded in UI inventory: {reason}"
+                        ));
+                        (String::new(), Some(reason))
+                    }
+                };
+                Some(UiTake {
+                    name,
                     // 方向已经在 `geometry_for_take` 里连同 SECTION 边界一起读过一次；
                     // 这里复用，避免对同一个 take 重复调用宿主。
                     reversed: geometry.reversed,
@@ -432,6 +492,8 @@ impl NativeHost {
                     active: is_active,
                     midi_hash: midi.as_ref().map(|snapshot| snapshot.hash.clone()),
                     midi,
+                    midi_is_midi,
+                    degraded,
                 })
             };
             // 【为什么先枚举再补 active】宿主清单与 active 指针之间没有原子性保证
@@ -451,14 +513,18 @@ impl NativeHost {
                             continue;
                         }
                         valid(take, c"MediaItem_Take*")?;
-                        takes.push((read_take(take, take == active)?, take as usize));
+                        if let Some(entry) = read_take(take, take == active) {
+                            takes.push((entry, take as usize));
+                        }
                     }
                     takes
                 }
                 None => Vec::new(),
             };
             if !takes.iter().any(|(take, _)| take.active) {
-                takes.insert(0, (read_take(active, true)?, active as usize));
+                if let Some(entry) = read_take(active, true) {
+                    takes.insert(0, (entry, active as usize));
+                }
             }
             // 【本实例绑定的那条 take】take FX 下 `parent(2)` 就是它；轨道 FX 下没有
             // 绑定 take（写回沿用 active take，与改动前一致）。
@@ -471,7 +537,9 @@ impl NativeHost {
                     match position {
                         Some(position) => position,
                         None => {
-                            let entry = read_take(bound as *mut c_void, false)?;
+                            let Some(entry) = read_take(bound as *mut c_void, false) else {
+                                continue;
+                            };
                             takes.insert(0, (entry, bound));
                             0
                         }
@@ -706,6 +774,40 @@ mod tests {
         assert!(
             !inventory_content_matches(&published, &extra_track),
             "轨道集合变化是真实变更"
+        );
+    }
+
+    /// **回归：清单必须能看见"只有 MIDI hash 变了"。**
+    ///
+    /// 【现场】用户在 REAPER 的 MIDI 编辑器里改了一个音符。\`MIDI_GetHash\` 变了，
+    /// 但几何 / 名字 / active / reversed 全部一字未改。旧的内容比较器不看 `midi_hash`，
+    /// 于是判"清单逐字相同" ⇒ 不发布新清单、不推进 revision ⇒ 插件永远不重读 MIDI。
+    /// 用户看到的是"插件里的 MIDI 块不反映 REAPER 自己的修改"。
+    #[test]
+    fn inventory_content_gate_sees_midi_hash_changes() {
+        let fixture = super::super::MockHost::new();
+        fixture.enable_writer();
+        fixture.enable_media();
+        fixture.inventory_enabled.set(true);
+        let host = Arc::new(fixture.client());
+        let first = host.ui_track(&|| true).unwrap();
+        let mut published = std::collections::BTreeMap::new();
+        published.insert(first.guid.clone(), first);
+
+        let mut with_midi = published.clone();
+        let track = with_midi.values_mut().next().unwrap();
+        track.items[0].takes[0].midi_hash = Some("0f0f0f0f0f0f0f0f".into());
+        assert!(
+            !inventory_content_matches(&published, &with_midi),
+            "只改 midi_hash 也是真实变更（否则 REAPER 侧的 MIDI 修改永远进不来）"
+        );
+
+        let mut degraded = published.clone();
+        let track = degraded.values_mut().next().unwrap();
+        track.items[0].takes[0].degraded = Some("host field unreadable".into());
+        assert!(
+            !inventory_content_matches(&published, &degraded),
+            "降级状态变化也是真实变更（界面要跟着从可编辑变成读取失败）"
         );
     }
 

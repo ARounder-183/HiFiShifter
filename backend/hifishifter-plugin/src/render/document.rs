@@ -505,10 +505,14 @@ impl ImportClaims {
 pub(crate) enum ApplyOutcome {
     /// 至少发布了一份快照。
     Published,
-    /// 这一轮没有可渲染的 clip：**什么都不发布**，下一轮再来。
+    /// 有音频内容，但这一轮没有可渲染的 clip：**什么都不发布**，下一轮再来。
     ///
     /// `report` 非空 = 连续为空刚刚跨过预算，这一次值得说给用户听（一次性）。
     Nothing { report: Option<EmptyStreak> },
+    /// 时间线上**没有音频内容**（只有 MIDI / 全空工程）：预期静音。
+    ///
+    /// 与 `Nothing` 的区别是**不累积空轮预算**：静音是正确结果，不是"还在等"。
+    Silent,
 }
 
 /// 连续多少个"空轮"值得说给用户听（≈ 10 s @ 4 Hz，也覆盖一次 Click 的最坏节奏）。
@@ -3898,6 +3902,9 @@ impl DocumentSession {
         let mut prepared = Vec::new();
         // 这一轮里有没有任何 owner 明确回答"没有可渲染的 clip"。
         let mut empty = false;
+        // 【为什么与 empty 分开】empty 会推进"连续为空"的预算并最终报错；
+        // silent 是正确结果，必须把预算清掉。
+        let mut silent = false;
         // 【一个作业要渲染多个 owner 时，进度必须**分段聚合**】
         //
         // 每个 owner 的 `render_with_progress` 都从 0 走到 1。此前它们共用一个回调，
@@ -3927,6 +3934,10 @@ impl DocumentSession {
                     // 随即逐样本读 0，用户听到一次"处理消失"。见 `RenderOutcome`。
                     empty = true;
                 }
+                crate::render::input::RenderOutcome::Silence => {
+                    // 预期静音：不发布、不计数、不报错。
+                    silent = true;
+                }
             }
         }
         let _transaction = self.transaction.lock_or_recover();
@@ -3955,6 +3966,15 @@ impl DocumentSession {
         }
         // 【空轮按"这一轮"记，不按"某条 owner"】一次作业要么发布了内容，要么没有；
         // 逐 owner 计数会让"两个 renderer 里只有一个空"变成两套时间线。
+        //
+        // 静音轮不进这条账：它既不算空轮，也要把之前攒的空轮清掉 —— 否则
+        // "先有音频后删成 MIDI"的工程会沿用旧的 10 秒计时，在下一次编辑时立刻报错。
+        if silent {
+            self.clear_empty_rounds();
+        }
+        if silent && !empty {
+            return Ok(ApplyOutcome::Silent);
+        }
         let report = if empty { self.note_empty_round() } else { None };
         let published = !prepared.is_empty();
         for (owner, keys, snapshots) in prepared {

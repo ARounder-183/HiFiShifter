@@ -420,8 +420,15 @@ impl NativeHost {
             export_audio: true,
             export_data: true,
             midi_read: self.can_read_midi(),
+            // midi_create 仍然不能在 take FX 下做：它要凭空建 item。
             midi_create: self.can_create_midi() && !take_fx,
-            midi_write: self.can_write_midi() && !take_fx,
+            /*
+             * 【为什么 midi_write 不再排除 take FX】MIDI 写回的目标是**绑定的 take**，
+             * 而 take FX 的 parent(2) 就是那条 take —— 正常路径。此前把 take FX 关掉，
+             * 等于把 REAPER 里最常见的 ARA 插入位置整个标成只读：用户在 take FX
+             * 上装插件，MIDI 片段一律不可编辑。
+             */
+            midi_write: self.can_write_midi(),
             // 【为什么恒为 false】REAPER 走的是原生扩展 + ARA，素材由 ARA 逐个 region
             // 授权。Capture 是"宿主不给片段几何时"的替代通路，两者不会同时成立；
             // 声明 true 会让前端在 REAPER 上也露出录制入口，而它录进来的东西
@@ -1415,6 +1422,147 @@ impl NativeHost {
         }
         std::str::from_utf8(&buffer[..end]).ok().map(str::to_owned)
     }
+    /// MIDI take 的**宽松几何**。
+    ///
+    /// # 为什么需要一条独立路径
+    ///
+    /// 音频 take 的严格判据（\`D_PLAYRATE\` 非零、几何全有限、\`SECTION\`/PPQ 边界一致…）
+    /// 对 MIDI take 并不成立：它没有音频源，空 take 的 \`D_LENGTH\` 可以是 0，部分宿主
+    /// 版本还会把 \`D_PLAYRATE\` 报成 0。旧实现让这些字段走 \`?\`，于是**一个 MIDI
+    /// item 的一个字段**就能让整条轨（甚至整个 owner）从清单里消失 —— 用户看到的是
+    /// "同轨的音频 item 也不见了"。
+    ///
+    /// 这里只读 MIDI item 真正拥有的字段，其余按中性值填充。读不出来就退回中性值，
+    /// **不返回 Err**：可读性差的字段不该把 item 变成不存在。
+    fn geometry_for_midi_take(
+        &self,
+        take: *mut c_void,
+        authorized: &impl Fn() -> bool,
+    ) -> Result<super::geometry::HostClipGeometry, String> {
+        use super::geometry::HostClipGeometry;
+        // 调用方（`geometry_for_take`）已经在宿主线程上；这里只做断言式守卫。
+        if std::thread::current().id() != self.thread {
+            return Err("REAPER geometry queried outside its model/UI thread".into());
+        }
+        let api = self
+            .geometry
+            .as_ref()
+            .ok_or("REAPER geometry API unavailable")?;
+        let project = self.project(authorized)?;
+        let valid = |object, kind: &std::ffi::CStr| -> Result<(), String> {
+            if checked(authorized, || unsafe {
+                (api.validate)(project, object, kind.as_ptr())
+            })? {
+                Ok(())
+            } else {
+                Err("invalid REAPER project/type ownership".into())
+            }
+        };
+        valid(project, c"ReaProject*")?;
+        if take.is_null() {
+            return Err("REAPER direct parent take unavailable".into());
+        }
+        valid(take, c"MediaItem_Take*")?;
+        let item = checked(authorized, || unsafe { (api.item)(take) })?;
+        if item.is_null() {
+            return Err("REAPER take parent item unavailable".into());
+        }
+        valid(item, c"MediaItem*")?;
+        let guid = |object, getter: Guid| -> Result<String, String> {
+            let mut bytes = [0u8; 64];
+            if !checked(authorized, || unsafe {
+                getter(object, c"GUID".as_ptr(), bytes.as_mut_ptr().cast(), false)
+            })? {
+                return Err("REAPER GUID unavailable".into());
+            }
+            if bytes[38] != 0 || bytes[0] != b'{' || bytes[37] != b'}' {
+                return Err("invalid REAPER GUID".into());
+            }
+            Ok(String::from_utf8_lossy(&bytes[..38]).into_owned())
+        };
+        let item_id = guid(item, api.item_guid)?;
+        let take_id = guid(take, api.take_guid)?;
+        // 读一个字段；非有限 / 读失败都退回中性值（MIDI 路径的纪律）。
+        let item_kind = c"MediaItem*";
+        let take_kind = c"MediaItem_Take*";
+        let soft = |object: *mut c_void,
+                    kind: &std::ffi::CStr,
+                    getter: Value,
+                    name: &std::ffi::CStr,
+                    fallback: f64|
+         -> f64 {
+            if !checked(authorized, || unsafe {
+                (api.validate)(project, object, kind.as_ptr())
+            })
+            .unwrap_or(false)
+            {
+                return fallback;
+            }
+            match checked(authorized, || unsafe { getter(object, name.as_ptr()) }) {
+                Ok(value) if value.is_finite() => value,
+                _ => fallback,
+            }
+        };
+        let iv = |name: &std::ffi::CStr, fallback: f64| {
+            soft(item, item_kind, api.item_value, name, fallback)
+        };
+        let tv = |name: &std::ffi::CStr, fallback: f64| {
+            soft(take, take_kind, api.take_value, name, fallback)
+        };
+        let start_sec = iv(c"D_POSITION", 0.0);
+        // 空 MIDI take 的 D_LENGTH 可以是 0：保留最小 1ms 而不是判错。
+        let duration_sec = iv(c"D_LENGTH", 0.001).max(0.001);
+        let source_start_sec = tv(c"D_STARTOFFS", 0.0);
+        let play_rate_signed = tv(c"D_PLAYRATE", 1.0);
+        let play_rate_signed = if play_rate_signed == 0.0 || !play_rate_signed.is_finite() {
+            1.0
+        } else {
+            play_rate_signed
+        };
+        Ok(HostClipGeometry {
+            item_id,
+            take_id,
+            start_sec,
+            source_start_sec,
+            duration_sec,
+            snap_offset_sec: iv(c"D_SNAPOFFSET", 0.0),
+            playback_rate: play_rate_signed.abs(),
+            play_rate_signed,
+            reversed: play_rate_signed < 0.0,
+            section: None,
+            preserve_pitch: false,
+            channel_mode: 0,
+            group_id: iv(c"I_GROUPID", 0.0) as i32,
+            take_pitch: tv(c"D_PITCH", 0.0),
+            item_timebase: 0,
+            auto_stretch: false,
+            muted: iv(c"B_MUTE", 0.0) != 0.0,
+            loop_source: iv(c"B_LOOPSRC", 0.0) != 0.0,
+            item_gain: 1.0,
+            take_gain: 1.0,
+            markers: Vec::new(),
+            fade_in_sec: 0.0,
+            fade_out_sec: 0.0,
+            fade_in_shape: 0.0,
+            fade_out_shape: 0.0,
+            fade_in_dir: 0.0,
+            fade_out_dir: 0.0,
+            fade_in_dir_new: 0.0,
+            fade_out_dir_new: 0.0,
+            fade_in_dir2_new: 0.0,
+            fade_out_dir2_new: 0.0,
+            fade_axes_v2: self.fade_axes_v2,
+            auto_fade_in_sec: 0.0,
+            auto_fade_out_sec: 0.0,
+            auto_fade_in_sec_host: 0.0,
+            auto_fade_out_sec_host: 0.0,
+            // 【MIDI item 没有源文件】这是正常形态，不是"读失败"。
+            source_file_name: None,
+            // MIDI 的"源长度"就是 take 自己的长度。
+            source_length_sec: Some(duration_sec),
+        })
+    }
+
     /// UI显示清单中的take必须由真实parent轨道枚举取得，不能由JS传地址。
     fn geometry_for_take(
         &self,
@@ -1449,6 +1597,17 @@ impl NativeHost {
             return Err("REAPER direct parent take unavailable".into());
         }
         valid(take, c"MediaItem_Take*")?;
+        /*
+         * 【MIDI take 走宽松路径】音频 take 的严格判据（D_PLAYRATE 非零、非有限几何、
+         * SECTION/PPQ 边界…）对 MIDI take 不成立：它没有音频源，空 take 的 D_LENGTH
+         * 可以是 0，某些宿主版本还会把 D_PLAYRATE 报成 0。旧实现让这些字段走 `?`，
+         * 于是**一个 MIDI item 的一个字段**能让整条轨、甚至整个 owner 从清单里消失。
+         */
+        if self.midi.as_ref().is_some_and(|midi| {
+            checked(&authorized, || unsafe { (midi.take_is_midi)(take) }).unwrap_or(false)
+        }) {
+            return self.geometry_for_midi_take(take, &authorized);
+        }
         let item = checked(&authorized, || unsafe { (api.item)(take) })?;
         if item.is_null() {
             return Err("REAPER take parent item unavailable".into());

@@ -587,6 +587,12 @@ pub enum SkipReason {
     /// 这一条是宿主给的修改时长时间整体越界（素材与工程采样率不同时宿主会按工程速率
     /// 折算修改时长）。合并会让日志指错方向。
     SourceWindowOutsideSource,
+    /// 这条 region 属于一个 **MIDI item**：它没有音频，MIDI 内容由插件清单侧接管。
+    ///
+    /// 【为什么需要单独一类】MIDI item 在 ARA 里没有音频源。若把它归到
+    /// `UnknownSource`，日志与 "waiting_clips" 会把一个**正常**的 MIDI item 报成
+    /// 宿主模型损坏，用户会去修一个不存在的问题。这类跳过是信息，不是故障。
+    MidiItemWithoutAudio,
 }
 
 impl SkipReason {
@@ -599,7 +605,13 @@ impl SkipReason {
             Self::NonPositivePlaybackDuration => "non_positive_duration",
             Self::InvalidPlaybackPosition => "invalid_playback_position",
             Self::SourceWindowOutsideSource => "source_window_outside_source",
+            Self::MidiItemWithoutAudio => "midi_item_without_audio",
         }
+    }
+
+    /// 这类跳过是否属于"没有音频，但不是故障"（不计入等待音频的 clip）。
+    pub const fn is_expected_silence(self) -> bool {
+        matches!(self, Self::MidiItemWithoutAudio)
     }
 }
 

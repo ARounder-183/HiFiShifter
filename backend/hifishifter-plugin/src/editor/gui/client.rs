@@ -2308,6 +2308,17 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 document.host_undo.begin_request(&view_id,id,true,true,&owner.project_history_host().ok_or("host project history missing")?,&allowed)?;
                 let result=target.write_midi_take(&next,&allowed);
                 document.host_undo.finish_request(&view_id,id);result?;
+                /*
+                 * 写回之后**主动**推进一次清单与呈现。
+                 *
+                 * 【为什么不能等下一次 1s 轮询】清单的内容比较现在包含 `midi_hash`，
+                 * 但"下一轮枚举"是靠定时器驱动的；用户按下提交之后，编辑器的下一次
+                 * `get_midi_take` 会读到旧快照 —— 表现为"刚改的音符又跳回去了"。
+                 * 这里立即重新枚举（拿到新的 `MIDI_GetHash`）并推进 presentation
+                 * revision，响应里带回的快照因此与宿主一致。
+                 */
+                owner.refresh_ui_inventory();
+                document.note_presentation_changed();
                 owner.refresh_host_transport();editor.notify_timeline();
                 editor.enqueue(crate::editor::session::UiRequest {id,command:"get_timeline_state".into(),args:serde_json::json!({}),sink,link:Some(link.clone())})?;
                 Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),jump:None,imported:None,geometry:None,split:None,media:None,action:None})

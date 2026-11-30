@@ -586,6 +586,23 @@ impl EditorSession {
                                 session.clear_render_error();
                                 retry.rearm();
                             }
+                            Ok(ApplyOutcome::Silent) => {
+                                /*
+                                 * 时间线上没有音频内容（只有 MIDI）。
+                                 *
+                                 * 【为什么写 applied】这一代确实处理完了：再重试也只会
+                                 * 得到同一个静音结论，而"不写 applied"会让每一轮都重新提交
+                                 * 一次渲染作业，白烧 CPU。
+                                 *
+                                 * 【为什么清错误】用户可能刚从"有音频"改成"只剩 MIDI"，
+                                 * 上一次的 NoRenderableClip 红字必须跟着消失 —— 现在没有
+                                 * 音频是**正确**的。
+                                 */
+                                session.applied.store(generation, Ordering::Release);
+                                session.render_requested.store(false, Ordering::Release);
+                                session.clear_render_error();
+                                retry.rearm();
+                            }
                             Ok(ApplyOutcome::Nothing { report }) => {
                                 // 【不写 `applied`】宿主这一瞬发布的是一份空模型（拖动 clip 时
                                 // 每几百毫秒一次）。写下去就等于"这一代处理完了"，而真正的内容
