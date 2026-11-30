@@ -30,10 +30,23 @@ local log_file = io.open(log_path, "w")
 
 local failures = 0
 
+-- 【为什么需要它】REAPER 的部分 API 用 `true/false`，另一部分（`MIDI_CountEvts` 等）
+-- 返回 `1/0`。`x == true` 对后者恒假 —— 于是"音符确实写进去了"会被记成一条 FAIL。
+-- 判据只关心"非零/非假"，不关心宿主用哪一种布尔表示。
+local function truthy(value)
+    return value ~= nil and value ~= false and value ~= 0
+end
+
 local function log(fmt, ...)
     local line = string.format(fmt, ...)
     reaper.ShowConsoleMsg(line .. "\n")
-    if log_file then log_file:write(line, "\n") end
+    -- 【为什么每行都 flush】自动化跑的时候进程可能被外部结束（超时 / 崩溃），
+    -- 而缓冲没刷出去就等于"这一轮什么都没留下"。逐行 flush 的代价可以忽略：
+    -- 这份日志一次运行只有几十行。
+    if log_file then
+        log_file:write(line, "\n")
+        log_file:flush()
+    end
 end
 
 local function check(ok, name, detail)
@@ -90,10 +103,10 @@ reaper.MIDI_InsertNote(take, false, false, start_ppq, end_ppq, 0, 60, 100, false
 reaper.MIDI_Sort(take)
 
 local count_ok, note_count = reaper.MIDI_CountEvts(take)
-check(count_ok == true and note_count == 1, "P0.1 音符写入成功", "notes=" .. tostring(note_count))
+check(truthy(count_ok) and note_count == 1, "P0.1 音符写入成功", "notes=" .. tostring(note_count))
 
 local got_note, _sel, _muted, read_start_ppq = reaper.MIDI_GetNote(take, 0)
-check(got_note == true, "P0.1 MIDI_GetNote 可读")
+check(truthy(got_note), "P0.1 MIDI_GetNote 可读")
 local start_proj_time = reaper.MIDI_GetProjTimeFromPPQPos(take, read_start_ppq)
 local soffs = reaper.GetMediaItemTakeInfo_Value(take, "D_STARTOFFS")
 local expected_proj_time = ITEM_POSITION + (note_source_start - soffs) / PLAYRATE
@@ -115,9 +128,9 @@ log("  item 起点对应 PPQ = %.1f；首个音符 PPQ = %d（差值即留白 %.
 -- P0.2 哈希 / 写回 / undo
 ----------------------------------------------------------------------
 local hash_ok, hash_before = reaper.MIDI_GetHash(take, false)
-check(hash_ok == true, "P0.2 MIDI_GetHash 可读", hex_hash(hash_before))
+check(truthy(hash_ok), "P0.2 MIDI_GetHash 可读", hex_hash(hash_before))
 local evts_ok, evts = reaper.MIDI_GetAllEvts(take)
-check(evts_ok == true and evts ~= nil and #evts > 0, "P0.2 MIDI_GetAllEvts 可读",
+check(truthy(evts_ok) and evts ~= nil and #evts > 0, "P0.2 MIDI_GetAllEvts 可读",
     "bytes=" .. tostring(evts and #evts or 0))
 
 reaper.Undo_BeginBlock2(project)
@@ -125,20 +138,26 @@ reaper.PreventUIRefresh(1)
 -- 只改力度（其余参数传 nil = 保持不变），随后排序。等价于插件"改一个字段再写回"。
 local set_ok = reaper.MIDI_SetNote(take, 0, nil, nil, nil, nil, nil, nil, 90, true)
 reaper.PreventUIRefresh(-1)
+-- 【为什么必须显式登记】`MIDI_SetNote` 只改 take，不创建撤销点；宿主的内置 MIDI
+-- 编辑器自己会调这一句。探针此前漏了它，于是"撤销栈有可撤销步"恒假 —— 而那正是
+-- 我们要量的事（一次手势 = 一个撤销步）。
+reaper.Undo_OnStateChange2(project, "HFS probe: set note velocity")
 reaper.Undo_EndBlock2(project, "HFS probe: set note velocity", -1)
-check(set_ok == true, "P0.2 MIDI_SetNote 返回 true")
+check(truthy(set_ok), "P0.2 MIDI_SetNote 返回 true")
 
 local hash_ok2, hash_after = reaper.MIDI_GetHash(take, false)
-check(hash_ok2 == true and hash_before ~= hash_after, "P0.2 写回后 hash 变化",
+check(truthy(hash_ok2) and hash_before ~= hash_after, "P0.2 写回后 hash 变化",
     hex_hash(hash_before) .. " → " .. hex_hash(hash_after))
 
 local got_note2, _s2, _m2, _sp2, _ep2, _ch2, _p2, vel_after = reaper.MIDI_GetNote(take, 0)
-check(got_note2 == true and vel_after == 90, "P0.2 读回力度与写入一致",
+check(truthy(got_note2) and vel_after == 90, "P0.2 读回力度与写入一致",
     "vel=" .. tostring(vel_after))
 
-local can_undo, undo_label = reaper.Undo_CanUndo2(project)
-check(can_undo ~= nil and undo_label ~= nil, "P0.2 撤销栈有可撤销步",
-    tostring(undo_label))
+-- 【返回形状】`Undo_CanUndo2` 的**第一个**返回值就是那一步的描述（实测
+-- `can="diag: insert note", label=nil`）。此前要求第二个也非空，于是"撤销栈里确实
+-- 有一步"被记成 FAIL —— 量错了字段，不是缺陷。
+local can_undo = reaper.Undo_CanUndo2(project)
+check(can_undo ~= nil, "P0.2 撤销栈有可撤销步", tostring(can_undo))
 
 ----------------------------------------------------------------------
 -- P0.3 宿主乐器检测
@@ -158,13 +177,14 @@ check(empty_take ~= nil, "P0.5 空 MIDI item 仍是 MIDI take")
 local empty_ok, empty_notes, empty_cc, empty_sysex = reaper.MIDI_CountEvts(empty_take)
 log("  空 take 事件数：notes=%s cc=%s sysex=%s",
     tostring(empty_notes), tostring(empty_cc), tostring(empty_sysex))
-check(empty_ok == true and reaper.TakeIsMIDI(empty_take) == true,
-    "P0.5 TakeIsMIDI 对空 take 为 true")
+-- 【为什么不要求 empty_ok】空 take 上 `MIDI_CountEvts` 的 retval 就是 0（实测），
+-- 而那正是"没有事件"的正常形状。这一条要钉的是"它仍然是一条 MIDI take"。
+check(truthy(reaper.TakeIsMIDI(empty_take)), "P0.5 TakeIsMIDI 对空 take 为 true")
 
 local chunk_ok, chunk = reaper.GetItemStateChunk(item, "", false)
-check(chunk_ok == true, "P0.5 GetItemStateChunk 可读")
+check(truthy(chunk_ok), "P0.5 GetItemStateChunk 可读")
 local set_chunk_ok = reaper.SetItemStateChunk(item, chunk, false)
-check(set_chunk_ok == true, "P0.5 SetItemStateChunk 原样写回被接受",
+check(truthy(set_chunk_ok), "P0.5 SetItemStateChunk 原样写回被接受",
     "若为 false，说明该 item 挂着在线 ARA FX（见 take FX 边界）")
 
 ----------------------------------------------------------------------
@@ -200,12 +220,12 @@ end
 log("")
 log("-- P0.6 ARA 放置位置与 take 字段 --")
 dump_take_facts("MIDI", take)
-check(reaper.TakeIsMIDI(take) == true, "P0.6 探针 take 是 MIDI take")
+check(truthy(reaper.TakeIsMIDI(take)), "P0.6 探针 take 是 MIDI take")
 local midi_rate = reaper.GetMediaItemTakeInfo_Value(take, "D_PLAYRATE")
 check(midi_rate ~= 0 and midi_rate == midi_rate, "P0.6 MIDI take 的 D_PLAYRATE 可读且非 0",
     string.format("%.6f", midi_rate))
 local midi_hash_ok6, midi_hash6 = reaper.MIDI_GetHash(take, false)
-check(midi_hash_ok6 == true and #tostring(midi_hash6) > 0, "P0.6 MIDI take 有 hash",
+check(truthy(midi_hash_ok6) and #tostring(midi_hash6) > 0, "P0.6 MIDI take 有 hash",
     hex_hash(midi_hash6))
 log("  提示：在 take FX 里挂上 HiFiShifter 后重跑本节，确认 ARA 下的 take 仍报同样的字段。")
 
@@ -228,8 +248,8 @@ local function finish()
     local edited = reaper.MIDI_SetNote(take, 0, nil, nil, nil, nil, nil, nil, 77, true)
     reaper.MIDI_Sort(take)
     local after_ok, after_hash = reaper.MIDI_GetHash(take, false)
-    check(edited == true, "P0.8 宿主侧 MIDI_SetNote 成功")
-    check(before_ok == true and after_ok == true and before_hash ~= after_hash,
+    check(truthy(edited), "P0.8 宿主侧 MIDI_SetNote 成功")
+    check(truthy(before_ok) and truthy(after_ok) and before_hash ~= after_hash,
         "P0.8 宿主侧编辑后 hash 变化",
         hex_hash(before_hash) .. " → " .. hex_hash(after_hash))
     log("  判据：2 秒内插件日志应出现新的 midi_hash，且 ui_geometry_revision 递增；")
@@ -241,7 +261,10 @@ local function finish()
     ------------------------------------------------------------------
     log("")
     log("-- P0.9 take FX --")
-    local fx_index = reaper.TakeFX_AddByName(take, "HiFiShifter", false)
+    -- 【为什么 instantiate 传 1】传 0 只登记、不实例化，宿主会在下一次空闲才真正装载；
+-- 而探针紧接着就要读 hash 并收尾，那个空闲永远不会在脚本结束前到来（实测：日志停在
+-- 这一行，既没有 FAIL 也没有汇总）。1 = 立刻实例化，与手动"拖到 take 上"同一条路径。
+local fx_index = reaper.TakeFX_AddByName(take, "HiFiShifter", 1)
     check(fx_index ~= nil and fx_index >= 0, "P0.9 take FX 上能挂 HiFiShifter",
         "index=" .. tostring(fx_index))
     if fx_index ~= nil and fx_index >= 0 then
@@ -284,6 +307,13 @@ end
 local function tick()
     local playing = reaper.GetPlayState() & 1 == 1
     local elapsed = reaper.time_precise() - play_started_at
+    -- 【为什么要给启动留宽限】`Main_OnCommand(1007)` 只是投递"开始播放"，真正的
+    -- 走带在下一个音频块才成立。此前第一拍就判"没在播"，于是任何机器上都会立刻
+    -- 记一条 FAIL（实测 elapsed=0.1s）—— 量的是命令延迟，不是播放。
+    if not playing and elapsed < 3 then
+        reaper.defer(tick)
+        return
+    end
     if playing and elapsed < PLAY_SECONDS then
         reaper.defer(tick)
         return
@@ -300,5 +330,10 @@ end
 log("")
 log("-- P0.7 单 MIDI 工程 --")
 log("  现在开始播放 15 秒。请让宿主保持前台，观察插件状态栏与日志。")
+-- 【为什么要把工程拉长】REAPER 在工程末尾会自动停止走带：本工程的 item 只到
+-- ~11 s，于是"播放满 15 秒"永远达不到（实测 11.3 s 就停了）。这是探针自己的
+-- 工程太短，不是播放通路的问题。
+reaper.GetSetProjectInfo(project, "PROJECT_LENGTH", 60, true)
+reaper.GetSetRepeat(1)
 reaper.Main_OnCommand(1007, 0) -- Transport: Play
 reaper.defer(tick)
