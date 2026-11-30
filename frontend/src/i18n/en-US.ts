@@ -2531,6 +2531,9 @@ export const enUS = {
         "Restart your DAW so it drops HiFiShifter from its plug-in list.\nYour settings, plug-in notes and any model files you added yourself stay in ~/Library/Application Support/HiFiShifter; delete that folder too if you want them gone.",
 
     panel_midi_editor: "MIDI Note Editor",
+    midi_editor_source: "Source",
+    midi_editor_source_empty: "No MIDI clip to edit",
+    midi_editor_follow_selection: "Follow selection",
     midi_editor_empty: "No MIDI clip selected",
     midi_new_clip_title: "New MIDI Clip",
     midi_new_clip_track: "Track",

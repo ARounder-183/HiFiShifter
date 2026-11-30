@@ -477,6 +477,27 @@ const sessionSlice = createSlice({
         setMidiEditorSettings(state, action: PayloadAction<Partial<MidiEditorSettings>>) {
             state.midiEditor = normalizeMidiEditorSettings(state.midiEditor, action.payload);
         },
+        /**
+         * MIDI 编辑器的**唯一**绑定写入口。
+         *
+         * 【为什么只有一个】绑定是"这个窗口现在是谁"的唯一真值；任何第二处写入
+         * （面板 props、独立窗口标题、会话缓存）都会与它分叉，而分叉的表现就是
+         * "窗口里显示 A、工具条说 B"。
+         */
+        setMidiEditorBinding(
+            state,
+            action: PayloadAction<{ clipId: string; takeId: string | null } | null>,
+        ) {
+            const next = action.payload;
+            if (!next || !next.clipId) {
+                state.midiEditorBinding = null;
+                return;
+            }
+            state.midiEditorBinding = {
+                clipId: next.clipId,
+                takeId: next.takeId ?? null,
+            };
+        },
         togglePitchSnap(state) {
             state.pitchSnapEnabled = !state.pitchSnapEnabled;
         },
@@ -1367,6 +1388,7 @@ export const {
     toggleSnap,
     setTimelineSnapSettings,
     setMidiEditorSettings,
+    setMidiEditorBinding,
     setTempoMap,
     setTempoMapVisible,
     toggleTempoMapVisible,

@@ -1,14 +1,14 @@
 /**
- * MIDI 编辑器的**停靠落点、多实例与标题**回归测试。
+ * MIDI 编辑器的**单例、绑定与标题**回归测试。
  *
  * 【它防的是什么】
  *
- * 1. 面板没有声明 defaultPlacement.tabWith 时，openPanelInLayout 取
- *    { side: "center" }，placeForm 于是并入**主标签组**（独立 App 里就是时间轴
- *    那一组）—— 用户双击 MIDI 片段后，编辑器出现在"时间轴"旁边。
- * 2. 复用规则写成"任意可见 MIDI 窗体就改绑"时，打开片段 B 会把 A 的编辑器**变成**
- *    B（A 上刚排的音符"消失"）。
- * 3. 标题写进 form.title 时，用户改名会被下一次打开覆盖。
+ * 1. 面板声明 `singleton: false` + 每个 `(clipId, takeId)` 一个实例 ⇒ 双击不同片段
+ *    越开越多（现场布局里积了 5 个）。
+ * 2. 绑定写进 `dock.forms[id].props` ⇒ 跨工程、跨崩溃存活；换工程后旧窗口仍绑着
+ *    上个工程的片段，双击新片段只会追加第六个。
+ * 3. 标题把派生值写进 `form.title`（用户改名位）⇒ 用户看到 `函数 · 函数`，而且
+ *    改派生逻辑永远无效（`displayTitleOf` 的优先级是 title > autoTitle > 注册表）。
  *
  * 三条都是纯数据层的事，因此全部在 node 里用真实的 store 验证。
  */
@@ -22,16 +22,17 @@ import {
     registerBuiltinPanels,
 } from "../../components/dock/registerBuiltinPanels";
 import { getPanel, resetPanelRegistryForTests } from "../../features/dock/panelRegistry";
-import { midiEditorTitle, openMidiEditor } from "./openMidiEditor";
+import { openMidiEditor } from "./openMidiEditor";
 import type { RootState } from "../../app/store";
 import dockReducer from "../dock/dockSlice";
 import sessionReducer from "../session/sessionSlice";
 import keybindingsReducer from "../keybindings/keybindingsSlice";
 import interactionReducer from "../session/interactionSlice";
-import { createDefaultDockLayout } from "../dock/dockSchema";
+import { createDefaultDockLayout, migrateDockLayout } from "../dock/dockSchema";
 import { displayTitleOf } from "../dock/dockPanel";
+import { DOCK_LAYOUT_SCHEMA, type DockLayout } from "../dock/dockTypes";
 
-describe("MIDI 音符编辑器的默认落点", () => {
+describe("MIDI 音符编辑器面板声明", () => {
     beforeAll(() => {
         resetPanelRegistryForTests();
         registerBuiltinPanels();
@@ -48,46 +49,16 @@ describe("MIDI 音符编辑器的默认落点", () => {
         expect(PANEL_MIDI_EDITOR).toBe("midiEditor");
     });
 
-    it("可多实例、可拆独立窗口", () => {
+    it("**单例**、可拆独立窗口", () => {
         const panel = getPanel(PANEL_MIDI_EDITOR);
-        expect(panel?.singleton).toBe(false);
+        expect(panel?.singleton).toBe(true);
         expect(panel?.detachable).toBe(true);
-    });
-});
-
-describe("midiEditorTitle", () => {
-    it("没有片段时只用面板名", () => {
-        expect(midiEditorTitle("MIDI 音符编辑器", "", "", 1)).toBe("MIDI 音符编辑器");
-    });
-
-    it("单 take 时是「面板名 · 片段名」", () => {
-        expect(midiEditorTitle("MIDI 音符编辑器", "函数", "Take 1", 1)).toBe(
-            "MIDI 音符编辑器 · 函数",
-        );
-    });
-
-    it("多 take 且 take 名与片段名不同才追加（避免「函数 · 函数」）", () => {
-        expect(midiEditorTitle("MIDI 音符编辑器", "函数", "Take 2", 3)).toBe(
-            "MIDI 音符编辑器 · 函数（Take 2）",
-        );
-        expect(midiEditorTitle("MIDI 音符编辑器", "函数", "函数", 3)).toBe(
-            "MIDI 音符编辑器 · 函数",
-        );
-        expect(midiEditorTitle("MIDI 音符编辑器", "函数", "", 3)).toBe("MIDI 音符编辑器 · 函数");
-    });
-
-    it("英文用半角括号", () => {
-        expect(midiEditorTitle("MIDI Note Editor", "Fn", "Take 2", 2, " (", ")")).toBe(
-            "MIDI Note Editor · Fn (Take 2)",
-        );
     });
 });
 
 /** 最小 store：停靠 + 会话 + 键位 + 交互（面板会读它们，本组只验证停靠层）。 */
 function makeStore() {
     const layout = createDefaultDockLayout("standalone");
-    // 用 reducer 自己的初值再覆盖 layout：手写一个残缺的 preloadedState 会与
-    // DockState 的必填字段（mode / settings / hydrated…）分叉。
     const dock = { ...dockReducer(undefined, { type: "@@INIT" }), layout };
     return configureStore({
         reducer: {
@@ -116,7 +87,7 @@ function midiForms(store: Store) {
     return layout.order.filter((id) => layout.forms[id]?.panelId === PANEL_MIDI_EDITOR);
 }
 
-describe("一个片段一个实例", () => {
+describe("一个窗口，换源不换窗", () => {
     beforeAll(() => {
         resetPanelRegistryForTests();
         registerBuiltinPanels();
@@ -131,60 +102,35 @@ describe("一个片段一个实例", () => {
         expect(midiForms(store)).toEqual(first);
     });
 
-    it("不同片段各开一个实例，活动标签跟着切换", () => {
+    it("不同片段复用同一个窗体，绑定跟着换", () => {
         const store = makeStore();
         openAt(store, "clip-a");
-        openAt(store, "clip-b");
         const forms = midiForms(store);
-        expect(forms).toHaveLength(2);
-        // 第二个实例必须成为活动标签 —— 否则界面停在第一个上。
-        expect(store.getState().dock.activeFormId).toBe(forms[1]);
-        expect(store.getState().dock.layout.forms[forms[1]!]?.props?.clipId).toBe("clip-b");
-    });
-
-    it("再打开第一个片段时聚焦它，不新建", () => {
-        const store = makeStore();
-        openAt(store, "clip-a");
         openAt(store, "clip-b");
-        const forms = midiForms(store);
-        openAt(store, "clip-a");
         expect(midiForms(store)).toEqual(forms);
-        expect(store.getState().dock.activeFormId).toBe(forms[0]);
-    });
-});
-
-describe("标题优先级", () => {
-    beforeAll(() => {
-        resetPanelRegistryForTests();
-        registerBuiltinPanels();
-    });
-
-    it("autoTitle 参与显示，用户 title 永远优先", () => {
-        const store = makeStore();
-        openAt(store, "clip-a");
-        const formId = midiForms(store)[0]!;
-        store.dispatch({
-            type: "dock/setFormAutoTitle",
-            payload: { formId, title: "MIDI 音符编辑器 · 函数" },
+        expect(store.getState().session.midiEditorBinding).toEqual({
+            clipId: "clip-b",
+            takeId: null,
         });
-        const translate = (key: string) => key;
-        expect(displayTitleOf(store.getState().dock.layout, formId, translate as never)).toBe(
-            "MIDI 音符编辑器 · 函数",
-        );
-
-        store.dispatch({ type: "dock/renameForm", payload: { formId, title: "主旋律" } });
-        expect(displayTitleOf(store.getState().dock.layout, formId, translate as never)).toBe(
-            "主旋律",
-        );
-
-        // 清空用户标题 → 派生标题回来。
-        store.dispatch({ type: "dock/renameForm", payload: { formId, title: "   " } });
-        expect(displayTitleOf(store.getState().dock.layout, formId, translate as never)).toBe(
-            "MIDI 音符编辑器 · 函数",
-        );
+        // 绑定**不**写进布局：窗口只描述"在哪、多大"。
+        expect(store.getState().dock.layout.forms[forms[0]!]?.props).toBeUndefined();
     });
 
-    it("autoTitle 为空时回落到注册表标题", () => {
+    it("绑定属于会话：打开片段只写 session，不写 form.title / autoTitle / props", () => {
+        const store = makeStore();
+        openAt(store, "clip-a", "take-2");
+        const formId = midiForms(store)[0]!;
+        const form = store.getState().dock.layout.forms[formId]!;
+        expect(form.title).toBeUndefined();
+        expect(form.autoTitle).toBeUndefined();
+        expect(form.props).toBeUndefined();
+        expect(store.getState().session.midiEditorBinding).toEqual({
+            clipId: "clip-a",
+            takeId: "take-2",
+        });
+    });
+
+    it("标题永远只是面板名（不含内容、不含 ·）", () => {
         const store = makeStore();
         openAt(store, "clip-a");
         const formId = midiForms(store)[0]!;
@@ -192,5 +138,116 @@ describe("标题优先级", () => {
         expect(displayTitleOf(store.getState().dock.layout, formId, translate as never)).toBe(
             "panel_midi_editor",
         );
+    });
+});
+
+/** 现场那份 v2 布局的最小复刻：5 个 MIDI 窗体 + 一个 `函数 · 函数` 标题。 */
+function legacyFiveMidiLayout(): Record<string, unknown> {
+    const forms: Record<string, Record<string, unknown>> = {
+        timeline: { id: "timeline", panelId: "timeline", float: null, floating: false },
+        paramEditor: { id: "paramEditor", panelId: "paramEditor", float: null, floating: false },
+    };
+    const tabs = ["paramEditor"];
+    for (let index = 1; index <= 5; index += 1) {
+        const id = index === 1 ? "midiEditor" : `midiEditor:${index}`;
+        forms[id] = {
+            id,
+            panelId: "midiEditor",
+            float: null,
+            floating: false,
+            props: { clipId: `clip_${index}`, takeId: null },
+            autoTitle: "MIDI 音符编辑器",
+            ...(index === 1 ? { title: "函数 · 函数" } : {}),
+        };
+        tabs.push(id);
+    }
+    return {
+        schema: 2,
+        forms,
+        order: [
+            "timeline",
+            "paramEditor",
+            "midiEditor",
+            "midiEditor:2",
+            "midiEditor:3",
+            "midiEditor:4",
+            "midiEditor:5",
+        ],
+        floatOrder: [],
+        roots: {
+            main: {
+                t: "split",
+                id: "split-1",
+                ratio: 0.5,
+                a: { t: "tabset", id: "zone-main", tabs: ["timeline"], active: "timeline" },
+                b: { t: "tabset", id: "zone-editors", tabs, active: "paramEditor" },
+            },
+        },
+        activeFormId: "midiEditor",
+    };
+}
+
+function collectTabIds(layout: DockLayout): string[] {
+    const out: string[] = [];
+    const walk = (node: unknown) => {
+        const value = node as { t?: string; tabs?: string[]; a?: unknown; b?: unknown };
+        if (!value || typeof value !== "object") return;
+        if (value.t === "tabset") out.push(...(value.tabs ?? []));
+        else {
+            walk(value.a);
+            walk(value.b);
+        }
+    };
+    for (const tree of Object.values(layout.roots)) walk(tree);
+    return out;
+}
+
+describe("布局 v2 → v3", () => {
+    beforeAll(() => {
+        resetPanelRegistryForTests();
+        registerBuiltinPanels();
+    });
+
+    it("五个 MIDI 窗体折叠成一个，标题与绑定痕迹全部清空", () => {
+        const migrated = migrateDockLayout(legacyFiveMidiLayout()) as Record<string, unknown>;
+        expect(migrated.schema).toBe(DOCK_LAYOUT_SCHEMA);
+        expect(DOCK_LAYOUT_SCHEMA).toBe(3);
+        const forms = migrated.forms as Record<string, Record<string, unknown>>;
+        const midiIds = Object.keys(forms).filter((id) => forms[id]?.panelId === "midiEditor");
+        expect(midiIds).toEqual(["midiEditor"]);
+        expect(forms.midiEditor?.title).toBeUndefined();
+        expect(forms.midiEditor?.autoTitle).toBeUndefined();
+        expect(forms.midiEditor?.props).toBeUndefined();
+        // 其它面板逐字不变。
+        const before = legacyFiveMidiLayout().forms as Record<string, unknown>;
+        expect(forms.timeline).toEqual(before.timeline);
+        expect(forms.paramEditor).toEqual(before.paramEditor);
+        const order = migrated.order as string[];
+        expect(order).toContain("timeline");
+        expect(order).toContain("paramEditor");
+        expect(order).not.toContain("midiEditor:2");
+    });
+
+    it("树里只剩一个 MIDI 标签", () => {
+        const migrated = migrateDockLayout(legacyFiveMidiLayout()) as Record<string, unknown>;
+        const layout = migrated as unknown as DockLayout;
+        const tabs = collectTabIds(layout);
+        expect(tabs.filter((id) => id === "midiEditor")).toHaveLength(1);
+        expect(tabs.filter((id) => id.startsWith("midiEditor:"))).toHaveLength(0);
+    });
+
+    it("用户真的改过名也清空（旧版无法区分派生与改名）", () => {
+        const raw = legacyFiveMidiLayout();
+        const forms = raw.forms as Record<string, Record<string, unknown>>;
+        forms.midiEditor = { ...forms.midiEditor, title: "我的编辑器" };
+        const migrated = migrateDockLayout(raw) as Record<string, unknown>;
+        const next = migrated.forms as Record<string, Record<string, unknown>>;
+        expect(next.midiEditor?.title).toBeUndefined();
+    });
+
+    it("幂等：已经是 v3 的布局再跑一次原样返回", () => {
+        const once = migrateDockLayout(legacyFiveMidiLayout());
+        const twice = migrateDockLayout(once);
+        expect(twice).toEqual(once);
     });
 });

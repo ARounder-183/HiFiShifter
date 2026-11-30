@@ -39,6 +39,7 @@ import {
 } from "./dockTree";
 import { panelDepth } from "./dockPanel";
 import { getPanel, isPanelRegistered, listPanels, type PanelDefinition } from "./panelRegistry";
+import { frontendLog } from "../../services/frontendLog";
 import {
     DOCK_LAYOUT_SCHEMA,
     DOCK_MAX_PANEL_DEPTH_HARD,
@@ -789,12 +790,23 @@ function normalizePresets(raw: unknown, knownForms: Set<string>): Record<string,
  */
 export function migrateDockLayout(raw: unknown): unknown {
     if (!raw || typeof raw !== "object") return raw;
-    const version = (raw as { schema?: unknown }).schema;
+    let current: object = raw;
+    let version = (current as { schema?: unknown }).schema;
     if (typeof version !== "number") return raw;
-    if (version === 1) return migrateV1ToV2(raw);
-    if (version <= DOCK_LAYOUT_SCHEMA) return raw;
-    // 来自更新版本（用户降级了应用）：不认识就不猜，交给归一化重建。
-    return null;
+    if (version > DOCK_LAYOUT_SCHEMA) {
+        // 来自更新版本（用户降级了应用）：不认识就不猜，交给归一化重建。
+        return null;
+    }
+    // 【链式迁移】每一步只认识"自己那一版"，因此必须逐级升：v1 → v2 → v3。
+    // 旧实现把 `schema` 直接写成当前版本号，于是 v1 的布局会跳过 v2→v3 的清理。
+    if (version === 1) {
+        current = migrateV1ToV2(current) as object;
+        version = 2;
+    }
+    if (version === 2) {
+        current = migrateV2ToV3(current) as object;
+    }
+    return current;
 }
 
 function migrateV1ToV2(raw: object): unknown {
@@ -808,7 +820,106 @@ function migrateV1ToV2(raw: object): unknown {
         // 已经带根表的输入（半迁移的手工数据）：原样保留，交给归一化修补。
         roots = source.roots as Record<string, unknown>;
     }
-    return { ...source, schema: DOCK_LAYOUT_SCHEMA, roots, tree: undefined };
+    return { ...source, schema: 2, roots, tree: undefined };
+}
+
+/**
+ * v2 → v3：把"每个片段一个 MIDI 窗体"折叠成**一个**，并清掉写进布局的内容痕迹。
+ *
+ * 【为什么必须迁移，而不是让新代码忽略旧字段】
+ *
+ * `displayTitleOf` 的优先级是 `title > autoTitle > 注册表`。旧版本把**派生标题**
+ * 写进了 `form.title`（用户改名位），现场那份配置里就是 `"函数 · 函数"`。只要
+ * 这个字符串还在，任何"改派生逻辑"都不会让它从屏幕上消失 —— 用户看到的就是
+ * 一个名字错了的窗口。
+ *
+ * 同理，`props.clipId/takeId` 是**上个工程的**片段身份：它跨工程、跨崩溃存活，
+ * 双击新片段只会再追加一个窗体（现场已经积了 5 个）。
+ *
+ * 【为什么"用户自定义的 MIDI 标签名"也会被清掉】
+ *
+ * 旧版无法区分"派生标题"与"用户改名"——两者写进同一个字段。保留一个 `函数 · 函数`
+ * 的代价远大于丢失一次自定义标签名，因此这里**一律清空**，并在迁移日志里写明。
+ *
+ * 【算法】
+ * 1. 找出所有 `panelId === "midiEditor"` 的窗体，按 `layout.order` 排序；
+ * 2. 保留者：`activeFormId` → 否则第一个 → 否则不迁移（没有 MIDI 窗体）；
+ * 3. 清掉保留者的 `title / autoTitle / props`；
+ * 4. 其余 MIDI 窗体从 `forms / order / floatOrder` 与**所有**根树里摘除；
+ * 5. `schema = 3`。
+ *
+ * 【幂等】对已经是 v3 的布局再跑一次会原样返回（schema 已不等于 2）。
+ */
+function migrateV2ToV3(raw: object): unknown {
+    const source = raw as Record<string, unknown>;
+    const forms = (source.forms ?? {}) as Record<string, Record<string, unknown>>;
+    const order = Array.isArray(source.order)
+        ? source.order.filter((id): id is string => typeof id === "string")
+        : [];
+    const midiIds = Object.keys(forms)
+        .filter((id) => forms[id]?.panelId === "midiEditor")
+        .sort((a, b) => {
+            const ia = order.indexOf(a);
+            const ib = order.indexOf(b);
+            return (
+                (ia < 0 ? Number.MAX_SAFE_INTEGER : ia) - (ib < 0 ? Number.MAX_SAFE_INTEGER : ib)
+            );
+        });
+    if (midiIds.length === 0) return { ...source, schema: 3 };
+
+    const activeFormId =
+        typeof source.activeFormId === "string" ? (source.activeFormId as string) : null;
+    const keep =
+        activeFormId && midiIds.includes(activeFormId) ? activeFormId : (midiIds[0] as string);
+
+    const nextForms: Record<string, Record<string, unknown>> = { ...forms };
+    const keeper = { ...(nextForms[keep] ?? {}) };
+    delete keeper.title;
+    delete keeper.autoTitle;
+    delete keeper.props;
+    nextForms[keep] = keeper;
+
+    const dropped: string[] = [];
+    for (const id of midiIds) {
+        if (id === keep) continue;
+        delete nextForms[id];
+        dropped.push(id);
+    }
+
+    let roots = source.roots as Record<string, unknown> | undefined;
+    if (roots && typeof roots === "object") {
+        const nextRoots: Record<string, unknown> = {};
+        for (const [rootId, tree] of Object.entries(roots)) {
+            let next = tree as DockNode | undefined;
+            for (const id of dropped) {
+                if (!next) break;
+                next = removeForm(next, id) ?? undefined;
+            }
+            if (next) nextRoots[rootId] = next;
+        }
+        roots = nextRoots;
+    }
+
+    if (dropped.length > 0) {
+        // 【为什么要留一行】"我的 MIDI 标签名被改了"是用户能看见的数据变化，必须可归因。
+        frontendLog(
+            "info",
+            `[dock] migrated layout v2→v3: collapsed ${dropped.length} midi editor form(s)`,
+            { kept: keep, dropped },
+        );
+    }
+    return {
+        ...source,
+        schema: 3,
+        forms: nextForms,
+        order: order.filter((id) => !dropped.includes(id)),
+        floatOrder: Array.isArray(source.floatOrder)
+            ? (source.floatOrder as unknown[]).filter(
+                  (id): id is string => typeof id === "string" && !dropped.includes(id),
+              )
+            : [],
+        ...(roots ? { roots } : {}),
+    };
 }
 
 /**

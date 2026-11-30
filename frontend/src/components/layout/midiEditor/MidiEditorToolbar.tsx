@@ -54,6 +54,7 @@ import { MIDI_GRID_SIZE_CHOICES } from "../../../features/midiEditor/settings";
 import { MIDI_TOOLBAR_MAX_TIER, MIDI_TOOLBAR_SLOTS } from "./midiToolbarSlots";
 import { buildMidiLaneMenu } from "./midiLaneMenu";
 import { MidiSnapMenu } from "./MidiSnapMenu";
+import { MidiSourceMenu } from "./MidiSourceMenu";
 import { dispatchTransportAction } from "./midiTransport";
 import type { MidiEditorModel } from "./useMidiEditorModel";
 
@@ -197,6 +198,13 @@ export function MidiEditorToolbar({
                         onClick={() => dispatchTransportAction("playback.stop")}
                     />
                 </Flex>
+
+                <AppToolbarSeparator height={18} />
+
+                {/* 源：窗口只有一个，"里面是谁"由这里决定（见 MidiSourceMenu 头注）。 */}
+                <Box style={{ flex: "0 1 auto", minWidth: 0 }} data-toolbar-control="midiSource">
+                    <MidiSourceMenu />
+                </Box>
 
                 <AppToolbarSeparator height={18} />
 

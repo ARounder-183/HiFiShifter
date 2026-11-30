@@ -2440,6 +2440,9 @@ export const zhTW = {
         "請重新啟動 DAW，它才會把 HiFiShifter 從外掛清單裡移除。\n你的設定、外掛記事本與你自備的模型檔仍留在 ~/Library/Application Support/HiFiShifter；要一併清掉，刪除這個資料夾即可。",
 
     panel_midi_editor: "MIDI 音符編輯器",
+    midi_editor_source: "來源",
+    midi_editor_source_empty: "沒有可編輯的 MIDI 片段",
+    midi_editor_follow_selection: "跟隨選取",
     midi_editor_empty: "未選擇 MIDI 片段",
     midi_new_clip_title: "新建 MIDI 片段",
     midi_new_clip_track: "目標軌道",

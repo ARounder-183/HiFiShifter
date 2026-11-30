@@ -2436,6 +2436,9 @@ export const zhCN = {
         "请重启 DAW，它才会把 HiFiShifter 从插件列表里去掉。\n你的设置、插件记事本与你自备的模型文件仍留在 ~/Library/Application Support/HiFiShifter；要一并清掉，删除这个文件夹即可。",
 
     panel_midi_editor: "MIDI 音符编辑器",
+    midi_editor_source: "源",
+    midi_editor_source_empty: "没有可编辑的 MIDI 片段",
+    midi_editor_follow_selection: "跟随选择",
     midi_editor_empty: "未选择 MIDI 片段",
     midi_new_clip_title: "新建 MIDI 片段",
     midi_new_clip_track: "目标轨道",

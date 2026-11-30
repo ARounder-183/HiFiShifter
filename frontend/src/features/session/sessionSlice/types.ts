@@ -142,6 +142,15 @@ export interface SessionState {
      */
     midiEditor: MidiEditorSettings;
     /**
+     * MIDI 编辑器**当前绑定**到哪个片段 / take。
+     *
+     * 【为什么属于会话而不是停靠布局】窗口只描述"在哪、多大、和谁一组"；内容属于
+     * 工程。旧实现把 `clipId`/`takeId` 写进 `dock.forms[id].props`，于是绑定跨工程、
+     * 跨崩溃存活 —— 用户换一个工程后，那五个窗口仍然绑着上个工程的片段，双击新片段
+     * 只会再追加第六个。这里与工程同寿：新建 / 打开 / 关闭工程一律清空。
+     */
+    midiEditorBinding: { clipId: string; takeId: string | null } | null;
+    /**
      * Tempo Map 数据（null = 无 Tempo Map，使用工程全局 BPM/拍号/音阶）。
      * 变化点按秒锚定；0 位置点始终存在。
      */

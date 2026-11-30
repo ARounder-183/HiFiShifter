@@ -99,8 +99,15 @@ export function registerBuiltinPanels(): void {
     registerPanel({
         id: PANEL_MIDI_EDITOR,
         titleKey: "panel_midi_editor",
-        // 与参数编辑器同级：多实例（每个实例绑定一个 Clip/Take），默认可拆独立窗口。
-        singleton: false,
+        /*
+         * 【单例】MIDI 编辑器是一个**窗口**，不是每个片段一个容器。
+         *
+         * 旧实现声明 `singleton: false` 并给每个 `(clipId, takeId)` 建一个窗体，
+         * 结果是"双击不同 MIDI 越开越多"——现场布局里已经积了 5 个。内容绑定改由
+         * `session.midiEditorBinding` 承担（见 features/midiEditor/openMidiEditor），
+         * 窗口只负责"在哪、多大"。
+         */
+        singleton: true,
         detachable: true,
         defaultWidth: 1000,
         defaultHeight: 420,

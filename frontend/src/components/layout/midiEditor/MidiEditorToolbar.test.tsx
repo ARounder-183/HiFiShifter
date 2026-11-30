@@ -12,8 +12,11 @@
  */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { Provider } from "react-redux";
+import { configureStore } from "@reduxjs/toolkit";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
+import sessionReducer from "../../../features/session/sessionSlice";
 import { enUS } from "../../../i18n/en-US";
 import { I18nProvider } from "../../../i18n/I18nProvider";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
@@ -77,6 +80,13 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
     return { ...base, ...overrides } as unknown as MidiEditorModel;
 }
 
+/*
+ * 【为什么工具条需要一个真 store】工具条里的"源"选择器直接读 `session`（绑定 / 片段
+ * 列表 / 跟随开关）—— 它是面板的一部分，不是可选的装饰。用一个真 reducer 的初值，
+ * 比给每个选择器写 mock 更接近真实渲染。
+ */
+const store = configureStore({ reducer: { session: sessionReducer } });
+
 let host: HTMLDivElement;
 let root: Root;
 
@@ -95,11 +105,13 @@ afterEach(async () => {
 async function mount(model: MidiEditorModel) {
     await act(async () => {
         root.render(
-            <AppThemeProvider>
-                <I18nProvider>
-                    <MidiEditorToolbar model={model} />
-                </I18nProvider>
-            </AppThemeProvider>,
+            <Provider store={store}>
+                <AppThemeProvider>
+                    <I18nProvider>
+                        <MidiEditorToolbar model={model} />
+                    </I18nProvider>
+                </AppThemeProvider>
+            </Provider>,
         );
     });
 }

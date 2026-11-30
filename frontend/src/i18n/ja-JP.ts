@@ -2538,6 +2538,9 @@ export const jaJP = {
         "DAW を再起動すると、プラグイン一覧から HiFiShifter が消えます。\n設定、プラグインノート、ご自身のモデルファイルは ~/Library/Application Support/HiFiShifter に残ります。不要ならこのフォルダーを削除してください。",
 
     panel_midi_editor: "MIDI ノートエディター",
+    midi_editor_source: "ソース",
+    midi_editor_source_empty: "編集できる MIDI クリップがありません",
+    midi_editor_follow_selection: "選択に追従",
     midi_editor_empty: "MIDI クリップが選択されていません",
     midi_new_clip_title: "新しい MIDI クリップ",
     midi_new_clip_track: "トラック",

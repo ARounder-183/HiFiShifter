@@ -53,6 +53,14 @@ export interface MidiEditorSettings {
      * 一个显式开关 —— 而不是像旧实现那样暗中用 session.grid 覆盖。
      */
     followArrangeGrid: boolean;
+    /**
+     * 时间轴上选中 MIDI 片段时，编辑器是否自动换源。
+     *
+     * 【为什么默认关】REAPER 的 "Sync to selection" 也是默认关：打开它意味着
+     * 在时间轴上点任何一条 MIDI 片段都会把当前编辑器从 A 换到 B —— 用户正在 A 上
+     * 排音符时点了一下 B 看长度，工作区就换了。换源永远是显式行为，除非用户要求跟随。
+     */
+    followSelection: boolean;
 }
 
 /** 出厂默认值。 */
@@ -66,6 +74,7 @@ export const DEFAULT_MIDI_EDITOR_SETTINGS: MidiEditorSettings = {
     defaultChannel: 0,
     showGhosts: false,
     followArrangeGrid: false,
+    followSelection: false,
 };
 
 /** 合法的网格划分（与 session 同一份词表，避免两处枚举漂移）。 */
@@ -111,6 +120,7 @@ export function normalizeMidiEditorSettings(
         defaultChannel: clampInt(input.defaultChannel, base.defaultChannel, 0, 15),
         showGhosts: bool(input.showGhosts, base.showGhosts),
         followArrangeGrid: bool(input.followArrangeGrid, base.followArrangeGrid),
+        followSelection: bool(input.followSelection, base.followSelection),
     };
 }
 

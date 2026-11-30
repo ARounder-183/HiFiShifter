@@ -266,7 +266,7 @@ export interface DockPreset {
 }
 
 /** 当前布局的 schema 版本。 */
-export const DOCK_LAYOUT_SCHEMA = 2;
+export const DOCK_LAYOUT_SCHEMA = 3;
 
 /** 主布局根的键：它就是用户看到的"HiFiShifter 主界面"。 */
 export const MAIN_ROOT_ID = "main";

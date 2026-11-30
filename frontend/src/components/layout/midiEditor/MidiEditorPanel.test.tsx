@@ -43,6 +43,8 @@ const store = vi.hoisted(() => ({
         tracks: [] as Array<{ id: string; name: string }>,
         selectedTrackId: null as string | null,
         playheadSec: 0,
+        midiEditor: { followSelection: false },
+        midiEditorBinding: null as { clipId: string; takeId: string | null } | null,
     },
 }));
 
@@ -120,6 +122,7 @@ beforeEach(() => {
     localStorage.setItem("hifishifter.locale", "en-US");
     store.session.clips = [];
     store.session.selectedClipId = "";
+    store.session.midiEditorBinding = null;
     model.value = makeModel();
     host = document.createElement("div");
     document.body.append(host);
@@ -187,10 +190,18 @@ test("音频片段：状态片说明“不是 MIDI”，外壳仍在", async () 
     expect(host.querySelector('[data-testid="midi-area"]')).not.toBeNull();
 });
 
-test("片段被删（选中 id 还在、clip 已不在）时回到空外壳，不崩", async () => {
-    store.session.selectedClipId = "clip-gone";
+test("绑定失效（片段被删）时回到空外壳，不崩", async () => {
+    store.session.midiEditorBinding = { clipId: "clip-gone", takeId: null };
     store.session.clips = [];
     await mount();
     expect(surfaceRoot()).not.toBeNull();
+    expect(host.textContent ?? "").toContain(enUS.midi_editor_empty);
+});
+
+test("绑定来自会话：音频片段不会被静默跟随选中项", async () => {
+    // 选中一条音频片段，但绑定为空 —— 面板必须停在"未选择"，而不是跟着选中项跳到音频。
+    store.session.selectedClipId = "clip-audio";
+    store.session.clips = [{ id: "clip-audio", name: "Vox" }];
+    await mount();
     expect(host.textContent ?? "").toContain(enUS.midi_editor_empty);
 });

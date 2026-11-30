@@ -31,8 +31,8 @@ import React from "react";
 
 import { useAppDispatch, useAppSelector } from "../../../app/hooks";
 import { useI18n } from "../../../i18n/I18nProvider";
-import { setFormAutoTitle } from "../../../features/dock/dockSlice";
-import { midiEditorTitle } from "../../../features/midiEditor/openMidiEditor";
+import { setMidiEditorBinding } from "../../../features/session/sessionSlice";
+import { resolveClipContentKind } from "../../../utils/clipContentKind";
 import { MidiEditorToolbar } from "./MidiEditorToolbar";
 import { MidiEditorArea } from "./MidiEditorArea";
 import { MidiEditorMenu } from "./MidiEditorMenu";
@@ -53,52 +53,73 @@ interface Props {
     panelProps?: Record<string, unknown>;
 }
 
-export function MidiEditorPanel({ dockFormId, panelProps = {} }: Props) {
-    const { t, locale } = useI18n();
+export function MidiEditorPanel(_props: Props) {
+    const { t } = useI18n();
     const dispatch = useAppDispatch();
     const clips = useAppSelector((state) => state.session.clips);
     const selectedClipId = useAppSelector((state) => state.session.selectedClipId);
-    const boundClipId = panelProps.clipId ?? null;
-    const clipId =
-        boundClipId != null
-            ? String(boundClipId)
-            : selectedClipId != null
-              ? String(selectedClipId)
-              : null;
+    const binding = useAppSelector((state) => state.session.midiEditorBinding);
+    const followSelection = useAppSelector((state) => state.session.midiEditor.followSelection);
+
+    /*
+     * 【绑定只有一个来源：`session.midiEditorBinding`】
+     *
+     * 旧实现先读 `panelProps.clipId`（停靠布局里持久化的旧绑定），读不到就静默跟随
+     * `selectedClipId` —— 于是"在时间轴上点一条音频片段"会把 MIDI 编辑器切到一条
+     * 根本不能编辑的内容上。现在：绑定是会话状态，跟随是**显式开关**（默认关）。
+     */
+    const clipId = binding?.clipId ?? null;
     const clip = clipId ? (clips.find((entry) => entry.id === clipId) ?? null) : null;
-    const takeId = String(panelProps.takeId ?? clip?.activeTakeId ?? "");
+    const takeId = String(binding?.takeId ?? clip?.activeTakeId ?? "");
 
     const rootRef = React.useRef<HTMLDivElement | null>(null);
     const model = useMidiEditorModel({ clipId, takeId, rootRef });
     const [newClipOpen, setNewClipOpen] = React.useState(false);
 
     /*
-     * 标签标题由面板按内容派生（不是用户改名位）。
+     * 绑定失效（片段被删 / take 被删 / 宿主重载后 GUID 变了）⇒ 清空绑定。
      *
-     * autoTitle 是**派生结果**，displayTitleOf 的优先级是 title > autoTitle > 注册表，
-     * 因此用户改名永远优先、清空后派生标题回来。
+     * 【为什么在面板里判，而不是给每个删除动作加 matcher】删除片段的路径有五条
+     * （菜单、快捷键、宿主删除、撤销、工程替换），任何一条漏掉都会留下一个指向
+     * 不存在片段的绑定 —— 表现是面板永远显示"载入中"。这里以**渲染期能看到的事实**
+     * 为准：绑定指向的片段/ take 不在当前会话里，就不再是有效绑定。
      */
-    const takes = clip?.takes ?? [];
-    const take = takeId ? (takes.find((entry) => entry.id === takeId) ?? null) : null;
-    const cjk = locale.startsWith("zh") || locale.startsWith("ja") || locale.startsWith("ko");
-    const autoTitle = midiEditorTitle(
-        t("panel_midi_editor"),
-        clip?.name ?? "",
-        take?.name ?? "",
-        takes.length,
-        cjk ? "（" : " (",
-        cjk ? "）" : ")",
-    );
     React.useEffect(() => {
-        if (!dockFormId) return;
-        dispatch(setFormAutoTitle({ formId: dockFormId, title: autoTitle }));
-    }, [autoTitle, dispatch, dockFormId]);
+        if (!binding) return;
+        if (!clip) {
+            dispatch(setMidiEditorBinding(null));
+            return;
+        }
+        if (binding.takeId && !(clip.takes ?? []).some((entry) => entry.id === binding.takeId)) {
+            dispatch(
+                setMidiEditorBinding({
+                    clipId: clip.id,
+                    takeId: clip.activeTakeId ?? null,
+                }),
+            );
+        }
+    }, [binding, clip, dispatch]);
+
+    /*
+     * 跟随选择：只在开关打开时生效，且只接受 MIDI 片段（音频片段没有音符可编辑）。
+     * 换源**不抢焦点** —— 用户是在时间轴上操作，编辑器不该把焦点拉走。
+     */
+    React.useEffect(() => {
+        if (!followSelection || !selectedClipId) return;
+        const selected = clips.find((entry) => entry.id === selectedClipId);
+        if (!selected || resolveClipContentKind(selected) === "audio") return;
+        if (binding?.clipId === selected.id) return;
+        dispatch(
+            setMidiEditorBinding({ clipId: selected.id, takeId: selected.activeTakeId ?? null }),
+        );
+    }, [binding?.clipId, clips, dispatch, followSelection, selectedClipId]);
 
     return (
         <div
             ref={rootRef}
             data-hs-surface="midiEditor"
-            className="relative flex h-full min-h-0 flex-col bg-qt-graph-bg text-qt-text outline-none"
+            data-panel-hairline="midiEditor"
+            className="relative flex h-full min-h-0 flex-col border-t border-qt-border bg-qt-graph-bg text-qt-text outline-none"
             onPointerDownCapture={() => setActiveMidiEditorRoot(rootRef.current)}
         >
             <MidiEditorToolbar model={model} onCreateClip={() => setNewClipOpen(true)} />

@@ -92,6 +92,18 @@ export function registerHistory(builder: ActionReducerMapBuilder<SessionState>) 
 
         .addCase(undoRemote.fulfilled, (state, action) => {
             if (state._latestHistoryOpRequestId !== action.meta.requestId) return;
+
+            /*
+             * 【历史跳转成功一次 ⇒ 版本号 +1，而且必须在**判空之前**】
+             *
+             * 本地权威栈不在插件里时（ARA-only 宿主）`undoRemote` 返回 `Ok(Null)`，
+             * 撤销结果由随后推送的完整时间线快照带回 —— 这里没有可套用的载荷，但
+             * "发生过一次撤销"是**事实**，MIDI 编辑器只认这个信号做无条件重读
+             * （不看 hash：宿主 undo 不保证推进 MIDI take 的 content hash）。
+             * 旧实现把 +1 写在判空之后，于是插件模式下每一次撤销都对 MIDI 静默失效 ——
+             * 用户看到的是"按了 Ctrl+Z，音符不动"。
+             */
+            state.historyRevision += 1;
             // 【为什么必须判空】本地权威栈（`undo_stack=false`，例如 ARA-only 宿主）
             // 在 UI 线程返回 `Ok(Value::Null)` —— 撤销结果由随后推送的完整时间线
             // 快照带回，这里没有可套用的载荷。此前直接解引用 `payload.undo_depth`
@@ -133,9 +145,6 @@ export function registerHistory(builder: ActionReducerMapBuilder<SessionState>) 
             // 在视觉之外的位置（视觉编辑点 ≠ 实际编辑点）。
             // 播放中例外：光标归传输层（音频时钟）所有，检查点值停留在
             // 本次播放的起始位置已过期，且轮询会持续覆写，不做本地改写。
-            // 历史跳转成功一次 ⇒ 版本号 +1。MIDI 编辑器只认这个信号做无条件重读
-            // （不看 hash：宿主 undo 不保证推进 MIDI take 的 content hash）。
-            state.historyRevision += 1;
             const prevPlayheadSec = state.playheadSec;
             applyTimelineState(state, payload, {
                 force: true,
@@ -168,6 +177,18 @@ export function registerHistory(builder: ActionReducerMapBuilder<SessionState>) 
 
         .addCase(redoRemote.fulfilled, (state, action) => {
             if (state._latestHistoryOpRequestId !== action.meta.requestId) return;
+
+            /*
+             * 【历史跳转成功一次 ⇒ 版本号 +1，而且必须在**判空之前**】
+             *
+             * 本地权威栈不在插件里时（ARA-only 宿主）`undoRemote` 返回 `Ok(Null)`，
+             * 撤销结果由随后推送的完整时间线快照带回 —— 这里没有可套用的载荷，但
+             * "发生过一次撤销"是**事实**，MIDI 编辑器只认这个信号做无条件重读
+             * （不看 hash：宿主 undo 不保证推进 MIDI take 的 content hash）。
+             * 旧实现把 +1 写在判空之后，于是插件模式下每一次撤销都对 MIDI 静默失效 ——
+             * 用户看到的是"按了 Ctrl+Z，音符不动"。
+             */
+            state.historyRevision += 1;
             // 同 `undoRemote.fulfilled`：本地权威栈返回 null 载荷，必须判空。
             if (!historyPayloadPresent(action.payload)) return;
             const payload = action.payload as {
@@ -201,9 +222,6 @@ export function registerHistory(builder: ActionReducerMapBuilder<SessionState>) 
             // playhead_sec 是该状态（被撤销暂存时）的光标位置，即重做后
             // 后端的实际操作点 —— 采纳它，视觉光标与实际编辑点保持一致。
             // 播放中例外同 undoRemote.fulfilled：光标归传输层所有。
-            // 历史跳转成功一次 ⇒ 版本号 +1。MIDI 编辑器只认这个信号做无条件重读
-            // （不看 hash：宿主 undo 不保证推进 MIDI take 的 content hash）。
-            state.historyRevision += 1;
             const prevPlayheadSec = state.playheadSec;
             applyTimelineState(state, payload, {
                 force: true,
@@ -232,6 +250,18 @@ export function registerHistory(builder: ActionReducerMapBuilder<SessionState>) 
 
         .addCase(setHistoryPositionRemote.fulfilled, (state, action) => {
             if (state._latestHistoryOpRequestId !== action.meta.requestId) return;
+
+            /*
+             * 【历史跳转成功一次 ⇒ 版本号 +1，而且必须在**判空之前**】
+             *
+             * 本地权威栈不在插件里时（ARA-only 宿主）`undoRemote` 返回 `Ok(Null)`，
+             * 撤销结果由随后推送的完整时间线快照带回 —— 这里没有可套用的载荷，但
+             * "发生过一次撤销"是**事实**，MIDI 编辑器只认这个信号做无条件重读
+             * （不看 hash：宿主 undo 不保证推进 MIDI take 的 content hash）。
+             * 旧实现把 +1 写在判空之后，于是插件模式下每一次撤销都对 MIDI 静默失效 ——
+             * 用户看到的是"按了 Ctrl+Z，音符不动"。
+             */
+            state.historyRevision += 1;
             // 同 `undoRemote.fulfilled`：本地权威栈返回 null 载荷，必须判空。
             if (!historyPayloadPresent(action.payload)) return;
             const payload = action.payload as {
@@ -258,9 +288,6 @@ export function registerHistory(builder: ActionReducerMapBuilder<SessionState>) 
             applyParamSelectionRestoreFromPayload(state, payload);
             // 与撤销/重做一致：快照携带的 playhead_sec 即该状态形成时的
             // 光标位置（该状态下的实际操作点），播放中由传输层所有。
-            // 历史跳转成功一次 ⇒ 版本号 +1。MIDI 编辑器只认这个信号做无条件重读
-            // （不看 hash：宿主 undo 不保证推进 MIDI take 的 content hash）。
-            state.historyRevision += 1;
             const prevPlayheadSec = state.playheadSec;
             applyTimelineState(state, payload, {
                 force: true,
@@ -289,6 +316,8 @@ export function registerHistory(builder: ActionReducerMapBuilder<SessionState>) 
                 ok?: boolean;
             } & TimelineState;
             if (!payload.ok) return;
+            // 【绑定属于会话】工程被整体替换 ⇒ 旧绑定指向的片段已经不存在了。
+            state.midiEditorBinding = null;
             applyTimelineState(state, payload, {
                 force: true,
                 preserveProjectNotes: false,
@@ -361,6 +390,8 @@ export function registerHistory(builder: ActionReducerMapBuilder<SessionState>) 
                 state.status = "Project version confirmation required";
                 return;
             }
+            // 【绑定属于会话】工程被整体替换 ⇒ 旧绑定指向的片段已经不存在了。
+            state.midiEditorBinding = null;
             applyTimelineState(state, payload, {
                 force: true,
                 preserveProjectNotes: false,
@@ -395,6 +426,8 @@ export function registerHistory(builder: ActionReducerMapBuilder<SessionState>) 
                 state.status = "Project version confirmation required";
                 return;
             }
+            // 【绑定属于会话】工程被整体替换 ⇒ 旧绑定指向的片段已经不存在了。
+            state.midiEditorBinding = null;
             applyTimelineState(state, payload, {
                 force: true,
                 preserveProjectNotes: false,
@@ -443,6 +476,8 @@ export function registerHistory(builder: ActionReducerMapBuilder<SessionState>) 
                 state.status = "Import canceled";
                 return;
             }
+            // 【绑定属于会话】工程被整体替换 ⇒ 旧绑定指向的片段已经不存在了。
+            state.midiEditorBinding = null;
             applyTimelineState(state, payload.timeline, {
                 force: true,
                 preserveProjectNotes: false,
@@ -481,6 +516,8 @@ export function registerHistory(builder: ActionReducerMapBuilder<SessionState>) 
                 state.status = "Import canceled";
                 return;
             }
+            // 【绑定属于会话】工程被整体替换 ⇒ 旧绑定指向的片段已经不存在了。
+            state.midiEditorBinding = null;
             applyTimelineState(state, payload.timeline, {
                 force: true,
                 preserveProjectNotes: false,
@@ -522,6 +559,8 @@ export function registerHistory(builder: ActionReducerMapBuilder<SessionState>) 
                 state.status = "Import canceled";
                 return;
             }
+            // 【绑定属于会话】工程被整体替换 ⇒ 旧绑定指向的片段已经不存在了。
+            state.midiEditorBinding = null;
             applyTimelineState(state, payload.timeline, {
                 force: true,
                 preserveProjectNotes: false,
@@ -563,6 +602,8 @@ export function registerHistory(builder: ActionReducerMapBuilder<SessionState>) 
                 state.status = "Import canceled";
                 return;
             }
+            // 【绑定属于会话】工程被整体替换 ⇒ 旧绑定指向的片段已经不存在了。
+            state.midiEditorBinding = null;
             applyTimelineState(state, payload.timeline, {
                 force: true,
                 preserveProjectNotes: false,
@@ -604,6 +645,8 @@ export function registerHistory(builder: ActionReducerMapBuilder<SessionState>) 
                 state.status = "Import canceled";
                 return;
             }
+            // 【绑定属于会话】工程被整体替换 ⇒ 旧绑定指向的片段已经不存在了。
+            state.midiEditorBinding = null;
             applyTimelineState(state, payload.timeline, {
                 force: true,
                 preserveProjectNotes: false,

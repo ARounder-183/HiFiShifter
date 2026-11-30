@@ -2503,6 +2503,9 @@ export const koKR = {
         "DAW를 다시 시작하면 플러그인 목록에서 HiFiShifter가 사라집니다.\n설정, 플러그인 노트, 직접 추가한 모델 파일은 ~/Library/Application Support/HiFiShifter에 남습니다. 필요 없으면 이 폴더를 삭제하세요.",
 
     panel_midi_editor: "MIDI 노트 편집기",
+    midi_editor_source: "소스",
+    midi_editor_source_empty: "편집할 MIDI 클립이 없습니다",
+    midi_editor_follow_selection: "선택 항목 따라가기",
     midi_editor_empty: "선택된 MIDI 클립이 없습니다",
     midi_new_clip_title: "새 MIDI 클립",
     midi_new_clip_track: "트랙",

@@ -52,6 +52,7 @@ export const initialState: SessionState = {
     snapEnabled: true,
     timelineSnap: createDefaultTimelineSnapSettings(),
     midiEditor: { ...DEFAULT_MIDI_EDITOR_SETTINGS },
+    midiEditorBinding: null,
     tempoMap: null,
     tempoMapVisible: true,
     pitchSnapEnabled: false,
