@@ -114,7 +114,14 @@ export function MidiEditorPanel({ dockFormId, panelProps = {} }: Props) {
             >
                 <AppEmptyState>{title}</AppEmptyState>
                 <AppButton disabled={!canCreate} onClick={() => setNewClipOpen(true)}>
-                    {t("midi_new_clip_create")}
+                    {/*
+                     * 标签用**对话框的名字**，不是对话框里的确认词。
+                     *
+                     * 【为什么】空态按钮是"这个面板能做什么"的唯一行动入口。写"创建"
+                     * 的话，用户读到的是一个没有宾语的动词 —— 创建什么？对话框的
+                     * 确认键写"创建"是对的（它已经有标题），空态按钮不是。
+                     */}
+                    {t("midi_new_clip_title")}
                 </AppButton>
                 <div className="text-qt-xs text-qt-text-muted">{hint}</div>
                 <NewMidiClipDialog

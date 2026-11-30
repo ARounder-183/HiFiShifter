@@ -2556,8 +2556,6 @@ export const zhCN = {
     midi_open_host_editor: "在宿主 MIDI 编辑器中打开",
     midi_new_note_here: "在指针处新建音符",
     midi_paste_here: "粘贴到指针处",
-    midi_split_playhead_outside: "播放头不在本片段内",
-    midi_join_need_same_pitch: "只有同音高的音符才能合并",
     midi_readonly_host: "只读",
     midi_readonly_host_hint: "宿主没有为这个媒体项提供 MIDI 写入",
     midi_saving: "正在保存...",

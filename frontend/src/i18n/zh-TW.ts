@@ -2560,8 +2560,6 @@ export const zhTW = {
     midi_open_host_editor: "在宿主 MIDI 編輯器中開啟",
     midi_new_note_here: "在指標處新建音符",
     midi_paste_here: "貼到指標處",
-    midi_split_playhead_outside: "播放頭不在本片段內",
-    midi_join_need_same_pitch: "只有同音高的音符才能合併",
     midi_readonly_host: "唯讀",
     midi_readonly_host_hint: "宿主沒有為這個媒體項目提供 MIDI 寫入",
     midi_saving: "正在儲存...",

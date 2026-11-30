@@ -112,15 +112,17 @@ test("没有 MIDI 内容时是空态，且能建片段时按钮可点", async ()
     const text = host.textContent ?? "";
     expect(text).toContain(enUS.midi_editor_empty);
     expect(text).toContain(enUS.midi_editor_empty_hint);
-    const create = buttonLabelled(enUS.midi_new_clip_create);
+    // 按钮要说出**建什么**，而不是一个没有宾语的「创建」。
+    const create = buttonLabelled(enUS.midi_new_clip_title);
     expect(create, "空态里没有新建按钮").not.toBeNull();
     expect(create!.disabled).toBe(false);
+    expect(buttonLabelled(enUS.midi_new_clip_create)).toBeNull();
 });
 
 test("宿主不提供 MIDI item 时：按钮禁用并说明原因", async () => {
     model.value = { isMidiClip: false, canImportMidiAsClip: () => false };
     await mount();
-    const create = buttonLabelled(enUS.midi_new_clip_create);
+    const create = buttonLabelled(enUS.midi_new_clip_title);
     expect(create, "空态里没有新建按钮").not.toBeNull();
     expect(create!.disabled).toBe(true);
     expect(host.textContent ?? "").toContain(enUS.midi_editor_requires_midi_item);

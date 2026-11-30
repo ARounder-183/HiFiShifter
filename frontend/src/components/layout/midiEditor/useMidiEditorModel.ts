@@ -874,10 +874,10 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         const current = snapshotRef.current;
         if (indices.length === 0 || !clip || !current) return;
         const at = projectToSource(clip, playheadSec);
-        if (at == null) {
-            setError(t("midi_split_playhead_outside"));
-            return;
-        }
+        // 播放头不在本片段内 = 这个命令此刻无意义。菜单里它已经是灰的，
+        // 快捷键走到这里则**静默不动** —— 不再弹一句"播放头不在本片段内"，
+        // 那句话既没有给出下一步，也会盖住用户正在看的画布（见计划 §7.4）。
+        if (at == null) return;
         const { updates, inserts } = splitNotesAt(notesRef.current, indices, at);
         if (updates.length === 0) return;
         const ops: MidiEditOp[] = [
@@ -896,21 +896,19 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         for (const entry of updates) keep.add(noteId(entry.note));
         for (const note of inserts) keep.add(noteId(note));
         await commitOps(ops, keep);
-    }, [clip, commitOps, playheadSec, selectedIndices, t]);
+    }, [clip, commitOps, playheadSec, selectedIndices]);
 
     const joinSelected = React.useCallback(async () => {
         const indices = selectedIndices();
         if (indices.length < 2) return;
         const merged = joinNotes(notesRef.current, indices);
-        if (!merged) {
-            setError(t("midi_join_need_same_pitch"));
-            return;
-        }
+        // 同上：选区里音高不一致时"连接音符"无意义，菜单里灰着，快捷键静默不动。
+        if (!merged) return;
         await commitOps(
             [{ type: "replace_notes", notes: merged.notes.map(toBackendNote) }],
             new Set([noteId(merged.notes[merged.selection[0]!]!)]),
         );
-    }, [commitOps, selectedIndices, t]);
+    }, [commitOps, selectedIndices]);
 
     const changeRole = React.useCallback(
         async (role: "midi_take" | "pitch_reference") => {

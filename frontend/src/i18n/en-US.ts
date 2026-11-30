@@ -2652,8 +2652,6 @@ export const enUS = {
     midi_open_host_editor: "Open in host MIDI editor",
     midi_new_note_here: "New note at pointer",
     midi_paste_here: "Paste at pointer",
-    midi_split_playhead_outside: "The playhead is outside this clip",
-    midi_join_need_same_pitch: "Only notes of the same pitch can be joined",
     midi_readonly_host: "Read-only",
     midi_readonly_host_hint: "The host does not provide MIDI writes for this item",
     midi_saving: "Saving...",
