@@ -21,9 +21,11 @@
 
 import React from "react";
 
-import { useAppSelector } from "../../../app/hooks";
+import { useAppDispatch, useAppSelector } from "../../../app/hooks";
 import { AppButton, AppEmptyState } from "../../../ui";
 import { useI18n } from "../../../i18n/I18nProvider";
+import { setFormAutoTitle } from "../../../features/dock/dockSlice";
+import { midiEditorTitle } from "../../../features/midiEditor/openMidiEditor";
 import { MidiEditorToolbar } from "./MidiEditorToolbar";
 import { MidiEditorArea } from "./MidiEditorArea";
 import { MidiEditorMenu } from "./MidiEditorMenu";
@@ -44,8 +46,9 @@ interface Props {
     panelProps?: Record<string, unknown>;
 }
 
-export function MidiEditorPanel({ panelProps = {} }: Props) {
-    const { t } = useI18n();
+export function MidiEditorPanel({ dockFormId, panelProps = {} }: Props) {
+    const { t, locale } = useI18n();
+    const dispatch = useAppDispatch();
     const clips = useAppSelector((state) => state.session.clips);
     const selectedClipId = useAppSelector((state) => state.session.selectedClipId);
     const clipId = String(panelProps.clipId ?? selectedClipId ?? "");
@@ -55,6 +58,33 @@ export function MidiEditorPanel({ panelProps = {} }: Props) {
     const rootRef = React.useRef<HTMLDivElement | null>(null);
     const model = useMidiEditorModel({ clipId, takeId, rootRef });
     const [newClipOpen, setNewClipOpen] = React.useState(false);
+
+    /*
+     * 标签标题由面板按内容派生（不是用户改名位）。
+     *
+     * 【为什么写 autoTitle 而不是 renameForm】form.title 是**用户意图**：把派生标题
+     * 写进去，用户把标签改成"主旋律"之后，下次双击同一片段又会被覆盖回
+     * "MIDI 音符编辑器 · 函数"。autoTitle 是**派生结果**，displayTitleOf 的优先级
+     * 是 title > autoTitle > 注册表，因此用户改名永远优先、清空后派生标题回来。
+     *
+     * 【为什么括号跟着语言走】中文用全角括号（"函数（Take 2）"），英文用半角
+     * （"Fn (Take 2)"）。这里没有第二种写法 —— 混用会在标签上留下"函数 (Take 2)"。
+     */
+    const takes = clip?.takes ?? [];
+    const take = takeId ? (takes.find((entry) => entry.id === takeId) ?? null) : null;
+    const cjk = locale.startsWith("zh") || locale.startsWith("ja") || locale.startsWith("ko");
+    const autoTitle = midiEditorTitle(
+        t("panel_midi_editor"),
+        clip?.name ?? "",
+        take?.name ?? "",
+        takes.length,
+        cjk ? "（" : " (",
+        cjk ? "）" : ")",
+    );
+    React.useEffect(() => {
+        if (!dockFormId) return;
+        dispatch(setFormAutoTitle({ formId: dockFormId, title: autoTitle }));
+    }, [autoTitle, dispatch, dockFormId]);
 
     if (!model.isMidiClip) {
         /*

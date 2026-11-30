@@ -526,6 +526,10 @@ export function normalizeDockLayout(raw: unknown, mode: DockMode = "standalone")
             form.floating === true || (form.floating === undefined && next.float !== null);
         next.floatMode = normalizeFloatMode(form.floatMode);
         if (typeof form.title === "string" && form.title.trim()) next.title = form.title;
+        // 派生标题与用户标题同待遇：trim、上限 200（与 renameForm 的输入上限一致）。
+        if (typeof form.autoTitle === "string" && form.autoTitle.trim()) {
+            next.autoTitle = form.autoTitle.trim().slice(0, 200);
+        }
         if (form.props && typeof form.props === "object") {
             next.props = form.props as Record<string, unknown>;
         }
@@ -720,6 +724,9 @@ function normalizePresets(raw: unknown, knownForms: Set<string>): Record<string,
                 form.floating === true || (form.floating === undefined && next.float !== null);
             next.floatMode = normalizeFloatMode(form.floatMode);
             if (typeof form.title === "string" && form.title.trim()) next.title = form.title;
+            if (typeof form.autoTitle === "string" && form.autoTitle.trim()) {
+                next.autoTitle = form.autoTitle.trim().slice(0, 200);
+            }
             if (isPanel) next.childRootId = form.childRootId;
             forms[formId] = next;
         }
@@ -970,11 +977,31 @@ export function openPanelInLayout(
     placement?: DockPlacement,
     floatGeometry?: DockFloatGeometry | null,
 ): DockLayout {
+    return openPanelInLayoutWithForm(layout, panelId, placement, floatGeometry).layout;
+}
+
+/**
+ * 与 `openPanelInLayout` 相同，但**同时返回这次落到的窗体 id**。
+ *
+ * 【为什么需要】多实例面板（MIDI 音符编辑器）每打开一个新片段就会新建一个窗体，
+ * 而 reducer 必须把 `activeFormId` 指向**新开的那一个**。旧实现是先取
+ * `findVisibleFormForPanel`（它返回**第一个**可见实例）再打开 —— 第二个实例打开后，
+ * 活动标签仍停在第一个上，用户看到的界面不会切换。
+ *
+ * 【为什么保留 `openPanelInLayout`】它有一批只关心布局的调用方（测试、菜单）。
+ * 两个名字、一份实现：新的走 WithForm，旧的一行转发。
+ */
+export function openPanelInLayoutWithForm(
+    layout: DockLayout,
+    panelId: string,
+    placement?: DockPlacement,
+    floatGeometry?: DockFloatGeometry | null,
+): { layout: DockLayout; formId: string | null } {
     const definition = getPanel(panelId);
-    if (!definition) return layout;
+    if (!definition) return { layout, formId: null };
 
     const visible = findVisibleFormForPanel(layout, panelId);
-    if (visible && definition.singleton !== false) return layout;
+    if (visible && definition.singleton !== false) return { layout, formId: visible };
 
     const existing = findClosedFormForPanel(layout, panelId);
     const formId = existing ?? `${panelId}:${nextFormSuffix(layout, panelId)}`;
@@ -993,10 +1020,13 @@ export function openPanelInLayout(
             floatGeometry ?? previous?.float ?? resolveOpenFloat(definition.openAsFloating);
         forms[formId] = { ...(previous ?? { id: formId, panelId }), float, floating: true };
         return {
-            ...layout,
-            forms,
-            order,
-            floatOrder: [...layout.floatOrder.filter((id) => id !== formId), formId],
+            layout: {
+                ...layout,
+                forms,
+                order,
+                floatOrder: [...layout.floatOrder.filter((id) => id !== formId), formId],
+            },
+            formId,
         };
     }
 
@@ -1009,12 +1039,17 @@ export function openPanelInLayout(
     const tree = placeForm(base, formId, resolved);
     const pruned = pruneTree(tree);
     return {
-        ...base,
-        roots: {
-            ...base.roots,
-            [targetRootId]:
-                pruned ?? base.roots[targetRootId] ?? makeTabset(nextZoneIdInLayout(base), formId),
+        layout: {
+            ...base,
+            roots: {
+                ...base.roots,
+                [targetRootId]:
+                    pruned ??
+                    base.roots[targetRootId] ??
+                    makeTabset(nextZoneIdInLayout(base), formId),
+            },
         },
+        formId,
     };
 }
 

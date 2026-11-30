@@ -29,7 +29,13 @@ import { getPanel, type PanelDefinition } from "./panelRegistry";
 /** 窗体 id → 是否为面板（便捷重导出，调用方不必同时 import 两个模块）。 */
 export const isPanel = isPanelForm;
 
-/** 某窗体在界面上的标题：用户重命名优先，其次按内容派生（面板），再按注册表。 */
+/**
+ * 某窗体在界面上的标题，优先级：
+ *
+ * 1. `title` —— 用户显式重命名（永远最高，清空后才轮到下一档）；
+ * 2. `autoTitle` —— 面板按内容派生的标题（例如带片段名）；
+ * 3. 注册表 / 组合面板的派生标题。
+ */
 export function displayTitleOf(
     layout: DockLayout,
     formId: string,
@@ -37,7 +43,10 @@ export function displayTitleOf(
 ): string {
     const form = layout.forms[formId];
     if (!form) return formId;
-    if (form.title) return form.title;
+    const userTitle = form.title?.trim();
+    if (userTitle) return userTitle;
+    const autoTitle = form.autoTitle?.trim();
+    if (autoTitle) return autoTitle;
     if (isPanelForm(form) && form.childRootId) {
         return panelTitleOf(layout, formId, translate);
     }
