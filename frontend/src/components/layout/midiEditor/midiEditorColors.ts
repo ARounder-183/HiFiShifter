@@ -59,6 +59,8 @@ export interface MidiEditorColors {
     readonly ghostAlpha: number;
     /** 消费窗口之外压暗的遮罩。 */
     readonly consumeMask: string;
+    /** 参考波形的填充色（画在音符之下，只作定位参考）。 */
+    readonly waveformFill: string;
     /** 框选区域的填充。 */
     readonly selectionBand: string;
     /** 框选区域的边框。 */
@@ -101,6 +103,7 @@ const DARK: MidiEditorColors = {
     noteInaudibleAlpha: 0.35,
     ghostAlpha: 0.18,
     consumeMask: "rgba(0,0,0,0.28)",
+    waveformFill: "rgba(120,150,190,0.22)",
     selectionBand: "rgba(100,200,255,0.10)",
     selectionBorder: "rgba(100,200,255,0.45)",
     snapGuide: "rgba(255,200,80,0.85)",
@@ -132,6 +135,7 @@ const LIGHT: MidiEditorColors = {
     noteInaudibleAlpha: 0.35,
     ghostAlpha: 0.18,
     consumeMask: "rgba(255,255,255,0.45)",
+    waveformFill: "rgba(60,90,130,0.20)",
     selectionBand: "rgba(0,116,200,0.10)",
     selectionBorder: "rgba(0,116,200,0.45)",
     snapGuide: "rgba(200,120,20,0.90)",

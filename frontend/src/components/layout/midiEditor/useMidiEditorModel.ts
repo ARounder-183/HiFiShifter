@@ -797,7 +797,17 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 if (requestSeqRef.current === requestId) setPhase("ready");
             }
         },
-        [applySelection, applySnapshot, bindingKey, clipId, commitConfirmed, isMidiClip, takeId],
+        [
+            applySelection,
+            applySnapshot,
+            bindingKey,
+            clipId,
+            commitConfirmed,
+            isMidiClip,
+            setPendingEdit,
+            t,
+            takeId,
+        ],
     );
 
     /*

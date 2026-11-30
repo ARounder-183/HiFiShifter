@@ -17,6 +17,7 @@
  * `pointerId` 过滤保证第二根手指不会终止第一根手指的拖拽。
  */
 
+import { registerDragAbort } from "../../../utils/gestureFocusGuard";
 import {
     hitTestScrollbarThumb,
     scrollDeltaFromThumbDrag,
@@ -97,6 +98,19 @@ export function attachDomScrollbar(args: DomScrollbarArgs): () => void {
     let dragPointerId: number | null = null;
     let dragStartPointer = 0;
     let dragStartScroll = 0;
+    let unregisterAbort: (() => void) | null = null;
+
+    /*
+     * 【失焦必须收尾】拖 thumb 时 Alt+Tab 到别的窗口并在**窗口外**松开，WebView2 不会
+     * 把 pointerup 派发回来 —— 拖拽态会冻在画面上（拇指跟着指针走到半个屏幕外）。
+     * 与时间轴/钢琴卷帘的所有拖拽共用同一个失焦收尾注册表。
+     */
+    const endDrag = () => {
+        dragPointerId = null;
+        thumb.style.cursor = "grab";
+        unregisterAbort?.();
+        unregisterAbort = null;
+    };
 
     const pointerOffset = (clientX: number, clientY: number): number => {
         const rect = track.getBoundingClientRect();
@@ -115,6 +129,11 @@ export function attachDomScrollbar(args: DomScrollbarArgs): () => void {
         dragStartScroll = args.getScroll();
         thumb.setPointerCapture?.(event.pointerId);
         thumb.style.cursor = "grabbing";
+        unregisterAbort?.();
+        unregisterAbort = registerDragAbort(() => {
+            if (dragPointerId === null) return;
+            endDrag();
+        });
     };
 
     const onThumbMove = (event: PointerEvent) => {
@@ -129,8 +148,7 @@ export function attachDomScrollbar(args: DomScrollbarArgs): () => void {
 
     const onThumbUp = (event: PointerEvent) => {
         if (dragPointerId === null || event.pointerId !== dragPointerId) return;
-        dragPointerId = null;
-        thumb.style.cursor = "grab";
+        endDrag();
         thumb.releasePointerCapture?.(event.pointerId);
     };
 
@@ -167,6 +185,6 @@ export function attachDomScrollbar(args: DomScrollbarArgs): () => void {
         windowTarget?.removeEventListener("pointermove", onThumbMove);
         windowTarget?.removeEventListener("pointerup", onThumbUp);
         windowTarget?.removeEventListener("pointercancel", onThumbUp);
-        dragPointerId = null;
+        endDrag();
     };
 }

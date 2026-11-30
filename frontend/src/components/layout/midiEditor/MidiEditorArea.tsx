@@ -333,12 +333,13 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
     const attachWheel = useNonPassiveWheel<HTMLDivElement>((event) => {
         viewportApi.handleSurfaceWheel("roll", event);
     });
+    const setScrollerElement = viewportApi.setScroller;
     const setScroller = React.useCallback(
         (element: HTMLDivElement | null) => {
-            viewportApi.setScroller(element);
+            setScrollerElement(element);
             attachWheel(element);
         },
-        [attachWheel, viewportApi.setScroller],
+        [attachWheel, setScrollerElement],
     );
 
     const attachHorizontalScrollbarWheel = useNonPassiveWheel<HTMLDivElement>((event) => {

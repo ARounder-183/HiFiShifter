@@ -105,8 +105,10 @@ if (plugin) {
 
 if (plugin && probe) {
     const combined = probe + "\n" + plugin;
-    if (!/midi_write\s*=\s*true/.test(combined)) fail("缺少 `midi_write = true`（take FX 上应可写）");
-    if (!/midi_create\s*=\s*false/.test(combined)) fail("缺少 `midi_create = false`（不应新建 take）");
+    if (!/midi_write\s*=\s*true/.test(combined))
+        fail("缺少 `midi_write = true`（take FX 上应可写）");
+    if (!/midi_create\s*=\s*false/.test(combined))
+        fail("缺少 `midi_create = false`（不应新建 take）");
 }
 
 for (const note of notes) console.log("[info] " + note);

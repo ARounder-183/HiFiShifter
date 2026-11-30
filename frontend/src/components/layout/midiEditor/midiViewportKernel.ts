@@ -35,6 +35,7 @@
  * 后者必然"不等"，回声会被稳定误收。
  */
 
+import { frontendLog } from "../../../services/frontendLog";
 import { isMirrorEcho } from "../timeline/scrollEcho";
 import { quantizeTickAnchor } from "../timeline/runtime/tickAxis";
 import {
@@ -208,7 +209,8 @@ export function createMidiViewportKernel(args: {
                 layer.paint(frame);
             } catch (error) {
                 // 一个图层坏掉不该让整块卷帘停画（与 timelineFrameCommitter 同一纪律）。
-                console.error("[midiFrame] layer paint failed: " + layer.name, error);
+                // 走 frontendLog（全仓唯一日志出口），生产构建里 console.* 是门禁禁止的。
+                frontendLog("error", `[midiFrame] layer "${layer.name}" paint failed`, error);
             }
         }
     };

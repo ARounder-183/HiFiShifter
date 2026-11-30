@@ -178,7 +178,7 @@ export function MidiEditorNotesCanvas({
             const w = d.waveform;
             const centerY = height / 2;
             const amplitude = height * 0.42;
-            ctx.fillStyle = "rgba(120,150,190,0.22)";
+            ctx.fillStyle = colors.waveformFill;
             for (let x = 0; x < width; x += 1) {
                 const sec = (x + view.scrollLeftPx) / view.pxPerSec;
                 const t = (sec - w.dataStartSec) / Math.max(1e-9, w.dataDurationSec);
