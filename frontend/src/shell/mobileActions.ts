@@ -58,6 +58,10 @@ const MOBILE_UNAVAILABLE: Partial<Record<ActionId, SurfaceCapabilityId | null>> 
     "edit.pasteVocalShifter": null,
     // 宿主相关：移动端没有 DAW。
     "host.handKeyboardToHost": null,
+    // 自动滚屏在移动端工具栏 sheet 里已经有按钮（TOOLBAR_CONTROL_IDS 含 autoScroll）。
+    // 抽屉里再来一份，就是"同一个开关两处各一份、状态必然不同步"——
+    // 桌面侧的键盘入口（F）不影响这条判断。
+    "view.toggleAutoScroll": null,
     // 快速搜索的导航键属于弹窗内部，不该出现在抽屉里。
     "quickSearch.navigate.up": null,
     "quickSearch.navigate.down": null,

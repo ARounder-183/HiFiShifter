@@ -45,7 +45,7 @@ function input(overrides: Partial<MidiMenuInput> = {}): MidiMenuInput {
             canOpenHostEditor: false,
             canChangeRole: true,
         },
-        view: { followPlayhead: false, ghostNotes: false, showMidiLayer: true, lane: "velocity" },
+        view: { ghostNotes: false, showMidiLayer: true, lane: "velocity" },
         previewEnabled: true,
         role: "midi_take",
         clipboardCount: 2,
@@ -201,19 +201,17 @@ describe("勾选态与视图开关", () => {
         expect(find(menu, "lane-none")!.checked).toBe(false);
     });
 
-    it("跟随 / 鬼影 / MIDI 音符层三个开关反映当前值", () => {
+    it("鬼影 / MIDI 音符层两个开关反映当前值（跟随播放头已并入全局自动滚屏）", () => {
         const menu = buildEmptyMenu(
             input({
                 surface: "empty",
                 view: {
-                    followPlayhead: true,
                     ghostNotes: true,
                     showMidiLayer: false,
                     lane: "none",
                 },
             }),
         );
-        expect(find(menu, "toggleFollow")!.checked).toBe(true);
         expect(find(menu, "toggleGhosts")!.checked).toBe(true);
         expect(find(menu, "toggleMidiLayer")!.checked).toBe(false);
     });
@@ -321,7 +319,7 @@ describe("按表面构建", () => {
         );
         expect(find(menu, "newNoteHere")).toBeUndefined();
         expect(find(menu, "selectAll")).toBeDefined();
-        expect(find(menu, "toggleFollow")).toBeDefined();
+        expect(find(menu, "toggleGhosts")).toBeDefined();
     });
 });
 

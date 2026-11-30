@@ -60,7 +60,6 @@ export type MidiEditCommand =
     | "zoomOut"
     | "zoomToSelection"
     | "zoomToFit"
-    | "toggleFollow"
     | "toggleGhosts"
     | "toggleMidiLayer"
     | "setGrid"
@@ -115,7 +114,6 @@ export const MIDI_EDIT_COMMANDS: readonly MidiEditCommand[] = [
     "zoomOut",
     "zoomToSelection",
     "zoomToFit",
-    "toggleFollow",
     "toggleGhosts",
     "toggleMidiLayer",
     "setGrid",
@@ -179,7 +177,6 @@ export const MIDI_COMMAND_ACTION_IDS: Partial<Record<MidiEditCommand, string>> =
     zoomIn: "midiEditor.zoomIn",
     zoomOut: "midiEditor.zoomOut",
     zoomToFit: "midiEditor.zoomToFit",
-    toggleFollow: "midiEditor.toggleFollow",
     openHostEditor: "midiEditor.openHostEditor",
     toolSelect: "midiEditor.toolSelect",
     toolDraw: "midiEditor.toolDraw",
@@ -252,7 +249,6 @@ export interface MidiMenuInput {
     readonly canWrite: boolean;
     readonly caps: MidiMenuCaps;
     readonly view: {
-        readonly followPlayhead: boolean;
         readonly ghostNotes: boolean;
         readonly showMidiLayer: boolean;
         readonly lane: MidiLaneKind;
@@ -530,13 +526,6 @@ function viewEntries(input: MidiMenuInput): MidiMenuEntry[] {
             label: t("midi_zoom_to_fit"),
             command: "zoomToFit",
             shortcut: shortcuts.zoomToFit,
-        },
-        {
-            key: "toggleFollow",
-            label: t("midi_follow_playhead"),
-            command: "toggleFollow",
-            shortcut: shortcuts.toggleFollow,
-            checked: input.view.followPlayhead,
         },
         {
             key: "toggleGhosts",

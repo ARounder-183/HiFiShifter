@@ -26,6 +26,9 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
     "playback.focusCursor": [{ key: "'" }], // 聚焦播放光标
     "playback.seekLeft": [{ key: "arrowleft" }],
     "playback.seekRight": [{ key: "arrowright" }],
+    // 自动滚屏开关：全局唯一入口（工具栏按钮与它同一条 action）。
+    // F 此前被 MIDI 编辑器本地的「跟随播放头」占用，那个概念已删除（改用全局自动滚屏）。
+    "view.toggleAutoScroll": [{ key: "f" }],
     "timeline.zoomIn": [{ key: "__none__" }],
     "timeline.zoomOut": [{ key: "__none__" }],
 
@@ -194,7 +197,6 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
     "midiEditor.zoomIn": [{ key: "=" }],
     "midiEditor.zoomOut": [{ key: "-" }],
     "midiEditor.zoomToFit": [{ key: "z", shift: true }],
-    "midiEditor.toggleFollow": [{ key: "f" }],
     // 【为什么不绑 Tab】Tab 是焦点导航键，抢占它会破坏键盘可达性。
     "midiEditor.cycleLane": [{ key: "__none__" }],
     "midiEditor.openHostEditor": [{ key: "__none__" }],
@@ -337,6 +339,10 @@ export const ACTION_META: Record<ActionId, ActionMeta> = {
     "recording.toggle": { labelKey: "kb_recording_toggle", group: "playback" },
     "playback.focusCursor": {
         labelKey: "kb_playback_focus_cursor",
+        group: "playback",
+    },
+    "view.toggleAutoScroll": {
+        labelKey: "kb_view_toggle_auto_scroll",
         group: "playback",
     },
     "playback.seekLeft": {
@@ -757,11 +763,6 @@ export const ACTION_META: Record<ActionId, ActionMeta> = {
     },
     "midiEditor.zoomToFit": {
         labelKey: "kb_midi_editor_zoom_to_fit",
-        group: "midiEditor",
-        scopedContext: "midiEditorSelect",
-    },
-    "midiEditor.toggleFollow": {
-        labelKey: "kb_midi_editor_toggle_follow",
         group: "midiEditor",
         scopedContext: "midiEditorSelect",
     },

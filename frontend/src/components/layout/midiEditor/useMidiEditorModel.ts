@@ -75,6 +75,7 @@ import {
     type MidiEditOp,
     type MidiExpressionEvent,
     type MidiNote,
+    type MidiPreviewSettings,
     type MidiTakeSnapshot,
 } from "../../../features/midiEditor/types";
 import { registerDragAbort } from "../../../utils/gestureFocusGuard";
@@ -214,6 +215,9 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const secondaryTimeUnit = useAppSelector((state) => state.session.secondaryTimeUnit);
     const rulerLabelSpacingPx = useAppSelector((state) => state.session.rulerLabelSpacingPx);
     const tempoMap = useAppSelector((state) => state.session.tempoMap);
+    const autoScrollEnabled = useAppSelector((state) => state.session.autoScrollEnabled);
+    const autoScrollMode = useAppSelector((state) => state.session.autoScrollMode);
+    const isPlaying = useAppSelector((state) => state.session.runtime.isPlaying);
     const keybindings = useAppSelector(selectMergedKeybindings);
 
     const kbMultiSelect = useAppSelector((s) => selectKeybinding(s, "modifier.noteMultiSelect"));
@@ -237,7 +241,15 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const [expressionKind, setExpressionKind] = React.useState<"pitch_bend" | "cc">("pitch_bend");
     const [expressionController, setExpressionController] = React.useState(1);
     const [expressionChannel, setExpressionChannel] = React.useState<number | null>(null);
-    const [followPlayhead, setFollowPlayhead] = React.useState(false);
+    /**
+     * 试听设置的**乐观草稿**。
+     *
+     * 【为什么需要】试听开关与通道掩码的写入是异步的（一次 IPC + 一次快照回读）。
+     * 连续点击两个通道时，第二次点击读到的还是**上一份快照**里的掩码 ——
+     * 于是第二次的补集覆盖掉第一次的结果，用户看到"点了没反应"。
+     * 草稿在提交时立即生效、快照到达时清空，因此每一次点击都基于"上一次点击的意图"。
+     */
+    const [previewDraft, setPreviewDraft] = React.useState<MidiPreviewSettings | null>(null);
     const [showGhosts, setShowGhosts] = React.useState(false);
     const [ghostNotes, setGhostNotes] = React.useState<MidiNote[]>([]);
     const [loading, setLoading] = React.useState(false);
@@ -409,6 +421,8 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             notesRef.current = next.data.notes;
             setNotes(next.data.notes);
             draftRef.current = null;
+            // 快照到达 = 服务端已确认，草稿使命结束（此后的读值一律以快照为准）。
+            setPreviewDraft(null);
             const present = new Set(next.data.notes.map((note) => noteId(note)));
             const kept = new Set<string>();
             if (keepIds) {
@@ -822,14 +836,9 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     );
 
     const applyPreview = React.useCallback(
-        async (patch: {
-            enabled: boolean;
-            gainDb: number;
-            timbre: "soft_sine" | "triangle" | "saw";
-            polyphony: number;
-            channels: number;
-        }) => {
+        async (patch: MidiPreviewSettings) => {
             if (!clip) return;
+            setPreviewDraft(patch);
             await paramsApi.setMidiPreview(
                 clip.id,
                 takeId || null,
@@ -843,6 +852,29 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             await loadSnapshot();
         },
         [clip, dispatch, loadSnapshot, takeId],
+    );
+
+    /** 当前生效的试听设置：草稿（刚点下的意图）优先，否则取快照。 */
+    const preview: MidiPreviewSettings | null = previewDraft ?? snapshot?.data.preview ?? null;
+
+    /**
+     * 只改试听设置的某几项。
+     *
+     * 读的是**草稿或快照**里的最新值，而不是渲染闭包里的旧对象 —— 连续点击两个
+     * 通道时，第二次必须看到第一次的结果（见 `previewDraft` 的说明）。
+     */
+    const patchPreview = React.useCallback(
+        (
+            patch:
+                | Partial<MidiPreviewSettings>
+                | ((current: MidiPreviewSettings) => Partial<MidiPreviewSettings>),
+        ) => {
+            const base = previewDraft ?? snapshotRef.current?.data.preview;
+            if (!base) return;
+            const delta = typeof patch === "function" ? patch(base) : patch;
+            void applyPreview({ ...base, ...delta });
+        },
+        [applyPreview, previewDraft],
     );
 
     const copyMidiToClipboard = React.useCallback(async () => {
@@ -877,6 +909,12 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         }
     }, [lengthSec]);
 
+    /*
+     * 缩放至选区：**时间与音高一起缩**。
+     *
+     * 旧实现只缩时间轴，于是"缩放至选区"之后音高范围仍是原来那几十个半音 ——
+     * 用户以为这个命令坏了（选区明明只有三个音，画面却还是整片音域）。
+     */
     const zoomToSelection = React.useCallback(() => {
         const indices = selectedIndices();
         const base = notesRef.current;
@@ -885,6 +923,10 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         viewportRef.current.zoomToRange(
             Math.min(...picked.map((note) => note.startSec)),
             Math.max(...picked.map((note) => note.endSec)),
+        );
+        viewportRef.current.zoomToPitchRange(
+            Math.min(...picked.map((note) => note.note)),
+            Math.max(...picked.map((note) => note.note)),
         );
     }, [selectedIndices]);
 
@@ -987,9 +1029,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                     return;
                 case "zoomToSelection":
                     zoomToSelection();
-                    return;
-                case "toggleFollow":
-                    setFollowPlayhead((previous) => !previous);
                     return;
                 case "toggleGhosts":
                     setShowGhosts((previous) => !previous);
@@ -1640,13 +1679,23 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         return () => window.removeEventListener("hifi:midiEditOp", onMidiEditOp);
     }, [rootRef, runCommand]);
 
-    // 跟随播放头：播放头离开视口时才滚动。
+    /*
+     * 自动滚屏：直接消费全局的 `autoScrollEnabled / autoScrollMode`。
+     *
+     * 【为什么不再有本地的"跟随播放头"】全局已经有一整套自动滚屏（工具栏按钮 +
+     * 滚动式/翻页式 + 落盘 + 快捷键）。MIDI 编辑器再造一个同名的本地开关，语义却是
+     * "越界才滚"，于是同一个词在两个地方指两件事 —— 用户在时间轴上打开"自动滚屏"，
+     * MIDI 编辑器却不动，只能怀疑是不是坏了。
+     *
+     * 滚动的几何走 `resolveAutoScrollTarget`（与时间轴/参数编辑器同一个入口），
+     * 因此两种模式的手感天然一致。
+     */
     React.useEffect(() => {
-        if (!followPlayhead || !clip) return;
+        if (!autoScrollEnabled || !isPlaying || !clip) return;
         const source = projectToSource(clip, playheadSec);
         if (source == null) return;
-        viewportRef.current.followPlayhead(source);
-    }, [clip, followPlayhead, playheadSec]);
+        viewportRef.current.autoScrollTo(source, autoScrollMode);
+    }, [autoScrollEnabled, autoScrollMode, clip, isPlaying, playheadSec]);
 
     // ── 快捷键列 ────────────────────────────────────────────────────
     const shortcutLabels = React.useMemo<MidiMenuShortcuts>(() => {
@@ -1688,12 +1737,11 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             canWrite,
             caps,
             view: {
-                followPlayhead,
                 ghostNotes: showGhosts,
                 showMidiLayer: timelineSnap.showMidiNotesInParamEditor,
                 lane,
             },
-            previewEnabled: snapshot?.data.preview.enabled ?? false,
+            previewEnabled: preview?.enabled ?? false,
             role: (snapshot?.role ?? "midi_take") as "midi_take" | "pitch_reference",
             clipboardCount: noteClipboard.length,
             shortcuts: shortcutLabels,
@@ -1703,15 +1751,14 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         canWrite,
         caps,
         clip,
-        followPlayhead,
         grid,
         lane,
         noteClipboard.length,
         playheadSec,
+        preview?.enabled,
         selectedNotes,
         shortcutLabels,
         showGhosts,
-        snapshot?.data.preview.enabled,
         snapshot?.role,
         t,
         timelineSnap.showMidiNotesInParamEditor,
@@ -1726,15 +1773,20 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         });
     }, [menu, menuInput]);
 
-    const overflowEntries: MidiMenuEntry[] = React.useMemo(
-        () =>
-            buildMidiMenu({
-                ...menuInput,
-                surface: "empty",
-                pointer: { sec: menuPointerRef.current.sec, pitch: menuPointerRef.current.pitch },
-            }),
-        [menuInput],
-    );
+    // ── 传输 ────────────────────────────────────────────────────────
+    /**
+     * 跳到片段开头。
+     *
+     * 【为什么面板需要它】空格走的是全局 `playback.toggle`，而播放头可能停在片段
+     * 之外 —— 那时"按了播放"听到的是工程里别处的静音，用户会以为面板不能播放。
+     * 一个"定位到片段开头"的按钮把这件事变成一次点击，同时把卷帘滚回源 0。
+     */
+    const locateClipStart = React.useCallback(() => {
+        if (!clip) return;
+        dispatch(setPlayheadSec(clip.startSec));
+        void dispatch(seekPlayhead(clip.startSec));
+        viewportRef.current.scrollToSec(0);
+    }, [clip, dispatch]);
 
     // ── 标尺 ────────────────────────────────────────────────────────
     /*
@@ -1801,6 +1853,12 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         error,
         notice,
         setError,
+        // 试听（草稿优先，见 previewDraft）
+        preview,
+        patchPreview,
+        // 传输
+        isPlaying,
+        locateClipStart,
         // 工具 / lane / 视图
         tool,
         setTool,
@@ -1812,8 +1870,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         setExpressionController,
         expressionChannel,
         setExpressionChannel,
-        followPlayhead,
-        setFollowPlayhead,
         showGhosts,
         setShowGhosts,
         // 视口
@@ -1837,7 +1893,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         menu,
         setMenu,
         menuEntries,
-        overflowEntries,
         runCommand,
         // 对话框
         dialogs,

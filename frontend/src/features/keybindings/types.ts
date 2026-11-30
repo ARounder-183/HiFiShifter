@@ -14,6 +14,7 @@ export type ActionId =
     | "playback.focusCursor" // 聚焦播放光标
     | "playback.seekLeft" // 播放光标左移
     | "playback.seekRight" // 播放光标右移
+    | "view.toggleAutoScroll" // 自动滚屏开关（全局）
     | "timeline.zoomIn" // 焦点时间轴横向放大
     | "timeline.zoomOut" // 焦点时间轴横向缩小
     // 编辑
@@ -128,7 +129,6 @@ export type ActionId =
     | "midiEditor.zoomIn" // 横向放大
     | "midiEditor.zoomOut" // 横向缩小
     | "midiEditor.zoomToFit" // 缩放至片段
-    | "midiEditor.toggleFollow" // 跟随播放头
     | "midiEditor.cycleLane" // 切换 lane
     | "midiEditor.openHostEditor" // 在宿主 MIDI 编辑器中打开
     // 模式切换

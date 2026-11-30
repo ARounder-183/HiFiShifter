@@ -21,6 +21,7 @@
 
 import React from "react";
 
+import { resolveAutoScrollTarget, type AutoScrollMode } from "../../../utils/autoFollowScroll";
 import { buildTimelineTicks, type TimelineTick } from "../timeline/runtime/buildTimelineTicks";
 import { createTickAxis, quantizeTickAnchor } from "../timeline/runtime/tickAxis";
 import type { GridSize } from "../../../features/session/sessionTypes";
@@ -98,8 +99,13 @@ export interface MidiEditorViewportApi {
     zoomToRange: (startSec: number, endSec: number) => void;
     zoomToPitchRange: (lowPitch: number, highPitch: number) => void;
     scrollToSec: (sec: number) => void;
-    /** 跟随播放头：只在播放头离开视口时才滚动（否则画面一直在抖）。 */
-    followPlayhead: (sec: number) => void;
+    /**
+     * 自动滚屏：按全局模式（滚动式 / 翻页式）把播放头带进视口。
+     *
+     * 与时间轴、参数编辑器共用 `resolveAutoScrollTarget` 这一个入口 ——
+     * 三种面板的"跟随"因此是同一套手感，而不是三份各自调过的系数。
+     */
+    autoScrollTo: (sec: number, mode: AutoScrollMode) => void;
     /** 让某个音高落在视口中心（初始视图 / 双击琴键列）。 */
     centerOnPitch: (pitch: number) => void;
     /** 相对滚动（滚动条拖动 / 轨道翻页）。 */
@@ -400,11 +406,21 @@ export function useMidiEditorViewport(args: MidiEditorViewportArgs): MidiEditorV
         [applyScroll, readViewport],
     );
 
-    const followPlayhead = React.useCallback(
-        (sec: number) => {
-            scrollToSec(sec);
+    const autoScrollTo = React.useCallback(
+        (sec: number, mode: AutoScrollMode) => {
+            const view = readViewport();
+            const next = resolveAutoScrollTarget({
+                mode,
+                playheadSec: sec,
+                pxPerSec: view.pxPerSec,
+                viewportWidth: view.viewportWidthPx,
+                scrollLeft: view.scrollLeftPx,
+                contentWidth: view.contentWidthPx,
+            });
+            if (next == null) return;
+            applyScroll(next, view.scrollTopPx);
         },
-        [scrollToSec],
+        [applyScroll, readViewport],
     );
 
     const centerOnPitch = React.useCallback(
@@ -571,7 +587,7 @@ export function useMidiEditorViewport(args: MidiEditorViewportArgs): MidiEditorV
         zoomToRange,
         zoomToPitchRange,
         scrollToSec,
-        followPlayhead,
+        autoScrollTo,
         centerOnPitch,
         scrollBy,
     };

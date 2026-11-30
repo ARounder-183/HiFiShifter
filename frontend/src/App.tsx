@@ -96,6 +96,7 @@ import {
     setTrackStateRemote,
     cycleDragDirection,
     persistUiSettings,
+    toggleAutoScroll,
 } from "./features/session/sessionSlice";
 import { resolveTransportShortcutCommand } from "./features/session/transportShortcuts";
 import { resolveDragDirectionTool } from "./features/session/dragDirection";
@@ -197,6 +198,11 @@ import {
     type EditOpChannel,
 } from "./features/keybindings/focusRouting";
 import { isMidiEditCommand } from "./components/layout/midiEditor/midiMenuModel";
+import {
+    EDITOR_TRANSPORT_STROKE,
+    TRANSPORT_ACTION_EVENT,
+    type TransportActionDetail,
+} from "./components/layout/midiEditor/midiTransport";
 import {
     installFocusSurfaceTracking,
     getActiveSurface,
@@ -2264,6 +2270,18 @@ function AppInner() {
                         }),
                     );
                     break;
+                case "view.toggleAutoScroll":
+                    /*
+                     * 自动滚屏的统一入口。
+                     *
+                     * 【为什么需要一条快捷键】它是一个"开着就一直生效"的视图状态，
+                     * 而此前只有工具栏上那枚按钮能改它 —— 键盘用户没有任何入口。
+                     * 与按钮同一条路径（同一个 action、同一次落盘），
+                     * 因此两处不可能分叉成"按钮开了、快捷键关了"。
+                     */
+                    dispatch(toggleAutoScroll());
+                    void dispatch(persistUiSettings());
+                    break;
                 case "host.handKeyboardToHost":
                     /*
                      * 把键盘交还宿主：一次性、低频、破坏性（焦点走了要再点回来）。
@@ -2868,6 +2886,33 @@ function AppInner() {
     );
 
     useKeybindings(handleKeybindingAction);
+
+    /*
+     * 面板内的传输按钮（MIDI 音符编辑器工具条）。
+     *
+     * 【为什么是 window 级事件而不是面板直接 dispatch】播放/停止是**应用级**动作：
+     * 插件形态下要按能力矩阵决定"宿主可控制 / 仅提示"，独立 App 下要走
+     * `playOriginal` / `stopAudioPlayback`（后者还负责 Stop 的锚点恢复）。
+     * 面板只发动作、由这里统一执行，与键盘、菜单、移动端抽屉走同一个入口 ——
+     * 否则迟早会出现"按钮播放不恢复锚点、空格恢复"这种分叉。
+     *
+     * 【只装一个监听】事件只带 action，不直接 dispatch 播放；重复挂载会双触发。
+     */
+    useEffect(() => {
+        const onTransportAction = (event: Event) => {
+            const detail = (event as CustomEvent<TransportActionDetail>).detail;
+            if (!detail || typeof detail.action !== "string") return;
+            handleKeybindingAction(
+                detail.action,
+                detail.stroke ?? EDITOR_TRANSPORT_STROKE,
+                null,
+                DEFAULT_DISPATCH,
+            );
+        };
+        window.addEventListener(TRANSPORT_ACTION_EVENT, onTransportAction as EventListener);
+        return () =>
+            window.removeEventListener(TRANSPORT_ACTION_EVENT, onTransportAction as EventListener);
+    }, [handleKeybindingAction]);
 
     // 独立窗口的全局快捷键没有在主窗口按下的焦点，卫星只负责识别，执行交回这里。
     // 事件 detail 带 sourceWindow/surface，保证编辑目标仍按卫星窗口的实际焦点裁决。

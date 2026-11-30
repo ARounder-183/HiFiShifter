@@ -95,17 +95,14 @@ export function MidiEditorPanel({ panelProps = {} }: Props) {
             <MidiEditorToolbar model={model} />
             <MidiEditorArea model={model} />
 
-            {/* 冲突 / 失败提示：行内一条，不弹模态（弹窗会打断拖动后的下一次操作）。 */}
-            {model.error ? (
-                <div className="pointer-events-none absolute inset-x-2 bottom-3 z-30 rounded bg-qt-window px-2 py-1 text-qt-xs text-qt-danger-text">
-                    {model.error}
-                </div>
-            ) : null}
-            {!model.error && model.notice ? (
-                <div className="pointer-events-none absolute inset-x-2 bottom-3 z-30 rounded bg-qt-window px-2 py-1 text-qt-xs text-qt-text-muted">
-                    {model.notice}
-                </div>
-            ) : null}
+            {/*
+             * 冲突 / 失败 / 提示**不在这里**：它们是工具条右簇的状态片
+             * （见 MidiEditorToolbar 的 error/notice 片）。
+             *
+             * 【为什么从画布底部的浮层搬走】那块浮层压在力度行上，恰好盖住用户
+             * 刚拖完的柱子；而且它与工具条上"正在保存 / 只读"的片子是两套提示语言。
+             * 状态片不遮挡任何内容，也不需要额外的定位逻辑。
+             */}
 
             <MidiEditorMenu
                 menu={model.menu}
@@ -115,7 +112,7 @@ export function MidiEditorPanel({ panelProps = {} }: Props) {
                     model.setMenu(null);
                 }}
                 onClose={() => model.setMenu(null)}
-                ariaLabel={t("midi_editor_empty")}
+                ariaLabel={t("midi_editor_menu")}
             />
 
             <MidiNoteInspectorDialog model={model} />

@@ -1,0 +1,199 @@
+// @vitest-environment jsdom
+/**
+ * 工具条的结构契约（组件级）。
+ *
+ * 【为什么是组件测试而不是快照】这里钉的是**用户能点到什么**：三枚传输键、三枚工具、
+ * 网格、控制器行、读数、试听、试听通道 —— 以及**没有「⋯」**。快照会把"少了一个按钮"
+ * 记成一次可接受的 diff；这里每一条都是显式断言。
+ *
+ * 【为什么 tier 恒为 0】jsdom 没有排版引擎，行宽恒为 0，useToolbarOverflowTier
+ * 会保留上一次的层级（= 0）。让位算术由 midiToolbarBudget.test.ts 与浏览器门禁
+ * 覆盖；这里只保证"第 0 级该有的东西一个不少、不该有的一个没有"。
+ */
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+
+import { enUS } from "../../../i18n/en-US";
+import { I18nProvider } from "../../../i18n/I18nProvider";
+import { AppThemeProvider } from "../../../theme/AppThemeProvider";
+import { MidiEditorToolbar } from "./MidiEditorToolbar";
+import { TRANSPORT_ACTION_EVENT, type TransportActionDetail } from "./midiTransport";
+import type { MidiEditorModel } from "./useMidiEditorModel";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+class ResizeObserverStub {
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+}
+(globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= ResizeObserverStub;
+
+/** 工具条真正读到的模型字段。 */
+function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
+    const base = {
+        t: (key: keyof typeof enUS) => enUS[key],
+        tVars: (key: keyof typeof enUS, vars: Record<string, string | number>) => {
+            const template = String(enUS[key]);
+            return template.replace(/\{(\w+)\}/g, (_match, name: string) =>
+                String(vars[name] ?? ""),
+            );
+        },
+        tool: "select",
+        runCommand: vi.fn(),
+        grid: "1/16",
+        lane: "velocity",
+        setLane: vi.fn(),
+        expressionKind: "pitch_bend",
+        expressionController: 1,
+        expressionChannel: null,
+        setExpressionKind: vi.fn(),
+        setExpressionController: vi.fn(),
+        setExpressionChannel: vi.fn(),
+        canWrite: true,
+        busy: false,
+        error: "",
+        notice: "",
+        snapshot: { role: "midi_take" },
+        preview: {
+            enabled: true,
+            gainDb: -12,
+            timbre: "soft_sine",
+            polyphony: 32,
+            channels: 0xffff,
+        },
+        patchPreview: vi.fn(),
+        isPlaying: false,
+        locateClipStart: vi.fn(),
+        selectedCount: 0,
+        noteCount: 8,
+    };
+    return { ...base, ...overrides } as unknown as MidiEditorModel;
+}
+
+let host: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+    localStorage.setItem("hifishifter.locale", "en-US");
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+});
+
+afterEach(async () => {
+    await act(async () => root.unmount());
+    document.body.innerHTML = "";
+});
+
+async function mount(model: MidiEditorModel) {
+    await act(async () => {
+        root.render(
+            <AppThemeProvider>
+                <I18nProvider>
+                    <MidiEditorToolbar model={model} />
+                </I18nProvider>
+            </AppThemeProvider>,
+        );
+    });
+}
+
+function byLabel(label: string): HTMLButtonElement | null {
+    return host.querySelector<HTMLButtonElement>('button[aria-label="' + label + '"]');
+}
+
+test("传输 / 工具 / 网格 / 控制器行 / 试听 / 试听通道 全部在场", async () => {
+    await mount(makeModel());
+    expect(byLabel(enUS.midi_transport_locate)).not.toBeNull();
+    expect(byLabel(enUS.midi_transport_play)).not.toBeNull();
+    expect(byLabel(enUS.midi_transport_stop)).not.toBeNull();
+    expect(host.querySelector('[data-hs-tool="select"]')).not.toBeNull();
+    expect(host.querySelector('[data-hs-tool="draw"]')).not.toBeNull();
+    expect(host.querySelector('[data-hs-tool="erase"]')).not.toBeNull();
+    expect(host.querySelector('[data-toolbar-control="midiGrid"]')).not.toBeNull();
+    expect(host.querySelector('[data-toolbar-control="midiLane"]')).not.toBeNull();
+    expect(host.querySelector('[data-toolbar-control="midiPreview"]')).not.toBeNull();
+    expect(host.querySelector('[data-toolbar-control="midiChannelFilter"]')).not.toBeNull();
+    // 读数：没有选区时给音符数。
+    expect(host.textContent ?? "").toContain("8 notes");
+});
+
+test("没有「⋯」这样的兜底菜单按钮", async () => {
+    await mount(makeModel());
+    const labels = Array.from(host.querySelectorAll("button")).map(
+        (node) => node.getAttribute("aria-label") ?? "",
+    );
+    expect(labels).not.toContain("More commands");
+    expect(labels.some((label) => label.includes("⋯"))).toBe(false);
+});
+
+test("播放键只发动作事件，不自己 dispatch 播放", async () => {
+    await mount(makeModel());
+    const seen: TransportActionDetail[] = [];
+    const listener = (event: Event) => {
+        seen.push((event as CustomEvent<TransportActionDetail>).detail);
+    };
+    window.addEventListener(TRANSPORT_ACTION_EVENT, listener);
+    await act(async () => {
+        byLabel(enUS.midi_transport_play)!.click();
+    });
+    window.removeEventListener(TRANSPORT_ACTION_EVENT, listener);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.action).toBe("playback.toggle");
+    // 合成按键必须一眼看得出不是键盘按的。
+    expect(seen[0]?.stroke?.code).toBe("__editor__");
+});
+
+test("停止键发 playback.stop，定位键调 locateClipStart", async () => {
+    const model = makeModel();
+    await mount(model);
+    const seen: TransportActionDetail[] = [];
+    const listener = (event: Event) => {
+        seen.push((event as CustomEvent<TransportActionDetail>).detail);
+    };
+    window.addEventListener(TRANSPORT_ACTION_EVENT, listener);
+    await act(async () => {
+        byLabel(enUS.midi_transport_stop)!.click();
+    });
+    window.removeEventListener(TRANSPORT_ACTION_EVENT, listener);
+    expect(seen[0]?.action).toBe("playback.stop");
+
+    await act(async () => {
+        byLabel(enUS.midi_transport_locate)!.click();
+    });
+    expect(model.locateClipStart).toHaveBeenCalledTimes(1);
+});
+
+test("只读形态：绘制与擦除禁用、选择仍可用、出现只读片", async () => {
+    await mount(makeModel({ canWrite: false }));
+    const select = host.querySelector<HTMLButtonElement>('[data-hs-tool="select"]')!;
+    const draw = host.querySelector<HTMLButtonElement>('[data-hs-tool="draw"]')!;
+    const erase = host.querySelector<HTMLButtonElement>('[data-hs-tool="erase"]')!;
+    expect(select.disabled).toBe(false);
+    expect(draw.disabled).toBe(true);
+    expect(erase.disabled).toBe(true);
+    expect(host.textContent ?? "").toContain(enUS.midi_readonly_host);
+});
+
+test("有选区时读数是「已选 x / y」", async () => {
+    await mount(makeModel({ selectedCount: 3 }));
+    expect(host.textContent ?? "").toContain("3 of 8 selected");
+});
+
+test("试听关闭时按钮不再处于激活态", async () => {
+    await mount(
+        makeModel({
+            preview: {
+                enabled: false,
+                gainDb: -12,
+                timbre: "soft_sine",
+                polyphony: 32,
+                channels: 0xffff,
+            },
+        }),
+    );
+    const button = byLabel(enUS.midi_preview_off);
+    expect(button).not.toBeNull();
+    expect(button!.getAttribute("aria-pressed")).toBeNull();
+});

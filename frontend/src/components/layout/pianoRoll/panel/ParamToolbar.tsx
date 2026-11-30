@@ -21,6 +21,7 @@ import {
 import { TimelineDisplaySettingsDialog } from "../../TimelineDisplaySettingsDialog";
 import { wholeDevicePxLength } from "../../../../utils/devicePixelLine";
 import { AppIconButton } from "../../../../ui";
+import { EDITOR_TOOLBAR_CLASS } from "../../shared/editorToolbar";
 import { ToolbarSlot } from "./toolbarParts";
 import { ParamButtons } from "./ParamButtons";
 import { DrawToolMenu } from "./DrawToolMenu";
@@ -154,7 +155,7 @@ export function ParamToolbar({ m }: Props) {
         <Flex
             align="center"
             justify="between"
-            className="h-qt-bar-main bg-qt-base border-b border-qt-border px-2 shrink-0 overflow-hidden whitespace-nowrap"
+            className={EDITOR_TOOLBAR_CLASS}
             ref={toolbarRowRef}
             /* 当前隐藏层级（0 = 全部显示）：观测与调试出口，见 toolbarOverflow.ts。 */
             data-toolbar-tier={toolbarTier}
