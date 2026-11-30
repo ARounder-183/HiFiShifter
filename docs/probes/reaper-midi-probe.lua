@@ -13,9 +13,19 @@
 -- 【它会动工程】建议在**新建的空工程**里跑；脚本结束时不会自动删除测试轨道
 -- （保留现场，方便你手动检查内置 MIDI 编辑器里的音符位置）。
 
+-- 【怎么拿到自己的路径】两种跑法都要能定位日志：
+--   1. Actions → Load ReaScript：`get_action_context()` 给出脚本路径；
+--   2. `__startup.lua` 里的 `dofile()`：那里**没有** action context，只能从
+--      `debug.getinfo` 的 chunk source 反推。只认第一种会让"自动化跑一遍"在
+--      第一行就崩（`attempt to index a nil value`），而那正是本轮要修的可重复性。
 local script_path = ({ reaper.get_action_context() })[2]
+if not script_path or script_path == "" then
+    local source = debug.getinfo(1, "S").source or ""
+    script_path = source:gsub("^@", "")
+end
 local script_dir = script_path:match("^(.*[\\/])") or ""
-local log_path = script_dir .. "reaper-midi-probe.log"
+-- `HFS_PROBE_LOG` 让自动化把日志写到固定位置（默认与脚本同目录）。
+local log_path = _G.HFS_PROBE_LOG or (script_dir .. "reaper-midi-probe.log")
 local log_file = io.open(log_path, "w")
 
 local failures = 0
