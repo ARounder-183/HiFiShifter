@@ -21,9 +21,17 @@ use crate::midi_import::{self, MidiTrackInfo};
 use crate::state::{HistoryOp, PitchAnalysisAlgo, TimelineState, Track};
 
 fn midi_log(message: impl AsRef<str>) {
-    // 沿用 App 侧既有的 tag 与级别：这条链路的信息量集中在失败原因上，
-    // 默认级别就要看得见，否则用户报障时无从下手。
+    // 失败/拒绝：必须默认可见（用户报障时第一现场就是这一行）。
     log::error!("[midi_import] {}", message.as_ref());
+}
+
+/// 成功路径的读数：**不是错误**。
+///
+/// 【为什么要分开】整条链路的日志此前共用一个 `log::error!`，于是"导入成功、写了
+/// 1234 帧"在日志里也是一条红色 ERROR —— 用户按颜色判断"是不是出错了"，得到的
+/// 答案是"每次都出错"。成功是叙事，失败才是告警。
+fn midi_success(message: impl AsRef<str>) {
+    log::debug!("[midi_import] {}", message.as_ref());
 }
 
 /// 剪贴板 MIDI 载荷的内存缓存上限（条）。
@@ -574,7 +582,7 @@ pub fn import_midi_to_pitch(
 
     if touched > 0 {
         entry.pitch_edit_user_modified = true;
-        midi_log(format!(
+        midi_success(format!(
             "import_midi_to_pitch: success frames_touched={} notes_imported={}",
             touched,
             notes.len()

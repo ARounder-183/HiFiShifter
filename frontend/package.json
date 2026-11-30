@@ -17,7 +17,8 @@
         "preview": "vite preview",
         "build:sdk": "tsc -p tsconfig.sdk.json",
         "build:installer-strings": "node ../scripts/release/build-installer-strings.mjs",
-        "check:bundle": "node scripts/check-bundle-size.mjs"
+        "check:bundle": "node scripts/check-bundle-size.mjs",
+        "verify:reaper-midi": "node ../scripts/checks/verify-reaper-midi-probe.mjs"
     },
     "engines": {
         "node": ">=22.12"

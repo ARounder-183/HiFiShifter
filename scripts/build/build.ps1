@@ -26,6 +26,11 @@ param(
     # CI build-only: skip the plugin black-box self-checks (the CLAP one runs cargo test ABI oracle).
     [switch]$SkipVerify,
     [ValidateSet('Debug', 'Release')][string]$Configuration = 'Release',
+    # Install the freshly built VST3 bundle into the machine-wide VST3 folder (see Install-Vst3Bundle).
+    # [Why it lives in the build script] "I installed the new build but the DAW still behaves like the
+    # old one" is a recurring report; the only proof is the log header's git description, and the only
+    # way to make that proof true is to copy *these* bytes over the installed bundle and compare hashes.
+    [switch]$Install,
     # Offline / controlled environments can point at an already downloaded WebView2 bootstrapper (see Get-WebView2Bootstrapper).
     [string]$WebView2Bootstrapper = ''
 )
@@ -230,6 +235,48 @@ if ($Target -eq 'All' -or $Target -eq 'Plugin' -or $Target -eq 'Clap') {
     Assert-Ok 'plugin engine and CLAP module build'
 }
 
+
+# ── Install into the machine-wide VST3 folder ───────────────────────────────
+#
+# [Why hash both sides] Copying is not installing: a locked bundle (DAW still running) fails
+# halfway, and a stale bundle left in place looks exactly like a successful install. Comparing
+# the SHA256 of the engine DLL on both sides turns "I think it installed" into a fact.
+function Install-Vst3Bundle([string]$Bundle) {
+    $programFiles = $env:ProgramW6432
+    if (!$programFiles) { $programFiles = $env:ProgramFiles }
+    if (!$programFiles) { throw 'Cannot resolve Program Files; pass an explicit VST3 path.' }
+    $vst3Root = Join-Path $programFiles 'Common Files\VST3'
+    $target = Join-Path $vst3Root 'HiFiShifter.vst3'
+    if (!(Test-Path -LiteralPath $vst3Root)) { throw "VST3 folder not found: $vst3Root" }
+
+    # [Why refuse instead of overwriting] A running DAW holds the engine DLL open; the copy would
+    # fail halfway and leave a bundle with mixed versions. Refusing keeps the previous install whole.
+    $engine = Join-Path $target 'Contents\x86_64-win\HiFiShifterEngine.dll'
+    if (Test-Path -LiteralPath $engine) {
+        try {
+            $stream = [IO.File]::Open($engine, 'Open', 'ReadWrite', 'None')
+            $stream.Close()
+        } catch {
+            throw "The installed plug-in is in use (close every DAW first): $engine"
+        }
+    }
+
+    if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+    Copy-Item -LiteralPath $Bundle -Destination $target -Recurse
+
+    $source = Join-Path $Bundle 'Contents\x86_64-win\HiFiShifterEngine.dll'
+    $installed = Join-Path $target 'Contents\x86_64-win\HiFiShifterEngine.dll'
+    $sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+    $installedHash = (Get-FileHash -LiteralPath $installed -Algorithm SHA256).Hash
+    if ($sourceHash -ne $installedHash) {
+        throw "Installed bundle does not match the build: $sourceHash vs $installedHash"
+    }
+    $describe = (& git describe --always --dirty 2>$null)
+    Write-Host "Installed VST3: $target" -ForegroundColor Green
+    Write-Host "  build:  $describe" -ForegroundColor Green
+    Write-Host "  sha256: $installedHash" -ForegroundColor Green
+}
+
 # ── VST3 ────────────────────────────────────────────────────────────────────
 if ($Target -eq 'All' -or $Target -eq 'Plugin') {
     $bundle = Join-Path $dist 'HiFiShifter.vst3'
@@ -281,6 +328,8 @@ if ($Target -eq 'All' -or $Target -eq 'Plugin') {
     # Compiling successfully is not the same as being loadable by a host. Local builds run a
     # black-box gate by default; CI build-only runs skip it.
     if (!$SkipVerify) { & .\scripts\vst3\windows\verify.ps1 -BundleDirectory $bundle }
+
+    if ($Install) { Install-Vst3Bundle -Bundle $bundle }
 }
 
 if ($Configuration -eq 'Debug') {

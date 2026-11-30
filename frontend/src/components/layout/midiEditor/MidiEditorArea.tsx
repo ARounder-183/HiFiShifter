@@ -110,6 +110,9 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
         () => ({
             getAxis: () => {
                 const frame = kernel.read();
+                // dev 帧日志：记录网格**这一帧实际用的**偏移，供浏览器门禁断言
+                // "gridScrollLeft === live.scrollLeft"（见 MidiViewportKernel.frameLog）。
+                kernel.recordGridOffset(frame.scrollLeftPx);
                 return {
                     pxPerSec: frame.pxPerSec,
                     scrollLeftPx: frame.scrollLeftPx,
