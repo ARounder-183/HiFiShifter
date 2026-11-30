@@ -141,6 +141,16 @@ struct Binding {
     origin: Option<RouteOrigin>,
     /// 兜底失败的原因；只写一次（`ui_tick` 每 20 ms 跑一次）。
     failure: Option<String>,
+    /// 这条链路**曾经**绑定成功过（`clear()` 不清它）。
+    ///
+    /// 【为什么必须记住】"还没连上"与"连上之后断开了"在旧实现里是同一句话
+    /// （"FX editor not connected to its processor yet"），而前端对它们的处置**相反**：
+    /// 前者是启动窗口里的正常中间态，必须继续等；后者意味着这一轮会话已经结束
+    /// （处理器被销毁 / 宿主换了组件），再问一万次也一样。现场
+    /// （REAPER 7.8.5，2026-12-01 01:41:12）会话最后一条日志正是这句 —— 关闭之后
+    /// 还在轮询。有了这一位，断开之后的同一个问题答的是
+    /// `FX processor closed`（终态码 2），前端据此停止轮询。
+    ever_bound: bool,
 }
 const IID_COMPONENT_HANDLER2: [u32; 4] = [0xF040B4B3, 0xA36045EC, 0xABCDC045, 0xB4D5A2CC];
 #[repr(C)]
@@ -269,6 +279,7 @@ impl EditorLink {
         binding.token = Some(token.to_owned());
         binding.origin = Some(RouteOrigin::HostHandshake);
         binding.failure = None;
+        binding.ever_bound = true;
         Ok(())
     }
     pub fn clear(&self) {
@@ -279,13 +290,17 @@ impl EditorLink {
     }
     /// 每次请求重新验证租约，杜绝组件已销毁但editor旧weak仍可升级的情况。
     pub fn owner(&self) -> Result<Arc<ExtensionOwner>, String> {
-        let token = self
-            .binding
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .token
-            .clone()
-            .ok_or("FX editor not connected to its processor yet")?;
+        let token = {
+            let binding = self.binding.lock().unwrap_or_else(|e| e.into_inner());
+            match binding.token.clone() {
+                Some(token) => token,
+                // 绑过又没了 ⇒ 处理器已经断开：这是终态，不是"还没连上"。
+                None if binding.ever_bound => {
+                    return Err(crate::editor::errors::FX_PROCESSOR_CLOSED.error())
+                }
+                None => return Err("FX editor not connected to its processor yet".into()),
+            }
+        };
         routes()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -300,10 +315,13 @@ impl EditorLink {
         document: &Arc<crate::render::document::DocumentSession>,
     ) -> Result<u64, String> {
         let binding = self.binding.lock().unwrap_or_else(|e| e.into_inner());
-        let token = binding
-            .token
-            .as_ref()
-            .ok_or("FX editor not connected to its processor yet")?;
+        let token = binding.token.as_ref().ok_or_else(|| {
+            if binding.ever_bound {
+                crate::editor::errors::FX_PROCESSOR_CLOSED.error()
+            } else {
+                "FX editor not connected to its processor yet".to_owned()
+            }
+        })?;
         let owner = routes()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -340,6 +358,7 @@ impl EditorLink {
             binding.token = Some(lease.token().to_owned());
             binding.origin = Some(RouteOrigin::Direct);
             binding.failure = None;
+            binding.ever_bound = true;
         }
         *link.lease.lock().unwrap_or_else(|e| e.into_inner()) = Some(lease);
         // 【为什么直连链路也要登记心跳】`live_links()` 是"宿主主线程上要做的收尾工作"
@@ -367,6 +386,8 @@ impl EditorLink {
             (Some(_), Some(RouteOrigin::SoleOwnerFallback)) => RouteState::Fallback,
             (Some(_), _) => RouteState::Bound,
             (None, _) if binding.failure.is_some() => RouteState::Unbound,
+            // 绑过又没了：处理器已经断开。它不是"还在等握手"，界面不该再转圈。
+            (None, _) if binding.ever_bound => RouteState::Unbound,
             (None, _) => RouteState::WaitingHost,
         }
     }
@@ -398,6 +419,7 @@ impl EditorLink {
         binding.token = Some(token.to_owned());
         binding.origin = Some(RouteOrigin::SoleOwnerFallback);
         binding.failure = None;
+        binding.ever_bound = true;
     }
 }
 
@@ -531,6 +553,50 @@ mod tests {
         assert!(second.owner().is_err());
         assert!(Arc::ptr_eq(&first.owner().unwrap(), &a));
     }
+    /// **不变量：绑过又断开的链路报终态，而不是"还没连上"。**
+    ///
+    /// 【为什么钉死】这两句话在前端是**相反**的处置：
+    /// - "FX editor not connected to its processor yet" = 启动窗口里的正常中间态，继续等；
+    /// - "FX processor closed" = 终态（协议码 2），前端据此**永久停止轮询**。
+    ///
+    /// 现场（REAPER 7.8.5，2026-12-01 01:41:12）会话最后一条日志正是前一句 —— 组件
+    /// 已经销毁，而界面还在每 400 ms 问一次。把两者混为一谈，就是那个"终态错误被答
+    /// 19,056 次"的缺陷换一种形状回来。
+    #[test]
+    fn a_link_that_was_bound_reports_the_processor_closed_after_a_disconnect() {
+        let owner = Arc::new(ExtensionOwner::default());
+        let link = EditorLink::for_owner(&owner).unwrap();
+        assert_eq!(link.route_state(), RouteState::Bound);
+        // 断开：宿主销毁了处理器 / 换了组件。
+        link.clear();
+        assert!(!link.is_bound());
+        assert_eq!(
+            link.route_state(),
+            RouteState::Unbound,
+            "绑过又断开不是\"还在等握手\""
+        );
+        let error = link.owner().err().expect("断开之后必须失败");
+        assert_eq!(
+            error,
+            crate::editor::errors::FX_PROCESSOR_CLOSED.error(),
+            "断开之后必须答终态，前端才会停止轮询"
+        );
+        assert_eq!(
+            crate::editor::errors::classify_error(&error),
+            "terminal"
+        );
+    }
+
+    /// 从未绑定过的链路仍然答"还没连上"（可重试）。
+    #[test]
+    fn a_link_that_never_bound_stays_transient() {
+        let link = EditorLink::default();
+        assert_eq!(link.route_state(), RouteState::WaitingHost);
+        let error = link.owner().err().expect("从未绑定也必须失败");
+        assert_eq!(error, "FX editor not connected to its processor yet");
+        assert_eq!(crate::editor::errors::classify_error(&error), "transient");
+    }
+
     /// **不变量：CLAP 的直连链路必须进心跳表。**
     ///
     /// 【为什么钉死】`live_links()` 是宿主主线程收尾工作（私有状态通知、宿主 Undo 收口、

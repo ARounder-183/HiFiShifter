@@ -1631,12 +1631,29 @@ impl<P: PluginModel> ControllerDelegate for ControllerAdapter<P> {
         content_type: ARAContentType,
     ) -> ARAContentGrade {
         // 【本地补丁 11】0 = 最低等级（未分析）。宿主可能等它升到"最终"才继续。
+        //
+        // 【本地补丁 12】把内容类型翻译成名字，并说明 0 的**含义**。现场日志里
+        // `getAudioSourceContentGrade(type=20) -> 0` 出现过 6 次，而 20 是
+        // `kARAContentTypeTempoEntries`（速度条目）。本工厂没有广告任何可分析内容，
+        // 所以 0 是**正确答案**：速度映射归宿主，插件不生产它。原日志既没有名字也
+        // 没有结论，读起来像"某个内容不可用"，把三轮排查引向 ARA 内容通路。
         let grade = self.audio_source_object(reference).map_or(0, |object| {
             self.capabilities
                 .content_grade(object, content_type)
                 .as_raw()
         });
-        log::info!("[ara] host getAudioSourceContentGrade(type={content_type}) -> {grade}");
+        let advertised = self.factory_analyzable_content.contains(&content_type);
+        log::info!(
+            "[ara] host getAudioSourceContentGrade(type={} {}) -> {} ({})",
+            content_type,
+            content_type_name(content_type),
+            grade,
+            if advertised {
+                "this factory advertises this content; the grade rises when the analysis lands"
+            } else {
+                "this factory does not advertise this content type; the host's own data stays authoritative"
+            }
+        );
         grade
     }
 
@@ -2514,5 +2531,46 @@ mod budget_tests {
         ));
         // 0 = 不限制：永远不到点。
         assert!(!budget_expired(started, None));
+    }
+}
+
+/// ARA 内容类型的可读名字（只用于日志）。
+///
+/// 【为什么不在回调里直接 match 数字】类型值是 ARA 2.0 的 ABI 常量（10 = 音符、
+/// 20 = 速度条目、21 = 拍号、31 = 静态调音、42 = 调号、45 = 和弦）；日志里写数字
+/// 等于要求读日志的人先去翻头文件。未知类型原样报数字 —— 新宿主可能请求我们
+/// 没见过的东西，那时"它是什么"正是最需要的信息。
+fn content_type_name(content_type: i32) -> &'static str {
+    match content_type {
+        10 => "notes",
+        20 => "tempo entries",
+        21 => "bar signatures",
+        31 => "static tuning",
+        42 => "key signatures",
+        45 => "sheet chords",
+        _ => "unknown content type",
+    }
+}
+
+#[cfg(test)]
+mod content_type_name_tests {
+    use super::content_type_name;
+
+    /// **内容类型的名字表必须覆盖 ARA 2.0 的六个常量。**
+    ///
+    /// 【为什么钉死】`getAudioSourceContentGrade(type=20) -> 0` 在真机日志里出现过
+    /// 6 次，而 20 是 `kARAContentTypeTempoEntries`。没有名字时，0 读起来像
+    /// "某个内容不可用"，把排查引向 ARA 内容通路 —— 而正确答案是"本工厂不生产
+    /// 速度条目，速度映射归宿主"。
+    #[test]
+    fn the_ara_content_types_have_readable_names() {
+        assert_eq!(content_type_name(10), "notes");
+        assert_eq!(content_type_name(20), "tempo entries");
+        assert_eq!(content_type_name(21), "bar signatures");
+        assert_eq!(content_type_name(31), "static tuning");
+        assert_eq!(content_type_name(42), "key signatures");
+        assert_eq!(content_type_name(45), "sheet chords");
+        // 未知类型必须原样说明，而不是冒充已知类型。
+        assert_eq!(content_type_name(999), "unknown content type");
     }
 }

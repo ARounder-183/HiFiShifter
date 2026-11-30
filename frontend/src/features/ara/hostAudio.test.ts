@@ -183,6 +183,11 @@ describe("hostMediaState", () => {
         expect(hostMediaState({ sourcePath: undefined, hostMedia: "unavailable" })).toBe(
             "unavailable",
         );
+        // 【为什么 midi_ready 必须原样透传】它回答的是"内容就绪、但音频通路不适用"。
+        // 把它折成 ready 会让"逐 clip 取波形"那条路径去要一份不存在的 PCM。
+        expect(hostMediaState({ sourcePath: undefined, hostMedia: "midi_ready" })).toBe(
+            "midi_ready",
+        );
     });
 
     test("未知分类名不被当成已知状态", () => {
@@ -199,8 +204,8 @@ describe("hostMediaState", () => {
         expect(hostMediaState({ sourcePath: "C:/a.wav" })).toBe("ready");
         // 没有源、也没有分类 ⇒ 在途（不是"宿主不会给"）。
         expect(hostMediaState({ sourcePath: undefined })).toBe("pending");
-        // MIDI 片段有内容可画，不是占位。
-        expect(hostMediaState({ sourcePath: undefined, midiNoteCount: 3 })).toBe("ready");
+        // MIDI 片段有内容可画，不是占位；它是 midi_ready，不是 audio ready。
+        expect(hostMediaState({ sourcePath: undefined, midiNoteCount: 3 })).toBe("midi_ready");
     });
 
     test("MIDI 内容永远不是「等宿主音频」——哪怕后端仍报 pending", () => {
@@ -214,14 +219,14 @@ describe("hostMediaState", () => {
                 midiTakeNoteCount: 4,
                 hostMedia: "pending",
             }),
-        ).toBe("ready");
+        ).toBe("midi_ready");
         // 空 MIDI Take（0 个音符）同样不是占位：它仍然是 MIDI 内容。
         expect(
             hostMediaState({ sourcePath: undefined, midiRole: "midi_take", hostMedia: "pending" }),
-        ).toBe("ready");
+        ).toBe("midi_ready");
         // 音高参考块同理。
         expect(hostMediaState({ sourcePath: undefined, midiRole: "pitch_reference" })).toBe(
-            "ready",
+            "midi_ready",
         );
     });
 });

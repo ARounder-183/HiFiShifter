@@ -1653,11 +1653,42 @@ fn a_live_document_does_not_block_rebinding_to_another_document() {
 /// 【为什么这条是"每隔一小会儿一个静音断点"的一半】**宿主不会等我们的后台队列**：
 /// 实例建好之后 REAPER 立刻按 region 一块块渲染（实测 21 个块 ≈225 ms 里我们还没有
 /// 快照，于是逐样本写零，而宿主把那些零烘进自己的 ARA 缓存）。所以第一份快照必须在
+/// **首快照预算的三条边界。**
+///
+/// 【为什么钉死】`HFS_FIRST_SNAPSHOT_MS` 是"这台机器等多久"的唯一旋钮，而它的三个
+/// 边界各自会以不同方式坏掉：
+/// - `0` 必须等于"只排队"（否则用户以为关掉了等待，其实还是卡 250 ms）；
+/// - 非法值必须回退默认（否则一次手误让首块永远等不到）；
+/// - 上限 4 s 必须生效（它是宿主消息泵的时间，没有上限就不是调参）。
+#[test]
+fn the_first_snapshot_budget_is_configurable_and_bounded() {
+    let default = ExtensionOwner::FIRST_SNAPSHOT_BUDGET;
+    assert_eq!(ExtensionOwner::first_snapshot_wait_from(None), default);
+    assert_eq!(
+        ExtensionOwner::first_snapshot_wait_from(Some("0")),
+        std::time::Duration::ZERO
+    );
+    assert_eq!(
+        ExtensionOwner::first_snapshot_wait_from(Some(" 900 ")),
+        std::time::Duration::from_millis(900)
+    );
+    assert_eq!(
+        ExtensionOwner::first_snapshot_wait_from(Some("60000")),
+        std::time::Duration::from_millis(4_000),
+        "上限必须生效：这是宿主消息泵的时间"
+    );
+    assert_eq!(
+        ExtensionOwner::first_snapshot_wait_from(Some("nonsense")),
+        default,
+        "非法值必须回退默认，而不是变成 0"
+    );
+}
 /// 宿主问第一块之前就发布 —— 这也意味着"什么时候可以同步发布"必须判准：源 PCM 由
 /// 宿主异步授权，素材没到时同步渲染必然 `MissingSource`，白烧掉那次机会。
 ///
 /// 本用例钉的就是这个前提：没有 PCM 时不许认为"可以算了"，PCM 到手之后必须是。
 #[test]
+
 fn the_inline_first_snapshot_sees_the_host_pcm_and_publishes() {
     let (model, owner, _identity) = crate::editor::session::tests::fixture();
     let document = model.session();

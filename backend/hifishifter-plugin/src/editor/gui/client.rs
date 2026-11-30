@@ -1953,7 +1953,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
         // 是纳秒级，且永不跨 `post_message`。
         if let Ok(owner) = link.owner() {
             if let Some(editor) = owner.existing_editor_session() {
-                let clips = editor.ui_clips();
+                let clips = editor.ui_index().clips.clone();
                 let rows = clips
                     .iter()
                     .filter(|clip| clip.track_id == track)
@@ -1981,7 +1981,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
         if let Ok(owner) = link.owner() {
             // 【同 `close_track_gaps`：这里也不许取时间线锁】见那里的说明。
             if let Some(editor) = owner.existing_editor_session() {
-                let clips = editor.ui_clips();
+                let clips = editor.ui_index().clips.clone();
                 let active = clips
                     .iter()
                     .find(|clip| clip.id == clip_id)
@@ -2293,15 +2293,21 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 let patch: hifishifter_kernel::midi_edit::MidiEditPatch =
                     serde_json::from_value(request["args"]["patch"].clone())
                         .map_err(|error| format!("invalid_patch: {error}"))?;
+                // 【为什么不取时间线锁】这里是 WebView2 的消息回调 —— **宿主 UI 线程**。
+                // 见 `close_track_gaps` 的同一条说明：那把锁会被会话 actor 在整份投影
+                // 期间持有，宿主线程排在其后就不再泵消息，而 actor 的投递又需要它泵。
                 let base_role = {
-                    let tl=editor.timeline.lock_or_recover();
-                    let clip=tl.clips.iter().find(|clip|clip.id==clip_id).ok_or("clip_not_found")?;
-                    if let Some(wanted)=take_id {
-                        if clip.active_take_id.as_deref()!=Some(wanted) {
+                    let index = editor.ui_index();
+                    let clip = index.clip(clip_id).ok_or("clip_not_found")?;
+                    if let Some(wanted) = take_id {
+                        if clip.active_take_id.as_deref() != Some(wanted) {
                             return Err("MIDI editing is limited to the active take of a host item".into());
                         }
                     }
-                    clip.active_take().midi_take.as_ref().map(|data|(data.role,data.preview))
+                    match (clip.midi_role, clip.midi_preview) {
+                        (Some(role), Some(preview)) => Some((role, preview)),
+                        _ => None,
+                    }
                 };
                 let bare=clip_id.strip_prefix(&editor.namespace).unwrap_or(clip_id);
                 let target=owner.host_edit_target(bare)?;
@@ -2349,8 +2355,8 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 let host=owner.project_history_host().ok_or("host project history missing")?;
                 if host.capabilities_for(host.placement()).midi_create != true {return Err("host MIDI item creation is unavailable".into());}
                 let requested_track=request["args"]["trackId"].as_str().map(str::to_owned).or_else(||{
-                    let tl=editor.timeline.lock_or_recover();
-                    tl.selected_track_id.clone()
+                    // 宿主线程：只读已发布的索引，不取时间线锁（见 `close_track_gaps`）。
+                    editor.ui_index().selected_track_id.clone()
                 });
                 let track_id=match requested_track{Some(id)=>editor.host_track_id(&id)?,None=>return Err("MIDI target track missing".into())};
                 let start_sec=request["args"]["startSec"].as_f64().unwrap_or(0.0);
@@ -2418,7 +2424,8 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 let clip_id=request["args"]["clipId"].as_str().ok_or("clipId missing")?;
                 let midi_path=request["args"]["midiPath"].as_str().unwrap_or_default();
                 let clipboard_guid=request["args"]["clipboardGuid"].as_str().unwrap_or_default();
-                let fallback_bpm={let tl=editor.timeline.lock_or_recover();tl.bpm};
+                // 宿主线程：BPM 从已发布索引读（见 `close_track_gaps`）。
+                let fallback_bpm=editor.ui_index().bpm;
                 let parsed=if !midi_path.is_empty() {
                     hifishifter_kernel::midi_import::parse_midi_file(std::path::Path::new(midi_path),Some(fallback_bpm))?
                 } else if !clipboard_guid.is_empty() {
@@ -2471,8 +2478,8 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 // inventory"。换算收敛到 `EditorSession::host_track_id`（音频导入走的
                 // 同一条），未指定时退回当前选中轨。
                 let requested_track=request["args"]["trackId"].as_str().map(str::to_owned).or_else(||{
-                    let tl=editor.timeline.lock_or_recover();
-                    tl.selected_track_id.clone()
+                    // 宿主线程：只读已发布的索引，不取时间线锁（见 `close_track_gaps`）。
+                    editor.ui_index().selected_track_id.clone()
                 });
                 let track_id=match requested_track{
                     Some(id)=>editor.host_track_id(&id)?,
@@ -2481,7 +2488,8 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 let start_sec=request["args"]["startSec"].as_f64().unwrap_or(0.0);
                 let multi=request["args"]["multiTrackMerge"].as_bool().unwrap_or(true);
                 let close_gap=request["args"]["closeLeadingGap"].as_bool().unwrap_or(false);
-                let fallback_bpm={let tl=editor.timeline.lock_or_recover();tl.bpm};
+                // 宿主线程：BPM 从已发布索引读（见 `close_track_gaps`）。
+                let fallback_bpm=editor.ui_index().bpm;
                 let parsed=if !midi_path.is_empty() {
                     hifishifter_kernel::midi_import::parse_midi_file(
                         std::path::Path::new(midi_path), Some(fallback_bpm)

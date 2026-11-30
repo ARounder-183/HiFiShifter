@@ -687,6 +687,38 @@ pub(crate) struct UiClip {
     pub(crate) start_sec: f64,
     pub(crate) length_sec: f64,
     pub(crate) active_take_id: Option<String>,
+    /// 活动 take 的 MIDI 角色；`None` = 这条片段没有 MIDI 内容。
+    ///
+    /// 【为什么进这份索引】`edit_midi_take` 在宿主线程上要回答"这条 clip 的 MIDI
+    /// 是什么角色、试听设置是什么"，而它此前为此取 `timeline` 锁 —— 那把锁会被
+    /// 会话 actor 在整份投影期间持有（见 [`UiIndex`]）。角色与试听设置都在发布
+    /// 时已知，没有理由让宿主线程再问一次时间线。
+    pub(crate) midi_role: Option<hifishifter_kernel::midi_take::MidiTakeRole>,
+    /// 活动 take 的 MIDI 试听设置（与 `midi_role` 同源、同一次发布写入）。
+    pub(crate) midi_preview: Option<hifishifter_kernel::midi_take::MidiPreviewSettings>,
+}
+
+/// GUI 线程可读的**整份**只读索引：片段 + 选中轨 + BPM。
+///
+/// 【为什么把三样东西放在一次 `Arc` 交换里】它们都来自同一份已发布的时间线，
+/// 而宿主线程上的命令（`close_track_gaps` / `rename_clip_take` /
+/// `create_midi_item` / `import_midi_as_host_take` / `replace_midi_host_take` /
+/// `edit_midi_take`）需要其中两三项。分成三个锁就有三个不一致的窗口 ——
+/// "选中的轨"与"这条 clip 在不在"会短暂互相矛盾，而调用方只能猜哪一个是新的。
+/// 一次交换同时给出三者，读方只克隆一个 `Arc`，持有时间是纳秒级。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct UiIndex {
+    pub(crate) clips: Vec<UiClip>,
+    /// 当前选中轨（编辑器命名空间里的 id）。
+    pub(crate) selected_track_id: Option<String>,
+    /// 工程 BPM（MIDI 导入的默认换算依据）。
+    pub(crate) bpm: f64,
+}
+
+impl UiIndex {
+    pub(crate) fn clip(&self, id: &str) -> Option<&UiClip> {
+        self.clips.iter().find(|clip| clip.id == id)
+    }
 }
 
 pub struct EditorSession {
@@ -800,7 +832,7 @@ pub struct EditorSession {
     /// 【为什么是 `Mutex<Arc<Vec<..>>>` 而不是直接给 `timeline` 加锁助手】这里要守的
     /// 不是"不取任何锁"，而是**不等待长临界区**。写方只在发布时构造一次索引，读方
     /// 只克隆一个 `Arc` —— 两个方向的持有时间都是纳秒级，且**永不跨** `post_message`。
-    ui_clips: Mutex<Arc<Vec<UiClip>>>,
+    ui_index: Mutex<Arc<UiIndex>>,
     /// 已经**放弃等待**原线分析的根轨道（见 [`RetryState::classify`] 的上限分支）。
     ///
     /// 【为什么需要这份状态】等待本身是对的（原线是渲染的输入之一），但等待必须**有界**：

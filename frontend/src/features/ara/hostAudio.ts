@@ -168,10 +168,22 @@ export function isAwaitingHostAudio(clip: {
     return !clip.sourcePath;
 }
 
-/** 后端给出的逐 clip 宿主媒体分类；与 `render::editor::workspace` 一一对应。 */
-export const HOST_MEDIA_STATES: ReadonlySet<string> = new Set(["ready", "pending", "unavailable"]);
+/**
+ * 后端给出的逐 clip 宿主媒体分类；与 `render::editor::workspace` 一一对应。
+ *
+ * `midi_ready` 是**内容就绪但音频通路不适用**：MIDI item 在宿主里没有可授权的
+ * PCM，所以"缺 source_path"是它的正常形状。它与 `ready` 在"要不要取波形"上
+ * 结论相反，因此必须是独立的一档 —— 混进 `ready` 会让"8 条 clip 全就绪"
+ * 看起来像 8 条都有音频。
+ */
+export const HOST_MEDIA_STATES: ReadonlySet<string> = new Set([
+    "ready",
+    "midi_ready",
+    "pending",
+    "unavailable",
+]);
 
-export type HostMediaState = "ready" | "pending" | "unavailable";
+export type HostMediaState = "ready" | "midi_ready" | "pending" | "unavailable";
 
 /**
  * 该片段为什么没有（或已有）音频。
@@ -198,9 +210,9 @@ export function hostMediaState(clip: {
     hostMedia?: string | null;
 }): HostMediaState {
     // 【MIDI 内容永远不是"等宿主音频"】MIDI item 在宿主里没有可授权的音频源，
-    // 所以"缺 source_path"是它的正常形状。后端已经按同一判据给 `ready`，这里再
-    // 兜一次：旧载荷 / 竞态里的 `pending` 不该把 MIDI 片段渲染成占位。
-    if (resolveClipContentKind(clip) !== "audio") return "ready";
+    // 所以"缺 source_path"是它的正常形状。后端已经按同一判据给 `midi_ready`，
+    // 这里再兜一次：旧载荷 / 竞态里的 `pending` 不该把 MIDI 片段渲染成占位。
+    if (resolveClipContentKind(clip) !== "audio") return "midi_ready";
     const raw = clip.hostMedia;
     if (typeof raw === "string" && HOST_MEDIA_STATES.has(raw)) {
         return raw as HostMediaState;

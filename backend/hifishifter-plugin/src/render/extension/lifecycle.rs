@@ -14,6 +14,13 @@
 
 use super::*;
 
+/// 离线 pass 首块最多等多久（毫秒）。见 [`ExtensionOwner::await_offline_first_block`]。
+///
+/// 【为什么是 5 s 而不是 15 s】15 s 是整轮离线准备的预算（`OFFLINE_PREPARE_TIMEOUT`），
+/// 而这里等的是"第一个块之前"。实测离线准备在一次正常导出里 0.2–1.5 s 收敛；
+/// 5 s 已经覆盖了一个数量级的余量，再长就只会在不收敛的会话里白等。
+const OFFLINE_FIRST_BLOCK_BUDGET: std::time::Duration = std::time::Duration::from_millis(5_000);
+
 impl ExtensionOwner {
     /// 宿主声明工程采样率（并可选声明离线意图）：两种格式唯一的 setup 序列。
     ///
@@ -112,6 +119,56 @@ impl ExtensionOwner {
         }
     }
 
+    /// 离线 pass 的**首块**：等快照就绪，别把静音烘进产物。
+    ///
+    /// 【为什么这条等待可以存在】它只发生在**离线渲染线程**上（`process_mode == 2`
+    /// / CLAP 的 render 模式）。那条线程不是实时线程、也不泵宿主的消息队列 ——
+    /// 与"宿主回调上不许等"（`host::in_host_call`）是两件不同的事。
+    ///
+    /// 【为什么必须等】`setup_processing` 只**排**一次离线准备就返回（它跑在宿主 UI
+    /// 线程上，等满 15 s 就是一次 `AppHangB1`，见 `prepare_offline_now`）。宿主随后
+    /// 立刻开始渲染，而它的渲染线程比实时快一到两个数量级 —— 第一个块经常落在
+    /// "快照还没发布"的窗口里。此前那一块写零，整份导出从此是静音：现场
+    /// （REAPER 7.8.5，2026-12-01 01:40:39）`Offline preparation failed after
+    /// setupProcessing … offline output will be silent until preparation succeeds`
+    /// 后面紧跟的就是一份全零产物。
+    ///
+    /// 【为什么只等一次】等过一次之后仍不就绪，说明这一轮本来就不收敛（没有文档、
+    /// 宿主模型没到、区域分配还在变）。继续等只会把导出拖死；让后续块照常走
+    /// `RenderOutcome::NotReady` 并留下读数，比无限期挂着诚实。
+    pub(crate) fn await_offline_first_block(&self) {
+        if self
+            .offline_first_block_waited
+            .swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        if !self.renders_playback() || self.snapshots.iter().all(|snapshot| snapshot.is_ready()) {
+            return;
+        }
+        // 【为什么还要这一道】音频线程在极端情况下也可能是宿主同步调进来的（某些宿主
+        // 会在 UI 线程上驱动一次离线预卷）。那种线程上睡满预算是又一次消息泵冻结。
+        if crate::host::in_host_call() {
+            return;
+        }
+        let started = std::time::Instant::now();
+        let deadline = started + OFFLINE_FIRST_BLOCK_BUDGET;
+        while std::time::Instant::now() < deadline {
+            if self.snapshots.iter().all(|snapshot| snapshot.is_ready()) {
+                log::info!(
+                    "[capture] offline first block: snapshots ready after {} ms (waited on the render thread)",
+                    started.elapsed().as_millis()
+                );
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        log::warn!(
+            "[capture] offline first block: snapshots still not ready after {} ms; the rest of this pass renders NotReady",
+            started.elapsed().as_millis()
+        );
+    }
+
     /// 组件进入激活状态（VST3 `setActive(true)` / CLAP `activate`）。
     pub fn component_activated(&self) {
         /*
@@ -145,6 +202,8 @@ impl ExtensionOwner {
     /// `offline_declared` = 宿主在这一阶段声明过离线模式。VST3 的声明点是
     /// `setupProcessing` 的 process_mode，CLAP 是 `clap.render.set`。
     pub fn processing_started(self: &Arc<Self>, offline_declared: bool) {
+        // 每一次处理 pass 都是一次新的机会：离线首块的等待预算按 pass 重置。
+        self.offline_first_block_waited.store(false, Ordering::Release);
         // 恢复挂起的预览：cursor 与 pass 原样接上。
         if self.resume_processing_preview() {
             return;

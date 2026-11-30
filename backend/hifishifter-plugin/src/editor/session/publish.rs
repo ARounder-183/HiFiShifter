@@ -55,24 +55,34 @@ impl EditorSession {
     ///
     /// 【调用点】凡是"时间线内容可能变了"的发布点。多调一次只是重建一份几百字节的
     /// 索引；漏调一次的表现是"关闭间隙算错位 / 改名说不是 active take"。
-    pub(super) fn publish_ui_clips(&self, timeline: &hifishifter_kernel::state::TimelineState) {
+    pub(super) fn publish_ui_index(&self, timeline: &hifishifter_kernel::state::TimelineState) {
         let clips = timeline
             .clips
             .iter()
-            .map(|clip| UiClip {
-                id: clip.id.clone(),
-                track_id: clip.track_id.clone(),
-                start_sec: clip.start_sec,
-                length_sec: clip.length_sec,
-                active_take_id: clip.active_take_id.clone(),
+            .map(|clip| {
+                let midi = clip.active_take().midi_take.as_ref();
+                UiClip {
+                    id: clip.id.clone(),
+                    track_id: clip.track_id.clone(),
+                    start_sec: clip.start_sec,
+                    length_sec: clip.length_sec,
+                    active_take_id: clip.active_take_id.clone(),
+                    midi_role: midi.map(|data| data.role),
+                    midi_preview: midi.map(|data| data.preview),
+                }
             })
             .collect::<Vec<_>>();
-        *self.ui_clips.lock_or_recover() = Arc::new(clips);
+        let index = UiIndex {
+            clips,
+            selected_track_id: timeline.selected_track_id.clone(),
+            bpm: timeline.bpm,
+        };
+        *self.ui_index.lock_or_recover() = Arc::new(index);
     }
 
-    /// GUI 线程可读的片段索引快照（**不会等待投影**）。
-    pub(crate) fn ui_clips(&self) -> Arc<Vec<UiClip>> {
-        self.ui_clips.lock_or_recover().clone()
+    /// GUI 线程可读的整份索引快照（**不会等待投影**）。
+    pub(crate) fn ui_index(&self) -> Arc<UiIndex> {
+        self.ui_index.lock_or_recover().clone()
     }
 
     /// 把文档合成出来的显示数组装进本会话的时间线（**只读**，不提交任何编辑）。
@@ -131,7 +141,7 @@ impl EditorSession {
                 root.hash(&mut audio);
                 params.pitch_assembly_partial.hash(&mut audio);
             }
-            self.publish_ui_clips(&timeline);
+            self.publish_ui_index(&timeline);
             (timeline.clips.len(), audio.finish())
         };
         self.clip_count.store(clip_count as u64, Ordering::Release);
@@ -210,7 +220,7 @@ impl EditorSession {
                 fade_readout = Some(Self::fade_readout(&timeline, &projection));
             }
             self.publish_duration(timeline.project_sec);
-            self.publish_ui_clips(&timeline);
+            self.publish_ui_index(&timeline);
         }
         // 【读数必须在释放时间线之后写】`emit_limited_key` 自己有一把锁，而这里已经
         // 踩过一次「在时间线作用域里再取一把锁」的亏（见 `sync` 的模块文档）。

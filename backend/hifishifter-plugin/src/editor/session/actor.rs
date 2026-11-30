@@ -116,7 +116,7 @@ impl EditorSession {
             revision_bumps_analysis: AtomicU64::new(0),
             last_revision_report: Mutex::new(None),
             clip_count: AtomicU64::new(0),
-            ui_clips: Mutex::new(Arc::new(Vec::new())),
+            ui_index: Mutex::new(Arc::new(UiIndex::default())),
             analysis_abandoned: Mutex::new(std::collections::BTreeSet::new()),
             auto_pitch_write: Mutex::new(AutoPitchWrite::default()),
             suppress_auto_pitch_write: AtomicBool::new(false),

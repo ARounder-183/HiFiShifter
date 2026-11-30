@@ -318,6 +318,12 @@ impl ExtensionOwner {
         precision: i32,
     ) -> RenderOutcome {
         self.begin_process_block(precision);
+        // 【离线首块先等一次快照】见 `await_offline_first_block`：宿主的离线渲染线程
+        // 比实时快一到两个数量级，而离线准备是异步排队的。不等这一下，第一块就是
+        // 静音，而那一块会被烘进整份导出。
+        if block.is_offline() {
+            self.await_offline_first_block();
+        }
         // 【为什么进程流从块里读】`AudioBlock::mode` 就是宿主声明的处理模式
         // （VST3 `process_mode` / CLAP render 模式），两个外壳在翻译缓冲时已经落定；
         // 再让调用方传一次，就是同一事实的第二份来源。未知模式与"没有上下文"一样

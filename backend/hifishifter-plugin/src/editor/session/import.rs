@@ -303,7 +303,7 @@ impl EditorSession {
         }
         self.apply_host_selection(&mut timeline);
         self.publish_duration(timeline.project_sec);
-        self.publish_ui_clips(&timeline);
+        self.publish_ui_index(&timeline);
         self.clip_count
             .store(timeline.clips.len() as u64, Ordering::Release);
         for owner in document.renderer_owners() {

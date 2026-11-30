@@ -1969,6 +1969,41 @@ impl ExtensionOwner {
             document.flush_pending_assembly();
         }
     }
+    /// 把这一次求值出来的能力位写成一行日志（每实例一次）。
+    ///
+    /// 【为什么在这里】`resolve_placement` 的返回值是**唯一**权威的放置位置，而
+    /// 能力位是按位置派生的（take FX 下没有建轨 / 导入 / 新建 MIDI item）。用缓存里
+    /// 的 `placement()` 在别处打日志，会在"还没求值"时打出 `Unbound` 的那一套 ——
+    /// 也就是把"不知道"写成"什么都能做"。
+    ///
+    /// 【为什么要打】`midi_write` / `midi_create` 这两个位是 REAPER MIDI 探针的
+    /// 判据（`scripts/checks/verify-reaper-midi-probe.mjs`），而它们此前只存在于
+    /// 前端内存里 —— 探针无法断言，支持人员也无法从日志回答"这个位置能不能写 MIDI"。
+    pub(super) fn log_capabilities_once(
+        &self,
+        host: &crate::host::NativeHost,
+        placement: crate::host::reaper::HostPlacement,
+    ) {
+        if self.capabilities_logged.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let caps = host.capabilities_for(placement);
+        log::info!(
+            "[hfs] host capabilities: placement={} midi_read={} midi_create={} midi_write={} \
+             clip_write={} clip_geometry={} undo_stack={} media_import={} track_create={} capture={}",
+            placement.as_str(),
+            caps.midi_read,
+            caps.midi_create,
+            caps.midi_write,
+            caps.clip_write,
+            caps.clip_geometry,
+            caps.undo_stack,
+            caps.media_import,
+            caps.track_create,
+            caps.capture
+        );
+    }
+
     pub(super) fn refresh_host_geometry(&self) {
         let Ok(stamp) = self.host_query_stamp() else {
             return;
@@ -1989,7 +2024,8 @@ impl ExtensionOwner {
         // 个处理器实例重开工程时也可能换位置），而这里是全部刷新路径的共同入口。
         if let Some(host) = host.as_ref() {
             let ranges = Self::assigned_region_ranges(&stamp.0, &stamp.3);
-            host.resolve_placement(&ranges, &authorized);
+            let placement = host.resolve_placement(&ranges, &authorized);
+            self.log_capabilities_once(host, placement);
         }
         let before = host
             .as_ref()

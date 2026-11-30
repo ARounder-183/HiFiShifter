@@ -416,8 +416,38 @@ impl ExtensionOwner {
     pub(crate) const FIRST_SNAPSHOT_BUDGET: std::time::Duration =
         std::time::Duration::from_millis(250);
 
+    /// 首快照的等待预算，可用 `HFS_FIRST_SNAPSHOT_MS` 覆盖（0 = 只排队，不等待）。
+    ///
+    /// 【为什么必须可配置】250 ms 是"宿主预渲染窗口"的实测值（REAPER ≈225 ms），
+    /// 但那个窗口随工程规模、磁盘与插件数变化。现场一条 8 实例的会话里它连续 6 次
+    /// 不够（`the first snapshot did not finish within 250 ms`），而每次不够都意味着
+    /// 宿主在这条线程上白等了 250 ms。把它做成旋钮，用户/支持人员可以按自己的机器
+    /// 调，而不是改代码重编译。
+    ///
+    /// 【为什么有上限】它是**宿主消息泵**的时间：4 s 已经是"用户能感觉到的卡顿"
+    /// 的量级。再大就不是调参而是换一种故障。
+    pub(crate) fn first_snapshot_wait() -> std::time::Duration {
+        Self::first_snapshot_wait_from(std::env::var("HFS_FIRST_SNAPSHOT_MS").ok().as_deref())
+    }
+
+    /// 预算解析本体（纯函数：环境变量只在 `first_snapshot_wait` 里读一次）。
+    ///
+    /// 【为什么抽出来】"0 = 只排队"、"非法值回退默认"、"上限 4 s" 是三条会被
+    /// 悄悄改坏的边界，而它们不该只能靠"设一个环境变量再跑一遍"来验证。
+    pub(crate) fn first_snapshot_wait_from(raw: Option<&str>) -> std::time::Duration {
+        let default = Self::FIRST_SNAPSHOT_BUDGET;
+        let Some(raw) = raw else { return default };
+        match raw.trim().parse::<u64>() {
+            Ok(ms) => std::time::Duration::from_millis(ms.min(4_000)),
+            Err(_) => default,
+        }
+    }
+
     pub fn prepare(&self) {
-        self.prepare_with_budget(Some(Self::FIRST_SNAPSHOT_BUDGET));
+        let budget = Self::first_snapshot_wait();
+        // 0 表示"只排队"：与宿主回调上同一条路径（见 `first_snapshot_budget`）。
+        let budget = (!budget.is_zero()).then_some(budget);
+        self.prepare_with_budget(budget);
     }
 
     /// 与 [`Self::prepare`] 相同，但可以指定首快照的等待预算（`None` = 只排队）。
@@ -789,7 +819,7 @@ impl ExtensionOwner {
         }
         self.first_snapshot_inlined.store(false, Ordering::Release);
         log::warn!(
-            "[ara] the first snapshot did not finish within {} ms; the background worker keeps going",
+            "[ara] the first snapshot did not finish within {} ms; the background worker keeps going (raise HFS_FIRST_SNAPSHOT_MS to wait longer on this machine, 0 = queue only)",
             budget.as_millis()
         );
     }
@@ -922,7 +952,7 @@ impl ExtensionOwner {
                 return Ok(());
             }
         };
-        Self::log_snapshot_integrity(&snapshots);
+        Self::log_snapshot_integrity(&snapshots, input.timeline.as_ref(), &input.sources);
         // 【重排必须发生在**出锁之后**】`prepare()` 会走一串取锁路径（诊断行、形态
         // 判定、准备队列）。在持有 `document.transaction` 时调用它，就是让"文档事务 →
         // 任意其它锁"这条隐藏锁序成立；而 `prepare_job` 自己的 `Retry` 又会被 worker
@@ -1036,6 +1066,8 @@ impl ExtensionOwner {
     /// 一句唱完的换气、间奏、句尾收音都长得多或一侧没有信号，不该进这份读数。
     fn log_snapshot_integrity(
         snapshots: &[std::sync::Arc<crate::render::snapshot::PlaybackSnapshot>],
+        timeline: Option<&hifishifter_kernel::state::TimelineState>,
+        sources: &std::collections::HashMap<String, std::sync::Arc<crate::render::source::SourcePcm>>,
     ) {
         let Some(snapshot) = snapshots.first() else {
             return;
@@ -1054,9 +1086,14 @@ impl ExtensionOwner {
             let hi = hi.min(frames);
             lo < hi && (lo..hi).any(|index| level(index) >= SNAPSHOT_HOLE_SIGNAL)
         };
-        let mut holes = 0usize;
         let mut silent_frames = 0usize;
         let mut places: Vec<f64> = Vec::new();
+        // 【为什么要把洞分两类】"内容里就有洞"与"混音造出了洞"在播放侧的所有读数里
+        // 逐样本相同，而处置相反：前者要去核对素材，后者要在合成/窗口映射里修。
+        // 判据是**同一段素材在同一时刻是不是也静音** —— 那需要源的 PCM，而它只在
+        // 这一层（`prepare_job` 的渲染输入）还活着。
+        let mut from_source = 0usize;
+        let mut introduced = 0usize;
         // 【为什么用 `is_finite && <= 地板` 而不是 `> 地板` 取反】NaN 与地板的比较
         // 两边都假：写成 `if value > FLOOR { 前进 } else { 进入静音段 }` 时，一个
         // 非有限采样会让内层循环**一步都不前进** —— 那就是一次不返回的发布
@@ -1083,18 +1120,37 @@ impl ExtensionOwner {
             if !has_signal(before, start) || !has_signal(index, index + SNAPSHOT_HOLE_LOOKAROUND) {
                 continue;
             }
-            holes += 1;
             silent_frames += len;
+            let at_sec = (snapshot.origin_sample + start as i64) as f64 / rate;
             if places.len() < 8 {
-                places.push((snapshot.origin_sample + start as i64) as f64 / rate);
+                places.push(at_sec);
+            }
+            if source_is_silent_across(timeline, sources, at_sec, len as f64 / rate) {
+                from_source += 1;
+            } else {
+                introduced += 1;
             }
         }
-        if holes > 0 {
+        if introduced > 0 {
+            // 只有**混音引入**的洞才是缺陷：它意味着同一段素材本来有信号，被我们写成了零。
             hifishifter_kernel::log_limiter::emit_limited_key(
                 log::Level::Warn,
                 "ara.snapshot.integrity",
                 format_args!(
-                    "[ara] the published snapshot has {holes} short silent run(s) inside signal ({silent_frames} frames); first at {places:?}s — the content itself is chopped, not the playback path",
+                    "[ara] the published snapshot has {introduced} short silent run(s) that are NOT in the source material ({silent_frames} frames total); first at {places:?}s — the mixdown introduced them, not the source",
+                ),
+            );
+        } else if from_source > 0 {
+            // 【为什么降成 INFO】这些洞在源文件里逐样本相同。它们不是缺陷，而是"这段
+            // 素材本身就在这里静音"。现场（REAPER 7.8.5，2026-12-01 01:40:39）那条
+            // `8426 frames at 138.338s` 的 WARN 就是这样一条 —— 同一份 `Vocal-5-1.wav`
+            // 在 3.8245 s 处有一段 8425 帧的数字零，item 起点不同 ⇒ 洞落在不同的工程秒。
+            // 报成 WARN 会让每一轮排查都从"混音写零了"开始，而方向恰好相反。
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Info,
+                "ara.snapshot.integrity.source-gap",
+                format_args!(
+                    "[ara] snapshot integrity: {from_source} short silent run(s) inside signal are also silent in the source material ({silent_frames} frames total); first at {places:?}s — nothing was introduced by the mixdown",
                 ),
             );
         } else {
@@ -1106,6 +1162,69 @@ impl ExtensionOwner {
             );
         }
     }
+}
+
+/// 这一小段静音在**源素材**里是不是也是静音。
+///
+/// 【判据】取覆盖该时刻的片段，把工程时间按 `source_start + (t - clip.start) * rate`
+/// 映射回源域，再在源 PCM 的同一段上数零帧。95% 以上是零才认——留 5% 余量给重采样/
+/// 抖动，避免"源里几乎全静音、混音里恰好有一个采样非零"被误判成"混音造出来的洞"。
+///
+/// 【为什么找不到源就答"不是"】`false` 会让这条洞走 WARN 分支。宁可多报一次可疑，
+/// 也不要把一个真的混音缺陷说成"素材本来如此"。
+fn source_is_silent_across(
+    timeline: Option<&hifishifter_kernel::state::TimelineState>,
+    sources: &std::collections::HashMap<String, std::sync::Arc<crate::render::source::SourcePcm>>,
+    at_sec: f64,
+    dur_sec: f64,
+) -> bool {
+    let Some(timeline) = timeline else { return false };
+    let Some(clip) = timeline
+        .clips
+        .iter()
+        .find(|clip| clip.start_sec <= at_sec && at_sec < clip.start_sec + clip.length_sec)
+    else {
+        return false;
+    };
+    // 倒放/循环源的映射比这里能表达的复杂（见 `snapshot_covered`）：退回"不是"。
+    if clip.reversed {
+        return false;
+    }
+    let take = clip
+        .takes
+        .get(clip.active_take_index())
+        .or_else(|| clip.takes.first());
+    if take.is_some_and(|take| take.loop_enabled) {
+        return false;
+    }
+    let ratio = take
+        .map(|take| f64::from(take.playback_rate))
+        .unwrap_or(f64::from(clip.playback_rate));
+    if !ratio.is_finite() || ratio <= 0.0 {
+        return false;
+    }
+    let Some(source_id) = clip.source_path.as_ref() else {
+        return false;
+    };
+    let Some(pcm) = sources.get(source_id) else {
+        return false;
+    };
+    let rate = f64::from(pcm.sample_rate.max(1));
+    let source_start = clip.source_start_sec + (at_sec - clip.start_sec) * ratio;
+    let lo = (source_start * rate).floor().max(0.0) as usize;
+    let hi = ((source_start + dur_sec * ratio) * rate).ceil().max(0.0) as usize;
+    let Some(plane) = pcm.planes.first() else {
+        return false;
+    };
+    if lo >= hi || hi > plane.len() {
+        return false;
+    }
+    let window = &plane[lo..hi];
+    let silent = window
+        .iter()
+        .filter(|value| value.abs().is_finite() && value.abs() <= SNAPSHOT_HOLE_FLOOR)
+        .count();
+    silent * 20 >= window.len() * 19
 }
 
 /// 判"静音"的地板：低于它就是数字零（或残余噪声底）。

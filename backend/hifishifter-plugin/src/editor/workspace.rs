@@ -1778,7 +1778,14 @@ impl DocumentSession {
                 // 处理"。它和正放一样走 `ready` —— 方向不再是用户需要处置的状态。
                 let (state, reason, waiting) = if clip_has_midi_content(clip) {
                     // MIDI item：没有音频可等，也没有"在途"这回事。
-                    ("ready", None, false)
+                    //
+                    // 【为什么不是 `ready`】`ready` 的含义是"这条片段的**音频**已经
+                    // 就绪，可以取 PCM 了"。MIDI item 在宿主里永远没有 PCM（ARA 只为
+                    // 音频 region 授权样本），把它报成 `ready` 会让"逐 clip 取波形"
+                    // 的那条路径去要一份不存在的源，日志里则是 `media ready=8` 掩盖了
+                    // "其中 7 条根本没有音频"。`midi_ready` 是同一件事实的**准确**名字：
+                    // 内容已就绪（音符可画、可试听），但音频通路不适用。
+                    ("midi_ready", None, false)
                 } else if has_source {
                     ("ready", None, false)
                 } else if source_by_item
@@ -1889,7 +1896,7 @@ impl DocumentSession {
                         .is_some_and(|path| !path.is_empty());
                     if clip_has_midi_content(clip) {
                         // 与上面第一趟同一契约：MIDI 内容永远不是"等宿主音频"。
-                        clip["host_media"] = serde_json::json!("ready");
+                        clip["host_media"] = serde_json::json!("midi_ready");
                         pending_since.remove(&id);
                         continue;
                     }
@@ -1945,8 +1952,8 @@ impl DocumentSession {
         // 【为什么是计数而不是逐条】用户报障时"所有 clip 都在等"与"两条在等"是两种
         // 完全不同的形状；计数能直接分开它们，而逐条会把日志刷成一份清单。
         {
-            let (mut ready, mut pending, mut unavailable, mut unknown) =
-                (0usize, 0usize, 0usize, 0usize);
+            let (mut ready, mut midi_ready, mut pending, mut unavailable, mut unknown) =
+                (0usize, 0usize, 0usize, 0usize, 0usize);
             let mut total = 0usize;
             // 【T-S2-7：把"哪一条"也打出来】只给计数时，"一个 item 两条 clip"与
             // "一条 clip 没源"在日志里完全同形。这里给**呈现 id**（去掉命名空间前缀）
@@ -1959,6 +1966,12 @@ impl DocumentSession {
                     match state {
                         "ready" => {
                             ready += 1;
+                            continue;
+                        }
+                        // MIDI 就绪单独一列：它与音频就绪在"要不要取 PCM"上结论相反，
+                        // 混进 ready 会让"8 条 clip 全就绪"看起来像 8 条都有波形。
+                        "midi_ready" => {
+                            midi_ready += 1;
                             continue;
                         }
                         "pending" => pending += 1,
@@ -1978,13 +1991,14 @@ impl DocumentSession {
                     };
                     notable.push(format!("{id}={state}/{reason}/{source}"));
                 }
-                if notable.len() < total.saturating_sub(ready) {
-                    notable.push(format!("+{}", total.saturating_sub(ready) - notable.len()));
+                let settled = ready + midi_ready;
+                if notable.len() < total.saturating_sub(settled) {
+                    notable.push(format!("+{}", total.saturating_sub(settled) - notable.len()));
                 }
             }
             let line = format!(
-                "[hfs] media ready={ready} pending={pending} unavailable={unavailable} \
-unknown={unknown} clips={total} facts={} dupes={} notready=[{}]",
+                "[hfs] media ready={ready} midi={midi_ready} pending={pending} \
+unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notready=[{}]",
                 self.media_facts.lock_or_recover().len(),
                 self.presentation_dupes.load(Ordering::Acquire),
                 notable.join(", ")
@@ -3535,6 +3549,35 @@ mod tests {
             Some(60),
             "等了多久必须作为读数发出，等待才有上界可言"
         );
+    }
+
+    /// **MIDI 片段的媒体状态是 `midi_ready`，不是 `ready`。**
+    ///
+    /// 【为什么这条是回归】两条都"就绪"，但在"要不要取 PCM"上结论**相反**：
+    /// `ready` 的读者会去要一份波形，而 MIDI item 在宿主里没有可授权的音频源。
+    /// 现场（REAPER 7.8.5，2026-12-01 01:40:39）`media ready=8` 里 7 条是 MIDI，
+    /// 日志读起来像"8 条 clip 都有音频"，而实际上只有 1 条有。
+    #[test]
+    fn midi_clips_report_midi_ready_not_audio_ready() {
+        let document = DocumentSession::new(40_003);
+        let mut payload = serde_json::json!({
+            "clips": [
+                {"id": "ara-region-7", "track_id": "t", "start_sec": 0.0, "length_sec": 1.0,
+                 "midi_role": "midi_take"},
+                {"id": "ara-region-8", "track_id": "t", "start_sec": 1.0, "length_sec": 1.0,
+                 "source_path": "C:/a.wav"},
+            ],
+        });
+        document.decorate_host_media_locked(&mut payload, "");
+        assert_eq!(
+            payload["clips"][0]["host_media"], "midi_ready",
+            "MIDI 内容没有音频通路；报 ready 会让调用方去要一份不存在的 PCM"
+        );
+        assert_eq!(payload["clips"][1]["host_media"], "ready");
+        // 等待计时与原因码都不该出现在 MIDI 片段上。
+        assert!(payload["clips"][0].get("host_media_reason").is_none());
+        assert!(payload["clips"][0].get("wait_seconds").is_none());
+        document.close();
     }
 
     /// **MIDI item 没有 ARA region，但它必须照常出现在工作区里。**
