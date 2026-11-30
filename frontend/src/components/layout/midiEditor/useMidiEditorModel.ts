@@ -103,7 +103,7 @@ import {
     type EdgeScrollAxis,
 } from "../pianoRoll/kernel/edgeScrollAxis";
 import type { TimeFormatContext } from "../timeline/timeFormat";
-import { useMidiEditorViewport } from "./useMidiEditorViewport";
+import { useMidiViewportState } from "./useMidiViewportState";
 import { resolveMidiEditorColors } from "./midiEditorColors";
 import {
     addErasedIndex,
@@ -570,7 +570,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
 
     const cachedSession = React.useMemo(() => readMidiSession(bindingKey), [bindingKey]);
 
-    const viewportApi = useMidiEditorViewport({
+    const viewportApi = useMidiViewportState({
         lengthSec,
         primaryUnit: primaryTimeUnit,
         secondaryUnit: secondaryTimeUnit,

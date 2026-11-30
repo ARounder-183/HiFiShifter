@@ -106,12 +106,18 @@ export const BackgroundGrid: React.FC<{
         return { weak, strong };
     }, [ticks]);
 
+    /*
+     * 「是不是 sticky 视口」只看**有没有视口尺寸**与**偏移来源**。
+     *
+     * 【为什么视口总线也算来源】MIDI 卷帘不再传 `scrollLeft`（那是 React 的量化
+     * 锚点，只服务刻度窗口化）—— 绘制偏移由总线快照提供。若这里仍要求
+     * `scrollLeft != null`，网格会退化成非 sticky 的内容坐标层，画在错误的位置。
+     */
     const useViewport =
         viewportWidth != null &&
         Number.isFinite(viewportWidth) &&
         viewportWidth > 0 &&
-        scrollLeft != null &&
-        Number.isFinite(scrollLeft);
+        (viewportBus != null || (scrollLeft != null && Number.isFinite(scrollLeft)));
     const isSticky = sticky && useViewport;
 
     // 统一刻度源优先：网格线与标尺同源。退化路径用调用方显式传入的数组

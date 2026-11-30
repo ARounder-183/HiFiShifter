@@ -28,8 +28,9 @@ import { Flex, Box } from "@radix-ui/themes";
 
 import { BackgroundGrid, TimeRuler } from "../timeline";
 import { timeRulerHeightPx } from "../timeline/rulerHeight";
-import { invokeGridRedrawHandler } from "../timeline/gridRedrawBridge";
 import { AXIS_W, PARAM_EDITOR_BOTTOM_BAR_PX } from "../pianoRoll/constants";
+import { computeScrollbar } from "../renderKernel/scrollbars";
+import { attachDomScrollbar, syncDomScrollbar } from "../shared/domScrollbar";
 import { useNonPassiveWheel } from "../../../utils/useNonPassiveWheel";
 import { useAppSelector } from "../../../app/hooks";
 import { useI18n } from "../../../i18n/I18nProvider";
@@ -40,7 +41,6 @@ import { MidiPlayheadOverlay, type MidiPlayheadCanvasHandle } from "./MidiPlayhe
 import { MidiPlayheadDriver } from "./MidiPlayheadDriver";
 import type { MidiEditorModel } from "./useMidiEditorModel";
 import { resolveMidiChannelColor } from "./midiEditorColors";
-import { contentHeightPx } from "./midiViewport";
 
 export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
     const {
@@ -95,24 +95,164 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
     const visualPlayheadSecRef = React.useRef(0);
 
     const subscribeViewport = viewportApi.subscribe;
+    const kernel = viewportApi.kernel;
 
     /*
-     * 网格命令式重绘。
+     * 网格的绘制偏移**只有一个来源**：视口内核的 live 帧。
      *
-     * 【为什么不是把 scrollLeft 传进 React】那个 prop 是量化后的锚点（256px 步长）。
-     * 网格必须在**每一帧**跟着精确滚动量走，否则滚动过程中它停在旧位置、跨过
-     * 256px 才跳一次。
+     * 旧实现把 React 的量化锚点（256px 步长）当绘制偏移传给 `BackgroundGrid`，
+     * 于是"缩放时网格先画在旧偏移、再被命令式重绘纠偏"——用户看到网格/标尺跳一下。
+     * 现在网格接 `viewportBus`（`getAxis()` 直接读内核），React 的数据重绘也走同一条
+     * `resolveGridDrawViewport` 的总线分支，逐像素一致。
+     */
+    const gridViewportBus = React.useMemo(
+        () => ({
+            getAxis: () => {
+                const frame = kernel.read();
+                return {
+                    pxPerSec: frame.pxPerSec,
+                    scrollLeftPx: frame.scrollLeftPx,
+                    scrollTopPx: frame.scrollTopPx,
+                    viewportWidthPx: frame.viewportWidthPx,
+                    dpr: frame.dpr,
+                };
+            },
+            register: () => () => {},
+        }),
+        [kernel],
+    );
+
+    /*
+     * 自绘滚动条：几何来自 `renderKernel/scrollbars`，行为来自 `shared/domScrollbar`。
+     *
+     * 【为什么每帧同步】滚动期间 thumb 必须跟着 live 走；用 React state 会让整块
+     * 面板每帧重渲染（工具条、菜单、对话框全在树上）。
      */
     React.useEffect(() => {
-        const run = () => {
-            const layer = gridLayerRef.current;
-            if (!layer) return;
-            const view = readViewport();
-            invokeGridRedrawHandler(layer, view.scrollLeftPx);
+        const sync = () => {
+            const frame = kernel.read();
+            const hTrack = viewportApi.hScrollbarTrackRef.current;
+            const vTrack = viewportApi.vScrollbarTrackRef.current;
+            const hThumb = viewportApi.hScrollbarThumbRef.current;
+            const vThumb = viewportApi.vScrollbarThumbRef.current;
+            const hMax = Math.max(0, frame.contentWidthPx - frame.viewportWidthPx);
+            const vMax = Math.max(
+                0,
+                frame.viewportHeightPx * 0 + 128 * frame.rowHeightPx - frame.viewportHeightPx,
+            );
+            if (hThumb) {
+                syncDomScrollbar({
+                    axis: "x",
+                    track: hTrack,
+                    thumb: hThumb,
+                    insetPx: AXIS_W,
+                    geometry: computeScrollbar({
+                        contentSizePx: frame.contentWidthPx,
+                        viewportSizePx: frame.viewportWidthPx,
+                        scrollPx: frame.scrollLeftPx,
+                        maxScrollPx: hMax,
+                    }),
+                });
+            }
+            if (vThumb) {
+                syncDomScrollbar({
+                    axis: "y",
+                    track: vTrack,
+                    thumb: vThumb,
+                    geometry: computeScrollbar({
+                        contentSizePx: 128 * frame.rowHeightPx,
+                        viewportSizePx: frame.viewportHeightPx,
+                        scrollPx: frame.scrollTopPx,
+                        maxScrollPx: vMax,
+                    }),
+                });
+            }
         };
-        run();
-        return subscribeViewport(run);
-    }, [readViewport, subscribeViewport]);
+        sync();
+        return kernel.subscribe(sync);
+    }, [
+        kernel,
+        viewportApi.hScrollbarThumbRef,
+        viewportApi.hScrollbarTrackRef,
+        viewportApi.vScrollbarThumbRef,
+        viewportApi.vScrollbarTrackRef,
+    ]);
+
+    /*
+     * 滚动条交互：thumb 拖拽 + 轨道翻页。
+     *
+     * 旧实现只写 thumb 的 width/height/transform，从未注册 `pointerdown` ——
+     * 这就是用户报告的"滚动条拖不动"。
+     */
+    React.useEffect(() => {
+        const disposers: Array<() => void> = [];
+        const hTrack = viewportApi.hScrollbarTrackRef.current;
+        const hThumb = viewportApi.hScrollbarThumbRef.current;
+        if (hTrack && hThumb) {
+            disposers.push(
+                attachDomScrollbar({
+                    axis: "x",
+                    track: hTrack,
+                    thumb: hThumb,
+                    insetPx: AXIS_W,
+                    getGeometry: () => {
+                        const frame = kernel.read();
+                        return computeScrollbar({
+                            contentSizePx: frame.contentWidthPx,
+                            viewportSizePx: frame.viewportWidthPx,
+                            scrollPx: frame.scrollLeftPx,
+                            maxScrollPx: Math.max(0, frame.contentWidthPx - frame.viewportWidthPx),
+                        });
+                    },
+                    getScroll: () => kernel.read().scrollLeftPx,
+                    getViewportSize: () => kernel.read().viewportWidthPx,
+                    getMaxScroll: () =>
+                        Math.max(0, kernel.read().contentWidthPx - kernel.read().viewportWidthPx),
+                    setScroll: (next) => kernel.setScroll(next, kernel.read().scrollTopPx),
+                }),
+            );
+        }
+        const vTrack = viewportApi.vScrollbarTrackRef.current;
+        const vThumb = viewportApi.vScrollbarThumbRef.current;
+        if (vTrack && vThumb) {
+            disposers.push(
+                attachDomScrollbar({
+                    axis: "y",
+                    track: vTrack,
+                    thumb: vThumb,
+                    getGeometry: () => {
+                        const frame = kernel.read();
+                        return computeScrollbar({
+                            contentSizePx: 128 * frame.rowHeightPx,
+                            viewportSizePx: frame.viewportHeightPx,
+                            scrollPx: frame.scrollTopPx,
+                            maxScrollPx: Math.max(
+                                0,
+                                128 * frame.rowHeightPx - frame.viewportHeightPx,
+                            ),
+                        });
+                    },
+                    getScroll: () => kernel.read().scrollTopPx,
+                    getViewportSize: () => kernel.read().viewportHeightPx,
+                    getMaxScroll: () =>
+                        Math.max(
+                            0,
+                            128 * kernel.read().rowHeightPx - kernel.read().viewportHeightPx,
+                        ),
+                    setScroll: (next) => kernel.setScroll(kernel.read().scrollLeftPx, next),
+                }),
+            );
+        }
+        return () => {
+            for (const dispose of disposers) dispose();
+        };
+    }, [
+        kernel,
+        viewportApi.hScrollbarThumbRef,
+        viewportApi.hScrollbarTrackRef,
+        viewportApi.vScrollbarThumbRef,
+        viewportApi.vScrollbarTrackRef,
+    ]);
 
     const canvasData: MidiNotesCanvasData = React.useMemo(
         () => ({
@@ -187,10 +327,10 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
     });
     const setScroller = React.useCallback(
         (element: HTMLDivElement | null) => {
-            viewportApi.scrollerRef.current = element;
+            viewportApi.setScroller(element);
             attachWheel(element);
         },
-        [attachWheel, viewportApi.scrollerRef],
+        [attachWheel, viewportApi.setScroller],
     );
 
     const attachHorizontalScrollbarWheel = useNonPassiveWheel<HTMLDivElement>((event) => {
@@ -302,7 +442,12 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                                     contentWidth={viewportApi.viewport.contentWidthPx}
                                     contentHeight={Math.max(1, viewportApi.canvasHeightPx)}
                                     viewportWidth={Math.max(1, viewportApi.canvasWidthPx)}
-                                    scrollLeft={viewportApi.viewport.scrollLeftPx}
+                                    /*
+                                     * 绘制偏移只来自 `viewportBus`（内核 live 帧）。
+                                     * `scrollLeft` 不再传：那是量化锚点，只服务刻度窗口化。
+                                     */
+                                    viewportBus={gridViewportBus}
+                                    layerOrder={10}
                                     pxPerBeat={Math.max(
                                         1e-9,
                                         (60 / Math.max(1, timeContext.bpm)) * viewportApi.pxPerSec,
@@ -359,16 +504,9 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                          * 用户能滚到音高 0 以下的空白区，自绘拇指也会算到 148% 的进度。
                          */}
                         <div
+                            ref={viewportApi.setSpacer}
                             className="relative"
-                            style={{
-                                width: viewportApi.viewport.contentWidthPx,
-                                height: Math.max(
-                                    0,
-                                    contentHeightPx(viewportApi.viewport) -
-                                        viewportApi.canvasHeightPx,
-                                ),
-                                pointerEvents: "none",
-                            }}
+                            style={{ pointerEvents: "none" }}
                             aria-hidden
                         />
                     </div>
@@ -385,7 +523,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                     >
                         <div
                             ref={viewportApi.vScrollbarThumbRef}
-                            data-hs-scrollbar="1"
+                            data-hs-scrollbar-thumb="vertical"
                             className="absolute left-0 w-full cursor-grab rounded-full bg-(--qt-scrollbar-thumb)"
                         />
                     </div>
@@ -418,7 +556,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
             >
                 <div
                     ref={viewportApi.hScrollbarThumbRef}
-                    data-hs-scrollbar="1"
+                    data-hs-scrollbar-thumb="horizontal"
                     className="absolute top-0 h-full cursor-grab rounded-full bg-(--qt-scrollbar-thumb)"
                 />
             </div>

@@ -128,7 +128,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             canvas.includes("reportCanvasSize"),
             "画布又在量自己的尺寸了 —— 那会让卷帘永远停在 1×1（见上方注释 1）",
         ).toBe(false);
-        const viewport = readFileSync(join(MIDI_DIR, "useMidiEditorViewport.ts"), "utf8");
+        const viewport = readFileSync(join(MIDI_DIR, "useMidiViewportState.ts"), "utf8");
         expect(
             viewport.includes("scroller.clientWidth"),
             "视口尺寸必须来自滚动容器的 clientWidth（与参数编辑器同一口径）",
@@ -175,7 +175,10 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(area).not.toMatch(/width:\s*viewportApi\.canvasWidthPx/);
         expect(area).not.toMatch(/height:\s*viewportApi\.canvasHeightPx/);
         // spacer 必须减去视口高：sticky 元素仍占布局位置（否则多出一整屏可滚范围）。
-        expect(area).toContain("contentHeightPx(viewportApi.viewport) -");
+        // 尺寸由视口内核写入（它是唯一知道 live 内容高度的地方）。
+        expect(area).toContain("viewportApi.setSpacer");
+        const kernel = readFileSync(join(MIDI_DIR, "midiViewportKernel.ts"), "utf8");
+        expect(kernel).toContain("contentHeightPx(view) - view.viewportHeightPx");
     });
 
     it("★ 琴键的可见音高范围与投影用同一个 height", () => {
