@@ -63,6 +63,14 @@ export interface MidiNotesCanvasData {
     readonly waveform: MidiWaveformSlice | null;
     readonly readMarquee: () => { x0: number; y0: number; x1: number; y1: number } | null;
     readonly readSnapGuide: () => number | null;
+    /**
+     * 通道身份色（16 色身份调色板，跟随主题）。
+     *
+     * 【为什么由调用方注入】调色板依赖 isDark（两套主题同色相、只差明度），
+     * 而"当前是哪套主题"是面板的知识。注入之后画布只消费，不自己判断主题 ——
+     * 也就不可能出现"画布按深色取色、面板按浅色渲染"的分叉。
+     */
+    readonly channelColor: (channel: number) => string;
 }
 
 /** 音符左缘通道条纹宽度（CSS px）。 */
@@ -198,13 +206,17 @@ export function MidiEditorNotesCanvas({
                   : colors.noteFill;
             ctx.fillRect(box.left, box.top, box.width, box.height);
 
-            // 通道身份条纹（2px，贴在音符左缘）
+            /*
+             * 通道身份条纹（2px，贴在音符左缘）。
+             *
+             * 【为什么用身份调色板而不是边框色】旧实现拿 noteBorder 当条纹色 ——
+             * 那条颜色是"描边"（深色主题下几乎是黑的），于是 16 个通道看起来
+             * 一模一样。通道是第四位的身份信息，必须能一眼区分，而 16 色身份调色板
+             * （resolveMidiChannelColor）正是为此存在的。
+             */
             if (box.width >= 4 && minHeight >= 3) {
-                ctx.fillStyle =
-                    d.selectedIds.size > 0 && selected
-                        ? colors.noteSelectedBorder
-                        : colors.noteBorder;
-                ctx.globalAlpha = audible ? 0.35 : colors.noteInaudibleAlpha * 0.5;
+                ctx.fillStyle = note.muted ? colors.noteMutedFill : d.channelColor(note.channel);
+                ctx.globalAlpha = audible ? 0.9 : colors.noteInaudibleAlpha;
                 ctx.fillRect(box.left, box.top, CHANNEL_STRIPE_PX, box.height);
             }
 

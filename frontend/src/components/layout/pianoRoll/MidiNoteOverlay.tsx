@@ -3,7 +3,8 @@ import { pianoRollInteractionViewportBus } from "./pianoRollInteractionViewportB
 import { buildMidiNoteOccurrences } from "../timeline/runtime/midiNoteGeometry";
 import { resolveRootTrackId } from "../../../features/session/trackUtils";
 import type { ClipInfo, TrackInfo } from "../../../features/session/sessionTypes";
-import { channelColor } from "../../../features/midiEditor/types";
+import { resolveMidiChannelColor } from "../midiEditor/midiEditorColors";
+import { useAppTheme } from "../../../theme/AppThemeProvider";
 
 interface Props {
     clips: readonly ClipInfo[];
@@ -15,6 +16,8 @@ interface Props {
 
 /** 参数编辑器只读 MIDI 音符层：画在波形之上、曲线之下，永不接管指针。 */
 export function MidiNoteOverlay({ clips, tracks, rootTrackId, enabled, focusedClipId }: Props) {
+    const { mode } = useAppTheme();
+    const isDark = mode === "dark";
     const view = React.useSyncExternalStore(
         pianoRollInteractionViewportBus.subscribe,
         pianoRollInteractionViewportBus.get,
@@ -69,7 +72,9 @@ export function MidiNoteOverlay({ clips, tracks, rootTrackId, enabled, focusedCl
                         top: y - rowHeight * 0.38,
                         width,
                         height: Math.max(2, rowHeight * 0.62),
-                        background: channelColor(occurrence.channel),
+                        // 与 MIDI 音符编辑器同一个身份调色板：同一枚音符在两个
+                        // 面板里必须是同一种颜色，否则用户会以为是两份数据。
+                        background: resolveMidiChannelColor(occurrence.channel, isDark),
                         opacity: occurrence.muted ? 0.08 : focused ? 0.22 : 0.15,
                     }}
                 />,

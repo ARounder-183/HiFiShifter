@@ -243,30 +243,14 @@ export function noteName(pitch: number): string {
 export function isBlackKey(pitch: number): boolean {
     return [1, 3, 6, 8, 10].includes(((Math.round(pitch) % 12) + 12) % 12);
 }
-export const MIDI_NOTE_COLORS = [
-    "#4f8ef7",
-    "#43a875",
-    "#cf6f2e",
-    "#b845a5",
-    "#f0d25e",
-    "#4fc3f7",
-    "#d94f4a",
-    "#7b6bc4",
-    "#2fa8a0",
-    "#e07a5f",
-    "#81b29a",
-    "#9b5de5",
-    "#f15bb5",
-    "#00bbf9",
-    "#00f5d4",
-    "#fee440",
-];
-export function channelColor(channel: number): string {
-    return MIDI_NOTE_COLORS[((channel % 16) + 16) % 16]!;
-}
-export function velocityAlpha(velocity: number): number {
-    return 0.35 + 0.65 * (Math.max(0, Math.min(127, velocity)) / 127);
-}
+/*
+ * 【这里曾经有 MIDI_NOTE_COLORS / channelColor / velocityAlpha】
+ *
+ * 16 个硬编码 hex 是按深色底调的：浅色主题下对比度全部不足，且与主题强调色打架
+ * （用户改强调色，时间轴与参数编辑器跟着变，只有 MIDI 音符不变）。
+ * 现在通道身份由 components/layout/midiEditor/midiEditorColors 的 16 色身份
+ * 调色板表达（两套主题同色相、只差明度）；velocityAlpha 从未被使用。
+ */
 export function clampPitch(pitch: number): number {
     return Math.max(0, Math.min(127, pitch));
 }

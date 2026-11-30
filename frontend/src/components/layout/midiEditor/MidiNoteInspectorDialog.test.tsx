@@ -167,6 +167,40 @@ test("一次确定 = 一次提交，且只含一条 update_notes", async () => {
     expect(model.setDialogs as unknown as ReturnType<typeof vi.fn>).toHaveBeenCalled();
 });
 
+test("多选：只开放力度 / 通道 / 静音，一次提交批量生效", async () => {
+    const second: MidiNote = { ...NOTE, startSec: 3, endSec: 3.5, note: 67, channel: 2 };
+    const model = makeModel({
+        notes: [NOTE, second],
+        selectedNotes: [NOTE, second],
+        selectedCount: 2,
+    });
+    await mountDialog(model);
+
+    // 逐音符无关的字段不渲染（结构性不可用 ⇒ 不渲染，而不是灰掉）。
+    const text = document.body.textContent ?? "";
+    expect(text).not.toContain("midi_inspector_note");
+    expect(text).not.toContain("midi_inspector_start");
+    expect(text).not.toContain("midi_inspector_end");
+    // 可整批设定的三个字段仍在。
+    expect(text).toContain("midi_inspector_velocity");
+    expect(text).toContain("midi_inspector_channel");
+    expect(text).toContain("midi_inspector_muted");
+
+    const ok = actionButton("ok");
+    await act(async () => {
+        ok!.click();
+    });
+    const commitOps = model.commitOps as unknown as ReturnType<typeof vi.fn>;
+    expect(commitOps).toHaveBeenCalledTimes(1);
+    const [ops] = commitOps.mock.calls[0] as [
+        Array<{ type: string; updates: Array<{ index: number }> }>,
+        Set<string>,
+    ];
+    // 一条 op、两枚音符 —— 一个手势一个撤销单元。
+    expect(ops).toHaveLength(1);
+    expect(ops[0]!.updates.map((update) => update.index)).toEqual([0, 1]);
+});
+
 test("Esc 只关闭，绝不写后端", async () => {
     const model = makeModel();
     await mountDialog(model);

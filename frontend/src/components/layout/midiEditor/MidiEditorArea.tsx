@@ -26,6 +26,7 @@ import { MidiEditorKeys } from "./MidiEditorKeys";
 import { MidiEditorNotesCanvas, type MidiNotesCanvasData } from "./MidiEditorNotesCanvas";
 import { MIDI_LANE_HEIGHT_PX, MidiEditorLane, MidiLaneLabel } from "./MidiEditorLane";
 import type { MidiEditorModel } from "./useMidiEditorModel";
+import { resolveMidiChannelColor } from "./midiEditorColors";
 import { contentHeightPx } from "./midiViewport";
 
 export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
@@ -86,12 +87,15 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
             waveform,
             readMarquee: () => marqueeRef.current,
             readSnapGuide: () => snapGuideRef.current,
+            // 通道身份色与参数编辑器的 MIDI 音符层同源（同一份 16 色调色板）。
+            channelColor: (channel: number) => resolveMidiChannelColor(channel, isDark),
         }),
         [
             colors,
             consumeWindow,
             draftRef,
             ghostNotes,
+            isDark,
             marqueeRef,
             notes,
             playheadSourceSec,

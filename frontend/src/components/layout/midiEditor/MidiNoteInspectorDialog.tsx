@@ -54,37 +54,65 @@ export function MidiNoteInspectorDialog({ model }: { model: MidiEditorModel }) {
 
     const close = () => model.setDialogs((previous) => ({ ...previous, inspector: false }));
 
+    /*
+     * 多选时只开放**逐音符无关**的三个字段（力度 / 通道 / 静音）。
+     *
+     * 【为什么不是"把第一个音符的值套给全部"】音高与起止时间是逐音符的：把第一枚的
+     * 音高刷给整批和弦，等于把和弦压成一个音 —— 那不是编辑，是破坏。
+     * 力度 / 通道 / 静音则天然可以整批设定，这也是 DAW 的通行做法。
+     *
+     * 【为什么仍然只发一条 IPC】N 枚音符 = 一条 update_notes = 一个撤销单元。
+     */
+    const multi = model.selectedNotes.length > 1;
+
     const commit = () => {
-        if (!note || !draft) {
+        if (!draft) {
             close();
             return;
         }
-        const indices = model.selectedNotes.map((entry) =>
-            model.notes.findIndex((candidate) => noteId(candidate) === noteId(entry)),
-        );
-        const index = indices[0];
-        if (index == null || index < 0) {
+        const targets = model.selectedNotes
+            .map((entry) => {
+                const index = model.notes.findIndex(
+                    (candidate) => noteId(candidate) === noteId(entry),
+                );
+                return index >= 0 ? { index, base: model.notes[index]! } : null;
+            })
+            .filter((entry): entry is { index: number; base: MidiNote } => entry !== null);
+        if (targets.length === 0) {
             close();
             return;
         }
+        const velocity = Math.max(0, Math.min(127, Math.round(draft.velocity)));
+        const channel = Math.max(0, Math.min(15, Math.round(draft.channel)));
         const startSec = Math.max(0, Math.min(draft.startSec, draft.endSec - 0.001));
         const endSec = Math.max(startSec + 0.001, draft.endSec);
-        const next: MidiNote = {
-            ...note,
-            note: Math.max(0, Math.min(127, Math.round(draft.note))),
-            startSec,
-            endSec,
-            velocity: Math.max(0, Math.min(127, Math.round(draft.velocity))),
-            channel: Math.max(0, Math.min(15, Math.round(draft.channel))),
-            muted: draft.muted,
-        };
-        const ops = [
-            {
-                type: "update_notes" as const,
-                updates: [{ index, note: toBackendNote(next) }],
-            },
-        ];
-        void model.commitOps(ops, new Set([noteId(next)]));
+        const pitch = Math.max(0, Math.min(127, Math.round(draft.note)));
+
+        const next: MidiNote[] = targets.map(({ base }) =>
+            multi
+                ? { ...base, velocity, channel, muted: draft.muted }
+                : {
+                      ...base,
+                      note: pitch,
+                      startSec,
+                      endSec,
+                      velocity,
+                      channel,
+                      muted: draft.muted,
+                  },
+        );
+        void model.commitOps(
+            [
+                {
+                    type: "update_notes",
+                    updates: targets.map((target, at) => ({
+                        index: target.index,
+                        note: toBackendNote(next[at]!),
+                    })),
+                },
+            ],
+            new Set(next.map((entry) => noteId(entry))),
+        );
         close();
     };
 
@@ -110,39 +138,43 @@ export function MidiNoteInspectorDialog({ model }: { model: MidiEditorModel }) {
                             {model.tVars("midi_inspector_selected", { n: model.selectedCount })}
                         </div>
                     ) : null}
-                    <AppField label={t("midi_inspector_note")}>
-                        <AppNumberField
-                            value={draft.note}
-                            unit="semitone"
-                            onCommit={(value) =>
-                                setDraft((current) =>
-                                    current ? { ...current, note: value } : current,
-                                )
-                            }
-                        />
-                    </AppField>
-                    <AppField label={t("midi_inspector_start")}>
-                        <AppNumberField
-                            value={draft.startSec}
-                            unit="seconds"
-                            onCommit={(value) =>
-                                setDraft((current) =>
-                                    current ? { ...current, startSec: value } : current,
-                                )
-                            }
-                        />
-                    </AppField>
-                    <AppField label={t("midi_inspector_end")}>
-                        <AppNumberField
-                            value={draft.endSec}
-                            unit="seconds"
-                            onCommit={(value) =>
-                                setDraft((current) =>
-                                    current ? { ...current, endSec: value } : current,
-                                )
-                            }
-                        />
-                    </AppField>
+                    {multi ? null : (
+                        <>
+                            <AppField label={t("midi_inspector_note")}>
+                                <AppNumberField
+                                    value={draft.note}
+                                    unit="semitone"
+                                    onCommit={(value) =>
+                                        setDraft((current) =>
+                                            current ? { ...current, note: value } : current,
+                                        )
+                                    }
+                                />
+                            </AppField>
+                            <AppField label={t("midi_inspector_start")}>
+                                <AppNumberField
+                                    value={draft.startSec}
+                                    unit="seconds"
+                                    onCommit={(value) =>
+                                        setDraft((current) =>
+                                            current ? { ...current, startSec: value } : current,
+                                        )
+                                    }
+                                />
+                            </AppField>
+                            <AppField label={t("midi_inspector_end")}>
+                                <AppNumberField
+                                    value={draft.endSec}
+                                    unit="seconds"
+                                    onCommit={(value) =>
+                                        setDraft((current) =>
+                                            current ? { ...current, endSec: value } : current,
+                                        )
+                                    }
+                                />
+                            </AppField>
+                        </>
+                    )}
                     <AppField label={t("midi_inspector_velocity")}>
                         <AppNumberField
                             value={draft.velocity}

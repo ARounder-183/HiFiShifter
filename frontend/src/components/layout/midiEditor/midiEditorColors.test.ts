@@ -6,6 +6,9 @@
  * 2. **音符底色与卷帘底色的对比度达标**（浅色主题曾经因为沿用深色 hex 而不可读）；
  * 3. **播放头颜色与标尺同源**（必须是 `--qt-playhead` 变量，不能是字面色值）。
  */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import {
@@ -241,5 +244,44 @@ describe("与标尺同源", () => {
             expect(colors.noteInaudibleAlpha).toBeGreaterThan(0);
             expect(colors.noteInaudibleAlpha).toBeLessThan(1);
         }
+    });
+});
+
+/*
+ * ★ 源码门禁：调色板必须真的被**画布**使用。
+ *
+ * 这一层此前只有"颜色值本身"的断言（ΔE / 对比度），于是出现过"调色板做得很讲究、
+ * 画布却在用 noteBorder 当条纹色"—— 16 个通道在界面上完全一样，而所有单测都是绿的。
+ */
+describe("调色板被画布使用", () => {
+    const MIDI_DIR = join("src", "components", "layout", "midiEditor");
+
+    it("音符画布的通道条纹读 channelColor，而不是边框色", () => {
+        const canvas = readFileSync(join(MIDI_DIR, "MidiEditorNotesCanvas.tsx"), "utf8");
+        expect(canvas).toContain("d.channelColor(note.channel)");
+        // 旧写法：条纹色 = 选中边框 : 普通边框（深色主题下几乎是黑的）。
+        // 边框色本身仍用于静音斜线，因此只钉"条纹不再选它"这一条表达式。
+        expect(canvas).not.toContain("colors.noteSelectedBorder : colors.noteBorder");
+    });
+
+    it("面板把主题与调色板一起注入画布", () => {
+        const area = readFileSync(join(MIDI_DIR, "MidiEditorArea.tsx"), "utf8");
+        expect(area).toContain("resolveMidiChannelColor(channel, isDark)");
+    });
+
+    it("参数编辑器的 MIDI 音符层用同一份调色板", () => {
+        const overlay = readFileSync(
+            join("src", "components", "layout", "pianoRoll", "MidiNoteOverlay.tsx"),
+            "utf8",
+        );
+        expect(overlay).toContain("resolveMidiChannelColor");
+        // 旧的 16 个硬编码 hex 已删除，任何地方都不该再引用。
+        expect(overlay).not.toContain("channelColor(");
+    });
+
+    it("旧的硬编码色板与 velocityAlpha 已彻底删除", () => {
+        const types = readFileSync(join("src", "features", "midiEditor", "types.ts"), "utf8");
+        expect(types).not.toContain("export const MIDI_NOTE_COLORS");
+        expect(types).not.toContain("export function velocityAlpha");
     });
 });
