@@ -19,6 +19,7 @@ import { Flex, Box } from "@radix-ui/themes";
 import { BackgroundGrid, TimeRuler } from "../timeline";
 import { timeRulerHeightPx } from "../timeline/rulerHeight";
 import { AXIS_W, PARAM_EDITOR_BOTTOM_BAR_PX } from "../pianoRoll/constants";
+import { useNonPassiveWheel } from "../../../utils/useNonPassiveWheel";
 import { useAppSelector } from "../../../app/hooks";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { MidiEditorKeys } from "./MidiEditorKeys";
@@ -51,9 +52,12 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
         notes,
         lane,
         onCanvasPointerDown,
+        onCanvasPointerMove,
+        onCanvasPointerLeave,
         onCanvasDoubleClick,
         onCanvasContextMenu,
         onRulerSeek,
+        seekClipEdge,
     } = model;
 
     const { tf } = useI18n();
@@ -99,29 +103,32 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
         ],
     );
 
-    /** 滚动容器内的方向键：滚动视口（不改数据），并阻止冒泡到全局快捷键。 */
+    /*
+     * 滚动容器内的按键：**只有翻页与首尾**。
+     *
+     * 【为什么方向键不在这里】全局的 window keydown 捕获先命中 midiEditor.nudge*
+     * 并 stopPropagation，这里的 ArrowLeft/Right 分支永远不会执行（旧实现里它是
+     * 死代码）。"无选区时滚动视图"因此必须由 nudge 命令自己完成 —— 见
+     * useMidiEditorModel 的 nudgeLeft/nudgeRight/nudgeUp/nudgeDown。
+     *
+     * 【为什么 Home/End 在这里】它们不参与全局快捷键，且语义就是"这个滚动容器
+     * 的两端"；交给 scroller 可以顺带拿到"焦点在卷帘里"这一前提。
+     */
     const onScrollerKeyDown = React.useCallback(
         (event: React.KeyboardEvent<HTMLDivElement>) => {
             const view = readViewport();
-            const step = event.shiftKey ? 200 : 40;
             switch (event.key) {
-                case "ArrowLeft":
-                    viewportApi.scrollBy(-step, 0);
-                    break;
-                case "ArrowRight":
-                    viewportApi.scrollBy(step, 0);
-                    break;
-                case "ArrowUp":
-                    viewportApi.scrollBy(0, -step);
-                    break;
-                case "ArrowDown":
-                    viewportApi.scrollBy(0, step);
-                    break;
                 case "PageUp":
                     viewportApi.scrollBy(0, -view.viewportHeightPx * 0.9);
                     break;
                 case "PageDown":
                     viewportApi.scrollBy(0, view.viewportHeightPx * 0.9);
+                    break;
+                case "Home":
+                    seekClipEdge("start");
+                    break;
+                case "End":
+                    seekClipEdge("end");
                     break;
                 default:
                     return;
@@ -129,7 +136,25 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
             event.preventDefault();
             event.stopPropagation();
         },
-        [readViewport, viewportApi],
+        [readViewport, seekClipEdge, viewportApi],
+    );
+
+    /*
+     * 滚轮：**必须用非被动监听**。
+     *
+     * React 在 root 上把 wheel 注册为 passive，合成事件里的 preventDefault() 是空操作，
+     * 于是"Ctrl+滚轮缩放"会同时缩放并滚动页面。这里挂原生非被动监听，分类逻辑
+     * 在 useMidiEditorViewport.handleRollWheel 里（与标尺共用一份判据）。
+     */
+    const attachWheel = useNonPassiveWheel<HTMLDivElement>((event) => {
+        viewportApi.handleRollWheel(event);
+    });
+    const setScroller = React.useCallback(
+        (element: HTMLDivElement | null) => {
+            viewportApi.scrollerRef.current = element;
+            attachWheel(element);
+        },
+        [attachWheel, viewportApi.scrollerRef],
     );
 
     return (
@@ -154,6 +179,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                         isDark={isDark}
                         readViewport={readViewport}
                         subscribePaint={subscribePaint}
+                        onCenterPitch={viewportApi.centerOnPitch}
                     />
                 </div>
                 {laneVisible ? (
@@ -205,7 +231,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
 
                 <div className="relative min-h-0 flex-1">
                     <div
-                        ref={viewportApi.scrollerRef}
+                        ref={setScroller}
                         className="absolute inset-0 hide-scrollbar overflow-scroll bg-qt-graph-bg outline-hidden focus:outline-hidden"
                         data-hs-midi-scroller
                         /* 调试出口：浏览器门禁读它断言"画布尺寸 === 绘制尺寸"。 */
@@ -257,6 +283,8 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                                     readViewport={readViewport}
                                     subscribePaint={subscribePaint}
                                     onPointerDown={onCanvasPointerDown}
+                                    onPointerMove={onCanvasPointerMove}
+                                    onPointerLeave={onCanvasPointerLeave}
                                     onDoubleClick={onCanvasDoubleClick}
                                     onContextMenu={onCanvasContextMenu}
                                 />

@@ -79,7 +79,19 @@ import {
     type MidiTakeSnapshot,
 } from "../../../features/midiEditor/types";
 import { registerDragAbort } from "../../../utils/gestureFocusGuard";
+import { pianoKeySound } from "../../../utils/PianoKeySound";
 import { startPointerGesture, type GestureEndReason } from "../pianoRoll/gestures/pointerGesture";
+import {
+    createEdgeScrollDriver,
+    type EdgeScrollDriver,
+} from "../pianoRoll/kernel/edgeScrollDriver";
+import {
+    DEFAULT_EDGE_SCROLL_AXIS_POLICY,
+    EDGE_SCROLL_MAX_AXIS_FRAME_MS,
+    EDGE_SCROLL_MIN_STEP,
+    createHorizontalEdgeScrollAxis,
+    type EdgeScrollAxis,
+} from "../pianoRoll/kernel/edgeScrollAxis";
 import type { TimeFormatContext } from "../timeline/timeFormat";
 import { useMidiEditorViewport } from "./useMidiEditorViewport";
 import { resolveMidiEditorColors } from "./midiEditorColors";
@@ -110,11 +122,52 @@ import {
     type MidiMenuShortcuts,
 } from "./midiMenuModel";
 import { edgeBandForInput, hitNote, hitNotesInRect, hitVelocityBar } from "./midiHitTest";
+import { midiCursorFor, type MidiCursor } from "./midiCursor";
 import { buildTempoMapFromTake, sourceToProject, takeBeatsPerBar } from "./midiTimeMapping";
-import { pitchAtY, xToSec } from "./midiViewport";
+import type { MidiWheelBindings } from "./midiWheel";
+import { maxScrollTopPx, pitchAtY, xToSec } from "./midiViewport";
 
 /** 时间轴刷新节流：一次手势的提交只需要刷一次时间轴。 */
 const TIMELINE_REFRESH_INTERVAL_MS = 250;
+
+/** 方向键在**没有选区**时的视图滚动步长（CSS px）。 */
+const MIDI_ARROW_SCROLL_PX = 40;
+
+/** 边缘自动滚屏的满带速度（CSS px / 秒）。与参数编辑器的 420 / 720 同一量级。 */
+const MIDI_EDGE_SCROLL_X_PX_PER_SEC = 1080;
+const MIDI_EDGE_SCROLL_Y_PX_PER_SEC = 720;
+
+/**
+ * 竖直边缘滚屏轴（像素域）。
+ *
+ * 【为什么不用 createHorizontalEdgeScrollAxis】那一支的语义是"时间轴横向"，
+ * 名字与下界（可为负）都是为参数编辑器的值域代理设计的。音高轴的 scrollTop
+ * 恒在 [0, max] 内，直接用像素域更清楚。
+ */
+function createVerticalEdgeScrollAxis(options: {
+    getScrollTop: () => number;
+    setScrollTop: (next: number) => void;
+    getMaxScrollTop: () => number;
+    maxSpeedPxPerSec: number;
+}): EdgeScrollAxis {
+    return {
+        id: "y",
+        policy: DEFAULT_EDGE_SCROLL_AXIS_POLICY,
+        maxFrameMs: EDGE_SCROLL_MAX_AXIS_FRAME_MS,
+        canScroll: () => options.getMaxScrollTop() > 0,
+        apply: (ratio, frameMs) => {
+            const max = options.getMaxScrollTop();
+            if (!(max > 0)) return false;
+            const before = options.getScrollTop();
+            const delta = (ratio * options.maxSpeedPxPerSec * Math.max(0, frameMs)) / 1000;
+            if (!Number.isFinite(delta) || Math.abs(delta) < EDGE_SCROLL_MIN_STEP) return false;
+            const next = Math.min(max, Math.max(0, before + delta));
+            if (Math.abs(next - before) < EDGE_SCROLL_MIN_STEP) return false;
+            options.setScrollTop(next);
+            return true;
+        },
+    };
+}
 
 /**
  * 当前"活跃"的 MIDI 编辑器根节点。
@@ -219,6 +272,39 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const autoScrollMode = useAppSelector((state) => state.session.autoScrollMode);
     const isPlaying = useAppSelector((state) => state.session.runtime.isPlaying);
     const keybindings = useAppSelector(selectMergedKeybindings);
+
+    /*
+     * 滚轮语义的四个修饰键绑定（与时间轴/参数编辑器同一套 ActionId）。
+     *
+     * 只有这一处读取，卷帘与标尺共用同一份 —— 写死 Ctrl/Alt/Shift 会让
+     * "用户改了键位但只有时间轴生效"这种缺陷无法被察觉。
+     */
+    const kbWheelHorizontalZoom = useAppSelector((s) =>
+        selectKeybinding(s, "modifier.horizontalZoom"),
+    );
+    const kbWheelVerticalZoom = useAppSelector((s) =>
+        selectKeybinding(s, "modifier.pianoRollVerticalZoom"),
+    );
+    const kbWheelScrollHorizontal = useAppSelector((s) =>
+        selectKeybinding(s, "modifier.scrollHorizontal"),
+    );
+    const kbWheelScrollVertical = useAppSelector((s) =>
+        selectKeybinding(s, "modifier.scrollVertical"),
+    );
+    const wheelBindings = React.useMemo<MidiWheelBindings>(
+        () => ({
+            horizontalZoom: kbWheelHorizontalZoom,
+            verticalZoom: kbWheelVerticalZoom,
+            scrollHorizontal: kbWheelScrollHorizontal,
+            scrollVertical: kbWheelScrollVertical,
+        }),
+        [
+            kbWheelHorizontalZoom,
+            kbWheelScrollHorizontal,
+            kbWheelScrollVertical,
+            kbWheelVerticalZoom,
+        ],
+    );
 
     const kbMultiSelect = useAppSelector((s) => selectKeybinding(s, "modifier.noteMultiSelect"));
     const kbRangeSelect = useAppSelector((s) => selectKeybinding(s, "modifier.noteRangeSelect"));
@@ -351,6 +437,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         minGridSpacingPx: timelineSnap.gridMinSpacingPx,
         swingPercent: timelineSnap.swingEnabled ? timelineSnap.swingPercent : 0,
         tempoMap: editorTempoMap,
+        wheelBindings,
     });
     const { readViewport, reportCanvasSize, subscribe } = viewportApi;
 
@@ -985,22 +1072,48 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 case "join":
                     void joinSelected();
                     return;
+                /*
+                 * 方向键：**有选区 = 微移音符，无选区 = 滚动视图**。
+                 *
+                 * 【为什么滚动必须在这里做】全局的 window keydown 捕获先命中
+                 * midiEditor.nudge* 并 stopPropagation，滚动容器的 onKeyDown 永远收不到
+                 * 方向键。旧实现在 scroller 上写了一份箭头滚动，那是彻底的死代码 ——
+                 * 用户"没有选区时按 →"什么都不会发生。
+                 */
                 case "nudgeLeft":
+                    if (selectionRef.current.size === 0) {
+                        viewportRef.current.scrollBy(-MIDI_ARROW_SCROLL_PX, 0);
+                        return;
+                    }
                     void nudgeSelected(-gridSec, 0);
                     return;
                 case "nudgeRight":
+                    if (selectionRef.current.size === 0) {
+                        viewportRef.current.scrollBy(MIDI_ARROW_SCROLL_PX, 0);
+                        return;
+                    }
                     void nudgeSelected(gridSec, 0);
                     return;
                 case "nudgeUp":
+                    if (selectionRef.current.size === 0) {
+                        viewportRef.current.scrollBy(0, -MIDI_ARROW_SCROLL_PX);
+                        return;
+                    }
                     void nudgeSelected(0, 1);
                     return;
                 case "nudgeDown":
+                    if (selectionRef.current.size === 0) {
+                        viewportRef.current.scrollBy(0, MIDI_ARROW_SCROLL_PX);
+                        return;
+                    }
                     void nudgeSelected(0, -1);
                     return;
                 case "nudgeOctaveUp":
+                    if (selectionRef.current.size === 0) return;
                     void nudgeSelected(0, 12);
                     return;
                 case "nudgeOctaveDown":
+                    if (selectionRef.current.size === 0) return;
                     void nudgeSelected(0, -12);
                     return;
                 case "velocityUp":
@@ -1159,12 +1272,77 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         [viewportApi.scrollerRef],
     );
 
+    // ── 试听 ────────────────────────────────────────────────────────
+    /*
+     * 试听（audition）是**界面反馈**，不是工程监听：它走前端的 WebAudio
+     * （utils/PianoKeySound，与参数编辑器琴键同一实现），因此天然不会进入
+     * mixdown / 导出 / 渲染缓存 / 插件 Offline。
+     *
+     * 它也不受 preview.enabled 控制 —— 那个开关管的是"工程里能不能听到这条 MIDI"，
+     * 而试听是"我点了一下这个音，它是什么声音"。
+     */
+    const auditionRef = React.useRef<number | null>(null);
+    const stopAudition = React.useCallback(() => {
+        const current = auditionRef.current;
+        if (current == null) return;
+        auditionRef.current = null;
+        pianoKeySound.stop(current);
+    }, []);
+    const startAudition = React.useCallback(
+        (midi: number, velocity: number) => {
+            stopAudition();
+            const pitch = Math.max(0, Math.min(127, Math.round(midi)));
+            auditionRef.current = pitch;
+            pianoKeySound.play(pitch, Math.max(0.05, Math.min(1, velocity / 127)));
+        },
+        [stopAudition],
+    );
+    React.useEffect(() => stopAudition, [stopAudition]);
+
+    // ── 光标 ────────────────────────────────────────────────────────
+    /*
+     * 光标命令式写入 style.cursor，不走 setState：指针每移动一像素都要判定一次，
+     * 走 React 等于给整块面板加一条 60Hz 的重渲染通路。值相同时直接返回，
+     * 因此这里也不会反复触碰 DOM。
+     */
+    const cursorRef = React.useRef<MidiCursor | null>(null);
+    const applyCursor = React.useCallback((next: MidiCursor, canvas: HTMLCanvasElement | null) => {
+        if (!canvas) return;
+        if (cursorRef.current === next) return;
+        cursorRef.current = next;
+        canvas.style.cursor = next;
+    }, []);
+    /** 工具切换后，指针可能没有移动 —— 光标要跟着工具立刻复位。 */
+    const toolDefaultCursor: MidiCursor = !canWrite
+        ? "default"
+        : tool === "draw"
+          ? "crosshair"
+          : "default";
+
+    // ── 中键平移 ────────────────────────────────────────────────────
+    const panRef = React.useRef<{
+        left: number;
+        top: number;
+        x: number;
+        y: number;
+    } | null>(null);
+    const panEndRef = React.useRef<((reason?: GestureEndReason) => void) | null>(null);
+
+    // ── 边缘自动滚屏 ────────────────────────────────────────────────
+    const edgeDriverRef = React.useRef<EdgeScrollDriver | null>(null);
+    const lastPointerEventRef = React.useRef<PointerEvent | null>(null);
+
     // ── 手势收尾 ────────────────────────────────────────────────────
     const finishGesture = React.useCallback(
         (gesture: GestureState, reason: GestureEndReason) => {
             marqueeRef.current = null;
             snapGuideRef.current = null;
             updateReadout(null);
+            // 收尾三条路径（pointerup / pointercancel / 失焦）共用这里：
+            // 边缘滚屏与试听都必须在这里停，否则"松手后视图还在滑、音符还在响"。
+            edgeDriverRef.current?.stop();
+            edgeDriverRef.current = null;
+            stopAudition();
             consumeOnceModifiers();
             const draft = draftRef.current;
             draftRef.current = null;
@@ -1197,7 +1375,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             const ops = buildOpsForNextNotes(gesture.base, draft);
             if (ops.length > 0) void commitOps(ops, keep);
         },
-        [commitOps, insertNotesAt, repaint, updateReadout],
+        [commitOps, insertNotesAt, repaint, stopAudition, updateReadout],
     );
 
     /** 手势移动（window 级）。 */
@@ -1215,6 +1393,18 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             const { x, y } = canvasPoint(event);
             const view = readViewport();
             const noSnap = isModifierActive(kbNoSnap, event);
+
+            // 一旦真的开始拖（而不是点一下），试听立刻停：拖 100 个音符时持续发一个音
+            // 只会变成噪声。框选与力度手势本来就不发声，无需处理。
+            if (gesture.kind !== "marquee" && gesture.kind !== "velocity") stopAudition();
+
+            /*
+             * 边缘自动滚屏：把指针位置交给驱动，它按"带内比例 × 帧时长"推进视图。
+             * 视图一动，onScrolled 会用**同一个**指针位置重跑本函数 —— 于是拖到边缘
+             * 时音符跟着指针走，而不是停在原地。
+             */
+            lastPointerEventRef.current = event;
+            edgeDriverRef.current?.track(event.clientX, event.clientY);
 
             if (gesture.kind === "velocity") {
                 const y = event.clientY - gesture.laneTop;
@@ -1364,6 +1554,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             readViewport,
             repaint,
             snapEnabled,
+            stopAudition,
             updateReadout,
         ],
     );
@@ -1396,6 +1587,54 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 ],
             });
             gestureEndRef.current = handle.end;
+            /*
+             * 边缘自动滚屏：一条手势一个驱动。
+             *
+             * 两条轴共用同一份矩形（驱动每帧只取一次 getBoundingClientRect），
+             * 速度常量按"每秒多少 CSS px"给，与帧率无关。
+             */
+            edgeDriverRef.current = createEdgeScrollDriver({
+                getBounds: () => {
+                    const el = viewportRef.current.scrollerRef.current;
+                    if (!el) return null;
+                    const rect = el.getBoundingClientRect();
+                    return {
+                        left: rect.left,
+                        right: rect.right,
+                        top: rect.top,
+                        bottom: rect.bottom,
+                    };
+                },
+                axes: [
+                    createHorizontalEdgeScrollAxis({
+                        getScrollLeft: () => viewportRef.current.readViewport().scrollLeftPx,
+                        setScrollLeft: (next) => {
+                            const view = viewportRef.current.readViewport();
+                            viewportRef.current.scrollToPx(next, view.scrollTopPx);
+                        },
+                        getMaxScrollLeft: () => {
+                            const view = viewportRef.current.readViewport();
+                            return Math.max(0, view.contentWidthPx - view.viewportWidthPx);
+                        },
+                        getMinScrollLeft: () => 0,
+                        maxSpeedPxPerSec: MIDI_EDGE_SCROLL_X_PX_PER_SEC,
+                    }),
+                    createVerticalEdgeScrollAxis({
+                        getScrollTop: () => viewportRef.current.readViewport().scrollTopPx,
+                        setScrollTop: (next) => {
+                            const view = viewportRef.current.readViewport();
+                            viewportRef.current.scrollToPx(view.scrollLeftPx, next);
+                        },
+                        getMaxScrollTop: () => maxScrollTopPx(viewportRef.current.readViewport()),
+                        maxSpeedPxPerSec: MIDI_EDGE_SCROLL_Y_PX_PER_SEC,
+                    }),
+                ],
+                onScrolled: () => {
+                    // 视图动了：用**同一个**指针位置重算草稿，音符因此跟着指针走。
+                    const last = lastPointerEventRef.current;
+                    if (last) handleGestureMove(last);
+                },
+            });
             // 【为什么必须接这一层】拖拽途中 Alt+Tab 切走（或最小化）并在窗口外松手时，
             // WebView2 不会把 pointerup / pointercancel 派回本窗口 —— 收尾永不执行，
             // 草稿、吸附提示线与读数全部冻在画面上，切回来单纯移动鼠标还会继续拖。
@@ -1408,7 +1647,52 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     // ── 画布指针 ────────────────────────────────────────────────────
     const onCanvasPointerDown = React.useCallback(
         (event: React.PointerEvent<HTMLCanvasElement>) => {
-            if (!snapshotRef.current || event.button !== 0) return;
+            if (!snapshotRef.current) return;
+            /*
+             * 中键拖动 = 平移视图（不改任何音符）。
+             *
+             * 【为什么必须有】128 行音高 + 长片段，没有中键平移就只能去够那两条
+             * 8px 的滚动条。参数编辑器早已支持它，卷帘缺这一条是纯粹的不一致。
+             */
+            if (event.button === 1) {
+                event.preventDefault();
+                if (gestureRef.current || panRef.current) return;
+                const target = event.currentTarget;
+                const native = event.nativeEvent;
+                const view = readViewport();
+                panRef.current = {
+                    left: view.scrollLeftPx,
+                    top: view.scrollTopPx,
+                    x: native.clientX,
+                    y: native.clientY,
+                };
+                applyCursor("grabbing", target);
+                let unregisterAbort: (() => void) | null = null;
+                const handle = startPointerGesture({
+                    pointerId: native.pointerId,
+                    captureTarget: target,
+                    onMove: (moveEvent) => {
+                        const pan = panRef.current;
+                        if (!pan) return;
+                        viewportRef.current.scrollToPx(
+                            pan.left - (moveEvent.clientX - pan.x),
+                            pan.top - (moveEvent.clientY - pan.y),
+                        );
+                    },
+                    onEnd: () => {
+                        unregisterAbort?.();
+                        unregisterAbort = null;
+                        panRef.current = null;
+                        panEndRef.current = null;
+                        applyCursor(tool === "draw" ? "crosshair" : "default", target);
+                    },
+                    extra: [{ type: "contextmenu", listener: (e) => e.preventDefault() }],
+                });
+                panEndRef.current = handle.end;
+                unregisterAbort = registerDragAbort(() => handle.end("cancel"));
+                return;
+            }
+            if (event.button !== 0) return;
             // 一次只允许一个手势。第二根手指（掌压）、笔尖切换、以及"上一笔的
             // pointerup 丢了"都会走到这里；若直接覆盖 `gestureRef` / `gestureEndRef`，
             // 旧 handle 的收尾与它的失焦注销就永久悬空 —— 而悬空的注销会在下一次
@@ -1500,6 +1784,9 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 }
                 applySelectionIndices(indices);
                 if (indices.length === 0) return;
+                // 点音符短促试听：用户第一件想知道的事是"这枚音符是什么音"。
+                const auditioned = base[hit.index];
+                if (auditioned) startAudition(auditioned.note, auditioned.velocity);
                 const kind: GestureKind = copyDrag
                     ? "copy-move"
                     : hit.edge === "left"
@@ -1551,6 +1838,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             repaint();
         },
         [
+            applyCursor,
             applySelectionIndices,
             beginGesture,
             canvasPoint,
@@ -1561,8 +1849,54 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             readViewport,
             repaint,
             snapEnabled,
+            startAudition,
             tool,
         ],
+    );
+
+    /**
+     * 悬停：只改光标，不做别的。
+     *
+     * 【为什么命中测试放在这里而不是画布里】命中需要 draft（拖动中的草稿），
+     * 而 draft 是模型的 ref。画布只负责画，光标由模型算 —— 两者共用同一份几何。
+     */
+    const onCanvasPointerMove = React.useCallback(
+        (event: React.PointerEvent<HTMLCanvasElement>) => {
+            if (gestureRef.current || panRef.current) {
+                applyCursor("grabbing", event.currentTarget);
+                return;
+            }
+            const { x, y } = canvasPoint(event.nativeEvent);
+            const view = readViewport();
+            const base = draftRef.current ?? notesRef.current;
+            const hit = hitNote({
+                notes: base,
+                v: view,
+                xPx: x,
+                yPx: y,
+                edgeBandPx: edgeBandForInput(event.pointerType === "touch"),
+            });
+            applyCursor(
+                midiCursorFor({
+                    tool,
+                    hit,
+                    dragging: false,
+                    overVelocityBar: false,
+                    canWrite,
+                }),
+                event.currentTarget,
+            );
+        },
+        [applyCursor, canWrite, canvasPoint, readViewport, tool],
+    );
+
+    /** 指针离开画布：光标回到工具默认值（不留在 move / ew-resize 上）。 */
+    const onCanvasPointerLeave = React.useCallback(
+        (event: React.PointerEvent<HTMLCanvasElement>) => {
+            if (gestureRef.current || panRef.current) return;
+            applyCursor(toolDefaultCursor, event.currentTarget);
+        },
+        [applyCursor, toolDefaultCursor],
     );
 
     /** 双击：音符 → 音符属性；空白 → 在网格步长上新建。 */
@@ -1664,6 +1998,26 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             );
         },
         [applySelectionIndices, beginGesture, readViewport],
+    );
+
+    /** 力度行悬停：柱子上是 ns-resize，空白是默认箭头。 */
+    const onVelocityPointerMove = React.useCallback(
+        (event: React.PointerEvent<HTMLCanvasElement>) => {
+            if (gestureRef.current) {
+                applyCursor("grabbing", event.currentTarget);
+                return;
+            }
+            const rect = event.currentTarget.getBoundingClientRect();
+            const view = readViewport();
+            const index = hitVelocityBar({
+                notes: notesRef.current,
+                v: view,
+                xPx: event.clientX - rect.left,
+                tolerancePx: 6,
+            });
+            applyCursor(index == null ? "default" : "ns-resize", event.currentTarget);
+        },
+        [applyCursor, readViewport],
     );
 
     // ── 快捷键通道 ──────────────────────────────────────────────────
@@ -1788,6 +2142,23 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         viewportRef.current.scrollToSec(0);
     }, [clip, dispatch]);
 
+    /**
+     * 播放头到片段起点 / 终点（Home / End）。
+     *
+     * 【为什么用工程域而不是源域】Home/End 是"播放头跳到哪儿"，播放头活在工程域；
+     * 片段的起止点正是它在时间轴上的两端。
+     */
+    const seekClipEdge = React.useCallback(
+        (edge: "start" | "end") => {
+            if (!clip) return;
+            const target = edge === "start" ? clip.startSec : clip.startSec + clip.lengthSec;
+            dispatch(setPlayheadSec(target));
+            void dispatch(seekPlayhead(target));
+            if (edge === "start") viewportRef.current.scrollToSec(0);
+        },
+        [clip, dispatch],
+    );
+
     // ── 标尺 ────────────────────────────────────────────────────────
     /*
      * 标尺 seek：**必须做源域 → 工程域映射**。
@@ -1885,10 +2256,14 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         rootRef,
         // 交互
         onCanvasPointerDown,
+        onCanvasPointerMove,
+        onCanvasPointerLeave,
         onCanvasDoubleClick,
         onCanvasContextMenu,
         onVelocityPointerDown,
+        onVelocityPointerMove,
         onRulerSeek,
+        seekClipEdge,
         // 菜单
         menu,
         setMenu,

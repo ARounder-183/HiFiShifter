@@ -80,6 +80,8 @@ export function MidiEditorNotesCanvas({
     readViewport,
     subscribePaint,
     onPointerDown,
+    onPointerMove,
+    onPointerLeave,
     onDoubleClick,
     onContextMenu,
 }: {
@@ -87,6 +89,8 @@ export function MidiEditorNotesCanvas({
     readViewport: () => MidiViewport;
     subscribePaint: (listener: () => void) => () => void;
     onPointerDown: (event: React.PointerEvent<HTMLCanvasElement>) => void;
+    onPointerMove: (event: React.PointerEvent<HTMLCanvasElement>) => void;
+    onPointerLeave: (event: React.PointerEvent<HTMLCanvasElement>) => void;
     onDoubleClick: (event: React.MouseEvent<HTMLCanvasElement>) => void;
     onContextMenu: (event: React.MouseEvent<HTMLCanvasElement>) => void;
 }) {
@@ -325,6 +329,8 @@ export function MidiEditorNotesCanvas({
             className="absolute inset-0 h-full w-full"
             style={{ touchAction: "none" }}
             onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+            onPointerLeave={onPointerLeave}
             onDoubleClick={onDoubleClick}
             onContextMenu={onContextMenu}
         />

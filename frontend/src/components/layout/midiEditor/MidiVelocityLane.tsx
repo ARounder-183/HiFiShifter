@@ -27,6 +27,7 @@ export function MidiVelocityLane({
     readViewport,
     subscribePaint,
     onPointerDown,
+    onPointerMove,
 }: {
     notes: readonly MidiNote[];
     selectedIds: ReadonlySet<string>;
@@ -34,6 +35,8 @@ export function MidiVelocityLane({
     readViewport: () => MidiViewport;
     subscribePaint: (listener: () => void) => () => void;
     onPointerDown: (event: React.PointerEvent<HTMLCanvasElement>) => void;
+    /** 悬停：光标在柱子上是 ns-resize（上下拖动改力度）。 */
+    onPointerMove: (event: React.PointerEvent<HTMLCanvasElement>) => void;
 }) {
     const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
     const dataRef = React.useRef({ notes, selectedIds, colors });
@@ -112,6 +115,7 @@ export function MidiVelocityLane({
             className="absolute inset-0 h-full w-full"
             style={{ touchAction: "none" }}
             onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
         />
     );
 }

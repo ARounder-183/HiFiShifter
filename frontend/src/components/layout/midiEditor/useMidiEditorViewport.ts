@@ -22,6 +22,12 @@
 import React from "react";
 
 import { resolveAutoScrollTarget, type AutoScrollMode } from "../../../utils/autoFollowScroll";
+import {
+    classifyMidiWheel,
+    wheelDeltaFor,
+    wheelZoomFactor,
+    type MidiWheelBindings,
+} from "./midiWheel";
 import { buildTimelineTicks, type TimelineTick } from "../timeline/runtime/buildTimelineTicks";
 import { createTickAxis, quantizeTickAnchor } from "../timeline/runtime/tickAxis";
 import type { GridSize } from "../../../features/session/sessionTypes";
@@ -67,6 +73,8 @@ export interface MidiEditorViewportArgs {
     readonly minGridSpacingPx: number;
     readonly swingPercent: number;
     readonly tempoMap: TempoMap | null;
+    /** 滚轮语义的修饰键绑定（来自键位设置，见 midiWheel）。 */
+    readonly wheelBindings: MidiWheelBindings;
 }
 
 export interface MidiEditorViewportApi {
@@ -110,6 +118,8 @@ export interface MidiEditorViewportApi {
     centerOnPitch: (pitch: number) => void;
     /** 相对滚动（滚动条拖动 / 轨道翻页）。 */
     scrollBy: (deltaLeftPx: number, deltaTopPx: number) => void;
+    /** 绝对滚动（中键平移：一次写入目标位置，不累加）。 */
+    scrollToPx: (leftPx: number, topPx: number) => void;
 }
 
 /**
@@ -129,6 +139,7 @@ export function useMidiEditorViewport(args: MidiEditorViewportArgs): MidiEditorV
         minGridSpacingPx,
         swingPercent,
         tempoMap,
+        wheelBindings,
     } = args;
 
     const [pxPerSec, setPxPerSec] = React.useState(MIDI_DEFAULT_PX_PER_SEC);
@@ -439,46 +450,99 @@ export function useMidiEditorViewport(args: MidiEditorViewportArgs): MidiEditorV
         [applyScroll, readViewport],
     );
 
-    /** 标尺滚轮：默认横向滚动，Ctrl/⌘ 时横向缩放（与时间轴一致）。 */
+    /**
+     * 绝对滚动。
+     *
+     * 【为什么中键平移需要它】平移的位移是"相对按下时的锚点"，若用 scrollBy 累加，
+     * 指针回到原点时视图回不到原点（每次 move 的增量叠加会漂移）；写绝对值则天然
+     * 可逆。
+     */
+    const scrollToPx = React.useCallback(
+        (leftPx: number, topPx: number) => {
+            applyScroll(leftPx, topPx);
+        },
+        [applyScroll],
+    );
+
+    /**
+     * 标尺滚轮：**横向缩放与横向滚动**（时间轴方向）。
+     *
+     * 分类与画布共用 classifyMidiWheel，只是把"横向缩放"固定绑到标尺：
+     * 标尺的语义就是时间轴，纵向缩放 / 纵向滚动在那里没有意义。
+     * 因此这里只区分"缩放 / 滚动"两件事，修饰键仍读同一份绑定。
+     */
     const handleRulerWheel = React.useCallback(
         (event: WheelEvent) => {
+            const intent = classifyMidiWheel(event, wheelBindings);
+            if (intent === "horizontal-zoom" || intent === "vertical-zoom") {
+                event.preventDefault();
+                zoomBy(wheelZoomFactor("horizontal-zoom", event), event.clientX);
+                return;
+            }
+            if (intent === "vertical-scroll") {
+                // 标尺没有纵向可滚的东西：纵向滚动手势在那里按横向滚动处理，
+                // 否则滚轮会在标尺上"什么都不做"。
+                event.preventDefault();
+                scrollBy(wheelDeltaFor("vertical-scroll", event), 0);
+                return;
+            }
+            if (intent === "horizontal-scroll") {
+                event.preventDefault();
+                scrollBy(wheelDeltaFor("horizontal-scroll", event), 0);
+                return;
+            }
+            // 没有命中任何绑定：Ctrl/⌘ 仍然缩放（触摸板捏合与 DAW 惯例），
+            // 其余交给浏览器（标尺没有可滚容器，等于无操作）。
             if (event.ctrlKey || event.metaKey) {
+                event.preventDefault();
                 zoomBy(event.deltaY < 0 ? 1.15 : 1 / 1.15, event.clientX);
                 return;
             }
-            const delta =
-                Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
-            scrollBy(delta, 0);
+            scrollBy(
+                Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY,
+                0,
+            );
         },
-        [scrollBy, zoomBy],
+        [scrollBy, wheelBindings, zoomBy],
     );
 
     /**
      * 卷帘滚轮。
      *
-     * | 输入 | 行为 |
+     * 分类走 classifyMidiWheel（唯一的修饰键判据，读键位设置）；
+     * **只有命中绑定才 preventDefault** —— 未命中时让原生 scroller 走，
+     * 触摸板的惯性滚动与触控板双指滚动因此保持原生手感。
+     *
+     * | 输入（出厂绑定） | 行为 |
      * |---|---|
-     * | 滚轮 | 纵向滚动（与原生 scroller 一致），Shift 时横向 |
-     * | Ctrl/⌘ + 滚轮 | 横向缩放，锚定指针下的时间 |
-     * | Alt + 滚轮 | 纵向缩放，锚定指针下的音高 |
+     * | 无修饰键 | 纵向滚动（原生） |
+     * | Ctrl / ⌘ | 纵向缩放，锚定指针下的音高 |
+     * | Shift | 横向滚动 |
+     * | Alt | 纵向滚动 |
      */
     const handleRollWheel = React.useCallback(
         (event: WheelEvent) => {
-            if (event.ctrlKey || event.metaKey) {
-                zoomBy(event.deltaY < 0 ? 1.15 : 1 / 1.15, event.clientX);
-                return;
+            const intent = classifyMidiWheel(event, wheelBindings);
+            if (intent === null) return;
+            event.preventDefault();
+            switch (intent) {
+                case "horizontal-zoom":
+                    zoomBy(wheelZoomFactor(intent, event), event.clientX);
+                    return;
+                case "vertical-zoom":
+                    zoomVerticalBy(wheelZoomFactor(intent, event), event.clientY);
+                    return;
+                case "horizontal-scroll":
+                    scrollBy(wheelDeltaFor(intent, event), 0);
+                    return;
+                case "vertical-scroll":
+                    scrollBy(0, wheelDeltaFor(intent, event));
+                    return;
+                default:
+                    return;
             }
-            if (event.altKey) {
-                zoomVerticalBy(event.deltaY < 0 ? 1.15 : 1 / 1.15, event.clientY);
-                return;
-            }
-            if (event.shiftKey) {
-                scrollBy(event.deltaY + event.deltaX, 0);
-                return;
-            }
-            scrollBy(event.deltaX, event.deltaY);
         },
-        [scrollBy, zoomBy, zoomVerticalBy],
+        [scrollBy, wheelBindings, zoomBy, zoomVerticalBy],
     );
 
     // 内容宽度或视口变化时，滚动位置可能越界（缩小窗口 / 放大后内容变短）。
@@ -590,5 +654,6 @@ export function useMidiEditorViewport(args: MidiEditorViewportArgs): MidiEditorV
         autoScrollTo,
         centerOnPitch,
         scrollBy,
+        scrollToPx,
     };
 }

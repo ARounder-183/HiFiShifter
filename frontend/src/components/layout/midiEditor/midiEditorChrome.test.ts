@@ -196,6 +196,49 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(model).not.toContain("dispatch(setPlayheadSec(sec))");
     });
 
+    /*
+     * ★ 2026-12-02 的交互审计（设计文档 §1.9 的 A1–A6）。
+     *
+     * 这六条全都不是类型错误：滚轮处理器定义了但没挂、方向键处理写在永远不会被调用的
+     * 地方、光标根本没有、中键平移缺失、拖到边缘不滚、琴键不发声。它们共同的特征是
+     * "代码看起来有"，所以只能用源码门禁钉住。
+     */
+    it("★ 滚轮真的挂在滚动容器上（非被动监听）", () => {
+        const area = midiSource("MidiEditorArea.tsx");
+        expect(area).toContain("useNonPassiveWheel");
+        expect(area).toContain("handleRollWheel");
+        expect(area).toContain("ref={setScroller}");
+        // 分类逻辑只有一份，且读键位设置。
+        const wheel = midiSource("midiWheel.ts");
+        expect(wheel).toContain("classifyMidiWheel");
+        expect(wheel).toContain("isModifierActive");
+    });
+
+    it("★ 方向键不在滚动容器里处理（全局捕获先命中，那里是死代码）", () => {
+        const area = midiSource("MidiEditorArea.tsx");
+        expect(area).not.toContain('case "ArrowLeft"');
+        expect(area).not.toContain('case "ArrowRight"');
+        expect(area).not.toContain('case "ArrowUp"');
+        // 无选区时的滚动必须由 nudge 命令自己做。
+        const model = midiSource("useMidiEditorModel.ts");
+        expect(model).toContain("MIDI_ARROW_SCROLL_PX");
+        expect(model).toContain("seekClipEdge");
+    });
+
+    it("★ 光标、平移、边缘滚屏、试听都接线了", () => {
+        const model = midiSource("useMidiEditorModel.ts");
+        expect(model).toContain("midiCursorFor");
+        expect(model).toContain("createEdgeScrollDriver");
+        expect(model).toContain("pianoKeySound");
+        // 中键平移：button === 1 且不改数据。
+        expect(model).toContain("event.button === 1");
+        expect(model).toContain("scrollToPx");
+        // 琴键试听五条收尾（含窗口失焦）。
+        const keys = midiSource("MidiEditorKeys.tsx");
+        expect(keys).toContain("pianoKeySound");
+        expect(keys).toContain('window.addEventListener("blur"');
+    });
+
     it("固定 chrome 的预算仍是 32 + 48 + 8 = 88（设计文档 §3.1）", () => {
         const rulerSource = source(join("components", "layout", "timeline", "rulerHeight.ts"));
         const rulerMatch = /RULER_BASE_HEIGHT_PX\s*=\s*(\d+)/.exec(rulerSource);

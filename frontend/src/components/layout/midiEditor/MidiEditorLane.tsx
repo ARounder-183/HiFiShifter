@@ -131,6 +131,7 @@ export function MidiEditorLane({ model }: { model: MidiEditorModel }) {
                     readViewport={model.readViewport}
                     subscribePaint={model.subscribePaint}
                     onPointerDown={model.onVelocityPointerDown}
+                    onPointerMove={model.onVelocityPointerMove}
                 />
             ) : (
                 <MidiExpressionLane

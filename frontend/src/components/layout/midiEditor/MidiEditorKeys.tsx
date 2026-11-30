@@ -16,8 +16,9 @@ import { buildKeyboardInstances } from "../pianoRoll/kernel/scene/keyboardInstan
 import { normalizeCssColor, resolvePianoRollColors } from "../pianoRoll/colors";
 import { parseRgbaColor } from "../timeline/runtime/timelineClipGlRenderer";
 import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
+import { pianoKeySound } from "../../../utils/PianoKeySound";
 import { isBlackKey, noteName } from "../../../features/midiEditor/types";
-import { visiblePitchBounds, yOfPitch, type MidiViewport } from "./midiViewport";
+import { pitchAtY, visiblePitchBounds, yOfPitch, type MidiViewport } from "./midiViewport";
 
 /** 白键上的音名标签：只标 C，与参数编辑器一致（避免每行都挤一个名字）。 */
 const LABEL_PITCHES = [0, 12, 24, 36, 48, 60, 72, 84, 96, 108, 120];
@@ -51,10 +52,13 @@ export function MidiEditorKeys({
     isDark,
     readViewport,
     subscribePaint,
+    onCenterPitch,
 }: {
     isDark: boolean;
     readViewport: () => MidiViewport;
     subscribePaint: (listener: () => void) => () => void;
+    /** 双击琴键：把该音高滚到视口中心。 */
+    onCenterPitch?: (pitch: number) => void;
 }) {
     const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
     const colors = React.useMemo(() => resolvePianoRollColors(isDark), [isDark]);
@@ -132,6 +136,76 @@ export function MidiEditorKeys({
         paint();
     });
     React.useEffect(() => subscribePaint(paint), [paint, subscribePaint]);
+
+    /*
+     * 试听：按下发声、按住拖动换音、抬起 / 离开 / 失焦停止。
+     *
+     * 五条收尾路径与 usePianoRollAxisInteractions 的第 1 段同构 —— 少任何一条都会
+     * 出现"按着琴键 Alt+Tab 切走，回来发现那个音一直在响"。
+     */
+    React.useEffect(() => {
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        let pointerDown = false;
+        let activePitch: number | null = null;
+
+        const pitchAt = (clientY: number): number => {
+            const rect = canvas.getBoundingClientRect();
+            const view: MidiViewport = {
+                ...readViewport(),
+                viewportHeightPx: Math.max(1, Math.round(rect.height)),
+            };
+            return Math.max(0, Math.min(127, Math.floor(pitchAtY(view, clientY - rect.top))));
+        };
+        const playIfChanged = (pitch: number) => {
+            if (pitch === activePitch) return;
+            if (activePitch !== null) pianoKeySound.stop(activePitch);
+            activePitch = pitch;
+            pianoKeySound.play(pitch, 0.25);
+        };
+        const stop = () => {
+            if (activePitch === null) return;
+            pianoKeySound.stop(activePitch);
+            activePitch = null;
+        };
+
+        const onPointerDown = (event: PointerEvent) => {
+            if (event.button !== 0) return;
+            pointerDown = true;
+            playIfChanged(pitchAt(event.clientY));
+        };
+        const onPointerMove = (event: PointerEvent) => {
+            if (!pointerDown) return;
+            playIfChanged(pitchAt(event.clientY));
+        };
+        const onPointerUp = () => {
+            pointerDown = false;
+            stop();
+        };
+        const onPointerLeave = () => {
+            if (pointerDown) stop();
+        };
+        const onDoubleClick = (event: MouseEvent) => {
+            if (!onCenterPitch) return;
+            onCenterPitch(pitchAt(event.clientY));
+        };
+
+        canvas.addEventListener("pointerdown", onPointerDown);
+        canvas.addEventListener("pointermove", onPointerMove);
+        window.addEventListener("pointerup", onPointerUp);
+        canvas.addEventListener("pointerleave", onPointerLeave);
+        window.addEventListener("blur", onPointerUp);
+        canvas.addEventListener("dblclick", onDoubleClick);
+        return () => {
+            canvas.removeEventListener("pointerdown", onPointerDown);
+            canvas.removeEventListener("pointermove", onPointerMove);
+            window.removeEventListener("pointerup", onPointerUp);
+            canvas.removeEventListener("pointerleave", onPointerLeave);
+            window.removeEventListener("blur", onPointerUp);
+            canvas.removeEventListener("dblclick", onDoubleClick);
+            stop();
+        };
+    }, [onCenterPitch, readViewport]);
 
     return (
         <canvas
