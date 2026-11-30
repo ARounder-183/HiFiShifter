@@ -65,6 +65,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
         waveform,
         snapshot,
         readDisplayNotes,
+        readSelectionPreview,
         lane,
         onCanvasPointerDown,
         onCanvasPointerMove,
@@ -257,6 +258,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
         () => ({
             // 【唯一入口】draft ?? pending.after ?? confirmed —— 见 readDisplayNotes。
             readNotes: readDisplayNotes,
+            readSelectionPreview,
             selectedIds: selection,
             ghostNotes,
             audibleChannels: snapshot?.data.preview.channels ?? 0xffff,
@@ -276,6 +278,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
             marqueeRef,
             midiSettings.showGhosts,
             readDisplayNotes,
+            readSelectionPreview,
             selection,
             snapGuideRef,
             snapshot?.data.preview.channels,

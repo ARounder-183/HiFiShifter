@@ -140,6 +140,7 @@ import {
     anchorFromPoint,
     applyClickSelection,
     applyRangeSelection,
+    mergeMarqueeSelection,
     remapSelection,
     resolveMidiSelectionModifiers,
     shouldCollapseSelectionOnDrag,
@@ -474,6 +475,14 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const marqueeRef = React.useRef<{ anchor: MidiContentPoint; current: MidiContentPoint } | null>(
         null,
     );
+    /**
+     * 框选**预览**命中的下标（手势期间只改这个 ref，不改 React state）。
+     *
+     * 【为什么必须留在 ref 里】每个 pointermove 一次 `setSelection` + `setSelectionIntentional`
+     * 会让整块面板（工具条、菜单、lane、画布 props）重渲染一次；120Hz 触控板上就是
+     * 每秒 120 次全树协调。REAPER 也是松手才更新"已选 N"。
+     */
+    const previewSelectionRef = React.useRef<ReadonlySet<number> | null>(null);
     const snapGuideRef = React.useRef<number | null>(null);
     const gestureRef = React.useRef<GestureState | null>(null);
     const gestureEndRef = React.useRef<((reason?: GestureEndReason) => void) | null>(null);
@@ -620,8 +629,18 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         [editorBpm, editorBeatsPerBar, editorTempoMap, grid],
     );
 
-    // 视口变化（滚动 / 缩放）也要重绘画布。
-    React.useEffect(() => subscribe(repaint), [repaint, subscribe]);
+    /*
+     * 视口变化（滚动 / 缩放 / 手势请求的帧）都要重绘画布。
+     *
+     * 【为什么注册成内核图层】滚动与框选都只改 ref 并 `requestFrame()`：内核把同一帧里
+     * 的所有请求合并成一次 `paintNow`，这里再转成一次画布重绘。若仍然用
+     * `subscribe(repaint)` + 每个 move 直接 `repaint()`，120Hz 指针就会画出 120 帧
+     * 谁也看不到的中间态。
+     */
+    React.useEffect(
+        () => viewportApi.kernel.subscribeFrame({ name: "midi-panel", paint: () => repaint() }),
+        [repaint, viewportApi.kernel],
+    );
 
     /*
      * 视口回写会话缓存（100ms 节流）。
@@ -941,6 +960,12 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
      * 【为什么不是一个 React state】draft 与 pending 都在 ref 里，画布通过
      * `subscribePaint` 同步重绘；把它做成 state 等于每个 pointermove 一次全树重渲染。
      */
+    /** 框选预览的命中下标（手势期间由内核帧驱动绘制；null = 没有预览）。 */
+    const readSelectionPreview = React.useCallback(
+        (): ReadonlySet<number> | null => previewSelectionRef.current,
+        [],
+    );
+
     const readDisplayNotes = React.useCallback(
         (): readonly MidiNote[] =>
             displayNotesOf({
@@ -1709,6 +1734,51 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         [baseNotes, readViewport, selectAgainst, viewportApi.scrollerRef],
     );
 
+    /**
+     * 框选**预览**：只写 ref + 请求一帧。
+     *
+     * 【为什么返回下标而不是 key】`noteKey` 是"值 + 出现序号"的字符串，为 300 个
+     * 命中音符各拼一次是每个 move 的主要分配来源。下标在提交时才转成 key。
+     */
+    const updateMarqueePreview = React.useCallback(
+        (gesture: GestureState, current: MidiContentPoint) => {
+            marqueeRef.current = { anchor: gesture.anchorPoint, current };
+            const rect = normalizeContentRect(gesture.anchorPoint, current);
+            const hits = hitNotesInContentRect({
+                notes: gesture.base,
+                startSec: rect.startSec,
+                endSec: rect.endSec,
+                lowPitch: rect.lowPitch,
+                highPitch: rect.highPitch,
+            });
+            previewSelectionRef.current = new Set(hits);
+            // 框本身每帧都要动，因此这里每帧请求一次（合并到 rAF）。
+            viewportRef.current.kernel.requestFrame();
+        },
+        [],
+    );
+
+    /** 框选**提交**：松手时一次 setState。 */
+    const commitMarqueeSelection = React.useCallback(
+        (gesture: GestureState, indices: ReadonlySet<number>) => {
+            const hitKeys = new Set([...indices].map((index) => noteKey(gesture.base, index)));
+            const mode = gesture.downMods.rangeSelectActive
+                ? "add"
+                : gesture.downMods.multiSelectToggleActive
+                  ? "toggle"
+                  : "replace";
+            applySelection(
+                mergeMarqueeSelection({
+                    originSelection: gesture.originSelection,
+                    hitKeys,
+                    mode,
+                }),
+                true,
+            );
+        },
+        [applySelection],
+    );
+
     // ── 手势收尾 ────────────────────────────────────────────────────
     const finishGesture = React.useCallback(
         (
@@ -1745,12 +1815,20 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             if (gesture.kind === "menu") {
                 if (!gesture.dragging) {
                     openMenuAt(event?.clientX ?? 0, event?.clientY ?? 0, gesture.lastPoint);
+                } else {
+                    // 右键**拖动** = 框选：松手才提交选区（手势期间只更新预览）。
+                    const preview = previewSelectionRef.current;
+                    previewSelectionRef.current = null;
+                    if (preview) commitMarqueeSelection(gesture, preview);
                 }
                 repaint();
                 return;
             }
 
             if (gesture.kind === "marquee") {
+                const preview = previewSelectionRef.current;
+                previewSelectionRef.current = null;
+                if (preview) commitMarqueeSelection(gesture, preview);
                 repaint();
                 return;
             }
@@ -1861,6 +1939,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             applyCursor,
             applySelection,
             beginCommit,
+            commitMarqueeSelection,
             flushCommit,
             insertNotesAt,
             openMenuAt,
@@ -1869,44 +1948,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             toolDefaultCursor,
             updateReadout,
         ],
-    );
-
-    /** 框选：内容坐标 → 选区。 */
-    const applyMarqueeSelection = React.useCallback(
-        (gesture: GestureState, current: MidiContentPoint) => {
-            marqueeRef.current = { anchor: gesture.anchorPoint, current };
-            const rect = normalizeContentRect(gesture.anchorPoint, current);
-            const hits = hitNotesInContentRect({
-                notes: gesture.base,
-                startSec: rect.startSec,
-                endSec: rect.endSec,
-                lowPitch: rect.lowPitch,
-                highPitch: rect.highPitch,
-            });
-            const hitKeys = new Set(hits.map((index) => noteKey(gesture.base, index)));
-            const mode = gesture.downMods.rangeSelectActive
-                ? "add"
-                : gesture.downMods.multiSelectToggleActive
-                  ? "toggle"
-                  : "replace";
-            if (mode === "replace") {
-                applySelection(hitKeys, true);
-                return;
-            }
-            if (mode === "add") {
-                const next = new Set(gesture.originSelection);
-                for (const key of hitKeys) next.add(key);
-                applySelection(next, true);
-                return;
-            }
-            const next = new Set(gesture.originSelection);
-            for (const key of hitKeys) {
-                if (next.has(key)) next.delete(key);
-                else next.add(key);
-            }
-            applySelection(next, true);
-        },
-        [applySelection],
     );
 
     /** 手势移动（window 级）。 */
@@ -1993,8 +2034,8 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             }
 
             if (gesture.kind === "menu" || gesture.kind === "marquee") {
-                applyMarqueeSelection(gesture, point);
-                repaint();
+                // 手势期间**不碰 React**：只更新预览 ref 并请求一帧。
+                updateMarqueePreview(gesture, point);
                 return;
             }
 
@@ -2117,7 +2158,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         },
         [
             applyCursor,
-            applyMarqueeSelection,
+            updateMarqueePreview,
             canvasPoint,
             createNoteAt,
             gridSec,
@@ -2923,6 +2964,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
          * （`draft ?? pending.after ?? confirmed`）。见 `readDisplayNotes` 的说明。
          */
         readDisplayNotes,
+        readSelectionPreview,
         // refs
         draftRef,
         marqueeRef,

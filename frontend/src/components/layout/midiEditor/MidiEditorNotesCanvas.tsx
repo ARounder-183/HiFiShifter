@@ -56,6 +56,14 @@ export interface MidiWaveformSlice {
 export interface MidiNotesCanvasData {
     readonly readNotes: () => readonly MidiNote[];
     readonly selectedIds: ReadonlySet<string>;
+    /**
+     * 框选**预览**命中的下标（手势期间）。非空时以它为准。
+     *
+     * 【为什么是下标集合】手势期间不能 `setSelection`（每个 pointermove 一次全树
+     * 重渲染），但用户必须看见"框到的音符已经高亮"。下标是命中循环本来就算出来的
+     * 东西，转成 key 只会多一次字符串分配。
+     */
+    readonly readSelectionPreview: () => ReadonlySet<number> | null;
     readonly ghostNotes: readonly MidiNote[];
     /** 试听通道掩码：bit i 置位 = 通道 i 可听（不可听音符整体降 alpha）。 */
     readonly audibleChannels: number;
@@ -202,12 +210,14 @@ export function MidiEditorNotesCanvas({
 
         // ── 5. 音符 ───────────────────────────────────────────────
         const notes = d.readNotes();
+        const preview = d.readSelectionPreview();
         const minHeight = Math.max(1, view.rowHeightPx - 1);
-        for (const note of notes) {
+        for (let index = 0; index < notes.length; index += 1) {
+            const note = notes[index]!;
             const box = noteRect(view, note);
             if (box.left > width || box.left + box.width < 0) continue;
             if (box.top > height || box.top + box.height < 0) continue;
-            const selected = d.selectedIds.has(noteId(note));
+            const selected = preview ? preview.has(index) : d.selectedIds.has(noteId(note));
             const audible = channelAudible(d.audibleChannels, note.channel);
             ctx.globalAlpha = audible ? 1 : colors.noteInaudibleAlpha;
             ctx.fillStyle = note.muted
@@ -269,7 +279,8 @@ export function MidiEditorNotesCanvas({
             ctx.textBaseline = "middle";
             ctx.fillStyle = colors.noteSelectedBorder;
             ctx.globalAlpha = 0.85;
-            for (const note of notes) {
+            for (let index = 0; index < notes.length; index += 1) {
+                const note = notes[index]!;
                 const box = noteRect(view, note);
                 if (box.left > width || box.left + box.width < 0) continue;
                 if (box.width < 28) continue;

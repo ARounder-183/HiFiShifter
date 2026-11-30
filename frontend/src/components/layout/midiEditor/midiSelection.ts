@@ -172,3 +172,28 @@ export function remapSelection(
     for (const key of selection) if (present.has(key)) out.add(key);
     return out;
 }
+
+/**
+ * 框选提交时的选区合并（replace / add / toggle）。
+ *
+ * 【为什么单独成函数】它是框选唯一有语义的部分：预览只算下标，松手时把下标转成
+ * key 再按修饰键合并。把它写成纯函数，三种模式就能直接用单测钉住，而不是靠
+ * 手点（旧实现的 toggle 在"先加后删"顺序上有过两次来回）。
+ */
+export function mergeMarqueeSelection(args: {
+    readonly originSelection: ReadonlySet<string>;
+    readonly hitKeys: ReadonlySet<string>;
+    readonly mode: "replace" | "add" | "toggle";
+}): Set<string> {
+    if (args.mode === "replace") return new Set(args.hitKeys);
+    const next = new Set(args.originSelection);
+    if (args.mode === "add") {
+        for (const key of args.hitKeys) next.add(key);
+        return next;
+    }
+    for (const key of args.hitKeys) {
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+    }
+    return next;
+}

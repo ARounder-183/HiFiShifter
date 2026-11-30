@@ -79,6 +79,7 @@ describe("MidiEditorNotesCanvas 松手不闪回", () => {
                 return current;
             },
             selectedIds: new Set<string>(),
+            readSelectionPreview: () => null,
             ghostNotes: [],
             audibleChannels: 0xffff,
             colors: resolveMidiEditorColors(true),
