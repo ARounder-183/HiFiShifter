@@ -54,7 +54,6 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
         viewportApi,
         readViewport,
         subscribePaint,
-        draftRef,
         marqueeRef,
         snapGuideRef,
         readoutRef,
@@ -65,7 +64,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
         readPlayheadSourceSec,
         waveform,
         snapshot,
-        notes,
+        readDisplayNotes,
         lane,
         onCanvasPointerDown,
         onCanvasPointerMove,
@@ -256,7 +255,8 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
 
     const canvasData: MidiNotesCanvasData = React.useMemo(
         () => ({
-            readNotes: () => draftRef.current ?? notes,
+            // 【唯一入口】draft ?? pending.after ?? confirmed —— 见 readDisplayNotes。
+            readNotes: readDisplayNotes,
             selectedIds: selection,
             ghostNotes,
             audibleChannels: snapshot?.data.preview.channels ?? 0xffff,
@@ -271,12 +271,11 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
         [
             colors,
             consumeWindow,
-            draftRef,
             ghostNotes,
             isDark,
             marqueeRef,
             midiSettings.showGhosts,
-            notes,
+            readDisplayNotes,
             selection,
             snapGuideRef,
             snapshot?.data.preview.channels,

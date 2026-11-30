@@ -104,7 +104,7 @@ export function MidiEditorLane({ model }: { model: MidiEditorModel }) {
         <div className="relative h-full w-full overflow-hidden">
             {model.lane === "velocity" ? (
                 <MidiVelocityLane
-                    notes={model.notes}
+                    readNotes={model.readDisplayNotes}
                     selectedIds={model.selection}
                     colors={model.colors}
                     readViewport={model.readViewport}

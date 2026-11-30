@@ -21,7 +21,7 @@ const BAR_WIDTH_PX = 3;
 const LANE_PADDING_PX = 6;
 
 export function MidiVelocityLane({
-    notes,
+    readNotes,
     selectedIds,
     colors,
     readViewport,
@@ -29,7 +29,14 @@ export function MidiVelocityLane({
     onPointerDown,
     onPointerMove,
 }: {
-    notes: readonly MidiNote[];
+    /**
+     * 音符表**读取函数**（不是数组）。
+     *
+     * 【为什么是函数】力度拖动期间音符在 `draftRef` 里变，而面板**不重渲染**
+     * （那是"手势期间不碰 React"的全部意义）。传数组会让 lane 永远画 confirmed，
+     * 用户拖力度时柱子不动。画布与 lane 读同一个 `displayNotes` 入口。
+     */
+    readNotes: () => readonly MidiNote[];
     selectedIds: ReadonlySet<string>;
     colors: MidiEditorColors;
     readViewport: () => MidiViewport;
@@ -39,10 +46,10 @@ export function MidiVelocityLane({
     onPointerMove: (event: React.PointerEvent<HTMLCanvasElement>) => void;
 }) {
     const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
-    const dataRef = React.useRef({ notes, selectedIds, colors });
+    const dataRef = React.useRef({ readNotes, selectedIds, colors });
     React.useEffect(() => {
-        dataRef.current = { notes, selectedIds, colors };
-    }, [colors, notes, selectedIds]);
+        dataRef.current = { readNotes, selectedIds, colors };
+    }, [colors, readNotes, selectedIds]);
 
     const paint = React.useCallback(() => {
         const canvas = canvasRef.current;
@@ -88,7 +95,7 @@ export function MidiVelocityLane({
             ctx.stroke();
         }
 
-        for (const note of d.notes) {
+        for (const note of d.readNotes()) {
             const x = secToX(view, note.startSec);
             if (x < -BAR_WIDTH_PX || x > width) continue;
             const selected = d.selectedIds.has(noteId(note));

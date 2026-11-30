@@ -147,6 +147,7 @@ import {
     type MidiSelectionModifierState,
 } from "./midiSelection";
 import { midiSessionBindingKey, readMidiSession, writeMidiSession } from "./midiEditorSessionCache";
+import { createWriteSequence, displayNotesOf } from "./midiEditorTransaction";
 
 /** 时间轴刷新节流：一次手势的提交只需要刷一次时间轴。 */
 const TIMELINE_REFRESH_INTERVAL_MS = 250;
@@ -308,6 +309,8 @@ export interface MidiPendingEdit {
     readonly after: MidiNote[];
     readonly ops: readonly MidiEditOp[];
     readonly keepKeys: ReadonlySet<string>;
+    /** 这笔编辑基于哪一份内容哈希（重读时据此判断 pending 是否还成立）。 */
+    readonly baseHash: string;
 }
 
 export function useMidiEditorModel(args: MidiEditorModelArgs) {
@@ -480,6 +483,14 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const paintListenersRef = React.useRef(new Set<() => void>());
     const menuPointerRef = React.useRef<{ sec: number; pitch: number }>({ sec: 0, pitch: 60 });
     const requestSeqRef = React.useRef(0);
+    /**
+     * 写请求序号：**只有最新一次写**可以改 confirmed。
+     *
+     * 【为什么读的序号不够】旧实现给读加了序号，写却没有：用户在 IPC 在途时按
+     * Ctrl+Z，撤销把 confirmed 换成旧内容，随后写回包用 `applySnapshot(current + result)`
+     * 把新内容盖回去 —— 用户看到"撤销了，音符又回来了"。
+     */
+    const writeSeqRef = React.useRef(createWriteSequence());
     const longPressTimerRef = React.useRef<number | null>(null);
 
     const repaint = React.useCallback(() => {
@@ -660,7 +671,19 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const applySnapshot = React.useCallback(
         (
             next: MidiTakeSnapshot,
-            options: { keepSelection?: boolean; keepKeys?: ReadonlySet<string> | null } = {},
+            options: {
+                keepSelection?: boolean;
+                keepKeys?: ReadonlySet<string> | null;
+                /**
+                 * 保留在途 pending（重读期间的正常情形）。
+                 *
+                 * 【为什么不能一律清掉】重读可能由宿主 hash 变化触发，而此刻用户刚
+                 * 松手的一笔写还在途中。清掉 pending 会让画布回退到 confirmed ——
+                 * 那正是"松手后闪回"的另一条路径。只有"重读到的内容与 pending 的
+                 * 基准哈希不同"才该丢弃它（见 refreshTake）。
+                 */
+                keepPending?: boolean;
+            } = {},
         ) => {
             snapshotRef.current = next;
             setSnapshot(next);
@@ -675,7 +698,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             draftRef.current = null;
             marqueeRef.current = null;
             snapGuideRef.current = null;
-            commitConfirmed(nextNotes, null);
+            commitConfirmed(nextNotes, options.keepPending ? pendingRef.current : null);
             applySelection(kept, selectionIntentionalRef.current);
             // 快照到达 = 服务端已确认，试听草稿使命结束。
             setPreviewDraft(null);
@@ -724,7 +747,16 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                     return;
                 }
                 const normalized = normalizeMidiTakeSnapshot(result.snapshot);
-                applySnapshot(normalized, { keepSelection: hadSnapshot });
+                const inFlight = pendingRef.current;
+                const keepPending =
+                    inFlight != null && inFlight.baseHash === normalized.contentHash;
+                if (inFlight && !keepPending) {
+                    // 内容已在别处改变：这笔 pending 基于旧内容，丢弃并提示。
+                    writeSeqRef.current.invalidate();
+                    setPendingEdit(null);
+                    setError(t("midi_conflict_reloaded"));
+                }
+                applySnapshot(normalized, { keepSelection: hadSnapshot, keepPending });
                 if (!hadSnapshot && options.centerOnFirstOpen) {
                     // 初始视图：只有**没有任何缓存视口**且首次打开时才中置音高。
                     // 之后任何刷新 / 撤销都不得重置滚动位置（旧实现每次重载都中置）。
@@ -805,23 +837,52 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
      * draft 清掉，于是松手那一帧画布按旧快照重画 —— 用户看到音符先回到原位，
      * 等 ack 回来再跳到新位置。
      */
-    const commitOps = React.useCallback(
-        async (ops: MidiEditOp[], keepKeys?: ReadonlySet<string> | null) => {
+    interface CommitToken {
+        readonly snapshot: MidiTakeSnapshot;
+        readonly edit: MidiPendingEdit;
+        readonly writeSeq: number;
+    }
+
+    /**
+     * 建立一笔 pending（**同步**，不 await）。
+     *
+     * 【顺序就是这条的全部意义】调用方必须在**同一个 tick** 里：
+     * `beginCommit` → 清 draft → 重绘 → 发 IPC。旧实现是"清 draft → 重绘 → 发 IPC"，
+     * 中间那次重绘画的是 confirmed（旧位置）——用户看到音符先闪回原位。
+     */
+    const beginCommit = React.useCallback(
+        (ops: MidiEditOp[], keepKeys?: ReadonlySet<string> | null): CommitToken | null => {
             const current = snapshotRef.current;
-            if (!current || ops.length === 0) return false;
+            if (!current || ops.length === 0) return null;
             const before = pendingRef.current?.after ?? notesRef.current;
             const after = applyMidiOpsLocally(before, ops);
-            const edit: MidiPendingEdit | null = after
-                ? { before, after, ops, keepKeys: keepKeys ?? new Set<string>() }
-                : null;
-            if (edit) setPendingEdit(edit);
+            if (!after) return null;
+            const edit: MidiPendingEdit = {
+                before,
+                after,
+                ops,
+                keepKeys: keepKeys ?? new Set<string>(),
+                baseHash: current.contentHash,
+            };
+            setPendingEdit(edit);
             setBusy(true);
             setError("");
+            return { snapshot: current, edit, writeSeq: writeSeqRef.current.begin() };
+        },
+        [setPendingEdit],
+    );
+
+    /** 发出 IPC 并按序号采纳回包。 */
+    const flushCommit = React.useCallback(
+        async (token: CommitToken) => {
+            const { snapshot: current, edit } = token;
             try {
                 const result = await paramsApi.editMidiTake(current.clipId, takeId || null, {
                     expectedHash: current.contentHash,
-                    ops,
+                    ops: edit.ops,
                 });
+                // 【过期回包整体丢弃】撤销 / 重做 / 换绑定都会推进 writeSeq。
+                if (!writeSeqRef.current.isCurrent(token.writeSeq)) return false;
                 if (result && result.ok === false) {
                     setPendingEdit(null);
                     setError(t("midi_conflict_reloaded"));
@@ -835,7 +896,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                             data: result.data,
                             contentHash: result.contentHash ?? current.contentHash,
                         }),
-                        { keepKeys: edit?.keepKeys ?? null },
+                        { keepKeys: edit.keepKeys },
                     );
                 } else {
                     await refreshTake({ silent: true });
@@ -843,21 +904,52 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 refreshTimeline();
                 return true;
             } catch (cause) {
+                if (!writeSeqRef.current.isCurrent(token.writeSeq)) return false;
                 setPendingEdit(null);
                 setError(String(cause));
                 await refreshTake({ silent: true });
                 return false;
             } finally {
-                setBusy(false);
+                if (writeSeqRef.current.isCurrent(token.writeSeq)) setBusy(false);
             }
         },
         [applySnapshot, refreshTake, refreshTimeline, setPendingEdit, t, takeId],
+    );
+
+    const commitOps = React.useCallback(
+        async (ops: MidiEditOp[], keepKeys?: ReadonlySet<string> | null) => {
+            const token = beginCommit(ops, keepKeys);
+            if (!token) return false;
+            return flushCommit(token);
+        },
+        [beginCommit, flushCommit],
     );
 
     // ── 选区 ────────────────────────────────────────────────────────
     /** 当前可编辑的音符表：pending 的“改完之后”优先（手势要接在它后面）。 */
     const baseNotes = React.useCallback(() => pendingRef.current?.after ?? notesRef.current, []);
     const liveNotes = React.useCallback(() => draftRef.current ?? baseNotes(), [baseNotes]);
+
+    /**
+     * **画布 / 力度 lane / 检查器唯一允许读的音符表**。
+     *
+     * `draft ?? pending.after ?? confirmed` —— 三层缺一不可：
+     * - 手势进行中看到 draft（跟手）；
+     * - 已发出未确认看到 pending.after（松手立刻停在新位置，不等回包）；
+     * - 其余看到 confirmed。
+     *
+     * 【为什么不是一个 React state】draft 与 pending 都在 ref 里，画布通过
+     * `subscribePaint` 同步重绘；把它做成 state 等于每个 pointermove 一次全树重渲染。
+     */
+    const readDisplayNotes = React.useCallback(
+        (): readonly MidiNote[] =>
+            displayNotesOf({
+                draft: draftRef.current,
+                pending: pendingRef.current,
+                confirmed: notesRef.current,
+            }),
+        [],
+    );
 
     const selectedIndices = React.useCallback(
         () => selectionToIndices(baseNotes(), selectionRef.current),
@@ -1665,15 +1757,20 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
 
             if (gesture.kind === "velocity") {
                 const draft = draftRef.current;
-                draftRef.current = null;
                 if (draft) {
                     const keep = new Set<string>();
                     for (const index of gesture.indices) {
                         if (draft[index]) keep.add(noteKey(draft, index));
                     }
                     const ops = buildOpsForNextNotes(gesture.base, draft);
-                    if (ops.length > 0) void commitOps(ops, keep);
+                    // 【顺序】先立 pending（同一 tick），再清 draft —— 见 beginCommit 的说明。
+                    const token = ops.length > 0 ? beginCommit(ops, keep) : null;
+                    draftRef.current = null;
+                    repaint();
+                    if (token) void flushCommit(token);
+                    return;
                 }
+                draftRef.current = null;
                 repaint();
                 return;
             }
@@ -1710,20 +1807,27 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             }
 
             const draft = draftRef.current;
-            draftRef.current = null;
-            repaint();
-            if (!draft) return;
+            if (!draft) {
+                repaint();
+                return;
+            }
 
             if (gesture.kind === "erase") {
                 const indices = [...gesture.erased].sort((a, b) => a - b);
-                if (indices.length > 0) {
-                    void commitOps([{ type: "remove_notes", indices }], new Set());
-                }
+                const token =
+                    indices.length > 0
+                        ? beginCommit([{ type: "remove_notes", indices }], new Set())
+                        : null;
+                draftRef.current = null;
+                repaint();
+                if (token) void flushCommit(token);
                 return;
             }
 
             if (gesture.kind === "draw") {
                 const created = draft[gesture.drawIndex] ?? draft[draft.length - 1] ?? null;
+                draftRef.current = null;
+                repaint();
                 if (created) void insertNotesAt([created]);
                 return;
             }
@@ -1731,6 +1835,8 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             if (gesture.kind === "copy-move") {
                 // 副本追加在 base 之后，取尾部即可（原音符保持不动）。
                 const copies = draft.slice(gesture.base.length);
+                draftRef.current = null;
+                repaint();
                 if (copies.length > 0) void insertNotesAt(copies);
                 return;
             }
@@ -1741,12 +1847,21 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 if (note) keep.add(noteKey(draft, index));
             }
             const ops = buildOpsForNextNotes(gesture.base, draft);
-            if (ops.length > 0) void commitOps(ops, keep);
+            /*
+             * 【先立 pending，再清 draft】`beginCommit` 是同步的：它把 pending 写进
+             * ref 并立刻 `repaint()`。随后清 draft 再重绘，画布读到的就是
+             * `pending.after` —— 用户看到音符**停在新位置**，而不是先回到原位。
+             */
+            const token = ops.length > 0 ? beginCommit(ops, keep) : null;
+            draftRef.current = null;
+            repaint();
+            if (token) void flushCommit(token);
         },
         [
             applyCursor,
             applySelection,
-            commitOps,
+            beginCommit,
+            flushCommit,
             insertNotesAt,
             openMenuAt,
             repaint,
@@ -2566,14 +2681,51 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
      * 【为什么要先取消手势】还挂着的手势草稿会盖住撤销结果 —— 用户会看到
      * “撤销了但音符还是在拖到的位置”。
      */
-    const lastHistoryRevisionRef = React.useRef(0);
+    const lastHistoryRevisionRef = React.useRef(historyRevision);
     React.useEffect(() => {
-        if (historyRevision === 0) return;
+        /*
+         * 【为什么不再判 `historyRevision === 0`】版本号从 0 开始，第一次历史跳转
+         * 之后它就是 1 —— 旧实现拿它当"还没有历史"的哨兵，于是**第一次**撤销被
+         * 静默忽略（用户按 Ctrl+Z，音符不动；再按一次才生效）。
+         * 用"上一次看到的值"比较就够了：ref 的初值就是当前值。
+         */
         if (lastHistoryRevisionRef.current === historyRevision) return;
         lastHistoryRevisionRef.current = historyRevision;
+        // 在途写请求作废：迟到的写回包不得覆盖撤销结果。
+        writeSeqRef.current.invalidate();
         gestureEndRef.current?.("cancel");
         void refreshTake({ silent: true });
     }, [historyRevision, refreshTake]);
+
+    /*
+     * **宿主自己改了 MIDI** 的可见性来源。
+     *
+     * REAPER 内置编辑器改音符不经过 Redux：清单的 `content_matches` 含 `midi_hash`，
+     * 下一轮清单会带回新的 `midiTakeContentHash`。这里观察它（外加音符数 / 角色，
+     * 作为 hash 读不到时的兜底），变了就重读一次。
+     */
+    const boundTake = React.useMemo(() => {
+        const takes = clip?.takes ?? [];
+        return takes.find((entry) => entry.id === takeId) ?? takes[0] ?? null;
+    }, [clip?.takes, takeId]);
+    const takeContentKey = boundTake
+        ? [
+              boundTake.midiTakeContentHash ?? "",
+              String(boundTake.midiTakeNoteCount ?? -1),
+              boundTake.midiRole ?? "",
+          ].join("|")
+        : "";
+    const lastTakeContentKeyRef = React.useRef(takeContentKey);
+    React.useEffect(() => {
+        if (lastTakeContentKeyRef.current === takeContentKey) return;
+        const previous = lastTakeContentKeyRef.current;
+        lastTakeContentKeyRef.current = takeContentKey;
+        // 绑定切换的那一帧不算"宿主改了内容"（openBinding 会自己读一次）。
+        if (!previous || !takeContentKey) return;
+        writeSeqRef.current.invalidate();
+        gestureEndRef.current?.("cancel");
+        void refreshTake({ silent: true });
+    }, [refreshTake, takeContentKey]);
 
     // ── 快捷键列 ────────────────────────────────────────────────────
     const shortcutLabels = React.useMemo<MidiMenuShortcuts>(() => {
@@ -2766,6 +2918,11 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         reportCanvasSize: viewportApi.reportCanvasSize,
         subscribePaint,
         readViewport,
+        /**
+         * 画布 / 力度 lane / 检查器**唯一**允许读的音符表
+         * （`draft ?? pending.after ?? confirmed`）。见 `readDisplayNotes` 的说明。
+         */
+        readDisplayNotes,
         // refs
         draftRef,
         marqueeRef,
