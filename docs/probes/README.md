@@ -16,14 +16,20 @@ REAPER 的机器、一次人工运行、以及一份贴回来的日志。
 
 ## reaper-midi-probe.lua
 
-覆盖 `docs/plans/2026-11-29-midi-editor-and-midi-completion-design.md` 的 P0.1–P0.5。
+覆盖 `docs/plans/2026-11-29-midi-editor-and-midi-completion-design.md` 的 P0.1–P0.5，
+以及 `docs/plans/2026-11-30-midi-editor-reaper-native-interaction-and-ara-reliability.md`
+的 P0.6–P0.9（ARA 放置、单 MIDI 工程、REAPER 侧编辑、take FX 写回）。
 
-| 段落 | 验证什么 | 通过判据 |
-|---|---|---|
-| P0.1 | PPQ ↔ 工程秒 与 POSITION / SOFFS / PLAYRATE 的组合 | 音符工程时间误差 < 1ms；往返 PPQ 一致 |
-| P0.2 | `MIDI_GetHash` / `MIDI_SetNote` / undo block | hash 变化；读回力度等于写入；撤销栈有一步 |
-| P0.3 | `TrackFX_GetInstrument` | 无 VSTi 时返回 `-1` |
-| P0.4/P0.5 | 空 MIDI take 与 chunk 写回 | `TakeIsMIDI` 为 true；`SetItemStateChunk` 原样写回被接受 |
+| 段落      | 验证什么                                                                                                                     | 通过判据                                                                                    |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| P0.1      | PPQ ↔ 工程秒 与 POSITION / SOFFS / PLAYRATE 的组合                                                                           | 音符工程时间误差 < 1ms；往返 PPQ 一致                                                       |
+| P0.2      | `MIDI_GetHash` / `MIDI_SetNote` / undo block                                                                                 | hash 变化；读回力度等于写入；撤销栈有一步                                                   |
+| P0.3      | `TrackFX_GetInstrument`                                                                                                      | 无 VSTi 时返回 `-1`                                                                         |
+| P0.4/P0.5 | 空 MIDI take 与 chunk 写回                                                                                                   | `TakeIsMIDI` 为 true；`SetItemStateChunk` 原样写回被接受                                    |
+| P0.6      | ARA 放置位置下的 take 字段（`TakeIsMIDI` / `MIDI_GetHash` / `D_PLAYRATE` / `D_STARTOFFS` / `D_LENGTH` / 源文件名 / section） | MIDI take 的 `D_PLAYRATE` 可读且非 0；有 hash                                               |
+| P0.7      | **单 MIDI 工程**连续播放 15 秒                                                                                               | 状态栏**不出现** `No audio reached the renderer for 10 s`；日志只有 `render.silence`        |
+| P0.8      | REAPER 侧编辑（宿主里改一个音符）                                                                                            | 2 秒内插件日志出现新的 `midi_hash`、`ui_geometry_revision` 递增；插件里的 MIDI 块显示新力度 |
+| P0.9      | take FX 上的 ARA + MIDI 写回                                                                                                 | 插件报 `midi_write = true` / `midi_create = false`；插件里改音符后 take 的 hash 变化        |
 
 ### 运行
 
@@ -32,6 +38,17 @@ REAPER 的机器、一次人工运行、以及一份贴回来的日志。
    `reaper-midi-probe.lua`，然后 `Run`。
 3. 控制台与脚本同目录的 `reaper-midi-probe.log` 会给出逐项 PASS/FAIL。
 4. 把整份日志贴进 issue / PR，并注明 REAPER 版本与放置位置（轨道 FX / take FX）。
+
+### P0.7–P0.9 的跑法
+
+P0.1–P0.6 是同步的：脚本一跑就出结论。P0.7 开始需要**真实播放与人工观察**，
+因此脚本会自己按播放、等满 15 秒再停下来继续（期间请让 REAPER 保持前台）：
+
+1. 先确认 P0.1–P0.6 全绿；
+2. 让脚本播完 15 秒，**盯住插件状态栏**（这是 P0.7 的唯一证据来源）；
+3. 脚本随后自动做 P0.8（在宿主里改一个音符）与 P0.9（挂 take FX）；
+4. 需要人工对比插件侧读数时，脚本会把当前 hash 打出来，改完再看 `[PASS]` / `[INFO]` 行；
+5. 把整份日志贴进 issue / PR，并注明：REAPER 版本、ARA 放置位置、工程采样率。
 
 ### 读日志时注意
 
@@ -43,7 +60,8 @@ REAPER 的机器、一次人工运行、以及一份贴回来的日志。
 
 ## 尚未覆盖
 
-- **离线渲染**（P0.4 的"预览不进入 Render / Save live output"）：需要真实渲染
-  一段音频再比对，脚本无法自证；请在渲染后用耳朵与频谱确认没有 MIDI 试听音。
-- **多 take / take FX**：需要手工搭出场景；脚本只覆盖单 take 与空 take。
-- **旧工程夹具**（P0.6）：见 `backend/hifishifter-kernel` 的工程版本测试。
+- **离线渲染**（"预览不进入 Render / Save live output"）：需要真实渲染一段音频再
+  比对，脚本无法自证；请在渲染后用耳朵与频谱确认没有 MIDI 试听音。
+- **多实例 / 多 take 的清单作用域**：需要手工搭出"同一轨两个 take FX 实例"，脚本
+  只覆盖单实例。
+- **旧工程夹具**：见 `backend/hifishifter-kernel` 的工程版本测试。

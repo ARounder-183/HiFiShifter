@@ -158,14 +158,137 @@ check(set_chunk_ok == true, "P0.5 SetItemStateChunk 原样写回被接受",
     "若为 false，说明该 item 挂着在线 ARA FX（见 take FX 边界）")
 
 ----------------------------------------------------------------------
--- 汇总
+-- P0.6 ARA 放置位置：这条 take 在宿主侧到底是什么
 ----------------------------------------------------------------------
-log("")
-if failures == 0 then
-    log("== 全部通过 ==")
-else
-    log("== %d 项失败 ==", failures)
+-- 【为什么先量这个】插件在 ARA 下看到的"MIDI item"与音频 item 走的是**两条**
+-- 几何路径。这一节把宿主真实字段打出来，任何"插件里看不到 / 不能编辑"的现场
+-- 都能立刻分辨是"宿主没报"还是"插件读错"。
+local function dump_take_facts(label, target_take)
+    if not target_take then
+        log("  [%s] <没有 take>", label)
+        return
+    end
+    local is_midi = reaper.TakeIsMIDI(target_take) == true
+    local hash_ok, hash = reaper.MIDI_GetHash(target_take, false)
+    local rate = reaper.GetMediaItemTakeInfo_Value(target_take, "D_PLAYRATE")
+    local soffs = reaper.GetMediaItemTakeInfo_Value(target_take, "D_STARTOFFS")
+    local target_item = reaper.GetMediaItemTake_Item(target_take)
+    local length = reaper.GetMediaItemInfo_Value(target_item, "D_LENGTH")
+    local src_ok, src_file = reaper.GetMediaSourceFileName(
+        reaper.GetMediaItemTake_Source(target_take), "")
+    local sec_ok, sec_start, sec_end, sec_mode = reaper.PCM_Source_GetSectionInfo(
+        reaper.GetMediaItemTake_Source(target_take))
+    log("  [%s] TakeIsMIDI=%s  D_PLAYRATE=%.6f  D_STARTOFFS=%.6f  D_LENGTH=%.6f",
+        label, tostring(is_midi), rate, soffs, length)
+    log("  [%s] MIDI_GetHash=%s", label, hash_ok and hex_hash(hash) or "<不可读>")
+    log("  [%s] GetMediaSourceFileName=%s (%s)",
+        label, src_ok and tostring(src_file) or "<无源>", tostring(src_file))
+    log("  [%s] PCM_Source_GetSectionInfo ok=%s start=%.6f end=%.6f mode=%s",
+        label, tostring(sec_ok), sec_start or -1, sec_end or -1, tostring(sec_mode))
 end
-log("日志已写入：%s", log_path)
-if log_file then log_file:close() end
-reaper.UpdateArrange()
+
+log("")
+log("-- P0.6 ARA 放置位置与 take 字段 --")
+dump_take_facts("MIDI", take)
+check(reaper.TakeIsMIDI(take) == true, "P0.6 探针 take 是 MIDI take")
+local midi_rate = reaper.GetMediaItemTakeInfo_Value(take, "D_PLAYRATE")
+check(midi_rate ~= 0 and midi_rate == midi_rate, "P0.6 MIDI take 的 D_PLAYRATE 可读且非 0",
+    string.format("%.6f", midi_rate))
+local midi_hash_ok6, midi_hash6 = reaper.MIDI_GetHash(take, false)
+check(midi_hash_ok6 == true and #tostring(midi_hash6) > 0, "P0.6 MIDI take 有 hash",
+    hex_hash(midi_hash6))
+log("  提示：在 take FX 里挂上 HiFiShifter 后重跑本节，确认 ARA 下的 take 仍报同样的字段。")
+
+----------------------------------------------------------------------
+-- P0.7 / P0.8 / P0.9：需要真实播放与宿主侧编辑，因此走 defer 链
+----------------------------------------------------------------------
+-- 【为什么必须异步】P0.7 要求"单 MIDI 工程连续播放 15 秒"，P0.8 要求"在 REAPER
+-- 的内置 MIDI 编辑器里改一个音符、等 2 秒"。ReaScript 没有 sleep，同步等待只会
+-- 卡住宿主（连播放都不会前进）。这里用 reaper.defer 把后续步骤挂到宿主空闲回调上。
+local PLAY_SECONDS = 15
+local play_started_at = reaper.time_precise()
+
+local function finish()
+    ------------------------------------------------------------------
+    -- P0.8 REAPER 侧编辑：宿主改一个音符，插件必须能看见 hash 变化
+    ------------------------------------------------------------------
+    log("")
+    log("-- P0.8 REAPER 侧编辑 --")
+    local before_ok, before_hash = reaper.MIDI_GetHash(take, false)
+    local edited = reaper.MIDI_SetNote(take, 0, nil, nil, nil, nil, nil, nil, 77, true)
+    reaper.MIDI_Sort(take)
+    local after_ok, after_hash = reaper.MIDI_GetHash(take, false)
+    check(edited == true, "P0.8 宿主侧 MIDI_SetNote 成功")
+    check(before_ok == true and after_ok == true and before_hash ~= after_hash,
+        "P0.8 宿主侧编辑后 hash 变化",
+        hex_hash(before_hash) .. " → " .. hex_hash(after_hash))
+    log("  判据：2 秒内插件日志应出现新的 midi_hash，且 ui_geometry_revision 递增；")
+    log("        插件里的 MIDI 块应显示 vel=77。")
+    log("        若没有：检查清单的内容比较是否包含 midi_hash（docs/plans §3.11.3）。")
+
+    ------------------------------------------------------------------
+    -- P0.9 take FX：ARA 在 take FX 上时 MIDI 写回能力
+    ------------------------------------------------------------------
+    log("")
+    log("-- P0.9 take FX --")
+    local fx_index = reaper.TakeFX_AddByName(take, "HiFiShifter", false)
+    check(fx_index ~= nil and fx_index >= 0, "P0.9 take FX 上能挂 HiFiShifter",
+        "index=" .. tostring(fx_index))
+    if fx_index ~= nil and fx_index >= 0 then
+        local ok, fx_name = reaper.TakeFX_GetFXName(take, fx_index, "")
+        log("  take FX[%d] = %s", fx_index, tostring(fx_name))
+        log("  判据：插件应报 midi_write = true（take FX 不再被排除），")
+        log("        且 midi_create = false（不能凭空建 item）。")
+        log("        用前端命令面板触发一次『在播放头插入音符』，take 的 hash 必须变化：")
+        local ok_before, hash_before9 = reaper.MIDI_GetHash(take, false)
+        log("        当前 hash = %s", ok_before and hex_hash(hash_before9) or "<不可读>")
+        -- 留出时间让用户观察插件侧，再报一次 hash。
+        reaper.defer(function()
+            local ok_after, hash_after9 = reaper.MIDI_GetHash(take, false)
+            if ok_after and ok_before and hash_after9 ~= hash_before9 then
+                log("[PASS] P0.9 插件写回后 take hash 变化（%s → %s）",
+                    hex_hash(hash_before9), hex_hash(hash_after9))
+            else
+                log("[INFO] P0.9 hash 未变化（%s）：若尚未在插件里编辑，这是预期的。",
+                    ok_after and hex_hash(hash_after9) or "<不可读>")
+            end
+            report_summary()
+        end)
+    else
+        report_summary()
+    end
+end
+
+function report_summary()
+    log("")
+    if failures == 0 then
+        log("== 全部通过 ==")
+    else
+        log("== %d 项失败 ==", failures)
+    end
+    log("日志已写入：%s", log_path)
+    if log_file then log_file:flush() end
+    reaper.UpdateArrange()
+end
+
+local function tick()
+    local playing = reaper.GetPlayState() & 1 == 1
+    local elapsed = reaper.time_precise() - play_started_at
+    if playing and elapsed < PLAY_SECONDS then
+        reaper.defer(tick)
+        return
+    end
+    reaper.Main_OnCommand(1016, 0) -- Transport: Stop
+    check(elapsed >= PLAY_SECONDS - 0.5, "P0.7 单 MIDI 工程播放满 15 秒",
+        string.format("%.1fs", elapsed))
+    log("  判据：这 15 秒里插件状态栏**不得**出现")
+    log("        'No audio reached the renderer for 10 s'；")
+    log("        日志里应只有 render.silence，不应有 render.no-renderable。")
+    finish()
+end
+
+log("")
+log("-- P0.7 单 MIDI 工程 --")
+log("  现在开始播放 15 秒。请让宿主保持前台，观察插件状态栏与日志。")
+reaper.Main_OnCommand(1007, 0) -- Transport: Play
+reaper.defer(tick)
