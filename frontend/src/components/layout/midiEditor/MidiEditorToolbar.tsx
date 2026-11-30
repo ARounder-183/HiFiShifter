@@ -154,6 +154,10 @@ export function MidiEditorToolbar({ model }: { model: MidiEditorModel }) {
             leading={
                 <div ref={rowRef} className="flex min-w-0 flex-1 items-center gap-1">
                     <ToolbarSlot tier={tier} hideAt={MIDI_TOOLBAR_SLOTS.grid.hideAt ?? undefined}>
+                        {/* 【fullWidth 必须显式关掉】ui/Select 的默认值是 fullWidth = true
+                            （触发器 class 是 w-full）。在工具条的 flex 行里，这会让
+                            select 去抢满整行宽度（实测 1904px），把右簇压扁、把网格
+                            槽位挤出可视区 —— 宽屏因此被当成窄屏处理，一路让位到第 5 级。 */}
                         <AppSelect
                             value={model.grid}
                             onValueChange={(value) => model.runCommand("setGrid", value)}
@@ -162,11 +166,14 @@ export function MidiEditorToolbar({ model }: { model: MidiEditorModel }) {
                                 label: value,
                             }))}
                             ariaLabel={t("midi_toolbar_grid")}
+                            fullWidth={false}
                             minWidth={76}
                         />
                     </ToolbarSlot>
-                    <AppToolbarSeparator />
                     <ToolbarSlot tier={tier}>
+                        {/* 分隔线必须住在槽位**内部**：挂在槽位外面时，网格槽位一旦让位，
+                            它就成了行首一条孤零零的竖线（截图 x≈30 的那条）。 */}
+                        <AppToolbarSeparator />
                         {TOOLS.map((tool) => (
                             <PanelToolbarButton
                                 key={tool.id}
@@ -214,6 +221,7 @@ export function MidiEditorToolbar({ model }: { model: MidiEditorModel }) {
                                     { value: "expression", label: t("midi_expression_lane") },
                                 ]}
                                 ariaLabel={t("midi_expression_lane")}
+                                fullWidth={false}
                                 minWidth={84}
                             />
                         </ToolbarSlot>

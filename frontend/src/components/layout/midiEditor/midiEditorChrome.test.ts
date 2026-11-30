@@ -137,6 +137,46 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(area).toContain("absolute bottom-0 left-0 right-0 z-20");
     });
 
+    /*
+     * ★ 2026-12-02：截图里"卷帘一片空白、只剩 C3/C2"的两个结构性根因。
+     *
+     * 1. sticky 视口层的宽高来自**量测镜像**（初值 0 ⇒ 1×1），于是网格与音符全画进
+     *    一个 1px 的盒子；力度 lane 在层外，所以它照常显示 —— 这正是截图的形状。
+     * 2. 琴键用镜像的 `viewportHeightPx` 算可见音高，却用自己的 rect 算 y，
+     *    两个高度分叉时只画得出 1–2 个键，而 C 音名仍按真实高度画。
+     */
+    it("★ sticky 视口层由 CSS 决定宽高，不再读量测镜像", () => {
+        const area = midiSource("MidiEditorArea.tsx");
+        expect(area).toContain('className="sticky left-0 top-0 h-full w-full overflow-hidden"');
+        expect(area).not.toMatch(/width:\s*viewportApi\.canvasWidthPx/);
+        expect(area).not.toMatch(/height:\s*viewportApi\.canvasHeightPx/);
+        // spacer 必须减去视口高：sticky 元素仍占布局位置（否则多出一整屏可滚范围）。
+        expect(area).toContain("contentHeightPx(viewportApi.viewport) -");
+    });
+
+    it("★ 琴键的可见音高范围与投影用同一个 height", () => {
+        const keys = midiSource("MidiEditorKeys.tsx");
+        // 唯一的 view：height 来自本画布的 rect，bounds 与投影都读它。
+        expect(keys).toContain("viewportHeightPx: height");
+        expect(keys).toContain("visiblePitchBounds(view)");
+        expect(keys).toContain("yOfPitch(view,");
+        // 旧写法有两个 view（镜像的给 bounds、自己的给 y）—— 分叉就只剩 1–2 个键。
+        expect(keys).not.toMatch(/const local: MidiViewport/);
+    });
+
+    it("★ 琴键颜色必须把 0..1 的实例通道换算成 0..255", () => {
+        // 直接拼 rgba(1,1,1,1) 会被 CSS 当成 1/255 —— 白键画成近黑，
+        // 症状是"琴键列一片黑、只有 C 音名看得见"。
+        expect(midiSource("MidiEditorKeys.tsx")).toContain("* 255");
+    });
+
+    it("★ 标尺 seek 必须做源域 → 工程域映射", () => {
+        const model = midiSource("useMidiEditorModel.ts");
+        expect(model).toContain("sourceToProject(clip, sec)");
+        // 旧写法直接把源秒当工程秒写进播放头。
+        expect(model).not.toContain("dispatch(setPlayheadSec(sec))");
+    });
+
     it("固定 chrome 的预算仍是 26 + 48 + 8 = 82（设计文档 §3.2）", () => {
         // 标尺：从共享模块的源码里读声明值（不 import，避免把 Tempo 行组件拖进
         // node 环境；这条断言的对象就是"声明值"本身）。

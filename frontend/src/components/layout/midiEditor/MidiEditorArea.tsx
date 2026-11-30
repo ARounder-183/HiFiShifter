@@ -33,6 +33,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
         isDark,
         grid,
         timeContext,
+        editorTempoMap,
         viewportApi,
         readViewport,
         subscribePaint,
@@ -56,7 +57,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
     } = model;
 
     const { tf } = useI18n();
-    const tempoMap = useAppSelector((state) => state.session.tempoMap);
+    const tempoMap = editorTempoMap;
     const tempoMapVisible = useAppSelector((state) => state.session.tempoMapVisible);
     const snapEnabled = useAppSelector((state) => state.session.snapEnabled);
     const timelineSnap = useAppSelector((state) => state.session.timelineSnap);
@@ -207,29 +208,35 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                         ref={viewportApi.scrollerRef}
                         className="absolute inset-0 hide-scrollbar overflow-scroll bg-qt-graph-bg outline-hidden focus:outline-hidden"
                         data-hs-midi-scroller
+                        /* 调试出口：浏览器门禁读它断言"画布尺寸 === 绘制尺寸"。 */
+                        data-midi-px-per-sec={viewportApi.pxPerSec}
+                        data-midi-row-height={viewportApi.rowHeightPx}
                         tabIndex={0}
                         onScroll={viewportApi.onScroll}
                         onKeyDown={onScrollerKeyDown}
                     >
+                        {/*
+                         * sticky 视口层：**尺寸由 CSS 决定，不由 React state 决定**。
+                         *
+                         * 【为什么不能写 style={{width, height}}】那两个值来自"量测结果"，
+                         * 而量测又来自这一层的父节点 —— 循环定义。初值 0 ⇒ 层塌成 1×1 ⇒
+                         * 网格、音符、框选全部画在 1×1 里，用户看到的正是"卷帘一片空白，
+                         * 只有力度柱还在"（力度 lane 在 sticky 层之外，用 CSS 高度）。
+                         * 改成 h-full w-full 之后，"量测失败"最多让刻度窗口算错，
+                         * 不可能再把内容画进一个 1px 的盒子里。
+                         *
+                         * 镜像（canvasWidthPx/HeightPx）此后只服务三件事：刻度窗口、
+                         * 滚动条拇指、spacer 的高度补偿。
+                         */}
                         <div
-                            className="sticky left-0 top-0"
-                            style={{
-                                width: viewportApi.canvasWidthPx,
-                                height: viewportApi.canvasHeightPx,
-                                overflow: "hidden",
-                            }}
+                            className="sticky left-0 top-0 h-full w-full overflow-hidden"
+                            data-hs-midi-viewport
                         >
-                            <div
-                                className="relative h-full w-full"
-                                style={{
-                                    width: viewportApi.canvasWidthPx,
-                                    height: viewportApi.canvasHeightPx,
-                                }}
-                            >
+                            <div className="relative h-full w-full">
                                 <BackgroundGrid
                                     contentWidth={viewportApi.viewport.contentWidthPx}
-                                    contentHeight={viewportApi.canvasHeightPx}
-                                    viewportWidth={viewportApi.canvasWidthPx}
+                                    contentHeight={Math.max(1, viewportApi.canvasHeightPx)}
+                                    viewportWidth={Math.max(1, viewportApi.canvasWidthPx)}
                                     scrollLeft={viewportApi.viewport.scrollLeftPx}
                                     pxPerBeat={Math.max(
                                         1e-9,
@@ -275,12 +282,25 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                             </div>
                         </div>
 
-                        {/* spacer：只提供滚动范围，实际绘制固定在 sticky 视口层。 */}
+                        {/*
+                         * spacer：只提供滚动范围，实际绘制固定在 sticky 视口层。
+                         *
+                         * 【为什么高度要减去视口高】`position: sticky` 的元素**仍占布局位置**
+                         * （不像 fixed）。内容高度 = sticky 层高（= 视口高）+ spacer 高，
+                         * 若 spacer 仍写整份内容高，原生滚动范围就多出整整一屏 ——
+                         * 用户能滚到音高 0 以下的空白区，自绘拇指也会算到 148% 的进度。
+                         * 减去视口高之后，原生 `max(scrollTop)` 恰好等于
+                         * `contentHeightPx - viewportHeightPx`，与 `clampScrollTopPx` 同值。
+                         */}
                         <div
                             className="relative"
                             style={{
                                 width: viewportApi.viewport.contentWidthPx,
-                                height: contentHeightPx(viewportApi.viewport),
+                                height: Math.max(
+                                    0,
+                                    contentHeightPx(viewportApi.viewport) -
+                                        viewportApi.canvasHeightPx,
+                                ),
                                 pointerEvents: "none",
                             }}
                             aria-hidden

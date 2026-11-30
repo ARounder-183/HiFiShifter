@@ -1,0 +1,150 @@
+import { describe, expect, it } from "vitest";
+
+import type { ClipInfo } from "../../../features/session/sessionTypes";
+import {
+    buildTempoMapFromTake,
+    sourceToProject,
+    takeBeatsPerBar,
+    type MidiTakeTempoSource,
+} from "./midiTimeMapping";
+
+function clip(overrides: Partial<ClipInfo> = {}): ClipInfo {
+    return {
+        id: "clip",
+        trackId: "root",
+        name: "Clip",
+        startSec: 10,
+        lengthSec: 4,
+        color: "blue",
+        gain: 1,
+        muted: false,
+        sourceStartSec: 2,
+        sourceEndSec: 6,
+        playbackRate: 1,
+        reversed: false,
+        channelMode: 0,
+        loopEnabled: false,
+        snapOffsetSec: 0,
+        fadeInSec: 0,
+        fadeOutSec: 0,
+        fadeInShape: 1,
+        fadeOutShape: 1,
+        fadeInDir: 0,
+        fadeOutDir: 0,
+        ...overrides,
+    } as ClipInfo;
+}
+
+function take(overrides: Partial<MidiTakeTempoSource> = {}): MidiTakeTempoSource {
+    return { sourceBpm: 0, tempoMap: [], timeSignatures: [], ...overrides };
+}
+
+describe("sourceToProject", () => {
+    it("maps the trimmed window at rate 1", () => {
+        const base = clip();
+        expect(sourceToProject(base, 2)).toBeCloseTo(10, 9);
+        expect(sourceToProject(base, 4)).toBeCloseTo(12, 9);
+        expect(sourceToProject(base, 6)).toBeCloseTo(14, 9);
+    });
+
+    it("divides by the playback rate", () => {
+        const fast = clip({ playbackRate: 2, lengthSec: 2 });
+        // 源域窗口仍是 [2, 6)，但片段只消费其中 4 秒源 → 2 秒工程。
+        expect(sourceToProject(fast, 2)).toBeCloseTo(10, 9);
+        expect(sourceToProject(fast, 6)).toBeCloseTo(12, 9);
+
+        const slow = clip({ playbackRate: 0.5, lengthSec: 8 });
+        expect(sourceToProject(slow, 2)).toBeCloseTo(10, 9);
+        expect(sourceToProject(slow, 4)).toBeCloseTo(14, 9);
+    });
+
+    it("measures from the right edge when reversed", () => {
+        const reversed = clip({ reversed: true, sourceStartSec: 2, sourceEndSec: 6 });
+        expect(sourceToProject(reversed, 6)).toBeCloseTo(10, 9);
+        expect(sourceToProject(reversed, 2)).toBeCloseTo(14, 9);
+        expect(sourceToProject(reversed, 8)).toBeNull();
+    });
+
+    it("folds the offset into one loop cycle", () => {
+        const looped = clip({
+            loopEnabled: true,
+            loopPeriodSec: 2,
+            lengthSec: 8,
+            sourceStartSec: 2,
+            sourceEndSec: 10,
+        });
+        // 源 4 落在第 2 秒 → 一个周期 2 秒 → 折回 0。
+        expect(sourceToProject(looped, 4)).toBeCloseTo(10, 9);
+        expect(sourceToProject(looped, 8)).toBeCloseTo(10, 9);
+        expect(sourceToProject(looped, 5)).toBeCloseTo(11, 9);
+    });
+
+    it("returns null for a source position before the window", () => {
+        expect(sourceToProject(clip(), 1.5)).toBeNull();
+        expect(sourceToProject(clip(), Number.NaN)).toBeNull();
+        expect(sourceToProject(clip({ sourceEndSec: 2 }), 2)).toBeNull();
+    });
+
+    it("keeps positions past the window end (the ruler extends there)", () => {
+        expect(sourceToProject(clip(), 7)).toBeCloseTo(15, 9);
+    });
+});
+
+describe("buildTempoMapFromTake", () => {
+    it("returns null when the take carries no tempo information", () => {
+        expect(buildTempoMapFromTake(take())).toBeNull();
+    });
+
+    it("synthesizes a single point at zero from the take bpm", () => {
+        const map = buildTempoMapFromTake(take({ sourceBpm: 140 }));
+        expect(map?.points).toHaveLength(1);
+        expect(map?.points[0]).toMatchObject({ positionSec: 0, bpm: 140, timeSignature: null });
+    });
+
+    it("anchors every tempo event and carries the last one forward", () => {
+        const map = buildTempoMapFromTake(
+            take({
+                sourceBpm: 120,
+                tempoMap: [
+                    { timeSec: 0, bpm: 100 },
+                    { timeSec: 2, bpm: 140 },
+                ],
+            }),
+        );
+        expect(map?.points.map((point) => [point.positionSec, point.bpm])).toEqual([
+            [0, 100],
+            [2, 140],
+        ]);
+    });
+
+    it("attaches the time signature in force at each point", () => {
+        const map = buildTempoMapFromTake(
+            take({
+                sourceBpm: 120,
+                timeSignatures: [{ timeSec: 0, numerator: 3, denominator: 4 }],
+            }),
+        );
+        expect(map?.points[0]?.timeSignature).toEqual({ numerator: 3, denominator: 4 });
+        expect(
+            takeBeatsPerBar(
+                take({ timeSignatures: [{ timeSec: 4, numerator: 6, denominator: 8 }] }),
+            ),
+        ).toBe(6);
+        expect(takeBeatsPerBar(take())).toBeNull();
+    });
+
+    it("sorts unsorted events and ignores non-finite positions", () => {
+        const map = buildTempoMapFromTake(
+            take({
+                sourceBpm: 120,
+                tempoMap: [
+                    { timeSec: 4, bpm: 150 },
+                    { timeSec: Number.NaN, bpm: 90 },
+                    { timeSec: 1, bpm: 130 },
+                ],
+            }),
+        );
+        expect(map?.points.map((point) => point.positionSec)).toEqual([0, 1, 4]);
+        expect(map?.points[0]?.bpm).toBe(120);
+    });
+});

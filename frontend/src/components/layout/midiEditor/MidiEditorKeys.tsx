@@ -22,6 +22,31 @@ import { visiblePitchBounds, yOfPitch, type MidiViewport } from "./midiViewport"
 /** 白键上的音名标签：只标 C，与参数编辑器一致（避免每行都挤一个名字）。 */
 const LABEL_PITCHES = [0, 12, 24, 36, 48, 60, 72, 84, 96, 108, 120];
 
+/**
+ * `Rgba`（各分量 **0..1**）→ Canvas2D 认得的 `rgba()` 字符串。
+ *
+ * 【为什么必须换算】`buildKeyboardInstances` 产出的是 GL 实例颜色，分量是 0..1
+ * 的浮点。把它们直接拼进 `rgba(...)` 会被 CSS 当成 **0..255 的通道值**：
+ * 白键 `#ffffff` 变成 `rgba(1,1,1,1)` —— 近黑。实测症状正是"琴键列一片黑、
+ * 只有 C 音名和几条分隔线看得见"，与用户截图里"只剩 C3/C2"完全一致。
+ */
+function cssRgba(rgba: readonly [number, number, number, number]): string {
+    const channel = (value: number): number =>
+        Math.max(0, Math.min(255, Math.round((Number.isFinite(value) ? value : 0) * 255)));
+    const alpha = Math.max(0, Math.min(1, Number.isFinite(rgba[3]) ? rgba[3] : 1));
+    return (
+        "rgba(" +
+        String(channel(rgba[0])) +
+        "," +
+        String(channel(rgba[1])) +
+        "," +
+        String(channel(rgba[2])) +
+        "," +
+        String(alpha) +
+        ")"
+    );
+}
+
 export function MidiEditorKeys({
     isDark,
     readViewport,
@@ -53,9 +78,16 @@ export function MidiEditorKeys({
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.clearRect(0, 0, width, height);
 
-        const view = readViewport();
+        /*
+         * 【可见音高范围必须用**自己的 rect**】旧实现拿 readViewport() 的
+         * viewportHeightPx 算 bounds，只把本画布的 height 用于 y 投影。镜像高度
+         * 塌成 1 时 bounds 只剩 1–2 个音高 ⇒ 只画 1–2 个琴键（落在列顶），
+         * 而 C 音名标签用的是本画布高度，照常画在正确位置 ——
+         * 用户看到的就是"只剩 C3 / C2 两个蓝色音名"。
+         * 现在整条投影链只认这一个 height，两者不可能再分叉。
+         */
+        const view: MidiViewport = { ...readViewport(), viewportHeightPx: height };
         const bounds = visiblePitchBounds(view);
-        const local: MidiViewport = { ...view, viewportHeightPx: height };
         const instances = buildKeyboardInstances({
             view: {
                 center: (bounds.low + bounds.high) / 2,
@@ -67,7 +99,7 @@ export function MidiEditorKeys({
             axisWidthPx: width,
             dpr,
             // 与参数编辑器同一投影语义：valueToY(p) 是音高 p 所在行的**上缘**。
-            valueToY: (midi) => yOfPitch(local, midi),
+            valueToY: (midi) => yOfPitch(view, midi),
             isBlackKey,
             whiteKeyRgba: parseRgbaColor(normalizeCssColor(colors.whiteKey)),
             blackKeyRgba: parseRgbaColor(normalizeCssColor(colors.blackKey)),
@@ -77,16 +109,7 @@ export function MidiEditorKeys({
             axisBorderRgba: parseRgbaColor(normalizeCssColor(colors.axisBorder)),
         });
         for (const item of instances) {
-            ctx.fillStyle =
-                "rgba(" +
-                String(item.rgba[0]) +
-                "," +
-                String(item.rgba[1]) +
-                "," +
-                String(item.rgba[2]) +
-                "," +
-                String(item.rgba[3]) +
-                ")";
+            ctx.fillStyle = cssRgba(item.rgba);
             ctx.fillRect(item.x, item.y, item.w, item.h);
         }
 
@@ -97,8 +120,8 @@ export function MidiEditorKeys({
             ctx.textAlign = "right";
             ctx.fillStyle = normalizeCssColor(colors.cLabel);
             for (const pitch of LABEL_PITCHES) {
-                const top = yOfPitch(local, pitch + 1);
-                const bottom = yOfPitch(local, pitch);
+                const top = yOfPitch(view, pitch + 1);
+                const bottom = yOfPitch(view, pitch);
                 if (bottom < 0 || top > height) continue;
                 ctx.fillText(noteName(pitch), width - 4, (top + bottom) / 2);
             }

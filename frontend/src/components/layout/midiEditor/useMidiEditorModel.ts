@@ -109,6 +109,7 @@ import {
     type MidiMenuShortcuts,
 } from "./midiMenuModel";
 import { edgeBandForInput, hitNote, hitNotesInRect, hitVelocityBar } from "./midiHitTest";
+import { buildTempoMapFromTake, sourceToProject, takeBeatsPerBar } from "./midiTimeMapping";
 import { pitchAtY, xToSec } from "./midiViewport";
 
 /** 时间轴刷新节流：一次手势的提交只需要刷一次时间轴。 */
@@ -294,20 +295,50 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     }, [snapshot]);
 
     const lengthSec = Math.max(0.1, snapshot?.data.lengthSec ?? 4);
-    const gridSec = React.useMemo(() => gridSecFor(bpm, grid), [bpm, grid]);
+
+    /*
+     * 编辑器的**音乐时间**来自 take 自己，而不是工程。
+     *
+     * 【为什么】140 BPM 的 MIDI 导入到 120 BPM 的工程里，音符的源域秒是按 140 BPM
+     * 记的。网格若按工程 BPM 画，每一拍都会偏移 —— 音符落在小节线之间，量化
+     * 也"对不齐"。片段在时间轴上按 playbackRate 拉伸，那是工程侧的事；
+     * 编辑器内部只认 take 自己的速度与拍号（见 midiTimeMapping 的头注）。
+     *
+     * take 不携带速度信息时（手画的空白片段、旧数据）回落到工程值 —— 那是
+     * "这份 take 没有自己的音乐时间"的正确表达，而不是一个猜出来的默认值。
+     */
+    const takeTempo = React.useMemo(
+        () => ({
+            sourceBpm: snapshot?.data.sourceBpm ?? 0,
+            tempoMap: snapshot?.data.tempoMap ?? [],
+            timeSignatures: snapshot?.data.timeSignatures ?? [],
+        }),
+        [snapshot],
+    );
+    const editorBpm = takeTempo.sourceBpm > 0 ? takeTempo.sourceBpm : bpm;
+    const editorBeatsPerBar = React.useMemo(
+        () => takeBeatsPerBar(takeTempo) ?? Math.max(1, Math.round(beatsPerBar || 4)),
+        [beatsPerBar, takeTempo],
+    );
+    const editorTempoMap = React.useMemo(
+        () => buildTempoMapFromTake(takeTempo) ?? tempoMap,
+        [takeTempo, tempoMap],
+    );
+
+    const gridSec = React.useMemo(() => gridSecFor(editorBpm, grid), [editorBpm, grid]);
     const minLengthSec = React.useMemo(() => minNoteLengthSec(gridSec), [gridSec]);
 
     const viewportApi = useMidiEditorViewport({
         lengthSec,
         primaryUnit: primaryTimeUnit,
         secondaryUnit: secondaryTimeUnit,
-        bpm,
-        beatsPerBar,
+        bpm: editorBpm,
+        beatsPerBar: editorBeatsPerBar,
         grid,
         minLabelSpacingPx: rulerLabelSpacingPx,
         minGridSpacingPx: timelineSnap.gridMinSpacingPx,
         swingPercent: timelineSnap.swingEnabled ? timelineSnap.swingPercent : 0,
-        tempoMap,
+        tempoMap: editorTempoMap,
     });
     const { readViewport, reportCanvasSize, subscribe } = viewportApi;
 
@@ -329,12 +360,12 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     /** 标尺的时间格式上下文（与时间轴/参数编辑器同一份形状）。 */
     const timeContext = React.useMemo<TimeFormatContext>(
         () => ({
-            bpm,
-            beatsPerBar: Math.max(1, Math.round(beatsPerBar || 4)),
+            bpm: editorBpm,
+            beatsPerBar: editorBeatsPerBar,
             grid,
-            tempoMap,
+            tempoMap: editorTempoMap,
         }),
-        [bpm, beatsPerBar, grid, tempoMap],
+        [editorBpm, editorBeatsPerBar, editorTempoMap, grid],
     );
 
     const repaint = React.useCallback(() => {
@@ -1706,13 +1737,24 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     );
 
     // ── 标尺 ────────────────────────────────────────────────────────
+    /*
+     * 标尺 seek：**必须做源域 → 工程域映射**。
+     *
+     * 标尺的 x 轴是 take 的源域秒（reverse/loop 下源→工程不是线性映射，
+     * 画在工程域会让同一枚音符出现在多个 x），而播放头活在工程域。
+     * 旧实现把量到的源秒直接当工程秒写进去：片段起点不在 0 时整体错位，
+     * 反向片段更是跳到相反的一端。映射不出来（源位置在窗口之前）时不动播放头 ——
+     * 那里没有"对应的工程时刻"，猜一个比不动更糟。
+     */
     const onRulerSeek = React.useCallback(
         (sec: number) => {
             if (!Number.isFinite(sec)) return;
-            dispatch(setPlayheadSec(sec));
-            void dispatch(seekPlayhead(sec));
+            const project = clip ? sourceToProject(clip, sec) : sec;
+            if (project == null || !Number.isFinite(project)) return;
+            dispatch(setPlayheadSec(project));
+            void dispatch(seekPlayhead(project));
         },
-        [dispatch],
+        [clip, dispatch],
     );
 
     // ── 派生 ────────────────────────────────────────────────────────
@@ -1745,6 +1787,9 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         colors,
         isDark,
         timeContext,
+        editorBpm,
+        editorBeatsPerBar,
+        editorTempoMap,
         consumeWindow,
         playheadSourceSec,
         // 能力
