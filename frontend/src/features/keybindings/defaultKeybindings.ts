@@ -198,7 +198,6 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
     "midiEditor.zoomOut": [{ key: "-" }],
     "midiEditor.zoomToFit": [{ key: "z", shift: true }],
     // 【为什么不绑 Tab】Tab 是焦点导航键，抢占它会破坏键盘可达性。
-    "midiEditor.cycleLane": [{ key: "__none__" }],
     "midiEditor.openHostEditor": [{ key: "__none__" }],
 
     // 修饰键行为
@@ -763,11 +762,6 @@ export const ACTION_META: Record<ActionId, ActionMeta> = {
     },
     "midiEditor.zoomToFit": {
         labelKey: "kb_midi_editor_zoom_to_fit",
-        group: "midiEditor",
-        scopedContext: "midiEditorSelect",
-    },
-    "midiEditor.cycleLane": {
-        labelKey: "kb_midi_editor_cycle_lane",
         group: "midiEditor",
         scopedContext: "midiEditorSelect",
     },

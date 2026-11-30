@@ -13,17 +13,16 @@
  */
 
 import React from "react";
+import { ChevronDownIcon, LockClosedIcon } from "@radix-ui/react-icons";
 
 import { AppAnchoredMenu, type AppMenuItemSpec } from "../../../ui/Menu";
+import { buildMidiLaneMenu } from "./midiLaneMenu";
 import type { MidiEditorModel } from "./useMidiEditorModel";
 import { MidiVelocityLane } from "./MidiVelocityLane";
 import { MidiExpressionLane } from "./MidiExpressionLane";
 
 /** lane 高度（CSS px）。 */
 export const MIDI_LANE_HEIGHT_PX = 72;
-
-/** 表情源的可选项（常见控制器 + 弯音）。 */
-const CONTROLLER_CHOICES = [1, 7, 11, 64];
 
 /**
  * lane 左侧标签（按钮 + 锚定菜单）。
@@ -36,76 +35,55 @@ export function MidiLaneLabel({ model }: { model: MidiEditorModel }) {
     const [open, setOpen] = React.useState(false);
     const { t } = model;
 
+    /*
+     * 标签用**本地化名称**，不用 VEL / PB 这类英文缩写。
+     *
+     * 56px 足够放下"力度""弯音""CC 11"；缩写只在英文界面里省 3px，却让中文用户
+     * 必须去猜。控制器行是**只读**的，因此带一枚 10px 的锁 —— 那是"这里画不了"的
+     * 唯一提示（菜单项与手册各有一次说明，但用户第一眼看的是这里）。
+     */
+    const readonly = model.lane === "expression";
     const label =
         model.lane === "velocity"
-            ? "VEL"
+            ? t("midi_velocity_lane")
             : model.expressionKind === "pitch_bend"
-              ? "PB"
-              : "CC" + String(model.expressionController);
+              ? t("midi_expression_pitch_bend")
+              : "CC " + String(model.expressionController);
+    const tooltip = readonly ? t("midi_expression_readonly") : t("midi_lane_menu");
 
-    const items: AppMenuItemSpec[] = [
+    // 与工具条上的控制器行按钮共用**同一份**菜单数据（见 midiLaneMenu）。
+    const items: AppMenuItemSpec[] = buildMidiLaneMenu(
         {
-            key: "pitch_bend",
-            label: t("midi_expression_pitch_bend"),
-            radio: true,
-            checked: model.expressionKind === "pitch_bend",
-            onSelect: () => {
-                model.setExpressionKind("pitch_bend");
-                model.setLane("expression");
-            },
+            lane: model.lane,
+            expressionKind: model.expressionKind,
+            expressionController: model.expressionController,
+            expressionChannel: model.expressionChannel,
+            t,
         },
         {
-            key: "cc-header",
-            label: t("midi_expression_cc"),
-            heading: true,
+            setLane: model.setLane,
+            setExpressionKind: model.setExpressionKind,
+            setExpressionController: model.setExpressionController,
+            setExpressionChannel: model.setExpressionChannel,
         },
-        ...CONTROLLER_CHOICES.map((controller) => ({
-            key: "cc-" + String(controller),
-            label: "CC " + String(controller),
-            radio: true,
-            checked: model.expressionKind === "cc" && model.expressionController === controller,
-            onSelect: () => {
-                model.setExpressionKind("cc");
-                model.setExpressionController(controller);
-                model.setLane("expression");
-            },
-        })),
-        {
-            key: "channel",
-            label: t("midi_expression_channel"),
-            separatorBefore: true,
-            items: [
-                {
-                    key: "channel-all",
-                    label: t("midi_expression_channel_all"),
-                    radio: true,
-                    checked: model.expressionChannel == null,
-                    onSelect: () => model.setExpressionChannel(null),
-                },
-                ...Array.from({ length: 16 }, (_, channel) => ({
-                    key: "channel-" + String(channel),
-                    label: String(channel + 1),
-                    radio: true,
-                    checked: model.expressionChannel === channel,
-                    onSelect: () => model.setExpressionChannel(channel),
-                })),
-            ],
-        },
-    ];
+    );
 
     return (
         <>
             <button
                 ref={anchorRef}
                 type="button"
-                data-tooltip={t("midi_expression_lane")}
-                aria-label={t("midi_expression_lane")}
+                data-tooltip={tooltip}
+                aria-label={tooltip}
                 aria-haspopup="menu"
                 aria-expanded={open}
-                className="h-full w-full text-qt-micro font-medium tracking-wide text-qt-text-muted hover:bg-qt-hover hover:text-qt-text"
+                data-hs-midi-lane-label
+                className="flex h-full w-full items-center justify-center gap-1 text-qt-micro font-medium tracking-wide text-qt-text-muted hover:bg-qt-hover hover:text-qt-text"
                 onClick={() => setOpen((value) => !value)}
             >
-                {label}
+                <span className="truncate">{label}</span>
+                {readonly ? <LockClosedIcon width={10} height={10} aria-hidden /> : null}
+                <ChevronDownIcon width={10} height={10} aria-hidden />
             </button>
             <AppAnchoredMenu
                 open={open}
@@ -113,6 +91,7 @@ export function MidiLaneLabel({ model }: { model: MidiEditorModel }) {
                 menuRef={menuRef}
                 items={items}
                 onClose={() => setOpen(false)}
+                ariaLabel={t("midi_lane_menu")}
             />
         </>
     );

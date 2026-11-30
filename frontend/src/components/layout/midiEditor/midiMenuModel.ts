@@ -14,15 +14,18 @@
  * # 三条规则
  *
  * 1. **能力不可用 → 整项隐藏**（例如只读形态下所有写入项消失）；
- * 2. **情境不满足 → 禁用 + `hint`**（例如播放头不在片段内时"在播放头处分割"禁用，
- *    `hint` 说明原因）；
+ * 2. **情境不满足 → 只禁用**（例如播放头不在片段内时"在播放头处分割"）；
  * 3. **分隔线由模型收敛**（`collapseMidiMenuEntries`）—— 段首 / 连续 / 段尾的
  *    分隔线全部去掉，空子菜单整体丢弃。这是 `clipMenuModel` 已经踩过的坑。
  *
+ * 第 2 条**不解释原因**：与 `ClipContextMenu` 的明文约定一致 —— 结构性不可用的项
+ * 不渲染，情境性不可用的项只用 disabled 表示。原因要么可操作（去选中 / 去复制），
+ * 要么不可操作（换宿主），写出来只会把菜单撑成两倍高。
+ *
  * # 命令词表只有一份
  *
- * 菜单项、快捷键、工具条溢出菜单共用同一个 `MidiEditCommand` 联合类型，
- * 面板里只有一个 `runCommand`。若菜单自己写一套字符串、快捷键再写一套，
+ * 菜单项与快捷键共用同一个 `MidiEditCommand` 联合类型，面板里只有一个
+ * `runCommand`。若菜单自己写一套字符串、快捷键再写一套，
  * "改一处忘一处"就会立刻表现为"菜单能做、快捷键不能"。
  */
 
@@ -196,8 +199,13 @@ export interface MidiMenuEntry {
     readonly payload?: string | number;
     /** 展示用快捷键文本（不参与绑定）。 */
     readonly shortcut?: string;
-    /** 情境不满足时的说明（禁用项才会显示）。 */
-    readonly hint?: string;
+    /*
+     * 【这里没有 hint】菜单项**不解释**"为什么点不了"。
+     *
+     * 与 ClipContextMenu 的明文约定一致：结构性不可用的项不渲染，情境性不可用的项
+     * 只用 disabled 表示。原因要么可操作（去选中 / 去复制），要么不可操作（换宿主），
+     * 写出来只会把菜单撑成两倍高，而用户本来就能从"灰掉的项"读出"现在不能做"。
+     */
     readonly danger?: boolean;
     readonly disabled?: boolean;
     readonly checked?: boolean;
@@ -245,15 +253,12 @@ export interface MidiMenuInput {
     /** 指针处的源域时间与音高（空白菜单用来"在此新建"）。 */
     readonly pointer: { readonly sec: number; readonly pitch: number };
     readonly playheadInClip: boolean;
-    readonly grid: GridSize;
     readonly canWrite: boolean;
     readonly caps: MidiMenuCaps;
     readonly view: {
         readonly ghostNotes: boolean;
         readonly showMidiLayer: boolean;
-        readonly lane: MidiLaneKind;
     };
-    readonly previewEnabled: boolean;
     readonly role: "midi_take" | "pitch_reference";
     /** 音符剪贴板里有多少枚音符（0 = 粘贴禁用）。 */
     readonly clipboardCount: number;
@@ -342,7 +347,6 @@ function writeEntries(input: MidiMenuInput): MidiMenuEntry[] {
             command: "paste",
             shortcut: shortcuts.paste,
             disabled: input.clipboardCount === 0,
-            hint: input.clipboardCount === 0 ? t("midi_paste_empty") : undefined,
         },
         {
             key: "duplicate",
@@ -374,7 +378,6 @@ function structureEntries(input: MidiMenuInput): MidiMenuEntry[] {
             command: "split",
             shortcut: shortcuts.split,
             disabled: input.selectionCount === 0 || !input.playheadInClip,
-            hint: !input.playheadInClip ? t("midi_split_playhead_outside") : undefined,
             separatorBefore: true,
         },
         {
@@ -383,7 +386,6 @@ function structureEntries(input: MidiMenuInput): MidiMenuEntry[] {
             command: "join",
             shortcut: shortcuts.join,
             disabled: !canJoin,
-            hint: canJoin ? undefined : t("midi_join_need_same_pitch"),
         },
     ];
 }
@@ -456,13 +458,22 @@ function valueEntries(input: MidiMenuInput): MidiMenuEntry[] {
         },
         {
             key: "channel",
-            label: t("midi_channel_filter"),
+            // 【标签为什么不是 midi_channel_filter】那个键是**试听通道过滤**
+            // （工具条右簇的按钮）。这里的子菜单改的是音符自己的 MIDI 通道，
+            // 两者同名会让用户以为"改通道 = 改试听过滤"。
+            label: t("midi_note_channel"),
             items: channelItems,
         },
     ];
 }
 
-/** 音符属性 / 选择。 */
+/**
+ * 音符属性（静音 / 属性对话框）。
+ *
+ * 【为什么没有全选 / 取消选择】它们与"这一枚音符"无关，属于面板级命令，
+ * 住在空白菜单与全局「编辑」菜单里。塞进音符菜单会让右键菜单变成第二个工具条 ——
+ * 用户点音符想要的是"改这个音"，不是"选全部"。
+ */
 function propertyEntries(input: MidiMenuInput): MidiMenuEntry[] {
     const { t, shortcuts } = input;
     const disabled = input.selectionCount === 0;
@@ -479,20 +490,6 @@ function propertyEntries(input: MidiMenuInput): MidiMenuEntry[] {
             key: "noteProperties",
             label: t("midi_note_properties"),
             command: "noteProperties",
-            disabled,
-        },
-        {
-            key: "selectAll",
-            label: t("midi_select_all"),
-            command: "selectAll",
-            shortcut: shortcuts.selectAll,
-            separatorBefore: true,
-        },
-        {
-            key: "deselect",
-            label: t("midi_deselect_all"),
-            command: "deselect",
-            shortcut: shortcuts.deselect,
             disabled,
         },
     ];
@@ -538,53 +535,6 @@ function viewEntries(input: MidiMenuInput): MidiMenuEntry[] {
             label: t("midi_show_notes_in_param_editor"),
             command: "toggleMidiLayer",
             checked: input.view.showMidiLayer,
-        },
-    ];
-}
-
-/** 网格组（单选）。 */
-function gridEntries(input: MidiMenuInput): MidiMenuEntry[] {
-    return MIDI_GRID_CHOICES.map((grid, index) => ({
-        key: `grid-${grid}`,
-        label: grid,
-        command: "setGrid" as const,
-        payload: grid,
-        radio: true,
-        checked: input.grid === grid,
-        separatorBefore: index === 0,
-    }));
-}
-
-/** lane 组（单选）。 */
-function laneEntries(input: MidiMenuInput): MidiMenuEntry[] {
-    const { t } = input;
-    const lanes: MidiLaneKind[] = ["none", "velocity", "expression"];
-    return lanes.map((lane, index) => ({
-        key: `lane-${lane}`,
-        label: t(midiLaneLabelKey(lane)),
-        command: "setLane" as const,
-        payload: lane,
-        radio: true,
-        checked: input.view.lane === lane,
-        separatorBefore: index === 0,
-    }));
-}
-
-/** 试听组。 */
-function previewEntries(input: MidiMenuInput): MidiMenuEntry[] {
-    const { t } = input;
-    return [
-        {
-            key: "togglePreview",
-            label: input.previewEnabled ? t("midi_preview_off") : t("midi_preview_on"),
-            command: "togglePreview",
-            checked: input.previewEnabled,
-            separatorBefore: true,
-        },
-        {
-            key: "previewSettings",
-            label: t("midi_preview_settings"),
-            command: "previewSettings",
         },
     ];
 }
@@ -674,8 +624,17 @@ export function buildNoteMenu(input: MidiMenuInput): MidiMenuEntry[] {
 /**
  * 构建空白菜单（右键点空白）。
  *
- * 包含编辑（在此新建 / 粘贴 / 全选）、视图、网格、试听、片段、信息 ——
- * 也就是"面板级"的那一套，因此它同时是「⋯」溢出菜单的内容来源。
+ * 三个表面各司其职：
+ *
+ * | 表面 | 内容 |
+ * |---|---|
+ * | 音符菜单 | 只与"这枚/这批音符"有关 |
+ * | 空白菜单 | 新建 / 粘贴 / 选择 + 视图 + 片段 + 信息 |
+ * | 标尺菜单 | TimeRuler 自带（时间单位 / 读数 / 复制），不重复实现 |
+ *
+ * 【为什么空白菜单里没有网格 / 控制器行 / 试听】它们是工具条上的**常驻开关**，
+ * 再在菜单里放一份，就是同一件事的两个入口（两处状态必然不同步）。
+ * 【为什么没有"跟随播放头"】那是全局自动滚屏，工具条与 F 已经覆盖。
  */
 export function buildEmptyMenu(input: MidiMenuInput): MidiMenuEntry[] {
     const { t, shortcuts } = input;
@@ -691,9 +650,12 @@ export function buildEmptyMenu(input: MidiMenuInput): MidiMenuEntry[] {
                   key: "pasteAtPointer",
                   label: t("midi_paste_here"),
                   command: "pasteAtPointer",
-                  shortcut: shortcuts.paste,
+                  /*
+                   * 【为什么不显示 Ctrl+V】Ctrl+V 执行的是 paste（在播放头处粘贴），
+                   * 不是这一条（在指针处粘贴）。把 paste 的快捷键挂过来，用户会以为
+                   * "按 Ctrl+V 就是在这儿粘"，而实际位置差很远。
+                   */
                   disabled: input.clipboardCount === 0,
-                  hint: input.clipboardCount === 0 ? t("midi_paste_empty") : undefined,
               },
               {
                   key: "selectAll",
@@ -728,9 +690,6 @@ export function buildEmptyMenu(input: MidiMenuInput): MidiMenuEntry[] {
     return collapseMidiMenuEntries([
         ...edit,
         ...viewEntries(input),
-        ...gridEntries(input),
-        ...laneEntries(input),
-        ...previewEntries(input),
         ...clipEntries(input),
         ...infoEntries(input),
     ]);

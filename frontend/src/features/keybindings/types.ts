@@ -129,7 +129,6 @@ export type ActionId =
     | "midiEditor.zoomIn" // 横向放大
     | "midiEditor.zoomOut" // 横向缩小
     | "midiEditor.zoomToFit" // 缩放至片段
-    | "midiEditor.cycleLane" // 切换 lane
     | "midiEditor.openHostEditor" // 在宿主 MIDI 编辑器中打开
     // 模式切换
     | "mode.toggle" // 模式切换（正向）

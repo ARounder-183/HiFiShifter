@@ -13,8 +13,11 @@ import type { MidiEditCommand, MidiMenuEntry } from "./midiMenuModel";
 /**
  * 条目 → 原语 spec（递归处理子菜单）。
  *
- * 【为什么 `description` 而不是 `tooltip`】菜单弹出期间项目的自定义气泡通道被
- * 全局抑制，所以"为什么点不了"必须写在正立可见的 `description` 里。
+ * 【这里**不产生** `description`】菜单项不解释"为什么点不了"。
+ *
+ * 与 `ClipContextMenu` 的明文约定一致：结构性不可用的项不渲染，情境性不可用的项
+ * 只用 disabled 表示。此前 `hint` 被映射成第二行灰字（"请先复制音符"），
+ * 于是空剪贴板时那一项比别人高一行、整个菜单被撑成两倍高，而信息量只有一句话。
  */
 export function toMenuSpecs(
     entries: readonly MidiMenuEntry[],
@@ -33,7 +36,6 @@ export function toMenuSpecs(
             key: entry.key,
             label: entry.label,
             shortcut: entry.shortcut,
-            description: entry.disabled ? entry.hint : undefined,
             danger: entry.danger,
             disabled: entry.disabled,
             checked: entry.checked,

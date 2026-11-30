@@ -239,6 +239,13 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(keys).toContain('window.addEventListener("blur"');
     });
 
+    it("★ 菜单渲染层不再产生第二行说明", () => {
+        // 与 ClipContextMenu 同一条约定：禁用项只有灰态，没有 description。
+        const specs = midiSource("midiMenuSpecs.ts");
+        expect(specs).not.toContain("description:");
+        expect(midiSource("midiMenuModel.ts")).not.toContain("hint:");
+    });
+
     it("固定 chrome 的预算仍是 32 + 48 + 8 = 88（设计文档 §3.1）", () => {
         const rulerSource = source(join("components", "layout", "timeline", "rulerHeight.ts"));
         const rulerMatch = /RULER_BASE_HEIGHT_PX\s*=\s*(\d+)/.exec(rulerSource);

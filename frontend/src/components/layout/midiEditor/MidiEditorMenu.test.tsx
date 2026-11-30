@@ -10,8 +10,7 @@
  *    数据层完全看不出来。
  * 2. **快捷键列**：`entry.shortcut` 必须真的画出来。它是"命令只有一份词汇表"的
  *    可见证据 —— 用户改了键，菜单上的提示跟着变。
- * 3. **禁用项的原因**：`disabled` 的条目要把 `hint` 显示成可读说明，而不是留一个
- *    点了没反应的灰行。
+ * 3. **不解释原因**：禁用项只有灰态，没有第二行说明 —— 与 ClipContextMenu 同一约定。
  * 4. **关闭与派发**：Esc 走 `onClose`；点条目把 `command` + `payload` 原样交回。
  */
 import { act, type ComponentProps } from "react";
@@ -57,7 +56,6 @@ const ENTRIES: readonly MidiMenuEntry[] = [
         command: "quantize",
         payload: "1/16",
         disabled: true,
-        hint: "Playhead is outside this clip",
     },
     {
         key: "lane",
@@ -126,10 +124,12 @@ test("快捷键列来自条目数据（用户改键后菜单跟着变）", async
     expect(copy.textContent).toContain("Ctrl+C");
 });
 
-test("禁用项显示原因，而不是一个点了没反应的灰行", async () => {
+test("禁用项只有灰态，没有第二行说明", async () => {
     await mountMenu();
     const quantize = itemsNamed("Quantize")[0]!;
-    expect(quantize.textContent).toContain("Playhead is outside this clip");
+    // 与 ClipContextMenu 同一条约定：情境不满足只用 disabled 表示，不解释原因。
+    // 说明行会把禁用项撑成两倍高，而信息量只有一句"现在不能做"。
+    expect(quantize.textContent).toBe("Quantize...");
     // 原语用按钮的 `disabled`（不是 `aria-disabled`）：原生禁用同时挡住点击与
     // 键盘激活，读屏也会跳过它 —— 两套标记并存只会分叉。
     expect((quantize as HTMLButtonElement).disabled).toBe(true);

@@ -36,7 +36,6 @@ function input(overrides: Partial<MidiMenuInput> = {}): MidiMenuInput {
         },
         pointer: { sec: 1, pitch: 60 },
         playheadInClip: true,
-        grid: "1/16",
         canWrite: true,
         caps: {
             canWrite: true,
@@ -45,8 +44,7 @@ function input(overrides: Partial<MidiMenuInput> = {}): MidiMenuInput {
             canOpenHostEditor: false,
             canChangeRole: true,
         },
-        view: { ghostNotes: false, showMidiLayer: true, lane: "velocity" },
-        previewEnabled: true,
+        view: { ghostNotes: false, showMidiLayer: true },
         role: "midi_take",
         clipboardCount: 2,
         shortcuts: { copy: "Ctrl+C", paste: "Ctrl+V" },
@@ -73,9 +71,10 @@ describe("能力位决定可见性", () => {
         expect(find(menu, "delete")).toBeUndefined();
         expect(find(menu, "quantize")).toBeUndefined();
         expect(find(menu, "velocityUp")).toBeUndefined();
-        // 选择与属性仍可用：它们不写数据
-        expect(find(menu, "selectAll")).toBeDefined();
+        // 属性对话框仍可用：它不写数据（提交时才写）。
         expect(find(menu, "noteProperties")).toBeDefined();
+        // 音符菜单里没有全选 / 取消选择 —— 它们属于空白菜单与全局编辑菜单。
+        expect(find(menu, "selectAll")).toBeUndefined();
     });
 
     it("只读形态下静音仍然出现但被禁用（它属于属性而不是写入）", () => {
@@ -116,12 +115,13 @@ describe("能力位决定可见性", () => {
     });
 });
 
-describe("情境决定禁用与说明", () => {
-    it("播放头不在片段内时分割禁用，并给出原因", () => {
+describe("情境决定禁用（不写原因）", () => {
+    it("播放头不在片段内时分割只被禁用", () => {
         const menu = buildNoteMenu(input({ playheadInClip: false }));
         const split = find(menu, "split")!;
         expect(split.disabled).toBe(true);
-        expect(split.hint).toBe("midi_split_playhead_outside");
+        // 菜单项**不解释**为什么点不了（与 ClipContextMenu 同一条约定）。
+        expect("hint" in split).toBe(false);
     });
 
     it("选区为空时剪贴板与变换项禁用", () => {
@@ -139,14 +139,14 @@ describe("情境决定禁用与说明", () => {
         }
     });
 
-    it("剪贴板为空时粘贴禁用，并说明原因", () => {
+    it("剪贴板为空时粘贴只被禁用", () => {
         const menu = buildNoteMenu(input({ clipboardCount: 0 }));
         const paste = find(menu, "paste")!;
         expect(paste.disabled).toBe(true);
-        expect(paste.hint).toBe("midi_paste_empty");
+        expect("hint" in paste).toBe(false);
     });
 
-    it("音高不同时合并禁用，并说明原因", () => {
+    it("音高不同时连接音符被禁用", () => {
         const menu = buildNoteMenu(
             input({
                 selectionCount: 3,
@@ -155,10 +155,10 @@ describe("情境决定禁用与说明", () => {
         );
         const join = find(menu, "join")!;
         expect(join.disabled).toBe(true);
-        expect(join.hint).toBe("midi_join_need_same_pitch");
+        expect("hint" in join).toBe(false);
     });
 
-    it("选中两枚以上同音高音符时合并可用", () => {
+    it("选中两枚以上同音高音符时连接可用", () => {
         const menu = buildNoteMenu(input({ selectionCount: 2 }));
         expect(find(menu, "join")!.disabled).toBe(false);
     });
@@ -185,20 +185,14 @@ describe("情境决定禁用与说明", () => {
 });
 
 describe("勾选态与视图开关", () => {
-    it("网格项勾选当前值且是单选", () => {
-        const menu = buildEmptyMenu(input({ surface: "empty", grid: "1/8" }));
-        const gridItems = MIDI_GRID_CHOICES.map((grid) => find(menu, `grid-${grid}`)!);
-        expect(gridItems.filter((item) => item.checked === true)).toHaveLength(1);
-        expect(gridItems[0]!.radio).toBe(true);
-        expect(find(menu, "grid-1/8")!.checked).toBe(true);
-    });
-
-    it("lane 项勾选当前 lane 且是单选", () => {
+    it("空白菜单里没有网格 / 控制器行 / 试听（它们是工具条上的常驻开关）", () => {
         const menu = buildEmptyMenu(input({ surface: "empty" }));
-        const velocity = find(menu, "lane-velocity")!;
-        expect(velocity.checked).toBe(true);
-        expect(velocity.radio).toBe(true);
-        expect(find(menu, "lane-none")!.checked).toBe(false);
+        expect(find(menu, "togglePreview")).toBeUndefined();
+        expect(find(menu, "previewSettings")).toBeUndefined();
+        for (const grid of MIDI_GRID_CHOICES) expect(find(menu, `grid-${grid}`)).toBeUndefined();
+        for (const lane of ["none", "velocity", "expression"]) {
+            expect(find(menu, `lane-${lane}`)).toBeUndefined();
+        }
     });
 
     it("鬼影 / MIDI 音符层两个开关反映当前值（跟随播放头已并入全局自动滚屏）", () => {
@@ -208,7 +202,6 @@ describe("勾选态与视图开关", () => {
                 view: {
                     ghostNotes: true,
                     showMidiLayer: false,
-                    lane: "none",
                 },
             }),
         );
@@ -216,25 +209,40 @@ describe("勾选态与视图开关", () => {
         expect(find(menu, "toggleMidiLayer")!.checked).toBe(false);
     });
 
-    it("试听开关的标签随状态取反", () => {
-        expect(
-            find(
-                buildEmptyMenu(input({ surface: "empty", previewEnabled: true })),
-                "togglePreview",
-            )!.label,
-        ).toBe("midi_preview_off");
-        expect(
-            find(
-                buildEmptyMenu(input({ surface: "empty", previewEnabled: false })),
-                "togglePreview",
-            )!.label,
-        ).toBe("midi_preview_on");
-    });
-
     it("角色子菜单勾选当前角色", () => {
         const menu = buildEmptyMenu(input({ surface: "empty", role: "pitch_reference" }));
         expect(find(menu, "role-pitch-reference")!.checked).toBe(true);
         expect(find(menu, "role-midi-take")!.checked).toBe(false);
+    });
+});
+
+describe("菜单不解释原因", () => {
+    it("没有任何条目带 hint（三个表面都查）", () => {
+        for (const menu of [
+            buildNoteMenu(input()),
+            buildEmptyMenu(input({ surface: "empty" })),
+            buildEmptyMenu(input({ surface: "empty", canWrite: false })),
+        ]) {
+            for (const entry of flattenMidiMenuEntries(menu)) {
+                expect(Object.keys(entry)).not.toContain("hint");
+            }
+        }
+    });
+
+    it("「粘贴到指针处」不显示 Ctrl+V（那个键执行的是另一个命令）", () => {
+        const menu = buildEmptyMenu(input({ surface: "empty" }));
+        const pasteAtPointer = find(menu, "pasteAtPointer")!;
+        expect(pasteAtPointer.shortcut).toBeUndefined();
+    });
+
+    it("音符菜单的通道子菜单用「MIDI 通道」，不是试听过滤的文案", () => {
+        const menu = buildNoteMenu(input());
+        expect(find(menu, "channel")!.label).toBe("midi_note_channel");
+    });
+
+    it("空白菜单里没有「跟随播放头」（那是全局自动滚屏）", () => {
+        const menu = buildEmptyMenu(input({ surface: "empty" }));
+        expect(find(menu, "toggleFollow")).toBeUndefined();
     });
 });
 

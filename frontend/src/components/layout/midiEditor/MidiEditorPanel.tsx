@@ -57,23 +57,36 @@ export function MidiEditorPanel({ panelProps = {} }: Props) {
     const [newClipOpen, setNewClipOpen] = React.useState(false);
 
     if (!model.isMidiClip) {
+        /*
+         * 空态有**三种**，不能合并成一句。
+         *
+         * | 条件 | 标题 |
+         * |---|---|
+         * | 没选片段 | 未选择 MIDI 片段 |
+         * | 选了音频片段 | 所选片段不是 MIDI 片段 |
+         * | 宿主不允许创建 | 当前宿主不允许创建 MIDI 片段 |
+         *
+         * 【为什么必须分开】旧实现把前两种都说成"未选择 MIDI 片段"：用户明明选中了
+         * 一条片段，界面却说没选 —— 他会去时间轴上反复点，而真正的答案是"这条不是
+         * MIDI，右键转换或新建"。第三种的下一步也不同（换宿主 / 导入为音高参考）。
+         */
+        const canCreate = model.canImportMidiAsClip();
+        const title = clip != null ? t("midi_editor_not_midi") : t("midi_editor_empty");
+        const hint = !canCreate
+            ? t("midi_editor_requires_midi_item")
+            : clip != null
+              ? t("midi_editor_not_midi_hint")
+              : t("midi_editor_empty_hint");
         return (
             <div
                 className="flex h-full flex-col items-center justify-center gap-3 bg-qt-graph-bg p-6 text-qt-text"
                 data-hs-surface="midiEditor"
             >
-                <AppEmptyState>{t("midi_editor_empty")}</AppEmptyState>
-                <AppButton
-                    disabled={!model.canImportMidiAsClip()}
-                    onClick={() => setNewClipOpen(true)}
-                >
+                <AppEmptyState>{title}</AppEmptyState>
+                <AppButton disabled={!canCreate} onClick={() => setNewClipOpen(true)}>
                     {t("midi_new_clip_create")}
                 </AppButton>
-                <div className="text-qt-xs text-qt-text-muted">
-                    {model.canImportMidiAsClip()
-                        ? t("midi_editor_empty_hint")
-                        : t("midi_editor_requires_midi_item")}
-                </div>
+                <div className="text-qt-xs text-qt-text-muted">{hint}</div>
                 <NewMidiClipDialog
                     open={newClipOpen}
                     onOpenChange={setNewClipOpen}
