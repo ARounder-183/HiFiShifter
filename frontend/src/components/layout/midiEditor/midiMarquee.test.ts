@@ -3,7 +3,11 @@ import { describe, expect, it } from "vitest";
 import type { MidiNote } from "../../../features/midiEditor/types";
 import { hitNotesInContentRect } from "./midiHitTest";
 import { normalizeContentRect } from "./midiEditorState";
-import { MIDI_DEFAULT_PX_PER_SEC, MIDI_DEFAULT_ROW_HEIGHT_PX, type MidiViewport } from "./midiViewport";
+import {
+    MIDI_DEFAULT_PX_PER_SEC,
+    MIDI_DEFAULT_ROW_HEIGHT_PX,
+    type MidiViewport,
+} from "./midiViewport";
 
 function note(startSec: number, pitch: number, endSec = startSec + 0.5): MidiNote {
     return {

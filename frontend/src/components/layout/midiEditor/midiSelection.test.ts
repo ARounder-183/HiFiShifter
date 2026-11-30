@@ -222,7 +222,9 @@ describe("remapSelection — 撤销 / 重读之后按值 + 序号收敛", () => 
     it("被删掉的音符自然掉出选区", () => {
         const selection = new Set([noteKey(CHORD, 1), noteKey(CHORD, 3)]);
         const afterRemoval = CHORD.filter((_n, i) => i !== 3);
-        expect(remapSelection(afterRemoval, selection)).toEqual(new Set([noteKey(afterRemoval, 1)]));
+        expect(remapSelection(afterRemoval, selection)).toEqual(
+            new Set([noteKey(afterRemoval, 1)]),
+        );
     });
 
     it("完全重复的音符各自有独立键", () => {
