@@ -14,6 +14,11 @@ import { describe, expect, test } from "vitest";
 const ROOT_PANELS = [
     { name: "TimelinePanel", file: "src/components/layout/TimelinePanel.tsx", tag: "timeline" },
     { name: "PianoRollPanel", file: "src/components/layout/PianoRollPanel.tsx", tag: "pianoRoll" },
+    {
+        name: "MidiEditorPanel",
+        file: "src/components/layout/midiEditor/MidiEditorPanel.tsx",
+        tag: "midiEditor",
+    },
 ] as const;
 
 async function readSource(file: string): Promise<string> {

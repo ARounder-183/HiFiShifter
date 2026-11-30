@@ -46,6 +46,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
     const {
         colors,
         isDark,
+        fontFamily,
         grid,
         snapEnabled,
         midiSettings,
@@ -260,6 +261,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
             readNotes: readDisplayNotes,
             readSelectionPreview,
             selectedIds: selection,
+            fontFamily,
             ghostNotes,
             audibleChannels: snapshot?.data.preview.channels ?? 0xffff,
             colors,
@@ -272,6 +274,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
         }),
         [
             colors,
+            fontFamily,
             consumeWindow,
             ghostNotes,
             isDark,
@@ -361,6 +364,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                 >
                     <MidiEditorKeys
                         isDark={isDark}
+                        fontFamily={fontFamily}
                         readViewport={readViewport}
                         subscribePaint={subscribePaint}
                         onCenterPitch={viewportApi.centerOnPitch}

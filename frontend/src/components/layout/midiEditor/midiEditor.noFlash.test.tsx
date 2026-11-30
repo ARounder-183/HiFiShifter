@@ -80,6 +80,7 @@ describe("MidiEditorNotesCanvas 松手不闪回", () => {
             },
             selectedIds: new Set<string>(),
             readSelectionPreview: () => null,
+            fontFamily: "sans-serif",
             ghostNotes: [],
             audibleChannels: 0xffff,
             colors: resolveMidiEditorColors(true),

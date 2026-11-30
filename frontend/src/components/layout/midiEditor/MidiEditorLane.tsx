@@ -16,6 +16,7 @@ import React from "react";
 import { ChevronDownIcon, LockClosedIcon } from "@radix-ui/react-icons";
 
 import { AppAnchoredMenu, type AppMenuItemSpec } from "../../../ui/Menu";
+import { PanelToolbarTextButton } from "../shared/PanelToolbar";
 import { buildMidiLaneMenu } from "./midiLaneMenu";
 import type { MidiEditorModel } from "./useMidiEditorModel";
 import { MidiVelocityLane } from "./MidiVelocityLane";
@@ -70,21 +71,28 @@ export function MidiLaneLabel({ model }: { model: MidiEditorModel }) {
 
     return (
         <>
-            <button
-                ref={anchorRef}
-                type="button"
-                data-tooltip={tooltip}
-                aria-label={tooltip}
-                aria-haspopup="menu"
-                aria-expanded={open}
-                data-hs-midi-lane-label
-                className="flex h-full w-full items-center justify-center gap-1 text-qt-micro font-medium tracking-wide text-qt-text-muted hover:bg-qt-hover hover:text-qt-text"
+            {/*
+             * lane 标签走**项目按钮原语**（`AppButton intent="subtle"`）。
+             *
+             * 旧实现是裸 `<button>` + 自制字号/字距/hover：它既不吃主题的按钮度量，
+             * 也不吃禁用/焦点/密度规则 —— 并排时一眼就能看出"这块不是按钮"。
+             */}
+            {/*
+             * lane 标签走**项目文字按钮原语**（`PanelToolbarTextButton`）。
+             *
+             * 旧实现是裸 `<button>` + 自制字号/字距/hover：它既不吃主题的按钮度量，
+             * 也不吃禁用/焦点/密度规则 —— 并排时一眼就能看出"这块不是按钮"。
+             */}
+            <PanelToolbarTextButton
+                buttonRef={anchorRef}
+                label={label}
+                tooltip={tooltip}
+                active={open}
+                icon={readonly ? <LockClosedIcon width={10} height={10} aria-hidden /> : null}
+                trailing={<ChevronDownIcon width={10} height={10} aria-hidden />}
+                className="h-full w-full px-1 text-qt-micro"
                 onClick={() => setOpen((value) => !value)}
-            >
-                <span className="truncate">{label}</span>
-                {readonly ? <LockClosedIcon width={10} height={10} aria-hidden /> : null}
-                <ChevronDownIcon width={10} height={10} aria-hidden />
-            </button>
+            />
             <AppAnchoredMenu
                 open={open}
                 anchorRef={anchorRef}

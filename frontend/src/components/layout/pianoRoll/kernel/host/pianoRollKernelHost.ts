@@ -88,13 +88,14 @@ import {
 import { createSdfBoxProgram, type SdfBoxProgram } from "../../../renderKernel/gl/sdfBoxProgram";
 import { createRenderLoop } from "../../../renderKernel/renderLoop";
 import { createScrollKernel, type TimelineViewportState } from "../../../renderKernel/scrollKernel";
-import { isBlackKey, midiToLabel } from "../../utils";
+import { isBlackKey } from "../../utils";
 import {
     AXIS_TICK_LABEL_DESCENT_PX,
     AXIS_TICK_LABEL_FONT_SIZE_PX,
     axisTickLabelAnchorBounds,
     type TextRequest,
 } from "../glyph/pianoRollGlyphs";
+import { buildKeyboardLabelRequests } from "../scene/keyboardLabels";
 import { buildAxisMarkInstances, resolveAxisKind } from "../scene/axisMarkInstances";
 import { buildKeyboardInstances } from "../scene/keyboardInstances";
 import type { GlyphQuad } from "../../../renderKernel/gl/glyphQuads";
@@ -1783,30 +1784,27 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
             const startMidi = Math.min(Math.max(Math.floor(min), spec.absMin), spec.absMax);
             const endMidi = Math.min(Math.max(Math.ceil(min + span), spec.absMin), spec.absMax);
 
-            for (let midi = startMidi; midi < endMidi; midi += 1) {
-                const y0 = spec.valueToY(midi, viewportHeightPx);
-                const y1 = spec.valueToY(midi + 1, viewportHeightPx);
-                const top = Math.min(y0, y1);
-                const keyH = Math.max(1, Math.max(y0, y1) - top);
-                // 与 render.ts:464 一致：键高不足 6px 时省略音名
-                if (keyH < 6) continue;
-                const black = isBlackKey(midi);
-                const pc = ((midi % 12) + 12) % 12;
-                requests.push({
-                    text: midiToLabel(midi),
-                    fontKey: black
-                        ? `8px ${family}`
-                        : pc === 0
-                          ? `bold 9px ${family}`
-                          : `9px ${family}`,
-                    // 黑键标签 x=3、白键 x=4（render.ts:488/497）
-                    x: black ? 3 : 4,
-                    y: top + keyH / 2,
-                    align: "left",
-                    baseline: "middle",
-                    rgba: black ? blackRgba : pc === 0 ? cRgba : whiteRgba,
-                });
-            }
+            /*
+             * 标签规则**只有一份**：`buildKeyboardLabelRequests`（MIDI 卷帘也用它）。
+             *
+             * 旧实现把"每个键写音名 / 黑键 8px / C 加粗 9px / 键高 < 6px 不画"这套
+             * 规则写在这里，MIDI 那边又写了一份"只标 C"—— 两个面板并排时两架钢琴
+             * 长得不一样。抽出去之后，改规则只改一处。
+             */
+            requests.push(
+                ...buildKeyboardLabelRequests({
+                    lowPitch: startMidi,
+                    highPitch: Math.max(startMidi, endMidi - 1),
+                    heightPx: viewportHeightPx,
+                    valueToY: (pitch: number) => spec.valueToY(pitch, viewportHeightPx),
+                    fontFamily: family,
+                    colors: {
+                        whiteKeyLabel: whiteRgba,
+                        blackKeyLabel: blackRgba,
+                        cLabel: cRgba,
+                    },
+                }),
+            );
             return requests;
         }
 

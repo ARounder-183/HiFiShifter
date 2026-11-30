@@ -44,6 +44,15 @@ export interface MidiEditorColors {
     readonly noteBorder: string;
     /** 音符描边（选中）。 */
     readonly noteSelectedBorder: string;
+    /**
+     * 音符内文字颜色（未选中 / 选中）。
+     *
+     * 【为什么按填充色亮度取黑或白】浅色主题的未选中填充是深蓝（#1d4ed8），深色主题
+     * 是亮蓝（#60a5fa）—— 同一个白色文字在其中一个主题上必然不可读。这里显式给两档，
+     * 由主题决定，而不是让画布去猜"现在是什么底色"。
+     */
+    readonly noteTextOnFill: string;
+    readonly noteTextOnSelected: string;
     /** 通道不可听时的整体 alpha 乘数（0–1）。 */
     readonly noteInaudibleAlpha: number;
     /** 鬼影音符 alpha 乘数（0–1）。 */
@@ -86,6 +95,9 @@ const DARK: MidiEditorColors = {
     noteMutedFill: "rgba(148,163,184,0.50)",
     noteBorder: "rgba(0,0,0,0.35)",
     noteSelectedBorder: "rgba(255,255,255,0.92)",
+    // 深色主题：两种填充都是亮蓝 ⇒ 深色文字。
+    noteTextOnFill: "rgba(15,23,42,0.92)",
+    noteTextOnSelected: "rgba(15,23,42,0.95)",
     noteInaudibleAlpha: 0.35,
     ghostAlpha: 0.18,
     consumeMask: "rgba(0,0,0,0.28)",
@@ -114,6 +126,9 @@ const LIGHT: MidiEditorColors = {
     noteMutedFill: "rgba(120,130,145,0.55)",
     noteBorder: "rgba(255,255,255,0.55)",
     noteSelectedBorder: "rgba(15,23,42,0.85)",
+    // 浅色主题：两种填充都是深蓝 ⇒ 浅色文字。
+    noteTextOnFill: "rgba(255,255,255,0.95)",
+    noteTextOnSelected: "rgba(255,255,255,1)",
     noteInaudibleAlpha: 0.35,
     ghostAlpha: 0.18,
     consumeMask: "rgba(255,255,255,0.45)",

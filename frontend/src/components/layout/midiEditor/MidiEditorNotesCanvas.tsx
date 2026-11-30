@@ -35,6 +35,7 @@ import React from "react";
 import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
 import { frontendLog } from "../../../services/frontendLog";
 import { noteName } from "../../../features/midiEditor/types";
+import { CANVAS_TEXT_SIZE_PX, canvasFont, ellipsizeCanvasText } from "../shared/canvasText";
 import type { MidiNote } from "../../../features/midiEditor/types";
 import { noteId } from "./midiEditorState";
 import type { MidiEditorColors } from "./midiEditorColors";
@@ -68,6 +69,13 @@ export interface MidiNotesCanvasData {
     /** 试听通道掩码：bit i 置位 = 通道 i 可听（不可听音符整体降 alpha）。 */
     readonly audibleChannels: number;
     readonly colors: MidiEditorColors;
+    /**
+     * 用户选择的字体族（`useAppTheme().fontFamily`）。
+     *
+     * 【为什么由调用方注入】画布不读主题 hook：主题一变整块面板重渲染，而画布只
+     * 需要"这一次用哪个字体"。注入之后"用户换字体、MIDI 跟着换"是一条数据流。
+     */
+    readonly fontFamily: string;
     readonly showGhosts: boolean;
     readonly consumeWindow: { readonly startSec: number; readonly endSec: number } | null;
     readonly waveform: MidiWaveformSlice | null;
@@ -275,16 +283,25 @@ export function MidiEditorNotesCanvas({
 
         // 高缩放时给音符写音名（行高够大才有意义）
         if (view.rowHeightPx >= 18) {
-            ctx.font = "10px system-ui, sans-serif";
+            ctx.font = canvasFont(d.fontFamily, CANVAS_TEXT_SIZE_PX);
             ctx.textBaseline = "middle";
-            ctx.fillStyle = colors.noteSelectedBorder;
+            ctx.textAlign = "left";
             ctx.globalAlpha = 0.85;
             for (let index = 0; index < notes.length; index += 1) {
                 const note = notes[index]!;
                 const box = noteRect(view, note);
                 if (box.left > width || box.left + box.width < 0) continue;
                 if (box.width < 28) continue;
-                ctx.fillText(noteName(note.note), box.left + 5, box.top + box.height / 2);
+                const selected = preview ? preview.has(index) : d.selectedIds.has(noteId(note));
+                ctx.fillStyle = selected ? colors.noteTextOnSelected : colors.noteTextOnFill;
+                // 先量宽再画：超宽用省略号，而不是让文字压到下一个音符上。
+                const label = ellipsizeCanvasText(
+                    noteName(note.note),
+                    box.width - 10,
+                    d.fontFamily,
+                );
+                if (!label) continue;
+                ctx.fillText(label, box.left + 5, box.top + box.height / 2);
             }
             ctx.globalAlpha = 1;
         }

@@ -319,7 +319,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const dispatch = useAppDispatch();
     const store = useAppStore();
     const { t, tVars } = useI18n();
-    const { mode: themeMode } = useAppTheme();
+    const { mode: themeMode, fontFamily } = useAppTheme();
     const isDark = themeMode === "dark";
 
     const clips = useAppSelector((state) => state.session.clips);
@@ -2921,6 +2921,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         patchMidiSettings,
         colors,
         isDark,
+        fontFamily,
         timeContext,
         editorBpm,
         editorBeatsPerBar,

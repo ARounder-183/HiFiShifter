@@ -17,11 +17,9 @@ import { normalizeCssColor, resolvePianoRollColors } from "../pianoRoll/colors";
 import { parseRgbaColor } from "../timeline/runtime/timelineClipGlRenderer";
 import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
 import { pianoKeySound } from "../../../utils/PianoKeySound";
-import { isBlackKey, noteName } from "../../../features/midiEditor/types";
+import { isBlackKey } from "../../../features/midiEditor/types";
+import { buildKeyboardLabelRequests } from "../pianoRoll/kernel/scene/keyboardLabels";
 import { pitchAtY, visiblePitchBounds, yOfPitch, type MidiViewport } from "./midiViewport";
-
-/** 白键上的音名标签：只标 C，与参数编辑器一致（避免每行都挤一个名字）。 */
-const LABEL_PITCHES = [0, 12, 24, 36, 48, 60, 72, 84, 96, 108, 120];
 
 /**
  * `Rgba`（各分量 **0..1**）→ Canvas2D 认得的 `rgba()` 字符串。
@@ -50,12 +48,15 @@ function cssRgba(rgba: readonly [number, number, number, number]): string {
 
 export function MidiEditorKeys({
     isDark,
+    fontFamily,
     readViewport,
     subscribePaint,
     onCenterPitch,
     onWheel,
 }: {
     isDark: boolean;
+    /** 用户选择的字体族（与参数编辑器同一个来源，见 shared/canvasText）。 */
+    fontFamily: string;
     readViewport: () => MidiViewport;
     subscribePaint: (listener: () => void) => () => void;
     /** 双击琴键：把该音高滚到视口中心。 */
@@ -126,20 +127,32 @@ export function MidiEditorKeys({
             ctx.fillRect(item.x, item.y, item.w, item.h);
         }
 
-        // C 音名标签（黑键上不写，与参数编辑器一致）。
-        if (view.rowHeightPx >= 10) {
-            ctx.font = "10px system-ui, sans-serif";
-            ctx.textBaseline = "middle";
-            ctx.textAlign = "right";
-            ctx.fillStyle = normalizeCssColor(colors.cLabel);
-            for (const pitch of LABEL_PITCHES) {
-                const top = yOfPitch(view, pitch + 1);
-                const bottom = yOfPitch(view, pitch);
-                if (bottom < 0 || top > height) continue;
-                ctx.fillText(noteName(pitch), width - 4, (top + bottom) / 2);
-            }
+        /*
+         * 音名标签：**与参数编辑器同一个生成器**（白键、黑键、C 强调色）。
+         *
+         * 旧实现只标 C（`LABEL_PITCHES`），而参数编辑器给每个键都写音名 —— 两个面板
+         * 并排时"两架钢琴长得不一样"。规则现在只有一份（keyboardLabels.ts）。
+         */
+        const labels = buildKeyboardLabelRequests({
+            lowPitch: bounds.low,
+            highPitch: bounds.high,
+            heightPx: height,
+            valueToY: (pitch) => yOfPitch(view, pitch),
+            fontFamily,
+            colors: {
+                whiteKeyLabel: parseRgbaColor(normalizeCssColor(colors.whiteKeyLabel)),
+                blackKeyLabel: parseRgbaColor(normalizeCssColor(colors.blackKeyLabel)),
+                cLabel: parseRgbaColor(normalizeCssColor(colors.cLabel)),
+            },
+        });
+        for (const label of labels) {
+            ctx.font = label.fontKey;
+            ctx.textBaseline = label.baseline ?? "alphabetic";
+            ctx.textAlign = label.align ?? "left";
+            ctx.fillStyle = cssRgba(label.rgba);
+            ctx.fillText(label.text, label.x, label.y);
         }
-    }, [colors, readViewport]);
+    }, [colors, fontFamily, readViewport]);
 
     React.useLayoutEffect(() => {
         paint();

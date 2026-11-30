@@ -87,22 +87,44 @@ export function PanelToolbarTextButton({
     label,
     tooltip,
     active = false,
+    icon,
+    trailing,
+    className,
+    buttonRef,
     onClick,
 }: {
     label: string;
     tooltip?: string;
     active?: boolean;
+    /**
+     * 文字前的小图标（可选）。
+     *
+     * 【为什么允许它】MIDI 力度 lane 的标签需要一枚"只读锁"——"这里画不了"的唯一
+     * 提示。为它另写一个按钮就等于又开一套外观；给原语加一个可选槽位，外观仍然
+     * 只有这一份。
+     */
+    icon?: ReactNode;
+    /** 文字后的小图标（可选，例如下拉箭头）。 */
+    trailing?: ReactNode;
+    /** 追加的布局类（宽度、对齐等由调用方决定；外观仍由本组件决定）。 */
+    className?: string;
+    /** 按钮元素引用（需要按按钮位置定位浮层的调用方用）。 */
+    buttonRef?: React.Ref<HTMLButtonElement>;
     onClick: () => void;
 }) {
     const tip = tooltip ?? label;
     return (
         <button
+            ref={buttonRef}
             type="button"
             data-tooltip={tip}
             aria-label={tip}
             aria-pressed={active}
             onClick={onClick}
-            className="rounded px-1.5 text-qt-text-muted transition-colors hover:bg-qt-hover hover:text-qt-text"
+            className={
+                "flex min-w-0 items-center justify-center gap-1 rounded px-1.5 text-qt-text-muted transition-colors hover:bg-qt-hover hover:text-qt-text " +
+                (className ?? "")
+            }
             style={{
                 height: "var(--qt-ctl-sm)",
                 fontSize: "var(--qt-fs-sm)",
@@ -113,7 +135,9 @@ export function PanelToolbarTextButton({
                     : undefined,
             }}
         >
-            {label}
+            {icon}
+            <span className="truncate">{label}</span>
+            {trailing}
         </button>
     );
 }
