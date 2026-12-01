@@ -256,6 +256,12 @@ function Install-Vst3Bundle([string]$Bundle) {
         try {
             $stream = [IO.File]::Open($engine, 'Open', 'ReadWrite', 'None')
             $stream.Close()
+        } catch [System.UnauthorizedAccessException] {
+            # [Why this is a separate case] An unelevated shell cannot write under
+            # %ProgramFiles% at all, and that used to be reported as "the plug-in is in
+            # use" — which sends the user off to close every DAW for a permission problem.
+            throw ("Cannot write $engine (access denied). Run this from an elevated prompt " +
+                "to install machine-wide, or copy the bundle into a user-writable VST3 folder.")
         } catch {
             throw "The installed plug-in is in use (close every DAW first): $engine"
         }
