@@ -22,16 +22,21 @@
  */
 import React from "react";
 
-import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
+import {
+    deviceColumnLeftPx,
+    horizontalHairlineGeometry,
+    readDevicePixelRatio,
+} from "../../../utils/devicePixelLine";
 import type { MidiExpressionEvent } from "../../../features/midiEditor/types";
 import type { MidiEditorColors } from "./midiEditorColors";
 import { secToX, type MidiViewport } from "./midiViewport";
 import { matchingPoints, type MidiExpressionSource } from "./midiExpressionEdit";
 import { expressionLaneValueY } from "./midiExpressionLayout";
-
-const POINT_SIZE_PX = 2.5;
+import { drawLaneGrid } from "./midiLaneChrome";
+import type { TimelineTick } from "../timeline/runtime/buildTimelineTicks";
 
 export function MidiExpressionLane({
+    ticks,
     readEvents,
     source,
     channel,
@@ -44,6 +49,8 @@ export function MidiExpressionLane({
     onPointerLeave,
     onDoubleClick,
 }: {
+    /** 与卷帘同一份刻度（见 midiLaneChrome.drawLaneGrid）。 */
+    ticks: readonly TimelineTick[];
     /** 事件表**读取函数**（draft 优先，见头注）。 */
     readEvents: () => readonly MidiExpressionEvent[];
     source: MidiExpressionSource;
@@ -59,7 +66,7 @@ export function MidiExpressionLane({
     onDoubleClick?: (event: React.MouseEvent<HTMLCanvasElement>) => void;
 }) {
     const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
-    const dataRef = React.useRef({ readEvents, source, channel, colors });
+    const dataRef = React.useRef({ ticks, readEvents, source, channel, colors });
 
     const paint = React.useCallback(() => {
         const canvas = canvasRef.current;
@@ -89,6 +96,16 @@ export function MidiExpressionLane({
 
         ctx.fillStyle = d.colors.laneBackground;
         ctx.fillRect(0, 0, width, height);
+
+        // 与卷帘同一份刻度、同一套设备像素落笔（见 drawLaneGrid）。
+        drawLaneGrid(ctx, {
+            ticks: d.ticks,
+            scrollLeftPx: view.scrollLeftPx,
+            widthPx: width,
+            heightPx: height,
+            dpr,
+            color: d.colors.laneGrid,
+        });
 
         // 参考线：CC 是 0 / 64 / 127；PB 是满量程两条 + 中线（0）。
         ctx.strokeStyle = d.colors.laneGrid;
@@ -151,15 +168,17 @@ export function MidiExpressionLane({
         }
         ctx.stroke();
 
-        // 点：2.5px 方点（与力度柱同一种"像素级"记号，不用圆点）。
+        // 点：1 物理像素见方的小方点（与力度柱同一种"像素级"记号，不用圆点）。
+        // 位置吸附到设备列 —— 否则 dpr=1.5 时点会落在半格上，看起来一会儿大一会儿小。
         ctx.fillStyle = d.colors.expressionPoint;
+        const pointSize = 1 / dpr;
         for (const point of points) {
             if (point.x < 0 || point.x > width) continue;
             ctx.fillRect(
-                Math.round(point.x - POINT_SIZE_PX / 2),
-                Math.round(point.y - POINT_SIZE_PX / 2),
-                POINT_SIZE_PX,
-                POINT_SIZE_PX,
+                deviceColumnLeftPx(point.x, dpr, 1),
+                horizontalHairlineGeometry(point.y, 1, dpr).top,
+                pointSize,
+                pointSize,
             );
         }
     }, [readViewport]);
@@ -169,7 +188,7 @@ export function MidiExpressionLane({
      * passive effect 里的赋值晚于 layout effect 里的绘制，画布永远读上一次提交。
      */
     React.useLayoutEffect(() => {
-        dataRef.current = { readEvents, source, channel, colors };
+        dataRef.current = { ticks, readEvents, source, channel, colors };
         paint();
     });
     React.useEffect(() => subscribePaint(paint), [paint, subscribePaint]);

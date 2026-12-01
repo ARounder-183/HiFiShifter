@@ -42,6 +42,7 @@ import { noteName } from "../../../features/midiEditor/types";
 import { CANVAS_TEXT_SIZE_PX, canvasFont, ellipsizeCanvasText } from "../shared/canvasText";
 import type { MidiNote } from "../../../features/midiEditor/types";
 import type { MidiEditorColors } from "./midiEditorColors";
+import type { MidiChannelPaint } from "./midiChannelColors";
 import type { MidiSnapGuide } from "./midiSnapLatch";
 import {
     noteRect,
@@ -102,11 +103,36 @@ export interface MidiNotesCanvasData {
      * 而"当前是哪套主题"是面板的知识。注入之后画布只消费，不自己判断主题 ——
      * 也就不可能出现"画布按深色取色、面板按浅色渲染"的分叉。
      */
-    readonly channelColor: (channel: number) => string;
+    readonly channelPaint: (channel: number) => MidiChannelPaint;
+    /** 是否在宽音符右端写通道号（色觉障碍的唯一冗余编码）。 */
+    readonly showChannelBadge: boolean;
+    /**
+     * 片段末端（秒）。
+     *
+     * 越界音符（导入的素材）不删除、不改写，但必须**看得出来**在片段之外：
+     * 降 alpha + 稀疏斜线。夹取规则见 `midiItemBounds`。
+     */
+    readonly readItemEndSec: () => number;
+    /**
+     * 当前悬停音符的**下标**（-1 = 没有）。
+     *
+     * 【为什么是下标】与 `readSelected` 同一条：画布本来就按下标循环，
+     * 悬停只是"这一枚加一道外描边"，不该为此在每帧拼一次身份字符串。
+     */
+    readonly readHoverIndex: () => number;
 }
 
-/** 音符左缘通道条纹宽度（CSS px）。 */
-const CHANNEL_STRIPE_PX = 2;
+/** 通道徽标的最小音符宽度（CSS px）：再窄放不下两位数字。 */
+const CHANNEL_BADGE_MIN_WIDTH_PX = 44;
+
+/** 通道徽标要求的最小行高（CSS px）：12px 行高里放不下第二行小字。 */
+const CHANNEL_BADGE_MIN_ROW_PX = 14;
+
+/** 越界音符的整体 alpha。 */
+const BEYOND_ITEM_ALPHA = 0.45;
+
+/** 越界音符斜线间距（CSS px）：比静音更稀，避免两套 hatch 混淆。 */
+const BEYOND_ITEM_HATCH_STEP_PX = 10;
 
 /** 不可听通道的判定（掩码为 0xFFFF 时全部可听）。 */
 function channelAudible(mask: number, channel: number): boolean {
@@ -219,66 +245,99 @@ export function MidiEditorNotesCanvas({
         const preview = d.readSelectionPreview();
         // 框选预览（手势期间的下标集合）优先；否则读模型算好的选中下标。
         const selectedIndices = preview ?? d.readSelected();
-        const minHeight = Math.max(1, view.rowHeightPx - 1);
-        for (let index = 0; index < notes.length; index += 1) {
+        const hoverIndex = d.readHoverIndex();
+        const itemEndSec = Math.max(0, d.readItemEndSec());
+
+        /**
+         * 画一枚音符。
+         *
+         * 【为什么通道色进**填充**】旧实现把通道压成 2px 左缘竖条，且宽度 ≥ 4px 才画：
+         * 常见 16 分音符只有 8px 宽，用户看到的是"一条彩边 + 一整块蓝"。通道是音符
+         * **身份**，必须占据主体；选中/静音/不可听/越界都是在身份之上的**状态叠加**。
+         */
+        const drawNote = (index: number) => {
             const note = notes[index]!;
             const box = noteRect(view, note);
-            if (box.left > width || box.left + box.width < 0) continue;
-            if (box.top > height || box.top + box.height < 0) continue;
+            if (box.left > width || box.left + box.width < 0) return;
+            if (box.top > height || box.top + box.height < 0) return;
             const selected = selectedIndices.has(index);
+            const hovered = index === hoverIndex;
             const audible = channelAudible(d.audibleChannels, note.channel);
-            ctx.globalAlpha = audible ? 1 : colors.noteInaudibleAlpha;
+            const spec = d.channelPaint(note.channel);
+            const beyond = note.endSec > itemEndSec + 1e-6 || note.startSec < -1e-6;
+            // 不可听（试听通道过滤）与越界都是"整体降透明"，两者相乘。
+            const alpha =
+                (audible ? 1 : colors.noteInaudibleAlpha) * (beyond ? BEYOND_ITEM_ALPHA : 1);
+            ctx.globalAlpha = alpha;
             ctx.fillStyle = note.muted
                 ? colors.noteMutedFill
                 : selected
-                  ? colors.noteSelectedFill
-                  : colors.noteFill;
+                  ? spec.selectedFill
+                  : spec.fill;
             ctx.fillRect(box.left, box.top, box.width, box.height);
 
-            /*
-             * 通道身份条纹（2px，贴在音符左缘）。
-             *
-             * 【为什么用身份调色板而不是边框色】旧实现拿 noteBorder 当条纹色 ——
-             * 那条颜色是"描边"（深色主题下几乎是黑的），于是 16 个通道看起来
-             * 一模一样。通道是第四位的身份信息，必须能一眼区分，而 16 色身份调色板
-             * （resolveMidiChannelColor）正是为此存在的。
-             */
-            if (box.width >= 4 && minHeight >= 3) {
-                ctx.fillStyle = note.muted ? colors.noteMutedFill : d.channelColor(note.channel);
-                ctx.globalAlpha = audible ? 0.9 : colors.noteInaudibleAlpha;
-                ctx.fillRect(box.left, box.top, CHANNEL_STRIPE_PX, box.height);
-            }
-
-            // 静音：斜线（与时间轴的静音片段同一语义）
-            if (note.muted) {
-                ctx.globalAlpha = 0.55;
-                ctx.strokeStyle = colors.noteBorder;
-                ctx.lineWidth = 1;
+            /** 在矩形内画斜线（clip 到框内，超出部分不画）。 */
+            const hatch = (stepPx: number, color: string) => {
                 ctx.save();
                 ctx.beginPath();
                 ctx.rect(box.left, box.top, box.width, box.height);
                 ctx.clip();
                 ctx.beginPath();
-                for (let offset = -box.height; offset < box.width; offset += 6) {
+                for (let offset = -box.height; offset < box.width; offset += stepPx) {
                     ctx.moveTo(box.left + offset, box.top + box.height);
                     ctx.lineTo(box.left + offset + box.height, box.top);
                 }
+                ctx.strokeStyle = color;
+                ctx.lineWidth = 1;
                 ctx.stroke();
                 ctx.restore();
+            };
+
+            // 静音：斜线（与时间轴的静音片段同一语义）。
+            if (note.muted) {
+                ctx.globalAlpha = 0.55;
+                hatch(6, colors.noteBorder);
+            }
+            // 越界：更稀的斜线 + 降透明（见 §4.5，不删除、不改写）。
+            if (beyond) {
+                ctx.globalAlpha = 1;
+                hatch(BEYOND_ITEM_HATCH_STEP_PX, colors.beyondItemHatch);
             }
 
-            if (selected) {
+            /*
+             * 描边：选中 = 1.5 物理像素级别的高对比边；悬停 = 1 物理像素的强调边。
+             * 两者不叠加（否则行高 12px 时相邻音符会把边盖掉一半）。
+             */
+            if (selected || hovered) {
                 ctx.globalAlpha = 1;
-                ctx.strokeStyle = colors.noteSelectedBorder;
-                ctx.lineWidth = 1;
+                const physical = selected ? 2 : 1;
+                const lineWidth = physical / dpr;
+                ctx.strokeStyle = selected ? spec.selectedBorder : colors.noteSelectedBorder;
+                ctx.lineWidth = lineWidth;
+                const inset = lineWidth / 2;
                 ctx.strokeRect(
-                    box.left + 0.5,
-                    box.top + 0.5,
-                    Math.max(1, box.width - 1),
-                    Math.max(1, box.height - 1),
+                    box.left + inset,
+                    box.top + inset,
+                    Math.max(1, box.width - lineWidth),
+                    Math.max(1, box.height - lineWidth),
                 );
             }
             ctx.globalAlpha = 1;
+        };
+
+        /*
+         * 【两趟】先画未选中的，再画选中与悬停的。
+         * 行高 12px、行缝 1px 时，相邻音符的填充一定会盖掉邻居的外描边 —— 只有把
+         * "被强调的那些"放到最后，用户才真的看得见自己选/指的那一枚。
+         */
+        for (let index = 0; index < notes.length; index += 1) {
+            if (selectedIndices.has(index)) continue;
+            if (index === hoverIndex) continue;
+            drawNote(index);
+        }
+        for (let index = 0; index < notes.length; index += 1) {
+            if (!selectedIndices.has(index) && index !== hoverIndex) continue;
+            drawNote(index);
         }
 
         // 高缩放时给音符写音名（行高够大才有意义）
@@ -292,8 +351,8 @@ export function MidiEditorNotesCanvas({
                 const box = noteRect(view, note);
                 if (box.left > width || box.left + box.width < 0) continue;
                 if (box.width < 28) continue;
-                const selected = selectedIndices.has(index);
-                ctx.fillStyle = selected ? colors.noteTextOnSelected : colors.noteTextOnFill;
+                const spec = d.channelPaint(note.channel);
+                ctx.fillStyle = spec.text;
                 // 先量宽再画：超宽用省略号，而不是让文字压到下一个音符上。
                 const label = ellipsizeCanvasText(
                     noteName(note.note),
@@ -302,6 +361,32 @@ export function MidiEditorNotesCanvas({
                 );
                 if (!label) continue;
                 ctx.fillText(label, box.left + 5, box.top + box.height / 2);
+            }
+            ctx.globalAlpha = 1;
+        }
+
+        /*
+         * 通道号徽标（右端，1..16）。
+         *
+         * 【为什么保留数字】16 个色相在色觉障碍用户眼里可能塌缩成 3–4 组；一个两位
+         * 数字是**唯一**与色觉无关的冗余编码。只在放得下时画（宽 ≥ 44px、行高 ≥ 14px）。
+         */
+        if (d.showChannelBadge && view.rowHeightPx >= CHANNEL_BADGE_MIN_ROW_PX) {
+            ctx.font = canvasFont(d.fontFamily, CANVAS_TEXT_SIZE_PX);
+            ctx.textBaseline = "middle";
+            ctx.textAlign = "right";
+            for (let index = 0; index < notes.length; index += 1) {
+                const note = notes[index]!;
+                const box = noteRect(view, note);
+                if (box.left > width || box.left + box.width < 0) continue;
+                if (box.width < CHANNEL_BADGE_MIN_WIDTH_PX) continue;
+                const label = String((Math.round(note.channel) & 15) + 1);
+                const labelWidth = ctx.measureText(label).width;
+                // 音名已经占了左侧 5px + 宽度：两者会撞上时不画徽标。
+                if (box.width < labelWidth + 12 + 28) continue;
+                ctx.globalAlpha = 0.55;
+                ctx.fillStyle = d.channelPaint(note.channel).text;
+                ctx.fillText(label, box.left + box.width - 5, box.top + box.height / 2);
             }
             ctx.globalAlpha = 1;
         }

@@ -70,7 +70,12 @@ describe("findJustCreatedIndex", () => {
         ).toBe(-1);
         // 落点不同
         expect(
-            findJustCreatedIndex(notes, note({ startSec: 2 }), { pitch: 60, startSec: 1, at: 1000 }, 1100),
+            findJustCreatedIndex(
+                notes,
+                note({ startSec: 2 }),
+                { pitch: 60, startSec: 1, at: 1000 },
+                1100,
+            ),
         ).toBe(-1);
     });
 });

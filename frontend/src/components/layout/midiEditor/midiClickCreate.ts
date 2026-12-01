@@ -32,7 +32,10 @@ export interface MidiClickCreated {
 }
 
 /** 落点比较：音高取整后相等 + 起点在 1ms 内。 */
-function sameAnchor(a: { readonly pitch: number; readonly startSec: number }, b: { readonly pitch: number; readonly startSec: number }): boolean {
+function sameAnchor(
+    a: { readonly pitch: number; readonly startSec: number },
+    b: { readonly pitch: number; readonly startSec: number },
+): boolean {
     if (Math.round(a.pitch) !== Math.round(b.pitch)) return false;
     return Math.abs(a.startSec - b.startSec) <= MIDI_CLICK_CREATE_EPS_SEC;
 }

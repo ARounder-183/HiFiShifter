@@ -126,6 +126,7 @@ export function MidiPreviewSettingsDialog({ model }: { model: MidiEditorModel })
                             }))
                         }
                         t={t}
+                        theme={model.isDark ? "dark" : "light"}
                     />
                 </AppField>
             </AppForm>

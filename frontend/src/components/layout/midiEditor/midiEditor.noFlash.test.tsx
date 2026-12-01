@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { MidiEditorNotesCanvas } from "./MidiEditorNotesCanvas";
 import { resolveMidiEditorColors } from "./midiEditorColors";
+import { midiChannelPaint } from "./midiChannelColors";
 import type { MidiNote } from "../../../features/midiEditor/types";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -89,7 +90,10 @@ describe("MidiEditorNotesCanvas 松手不闪回", () => {
             readMarquee: () => null,
             readSnapGuide: () => null,
             scaleNotes: [],
-            channelColor: () => "#888",
+            channelPaint: (channel: number) => midiChannelPaint(channel, "dark"),
+            showChannelBadge: false,
+            readItemEndSec: () => 4,
+            readHoverIndex: () => -1,
         };
 
         await act(async () => {

@@ -256,17 +256,20 @@ describe("与标尺同源", () => {
 describe("调色板被画布使用", () => {
     const MIDI_DIR = join("src", "components", "layout", "midiEditor");
 
-    it("音符画布的通道条纹读 channelColor，而不是边框色", () => {
+    it("音符画布的**填充**读通道身份色（不是突出色 + 2px 条纹）", () => {
         const canvas = readFileSync(join(MIDI_DIR, "MidiEditorNotesCanvas.tsx"), "utf8");
-        expect(canvas).toContain("d.channelColor(note.channel)");
-        // 旧写法：条纹色 = 选中边框 : 普通边框（深色主题下几乎是黑的）。
-        // 边框色本身仍用于静音斜线，因此只钉"条纹不再选它"这一条表达式。
+        // 身份色必须决定主体填充：选中只是同一色相的另一档。
+        expect(canvas).toContain("d.channelPaint(note.channel)");
+        expect(canvas).toContain("spec.selectedFill");
+        expect(canvas).toContain("spec.fill");
+        // 旧写法两件都已删除：2px 条纹常量、以及"选中边框 : 普通边框"的条纹取色。
+        expect(canvas).not.toContain("CHANNEL_STRIPE_PX");
         expect(canvas).not.toContain("colors.noteSelectedBorder : colors.noteBorder");
     });
 
     it("面板把主题与调色板一起注入画布", () => {
         const area = readFileSync(join(MIDI_DIR, "MidiEditorArea.tsx"), "utf8");
-        expect(area).toContain("resolveMidiChannelColor(channel, isDark)");
+        expect(area).toContain('midiChannelPaint(channel, isDark ? "dark" : "light")');
     });
 
     it("参数编辑器的 MIDI 音符层用同一份调色板", () => {

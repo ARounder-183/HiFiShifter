@@ -39,12 +39,12 @@ import { MidiEditorNotesCanvas, type MidiNotesCanvasData } from "./MidiEditorNot
 import { MidiEditorLane, MidiLaneLabel } from "./MidiEditorLane";
 import { MidiItemBoundary } from "./MidiItemBoundary";
 import { MidiItemEndHandle } from "./MidiItemEndHandle";
-import { MidiLaneSplitter } from "./MidiLaneSplitter";
+import { MidiLaneGrip } from "./MidiLaneGrip";
 import { MIDI_LANE_HEIGHT } from "../../../features/midiEditor/settings";
 import { MidiPlayheadOverlay, type MidiPlayheadCanvasHandle } from "./MidiPlayheadOverlay";
 import { MidiPlayheadDriver } from "./MidiPlayheadDriver";
 import type { MidiEditorModel } from "./useMidiEditorModel";
-import { resolveMidiChannelColor } from "./midiEditorColors";
+import { midiChannelPaint } from "./midiChannelColors";
 
 export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
     const {
@@ -107,7 +107,10 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
             setMaxLaneHeight(
                 Math.max(
                     MIDI_LANE_HEIGHT.min,
-                    Math.min(MIDI_LANE_HEIGHT.max, element.clientHeight - 160),
+                    Math.min(
+                        MIDI_LANE_HEIGHT.max,
+                        element.clientHeight - MIDI_LANE_HEIGHT.minRollPx,
+                    ),
                 ),
             );
         measure();
@@ -126,6 +129,8 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
     const rulerLineRef = React.useRef<HTMLDivElement | null>(null);
     const rulerHeadRef = React.useRef<HTMLDivElement | null>(null);
     const playheadOverlayRef = React.useRef<MidiPlayheadCanvasHandle | null>(null);
+    /** 控制器行里的播放头竖线（与卷帘同一条，见 MidiEditorLane）。 */
+    const lanePlayheadRef = React.useRef<HTMLDivElement | null>(null);
     const visualPlayheadSecRef = React.useRef(0);
     /**
      * 片段末端的**拖动草稿**（`null` = 没有在拖）。
@@ -139,10 +144,13 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
         () => itemEndDraftRef.current ?? Math.max(0, model.lengthSec),
         [model.lengthSec],
     );
-    const setItemEndDraft = React.useCallback((lengthSec: number | null) => {
-        itemEndDraftRef.current = lengthSec;
-        viewportApi.kernel.requestFrame();
-    }, [viewportApi.kernel]);
+    const setItemEndDraft = React.useCallback(
+        (lengthSec: number | null) => {
+            itemEndDraftRef.current = lengthSec;
+            viewportApi.kernel.requestFrame();
+        },
+        [viewportApi.kernel],
+    );
     const commitItemEnd = React.useCallback(
         (lengthSec: number) => {
             // 一次拖动 = 一条 set_length = 一个撤销单元（向上取整到 1ms，去掉浮点尾巴）。
@@ -315,7 +323,10 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
             consumeWindow,
             readMarquee: () => marqueeRef.current,
             readSnapGuide: () => snapGuideRef.current,
-            channelColor: (channel: number) => resolveMidiChannelColor(channel, isDark),
+            channelPaint: (channel: number) => midiChannelPaint(channel, isDark ? "dark" : "light"),
+            showChannelBadge: midiSettings.showChannelBadge,
+            readItemEndSec,
+            readHoverIndex: model.readHoverIndex,
             scaleNotes: model.scaleNotes,
         }),
         [
@@ -325,9 +336,12 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
             ghostNotes,
             isDark,
             marqueeRef,
+            midiSettings.showChannelBadge,
             midiSettings.showGhosts,
             readDisplayNotes,
+            readItemEndSec,
             readSelectionPreview,
+            model.readHoverIndex,
             model.readSelected,
             model.scaleNotes,
             snapGuideRef,
@@ -616,6 +630,23 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                     </div>
 
                     {/*
+                     * 折叠态的手柄：贴在卷帘底边**内侧**。
+                     * 折叠后不能没有入口 —— 否则"怎么再打开"就只剩菜单一条路。
+                     */}
+                    {laneVisible ? null : (
+                        <MidiLaneGrip
+                            laneVisible={false}
+                            laneHeightPx={0}
+                            maxHeightPx={maxLaneHeight}
+                            onLive={writeLaneHeight}
+                            onCommit={model.commitLaneHeight}
+                            onReset={model.resetLaneHeight}
+                            label={t("midi_lane_resize")}
+                            placement="bottom"
+                        />
+                    )}
+
+                    {/*
                      * 载入中：画布中央的一行小字。
                      *
                      * 【为什么不是工具条状态片】载入是过程，不是结论。右上角那格只留给
@@ -657,20 +688,20 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                         className="relative shrink-0 border-t border-qt-border bg-qt-window"
                         style={{ height: laneHeightPx }}
                     >
-                        <MidiEditorLane model={model} />
+                        {/* 手柄是 lane 的**第一个子元素**：顶边内侧 6px，永不越出 lane。 */}
+                        <MidiLaneGrip
+                            laneVisible
+                            laneHeightPx={laneHeightPx}
+                            maxHeightPx={maxLaneHeight}
+                            onLive={writeLaneHeight}
+                            onCommit={model.commitLaneHeight}
+                            onReset={model.resetLaneHeight}
+                            label={t("midi_lane_resize")}
+                        />
+                        <MidiEditorLane model={model} playheadLineRef={lanePlayheadRef} />
                     </div>
                 ) : null}
             </Flex>
-
-            <MidiLaneSplitter
-                laneVisible={laneVisible}
-                laneHeightPx={laneHeightPx}
-                maxHeightPx={maxLaneHeight}
-                onLive={writeLaneHeight}
-                onCommit={model.commitLaneHeight}
-                onReset={model.resetLaneHeight}
-                label={t("midi_lane_resize")}
-            />
 
             {/*
              * 水平滚动条：**整块区域的绝对定位浮层**，横跨琴键列与卷帘列。
@@ -703,6 +734,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                 overlayRef={playheadOverlayRef}
                 rulerLineRef={rulerLineRef}
                 rulerHeadRef={rulerHeadRef}
+                laneLineRef={lanePlayheadRef}
             />
         </Flex>
     );

@@ -120,6 +120,7 @@ async function mount(
     await act(async () => {
         root.render(
             <MidiExpressionLane
+                ticks={[]}
                 readEvents={() => events}
                 source={{ kind: "control_change", controller: 11 }}
                 channel={0}

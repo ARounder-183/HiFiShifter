@@ -10,14 +10,21 @@
 
 import React from "react";
 
-import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
+import {
+    deviceColumnLeftPx,
+    readDevicePixelRatio,
+    wholeDevicePxLength,
+} from "../../../utils/devicePixelLine";
 import type { MidiNote } from "../../../features/midiEditor/types";
 import type { MidiEditorColors } from "./midiEditorColors";
 import type { MidiViewport } from "./midiViewport";
 import { velocityBarRects } from "./midiVelocityLayout";
 import { velocityValueToY } from "./midiLaneGeometry";
+import { drawLaneGrid } from "./midiLaneChrome";
+import type { TimelineTick } from "../timeline/runtime/buildTimelineTicks";
 
 export function MidiVelocityLane({
+    ticks,
     readNotes,
     readSelected,
     colors,
@@ -27,6 +34,8 @@ export function MidiVelocityLane({
     onPointerMove,
     onPointerLeave,
 }: {
+    /** 与卷帘同一份刻度（见 midiLaneChrome.drawLaneGrid）。 */
+    ticks: readonly TimelineTick[];
     /**
      * 音符表**读取函数**（不是数组）。
      *
@@ -47,7 +56,7 @@ export function MidiVelocityLane({
     onPointerLeave?: () => void;
 }) {
     const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
-    const dataRef = React.useRef({ readNotes, readSelected, colors });
+    const dataRef = React.useRef({ ticks, readNotes, readSelected, colors });
 
     const paint = React.useCallback(() => {
         const canvas = canvasRef.current;
@@ -78,6 +87,16 @@ export function MidiVelocityLane({
 
         ctx.fillStyle = d.colors.laneBackground;
         ctx.fillRect(0, 0, width, height);
+
+        // 与卷帘同一份刻度、同一套设备像素落笔（见 drawLaneGrid）。
+        drawLaneGrid(ctx, {
+            ticks: d.ticks,
+            scrollLeftPx: view.scrollLeftPx,
+            widthPx: width,
+            heightPx: height,
+            dpr,
+            color: d.colors.laneGrid,
+        });
 
         const yFor = (velocity: number) => velocityValueToY(velocity, height);
 
@@ -116,7 +135,13 @@ export function MidiVelocityLane({
                 : isSelected
                   ? d.colors.velocityBarSelected
                   : d.colors.velocityBar;
-            ctx.fillRect(Math.round(bar.x), top, bar.width, Math.max(1, bottom - top));
+            /*
+             * 柱子的左缘与宽度都按**设备像素**取整：只 `Math.round(x)` 是取整到
+             * CSS 像素，dpr=1.5 时柱缘落在半格上，同一排柱子粗细不一。
+             */
+            const barLeft = deviceColumnLeftPx(bar.x, dpr, 1);
+            const barWidth = wholeDevicePxLength(bar.width, dpr);
+            ctx.fillRect(barLeft, top, barWidth, Math.max(1, bottom - top));
         }
     }, [readViewport]);
 
@@ -126,7 +151,7 @@ export function MidiVelocityLane({
      * 选中集合 / `colors`。力度行曾经也是这个写法。
      */
     React.useLayoutEffect(() => {
-        dataRef.current = { readNotes, readSelected, colors };
+        dataRef.current = { ticks, readNotes, readSelected, colors };
         paint();
     });
     React.useEffect(() => subscribePaint(paint), [paint, subscribePaint]);

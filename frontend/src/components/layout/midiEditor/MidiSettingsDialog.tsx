@@ -73,6 +73,13 @@ export function MidiSettingsDialog({ model }: { model: MidiEditorModel }) {
                             />
                         </AppField>
                     </div>
+                    <AppSwitchRow
+                        label={t("midi_settings_channel_badge")}
+                        checked={settings.showChannelBadge}
+                        onCheckedChange={(checked) =>
+                            model.patchMidiSettings({ showChannelBadge: checked })
+                        }
+                    />
                     <AppField label={t("midi_settings_note_length")}>
                         <AppSelect
                             value={settings.noteLength}

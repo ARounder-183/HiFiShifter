@@ -84,7 +84,12 @@ test("verticalHairlineGeometry covers exactly the requested physical columns", (
             for (const physical of [1, 2, 3]) {
                 const { left, width } = verticalHairlineGeometry(x, physical, dpr);
                 const deviceSpan = Math.round((left + width) * dpr) - Math.round(left * dpr);
-                expect({ dpr, x, physical, deviceSpan }).toEqual({ dpr, x, physical, deviceSpan: physical });
+                expect({ dpr, x, physical, deviceSpan }).toEqual({
+                    dpr,
+                    x,
+                    physical,
+                    deviceSpan: physical,
+                });
             }
         }
     }

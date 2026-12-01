@@ -15,7 +15,11 @@
  */
 import React from "react";
 
-import { HAIRLINE_PHYSICAL_PX, deviceColumnLeftPx, readDevicePixelRatio } from "../../../utils/devicePixelLine";
+import {
+    HAIRLINE_PHYSICAL_PX,
+    deviceColumnLeftPx,
+    readDevicePixelRatio,
+} from "../../../utils/devicePixelLine";
 import { LAYER_ORDER } from "../timeline/runtime/timelineFrameCommitter";
 import type { MidiViewportBus } from "./midiViewportBus";
 import type { MidiEditorColors } from "./midiEditorColors";

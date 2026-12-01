@@ -144,6 +144,7 @@ async function mountLane(notes: readonly MidiNote[]): Promise<FillCall[]> {
     await act(async () => {
         root.render(
             <MidiVelocityLane
+                ticks={[]}
                 readNotes={() => notes}
                 readSelected={() => new Set<number>()}
                 colors={COLORS}

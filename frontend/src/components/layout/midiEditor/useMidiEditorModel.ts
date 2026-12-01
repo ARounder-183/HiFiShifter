@@ -145,11 +145,7 @@ import { velocityValueAtY } from "./midiLaneGeometry";
 import { planVelocityRamp } from "./midiVelocityRamp";
 import { midiCursorFor, type MidiCursor } from "./midiCursor";
 import { isBeyondItem } from "./midiItemBounds";
-import {
-    findJustCreatedIndex,
-    isJustCreatedNote,
-    type MidiClickCreated,
-} from "./midiClickCreate";
+import { findJustCreatedIndex, isJustCreatedNote, type MidiClickCreated } from "./midiClickCreate";
 import { useMidiCommands } from "./useMidiCommands";
 import { MIDI_LANE_HEIGHT } from "../../../features/midiEditor/settings";
 import { buildTempoMapFromTake, sourceToProject, takeBeatsPerBar } from "./midiTimeMapping";
@@ -183,8 +179,6 @@ const MIDI_DRAG_THRESHOLD_PX = 4;
 
 /** 触摸长按打开上下文菜单的时延。 */
 const MIDI_LONG_PRESS_MENU_MS = 500;
-
-
 
 /**
  * 竖直边缘滚屏轴（像素域）。
@@ -566,6 +560,13 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const snapGuideRef = React.useRef<MidiSnapGuide | null>(null);
     /** 最近一次悬停指针的客户端坐标（滚动 / 缩放后用它重算读数）。 */
     const lastHoverRef = React.useRef<{ clientX: number; clientY: number } | null>(null);
+    /**
+     * 当前悬停音符的**下标**（-1 = 没有）。
+     *
+     * 【为什么是 ref + 手动重绘】悬停不该引起 React 重渲染（120Hz 触控板会拖垮整块
+     * 面板），但用户必须看得见"指针到底落在哪一枚上"—— 画布从 ref 读，变了才重画。
+     */
+    const hoverIndexRef = React.useRef(-1);
     /** 音阶吸附的**最新**实现（每渲染更新；手势里按 ref 读，避免闭包过期）。 */
     const snapPitchRef = React.useRef<(pitch: number) => number>((pitch) => pitch);
     const gestureRef = React.useRef<GestureState | null>(null);
@@ -1364,6 +1365,11 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             }
             const base = liveNotes();
             const hit = hitNote({ notes: base, v: view, xPx: x, yPx: y, edgeBandPx: 5 });
+            const nextHover = hit ? hit.index : -1;
+            if (hoverIndexRef.current !== nextHover) {
+                hoverIndexRef.current = nextHover;
+                repaint();
+            }
             const note = hit ? base[hit.index] : undefined;
             if (!note) {
                 readout.hideHover();
@@ -1391,6 +1397,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             readoutDuration,
             readoutPosition,
             readViewport,
+            repaint,
             t,
             tVars,
             viewportApi.scrollerRef,
@@ -1427,6 +1434,9 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         (): ReadonlySet<number> | null => previewSelectionRef.current,
         [],
     );
+
+    /** 当前悬停音符的下标（-1 = 没有）；见 `hoverIndexRef`。 */
+    const readHoverIndex = React.useCallback(() => hoverIndexRef.current, []);
 
     const readDisplayNotes = React.useCallback(
         (): readonly MidiNote[] =>
@@ -1995,6 +2005,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             openMenuAt,
             readout,
             repaint,
+            selectAgainst,
             stopAudition,
             toolDefaultCursor,
         ],
@@ -2724,9 +2735,13 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             if (gestureRef.current) return;
             applyCursor(toolDefaultCursor, event.currentTarget);
             lastHoverRef.current = null;
+            if (hoverIndexRef.current !== -1) {
+                hoverIndexRef.current = -1;
+                repaint();
+            }
             readout.hideHover();
         },
-        [applyCursor, readout, toolDefaultCursor],
+        [applyCursor, readout, repaint, toolDefaultCursor],
     );
 
     /**
@@ -2751,7 +2766,10 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                  * 冲突点。
                  */
                 const note = base[hit.index];
-                if (note && isJustCreatedNote(note, lastClickCreatedRef.current, performance.now())) {
+                if (
+                    note &&
+                    isJustCreatedNote(note, lastClickCreatedRef.current, performance.now())
+                ) {
                     return;
                 }
                 void commitOps([{ type: "remove_notes", indices: [hit.index] }], new Set());
@@ -3570,6 +3588,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         readExpressionEvents,
         expressionEditChannel,
         readSelectionPreview,
+        readHoverIndex,
         // refs
         draftRef,
         marqueeRef,

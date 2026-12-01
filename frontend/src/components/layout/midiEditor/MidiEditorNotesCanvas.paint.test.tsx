@@ -21,6 +21,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { MidiEditorNotesCanvas } from "./MidiEditorNotesCanvas";
 import { resolveMidiEditorColors } from "./midiEditorColors";
+import { midiChannelPaint } from "./midiChannelColors";
+
+/** 通道 0（测试里所有音符都是它）的选中填充 —— 身份色接管了"选中"这一层。 */
+const SELECTED_FILL = midiChannelPaint(0, "dark").selectedFill;
 import type { MidiNote } from "../../../features/midiEditor/types";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -136,7 +140,10 @@ function makeData(readSelected: () => ReadonlySet<number>) {
         readMarquee: () => null,
         readSnapGuide: () => null,
         scaleNotes: [],
-        channelColor: () => "#888",
+        channelPaint: (channel: number) => midiChannelPaint(channel, "dark"),
+        showChannelBadge: false,
+        readItemEndSec: () => 4,
+        readHoverIndex: () => -1,
     };
 }
 
@@ -184,7 +191,7 @@ describe("MidiEditorNotesCanvas 的上屏契约", () => {
             );
         });
 
-        const selected = recording.fills.filter((fill) => fill.style === COLORS.noteSelectedFill);
+        const selected = recording.fills.filter((fill) => fill.style === SELECTED_FILL);
         expect(selected.length, "选中音符必须用选中色画过至少一次").toBeGreaterThan(0);
         expect(selected[0]!.width).toBeGreaterThan(0);
     });
@@ -204,7 +211,7 @@ describe("MidiEditorNotesCanvas 的上屏契约", () => {
             );
         });
 
-        expect(recording.fills.some((fill) => fill.style === COLORS.noteSelectedFill)).toBe(false);
+        expect(recording.fills.some((fill) => fill.style === SELECTED_FILL)).toBe(false);
     });
 
     it("D2：改一次 readSelected，选中色在同一次提交里出现（不靠外部重绘）", async () => {
@@ -221,7 +228,7 @@ describe("MidiEditorNotesCanvas 的上屏契约", () => {
                 ),
             );
         });
-        expect(recording.fills.some((fill) => fill.style === COLORS.noteSelectedFill)).toBe(false);
+        expect(recording.fills.some((fill) => fill.style === SELECTED_FILL)).toBe(false);
 
         recording.fills.length = 0;
         await act(async () => {
@@ -238,6 +245,6 @@ describe("MidiEditorNotesCanvas 的上屏契约", () => {
          * 如果 `dataRef.current = data` 又跑回 `useEffect` 里，这一次提交画的仍是
          * 上一份 `readSelected`（空集）—— 断言当场失败。
          */
-        expect(recording.fills.some((fill) => fill.style === COLORS.noteSelectedFill)).toBe(true);
+        expect(recording.fills.some((fill) => fill.style === SELECTED_FILL)).toBe(true);
     });
 });

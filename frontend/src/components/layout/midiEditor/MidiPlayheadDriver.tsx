@@ -43,6 +43,7 @@ export const MidiPlayheadDriver = React.memo(function MidiPlayheadDriver({
     overlayRef,
     rulerLineRef,
     rulerHeadRef,
+    laneLineRef,
 }: {
     visualPlayheadSecRef: React.MutableRefObject<number>;
     readPlayheadSourceSec: () => number | null;
@@ -52,6 +53,8 @@ export const MidiPlayheadDriver = React.memo(function MidiPlayheadDriver({
     overlayRef: React.RefObject<MidiPlayheadCanvasHandle | null>;
     rulerLineRef: React.RefObject<HTMLDivElement | null>;
     rulerHeadRef: React.RefObject<HTMLDivElement | null>;
+    /** 控制器行里的播放头竖线（与卷帘同一条线的 DOM 版本）。 */
+    laneLineRef?: React.RefObject<HTMLDivElement | null>;
 }) {
     const transport = useAppSelector(
         (state) => ({
@@ -73,7 +76,12 @@ export const MidiPlayheadDriver = React.memo(function MidiPlayheadDriver({
     const sync = React.useCallback(() => {
         const sourceSec = readPlayheadSourceSec();
         overlayRef.current?.draw(sourceSec);
-        if (sourceSec == null || !Number.isFinite(sourceSec)) return;
+        const laneLine = laneLineRef?.current;
+        if (sourceSec == null || !Number.isFinite(sourceSec)) {
+            // 播放头不在片段内：lane 里那条线必须**消失**，而不是停在旧位置。
+            if (laneLine) laneLine.style.display = "none";
+            return;
+        }
         const view = readViewport();
         const left = playheadLineLeftViewportPx({
             sec: sourceSec,
@@ -84,7 +92,12 @@ export const MidiPlayheadDriver = React.memo(function MidiPlayheadDriver({
         const px = `${left}px`;
         if (rulerLineRef.current) rulerLineRef.current.style.left = px;
         if (rulerHeadRef.current) rulerHeadRef.current.style.left = px;
-    }, [overlayRef, readPlayheadSourceSec, readViewport, rulerHeadRef, rulerLineRef]);
+        if (laneLine) {
+            // 视口外不画（留 1px 余量，避免半条线在边缘闪）。
+            laneLine.style.display = left < -2 || left > view.viewportWidthPx + 2 ? "none" : "";
+            laneLine.style.left = px;
+        }
+    }, [laneLineRef, overlayRef, readPlayheadSourceSec, readViewport, rulerHeadRef, rulerLineRef]);
 
     // 滚动 / 缩放 / 尺寸变化：同一帧重写位置，保证标尺线不落后于内容。
     // 依赖只写稳定的 useCallback 成员（不要传整个 viewportApi —— 它每次渲染都是新对象）。

@@ -32,6 +32,7 @@ test("菜单形态：逐位切换只翻转那一位", () => {
             mask = updater(mask);
         },
         t,
+        theme: "dark",
     });
 
     const byKey = new Map(items.map((item) => [item.key, item]));
@@ -55,7 +56,12 @@ test("菜单形态：逐位切换只翻转那一位", () => {
     // 逐位项必须保持菜单打开（否则连点两个通道要重开两次菜单）。
     for (const item of items.slice(2)) expect(item.keepOpen).toBe(true);
     // 勾选态读的是**当前**掩码，不是初始值。
-    const rechecked = midiChannelMenuItems({ value: 0b10, onPatch: () => undefined, t });
+    const rechecked = midiChannelMenuItems({
+        value: 0b10,
+        onPatch: () => undefined,
+        t,
+        theme: "dark",
+    });
     expect(rechecked.find((item) => item.key === "ch-1")!.checked).toBe(true);
     expect(rechecked.find((item) => item.key === "ch-0")!.checked).toBe(false);
 });
@@ -82,6 +88,7 @@ function Matrix({ initial }: { initial: number }) {
             value={mask}
             onPatch={(updater) => setMask((current) => updater(current))}
             t={t}
+            theme="dark"
         />
     );
 }

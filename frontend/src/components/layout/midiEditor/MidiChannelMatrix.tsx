@@ -12,6 +12,7 @@
 
 import { AppButton } from "../../../ui";
 import type { MessageKey } from "../../../i18n/messages";
+import { midiChannelPaint, type MidiChannelTheme } from "./midiChannelColors";
 import {
     MIDI_CHANNEL_INDICES,
     midiChannelBit,
@@ -30,6 +31,13 @@ export interface MidiChannelMatrixProps {
      */
     readonly onPatch: (updater: (current: number) => number) => void;
     readonly t: (key: MessageKey) => string;
+    /**
+     * 当前主题（决定色块取哪一套身份色）。
+     *
+     * 【为什么必填】两套主题同色相、不同明度：拿错一套不会报错，只会让矩阵里的
+     * 色块与卷帘里的音符"看起来是两个颜色"。必填把这次判断留给调用方（它知道主题）。
+     */
+    readonly theme: MidiChannelTheme;
 }
 
 /**
@@ -39,7 +47,7 @@ export interface MidiChannelMatrixProps {
  * 试听设置撑成两屏。4×4 也让"通道 1–4 / 5–8"这类分组一眼可数。
  */
 export function MidiChannelMatrix(props: MidiChannelMatrixProps) {
-    const { value, onPatch, t } = props;
+    const { value, onPatch, t, theme } = props;
     return (
         <div
             role="group"
@@ -56,6 +64,14 @@ export function MidiChannelMatrix(props: MidiChannelMatrixProps) {
                         aria-pressed={on}
                         onClick={() => onPatch((current) => toggleChannelBit(current, channel))}
                     >
+                        {/* 色块 = 通道身份的唯一图例。矩阵是用户"查表"的地方，
+                            没有它就等于让用户去猜音符颜色。 */}
+                        <span
+                            aria-hidden
+                            data-hs-midi-channel-chip={channel}
+                            className="mr-1 inline-block size-1.5 shrink-0 rounded-[2px]"
+                            style={{ background: midiChannelPaint(channel, theme).chip }}
+                        />
                         {String(channel + 1)}
                     </AppButton>
                 );

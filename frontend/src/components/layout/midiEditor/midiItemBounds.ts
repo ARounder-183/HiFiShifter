@@ -66,10 +66,7 @@ export function clampNoteToBounds(
     const min = Math.max(1e-6, minLengthSec);
     const startSec = Math.max(0, Math.min(note.startSec, upper - Math.min(min, upper)));
     const room = Math.max(0, upper - startSec);
-    const end = Math.max(
-        startSec + Math.min(min, room),
-        Math.min(note.endSec, upper),
-    );
+    const end = Math.max(startSec + Math.min(min, room), Math.min(note.endSec, upper));
     if (!(end > startSec + 1e-9)) return null;
     return { ...note, startSec, endSec: end };
 }
@@ -95,10 +92,7 @@ export function clampNotesToBounds(
 /**
  * 两组音符是否因为夹取而不同（用来决定要不要给"已截断"提示）。
  */
-export function boundsChanged(
-    before: readonly MidiNote[],
-    after: readonly MidiNote[],
-): boolean {
+export function boundsChanged(before: readonly MidiNote[], after: readonly MidiNote[]): boolean {
     if (before.length !== after.length) return true;
     for (let index = 0; index < before.length; index += 1) {
         const a = before[index]!;

@@ -242,9 +242,7 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
                 return;
             }
             if (boundsChanged(inserted, clamped)) showNotice(t("midi_notice_truncated"));
-            const ops: MidiEditOp[] = [
-                { type: "insert_notes", notes: clamped.map(toBackendNote) },
-            ];
+            const ops: MidiEditOp[] = [{ type: "insert_notes", notes: clamped.map(toBackendNote) }];
             const after = applyMidiOpsLocally(pendingRef.current?.after ?? notesRef.current, ops);
             const keep = new Set<MidiNoteHandle>();
             if (after) {

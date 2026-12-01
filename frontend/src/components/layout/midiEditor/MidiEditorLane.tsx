@@ -27,6 +27,17 @@ import { buildMidiLaneMenu } from "./midiLaneMenu";
 import type { MidiEditorModel } from "./useMidiEditorModel";
 import { MidiVelocityLane } from "./MidiVelocityLane";
 import { MidiExpressionLane } from "./MidiExpressionLane";
+import { midiChannelPaint } from "./midiChannelColors";
+
+/**
+ * lane 左侧值刻度的三个标签（与 lane 里的三条横线一一对应）。
+ *
+ * 力度：127 / 64 / 0；弯音：满量程两条 + 中线。CC 与力度同一套 0..127。
+ */
+function laneScaleLabels(model: MidiEditorModel): readonly string[] {
+    if (model.lane === "velocity") return ["127", "64", "0"];
+    return model.expressionKind === "pitch_bend" ? ["+8191", "0", "-8192"] : ["127", "64", "0"];
+}
 
 /**
  * lane 左侧标签（按钮 + 锚定菜单）。
@@ -92,25 +103,58 @@ export function MidiLaneLabel({ model }: { model: MidiEditorModel }) {
              */}
             {/* 右键菜单的锚点外壳：项目约定 `data-hs-context-menu`（无值）标记
                 "这枚控件有右键菜单"，与工具条上的三个按钮同一条。 */}
-            <span
-                style={{ display: "contents" }}
-                data-hs-context-menu
-                onContextMenu={(event) => {
-                    event.preventDefault();
-                    setOpen(true);
-                }}
-            >
-                <PanelToolbarTextButton
-                    buttonRef={anchorRef}
-                    label={label}
-                    tooltip={tooltip}
-                    active={open}
-                    icon={readonly ? <LockClosedIcon width={10} height={10} aria-hidden /> : null}
-                    trailing={<ChevronDownIcon width={10} height={10} aria-hidden />}
-                    className="h-full w-full px-1 text-qt-micro"
-                    onClick={() => setOpen((value) => !value)}
-                />
-            </span>
+            <div className="flex h-full w-full flex-col">
+                <span
+                    style={{ display: "contents" }}
+                    data-hs-context-menu
+                    onContextMenu={(event) => {
+                        event.preventDefault();
+                        setOpen(true);
+                    }}
+                >
+                    {/*
+                     * 【为什么是 20px 的小 chip，而不是撑满整列的按钮】DAW 的 lane 标签
+                     * 是左上角一枚小标签，下面留给值刻度。撑满整列（旧实现 `h-full`）
+                     * 会让 56×96 的区域看起来像一个巨型按钮，而且没有地方放刻度。
+                     */}
+                    <PanelToolbarTextButton
+                        buttonRef={anchorRef}
+                        label={label}
+                        tooltip={tooltip}
+                        active={open}
+                        icon={
+                            readonly ? (
+                                <LockClosedIcon width={10} height={10} aria-hidden />
+                            ) : (
+                                <span
+                                    aria-hidden
+                                    data-hs-midi-lane-channel
+                                    className="size-1.5 shrink-0 rounded-[2px]"
+                                    style={{
+                                        background: midiChannelPaint(
+                                            model.expressionEditChannel,
+                                            model.isDark ? "dark" : "light",
+                                        ).chip,
+                                    }}
+                                />
+                            )
+                        }
+                        trailing={<ChevronDownIcon width={10} height={10} aria-hidden />}
+                        className="h-5 w-full px-1 text-qt-micro"
+                        onClick={() => setOpen((value) => !value)}
+                    />
+                </span>
+                {/* 值刻度：与 lane 里的横线一一对应，右对齐贴边。 */}
+                <div
+                    aria-hidden
+                    data-hs-midi-lane-scale
+                    className="flex flex-1 flex-col justify-between pr-1 text-right text-qt-micro text-qt-text-muted tabular-nums"
+                >
+                    {laneScaleLabels(model).map((text) => (
+                        <span key={text}>{text}</span>
+                    ))}
+                </div>
+            </div>
             <AppAnchoredMenu
                 open={open}
                 anchorRef={anchorRef}
@@ -123,12 +167,35 @@ export function MidiLaneLabel({ model }: { model: MidiEditorModel }) {
     );
 }
 
-/** lane 绘图区（右侧）。 */
-export function MidiEditorLane({ model }: { model: MidiEditorModel }) {
+/**
+ * lane 绘图区（右侧）。
+ *
+ * 【它与卷帘共享什么】时间轴（同一份 `ticks` 与同一份 `scrollLeftPx`）、播放头
+ * （同一条设备像素竖线、同一时刻）、网格密度。控制器行存在的理由就是"把 CC 点对到
+ * 小节线"，没有网格与播放头的 lane 只是一张画。
+ */
+export function MidiEditorLane({
+    model,
+    playheadLineRef,
+}: {
+    model: MidiEditorModel;
+    /** 播放头竖线（由 `MidiPlayheadDriver` 逐帧写入，见该组件头注）。 */
+    playheadLineRef?: React.RefObject<HTMLDivElement | null>;
+}) {
+    const ticks = model.viewportApi.timelineTicks;
     return (
         <div className="relative h-full w-full overflow-hidden">
+            {/* 与卷帘同一条播放头：同一函数算左缘、同一颜色、同一帧更新。 */}
+            <div
+                ref={playheadLineRef}
+                data-hs-midi-lane-playhead
+                aria-hidden
+                className="pointer-events-none absolute top-0 bottom-0 w-px"
+                style={{ background: "var(--qt-playhead)", display: "none" }}
+            />
             {model.lane === "velocity" ? (
                 <MidiVelocityLane
+                    ticks={ticks}
                     readNotes={model.readDisplayNotes}
                     readSelected={model.readSelected}
                     colors={model.colors}
@@ -140,6 +207,7 @@ export function MidiEditorLane({ model }: { model: MidiEditorModel }) {
                 />
             ) : (
                 <MidiExpressionLane
+                    ticks={ticks}
                     readEvents={model.readExpressionEvents}
                     source={
                         model.expressionKind === "pitch_bend"

@@ -92,6 +92,14 @@ export interface MidiEditorSettings {
     /** 新音符是否吸附到当前音阶（±1 半音内才修正）。 */
     scaleSnap: boolean;
     /**
+     * 是否在宽音符右端写通道号。
+     *
+     * 【为什么默认开】16 个色相在色觉障碍用户眼里可能塌缩成 3–4 组；一个两位数字
+     * 是**唯一**与色觉无关的冗余编码。它只在放得下时画（宽 ≥ 44px、行高 ≥ 14px），
+     * 因此默认开不会让密集段落变糊。
+     */
+    showChannelBadge: boolean;
+    /**
      * 试听通道掩码（16 位，1 = 试听该通道）。
      *
      * 【为什么持久化】通道过滤在 DAW 里是"临时独听某条通道"，最高频的动作是
@@ -111,6 +119,13 @@ export const MIDI_LANE_HEIGHT = {
     default: 96,
     max: 320,
     collapseBelow: 44,
+    /**
+     * 卷帘至少保留的高度（CSS px）。
+     *
+     * 【为什么是常量】旧实现把它写成 `element.clientHeight - 160` 的字面量，
+     * 与 `max: 320` 是同一个约束的两半，改一处忘一处就会出现"lane 能把卷帘压成缝"。
+     */
+    minRollPx: 160,
 } as const;
 
 /**
@@ -140,6 +155,7 @@ export const DEFAULT_MIDI_EDITOR_SETTINGS: MidiEditorSettings = {
     laneVisible: true,
     laneHeightPx: MIDI_LANE_HEIGHT.default,
     scaleSnap: false,
+    showChannelBadge: true,
     channelMask: 0xffff,
 };
 
@@ -196,6 +212,7 @@ export function normalizeMidiEditorSettings(
             base.laneHeightPx,
         ),
         scaleSnap: bool(input.scaleSnap, base.scaleSnap),
+        showChannelBadge: bool(input.showChannelBadge, base.showChannelBadge),
         channelMask: clampMask(input.channelMask, base.channelMask),
     };
 }

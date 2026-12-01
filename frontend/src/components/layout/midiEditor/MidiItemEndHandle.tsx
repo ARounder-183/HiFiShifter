@@ -89,10 +89,7 @@ export function MidiItemEndHandle({
                         snapEnabled && !move.shiftKey && gridSec > 1e-9
                             ? Math.round(raw / gridSec) * gridSec
                             : raw;
-                    draft = Math.max(
-                        MIDI_ITEM_LENGTH.min,
-                        Math.min(MIDI_ITEM_LENGTH.max, snapped),
-                    );
+                    draft = Math.max(MIDI_ITEM_LENGTH.min, Math.min(MIDI_ITEM_LENGTH.max, snapped));
                     onDraft(draft);
                 },
                 onEnd: (reason) => {

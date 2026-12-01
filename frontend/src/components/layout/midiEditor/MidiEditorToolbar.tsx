@@ -190,8 +190,14 @@ export function MidiEditorToolbar({
     );
 
     const channelItems = React.useMemo(
-        () => midiChannelMenuItems({ value: mask, onPatch: patchChannels, t }),
-        [mask, patchChannels, t],
+        () =>
+            midiChannelMenuItems({
+                value: mask,
+                onPatch: patchChannels,
+                t,
+                theme: model.isDark ? "dark" : "light",
+            }),
+        [mask, patchChannels, t, model.isDark],
     );
 
     const laneLabel = midiLaneLabel(t, {

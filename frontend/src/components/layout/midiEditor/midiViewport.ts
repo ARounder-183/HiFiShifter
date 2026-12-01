@@ -143,7 +143,10 @@ export function clampScrollTopPx(v: MidiViewport, value: number): number {
  * 滚动锚定，误差就发生在那里；存音高时，高度变化根本不参与运算 —— 只是
  * 多看见或少看见下方几行。这与参数编辑器存"归一化值锚点"是同一个思路。
  */
-export function topPitchOf(view: { readonly scrollTopPx: number; readonly rowHeightPx: number }): number {
+export function topPitchOf(view: {
+    readonly scrollTopPx: number;
+    readonly rowHeightPx: number;
+}): number {
     if (!(view.rowHeightPx > 0)) return MIDI_PITCH_COUNT;
     const scrollTopPx = Number.isFinite(view.scrollTopPx) ? view.scrollTopPx : 0;
     return MIDI_PITCH_COUNT - scrollTopPx / view.rowHeightPx;
