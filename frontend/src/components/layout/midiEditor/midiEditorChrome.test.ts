@@ -120,11 +120,19 @@ describe("MIDI 交互保真（读数 / 播放头 / 吸附 / lane）", () => {
     });
 
     it("G7 不再有常驻的冲突提示；写回声与延后重读都在", () => {
-        const model = midiSource("useMidiEditorModel.ts");
-        expect(model).not.toContain("midi_conflict_reloaded");
-        expect(model).toContain("writeEchoRef");
-        expect(model).toContain("deferredRefreshRef");
-        expect(model).toContain("midi_notice_resynced");
+        /*
+         * 这三件事都住在会话层（读 / 写 / 乐观事务）。门禁因此按**语义**定位文件，
+         * 而不是钉死在某个 hook 的文件名上 —— 否则每次拆分都要改门禁，门禁就会
+         * 退化成"文件名清单"。
+         */
+        const session = midiSource("useMidiTakeSession.ts");
+        expect(session).toContain("writeEchoRef");
+        expect(session).toContain("deferredRefreshRef");
+        expect(session).toContain("midi_notice_resynced");
+        // 常驻冲突片必须彻底消失：全目录都不许再出现那个键。
+        for (const name of midiProductFiles()) {
+            expect(midiSource(name), name).not.toContain("midi_conflict_reloaded");
+        }
     });
 
     it("G8 lane 高度只来自设置，不再有模块常量", () => {
