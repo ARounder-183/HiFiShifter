@@ -25,14 +25,14 @@ function Harness({ enabled }: { enabled: boolean }) {
         // 容器 rect 固定：本用例只测定位数学与开关，不测量测。
         getContainerRect: () =>
             ({
-                left: 100,
-                top: 50,
+                left: 0,
+                top: 0,
                 width: 800,
                 height: 400,
-                right: 900,
-                bottom: 450,
-                x: 100,
-                y: 50,
+                right: 800,
+                bottom: 400,
+                x: 0,
+                y: 0,
             }) as DOMRect,
     });
     api = readout;

@@ -136,11 +136,28 @@ export function useMidiReadout({ enabled, getContainerRect }: MidiReadoutArgs): 
                 setAxis(null);
                 return;
             }
-            const rect = column.getBoundingClientRect();
-            // 锚在列的**右缘**：气泡因此贴着轴列向右展开，而不是盖在琴键上。
-            setAxis({ text, clientX: rect.right, clientY, rectLeft: rect.left, rectTop: rect.top });
+            const columnRect = column.getBoundingClientRect();
+            /*
+             * 【两个 rect，各管一件事】气泡的 offset parent 是**面板根节点**（指针气泡与
+             * 轴列气泡共用一个坐标系），因此定位基准必须取根节点的 rect；而锚点的 x
+             * 取**轴列的右缘** —— 气泡于是贴着列边向右展开，不会盖在琴键上。
+             *
+             * 只用列 rect 当基准会整体偏高一个工具条的高度（32px）：列从工具条下方开始。
+             */
+            const container = getContainerRect();
+            if (!container) {
+                setAxis(null);
+                return;
+            }
+            setAxis({
+                text,
+                clientX: columnRect.right,
+                clientY,
+                rectLeft: container.left,
+                rectTop: container.top,
+            });
         },
-        [],
+        [getContainerRect],
     );
     const hideAxis = React.useCallback(() => setAxis(null), []);
 
