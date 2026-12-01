@@ -171,9 +171,14 @@ describe("MIDI 交互保真（读数 / 播放头 / 吸附 / lane）", () => {
     });
 
     it("G12 吸附判定必须经 latch", () => {
-        const model = midiSource("useMidiEditorModel.ts");
-        expect(model).toContain("latchSnap");
-        expect(model).toContain("liveEndLatch");
+        /*
+         * 吸附判定分两处：按下时冻结（画布入口），终点实时（手势状态机）。
+         * 两处都必须走 `midiSnapLatch`，谁也不许自己写一条吸附不等式。
+         */
+        expect(midiSource("useMidiEditorCanvasHandlers.ts")).toContain("latchSnap");
+        const machine = midiSource("useMidiEditorGestures.ts");
+        expect(machine).toContain("liveEndLatch");
+        expect(machine).toContain("startLatch");
     });
 
     it("G13 音符悬停读数复用 hitNote", () => {
@@ -396,8 +401,12 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
 
     it("★ 光标、平移、边缘滚屏、试听都接线了", () => {
         const model = midiSource("useMidiEditorModel.ts");
-        expect(model).toContain("midiCursorFor");
-        expect(model).toContain("createEdgeScrollDriver");
+        // 手势状态机：光标策略、边缘滚屏、中键平移的滚动写入。
+        const machine = midiSource("useMidiEditorGestures.ts");
+        expect(machine).toContain("createEdgeScrollDriver");
+        expect(machine).toContain("scrollToPx");
+        // 光标策略只在画布入口算（命中边缘 = ew-resize 之类）。
+        expect(midiSource("useMidiEditorCanvasHandlers.ts")).toContain("midiCursorFor");
         /*
          * 试听单独成 hook：它必须走前端的 WebAudio（与参数编辑器琴键同一实现），
          * 那条"永远不会进导出"的性质只由这一份实现保证。
@@ -407,8 +416,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(audition).toContain("MidiAuditionController");
         expect(model).toContain("useMidiAudition");
         // 中键平移：button === 1 且不改数据。
-        expect(model).toContain("native.button === 1");
-        expect(model).toContain("scrollToPx");
+        expect(midiSource("useMidiEditorCanvasHandlers.ts")).toContain("native.button === 1");
         // 琴键试听五条收尾（含窗口失焦）。
         const keys = midiSource("MidiEditorKeys.tsx");
         // 琴键发声走面板的试听控制器（设置开关 / 增益 / 音色都对它生效）。
