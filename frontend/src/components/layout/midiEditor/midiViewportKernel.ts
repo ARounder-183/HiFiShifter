@@ -165,6 +165,13 @@ export function createMidiViewportKernel(args: {
     const layers: MidiFrameLayer[] = [];
     const listeners = new Set<() => void>();
     const log: MidiFrameLogEntry[] = [];
+    // 【dev 下把帧日志挂到 window】B10 的判据（"每一帧的网格偏移 === live
+    // scrollLeft"）只能在真浏览器里量：它问的是**绘制顺序**，而 jsdom 没有布局引擎，
+    // 量到的每个数都是 0。挂的是同一个数组引用，所以它始终是最新的一份；生产构建里
+    // 这段被 `import.meta.env.DEV` 整个摇掉，不留任何全局。
+    if (import.meta.env.DEV && typeof window !== "undefined") {
+        (window as unknown as { __midiFrameLog?: MidiFrameLogEntry[] }).__midiFrameLog = log;
+    }
 
     const viewportOf = (): MidiViewport => ({
         pxPerSec,

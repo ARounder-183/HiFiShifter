@@ -22,7 +22,7 @@
  * 逐一验证隔离正确性（模块级可变状态、sinon 恢复、诊断计数器），留待后续
  * 专项（见修复方案 T4-6），本文件先只做零行为变化的集中声明。
  */
-import { defineConfig, mergeConfig, type ViteUserConfig } from "vitest/config";
+import { configDefaults, defineConfig, mergeConfig, type ViteUserConfig } from "vitest/config";
 import viteConfig from "./vite.config.ts";
 
 // vite.config.ts 的默认导出是 `defineConfig(({ mode }) => …)` 的函数形态；
@@ -46,6 +46,14 @@ export default mergeConfig(
             // 流水线红在不同的用例上，而两条单独跑都是绿的。真回归两次都会红，
             // 所以重试一次不会把判据变成"碰运气"，只把噪声挡在外面。
             retry: process.env.CI ? 1 : 0,
+            /*
+             * 【为什么验收脚本要排除】`tests/acceptance/*.spec.mjs` 是**独立的
+             * Playwright 脚本**（自己 launch 浏览器、自己 `process.exit`），不是
+             * vitest 用例。它的文件名命中 vitest 的默认 `*.spec.mjs` 通配，于是
+             * 被当成测试文件加载 —— 表现是整套测试里多一条
+             * "process.exit unexpectedly called"。排除它，同时保留默认排除表。
+             */
+            exclude: [...configDefaults.exclude, "tests/acceptance/**"],
         },
     }),
 );
