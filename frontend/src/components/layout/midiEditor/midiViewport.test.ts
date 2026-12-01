@@ -19,7 +19,6 @@ import {
     pitchAtY,
     pitchToY,
     pitchTopAt,
-    rowHeightForSemitones,
     rowTopAtPitch,
     scrollTopForCenterPitch,
     secToX,
@@ -169,12 +168,6 @@ describe("缩放与派生值", () => {
         expect(clampRowHeightPx(Number.NaN)).toBe(MIDI_DEFAULT_ROW_HEIGHT_PX);
         expect(clampPxPerSec(0)).toBe(8);
         expect(clampPxPerSec(1e6)).toBe(800);
-    });
-
-    it("按半音数反算行高时夹紧", () => {
-        expect(rowHeightForSemitones(432, 36)).toBeCloseTo(12, 9);
-        expect(rowHeightForSemitones(432, 1)).toBe(40);
-        expect(rowHeightForSemitones(0, 36)).toBe(MIDI_DEFAULT_ROW_HEIGHT_PX);
     });
 
     it("scrollTopForCenterPitch 把目标音高放在视口中心", () => {

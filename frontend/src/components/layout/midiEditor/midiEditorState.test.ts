@@ -9,7 +9,6 @@ import { describe, expect, it } from "vitest";
 import type { MidiNote } from "../../../features/midiEditor/types";
 import {
     addErasedIndex,
-    buildNoteIndex,
     buildOpsForNextNotes,
     diffNoteUpdates,
     indicesToSelection,
@@ -19,9 +18,7 @@ import {
     noteKey,
     noteId,
     notesDiffer,
-    planCopyMoveNotes,
     planDrawNote,
-    planDrawResize,
     planMoveNotes,
     planResizeNotes,
     planVelocity,
@@ -71,16 +68,12 @@ describe("身份键与选区映射", () => {
         expect(selectionToIndices(afterRemoval, selection)).toEqual([0, 1]);
     });
 
-    it("buildNoteIndex 用“值 + 同值序号”区分完全重复的音符", () => {
+    it("完全重复的两枚音符：值键相同，选区身份键不同", () => {
         const notes = [note({ startSec: 0 }), note({ startSec: 0 })];
-        const map = buildNoteIndex(notes);
         // 两枚逐字段相同的音符必须各有一个键：共用键会让“选中第二枚”变成不可能。
-        expect(map.size).toBe(2);
-        expect(map.get(noteKey(notes, 0))).toBe(0);
-        expect(map.get(noteKey(notes, 1))).toBe(1);
+        expect(noteKey(notes, 0)).not.toBe(noteKey(notes, 1));
         // 值键本身仍然相同（noteId 不含序号）。
         expect(noteId(notes[0]!)).toBe(noteId(notes[1]!));
-        expect(noteKey(notes, 0)).not.toBe(noteKey(notes, 1));
     });
 
     it("删除第一枚重复音符后，第二枚的键收敛为 #0", () => {
@@ -293,19 +286,6 @@ describe("绘制", () => {
         expect(created.startSec).toBeCloseTo(0.313, 9);
     });
 
-    it("拖长时终点不小于最小长度", () => {
-        const created = planDrawNote({
-            startSec: 1,
-            pitch: 60,
-            gridSec: 0.25,
-            velocity: 100,
-            channel: 0,
-            snapEnabled: true,
-        });
-        const stretched = planDrawResize(created, 0.2, 0.25, true);
-        expect(stretched.endSec).toBeGreaterThan(stretched.startSec);
-    });
-
     it("音高与力度/通道都被夹到合法范围", () => {
         const created = planDrawNote({
             startSec: 0,
@@ -373,26 +353,6 @@ describe("力度", () => {
             relative: false,
         });
         expect(next[0]!.velocity).toBe(0);
-    });
-});
-
-describe("复制拖动", () => {
-    it("返回的是副本，原音符不动", () => {
-        const base = [note({ startSec: 1, endSec: 2, note: 60 })];
-        const copies = planCopyMoveNotes({
-            base,
-            indices: [0],
-            primaryIndex: 0,
-            dxPx: 100,
-            dyPx: 0,
-            pxPerSec: 100,
-            rowHeightPx: 12,
-            gridSec: 0.1,
-            snapEnabled: false,
-        });
-        expect(copies).toHaveLength(1);
-        expect(copies[0]!.startSec).toBeCloseTo(2, 9);
-        expect(base[0]!.startSec).toBe(1);
     });
 });
 

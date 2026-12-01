@@ -7,17 +7,30 @@
 import { describe, expect, it } from "vitest";
 
 import type { MessageKey } from "../../../i18n/messages";
+import { MIDI_GRID_SIZE_CHOICES } from "../../../features/midiEditor/settings";
 import {
-    MIDI_GRID_CHOICES,
     buildEmptyMenu,
     buildMidiMenu,
     buildNoteMenu,
     collapseMidiMenuEntries,
-    flattenMidiMenuEntries,
-    midiLaneLabelKey,
     type MidiMenuEntry,
     type MidiMenuInput,
 } from "./midiMenuModel";
+
+/**
+ * 拍平（含子项）。
+ *
+ * 【为什么测试里自带一份】它曾经是 `midiMenuModel` 的导出，但产品代码零消费者 ——
+ * 一条只服务测试的导出会把"模块的公开面"和"测试的需要"绑在一起。测试自己拍平即可。
+ */
+function flatten(entries: readonly MidiMenuEntry[]): MidiMenuEntry[] {
+    const out: MidiMenuEntry[] = [];
+    for (const entry of entries) {
+        out.push(entry);
+        if (entry.items) out.push(...flatten(entry.items));
+    }
+    return out;
+}
 
 const t = (key: MessageKey): string => key;
 
@@ -60,7 +73,7 @@ function keys(entries: readonly MidiMenuEntry[]): string[] {
 }
 
 function find(entries: readonly MidiMenuEntry[], key: string): MidiMenuEntry | undefined {
-    return flattenMidiMenuEntries(entries).find((entry) => entry.key === key);
+    return flatten(entries).find((entry) => entry.key === key);
 }
 
 describe("能力位决定可见性", () => {
@@ -191,7 +204,8 @@ describe("勾选态与视图开关", () => {
         const menu = buildEmptyMenu(input({ surface: "empty" }));
         expect(find(menu, "togglePreview")).toBeUndefined();
         expect(find(menu, "previewSettings")).toBeUndefined();
-        for (const grid of MIDI_GRID_CHOICES) expect(find(menu, `grid-${grid}`)).toBeUndefined();
+        for (const grid of MIDI_GRID_SIZE_CHOICES)
+            expect(find(menu, `grid-${grid}`)).toBeUndefined();
         for (const lane of ["none", "velocity", "expression"]) {
             expect(find(menu, `lane-${lane}`)).toBeUndefined();
         }
@@ -225,7 +239,7 @@ describe("菜单不解释原因", () => {
             buildEmptyMenu(input({ surface: "empty" })),
             buildEmptyMenu(input({ surface: "empty", canWrite: false })),
         ]) {
-            for (const entry of flattenMidiMenuEntries(menu)) {
+            for (const entry of flatten(menu)) {
                 expect(Object.keys(entry)).not.toContain("hint");
             }
         }
@@ -330,13 +344,5 @@ describe("按表面构建", () => {
         expect(find(menu, "newNoteHere")).toBeUndefined();
         expect(find(menu, "selectAll")).toBeDefined();
         expect(find(menu, "toggleGhosts")).toBeDefined();
-    });
-});
-
-describe("lane 标签", () => {
-    it("三种 lane 各有自己的文案键", () => {
-        expect(midiLaneLabelKey("expression")).toBe("midi_expression_lane");
-        expect(midiLaneLabelKey("velocity")).toBe("midi_velocity_lane");
-        expect(midiLaneLabelKey("expression")).toBe("midi_expression_lane");
     });
 });

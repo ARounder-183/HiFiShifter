@@ -194,11 +194,11 @@ test("只读形态：出现只读片，吸附开关仍然可用（它是视图�
     expect(snap!.disabled).toBe(false);
 });
 
-test("吸附按钮：左键开关、右键展开划分菜单；tooltip 固定为「MIDI 吸附：1/16」", async () => {
+test("吸附按钮：左键开关、右键展开划分菜单；tooltip 走模板键（含当前网格）", async () => {
     const model = makeModel();
     await mount(model);
     const snap = host.querySelector<HTMLButtonElement>('[data-toolbar-control="midiSnap"]')!;
-    expect(snap.getAttribute("aria-label")).toBe(enUS.midi_snap + "：1/16");
+    expect(snap.getAttribute("aria-label")).toBe(enUS.midi_snap_value.replace("{grid}", "1/16"));
     expect(snap.getAttribute("aria-pressed")).toBe("true");
     await act(async () => {
         snap.click();

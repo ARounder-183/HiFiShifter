@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import type { Keybinding } from "../../../features/keybindings/types";
 import {
-    midiWheelConsumesIntent,
     midiWheelDelta,
     resolveMidiWheel,
     type MidiWheelBindings,
@@ -128,11 +127,6 @@ describe("resolveMidiWheel — 优先级与边界", () => {
             scrollbarZoom: NONE,
         };
         expect(resolveMidiWheel({ surface: "roll", event: shift, bindings: sparse })).toBe("none");
-    });
-
-    it("none 意图不拦截默认行为", () => {
-        expect(midiWheelConsumesIntent("none")).toBe(false);
-        expect(midiWheelConsumesIntent("vertical-scroll")).toBe(true);
     });
 
     it("滚动条悬停优先于一切表面规则", () => {

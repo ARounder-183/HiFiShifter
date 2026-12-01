@@ -17,89 +17,6 @@ export function gridSecFor(bpm: number, grid: string): number {
     return base;
 }
 
-export function noteAtPitch(note: MidiNote, pitch: number): boolean {
-    return Math.floor(note.note) === Math.floor(pitch);
-}
-
-export function hitTestNote(args: {
-    notes: readonly MidiNote[];
-    timeSec: number;
-    pitch: number;
-    pxPerSec: number;
-    rowHeight: number;
-    toleranceSec?: number;
-}): { index: number; edge: "left" | "right" | null } | null {
-    const tolerance = Math.max(0, args.toleranceSec ?? 0);
-    const edgePx = 5;
-    for (let index = args.notes.length - 1; index >= 0; index -= 1) {
-        const note = args.notes[index]!;
-        if (!noteAtPitch(note, args.pitch)) continue;
-        const left = note.startSec - tolerance;
-        const right = note.endSec + tolerance;
-        if (args.timeSec < left || args.timeSec > right) continue;
-        const edgeSec = edgePx / Math.max(1, args.pxPerSec);
-        if (args.timeSec <= note.startSec + edgeSec) return { index, edge: "left" };
-        if (args.timeSec >= note.endSec - edgeSec) return { index, edge: "right" };
-        return { index, edge: null };
-    }
-    return null;
-}
-
-export function moveNotes(
-    notes: readonly MidiNote[],
-    indices: readonly number[],
-    deltaSec: number,
-    deltaPitch: number,
-): MidiNote[] {
-    const selected = new Set(indices);
-    return notes.map((note, index) => {
-        if (!selected.has(index)) return note;
-        const start = Math.max(0, note.startSec + deltaSec);
-        return {
-            ...note,
-            startSec: start,
-            endSec: Math.max(start + 1e-4, note.endSec + deltaSec),
-            note: clampPitch(note.note + deltaPitch),
-        };
-    });
-}
-
-export function resizeNotes(
-    notes: readonly MidiNote[],
-    indices: readonly number[],
-    edge: "left" | "right",
-    deltaSec: number,
-): MidiNote[] {
-    const selected = new Set(indices);
-    return notes.map((note, index) => {
-        if (!selected.has(index)) return note;
-        if (edge === "left") {
-            const start = Math.max(0, Math.min(note.endSec - 1e-4, note.startSec + deltaSec));
-            return { ...note, startSec: start };
-        }
-        return { ...note, endSec: Math.max(note.startSec + 1e-4, note.endSec + deltaSec) };
-    });
-}
-
-export function createNote(args: {
-    startSec: number;
-    pitch: number;
-    gridSec: number;
-    velocity?: number;
-    channel?: number;
-}): MidiNote {
-    const start = snapSec(args.startSec, args.gridSec);
-    return {
-        startSec: start,
-        endSec: start + Math.max(1e-3, args.gridSec),
-        note: clampPitch(Math.round(args.pitch)),
-        velocity: args.velocity ?? 100,
-        channel: args.channel ?? 0,
-        muted: false,
-        releaseVelocity: 0,
-    };
-}
-
 export function quantizeNotesLocal(args: {
     notes: readonly MidiNote[];
     indices: readonly number[];
@@ -197,10 +114,6 @@ export function projectToSource(clip: ClipInfo, projectSec: number): number | nu
     }
     const offset = local * rate;
     return clip.reversed ? window.endSec - offset : window.startSec + offset;
-}
-
-export function noteDurationText(startSec: number, endSec: number): string {
-    return `${Math.max(0, endSec - startSec).toFixed(3)}s`;
 }
 
 /** 选中音符 → 以最早起点为 0 的剪贴板快照（跨片段粘贴时保持内部相对位置）。 */

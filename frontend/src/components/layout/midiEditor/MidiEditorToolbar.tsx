@@ -170,7 +170,7 @@ export function MidiEditorToolbar({
         },
     );
 
-    const snapLabel = t("midi_snap") + "：" + model.grid;
+    const snapLabel = tVars("midi_snap_value", { grid: model.grid });
 
     return (
         <Flex

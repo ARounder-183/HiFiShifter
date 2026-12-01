@@ -4,11 +4,15 @@
  * # 层序（从下到上，与设计文档 §6.9 一致）
  *
  * 1. 黑键行背景带（复刻钢琴黑白交替）
- * 2. 参考波形（片段有音频源时）
- * 3. 鬼影音符（同片段的其他 take）
- * 4. 消费窗口遮罩（片段源窗口之外压暗）
- * 5. 音符（通道条纹 + 状态描边）
- * 6. 框选矩形 / 吸附提示线
+ * 2. 鬼影音符（同片段的其他 take）
+ * 3. 消费窗口遮罩（片段源窗口之外压暗）
+ * 4. 音符（通道条纹 + 状态描边）
+ * 5. 框选矩形 / 吸附提示线
+ *
+ * 【这里曾经有"参考波形"层】MIDI 片段的 `sourcePath` 恒为空（`create_midi_clip` 与
+ * `read_midi_take` 都不设它），于是那一层从来没有画出过任何东西 —— 它只是让
+ * 每块 MIDI 画布都挂着一个读不存在的波形的 effect。要"对着音频排 MIDI"是另一个
+ * 功能（需要一个真正的音频参考源），不在音符编辑器的边界内。
  *
  * 播放头**不在这里**：它由 `MidiPlayheadOverlay` 单独一层逐帧绘制（见该模块头注）。
  * 画在一起意味着播放时每帧重画 1000 个音符；画在这里还会让 `ctx.strokeStyle`
@@ -47,13 +51,6 @@ import {
     type MidiViewport,
 } from "./midiViewport";
 
-export interface MidiWaveformSlice {
-    readonly min: Float32Array;
-    readonly max: Float32Array;
-    readonly dataStartSec: number;
-    readonly dataDurationSec: number;
-}
-
 export interface MidiNotesCanvasData {
     readonly readNotes: () => readonly MidiNote[];
     readonly selectedIds: ReadonlySet<string>;
@@ -78,7 +75,6 @@ export interface MidiNotesCanvasData {
     readonly fontFamily: string;
     readonly showGhosts: boolean;
     readonly consumeWindow: { readonly startSec: number; readonly endSec: number } | null;
-    readonly waveform: MidiWaveformSlice | null;
     /**
      * 框选：**内容坐标**。
      *
@@ -173,29 +169,7 @@ export function MidiEditorNotesCanvas({
             ctx.fillRect(0, top, width, view.rowHeightPx);
         }
 
-        // ── 2. 参考波形 ───────────────────────────────────────────
-        if (d.waveform && d.waveform.min.length > 0) {
-            const w = d.waveform;
-            const centerY = height / 2;
-            const amplitude = height * 0.42;
-            ctx.fillStyle = colors.waveformFill;
-            for (let x = 0; x < width; x += 1) {
-                const sec = (x + view.scrollLeftPx) / view.pxPerSec;
-                const t = (sec - w.dataStartSec) / Math.max(1e-9, w.dataDurationSec);
-                if (t < 0 || t >= 1) continue;
-                const index = Math.min(
-                    w.min.length - 1,
-                    Math.max(0, Math.round(t * (w.min.length - 1))),
-                );
-                const lo = w.min[index] ?? 0;
-                const hi = w.max[index] ?? 0;
-                const top = centerY - hi * amplitude;
-                const bottom = centerY - lo * amplitude;
-                ctx.fillRect(x, top, 1, Math.max(1, bottom - top));
-            }
-        }
-
-        // ── 3. 鬼影音符 ───────────────────────────────────────────
+        // ── 2. 鬼影音符 ───────────────────────────────────────────
         if (d.showGhosts) {
             ctx.globalAlpha = colors.ghostAlpha;
             ctx.fillStyle = colors.noteFill;
@@ -207,7 +181,7 @@ export function MidiEditorNotesCanvas({
             ctx.globalAlpha = 1;
         }
 
-        // ── 4. 消费窗口遮罩 ───────────────────────────────────────
+        // ── 3. 消费窗口遮罩 ───────────────────────────────────────
         if (d.consumeWindow) {
             const startX = secToX(view, d.consumeWindow.startSec);
             const endX = secToX(view, d.consumeWindow.endSec);
@@ -216,7 +190,7 @@ export function MidiEditorNotesCanvas({
             if (endX < width) ctx.fillRect(Math.max(0, endX), 0, width - Math.max(0, endX), height);
         }
 
-        // ── 5. 音符 ───────────────────────────────────────────────
+        // ── 4. 音符 ───────────────────────────────────────────────
         const notes = d.readNotes();
         const preview = d.readSelectionPreview();
         const minHeight = Math.max(1, view.rowHeightPx - 1);
@@ -306,7 +280,7 @@ export function MidiEditorNotesCanvas({
             ctx.globalAlpha = 1;
         }
 
-        // ── 6. 框选与吸附线 ───────────────────────────────────────
+        // ── 5. 框选与吸附线 ───────────────────────────────────────
         const marquee = d.readMarquee();
         if (marquee) {
             // 内容坐标 → 视口投影。滚动 / 缩放后框会跟着内容伸/缩，而不是留在屏幕上。

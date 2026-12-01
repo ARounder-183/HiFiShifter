@@ -233,18 +233,6 @@ export function rectsIntersect(a: MidiRect, b: MidiRect): boolean {
     );
 }
 
-/**
- * 给定视口高度与想看到的半音数，反算行高。
- *
- * 「缩放至片段」按"音符实际占用的音域 + 2 个半音留白"调用它，
- * 因此面板越高看到的八度越多 —— 而不是把每个音放大。
- */
-export function rowHeightForSemitones(viewportHeightPx: number, semitones: number): number {
-    const span = Math.max(1, semitones);
-    if (!(viewportHeightPx > 0)) return MIDI_DEFAULT_ROW_HEIGHT_PX;
-    return clampRowHeightPx(viewportHeightPx / span);
-}
-
 /** 内容宽度：片段长度 × 缩放 + 尾部留白（留白让最后一个音符不贴边）。 */
 export function contentWidthFor(pxPerSec: number, lengthSec: number): number {
     const length = Number.isFinite(lengthSec) && lengthSec > 0 ? lengthSec : 1;

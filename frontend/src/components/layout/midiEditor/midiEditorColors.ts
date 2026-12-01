@@ -59,8 +59,6 @@ export interface MidiEditorColors {
     readonly ghostAlpha: number;
     /** 消费窗口之外压暗的遮罩。 */
     readonly consumeMask: string;
-    /** 参考波形的填充色（画在音符之下，只作定位参考）。 */
-    readonly waveformFill: string;
     /** 框选区域的填充。 */
     readonly selectionBand: string;
     /** 框选区域的边框。 */
@@ -99,7 +97,6 @@ const DARK: MidiEditorColors = {
     noteInaudibleAlpha: 0.35,
     ghostAlpha: 0.18,
     consumeMask: "rgba(0,0,0,0.28)",
-    waveformFill: "rgba(120,150,190,0.22)",
     selectionBand: "rgba(100,200,255,0.10)",
     selectionBorder: "rgba(100,200,255,0.45)",
     snapGuide: "rgba(255,200,80,0.85)",
@@ -129,7 +126,6 @@ const LIGHT: MidiEditorColors = {
     noteInaudibleAlpha: 0.35,
     ghostAlpha: 0.18,
     consumeMask: "rgba(255,255,255,0.45)",
-    waveformFill: "rgba(60,90,130,0.20)",
     selectionBand: "rgba(0,116,200,0.10)",
     selectionBorder: "rgba(0,116,200,0.45)",
     snapGuide: "rgba(200,120,20,0.90)",
@@ -152,7 +148,13 @@ export function resolveMidiEditorColors(isDark: boolean): MidiEditorColors {
     return isDark ? DARK : LIGHT;
 }
 
-/** 通道身份调色板长度（= MIDI 通道数）。 */
+/**
+ * 通道身份调色板长度（= MIDI 通道数）。
+ *
+ * 【为什么它必须被真的消费】调色板长度写死成 16、`resolveMidiChannelColor` 里再写一次
+ * 字面量 16，就是同一个数字的两份真值：将来支持 MIDI 2.0 的 16 通道组时，改一处忘一处
+ * 会让第 17 个通道静默回绕到第 1 个颜色。取模与调色板测试都读这一个常量。
+ */
 export const MIDI_CHANNEL_PALETTE_SIZE = 16;
 
 /**
@@ -207,6 +209,9 @@ export const MIDI_CHANNEL_COLORS_LIGHT: readonly string[] = [
  */
 export function resolveMidiChannelColor(channel: number, isDark: boolean): string {
     const palette = isDark ? MIDI_CHANNEL_COLORS_DARK : MIDI_CHANNEL_COLORS_LIGHT;
-    const index = ((Math.round(Number.isFinite(channel) ? channel : 0) % 16) + 16) % 16;
+    const index =
+        ((Math.round(Number.isFinite(channel) ? channel : 0) % MIDI_CHANNEL_PALETTE_SIZE) +
+            MIDI_CHANNEL_PALETTE_SIZE) %
+        MIDI_CHANNEL_PALETTE_SIZE;
     return palette[index]!;
 }

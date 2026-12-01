@@ -102,18 +102,3 @@ export function writeMidiSession(
     }
     return next;
 }
-
-/** 当前缓存的绑定键（最近使用在后）。 */
-export function midiSessionKeys(): string[] {
-    return [...sessions.keys()];
-}
-
-/** 丢弃一条会话（“重新载入”时用）。 */
-export function dropMidiSession(bindingKey: string): void {
-    sessions.delete(bindingKey);
-}
-
-/** 清空（测试 / 切换工程）。 */
-export function clearMidiSessions(): void {
-    sessions.clear();
-}

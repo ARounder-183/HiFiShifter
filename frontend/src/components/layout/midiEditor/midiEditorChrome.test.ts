@@ -20,7 +20,7 @@
  * 3. 四个共享度量必须从共享模块**引用**，不得写字面量；
  * 4. 预算表本身（32 + 48 + 8 = 88）必须仍是文档写下的那四个数。
  */
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -30,6 +30,48 @@ import { AXIS_W, PARAM_EDITOR_BOTTOM_BAR_PX } from "../pianoRoll/constants";
 // 这里不用 `process.cwd()` —— `src/` 下的测试不依赖 Node 全局类型。
 const ROOT = join("src");
 const MIDI_DIR = join(ROOT, "components", "layout", "midiEditor");
+
+/** MIDI 目录里的**产品**源文件（测试与门禁自身不算）。 */
+function midiProductFiles(): string[] {
+    return readdirSync(MIDI_DIR)
+        .filter((name) => /\.(ts|tsx)$/.test(name) && !/\.test\./.test(name))
+        .sort();
+}
+
+/** 递归收集 `src/` 下全部 TS 源文件。 */
+function walkSources(dir: string, out: string[] = []): string[] {
+    for (const entry of readdirSync(dir)) {
+        const full = join(dir, entry);
+        if (statSync(full).isDirectory()) {
+            if (entry !== "node_modules") walkSources(full, out);
+        } else if (/\.tsx?$/.test(entry) && !/\.test\./.test(entry)) {
+            out.push(full);
+        }
+    }
+    return out;
+}
+
+let corpusCache: string | null = null;
+
+/**
+ * 全部**非测试**源文件拼成的一份语料。
+ *
+ * 【为什么拼成一份】零消费者检查要为约两百个导出各扫一遍全仓；逐文件读会把
+ * 700+ 个文件读两百遍。拼一次、扫两百次，成本从 O(n·m) 降到 O(n + m)。
+ */
+function sourceCorpus(): string {
+    if (corpusCache == null) {
+        corpusCache = walkSources(ROOT)
+            .map((file) => readFileSync(file, "utf8"))
+            .join("\n");
+    }
+    return corpusCache;
+}
+
+function countMatches(text: string, name: string): number {
+    const re = new RegExp("\\b" + name + "\\b", "g");
+    return (text.match(re) ?? []).length;
+}
 
 function source(relPath: string): string {
     return readFileSync(join(ROOT, relPath), "utf8");
@@ -354,6 +396,71 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(hook).toMatch(
             /useLayoutEffect\(\(\) => \{\s*if \(!commitArmedRef\.current\) return;/,
         );
+    });
+
+    /*
+     * ★ 2026-12-03 的第二组：**死代码与未本地化的文案**。
+     *
+     * D13/D14 的共同特征是"代码看起来有、实际没人用"：第二套命中测试（按秒容差、
+     * floor 音高）、第二套创建/移动/缩放、只服务测试的导出。它们不是类型错误，
+     * 也不会被任何用例覆盖 —— 任何人 import 错一个就得到"点不准"。
+     *
+     * D15 的共同特征是"文案在代码里拼"：全角冒号、裸秒、裸 BPM、min/maj。
+     * 五语言界面里它们永远只有一种写法。
+     */
+    it("★ 没有硬编码的全角冒号与裸单位（本地化只走模板键）", () => {
+        const banned = ['"："', "toFixed(3)", '" s"'];
+        for (const name of midiProductFiles()) {
+            const text = midiSource(name);
+            for (const marker of banned) {
+                expect(
+                    text.includes(marker),
+                    name + " 里出现了 " + marker + " —— 文案必须走 tVars 模板键与时间格式化器",
+                ).toBe(false);
+            }
+        }
+    });
+
+    /*
+     * ★ 零消费者导出（D13 / D14 的复发防线）。
+     *
+     * 判据是"**真的没人用**"，而不是"没有被测试用"：模块内部自用也算消费者（一个
+     * 常量在自己的模块里被取模用到，就没必要为了它编一条豁免）。只有既不跨文件、
+     * 也不在本文件里出现的导出才算死代码。
+     *
+     * 豁免清单必须逐条写理由 —— 一条无理由的豁免等于把门禁关掉一格。
+     */
+    it("★ MIDI 目录里没有零消费者的导出", () => {
+        const EXEMPT: Record<string, string> = {
+            noteHandles: "阶段 0 只加不接：handle 体系在阶段 1 接线后删除本豁免",
+            handleAt: "阶段 0 只加不接：handle 体系在阶段 1 接线后删除本豁免",
+            indicesOfHandles: "阶段 0 只加不接：handle 体系在阶段 1 接线后删除本豁免",
+            handlesOfIndices: "阶段 0 只加不接：handle 体系在阶段 1 接线后删除本豁免",
+            remapHandles: "阶段 0 只加不接：handle 体系在阶段 1 接线后删除本豁免",
+        };
+        const corpus = sourceCorpus();
+        const offenders: string[] = [];
+        for (const name of midiProductFiles()) {
+            const text = midiSource(name);
+            // 只查**运行时**导出（函数 / 常量 / 类）。类型与接口是编译期契约：
+            // 它们常常只在实现里以对象字面量的形式被用到，名字根本不出现。
+            const re = /^export\s+(?:async\s+)?(?:function|const|let|class)\s+([A-Za-z0-9_]+)/gm;
+            let match: RegExpExecArray | null;
+            while ((match = re.exec(text)) != null) {
+                const symbol = match[1]!;
+                if (symbol in EXEMPT) continue;
+                // 本文件里除声明之外还有引用 ⇒ 模块内部自用，不算死代码。
+                if (countMatches(text, symbol) > 1) continue;
+                // 语料里的出现次数减去本文件里的声明与自用；剩下的才是"别人在用"。
+                const elsewhere = countMatches(corpus, symbol) - countMatches(text, symbol);
+                if (elsewhere > 0) continue;
+                offenders.push(name + ": " + symbol);
+            }
+        }
+        expect(
+            offenders,
+            "这些导出没有任何消费者（跨文件或本文件自用都没有）。删掉它，或把它接上真实调用点",
+        ).toEqual([]);
     });
     it("固定 chrome 的预算仍是 32 + 48 + 8 = 88（设计文档 §3.1）", () => {
         const rulerSource = source(join("components", "layout", "timeline", "rulerHeight.ts"));

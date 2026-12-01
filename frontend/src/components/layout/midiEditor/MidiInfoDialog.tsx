@@ -3,22 +3,38 @@
  *
  * 这些是**导入时从文件里读出来的元数据**，用户改不了，但排查"为什么这条 take
  * 听起来不对"时必须看得见。
+ *
+ * # 为什么时间一律走格式化器
+ *
+ * 旧实现直接把「三位小数的秒 + 空格 + s」拼上屏 —— 于是同一个「1.5 秒」在中文界面里是
+ * `1.500 s`、在工程按小节显示时仍然是 `1.500 s`。裸单位不是"简洁"，是**没有本地化**：
+ * 小数点的符号、单位与"零基点时长 vs 绝对位置"的区分全丢了。这里长度走
+ * `formatDurationUnit`（零基点时长），位置走 `formatCursorUnit`（绝对位置），
+ * 与标尺、光标读数同一套规则。
  */
 
 import React from "react";
 
 import { AppDialog } from "../../../ui/Dialog";
+import { formatCursorUnit, formatDurationUnit } from "../timeline/timeFormat";
 import type { MidiEditorModel } from "./useMidiEditorModel";
 
 export function MidiInfoDialog({ model }: { model: MidiEditorModel }) {
-    const t = model.t;
+    const { t, tVars, primaryTimeUnit, timeContext } = model;
     const open = model.dialogs.info;
     const data = model.snapshot?.data ?? null;
     const close = () => model.setDialogs((previous) => ({ ...previous, info: false }));
 
+    const at = (sec: number) => formatCursorUnit(primaryTimeUnit, sec, timeContext);
+
     const rows: Array<[string, string]> = data
         ? [
-              [t("midi_info_length"), data.lengthSec.toFixed(3) + " s"],
+              [
+                  t("midi_info_length"),
+                  tVars("midi_info_duration", {
+                      value: formatDurationUnit(primaryTimeUnit, data.lengthSec, timeContext),
+                  }),
+              ],
               [t("midi_info_source_bpm"), data.sourceBpm > 0 ? data.sourceBpm.toFixed(2) : "—"],
               [t("midi_info_ticks"), data.ticksPerBeat > 0 ? String(data.ticksPerBeat) : "—"],
               [t("midi_info_notes"), String(data.notes.length)],
@@ -54,7 +70,10 @@ export function MidiInfoDialog({ model }: { model: MidiEditorModel }) {
                             <div className="flex flex-col gap-0.5">
                                 {data.tempoMap.slice(0, 32).map((point, index) => (
                                     <span key={index}>
-                                        {point.timeSec.toFixed(3)} s → {point.bpm.toFixed(2)} BPM
+                                        {tVars("midi_info_tempo_point", {
+                                            time: at(point.timeSec),
+                                            bpm: point.bpm.toFixed(2),
+                                        })}
                                     </span>
                                 ))}
                             </div>
@@ -68,8 +87,11 @@ export function MidiInfoDialog({ model }: { model: MidiEditorModel }) {
                             <div className="flex flex-col gap-0.5">
                                 {data.timeSignatures.slice(0, 32).map((entry, index) => (
                                     <span key={index}>
-                                        {entry.timeSec.toFixed(3)} s → {entry.numerator}/
-                                        {entry.denominator}
+                                        {tVars("midi_info_time_signature_point", {
+                                            time: at(entry.timeSec),
+                                            numerator: entry.numerator,
+                                            denominator: entry.denominator,
+                                        })}
                                     </span>
                                 ))}
                             </div>
@@ -83,11 +105,16 @@ export function MidiInfoDialog({ model }: { model: MidiEditorModel }) {
                             <div className="flex flex-col gap-0.5">
                                 {data.keySignatures.slice(0, 32).map((entry, index) => (
                                     <span key={index}>
-                                        {entry.timeSec.toFixed(3)} s →{" "}
-                                        {entry.sharpsFlats > 0
-                                            ? "+" + String(entry.sharpsFlats)
-                                            : String(entry.sharpsFlats)}{" "}
-                                        {entry.minor ? "min" : "maj"}
+                                        {tVars("midi_info_key_point", {
+                                            time: at(entry.timeSec),
+                                            accidentals:
+                                                entry.sharpsFlats > 0
+                                                    ? "+" + String(entry.sharpsFlats)
+                                                    : String(entry.sharpsFlats),
+                                            mode: entry.minor
+                                                ? t("midi_info_minor")
+                                                : t("midi_info_major"),
+                                        })}
                                     </span>
                                 ))}
                             </div>

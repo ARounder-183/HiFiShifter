@@ -54,7 +54,6 @@ import {
 } from "../../../features/keybindings/keybindingsSlice";
 import { consumeOnceModifiers } from "../../../features/keybindings/modifierState";
 import { resolveClipContentKind } from "../../../utils/clipContentKind";
-import { waveformMipmapStore } from "../../../utils/waveformMipmapStore";
 import { paramsApi } from "../../../services/api/params";
 import { coreApi } from "../../../services/api/core";
 import {
@@ -464,13 +463,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const [legatoOverlapMs, setLegatoOverlapMs] = React.useState(10);
     const [legatoFixedSec, setLegatoFixedSec] = React.useState(0.5);
     const [velocityFixedValue, setVelocityFixedValue] = React.useState(100);
-    const [waveform, setWaveform] = React.useState<{
-        min: Float32Array;
-        max: Float32Array;
-        dataStartSec: number;
-        dataDurationSec: number;
-    } | null>(null);
-
     // ── refs（手势期间的可变状态）────────────────────────────────────
     const snapshotRef = React.useRef<MidiTakeSnapshot | null>(null);
     const notesRef = React.useRef<MidiNote[]>([]);
@@ -1100,58 +1092,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             cancelled = true;
         };
     }, [clipId, ghostTakeIds, showGhosts]);
-
-    // ── 参考波形 ────────────────────────────────────────────────────
-    React.useEffect(() => {
-        const path = clip?.sourcePath?.trim();
-        const sampleRate = clip?.sourceSampleRate ?? 0;
-        if (!path || sampleRate <= 0 || !isMidiClip) {
-            setWaveform(null);
-            return;
-        }
-        let cancelled = false;
-        const recompute = () => {
-            if (cancelled) return;
-            const view = readViewport();
-            const level = waveformMipmapStore.selectLevel(sampleRate / Math.max(1, view.pxPerSec));
-            const startSec = Math.max(0, view.scrollLeftPx / view.pxPerSec);
-            const durationSec = Math.max(0.001, view.viewportWidthPx / Math.max(1, view.pxPerSec));
-            const slice = waveformMipmapStore.getBestSliceView(
-                path,
-                level,
-                startSec,
-                durationSec,
-                clip?.channelMode,
-                clip?.sourceChannels,
-            );
-            setWaveform(
-                slice
-                    ? {
-                          min: slice.min,
-                          max: slice.max,
-                          dataStartSec: slice.dataStartSec,
-                          dataDurationSec: slice.dataDurationSec,
-                      }
-                    : null,
-            );
-        };
-        recompute();
-        void waveformMipmapStore.batchPreload([path]).then(() => recompute());
-        const unsubscribe = waveformMipmapStore.addListener((changed, status) => {
-            if (changed === path && status === "done") recompute();
-        });
-        return () => {
-            cancelled = true;
-            unsubscribe();
-        };
-    }, [
-        clip?.channelMode,
-        clip?.sourceChannels,
-        clip?.sourcePath,
-        clip?.sourceSampleRate,
-        isMidiClip,
-        readViewport,
-    ]);
 
     // ── 编辑命令 ────────────────────────────────────────────────────
     const pasteAnchorSec = React.useCallback(() => {
@@ -3181,7 +3121,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         selectedCount: selectedNotes.length,
         expressionEvents,
         ghostNotes,
-        waveform,
         lengthSec,
         gridSec,
         minLengthSec,
@@ -3193,6 +3132,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         isDark,
         fontFamily,
         timeContext,
+        primaryTimeUnit,
         editorBpm,
         editorBeatsPerBar,
         editorTempoMap,

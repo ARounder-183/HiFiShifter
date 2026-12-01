@@ -31,7 +31,6 @@
 
 import type { GridSize } from "../../../features/session/sessionTypes";
 import type { MessageKey } from "../../../i18n/messages";
-import type { MidiLaneKind } from "../../../features/midiEditor/settings";
 
 /**
  * 面板能执行的全部命令。
@@ -263,22 +262,6 @@ export interface MidiMenuInput {
     readonly clipboardCount: number;
     readonly shortcuts: MidiMenuShortcuts;
     readonly t: (key: MessageKey) => string;
-}
-
-/** 可选的网格值（与工具条同一个词表）。 */
-export const MIDI_GRID_CHOICES: readonly GridSize[] = [
-    "1/4",
-    "1/8",
-    "1/16",
-    "1/32",
-    "1/4t",
-    "1/8t",
-    "1/16t",
-];
-
-/** lane 的显示名（类型只有两种：显隐是另一个正交字段，不在这里表达）。 */
-export function midiLaneLabelKey(lane: MidiLaneKind): MessageKey {
-    return lane === "velocity" ? "midi_velocity_lane" : "midi_expression_lane";
 }
 
 /**
@@ -690,14 +673,4 @@ export function buildEmptyMenu(input: MidiMenuInput): MidiMenuEntry[] {
 /** 按表面构建菜单。 */
 export function buildMidiMenu(input: MidiMenuInput): MidiMenuEntry[] {
     return input.surface === "note" ? buildNoteMenu(input) : buildEmptyMenu(input);
-}
-
-/** 拍平（含子项）：渲染端与测试都需要一份"所有条目"的线性视图。 */
-export function flattenMidiMenuEntries(entries: readonly MidiMenuEntry[]): MidiMenuEntry[] {
-    const out: MidiMenuEntry[] = [];
-    for (const entry of entries) {
-        out.push(entry);
-        if (entry.items) out.push(...flattenMidiMenuEntries(entry.items));
-    }
-    return out;
 }

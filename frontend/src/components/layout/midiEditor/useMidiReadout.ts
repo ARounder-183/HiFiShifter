@@ -5,7 +5,7 @@
  *
  * 参数编辑器早就有这一层（`usePianoRollAxisInteractions` + `EditorArea` 的两个气泡），
  * MIDI 这边此前只有一条手写气泡：`node.textContent` + `translate(x+16, y+16)`，
- * 文案是 `raw.endSec.toFixed(3) + "s"`，而且**完全不看**「弹出展示参数」开关。
+ * 文案是裸秒（三位小数 + 空格 + 单位字母），而且**完全不看**「弹出展示参数」开关。
  * 于是同一个功能在两个面板里有两种行为 —— 用户报告的第 5 条。
  *
  * # 四类读数

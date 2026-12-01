@@ -238,11 +238,6 @@ export function resolveMidiWheel(input: {
     return rules.fallback;
 }
 
-/** 该意图是否要拦下浏览器默认行为（none 是唯一的“放行”）。 */
-export function midiWheelConsumesIntent(intent: MidiWheelIntent): boolean {
-    return intent !== "none";
-}
-
 /** 双轴增量（CSS px，已归一化到像素量纲）。 */
 export interface MidiWheelPixels {
     readonly x: number;

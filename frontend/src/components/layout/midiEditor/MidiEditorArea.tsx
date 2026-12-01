@@ -63,7 +63,6 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
         consumeWindow,
         playheadSourceSec,
         readPlayheadSourceSec,
-        waveform,
         snapshot,
         readDisplayNotes,
         readSelectionPreview,
@@ -288,7 +287,6 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
             colors,
             showGhosts: midiSettings.showGhosts,
             consumeWindow,
-            waveform,
             readMarquee: () => marqueeRef.current,
             readSnapGuide: () => snapGuideRef.current,
             channelColor: (channel: number) => resolveMidiChannelColor(channel, isDark),
@@ -306,7 +304,6 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
             selection,
             snapGuideRef,
             snapshot?.data.preview.channels,
-            waveform,
         ],
     );
 

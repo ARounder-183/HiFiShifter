@@ -117,16 +117,6 @@ export function noteKey(notes: readonly MidiNote[], index: number): string {
     return base + "#" + String(occurrence);
 }
 
-/** 建立"身份键 → 下标"的映射（每次快照刷新重建）。 */
-export function buildNoteIndex(notes: readonly MidiNote[]): Map<string, number> {
-    const map = new Map<string, number>();
-    notes.forEach((_note, index) => {
-        // noteKey 已按“值 + 同值序号”区分重复音符，因此这里不再需要“保留第一个”。
-        map.set(noteKey(notes, index), index);
-    });
-    return map;
-}
-
 /** 选区（身份键集合）→ 下标数组（升序、已过滤失效项）。 */
 export function selectionToIndices(
     notes: readonly MidiNote[],
@@ -317,18 +307,6 @@ export function planDrawNote(args: {
     };
 }
 
-/** 绘制工具拖长时的落点（起点不变，只改终点）。 */
-export function planDrawResize(
-    note: MidiNote,
-    endSec: number,
-    gridSec: number,
-    snapEnabled: boolean,
-): MidiNote {
-    const grid = Number.isFinite(gridSec) && gridSec > 0 ? gridSec : 0.25;
-    const target = snapEnabled ? snapSec(endSec, grid) : Math.max(0, endSec);
-    return { ...note, endSec: Math.max(note.startSec + minNoteLengthSec(grid), target) };
-}
-
 /**
  * 力度改动。
  *
@@ -369,27 +347,6 @@ export function addErasedIndex(target: Set<number>, index: number): boolean {
     if (target.has(index)) return false;
     target.add(index);
     return true;
-}
-
-/** 复制拖动：返回"要插入的副本"（原音符保持不动）。 */
-export function planCopyMoveNotes(args: {
-    readonly base: readonly MidiNote[];
-    readonly indices: readonly number[];
-    readonly primaryIndex: number;
-    readonly dxPx: number;
-    readonly dyPx: number;
-    readonly pxPerSec: number;
-    readonly rowHeightPx: number;
-    readonly gridSec: number;
-    readonly snapEnabled: boolean;
-}): MidiNote[] {
-    const plan = planMoveNotes(args);
-    if (!plan) return [];
-    const out: MidiNote[] = [];
-    for (const index of normalizeIndices(args.indices, args.base.length)) {
-        out.push(plan.notes[index]!);
-    }
-    return out;
 }
 
 /**
