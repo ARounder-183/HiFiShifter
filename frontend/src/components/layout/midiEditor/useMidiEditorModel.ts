@@ -80,7 +80,10 @@ import {
     type MidiTakeSnapshot,
 } from "../../../features/midiEditor/types";
 import { registerDragAbort } from "../../../utils/gestureFocusGuard";
-import { pianoKeySound } from "../../../utils/PianoKeySound";
+import {
+    MidiAuditionController,
+    type MidiAuditionSettings,
+} from "../../../features/midiEditor/audition";
 import { startPointerGesture, type GestureEndReason } from "../pianoRoll/gestures/pointerGesture";
 import {
     createEdgeScrollDriver,
@@ -1715,22 +1718,53 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
      * （utils/PianoKeySound，与参数编辑器琴键同一实现），因此天然不会进入
      * mixdown / 导出 / 渲染缓存 / 插件 Offline。
      */
-    const auditionRef = React.useRef<number | null>(null);
-    const stopAudition = React.useCallback(() => {
-        const current = auditionRef.current;
-        if (current == null) return;
-        auditionRef.current = null;
-        pianoKeySound.stop(current);
-    }, []);
+    /**
+     * 每块面板一个试听控制器。
+     *
+     * 【为什么不是模块级单例】两个 MIDI 面板可以各自绑定不同 take，设置也就不同。
+     * 引擎（`pianoKeySound`）本身是进程级共享的 WebAudio；状态与策略是每面板一份。
+     */
+    const auditionRef = React.useRef<MidiAuditionController | null>(null);
+    if (auditionRef.current == null) auditionRef.current = new MidiAuditionController();
+    const audition = auditionRef.current;
+
+    const stopAudition = React.useCallback(() => audition.stopAll(), [audition]);
     const startAudition = React.useCallback(
-        (midi: number, velocity: number) => {
-            stopAudition();
-            const pitch = Math.max(0, Math.min(127, Math.round(midi)));
-            auditionRef.current = pitch;
-            pianoKeySound.play(pitch, Math.max(0.05, Math.min(1, velocity / 127)));
+        (midi: number, velocity: number, channel: number | null = null) => {
+            audition.stopAll();
+            audition.start(midi, velocity, channel);
         },
-        [stopAudition],
+        [audition],
     );
+
+    /*
+     * 试听设置 → 控制器。
+     *
+     * 【为什么读 `preview` 而不是 snapshot】`preview` 是**草稿优先**的那一份：
+     * 用户刚在对话框里关掉试听，下一次点击就该是静音，而不是等一次 IPC 回读。
+     */
+    const auditionSettings = React.useMemo<MidiAuditionSettings | null>(() => {
+        const source = preview ?? snapshot?.data.preview;
+        if (!source) return null;
+        return {
+            enabled: source.enabled,
+            gainDb: source.gainDb,
+            timbre: source.timbre,
+            polyphony: source.polyphony,
+            channels: source.channels,
+        };
+    }, [preview, snapshot?.data.preview]);
+    React.useEffect(() => {
+        if (!auditionSettings) return;
+        audition.setSettings(auditionSettings);
+    }, [audition, auditionSettings]);
+
+    // 窗口失焦 / 卸载：不能留下一个一直响的音。
+    React.useEffect(() => {
+        const onBlur = () => audition.stopAll();
+        window.addEventListener("blur", onBlur);
+        return () => window.removeEventListener("blur", onBlur);
+    }, [audition]);
     React.useEffect(() => stopAudition, [stopAudition]);
 
     // ── 光标 ────────────────────────────────────────────────────────
@@ -2678,7 +2712,9 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
 
                 // 点音符短促试听：用户第一件想知道的事是“这枚音符是什么音”。
                 const auditioned = base[hit.index];
-                if (auditioned) startAudition(auditioned.note, auditioned.velocity);
+                if (auditioned) {
+                    startAudition(auditioned.note, auditioned.velocity, auditioned.channel);
+                }
 
                 const copyDrag = isModifierActive(kbCopyDrag, native);
                 const kind: GestureKind = copyDrag
@@ -3694,6 +3730,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         setError,
         // 试听（草稿优先，见 previewDraft）
         preview,
+        audition,
         patchPreview,
         toggleChannelFilter,
         // 传输

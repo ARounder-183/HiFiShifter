@@ -16,7 +16,7 @@ import { buildKeyboardInstances } from "../pianoRoll/kernel/scene/keyboardInstan
 import { normalizeCssColor, resolvePianoRollColors } from "../pianoRoll/colors";
 import { parseRgbaColor } from "../timeline/runtime/timelineClipGlRenderer";
 import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
-import { pianoKeySound } from "../../../utils/PianoKeySound";
+import type { MidiAuditionController } from "../../../features/midiEditor/audition";
 import { isBlackKey } from "../../../features/midiEditor/types";
 import { buildKeyboardLabelRequests } from "../pianoRoll/kernel/scene/keyboardLabels";
 import { midiToLabel } from "../pianoRoll/utils";
@@ -56,6 +56,7 @@ export function MidiEditorKeys({
     onCenterPitch,
     onWheel,
     readout,
+    audition,
     label,
 }: {
     isDark: boolean;
@@ -75,6 +76,13 @@ export function MidiEditorKeys({
     onWheel?: (event: WheelEvent) => void;
     /** 读数层：指针在琴键上移动时给出该行的**音名**（「弹出展示参数」开关内）。 */
     readout?: MidiReadoutApi;
+    /**
+     * 试听控制器（面板级）。
+     *
+     * 琴键**没有通道**（`channel = null`）：它不参与通道掩码过滤，但必须听
+     * 试听开关 / 增益 / 音色 —— 否则"关掉试听点琴键还会响"。
+     */
+    audition: MidiAuditionController;
     /** 无障碍标签（含键盘操作说明）。 */
     label?: string;
 }) {
@@ -200,13 +208,13 @@ export function MidiEditorKeys({
         };
         const playIfChanged = (pitch: number) => {
             if (pitch === activePitch) return;
-            if (activePitch !== null) pianoKeySound.stop(activePitch);
+            if (activePitch !== null) audition.stop(activePitch);
             activePitch = pitch;
-            pianoKeySound.play(pitch, 0.25);
+            audition.start(pitch, 100, null);
         };
         const stop = () => {
             if (activePitch === null) return;
-            pianoKeySound.stop(activePitch);
+            audition.stop(activePitch);
             activePitch = null;
         };
 
@@ -235,6 +243,8 @@ export function MidiEditorKeys({
         };
         const onDoubleClick = (event: MouseEvent) => {
             if (!onCenterPitch) return;
+            // 双击是"把这一行移到中间"，不是"再弹一下"：先把试听停掉。
+            stop();
             onCenterPitch(pitchAt(event.clientY));
         };
 
@@ -255,7 +265,7 @@ export function MidiEditorKeys({
             canvas.removeEventListener("dblclick", onDoubleClick);
             stop();
         };
-    }, [onCenterPitch, readViewport]);
+    }, [audition, onCenterPitch, readViewport]);
 
     /*
      * 轴列悬停读数（与参数编辑器 `editParam === "pitch"` 分支**同一个** `midiToLabel`）。
@@ -324,13 +334,15 @@ export function MidiEditorKeys({
                     0,
                     Math.min(127, focusedPitchRef.current + delta),
                 );
-                pianoKeySound.play(focusedPitchRef.current, 0.25);
+                audition.stopAll();
+                audition.start(focusedPitchRef.current, 100, null);
                 announce();
                 event.preventDefault();
                 return;
             }
             if (event.key === "Enter" || event.key === " ") {
-                pianoKeySound.play(focusedPitchRef.current, 0.25);
+                audition.stopAll();
+                audition.start(focusedPitchRef.current, 100, null);
                 announce();
                 event.preventDefault();
             }
@@ -342,7 +354,7 @@ export function MidiEditorKeys({
             canvas.removeEventListener("keydown", onKeyDown);
             canvas.removeEventListener("blur", onBlur);
         };
-    }, [readout, readViewport]);
+    }, [audition, readout, readViewport]);
 
     return (
         <canvas

@@ -31,11 +31,32 @@ const FALLBACK: Draft = {
 export function MidiPreviewSettingsDialog({ model }: { model: MidiEditorModel }) {
     const t = model.t;
     const open = model.dialogs.preview;
-    const settings = model.snapshot?.data.preview;
+    /*
+     * 【读草稿，不读快照】上一次 patch 可能还在 IPC 里：此时打开对话框若读
+     * `snapshot`，显示的是旧值 —— 用户会以为"我刚才改的没保存"。
+     * `model.preview` 是草稿优先的那一份（与工具条、画布同一份真值）。
+     */
+    const settings = model.preview ?? model.snapshot?.data.preview;
     const [draft, setDraft] = React.useState<Draft>(FALLBACK);
+    /**
+     * 用户是否已经在对话框里改过值。
+     *
+     * 【为什么需要】打开期间 `preview` 可能因为一次外部回读而变化。用户正在
+     * 输入时被覆盖是灾难；没动过时不同步则显示旧值。用一比特区分即可。
+     */
+    const dirtyRef = React.useRef(false);
+
+    const patch = React.useCallback((updater: (current: Draft) => Draft) => {
+        dirtyRef.current = true;
+        setDraft(updater);
+    }, []);
 
     React.useEffect(() => {
-        if (!open) return;
+        if (!open) {
+            dirtyRef.current = false;
+            return;
+        }
+        if (dirtyRef.current) return;
         setDraft(
             settings
                 ? {
@@ -66,6 +87,7 @@ export function MidiPreviewSettingsDialog({ model }: { model: MidiEditorModel })
                     label: t("ok"),
                     intent: "primary",
                     onClick: () => {
+                        dirtyRef.current = false;
                         void model.applyPreview(draft);
                         close();
                     },
@@ -77,21 +99,21 @@ export function MidiPreviewSettingsDialog({ model }: { model: MidiEditorModel })
                     label={t("midi_preview_toggle")}
                     checked={draft.enabled}
                     onCheckedChange={(checked) =>
-                        setDraft((current) => ({ ...current, enabled: checked }))
+                        patch((current) => ({ ...current, enabled: checked }))
                     }
                 />
                 <AppField label={t("midi_preview_gain")}>
                     <AppNumberField
                         value={draft.gainDb}
                         unit="gainDb"
-                        onCommit={(value) => setDraft((current) => ({ ...current, gainDb: value }))}
+                        onCommit={(value) => patch((current) => ({ ...current, gainDb: value }))}
                     />
                 </AppField>
                 <AppField label={t("midi_preview_timbre")}>
                     <AppSelect
                         value={draft.timbre}
                         onValueChange={(value) =>
-                            setDraft((current) => ({
+                            patch((current) => ({
                                 ...current,
                                 timbre: value as Draft["timbre"],
                             }))
@@ -108,7 +130,7 @@ export function MidiPreviewSettingsDialog({ model }: { model: MidiEditorModel })
                         value={draft.polyphony}
                         unit="integer"
                         onCommit={(value) =>
-                            setDraft((current) => ({
+                            patch((current) => ({
                                 ...current,
                                 polyphony: Math.max(1, Math.min(64, Math.round(value))),
                             }))
@@ -120,7 +142,7 @@ export function MidiPreviewSettingsDialog({ model }: { model: MidiEditorModel })
                     <MidiChannelMatrix
                         value={draft.channels}
                         onPatch={(updater) =>
-                            setDraft((current) => ({
+                            patch((current) => ({
                                 ...current,
                                 channels: updater(current.channels) & 0xffff,
                             }))

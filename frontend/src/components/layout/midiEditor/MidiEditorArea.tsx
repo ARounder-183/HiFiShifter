@@ -65,7 +65,6 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
         ghostNotes,
         consumeWindow,
         readPlayheadSourceSec,
-        snapshot,
         readDisplayNotes,
         readSelectionPreview,
         onCanvasPointerDown,
@@ -333,7 +332,9 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
             readSelected: model.readSelected,
             fontFamily,
             ghostNotes,
-            audibleChannels: snapshot?.data.preview.channels ?? 0xffff,
+            // 【草稿优先】连点两个通道时，第二次点击必须在**同一次提交**里看到效果，
+            // 不能等一次 IPC 回读（否则第二次点击像是没反应）。
+            audibleChannels: model.preview?.channels ?? 0xffff,
             colors,
             showGhosts: midiSettings.showGhosts,
             consumeWindow,
@@ -361,7 +362,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
             model.readSelected,
             model.scaleNotes,
             snapGuideRef,
-            snapshot?.data.preview.channels,
+            model.preview?.channels,
         ],
     );
 
@@ -455,6 +456,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                         onCenterPitch={viewportApi.centerOnPitch}
                         onWheel={(event) => viewportApi.handleSurfaceWheel("keys", event)}
                         readout={readout}
+                        audition={model.audition}
                         label={t("midi_keys_label")}
                     />
                 </div>

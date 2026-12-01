@@ -338,7 +338,9 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
     it("★ 标尺 seek 必须做源域 → 工程域映射", () => {
         const model = midiSource("useMidiEditorModel.ts");
         // 吸附后的源域秒也必须走同一个映射入口（形参名可以不同，函数必须同一个）。
-        expect(model).toMatch(/sourceToProject\(clip,/);
+        // 映射与吸附的**唯一**实现是 midiSeekTarget（标尺拖动与空白单击共用）。
+        expect(model).toContain("resolveMidiSourceSeek");
+        expect(midiSource("midiSeekTarget.ts")).toContain("sourceToProject(");
         expect(model).not.toContain("dispatch(setPlayheadSec(sec))");
     });
 
@@ -382,7 +384,8 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(model).toContain("scrollToPx");
         // 琴键试听五条收尾（含窗口失焦）。
         const keys = midiSource("MidiEditorKeys.tsx");
-        expect(keys).toContain("pianoKeySound");
+        // 琴键发声走面板的试听控制器（设置开关 / 增益 / 音色都对它生效）。
+        expect(keys).toContain("audition.start");
         expect(keys).toContain('window.addEventListener("blur"');
     });
 
