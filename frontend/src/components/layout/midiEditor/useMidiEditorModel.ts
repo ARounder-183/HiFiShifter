@@ -68,7 +68,6 @@ import {
     isPluginMode,
 } from "../../../services/hostCapabilities";
 import { useAppTheme } from "../../../theme/AppThemeProvider";
-import { frontendLog } from "../../../services/frontendLog";
 import {
     legatoNotesLocal,
     projectToSource,
@@ -91,7 +90,6 @@ import { indicesOfHandles } from "./midiNoteIdentity";
 import { isMidiEditCommand, type MidiMenuCaps } from "./midiMenuModel";
 import type { MidiExpressionSource } from "./midiExpressionEdit";
 import { useMidiCommands } from "./useMidiCommands";
-import { MIDI_LANE_HEIGHT } from "../../../features/midiEditor/settings";
 import type { MidiWheelBindings } from "./midiWheelMatrix";
 import { midiSessionBindingKey, readMidiSession, writeMidiSession } from "./midiEditorSessionCache";
 import { useMidiTakeSession } from "./useMidiTakeSession";
@@ -106,6 +104,8 @@ import { useMidiEditorLaneGestures } from "./useMidiEditorLaneGestures";
 import { useMidiEditorDerived } from "./useMidiEditorDerived";
 import { useMidiGhostNotes } from "./useMidiGhostNotes";
 import { useMidiEditorDialogState } from "./useMidiEditorDialogState";
+import { useMidiLaneChrome } from "./useMidiLaneChrome";
+import { useMidiTakeRefresh } from "./useMidiTakeRefresh";
 
 export { isActiveMidiEditorRoot, setActiveMidiEditorRoot } from "./midiEditorActiveRoot";
 
@@ -808,57 +808,14 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
      * 【为什么留在本体】它们没有"动作"，只有"当前是什么"；放进命令 hook 会让那个
      * hook 同时承担读取与写入，正是拆分要消除的耦合。
      */
-    const lane = midiSettings.lane;
-    const laneVisible = midiSettings.laneVisible;
-    const laneHeightPx = midiSettings.laneHeightPx;
-    /** 折叠前的高度（只在内存里；不落盘 —— 它是"刚才多高"，不是偏好）。 */
-    const lastExpandedLaneHeightRef = React.useRef<number>(MIDI_LANE_HEIGHT.default);
-    /**
-     * 提交一次控制器行高度（拖拽松手 / 键盘 / 双击复位共用）。
-     *
-     * 三条语义：
-     * 1. 展开时拖到 `collapseBelow` 以下 ⇒ 折叠，并记住刚才的高度；
-     * 2. 折叠时向上拖 ≥ 8px ⇒ 恢复，高度回到上次记住的值；
-     * 3. 其余情况按钳制后的值写入设置。
+    /*
+     * 控制器行的外观状态（哪一条 / 是否展开 / 多高）。见 `useMidiLaneChrome` 头注。
      */
-    const commitLaneHeight = React.useCallback(
-        (px: number) => {
-            const next = Number.isFinite(px) ? Math.round(px) : MIDI_LANE_HEIGHT.default;
-            if (!midiSettings.laneVisible) {
-                if (next < 8) return;
-                patchMidiSettings({
-                    laneVisible: true,
-                    laneHeightPx: Math.max(
-                        MIDI_LANE_HEIGHT.min,
-                        Math.min(MIDI_LANE_HEIGHT.max, lastExpandedLaneHeightRef.current),
-                    ),
-                });
-                return;
-            }
-            if (next < MIDI_LANE_HEIGHT.collapseBelow) {
-                lastExpandedLaneHeightRef.current = Math.max(
-                    MIDI_LANE_HEIGHT.min,
-                    midiSettings.laneHeightPx,
-                );
-                patchMidiSettings({ laneVisible: false });
-                return;
-            }
-            patchMidiSettings({
-                laneVisible: true,
-                laneHeightPx: Math.max(MIDI_LANE_HEIGHT.min, Math.min(MIDI_LANE_HEIGHT.max, next)),
-            });
-        },
-        [midiSettings.laneHeightPx, midiSettings.laneVisible, patchMidiSettings],
-    );
+    const laneChrome = useMidiLaneChrome({ midiSettings, patchMidiSettings });
+    const { lane, laneVisible, laneHeightPx, commitLaneHeight, resetLaneHeight } = laneChrome;
     const toggleScaleHighlight = React.useCallback(() => {
         dispatch(setScaleHighlightMode(scaleHighlightMode === "always" ? "off" : "always"));
     }, [dispatch, scaleHighlightMode]);
-    const resetLaneHeight = React.useCallback(() => {
-        patchMidiSettings({
-            laneVisible: true,
-            laneHeightPx: MIDI_LANE_HEIGHT.default,
-        });
-    }, [patchMidiSettings]);
 
     /** 画布坐标（视口坐标：0 = 卷帘左缘）。 */
     const canvasPoint = React.useCallback(
@@ -1073,69 +1030,24 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
      * 【为什么要先取消手势】还挂着的手势草稿会盖住撤销结果 —— 用户会看到
      * “撤销了但音符还是在拖到的位置”。
      */
-    const lastHistoryRevisionRef = React.useRef(historyRevision);
-    React.useEffect(() => {
-        /*
-         * 【为什么不再判 `historyRevision === 0`】版本号从 0 开始，第一次历史跳转
-         * 之后它就是 1 —— 旧实现拿它当"还没有历史"的哨兵，于是**第一次**撤销被
-         * 静默忽略（用户按 Ctrl+Z，音符不动；再按一次才生效）。
-         * 用"上一次看到的值"比较就够了：ref 的初值就是当前值。
-         */
-        if (lastHistoryRevisionRef.current === historyRevision) return;
-        lastHistoryRevisionRef.current = historyRevision;
-        // 在途写请求作废：迟到的写回包不得覆盖撤销结果。
-        invalidateWrites();
-        gestureEndRef.current?.("cancel");
-        void refreshTake({ silent: true });
-    }, [gestureEndRef, historyRevision, invalidateWrites, refreshTake]);
-
     /*
-     * **宿主自己改了 MIDI** 的可见性来源。
-     *
-     * REAPER 内置编辑器改音符不经过 Redux：清单的 `content_matches` 含 `midi_hash`，
-     * 下一轮清单会带回新的 `midiTakeContentHash`。这里观察它（外加音符数 / 角色，
-     * 作为 hash 读不到时的兜底），变了就重读一次。
+     * 什么时候该重读 take（历史跳转 / 宿主自己改了内容）。
+     * 见 `useMidiTakeRefresh` 头注。
      */
-    const boundTake = React.useMemo(() => {
-        const takes = clip?.takes ?? [];
-        return takes.find((entry) => entry.id === takeId) ?? takes[0] ?? null;
-    }, [clip?.takes, takeId]);
-    const takeContentKey = boundTake
-        ? [
-              boundTake.midiTakeContentHash ?? "",
-              String(boundTake.midiTakeNoteCount ?? -1),
-              boundTake.midiRole ?? "",
-          ].join("|")
-        : "";
-    /*
-     * 【为什么要有这条日志】`midiTakeContentHash` 缺失时，变更信号退化成"音符数 + 角色"，
-     * 于是"删 4 个再加 4 个"这类改动就看不见了。插件侧曾经**永远**缺失（`workspace`
-     * 的 take 投影过了一次 JSON 往返，而 `content_hash` 是 `skip_serializing`，没人重算），
-     * 而且完全静默 —— 现场只能靠猜。一次绑定只记一条，不刷屏。
-     */
-    const hashMissingLoggedRef = React.useRef(false);
-    React.useEffect(() => {
-        if (boundTake == null) return;
-        if (boundTake.midiTakeContentHash) return;
-        if (hashMissingLoggedRef.current) return;
-        hashMissingLoggedRef.current = true;
-        frontendLog(
-            "warn",
-            "[midi] take content hash missing; change detection falls back to note count",
-        );
-    }, [boundTake]);
-
-    const lastTakeContentKeyRef = React.useRef(takeContentKey);
-    React.useEffect(() => {
-        if (lastTakeContentKeyRef.current === takeContentKey) return;
-        const previous = lastTakeContentKeyRef.current;
-        lastTakeContentKeyRef.current = takeContentKey;
-        // 绑定切换的那一帧不算"宿主改了内容"（openBinding 会自己读一次）。
-        if (!previous || !takeContentKey) return;
-        invalidateWrites();
-        gestureEndRef.current?.("cancel");
-        void refreshTake({ silent: true });
-    }, [gestureEndRef, invalidateWrites, refreshTake, takeContentKey]);
+    const cancelGesture = React.useCallback(
+        () => gestureEndRef.current?.("cancel"),
+        [gestureEndRef],
+    );
+    useMidiTakeRefresh({
+        historyRevision,
+        takes: clip?.takes ?? [],
+        takeId,
+        invalidateWrites,
+        cancelGesture,
+        refreshTake: () => {
+            void refreshTake({ silent: true });
+        },
+    });
 
     // ── 派生 ────────────────────────────────────────────────────────
     const visibleNotes = displayNotes;
