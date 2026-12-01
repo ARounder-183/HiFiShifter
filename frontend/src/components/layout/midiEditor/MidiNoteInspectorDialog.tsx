@@ -21,6 +21,7 @@ import { toBackendNote, type MidiEditOp, type MidiNote } from "../../../features
 import { midiChannelOptions } from "../../../features/midiEditor/channels";
 import { applyMidiOpsLocally } from "./midiEditorState";
 import { handlesOfIndices, indicesOfHandles } from "./midiNoteIdentity";
+import { midiChannelPaint } from "./midiChannelColors";
 import type { MidiEditorModel } from "./useMidiEditorModel";
 
 interface Draft {
@@ -230,6 +231,18 @@ export function MidiNoteInspectorDialog({ model }: { model: MidiEditorModel }) {
                         )}
                     </AppField>
                     <AppField label={t("midi_inspector_channel")}>
+                        {/* 色块 + 通道号：与矩阵、lane 标签**同一份**身份色（§5.5）。 */}
+                        <span
+                            aria-hidden
+                            data-hs-midi-inspector-channel={draft.channel}
+                            className="mb-1 inline-block size-2 rounded-[2px]"
+                            style={{
+                                background: midiChannelPaint(
+                                    draft.channel,
+                                    model.isDark ? "dark" : "light",
+                                ).chip,
+                            }}
+                        />
                         <AppSelect
                             value={String(draft.channel)}
                             onValueChange={(value) =>
