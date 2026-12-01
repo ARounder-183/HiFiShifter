@@ -1,0 +1,275 @@
+/**
+ * MIDI 面板的**派生值**：从各层状态算出来的、没有行为的那一批。
+ *
+ * # 为什么单独成 hook
+ *
+ * 这些值一个都不写状态、不发 IPC、不碰 DOM —— 它们是"当前是什么"。放在装配
+ * 代码里会让"这一层在做什么"和"这一层算出了什么"混在一起；分出来之后，
+ * 装配那段就只剩顺序与接线。
+ *
+ * # 编辑器的音乐时间来自 take，不是工程
+ *
+ * 140 BPM 的 MIDI 导入到 120 BPM 的工程里，音符的源域秒是按 140 BPM 记的。
+ * 网格若按工程 BPM 画，每一拍都会偏移 —— 音符落在小节线之间，量化也"对不齐"。
+ * 因此 `editorBpm` / `editorBeatsPerBar` / `editorTempoMap` 一律优先取 take 自己的。
+ *
+ * # 画布长度不是 take 长度
+ *
+ * `length_sec` 决定"播到哪里"，不决定"能画到哪里"。音符可以落在片段之外 ——
+ * 这与 REAPER 的 MIDI item 一致。画布按内容长度 + 一小节余量展开，用户才不会
+ * "画到边上就看不见"。
+ */
+
+import React from "react";
+
+import type { GridSize } from "../../../features/session/sessionTypes";
+import type { MidiNote, MidiTakeSnapshot } from "../../../features/midiEditor/types";
+import type { MidiEditorSettings } from "../../../features/midiEditor/settings";
+import type { MidiMenuShortcuts, MidiEditCommand } from "./midiMenuModel";
+import type { MessageKey } from "../../../i18n/messages";
+import type { Keybinding } from "../../../features/keybindings/types";
+import { formatKeybinding } from "../../../features/keybindings/keybindingsSlice";
+import { gridSecFor } from "../../../features/midiEditor/midiEditorModel";
+import type { MidiPendingEditLike } from "./midiEditorTransaction";
+import { minNoteLengthSec } from "./midiEditorState";
+import { MIDI_COMMAND_ACTION_IDS } from "./midiMenuModel";
+import { buildTempoMapFromTake, takeBeatsPerBar } from "./midiTimeMapping";
+import { effectiveScaleAtSec } from "../../../utils/tempoMap";
+import { resolveScaleNotes, snapToScale, type ScaleLike } from "../../../utils/musicalScales";
+import { resolveMidiEditorColors, type MidiEditorColors } from "./midiEditorColors";
+import {
+    formatCursorTime,
+    formatDurationUnit,
+    type TimeFormatContext,
+    type TimeUnit,
+    type TimeUnitChoice,
+} from "../timeline/timeFormat";
+import type { TempoMap } from "../../../utils/tempoMap";
+
+export interface MidiEditorDerivedArgs {
+    readonly snapshot: MidiTakeSnapshot | null;
+    /** confirmed 音符表。 */
+    readonly notes: readonly MidiNote[];
+    /** 已提交未确认的那一笔（画布长度要跟着它）。 */
+    readonly pending: MidiPendingEditLike | null;
+    readonly bpm: number;
+    readonly beatsPerBar: number;
+    readonly tempoMap: TempoMap | null;
+    readonly midiSettings: MidiEditorSettings;
+    readonly timelineSnap: { readonly snapSpacing: GridSize };
+    readonly project: {
+        readonly useCustomScale: boolean;
+        readonly customScale: { readonly notes: ScaleLike } | null;
+        readonly baseScale: ScaleLike | undefined;
+    };
+    readonly scaleHighlightMode: string;
+    readonly primaryTimeUnit: TimeUnit;
+    readonly secondaryTimeUnit: TimeUnitChoice;
+    readonly keybindings: Readonly<Record<string, readonly Keybinding[]>>;
+    readonly isDark: boolean;
+    readonly tVars: (key: MessageKey, vars: Record<string, string | number>) => string;
+}
+
+export interface MidiEditorDerived {
+    /** 片段长度（`length_sec`）：编辑边界，不是内容长度。 */
+    readonly lengthSec: number;
+    readonly editorBpm: number;
+    readonly editorBeatsPerBar: number;
+    readonly editorTempoMap: TempoMap | null;
+    readonly contentLengthSec: number;
+    readonly grid: GridSize;
+    readonly snapEnabled: boolean;
+    readonly showGhosts: boolean;
+    readonly gridSec: number;
+    readonly minLengthSec: number;
+    readonly noteLengthSec: number;
+    readonly projectScale: ScaleLike | undefined;
+    readonly scaleNotes: readonly number[];
+    /** 音阶吸附：±1 半音内才修正（大跳不吸，避免"画到别的八度"）。 */
+    readonly snapPitchToScale: (pitch: number) => number;
+    readonly colors: MidiEditorColors;
+    readonly timeContext: TimeFormatContext;
+    /** 绝对位置：项目当前主时间单位（与标尺、光标读数、片段提示同一个函数）。 */
+    readonly readoutPosition: (sec: number) => string;
+    /** 相对时长：零基点的时长格式化（淡化长度浮标用的是同一个）。 */
+    readonly readoutDuration: (sec: number) => string;
+    /** 吸附修饰键的可发现性提示（不写死 "Shift"：键位由用户配置）。 */
+    readonly snapModifierHint: string;
+    readonly shortcutLabels: MidiMenuShortcuts;
+}
+
+export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDerived {
+    const {
+        bpm,
+        beatsPerBar,
+        isDark,
+        keybindings,
+        midiSettings,
+        notes,
+        pending,
+        primaryTimeUnit,
+        project,
+        scaleHighlightMode,
+        secondaryTimeUnit,
+        snapshot,
+        tempoMap,
+        timelineSnap,
+        tVars,
+    } = args;
+
+    const lengthSec = Math.max(0.1, snapshot?.data.lengthSec ?? 4);
+
+    /*
+     * 编辑器的**音乐时间**来自 take 自己，而不是工程。
+     *
+     * 140 BPM 的 MIDI 导入到 120 BPM 的工程里，音符的源域秒是按 140 BPM 记的。
+     * 网格若按工程 BPM 画，每一拍都会偏移 —— 音符落在小节线之间，量化也“对不齐”。
+     */
+    const takeTempo = React.useMemo(
+        () => ({
+            sourceBpm: snapshot?.data.sourceBpm ?? 0,
+            tempoMap: snapshot?.data.tempoMap ?? [],
+            timeSignatures: snapshot?.data.timeSignatures ?? [],
+        }),
+        [snapshot],
+    );
+    const editorBpm = takeTempo.sourceBpm > 0 ? takeTempo.sourceBpm : bpm;
+    const editorBeatsPerBar = React.useMemo(
+        () => takeBeatsPerBar(takeTempo) ?? Math.max(1, Math.round(beatsPerBar || 4)),
+        [beatsPerBar, takeTempo],
+    );
+    const editorTempoMap = React.useMemo(
+        () => buildTempoMapFromTake(takeTempo) ?? tempoMap,
+        [takeTempo, tempoMap],
+    );
+
+    /**
+     * **画布长度**（不是 take 的内容长度）。
+     *
+     * 【为什么必须分开】`length_sec` 决定"播到哪里"，不决定"能画到哪里"。音符
+     * 可以落在片段之外 —— 这与 REAPER 的 MIDI item 一致。画布按内容长度 + 一小节
+     * 余量展开，用户才不会"画到边上就看不见"。见方案 §5.5。
+     */
+    const contentLengthSec = React.useMemo(() => {
+        const barSec = (60 / Math.max(1, editorBpm)) * Math.max(1, editorBeatsPerBar);
+        const visible = pending?.after ?? notes;
+        const maxEnd = visible.reduce((max, note) => Math.max(max, note.endSec), 0);
+        return Math.max(lengthSec, maxEnd) + barSec;
+    }, [editorBpm, editorBeatsPerBar, lengthSec, notes, pending]);
+
+    /**
+     * MIDI 自己的网格 / 吸附划分。
+     *
+     * 【为什么读 midiSettings 而不是 session.grid】时间轴的网格服务于 clip 边界，
+     * MIDI 的网格服务于音符起止：常用划分不同，共用一个开关会让“为了把音符对到
+     * 1/16 而改整个工程”成为唯一路径（见 features/midiEditor/settings.ts）。
+     * `followArrangeGrid` 是唯一的例外，且必须由用户显式打开。
+     */
+    const grid: GridSize = midiSettings.followArrangeGrid
+        ? timelineSnap.snapSpacing
+        : midiSettings.grid;
+    const snapEnabled = midiSettings.snapEnabled;
+    const showGhosts = midiSettings.showGhosts;
+    const gridSec = React.useMemo(() => gridSecFor(editorBpm, grid), [editorBpm, grid]);
+    const minLengthSec = React.useMemo(() => minNoteLengthSec(gridSec), [gridSec]);
+    /**
+     * 新音符的默认长度（秒）。
+     *
+     * 【为什么用同一个 `gridSecFor`】默认长度与网格是**同一种量**（音乐时值的划分），
+     * 换算必须走同一个函数 —— 各写一份 BPM 换算，在 6/8 或变速工程里就会分叉。
+     */
+    const noteLengthSec = React.useMemo(
+        () => gridSecFor(editorBpm, midiSettings.noteLength),
+        [editorBpm, midiSettings.noteLength],
+    );
+
+    /** 工程音阶（与参数编辑器**同一份**状态：自定义音阶优先，否则基础音阶）。 */
+    const projectScale = React.useMemo<ScaleLike | undefined>(
+        () =>
+            project.useCustomScale && project.customScale
+                ? project.customScale.notes
+                : project.baseScale,
+        [project],
+    );
+    /** 当前要画的音级集合（空 = 不高亮）。 */
+    const scaleNotes = React.useMemo<readonly number[]>(() => {
+        if (scaleHighlightMode !== "always") return [];
+        const scale = effectiveScaleAtSec(editorTempoMap, 0, projectScale);
+        return scale ? resolveScaleNotes(scale) : [];
+    }, [editorTempoMap, projectScale, scaleHighlightMode]);
+    /** 音阶吸附：±1 半音内才修正（大跳不吸，避免"画到别的八度"）。 */
+    const snapPitchToScale = React.useCallback(
+        (pitch: number): number => {
+            if (!midiSettings.scaleSnap) return pitch;
+            const scale = effectiveScaleAtSec(editorTempoMap, 0, projectScale);
+            if (!scale) return pitch;
+            const candidate = snapToScale(pitch, scale);
+            return Math.abs(candidate - pitch) <= 1 ? candidate : pitch;
+        },
+        [editorTempoMap, midiSettings.scaleSnap, projectScale],
+    );
+    const colors = React.useMemo(() => resolveMidiEditorColors(isDark), [isDark]);
+    const timeContext = React.useMemo<TimeFormatContext>(
+        () => ({
+            bpm: editorBpm,
+            beatsPerBar: editorBeatsPerBar,
+            grid,
+            tempoMap: editorTempoMap,
+        }),
+        [editorBpm, editorBeatsPerBar, editorTempoMap, grid],
+    );
+
+    const readoutPosition = React.useCallback(
+        (sec: number) =>
+            formatCursorTime(primaryTimeUnit, secondaryTimeUnit, sec, timeContext).primaryLabel,
+        [primaryTimeUnit, secondaryTimeUnit, timeContext],
+    );
+
+    /** 相对时长 / 增量：零基点的时长格式化（淡化长度浮标用的是同一个）。 */
+    const readoutDuration = React.useCallback(
+        (sec: number) => formatDurationUnit(primaryTimeUnit, sec, timeContext),
+        [primaryTimeUnit, timeContext],
+    );
+
+    /**
+     * 吸附修饰键的**可发现性**提示（不写死 "Shift"：键位由用户配置）。
+     * 空串 = 没有绑定，不显示。
+     */
+    const snapModifierHint = React.useMemo(() => {
+        const bindings = keybindings["modifier.noteNoSnap"];
+        const text = bindings && bindings.length > 0 ? formatKeybinding(bindings[0]!, "") : "";
+        return text ? tVars("midi_snap_modifier_hint", { key: text }) : "";
+    }, [keybindings, tVars]);
+    const shortcutLabels = React.useMemo<MidiMenuShortcuts>(() => {
+        const labels: MidiMenuShortcuts = {};
+        for (const [command, actionId] of Object.entries(MIDI_COMMAND_ACTION_IDS)) {
+            const bindings = keybindings[actionId as keyof typeof keybindings];
+            if (!bindings || bindings.length === 0) continue;
+            const text = formatKeybinding(bindings[0]!, "");
+            if (text) labels[command as MidiEditCommand] = text;
+        }
+        return labels;
+    }, [keybindings]);
+    return {
+        lengthSec,
+        editorBpm,
+        editorBeatsPerBar,
+        editorTempoMap,
+        contentLengthSec,
+        grid,
+        snapEnabled,
+        showGhosts,
+        gridSec,
+        minLengthSec,
+        noteLengthSec,
+        projectScale,
+        scaleNotes,
+        snapPitchToScale,
+        colors,
+        timeContext,
+        readoutPosition,
+        readoutDuration,
+        snapModifierHint,
+        shortcutLabels,
+    };
+}

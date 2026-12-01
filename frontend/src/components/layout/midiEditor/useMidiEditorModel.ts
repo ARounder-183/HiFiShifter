@@ -54,15 +54,13 @@ import React from "react";
 import { useAppDispatch, useAppSelector, useAppStore } from "../../../app/hooks";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { setScaleHighlightMode } from "../../../features/session/sessionSlice";
-import type { ClipInfo, GridSize } from "../../../features/session/sessionTypes";
+import type { ClipInfo } from "../../../features/session/sessionTypes";
 import {
-    formatKeybinding,
     isModifierActive,
     selectKeybinding,
     selectMergedKeybindings,
 } from "../../../features/keybindings/keybindingsSlice";
 import { resolveClipContentKind } from "../../../utils/clipContentKind";
-import { paramsApi } from "../../../services/api/params";
 import {
     canImportMidiAsClip,
     canReadHostMidi,
@@ -72,7 +70,6 @@ import {
 import { useAppTheme } from "../../../theme/AppThemeProvider";
 import { frontendLog } from "../../../services/frontendLog";
 import {
-    gridSecFor,
     legatoNotesLocal,
     projectToSource,
     quantizeNotesLocal,
@@ -80,42 +77,24 @@ import {
     clipSourceWindow,
 } from "../../../features/midiEditor/midiEditorModel";
 import {
-    normalizeMidiTakeSnapshot,
     type MidiExpressionEvent,
     type MidiNote,
     type MidiPreviewSettings,
 } from "../../../features/midiEditor/types";
-import {
-    formatCursorTime,
-    formatDurationUnit,
-    type TimeFormatContext,
-} from "../timeline/timeFormat";
 import type { GestureState } from "./midiGestureState";
 import type { GestureEndReason } from "../pianoRoll/gestures/pointerGesture";
 import { useMidiViewportState } from "./useMidiViewportState";
 import { useMidiReadout } from "./useMidiReadout";
 import { useMidiTransport } from "./useMidiTransport";
 import { isActiveMidiEditorRoot, subscribeActiveMidiEditorRoot } from "./midiEditorActiveRoot";
-import { resolveMidiEditorColors } from "./midiEditorColors";
-import { minNoteLengthSec } from "./midiEditorState";
 import { indicesOfHandles } from "./midiNoteIdentity";
-import {
-    isMidiEditCommand,
-    MIDI_COMMAND_ACTION_IDS,
-    type MidiEditCommand,
-    type MidiMenuCaps,
-    type MidiMenuShortcuts,
-} from "./midiMenuModel";
+import { isMidiEditCommand, type MidiMenuCaps } from "./midiMenuModel";
 import type { MidiExpressionSource } from "./midiExpressionEdit";
 import { useMidiCommands } from "./useMidiCommands";
 import { MIDI_LANE_HEIGHT } from "../../../features/midiEditor/settings";
-import { buildTempoMapFromTake, takeBeatsPerBar } from "./midiTimeMapping";
-import { effectiveScaleAtSec } from "../../../utils/tempoMap";
-import { resolveScaleNotes, snapToScale, type ScaleLike } from "../../../utils/musicalScales";
 import type { MidiWheelBindings } from "./midiWheelMatrix";
 import { midiSessionBindingKey, readMidiSession, writeMidiSession } from "./midiEditorSessionCache";
 import { useMidiTakeSession } from "./useMidiTakeSession";
-import { EMPTY_DIALOGS, type MidiEditorDialogs } from "./midiEditorDialogs";
 import { useMidiEditorContent } from "./useMidiEditorContent";
 import { useMidiEditorSelection } from "./useMidiEditorSelection";
 import { useMidiAudition } from "./useMidiAudition";
@@ -124,6 +103,9 @@ import { useMidiEditorMenu } from "./useMidiEditorMenu";
 import { useMidiEditorGestures } from "./useMidiEditorGestures";
 import { useMidiEditorCanvasHandlers } from "./useMidiEditorCanvasHandlers";
 import { useMidiEditorLaneGestures } from "./useMidiEditorLaneGestures";
+import { useMidiEditorDerived } from "./useMidiEditorDerived";
+import { useMidiGhostNotes } from "./useMidiGhostNotes";
+import { useMidiEditorDialogState } from "./useMidiEditorDialogState";
 
 export { isActiveMidiEditorRoot, setActiveMidiEditorRoot } from "./midiEditorActiveRoot";
 
@@ -383,19 +365,33 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const [expressionKind, setExpressionKind] = React.useState<"pitch_bend" | "cc">("pitch_bend");
     const [expressionController, setExpressionController] = React.useState(1);
     const [expressionChannel, setExpressionChannel] = React.useState<number | null>(null);
-    const [ghostNotes, setGhostNotes] = React.useState<MidiNote[]>([]);
     const [noteClipboard, setNoteClipboard] = React.useState<MidiNote[]>([]);
-    const [dialogs, setDialogs] = React.useState<MidiEditorDialogs>(EMPTY_DIALOGS);
-    const [quantizeTarget, setQuantizeTarget] = React.useState<"start" | "end" | "both">("both");
-    const [quantizeStrength, setQuantizeStrength] = React.useState(100);
-    const [transposeSemitones, setTransposeSemitones] = React.useState(1);
-    const [legatoMode, setLegatoMode] = React.useState<"next" | "overlap" | "fixed">("next");
-    const [legatoOverlapMs, setLegatoOverlapMs] = React.useState(10);
-    const [legatoFixedSec, setLegatoFixedSec] = React.useState(0.5);
-    const [velocityFixedValue, setVelocityFixedValue] = React.useState(100);
-    /** 人性化的两个半径（力度 / 毫秒）。对话框只改草稿，确定时一次提交。 */
-    const [humanizeVelocityRange, setHumanizeVelocityRange] = React.useState(12);
-    const [humanizeTimingMs, setHumanizeTimingMs] = React.useState(8);
+    /*
+     * 对话框的打开状态与草稿（见 `useMidiEditorDialogState` 头注）。
+     */
+    const dialogState = useMidiEditorDialogState();
+    const {
+        dialogs,
+        setDialogs,
+        quantizeTarget,
+        setQuantizeTarget,
+        quantizeStrength,
+        setQuantizeStrength,
+        transposeSemitones,
+        setTransposeSemitones,
+        legatoMode,
+        setLegatoMode,
+        legatoOverlapMs,
+        setLegatoOverlapMs,
+        legatoFixedSec,
+        setLegatoFixedSec,
+        velocityFixedValue,
+        setVelocityFixedValue,
+        humanizeVelocityRange,
+        setHumanizeVelocityRange,
+        humanizeTimingMs,
+        setHumanizeTimingMs,
+    } = dialogState;
     // ── refs（手势期间的可变状态）────────────────────────────────────
     /** 音阶吸附的**最新**实现（每渲染更新；手势里按 ref 读，避免闭包过期）。 */
     const snapPitchRef = React.useRef<(pitch: number) => number>((pitch) => pitch);
@@ -411,97 +407,48 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const gestureEndRef = React.useRef<((reason?: GestureEndReason) => void) | null>(null);
     const longPressTimerRef = React.useRef<number | null>(null);
 
-    const lengthSec = Math.max(0.1, snapshot?.data.lengthSec ?? 4);
-
     /*
-     * 编辑器的**音乐时间**来自 take 自己，而不是工程。
-     *
-     * 140 BPM 的 MIDI 导入到 120 BPM 的工程里，音符的源域秒是按 140 BPM 记的。
-     * 网格若按工程 BPM 画，每一拍都会偏移 —— 音符落在小节线之间，量化也“对不齐”。
+     * 派生值（长度 / 网格 / 时间上下文 / 音阶 / 读数格式化 / 快捷键列）。
+     * 见 `useMidiEditorDerived` 头注 —— 它们一个都不写状态，只回答"当前是什么"。
      */
-    const takeTempo = React.useMemo(
-        () => ({
-            sourceBpm: snapshot?.data.sourceBpm ?? 0,
-            tempoMap: snapshot?.data.tempoMap ?? [],
-            timeSignatures: snapshot?.data.timeSignatures ?? [],
-        }),
-        [snapshot],
-    );
-    const editorBpm = takeTempo.sourceBpm > 0 ? takeTempo.sourceBpm : bpm;
-    const editorBeatsPerBar = React.useMemo(
-        () => takeBeatsPerBar(takeTempo) ?? Math.max(1, Math.round(beatsPerBar || 4)),
-        [beatsPerBar, takeTempo],
-    );
-    const editorTempoMap = React.useMemo(
-        () => buildTempoMapFromTake(takeTempo) ?? tempoMap,
-        [takeTempo, tempoMap],
-    );
-
-    /**
-     * **画布长度**（不是 take 的内容长度）。
-     *
-     * 【为什么必须分开】`length_sec` 决定"播到哪里"，不决定"能画到哪里"。音符
-     * 可以落在片段之外 —— 这与 REAPER 的 MIDI item 一致。画布按内容长度 + 一小节
-     * 余量展开，用户才不会"画到边上就看不见"。见方案 §5.5。
-     */
-    const contentLengthSec = React.useMemo(() => {
-        const barSec = (60 / Math.max(1, editorBpm)) * Math.max(1, editorBeatsPerBar);
-        const visible = pending?.after ?? notes;
-        const maxEnd = visible.reduce((max, note) => Math.max(max, note.endSec), 0);
-        return Math.max(lengthSec, maxEnd) + barSec;
-    }, [editorBpm, editorBeatsPerBar, lengthSec, notes, pending]);
-
-    /**
-     * MIDI 自己的网格 / 吸附划分。
-     *
-     * 【为什么读 midiSettings 而不是 session.grid】时间轴的网格服务于 clip 边界，
-     * MIDI 的网格服务于音符起止：常用划分不同，共用一个开关会让“为了把音符对到
-     * 1/16 而改整个工程”成为唯一路径（见 features/midiEditor/settings.ts）。
-     * `followArrangeGrid` 是唯一的例外，且必须由用户显式打开。
-     */
-    const grid: GridSize = midiSettings.followArrangeGrid
-        ? timelineSnap.snapSpacing
-        : midiSettings.grid;
-    const snapEnabled = midiSettings.snapEnabled;
-    const showGhosts = midiSettings.showGhosts;
-    const gridSec = React.useMemo(() => gridSecFor(editorBpm, grid), [editorBpm, grid]);
-    const minLengthSec = React.useMemo(() => minNoteLengthSec(gridSec), [gridSec]);
-    /**
-     * 新音符的默认长度（秒）。
-     *
-     * 【为什么用同一个 `gridSecFor`】默认长度与网格是**同一种量**（音乐时值的划分），
-     * 换算必须走同一个函数 —— 各写一份 BPM 换算，在 6/8 或变速工程里就会分叉。
-     */
-    const noteLengthSec = React.useMemo(
-        () => gridSecFor(editorBpm, midiSettings.noteLength),
-        [editorBpm, midiSettings.noteLength],
-    );
-
-    /** 工程音阶（与参数编辑器**同一份**状态：自定义音阶优先，否则基础音阶）。 */
-    const projectScale = React.useMemo<ScaleLike | undefined>(
-        () =>
-            project.useCustomScale && project.customScale
-                ? project.customScale.notes
-                : project.baseScale,
-        [project],
-    );
-    /** 当前要画的音级集合（空 = 不高亮）。 */
-    const scaleNotes = React.useMemo<readonly number[]>(() => {
-        if (scaleHighlightMode !== "always") return [];
-        const scale = effectiveScaleAtSec(editorTempoMap, 0, projectScale);
-        return scale ? resolveScaleNotes(scale) : [];
-    }, [editorTempoMap, projectScale, scaleHighlightMode]);
-    /** 音阶吸附：±1 半音内才修正（大跳不吸，避免"画到别的八度"）。 */
-    const snapPitchToScale = React.useCallback(
-        (pitch: number): number => {
-            if (!midiSettings.scaleSnap) return pitch;
-            const scale = effectiveScaleAtSec(editorTempoMap, 0, projectScale);
-            if (!scale) return pitch;
-            const candidate = snapToScale(pitch, scale);
-            return Math.abs(candidate - pitch) <= 1 ? candidate : pitch;
-        },
-        [editorTempoMap, midiSettings.scaleSnap, projectScale],
-    );
+    const derived = useMidiEditorDerived({
+        snapshot,
+        notes,
+        pending,
+        bpm,
+        beatsPerBar,
+        tempoMap,
+        midiSettings,
+        timelineSnap,
+        project,
+        scaleHighlightMode,
+        primaryTimeUnit,
+        secondaryTimeUnit,
+        keybindings,
+        isDark,
+        tVars,
+    });
+    const {
+        lengthSec,
+        editorBpm,
+        editorBeatsPerBar,
+        editorTempoMap,
+        contentLengthSec,
+        grid,
+        snapEnabled,
+        showGhosts,
+        gridSec,
+        minLengthSec,
+        noteLengthSec,
+        scaleNotes,
+        snapPitchToScale,
+        colors,
+        timeContext,
+        readoutPosition,
+        readoutDuration,
+        snapModifierHint,
+        shortcutLabels,
+    } = derived;
     snapPitchRef.current = snapPitchToScale;
 
     const cachedSession = React.useMemo(() => readMidiSession(bindingKey), [bindingKey]);
@@ -565,17 +512,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const { playheadSecRef, seekToSource, locateClipStart, seekClipEdge, onRulerPointerDown } =
         transport;
 
-    const colors = React.useMemo(() => resolveMidiEditorColors(isDark), [isDark]);
-    const timeContext = React.useMemo<TimeFormatContext>(
-        () => ({
-            bpm: editorBpm,
-            beatsPerBar: editorBeatsPerBar,
-            grid,
-            tempoMap: editorTempoMap,
-        }),
-        [editorBpm, editorBeatsPerBar, editorTempoMap, grid],
-    );
-
     /*
      * 读数层（四类读数、一个开关）。见 `useMidiReadout` 的头注。
      *
@@ -586,12 +522,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         enabled: showParamValuePopup,
         getContainerRect: () => rootRef.current?.getBoundingClientRect() ?? null,
     });
-    /** 绝对位置：项目当前主时间单位（与标尺、光标读数、片段提示**同一个**函数）。 */
-    const readoutPosition = React.useCallback(
-        (sec: number) =>
-            formatCursorTime(primaryTimeUnit, secondaryTimeUnit, sec, timeContext).primaryLabel,
-        [primaryTimeUnit, secondaryTimeUnit, timeContext],
-    );
     /**
      * 控制器行画的就是这一份（弯音 / 某一个 CC 号的事件表）。
      *
@@ -647,11 +577,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const expressionRoundTrip = snapshot?.expressionRoundTrip ?? "full";
     const laneReadonly = midiSettings.lane === "expression" && expressionRoundTrip !== "full";
     const laneReadonlyReason = laneReadonly ? t("midi_lane_roundtrip_partial") : null;
-    /** 相对时长 / 增量：零基点的时长格式化（淡化长度浮标用的是同一个）。 */
-    const readoutDuration = React.useCallback(
-        (sec: number) => formatDurationUnit(primaryTimeUnit, sec, timeContext),
-        [primaryTimeUnit, timeContext],
-    );
 
     /*
      * 视口变化（滚动 / 缩放 / 手势请求的帧）都要重绘画布。
@@ -748,69 +673,15 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const { clearHover, showNoteHoverAt, clearHoverKeepPointer } = hover;
 
     // ── 鬼影 ────────────────────────────────────────────────────────
-    /**
-     * 鬼影的**内容键**：`takeId:contentHash` 拼成的字符串。
-     *
-     * 【为什么必须是字符串】此前依赖的是 `clip.takes` 这个**数组身份**。时间线每 250ms
-     * 刷新一次，数组每次都是新的 ⇒ 只要有别的 take，这个 effect 每帧都重发 N 次
-     * `getMidiTake`。内容没变就不该重读；而"内容有没有变"只有一个稳定判据：哈希。
+    /*
+     * 同片段其他 take 的音符（最底下一层，只作参考）。见 `useMidiGhostNotes` 头注。
      */
-    const ghostKey = React.useMemo(
-        () =>
-            (clip?.takes ?? [])
-                .filter((entry) => entry.id !== takeId)
-                .map((entry) => entry.id + ":" + (entry.midiTakeContentHash ?? ""))
-                .join(","),
-        [clip?.takes, takeId],
-    );
-
-    React.useEffect(() => {
-        if (!showGhosts || !clipId || ghostKey === "") {
-            setGhostNotes([]);
-            return;
-        }
-        let cancelled = false;
-        void (async () => {
-            const collected: MidiNote[] = [];
-            // 逐个 take **串行**读：一次打出八条 IPC 会让主线程上的编辑回包排在它们后面。
-            for (const id of ghostKey.split(",").map((part) => part.split(":")[0]!)) {
-                try {
-                    const result = await paramsApi.getMidiTake(clipId, id);
-                    if (cancelled) return;
-                    if (result?.ok && result.snapshot) {
-                        collected.push(...normalizeMidiTakeSnapshot(result.snapshot).data.notes);
-                    }
-                } catch {
-                    // 某个 take 读不到就少画一层：鬼影是参考，不是数据源。
-                }
-            }
-            if (!cancelled) setGhostNotes(collected);
-        })();
-        return () => {
-            cancelled = true;
-        };
-    }, [clipId, ghostKey, showGhosts]);
-
-    // ── 快捷键列 ────────────────────────────────────────────────────
-    /**
-     * 吸附修饰键的**可发现性**提示（不写死 "Shift"：键位由用户配置）。
-     * 空串 = 没有绑定，不显示。
-     */
-    const snapModifierHint = React.useMemo(() => {
-        const bindings = keybindings["modifier.noteNoSnap"];
-        const text = bindings && bindings.length > 0 ? formatKeybinding(bindings[0]!, "") : "";
-        return text ? tVars("midi_snap_modifier_hint", { key: text }) : "";
-    }, [keybindings, tVars]);
-    const shortcutLabels = React.useMemo<MidiMenuShortcuts>(() => {
-        const labels: MidiMenuShortcuts = {};
-        for (const [command, actionId] of Object.entries(MIDI_COMMAND_ACTION_IDS)) {
-            const bindings = keybindings[actionId as keyof typeof keybindings];
-            if (!bindings || bindings.length === 0) continue;
-            const text = formatKeybinding(bindings[0]!, "");
-            if (text) labels[command as MidiEditCommand] = text;
-        }
-        return labels;
-    }, [keybindings]);
+    const ghostNotes = useMidiGhostNotes({
+        clipId,
+        takeId,
+        takes: clip?.takes ?? [],
+        enabled: showGhosts,
+    });
 
     // ── 菜单 ────────────────────────────────────────────────────────
     /*
