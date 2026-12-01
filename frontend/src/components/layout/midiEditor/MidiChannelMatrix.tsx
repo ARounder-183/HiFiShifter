@@ -12,7 +12,10 @@
 
 import { AppButton } from "../../../ui";
 import type { MessageKey } from "../../../i18n/messages";
-import { midiChannelPaint, type MidiChannelTheme } from "./midiChannelColors";
+import {
+    midiChannelPaint,
+    type MidiChannelTheme,
+} from "../../../features/midiEditor/channelIdentity";
 import {
     MIDI_CHANNEL_INDICES,
     midiChannelBit,

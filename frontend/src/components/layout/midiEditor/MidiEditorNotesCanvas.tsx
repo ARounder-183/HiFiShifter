@@ -42,7 +42,10 @@ import { noteName } from "../../../features/midiEditor/types";
 import { CANVAS_TEXT_SIZE_PX, canvasFont, ellipsizeCanvasText } from "../shared/canvasText";
 import type { MidiNote } from "../../../features/midiEditor/types";
 import type { MidiEditorColors } from "./midiEditorColors";
-import type { MidiChannelPaint } from "./midiChannelColors";
+import {
+    isChannelAudible,
+    type MidiChannelPaint,
+} from "../../../features/midiEditor/channelIdentity";
 import type { MidiSnapGuide } from "./midiSnapLatch";
 import {
     noteRect,
@@ -133,13 +136,6 @@ const BEYOND_ITEM_ALPHA = 0.45;
 
 /** 越界音符斜线间距（CSS px）：比静音更稀，避免两套 hatch 混淆。 */
 const BEYOND_ITEM_HATCH_STEP_PX = 10;
-
-/** 不可听通道的判定（掩码为 0xFFFF 时全部可听）。 */
-function channelAudible(mask: number, channel: number): boolean {
-    if (!Number.isFinite(mask)) return true;
-    if (mask === 0xffff) return true;
-    return (mask & (1 << (Math.round(channel) & 15))) !== 0;
-}
 
 export function MidiEditorNotesCanvas({
     data,
@@ -262,7 +258,7 @@ export function MidiEditorNotesCanvas({
             if (box.top > height || box.top + box.height < 0) return;
             const selected = selectedIndices.has(index);
             const hovered = index === hoverIndex;
-            const audible = channelAudible(d.audibleChannels, note.channel);
+            const audible = isChannelAudible(d.audibleChannels, note.channel);
             const spec = d.channelPaint(note.channel);
             const beyond = note.endSec > itemEndSec + 1e-6 || note.startSec < -1e-6;
             // 不可听（试听通道过滤）与越界都是"整体降透明"，两者相乘。

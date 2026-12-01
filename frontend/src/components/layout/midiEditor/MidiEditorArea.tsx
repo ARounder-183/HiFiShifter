@@ -44,7 +44,7 @@ import { MIDI_LANE_HEIGHT } from "../../../features/midiEditor/settings";
 import { MidiPlayheadOverlay, type MidiPlayheadCanvasHandle } from "./MidiPlayheadOverlay";
 import { MidiPlayheadDriver } from "./MidiPlayheadDriver";
 import type { MidiEditorModel } from "./useMidiEditorModel";
-import { midiChannelPaint } from "./midiChannelColors";
+import { midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
 
 export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
     const {

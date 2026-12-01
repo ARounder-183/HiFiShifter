@@ -21,7 +21,7 @@ import { toBackendNote, type MidiEditOp, type MidiNote } from "../../../features
 import { midiChannelOptions } from "../../../features/midiEditor/channels";
 import { applyMidiOpsLocally } from "./midiEditorState";
 import { handlesOfIndices, indicesOfHandles } from "./midiNoteIdentity";
-import { midiChannelPaint } from "./midiChannelColors";
+import { midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
 import type { MidiEditorModel } from "./useMidiEditorModel";
 
 interface Draft {

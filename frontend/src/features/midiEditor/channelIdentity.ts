@@ -1,12 +1,17 @@
 /**
- * 通道身份色：**16 个通道各自一枚**，两套主题同色相。
+ * 通道身份：**16 个通道各有一枚颜色**，以及"这一位能不能听"的唯一判定。
  *
- * # 为什么通道必须有颜色
+ * # 为什么在 features 层
  *
- * 多通道 take（鼓组、分轨、GM 文件）里，"这一枚是哪个通道"是最基本的阅读前提。
- * 旧实现把通道信息压成音符左缘 2px 的竖条，而且只在宽度 ≥ 4px 时才画 —— 在 12px
- * 行高、常见 16 分音符宽度（pps=64 时约 8px）下，用户看到的是一条彩边加一整块蓝，
- * 根本读不出通道。
+ * 同一枚音符会同时出现在四处：MIDI 编辑器卷帘、时间轴 Clip 预览、参数编辑器的
+ * 只读 MIDI 层、以及通道矩阵 / 菜单 / 检查器的色块。它们此前各有一份"通道颜色"：
+ *
+ * 1. 时间轴用 8 项硬编码色相，再按黑白键改明度；
+ * 2. 参数编辑器用旧的 16 色 hex 板；
+ * 3. 编辑器用第三套 16 色板。
+ *
+ * 三份真值的必然结果是"同一个通道，三个面板三种颜色"。现在只有这一份：纯模块、
+ * 不依赖 React / DOM，任何表面（画布、按钮、菜单）都从这里取色。
  *
  * # 为什么是"均匀色相"
  *
@@ -43,11 +48,11 @@ export interface MidiChannelPaint {
 /** 主题。 */
 export type MidiChannelTheme = "dark" | "light";
 
-/** 通道数（与 MIDI_CHANNEL_PALETTE_SIZE 同一个数字，见 midiEditorColors）。 */
-const CHANNEL_COUNT = 16;
+/** 通道数（MIDI 1.0 的 16 个通道）。 */
+export const MIDI_CHANNEL_COUNT = 16;
 
 /** 相邻通道的色相间距。 */
-const HUE_STEP_DEG = 360 / CHANNEL_COUNT;
+const HUE_STEP_DEG = 360 / MIDI_CHANNEL_COUNT;
 
 /** 每个填充与文字色必须达到的对比度（WCAG AA，正文）。 */
 const MIN_CONTRAST = 4.5;
@@ -165,7 +170,7 @@ function buildPalette(theme: MidiChannelTheme): readonly MidiChannelPaint[] {
     const spec = THEME_SPEC[theme];
     const darken = theme === "light";
     const palette: MidiChannelPaint[] = [];
-    for (let channel = 0; channel < CHANNEL_COUNT; channel += 1) {
+    for (let channel = 0; channel < MIDI_CHANNEL_COUNT; channel += 1) {
         const hue = channel * HUE_STEP_DEG;
         const lightness = accessibleLightness(
             hue,
@@ -184,12 +189,21 @@ function buildPalette(theme: MidiChannelTheme): readonly MidiChannelPaint[] {
             Math.max(0, lightness + spec.borderDelta),
         );
         palette.push({
-            fill: `rgb(${r}, ${g}, ${b})`,
-            selectedFill: `rgb(${sr}, ${sg}, ${sb})`,
-            border: `rgba(${br}, ${bg}, ${bb}, 0.9)`,
+            fill: "rgb(" + r + ", " + g + ", " + b + ")",
+            selectedFill: "rgb(" + sr + ", " + sg + ", " + sb + ")",
+            border: "rgba(" + br + ", " + bg + ", " + bb + ", 0.9)",
             selectedBorder: spec.selectedBorder,
-            text: `rgba(${spec.text[0]}, ${spec.text[1]}, ${spec.text[2]}, ${spec.textAlpha})`,
-            chip: `rgb(${r}, ${g}, ${b})`,
+            text:
+                "rgba(" +
+                spec.text[0] +
+                ", " +
+                spec.text[1] +
+                ", " +
+                spec.text[2] +
+                ", " +
+                spec.textAlpha +
+                ")",
+            chip: "rgb(" + r + ", " + g + ", " + b + ")",
         });
     }
     return palette;
@@ -201,11 +215,43 @@ export const MIDI_CHANNEL_PAINT_DARK: readonly MidiChannelPaint[] = buildPalette
 /** 浅色主题的 16 通道身份色（同色相，压暗）。 */
 export const MIDI_CHANNEL_PAINT_LIGHT: readonly MidiChannelPaint[] = buildPalette("light");
 
-/** 取某个通道的身份色（越界回绕，与 resolveMidiChannelColor 同语义）。 */
+/** 把任意通道号折进 0..15（NaN / 负值 / 越界都能落地）。 */
+function normalizeChannel(channel: number): number {
+    const rounded = Math.round(Number.isFinite(channel) ? channel : 0);
+    return ((rounded % MIDI_CHANNEL_COUNT) + MIDI_CHANNEL_COUNT) % MIDI_CHANNEL_COUNT;
+}
+
+/** 取某个通道的身份色（越界回绕）。 */
 export function midiChannelPaint(channel: number, theme: MidiChannelTheme): MidiChannelPaint {
     const palette = theme === "dark" ? MIDI_CHANNEL_PAINT_DARK : MIDI_CHANNEL_PAINT_LIGHT;
-    const index =
-        ((Math.round(Number.isFinite(channel) ? channel : 0) % CHANNEL_COUNT) + CHANNEL_COUNT) %
-        CHANNEL_COUNT;
-    return palette[index]!;
+    return palette[normalizeChannel(channel)]!;
+}
+
+/**
+ * 静音音符 / 整条片段静音时的**中性**填充。
+ *
+ * 【为什么不属于任何通道】静音不是身份，是状态：一枚静音的第 7 通道音符仍然
+ * 是"通道 7 的那一枚"，但"它现在不发声"这件事必须比通道身份更先被读到。
+ * 用中性灰是 DAW 的通行做法；再叠 hatch 表达"被关掉"。
+ */
+const MUTED_FILL: Record<MidiChannelTheme, string> = {
+    dark: "rgb(148, 163, 184)",
+    light: "rgb(100, 116, 139)",
+};
+
+/** 取当前主题的静音填充色。 */
+export function midiChannelMutedFill(theme: MidiChannelTheme): string {
+    return MUTED_FILL[theme];
+}
+
+/**
+ * 通道掩码判定：bit i 置位 = 通道 i **可听**。
+ *
+ * - `0xffff` / 非有限值 = 全部可听（"从来没设过掩码"与"全选"在语义上相同）；
+ * - 通道号越界按 0..15 回绕，与 `midiChannelPaint` 同一套归一化。
+ */
+export function isChannelAudible(mask: number, channel: number): boolean {
+    if (!Number.isFinite(mask)) return true;
+    if (mask === 0xffff) return true;
+    return (mask & (1 << normalizeChannel(channel))) !== 0;
 }

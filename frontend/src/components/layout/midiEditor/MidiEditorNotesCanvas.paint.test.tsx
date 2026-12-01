@@ -21,7 +21,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { MidiEditorNotesCanvas } from "./MidiEditorNotesCanvas";
 import { resolveMidiEditorColors } from "./midiEditorColors";
-import { midiChannelPaint } from "./midiChannelColors";
+import { midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
 
 /** 通道 0（测试里所有音符都是它）的选中填充 —— 身份色接管了"选中"这一层。 */
 const SELECTED_FILL = midiChannelPaint(0, "dark").selectedFill;

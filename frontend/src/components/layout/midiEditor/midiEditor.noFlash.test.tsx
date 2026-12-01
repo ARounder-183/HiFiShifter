@@ -16,7 +16,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { MidiEditorNotesCanvas } from "./MidiEditorNotesCanvas";
 import { resolveMidiEditorColors } from "./midiEditorColors";
-import { midiChannelPaint } from "./midiChannelColors";
+import { midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
 import type { MidiNote } from "../../../features/midiEditor/types";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

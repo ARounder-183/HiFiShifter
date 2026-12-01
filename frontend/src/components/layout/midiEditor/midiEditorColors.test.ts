@@ -1,25 +1,23 @@
 /**
- * MIDI 编辑器配色表的单测。
+ * MIDI 编辑器 chrome 配色的单测。
  *
  * 钉住三件事：
- * 1. **通道身份色两两可分**（16 色，色相均匀分布 ⇒ 最小 ΔE 约 12.6）；
- * 2. **音符底色与卷帘底色的对比度达标**（浅色主题曾经因为沿用深色 hex 而不可读）；
- * 3. **播放头颜色与标尺同源**（必须是 `--qt-playhead` 变量，不能是字面色值）。
+ * 1. **每个通道的身份填充与卷帘底色都够对比**（浅色主题曾经因为沿用深色 hex 而不可读）；
+ * 2. **播放头颜色与标尺同源**（必须是 `--qt-playhead` 变量，不能是字面色值）；
+ * 3. **调色板真的被画布使用**（源码门禁：三处表面必须取同一份通道身份板）。
+ *
+ * 通道色自身的 ΔE / 文字对比度 / 同色相由 `features/midiEditor/channelIdentity.test.ts`
+ * 负责 —— 那是纯模块的不变量，与"编辑器 chrome"无关。
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import {
-    MIDI_CHANNEL_COLORS_DARK,
-    MIDI_CHANNEL_COLORS_LIGHT,
-    MIDI_CHANNEL_PALETTE_SIZE,
-    resolveMidiChannelColor,
-    resolveMidiEditorColors,
-} from "./midiEditorColors";
+import { resolveMidiEditorColors } from "./midiEditorColors";
 import { PLAYHEAD_COLOR_TOKEN } from "../pianoRoll/colors";
 import { getBuiltinThemeColors } from "../../../theme/defaultThemes";
+import { MIDI_CHANNEL_COUNT, midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
 
 function parseHex(hex: string): [number, number, number] {
     const value = hex.replace("#", "");
@@ -34,7 +32,7 @@ function parseCssColor(css: string): [number, number, number, number] {
     const match = /rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/.exec(
         css,
     );
-    if (!match) throw new Error(`不是可解析的颜色：${css}`);
+    if (!match) throw new Error("不是可解析的颜色：" + css);
     return [
         Number(match[1]),
         Number(match[2]),
@@ -72,111 +70,49 @@ function contrastRatio(a: readonly number[], b: readonly number[]): number {
     return (high + 0.05) / (low + 0.05);
 }
 
-function toLab(rgb: readonly number[]): [number, number, number] {
-    const f = (value: number) => {
-        const v = value / 255;
-        return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
-    };
-    const r = f(rgb[0]);
-    const g = f(rgb[1]);
-    const b = f(rgb[2]);
-    const x = (r * 0.4124 + g * 0.3576 + b * 0.1805) / 0.95047;
-    const y = r * 0.2126 + g * 0.7152 + b * 0.0722;
-    const z = (r * 0.0193 + g * 0.1192 + b * 0.9505) / 1.08883;
-    const cube = (t: number) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
-    const fx = cube(x);
-    const fy = cube(y);
-    const fz = cube(z);
-    return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
-}
-
-function deltaE(a: readonly number[], b: readonly number[]): number {
-    return Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!);
-}
-
-/** 通道身份色的两两 ΔE 下限（16 色均匀色相下的实测下限约 12.6）。 */
-const MIN_CHANNEL_DELTA_E = 11;
-
-describe("通道身份调色板", () => {
-    for (const [label, palette] of [
-        ["深色主题", MIDI_CHANNEL_COLORS_DARK],
-        ["浅色主题", MIDI_CHANNEL_COLORS_LIGHT],
-    ] as const) {
-        it(`${label}：16 色两两 ΔE ≥ ${MIN_CHANNEL_DELTA_E}`, () => {
-            expect(palette).toHaveLength(MIDI_CHANNEL_PALETTE_SIZE);
-            const labs = palette.map((css) => toLab(parseCssColor(css)));
-            const tooClose: string[] = [];
-            for (let i = 0; i < labs.length; i += 1) {
-                for (let j = i + 1; j < labs.length; j += 1) {
-                    const distance = deltaE(labs[i]!, labs[j]!);
-                    if (distance < MIN_CHANNEL_DELTA_E) {
-                        tooClose.push(`${palette[i]} ↔ ${palette[j]} = ${distance.toFixed(1)}`);
-                    }
-                }
-            }
-            expect(tooClose).toEqual([]);
-        });
-    }
-
-    it("两套主题同色相、只差明度（切主题不重新洗牌）", () => {
-        const hue = (rgb: readonly number[]) => {
-            const [r, g, b] = rgb;
-            const max = Math.max(r!, g!, b!);
-            const min = Math.min(r!, g!, b!);
-            if (max === min) return 0;
-            const d = max - min;
-            let h: number;
-            if (max === r) h = ((g! - b!) / d) % 6;
-            else if (max === g) h = (b! - r!) / d + 2;
-            else h = (r! - g!) / d + 4;
-            return (((h * 60) % 360) + 360) % 360;
-        };
-        MIDI_CHANNEL_COLORS_DARK.forEach((css, index) => {
-            const darkHue = hue(parseCssColor(css));
-            const lightHue = hue(parseCssColor(MIDI_CHANNEL_COLORS_LIGHT[index]!));
-            const diff = Math.abs(darkHue - lightHue);
-            expect(Math.min(diff, 360 - diff)).toBeLessThanOrEqual(6);
-        });
-    });
-
-    it("越界索引自动回绕，alpha 恒为 1", () => {
-        expect(resolveMidiChannelColor(0, true)).toBe(MIDI_CHANNEL_COLORS_DARK[0]);
-        expect(resolveMidiChannelColor(16, true)).toBe(MIDI_CHANNEL_COLORS_DARK[0]);
-        expect(resolveMidiChannelColor(-1, true)).toBe(
-            MIDI_CHANNEL_COLORS_DARK[MIDI_CHANNEL_PALETTE_SIZE - 1],
-        );
-        for (const palette of [MIDI_CHANNEL_COLORS_DARK, MIDI_CHANNEL_COLORS_LIGHT]) {
-            for (const css of palette) expect(parseCssColor(css)[3]).toBe(1);
-        }
-    });
-});
-
 describe("音符与卷帘底色的对比度", () => {
     for (const isDark of [false, true]) {
-        it(`isDark=${isDark}：默认与选中音符都 ≥ 4.5:1`, () => {
-            const colors = resolveMidiEditorColors(isDark);
+        /*
+         * 阈值是 **3:1**，不是 4.5:1。
+         *
+         * 音符块是**非文本图形**（WCAG 1.4.11 的口径是 3:1）；4.5:1 是正文文字的
+         * 门槛，而文字与填充之间的 4.5:1 由 `channelIdentity.test.ts` 单独钉住。
+         * 若在这里也要求 4.5:1，浅色主题只能把 16 个色相全部压到近黑 —— 通道之间
+         * 就再也分不出来了（那正是"颜色身份"要解决的问题）。
+         */
+        it(`isDark=${isDark}：16 个通道的填充与选中填充都 ≥ 3:1`, () => {
             const background = parseHex(
                 getBuiltinThemeColors(isDark ? "dark" : "light")["qt-graph-bg"],
             );
-            for (const css of [colors.noteFill, colors.noteSelectedFill]) {
-                const fill = composite(parseCssColor(css), background);
-                expect(contrastRatio(fill, background), css).toBeGreaterThanOrEqual(4.5);
+            const theme = isDark ? "dark" : "light";
+            for (let channel = 0; channel < MIDI_CHANNEL_COUNT; channel += 1) {
+                const paint = midiChannelPaint(channel, theme);
+                for (const css of [paint.fill, paint.selectedFill]) {
+                    const fill = composite(parseCssColor(css), background);
+                    expect(contrastRatio(fill, background), css).toBeGreaterThanOrEqual(3);
+                }
             }
         });
     }
 
-    it("静音音符与底色仍可区分（≥ 1.6:1，且明显弱于默认音符）", () => {
+    it("静音音符与底色仍可区分（≥ 1.6:1，且明显弱于任何通道填充）", () => {
         for (const isDark of [false, true]) {
             const colors = resolveMidiEditorColors(isDark);
+            const theme = isDark ? "dark" : "light";
             const background = parseHex(
                 getBuiltinThemeColors(isDark ? "dark" : "light")["qt-graph-bg"],
             );
             const muted = composite(parseCssColor(colors.noteMutedFill), background);
-            const normal = composite(parseCssColor(colors.noteFill), background);
             expect(contrastRatio(muted, background)).toBeGreaterThanOrEqual(1.6);
-            expect(contrastRatio(muted, background)).toBeLessThan(
-                contrastRatio(normal, background),
-            );
+            for (let channel = 0; channel < MIDI_CHANNEL_COUNT; channel += 1) {
+                const normal = composite(
+                    parseCssColor(midiChannelPaint(channel, theme).fill),
+                    background,
+                );
+                expect(contrastRatio(muted, background)).toBeLessThan(
+                    contrastRatio(normal, background),
+                );
+            }
         }
     });
 });
@@ -231,7 +167,7 @@ describe("与标尺同源", () => {
             for (const [key, value] of Object.entries(colors)) {
                 if (key === "playheadLine") continue;
                 if (typeof value !== "string") continue;
-                expect(value, `${key} 必须是 rgba() 写法`).toMatch(/^rgba\(/);
+                expect(value, key + " 必须是 rgba() 写法").toMatch(/^rgba\(/);
             }
         }
     });
@@ -248,12 +184,12 @@ describe("与标尺同源", () => {
 });
 
 /*
- * ★ 源码门禁：调色板必须真的被**画布**使用。
+ * ★ 源码门禁：通道身份色板必须真的被**三处表面**使用，且旧的三套真值已删除。
  *
  * 这一层此前只有"颜色值本身"的断言（ΔE / 对比度），于是出现过"调色板做得很讲究、
- * 画布却在用 noteBorder 当条纹色"—— 16 个通道在界面上完全一样，而所有单测都是绿的。
+ * 时间轴却在用另一份 8 色相数组"—— 用户在同一枚音符上看到三种颜色，而所有单测都是绿的。
  */
-describe("调色板被画布使用", () => {
+describe("调色板被所有表面使用", () => {
     const MIDI_DIR = join("src", "components", "layout", "midiEditor");
 
     it("音符画布的**填充**读通道身份色（不是突出色 + 2px 条纹）", () => {
@@ -277,14 +213,28 @@ describe("调色板被画布使用", () => {
             join("src", "components", "layout", "pianoRoll", "MidiNoteOverlay.tsx"),
             "utf8",
         );
-        expect(overlay).toContain("resolveMidiChannelColor");
-        // 旧的 16 个硬编码 hex 已删除，任何地方都不该再引用。
-        expect(overlay).not.toContain("channelColor(");
+        expect(overlay).toContain("midiChannelPaint");
+        // 旧色板（resolveMidiChannelColor）已彻底删除，任何地方都不该再引用。
+        expect(overlay).not.toContain("resolveMidiChannelColor");
+    });
+
+    it("时间轴 MIDI 预览用同一份调色板，且不再有 8 色相数组", () => {
+        const renderer = readFileSync(
+            join("src", "components", "layout", "timeline", "runtime", "timelineCanvasRenderer.ts"),
+            "utf8",
+        );
+        expect(renderer).toContain("midiChannelPaint(note.channel, theme)");
+        expect(renderer).not.toContain("channelHues");
+        expect(renderer).not.toContain("blackKeys.has(Math.round(note.note)");
     });
 
     it("旧的硬编码色板与 velocityAlpha 已彻底删除", () => {
         const types = readFileSync(join("src", "features", "midiEditor", "types.ts"), "utf8");
         expect(types).not.toContain("export const MIDI_NOTE_COLORS");
         expect(types).not.toContain("export function velocityAlpha");
+        const colors = readFileSync(join(MIDI_DIR, "midiEditorColors.ts"), "utf8");
+        expect(colors).not.toContain("MIDI_CHANNEL_COLORS_DARK");
+        expect(colors).not.toContain("MIDI_CHANNEL_COLORS_LIGHT");
+        expect(colors).not.toContain("resolveMidiChannelColor");
     });
 });

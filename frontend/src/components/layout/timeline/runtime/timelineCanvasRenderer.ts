@@ -44,6 +44,10 @@ import {
     isClipHeaderControlVisible,
     resolveClipHeaderLayout,
 } from "../kernel/interaction/clipHeaderLayout.js";
+import {
+    midiChannelMutedFill,
+    midiChannelPaint,
+} from "../../../../features/midiEditor/channelIdentity.js";
 
 /**
  * GL 实例数据的模块级复用缓冲。
@@ -1445,10 +1449,19 @@ export function drawTimelineCanvas(
 
     // ── MIDI Take 的复调音符块 ────────────────────────────────────────
     if (midiTakeNotes.length > 0) {
-        // 通道色相保持可区分，但饱和度/明度收敛到与 clip 色块同一视觉层，
-        // 不再用高饱和纯色把时间轴变成玩具钢琴。
-        const channelHues = [205, 158, 42, 330, 264, 190, 24, 132];
-        const blackKeys = new Set([1, 3, 6, 8, 10]);
+        /*
+         * 【颜色只表达身份，音高只由 y 表达】此前这里用 8 项硬编码色相，再按
+         * 黑白键把明度改成 46/60 —— 于是第 9–16 通道回绕到前 8 个，而同一个
+         * 通道在 MIDI 编辑器里又是另一个颜色。现在填充色来自**唯一**的通道身份板
+         * （features/midiEditor/channelIdentity），与卷帘、参数编辑器 overlay、
+         * 通道矩阵逐色相同。
+         *
+         * 【不再用力度改 alpha】力度已经在编辑器的力度行里表达；时间轴预览的
+         * 职责是"这里有哪些音符、分别是哪个通道"。
+         */
+        const midiDpr = window.devicePixelRatio || 1;
+        const theme = darkMode ? "dark" : "light";
+        const mutedFill = midiChannelMutedFill(theme);
         ctx.save();
         for (const block of midiTakeNotes) {
             ctx.save();
@@ -1456,17 +1469,9 @@ export function drawTimelineCanvas(
             ctx.rect(block.clip.left, block.clip.top, block.clip.width, block.clip.height);
             ctx.clip();
             for (const note of block.notes) {
-                const velocity = Math.max(0, Math.min(127, note.velocity)) / 127;
-                const alpha = (block.muted ? 0.28 : 0.9) * (0.38 + 0.62 * velocity);
-                if (note.muted) {
-                    ctx.globalAlpha = alpha * 0.55;
-                    ctx.fillStyle = "rgb(148, 163, 184)";
-                } else {
-                    const hue = channelHues[Math.abs(note.channel) % channelHues.length]!;
-                    const lightness = blackKeys.has(Math.round(note.note) % 12) ? 46 : 60;
-                    ctx.globalAlpha = alpha;
-                    ctx.fillStyle = "hsl(" + hue + ", 58%, " + lightness + "%)";
-                }
+                const paint = midiChannelPaint(note.channel, theme);
+                ctx.globalAlpha = block.muted ? 0.28 : 1;
+                ctx.fillStyle = note.muted ? mutedFill : paint.fill;
                 const x = block.clip.left + note.x;
                 const y = block.clip.top + note.y;
                 const w = Math.max(1, note.widthPx);
@@ -1479,12 +1484,15 @@ export function drawTimelineCanvas(
                 ctx.beginPath();
                 ctx.roundRect(x, y, w, h, radius);
                 ctx.fill();
-                if (w > 4) {
-                    // 顶部 1px 高光给音符一点“实体感”，比纯色小方块更接近
-                    // 钢琴卷帘的 note 视觉，同时不增加描边负担。
-                    ctx.globalAlpha = alpha * 0.32;
-                    ctx.fillStyle = "rgba(255, 255, 255, 0.9)";
-                    ctx.fillRect(x + 0.8, y + 0.6, Math.max(0, w - 1.6), 0.8);
+                /*
+                 * 描边：只在音符块够高时画 1 **物理**像素的边，保证任意 Clip 体色
+                 * 上都能读出音符轮廓。它不替代、也不改变填充色相。
+                 */
+                if (h >= 3 && !note.muted) {
+                    ctx.globalAlpha = 1;
+                    ctx.strokeStyle = paint.border;
+                    ctx.lineWidth = 1 / midiDpr;
+                    ctx.stroke();
                 }
             }
             ctx.restore();

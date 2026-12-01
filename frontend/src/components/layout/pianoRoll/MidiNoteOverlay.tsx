@@ -3,7 +3,7 @@ import { pianoRollInteractionViewportBus } from "./pianoRollInteractionViewportB
 import { buildMidiNoteOccurrences } from "../timeline/runtime/midiNoteGeometry";
 import { resolveRootTrackId } from "../../../features/session/trackUtils";
 import type { ClipInfo, TrackInfo } from "../../../features/session/sessionTypes";
-import { resolveMidiChannelColor } from "../midiEditor/midiEditorColors";
+import { midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
 import { useAppTheme } from "../../../theme/AppThemeProvider";
 
 interface Props {
@@ -74,7 +74,8 @@ export function MidiNoteOverlay({ clips, tracks, rootTrackId, enabled, focusedCl
                         height: Math.max(2, rowHeight * 0.62),
                         // 与 MIDI 音符编辑器同一个身份调色板：同一枚音符在两个
                         // 面板里必须是同一种颜色，否则用户会以为是两份数据。
-                        background: resolveMidiChannelColor(occurrence.channel, isDark),
+                        background: midiChannelPaint(occurrence.channel, isDark ? "dark" : "light")
+                            .fill,
                         opacity: occurrence.muted ? 0.08 : focused ? 0.22 : 0.15,
                     }}
                 />,

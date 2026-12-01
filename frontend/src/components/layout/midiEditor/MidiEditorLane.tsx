@@ -27,7 +27,7 @@ import { buildMidiLaneMenu } from "./midiLaneMenu";
 import type { MidiEditorModel } from "./useMidiEditorModel";
 import { MidiVelocityLane } from "./MidiVelocityLane";
 import { MidiExpressionLane } from "./MidiExpressionLane";
-import { midiChannelPaint } from "./midiChannelColors";
+import { midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
 
 /**
  * lane 左侧值刻度的三个标签（与 lane 里的三条横线一一对应）。

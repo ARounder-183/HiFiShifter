@@ -11,10 +11,13 @@
 import { describe, expect, it } from "vitest";
 
 import {
+    MIDI_CHANNEL_COUNT,
     MIDI_CHANNEL_PAINT_DARK,
     MIDI_CHANNEL_PAINT_LIGHT,
+    isChannelAudible,
+    midiChannelMutedFill,
     midiChannelPaint,
-} from "./midiChannelColors";
+} from "./channelIdentity";
 
 type Rgb = [number, number, number];
 
@@ -137,5 +140,31 @@ describe("通道身份色板", () => {
         expect(midiChannelPaint(16, "dark")).toBe(MIDI_CHANNEL_PAINT_DARK[0]);
         expect(midiChannelPaint(-1, "dark")).toBe(MIDI_CHANNEL_PAINT_DARK[15]);
         expect(midiChannelPaint(Number.NaN, "light")).toBe(MIDI_CHANNEL_PAINT_LIGHT[0]);
+    });
+});
+
+describe("静音填充与可听判定", () => {
+    it("静音填充两套主题都是中性灰（不属于任何通道色相）", () => {
+        for (const theme of ["dark", "light"] as const) {
+            const fill = parse(midiChannelMutedFill(theme));
+            const max = Math.max(fill[0], fill[1], fill[2]);
+            const min = Math.min(fill[0], fill[1], fill[2]);
+            // 中性 = 三个分量彼此接近（色相不参与表达）。
+            expect(max - min).toBeLessThanOrEqual(60);
+            for (let channel = 0; channel < MIDI_CHANNEL_COUNT; channel += 1) {
+                expect(fill).not.toEqual(parse(midiChannelPaint(channel, theme).fill));
+            }
+        }
+    });
+
+    it("掩码判定：全开 / 全关 / 单通道 / 越界", () => {
+        expect(isChannelAudible(0xffff, 0)).toBe(true);
+        expect(isChannelAudible(0xffff, 15)).toBe(true);
+        expect(isChannelAudible(0, 0)).toBe(false);
+        expect(isChannelAudible(1 << 2, 2)).toBe(true);
+        expect(isChannelAudible(1 << 2, 3)).toBe(false);
+        // 越界按 0..15 回绕，与取色同一套归一化。
+        expect(isChannelAudible(1 << 2, 18)).toBe(true);
+        expect(isChannelAudible(Number.NaN, 5)).toBe(true);
     });
 });
