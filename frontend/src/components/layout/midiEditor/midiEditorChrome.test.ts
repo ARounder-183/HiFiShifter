@@ -266,10 +266,10 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(area).not.toContain('case "ArrowLeft"');
         expect(area).not.toContain('case "ArrowRight"');
         expect(area).not.toContain('case "ArrowUp"');
-        // 无选区时的滚动必须由 nudge 命令自己做。
-        const model = midiSource("useMidiEditorModel.ts");
-        expect(model).toContain("MIDI_ARROW_SCROLL_PX");
-        expect(model).toContain("seekClipEdge");
+        // 无选区时的滚动必须由 nudge 命令自己做（命令层已拆到 useMidiCommands）。
+        const commands = midiSource("useMidiCommands.ts");
+        expect(commands).toContain("MIDI_ARROW_SCROLL_PX");
+        expect(midiSource("useMidiEditorModel.ts")).toContain("seekClipEdge");
     });
 
     it("★ 光标、平移、边缘滚屏、试听都接线了", () => {

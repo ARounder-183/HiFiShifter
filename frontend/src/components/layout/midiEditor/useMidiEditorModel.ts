@@ -39,13 +39,8 @@ import { useAppDispatch, useAppSelector, useAppStore } from "../../../app/hooks"
 import { useI18n } from "../../../i18n/I18nProvider";
 import {
     fetchTimeline,
-    persistUiSettings,
     seekPlayhead,
-    setAutoScrollMode,
-    setMidiEditorSettings,
     setPlayheadSec,
-    setTimelineSnapSettings,
-    toggleAutoScroll as toggleAutoScrollAction,
 } from "../../../features/session/sessionSlice";
 import type { ClipInfo, GridSize } from "../../../features/session/sessionTypes";
 import {
@@ -57,7 +52,6 @@ import {
 import { consumeOnceModifiers } from "../../../features/keybindings/modifierState";
 import { resolveClipContentKind } from "../../../utils/clipContentKind";
 import { paramsApi } from "../../../services/api/params";
-import { coreApi } from "../../../services/api/core";
 import {
     canImportMidiAsClip,
     canReadHostMidi,
@@ -67,31 +61,22 @@ import {
 import { useAppTheme } from "../../../theme/AppThemeProvider";
 import { frontendLog } from "../../../services/frontendLog";
 import {
-    copyNotesRelative,
-    duplicateNotes,
     gridSecFor,
-    joinNotes,
     legatoNotesLocal,
-    nudgeNotes,
-    pasteNotesRelative,
     projectToSource,
     quantizeNotesLocal,
-    splitNotesAt,
     transposeNotesLocal,
     clipSourceWindow,
 } from "../../../features/midiEditor/midiEditorModel";
 import {
     normalizeMidiTakeSnapshot,
     toBackendExpression,
-    toBackendNote,
     type MidiEditOp,
     type MidiExpressionEvent,
     type MidiNote,
     type MidiPreviewSettings,
     type MidiTakeSnapshot,
 } from "../../../features/midiEditor/types";
-import type { MidiEditorSettings } from "../../../features/midiEditor/settings";
-import type { AutoScrollMode } from "../../../utils/autoFollowScroll";
 import { registerDragAbort } from "../../../utils/gestureFocusGuard";
 import { pianoKeySound } from "../../../utils/PianoKeySound";
 import { startPointerGesture, type GestureEndReason } from "../pianoRoll/gestures/pointerGesture";
@@ -120,9 +105,6 @@ import {
     addErasedIndex,
     applyMidiOpsLocally,
     buildOpsForNextNotes,
-    indicesByChannel,
-    indicesByPitch,
-    invertIndices,
     minNoteLengthSec,
     normalizeContentRect,
     planDrawNote,
@@ -130,8 +112,6 @@ import {
     planResizeNotes,
     planVelocity,
     primaryIndexOf,
-    removeOverlaps,
-    reverseNotes,
 } from "./midiEditorState";
 import {
     handleAt,
@@ -140,7 +120,6 @@ import {
     remapHandles,
     type MidiNoteHandle,
 } from "./midiNoteIdentity";
-import type { MidiLaneKind } from "../../../features/midiEditor/settings";
 import {
     buildMidiMenu,
     isMidiEditCommand,
@@ -160,6 +139,7 @@ import {
 } from "./midiExpressionEdit";
 import { expressionLaneValueAtY, hitExpressionPoint } from "./midiExpressionLayout";
 import { midiCursorFor, type MidiCursor } from "./midiCursor";
+import { useMidiCommands } from "./useMidiCommands";
 import { buildTempoMapFromTake, sourceToProject, takeBeatsPerBar } from "./midiTimeMapping";
 import type { MidiWheelBindings } from "./midiWheelMatrix";
 import { maxScrollTopPx, pitchAtY, xToSec, type MidiViewport } from "./midiViewport";
@@ -179,9 +159,6 @@ import { createWriteSequence, displayNotesOf } from "./midiEditorTransaction";
 
 /** 时间轴刷新节流：一次手势的提交只需要刷一次时间轴。 */
 const TIMELINE_REFRESH_INTERVAL_MS = 250;
-
-/** 方向键在**没有选区**时的视图滚动步长（CSS px）。 */
-const MIDI_ARROW_SCROLL_PX = 40;
 
 /** 边缘自动滚屏的满带速度（CSS px / 秒）。与参数编辑器的 420 / 720 同一量级。 */
 const MIDI_EDGE_SCROLL_X_PX_PER_SEC = 1080;
@@ -1317,719 +1294,83 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     }, [clipId, ghostKey, showGhosts]);
 
     // ── 编辑命令 ────────────────────────────────────────────────────
-    const pasteAnchorSec = React.useCallback(() => {
-        if (clip) {
-            const source = projectToSource(clip, playheadSecRef.current);
-            if (source != null) return Math.max(0, source);
-        }
-        const view = readViewport();
-        return Math.max(0, view.scrollLeftPx / view.pxPerSec);
-    }, [clip, readViewport]);
-
-    const insertNotesAt = React.useCallback(
-        async (inserted: readonly MidiNote[]) => {
-            const current = snapshotRef.current;
-            if (inserted.length === 0 || !current) return;
-            const ops: MidiEditOp[] = [
-                { type: "insert_notes", notes: inserted.map(toBackendNote) },
-            ];
-            const end = Math.max(...inserted.map((note) => note.endSec));
-            if (end > current.data.lengthSec + 1e-9) {
-                ops.push({ type: "set_length", lengthSec: end });
-            }
-            const after = applyMidiOpsLocally(pendingRef.current?.after ?? notesRef.current, ops);
-            const keep = new Set<MidiNoteHandle>();
-            if (after) {
-                const from = after.length - inserted.length;
-                for (let index = from; index < after.length; index += 1) {
-                    const handle = handleAt(after, index);
-                    if (handle) keep.add(handle);
-                }
-            }
-            await commitOps(ops, keep);
-        },
-        [commitOps],
-    );
-
-    const deleteSelected = React.useCallback(async () => {
-        const indices = selectedIndices();
-        if (indices.length === 0) return;
-        await commitOps([{ type: "remove_notes", indices }], new Set());
-    }, [commitOps, selectedIndices]);
-
-    const copySelected = React.useCallback(() => {
-        const clipboard = copyNotesRelative(baseNotes(), selectedIndices());
-        if (clipboard.length === 0) return;
-        setNoteClipboard(clipboard);
-        showNotice(t("midi_copied"));
-    }, [baseNotes, selectedIndices, showNotice, t]);
-
-    const cutSelected = React.useCallback(async () => {
-        const indices = selectedIndices();
-        if (indices.length === 0) return;
-        copySelected();
-        await commitOps([{ type: "remove_notes", indices }], new Set());
-    }, [commitOps, copySelected, selectedIndices]);
-
-    const duplicateSelected = React.useCallback(async () => {
-        const indices = selectedIndices();
-        if (indices.length === 0) return;
-        const base = baseNotes();
-        const picked = indices
-            .map((index) => base[index])
-            .filter((note): note is MidiNote => note != null);
-        if (picked.length === 0) return;
-        const span =
-            Math.max(...picked.map((note) => note.endSec)) -
-            Math.min(...picked.map((note) => note.startSec));
-        await insertNotesAt(duplicateNotes(base, indices, span > 1e-6 ? span : gridSec));
-    }, [baseNotes, gridSec, insertNotesAt, selectedIndices]);
-
-    /** 用“改完之后的整份表”提交，并把选区保持在改后的那些音符上。 */
-    const commitNextNotes = React.useCallback(
-        async (next: readonly MidiNote[], indices: readonly number[]) => {
-            const ops = buildOpsForNextNotes(baseNotes(), next);
-            if (ops.length === 0) return;
-            const keep = new Set<MidiNoteHandle>();
-            for (const index of indices) {
-                const handle = handleAt(next, index);
-                if (handle) keep.add(handle);
-            }
-            await commitOps(ops, keep);
-        },
-        [baseNotes, commitOps],
-    );
-
-    const nudgeSelected = React.useCallback(
-        async (deltaSec: number, deltaPitch: number) => {
-            const indices = selectedIndices();
-            if (indices.length === 0) return;
-            const next = nudgeNotes(baseNotes(), indices, deltaSec, deltaPitch);
-            if (!next) {
-                showError(t("midi_transpose_out_of_range"));
-                return;
-            }
-            await commitNextNotes(next, indices);
-        },
-        [baseNotes, commitNextNotes, selectedIndices, showError, t],
-    );
-
-    const changeVelocity = React.useCallback(
-        async (delta: number) => {
-            const indices = selectedIndices();
-            if (indices.length === 0) return;
-            const base = baseNotes();
-            const next = base.map((note, index) =>
-                indices.includes(index)
-                    ? {
-                          ...note,
-                          velocity: Math.max(0, Math.min(127, Math.round(note.velocity + delta))),
-                      }
-                    : note,
-            );
-            await commitNextNotes(next, indices);
-        },
-        [baseNotes, commitNextNotes, selectedIndices],
-    );
-
-    const setVelocityFixed = React.useCallback(
-        async (value: number) => {
-            const indices = selectedIndices();
-            if (indices.length === 0) return;
-            const next = planVelocity({
-                base: baseNotes(),
-                indices,
-                primaryIndex: indices[0]!,
-                value,
-                relative: false,
-            });
-            await commitNextNotes(next, indices);
-        },
-        [baseNotes, commitNextNotes, selectedIndices],
-    );
-
-    const toggleMuteSelected = React.useCallback(async () => {
-        const indices = selectedIndices();
-        if (indices.length === 0) return;
-        const base = baseNotes();
-        const allMuted = indices.every((index) => base[index]?.muted === true);
-        const next = base.map((note, index) =>
-            indices.includes(index) ? { ...note, muted: !allMuted } : note,
-        );
-        await commitNextNotes(next, indices);
-    }, [baseNotes, commitNextNotes, selectedIndices]);
-
-    const splitAtPlayhead = React.useCallback(async () => {
-        const indices = selectedIndices();
-        const current = snapshotRef.current;
-        if (indices.length === 0 || !clip || !current) return;
-        const at = projectToSource(clip, playheadSecRef.current);
-        // 播放头不在本片段内 = 这个命令此刻无意义。菜单里它已经是灰的，
-        // 快捷键走到这里则**静默不动** —— 不弹一句解释，也不遮挡画布。
-        if (at == null) return;
-        const base = baseNotes();
-        const { updates, inserts } = splitNotesAt(base, indices, at);
-        if (updates.length === 0) return;
-        const ops: MidiEditOp[] = [
-            {
-                type: "update_notes",
-                updates: updates.map((entry) => ({
-                    index: entry.index,
-                    note: toBackendNote(entry.note),
-                })),
-            },
-        ];
-        if (inserts.length > 0) {
-            ops.push({ type: "insert_notes", notes: inserts.map(toBackendNote) });
-        }
-        const keep = new Set<MidiNoteHandle>();
-        for (const entry of updates) {
-            const after = applyMidiOpsLocally(base, [
-                {
-                    type: "update_notes",
-                    updates: [{ index: entry.index, note: toBackendNote(entry.note) }],
-                },
-            ]);
-            if (after) {
-                const handle = handleAt(after, entry.index);
-                if (handle) keep.add(handle);
-            }
-        }
-        await commitOps(ops, keep);
-    }, [baseNotes, clip, commitOps, selectedIndices]);
-
-    const joinSelected = React.useCallback(async () => {
-        const indices = selectedIndices();
-        if (indices.length < 2) return;
-        const merged = joinNotes(baseNotes(), indices);
-        // 同上：选区里音高不一致时“连接音符”无意义，菜单里灰着，快捷键静默不动。
-        if (!merged) return;
-        const first = merged.selection[0]!;
-        await commitOps(
-            [{ type: "replace_notes", notes: merged.notes.map(toBackendNote) }],
-            new Set(
-                [handleAt(merged.notes, first)].filter(
-                    (entry): entry is MidiNoteHandle => entry != null,
-                ),
-            ),
-        );
-    }, [baseNotes, commitOps, selectedIndices]);
-
-    const changeRole = React.useCallback(
-        async (role: "midi_take" | "pitch_reference") => {
-            if (!clip) return;
-            await paramsApi.setMidiTakeRole(clip.id, takeId || null, role);
-            await dispatch(fetchTimeline());
-            await refreshTake({ silent: true });
-        },
-        [clip, dispatch, refreshTake, takeId],
-    );
-
-    const applyPreview = React.useCallback(
-        async (patch: MidiPreviewSettings) => {
-            if (!clip) return;
-            setPreviewDraft(patch);
-            await paramsApi.setMidiPreview(
-                clip.id,
-                takeId || null,
-                patch.enabled,
-                patch.gainDb,
-                patch.timbre,
-                patch.polyphony,
-                patch.channels,
-            );
-            await dispatch(fetchTimeline());
-            await refreshTake({ silent: true });
-        },
-        [clip, dispatch, refreshTake, takeId],
-    );
-
-    /** 当前生效的试听设置：草稿（刚点下的意图）优先，否则取快照。 */
-    const preview: MidiPreviewSettings | null = previewDraft ?? snapshot?.data.preview ?? null;
-
-    const patchPreview = React.useCallback(
-        (
-            patch:
-                | Partial<MidiPreviewSettings>
-                | ((current: MidiPreviewSettings) => Partial<MidiPreviewSettings>),
-        ) => {
-            const base = previewDraft ?? snapshotRef.current?.data.preview;
-            if (!base) return;
-            const delta = typeof patch === "function" ? patch(base) : patch;
-            void applyPreview({ ...base, ...delta });
-        },
-        [applyPreview, previewDraft],
-    );
-
-    const copyMidiToClipboard = React.useCallback(async () => {
-        if (!clip) return;
-        const result = await paramsApi.copyMidiTake(clip.id, takeId || null);
-        if (result && result.ok === false) {
-            reportFailure(result.error ?? "midi_copy_failed");
-            return;
-        }
-        showNotice(t("midi_copied"));
-    }, [clip, reportFailure, showNotice, t, takeId]);
-
-    const exportMidi = React.useCallback(async () => {
-        if (!clip) return;
-        const picked = await coreApi.pickMidiOutputPath();
-        if (!picked.ok || picked.canceled || !picked.path) return;
-        const result = await paramsApi.exportMidiTake(clip.id, picked.path);
-        if (result && result.ok === false) showError(t("midi_export_failed"));
-    }, [clip, showError, t]);
-
-    const openHostEditor = React.useCallback(async () => {
-        if (!clip) return;
-        const result = await paramsApi.openHostMidiEditor(clip.id);
-        if (result && result.ok === false) reportFailure(result.error ?? "");
-    }, [clip, reportFailure]);
-
-    const zoomToFit = React.useCallback(() => {
-        viewportRef.current.zoomToRange(0, lengthSec);
-        const pitches = baseNotes().map((note) => note.note);
-        if (pitches.length > 0) {
-            viewportRef.current.zoomToPitchRange(Math.min(...pitches), Math.max(...pitches));
-        }
-    }, [baseNotes, lengthSec]);
-
-    const zoomToSelection = React.useCallback(() => {
-        const indices = selectedIndices();
-        const base = baseNotes();
-        const picked = indices.map((index) => base[index]).filter(Boolean) as MidiNote[];
-        if (picked.length === 0) return;
-        viewportRef.current.zoomToRange(
-            Math.min(...picked.map((note) => note.startSec)),
-            Math.max(...picked.map((note) => note.endSec)),
-        );
-        viewportRef.current.zoomToPitchRange(
-            Math.min(...picked.map((note) => note.note)),
-            Math.max(...picked.map((note) => note.note)),
-        );
-    }, [baseNotes, selectedIndices]);
-
-    /**
-     * MIDI 设置片的**唯一**写入口。
+    /*
+     * 命令层：菜单 / 快捷键 / 菜单栏共用的一条入口（见 useMidiCommands 头注）。
      *
-     * 【为什么顺手 persistUiSettings】设置要跨重启保留；散在各处 dispatch 的写法
-     * 迟早会漏一处（漏掉的那一项表现为“改完重开就回到默认”）。
+     * 【为什么是"上下文对象"而不是几十个位置参数】这里的依赖都是面板的**稳定**
+     * 句柄（ref、state setter、已 memo 的回调）。对象字面量每次渲染重建一次，
+     * 但字段本身的 identity 不变 —— 与直接闭包捕获的语义完全一致。
      */
-    const patchMidiSettings = React.useCallback(
-        (patch: Partial<MidiEditorSettings>) => {
-            dispatch(setMidiEditorSettings(patch));
-            void dispatch(persistUiSettings());
-        },
-        [dispatch],
-    );
-
-    /**
-     * 控制器行的类型与显隐 —— **两个正交字段**，都落在设置片上。
-     *
-     * 【为什么不再是一个三态 state】"隐藏"不是一种 lane。合成一个字段时，菜单里就
-     * 必须有一项「隐藏」，工具条按钮的左键也只能是"打开菜单"（用户报告的两条）。
-     * 拆开之后：左键 = 显隐，右键 = 选哪条，各管一件事。
-     *
-     * 【为什么要持久化】用户上次看的是哪条 lane 是**工作上下文**，重开面板就该回到
-     * 那一条（与 `SearchTranslitToggle` 关掉再打开回到上次的宽严同一条理由）。
-     */
-    const lane = midiSettings.lane;
-    const laneVisible = midiSettings.laneVisible;
-    const setLane = React.useCallback(
-        (next: MidiLaneKind) => {
-            patchMidiSettings({ lane: next, laneVisible: true });
-        },
-        [patchMidiSettings],
-    );
-    const setLaneVisible = React.useCallback(
-        (next: boolean) => {
-            patchMidiSettings({ laneVisible: next });
-        },
-        [patchMidiSettings],
-    );
+    const commands = useMidiCommands({
+        clip,
+        takeId,
+        snapshotRef,
+        pendingRef,
+        notesRef,
+        previewDraft,
+        setPreviewDraft,
+        playheadSecRef,
+        viewportRef,
+        readViewport,
+        menuPointerRef,
+        noteClipboard,
+        setNoteClipboard,
+        selectionRef,
+        midiSettings,
+        timelineSnap,
+        gridSec,
+        noteLengthSec,
+        lengthSec,
+        snapEnabled,
+        showGhosts,
+        commitOps,
+        baseNotes,
+        selectedIndices,
+        applySelectionIndices,
+        refreshTake,
+        reportFailure,
+        showError,
+        showNotice,
+        setDialogs,
+        dispatch,
+        t,
+    });
+    const {
+        pasteAnchorSec,
+        insertNotesAt,
+        commitNextNotes,
+        setVelocityFixed,
+        changeRole,
+        applyPreview,
+        patchPreview,
+        copyMidiToClipboard,
+        zoomToFit,
+        zoomToSelection,
+        patchMidiSettings,
+        setLane,
+        setLaneVisible,
+        toggleChannelFilter,
+        createNoteAt,
+        toggleAutoScroll,
+        applyAutoScrollMode,
+        runCommand,
+    } = commands;
 
     /*
-     * 控制器行**是否只读**（以及原因）。
+     * 以下六个值是**视图层直接读**的派生值，不是命令：
+     * - `preview`：工具条试听按钮的当前态（草稿优先）；
+     * - `lane` / `laneVisible`：控制器行按钮的标签与激活态；
+     * - `expressionRoundTrip` / `laneReadonly` / `laneReadonlyReason`：锁图标与原因。
      *
-     * 【为什么由模型回答】同一句话要在三个地方出现：lane 左侧标签的锁图标、工具条按钮的
-     * tooltip、菜单里那一项的标注。三处各判一次必然分叉 —— 尤其当"只读"不再是"lane 是
-     * 控制器行"的同义词之后（可写之后它只由往返能力位决定）。
+     * 【为什么留在本体】它们没有"动作"，只有"当前是什么"；放进命令 hook 会让那个
+     * hook 同时承担读取与写入，正是拆分要消除的耦合。
      */
+    const preview: MidiPreviewSettings | null = previewDraft ?? snapshot?.data.preview ?? null;
+    const lane = midiSettings.lane;
+    const laneVisible = midiSettings.laneVisible;
     const expressionRoundTrip = snapshot?.expressionRoundTrip ?? "full";
     const laneReadonly = lane === "expression" && expressionRoundTrip !== "full";
     const laneReadonlyReason = laneReadonly ? t("midi_lane_roundtrip_partial") : null;
-
-    /**
-     * 试听通道过滤按钮的**左键**：全部 ↔ 上次的掩码。
-     *
-     * 【为什么左键不是"打开矩阵"】通道过滤在 DAW 里是"临时独听某条通道"，最高频的动作
-     * 是"全开 ↔ 回到我上次那组"。把它藏在两层菜单后面，等于让用户为了切回来点四次。
-     * 右键仍然是完整矩阵（16 位逐位开关）。
-     *
-     * 【从来没有设过掩码时】左键 = "只留当前选中音符用到的通道" —— 那是用户此刻唯一
-     * 能表达"我想听这几个音"的方式；没有选区时**不动**，只给一条提示（静默什么都不做
-     * 会让按钮看起来坏了）。
-     */
-    const toggleChannelFilter = React.useCallback(() => {
-        const current = (previewDraft ?? snapshotRef.current?.data.preview)?.channels ?? 0xffff;
-        if (current !== 0xffff) {
-            // 关掉过滤：记住这一组，下次左键直接回到它。
-            patchMidiSettings({ channelMask: current & 0xffff });
-            patchPreview({ channels: 0xffff });
-            return;
-        }
-        const remembered = midiSettings.channelMask & 0xffff;
-        if (remembered !== 0xffff && remembered !== 0) {
-            patchPreview({ channels: remembered });
-            return;
-        }
-        const base = baseNotes();
-        let mask = 0;
-        for (const index of selectedIndices()) {
-            const note = base[index];
-            if (note) mask |= 1 << (Math.round(note.channel) & 15);
-        }
-        if (mask === 0) {
-            showNotice(t("midi_channel_filter_no_selection"));
-            return;
-        }
-        patchPreview({ channels: mask });
-    }, [
-        baseNotes,
-        midiSettings.channelMask,
-        patchMidiSettings,
-        patchPreview,
-        previewDraft,
-        selectedIndices,
-        showNotice,
-        t,
-    ]);
-
-    /** 按当前 MIDI 设置新建一枚音符（绘制 / 菜单“在此新建”共用）。 */
-    const createNoteAt = React.useCallback(
-        (sec: number, pitch: number, endSec?: number): MidiNote =>
-            planDrawNote({
-                startSec: sec,
-                endSec,
-                pitch,
-                gridSec,
-                lengthSec: noteLengthSec,
-                velocity: midiSettings.defaultVelocity,
-                channel: midiSettings.defaultChannel,
-                snapEnabled,
-            }),
-        [
-            gridSec,
-            midiSettings.defaultChannel,
-            midiSettings.defaultVelocity,
-            noteLengthSec,
-            snapEnabled,
-        ],
-    );
-
-    /*
-     * 自动滚屏的两个写入口。
-     *
-     * 【为什么必须 useCallback】它们进工具条的 props；每次渲染换一个函数会让
-     * AutoScrollButton 的菜单在父级重渲染时重建（与其它按钮的写法一致）。
-     */
-    const toggleAutoScroll = React.useCallback(() => {
-        dispatch(toggleAutoScrollAction());
-    }, [dispatch]);
-    const applyAutoScrollMode = React.useCallback(
-        (mode: AutoScrollMode) => {
-            dispatch(setAutoScrollMode(mode));
-        },
-        [dispatch],
-    );
-
-    /** 命令入口（菜单 / 快捷键共用）。 */
-    const runCommand = React.useCallback(
-        (command: MidiEditCommand, payload?: string | number) => {
-            switch (command) {
-                case "copy":
-                    copySelected();
-                    return;
-                case "cut":
-                    void cutSelected();
-                    return;
-                case "paste":
-                case "pasteAtPointer": {
-                    const anchor =
-                        command === "pasteAtPointer"
-                            ? Math.max(0, menuPointerRef.current.sec)
-                            : pasteAnchorSec();
-                    void insertNotesAt(pasteNotesRelative(noteClipboard, anchor));
-                    return;
-                }
-                case "duplicate":
-                    void duplicateSelected();
-                    return;
-                case "delete":
-                    void deleteSelected();
-                    return;
-                case "selectAll":
-                    applySelectionIndices(
-                        baseNotes().map((_note, index) => index),
-                        // 【为什么不算“用户显式选择”】全选是动作填充：抓住其中一个拖动
-                        // 应当只移动它（与 Clip 的 shouldCollapseStaleSelectionOnDrag 同判据）。
-                        false,
-                    );
-                    return;
-                case "deselect":
-                    applySelectionIndices([], false);
-                    return;
-                /*
-                 * 三条选择命令都算**用户显式选择**（intentional = true）：
-                 * 抓住其中一枚拖动时整组一起动 —— 这正是"选同音高"之后用户要做的事。
-                 */
-                case "selectSamePitch": {
-                    const base = baseNotes();
-                    const indices = selectedIndices();
-                    if (indices.length === 0) return;
-                    const pitches = new Set(indices.map((index) => base[index]!.note));
-                    applySelectionIndices(indicesByPitch(base, pitches), true);
-                    return;
-                }
-                case "selectChannel": {
-                    const base = baseNotes();
-                    const indices = selectedIndices();
-                    if (indices.length === 0) return;
-                    const channels = new Set(indices.map((index) => base[index]!.channel));
-                    applySelectionIndices(indicesByChannel(base, channels), true);
-                    return;
-                }
-                case "invertSelection": {
-                    const base = baseNotes();
-                    applySelectionIndices(invertIndices(base.length, selectedIndices()), true);
-                    return;
-                }
-                case "quantize":
-                    setDialogs((previous) => ({ ...previous, quantize: true }));
-                    return;
-                case "transpose":
-                    setDialogs((previous) => ({ ...previous, transpose: true }));
-                    return;
-                case "legato":
-                    setDialogs((previous) => ({ ...previous, legato: true }));
-                    return;
-                case "humanize":
-                    setDialogs((previous) => ({ ...previous, humanize: true }));
-                    return;
-                case "reverse": {
-                    const base = baseNotes();
-                    const indices = selectedIndices();
-                    if (indices.length === 0) return;
-                    const picked = indices
-                        .map((index) => base[index])
-                        .filter((note): note is MidiNote => note != null);
-                    if (picked.length === 0) return;
-                    const next = reverseNotes(base, indices, {
-                        startSec: Math.min(...picked.map((note) => note.startSec)),
-                        endSec: Math.max(...picked.map((note) => note.endSec)),
-                    });
-                    void commitNextNotes(next, indices);
-                    return;
-                }
-                case "removeOverlaps": {
-                    const base = baseNotes();
-                    const indices = selectedIndices();
-                    if (indices.length === 0) return;
-                    void commitNextNotes(removeOverlaps(base, indices), indices);
-                    return;
-                }
-                case "split":
-                    void splitAtPlayhead();
-                    return;
-                case "join":
-                    void joinSelected();
-                    return;
-                /*
-                 * 方向键：**有选区 = 微移音符，无选区 = 滚动视图**。
-                 *
-                 * 全局 window keydown 捕获先命中 midiEditor.nudge* 并
-                 * stopPropagation，滚动容器的 onKeyDown 永远收不到方向键。
-                 * “无选区时滚动”因此必须由命令自己完成。
-                 */
-                case "nudgeLeft":
-                    if (selectionRef.current.size === 0) {
-                        viewportRef.current.scrollBy(-MIDI_ARROW_SCROLL_PX, 0);
-                        return;
-                    }
-                    void nudgeSelected(-gridSec, 0);
-                    return;
-                case "nudgeRight":
-                    if (selectionRef.current.size === 0) {
-                        viewportRef.current.scrollBy(MIDI_ARROW_SCROLL_PX, 0);
-                        return;
-                    }
-                    void nudgeSelected(gridSec, 0);
-                    return;
-                case "nudgeUp":
-                    if (selectionRef.current.size === 0) {
-                        viewportRef.current.scrollBy(0, -MIDI_ARROW_SCROLL_PX);
-                        return;
-                    }
-                    void nudgeSelected(0, 1);
-                    return;
-                case "nudgeDown":
-                    if (selectionRef.current.size === 0) {
-                        viewportRef.current.scrollBy(0, MIDI_ARROW_SCROLL_PX);
-                        return;
-                    }
-                    void nudgeSelected(0, -1);
-                    return;
-                case "nudgeOctaveUp":
-                    if (selectionRef.current.size === 0) return;
-                    void nudgeSelected(0, 12);
-                    return;
-                case "nudgeOctaveDown":
-                    if (selectionRef.current.size === 0) return;
-                    void nudgeSelected(0, -12);
-                    return;
-                case "velocityUp":
-                    void changeVelocity(10);
-                    return;
-                case "velocityDown":
-                    void changeVelocity(-10);
-                    return;
-                case "velocityFixed":
-                    setDialogs((previous) => ({ ...previous, velocityFixed: true }));
-                    return;
-                case "mute":
-                    void toggleMuteSelected();
-                    return;
-                case "noteProperties":
-                    setDialogs((previous) => ({ ...previous, inspector: true }));
-                    return;
-                case "zoomIn":
-                    viewportRef.current.zoomBy(1.25);
-                    return;
-                case "zoomOut":
-                    viewportRef.current.zoomBy(1 / 1.25);
-                    return;
-                case "zoomToFit":
-                    zoomToFit();
-                    return;
-                case "zoomToSelection":
-                    zoomToSelection();
-                    return;
-                case "toggleGhosts":
-                    patchMidiSettings({ showGhosts: !showGhosts });
-                    return;
-                case "toggleMidiLayer":
-                    dispatch(
-                        setTimelineSnapSettings({
-                            showMidiNotesInParamEditor: !timelineSnap.showMidiNotesInParamEditor,
-                        }),
-                    );
-                    return;
-                case "setGrid":
-                    // 【写本地设置，不写全局 session.grid】改 MIDI 网格不该改时间轴网格。
-                    if (typeof payload === "string")
-                        patchMidiSettings({ grid: payload as GridSize });
-                    return;
-                case "toggleMidiSnap":
-                    patchMidiSettings({ snapEnabled: !snapEnabled });
-                    return;
-                case "setMidiSnapGrid":
-                    if (typeof payload === "string") {
-                        patchMidiSettings({ grid: payload as GridSize, snapEnabled: true });
-                    }
-                    return;
-                case "setLane":
-                    if (payload === "velocity" || payload === "expression") {
-                        setLane(payload);
-                    }
-                    return;
-                case "setChannel": {
-                    const channel = typeof payload === "number" ? payload : Number(payload);
-                    if (!Number.isInteger(channel)) return;
-                    const indices = selectedIndices();
-                    if (indices.length === 0) return;
-                    const base = baseNotes();
-                    const next = base.map((note, index) =>
-                        indices.includes(index) ? { ...note, channel } : note,
-                    );
-                    void commitNextNotes(next, indices);
-                    return;
-                }
-                case "togglePreview": {
-                    const current = snapshotRef.current;
-                    if (!clip || !current) return;
-                    void paramsApi
-                        .setMidiPreview(clip.id, takeId || null, !current.data.preview.enabled)
-                        .then(() => refreshTake({ silent: true }));
-                    return;
-                }
-                case "previewSettings":
-                    setDialogs((previous) => ({ ...previous, preview: true }));
-                    return;
-                case "roleMidiTake":
-                    void changeRole("midi_take");
-                    return;
-                case "rolePitchReference":
-                    void changeRole("pitch_reference");
-                    return;
-                case "copyMidiToClipboard":
-                    void copyMidiToClipboard();
-                    return;
-                case "exportMidi":
-                    void exportMidi();
-                    return;
-                case "openHostEditor":
-                    void openHostEditor();
-                    return;
-                case "midiInfo":
-                    setDialogs((previous) => ({ ...previous, info: true }));
-                    return;
-                case "newNoteHere": {
-                    const created = createNoteAt(
-                        menuPointerRef.current.sec,
-                        menuPointerRef.current.pitch,
-                    );
-                    void insertNotesAt([created]);
-                    return;
-                }
-                default:
-                    return;
-            }
-        },
-        [
-            applySelectionIndices,
-            baseNotes,
-            changeRole,
-            changeVelocity,
-            clip,
-            commitNextNotes,
-            copyMidiToClipboard,
-            copySelected,
-            createNoteAt,
-            cutSelected,
-            deleteSelected,
-            dispatch,
-            duplicateSelected,
-            exportMidi,
-            gridSec,
-            insertNotesAt,
-            joinSelected,
-            noteClipboard,
-            nudgeSelected,
-            openHostEditor,
-            pasteAnchorSec,
-            patchMidiSettings,
-            refreshTake,
-            selectedIndices,
-            setLane,
-            showGhosts,
-            snapEnabled,
-            splitAtPlayhead,
-            takeId,
-            timelineSnap.showMidiNotesInParamEditor,
-            toggleMuteSelected,
-            zoomToFit,
-            zoomToSelection,
-        ],
-    );
 
     /** 画布坐标（视口坐标：0 = 卷帘左缘）。 */
     const canvasPoint = React.useCallback(
