@@ -57,7 +57,11 @@ import { EDITOR_TOOLBAR_CLASS } from "../shared/editorToolbar";
 import { TransportIconButton } from "../transport/TransportIconButton";
 import { MIDI_GRID_SIZE_CHOICES } from "../../../features/midiEditor/settings";
 import { midiLaneLabel } from "../../../features/midiEditor/labels";
-import { MIDI_CHANNEL_ALL } from "../../../features/midiEditor/channels";
+import {
+    MIDI_CHANNEL_ALL,
+    MIDI_CHANNEL_INDICES,
+    midiChannelBit,
+} from "../../../features/midiEditor/channels";
 import {
     midiPitchFlattenLabelKey,
     normalizeMidiPitchReference,
@@ -471,7 +475,24 @@ export function MidiEditorToolbar({
                                 ref={channelAnchorRef}
                                 className="shrink-0"
                                 icon={<MixerVerticalIcon />}
-                                tooltip={t("midi_channel_filter")}
+                                tooltip={
+                                    t("midi_channel_filter") +
+                                    " · " +
+                                    tVars("midi_channel_new_note", {
+                                        channel: (model.midiSettings?.defaultChannel ?? 0) + 1,
+                                    }) +
+                                    (mask === MIDI_CHANNEL_ALL
+                                        ? ""
+                                        : " · " +
+                                          tVars("midi_preview_channels_active", {
+                                              channels: MIDI_CHANNEL_INDICES.filter(
+                                                  (channel) =>
+                                                      (mask & midiChannelBit(channel)) !== 0,
+                                              )
+                                                  .map((channel) => channel + 1)
+                                                  .join(", "),
+                                          }))
+                                }
                                 active={mask !== MIDI_CHANNEL_ALL}
                                 emphasis="accent"
                                 menuCaret

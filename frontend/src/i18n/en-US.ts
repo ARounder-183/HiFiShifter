@@ -2642,6 +2642,8 @@ export const enUS = {
     midi_velocity_down: "Decrease velocity",
     midi_velocity_fixed: "Set velocity...",
     midi_channel_filter: "Audition channels",
+    midi_channel_new_note: "New note: Ch {channel}",
+    midi_preview_channels_active: "Audition channels: {channels}",
     midi_channel_all: "All channels",
     midi_mute_notes: "Mute notes",
     midi_note_properties: "Note properties...",

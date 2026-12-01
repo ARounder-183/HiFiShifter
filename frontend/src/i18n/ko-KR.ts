@@ -2614,6 +2614,8 @@ export const koKR = {
     midi_velocity_down: "벨로시티 −10",
     midi_velocity_fixed: "벨로시티 설정...",
     midi_channel_filter: "시청 채널",
+    midi_channel_new_note: "새 음표: Ch {channel}",
+    midi_preview_channels_active: "미리 듣기 채널: {channels}",
     midi_channel_all: "모든 채널",
     midi_mute_notes: "노트 음소거",
     midi_note_properties: "노트 속성...",

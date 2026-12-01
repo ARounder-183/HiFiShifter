@@ -2549,6 +2549,8 @@ export const zhTW = {
     midi_velocity_down: "力度 −10",
     midi_velocity_fixed: "設定力度...",
     midi_channel_filter: "試聽通道",
+    midi_channel_new_note: "新音符: 通道 {channel}",
+    midi_preview_channels_active: "試聽通道: {channels}",
     midi_channel_all: "全部通道",
     midi_mute_notes: "靜音音符",
     midi_note_properties: "音符屬性...",

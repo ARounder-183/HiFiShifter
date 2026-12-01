@@ -2649,6 +2649,8 @@ export const jaJP = {
     midi_velocity_down: "ベロシティ −10",
     midi_velocity_fixed: "ベロシティを設定...",
     midi_channel_filter: "試聴チャンネル",
+    midi_channel_new_note: "新規ノート: Ch {channel}",
+    midi_preview_channels_active: "試聴チャンネル: {channels}",
     midi_channel_all: "すべてのチャンネル",
     midi_mute_notes: "ノートをミュート",
     midi_note_properties: "ノートのプロパティ...",

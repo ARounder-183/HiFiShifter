@@ -125,7 +125,12 @@ export function MidiLaneLabel({ model }: { model: MidiEditorModel }) {
                         icon={
                             readonly ? (
                                 <LockClosedIcon width={10} height={10} aria-hidden />
-                            ) : (
+                            ) : model.lane === "expression" ? (
+                                /*
+                                 * 通道色点只属于控制器行：力度柱按"经过的柱"聚合，
+                                 * 没有单一通道可指。在力度行显示色点会让用户以为
+                                 * 它只改某一个通道。
+                                 */
                                 <span
                                     aria-hidden
                                     data-hs-midi-lane-channel
@@ -137,7 +142,7 @@ export function MidiLaneLabel({ model }: { model: MidiEditorModel }) {
                                         ).chip,
                                     }}
                                 />
-                            )
+                            ) : undefined
                         }
                         trailing={<ChevronDownIcon width={10} height={10} aria-hidden />}
                         className="h-5 w-full px-1 text-qt-micro"
