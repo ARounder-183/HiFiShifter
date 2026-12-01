@@ -140,8 +140,23 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
      * 不碰 React"这条硬约束直接冲突。
      */
     const itemEndDraftRef = React.useRef<number | null>(null);
+    /**
+     * 已提交、等回读的片段长度（**乐观层**）。
+     *
+     * 【为什么需要】拖动末端手柄松手后，提交要等一次 IPC + 回读才更新 `snapshot`。
+     * 若这期间只读 `model.lengthSec`，边界线会先弹回旧位置、再跳到新位置 —— 一次
+     * 可见的闪动。这里把提交值记住，直到回读的长度追上它为止。
+     */
+    const committedItemEndRef = React.useRef<number | null>(null);
+    React.useEffect(() => {
+        const pending = committedItemEndRef.current;
+        if (pending != null && Math.abs(model.lengthSec - pending) < 1e-6) {
+            committedItemEndRef.current = null;
+        }
+    }, [model.lengthSec]);
     const readItemEndSec = React.useCallback(
-        () => itemEndDraftRef.current ?? Math.max(0, model.lengthSec),
+        () =>
+            itemEndDraftRef.current ?? committedItemEndRef.current ?? Math.max(0, model.lengthSec),
         [model.lengthSec],
     );
     const setItemEndDraft = React.useCallback(
@@ -155,6 +170,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
         (lengthSec: number) => {
             // 一次拖动 = 一条 set_length = 一个撤销单元（向上取整到 1ms，去掉浮点尾巴）。
             const rounded = Math.max(0.05, Math.round(lengthSec * 1000) / 1000);
+            committedItemEndRef.current = rounded;
             void model.commitOps([{ type: "set_length", lengthSec: rounded }]);
         },
         [model],
