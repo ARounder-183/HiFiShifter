@@ -137,3 +137,20 @@ test("打开「跟随时间轴网格」立刻 patch followArrangeGrid", async ()
     const patch = model.patchMidiSettings as unknown as ReturnType<typeof vi.fn>;
     expect(patch).toHaveBeenCalledWith({ followArrangeGrid: true });
 });
+
+test("绘制试听开关有入口且立刻 patch", async () => {
+    const model = makeModel();
+    await mountDialog(model);
+    const toggle = Array.from(document.querySelectorAll<HTMLElement>('[role="switch"]')).find(
+        (node) => {
+            const label = node.id ? document.querySelector(`label[for="${node.id}"]`) : null;
+            return (label?.textContent ?? "") === "midi_settings_audition_while_drawing";
+        },
+    );
+    expect(toggle, "找不到绘制试听开关").not.toBeNull();
+    await act(async () => {
+        toggle!.click();
+    });
+    const patch = model.patchMidiSettings as unknown as ReturnType<typeof vi.fn>;
+    expect(patch).toHaveBeenCalledWith({ auditionWhileDrawing: false });
+});

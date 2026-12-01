@@ -109,6 +109,8 @@ export type ActionId =
     | "midiEditor.delete" // 删除选中音符
     | "midiEditor.selectAll" // 全选音符
     | "midiEditor.deselect" // 取消选择音符
+    | "midiEditor.selectPreviousNote" // 选中上一枚音符
+    | "midiEditor.selectNextNote" // 选中下一枚音符
     | "midiEditor.quantize" // 量化对话框
     | "midiEditor.transpose" // 移调对话框
     | "midiEditor.legato" // 连奏对话框

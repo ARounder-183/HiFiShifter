@@ -54,6 +54,13 @@ export interface MidiEditorSettings {
     defaultVelocity: number;
     /** 新音符的默认通道（0..15）。 */
     defaultChannel: number;
+    /**
+     * 拖动绘制越过阈值后是否发一个短音（试听）。
+     *
+     * 【为什么默认开】画音符时最直接的反馈是"听到它"。它走 MidiAuditionController，
+     * 因此受试听开关 / 增益 / 音色 / 通道掩码控制；关掉它不影响任何写入。
+     */
+    auditionWhileDrawing: boolean;
     /** 是否显示同片段其他 take 的鬼影音符。 */
     showGhosts: boolean;
     /**
@@ -148,6 +155,7 @@ export const DEFAULT_MIDI_EDITOR_SETTINGS: MidiEditorSettings = {
     noteLength: "1/16",
     defaultVelocity: 100,
     defaultChannel: 0,
+    auditionWhileDrawing: true,
     showGhosts: false,
     followArrangeGrid: false,
     followSelection: false,
@@ -200,6 +208,7 @@ export function normalizeMidiEditorSettings(
         noteLength: isGridSize(input.noteLength) ? input.noteLength : base.noteLength,
         defaultVelocity: clampInt(input.defaultVelocity, base.defaultVelocity, 0, 127),
         defaultChannel: clampInt(input.defaultChannel, base.defaultChannel, 0, 15),
+        auditionWhileDrawing: bool(input.auditionWhileDrawing, base.auditionWhileDrawing),
         showGhosts: bool(input.showGhosts, base.showGhosts),
         followArrangeGrid: bool(input.followArrangeGrid, base.followArrangeGrid),
         followSelection: bool(input.followSelection, base.followSelection),

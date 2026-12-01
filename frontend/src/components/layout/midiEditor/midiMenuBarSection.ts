@@ -269,6 +269,18 @@ export function midiMenuBarEntries(input: MidiMenuBarInput): MidiMenuBarEntry[] 
             command: "invertSelection",
         },
         {
+            key: "selectPreviousNote",
+            label: t("midi_select_previous_note"),
+            command: "selectPreviousNote",
+            shortcut: shortcuts.selectPreviousNote,
+        },
+        {
+            key: "selectNextNote",
+            label: t("midi_select_next_note"),
+            command: "selectNextNote",
+            shortcut: shortcuts.selectNextNote,
+        },
+        {
             key: "zoomToSelection",
             label: t("midi_zoom_to_selection"),
             command: "zoomToSelection",

@@ -1,22 +1,29 @@
 /**
- * 音符属性对话框。
+ * 音符检查器：**右侧非模态浮层**。
  *
- * 【为什么从"常驻检查器"改成对话框】旧实现把 4 个裸 `<input type="number">` 与
- * 1 个裸 checkbox 常驻在面板底部，吃掉约 40px 高度，且违反两条设计系统门禁
- * （裸 number 输入是硬失败、裸 checkbox 是规则失效后没人发现的漏网）。改成
- * `AppDialog` + `AppForm` 之后：省 40px、Esc/焦点/快捷键抑制都由壳负责、
- * 数值输入带滚轮与精细调整。
+ * # 为什么不是 AppDialog
  *
- * 【为什么提交一次只发一个 IPC】对话框里的每一次键入都不写后端；确定时把改动
- * 合成一条 `update_notes`。旧实现 450ms 防抖提交，卸载时 `clearTimeout`
- * —— 用户改完最后一个数字直接关面板，改动静默丢失。
+ * 模态对话框会挡住卷帘、抢走焦点，并且"改一个值 → 确定 → 再改一个"把一次连续
+ * 调整拆成多次开关。检查器的职责是"看着画布改属性"：它必须与卷帘同时可见、
+ * 同时可操作。因此这里是一个 absolute 浮层，没有遮罩、没有焦点陷阱。
+ *
+ * # 提交语义
+ *
+ * 每个字段在 blur / Enter 时提交一次（AppNumberField 的 onCommit），一次提交
+ * 只发一条 update_notes = 一个撤销单元。Esc 关闭浮层且**不提交当前未 blur 的
+ * 输入**；关闭按钮同理。选中变化时草稿按新音符重建。
+ *
+ * # 多选
+ *
+ * 只开放力度 / 通道 / 静音三个逐音符无关的字段。音高与起止时间是逐音符的，
+ * 把第一枚的值刷给整批和弦不是编辑，是破坏。
  */
-
 import React from "react";
 
-import { AppDialog } from "../../../ui/Dialog";
+import { AppButton } from "../../../ui";
 import { AppField, AppForm, AppSwitchRow } from "../../../ui/Field";
 import { AppNumberField, AppSelect } from "../../../ui";
+import { ChevronDownIcon, ChevronUpIcon, Cross2Icon } from "@radix-ui/react-icons";
 import { toBackendNote, type MidiEditOp, type MidiNote } from "../../../features/midiEditor/types";
 import { midiChannelOptions } from "../../../features/midiEditor/channels";
 import { applyMidiOpsLocally } from "./midiEditorState";
@@ -51,52 +58,58 @@ export function MidiNoteInspectorDialog({ model }: { model: MidiEditorModel }) {
     const open = model.dialogs.inspector;
     const note = model.selectedNotes[0] ?? null;
     const [draft, setDraft] = React.useState<Draft | null>(null);
+    const [collapsed, setCollapsed] = React.useState(false);
 
     React.useEffect(() => {
         if (!open) return;
         setDraft(note ? toDraft(note) : null);
     }, [open, note]);
 
-    const close = () => model.setDialogs((previous) => ({ ...previous, inspector: false }));
+    const close = React.useCallback(
+        () => model.setDialogs((previous) => ({ ...previous, inspector: false })),
+        [model],
+    );
 
     /*
-     * 多选时只开放**逐音符无关**的三个字段（力度 / 通道 / 静音）。
-     *
-     * 【为什么不是"把第一个音符的值套给全部"】音高与起止时间是逐音符的：把第一枚的
-     * 音高刷给整批和弦，等于把和弦压成一个音 —— 那不是编辑，是破坏。
-     * 力度 / 通道 / 静音则天然可以整批设定，这也是 DAW 的通行做法。
-     *
-     * 【为什么仍然只发一条 IPC】N 枚音符 = 一条 update_notes = 一个撤销单元。
+     * Esc 是**浮层级**快捷键，不是输入框级：用户可能刚点过卷帘，焦点不在面板里。
+     * 捕获阶段拦一次，保证"打开检查器时按 Esc 先关它"，而不是先被全局"取消选择"
+     * 吃掉。焦点在字段里时同一条监听也会命中，因此不需要两套。
      */
-    const multi = model.selectedNotes.length > 1;
-
-    const commit = () => {
-        if (!draft) {
+    React.useEffect(() => {
+        if (!open) return;
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key !== "Escape") return;
+            event.preventDefault();
+            event.stopPropagation();
             close();
-            return;
-        }
-        // 【为什么从选区换下标，而不是按值反查】选区里存的是 handle，模型已经能把它
-        // 一次性换成下标；按值反查（findIndex + 值键比较）会在两枚完全相同的音符上
-        // 永远返回第一枚 —— 改第二枚会改成第一枚。
+        };
+        window.addEventListener("keydown", onKeyDown, true);
+        return () => window.removeEventListener("keydown", onKeyDown, true);
+    }, [close, open]);
+
+    /*
+     * 一次字段提交 = 一条 update_notes。
+     *
+     * 【为什么在这里把值夹紧】AppNumberField 只保证"数字"，不保证音高 / 力度 /
+     * 通道的值域；夹紧必须在写后端之前做，否则宿主会收到越界音符。
+     */
+    const commitDraft = (nextDraft: Draft) => {
         const targets = indicesOfHandles(model.notes, model.selection).map((index) => ({
             index,
             base: model.notes[index]!,
         }));
-        if (targets.length === 0) {
-            close();
-            return;
-        }
-        const velocity = Math.max(0, Math.min(127, Math.round(draft.velocity)));
-        // 释放力度与力度同值域；宿主读不回来时它仍然是"写"，只是不回显。
-        const releaseVelocity = Math.max(0, Math.min(127, Math.round(draft.releaseVelocity)));
-        const channel = Math.max(0, Math.min(15, Math.round(draft.channel)));
-        const startSec = Math.max(0, Math.min(draft.startSec, draft.endSec - 0.001));
-        const endSec = Math.max(startSec + 0.001, draft.endSec);
-        const pitch = Math.max(0, Math.min(127, Math.round(draft.note)));
+        if (targets.length === 0) return;
+        const multi = model.selectedNotes.length > 1;
+        const velocity = Math.max(0, Math.min(127, Math.round(nextDraft.velocity)));
+        const releaseVelocity = Math.max(0, Math.min(127, Math.round(nextDraft.releaseVelocity)));
+        const channel = Math.max(0, Math.min(15, Math.round(nextDraft.channel)));
+        const startSec = Math.max(0, Math.min(nextDraft.startSec, nextDraft.endSec - 0.001));
+        const endSec = Math.max(startSec + 0.001, nextDraft.endSec);
+        const pitch = Math.max(0, Math.min(127, Math.round(nextDraft.note)));
 
         const next: MidiNote[] = targets.map(({ base }) =>
             multi
-                ? { ...base, velocity, releaseVelocity, channel, muted: draft.muted }
+                ? { ...base, velocity, releaseVelocity, channel, muted: nextDraft.muted }
                 : {
                       ...base,
                       note: pitch,
@@ -105,7 +118,7 @@ export function MidiNoteInspectorDialog({ model }: { model: MidiEditorModel }) {
                       velocity,
                       releaseVelocity,
                       channel,
-                      muted: draft.muted,
+                      muted: nextDraft.muted,
                   },
         );
         const ops: MidiEditOp[] = [
@@ -117,7 +130,6 @@ export function MidiNoteInspectorDialog({ model }: { model: MidiEditorModel }) {
                 })),
             },
         ];
-        // 改完之后这些下标指向的音符已经换了值 ⇒ 必须在**新表**上重算 handle。
         const after = applyMidiOpsLocally(model.notes, ops);
         void model.commitOps(
             ops,
@@ -128,142 +140,140 @@ export function MidiNoteInspectorDialog({ model }: { model: MidiEditorModel }) {
                   )
                 : null,
         );
-        close();
     };
 
+    const update = (patch: Partial<Draft>) => {
+        if (!draft) return;
+        const next = { ...draft, ...patch };
+        setDraft(next);
+        commitDraft(next);
+    };
+
+    if (!open) return null;
+
+    const multi = model.selectedNotes.length > 1;
+    const channelColor = draft
+        ? midiChannelPaint(draft.channel, model.isDark ? "dark" : "light").chip
+        : "transparent";
+
     return (
-        <AppDialog
-            open={open}
-            onOpenChange={(next) => {
-                if (!next) close();
+        <div
+            data-hs-midi-inspector
+            role="region"
+            aria-label={t("midi_note_properties")}
+            className="absolute top-14 right-3 z-30 flex w-[300px] flex-col overflow-hidden rounded border border-qt-border bg-qt-panel shadow-lg"
+            onKeyDownCapture={(event) => {
+                if (event.key !== "Escape") return;
+                event.stopPropagation();
+                event.preventDefault();
+                close();
             }}
-            title={t("midi_note_properties")}
-            size="sm"
-            actions={[
-                { id: "cancel", label: t("cancel"), onClick: close },
-                { id: "apply", label: t("ok"), intent: "primary", onClick: commit },
-            ]}
         >
-            {!draft ? (
-                <div className="text-qt-xs text-qt-text-muted">{t("midi_inspector_empty")}</div>
-            ) : (
-                <AppForm>
-                    {model.selectedCount > 1 ? (
+            <div className="flex items-center gap-2 border-b border-qt-border px-3 py-2">
+                <div className="min-w-0 flex-1 truncate text-qt-sm font-medium text-qt-text">
+                    {t("midi_note_properties")}
+                </div>
+                {model.selectedCount > 1 ? (
+                    <div className="shrink-0 text-qt-xs text-qt-text-muted">
+                        {model.tVars("midi_inspector_selected", { n: model.selectedCount })}
+                    </div>
+                ) : null}
+                <AppButton
+                    size="sm"
+                    intent="subtle"
+                    aria-label={
+                        collapsed ? t("midi_inspector_expand") : t("midi_inspector_collapse")
+                    }
+                    onClick={() => setCollapsed((value) => !value)}
+                >
+                    {collapsed ? <ChevronDownIcon /> : <ChevronUpIcon />}
+                </AppButton>
+                <AppButton size="sm" intent="subtle" aria-label={t("close")} onClick={close}>
+                    <Cross2Icon />
+                </AppButton>
+            </div>
+            {collapsed ? null : (
+                <div className="max-h-[60vh] overflow-y-auto px-3 py-2">
+                    {!draft ? (
                         <div className="text-qt-xs text-qt-text-muted">
-                            {model.tVars("midi_inspector_selected", { n: model.selectedCount })}
+                            {t("midi_inspector_empty")}
                         </div>
-                    ) : null}
-                    {multi ? null : (
-                        <>
-                            <AppField label={t("midi_inspector_note")}>
+                    ) : (
+                        <AppForm>
+                            {multi ? null : (
+                                <>
+                                    <AppField label={t("midi_inspector_note")}>
+                                        <AppNumberField
+                                            value={draft.note}
+                                            unit="semitone"
+                                            onCommit={(value) => update({ note: value })}
+                                        />
+                                    </AppField>
+                                    <AppField label={t("midi_inspector_start")}>
+                                        <AppNumberField
+                                            value={draft.startSec}
+                                            unit="seconds"
+                                            onCommit={(value) => update({ startSec: value })}
+                                        />
+                                        <div className="text-qt-xs text-qt-text-muted">
+                                            {model.readoutPosition(draft.startSec)}
+                                        </div>
+                                    </AppField>
+                                    <AppField label={t("midi_inspector_end")}>
+                                        <AppNumberField
+                                            value={draft.endSec}
+                                            unit="seconds"
+                                            onCommit={(value) => update({ endSec: value })}
+                                        />
+                                        <div className="text-qt-xs text-qt-text-muted">
+                                            {model.readoutPosition(draft.endSec)}
+                                        </div>
+                                    </AppField>
+                                </>
+                            )}
+                            <AppField label={t("midi_inspector_velocity")}>
                                 <AppNumberField
-                                    value={draft.note}
-                                    unit="semitone"
-                                    onCommit={(value) =>
-                                        setDraft((current) =>
-                                            current ? { ...current, note: value } : current,
-                                        )
-                                    }
+                                    value={draft.velocity}
+                                    unit="integer"
+                                    onCommit={(value) => update({ velocity: value })}
                                 />
                             </AppField>
-                            {/* 起点 / 终点：秒是**编辑**单位，音乐时间是**阅读**单位。 */}
-                            <AppField label={t("midi_inspector_start")}>
+                            <AppField label={t("midi_inspector_release_velocity")}>
                                 <AppNumberField
-                                    value={draft.startSec}
-                                    unit="seconds"
-                                    onCommit={(value) =>
-                                        setDraft((current) =>
-                                            current ? { ...current, startSec: value } : current,
-                                        )
-                                    }
+                                    value={draft.releaseVelocity}
+                                    unit="integer"
+                                    min={0}
+                                    max={127}
+                                    onCommit={(value) => update({ releaseVelocity: value })}
                                 />
-                                <div className="text-qt-xs text-qt-text-muted">
-                                    {model.readoutPosition(draft.startSec)}
-                                </div>
+                                {model.releaseVelocityRoundTrip ? null : (
+                                    <div className="text-qt-xs text-qt-text-muted">
+                                        {t("midi_inspector_release_velocity_hint")}
+                                    </div>
+                                )}
                             </AppField>
-                            <AppField label={t("midi_inspector_end")}>
-                                <AppNumberField
-                                    value={draft.endSec}
-                                    unit="seconds"
-                                    onCommit={(value) =>
-                                        setDraft((current) =>
-                                            current ? { ...current, endSec: value } : current,
-                                        )
-                                    }
+                            <AppField label={t("midi_inspector_channel")}>
+                                <span
+                                    aria-hidden
+                                    data-hs-midi-inspector-channel={draft.channel}
+                                    className="mb-1 inline-block size-2 rounded-[2px]"
+                                    style={{ background: channelColor }}
                                 />
-                                <div className="text-qt-xs text-qt-text-muted">
-                                    {model.readoutPosition(draft.endSec)}
-                                </div>
+                                <AppSelect
+                                    value={String(draft.channel)}
+                                    onValueChange={(value) => update({ channel: Number(value) })}
+                                    options={midiChannelOptions()}
+                                />
                             </AppField>
-                        </>
+                            <AppSwitchRow
+                                label={t("midi_inspector_muted")}
+                                checked={draft.muted}
+                                onCheckedChange={(checked) => update({ muted: checked })}
+                            />
+                        </AppForm>
                     )}
-                    <AppField label={t("midi_inspector_velocity")}>
-                        <AppNumberField
-                            value={draft.velocity}
-                            unit="integer"
-                            onCommit={(value) =>
-                                setDraft((current) =>
-                                    current ? { ...current, velocity: value } : current,
-                                )
-                            }
-                        />
-                    </AppField>
-                    {/*
-                      释放力度与力度放在一起：它们是同一件事的两端（按下 / 抬起）。
-                      插件里只写不读，因此下面挂一行说明 —— 否则用户会以为值被吃掉了。
-                    */}
-                    <AppField label={t("midi_inspector_release_velocity")}>
-                        <AppNumberField
-                            value={draft.releaseVelocity}
-                            unit="integer"
-                            min={0}
-                            max={127}
-                            onCommit={(value) =>
-                                setDraft((current) =>
-                                    current ? { ...current, releaseVelocity: value } : current,
-                                )
-                            }
-                        />
-                        {model.releaseVelocityRoundTrip ? null : (
-                            <div className="text-qt-xs text-qt-text-muted">
-                                {t("midi_inspector_release_velocity_hint")}
-                            </div>
-                        )}
-                    </AppField>
-                    <AppField label={t("midi_inspector_channel")}>
-                        {/* 色块 + 通道号：与矩阵、lane 标签**同一份**身份色（§5.5）。 */}
-                        <span
-                            aria-hidden
-                            data-hs-midi-inspector-channel={draft.channel}
-                            className="mb-1 inline-block size-2 rounded-[2px]"
-                            style={{
-                                background: midiChannelPaint(
-                                    draft.channel,
-                                    model.isDark ? "dark" : "light",
-                                ).chip,
-                            }}
-                        />
-                        <AppSelect
-                            value={String(draft.channel)}
-                            onValueChange={(value) =>
-                                setDraft((current) =>
-                                    current ? { ...current, channel: Number(value) } : current,
-                                )
-                            }
-                            options={midiChannelOptions()}
-                        />
-                    </AppField>
-                    <AppSwitchRow
-                        label={t("midi_inspector_muted")}
-                        checked={draft.muted}
-                        onCheckedChange={(checked) =>
-                            setDraft((current) =>
-                                current ? { ...current, muted: checked } : current,
-                            )
-                        }
-                    />
-                </AppForm>
+                </div>
             )}
-        </AppDialog>
+        </div>
     );
 }

@@ -177,6 +177,9 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
     "midiEditor.delete": [{ key: "delete" }, { key: "backspace" }],
     "midiEditor.selectAll": [{ key: "a", ctrl: true }],
     "midiEditor.deselect": [{ key: "escape" }],
+    // 【为什么不进 Tab】Tab 是焦点导航键；[ / ] 只选不移动，也不抢焦点。
+    "midiEditor.selectPreviousNote": [{ key: "[" }],
+    "midiEditor.selectNextNote": [{ key: "]" }],
     "midiEditor.quantize": [{ key: "q" }],
     "midiEditor.transpose": [{ key: "t" }],
     "midiEditor.legato": [{ key: "l" }],
@@ -688,6 +691,16 @@ export const ACTION_META: Record<ActionId, ActionMeta> = {
     },
     "midiEditor.deselect": {
         labelKey: "kb_midi_editor_deselect",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.selectPreviousNote": {
+        labelKey: "kb_midi_editor_select_previous_note",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.selectNextNote": {
+        labelKey: "kb_midi_editor_select_next_note",
         group: "midiEditor",
         scopedContext: "midiEditorSelect",
     },

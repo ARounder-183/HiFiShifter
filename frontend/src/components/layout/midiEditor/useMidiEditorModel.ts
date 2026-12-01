@@ -1790,6 +1790,19 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         },
         [audition],
     );
+    /**
+     * 绘制试听：越过 4px、草稿出现时发一个短音。
+     *
+     * 【为什么只在这里调一次】绘制期间音高由按下时的锚点锁定，草稿每帧只改终点；
+     * 重复 start 会让每一帧都重新起振。手势收尾统一 stopAll（见 finishGesture）。
+     */
+    const auditionDrawNote = React.useCallback(
+        (note: MidiNote) => {
+            if (!midiSettings.auditionWhileDrawing) return;
+            startAudition(note.note, note.velocity, note.channel);
+        },
+        [midiSettings.auditionWhileDrawing, startAudition],
+    );
 
     /*
      * 试听设置 → 控制器。
@@ -2286,6 +2299,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                         gesture.startLatch,
                     );
                     const draft = [...gesture.base, created];
+                    auditionDrawNote(created);
                     draftRef.current = draft;
                     gesture.kind = "draw";
                     gesture.indices = [draft.length - 1];
@@ -2463,6 +2477,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         },
         [
             applyCursor,
+            auditionDrawNote,
             updateMarqueePreview,
             canWrite,
             canvasPoint,

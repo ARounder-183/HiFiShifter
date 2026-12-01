@@ -80,6 +80,13 @@ export function MidiSettingsDialog({ model }: { model: MidiEditorModel }) {
                             model.patchMidiSettings({ showChannelBadge: checked })
                         }
                     />
+                    <AppSwitchRow
+                        label={t("midi_settings_audition_while_drawing")}
+                        checked={settings.auditionWhileDrawing}
+                        onCheckedChange={(checked) =>
+                            model.patchMidiSettings({ auditionWhileDrawing: checked })
+                        }
+                    />
                     <AppField label={t("midi_settings_note_length")}>
                         <AppSelect
                             value={settings.noteLength}

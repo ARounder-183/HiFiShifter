@@ -1440,6 +1440,186 @@ try {
     );
 
     /*
+     * G-NAV：[ / ] 只改变选区，不移动播放头、不写音符；连续按会在排序里前进。
+     */
+    await focusDockPanel(page, "midiEditor");
+    await setMidiScroll(page, { left: 0, top: 0 });
+    const navGeometry = await midiGeometry(page);
+    await setMidiScroll(page, {
+        left: 0,
+        top: Math.max(0, (127.5 - 60) * navGeometry.rowHeight - navGeometry.height / 2),
+    });
+    const navBlank = await page.evaluate(() => {
+        const canvas = document.querySelector("[data-hs-midi-canvas]");
+        const rect = canvas.getBoundingClientRect();
+        return { x: rect.left + 600, y: rect.top + 5 };
+    });
+    await page.mouse.click(navBlank.x, navBlank.y);
+    await sleep(250);
+    const selectionCount = () =>
+        page.evaluate(() =>
+            Number(document.querySelector("[data-hs-midi-scroller]").dataset.midiSelectionCount),
+        );
+    const notesBeforeNav = await midiNoteCount(page, first);
+    const playheadBeforeNav = await page.evaluate(
+        () => window.__hfsStore.getState().session.playheadSec,
+    );
+    check((await selectionCount()) === 0, "G-NAV 空白单击清空选区");
+    await page.keyboard.press("]");
+    await sleep(300);
+    const selectionAfterNext = await selectionCount();
+    const hashNav1 = await canvasHash(page, "[data-hs-midi-canvas]");
+    await page.keyboard.press("]");
+    await sleep(300);
+    const hashNav2 = await canvasHash(page, "[data-hs-midi-canvas]");
+    await page.keyboard.press("[");
+    await sleep(300);
+    const hashNav3 = await canvasHash(page, "[data-hs-midi-canvas]");
+    check(selectionAfterNext === 1, "G-NAV ] 选中一枚音符", String(selectionAfterNext));
+    check(hashNav1 !== hashNav2, "G-NAV 连续 ] 在排序里前进");
+    check(hashNav3 === hashNav1, "G-NAV [ 回到上一枚");
+    check((await midiNoteCount(page, first)) === notesBeforeNav, "G-NAV 导航不写音符");
+    check(
+        Math.abs(
+            (await page.evaluate(() => window.__hfsStore.getState().session.playheadSec)) -
+                playheadBeforeNav,
+        ) <= 0.05,
+        "G-NAV 导航不移动播放头",
+    );
+
+    /*
+     * G-INSPECTOR：非模态浮层。打开后卷帘仍可点击；字段 blur / Enter 提交；
+     * Esc 关闭且不再写一次。
+     */
+    await setMidiScroll(page, { left: 0, top: 0 });
+    const inspectorGeometry = await midiGeometry(page);
+    await setMidiScroll(page, {
+        left: 0,
+        top: Math.max(0, (127.5 - 60) * inspectorGeometry.rowHeight - inspectorGeometry.height / 2),
+    });
+    const inspectorSnapshot = await readMidiSnapshot(page, first);
+    const inspectorNote = inspectorSnapshot?.snapshot?.data?.notes?.[0] ?? null;
+    check(inspectorNote !== null, "G-INSPECTOR 取到一枚音符");
+    if (inspectorNote) {
+        const inspectorPoint = midiNotePoint(await midiGeometry(page), inspectorNote);
+        await page.mouse.click(inspectorPoint.x, inspectorPoint.y, { button: "right" });
+        await sleep(300);
+        const noteProperties = page.locator(".hs-menu__item", { hasText: "音符属性" }).first();
+        check((await noteProperties.count()) > 0, "G-INSPECTOR 右键菜单有音符属性");
+        await noteProperties.click();
+        await sleep(400);
+        const inspector = await page.evaluate(() => {
+            const panel = document.querySelector("[data-hs-midi-inspector]");
+            return panel
+                ? {
+                      role: panel.getAttribute("role"),
+                      text: panel.textContent ?? "",
+                      dialogs: document.querySelectorAll('[role="dialog"]').length,
+                  }
+                : null;
+        });
+        check(
+            inspector !== null && inspector.role === "region" && inspector.dialogs === 0,
+            "G-INSPECTOR 检查器是非模态 region，不是 dialog",
+            JSON.stringify(inspector),
+        );
+        if (inspector) {
+            const inputs = page.locator("[data-hs-midi-inspector] input");
+            await inputs.nth(3).fill("90");
+            await inputs.nth(3).press("Enter");
+            await sleep(900);
+            const edited = await readMidiSnapshot(page, first);
+            const velocity = edited?.snapshot?.data?.notes?.[0]?.velocity;
+            check(velocity === 90, "G-INSPECTOR 力度字段 Enter 提交一次", String(velocity));
+            const playheadBeforeInspectorClick = await page.evaluate(
+                () => window.__hfsStore.getState().session.playheadSec,
+            );
+            await page.mouse.click(navBlank.x, navBlank.y);
+            await sleep(300);
+            const playheadAfterInspectorClick = await page.evaluate(
+                () => window.__hfsStore.getState().session.playheadSec,
+            );
+            check(
+                Math.abs(playheadAfterInspectorClick - playheadBeforeInspectorClick) > 0.01,
+                "G-INSPECTOR 打开时卷帘仍可点击定位",
+                JSON.stringify({
+                    before: playheadBeforeInspectorClick,
+                    after: playheadAfterInspectorClick,
+                }),
+            );
+            await page.keyboard.press("Escape");
+            await sleep(300);
+            const closed = await page.evaluate(
+                () => document.querySelector("[data-hs-midi-inspector]") === null,
+            );
+            check(closed, "G-INSPECTOR Esc 关闭浮层");
+        }
+    }
+
+    /*
+     * G-KEYS：音阶高亮画在琴键列；右键菜单能居中该音高。
+     */
+    await page.evaluate(() => {
+        if (window.__hfsStore.getState().session.scaleHighlightMode !== "always") {
+            window.__hfsStore.dispatch({
+                type: "session/setScaleHighlightMode",
+                payload: "always",
+            });
+        }
+    });
+    await sleep(400);
+    const keysHashWithScale = await canvasHash(page, "[data-hs-midi-keys]");
+    await page.evaluate(() => {
+        window.__hfsStore.dispatch({ type: "session/setScaleHighlightMode", payload: "off" });
+    });
+    await sleep(400);
+    const keysHashWithoutScale = await canvasHash(page, "[data-hs-midi-keys]");
+    check(
+        keysHashWithScale !== keysHashWithoutScale,
+        "G-KEYS 音阶高亮真的画进琴键列",
+        JSON.stringify({ on: keysHashWithScale, off: keysHashWithoutScale }),
+    );
+    await page.evaluate(() => {
+        window.__hfsStore.dispatch({ type: "session/setScaleHighlightMode", payload: "always" });
+    });
+    await sleep(300);
+    const keysMenuPoint = await page.evaluate(() => {
+        const keys = document.querySelector("[data-hs-midi-keys]");
+        const rect = keys.getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    });
+    const keysGeometryBefore = await midiGeometry(page);
+    const targetPitch = Math.floor(
+        keysGeometryBefore.topPitch -
+            (keysMenuPoint.y - keysGeometryBefore.top) / keysGeometryBefore.rowHeight,
+    );
+    await page.mouse.click(keysMenuPoint.x, keysMenuPoint.y, { button: "right" });
+    await sleep(350);
+    const keysMenuText = await page.evaluate(() => {
+        const menu = document.querySelector('[data-hs-context-menu="1"]');
+        return menu ? (menu.textContent ?? "") : null;
+    });
+    check(
+        keysMenuText !== null && keysMenuText.includes("居中该音高"),
+        "G-KEYS 右键琴键打开菜单",
+        String(keysMenuText),
+    );
+    if (keysMenuText !== null) {
+        const centerItem = page.locator(".hs-menu__item", { hasText: "居中该音高" }).first();
+        await centerItem.click();
+        await sleep(400);
+        const keysGeometry = await midiGeometry(page);
+        check(
+            Math.abs(
+                keysGeometry.topPitch -
+                    (targetPitch + keysGeometry.height / keysGeometry.rowHeight / 2),
+            ) <= 1.5,
+            "G-KEYS 居中该音高把目标行放到视口中心",
+            JSON.stringify({ targetPitch, topPitch: keysGeometry.topPitch }),
+        );
+    }
+
+    /*
      * G-RULER：非播放时按下即提交、拖动逐帧跟随、松手停在最后落点；
      * 播放中按下 / 拖动不写，松手提交一次。
      */

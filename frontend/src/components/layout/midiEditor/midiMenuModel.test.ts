@@ -347,3 +347,27 @@ describe("按表面构建", () => {
         expect(find(menu, "toggleGhosts")).toBeDefined();
     });
 });
+
+describe("片段内音符导航", () => {
+    it("空白菜单里两条导航项都在，且快捷键来自传入的映射", () => {
+        const menu = buildEmptyMenu(
+            input({
+                surface: "empty",
+                noteCount: 3,
+                shortcuts: { selectPreviousNote: "[", selectNextNote: "]" },
+            }),
+        );
+        const previous = find(menu, "selectPreviousNote");
+        const next = find(menu, "selectNextNote");
+        expect(previous).toBeDefined();
+        expect(next).toBeDefined();
+        expect(previous!.shortcut).toBe("[");
+        expect(next!.shortcut).toBe("]");
+    });
+
+    it("片段里没有音符时两条导航项禁用（不是消失）", () => {
+        const menu = buildEmptyMenu(input({ surface: "empty", noteCount: 0 }));
+        expect(find(menu, "selectPreviousNote")!.disabled).toBe(true);
+        expect(find(menu, "selectNextNote")!.disabled).toBe(true);
+    });
+});

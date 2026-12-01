@@ -10,6 +10,11 @@
  */
 
 import React from "react";
+import { createPortal } from "react-dom";
+
+import { AppContextMenu } from "../../../ui/Menu";
+import { menuPortalContainer } from "../../../ui/portalContainer";
+import type { MessageKey } from "../../../i18n/messages";
 
 import { AXIS_W } from "../pianoRoll/constants";
 import { buildKeyboardInstances } from "../pianoRoll/kernel/scene/keyboardInstances";
@@ -19,6 +24,7 @@ import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
 import type { MidiAuditionController } from "../../../features/midiEditor/audition";
 import { isBlackKey } from "../../../features/midiEditor/types";
 import { buildKeyboardLabelRequests } from "../pianoRoll/kernel/scene/keyboardLabels";
+import { resolveMidiEditorColors } from "./midiEditorColors";
 import { midiToLabel } from "../pianoRoll/utils";
 import { pitchAtY, visiblePitchBounds, yOfPitch, type MidiViewport } from "./midiViewport";
 import type { MidiReadoutApi } from "./useMidiReadout";
@@ -54,10 +60,14 @@ export function MidiEditorKeys({
     readViewport,
     subscribePaint,
     onCenterPitch,
+    onZoomPitchRange,
+    onResetPitchView,
     onWheel,
     readout,
     audition,
     label,
+    scaleNotes,
+    t,
 }: {
     isDark: boolean;
     /** 用户选择的字体族（与参数编辑器同一个来源，见 shared/canvasText）。 */
@@ -66,6 +76,10 @@ export function MidiEditorKeys({
     subscribePaint: (listener: () => void) => () => void;
     /** 双击琴键：把该音高滚到视口中心。 */
     onCenterPitch?: (pitch: number) => void;
+    /** 右键菜单：把该音高附近（±6 半音）铺满视口。 */
+    onZoomPitchRange?: (lowPitch: number, highPitch: number) => void;
+    /** 右键菜单：复位音高视图（两个八度、以 C4 为中心）。 */
+    onResetPitchView?: () => void;
     /**
      * 滚轮：**必须接**。
      *
@@ -85,11 +99,17 @@ export function MidiEditorKeys({
     audition: MidiAuditionController;
     /** 无障碍标签（含键盘操作说明）。 */
     label?: string;
+    /** 当前音阶的音级（0..11）；空数组 = 不高亮。 */
+    scaleNotes?: readonly number[];
+    /** i18n 文案（右键菜单）。 */
+    t?: (key: MessageKey) => string;
 }) {
     const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
     /** 键盘试听的焦点音高（↑/↓ 移动、Enter 发声；见 C9）。 */
     const focusedPitchRef = React.useRef(60);
     const colors = React.useMemo(() => resolvePianoRollColors(isDark), [isDark]);
+    const editorColors = React.useMemo(() => resolveMidiEditorColors(isDark), [isDark]);
+    const [menu, setMenu] = React.useState<{ x: number; y: number; pitch: number } | null>(null);
 
     const paint = React.useCallback(() => {
         const canvas = canvasRef.current;
@@ -146,6 +166,23 @@ export function MidiEditorKeys({
         }
 
         /*
+         * 音阶行高亮：与卷帘的 scaleRowBand 同一个色值、同一条投影。
+         *
+         * 【为什么画在琴键之后、标签之前】它必须在黑键 / 白键底色之上才看得见，
+         * 又必须压在音名下面 —— 否则音名会被一条半透明色带蒙住。
+         */
+        if (scaleNotes && scaleNotes.length > 0) {
+            const pitchClasses = new Set(
+                scaleNotes.map((pitch) => ((Math.round(pitch) % 12) + 12) % 12),
+            );
+            ctx.fillStyle = editorColors.scaleRowBand;
+            for (let pitch = bounds.low; pitch <= bounds.high; pitch += 1) {
+                if (!pitchClasses.has(((pitch % 12) + 12) % 12)) continue;
+                ctx.fillRect(0, yOfPitch(view, pitch), width, view.rowHeightPx);
+            }
+        }
+
+        /*
          * 音名标签：**与参数编辑器同一个生成器**（白键、黑键、C 强调色）。
          *
          * 旧实现只标 C（`LABEL_PITCHES`），而参数编辑器给每个键都写音名 —— 两个面板
@@ -170,7 +207,7 @@ export function MidiEditorKeys({
             ctx.fillStyle = cssRgba(label.rgba);
             ctx.fillText(label.text, label.x, label.y);
         }
-    }, [colors, fontFamily, readViewport]);
+    }, [colors, editorColors.scaleRowBand, fontFamily, readViewport, scaleNotes]);
 
     React.useLayoutEffect(() => {
         paint();
@@ -255,6 +292,12 @@ export function MidiEditorKeys({
         canvas.addEventListener("pointercancel", onPointerUp);
         window.addEventListener("blur", onPointerUp);
         canvas.addEventListener("dblclick", onDoubleClick);
+        const onContextMenu = (event: MouseEvent) => {
+            event.preventDefault();
+            event.stopPropagation();
+            setMenu({ x: event.clientX, y: event.clientY, pitch: pitchAt(event.clientY) });
+        };
+        canvas.addEventListener("contextmenu", onContextMenu);
         return () => {
             canvas.removeEventListener("pointerdown", onPointerDown);
             canvas.removeEventListener("pointermove", onPointerMove);
@@ -263,6 +306,7 @@ export function MidiEditorKeys({
             canvas.removeEventListener("pointercancel", onPointerUp);
             window.removeEventListener("blur", onPointerUp);
             canvas.removeEventListener("dblclick", onDoubleClick);
+            canvas.removeEventListener("contextmenu", onContextMenu);
             stop();
         };
     }, [audition, onCenterPitch, readViewport]);
@@ -357,13 +401,52 @@ export function MidiEditorKeys({
     }, [audition, readout, readViewport]);
 
     return (
-        <canvas
-            ref={canvasRef}
-            data-hs-midi-keys
-            tabIndex={0}
-            className="absolute inset-0 h-full w-full outline-none"
-            style={{ width: AXIS_W, height: "100%" }}
-            aria-label={label}
-        />
+        <>
+            <canvas
+                ref={canvasRef}
+                data-hs-midi-keys
+                tabIndex={0}
+                className="absolute inset-0 h-full w-full outline-none"
+                style={{ width: AXIS_W, height: "100%" }}
+                aria-label={label}
+            />
+            {menu
+                ? createPortal(
+                      <AppContextMenu
+                          x={menu.x}
+                          y={menu.y}
+                          ariaLabel={t?.("midi_keys_menu") ?? "MIDI keys"}
+                          items={[
+                              {
+                                  key: "zoom-pitch",
+                                  label: t?.("midi_keys_zoom_to_pitch") ?? "Zoom to pitch",
+                                  onSelect: () => {
+                                      onZoomPitchRange?.(menu.pitch - 6, menu.pitch + 6);
+                                      setMenu(null);
+                                  },
+                              },
+                              {
+                                  key: "center-pitch",
+                                  label: t?.("midi_keys_center_pitch") ?? "Center pitch",
+                                  onSelect: () => {
+                                      onCenterPitch?.(menu.pitch);
+                                      setMenu(null);
+                                  },
+                              },
+                              {
+                                  key: "reset-pitch-view",
+                                  label: t?.("midi_keys_reset_pitch_view") ?? "Reset pitch view",
+                                  onSelect: () => {
+                                      onResetPitchView?.();
+                                      setMenu(null);
+                                  },
+                              },
+                          ]}
+                          onClose={() => setMenu(null)}
+                      />,
+                      menuPortalContainer(),
+                  )
+                : null}
+        </>
     );
 }

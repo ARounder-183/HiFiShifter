@@ -76,8 +76,9 @@ import { stretchNotes, type MidiTimeStretchAnchor } from "./midiTimeStretch";
 import type { MidiEditCommand } from "./midiMenuModel";
 import type { MidiLaneMenuContext } from "./midiLaneContextMenu";
 import { isMidiLaneCommand } from "./midiLaneCommands";
+import { midiNoteNavigationOrder, nextMidiNavigationIndex } from "./midiNoteNavigation";
 import type { MidiEditorViewportApi } from "./useMidiViewportState";
-import type { MidiViewport } from "./midiViewport";
+import { pitchToY, type MidiViewport } from "./midiViewport";
 
 /** 方向键在无选区时的滚动步长（CSS px）。 */
 const MIDI_ARROW_SCROLL_PX = 40;
@@ -913,6 +914,38 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
         ],
     );
 
+    /**
+     * 片段内音符导航：按 (startSec, pitch, channel, 原下标) 排序，循环选中。
+     *
+     * 【为什么不是 Tab】Tab 是焦点导航键；把音符导航放进去会破坏键盘可达性。
+     * 目标只**选中**、不移动，并把它的起点 / 音高滚进视口。
+     */
+    const selectAdjacentNote = React.useCallback(
+        (direction: 1 | -1) => {
+            const base = baseNotes();
+            if (base.length === 0) return;
+            const order = midiNoteNavigationOrder(base);
+            const index = nextMidiNavigationIndex(order, new Set(selectedIndices()), direction);
+            if (index == null) return;
+            applySelectionIndices([index], true);
+            const view = readViewport();
+            const note = base[index]!;
+            const targetX = note.startSec * view.pxPerSec;
+            const margin = Math.min(48, view.viewportWidthPx * 0.1);
+            if (
+                targetX < view.scrollLeftPx + margin ||
+                targetX > view.scrollLeftPx + view.viewportWidthPx - margin
+            ) {
+                viewportRef.current.scrollToPx(Math.max(0, targetX - margin), view.scrollTopPx);
+            }
+            const targetY = pitchToY(view, note.note);
+            if (targetY < 0 || targetY > view.viewportHeightPx) {
+                viewportRef.current.centerOnPitch(note.note);
+            }
+        },
+        [applySelectionIndices, baseNotes, readViewport, selectedIndices, viewportRef],
+    );
+
     /** 命令入口（菜单 / 快捷键共用）。 */
     const runCommand = React.useCallback(
         (command: MidiEditCommand, payload?: string | number) => {
@@ -971,6 +1004,12 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
                     applySelectionIndices(indicesByChannel(base, channels), true);
                     return;
                 }
+                case "selectPreviousNote":
+                    selectAdjacentNote(-1);
+                    return;
+                case "selectNextNote":
+                    selectAdjacentNote(1);
+                    return;
                 case "invertSelection": {
                     const base = baseNotes();
                     applySelectionIndices(invertIndices(base.length, selectedIndices()), true);
@@ -1220,6 +1259,7 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
             patchMidiSettings,
             refreshTake,
             runLaneCommand,
+            selectAdjacentNote,
             selectedIndices,
             setLane,
             showGhosts,

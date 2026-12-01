@@ -175,6 +175,15 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
         [model],
     );
 
+    /*
+     * 选区数量的 dev 出口：验收脚本要在不读 React 内部状态的情况下确认
+     * [ / ] 真的改变了选择。只写 dataset，不参与绘制。
+     */
+    React.useEffect(() => {
+        const scroller = viewportApi.scrollerRef.current;
+        if (scroller) scroller.dataset.midiSelectionCount = String(model.selectedCount);
+    }, [model.selectedCount, viewportApi.scrollerRef]);
+
     const subscribeViewport = viewportApi.subscribe;
     const kernel = viewportApi.kernel;
 
@@ -457,10 +466,17 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                         readViewport={readViewport}
                         subscribePaint={subscribePaint}
                         onCenterPitch={viewportApi.centerOnPitch}
+                        onZoomPitchRange={viewportApi.zoomToPitchRange}
+                        onResetPitchView={() => {
+                            viewportApi.zoomToPitchRange(48, 72);
+                            viewportApi.centerOnPitch(60);
+                        }}
                         onWheel={(event) => viewportApi.handleSurfaceWheel("keys", event)}
                         readout={readout}
                         audition={model.audition}
                         label={t("midi_keys_label")}
+                        scaleNotes={model.scaleNotes}
+                        t={t}
                     />
                 </div>
                 {laneVisible ? (

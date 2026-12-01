@@ -68,6 +68,8 @@ export type MidiEditCommand =
     | "selectSamePitch"
     | "selectChannel"
     | "invertSelection"
+    | "selectPreviousNote"
+    | "selectNextNote"
     | "newNoteHere"
     | "zoomIn"
     | "zoomOut"
@@ -141,6 +143,8 @@ export const MIDI_EDIT_COMMANDS: readonly MidiEditCommand[] = [
     "selectSamePitch",
     "selectChannel",
     "invertSelection",
+    "selectPreviousNote",
+    "selectNextNote",
     "newNoteHere",
     "zoomIn",
     "zoomOut",
@@ -201,6 +205,8 @@ export const MIDI_COMMAND_ACTION_IDS: Partial<Record<MidiEditCommand, string>> =
     delete: "midiEditor.delete",
     selectAll: "midiEditor.selectAll",
     deselect: "midiEditor.deselect",
+    selectPreviousNote: "midiEditor.selectPreviousNote",
+    selectNextNote: "midiEditor.selectNextNote",
     quantize: "midiEditor.quantize",
     transpose: "midiEditor.transpose",
     legato: "midiEditor.legato",
@@ -770,6 +776,20 @@ export function buildEmptyMenu(input: MidiMenuInput): MidiMenuEntry[] {
                   command: "invertSelection",
                   disabled: input.noteCount === 0,
               },
+              {
+                  key: "selectPreviousNote",
+                  label: t("midi_select_previous_note"),
+                  command: "selectPreviousNote",
+                  shortcut: shortcuts.selectPreviousNote,
+                  disabled: input.noteCount === 0,
+              },
+              {
+                  key: "selectNextNote",
+                  label: t("midi_select_next_note"),
+                  command: "selectNextNote",
+                  shortcut: shortcuts.selectNextNote,
+                  disabled: input.noteCount === 0,
+              },
           ]
         : [
               {
@@ -789,6 +809,20 @@ export function buildEmptyMenu(input: MidiMenuInput): MidiMenuEntry[] {
                   key: "invertSelection",
                   label: t("midi_invert_selection"),
                   command: "invertSelection",
+                  disabled: input.noteCount === 0,
+              },
+              {
+                  key: "selectPreviousNote",
+                  label: t("midi_select_previous_note"),
+                  command: "selectPreviousNote",
+                  shortcut: shortcuts.selectPreviousNote,
+                  disabled: input.noteCount === 0,
+              },
+              {
+                  key: "selectNextNote",
+                  label: t("midi_select_next_note"),
+                  command: "selectNextNote",
+                  shortcut: shortcuts.selectNextNote,
                   disabled: input.noteCount === 0,
               },
           ];
