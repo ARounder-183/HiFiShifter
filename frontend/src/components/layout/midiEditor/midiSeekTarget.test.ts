@@ -128,20 +128,23 @@ describe("resolveMidiSourceSeek", () => {
         ).toBeNull();
     });
 
-    it("没有片段 / 非法输入 ⇒ null", () => {
+    it("没有绑定片段：源域即工程域（空面板仍可定位）", () => {
+        expect(
+            resolveMidiSourceSeek({
+                sourceSec: 1.13,
+                clip: null,
+                snapEnabled: true,
+                gridSec: 0.25,
+                noSnap: false,
+            }),
+        ).toBe(1.25);
+    });
+
+    it("非法输入 ⇒ null", () => {
         expect(
             resolveMidiSourceSeek({
                 sourceSec: Number.NaN,
                 clip: clip({}),
-                snapEnabled: false,
-                gridSec: 0.25,
-                noSnap: false,
-            }),
-        ).toBeNull();
-        expect(
-            resolveMidiSourceSeek({
-                sourceSec: 1,
-                clip: null,
                 snapEnabled: false,
                 gridSec: 0.25,
                 noSnap: false,

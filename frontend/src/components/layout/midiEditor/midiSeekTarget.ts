@@ -50,7 +50,11 @@ export function resolveMidiSourceSeek(args: {
               gridSec: args.gridSec,
               snapEnabled: args.snapEnabled,
           });
-    if (!args.clip) return null;
+    /*
+     * 没有绑定片段时源域与工程域是同一个坐标系（面板只是一块空卷帘）：
+     * 标尺仍然应该能移动播放头，否则用户在空面板里连"听一下这里"都做不到。
+     */
+    if (!args.clip) return source;
     const project = sourceToProject(args.clip, source);
     if (project == null || !Number.isFinite(project)) return null;
     return project;

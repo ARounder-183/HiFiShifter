@@ -103,6 +103,7 @@ import { useMidiViewportState } from "./useMidiViewportState";
 import { useMidiReadout } from "./useMidiReadout";
 import { midiNoteHoverLines } from "./midiNoteHover";
 import { resolveMidiSourceSeek } from "./midiSeekTarget";
+import { startMidiRulerSeek } from "./midiRulerSeek";
 import {
     MIDI_GESTURE_DRAG_THRESHOLD_PX,
     planEmptyGestureUpgrade,
@@ -155,7 +156,7 @@ import { midiCursorFor, type MidiCursor } from "./midiCursor";
 import { isBeyondItem } from "./midiItemBounds";
 import { useMidiCommands } from "./useMidiCommands";
 import { MIDI_LANE_HEIGHT } from "../../../features/midiEditor/settings";
-import { buildTempoMapFromTake, sourceToProject, takeBeatsPerBar } from "./midiTimeMapping";
+import { buildTempoMapFromTake, takeBeatsPerBar } from "./midiTimeMapping";
 import { effectiveScaleAtSec } from "../../../utils/tempoMap";
 import { resolveScaleNotes, snapToScale, type ScaleLike } from "../../../utils/musicalScales";
 import type { MidiWheelBindings } from "./midiWheelMatrix";
@@ -3455,6 +3456,23 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         const text = bindings && bindings.length > 0 ? formatKeybinding(bindings[0]!, "") : "";
         return text ? tVars("midi_snap_modifier_hint", { key: text }) : "";
     }, [keybindings, tVars]);
+    /**
+     * 事件是否按住「免吸附」修饰键。
+     *
+     * 【为什么由模型回答】绑定（`modifier.noteNoSnap`）只在这里读得到。任何
+     * 组件自己写 `event.shiftKey` 都会在用户改绑之后失效 —— 那是可发现性最差
+     * 的一类缺陷（"设置里明明改了，只有这个手柄不听话"）。
+     */
+    const isNoSnapEvent = React.useCallback(
+        (event: {
+            readonly altKey: boolean;
+            readonly ctrlKey: boolean;
+            readonly shiftKey: boolean;
+            readonly metaKey?: boolean;
+        }) => isModifierActive(kbNoSnap, event),
+        [kbNoSnap],
+    );
+
     const shortcutLabels = React.useMemo<MidiMenuShortcuts>(() => {
         const labels: MidiMenuShortcuts = {};
         for (const [command, actionId] of Object.entries(MIDI_COMMAND_ACTION_IDS)) {
@@ -3553,25 +3571,50 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
 
     // ── 标尺 ────────────────────────────────────────────────────────
     /*
-     * 标尺 seek：**必须做源域 → 工程域映射**。
+     * 标尺 seek：**按下即一次、拖动连续跟进**。
      *
-     * 标尺的 x 轴是 take 的源域秒（reverse/loop 下源→工程不是线性映射），而播放头
-     * 活在工程域。映射不出来（源位置在窗口之前）时不动播放头 —— 那里没有
-     * “对应的工程时刻”，猜一个比不动更糟。
+     * 【为什么必须做源域 → 工程域映射】标尺的 x 轴是 take 的源域秒
+     * （reverse / loop / 播放速率下源→工程不是线性的），而播放头活在工程域。
+     * 映射不出来（源位置在窗口之前）时不动播放头。
      *
-     * 吸附读的是 **MIDI 自己的** snapEnabled / gridSec（与工具条一致）。
+     * 【为什么不是一次 dispatch】旧的实现只在 mousedown 提交一次，按住拖动
+     * 完全不动。现在交给 `startMidiRulerSeek`：阶段策略（`planSeekGesture`）、
+     * rAF 合帧、视口重放、失焦取消、可配置的免吸附修饰键全在里面 ——
+     * 与时间轴 / 参数编辑器的标尺同一套语义。
      */
-    const onRulerSeek = React.useCallback(
-        (sec: number, rawEvent?: { shiftKey?: boolean }) => {
-            if (!Number.isFinite(sec)) return;
-            const noSnap = Boolean(rawEvent?.shiftKey);
-            const target = snapEnabled && !noSnap ? Math.round(sec / gridSec) * gridSec : sec;
-            const project = clip ? sourceToProject(clip, target) : target;
-            if (project == null || !Number.isFinite(project)) return;
-            dispatch(setPlayheadSec(project));
-            void dispatch(seekPlayhead(project));
+    const onRulerPointerDown = React.useCallback(
+        (_sec: number, event: React.MouseEvent<HTMLDivElement>) => {
+            if (event.button !== 0) return;
+            const ruler = event.currentTarget as HTMLDivElement;
+            startMidiRulerSeek({
+                clientX: event.clientX,
+                ruler,
+                clip,
+                gridSec,
+                snapEnabled,
+                // 免吸附修饰键来自用户绑定（不是写死的 Shift）。
+                noSnapAtPress: isModifierActive(kbNoSnap, event.nativeEvent),
+                noSnapAt: (move) => isModifierActive(kbNoSnap, move),
+                // 播放态必须读 store 的实时值：镜像要等一次 effect 提交才更新。
+                isPlaying: () => Boolean(store.getState().session.runtime.isPlaying),
+                readViewport,
+                applyPlayhead: (projectSec, commit) => {
+                    dispatch(setPlayheadSec(projectSec));
+                    if (commit) void dispatch(seekPlayhead(projectSec));
+                },
+                subscribeViewport: viewportApi.subscribe,
+            });
         },
-        [clip, dispatch, gridSec, snapEnabled],
+        [
+            clip,
+            dispatch,
+            gridSec,
+            kbNoSnap,
+            readViewport,
+            snapEnabled,
+            store,
+            viewportApi.subscribe,
+        ],
     );
 
     // ── 派生 ────────────────────────────────────────────────────────
@@ -3619,6 +3662,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         followArrangeGrid: midiSettings.followArrangeGrid,
         snapEnabled,
         snapModifierHint,
+        isNoSnapEvent,
         midiSettings,
         patchMidiSettings,
         colors,
@@ -3711,7 +3755,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         onExpressionPointerMove,
         onExpressionPointerLeave,
         onExpressionDoubleClick,
-        onRulerSeek,
+        onRulerPointerDown,
         seekClipEdge,
         // 菜单
         menu,

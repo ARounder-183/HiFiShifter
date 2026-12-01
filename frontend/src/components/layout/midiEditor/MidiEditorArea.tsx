@@ -73,7 +73,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
         onCanvasPointerLeave,
         onCanvasDoubleClick,
         onCanvasContextMenu,
-        onRulerSeek,
+        onRulerPointerDown,
         seekClipEdge,
     } = model;
 
@@ -475,7 +475,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                 className="min-w-0 flex-1 select-none"
                 style={{ paddingBottom: PARAM_EDITOR_BOTTOM_BAR_PX }}
             >
-                <div className="relative shrink-0">
+                <div className="relative shrink-0" data-hs-midi-ruler>
                     <TimeRuler
                         scrollLeft={viewportApi.viewport.scrollLeftPx}
                         scrollLeftLive={viewportApi.readScrollLeft}
@@ -500,7 +500,11 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                         onMouseDown={() => {
                             /* 定位由 onMouseDownAtSec 处理（它拿到的是精确秒）。 */
                         }}
-                        onMouseDownAtSec={(sec, event) => onRulerSeek(sec, event)}
+                        /*
+                         * 只在这里启动手势：后续 move / up 由 window 监听负责
+                         * （见 midiRulerSeek）。`onMouseDown` 保持 no-op，避免双 seek。
+                         */
+                        onMouseDownAtSec={(sec, event) => onRulerPointerDown(sec, event)}
                         onRulerWheel={viewportApi.handleRulerWheel}
                         t={tf}
                         tempoMap={tempoMap}
@@ -524,6 +528,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                         snapEnabled={model.snapEnabled}
                         label={t("midi_item_end")}
                         tooltip={t("midi_item_end_tooltip")}
+                        isNoSnap={model.isNoSnapEvent}
                     />
                 </div>
 

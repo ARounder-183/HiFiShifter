@@ -34,6 +34,7 @@ export function MidiItemEndHandle({
     snapEnabled,
     label,
     tooltip,
+    isNoSnap,
 }: {
     readViewport: () => MidiViewport;
     readItemEndSec: () => number;
@@ -46,6 +47,8 @@ export function MidiItemEndHandle({
     snapEnabled: boolean;
     label: string;
     tooltip: string;
+    /** 事件是否按住「免吸附」修饰键（用户绑定，不是写死的 Shift）。 */
+    isNoSnap: (event: MouseEvent) => boolean;
 }) {
     const hostRef = React.useRef<HTMLDivElement | null>(null);
 
@@ -86,7 +89,7 @@ export function MidiItemEndHandle({
                 onMove: (move) => {
                     const raw = startLength + (move.clientX - startX) / pxPerSec;
                     const snapped =
-                        snapEnabled && !move.shiftKey && gridSec > 1e-9
+                        snapEnabled && !isNoSnap(move) && gridSec > 1e-9
                             ? Math.round(raw / gridSec) * gridSec
                             : raw;
                     draft = Math.max(MIDI_ITEM_LENGTH.min, Math.min(MIDI_ITEM_LENGTH.max, snapped));
@@ -103,7 +106,7 @@ export function MidiItemEndHandle({
             });
             abort = registerDragAbort(() => handle.end("cancel"));
         },
-        [gridSec, onCommit, onDraft, readItemEndSec, readViewport, snapEnabled],
+        [gridSec, isNoSnap, onCommit, onDraft, readItemEndSec, readViewport, snapEnabled],
     );
 
     return (
