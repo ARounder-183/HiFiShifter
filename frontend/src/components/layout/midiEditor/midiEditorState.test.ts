@@ -11,19 +11,15 @@ import {
     addErasedIndex,
     buildOpsForNextNotes,
     diffNoteUpdates,
-    indicesToSelection,
     minNoteLengthSec,
     normalizeIndices,
     normalizeContentRect,
-    noteKey,
-    noteId,
     notesDiffer,
     planDrawNote,
     planMoveNotes,
     planResizeNotes,
     planVelocity,
     primaryIndexOf,
-    selectionToIndices,
 } from "./midiEditorState";
 
 function note(overrides: Partial<MidiNote> = {}): MidiNote {
@@ -46,46 +42,12 @@ const CHORD: readonly MidiNote[] = [
     note({ startSec: 0.09, endSec: 0.59, note: 67 }),
 ];
 
-describe("身份键与选区映射", () => {
-    it("同一枚音符的身份键稳定，不同音符不撞键", () => {
-        const a = note({ startSec: 1.5, note: 61 });
-        expect(noteId(a)).toBe(noteId({ ...a }));
-        expect(noteId(a)).not.toBe(noteId({ ...a, note: 62 }));
-        expect(noteId(a)).not.toBe(noteId({ ...a, startSec: 1.6 }));
-    });
-
-    it("下标 → 选区 → 下标 往返一致", () => {
-        const notes = [note({ startSec: 0 }), note({ startSec: 1 }), note({ startSec: 2 })];
-        const selection = indicesToSelection(notes, [0, 2]);
-        expect(selection.size).toBe(2);
-        expect(selectionToIndices(notes, selection)).toEqual([0, 2]);
-    });
-
-    it("删除前面的音符后，剩下的选区仍指向同一批音符（下标平移不丢选区）", () => {
-        const notes = [note({ startSec: 0 }), note({ startSec: 1 }), note({ startSec: 2 })];
-        const selection = indicesToSelection(notes, [1, 2]);
-        const afterRemoval = [notes[1]!, notes[2]!];
-        expect(selectionToIndices(afterRemoval, selection)).toEqual([0, 1]);
-    });
-
-    it("完全重复的两枚音符：值键相同，选区身份键不同", () => {
-        const notes = [note({ startSec: 0 }), note({ startSec: 0 })];
-        // 两枚逐字段相同的音符必须各有一个键：共用键会让“选中第二枚”变成不可能。
-        expect(noteKey(notes, 0)).not.toBe(noteKey(notes, 1));
-        // 值键本身仍然相同（noteId 不含序号）。
-        expect(noteId(notes[0]!)).toBe(noteId(notes[1]!));
-    });
-
-    it("删除第一枚重复音符后，第二枚的键收敛为 #0", () => {
-        const notes = [note({ startSec: 0 }), note({ startSec: 0 })];
-        const second = noteKey(notes, 1);
-        const afterRemoval = [notes[1]!];
-        // 选区按“值 + 序号”收敛：它指的是“这个值的第 1 枚”，删掉 #0 之后
-        // 剩下的那一枚现在就是第 0 枚 —— 于是旧键自然失效，不会指到别的音符。
-        expect(noteKey(afterRemoval, 0)).not.toBe(second);
-        expect(noteKey(afterRemoval, 0).endsWith("#0")).toBe(true);
-    });
-
+describe("选区下标工具", () => {
+    /*
+     * 【身份键去哪了】`noteId` / `noteKey` / `indicesToSelection` / `selectionToIndices`
+     * 已经整体搬进 `midiNoteIdentity`（handle = 值键 + 同值序号），那五条不变量在
+     * `midiNoteIdentity.test.ts` 里逐条钉住。本文件只剩"纯下标"的那部分。
+     */
     it("normalizeIndices 去重、排序、过滤越界", () => {
         expect(normalizeIndices([2, 0, 2, -1, 9], 3)).toEqual([0, 2]);
         expect(normalizeIndices([1.5], 3)).toEqual([]);
@@ -95,6 +57,15 @@ describe("身份键与选区映射", () => {
         expect(primaryIndexOf(CHORD, [0, 1, 2])).toBe(0);
         expect(primaryIndexOf(CHORD, [2, 1])).toBe(1);
         expect(primaryIndexOf(CHORD, [])).toBe(-1);
+    });
+
+    it("normalizeContentRect 把两个角归一成时间 × 音高的矩形", () => {
+        expect(normalizeContentRect({ sec: 2, pitch: 72 }, { sec: 1, pitch: 60 })).toEqual({
+            startSec: 1,
+            endSec: 2,
+            lowPitch: 60,
+            highPitch: 72,
+        });
     });
 });
 

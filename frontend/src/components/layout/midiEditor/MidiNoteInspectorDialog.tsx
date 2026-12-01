@@ -17,8 +17,9 @@ import React from "react";
 import { AppDialog } from "../../../ui/Dialog";
 import { AppField, AppForm, AppSwitchRow } from "../../../ui/Field";
 import { AppNumberField, AppSelect } from "../../../ui";
-import { toBackendNote, type MidiNote } from "../../../features/midiEditor/types";
-import { noteId } from "./midiEditorState";
+import { toBackendNote, type MidiEditOp, type MidiNote } from "../../../features/midiEditor/types";
+import { applyMidiOpsLocally } from "./midiEditorState";
+import { handlesOfIndices, indicesOfHandles } from "./midiNoteIdentity";
 import type { MidiEditorModel } from "./useMidiEditorModel";
 
 interface Draft {
@@ -70,14 +71,13 @@ export function MidiNoteInspectorDialog({ model }: { model: MidiEditorModel }) {
             close();
             return;
         }
-        const targets = model.selectedNotes
-            .map((entry) => {
-                const index = model.notes.findIndex(
-                    (candidate) => noteId(candidate) === noteId(entry),
-                );
-                return index >= 0 ? { index, base: model.notes[index]! } : null;
-            })
-            .filter((entry): entry is { index: number; base: MidiNote } => entry !== null);
+        // 【为什么从选区换下标，而不是按值反查】选区里存的是 handle，模型已经能把它
+        // 一次性换成下标；按值反查（findIndex + 值键比较）会在两枚完全相同的音符上
+        // 永远返回第一枚 —— 改第二枚会改成第一枚。
+        const targets = indicesOfHandles(model.notes, model.selection).map((index) => ({
+            index,
+            base: model.notes[index]!,
+        }));
         if (targets.length === 0) {
             close();
             return;
@@ -101,17 +101,25 @@ export function MidiNoteInspectorDialog({ model }: { model: MidiEditorModel }) {
                       muted: draft.muted,
                   },
         );
+        const ops: MidiEditOp[] = [
+            {
+                type: "update_notes",
+                updates: targets.map((target, at) => ({
+                    index: target.index,
+                    note: toBackendNote(next[at]!),
+                })),
+            },
+        ];
+        // 改完之后这些下标指向的音符已经换了值 ⇒ 必须在**新表**上重算 handle。
+        const after = applyMidiOpsLocally(model.notes, ops);
         void model.commitOps(
-            [
-                {
-                    type: "update_notes",
-                    updates: targets.map((target, at) => ({
-                        index: target.index,
-                        note: toBackendNote(next[at]!),
-                    })),
-                },
-            ],
-            new Set(next.map((entry) => noteId(entry))),
+            ops,
+            after
+                ? handlesOfIndices(
+                      after,
+                      targets.map((target) => target.index),
+                  )
+                : null,
         );
         close();
     };

@@ -78,7 +78,7 @@ describe("MidiEditorNotesCanvas 松手不闪回", () => {
                 seen.push(current[0]?.note ?? -1);
                 return current;
             },
-            selectedIds: new Set<string>(),
+            readSelected: () => new Set<number>(),
             readSelectionPreview: () => null,
             fontFamily: "sans-serif",
             ghostNotes: [],
@@ -86,7 +86,6 @@ describe("MidiEditorNotesCanvas 松手不闪回", () => {
             colors: resolveMidiEditorColors(true),
             showGhosts: false,
             consumeWindow: null,
-            waveform: null,
             readMarquee: () => null,
             readSnapGuide: () => null,
             channelColor: () => "#888",

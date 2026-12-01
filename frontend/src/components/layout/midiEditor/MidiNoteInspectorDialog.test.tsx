@@ -24,6 +24,7 @@ import type { MidiNote } from "../../../features/midiEditor/types";
 import { I18nProvider } from "../../../i18n/I18nProvider";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
 import { MidiNoteInspectorDialog } from "./MidiNoteInspectorDialog";
+import { handlesOfIndices } from "./midiNoteIdentity";
 import type { MidiEditorModel } from "./useMidiEditorModel";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -54,7 +55,7 @@ const NOTE: MidiNote = {
  * 测试与集成测试负责。因此这里一次显式断言型转换，把边界写清楚。
  */
 function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiEditorModel {
-    return {
+    const merged = {
         t: (key: string) => key,
         tVars: (key: string, vars: Record<string, unknown>) => key + JSON.stringify(vars),
         dialogs: { inspector: true },
@@ -64,6 +65,20 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiEditor
         selectedCount: 1,
         commitOps: vi.fn(async () => true),
         ...overrides,
+    };
+    /*
+     * 选区与下标必须由**同一份 notes** 推出来。
+     *
+     * 写死 `selection: handlesOfIndices([NOTE], [0])` 会让 overrides 里的 notes 与
+     * 选区脱节（多选用例给了两枚音符，选区却只有第一枚 —— 提交就只改一枚）。
+     */
+    const notes = merged.notes as MidiNote[];
+    const selected = merged.selectedNotes as MidiNote[];
+    const indices = selected.map((entry) => notes.indexOf(entry)).filter((index) => index >= 0);
+    return {
+        ...merged,
+        selection: handlesOfIndices(notes, indices),
+        readSelected: () => new Set(indices),
     } as unknown as MidiEditorModel;
 }
 

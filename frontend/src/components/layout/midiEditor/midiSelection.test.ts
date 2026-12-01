@@ -2,13 +2,12 @@ import { describe, expect, it } from "vitest";
 
 import type { Keybinding } from "../../../features/keybindings/types";
 import type { MidiNote } from "../../../features/midiEditor/types";
-import { noteKey } from "./midiEditorState";
+import { handleAt, type MidiNoteHandle } from "./midiNoteIdentity";
 import {
     anchorFromNote,
     anchorFromPoint,
     applyClickSelection,
     applyRangeSelection,
-    remapSelection,
     resolveMidiSelectionModifiers,
     shouldCollapseSelectionOnDrag,
 } from "./midiSelection";
@@ -26,6 +25,13 @@ function note(startSec: number, pitch: number, endSec = startSec + 0.5): MidiNot
         muted: false,
         releaseVelocity: 0,
     };
+}
+
+/** 测试里的 handle 取值：下标一定合法，取不到就是用例写错了。 */
+function keyOf(notes: readonly MidiNote[], index: number): MidiNoteHandle {
+    const handle = handleAt(notes, index);
+    if (!handle) throw new Error("bad note index " + String(index));
+    return handle;
 }
 
 /** C4 / E4 / G4 三枚，第二与第三枚在时间上重叠。 */
@@ -94,10 +100,10 @@ describe("applyClickSelection", () => {
             index: 1,
             mods: mods(),
         });
-        expect([...single.selection]).toEqual([noteKey(CHORD, 1)]);
+        expect([...single.selection]).toEqual([keyOf(CHORD, 1)]);
         expect(single.intentional).toBe(false);
 
-        const group = new Set([noteKey(CHORD, 1), noteKey(CHORD, 2)]);
+        const group = new Set([keyOf(CHORD, 1), keyOf(CHORD, 2)]);
         const kept = applyClickSelection({
             notes: CHORD,
             selection: group,
@@ -114,7 +120,7 @@ describe("applyClickSelection", () => {
             index: 1,
             mods: mods({ multiSelectToggleActive: true }),
         });
-        expect(first.selection.has(noteKey(CHORD, 1))).toBe(true);
+        expect(first.selection.has(keyOf(CHORD, 1))).toBe(true);
         const second = applyClickSelection({
             notes: CHORD,
             selection: first.selection,
@@ -215,23 +221,5 @@ describe("shouldCollapseSelectionOnDrag", () => {
                 copyModifier: false,
             }),
         ).toBe(true);
-    });
-});
-
-describe("remapSelection — 撤销 / 重读之后按值 + 序号收敛", () => {
-    it("被删掉的音符自然掉出选区", () => {
-        const selection = new Set([noteKey(CHORD, 1), noteKey(CHORD, 3)]);
-        const afterRemoval = CHORD.filter((_n, i) => i !== 3);
-        expect(remapSelection(afterRemoval, selection)).toEqual(
-            new Set([noteKey(afterRemoval, 1)]),
-        );
-    });
-
-    it("完全重复的音符各自有独立键", () => {
-        const dup = [note(0, 60), note(0, 60)];
-        expect(noteKey(dup, 0)).not.toBe(noteKey(dup, 1));
-        const kept = remapSelection(dup, new Set([noteKey(dup, 1)]));
-        expect(kept.size).toBe(1);
-        expect(kept.has(noteKey(dup, 1))).toBe(true);
     });
 });

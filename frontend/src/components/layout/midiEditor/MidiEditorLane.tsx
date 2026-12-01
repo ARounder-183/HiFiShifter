@@ -125,7 +125,7 @@ export function MidiEditorLane({ model }: { model: MidiEditorModel }) {
             {model.lane === "velocity" ? (
                 <MidiVelocityLane
                     readNotes={model.readDisplayNotes}
-                    selectedIds={model.selection}
+                    readSelected={model.readSelected}
                     colors={model.colors}
                     readViewport={model.readViewport}
                     subscribePaint={model.subscribePaint}

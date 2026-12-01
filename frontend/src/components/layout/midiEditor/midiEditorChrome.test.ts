@@ -462,6 +462,75 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             "这些导出没有任何消费者（跨文件或本文件自用都没有）。删掉它，或把它接上真实调用点",
         ).toEqual([]);
     });
+    /*
+     * ★ 2026-12-03 的第三组：**身份、绘制时序、内容盒**。
+     *
+     * 这三条都不是类型错误，也都"看起来在工作"：
+     * - 选中态从来没上过屏（状态存 handle、绘制查值键）；
+     * - 画布永远读上一次提交的 data（passive 赋值 + layout 绘制）；
+     * - 首次打开时 spacer 没有尺寸（内容盒只由 commit 写）。
+     */
+    it("★ 绘制层不得自己拼身份键（只收下标）", () => {
+        for (const name of [
+            "MidiEditorNotesCanvas.tsx",
+            "MidiVelocityLane.tsx",
+            "MidiExpressionLane.tsx",
+        ]) {
+            const text = midiSource(name);
+            for (const symbol of ["noteKey", "noteId", "midiNoteIdentity"]) {
+                expect(
+                    text.includes(symbol),
+                    name + " 里出现了 " + symbol + " —— 绘制层只允许收 ReadonlySet<number>",
+                ).toBe(false);
+            }
+        }
+    });
+
+    it("★ dataRef 的赋值与 paint() 在同一个 layout effect 里", () => {
+        for (const name of [
+            "MidiEditorNotesCanvas.tsx",
+            "MidiVelocityLane.tsx",
+            "MidiExpressionLane.tsx",
+        ]) {
+            const text = midiSource(name);
+            // passive effect 里赋值 = 永远晚一次提交（见 D2）。
+            expect(text, name + " 又用 useEffect 写 dataRef 了").not.toMatch(
+                /useEffect\(\(\) => \{\s*dataRef\.current/,
+            );
+            // 赋值必须与绘制同处一个 useLayoutEffect（顺序也要对：先赋值后绘制）。
+            expect(text, name + " 缺少 layout effect 里的 dataRef 赋值").toMatch(
+                /useLayoutEffect\(\(\) => \{\s*dataRef\.current[\s\S]{0,120}?paint\(\);\s*\}\);/,
+            );
+        }
+    });
+
+    it("★ 内容盒由四个入口写：attach / setSize / setLengthSec / commit", () => {
+        const kernel = midiSource("midiViewportKernel.ts");
+        expect(kernel).toContain("const writeContentBox = ()");
+        const bodyOf = (signature: string): string => {
+            const start = kernel.indexOf(signature);
+            if (start < 0) return "";
+            return kernel.slice(start, start + 900);
+        };
+        expect(bodyOf("attach(parts) {")).toContain("writeContentBox()");
+        expect(bodyOf("setLengthSec(next) {")).toContain("writeContentBox()");
+        expect(bodyOf("setSize(nextWidth, nextHeight) {")).toContain("writeContentBox()");
+        expect(bodyOf("const commit = (target: MidiViewportCommit)")).toContain(
+            "writeContentBox()",
+        );
+        // writePosition 只负责滚动位置 —— 它再写尺寸就又变回"单一写者"了。
+        const position = bodyOf("const writePosition = (left: number, top: number)");
+        expect(position).not.toContain("spacer.style.width");
+        expect(position).not.toContain("spacer.style.height");
+    });
+
+    it("★ 画布与力度行读 readSelected()，不再有 selectedIds", () => {
+        for (const name of ["MidiEditorNotesCanvas.tsx", "MidiVelocityLane.tsx"]) {
+            const text = midiSource(name);
+            expect(text, name + " 里还有 selectedIds").not.toContain("selectedIds");
+            expect(text, name + " 没有读 readSelected()").toContain("readSelected()");
+        }
+    });
     it("固定 chrome 的预算仍是 32 + 48 + 8 = 88（设计文档 §3.1）", () => {
         const rulerSource = source(join("components", "layout", "timeline", "rulerHeight.ts"));
         const rulerMatch = /RULER_BASE_HEIGHT_PX\s*=\s*(\d+)/.exec(rulerSource);

@@ -7,8 +7,12 @@
  * 视口重置、选区清空。用户于是看到：切到时间轴看一眼再切回来，滚动位置回到
  * 中间、刚选的十个音符没了、“正在载入 MIDI”又闪一次。
  *
- * 缓存让“打开过的片段”保留三件事：**快照 / 选区 / 视口**。绑定切换只换读哪一份，
+ * 缓存让“打开过的片段”保留两件事：**快照 / 视口**。绑定切换只换读哪一份，
  * 不换编辑器本身。
+ *
+ * 【为什么不缓存选区】选区身份是 handle（值键 + 同值序号），它只在**同一份快照**
+ * 内有意义。缓存里存一份旧键空间的集合，重开面板时要么整体失效、要么指到别的
+ * 音符上 —— 两种都比“没有选区”差。选区不是工程数据，重开就是没选。
  *
  * # 为什么是模块级而不是 React state
  *
@@ -36,7 +40,6 @@ export interface MidiEditorSessionViewport {
 export interface MidiEditorSessionState {
     readonly bindingKey: string;
     snapshot: MidiTakeSnapshot | null;
-    selection: ReadonlySet<string>;
     viewport: MidiEditorSessionViewport | null;
     lastContentHash: string | null;
     lastUsedAt: number;
@@ -79,7 +82,6 @@ export function writeMidiSession(
     const previous = sessions.get(bindingKey) ?? {
         bindingKey,
         snapshot: null,
-        selection: new Set<string>(),
         viewport: null,
         lastContentHash: null,
         lastUsedAt: 0,
@@ -87,7 +89,6 @@ export function writeMidiSession(
     const next: MidiEditorSessionState = {
         bindingKey,
         snapshot: patch.snapshot !== undefined ? patch.snapshot : previous.snapshot,
-        selection: patch.selection ?? previous.selection,
         viewport: patch.viewport !== undefined ? patch.viewport : previous.viewport,
         lastContentHash:
             patch.lastContentHash !== undefined ? patch.lastContentHash : previous.lastContentHash,

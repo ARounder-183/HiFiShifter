@@ -5,10 +5,17 @@
  */
 import { describe, expect, it } from "vitest";
 
+import type { MidiNoteHandle } from "./midiNoteIdentity";
 import { mergeMarqueeSelection } from "./midiSelection";
 
-const origin = new Set(["a", "b"]);
-const hits = new Set(["b", "c"]);
+/*
+ * 【为什么用 handle 而不是随便造三个字符串】选区的类型就是 `Set<MidiNoteHandle>`，
+ * 而 handle 是带品牌的字符串：用普通字符串会让"把值键当 handle 用"这件事在测试里
+ * 也编译不过 —— 那正是 D1 的形态。这里直接断言 handle 的合并语义，不碰身份构造。
+ */
+const handle = (value: string) => value as MidiNoteHandle;
+const origin = new Set([handle("a"), handle("b")]);
+const hits = new Set([handle("b"), handle("c")]);
 
 describe("mergeMarqueeSelection", () => {
     it("replace：选区 = 命中集", () => {

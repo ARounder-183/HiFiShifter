@@ -26,7 +26,7 @@
 
 import { resolveClipSelectionModifiers } from "../../../features/keybindings/clipSelectionModifiers";
 import type { Keybinding } from "../../../features/keybindings/types";
-import { noteKey } from "./midiEditorState";
+import { handleAt, noteHandles, type MidiNoteHandle } from "./midiNoteIdentity";
 import type { MidiNote } from "../../../features/midiEditor/types";
 
 /** 点击选择时需要的修饰键状态（与 Clip 同构）。 */
@@ -60,7 +60,7 @@ export function resolveMidiSelectionModifiers(input: {
 
 /** 范围选择的锚点：上一次点击的音符（可能没有）+ 点击处的内容点。 */
 export interface MidiSelectionAnchor {
-    readonly key: string | null;
+    readonly key: MidiNoteHandle | null;
     readonly sec: number;
     readonly pitch: number;
 }
@@ -72,7 +72,7 @@ export function anchorFromNote(
     sec: number,
     pitch: number,
 ): MidiSelectionAnchor {
-    return { key: notes[index] ? noteKey(notes, index) : null, sec, pitch };
+    return { key: handleAt(notes, index), sec, pitch };
 }
 
 /** 由“点击空白”产出锚点（只有内容点）。 */
@@ -91,11 +91,12 @@ export function anchorFromPoint(sec: number, pitch: number): MidiSelectionAnchor
  */
 export function applyClickSelection(args: {
     readonly notes: readonly MidiNote[];
-    readonly selection: ReadonlySet<string>;
+    readonly selection: ReadonlySet<MidiNoteHandle>;
     readonly index: number;
     readonly mods: MidiSelectionModifierState;
-}): { selection: Set<string>; intentional: boolean } {
-    const key = noteKey(args.notes, args.index);
+}): { selection: Set<MidiNoteHandle>; intentional: boolean } {
+    const key = handleAt(args.notes, args.index);
+    if (!key) return { selection: new Set(args.selection), intentional: false };
     const next = new Set(args.selection);
     if (args.mods.multiSelectToggleActive) {
         if (next.has(key)) next.delete(key);
@@ -117,7 +118,7 @@ export function applyRangeSelection(args: {
     readonly anchor: MidiSelectionAnchor;
     readonly targetSec: number;
     readonly targetPitch: number;
-}): { selection: Set<string>; indices: number[] } {
+}): { selection: Set<MidiNoteHandle>; indices: number[] } {
     const startSec = Math.min(args.anchor.sec, args.targetSec);
     const endSec = Math.max(args.anchor.sec, args.targetSec);
     const lowPitch = Math.min(args.anchor.pitch, args.targetPitch);
@@ -129,8 +130,12 @@ export function applyRangeSelection(args: {
         if (note.note + 1 <= lowPitch || note.note >= highPitch) continue;
         indices.push(index);
     }
-    const selection = new Set<string>();
-    for (const index of indices) selection.add(noteKey(args.notes, index));
+    const selection = new Set<MidiNoteHandle>();
+    const handles = noteHandles(args.notes);
+    for (const index of indices) {
+        const handle = handles[index];
+        if (handle) selection.add(handle);
+    }
     return { selection, indices };
 }
 
@@ -156,24 +161,6 @@ export function shouldCollapseSelectionOnDrag(args: {
 }
 
 /**
- * 把“旧的选区键集合”映射到“新音符表”上（撤销/重读之后用）。
- *
- * 按值键 + 序号重新计算：新表里存在同名键才保留。被撤销删掉的音符因此自然掉出
- * 选区，而不是把选区指向别的音符。
- */
-export function remapSelection(
-    notes: readonly MidiNote[],
-    selection: ReadonlySet<string>,
-): Set<string> {
-    if (selection.size === 0) return new Set<string>();
-    const present = new Set<string>();
-    for (let index = 0; index < notes.length; index += 1) present.add(noteKey(notes, index));
-    const out = new Set<string>();
-    for (const key of selection) if (present.has(key)) out.add(key);
-    return out;
-}
-
-/**
  * 框选提交时的选区合并（replace / add / toggle）。
  *
  * 【为什么单独成函数】它是框选唯一有语义的部分：预览只算下标，松手时把下标转成
@@ -181,10 +168,10 @@ export function remapSelection(
  * 手点（旧实现的 toggle 在"先加后删"顺序上有过两次来回）。
  */
 export function mergeMarqueeSelection(args: {
-    readonly originSelection: ReadonlySet<string>;
-    readonly hitKeys: ReadonlySet<string>;
+    readonly originSelection: ReadonlySet<MidiNoteHandle>;
+    readonly hitKeys: ReadonlySet<MidiNoteHandle>;
     readonly mode: "replace" | "add" | "toggle";
-}): Set<string> {
+}): Set<MidiNoteHandle> {
     if (args.mode === "replace") return new Set(args.hitKeys);
     const next = new Set(args.originSelection);
     if (args.mode === "add") {

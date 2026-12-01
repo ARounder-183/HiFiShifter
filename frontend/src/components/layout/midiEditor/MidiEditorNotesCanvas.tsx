@@ -41,7 +41,6 @@ import { frontendLog } from "../../../services/frontendLog";
 import { noteName } from "../../../features/midiEditor/types";
 import { CANVAS_TEXT_SIZE_PX, canvasFont, ellipsizeCanvasText } from "../shared/canvasText";
 import type { MidiNote } from "../../../features/midiEditor/types";
-import { noteId } from "./midiEditorState";
 import type { MidiEditorColors } from "./midiEditorColors";
 import {
     noteRect,
@@ -53,7 +52,14 @@ import {
 
 export interface MidiNotesCanvasData {
     readonly readNotes: () => readonly MidiNote[];
-    readonly selectedIds: ReadonlySet<string>;
+    /**
+     * 选中音符的**下标**（升序集合）。
+     *
+     * 【为什么是下标，不是身份键】画布本来就按下标循环；让它自己去拼身份字符串，
+     * 就必然出现「状态里存一种键、绘制里查另一种键」的分叉 —— 那正是选中态从来
+     * 没有上过屏的原因。身份（handle）在模型里换成下标，画布只查 O(1) 的集合。
+     */
+    readonly readSelected: () => ReadonlySet<number>;
     /**
      * 框选**预览**命中的下标（手势期间）。非空时以它为准。
      *
@@ -127,9 +133,6 @@ export function MidiEditorNotesCanvas({
 }) {
     const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
     const dataRef = React.useRef(data);
-    React.useEffect(() => {
-        dataRef.current = data;
-    }, [data]);
 
     const paint = React.useCallback(() => {
         const canvas = canvasRef.current;
@@ -193,13 +196,15 @@ export function MidiEditorNotesCanvas({
         // ── 4. 音符 ───────────────────────────────────────────────
         const notes = d.readNotes();
         const preview = d.readSelectionPreview();
+        // 框选预览（手势期间的下标集合）优先；否则读模型算好的选中下标。
+        const selectedIndices = preview ?? d.readSelected();
         const minHeight = Math.max(1, view.rowHeightPx - 1);
         for (let index = 0; index < notes.length; index += 1) {
             const note = notes[index]!;
             const box = noteRect(view, note);
             if (box.left > width || box.left + box.width < 0) continue;
             if (box.top > height || box.top + box.height < 0) continue;
-            const selected = preview ? preview.has(index) : d.selectedIds.has(noteId(note));
+            const selected = selectedIndices.has(index);
             const audible = channelAudible(d.audibleChannels, note.channel);
             ctx.globalAlpha = audible ? 1 : colors.noteInaudibleAlpha;
             ctx.fillStyle = note.muted
@@ -266,7 +271,7 @@ export function MidiEditorNotesCanvas({
                 const box = noteRect(view, note);
                 if (box.left > width || box.left + box.width < 0) continue;
                 if (box.width < 28) continue;
-                const selected = preview ? preview.has(index) : d.selectedIds.has(noteId(note));
+                const selected = selectedIndices.has(index);
                 ctx.fillStyle = selected ? colors.noteTextOnSelected : colors.noteTextOnFill;
                 // 先量宽再画：超宽用省略号，而不是让文字压到下一个音符上。
                 const label = ellipsizeCanvasText(
@@ -334,7 +339,19 @@ export function MidiEditorNotesCanvas({
      * 空白）。尺子是**滚动容器**，由 `useMidiEditorViewport` 统一量；
      * 尺寸变化会经 `subscribePaint` 的 `notify()` 回到这里重绘。
      */
+    /*
+     * 【赋值与绘制必须在同一个 layout effect 里】
+     *
+     * React 的提交顺序是 layout effects → 浏览器绘制 → passive effects。把
+     * `dataRef.current = data` 放进 `useEffect`（passive），而把 `paint()` 放进
+     * `useLayoutEffect`，就等于让画布永远读**上一次**提交的 `data` —— 选中态、
+     * 主题、鬼影、可听通道都要等下一次视口重绘才上屏。
+     *
+     * 注意：`paint` 的依赖仍然是 `[readViewport]`（它必须稳定，因为 paint 是
+     * `subscribePaint` 的订阅者）。画布要的是「每次提交后画一次」，不是「data 变了才画」。
+     */
     React.useLayoutEffect(() => {
+        dataRef.current = data;
         paint();
     });
     React.useEffect(() => subscribePaint(paint), [paint, subscribePaint]);

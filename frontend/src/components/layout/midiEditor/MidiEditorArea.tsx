@@ -58,10 +58,8 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
         marqueeRef,
         snapGuideRef,
         readout,
-        selection,
         ghostNotes,
         consumeWindow,
-        playheadSourceSec,
         readPlayheadSourceSec,
         snapshot,
         readDisplayNotes,
@@ -146,10 +144,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
             const hThumb = viewportApi.hScrollbarThumbRef.current;
             const vThumb = viewportApi.vScrollbarThumbRef.current;
             const hMax = Math.max(0, frame.contentWidthPx - frame.viewportWidthPx);
-            const vMax = Math.max(
-                0,
-                frame.viewportHeightPx * 0 + 128 * frame.rowHeightPx - frame.viewportHeightPx,
-            );
+            const vMax = Math.max(0, 128 * frame.rowHeightPx - frame.viewportHeightPx);
             if (hThumb) {
                 syncDomScrollbar({
                     axis: "x",
@@ -280,7 +275,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
             // 【唯一入口】draft ?? pending.after ?? confirmed —— 见 readDisplayNotes。
             readNotes: readDisplayNotes,
             readSelectionPreview,
-            selectedIds: selection,
+            readSelected: model.readSelected,
             fontFamily,
             ghostNotes,
             audibleChannels: snapshot?.data.preview.channels ?? 0xffff,
@@ -301,7 +296,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
             midiSettings.showGhosts,
             readDisplayNotes,
             readSelectionPreview,
-            selection,
+            model.readSelected,
             snapGuideRef,
             snapshot?.data.preview.channels,
         ],
@@ -415,9 +410,13 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                         ticks={viewportApi.timelineTicks}
                         pxPerSec={viewportApi.pxPerSec}
                         viewportWidth={viewportApi.canvasWidthPx}
-                        playheadSec={
-                            playheadSourceSec == null ? Number.NEGATIVE_INFINITY : playheadSourceSec
-                        }
+                        /*
+                         * 【不传 playheadSec】标尺的播放头只由 `MidiPlayheadDriver` 逐帧写 ref
+                         * （`positionPlayheadFromProps={false}`）。此前的 `playheadSourceSec`
+                         * 是一个依赖 `[clip]` 却读 `playheadSecRef.current` 的 memo —— 它只在
+                         * 换片段时重算，值却按播放头变，等于一个永远说谎的 prop。
+                         */
+                        playheadSec={Number.NEGATIVE_INFINITY}
                         positionPlayheadFromProps={false}
                         playheadLineRef={rulerLineRef}
                         playheadHeadRef={rulerHeadRef}

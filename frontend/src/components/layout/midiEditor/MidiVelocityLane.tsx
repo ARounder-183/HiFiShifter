@@ -11,7 +11,6 @@ import React from "react";
 
 import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
 import type { MidiNote } from "../../../features/midiEditor/types";
-import { noteId } from "./midiEditorState";
 import type { MidiEditorColors } from "./midiEditorColors";
 import { secToX, type MidiViewport } from "./midiViewport";
 
@@ -22,7 +21,7 @@ const LANE_PADDING_PX = 6;
 
 export function MidiVelocityLane({
     readNotes,
-    selectedIds,
+    readSelected,
     colors,
     readViewport,
     subscribePaint,
@@ -38,7 +37,8 @@ export function MidiVelocityLane({
      * 用户拖力度时柱子不动。画布与 lane 读同一个 `displayNotes` 入口。
      */
     readNotes: () => readonly MidiNote[];
-    selectedIds: ReadonlySet<string>;
+    /** 选中音符的下标集合（与画布同一份，见 MidiNotesCanvasData.readSelected）。 */
+    readSelected: () => ReadonlySet<number>;
     colors: MidiEditorColors;
     readViewport: () => MidiViewport;
     subscribePaint: (listener: () => void) => () => void;
@@ -49,10 +49,7 @@ export function MidiVelocityLane({
     onPointerLeave?: () => void;
 }) {
     const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
-    const dataRef = React.useRef({ readNotes, selectedIds, colors });
-    React.useEffect(() => {
-        dataRef.current = { readNotes, selectedIds, colors };
-    }, [colors, readNotes, selectedIds]);
+    const dataRef = React.useRef({ readNotes, readSelected, colors });
 
     const paint = React.useCallback(() => {
         const canvas = canvasRef.current;
@@ -74,6 +71,7 @@ export function MidiVelocityLane({
         ctx.clearRect(0, 0, width, height);
 
         const d = dataRef.current;
+        const selected = d.readSelected();
         const view: MidiViewport = {
             ...readViewport(),
             viewportWidthPx: width,
@@ -98,22 +96,30 @@ export function MidiVelocityLane({
             ctx.stroke();
         }
 
-        for (const note of d.readNotes()) {
+        const notes = d.readNotes();
+        for (let index = 0; index < notes.length; index += 1) {
+            const note = notes[index]!;
             const x = secToX(view, note.startSec);
             if (x < -BAR_WIDTH_PX || x > width) continue;
-            const selected = d.selectedIds.has(noteId(note));
+            const isSelected = selected.has(index);
             const top = yFor(note.velocity);
             const bottom = yFor(0);
             ctx.fillStyle = note.muted
                 ? d.colors.noteMutedFill
-                : selected
+                : isSelected
                   ? d.colors.velocityBarSelected
                   : d.colors.velocityBar;
             ctx.fillRect(Math.round(x), top, BAR_WIDTH_PX, Math.max(1, bottom - top));
         }
     }, [readViewport]);
 
+    /*
+     * 【赋值与绘制必须在同一个 layout effect 里】见 MidiEditorNotesCanvas 的同名说明：
+     * passive effect 里的赋值晚于 layout effect 里的绘制，画布就会永远读上一次提交的
+     * 选中集合 / `colors`。力度行曾经也是这个写法。
+     */
     React.useLayoutEffect(() => {
+        dataRef.current = { readNotes, readSelected, colors };
         paint();
     });
     React.useEffect(() => subscribePaint(paint), [paint, subscribePaint]);

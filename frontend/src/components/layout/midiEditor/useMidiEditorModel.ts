@@ -115,17 +115,21 @@ import {
     addErasedIndex,
     applyMidiOpsLocally,
     buildOpsForNextNotes,
-    indicesToSelection,
     minNoteLengthSec,
-    noteKey,
     normalizeContentRect,
     planDrawNote,
     planMoveNotes,
     planResizeNotes,
     planVelocity,
     primaryIndexOf,
-    selectionToIndices,
 } from "./midiEditorState";
+import {
+    handleAt,
+    handlesOfIndices,
+    indicesOfHandles,
+    remapHandles,
+    type MidiNoteHandle,
+} from "./midiNoteIdentity";
 import type { MidiLaneKind } from "../../../features/midiEditor/settings";
 import {
     buildMidiMenu,
@@ -147,7 +151,6 @@ import {
     applyClickSelection,
     applyRangeSelection,
     mergeMarqueeSelection,
-    remapSelection,
     resolveMidiSelectionModifiers,
     shouldCollapseSelectionOnDrag,
     type MidiSelectionAnchor,
@@ -255,7 +258,7 @@ interface GestureState {
     /** 按下处的内容点（框选/绘制的锚点）。 */
     readonly anchorPoint: MidiContentPoint;
     /** 按下前的选区（框选模式用）。 */
-    readonly originSelection: ReadonlySet<string>;
+    readonly originSelection: ReadonlySet<MidiNoteHandle>;
     /** 手势开始时的音符表（confirmed / pending 视图）。 */
     readonly base: readonly MidiNote[];
     readonly indices: readonly number[];
@@ -315,7 +318,7 @@ export interface MidiPendingEdit {
     readonly before: readonly MidiNote[];
     readonly after: MidiNote[];
     readonly ops: readonly MidiEditOp[];
-    readonly keepKeys: ReadonlySet<string>;
+    readonly keepKeys: ReadonlySet<MidiNoteHandle>;
     /** 这笔编辑基于哪一份内容哈希（重读时据此判断 pending 是否还成立）。 */
     readonly baseHash: string;
 }
@@ -430,7 +433,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const [pending, setPending] = React.useState<MidiPendingEdit | null>(null);
     /** 会话阶段：只体现在工具条状态片，绝不遮挡画布。 */
     const [phase, setPhase] = React.useState<MidiSessionPhase>("idle");
-    const [selection, setSelection] = React.useState<ReadonlySet<string>>(() => new Set());
+    const [selection, setSelection] = React.useState<ReadonlySet<MidiNoteHandle>>(() => new Set());
     const [selectionIntentional, setSelectionIntentional] = React.useState(false);
     const [expressionKind, setExpressionKind] = React.useState<"pitch_bend" | "cc">("pitch_bend");
     const [expressionController, setExpressionController] = React.useState(1);
@@ -468,7 +471,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const notesRef = React.useRef<MidiNote[]>([]);
     const pendingRef = React.useRef<MidiPendingEdit | null>(null);
     const displayNotesRef = React.useRef<MidiNote[]>([]);
-    const selectionRef = React.useRef<ReadonlySet<string>>(new Set());
+    const selectionRef = React.useRef<ReadonlySet<MidiNoteHandle>>(new Set());
     const selectionIntentionalRef = React.useRef(false);
     const selectionAnchorRef = React.useRef<MidiSelectionAnchor | null>(null);
     const draftRef = React.useRef<MidiNote[] | null>(null);
@@ -536,7 +539,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     );
 
     const applySelection = React.useCallback(
-        (nextSelection: ReadonlySet<string>, intentional: boolean) => {
+        (nextSelection: ReadonlySet<MidiNoteHandle>, intentional: boolean) => {
             selectionRef.current = nextSelection;
             selectionIntentionalRef.current = intentional;
             setSelection(nextSelection);
@@ -716,7 +719,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
      * 应用一份快照。
      *
      * `keepKeys` 优先（提交后“保持选区”），否则按 `keepSelection` 决定是否沿用当前
-     * 选区。两者都按 **noteKey（值 + 序号）** 映射：被撤销删掉的音符自然掉出选区，
+     * 选区。两者都按 **handle（值键 + 同值序号）** 映射：被撤销删掉的音符自然掉出选区，
      * 而不会把选区指到别的音符上。
      */
     const applySnapshot = React.useCallback(
@@ -724,7 +727,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             next: MidiTakeSnapshot,
             options: {
                 keepSelection?: boolean;
-                keepKeys?: ReadonlySet<string> | null;
+                keepKeys?: ReadonlySet<MidiNoteHandle> | null;
                 /**
                  * 保留在途 pending（重读期间的正常情形）。
                  *
@@ -745,7 +748,9 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                     : options.keepSelection
                       ? selectionRef.current
                       : null;
-            const kept = keepSource ? remapSelection(nextNotes, keepSource) : new Set<string>();
+            const kept = keepSource
+                ? remapHandles(nextNotes, keepSource)
+                : new Set<MidiNoteHandle>();
             draftRef.current = null;
             marqueeRef.current = null;
             snapGuideRef.current = null;
@@ -756,7 +761,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             writeMidiSession(bindingKey, {
                 snapshot: next,
                 lastContentHash: next.contentHash,
-                selection: kept,
             });
         },
         [applySelection, bindingKey, commitConfirmed],
@@ -862,8 +866,8 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         }
         const cached = readMidiSession(bindingKey);
         if (cached?.snapshot) {
-            applySnapshot(cached.snapshot, { keepKeys: cached.selection });
-            applySelection(cached.selection, true);
+            applySnapshot(cached.snapshot, {});
+            applySelection(new Set(), true);
             setPhase("ready");
             void refreshTake({ silent: true });
             return;
@@ -912,7 +916,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
      * 中间那次重绘画的是 confirmed（旧位置）——用户看到音符先闪回原位。
      */
     const beginCommit = React.useCallback(
-        (ops: MidiEditOp[], keepKeys?: ReadonlySet<string> | null): CommitToken | null => {
+        (ops: MidiEditOp[], keepKeys?: ReadonlySet<MidiNoteHandle> | null): CommitToken | null => {
             const current = snapshotRef.current;
             if (!current || ops.length === 0) return null;
             const before = pendingRef.current?.after ?? notesRef.current;
@@ -922,7 +926,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 before,
                 after,
                 ops,
-                keepKeys: keepKeys ?? new Set<string>(),
+                keepKeys: keepKeys ?? new Set<MidiNoteHandle>(),
                 baseHash: current.contentHash,
             };
             setPendingEdit(edit);
@@ -961,7 +965,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                     const fresh = result.snapshot;
                     if (fresh) {
                         applySnapshot(normalizeMidiTakeSnapshot(fresh), {
-                            keepKeys: new Set<string>(),
+                            keepKeys: new Set<MidiNoteHandle>(),
                         });
                         refreshTimeline();
                     } else {
@@ -997,7 +1001,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     );
 
     const commitOps = React.useCallback(
-        async (ops: MidiEditOp[], keepKeys?: ReadonlySet<string> | null) => {
+        async (ops: MidiEditOp[], keepKeys?: ReadonlySet<MidiNoteHandle> | null) => {
             const token = beginCommit(ops, keepKeys);
             if (!token) return false;
             return flushCommit(token);
@@ -1038,24 +1042,43 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     );
 
     const selectedIndices = React.useCallback(
-        () => selectionToIndices(baseNotes(), selectionRef.current),
+        () => indicesOfHandles(baseNotes(), selectionRef.current),
         [baseNotes],
     );
 
     const applySelectionIndices = React.useCallback(
         (indices: readonly number[], intentional: boolean) => {
-            applySelection(indicesToSelection(baseNotes(), indices), intentional);
+            applySelection(handlesOfIndices(baseNotes(), indices), intentional);
         },
         [applySelection, baseNotes],
     );
 
     const selectedNotes = React.useMemo(
         () =>
-            selectionToIndices(notes, selection)
+            indicesOfHandles(notes, selection)
                 .map((index) => notes[index]!)
                 .filter(Boolean),
         [notes, selection],
     );
+
+    /*
+     * 选中下标：**模型里唯一一次**把 handle 换成下标。
+     *
+     * 【为什么要有 ref】画布在 `useLayoutEffect` 里画，而它在**同一次提交**里读到的
+     * props 已经是最新的 —— 但 `paint` 还是 `subscribePaint` 的订阅者，会在视口变化时
+     * 被内核直接调用（那时没有任何 props 更新）。ref 保证两条路径读到同一份集合。
+     *
+     * 【为什么依赖 displayNotes 而不是 notes】画布画的是 `pending.after`（提交后、回包前
+     * 的乐观层）。若这里用 `notes`（confirmed），下标就会与画布上的音符表错位一格。
+     */
+    const displayNotes = React.useMemo(() => pending?.after ?? notes, [notes, pending]);
+    const selectedIndexSet = React.useMemo(
+        () => new Set(indicesOfHandles(displayNotes, selection)),
+        [displayNotes, selection],
+    );
+    const selectedIndexSetRef = React.useRef<ReadonlySet<number>>(selectedIndexSet);
+    selectedIndexSetRef.current = selectedIndexSet;
+    const readSelected = React.useCallback(() => selectedIndexSetRef.current, []);
 
     // ── 鬼影 ────────────────────────────────────────────────────────
     const ghostTakeIds = React.useMemo(
@@ -1115,11 +1138,12 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 ops.push({ type: "set_length", lengthSec: end });
             }
             const after = applyMidiOpsLocally(pendingRef.current?.after ?? notesRef.current, ops);
-            const keep = new Set<string>();
+            const keep = new Set<MidiNoteHandle>();
             if (after) {
                 const from = after.length - inserted.length;
                 for (let index = from; index < after.length; index += 1) {
-                    keep.add(noteKey(after, index));
+                    const handle = handleAt(after, index);
+                    if (handle) keep.add(handle);
                 }
             }
             await commitOps(ops, keep);
@@ -1166,9 +1190,10 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         async (next: readonly MidiNote[], indices: readonly number[]) => {
             const ops = buildOpsForNextNotes(baseNotes(), next);
             if (ops.length === 0) return;
-            const keep = new Set<string>();
+            const keep = new Set<MidiNoteHandle>();
             for (const index of indices) {
-                if (next[index]) keep.add(noteKey(next, index));
+                const handle = handleAt(next, index);
+                if (handle) keep.add(handle);
             }
             await commitOps(ops, keep);
         },
@@ -1257,7 +1282,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         if (inserts.length > 0) {
             ops.push({ type: "insert_notes", notes: inserts.map(toBackendNote) });
         }
-        const keep = new Set<string>();
+        const keep = new Set<MidiNoteHandle>();
         for (const entry of updates) {
             const after = applyMidiOpsLocally(base, [
                 {
@@ -1265,7 +1290,10 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                     updates: [{ index: entry.index, note: toBackendNote(entry.note) }],
                 },
             ]);
-            if (after) keep.add(noteKey(after, entry.index));
+            if (after) {
+                const handle = handleAt(after, entry.index);
+                if (handle) keep.add(handle);
+            }
         }
         await commitOps(ops, keep);
     }, [baseNotes, clip, commitOps, selectedIndices]);
@@ -1279,7 +1307,11 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         const first = merged.selection[0]!;
         await commitOps(
             [{ type: "replace_notes", notes: merged.notes.map(toBackendNote) }],
-            new Set([noteKey(merged.notes, first)]),
+            new Set(
+                [handleAt(merged.notes, first)].filter(
+                    (entry): entry is MidiNoteHandle => entry != null,
+                ),
+            ),
         );
     }, [baseNotes, commitOps, selectedIndices]);
 
@@ -1770,7 +1802,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     /** 用**指定的**音符表解释下标 → 选区（绘制中 draft 比 baseNotes 多一枚）。 */
     const selectAgainst = React.useCallback(
         (table: readonly MidiNote[], indices: readonly number[], intentional: boolean) => {
-            applySelection(indicesToSelection(table, indices), intentional);
+            applySelection(handlesOfIndices(table, indices), intentional);
         },
         [applySelection],
     );
@@ -1786,7 +1818,8 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             const y = clientY - rect.top;
             const hit = hitNote({ notes: base, v: view, xPx: x, yPx: y, edgeBandPx: 5 });
             if (hit) {
-                if (!selectionRef.current.has(noteKey(base, hit.index))) {
+                const hitHandle = handleAt(base, hit.index);
+                if (hitHandle && !selectionRef.current.has(hitHandle)) {
                     selectAgainst(base, [hit.index], false);
                 }
             }
@@ -1805,7 +1838,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     /**
      * 框选**预览**：只写 ref + 请求一帧。
      *
-     * 【为什么返回下标而不是 key】`noteKey` 是"值 + 出现序号"的字符串，为 300 个
+     * 【为什么返回下标而不是 handle】handle 是"值键 + 出现序号"的字符串，为 300 个
      * 命中音符各拼一次是每个 move 的主要分配来源。下标在提交时才转成 key。
      */
     const updateMarqueePreview = React.useCallback(
@@ -1829,7 +1862,11 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     /** 框选**提交**：松手时一次 setState。 */
     const commitMarqueeSelection = React.useCallback(
         (gesture: GestureState, indices: ReadonlySet<number>) => {
-            const hitKeys = new Set([...indices].map((index) => noteKey(gesture.base, index)));
+            const hitKeys = new Set<MidiNoteHandle>();
+            for (const index of indices) {
+                const handle = handleAt(gesture.base, index);
+                if (handle) hitKeys.add(handle);
+            }
             const mode = gesture.downMods.rangeSelectActive
                 ? "add"
                 : gesture.downMods.multiSelectToggleActive
@@ -1904,9 +1941,10 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             if (gesture.kind === "velocity") {
                 const draft = draftRef.current;
                 if (draft) {
-                    const keep = new Set<string>();
+                    const keep = new Set<MidiNoteHandle>();
                     for (const index of gesture.indices) {
-                        if (draft[index]) keep.add(noteKey(draft, index));
+                        const handle = handleAt(draft, index);
+                        if (handle) keep.add(handle);
                     }
                     const ops = buildOpsForNextNotes(gesture.base, draft);
                     // 【顺序】先立 pending（同一 tick），再清 draft —— 见 beginCommit 的说明。
@@ -1987,10 +2025,10 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 return;
             }
 
-            const keep = new Set<string>();
+            const keep = new Set<MidiNoteHandle>();
             for (const index of gesture.indices) {
-                const note = draft[index];
-                if (note) keep.add(noteKey(draft, index));
+                const handle = handleAt(draft, index);
+                if (handle) keep.add(handle);
             }
             const ops = buildOpsForNextNotes(gesture.base, draft);
             /*
@@ -2110,12 +2148,13 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                     gesture.kind === "resize-left" ||
                     gesture.kind === "resize-right"
                 ) {
-                    const anchorKey = noteKey(gesture.base, gesture.primaryIndex);
+                    const anchorKey = handleAt(gesture.base, gesture.primaryIndex);
                     if (
                         shouldCollapseSelectionOnDrag({
                             selectionSize: gesture.indices.length,
                             intentional: selectionIntentionalRef.current,
-                            anchorInSelection: selectionRef.current.has(anchorKey),
+                            anchorInSelection:
+                                anchorKey != null && selectionRef.current.has(anchorKey),
                             copyModifier: false,
                         })
                     ) {
@@ -2508,7 +2547,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             }
 
             if (hit) {
-                let indices = selectionToIndices(base, selectionRef.current);
+                let indices = indicesOfHandles(base, selectionRef.current);
                 let intentional = selectionIntentionalRef.current;
                 if (mods.multiSelectToggleActive) {
                     const result = applyClickSelection({
@@ -2518,7 +2557,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                         mods,
                     });
                     applySelection(result.selection, true);
-                    indices = selectionToIndices(base, result.selection);
+                    indices = indicesOfHandles(base, result.selection);
                     intentional = true;
                 } else if (!indices.includes(hit.index)) {
                     selectAgainst(base, [hit.index], false);
@@ -2716,7 +2755,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             const base = baseNotes();
             const index = hitVelocityBar({ notes: base, v: view, xPx: x, tolerancePx: 6 });
             if (index == null) return;
-            let indices = selectionToIndices(base, selectionRef.current);
+            let indices = indicesOfHandles(base, selectionRef.current);
             if (!indices.includes(index)) {
                 selectAgainst(base, [index], false);
                 indices = [index];
@@ -2992,7 +3031,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     }, [keybindings]);
 
     // ── 菜单 ────────────────────────────────────────────────────────
-    const visibleNotes = pending?.after ?? notes;
+    const visibleNotes = displayNotes;
     const menuInput = React.useMemo(() => {
         const mixed = {
             pitch: new Set(selectedNotes.map((note) => Math.round(note.note))).size > 1,
@@ -3099,10 +3138,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
 
     // ── 派生 ────────────────────────────────────────────────────────
     const consumeWindow = React.useMemo(() => (clip ? clipSourceWindow(clip) : null), [clip]);
-    const playheadSourceSec = React.useMemo(
-        () => (clip ? projectToSource(clip, playheadSecRef.current) : null),
-        [clip],
-    );
     const readPlayheadSourceSec = React.useCallback(
         () => (clip ? projectToSource(clip, playheadSecRef.current) : null),
         [clip],
@@ -3117,6 +3152,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         notes: visibleNotes,
         selection,
         selectedNotes,
+        readSelected,
         noteCount: visibleNotes.length,
         selectedCount: selectedNotes.length,
         expressionEvents,
@@ -3137,7 +3173,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         editorBeatsPerBar,
         editorTempoMap,
         consumeWindow,
-        playheadSourceSec,
         readPlayheadSourceSec,
         // 能力
         canWrite,

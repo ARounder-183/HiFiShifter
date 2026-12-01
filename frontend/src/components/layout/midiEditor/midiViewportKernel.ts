@@ -265,19 +265,34 @@ export function createMidiViewportKernel(args: {
     };
 
     /**
-     * 写入位置：**内容尺寸 → 滚动位置 → 镜像基准 → live**。
+     * 写**内容盒**（spacer 的宽高）：它决定原生 scroller 的可滚范围。
      *
-     * 不通知、不重绘 —— 那是 `commit` 的事。顺序见文件头注。
+     * 【为什么单独成函数】它曾经只活在 `writePosition` 里，而 `writePosition` 只被
+     * `commit` 调用。于是打开面板后到第一次提交（第一次缩放 / 滚动）之前，spacer
+     * 没有任何尺寸：`scrollHeight === clientHeight`，浏览器认为容器不可滚。
+     * 所有依赖原生滚动范围的路径（触控板惯性、scrollIntoView、首次 scrollTop 写入）
+     * 因此静默失效 —— 而本应用用的是**自绘**滚动条（它走 commit），所以手工验收
+     * 看不出来。
+     *
+     * 调用点有四个，缺一不可：`attach`（挂上 spacer 的那一刻）、`setSize`（视口高变了）、
+     * `setLengthSec`（内容宽变了）、`commit`（缩放变了）。
+     */
+    const writeContentBox = () => {
+        if (!spacer) return;
+        const view = viewportOf();
+        spacer.style.width = view.contentWidthPx + "px";
+        spacer.style.height = Math.max(0, contentHeightPx(view) - view.viewportHeightPx) + "px";
+    };
+
+    /**
+     * 写入位置：**滚动位置 → 镜像基准 → live**。
+     *
+     * 不写内容盒（见 `writeContentBox`）、不通知、不重绘 —— 那是 `commit` 的事。
      */
     const writePosition = (left: number, top: number) => {
         const view = viewportOf();
         const nextLeft = clampScrollLeftPx(pxPerSec, lengthSec, view.viewportWidthPx, left);
         const nextTop = clampScrollTopPx(view, top);
-
-        if (spacer) {
-            spacer.style.width = view.contentWidthPx + "px";
-            spacer.style.height = Math.max(0, contentHeightPx(view) - view.viewportHeightPx) + "px";
-        }
         if (scroller) {
             if (Math.abs(scroller.scrollLeft - nextLeft) >= 0.5) scroller.scrollLeft = nextLeft;
             if (Math.abs(scroller.scrollTop - nextTop) >= 0.5) scroller.scrollTop = nextTop;
@@ -320,6 +335,7 @@ export function createMidiViewportKernel(args: {
         }
         commitReason = target.reason;
         commitPxPerSec = target.pxPerSec != null ? pxPerSec : undefined;
+        writeContentBox();
         writePosition(target.scrollLeftPx, target.scrollTopPx);
         frameId += 1;
         notify();
@@ -333,6 +349,8 @@ export function createMidiViewportKernel(args: {
         attach(parts) {
             scroller = parts.scroller;
             spacer = parts.spacer;
+            // 挂上 spacer 的这一刻就要有尺寸，否则要等第一次 commit。
+            writeContentBox();
         },
 
         read,
@@ -341,6 +359,7 @@ export function createMidiViewportKernel(args: {
 
         setLengthSec(next) {
             lengthSec = Number.isFinite(next) && next > 0 ? next : 1;
+            writeContentBox();
             const view = viewportOf();
             const maxLeft = Math.max(0, view.contentWidthPx - view.viewportWidthPx);
             if (scrollLeftPx > maxLeft) {
@@ -357,6 +376,7 @@ export function createMidiViewportKernel(args: {
             if (w === widthPx && h === heightPx) return;
             widthPx = w;
             heightPx = h;
+            writeContentBox();
             const view = viewportOf();
             const maxLeft = Math.max(0, view.contentWidthPx - view.viewportWidthPx);
             if (scrollLeftPx > maxLeft || scrollTopPx > clampScrollTopPx(view, scrollTopPx)) {

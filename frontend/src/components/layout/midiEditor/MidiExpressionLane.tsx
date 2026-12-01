@@ -42,9 +42,6 @@ export function MidiExpressionLane({
 }) {
     const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
     const dataRef = React.useRef({ events, source, channel, colors });
-    React.useEffect(() => {
-        dataRef.current = { events, source, channel, colors };
-    }, [channel, colors, events, source]);
 
     const paint = React.useCallback(() => {
         const canvas = canvasRef.current;
@@ -130,7 +127,13 @@ export function MidiExpressionLane({
         }
     }, [readViewport]);
 
+    /*
+     * 【赋值与绘制必须在同一个 layout effect 里】见 MidiEditorNotesCanvas 的同名说明。
+     * 这条 lane 的 `events` 直接来自快照（不是 ref），所以它更依赖这个顺序：
+     * 分开写就等于永远画上一次提交的事件表。
+     */
     React.useLayoutEffect(() => {
+        dataRef.current = { events, source, channel, colors };
         paint();
     });
     React.useEffect(() => subscribePaint(paint), [paint, subscribePaint]);
