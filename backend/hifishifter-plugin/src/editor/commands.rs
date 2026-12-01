@@ -2826,13 +2826,32 @@ pub(super) fn dispatch(
                 } else {
                     hifishifter_kernel::midi_take::MidiTakeRole::MidiTake
                 };
-                tl.set_midi_take_role(&mutable_id, take_id.as_deref(), role)
-                    .map_err(|error| error.to_string())?;
-                document
-                    .edits
-                    .lock_or_recover()
-                    .midi_roles
-                    .insert(take_key, role);
+                // 【可选】音高参考的压平策略 / 填充空隙。未传 = 保持现有值
+                // （时间轴右键"作为音高参考"走的就是这一条）。
+                let pitch_reference = input
+                    .get("pitchReference")
+                    .filter(|value| !value.is_null())
+                    .map(|value| {
+                        serde_json::from_value::<
+                            hifishifter_kernel::midi_take::PitchReferenceOptions,
+                        >(value.clone())
+                    })
+                    .transpose()
+                    .map_err(|error| format!("pitchReference invalid: {error}"))?;
+                tl.set_midi_take_role(
+                    &mutable_id,
+                    take_id.as_deref(),
+                    role,
+                    pitch_reference.clone(),
+                )
+                .map_err(|error| error.to_string())?;
+                {
+                    let mut edits = document.edits.lock_or_recover();
+                    edits.midi_roles.insert(take_key.clone(), role);
+                    if let Some(options) = pitch_reference {
+                        edits.midi_pitch_references.insert(take_key, options);
+                    }
+                }
             } else {
                 // 【补丁语义】只改用户真正动过的字段；音色/复音数等未传字段
                 // 保持原值，不被 MidiPreviewSettings::default() 重置。

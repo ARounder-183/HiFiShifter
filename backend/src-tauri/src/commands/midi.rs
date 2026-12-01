@@ -1016,6 +1016,7 @@ pub(super) fn set_midi_take_role(
     clip_id: String,
     take_id: Option<String>,
     role: String,
+    pitch_reference: Option<crate::midi_take::PitchReferenceOptions>,
 ) -> crate::models::TimelineStatePayload {
     let role = if role == "pitch_reference" {
         crate::midi_take::MidiTakeRole::PitchReference
@@ -1024,7 +1025,7 @@ pub(super) fn set_midi_take_role(
     };
     let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
     state.checkpoint_timeline(&tl, crate::state::HistoryOp::EditMidi);
-    if let Err(error) = tl.set_midi_take_role(&clip_id, take_id.as_deref(), role) {
+    if let Err(error) = tl.set_midi_take_role(&clip_id, take_id.as_deref(), role, pitch_reference) {
         return error_payload(&error);
     }
     tl.sync_clip_takes_from_flat();

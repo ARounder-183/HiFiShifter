@@ -2665,6 +2665,16 @@ export const jaJP = {
     midi_editor_not_midi: "選択したクリップは MIDI クリップではありません",
     midi_expression_readonly:
         "コントローラーレーンは編集できません。ホストの MIDI エディターで変更してください。",
+    midi_pitch_reference_settings: "ピッチ参照の設定",
+    midi_pitch_reference_flatten: "平坦化",
+    midi_pitch_reference_highest: "最高音",
+    midi_pitch_reference_lowest: "最低音",
+    midi_pitch_reference_channel: "チャンネル {channel}",
+    midi_pitch_reference_fill_gaps: "ノート間の隙間を埋める",
+    midi_pitch_reference_help:
+        "ミュートしたノートは対象外です。これは内容の設定で、試聴チャンネルの絞り込みがピッチ曲線を変えることはありません。",
+    midi_pitch_reference_on: "オン",
+    midi_pitch_reference_off: "オフ",
     midi_role_pitch_reference_hint:
         "このテイクはクリップのピッチを上書きします。MIDI テイクは上書きしません。",
     midi_editor_menu: "MIDI ノートエディターのメニュー",

@@ -48,6 +48,10 @@ import {
     type MidiTakeSnapshot,
 } from "../../../features/midiEditor/types";
 import {
+    toBackendMidiPitchReference,
+    type MidiPitchReferenceOptions,
+} from "../../../features/midiEditor/pitchReference";
+import {
     applyMidiOpsLocally,
     buildOpsForNextNotes,
     indicesByChannel,
@@ -138,7 +142,12 @@ export interface MidiCommandsApi {
     readonly toggleMuteSelected: () => Promise<void>;
     readonly splitAtPlayhead: () => Promise<void>;
     readonly joinSelected: () => Promise<void>;
-    readonly changeRole: (role: "midi_take" | "pitch_reference") => Promise<void>;
+    readonly changeRole: (
+        role: "midi_take" | "pitch_reference",
+        pitchReference?: MidiPitchReferenceOptions,
+    ) => Promise<void>;
+    /** 只改音高参考选项（角色保持不变）。 */
+    readonly setPitchReferenceOptions: (options: MidiPitchReferenceOptions) => Promise<void>;
     readonly applyPreview: (patch: MidiPreviewSettings) => Promise<void>;
     readonly patchPreview: (
         patch:
@@ -482,13 +491,35 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
     }, [baseNotes, commitOps, selectedIndices]);
 
     const changeRole = React.useCallback(
-        async (role: "midi_take" | "pitch_reference") => {
+        async (
+            role: "midi_take" | "pitch_reference",
+            pitchReference?: MidiPitchReferenceOptions,
+        ) => {
             if (!clip) return;
-            await paramsApi.setMidiTakeRole(clip.id, takeId || null, role);
+            await paramsApi.setMidiTakeRole(
+                clip.id,
+                takeId || null,
+                role,
+                pitchReference ? toBackendMidiPitchReference(pitchReference) : undefined,
+            );
             await dispatch(fetchTimeline());
             await refreshTake({ silent: true });
         },
         [clip, dispatch, refreshTake, takeId],
+    );
+
+    /**
+     * 只改音高参考选项。
+     *
+     * 【为什么仍然走 set_midi_take_role】后端把"角色 + 选项"放在同一条命令上：
+     * 一次操作一个撤销单元。角色取当前值，因此这里等价于"只改选项"。
+     */
+    const setPitchReferenceOptions = React.useCallback(
+        async (options: MidiPitchReferenceOptions) => {
+            const role = snapshotRef.current?.role ?? "midi_take";
+            await changeRole(role, options);
+        },
+        [changeRole, snapshotRef],
     );
 
     const applyPreview = React.useCallback(
@@ -948,6 +979,9 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
                 case "previewSettings":
                     setDialogs((previous) => ({ ...previous, preview: true }));
                     return;
+                case "pitchReferenceSettings":
+                    setDialogs((previous) => ({ ...previous, pitchReference: true }));
+                    return;
                 case "roleMidiTake":
                     void changeRole("midi_take");
                     return;
@@ -1045,6 +1079,7 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
         splitAtPlayhead,
         joinSelected,
         changeRole,
+        setPitchReferenceOptions,
         applyPreview,
         patchPreview,
         copyMidiToClipboard,

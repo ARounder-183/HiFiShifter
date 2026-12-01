@@ -1,3 +1,5 @@
+import { normalizeMidiPitchReference, type MidiPitchReferenceOptions } from "./pitchReference";
+
 export interface MidiNote {
     startSec: number;
     endSec: number;
@@ -53,7 +55,7 @@ export interface MidiTakeData {
     timeSignatures: MidiTimeSignatureEvent[];
     keySignatures: MidiKeySignatureEvent[];
     name: string;
-    pitchReference: { fillGaps: boolean; flatten: unknown };
+    pitchReference: MidiPitchReferenceOptions;
     preview: MidiPreviewSettings;
 }
 /**
@@ -215,10 +217,7 @@ export function normalizeMidiTakeSnapshot(raw: unknown): MidiTakeSnapshot {
                 }),
             ),
             name: String(data.name ?? "MIDI"),
-            pitchReference: {
-                fillGaps: rec(data.pitch_reference).fill_gaps === true,
-                flatten: rec(data.pitch_reference).flatten,
-            },
+            pitchReference: normalizeMidiPitchReference(data.pitch_reference),
             preview: {
                 enabled: preview.enabled !== false,
                 gainDb: num(preview.gain_db ?? preview.gainDb, -12),

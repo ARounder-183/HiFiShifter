@@ -40,6 +40,7 @@ import { MidiEditorMenu } from "./MidiEditorMenu";
 import { NewMidiClipDialog } from "./NewMidiClipDialog";
 import { MidiNoteInspectorDialog } from "./MidiNoteInspectorDialog";
 import { MidiPreviewSettingsDialog } from "./MidiPreviewSettingsDialog";
+import { MidiPitchReferenceDialog } from "./MidiPitchReferenceDialog";
 import { MidiInfoDialog } from "./MidiInfoDialog";
 import { MidiSettingsDialog } from "./MidiSettingsDialog";
 import { MidiTimeStretchDialog } from "./MidiTimeStretchDialog";
@@ -191,6 +192,7 @@ export function MidiEditorPanel(_props: Props) {
             <MidiSettingsDialog model={model} />
             <MidiTimeStretchDialog model={model} />
             <MidiPreviewSettingsDialog model={model} />
+            <MidiPitchReferenceDialog model={model} />
             <MidiInfoDialog model={model} />
             <MidiQuantizeDialog model={model} />
             <MidiTransposeDialog model={model} />

@@ -17,6 +17,7 @@ import React from "react";
 
 import { AppDialog } from "../../../ui/Dialog";
 import { formatCursorUnit, formatDurationUnit } from "../timeline/timeFormat";
+import { midiPitchFlattenLabelKey } from "../../../features/midiEditor/pitchReference";
 import type { MidiEditorModel } from "./useMidiEditorModel";
 
 export function MidiInfoDialog({ model }: { model: MidiEditorModel }) {
@@ -39,6 +40,28 @@ export function MidiInfoDialog({ model }: { model: MidiEditorModel }) {
               [t("midi_info_ticks"), data.ticksPerBeat > 0 ? String(data.ticksPerBeat) : "—"],
               [t("midi_info_notes"), String(data.notes.length)],
               [t("midi_info_expression"), String(data.expression.length)],
+              /*
+               * 音高参考的两行只在角色是 pitch_reference 时出现：普通 MIDI Take
+               * 上显示"最高音"只会让用户以为自己已经转了。
+               */
+              ...(data.role === "pitch_reference"
+                  ? ([
+                        [
+                            t("midi_pitch_reference_flatten"),
+                            typeof data.pitchReference.flatten === "string"
+                                ? t(midiPitchFlattenLabelKey(data.pitchReference.flatten))
+                                : tVars("midi_pitch_reference_channel", {
+                                      channel: data.pitchReference.flatten.channel + 1,
+                                  }),
+                        ],
+                        [
+                            t("midi_pitch_reference_fill_gaps"),
+                            data.pitchReference.fillGaps
+                                ? t("midi_pitch_reference_on")
+                                : t("midi_pitch_reference_off"),
+                        ],
+                    ] as Array<[string, string]>)
+                  : []),
           ]
         : [];
 

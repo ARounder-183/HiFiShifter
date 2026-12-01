@@ -1,0 +1,140 @@
+/**
+ * 音高参考设置：**压平方式**与**填充空隙**。
+ *
+ * # 为什么需要一个对话框
+ *
+ * 后端早就有 `MidiFlattenMode`（最高音 / 最低音 / 指定通道），但前端把它当
+ * `unknown` 存着、没有任何入口。用户唯一能做的是"整体转成音高参考"，
+ * 于是 16 通道鼓组只能得到一条"最高音"折线 —— 那不是他想要的贝斯线。
+ *
+ * # 为什么不能借用试听通道
+ *
+ * 试听是**监听状态**：不持久、不进内容哈希、切换 solo 就变。音高参考是**内容**：
+ * 它决定 `clip_pitch_data`、参数编辑器曲线、时间轴折线、导出与 ARA 读回。
+ * 把两者接在一起，同一份工程在不同监听状态下会显示不同曲线 —— 不可复现。
+ *
+ * 因此这里的选项显式、可保存、可读回；试听掩码永远不参与压平。
+ */
+import React from "react";
+
+import { AppDialog } from "../../../ui/Dialog";
+import { AppField, AppForm, AppSwitchRow } from "../../../ui/Field";
+import { AppSelect } from "../../../ui";
+import {
+    DEFAULT_MIDI_PITCH_REFERENCE,
+    clampPitchChannel,
+    normalizeMidiPitchReference,
+    type MidiPitchFlatten,
+    type MidiPitchReferenceOptions,
+} from "../../../features/midiEditor/pitchReference";
+import type { MidiEditorModel } from "./useMidiEditorModel";
+
+/** 下拉里"通道 N"选项的前缀（与压平方式的字面量区分开）。 */
+const CHANNEL_PREFIX = "channel:";
+
+/** 把当前压平方式折成下拉值。 */
+function flattenToValue(flatten: MidiPitchFlatten): string {
+    return typeof flatten === "string" ? flatten : CHANNEL_PREFIX + String(flatten.channel);
+}
+
+/** 下拉值 → 压平方式（越界通道夹到 0..15）。 */
+function valueToFlatten(value: string): MidiPitchFlatten {
+    if (value === "lowest") return "lowest";
+    if (value === "highest") return "highest";
+    if (value.startsWith(CHANNEL_PREFIX)) {
+        return { channel: clampPitchChannel(value.slice(CHANNEL_PREFIX.length)) };
+    }
+    return "highest";
+}
+
+export function MidiPitchReferenceDialog({ model }: { model: MidiEditorModel }) {
+    const { t, tVars } = model;
+    const open = model.dialogs.pitchReference;
+    const current = normalizeMidiPitchReference(model.snapshot?.data.pitchReference);
+    const [draft, setDraft] = React.useState<MidiPitchReferenceOptions>(
+        DEFAULT_MIDI_PITCH_REFERENCE,
+    );
+    const dirtyRef = React.useRef(false);
+
+    React.useEffect(() => {
+        if (!open) {
+            dirtyRef.current = false;
+            return;
+        }
+        if (dirtyRef.current) return;
+        setDraft(current);
+    }, [open, current]);
+
+    const patch = React.useCallback(
+        (updater: (value: MidiPitchReferenceOptions) => MidiPitchReferenceOptions) => {
+            dirtyRef.current = true;
+            setDraft(updater);
+        },
+        [],
+    );
+
+    const close = () => model.setDialogs((previous) => ({ ...previous, pitchReference: false }));
+
+    /** 18 个选项：三种策略 + 16 个通道（通道是"再在通道内取最高音"）。 */
+    const options = React.useMemo(() => {
+        const base = [
+            { value: "highest", label: t("midi_pitch_reference_highest") },
+            { value: "lowest", label: t("midi_pitch_reference_lowest") },
+        ];
+        for (let channel = 0; channel < 16; channel += 1) {
+            base.push({
+                value: CHANNEL_PREFIX + String(channel),
+                label: tVars("midi_pitch_reference_channel", { channel: channel + 1 }),
+            });
+        }
+        return base;
+    }, [t, tVars]);
+
+    return (
+        <AppDialog
+            open={open}
+            onOpenChange={(next) => {
+                if (!next) close();
+            }}
+            title={t("midi_pitch_reference_settings")}
+            size="sm"
+            actions={[
+                { id: "cancel", label: t("cancel"), onClick: close },
+                {
+                    id: "apply",
+                    label: t("ok"),
+                    intent: "primary",
+                    onClick: () => {
+                        dirtyRef.current = false;
+                        void model.setPitchReferenceOptions(draft);
+                        close();
+                    },
+                },
+            ]}
+        >
+            <AppForm>
+                <AppField label={t("midi_pitch_reference_flatten")}>
+                    <AppSelect
+                        value={flattenToValue(draft.flatten)}
+                        onValueChange={(value) =>
+                            patch((state) => ({ ...state, flatten: valueToFlatten(value) }))
+                        }
+                        options={options}
+                        ariaLabel={t("midi_pitch_reference_flatten")}
+                    />
+                </AppField>
+                <AppSwitchRow
+                    label={t("midi_pitch_reference_fill_gaps")}
+                    checked={draft.fillGaps}
+                    onCheckedChange={(checked) =>
+                        patch((state) => ({ ...state, fillGaps: checked }))
+                    }
+                />
+                {/* 只读说明：让"试听不影响曲线"这条语义在用户面前说清楚。 */}
+                <div className="text-qt-xs leading-relaxed text-qt-text-muted">
+                    {t("midi_pitch_reference_help")}
+                </div>
+            </AppForm>
+        </AppDialog>
+    );
+}

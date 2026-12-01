@@ -343,11 +343,12 @@ pub fn set_midi_take_role(
     clip_id: String,
     take_id: Option<String>,
     role: String,
+    pitch_reference: Option<crate::midi_take::PitchReferenceOptions>,
 ) -> crate::models::TimelineStatePayload {
     common::guard_command(
         "set_midi_take_role",
         common::timeline_error_payload("panic in command: set_midi_take_role"),
-        || midi::set_midi_take_role(state.inner(), clip_id, take_id, role),
+        || midi::set_midi_take_role(state.inner(), clip_id, take_id, role, pitch_reference),
     )
 }
 

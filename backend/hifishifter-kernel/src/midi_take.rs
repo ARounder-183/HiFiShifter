@@ -732,6 +732,25 @@ mod tests {
     }
 
     #[test]
+    fn flatten_channel_keeps_only_that_channel() {
+        let mut data = MidiTakeData::new_midi_take(
+            vec![note(0.0, 1.0, 60.0, 0), note(0.0, 1.0, 72.0, 3)],
+            1.0,
+            "x".into(),
+        );
+        // Highest 先给最高音（通道 3 的 72）。
+        assert_eq!(data.flatten_to_note_events()[0].note, 72.0);
+        data.pitch_reference.flatten = MidiFlattenMode::Channel(0);
+        let events = data.flatten_to_note_events();
+        assert!(!events.is_empty(), "通道 0 有音符，不该压成空");
+        assert!(
+            events.iter().all(|event| event.channel == 0),
+            "按通道压平之后只能留下该通道的音符"
+        );
+        assert!(events.iter().all(|event| (event.note - 60.0).abs() < 1e-6));
+    }
+
+    #[test]
     fn pitch_bend_is_baked_without_mutating_the_source_notes() {
         let mut data = MidiTakeData::new_midi_take(vec![note(0.0, 1.0, 60.0, 0)], 1.0, "x".into());
         data.expression.push(MidiExpressionEvent {

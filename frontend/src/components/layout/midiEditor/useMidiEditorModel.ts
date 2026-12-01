@@ -361,6 +361,7 @@ export interface MidiEditorDialogs {
     readonly transpose: boolean;
     readonly legato: boolean;
     readonly preview: boolean;
+    readonly pitchReference: boolean;
     readonly info: boolean;
     readonly inspector: boolean;
     readonly velocityFixed: boolean;
@@ -375,6 +376,7 @@ const EMPTY_DIALOGS: MidiEditorDialogs = {
     transpose: false,
     legato: false,
     preview: false,
+    pitchReference: false,
     info: false,
     inspector: false,
     velocityFixed: false,
@@ -1618,6 +1620,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         commitNextNotes,
         setVelocityFixed,
         changeRole,
+        setPitchReferenceOptions,
         applyPreview,
         patchPreview,
         copyMidiToClipboard,
@@ -3830,6 +3833,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         commitOps,
         applyPreview,
         changeRole,
+        setPitchReferenceOptions,
         copyMidiToClipboard,
         zoomToFit,
         zoomToSelection,

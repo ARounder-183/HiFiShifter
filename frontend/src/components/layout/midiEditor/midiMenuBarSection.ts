@@ -54,6 +54,7 @@ export const MIDI_MENU_BAR_EXCLUDED: Readonly<Record<string, string>> = {
     previewSettings: "同上",
     roleMidiTake: "片段级属性，住在片段右键菜单",
     rolePitchReference: "同上",
+    pitchReferenceSettings: "音高参考的压平策略是片段级属性，住在角色子菜单与信息对话框里",
     copyMidiToClipboard: "片段级文件动作",
     exportMidi: "片段级文件动作",
     openHostEditor: "片段级动作：把整个 take 交给宿主编辑器",

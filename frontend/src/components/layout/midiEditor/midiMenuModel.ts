@@ -80,6 +80,7 @@ export type MidiEditCommand =
     | "setChannel"
     | "togglePreview"
     | "previewSettings"
+    | "pitchReferenceSettings"
     | "roleMidiTake"
     | "rolePitchReference"
     | "copyMidiToClipboard"
@@ -143,6 +144,7 @@ export const MIDI_EDIT_COMMANDS: readonly MidiEditCommand[] = [
     "setChannel",
     "togglePreview",
     "previewSettings",
+    "pitchReferenceSettings",
     "roleMidiTake",
     "rolePitchReference",
     "copyMidiToClipboard",
@@ -622,6 +624,14 @@ function clipEntries(input: MidiMenuInput): MidiMenuEntry[] {
                 command: "rolePitchReference",
                 radio: true,
                 checked: input.role === "pitch_reference",
+            },
+            {
+                key: "pitch-reference-settings",
+                label: t("midi_pitch_reference_settings"),
+                command: "pitchReferenceSettings",
+                // 选项只在音高参考角色下有意义；普通 MIDI Take 上灰着，
+                // 但**不隐藏** —— 用户需要知道"切过去就能设"。
+                disabled: input.role !== "pitch_reference",
             },
         );
     }

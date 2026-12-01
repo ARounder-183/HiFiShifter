@@ -112,6 +112,14 @@ pub struct EditState {
     /// 插件私有的 MIDI 试听设置。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub midi_previews: BTreeMap<String, hifishifter_kernel::midi_take::MidiPreviewSettings>,
+    /// 插件私有的音高参考选项（压平方式 / 填充空隙）。
+    ///
+    /// 【为什么必须持久化】宿主只保存音符，不保存"用哪条通道当参考"。
+    /// 不存这一份，用户选完 Channel 3 之后下一次刷新就回到 Highest —— 与
+    /// "转成音高参考块下一次刷新又变回 MIDI Take"是同一个坑。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub midi_pitch_references:
+        BTreeMap<String, hifishifter_kernel::midi_take::PitchReferenceOptions>,
     /// 参数块的唯一用户编辑权威：root → Take 源域编辑集。
     ///
     /// 【为什么独立于音频权威】块是离散分段，曲线是连续函数；宿主重建不能把
@@ -779,6 +787,11 @@ impl EditState {
             if let Some(preview) = self.midi_previews.get(&key) {
                 if let Some(data) = take.midi_take.as_mut() {
                     data.preview = *preview;
+                }
+            }
+            if let Some(options) = self.midi_pitch_references.get(&key) {
+                if let Some(data) = take.midi_take.as_mut() {
+                    data.pitch_reference = options.clone();
                 }
             }
             take.sync_legacy_midi_mirror();

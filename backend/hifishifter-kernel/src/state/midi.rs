@@ -171,6 +171,7 @@ mod tests {
     use super::*;
     use crate::midi_edit::MidiEditOp;
     use crate::midi_import::MidiNoteEvent;
+    use crate::midi_take::{MidiFlattenMode, PitchReferenceOptions};
 
     fn state_with_clip() -> (TimelineState, String) {
         let mut state = TimelineState::default();
@@ -234,7 +235,7 @@ mod tests {
     fn pitch_reference_edit_keeps_role_and_legacy_mirror() {
         let (mut state, clip) = state_with_clip();
         state
-            .set_midi_take_role(&clip, None, MidiTakeRole::PitchReference)
+            .set_midi_take_role(&clip, None, MidiTakeRole::PitchReference, None)
             .unwrap();
         let snapshot = state.midi_take_snapshot(&clip, None).unwrap();
         let next = state
@@ -253,6 +254,43 @@ mod tests {
         let clip_ref = state.clips.iter().find(|c| c.id == clip).unwrap();
         assert!(clip_ref.midi_note_data.is_some());
         assert_eq!(clip_ref.midi_note_data.as_ref().unwrap().len(), 1);
+    }
+
+    /// **角色切换可以顺带写入音高参考选项，且 `None` 不会重置已有选项。**
+    ///
+    /// 【为什么钉这一条】"转成音高参考"与"选好压平方式"是一次用户操作：
+    /// 若第二条命令才写选项，中间态会出现"角色已转、曲线却没变"的闪烁；
+    /// 而如果 `None` 会重置选项，从时间轴右键转换就会把用户选的 Channel 3 抹掉。
+    #[test]
+    fn role_change_can_carry_pitch_reference_options() {
+        let (mut state, clip) = state_with_clip();
+        state
+            .set_midi_take_role(
+                &clip,
+                None,
+                MidiTakeRole::PitchReference,
+                Some(PitchReferenceOptions {
+                    fill_gaps: true,
+                    flatten: MidiFlattenMode::Channel(2),
+                }),
+            )
+            .unwrap();
+        let snapshot = state.midi_take_snapshot(&clip, None).unwrap();
+        assert!(snapshot.data.pitch_reference.fill_gaps);
+        assert_eq!(
+            snapshot.data.pitch_reference.flatten,
+            MidiFlattenMode::Channel(2)
+        );
+
+        // 只改角色：选项必须原样保留。
+        state
+            .set_midi_take_role(&clip, None, MidiTakeRole::PitchReference, None)
+            .unwrap();
+        let snapshot = state.midi_take_snapshot(&clip, None).unwrap();
+        assert_eq!(
+            snapshot.data.pitch_reference.flatten,
+            MidiFlattenMode::Channel(2)
+        );
     }
 
     /// **回归：宿主令牌不能当 CAS 基准。**

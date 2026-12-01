@@ -942,6 +942,7 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
                 clipId: args[0],
                 takeId: args[1] ?? null,
                 role: args[2],
+                ...(args[3] !== undefined ? { pitchReference: args[3] } : {}),
             };
 
         case "set_midi_preview":

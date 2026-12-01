@@ -2630,6 +2630,16 @@ export const koKR = {
     midi_editor_not_midi: "선택한 클립은 MIDI 클립이 아닙니다",
     midi_expression_readonly:
         "컨트롤러 레인은 편집할 수 없습니다. 호스트 MIDI 편집기에서 수정하세요.",
+    midi_pitch_reference_settings: "피치 참조 설정",
+    midi_pitch_reference_flatten: "평탄화 기준",
+    midi_pitch_reference_highest: "최고음",
+    midi_pitch_reference_lowest: "최저음",
+    midi_pitch_reference_channel: "채널 {channel}",
+    midi_pitch_reference_fill_gaps: "노트 사이 빈 구간 채우기",
+    midi_pitch_reference_help:
+        "음소거된 노트는 제외됩니다. 콘텐츠 설정이므로 미리듣기 채널 필터는 피치 곡선을 바꾸지 않습니다.",
+    midi_pitch_reference_on: "켜짐",
+    midi_pitch_reference_off: "꺼짐",
     midi_role_pitch_reference_hint:
         "이 테이크는 클립 피치를 덮어씁니다. MIDI 테이크는 덮어쓰지 않습니다.",
     midi_editor_menu: "MIDI 노트 편집기 메뉴",

@@ -6,7 +6,9 @@
 //! 搬家而来 —— 零行为变化；类型真值仍在 [`super::model`]。
 
 use super::model::*;
-use crate::midi_take::{MidiPreviewPatch, MidiPreviewSettings, MidiTakeRole};
+use crate::midi_take::{
+    MidiPreviewPatch, MidiPreviewSettings, MidiTakeRole, PitchReferenceOptions,
+};
 
 impl TimelineState {
     /// 全部 Clip 统一规范化 Take：旧工程（takes 为空）由 active 投影生成
@@ -31,11 +33,16 @@ impl TimelineState {
 
     /// 修改某条 Take 的 MIDI 角色。独立 App 的唯一写入口；插件侧由
     /// `EditState.midi_roles` 持久化后在投影边界调用。
+    ///
+    /// `options` = 同时写入的音高参考选项（压平方式 / 填充空隙）。`None` 表示
+    /// "只改角色，不动已有选项" —— 这是从时间轴右键"作为音高参考"进来时的行为，
+    /// 也是 `set_midi_take_role` 保持向后兼容的关键。
     pub fn set_midi_take_role(
         &mut self,
         clip_id: &str,
         take_id: Option<&str>,
         role: MidiTakeRole,
+        options: Option<PitchReferenceOptions>,
     ) -> Result<(), String> {
         let clip = self
             .clips
@@ -60,6 +67,9 @@ impl TimelineState {
             .as_mut()
             .ok_or_else(|| "not_a_midi_take".to_string())?;
         data.role = role;
+        if let Some(options) = options {
+            data.pitch_reference = options;
+        }
         // 【不要覆盖试听开关】角色与试听是两根正交的轴：用户可以在 MIDI Take 上
         // 关掉试听，也可以让音高参考试听。切换角色只改角色。
         take.sync_legacy_midi_mirror();

@@ -59,6 +59,10 @@ import { TransportIconButton } from "../transport/TransportIconButton";
 import { MIDI_GRID_SIZE_CHOICES } from "../../../features/midiEditor/settings";
 import { midiLaneLabel } from "../../../features/midiEditor/labels";
 import { MIDI_CHANNEL_ALL } from "../../../features/midiEditor/channels";
+import {
+    midiPitchFlattenLabelKey,
+    normalizeMidiPitchReference,
+} from "../../../features/midiEditor/pitchReference";
 import { buildMidiLaneMenu } from "./midiLaneMenu";
 import { midiChannelMenuItems } from "./midiChannelMenu";
 import { MidiSnapMenu } from "./MidiSnapMenu";
@@ -105,9 +109,20 @@ function collectStatuses(model: MidiEditorModel, t: MidiEditorModel["t"]): MidiS
         out.push({ tone: "warning", text: t("midi_take_readonly") });
     }
     if (model.snapshot?.role === "pitch_reference") {
+        /*
+         * 状态片必须带上**压平策略**：只写"音高参考"时，用户看不出这条曲线
+         * 取的是最高音、最低音还是某条通道 —— 而这三个结果完全不同。
+         */
+        const options = normalizeMidiPitchReference(model.snapshot.data.pitchReference);
+        const flatten =
+            typeof options.flatten === "string"
+                ? t(midiPitchFlattenLabelKey(options.flatten))
+                : model.tVars("midi_pitch_reference_channel", {
+                      channel: options.flatten.channel + 1,
+                  });
         out.push({
             tone: "neutral",
-            text: t("midi_role_pitch_reference"),
+            text: t("midi_role_pitch_reference") + " · " + flatten,
             detail: t("midi_role_pitch_reference_hint"),
         });
     }

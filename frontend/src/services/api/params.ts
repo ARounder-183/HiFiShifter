@@ -407,16 +407,24 @@ export const paramsApi = {
             closeLeadingGap,
         ),
 
+    /**
+     * 切换 MIDI Take 的角色，并可选地同时写入音高参考选项。
+     *
+     * 【为什么合成一条命令】"转成音高参考 + 选好压平方式"是一次用户操作，必须
+     * 落成一个撤销单元；分成两条命令会出现"角色已经转了、选项还没写"的中间态。
+     */
     setMidiTakeRole: (
         clipId: string,
         takeId: string | null,
         role: "midi_take" | "pitch_reference",
+        pitchReference?: { fill_gaps: boolean; flatten: unknown },
     ) =>
         invoke<TimelineResult & { ok: boolean; error?: string }>(
             "set_midi_take_role",
             clipId,
             takeId,
             role,
+            pitchReference,
         ),
 
     setMidiPreview: (
