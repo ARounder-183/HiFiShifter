@@ -349,6 +349,16 @@ export function applyMidiOpsLocally(
             }
             case "set_length":
                 break;
+            /*
+             * 控制器事件整表替换：**不改变音符表**。
+             *
+             * 【为什么不是 default: null】乐观层要能接受这条 op —— 音符没动，
+             * 但控制器行的草稿必须能立即上屏（草稿由 `expressionDraftRef` 持有，
+             * 这里只需承认"这个补丁本地认识"）。返回 null 会让提交路径退回
+             * "等 ack 再重读"，用户画完一笔会先看到曲线闪回。
+             */
+            case "set_expression":
+                break;
             default:
                 return null;
         }

@@ -1,14 +1,16 @@
 /**
- * 控制器行菜单的**结构契约**（用户报告的第 6 条）。
+ * 控制器行菜单的**结构契约**。
  *
- * 两条硬约束：
+ * 三条硬约束：
  * 1. 菜单里**没有「隐藏」** —— 显隐是工具条按钮左键的事，不是一种 lane；
- * 2. 只读的控制器项**在点击之前**就标出来（`hint`），用户不必点一次才知道改不了。
+ * 2. 控制器清单是**完整的 0–127**（分四页），不是"四个常用号"；
+ * 3. "只读"标注只在**往返能力位**为 partial 时出现 —— 可写时出现"只读"就是谎报。
  */
 import { describe, expect, it, vi } from "vitest";
 
-import { buildMidiLaneMenu, MIDI_LANE_CONTROLLERS, type MidiLaneMenuActions } from "./midiLaneMenu";
+import { buildMidiLaneMenu, type MidiLaneMenuActions } from "./midiLaneMenu";
 import type { MessageKey } from "../../../i18n/messages";
+import type { ExpressionRoundTrip } from "../../../features/midiEditor/types";
 
 /** 一份最小词表：只用来确认"哪一项是哪一项"，不测文案。 */
 const t = (key: MessageKey): string => String(key);
@@ -22,9 +24,19 @@ function actions(): MidiLaneMenuActions {
     };
 }
 
-function build(lane: "velocity" | "expression" = "velocity") {
+function build(
+    lane: "velocity" | "expression" = "velocity",
+    expressionRoundTrip: ExpressionRoundTrip = "full",
+) {
     return buildMidiLaneMenu(
-        { lane, expressionKind: "pitch_bend", expressionController: 1, expressionChannel: null, t },
+        {
+            lane,
+            expressionKind: "pitch_bend",
+            expressionController: 1,
+            expressionChannel: null,
+            expressionRoundTrip,
+            t,
+        },
         actions(),
     );
 }
@@ -34,29 +46,37 @@ describe("控制器行菜单", () => {
         const keys = build().map((item) => item.key);
         expect(keys).not.toContain("lane-none");
         expect(keys).toEqual(["lane-velocity", "lane-expression"]);
-        // 显隐归按钮左键管：菜单里出现"隐藏"就说明两件事又混回一个入口了。
         expect(JSON.stringify(build())).not.toContain("midi_lane_none");
     });
 
     it("力度是单选，且当前 lane 被勾选", () => {
-        const velocity = build("velocity")[0]!;
-        expect(velocity.radio).toBe(true);
-        expect(velocity.checked).toBe(true);
-        const expression = build("expression")[0]!;
-        expect(expression.checked).toBe(false);
+        expect(build("velocity")[0]!.checked).toBe(true);
+        expect(build("expression")[0]!.checked).toBe(false);
     });
 
-    it("控制器子菜单：弯音 + 四个常用 CC + 通道，且全部标了「只读」", () => {
-        const expression = build()[1]!;
-        const items = expression.items ?? [];
-        const selectable = items.filter((item) => !item.heading && !item.items);
-        expect(selectable.map((item) => item.key)).toEqual([
-            "lane-pitch-bend",
-            ...MIDI_LANE_CONTROLLERS.map((controller) => "lane-cc-" + String(controller)),
+    it("控制器子菜单：弯音 + 四页 0–127 + 通道，可写时**没有**只读标注", () => {
+        const items = build()[1]!.items ?? [];
+        const pages = items.filter((item) => item.key.startsWith("lane-cc-page-"));
+        expect(pages.map((item) => item.key)).toEqual([
+            "lane-cc-page-0",
+            "lane-cc-page-32",
+            "lane-cc-page-64",
+            "lane-cc-page-96",
         ]);
+        // 四页合起来正好 128 个控制器，一个不少、一个不重。
+        const controllers = pages.flatMap((page) => page.items ?? []);
+        expect(controllers).toHaveLength(128);
+        expect(new Set(controllers.map((item) => item.key)).size).toBe(128);
+        // 可写时不应出现任何只读标注。
+        expect(items.every((item) => item.hint === undefined)).toBe(true);
+    });
+
+    it("往返能力位为 partial 时，弯音与每个 CC 都标出只读原因", () => {
+        const items = build("expression", "notesAndControllersOnly")[1]!.items ?? [];
+        const selectable = items.filter((item) => item.radio === true);
+        expect(selectable.length).toBeGreaterThan(0);
         for (const item of selectable) {
-            expect(item.hint, item.key).toBe("midi_readonly_host");
-            expect(item.radio).toBe(true);
+            expect(item.hint, item.key).toBe("midi_lane_roundtrip_partial");
         }
     });
 
@@ -68,11 +88,13 @@ describe("控制器行菜单", () => {
                 expressionKind: "pitch_bend",
                 expressionController: 1,
                 expressionChannel: null,
+                expressionRoundTrip: "full",
                 t,
             },
             act,
         );
-        const cc11 = items[1]!.items!.find((item) => item.key === "lane-cc-11")!;
+        const page = items[1]!.items!.find((item) => item.key === "lane-cc-page-0")!;
+        const cc11 = page.items!.find((item) => item.key === "lane-cc-11")!;
         cc11.onSelect?.();
         expect(act.setExpressionKind).toHaveBeenCalledWith("cc");
         expect(act.setExpressionController).toHaveBeenCalledWith(11);

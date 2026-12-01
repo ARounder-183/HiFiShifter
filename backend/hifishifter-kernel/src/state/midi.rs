@@ -6,7 +6,7 @@
 
 use super::model::*;
 use crate::midi_edit::{apply_patch, MidiEditPatch};
-use crate::midi_take::{MidiTakeData, MidiTakeRole};
+use crate::midi_take::{ExpressionRoundTrip, MidiTakeData, MidiTakeRole};
 use serde::Serialize;
 
 /// 编辑器加载所需的完整 MIDI 快照。
@@ -20,6 +20,8 @@ pub struct MidiTakeSnapshot {
     pub take_id: String,
     pub role: MidiTakeRole,
     pub content_hash: String,
+    /// 控制器事件能否无损写回（独立 App 恒为 `Full`；插件按内容判定）。
+    pub expression_round_trip: ExpressionRoundTrip,
     pub data: MidiTakeData,
 }
 
@@ -62,6 +64,8 @@ impl TimelineState {
             take_id: take.id.clone(),
             role: data.role,
             content_hash: data.content_hash.clone(),
+            // 独立 App 的写回走 `apply_patch`，sys_ex / meta 原样保留。
+            expression_round_trip: ExpressionRoundTrip::Full,
             data,
         })
     }

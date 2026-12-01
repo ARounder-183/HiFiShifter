@@ -12,7 +12,7 @@ pub(crate) use write::{HostClipTarget, HostUndoBlock};
 mod media;
 mod midi;
 pub(crate) use media::HostTrackTarget;
-pub(crate) use midi::MidiTakeSnapshot;
+pub(crate) use midi::{expression_round_trip, MidiTakeSnapshot};
 mod ui_inventory;
 pub(crate) use ui_inventory::{inventory_content_matches, UiItem, UiTrack};
 mod folder;

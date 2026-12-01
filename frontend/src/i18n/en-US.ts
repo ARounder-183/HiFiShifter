@@ -2650,6 +2650,10 @@ export const enUS = {
     midi_transport_stop: "Stop",
     midi_channel_none: "Select none",
     midi_lane_menu: "Controller lane",
+    midi_lane_roundtrip_partial:
+        "This take contains events the host cannot write back (SysEx / Meta); the controller lane is read-only",
+    midi_lane_cc_page: "{from}–{to}",
+    midi_readout_point: "{time} · {value}",
     midi_note_channel: "MIDI channel",
     midi_editor_not_midi: "The selected clip is not a MIDI clip",
     midi_expression_readonly: "The controller lane is read-only. Edit it in the host MIDI editor.",

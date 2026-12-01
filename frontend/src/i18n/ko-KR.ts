@@ -2622,6 +2622,10 @@ export const koKR = {
     midi_transport_stop: "정지",
     midi_channel_none: "모두 해제",
     midi_lane_menu: "컨트롤러 레인",
+    midi_lane_roundtrip_partial:
+        "이 테이크에는 호스트가 다시 쓸 수 없는 이벤트(SysEx / Meta)가 있어 컨트롤러 레인이 읽기 전용입니다",
+    midi_lane_cc_page: "{from}–{to}",
+    midi_readout_point: "{time} · {value}",
     midi_note_channel: "MIDI 채널",
     midi_editor_not_midi: "선택한 클립은 MIDI 클립이 아닙니다",
     midi_expression_readonly:

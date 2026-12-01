@@ -56,11 +56,20 @@ export interface MidiTakeData {
     pitchReference: { fillGaps: boolean; flatten: unknown };
     preview: MidiPreviewSettings;
 }
+/**
+ * 控制器事件能否**无损**写回宿主。
+ *
+ * `notesAndControllersOnly` = 这条 take 里含 sys_ex / meta，宿主写回会丢事件，
+ * 因此控制器行只读（见 `midi_lane_roundtrip_partial`）。
+ */
+export type ExpressionRoundTrip = "full" | "notesAndControllersOnly";
 export interface MidiTakeSnapshot {
     clipId: string;
     takeId: string;
     role: "midi_take" | "pitch_reference";
     contentHash: string;
+    /** 缺省按 `full` 处理：独立 App 与旧后端都不返回这个字段。 */
+    expressionRoundTrip: ExpressionRoundTrip;
     data: MidiTakeData;
 }
 export type MidiEditOp =
@@ -170,6 +179,10 @@ export function normalizeMidiTakeSnapshot(raw: unknown): MidiTakeSnapshot {
         takeId: String(value.takeId ?? value.take_id ?? ""),
         role: value.role === "pitch_reference" ? "pitch_reference" : "midi_take",
         contentHash: String(value.contentHash ?? value.content_hash ?? ""),
+        expressionRoundTrip:
+            (value.expressionRoundTrip ?? value.expression_round_trip) === "notesAndControllersOnly"
+                ? "notesAndControllersOnly"
+                : "full",
         data: {
             role: data.role === "pitch_reference" ? "pitch_reference" : "midi_take",
             notes,
@@ -246,6 +259,11 @@ export function toBackendNote(note: MidiNote): Record<string, unknown> {
         muted: note.muted,
         release_velocity: note.releaseVelocity,
     };
+}
+
+/** 表情事件 → 后端形状（`kind` 的 serde tag 已经是 `type`，原样传）。 */
+export function toBackendExpression(event: MidiExpressionEvent): Record<string, unknown> {
+    return { time_sec: event.timeSec, kind: event.kind };
 }
 
 export function noteName(pitch: number): string {

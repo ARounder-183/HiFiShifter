@@ -195,6 +195,7 @@ export function MidiEditorToolbar({
             expressionKind: model.expressionKind,
             expressionController: model.expressionController,
             expressionChannel: model.expressionChannel,
+            expressionRoundTrip: model.expressionRoundTrip,
             t,
         },
         {

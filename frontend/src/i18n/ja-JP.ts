@@ -2657,6 +2657,10 @@ export const jaJP = {
     midi_transport_stop: "停止",
     midi_channel_none: "すべて解除",
     midi_lane_menu: "コントローラーレーン",
+    midi_lane_roundtrip_partial:
+        "このテイクにはホストが書き戻せないイベント（SysEx / Meta）が含まれるため、コントローラーレーンは読み取り専用です",
+    midi_lane_cc_page: "{from}–{to}",
+    midi_readout_point: "{time} · {value}",
     midi_note_channel: "MIDI チャンネル",
     midi_editor_not_midi: "選択したクリップは MIDI クリップではありません",
     midi_expression_readonly:

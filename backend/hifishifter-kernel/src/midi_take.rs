@@ -98,6 +98,21 @@ pub enum MidiExpressionKind {
     },
 }
 
+/// 控制器事件能否**无损**写回宿主。
+///
+/// 【为什么这是一个显式能力位，而不是"暂时不做"】插件写回走
+/// `MIDI_SetAllEvts`（整表替换），而 `encode_events` 只编码 CC / PB / PC /
+/// channel AT / poly AT —— sys_ex 与 meta 会被**静默抹掉**。因此读取时就要
+/// 算出来：这条 take 里有没有"我们写不回去"的事件。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExpressionRoundTrip {
+    /// 写回是无损的（独立 App，或这条 take 里没有 sys_ex / meta）。
+    Full,
+    /// 只能写回音符与控制器事件；sys_ex / meta 会丢，因此控制器行只读。
+    NotesAndControllersOnly,
+}
+
 /// MIDI 试听设置。只影响监听，不进入 `pitch_orig`、混音导出或渲染缓存。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct MidiPreviewSettings {

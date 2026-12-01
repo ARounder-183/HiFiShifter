@@ -49,8 +49,9 @@ export function MidiLaneLabel({ model }: { model: MidiEditorModel }) {
      * 标签用**本地化名称**，不用 VEL / PB 这类英文缩写。
      *
      * 56px 足够放下"力度""弯音""CC 11"；缩写只在英文界面里省 3px，却让中文用户
-     * 必须去猜。控制器行是**只读**的，因此带一枚 10px 的锁 —— 那是"这里画不了"的
-     * 唯一提示（菜单项与手册各有一次说明，但用户第一眼看的是这里）。
+     * 必须去猜。锁图标只在**往返能力位为 partial** 时出现 —— 那是"这条 take 里的
+     * 控制器事件写回去会丢"的唯一提示（菜单与 tooltip 各有一次说明，但用户第一眼
+     * 看的是这里）。
      */
     /*
      * 只读不再等于「控制器行」：控制器行在阶段 4 变成可写，只读只由**往返能力位**决定。
@@ -73,6 +74,7 @@ export function MidiLaneLabel({ model }: { model: MidiEditorModel }) {
             expressionKind: model.expressionKind,
             expressionController: model.expressionController,
             expressionChannel: model.expressionChannel,
+            expressionRoundTrip: model.expressionRoundTrip,
             t,
         },
         {
@@ -141,7 +143,7 @@ export function MidiEditorLane({ model }: { model: MidiEditorModel }) {
                 />
             ) : (
                 <MidiExpressionLane
-                    events={model.expressionEvents}
+                    readEvents={model.readExpressionEvents}
                     source={
                         model.expressionKind === "pitch_bend"
                             ? { kind: "pitch_bend" }
@@ -151,8 +153,11 @@ export function MidiEditorLane({ model }: { model: MidiEditorModel }) {
                     colors={model.colors}
                     readViewport={model.readViewport}
                     subscribePaint={model.subscribePaint}
+                    readOnly={model.laneReadonly}
+                    onPointerDown={model.onExpressionPointerDown}
                     onPointerMove={model.onExpressionPointerMove}
                     onPointerLeave={model.onExpressionPointerLeave}
+                    onDoubleClick={model.onExpressionDoubleClick}
                 />
             )}
         </div>

@@ -2703,9 +2703,15 @@ pub(super) fn dispatch(
             let clip_id = input["clipId"].as_str().ok_or("clipId missing")?;
             let take_id = input["takeId"].as_str();
             let timeline = session.timeline.lock_or_recover();
-            let snapshot = timeline
+            let mut snapshot = timeline
                 .midi_take_snapshot(clip_id, take_id)
                 .map_err(|error| error.to_string())?;
+            /*
+             * 能力位由**插件侧**填：内核的快照默认 Full（独立 App 的写回无损），
+             * 而这里要回答的是"宿主能不能把我们改的控制器事件原样写回去"。
+             */
+            snapshot.expression_round_trip =
+                crate::host::reaper::expression_round_trip(&snapshot.data);
             Ok(serde_json::json!({"ok": true, "snapshot": snapshot}))
         }
         // "复制 MIDI"：把快照编码成 Standard MIDI File 写进系统剪贴板。

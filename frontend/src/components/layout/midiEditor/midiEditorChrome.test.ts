@@ -354,12 +354,18 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(onClickBlocks.some((block) => block.includes("setChannelOpen"))).toBe(false);
     });
 
-    it("★ 控制器行菜单里没有「隐藏」", () => {
+    it("★ 控制器行菜单里没有「隐藏」，只读标注只由往返能力位决定", () => {
         const menu = midiSource("midiLaneMenu.ts");
         expect(menu).not.toContain("lane-none");
         expect(menu).not.toContain("midi_lane_none");
-        // 只读的控制器项必须在点击**之前**标出来。
-        expect(menu).toContain("midi_readonly_host");
+        /*
+         * 控制器行可写之后，"只读"不再是这条菜单的固定事实：它只在
+         * `notesAndControllersOnly`（含 sys_ex / meta）时出现。写死
+         * `midi_readonly_host` 会让可写形态也标着"只读" —— 谎报能力。
+         */
+        expect(menu).toContain("notesAndControllersOnly");
+        expect(menu).toContain("midi_lane_roundtrip_partial");
+        expect(menu).not.toContain("midi_readonly_host");
     });
 
     it("★ 读数受「弹出展示参数」控制，且走共享原语", () => {

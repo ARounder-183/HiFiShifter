@@ -13,19 +13,30 @@
  * 用户要隐藏这一行只能打开菜单点一次 —— 而工具条按钮的左键也只能用来打开菜单。
  * 显隐由按钮左键负责（见 `MidiEditorToolbar`），这里只管"显示哪一条"。
  *
- * # 为什么不是组件
+ * # CC 清单为什么是 0–127 分四页
  *
- * 返回 `AppMenuItemSpec[]`（纯数据），因此可以在 node 环境里断言"哪些项存在、
- * 哪一项被勾选、通道子菜单有几个成员"，不需要 jsdom。
+ * 只列 1 / 7 / 11 / 64 等于替用户决定"你只会用这四个"。完整的 128 个控制器放进
+ * 一层菜单会有 128 行（超过屏幕高度），因此按 32 个一页分成四组二级子菜单 ——
+ * 与 DAW 的 CC 选择器同一种组织方式。
+ *
+ * # 只读标注
+ *
+ * 只在**往返能力位**为 `notesAndControllersOnly` 时出现：那条 take 含 sys_ex / meta，
+ * 宿主写回会丢事件。可写时不该出现任何"只读"字样 —— 那会让用户以为功能没做。
  */
-
 import type { AppMenuItemSpec } from "../../../ui/Menu";
 import type { MessageKey } from "../../../i18n/messages";
 import type { MidiLaneKind } from "../../../features/midiEditor/settings";
+import type { ExpressionRoundTrip } from "../../../features/midiEditor/types";
 import { MIDI_CHANNEL_INDICES } from "../../../features/midiEditor/channels";
 
-/** 常见控制器号（菜单里只列最常用的四个，其余用宿主编辑器改）。 */
-export const MIDI_LANE_CONTROLLERS: readonly number[] = [1, 7, 11, 64];
+/** 控制器分页（每页 32 个，闭区间）。 */
+const MIDI_LANE_CC_PAGES: readonly { readonly from: number; readonly to: number }[] = [
+    { from: 0, to: 31 },
+    { from: 32, to: 63 },
+    { from: 64, to: 95 },
+    { from: 96, to: 127 },
+];
 
 /** 菜单输入。 */
 export interface MidiLaneMenuInput {
@@ -33,6 +44,8 @@ export interface MidiLaneMenuInput {
     readonly expressionKind: "pitch_bend" | "cc";
     readonly expressionController: number;
     readonly expressionChannel: number | null;
+    /** 往返能力位：决定菜单里有没有"只读"标注。 */
+    readonly expressionRoundTrip: ExpressionRoundTrip;
     readonly t: (key: MessageKey) => string;
 }
 
@@ -49,28 +62,46 @@ export interface MidiLaneMenuActions {
  *
  * 结构：
  *
- * ```text
- * 力度                              (radio)
+ * 力度（radio）
  * 控制器 ▸
- *     弯音                          (radio)
- *     ─────────────
- *     CC 1 / CC 7 / CC 11 / CC 64   (radio，带「只读」标注)
- *     通道 ▸ 全部 · 1..16            (radio)
- * ```
+ *     弯音（radio）
+ *     控制器编号 ▸ 0–31 / 32–63 / 64–95 / 96–127（每页 32 个 CC）
+ *     通道 ▸ 全部 · 1..16（radio）
  *
  * 选任意"控制器"项 = 切到控制器行 + 设源（一次点击完成两件事，与 DAW 里"选一个 CC
  * 就切到那条 lane"一致）。
- *
- * 【为什么控制器项带「只读」标注】控制器行目前不可编辑。用户点之前就该知道这条改不了，
- * 而不是点了之后才发现。标注走 `hint`（右对齐弱化标注），不占第二行 —— 菜单里
- * 出现第二行说明会破坏"一行一件事"的密度（与 `midiMenuSpecs` 的同一条约定）。
  */
 export function buildMidiLaneMenu(
     input: MidiLaneMenuInput,
     actions: MidiLaneMenuActions,
 ): AppMenuItemSpec[] {
     const { t, lane } = input;
-    const readonlyHint = t("midi_readonly_host");
+    // 只在"写回会丢事件"时标注；可写时一个"只读"字样都不该出现。
+    const readonlyHint =
+        input.expressionRoundTrip === "notesAndControllersOnly"
+            ? t("midi_lane_roundtrip_partial")
+            : undefined;
+    const ccPages: AppMenuItemSpec[] = MIDI_LANE_CC_PAGES.map((page) => ({
+        key: "lane-cc-page-" + String(page.from),
+        label: t("midi_lane_cc_page")
+            .replace("{from}", String(page.from))
+            .replace("{to}", String(page.to)),
+        items: Array.from({ length: page.to - page.from + 1 }, (_unused, offset) => {
+            const controller = page.from + offset;
+            return {
+                key: "lane-cc-" + String(controller),
+                label: "CC " + String(controller),
+                radio: true,
+                checked: input.expressionKind === "cc" && input.expressionController === controller,
+                hint: readonlyHint,
+                onSelect: () => {
+                    actions.setExpressionKind("cc");
+                    actions.setExpressionController(controller);
+                    actions.setLane("expression");
+                },
+            };
+        }),
+    }));
     const controllerItems: AppMenuItemSpec[] = [
         {
             key: "lane-pitch-bend",
@@ -89,18 +120,7 @@ export function buildMidiLaneMenu(
             heading: true,
             separatorBefore: true,
         },
-        ...MIDI_LANE_CONTROLLERS.map((controller) => ({
-            key: "lane-cc-" + String(controller),
-            label: "CC " + String(controller),
-            radio: true,
-            checked: input.expressionKind === "cc" && input.expressionController === controller,
-            hint: readonlyHint,
-            onSelect: () => {
-                actions.setExpressionKind("cc");
-                actions.setExpressionController(controller);
-                actions.setLane("expression");
-            },
-        })),
+        ...ccPages,
         {
             key: "lane-channel",
             label: t("midi_expression_channel"),

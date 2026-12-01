@@ -246,6 +246,60 @@ if p24_take then
 end
 
 ----------------------------------------------------------------------
+-- P28 控制器写回：CC / 弯音的字节与读回一致
+----------------------------------------------------------------------
+-- 【为什么量字节而不是量"有没有事件"】插件写回走 `MIDI_SetAllEvts` 整表替换，
+-- 编码器少写一个状态字节、或者把 14-bit 弯音写成 7-bit，宿主都不会报错 ——
+-- 只会让弯音听起来"少了一半行程"。这里直接对照状态字节。
+log("")
+log("-- P28 控制器写回 --")
+local cc_ok_insert = reaper.MIDI_InsertCC(take, false, false, 0, 0xB0, 0, 1, 64)
+local pb_ok_insert = reaper.MIDI_InsertPitchBend(take, false, false, 480, 0, 0)
+reaper.MIDI_Sort(take)
+check(truthy(cc_ok_insert), "P28 插入 CC1=64 成功")
+check(truthy(pb_ok_insert), "P28 插入弯音 0 成功")
+local cc_ok, cc_evts = reaper.MIDI_GetAllEvts(take)
+check(truthy(cc_ok) and cc_evts ~= nil, "P28 MIDI_GetAllEvts 可读")
+if cc_evts then
+    -- B0 01 40 = CC1 通道 1 值 64；E0 00 40 = 弯音通道 1 中心（LSB 0 / MSB 64）。
+    check(cc_evts:find(string.char(0xB0, 0x01, 0x40), 1, true) ~= nil,
+        "P28 CC1=64 的字节是 B0 01 40")
+    check(cc_evts:find(string.char(0xE0, 0x00, 0x40), 1, true) ~= nil,
+        "P28 弯音中心的字节是 E0 00 40")
+    local before_ok28, before_hash28 = reaper.MIDI_GetHash(take, false)
+    local set_ok28 = reaper.MIDI_SetAllEvts(take, cc_evts)
+    local after_ok28, after_hash28 = reaper.MIDI_GetHash(take, false)
+    check(truthy(set_ok28), "P28 原样写回成功")
+    check(truthy(before_ok28) and truthy(after_ok28) and before_hash28 == after_hash28,
+        "P28 原样写回后 hash 不变（字节级往返无损）",
+        hex_hash(before_hash28) .. " → " .. hex_hash(after_hash28))
+end
+
+----------------------------------------------------------------------
+-- P29 含 SysEx 的 take：能力位必须是 partial
+----------------------------------------------------------------------
+-- 【为什么这条是数据安全边界】插件写回只编码 CC / PB / PC / AT，sys_ex 与 meta
+-- 会被整表替换**静默抹掉**。探针在这里往事件流里塞一条最小 SysEx，并确认它
+-- 真的落在 take 里；随后插件侧必须把 `expressionRoundTrip` 报成
+-- `notesAndControllersOnly`（控制器行只读）。
+log("")
+log("-- P29 含 SysEx 的 take --")
+if cc_evts then
+    -- GetAllEvts 的末尾是一个 0 字节（结束标记）：去掉它再追加"delta 0 + SysEx"。
+    local base29 = cc_evts:sub(1, -2)
+    local sysex29 = base29 .. "\0" .. string.char(0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7) .. "\0"
+    local set_ok29 = reaper.MIDI_SetAllEvts(take, sysex29)
+    check(truthy(set_ok29), "P29 写入含 SysEx 的事件流成功")
+    local read_ok29, read_evts29 = reaper.MIDI_GetAllEvts(take)
+    check(truthy(read_ok29) and read_evts29 ~= nil and
+        read_evts29:find(string.char(0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7), 1, true) ~= nil,
+        "P29 SysEx 事件确实落在 take 里")
+    log("  判据：插件 get_midi_take 的 expressionRoundTrip 必须是")
+    log("        notesAndControllersOnly；控制器行显示只读原因")
+    log("        midi_lane_roundtrip_partial。若报 full，说明能力位没有按内容计算。")
+end
+
+----------------------------------------------------------------------
 -- P25–P27 插件侧判据（需要人工在插件里操作一次）
 ----------------------------------------------------------------------
 -- 这三条量的是"插件看不看得见宿主的那次清空"，探针无法替插件回答，

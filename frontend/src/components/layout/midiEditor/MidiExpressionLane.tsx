@@ -1,47 +1,65 @@
 /**
- * 表情 lane（**只读**）。
+ * 控制器行（可写）：一条 lane 只画一个源（弯音，或某一个 CC 号）。
  *
- * 一次只画一条曲线（弯音，或某一个 CC 号）：把 16 通道 × 128 控制器全叠在一根条上
- * 等于交给用户一张糊掉的图。编辑（画曲线）留给后续版本 —— 它需要一套"画线"手势
- * 与冲突规则，草率加进去只会让用户以为能画、实际画歪。
+ * # 手势（与卷帘同一条纪律：没有工具模式）
+ *
+ * | 区域 | 输入 | 动作 |
+ * |---|---|---|
+ * | 空白 | 左键拖 | 自由画：每 2 CSS px 一个采样，同 x 覆盖 |
+ * | 点（±6px） | 左键拖 | 移动该点（时间 + 值）；Shift = 只改值 |
+ * | 点/空白 | Alt+左键拖 | 擦除经过的点 |
+ * | 点 | 双击 | 删除该点 |
+ *
+ * # 为什么读的是**函数**而不是数组
+ *
+ * 拖动期间事件表在 `expressionDraftRef` 里变，面板不重渲染（手势期间不碰 React
+ * 是整块面板的硬约束）。传数组会让 lane 永远画 confirmed —— 用户拖点时曲线不动。
+ *
+ * # 只读
+ *
+ * 只由**往返能力位**决定（见 `ExpressionRoundTrip`）：含 sys_ex / meta 的 take
+ * 写回会丢事件，因此这里不接手势，标签显示锁与原因。
  */
-
 import React from "react";
 
 import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
 import type { MidiExpressionEvent } from "../../../features/midiEditor/types";
 import type { MidiEditorColors } from "./midiEditorColors";
 import { secToX, type MidiViewport } from "./midiViewport";
+import { matchingPoints, type MidiExpressionSource } from "./midiExpressionEdit";
+import { expressionLaneValueY } from "./midiExpressionLayout";
 
-/** 表情源：弯音，或某一个控制器号。 */
-export type MidiExpressionSource =
-    | { readonly kind: "pitch_bend" }
-    | { readonly kind: "control_change"; readonly controller: number };
-
-const LANE_PADDING_PX = 6;
+const POINT_SIZE_PX = 2.5;
 
 export function MidiExpressionLane({
-    events,
+    readEvents,
     source,
     channel,
     colors,
     readViewport,
     subscribePaint,
+    readOnly = false,
+    onPointerDown,
     onPointerMove,
     onPointerLeave,
+    onDoubleClick,
 }: {
-    events: readonly MidiExpressionEvent[];
+    /** 事件表**读取函数**（draft 优先，见头注）。 */
+    readEvents: () => readonly MidiExpressionEvent[];
     source: MidiExpressionSource;
+    /** 显示过滤：null = 所有通道。 */
     channel: number | null;
     colors: MidiEditorColors;
     readViewport: () => MidiViewport;
     subscribePaint: (listener: () => void) => () => void;
-    /** 悬停读数（只读）：给出指针处那条曲线的值。 */
+    readOnly?: boolean;
+    onPointerDown?: (event: React.PointerEvent<HTMLCanvasElement>) => void;
     onPointerMove?: (event: React.PointerEvent<HTMLCanvasElement>) => void;
     onPointerLeave?: () => void;
+    onDoubleClick?: (event: React.MouseEvent<HTMLCanvasElement>) => void;
 }) {
     const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
-    const dataRef = React.useRef({ events, source, channel, colors });
+    const dataRef = React.useRef({ readEvents, source, channel, colors });
 
     const paint = React.useCallback(() => {
         const canvas = canvasRef.current;
@@ -68,72 +86,90 @@ export function MidiExpressionLane({
             viewportWidthPx: width,
             viewportHeightPx: height,
         };
+
         ctx.fillStyle = d.colors.laneBackground;
         ctx.fillRect(0, 0, width, height);
 
-        const usable = Math.max(1, height - LANE_PADDING_PX * 2);
-        const mid = LANE_PADDING_PX + usable / 2;
+        // 参考线：CC 是 0 / 64 / 127；PB 是满量程两条 + 中线（0）。
         ctx.strokeStyle = d.colors.laneGrid;
         ctx.lineWidth = 1;
-        const baseY = d.source.kind === "pitch_bend" ? mid : height - LANE_PADDING_PX;
-        ctx.beginPath();
-        ctx.moveTo(0, Math.round(baseY) + 0.5);
-        ctx.lineTo(width, Math.round(baseY) + 0.5);
-        ctx.stroke();
-
-        const matches = (event: MidiExpressionEvent): boolean => {
-            if (d.channel != null && eventChannel(event) !== d.channel) return false;
-            if (d.source.kind === "pitch_bend") return event.kind.type === "pitch_bend";
-            return (
-                event.kind.type === "control_change" &&
-                event.kind.controller === d.source.controller
-            );
-        };
-
-        if (d.source.kind === "pitch_bend") {
-            ctx.strokeStyle = d.colors.expressionLine;
-            ctx.lineWidth = 1.5;
+        const guides = d.source.kind === "pitch_bend" ? [-8192, 0, 8191] : [0, 64, 127];
+        for (const value of guides) {
+            const y = Math.round(expressionLaneValueY(d.source, value, height)) + 0.5;
             ctx.beginPath();
-            let started = false;
-            let carry: number | null = null;
-            for (const event of d.events) {
-                if (event.kind.type !== "pitch_bend") continue;
-                if (d.channel != null && event.kind.channel !== d.channel) continue;
-                const x = secToX(view, event.timeSec);
-                const y = mid - (event.kind.value / 8192) * (usable / 2 - 3);
-                if (x < 0) {
-                    carry = y;
-                    continue;
-                }
-                if (!started) {
-                    ctx.moveTo(Math.min(x, 0), carry ?? y);
-                    started = true;
-                }
-                if (x > width) break;
-                ctx.lineTo(x, y);
-            }
-            if (started) ctx.stroke();
-            return;
+            ctx.moveTo(0, y);
+            ctx.lineTo(width, y);
+            ctx.stroke();
         }
 
+        const points = matchingPoints(d.readEvents(), d.source, d.channel)
+            .map((point) => ({
+                x: secToX(view, point.timeSec),
+                y: expressionLaneValueY(d.source, point.value, height),
+            }))
+            // 表可能未排序（刚插入的点在末尾）：画线前按时间排。
+            .sort((a, b) => a.x - b.x);
+        if (points.length === 0) return;
+
+        /*
+         * CC 是**阶梯**（值一直保持到下一个点），弯音是**折线**（DAW 里两点之间
+         * 线性插值）。画法不同不是审美：阶梯画成折线会让"值什么时候变"读错。
+         */
+        ctx.strokeStyle = d.colors.expressionLine;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        if (d.source.kind === "pitch_bend") {
+            let started = false;
+            for (const point of points) {
+                if (point.x < 0) {
+                    // 起点在视口左侧：从边界外接进来，曲线不会凭空断掉。
+                    ctx.moveTo(point.x, point.y);
+                    started = true;
+                    continue;
+                }
+                if (point.x > width) break;
+                if (!started) {
+                    ctx.moveTo(point.x, point.y);
+                    started = true;
+                } else {
+                    ctx.lineTo(point.x, point.y);
+                }
+            }
+        } else {
+            let previous: { x: number; y: number } | null = null;
+            for (const point of points) {
+                if (previous) {
+                    if (previous.x >= 0 && point.x <= width) {
+                        ctx.lineTo(point.x, previous.y);
+                        ctx.lineTo(point.x, point.y);
+                    }
+                } else {
+                    ctx.moveTo(Math.max(0, point.x), point.y);
+                }
+                previous = point;
+            }
+        }
+        ctx.stroke();
+
+        // 点：2.5px 方点（与力度柱同一种"像素级"记号，不用圆点）。
         ctx.fillStyle = d.colors.expressionPoint;
-        for (const event of d.events) {
-            if (!matches(event)) continue;
-            if (event.kind.type !== "control_change") continue;
-            const x = secToX(view, event.timeSec);
-            if (x < 0 || x > width) continue;
-            const h = (event.kind.value / 127) * (usable - 2);
-            ctx.fillRect(Math.round(x), height - LANE_PADDING_PX - h, 1.5, Math.max(1, h));
+        for (const point of points) {
+            if (point.x < 0 || point.x > width) continue;
+            ctx.fillRect(
+                Math.round(point.x - POINT_SIZE_PX / 2),
+                Math.round(point.y - POINT_SIZE_PX / 2),
+                POINT_SIZE_PX,
+                POINT_SIZE_PX,
+            );
         }
     }, [readViewport]);
 
     /*
-     * 【赋值与绘制必须在同一个 layout effect 里】见 MidiEditorNotesCanvas 的同名说明。
-     * 这条 lane 的 `events` 直接来自快照（不是 ref），所以它更依赖这个顺序：
-     * 分开写就等于永远画上一次提交的事件表。
+     * 【赋值与绘制必须在同一个 layout effect 里】见 MidiEditorNotesCanvas 的说明：
+     * passive effect 里的赋值晚于 layout effect 里的绘制，画布永远读上一次提交。
      */
     React.useLayoutEffect(() => {
-        dataRef.current = { events, source, channel, colors };
+        dataRef.current = { readEvents, source, channel, colors };
         paint();
     });
     React.useEffect(() => subscribePaint(paint), [paint, subscribePaint]);
@@ -143,15 +179,12 @@ export function MidiExpressionLane({
             ref={canvasRef}
             data-hs-midi-expression-lane
             className="absolute inset-0 h-full w-full"
+            style={{ touchAction: "none" }}
+            onPointerDown={readOnly ? undefined : onPointerDown}
             onPointerMove={onPointerMove}
             onPointerLeave={onPointerLeave}
+            onDoubleClick={readOnly ? undefined : onDoubleClick}
             aria-hidden
         />
     );
-}
-
-/** 事件的通道（所有种类都带 channel）。 */
-function eventChannel(event: MidiExpressionEvent): number | null {
-    const kind = event.kind;
-    return "channel" in kind ? kind.channel : null;
 }

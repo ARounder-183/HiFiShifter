@@ -7,7 +7,7 @@ use super::{checked, NativeHost};
 use crate::host::geometry::HostClipGeometry;
 use hifishifter_kernel::midi_import::MidiNoteEvent;
 use hifishifter_kernel::midi_take::{
-    MidiExpressionEvent, MidiExpressionKind, MidiTakeData, MidiTakeRole,
+    ExpressionRoundTrip, MidiExpressionEvent, MidiExpressionKind, MidiTakeData, MidiTakeRole,
 };
 use std::ffi::{c_char, c_void};
 use std::sync::Arc;
@@ -76,6 +76,25 @@ fn build_midi_snapshot(
     data.normalize();
     data.refresh_hash();
     Arc::new(MidiTakeSnapshot { host_token, data })
+}
+
+/// 这条 take 的控制器事件能否**无损**写回宿主。
+///
+/// 【纯函数，不碰宿主 API】判据只看内容：`encode_events` 不编码 sys_ex / meta，
+/// 因此只要表里存在这两类事件，写回就是有损的。放在这里（而不是命令层）是为了
+/// 能脱离宿主单测 —— 与 `build_midi_snapshot` 同一条理由。
+pub(crate) fn expression_round_trip(data: &MidiTakeData) -> ExpressionRoundTrip {
+    let lossy = data.expression.iter().any(|event| {
+        matches!(
+            event.kind,
+            MidiExpressionKind::SysEx { .. } | MidiExpressionKind::Meta { .. }
+        )
+    });
+    if lossy {
+        ExpressionRoundTrip::NotesAndControllersOnly
+    } else {
+        ExpressionRoundTrip::Full
+    }
 }
 
 pub(super) struct MidiApi {
@@ -616,9 +635,11 @@ fn parse_expression(
 
 #[cfg(test)]
 mod snapshot_tests {
-    use super::build_midi_snapshot;
+    use super::{build_midi_snapshot, expression_round_trip};
     use hifishifter_kernel::midi_import::MidiNoteEvent;
-    use hifishifter_kernel::midi_take::MidiTakeData;
+    use hifishifter_kernel::midi_take::{
+        ExpressionRoundTrip, MidiExpressionEvent, MidiExpressionKind, MidiTakeData,
+    };
 
     fn note(start: f64, end: f64, pitch: f32) -> MidiNoteEvent {
         MidiNoteEvent {
@@ -689,5 +710,56 @@ mod snapshot_tests {
         assert_eq!(snapshot.host_token, None);
         assert_eq!(snapshot.data.notes.len(), 1);
         assert!(!snapshot.data.content_hash.is_empty());
+    }
+
+    /// 只有 CC / PB 的 take：写回无损，控制器行可写。
+    #[test]
+    fn controllers_without_sysex_or_meta_round_trip_fully() {
+        let mut data = MidiTakeData::new_midi_take(Vec::new(), 4.0, "x".into());
+        data.expression.push(MidiExpressionEvent {
+            time_sec: 0.5,
+            kind: MidiExpressionKind::ControlChange {
+                channel: 0,
+                controller: 1,
+                value: 64,
+            },
+        });
+        data.expression.push(MidiExpressionEvent {
+            time_sec: 1.0,
+            kind: MidiExpressionKind::PitchBend {
+                channel: 0,
+                value: 1024,
+            },
+        });
+        assert_eq!(expression_round_trip(&data), ExpressionRoundTrip::Full);
+    }
+
+    /// 含 sys_ex / meta 的 take：写回会丢事件，控制器行必须只读。
+    #[test]
+    fn sysex_or_meta_makes_the_round_trip_partial() {
+        let mut with_sysex = MidiTakeData::new_midi_take(Vec::new(), 4.0, "x".into());
+        with_sysex.expression.push(MidiExpressionEvent {
+            time_sec: 0.25,
+            kind: MidiExpressionKind::SysEx {
+                data: vec![0x7e, 0x7f],
+            },
+        });
+        assert_eq!(
+            expression_round_trip(&with_sysex),
+            ExpressionRoundTrip::NotesAndControllersOnly
+        );
+
+        let mut with_meta = MidiTakeData::new_midi_take(Vec::new(), 4.0, "x".into());
+        with_meta.expression.push(MidiExpressionEvent {
+            time_sec: 0.5,
+            kind: MidiExpressionKind::Meta {
+                kind: 0x03,
+                data: b"title".to_vec(),
+            },
+        });
+        assert_eq!(
+            expression_round_trip(&with_meta),
+            ExpressionRoundTrip::NotesAndControllersOnly
+        );
     }
 }

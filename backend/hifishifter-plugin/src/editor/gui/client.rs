@@ -2360,11 +2360,13 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                         let mut fresh = base.clone();
                         fresh.normalize();
                         fresh.refresh_hash();
+                        let round_trip = crate::host::reaper::expression_round_trip(&fresh);
                         let snapshot = hifishifter_kernel::state::MidiTakeSnapshot {
                             clip_id: clip_id.to_owned(),
                             take_id: resolved_take,
                             role: fresh.role,
                             content_hash: fresh.content_hash.clone(),
+                            expression_round_trip: round_trip,
                             data: fresh,
                         };
                         let value = serde_json::json!({

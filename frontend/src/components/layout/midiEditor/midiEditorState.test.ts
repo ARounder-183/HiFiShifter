@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import type { MidiNote } from "../../../features/midiEditor/types";
 import {
     addErasedIndex,
+    applyMidiOpsLocally,
     buildOpsForNextNotes,
     diffNoteUpdates,
     minNoteLengthSec,
@@ -365,6 +366,12 @@ describe("提交补丁最小化", () => {
     it("没有任何改动时不发补丁", () => {
         const base = [note({ startSec: 0 })];
         expect(buildOpsForNextNotes(base, [base[0]!])).toEqual([]);
+    });
+
+    it("set_expression 是本地认识的补丁，且不改变音符表", () => {
+        const base = [note({ startSec: 0 })];
+        const next = applyMidiOpsLocally(base, [{ type: "set_expression", expression: [] }]);
+        expect(next).toEqual(base);
     });
 
     it("长度变化时退回 replace_notes", () => {
