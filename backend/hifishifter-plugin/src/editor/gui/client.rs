@@ -2388,6 +2388,20 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 let result=target.write_midi_take(&next,&allowed);
                 document.host_undo.finish_request(&view_id,id);result?;
                 /*
+                 * 【一次提交的终态 = 宿主读回】写成功不等于"我们写进去的就是宿主里的"：
+                 * tick 量化、越界裁剪、长度取整都会让读回的内容与 `next` 不同。
+                 * 这里立刻回读一次，把读回的 `data` + `contentHash` 放进回包 ——
+                 * 前端因此永远拿到"宿主认可的事实"，不会在下一笔编辑里把
+                 * 自己的写判成"别处修改"。
+                 */
+                let readback=target.read_midi_take(&allowed)?.ok_or("host MIDI take is unavailable after write")?;
+                let mut data=readback.data.clone();
+                if let Some((role,preview))=base_role { data.role=role; data.preview=preview; }
+                data.normalize();
+                data.refresh_hash();
+                let content_hash=data.content_hash.clone();
+                let round_trip=crate::host::reaper::expression_round_trip(&data);
+                /*
                  * 写回之后**主动**推进一次清单与呈现。
                  *
                  * 【为什么不能等下一次 1s 轮询】清单的内容比较现在包含 `midi_hash`，
@@ -2400,7 +2414,13 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 document.note_presentation_changed();
                 owner.refresh_host_transport();editor.notify_timeline();
                 editor.enqueue(crate::editor::session::UiRequest {id,command:"get_timeline_state".into(),args:serde_json::json!({}),sink,link:Some(link.clone())})?;
-                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:None,jump:None,imported:None,geometry:None,split:None,media:None,action:None})
+                let value=serde_json::json!({
+                    "ok": true,
+                    "data": data,
+                    "contentHash": content_hash,
+                    "expressionRoundTrip": round_trip,
+                });
+                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:Some(value),jump:None,imported:None,geometry:None,split:None,media:None,action:None})
             })();
             match outcome {Ok(reply)=>{let mut state=state.borrow_mut();state.mark_pending(id,false);state.host_replies.insert(id,reply);return;},Err(error)=>Err(error)}
         },

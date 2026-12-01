@@ -312,6 +312,32 @@ pub fn copy_midi_take(
 }
 
 #[tauri::command(rename_all = "camelCase")]
+pub fn copy_midi_notes(
+    state: State<'_, AppState>,
+    clip_id: String,
+    take_id: Option<String>,
+    indices: Vec<usize>,
+) -> serde_json::Value {
+    common::guard_command(
+        "copy_midi_notes",
+        serde_json::json!({"ok": false, "error": "panic in command: copy_midi_notes"}),
+        || midi::copy_midi_notes(state.inner(), clip_id, take_id, indices),
+    )
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn paste_midi_notes(
+    state: State<'_, AppState>,
+    fallback_bpm: Option<f64>,
+) -> serde_json::Value {
+    common::guard_command(
+        "paste_midi_notes",
+        serde_json::json!({"ok": false, "error": "panic in command: paste_midi_notes"}),
+        || midi::paste_midi_notes(state.inner(), fallback_bpm),
+    )
+}
+
+#[tauri::command(rename_all = "camelCase")]
 pub fn set_midi_take_role(
     state: State<'_, AppState>,
     clip_id: String,

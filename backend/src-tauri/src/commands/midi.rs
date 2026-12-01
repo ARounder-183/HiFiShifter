@@ -848,13 +848,24 @@ pub(super) fn edit_midi_take(
     };
     tl.sync_clip_takes_from_flat();
     state.audio_engine.update_timeline(tl.clone());
+    /*
+     * 【一次提交的终态 = 读回】`edit_midi_take` 返回的 `data` 是写入后的规范化
+     * 内容；再读一次快照，把 `contentHash` 与 `expressionRoundTrip` 一并交给前端。
+     * 前端只认这一份，因此不会出现"写进去的"与"下一笔 CAS 基准"不一致。
+     */
+    let snapshot = match tl.midi_take_snapshot(&clip_id, take_id.as_deref()) {
+        Ok(snapshot) => snapshot,
+        Err(error) => return serde_json::json!({"ok": false, "error": error}),
+    };
     let mut payload = state.timeline_payload(&tl);
     payload.project = Some(state.project_meta_payload());
     drop(tl);
     serde_json::json!({
         "ok": true,
         "data": data,
-        "contentHash": data.content_hash,
+        "contentHash": snapshot.content_hash.clone(),
+        "expressionRoundTrip": snapshot.expression_round_trip,
+        "snapshot": snapshot,
         "payload": payload,
     })
 }
@@ -1108,6 +1119,54 @@ pub(super) fn copy_midi_take(
     };
     match crate::commands::reaper_clipboard::write_midi_clipboard(&bytes) {
         Ok(()) => serde_json::json!({"ok": true, "bytes": bytes.len(), "notes": notes}),
+        Err(error) => serde_json::json!({"ok": false, "error": error}),
+    }
+}
+
+/// 把**选区**编码成 SMF 写进系统剪贴板。
+pub(super) fn copy_midi_notes(
+    state: &AppState,
+    clip_id: String,
+    take_id: Option<String>,
+    indices: Vec<usize>,
+) -> serde_json::Value {
+    let (bytes, notes) = {
+        let tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+        let snapshot = match tl.midi_take_snapshot(&clip_id, take_id.as_deref()) {
+            Ok(snapshot) => snapshot,
+            Err(error) => return serde_json::json!({"ok": false, "error": error}),
+        };
+        let notes = indices.len();
+        match hifishifter_kernel::midi_clipboard::selection_to_smf(
+            &snapshot.data,
+            &indices,
+            tl.bpm,
+        ) {
+            Ok(bytes) => (bytes, notes),
+            Err(error) => return serde_json::json!({"ok": false, "error": error}),
+        }
+    };
+    match crate::commands::reaper_clipboard::write_midi_clipboard(&bytes) {
+        Ok(()) => serde_json::json!({"ok": true, "bytes": bytes.len(), "notes": notes}),
+        Err(error) => serde_json::json!({"ok": false, "error": error}),
+    }
+}
+
+/// 读系统剪贴板里的 SMF，解析成可粘贴的 take 数据（**不写时间线**）。
+pub(super) fn paste_midi_notes(state: &AppState, fallback_bpm: Option<f64>) -> serde_json::Value {
+    let bytes = match hifishifter_clipboard::read_standard_midi_file() {
+        Ok(bytes) => bytes,
+        Err(error) => return serde_json::json!({"ok": false, "error": error}),
+    };
+    let bpm = fallback_bpm.unwrap_or_else(|| {
+        state
+            .timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .bpm
+    });
+    match hifishifter_kernel::midi_clipboard::parse_smf_to_take(&bytes, bpm) {
+        Ok(data) => serde_json::json!({"ok": true, "data": data}),
         Err(error) => serde_json::json!({"ok": false, "error": error}),
     }
 }

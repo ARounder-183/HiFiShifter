@@ -2742,6 +2742,57 @@ pub(super) fn dispatch(
                 Err(error) => Ok(serde_json::json!({"ok": false, "error": error})),
             }
         }
+        // 选区 ↔ 系统剪贴板的 SMF 往返（与应用内剪贴板并存）。
+        "copy_midi_notes" => {
+            let clip_id = input["clipId"].as_str().ok_or("clipId missing")?;
+            let take_id = input["takeId"].as_str();
+            let indices: Vec<usize> = input["indices"]
+                .as_array()
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(|value| value.as_u64().map(|n| n as usize))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let (bytes, notes) = {
+                let timeline = session.timeline.lock_or_recover();
+                let snapshot = timeline
+                    .midi_take_snapshot(clip_id, take_id)
+                    .map_err(|error| error.to_string())?;
+                let notes = indices.len();
+                let bytes = hifishifter_kernel::midi_clipboard::selection_to_smf(
+                    &snapshot.data,
+                    &indices,
+                    timeline.bpm,
+                )
+                .map_err(|error| error.to_string())?;
+                (bytes, notes)
+            };
+            match hifishifter_clipboard::write_standard_midi_file(&bytes) {
+                Ok(()) => Ok(serde_json::json!({
+                    "ok": true,
+                    "bytes": bytes.len(),
+                    "notes": notes,
+                })),
+                Err(error) => Ok(serde_json::json!({"ok": false, "error": error})),
+            }
+        }
+        "paste_midi_notes" => {
+            let fallback_bpm = input["fallbackBpm"]
+                .as_f64()
+                .unwrap_or_else(|| session.timeline.lock_or_recover().bpm);
+            match hifishifter_clipboard::read_standard_midi_file() {
+                Ok(bytes) => match hifishifter_kernel::midi_clipboard::parse_smf_to_take(
+                    &bytes,
+                    fallback_bpm,
+                ) {
+                    Ok(data) => Ok(serde_json::json!({"ok": true, "data": data})),
+                    Err(error) => Ok(serde_json::json!({"ok": false, "error": error})),
+                },
+                Err(error) => Ok(serde_json::json!({"ok": false, "error": error})),
+            }
+        }
         "set_midi_take_role" | "set_midi_preview" => {
             let clip_id = input["clipId"].as_str().ok_or("clipId missing")?.to_owned();
             let take_id = input["takeId"].as_str().map(str::to_owned);

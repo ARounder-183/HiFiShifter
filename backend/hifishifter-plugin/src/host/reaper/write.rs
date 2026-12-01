@@ -91,7 +91,21 @@ impl HostClipTarget {
     ) -> Result<(), String> {
         self.verify(authorized)?;
         self.host
-            .write_midi_take(self.take as *mut c_void, &self.geometry, data, authorized)
+            .write_midi_take(self.take as *mut c_void, &self.geometry, data, authorized)?;
+        /*
+         * 【item 长度跟随内容】take 的 `length_sec` 是**源域**内容长度，item 的
+         * `D_LENGTH` 是**工程域**播放长度，两者相差一个播放速率。把音符画到片段
+         * 之外时，若不写 item 长度，超出部分在宿主里不会发声 —— 用户会以为"画上去
+         * 丢了"。写长度与写事件在同一个 undo block 内，一次撤销一起回退。
+         */
+        let rate = self.geometry.playback_rate.abs();
+        let item_length = if rate > 1e-9 {
+            data.length_sec / rate
+        } else {
+            data.length_sec
+        }
+        .max(0.001);
+        self.set_item(c"D_LENGTH", item_length, authorized)
     }
 
     /// 读取本 target 绑定 take 的 MIDI 快照（用于写回前 CAS 校验）。
