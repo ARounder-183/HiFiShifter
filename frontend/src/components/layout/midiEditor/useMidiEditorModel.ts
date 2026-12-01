@@ -108,7 +108,14 @@ import {
     planMidiGestureRelease,
 } from "./midiGesturePlanner";
 import { MIDI_NO_HOVER, reconcileMidiHoverIndex, resolveMidiHoverIndex } from "./midiHoverState";
-import { latchSnap, liveEndLatch, type MidiSnapGuide, type MidiSnapLatch } from "./midiSnapLatch";
+import { latchSnap, liveEndLatch, type MidiSnapGuide } from "./midiSnapLatch";
+import { isActiveMidiEditorRoot, subscribeActiveMidiEditorRoot } from "./midiEditorActiveRoot";
+import type {
+    ExpressionGestureState,
+    GestureKind,
+    GestureState,
+    MidiContentPoint,
+} from "./midiGestureState";
 import { resolveMidiEditorColors } from "./midiEditorColors";
 import { classifyMidiFailure, describeMidiFailure } from "../../../features/midiEditor/failure";
 import {
@@ -169,7 +176,6 @@ import {
     resolveMidiSelectionModifiers,
     shouldCollapseSelectionOnDrag,
     type MidiSelectionAnchor,
-    type MidiSelectionModifierState,
 } from "./midiSelection";
 import { midiSessionBindingKey, readMidiSession, writeMidiSession } from "./midiEditorSessionCache";
 import { createWriteSequence, displayNotesOf } from "./midiEditorTransaction";
@@ -216,134 +222,14 @@ function createVerticalEdgeScrollAxis(options: {
     };
 }
 
-/**
- * 当前“活跃”的 MIDI 编辑器根节点。
- *
- * 【为什么需要】面板可以开多个实例（同时看两个片段的音符是真实需求），而
- * `hifi:midiEditOp` 是 window 级事件 —— 不认领的话所有实例会同时执行同一个命令。
- */
-let activeMidiEditorRoot: HTMLElement | null = null;
+export { isActiveMidiEditorRoot, setActiveMidiEditorRoot } from "./midiEditorActiveRoot";
 
-/**
- * 活跃实例的订阅者。
- *
- * 【为什么需要】菜单栏的「MIDI 音符」段只在**焦点在 MIDI 面板**时出现，而"谁活跃"是
- * 一个模块级的单值 —— React 看不见它的变化。这里把写入变成可订阅事件，面板用
- * `useSyncExternalStore` 读，于是"点了另一个 MIDI 面板"会让两个实例各重渲染一次。
- */
-const activeRootListeners = new Set<() => void>();
-
-/** 声明某个实例为活跃实例（面板在 pointerdown / focus 捕获阶段调用）。 */
-export function setActiveMidiEditorRoot(root: HTMLElement | null): void {
-    if (activeMidiEditorRoot === root) return;
-    activeMidiEditorRoot = root;
-    for (const listener of activeRootListeners) listener();
-}
-
-/** 订阅活跃实例变化（`useSyncExternalStore` 用）。 */
-function subscribeActiveMidiEditorRoot(listener: () => void): () => void {
-    activeRootListeners.add(listener);
-    return () => {
-        activeRootListeners.delete(listener);
-    };
-}
-
-/** 该实例是否应当处理 window 级的 MIDI 命令。 */
-export function isActiveMidiEditorRoot(root: HTMLElement | null): boolean {
-    if (root === null) return false;
-    if (activeMidiEditorRoot === null) return true;
-    if (!activeMidiEditorRoot.isConnected) return true;
-    return activeMidiEditorRoot === root;
-}
-
-/** 内容坐标点（秒, 音高）。手势的唯一真相。 */
-export interface MidiContentPoint {
-    readonly sec: number;
-    readonly pitch: number;
-}
-
-/** 手势类型。 */
-type GestureKind =
-    | "empty"
-    | "move"
-    | "resize-left"
-    | "resize-right"
-    | "copy-move"
-    | "draw"
-    | "erase"
-    | "marquee"
-    | "velocity"
-    | "velocity-ramp"
-    | "velocity-paint"
-    | "pan"
-    | "menu";
-
-/**
- * 控制器行的手势状态（与音符手势**分开**一份）。
- *
- * 【为什么不塞进 GestureState】音符手势的字段（选区、下标、草稿音符表）在这里
- * 一个都用不上；硬塞进去会让每个 `switch (gesture.kind)` 多一条永远不会命中的分支，
- * 也会让"音符手势"与"控制器手势"共享一个 `gestureRef` —— 两边同时只允许一个手势
- * 这条不变量反而更难保证。
- */
-interface ExpressionGestureState {
-    readonly pointerId: number;
-    readonly mode: "stroke" | "move" | "erase";
-    readonly canvas: HTMLCanvasElement;
-    readonly base: readonly MidiExpressionEvent[];
-    /** 新点写进哪个通道（`expressionChannel` 为空时的默认通道）。 */
-    readonly channel: number;
-    /** stroke 的采样（同一个 x 会被覆盖，见 applyStroke）。 */
-    readonly stroke: { timeSec: number; value: number }[];
-    readonly pointIndex: number;
-    readonly erased: Set<number>;
-    lastX: number;
-}
-
-interface GestureState {
-    /**
-     * 手势类型。
-     *
-     * 【为什么可写】空手势（`empty`）在指针越过 4px 阈值的那一刻**升级**为
-     * `draw`：单击与拖拽不是两个手势，而是同一个手势的两种结局。升级只发生一次，
-     * 之后的 move 都走 drawing 分支。
-     */
-    kind: GestureKind;
-    readonly pointerId: number;
-    /** 按下时的视口坐标（只用于 4px 阈值判定）。 */
-    readonly startX: number;
-    readonly startY: number;
-    /** 按下时的修饰键状态。拖拽语义只看它，不看中途变化。 */
-    readonly downMods: MidiSelectionModifierState;
-    /** 按下处的内容点（框选/绘制的锚点）。 */
-    readonly anchorPoint: MidiContentPoint;
-    /** 按下前的选区（框选模式用）。 */
-    readonly originSelection: ReadonlySet<MidiNoteHandle>;
-    /** 按下那一刻冻结的吸附判定（起点锁死、终点实时）。 */
-    readonly startLatch: MidiSnapLatch;
-    /** 手势开始时的音符表（confirmed / pending 视图）。 */
-    readonly base: readonly MidiNote[];
-    /** 手势作用的音符下标（empty → draw 升级时改写为新建的那一枚）。 */
-    indices: readonly number[];
-    primaryIndex: number;
-    /** draw 用：新建的音符在 draft 末尾的下标（-1 = 还没有创建）。 */
-    drawIndex: number;
-    /** erase 用：已删除的下标集合。 */
-    readonly erased: Set<number>;
-    /** 力度 lane 用：lane 顶边在客户端坐标中的位置（其余手势为 0）。 */
-    readonly laneTop: number;
-    readonly laneHeight: number;
-    /** 平移用：按下时的滚动位置与客户端坐标。 */
-    readonly panLeft: number;
-    readonly panTop: number;
-    /** 是否已越过 4px 阈值（可变：手势期间由 move 升级）。 */
-    dragging: boolean;
-    /** 最近一次指针的内容点。 */
-    lastPoint: MidiContentPoint;
-    /** 最近一次指针的视口坐标（读数气泡用）。 */
-    lastX: number;
-    lastY: number;
-}
+export type {
+    ExpressionGestureState,
+    GestureKind,
+    GestureState,
+    MidiContentPoint,
+} from "./midiGestureState";
 
 export interface MidiEditorModelArgs {
     readonly clipId: string | null;
