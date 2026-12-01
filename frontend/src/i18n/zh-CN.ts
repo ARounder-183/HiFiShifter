@@ -2601,7 +2601,6 @@ export const zhCN = {
     midi_paste_here: "粘贴到指针处",
     midi_readonly_host: "只读",
     midi_readonly_host_hint: "宿主没有为这个媒体项提供 MIDI 写入",
-    midi_saving: "正在保存...",
     midi_snap: "MIDI 吸附",
     midi_export_failed: "导出 MIDI 文件失败",
     midi_toolbar_grid: "网格",

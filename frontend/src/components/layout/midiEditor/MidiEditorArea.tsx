@@ -314,10 +314,16 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
      *
      * 方向键不在这里：全局 window keydown 捕获先命中 midiEditor.nudge* 并
      * stopPropagation，这里的分支永远不会执行（旧实现里它是死代码）。
+     *
+     * 【Home/End 是"滚到内容首/尾"，不是"移动播放头"】在一个滚动容器里，Home/End
+     * 的通用语义就是滚动；移动播放头是传输动作，有专门的快捷键（`Ctrl+Home` /
+     * `Ctrl+End`）。把两者绑在一起等于取消其中一条：用户想看看片段开头，播放头跑了。
      */
     const onScrollerKeyDown = React.useCallback(
         (event: React.KeyboardEvent<HTMLDivElement>) => {
             const view = readViewport();
+            const maxLeft = Math.max(0, view.contentWidthPx - view.viewportWidthPx);
+            const transportModifier = event.ctrlKey || event.metaKey;
             switch (event.key) {
                 case "PageUp":
                     viewportApi.scrollBy(0, -view.viewportHeightPx * 0.9);
@@ -326,10 +332,12 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                     viewportApi.scrollBy(0, view.viewportHeightPx * 0.9);
                     break;
                 case "Home":
-                    seekClipEdge("start");
+                    if (transportModifier) seekClipEdge("start");
+                    else viewportApi.scrollToPx(0, view.scrollTopPx);
                     break;
                 case "End":
-                    seekClipEdge("end");
+                    if (transportModifier) seekClipEdge("end");
+                    else viewportApi.scrollToPx(maxLeft, view.scrollTopPx);
                     break;
                 default:
                     return;
@@ -557,6 +565,24 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                             aria-hidden
                         />
                     </div>
+
+                    {/*
+                     * 载入中：画布中央的一行小字。
+                     *
+                     * 【为什么不是工具条状态片】载入是过程，不是结论。右上角那格只留给
+                     * "现在必须知道"的状态（错误 / 只读 / 角色），过程放那里会让每一次
+                     * 打开、每一次提交都闪一下。
+                     */}
+                    {model.loading ? (
+                        <div
+                            className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center"
+                            data-hs-midi-loading
+                        >
+                            <span className="text-qt-sm text-qt-text-muted">
+                                {t("midi_loading")}
+                            </span>
+                        </div>
+                    ) : null}
 
                     {/* 竖直滚动条（右缘，覆盖在卷帘上） */}
                     <div

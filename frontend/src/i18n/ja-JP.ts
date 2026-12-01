@@ -2708,7 +2708,6 @@ export const jaJP = {
     midi_paste_here: "ポインター位置に貼り付け",
     midi_readonly_host: "読み取り専用",
     midi_readonly_host_hint: "ホストがこのアイテムの MIDI 書き込みを提供していません",
-    midi_saving: "保存中...",
     midi_snap: "MIDI スナップ",
     midi_export_failed: "MIDI ファイルを書き出せませんでした",
     midi_toolbar_grid: "グリッド",

@@ -215,7 +215,7 @@ test("窄宽度：「⋯」出现，被收走的槽位全部可达", async () =>
     expect(host.ownerDocument.body.textContent ?? "").toContain(enUS.midi_channel_filter);
 });
 
-test("右簇只有一个状态片：错误压过只读与保存中", async () => {
+test("右簇只有一个状态片：错误压过只读", async () => {
     await mount(
         makeModel({
             error: enUS.midi_fail_conflict,
@@ -228,12 +228,23 @@ test("右簇只有一个状态片：错误压过只读与保存中", async () =>
     expect(text).toContain(enUS.midi_fail_conflict);
     // 其余状态进了 tooltip，不再各占一枚状态片（右簇宽度不该随状态数量跳变）。
     expect(text).not.toContain(enUS.midi_readonly_host);
-    expect(text).not.toContain(enUS.midi_saving);
     const tips = Array.from(host.querySelectorAll("[data-tooltip]")).map(
         (node) => node.getAttribute("data-tooltip") ?? "",
     );
     expect(tips.some((tip) => tip.includes("raw backend text"))).toBe(true);
-    expect(tips.some((tip) => tip.includes(enUS.midi_status_more.replace("{n}", "2")))).toBe(true);
+    expect(tips.some((tip) => tip.includes(enUS.midi_status_more.replace("{n}", "1")))).toBe(true);
+});
+
+/**
+ * 瞬态过程永不上屏：`busy` 在每一次编辑提交里都会被置位，
+ * 做成状态片等于"每画一个音符就闪一下正在保存"。
+ */
+test("提交中与载入中都不产生状态片", async () => {
+    await mount(makeModel({ busy: true, phase: "opening", isMidiClip: true, canWrite: true }));
+    const text = host.textContent ?? "";
+    // 载入反馈画在**画布中央**（见 MidiEditorArea 的骨架），不是工具条。
+    expect(text).not.toContain("Saving");
+    expect(text).not.toContain(enUS.midi_loading);
 });
 
 test("播放键只发动作事件，不自己 dispatch 播放", async () => {

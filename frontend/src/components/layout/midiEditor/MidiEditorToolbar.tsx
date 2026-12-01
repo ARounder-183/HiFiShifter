@@ -80,7 +80,14 @@ interface MidiStatusEntry {
  * 状态片优先级：**顺序即优先级**，只渲染第一条。
  *
  * 错误在最前：它是唯一「用户现在必须知道」的状态。只读/角色次之（它们解释"为什么
- * 有些东西点不动"），保存中/载入中再次之（它们是过程，不是结论），空态最后。
+ * 有些东西点不动"），空态最后。
+ *
+ * # 瞬态过程永不上屏
+ *
+ * `busy` 在**每一次**编辑提交里都会被置位（`beginCommit` → `flushCommit` 的
+ * finally），把它做成状态片等于"每画一个音符就闪一下正在保存"。载入同理：它是过程，
+ * 不是结论 —— 载入中的反馈画在**画布中央**（见 MidiEditorArea 的骨架），不是工具条。
+ * 只有失败才需要占用这一格：它是唯一"现在必须知道"的结论。
  */
 function collectStatuses(model: MidiEditorModel, t: MidiEditorModel["t"]): MidiStatusEntry[] {
     const out: MidiStatusEntry[] = [];
@@ -103,10 +110,6 @@ function collectStatuses(model: MidiEditorModel, t: MidiEditorModel["t"]): MidiS
             text: t("midi_role_pitch_reference"),
             detail: t("midi_role_pitch_reference_hint"),
         });
-    }
-    if (model.busy) out.push({ tone: "accent", text: t("midi_saving") });
-    if (model.phase === "opening" && model.snapshot == null) {
-        out.push({ tone: "neutral", text: t("midi_loading") });
     }
     if (!model.isMidiClip) {
         out.push({
@@ -146,16 +149,23 @@ export function MidiEditorToolbar({
         setTier(resolveMidiToolbarTier(row.clientWidth - right));
     }, []);
 
-    // 每次提交都量一次：状态片的出现/消失不改变容器宽度，ResizeObserver 看不见它。
+    /*
+     * 【为什么不再"每次提交都量一次"】右簇宽度随状态片变化，而状态片的出现/消失
+     * 不改变容器宽度 —— 旧实现只能靠无依赖的 layout effect 逐渲染量一次，于是
+     * **选中一个音符也会强制一次 reflow**。改成同时观察行与右簇：两者任一宽度变化
+     * 都会回调，量测次数从"每次渲染"降到"布局真的变了"。
+     */
     React.useLayoutEffect(() => {
         measure();
-    });
+    }, [measure]);
 
     React.useEffect(() => {
         const row = rowRef.current;
         if (!row || typeof ResizeObserver !== "function") return;
         const observer = new ResizeObserver(() => measure());
         observer.observe(row);
+        const right = rightRef.current;
+        if (right) observer.observe(right);
         return () => observer.disconnect();
     }, [measure]);
 
@@ -463,6 +473,13 @@ export function MidiEditorToolbar({
                                 className="shrink-0"
                                 icon={<GearIcon />}
                                 tooltip={t("midi_settings")}
+                                /*
+                                 * 【emphasis 不是装饰】这一排里 `neutral` 与禁用态同属
+                                 * 灰档：实测设置按钮是工具条里**唯一**一个 neutral，于是
+                                 * 用户读到的不是"另一种按钮"，而是"这枚不能用"。
+                                 * 颜色只表达状态（active/disabled），不表达类别。
+                                 */
+                                emphasis="accent"
                                 menuCaret
                                 data-toolbar-control="midiSettings"
                                 onClick={() =>

@@ -2673,7 +2673,6 @@ export const koKR = {
     midi_paste_here: "포인터 위치에 붙여넣기",
     midi_readonly_host: "읽기 전용",
     midi_readonly_host_hint: "호스트가 이 항목에 MIDI 쓰기를 제공하지 않습니다",
-    midi_saving: "저장 중...",
     midi_snap: "MIDI 스냅",
     midi_export_failed: "MIDI 파일을 내보내지 못했습니다",
     midi_toolbar_grid: "그리드",

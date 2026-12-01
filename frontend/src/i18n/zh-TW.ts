@@ -2605,7 +2605,6 @@ export const zhTW = {
     midi_paste_here: "貼到指標處",
     midi_readonly_host: "唯讀",
     midi_readonly_host_hint: "宿主沒有為這個媒體項目提供 MIDI 寫入",
-    midi_saving: "正在儲存...",
     midi_snap: "MIDI 吸附",
     midi_export_failed: "匯出 MIDI 檔案失敗",
     midi_toolbar_grid: "網格",

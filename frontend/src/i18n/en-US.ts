@@ -2699,7 +2699,6 @@ export const enUS = {
     midi_paste_here: "Paste at pointer",
     midi_readonly_host: "Read-only",
     midi_readonly_host_hint: "The host does not provide MIDI writes for this item",
-    midi_saving: "Saving...",
     midi_snap: "MIDI snap",
     midi_export_failed: "Could not export the MIDI file",
     midi_toolbar_grid: "Grid",
