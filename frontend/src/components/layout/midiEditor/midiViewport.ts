@@ -133,14 +133,50 @@ export function clampScrollTopPx(v: MidiViewport, value: number): number {
 }
 
 /**
- * 视口**上缘**的音高边界。
+ * 视口**上缘**的音高（**竖向真值**）。
  *
  * 它是连续值：`scrollTopPx = 0` 时为 128（音高 127 的行从 y=0 开始），
  * 滚到底时为 `viewportHeightPx / rowHeightPx`（下缘恰好是音高 0）。
+ *
+ * 【为什么它是真值、scrollTop 是派生量】用户看到的"钢琴窗上下漂"本质是
+ * "视口上缘的音高变了"。存像素时，任何一次视口高度变化都要经过夹取/浏览器
+ * 滚动锚定，误差就发生在那里；存音高时，高度变化根本不参与运算 —— 只是
+ * 多看见或少看见下方几行。这与参数编辑器存"归一化值锚点"是同一个思路。
  */
+export function topPitchOf(view: { readonly scrollTopPx: number; readonly rowHeightPx: number }): number {
+    if (!(view.rowHeightPx > 0)) return MIDI_PITCH_COUNT;
+    const scrollTopPx = Number.isFinite(view.scrollTopPx) ? view.scrollTopPx : 0;
+    return MIDI_PITCH_COUNT - scrollTopPx / view.rowHeightPx;
+}
+
+/** `topPitchOf` 在完整视口上的别名（读数与命中路径读它）。 */
 export function pitchTopAt(v: MidiViewport): number {
-    if (!(v.rowHeightPx > 0)) return MIDI_PITCH_COUNT;
-    return MIDI_PITCH_COUNT - v.scrollTopPx / v.rowHeightPx;
+    return topPitchOf(v);
+}
+
+/**
+ * 让**视口上缘**停在某个音高所需的 `scrollTop`。
+ *
+ * 与 `topPitchOf` 互为逆函数（在可滚动范围内），因此"高度变了但上缘音高不变"
+ * 可以写成一次纯算术：`scrollTop' = scrollTopForTopPitch(topPitch, row, h')`。
+ *
+ * 夹取只在**物理必然**处发生：内容比视口矮、或已经贴到最底部。那时上缘音高
+ * 本来就不可能保持（下方没有内容了），是正确行为。
+ *
+ * @param topPitch 视口上缘的连续音高（128 = 顶部）。
+ * @param rowHeightPx 每半音行高。
+ * @param viewportHeightPx 视口高度（CSS px）。
+ */
+export function scrollTopForTopPitch(
+    topPitch: number,
+    rowHeightPx: number,
+    viewportHeightPx: number,
+): number {
+    const row = Math.max(1e-9, Number.isFinite(rowHeightPx) ? rowHeightPx : 0);
+    const pitch = Number.isFinite(topPitch) ? topPitch : MIDI_PITCH_COUNT;
+    const raw = (MIDI_PITCH_COUNT - pitch) * row;
+    const max = Math.max(0, MIDI_PITCH_COUNT * row - Math.max(1, viewportHeightPx));
+    return Math.max(0, Math.min(max, raw));
 }
 
 /** 秒 → 卷帘内 x（0 = 卷帘左缘）。 */

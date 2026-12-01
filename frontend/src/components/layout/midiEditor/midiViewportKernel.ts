@@ -47,6 +47,8 @@ import {
     contentWidthFor,
     MIDI_DEFAULT_PX_PER_SEC,
     MIDI_DEFAULT_ROW_HEIGHT_PX,
+    scrollTopForTopPitch,
+    topPitchOf,
     type MidiViewport,
     type MidiViewportCommit,
     type MidiViewportReason,
@@ -162,6 +164,14 @@ export function createMidiViewportKernel(args: {
     let rowHeightPx = clampRowHeightPx(args.initial?.rowHeightPx ?? MIDI_DEFAULT_ROW_HEIGHT_PX);
     let scrollLeftPx = Math.max(0, args.initial?.scrollLeftPx ?? 0);
     let scrollTopPx = Math.max(0, args.initial?.scrollTopPx ?? 0);
+    /**
+     * **竖向真值**：视口上缘的连续音高（128 = 顶部）。
+     *
+     * 【为什么不是 scrollTop】见 `midiViewport.topPitchOf` 与方案 §3.4：
+     * `scrollTop` 是派生量，视口一改高就要重新夹取，夹取点就是漂移发生的地方。
+     * 存音高之后，"面板变高"只是多看见几行，上缘一个像素都不动。
+     */
+    let topPitch = topPitchOf({ scrollTopPx, rowHeightPx });
     let widthPx = 1;
     let heightPx = 1;
     let frameId = 0;
@@ -307,6 +317,8 @@ export function createMidiViewportKernel(args: {
             mirroredLeft = nextLeft;
             mirroredTop = nextTop;
         }
+        // 位置一落地就刷新竖向真值：之后任何一次高度变化都从它重算，而不是从像素。
+        topPitch = topPitchOf({ scrollTopPx, rowHeightPx });
     };
 
     /**
@@ -379,10 +391,17 @@ export function createMidiViewportKernel(args: {
             writeContentBox();
             const view = viewportOf();
             const maxLeft = Math.max(0, view.contentWidthPx - view.viewportWidthPx);
-            if (scrollLeftPx > maxLeft || scrollTopPx > clampScrollTopPx(view, scrollTopPx)) {
+            /*
+             * 【高度变化只改"看见多少"，不改"上缘在哪"】按 `topPitch` 重算 scrollTop：
+             * 面板变高 ⇒ 下面多露出几行；变矮 ⇒ 少露几行。上缘音高一个像素都不动。
+             * 旧实现拿旧的 `scrollTopPx` 去夹 —— 那一夹没有任何理由，却正是
+             * 用户看到的"改高度就上下漂"。
+             */
+            const nextTop = scrollTopForTopPitch(topPitch, rowHeightPx, h);
+            if (scrollLeftPx > maxLeft || Math.abs(nextTop - scrollTopPx) >= 0.5) {
                 commit({
                     scrollLeftPx: Math.min(scrollLeftPx, maxLeft),
-                    scrollTopPx,
+                    scrollTopPx: nextTop,
                     reason: "resize",
                 });
                 return;
@@ -409,6 +428,7 @@ export function createMidiViewportKernel(args: {
             // 都会被判成"不是回声"而重复采纳。
             mirroredLeft = scroller.scrollLeft;
             mirroredTop = scroller.scrollTop;
+            topPitch = topPitchOf({ scrollTopPx, rowHeightPx });
             notify();
             requestFrame();
         },

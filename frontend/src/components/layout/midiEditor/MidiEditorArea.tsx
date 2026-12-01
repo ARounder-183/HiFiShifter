@@ -451,7 +451,16 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                 <div className="relative min-h-0 flex-1">
                     <div
                         ref={setScroller}
-                        className="absolute inset-0 hide-scrollbar overflow-scroll bg-qt-graph-bg outline-hidden focus:outline-hidden"
+                        /*
+                         * `no-scroll-anchor`：**必须**。卷帘的所有绘制都在 sticky 层里按
+                         * 视口坐标完成，DOM 内容只有"提供滚动范围"的 spacer。面板改高时
+                         * 内容盒总高会短暂变化，Chromium 为"保持锚点元素视觉稳定"会自行
+                         * 改写 `scrollTop`（实测 90→130px 时 720→760），随后的 scroll 事件
+                         * 又被回声判据当成用户滚动采纳 —— 用户看到的就是"改高度画面上下漂"。
+                         * 内核是唯一写入者（见 `midiViewportKernel`），浏览器的这次改写必须
+                         * 从源头关掉，而不是在 scroll 事件里抢回来（那会与真实滚动打架）。
+                         */
+                        className="absolute inset-0 hide-scrollbar no-scroll-anchor overflow-scroll bg-qt-graph-bg outline-hidden focus:outline-hidden"
                         data-hs-midi-scroller
                         /*
                          * 调试出口（`data-midi-px-per-sec` / `data-midi-row-height`）由
@@ -474,6 +483,8 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                          */}
                         <div
                             className="sticky left-0 top-0 h-full w-full overflow-hidden"
+                            /* 防御性：sticky 层本身也可能被浏览器选作锚点。 */
+                            style={{ overflowAnchor: "none" }}
                             data-hs-midi-viewport
                         >
                             <div className="relative h-full w-full">
@@ -541,7 +552,8 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                         <div
                             ref={viewportApi.setSpacer}
                             className="relative"
-                            style={{ pointerEvents: "none" }}
+                            /* spacer 是唯一参与布局的内容盒 —— 它才是锚定的默认候选。 */
+                            style={{ pointerEvents: "none", overflowAnchor: "none" }}
                             aria-hidden
                         />
                     </div>
