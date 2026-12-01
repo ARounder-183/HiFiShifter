@@ -34,6 +34,8 @@ import {
 import { RULER_BASE_HEIGHT_PX, timeRulerHeightPx } from "./rulerHeight.ts";
 import type { TimelineTick } from "./runtime/buildTimelineTicks.js";
 import {
+    BAR_LINE_PHYSICAL_PX,
+    HAIRLINE_PHYSICAL_PX,
     readDevicePixelRatio,
     verticalHairlineGeometry,
     wholeDevicePxLength,
@@ -102,9 +104,13 @@ const TimeRulerMarks = React.memo(function TimeRulerMarks({
                 // 刻度的小数部分变化 —— 系统缩放率 > 1 时表现为**同一排竖线粗细不一**。
                 // 内核的网格线不会这样：它按设备像素绘制。这里采用同一份吸附，两层
                 // 因此逐设备像素对齐。
+                //
+                // 【第二个参数是物理像素】弱线 1、小节线 2 —— 与 `BackgroundGrid`
+                // 的 `stroke-width: 1/dpr` / `2/dpr` 是同一张表（见方案 §3.3.2）。
+                // 此前该函数把入参又乘了一次 dpr，标尺因此在 125%/150% 下比网格粗。
                 const { left, width: lineWidth } = verticalHairlineGeometry(
                     tick.contentPx,
-                    tick.isBarStart ? 2 : 1,
+                    tick.isBarStart ? BAR_LINE_PHYSICAL_PX : HAIRLINE_PHYSICAL_PX,
                     dpr,
                 );
                 // 版式完全由生成器决定（见 `TimelineTick.labelMaxWidth`）：

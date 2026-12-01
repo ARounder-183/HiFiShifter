@@ -7,6 +7,20 @@ export function readDevicePixelRatio(): number {
 }
 
 /**
+ * **全应用唯一一份线宽表**（物理像素）。
+ *
+ * 网格、标尺、播放头、片段边界、吸附线都从这里取宽度 —— 任何一处再写一个
+ * `1` / `2` 字面量，就会在 125%/150% 缩放下与其它层分叉成"两套线"。
+ */
+export const HAIRLINE_PHYSICAL_PX = 1;
+export const BAR_LINE_PHYSICAL_PX = 2;
+
+/** 把任意 dpr 收成合法值（非有限 / 非正一律按 1）。 */
+function safeRatio(dpr: number): number {
+    return Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+}
+
+/**
  * 把 CSS 像素坐标吸附到设备像素边界。
  *
  * `Math.round(x * dpr) / dpr`：任何输入的落点相位都归零，配合整数物理
@@ -14,8 +28,7 @@ export function readDevicePixelRatio(): number {
  */
 export function snapToDevicePx(cssX: number, dpr: number): number {
     if (!Number.isFinite(cssX)) return 0;
-    const ratio = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
-    return Math.round(cssX * ratio) / ratio;
+    return Math.round(cssX * safeRatio(dpr)) / safeRatio(dpr);
 }
 
 /**
@@ -30,9 +43,32 @@ export function snapToDevicePx(cssX: number, dpr: number): number {
  * 下限 1：防止极端 dpr 下取整到 0 导致线消失。
  */
 export function wholeDevicePxLength(cssLen: number, dpr: number): number {
-    const ratio = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+    const ratio = safeRatio(dpr);
     const len = Number.isFinite(cssLen) && cssLen > 0 ? cssLen : 1;
     return Math.max(1, Math.round(len * ratio)) / ratio;
+}
+
+/**
+ * 一条**竖线**左缘的设备像素坐标（CSS px）。
+ *
+ * 【契约】`physicalWidthPx` 是**物理像素**宽度（1 = 发丝线，2 = 小节线），
+ * 与调用方写下的数字逐字相同 —— 不再乘 dpr。这条契约曾经是反的：形参叫
+ * physical，实现却乘了 dpr，而调用方传的是 1/2（物理意图），于是 125%/150%
+ * 缩放下标尺的线比网格粗 1.5–2 倍，两层看起来像"两套线"。
+ *
+ * 【为什么左缘要在设备空间里算】先吸附中心、再减去 `width/2` 时，宽度为奇数
+ * 个物理像素的线两边都落在半像素边界上，横跨相邻两列各覆盖一半 —— 恰恰是最
+ * 该避免的抗锯齿。这里在设备空间取整左缘，线体**恰好覆盖整数列**。
+ *
+ * @param cssX 线中心的 CSS 像素位置（内容或视口坐标，可为小数）。
+ * @param dpr 设备像素比。
+ * @param physicalWidthPx 物理像素宽度（默认 1）。
+ */
+export function deviceColumnLeftPx(cssX: number, dpr: number, physicalWidthPx = 1): number {
+    const ratio = safeRatio(dpr);
+    const physical = Math.max(1, Math.round(physicalWidthPx > 0 ? physicalWidthPx : 1));
+    const x = Number.isFinite(cssX) ? cssX : 0;
+    return Math.round(x * ratio - physical / 2) / ratio;
 }
 
 /**
@@ -56,12 +92,27 @@ export function verticalHairlineGeometry(
     physicalWidthPx: number,
     dpr: number,
 ): { left: number; width: number } {
-    const ratio = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
-    // 取整数个物理像素宽（与 `wholeDevicePxLength` 同一规则）。
-    const physical = Math.max(1, Math.round((physicalWidthPx > 0 ? physicalWidthPx : 1) * ratio));
-    // 【左缘必须在**设备空间**里算】曾经先吸附中心、再减去 `width/2`：当宽度是奇数个
-    // 物理像素时（如 1），两条边都落在半像素边界上 —— 线体横跨相邻两列、各覆盖一半，
-    // 恰恰是最该避免的抗锯齿。改为在设备空间取整左缘，线体因此**恰好覆盖整数列**。
-    const leftDevice = Math.round(x * ratio - physical / 2);
-    return { left: leftDevice / ratio, width: physical / ratio };
+    const ratio = safeRatio(dpr);
+    const physical = Math.max(1, Math.round(physicalWidthPx > 0 ? physicalWidthPx : 1));
+    return { left: deviceColumnLeftPx(x, ratio, physical), width: physical / ratio };
+}
+
+/**
+ * 横向细线的设备像素几何 —— `verticalHairlineGeometry` 的转置。
+ *
+ * 用途：控制器行 / 卷帘里的 1 物理像素横向参考线。与竖线同一套理由：位置与
+ * 厚度必须**成对**取整，否则同一排横线粗细不一。
+ *
+ * @param y 线中心的 CSS 像素位置。
+ * @param physicalHeightPx 期望的物理像素高度（1 = 发丝线）。
+ * @param dpr 设备像素比。
+ */
+export function horizontalHairlineGeometry(
+    y: number,
+    physicalHeightPx: number,
+    dpr: number,
+): { top: number; height: number } {
+    const ratio = safeRatio(dpr);
+    const physical = Math.max(1, Math.round(physicalHeightPx > 0 ? physicalHeightPx : 1));
+    return { top: deviceColumnLeftPx(y, ratio, physical), height: physical / ratio };
 }

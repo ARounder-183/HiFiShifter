@@ -11,12 +11,12 @@
  * 内容层（`BackgroundGrid` / 音符画布）画在 sticky 层里、按**视口坐标**绘制，
  * 滚动只改投影不移动 DOM。spacer 只负责提供滚动范围（宽 = 内容宽、高 = 128 行）。
  *
- * # 网格为什么要命令式重绘
+ * # 网格为什么必须接入帧提交
  *
  * 网格线在**内容坐标**里，滚动时必须逐帧平移。React 只持有量化到 256px 的滚动锚点，
  * 靠它重绘会让网格每 256px 才跳一次（用户报告过“水平滚动后网格不跟着动”）。
- * 这里注册 `gridRedrawBridge`，在视口每次变化时用 `readViewport().scrollLeftPx`
- * 的**精确值**调用 `invokeGridRedrawHandler` —— 与参数编辑器同一条命令式路径。
+ * 因此网格注册在 `viewportApi.bus` 上：内核每帧 `notify` 一次，总线同步提交投影，
+ * 网格与标尺在同一帧、按同一份偏移重画 —— 与参数编辑器同一条命令式路径。
  *
  * # 播放头为什么是独立的一层
  *
@@ -128,34 +128,6 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
 
     const subscribeViewport = viewportApi.subscribe;
     const kernel = viewportApi.kernel;
-
-    /*
-     * 网格的绘制偏移**只有一个来源**：视口内核的 live 帧。
-     *
-     * 旧实现把 React 的量化锚点（256px 步长）当绘制偏移传给 `BackgroundGrid`，
-     * 于是"缩放时网格先画在旧偏移、再被命令式重绘纠偏"——用户看到网格/标尺跳一下。
-     * 现在网格接 `viewportBus`（`getAxis()` 直接读内核），React 的数据重绘也走同一条
-     * `resolveGridDrawViewport` 的总线分支，逐像素一致。
-     */
-    const gridViewportBus = React.useMemo(
-        () => ({
-            getAxis: () => {
-                const frame = kernel.read();
-                // dev 帧日志：记录网格**这一帧实际用的**偏移，供浏览器门禁断言
-                // "gridScrollLeft === live.scrollLeft"（见 MidiViewportKernel.frameLog）。
-                kernel.recordGridOffset(frame.scrollLeftPx);
-                return {
-                    pxPerSec: frame.pxPerSec,
-                    scrollLeftPx: frame.scrollLeftPx,
-                    scrollTopPx: frame.scrollTopPx,
-                    viewportWidthPx: frame.viewportWidthPx,
-                    dpr: frame.dpr,
-                };
-            },
-            register: () => () => {},
-        }),
-        [kernel],
-    );
 
     /*
      * 自绘滚动条：几何来自 `renderKernel/scrollbars`，行为来自 `shared/domScrollbar`。
@@ -513,9 +485,15 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                                     /*
                                      * 绘制偏移只来自 `viewportBus`（内核 live 帧）。
                                      * `scrollLeft` 不再传：那是量化锚点，只服务刻度窗口化。
+                                     *
+                                     * 【为什么这里必须是**真**总线】此前传进来的是一个
+                                     * `register: () => () => {}` 的空壳：网格因此从未
+                                     * 接到帧提交，只在 React 因量化锚点重渲染时才顺带
+                                     * 画一次 —— 标尺平滑滚动、网格每 256px 瞬移。
                                      */
-                                    viewportBus={gridViewportBus}
+                                    viewportBus={viewportApi.bus}
                                     layerOrder={10}
+                                    onPainted={(axis) => kernel.recordGridOffset(axis.scrollLeftPx)}
                                     pxPerBeat={Math.max(
                                         1e-9,
                                         (60 / Math.max(1, timeContext.bpm)) * viewportApi.pxPerSec,

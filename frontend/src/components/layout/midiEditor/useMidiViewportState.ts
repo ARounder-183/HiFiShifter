@@ -76,6 +76,8 @@ import {
     type MidiFrame,
     type MidiViewportKernel,
 } from "./midiViewportKernel";
+import { createMidiViewportBus, type MidiViewportBus } from "./midiViewportBus";
+import { rulerLayerTranslatePx } from "../renderKernel/timelineAxis";
 import type { TimeUnit, TimeUnitChoice } from "../timeline/timeFormat";
 
 /** 一次滚轮 = 一步的缩放倍率。 */
@@ -125,6 +127,14 @@ interface MidiViewportReactState {
 export interface MidiEditorViewportApi {
     /** 视口内核（唯一真值；滚动条、网格总线、帧日志都读它）。 */
     readonly kernel: MidiViewportKernel;
+    /**
+     * 视口总线：内核每帧提交一次投影，sticky 图层（网格 / 片段边界）注册在它上面。
+     *
+     * 【为什么图层必须走总线】内容变化（选区 / 草稿）走 `subscribePaint`；
+     * 视口变化必须让**每一层**都在同一帧里按同一投影重画 —— 少一层就是可
+     * 见的错位（网格停在旧偏移正是这么来的）。两条通道不重叠，见总线头注。
+     */
+    readonly bus: MidiViewportBus;
     /** React 侧的视口：`pxPerSec` / `rowHeightPx` 是精确值，滚动位置是量化锚点。 */
     readonly viewport: MidiViewport;
     readonly canvasWidthPx: number;
@@ -205,6 +215,15 @@ export function useMidiViewportState(args: MidiViewportStateArgs): MidiEditorVie
         });
     }
     const kernel = kernelRef.current;
+
+    /*
+     * 总线与内核**同寿**：由同一个 ref 创建、随同一个 hook 一起丢弃。
+     *
+     * 【为什么不在卸载时 dispose】dev 的 StrictMode 会跑一次"挂载 → 清理 → 再挂载"，
+     * 而 `useMemo` 的值在同一次挂载里不会重建 —— 一旦在清理里摘掉订阅，网格就永久
+     * 停在最后一帧。内核与总线都是本 hook 的私有对象，随组件一起被 GC，无需显式释放。
+     */
+    const bus = React.useMemo(() => createMidiViewportBus(kernel), [kernel]);
 
     const scrollerRef = React.useRef<HTMLDivElement | null>(null);
     const spacerRef = React.useRef<HTMLDivElement | null>(null);
@@ -400,12 +419,24 @@ export function useMidiViewportState(args: MidiViewportStateArgs): MidiEditorVie
         [kernel],
     );
 
-    /** 标尺内容层的平移：**每帧**跟着 live 走（不经过 React）。 */
+    /**
+     * 标尺内容层的平移：**每帧**跟着 live 走（不经过 React）。
+     *
+     * 【必须吸附到设备像素】内容层里是 DOM 竖线；层原点落在分数设备像素上时，
+     * 每条 1 物理像素的线都会跨两列被抗锯齿，粗细随平移的小数部分变化。
+     * 网格（canvas/SVG）本来就是设备像素对齐的，两边一旦不同源，用户看到的就是
+     * "标尺和网格两套线"。`rulerLayerTranslatePx` 是全应用唯一那份吸附
+     * （时间轴、参数编辑器内核都在用），MIDI 此前漏了它。
+     */
     React.useEffect(() => {
         const syncRuler = () => {
             const ruler = rulerContentRef.current;
             if (ruler) {
-                ruler.style.transform = `translateX(${-kernel.read().scrollLeftPx}px)`;
+                const frame = kernel.read();
+                ruler.style.transform = `translateX(${-rulerLayerTranslatePx(
+                    frame.scrollLeftPx,
+                    frame.dpr,
+                )}px)`;
             }
         };
         syncRuler();
@@ -721,6 +752,7 @@ export function useMidiViewportState(args: MidiViewportStateArgs): MidiEditorVie
 
     return {
         kernel,
+        bus,
         viewport,
         canvasWidthPx: size.w,
         canvasHeightPx: size.h,
