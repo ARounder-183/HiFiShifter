@@ -17,7 +17,7 @@ import { PianoRollWaveformSurface } from "../PianoRollWaveformSurface";
 import { MidiNoteOverlay } from "../MidiNoteOverlay";
 import { PianoRollSnapGuideLayer } from "./PianoRollSnapGuideLayer";
 import { pianoRollViewportBus } from "../pianoRollViewportBus";
-import { pointerOverlayStyle } from "../../pointerOverlayStyle";
+import { READOUT_OVERLAY_CLASS, readoutTransform } from "../../shared/readoutOverlay";
 import { VibratoPresetGlyph } from "../../vibrato/VibratoPresetGlyph";
 import { findVibratoPreset } from "../../../../features/vibrato/vibratoPresetList";
 import {
@@ -265,11 +265,11 @@ export function EditorArea({ m }: Props) {
                               };
                               return (
                                   <div
-                                      className="absolute z-20 pointer-events-none bg-qt-panel border border-qt-border rounded px-2 py-1 text-qt-xs leading-none text-qt-text"
+                                      className={`absolute z-20 ${READOUT_OVERLAY_CLASS}`}
                                       style={{
                                           // 位移走合成层 transform：`left/top` 上的小数坐标会让
-                                          // 文字逐帧重栅格化而抖动（见 `pointerOverlayStyle`）。
-                                          ...pointerOverlayStyle(axisValuePreview, rect),
+                                          // 文字逐帧重栅格化而抖动（见 `shared/readoutOverlay`）。
+                                          ...readoutTransform(axisValuePreview, rect),
                                           whiteSpace: "nowrap",
                                       }}
                                   >
@@ -529,13 +529,13 @@ export function EditorArea({ m }: Props) {
                                         const depthUnitKey = depthUnitLabelKey(editParam);
                                         return (
                                             <div
-                                                className="absolute z-20 pointer-events-none bg-qt-panel border border-qt-border rounded px-2 py-1 text-qt-xs leading-none text-qt-text"
+                                                className={`absolute z-20 ${READOUT_OVERLAY_CLASS}`}
                                                 style={{
                                                     // 位移走合成层 transform：`clientX/Y` 在 HiDPI 屏上
                                                     // 带小数，直接当 `left/top` 会让气泡里的文字每帧换一个
                                                     // 次像素相位、被反复重栅格化 —— 看起来就是"文字在抖"
-                                                    // （见 `pointerOverlayStyle`）。
-                                                    ...pointerOverlayStyle(anchor, rect),
+                                                    // （见 `shared/readoutOverlay`）。
+                                                    ...readoutTransform(anchor, rect),
                                                     whiteSpace: "nowrap",
                                                 }}
                                             >

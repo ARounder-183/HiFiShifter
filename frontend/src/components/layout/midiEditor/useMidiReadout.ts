@@ -30,7 +30,7 @@
  */
 import React from "react";
 
-import { pointerOverlayStyle } from "../pointerOverlayStyle";
+import { readoutTransform, type ReadoutAnchor } from "../shared/readoutOverlay";
 
 /** 指针读数的一行（`pointer` 节点用 `pre-line` 渲染多行）。 */
 interface MidiPointerReadout {
@@ -39,11 +39,15 @@ interface MidiPointerReadout {
     readonly lines: readonly string[];
 }
 
-/** 轴列读数（贴在左列右缘、底边对齐指针）。 */
-interface MidiAxisReadout {
+/**
+ * 轴列读数。
+ *
+ * 【为什么锚点是**指针坐标**而不是列右缘】参数编辑器的轴列气泡从指针 X 起跳；
+ * MIDI 若从列右缘起跳，两个面板并排时就是两条不同的竖线。鼠标路径必须与参数
+ * 编辑器逐字一致；只有键盘路径（没有真实指针）才合成一个列右缘的锚点。
+ */
+interface MidiAxisReadout extends ReadoutAnchor {
     readonly text: string;
-    readonly clientX: number;
-    readonly clientY: number;
 }
 
 export interface MidiReadoutApi {
@@ -60,8 +64,13 @@ export interface MidiReadoutApi {
     /** 显示悬停读数（手势期间被压制）。 */
     showHover(anchor: { clientX: number; clientY: number }, lines: readonly string[]): void;
     hideHover(): void;
-    /** 显示轴列读数：`column` 是左轴列的宿主元素（量它的右缘）。 */
-    showAxis(column: HTMLElement | null, clientY: number, text: string): void;
+    /**
+     * 显示轴列读数。
+     *
+     * @param anchor 指针的客户端坐标（键盘路径由调用方合成列右缘锚点）。
+     * @param text 读数文本（音名 / 列标题）。
+     */
+    showAxis(anchor: ReadoutAnchor, text: string): void;
     hideAxis(): void;
     /** 手势开始 / 结束：只切优先级，不重排节点。 */
     setGestureActive(active: boolean): void;
@@ -119,7 +128,7 @@ export function useMidiReadout({ enabled, getContainerRect }: MidiReadoutArgs): 
                 lastShownKindRef.current = null;
             } else {
                 pointerNode.textContent = pointer.lines.join("\n");
-                pointerNode.style.transform = pointerOverlayStyle(pointer.anchor, rect).transform;
+                pointerNode.style.transform = readoutTransform(pointer.anchor, rect).transform;
                 pointerNode.style.display = "block";
                 lastShownKindRef.current = pointer.kind;
             }
@@ -131,7 +140,7 @@ export function useMidiReadout({ enabled, getContainerRect }: MidiReadoutArgs): 
                 axisNode.style.display = "none";
             } else {
                 axisNode.textContent = axis.text;
-                axisNode.style.transform = pointerOverlayStyle(axis, rect).transform;
+                axisNode.style.transform = readoutTransform(axis, rect).transform;
                 axisNode.style.display = "block";
             }
         }
@@ -176,14 +185,17 @@ export function useMidiReadout({ enabled, getContainerRect }: MidiReadoutArgs): 
     }, [hideNode]);
 
     const showAxis = React.useCallback(
-        (column: HTMLElement | null, clientY: number, text: string) => {
-            if (!enabledRef.current || !column || text.length === 0) {
+        (anchor: ReadoutAnchor, text: string) => {
+            if (!enabledRef.current || text.length === 0) {
                 axisPendingRef.current = null;
                 hideNode(axisRef.current);
                 return;
             }
-            const columnRect = column.getBoundingClientRect();
-            axisPendingRef.current = { text, clientX: columnRect.right, clientY };
+            axisPendingRef.current = {
+                text,
+                clientX: anchor.clientX,
+                clientY: anchor.clientY,
+            };
             schedule();
         },
         [hideNode, schedule],

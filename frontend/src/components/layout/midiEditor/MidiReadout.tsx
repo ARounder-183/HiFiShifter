@@ -7,29 +7,26 @@
  *
  * # 样式为什么必须与参数编辑器逐字相同
  *
- * `bg-qt-panel border border-qt-border rounded px-2 py-1 text-qt-xs leading-none text-qt-text`
- * —— 与 `pianoRoll/panel/EditorArea.tsx` 的两个气泡是**同一个字符串**。两个面板并排时
- * 气泡的高度、圆角、内边距、字号、前景/背景都必须一致，否则一眼就能看出"这块是另写的"。
+ * 类名来自 `shared/readoutOverlay.ts` 的 `READOUT_OVERLAY_CLASS` —— 参数编辑器的
+ * 两枚气泡用的是**同一个常量**。两个面板并排时，气泡的高度、圆角、内边距、字号、
+ * 前景/背景逐像素一致，不可能再出现"这块是另写的"。
  *
  * # 两个节点的类名必须逐字相同
  *
- * 指针气泡与轴列气泡只是**锚点**不同（一个跟指针、一个贴左列右缘），视觉必须是
- * 同一个东西。任何一处多一个 `z-10`、少一个 `rounded`，并排时就会露馅。
+ * 指针气泡与轴列气泡只是**锚点**不同（一个跟指针、一个跟指针的 Y 并对齐指针 X），
+ * 视觉必须是同一个东西。任何一处多一个 `z-10`、少一个 `rounded`，并排时就会露馅。
  *
- * # 定位为什么必须走 `pointerOverlayStyle`
+ * # 定位为什么必须走 `readoutTransform`
  *
- * 它把 `clientX/Y` 的小数部分折进合成层 `transform`。手写 `left`/`top` 会让气泡每帧换一个
- * 次像素相位、被反复重栅格化 —— 用户看到的是"气泡跟着走、里面的字在抖"。那个函数有
- * 单测（`pointerOverlayStyle.test.ts`），参数编辑器也已经踩过这个坑。
+ * 它把 `clientX/Y` 的小数部分折进合成层 `transform`。手写 `left`/`top` 会让气泡每帧
+ * 换一个次像素相位、被反复重栅格化 —— 用户看到的是"气泡跟着走、里面的字在抖"。
+ * 那个函数有单测（`pointerOverlayStyle.test.ts`），参数编辑器也已经踩过这个坑。
  */
+import { READOUT_OVERLAY_CLASS } from "../shared/readoutOverlay";
 import type { MidiReadoutApi } from "./useMidiReadout";
 
-/** 与参数编辑器**同一个**气泡类名（改动这里必须同步改 EditorArea）。 */
-export const MIDI_READOUT_CLASS =
-    "pointer-events-none bg-qt-panel border border-qt-border rounded px-2 py-1 text-qt-xs leading-none text-qt-text";
-
 /** 两个气泡共用的节点类名（**逐字相同**，见头注）。 */
-const MIDI_READOUT_NODE_CLASS = `absolute left-0 top-0 z-20 ${MIDI_READOUT_CLASS}`;
+const MIDI_READOUT_NODE_CLASS = `absolute left-0 top-0 z-20 ${READOUT_OVERLAY_CLASS}`;
 
 export function MidiReadout({ api }: { api: MidiReadoutApi }) {
     return (
@@ -48,7 +45,7 @@ export function MidiReadout({ api }: { api: MidiReadoutApi }) {
                 }}
                 aria-hidden
             />
-            {/* 轴列气泡：贴在左轴列右缘。 */}
+            {/* 轴列气泡：与参数编辑器的轴列读数同一个锚点（指针 X / Y）。 */}
             <div
                 ref={api.axisRef}
                 data-hs-midi-readout="axis"

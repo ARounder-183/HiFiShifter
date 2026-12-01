@@ -224,7 +224,14 @@ export function MidiEditorKeys({
             stop();
         };
         const onPointerLeave = () => {
-            if (pointerDown) stop();
+            /*
+             * 【必须复位 pointerDown】只在离开时停音、却不复位按下状态，
+             * 会让"按下 → 移出琴键 → 松手 → 回到琴键移动"继续发声：
+             * pointerup 挂在 window 上会收到松手，但 pointermove 回到画布时
+             * pointerDown 仍是 true。离开即视为一次手势结束。
+             */
+            pointerDown = false;
+            stop();
         };
         const onDoubleClick = (event: MouseEvent) => {
             if (!onCenterPitch) return;
@@ -235,6 +242,7 @@ export function MidiEditorKeys({
         canvas.addEventListener("pointermove", onPointerMove);
         window.addEventListener("pointerup", onPointerUp);
         canvas.addEventListener("pointerleave", onPointerLeave);
+        canvas.addEventListener("pointercancel", onPointerUp);
         window.addEventListener("blur", onPointerUp);
         canvas.addEventListener("dblclick", onDoubleClick);
         return () => {
@@ -242,6 +250,7 @@ export function MidiEditorKeys({
             canvas.removeEventListener("pointermove", onPointerMove);
             window.removeEventListener("pointerup", onPointerUp);
             canvas.removeEventListener("pointerleave", onPointerLeave);
+            canvas.removeEventListener("pointercancel", onPointerUp);
             window.removeEventListener("blur", onPointerUp);
             canvas.removeEventListener("dblclick", onDoubleClick);
             stop();
@@ -256,7 +265,9 @@ export function MidiEditorKeys({
      */
     React.useEffect(() => {
         const canvas = canvasRef.current;
-        if (!canvas || !readout) return;
+        // 关掉「弹出展示参数」时不注册监听：每次移动做一次 getBoundingClientRect
+        // 再加一次 getBoundingClientRect（pitchUnder 内部）是纯浪费。
+        if (!canvas || !readout || !readout.enabled) return;
         const pitchUnder = (clientY: number): number => {
             const rect = canvas.getBoundingClientRect();
             const view: MidiViewport = {
@@ -265,16 +276,22 @@ export function MidiEditorKeys({
             };
             return Math.max(0, Math.min(127, Math.floor(pitchAtY(view, clientY - rect.top))));
         };
-        const onMove = (event: PointerEvent) => {
+        const show = (event: PointerEvent) => {
             const pitch = pitchUnder(event.clientY);
             focusedPitchRef.current = pitch;
-            readout.showAxis(canvas, event.clientY, midiToLabel(pitch));
+            // 锚点是**指针**（与参数编辑器同一契约），不是琴键列右缘。
+            readout.showAxis(
+                { clientX: event.clientX, clientY: event.clientY },
+                midiToLabel(pitch),
+            );
         };
         const onLeave = () => readout.hideAxis();
-        canvas.addEventListener("pointermove", onMove);
+        canvas.addEventListener("pointerenter", show);
+        canvas.addEventListener("pointermove", show);
         canvas.addEventListener("pointerleave", onLeave);
         return () => {
-            canvas.removeEventListener("pointermove", onMove);
+            canvas.removeEventListener("pointerenter", show);
+            canvas.removeEventListener("pointermove", show);
             canvas.removeEventListener("pointerleave", onLeave);
             readout.hideAxis();
         };
@@ -296,7 +313,9 @@ export function MidiEditorKeys({
                 viewportHeightPx: Math.max(1, Math.round(rect.height)),
             };
             const y = rect.top + yOfPitch(view, pitch) + Math.max(1, view.rowHeightPx) / 2;
-            readout?.showAxis(canvas, y, midiToLabel(pitch));
+            // 键盘路径没有真实指针：合成一个"列右缘 / 焦点行"的锚点，
+            // 让气泡落在琴键列旁边而不是凭空出现在某个鼠标位置上。
+            readout?.showAxis({ clientX: rect.right, clientY: y }, midiToLabel(pitch));
         };
         const onKeyDown = (event: KeyboardEvent) => {
             if (event.key === "ArrowUp" || event.key === "ArrowDown") {

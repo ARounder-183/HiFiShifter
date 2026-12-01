@@ -90,7 +90,11 @@ describe("MIDI 交互保真（读数 / 播放头 / 吸附 / lane）", () => {
         const readout = midiSource("useMidiReadout.ts");
         expect(readout).not.toContain(".style.left");
         expect(readout).not.toContain(".style.top");
-        expect(readout).toContain("pointerOverlayStyle");
+        // 定位数学只有一份：shared/readoutOverlay → pointerOverlayStyle。
+        expect(readout).toContain("readoutTransform");
+        const shared = source("components/layout/shared/readoutOverlay.ts");
+        expect(shared).toContain("pointerOverlayStyle");
+        expect(shared).toContain("READOUT_OVERLAY_CLASS");
     });
 
     it("G3 琴键悬停 effect 不再依赖随指针变化的标识", () => {
@@ -467,11 +471,17 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
     it("★ 读数受「弹出展示参数」控制，且走共享原语", () => {
         // 开关只有一处来源：会话里的 showParamValuePopup。
         expect(midiSource("useMidiEditorModel.ts")).toContain("showParamValuePopup");
+        // MIDI 与参数编辑器取**同一个**类名常量，不再各写一份 Tailwind 串。
         const readout = midiSource("MidiReadout.tsx");
-        // 与参数编辑器同一个定位数学 + 同一个气泡样式字符串。
-        expect(readout).toContain("pointerOverlayStyle");
-        expect(readout).toContain("bg-qt-panel");
-        expect(readout).toContain("text-qt-xs");
+        expect(readout).toContain("READOUT_OVERLAY_CLASS");
+        const shared = source("components/layout/shared/readoutOverlay.ts");
+        expect(shared).toContain("bg-qt-panel");
+        expect(shared).toContain("text-qt-xs");
+        // 参数编辑器也必须消费同一份原语（否则又是两份实现）。
+        const editorArea = source("components/layout/pianoRoll/panel/EditorArea.tsx");
+        expect(editorArea).toContain("READOUT_OVERLAY_CLASS");
+        expect(editorArea).toContain("readoutTransform");
+        expect(editorArea).not.toContain("pointerOverlayStyle");
     });
 
     it("★ 没有裸秒读数（调试输出不是产品文案）", () => {

@@ -12,6 +12,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { MidiReadout } from "./MidiReadout";
 import { useMidiReadout, type MidiReadoutApi } from "./useMidiReadout";
+import { readoutTransform } from "../shared/readoutOverlay";
+
+/** 参数编辑器在相同锚点 / 相同容器 rect 下会得到的 transform。 */
+function readoutTransformForTest(anchor: { clientX: number; clientY: number }): string {
+    return readoutTransform(anchor, { left: 0, top: 0 }).transform;
+}
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -129,49 +135,36 @@ describe("MIDI 读数层", () => {
         expect(pointerNode()!.textContent).toBe("hover");
     });
 
-    it("轴列读数贴在左轴列右缘（气泡从列的右边界向右展开）", async () => {
+    it("轴列读数跟随**指针 X/Y**（与参数编辑器同一锚点契约）", async () => {
         const readout = await mount(true);
-        const column = document.createElement("div");
-        column.getBoundingClientRect = () =>
-            ({
-                left: 0,
-                top: 0,
-                width: 56,
-                height: 400,
-                right: 56,
-                bottom: 400,
-                x: 0,
-                y: 0,
-            }) as DOMRect;
-        document.body.append(column);
         await act(async () => {
-            readout.showAxis(column, 120, "E4");
+            readout.showAxis({ clientX: 30, clientY: 120 }, "E4");
         });
         await flush();
         const node = axisNode()!;
         expect(node.textContent).toBe("E4");
-        // 56 = 列宽 ⇒ 气泡左缘正好贴在列右缘。
-        expect(node.style.transform).toContain("translate3d(56px, 120px, 0)");
+        // 容器 rect 是 {left:0,top:0} ⇒ 位移就是指针坐标本身。
+        // 旧实现会把 clientX 改成琴键列右缘（56），这条断言正是回归护栏。
+        expect(node.style.transform).toContain("translate3d(30px, 120px, 0)");
+    });
+
+    it("参数编辑器与 MIDI 的轴列读数在同一指针坐标下位移逐字相同", async () => {
+        const readout = await mount(true);
+        await act(async () => {
+            readout.showAxis({ clientX: 41.5, clientY: 87.25 }, "E4");
+        });
+        await flush();
+        const midiTransform = axisNode()!.style.transform;
+        // 参数编辑器用**同一个** readoutTransform（shared/readoutOverlay）：
+        // 相同锚点 + 相同容器 rect ⇒ 字符串必须完全一致。
+        expect(midiTransform).toBe(readoutTransformForTest({ clientX: 41.5, clientY: 87.25 }));
     });
 
     it("开关从开变关时，正在显示的两类读数都立刻消失", async () => {
         const readout = await mount(true);
-        const column = document.createElement("div");
-        column.getBoundingClientRect = () =>
-            ({
-                left: 0,
-                top: 0,
-                width: 56,
-                height: 400,
-                right: 56,
-                bottom: 400,
-                x: 0,
-                y: 0,
-            }) as DOMRect;
-        document.body.append(column);
         await act(async () => {
             readout.showPointer({ clientX: 140, clientY: 90 }, ["E4"]);
-            readout.showAxis(column, 120, "E4");
+            readout.showAxis({ clientX: 30, clientY: 120 }, "E4");
         });
         await flush();
         expect(pointerNode()!.style.display).toBe("block");
