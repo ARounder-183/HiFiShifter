@@ -37,6 +37,8 @@ import { useI18n } from "../../../i18n/I18nProvider";
 import { MidiEditorKeys } from "./MidiEditorKeys";
 import { MidiEditorNotesCanvas, type MidiNotesCanvasData } from "./MidiEditorNotesCanvas";
 import { MidiEditorLane, MidiLaneLabel } from "./MidiEditorLane";
+import { MidiItemBoundary } from "./MidiItemBoundary";
+import { MidiItemEndHandle } from "./MidiItemEndHandle";
 import { MidiLaneSplitter } from "./MidiLaneSplitter";
 import { MIDI_LANE_HEIGHT } from "../../../features/midiEditor/settings";
 import { MidiPlayheadOverlay, type MidiPlayheadCanvasHandle } from "./MidiPlayheadOverlay";
@@ -125,6 +127,30 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
     const rulerHeadRef = React.useRef<HTMLDivElement | null>(null);
     const playheadOverlayRef = React.useRef<MidiPlayheadCanvasHandle | null>(null);
     const visualPlayheadSecRef = React.useRef(0);
+    /**
+     * 片段末端的**拖动草稿**（`null` = 没有在拖）。
+     *
+     * 【为什么是 ref 而不是 state】拖动期间每帧都要改：边界线、越界暗区、末端手柄
+     * 三处都得跟着动。走 React 等于每个 pointermove 一次全树重渲染 —— 与"手势期间
+     * 不碰 React"这条硬约束直接冲突。
+     */
+    const itemEndDraftRef = React.useRef<number | null>(null);
+    const readItemEndSec = React.useCallback(
+        () => itemEndDraftRef.current ?? Math.max(0, model.lengthSec),
+        [model.lengthSec],
+    );
+    const setItemEndDraft = React.useCallback((lengthSec: number | null) => {
+        itemEndDraftRef.current = lengthSec;
+        viewportApi.kernel.requestFrame();
+    }, [viewportApi.kernel]);
+    const commitItemEnd = React.useCallback(
+        (lengthSec: number) => {
+            // 一次拖动 = 一条 set_length = 一个撤销单元（向上取整到 1ms，去掉浮点尾巴）。
+            const rounded = Math.max(0.05, Math.round(lengthSec * 1000) / 1000);
+            void model.commitOps([{ type: "set_length", lengthSec: rounded }]);
+        },
+        [model],
+    );
 
     const subscribeViewport = viewportApi.subscribe;
     const kernel = viewportApi.kernel;
@@ -454,6 +480,21 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                         timelineSnap={timelineSnap}
                         fallbackDenominator={project.timeSignatureDenominator}
                     />
+                    {/* 片段末端手柄：贴在标尺底部，拖它改长度（见组件头注）。 */}
+                    <MidiItemEndHandle
+                        readViewport={readViewport}
+                        readItemEndSec={readItemEndSec}
+                        onDraft={setItemEndDraft}
+                        onCommit={commitItemEnd}
+                        onReset={() => {
+                            void model.fitLengthToContent();
+                        }}
+                        subscribePaint={subscribePaint}
+                        gridSec={model.gridSec}
+                        snapEnabled={model.snapEnabled}
+                        label={t("midi_item_end")}
+                        tooltip={t("midi_item_end_tooltip")}
+                    />
                 </div>
 
                 <div className="relative min-h-0 flex-1">
@@ -526,6 +567,14 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                                     }
                                     ticks={viewportApi.timelineTicks}
                                     sticky
+                                />
+                                {/* 片段边界：越界暗区 + 1 物理像素竖线。挂在网格之上、音符之下。 */}
+                                <MidiItemBoundary
+                                    readViewport={readViewport}
+                                    readItemEndSec={readItemEndSec}
+                                    colors={colors}
+                                    viewportBus={viewportApi.bus}
+                                    subscribePaint={subscribePaint}
                                 />
                                 <MidiEditorNotesCanvas
                                     data={canvasData}

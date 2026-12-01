@@ -30,6 +30,13 @@ import {
 } from "../../../features/midiEditor/types";
 import { snapSec } from "../../../features/midiEditor/midiEditorModel";
 import { snapWithLatch, type MidiSnapLatch } from "./midiSnapLatch";
+import { MIDI_BOUNDS_EPS_SEC } from "./midiItemBounds";
+
+/** 片段边界（可选）：给定时所有写入都停在 `endSec` 上。 */
+export interface MidiItemBoundInput {
+    readonly endSec: number;
+    readonly minLengthSec: number;
+}
 
 /** lane 类型：**同一时刻只有一条**（三条叠起来正是"吃掉半个面板"的来源之一）。 */
 
@@ -99,14 +106,37 @@ function pitchRange(
     return { min: Number.isFinite(min) ? min : 0, max: Number.isFinite(max) ? max : 0 };
 }
 
-/** 一组音符里最早的起点（用于"整组停"的边界夹紧）。 */
+/**
+ * 一组音符里最早的**界内**起点（用于"整组停"的边界夹紧）。
+ *
+ * 【为什么要跳过已经在片段之前的音符】导入的素材可能本来就越界。它们不参与夹取，
+ * 否则"移动一枚界内音符"会顺手把一枚界外音符拽回来 —— 那是改写用户数据。
+ */
 function earliestStart(notes: readonly MidiNote[], indices: readonly number[]): number {
     let min = Infinity;
     for (const index of indices) {
         const note = notes[index];
-        if (note) min = Math.min(min, note.startSec);
+        if (!note) continue;
+        if (note.startSec < -MIDI_BOUNDS_EPS_SEC) continue;
+        min = Math.min(min, note.startSec);
     }
     return Number.isFinite(min) ? min : 0;
+}
+
+/** 一组音符里最晚的**界内**终点（同上：已经在片段之后的音符不参与夹取）。 */
+function latestEndWithin(
+    notes: readonly MidiNote[],
+    indices: readonly number[],
+    upperSec: number,
+): number {
+    let max = -Infinity;
+    for (const index of indices) {
+        const note = notes[index];
+        if (!note) continue;
+        if (note.endSec > upperSec + MIDI_BOUNDS_EPS_SEC) continue;
+        max = Math.max(max, note.endSec);
+    }
+    return max;
 }
 
 /**
@@ -124,6 +154,8 @@ export function planMoveNotes(args: {
     readonly rowHeightPx: number;
     readonly gridSec: number;
     readonly snapEnabled: boolean;
+    /** 片段边界：给定时整组停在 `endSec` 上（越界的那一枚不参与夹取）。 */
+    readonly bounds?: MidiItemBoundInput;
 }): MidiDragPlan | null {
     const indices = normalizeIndices(args.indices, args.base.length);
     if (indices.length === 0) return null;
@@ -140,6 +172,12 @@ export function planMoveNotes(args: {
     // 整组停：任一音符越界就整体停在边界上（不逐个夹紧）。
     const minStart = earliestStart(args.base, indices);
     if (minStart + deltaSec < 0) deltaSec = -minStart;
+    // 右缘同理：整组停在片段末端，而不是把每枚音符各自压扁。
+    if (args.bounds) {
+        const upper = Math.max(0, args.bounds.endSec);
+        const latest = latestEndWithin(args.base, indices, upper);
+        if (Number.isFinite(latest) && latest + deltaSec > upper) deltaSec = upper - latest;
+    }
 
     const rawPitch = -(Number.isFinite(args.dyPx) ? args.dyPx : 0) / rowHeight;
     let deltaPitch = Math.round(rawPitch);
@@ -176,6 +214,8 @@ export function planResizeNotes(args: {
     readonly pxPerSec: number;
     readonly gridSec: number;
     readonly snapEnabled: boolean;
+    /** 片段边界：右缘拉伸停在 `endSec` 上（已越界的音符不被拽回）。 */
+    readonly bounds?: MidiItemBoundInput;
 }): MidiDragPlan | null {
     const indices = normalizeIndices(args.indices, args.base.length);
     if (indices.length === 0) return null;
@@ -199,7 +239,10 @@ export function planResizeNotes(args: {
             );
             return { ...note, startSec };
         }
-        const endSec = Math.max(note.startSec + minLength, note.endSec + deltaSec);
+        let endSec = Math.max(note.startSec + minLength, note.endSec + deltaSec);
+        if (args.bounds && note.endSec <= args.bounds.endSec + MIDI_BOUNDS_EPS_SEC) {
+            endSec = Math.max(note.startSec + minLength, Math.min(endSec, args.bounds.endSec));
+        }
         return { ...note, endSec };
     });
     return { notes, deltaSec, deltaPitch: 0 };
@@ -232,9 +275,16 @@ export function planDrawNote(args: {
     readonly channel: number;
     /** 音阶吸附（可选）：把音高吸到音阶音（±1 半音内才修正）。 */
     readonly snapPitch?: (pitch: number) => number;
+    /**
+     * 片段末端（秒）：给定时终点被截到它。
+     *
+     * 【为什么在**这一个**函数里】预览与落盘必须同一份几何 —— 把截断写进
+     * `planDrawNote` 意味着用户拖到片段外时**看得到**截断发生在哪。
+     */
+    readonly itemEndSec?: number;
 }): MidiNote {
     const grid = Number.isFinite(args.gridSec) && args.gridSec > 0 ? args.gridSec : 0.25;
-    const startSec = snapWithLatch(args.anchorLatch, args.anchorSec);
+    let startSec = snapWithLatch(args.anchorLatch, args.anchorSec);
     /*
      * 【长度是**时长**，不是位置】设置里写 1/16，画出来就是 1/16，与当前网格是
      * 1/4 还是 1/64 无关。旧实现把 `start + length` 再吸一次格：grid=1/4、
@@ -245,13 +295,24 @@ export function planDrawNote(args: {
         Number.isFinite(args.lengthSec) && (args.lengthSec as number) > 0
             ? (args.lengthSec as number)
             : grid;
-    const endSec =
+    let endSec =
         args.endSec == null
             ? startSec + Math.max(minNoteLengthSec(grid), length)
             : Math.max(
                   startSec + minNoteLengthSec(grid),
                   snapWithLatch(args.endLatch ?? args.anchorLatch, args.endSec),
               );
+    /*
+     * 【片段末端是硬边界】拖到片段外时终点停在 `itemEndSec`：
+     * - 起点也要跟着退，否则"在末端前 1ms 单击"会得到一枚 1ms 的音符；
+     * - 缩到比最小长度还短的片段里，最小长度按剩余空间截。
+     */
+    const bound = args.itemEndSec;
+    if (bound != null && Number.isFinite(bound) && bound > 0) {
+        const shortest = Math.min(minNoteLengthSec(grid), bound);
+        startSec = Math.max(0, Math.min(startSec, bound - shortest));
+        endSec = Math.max(startSec + shortest, Math.min(endSec, bound));
+    }
     const rawPitch = Math.round(Number.isFinite(args.pitch) ? args.pitch : 60);
     const snappedPitch = args.snapPitch ? args.snapPitch(rawPitch) : rawPitch;
     return {

@@ -53,11 +53,13 @@ import {
     indicesByChannel,
     indicesByPitch,
     invertIndices,
+    minNoteLengthSec,
     planDrawNote,
     planVelocity,
     removeOverlaps,
     reverseNotes,
 } from "./midiEditorState";
+import { boundsChanged, clampNotesToBounds } from "./midiItemBounds";
 import { handleAt, type MidiNoteHandle } from "./midiNoteIdentity";
 import { latchSnap, type MidiSnapLatch } from "./midiSnapLatch";
 import { stretchNotes, type MidiTimeStretchAnchor } from "./midiTimeStretch";
@@ -217,21 +219,36 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
         return Math.max(0, view.scrollLeftPx / view.pxPerSec);
     }, [clip, playheadSecRef, readViewport]);
 
+    /**
+     * 插入一组音符（粘贴 / 复制移动 / 单击创建共用）。
+     *
+     * 【两条纪律】
+     * 1. **片段长度不自动增长**：`length_sec` 是编辑边界，不是"内容长度"。此前这里
+     *    会顺手补一条 `set_length` 把片段撑到最大结束时间 —— 于是"画到外面"永远
+     *    不会截断，片段还会越画越长。
+     * 2. **越界部分被截掉**（整枚落在界外则丢弃），并给一条 notice 告诉用户发生了什么。
+     */
     const insertNotesAt = React.useCallback(
         async (inserted: readonly MidiNote[]) => {
             const current = snapshotRef.current;
             if (inserted.length === 0 || !current) return;
-            const ops: MidiEditOp[] = [
-                { type: "insert_notes", notes: inserted.map(toBackendNote) },
-            ];
-            const end = Math.max(...inserted.map((note) => note.endSec));
-            if (end > current.data.lengthSec + 1e-9) {
-                ops.push({ type: "set_length", lengthSec: end });
+            const bounds = {
+                endSec: current.data.lengthSec,
+                minLengthSec: minNoteLengthSec(gridSec),
+            };
+            const clamped = clampNotesToBounds(inserted, bounds.endSec, bounds.minLengthSec);
+            if (clamped.length === 0) {
+                showNotice(t("midi_notice_beyond_item"));
+                return;
             }
+            if (boundsChanged(inserted, clamped)) showNotice(t("midi_notice_truncated"));
+            const ops: MidiEditOp[] = [
+                { type: "insert_notes", notes: clamped.map(toBackendNote) },
+            ];
             const after = applyMidiOpsLocally(pendingRef.current?.after ?? notesRef.current, ops);
             const keep = new Set<MidiNoteHandle>();
             if (after) {
-                const from = after.length - inserted.length;
+                const from = after.length - clamped.length;
                 for (let index = from; index < after.length; index += 1) {
                     const handle = handleAt(after, index);
                     if (handle) keep.add(handle);
@@ -239,7 +256,7 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
             }
             await commitOps(ops, keep);
         },
-        [commitOps, notesRef, pendingRef, snapshotRef],
+        [commitOps, gridSec, notesRef, pendingRef, showNotice, snapshotRef, t],
     );
 
     const deleteSelected = React.useCallback(async () => {
@@ -668,11 +685,14 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
                 velocity: midiSettings.defaultVelocity,
                 channel: midiSettings.defaultChannel,
                 snapPitch: ctx.snapPitch,
+                // 片段末端是硬边界：新建音符在预览里就已经被截。
+                itemEndSec: lengthSec,
             });
         },
         [
             ctx.snapPitch,
             gridSec,
+            lengthSec,
             midiSettings.defaultChannel,
             midiSettings.defaultVelocity,
             noteLengthSec,
@@ -949,6 +969,10 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
                     setDialogs((previous) => ({ ...previous, info: true }));
                     return;
                 case "newNoteHere": {
+                    if (menuPointerRef.current.sec >= lengthSec) {
+                        showNotice(t("midi_notice_beyond_item"));
+                        return;
+                    }
                     const created = createNoteAt(
                         menuPointerRef.current.sec,
                         menuPointerRef.current.pitch,
@@ -985,6 +1009,7 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
             gridSec,
             insertNotesAt,
             joinSelected,
+            lengthSec,
             noteClipboard,
             nudgeSelected,
             openHostEditor,
@@ -995,8 +1020,10 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
             selectedIndices,
             setLane,
             showGhosts,
+            showNotice,
             snapEnabled,
             splitAtPlayhead,
+            t,
             takeId,
             timelineSnap.showMidiNotesInParamEditor,
             toggleMuteSelected,

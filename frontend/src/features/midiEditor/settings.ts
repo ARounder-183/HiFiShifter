@@ -113,6 +113,17 @@ export const MIDI_LANE_HEIGHT = {
     collapseBelow: 44,
 } as const;
 
+/**
+ * 片段长度的可拖范围（秒）。
+ *
+ * `min` = 50ms（比最细网格还短，但仍是"一个片段"）；`max` = 10 分钟
+ * （防一次误拖把长度拖成天文数字 —— 长度会写回宿主，改回来要再拖一次）。
+ */
+export const MIDI_ITEM_LENGTH = {
+    min: 0.05,
+    max: 600,
+} as const;
+
 /** 出厂默认值。 */
 export const DEFAULT_MIDI_EDITOR_SETTINGS: MidiEditorSettings = {
     grid: "1/16",

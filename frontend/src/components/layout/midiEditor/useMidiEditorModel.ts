@@ -144,6 +144,7 @@ import { expressionLaneValueAtY, hitExpressionPoint } from "./midiExpressionLayo
 import { velocityValueAtY } from "./midiLaneGeometry";
 import { planVelocityRamp } from "./midiVelocityRamp";
 import { midiCursorFor, type MidiCursor } from "./midiCursor";
+import { isBeyondItem } from "./midiItemBounds";
 import {
     findJustCreatedIndex,
     isJustCreatedNote,
@@ -1194,26 +1195,15 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             const after = applyMidiOpsLocally(before, ops);
             if (!after) return null;
             /*
-             * 【越界是正常状态】take 的 `length_sec` 是内容长度，不是画布边界。
-             * 音符落到它之外时补一条 `set_length`，把片段长度收口到最大结束时间
-             * （向上取整到 1ms，避免浮点尾巴让片段越来越长）。
+             * 【片段长度**不**自动增长】`length_sec` 是编辑边界，不是"内容长度"。
+             * 旧实现在这里补一条 `set_length` 把片段撑到最大结束时间 —— 于是
+             * "画到片段外"永远不截断，片段还会越画越长。长度只由三个显式动作改变：
+             * 标尺上的片段末端手柄、菜单里的「收口到内容」、时间轴上拖片段右缘。
              */
-            const maxEnd = after.reduce((max, note) => Math.max(max, note.endSec), 0);
-            const hasLengthOp = ops.some((op) => op.type === "set_length");
-            const finalOps =
-                !hasLengthOp && maxEnd > current.data.lengthSec + 1e-6
-                    ? [
-                          ...ops,
-                          {
-                              type: "set_length" as const,
-                              lengthSec: Math.ceil(maxEnd * 1000) / 1000,
-                          },
-                      ]
-                    : ops;
             const edit: MidiPendingEdit = {
                 before,
                 after,
-                ops: finalOps,
+                ops,
                 keepKeys: keepKeys ?? new Set<MidiNoteHandle>(),
                 baseHash: current.contentHash,
             };
@@ -1379,13 +1369,18 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 readout.hideHover();
                 return;
             }
+            /*
+             * 越界判定走**唯一一份**规则（`isBeyondItem`）：它同时回答"起点在前"与
+             * "终点在后"，而旧实现把两条不等式写在这里 —— 与夹取/绘制各写一份就会分叉。
+             */
+            const beyond = isBeyondItem(note, lengthSec);
             const lines = midiNoteHoverLines({
                 note,
                 formatPosition: readoutPosition,
                 formatDuration: readoutDuration,
                 t,
                 tVars,
-                beyondClip: note.endSec > lengthSec + 1e-6 || note.startSec < -1e-6,
+                beyondClip: beyond.start || beyond.end,
             });
             readout.showHover({ clientX, clientY }, [lines.line1, lines.line2]);
         },
@@ -2178,6 +2173,8 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                     velocity: midiSettings.defaultVelocity,
                     channel: midiSettings.defaultChannel,
                     snapPitch: snapPitchRef.current,
+                    // 预览即所见：拖到片段外时终点停在片段末端。
+                    itemEndSec: lengthSec,
                 });
                 draftRef.current = [...gesture.base, drawn];
                 snapGuideRef.current = { startSec: drawn.startSec, endSec: drawn.endSec };
@@ -2200,6 +2197,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                     rowHeightPx: view.rowHeightPx,
                     gridSec,
                     snapEnabled: snapEnabled && !noSnap,
+                    bounds: { endSec: lengthSec, minLengthSec },
                 });
                 if (!plan) return;
                 const copies: MidiNote[] = [];
@@ -2225,6 +2223,8 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                     rowHeightPx: view.rowHeightPx,
                     gridSec,
                     snapEnabled: snapEnabled && !noSnap,
+                    // 整组停在片段末端（已越界的那一枚不参与夹取）。
+                    bounds: { endSec: lengthSec, minLengthSec },
                 });
                 if (!plan) return;
                 draftRef.current = plan.notes;
@@ -2247,6 +2247,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 pxPerSec: view.pxPerSec,
                 gridSec,
                 snapEnabled: snapEnabled && !noSnap,
+                bounds: { endSec: lengthSec, minLengthSec },
             });
             if (!plan) return;
             draftRef.current = plan.notes;
@@ -2272,8 +2273,10 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             gridSec,
             kbFineAdjust,
             kbNoSnap,
+            lengthSec,
             midiSettings.defaultChannel,
             midiSettings.defaultVelocity,
+            minLengthSec,
             noteLengthSec,
             readViewport,
             readout,
@@ -2602,6 +2605,15 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 applySelection(new Set(), false);
                 return;
             }
+            /*
+             * 起点已经在片段之外：**不创建**，只给一条 1.4s 提示。
+             * 在边界外"凭空"建一枚不发声、不写回的音符，比什么都不做更让人困惑。
+             */
+            if (point.sec >= lengthSec) {
+                showNotice(t("midi_notice_beyond_item"));
+                applySelection(new Set(), false);
+                return;
+            }
             const startLatch = latchSnap({
                 gridSec,
                 snapEnabled,
@@ -2652,12 +2664,15 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             snapEnabled,
             kbMultiSelect,
             kbRangeSelect,
+            lengthSec,
             liveNotes,
             openMenuAt,
             readViewport,
             repaint,
             selectAgainst,
+            showNotice,
             startAudition,
+            t,
         ],
     );
 

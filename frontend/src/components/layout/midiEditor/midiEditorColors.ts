@@ -83,6 +83,12 @@ export interface MidiEditorColors {
     readonly laneBackground: string;
     /** lane 内的横向参考线。 */
     readonly laneGrid: string;
+    /** 片段末端竖线（比网格强线更亮，是"这里就是片段"的那条线）。 */
+    readonly itemBoundary: string;
+    /** 片段之外的暗区（尾部余量的底噪）。 */
+    readonly beyondItemMask: string;
+    /** 越界音符的斜线（与静音同一套 hatch，密度更稀）。 */
+    readonly beyondItemHatch: string;
 }
 
 /** 深色主题配色。 */
@@ -113,6 +119,9 @@ const DARK: MidiEditorColors = {
     expressionPoint: "rgba(190,225,255,1)",
     laneBackground: "rgba(0,0,0,0.18)",
     laneGrid: "rgba(255,255,255,0.08)",
+    itemBoundary: "rgba(148,163,184,0.95)",
+    beyondItemMask: "rgba(0,0,0,0.18)",
+    beyondItemHatch: "rgba(226,232,240,0.30)",
 };
 
 /** 浅色主题配色。 */
@@ -144,6 +153,9 @@ const LIGHT: MidiEditorColors = {
     expressionPoint: "rgba(12,74,140,1)",
     laneBackground: "rgba(0,0,0,0.04)",
     laneGrid: "rgba(0,0,0,0.08)",
+    itemBoundary: "rgba(51,65,85,0.95)",
+    beyondItemMask: "rgba(255,255,255,0.35)",
+    beyondItemHatch: "rgba(15,23,42,0.22)",
 };
 
 /**
