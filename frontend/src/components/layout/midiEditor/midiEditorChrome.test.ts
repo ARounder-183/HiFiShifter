@@ -336,12 +336,20 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
     });
 
     it("★ 标尺 seek 必须做源域 → 工程域映射", () => {
-        const model = midiSource("useMidiEditorModel.ts");
-        // 吸附后的源域秒也必须走同一个映射入口（形参名可以不同，函数必须同一个）。
-        // 映射与吸附的**唯一**实现是 midiSeekTarget（标尺拖动与空白单击共用）。
-        expect(model).toContain("resolveMidiSourceSeek");
+        /*
+         * 映射与吸附的**唯一**实现是 midiSeekTarget（标尺拖动与空白单击共用）。
+         * 传输层从模型里拆出去之后（useMidiTransport），这条门禁跟着搬家 —— 但它
+         * 量的仍然是"面板里有没有第二条把源秒直接当工程秒写进去的路径"。
+         */
+        const transport = midiSource("useMidiTransport.ts");
+        expect(transport).toContain("resolveMidiSourceSeek");
         expect(midiSource("midiSeekTarget.ts")).toContain("sourceToProject(");
+        const model = midiSource("useMidiEditorModel.ts");
+        // 两条路径都只经传输层，模型自己不再直接写播放头。
         expect(model).not.toContain("dispatch(setPlayheadSec(sec))");
+        expect(model).not.toContain("seekPlayhead(sec)");
+        // 空白单击（模型）与标尺（传输）用的是同一个纯函数。
+        expect(model).toContain("seekToSource");
     });
 
     /*

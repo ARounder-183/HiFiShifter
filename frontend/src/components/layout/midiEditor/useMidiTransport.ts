@@ -1,0 +1,174 @@
+/**
+ * MIDI 面板的**传输层**：播放头镜像、定位命令、标尺拖动。
+ *
+ * # 为什么单独成 hook
+ *
+ * 这三件事共享同一条约束：**播放头不进 React 渲染路径**。33Hz 的传输轮询会让整块
+ * 面板（数十个 hook + 三块 canvas + 上百条 SVG）每帧重渲染，因此模型只持有一个
+ * `playheadSecRef` 镜像，需要当前值的命令从 ref 现读。
+ *
+ * 把它们从 3800 行的面板模型里分出来之后，"谁在读播放头、谁在写播放头"变成一份
+ * 可以单独读的代码；面板模型只剩装配。
+ *
+ * # 与视图层的关系
+ *
+ * 定位会顺带滚动视口（`locateClipStart`），但**不**持有视口状态：视口真值在
+ * `MidiViewportKernel`，这里只调用它的命令式 API。
+ */
+import React from "react";
+
+import type { AppDispatch, RootState } from "../../../app/store";
+import { seekPlayhead, setPlayheadSec } from "../../../features/session/sessionSlice";
+import type { ClipInfo } from "../../../features/session/sessionTypes";
+import type { MidiEditorViewportApi } from "./useMidiViewportState";
+import { startMidiRulerSeek } from "./midiRulerSeek";
+import { resolveMidiSourceSeek } from "./midiSeekTarget";
+
+export interface MidiTransportArgs {
+    readonly clip: ClipInfo | null;
+    readonly dispatch: AppDispatch;
+    readonly store: { getState: () => RootState; subscribe: (listener: () => void) => () => void };
+    readonly gridSec: number;
+    readonly snapEnabled: boolean;
+    /** 事件是否按住「免吸附」修饰键（用户绑定，不是写死的 Shift）。 */
+    readonly isNoSnapEvent: (event: {
+        readonly altKey: boolean;
+        readonly ctrlKey: boolean;
+        readonly shiftKey: boolean;
+        readonly metaKey?: boolean;
+    }) => boolean;
+    readonly readViewport: MidiEditorViewportApi["readViewport"];
+    readonly subscribeViewport: MidiEditorViewportApi["subscribe"];
+    readonly viewportRef: React.MutableRefObject<MidiEditorViewportApi>;
+}
+
+export interface MidiTransportApi {
+    /** 播放头的**同步镜像**（不进渲染路径）。 */
+    readonly playheadSecRef: React.MutableRefObject<number>;
+    /** 源域秒 → 工程域，并移动播放头。映射不出来时不动。 */
+    readonly seekToSource: (sourceSec: number, noSnap: boolean) => void;
+    readonly locateClipStart: () => void;
+    readonly seekClipEdge: (edge: "start" | "end") => void;
+    /** 标尺按下：启动一次连续拖动（见 midiRulerSeek）。 */
+    readonly onRulerPointerDown: (sec: number, event: React.MouseEvent<HTMLDivElement>) => void;
+}
+
+export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
+    const {
+        clip,
+        dispatch,
+        store,
+        gridSec,
+        snapEnabled,
+        isNoSnapEvent,
+        readViewport,
+        subscribeViewport,
+        viewportRef,
+    } = args;
+
+    /*
+     * 播放头**不进 React 渲染路径**。
+     *
+     * 【为什么】33Hz 的传输轮询会让整块面板每帧重渲染。需要当前值的命令（分割 /
+     * 粘贴锚点 / 菜单可用性）从 ref 里现读 —— 事件触发时读到的就是最新值。
+     */
+    const playheadSecRef = React.useRef(0);
+    React.useEffect(() => {
+        playheadSecRef.current = store.getState().session.playheadSec;
+        return store.subscribe(() => {
+            playheadSecRef.current = store.getState().session.playheadSec;
+        });
+    }, [store]);
+
+    /**
+     * 把播放头移到**源域**的某个位置。
+     *
+     * 三条纪律：吸附在源域做；源域 → 工程域只走 `resolveMidiSourceSeek`；
+     * 映射不出来时不动播放头（那里没有对应的工程时刻）。
+     */
+    const seekToSource = React.useCallback(
+        (sourceSec: number, noSnap: boolean) => {
+            const project = resolveMidiSourceSeek({
+                sourceSec,
+                clip,
+                snapEnabled,
+                gridSec,
+                noSnap,
+            });
+            if (project == null) return;
+            dispatch(setPlayheadSec(project));
+            void dispatch(seekPlayhead(project));
+        },
+        [clip, dispatch, gridSec, snapEnabled],
+    );
+
+    const locateClipStart = React.useCallback(() => {
+        if (!clip) return;
+        dispatch(setPlayheadSec(clip.startSec));
+        void dispatch(seekPlayhead(clip.startSec));
+        viewportRef.current.scrollToSec(0);
+    }, [clip, dispatch, viewportRef]);
+
+    const seekClipEdge = React.useCallback(
+        (edge: "start" | "end") => {
+            if (!clip) return;
+            const target = edge === "start" ? clip.startSec : clip.startSec + clip.lengthSec;
+            dispatch(setPlayheadSec(target));
+            void dispatch(seekPlayhead(target));
+            if (edge === "start") viewportRef.current.scrollToSec(0);
+        },
+        [clip, dispatch, viewportRef],
+    );
+
+    /**
+     * 标尺按下：**一次按下 + 连续拖动**。
+     *
+     * 阶段策略（`planSeekGesture`）、rAF 合帧、视口重放、失焦取消全部在
+     * `midiRulerSeek` 里 —— 与时间轴 / 参数编辑器的标尺同一套语义。
+     */
+    const onRulerPointerDown = React.useCallback(
+        (_sec: number, event: React.MouseEvent<HTMLDivElement>) => {
+            if (event.button !== 0) return;
+            const ruler = event.currentTarget as HTMLDivElement;
+            startMidiRulerSeek({
+                clientX: event.clientX,
+                ruler,
+                clip,
+                gridSec,
+                snapEnabled,
+                // 免吸附修饰键来自用户绑定（不是写死的 Shift）。
+                noSnapAtPress: isNoSnapEvent(event.nativeEvent),
+                noSnapAt: (move) => isNoSnapEvent(move),
+                // 播放态必须读 store 的实时值：镜像要等一次 effect 提交才更新。
+                isPlaying: () => Boolean(store.getState().session.runtime.isPlaying),
+                readViewport,
+                applyPlayhead: (projectSec, commit) => {
+                    dispatch(setPlayheadSec(projectSec));
+                    if (commit) void dispatch(seekPlayhead(projectSec));
+                },
+                subscribeViewport,
+            });
+        },
+        [
+            clip,
+            dispatch,
+            gridSec,
+            isNoSnapEvent,
+            readViewport,
+            snapEnabled,
+            store,
+            subscribeViewport,
+        ],
+    );
+
+    return React.useMemo<MidiTransportApi>(
+        () => ({
+            playheadSecRef,
+            seekToSource,
+            locateClipStart,
+            seekClipEdge,
+            onRulerPointerDown,
+        }),
+        [locateClipStart, onRulerPointerDown, seekClipEdge, seekToSource],
+    );
+}

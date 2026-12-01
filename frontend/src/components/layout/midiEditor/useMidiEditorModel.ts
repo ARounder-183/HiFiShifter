@@ -38,12 +38,7 @@ import React from "react";
 
 import { useAppDispatch, useAppSelector, useAppStore } from "../../../app/hooks";
 import { useI18n } from "../../../i18n/I18nProvider";
-import {
-    fetchTimeline,
-    seekPlayhead,
-    setPlayheadSec,
-    setScaleHighlightMode,
-} from "../../../features/session/sessionSlice";
+import { fetchTimeline, setScaleHighlightMode } from "../../../features/session/sessionSlice";
 import type { ClipInfo, GridSize } from "../../../features/session/sessionTypes";
 import {
     formatKeybinding,
@@ -105,9 +100,8 @@ import { midiToLabel } from "../pianoRoll/utils";
 import { useMidiViewportState } from "./useMidiViewportState";
 import { useMidiReadout } from "./useMidiReadout";
 import { midiNoteHoverLines } from "./midiNoteHover";
-import { resolveMidiSourceSeek } from "./midiSeekTarget";
 import { buildMidiLaneMenu, type MidiLaneMenuSurface } from "./midiLaneContextMenu";
-import { startMidiRulerSeek } from "./midiRulerSeek";
+import { useMidiTransport } from "./useMidiTransport";
 import {
     MIDI_GESTURE_DRAG_THRESHOLD_PX,
     planEmptyGestureUpgrade,
@@ -426,21 +420,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const keybindings = useAppSelector(selectMergedKeybindings);
 
     /*
-     * 播放头**不进 React 渲染路径**。
-     *
-     * 【为什么】33Hz 的传输轮询会让整块面板（数十个 hook + 画布 + 菜单）每帧重渲染。
-     * 需要当前值的命令（分割 / 粘贴锚点 / 菜单可用性）从 ref 里现读 —— 事件触发时
-     * 读到的就是最新值，比闭包还准。
-     */
-    const playheadSecRef = React.useRef(0);
-    React.useEffect(() => {
-        playheadSecRef.current = store.getState().session.playheadSec;
-        return store.subscribe(() => {
-            playheadSecRef.current = store.getState().session.playheadSec;
-        });
-    }, [store]);
-
-    /*
      * 滚轮语义的八个修饰键绑定（与时间轴/参数编辑器同一套 ActionId）。
      * 只有这一处读取，六个表面共用同一份 —— 写死 Ctrl/Alt/Shift 会让
      * “用户改了键位但只有时间轴生效”这种缺陷无法被察觉。
@@ -495,6 +474,23 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const kbCopyDrag = useAppSelector((s) => selectKeybinding(s, "modifier.noteCopyDrag"));
     const kbNoSnap = useAppSelector((s) => selectKeybinding(s, "modifier.noteNoSnap"));
     const kbFineAdjust = useAppSelector((s) => selectKeybinding(s, "modifier.noteFineAdjust"));
+
+    /**
+     * 事件是否按住「免吸附」修饰键。
+     *
+     * 【为什么由模型回答】绑定（`modifier.noteNoSnap`）只在这里读得到。任何
+     * 组件自己写 `event.shiftKey` 都会在用户改绑之后失效 —— 那是可发现性最差
+     * 的一类缺陷（"设置里明明改了，只有这个手柄不听话"）。
+     */
+    const isNoSnapEvent = React.useCallback(
+        (event: {
+            readonly altKey: boolean;
+            readonly ctrlKey: boolean;
+            readonly shiftKey: boolean;
+            readonly metaKey?: boolean;
+        }) => isModifierActive(kbNoSnap, event),
+        [kbNoSnap],
+    );
 
     const clip = React.useMemo<ClipInfo | null>(
         () => (clipId ? (clips.find((entry) => entry.id === clipId) ?? null) : null),
@@ -817,6 +813,26 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
      */
     const viewportRef = React.useRef(viewportApi);
     viewportRef.current = viewportApi;
+
+    /*
+     * 传输层（播放头镜像 / 定位 / 标尺拖动）单独成 hook，见 `useMidiTransport`。
+     *
+     * 【为什么在视口之后】定位会顺带滚动视口（`locateClipStart`），需要
+     * `viewportRef`；而视口 API 在模型顶部就绪。
+     */
+    const transport = useMidiTransport({
+        clip,
+        dispatch,
+        store,
+        gridSec,
+        snapEnabled,
+        isNoSnapEvent,
+        readViewport,
+        subscribeViewport: viewportApi.subscribe,
+        viewportRef,
+    });
+    const { playheadSecRef, seekToSource, locateClipStart, seekClipEdge, onRulerPointerDown } =
+        transport;
 
     const colors = React.useMemo(() => resolveMidiEditorColors(isDark), [isDark]);
     const timeContext = React.useMemo<TimeFormatContext>(
@@ -1829,32 +1845,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             applySelection(handlesOfIndices(table, indices), intentional);
         },
         [applySelection],
-    );
-
-    /**
-     * 把播放头移到**源域**的某个位置。
-     *
-     * 【三条纪律】
-     * 1. 吸附在源域做（网格与音符起止都是源域秒）；
-     * 2. 源域 → 工程域只走 `resolveMidiSourceSeek`（反向 / 循环 / 速率 / 裁剪窗口）；
-     * 3. 映射不出来（窗口之前）时**不动**播放头 —— 那里没有对应的工程时刻。
-     *
-     * 播放中也不阻止 seek：播放态防闪回由播放头驱动负责（与标尺拖动同一条）。
-     */
-    const seekToSource = React.useCallback(
-        (sourceSec: number, noSnap: boolean) => {
-            const project = resolveMidiSourceSeek({
-                sourceSec,
-                clip,
-                snapEnabled,
-                gridSec,
-                noSnap,
-            });
-            if (project == null) return;
-            dispatch(setPlayheadSec(project));
-            void dispatch(seekPlayhead(project));
-        },
-        [clip, dispatch, gridSec, snapEnabled],
     );
 
     /** 打开上下文菜单（右键点 / 触摸长按共用）。 */
@@ -3693,23 +3683,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         const text = bindings && bindings.length > 0 ? formatKeybinding(bindings[0]!, "") : "";
         return text ? tVars("midi_snap_modifier_hint", { key: text }) : "";
     }, [keybindings, tVars]);
-    /**
-     * 事件是否按住「免吸附」修饰键。
-     *
-     * 【为什么由模型回答】绑定（`modifier.noteNoSnap`）只在这里读得到。任何
-     * 组件自己写 `event.shiftKey` 都会在用户改绑之后失效 —— 那是可发现性最差
-     * 的一类缺陷（"设置里明明改了，只有这个手柄不听话"）。
-     */
-    const isNoSnapEvent = React.useCallback(
-        (event: {
-            readonly altKey: boolean;
-            readonly ctrlKey: boolean;
-            readonly shiftKey: boolean;
-            readonly metaKey?: boolean;
-        }) => isModifierActive(kbNoSnap, event),
-        [kbNoSnap],
-    );
-
     const shortcutLabels = React.useMemo<MidiMenuShortcuts>(() => {
         const labels: MidiMenuShortcuts = {};
         for (const [command, actionId] of Object.entries(MIDI_COMMAND_ACTION_IDS)) {
@@ -3769,6 +3742,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         displayNotes.length,
         grid,
         noteClipboard.length,
+        playheadSecRef,
         selectedNotes,
         shortcutLabels,
         showGhosts,
@@ -3806,73 +3780,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         setLaneMenu(null);
     }, []);
 
-    // ── 传输 ────────────────────────────────────────────────────────
-    const locateClipStart = React.useCallback(() => {
-        if (!clip) return;
-        dispatch(setPlayheadSec(clip.startSec));
-        void dispatch(seekPlayhead(clip.startSec));
-        viewportRef.current.scrollToSec(0);
-    }, [clip, dispatch]);
-
-    const seekClipEdge = React.useCallback(
-        (edge: "start" | "end") => {
-            if (!clip) return;
-            const target = edge === "start" ? clip.startSec : clip.startSec + clip.lengthSec;
-            dispatch(setPlayheadSec(target));
-            void dispatch(seekPlayhead(target));
-            if (edge === "start") viewportRef.current.scrollToSec(0);
-        },
-        [clip, dispatch],
-    );
-
-    // ── 标尺 ────────────────────────────────────────────────────────
-    /*
-     * 标尺 seek：**按下即一次、拖动连续跟进**。
-     *
-     * 【为什么必须做源域 → 工程域映射】标尺的 x 轴是 take 的源域秒
-     * （reverse / loop / 播放速率下源→工程不是线性的），而播放头活在工程域。
-     * 映射不出来（源位置在窗口之前）时不动播放头。
-     *
-     * 【为什么不是一次 dispatch】旧的实现只在 mousedown 提交一次，按住拖动
-     * 完全不动。现在交给 `startMidiRulerSeek`：阶段策略（`planSeekGesture`）、
-     * rAF 合帧、视口重放、失焦取消、可配置的免吸附修饰键全在里面 ——
-     * 与时间轴 / 参数编辑器的标尺同一套语义。
-     */
-    const onRulerPointerDown = React.useCallback(
-        (_sec: number, event: React.MouseEvent<HTMLDivElement>) => {
-            if (event.button !== 0) return;
-            const ruler = event.currentTarget as HTMLDivElement;
-            startMidiRulerSeek({
-                clientX: event.clientX,
-                ruler,
-                clip,
-                gridSec,
-                snapEnabled,
-                // 免吸附修饰键来自用户绑定（不是写死的 Shift）。
-                noSnapAtPress: isModifierActive(kbNoSnap, event.nativeEvent),
-                noSnapAt: (move) => isModifierActive(kbNoSnap, move),
-                // 播放态必须读 store 的实时值：镜像要等一次 effect 提交才更新。
-                isPlaying: () => Boolean(store.getState().session.runtime.isPlaying),
-                readViewport,
-                applyPlayhead: (projectSec, commit) => {
-                    dispatch(setPlayheadSec(projectSec));
-                    if (commit) void dispatch(seekPlayhead(projectSec));
-                },
-                subscribeViewport: viewportApi.subscribe,
-            });
-        },
-        [
-            clip,
-            dispatch,
-            gridSec,
-            kbNoSnap,
-            readViewport,
-            snapEnabled,
-            store,
-            viewportApi.subscribe,
-        ],
-    );
-
     // ── 派生 ────────────────────────────────────────────────────────
     const consumeWindow = React.useMemo(() => (clip ? clipSourceWindow(clip) : null), [clip]);
     /*
@@ -3890,11 +3797,11 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     /** 播放头是否落在当前片段内（决定「在播放头处分割」是否可用）。 */
     const playheadInClip = React.useMemo(
         () => clip != null && projectToSource(clip, playheadSecRef.current) != null,
-        [clip],
+        [clip, playheadSecRef],
     );
     const readPlayheadSourceSec = React.useCallback(
         () => (clip ? projectToSource(clip, playheadSecRef.current) : null),
-        [clip],
+        [clip, playheadSecRef],
     );
 
     return {
