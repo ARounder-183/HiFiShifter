@@ -275,13 +275,27 @@ try {
          * 只有走 rAF → flushSync → layout effect → kernel.commit 的帧才带这个字段。
          * 出现一条 `reason=zoom` 却没有 `committedPxPerSec` 的帧，说明有人绕过了事务。
          */
-        const zoomFrames = frames.filter((frame) => frame.reason === "zoom");
-        check(zoomFrames.length > 0, "B12 缩放产生了 reason=zoom 的帧", "n=" + zoomFrames.length);
-        const incoherent = zoomFrames.filter((frame) => {
-            const committed = Number(frame.committedPxPerSec);
-            const live = Number(frame.pxPerSec);
-            return !Number.isFinite(committed) || Math.abs(committed - live) > 1e-6;
-        });
+        /*
+         * 【为什么两条 reason 都算】卷帘上 Ctrl+滚轮走的是**纵向**缩放
+         * （`modifier.pianoRollVerticalZoom` 的默认绑定），横向缩放要另配修饰键。
+         * 两者都是缩放事务；横向帧还额外要求 `committedPxPerSec === pxPerSec`
+         * （纵向帧不改 pxPerSec，本来就没有这个字段）。
+         */
+        const zoomFrames = frames.filter(
+            (frame) => frame.reason === "zoom" || frame.reason === "zoom-vertical",
+        );
+        check(
+            zoomFrames.length > 0,
+            "B12 缩放产生了缩放事务帧",
+            "n=" + zoomFrames.length + " " + JSON.stringify(zoomFrames.slice(0, 1)),
+        );
+        const incoherent = zoomFrames
+            .filter((frame) => frame.reason === "zoom")
+            .filter((frame) => {
+                const committed = Number(frame.committedPxPerSec);
+                const live = Number(frame.pxPerSec);
+                return !Number.isFinite(committed) || Math.abs(committed - live) > 1e-6;
+            });
         check(
             incoherent.length === 0,
             "B12 每个缩放帧都带 committedPxPerSec 且 === pxPerSec",
@@ -380,11 +394,20 @@ try {
                 window.__hfsStore.dispatch({ type: "session/toggleParamValuePopup" });
             }
         });
+        /*
+         * 【判据看**可见性**，不是节点存在】读数层是命令式的：两个节点常驻 DOM，
+         * 显隐由 style.display 控制（见 MidiReadout.tsx）。"节点还在"不代表
+         * "字还看得见" —— 查 display 才是用户看到的那件事。
+         */
+        const readAxisVisible = () => {
+            const node = document.querySelector('[data-hs-midi-readout="axis"]');
+            if (!node) return false;
+            const style = window.getComputedStyle(node);
+            return style.display !== "none" && style.visibility !== "hidden";
+        };
         await page.mouse.move(keysBox.x, keysBox.y);
         await page.waitForTimeout(200);
-        const shown = await page.evaluate(() =>
-            Boolean(document.querySelector('[data-hs-midi-readout="axis"]')),
-        );
+        const shown = await page.evaluate(readAxisVisible);
         check(shown, "B15 开关打开时琴键悬停出现读数");
 
         await page.evaluate(() => {
@@ -392,9 +415,7 @@ try {
         });
         await page.mouse.move(keysBox.x, keysBox.y + 2);
         await page.waitForTimeout(200);
-        const hidden = await page.evaluate(() =>
-            Boolean(document.querySelector('[data-hs-midi-readout="axis"]')),
-        );
+        const hidden = await page.evaluate(readAxisVisible);
         check(hidden === false, "B15 关掉「弹出展示参数」后读数不再出现");
     }
 
