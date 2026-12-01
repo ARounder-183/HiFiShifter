@@ -47,6 +47,22 @@ function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/**
+ * 轮询一个条件直到成立（或超时）。
+ *
+ * 【为什么需要】`sleep(100)` 假设"状态已经落地"，而 Redux 的一次 dispatch 与
+ * 一次 transport 轮询是两条独立的异步路径：播放态的写入可能晚于那 100ms 被
+ * 轮询结果覆盖回去。门禁若因此偶发失败，它测的就不是产品，而是调度运气。
+ */
+async function waitFor(page, predicate, timeoutMs = 3000) {
+    const started = Date.now();
+    for (;;) {
+        if (await page.evaluate(predicate)) return true;
+        if (Date.now() - started > timeoutMs) return false;
+        await sleep(25);
+    }
+}
+
 /** 读一份 MIDI Take 快照（走假后端的同一条 IPC）。 */
 async function readMidiSnapshot(page, clipId) {
     return page.evaluate(async (id) => window.pywebview.api.get_midi_take(id, null), clipId);
@@ -1693,7 +1709,16 @@ try {
             },
         });
     }, beforePlaying);
-    await sleep(100);
+    /*
+     * 先确认播放态真的落地再按 —— 播放中按标尺"不写播放头"是这条门禁的全部意义，
+     * 而它只在 isPlaying 为真时成立。用轮询而不是固定等待：固定的 100ms 里
+     * transport 轮询可能把状态盖回去，那时失败的是门禁的假设，不是产品。
+     */
+    const playingApplied = await waitFor(
+        page,
+        () => window.__hfsStore?.getState()?.session?.runtime?.isPlaying === true,
+    );
+    check(playingApplied, "G-RULER 播放态已落地");
     const playingStart = await readPlayhead();
     await page.mouse.move(rulerX1, rulerY);
     await page.mouse.down();
