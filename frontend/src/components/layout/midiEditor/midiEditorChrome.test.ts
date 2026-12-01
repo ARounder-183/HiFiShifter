@@ -177,9 +177,13 @@ describe("MIDI 交互保真（读数 / 播放头 / 吸附 / lane）", () => {
     });
 
     it("G13 音符悬停读数复用 hitNote", () => {
-        const model = midiSource("useMidiEditorModel.ts");
-        expect(model).toContain("midiNoteHoverLines");
-        expect(model).toContain("showNoteHoverAt");
+        // 悬停层单独成 hook：下标、读数、重算路径三者在这里汇合。
+        const hover = midiSource("useMidiEditorHover.ts");
+        expect(hover).toContain("midiNoteHoverLines");
+        expect(hover).toContain("showNoteHoverAt");
+        expect(hover).toContain("hitNote");
+        // 面板只负责把手势状态告诉悬停层，不自己算命中。
+        expect(midiSource("useMidiEditorModel.ts")).toContain("useMidiEditorHover");
     });
 
     it("G14 新颜色 token 在配色表里声明", () => {
@@ -394,7 +398,14 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         const model = midiSource("useMidiEditorModel.ts");
         expect(model).toContain("midiCursorFor");
         expect(model).toContain("createEdgeScrollDriver");
-        expect(model).toContain("pianoKeySound");
+        /*
+         * 试听单独成 hook：它必须走前端的 WebAudio（与参数编辑器琴键同一实现），
+         * 那条"永远不会进导出"的性质只由这一份实现保证。
+         */
+        const audition = midiSource("useMidiAudition.ts");
+        expect(audition).toContain("pianoKeySound");
+        expect(audition).toContain("MidiAuditionController");
+        expect(model).toContain("useMidiAudition");
         // 中键平移：button === 1 且不改数据。
         expect(model).toContain("native.button === 1");
         expect(model).toContain("scrollToPx");

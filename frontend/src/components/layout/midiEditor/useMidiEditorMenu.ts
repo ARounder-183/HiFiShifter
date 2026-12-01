@@ -1,0 +1,257 @@
+/**
+ * 上下文菜单：**两套落点，一条打开路径**。
+ *
+ * # 为什么音符菜单与 lane 菜单分开存
+ *
+ * 两个菜单的"落点"不是同一种东西：音符菜单记时间 + 音高，lane 菜单记"哪根柱 /
+ * 哪个点 / 哪个时间与值"。合成一个字段会让每条命令都要先判断"现在是哪种菜单"。
+ *
+ * # 为什么还要一份 ref 镜像
+ *
+ * `runCommand` 由菜单项触发，那时 React state 可能还没提交到闭包里 —— 命令必须
+ * 读到"打开菜单那一刻"的事实（`menuPointerRef` / `laneMenuRef`）。
+ *
+ * # 为什么打开菜单要先收敛选区
+ *
+ * 右键一枚**不在选区里**的音符时，用户的意图是"对这一个动手"。若不先收敛，菜单里
+ * 的「删除」会删掉上一次选中的那一批 —— 这是上下文菜单最典型的一类事故。
+ */
+
+import React from "react";
+
+import type { ClipInfo } from "../../../features/session/sessionTypes";
+import type { MidiNote } from "../../../features/midiEditor/types";
+import { projectToSource } from "../../../features/midiEditor/midiEditorModel";
+import type { MessageKey } from "../../../i18n/messages";
+import type { GridSize } from "../../../features/session/sessionTypes";
+import type { MidiNoteHandle } from "./midiNoteIdentity";
+import { handleAt } from "./midiNoteIdentity";
+import { hitNote } from "./midiHitTest";
+import type { MidiViewport } from "./midiViewport";
+import { buildMidiLaneMenu, type MidiLaneMenuSurface } from "./midiLaneContextMenu";
+import {
+    buildMidiMenu,
+    type MidiMenuCaps,
+    type MidiMenuEntry,
+    type MidiMenuShortcuts,
+} from "./midiMenuModel";
+
+/** 音符菜单的落点（客户端坐标 + 内容坐标 + 命中面）。 */
+export interface MidiNoteMenuState {
+    readonly x: number;
+    readonly y: number;
+    readonly surface: "note" | "empty";
+    readonly sec: number;
+    readonly pitch: number;
+}
+
+/** 控制器行菜单的落点。 */
+export interface MidiLaneMenuState {
+    readonly x: number;
+    readonly y: number;
+    readonly surface: MidiLaneMenuSurface;
+    readonly barIndices: readonly number[];
+    readonly pointIndex: number;
+    readonly timeSec: number;
+    readonly value: number;
+    readonly muted: boolean;
+}
+
+/** lane 菜单的**同步镜像**（不含客户端坐标）。 */
+export type MidiLaneMenuContext = Omit<MidiLaneMenuState, "x" | "y">;
+
+export interface MidiEditorMenuApi {
+    readonly menu: MidiNoteMenuState | null;
+    readonly setMenu: React.Dispatch<React.SetStateAction<MidiNoteMenuState | null>>;
+    readonly menuEntries: MidiMenuEntry[];
+    /** 打开菜单那一刻的指针内容坐标（命令读它）。 */
+    readonly menuPointerRef: React.RefObject<{ sec: number; pitch: number }>;
+    readonly laneMenu: MidiLaneMenuState | null;
+    readonly setLaneMenu: React.Dispatch<React.SetStateAction<MidiLaneMenuState | null>>;
+    readonly laneMenuEntries: MidiMenuEntry[];
+    readonly laneMenuRef: React.RefObject<MidiLaneMenuContext | null>;
+    readonly closeLaneMenu: () => void;
+    /** 打开音符菜单（右键点 / 触摸长按共用）。 */
+    openMenuAt(clientX: number, clientY: number, point: { sec: number; pitch: number }): void;
+}
+
+export interface MidiEditorMenuArgs {
+    /** 当前可编辑的音符表（`pending.after ?? confirmed`）。 */
+    readonly baseNotes: () => readonly MidiNote[];
+    readonly readViewport: () => MidiViewport;
+    readonly scrollerRef: React.RefObject<HTMLDivElement | null>;
+    readonly selectionRef: React.RefObject<ReadonlySet<MidiNoteHandle>>;
+    readonly selectAgainst: (
+        table: readonly MidiNote[],
+        indices: readonly number[],
+        intentional: boolean,
+    ) => void;
+    // ── 菜单内容的输入（全是纯数据）──
+    readonly selectedNotes: readonly MidiNote[];
+    readonly clip: ClipInfo | null;
+    readonly playheadSecRef: React.RefObject<number>;
+    readonly canWrite: boolean;
+    readonly caps: MidiMenuCaps;
+    readonly showGhosts: boolean;
+    readonly showMidiLayer: boolean;
+    readonly role: "midi_take" | "pitch_reference";
+    readonly clipboardCount: number;
+    readonly noteCount: number;
+    readonly shortcuts: MidiMenuShortcuts;
+    readonly midiSnapEnabled: boolean;
+    readonly midiGrid: GridSize;
+    readonly laneReadonly: boolean;
+    readonly t: (key: MessageKey) => string;
+}
+
+export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
+    const {
+        baseNotes,
+        canWrite,
+        caps,
+        clip,
+        clipboardCount,
+        laneReadonly,
+        midiGrid,
+        midiSnapEnabled,
+        noteCount,
+        playheadSecRef,
+        readViewport,
+        role,
+        scrollerRef,
+        selectAgainst,
+        selectedNotes,
+        selectionRef,
+        shortcuts,
+        showGhosts,
+        showMidiLayer,
+        t,
+    } = args;
+
+    const [menu, setMenu] = React.useState<MidiNoteMenuState | null>(null);
+    const [laneMenu, setLaneMenu] = React.useState<MidiLaneMenuState | null>(null);
+    const menuPointerRef = React.useRef<{ sec: number; pitch: number }>({ sec: 0, pitch: 60 });
+    const laneMenuRef = React.useRef<MidiLaneMenuContext | null>(null);
+
+    /** 打开上下文菜单（右键点 / 触摸长按共用）。 */
+    const openMenuAt = React.useCallback(
+        (clientX: number, clientY: number, point: { sec: number; pitch: number }) => {
+            const base = baseNotes();
+            const view = readViewport();
+            const rect = scrollerRef.current?.getBoundingClientRect();
+            if (!rect) return;
+            const x = clientX - rect.left;
+            const y = clientY - rect.top;
+            const hit = hitNote({ notes: base, v: view, xPx: x, yPx: y, edgeBandPx: 5 });
+            if (hit) {
+                const hitHandle = handleAt(base, hit.index);
+                if (hitHandle && !selectionRef.current.has(hitHandle)) {
+                    selectAgainst(base, [hit.index], false);
+                }
+            }
+            menuPointerRef.current = { sec: point.sec, pitch: point.pitch };
+            setMenu({
+                x: clientX,
+                y: clientY,
+                surface: hit ? "note" : "empty",
+                sec: point.sec,
+                pitch: point.pitch,
+            });
+        },
+        [baseNotes, readViewport, scrollerRef, selectAgainst, selectionRef],
+    );
+
+    const menuInput = React.useMemo(() => {
+        const mixed = {
+            pitch: new Set(selectedNotes.map((note) => Math.round(note.note))).size > 1,
+            channel: new Set(selectedNotes.map((note) => Math.round(note.channel))).size > 1,
+            velocity: new Set(selectedNotes.map((note) => Math.round(note.velocity))).size > 1,
+            muted: new Set(selectedNotes.map((note) => note.muted)).size > 1,
+        };
+        const single =
+            selectedNotes.length === 1
+                ? {
+                      pitch: selectedNotes[0]!.note,
+                      startSec: selectedNotes[0]!.startSec,
+                      lengthSec: selectedNotes[0]!.endSec - selectedNotes[0]!.startSec,
+                      velocity: selectedNotes[0]!.velocity,
+                      channel: selectedNotes[0]!.channel,
+                      muted: selectedNotes[0]!.muted,
+                  }
+                : null;
+        return {
+            selectionCount: selectedNotes.length,
+            selectionMixed: mixed,
+            single,
+            // 【为什么现读 ref】菜单只在打开时渲染一次；播放头由传输层高频更新，
+            // 订阅它等于给整块面板加一条 33Hz 重渲染通路（见 playheadSecRef）。
+            playheadInClip: clip != null && projectToSource(clip, playheadSecRef.current) != null,
+            canWrite,
+            caps,
+            view: { ghostNotes: showGhosts, showMidiLayer },
+            role,
+            clipboardCount,
+            noteCount,
+            shortcuts,
+            midiSnapEnabled,
+            midiGrid,
+            t,
+        };
+    }, [
+        canWrite,
+        caps,
+        clip,
+        clipboardCount,
+        midiGrid,
+        midiSnapEnabled,
+        noteCount,
+        playheadSecRef,
+        role,
+        selectedNotes,
+        shortcuts,
+        showGhosts,
+        showMidiLayer,
+        t,
+    ]);
+
+    const menuEntries: MidiMenuEntry[] = React.useMemo(() => {
+        if (!menu) return [];
+        return buildMidiMenu({
+            ...menuInput,
+            surface: menu.surface,
+            pointer: { sec: menu.sec, pitch: menu.pitch },
+        });
+    }, [menu, menuInput]);
+
+    /** 控制器行右键菜单的条目（纯数据，见 `midiLaneContextMenu`）。 */
+    const laneMenuEntries: MidiMenuEntry[] = React.useMemo(() => {
+        if (!laneMenu) return [];
+        return buildMidiLaneMenu({
+            surface: laneMenu.surface,
+            t,
+            canWrite,
+            laneReadonly,
+            selectionCount: selectedNotes.length,
+            pointValue: laneMenu.surface === "velocity-empty" ? null : laneMenu.value,
+            muted: laneMenu.surface === "velocity-bar" ? laneMenu.muted : null,
+        });
+    }, [canWrite, laneMenu, laneReadonly, selectedNotes.length, t]);
+
+    const closeLaneMenu = React.useCallback(() => {
+        laneMenuRef.current = null;
+        setLaneMenu(null);
+    }, []);
+
+    return {
+        menu,
+        setMenu,
+        menuEntries,
+        menuPointerRef,
+        laneMenu,
+        setLaneMenu,
+        laneMenuEntries,
+        laneMenuRef,
+        closeLaneMenu,
+        openMenuAt,
+    };
+}
