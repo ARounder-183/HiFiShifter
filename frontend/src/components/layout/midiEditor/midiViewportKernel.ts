@@ -73,6 +73,13 @@ export interface MidiFrame extends MidiViewport {
     readonly committedPxPerSec?: number;
     /** 这一帧的写入原因（诊断用；生产逻辑不读它）。 */
     readonly reason?: MidiViewportReason;
+    /**
+     * 视口上缘的连续音高（**竖向真值**）。
+     *
+     * 只作为 dev 调试出口写进 scroller 的 dataset：验收脚本要按"指针在哪个音高"
+     * 反算音符中心，读 scrollTop 会在"面板高度变化只改看见多少"的路径上失配。
+     */
+    readonly topPitch: number;
 }
 
 /** 一个参与统一帧提交的图层。 */
@@ -214,6 +221,7 @@ export function createMidiViewportKernel(args: {
         const view = viewportOf();
         return {
             ...view,
+            topPitch,
             widthPx: view.viewportWidthPx,
             heightPx: view.viewportHeightPx,
             dpr: readDpr(),

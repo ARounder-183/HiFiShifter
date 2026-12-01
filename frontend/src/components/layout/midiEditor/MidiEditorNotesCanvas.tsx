@@ -477,6 +477,9 @@ export function MidiEditorNotesCanvas({
         <canvas
             ref={canvasRef}
             data-hs-midi-canvas
+            data-midi-hover-border={data.colors.noteHoverBorder}
+            data-midi-inaudible-alpha={data.colors.noteInaudibleAlpha}
+            data-midi-audible-channels={data.audibleChannels}
             className="absolute inset-0 h-full w-full"
             style={{ touchAction: "none" }}
             onPointerDown={onPointerDown}

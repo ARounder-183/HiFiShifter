@@ -507,6 +507,34 @@ function buildMockTimeline(): Record<string, unknown> {
         }
     }
 
+    /*
+     * 把 MIDI Take 的**当前内容 / 角色 / 压平结果**合并回时间轴夹具。
+     *
+     * 真实后端的时间轴载荷里，`midi_note_data` 是角色派生的（音高参考块用压平后的
+     * 单声部事件），`midi_take_note_data` 才是原始复调内容。假后端此前只给静态
+     * 夹具，于是"切角色后曲线变化"在浏览器里没有观察面。
+     */
+    for (const clip of clips) {
+        const clipId = String(clip.id);
+        const notes = mockMidiNotes.get(clipId);
+        if (!notes) continue;
+        const meta = mockMidiMetaFor(clipId);
+        const lengthSec = notes.reduce((max, note) => Math.max(max, Number(note.end_sec ?? 0)), 0);
+        clip.midi_note_count = notes.length;
+        clip.midi_take_note_data = notes.map((note) => ({ ...note }));
+        clip.midi_take_note_count = notes.length;
+        clip.midi_take_length_sec = lengthSec > 0 ? lengthSec : 4;
+        clip.midi_take_content_hash = mockMidiHash(notes);
+        clip.midi_role = meta.role;
+        const preview = mockMidiPreviewFor(clipId);
+        clip.midi_preview_enabled = preview.enabled;
+        clip.midi_preview_gain_db = preview.gainDb;
+        clip.midi_note_data =
+            meta.role === "pitch_reference"
+                ? mockMidiFlatten(notes, meta.pitchReference)
+                : notes.map((note) => ({ ...note }));
+    }
+
     return {
         ok: true,
         tracks,
@@ -548,6 +576,73 @@ function buildMockTimeline(): Record<string, unknown> {
  * `{ ok: true }` —— 它们在浏览器里没有可观察的结果，不假装支持。
  */
 const mockMidiNotes = new Map<string, Array<Record<string, unknown>>>();
+
+/**
+ * MIDI Take 的**角色与音高参考选项**。
+ *
+ * 【为什么假后端要记住它】角色切换此前走兜底 `{ ok: true }`，浏览器里因此
+ * 永远看不到"音高参考 · 通道 3"这类可观察结果，G-PITCH 只能靠源码门禁。
+ * 这里按真实后端的形状保存一份最小状态：角色 + 压平方式 + 填充空隙。
+ */
+interface MockMidiPitchReference {
+    flatten: "highest" | "lowest" | { channel: number };
+    fillGaps: boolean;
+}
+
+interface MockMidiTakeMeta {
+    role: "midi_take" | "pitch_reference";
+    pitchReference: MockMidiPitchReference;
+}
+
+const mockMidiTakeMeta = new Map<string, MockMidiTakeMeta>();
+
+/** MIDI Take 的**试听设置**（监听状态；与角色/音符内容正交）。 */
+interface MockMidiPreview {
+    enabled: boolean;
+    gainDb: number;
+    timbre: "soft_sine" | "triangle" | "saw";
+    polyphony: number;
+    channels: number;
+}
+
+const mockMidiPreview = new Map<string, MockMidiPreview>();
+
+/** 取（或惰性创建）某条 MIDI Take 的试听设置。 */
+function mockMidiPreviewFor(clipId: string): MockMidiPreview {
+    const existing = mockMidiPreview.get(clipId);
+    if (existing) return existing;
+    const created: MockMidiPreview = {
+        enabled: false,
+        gainDb: 0,
+        timbre: "soft_sine",
+        polyphony: 8,
+        channels: 0xffff,
+    };
+    mockMidiPreview.set(clipId, created);
+    return created;
+}
+
+/** 取（或惰性创建）某条 MIDI Take 的角色状态。 */
+function mockMidiMetaFor(clipId: string): MockMidiTakeMeta {
+    const existing = mockMidiTakeMeta.get(clipId);
+    if (existing) return existing;
+    const created: MockMidiTakeMeta = {
+        role: "midi_take",
+        pitchReference: { flatten: "highest", fillGaps: false },
+    };
+    mockMidiTakeMeta.set(clipId, created);
+    return created;
+}
+
+/** 把后端可能传来的 flatten 归一成前端/内核认识的三种形态。 */
+function mockMidiFlattenOption(value: unknown): "highest" | "lowest" | { channel: number } {
+    if (value === "lowest") return "lowest";
+    if (value && typeof value === "object" && "channel" in value) {
+        const channel = Number((value as { channel?: unknown }).channel);
+        return { channel: Number.isFinite(channel) ? Math.max(0, Math.min(15, channel)) : 0 };
+    }
+    return "highest";
+}
 
 /** 与内核同一排序：起点升序，同起点按音高。下标操作依赖这个顺序。 */
 function sortMockNotes(notes: Array<Record<string, unknown>>): void {
@@ -593,6 +688,71 @@ function mockMidiHash(notes: Array<Record<string, unknown>>): string {
     return (hash >>> 0).toString(16);
 }
 
+/**
+ * 按角色把复调音符压平成不重叠的单声部事件。
+ *
+ * 与内核 `MidiTakeData::flatten_to_note_events` 同一算法（最高 / 最低 / 指定通道），
+ * 只服务浏览器验收：时间轴预览与音高折线必须能观察到角色/选项的变化。
+ */
+function mockMidiFlatten(
+    notes: Array<Record<string, unknown>>,
+    options: MockMidiPitchReference,
+): Array<Record<string, unknown>> {
+    const source = notes
+        .filter((note) => !note.muted)
+        .map((note) => ({
+            start_sec: Number(note.start_sec ?? 0),
+            end_sec: Number(note.end_sec ?? 0),
+            note: Number(note.note ?? 0),
+            velocity: Number(note.velocity ?? 100),
+            channel: Number(note.channel ?? 0),
+            release_velocity: Number(note.release_velocity ?? 0),
+        }))
+        .filter((note) => note.end_sec > note.start_sec + 1e-9);
+    if (source.length === 0) return [];
+    const bounds = [...new Set(source.flatMap((note) => [note.start_sec, note.end_sec]))].sort(
+        (left, right) => left - right,
+    );
+    const out: Array<Record<string, unknown>> = [];
+    for (let index = 0; index + 1 < bounds.length; index += 1) {
+        const start = bounds[index]!;
+        const end = bounds[index + 1]!;
+        if (end <= start + 1e-9) continue;
+        let active = source.filter(
+            (note) => note.start_sec < end - 1e-9 && note.end_sec > start + 1e-9,
+        );
+        if (typeof options.flatten === "object") {
+            const want = Math.max(0, Math.min(15, options.flatten.channel));
+            active = active.filter((note) => note.channel === want);
+        }
+        if (active.length === 0) continue;
+        const selected =
+            options.flatten === "lowest"
+                ? active.reduce((left, right) => (right.note < left.note ? right : left))
+                : active.reduce((left, right) => (right.note > left.note ? right : left));
+        const last = out[out.length - 1];
+        if (
+            last &&
+            Number(last.channel) === selected.channel &&
+            Math.abs(Number(last.end_sec) - start) <= 1e-6 &&
+            Math.abs(Number(last.note) - selected.note) <= 1e-6
+        ) {
+            last.end_sec = end;
+            continue;
+        }
+        out.push({
+            start_sec: start,
+            end_sec: end,
+            note: selected.note,
+            velocity: selected.velocity,
+            channel: selected.channel,
+            muted: false,
+            release_velocity: selected.release_velocity,
+        });
+    }
+    return out;
+}
+
 /** 应用一条编辑 op（只覆盖前端实际会发的几种）。 */
 function applyMockMidiOp(notes: Array<Record<string, unknown>>, op: Record<string, unknown>): void {
     switch (op.type) {
@@ -633,14 +793,16 @@ function applyMockMidiOp(notes: Array<Record<string, unknown>>, op: Record<strin
 function mockMidiSnapshot(clipId: string, takeId: string): Record<string, unknown> | null {
     const notes = mockMidiNotesFor(clipId);
     if (!notes) return null;
+    const meta = mockMidiMetaFor(clipId);
+    const preview = mockMidiPreviewFor(clipId);
     const lengthSec = notes.reduce((max, note) => Math.max(max, Number(note.end_sec ?? 0)), 0);
     return {
         clipId,
         takeId,
-        role: "midi_take",
+        role: meta.role,
         contentHash: mockMidiHash(notes),
         data: {
-            role: "midi_take",
+            role: meta.role,
             notes,
             expression: [],
             // 空 take 的长度不能是 0（空内容仍是 MIDI take），至少给一个 4 秒窗口。
@@ -652,13 +814,16 @@ function mockMidiSnapshot(clipId: string, takeId: string): Record<string, unknow
             time_signatures: [],
             key_signatures: [],
             name: "MIDI 1",
-            pitch_reference: { fill_gaps: false, flatten: null },
+            pitch_reference: {
+                fill_gaps: meta.pitchReference.fillGaps,
+                flatten: meta.pitchReference.flatten,
+            },
             preview: {
-                enabled: false,
-                gain_db: 0,
-                timbre: "soft_sine",
-                polyphony: 8,
-                channels: 0xffff,
+                enabled: preview.enabled,
+                gain_db: preview.gainDb,
+                timbre: preview.timbre,
+                polyphony: preview.polyphony,
+                channels: preview.channels,
             },
         },
     };
@@ -677,6 +842,40 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
         /*
          * ── MIDI Take（见上方 mockMidiNotes 的说明）─────────────────────────
          */
+        set_midi_preview: (...args: unknown[]) => {
+            const clipId = String(args[0] ?? "");
+            const notes = mockMidiNotesFor(clipId);
+            if (!notes) return { ok: false, error: "clip_not_found" };
+            const preview = mockMidiPreviewFor(clipId);
+            preview.enabled = Boolean(args[2]);
+            if (args[3] != null) preview.gainDb = Number(args[3]);
+            if (args[4] != null) {
+                const timbre = String(args[4]);
+                preview.timbre = timbre === "triangle" || timbre === "saw" ? timbre : "soft_sine";
+            }
+            if (args[5] != null) preview.polyphony = Number(args[5]);
+            if (args[6] != null) preview.channels = Number(args[6]) & 0xffff;
+            return { ok: true };
+        },
+        set_midi_take_role: (...args: unknown[]) => {
+            const clipId = String(args[0] ?? "");
+            const notes = mockMidiNotesFor(clipId);
+            if (!notes) return { ok: false, error: "clip_not_found" };
+            const role = args[2] === "pitch_reference" ? "pitch_reference" : "midi_take";
+            const options = (args[3] ?? null) as {
+                fill_gaps?: unknown;
+                flatten?: unknown;
+            } | null;
+            const meta = mockMidiMetaFor(clipId);
+            meta.role = role;
+            if (options) {
+                meta.pitchReference = {
+                    fillGaps: Boolean(options.fill_gaps),
+                    flatten: mockMidiFlattenOption(options.flatten),
+                };
+            }
+            return { ok: true };
+        },
         get_midi_take: (...args: unknown[]) => {
             const clipId = String(args[0] ?? "");
             const takeId = args[1] == null ? "" : String(args[1]);

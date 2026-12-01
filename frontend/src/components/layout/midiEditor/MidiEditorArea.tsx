@@ -192,6 +192,9 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                 // 调试出口：**内核时钟**（不是 React 的镜像值）。
                 scroller.dataset.midiPxPerSec = String(frame.pxPerSec);
                 scroller.dataset.midiRowHeight = String(frame.rowHeightPx);
+                scroller.dataset.midiScrollLeft = String(frame.scrollLeftPx);
+                scroller.dataset.midiScrollTop = String(frame.scrollTopPx);
+                scroller.dataset.midiTopPitch = String(frame.topPitch);
             }
             const hTrack = viewportApi.hScrollbarTrackRef.current;
             const vTrack = viewportApi.vScrollbarTrackRef.current;

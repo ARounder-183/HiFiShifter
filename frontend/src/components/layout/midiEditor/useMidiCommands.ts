@@ -75,6 +75,7 @@ import { latchSnap, type MidiSnapLatch } from "./midiSnapLatch";
 import { stretchNotes, type MidiTimeStretchAnchor } from "./midiTimeStretch";
 import type { MidiEditCommand } from "./midiMenuModel";
 import type { MidiLaneMenuContext } from "./midiLaneContextMenu";
+import { isMidiLaneCommand } from "./midiLaneCommands";
 import type { MidiEditorViewportApi } from "./useMidiViewportState";
 import type { MidiViewport } from "./midiViewport";
 
@@ -759,7 +760,14 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
     const runLaneCommand = React.useCallback(
         (command: MidiEditCommand, payload?: string | number): boolean => {
             const context = laneMenuRef.current;
-            if (!context) return true;
+            /*
+             * 没有 lane 上下文，或者这根本不是 lane 命令 ⇒ 交回主开关处理。
+             *
+             * 此前这里只看上下文并返回 true（"已处理"），于是 lane 菜单关着时
+             * 所有菜单命令（角色 / 复制 / 量化 / 删除…）都被这一层吞掉 —— 菜单
+             * 看起来能点，实际什么也没发生。true 只属于"确实是 lane 命令并已处理"。
+             */
+            if (!context || !isMidiLaneCommand(command)) return false;
             const base = baseNotes();
             switch (command) {
                 case "laneSetVelocity": {

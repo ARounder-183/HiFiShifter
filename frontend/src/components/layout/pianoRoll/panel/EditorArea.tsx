@@ -215,6 +215,7 @@ export function EditorArea({ m }: Props) {
                 </Box>
                 <div
                     ref={axisWrapRef}
+                    data-hs-param-axis
                     className="bg-qt-window border-r border-qt-border relative"
                     // 支持切换展示单位的参数（音量 / 动态）整列可点：光标给
                     // pointer 作为"这里可点"的提示，否则该交互完全不可发现。
@@ -265,6 +266,7 @@ export function EditorArea({ m }: Props) {
                               };
                               return (
                                   <div
+                                      data-hs-param-readout="axis"
                                       className={`absolute z-20 ${READOUT_OVERLAY_CLASS}`}
                                       style={{
                                           // 位移走合成层 transform：`left/top` 上的小数坐标会让
@@ -529,6 +531,7 @@ export function EditorArea({ m }: Props) {
                                         const depthUnitKey = depthUnitLabelKey(editParam);
                                         return (
                                             <div
+                                                data-hs-param-readout="pointer"
                                                 className={`absolute z-20 ${READOUT_OVERLAY_CLASS}`}
                                                 style={{
                                                     // 位移走合成层 transform：`clientX/Y` 在 HiDPI 屏上
