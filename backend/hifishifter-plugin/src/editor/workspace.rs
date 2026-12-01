@@ -3631,9 +3631,12 @@ mod tests {
             }],
         });
         document.decorate_host_media_locked(&mut payload, "");
+        // 【为什么是 midi_ready 而不是 ready】两者都不是占位，但 `ready` 的读者会去
+        // 要一份波形，而 MIDI item 在宿主里没有可授权的音频源（见
+        // `midi_clips_report_midi_ready_not_audio_ready`）。
         assert_eq!(
-            payload["clips"][0]["host_media"], "ready",
-            "MIDI 内容没有音频可等，不得被标成占位"
+            payload["clips"][0]["host_media"], "midi_ready",
+            "MIDI 内容没有音频可等，不得被标成占位，也不得冒充音频就绪"
         );
         assert!(payload["clips"][0].get("wait_seconds").is_none());
     }
