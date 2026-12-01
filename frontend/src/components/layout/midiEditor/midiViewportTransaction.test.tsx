@@ -98,6 +98,30 @@ async function settle(): Promise<void> {
     });
 }
 
+/**
+ * 手动泵帧：把 `requestAnimationFrame` 换成一个**只在测试要求时**才跑的队列。
+ *
+ * 【为什么必须这样】"同一帧内 12 次缩放只产生 1 次内核写入"有两条断言：
+ * 帧**之前**是 0 次、帧**之后**是 1 次。前一条依赖"帧还没到"，而 jsdom 的
+ * rAF 是定时器，`await act(...)` 内部的让出足以让它提前触发 —— 于是这条
+ * 门禁偶发失败，测的是调度运气而不是产品。接管 rAF 之后，"帧还没到"变成
+ * 一个可以断言的事实。
+ */
+function installFramePump(): { pump(): void } {
+    const queue: FrameRequestCallback[] = [];
+    vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation((callback) => {
+        queue.push(callback);
+        return queue.length;
+    });
+    vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation(() => undefined);
+    return {
+        pump() {
+            const pending = queue.splice(0);
+            for (const callback of pending) callback(performance.now());
+        },
+    };
+}
+
 describe("MIDI 视口事务", () => {
     it("同一帧内 12 次缩放只产生 1 次内核写入", async () => {
         const viewport = await mount();
@@ -108,12 +132,17 @@ describe("MIDI 视口事务", () => {
             return original(target);
         };
 
+        const frames = installFramePump();
+
         await act(async () => {
             for (let index = 0; index < 12; index += 1) viewport.zoomBy(1.02);
         });
         // 还没到下一帧：一次都不该写。
         expect(commits).toHaveLength(0);
-        await settle();
+        // 一帧：12 次意图合成 1 次写入。
+        await act(async () => {
+            frames.pump();
+        });
         expect(commits).toHaveLength(1);
         expect(commits[0]?.reason).toBe("zoom");
     });
