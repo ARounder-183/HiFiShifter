@@ -14,12 +14,27 @@
  * 放在这里就能用纯函数钉住，而不是靠"读源码里有没有某个字符串"。
  */
 
-import type { MidiNote } from "../../../features/midiEditor/types";
+import type { MidiEditOp, MidiNote } from "../../../features/midiEditor/types";
+import type { MidiNoteHandle } from "./midiNoteIdentity";
 
 /** 已提交未确认的一笔编辑。 */
 export interface MidiPendingEditLike {
     readonly before: readonly MidiNote[];
     readonly after: readonly MidiNote[];
+}
+
+/**
+ * 一笔待确认的编辑（乐观层）。
+ *
+ * `ops` 与 `after` 是同一件事的两种表示：前者用来重放（冲突重基），后者用来画。
+ * `baseHash` 是这笔编辑**基于**哪一份内容 —— 重读时据此判断它是否还成立。
+ */
+export interface MidiPendingEdit extends MidiPendingEditLike {
+    readonly after: MidiNote[];
+    readonly ops: readonly MidiEditOp[];
+    readonly keepKeys: ReadonlySet<MidiNoteHandle>;
+    /** 这笔编辑基于哪一份内容哈希（重读时据此判断 pending 是否还成立）。 */
+    readonly baseHash: string;
 }
 
 /**
