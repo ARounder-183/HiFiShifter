@@ -81,6 +81,102 @@ function midiSource(name: string): string {
     return readFileSync(join(MIDI_DIR, name), "utf8");
 }
 
+describe("MIDI 交互保真（读数 / 播放头 / 吸附 / lane）", () => {
+    it("G1 读数层零 useState", () => {
+        expect(midiSource("useMidiReadout.ts")).not.toContain("React.useState");
+    });
+
+    it("G2 读数层只写 transform，不写 left/top", () => {
+        const readout = midiSource("useMidiReadout.ts");
+        expect(readout).not.toContain(".style.left");
+        expect(readout).not.toContain(".style.top");
+        expect(readout).toContain("pointerOverlayStyle");
+    });
+
+    it("G3 琴键悬停 effect 不再依赖随指针变化的标识", () => {
+        const keys = midiSource("MidiEditorKeys.tsx");
+        expect(keys).not.toContain("readout.axis");
+        expect(keys).toContain("readout.showAxis");
+    });
+
+    it("G4 播放头不再 stroke", () => {
+        const overlay = midiSource("MidiPlayheadOverlay.tsx");
+        expect(overlay).not.toContain("ctx.stroke(");
+        expect(overlay).toContain("fillRect");
+    });
+
+    it("G5 播放头几何来自共享函数", () => {
+        const overlay = midiSource("MidiPlayheadOverlay.tsx");
+        expect(overlay).toContain("playheadLineLeftViewportPx");
+        expect(overlay).toContain("wholeDevicePxLength");
+    });
+
+    it("G6 播放头叠加层必须有 ResizeObserver", () => {
+        expect(midiSource("MidiPlayheadOverlay.tsx")).toContain("ResizeObserver");
+    });
+
+    it("G7 不再有常驻的冲突提示；写回声与延后重读都在", () => {
+        const model = midiSource("useMidiEditorModel.ts");
+        expect(model).not.toContain("midi_conflict_reloaded");
+        expect(model).toContain("writeEchoRef");
+        expect(model).toContain("deferredRefreshRef");
+        expect(model).toContain("midi_notice_resynced");
+    });
+
+    it("G8 lane 高度只来自设置，不再有模块常量", () => {
+        for (const name of midiProductFiles()) {
+            expect(midiSource(name), name).not.toContain("MIDI_LANE_HEIGHT_PX");
+        }
+        expect(midiSource("MidiEditorArea.tsx")).toContain("model.laneHeightPx");
+    });
+
+    it("G9 lane 内边距字面量只在 midiLaneGeometry", () => {
+        for (const name of [
+            "MidiVelocityLane.tsx",
+            "midiExpressionLayout.ts",
+            "useMidiEditorModel.ts",
+        ]) {
+            const text = midiSource(name);
+            expect(text, name).not.toContain("LANE_PADDING_PX = 6");
+            expect(text, name).not.toContain("laneHeight - 12");
+        }
+        expect(midiSource("midiLaneGeometry.ts")).toContain("MIDI_LANE_PADDING_PX");
+    });
+
+    it("G10 隐藏 lane 不再追加状态词", () => {
+        for (const name of midiProductFiles()) {
+            expect(midiSource(name), name).not.toContain("midi_lane_tooltip_hidden");
+        }
+    });
+
+    it("G11 设置按钮在命令位、带 caret", () => {
+        const toolbar = midiSource("MidiEditorToolbar.tsx");
+        const settings = toolbar.indexOf('data-toolbar-control="midiSettings"');
+        const channel = toolbar.indexOf('data-toolbar-control="midiChannelFilter"');
+        expect(settings).toBeGreaterThan(channel);
+        const block = toolbar.slice(Math.max(0, settings - 300), settings + 400);
+        expect(block).toContain("menuCaret");
+    });
+
+    it("G12 吸附判定必须经 latch", () => {
+        const model = midiSource("useMidiEditorModel.ts");
+        expect(model).toContain("latchSnap");
+        expect(model).toContain("liveEndLatch");
+    });
+
+    it("G13 音符悬停读数复用 hitNote", () => {
+        const model = midiSource("useMidiEditorModel.ts");
+        expect(model).toContain("midiNoteHoverLines");
+        expect(model).toContain("showNoteHoverAt");
+    });
+
+    it("G14 新颜色 token 在配色表里声明", () => {
+        const colors = midiSource("midiEditorColors.ts");
+        expect(colors).toContain("snapGuideLocked");
+        expect(colors).toContain("scaleRowBand");
+    });
+});
+
 describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
     it("★ 卷帘的四个度量都来自共享模块", () => {
         const area = midiSource("MidiEditorArea.tsx");

@@ -135,6 +135,7 @@ function makeData(readSelected: () => ReadonlySet<number>) {
         consumeWindow: null,
         readMarquee: () => null,
         readSnapGuide: () => null,
+        scaleNotes: [],
         channelColor: () => "#888",
     };
 }

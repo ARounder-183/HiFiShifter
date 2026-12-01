@@ -56,6 +56,7 @@ export function MidiEditorKeys({
     onCenterPitch,
     onWheel,
     readout,
+    label,
 }: {
     isDark: boolean;
     /** 用户选择的字体族（与参数编辑器同一个来源，见 shared/canvasText）。 */
@@ -74,8 +75,12 @@ export function MidiEditorKeys({
     onWheel?: (event: WheelEvent) => void;
     /** 读数层：指针在琴键上移动时给出该行的**音名**（「弹出展示参数」开关内）。 */
     readout?: MidiReadoutApi;
+    /** 无障碍标签（含键盘操作说明）。 */
+    label?: string;
 }) {
     const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
+    /** 键盘试听的焦点音高（↑/↓ 移动、Enter 发声；见 C9）。 */
+    const focusedPitchRef = React.useRef(60);
     const colors = React.useMemo(() => resolvePianoRollColors(isDark), [isDark]);
 
     const paint = React.useCallback(() => {
@@ -261,7 +266,9 @@ export function MidiEditorKeys({
             return Math.max(0, Math.min(127, Math.floor(pitchAtY(view, clientY - rect.top))));
         };
         const onMove = (event: PointerEvent) => {
-            readout.showAxis(canvas, event.clientY, midiToLabel(pitchUnder(event.clientY)));
+            const pitch = pitchUnder(event.clientY);
+            focusedPitchRef.current = pitch;
+            readout.showAxis(canvas, event.clientY, midiToLabel(pitch));
         };
         const onLeave = () => readout.hideAxis();
         canvas.addEventListener("pointermove", onMove);
@@ -273,13 +280,59 @@ export function MidiEditorKeys({
         };
     }, [readout, readViewport]);
 
+    /*
+     * 键盘可达（C9）：琴键列此前只能用鼠标点。`↑/↓` 移动试听焦点、`Enter` 发声，
+     * 读数气泡同步显示当前音名。焦点音高单独记在 ref 里 —— 它不该触发重渲染，
+     * 也不该在鼠标移开后丢失。
+     */
+    React.useEffect(() => {
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const announce = () => {
+            const pitch = focusedPitchRef.current;
+            const rect = canvas.getBoundingClientRect();
+            const view: MidiViewport = {
+                ...readViewport(),
+                viewportHeightPx: Math.max(1, Math.round(rect.height)),
+            };
+            const y = rect.top + yOfPitch(view, pitch) + Math.max(1, view.rowHeightPx) / 2;
+            readout?.showAxis(canvas, y, midiToLabel(pitch));
+        };
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+                const delta = event.key === "ArrowUp" ? 1 : -1;
+                focusedPitchRef.current = Math.max(
+                    0,
+                    Math.min(127, focusedPitchRef.current + delta),
+                );
+                pianoKeySound.play(focusedPitchRef.current, 0.25);
+                announce();
+                event.preventDefault();
+                return;
+            }
+            if (event.key === "Enter" || event.key === " ") {
+                pianoKeySound.play(focusedPitchRef.current, 0.25);
+                announce();
+                event.preventDefault();
+            }
+        };
+        const onBlur = () => readout?.hideAxis();
+        canvas.addEventListener("keydown", onKeyDown);
+        canvas.addEventListener("blur", onBlur);
+        return () => {
+            canvas.removeEventListener("keydown", onKeyDown);
+            canvas.removeEventListener("blur", onBlur);
+        };
+    }, [readout, readViewport]);
+
     return (
         <canvas
             ref={canvasRef}
             data-hs-midi-keys
-            className="absolute inset-0 h-full w-full"
+            tabIndex={0}
+            className="absolute inset-0 h-full w-full outline-none"
             style={{ width: AXIS_W, height: "100%" }}
-            aria-hidden
+            aria-label={label}
         />
     );
 }

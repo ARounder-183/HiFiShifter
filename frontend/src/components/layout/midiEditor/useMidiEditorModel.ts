@@ -41,6 +41,7 @@ import {
     fetchTimeline,
     seekPlayhead,
     setPlayheadSec,
+    setScaleHighlightMode,
 } from "../../../features/session/sessionSlice";
 import type { ClipInfo, GridSize } from "../../../features/session/sessionTypes";
 import {
@@ -99,6 +100,8 @@ import {
 import { midiToLabel } from "../pianoRoll/utils";
 import { useMidiViewportState } from "./useMidiViewportState";
 import { useMidiReadout } from "./useMidiReadout";
+import { midiNoteHoverLines } from "./midiNoteHover";
+import { latchSnap, liveEndLatch, type MidiSnapGuide, type MidiSnapLatch } from "./midiSnapLatch";
 import { resolveMidiEditorColors } from "./midiEditorColors";
 import { classifyMidiFailure, describeMidiFailure } from "../../../features/midiEditor/failure";
 import {
@@ -138,9 +141,14 @@ import {
     type MidiExpressionSource,
 } from "./midiExpressionEdit";
 import { expressionLaneValueAtY, hitExpressionPoint } from "./midiExpressionLayout";
+import { velocityValueAtY } from "./midiLaneGeometry";
+import { planVelocityRamp } from "./midiVelocityRamp";
 import { midiCursorFor, type MidiCursor } from "./midiCursor";
 import { useMidiCommands } from "./useMidiCommands";
+import { MIDI_LANE_HEIGHT } from "../../../features/midiEditor/settings";
 import { buildTempoMapFromTake, sourceToProject, takeBeatsPerBar } from "./midiTimeMapping";
+import { effectiveScaleAtSec } from "../../../utils/tempoMap";
+import { resolveScaleNotes, snapToScale, type ScaleLike } from "../../../utils/musicalScales";
 import type { MidiWheelBindings } from "./midiWheelMatrix";
 import { maxScrollTopPx, pitchAtY, xToSec, type MidiViewport } from "./midiViewport";
 import {
@@ -258,6 +266,7 @@ type GestureKind =
     | "erase"
     | "marquee"
     | "velocity"
+    | "velocity-ramp"
     | "pan"
     | "menu";
 
@@ -295,6 +304,8 @@ interface GestureState {
     readonly anchorPoint: MidiContentPoint;
     /** 按下前的选区（框选模式用）。 */
     readonly originSelection: ReadonlySet<MidiNoteHandle>;
+    /** 按下那一刻冻结的吸附判定（起点锁死、终点实时）。 */
+    readonly startLatch: MidiSnapLatch;
     /** 手势开始时的音符表（confirmed / pending 视图）。 */
     readonly base: readonly MidiNote[];
     readonly indices: readonly number[];
@@ -335,6 +346,7 @@ export interface MidiEditorDialogs {
     readonly inspector: boolean;
     readonly velocityFixed: boolean;
     readonly humanize: boolean;
+    readonly timeStretch: boolean;
 }
 
 const EMPTY_DIALOGS: MidiEditorDialogs = {
@@ -348,6 +360,7 @@ const EMPTY_DIALOGS: MidiEditorDialogs = {
     inspector: false,
     velocityFixed: false,
     humanize: false,
+    timeStretch: false,
 };
 
 /** 会话阶段（只影响工具条状态片，不遮挡画布）。 */
@@ -380,6 +393,8 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const secondaryTimeUnit = useAppSelector((state) => state.session.secondaryTimeUnit);
     const rulerLabelSpacingPx = useAppSelector((state) => state.session.rulerLabelSpacingPx);
     const tempoMap = useAppSelector((state) => state.session.tempoMap);
+    const scaleHighlightMode = useAppSelector((state) => state.session.scaleHighlightMode);
+    const project = useAppSelector((state) => state.session.project);
     const isPlaying = useAppSelector((state) => state.session.runtime.isPlaying);
     /*
      * 自动滚屏读的是**全局**视图行为（session.autoScrollEnabled / autoScrollMode）。
@@ -540,7 +555,11 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
      * 每秒 120 次全树协调。REAPER 也是松手才更新"已选 N"。
      */
     const previewSelectionRef = React.useRef<ReadonlySet<number> | null>(null);
-    const snapGuideRef = React.useRef<number | null>(null);
+    const snapGuideRef = React.useRef<MidiSnapGuide | null>(null);
+    /** 最近一次悬停指针的客户端坐标（滚动 / 缩放后用它重算读数）。 */
+    const lastHoverRef = React.useRef<{ clientX: number; clientY: number } | null>(null);
+    /** 音阶吸附的**最新**实现（每渲染更新；手势里按 ref 读，避免闭包过期）。 */
+    const snapPitchRef = React.useRef<(pitch: number) => number>((pitch) => pitch);
     const gestureRef = React.useRef<GestureState | null>(null);
     const gestureEndRef = React.useRef<((reason?: GestureEndReason) => void) | null>(null);
     const lastTimelineRefreshRef = React.useRef(0);
@@ -556,6 +575,26 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
      * 把新内容盖回去 —— 用户看到"撤销了，音符又回来了"。
      */
     const writeSeqRef = React.useRef(createWriteSequence());
+    /**
+     * **写回声哈希表**：我们自己刚写出去的内容哈希。
+     *
+     * 【为什么必须有】写成功之后，宿主读回的哈希**必然**不等于这笔编辑的
+     * `baseHash`。若重读只比较 baseHash，就会把我们自己的写判成"别处修改"，
+     * 弹出"片段已被其他窗口修改" —— 用户报告的"画到片段外一定报错"。
+     */
+    const writeEchoRef = React.useRef<Set<string>>(new Set());
+    /** 是否有一次写请求在途（期间的重读必须延后，避免写读重叠）。 */
+    const inFlightRef = React.useRef(false);
+    const deferredRefreshRef = React.useRef(false);
+    const rememberEcho = React.useCallback((hash: string | null | undefined) => {
+        if (!hash) return;
+        const set = writeEchoRef.current;
+        set.add(hash);
+        if (set.size > 8) {
+            const oldest = set.values().next().value;
+            if (oldest != null) set.delete(oldest);
+        }
+    }, []);
     const longPressTimerRef = React.useRef<number | null>(null);
 
     const repaint = React.useCallback(() => {
@@ -629,6 +668,20 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     );
 
     /**
+     * **画布长度**（不是 take 的内容长度）。
+     *
+     * 【为什么必须分开】`length_sec` 决定"播到哪里"，不决定"能画到哪里"。音符
+     * 可以落在片段之外 —— 这与 REAPER 的 MIDI item 一致。画布按内容长度 + 一小节
+     * 余量展开，用户才不会"画到边上就看不见"。见方案 §5.5。
+     */
+    const contentLengthSec = React.useMemo(() => {
+        const barSec = (60 / Math.max(1, editorBpm)) * Math.max(1, editorBeatsPerBar);
+        const visible = pending?.after ?? notes;
+        const maxEnd = visible.reduce((max, note) => Math.max(max, note.endSec), 0);
+        return Math.max(lengthSec, maxEnd) + barSec;
+    }, [editorBpm, editorBeatsPerBar, lengthSec, notes, pending]);
+
+    /**
      * MIDI 自己的网格 / 吸附划分。
      *
      * 【为什么读 midiSettings 而不是 session.grid】时间轴的网格服务于 clip 边界，
@@ -654,10 +707,37 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         [editorBpm, midiSettings.noteLength],
     );
 
+    /** 工程音阶（与参数编辑器**同一份**状态：自定义音阶优先，否则基础音阶）。 */
+    const projectScale = React.useMemo<ScaleLike | undefined>(
+        () =>
+            project.useCustomScale && project.customScale
+                ? project.customScale.notes
+                : project.baseScale,
+        [project],
+    );
+    /** 当前要画的音级集合（空 = 不高亮）。 */
+    const scaleNotes = React.useMemo<readonly number[]>(() => {
+        if (scaleHighlightMode !== "always") return [];
+        const scale = effectiveScaleAtSec(editorTempoMap, 0, projectScale);
+        return scale ? resolveScaleNotes(scale) : [];
+    }, [editorTempoMap, projectScale, scaleHighlightMode]);
+    /** 音阶吸附：±1 半音内才修正（大跳不吸，避免"画到别的八度"）。 */
+    const snapPitchToScale = React.useCallback(
+        (pitch: number): number => {
+            if (!midiSettings.scaleSnap) return pitch;
+            const scale = effectiveScaleAtSec(editorTempoMap, 0, projectScale);
+            if (!scale) return pitch;
+            const candidate = snapToScale(pitch, scale);
+            return Math.abs(candidate - pitch) <= 1 ? candidate : pitch;
+        },
+        [editorTempoMap, midiSettings.scaleSnap, projectScale],
+    );
+    snapPitchRef.current = snapPitchToScale;
+
     const cachedSession = React.useMemo(() => readMidiSession(bindingKey), [bindingKey]);
 
     const viewportApi = useMidiViewportState({
-        lengthSec,
+        lengthSec: contentLengthSec,
         primaryUnit: primaryTimeUnit,
         secondaryUnit: secondaryTimeUnit,
         bpm: editorBpm,
@@ -940,6 +1020,14 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
      */
     const refreshTake = React.useCallback(
         async (options: { silent?: boolean; centerOnFirstOpen?: boolean } = {}) => {
+            /*
+             * 【在途写期间不读】读与写重叠时，"读到的"可能是写之前的内容，
+             * 随后又被写回包覆盖 —— 那是纯竞态。延后到写结束（finally 里再跑）。
+             */
+            if (inFlightRef.current) {
+                deferredRefreshRef.current = true;
+                return;
+            }
             if (!clipId || !isMidiClip) {
                 snapshotRef.current = null;
                 commitConfirmed([], null);
@@ -967,13 +1055,21 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 }
                 const normalized = normalizeMidiTakeSnapshot(result.snapshot);
                 const inFlight = pendingRef.current;
-                const keepPending =
+                const echo = writeEchoRef.current.has(normalized.contentHash);
+                const baseMatches =
                     inFlight != null && inFlight.baseHash === normalized.contentHash;
-                if (inFlight && !keepPending) {
-                    // 内容已在别处改变：这笔 pending 基于旧内容，丢弃并提示。
+                const keepPending = inFlight != null && baseMatches && !echo;
+                if (echo) {
+                    // 读回来的正好是我们刚写的那一份：静默采纳，不提示。
+                    setPendingEdit(null);
+                } else if (inFlight && !baseMatches) {
+                    /*
+                     * 真冲突（用户确实在 REAPER 里同时改了）：丢掉这笔 pending，
+                     * 只给一条 2.4s 的 notice —— 不再有常驻错误片。
+                     */
                     writeSeqRef.current.invalidate();
                     setPendingEdit(null);
-                    showError(t("midi_conflict_reloaded"));
+                    showNotice(t("midi_notice_resynced"));
                 }
                 applySnapshot(normalized, { keepSelection: hadSnapshot, keepPending });
                 if (!hadSnapshot && options.centerOnFirstOpen) {
@@ -1007,6 +1103,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             reportFailure,
             setPendingEdit,
             showError,
+            showNotice,
             t,
             takeId,
         ],
@@ -1082,10 +1179,27 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             const before = pendingRef.current?.after ?? notesRef.current;
             const after = applyMidiOpsLocally(before, ops);
             if (!after) return null;
+            /*
+             * 【越界是正常状态】take 的 `length_sec` 是内容长度，不是画布边界。
+             * 音符落到它之外时补一条 `set_length`，把片段长度收口到最大结束时间
+             * （向上取整到 1ms，避免浮点尾巴让片段越来越长）。
+             */
+            const maxEnd = after.reduce((max, note) => Math.max(max, note.endSec), 0);
+            const hasLengthOp = ops.some((op) => op.type === "set_length");
+            const finalOps =
+                !hasLengthOp && maxEnd > current.data.lengthSec + 1e-6
+                    ? [
+                          ...ops,
+                          {
+                              type: "set_length" as const,
+                              lengthSec: Math.ceil(maxEnd * 1000) / 1000,
+                          },
+                      ]
+                    : ops;
             const edit: MidiPendingEdit = {
                 before,
                 after,
-                ops,
+                ops: finalOps,
                 keepKeys: keepKeys ?? new Set<MidiNoteHandle>(),
                 baseHash: current.contentHash,
             };
@@ -1097,10 +1211,22 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         [setPendingEdit, showError],
     );
 
-    /** 发出 IPC 并按序号采纳回包。 */
+    /**
+     * 发出 IPC 并按序号采纳回包。
+     *
+     * # 一次提交只有一个终态来源：**宿主读回**
+     *
+     * 插件在写完之后立刻回读，回包里带 `data` + `contentHash`（见
+     * `client.rs` 的 `edit_midi_take`）；独立 App 同样回读快照。前端因此拿到的
+     * 永远是"宿主认可的事实"，哈希不可能漂移。
+     *
+     * 真冲突（用户在 REAPER 里同时改了）先**静默重基**一次：把这笔 ops 应用到
+     * 新内容上再提交；重基失败才丢弃，并只给一条 2.4s notice。
+     */
     const flushCommit = React.useCallback(
-        async (token: CommitToken) => {
+        async (token: CommitToken, attempt = 0): Promise<boolean> => {
             const { snapshot: current, edit } = token;
+            inFlightRef.current = true;
             try {
                 const result = await paramsApi.editMidiTake(current.clipId, takeId || null, {
                     expectedHash: current.contentHash,
@@ -1109,41 +1235,66 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 // 【过期回包整体丢弃】撤销 / 重做 / 换绑定都会推进 writeSeq。
                 if (!writeSeqRef.current.isCurrent(token.writeSeq)) return false;
                 if (result && result.ok === false) {
-                    /*
-                     * 【冲突是**可恢复**状态，不是命令失败】
-                     *
-                     * 后端（插件与独立 App）把"内容已在别处改过"回成
-                     * `{ok:false, error, snapshot}`，其中 snapshot 与 `get_midi_take`
-                     * 同形。这里直接 applySnapshot，省掉一次往返，也保证"重新载入"之后
-                     * 用户看到的就是 CAS 判定的那一份内容。
-                     *
-                     * 旧实现只能看到一句 `BackendInvokeError: Backend invoke failed:
-                     * plugin:edit_midi_take` —— 既说不出发生了什么，也没有下一步。
-                     */
-                    setPendingEdit(null);
-                    showError(t("midi_conflict_reloaded"));
-                    const fresh = result.snapshot;
-                    if (fresh) {
-                        applySnapshot(normalizeMidiTakeSnapshot(fresh), {
-                            keepKeys: new Set<MidiNoteHandle>(),
-                        });
-                        refreshTimeline();
-                    } else {
+                    const fresh = result.snapshot
+                        ? normalizeMidiTakeSnapshot(result.snapshot)
+                        : null;
+                    if (!fresh) {
+                        setPendingEdit(null);
                         await refreshTake({ silent: true });
+                        return false;
                     }
+                    /*
+                     * 【静默重基】把用户这笔编辑重新应用到宿主刚读回的内容上。
+                     * 只有下标越界 / 音符已不存在时才会失败 —— 那时才丢弃。
+                     */
+                    const rebased =
+                        attempt < 1 ? applyMidiOpsLocally(fresh.data.notes, edit.ops) : null;
+                    if (rebased) {
+                        const retry: MidiPendingEdit = {
+                            before: fresh.data.notes,
+                            after: rebased,
+                            ops: edit.ops,
+                            keepKeys: edit.keepKeys,
+                            baseHash: fresh.contentHash,
+                        };
+                        applySnapshot(fresh, { keepSelection: true });
+                        setPendingEdit(retry);
+                        return flushCommit(
+                            {
+                                snapshot: fresh,
+                                edit: retry,
+                                writeSeq: writeSeqRef.current.begin(),
+                            },
+                            attempt + 1,
+                        );
+                    }
+                    setPendingEdit(null);
+                    applySnapshot(fresh, { keepKeys: new Set<MidiNoteHandle>() });
+                    showNotice(t("midi_notice_resynced"));
+                    refreshTimeline();
                     return false;
                 }
-                if (result?.data) {
-                    applySnapshot(
-                        normalizeMidiTakeSnapshot({
-                            ...current,
-                            data: result.data,
-                            contentHash: result.contentHash ?? current.contentHash,
-                        }),
-                        { keepKeys: edit.keepKeys },
-                    );
+                if (result?.snapshot) {
+                    const normalized = normalizeMidiTakeSnapshot(result.snapshot);
+                    rememberEcho(normalized.contentHash);
+                    applySnapshot(normalized, { keepKeys: edit.keepKeys });
+                } else if (result?.data) {
+                    const normalized = normalizeMidiTakeSnapshot({
+                        ...current,
+                        data: result.data,
+                        contentHash: result.contentHash ?? current.contentHash,
+                        expressionRoundTrip:
+                            result.expressionRoundTrip ?? current.expressionRoundTrip,
+                    });
+                    rememberEcho(normalized.contentHash);
+                    applySnapshot(normalized, { keepKeys: edit.keepKeys });
                 } else {
-                    await refreshTake({ silent: true });
+                    /*
+                     * 回包没有内容（旧后端 / 异常路径）：**不要在这里直接 await
+                     * refreshTake** —— 那会在写仍"在途"时重读。标记延后，由
+                     * finally 在写结束之后执行。
+                     */
+                    deferredRefreshRef.current = true;
                 }
                 refreshTimeline();
                 return true;
@@ -1151,19 +1302,25 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 if (!writeSeqRef.current.isCurrent(token.writeSeq)) return false;
                 setPendingEdit(null);
                 reportFailure(cause);
-                await refreshTake({ silent: true });
+                deferredRefreshRef.current = true;
                 return false;
             } finally {
+                inFlightRef.current = false;
                 if (writeSeqRef.current.isCurrent(token.writeSeq)) setBusy(false);
+                if (deferredRefreshRef.current) {
+                    deferredRefreshRef.current = false;
+                    void refreshTake({ silent: true });
+                }
             }
         },
         [
             applySnapshot,
             refreshTake,
             refreshTimeline,
+            rememberEcho,
             reportFailure,
             setPendingEdit,
-            showError,
+            showNotice,
             t,
             takeId,
         ],
@@ -1182,6 +1339,68 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     /** 当前可编辑的音符表：pending 的“改完之后”优先（手势要接在它后面）。 */
     const baseNotes = React.useCallback(() => pendingRef.current?.after ?? notesRef.current, []);
     const liveNotes = React.useCallback(() => draftRef.current ?? baseNotes(), [baseNotes]);
+
+    /**
+     * 悬停读数（音符 / 力度柱 / 控制器点共用）。
+     *
+     * 【为什么复用 `hitNote`】命中容差与光标必须**同一份**：光标说"可以拖边缘"而
+     * 读数指向另一枚音符，是比没有读数更糟的状态。这里只读，不改选区、不试听。
+     */
+    const showNoteHoverAt = React.useCallback(
+        (clientX: number, clientY: number) => {
+            lastHoverRef.current = { clientX, clientY };
+            const rect = viewportApi.scrollerRef.current?.getBoundingClientRect();
+            if (!rect) return;
+            const view = readViewport();
+            const x = clientX - rect.left;
+            const y = clientY - rect.top;
+            if (x < 0 || y < 0 || x > view.viewportWidthPx || y > view.viewportHeightPx) {
+                readout.hideHover();
+                return;
+            }
+            const base = liveNotes();
+            const hit = hitNote({ notes: base, v: view, xPx: x, yPx: y, edgeBandPx: 5 });
+            const note = hit ? base[hit.index] : undefined;
+            if (!note) {
+                readout.hideHover();
+                return;
+            }
+            const lines = midiNoteHoverLines({
+                note,
+                formatPosition: readoutPosition,
+                formatDuration: readoutDuration,
+                t,
+                tVars,
+                beyondClip: note.endSec > lengthSec + 1e-6 || note.startSec < -1e-6,
+            });
+            readout.showHover({ clientX, clientY }, [lines.line1, lines.line2]);
+        },
+        [
+            lengthSec,
+            liveNotes,
+            readout,
+            readoutDuration,
+            readoutPosition,
+            readViewport,
+            t,
+            tVars,
+            viewportApi.scrollerRef,
+        ],
+    );
+
+    /*
+     * 滚动 / 缩放时指针没动、内容动了：用**最后指针位置**重算一次悬停读数。
+     * 与参数编辑器"格式化变化后立即重算"同一条。
+     */
+    React.useEffect(
+        () =>
+            subscribePaint(() => {
+                if (gestureRef.current) return;
+                const last = lastHoverRef.current;
+                if (last) showNoteHoverAt(last.clientX, last.clientY);
+            }),
+        [showNoteHoverAt, subscribePaint],
+    );
 
     /**
      * **画布 / 力度 lane / 检查器唯一允许读的音符表**。
@@ -1241,6 +1460,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
      * 的乐观层）。若这里用 `notes`（confirmed），下标就会与画布上的音符表错位一格。
      */
     const displayNotes = React.useMemo(() => pending?.after ?? notes, [notes, pending]);
+
     const selectedIndexSet = React.useMemo(
         () => new Set(indicesOfHandles(displayNotes, selection)),
         [displayNotes, selection],
@@ -1321,8 +1541,10 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         gridSec,
         noteLengthSec,
         lengthSec,
+        editorBpm,
         snapEnabled,
         showGhosts,
+        snapPitch: snapPitchToScale,
         commitOps,
         baseNotes,
         selectedIndices,
@@ -1351,6 +1573,10 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         setLaneVisible,
         toggleChannelFilter,
         createNoteAt,
+        stretchSelection,
+        fitLengthToContent,
+        copySelectionAsSmf,
+        pasteFromSmf,
         toggleAutoScroll,
         applyAutoScrollMode,
         runCommand,
@@ -1368,6 +1594,55 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const preview: MidiPreviewSettings | null = previewDraft ?? snapshot?.data.preview ?? null;
     const lane = midiSettings.lane;
     const laneVisible = midiSettings.laneVisible;
+    const laneHeightPx = midiSettings.laneHeightPx;
+    /** 折叠前的高度（只在内存里；不落盘 —— 它是"刚才多高"，不是偏好）。 */
+    const lastExpandedLaneHeightRef = React.useRef<number>(MIDI_LANE_HEIGHT.default);
+    /**
+     * 提交一次控制器行高度（拖拽松手 / 键盘 / 双击复位共用）。
+     *
+     * 三条语义：
+     * 1. 展开时拖到 `collapseBelow` 以下 ⇒ 折叠，并记住刚才的高度；
+     * 2. 折叠时向上拖 ≥ 8px ⇒ 恢复，高度回到上次记住的值；
+     * 3. 其余情况按钳制后的值写入设置。
+     */
+    const commitLaneHeight = React.useCallback(
+        (px: number) => {
+            const next = Number.isFinite(px) ? Math.round(px) : MIDI_LANE_HEIGHT.default;
+            if (!midiSettings.laneVisible) {
+                if (next < 8) return;
+                patchMidiSettings({
+                    laneVisible: true,
+                    laneHeightPx: Math.max(
+                        MIDI_LANE_HEIGHT.min,
+                        Math.min(MIDI_LANE_HEIGHT.max, lastExpandedLaneHeightRef.current),
+                    ),
+                });
+                return;
+            }
+            if (next < MIDI_LANE_HEIGHT.collapseBelow) {
+                lastExpandedLaneHeightRef.current = Math.max(
+                    MIDI_LANE_HEIGHT.min,
+                    midiSettings.laneHeightPx,
+                );
+                patchMidiSettings({ laneVisible: false });
+                return;
+            }
+            patchMidiSettings({
+                laneVisible: true,
+                laneHeightPx: Math.max(MIDI_LANE_HEIGHT.min, Math.min(MIDI_LANE_HEIGHT.max, next)),
+            });
+        },
+        [midiSettings.laneHeightPx, midiSettings.laneVisible, patchMidiSettings],
+    );
+    const toggleScaleHighlight = React.useCallback(() => {
+        dispatch(setScaleHighlightMode(scaleHighlightMode === "always" ? "off" : "always"));
+    }, [dispatch, scaleHighlightMode]);
+    const resetLaneHeight = React.useCallback(() => {
+        patchMidiSettings({
+            laneVisible: true,
+            laneHeightPx: MIDI_LANE_HEIGHT.default,
+        });
+    }, [patchMidiSettings]);
     const expressionRoundTrip = snapshot?.expressionRoundTrip ?? "full";
     const laneReadonly = lane === "expression" && expressionRoundTrip !== "full";
     const laneReadonlyReason = laneReadonly ? t("midi_lane_roundtrip_partial") : null;
@@ -1519,6 +1794,8 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             marqueeRef.current = null;
             snapGuideRef.current = null;
             readout.hidePointer();
+            // 手势结束：悬停读数重新可用（见 useMidiReadout 的优先级）。
+            readout.setGestureActive(false);
             if (longPressTimerRef.current != null) {
                 window.clearTimeout(longPressTimerRef.current);
                 longPressTimerRef.current = null;
@@ -1563,7 +1840,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 return;
             }
 
-            if (gesture.kind === "velocity") {
+            if (gesture.kind === "velocity" || gesture.kind === "velocity-ramp") {
                 const draft = draftRef.current;
                 if (draft) {
                     const keep = new Set<MidiNoteHandle>();
@@ -1674,8 +1951,8 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             flushCommit,
             insertNotesAt,
             openMenuAt,
-            repaint,
             readout,
+            repaint,
             stopAudition,
             toolDefaultCursor,
         ],
@@ -1729,10 +2006,29 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             lastPointerEventRef.current = event;
             edgeDriverRef.current?.track(event.clientX, event.clientY);
 
+            if (gesture.kind === "velocity-ramp") {
+                const fromValue = velocityValueAtY(gesture.startY, gesture.laneHeight);
+                const toValue = velocityValueAtY(
+                    event.clientY - gesture.laneTop,
+                    gesture.laneHeight,
+                );
+                draftRef.current = planVelocityRamp({
+                    notes: gesture.base,
+                    indices: gesture.indices,
+                    fromSec: xToSec(view, gesture.startX),
+                    toSec: xToSec(view, x),
+                    fromValue,
+                    toValue,
+                });
+                readout.showPointer(event, [
+                    t("midi_velocity_ramp") + " " + fromValue + " → " + toValue,
+                ]);
+                repaint();
+                return;
+            }
+
             if (gesture.kind === "velocity") {
-                const laneY = event.clientY - gesture.laneTop;
-                const usable = Math.max(1, gesture.laneHeight - 12);
-                const value = Math.round(127 * Math.max(0, Math.min(1, 1 - (laneY - 6) / usable)));
+                const value = velocityValueAtY(event.clientY - gesture.laneTop, gesture.laneHeight);
                 draftRef.current = planVelocity({
                     base: gesture.base,
                     indices: gesture.indices,
@@ -1814,39 +2110,34 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             const noSnap = gesture.downMods.altKeyDown ? false : isModifierActive(kbNoSnap, event);
 
             if (gesture.kind === "draw") {
-                const next = createNoteAt(
-                    gesture.anchorPoint.sec,
-                    Math.round(gesture.anchorPoint.pitch),
-                    point.sec,
+                /*
+                 * 【起点锁死、终点实时】起点用按下时冻结的 `startLatch`，终点用
+                 * `liveEndLatch`（只把修饰键换成此刻的值）。拖到一半按 Shift 时
+                 * 起点不会跳，终点立刻自由 —— 这正是用户要的"分开判定"。
+                 */
+                const endLatch = liveEndLatch(
+                    gesture.startLatch,
+                    isModifierActive(kbNoSnap, event),
                 );
-                if (noSnap) {
-                    // 免吸附：起点也不需要吸格。
-                    const raw = planDrawNote({
-                        startSec: gesture.anchorPoint.sec,
-                        endSec: point.sec,
-                        pitch: gesture.anchorPoint.pitch,
-                        gridSec,
-                        lengthSec: noteLengthSec,
-                        velocity: midiSettings.defaultVelocity,
-                        channel: midiSettings.defaultChannel,
-                        snapEnabled: false,
-                    });
-                    draftRef.current = [...gesture.base, raw];
-                    snapGuideRef.current = raw.endSec;
-                    readout.showPointer(event, [
-                        readoutPosition(raw.startSec),
-                        t("midi_readout_length") + " " + readoutDuration(raw.endSec - raw.startSec),
-                    ]);
-                } else {
-                    draftRef.current = [...gesture.base, next];
-                    snapGuideRef.current = next.endSec;
-                    readout.showPointer(event, [
-                        readoutPosition(next.startSec),
-                        t("midi_readout_length") +
-                            " " +
-                            readoutDuration(next.endSec - next.startSec),
-                    ]);
-                }
+                // 终点必须按实时 latch 重算：createNoteAt 的 endLatch 是起点那一份。
+                const drawn = planDrawNote({
+                    anchorSec: gesture.anchorPoint.sec,
+                    anchorLatch: gesture.startLatch,
+                    endSec: point.sec,
+                    endLatch,
+                    pitch: Math.round(gesture.anchorPoint.pitch),
+                    gridSec,
+                    lengthSec: noteLengthSec,
+                    velocity: midiSettings.defaultVelocity,
+                    channel: midiSettings.defaultChannel,
+                    snapPitch: snapPitchRef.current,
+                });
+                draftRef.current = [...gesture.base, drawn];
+                snapGuideRef.current = { startSec: drawn.startSec, endSec: drawn.endSec };
+                readout.showPointer(event, [
+                    readoutPosition(drawn.startSec),
+                    t("midi_readout_length") + " " + readoutDuration(drawn.endSec - drawn.startSec),
+                ]);
                 repaint();
                 return;
             }
@@ -1867,7 +2158,10 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 const copies: MidiNote[] = [];
                 for (const index of gesture.indices) copies.push(plan.notes[index]!);
                 draftRef.current = [...gesture.base, ...copies];
-                snapGuideRef.current = plan.notes[gesture.primaryIndex]?.startSec ?? null;
+                snapGuideRef.current = {
+                    startSec: null,
+                    endSec: plan.notes[gesture.primaryIndex]?.startSec ?? null,
+                };
                 showNoteMoveReadout(event, plan.notes[gesture.primaryIndex], plan.deltaPitch);
                 repaint();
                 return;
@@ -1887,7 +2181,10 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 });
                 if (!plan) return;
                 draftRef.current = plan.notes;
-                snapGuideRef.current = plan.notes[gesture.primaryIndex]?.startSec ?? null;
+                snapGuideRef.current = {
+                    startSec: null,
+                    endSec: plan.notes[gesture.primaryIndex]?.startSec ?? null,
+                };
                 showNoteMoveReadout(event, plan.notes[gesture.primaryIndex], plan.deltaPitch);
                 repaint();
                 return;
@@ -1907,8 +2204,10 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             if (!plan) return;
             draftRef.current = plan.notes;
             const primary = plan.notes[gesture.primaryIndex];
-            snapGuideRef.current =
-                edge === "left" ? (primary?.startSec ?? null) : (primary?.endSec ?? null);
+            snapGuideRef.current = {
+                startSec: edge === "left" ? (primary?.startSec ?? null) : null,
+                endSec: edge === "right" ? (primary?.endSec ?? null) : null,
+            };
             if (primary) {
                 readout.showPointer(event, [
                     readoutPosition(edge === "left" ? primary.startSec : primary.endSec),
@@ -1923,7 +2222,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             applyCursor,
             updateMarqueePreview,
             canvasPoint,
-            createNoteAt,
             gridSec,
             kbFineAdjust,
             kbNoSnap,
@@ -1947,6 +2245,9 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const beginGesture = React.useCallback(
         (state: GestureState, captureTarget: Element | null) => {
             gestureRef.current = state;
+            readout.setGestureActive(true);
+            readout.hideHover();
+            lastHoverRef.current = null;
             let unregisterAbort: (() => void) | null = null;
             const handle = startPointerGesture({
                 pointerId: state.pointerId,
@@ -2022,7 +2323,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             // 草稿、吸附提示线与读数全部冻在画面上。
             unregisterAbort = registerDragAbort(() => handle.end("cancel"));
         },
-        [finishGesture, handleGestureMove],
+        [finishGesture, handleGestureMove, readout],
     );
 
     // ── 画布指针 ────────────────────────────────────────────────────
@@ -2063,6 +2364,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                         downMods: mods,
                         anchorPoint: point,
                         originSelection: selectionRef.current,
+                        startLatch: latchSnap({ gridSec, snapEnabled, noSnapModifier: false }),
                         base,
                         indices: [],
                         primaryIndex: -1,
@@ -2103,6 +2405,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                         downMods: mods,
                         anchorPoint: point,
                         originSelection: selectionRef.current,
+                        startLatch: latchSnap({ gridSec, snapEnabled, noSnapModifier: false }),
                         base,
                         indices: [],
                         primaryIndex: -1,
@@ -2153,6 +2456,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                         downMods: mods,
                         anchorPoint: point,
                         originSelection: selectionRef.current,
+                        startLatch: latchSnap({ gridSec, snapEnabled, noSnapModifier: false }),
                         base,
                         indices: [],
                         primaryIndex: hit ? hit.index : -1,
@@ -2221,6 +2525,11 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                     downMods: mods,
                     anchorPoint: point,
                     originSelection: selectionRef.current,
+                    startLatch: latchSnap({
+                        gridSec,
+                        snapEnabled,
+                        noSnapModifier: isModifierActive(kbNoSnap, native),
+                    }),
                     base,
                     indices,
                     primaryIndex: primaryIndexOf(base, indices),
@@ -2246,7 +2555,12 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 applySelection(new Set(), false);
                 return;
             }
-            const created = createNoteAt(point.sec, point.pitch);
+            const startLatch = latchSnap({
+                gridSec,
+                snapEnabled,
+                noSnapModifier: isModifierActive(kbNoSnap, native),
+            });
+            const created = createNoteAt(point.sec, point.pitch, undefined, startLatch);
             const draft = [...base, created];
             draftRef.current = draft;
             selectAgainst(draft, [draft.length - 1], false);
@@ -2259,6 +2573,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                     downMods: mods,
                     anchorPoint: point,
                     originSelection: selectionRef.current,
+                    startLatch,
                     base,
                     indices: [draft.length - 1],
                     primaryIndex: draft.length - 1,
@@ -2284,7 +2599,10 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             canWrite,
             canvasPoint,
             createNoteAt,
+            gridSec,
             kbCopyDrag,
+            kbNoSnap,
+            snapEnabled,
             kbMultiSelect,
             kbRangeSelect,
             liveNotes,
@@ -2328,8 +2646,14 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 }),
                 event.currentTarget,
             );
+            if (hit) {
+                showNoteHoverAt(event.clientX, event.clientY);
+            } else {
+                lastHoverRef.current = { clientX: event.clientX, clientY: event.clientY };
+                readout.hideHover();
+            }
         },
-        [applyCursor, canWrite, canvasPoint, liveNotes, readViewport],
+        [applyCursor, canWrite, canvasPoint, liveNotes, readout, readViewport, showNoteHoverAt],
     );
 
     /** 指针离开画布：光标回到默认值（不留在 move / ew-resize 上）。 */
@@ -2337,8 +2661,10 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         (event: React.PointerEvent<HTMLCanvasElement>) => {
             if (gestureRef.current) return;
             applyCursor(toolDefaultCursor, event.currentTarget);
+            lastHoverRef.current = null;
+            readout.hideHover();
         },
-        [applyCursor, toolDefaultCursor],
+        [applyCursor, readout, toolDefaultCursor],
     );
 
     /**
@@ -2393,9 +2719,13 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 indices = [...hit.indices];
             }
             draftRef.current = base;
+            /*
+             * Alt + 拖动 = 力度**渐变**（起点值 → 终点值，区间内线性插值）。
+             * 与自由笔画互斥：按下时的修饰键决定这一笔走哪条路径。
+             */
             beginGesture(
                 {
-                    kind: "velocity",
+                    kind: event.altKey ? "velocity-ramp" : "velocity",
                     pointerId: event.nativeEvent.pointerId,
                     startX: x,
                     startY: event.clientY - rect.top,
@@ -2406,6 +2736,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                     }),
                     anchorPoint: { sec: xToSec(view, x), pitch: 0 },
                     originSelection: selectionRef.current,
+                    startLatch: latchSnap({ gridSec, snapEnabled, noSnapModifier: false }),
                     base,
                     indices,
                     primaryIndex: hit.index,
@@ -2423,7 +2754,16 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 event.currentTarget,
             );
         },
-        [baseNotes, beginGesture, kbMultiSelect, kbRangeSelect, readViewport, selectAgainst],
+        [
+            baseNotes,
+            beginGesture,
+            gridSec,
+            kbMultiSelect,
+            kbRangeSelect,
+            readViewport,
+            selectAgainst,
+            snapEnabled,
+        ],
     );
 
     /**
@@ -2450,11 +2790,11 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             applyCursor(hit == null ? "default" : "ns-resize", event.currentTarget);
             const note = hit == null ? undefined : base[hit.index];
             if (note) {
-                readout.showPointer(event, [
+                readout.showHover(event, [
                     t("midi_velocity_lane") + " " + String(Math.round(note.velocity)),
                 ]);
             } else {
-                readout.hidePointer();
+                readout.hideHover();
             }
         },
         [applyCursor, baseNotes, readout, readViewport, t],
@@ -2463,7 +2803,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     /** 离开力度行：读数必须跟着消失（拖动中不隐藏 —— 那时读数由手势层接管）。 */
     const onVelocityPointerLeave = React.useCallback(() => {
         if (gestureRef.current) return;
-        readout.hidePointer();
+        readout.hideHover();
     }, [readout]);
 
     // ── 控制器行编辑（阶段 4）──────────────────────────────────────
@@ -2541,6 +2881,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 );
             }
             readout.hidePointer();
+            readout.setGestureActive(false);
             viewportRef.current.kernel.requestFrame();
         },
         [commitOps, readout],
@@ -2670,6 +3011,8 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 expressionDraftRef.current = base;
             }
             expressionGestureRef.current = gesture;
+            readout.setGestureActive(true);
+            readout.hideHover();
             event.preventDefault();
             const handle = startPointerGesture({
                 pointerId: gesture.pointerId,
@@ -2692,6 +3035,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             expressionLanePoint,
             expressionSource,
             finishExpressionGesture,
+            readout,
             handleExpressionGestureMove,
             hitExpressionAt,
             laneReadonly,
@@ -2762,12 +3106,12 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 found = entry;
             }
             if (!found) {
-                readout.hidePointer();
+                readout.hideHover();
                 return;
             }
             if (found.kind.type === "pitch_bend") {
                 const value = found.kind.value;
-                readout.showPointer(event, [
+                readout.showHover(event, [
                     tVars("midi_readout_pitch_bend", {
                         value: (value > 0 ? "+" : "") + String(value),
                     }),
@@ -2775,7 +3119,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 return;
             }
             if (found.kind.type === "control_change") {
-                readout.showPointer(event, [
+                readout.showHover(event, [
                     tVars("midi_readout_cc", {
                         n: found.kind.controller,
                         value: found.kind.value,
@@ -2795,7 +3139,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     );
 
     const onExpressionPointerLeave = React.useCallback(() => {
-        readout.hidePointer();
+        readout.hideHover();
     }, [readout]);
 
     // ── 快捷键通道 ──────────────────────────────────────────────────
@@ -2912,6 +3256,15 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     }, [refreshTake, takeContentKey]);
 
     // ── 快捷键列 ────────────────────────────────────────────────────
+    /**
+     * 吸附修饰键的**可发现性**提示（不写死 "Shift"：键位由用户配置）。
+     * 空串 = 没有绑定，不显示。
+     */
+    const snapModifierHint = React.useMemo(() => {
+        const bindings = keybindings["modifier.noteNoSnap"];
+        const text = bindings && bindings.length > 0 ? formatKeybinding(bindings[0]!, "") : "";
+        return text ? tVars("midi_snap_modifier_hint", { key: text }) : "";
+    }, [keybindings, tVars]);
     const shortcutLabels = React.useMemo<MidiMenuShortcuts>(() => {
         const labels: MidiMenuShortcuts = {};
         for (const [command, actionId] of Object.entries(MIDI_COMMAND_ACTION_IDS)) {
@@ -3075,11 +3428,13 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         grid,
         followArrangeGrid: midiSettings.followArrangeGrid,
         snapEnabled,
+        snapModifierHint,
         midiSettings,
         patchMidiSettings,
         colors,
         isDark,
         fontFamily,
+        scaleNotes,
         timeContext,
         primaryTimeUnit,
         editorBpm,
@@ -3113,6 +3468,11 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         // lane / 视图
         lane,
         laneVisible,
+        laneHeightPx,
+        commitLaneHeight,
+        resetLaneHeight,
+        scaleHighlightMode,
+        toggleScaleHighlight,
         laneReadonly,
         laneReadonlyReason,
         expressionRoundTrip,
@@ -3202,6 +3562,10 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         zoomToFit,
         zoomToSelection,
         setVelocityFixed,
+        stretchSelection,
+        fitLengthToContent,
+        copySelectionAsSmf,
+        pasteFromSmf,
         quantizeNotesLocal,
         transposeNotesLocal,
         legatoNotesLocal,

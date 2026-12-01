@@ -15,9 +15,7 @@ import type { MidiNote } from "../../../features/midiEditor/types";
 import type { MidiEditorColors } from "./midiEditorColors";
 import type { MidiViewport } from "./midiViewport";
 import { velocityBarRects } from "./midiVelocityLayout";
-
-/** 上下留白（顶部给 127 的柱子、底部给 0 的柱子）。 */
-const LANE_PADDING_PX = 6;
+import { velocityValueToY } from "./midiLaneGeometry";
 
 export function MidiVelocityLane({
     readNotes,
@@ -81,9 +79,7 @@ export function MidiVelocityLane({
         ctx.fillStyle = d.colors.laneBackground;
         ctx.fillRect(0, 0, width, height);
 
-        const usable = Math.max(1, height - LANE_PADDING_PX * 2);
-        const yFor = (velocity: number) =>
-            LANE_PADDING_PX + (1 - Math.max(0, Math.min(127, velocity)) / 127) * usable;
+        const yFor = (velocity: number) => velocityValueToY(velocity, height);
 
         // 参考线：127 / 64 / 0 三档，只画横线不写数字（数字在读数气泡里）。
         ctx.strokeStyle = d.colors.laneGrid;

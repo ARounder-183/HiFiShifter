@@ -29,6 +29,7 @@ import {
     type MidiNote,
 } from "../../../features/midiEditor/types";
 import { snapSec } from "../../../features/midiEditor/midiEditorModel";
+import { snapWithLatch, type MidiSnapLatch } from "./midiSnapLatch";
 
 /** lane 类型：**同一时刻只有一条**（三条叠起来正是"吃掉半个面板"的来源之一）。 */
 
@@ -215,33 +216,48 @@ export function planResizeNotes(args: {
  * 不吸格时第二枚音符的起点就会落在半格上，视觉上像"没对齐"，而量化又会把它挪回去。
  */
 export function planDrawNote(args: {
-    readonly startSec: number;
+    /** 按下时的指针时间（**未吸附**；吸附由冻结的 latch 决定）。 */
+    readonly anchorSec: number;
+    /** 按下那一刻冻结的吸附判定（起点永不随后续修饰键变化）。 */
+    readonly anchorLatch: MidiSnapLatch;
+    /** 拖拽到的终点时间（`undefined` = 没有拖拽，用默认长度）。 */
     readonly endSec?: number;
+    /** 终点用的实时吸附判定。 */
+    readonly endLatch?: MidiSnapLatch;
     readonly pitch: number;
     readonly gridSec: number;
     /** 新音符默认长度（秒）。`undefined` / 非法值 = 一个网格步长。 */
     readonly lengthSec?: number;
     readonly velocity: number;
     readonly channel: number;
-    readonly snapEnabled: boolean;
+    /** 音阶吸附（可选）：把音高吸到音阶音（±1 半音内才修正）。 */
+    readonly snapPitch?: (pitch: number) => number;
 }): MidiNote {
     const grid = Number.isFinite(args.gridSec) && args.gridSec > 0 ? args.gridSec : 0.25;
-    const snap = (value: number) =>
-        args.snapEnabled ? snapSec(value, grid) : Math.max(0, Number.isFinite(value) ? value : 0);
-    const startSec = snap(args.startSec);
+    const startSec = snapWithLatch(args.anchorLatch, args.anchorSec);
+    /*
+     * 【长度是**时长**，不是位置】设置里写 1/16，画出来就是 1/16，与当前网格是
+     * 1/4 还是 1/64 无关。旧实现把 `start + length` 再吸一次格：grid=1/4、
+     * noteLength=1/16 时它被吸回 start，再被最小长度兜底 ⇒ 画出来永远是**一格**，
+     * 设置里的"默认长度"形同虚设。
+     */
     const length =
         Number.isFinite(args.lengthSec) && (args.lengthSec as number) > 0
             ? (args.lengthSec as number)
             : grid;
-    const rawEnd =
+    const endSec =
         args.endSec == null
-            ? snap(startSec + Math.max(minNoteLengthSec(grid), length))
-            : snap(args.endSec);
-    const endSec = Math.max(startSec + minNoteLengthSec(grid), rawEnd);
+            ? startSec + Math.max(minNoteLengthSec(grid), length)
+            : Math.max(
+                  startSec + minNoteLengthSec(grid),
+                  snapWithLatch(args.endLatch ?? args.anchorLatch, args.endSec),
+              );
+    const rawPitch = Math.round(Number.isFinite(args.pitch) ? args.pitch : 60);
+    const snappedPitch = args.snapPitch ? args.snapPitch(rawPitch) : rawPitch;
     return {
         startSec,
         endSec,
-        note: clampPitch(Math.round(Number.isFinite(args.pitch) ? args.pitch : 60)),
+        note: clampPitch(Math.round(Number.isFinite(snappedPitch) ? snappedPitch : rawPitch)),
         velocity: Math.max(0, Math.min(127, Math.round(args.velocity))),
         channel: Math.max(0, Math.min(15, Math.round(args.channel))),
         muted: false,

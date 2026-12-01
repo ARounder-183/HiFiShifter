@@ -36,7 +36,9 @@ import { useAppSelector } from "../../../app/hooks";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { MidiEditorKeys } from "./MidiEditorKeys";
 import { MidiEditorNotesCanvas, type MidiNotesCanvasData } from "./MidiEditorNotesCanvas";
-import { MIDI_LANE_HEIGHT_PX, MidiEditorLane, MidiLaneLabel } from "./MidiEditorLane";
+import { MidiEditorLane, MidiLaneLabel } from "./MidiEditorLane";
+import { MidiLaneSplitter } from "./MidiLaneSplitter";
+import { MIDI_LANE_HEIGHT } from "../../../features/midiEditor/settings";
 import { MidiPlayheadOverlay, type MidiPlayheadCanvasHandle } from "./MidiPlayheadOverlay";
 import { MidiPlayheadDriver } from "./MidiPlayheadDriver";
 import type { MidiEditorModel } from "./useMidiEditorModel";
@@ -73,7 +75,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
         seekClipEdge,
     } = model;
 
-    const { tf } = useI18n();
+    const { t, tf } = useI18n();
     const tempoMap = editorTempoMap;
     const tempoMapVisible = useAppSelector((state) => state.session.tempoMapVisible);
     const timelineSnap = useAppSelector((state) => state.session.timelineSnap);
@@ -86,6 +88,37 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
     // 【显隐与类型正交】`laneVisible` 是工具条按钮左键控制的开关，`lane` 是右键菜单
     // 选的类型。两者都在设置片里（见 features/midiEditor/settings.ts）。
     const laneVisible = model.laneVisible;
+    const laneHeightPx = model.laneHeightPx;
+    const areaRef = React.useRef<HTMLDivElement | null>(null);
+    const leftLaneRef = React.useRef<HTMLDivElement | null>(null);
+    const rightLaneRef = React.useRef<HTMLDivElement | null>(null);
+
+    /*
+     * 卷帘永远至少留 160px：拖到再高也不该把音符区压成一条缝。
+     * 面板高度是布局事实，只有 ResizeObserver 能可靠地告诉 React。
+     */
+    const [maxLaneHeight, setMaxLaneHeight] = React.useState<number>(MIDI_LANE_HEIGHT.max);
+    React.useEffect(() => {
+        const element = areaRef.current;
+        if (!element || typeof ResizeObserver !== "function") return;
+        const measure = () =>
+            setMaxLaneHeight(
+                Math.max(
+                    MIDI_LANE_HEIGHT.min,
+                    Math.min(MIDI_LANE_HEIGHT.max, element.clientHeight - 160),
+                ),
+            );
+        measure();
+        const observer = new ResizeObserver(measure);
+        observer.observe(element);
+        return () => observer.disconnect();
+    }, []);
+
+    const writeLaneHeight = React.useCallback((px: number) => {
+        const value = Math.max(0, Math.round(px));
+        if (leftLaneRef.current) leftLaneRef.current.style.height = value + "px";
+        if (rightLaneRef.current) rightLaneRef.current.style.height = value + "px";
+    }, []);
 
     const gridLayerRef = React.useRef<HTMLDivElement | null>(null);
     const rulerLineRef = React.useRef<HTMLDivElement | null>(null);
@@ -285,6 +318,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
             readMarquee: () => marqueeRef.current,
             readSnapGuide: () => snapGuideRef.current,
             channelColor: (channel: number) => resolveMidiChannelColor(channel, isDark),
+            scaleNotes: model.scaleNotes,
         }),
         [
             colors,
@@ -297,6 +331,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
             readDisplayNotes,
             readSelectionPreview,
             model.readSelected,
+            model.scaleNotes,
             snapGuideRef,
             snapshot?.data.preview.channels,
         ],
@@ -360,7 +395,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
     });
 
     return (
-        <Flex className="relative min-h-0 flex-1 overflow-hidden">
+        <Flex ref={areaRef} className="relative min-h-0 flex-1 overflow-hidden">
             {/* 左列：角框 + 琴键 + lane 标签。
                 底部预留自绘横向滚动条那一行 —— 不预留的话琴键列会比卷帘高 8px。 */}
             <Flex
@@ -384,12 +419,14 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                         onCenterPitch={viewportApi.centerOnPitch}
                         onWheel={(event) => viewportApi.handleSurfaceWheel("keys", event)}
                         readout={readout}
+                        label={t("midi_keys_label")}
                     />
                 </div>
                 {laneVisible ? (
                     <div
+                        ref={leftLaneRef}
                         className="relative shrink-0 border-t border-r border-qt-border bg-qt-window"
-                        style={{ width: AXIS_W, height: MIDI_LANE_HEIGHT_PX }}
+                        style={{ width: AXIS_W, height: laneHeightPx }}
                     >
                         <MidiLaneLabel model={model} />
                     </div>
@@ -551,13 +588,24 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
 
                 {laneVisible ? (
                     <div
+                        ref={rightLaneRef}
                         className="relative shrink-0 border-t border-qt-border bg-qt-window"
-                        style={{ height: MIDI_LANE_HEIGHT_PX }}
+                        style={{ height: laneHeightPx }}
                     >
                         <MidiEditorLane model={model} />
                     </div>
                 ) : null}
             </Flex>
+
+            <MidiLaneSplitter
+                laneVisible={laneVisible}
+                laneHeightPx={laneHeightPx}
+                maxHeightPx={maxLaneHeight}
+                onLive={writeLaneHeight}
+                onCommit={model.commitLaneHeight}
+                onReset={model.resetLaneHeight}
+                label={t("midi_lane_resize")}
+            />
 
             {/*
              * 水平滚动条：**整块区域的绝对定位浮层**，横跨琴键列与卷帘列。

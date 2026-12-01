@@ -83,6 +83,15 @@ export interface MidiEditorSettings {
     /** 控制器行是否展开（工具条按钮左键）。 */
     laneVisible: boolean;
     /**
+     * 控制器行高度（CSS px）。0 = 折叠。
+     *
+     * 【为什么与 `laneVisible` 分开】显隐是二元开关，高度是连续量。合成一个字段时
+     * "隐藏"只能变成高度的一个特殊值，拖拽恢复时就没有"上次多高"可回。
+     */
+    laneHeightPx: number;
+    /** 新音符是否吸附到当前音阶（±1 半音内才修正）。 */
+    scaleSnap: boolean;
+    /**
      * 试听通道掩码（16 位，1 = 试听该通道）。
      *
      * 【为什么持久化】通道过滤在 DAW 里是"临时独听某条通道"，最高频的动作是
@@ -90,6 +99,19 @@ export interface MidiEditorSettings {
      */
     channelMask: number;
 }
+
+/**
+ * 控制器行高度的约束。
+ *
+ * `collapseBelow` 是"拖到这个值以下就视为折叠"的阈值：低于它放不下一根柱子 +
+ * 一条参考线，继续保留只会变成一条看不清的缝。
+ */
+export const MIDI_LANE_HEIGHT = {
+    min: 28,
+    default: 96,
+    max: 320,
+    collapseBelow: 44,
+} as const;
 
 /** 出厂默认值。 */
 export const DEFAULT_MIDI_EDITOR_SETTINGS: MidiEditorSettings = {
@@ -105,6 +127,8 @@ export const DEFAULT_MIDI_EDITOR_SETTINGS: MidiEditorSettings = {
     followSelection: false,
     lane: "velocity",
     laneVisible: true,
+    laneHeightPx: MIDI_LANE_HEIGHT.default,
+    scaleSnap: false,
     channelMask: 0xffff,
 };
 
@@ -154,8 +178,30 @@ export function normalizeMidiEditorSettings(
         followSelection: bool(input.followSelection, base.followSelection),
         lane: isMidiLaneKind(input.lane) ? input.lane : base.lane,
         laneVisible: bool(input.laneVisible, base.laneVisible),
+        // 【显示但高度 0 是死状态】归一化时纠正为默认高度。
+        laneHeightPx: resolveLaneHeight(
+            bool(input.laneVisible, base.laneVisible),
+            clampInt(input.laneHeightPx, base.laneHeightPx, 0, MIDI_LANE_HEIGHT.max),
+            base.laneHeightPx,
+        ),
+        scaleSnap: bool(input.scaleSnap, base.scaleSnap),
         channelMask: clampMask(input.channelMask, base.channelMask),
     };
+}
+
+/**
+ * 归一化控制器行高度。
+ *
+ * 两条规则：
+ * 1. 展开时高度必须 ≥ min（"显示但高度 0"是死状态）；
+ * 2. 折叠时允许 0，但恢复时要能回到一个合法值 —— 由调用方记住上次高度。
+ */
+function resolveLaneHeight(visible: boolean, height: number, fallback: number): number {
+    if (!visible) return Math.max(0, Math.min(MIDI_LANE_HEIGHT.max, height));
+    if (height < MIDI_LANE_HEIGHT.min) {
+        return Math.max(MIDI_LANE_HEIGHT.min, Math.min(MIDI_LANE_HEIGHT.max, fallback));
+    }
+    return Math.min(MIDI_LANE_HEIGHT.max, height);
 }
 
 /** 合法的 lane 类型。 */

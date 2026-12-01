@@ -8,20 +8,26 @@
  * 鬼影 + 波形），播放时 CPU 直接翻倍。拆成一张只画一条线的 canvas 之后，每帧的
  * 工作量是 O(1)，音符画布完全不动。
  *
+ * # 为什么是 `fillRect` 而不是 `stroke`
+ *
+ * `playheadLineLeftViewportPx` 的契约（函数名与单测都写着）是返回线的**左缘**，
+ * 并且已经替调用方补了"奇数物理宽度 + 半个设备像素"。`stroke()` 的中心语义与
+ * 这个契约天然冲突：以左缘为中心向两侧各扩半个线宽，线体跨在两列像素上，被
+ * 抗锯齿成两条半透明的暗红线 —— 这就是用户看到的"播放光标发虚"。
+ * `fillRect(left, 0, width, height)` 的左缘语义与契约逐字一致。
+ *
+ * # 为什么必须有 ResizeObserver
+ *
+ * 叠加层只在 `subscribePaint`（视口变化）与播放帧里重绘。**停止播放时**若布局变了
+ * （lane 展开/收起、面板改高），画布既不重设尺寸也不重绘 —— 旧像素留在底部，
+ * 就是用户截图里那条红色残影。尺寸变化必须独立于播放状态触发一次重绘。
+ *
  * # 颜色为什么不能直接用 `var(--qt-playhead)`
  *
- * Canvas2D 的 `strokeStyle` **不解析 CSS 变量**：赋一个 `var(...)` 会被静默忽略，
- * 实际沿用上一次的描边色（通常是音符描边，接近黑色）。旧实现正是这么写的 ——
- * 用户看到的是“播放光标样式不对”。这里走 `normalizeCssColor`（与参数编辑器同一
- * 函数），并按主题缓存解析结果。
- *
- * # 像素对齐
- *
- * 位置走 `playheadLineLeftViewportPx`（与时间轴 / 参数编辑器 / 标尺**同一个**函数），
- * 线宽走 `wholeDevicePxLength`（整数物理像素）。dpr 1 / 1.25 / 1.5 / 2 下线体都
- * 覆盖恰好整数个设备像素，不会一会儿 1px、一会儿 2px。
+ * Canvas2D 的 `fillStyle` **不解析 CSS 变量**：赋一个 `var(...)` 会被静默忽略，
+ * 实际沿用上一次的颜色。这里走 `normalizeCssColor`（与参数编辑器同一函数），
+ * 并按主题缓存解析结果。
  */
-
 import React from "react";
 
 import { readDevicePixelRatio, wholeDevicePxLength } from "../../../utils/devicePixelLine";
@@ -56,21 +62,26 @@ export function MidiPlayheadOverlay({
             if (sourceSec !== undefined) secRef.current = sourceSec;
             const canvas = canvasRef.current;
             if (!canvas) return;
-            const rect = canvas.getBoundingClientRect();
-            const width = Math.max(1, Math.round(rect.width));
-            const height = Math.max(1, Math.round(rect.height));
+            /*
+             * 【尺寸取 CSS 布局盒，不取 getBoundingClientRect】后者会被父级的
+             * transform 缩放影响；叠加层要的是"这块画布实际占多少 CSS 像素"。
+             */
+            const width = Math.max(1, Math.round(canvas.clientWidth));
+            const height = Math.max(1, Math.round(canvas.clientHeight));
             const dpr = readDevicePixelRatio();
-            if (
-                canvas.width !== Math.round(width * dpr) ||
-                canvas.height !== Math.round(height * dpr)
-            ) {
-                canvas.width = Math.round(width * dpr);
-                canvas.height = Math.round(height * dpr);
+            const backingWidth = Math.max(1, Math.round(width * dpr));
+            const backingHeight = Math.max(1, Math.round(height * dpr));
+            if (canvas.width !== backingWidth || canvas.height !== backingHeight) {
+                canvas.width = backingWidth;
+                canvas.height = backingHeight;
             }
             const ctx = canvas.getContext("2d");
             if (!ctx) return;
+            // 【先清整块 backing store】任何一次重绘都不允许留下上一次的像素。
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
             ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-            ctx.clearRect(0, 0, width, height);
+
             const sec = secRef.current;
             if (sec == null || !Number.isFinite(sec)) return;
             const view = readViewport();
@@ -80,17 +91,15 @@ export function MidiPlayheadOverlay({
                 scrollLeftPx: view.scrollLeftPx,
                 dpr,
             });
-            if (left < -2 || left > width + 2) return;
+            const lineWidth = wholeDevicePxLength(1, dpr);
+            // 视口外不画（留 1px 余量，避免半条线在边缘闪）。
+            if (left < -lineWidth - 1 || left > width + 1) return;
             if (strokeThemeRef.current !== colors) {
                 strokeThemeRef.current = colors;
                 strokeRef.current = normalizeCssColor(colors.playheadLine);
             }
-            ctx.strokeStyle = strokeRef.current;
-            ctx.lineWidth = wholeDevicePxLength(1, dpr);
-            ctx.beginPath();
-            ctx.moveTo(left, 0);
-            ctx.lineTo(left, height);
-            ctx.stroke();
+            ctx.fillStyle = strokeRef.current;
+            ctx.fillRect(left, 0, lineWidth, height);
         },
         [colors, readViewport],
     );
@@ -107,6 +116,18 @@ export function MidiPlayheadOverlay({
         draw();
     });
     React.useEffect(() => subscribePaint(() => draw()), [draw, subscribePaint]);
+
+    /*
+     * 尺寸变化必重绘 —— 与播放状态无关。停止播放后展开 / 收起 lane 时，
+     * 这条是唯一的"有人还记得要擦掉旧像素"的路径。
+     */
+    React.useEffect(() => {
+        const canvas = canvasRef.current;
+        if (!canvas || typeof ResizeObserver !== "function") return;
+        const observer = new ResizeObserver(() => draw());
+        observer.observe(canvas);
+        return () => observer.disconnect();
+    }, [draw]);
 
     return (
         <canvas

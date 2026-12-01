@@ -990,6 +990,16 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
         case "copy_midi_take":
             return { clipId: args[0], takeId: args[1] ?? null };
 
+        case "copy_midi_notes":
+            return {
+                clipId: args[0],
+                takeId: args[1] ?? null,
+                indices: args[2] ?? [],
+            };
+
+        case "paste_midi_notes":
+            return { fallbackBpm: args[0] ?? null };
+
         case "open_host_midi_editor":
             return { clipId: args[0] };
 

@@ -84,7 +84,7 @@ test("新音符默认值 / Swing / 跟随时间轴网格 全部有入口", async
     await mountDialog(makeModel());
     const text = document.body.textContent ?? "";
     for (const key of [
-        "midi_settings_defaults",
+        "midi_settings_section_notes",
         "midi_settings_velocity",
         "midi_settings_channel",
         "midi_settings_note_length",

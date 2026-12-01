@@ -468,6 +468,20 @@ export const paramsApi = {
             takeId ?? null,
         ),
 
+    copyMidiNotes: (clipId: string, takeId: string | null, indices: readonly number[]) =>
+        invoke<{ ok: boolean; error?: string; bytes?: number; notes?: number }>(
+            "copy_midi_notes",
+            clipId,
+            takeId,
+            indices,
+        ),
+
+    pasteMidiNotes: (fallbackBpm?: number | null) =>
+        invoke<{ ok: boolean; error?: string; data?: Record<string, unknown> }>(
+            "paste_midi_notes",
+            fallbackBpm ?? null,
+        ),
+
     getMidiTake: (clipId: string, takeId?: string | null) =>
         invoke<{
             ok: boolean;
@@ -495,12 +509,14 @@ export const paramsApi = {
             error?: string;
             data?: Record<string, unknown>;
             contentHash?: string;
+            expressionRoundTrip?: "full" | "notesAndControllersOnly";
             payload?: TimelineResult;
             snapshot?: {
                 clipId: string;
                 takeId: string;
                 role: "midi_take" | "pitch_reference";
                 contentHash: string;
+                expressionRoundTrip?: "full" | "notesAndControllersOnly";
                 data: Record<string, unknown>;
             };
         }>("edit_midi_take", clipId, takeId, patch),

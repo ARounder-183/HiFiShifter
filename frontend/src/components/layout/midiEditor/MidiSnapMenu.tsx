@@ -37,6 +37,7 @@ export function MidiSnapMenu({
     onToggle,
     onSelectGrid,
     gridLocked = false,
+    modifierHint,
 }: {
     enabled: boolean;
     grid: GridSize;
@@ -49,6 +50,8 @@ export function MidiSnapMenu({
     onSelectGrid: (grid: GridSize) => void;
     /** 网格跟随时间轴时为真：划分项只读（改了也不会生效）。 */
     gridLocked?: boolean;
+    /** 修饰键提示（"按住 X 临时关闭吸附"）；空串 = 不显示。 */
+    modifierHint?: string;
 }) {
     const anchorRef = React.useRef<HTMLButtonElement | null>(null);
     const menuRef = React.useRef<HTMLDivElement | null>(null);
@@ -62,6 +65,14 @@ export function MidiSnapMenu({
         disabled: gridLocked,
         onSelect: () => onSelectGrid(choice),
     }));
+    if (modifierHint) {
+        items.push({
+            key: "modifier-hint",
+            label: modifierHint,
+            separatorBefore: true,
+            disabled: true,
+        });
+    }
 
     return (
         <>
@@ -69,12 +80,11 @@ export function MidiSnapMenu({
                 ref={anchorRef}
                 className="shrink-0"
                 icon={<ViewGridIcon />}
-                tooltip={label}
+                tooltip={modifierHint ? label + "\n" + modifierHint : label}
                 active={enabled}
                 emphasis="accent"
                 // 右下角小三角 = "右键还有东西"（与参数编辑器的 PitchSnapMenu 同一个记号）。
                 menuCaret
-                tabIndex={-1}
                 data-toolbar-control="midiSnap"
                 aria-pressed={enabled}
                 onClick={onToggle}

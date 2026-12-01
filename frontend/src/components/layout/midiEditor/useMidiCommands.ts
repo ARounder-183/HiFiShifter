@@ -40,6 +40,7 @@ import {
 } from "../../../features/midiEditor/midiEditorModel";
 import type { MidiEditorSettings, MidiLaneKind } from "../../../features/midiEditor/settings";
 import {
+    normalizeMidiTakeSnapshot,
     toBackendNote,
     type MidiEditOp,
     type MidiNote,
@@ -58,6 +59,8 @@ import {
     reverseNotes,
 } from "./midiEditorState";
 import { handleAt, type MidiNoteHandle } from "./midiNoteIdentity";
+import { latchSnap, type MidiSnapLatch } from "./midiSnapLatch";
+import { stretchNotes, type MidiTimeStretchAnchor } from "./midiTimeStretch";
 import type { MidiEditCommand } from "./midiMenuModel";
 import type { MidiEditorViewportApi } from "./useMidiViewportState";
 import type { MidiViewport } from "./midiViewport";
@@ -88,8 +91,12 @@ export interface MidiCommandsContext {
     readonly gridSec: number;
     readonly noteLengthSec: number;
     readonly lengthSec: number;
+    /** take 的音乐 BPM（SMF 往返的 fallback）。 */
+    readonly editorBpm: number;
     readonly snapEnabled: boolean;
     readonly showGhosts: boolean;
+    /** 音阶吸附：把音高吸到当前音阶（±1 半音内才修正）。 */
+    readonly snapPitch: (pitch: number) => number;
     readonly commitOps: (
         ops: MidiEditOp[],
         keepKeys?: ReadonlySet<MidiNoteHandle> | null,
@@ -145,7 +152,20 @@ export interface MidiCommandsApi {
     readonly setLane: (lane: MidiLaneKind) => void;
     readonly setLaneVisible: (next: boolean) => void;
     readonly toggleChannelFilter: () => void;
-    readonly createNoteAt: (sec: number, pitch: number, endSec?: number) => MidiNote;
+    readonly createNoteAt: (
+        sec: number,
+        pitch: number,
+        endSec?: number,
+        latch?: MidiSnapLatch,
+    ) => MidiNote;
+    /** 把选区时间伸缩到 `percent`（10–400）。 */
+    readonly stretchSelection: (percent: number, anchor: MidiTimeStretchAnchor) => Promise<void>;
+    /** 把片段长度收口到内容的最后结束时间。 */
+    readonly fitLengthToContent: () => Promise<void>;
+    /** 复制选区为 SMF（系统剪贴板）。 */
+    readonly copySelectionAsSmf: () => Promise<void>;
+    /** 从系统剪贴板粘贴 SMF。 */
+    readonly pasteFromSmf: () => Promise<void>;
     readonly toggleAutoScroll: () => void;
     readonly applyAutoScrollMode: (mode: AutoScrollMode) => void;
     readonly runCommand: (command: MidiEditCommand, payload?: string | number) => void;
@@ -172,6 +192,7 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
         gridSec,
         noteLengthSec,
         lengthSec,
+        editorBpm,
         snapEnabled,
         showGhosts,
         commitOps,
@@ -269,6 +290,66 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
         },
         [baseNotes, commitOps],
     );
+
+    /** 选区时间伸缩（对话框提交）。 */
+    const stretchSelection = React.useCallback(
+        async (percent: number, anchor: MidiTimeStretchAnchor) => {
+            const indices = selectedIndices();
+            if (indices.length === 0) return;
+            const next = stretchNotes({
+                notes: baseNotes(),
+                indices,
+                factor: percent / 100,
+                anchor,
+                gridSec,
+            });
+            if (!next) return;
+            await commitNextNotes(next, indices);
+        },
+        [baseNotes, commitNextNotes, gridSec, selectedIndices],
+    );
+
+    /** 把 `length_sec` 设为内容的最后结束时间（显式收口动作）。 */
+    const fitLengthToContent = React.useCallback(async () => {
+        const base = baseNotes();
+        const maxEnd = base.reduce((max, note) => Math.max(max, note.endSec), 0);
+        if (!(maxEnd > 0)) return;
+        await commitOps([{ type: "set_length", lengthSec: Math.ceil(maxEnd * 1000) / 1000 }]);
+    }, [baseNotes, commitOps]);
+
+    /** 复制选区为 SMF（系统剪贴板，与应用内剪贴板并存）。 */
+    const copySelectionAsSmf = React.useCallback(async () => {
+        const clipId = clip?.id;
+        const indices = selectedIndices();
+        if (!clipId || indices.length === 0) {
+            showNotice(t("midi_smf_empty"));
+            return;
+        }
+        const result = await paramsApi.copyMidiNotes(clipId, takeId || null, indices);
+        if (!result?.ok) {
+            showNotice(t("midi_smf_empty"));
+            return;
+        }
+        showNotice(t("midi_copy_smf"));
+    }, [clip?.id, selectedIndices, showNotice, t, takeId]);
+
+    /** 从系统剪贴板粘贴 SMF。 */
+    const pasteFromSmf = React.useCallback(async () => {
+        const result = await paramsApi.pasteMidiNotes(editorBpm);
+        if (!result?.ok || !result.data) {
+            if (result?.error === "midi_smf_empty") showNotice(t("midi_smf_empty"));
+            else if (result?.error) showError(t("midi_smf_empty"), result.error);
+            return;
+        }
+        const snapshot = normalizeMidiTakeSnapshot({
+            clipId: clip?.id ?? "",
+            takeId,
+            role: "midi_take",
+            contentHash: "",
+            data: result.data,
+        });
+        await insertNotesAt(pasteNotesRelative(snapshot.data.notes, pasteAnchorSec()));
+    }, [clip?.id, editorBpm, insertNotesAt, pasteAnchorSec, showError, showNotice, t, takeId]);
 
     const nudgeSelected = React.useCallback(
         async (deltaSec: number, deltaPitch: number) => {
@@ -568,18 +649,29 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
 
     /** 按当前 MIDI 设置新建一枚音符（绘制 / 菜单“在此新建”共用）。 */
     const createNoteAt = React.useCallback(
-        (sec: number, pitch: number, endSec?: number): MidiNote =>
-            planDrawNote({
-                startSec: sec,
+        (
+            sec: number,
+            pitch: number,
+            endSec?: number,
+            /** 按下时冻结的吸附判定；缺省时按当前设置现取（菜单 / 双击路径）。 */
+            latch?: MidiSnapLatch,
+        ): MidiNote => {
+            const anchorLatch = latch ?? latchSnap({ gridSec, snapEnabled, noSnapModifier: false });
+            return planDrawNote({
+                anchorSec: sec,
+                anchorLatch,
                 endSec,
+                endLatch: anchorLatch,
                 pitch,
                 gridSec,
                 lengthSec: noteLengthSec,
                 velocity: midiSettings.defaultVelocity,
                 channel: midiSettings.defaultChannel,
-                snapEnabled,
-            }),
+                snapPitch: ctx.snapPitch,
+            });
+        },
         [
+            ctx.snapPitch,
             gridSec,
             midiSettings.defaultChannel,
             midiSettings.defaultVelocity,
@@ -692,6 +784,18 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
                     void commitNextNotes(next, indices);
                     return;
                 }
+                case "timeStretch":
+                    setDialogs((previous) => ({ ...previous, timeStretch: true }));
+                    return;
+                case "fitLength":
+                    void fitLengthToContent();
+                    return;
+                case "copySmf":
+                    void copySelectionAsSmf();
+                    return;
+                case "pasteSmf":
+                    void pasteFromSmf();
+                    return;
                 case "removeOverlaps": {
                     const base = baseNotes();
                     const indices = selectedIndices();
@@ -870,12 +974,14 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
             commitNextNotes,
             copyMidiToClipboard,
             copySelected,
+            copySelectionAsSmf,
             createNoteAt,
             cutSelected,
             deleteSelected,
             dispatch,
             duplicateSelected,
             exportMidi,
+            fitLengthToContent,
             gridSec,
             insertNotesAt,
             joinSelected,
@@ -883,6 +989,7 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
             nudgeSelected,
             openHostEditor,
             pasteAnchorSec,
+            pasteFromSmf,
             patchMidiSettings,
             refreshTake,
             selectedIndices,
@@ -925,6 +1032,10 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
         setLaneVisible,
         toggleChannelFilter,
         createNoteAt,
+        stretchSelection,
+        fitLengthToContent,
+        copySelectionAsSmf,
+        pasteFromSmf,
         toggleAutoScroll,
         applyAutoScrollMode,
         runCommand,

@@ -7,6 +7,7 @@
  */
 import type { MidiExpressionEvent } from "../../../features/midiEditor/types";
 import { secToX, type MidiViewport } from "./midiViewport";
+import { MIDI_LANE_PADDING_PX, laneUsableHeight } from "./midiLaneGeometry";
 import {
     expressionValueRange,
     matchingPoints,
@@ -14,21 +15,18 @@ import {
     type MidiExpressionSource,
 } from "./midiExpressionEdit";
 
-/** 上下留白（顶部给满量程、底部给 0）。 */
-const EXPRESSION_LANE_PADDING_PX = 6;
-
 /** 值 → y（绘制用）。 */
 export function expressionLaneValueY(
     source: MidiExpressionSource,
     value: number,
     height: number,
 ): number {
-    const usable = Math.max(1, height - EXPRESSION_LANE_PADDING_PX * 2);
+    const usable = laneUsableHeight(height);
     if (source.kind === "pitch_bend") {
-        const mid = EXPRESSION_LANE_PADDING_PX + usable / 2;
+        const mid = MIDI_LANE_PADDING_PX + usable / 2;
         return mid - (value / 8192) * (usable / 2 - 3);
     }
-    return height - EXPRESSION_LANE_PADDING_PX - (value / 127) * (usable - 2);
+    return height - MIDI_LANE_PADDING_PX - (value / 127) * (usable - 2);
 }
 
 /** y → 值（绘制与命中同一个反函数）。 */
@@ -37,14 +35,14 @@ export function expressionLaneValueAtY(
     y: number,
     height: number,
 ): number {
-    const usable = Math.max(1, height - EXPRESSION_LANE_PADDING_PX * 2);
+    const usable = laneUsableHeight(height);
     const range = expressionValueRange(source);
     if (source.kind === "pitch_bend") {
-        const mid = EXPRESSION_LANE_PADDING_PX + usable / 2;
+        const mid = MIDI_LANE_PADDING_PX + usable / 2;
         const value = ((mid - y) / Math.max(1, usable / 2 - 3)) * 8192;
         return Math.max(range.min, Math.min(range.max, Math.round(value)));
     }
-    const value = ((height - EXPRESSION_LANE_PADDING_PX - y) / Math.max(1, usable - 2)) * 127;
+    const value = ((height - MIDI_LANE_PADDING_PX - y) / Math.max(1, usable - 2)) * 127;
     return Math.max(range.min, Math.min(range.max, Math.round(value)));
 }
 

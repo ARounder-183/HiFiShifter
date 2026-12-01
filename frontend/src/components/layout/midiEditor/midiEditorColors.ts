@@ -63,8 +63,12 @@ export interface MidiEditorColors {
     readonly selectionBand: string;
     /** 框选区域的边框。 */
     readonly selectionBorder: string;
-    /** 吸附落点提示线。 */
+    /** 吸附落点提示线（实时 / 终点）。 */
     readonly snapGuide: string;
+    /** 吸附起点提示线（锁定，比 `snapGuide` 暗）。 */
+    readonly snapGuideLocked: string;
+    /** 音阶行高亮带（叠在黑键带之上、音符之下）。 */
+    readonly scaleRowBand: string;
     /** 播放头竖线（必须是 CSS 变量，与标尺同源）。 */
     readonly playheadLine: string;
     /** 力度柱（默认）。 */
@@ -100,6 +104,8 @@ const DARK: MidiEditorColors = {
     selectionBand: "rgba(100,200,255,0.10)",
     selectionBorder: "rgba(100,200,255,0.45)",
     snapGuide: "rgba(255,200,80,0.85)",
+    snapGuideLocked: "rgba(255,200,80,0.40)",
+    scaleRowBand: "rgba(255,200,80,0.10)",
     playheadLine: PLAYHEAD_COLOR_TOKEN,
     velocityBar: "rgba(96,165,250,0.85)",
     velocityBarSelected: "rgba(147,197,253,1)",
@@ -129,6 +135,8 @@ const LIGHT: MidiEditorColors = {
     selectionBand: "rgba(0,116,200,0.10)",
     selectionBorder: "rgba(0,116,200,0.45)",
     snapGuide: "rgba(200,120,20,0.90)",
+    snapGuideLocked: "rgba(200,120,20,0.42)",
+    scaleRowBand: "rgba(200,120,20,0.12)",
     playheadLine: PLAYHEAD_COLOR_TOKEN,
     velocityBar: "rgba(37,99,235,0.85)",
     velocityBarSelected: "rgba(29,78,216,1)",

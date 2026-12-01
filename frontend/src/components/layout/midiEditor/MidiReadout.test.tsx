@@ -108,7 +108,25 @@ describe("MIDI 读数层", () => {
         });
         await flush();
         expect(pointerNode()!.style.display).toBe("none");
-        expect(axisNode()).toBeNull();
+        expect(axisNode()).not.toBeNull();
+        expect(axisNode()!.style.display).toBe("none");
+    });
+
+    it("手势读数压过悬停读数；手势结束后悬停恢复", async () => {
+        const readout = await mount(true);
+        await act(async () => {
+            readout.setGestureActive(true);
+            readout.showPointer({ clientX: 10, clientY: 10 }, ["gesture"]);
+            readout.showHover({ clientX: 20, clientY: 20 }, ["hover"]);
+        });
+        await flush();
+        expect(pointerNode()!.textContent).toBe("gesture");
+        await act(async () => {
+            readout.setGestureActive(false);
+            readout.showHover({ clientX: 20, clientY: 20 }, ["hover"]);
+        });
+        await flush();
+        expect(pointerNode()!.textContent).toBe("hover");
     });
 
     it("轴列读数贴在左轴列右缘（气泡从列的右边界向右展开）", async () => {
@@ -129,6 +147,7 @@ describe("MIDI 读数层", () => {
         await act(async () => {
             readout.showAxis(column, 120, "E4");
         });
+        await flush();
         const node = axisNode()!;
         expect(node.textContent).toBe("E4");
         // 56 = 列宽 ⇒ 气泡左缘正好贴在列右缘。
@@ -160,6 +179,7 @@ describe("MIDI 读数层", () => {
             root.render(<Harness enabled={false} />);
         });
         expect(pointerNode()!.style.display).toBe("none");
-        expect(axisNode()).toBeNull();
+        expect(axisNode()).not.toBeNull();
+        expect(axisNode()!.style.display).toBe("none");
     });
 });

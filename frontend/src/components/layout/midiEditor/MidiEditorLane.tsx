@@ -28,9 +28,6 @@ import type { MidiEditorModel } from "./useMidiEditorModel";
 import { MidiVelocityLane } from "./MidiVelocityLane";
 import { MidiExpressionLane } from "./MidiExpressionLane";
 
-/** lane 高度（CSS px）。 */
-export const MIDI_LANE_HEIGHT_PX = 72;
-
 /**
  * lane 左侧标签（按钮 + 锚定菜单）。
  *

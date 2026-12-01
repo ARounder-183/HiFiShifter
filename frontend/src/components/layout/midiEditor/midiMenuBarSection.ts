@@ -154,6 +154,28 @@ export function midiMenuBarEntries(input: MidiMenuBarInput): MidiMenuBarEntry[] 
             disabled: noSelection,
         },
         {
+            key: "timeStretch",
+            label: t("midi_time_stretch"),
+            command: "timeStretch",
+            disabled: noSelection,
+        },
+        {
+            key: "fitLength",
+            label: t("midi_fit_length"),
+            command: "fitLength",
+        },
+        {
+            key: "copySmf",
+            label: t("midi_copy_smf"),
+            command: "copySmf",
+            disabled: noSelection,
+        },
+        {
+            key: "pasteSmf",
+            label: t("midi_paste_smf"),
+            command: "pasteSmf",
+        },
+        {
             key: "split",
             label: t("midi_split_at_playhead"),
             command: "split",

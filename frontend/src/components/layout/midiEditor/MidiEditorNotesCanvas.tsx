@@ -42,6 +42,7 @@ import { noteName } from "../../../features/midiEditor/types";
 import { CANVAS_TEXT_SIZE_PX, canvasFont, ellipsizeCanvasText } from "../shared/canvasText";
 import type { MidiNote } from "../../../features/midiEditor/types";
 import type { MidiEditorColors } from "./midiEditorColors";
+import type { MidiSnapGuide } from "./midiSnapLatch";
 import {
     noteRect,
     rowTopAtPitch,
@@ -91,7 +92,9 @@ export interface MidiNotesCanvasData {
         readonly anchor: { readonly sec: number; readonly pitch: number };
         readonly current: { readonly sec: number; readonly pitch: number };
     } | null;
-    readonly readSnapGuide: () => number | null;
+    readonly readSnapGuide: () => MidiSnapGuide | null;
+    /** 当前音阶的音级（空数组 = 不高亮）。 */
+    readonly scaleNotes: readonly number[];
     /**
      * 通道身份色（16 色身份调色板，跟随主题）。
      *
@@ -170,6 +173,24 @@ export function MidiEditorNotesCanvas({
             const top = rowTopAtPitch(view, pitch);
             if (top > height || top + view.rowHeightPx < 0) continue;
             ctx.fillRect(0, top, width, view.rowHeightPx);
+        }
+
+        /*
+         * ── 1b. 音阶行高亮 ───────────────────────────────────────
+         *
+         * 与参数编辑器**同一个**音级集合（`scaleNotes` 由模型从工程音阶解析）。
+         * 只画属于当前音阶的音高行，压在黑键带之上、音符之下 —— 它是背景信息，
+         * 不该盖住任何可交互对象。
+         */
+        if (d.scaleNotes.length > 0) {
+            const pitchClasses = new Set(d.scaleNotes.map((value) => ((value % 12) + 12) % 12));
+            ctx.fillStyle = colors.scaleRowBand;
+            for (let pitch = bounds.low; pitch <= bounds.high; pitch += 1) {
+                if (!pitchClasses.has(((pitch % 12) + 12) % 12)) continue;
+                const top = rowTopAtPitch(view, pitch);
+                if (top > height || top + view.rowHeightPx < 0) continue;
+                ctx.fillRect(0, top, width, view.rowHeightPx);
+            }
         }
 
         // ── 2. 鬼影音符 ───────────────────────────────────────────
@@ -303,15 +324,27 @@ export function MidiEditorNotesCanvas({
             ctx.lineWidth = 1;
             ctx.strokeRect(left + 0.5, top + 0.5, Math.max(1, w - 1), Math.max(1, h - 1));
         }
-        const snapSec = d.readSnapGuide();
-        if (snapSec != null) {
-            const x = Math.round(secToX(view, snapSec)) + 0.5;
-            ctx.strokeStyle = colors.snapGuide;
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            ctx.moveTo(x, 0);
-            ctx.lineTo(x, height);
-            ctx.stroke();
+        const guide = d.readSnapGuide();
+        if (guide) {
+            const drawGuide = (sec: number, color: string) => {
+                const x = Math.round(secToX(view, sec)) + 0.5;
+                ctx.strokeStyle = color;
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.moveTo(x, 0);
+                ctx.lineTo(x, height);
+                ctx.stroke();
+                // 顶部 3px 小三角：锁定的那条更暗，实时的那条更亮。
+                ctx.fillStyle = color;
+                ctx.beginPath();
+                ctx.moveTo(x - 3, 0);
+                ctx.lineTo(x + 3, 0);
+                ctx.lineTo(x, 4);
+                ctx.closePath();
+                ctx.fill();
+            };
+            if (guide.startSec != null) drawGuide(guide.startSec, colors.snapGuideLocked);
+            if (guide.endSec != null) drawGuide(guide.endSec, colors.snapGuide);
         }
 
         // 不变式断言：画布 CSS 高度必须等于绘制高度（k ≡ 1）。

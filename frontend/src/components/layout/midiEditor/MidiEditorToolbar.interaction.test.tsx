@@ -149,7 +149,7 @@ test("控制器行：右键打开菜单，且菜单里没有「隐藏」", async
     expect((menu!.textContent ?? "").toLowerCase()).not.toContain("hidden");
 });
 
-test("控制器行 tooltip：功能名 + 当前 lane；隐藏时带状态词", async () => {
+test("控制器行 tooltip：功能名 + 当前 lane；隐藏时不追加状态词", async () => {
     await mount(makeModel({ laneVisible: true }));
     expect(control("midiLane").getAttribute("aria-label")).toBe(
         enUS.midi_lane_tooltip.replace("{lane}", enUS.midi_velocity_lane),
@@ -158,8 +158,22 @@ test("控制器行 tooltip：功能名 + 当前 lane；隐藏时带状态词", a
     root = createRoot(host);
     await mount(makeModel({ laneVisible: false }));
     expect(control("midiLane").getAttribute("aria-label")).toBe(
-        enUS.midi_lane_tooltip_hidden.replace("{lane}", enUS.midi_velocity_lane),
+        enUS.midi_lane_tooltip.replace("{lane}", enUS.midi_velocity_lane),
     );
+});
+
+test("设置：左键开对话框、右键开它自己的菜单", async () => {
+    const model = makeModel();
+    await mount(model);
+    await act(async () => {
+        control("midiSettings").click();
+    });
+    expect(model.setDialogs).toHaveBeenCalled();
+    expect(openMenu()).toBeNull();
+    await rightClick(control("midiSettings"));
+    const menu = openMenu();
+    expect(menu).not.toBeNull();
+    expect(menu!.textContent ?? "").toContain(enUS.midi_settings_reset);
 });
 
 test("通道过滤：左键切换全部 ↔ 上次掩码，右键打开 16 位矩阵", async () => {

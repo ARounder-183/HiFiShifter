@@ -1,74 +1,76 @@
 /**
- * MIDI 编辑器的**读数层**：四类读数共用一个开关、一套定位数学、一份样式。
+ * MIDI 编辑器的**读数层**：五类读数共用一个开关、一套定位数学、一份样式。
  *
- * # 为什么要单独一层
+ * # 为什么必须全命令式
  *
- * 参数编辑器早就有这一层（`usePianoRollAxisInteractions` + `EditorArea` 的两个气泡），
- * MIDI 这边此前只有一条手写气泡：`node.textContent` + `translate(x+16, y+16)`，
- * 文案是裸秒（三位小数 + 空格 + 单位字母），而且**完全不看**「弹出展示参数」开关。
- * 于是同一个功能在两个面板里有两种行为 —— 用户报告的第 5 条。
+ * 这一层此前只对"指针气泡"做到了命令式，**轴列气泡仍是 useState**。而消费方
+ * （琴键列）的悬停 effect 依赖整个 `readout` 对象：`showAxis` → `setState` →
+ * 返回值 memo 变 → effect 依赖变 → cleanup 调 `hideAxis()` → 气泡只存在一帧。
+ * 用户报告的"悬停琴键时读数闪一下就没"就是这条自我拆台的环。
  *
- * # 四类读数
+ * 更糟的是：`axis` 住在面板模型里，指针每移动一次就让整块面板（三千行模型 +
+ * 三块 canvas + 上百条 SVG path）重新协调一次。
  *
- * | 形态 | 触发 | 内容 |
+ * 现在这一层**零 `useState`**：两个常驻节点由 `MidiReadout` 挂载，此后 React
+ * 永不参与它们的内容。指针事件只写 ref，rAF 合帧后直接写 `textContent` /
+ * `transform` / `display`。
+ *
+ * # 三类读数
+ *
+ * | 形态 | 触发 | 节点 |
  * |---|---|---|
- * | A 琴键 | 指针在左列琴键上移动 | 音名（`E4`） |
- * | B 音符手势 | 移动 / 拉伸 / 绘制 | 位置（项目时间格式）+ 音高或时长 |
- * | C 力度 | 力度 lane 悬停 / 拖动 | `力度 87` |
- * | D 控制器 | 控制器 lane 悬停 | `CC 11：64` / `弯音 +2048` |
- *
- * # 两条性能约束（与参数编辑器同一条）
- *
- * 1. **指针读数不进 React state**：手势期间每个 pointermove 都 setState 会把整块面板
- *    （三千行模型 + 上百条 SVG path + 三块 canvas）重新协调一次。这里走"命令式节点 +
- *    共享样式类"：位置用 `pointerOverlayStyle` 算出的 `transform` 直接写节点，文本用
- *    `textContent`；一帧最多一次（rAF 合帧），容器 rect 也在那一帧里快照。
- * 2. **轴列读数走 React state**：指针在 56px 宽的列里移动，频率低，而且它要在
- *    `pointerleave` 时可靠消失 —— 那是 React 擅长、命令式节点容易漏的那一半。
+ * | 手势 | 移动 / 拉伸 / 绘制 / 力度 / 控制器拖动 | pointer（最高优先级） |
+ * | 悬停 | 音符 / 力度柱 / 控制器点 | pointer（手势期间被压制） |
+ * | 轴列 | 指针在左列琴键上移动 | axis（位置互斥） |
  *
  * # 开关
  *
- * 总开关是会话里的「弹出展示参数」（`session.showParamValuePopup`，与参数编辑器同一个）。
- * 关掉时四类读数**全部**不出现，包括拖动中的 —— 此前 MIDI 的拖动读数无条件显示。
+ * 总开关是会话里的「弹出展示参数」（`session.showParamValuePopup`，与参数编辑器
+ * 同一个）。关掉时全部读数立刻消失（在 effect 里做一次，不在渲染期）。
  */
 import React from "react";
 
 import { pointerOverlayStyle } from "../pointerOverlayStyle";
 
-/** 轴列读数的锚点（指针在左轴上的位置 + 该列的 rect 快照）。 */
-export interface MidiAxisReadoutState {
+/** 指针读数的一行（`pointer` 节点用 `pre-line` 渲染多行）。 */
+interface MidiPointerReadout {
+    readonly kind: "gesture" | "hover";
+    readonly anchor: { readonly clientX: number; readonly clientY: number };
+    readonly lines: readonly string[];
+}
+
+/** 轴列读数（贴在左列右缘、底边对齐指针）。 */
+interface MidiAxisReadout {
     readonly text: string;
-    /** 气泡左缘的客户端 x（= 轴列右缘，因此气泡贴在列边、向右展开）。 */
     readonly clientX: number;
     readonly clientY: number;
-    readonly rectLeft: number;
-    readonly rectTop: number;
 }
 
 export interface MidiReadoutApi {
     /** 「弹出展示参数」是否打开。 */
     readonly enabled: boolean;
-    /** 指针气泡的节点（由 `MidiReadout` 挂载；命令式写入）。 */
+    /** 指针气泡节点（由 `MidiReadout` 挂载；命令式写入）。 */
     readonly pointerRef: React.RefObject<HTMLDivElement | null>;
-    /**
-     * 显示指针读数（一帧一次）。
-     *
-     * @param anchor 指针的**客户端**坐标（不是画布坐标：气泡在面板坐标系里）。
-     * @param lines 一到两行；第二行通常是音高或时长。
-     */
+    /** 轴列气泡节点（由 `MidiReadout` 挂载；命令式写入）。 */
+    readonly axisRef: React.RefObject<HTMLDivElement | null>;
+
+    /** 显示手势读数（最高优先级）。 */
     showPointer(anchor: { clientX: number; clientY: number }, lines: readonly string[]): void;
     hidePointer(): void;
-    /** 当前轴列读数（`null` = 不显示）。 */
-    readonly axis: MidiAxisReadoutState | null;
-    /** 显示轴列读数：`column` 是左轴列的宿主元素（量它的 rect）。 */
+    /** 显示悬停读数（手势期间被压制）。 */
+    showHover(anchor: { clientX: number; clientY: number }, lines: readonly string[]): void;
+    hideHover(): void;
+    /** 显示轴列读数：`column` 是左轴列的宿主元素（量它的右缘）。 */
     showAxis(column: HTMLElement | null, clientY: number, text: string): void;
     hideAxis(): void;
+    /** 手势开始 / 结束：只切优先级，不重排节点。 */
+    setGestureActive(active: boolean): void;
 }
 
 export interface MidiReadoutArgs {
     /** 「弹出展示参数」开关。 */
     readonly enabled: boolean;
-    /** 气泡所在容器的 rect（面板根节点；指针与轴列读数都用它换算）。 */
+    /** 气泡所在容器的 rect（面板根节点；两个气泡共用同一个坐标系）。 */
     readonly getContainerRect: () => DOMRect | null;
 }
 
@@ -78,114 +80,175 @@ export interface MidiReadoutArgs {
  */
 export function useMidiReadout({ enabled, getContainerRect }: MidiReadoutArgs): MidiReadoutApi {
     const pointerRef = React.useRef<HTMLDivElement | null>(null);
-    const [axis, setAxis] = React.useState<MidiAxisReadoutState | null>(null);
-    const pendingRef = React.useRef<{
-        anchor: { clientX: number; clientY: number };
-        lines: readonly string[];
-    } | null>(null);
+    const axisRef = React.useRef<HTMLDivElement | null>(null);
+    const pointerPendingRef = React.useRef<MidiPointerReadout | null>(null);
+    const axisPendingRef = React.useRef<MidiAxisReadout | null>(null);
+    const gestureActiveRef = React.useRef(false);
+    /** 最近一次真正上屏的读数类型（用于让 hideHover 不误伤手势读数）。 */
+    const lastShownKindRef = React.useRef<"gesture" | "hover" | null>(null);
     const frameRef = React.useRef<number | null>(null);
     const enabledRef = React.useRef(enabled);
     enabledRef.current = enabled;
 
-    const hidePointerNode = React.useCallback(() => {
-        const node = pointerRef.current;
+    const hideNode = React.useCallback((node: HTMLDivElement | null) => {
         if (node) node.style.display = "none";
     }, []);
 
     const flush = React.useCallback(() => {
         frameRef.current = null;
-        const pending = pendingRef.current;
-        pendingRef.current = null;
-        const node = pointerRef.current;
-        if (!node) return;
-        if (!pending || pending.lines.length === 0 || !enabledRef.current) {
-            node.style.display = "none";
+        const pointer = pointerPendingRef.current;
+        const axis = axisPendingRef.current;
+        pointerPendingRef.current = null;
+        axisPendingRef.current = null;
+
+        const pointerNode = pointerRef.current;
+        const axisNode = axisRef.current;
+        if (!enabledRef.current) {
+            hideNode(pointerNode);
+            hideNode(axisNode);
+            lastShownKindRef.current = null;
             return;
         }
         const rect = getContainerRect();
-        if (!rect) return;
-        // 文本先写：`pointerOverlayStyle` 只做纯算术，两者都在同一帧里完成。
-        node.textContent = pending.lines.join("\n");
-        const style = pointerOverlayStyle(pending.anchor, rect);
-        node.style.transform = style.transform;
-        node.style.display = "block";
-    }, [getContainerRect]);
+
+        // ── 指针气泡 ────────────────────────────────────────────────
+        const suppressed = pointer != null && pointer.kind === "hover" && gestureActiveRef.current;
+        if (pointerNode) {
+            if (!rect || pointer == null || suppressed || pointer.lines.length === 0) {
+                pointerNode.style.display = "none";
+                lastShownKindRef.current = null;
+            } else {
+                pointerNode.textContent = pointer.lines.join("\n");
+                pointerNode.style.transform = pointerOverlayStyle(pointer.anchor, rect).transform;
+                pointerNode.style.display = "block";
+                lastShownKindRef.current = pointer.kind;
+            }
+        }
+
+        // ── 轴列气泡 ────────────────────────────────────────────────
+        if (axisNode) {
+            if (!rect || axis == null || axis.text.length === 0) {
+                axisNode.style.display = "none";
+            } else {
+                axisNode.textContent = axis.text;
+                axisNode.style.transform = pointerOverlayStyle(axis, rect).transform;
+                axisNode.style.display = "block";
+            }
+        }
+    }, [getContainerRect, hideNode]);
+
+    const schedule = React.useCallback(() => {
+        if (frameRef.current != null) return;
+        frameRef.current = requestAnimationFrame(flush);
+    }, [flush]);
 
     const showPointer = React.useCallback(
         (anchor: { clientX: number; clientY: number }, lines: readonly string[]) => {
             if (!enabledRef.current) return;
-            pendingRef.current = { anchor, lines };
-            if (frameRef.current != null) return;
-            frameRef.current = requestAnimationFrame(flush);
+            pointerPendingRef.current = { kind: "gesture", anchor, lines };
+            schedule();
         },
-        [flush],
+        [schedule],
+    );
+
+    const showHover = React.useCallback(
+        (anchor: { clientX: number; clientY: number }, lines: readonly string[]) => {
+            if (!enabledRef.current || gestureActiveRef.current) return;
+            pointerPendingRef.current = { kind: "hover", anchor, lines };
+            schedule();
+        },
+        [schedule],
     );
 
     const hidePointer = React.useCallback(() => {
-        pendingRef.current = null;
-        if (frameRef.current != null) {
-            cancelAnimationFrame(frameRef.current);
-            frameRef.current = null;
-        }
-        hidePointerNode();
-    }, [hidePointerNode]);
+        pointerPendingRef.current = null;
+        lastShownKindRef.current = null;
+        hideNode(pointerRef.current);
+    }, [hideNode]);
+
+    const hideHover = React.useCallback(() => {
+        if (pointerPendingRef.current?.kind === "hover") pointerPendingRef.current = null;
+        // 【只隐藏悬停读数】手势读数由手势层自己收尾；离开画布 / lane 的
+        // pointerleave 在手势期间本来就不该把正在拖的那条读数抹掉。
+        if (lastShownKindRef.current !== "hover") return;
+        lastShownKindRef.current = null;
+        hideNode(pointerRef.current);
+    }, [hideNode]);
 
     const showAxis = React.useCallback(
         (column: HTMLElement | null, clientY: number, text: string) => {
             if (!enabledRef.current || !column || text.length === 0) {
-                setAxis(null);
+                axisPendingRef.current = null;
+                hideNode(axisRef.current);
                 return;
             }
             const columnRect = column.getBoundingClientRect();
-            /*
-             * 【两个 rect，各管一件事】气泡的 offset parent 是**面板根节点**（指针气泡与
-             * 轴列气泡共用一个坐标系），因此定位基准必须取根节点的 rect；而锚点的 x
-             * 取**轴列的右缘** —— 气泡于是贴着列边向右展开，不会盖在琴键上。
-             *
-             * 只用列 rect 当基准会整体偏高一个工具条的高度（32px）：列从工具条下方开始。
-             */
-            const container = getContainerRect();
-            if (!container) {
-                setAxis(null);
-                return;
-            }
-            setAxis({
-                text,
-                clientX: columnRect.right,
-                clientY,
-                rectLeft: container.left,
-                rectTop: container.top,
-            });
+            axisPendingRef.current = { text, clientX: columnRect.right, clientY };
+            schedule();
         },
-        [getContainerRect],
+        [hideNode, schedule],
     );
-    const hideAxis = React.useCallback(() => setAxis(null), []);
+
+    const hideAxis = React.useCallback(() => {
+        axisPendingRef.current = null;
+        hideNode(axisRef.current);
+    }, [hideNode]);
+
+    const setGestureActive = React.useCallback((active: boolean) => {
+        gestureActiveRef.current = active;
+        if (active && pointerPendingRef.current?.kind === "hover") {
+            pointerPendingRef.current = null;
+        }
+    }, []);
 
     // 开关关掉：两类读数都必须立刻消失（包括正在拖动的那一个）。
     React.useEffect(() => {
         if (enabled) return;
-        pendingRef.current = null;
+        pointerPendingRef.current = null;
+        axisPendingRef.current = null;
         if (frameRef.current != null) {
             cancelAnimationFrame(frameRef.current);
             frameRef.current = null;
         }
-        hidePointerNode();
-        setAxis(null);
-    }, [enabled, hidePointerNode]);
+        hideNode(pointerRef.current);
+        hideNode(axisRef.current);
+    }, [enabled, hideNode]);
 
     React.useEffect(
         () => () => {
             if (frameRef.current != null) cancelAnimationFrame(frameRef.current);
             frameRef.current = null;
-            pendingRef.current = null;
+            pointerPendingRef.current = null;
+            axisPendingRef.current = null;
         },
         [],
     );
 
-    // 【为什么 memo】返回值进组件的 effect 依赖（琴键的悬停监听）。每次渲染都换一个
+    // 【为什么 memo】返回值进组件的 effect 依赖（琴键的悬停监听）。每次渲染都换
     // 新对象会让那些 effect 反复退订/重订 —— 而它们监听的是一次手势的完整生命周期。
+    // 现在依赖里**没有**任何随指针变化的字段，这个环从结构上不可能再出现。
     return React.useMemo<MidiReadoutApi>(
-        () => ({ enabled, pointerRef, showPointer, hidePointer, axis, showAxis, hideAxis }),
-        [axis, enabled, hideAxis, hidePointer, showAxis, showPointer],
+        () => ({
+            enabled,
+            pointerRef,
+            axisRef,
+            showPointer,
+            hidePointer,
+            showHover,
+            hideHover,
+            showAxis,
+            hideAxis,
+            setGestureActive,
+        }),
+        [
+            enabled,
+            hideAxis,
+            hideHover,
+            hidePointer,
+            setGestureActive,
+            showAxis,
+            showHover,
+            showPointer,
+        ],
     );
 }

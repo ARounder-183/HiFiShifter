@@ -7,6 +7,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { MidiNote } from "../../../features/midiEditor/types";
+import { latchSnap } from "./midiSnapLatch";
 import {
     addErasedIndex,
     applyMidiOpsLocally,
@@ -231,14 +232,17 @@ describe("拉伸", () => {
 });
 
 describe("绘制", () => {
+    const latch = (snapEnabled: boolean, gridSec = 0.25) =>
+        latchSnap({ gridSec, snapEnabled, noSnapModifier: false });
+
     it("长度默认一个网格步长，音高取整并夹紧", () => {
         const created = planDrawNote({
-            startSec: 0.3,
+            anchorSec: 0.3,
+            anchorLatch: latch(true),
             pitch: 60.6,
             gridSec: 0.25,
             velocity: 100,
             channel: 3,
-            snapEnabled: true,
         });
         expect(created.startSec).toBeCloseTo(0.25, 9);
         expect(created.endSec - created.startSec).toBeCloseTo(0.25, 9);
@@ -248,48 +252,78 @@ describe("绘制", () => {
 
     it("默认长度独立于网格：给了 lengthSec 就按它画（D6）", () => {
         const created = planDrawNote({
-            startSec: 0,
+            anchorSec: 0,
+            anchorLatch: latch(true),
             pitch: 60,
             gridSec: 0.25,
             lengthSec: 0.5,
             velocity: 100,
             channel: 0,
-            snapEnabled: true,
         });
         expect(created.endSec - created.startSec).toBeCloseTo(0.5, 9);
         // 比最小长度还短时退回最小长度 —— 不能画出一枚零长度音符。
         const tiny = planDrawNote({
-            startSec: 0,
+            anchorSec: 0,
+            anchorLatch: latch(true),
             pitch: 60,
             gridSec: 0.25,
             lengthSec: 0.001,
             velocity: 100,
             channel: 0,
-            snapEnabled: true,
         });
         expect(tiny.endSec - tiny.startSec).toBeCloseTo(minNoteLengthSec(0.25), 9);
     });
 
-    it("不吸附时保留精确位置", () => {
+    it("默认长度不被网格吃掉：grid=1/4、length=1/16 就是 1/16（U9）", () => {
         const created = planDrawNote({
-            startSec: 0.313,
+            anchorSec: 0,
+            anchorLatch: latch(true, 0.5),
+            pitch: 60,
+            gridSec: 0.5,
+            lengthSec: 0.125,
+            velocity: 100,
+            channel: 0,
+        });
+        expect(created.endSec - created.startSec).toBeCloseTo(0.125, 9);
+    });
+
+    it("起点用冻结的 latch、终点用实时 latch（U8）", () => {
+        const anchorLatch = latch(true);
+        const created = planDrawNote({
+            anchorSec: 0.3,
+            anchorLatch,
+            endSec: 0.62,
+            // 拖到一半按下"临时关闭吸附"：起点仍在 0.25，终点保持 0.62。
+            endLatch: { ...anchorLatch, noSnap: true },
             pitch: 60,
             gridSec: 0.25,
             velocity: 100,
             channel: 0,
-            snapEnabled: false,
+        });
+        expect(created.startSec).toBeCloseTo(0.25, 9);
+        expect(created.endSec).toBeCloseTo(0.62, 9);
+    });
+
+    it("不吸附时保留精确位置", () => {
+        const created = planDrawNote({
+            anchorSec: 0.313,
+            anchorLatch: latch(false),
+            pitch: 60,
+            gridSec: 0.25,
+            velocity: 100,
+            channel: 0,
         });
         expect(created.startSec).toBeCloseTo(0.313, 9);
     });
 
     it("音高与力度/通道都被夹到合法范围", () => {
         const created = planDrawNote({
-            startSec: 0,
+            anchorSec: 0,
+            anchorLatch: latch(false),
             pitch: 200,
             gridSec: 0.25,
             velocity: 999,
             channel: 99,
-            snapEnabled: false,
         });
         expect(created.note).toBe(127);
         expect(created.velocity).toBe(127);

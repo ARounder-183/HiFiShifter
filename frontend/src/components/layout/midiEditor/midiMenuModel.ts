@@ -54,6 +54,10 @@ export type MidiEditCommand =
     | "humanize"
     | "reverse"
     | "removeOverlaps"
+    | "timeStretch"
+    | "fitLength"
+    | "copySmf"
+    | "pasteSmf"
     | "velocityUp"
     | "velocityDown"
     | "velocityFixed"
@@ -113,6 +117,10 @@ export const MIDI_EDIT_COMMANDS: readonly MidiEditCommand[] = [
     "humanize",
     "reverse",
     "removeOverlaps",
+    "timeStretch",
+    "fitLength",
+    "copySmf",
+    "pasteSmf",
     "velocityUp",
     "velocityDown",
     "velocityFixed",
@@ -425,6 +433,28 @@ function transformEntries(input: MidiMenuInput): MidiMenuEntry[] {
             label: t("midi_remove_overlaps"),
             command: "removeOverlaps",
             disabled,
+        },
+        {
+            key: "timeStretch",
+            label: t("midi_time_stretch"),
+            command: "timeStretch",
+            disabled,
+        },
+        {
+            key: "fitLength",
+            label: t("midi_fit_length"),
+            command: "fitLength",
+        },
+        {
+            key: "copySmf",
+            label: t("midi_copy_smf"),
+            command: "copySmf",
+            disabled,
+        },
+        {
+            key: "pasteSmf",
+            label: t("midi_paste_smf"),
+            command: "pasteSmf",
         },
     ];
 }
