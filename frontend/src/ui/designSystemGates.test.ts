@@ -959,6 +959,31 @@ describe("列表行键盘光标环", () => {
         // 环挂在 data-active 上；行必须继续暴露这个状态，否则规则无从命中。
         expect(listRow).toContain("data-active");
     });
+
+    /*
+     * MIDI 琴键列是**画布**：Canvas2D 读不到 `var(--qt-focus-ring)`，所以它自己
+     * 画不了焦点环；而它又是可 Tab 进来、用 ↑/↓ 试听的表面。这里钉住两件事：
+     * 环由 CSS 规则给出（取同一份令牌），组件不得把它关掉。
+     */
+    test("琴键列（画布）的焦点环由 index.css 提供", () => {
+        const css = stripCommentsOnly(readFileSync(join("src", "index.css"), "utf8"));
+        const rule = css.match(/\[data-hs-midi-keys\]:focus-visible[^{}]*\{[^}]*\}/);
+        expect(rule, "index.css 里没有给琴键列画焦点环的规则").toBeTruthy();
+        expect(rule![0], "琴键列的焦点环必须取语义令牌").toContain("--qt-focus-ring");
+        expect(rule![0], "琴键列在面板左缘，外扩的环会被裁掉").toContain("outline-offset");
+    });
+
+    test("琴键列不得用 outline-none 抹掉焦点环", () => {
+        const keys = stripCommentsOnly(
+            readFileSync(
+                join("src", "components", "layout", "midiEditor", "MidiEditorKeys.tsx"),
+                "utf8",
+            ),
+        );
+        expect(keys, "outline-none 会把 :focus-visible 的环改成透明").not.toContain("outline-none");
+        expect(keys).toContain("data-hs-midi-keys");
+        expect(keys).toContain("tabIndex={0}");
+    });
 });
 
 describe("Radix 字段的焦点环", () => {

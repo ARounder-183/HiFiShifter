@@ -708,6 +708,24 @@ textarea {
 }
 
 /*
+ * MIDI 琴键列：画布自己画不了焦点环（Canvas2D 读不到 `var(--qt-focus-ring)`），
+ * 而它是可 Tab 进来、用 ↑/↓ 试听的表面对 —— 没有环，键盘用户不知道焦点在哪。
+ *
+ * 【为什么内嵌（负偏移）】琴键列是面板最左的 56px 一列，外扩的环会被面板边缘裁掉。
+ *
+ * 【为什么用属性选择器而不是 Tailwind 类】与上面两条焦点规则同一条理由：
+ * 焦点环是**一条**约定，取值必须来自 `--qt-focus-ring` / `--qt-focus-ring-width`，
+ * 不能在组件里再写一份色值。
+ *
+ * 【为什么是 `:focus-visible` 而不是 `:focus`】鼠标点一下琴键也会让它获得焦点，
+ * 那时画环等于"每点一个音就闪一下边框"。
+ */
+[data-hs-midi-keys]:focus-visible {
+    outline: var(--qt-focus-ring-width) solid var(--qt-focus-ring);
+    outline-offset: calc(-1 * var(--qt-focus-ring-width));
+}
+
+/*
  * Qt/DAW 风格滚动条（标准 CSS 滚动条属性）。
  *
  * 不用 ::-webkit-scrollbar 自绘：WebView2/Chromium 在分数设备缩放
@@ -767,15 +785,6 @@ textarea {
 /* 容器自身已有右侧留白（本来就与滚动条保持距离）：只预留槽位，不再叠加 padding。 */
 .hs-scroll-gutter-flush {
     scrollbar-gutter: stable;
-}
-
-/*
- * Radix `ScrollArea`：它**自绘滑块**（原生滚动条被隐藏），因此 `scrollbar-gutter`
- * 对它无效 —— 滑块绝对定位在 root 的 padding box 右缘，给 root 留出右侧内边距，
- * 滑块就落在那条带子里，内容自然让开。
- */
-.hs-scroll-area {
-    padding-right: var(--qt-scrollbar-gutter);
 }
 
 /*

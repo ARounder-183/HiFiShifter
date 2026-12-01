@@ -192,8 +192,13 @@ export function MidiNoteInspectorDialog({ model }: { model: MidiEditorModel }) {
                     <Cross2Icon />
                 </AppButton>
             </div>
+            {/*
+             * 字段列表会在 300px 宽的面板里滚动。用 `hs-scroll-gutter-flush` 而不是
+             * `hs-scroll-gutter`：面板本来就有 `px-3` 的右侧留白，只预留槽位即可，
+             * 再叠 padding 会让输入框比标题栏窄一截。
+             */}
             {collapsed ? null : (
-                <div className="max-h-[60vh] overflow-y-auto px-3 py-2">
+                <div className="hs-scroll-gutter-flush max-h-[60vh] overflow-y-auto px-3 py-2">
                     {!draft ? (
                         <div className="text-qt-xs text-qt-text-muted">
                             {t("midi_inspector_empty")}

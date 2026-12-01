@@ -107,6 +107,13 @@ export function MidiEditorKeys({
     const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
     /** 键盘试听的焦点音高（↑/↓ 移动、Enter 发声；见 C9）。 */
     const focusedPitchRef = React.useRef(60);
+    /**
+     * 琴键列是否持有键盘焦点。
+     *
+     * 【为什么是 ref + 重绘】焦点是"画布上多一条带子"，不是"面板要重渲染"。
+     * 走 React state 会让整块面板在 Tab 进出时协调一次，而这条带子只需要一次重绘。
+     */
+    const keyboardFocusRef = React.useRef(false);
     const colors = React.useMemo(() => resolvePianoRollColors(isDark), [isDark]);
     const editorColors = React.useMemo(() => resolveMidiEditorColors(isDark), [isDark]);
     const [menu, setMenu] = React.useState<{ x: number; y: number; pitch: number } | null>(null);
@@ -183,6 +190,18 @@ export function MidiEditorKeys({
         }
 
         /*
+         * 键盘焦点行：Tab 进来之后，↑/↓ 移动的就是这一行。
+         *
+         * 【为什么画在音名之前】带子要压在琴键底色与音阶带之上、音名之下 ——
+         * 否则音名会被一条半透明色带蒙住（与音阶带同一条理由）。
+         */
+        if (keyboardFocusRef.current) {
+            const row = yOfPitch(view, focusedPitchRef.current);
+            ctx.fillStyle = editorColors.keyboardFocusRow;
+            ctx.fillRect(0, row, width, Math.max(1, view.rowHeightPx));
+        }
+
+        /*
          * 音名标签：**与参数编辑器同一个生成器**（白键、黑键、C 强调色）。
          *
          * 旧实现只标 C（`LABEL_PITCHES`），而参数编辑器给每个键都写音名 —— 两个面板
@@ -207,7 +226,14 @@ export function MidiEditorKeys({
             ctx.fillStyle = cssRgba(label.rgba);
             ctx.fillText(label.text, label.x, label.y);
         }
-    }, [colors, editorColors.scaleRowBand, fontFamily, readViewport, scaleNotes]);
+    }, [
+        colors,
+        editorColors.keyboardFocusRow,
+        editorColors.scaleRowBand,
+        fontFamily,
+        readViewport,
+        scaleNotes,
+    ]);
 
     React.useLayoutEffect(() => {
         paint();
@@ -391,22 +417,41 @@ export function MidiEditorKeys({
                 event.preventDefault();
             }
         };
-        const onBlur = () => readout?.hideAxis();
+        const onBlur = () => {
+            keyboardFocusRef.current = false;
+            readout?.hideAxis();
+            paint();
+        };
+        /*
+         * 焦点进出只改一条带子：写 ref + 重绘一次，不进 React 渲染路径。
+         * 与 `:focus-visible` 的焦点环互补 —— 环说"这一列有焦点"，带子说"哪一行"。
+         */
+        const onFocus = () => {
+            keyboardFocusRef.current = true;
+            paint();
+        };
         canvas.addEventListener("keydown", onKeyDown);
+        canvas.addEventListener("focus", onFocus);
         canvas.addEventListener("blur", onBlur);
         return () => {
             canvas.removeEventListener("keydown", onKeyDown);
+            canvas.removeEventListener("focus", onFocus);
             canvas.removeEventListener("blur", onBlur);
         };
-    }, [audition, readout, readViewport]);
+    }, [audition, paint, readout, readViewport]);
 
     return (
         <>
+            {/*
+             * 【为什么不加 `outline-none`】焦点环由 index.css 的
+             * `[data-hs-midi-keys]:focus-visible` 给出（内嵌，跟随用户强调色）。
+             * 在这里关掉它，等于让"Tab 到琴键列"完全没有视觉凭据。
+             */}
             <canvas
                 ref={canvasRef}
                 data-hs-midi-keys
                 tabIndex={0}
-                className="absolute inset-0 h-full w-full outline-none"
+                className="absolute inset-0 h-full w-full"
                 style={{ width: AXIS_W, height: "100%" }}
                 aria-label={label}
             />
