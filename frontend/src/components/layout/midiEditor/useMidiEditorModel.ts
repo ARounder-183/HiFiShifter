@@ -101,6 +101,7 @@ import { midiToLabel } from "../pianoRoll/utils";
 import { useMidiViewportState } from "./useMidiViewportState";
 import { useMidiReadout } from "./useMidiReadout";
 import { midiNoteHoverLines } from "./midiNoteHover";
+import { MIDI_NO_HOVER, reconcileMidiHoverIndex, resolveMidiHoverIndex } from "./midiHoverState";
 import { latchSnap, liveEndLatch, type MidiSnapGuide, type MidiSnapLatch } from "./midiSnapLatch";
 import { resolveMidiEditorColors } from "./midiEditorColors";
 import { classifyMidiFailure, describeMidiFailure } from "../../../features/midiEditor/failure";
@@ -566,7 +567,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
      * 【为什么是 ref + 手动重绘】悬停不该引起 React 重渲染（120Hz 触控板会拖垮整块
      * 面板），但用户必须看得见"指针到底落在哪一枚上"—— 画布从 ref 读，变了才重画。
      */
-    const hoverIndexRef = React.useRef(-1);
+    const hoverIndexRef = React.useRef(MIDI_NO_HOVER);
     /** 音阶吸附的**最新**实现（每渲染更新；手势里按 ref 读，避免闭包过期）。 */
     const snapPitchRef = React.useRef<(pitch: number) => number>((pitch) => pitch);
     const gestureRef = React.useRef<GestureState | null>(null);
@@ -629,6 +630,8 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             notesRef.current = next;
             pendingRef.current = replacePending;
             displayNotesRef.current = replacePending?.after ?? next;
+            // 表变了：悬停下标可能越界（删除 / 更短的快照），统一收口。
+            hoverIndexRef.current = reconcileMidiHoverIndex(hoverIndexRef.current, next.length);
             setNotes(next);
             setPending(replacePending);
             repaint();
@@ -1351,6 +1354,29 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
      * 【为什么复用 `hitNote`】命中容差与光标必须**同一份**：光标说"可以拖边缘"而
      * 读数指向另一枚音符，是比没有读数更糟的状态。这里只读，不改选区、不试听。
      */
+    /**
+     * 写入悬停下标的**唯一**入口。
+     *
+     * 【为什么必须只有一个】下标与"读数可见"必须同时成立：分两条路径写就会出现
+     * "描边还在、读数没了"（或反过来）。所有路径（命中 / 空白 / 离开 / 手势）
+     * 都落到这里，谁也绕不过去。
+     */
+    const applyHoverIndex = React.useCallback(
+        (next: number) => {
+            if (hoverIndexRef.current === next) return;
+            hoverIndexRef.current = next;
+            repaint();
+        },
+        [repaint],
+    );
+
+    /** 清空悬停：下标、最后指针、读数三件事一起做。 */
+    const clearHover = React.useCallback(() => {
+        lastHoverRef.current = null;
+        applyHoverIndex(MIDI_NO_HOVER);
+        readout.hideHover();
+    }, [applyHoverIndex, readout]);
+
     const showNoteHoverAt = React.useCallback(
         (clientX: number, clientY: number) => {
             lastHoverRef.current = { clientX, clientY };
@@ -1359,17 +1385,19 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             const view = readViewport();
             const x = clientX - rect.left;
             const y = clientY - rect.top;
-            if (x < 0 || y < 0 || x > view.viewportWidthPx || y > view.viewportHeightPx) {
-                readout.hideHover();
-                return;
-            }
             const base = liveNotes();
-            const hit = hitNote({ notes: base, v: view, xPx: x, yPx: y, edgeBandPx: 5 });
-            const nextHover = hit ? hit.index : -1;
-            if (hoverIndexRef.current !== nextHover) {
-                hoverIndexRef.current = nextHover;
-                repaint();
-            }
+            const inside =
+                x >= 0 && y >= 0 && x <= view.viewportWidthPx && y <= view.viewportHeightPx;
+            const hit = inside
+                ? hitNote({ notes: base, v: view, xPx: x, yPx: y, edgeBandPx: 5 })
+                : null;
+            applyHoverIndex(
+                resolveMidiHoverIndex({
+                    hitIndex: hit ? hit.index : null,
+                    noteCount: base.length,
+                    gestureActive: gestureRef.current != null,
+                }),
+            );
             const note = hit ? base[hit.index] : undefined;
             if (!note) {
                 readout.hideHover();
@@ -1391,13 +1419,13 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             readout.showHover({ clientX, clientY }, [lines.line1, lines.line2]);
         },
         [
+            applyHoverIndex,
             lengthSec,
             liveNotes,
             readout,
             readoutDuration,
             readoutPosition,
             readViewport,
-            repaint,
             t,
             tVars,
             viewportApi.scrollerRef,
@@ -2307,8 +2335,8 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         (state: GestureState, captureTarget: Element | null) => {
             gestureRef.current = state;
             readout.setGestureActive(true);
-            readout.hideHover();
-            lastHoverRef.current = null;
+            // 手势一开始就没有"悬停"：下标、读数、最后指针一起清。
+            clearHover();
             let unregisterAbort: (() => void) | null = null;
             const handle = startPointerGesture({
                 pointerId: state.pointerId,
@@ -2321,6 +2349,18 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                     gestureRef.current = null;
                     gestureEndRef.current = null;
                     if (current) finishGesture(current, reason, event);
+                    /*
+                     * 手势结束后按**最后指针位置**重算一次悬停：用户松手时指针
+                     * 可能正停在一枚音符上（拖完之后它就该显示悬停反馈），也可能
+                     * 已经离开画布（那就必须是 -1）。取消手势不重算 —— 那是异常
+                     * 收尾，不该顺手把悬停亮起来。
+                     */
+                    if (reason !== "cancel") {
+                        const last = lastPointerEventRef.current;
+                        if (last && current && current.kind !== "pan" && current.kind !== "menu") {
+                            showNoteHoverAt(last.clientX, last.clientY);
+                        }
+                    }
                 },
                 extra: [
                     {
@@ -2384,7 +2424,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             // 草稿、吸附提示线与读数全部冻在画面上。
             unregisterAbort = registerDragAbort(() => handle.end("cancel"));
         },
-        [finishGesture, handleGestureMove, readout],
+        [clearHover, finishGesture, handleGestureMove, readout, showNoteHoverAt],
     );
 
     // ── 画布指针 ────────────────────────────────────────────────────
@@ -2722,11 +2762,26 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             if (hit) {
                 showNoteHoverAt(event.clientX, event.clientY);
             } else {
+                /*
+                 * 【空白分支也必须清下标】只隐藏读数是不够的：画布仍会按上一次的
+                 * hoverIndex 画描边，用户看到的是"鼠标移开了、音符还亮着"。
+                 * 这里保留最后指针（滚动后要按它重算），但下标必须归 -1。
+                 */
                 lastHoverRef.current = { clientX: event.clientX, clientY: event.clientY };
+                applyHoverIndex(MIDI_NO_HOVER);
                 readout.hideHover();
             }
         },
-        [applyCursor, canWrite, canvasPoint, liveNotes, readout, readViewport, showNoteHoverAt],
+        [
+            applyCursor,
+            applyHoverIndex,
+            canWrite,
+            canvasPoint,
+            liveNotes,
+            readout,
+            readViewport,
+            showNoteHoverAt,
+        ],
     );
 
     /** 指针离开画布：光标回到默认值（不留在 move / ew-resize 上）。 */
@@ -2734,14 +2789,9 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         (event: React.PointerEvent<HTMLCanvasElement>) => {
             if (gestureRef.current) return;
             applyCursor(toolDefaultCursor, event.currentTarget);
-            lastHoverRef.current = null;
-            if (hoverIndexRef.current !== -1) {
-                hoverIndexRef.current = -1;
-                repaint();
-            }
-            readout.hideHover();
+            clearHover();
         },
-        [applyCursor, readout, repaint, toolDefaultCursor],
+        [applyCursor, clearHover, toolDefaultCursor],
     );
 
     /**

@@ -21,7 +21,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { MidiEditorNotesCanvas } from "./MidiEditorNotesCanvas";
 import { resolveMidiEditorColors } from "./midiEditorColors";
-import { midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
+import { MIDI_CHANNEL_COUNT, midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
+import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
 
 /** 通道 0（测试里所有音符都是它）的选中填充 —— 身份色接管了"选中"这一层。 */
 const SELECTED_FILL = midiChannelPaint(0, "dark").selectedFill;
@@ -57,12 +58,24 @@ interface FillCall {
     readonly height: number;
 }
 
+/** 记录一次描边：样式、线宽与矩形。 */
+interface StrokeCall {
+    readonly style: string;
+    readonly lineWidth: number;
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+}
+
 /** 记录型上下文：只关心"用什么颜色填了哪个矩形"。 */
 function createRecordingContext(): {
     ctx: CanvasRenderingContext2D;
     fills: FillCall[];
+    strokes: StrokeCall[];
 } {
     const fills: FillCall[] = [];
+    const strokes: StrokeCall[] = [];
     const noop = () => undefined;
     const ctx = {
         fillStyle: "",
@@ -76,7 +89,16 @@ function createRecordingContext(): {
             fills.push({ style: String(this.fillStyle), x, y, width, height });
         },
         clearRect: noop,
-        strokeRect: noop,
+        strokeRect(x: number, y: number, width: number, height: number) {
+            strokes.push({
+                style: String(this.strokeStyle),
+                lineWidth: Number(this.lineWidth),
+                x,
+                y,
+                width,
+                height,
+            });
+        },
         beginPath: noop,
         moveTo: noop,
         lineTo: noop,
@@ -92,6 +114,7 @@ function createRecordingContext(): {
     return {
         ctx: ctx as unknown as CanvasRenderingContext2D,
         fills,
+        strokes,
     };
 }
 
@@ -132,7 +155,7 @@ function makeData(readSelected: () => ReadonlySet<number>) {
         readSelected,
         readSelectionPreview: () => null,
         fontFamily: "sans-serif",
-        ghostNotes: [],
+        ghostNotes: [] as MidiNote[],
         audibleChannels: 0xffff,
         colors: COLORS,
         showGhosts: false,
@@ -246,5 +269,78 @@ describe("MidiEditorNotesCanvas 的上屏契约", () => {
          * 上一份 `readSelected`（空集）—— 断言当场失败。
          */
         expect(recording.fills.some((fill) => fill.style === SELECTED_FILL)).toBe(true);
+    });
+
+    it("悬停用**专用**的低对比描边，且是 1 物理像素；选中仍是 2 物理像素", async () => {
+        stubCanvasRect();
+        const recording = createRecordingContext();
+        HTMLCanvasElement.prototype.getContext = (() => recording.ctx) as never;
+        const listeners = new Set<() => void>();
+        const dpr = readDevicePixelRatio();
+
+        // 悬停：readHoverIndex 指向唯一那枚音符。
+        await act(async () => {
+            root.render(
+                renderCanvas(
+                    {
+                        ...makeData(() => new Set<number>()),
+                        readHoverIndex: () => 0,
+                    },
+                    listeners,
+                ),
+            );
+        });
+        const hoverStroke = recording.strokes.find(
+            (stroke) => stroke.style === COLORS.noteHoverBorder,
+        );
+        expect(hoverStroke, "悬停必须用 noteHoverBorder").toBeTruthy();
+        expect(hoverStroke!.lineWidth).toBeCloseTo(1 / dpr, 6);
+        // 旧实现用 selectedBorder 画 hover —— 这条断言就是那条回归的护栏。
+        expect(
+            recording.strokes.some(
+                (stroke) => stroke.style === midiChannelPaint(0, "dark").selectedBorder,
+            ),
+        ).toBe(false);
+
+        recording.strokes.length = 0;
+        await act(async () => {
+            root.render(
+                renderCanvas(
+                    makeData(() => new Set([0])),
+                    listeners,
+                ),
+            );
+        });
+        const selectedStroke = recording.strokes.find(
+            (stroke) => stroke.style === midiChannelPaint(0, "dark").selectedBorder,
+        );
+        expect(selectedStroke, "选中必须用通道的 selectedBorder").toBeTruthy();
+        expect(selectedStroke!.lineWidth).toBeCloseTo(2 / dpr, 6);
+    });
+
+    it("鬼影音符用中性灰，不等于任何通道的身份填充", async () => {
+        stubCanvasRect();
+        const recording = createRecordingContext();
+        HTMLCanvasElement.prototype.getContext = (() => recording.ctx) as never;
+        const listeners = new Set<() => void>();
+
+        await act(async () => {
+            root.render(
+                renderCanvas(
+                    {
+                        ...makeData(() => new Set<number>()),
+                        ghostNotes: [NOTE],
+                        showGhosts: true,
+                    },
+                    listeners,
+                ),
+            );
+        });
+
+        const ghost = recording.fills.find((fill) => fill.style === COLORS.ghostFill);
+        expect(ghost, "鬼影必须用 ghostFill").toBeTruthy();
+        for (let channel = 0; channel < MIDI_CHANNEL_COUNT; channel += 1) {
+            expect(COLORS.ghostFill).not.toBe(midiChannelPaint(channel, "dark").fill);
+        }
     });
 });

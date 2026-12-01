@@ -23,25 +23,27 @@ import { PLAYHEAD_COLOR_TOKEN } from "../pianoRoll/colors";
 export interface MidiEditorColors {
     /** 黑键行背景带（复刻钢琴黑白交替；方向恒为压暗）。 */
     readonly blackKeyRowBand: string;
-    /** 音符底色（默认通道）。 */
-    readonly noteFill: string;
-    /** 音符底色（选中）。 */
-    readonly noteSelectedFill: string;
     /** 音符底色（静音）：灰，另叠加斜线。 */
     readonly noteMutedFill: string;
-    /** 音符描边。 */
+    /** 静音音符内的音名（灰底上的深色字，与通道 fill 上的文字分开取）。 */
+    readonly noteMutedText: string;
+    /** 音符描边（目前只用于静音斜线；音符主体描边来自通道身份色）。 */
     readonly noteBorder: string;
-    /** 音符描边（选中）。 */
-    readonly noteSelectedBorder: string;
     /**
-     * 音符内文字颜色（未选中 / 选中）。
+     * **悬停**描边：比选中柔和一档。
      *
-     * 【为什么按填充色亮度取黑或白】浅色主题的未选中填充是深蓝（#1d4ed8），深色主题
-     * 是亮蓝（#60a5fa）—— 同一个白色文字在其中一个主题上必然不可读。这里显式给两档，
-     * 由主题决定，而不是让画布去猜"现在是什么底色"。
+     * 【为什么不能复用 selectedBorder】那个是"已经被选中"的白色高对比边。用它画悬停，
+     * 用户只要把鼠标放上去就觉得"这枚被选中了"。悬停是"指针在哪"的提示，必须明显
+     * 弱于选中。
      */
-    readonly noteTextOnFill: string;
-    readonly noteTextOnSelected: string;
+    readonly noteHoverBorder: string;
+    /**
+     * 鬼影音符的填充：**中性灰**，不属于任何通道。
+     *
+     * 【为什么不能用 noteFill】鬼影是"同片段的其他 take"，它不与当前编辑内容争夺
+     * 通道身份；用蓝色填充会让用户以为那条也是当前 take 的音符。
+     */
+    readonly ghostFill: string;
     /** 通道不可听时的整体 alpha 乘数（0–1）。 */
     readonly noteInaudibleAlpha: number;
     /** 鬼影音符 alpha 乘数（0–1）。 */
@@ -84,15 +86,12 @@ export interface MidiEditorColors {
 const DARK: MidiEditorColors = {
     // 深色底接近黑（31），压暗余量小，故 alpha 明显大于浅色主题才能同样看得见
     blackKeyRowBand: "rgba(0,0,0,0.25)",
-    // 音符底色取强调色系（蓝）的亮档：压在 #1f1f1f 上对比度 6.5:1
-    noteFill: "rgba(96,165,250,0.92)",
-    noteSelectedFill: "rgba(147,197,253,1)",
     noteMutedFill: "rgba(148,163,184,0.50)",
+    noteMutedText: "rgba(15,23,42,0.90)",
     noteBorder: "rgba(0,0,0,0.35)",
-    noteSelectedBorder: "rgba(255,255,255,0.92)",
-    // 深色主题：两种填充都是亮蓝 ⇒ 深色文字。
-    noteTextOnFill: "rgba(15,23,42,0.92)",
-    noteTextOnSelected: "rgba(15,23,42,0.95)",
+    // 与选中边（rgba(255,255,255,0.92)）同色相、明显更低对比：看得出"指着"，看不出"选中"。
+    noteHoverBorder: "rgba(255,255,255,0.52)",
+    ghostFill: "rgba(203,213,225,0.75)",
     noteInaudibleAlpha: 0.35,
     ghostAlpha: 0.18,
     consumeMask: "rgba(0,0,0,0.28)",
@@ -116,17 +115,11 @@ const DARK: MidiEditorColors = {
 /** 浅色主题配色。 */
 const LIGHT: MidiEditorColors = {
     blackKeyRowBand: "rgba(0,0,0,0.06)",
-    // 浅色底是白，必须用深一档的蓝：实测 37,99,235 只有 3.9:1（不达标），
-    // 压到 29,78,216 得 6.7:1；选中再深一档到 30,64,175（8.7:1），
-    // 在白底上"更深 = 更突出"，与深色主题"更亮 = 更突出"方向相反但语义一致。
-    noteFill: "rgba(29,78,216,1)",
-    noteSelectedFill: "rgba(30,64,175,1)",
     noteMutedFill: "rgba(120,130,145,0.55)",
+    noteMutedText: "rgba(15,23,42,0.90)",
     noteBorder: "rgba(255,255,255,0.55)",
-    noteSelectedBorder: "rgba(15,23,42,0.85)",
-    // 浅色主题：两种填充都是深蓝 ⇒ 浅色文字。
-    noteTextOnFill: "rgba(255,255,255,0.95)",
-    noteTextOnSelected: "rgba(255,255,255,1)",
+    noteHoverBorder: "rgba(15,23,42,0.52)",
+    ghostFill: "rgba(71,85,105,0.75)",
     noteInaudibleAlpha: 0.35,
     ghostAlpha: 0.18,
     consumeMask: "rgba(255,255,255,0.45)",

@@ -218,7 +218,7 @@ export function MidiEditorNotesCanvas({
         // ── 2. 鬼影音符 ───────────────────────────────────────────
         if (d.showGhosts) {
             ctx.globalAlpha = colors.ghostAlpha;
-            ctx.fillStyle = colors.noteFill;
+            ctx.fillStyle = colors.ghostFill;
             for (const note of d.ghostNotes) {
                 const box = noteRect(view, note);
                 if (box.left > width || box.left + box.width < 0) continue;
@@ -308,7 +308,7 @@ export function MidiEditorNotesCanvas({
                 ctx.globalAlpha = 1;
                 const physical = selected ? 2 : 1;
                 const lineWidth = physical / dpr;
-                ctx.strokeStyle = selected ? spec.selectedBorder : colors.noteSelectedBorder;
+                ctx.strokeStyle = selected ? spec.selectedBorder : colors.noteHoverBorder;
                 ctx.lineWidth = lineWidth;
                 const inset = lineWidth / 2;
                 ctx.strokeRect(
@@ -348,7 +348,8 @@ export function MidiEditorNotesCanvas({
                 if (box.left > width || box.left + box.width < 0) continue;
                 if (box.width < 28) continue;
                 const spec = d.channelPaint(note.channel);
-                ctx.fillStyle = spec.text;
+                // 静音音符的底色是中性灰：通道文字色（亮色主题为白）在灰底上读不出。
+                ctx.fillStyle = note.muted ? colors.noteMutedText : spec.text;
                 // 先量宽再画：超宽用省略号，而不是让文字压到下一个音符上。
                 const label = ellipsizeCanvasText(
                     noteName(note.note),
@@ -376,6 +377,8 @@ export function MidiEditorNotesCanvas({
                 const box = noteRect(view, note);
                 if (box.left > width || box.left + box.width < 0) continue;
                 if (box.width < CHANNEL_BADGE_MIN_WIDTH_PX) continue;
+                // 静音音符只画音名：通道徽标在灰底上与"它现在不发声"这条信息打架。
+                if (note.muted) continue;
                 const label = String((Math.round(note.channel) & 15) + 1);
                 const labelWidth = ctx.measureText(label).width;
                 // 音名已经占了左侧 5px + 宽度：两者会撞上时不画徽标。
