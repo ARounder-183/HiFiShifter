@@ -266,6 +266,136 @@ try {
             "B10 每一帧的网格偏移 === live scrollLeft",
             JSON.stringify(mismatched.slice(0, 2)),
         );
+
+        /*
+         * B12：**缩放事务**的产物必须带 `committedPxPerSec`，且等于该帧的 `pxPerSec`。
+         *
+         * 【为什么这一条比 B10 更强】B10 只问"网格用的偏移是不是 live"，两套时钟都在
+         * 旧值上时它照样通过。B12 问的是"这一帧的**缩放**是不是一次显式提交的产物" ——
+         * 只有走 rAF → flushSync → layout effect → kernel.commit 的帧才带这个字段。
+         * 出现一条 `reason=zoom` 却没有 `committedPxPerSec` 的帧，说明有人绕过了事务。
+         */
+        const zoomFrames = frames.filter((frame) => frame.reason === "zoom");
+        check(zoomFrames.length > 0, "B12 缩放产生了 reason=zoom 的帧", "n=" + zoomFrames.length);
+        const incoherent = zoomFrames.filter((frame) => {
+            const committed = Number(frame.committedPxPerSec);
+            const live = Number(frame.pxPerSec);
+            return !Number.isFinite(committed) || Math.abs(committed - live) > 1e-6;
+        });
+        check(
+            incoherent.length === 0,
+            "B12 每个缩放帧都带 committedPxPerSec 且 === pxPerSec",
+            JSON.stringify(incoherent.slice(0, 2)),
+        );
+    }
+
+    /*
+     * B13：工具条里**没有读数**。
+     *
+     * 【判据为什么是"不含这些词"】读数是常驻文本（"8 音符 · 已选 3"）。它曾经是
+     * 工具条右簇唯一的常驻内容，也是整套让位层级机制的唯一消费者。删除之后右簇只剩
+     * 瞬时状态片（载入 / 保存 / 只读 / 错误）—— 那些词的集合与读数不重叠。
+     */
+    const toolbarText = await page.evaluate(() => {
+        const lane = document.querySelector('[data-toolbar-control="midiLane"]');
+        const channel = document.querySelector('[data-toolbar-control="midiChannelFilter"]');
+        if (!lane || !channel) return null;
+        let root = lane;
+        while (root && !(root.contains(channel) && root.contains(lane))) root = root.parentElement;
+        return root ? (root.textContent ?? "") : null;
+    });
+    check(toolbarText !== null, "B13 找到工具条根节点", String(toolbarText === null));
+    if (toolbarText !== null) {
+        const readoutWords = ["音符", "已选", "notes", "selected"];
+        const leaked = readoutWords.filter((word) => toolbarText.includes(word));
+        check(leaked.length === 0, "B13 工具条里没有读数字符串", JSON.stringify(leaked));
+    }
+
+    /*
+     * B14：控制器行按钮 —— **左键翻转显隐且不弹菜单，右键弹菜单且没有「隐藏」**。
+     *
+     * 【为什么要真点】这两件事在源码里都"有一个 onClick"，区别只在按下哪个键之后
+     * 发生了什么。jsdom 组件测试能覆盖语义，但覆盖不了"真的没有菜单弹出来"。
+     */
+    const laneBox = await page.evaluate(() => {
+        const button = document.querySelector('[data-toolbar-control="midiLane"]');
+        if (!button) return null;
+        const box = button.getBoundingClientRect();
+        return {
+            x: box.left + box.width / 2,
+            y: box.top + box.height / 2,
+            pressed: button.getAttribute("aria-pressed"),
+        };
+    });
+    check(laneBox !== null, "B14 找到控制器行按钮");
+    if (laneBox) {
+        await page.mouse.click(laneBox.x, laneBox.y);
+        await page.waitForTimeout(200);
+        const afterClick = await page.evaluate(() => ({
+            pressed: document
+                .querySelector('[data-toolbar-control="midiLane"]')
+                ?.getAttribute("aria-pressed"),
+            menu: Boolean(document.querySelector('[data-hs-context-menu="1"]')),
+        }));
+        check(
+            afterClick.pressed !== laneBox.pressed,
+            "B14 左键翻转了控制器行的显隐",
+            JSON.stringify({ before: laneBox.pressed, after: afterClick.pressed }),
+        );
+        check(afterClick.menu === false, "B14 左键**没有**打开菜单");
+
+        await page.mouse.click(laneBox.x, laneBox.y, { button: "right" });
+        await page.waitForTimeout(200);
+        const menuText = await page.evaluate(() => {
+            const menu = document.querySelector('[data-hs-context-menu="1"]');
+            return menu ? (menu.textContent ?? "") : null;
+        });
+        check(menuText !== null, "B14 右键打开了控制器行菜单");
+        if (menuText !== null) {
+            check(!menuText.includes("隐藏"), "B14 菜单里没有「隐藏」项", menuText.slice(0, 80));
+        }
+        await page.keyboard.press("Escape");
+        await page.waitForTimeout(150);
+    }
+
+    /*
+     * B15：「弹出展示参数」是四类读数的**唯一**开关。
+     *
+     * 用左轴（琴键）读数当探针：它走 React state，出现与消失都是确定的；
+     * 关掉开关之后指针再动一次，气泡必须**不再出现**。
+     */
+    const keysBox = await page.evaluate(() => {
+        const keys = document.querySelector("[data-hs-midi-keys]");
+        if (!keys) return null;
+        const box = keys.getBoundingClientRect();
+        if (box.width < 4 || box.height < 8) return null;
+        return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    });
+    if (keysBox === null) {
+        note("B15 跳过：琴键列没有可见尺寸（面板可能被折叠）");
+    } else {
+        await page.evaluate(() => {
+            const state = window.__hfsStore.getState().session;
+            if (!state.showParamValuePopup) {
+                window.__hfsStore.dispatch({ type: "session/toggleParamValuePopup" });
+            }
+        });
+        await page.mouse.move(keysBox.x, keysBox.y);
+        await page.waitForTimeout(200);
+        const shown = await page.evaluate(() =>
+            Boolean(document.querySelector('[data-hs-midi-readout="axis"]')),
+        );
+        check(shown, "B15 开关打开时琴键悬停出现读数");
+
+        await page.evaluate(() => {
+            window.__hfsStore.dispatch({ type: "session/toggleParamValuePopup" });
+        });
+        await page.mouse.move(keysBox.x, keysBox.y + 2);
+        await page.waitForTimeout(200);
+        const hidden = await page.evaluate(() =>
+            Boolean(document.querySelector('[data-hs-midi-readout="axis"]')),
+        );
+        check(hidden === false, "B15 关掉「弹出展示参数」后读数不再出现");
     }
 
     for (const text of notes) console.log("[info] " + text);

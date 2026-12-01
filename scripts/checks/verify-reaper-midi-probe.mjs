@@ -77,7 +77,9 @@ if (probe) {
     const failCount = (probe.match(/\[FAIL\]/g) ?? []).length;
     if (failCount > 0) fail("探针有 " + failCount + " 条 [FAIL]");
     if (!probe.includes("== 全部通过 ==")) fail("探针没有以 `== 全部通过 ==` 收尾");
-    for (const marker of ["P0.6", "P0.7", "P0.8", "P0.9"]) {
+    // 【为什么把 P24 也列进来】它是"空 take 到底读不读得到"的唯一证据；缺了它，
+    // "删光音符后插件不更新"只能靠猜是哪一条路。P25–P27 需要人工观察，不在此列。
+    for (const marker of ["P0.6", "P0.7", "P0.8", "P0.9", "P24"]) {
         if (!probe.includes(marker)) fail("探针日志缺少 " + marker + " 段落");
     }
 }

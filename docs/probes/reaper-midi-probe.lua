@@ -188,6 +188,78 @@ check(truthy(set_chunk_ok), "P0.5 SetItemStateChunk 原样写回被接受",
     "若为 false，说明该 item 挂着在线 ARA FX（见 take FX 边界）")
 
 ----------------------------------------------------------------------
+-- P24 空 take 的真实返回（**诊断**：J1 是"预防"还是"修复"）
+----------------------------------------------------------------------
+-- 【为什么要先量这个】"在宿主里把音符全删掉之后插件不更新"有两条可能的路：
+--   ① `MIDI_CountEvts` 对空 take 返回 false ⇒ 旧实现把它当成"不是 MIDI" ⇒
+--      上游 `workspace` 用上一轮内容补位，画布永远停在删除前；
+--   ② 读得到空、但清单闸门看不见变化（`midi_hash` 没变 / 没送到前端）。
+-- 这一节把宿主在"空 take"上的**真实返回值**打出来，两条路立刻可分辨。
+--
+-- 【无论结果如何，插件侧都必须满足"空是一个值"】见
+-- `hifishifter-plugin/src/host/reaper/midi.rs` 的 `build_midi_snapshot`：
+-- 空 take 返回 `Ok(Some(空快照))`，读失败返回 `Err`，只有"不是 MIDI"才 `Ok(None)`。
+log("")
+log("-- P24 空 take 的真实返回 --")
+local p24_item = reaper.CreateNewMIDIItemInProj(track, ITEM_POSITION + 10.0,
+    ITEM_POSITION + 12.0, false)
+local p24_take = reaper.GetActiveTake(p24_item)
+check(p24_take ~= nil, "P24 空 MIDI item 有 active take")
+if p24_take then
+    local e_ok, e_n, e_cc, e_tx = reaper.MIDI_CountEvts(p24_take)
+    local e_hash_ok, e_hash = reaper.MIDI_GetHash(p24_take, false)
+    local e_ev_ok, e_ev = reaper.MIDI_GetAllEvts(p24_take)
+    log("  空 take：CountEvts retval=%s notes=%s cc=%s text=%s",
+        tostring(e_ok), tostring(e_n), tostring(e_cc), tostring(e_tx))
+    log("  空 take：MIDI_GetHash retval=%s hash=%s",
+        tostring(e_hash_ok), e_hash_ok and hex_hash(e_hash) or "<不可读>")
+    log("  空 take：MIDI_GetAllEvts retval=%s bytes=%s",
+        tostring(e_ev_ok), tostring(e_ev and #e_ev or -1))
+
+    -- 写 4 个音符 → 读一次；全部删掉 → 再读一次。两次读数才是"清空"的证据。
+    for index = 0, 3 do
+        reaper.MIDI_InsertNote(p24_take, false, false, index * 120, index * 120 + 60, 0,
+            60 + index, 100, false)
+    end
+    reaper.MIDI_Sort(p24_take)
+    local f_ok, f_n = reaper.MIDI_CountEvts(p24_take)
+    local f_hash_ok, f_hash = reaper.MIDI_GetHash(p24_take, false)
+    log("  写 4 个音符后：CountEvts retval=%s notes=%s hash=%s",
+        tostring(f_ok), tostring(f_n), f_hash_ok and hex_hash(f_hash) or "<不可读>")
+
+    reaper.MIDI_DeleteAllEvts(p24_take)
+    local c_ok, c_n, c_cc, c_tx = reaper.MIDI_CountEvts(p24_take)
+    local c_hash_ok, c_hash = reaper.MIDI_GetHash(p24_take, false)
+    log("  清空后：CountEvts retval=%s notes=%s cc=%s text=%s hash=%s",
+        tostring(c_ok), tostring(c_n), tostring(c_cc), tostring(c_tx),
+        c_hash_ok and hex_hash(c_hash) or "<不可读>")
+
+    -- 【这两条是插件侧不变量的**前提**】它们若为假，J1 就必须走"读失败也要可见"
+    -- 那条路（而不是假装读到了空）—— 结论不同，但两条路都不允许"沿用上一轮"。
+    check(truthy(c_ok), "P24 清空后 CountEvts 的 retval 仍为真",
+        "这是 J1 的前提：空 take 必须读得到，而不是读不到")
+    check(c_n == 0, "P24 清空后 CountEvts 报 0 个音符", "notes=" .. tostring(c_n))
+    check(f_hash ~= c_hash or f_hash_ok ~= c_hash_ok,
+        "P24 清空前后 hash 不同（或至少可读性变了）",
+        (f_hash_ok and hex_hash(f_hash) or "<不可读>") .. " → " ..
+        (c_hash_ok and hex_hash(c_hash) or "<不可读>"))
+end
+
+----------------------------------------------------------------------
+-- P25–P27 插件侧判据（需要人工在插件里操作一次）
+----------------------------------------------------------------------
+-- 这三条量的是"插件看不看得见宿主的那次清空"，探针无法替插件回答，
+-- 因此只把判据与观察点写清楚（与 P0.8 / P0.9 同一种做法）。
+log("")
+log("-- P25–P27 插件侧判据 --")
+log("  P25 清空后读插件快照（get_midi_take）：notes 必须为 0，contentHash 与清空前不同。")
+log("  P26 清空后立刻在插件里插一个音符（edit_midi_take）：必须 ok=true，")
+log("      不得再出现 midi_take_conflict（那是两个哈希空间混用的症状）。")
+log("  P27 在 REAPER 内置 MIDI 编辑器里删音符：一个清单轮次（≤1s）内")
+log("      clip.midiTakeContentHash 必须变化；若只有音符数变、hash 不变，")
+log("      说明 workspace 的 take 投影又漏了 refresh_hash。")
+
+----------------------------------------------------------------------
 -- P0.6 ARA 放置位置：这条 take 在宿主侧到底是什么
 ----------------------------------------------------------------------
 -- 【为什么先量这个】插件在 ARA 下看到的"MIDI item"与音频 item 走的是**两条**
