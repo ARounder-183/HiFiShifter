@@ -1,0 +1,65 @@
+/**
+ * 16 位通道矩阵：**一份实现，两种形态**。
+ *
+ * 【为什么必须只有一份】同一个 16 位掩码此前有两套 UI：工具条右键菜单里 16 个
+ * `AppMenuItemSpec`，试听设置对话框里 16 个手写 `<button className="h-6 w-7 …">`。
+ * 两份的取值、顺序、`aria` 语义必然漂移，而"第 13 个通道是哪一位"这种错位在
+ * 截图上根本看不出来（它只是把 13 拨成了 12）。
+ *
+ * 【为什么通道表不在这里】见 `features/midiEditor/channels.ts`：纯模型也要用它，
+ * 而它们不能被拖进组件树。菜单形态的构造器见 `midiChannelMenu.ts`。
+ */
+
+import { AppButton } from "../../../ui";
+import type { MessageKey } from "../../../i18n/messages";
+import {
+    MIDI_CHANNEL_INDICES,
+    midiChannelBit,
+    toggleChannelBit,
+} from "../../../features/midiEditor/channels";
+
+export interface MidiChannelMatrixProps {
+    /** 16 位掩码：bit i 置位 = 通道 i 被勾选。 */
+    readonly value: number;
+    /**
+     * **函数式** patch：入参是「当前掩码」，出参是新掩码。
+     *
+     * 【为什么不是 onChange(next)】每次切换都要发一次 IPC 并回读快照。连点两个通道
+     * 时第二次点击发生在回包之前，若按渲染闭包里的旧掩码算补集，就会把第一次的结果
+     * 抹掉 —— 用户看到的是「点了没反应」。函数式 patch 读到的是草稿里的最新值。
+     */
+    readonly onPatch: (updater: (current: number) => number) => void;
+    readonly t: (key: MessageKey) => string;
+}
+
+/**
+ * 对话框里的 4×4 矩阵。
+ *
+ * 【为什么是 4×4 而不是 16×1】对话框有横向空间、没有纵向空间；16 行会把
+ * 试听设置撑成两屏。4×4 也让"通道 1–4 / 5–8"这类分组一眼可数。
+ */
+export function MidiChannelMatrix(props: MidiChannelMatrixProps) {
+    const { value, onPatch, t } = props;
+    return (
+        <div
+            role="group"
+            aria-label={t("midi_preview_channels")}
+            className="grid grid-cols-4 gap-1"
+        >
+            {MIDI_CHANNEL_INDICES.map((channel) => {
+                const on = (value & midiChannelBit(channel)) !== 0;
+                return (
+                    <AppButton
+                        key={channel}
+                        size="sm"
+                        intent={on ? "primary" : "default"}
+                        aria-pressed={on}
+                        onClick={() => onPatch((current) => toggleChannelBit(current, channel))}
+                    >
+                        {String(channel + 1)}
+                    </AppButton>
+                );
+            })}
+        </div>
+    );
+}

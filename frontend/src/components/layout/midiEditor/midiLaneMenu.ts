@@ -22,6 +22,7 @@
 import type { AppMenuItemSpec } from "../../../ui/Menu";
 import type { MessageKey } from "../../../i18n/messages";
 import type { MidiLaneKind } from "../../../features/midiEditor/settings";
+import { MIDI_CHANNEL_INDICES } from "../../../features/midiEditor/channels";
 
 /** 常见控制器号（菜单里只列最常用的四个，其余用宿主编辑器改）。 */
 export const MIDI_LANE_CONTROLLERS: readonly number[] = [1, 7, 11, 64];
@@ -112,7 +113,7 @@ export function buildMidiLaneMenu(
                     checked: input.expressionChannel == null,
                     onSelect: () => actions.setExpressionChannel(null),
                 },
-                ...Array.from({ length: 16 }, (_, channel) => ({
+                ...MIDI_CHANNEL_INDICES.map((channel) => ({
                     key: "lane-channel-" + String(channel),
                     label: String(channel + 1),
                     radio: true,

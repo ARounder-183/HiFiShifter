@@ -8,7 +8,7 @@ import {
 } from "./sessionSlice/gestureReducers";
 import { beginGestureSession, endGestureSession } from "./gestureSession";
 import type { HistoryRecordSummary, TimelineState } from "../../types/api";
-import type { PendingImportRecord } from "./sessionSlice/types";
+import type { MidiEditorUiState, PendingImportRecord } from "./sessionSlice/types";
 import type {
     ClipFormantAnalysisState,
     EditParam,
@@ -497,6 +497,16 @@ const sessionSlice = createSlice({
                 clipId: next.clipId,
                 takeId: next.takeId ?? null,
             };
+        },
+        /**
+         * MIDI 面板发布自身状态（见 `SessionState.midiEditorUi`）。
+         *
+         * 【为什么四个字段一起写】它们是同一时刻的同一份事实。分成四个 action 时，
+         * 菜单栏会在中间态渲染一次（例如「选区数已更新、canWrite 还没」），那一帧的
+         * 禁用条件是错的。
+         */
+        setMidiEditorUi(state, action: PayloadAction<MidiEditorUiState>) {
+            state.midiEditorUi = action.payload;
         },
         togglePitchSnap(state) {
             state.pitchSnapEnabled = !state.pitchSnapEnabled;
@@ -1389,6 +1399,7 @@ export const {
     setTimelineSnapSettings,
     setMidiEditorSettings,
     setMidiEditorBinding,
+    setMidiEditorUi,
     setTempoMap,
     setTempoMapVisible,
     toggleTempoMapVisible,

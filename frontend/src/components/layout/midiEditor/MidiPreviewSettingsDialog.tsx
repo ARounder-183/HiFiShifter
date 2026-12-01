@@ -9,6 +9,7 @@ import React from "react";
 import { AppDialog } from "../../../ui/Dialog";
 import { AppField, AppForm, AppSwitchRow } from "../../../ui/Field";
 import { AppNumberField, AppSelect } from "../../../ui";
+import { MidiChannelMatrix } from "./MidiChannelMatrix";
 import type { MidiEditorModel } from "./useMidiEditorModel";
 
 interface Draft {
@@ -115,31 +116,17 @@ export function MidiPreviewSettingsDialog({ model }: { model: MidiEditorModel })
                     />
                 </AppField>
                 <AppField label={t("midi_preview_channels")}>
-                    <div className="flex flex-wrap gap-1">
-                        {Array.from({ length: 16 }, (_, channel) => {
-                            const on = (draft.channels & (1 << channel)) !== 0;
-                            return (
-                                <button
-                                    key={channel}
-                                    type="button"
-                                    aria-pressed={on}
-                                    className={
-                                        on
-                                            ? "h-6 w-7 rounded border border-qt-accent bg-qt-accent/20 text-qt-xs text-qt-accent"
-                                            : "h-6 w-7 rounded border border-qt-border bg-qt-button text-qt-xs text-qt-text-muted"
-                                    }
-                                    onClick={() =>
-                                        setDraft((current) => ({
-                                            ...current,
-                                            channels: current.channels ^ (1 << channel),
-                                        }))
-                                    }
-                                >
-                                    {channel + 1}
-                                </button>
-                            );
-                        })}
-                    </div>
+                    {/* 与工具条右键菜单**同一份**矩阵实现（见 MidiChannelMatrix 头注）。 */}
+                    <MidiChannelMatrix
+                        value={draft.channels}
+                        onPatch={(updater) =>
+                            setDraft((current) => ({
+                                ...current,
+                                channels: updater(current.channels) & 0xffff,
+                            }))
+                        }
+                        t={t}
+                    />
                 </AppField>
             </AppForm>
         </AppDialog>

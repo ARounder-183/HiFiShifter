@@ -22,6 +22,7 @@ import { ChevronDownIcon, LockClosedIcon } from "@radix-ui/react-icons";
 
 import { AppAnchoredMenu, type AppMenuItemSpec } from "../../../ui/Menu";
 import { PanelToolbarTextButton } from "../shared/PanelToolbar";
+import { midiLaneLabel } from "../../../features/midiEditor/labels";
 import { buildMidiLaneMenu } from "./midiLaneMenu";
 import type { MidiEditorModel } from "./useMidiEditorModel";
 import { MidiVelocityLane } from "./MidiVelocityLane";
@@ -51,14 +52,19 @@ export function MidiLaneLabel({ model }: { model: MidiEditorModel }) {
      * 必须去猜。控制器行是**只读**的，因此带一枚 10px 的锁 —— 那是"这里画不了"的
      * 唯一提示（菜单项与手册各有一次说明，但用户第一眼看的是这里）。
      */
-    const readonly = model.lane === "expression";
-    const label =
-        model.lane === "velocity"
-            ? t("midi_velocity_lane")
-            : model.expressionKind === "pitch_bend"
-              ? t("midi_expression_pitch_bend")
-              : "CC " + String(model.expressionController);
-    const tooltip = readonly ? t("midi_expression_readonly") : t("midi_lane_menu");
+    /*
+     * 只读不再等于「控制器行」：控制器行在阶段 4 变成可写，只读只由**往返能力位**决定。
+     * 因此这里读模型算好的 `laneReadonly`（含原因文案），而不是自己判断 lane 类型。
+     */
+    const readonly = model.laneReadonly;
+    const label = midiLaneLabel(t, {
+        lane: model.lane,
+        expressionKind: model.expressionKind,
+        expressionController: model.expressionController,
+    });
+    const tooltip = readonly
+        ? (model.laneReadonlyReason ?? t("midi_expression_readonly"))
+        : t("midi_lane_menu");
 
     // 与工具条上的控制器行按钮共用**同一份**菜单数据（见 midiLaneMenu）。
     const items: AppMenuItemSpec[] = buildMidiLaneMenu(

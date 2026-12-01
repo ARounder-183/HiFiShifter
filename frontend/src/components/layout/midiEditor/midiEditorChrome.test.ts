@@ -299,19 +299,37 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
      * 这一组的共同特征：**删掉的东西比加上的多**。它们全都是"某个机制只剩一个消费者"
      * 或"左键被菜单占用"，在类型上完全合法，只能从源码形状上钉住。
      */
-    it("★ 工具条没有读数，也没有为读数长出来的让位机制", () => {
+    it("★ 工具条有让位机制，且只有两级", () => {
+        /*
+         * 【为什么这条取代了"没有读数、也没有让位机制"】旧版断言工具条里不得出现
+         * `ToolbarSlot` / `useToolbarOverflowTier` / `data-toolbar-tier` —— 那是为了
+         * 防住上一轮那个"每个读数一个槽"的体系。本轮实测出真正的问题在别处：工具条
+         * 最小内容宽 482 / 510px，而面板最小宽度 480px，**没有**让位时源下拉会被压到
+         * 读不出片段名。读数仍然不许各占一槽，但让位必须有，且必须只有两级
+         * （见 `midiToolbarTier.ts` 头注：三级以上的边界无法逐一验证）。
+         */
         const toolbar = midiSource("MidiEditorToolbar.tsx");
         for (const symbol of [
             "ToolbarSlot",
             "SlotText",
             "useToolbarOverflowTier",
-            "data-toolbar-tier",
             "midiToolbarSlots",
             "midi_selection_summary",
             "midi_note_count",
         ]) {
             expect(toolbar, `工具条里不该再有 ${symbol}`).not.toContain(symbol);
         }
+        // 让位是纯函数决策，工具条只读结果 —— 不在组件里写第二套阈值。
+        expect(toolbar).toContain("resolveMidiToolbarTier");
+        expect(toolbar).toContain("data-toolbar-tier");
+        // 被收走的槽位必须有第二入口。
+        expect(toolbar).toContain("MidiToolbarOverflow");
+        // 档位只有 0 / 1 / 2 三个值（"两级让位"）。
+        const tier = midiSource("midiToolbarTier.ts");
+        expect(tier).toMatch(/export type MidiToolbarTier = 0 \| 1 \| 2;/);
+        // 阈值只在一处声明，且是**可用宽**（不是窗口宽）。
+        expect(tier).toContain("MIDI_TOOLBAR_TIER_WIDTHS");
+        expect(toolbar).not.toMatch(/availableWidthPx >= \d{3}/);
     });
 
     it("★ 控制器行按钮：左键显隐、右键菜单（左键绝不打开菜单）", () => {
@@ -437,6 +455,10 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             indicesOfHandles: "阶段 0 只加不接：handle 体系在阶段 1 接线后删除本豁免",
             handlesOfIndices: "阶段 0 只加不接：handle 体系在阶段 1 接线后删除本豁免",
             remapHandles: "阶段 0 只加不接：handle 体系在阶段 1 接线后删除本豁免",
+            // 不是死代码，是**规格**：它记录"哪些命令刻意不进菜单栏、为什么"。
+            // 读者是门禁 `midiMenuBarSection.test.ts`（G9 的完备性断言）与下一个
+            // 加命令的人；产品代码里再有一个读者反而是错的（它不该影响渲染）。
+            MIDI_MENU_BAR_EXCLUDED: "给 G9 覆盖性门禁读的豁免表；产品代码不读它是设计",
         };
         const corpus = sourceCorpus();
         const offenders: string[] = [];
@@ -531,6 +553,61 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             expect(text, name + " 没有读 readSelected()").toContain("readSelected()");
         }
     });
+    /*
+     * ★ 2026-12-03 的第四组：**同一件事只有一个真值**。
+     *
+     * D11 / D12 都是"两处各写一份"：通道 16 位有三套 UI、lane 名有两处三元式。
+     * 它们在类型上都合法，在单语言界面里也都读得通 —— 只有切到另一种语言、或者
+     * 加第 17 个通道概念时才会分叉。因此只能钉在源码形状上。
+     */
+    it("★ lane 名只有一处计算（工具条与标签都调 midiLaneLabel）", () => {
+        const labels = source(join("features", "midiEditor", "labels.ts"));
+        expect(labels).toContain("export function midiLaneLabel(");
+        for (const name of ["MidiEditorToolbar.tsx", "MidiEditorLane.tsx"]) {
+            const text = midiSource(name);
+            expect(text, name + " 没有调 midiLaneLabel").toContain("midiLaneLabel(");
+            // 两个分支的文案键不得在调用点重新出现（那就是第二份三元式）。
+            expect(text, name + " 里又写了一份 lane 名").not.toContain("midi_velocity_lane");
+            expect(text, name + " 里又写了一份 lane 名").not.toContain(
+                "midi_expression_pitch_bend",
+            );
+        }
+    });
+
+    it("★ 16 位通道表只在一处定义（features/midiEditor/channels.ts）", () => {
+        const channels = source(join("features", "midiEditor", "channels.ts"));
+        expect(channels).toContain("export const MIDI_CHANNEL_COUNT = 16;");
+        expect(channels).toContain("export const MIDI_CHANNEL_INDICES");
+        for (const name of midiProductFiles()) {
+            const text = midiSource(name);
+            expect(text, name + " 里又手写了一遍 16 个通道").not.toContain("length: 16");
+            expect(text, name + " 里又手写了一遍通道掩码位").not.toContain("1 << channel");
+        }
+        // 两个 UI 形态都从同一份数据渲染。
+        const matrix = midiSource("MidiChannelMatrix.tsx");
+        expect(matrix).toContain("MIDI_CHANNEL_INDICES");
+        expect(matrix).toContain("midiChannelBit");
+    });
+
+    it("★ 工具条右簇只有一个状态片", () => {
+        const toolbar = midiSource("MidiEditorToolbar.tsx");
+        // ["<AppStatusChip"] 只允许出现一次：多个状态片会让右簇宽度随状态跳变。
+        expect(toolbar.match(/<AppStatusChip/g) ?? []).toHaveLength(1);
+        // 优先级必须在模型里定，不在渲染里"谁先写谁在上"。
+        expect(toolbar).toContain("collectStatuses");
+    });
+
+    it("★ 菜单栏的 MIDI 段走同一个命令词表与同一个事件", () => {
+        const menuBar = source(join("components", "layout", "MenuBar.tsx"));
+        expect(menuBar).toContain("midiMenuBarEntries");
+        expect(menuBar).toContain("hifi:midiEditOp");
+        expect(menuBar).toContain("MIDI_COMMAND_ACTION_IDS");
+        // 段内条目不得自己拼命令字符串：命令来自 midiMenuBarSection 的纯数据。
+        const section = midiSource("midiMenuBarSection.ts");
+        expect(section).toContain("MidiEditCommand");
+        expect(section).toContain("MIDI_MENU_BAR_EXCLUDED");
+    });
+
     it("固定 chrome 的预算仍是 32 + 48 + 8 = 88（设计文档 §3.1）", () => {
         const rulerSource = source(join("components", "layout", "timeline", "rulerHeight.ts"));
         const rulerMatch = /RULER_BASE_HEIGHT_PX\s*=\s*(\d+)/.exec(rulerSource);

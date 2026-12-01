@@ -138,6 +138,8 @@ import {
     type AppMenuItemSpec,
 } from "../../ui";
 import { copyTextToClipboard } from "../../utils/copyText";
+import { MIDI_COMMAND_ACTION_IDS, type MidiMenuShortcuts } from "./midiEditor/midiMenuModel";
+import { midiMenuBarEntries } from "./midiEditor/midiMenuBarSection";
 import { logFolderNotice } from "./logFolderNotice";
 // import type { VibratoParams } from "../editDialogs/EditDialogs"; // 已移除无效导入
 
@@ -183,6 +185,7 @@ const selectMenuBarSession = (state: RootState) => {
         editParam: session.editParam,
         historyRedoDepth: session.historyRedoDepth,
         historyUndoDepth: session.historyUndoDepth,
+        midiEditorUi: session.midiEditorUi,
         multiSelectedClipIds: session.multiSelectedClipIds,
         ortDeviceKey: session.ortDeviceKey,
         ortEp: session.ortEp,
@@ -838,6 +841,41 @@ export const MenuBar: React.FC<MenuBarProps> = ({
               },
           ];
 
+    /*
+     * 「编辑 ▸ MIDI 音符」段的快捷键列。
+     *
+     * 【为什么从 MIDI_COMMAND_ACTION_IDS 反查】菜单显示的快捷键必须与**真正绑定的**那份
+     * 映射同源。手写一遍字符串就会在改键位之后显示旧键 —— 而用户会照着它去按。
+     */
+    const midiShortcuts: MidiMenuShortcuts = {};
+    for (const [command, actionId] of Object.entries(MIDI_COMMAND_ACTION_IDS)) {
+        if (actionId == null) continue;
+        midiShortcuts[command as keyof MidiMenuShortcuts] = shortcutLabel(actionId as ActionId);
+    }
+
+    /*
+     * 【MIDI 段为什么在「编辑」里、且只在焦点在 MIDI 面板时出现】
+     *
+     * 与「轨道」「视图」同一条信息架构：命令按**作用对象**归组，MIDI 音符是编辑对象
+     * 的一种。焦点条件则是必需的 —— 面板没打开时这些命令无处可去（runCommand 只认
+     * 领焦点的那个实例），常驻会让一半菜单项永远是灰的。
+     */
+    const midiSectionItems: AppMenuItemSpec[] = midiMenuBarEntries({
+        ui: s.midiEditorUi,
+        shortcuts: midiShortcuts,
+        t,
+    }).map((entry, index) => ({
+        key: "midi-" + entry.key,
+        label: entry.label,
+        shortcut: entry.shortcut,
+        disabled: entry.disabled,
+        separatorBefore: index === 0 ? true : entry.separatorBefore,
+        onSelect: () =>
+            window.dispatchEvent(
+                new CustomEvent("hifi:midiEditOp", { detail: { op: entry.command } }),
+            ),
+    }));
+
     /* ── 编辑 ── */
     const editMenuItems: AppMenuItemSpec[] = [
         // 无可撤销/可重做状态时置灰（不发请求、不刷新界面）：深度镜像由后端
@@ -926,6 +964,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             shortcut: shortcutLabel("edit.removeClipsFromParamSelection"),
             onSelect: () => dispatchEditOp("removeClipsFromParamSelection"),
         },
+        ...midiSectionItems,
     ];
 
     /*

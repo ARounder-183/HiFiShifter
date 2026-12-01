@@ -31,6 +31,7 @@
 
 import type { GridSize } from "../../../features/session/sessionTypes";
 import type { MessageKey } from "../../../i18n/messages";
+import { MIDI_CHANNEL_INDICES } from "../../../features/midiEditor/channels";
 
 /**
  * 面板能执行的全部命令。
@@ -401,7 +402,7 @@ function valueEntries(input: MidiMenuInput): MidiMenuEntry[] {
     if (!input.caps.canWrite) return [];
     const { t, shortcuts } = input;
     const disabled = input.selectionCount === 0;
-    const channelItems: MidiMenuEntry[] = Array.from({ length: 16 }, (_, channel) => ({
+    const channelItems: MidiMenuEntry[] = MIDI_CHANNEL_INDICES.map((channel) => ({
         key: `channel-${channel}`,
         label: String(channel + 1),
         command: "setChannel" as const,

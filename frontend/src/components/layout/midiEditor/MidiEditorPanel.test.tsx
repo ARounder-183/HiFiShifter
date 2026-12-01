@@ -23,6 +23,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { enUS } from "../../../i18n/en-US";
 import { I18nProvider } from "../../../i18n/I18nProvider";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
+import { setMidiEditorUi } from "../../../features/session/sessionSlice";
 import { MidiEditorPanel } from "./MidiEditorPanel";
 import type { MidiEditorModel } from "./useMidiEditorModel";
 
@@ -59,8 +60,11 @@ function makeModel(overrides: Partial<MidiEditorModel> = {}): MidiEditorModel {
         notes: [],
         selection: new Set<string>(),
         selectedNotes: [],
+        readSelected: () => new Set<number>(),
+        displayNotes: [],
         noteCount: 0,
         selectedCount: 0,
+        noteClipboard: [] as unknown[],
         grid: "1/16",
         snapEnabled: true,
         midiSettings: { showGhosts: false, swingEnabled: false, swingPercent: 0 },
@@ -95,6 +99,13 @@ function makeModel(overrides: Partial<MidiEditorModel> = {}): MidiEditorModel {
         expressionChannel: null,
         setExpressionChannel: noop,
         canWrite: true,
+        takeReadonly: false,
+        isActive: false,
+        playheadInClip: false,
+        laneReadonly: false,
+        laneReadonlyReason: "",
+        errorDetail: "",
+        showError: noop,
         canImportMidiAsClip: () => true,
         runCommand: noop,
         menu: null,
@@ -112,9 +123,15 @@ const model = vi.hoisted(() => ({
     value: null as unknown as MidiEditorModel,
 }));
 
+/** 面板派发出去的动作（用来钉住"发布给菜单栏的状态"）。 */
+const dispatched = vi.hoisted(() => [] as Array<{ type: string; payload?: unknown }>);
+
 vi.mock("../../../app/hooks", () => ({
     useAppSelector: (selector: (state: unknown) => unknown) => selector({ session: store.session }),
-    useAppDispatch: () => () => undefined,
+    useAppDispatch: () => (action: { type: string; payload?: unknown }) => {
+        dispatched.push(action);
+        return action;
+    },
 }));
 
 vi.mock("./useMidiEditorModel", () => ({
@@ -131,6 +148,7 @@ let root: Root;
 
 beforeEach(() => {
     localStorage.setItem("hifishifter.locale", "en-US");
+    dispatched.length = 0;
     store.session.clips = [];
     store.session.selectedClipId = "";
     store.session.midiEditorBinding = null;
@@ -207,6 +225,34 @@ test("绑定失效（片段被删）时回到空外壳，不崩", async () => {
     await mount();
     expect(surfaceRoot()).not.toBeNull();
     expect(host.textContent ?? "").toContain(enUS.midi_editor_empty);
+});
+
+test("发布给菜单栏的状态随绑定与选区变化 dispatch", async () => {
+    model.value = makeModel({ isActive: true, canWrite: true, selectedCount: 3 });
+    await mount();
+    const published = dispatched.filter((action) => action.type === setMidiEditorUi.type);
+    expect(published.length).toBeGreaterThan(0);
+    expect(published.at(-1)?.payload).toEqual({
+        active: true,
+        canWrite: true,
+        selectionCount: 3,
+        playheadInClip: false,
+        clipboardCount: 0,
+    });
+
+    // 卸载时必须写回一份"没有 MIDI 面板"的状态：否则「编辑」菜单里会留下
+    // 一段指向已销毁实例的命令。
+    dispatched.length = 0;
+    await act(async () => root.unmount());
+    const reset = dispatched.filter((action) => action.type === setMidiEditorUi.type).at(-1);
+    expect(reset?.payload).toEqual({
+        active: false,
+        canWrite: false,
+        selectionCount: 0,
+        playheadInClip: false,
+        clipboardCount: 0,
+    });
+    root = createRoot(host);
 });
 
 test("绑定来自会话：音频片段不会被静默跟随选中项", async () => {

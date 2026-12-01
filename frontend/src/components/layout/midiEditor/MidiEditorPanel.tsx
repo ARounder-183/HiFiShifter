@@ -31,7 +31,7 @@ import React from "react";
 
 import { useAppDispatch, useAppSelector } from "../../../app/hooks";
 import { useI18n } from "../../../i18n/I18nProvider";
-import { setMidiEditorBinding } from "../../../features/session/sessionSlice";
+import { setMidiEditorBinding, setMidiEditorUi } from "../../../features/session/sessionSlice";
 import { resolveClipContentKind } from "../../../utils/clipContentKind";
 import { MidiEditorToolbar } from "./MidiEditorToolbar";
 import { MidiEditorArea } from "./MidiEditorArea";
@@ -41,6 +41,7 @@ import { NewMidiClipDialog } from "./NewMidiClipDialog";
 import { MidiNoteInspectorDialog } from "./MidiNoteInspectorDialog";
 import { MidiPreviewSettingsDialog } from "./MidiPreviewSettingsDialog";
 import { MidiInfoDialog } from "./MidiInfoDialog";
+import { MidiSettingsDialog } from "./MidiSettingsDialog";
 import {
     MidiLegatoDialog,
     MidiQuantizeDialog,
@@ -115,6 +116,50 @@ export function MidiEditorPanel(_props: Props) {
         );
     }, [binding?.clipId, clips, dispatch, followSelection, selectedClipId]);
 
+    /*
+     * 发布给全局菜单栏的状态。
+     *
+     * 【为什么是 effect 而不是在渲染期 dispatch】渲染期 dispatch 会触发父组件重渲染 →
+     * 再渲染 → 再 dispatch。effect 里写，且依赖全部是**值**（布尔 / 数字），只在真的变了
+     * 时才 dispatch。
+     *
+     * 【为什么卸载时还要写一次】否则关掉面板之后「编辑」菜单里会留着一段指向不存在实例的
+     * MIDI 命令。
+     */
+    React.useEffect(() => {
+        dispatch(
+            setMidiEditorUi({
+                active: model.isActive,
+                canWrite: model.canWrite,
+                selectionCount: model.selectedCount,
+                playheadInClip: model.playheadInClip,
+                clipboardCount: model.noteClipboard.length,
+            }),
+        );
+    }, [
+        dispatch,
+        model.isActive,
+        model.canWrite,
+        model.selectedCount,
+        model.playheadInClip,
+        model.noteClipboard.length,
+    ]);
+
+    React.useEffect(
+        () => () => {
+            dispatch(
+                setMidiEditorUi({
+                    active: false,
+                    canWrite: false,
+                    selectionCount: 0,
+                    playheadInClip: false,
+                    clipboardCount: 0,
+                }),
+            );
+        },
+        [dispatch],
+    );
+
     return (
         <div
             ref={rootRef}
@@ -122,6 +167,7 @@ export function MidiEditorPanel(_props: Props) {
             data-panel-hairline="midiEditor"
             className="relative flex h-full min-h-0 flex-col border-t border-qt-border bg-qt-graph-bg text-qt-text outline-none"
             onPointerDownCapture={() => setActiveMidiEditorRoot(rootRef.current)}
+            onFocusCapture={() => setActiveMidiEditorRoot(rootRef.current)}
         >
             <MidiEditorToolbar model={model} onCreateClip={() => setNewClipOpen(true)} />
             <MidiEditorArea model={model} />
@@ -140,6 +186,7 @@ export function MidiEditorPanel(_props: Props) {
             />
 
             <MidiNoteInspectorDialog model={model} />
+            <MidiSettingsDialog model={model} />
             <MidiPreviewSettingsDialog model={model} />
             <MidiInfoDialog model={model} />
             <MidiQuantizeDialog model={model} />

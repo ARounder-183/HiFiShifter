@@ -6,9 +6,10 @@
  * 网格、控制器行、读数、试听、试听通道 —— 以及**没有「⋯」**。快照会把"少了一个按钮"
  * 记成一次可接受的 diff；这里每一条都是显式断言。
  *
- * 【为什么 tier 恒为 0】jsdom 没有排版引擎，行宽恒为 0，useToolbarOverflowTier
- * 会保留上一次的层级（= 0）。让位算术由 midiToolbarBudget.test.ts 与浏览器门禁
- * 覆盖；这里只保证"第 0 级该有的东西一个不少、不该有的一个没有"。
+ * 【为什么档位要显式打桩】jsdom 没有排版引擎：行宽恒为 0，而 `clientWidth <= 0`
+ * 被定义为"还没量到"（见 `resolveMidiToolbarTier`），档位停在 0。让位算术由
+ * `midiToolbarTier.test.ts` 覆盖；这里只证明**两档的界面差异**：宽宽度没有「⋯」、
+ * 窄宽度有「⋯」且被收走的槽位全部可达。
  */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -63,9 +64,13 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
         setExpressionController: vi.fn(),
         setExpressionChannel: vi.fn(),
         canWrite: true,
+        takeReadonly: false,
+        errorDetail: "",
         busy: false,
         error: "",
         notice: "",
+        dialogs: {} as Record<string, boolean>,
+        setDialogs: vi.fn(),
         snapshot: { role: "midi_take" },
         preview: {
             enabled: true,
@@ -140,13 +145,74 @@ test("传输 / 网格 / 吸附 / 控制器行 / 试听 / 试听通道 全部在�
     expect(host.textContent ?? "").not.toContain("selected");
 });
 
-test("没有「⋯」这样的兜底菜单按钮", async () => {
+/** 把行宽钉成指定值（jsdom 没有排版，默认 0 = "还没量到"）。 */
+function stubRowWidth(width: number): void {
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+        configurable: true,
+        get: () => width,
+    });
+}
+
+afterEach(() => {
+    delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+});
+
+test("宽宽度：所有槽位都在，没有「⋯」", async () => {
+    stubRowWidth(900);
     await mount(makeModel());
-    const labels = Array.from(host.querySelectorAll("button")).map(
-        (node) => node.getAttribute("aria-label") ?? "",
+    expect(host.querySelector('[data-toolbar-control="midiOverflow"]')).toBeNull();
+    expect(host.querySelector('[data-toolbar-control="midiGrid"]')).not.toBeNull();
+    expect(host.querySelector('[data-toolbar-control="midiChannelFilter"]')).not.toBeNull();
+    expect(host.querySelector("[data-toolbar-tier]")?.getAttribute("data-toolbar-tier")).toBe("0");
+});
+
+test("窄宽度：「⋯」出现，被收走的槽位全部可达", async () => {
+    stubRowWidth(480);
+    const model = makeModel();
+    await mount(model);
+    // 槽 5–10 让位给「⋯」。
+    for (const name of ["midiGrid", "midiSnap", "midiLane", "midiPreview", "midiChannelFilter"]) {
+        expect(
+            host.querySelector('[data-toolbar-control="' + name + '"]'),
+            name + " 应该被收进「⋯」",
+        ).toBeNull();
+    }
+    const overflow = host.querySelector<HTMLButtonElement>('[data-toolbar-control="midiOverflow"]');
+    expect(overflow).not.toBeNull();
+    expect(overflow!.getAttribute("aria-label")).toBe(enUS.midi_more_actions);
+    expect(host.querySelector("[data-toolbar-tier]")?.getAttribute("data-toolbar-tier")).toBe("2");
+
+    // 每一项都必须在「⋯」里点到（否则让位就是"藏起来"）。
+    await act(async () => {
+        overflow!.click();
+    });
+    const menu = document.body.querySelector<HTMLElement>('[data-hs-context-menu="1"]');
+    expect(menu).not.toBeNull();
+    const text = menu!.textContent ?? "";
+    expect(text).toContain(enUS.midi_toolbar_grid);
+    expect(text).toContain(enUS.midi_snap);
+    expect(host.ownerDocument.body.textContent ?? "").toContain(enUS.midi_channel_filter);
+});
+
+test("右簇只有一个状态片：错误压过只读与保存中", async () => {
+    await mount(
+        makeModel({
+            error: enUS.midi_fail_conflict,
+            errorDetail: "raw backend text",
+            busy: true,
+            canWrite: false,
+        }),
     );
-    expect(labels).not.toContain("More commands");
-    expect(labels.some((label) => label.includes("⋯"))).toBe(false);
+    const text = host.textContent ?? "";
+    expect(text).toContain(enUS.midi_fail_conflict);
+    // 其余状态进了 tooltip，不再各占一枚状态片（右簇宽度不该随状态数量跳变）。
+    expect(text).not.toContain(enUS.midi_readonly_host);
+    expect(text).not.toContain(enUS.midi_saving);
+    const tips = Array.from(host.querySelectorAll("[data-tooltip]")).map(
+        (node) => node.getAttribute("data-tooltip") ?? "",
+    );
+    expect(tips.some((tip) => tip.includes("raw backend text"))).toBe(true);
+    expect(tips.some((tip) => tip.includes(enUS.midi_status_more.replace("{n}", "2")))).toBe(true);
 });
 
 test("播放键只发动作事件，不自己 dispatch 播放", async () => {

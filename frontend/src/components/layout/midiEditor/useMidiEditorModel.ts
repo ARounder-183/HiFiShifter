@@ -111,6 +111,7 @@ import { midiToLabel } from "../pianoRoll/utils";
 import { useMidiViewportState } from "./useMidiViewportState";
 import { useMidiReadout } from "./useMidiReadout";
 import { resolveMidiEditorColors } from "./midiEditorColors";
+import { classifyMidiFailure, describeMidiFailure } from "../../../features/midiEditor/failure";
 import {
     addErasedIndex,
     applyMidiOpsLocally,
@@ -215,9 +216,28 @@ function createVerticalEdgeScrollAxis(options: {
  */
 let activeMidiEditorRoot: HTMLElement | null = null;
 
-/** 声明某个实例为活跃实例（面板在 pointerdown 捕获阶段调用）。 */
+/**
+ * 活跃实例的订阅者。
+ *
+ * 【为什么需要】菜单栏的「MIDI 音符」段只在**焦点在 MIDI 面板**时出现，而"谁活跃"是
+ * 一个模块级的单值 —— React 看不见它的变化。这里把写入变成可订阅事件，面板用
+ * `useSyncExternalStore` 读，于是"点了另一个 MIDI 面板"会让两个实例各重渲染一次。
+ */
+const activeRootListeners = new Set<() => void>();
+
+/** 声明某个实例为活跃实例（面板在 pointerdown / focus 捕获阶段调用）。 */
 export function setActiveMidiEditorRoot(root: HTMLElement | null): void {
+    if (activeMidiEditorRoot === root) return;
     activeMidiEditorRoot = root;
+    for (const listener of activeRootListeners) listener();
+}
+
+/** 订阅活跃实例变化（`useSyncExternalStore` 用）。 */
+function subscribeActiveMidiEditorRoot(listener: () => void): () => void {
+    activeRootListeners.add(listener);
+    return () => {
+        activeRootListeners.delete(listener);
+    };
 }
 
 /** 该实例是否应当处理 window 级的 MIDI 命令。 */
@@ -290,6 +310,7 @@ export interface MidiEditorModelArgs {
 
 export interface MidiEditorDialogs {
     readonly newClip: boolean;
+    readonly settings: boolean;
     readonly quantize: boolean;
     readonly transpose: boolean;
     readonly legato: boolean;
@@ -301,6 +322,7 @@ export interface MidiEditorDialogs {
 
 const EMPTY_DIALOGS: MidiEditorDialogs = {
     newClip: false,
+    settings: false,
     quantize: false,
     transpose: false,
     legato: false,
@@ -449,6 +471,8 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const [ghostNotes, setGhostNotes] = React.useState<MidiNote[]>([]);
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState("");
+    /** 失败的原文（只在 tooltip 与日志里出现，绝不直接上屏）。 */
+    const [errorDetail, setErrorDetail] = React.useState("");
     const [notice, setNotice] = React.useState("");
     const [menu, setMenu] = React.useState<{
         x: number;
@@ -702,7 +726,17 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     }, [bindingKey, subscribe]);
 
     // ── 能力位 ──────────────────────────────────────────────────────
-    const canWrite = !isPluginMode() || canWriteHostMidi();
+    /*
+     * 插件里**只有活动 take 可写**：宿主的 `MIDI_SetAllEvts` 只对活动 take 开放，对其它
+     * take 的写请求会被回成一句英文错误（"MIDI editing is limited to the active take
+     * of a host item"）。与其让用户点一下再看到那句英文，不如在这里就把"不可写"算出来：
+     * 工具条显示「只读：宿主只允许编辑活动 Take」，写入口全部消失。
+     *
+     * 独立 App 不受此限（后端本来就允许写任意 take）。
+     */
+    const takeReadonly =
+        isPluginMode() && clip?.activeTakeId != null && takeId !== clip.activeTakeId;
+    const canWrite = (!isPluginMode() || canWriteHostMidi()) && !takeReadonly;
     const caps: MidiMenuCaps = React.useMemo(
         () => ({
             canWrite,
@@ -766,6 +800,45 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         [applySelection, bindingKey, commitConfirmed],
     );
 
+    /*
+     * 【为什么这三个在这里、而不是在使用它们的回调之后】`refreshTake` / 提交 / 变换
+     * 都以它们为依赖项。声明在使用者之后时，依赖数组里**不能**写它们（那会在渲染期
+     * 触发 TDZ），于是每个回调都成了"闭包住上一帧 showError"的定时炸弹 —— 拿到的是
+     * 旧的 `t`，切语言后错误文案停在旧语言。放在最前，依赖才是诚实的。
+     */
+    /**
+     * 写一条错误（**已本地化**的文案 + 可选原文）。
+     *
+     * 【为什么原文单独存】它要出现在 tooltip 与日志里（排查时唯一的线索），但绝不能
+     * 直接当文案上屏 —— 那是 `BackendInvokeError: Backend invoke failed: ...` 的来源。
+     */
+    const showError = React.useCallback((text: string, detail = "") => {
+        setError(text);
+        setErrorDetail(detail);
+    }, []);
+
+    /**
+     * 分类一次后端失败并上屏。
+     *
+     * 【为什么必须走这里】直接把 cause 转成字符串会把它原样渲染给用户。
+     * 未知失败一律显示通用文案，原文进日志（`frontendLog` 是全仓唯一日志出口）。
+     */
+    const reportFailure = React.useCallback(
+        (cause: unknown) => {
+            const failure = classifyMidiFailure(cause);
+            const raw = describeMidiFailure(cause);
+            if (raw) frontendLog("warn", "[midi] " + raw);
+            showError(t(failure.messageKey), raw);
+        },
+        [showError, t],
+    );
+
+    const showNotice = React.useCallback((text: string) => {
+        setNotice(text);
+        if (noticeTimerRef.current != null) window.clearTimeout(noticeTimerRef.current);
+        noticeTimerRef.current = window.setTimeout(() => setNotice(""), 2400);
+    }, []);
+
     /**
      * 重读快照（open / silent refresh 共用）。
      *
@@ -788,12 +861,12 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             requestSeqRef.current = requestId;
             const hadSnapshot = snapshotRef.current != null;
             setPhase(hadSnapshot || options.silent ? "refreshing" : "opening");
-            if (!options.silent) setError("");
+            if (!options.silent) showError("");
             try {
                 const result = await paramsApi.getMidiTake(clipId, takeId || null);
                 if (requestSeqRef.current !== requestId) return;
                 if (!result.ok || !result.snapshot) {
-                    setError(String(result.error ?? "midi_take_unavailable"));
+                    reportFailure(result.error ?? "midi_take_unavailable");
                     if (!hadSnapshot) {
                         snapshotRef.current = null;
                         setSnapshot(null);
@@ -809,7 +882,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                     // 内容已在别处改变：这笔 pending 基于旧内容，丢弃并提示。
                     writeSeqRef.current.invalidate();
                     setPendingEdit(null);
-                    setError(t("midi_conflict_reloaded"));
+                    showError(t("midi_conflict_reloaded"));
                 }
                 applySnapshot(normalized, { keepSelection: hadSnapshot, keepPending });
                 if (!hadSnapshot && options.centerOnFirstOpen) {
@@ -828,7 +901,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 }
             } catch (cause) {
                 if (requestSeqRef.current !== requestId) return;
-                setError(String(cause));
+                reportFailure(cause);
             } finally {
                 if (requestSeqRef.current === requestId) setPhase("ready");
             }
@@ -840,7 +913,9 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             clipId,
             commitConfirmed,
             isMidiClip,
+            reportFailure,
             setPendingEdit,
+            showError,
             t,
             takeId,
         ],
@@ -874,12 +949,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         }
         void refreshTake({ centerOnFirstOpen: true });
     }, [applySelection, applySnapshot, bindingKey, commitConfirmed, isMidiClip, refreshTake]);
-
-    const showNotice = React.useCallback((text: string) => {
-        setNotice(text);
-        if (noticeTimerRef.current != null) window.clearTimeout(noticeTimerRef.current);
-        noticeTimerRef.current = window.setTimeout(() => setNotice(""), 2400);
-    }, []);
 
     React.useEffect(
         () => () => {
@@ -931,10 +1000,10 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             };
             setPendingEdit(edit);
             setBusy(true);
-            setError("");
+            showError("");
             return { snapshot: current, edit, writeSeq: writeSeqRef.current.begin() };
         },
-        [setPendingEdit],
+        [setPendingEdit, showError],
     );
 
     /** 发出 IPC 并按序号采纳回包。 */
@@ -961,7 +1030,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                      * plugin:edit_midi_take` —— 既说不出发生了什么，也没有下一步。
                      */
                     setPendingEdit(null);
-                    setError(t("midi_conflict_reloaded"));
+                    showError(t("midi_conflict_reloaded"));
                     const fresh = result.snapshot;
                     if (fresh) {
                         applySnapshot(normalizeMidiTakeSnapshot(fresh), {
@@ -990,14 +1059,23 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             } catch (cause) {
                 if (!writeSeqRef.current.isCurrent(token.writeSeq)) return false;
                 setPendingEdit(null);
-                setError(String(cause));
+                reportFailure(cause);
                 await refreshTake({ silent: true });
                 return false;
             } finally {
                 if (writeSeqRef.current.isCurrent(token.writeSeq)) setBusy(false);
             }
         },
-        [applySnapshot, refreshTake, refreshTimeline, setPendingEdit, t, takeId],
+        [
+            applySnapshot,
+            refreshTake,
+            refreshTimeline,
+            reportFailure,
+            setPendingEdit,
+            showError,
+            t,
+            takeId,
+        ],
     );
 
     const commitOps = React.useCallback(
@@ -1206,12 +1284,12 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             if (indices.length === 0) return;
             const next = nudgeNotes(baseNotes(), indices, deltaSec, deltaPitch);
             if (!next) {
-                setError(t("midi_transpose_out_of_range"));
+                showError(t("midi_transpose_out_of_range"));
                 return;
             }
             await commitNextNotes(next, indices);
         },
-        [baseNotes, commitNextNotes, selectedIndices, t],
+        [baseNotes, commitNextNotes, selectedIndices, showError, t],
     );
 
     const changeVelocity = React.useCallback(
@@ -1365,25 +1443,25 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         if (!clip) return;
         const result = await paramsApi.copyMidiTake(clip.id, takeId || null);
         if (result && result.ok === false) {
-            setError(String(result.error ?? "midi_copy_failed"));
+            reportFailure(result.error ?? "midi_copy_failed");
             return;
         }
         showNotice(t("midi_copied"));
-    }, [clip, showNotice, t, takeId]);
+    }, [clip, reportFailure, showNotice, t, takeId]);
 
     const exportMidi = React.useCallback(async () => {
         if (!clip) return;
         const picked = await coreApi.pickMidiOutputPath();
         if (!picked.ok || picked.canceled || !picked.path) return;
         const result = await paramsApi.exportMidiTake(clip.id, picked.path);
-        if (result && result.ok === false) setError(t("midi_export_failed"));
-    }, [clip, t]);
+        if (result && result.ok === false) showError(t("midi_export_failed"));
+    }, [clip, showError, t]);
 
     const openHostEditor = React.useCallback(async () => {
         if (!clip) return;
         const result = await paramsApi.openHostMidiEditor(clip.id);
-        if (result && result.ok === false) setError(String(result.error ?? ""));
-    }, [clip]);
+        if (result && result.ok === false) reportFailure(result.error ?? "");
+    }, [clip, reportFailure]);
 
     const zoomToFit = React.useCallback(() => {
         viewportRef.current.zoomToRange(0, lengthSec);
@@ -1446,6 +1524,16 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         },
         [patchMidiSettings],
     );
+
+    /*
+     * 控制器行**是否只读**（以及原因）。
+     *
+     * 【为什么由模型回答】同一句话要在三个地方出现：lane 左侧标签的锁图标、工具条按钮的
+     * tooltip、菜单里那一项的标注。三处各判一次必然分叉 —— 尤其当"只读"不再是"lane 是
+     * 控制器行"的同义词之后（可写之后它只由往返能力位决定）。
+     */
+    const laneReadonly = lane === "expression";
+    const laneReadonlyReason = laneReadonly ? t("midi_expression_readonly") : null;
 
     /**
      * 试听通道过滤按钮的**左键**：全部 ↔ 上次的掩码。
@@ -3138,6 +3226,23 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
 
     // ── 派生 ────────────────────────────────────────────────────────
     const consumeWindow = React.useMemo(() => (clip ? clipSourceWindow(clip) : null), [clip]);
+    /*
+     * 本实例是否"活跃"（决定菜单栏里有没有 MIDI 段、以及 window 级命令由谁执行）。
+     *
+     * 【为什么读 store 而不是 state】活跃实例是模块级单值：它由 pointerdown 写入，
+     * 由另一个面板的 pointerdown 抢走。`useSyncExternalStore` 是唯一能把它变成
+     * 可渲染事实的方式，而且不会漏掉"另一个实例抢走"这个方向。
+     */
+    const isActive = React.useSyncExternalStore(
+        subscribeActiveMidiEditorRoot,
+        () => isActiveMidiEditorRoot(rootRef.current),
+        () => false,
+    );
+    /** 播放头是否落在当前片段内（决定「在播放头处分割」是否可用）。 */
+    const playheadInClip = React.useMemo(
+        () => clip != null && projectToSource(clip, playheadSecRef.current) != null,
+        [clip],
+    );
     const readPlayheadSourceSec = React.useCallback(
         () => (clip ? projectToSource(clip, playheadSecRef.current) : null),
         [clip],
@@ -3173,9 +3278,12 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         editorBeatsPerBar,
         editorTempoMap,
         consumeWindow,
+        isActive,
+        playheadInClip,
         readPlayheadSourceSec,
         // 能力
         canWrite,
+        takeReadonly,
         caps,
         // 状态
         phase,
@@ -3183,6 +3291,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         pending,
         busy,
         error,
+        errorDetail,
         notice,
         setError,
         // 试听（草稿优先，见 previewDraft）
@@ -3195,6 +3304,8 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         // lane / 视图
         lane,
         laneVisible,
+        laneReadonly,
+        laneReadonlyReason,
         setLane,
         setLaneVisible,
         expressionKind,

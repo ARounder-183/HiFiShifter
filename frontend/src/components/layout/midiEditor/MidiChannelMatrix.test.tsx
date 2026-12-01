@@ -1,0 +1,114 @@
+// @vitest-environment jsdom
+/**
+ * 16 位通道矩阵：**一份实现，两种形态**。
+ *
+ * 【为什么两种形态都要测】菜单形态与对话框形态共用同一张通道表，但**patch 的语义**
+ * 是各自实现的。只测一种，另一种就可以悄悄变成"每次切换都清空其它位"——而那个
+ * 症状在界面上表现为"点了没反应"（下一次 IPC 回读把刚点的那位抹掉）。
+ *
+ * 【为什么用受控壳】`onPatch` 收到的是「当前掩码」，不是一个补集命令。只有把
+ * 状态真的接起来，才能证明连续两次点击是**累加**的。
+ */
+import React from "react";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, test } from "vitest";
+
+import { enUS } from "../../../i18n/en-US";
+import { I18nProvider } from "../../../i18n/I18nProvider";
+import { AppThemeProvider } from "../../../theme/AppThemeProvider";
+import { MidiChannelMatrix } from "./MidiChannelMatrix";
+import { midiChannelMenuItems } from "./midiChannelMenu";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const t = (key: keyof typeof enUS) => String(enUS[key]);
+
+test("菜单形态：逐位切换只翻转那一位", () => {
+    let mask = 0b0000_0000_0000_0101; // 通道 1 与 3
+    const items = midiChannelMenuItems({
+        value: mask,
+        onPatch: (updater) => {
+            mask = updater(mask);
+        },
+        t,
+    });
+
+    const byKey = new Map(items.map((item) => [item.key, item]));
+    expect(byKey.size).toBe(2 + 16);
+    expect(items[0]!.key).toBe("all");
+    expect(items[1]!.key).toBe("none");
+
+    // 通道 2（下标 1）原本关着：点一次打开，其它位不动。
+    byKey.get("ch-1")!.onSelect!();
+    expect(mask).toBe(0b0000_0000_0000_0111);
+    // 再点一次关掉它，仍然不动其它位。
+    byKey.get("ch-1")!.onSelect!();
+    expect(mask).toBe(0b0000_0000_0000_0101);
+
+    // 全选 / 全不选是同一个掩码的边界值。
+    byKey.get("all")!.onSelect!();
+    expect(mask).toBe(0xffff);
+    byKey.get("none")!.onSelect!();
+    expect(mask).toBe(0);
+
+    // 逐位项必须保持菜单打开（否则连点两个通道要重开两次菜单）。
+    for (const item of items.slice(2)) expect(item.keepOpen).toBe(true);
+    // 勾选态读的是**当前**掩码，不是初始值。
+    const rechecked = midiChannelMenuItems({ value: 0b10, onPatch: () => undefined, t });
+    expect(rechecked.find((item) => item.key === "ch-1")!.checked).toBe(true);
+    expect(rechecked.find((item) => item.key === "ch-0")!.checked).toBe(false);
+});
+
+let host: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+    localStorage.setItem("hifishifter.locale", "en-US");
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+});
+
+afterEach(async () => {
+    await act(async () => root.unmount());
+    document.body.innerHTML = "";
+});
+
+function Matrix({ initial }: { initial: number }) {
+    const [mask, setMask] = React.useState(initial);
+    return (
+        <MidiChannelMatrix
+            value={mask}
+            onPatch={(updater) => setMask((current) => updater(current))}
+            t={t}
+        />
+    );
+}
+
+test("对话框形态：4×4 共 16 枚，逐位切换不清空其它位", async () => {
+    await act(async () => {
+        root.render(
+            <AppThemeProvider>
+                <I18nProvider>
+                    <Matrix initial={0b0001} />
+                </I18nProvider>
+            </AppThemeProvider>,
+        );
+    });
+    const buttons = [...host.querySelectorAll("button")];
+    expect(buttons).toHaveLength(16);
+    expect(buttons.map((button) => button.textContent)).toEqual(
+        Array.from({ length: 16 }, (_unused, index) => String(index + 1)),
+    );
+    expect(buttons[0]!.getAttribute("aria-pressed")).toBe("true");
+    expect(buttons[3]!.getAttribute("aria-pressed")).toBe("false");
+
+    await act(async () => buttons[3]!.click());
+    expect(buttons[0]!.getAttribute("aria-pressed")).toBe("true");
+    expect(buttons[3]!.getAttribute("aria-pressed")).toBe("true");
+
+    await act(async () => buttons[0]!.click());
+    expect(buttons[0]!.getAttribute("aria-pressed")).toBe("false");
+    expect(buttons[3]!.getAttribute("aria-pressed")).toBe("true");
+});

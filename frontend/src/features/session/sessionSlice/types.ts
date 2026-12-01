@@ -88,6 +88,20 @@ export interface PendingImportRecord {
     sourcePath?: string;
 }
 
+/** MIDI 面板发布给菜单栏的状态（见 `SessionState.midiEditorUi`）。 */
+export interface MidiEditorUiState {
+    /** 焦点是否在 MIDI 面板（决定菜单栏里有没有那一段）。 */
+    readonly active: boolean;
+    /** 当前绑定是否可写（只读形态下写入命令整段消失）。 */
+    readonly canWrite: boolean;
+    /** 选中音符数（决定逐音符命令是否禁用）。 */
+    readonly selectionCount: number;
+    /** 播放头是否落在当前片段内（决定「在播放头处分割」是否禁用）。 */
+    readonly playheadInClip: boolean;
+    /** 音符剪贴板里的条数（决定「粘贴」是否禁用）。 */
+    readonly clipboardCount: number;
+}
+
 export interface SessionState {
     toolMode: ToolMode;
     /** 选择族的当前 / 上次子模式；block 只在选择族激活时参与派生。 */
@@ -150,6 +164,15 @@ export interface SessionState {
      * 只会再追加第六个。这里与工程同寿：新建 / 打开 / 关闭工程一律清空。
      */
     midiEditorBinding: { clipId: string; takeId: string | null } | null;
+    /**
+     * MIDI 编辑器**发布给全局菜单栏**的当前状态。
+     *
+     * 【为什么由面板写、菜单栏读】「编辑」菜单里的「MIDI 音符」段只在焦点在 MIDI 面板时
+     * 出现，而每一段的可用性（能否写 / 选了几枚 / 播放头是否在片段内）都是**面板的知识**。
+     * 让菜单栏自己去算等于把面板模型复制一遍；让面板发布一个四字段的小结构，两边都只有
+     * 一个真值。
+     */
+    midiEditorUi: MidiEditorUiState;
     /**
      * Tempo Map 数据（null = 无 Tempo Map，使用工程全局 BPM/拍号/音阶）。
      * 变化点按秒锚定；0 位置点始终存在。

@@ -18,6 +18,7 @@ import { AppDialog } from "../../../ui/Dialog";
 import { AppField, AppForm, AppSwitchRow } from "../../../ui/Field";
 import { AppNumberField, AppSelect } from "../../../ui";
 import { toBackendNote, type MidiEditOp, type MidiNote } from "../../../features/midiEditor/types";
+import { midiChannelOptions } from "../../../features/midiEditor/channels";
 import { applyMidiOpsLocally } from "./midiEditorState";
 import { handlesOfIndices, indicesOfHandles } from "./midiNoteIdentity";
 import type { MidiEditorModel } from "./useMidiEditorModel";
@@ -202,10 +203,7 @@ export function MidiNoteInspectorDialog({ model }: { model: MidiEditorModel }) {
                                     current ? { ...current, channel: Number(value) } : current,
                                 )
                             }
-                            options={Array.from({ length: 16 }, (_, channel) => ({
-                                value: String(channel),
-                                label: String(channel + 1),
-                            }))}
+                            options={midiChannelOptions()}
                         />
                     </AppField>
                     <AppSwitchRow
