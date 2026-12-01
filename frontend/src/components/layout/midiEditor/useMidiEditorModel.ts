@@ -417,15 +417,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const scaleHighlightMode = useAppSelector((state) => state.session.scaleHighlightMode);
     const project = useAppSelector((state) => state.session.project);
     const isPlaying = useAppSelector((state) => state.session.runtime.isPlaying);
-    /*
-     * 自动滚屏读的是**全局**视图行为（session.autoScrollEnabled / autoScrollMode）。
-     *
-     * 【为什么不在 MIDI 设置片里再存一份】跟随播放头不是 MIDI 编辑器的偏好，
-     * 而是"所有时间轴视图怎么跟着传输走"的一条策略。第二份状态必然与时间轴
-     * 不同步 —— 用户在时间轴上关掉自动滚屏，MIDI 面板却还在滚。
-     */
-    const autoScrollEnabled = useAppSelector((state) => state.session.autoScrollEnabled);
-    const autoScrollMode = useAppSelector((state) => state.session.autoScrollMode);
     /** 「弹出展示参数」：四类读数（琴键 / 手势 / 力度 / 控制器）的唯一开关。 */
     const showParamValuePopup = useAppSelector((state) => state.session.showParamValuePopup);
     const historyRevision = useAppSelector((state) => state.session.historyRevision);
@@ -1635,8 +1626,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         fitLengthToContent,
         copySelectionAsSmf,
         pasteFromSmf,
-        toggleAutoScroll,
-        applyAutoScrollMode,
         runCommand,
     } = commands;
 
@@ -3823,11 +3812,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         setHumanizeVelocityRange,
         humanizeTimingMs,
         setHumanizeTimingMs,
-        // 自动滚屏（全局视图行为，见上方 selector 的说明）
-        autoScrollEnabled,
-        autoScrollMode,
-        toggleAutoScroll,
-        setAutoScrollMode: applyAutoScrollMode,
         // 命令（对话框提交用）
         commitNextNotes,
         commitOps,

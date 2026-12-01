@@ -85,10 +85,6 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
         selectedCount: 0,
         noteCount: 8,
         followArrangeGrid: false,
-        autoScrollEnabled: false,
-        autoScrollMode: "scroll",
-        toggleAutoScroll: vi.fn(),
-        setAutoScrollMode: vi.fn(),
     };
     return { ...base, ...overrides } as unknown as MidiEditorModel;
 }
@@ -133,13 +129,14 @@ function byLabel(label: string): HTMLButtonElement | null {
     return host.querySelector<HTMLButtonElement>('button[aria-label="' + label + '"]');
 }
 
-test("自动滚屏按钮读全局设置（不是 MIDI 自己的第二份开关）", async () => {
-    const model = makeModel({ autoScrollEnabled: true, autoScrollMode: "page" });
-    await mount(model);
-    const button = host.querySelector<HTMLButtonElement>('[data-toolbar-control="autoScroll"]');
-    expect(button, "右簇没有自动滚屏按钮").not.toBeNull();
-    expect(button!.getAttribute("aria-pressed")).toBe("true");
-    expect(button!.getAttribute("aria-label")).toBe(enUS.auto_scroll_tooltip_page);
+test("MIDI 工具条没有自动滚屏按钮（全局视图行为只有一个入口）", async () => {
+    await mount(makeModel());
+    /*
+     * 自动滚屏是**全局**视图行为：主工具栏有按钮、快捷键 F 可切换。
+     * MIDI 面板再放一个，会出现"两处状态不同步"（在主工具栏关掉，MIDI 面板仍显示开）。
+     * 播放跟随仍由 MidiPlayheadDriver 读全局设置完成，只是没有局部开关。
+     */
+    expect(host.querySelector('[data-toolbar-control="autoScroll"]')).toBeNull();
 });
 
 test("跟随时间轴网格时，网格下拉只读（值由时间轴决定）", async () => {

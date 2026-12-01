@@ -26,7 +26,7 @@
  * 右簇的宽度就是状态片宽度，多一片就多 60–180px，而工具条没有第二行。因此按优先级
  * 只渲染**最高**的那一条，其余折叠进它的 tooltip（「另有 N 条状态」）。
  *
- * # 交互协议（与同一排的 MidiSnapMenu / AutoScrollButton 同一条）
+ * # 交互协议（与同一排的 MidiSnapMenu 同一条）
  *
  * **左键 = 立刻做那件事；右键 = 在这枚按钮下方展开它的完整设置。**
  * `menuCaret` 只在「确实有右键菜单」时出现。例外：本身就是选择器的控件（源 / 网格 /
@@ -49,7 +49,6 @@ import {
 } from "@radix-ui/react-icons";
 
 import { AppIconButton, AppSelect, AppStatusChip } from "../../../ui";
-import { AutoScrollButton } from "../AutoScrollButton";
 import { AppAnchoredMenu, type AppMenuItemSpec } from "../../../ui/Menu";
 import { AppToolbarSeparator } from "../../../ui/Toolbar";
 import { useDevicePixelRatio } from "../../../hooks/useDevicePixelRatio";
@@ -522,12 +521,6 @@ export function MidiEditorToolbar({
             </Flex>
 
             <Flex ref={rightRef} align="center" gap="1" style={{ flex: "0 0 auto" }}>
-                <AutoScrollButton
-                    enabled={model.autoScrollEnabled}
-                    mode={model.autoScrollMode}
-                    onToggle={model.toggleAutoScroll}
-                    onSelectMode={model.setAutoScrollMode}
-                />
                 {primary ? (
                     <AppStatusChip
                         tone={primary.tone}

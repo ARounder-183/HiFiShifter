@@ -12,30 +12,23 @@
  * `top: 0`、高度 6px，永远不越出 lane。拖动时 lane 的高度变，容器顶边跟着动，
  * 手柄因此始终贴在同一条边上（不需要单独跟随）。
  *
- * # 折叠态
+ * # 为什么没有折叠态
  *
- * 折叠后手柄不消失：它变成**卷帘底边内侧**的同一条 6px 带（由 `MidiEditorArea`
- * 放在卷帘容器底部）。向上拖 ≥ 12px 恢复 —— 与旧行为一致，只是位置终于对了。
+ * 折叠（lane 隐藏）之后**不该**再留一条可拖的带：用户看不见 lane，却在卷帘底部
+ * 摸到一条会改变布局的隐形控件，那是纯粹的意外触发源。重新打开 lane 有三个显式
+ * 入口（工具条按钮 / 设置开关 / 菜单），底部这条隐形带从来不是必需的。
  */
 import { DockGutter } from "../../dock/DockGutter";
-import {
-    MIDI_LANE_GRIP_BAR,
-    MIDI_LANE_GRIP_PX,
-    collapsedGripRect,
-    laneGripRect,
-} from "./midiLaneChrome";
+import { MIDI_LANE_GRIP_BAR, laneGripRect } from "./midiLaneChrome";
 
 export function MidiLaneGrip({
-    laneVisible,
     laneHeightPx,
     maxHeightPx,
     onLive,
     onCommit,
     onReset,
     label,
-    placement = "top",
 }: {
-    readonly laneVisible: boolean;
     readonly laneHeightPx: number;
     readonly maxHeightPx: number;
     /** 拖动中只改 DOM（由调用方写两侧容器的 height）。 */
@@ -43,33 +36,24 @@ export function MidiLaneGrip({
     readonly onCommit: (px: number) => void;
     readonly onReset: () => void;
     readonly label: string;
-    /** `bottom` = 折叠态（贴在卷帘底边内侧）。 */
-    readonly placement?: "top" | "bottom";
 }) {
     /*
      * 高度由**纯函数**给出，而不是直接写 6：`laneGripRect` 保证手柄永不越出 lane
-     * （lane 比手柄还矮时取 lane 的高度），`collapsedGripRect` 保证折叠态那条带
-     * 仍在卷帘内侧。两条都可在 node 里断言（见 midiLaneChrome.test.ts）。
+     * （lane 比手柄还矮时取 lane 的高度）。这条不变量可在 node 里断言
+     * （见 midiLaneChrome.test.ts）。
      */
-    const rect =
-        placement === "top"
-            ? laneGripRect({ topPx: 0, heightPx: Math.max(0, laneHeightPx) })
-            : collapsedGripRect({ bottomPx: MIDI_LANE_GRIP_PX });
+    const rect = laneGripRect({ topPx: 0, heightPx: Math.max(0, laneHeightPx) });
 
     return (
         <div
             data-hs-midi-lane-grip
-            data-collapsed={laneVisible ? "false" : "true"}
-            className={
-                "group absolute left-0 right-0 z-30 cursor-row-resize " +
-                (placement === "top" ? "top-0" : "bottom-0")
-            }
+            className="group absolute left-0 right-0 top-0 z-30 cursor-row-resize"
             style={{ height: rect.heightPx }}
         >
             <DockGutter
                 dir="row"
                 sign={-1}
-                value={laneVisible ? laneHeightPx : 0}
+                value={laneHeightPx}
                 min={0}
                 max={maxHeightPx}
                 label={label}

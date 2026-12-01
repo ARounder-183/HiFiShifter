@@ -653,23 +653,6 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                     </div>
 
                     {/*
-                     * 折叠态的手柄：贴在卷帘底边**内侧**。
-                     * 折叠后不能没有入口 —— 否则"怎么再打开"就只剩菜单一条路。
-                     */}
-                    {laneVisible ? null : (
-                        <MidiLaneGrip
-                            laneVisible={false}
-                            laneHeightPx={0}
-                            maxHeightPx={maxLaneHeight}
-                            onLive={writeLaneHeight}
-                            onCommit={model.commitLaneHeight}
-                            onReset={model.resetLaneHeight}
-                            label={t("midi_lane_resize")}
-                            placement="bottom"
-                        />
-                    )}
-
-                    {/*
                      * 载入中：画布中央的一行小字。
                      *
                      * 【为什么不是工具条状态片】载入是过程，不是结论。右上角那格只留给
@@ -713,7 +696,6 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                     >
                         {/* 手柄是 lane 的**第一个子元素**：顶边内侧 6px，永不越出 lane。 */}
                         <MidiLaneGrip
-                            laneVisible
                             laneHeightPx={laneHeightPx}
                             maxHeightPx={maxLaneHeight}
                             onLive={writeLaneHeight}

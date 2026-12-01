@@ -36,21 +36,6 @@ export function laneGripRect(lane: { readonly topPx: number; readonly heightPx: 
 }
 
 /**
- * 折叠态的手柄矩形：贴在**卷帘底边内侧**。
- *
- * 折叠后手柄不能消失 —— 那是"怎么再打开"的唯一入口。
- */
-export function collapsedGripRect(roll: { readonly bottomPx: number }): {
-    topPx: number;
-    heightPx: number;
-} {
-    return {
-        topPx: Math.max(0, roll.bottomPx - MIDI_LANE_GRIP_PX),
-        heightPx: MIDI_LANE_GRIP_PX,
-    };
-}
-
-/**
  * 在 lane 画布上画**与卷帘同一份**的竖向网格。
  *
  * 【为什么要传 ticks 而不是自己采样】采样步长、swing、Tempo Map 都在

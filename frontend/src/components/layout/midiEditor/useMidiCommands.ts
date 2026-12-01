@@ -19,16 +19,13 @@ import type { AppDispatch } from "../../../app/store";
 import {
     fetchTimeline,
     persistUiSettings,
-    setAutoScrollMode,
     setMidiEditorSettings,
     setTimelineSnapSettings,
-    toggleAutoScroll as toggleAutoScrollAction,
 } from "../../../features/session/sessionSlice";
 import type { ClipInfo, GridSize } from "../../../features/session/sessionTypes";
 import type { MessageKey } from "../../../i18n/messages";
 import { coreApi } from "../../../services/api/core";
 import { paramsApi } from "../../../services/api/params";
-import type { AutoScrollMode } from "../../../utils/autoFollowScroll";
 import {
     copyNotesRelative,
     duplicateNotes,
@@ -177,8 +174,6 @@ export interface MidiCommandsApi {
     readonly copySelectionAsSmf: () => Promise<void>;
     /** 从系统剪贴板粘贴 SMF。 */
     readonly pasteFromSmf: () => Promise<void>;
-    readonly toggleAutoScroll: () => void;
-    readonly applyAutoScrollMode: (mode: AutoScrollMode) => void;
     readonly runCommand: (command: MidiEditCommand, payload?: string | number) => void;
 }
 
@@ -729,22 +724,6 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
         ],
     );
 
-    /*
-     * 自动滚屏的两个写入口。
-     *
-     * 【为什么必须 useCallback】它们进工具条的 props；每次渲染换一个函数会让
-     * AutoScrollButton 的菜单在父级重渲染时重建（与其它按钮的写法一致）。
-     */
-    const toggleAutoScroll = React.useCallback(() => {
-        dispatch(toggleAutoScrollAction());
-    }, [dispatch]);
-    const applyAutoScrollMode = React.useCallback(
-        (mode: AutoScrollMode) => {
-            dispatch(setAutoScrollMode(mode));
-        },
-        [dispatch],
-    );
-
     /** 命令入口（菜单 / 快捷键共用）。 */
     const runCommand = React.useCallback(
         (command: MidiEditCommand, payload?: string | number) => {
@@ -1096,8 +1075,6 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
         fitLengthToContent,
         copySelectionAsSmf,
         pasteFromSmf,
-        toggleAutoScroll,
-        applyAutoScrollMode,
         runCommand,
     };
 }
