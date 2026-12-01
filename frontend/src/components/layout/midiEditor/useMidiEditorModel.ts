@@ -144,6 +144,11 @@ import { expressionLaneValueAtY, hitExpressionPoint } from "./midiExpressionLayo
 import { velocityValueAtY } from "./midiLaneGeometry";
 import { planVelocityRamp } from "./midiVelocityRamp";
 import { midiCursorFor, type MidiCursor } from "./midiCursor";
+import {
+    findJustCreatedIndex,
+    isJustCreatedNote,
+    type MidiClickCreated,
+} from "./midiClickCreate";
 import { useMidiCommands } from "./useMidiCommands";
 import { MIDI_LANE_HEIGHT } from "../../../features/midiEditor/settings";
 import { buildTempoMapFromTake, sourceToProject, takeBeatsPerBar } from "./midiTimeMapping";
@@ -177,6 +182,8 @@ const MIDI_DRAG_THRESHOLD_PX = 4;
 
 /** 触摸长按打开上下文菜单的时延。 */
 const MIDI_LONG_PRESS_MENU_MS = 500;
+
+
 
 /**
  * 竖直边缘滚屏轴（像素域）。
@@ -596,6 +603,13 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         }
     }, []);
     const longPressTimerRef = React.useRef<number | null>(null);
+    /**
+     * 最近一次"单击创建"的落点 —— 双击删除的唯一仲裁者。
+     *
+     * 只记落点（音高 + 起点 + 时刻），不记 handle：handle 是"值键 + 出现序号"，
+     * 而重复的那一枚连序号都相同，拿 handle 比较反而分不清是哪一发。
+     */
+    const lastClickCreatedRef = React.useRef<MidiClickCreated | null>(null);
 
     const repaint = React.useCallback(() => {
         for (const listener of paintListenersRef.current) listener();
@@ -1863,12 +1877,14 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
 
             if (!gesture.dragging) {
                 /*
-                 * 没有越过 4px 阈值 = **点击**。
+                 * 没有越过 4px 阈值 = **点击**。单击与拖拽的差别只是"有没有越过
+                 * 阈值"，不是"做不做" —— 按下时已经建好的那枚音符必须落地。
                  *
                  * 【为什么范围选择在这里才发生】Shift 在点击上是“范围选择”、在拖拽上
                  * 是“免吸附”。若按下就做范围选择，用户 Shift+拖动想移动音符时会先
                  * 把选区改掉 —— 这正是旧实现“两个修饰键都绑 Shift、互相覆盖”的余波。
                  */
+                const draft = draftRef.current;
                 draftRef.current = null;
                 if (gesture.downMods.rangeSelectActive && snapshotRef.current) {
                     const anchor =
@@ -1887,6 +1903,37 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                     );
                     repaint();
                     return;
+                }
+                if (gesture.kind === "draw") {
+                    const created = draft?.[gesture.drawIndex] ?? null;
+                    if (created) {
+                        /*
+                         * 双击的第一次单击与第二次单击落在同一格：第二次只把已经存在的
+                         * 那一枚重新选中，不再插一枚 —— 否则"双击空白"会得到两枚重叠音符。
+                         */
+                        const duplicate = findJustCreatedIndex(
+                            gesture.base,
+                            created,
+                            lastClickCreatedRef.current,
+                            performance.now(),
+                        );
+                        if (duplicate >= 0) {
+                            selectAgainst(gesture.base, [duplicate], false);
+                            repaint();
+                            return;
+                        }
+                        /*
+                         * 记下落点再插入：`onCanvasDoubleClick` 用它判断"这一枚是刚才
+                         * 单击出来的"，从而**不把双击的产物立刻删掉**（见 §8.2）。
+                         */
+                        lastClickCreatedRef.current = {
+                            pitch: created.note,
+                            startSec: created.startSec,
+                            at: performance.now(),
+                        };
+                        void insertNotesAt([created]);
+                        return;
+                    }
                 }
                 repaint();
                 return;
@@ -2682,14 +2729,25 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             const hit = hitNote({ notes: base, v: view, xPx: x, yPx: y, edgeBandPx: 5 });
             if (hit) {
                 if (!canWrite) return;
+                /*
+                 * 【双击空白的产物不能被删掉】单击已经负责创建，双击的第二次按下与
+                 * 抬起都落在**刚建出来的**那一枚上。若不做仲裁，用户双击空白会看到
+                 * 音符闪一下就消失 —— 这是"单击创建"与"双击删除"两条手势之间唯一的
+                 * 冲突点。
+                 */
+                const note = base[hit.index];
+                if (note && isJustCreatedNote(note, lastClickCreatedRef.current, performance.now())) {
+                    return;
+                }
                 void commitOps([{ type: "remove_notes", indices: [hit.index] }], new Set());
                 return;
             }
-            if (!canWrite) return;
-            const created = createNoteAt(xToSec(view, x), pitchAtY(view, y));
-            void insertNotesAt([created]);
+            /*
+             * 空白没有第二个分支：**创建已经由单击负责**。这里再建一次会让一次双击
+             * 产生三枚音符（两次单击 + 一次 dblclick）。
+             */
         },
-        [baseNotes, canWrite, canvasPoint, commitOps, createNoteAt, insertNotesAt, readViewport],
+        [baseNotes, canWrite, canvasPoint, commitOps, readViewport],
     );
 
     /** 右键菜单事件只吞掉浏览器菜单；真正的菜单由 pointerup 决定。 */
