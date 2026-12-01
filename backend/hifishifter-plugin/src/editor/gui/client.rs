@@ -543,6 +543,14 @@ struct HostReply {
     split: Option<crate::host::host_split::SplitReceipt>,
     media: Option<crate::host::clipboard::MediaReceipt>,
     action: Option<MediaAction>,
+    /// 这条命令**自己**的回包值；`None` = 用时间线载荷当值（绝大多数命令）。
+    ///
+    /// 【为什么需要】`edit_midi_take` 的"内容已在别处改过"是一个**用户可恢复**状态，
+    /// 它必须回 `{ok:false, error, snapshot}` 而不是 `Err` —— `Err` 会被前端压成一句
+    /// `BackendInvokeError: Backend invoke failed: plugin:edit_midi_take`，用户既看不到
+    /// 发生了什么、也不知道下一步该做什么。而这条命令的常规回包是时间线载荷（形状由
+    /// actor 决定），所以需要一个显式的覆盖值。
+    value: Option<serde_json::Value>,
 }
 
 /// 导入回执的**三态**（见 `ImportState` 的说明与计划 §4）。
@@ -1435,6 +1443,14 @@ pub(crate) fn pump(state: &Rc<RefCell<EditorClient>>) {
                     reply["value"]["import_pending"],
                 );
             }
+            /*
+             * 【覆盖值必须是最后一步】上面所有后处理（几何回声叠加、导入判据、
+             * 历史深度）都作用于**时间线载荷**；这一条命令的值由它自己给出，
+             * 覆盖掉载荷才不会让前端拿到一份形状不对的回包。
+             */
+            if let Some(value) = host.value.as_ref() {
+                reply["value"] = value.clone();
+            }
         }
         let done_history=state.history_requests.remove(&id);let view_id=state.view_id.clone();
         let finished_undo=state.undo_requests.remove(&id).and_then(|document|document.upgrade());
@@ -2268,7 +2284,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 );
                 owner.refresh_host_transport();editor.notify_timeline();
                 editor.enqueue(crate::editor::session::UiRequest {id,command:"get_timeline_state".into(),args:serde_json::json!({}),sink,link:Some(link.clone())})?;
-                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),jump:None,imported:Some(imported),geometry:None,split:None,media:None,action:None})
+                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:None,jump:None,imported:Some(imported),geometry:None,split:None,media:None,action:None})
             })();
             match outcome {Ok(reply)=>{let mut state=state.borrow_mut();state.mark_pending(id,false);state.host_replies.insert(id,reply);return;},Err(error)=>Err(error)}
         },
@@ -2296,7 +2312,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 // 【为什么不取时间线锁】这里是 WebView2 的消息回调 —— **宿主 UI 线程**。
                 // 见 `close_track_gaps` 的同一条说明：那把锁会被会话 actor 在整份投影
                 // 期间持有，宿主线程排在其后就不再泵消息，而 actor 的投递又需要它泵。
-                let base_role = {
+                let (base_role, resolved_take) = {
                     let index = editor.ui_index();
                     let clip = index.clip(clip_id).ok_or("clip_not_found")?;
                     if let Some(wanted) = take_id {
@@ -2304,10 +2320,19 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                             return Err("MIDI editing is limited to the active take of a host item".into());
                         }
                     }
-                    match (clip.midi_role, clip.midi_preview) {
-                        (Some(role), Some(preview)) => Some((role, preview)),
-                        _ => None,
-                    }
+                    // 冲突回包要带一份与 `get_midi_take` 同形的快照，其中 take 身份必须
+                    // 与调用方请求的那一条一致（`None` = active take）。
+                    let take = take_id
+                        .map(str::to_owned)
+                        .or_else(|| clip.active_take_id.clone())
+                        .unwrap_or_default();
+                    (
+                        match (clip.midi_role, clip.midi_preview) {
+                            (Some(role), Some(preview)) => Some((role, preview)),
+                            _ => None,
+                        },
+                        take,
+                    )
                 };
                 let bare=clip_id.strip_prefix(&editor.namespace).unwrap_or(clip_id);
                 let target=owner.host_edit_target(bare)?;
@@ -2317,7 +2342,40 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                     base.role=role;
                     base.preview=preview;
                 }
-                let mut next=hifishifter_kernel::midi_edit::apply_patch(&base,&patch)?;
+                /*
+                 * 【冲突是用户可恢复状态，不是命令失败】
+                 *
+                 * `apply_patch` 的 CAS 基准现在是**规范哈希**（宿主读回 → normalize →
+                 * refresh_hash），而前端手里的 `expectedHash` 来自同一个函数 —— 正常
+                 * 情况下两者恒等，于是"第一次编辑就成功"。旧实现把宿主令牌写进
+                 * `content_hash`，于是每一次编辑都判冲突。
+                 *
+                 * 真冲突（用户在 REAPER 的 MIDI 编辑器里同时改了内容）时回一份与
+                 * `get_midi_take` **同形**的快照：前端直接 applySnapshot 并提示
+                 * "内容已在别处改变，已重新载入"，而不是看到一句 BackendInvokeError。
+                 */
+                let mut next = match hifishifter_kernel::midi_edit::apply_patch(&base, &patch) {
+                    Ok(next) => next,
+                    Err(error) if error == "midi_take_conflict" => {
+                        let mut fresh = base.clone();
+                        fresh.normalize();
+                        fresh.refresh_hash();
+                        let snapshot = hifishifter_kernel::state::MidiTakeSnapshot {
+                            clip_id: clip_id.to_owned(),
+                            take_id: resolved_take,
+                            role: fresh.role,
+                            content_hash: fresh.content_hash.clone(),
+                            data: fresh,
+                        };
+                        let value = serde_json::json!({
+                            "ok": false,
+                            "error": "midi_take_conflict",
+                            "snapshot": snapshot,
+                        });
+                        return Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:Some(value),jump:None,imported:None,geometry:None,split:None,media:None,action:None});
+                    }
+                    Err(error) => return Err(error),
+                };
                 if let Some((role,preview))=base_role {
                     next.role=role;
                     next.preview=preview;
@@ -2340,7 +2398,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 document.note_presentation_changed();
                 owner.refresh_host_transport();editor.notify_timeline();
                 editor.enqueue(crate::editor::session::UiRequest {id,command:"get_timeline_state".into(),args:serde_json::json!({}),sink,link:Some(link.clone())})?;
-                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),jump:None,imported:None,geometry:None,split:None,media:None,action:None})
+                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:None,jump:None,imported:None,geometry:None,split:None,media:None,action:None})
             })();
             match outcome {Ok(reply)=>{let mut state=state.borrow_mut();state.mark_pending(id,false);state.host_replies.insert(id,reply);return;},Err(error)=>Err(error)}
         },
@@ -2381,7 +2439,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 }
                 owner.refresh_host_transport();editor.notify_timeline();
                 editor.enqueue(crate::editor::session::UiRequest {id,command:"get_timeline_state".into(),args:serde_json::json!({}),sink,link:Some(link.clone())})?;
-                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),jump:None,imported:Some(guid),geometry:None,split:None,media:None,action:None})
+                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:None,jump:None,imported:Some(guid),geometry:None,split:None,media:None,action:None})
             })();
             match outcome {Ok(reply)=>{let mut state=state.borrow_mut();state.mark_pending(id,false);state.host_replies.insert(id,reply);return;},Err(error)=>Err(error)}
         },
@@ -2405,7 +2463,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 let bare=clip_id.strip_prefix(&editor.namespace).unwrap_or(clip_id);
                 let target=owner.host_edit_target(bare)?;
                 target.open_host_midi_editor(&allowed)?;
-                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),jump:None,imported:None,geometry:None,split:None,media:None,action:None})
+                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:None,jump:None,imported:None,geometry:None,split:None,media:None,action:None})
             })();
             match outcome {Ok(reply)=>{let mut state=state.borrow_mut();state.mark_pending(id,false);state.host_replies.insert(id,reply);return;},Err(error)=>Err(error)}
         },
@@ -2455,7 +2513,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 document.host_undo.finish_request(&view_id,id);result?;
                 owner.refresh_host_transport();editor.notify_timeline();
                 editor.enqueue(crate::editor::session::UiRequest {id,command:"get_timeline_state".into(),args:serde_json::json!({}),sink,link:Some(link.clone())})?;
-                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),jump:None,imported:None,geometry:None,split:None,media:None,action:None})
+                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:None,jump:None,imported:None,geometry:None,split:None,media:None,action:None})
             })();
             match outcome {Ok(reply)=>{let mut state=state.borrow_mut();state.mark_pending(id,false);state.host_replies.insert(id,reply);return;},Err(error)=>Err(error)}
         },
@@ -2569,7 +2627,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 }
                 owner.refresh_host_transport();editor.notify_timeline();
                 editor.enqueue(crate::editor::session::UiRequest {id,command:"get_timeline_state".into(),args:serde_json::json!({}),sink,link:Some(link.clone())})?;
-                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),jump:None,imported:None,geometry:None,split:None,media:None,action:None})
+                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:None,jump:None,imported:None,geometry:None,split:None,media:None,action:None})
             })();
             match outcome {Ok(reply)=>{let mut state=state.borrow_mut();state.mark_pending(id,false);state.host_replies.insert(id,reply);return;},Err(error)=>Err(error)}
         },
@@ -2608,7 +2666,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 document.host_undo.finish_request(&view_id,id);result?;
                 owner.refresh_host_transport();editor.notify_timeline();
                 editor.enqueue(crate::editor::session::UiRequest {id,command:"get_timeline_state".into(),args:serde_json::json!({}),sink,link:Some(link.clone())})?;
-                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),jump:None,imported:None,geometry:None,split:None,media:None,action:None})
+                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:None,jump:None,imported:None,geometry:None,split:None,media:None,action:None})
             })();
             match outcome {Ok(reply)=>{let mut state=state.borrow_mut();state.mark_pending(id,false);state.host_replies.insert(id,reply);return;},Err(error)=>Err(error)}
         },
@@ -2855,7 +2913,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 let outcome=crate::host::host_split::execute(&owner,plan,&allowed);
                 document.host_undo.finish_request(&view_id,id);let split=Some(outcome?);
                 editor.enqueue(crate::editor::session::UiRequest {id,command:"get_timeline_state".into(),args:serde_json::json!({}),sink,link:Some(link.clone())})?;
-                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),jump:None,imported:None,geometry:None,split,media:None,action:None})
+                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:None,jump:None,imported:None,geometry:None,split,media:None,action:None})
             })();
             match outcome {Ok(reply)=>{let mut state=state.borrow_mut();state.mark_pending(id,false);state.host_replies.insert(id,reply);return;},Err(error)=>Err(error)}
         },
@@ -2881,7 +2939,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 let outcome=crate::host::host_edit::execute_managed(&owner,plan,allowed,true);
                 document.host_undo.finish_request(&view_id,id);outcome?;
                 editor.enqueue(crate::editor::session::UiRequest {id,command:"get_timeline_state".into(),args:serde_json::json!({}),sink,link:Some(link.clone())})?;
-                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),jump:None,imported:None,geometry,split:None,media:None,action:None})
+                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:None,jump:None,imported:None,geometry,split:None,media:None,action:None})
             })();
             match outcome {
                 Ok(reply)=>{let mut state=state.borrow_mut();state.mark_pending(id,false);state.host_replies.insert(id,reply);return;},
@@ -2900,7 +2958,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 if let Err(error)=editor.enqueue(crate::editor::session::UiRequest {id,command:"plugin_editor_barrier".into(),args:serde_json::json!({}),sink,link:Some(link.clone())}) {
                     document.host_undo.finish_history(&view_id,id);return Err(error);
                 }
-                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),jump:None,
+                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:None,jump:None,
                     imported:None,geometry:None,split:None,media:None,action:Some(MediaAction {command:command.into(),input:request.get("args").cloned().unwrap_or_else(||serde_json::json!({}))})})
             })();
             match outcome {Ok(reply)=>{let mut state=state.borrow_mut();state.undo_document=Some(reply.document.clone());state.mark_pending(id,false);state.history_requests.insert(id);state.host_replies.insert(id,reply);return;},Err(error)=>Err(error)}
@@ -2950,7 +3008,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 if let Err(error)=editor.enqueue(crate::editor::session::UiRequest {id,command:"plugin_history_barrier".into(),args:serde_json::json!({}),sink,link:Some(link.clone())}) {
                     document.host_undo.finish_history(&view_id,id);return Err(error);
                 }
-                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),jump:Some(jump),imported:None,geometry:None,split:None,media:None,action:None})
+                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:None,jump:Some(jump),imported:None,geometry:None,split:None,media:None,action:None})
             })();
             match outcome {Ok(reply)=>{let mut state=state.borrow_mut();state.mark_pending(id,false);state.history_requests.insert(id);state.host_replies.insert(id,reply);return;},Err(error)=>Err(error)}
             }

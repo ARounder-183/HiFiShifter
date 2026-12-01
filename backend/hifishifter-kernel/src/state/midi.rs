@@ -250,4 +250,110 @@ mod tests {
         assert!(clip_ref.midi_note_data.is_some());
         assert_eq!(clip_ref.midi_note_data.as_ref().unwrap().len(), 1);
     }
+
+    /// **回归：宿主令牌不能当 CAS 基准。**
+    ///
+    /// 【现场】插件里每一次 `edit_midi_take` 都报 `midi_take_conflict`。
+    /// 根因：宿主读回时把 `MIDI_GetHash` 的字符串写进了 `content_hash`，而前端手里的
+    /// `expectedHash` 是 blake3（`content_hash` 是 `skip_serializing`，任何一次 JSON
+    /// 往返都会清空它，随后被 `refresh_hash()` 补成 blake3）。两者**永远不等**。
+    #[test]
+    fn a_host_token_is_never_a_valid_cas_baseline() {
+        let mut data = MidiTakeData::new_midi_take(vec![note(0.0, 1.0, 60.0)], 4.0, "x".into());
+        let canonical = data.content_hash.clone();
+        data.content_hash = "0f0f0f0f0f0f0f0f".into();
+        let patch = MidiEditPatch {
+            expected_hash: canonical.clone(),
+            ops: Vec::new(),
+        };
+        assert_eq!(
+            crate::midi_edit::apply_patch(&data, &patch).unwrap_err(),
+            "midi_take_conflict",
+            "把宿主令牌当 CAS 基准 ⇒ 确定性冲突（旧实现的每一次编辑）"
+        );
+        data.content_hash = canonical;
+        assert!(
+            crate::midi_edit::apply_patch(&data, &patch).is_ok(),
+            "同一个 patch 在规范哈希上必须通过"
+        );
+    }
+    /// **回归：清单轮次之后的第一笔编辑必须成功。**
+    ///
+    /// 走的是真实链路：内容过一次 JSON 往返（`workspace` 的 take 投影）→ 写进时间线
+    /// → 取编辑器用的快照 → 用快照的哈希做 CAS。
+    #[test]
+    fn editing_after_a_serialization_round_trip_does_not_conflict() {
+        let (mut state, clip) = state_with_clip();
+        // ① 造一份"宿主读回来"的内容，并把 content_hash 写成宿主的令牌形态。
+        let mut host_data =
+            MidiTakeData::new_midi_take(vec![note(0.0, 1.0, 60.0)], 4.0, "x".into());
+        host_data.content_hash = "0f0f0f0f0f0f0f0f".into();
+
+        // ② 过一次 JSON 往返：`content_hash` 不落盘，必被清空。
+        let json = serde_json::to_value(&host_data).unwrap();
+        assert!(
+            json.get("content_hash").is_none(),
+            "content_hash 是运行时缓存键，不该跨序列化边界"
+        );
+        let restored: MidiTakeData = serde_json::from_value(json).unwrap();
+        assert!(restored.content_hash.is_empty());
+
+        // ③ 写进时间线（`set_midi_take` 重算）→ 快照给出编辑器用的 expectedHash。
+        state
+            .clips
+            .iter_mut()
+            .find(|c| c.id == clip)
+            .unwrap()
+            .set_midi_take(restored);
+        let snapshot = state.midi_take_snapshot(&clip, None).unwrap();
+        assert_eq!(snapshot.content_hash.len(), 64, "快照给的必须是规范哈希");
+
+        // ④ 用快照的哈希做 CAS：必须成功。
+        let next = state
+            .edit_midi_take(
+                &clip,
+                None,
+                MidiEditPatch {
+                    expected_hash: snapshot.content_hash,
+                    ops: vec![MidiEditOp::InsertNotes {
+                        notes: vec![note(2.0, 3.0, 64.0)],
+                    }],
+                },
+            )
+            .expect("清单轮次之后的第一笔编辑必须成功");
+        assert_eq!(next.notes.len(), 2);
+    }
+    /// **回归：宿主把音符删光之后，时间线必须是 0 个音符。**
+    ///
+    /// 【现场】用户删光音符后画布永远停在删除前 —— 因为"读不到"被当成了"沿用上一轮"。
+    /// 空快照是一个**值**，必须原样落到投影上。
+    #[test]
+    fn an_empty_host_snapshot_clears_the_timeline_content() {
+        let (mut state, clip) = state_with_clip();
+        state
+            .clips
+            .iter_mut()
+            .find(|c| c.id == clip)
+            .unwrap()
+            .set_midi_take(MidiTakeData::new_midi_take(
+                vec![note(0.0, 1.0, 60.0), note(1.0, 2.0, 62.0)],
+                4.0,
+                "x".into(),
+            ));
+        assert_eq!(
+            state.midi_take_snapshot(&clip, None).unwrap().data.notes.len(),
+            2
+        );
+
+        let empty = MidiTakeData::new_midi_take(Vec::new(), 4.0, "x".into());
+        state
+            .clips
+            .iter_mut()
+            .find(|c| c.id == clip)
+            .unwrap()
+            .set_midi_take(empty);
+        let snapshot = state.midi_take_snapshot(&clip, None).unwrap();
+        assert!(snapshot.data.notes.is_empty(), "空就是空");
+        assert!(!snapshot.content_hash.is_empty(), "空内容也有规范哈希");
+    }
 }

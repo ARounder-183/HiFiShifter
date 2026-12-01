@@ -21,9 +21,12 @@ pub(crate) struct UiTake {
     /// 渲染，与 `loop_enabled`（`geometry.rs` 的同名注释）是同一条纪律。此前把"读不到"
     /// 投影成一个面向用户的提示，等于让用户为一个**不可操作**的内部读数负责。
     pub reversed: bool,
-    /// MIDI take 的只读快照；None = 音频 take 或宿主未提供 MIDI API。
+    /// MIDI take 的只读快照；None = 音频 take / 宿主未提供 MIDI API / 这次读失败。
+    ///
+    /// 【为什么不再另存一份 `midi_hash`】快照里已经有**两个**哈希（规范哈希与宿主令牌），
+    /// 再在 UiTake 上抄一份就是第三份真值 —— 而它们此前正是被混用的那两个。
+    /// 比较时直接从快照派生（见 `UiTake::midi_content` / `UiTake::midi_token`）。
     pub midi: Option<Arc<MidiTakeSnapshot>>,
-    pub midi_hash: Option<String>,
     /// 宿主是否把这条 take 报告成 MIDI take。
     ///
     /// 【为什么与 `midi` 分开】空 MIDI take 的快照是 `Some`（0 个音符也是 MIDI），
@@ -110,13 +113,27 @@ impl UiItem {
 }
 
 impl UiTake {
+    /// 规范内容哈希（blake3）—— "内容变了吗"的**主**判据。
+    fn midi_content(&self) -> Option<&str> {
+        self.midi.as_ref().map(|snapshot| snapshot.data.content_hash.as_str())
+    }
+
+    /// 宿主变更令牌 —— **辅**判据。
+    ///
+    /// 【为什么两个都要比】规范哈希只覆盖我们建模的那部分内容（音符 / 表情 / 长度 /
+    /// 速度映射…）。宿主里改一条 text/sysex 事件，规范哈希不变而宿主令牌会变 ——
+    /// 那一类变更同样要放行发布，否则插件会一直拿着旧清单。
+    fn midi_token(&self) -> Option<&str> {
+        self.midi.as_ref().and_then(|snapshot| snapshot.host_token.as_deref())
+    }
+
     fn content_matches(&self, other: &Self) -> bool {
         self.geometry == other.geometry
             && self.name == other.name
             && self.active == other.active
             && self.reversed == other.reversed
             /*
-             * 【为什么必须比 midi_hash】此前清单只比几何 / 名字 / active / reversed：
+             * 【为什么必须比 MIDI 内容】此前清单只比几何 / 名字 / active / reversed：
              * 用户在 REAPER 的 MIDI 编辑器里改了一个音符，`MIDI_GetHash` 变了，但
              * `inventory_content_matches` 仍然判"逐字相同" —— 于是不发布新清单、
              * 不推进 revision，前端也就永远不会重读 MIDI。用户看到的是"插件不反映
@@ -125,7 +142,8 @@ impl UiTake {
              * `midi.is_some()` 与 `degraded` 同理：快照从"没有"变成"有"（或反过来）
              * 也是内容变化。
              */
-            && self.midi_hash == other.midi_hash
+            && self.midi_content() == other.midi_content()
+            && self.midi_token() == other.midi_token()
             && self.midi.is_some() == other.midi.is_some()
             && self.midi_is_midi == other.midi_is_midi
             && self.degraded == other.degraded
@@ -473,8 +491,22 @@ impl NativeHost {
                         checked(authorized, || unsafe { (api.take_is_midi)(take) })
                             .unwrap_or(false)
                     });
-                let midi = self.read_midi_take(take, &geometry, authorized);
-                let (name, degraded) = match read_name(take) {
+                /*
+                 * 【MIDI 读取失败也是"降级"，不是"不是 MIDI"】
+                 *
+                 * 旧实现把它压成 `None`，上游 `workspace` 据此保留上一轮内容 ——
+                 * 用户删光音符后画布永远停在删除前，而且**界面上没有任何提示**。
+                 * 现在：内容仍然保留上一轮（宁可不显示，也不拿空内容当真相去写回），
+                 * 但原因进 `degraded`，清单比较看得到、界面能显示。
+                 */
+                let (midi, midi_degraded) = match self.read_midi_take(take, &geometry, authorized) {
+                    Ok(snapshot) => (snapshot, None),
+                    Err(reason) => {
+                        crate::log_line(&format!("[host] take MIDI degraded in UI inventory: {reason}"));
+                        (None, Some(format!("midi: {reason}")))
+                    }
+                };
+                let (name, name_degraded) = match read_name(take) {
                     Ok(name) => (name, None),
                     Err(reason) => {
                         crate::log_line(&format!(
@@ -483,6 +515,14 @@ impl NativeHost {
                         (String::new(), Some(reason))
                     }
                 };
+                // 两个降级原因都要保留：一个是"名字读不出"，一个是"MIDI 读不出"，
+                // 后者的处置（内容保持上一轮 + 显示提示）完全不同，不能被前者盖掉。
+                let degraded = match (name_degraded, midi_degraded) {
+                    (None, None) => None,
+                    (Some(name), None) => Some(name),
+                    (None, Some(midi)) => Some(midi),
+                    (Some(name), Some(midi)) => Some(format!("{name}; {midi}")),
+                };
                 Some(UiTake {
                     name,
                     // 方向已经在 `geometry_for_take` 里连同 SECTION 边界一起读过一次；
@@ -490,7 +530,6 @@ impl NativeHost {
                     reversed: geometry.reversed,
                     geometry,
                     active: is_active,
-                    midi_hash: midi.as_ref().map(|snapshot| snapshot.hash.clone()),
                     midi,
                     midi_is_midi,
                     degraded,
@@ -777,14 +816,37 @@ mod tests {
         );
     }
 
-    /// **回归：清单必须能看见"只有 MIDI hash 变了"。**
+    /// 造一条合成快照（宿主令牌 + 规范哈希都由构造函数给出）。
+    fn midi_snapshot(pitches: &[f32], host_token: Option<&str>) -> Arc<MidiTakeSnapshot> {
+        let notes = pitches
+            .iter()
+            .map(|pitch| hifishifter_kernel::midi_import::MidiNoteEvent {
+                start_sec: 0.0,
+                end_sec: 1.0,
+                note: *pitch,
+                velocity: 100,
+                channel: 0,
+                muted: false,
+                release_velocity: 0,
+            })
+            .collect();
+        let mut data =
+            hifishifter_kernel::midi_take::MidiTakeData::new_midi_take(notes, 4.0, "x".into());
+        data.refresh_hash();
+        Arc::new(MidiTakeSnapshot {
+            host_token: host_token.map(str::to_owned),
+            data,
+        })
+    }
+
+    /// **回归：清单必须能看见"只有 MIDI 内容变了"。**
     ///
-    /// 【现场】用户在 REAPER 的 MIDI 编辑器里改了一个音符。\`MIDI_GetHash\` 变了，
-    /// 但几何 / 名字 / active / reversed 全部一字未改。旧的内容比较器不看 `midi_hash`，
+    /// 【现场】用户在 REAPER 的 MIDI 编辑器里改了一个音符。`MIDI_GetHash` 变了，
+    /// 但几何 / 名字 / active / reversed 全部一字未改。旧的内容比较器不看 MIDI，
     /// 于是判"清单逐字相同" ⇒ 不发布新清单、不推进 revision ⇒ 插件永远不重读 MIDI。
     /// 用户看到的是"插件里的 MIDI 块不反映 REAPER 自己的修改"。
     #[test]
-    fn inventory_content_gate_sees_midi_hash_changes() {
+    fn inventory_content_gate_sees_midi_changes() {
         let fixture = super::super::MockHost::new();
         fixture.enable_writer();
         fixture.enable_media();
@@ -794,17 +856,44 @@ mod tests {
         let mut published = std::collections::BTreeMap::new();
         published.insert(first.guid.clone(), first);
 
-        let mut with_midi = published.clone();
-        let track = with_midi.values_mut().next().unwrap();
-        track.items[0].takes[0].midi_hash = Some("0f0f0f0f0f0f0f0f".into());
+        // ① 音符变了 ⇒ 规范哈希变 ⇒ 真实变更。
+        let mut with_notes = published.clone();
+        {
+            let take = &mut with_notes.values_mut().next().unwrap().items[0].takes[0];
+            take.midi_is_midi = true;
+            take.midi = Some(midi_snapshot(&[60.0], Some("token-a")));
+        }
         assert!(
-            !inventory_content_matches(&published, &with_midi),
-            "只改 midi_hash 也是真实变更（否则 REAPER 侧的 MIDI 修改永远进不来）"
+            !inventory_content_matches(&published, &with_notes),
+            "快照从无到有是真实变更"
         );
 
+        // ② 只有宿主令牌变了（我们没建模的事件，例如 text/sysex）⇒ 也必须放行。
+        let mut with_token = with_notes.clone();
+        {
+            let take = &mut with_token.values_mut().next().unwrap().items[0].takes[0];
+            take.midi = Some(midi_snapshot(&[60.0], Some("token-b")));
+        }
+        assert!(
+            !inventory_content_matches(&with_notes, &with_token),
+            "宿主令牌变化也是真实变更（规范哈希覆盖不到的内容）"
+        );
+
+        // ③ 内容与令牌都没变 ⇒ 必须判相同（否则每次轮询都重新发布清单）。
+        let mut same = with_notes.clone();
+        {
+            let take = &mut same.values_mut().next().unwrap().items[0].takes[0];
+            take.midi = Some(midi_snapshot(&[60.0], Some("token-a")));
+        }
+        assert!(
+            inventory_content_matches(&with_notes, &same),
+            "逐字相同的两轮枚举不得被当成变更"
+        );
+
+        // ④ 降级状态变化也是真实变更（界面要跟着从可编辑变成读取失败）。
         let mut degraded = published.clone();
-        let track = degraded.values_mut().next().unwrap();
-        track.items[0].takes[0].degraded = Some("host field unreadable".into());
+        degraded.values_mut().next().unwrap().items[0].takes[0].degraded =
+            Some("host field unreadable".into());
         assert!(
             !inventory_content_matches(&published, &degraded),
             "降级状态变化也是真实变更（界面要跟着从可编辑变成读取失败）"

@@ -37,9 +37,42 @@ pub(super) type CreateMidiItem =
     unsafe extern "C" fn(*mut c_void, f64, f64, *const bool) -> *mut c_void;
 pub(super) type TrackFxInstrument = unsafe extern "C" fn(*mut c_void) -> i32;
 
+/// 一条宿主 MIDI take 的读取结果。
+///
+/// # 两个哈希，两种用途（本模块最重要的一条约定）
+///
+/// | 字段 | 谁产生 | 用途 | 能跨序列化边界吗 |
+/// |---|---|---|---|
+/// | `host_token` | 宿主 `MIDI_GetHash`（可能没有） | **变更令牌**：宿主那边变了吗 | 能（只用于比较） |
+/// | `data.content_hash` | `MidiTakeData::refresh_hash()`（blake3） | **CAS 令牌**：这是不是我看到的那一份 | 不能（`skip_serializing`） |
+///
+/// 【为什么必须拆成两个名字】它们此前共用 `content_hash` 一个字段，于是
+/// `edit_midi_take` 拿**宿主令牌**去比前端手里的**规范哈希** —— 永远不等，
+/// 每一次编辑都报 `midi_take_conflict`。那不是偶发冲突，是确定性失败。
 pub(crate) struct MidiTakeSnapshot {
-    pub hash: String,
+    /// 宿主的变更令牌；`None` = 宿主没有提供（空 take / 宿主版本差异）。
+    ///
+    /// 【为什么允许缺席】它只回答"内容变了吗"。缺席只意味着这条**快速路径**不可用，
+    /// 不意味着"没有内容" —— 后者由 `data` 回答。
+    pub host_token: Option<String>,
+    /// 规范化后的内容。其中 `content_hash` **恒为**规范哈希（见 `build_midi_snapshot`）。
     pub data: MidiTakeData,
+}
+
+/// 由原始读取结果装配一条快照 —— **纯函数**，宿主调用之外的全部逻辑都在这里。
+///
+/// 三件事，顺序固定：
+///
+/// 1. `normalize()`：排序 / 丢弃坏事件 / 补齐长度；
+/// 2. `refresh_hash()`：**恒算**，不看旧值 —— 这是 CAS 基准的唯一来源；
+/// 3. `host_token` 原样保留（可能 `None`），**绝不**写进 `data.content_hash`。
+///
+/// 【为什么单独成函数】它是"两个哈希空间"这条契约的唯一实现处，因此可以脱离
+/// 宿主 API 单测；`read_midi_take` 只剩"调 API、拼参数"。
+fn build_midi_snapshot(mut data: MidiTakeData, host_token: Option<String>) -> Arc<MidiTakeSnapshot> {
+    data.normalize();
+    data.refresh_hash();
+    Arc::new(MidiTakeSnapshot { host_token, data })
 }
 
 pub(super) struct MidiApi {
@@ -283,24 +316,35 @@ fn item_guid(
 }
 
 impl NativeHost {
-    /// 读取一条 take 的 MIDI 内容。非 MIDI take 返回 None；API 缺失时也返回 None。
+    /// 读取一条 take 的 MIDI 内容。
+    ///
+    /// # 三种返回值，**不要**把它们压成两种
+    ///
+    /// - `Ok(None)`：这条 take **不是** MIDI，或宿主根本没有 MIDI API。唯一合法的缺席；
+    /// - `Ok(Some(snapshot))`：读到了。**可能是空的** —— 0 个音符仍然是一条 MIDI take；
+    /// - `Err(reason)`：宿主说它是 MIDI，但这次读不出来。
+    ///
+    /// 【为什么必须是 `Result`】旧实现把三种情况压成 `Option::None`，而 `workspace`
+    /// 把 `None` 解释成"沿用上一轮内容"。于是"读不到"与"读到了空"在产品上变成同一个
+    /// 结果：用户在宿主里把音符全删掉，插件的画布永远停在删除前。
+    /// **空是一个值，不是一次失败。**
     pub(super) fn read_midi_take(
         &self,
         take: *mut c_void,
         geometry: &HostClipGeometry,
         authorized: &impl Fn() -> bool,
-    ) -> Option<Arc<MidiTakeSnapshot>> {
+    ) -> Result<Option<Arc<MidiTakeSnapshot>>, String> {
         if std::thread::current().id() != self.thread {
-            return self
-                .on_host(|| self.read_midi_take(take, geometry, authorized))
-                .ok()
-                .flatten();
+            return self.on_host(|| self.read_midi_take(take, geometry, authorized))?;
         }
-        let api = self.midi.as_ref()?;
+        let Some(api) = self.midi.as_ref() else {
+            // 宿主没有 MIDI 扩展：这条 take 对我们不是 MIDI。不是错误。
+            return Ok(None);
+        };
         if take.is_null()
             || !checked(authorized, || unsafe { (api.take_is_midi)(take) }).unwrap_or(false)
         {
-            return None;
+            return Ok(None);
         }
         let mut notes_budget = 0i32;
         let mut cc_budget = 0i32;
@@ -310,10 +354,14 @@ impl NativeHost {
         })
         .unwrap_or(false)
         {
-            return None;
+            // 【不再返回 None】"宿主说它是 MIDI、但数不出事件"是**读取失败**，
+            // 不是"不是 MIDI"。压成 None 会让上游拿上一轮内容补位（见函数头注）。
+            return Err("host MIDI event count unavailable".into());
         }
         if !(0..=500_000).contains(&notes_budget) {
-            return None;
+            return Err(format!(
+                "host MIDI event budget exceeded: {notes_budget} notes"
+            ));
         }
         let mut notes = Vec::with_capacity(notes_budget as usize);
         let mut diagnostics = Vec::new();
@@ -374,12 +422,15 @@ impl NativeHost {
         // 于是用户刚建的空 MIDI item 拿不到快照 ⇒ clip 上没有 MIDI 内容 ⇒ 界面按
         // **音频占位**渲染，永远挂着"正在等待宿主完成音频分配"。宿主已经明确回答
         // `TakeIsMidi` 了，空内容只是一条还没有音符的 MIDI take。
-        let hash = read_hash(api, take, authorized)
-            .unwrap_or_else(|| format!("notes:{}:{}", notes.len(), expression.len()));
+        //
+        // 【为什么这里不再有 `notes:N:M` 兜底令牌】那串东西既不是内容哈希（两个不同
+        // 的空 take 会得到同一个令牌），也不是宿主令牌（宿主根本不知道它）。它唯一的
+        // 作用是让"没有令牌"看起来像"有令牌"，从而把上面那类缺陷藏起来。
+        let host_token = read_hash(api, take, authorized);
         if !diagnostics.is_empty() {
             log::debug!("[midi] host take diagnostics: {:?}", diagnostics);
         }
-        let mut data = MidiTakeData {
+        let data = MidiTakeData {
             role: MidiTakeRole::MidiTake,
             notes,
             expression,
@@ -401,11 +452,10 @@ impl NativeHost {
             key_signatures: Vec::new(),
             name: String::new(),
             pitch_reference: Default::default(),
-            content_hash: hash.clone(),
+            content_hash: String::new(),
             preview: Default::default(),
         };
-        data.normalize();
-        Some(Arc::new(MidiTakeSnapshot { hash, data }))
+        Ok(Some(build_midi_snapshot(data, host_token)))
     }
 
     /// 是否有 MIDI 读取能力。
@@ -559,4 +609,82 @@ fn parse_expression(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::build_midi_snapshot;
+    use hifishifter_kernel::midi_import::MidiNoteEvent;
+    use hifishifter_kernel::midi_take::MidiTakeData;
+
+    fn note(start: f64, end: f64, pitch: f32) -> MidiNoteEvent {
+        MidiNoteEvent {
+            start_sec: start,
+            end_sec: end,
+            note: pitch,
+            velocity: 100,
+            channel: 0,
+            muted: false,
+            release_velocity: 0,
+        }
+    }
+
+    /// **CAS 基准必须恒为规范哈希**，与宿主令牌无关。
+    ///
+    /// 【回归】旧实现在这里塞的是 `MIDI_GetHash` 的字符串，而前端手里的
+    /// `expectedHash` 是 blake3 —— 两者永远不等，于是 `edit_midi_take` 的每一次
+    /// CAS 都失败（现场：`midi_take_conflict` 100% 复现）。
+    #[test]
+    fn a_host_snapshot_hash_is_always_canonical() {
+        let mut data = MidiTakeData::new_midi_take(vec![note(0.0, 1.0, 60.0)], 4.0, "x".into());
+        // 模拟"上一次读取留下的宿主令牌"：它必须被重算覆盖。
+        data.content_hash = "0f0f0f0f0f0f0f0f".into();
+        let snapshot = build_midi_snapshot(data, Some("0f0f0f0f0f0f0f0f".into()));
+        let mut expected = snapshot.data.clone();
+        expected.refresh_hash();
+        assert_eq!(snapshot.data.content_hash, expected.content_hash);
+        assert_eq!(snapshot.data.content_hash.len(), 64, "blake3 十六进制");
+        assert_ne!(
+            snapshot.data.content_hash,
+            snapshot.host_token.clone().unwrap_or_default(),
+            "两个哈希空间不能混用"
+        );
+    }
+
+    /// **空是一个值，不是一次失败。**
+    ///
+    /// 【回归】用户删光音符后，旧实现读到"没有事件"就返回 `None`，上游据此保留上一轮
+    /// 内容 —— 画布永远停在删除前。空 take 必须给出一个**非空哈希的空快照**。
+    #[test]
+    fn an_empty_midi_take_is_a_snapshot_with_a_non_empty_hash() {
+        let empty = build_midi_snapshot(
+            MidiTakeData::new_midi_take(Vec::new(), 4.0, "x".into()),
+            None,
+        );
+        assert!(empty.data.notes.is_empty());
+        assert!(
+            !empty.data.content_hash.is_empty(),
+            "空内容也有规范哈希（否则上游会把'没有哈希'读成'没有内容'）"
+        );
+        let filled = build_midi_snapshot(
+            MidiTakeData::new_midi_take(vec![note(0.0, 1.0, 60.0)], 4.0, "x".into()),
+            None,
+        );
+        assert_ne!(
+            empty.data.content_hash, filled.data.content_hash,
+            "删光音符必须改变内容哈希 —— 否则清单闸门看不见这次变更"
+        );
+    }
+
+    /// 宿主不给令牌（空 take / 旧版本）时，内容仍然完整可用。
+    #[test]
+    fn a_missing_host_token_does_not_make_the_content_empty() {
+        let snapshot = build_midi_snapshot(
+            MidiTakeData::new_midi_take(vec![note(0.5, 1.5, 64.0)], 4.0, "x".into()),
+            None,
+        );
+        assert_eq!(snapshot.host_token, None);
+        assert_eq!(snapshot.data.notes.len(), 1);
+        assert!(!snapshot.data.content_hash.is_empty());
+    }
 }

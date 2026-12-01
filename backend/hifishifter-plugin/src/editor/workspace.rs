@@ -245,8 +245,17 @@ fn sync_host_takes(
                 "channel_decision": old.and_then(|take| take.channel_decision),
                 "midi_note_data": old.and_then(|take| take.midi_note_data.clone()),
                 "midi_fill_gaps": old.is_some_and(|take| take.midi_fill_gaps),
-                // 宿主 MIDI 快照优先；没有快照时保留插件上一轮内容。
-                "midi_hash": take.midi_hash,
+                // 宿主 MIDI 快照优先。
+                //
+                // 【`or_else` 现在只覆盖一种情况：这一轮**没有**宿主快照】三种来源分别是
+                // ① 宿主读到了（哪怕 0 个音符）⇒ 用宿主那份；② 这条 take 不是 MIDI
+                // （换成音频 take / 宿主没有 MIDI 扩展）⇒ 保留插件上一轮内容；
+                // ③ 宿主说是 MIDI 但**读失败** ⇒ 也保留上一轮，但 `degraded` 会变化，
+                // 因此清单会重新发布、界面能显示"宿主 MIDI 读取失败"。
+                //
+                // 【为什么"空"不会走到这里】`read_midi_take` 对空 take 返回
+                // `Ok(Some(空快照))` —— 空是一个值。旧实现把它压成 `None`，于是这里用
+                // 上一轮内容补位，用户删光音符后画布永远停在删除前。
                 "midi_take": take
                     .midi
                     .as_ref()
@@ -269,6 +278,23 @@ fn sync_host_takes(
     ) else {
         return;
     };
+    /*
+     * 【跨序列化边界必须重算规范哈希】
+     *
+     * `MidiTakeData::content_hash` 标了 `skip_serializing`（它是进程内缓存键，
+     * 不该落盘、也不该跨边界传），而上面这一跳正是**一次 JSON 往返** —— 哈希必被清空。
+     * 不重算的后果不是"少一个诊断字段"：`TimelineClipTake::midi_take_content_hash`
+     * 会永远是 `None`，前端据此判"内容没变"，于是**任何等音符数的修改都进不来**
+     * （删 4 个再加 4 个、改音高、改力度…）。
+     *
+     * 这与 `Take::set_midi_take` 里那句 `refresh_hash()` 是同一条纪律：谁把内容搬过
+     * 边界，谁负责重算。
+     */
+    for take in &mut rebuilt {
+        if let Some(data) = take.midi_take.as_mut() {
+            data.refresh_hash();
+        }
+    }
     // 把媒体身份搬到该搬的那个 take 上。只搬**媒体身份**字段：源窗口 / 倍率 / 名字 /
     // 声道模式都是宿主几何，由上面的清单提供。
     //
