@@ -106,6 +106,7 @@ import { useMidiViewportState } from "./useMidiViewportState";
 import { useMidiReadout } from "./useMidiReadout";
 import { midiNoteHoverLines } from "./midiNoteHover";
 import { resolveMidiSourceSeek } from "./midiSeekTarget";
+import { buildMidiLaneMenu, type MidiLaneMenuSurface } from "./midiLaneContextMenu";
 import { startMidiRulerSeek } from "./midiRulerSeek";
 import {
     MIDI_GESTURE_DRAG_THRESHOLD_PX,
@@ -150,6 +151,7 @@ import {
     applyStroke,
     movePoint,
     removePoints,
+    snapExpressionTime,
     type MidiExpressionSource,
 } from "./midiExpressionEdit";
 import { expressionLaneValueAtY, hitExpressionPoint } from "./midiExpressionLayout";
@@ -278,6 +280,7 @@ type GestureKind =
     | "marquee"
     | "velocity"
     | "velocity-ramp"
+    | "velocity-paint"
     | "pan"
     | "menu";
 
@@ -535,6 +538,23 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         sec: number;
         pitch: number;
     } | null>(null);
+    /**
+     * 控制器行的右键菜单上下文。
+     *
+     * 【为什么与音符菜单分开一份】两个菜单的"落点"不是同一种东西：音符菜单记
+     * 时间 + 音高，lane 菜单记"哪根柱 / 哪个点 / 哪个时间与值"。合成一个字段会让
+     * 每条命令都要先判断"现在是哪种菜单"。
+     */
+    const [laneMenu, setLaneMenu] = React.useState<{
+        x: number;
+        y: number;
+        surface: MidiLaneMenuSurface;
+        barIndices: readonly number[];
+        pointIndex: number;
+        timeSec: number;
+        value: number;
+        muted: boolean;
+    } | null>(null);
     const [noteClipboard, setNoteClipboard] = React.useState<MidiNote[]>([]);
     const [dialogs, setDialogs] = React.useState<MidiEditorDialogs>(EMPTY_DIALOGS);
     const [quantizeTarget, setQuantizeTarget] = React.useState<"start" | "end" | "both">("both");
@@ -585,6 +605,20 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const noticeTimerRef = React.useRef<number | null>(null);
     const paintListenersRef = React.useRef(new Set<() => void>());
     const menuPointerRef = React.useRef<{ sec: number; pitch: number }>({ sec: 0, pitch: 60 });
+    /**
+     * lane 菜单上下文的**同步镜像**。
+     *
+     * 【为什么需要】`runCommand` 由菜单项触发，那时 state 可能还没提交到闭包里；
+     * 与 `menuPointerRef` 同一条理由（命令必须读到"打开菜单那一刻"的事实）。
+     */
+    const laneMenuRef = React.useRef<{
+        surface: MidiLaneMenuSurface;
+        barIndices: readonly number[];
+        pointIndex: number;
+        timeSec: number;
+        value: number;
+        muted: boolean;
+    } | null>(null);
     const requestSeqRef = React.useRef(0);
     /**
      * 写请求序号：**只有最新一次写**可以改 confirmed。
@@ -864,6 +898,16 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         if (channels.size === 1) return [...channels][0]!;
         return 0;
     }, [expressionChannel, notes, selection]);
+
+    /*
+     * 控制器行**是否只读**（以及原因）。
+     *
+     * 【为什么提前到命令层之前】lane 右键菜单的命令要读它（只读时写入项禁用）。
+     * 放在 `useMidiCommands` 之后会形成"命令层引用尚未声明的变量"。
+     */
+    const expressionRoundTrip = snapshot?.expressionRoundTrip ?? "full";
+    const laneReadonly = midiSettings.lane === "expression" && expressionRoundTrip !== "full";
+    const laneReadonlyReason = laneReadonly ? t("midi_lane_roundtrip_partial") : null;
     /** 相对时长 / 增量：零基点的时长格式化（淡化长度浮标用的是同一个）。 */
     const readoutDuration = React.useCallback(
         (sec: number) => formatDurationUnit(primaryTimeUnit, sec, timeContext),
@@ -1581,6 +1625,11 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         viewportRef,
         readViewport,
         menuPointerRef,
+        laneMenuRef,
+        expressionEventsRef,
+        expressionSource,
+        expressionEditChannel,
+        laneReadonly,
         noteClipboard,
         setNoteClipboard,
         selectionRef,
@@ -1690,9 +1739,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             laneHeightPx: MIDI_LANE_HEIGHT.default,
         });
     }, [patchMidiSettings]);
-    const expressionRoundTrip = snapshot?.expressionRoundTrip ?? "full";
-    const laneReadonly = lane === "expression" && expressionRoundTrip !== "full";
-    const laneReadonlyReason = laneReadonly ? t("midi_lane_roundtrip_partial") : null;
 
     /** 画布坐标（视口坐标：0 = 卷帘左缘）。 */
     const canvasPoint = React.useCallback(
@@ -1944,7 +1990,11 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 return;
             }
 
-            if (gesture.kind === "velocity" || gesture.kind === "velocity-ramp") {
+            if (
+                gesture.kind === "velocity" ||
+                gesture.kind === "velocity-ramp" ||
+                gesture.kind === "velocity-paint"
+            ) {
                 const draft = draftRef.current;
                 if (draft) {
                     const keep = new Set<MidiNoteHandle>();
@@ -2156,6 +2206,29 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 readout.showPointer(event, [
                     t("midi_velocity_ramp") + " " + fromValue + " → " + toValue,
                 ]);
+                repaint();
+                return;
+            }
+
+            if (gesture.kind === "velocity-paint") {
+                const value = velocityValueAtY(event.clientY - gesture.laneTop, gesture.laneHeight);
+                const bar = hitVelocityBar({
+                    notes: gesture.base,
+                    v: view,
+                    xPx: x,
+                    tolerancePx: 1,
+                });
+                if (bar) {
+                    const current = draftRef.current ?? gesture.base;
+                    const next = current.map((note, index) =>
+                        bar.indices.includes(index) ? { ...note, velocity: value } : note,
+                    );
+                    draftRef.current = next;
+                    // 触摸到的柱都记进 indices：收尾时选区保持在"被刷过的那几枚"上。
+                    const touched = new Set([...gesture.indices, ...bar.indices]);
+                    gesture.indices = [...touched];
+                }
+                readout.showPointer(event, [t("midi_velocity_lane") + " " + String(value)]);
                 repaint();
                 return;
             }
@@ -2926,7 +2999,48 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             const view = readViewport();
             const base = baseNotes();
             const hit = hitVelocityBar({ notes: base, v: view, xPx: x, tolerancePx: 6 });
-            if (hit == null) return;
+            if (hit == null) {
+                /*
+                 * 【空白处按下 = 力度涂抹】没有命中任何柱子时，此前是"什么都不做"：
+                 * 用户在力度行上拖动，界面毫无反应。DAW 的语义是"这一笔划过哪些柱，
+                 * 就把它们刷成指针的高度" —— 一条手势、一次 undo。
+                 *
+                 * 起点不选中、不改选区：涂抹是"改值"，不是"选谁"。
+                 */
+                if (!canWrite || laneReadonly) return;
+                draftRef.current = base;
+                beginGesture(
+                    {
+                        kind: "velocity-paint",
+                        pointerId: event.nativeEvent.pointerId,
+                        startX: x,
+                        startY: event.clientY - rect.top,
+                        downMods: resolveMidiSelectionModifiers({
+                            event: event.nativeEvent,
+                            multiSelectKb: kbMultiSelect,
+                            rangeSelectKb: kbRangeSelect,
+                        }),
+                        anchorPoint: { sec: xToSec(view, x), pitch: 0 },
+                        originSelection: selectionRef.current,
+                        startLatch: latchSnap({ gridSec, snapEnabled, noSnapModifier: false }),
+                        base,
+                        indices: [],
+                        primaryIndex: -1,
+                        drawIndex: -1,
+                        erased: new Set(),
+                        laneTop: rect.top,
+                        laneHeight: rect.height,
+                        panLeft: 0,
+                        panTop: 0,
+                        dragging: true,
+                        lastPoint: { sec: xToSec(view, x), pitch: 0 },
+                        lastX: x,
+                        lastY: event.clientY - rect.top,
+                    },
+                    event.currentTarget,
+                );
+                return;
+            }
             /*
              * 【为什么"命中柱在选区里"要改整组】和弦的柱是**一根**，而选区可能是八枚
              * 音符。此时用户按下的意思是"把这批一起调"，不是"只调这一枚"；反之若命中
@@ -2976,9 +3090,11 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         [
             baseNotes,
             beginGesture,
+            canWrite,
             gridSec,
             kbMultiSelect,
             kbRangeSelect,
+            laneReadonly,
             readViewport,
             selectAgainst,
             snapEnabled,
@@ -3025,6 +3141,36 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         readout.hideHover();
     }, [readout]);
 
+    /**
+     * 力度行右键：打开**项目自己的**菜单。
+     *
+     * 【为什么必须 preventDefault】不拦就会落到 WebView 的默认菜单（重新加载 /
+     * 检查元素）—— 在一个 DAW 里对着力度柱右键弹出浏览器菜单，等于暴露了宿主。
+     */
+    const onVelocityContextMenu = React.useCallback(
+        (event: React.MouseEvent<HTMLCanvasElement>) => {
+            event.preventDefault();
+            if (!snapshotRef.current) return;
+            const rect = event.currentTarget.getBoundingClientRect();
+            const x = event.clientX - rect.left;
+            const view = readViewport();
+            const base = baseNotes();
+            const hit = hitVelocityBar({ notes: base, v: view, xPx: x, tolerancePx: 6 });
+            const note = hit ? base[hit.index] : undefined;
+            const context = {
+                surface: (hit ? "velocity-bar" : "velocity-empty") as MidiLaneMenuSurface,
+                barIndices: hit?.indices ?? [],
+                pointIndex: -1,
+                timeSec: xToSec(view, x),
+                value: note ? Math.round(note.velocity) : 0,
+                muted: hit ? hit.indices.every((index) => base[index]?.muted === true) : false,
+            };
+            laneMenuRef.current = context;
+            setLaneMenu({ x: event.clientX, y: event.clientY, ...context });
+        },
+        [baseNotes, readViewport],
+    );
+
     // ── 控制器行编辑（阶段 4）──────────────────────────────────────
     const expressionGestureRef = React.useRef<ExpressionGestureState | null>(null);
     const expressionGestureEndRef = React.useRef<((reason?: GestureEndReason) => void) | null>(
@@ -3032,9 +3178,16 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     );
     const expressionAbortRef = React.useRef<(() => void) | null>(null);
 
-    /** 指针位置 → 内容坐标（时间 + 值），lane 与手势共用同一份换算。 */
+    /**
+     * 指针位置 → 内容坐标（时间 + 值），lane 与手势共用同一份换算。
+     *
+     * 【时间吸附在这里，不在绘制里】只吸附"画出来的那条线"会让写回的点与用户
+     * 看到的线错开；吸附必须发生在**产生落点**的这一处。
+     *
+     * @param noSnap 用户此刻按住"免吸附"修饰键（由调用方按绑定判定）。
+     */
     const expressionLanePoint = React.useCallback(
-        (canvas: HTMLCanvasElement, clientX: number, clientY: number) => {
+        (canvas: HTMLCanvasElement, clientX: number, clientY: number, noSnap = false) => {
             const rect = canvas.getBoundingClientRect();
             const view = {
                 ...readViewport(),
@@ -3048,11 +3201,17 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 view,
                 x,
                 y,
-                timeSec: Math.max(0, Math.min(lengthSec, xToSec(view, x))),
+                timeSec: snapExpressionTime({
+                    timeSec: xToSec(view, x),
+                    gridSec,
+                    snapEnabled,
+                    noSnap,
+                    lengthSec,
+                }),
                 value: expressionLaneValueAtY(expressionSource, y, rect.height),
             };
         },
-        [expressionSource, lengthSec, readViewport],
+        [expressionSource, gridSec, lengthSec, readViewport, snapEnabled],
     );
 
     const hitExpressionAt = React.useCallback(
@@ -3110,7 +3269,12 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         (event: globalThis.PointerEvent) => {
             const gesture = expressionGestureRef.current;
             if (!gesture) return;
-            const point = expressionLanePoint(gesture.canvas, event.clientX, event.clientY);
+            const point = expressionLanePoint(
+                gesture.canvas,
+                event.clientX,
+                event.clientY,
+                isModifierActive(kbNoSnap, event),
+            );
             if (gesture.mode === "erase") {
                 const hit = hitExpressionAt({
                     events: gesture.base,
@@ -3176,6 +3340,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             expressionLanePoint,
             expressionSource,
             hitExpressionAt,
+            kbNoSnap,
             lengthSec,
             readout,
             readoutPosition,
@@ -3188,7 +3353,12 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             if (laneReadonly || !canWrite || !snapshotRef.current) return;
             if (gestureRef.current || expressionGestureRef.current) return;
             const canvas = event.currentTarget;
-            const point = expressionLanePoint(canvas, event.clientX, event.clientY);
+            const point = expressionLanePoint(
+                canvas,
+                event.clientX,
+                event.clientY,
+                isModifierActive(kbNoSnap, event.nativeEvent),
+            );
             const base = expressionEventsRef.current;
             const hit = hitExpressionAt({
                 events: base,
@@ -3254,6 +3424,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             expressionLanePoint,
             expressionSource,
             finishExpressionGesture,
+            kbNoSnap,
             readout,
             handleExpressionGestureMove,
             hitExpressionAt,
@@ -3265,7 +3436,12 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const onExpressionDoubleClick = React.useCallback(
         (event: React.MouseEvent<HTMLCanvasElement>) => {
             if (laneReadonly || !canWrite) return;
-            const point = expressionLanePoint(event.currentTarget, event.clientX, event.clientY);
+            const point = expressionLanePoint(
+                event.currentTarget,
+                event.clientX,
+                event.clientY,
+                isModifierActive(kbNoSnap, event.nativeEvent),
+            );
             const base = expressionEventsRef.current;
             const hit = hitExpressionAt({
                 events: base,
@@ -3287,7 +3463,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 null,
             );
         },
-        [canWrite, commitOps, expressionLanePoint, hitExpressionAt, laneReadonly],
+        [canWrite, commitOps, expressionLanePoint, hitExpressionAt, kbNoSnap, laneReadonly],
     );
 
     /**
@@ -3360,6 +3536,39 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const onExpressionPointerLeave = React.useCallback(() => {
         readout.hideHover();
     }, [readout]);
+
+    /** 控制器行右键（同一条纪律：拦默认菜单，开项目菜单）。 */
+    const onExpressionContextMenu = React.useCallback(
+        (event: React.MouseEvent<HTMLCanvasElement>) => {
+            event.preventDefault();
+            if (!snapshotRef.current) return;
+            const point = expressionLanePoint(
+                event.currentTarget,
+                event.clientX,
+                event.clientY,
+                isModifierActive(kbNoSnap, event.nativeEvent),
+            );
+            const base = expressionEventsRef.current;
+            const hit = hitExpressionAt({
+                events: base,
+                view: point.view,
+                x: point.x,
+                y: point.y,
+                height: point.rect.height,
+            });
+            const context = {
+                surface: (hit ? "expression-point" : "expression-empty") as MidiLaneMenuSurface,
+                barIndices: [],
+                pointIndex: hit?.index ?? -1,
+                timeSec: point.timeSec,
+                value: Math.round(point.value),
+                muted: false,
+            };
+            laneMenuRef.current = context;
+            setLaneMenu({ x: event.clientX, y: event.clientY, ...context });
+        },
+        [expressionLanePoint, hitExpressionAt, kbNoSnap],
+    );
 
     // ── 快捷键通道 ──────────────────────────────────────────────────
     React.useEffect(() => {
@@ -3578,6 +3787,25 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         });
     }, [menu, menuInput]);
 
+    /** 控制器行右键菜单的条目（纯数据，见 `midiLaneContextMenu`）。 */
+    const laneMenuEntries: MidiMenuEntry[] = React.useMemo(() => {
+        if (!laneMenu) return [];
+        return buildMidiLaneMenu({
+            surface: laneMenu.surface,
+            t,
+            canWrite,
+            laneReadonly,
+            selectionCount: selectedNotes.length,
+            pointValue: laneMenu.surface === "velocity-empty" ? null : laneMenu.value,
+            muted: laneMenu.surface === "velocity-bar" ? laneMenu.muted : null,
+        });
+    }, [canWrite, laneMenu, laneReadonly, selectedNotes.length, t]);
+
+    const closeLaneMenu = React.useCallback(() => {
+        laneMenuRef.current = null;
+        setLaneMenu(null);
+    }, []);
+
     // ── 传输 ────────────────────────────────────────────────────────
     const locateClipStart = React.useCallback(() => {
         if (!clip) return;
@@ -3784,12 +4012,18 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         onExpressionPointerMove,
         onExpressionPointerLeave,
         onExpressionDoubleClick,
+        onVelocityContextMenu,
+        onExpressionContextMenu,
         onRulerPointerDown,
         seekClipEdge,
         // 菜单
         menu,
         setMenu,
         menuEntries,
+        laneMenu,
+        setLaneMenu,
+        laneMenuEntries,
+        closeLaneMenu,
         runCommand,
         // 对话框
         dialogs,

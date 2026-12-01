@@ -13,6 +13,7 @@ import {
     movePoint,
     normalizeExpression,
     removePoints,
+    snapExpressionTime,
 } from "./midiExpressionEdit";
 
 function cc(
@@ -130,5 +131,30 @@ describe("matchingPoints", () => {
         expect(matchingPoints(events, { kind: "pitch_bend" }, null)).toEqual([
             { index: 3, timeSec: 3, value: 5 },
         ]);
+    });
+});
+
+describe("snapExpressionTime", () => {
+    const base = { gridSec: 0.25, snapEnabled: true, noSnap: false, lengthSec: 4 };
+
+    it("吸附开启：落到最近的网格线", () => {
+        expect(snapExpressionTime({ ...base, timeSec: 1.13 })).toBe(1.25);
+        expect(snapExpressionTime({ ...base, timeSec: 1.06 })).toBe(1);
+    });
+
+    it("吸附关闭 / 按住免吸附修饰键：保持原始时间（仍夹在片段内）", () => {
+        expect(snapExpressionTime({ ...base, snapEnabled: false, timeSec: 1.13 })).toBe(1.13);
+        expect(snapExpressionTime({ ...base, noSnap: true, timeSec: 1.13 })).toBe(1.13);
+    });
+
+    it("结果夹在 [0, lengthSec]：吸附不会把点推出去", () => {
+        expect(snapExpressionTime({ ...base, timeSec: 3.99 })).toBe(4);
+        expect(snapExpressionTime({ ...base, timeSec: -2 })).toBe(0);
+        expect(snapExpressionTime({ ...base, noSnap: true, timeSec: 9 })).toBe(4);
+    });
+
+    it("网格非法 / 非有限时间：不吸附，也不产生 NaN", () => {
+        expect(snapExpressionTime({ ...base, gridSec: 0, timeSec: 1.13 })).toBe(1.13);
+        expect(Number.isFinite(snapExpressionTime({ ...base, timeSec: Number.NaN }))).toBe(true);
     });
 });

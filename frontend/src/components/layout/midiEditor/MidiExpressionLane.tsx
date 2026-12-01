@@ -48,6 +48,7 @@ export function MidiExpressionLane({
     onPointerMove,
     onPointerLeave,
     onDoubleClick,
+    onContextMenu,
 }: {
     /** 与卷帘同一份刻度（见 midiLaneChrome.drawLaneGrid）。 */
     ticks: readonly TimelineTick[];
@@ -64,6 +65,8 @@ export function MidiExpressionLane({
     onPointerMove?: (event: React.PointerEvent<HTMLCanvasElement>) => void;
     onPointerLeave?: () => void;
     onDoubleClick?: (event: React.MouseEvent<HTMLCanvasElement>) => void;
+    /** 右键：打开项目自己的菜单（不拦会落到 WebView 的默认菜单上）。 */
+    onContextMenu?: (event: React.MouseEvent<HTMLCanvasElement>) => void;
 }) {
     const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
     const dataRef = React.useRef({ ticks, readEvents, source, channel, colors });
@@ -107,16 +110,20 @@ export function MidiExpressionLane({
             color: d.colors.laneGrid,
         });
 
-        // 参考线：CC 是 0 / 64 / 127；PB 是满量程两条 + 中线（0）。
-        ctx.strokeStyle = d.colors.laneGrid;
-        ctx.lineWidth = 1;
+        /*
+         * 参考线：CC 是 0 / 64 / 127；PB 是满量程两条 + 中线（0）。
+         *
+         * 【设备像素】与力度行、卷帘网格同一条落笔契约（见 horizontalHairlineGeometry）。
+         */
+        ctx.fillStyle = d.colors.laneGrid;
         const guides = d.source.kind === "pitch_bend" ? [-8192, 0, 8191] : [0, 64, 127];
         for (const value of guides) {
-            const y = Math.round(expressionLaneValueY(d.source, value, height)) + 0.5;
-            ctx.beginPath();
-            ctx.moveTo(0, y);
-            ctx.lineTo(width, y);
-            ctx.stroke();
+            const geometry = horizontalHairlineGeometry(
+                expressionLaneValueY(d.source, value, height),
+                1,
+                dpr,
+            );
+            ctx.fillRect(0, geometry.top, width, geometry.height);
         }
 
         const points = matchingPoints(d.readEvents(), d.source, d.channel)
@@ -203,6 +210,7 @@ export function MidiExpressionLane({
             onPointerMove={onPointerMove}
             onPointerLeave={onPointerLeave}
             onDoubleClick={readOnly ? undefined : onDoubleClick}
+            onContextMenu={onContextMenu}
             aria-hidden
         />
     );

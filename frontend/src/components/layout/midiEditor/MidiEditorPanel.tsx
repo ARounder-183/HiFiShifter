@@ -188,6 +188,21 @@ export function MidiEditorPanel(_props: Props) {
                 ariaLabel={t("midi_editor_menu")}
             />
 
+            {/*
+             * 控制器行的右键菜单：与音符菜单**同一个渲染器**（MidiEditorMenu），
+             * 因此两处的 chrome、键盘导航、portal 容器完全一致。
+             */}
+            <MidiEditorMenu
+                menu={model.laneMenu}
+                entries={model.laneMenuEntries}
+                onCommand={(command, payload) => {
+                    model.runCommand(command, payload);
+                    model.closeLaneMenu();
+                }}
+                onClose={model.closeLaneMenu}
+                ariaLabel={t("midi_lane_menu")}
+            />
+
             <MidiNoteInspectorDialog model={model} />
             <MidiSettingsDialog model={model} />
             <MidiTimeStretchDialog model={model} />

@@ -12,6 +12,7 @@ import React from "react";
 
 import {
     deviceColumnLeftPx,
+    horizontalHairlineGeometry,
     readDevicePixelRatio,
     wholeDevicePxLength,
 } from "../../../utils/devicePixelLine";
@@ -33,6 +34,7 @@ export function MidiVelocityLane({
     onPointerDown,
     onPointerMove,
     onPointerLeave,
+    onContextMenu,
 }: {
     /** 与卷帘同一份刻度（见 midiLaneChrome.drawLaneGrid）。 */
     ticks: readonly TimelineTick[];
@@ -54,6 +56,8 @@ export function MidiVelocityLane({
     onPointerMove: (event: React.PointerEvent<HTMLCanvasElement>) => void;
     /** 离开：读数必须跟着消失（否则它会停在最后那个位置上）。 */
     onPointerLeave?: () => void;
+    /** 右键：打开项目自己的菜单（不拦会落到 WebView 的默认菜单上）。 */
+    onContextMenu?: (event: React.MouseEvent<HTMLCanvasElement>) => void;
 }) {
     const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
     const dataRef = React.useRef({ ticks, readNotes, readSelected, colors });
@@ -100,15 +104,17 @@ export function MidiVelocityLane({
 
         const yFor = (velocity: number) => velocityValueToY(velocity, height);
 
-        // 参考线：127 / 64 / 0 三档，只画横线不写数字（数字在读数气泡里）。
-        ctx.strokeStyle = d.colors.laneGrid;
-        ctx.lineWidth = 1;
+        /*
+         * 参考线：127 / 64 / 0 三档，只画横线不写数字（数字在读数气泡里）。
+         *
+         * 【为什么走 horizontalHairlineGeometry】`Math.round(y) + 0.5` 是"CSS 像素
+         * 半格"的写法：dpr=1.5 时它落在 1.5 个物理像素上，线宽被抗锯齿摊成两行灰 ——
+         * 与网格竖线（严格 1 物理像素）粗细不一致。这里与卷帘共用同一套落笔。
+         */
+        ctx.fillStyle = d.colors.laneGrid;
         for (const value of [127, 64, 0]) {
-            const y = Math.round(yFor(value)) + 0.5;
-            ctx.beginPath();
-            ctx.moveTo(0, y);
-            ctx.lineTo(width, y);
-            ctx.stroke();
+            const geometry = horizontalHairlineGeometry(yFor(value), 1, dpr);
+            ctx.fillRect(0, geometry.top, width, geometry.height);
         }
 
         const notes = d.readNotes();
@@ -165,6 +171,7 @@ export function MidiVelocityLane({
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerLeave={onPointerLeave}
+            onContextMenu={onContextMenu}
         />
     );
 }

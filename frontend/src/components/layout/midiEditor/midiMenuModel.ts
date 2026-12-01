@@ -94,7 +94,16 @@ export type MidiEditCommand =
     | "nudgeOctaveUp"
     | "nudgeOctaveDown"
     | "toggleMidiSnap"
-    | "setMidiSnapGrid";
+    | "setMidiSnapGrid"
+    | "laneSetVelocity"
+    | "laneMuteNotes"
+    | "laneSelectNotes"
+    | "laneDeleteNotes"
+    | "laneInsertPoint"
+    | "laneDeletePoint"
+    | "laneSnapPoint"
+    | "laneClearController"
+    | "laneSelectAllNotes";
 
 /**
  * 全部命令的运行时清单（与联合类型同源）。
@@ -159,6 +168,15 @@ export const MIDI_EDIT_COMMANDS: readonly MidiEditCommand[] = [
     "nudgeOctaveDown",
     "toggleMidiSnap",
     "setMidiSnapGrid",
+    "laneSetVelocity",
+    "laneMuteNotes",
+    "laneSelectNotes",
+    "laneDeleteNotes",
+    "laneInsertPoint",
+    "laneDeletePoint",
+    "laneSnapPoint",
+    "laneClearController",
+    "laneSelectAllNotes",
 ];
 
 const MIDI_EDIT_COMMAND_SET: ReadonlySet<string> = new Set<string>(MIDI_EDIT_COMMANDS);

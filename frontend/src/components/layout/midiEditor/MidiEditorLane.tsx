@@ -204,6 +204,7 @@ export function MidiEditorLane({
                     onPointerDown={model.onVelocityPointerDown}
                     onPointerMove={model.onVelocityPointerMove}
                     onPointerLeave={model.onVelocityPointerLeave}
+                    onContextMenu={model.onVelocityContextMenu}
                 />
             ) : (
                 <MidiExpressionLane
@@ -223,6 +224,7 @@ export function MidiEditorLane({
                     onPointerMove={model.onExpressionPointerMove}
                     onPointerLeave={model.onExpressionPointerLeave}
                     onDoubleClick={model.onExpressionDoubleClick}
+                    onContextMenu={model.onExpressionContextMenu}
                 />
             )}
         </div>

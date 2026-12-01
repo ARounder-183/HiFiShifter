@@ -66,6 +66,17 @@ export const MIDI_MENU_BAR_EXCLUDED: Readonly<Record<string, string>> = {
     nudgeOctaveUp: "同上",
     nudgeOctaveDown: "同上",
     toggleMidiSnap: "吸附是工具条磁铁（左键开关 / 右键选划分）",
+    // 控制器行右键菜单的九条：它们的输入是"指针落在哪根柱 / 哪个点"，
+    // 菜单栏没有指针上下文，放进去只能靠猜。
+    laneSetVelocity: "需要命中的力度柱（控制器行右键菜单）",
+    laneMuteNotes: "同上",
+    laneSelectNotes: "同上",
+    laneDeleteNotes: "同上",
+    laneInsertPoint: "需要指针时间与值（控制器行空白右键）",
+    laneDeletePoint: "需要命中的控制器点（控制器行右键菜单）",
+    laneSnapPoint: "同上",
+    laneClearController: "作用于当前 lane 的整条曲线，入口在控制器行右键菜单",
+    laneSelectAllNotes: "控制器行的批量选择，入口在控制器行右键菜单",
 };
 
 /**

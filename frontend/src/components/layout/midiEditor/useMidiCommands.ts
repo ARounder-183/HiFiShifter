@@ -38,8 +38,10 @@ import {
 import type { MidiEditorSettings, MidiLaneKind } from "../../../features/midiEditor/settings";
 import {
     normalizeMidiTakeSnapshot,
+    toBackendExpression,
     toBackendNote,
     type MidiEditOp,
+    type MidiExpressionEvent,
     type MidiNote,
     type MidiPreviewSettings,
     type MidiTakeSnapshot,
@@ -60,11 +62,19 @@ import {
     removeOverlaps,
     reverseNotes,
 } from "./midiEditorState";
+import {
+    applyStroke,
+    movePoint,
+    removePoints,
+    snapExpressionTime,
+    type MidiExpressionSource,
+} from "./midiExpressionEdit";
 import { boundsChanged, clampNotesToBounds } from "./midiItemBounds";
 import { handleAt, type MidiNoteHandle } from "./midiNoteIdentity";
 import { latchSnap, type MidiSnapLatch } from "./midiSnapLatch";
 import { stretchNotes, type MidiTimeStretchAnchor } from "./midiTimeStretch";
 import type { MidiEditCommand } from "./midiMenuModel";
+import type { MidiLaneMenuContext } from "./midiLaneContextMenu";
 import type { MidiEditorViewportApi } from "./useMidiViewportState";
 import type { MidiViewport } from "./midiViewport";
 
@@ -86,6 +96,16 @@ export interface MidiCommandsContext {
     readonly viewportRef: React.MutableRefObject<MidiEditorViewportApi>;
     readonly readViewport: () => MidiViewport;
     readonly menuPointerRef: React.MutableRefObject<{ sec: number; pitch: number }>;
+    /** 控制器行右键菜单的上下文（见 `midiLaneContextMenu`）。 */
+    readonly laneMenuRef: React.MutableRefObject<MidiLaneMenuContext | null>;
+    /** 控制器事件的当前表（draft 优先，与 lane 画布同一入口）。 */
+    readonly expressionEventsRef: React.MutableRefObject<readonly MidiExpressionEvent[]>;
+    /** 当前 lane 画的是哪个源（弯音 / 某个 CC 号）。 */
+    readonly expressionSource: MidiExpressionSource;
+    /** 新点写进哪个通道。 */
+    readonly expressionEditChannel: number;
+    /** 控制器行是否只读（往返能力位决定）。 */
+    readonly laneReadonly: boolean;
     readonly noteClipboard: MidiNote[];
     readonly setNoteClipboard: React.Dispatch<React.SetStateAction<MidiNote[]>>;
     readonly selectionRef: React.MutableRefObject<ReadonlySet<MidiNoteHandle>>;
@@ -190,6 +210,11 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
         viewportRef,
         readViewport,
         menuPointerRef,
+        laneMenuRef,
+        expressionEventsRef,
+        expressionSource,
+        expressionEditChannel,
+        laneReadonly,
         noteClipboard,
         setNoteClipboard,
         selectionRef,
@@ -724,9 +749,167 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
         ],
     );
 
+    /**
+     * 控制器行右键菜单的九条命令。
+     *
+     * 【为什么都在这里】菜单只有一个派发入口（`runCommand`），lane 菜单的条目也是
+     * `MidiMenuEntry`。给它们单开一条派发路径，等于让"菜单能做、快捷键不能"这类
+     * 分叉重新长回来。
+     */
+    const runLaneCommand = React.useCallback(
+        (command: MidiEditCommand, payload?: string | number): boolean => {
+            const context = laneMenuRef.current;
+            if (!context) return true;
+            const base = baseNotes();
+            switch (command) {
+                case "laneSetVelocity": {
+                    const value = typeof payload === "number" ? payload : Number(payload);
+                    if (!Number.isFinite(value)) return true;
+                    const indices = context.barIndices;
+                    if (indices.length === 0) return true;
+                    const next = base.map((note, index) =>
+                        indices.includes(index)
+                            ? { ...note, velocity: Math.max(0, Math.min(127, Math.round(value))) }
+                            : note,
+                    );
+                    void commitNextNotes(next, [...indices]);
+                    return true;
+                }
+                case "laneMuteNotes": {
+                    const indices = context.barIndices;
+                    if (indices.length === 0) return true;
+                    const muted = !context.muted;
+                    const next = base.map((note, index) =>
+                        indices.includes(index) ? { ...note, muted } : note,
+                    );
+                    void commitNextNotes(next, [...indices]);
+                    return true;
+                }
+                case "laneSelectNotes": {
+                    if (context.barIndices.length === 0) return true;
+                    applySelectionIndices([...context.barIndices], true);
+                    return true;
+                }
+                case "laneDeleteNotes": {
+                    if (context.barIndices.length === 0) return true;
+                    void commitOps(
+                        [{ type: "remove_notes", indices: [...context.barIndices] }],
+                        new Set(),
+                    );
+                    return true;
+                }
+                case "laneSelectAllNotes": {
+                    applySelectionIndices(
+                        base.map((_note, index) => index),
+                        false,
+                    );
+                    return true;
+                }
+                case "laneInsertPoint": {
+                    if (laneReadonly) return true;
+                    const events = expressionEventsRef.current;
+                    const channel = expressionEditChannel;
+                    const next = applyStroke({
+                        events,
+                        source: expressionSource,
+                        channel,
+                        samples: [{ timeSec: context.timeSec, value: context.value }],
+                    });
+                    void commitOps(
+                        [{ type: "set_expression", expression: next.map(toBackendExpression) }],
+                        null,
+                    );
+                    return true;
+                }
+                case "laneDeletePoint": {
+                    if (laneReadonly || context.pointIndex < 0) return true;
+                    const events = expressionEventsRef.current;
+                    void commitOps(
+                        [
+                            {
+                                type: "set_expression",
+                                expression: removePoints({
+                                    events,
+                                    indices: [context.pointIndex],
+                                }).map(toBackendExpression),
+                            },
+                        ],
+                        null,
+                    );
+                    return true;
+                }
+                case "laneSnapPoint": {
+                    if (laneReadonly || context.pointIndex < 0) return true;
+                    const events = expressionEventsRef.current;
+                    const event = events[context.pointIndex];
+                    if (!event) return true;
+                    const snapped = snapExpressionTime({
+                        timeSec: event.timeSec,
+                        gridSec,
+                        snapEnabled,
+                        noSnap: false,
+                        lengthSec,
+                    });
+                    const next = movePoint({
+                        events,
+                        index: context.pointIndex,
+                        timeSec: snapped,
+                        value:
+                            event.kind.type === "pitch_bend" || event.kind.type === "control_change"
+                                ? event.kind.value
+                                : 0,
+                        lengthSec,
+                    });
+                    void commitOps(
+                        [{ type: "set_expression", expression: next.map(toBackendExpression) }],
+                        null,
+                    );
+                    return true;
+                }
+                case "laneClearController": {
+                    if (laneReadonly) return true;
+                    const events = expressionEventsRef.current;
+                    // 只删当前 lane 的源（同 kind + 同控制器号），别的控制器原样保留。
+                    const kept = events.filter((entry) => {
+                        if (expressionSource.kind === "pitch_bend") {
+                            return entry.kind.type !== "pitch_bend";
+                        }
+                        return !(
+                            entry.kind.type === "control_change" &&
+                            entry.kind.controller === expressionSource.controller
+                        );
+                    });
+                    void commitOps(
+                        [{ type: "set_expression", expression: kept.map(toBackendExpression) }],
+                        null,
+                    );
+                    return true;
+                }
+                default:
+                    return false;
+            }
+        },
+        [
+            applySelectionIndices,
+            baseNotes,
+            commitNextNotes,
+            commitOps,
+            expressionEditChannel,
+            expressionEventsRef,
+            expressionSource,
+            gridSec,
+            laneMenuRef,
+            laneReadonly,
+            lengthSec,
+            snapEnabled,
+        ],
+    );
+
     /** 命令入口（菜单 / 快捷键共用）。 */
     const runCommand = React.useCallback(
         (command: MidiEditCommand, payload?: string | number) => {
+            // 控制器行的命令先走自己的分支：它们读的是 `laneMenuRef` 的指针上下文。
+            if (runLaneCommand(command, payload)) return;
             switch (command) {
                 case "copy":
                     copySelected();
@@ -1028,6 +1211,7 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
             pasteFromSmf,
             patchMidiSettings,
             refreshTake,
+            runLaneCommand,
             selectedIndices,
             setLane,
             showGhosts,

@@ -37,6 +37,37 @@ export function expressionValueRange(source: MidiExpressionSource): {
     return source.kind === "pitch_bend" ? { min: -8192, max: 8191 } : { min: 0, max: 127 };
 }
 
+/**
+ * 把控制器事件的时间吸到网格上。
+ *
+ * 【为什么吸附必须发生在**编辑**这一层】只在绘制时吸附等于"看起来对格、写进去不对格"：
+ * 用户下次打开时点又跑到格子之间。DAW 的通行语义是"落点即网格"。
+ *
+ * 【为什么不用写死的 Shift】免吸附是用户配置的修饰键（`modifier.noteNoSnap`），
+ * 由调用方判定后作为 `noSnap` 传进来。写死 Shift 会让改绑之后的用户以为吸附坏了。
+ *
+ * @param args.timeSec 原始时间（源域秒）。
+ * @param args.gridSec 网格间隔；非法或过小时不吸附。
+ * @param args.snapEnabled 吸附总开关。
+ * @param args.noSnap 用户此刻按住"免吸附"。
+ * @param args.lengthSec 上界（片段长度）；结果被夹在 `[0, lengthSec]`。
+ */
+export function snapExpressionTime(args: {
+    readonly timeSec: number;
+    readonly gridSec: number;
+    readonly snapEnabled: boolean;
+    readonly noSnap: boolean;
+    readonly lengthSec: number;
+}): number {
+    const length = Number.isFinite(args.lengthSec) ? Math.max(0, args.lengthSec) : 0;
+    const raw = Number.isFinite(args.timeSec) ? args.timeSec : 0;
+    const clamped = Math.max(0, Math.min(length, raw));
+    if (!args.snapEnabled || args.noSnap) return clamped;
+    if (!(args.gridSec > 1e-9)) return clamped;
+    const snapped = Math.round(clamped / args.gridSec) * args.gridSec;
+    return Math.max(0, Math.min(length, snapped));
+}
+
 /** 事件是否属于这个源（不看通道）。 */
 function matchesSource(kind: MidiExpressionKind, source: MidiExpressionSource): boolean {
     if (source.kind === "pitch_bend") return kind.type === "pitch_bend";
