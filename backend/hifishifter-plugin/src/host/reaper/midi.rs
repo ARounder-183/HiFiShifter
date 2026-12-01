@@ -69,7 +69,10 @@ pub(crate) struct MidiTakeSnapshot {
 ///
 /// 【为什么单独成函数】它是"两个哈希空间"这条契约的唯一实现处，因此可以脱离
 /// 宿主 API 单测；`read_midi_take` 只剩"调 API、拼参数"。
-fn build_midi_snapshot(mut data: MidiTakeData, host_token: Option<String>) -> Arc<MidiTakeSnapshot> {
+fn build_midi_snapshot(
+    mut data: MidiTakeData,
+    host_token: Option<String>,
+) -> Arc<MidiTakeSnapshot> {
     data.normalize();
     data.refresh_hash();
     Arc::new(MidiTakeSnapshot { host_token, data })

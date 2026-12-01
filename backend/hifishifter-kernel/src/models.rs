@@ -166,6 +166,8 @@ impl TimelineClipTake {
             },
             midi_preview_enabled: take.midi_take.as_ref().map(|data| data.preview.enabled),
             midi_preview_gain_db: take.midi_take.as_ref().map(|data| data.preview.gain_db),
+            // 空串 = "还没有哈希"（工程文件不落盘缓存键），映射成 None 让前端走兜底判据。
+            // 见 state/payload.rs 同一字段的说明。
             midi_take_content_hash: take
                 .midi_take
                 .as_ref()

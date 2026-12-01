@@ -341,7 +341,12 @@ mod tests {
                 "x".into(),
             ));
         assert_eq!(
-            state.midi_take_snapshot(&clip, None).unwrap().data.notes.len(),
+            state
+                .midi_take_snapshot(&clip, None)
+                .unwrap()
+                .data
+                .notes
+                .len(),
             2
         );
 

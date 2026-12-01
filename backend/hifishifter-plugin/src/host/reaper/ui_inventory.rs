@@ -115,7 +115,9 @@ impl UiItem {
 impl UiTake {
     /// 规范内容哈希（blake3）—— "内容变了吗"的**主**判据。
     fn midi_content(&self) -> Option<&str> {
-        self.midi.as_ref().map(|snapshot| snapshot.data.content_hash.as_str())
+        self.midi
+            .as_ref()
+            .map(|snapshot| snapshot.data.content_hash.as_str())
     }
 
     /// 宿主变更令牌 —— **辅**判据。
@@ -124,7 +126,9 @@ impl UiTake {
     /// 速度映射…）。宿主里改一条 text/sysex 事件，规范哈希不变而宿主令牌会变 ——
     /// 那一类变更同样要放行发布，否则插件会一直拿着旧清单。
     fn midi_token(&self) -> Option<&str> {
-        self.midi.as_ref().and_then(|snapshot| snapshot.host_token.as_deref())
+        self.midi
+            .as_ref()
+            .and_then(|snapshot| snapshot.host_token.as_deref())
     }
 
     fn content_matches(&self, other: &Self) -> bool {
@@ -502,7 +506,9 @@ impl NativeHost {
                 let (midi, midi_degraded) = match self.read_midi_take(take, &geometry, authorized) {
                     Ok(snapshot) => (snapshot, None),
                     Err(reason) => {
-                        crate::log_line(&format!("[host] take MIDI degraded in UI inventory: {reason}"));
+                        crate::log_line(&format!(
+                            "[host] take MIDI degraded in UI inventory: {reason}"
+                        ));
                         (None, Some(format!("midi: {reason}")))
                     }
                 };

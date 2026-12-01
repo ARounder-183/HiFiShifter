@@ -70,6 +70,14 @@ impl TimelineState {
                 midi_take_note_data: c.midi_take.as_ref().map(|data| data.notes.clone()),
                 midi_preview_enabled: c.midi_take.as_ref().map(|data| data.preview.enabled),
                 midi_preview_gain_db: c.midi_take.as_ref().map(|data| data.preview.gain_db),
+                // 【为什么还留着 `filter`】工程文件里没有这个哈希（它是运行时缓存键，不落盘），
+                // 于是"刚打开工程、还没编辑过"这一态下 `content_hash` 是空串。空串在这里
+                // 唯一正确的含义就是"**暂时没有**哈希"，映射成 `None` 让前端退回"音符数 + 角色"
+                // 的兜底判据；写成 `Some("")` 只会让前端多打一条"哈希缺失"的告警。
+                //
+                // 缺陷不是它藏起来的：插件侧真正的病根是**清单轮次之后哈希仍是空的**
+                // （`workspace` 的 take 投影过了一次 JSON 往返却没重算），那一处已经补上
+                // `refresh_hash()`。此后凡是"宿主读回来的"与"写进去的"内容都带规范哈希。
                 midi_take_content_hash: c
                     .midi_take
                     .as_ref()
@@ -183,6 +191,14 @@ impl TimelineState {
                 midi_take_note_data: None, // skip — 由内容哈希按需加载,
                 midi_preview_enabled: c.midi_take.as_ref().map(|data| data.preview.enabled),
                 midi_preview_gain_db: c.midi_take.as_ref().map(|data| data.preview.gain_db),
+                // 【为什么还留着 `filter`】工程文件里没有这个哈希（它是运行时缓存键，不落盘），
+                // 于是"刚打开工程、还没编辑过"这一态下 `content_hash` 是空串。空串在这里
+                // 唯一正确的含义就是"**暂时没有**哈希"，映射成 `None` 让前端退回"音符数 + 角色"
+                // 的兜底判据；写成 `Some("")` 只会让前端多打一条"哈希缺失"的告警。
+                //
+                // 缺陷不是它藏起来的：插件侧真正的病根是**清单轮次之后哈希仍是空的**
+                // （`workspace` 的 take 投影过了一次 JSON 往返却没重算），那一处已经补上
+                // `refresh_hash()`。此后凡是"宿主读回来的"与"写进去的"内容都带规范哈希。
                 midi_take_content_hash: c
                     .midi_take
                     .as_ref()
