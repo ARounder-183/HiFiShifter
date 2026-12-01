@@ -12,8 +12,25 @@
  * # 槽位（从左到右）
  *
  * ```text
- * [|◀] [▶/⏸] [■] │ [网格 1/16 ▾] [磁铁吸附] [控制器行] │ 8 音符 · 已选 3 │ [🔊] [▥]
+ * [|◀] [▶/⏸] [■] │ [源 ▾] │ [网格 1/16 ▾] [磁铁吸附] [控制器行] │ …瞬时状态片… [🔊] [▥]
  * ```
+ *
+ * # 没有读数
+ *
+ * 「8 音符 · 已选 3」曾经常驻在右簇。它回答的两个问题在画布上都直接看得见（音符就在
+ * 那里；选中的音符有选中态），而 DAW 的 MIDI 编辑器不设这条读数 —— 选中数只在
+ * 「选择」菜单里出现（本项目已有 `midi_inspector_selected`）。它还带来一条真实成本：
+ * 为了让位，工具条长出了一整套槽位 / 让位层级机制，而那套机制的唯一消费者就是它。
+ * 删除之后右簇只剩**瞬时**状态（载入 / 保存 / 只读 / 角色 / 错误），它们不是读数，
+ * 是"这件事正在发生 / 出错了"（与 `AppStatusProgressChips` 同一条纪律）。
+ *
+ * # 交互协议（与同一排的 `MidiSnapMenu` / `PitchBridgeMenu` / `AutoScrollButton` 同一条）
+ *
+ * **左键 = 立刻做那件事；右键 = 在这枚按钮下方展开它的完整设置。**
+ * `menuCaret` 只在"确实有右键菜单"时出现，左键**绝不**打开菜单 —— 除非这个控件
+ * 本身就是选择器（"源"与"网格"是下拉，它们没有"那件事"可做）。
+ *
+ * 判据只有一条：左键做的那件事，能不能用一句话说清、且不需要用户在弹出层里再选一次。
  *
  * # 没有“工具”
  *
@@ -41,17 +58,14 @@ import {
     TrackPreviousIcon,
 } from "@radix-ui/react-icons";
 
-import { AppIconButton, AppSelect, AppStatusChip, SlotText } from "../../../ui";
+import { AppIconButton, AppSelect, AppStatusChip } from "../../../ui";
 import { AppAnchoredMenu, type AppMenuItemSpec } from "../../../ui/Menu";
 import { AppToolbarSeparator } from "../../../ui/Toolbar";
 import { useDevicePixelRatio } from "../../../hooks/useDevicePixelRatio";
 import { wholeDevicePxLength } from "../../../utils/devicePixelLine";
 import { EDITOR_TOOLBAR_CLASS } from "../shared/editorToolbar";
 import { TransportIconButton } from "../transport/TransportIconButton";
-import { ToolbarSlot } from "../pianoRoll/panel/toolbarParts";
-import { useToolbarOverflowTier } from "../pianoRoll/useToolbarOverflowTier";
 import { MIDI_GRID_SIZE_CHOICES } from "../../../features/midiEditor/settings";
-import { MIDI_TOOLBAR_MAX_TIER, MIDI_TOOLBAR_SLOTS } from "./midiToolbarSlots";
 import { buildMidiLaneMenu } from "./midiLaneMenu";
 import { MidiSnapMenu } from "./MidiSnapMenu";
 import { MidiSourceMenu } from "./MidiSourceMenu";
@@ -66,8 +80,6 @@ export function MidiEditorToolbar({
     /** 无绑定 / 音频片段时工具条上的“新建 MIDI 片段”入口。 */
     onCreateClip?: () => void;
 }) {
-    const rowRef = React.useRef<HTMLDivElement | null>(null);
-    const tier = useToolbarOverflowTier(rowRef, MIDI_TOOLBAR_MAX_TIER);
     const { t, tVars } = model;
     const dpr = useDevicePixelRatio();
 
@@ -82,6 +94,12 @@ export function MidiEditorToolbar({
     const preview = model.preview;
     const mask = preview?.channels ?? 0xffff;
 
+    /*
+     * 通道矩阵：**右键**菜单。
+     *
+     * 逐位切换用函数式 patch（见下方 `onSelect` 的说明）；「全选 / 全不选」是两条命令，
+     * 与 16 个通道位分开一条分隔线 —— 它们改的是整组，不是某一位。
+     */
     const channelItems: AppMenuItemSpec[] = [
         {
             key: "all",
@@ -116,22 +134,25 @@ export function MidiEditorToolbar({
         }),
     ];
 
-    const readout =
-        model.selectedCount > 0
-            ? tVars("midi_selection_summary", {
-                  selected: model.selectedCount,
-                  total: model.noteCount,
-              })
-            : tVars("midi_note_count", { n: model.noteCount });
-
-    const laneTooltip =
-        t("midi_lane_menu") +
-        "：" +
-        (model.lane === "velocity"
+    /*
+     * 控制器行按钮的 tooltip：**功能名：当前 lane**。
+     *
+     * 【为什么隐藏时仍写当前 lane】用户需要知道"再点一下会回来的是什么"。状态由
+     * `aria-pressed` 与高亮表达，另加一个状态词 —— 与项目其余按钮"功能名：模式名"
+     * 同一条格式（不写"开 / 关"，那会让同一句话在两种状态间跳变）。
+     */
+    const laneLabel =
+        model.lane === "velocity"
             ? t("midi_velocity_lane")
-            : model.lane === "expression"
-              ? t("midi_expression_lane")
-              : t("midi_lane_none"));
+            : model.expressionKind === "pitch_bend"
+              ? t("midi_expression_pitch_bend")
+              : "CC " + String(model.expressionController);
+    // 整句模板（不拼接）：项目 i18n 的规矩是"拼接交给 tVars 模板" —— 中英日的
+    // 分隔符不同，拼出来的句子总有一种语言读着别扭。
+    const laneTooltip = tVars(
+        model.laneVisible ? "midi_lane_tooltip" : "midi_lane_tooltip_hidden",
+        { lane: laneLabel },
+    );
 
     const laneMenuItems = buildMidiLaneMenu(
         {
@@ -156,8 +177,6 @@ export function MidiEditorToolbar({
             align="center"
             justify="between"
             className={EDITOR_TOOLBAR_CLASS}
-            ref={rowRef}
-            data-toolbar-tier={tier}
             style={
                 {
                     // 分隔线的宽度取整数个物理像素：1 CSS px 在 dpr=1.25 下是 1.25
@@ -171,8 +190,7 @@ export function MidiEditorToolbar({
                  * 传输组：它是“这个面板能发声”的第一眼证据，因此放在最左。
                  *
                  * 【为什么整组 flex 0 0 auto】flex 子项默认可以收缩。按钮一收缩，
-                 * 行的 scrollWidth 就永远等于 clientWidth —— 让位判据永远看不到
-                 * “放不下”，窄面板上按钮被压扁、互相重叠。
+                 * 行的 scrollWidth 就永远等于 clientWidth，窄面板上按钮被压扁、互相重叠。
                  */}
                 <Flex align="center" gap="1" style={{ flex: "0 0 auto" }}>
                     <TransportIconButton
@@ -215,7 +233,7 @@ export function MidiEditorToolbar({
                         options={MIDI_GRID_SIZE_CHOICES.map((value) => ({ value, label: value }))}
                         ariaLabel={t("midi_toolbar_grid")}
                         // 【必须显式关掉】默认 fullWidth = true（触发器 w-full）会让它
-                        // 抢满整行，把右簇压扁、把槽位挤出可视区。
+                        // 抢满整行，把右簇压扁、把按钮挤出可视区。
                         fullWidth={false}
                         density="compact"
                         minWidth={64}
@@ -232,24 +250,39 @@ export function MidiEditorToolbar({
                     onSelectGrid={(next) => model.runCommand("setMidiSnapGrid", next)}
                 />
 
-                <AppIconButton
-                    ref={laneAnchorRef}
-                    className="shrink-0"
-                    icon={<SliderIcon />}
-                    tooltip={laneTooltip}
-                    active={model.lane !== "none"}
-                    emphasis="accent"
-                    menuCaret
-                    tabIndex={-1}
-                    data-toolbar-control="midiLane"
-                    onClick={() => setLaneOpen((value) => !value)}
-                />
+                {/*
+                 * 控制器行：**左键 = 显隐，右键 = 选哪条**。
+                 *
+                 * 【为什么左键不是打开菜单】"显隐"是二元、独立、高频的动作，能用一句话
+                 * 说清（"把这一行收起来 / 展开"），而且不需要用户在弹出层里再选一次 ——
+                 * 按判据它就该由左键直接做。选哪条 lane 是多元、互斥、低频，进右键菜单。
+                 *
+                 * 关掉再打开会回到用户上次看的那一条（`lane` 与 `laneVisible` 是两个
+                 * 正交字段，见 features/midiEditor/settings.ts）。
+                 */}
+                <Box data-hs-context-menu style={{ flex: "0 0 auto" }}>
+                    <AppIconButton
+                        ref={laneAnchorRef}
+                        className="shrink-0"
+                        icon={<SliderIcon />}
+                        tooltip={laneTooltip}
+                        active={model.laneVisible}
+                        emphasis="accent"
+                        menuCaret
+                        tabIndex={-1}
+                        data-toolbar-control="midiLane"
+                        aria-pressed={model.laneVisible}
+                        onClick={() => model.setLaneVisible(!model.laneVisible)}
+                        onContextMenu={(event) => {
+                            event.preventDefault();
+                            setLaneOpen(true);
+                        }}
+                    />
+                </Box>
             </Flex>
 
             <Flex align="center" gap="1" style={{ flex: "0 0 auto" }}>
-                <ToolbarSlot tier={tier} hideAt={MIDI_TOOLBAR_SLOTS.readout.hideAt ?? undefined}>
-                    <SlotText text={readout} className="text-qt-text-muted" />
-                </ToolbarSlot>
+                {/* 瞬时状态片：载入 / 保存 / 角色 / 只读 / 空态 / 错误。**没有读数。** */}
                 {model.phase === "opening" && model.snapshot == null ? (
                     <AppStatusChip tone="neutral">{t("midi_loading")}</AppStatusChip>
                 ) : null}
@@ -301,34 +334,62 @@ export function MidiEditorToolbar({
                         {model.error || model.notice}
                     </AppStatusChip>
                 ) : null}
-                <AppIconButton
-                    className="shrink-0"
-                    icon={preview?.enabled === false ? <SpeakerOffIcon /> : <SpeakerLoudIcon />}
-                    tooltip={
-                        preview?.enabled === false ? t("midi_preview_off") : t("midi_preview_on")
-                    }
-                    active={preview?.enabled !== false}
-                    emphasis="accent"
-                    menuCaret
-                    tabIndex={-1}
-                    data-toolbar-control="midiPreview"
-                    onClick={() => model.patchPreview((current) => ({ enabled: !current.enabled }))}
-                    onContextMenu={(event) => {
-                        event.preventDefault();
-                        model.runCommand("previewSettings");
-                    }}
-                />
-                <AppIconButton
-                    ref={channelAnchorRef}
-                    className="shrink-0"
-                    icon={<MixerVerticalIcon />}
-                    tooltip={t("midi_channel_filter")}
-                    active={mask !== 0xffff}
-                    emphasis="accent"
-                    tabIndex={-1}
-                    data-toolbar-control="midiChannelFilter"
-                    onClick={() => setChannelOpen((value) => !value)}
-                />
+                {/*
+                 * 试听：**左键开关、右键设置**。
+                 *
+                 * 【为什么右键不是 `runCommand("previewSettings")`】那条路会绕过按钮锚点，
+                 * 对话框居中弹出而不是贴着按钮 —— 与 `MidiSnapMenu` 的弹出面不一致。
+                 * 直接写 dialogs 状态，`MidiPreviewSettingsDialog` 由面板渲染在同一处。
+                 */}
+                <Box data-hs-context-menu style={{ flex: "0 0 auto" }}>
+                    <AppIconButton
+                        className="shrink-0"
+                        icon={preview?.enabled === false ? <SpeakerOffIcon /> : <SpeakerLoudIcon />}
+                        tooltip={
+                            preview?.enabled === false
+                                ? t("midi_preview_off")
+                                : t("midi_preview_on")
+                        }
+                        active={preview?.enabled !== false}
+                        emphasis="accent"
+                        menuCaret
+                        tabIndex={-1}
+                        data-toolbar-control="midiPreview"
+                        aria-pressed={preview?.enabled !== false}
+                        onClick={() =>
+                            model.patchPreview((current) => ({ enabled: !current.enabled }))
+                        }
+                        onContextMenu={(event) => {
+                            event.preventDefault();
+                            model.setDialogs((previous) => ({ ...previous, preview: true }));
+                        }}
+                    />
+                </Box>
+                {/*
+                 * 通道过滤：**左键 = 全部 ↔ 上次的掩码，右键 = 16 位矩阵**。
+                 *
+                 * 与控制器行同一类缺陷（左键被菜单占用）：通道过滤最高频的动作是
+                 * "全开 / 回到我上次那组"，藏在两层菜单后面等于每次点四次。
+                 */}
+                <Box data-hs-context-menu style={{ flex: "0 0 auto" }}>
+                    <AppIconButton
+                        ref={channelAnchorRef}
+                        className="shrink-0"
+                        icon={<MixerVerticalIcon />}
+                        tooltip={t("midi_channel_filter")}
+                        active={mask !== 0xffff}
+                        emphasis="accent"
+                        menuCaret
+                        tabIndex={-1}
+                        data-toolbar-control="midiChannelFilter"
+                        aria-pressed={mask !== 0xffff}
+                        onClick={() => model.toggleChannelFilter()}
+                        onContextMenu={(event) => {
+                            event.preventDefault();
+                            setChannelOpen(true);
+                        }}
+                    />
+                </Box>
             </Flex>
 
             <AppAnchoredMenu

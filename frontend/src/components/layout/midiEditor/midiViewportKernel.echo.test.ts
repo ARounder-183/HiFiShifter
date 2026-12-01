@@ -32,7 +32,7 @@ describe("MidiViewportKernel 回声判据", () => {
             notified += 1;
         });
 
-        kernel.setScroll(120, 0);
+        kernel.commit({ scrollLeftPx: 120, scrollTopPx: 0, reason: "scroll" });
         const base = notified;
         // 浏览器把写进去的值原样报回来（量化误差 0.5px 以内）。
         scroller.scrollLeft = 120;
@@ -47,7 +47,7 @@ describe("MidiViewportKernel 回声判据", () => {
         const scroller = fakeScroller();
         kernel.attach({ scroller, spacer: null });
         kernel.setSize(400, 300);
-        kernel.setScroll(120, 0);
+        kernel.commit({ scrollLeftPx: 120, scrollTopPx: 0, reason: "scroll" });
 
         scroller.scrollLeft = 180;
         kernel.onNativeScroll();

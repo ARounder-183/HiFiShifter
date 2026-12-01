@@ -4,14 +4,38 @@
  * 1. 建一个 `MidiViewportKernel`（唯一真值，见该模块头注）；
  * 2. 把**滚动容器**的尺寸量给它（`ResizeObserver`）；
  * 3. 把内核的 live 视口**量化**成 React 锚点，只用于刻度窗口化；
- * 4. 把滚轮语义（六表面矩阵）翻译成内核操作。
+ * 4. 把滚轮语义（六表面矩阵）翻译成视口写入。
  *
- * 绘制、命中、标尺、播放头一律读 `kernel.read()` / `readViewport()`，**不读** React
- * 的量化锚点。旧实现把量化值当绘制偏移传给网格，于是缩放时网格先画在旧偏移上、
- * 再被命令式重绘纠偏 —— 那正是"缩放时网格/标尺跳一下"的根因。
+ * # 缩放为什么必须是一次**事务**（这是本模块最要紧的一段）
+ *
+ * 刻度几何（`ticks.contentPx = sec × pxPerSec`、`contentWidth`、`pxPerBeat`）是 React
+ * 算出来的，而绘制偏移来自内核（同步、命令式）。旧实现在滚轮事件里**直接改内核**，
+ * 再让 React 去追：于是必然存在一个"内核已新、刻度还旧"的窗口。而面板模型有三千行、
+ * 底下挂着上百条 SVG path 与三块 canvas，这次更新必然越过一帧预算、被 React 让出 ——
+ * 浏览器就把"新偏移 + 旧几何"画了出来（用户报告的"缩放时网格/标尺先跳到错误偏移"）。
+ *
+ * 参数编辑器早就有正确的时序（`usePianoRollViewport.queueHorizontalZoom`），本模块与它
+ * **逐字同构**：
+ *
+ * ```text
+ * 事件 → 只记意图（pending）            ← 不碰任何真值
+ *      → rAF 合并成一次
+ *      → flushSync(setViewState)        ← 一次不可中断的 React 提交
+ *      → useLayoutEffect → kernel.commit(target)   ← 同任务内落进内核并重绘
+ * ```
+ *
+ * 【为什么 layout effect 放在这里】React 的 layout effect 自下而上执行：子组件
+ * （网格、标尺、琴键、lane）的 effect 先跑，本 hook 所在的父组件最后跑。于是
+ * `kernel.commit` 是这一帧的**最后一次**绘制，它覆盖掉子组件用旧偏移画的那一次。
+ * 两次绘制都在同一帧、都在 paint 之前，用户只看得到最后一次。
+ *
+ * 【为什么纯滚动不走事务】刻度的 `contentPx` 是 `sec × pxPerSec` —— 与滚动无关。
+ * 滚动只改窗口化范围，而窗口化本来就是量化锚点的职责，所以滚动仍然是"内核直写 +
+ * 每帧重绘"（与参数编辑器的 `onScrollLeftCommit` 同一条）。
  */
 
 import React from "react";
+import { flushSync } from "react-dom";
 
 import { resolveAutoScrollTarget, type AutoScrollMode } from "../../../utils/autoFollowScroll";
 import {
@@ -31,7 +55,21 @@ import { createTickAxis } from "../timeline/runtime/tickAxis";
 import type { GridSize } from "../../../features/session/sessionTypes";
 import type { TempoMap } from "../../../utils/tempoMap";
 import type { MidiEditorSessionViewport } from "./midiEditorSessionCache";
-import { contentWidthFor, scrollTopForCenterPitch, type MidiViewport } from "./midiViewport";
+import {
+    applyCommitToView,
+    clampRowHeightPx,
+    clampScrollTopPx,
+    contentWidthFor,
+    mergeCommit,
+    planFitRange,
+    planScrollBy,
+    planScrollTo,
+    planZoom,
+    planZoomVertical,
+    scrollTopForCenterPitch,
+    type MidiViewport,
+    type MidiViewportCommit,
+} from "./midiViewport";
 import {
     createMidiViewportKernel,
     quantizeMidiAnchor,
@@ -67,10 +105,27 @@ export interface MidiViewportStateArgs {
     readonly restoreKey?: string;
 }
 
+/**
+ * React 侧的视口状态。
+ *
+ * 四个字段各有唯一写者：前两个由**事务**写（一次不可中断的提交），后两个由内核的
+ * 量化通知写。**没有任何字段被两处写过** —— 这是 I1 在类型上可读的那一半。
+ */
+interface MidiViewportReactState {
+    /** 精确值（事务写）。 */
+    readonly pxPerSec: number;
+    /** 精确值（事务写）。 */
+    readonly rowHeightPx: number;
+    /** 量化到 256px，**只**服务刻度窗口化。 */
+    readonly scrollLeftAnchorPx: number;
+    /** 量化到 64px，只服务纵向窗口化。 */
+    readonly scrollTopAnchorPx: number;
+}
+
 export interface MidiEditorViewportApi {
     /** 视口内核（唯一真值；滚动条、网格总线、帧日志都读它）。 */
     readonly kernel: MidiViewportKernel;
-    /** React 侧的量化视口：**只用于刻度窗口化**。 */
+    /** React 侧的视口：`pxPerSec` / `rowHeightPx` 是精确值，滚动位置是量化锚点。 */
     readonly viewport: MidiViewport;
     readonly canvasWidthPx: number;
     readonly canvasHeightPx: number;
@@ -89,37 +144,39 @@ export interface MidiEditorViewportApi {
     readonly hScrollbarTrackRef: React.RefObject<HTMLDivElement | null>;
     readonly vScrollbarTrackRef: React.RefObject<HTMLDivElement | null>;
     /** 读取**精确**视口（绘制、命中、读数都用它）。 */
-    readViewport: () => MidiLiveViewport;
+    readonly readViewport: () => MidiLiveViewport;
     /** 读取精确滚动位置（标尺的 `scrollLeftLive`）。 */
-    readScrollLeft: () => number;
+    readonly readScrollLeft: () => number;
     /** 订阅"视口变了"（滚动 / 缩放 / 尺寸变化）。 */
-    subscribe: (listener: () => void) => () => void;
+    readonly subscribe: (listener: () => void) => () => void;
     /** 画布上报自己的 CSS 尺寸（与滚动容器同尺寸，正常路径由 ResizeObserver 量）。 */
-    reportCanvasSize: (widthPx: number, heightPx: number) => void;
-    onScroll: () => void;
-    handleSurfaceWheel: (
+    readonly reportCanvasSize: (widthPx: number, heightPx: number) => void;
+    readonly onScroll: () => void;
+    readonly handleSurfaceWheel: (
         surface: MidiWheelSurface,
         event: WheelEvent,
         scrollbarZone?: "horizontal" | "vertical" | null,
     ) => void;
-    handleRulerWheel: (event: WheelEvent) => void;
-    handleRollWheel: (event: WheelEvent) => void;
-    handleScrollbarWheel: (zone: "horizontal" | "vertical", event: WheelEvent) => void;
-    zoomBy: (factor: number, anchorClientX?: number | null) => void;
-    zoomVerticalBy: (factor: number, anchorClientY?: number | null) => void;
-    zoomToRange: (startSec: number, endSec: number) => void;
-    zoomToPitchRange: (lowPitch: number, highPitch: number) => void;
-    scrollToSec: (sec: number) => void;
-    autoScrollTo: (sec: number, mode: AutoScrollMode) => void;
-    centerOnPitch: (pitch: number) => void;
-    scrollBy: (deltaLeftPx: number, deltaTopPx: number) => void;
-    scrollToPx: (leftPx: number, topPx: number) => void;
-    captureViewport: () => MidiEditorSessionViewport;
-    applyViewport: (state: MidiEditorSessionViewport) => void;
+    readonly handleRulerWheel: (event: WheelEvent) => void;
+    readonly handleRollWheel: (event: WheelEvent) => void;
+    readonly handleScrollbarWheel: (zone: "horizontal" | "vertical", event: WheelEvent) => void;
+    /** 水平缩放（一次事务）。 */
+    readonly zoomBy: (factor: number, anchorClientX?: number | null) => void;
+    /** 纵向缩放（一次事务）。 */
+    readonly zoomVerticalBy: (factor: number, anchorClientY?: number | null) => void;
+    readonly zoomToRange: (startSec: number, endSec: number) => void;
+    readonly zoomToPitchRange: (lowPitch: number, highPitch: number) => void;
+    readonly scrollToSec: (sec: number) => void;
+    readonly autoScrollTo: (sec: number, mode: AutoScrollMode) => void;
+    readonly centerOnPitch: (pitch: number) => void;
+    readonly scrollBy: (deltaLeftPx: number, deltaTopPx: number) => void;
+    readonly scrollToPx: (leftPx: number, topPx: number) => void;
+    readonly captureViewport: () => MidiEditorSessionViewport;
+    readonly applyViewport: (state: MidiEditorSessionViewport) => void;
 }
 
 /**
- * 卷帘视口 hook（内核 + 量化锚点）。
+ * 卷帘视口 hook（内核 + 事务 + 量化锚点）。
  *
  * @param args 与内容宽度、刻度生成相关的会话值。
  */
@@ -157,12 +214,14 @@ export function useMidiViewportState(args: MidiViewportStateArgs): MidiEditorVie
     const hScrollbarTrackRef = React.useRef<HTMLDivElement | null>(null);
     const vScrollbarTrackRef = React.useRef<HTMLDivElement | null>(null);
 
-    const [anchor, setAnchor] = React.useState(() => {
+    const [viewState, setViewState] = React.useState<MidiViewportReactState>(() => {
         const frame = kernel.read();
+        const anchor = quantizeMidiAnchor(frame);
         return {
-            ...quantizeMidiAnchor(frame),
             pxPerSec: frame.pxPerSec,
             rowHeightPx: frame.rowHeightPx,
+            scrollLeftAnchorPx: anchor.scrollLeftAnchorPx,
+            scrollTopAnchorPx: anchor.scrollTopAnchorPx,
         };
     });
     const [size, setSize] = React.useState({ w: 0, h: 0 });
@@ -170,8 +229,102 @@ export function useMidiViewportState(args: MidiViewportStateArgs): MidiEditorVie
     const hZoomAccumulatorRef = React.useRef<WheelZoomAccumulator>(createWheelZoomAccumulator());
     const vZoomAccumulatorRef = React.useRef<WheelZoomAccumulator>(createWheelZoomAccumulator());
 
+    // ── 事务 ────────────────────────────────────────────────────────
+    /** 待落地的写入（同一帧多次只留合并后的一个）。 */
+    const pendingCommitRef = React.useRef<MidiViewportCommit | null>(null);
+    /** 合帧的 rAF 句柄。 */
+    const commitRafRef = React.useRef<number | null>(null);
+    /**
+     * 下一次 layout effect 是否属于本事务。
+     *
+     * 【为什么必须有它】layout effect 每次渲染后都会跑。若只看 `pendingCommitRef`，
+     * 一个**无关**的重渲染（滚动锚点跨过 256px、工具条状态片…）会把还没提交到 React
+     * 的缩放提前写进内核 —— 于是又出现"内核已新、刻度还旧"的混合帧。
+     * 只有事务自己发起的那一次渲染才允许落地。
+     */
+    const commitArmedRef = React.useRef(false);
+    /** 规划用的片段长度（规划函数是纯的，长度是显式入参）。 */
+    const lengthRef = React.useRef(lengthSec);
+    lengthRef.current = lengthSec;
+
+    /** 把"尚未落地的写入"套到内核当前帧上 —— 事务的规划基准。 */
+    const pendingView = React.useCallback(
+        () => applyCommitToView(kernel.read(), pendingCommitRef.current, lengthRef.current),
+        [kernel],
+    );
+
+    const queueCommit = React.useCallback(
+        (target: MidiViewportCommit) => {
+            pendingCommitRef.current = mergeCommit(pendingCommitRef.current, target);
+            if (commitRafRef.current != null) return;
+            commitRafRef.current = requestAnimationFrame(() => {
+                commitRafRef.current = null;
+                const pending = pendingCommitRef.current;
+                if (pending == null) return;
+                const frame = kernel.read();
+                const pxPerSec = pending.pxPerSec ?? frame.pxPerSec;
+                const rowHeightPx = pending.rowHeightPx ?? frame.rowHeightPx;
+                const anchor = quantizeMidiAnchor({
+                    ...frame,
+                    pxPerSec,
+                    rowHeightPx,
+                    scrollLeftPx: pending.scrollLeftPx,
+                    scrollTopPx: pending.scrollTopPx,
+                });
+                commitArmedRef.current = true;
+                // 【不可中断】这一次提交必须在同一个任务里完成：刻度几何、内容宽、
+                // 标尺刻度、lane 与琴键的可见范围全部按**新**缩放落地，然后由下面的
+                // layout effect 把同一个目标写进内核。中间让出一次，混合帧就回来了。
+                flushSync(() => {
+                    setViewState({
+                        pxPerSec,
+                        rowHeightPx,
+                        scrollLeftAnchorPx: anchor.scrollLeftAnchorPx,
+                        scrollTopAnchorPx: anchor.scrollTopAnchorPx,
+                    });
+                });
+                // 状态没有变化时 React 不会重渲染，layout effect 也就不会跑 —— 那就
+                // 当场落地，别把这次写入留在 ref 里等下一次无关渲染。
+                if (commitArmedRef.current) {
+                    commitArmedRef.current = false;
+                    pendingCommitRef.current = null;
+                    kernel.commit(pending);
+                }
+            });
+        },
+        [kernel],
+    );
+
     /*
-     * 锚点订阅：内核每帧都会通知，这里**只在量化值真的变了**才 setState。
+     * **事务的落地端**：React 已经提交完这一次的刻度几何，现在把同一个目标写进内核。
+     *
+     * 【为什么是 layout effect】它在 paint 之前、在子组件的 layout effect 之后执行。
+     * 子组件（网格 / 标尺 / 琴键 / lane）此刻画的是"旧偏移 + 新几何"，本 hook 紧接着
+     * 用新偏移重画一遍 —— 两次都在同一帧里，用户只看得到后者。
+     */
+    React.useLayoutEffect(() => {
+        if (!commitArmedRef.current) return;
+        commitArmedRef.current = false;
+        const pending = pendingCommitRef.current;
+        pendingCommitRef.current = null;
+        if (pending != null) kernel.commit(pending);
+    });
+
+    // 卸载时丢掉还没落地的写入与 rAF（否则回调会写进一个已卸载的内核）。
+    React.useEffect(
+        () => () => {
+            if (commitRafRef.current != null) {
+                cancelAnimationFrame(commitRafRef.current);
+                commitRafRef.current = null;
+            }
+            pendingCommitRef.current = null;
+            commitArmedRef.current = false;
+        },
+        [],
+    );
+
+    /*
+     * 锚点订阅：内核每帧都会通知，这里**只在值真的变了**才 setState。
      * 这是"滚动不重渲染整块面板"的全部机制 —— 一个 60fps 的 setState 会把工具条、
      * 菜单、对话框一起重新协调。
      */
@@ -179,16 +332,17 @@ export function useMidiViewportState(args: MidiViewportStateArgs): MidiEditorVie
         const sync = () => {
             const frame = kernel.read();
             const next = quantizeMidiAnchor(frame);
-            setAnchor((previous) =>
+            setViewState((previous) =>
                 previous.scrollLeftAnchorPx === next.scrollLeftAnchorPx &&
                 previous.scrollTopAnchorPx === next.scrollTopAnchorPx &&
                 previous.pxPerSec === frame.pxPerSec &&
                 previous.rowHeightPx === frame.rowHeightPx
                     ? previous
                     : {
-                          ...next,
                           pxPerSec: frame.pxPerSec,
                           rowHeightPx: frame.rowHeightPx,
+                          scrollLeftAnchorPx: next.scrollLeftAnchorPx,
+                          scrollTopAnchorPx: next.scrollTopAnchorPx,
                       },
             );
         };
@@ -265,46 +419,89 @@ export function useMidiViewportState(args: MidiViewportStateArgs): MidiEditorVie
         if (restoredKeyRef.current === key) return;
         if (size.w <= 1 || size.h <= 1) return;
         restoredKeyRef.current = key;
-        if (initialViewport) kernel.restore(initialViewport);
-    }, [initialViewport, kernel, restoreKey, size.h, size.w]);
+        if (initialViewport) {
+            // 走事务：会话恢复同样会改缩放，直接写内核就会先画一帧旧缩放。
+            queueCommit({
+                pxPerSec: initialViewport.pxPerSec,
+                rowHeightPx: initialViewport.rowHeightPx,
+                scrollLeftPx: initialViewport.scrollLeftPx,
+                scrollTopPx: initialViewport.scrollTopPx,
+                reason: "restore",
+            });
+        }
+    }, [initialViewport, queueCommit, restoreKey, size.h, size.w]);
 
+    // ── 缩放入口（全部走事务）───────────────────────────────────────
     const zoomBy = React.useCallback(
-        (factor: number, anchorClientX?: number | null) => kernel.zoomBy(factor, anchorClientX),
-        [kernel],
+        (factor: number, anchorClientX?: number | null) => {
+            if (!Number.isFinite(factor) || factor <= 0) return;
+            const frame = pendingView();
+            const rect = scrollerRef.current?.getBoundingClientRect();
+            const localX =
+                anchorClientX != null && rect
+                    ? anchorClientX - rect.left
+                    : frame.viewportWidthPx / 2;
+            const target = planZoom({ view: frame, lengthSec: lengthRef.current }, factor, localX);
+            if (target) queueCommit(target);
+        },
+        [pendingView, queueCommit],
     );
+
     const zoomVerticalBy = React.useCallback(
-        (factor: number, anchorClientY?: number | null) =>
-            kernel.zoomVerticalBy(factor, anchorClientY),
-        [kernel],
+        (factor: number, anchorClientY?: number | null) => {
+            if (!Number.isFinite(factor) || factor <= 0) return;
+            const frame = pendingView();
+            const rect = scrollerRef.current?.getBoundingClientRect();
+            const localY =
+                anchorClientY != null && rect
+                    ? anchorClientY - rect.top
+                    : frame.viewportHeightPx / 2;
+            const target = planZoomVertical(
+                { view: frame, lengthSec: lengthRef.current },
+                factor,
+                localY,
+            );
+            if (target) queueCommit(target);
+        },
+        [pendingView, queueCommit],
     );
 
     const zoomToRange = React.useCallback(
         (startSec: number, endSec: number) => {
-            const frame = kernel.read();
-            const span = Math.max(0.05, Math.abs(endSec - startSec));
-            const next = Math.max(1e-9, frame.viewportWidthPx / (span * 1.1));
-            kernel.zoomBy(next / frame.pxPerSec, null);
-            const after = kernel.read();
-            kernel.setScroll(
-                startSec * after.pxPerSec - after.viewportWidthPx * 0.05,
-                after.scrollTopPx,
+            const target = planFitRange(
+                { view: pendingView(), lengthSec: lengthRef.current },
+                startSec,
+                endSec,
             );
+            if (target) queueCommit(target);
         },
-        [kernel],
+        [pendingView, queueCommit],
     );
 
     const zoomToPitchRange = React.useCallback(
         (lowPitch: number, highPitch: number) => {
-            const frame = kernel.read();
+            const frame = pendingView();
             const span = Math.max(2, Math.abs(highPitch - lowPitch) + 2);
             const targetRow = Math.max(1e-9, frame.viewportHeightPx / span);
-            kernel.zoomVerticalBy(targetRow / frame.rowHeightPx, null);
-            const after = kernel.read();
-            kernel.setScroll(
-                after.scrollLeftPx,
-                scrollTopForCenterPitch(after, (lowPitch + highPitch) / 2),
-            );
+            // 行高与纵向位置**一次**写入：分两次会先画一帧"新行高 + 旧位置"。
+            const rowHeightPx = clampRowHeightPx(targetRow);
+            const view = { ...frame, rowHeightPx };
+            queueCommit({
+                rowHeightPx,
+                scrollLeftPx: frame.scrollLeftPx,
+                scrollTopPx: clampScrollTopPx(
+                    view,
+                    scrollTopForCenterPitch(view, (lowPitch + highPitch) / 2),
+                ),
+                reason: "zoom-vertical",
+            });
         },
+        [pendingView, queueCommit],
+    );
+
+    // ── 滚动入口（纯位置：直接写内核，不经过 React）──────────────────
+    const commitScroll = React.useCallback(
+        (target: MidiViewportCommit) => kernel.commit(target),
         [kernel],
     );
 
@@ -318,10 +515,16 @@ export function useMidiViewportState(args: MidiViewportStateArgs): MidiEditorVie
                 target < frame.scrollLeftPx ||
                 target > frame.scrollLeftPx + frame.viewportWidthPx - margin
             ) {
-                kernel.setScroll(target - margin, frame.scrollTopPx);
+                commitScroll(
+                    planScrollTo(
+                        { view: frame, lengthSec: lengthRef.current },
+                        target - margin,
+                        frame.scrollTopPx,
+                    ),
+                );
             }
         },
-        [kernel],
+        [commitScroll, kernel],
     );
 
     const autoScrollTo = React.useCallback(
@@ -336,17 +539,47 @@ export function useMidiViewportState(args: MidiViewportStateArgs): MidiEditorVie
                 contentWidth: frame.contentWidthPx,
             });
             if (next == null) return;
-            kernel.setScroll(next, frame.scrollTopPx);
+            commitScroll({
+                scrollLeftPx: next,
+                scrollTopPx: frame.scrollTopPx,
+                reason: "autoscroll",
+            });
         },
-        [kernel],
+        [commitScroll, kernel],
     );
 
     const centerOnPitch = React.useCallback(
         (pitch: number) => {
             const frame = kernel.read();
-            kernel.setScroll(frame.scrollLeftPx, scrollTopForCenterPitch(frame, pitch));
+            commitScroll({
+                scrollLeftPx: frame.scrollLeftPx,
+                scrollTopPx: scrollTopForCenterPitch(frame, pitch),
+                reason: "scroll",
+            });
         },
-        [kernel],
+        [commitScroll, kernel],
+    );
+
+    const scrollBy = React.useCallback(
+        (deltaLeftPx: number, deltaTopPx: number) => {
+            commitScroll(
+                planScrollBy(
+                    { view: kernel.read(), lengthSec: lengthRef.current },
+                    deltaLeftPx,
+                    deltaTopPx,
+                ),
+            );
+        },
+        [commitScroll, kernel],
+    );
+
+    const scrollToPx = React.useCallback(
+        (leftPx: number, topPx: number) => {
+            commitScroll(
+                planScrollTo({ view: kernel.read(), lengthSec: lengthRef.current }, leftPx, topPx),
+            );
+        },
+        [commitScroll, kernel],
     );
 
     const handleSurfaceWheel = React.useCallback(
@@ -386,22 +619,22 @@ export function useMidiViewportState(args: MidiViewportStateArgs): MidiEditorVie
                             ? WHEEL_VERTICAL_ZOOM_IN_FACTOR
                             : WHEEL_ZOOM_IN_FACTOR
                         : 1 / (vertical ? WHEEL_VERTICAL_ZOOM_IN_FACTOR : WHEEL_ZOOM_IN_FACTOR);
-                if (vertical) kernel.zoomVerticalBy(factor, event.clientY);
-                else kernel.zoomBy(factor, event.clientX);
+                if (vertical) zoomVerticalBy(factor, event.clientY);
+                else zoomBy(factor, event.clientX);
                 return;
             }
 
             if (intent === "free-scroll") {
-                kernel.scrollBy(dx, dy);
+                scrollBy(dx, dy);
                 return;
             }
             if (intent === "horizontal-scroll") {
-                kernel.scrollBy(midiWheelDelta(intent, { x: dx, y: dy }), 0);
+                scrollBy(midiWheelDelta(intent, { x: dx, y: dy }), 0);
                 return;
             }
-            kernel.scrollBy(0, midiWheelDelta("vertical-scroll", { x: dx, y: dy }));
+            scrollBy(0, midiWheelDelta("vertical-scroll", { x: dx, y: dy }));
         },
-        [kernel, wheelBindings],
+        [kernel, scrollBy, wheelBindings, zoomBy, zoomVerticalBy],
     );
 
     const handleRulerWheel = React.useCallback(
@@ -423,18 +656,26 @@ export function useMidiViewportState(args: MidiViewportStateArgs): MidiEditorVie
         [kernel],
     );
     const applyViewport = React.useCallback(
-        (state: MidiEditorSessionViewport) => kernel.restore(state),
-        [kernel],
+        (state: MidiEditorSessionViewport) => {
+            queueCommit({
+                pxPerSec: state.pxPerSec,
+                rowHeightPx: state.rowHeightPx,
+                scrollLeftPx: state.scrollLeftPx,
+                scrollTopPx: state.scrollTopPx,
+                reason: "restore",
+            });
+        },
+        [queueCommit],
     );
 
     const tickAxis = React.useMemo(
         () =>
             createTickAxis({
-                pxPerSec: anchor.pxPerSec,
-                scrollLeftPx: anchor.scrollLeftAnchorPx,
+                pxPerSec: viewState.pxPerSec,
+                scrollLeftPx: viewState.scrollLeftAnchorPx,
                 viewportWidthPx: Math.max(1, size.w),
             }),
-        [anchor.pxPerSec, anchor.scrollLeftAnchorPx, size.w],
+        [viewState.pxPerSec, viewState.scrollLeftAnchorPx, size.w],
     );
 
     const timelineTicks = React.useMemo(
@@ -467,15 +708,15 @@ export function useMidiViewportState(args: MidiViewportStateArgs): MidiEditorVie
 
     const viewport = React.useMemo<MidiViewport>(
         () => ({
-            pxPerSec: anchor.pxPerSec,
-            scrollLeftPx: anchor.scrollLeftAnchorPx,
-            scrollTopPx: anchor.scrollTopAnchorPx,
-            contentWidthPx: contentWidthFor(anchor.pxPerSec, lengthSec),
-            rowHeightPx: anchor.rowHeightPx,
+            pxPerSec: viewState.pxPerSec,
+            scrollLeftPx: viewState.scrollLeftAnchorPx,
+            scrollTopPx: viewState.scrollTopAnchorPx,
+            contentWidthPx: contentWidthFor(viewState.pxPerSec, lengthSec),
+            rowHeightPx: viewState.rowHeightPx,
             viewportWidthPx: Math.max(1, size.w),
             viewportHeightPx: Math.max(1, size.h),
         }),
-        [anchor, lengthSec, size.h, size.w],
+        [viewState, lengthSec, size.h, size.w],
     );
 
     return {
@@ -483,8 +724,8 @@ export function useMidiViewportState(args: MidiViewportStateArgs): MidiEditorVie
         viewport,
         canvasWidthPx: size.w,
         canvasHeightPx: size.h,
-        pxPerSec: anchor.pxPerSec,
-        rowHeightPx: anchor.rowHeightPx,
+        pxPerSec: viewState.pxPerSec,
+        rowHeightPx: viewState.rowHeightPx,
         timelineTicks,
         scrollerRef,
         spacerRef,
@@ -498,7 +739,7 @@ export function useMidiViewportState(args: MidiViewportStateArgs): MidiEditorVie
         readViewport,
         readScrollLeft,
         subscribe,
-        reportCanvasSize: (widthPx, heightPx) => kernel.setSize(widthPx, heightPx),
+        reportCanvasSize: (widthPx: number, heightPx: number) => kernel.setSize(widthPx, heightPx),
         onScroll: () => kernel.onNativeScroll(),
         handleSurfaceWheel,
         handleRulerWheel,
@@ -511,8 +752,8 @@ export function useMidiViewportState(args: MidiViewportStateArgs): MidiEditorVie
         scrollToSec,
         autoScrollTo,
         centerOnPitch,
-        scrollBy: (deltaLeftPx, deltaTopPx) => kernel.scrollBy(deltaLeftPx, deltaTopPx),
-        scrollToPx: (leftPx, topPx) => kernel.setScroll(leftPx, topPx),
+        scrollBy,
+        scrollToPx,
         captureViewport,
         applyViewport,
     };

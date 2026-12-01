@@ -10,6 +10,11 @@
  * # 为什么一次只有一条 lane
  *
  * 三条 lane 叠起来正是"吃掉半个面板"的来源之一。DAW 里也是单 lane 切换。
+ *
+ * # 显隐与类型是两件事
+ *
+ * 展开/收起由工具条按钮的左键负责（`MidiEditorSettings.laneVisible`），标签只管
+ * "当前是哪一条"与"换成哪一条"。因此标签里**没有**「隐藏」项 —— 那是按钮的事。
  */
 
 import React from "react";
@@ -29,6 +34,9 @@ export const MIDI_LANE_HEIGHT_PX = 72;
  * lane 左侧标签（按钮 + 锚定菜单）。
  *
  * 它同时是"当前在看哪条 lane"的指示器与"换源"的入口 —— 占 56px 宽、与琴键列对齐。
+ *
+ * 【左键与右键都打开同一个菜单】它**本身就是**一个下拉（带 chevron），没有"那件事"
+ * 可做；与同一排的其它控件不冲突 —— 那些是图标按钮，这个是下拉标签。
  */
 export function MidiLaneLabel({ model }: { model: MidiEditorModel }) {
     const anchorRef = React.useRef<HTMLButtonElement | null>(null);
@@ -72,27 +80,32 @@ export function MidiLaneLabel({ model }: { model: MidiEditorModel }) {
     return (
         <>
             {/*
-             * lane 标签走**项目按钮原语**（`AppButton intent="subtle"`）。
-             *
-             * 旧实现是裸 `<button>` + 自制字号/字距/hover：它既不吃主题的按钮度量，
-             * 也不吃禁用/焦点/密度规则 —— 并排时一眼就能看出"这块不是按钮"。
-             */}
-            {/*
              * lane 标签走**项目文字按钮原语**（`PanelToolbarTextButton`）。
              *
              * 旧实现是裸 `<button>` + 自制字号/字距/hover：它既不吃主题的按钮度量，
              * 也不吃禁用/焦点/密度规则 —— 并排时一眼就能看出"这块不是按钮"。
              */}
-            <PanelToolbarTextButton
-                buttonRef={anchorRef}
-                label={label}
-                tooltip={tooltip}
-                active={open}
-                icon={readonly ? <LockClosedIcon width={10} height={10} aria-hidden /> : null}
-                trailing={<ChevronDownIcon width={10} height={10} aria-hidden />}
-                className="h-full w-full px-1 text-qt-micro"
-                onClick={() => setOpen((value) => !value)}
-            />
+            {/* 右键菜单的锚点外壳：项目约定 `data-hs-context-menu`（无值）标记
+                "这枚控件有右键菜单"，与工具条上的三个按钮同一条。 */}
+            <span
+                style={{ display: "contents" }}
+                data-hs-context-menu
+                onContextMenu={(event) => {
+                    event.preventDefault();
+                    setOpen(true);
+                }}
+            >
+                <PanelToolbarTextButton
+                    buttonRef={anchorRef}
+                    label={label}
+                    tooltip={tooltip}
+                    active={open}
+                    icon={readonly ? <LockClosedIcon width={10} height={10} aria-hidden /> : null}
+                    trailing={<ChevronDownIcon width={10} height={10} aria-hidden />}
+                    className="h-full w-full px-1 text-qt-micro"
+                    onClick={() => setOpen((value) => !value)}
+                />
+            </span>
             <AppAnchoredMenu
                 open={open}
                 anchorRef={anchorRef}
@@ -107,7 +120,6 @@ export function MidiLaneLabel({ model }: { model: MidiEditorModel }) {
 
 /** lane 绘图区（右侧）。 */
 export function MidiEditorLane({ model }: { model: MidiEditorModel }) {
-    if (model.lane === "none") return null;
     return (
         <div className="relative h-full w-full overflow-hidden">
             {model.lane === "velocity" ? (
@@ -119,6 +131,7 @@ export function MidiEditorLane({ model }: { model: MidiEditorModel }) {
                     subscribePaint={model.subscribePaint}
                     onPointerDown={model.onVelocityPointerDown}
                     onPointerMove={model.onVelocityPointerMove}
+                    onPointerLeave={model.onVelocityPointerLeave}
                 />
             ) : (
                 <MidiExpressionLane
@@ -132,6 +145,8 @@ export function MidiEditorLane({ model }: { model: MidiEditorModel }) {
                     colors={model.colors}
                     readViewport={model.readViewport}
                     subscribePaint={model.subscribePaint}
+                    onPointerMove={model.onExpressionPointerMove}
+                    onPointerLeave={model.onExpressionPointerLeave}
                 />
             )}
         </div>

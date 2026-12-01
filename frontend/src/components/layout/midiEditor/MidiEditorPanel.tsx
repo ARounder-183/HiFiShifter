@@ -35,6 +35,7 @@ import { setMidiEditorBinding } from "../../../features/session/sessionSlice";
 import { resolveClipContentKind } from "../../../utils/clipContentKind";
 import { MidiEditorToolbar } from "./MidiEditorToolbar";
 import { MidiEditorArea } from "./MidiEditorArea";
+import { MidiReadout } from "./MidiReadout";
 import { MidiEditorMenu } from "./MidiEditorMenu";
 import { NewMidiClipDialog } from "./NewMidiClipDialog";
 import { MidiNoteInspectorDialog } from "./MidiNoteInspectorDialog";
@@ -124,6 +125,8 @@ export function MidiEditorPanel(_props: Props) {
         >
             <MidiEditorToolbar model={model} onCreateClip={() => setNewClipOpen(true)} />
             <MidiEditorArea model={model} />
+            {/* 读数气泡：挂在面板根节点，因此卷帘、琴键、lane 共用同一套坐标与样式。 */}
+            <MidiReadout api={model.readout} />
 
             <MidiEditorMenu
                 menu={model.menu}

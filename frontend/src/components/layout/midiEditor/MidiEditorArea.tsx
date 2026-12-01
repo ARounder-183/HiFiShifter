@@ -57,7 +57,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
         subscribePaint,
         marqueeRef,
         snapGuideRef,
-        readoutRef,
+        readout,
         selection,
         ghostNotes,
         consumeWindow,
@@ -67,7 +67,6 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
         snapshot,
         readDisplayNotes,
         readSelectionPreview,
-        lane,
         onCanvasPointerDown,
         onCanvasPointerMove,
         onCanvasPointerLeave,
@@ -87,7 +86,9 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
 
     const showTempoRow = Boolean(tempoMap && tempoMap.points.length > 0 && tempoMapVisible);
     const rulerHeight = timeRulerHeightPx(showTempoRow);
-    const laneVisible = lane !== "none";
+    // 【显隐与类型正交】`laneVisible` 是工具条按钮左键控制的开关，`lane` 是右键菜单
+    // 选的类型。两者都在设置片里（见 features/midiEditor/settings.ts）。
+    const laneVisible = model.laneVisible;
 
     const gridLayerRef = React.useRef<HTMLDivElement | null>(null);
     const rulerLineRef = React.useRef<HTMLDivElement | null>(null);
@@ -135,6 +136,12 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
     React.useEffect(() => {
         const sync = () => {
             const frame = kernel.read();
+            const scroller = viewportApi.scrollerRef.current;
+            if (scroller) {
+                // 调试出口：**内核时钟**（不是 React 的镜像值）。
+                scroller.dataset.midiPxPerSec = String(frame.pxPerSec);
+                scroller.dataset.midiRowHeight = String(frame.rowHeightPx);
+            }
             const hTrack = viewportApi.hScrollbarTrackRef.current;
             const vTrack = viewportApi.vScrollbarTrackRef.current;
             const hThumb = viewportApi.hScrollbarThumbRef.current;
@@ -178,6 +185,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
         kernel,
         viewportApi.hScrollbarThumbRef,
         viewportApi.hScrollbarTrackRef,
+        viewportApi.scrollerRef,
         viewportApi.vScrollbarThumbRef,
         viewportApi.vScrollbarTrackRef,
     ]);
@@ -212,7 +220,12 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                     getViewportSize: () => kernel.read().viewportWidthPx,
                     getMaxScroll: () =>
                         Math.max(0, kernel.read().contentWidthPx - kernel.read().viewportWidthPx),
-                    setScroll: (next) => kernel.setScroll(next, kernel.read().scrollTopPx),
+                    setScroll: (next) =>
+                        kernel.commit({
+                            scrollLeftPx: next,
+                            scrollTopPx: kernel.read().scrollTopPx,
+                            reason: "scroll",
+                        }),
                 }),
             );
         }
@@ -243,7 +256,12 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                             0,
                             128 * kernel.read().rowHeightPx - kernel.read().viewportHeightPx,
                         ),
-                    setScroll: (next) => kernel.setScroll(kernel.read().scrollLeftPx, next),
+                    setScroll: (next) =>
+                        kernel.commit({
+                            scrollLeftPx: kernel.read().scrollLeftPx,
+                            scrollTopPx: next,
+                            reason: "scroll",
+                        }),
                 }),
             );
         }
@@ -373,6 +391,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                         subscribePaint={subscribePaint}
                         onCenterPitch={viewportApi.centerOnPitch}
                         onWheel={(event) => viewportApi.handleSurfaceWheel("keys", event)}
+                        readout={readout}
                     />
                 </div>
                 {laneVisible ? (
@@ -429,9 +448,15 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                         ref={setScroller}
                         className="absolute inset-0 hide-scrollbar overflow-scroll bg-qt-graph-bg outline-hidden focus:outline-hidden"
                         data-hs-midi-scroller
-                        /* 调试出口：浏览器门禁读它断言“画布尺寸 === 绘制尺寸”。 */
-                        data-midi-px-per-sec={viewportApi.pxPerSec}
-                        data-midi-row-height={viewportApi.rowHeightPx}
+                        /*
+                         * 调试出口（`data-midi-px-per-sec` / `data-midi-row-height`）由
+                         * 下面的内核订阅**每帧命令式写入**。
+                         *
+                         * 【为什么不是 React 属性】它们此前写的是 `viewportApi.pxPerSec`，
+                         * 也就是**React 时钟**的值 —— 而门禁要断言的是"绘制用的是哪个缩放"。
+                         * 两个时钟并存时，这个出口会替混合帧背书（读到新值、画的是旧值）。
+                         * 现在它读内核，量到的就是绘制真正用的那个数。
+                         */
                         tabIndex={0}
                         onScroll={viewportApi.onScroll}
                         onKeyDown={onScrollerKeyDown}
@@ -488,20 +513,9 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                                     colors={colors}
                                     handleRef={playheadOverlayRef}
                                 />
-                                {/* 拖动读数气泡：位置由手势层命令式写入（合成层
-                                    transform），因此逐帧更新不会让文字重栅格化。 */}
-                                <div
-                                    ref={readoutRef}
-                                    className="pointer-events-none absolute left-0 top-0 z-20 rounded px-2 py-1 text-qt-xs leading-none tabular-nums"
-                                    style={{
-                                        display: "none",
-                                        whiteSpace: "nowrap",
-                                        background: colors.readoutBackground,
-                                        color: colors.readoutText,
-                                        willChange: "transform",
-                                    }}
-                                    aria-hidden
-                                />
+                                {/* 读数气泡挂在**面板根节点**（见 MidiEditorPanel 的
+                                    `MidiReadout`）：lane 在滚动容器之外，只有面板坐标系
+                                    能同时服务卷帘、琴键与 lane。 */}
                             </div>
                         </div>
 

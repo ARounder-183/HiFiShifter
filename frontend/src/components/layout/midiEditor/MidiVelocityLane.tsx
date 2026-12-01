@@ -28,6 +28,7 @@ export function MidiVelocityLane({
     subscribePaint,
     onPointerDown,
     onPointerMove,
+    onPointerLeave,
 }: {
     /**
      * 音符表**读取函数**（不是数组）。
@@ -42,8 +43,10 @@ export function MidiVelocityLane({
     readViewport: () => MidiViewport;
     subscribePaint: (listener: () => void) => () => void;
     onPointerDown: (event: React.PointerEvent<HTMLCanvasElement>) => void;
-    /** 悬停：光标在柱子上是 ns-resize（上下拖动改力度）。 */
+    /** 悬停：光标在柱子上是 ns-resize（上下拖动改力度），并给出该柱的力度读数。 */
     onPointerMove: (event: React.PointerEvent<HTMLCanvasElement>) => void;
+    /** 离开：读数必须跟着消失（否则它会停在最后那个位置上）。 */
+    onPointerLeave?: () => void;
 }) {
     const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
     const dataRef = React.useRef({ readNotes, selectedIds, colors });
@@ -123,6 +126,7 @@ export function MidiVelocityLane({
             style={{ touchAction: "none" }}
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
+            onPointerLeave={onPointerLeave}
         />
     );
 }

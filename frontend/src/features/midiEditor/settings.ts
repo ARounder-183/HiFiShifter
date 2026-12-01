@@ -27,6 +27,17 @@
 import type { GridSize } from "../session/sessionTypes";
 import { VALID_GRID_SIZES } from "../session/sessionSlice/settings";
 
+/**
+ * 控制器行的**类型**。与"是否展开"正交 —— 见 `MidiEditorSettings.laneVisible`。
+ *
+ * 【为什么它住在这里】它现在是一份**持久化设置**（用户上次看的是哪条 lane，重开面板
+ * 要回到那一条）。类型跟着数据走，界面层只消费。
+ */
+export type MidiLaneKind = "velocity" | "expression";
+
+/** 合法的 lane 类型（词表只有一处）。 */
+export const MIDI_LANE_KINDS: readonly MidiLaneKind[] = ["velocity", "expression"];
+
 /** MIDI 编辑器自己的设置片（持久化到 UI 设置）。 */
 export interface MidiEditorSettings {
     /** 显示网格 / 吸附划分。 */
@@ -61,6 +72,23 @@ export interface MidiEditorSettings {
      * 排音符时点了一下 B 看长度，工作区就换了。换源永远是显式行为，除非用户要求跟随。
      */
     followSelection: boolean;
+    /**
+     * 控制器行显示**哪一条**（力度 / 控制器）。
+     *
+     * 【为什么与 `laneVisible` 分开】显隐是二元开关（工具条按钮左键，高频），
+     * lane 是互斥选择（菜单，低频）。合成一个三态字段时，"隐藏"只能变成单选组里的
+     * 一项 —— 那正是"菜单里不该有隐藏"的由来。两者正交，就不该共用一个入口。
+     */
+    lane: MidiLaneKind;
+    /** 控制器行是否展开（工具条按钮左键）。 */
+    laneVisible: boolean;
+    /**
+     * 试听通道掩码（16 位，1 = 试听该通道）。
+     *
+     * 【为什么持久化】通道过滤在 DAW 里是"临时独听某条通道"，最高频的动作是
+     * "全开 ↔ 回到我上次那组"。工具条按钮的左键就做这件事，因此上一次的掩码必须记得住。
+     */
+    channelMask: number;
 }
 
 /** 出厂默认值。 */
@@ -75,6 +103,9 @@ export const DEFAULT_MIDI_EDITOR_SETTINGS: MidiEditorSettings = {
     showGhosts: false,
     followArrangeGrid: false,
     followSelection: false,
+    lane: "velocity",
+    laneVisible: true,
+    channelMask: 0xffff,
 };
 
 /** 合法的网格划分（与 session 同一份词表，避免两处枚举漂移）。 */
@@ -121,7 +152,22 @@ export function normalizeMidiEditorSettings(
         showGhosts: bool(input.showGhosts, base.showGhosts),
         followArrangeGrid: bool(input.followArrangeGrid, base.followArrangeGrid),
         followSelection: bool(input.followSelection, base.followSelection),
+        lane: isMidiLaneKind(input.lane) ? input.lane : base.lane,
+        laneVisible: bool(input.laneVisible, base.laneVisible),
+        channelMask: clampMask(input.channelMask, base.channelMask),
     };
+}
+
+/** 合法的 lane 类型。 */
+export function isMidiLaneKind(value: unknown): value is MidiLaneKind {
+    return typeof value === "string" && (MIDI_LANE_KINDS as readonly string[]).includes(value);
+}
+
+/** 通道掩码：只保留低 16 位；坏值退回 base。 */
+function clampMask(value: unknown, fallback: number): number {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.round(n) & 0xffff;
 }
 
 /**

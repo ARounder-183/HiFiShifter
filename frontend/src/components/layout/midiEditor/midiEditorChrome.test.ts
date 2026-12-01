@@ -251,6 +251,110 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(midiSource("midiMenuModel.ts")).not.toContain("hint:");
     });
 
+    /*
+     * ★ 2026-12-03 的交互审计（用户报告的第 4、6、7 条）。
+     *
+     * 这一组的共同特征：**删掉的东西比加上的多**。它们全都是"某个机制只剩一个消费者"
+     * 或"左键被菜单占用"，在类型上完全合法，只能从源码形状上钉住。
+     */
+    it("★ 工具条没有读数，也没有为读数长出来的让位机制", () => {
+        const toolbar = midiSource("MidiEditorToolbar.tsx");
+        for (const symbol of [
+            "ToolbarSlot",
+            "SlotText",
+            "useToolbarOverflowTier",
+            "data-toolbar-tier",
+            "midiToolbarSlots",
+            "midi_selection_summary",
+            "midi_note_count",
+        ]) {
+            expect(toolbar, `工具条里不该再有 ${symbol}`).not.toContain(symbol);
+        }
+    });
+
+    it("★ 控制器行按钮：左键显隐、右键菜单（左键绝不打开菜单）", () => {
+        const toolbar = midiSource("MidiEditorToolbar.tsx");
+        // 左键做的是显隐；`setLaneOpen` 只能出现在 onContextMenu 里。
+        expect(toolbar).toContain("setLaneVisible");
+        const onClickBlocks = toolbar
+            .split("onClick={")
+            .slice(1)
+            .map((chunk) => chunk.slice(0, chunk.indexOf("}")));
+        expect(onClickBlocks.some((block) => block.includes("setLaneOpen"))).toBe(false);
+        expect(toolbar).toContain("onContextMenu");
+    });
+
+    it("★ 通道过滤按钮同样：左键切换、右键矩阵", () => {
+        const toolbar = midiSource("MidiEditorToolbar.tsx");
+        expect(toolbar).toContain("toggleChannelFilter");
+        const onClickBlocks = toolbar
+            .split("onClick={")
+            .slice(1)
+            .map((chunk) => chunk.slice(0, chunk.indexOf("}")));
+        expect(onClickBlocks.some((block) => block.includes("setChannelOpen"))).toBe(false);
+    });
+
+    it("★ 控制器行菜单里没有「隐藏」", () => {
+        const menu = midiSource("midiLaneMenu.ts");
+        expect(menu).not.toContain("lane-none");
+        expect(menu).not.toContain("midi_lane_none");
+        // 只读的控制器项必须在点击**之前**标出来。
+        expect(menu).toContain("midi_readonly_host");
+    });
+
+    it("★ 读数受「弹出展示参数」控制，且走共享原语", () => {
+        // 开关只有一处来源：会话里的 showParamValuePopup。
+        expect(midiSource("useMidiEditorModel.ts")).toContain("showParamValuePopup");
+        const readout = midiSource("MidiReadout.tsx");
+        // 与参数编辑器同一个定位数学 + 同一个气泡样式字符串。
+        expect(readout).toContain("pointerOverlayStyle");
+        expect(readout).toContain("bg-qt-panel");
+        expect(readout).toContain("text-qt-xs");
+    });
+
+    it("★ 没有裸秒读数（调试输出不是产品文案）", () => {
+        for (const name of [
+            "useMidiEditorModel.ts",
+            "MidiVelocityLane.tsx",
+            "MidiExpressionLane.tsx",
+            "MidiEditorKeys.tsx",
+        ]) {
+            const text = midiSource(name);
+            expect(text, `${name} 里还有 toFixed(3) 形式的读数`).not.toContain("toFixed(3)");
+        }
+    });
+
+    it("★ 内核只有一个写入者：没有 zoomBy / scrollBy / setScroll", () => {
+        const kernel = midiSource("midiViewportKernel.ts");
+        expect(kernel).toContain("commit(target: MidiViewportCommit): MidiFrame;");
+        for (const symbol of ["zoomBy", "zoomVerticalBy", "scrollBy", "setScroll"]) {
+            expect(kernel, `内核不该再有策略入口 ${symbol}`).not.toContain(symbol + "(");
+        }
+    });
+
+    it("★ 缩放的算术在纯函数里（不碰 DOM），且每次写入都带 reason", () => {
+        const viewport = midiSource("midiViewport.ts");
+        for (const name of ["planZoom", "planZoomVertical", "planScrollTo", "planFitRange"]) {
+            expect(viewport).toContain(`export function ${name}`);
+        }
+        // 规划函数是纯的：不认识 scroller / DOM。
+        const planners = viewport.slice(viewport.indexOf("export function planZoom("));
+        expect(planners).not.toContain("scroller");
+        expect(planners).not.toContain("getBoundingClientRect");
+        // 写入目标必须带 reason（事务、诊断与门禁都读它）。
+        expect(viewport).toMatch(/readonly reason: MidiViewportReason;/);
+    });
+
+    it("★ 缩放必须走事务：内核写入发生在 layout effect 里", () => {
+        const hook = midiSource("useMidiViewportState.ts");
+        // 合帧 → 一次不可中断的提交 → layout effect 落地。
+        expect(hook).toContain("flushSync");
+        expect(hook).toContain("requestAnimationFrame");
+        expect(hook).toContain("kernel.commit(pending)");
+        expect(hook).toMatch(
+            /useLayoutEffect\(\(\) => \{\s*if \(!commitArmedRef\.current\) return;/,
+        );
+    });
     it("固定 chrome 的预算仍是 32 + 48 + 8 = 88（设计文档 §3.1）", () => {
         const rulerSource = source(join("components", "layout", "timeline", "rulerHeight.ts"));
         const rulerMatch = /RULER_BASE_HEIGHT_PX\s*=\s*(\d+)/.exec(rulerSource);

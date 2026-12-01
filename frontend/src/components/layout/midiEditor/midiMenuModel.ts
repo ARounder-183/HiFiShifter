@@ -31,7 +31,7 @@
 
 import type { GridSize } from "../../../features/session/sessionTypes";
 import type { MessageKey } from "../../../i18n/messages";
-import type { MidiLaneKind } from "./midiEditorState";
+import type { MidiLaneKind } from "../../../features/midiEditor/settings";
 
 /**
  * 面板能执行的全部命令。
@@ -276,16 +276,9 @@ export const MIDI_GRID_CHOICES: readonly GridSize[] = [
     "1/16t",
 ];
 
-/** lane 的显示名。 */
+/** lane 的显示名（类型只有两种：显隐是另一个正交字段，不在这里表达）。 */
 export function midiLaneLabelKey(lane: MidiLaneKind): MessageKey {
-    switch (lane) {
-        case "velocity":
-            return "midi_velocity_lane";
-        case "expression":
-            return "midi_expression_lane";
-        default:
-            return "midi_lane_none";
-    }
+    return lane === "velocity" ? "midi_velocity_lane" : "midi_expression_lane";
 }
 
 /**

@@ -19,7 +19,9 @@ import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
 import { pianoKeySound } from "../../../utils/PianoKeySound";
 import { isBlackKey } from "../../../features/midiEditor/types";
 import { buildKeyboardLabelRequests } from "../pianoRoll/kernel/scene/keyboardLabels";
+import { midiToLabel } from "../pianoRoll/utils";
 import { pitchAtY, visiblePitchBounds, yOfPitch, type MidiViewport } from "./midiViewport";
+import type { MidiReadoutApi } from "./useMidiReadout";
 
 /**
  * `Rgba`（各分量 **0..1**）→ Canvas2D 认得的 `rgba()` 字符串。
@@ -53,6 +55,7 @@ export function MidiEditorKeys({
     subscribePaint,
     onCenterPitch,
     onWheel,
+    readout,
 }: {
     isDark: boolean;
     /** 用户选择的字体族（与参数编辑器同一个来源，见 shared/canvasText）。 */
@@ -69,6 +72,8 @@ export function MidiEditorKeys({
      * 无修饰键纵向滚动、Alt 纵向缩放、Shift 横向滚动、Ctrl 横向缩放。
      */
     onWheel?: (event: WheelEvent) => void;
+    /** 读数层：指针在琴键上移动时给出该行的**音名**（「弹出展示参数」开关内）。 */
+    readout?: MidiReadoutApi;
 }) {
     const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
     const colors = React.useMemo(() => resolvePianoRollColors(isDark), [isDark]);
@@ -237,6 +242,36 @@ export function MidiEditorKeys({
             stop();
         };
     }, [onCenterPitch, readViewport]);
+
+    /*
+     * 轴列悬停读数（与参数编辑器 `editParam === "pitch"` 分支**同一个** `midiToLabel`）。
+     *
+     * 只给音名、不给音分：左轴本来就是按琴键分行画出来的，"E4+12" 并不指向某个键，
+     * 反而会被误读成另一个音。
+     */
+    React.useEffect(() => {
+        const canvas = canvasRef.current;
+        if (!canvas || !readout) return;
+        const pitchUnder = (clientY: number): number => {
+            const rect = canvas.getBoundingClientRect();
+            const view: MidiViewport = {
+                ...readViewport(),
+                viewportHeightPx: Math.max(1, Math.round(rect.height)),
+            };
+            return Math.max(0, Math.min(127, Math.floor(pitchAtY(view, clientY - rect.top))));
+        };
+        const onMove = (event: PointerEvent) => {
+            readout.showAxis(canvas, event.clientY, midiToLabel(pitchUnder(event.clientY)));
+        };
+        const onLeave = () => readout.hideAxis();
+        canvas.addEventListener("pointermove", onMove);
+        canvas.addEventListener("pointerleave", onLeave);
+        return () => {
+            canvas.removeEventListener("pointermove", onMove);
+            canvas.removeEventListener("pointerleave", onLeave);
+            readout.hideAxis();
+        };
+    }, [readout, readViewport]);
 
     return (
         <canvas

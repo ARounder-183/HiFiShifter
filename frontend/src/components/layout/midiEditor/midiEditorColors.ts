@@ -81,10 +81,6 @@ export interface MidiEditorColors {
     readonly laneBackground: string;
     /** lane 内的横向参考线。 */
     readonly laneGrid: string;
-    /** 拖动读数气泡的底色。 */
-    readonly readoutBackground: string;
-    /** 拖动读数气泡的文字色。 */
-    readonly readoutText: string;
 }
 
 /** 深色主题配色。 */
@@ -114,8 +110,6 @@ const DARK: MidiEditorColors = {
     expressionPoint: "rgba(190,225,255,1)",
     laneBackground: "rgba(0,0,0,0.18)",
     laneGrid: "rgba(255,255,255,0.08)",
-    readoutBackground: "rgba(20,22,26,0.94)",
-    readoutText: "rgba(240,244,250,1)",
 };
 
 /** 浅色主题配色。 */
@@ -146,8 +140,6 @@ const LIGHT: MidiEditorColors = {
     expressionPoint: "rgba(12,74,140,1)",
     laneBackground: "rgba(0,0,0,0.04)",
     laneGrid: "rgba(0,0,0,0.08)",
-    readoutBackground: "rgba(250,251,253,0.96)",
-    readoutText: "rgba(24,28,36,1)",
 };
 
 /**

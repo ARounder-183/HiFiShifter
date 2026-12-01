@@ -1,0 +1,193 @@
+// @vitest-environment jsdom
+/**
+ * 工具条的**交互协议**（用户报告的第 6 条与第 7 条的同族缺陷）。
+ *
+ * 一条判据：**左键 = 立刻做那件事；右键 = 在这枚按钮下方展开它的完整设置。**
+ * `menuCaret` 只在"确实有右键菜单"时出现，左键绝不打开菜单 —— 除非这个控件
+ * 本身就是选择器（"源"与"网格"是下拉）。
+ *
+ * 为什么只能用组件测试钉：这些按钮都"能打开一个菜单"，源代码里看起来一模一样。
+ * 区别只在"按下哪个键之后发生了什么"。
+ */
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { Provider } from "react-redux";
+import { configureStore } from "@reduxjs/toolkit";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+
+import sessionReducer from "../../../features/session/sessionSlice";
+import { enUS } from "../../../i18n/en-US";
+import { I18nProvider } from "../../../i18n/I18nProvider";
+import { AppThemeProvider } from "../../../theme/AppThemeProvider";
+import { MidiEditorToolbar } from "./MidiEditorToolbar";
+import type { MidiEditorModel } from "./useMidiEditorModel";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+class ResizeObserverStub {
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+}
+(globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= ResizeObserverStub;
+
+function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
+    const base = {
+        t: (key: keyof typeof enUS) => enUS[key],
+        tVars: (key: keyof typeof enUS, vars: Record<string, string | number>) => {
+            const template = String(enUS[key]);
+            return template.replace(/\{(\w+)\}/g, (_match, name: string) =>
+                String(vars[name] ?? ""),
+            );
+        },
+        runCommand: vi.fn(),
+        grid: "1/16",
+        snapEnabled: true,
+        phase: "ready",
+        isMidiClip: true,
+        clip: null,
+        canImportMidiAsClip: () => true,
+        patchMidiSettings: vi.fn(),
+        lane: "velocity",
+        laneVisible: true,
+        setLane: vi.fn(),
+        setLaneVisible: vi.fn(),
+        toggleChannelFilter: vi.fn(),
+        expressionKind: "pitch_bend",
+        expressionController: 1,
+        expressionChannel: null,
+        setExpressionKind: vi.fn(),
+        setExpressionController: vi.fn(),
+        setExpressionChannel: vi.fn(),
+        canWrite: true,
+        busy: false,
+        error: "",
+        notice: "",
+        snapshot: { role: "midi_take" },
+        preview: {
+            enabled: true,
+            gainDb: -12,
+            timbre: "soft_sine",
+            polyphony: 32,
+            channels: 0xffff,
+        },
+        patchPreview: vi.fn(),
+        setDialogs: vi.fn(),
+        isPlaying: false,
+        locateClipStart: vi.fn(),
+    };
+    return { ...base, ...overrides } as unknown as MidiEditorModel;
+}
+
+const store = configureStore({ reducer: { session: sessionReducer } });
+
+let host: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+    localStorage.setItem("hifishifter.locale", "en-US");
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+});
+
+afterEach(async () => {
+    await act(async () => root.unmount());
+    document.body.innerHTML = "";
+    vi.restoreAllMocks();
+});
+
+async function mount(model: MidiEditorModel) {
+    await act(async () => {
+        root.render(
+            <Provider store={store}>
+                <AppThemeProvider>
+                    <I18nProvider>
+                        <MidiEditorToolbar model={model} />
+                    </I18nProvider>
+                </AppThemeProvider>
+            </Provider>,
+        );
+    });
+}
+
+function control(name: string): HTMLButtonElement {
+    const element = host.querySelector<HTMLButtonElement>('[data-toolbar-control="' + name + '"]');
+    if (!element) throw new Error("missing control: " + name);
+    return element;
+}
+
+function openMenu(): HTMLElement | null {
+    return document.body.querySelector<HTMLElement>('[data-hs-context-menu="1"]');
+}
+
+async function rightClick(element: HTMLElement) {
+    await act(async () => {
+        element.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    });
+}
+
+test("控制器行：左键翻转显隐，**不**打开菜单", async () => {
+    const model = makeModel({ laneVisible: true });
+    await mount(model);
+    const button = control("midiLane");
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    await act(async () => {
+        button.click();
+    });
+    expect(model.setLaneVisible).toHaveBeenCalledWith(false);
+    expect(openMenu()).toBeNull();
+});
+
+test("控制器行：右键打开菜单，且菜单里没有「隐藏」", async () => {
+    await mount(makeModel());
+    await rightClick(control("midiLane"));
+    const menu = openMenu();
+    expect(menu).not.toBeNull();
+    expect(menu!.textContent ?? "").toContain(enUS.midi_velocity_lane);
+    // 「隐藏」不是一种 lane：菜单里不该出现任何"隐藏"项（显隐归按钮左键）。
+    expect((menu!.textContent ?? "").toLowerCase()).not.toContain("hidden");
+});
+
+test("控制器行 tooltip：功能名 + 当前 lane；隐藏时带状态词", async () => {
+    await mount(makeModel({ laneVisible: true }));
+    expect(control("midiLane").getAttribute("aria-label")).toBe(
+        enUS.midi_lane_tooltip.replace("{lane}", enUS.midi_velocity_lane),
+    );
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await mount(makeModel({ laneVisible: false }));
+    expect(control("midiLane").getAttribute("aria-label")).toBe(
+        enUS.midi_lane_tooltip_hidden.replace("{lane}", enUS.midi_velocity_lane),
+    );
+});
+
+test("通道过滤：左键切换全部 ↔ 上次掩码，右键打开 16 位矩阵", async () => {
+    const model = makeModel();
+    await mount(model);
+    await act(async () => {
+        control("midiChannelFilter").click();
+    });
+    expect(model.toggleChannelFilter).toHaveBeenCalledTimes(1);
+    expect(openMenu()).toBeNull();
+    await rightClick(control("midiChannelFilter"));
+    const menu = openMenu();
+    expect(menu).not.toBeNull();
+    expect(menu!.textContent ?? "").toContain(enUS.midi_channel_all);
+});
+
+test("试听：左键开关；右键**贴按钮**打开设置对话框（不走 runCommand）", async () => {
+    const model = makeModel();
+    await mount(model);
+    await act(async () => {
+        control("midiPreview").click();
+    });
+    expect(model.patchPreview).toHaveBeenCalledTimes(1);
+    await rightClick(control("midiPreview"));
+    expect(model.runCommand).not.toHaveBeenCalledWith("previewSettings");
+    expect(model.setDialogs).toHaveBeenCalledTimes(1);
+    const updater = (model.setDialogs as unknown as { mock: { calls: unknown[][] } }).mock
+        .calls[0]![0];
+    expect(typeof updater).toBe("function");
+    expect((updater as (previous: object) => object)({})).toEqual({ preview: true });
+});

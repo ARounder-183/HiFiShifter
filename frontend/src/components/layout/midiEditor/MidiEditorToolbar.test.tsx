@@ -52,7 +52,10 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
         canImportMidiAsClip: () => true,
         patchMidiSettings: vi.fn(),
         lane: "velocity",
+        laneVisible: true,
         setLane: vi.fn(),
+        setLaneVisible: vi.fn(),
+        toggleChannelFilter: vi.fn(),
         expressionKind: "pitch_bend",
         expressionController: 1,
         expressionChannel: null,
@@ -132,8 +135,9 @@ test("传输 / 网格 / 吸附 / 控制器行 / 试听 / 试听通道 全部在�
     expect(host.querySelector('[data-toolbar-control="midiLane"]')).not.toBeNull();
     expect(host.querySelector('[data-toolbar-control="midiPreview"]')).not.toBeNull();
     expect(host.querySelector('[data-toolbar-control="midiChannelFilter"]')).not.toBeNull();
-    // 读数：没有选区时给音符数。
-    expect(host.textContent ?? "").toContain("8 notes");
+    // **没有读数**：音符数与选中数都不在工具条上（画布与音符检查器各有一处）。
+    expect(host.textContent ?? "").not.toContain("8 notes");
+    expect(host.textContent ?? "").not.toContain("selected");
 });
 
 test("没有「⋯」这样的兜底菜单按钮", async () => {
@@ -202,9 +206,10 @@ test("吸附按钮：左键开关、右键展开划分菜单；tooltip 固定为
     expect(model.runCommand).toHaveBeenCalledWith("toggleMidiSnap");
 });
 
-test("有选区时读数是「已选 x / y」", async () => {
+test("有选区时工具条**仍然**没有读数", async () => {
     await mount(makeModel({ selectedCount: 3 }));
-    expect(host.textContent ?? "").toContain("3 of 8 selected");
+    expect(host.textContent ?? "").not.toContain("selected");
+    expect(host.textContent ?? "").not.toContain("3 of 8");
 });
 
 test("试听关闭时按钮不再处于激活态", async () => {
@@ -221,5 +226,6 @@ test("试听关闭时按钮不再处于激活态", async () => {
     );
     const button = byLabel(enUS.midi_preview_off);
     expect(button).not.toBeNull();
-    expect(button!.getAttribute("aria-pressed")).toBeNull();
+    // 开关类按钮一律用 aria-pressed 表达状态（与同一排的吸附 / 控制器行一致）。
+    expect(button!.getAttribute("aria-pressed")).toBe("false");
 });

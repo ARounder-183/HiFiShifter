@@ -335,7 +335,7 @@ describe("按表面构建", () => {
 
 describe("lane 标签", () => {
     it("三种 lane 各有自己的文案键", () => {
-        expect(midiLaneLabelKey("none")).toBe("midi_lane_none");
+        expect(midiLaneLabelKey("expression")).toBe("midi_expression_lane");
         expect(midiLaneLabelKey("velocity")).toBe("midi_velocity_lane");
         expect(midiLaneLabelKey("expression")).toBe("midi_expression_lane");
     });

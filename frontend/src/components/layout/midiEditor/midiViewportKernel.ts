@@ -41,14 +41,15 @@ import { quantizeTickAnchor } from "../timeline/runtime/tickAxis";
 import {
     clampPxPerSec,
     clampRowHeightPx,
+    clampScrollLeftPx,
     clampScrollTopPx,
     contentHeightPx,
     contentWidthFor,
     MIDI_DEFAULT_PX_PER_SEC,
     MIDI_DEFAULT_ROW_HEIGHT_PX,
-    pitchAtY,
-    xToSec,
     type MidiViewport,
+    type MidiViewportCommit,
+    type MidiViewportReason,
 } from "./midiViewport";
 
 /** 竖直锚点的量化步长（CSS px）：只为让"内容层跟随"不逐像素重渲。 */
@@ -61,6 +62,15 @@ export interface MidiFrame extends MidiViewport {
     readonly heightPx: number;
     readonly dpr: number;
     readonly frameId: number;
+    /**
+     * 这一帧是**一次显式缩放提交**的产物时，记下当时提交的缩放。
+     *
+     * 【为什么需要它】门禁要能回答"这一帧的刻度几何与绘制偏移是不是同一次提交"。
+     * 纯滚动帧没有这个字段（它们不改变缩放，也就不可能产生混合帧）。
+     */
+    readonly committedPxPerSec?: number;
+    /** 这一帧的写入原因（诊断用；生产逻辑不读它）。 */
+    readonly reason?: MidiViewportReason;
 }
 
 /** 一个参与统一帧提交的图层。 */
@@ -76,6 +86,9 @@ export interface MidiFrameLogEntry {
     pxPerSec: number;
     /** 网格本帧实际使用的绘制偏移（必须恒等于 `scrollLeft`）。 */
     gridScrollLeft?: number;
+    /** 这一帧是一次缩放事务的产物时，记下提交的缩放（门禁 B12 读它）。 */
+    committedPxPerSec?: number;
+    reason?: MidiViewportReason;
     phase?: string;
 }
 
@@ -88,14 +101,14 @@ export interface MidiViewportKernel {
     setLengthSec(lengthSec: number): void;
     /** 视口尺寸（CSS px）：由**滚动容器**量测，不由画布量。 */
     setSize(widthPx: number, heightPx: number): void;
-    /** 横向缩放，锚定指针下的**内容秒**。 */
-    zoomBy(factor: number, anchorClientX?: number | null): void;
-    /** 纵向缩放，锚定指针下的**音高**。 */
-    zoomVerticalBy(factor: number, anchorClientY?: number | null): void;
-    /** 绝对滚动（写入前先写 spacer 尺寸）。 */
-    setScroll(leftPx: number, topPx: number): void;
-    /** 相对滚动。 */
-    scrollBy(deltaLeftPx: number, deltaTopPx: number): void;
+    /**
+     * **唯一**的视口写入入口。
+     *
+     * 策略（"缩放到多少"）在 `midiViewport.ts` 的纯函数里，事务（"什么时候写"）在
+     * `useMidiViewportState` 里；内核只负责"把目标写进 DOM 并重绘"。
+     * 见文件头注与 `MidiViewportCommit`。
+     */
+    commit(target: MidiViewportCommit): MidiFrame;
     /** 原生 `scroll` 事件入口（内含回声判据）。 */
     onNativeScroll(): void;
     /** 注册一个图层；返回注销函数。 */
@@ -153,6 +166,10 @@ export function createMidiViewportKernel(args: {
     let heightPx = 1;
     let frameId = 0;
     let phase = "idle";
+    /** 这一次写入的缩放（只有显式提交缩放时才有值；见 `MidiFrame.committedPxPerSec`）。 */
+    let commitPxPerSec: number | undefined;
+    /** 这一次写入的原因。 */
+    let commitReason: MidiViewportReason | undefined;
 
     let scroller: HTMLDivElement | null = null;
     let spacer: HTMLDivElement | null = null;
@@ -191,6 +208,8 @@ export function createMidiViewportKernel(args: {
             heightPx: view.viewportHeightPx,
             dpr: readDpr(),
             frameId,
+            ...(commitPxPerSec != null ? { committedPxPerSec: commitPxPerSec } : {}),
+            ...(commitReason != null ? { reason: commitReason } : {}),
         };
     };
 
@@ -204,6 +223,10 @@ export function createMidiViewportKernel(args: {
             frameId: frame.frameId,
             scrollLeft: frame.scrollLeftPx,
             pxPerSec: frame.pxPerSec,
+            ...(frame.committedPxPerSec != null
+                ? { committedPxPerSec: frame.committedPxPerSec }
+                : {}),
+            ...(frame.reason != null ? { reason: frame.reason } : {}),
             phase,
         });
     };
@@ -242,15 +265,13 @@ export function createMidiViewportKernel(args: {
     };
 
     /**
-     * 提交滚动位置。
+     * 写入位置：**内容尺寸 → 滚动位置 → 镜像基准 → live**。
      *
-     * 顺序固定：**内容尺寸 → 滚动位置 → 镜像基准 → live → 同步重绘**。
-     * 详见文件头注。
+     * 不通知、不重绘 —— 那是 `commit` 的事。顺序见文件头注。
      */
-    const commitScroll = (left: number, top: number) => {
+    const writePosition = (left: number, top: number) => {
         const view = viewportOf();
-        const maxLeft = Math.max(0, view.contentWidthPx - view.viewportWidthPx);
-        const nextLeft = Math.max(0, Math.min(maxLeft, Number.isFinite(left) ? left : 0));
+        const nextLeft = clampScrollLeftPx(pxPerSec, lengthSec, view.viewportWidthPx, left);
         const nextTop = clampScrollTopPx(view, top);
 
         if (spacer) {
@@ -271,10 +292,43 @@ export function createMidiViewportKernel(args: {
             mirroredLeft = nextLeft;
             mirroredTop = nextTop;
         }
-        notify();
-        paintNow();
     };
 
+    /**
+     * **唯一**的视口写入：改缩放（可选）→ 写位置 → 通知 → 同步重绘。
+     *
+     * 【为什么缩放与位置必须在这一次调用里一起落地】缩放会改变内容宽度，而位置是
+     * 按**新**宽度算出来的。分两次写就会有一帧"新缩放 + 旧位置"（或反之），那正是
+     * 用户看到的"缩放时画面先跳一下再被纠正"。
+     *
+     * 【为什么这里是同步 `paint()` 而不是 `requestFrame()`】调用方（事务的 layout
+     * effect）已经保证此刻 React 侧的刻度几何刚刚提交完毕；再等一帧就会让内核的
+     * 绘制落后于 DOM 一帧，混合帧重新出现。
+     */
+    const commit = (target: MidiViewportCommit): MidiFrame => {
+        const previousPxPerSec = pxPerSec;
+        if (target.pxPerSec != null) pxPerSec = clampPxPerSec(target.pxPerSec);
+        if (target.rowHeightPx != null) rowHeightPx = clampRowHeightPx(target.rowHeightPx);
+        if (
+            import.meta.env.DEV &&
+            target.reason === "scroll" &&
+            Math.abs(pxPerSec - previousPxPerSec) > 1e-9
+        ) {
+            // 纯滚动提交**不许**改缩放：那会绕过事务（React 侧的刻度几何不会跟着变），
+            // 也就是 I1 的直接违反。dev 下当场炸掉，比在生产里看混合帧便宜得多。
+            throw new Error("midi viewport: a scroll commit must not change the horizontal scale");
+        }
+        commitReason = target.reason;
+        commitPxPerSec = target.pxPerSec != null ? pxPerSec : undefined;
+        writePosition(target.scrollLeftPx, target.scrollTopPx);
+        frameId += 1;
+        notify();
+        paint();
+        // 【一次性】只标注**这一次**写入产生的那一帧；下一次纯滚动不该继承它。
+        commitPxPerSec = undefined;
+        commitReason = undefined;
+        return read();
+    };
     return {
         attach(parts) {
             scroller = parts.scroller;
@@ -283,12 +337,14 @@ export function createMidiViewportKernel(args: {
 
         read,
 
+        commit,
+
         setLengthSec(next) {
             lengthSec = Number.isFinite(next) && next > 0 ? next : 1;
             const view = viewportOf();
             const maxLeft = Math.max(0, view.contentWidthPx - view.viewportWidthPx);
             if (scrollLeftPx > maxLeft) {
-                commitScroll(maxLeft, scrollTopPx);
+                commit({ scrollLeftPx: maxLeft, scrollTopPx, reason: "resize" });
                 return;
             }
             notify();
@@ -304,48 +360,15 @@ export function createMidiViewportKernel(args: {
             const view = viewportOf();
             const maxLeft = Math.max(0, view.contentWidthPx - view.viewportWidthPx);
             if (scrollLeftPx > maxLeft || scrollTopPx > clampScrollTopPx(view, scrollTopPx)) {
-                commitScroll(Math.min(scrollLeftPx, maxLeft), scrollTopPx);
+                commit({
+                    scrollLeftPx: Math.min(scrollLeftPx, maxLeft),
+                    scrollTopPx,
+                    reason: "resize",
+                });
                 return;
             }
             notify();
             requestFrame();
-        },
-
-        zoomBy(factor, anchorClientX) {
-            const view = viewportOf();
-            const next = clampPxPerSec(pxPerSec * factor);
-            if (Math.abs(next - pxPerSec) < 1e-9) return;
-            const rect = scroller?.getBoundingClientRect();
-            const localX =
-                anchorClientX != null && rect
-                    ? anchorClientX - rect.left
-                    : view.viewportWidthPx / 2;
-            // 先转成**内容秒**，再换缩放、再反算滚动量（顺序不能反）。
-            const anchorSec = xToSec(view, localX);
-            pxPerSec = next;
-            commitScroll(anchorSec * next - localX, scrollTopPx);
-        },
-
-        zoomVerticalBy(factor, anchorClientY) {
-            const view = viewportOf();
-            const next = clampRowHeightPx(rowHeightPx * factor);
-            if (Math.abs(next - rowHeightPx) < 1e-9) return;
-            const rect = scroller?.getBoundingClientRect();
-            const localY =
-                anchorClientY != null && rect
-                    ? anchorClientY - rect.top
-                    : view.viewportHeightPx / 2;
-            const anchorPitch = pitchAtY(view, localY);
-            rowHeightPx = next;
-            commitScroll(scrollLeftPx, (128 - anchorPitch) * next - localY);
-        },
-
-        setScroll(leftPx, topPx) {
-            commitScroll(leftPx, topPx);
-        },
-
-        scrollBy(deltaLeftPx, deltaTopPx) {
-            commitScroll(scrollLeftPx + deltaLeftPx, scrollTopPx + deltaTopPx);
         },
 
         onNativeScroll() {
@@ -393,9 +416,14 @@ export function createMidiViewportKernel(args: {
         },
 
         restore(state) {
-            pxPerSec = clampPxPerSec(state.pxPerSec);
-            rowHeightPx = clampRowHeightPx(state.rowHeightPx);
-            commitScroll(state.scrollLeftPx, state.scrollTopPx);
+            // 会话恢复同样是一次**缩放 + 位置**的原子写入：分成两次会先画一帧旧缩放。
+            commit({
+                pxPerSec: state.pxPerSec,
+                rowHeightPx: state.rowHeightPx,
+                scrollLeftPx: state.scrollLeftPx,
+                scrollTopPx: state.scrollTopPx,
+                reason: "restore",
+            });
         },
 
         recordGridOffset(next) {

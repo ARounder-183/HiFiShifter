@@ -68,6 +68,8 @@ export function MidiSnapMenu({
                 tooltip={label}
                 active={enabled}
                 emphasis="accent"
+                // 右下角小三角 = "右键还有东西"（与参数编辑器的 PitchSnapMenu 同一个记号）。
+                menuCaret
                 tabIndex={-1}
                 data-toolbar-control="midiSnap"
                 aria-pressed={enabled}

@@ -31,10 +31,8 @@ import {
 import { snapSec } from "../../../features/midiEditor/midiEditorModel";
 
 /** lane 类型：**同一时刻只有一条**（三条叠起来正是"吃掉半个面板"的来源之一）。 */
-export type MidiLaneKind = "none" | "velocity" | "expression";
 
 /** lane 清单（运行时常量）。 */
-export const MIDI_LANE_KINDS: readonly MidiLaneKind[] = ["none", "velocity", "expression"];
 
 /** 一次拖动要改哪些字段：时间位移与音高位移。 */
 export interface MidiDragPlan {

@@ -11,6 +11,7 @@
 import { describe, expect, it } from "vitest";
 
 import { createMidiViewportKernel } from "./midiViewportKernel";
+import { planZoom } from "./midiViewport";
 
 function clampingScroller(width: number, height: number, readContentWidth: () => number) {
     const element = document.createElement("div");
@@ -53,11 +54,13 @@ describe("MidiViewportKernel 写入顺序", () => {
 
         // 初始内容宽度 = 64 × 10 + 32 = 672。
         spacer.style.width = "672px";
-        kernel.setScroll(200, 0);
+        kernel.commit({ scrollLeftPx: 200, scrollTopPx: 0, reason: "scroll" });
         expect(kernel.read().scrollLeftPx).toBe(200);
 
         order.length = 0;
-        kernel.zoomBy(2, 0);
+        const zoom = planZoom({ view: kernel.read(), lengthSec: 10 }, 2, 0);
+        expect(zoom).not.toBeNull();
+        kernel.commit(zoom!);
         expect(spacer.style.width).toBe("1312px");
         // 指针在 x=0、锚点秒 = 200/64 = 3.125 ⇒ 目标 = 3.125 × 128 = 400。
         expect(kernel.read().scrollLeftPx).toBeCloseTo(400, 5);

@@ -27,6 +27,8 @@ export function MidiExpressionLane({
     colors,
     readViewport,
     subscribePaint,
+    onPointerMove,
+    onPointerLeave,
 }: {
     events: readonly MidiExpressionEvent[];
     source: MidiExpressionSource;
@@ -34,6 +36,9 @@ export function MidiExpressionLane({
     colors: MidiEditorColors;
     readViewport: () => MidiViewport;
     subscribePaint: (listener: () => void) => () => void;
+    /** 悬停读数（只读）：给出指针处那条曲线的值。 */
+    onPointerMove?: (event: React.PointerEvent<HTMLCanvasElement>) => void;
+    onPointerLeave?: () => void;
 }) {
     const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
     const dataRef = React.useRef({ events, source, channel, colors });
@@ -135,6 +140,8 @@ export function MidiExpressionLane({
             ref={canvasRef}
             data-hs-midi-expression-lane
             className="absolute inset-0 h-full w-full"
+            onPointerMove={onPointerMove}
+            onPointerLeave={onPointerLeave}
             aria-hidden
         />
     );

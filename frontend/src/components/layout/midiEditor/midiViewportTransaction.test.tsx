@@ -1,0 +1,163 @@
+// @vitest-environment jsdom
+/**
+ * **视口事务**的契约（用户报告的第 1 条：缩放时网格/标尺先跳到错误偏移）。
+ *
+ * # 它防的是什么
+ *
+ * 旧实现在滚轮事件里**直接改内核**（`kernel.zoomBy`），再让 React 去追刻度几何。
+ * 于是必然存在一个"内核已新、刻度还旧"的窗口，而面板模型有三千行、底下挂着上百条
+ * SVG path 与三块 canvas —— 这次更新越过一帧预算、被 React 让出，浏览器就把混合帧
+ * 画了出来。
+ *
+ * 现在与参数编辑器同构：事件只记意图 → rAF 合帧 → `flushSync` 提交 → layout effect
+ * 把同一个目标写进内核。本用例钉住这条链的三个可观测性质。
+ */
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { useMidiViewportState, type MidiEditorViewportApi } from "./useMidiViewportState";
+import type { MidiViewportCommit } from "./midiViewport";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+class ResizeObserverStub {
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+}
+(globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= ResizeObserverStub;
+
+const WHEEL_BINDINGS = {
+    horizontalZoom: { key: "Control", ctrl: true, shift: false, alt: false },
+    verticalZoom: { key: "Alt", ctrl: false, shift: false, alt: true },
+    scrollHorizontal: { key: "Shift", ctrl: false, shift: true, alt: false },
+    scrollVertical: { key: "", ctrl: false, shift: false, alt: false },
+    keysVerticalScroll: { key: "", ctrl: false, shift: false, alt: false },
+    keysVerticalZoom: { key: "Alt", ctrl: false, shift: false, alt: true },
+    keysHorizontalZoom: { key: "Control", ctrl: true, shift: false, alt: false },
+    scrollbarZoom: { key: "Control", ctrl: true, shift: false, alt: false },
+};
+
+/** 只挂 hook 的宿主：把 API 暴露到外部，便于直接驱动。 */
+function Harness({ onReady }: { onReady: (api: MidiEditorViewportApi) => void }) {
+    const api = useMidiViewportState({
+        lengthSec: 30,
+        primaryUnit: "seconds",
+        secondaryUnit: "none",
+        bpm: 120,
+        beatsPerBar: 4,
+        grid: "1/16",
+        minLabelSpacingPx: 60,
+        minGridSpacingPx: 8,
+        swingPercent: 0,
+        tempoMap: null,
+        wheelBindings: WHEEL_BINDINGS as never,
+        initialViewport: null,
+        restoreKey: "k",
+    });
+    onReady(api);
+    return (
+        <div>
+            <div ref={api.setScroller} style={{ width: 800, height: 400 }}>
+                <div ref={api.setSpacer} />
+            </div>
+        </div>
+    );
+}
+
+let host: HTMLDivElement;
+let root: Root;
+let api: MidiEditorViewportApi | null = null;
+
+beforeEach(() => {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    api = null;
+});
+
+afterEach(async () => {
+    await act(async () => root.unmount());
+    document.body.innerHTML = "";
+    vi.restoreAllMocks();
+});
+
+async function mount(): Promise<MidiEditorViewportApi> {
+    await act(async () => {
+        root.render(<Harness onReady={(value) => (api = value)} />);
+    });
+    if (!api) throw new Error("harness did not mount");
+    return api;
+}
+
+/** 让 rAF 与随后的 React 提交都跑完。 */
+async function settle(): Promise<void> {
+    await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 32));
+    });
+}
+
+describe("MIDI 视口事务", () => {
+    it("同一帧内 12 次缩放只产生 1 次内核写入", async () => {
+        const viewport = await mount();
+        const commits: MidiViewportCommit[] = [];
+        const original = viewport.kernel.commit.bind(viewport.kernel);
+        viewport.kernel.commit = (target) => {
+            commits.push(target);
+            return original(target);
+        };
+
+        await act(async () => {
+            for (let index = 0; index < 12; index += 1) viewport.zoomBy(1.02);
+        });
+        // 还没到下一帧：一次都不该写。
+        expect(commits).toHaveLength(0);
+        await settle();
+        expect(commits).toHaveLength(1);
+        expect(commits[0]?.reason).toBe("zoom");
+    });
+
+    it("写入内核的缩放与 React 侧提交的是同一个值（没有混合帧）", async () => {
+        const viewport = await mount();
+        const seen: Array<{ commit: number; react: number }> = [];
+        const original = viewport.kernel.commit.bind(viewport.kernel);
+        viewport.kernel.commit = (target) => {
+            const frame = original(target);
+            // 此刻 React 已经提交完（layout effect 在子组件之后执行）。读**最新一次
+            // 渲染**暴露的 API —— `onReady` 在每次渲染都刷新它，因此它带着新缩放。
+            if (!api) throw new Error("harness lost its api");
+            seen.push({ commit: frame.pxPerSec, react: api.pxPerSec });
+            return frame;
+        };
+
+        await act(async () => {
+            viewport.zoomBy(1.5);
+        });
+        await settle();
+        expect(seen).toHaveLength(1);
+        expect(seen[0]!.commit).toBeCloseTo(seen[0]!.react, 9);
+    });
+
+    it("纯滚动不走事务：位置立刻落到内核，且不改缩放", async () => {
+        const viewport = await mount();
+        const before = viewport.pxPerSec;
+        await act(async () => {
+            viewport.scrollBy(120, 0);
+        });
+        expect(viewport.readViewport().scrollLeftPx).toBeCloseTo(120, 3);
+        expect(viewport.pxPerSec).toBe(before);
+    });
+
+    it("reason=scroll 却改缩放 ⇒ dev 下当场抛错（I1 的守门人）", async () => {
+        const viewport = await mount();
+        expect(() =>
+            viewport.kernel.commit({
+                pxPerSec: viewport.pxPerSec * 2,
+                scrollLeftPx: 0,
+                scrollTopPx: 0,
+                reason: "scroll",
+            }),
+        ).toThrow(/must not change the horizontal scale/);
+    });
+});

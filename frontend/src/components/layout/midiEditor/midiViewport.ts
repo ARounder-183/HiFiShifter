@@ -250,3 +250,221 @@ export function contentWidthFor(pxPerSec: number, lengthSec: number): number {
     const length = Number.isFinite(lengthSec) && lengthSec > 0 ? lengthSec : 1;
     return Math.max(64, length * pxPerSec + 32);
 }
+
+// ── 视口事务的**策略**层 ──────────────────────────────────────────────
+//
+// 这一节只回答一个问题：**目标帧是什么**。它不读 DOM、不写内核、不认识
+// `HTMLDivElement` —— 因此可以在 node 环境里逐条断言（见 midiViewport.test.ts）。
+//
+// 【为什么要与内核分开】旧实现把"算多少"与"写进去"长在同一个方法里
+// （`kernel.zoomBy(factor)` 既算又写），于是**唯一能改缩放的地方**是内核本身。
+// 那样一来"先让 React 提交、再动内核"这条事务就写不出来 —— 事件里一调用，内核
+// 就已经是新缩放了，而刻度几何还要等下一次 React 提交。
+// 分开之后：策略是纯函数，事务在 hook 里，内核只剩一个 `commit`。
+
+/** 一次视口写入的**原因**（诊断与门禁用；生产逻辑不依赖它）。 */
+export type MidiViewportReason =
+    "zoom" | "zoom-vertical" | "scroll" | "fit" | "restore" | "autoscroll" | "resize";
+
+/**
+ * 一次视口写入的完整目标。**省略的字段表示保持不变**。
+ *
+ * 【为什么 `scrollLeftPx` / `scrollTopPx` 是必填的】位置没有"保持不变"这种语义：
+ * 一次写入必然把视口放在某个位置。要求调用方显式给出，才能让"缩放锚定在指针下"
+ * 这件事在类型上就写全（它同时改变缩放与位置）。
+ */
+export interface MidiViewportCommit {
+    readonly pxPerSec?: number;
+    readonly rowHeightPx?: number;
+    readonly scrollLeftPx: number;
+    readonly scrollTopPx: number;
+    readonly reason: MidiViewportReason;
+}
+
+/** 规划一次视口写入所需的输入（纯数据）。 */
+export interface MidiViewportPlanInput {
+    readonly view: MidiViewport;
+    /** 片段长度（源域秒）：内容宽度由它派生。 */
+    readonly lengthSec: number;
+}
+
+/** 水平滚动的合法上限（内容比视口窄时为 0）。 */
+export function maxScrollLeftPx(
+    pxPerSec: number,
+    lengthSec: number,
+    viewportWidthPx: number,
+): number {
+    return Math.max(0, contentWidthFor(pxPerSec, lengthSec) - Math.max(1, viewportWidthPx));
+}
+
+/** 把水平位置夹进目标缩放下的合法范围。 */
+export function clampScrollLeftPx(
+    pxPerSec: number,
+    lengthSec: number,
+    viewportWidthPx: number,
+    value: number,
+): number {
+    if (!Number.isFinite(value)) return 0;
+    return Math.max(0, Math.min(maxScrollLeftPx(pxPerSec, lengthSec, viewportWidthPx), value));
+}
+
+/**
+ * 缩放：锚定指针下的**内容秒**。
+ *
+ * 顺序不能反 —— 先把指针位置换算成"内容里的哪一秒"（用**旧**缩放），再换缩放、
+ * 再反算滚动量。反过来做会得到"指针下的那一秒变了"，也就是用户报告的"缩放时画面
+ * 往一边跑"。
+ *
+ * @returns `null` = 已经在缩放边界上，不需要写入（调用方据此跳过整次事务）。
+ */
+export function planZoom(
+    input: MidiViewportPlanInput,
+    factor: number,
+    anchorLocalX: number,
+): MidiViewportCommit | null {
+    const { view, lengthSec } = input;
+    const next = clampPxPerSec(view.pxPerSec * factor);
+    if (!(Math.abs(next - view.pxPerSec) > 1e-9)) return null;
+    const anchorSec = xToSec(view, anchorLocalX);
+    return {
+        pxPerSec: next,
+        scrollLeftPx: clampScrollLeftPx(
+            next,
+            lengthSec,
+            view.viewportWidthPx,
+            anchorSec * next - anchorLocalX,
+        ),
+        scrollTopPx: view.scrollTopPx,
+        reason: "zoom",
+    };
+}
+
+/**
+ * 纵向缩放：锚定指针下的**音高**（连续值，不取整）。
+ *
+ * 纵向几何全部读内核（琴键 / 音符 / lane 都不依赖 React 的 `rowHeightPx`），因此它
+ * 天然满足"同一帧只有一个缩放"。仍然走同一条事务，是因为 `zoomToPitchRange` 要
+ * 同时改行高与纵向位置 —— 一次写入比两次写入少一个中间态。
+ */
+export function planZoomVertical(
+    input: MidiViewportPlanInput,
+    factor: number,
+    anchorLocalY: number,
+): MidiViewportCommit | null {
+    const { view } = input;
+    const next = clampRowHeightPx(view.rowHeightPx * factor);
+    if (!(Math.abs(next - view.rowHeightPx) > 1e-9)) return null;
+    const anchorPitch = pitchAtY(view, anchorLocalY);
+    const top = (MIDI_PITCH_COUNT - anchorPitch) * next - anchorLocalY;
+    return {
+        rowHeightPx: next,
+        scrollLeftPx: view.scrollLeftPx,
+        scrollTopPx: clampScrollTopPx({ ...view, rowHeightPx: next }, top),
+        reason: "zoom-vertical",
+    };
+}
+
+/** 绝对滚动（纯位置，不碰缩放）。 */
+export function planScrollTo(
+    input: MidiViewportPlanInput,
+    leftPx: number,
+    topPx: number,
+): MidiViewportCommit {
+    const { view, lengthSec } = input;
+    return {
+        scrollLeftPx: clampScrollLeftPx(view.pxPerSec, lengthSec, view.viewportWidthPx, leftPx),
+        scrollTopPx: clampScrollTopPx(view, topPx),
+        reason: "scroll",
+    };
+}
+
+/** 相对滚动（纯位置）。 */
+export function planScrollBy(
+    input: MidiViewportPlanInput,
+    deltaLeftPx: number,
+    deltaTopPx: number,
+): MidiViewportCommit {
+    return planScrollTo(
+        input,
+        input.view.scrollLeftPx + deltaLeftPx,
+        input.view.scrollTopPx + deltaTopPx,
+    );
+}
+
+/**
+ * 把一段时间范围铺满视口（"缩放至片段" / "缩放至选区"）。
+ *
+ * `paddingRatio` 是两侧各留的视口比例（0.05 = 各留 5%）。留白是刻意的：贴边时用户
+ * 看不到第一个音符的左侧边缘，也就拖不动它的起点。
+ */
+export function planFitRange(
+    input: MidiViewportPlanInput,
+    startSec: number,
+    endSec: number,
+    paddingRatio = 0.05,
+): MidiViewportCommit | null {
+    const { view, lengthSec } = input;
+    const span = Math.max(0.05, Math.abs(endSec - startSec));
+    const usable = Math.max(1, view.viewportWidthPx * (1 - paddingRatio * 2));
+    const next = clampPxPerSec(usable / span);
+    const left = startSec * next - view.viewportWidthPx * paddingRatio;
+    return {
+        pxPerSec: next,
+        scrollLeftPx: clampScrollLeftPx(next, lengthSec, view.viewportWidthPx, left),
+        scrollTopPx: view.scrollTopPx,
+        reason: "fit",
+    };
+}
+
+/**
+ * 把一次写入"套"到一个视口上 —— 事务用它把尚未落地的写入当作新的基准。
+ *
+ * 【为什么需要】一帧里连续两个滚轮事件时，第二个事件的锚点必须按**第一个已经决定的**
+ * 缩放来算。否则两次缩放各自锚定在旧缩放上，指针下的那一秒会在第二帧跳一下。
+ */
+export function applyCommitToView(
+    view: MidiViewport,
+    commit: MidiViewportCommit | null | undefined,
+    lengthSec: number,
+): MidiViewport {
+    if (!commit) return view;
+    const pxPerSec = clampPxPerSec(commit.pxPerSec ?? view.pxPerSec);
+    const rowHeightPx = clampRowHeightPx(commit.rowHeightPx ?? view.rowHeightPx);
+    return {
+        pxPerSec,
+        rowHeightPx,
+        scrollLeftPx: clampScrollLeftPx(
+            pxPerSec,
+            lengthSec,
+            view.viewportWidthPx,
+            commit.scrollLeftPx,
+        ),
+        scrollTopPx: clampScrollTopPx({ ...view, rowHeightPx }, commit.scrollTopPx),
+        contentWidthPx: contentWidthFor(pxPerSec, lengthSec),
+        viewportWidthPx: view.viewportWidthPx,
+        viewportHeightPx: view.viewportHeightPx,
+    };
+}
+
+/**
+ * 合并同一帧内的多次写入：**位置取最后一次，缩放取最后一次显式给出的**。
+ *
+ * 三条规则各有理由：
+ * - 位置：后一个事件是用户最后想去的地方；
+ * - 缩放：纯滚动提交不带缩放，若按"后者覆盖"就会把同一帧里刚决定的缩放抹掉；
+ * - 原因：`scroll` 是最弱的原因，被更强的原因覆盖，帧日志与门禁才能按 `reason`
+ *   断言"这一帧是不是一次缩放事务"。
+ */
+export function mergeCommit(
+    previous: MidiViewportCommit | null,
+    next: MidiViewportCommit,
+): MidiViewportCommit {
+    if (previous == null) return next;
+    return {
+        pxPerSec: next.pxPerSec ?? previous.pxPerSec,
+        rowHeightPx: next.rowHeightPx ?? previous.rowHeightPx,
+        scrollLeftPx: next.scrollLeftPx,
+        scrollTopPx: next.scrollTopPx,
+        reason: next.reason === "scroll" ? previous.reason : next.reason,
+    };
+}

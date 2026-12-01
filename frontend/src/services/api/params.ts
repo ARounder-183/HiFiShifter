@@ -481,6 +481,14 @@ export const paramsApi = {
             };
         }>("get_midi_take", clipId, takeId ?? null),
 
+    /**
+     * 提交一次 MIDI 编辑。
+     *
+     * 【三种回包】成功给 `data` + `contentHash`（独立 App）或整份 `payload`（插件）；
+     * **冲突**给 `ok:false, error:"midi_take_conflict", snapshot` —— 那是一份与
+     * `getMidiTake` 同形的快照，前端直接应用即可，不必再往返一次。冲突是**用户可恢复**
+     * 状态，不是命令失败（失败才走 `BackendInvokeError`）。
+     */
     editMidiTake: (clipId: string, takeId: string | null, patch: Record<string, unknown>) =>
         invoke<{
             ok: boolean;
@@ -488,6 +496,13 @@ export const paramsApi = {
             data?: Record<string, unknown>;
             contentHash?: string;
             payload?: TimelineResult;
+            snapshot?: {
+                clipId: string;
+                takeId: string;
+                role: "midi_take" | "pitch_reference";
+                contentHash: string;
+                data: Record<string, unknown>;
+            };
         }>("edit_midi_take", clipId, takeId, patch),
 
     createMidiClip: (
