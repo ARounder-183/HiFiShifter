@@ -204,12 +204,23 @@ export function planResizeNotes(args: {
     return { notes, deltaSec, deltaPitch: 0 };
 }
 
-/** 绘制工具的落点（长度默认一个网格步长）。 */
+/**
+ * 绘制工具的落点。
+ *
+ * 【长度从哪来】`lengthSec` 是用户在 MIDI 设置里选的"新音符默认长度"，缺省等于一个
+ * 网格步长。它是**显式设置**，不是"记住上一次拖出来的长度"—— 后者是隐式状态，
+ * 会让"我明明没改设置，画出来却变了"变成一个无法回答的问题。
+ *
+ * 【为什么 end 还要吸格】长度本身可能不是网格的整数倍（默认长度 1/16、当前网格 1/4）。
+ * 不吸格时第二枚音符的起点就会落在半格上，视觉上像"没对齐"，而量化又会把它挪回去。
+ */
 export function planDrawNote(args: {
     readonly startSec: number;
     readonly endSec?: number;
     readonly pitch: number;
     readonly gridSec: number;
+    /** 新音符默认长度（秒）。`undefined` / 非法值 = 一个网格步长。 */
+    readonly lengthSec?: number;
     readonly velocity: number;
     readonly channel: number;
     readonly snapEnabled: boolean;
@@ -218,7 +229,14 @@ export function planDrawNote(args: {
     const snap = (value: number) =>
         args.snapEnabled ? snapSec(value, grid) : Math.max(0, Number.isFinite(value) ? value : 0);
     const startSec = snap(args.startSec);
-    const rawEnd = args.endSec == null ? startSec + grid : snap(args.endSec);
+    const length =
+        Number.isFinite(args.lengthSec) && (args.lengthSec as number) > 0
+            ? (args.lengthSec as number)
+            : grid;
+    const rawEnd =
+        args.endSec == null
+            ? snap(startSec + Math.max(minNoteLengthSec(grid), length))
+            : snap(args.endSec);
     const endSec = Math.max(startSec + minNoteLengthSec(grid), rawEnd);
     return {
         startSec,
@@ -365,6 +383,188 @@ export function diffNoteUpdates(
         }
     }
     return updates;
+}
+
+// ── 选区命令（P2）────────────────────────────────────────────────────
+/*
+ * 三条选择命令共用同一条纪律：**纯函数只回答"哪些下标"**。
+ *
+ * handle 只在模型边界上转换一次（`handlesOfIndices`），因此这里不 import
+ * `midiNoteIdentity` —— 否则"下标 → 值键"的转换会散到三个纯函数里，
+ * 每加一条选择命令就多一处可能拼错的键。
+ */
+
+/** 选中集合里所有音高对应的全部音符（去重后的音高集合）。 */
+export function indicesByPitch(notes: readonly MidiNote[], pitches: Iterable<number>): number[] {
+    const wanted = new Set<number>();
+    for (const pitch of pitches) {
+        if (Number.isFinite(pitch)) wanted.add(Math.round(pitch));
+    }
+    if (wanted.size === 0) return [];
+    const out: number[] = [];
+    notes.forEach((note, index) => {
+        if (wanted.has(Math.round(note.note))) out.push(index);
+    });
+    return out;
+}
+
+/** 选中集合里所有通道对应的全部音符。 */
+export function indicesByChannel(notes: readonly MidiNote[], channels: Iterable<number>): number[] {
+    const wanted = new Set<number>();
+    for (const channel of channels) {
+        if (Number.isFinite(channel)) wanted.add(Math.round(channel) & 15);
+    }
+    if (wanted.size === 0) return [];
+    const out: number[] = [];
+    notes.forEach((note, index) => {
+        if (wanted.has(Math.round(note.channel) & 15)) out.push(index);
+    });
+    return out;
+}
+
+/** 全表 − 当前选区（返回升序下标）。 */
+export function invertIndices(count: number, indices: readonly number[]): number[] {
+    const total = Math.max(0, Math.floor(count));
+    const picked = new Set(normalizeIndices(indices, total));
+    const out: number[] = [];
+    for (let index = 0; index < total; index += 1) {
+        if (!picked.has(index)) out.push(index);
+    }
+    return out;
+}
+
+// ── 变换（P2）────────────────────────────────────────────────────────
+/*
+ * 三个变换都只改"写进后端的字段"（起点 / 终点 / 力度），且都保持表长不变 ——
+ * 于是调用方永远只需要一条 `update_notes`（一个手势一个撤销单元）。
+ */
+
+/**
+ * 确定性噪声：同一个 `seed + index + salt` 永远得到同一个 [-1, 1) 值。
+ *
+ * 【为什么不用 Math.random】人性化必须是**可复现**的：同一批音符、同一个种子，
+ * 结果必须逐位一致，否则单测只能断言"大概在范围内"，而"重复执行会累积漂移"
+ * 这类真实缺陷就永远测不出来。
+ */
+function unitNoise(seed: number, index: number, salt: number): number {
+    let value =
+        (Math.imul(seed | 0, 0x9e3779b1) ^
+            Math.imul(index + 1, 0x85ebca6b) ^
+            Math.imul(salt, 0xc2b2ae35)) >>>
+        0;
+    value = Math.imul(value ^ (value >>> 15), value | 1);
+    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+    const unit = ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+    return unit * 2 - 1;
+}
+
+/**
+ * 人性化的固定种子。
+ *
+ * 【为什么是常量而不是随机数】见上：同一批音符重复执行必须得到同一组偏移，
+ * 否则"人性化两次"会变成不可复现的漂移，用户也无法用撤销/重做比较结果。
+ */
+export const MIDI_HUMANIZE_SEED = 0x51ed270b;
+
+/** 人性化：力度 ±velocityRange、时间 ±timingRangeSec（确定性种子）。 */
+export function humanizeNotes(args: {
+    readonly notes: readonly MidiNote[];
+    readonly indices: readonly number[];
+    /** 力度抖动半径（0..127）；0 = 不改力度。 */
+    readonly velocityRange: number;
+    /** 时间抖动半径（秒）；0 = 不改时间。 */
+    readonly timingRangeSec: number;
+    readonly seed: number;
+}): MidiNote[] {
+    const selected = new Set(normalizeIndices(args.indices, args.notes.length));
+    const velocityRange = Number.isFinite(args.velocityRange)
+        ? Math.max(0, Math.min(127, Math.round(Math.abs(args.velocityRange))))
+        : 0;
+    const timingRange = Number.isFinite(args.timingRangeSec) ? Math.max(0, args.timingRangeSec) : 0;
+    const seed = Number.isFinite(args.seed) ? Math.round(args.seed) : 0;
+    return args.notes.map((note, index) => {
+        if (!selected.has(index)) return note;
+        // 【为什么力度下限是 1】0 在 MIDI 里是 note-off，不是"很轻的音"。
+        const velocity = Math.max(
+            1,
+            Math.min(127, Math.round(note.velocity + unitNoise(seed, index, 1) * velocityRange)),
+        );
+        const shift = timingRange > 0 ? unitNoise(seed, index, 2) * timingRange : 0;
+        const start = Math.max(0, note.startSec + shift);
+        return {
+            ...note,
+            velocity,
+            startSec: start,
+            endSec: Math.max(start + 1e-4, note.endSec + shift),
+        };
+    });
+}
+
+/**
+ * 反向：在选区的时间范围内镜像每一枚音符的起止。
+ *
+ * `range` 由调用方从**选区本身**算出（最早起点 → 最晚终点），因此反向后的整组
+ * 仍落在同一段时间里，不会跑到片段外面。
+ */
+export function reverseNotes(
+    notes: readonly MidiNote[],
+    indices: readonly number[],
+    range: { readonly startSec: number; readonly endSec: number },
+): MidiNote[] {
+    const selected = new Set(normalizeIndices(indices, notes.length));
+    const start = Math.min(range.startSec, range.endSec);
+    const end = Math.max(range.startSec, range.endSec);
+    const sum = start + end;
+    return notes.map((note, index) => {
+        if (!selected.has(index)) return note;
+        const nextStart = Math.max(0, sum - note.endSec);
+        return {
+            ...note,
+            startSec: nextStart,
+            endSec: Math.max(nextStart + 1e-4, sum - note.startSec),
+        };
+    });
+}
+
+/**
+ * 删除重叠：同音高、同通道的相邻音符，后一枚起点早于前一枚终点时收前一枚的终点。
+ *
+ * 【为什么只在**选中集合内部**比较】未选中的音符是用户没要求改的上下文；
+ * 拿它们去裁选中音符会让"我只选了这三个"变成"我的和弦被旁边的音削掉了"。
+ * 【为什么按 (音高, 通道) 分组】不同音高叠在一起是和弦，不是重叠。
+ */
+export function removeOverlaps(notes: readonly MidiNote[], indices: readonly number[]): MidiNote[] {
+    const selected = normalizeIndices(indices, notes.length);
+    const groups = new Map<string, number[]>();
+    for (const index of selected) {
+        const note = notes[index]!;
+        const key = Math.round(note.note) + ":" + (Math.round(note.channel) & 15);
+        const group = groups.get(key);
+        if (group) group.push(index);
+        else groups.set(key, [index]);
+    }
+    const trims = new Map<number, number>();
+    for (const group of groups.values()) {
+        group.sort((a, b) => {
+            const diff = notes[a]!.startSec - notes[b]!.startSec;
+            return diff !== 0 ? diff : notes[a]!.endSec - notes[b]!.endSec;
+        });
+        for (let position = 1; position < group.length; position += 1) {
+            const previousIndex = group[position - 1]!;
+            const current = notes[group[position]!]!;
+            const previous = notes[previousIndex]!;
+            if (current.startSec >= previous.endSec - 1e-9) continue;
+            trims.set(
+                previousIndex,
+                Math.max(previous.startSec + 1e-4, Math.min(previous.endSec, current.startSec)),
+            );
+        }
+    }
+    if (trims.size === 0) return [...notes];
+    return notes.map((note, index) => {
+        const end = trims.get(index);
+        return end == null ? note : { ...note, endSec: end };
+    });
 }
 
 /**

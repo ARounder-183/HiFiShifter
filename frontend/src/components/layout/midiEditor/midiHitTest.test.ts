@@ -11,7 +11,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { hitNote, hitNotesInRect, hitVelocityBar, edgeBandForInput } from "./midiHitTest";
+import { hitNote, hitNotesInRect, edgeBandForInput } from "./midiHitTest";
 import {
     MIDI_DEFAULT_ROW_HEIGHT_PX,
     noteRect,
@@ -210,25 +210,6 @@ describe("框选", () => {
                 rect: { left: Number.NaN, top: 0, width: 1, height: 1 },
             }),
         ).toEqual([]);
-    });
-});
-
-describe("力度柱命中", () => {
-    it("取横向最近且在容差内的音符", () => {
-        const v = view();
-        const x = secToX(v, NOTES[3]!.startSec) + 2;
-        expect(hitVelocityBar({ notes: NOTES, v, xPx: x, tolerancePx: 6 })).toBe(3);
-    });
-
-    it("超出容差返回 null", () => {
-        const v = view();
-        const x = secToX(v, NOTES[3]!.startSec) + 40;
-        expect(hitVelocityBar({ notes: NOTES, v, xPx: x, tolerancePx: 6 })).toBeNull();
-    });
-
-    it("非有限输入返回 null", () => {
-        const v = view();
-        expect(hitVelocityBar({ notes: NOTES, v, xPx: Number.NaN, tolerancePx: 6 })).toBeNull();
     });
 });
 

@@ -62,6 +62,7 @@ function input(overrides: Partial<MidiMenuInput> = {}): MidiMenuInput {
         midiGrid: "1/16",
         role: "midi_take",
         clipboardCount: 2,
+        noteCount: 4,
         shortcuts: { copy: "Ctrl+C", paste: "Ctrl+V" },
         t,
         ...overrides,

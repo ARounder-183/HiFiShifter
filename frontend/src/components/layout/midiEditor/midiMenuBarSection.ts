@@ -136,6 +136,24 @@ export function midiMenuBarEntries(input: MidiMenuBarInput): MidiMenuBarEntry[] 
             disabled: noSelection,
         },
         {
+            key: "humanize",
+            label: t("midi_humanize"),
+            command: "humanize",
+            disabled: noSelection,
+        },
+        {
+            key: "reverse",
+            label: t("midi_reverse"),
+            command: "reverse",
+            disabled: noSelection,
+        },
+        {
+            key: "removeOverlaps",
+            label: t("midi_remove_overlaps"),
+            command: "removeOverlaps",
+            disabled: noSelection,
+        },
+        {
             key: "split",
             label: t("midi_split_at_playhead"),
             command: "split",
@@ -198,6 +216,23 @@ export function midiMenuBarEntries(input: MidiMenuBarInput): MidiMenuBarEntry[] 
             command: "deselect",
             shortcut: shortcuts.deselect,
             disabled: noSelection,
+        },
+        {
+            key: "selectSamePitch",
+            label: t("midi_select_same_pitch"),
+            command: "selectSamePitch",
+            disabled: noSelection,
+        },
+        {
+            key: "selectChannel",
+            label: t("midi_select_same_channel"),
+            command: "selectChannel",
+            disabled: noSelection,
+        },
+        {
+            key: "invertSelection",
+            label: t("midi_invert_selection"),
+            command: "invertSelection",
         },
         {
             key: "zoomToSelection",

@@ -12,6 +12,7 @@
 import { AppDialog } from "../../../ui/Dialog";
 import { AppField, AppForm } from "../../../ui/Field";
 import { AppNumberField, AppSelect } from "../../../ui";
+import { humanizeNotes, MIDI_HUMANIZE_SEED } from "./midiEditorState";
 import type { MidiEditorModel } from "./useMidiEditorModel";
 
 /** 量化。 */
@@ -189,6 +190,70 @@ export function MidiLegatoDialog({ model }: { model: MidiEditorModel }) {
                         />
                     </AppField>
                 ) : null}
+            </AppForm>
+        </AppDialog>
+    );
+}
+
+/** 人性化：力度与时间各抖一个半径（确定性种子，见 midiEditorState）。 */
+export function MidiHumanizeDialog({ model }: { model: MidiEditorModel }) {
+    const t = model.t;
+    const open = model.dialogs.humanize;
+    const close = () => model.setDialogs((previous) => ({ ...previous, humanize: false }));
+    const apply = () => {
+        const indices =
+            model.selectedCount > 0
+                ? model.selectedNotes
+                      .map((note) => model.notes.indexOf(note))
+                      .filter((index) => index >= 0)
+                : model.notes.map((_, index) => index);
+        const next = humanizeNotes({
+            notes: model.notes,
+            indices,
+            velocityRange: model.humanizeVelocityRange,
+            timingRangeSec: model.humanizeTimingMs / 1000,
+            seed: MIDI_HUMANIZE_SEED,
+        });
+        void model.commitNextNotes(next, indices);
+        close();
+    };
+    return (
+        <AppDialog
+            open={open}
+            onOpenChange={(next) => {
+                if (!next) close();
+            }}
+            title={t("midi_humanize")}
+            size="sm"
+            actions={[
+                { id: "cancel", label: t("cancel"), onClick: close },
+                { id: "apply", label: t("ok"), intent: "primary", onClick: apply },
+            ]}
+        >
+            <AppForm>
+                <AppField label={t("midi_humanize_velocity")}>
+                    <AppNumberField
+                        value={model.humanizeVelocityRange}
+                        unit="integer"
+                        min={0}
+                        max={127}
+                        onCommit={(value) =>
+                            model.setHumanizeVelocityRange(
+                                Math.max(0, Math.min(127, Math.round(value))),
+                            )
+                        }
+                    />
+                </AppField>
+                <AppField label={t("midi_humanize_timing")}>
+                    <AppNumberField
+                        value={model.humanizeTimingMs}
+                        unit="milliseconds"
+                        min={0}
+                        onCommit={(value) =>
+                            model.setHumanizeTimingMs(Math.max(0, Math.round(value)))
+                        }
+                    />
+                </AppField>
             </AppForm>
         </AppDialog>
     );

@@ -84,6 +84,11 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
         locateClipStart: vi.fn(),
         selectedCount: 0,
         noteCount: 8,
+        followArrangeGrid: false,
+        autoScrollEnabled: false,
+        autoScrollMode: "scroll",
+        toggleAutoScroll: vi.fn(),
+        setAutoScrollMode: vi.fn(),
     };
     return { ...base, ...overrides } as unknown as MidiEditorModel;
 }
@@ -127,6 +132,22 @@ async function mount(model: MidiEditorModel) {
 function byLabel(label: string): HTMLButtonElement | null {
     return host.querySelector<HTMLButtonElement>('button[aria-label="' + label + '"]');
 }
+
+test("自动滚屏按钮读全局设置（不是 MIDI 自己的第二份开关）", async () => {
+    const model = makeModel({ autoScrollEnabled: true, autoScrollMode: "page" });
+    await mount(model);
+    const button = host.querySelector<HTMLButtonElement>('[data-toolbar-control="autoScroll"]');
+    expect(button, "右簇没有自动滚屏按钮").not.toBeNull();
+    expect(button!.getAttribute("aria-pressed")).toBe("true");
+    expect(button!.getAttribute("aria-label")).toBe(enUS.auto_scroll_tooltip_page);
+});
+
+test("跟随时间轴网格时，网格下拉只读（值由时间轴决定）", async () => {
+    await mount(makeModel({ followArrangeGrid: true }));
+    const grid = byLabel(enUS.midi_toolbar_grid);
+    expect(grid, "找不到网格下拉").not.toBeNull();
+    expect(grid!.disabled).toBe(true);
+});
 
 test("传输 / 网格 / 吸附 / 控制器行 / 试听 / 试听通道 全部在场", async () => {
     await mount(makeModel());

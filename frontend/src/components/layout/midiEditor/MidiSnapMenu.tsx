@@ -36,6 +36,7 @@ export function MidiSnapMenu({
     choices,
     onToggle,
     onSelectGrid,
+    gridLocked = false,
 }: {
     enabled: boolean;
     grid: GridSize;
@@ -46,6 +47,8 @@ export function MidiSnapMenu({
     choices: readonly GridSize[];
     onToggle: () => void;
     onSelectGrid: (grid: GridSize) => void;
+    /** 网格跟随时间轴时为真：划分项只读（改了也不会生效）。 */
+    gridLocked?: boolean;
 }) {
     const anchorRef = React.useRef<HTMLButtonElement | null>(null);
     const menuRef = React.useRef<HTMLDivElement | null>(null);
@@ -56,6 +59,7 @@ export function MidiSnapMenu({
         label: choice,
         radio: true,
         checked: choice === grid,
+        disabled: gridLocked,
         onSelect: () => onSelectGrid(choice),
     }));
 

@@ -41,9 +41,11 @@ import {
     fetchTimeline,
     persistUiSettings,
     seekPlayhead,
+    setAutoScrollMode,
     setMidiEditorSettings,
     setPlayheadSec,
     setTimelineSnapSettings,
+    toggleAutoScroll as toggleAutoScrollAction,
 } from "../../../features/session/sessionSlice";
 import type { ClipInfo, GridSize } from "../../../features/session/sessionTypes";
 import {
@@ -88,6 +90,7 @@ import {
     type MidiTakeSnapshot,
 } from "../../../features/midiEditor/types";
 import type { MidiEditorSettings } from "../../../features/midiEditor/settings";
+import type { AutoScrollMode } from "../../../utils/autoFollowScroll";
 import { registerDragAbort } from "../../../utils/gestureFocusGuard";
 import { pianoKeySound } from "../../../utils/PianoKeySound";
 import { startPointerGesture, type GestureEndReason } from "../pianoRoll/gestures/pointerGesture";
@@ -116,6 +119,9 @@ import {
     addErasedIndex,
     applyMidiOpsLocally,
     buildOpsForNextNotes,
+    indicesByChannel,
+    indicesByPitch,
+    invertIndices,
     minNoteLengthSec,
     normalizeContentRect,
     planDrawNote,
@@ -123,6 +129,8 @@ import {
     planResizeNotes,
     planVelocity,
     primaryIndexOf,
+    removeOverlaps,
+    reverseNotes,
 } from "./midiEditorState";
 import {
     handleAt,
@@ -141,7 +149,8 @@ import {
     type MidiMenuEntry,
     type MidiMenuShortcuts,
 } from "./midiMenuModel";
-import { edgeBandForInput, hitNote, hitNotesInContentRect, hitVelocityBar } from "./midiHitTest";
+import { edgeBandForInput, hitNote, hitNotesInContentRect } from "./midiHitTest";
+import { hitVelocityBar } from "./midiVelocityLayout";
 import { midiCursorFor, type MidiCursor } from "./midiCursor";
 import { buildTempoMapFromTake, sourceToProject, takeBeatsPerBar } from "./midiTimeMapping";
 import type { MidiWheelBindings } from "./midiWheelMatrix";
@@ -318,6 +327,7 @@ export interface MidiEditorDialogs {
     readonly info: boolean;
     readonly inspector: boolean;
     readonly velocityFixed: boolean;
+    readonly humanize: boolean;
 }
 
 const EMPTY_DIALOGS: MidiEditorDialogs = {
@@ -330,6 +340,7 @@ const EMPTY_DIALOGS: MidiEditorDialogs = {
     info: false,
     inspector: false,
     velocityFixed: false,
+    humanize: false,
 };
 
 /** 会话阶段（只影响工具条状态片，不遮挡画布）。 */
@@ -363,6 +374,15 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const rulerLabelSpacingPx = useAppSelector((state) => state.session.rulerLabelSpacingPx);
     const tempoMap = useAppSelector((state) => state.session.tempoMap);
     const isPlaying = useAppSelector((state) => state.session.runtime.isPlaying);
+    /*
+     * 自动滚屏读的是**全局**视图行为（session.autoScrollEnabled / autoScrollMode）。
+     *
+     * 【为什么不在 MIDI 设置片里再存一份】跟随播放头不是 MIDI 编辑器的偏好，
+     * 而是"所有时间轴视图怎么跟着传输走"的一条策略。第二份状态必然与时间轴
+     * 不同步 —— 用户在时间轴上关掉自动滚屏，MIDI 面板却还在滚。
+     */
+    const autoScrollEnabled = useAppSelector((state) => state.session.autoScrollEnabled);
+    const autoScrollMode = useAppSelector((state) => state.session.autoScrollMode);
     /** 「弹出展示参数」：四类读数（琴键 / 手势 / 力度 / 控制器）的唯一开关。 */
     const showParamValuePopup = useAppSelector((state) => state.session.showParamValuePopup);
     const historyRevision = useAppSelector((state) => state.session.historyRevision);
@@ -490,6 +510,9 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const [legatoOverlapMs, setLegatoOverlapMs] = React.useState(10);
     const [legatoFixedSec, setLegatoFixedSec] = React.useState(0.5);
     const [velocityFixedValue, setVelocityFixedValue] = React.useState(100);
+    /** 人性化的两个半径（力度 / 毫秒）。对话框只改草稿，确定时一次提交。 */
+    const [humanizeVelocityRange, setHumanizeVelocityRange] = React.useState(12);
+    const [humanizeTimingMs, setHumanizeTimingMs] = React.useState(8);
     // ── refs（手势期间的可变状态）────────────────────────────────────
     const snapshotRef = React.useRef<MidiTakeSnapshot | null>(null);
     const notesRef = React.useRef<MidiNote[]>([]);
@@ -613,6 +636,16 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const showGhosts = midiSettings.showGhosts;
     const gridSec = React.useMemo(() => gridSecFor(editorBpm, grid), [editorBpm, grid]);
     const minLengthSec = React.useMemo(() => minNoteLengthSec(gridSec), [gridSec]);
+    /**
+     * 新音符的默认长度（秒）。
+     *
+     * 【为什么用同一个 `gridSecFor`】默认长度与网格是**同一种量**（音乐时值的划分），
+     * 换算必须走同一个函数 —— 各写一份 BPM 换算，在 6/8 或变速工程里就会分叉。
+     */
+    const noteLengthSec = React.useMemo(
+        () => gridSecFor(editorBpm, midiSettings.noteLength),
+        [editorBpm, midiSettings.noteLength],
+    );
 
     const cachedSession = React.useMemo(() => readMidiSession(bindingKey), [bindingKey]);
 
@@ -737,6 +770,15 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const takeReadonly =
         isPluginMode() && clip?.activeTakeId != null && takeId !== clip.activeTakeId;
     const canWrite = (!isPluginMode() || canWriteHostMidi()) && !takeReadonly;
+    /**
+     * 释放力度能否**读回**。
+     *
+     * 【为什么插件里恒为假】REAPER 的 `MIDI_GetNote` 不返回 note-off velocity（见
+     * `host/reaper/midi.rs`），写进去的值读回来永远是 0。因此该字段在插件里"只写不读"：
+     * 编辑框仍可用（写是有效的），但界面要标注"宿主读回时不可用"，否则用户会以为
+     * 自己刚填的 64 被吃掉了。
+     */
+    const releaseVelocityRoundTrip = !isPluginMode();
     const caps: MidiMenuCaps = React.useMemo(
         () => ({
             canWrite,
@@ -1159,24 +1201,32 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const readSelected = React.useCallback(() => selectedIndexSetRef.current, []);
 
     // ── 鬼影 ────────────────────────────────────────────────────────
-    const ghostTakeIds = React.useMemo(
+    /**
+     * 鬼影的**内容键**：`takeId:contentHash` 拼成的字符串。
+     *
+     * 【为什么必须是字符串】此前依赖的是 `clip.takes` 这个**数组身份**。时间线每 250ms
+     * 刷新一次，数组每次都是新的 ⇒ 只要有别的 take，这个 effect 每帧都重发 N 次
+     * `getMidiTake`。内容没变就不该重读；而"内容有没有变"只有一个稳定判据：哈希。
+     */
+    const ghostKey = React.useMemo(
         () =>
             (clip?.takes ?? [])
-                .map((entry) => entry.id)
-                .filter((id) => id !== takeId)
+                .filter((entry) => entry.id !== takeId)
+                .map((entry) => entry.id + ":" + (entry.midiTakeContentHash ?? ""))
                 .join(","),
         [clip?.takes, takeId],
     );
 
     React.useEffect(() => {
-        if (!showGhosts || !clipId || ghostTakeIds === "") {
+        if (!showGhosts || !clipId || ghostKey === "") {
             setGhostNotes([]);
             return;
         }
         let cancelled = false;
         void (async () => {
             const collected: MidiNote[] = [];
-            for (const id of ghostTakeIds.split(",")) {
+            // 逐个 take **串行**读：一次打出八条 IPC 会让主线程上的编辑回包排在它们后面。
+            for (const id of ghostKey.split(",").map((part) => part.split(":")[0]!)) {
                 try {
                     const result = await paramsApi.getMidiTake(clipId, id);
                     if (cancelled) return;
@@ -1192,7 +1242,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         return () => {
             cancelled = true;
         };
-    }, [clipId, ghostTakeIds, showGhosts]);
+    }, [clipId, ghostKey, showGhosts]);
 
     // ── 编辑命令 ────────────────────────────────────────────────────
     const pasteAnchorSec = React.useCallback(() => {
@@ -1589,11 +1639,34 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 endSec,
                 pitch,
                 gridSec,
+                lengthSec: noteLengthSec,
                 velocity: midiSettings.defaultVelocity,
                 channel: midiSettings.defaultChannel,
                 snapEnabled,
             }),
-        [gridSec, midiSettings.defaultChannel, midiSettings.defaultVelocity, snapEnabled],
+        [
+            gridSec,
+            midiSettings.defaultChannel,
+            midiSettings.defaultVelocity,
+            noteLengthSec,
+            snapEnabled,
+        ],
+    );
+
+    /*
+     * 自动滚屏的两个写入口。
+     *
+     * 【为什么必须 useCallback】它们进工具条的 props；每次渲染换一个函数会让
+     * AutoScrollButton 的菜单在父级重渲染时重建（与其它按钮的写法一致）。
+     */
+    const toggleAutoScroll = React.useCallback(() => {
+        dispatch(toggleAutoScrollAction());
+    }, [dispatch]);
+    const applyAutoScrollMode = React.useCallback(
+        (mode: AutoScrollMode) => {
+            dispatch(setAutoScrollMode(mode));
+        },
+        [dispatch],
     );
 
     /** 命令入口（菜单 / 快捷键共用）。 */
@@ -1632,6 +1705,31 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 case "deselect":
                     applySelectionIndices([], false);
                     return;
+                /*
+                 * 三条选择命令都算**用户显式选择**（intentional = true）：
+                 * 抓住其中一枚拖动时整组一起动 —— 这正是"选同音高"之后用户要做的事。
+                 */
+                case "selectSamePitch": {
+                    const base = baseNotes();
+                    const indices = selectedIndices();
+                    if (indices.length === 0) return;
+                    const pitches = new Set(indices.map((index) => base[index]!.note));
+                    applySelectionIndices(indicesByPitch(base, pitches), true);
+                    return;
+                }
+                case "selectChannel": {
+                    const base = baseNotes();
+                    const indices = selectedIndices();
+                    if (indices.length === 0) return;
+                    const channels = new Set(indices.map((index) => base[index]!.channel));
+                    applySelectionIndices(indicesByChannel(base, channels), true);
+                    return;
+                }
+                case "invertSelection": {
+                    const base = baseNotes();
+                    applySelectionIndices(invertIndices(base.length, selectedIndices()), true);
+                    return;
+                }
                 case "quantize":
                     setDialogs((previous) => ({ ...previous, quantize: true }));
                     return;
@@ -1641,6 +1739,31 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 case "legato":
                     setDialogs((previous) => ({ ...previous, legato: true }));
                     return;
+                case "humanize":
+                    setDialogs((previous) => ({ ...previous, humanize: true }));
+                    return;
+                case "reverse": {
+                    const base = baseNotes();
+                    const indices = selectedIndices();
+                    if (indices.length === 0) return;
+                    const picked = indices
+                        .map((index) => base[index])
+                        .filter((note): note is MidiNote => note != null);
+                    if (picked.length === 0) return;
+                    const next = reverseNotes(base, indices, {
+                        startSec: Math.min(...picked.map((note) => note.startSec)),
+                        endSec: Math.max(...picked.map((note) => note.endSec)),
+                    });
+                    void commitNextNotes(next, indices);
+                    return;
+                }
+                case "removeOverlaps": {
+                    const base = baseNotes();
+                    const indices = selectedIndices();
+                    if (indices.length === 0) return;
+                    void commitNextNotes(removeOverlaps(base, indices), indices);
+                    return;
+                }
                 case "split":
                     void splitAtPlayhead();
                     return;
@@ -2289,6 +2412,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                         endSec: point.sec,
                         pitch: gesture.anchorPoint.pitch,
                         gridSec,
+                        lengthSec: noteLengthSec,
                         velocity: midiSettings.defaultVelocity,
                         channel: midiSettings.defaultChannel,
                         snapEnabled: false,
@@ -2391,6 +2515,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             kbNoSnap,
             midiSettings.defaultChannel,
             midiSettings.defaultVelocity,
+            noteLengthSec,
             readViewport,
             readout,
             readoutDuration,
@@ -2841,12 +2966,17 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             const x = event.clientX - rect.left;
             const view = readViewport();
             const base = baseNotes();
-            const index = hitVelocityBar({ notes: base, v: view, xPx: x, tolerancePx: 6 });
-            if (index == null) return;
+            const hit = hitVelocityBar({ notes: base, v: view, xPx: x, tolerancePx: 6 });
+            if (hit == null) return;
+            /*
+             * 【为什么"命中柱在选区里"要改整组】和弦的柱是**一根**，而选区可能是八枚
+             * 音符。此时用户按下的意思是"把这批一起调"，不是"只调这一枚"；反之若命中
+             * 的柱不在选区里，选区先被替换成这一根柱代表的全部音符（聚合柱 = 整组）。
+             */
             let indices = indicesOfHandles(base, selectionRef.current);
-            if (!indices.includes(index)) {
-                selectAgainst(base, [index], false);
-                indices = [index];
+            if (!hit.indices.some((index) => indices.includes(index))) {
+                selectAgainst(base, hit.indices, false);
+                indices = [...hit.indices];
             }
             draftRef.current = base;
             beginGesture(
@@ -2864,7 +2994,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                     originSelection: selectionRef.current,
                     base,
                     indices,
-                    primaryIndex: index,
+                    primaryIndex: hit.index,
                     drawIndex: -1,
                     erased: new Set(),
                     laneTop: rect.top,
@@ -2897,14 +3027,14 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             const rect = event.currentTarget.getBoundingClientRect();
             const view = readViewport();
             const base = baseNotes();
-            const index = hitVelocityBar({
+            const hit = hitVelocityBar({
                 notes: base,
                 v: view,
                 xPx: event.clientX - rect.left,
                 tolerancePx: 6,
             });
-            applyCursor(index == null ? "default" : "ns-resize", event.currentTarget);
-            const note = index == null ? undefined : base[index];
+            applyCursor(hit == null ? "default" : "ns-resize", event.currentTarget);
+            const note = hit == null ? undefined : base[hit.index];
             if (note) {
                 readout.showPointer(event, [
                     t("midi_velocity_lane") + " " + String(Math.round(note.velocity)),
@@ -3153,6 +3283,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             },
             role: (snapshot?.role ?? "midi_take") as "midi_take" | "pitch_reference",
             clipboardCount: noteClipboard.length,
+            noteCount: displayNotes.length,
             shortcuts: shortcutLabels,
             midiSnapEnabled: snapEnabled,
             midiGrid: grid,
@@ -3162,6 +3293,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         canWrite,
         caps,
         clip,
+        displayNotes.length,
         grid,
         noteClipboard.length,
         selectedNotes,
@@ -3266,6 +3398,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         gridSec,
         minLengthSec,
         grid,
+        followArrangeGrid: midiSettings.followArrangeGrid,
         snapEnabled,
         midiSettings,
         patchMidiSettings,
@@ -3284,6 +3417,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         // 能力
         canWrite,
         takeReadonly,
+        releaseVelocityRoundTrip,
         caps,
         // 状态
         phase,
@@ -3330,6 +3464,8 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         marqueeRef,
         snapGuideRef,
         readout,
+        readoutPosition,
+        readoutDuration,
         rootRef,
         displayNotesRef,
         selectionIntentional,
@@ -3368,6 +3504,15 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         setLegatoFixedSec,
         velocityFixedValue,
         setVelocityFixedValue,
+        humanizeVelocityRange,
+        setHumanizeVelocityRange,
+        humanizeTimingMs,
+        setHumanizeTimingMs,
+        // 自动滚屏（全局视图行为，见上方 selector 的说明）
+        autoScrollEnabled,
+        autoScrollMode,
+        toggleAutoScroll,
+        setAutoScrollMode: applyAutoScrollMode,
         // 命令（对话框提交用）
         commitNextNotes,
         commitOps,

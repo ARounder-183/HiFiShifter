@@ -51,6 +51,9 @@ export type MidiEditCommand =
     | "quantize"
     | "transpose"
     | "legato"
+    | "humanize"
+    | "reverse"
+    | "removeOverlaps"
     | "velocityUp"
     | "velocityDown"
     | "velocityFixed"
@@ -58,6 +61,9 @@ export type MidiEditCommand =
     | "noteProperties"
     | "selectAll"
     | "deselect"
+    | "selectSamePitch"
+    | "selectChannel"
+    | "invertSelection"
     | "newNoteHere"
     | "zoomIn"
     | "zoomOut"
@@ -104,6 +110,9 @@ export const MIDI_EDIT_COMMANDS: readonly MidiEditCommand[] = [
     "quantize",
     "transpose",
     "legato",
+    "humanize",
+    "reverse",
+    "removeOverlaps",
     "velocityUp",
     "velocityDown",
     "velocityFixed",
@@ -111,6 +120,9 @@ export const MIDI_EDIT_COMMANDS: readonly MidiEditCommand[] = [
     "noteProperties",
     "selectAll",
     "deselect",
+    "selectSamePitch",
+    "selectChannel",
+    "invertSelection",
     "newNoteHere",
     "zoomIn",
     "zoomOut",
@@ -261,6 +273,8 @@ export interface MidiMenuInput {
     readonly role: "midi_take" | "pitch_reference";
     /** 音符剪贴板里有多少枚音符（0 = 粘贴禁用）。 */
     readonly clipboardCount: number;
+    /** 当前音符表长度（0 = 反选没有对象）。 */
+    readonly noteCount: number;
     readonly shortcuts: MidiMenuShortcuts;
     readonly t: (key: MessageKey) => string;
 }
@@ -394,6 +408,24 @@ function transformEntries(input: MidiMenuInput): MidiMenuEntry[] {
             shortcut: shortcuts.legato,
             disabled,
         },
+        {
+            key: "humanize",
+            label: t("midi_humanize"),
+            command: "humanize",
+            disabled,
+        },
+        {
+            key: "reverse",
+            label: t("midi_reverse"),
+            command: "reverse",
+            disabled,
+        },
+        {
+            key: "removeOverlaps",
+            label: t("midi_remove_overlaps"),
+            command: "removeOverlaps",
+            disabled,
+        },
     ];
 }
 
@@ -439,6 +471,32 @@ function valueEntries(input: MidiMenuInput): MidiMenuEntry[] {
             // 两者同名会让用户以为"改通道 = 改试听过滤"。
             label: t("midi_note_channel"),
             items: channelItems,
+        },
+    ];
+}
+
+/**
+ * 选择命令（同音高 / 同通道）。
+ *
+ * 【为什么住在音符菜单而不是空白菜单】它们的宾语是"我正右键的这一枚"：
+ * 用户点中一个 C，想的是"把这个 C 在整段里的同类都选上"。空白菜单没有这枚音符，
+ * 也就没有可推断的音高与通道。
+ */
+function selectionEntries(input: MidiMenuInput): MidiMenuEntry[] {
+    const disabled = input.selectionCount === 0;
+    return [
+        {
+            key: "selectSamePitch",
+            label: input.t("midi_select_same_pitch"),
+            command: "selectSamePitch",
+            disabled,
+            separatorBefore: true,
+        },
+        {
+            key: "selectChannel",
+            label: input.t("midi_select_same_channel"),
+            command: "selectChannel",
+            disabled,
         },
     ];
 }
@@ -593,6 +651,7 @@ export function buildNoteMenu(input: MidiMenuInput): MidiMenuEntry[] {
         ...structureEntries(input),
         ...transformEntries(input),
         ...valueEntries(input),
+        ...selectionEntries(input),
         ...propertyEntries(input),
     ]);
 }
@@ -647,6 +706,12 @@ export function buildEmptyMenu(input: MidiMenuInput): MidiMenuEntry[] {
                   shortcut: shortcuts.deselect,
                   disabled: input.selectionCount === 0,
               },
+              {
+                  key: "invertSelection",
+                  label: t("midi_invert_selection"),
+                  command: "invertSelection",
+                  disabled: input.noteCount === 0,
+              },
           ]
         : [
               {
@@ -661,6 +726,12 @@ export function buildEmptyMenu(input: MidiMenuInput): MidiMenuEntry[] {
                   command: "deselect",
                   shortcut: shortcuts.deselect,
                   disabled: input.selectionCount === 0,
+              },
+              {
+                  key: "invertSelection",
+                  label: t("midi_invert_selection"),
+                  command: "invertSelection",
+                  disabled: input.noteCount === 0,
               },
           ];
     return collapseMidiMenuEntries([

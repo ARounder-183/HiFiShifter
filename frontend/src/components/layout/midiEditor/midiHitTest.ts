@@ -24,7 +24,6 @@ import {
     noteRect,
     rectsIntersect,
     rowTopAtPitch,
-    secToX,
     type MidiNoteLike,
     type MidiRect,
     type MidiViewport,
@@ -145,36 +144,4 @@ export function hitNotesInContentRect(args: {
         out.push(index);
     }
     return out;
-}
-
-/**
- * 力度 lane 的命中：返回"柱子在横向 `tolerancePx` 内且最近"的音符下标。
- *
- * 【为什么只看横向】lane 的纵向是力度值（0–127），点哪一行都应该改同一个音符 ——
- * 用户按住的是"这根柱子"，不是"这个力度值"。因此纵向完全不参与判定。
- *
- * 同距离时取**后画**的那一枚（与卷帘的倒序命中一致）。
- */
-export function hitVelocityBar(args: {
-    readonly notes: readonly MidiNoteLike[];
-    readonly v: MidiViewport;
-    readonly xPx: number;
-    readonly tolerancePx: number;
-}): number | null {
-    const { notes, v, xPx } = args;
-    if (!finite(xPx)) return null;
-    const tolerance = Math.max(1, Number.isFinite(args.tolerancePx) ? args.tolerancePx : 6);
-    let best: number | null = null;
-    let bestDistance = Infinity;
-    for (let index = 0; index < notes.length; index += 1) {
-        const note = notes[index]!;
-        if (!finite(note.startSec)) continue;
-        const distance = Math.abs(secToX(v, note.startSec) - xPx);
-        if (distance > tolerance) continue;
-        if (distance <= bestDistance) {
-            bestDistance = distance;
-            best = index;
-        }
-    }
-    return best;
 }

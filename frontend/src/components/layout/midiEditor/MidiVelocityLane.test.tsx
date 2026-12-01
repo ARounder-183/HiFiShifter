@@ -1,0 +1,189 @@
+// @vitest-environment jsdom
+/**
+ * 力度行的两条**上屏 / 命中**契约（D4 的回归）。
+ *
+ * 【为什么必须钉住】同起点的和弦在旧实现里三根柱画在同一个 x 上：看起来只有一根，
+ * 拖它却只能改到"最后一枚"的力度。这里用记录型上下文断言**画出来的 x 互不相同**，
+ * 再用**同一份几何**（`velocityBarRects` / `hitVelocityBar`）验证"点第三根柱
+ * 命中第三枚音符" —— 画与命中只要分叉，这两条里必有一条失败。
+ *
+ * jsdom 没有 2D 上下文，也没有布局：画布矩形恒为 0×0，必须桩成真实面板尺寸。
+ */
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import type { MidiNote } from "../../../features/midiEditor/types";
+import { resolveMidiEditorColors } from "./midiEditorColors";
+import { MidiVelocityLane } from "./MidiVelocityLane";
+import { hitVelocityBar, velocityBarRects } from "./midiVelocityLayout";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+class ResizeObserverStub {
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+}
+(globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= ResizeObserverStub;
+
+const COLORS = resolveMidiEditorColors(true);
+
+/** 三音和弦：同起点、不同音高（DAW 里最典型的"一根柱还是三根柱"场景）。 */
+const CHORD: readonly MidiNote[] = [
+    {
+        startSec: 0,
+        endSec: 0.5,
+        note: 60,
+        velocity: 100,
+        releaseVelocity: 0,
+        channel: 0,
+        muted: false,
+    },
+    {
+        startSec: 0,
+        endSec: 0.5,
+        note: 64,
+        velocity: 80,
+        releaseVelocity: 0,
+        channel: 0,
+        muted: false,
+    },
+    {
+        startSec: 0,
+        endSec: 0.5,
+        note: 67,
+        velocity: 60,
+        releaseVelocity: 0,
+        channel: 0,
+        muted: false,
+    },
+];
+
+const VIEWPORT = {
+    pxPerSec: 100,
+    scrollLeftPx: 0,
+    scrollTopPx: 0,
+    contentWidthPx: 1000,
+    rowHeightPx: 12,
+    viewportWidthPx: 400,
+    viewportHeightPx: 120,
+};
+
+interface FillCall {
+    readonly style: string;
+    readonly x: number;
+    readonly width: number;
+}
+
+function createRecordingContext(): { ctx: CanvasRenderingContext2D; fills: FillCall[] } {
+    const fills: FillCall[] = [];
+    const noop = () => undefined;
+    const ctx = {
+        fillStyle: "",
+        strokeStyle: "",
+        lineWidth: 1,
+        globalAlpha: 1,
+        font: "",
+        textBaseline: "",
+        textAlign: "",
+        fillRect(x: number, _y: number, width: number, _height: number) {
+            fills.push({ style: String(this.fillStyle), x, width });
+        },
+        clearRect: noop,
+        strokeRect: noop,
+        beginPath: noop,
+        moveTo: noop,
+        lineTo: noop,
+        stroke: noop,
+        save: noop,
+        restore: noop,
+        rect: noop,
+        clip: noop,
+        fillText: noop,
+        setTransform: noop,
+        measureText: () => ({ width: 10 }),
+    };
+    return { ctx: ctx as unknown as CanvasRenderingContext2D, fills };
+}
+
+let host: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+});
+
+afterEach(async () => {
+    await act(async () => root.unmount());
+    document.body.innerHTML = "";
+});
+
+function stubCanvasRect(): void {
+    HTMLCanvasElement.prototype.getBoundingClientRect = function () {
+        return {
+            x: 0,
+            y: 0,
+            width: 400,
+            height: 120,
+            top: 0,
+            left: 0,
+            right: 400,
+            bottom: 120,
+            toJSON: () => ({}),
+        } as DOMRect;
+    } as never;
+}
+
+async function mountLane(notes: readonly MidiNote[]): Promise<FillCall[]> {
+    stubCanvasRect();
+    const recording = createRecordingContext();
+    HTMLCanvasElement.prototype.getContext = (() => recording.ctx) as never;
+    await act(async () => {
+        root.render(
+            <MidiVelocityLane
+                readNotes={() => notes}
+                readSelected={() => new Set<number>()}
+                colors={COLORS}
+                readViewport={() => VIEWPORT}
+                subscribePaint={() => () => undefined}
+                onPointerDown={() => undefined}
+                onPointerMove={() => undefined}
+                onPointerLeave={() => undefined}
+            />,
+        );
+    });
+    return recording.fills;
+}
+
+describe("MidiVelocityLane", () => {
+    it("三音和弦画成三根 x 互不相同的柱（不是叠在一根上）", async () => {
+        const fills = await mountLane(CHORD);
+        const bars = fills.filter((fill) => fill.style === COLORS.velocityBar);
+        expect(bars).toHaveLength(3);
+        const xs = bars.map((bar) => bar.x);
+        expect(new Set(xs).size).toBe(3);
+        // 扇开量必须是 1px 级：再多就会在密集和弦上糊成一片。
+        expect(Math.max(...xs) - Math.min(...xs)).toBe(2);
+    });
+
+    it("点第三根柱命中第三枚音符（画与命中同一份几何）", async () => {
+        const fills = await mountLane(CHORD);
+        const bars = fills.filter((fill) => fill.style === COLORS.velocityBar);
+        const third = bars[2]!;
+        const hit = hitVelocityBar({
+            notes: CHORD,
+            v: VIEWPORT,
+            xPx: third.x + 1,
+            tolerancePx: 2,
+        });
+        expect(hit).not.toBeNull();
+        expect(hit!.index).toBe(2);
+        expect(hit!.indices).toEqual([2]);
+        // 反向：第三根柱的 x 也确实来自同一份几何。
+        const rects = velocityBarRects(CHORD, VIEWPORT);
+        expect(rects[2]!.x).toBe(third.x);
+    });
+});

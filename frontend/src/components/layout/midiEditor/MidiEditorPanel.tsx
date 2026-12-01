@@ -43,6 +43,7 @@ import { MidiPreviewSettingsDialog } from "./MidiPreviewSettingsDialog";
 import { MidiInfoDialog } from "./MidiInfoDialog";
 import { MidiSettingsDialog } from "./MidiSettingsDialog";
 import {
+    MidiHumanizeDialog,
     MidiLegatoDialog,
     MidiQuantizeDialog,
     MidiTransposeDialog,
@@ -192,6 +193,7 @@ export function MidiEditorPanel(_props: Props) {
             <MidiQuantizeDialog model={model} />
             <MidiTransposeDialog model={model} />
             <MidiLegatoDialog model={model} />
+            <MidiHumanizeDialog model={model} />
             <MidiVelocityFixedDialog model={model} />
             <NewMidiClipDialog
                 open={newClipOpen}

@@ -28,6 +28,7 @@ interface Draft {
     startSec: number;
     endSec: number;
     velocity: number;
+    releaseVelocity: number;
     channel: number;
     muted: boolean;
 }
@@ -38,6 +39,7 @@ function toDraft(note: MidiNote): Draft {
         startSec: note.startSec,
         endSec: note.endSec,
         velocity: note.velocity,
+        releaseVelocity: note.releaseVelocity,
         channel: note.channel,
         muted: note.muted,
     };
@@ -84,6 +86,8 @@ export function MidiNoteInspectorDialog({ model }: { model: MidiEditorModel }) {
             return;
         }
         const velocity = Math.max(0, Math.min(127, Math.round(draft.velocity)));
+        // 释放力度与力度同值域；宿主读不回来时它仍然是"写"，只是不回显。
+        const releaseVelocity = Math.max(0, Math.min(127, Math.round(draft.releaseVelocity)));
         const channel = Math.max(0, Math.min(15, Math.round(draft.channel)));
         const startSec = Math.max(0, Math.min(draft.startSec, draft.endSec - 0.001));
         const endSec = Math.max(startSec + 0.001, draft.endSec);
@@ -91,13 +95,14 @@ export function MidiNoteInspectorDialog({ model }: { model: MidiEditorModel }) {
 
         const next: MidiNote[] = targets.map(({ base }) =>
             multi
-                ? { ...base, velocity, channel, muted: draft.muted }
+                ? { ...base, velocity, releaseVelocity, channel, muted: draft.muted }
                 : {
                       ...base,
                       note: pitch,
                       startSec,
                       endSec,
                       velocity,
+                      releaseVelocity,
                       channel,
                       muted: draft.muted,
                   },
@@ -160,6 +165,7 @@ export function MidiNoteInspectorDialog({ model }: { model: MidiEditorModel }) {
                                     }
                                 />
                             </AppField>
+                            {/* 起点 / 终点：秒是**编辑**单位，音乐时间是**阅读**单位。 */}
                             <AppField label={t("midi_inspector_start")}>
                                 <AppNumberField
                                     value={draft.startSec}
@@ -170,6 +176,9 @@ export function MidiNoteInspectorDialog({ model }: { model: MidiEditorModel }) {
                                         )
                                     }
                                 />
+                                <div className="text-qt-xs text-qt-text-muted">
+                                    {model.readoutPosition(draft.startSec)}
+                                </div>
                             </AppField>
                             <AppField label={t("midi_inspector_end")}>
                                 <AppNumberField
@@ -181,6 +190,9 @@ export function MidiNoteInspectorDialog({ model }: { model: MidiEditorModel }) {
                                         )
                                     }
                                 />
+                                <div className="text-qt-xs text-qt-text-muted">
+                                    {model.readoutPosition(draft.endSec)}
+                                </div>
                             </AppField>
                         </>
                     )}
@@ -194,6 +206,28 @@ export function MidiNoteInspectorDialog({ model }: { model: MidiEditorModel }) {
                                 )
                             }
                         />
+                    </AppField>
+                    {/*
+                      释放力度与力度放在一起：它们是同一件事的两端（按下 / 抬起）。
+                      插件里只写不读，因此下面挂一行说明 —— 否则用户会以为值被吃掉了。
+                    */}
+                    <AppField label={t("midi_inspector_release_velocity")}>
+                        <AppNumberField
+                            value={draft.releaseVelocity}
+                            unit="integer"
+                            min={0}
+                            max={127}
+                            onCommit={(value) =>
+                                setDraft((current) =>
+                                    current ? { ...current, releaseVelocity: value } : current,
+                                )
+                            }
+                        />
+                        {model.releaseVelocityRoundTrip ? null : (
+                            <div className="text-qt-xs text-qt-text-muted">
+                                {t("midi_inspector_release_velocity_hint")}
+                            </div>
+                        )}
                     </AppField>
                     <AppField label={t("midi_inspector_channel")}>
                         <AppSelect

@@ -1,0 +1,139 @@
+// @vitest-environment jsdom
+/**
+ * MIDI 设置对话框：**有字段就必须有入口**（D7）。
+ *
+ * 【为什么值得一条组件测试】`noteLength` / `defaultVelocity` / `defaultChannel` 曾经
+ * 只有字段、没有 UI —— 用户画出来的音符一直用着一份他改不了的默认值。这里钉住
+ * "五个字段真的渲染"，以及"每次改动立刻 patch（没有确定/取消）"。
+ */
+import { combineReducers, configureStore } from "@reduxjs/toolkit";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { Provider } from "react-redux";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+
+import keybindingsReducer from "../../../features/keybindings/keybindingsSlice";
+import interactionReducer from "../../../features/session/interactionSlice";
+import sessionReducer from "../../../features/session/sessionSlice";
+import { DEFAULT_MIDI_EDITOR_SETTINGS } from "../../../features/midiEditor/settings";
+import { I18nProvider } from "../../../i18n/I18nProvider";
+import { AppThemeProvider } from "../../../theme/AppThemeProvider";
+import { MidiSettingsDialog } from "./MidiSettingsDialog";
+import type { MidiEditorModel } from "./useMidiEditorModel";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+class ResizeObserverStub {
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+}
+(globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= ResizeObserverStub;
+
+function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiEditorModel {
+    return {
+        t: (key: string) => key,
+        dialogs: { settings: true },
+        setDialogs: vi.fn(),
+        midiSettings: { ...DEFAULT_MIDI_EDITOR_SETTINGS },
+        patchMidiSettings: vi.fn(),
+        ...overrides,
+    } as unknown as MidiEditorModel;
+}
+
+let host: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+    localStorage.setItem("hifishifter.locale", "en-US");
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+});
+
+afterEach(async () => {
+    await act(async () => root.unmount());
+    document.body.innerHTML = "";
+});
+
+function makeStore() {
+    return configureStore({
+        reducer: combineReducers({
+            session: sessionReducer,
+            keybindings: keybindingsReducer,
+            interaction: interactionReducer,
+        }),
+    });
+}
+
+async function mountDialog(model: MidiEditorModel) {
+    await act(async () => {
+        root.render(
+            <Provider store={makeStore()}>
+                <AppThemeProvider>
+                    <I18nProvider>
+                        <MidiSettingsDialog model={model} />
+                    </I18nProvider>
+                </AppThemeProvider>
+            </Provider>,
+        );
+    });
+}
+
+test("新音符默认值 / Swing / 跟随时间轴网格 全部有入口", async () => {
+    await mountDialog(makeModel());
+    const text = document.body.textContent ?? "";
+    for (const key of [
+        "midi_settings_defaults",
+        "midi_settings_velocity",
+        "midi_settings_channel",
+        "midi_settings_note_length",
+        "midi_settings_swing",
+        "midi_settings_swing_percent",
+        "midi_settings_follow_grid",
+    ]) {
+        expect(text, key + " 没有渲染").toContain(key);
+    }
+});
+
+test("改默认力度立刻 patch（没有确定 / 取消）", async () => {
+    const model = makeModel();
+    await mountDialog(model);
+    const input = Array.from(document.querySelectorAll<HTMLInputElement>("input")).find(
+        (node) => node.value === "100",
+    );
+    expect(input, "找不到默认力度输入").not.toBeNull();
+    await act(async () => {
+        input!.focus();
+        input!.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
+        );
+    });
+    // 数字框的提交走帧合并（一次滚轮手势最多一帧一次），等一帧再断言。
+    await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    const patch = model.patchMidiSettings as unknown as ReturnType<typeof vi.fn>;
+    expect(patch).toHaveBeenCalledWith({ defaultVelocity: 101 });
+});
+
+test("打开「跟随时间轴网格」立刻 patch followArrangeGrid", async () => {
+    const model = makeModel();
+    await mountDialog(model);
+    /*
+     * AppSwitchRow 用 <label htmlFor> 关联控件，没有 aria-label：
+     * 按"标签文本"找那一个开关，而不是取第一个（第一个是 Swing）。
+     */
+    const toggle = Array.from(document.querySelectorAll<HTMLElement>('[role="switch"]')).find(
+        (node) => {
+            const label = node.id ? document.querySelector(`label[for="${node.id}"]`) : null;
+            return (label?.textContent ?? "") === "midi_settings_follow_grid";
+        },
+    );
+    expect(toggle, "找不到跟随网格开关").not.toBeNull();
+    await act(async () => {
+        toggle!.click();
+    });
+    const patch = model.patchMidiSettings as unknown as ReturnType<typeof vi.fn>;
+    expect(patch).toHaveBeenCalledWith({ followArrangeGrid: true });
+});

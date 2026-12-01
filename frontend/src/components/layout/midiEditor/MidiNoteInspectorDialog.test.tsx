@@ -64,6 +64,9 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiEditor
         selectedNotes: [NOTE],
         selectedCount: 1,
         commitOps: vi.fn(async () => true),
+        readoutPosition: (sec: number) => sec.toFixed(3) + "s",
+        readoutDuration: (sec: number) => sec.toFixed(3) + "s",
+        releaseVelocityRoundTrip: true,
         ...overrides,
     };
     /*
@@ -214,6 +217,33 @@ test("多选：只开放力度 / 通道 / 静音，一次提交批量生效", as
     // 一条 op、两枚音符 —— 一个手势一个撤销单元。
     expect(ops).toHaveLength(1);
     expect(ops[0]!.updates.map((update) => update.index)).toEqual([0, 1]);
+});
+
+test("起点 / 终点同时给音乐时间，释放力度写进 release_velocity", async () => {
+    const model = makeModel();
+    await mountDialog(model);
+    const text = document.body.textContent ?? "";
+    // 音乐时间是阅读单位：秒输入下面必须有一行格式化后的时间。
+    expect(text).toContain("1.500s");
+    expect(text).toContain("2.250s");
+    // 宿主能往返时不显示"读不回来"的说明。
+    expect(text).not.toContain("midi_inspector_release_velocity_hint");
+
+    const ok = actionButton("ok");
+    await act(async () => {
+        ok!.click();
+    });
+    const commitOps = model.commitOps as unknown as ReturnType<typeof vi.fn>;
+    const [ops] = commitOps.mock.calls[0] as [
+        Array<{ updates: Array<{ note: { release_velocity: number } }> }>,
+    ];
+    expect(ops[0]!.updates[0]!.note.release_velocity).toBe(64);
+});
+
+test("宿主读不回释放力度时给出说明（不是静默吃掉）", async () => {
+    const model = makeModel({ releaseVelocityRoundTrip: false });
+    await mountDialog(model);
+    expect(document.body.textContent ?? "").toContain("midi_inspector_release_velocity_hint");
 });
 
 test("Esc 只关闭，绝不写后端", async () => {

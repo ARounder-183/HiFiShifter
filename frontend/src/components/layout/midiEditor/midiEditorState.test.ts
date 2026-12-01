@@ -245,6 +245,30 @@ describe("绘制", () => {
         expect(created.channel).toBe(3);
     });
 
+    it("默认长度独立于网格：给了 lengthSec 就按它画（D6）", () => {
+        const created = planDrawNote({
+            startSec: 0,
+            pitch: 60,
+            gridSec: 0.25,
+            lengthSec: 0.5,
+            velocity: 100,
+            channel: 0,
+            snapEnabled: true,
+        });
+        expect(created.endSec - created.startSec).toBeCloseTo(0.5, 9);
+        // 比最小长度还短时退回最小长度 —— 不能画出一枚零长度音符。
+        const tiny = planDrawNote({
+            startSec: 0,
+            pitch: 60,
+            gridSec: 0.25,
+            lengthSec: 0.001,
+            velocity: 100,
+            channel: 0,
+            snapEnabled: true,
+        });
+        expect(tiny.endSec - tiny.startSec).toBeCloseTo(minNoteLengthSec(0.25), 9);
+    });
+
     it("不吸附时保留精确位置", () => {
         const created = planDrawNote({
             startSec: 0.313,

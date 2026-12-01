@@ -49,6 +49,7 @@ import {
 } from "@radix-ui/react-icons";
 
 import { AppIconButton, AppSelect, AppStatusChip } from "../../../ui";
+import { AutoScrollButton } from "../AutoScrollButton";
 import { AppAnchoredMenu, type AppMenuItemSpec } from "../../../ui/Menu";
 import { AppToolbarSeparator } from "../../../ui/Toolbar";
 import { useDevicePixelRatio } from "../../../hooks/useDevicePixelRatio";
@@ -230,6 +231,7 @@ export function MidiEditorToolbar({
                     label: value,
                     radio: true,
                     checked: model.grid === value,
+                    disabled: model.followArrangeGrid,
                     onSelect: () => model.runCommand("setGrid", value),
                 })),
             },
@@ -247,6 +249,7 @@ export function MidiEditorToolbar({
                     label: value,
                     radio: true,
                     checked: model.grid === value,
+                    disabled: model.followArrangeGrid,
                     onSelect: () => model.runCommand("setMidiSnapGrid", value),
                 })),
             },
@@ -338,7 +341,13 @@ export function MidiEditorToolbar({
 
                 {tier < 2 ? (
                     <>
-                        <Box style={{ flex: "0 0 auto" }} data-toolbar-control="midiGrid">
+                        <Box
+                            style={{ flex: "0 0 auto" }}
+                            data-toolbar-control="midiGrid"
+                            title={
+                                model.followArrangeGrid ? t("midi_settings_follow_grid") : undefined
+                            }
+                        >
                             <AppSelect
                                 value={model.grid}
                                 onValueChange={(value) => model.runCommand("setGrid", value)}
@@ -350,6 +359,13 @@ export function MidiEditorToolbar({
                                 fullWidth={false}
                                 density="compact"
                                 minWidth={64}
+                                /*
+                                 * 跟随时间轴网格时这个下拉是**只读的**：它的值由
+                                 * session.timelineSnap.snapSpacing 决定，在这里改只会
+                                 * 改到一个用户看不见的字段（下次打开又变回去）。
+                                 * 想改就先去设置里关掉跟随 —— 那是唯一的事实来源。
+                                 */
+                                disabled={model.followArrangeGrid}
                             />
                         </Box>
 
@@ -361,6 +377,7 @@ export function MidiEditorToolbar({
                             choices={MIDI_GRID_SIZE_CHOICES}
                             onToggle={() => model.runCommand("toggleMidiSnap")}
                             onSelectGrid={(next) => model.runCommand("setMidiSnapGrid", next)}
+                            gridLocked={model.followArrangeGrid}
                         />
 
                         {/* 控制器行：左键显隐、右键选哪条（见 MidiEditorToolbar 头注）。 */}
@@ -463,6 +480,12 @@ export function MidiEditorToolbar({
             </Flex>
 
             <Flex ref={rightRef} align="center" gap="1" style={{ flex: "0 0 auto" }}>
+                <AutoScrollButton
+                    enabled={model.autoScrollEnabled}
+                    mode={model.autoScrollMode}
+                    onToggle={model.toggleAutoScroll}
+                    onSelectMode={model.setAutoScrollMode}
+                />
                 {primary ? (
                     <AppStatusChip
                         tone={primary.tone}
