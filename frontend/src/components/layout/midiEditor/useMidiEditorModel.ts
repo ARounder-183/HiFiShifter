@@ -22,7 +22,8 @@
  *
  * | 区域 | 输入 | 动作 |
  * |---|---|---|
- * | 卷帘空白 | 左键 | 画音符（拖动改长度 / 音高） |
+ * | 卷帘空白 | 左键单击 | 播放光标跳到该处（不创建音符） |
+ * | 卷帘空白 | 左键拖拽 | 画音符（越过 4px 才创建，拖动改长度 / 音高） |
  * | 音符主体 | 左键 | 选中并移动（Ctrl=复制、Shift=免吸附、Alt=擦除） |
  * | 音符边缘 | 左键 | 改起点 / 终点 |
  * | 任意位置 | 右键点 | 上下文菜单 |
@@ -101,6 +102,12 @@ import { midiToLabel } from "../pianoRoll/utils";
 import { useMidiViewportState } from "./useMidiViewportState";
 import { useMidiReadout } from "./useMidiReadout";
 import { midiNoteHoverLines } from "./midiNoteHover";
+import { resolveMidiSourceSeek } from "./midiSeekTarget";
+import {
+    MIDI_GESTURE_DRAG_THRESHOLD_PX,
+    planEmptyGestureUpgrade,
+    planMidiGestureRelease,
+} from "./midiGesturePlanner";
 import { MIDI_NO_HOVER, reconcileMidiHoverIndex, resolveMidiHoverIndex } from "./midiHoverState";
 import { latchSnap, liveEndLatch, type MidiSnapGuide, type MidiSnapLatch } from "./midiSnapLatch";
 import { resolveMidiEditorColors } from "./midiEditorColors";
@@ -146,7 +153,6 @@ import { velocityValueAtY } from "./midiLaneGeometry";
 import { planVelocityRamp } from "./midiVelocityRamp";
 import { midiCursorFor, type MidiCursor } from "./midiCursor";
 import { isBeyondItem } from "./midiItemBounds";
-import { findJustCreatedIndex, isJustCreatedNote, type MidiClickCreated } from "./midiClickCreate";
 import { useMidiCommands } from "./useMidiCommands";
 import { MIDI_LANE_HEIGHT } from "../../../features/midiEditor/settings";
 import { buildTempoMapFromTake, sourceToProject, takeBeatsPerBar } from "./midiTimeMapping";
@@ -174,9 +180,6 @@ const TIMELINE_REFRESH_INTERVAL_MS = 250;
 /** 边缘自动滚屏的满带速度（CSS px / 秒）。与参数编辑器的 420 / 720 同一量级。 */
 const MIDI_EDGE_SCROLL_X_PX_PER_SEC = 1080;
 const MIDI_EDGE_SCROLL_Y_PX_PER_SEC = 720;
-
-/** 点击 vs 拖拽的分界（CSS px）。与 Clip 的 4px 同一口径。 */
-const MIDI_DRAG_THRESHOLD_PX = 4;
 
 /** 触摸长按打开上下文菜单的时延。 */
 const MIDI_LONG_PRESS_MENU_MS = 500;
@@ -261,6 +264,7 @@ export interface MidiContentPoint {
 
 /** 手势类型。 */
 type GestureKind =
+    | "empty"
     | "move"
     | "resize-left"
     | "resize-right"
@@ -296,7 +300,14 @@ interface ExpressionGestureState {
 }
 
 interface GestureState {
-    readonly kind: GestureKind;
+    /**
+     * 手势类型。
+     *
+     * 【为什么可写】空手势（`empty`）在指针越过 4px 阈值的那一刻**升级**为
+     * `draw`：单击与拖拽不是两个手势，而是同一个手势的两种结局。升级只发生一次，
+     * 之后的 move 都走 drawing 分支。
+     */
+    kind: GestureKind;
     readonly pointerId: number;
     /** 按下时的视口坐标（只用于 4px 阈值判定）。 */
     readonly startX: number;
@@ -311,10 +322,11 @@ interface GestureState {
     readonly startLatch: MidiSnapLatch;
     /** 手势开始时的音符表（confirmed / pending 视图）。 */
     readonly base: readonly MidiNote[];
-    readonly indices: readonly number[];
-    readonly primaryIndex: number;
-    /** draw 用：新建的音符在 draft 末尾的下标。 */
-    readonly drawIndex: number;
+    /** 手势作用的音符下标（empty → draw 升级时改写为新建的那一枚）。 */
+    indices: readonly number[];
+    primaryIndex: number;
+    /** draw 用：新建的音符在 draft 末尾的下标（-1 = 还没有创建）。 */
+    drawIndex: number;
     /** erase 用：已删除的下标集合。 */
     readonly erased: Set<number>;
     /** 力度 lane 用：lane 顶边在客户端坐标中的位置（其余手势为 0）。 */
@@ -606,14 +618,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         }
     }, []);
     const longPressTimerRef = React.useRef<number | null>(null);
-    /**
-     * 最近一次"单击创建"的落点 —— 双击删除的唯一仲裁者。
-     *
-     * 只记落点（音高 + 起点 + 时刻），不记 handle：handle 是"值键 + 出现序号"，
-     * 而重复的那一枚连序号都相同，拿 handle 比较反而分不清是哪一发。
-     */
-    const lastClickCreatedRef = React.useRef<MidiClickCreated | null>(null);
-
     const repaint = React.useCallback(() => {
         for (const listener of paintListenersRef.current) listener();
     }, []);
@@ -1754,6 +1758,32 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         [applySelection],
     );
 
+    /**
+     * 把播放头移到**源域**的某个位置。
+     *
+     * 【三条纪律】
+     * 1. 吸附在源域做（网格与音符起止都是源域秒）；
+     * 2. 源域 → 工程域只走 `resolveMidiSourceSeek`（反向 / 循环 / 速率 / 裁剪窗口）；
+     * 3. 映射不出来（窗口之前）时**不动**播放头 —— 那里没有对应的工程时刻。
+     *
+     * 播放中也不阻止 seek：播放态防闪回由播放头驱动负责（与标尺拖动同一条）。
+     */
+    const seekToSource = React.useCallback(
+        (sourceSec: number, noSnap: boolean) => {
+            const project = resolveMidiSourceSeek({
+                sourceSec,
+                clip,
+                snapEnabled,
+                gridSec,
+                noSnap,
+            });
+            if (project == null) return;
+            dispatch(setPlayheadSec(project));
+            void dispatch(seekPlayhead(project));
+        },
+        [clip, dispatch, gridSec, snapEnabled],
+    );
+
     /** 打开上下文菜单（右键点 / 触摸长按共用）。 */
     const openMenuAt = React.useCallback(
         (clientX: number, clientY: number, point: MidiContentPoint) => {
@@ -1910,63 +1940,46 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
 
             if (!gesture.dragging) {
                 /*
-                 * 没有越过 4px 阈值 = **点击**。单击与拖拽的差别只是"有没有越过
-                 * 阈值"，不是"做不做" —— 按下时已经建好的那枚音符必须落地。
+                 * 没有越过 4px = **单击**。
                  *
-                 * 【为什么范围选择在这里才发生】Shift 在点击上是“范围选择”、在拖拽上
-                 * 是“免吸附”。若按下就做范围选择，用户 Shift+拖动想移动音符时会先
-                 * 把选区改掉 —— 这正是旧实现“两个修饰键都绑 Shift、互相覆盖”的余波。
+                 * 【空白单击只移动播放光标，绝不创建音符】这是本轮明确的行为纠正：
+                 * 单击与拖拽的差别不是"做不做"，而是"拖出来了没有"。空手势在按下
+                 * 时没有写 draft、没有选中、没有预览；松手就只 seek。
+                 *
+                 * 【为什么范围选择在这里才发生】范围修饰键在点击上是"扩展选区"、
+                 * 在拖拽上是"免吸附"。若按下就做范围选择，用户按住它想拖音符时会先
+                 * 把选区改掉。范围选择也不 seek：用户在做选择，不是在做定位。
                  */
-                const draft = draftRef.current;
                 draftRef.current = null;
-                if (gesture.downMods.rangeSelectActive && snapshotRef.current) {
-                    const anchor =
-                        selectionAnchorRef.current ??
-                        anchorFromPoint(gesture.anchorPoint.sec, gesture.anchorPoint.pitch);
-                    const result = applyRangeSelection({
-                        notes: gesture.base,
-                        anchor,
-                        targetSec: gesture.lastPoint.sec,
-                        targetPitch: gesture.lastPoint.pitch,
-                    });
-                    applySelection(result.selection, true);
-                    selectionAnchorRef.current = anchorFromPoint(
-                        gesture.lastPoint.sec,
-                        gesture.lastPoint.pitch,
-                    );
-                    repaint();
-                    return;
-                }
-                if (gesture.kind === "draw") {
-                    const created = draft?.[gesture.drawIndex] ?? null;
-                    if (created) {
-                        /*
-                         * 双击的第一次单击与第二次单击落在同一格：第二次只把已经存在的
-                         * 那一枚重新选中，不再插一枚 —— 否则"双击空白"会得到两枚重叠音符。
-                         */
-                        const duplicate = findJustCreatedIndex(
-                            gesture.base,
-                            created,
-                            lastClickCreatedRef.current,
-                            performance.now(),
+                if (
+                    planMidiGestureRelease({
+                        kind: gesture.kind === "empty" ? "empty" : "other",
+                        dragging: false,
+                        hasDraftNote: false,
+                    }) === "seek"
+                ) {
+                    if (gesture.downMods.rangeSelectActive && snapshotRef.current) {
+                        const anchor =
+                            selectionAnchorRef.current ??
+                            anchorFromPoint(gesture.anchorPoint.sec, gesture.anchorPoint.pitch);
+                        const result = applyRangeSelection({
+                            notes: gesture.base,
+                            anchor,
+                            targetSec: gesture.lastPoint.sec,
+                            targetPitch: gesture.lastPoint.pitch,
+                        });
+                        applySelection(result.selection, true);
+                        selectionAnchorRef.current = anchorFromPoint(
+                            gesture.lastPoint.sec,
+                            gesture.lastPoint.pitch,
                         );
-                        if (duplicate >= 0) {
-                            selectAgainst(gesture.base, [duplicate], false);
-                            repaint();
-                            return;
-                        }
-                        /*
-                         * 记下落点再插入：`onCanvasDoubleClick` 用它判断"这一枚是刚才
-                         * 单击出来的"，从而**不把双击的产物立刻删掉**（见 §8.2）。
-                         */
-                        lastClickCreatedRef.current = {
-                            pitch: created.note,
-                            startSec: created.startSec,
-                            at: performance.now(),
-                        };
-                        void insertNotesAt([created]);
+                        repaint();
                         return;
                     }
+                    repaint();
+                    // 免吸附修饰键在按下时冻结（`startLatch.noSnap`），与绘制同一条。
+                    seekToSource(gesture.anchorPoint.sec, gesture.startLatch.noSnap);
+                    return;
                 }
                 repaint();
                 return;
@@ -1991,7 +2004,19 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             }
 
             if (gesture.kind === "draw") {
-                const created = draft[gesture.drawIndex] ?? draft[draft.length - 1] ?? null;
+                // 只提交**真正拖出来的那一枚**：drawIndex < 0 说明升级没有发生
+                // （只读或起点在片段外），这时绝不能从 base 里捡一枚提交。
+                const created = gesture.drawIndex >= 0 ? (draft[gesture.drawIndex] ?? null) : null;
+                const release = planMidiGestureRelease({
+                    kind: "draw",
+                    dragging: true,
+                    hasDraftNote: created != null,
+                });
+                if (release !== "commit-draw") {
+                    draftRef.current = null;
+                    repaint();
+                    return;
+                }
                 draftRef.current = null;
                 repaint();
                 if (created) void insertNotesAt([created]);
@@ -2033,7 +2058,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             openMenuAt,
             readout,
             repaint,
-            selectAgainst,
+            seekToSource,
             stopAudition,
             toolDefaultCursor,
         ],
@@ -2137,10 +2162,48 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             const dyPx = -(point.pitch - gesture.anchorPoint.pitch) * view.rowHeightPx;
 
             if (!gesture.dragging) {
-                if (Math.hypot(x - gesture.startX, y - gesture.startY) < MIDI_DRAG_THRESHOLD_PX) {
+                if (
+                    Math.hypot(x - gesture.startX, y - gesture.startY) <
+                    MIDI_GESTURE_DRAG_THRESHOLD_PX
+                ) {
                     return;
                 }
                 gesture.dragging = true;
+                /*
+                 * 【空手势在这里升级成绘制】阈值之前什么都没发生（没有 draft、
+                 * 没有选区、没有预览）；越过阈值才创建**唯一**的那一枚，并把
+                 * drawIndex 固定下来 —— 之后每次 move 只更新它。
+                 */
+                if (gesture.kind === "empty") {
+                    const upgrade = planEmptyGestureUpgrade({
+                        canWrite,
+                        anchorSec: gesture.anchorPoint.sec,
+                        itemEndSec: lengthSec,
+                    });
+                    if (upgrade === "ignored-readonly") {
+                        // 只读：手势继续存在（用于收尾），但永远不进入绘制。
+                        return;
+                    }
+                    if (upgrade === "ignored-beyond-item") {
+                        // 起点在片段之外：拖拽尝试才提示；单击定位不提示。
+                        showNotice(t("midi_notice_beyond_item"));
+                        return;
+                    }
+                    const created = createNoteAt(
+                        gesture.anchorPoint.sec,
+                        gesture.anchorPoint.pitch,
+                        undefined,
+                        gesture.startLatch,
+                    );
+                    const draft = [...gesture.base, created];
+                    draftRef.current = draft;
+                    gesture.kind = "draw";
+                    gesture.indices = [draft.length - 1];
+                    gesture.primaryIndex = draft.length - 1;
+                    gesture.drawIndex = draft.length - 1;
+                    selectAgainst(draft, [draft.length - 1], false);
+                    repaint();
+                }
                 if (gesture.kind === "menu") {
                     // 右键拖动 = 框选（与右键点开菜单区分开）。
                     applyCursor("crosshair", null);
@@ -2189,6 +2252,9 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             }
 
             const noSnap = gesture.downMods.altKeyDown ? false : isModifierActive(kbNoSnap, event);
+
+            // 升级没有发生（只读 / 起点在片段外）：这一帧什么都不画。
+            if (gesture.kind === "empty") return;
 
             if (gesture.kind === "draw") {
                 /*
@@ -2308,7 +2374,9 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         [
             applyCursor,
             updateMarqueePreview,
+            canWrite,
             canvasPoint,
+            createNoteAt,
             gridSec,
             kbFineAdjust,
             kbNoSnap,
@@ -2324,6 +2392,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             repaint,
             selectAgainst,
             showNoteMoveReadout,
+            showNotice,
             snapEnabled,
             stopAudition,
             t,
@@ -2650,33 +2719,30 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 return;
             }
 
-            // 空白：左键 = 画音符（REAPER 工厂默认）。
-            selectionAnchorRef.current = anchorFromPoint(point.sec, point.pitch);
-            if (!canWrite) {
-                applySelection(new Set(), false);
-                return;
-            }
             /*
-             * 起点已经在片段之外：**不创建**，只给一条 1.4s 提示。
-             * 在边界外"凭空"建一枚不发声、不写回的音符，比什么都不做更让人困惑。
+             * 空白：左键 = **空手势**。
+             *
+             * 按下时只记录锚点（以及吸附判定的冻结值），**不创建任何音符**：
+             * - 松手时没有越过 4px ⇒ 这是单击 ⇒ 移动播放光标；
+             * - 越过 4px ⇒ 在 move 里升级为 `draw`，那一刻才创建预览。
+             *
+             * 只读不是"不能移动播放头"：空手势在只读 take 上同样成立，只是永远
+             * 不会升级成绘制。
              */
-            if (point.sec >= lengthSec) {
-                showNotice(t("midi_notice_beyond_item"));
+            selectionAnchorRef.current = anchorFromPoint(point.sec, point.pitch);
+            // 无修饰键的空白按下 = 开始一次全新选择（与 DAW 一致）；带多选 / 范围
+            // 修饰键时保留当前选区 —— 用户辛苦选出的和弦不该被一次空白点击丢掉。
+            if (!mods.multiSelectToggleActive && !mods.rangeSelectActive) {
                 applySelection(new Set(), false);
-                return;
             }
             const startLatch = latchSnap({
                 gridSec,
                 snapEnabled,
                 noSnapModifier: isModifierActive(kbNoSnap, native),
             });
-            const created = createNoteAt(point.sec, point.pitch, undefined, startLatch);
-            const draft = [...base, created];
-            draftRef.current = draft;
-            selectAgainst(draft, [draft.length - 1], false);
             beginGesture(
                 {
-                    kind: "draw",
+                    kind: "empty",
                     pointerId: native.pointerId,
                     startX: x,
                     startY: y,
@@ -2685,9 +2751,9 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                     originSelection: selectionRef.current,
                     startLatch,
                     base,
-                    indices: [draft.length - 1],
-                    primaryIndex: draft.length - 1,
-                    drawIndex: draft.length - 1,
+                    indices: [],
+                    primaryIndex: -1,
+                    drawIndex: -1,
                     erased: new Set(),
                     laneTop: 0,
                     laneHeight: 0,
@@ -2708,22 +2774,18 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             beginGesture,
             canWrite,
             canvasPoint,
-            createNoteAt,
             gridSec,
             kbCopyDrag,
             kbNoSnap,
             snapEnabled,
             kbMultiSelect,
             kbRangeSelect,
-            lengthSec,
             liveNotes,
             openMenuAt,
             readViewport,
             repaint,
             selectAgainst,
-            showNotice,
             startAudition,
-            t,
         ],
     );
 
@@ -2809,25 +2871,12 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             const hit = hitNote({ notes: base, v: view, xPx: x, yPx: y, edgeBandPx: 5 });
             if (hit) {
                 if (!canWrite) return;
-                /*
-                 * 【双击空白的产物不能被删掉】单击已经负责创建，双击的第二次按下与
-                 * 抬起都落在**刚建出来的**那一枚上。若不做仲裁，用户双击空白会看到
-                 * 音符闪一下就消失 —— 这是"单击创建"与"双击删除"两条手势之间唯一的
-                 * 冲突点。
-                 */
-                const note = base[hit.index];
-                if (
-                    note &&
-                    isJustCreatedNote(note, lastClickCreatedRef.current, performance.now())
-                ) {
-                    return;
-                }
                 void commitOps([{ type: "remove_notes", indices: [hit.index] }], new Set());
                 return;
             }
             /*
-             * 空白没有第二个分支：**创建已经由单击负责**。这里再建一次会让一次双击
-             * 产生三枚音符（两次单击 + 一次 dblclick）。
+             * 空白双击 = 两次「空手势单击」。它们各自 seek 一次，然后什么都不发生 ——
+             * **不创建**。单击不创建之后，这里也不再有"刚建出来又被删掉"的冲突。
              */
         },
         [baseNotes, canWrite, canvasPoint, commitOps, readViewport],
