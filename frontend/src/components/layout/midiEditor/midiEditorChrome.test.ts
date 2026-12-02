@@ -437,37 +437,57 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
      * 这一组的共同特征：**删掉的东西比加上的多**。它们全都是"某个机制只剩一个消费者"
      * 或"左键被菜单占用"，在类型上完全合法，只能从源码形状上钉住。
      */
-    it("★ 工具条有让位机制，且只有两级", () => {
+    it("★ 工具条接的是共享 gauge，且内容不依赖档位", () => {
         /*
-         * 【为什么这条取代了"没有读数、也没有让位机制"】旧版断言工具条里不得出现
-         * `ToolbarSlot` / `useToolbarOverflowTier` / `data-toolbar-tier` —— 那是为了
-         * 防住上一轮那个"每个读数一个槽"的体系。本轮实测出真正的问题在别处：工具条
-         * 最小内容宽 482 / 510px，而面板最小宽度 480px，**没有**让位时源下拉会被压到
-         * 读不出片段名。读数仍然不许各占一槽，但让位必须有，且必须只有两级
-         * （见 `midiToolbarTier.ts` 头注：三级以上的边界无法逐一验证）。
+         * 【为什么这条取代了"只有两级"】旧版本地写了一套两级让位，还把它锁进了门禁 ——
+         * 而项目早就有一份经过实战的 `toolbarGauge`（同一任务内逐级试、写回 DOM 无中间态、
+         * 字体变化重测、指针按下期间不测量）。现在两块编辑器共用同一台 gauge，
+         * 档位表各自声明（`midiToolbarSlots.ts`）。
+         *
+         * 这条门禁只钉三件事：接的是共享实现、档位来自常量表、**没有任何
+         * `tier < N ? … : …`**（条件渲染会让判据变成自反馈并开始振荡）。
          */
         const toolbar = midiSource("MidiEditorToolbar.tsx");
-        for (const symbol of [
-            "ToolbarSlot",
-            "SlotText",
-            "useToolbarOverflowTier",
-            "midiToolbarSlots",
-            "midi_selection_summary",
-            "midi_note_count",
-        ]) {
-            expect(toolbar, `工具条里不该再有 ${symbol}`).not.toContain(symbol);
-        }
-        // 让位是纯函数决策，工具条只读结果 —— 不在组件里写第二套阈值。
-        expect(toolbar).toContain("resolveMidiToolbarTier");
+        expect(toolbar).toContain("useToolbarOverflowTier");
+        expect(toolbar).toContain("MIDI_TOOLBAR_TIERS");
+        expect(toolbar).toContain("ToolbarSlot");
         expect(toolbar).toContain("data-toolbar-tier");
-        // 被收走的槽位必须有第二入口。
-        expect(toolbar).toContain("MidiToolbarOverflow");
-        // 档位只有 0 / 1 / 2 三个值（"两级让位"）。
-        const tier = midiSource("midiToolbarTier.ts");
-        expect(tier).toMatch(/export type MidiToolbarTier = 0 \| 1 \| 2;/);
-        // 阈值只在一处声明，且是**可用宽**（不是窗口宽）。
-        expect(tier).toContain("MIDI_TOOLBAR_TIER_WIDTHS");
-        expect(toolbar).not.toMatch(/availableWidthPx >= \d{3}/);
+        // 铁律：内容与档位无关。允许出现的只有 `tier={tier}` 与 `data-toolbar-tier`；
+        // 出现 `tier < N` / `tier > N` 就说明有地方按档位决定"渲染什么"。
+        expect(toolbar).not.toMatch(/tier\s*[<>]=?\s*\d/);
+        // 源的两种形态都常挂载（不是"窄了才渲染另一个组件"）。
+        expect(toolbar).toContain('variant="select"');
+        expect(toolbar).toContain('variant="icon"');
+        // 旧的两级实现必须彻底消失（含它的测试与专用溢出组件）。
+        expect(() => midiSource("midiToolbarTier.ts")).toThrow();
+        expect(() => midiSource("MidiToolbarOverflow.tsx")).toThrow();
+        // 档位表是纯常量，且「⋯」与第一个让位槽位同级（否则那一级是空档）。
+        const slots = midiSource("midiToolbarSlots.ts");
+        expect(slots).toContain("MIDI_TOOLBAR_TIERS");
+        expect(slots).toMatch(/overflowShowAt:\s*4/);
+        expect(slots).toMatch(/sourceName:\s*4/);
+    });
+
+    it("★ 工具条上的按钮一律不进 Tab 序（与参数编辑器同一条）", () => {
+        /*
+         * 同一条工具条里混两套 Tab 序，用户按 Tab 会在半途掉进"某个按钮"，再按一次又
+         * 跳出去。参数编辑器的判据是"工具条上的按钮全部 `tabIndex={-1}`"：它们是
+         * "用快捷键或鼠标操作的工具"，不是表单控件。
+         */
+        const toolbar = midiSource("MidiEditorToolbar.tsx");
+        /*
+         * 【为什么按"起点切片"而不是正则配整段】按钮里有 `icon={<SliderIcon />}` 这类
+         * 嵌套 JSX，非贪婪匹配会停在那个内层 `/>` 上，切出一段没有 tabIndex 的假样本。
+         * 从每个按钮的起点切到下一个按钮的起点，才是"整个元素"。
+         */
+        const starts = [...toolbar.matchAll(/<(?:AppIconButton|TransportIconButton)\b/g)].map(
+            (match) => match.index ?? 0,
+        );
+        expect(starts.length).toBeGreaterThan(3);
+        for (let index = 0; index < starts.length; index += 1) {
+            const segment = toolbar.slice(starts[index], starts[index + 1] ?? toolbar.length);
+            expect(segment, "工具条按钮必须 tabIndex={-1}").toContain("tabIndex={-1}");
+        }
     });
 
     it("★ 控制器行按钮：左键显隐、右键菜单（左键绝不打开菜单）", () => {

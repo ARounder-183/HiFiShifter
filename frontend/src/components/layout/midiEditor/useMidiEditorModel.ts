@@ -373,6 +373,8 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const {
         dialogs,
         setDialogs,
+        openDialog,
+        closeDialog,
         quantizeTarget,
         setQuantizeTarget,
         quantizeStrength,
@@ -1205,6 +1207,9 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         // 对话框
         dialogs,
         setDialogs,
+        /** 唯一的打开路径：同一时刻至多一个对话框（见 `useMidiEditorDialogState`）。 */
+        openDialog,
+        closeDialog,
         quantizeTarget,
         setQuantizeTarget,
         quantizeStrength,

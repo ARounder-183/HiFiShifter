@@ -19,23 +19,20 @@
  * 药丸、参考轨道组的文字、导入 MIDI 都会在菜单里一起消失 —— 而"搬进菜单"的全部意义
  * 就是功能一个不少。这里统一改传 `NEVER_HIDE_TIER`（负数 = 不参与让位）。
  *
- * 【触发器为什么常挂载】见 `ToolbarSlot.showAt`：若按层级条件渲染，测量第 0-9 级时
- * 按钮仍在 DOM 里、被算进宽度，于是同一宽度会出现两个答案（收窄到 10 级后要再拉宽
- * 28px 才恢复）。
+ * 【外壳为什么搬到了 shared】"常挂载的槽位 + 触发器 + 锚定菜单"与 MIDI 编辑器的「⋯」
+ * 完全同构，只有内容形态不同（这里是控件，那里是命令）。外壳因此只留一份实现。
  *
  * 【"菜单里再开菜单"】面板里住着 `ReferenceTrackGroup` 与 `ChildPitchGroup`，它们
  * 各自带一个下拉。点内层下拉的条目时外层**不能**关 —— 这条由 `ui/menuDismissStack`
  * 的层栈保证（锚定菜单在打开时登记自己）。
  */
-import { useRef, useState } from "react";
 import { MixerHorizontalIcon } from "@radix-ui/react-icons";
 
-import { AppAnchoredMenu, AppIconButton } from "../../../../ui";
+import { ToolbarOverflowButton } from "../../shared/ToolbarOverflowButton";
 import { ChildPitchGroup } from "./ChildPitchGroup";
 import { ParamButtons } from "./ParamButtons";
 import { ParamStaticControls } from "./ParamStaticControls";
 import { ReferenceTrackGroup } from "./ReferenceTrackGroup";
-import { ToolbarSlot } from "../../shared/ToolbarSlot";
 import { NEVER_HIDE_TIER, TIER_ALL_PILLS, TIER_STATIC_PARAMS } from "../../shared/toolbarOverflow";
 import type { ParamToolbarModel } from "./ParamToolbar";
 
@@ -45,55 +42,29 @@ export function ToolbarOverflowMenu({ m }: { m: ParamToolbarModel }) {
     /** 菜单里的副本：不参与让位（见模块头）。 */
     const menuModel: ParamToolbarModel = { ...m, toolbarTier: NEVER_HIDE_TIER };
 
-    const anchorRef = useRef<HTMLButtonElement | null>(null);
-    const menuRef = useRef<HTMLDivElement | null>(null);
-    const [open, setOpen] = useState(false);
-
     return (
-        <>
-            {/* 前 9 级只砍冗余、没有东西可收 —— 按钮从第 10 级起才出现。常挂载 +
-                槽位控制显隐（而不是条件渲染），理由见模块头。 */}
-            <ToolbarSlot showAt={TIER_STATIC_PARAMS} tier={toolbarTier}>
-                {/* 【为什么是 ref 而不是 asChild】Radix 的 Trigger 需要 asChild 才能避免
-                    `<button><button/></button>`（无效 HTML，且实测点击与键盘都打不开
-                    菜单）。换成共享原语后不再有嵌套按钮的问题：触发器就是这一个按钮，
-                    菜单按它的矩形定位。 */}
-                <AppIconButton
-                    ref={anchorRef}
-                    tooltip={tf("param_toolbar_more")}
-                    aria-label={tf("param_toolbar_more")}
-                    tabIndex={-1}
-                    icon={<MixerHorizontalIcon />}
-                    aria-haspopup="menu"
-                    aria-expanded={open}
-                    onClick={() => setOpen((value) => !value)}
-                />
-            </ToolbarSlot>
-            <AppAnchoredMenu
-                open={open}
-                anchorRef={anchorRef}
-                menuRef={menuRef}
-                onClose={() => setOpen(false)}
-                // 触发器在工具栏最右侧：左对齐展开会横跨整个面板。
-                align="end"
-                ariaLabel={tf("param_toolbar_more")}
-            >
-                {/* 【为什么内边距写在这层 div 上而不是内容层】`.hs-menu__content` 的
-                    `padding` 写在未分层的样式表里，优先级高于 Tailwind 工具类 ——
-                    在内容层写 `p-1` 会被它压掉。 */}
-                <div className="flex flex-col gap-2 p-1">
-                    {pillsCollapsed ? (
-                        <div className="flex flex-col items-start gap-2">
-                            <ReferenceTrackGroup m={menuModel} />
-                            <ChildPitchGroup m={menuModel} />
-                            <div className="flex flex-wrap items-center gap-1">
-                                <ParamButtons m={menuModel} />
-                            </div>
+        <ToolbarOverflowButton
+            tier={toolbarTier}
+            showAt={TIER_STATIC_PARAMS}
+            label={tf("param_toolbar_more")}
+            control="paramOverflow"
+            icon={<MixerHorizontalIcon />}
+        >
+            {/* 【为什么内边距写在这层 div 上而不是内容层】`.hs-menu__content` 的
+                `padding` 写在未分层的样式表里，优先级高于 Tailwind 工具类 ——
+                在内容层写 `p-1` 会被它压掉。 */}
+            <div className="flex flex-col gap-2 p-1">
+                {pillsCollapsed ? (
+                    <div className="flex flex-col items-start gap-2">
+                        <ReferenceTrackGroup m={menuModel} />
+                        <ChildPitchGroup m={menuModel} />
+                        <div className="flex flex-wrap items-center gap-1">
+                            <ParamButtons m={menuModel} />
                         </div>
-                    ) : null}
-                    <ParamStaticControls m={menuModel} />
-                </div>
-            </AppAnchoredMenu>
-        </>
+                    </div>
+                ) : null}
+                <ParamStaticControls m={menuModel} />
+            </div>
+        </ToolbarOverflowButton>
     );
 }

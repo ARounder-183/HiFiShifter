@@ -85,6 +85,8 @@ export function MidiSnapMenu({
                 emphasis="accent"
                 // 右下角小三角 = "右键还有东西"（与参数编辑器的 PitchSnapMenu 同一个记号）。
                 menuCaret
+                // 工具条上的按钮一律不进 Tab 序（Tab 从菜单栏直接进入卷帘与琴键）。
+                tabIndex={-1}
                 data-toolbar-control="midiSnap"
                 aria-pressed={enabled}
                 onClick={onToggle}

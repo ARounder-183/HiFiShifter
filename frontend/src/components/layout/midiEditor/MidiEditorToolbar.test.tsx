@@ -2,14 +2,14 @@
 /**
  * 工具条的结构契约（组件级）。
  *
- * 【为什么是组件测试而不是快照】这里钉的是**用户能点到什么**：三枚传输键、三枚工具、
- * 网格、控制器行、读数、试听、试听通道 —— 以及**没有「⋯」**。快照会把"少了一个按钮"
- * 记成一次可接受的 diff；这里每一条都是显式断言。
+ * 【为什么是组件测试而不是快照】这里钉的是**用户能点到什么**：三枚传输键、六枚工具、
+ * 源、网格、控制器行、试听、通道、设置 —— 以及「⋯」的**存在性**（它在 DOM 里但
+ * 被 `display: none` 收着，因为让位判据要求槽位常挂载）。
  *
- * 【为什么档位要显式打桩】jsdom 没有排版引擎：行宽恒为 0，而 `clientWidth <= 0`
- * 被定义为"还没量到"（见 `resolveMidiToolbarTier`），档位停在 0。让位算术由
- * `midiToolbarTier.test.ts` 覆盖；这里只证明**两档的界面差异**：宽宽度没有「⋯」、
- * 窄宽度有「⋯」且被收走的槽位全部可达。
+ * 【为什么不在 jsdom 里断言档位】jsdom 没有排版引擎：`clientWidth` / `scrollWidth`
+ * 恒为 0，测量必然停在 0 档。档位算术由共享的 `toolbarGauge.test.ts` 覆盖，档位表由
+ * `midiToolbarSlots.test.ts` 覆盖，真实宽度下的"控件互不相交"由浏览器门禁
+ * G-TOOLBAR-FIT 覆盖。这里只证明**槽位表被真的写进了 DOM**。
  */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -23,6 +23,7 @@ import { I18nProvider } from "../../../i18n/I18nProvider";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
 import { MidiEditorToolbar } from "./MidiEditorToolbar";
 import { TRANSPORT_ACTION_EVENT, type TransportActionDetail } from "./midiTransport";
+import { MIDI_TOOLBAR_TIERS } from "./midiToolbarSlots";
 import type { MidiEditorModel } from "./useMidiEditorModel";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -45,6 +46,8 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
             );
         },
         runCommand: vi.fn(),
+        openDialog: vi.fn(),
+        closeDialog: vi.fn(),
         grid: "1/16",
         snapEnabled: true,
         phase: "ready",
@@ -85,6 +88,10 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
         selectedCount: 0,
         noteCount: 8,
         followArrangeGrid: false,
+        midiSettings: { defaultChannel: 0 },
+        snapModifierHint: "",
+        isDark: false,
+        expressionRoundTrip: true,
     };
     return { ...base, ...overrides } as unknown as MidiEditorModel;
 }
@@ -158,58 +165,59 @@ test("传输 / 网格 / 吸附 / 控制器行 / 试听 / 试听通道 全部在�
     expect(host.querySelector('[data-toolbar-control="midiLane"]')).not.toBeNull();
     expect(host.querySelector('[data-toolbar-control="midiPreview"]')).not.toBeNull();
     expect(host.querySelector('[data-toolbar-control="midiChannelFilter"]')).not.toBeNull();
+    expect(host.querySelector('[data-toolbar-control="midiSettings"]')).not.toBeNull();
     // **没有读数**：音符数与选中数都不在工具条上（画布与音符检查器各有一处）。
     expect(host.textContent ?? "").not.toContain("8 notes");
     expect(host.textContent ?? "").not.toContain("selected");
 });
 
-/** 把行宽钉成指定值（jsdom 没有排版，默认 0 = "还没量到"）。 */
-function stubRowWidth(width: number): void {
-    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
-        configurable: true,
-        get: () => width,
-    });
-}
-
-afterEach(() => {
-    delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
-});
-
-test("宽宽度：所有槽位都在，没有「⋯」", async () => {
-    stubRowWidth(900);
+test("槽位表真的写进了 DOM：每个控件带着自己的让位区间", async () => {
     await mount(makeModel());
-    expect(host.querySelector('[data-toolbar-control="midiOverflow"]')).toBeNull();
-    expect(host.querySelector('[data-toolbar-control="midiGrid"]')).not.toBeNull();
-    expect(host.querySelector('[data-toolbar-control="midiChannelFilter"]')).not.toBeNull();
+    const cases: Array<[string, number]> = [
+        ["midiGrid", MIDI_TOOLBAR_TIERS.grid],
+        ["midiSnap", MIDI_TOOLBAR_TIERS.snap],
+        ["midiLane", MIDI_TOOLBAR_TIERS.laneStack],
+        ["midiPreview", MIDI_TOOLBAR_TIERS.preview],
+        ["midiChannelFilter", MIDI_TOOLBAR_TIERS.channel],
+        ["midiSettings", MIDI_TOOLBAR_TIERS.settings],
+    ];
+    for (const [control, hideAt] of cases) {
+        const element = host.querySelector('[data-toolbar-control="' + control + '"]');
+        expect(element, control + " 不在 DOM 里").not.toBeNull();
+        const slot = element!.closest<HTMLElement>("[data-hide-at]");
+        expect(slot, control + " 没有被 ToolbarSlot 包住").not.toBeNull();
+        expect(slot!.dataset.hideAt).toBe(String(hideAt));
+    }
+    // 「⋯」常挂载、由 showAt 控制显隐（不是条件渲染）。
+    const overflow = host.querySelector('[data-toolbar-control="midiOverflow"]');
+    expect(overflow).not.toBeNull();
+    const overflowSlot = overflow!.closest<HTMLElement>("[data-show-at]");
+    expect(overflowSlot!.dataset.showAt).toBe(String(MIDI_TOOLBAR_TIERS.overflowShowAt));
+    expect(overflowSlot!.style.display).toBe("none");
+    // 档位来自 gauge；jsdom 量不到宽度 ⇒ 停在 0 档。
     expect(host.querySelector("[data-toolbar-tier]")?.getAttribute("data-toolbar-tier")).toBe("0");
 });
 
-test("窄宽度：「⋯」出现，被收走的槽位全部可达", async () => {
-    stubRowWidth(480);
+test("「⋯」的内容覆盖每一个被收走的槽位（让位不是隐藏）", async () => {
     const model = makeModel();
     await mount(model);
-    // 槽 5–10 让位给「⋯」。
-    for (const name of ["midiGrid", "midiSnap", "midiLane", "midiPreview", "midiChannelFilter"]) {
-        expect(
-            host.querySelector('[data-toolbar-control="' + name + '"]'),
-            name + " 应该被收进「⋯」",
-        ).toBeNull();
-    }
     const overflow = host.querySelector<HTMLButtonElement>('[data-toolbar-control="midiOverflow"]');
     expect(overflow).not.toBeNull();
     expect(overflow!.getAttribute("aria-label")).toBe(enUS.midi_more_actions);
-    expect(host.querySelector("[data-toolbar-tier]")?.getAttribute("data-toolbar-tier")).toBe("2");
-
-    // 每一项都必须在「⋯」里点到（否则让位就是"藏起来"）。
     await act(async () => {
         overflow!.click();
     });
     const menu = document.body.querySelector<HTMLElement>('[data-hs-context-menu="1"]');
     expect(menu).not.toBeNull();
     const text = menu!.textContent ?? "";
+    // 定位键、网格、吸附、控制器行、试听、通道、设置 —— 一个都不能少。
+    expect(text).toContain(enUS.midi_transport_locate);
     expect(text).toContain(enUS.midi_toolbar_grid);
     expect(text).toContain(enUS.midi_snap);
-    expect(host.ownerDocument.body.textContent ?? "").toContain(enUS.midi_channel_filter);
+    expect(text).toContain(enUS.midi_velocity_lane);
+    expect(text).toContain(enUS.midi_preview_toggle);
+    expect(text).toContain(enUS.midi_channel_filter);
+    expect(text).toContain(enUS.midi_settings);
 });
 
 test("右簇只有一个状态片：错误压过只读", async () => {

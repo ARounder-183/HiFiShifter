@@ -13,16 +13,26 @@
  * 用户在同一个片段的两个 take 之间切换，等于把编辑器切到另一条内容上再切回来。
  * 现在两件事各有一个下拉：片段（按轨道分组）与 Take（仅当片段真的有多个 take 时出现）。
  *
- * # 紧凑形态
+ * # 两种形态，由让位档位决定
  *
- * 窄面板下片段名读不出来（实测被压到约 120px），于是让位档位 ≥1 时换成"色点 + 图标"
- * 的图标按钮，完整名字进 tooltip 与菜单。**不是**隐藏这个控件：换源是面板的入口，
- * 任何宽度下都必须可达。
+ * 窄面板下片段名读不出来（实测被压到约 120px），于是让位档位 ≥ 4 时换成"图标"形态：
+ * 完整名字进 tooltip 与菜单。**不是**隐藏这个控件 —— 换源是面板的入口，任何宽度下都
+ * 必须可达，因此两种形态都由 `ToolbarSlot` 常挂载、只改 `display`。
+ *
+ * # 跟随选择只留一个入口
+ *
+ * 它是低频设置，本轮起只住在源菜单里（工具条上不再有第三个按钮）—— 一个开关只留一个
+ * 入口，否则"面板里关了、工具条上还亮着"这类分叉迟早出现。
+ *
+ * # 文案一律走模板键
+ *
+ * 轨道名与片段名之间、片段名与 take 名之间的分隔符各语系不同（英文是 ` / `，
+ * 中文习惯全角括号），因此三者组合**不得**在组件里用 `+` 拼（见 i18n 风格指南 §3.3）。
  */
 
 import React from "react";
 import { Flex } from "@radix-ui/themes";
-import { CheckCircledIcon, CursorArrowIcon, InputIcon } from "@radix-ui/react-icons";
+import { CheckCircledIcon, InputIcon } from "@radix-ui/react-icons";
 
 import { AppIconButton, AppSelect } from "../../../ui";
 import { AppAnchoredMenu, type AppMenuItemSpec } from "../../../ui/Menu";
@@ -38,16 +48,8 @@ import { setClipActiveTakeRemote } from "../../../features/session/thunks/timeli
 /** 无绑定时的占位值：它必须出现在选项里，否则 Select 会显示空白。 */
 const NONE_VALUE = "__hfs_midi_none__";
 
-export function MidiSourceMenu({
-    compact = false,
-    showFollow = true,
-}: {
-    /** 让位档位 ≥1：收起片段名，只留色点 + 图标。 */
-    readonly compact?: boolean;
-    /** 让位档位 ≥1：跟随选择并入右键菜单，不再单独占一个按钮。 */
-    readonly showFollow?: boolean;
-}) {
-    const { t } = useI18n();
+export function MidiSourceMenu({ variant }: { readonly variant: "select" | "icon" }) {
+    const { t, tVars } = useI18n();
     const dispatch = useAppDispatch();
     const clips = useAppSelector((state) => state.session.clips);
     const tracks = useAppSelector((state) => state.session.tracks);
@@ -64,6 +66,14 @@ export function MidiSourceMenu({
     const takeId = binding?.takeId ?? clip?.activeTakeId ?? null;
     const take = takes.find((entry) => entry.id === takeId) ?? null;
     const track = clip ? tracks.find((entry) => entry.id === clip.trackId) : undefined;
+
+    /** 轨道名 + 片段名（走模板键，不拼字符串）。 */
+    const clipLabel = React.useCallback(
+        (name: string, trackName: string) =>
+            trackName ? tVars("midi_source_track_clip", { track: trackName, clip: name }) : name,
+        [tVars],
+    );
+
     /*
      * 【为什么"活动 Take"要在这里出现】宿主（REAPER / ARA）只允许写**活动 take**：
      * 切到非活动 take 时整个编辑器变成只读，而此前唯一能把某条 take 变成活动的入口
@@ -84,6 +94,9 @@ export function MidiSourceMenu({
         /*
          * 【按轨道分组，但不提供"整轨 MIDI"】本轮不做多 item 同时编辑：一个源永远是
          * 一条 clip。分组只是让"同一个轨道上的三段"在长列表里挨在一起。
+         *
+         * 【组内按起点排序】时间轴重排之后，Redux 里的数组顺序不再是时间顺序 ——
+         * 按数组顺序渲染会让"下一段"出现在上一段前面。
          */
         const grouped = new Map<string, typeof midiClips>();
         for (const entry of midiClips) {
@@ -100,12 +113,12 @@ export function MidiSourceMenu({
         for (const [group, list] of grouped) {
             if (!first) out.push({ separator: true });
             first = false;
-            for (const entry of list) {
-                out.push({ value: entry.id, label: `${group} / ${entry.name}` });
+            for (const entry of [...list].sort((a, b) => a.startSec - b.startSec)) {
+                out.push({ value: entry.id, label: clipLabel(entry.name, group) });
             }
         }
         return out;
-    }, [clips, t, tracks]);
+    }, [clipLabel, clips, t, tracks]);
 
     const currentValue =
         binding &&
@@ -135,13 +148,13 @@ export function MidiSourceMenu({
         [takes],
     );
 
-    /* 紧凑形态的菜单：片段清单（单选）+ Take 子菜单 + 跟随选择。 */
+    /* 图标形态的菜单：片段清单（单选）+ Take 子菜单 + 跟随选择。 */
     const menuItems: AppMenuItemSpec[] = React.useMemo(() => {
         const items: AppMenuItemSpec[] = [];
         if (clip) {
             items.push({
                 key: "source-current",
-                label: (track?.name ? track.name + " / " : "") + clip.name,
+                label: clipLabel(clip.name, track?.name ?? ""),
                 heading: true,
             });
         }
@@ -199,6 +212,7 @@ export function MidiSourceMenu({
     }, [
         activateTake,
         clip,
+        clipLabel,
         currentValue,
         dispatch,
         entries,
@@ -215,12 +229,13 @@ export function MidiSourceMenu({
     const menuRef = React.useRef<HTMLDivElement | null>(null);
     const [open, setOpen] = React.useState(false);
 
-    if (compact) {
-        const label = clip
-            ? (track?.name ? track.name + " / " : "") +
-              clip.name +
-              (take && take.name && take.name !== clip.name ? " (" + take.name + ")" : "")
-            : t("midi_editor_source_empty");
+    if (variant === "icon") {
+        const trackName = track?.name ?? "";
+        const base = clip ? clipLabel(clip.name, trackName) : t("midi_editor_source_empty");
+        const label =
+            clip && take && take.name && take.name !== clip.name
+                ? tVars("midi_source_with_take", { source: base, take: take.name })
+                : base;
         return (
             <Flex
                 align="center"
@@ -291,20 +306,6 @@ export function MidiSourceMenu({
                     tabIndex={-1}
                     data-toolbar-control="midiActivateTake"
                     onClick={activateTake}
-                />
-            ) : null}
-            {showFollow ? (
-                <AppIconButton
-                    className="shrink-0"
-                    icon={<CursorArrowIcon />}
-                    tooltip={t("midi_editor_follow_selection")}
-                    active={followSelection}
-                    emphasis="accent"
-                    tabIndex={-1}
-                    data-toolbar-control="midiFollowSelection"
-                    onClick={() =>
-                        dispatch(setMidiEditorSettings({ followSelection: !followSelection }))
-                    }
                 />
             ) : null}
         </Flex>

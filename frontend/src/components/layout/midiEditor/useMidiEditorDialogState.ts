@@ -20,6 +20,15 @@ import { EMPTY_DIALOGS, type MidiEditorDialogs } from "./midiEditorDialogs";
 export interface MidiEditorDialogState {
     readonly dialogs: MidiEditorDialogs;
     readonly setDialogs: React.Dispatch<React.SetStateAction<MidiEditorDialogs>>;
+    /**
+     * 打开一个对话框，**覆盖**当前那一个（同一时刻至多一个）。
+     *
+     * 所有打开路径都必须走这里：`setDialogs` 仍然公开（设置片式的局部更新要用它），
+     * 但只要经过 `openDialog`，"两个对话框叠在一起"就不可能发生。
+     */
+    readonly openDialog: (kind: keyof MidiEditorDialogs) => void;
+    /** 关闭当前对话框（没有打开的就什么都不做，保持引用稳定）。 */
+    readonly closeDialog: () => void;
     readonly quantizeTarget: "start" | "end" | "both";
     readonly setQuantizeTarget: React.Dispatch<React.SetStateAction<"start" | "end" | "both">>;
     readonly quantizeStrength: number;
@@ -53,9 +62,26 @@ export function useMidiEditorDialogState(): MidiEditorDialogState {
     const [humanizeVelocityRange, setHumanizeVelocityRange] = React.useState(12);
     const [humanizeTimingMs, setHumanizeTimingMs] = React.useState(8);
 
+    const openDialog = React.useCallback((kind: keyof MidiEditorDialogs) => {
+        setDialogs((previous) => {
+            if (previous[kind]) return previous;
+            const next: Record<string, boolean> = { ...EMPTY_DIALOGS };
+            next[kind] = true;
+            return next as unknown as MidiEditorDialogs;
+        });
+    }, []);
+
+    const closeDialog = React.useCallback(() => {
+        setDialogs((previous) =>
+            Object.values(previous).some(Boolean) ? EMPTY_DIALOGS : previous,
+        );
+    }, []);
+
     return {
         dialogs,
         setDialogs,
+        openDialog,
+        closeDialog,
         quantizeTarget,
         setQuantizeTarget,
         quantizeStrength,
