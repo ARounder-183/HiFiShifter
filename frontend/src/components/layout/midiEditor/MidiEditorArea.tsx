@@ -196,6 +196,11 @@ export function MidiEditorArea({
         [roll],
     );
     const barSec = midiBarSec(timeContext.bpm, timeContext.beatsPerBar);
+    /** 草稿态（还没有实体片段）：边界线画虚线、不画越界暗区。 */
+    const readIsDraftItem = React.useCallback(
+        () => roll.itemTarget.kind === "draft",
+        [roll.itemTarget],
+    );
 
     /*
      * 选区数量的 dev 出口：验收脚本要在不读 React 内部状态的情况下确认
@@ -655,6 +660,7 @@ export function MidiEditorArea({
                                 <MidiItemBoundary
                                     readViewport={readViewport}
                                     readItemEndSec={readItemEndSec}
+                                    readIsDraft={readIsDraftItem}
                                     colors={colors}
                                     viewportBus={viewportApi.bus}
                                     subscribePaint={subscribePaint}

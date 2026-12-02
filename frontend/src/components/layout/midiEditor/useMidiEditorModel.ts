@@ -53,7 +53,10 @@ import React from "react";
 
 import { useAppDispatch, useAppSelector, useAppStore } from "../../../app/hooks";
 import { useI18n } from "../../../i18n/I18nProvider";
-import { setScaleHighlightMode } from "../../../features/session/sessionSlice";
+import {
+    setMidiEditorBinding,
+    setScaleHighlightMode,
+} from "../../../features/session/sessionSlice";
 import type { ClipInfo } from "../../../features/session/sessionTypes";
 import {
     isModifierActive,
@@ -102,6 +105,7 @@ import { useMidiInteractionScope } from "./midiInteractionScope";
 import { useMidiEditorCanvasHandlers } from "./useMidiEditorCanvasHandlers";
 import { useMidiEditorLaneGestures } from "./useMidiEditorLaneGestures";
 import { useMidiEditorDerived } from "./useMidiEditorDerived";
+import { useMidiDraftItem } from "./useMidiDraftItem";
 import {
     clampMidiItemLength,
     midiBarSec,
@@ -362,6 +366,19 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * 视口又要等内容长度（内容 + 快照）。会话只拿到一个"中置"的稳定回调，
      * 真正的视口在下面就绪后填进 `earlyViewportRef`。
      */
+    /**
+     * 提交前的"保证有片段"（空编辑器的草稿物化）。
+     *
+     * 【为什么是延迟绑定】会话层在 `itemTarget` 之前建立（它要提供快照，而目标要读
+     * 快照的角色），而物化要读目标。与 `earlyViewportRef` 同一条做法：先给一个恒定
+     * 的回调，目标就绪后把实现填进去。
+     */
+    const lateEnsureItemRef = React.useRef<(() => Promise<string | null>) | null>(null);
+    const ensureItemForCommit = React.useCallback(
+        () => lateEnsureItemRef.current?.() ?? Promise.resolve(null),
+        [],
+    );
+
     const session = useMidiTakeSession({
         clipId,
         takeId,
@@ -369,6 +386,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         bindingKey,
         dispatch,
         t,
+        ensureItem: ensureItemForCommit,
         notesRef,
         pendingRef,
         commitConfirmed,
@@ -452,6 +470,17 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     const longPressTimerRef = React.useRef<number | null>(null);
 
     /**
+     * 草稿片段的默认长度：**4 小节**（按工程 BPM 换算）。
+     *
+     * 【为什么是 4 小节而不是 4 秒】DAW 的默认新片段是"几个小节"——用户下一步
+     * 一定是画音符，而音符按小节思考。4 秒在 60 BPM 下是 4 拍、在 180 BPM 下是 12 拍。
+     */
+    const draftLengthSec = React.useMemo(
+        () => midiDraftLengthSec(midiBarSec(bpm, beatsPerBar)),
+        [bpm, beatsPerBar],
+    );
+
+    /**
      * 编辑器当前作用于哪一段（**片段边界的唯一真值**，见 `midiItemTarget`）。
      *
      * 【为什么在派生值之前】`lengthSec` 就是它给出的那条边界；派生值、视口内容宽、
@@ -467,12 +496,11 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
                 takeReadonly,
                 hostWritable,
                 fallbackTrackId: selectedTrackId ?? tracks[0]?.id ?? null,
-                draftLengthSec: midiDraftLengthSec(midiBarSec(bpm, beatsPerBar)),
+                draftLengthSec,
             }),
         [
-            bpm,
-            beatsPerBar,
             clip,
+            draftLengthSec,
             hostWritable,
             isMidiClip,
             selectedTrackId,
@@ -575,6 +603,35 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      */
     const draftStartSecRef = React.useRef(0);
     const readDraftStartSec = React.useCallback(() => draftStartSecRef.current, []);
+
+    /** 新片段的默认名字（模板键 + 序号：五语言各自一份，不是硬编码 "MIDI 1"）。 */
+    const nextDraftName = React.useCallback(
+        () =>
+            tVars("midi_default_clip_name", {
+                n: clips.filter((entry) => resolveClipContentKind(entry) !== "audio").length + 1,
+            }),
+        [clips, tVars],
+    );
+
+    /**
+     * 草稿的**物化**：空编辑器里的第一次写入先建一个真实片段。
+     *
+     * 【为什么在视口之后】它要读 `readDraftStartSec`（延迟绑定），而那个读取器与
+     * 视口共用同一段装配顺序。
+     */
+    const draftItem = useMidiDraftItem({
+        itemTarget,
+        readDraftStartSec,
+        draftLengthSec,
+        readSnapshot: () => snapshotRef.current,
+        bind: (createdClipId) => {
+            dispatch(setMidiEditorBinding({ clipId: createdClipId, takeId: null }));
+        },
+        nextName: nextDraftName,
+        dispatch,
+    });
+    // 会话层的提交入口从此有了"保证有片段"的那一半（见 `ensureItemForCommit`）。
+    lateEnsureItemRef.current = draftItem.ensureItem;
 
     const viewportApi = useMidiViewportState({
         playheadZoomEnabled,

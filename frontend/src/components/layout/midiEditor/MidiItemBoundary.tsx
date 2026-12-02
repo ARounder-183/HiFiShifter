@@ -22,16 +22,29 @@ import type { MidiViewportBus } from "./midiViewportBus";
 import type { MidiEditorColors } from "./midiEditorColors";
 import { secToX, type MidiViewport } from "./midiViewport";
 
+/**
+ * 草稿边界线的虚线节拍（CSS px）。
+ *
+ * 【为什么手画虚线】画布上的 `setLineDash` 会让线宽随变换缩放、并对不齐设备像素列；
+ * 边界线必须与网格一样是**严格 1 物理像素**的实心矩形。用一串短矩形拼出来，
+ * 每一段都落在设备列上。
+ */
+export const MIDI_DRAFT_DASH_PX = 4;
+const MIDI_DRAFT_GAP_PX = 4;
+
 export function MidiItemBoundary({
     readViewport,
     /** 片段末端（秒）。拖动末端手柄时返回的是**草稿**长度。 */
     readItemEndSec,
+    /** 这条边界是**草稿**（还没有实体片段）时为 true：虚线 + 不画越界暗区。 */
+    readIsDraft,
     colors,
     viewportBus,
     subscribePaint,
 }: {
     readViewport: () => MidiViewport;
     readItemEndSec: () => number;
+    readIsDraft: () => boolean;
     colors: MidiEditorColors;
     viewportBus: MidiViewportBus | null;
     subscribePaint: (listener: () => void) => () => void;
@@ -46,23 +59,38 @@ export function MidiItemBoundary({
             };
             const endSec = Math.max(0, readItemEndSec());
             const rawX = secToX(view, endSec);
+            const isDraft = readIsDraft();
 
-            // 越界暗区：从边界右缘到视口右缘（边界在视口外时不画）。
-            const shadeLeft = Math.max(0, rawX);
-            if (shadeLeft < width) {
-                ctx.fillStyle = colors.beyondItemMask;
-                ctx.fillRect(shadeLeft, 0, width - shadeLeft, height);
+            /*
+             * 越界暗区：从边界右缘到视口右缘（边界在视口外时不画）。
+             *
+             * 【草稿不画】草稿里没有"越界"这个概念 —— 越界的含义是"这段内容不会被
+             * 播放 / 写回"，而草稿整个都还没有被写回。
+             */
+            if (!isDraft) {
+                const shadeLeft = Math.max(0, rawX);
+                if (shadeLeft < width) {
+                    ctx.fillStyle = colors.beyondItemMask;
+                    ctx.fillRect(shadeLeft, 0, width - shadeLeft, height);
+                }
             }
 
             // 边界线：1 物理像素，落在设备列上（与网格/标尺同一张线宽表）。
             const lineWidth = HAIRLINE_PHYSICAL_PX / dpr;
             const left = deviceColumnLeftPx(rawX, dpr, HAIRLINE_PHYSICAL_PX);
-            if (left > -lineWidth - 1 && left < width + 1) {
-                ctx.fillStyle = colors.itemBoundary;
+            if (!(left > -lineWidth - 1 && left < width + 1)) return;
+            ctx.fillStyle = colors.itemBoundary;
+            if (!isDraft) {
                 ctx.fillRect(left, 0, lineWidth, height);
+                return;
+            }
+            // 虚线：一串短矩形，每段都落在同一列上（见 `MIDI_DRAFT_DASH_PX`）。
+            const period = MIDI_DRAFT_DASH_PX + MIDI_DRAFT_GAP_PX;
+            for (let y = 0; y < height; y += period) {
+                ctx.fillRect(left, y, lineWidth, Math.min(MIDI_DRAFT_DASH_PX, height - y));
             }
         },
-        [colors, readItemEndSec, readViewport],
+        [colors, readIsDraft, readItemEndSec, readViewport],
     );
 
     /** 内容层：每次提交都画（见 `canvasLayer` 头注）。 */

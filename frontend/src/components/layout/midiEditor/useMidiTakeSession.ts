@@ -82,6 +82,16 @@ export interface MidiTakeSessionArgs {
     readonly applySelection: (next: ReadonlySet<MidiNoteHandle>, intentional: boolean) => void;
     /** 首次打开且没有任何缓存视口时，把音高中置到这一枚。 */
     readonly centerOnPitch: (pitch: number) => void;
+    /**
+     * 保证提交时有一个真实片段（空编辑器里第一次写入要先把草稿物化）。
+     *
+     * 【为什么在会话层而不是调用点】每一条写入路径（手势、命令、对话框）都走
+     * `commitOps`。把物化放在它的最前面，"第一次写入"这件事就只有一处实现 ——
+     * 任何新命令都自动获得它，不需要记得调用。
+     *
+     * @returns 片段 id；null = 建不出来（此时**不**提交）。
+     */
+    readonly ensureItem?: () => Promise<string | null>;
 }
 
 export interface MidiTakeSession {
@@ -149,6 +159,7 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
         clipId,
         commitConfirmed,
         dispatch,
+        ensureItem,
         isMidiClip,
         notesRef,
         pendingRef,
@@ -593,11 +604,22 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
 
     const commitOps = React.useCallback(
         async (ops: MidiEditOp[], keepKeys?: ReadonlySet<MidiNoteHandle> | null) => {
+            /*
+             * 【顺序承重】先物化草稿，再立 pending。
+             *
+             * `beginCommit` 要把这笔编辑套在 `contentHash` 上做 CAS，并在回包之前
+             * 就画出结果 —— 草稿态没有快照，因此必须先建片段并等它落地。
+             * 建不出来就**不提交**：草稿留在画布上，用户可以再试。
+             */
+            if (ensureItem) {
+                const clipId = await ensureItem();
+                if (clipId == null) return false;
+            }
             const token = beginCommit(ops, keepKeys);
             if (!token) return false;
             return flushCommit(token);
         },
-        [beginCommit, flushCommit],
+        [beginCommit, ensureItem, flushCommit],
     );
 
     const invalidateWrites = React.useCallback(() => {

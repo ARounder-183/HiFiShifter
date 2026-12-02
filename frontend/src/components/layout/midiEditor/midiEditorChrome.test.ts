@@ -1401,4 +1401,30 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         // 空态状态片说"草稿"，不说"未选择"。
         expect(midiSource("MidiEditorToolbar.tsx")).toContain("midi_draft_item");
     });
+
+    /*
+     * ★ 草稿在**第一次写入**时物化。
+     *
+     * 顺序是承重的：`beginCommit` 要把这笔编辑套在 `contentHash` 上做 CAS，
+     * 草稿态没有快照 —— 必须先建片段、等它落地，再提交。写在调用点就意味着
+     * 每加一条写入路径都要记得一次。
+     */
+    it("G-DRAFT-MATERIALIZE：物化在 commitOps 里，且幂等 + 并发去重", () => {
+        const session = stripSourceComments(midiSource("useMidiTakeSession.ts"));
+        // 先物化，再立 pending。
+        expect(session).toContain("await ensureItem()");
+        expect(session.indexOf("await ensureItem()")).toBeLessThan(
+            session.indexOf("const token = beginCommit(ops, keepKeys)"),
+        );
+        const draft = stripSourceComments(midiSource("useMidiDraftItem.ts"));
+        // 幂等：已有片段直接返回。
+        expect(draft).toContain('if (current.kind === "item") return current.clipId');
+        // 并发去重：在途的 promise 直接复用。
+        expect(draft).toContain("inFlightRef.current");
+        // 等快照落地，而不是拿旧快照提交。
+        expect(draft).toContain("waitForSnapshot");
+        // 草稿的边界线是虚线（"还没有实体"）。
+        expect(midiSource("MidiItemBoundary.tsx")).toContain("MIDI_DRAFT_DASH_PX");
+        expect(midiSource("MidiEditorArea.tsx")).toContain("readIsDraftItem");
+    });
 });

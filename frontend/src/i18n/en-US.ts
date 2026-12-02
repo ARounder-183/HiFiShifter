@@ -2543,6 +2543,7 @@ export const enUS = {
     midi_editor_follow_selection: "Follow selection",
     midi_draft_item: "Unsaved MIDI clip",
     midi_draft_item_hint: "Start editing and a MIDI clip is created here",
+    midi_default_clip_name: "MIDI {n}",
     midi_editor_empty: "No MIDI clip selected",
     midi_new_clip_title: "New MIDI Clip",
     midi_new_clip_track: "Track",

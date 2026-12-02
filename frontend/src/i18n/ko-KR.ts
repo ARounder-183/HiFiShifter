@@ -2515,6 +2515,7 @@ export const koKR = {
     midi_editor_follow_selection: "선택 항목 따라가기",
     midi_draft_item: "저장되지 않은 MIDI 클립",
     midi_draft_item_hint: "편집을 시작하면 여기에 MIDI 클립이 만들어집니다",
+    midi_default_clip_name: "MIDI {n}",
     midi_editor_empty: "선택된 MIDI 클립이 없습니다",
     midi_new_clip_title: "새 MIDI 클립",
     midi_new_clip_track: "트랙",
