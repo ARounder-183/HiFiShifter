@@ -21,6 +21,7 @@ import { I18nProvider } from "../../../i18n/I18nProvider";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
 import { menuPortalContainer } from "../../../ui/portalContainer";
 import { MidiEditorMenu } from "./MidiEditorMenu";
+import { clearMidiLayers, popTopMidiLayer } from "./midiLayerStack";
 import type { AppMenuItemSpec } from "../../../ui/Menu";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -45,6 +46,8 @@ beforeEach(() => {
 afterEach(async () => {
     await act(async () => root.unmount());
     document.body.innerHTML = "";
+    // 层栈是模块级的：一个用例留下的层会让下一个用例的 Esc 去关它。
+    clearMidiLayers();
 });
 
 /**
@@ -168,4 +171,21 @@ test("Esc 走 onClose，而不是留给面板自己猜", async () => {
 test("menu 为 null 时什么都不渲染（关闭后不留残影）", async () => {
     await mountMenu({ menu: null });
     expect(document.querySelector('[role="menu"]')).toBeNull();
+});
+
+/*
+ * 【为什么菜单也要登记成面板的一层】全局快捷键分发器在 window 捕获阶段就命中
+ * 裸 Esc（`midiEditor.deselect`）并 `stopPropagation()`，菜单自己的
+ * `document` 监听永远收不到 —— 用户看到的是"Esc 关不掉菜单，选区却被清空"。
+ * 登记成层之后，Esc 的出口只剩面板模型那一个监听，顺序是"手势 → 层栈 → 选区"。
+ */
+test("菜单开着时是面板的一层：Esc 先关菜单", async () => {
+    const { onClose } = await mountMenu();
+    expect(popTopMidiLayer()).toBe(true);
+    expect(onClose).toHaveBeenCalled();
+});
+
+test("菜单没开时层栈里没有它（Esc 不会被空层吃掉）", async () => {
+    await mountMenu({ menu: null });
+    expect(popTopMidiLayer()).toBe(false);
 });

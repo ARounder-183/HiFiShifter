@@ -348,8 +348,17 @@ export function useKeybindings(handler: KeybindingActionHandler): void {
              * `menubar` / `listbox`：Radix 的 Select 与 DropdownMenu 自己处理 Enter；
              * 文件列表用的是 `data-hs-typeahead`（不在其中）；快速搜索有自己的
              * keydown 分支 —— 三者都不受影响。
+             *
+             * 【Esc 也在这一条里】它是弹出表面的**关闭键**。裸 Esc 绑着
+             * `midiEditor.deselect`（以及 `quickSearch.close`），而分发器在捕获阶段
+             * 命中后会 `preventDefault()` + `stopPropagation()`：菜单/下拉的
+             * dismiss 监听挂在 `document` 冒泡层，**永远收不到那一次按键** ——
+             * 用户看到的是"Esc 关不掉菜单，却把选区清空了"。弹出表面打开时
+             * 它才是唯一在场的模态表面，关闭键必须归它。
              */
-            if (hasOpenPopupSurface() && (key === "enter" || key === "space")) return;
+            if (hasOpenPopupSurface() && (key === "enter" || key === "space" || key === "escape")) {
+                return;
+            }
 
             /*
              * 输入式快速跳转：标记了 `data-hs-typeahead` 的列表拥有**它自己实现了的**

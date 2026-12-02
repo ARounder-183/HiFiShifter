@@ -90,6 +90,7 @@ import { useMidiTransport } from "./useMidiTransport";
 import { isActiveMidiEditorRoot, subscribeActiveMidiEditorRoot } from "./midiEditorActiveRoot";
 import { indicesOfHandles } from "./midiNoteIdentity";
 import { isMidiEditCommand, type MidiEditCommand, type MidiMenuCaps } from "./midiMenuModel";
+import { resolveItemEndResizeBlock } from "./midiItemTarget";
 import type { MidiLaneSpec } from "../../../features/midiEditor/lanes";
 import { useMidiCommands } from "./useMidiCommands";
 import type { MidiWheelBindings } from "./midiWheelMatrix";
@@ -592,9 +593,9 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         projectGrid,
         gridSec,
         minLengthSec,
-        noteLengthSec,
-        scaleNotes,
+        noteLengthGrid,
         scaleSegments,
+        scalePitchClassesAt,
         snapPitchToScale,
         colors,
         timeContext,
@@ -883,7 +884,12 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
             canCopyMidi: isItem,
             canExportMidi: isItem,
             canOpenHostEditor: isItem && isPluginMode() && canReadHostMidi(),
-            canChangeRole: isItem,
+            /*
+             * 切角色是**写入**：它改 take 的角色、重建音高折线、进撤销栈。
+             * 只读 take 上曾经照样显示「角色 ▸ 音高参考」，点下去静默不动 ——
+             * 那是"能力关了但按钮还在"的典型形态（F-22）。
+             */
+            canChangeRole: isItem && canWrite,
             canShowInfo: isItem,
             // 提取要建新片段：草稿态无处可建，且至少要有一枚音符可提取。
             canExtractPitchReference: isItem && canWrite && (snapshot?.data.notes.length ?? 0) > 0,
@@ -968,6 +974,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     );
 
     const menuApi = useMidiEditorMenu({
+        bindingKey,
         baseNotes,
         readViewport,
         scrollerRef: viewportApi.scrollerRef,
@@ -986,6 +993,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         shortcuts: shortcutLabels,
         midiSnapEnabled: snapEnabled,
         midiGrid: grid,
+        // 与末端手柄同一份判据：能不能改片段长度。
+        itemResizable: resolveItemEndResizeBlock(itemTarget) === null,
         // 菜单只知道"哪一行的 id"（它不持有行栈）；这里把它翻成"这一行是否只读"。
         laneReadonlyFor: (laneId: string) => {
             const spec = laneSpecs.find((lane) => lane.id === laneId);
@@ -1103,7 +1112,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         midiSettings,
         timelineSnap,
         grid: musicalGrid,
-        noteLengthSec,
+        noteLengthGrid,
         lengthSec,
         itemWindow: itemTarget.itemWindow,
         itemBounds,
@@ -1253,7 +1262,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         grid: musicalGrid,
         snapEnabled,
         itemBounds,
-        noteLengthSec,
+        noteLengthGrid,
         minLengthSec,
         midiSettings,
         showNotice,
@@ -1522,8 +1531,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         colors,
         isDark,
         fontFamily,
-        scaleNotes,
         scaleSegments,
+        scalePitchClassesAt,
         timeContext,
         primaryTimeUnit,
         editorTempoMap,

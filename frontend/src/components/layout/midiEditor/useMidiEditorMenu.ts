@@ -79,6 +79,15 @@ export interface MidiEditorMenuApi {
 }
 
 export interface MidiEditorMenuArgs {
+    /**
+     * 当前绑定的键（`clipId|takeId`）。
+     *
+     * 【为什么菜单要知道它】菜单是**指针锚定**的弹出表面，它上面每一条命令都指
+     * 向"打开那一刻的那个片段"。绑定一换（切片段 / 新建 take），旧菜单里的
+     * "删除 / 量化 / 收口"就会作用到另一份内容上 —— 用户看到的却是它仍停在
+     * 原处。绑定变化即关闭，比让菜单自己重算情境诚实。
+     */
+    readonly bindingKey: string;
     /** 当前可编辑的音符表（`pending.after ?? confirmed`）。 */
     readonly baseNotes: () => readonly MidiNote[];
     readonly readViewport: () => MidiViewport;
@@ -103,6 +112,15 @@ export interface MidiEditorMenuArgs {
     readonly shortcuts: MidiMenuShortcuts;
     readonly midiSnapEnabled: boolean;
     readonly midiGrid: GridSize;
+    /**
+     * 片段末端能不能改长度（倒放 / Loop / 只读时为 false）。
+     *
+     * 【为什么菜单要知道它】"收口到内容"改的就是片段长度；倒放片段的工程末端
+     * 对应源窗口右缘、Loop 片段的长度只是裁剪窗 —— 两者都无处可收。让菜单项
+     * 灰掉，比让它点了静默不动诚实（与末端手柄同一份判据，见
+     * `resolveItemEndResizeBlock`）。
+     */
+    readonly itemResizable: boolean;
     /** 某一行是否只读（力度只看能否写音符；控制器还要看往返能力位）。 */
     readonly laneReadonlyFor: (laneId: string) => boolean;
     /**
@@ -119,10 +137,12 @@ export interface MidiEditorMenuArgs {
 export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
     const {
         baseNotes,
+        bindingKey,
         canWrite,
         caps,
         clip,
         clipboardCount,
+        itemResizable,
         laneReadonlyFor,
         midiGrid,
         midiSnapEnabled,
@@ -145,6 +165,17 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
     const [laneMenu, setLaneMenu] = React.useState<MidiLaneMenuState | null>(null);
     const menuPointerRef = React.useRef<{ sec: number; pitch: number }>({ sec: 0, pitch: 60 });
     const laneMenuRef = React.useRef<MidiLaneMenuContext | null>(null);
+
+    /*
+     * 换绑定 = 菜单里的每一条命令都失效：它们指向"打开那一刻那个片段"的音符表。
+     * 让菜单留在原处，用户下一次点击就会把命令作用到另一份内容上（最坏的是
+     * "删除"删掉了另一个片段的音符）。
+     */
+    React.useEffect(() => {
+        setMenu(null);
+        laneMenuRef.current = null;
+        setLaneMenu(null);
+    }, [bindingKey]);
 
     /** 打开上下文菜单（右键点 / 触摸长按共用）。 */
     const openMenuAt = React.useCallback(
@@ -175,12 +206,30 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
     );
 
     const menuInput = React.useMemo(() => {
+        /**
+         * 一组值里**共同**的那一个；混合或为空时是 null。
+         *
+         * 【为什么需要它】勾选态要回答"这一批都在通道 3 吗"。旧实现只有 `single`，
+         * 于是多选同一通道时通道菜单一个勾都没有（F-21）。
+         */
+        const commonValue = <T>(values: readonly T[]): T | null => {
+            const first = values[0];
+            if (first === undefined) return null;
+            return values.every((value) => value === first) ? first : null;
+        };
         const mixed = {
             pitch: new Set(selectedNotes.map((note) => Math.round(note.note))).size > 1,
             channel: new Set(selectedNotes.map((note) => Math.round(note.channel))).size > 1,
             velocity: new Set(selectedNotes.map((note) => Math.round(note.velocity))).size > 1,
             muted: new Set(selectedNotes.map((note) => note.muted)).size > 1,
         };
+        const common =
+            selectedNotes.length === 0
+                ? null
+                : {
+                      channel: commonValue(selectedNotes.map((note) => Math.round(note.channel))),
+                      muted: commonValue(selectedNotes.map((note) => note.muted)),
+                  };
         const single =
             selectedNotes.length === 1
                 ? {
@@ -196,6 +245,7 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
             selectionCount: selectedNotes.length,
             selectionMixed: mixed,
             single,
+            common,
             // 【为什么现读 ref】菜单只在打开时渲染一次；播放头由传输层高频更新，
             // 订阅它等于给整块面板加一条 33Hz 重渲染通路（见 playheadSecRef）。
             playheadInClip: clip != null && projectToSource(clip, playheadSecRef.current) != null,
@@ -208,6 +258,7 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
             shortcuts,
             midiSnapEnabled,
             midiGrid,
+            itemResizable,
             t,
         };
     }, [
@@ -217,6 +268,7 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
         clipboardCount,
         midiGrid,
         midiSnapEnabled,
+        itemResizable,
         noteCount,
         playheadSecRef,
         role,

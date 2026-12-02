@@ -167,6 +167,36 @@ test("右键菜单打开时（焦点不在菜单里）方向键也归菜单", as
     expect(fired).toEqual([]);
 });
 
+test("菜单开着时 Esc 归菜单自己（不被 deselect 截走）", async () => {
+    /*
+     * 【为什么必须在这里钉】裸 Esc 绑的是 `midiEditor.deselect`。分发器在 window
+     * 捕获阶段命中后 `preventDefault()` + `stopPropagation()`，而菜单的关闭
+     * 监听挂在 `document` 冒泡层 —— 于是"菜单开着按 Esc"表现为**菜单关不掉、
+     * 选区却被清空**（浏览器实测，见 G-MARQUEE-ROW 的定位过程）。
+     *
+     * 契约与 Enter / Space 同一条：弹出表面打开时它是唯一在场的模态表面，
+     * 关闭键也归它。
+     */
+    await mount();
+    setActiveSurfaceExplicit("midiEditor"); // 用户此刻在 MIDI 编辑器里工作
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    const item = document.createElement("button");
+    item.setAttribute("role", "menuitem");
+    item.tabIndex = 0;
+    menu.append(item);
+    document.body.append(menu);
+    mounted.push(async () => {
+        menu.remove();
+    });
+    document.body.focus();
+
+    const result = press(document.body, "Escape");
+
+    expect(fired).toEqual([]);
+    expect(result.defaultPrevented).toBe(false);
+});
+
 test("关闭但**仍挂载**的菜单不得屏蔽方向键", async () => {
     /*
      * Radix 的菜单内容关闭后仍留在 DOM 里（`data-state="closed"`）。若把"存在"
