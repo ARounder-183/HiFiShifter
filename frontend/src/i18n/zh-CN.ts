@@ -2611,6 +2611,7 @@ export const zhCN = {
     midi_settings_lane_visible: "显示控制器行",
     midi_settings_channel_badge: "在音符上显示通道号",
     midi_settings_audition_while_drawing: "绘制时试听",
+    midi_settings_audition_while_dragging: "拖动时试听",
     midi_notice_resynced: "内容已从宿主重新载入",
     midi_notice_beyond_item: "已在片段之外",
     midi_notice_truncated: "部分音符超出片段，已截断",

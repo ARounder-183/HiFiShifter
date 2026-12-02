@@ -34,6 +34,12 @@ export interface MidiAuditionApi {
     stopAudition(): void;
     /** 绘制试听：越过 4px、草稿出现时发一个短音。 */
     auditionDrawNote(note: MidiNote): void;
+    /**
+     * 拖动试听：主音符的**音高变了**才发一个短音（同一音高不重复起振）。
+     *
+     * `null` = 手势结束/取消，清掉去重状态（下一次拖动从零开始）。
+     */
+    auditionDragNote(note: MidiNote | null): void;
 }
 
 export function useMidiAudition(args: {
@@ -41,8 +47,10 @@ export function useMidiAudition(args: {
     readonly preview: MidiPreviewSettings | null;
     /** 绘制时是否试听（设置里的一个开关）。 */
     readonly auditionWhileDrawing: boolean;
+    /** 拖动已有音符时音高变化是否试听（设置项，默认开）。 */
+    readonly auditionWhileDragging: boolean;
 }): MidiAuditionApi {
-    const { auditionWhileDrawing, preview } = args;
+    const { auditionWhileDragging, auditionWhileDrawing, preview } = args;
 
     /**
      * 每块面板一个试听控制器。
@@ -76,6 +84,37 @@ export function useMidiAudition(args: {
         [auditionWhileDrawing, startAudition],
     );
 
+    /**
+     * 拖动试听的去重与节流状态。
+     *
+     * 【为什么需要节流】`pointermove` 在 120Hz 触控板上就是每秒 120 次；换音高时
+     * "停旧发新"每次都是一次振荡器重建。60ms 是"听起来连续、又不会糊成一片"的折中。
+     */
+    const dragAuditionRef = React.useRef<{ pitch: number; at: number } | null>(null);
+
+    const auditionDragNote = React.useCallback(
+        (note: MidiNote | null) => {
+            if (note == null) {
+                dragAuditionRef.current = null;
+                return;
+            }
+            if (!auditionWhileDragging) return;
+            const pitch = Math.round(note.note);
+            const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+            const previous = dragAuditionRef.current;
+            // 同一音高：不重复起振（拖动时每帧都会走到这里）。
+            if (previous && previous.pitch === pitch) return;
+            if (previous && now - previous.at < 60) {
+                // 节流窗口内换了音高：记住新音高，但先不发。
+                dragAuditionRef.current = { pitch: previous.pitch, at: previous.at };
+                return;
+            }
+            dragAuditionRef.current = { pitch, at: now };
+            startAudition(pitch, note.velocity, note.channel);
+        },
+        [auditionWhileDragging, startAudition],
+    );
+
     const auditionSettings = React.useMemo<MidiAuditionSettings | null>(() => {
         if (!preview) return null;
         return {
@@ -99,5 +138,5 @@ export function useMidiAudition(args: {
     }, [audition]);
     React.useEffect(() => stopAudition, [stopAudition]);
 
-    return { audition, startAudition, stopAudition, auditionDrawNote };
+    return { audition, startAudition, stopAudition, auditionDrawNote, auditionDragNote };
 }

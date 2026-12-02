@@ -2718,6 +2718,7 @@ export const jaJP = {
     midi_settings_lane_visible: "コントローラーレーンを表示",
     midi_settings_channel_badge: "ノートにチャンネル番号を表示",
     midi_settings_audition_while_drawing: "描画時に試聴",
+    midi_settings_audition_while_dragging: "ドラッグ中に試聴",
     midi_notice_resynced: "ホストから内容を再読み込みしました",
     midi_notice_beyond_item: "クリップの外側です",
     midi_notice_truncated: "クリップ外のノートは切り詰められました",

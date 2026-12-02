@@ -314,13 +314,21 @@ export function useMidiEditorCanvasHandlers(
                     point.pitch,
                 );
                 if (indices.length === 0) return;
-                if (!canWrite) return;
 
-                // 点音符短促试听：用户第一件想知道的事是“这枚音符是什么音”。
+                /*
+                 * 点音符短促试听：用户第一件想知道的事是"这枚音符是什么音"。
+                 *
+                 * 【为什么在 canWrite 之前】试听是**监控**，不是内容编辑（I1）。旧实现
+                 * 把它放在 `if (!canWrite) return;` 之后，于是只读 take（非活动 take、
+                 * 只读宿主）上点音符完全不发声 —— 用户以为音频引擎坏了。
+                 */
                 const auditioned = base[hit.index];
                 if (auditioned) {
                     startAudition(auditioned.note, auditioned.velocity, auditioned.channel);
                 }
+
+                // 只读：选中与试听照常，但不开始手势（拖动不改内容）。
+                if (!canWrite) return;
 
                 const copyDrag = isModifierActive(kbCopyDrag, native);
                 const kind: GestureKind = copyDrag

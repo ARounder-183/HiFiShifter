@@ -357,10 +357,12 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
      */
     const preview: MidiPreviewSettings | null = previewDraft ?? snapshot?.data.preview ?? null;
     /** 试听（界面反馈，见 `useMidiAudition` 头注）。 */
-    const { audition, startAudition, stopAudition, auditionDrawNote } = useMidiAudition({
-        preview,
-        auditionWhileDrawing: midiSettings.auditionWhileDrawing,
-    });
+    const { audition, startAudition, stopAudition, auditionDrawNote, auditionDragNote } =
+        useMidiAudition({
+            preview,
+            auditionWhileDrawing: midiSettings.auditionWhileDrawing,
+            auditionWhileDragging: midiSettings.auditionWhileDragging,
+        });
 
     // ── 状态 ────────────────────────────────────────────────────────
     const [expressionKind, setExpressionKind] = React.useState<"pitch_bend" | "cc">("pitch_bend");
@@ -850,6 +852,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         seekToSource,
         stopAudition,
         auditionDrawNote,
+        auditionDragNote,
         snapPitchRef,
         kbNoSnap,
         kbFineAdjust,

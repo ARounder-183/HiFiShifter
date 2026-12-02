@@ -99,6 +99,13 @@ export function MidiSettingsDialog({
                             patchSettings({ auditionWhileDrawing: checked })
                         }
                     />
+                    <AppSwitchRow
+                        label={t("midi_settings_audition_while_dragging")}
+                        checked={settings.auditionWhileDragging}
+                        onCheckedChange={(checked) =>
+                            patchSettings({ auditionWhileDragging: checked })
+                        }
+                    />
                     <AppField label={t("midi_settings_note_length")}>
                         <AppSelect
                             value={settings.noteLength}

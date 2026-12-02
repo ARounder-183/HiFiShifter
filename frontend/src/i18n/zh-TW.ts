@@ -2615,6 +2615,7 @@ export const zhTW = {
     midi_settings_lane_visible: "顯示控制器列",
     midi_settings_channel_badge: "在音符上顯示通道號",
     midi_settings_audition_while_drawing: "繪製時試聽",
+    midi_settings_audition_while_dragging: "拖曳時試聽",
     midi_notice_resynced: "內容已從宿主重新載入",
     midi_notice_beyond_item: "已在片段之外",
     midi_notice_truncated: "部分音符超出片段，已截斷",

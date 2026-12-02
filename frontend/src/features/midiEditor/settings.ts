@@ -61,6 +61,15 @@ export interface MidiEditorSettings {
      * 因此受试听开关 / 增益 / 音色 / 通道掩码控制；关掉它不影响任何写入。
      */
     auditionWhileDrawing: boolean;
+    /**
+     * 拖动**已有音符**时，音高变了是否发一个短音。
+     *
+     * 【为什么与"绘制试听"分开】它们是两个动作：画的时候每一枚都是新的（用户想听到它），
+     * 拖的时候只关心"我把它挪到哪个音高"—— 拖 100 枚音符时每帧发一个音是噪声。
+     * 因此这里只在**主音符的音高真的变了**时发一个音（去重 + 60ms 节流，见
+     * `useMidiAudition.auditionDragNote`）。
+     */
+    auditionWhileDragging: boolean;
     /** 是否显示同片段其他 take 的鬼影音符。 */
     showGhosts: boolean;
     /**
@@ -156,6 +165,7 @@ export const DEFAULT_MIDI_EDITOR_SETTINGS: MidiEditorSettings = {
     defaultVelocity: 100,
     defaultChannel: 0,
     auditionWhileDrawing: true,
+    auditionWhileDragging: true,
     showGhosts: false,
     followArrangeGrid: false,
     followSelection: false,
@@ -209,6 +219,7 @@ export function normalizeMidiEditorSettings(
         defaultVelocity: clampInt(input.defaultVelocity, base.defaultVelocity, 0, 127),
         defaultChannel: clampInt(input.defaultChannel, base.defaultChannel, 0, 15),
         auditionWhileDrawing: bool(input.auditionWhileDrawing, base.auditionWhileDrawing),
+        auditionWhileDragging: bool(input.auditionWhileDragging, base.auditionWhileDragging),
         showGhosts: bool(input.showGhosts, base.showGhosts),
         followArrangeGrid: bool(input.followArrangeGrid, base.followArrangeGrid),
         followSelection: bool(input.followSelection, base.followSelection),

@@ -174,6 +174,8 @@ export interface MidiEditorGesturesArgs {
     readonly seekToSource: (sourceSec: number, noSnap: boolean) => void;
     readonly stopAudition: () => void;
     readonly auditionDrawNote: (note: MidiNote) => void;
+    /** 拖动已有音符时，主音符音高变化才发一个短音（去重 + 节流在 hook 里）。 */
+    readonly auditionDragNote: (note: MidiNote | null) => void;
     readonly snapPitchRef: React.RefObject<(pitch: number) => number>;
     readonly kbNoSnap: Keybinding;
     readonly kbFineAdjust: Keybinding;
@@ -199,6 +201,7 @@ export interface MidiEditorGesturesArgs {
 export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorGesturesApi {
     const {
         applySelection,
+        auditionDragNote,
         auditionDrawNote,
         beginCommit,
         canWrite,
@@ -280,6 +283,8 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
             edgeDriverRef.current?.stop();
             edgeDriverRef.current = null;
             stopAudition();
+            // 拖动试听的去重状态也要清：下一次拖动要从"还没发过音"开始。
+            auditionDragNote(null);
             consumeOnceModifiers();
 
             if (reason === "cancel") {
@@ -451,6 +456,7 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
         [
             applyCursor,
             applySelection,
+            auditionDragNote,
             beginCommit,
             clearMarqueePreview,
             commitMarqueeSelection,
@@ -744,6 +750,8 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
                     endSec: plan.notes[gesture.primaryIndex]?.startSec ?? null,
                 };
                 showNoteMoveReadout(event, plan.notes[gesture.primaryIndex], plan.deltaPitch);
+                // 拖动试听：只有主音符的**音高真的变了**才发一个短音（去重 + 节流）。
+                auditionDragNote(plan.notes[gesture.primaryIndex] ?? null);
                 repaint();
                 return;
             }
@@ -769,6 +777,7 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
                     endSec: plan.notes[gesture.primaryIndex]?.startSec ?? null,
                 };
                 showNoteMoveReadout(event, plan.notes[gesture.primaryIndex], plan.deltaPitch);
+                auditionDragNote(plan.notes[gesture.primaryIndex] ?? null);
                 repaint();
                 return;
             }
@@ -804,6 +813,7 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
         },
         [
             applyCursor,
+            auditionDragNote,
             auditionDrawNote,
             updateMarqueePreview,
             canWrite,

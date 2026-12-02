@@ -2709,6 +2709,7 @@ export const enUS = {
     midi_settings_lane_visible: "Show controller lane",
     midi_settings_channel_badge: "Show channel number on notes",
     midi_settings_audition_while_drawing: "Audition while drawing",
+    midi_settings_audition_while_dragging: "Audition while dragging",
     midi_notice_resynced: "Content reloaded from the host",
     midi_notice_beyond_item: "Beyond the item end",
     midi_notice_truncated: "Notes outside the item were truncated",

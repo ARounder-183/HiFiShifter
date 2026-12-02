@@ -46,6 +46,32 @@ describe("监控边界", () => {
         }
     });
 
+    it("试听是监控：只读 take 上点击音符也要发声", () => {
+        /*
+         * 旧实现把 `startAudition` 放在 `if (!canWrite) return;` **之后**：只读 take
+         * （非活动 take、只读宿主）上点音符完全不响，用户以为音频引擎坏了。
+         * 试听是监控，不受写权限约束（I1）。
+         */
+        const handlers = read("components/layout/midiEditor/useMidiEditorCanvasHandlers.ts");
+        /*
+         * 【为什么从命中标记往后数】同一个文件里还有别处的 `if (!canWrite) return;`
+         * （框选 / 绘制）。要钉的是"命中音符那一段里，试听在守卫**之前**"。
+         */
+        const markerAt = handlers.indexOf("const auditioned = base[hit.index];");
+        expect(markerAt, "找不到点击试听").toBeGreaterThan(-1);
+        const auditionAt = handlers.indexOf("startAudition(auditioned.note", markerAt);
+        const guardAt = handlers.indexOf("if (!canWrite) return;", markerAt);
+        expect(auditionAt, "命中音符后必须试听").toBeGreaterThan(markerAt);
+        expect(guardAt, "只读守卫必须仍在（只是移到试听之后）").toBeGreaterThan(markerAt);
+        expect(auditionAt, "试听必须在只读守卫之前").toBeLessThan(guardAt);
+    });
+
+    it("控制器行栈不读试听掩码（它画的是内容，不是监听）", () => {
+        // 行栈是本轮新增的表面：控制器曲线属于内容，任何监听状态都不得影响它。
+        const lane = read("components/layout/midiEditor/MidiEditorLane.tsx");
+        expect(lane).not.toContain("preview");
+    });
+
     it("时间轴预览不按试听状态改色（只见内容）", () => {
         const renderer = read("components/layout/timeline/runtime/timelineCanvasRenderer.ts");
         expect(renderer).not.toContain("audible");
