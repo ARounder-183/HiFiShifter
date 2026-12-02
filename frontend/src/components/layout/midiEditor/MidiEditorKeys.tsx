@@ -20,9 +20,9 @@ import { AXIS_W } from "../pianoRoll/constants";
 import { buildKeyboardInstances } from "../pianoRoll/kernel/scene/keyboardInstances";
 import { normalizeCssColor, resolvePianoRollColors } from "../pianoRoll/colors";
 import { parseRgbaColor } from "../timeline/runtime/timelineClipGlRenderer";
-import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
 import type { MidiAuditionController } from "../../../features/midiEditor/audition";
 import { isBlackKey } from "../../../features/midiEditor/types";
+import { useCanvasLayer, type CanvasFrame } from "../shared/canvasLayer";
 import { buildKeyboardLabelRequests } from "../pianoRoll/kernel/scene/keyboardLabels";
 import { resolveMidiEditorColors } from "./midiEditorColors";
 import { midiToLabel } from "../pianoRoll/utils";
@@ -111,7 +111,6 @@ export function MidiEditorKeys({
      */
     t: (key: MessageKey) => string;
 }) {
-    const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
     /** 键盘试听的焦点音高（↑/↓ 移动、Enter 发声；见 C9）。 */
     const focusedPitchRef = React.useRef(60);
     /**
@@ -125,127 +124,128 @@ export function MidiEditorKeys({
     const editorColors = React.useMemo(() => resolveMidiEditorColors(isDark), [isDark]);
     const [menu, setMenu] = React.useState<{ x: number; y: number; pitch: number } | null>(null);
 
-    const paint = React.useCallback(() => {
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        const rect = canvas.getBoundingClientRect();
-        const width = Math.max(1, Math.round(rect.width));
-        const height = Math.max(1, Math.round(rect.height));
-        const dpr = readDevicePixelRatio();
-        if (
-            canvas.width !== Math.round(width * dpr) ||
-            canvas.height !== Math.round(height * dpr)
-        ) {
-            canvas.width = Math.round(width * dpr);
-            canvas.height = Math.round(height * dpr);
-        }
-        const ctx = canvas.getContext("2d");
-        if (!ctx) return;
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.clearRect(0, 0, width, height);
-
-        /*
-         * 【可见音高范围必须用**自己的 rect**】旧实现拿 readViewport() 的
-         * viewportHeightPx 算 bounds，只把本画布的 height 用于 y 投影。镜像高度
-         * 塌成 1 时 bounds 只剩 1–2 个音高 ⇒ 只画 1–2 个琴键（落在列顶），
-         * 而 C 音名标签用的是本画布高度，照常画在正确位置 ——
-         * 用户看到的就是"只剩 C3 / C2 两个蓝色音名"。
-         * 现在整条投影链只认这一个 height，两者不可能再分叉。
-         */
-        const view: MidiViewport = { ...readViewport(), viewportHeightPx: height };
-        const bounds = visiblePitchBounds(view);
-        const instances = buildKeyboardInstances({
-            view: {
-                center: (bounds.low + bounds.high) / 2,
-                span: Math.max(1, bounds.high - bounds.low),
-            },
-            absMin: 0,
-            absMax: 127,
-            heightPx: height,
-            axisWidthPx: width,
-            dpr,
-            // 与参数编辑器同一投影语义：valueToY(p) 是音高 p 所在行的**上缘**。
-            valueToY: (midi) => yOfPitch(view, midi),
-            isBlackKey,
-            whiteKeyRgba: parseRgbaColor(normalizeCssColor(colors.whiteKey)),
-            blackKeyRgba: parseRgbaColor(normalizeCssColor(colors.blackKey)),
-            blackKeyGradientRgba: parseRgbaColor(normalizeCssColor(colors.blackKeyGradient)),
-            cSeparatorRgba: parseRgbaColor(normalizeCssColor(colors.cSeparator)),
-            keySeparatorRgba: parseRgbaColor(normalizeCssColor(colors.keySeparator)),
-            axisBorderRgba: parseRgbaColor(normalizeCssColor(colors.axisBorder)),
-        });
-        for (const item of instances) {
-            ctx.fillStyle = cssRgba(item.rgba);
-            ctx.fillRect(item.x, item.y, item.w, item.h);
-        }
-
-        /*
-         * 音阶行高亮：与卷帘的 scaleRowBand 同一个色值、同一条投影。
-         *
-         * 【为什么画在琴键之后、标签之前】它必须在黑键 / 白键底色之上才看得见，
-         * 又必须压在音名下面 —— 否则音名会被一条半透明色带蒙住。
-         */
-        if (scaleNotes && scaleNotes.length > 0) {
-            const pitchClasses = new Set(
-                scaleNotes.map((pitch) => ((Math.round(pitch) % 12) + 12) % 12),
-            );
-            ctx.fillStyle = editorColors.scaleRowBand;
-            for (let pitch = bounds.low; pitch <= bounds.high; pitch += 1) {
-                if (!pitchClasses.has(((pitch % 12) + 12) % 12)) continue;
-                ctx.fillRect(0, yOfPitch(view, pitch), width, view.rowHeightPx);
+    const paint = React.useCallback(
+        (frame: CanvasFrame) => {
+            const { ctx, width, height, dpr } = frame;
+            /*
+             * 【可见音高范围必须用**自己的 rect**】旧实现拿 readViewport() 的
+             * viewportHeightPx 算 bounds，只把本画布的 height 用于 y 投影。镜像高度
+             * 塌成 1 时 bounds 只剩 1–2 个音高 ⇒ 只画 1–2 个琴键（落在列顶），
+             * 而 C 音名标签用的是本画布高度，照常画在正确位置 ——
+             * 用户看到的就是"只剩 C3 / C2 两个蓝色音名"。
+             * 现在整条投影链只认这一个 height，两者不可能再分叉。
+             */
+            const view: MidiViewport = { ...readViewport(), viewportHeightPx: height };
+            const bounds = visiblePitchBounds(view);
+            const instances = buildKeyboardInstances({
+                view: {
+                    center: (bounds.low + bounds.high) / 2,
+                    span: Math.max(1, bounds.high - bounds.low),
+                },
+                absMin: 0,
+                absMax: 127,
+                heightPx: height,
+                axisWidthPx: width,
+                dpr,
+                // 与参数编辑器同一投影语义：valueToY(p) 是音高 p 所在行的**上缘**。
+                valueToY: (midi) => yOfPitch(view, midi),
+                isBlackKey,
+                whiteKeyRgba: parseRgbaColor(normalizeCssColor(colors.whiteKey)),
+                blackKeyRgba: parseRgbaColor(normalizeCssColor(colors.blackKey)),
+                blackKeyGradientRgba: parseRgbaColor(normalizeCssColor(colors.blackKeyGradient)),
+                cSeparatorRgba: parseRgbaColor(normalizeCssColor(colors.cSeparator)),
+                keySeparatorRgba: parseRgbaColor(normalizeCssColor(colors.keySeparator)),
+                axisBorderRgba: parseRgbaColor(normalizeCssColor(colors.axisBorder)),
+            });
+            for (const item of instances) {
+                ctx.fillStyle = cssRgba(item.rgba);
+                ctx.fillRect(item.x, item.y, item.w, item.h);
             }
-        }
 
-        /*
-         * 键盘焦点行：Tab 进来之后，↑/↓ 移动的就是这一行。
-         *
-         * 【为什么画在音名之前】带子要压在琴键底色与音阶带之上、音名之下 ——
-         * 否则音名会被一条半透明色带蒙住（与音阶带同一条理由）。
-         */
-        if (keyboardFocusRef.current) {
-            const row = yOfPitch(view, focusedPitchRef.current);
-            ctx.fillStyle = editorColors.keyboardFocusRow;
-            ctx.fillRect(0, row, width, Math.max(1, view.rowHeightPx));
-        }
+            /*
+             * 音阶行高亮：与卷帘的 scaleRowBand 同一个色值、同一条投影。
+             *
+             * 【为什么画在琴键之后、标签之前】它必须在黑键 / 白键底色之上才看得见，
+             * 又必须压在音名下面 —— 否则音名会被一条半透明色带蒙住。
+             */
+            if (scaleNotes && scaleNotes.length > 0) {
+                const pitchClasses = new Set(
+                    scaleNotes.map((pitch) => ((Math.round(pitch) % 12) + 12) % 12),
+                );
+                ctx.fillStyle = editorColors.scaleRowBand;
+                for (let pitch = bounds.low; pitch <= bounds.high; pitch += 1) {
+                    if (!pitchClasses.has(((pitch % 12) + 12) % 12)) continue;
+                    ctx.fillRect(0, yOfPitch(view, pitch), width, view.rowHeightPx);
+                }
+            }
 
-        /*
-         * 音名标签：**与参数编辑器同一个生成器**（白键、黑键、C 强调色）。
-         *
-         * 旧实现只标 C（`LABEL_PITCHES`），而参数编辑器给每个键都写音名 —— 两个面板
-         * 并排时"两架钢琴长得不一样"。规则现在只有一份（keyboardLabels.ts）。
-         */
-        const labels = buildKeyboardLabelRequests({
-            lowPitch: bounds.low,
-            highPitch: bounds.high,
-            heightPx: height,
-            valueToY: (pitch) => yOfPitch(view, pitch),
+            /*
+             * 键盘焦点行：Tab 进来之后，↑/↓ 移动的就是这一行。
+             *
+             * 【为什么画在音名之前】带子要压在琴键底色与音阶带之上、音名之下 ——
+             * 否则音名会被一条半透明色带蒙住（与音阶带同一条理由）。
+             */
+            if (keyboardFocusRef.current) {
+                const row = yOfPitch(view, focusedPitchRef.current);
+                ctx.fillStyle = editorColors.keyboardFocusRow;
+                ctx.fillRect(0, row, width, Math.max(1, view.rowHeightPx));
+            }
+
+            /*
+             * 音名标签：**与参数编辑器同一个生成器**（白键、黑键、C 强调色）。
+             *
+             * 旧实现只标 C（`LABEL_PITCHES`），而参数编辑器给每个键都写音名 —— 两个面板
+             * 并排时"两架钢琴长得不一样"。规则现在只有一份（keyboardLabels.ts）。
+             */
+            const labels = buildKeyboardLabelRequests({
+                lowPitch: bounds.low,
+                highPitch: bounds.high,
+                heightPx: height,
+                valueToY: (pitch) => yOfPitch(view, pitch),
+                fontFamily,
+                colors: {
+                    whiteKeyLabel: parseRgbaColor(normalizeCssColor(colors.whiteKeyLabel)),
+                    blackKeyLabel: parseRgbaColor(normalizeCssColor(colors.blackKeyLabel)),
+                    cLabel: parseRgbaColor(normalizeCssColor(colors.cLabel)),
+                },
+            });
+            for (const label of labels) {
+                ctx.font = label.fontKey;
+                ctx.textBaseline = label.baseline ?? "alphabetic";
+                ctx.textAlign = label.align ?? "left";
+                ctx.fillStyle = cssRgba(label.rgba);
+                ctx.fillText(label.text, label.x, label.y);
+            }
+        },
+        [
+            colors,
+            editorColors.keyboardFocusRow,
+            editorColors.scaleRowBand,
             fontFamily,
-            colors: {
-                whiteKeyLabel: parseRgbaColor(normalizeCssColor(colors.whiteKeyLabel)),
-                blackKeyLabel: parseRgbaColor(normalizeCssColor(colors.blackKeyLabel)),
-                cLabel: parseRgbaColor(normalizeCssColor(colors.cLabel)),
-            },
-        });
-        for (const label of labels) {
-            ctx.font = label.fontKey;
-            ctx.textBaseline = label.baseline ?? "alphabetic";
-            ctx.textAlign = label.align ?? "left";
-            ctx.fillStyle = cssRgba(label.rgba);
-            ctx.fillText(label.text, label.x, label.y);
-        }
-    }, [
-        colors,
-        editorColors.keyboardFocusRow,
-        editorColors.scaleRowBand,
-        fontFamily,
-        readViewport,
-        scaleNotes,
-    ]);
+            readViewport,
+            scaleNotes,
+        ],
+    );
 
-    React.useLayoutEffect(() => {
-        paint();
+    /*
+     * 琴键列的重绘由**它自己依赖的那几个值**决定。
+     *
+     * 【为什么不是"每次提交都画"】它挂在卷帘左侧，选中一个音符、拖动一次、改一次
+     * 悬停都会让父组件重渲染 —— 旧实现用无依赖的 `useLayoutEffect` 重画 128 个键，
+     * 于是在输入框里敲一个字也会重画整列。它真正依赖的只有：主题色、字体、音阶。
+     */
+    const { canvasRef, repaint } = useCanvasLayer({
+        data: null,
+        paint,
+        subscribe: subscribePaint,
+        deps: [
+            colors,
+            editorColors.keyboardFocusRow,
+            editorColors.scaleRowBand,
+            fontFamily,
+            scaleNotes,
+        ],
     });
-    React.useEffect(() => subscribePaint(paint), [paint, subscribePaint]);
 
     // 非被动滚轮监听：React 的合成 wheel 在 root 上是 passive，preventDefault 无效。
     React.useEffect(() => {
@@ -254,7 +254,7 @@ export function MidiEditorKeys({
         const listener = (event: WheelEvent) => onWheel(event);
         canvas.addEventListener("wheel", listener, { passive: false });
         return () => canvas.removeEventListener("wheel", listener);
-    }, [onWheel]);
+    }, [canvasRef, onWheel]);
 
     /*
      * 试听：按下发声、按住拖动换音、抬起 / 离开 / 失焦停止。
@@ -342,7 +342,7 @@ export function MidiEditorKeys({
             canvas.removeEventListener("contextmenu", onContextMenu);
             stop();
         };
-    }, [audition, onCenterPitch, readViewport]);
+    }, [audition, canvasRef, onCenterPitch, readViewport]);
 
     /*
      * 轴列悬停读数（与参数编辑器 `editParam === "pitch"` 分支**同一个** `midiToLabel`）。
@@ -382,7 +382,7 @@ export function MidiEditorKeys({
             canvas.removeEventListener("pointerleave", onLeave);
             readout.hideAxis();
         };
-    }, [readout, readViewport]);
+    }, [canvasRef, readout, readViewport]);
 
     /*
      * 键盘可达（C9）：琴键列此前只能用鼠标点。`↑/↓` 移动试听焦点、`Enter` 发声，
@@ -427,7 +427,7 @@ export function MidiEditorKeys({
         const onBlur = () => {
             keyboardFocusRef.current = false;
             readout?.hideAxis();
-            paint();
+            repaint();
         };
         /*
          * 焦点进出只改一条带子：写 ref + 重绘一次，不进 React 渲染路径。
@@ -435,7 +435,7 @@ export function MidiEditorKeys({
          */
         const onFocus = () => {
             keyboardFocusRef.current = true;
-            paint();
+            repaint();
         };
         canvas.addEventListener("keydown", onKeyDown);
         canvas.addEventListener("focus", onFocus);
@@ -445,7 +445,7 @@ export function MidiEditorKeys({
             canvas.removeEventListener("focus", onFocus);
             canvas.removeEventListener("blur", onBlur);
         };
-    }, [audition, paint, readout, readViewport]);
+    }, [audition, canvasRef, readout, readViewport, repaint]);
 
     return (
         <>

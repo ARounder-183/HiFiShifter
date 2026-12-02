@@ -30,7 +30,8 @@
  */
 import React from "react";
 
-import { readDevicePixelRatio, wholeDevicePxLength } from "../../../utils/devicePixelLine";
+import { wholeDevicePxLength } from "../../../utils/devicePixelLine";
+import { useCanvasLayer, type CanvasFrame } from "../shared/canvasLayer";
 import { normalizeCssColor } from "../pianoRoll/colors";
 import { playheadLineLeftViewportPx } from "../renderKernel/timelineAxis";
 import type { MidiEditorColors } from "./midiEditorColors";
@@ -52,36 +53,17 @@ export function MidiPlayheadOverlay({
     colors: MidiEditorColors;
     handleRef: React.RefObject<MidiPlayheadCanvasHandle | null>;
 }) {
-    const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
     const secRef = React.useRef<number | null>(null);
     const strokeRef = React.useRef<string>("");
     const strokeThemeRef = React.useRef<MidiEditorColors | null>(null);
 
-    const draw = React.useCallback(
-        (sourceSec?: number | null) => {
-            if (sourceSec !== undefined) secRef.current = sourceSec;
-            const canvas = canvasRef.current;
-            if (!canvas) return;
-            /*
-             * 【尺寸取 CSS 布局盒，不取 getBoundingClientRect】后者会被父级的
-             * transform 缩放影响；叠加层要的是"这块画布实际占多少 CSS 像素"。
-             */
-            const width = Math.max(1, Math.round(canvas.clientWidth));
-            const height = Math.max(1, Math.round(canvas.clientHeight));
-            const dpr = readDevicePixelRatio();
-            const backingWidth = Math.max(1, Math.round(width * dpr));
-            const backingHeight = Math.max(1, Math.round(height * dpr));
-            if (canvas.width !== backingWidth || canvas.height !== backingHeight) {
-                canvas.width = backingWidth;
-                canvas.height = backingHeight;
-            }
-            const ctx = canvas.getContext("2d");
-            if (!ctx) return;
-            // 【先清整块 backing store】任何一次重绘都不允许留下上一次的像素。
-            ctx.setTransform(1, 0, 0, 1, 0, 0);
-            ctx.clearRect(0, 0, canvas.width, canvas.height);
-            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
+    /*
+     * 【尺寸取 CSS 布局盒，不取 getBoundingClientRect】后者会被父级的 transform
+     * 缩放影响；叠加层要的是"这块画布实际占多少 CSS 像素"（`measure: "client"`）。
+     */
+    const paint = React.useCallback(
+        (frame: CanvasFrame) => {
+            const { ctx, width, height, dpr } = frame;
             const sec = secRef.current;
             if (sec == null || !Number.isFinite(sec)) return;
             const view = readViewport();
@@ -104,6 +86,22 @@ export function MidiPlayheadOverlay({
         [colors, readViewport],
     );
 
+    const { canvasRef, repaint } = useCanvasLayer({
+        data: null,
+        paint,
+        subscribe: subscribePaint,
+        measure: "client",
+    });
+
+    /** 每帧入口：先记下播放头位置，再画一帧（不经过 React）。 */
+    const draw = React.useCallback(
+        (sourceSec?: number | null) => {
+            if (sourceSec !== undefined) secRef.current = sourceSec;
+            repaint();
+        },
+        [repaint],
+    );
+
     // 句柄必须在 layout effect 里注册：驱动可能在同一帧的 layout 阶段就调用它。
     React.useLayoutEffect(() => {
         handleRef.current = { draw };
@@ -111,11 +109,6 @@ export function MidiPlayheadOverlay({
             handleRef.current = null;
         };
     }, [draw, handleRef]);
-
-    React.useLayoutEffect(() => {
-        draw();
-    });
-    React.useEffect(() => subscribePaint(() => draw()), [draw, subscribePaint]);
 
     /*
      * 尺寸变化必重绘 —— 与播放状态无关。停止播放后展开 / 收起 lane 时，
@@ -127,7 +120,7 @@ export function MidiPlayheadOverlay({
         const observer = new ResizeObserver(() => draw());
         observer.observe(canvas);
         return () => observer.disconnect();
-    }, [draw]);
+    }, [canvasRef, draw]);
 
     return (
         <canvas

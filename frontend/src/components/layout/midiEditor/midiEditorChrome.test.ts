@@ -983,22 +983,38 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         }
     });
 
-    it("★ dataRef 的赋值与 paint() 在同一个 layout effect 里", () => {
-        for (const name of [
+    it("★ 六块画布都走同一个图层原语（DPR / 尺寸 / 订阅 / 提交后重绘）", () => {
+        /*
+         * 旧实现每块画布各写一遍同样的 25–35 行：量尺寸、算设备像素、改 backing
+         * store、取上下文、设变换、清屏、注册订阅、在 layout 阶段画第一帧。抄六遍的
+         * 后果不是"代码难看"，而是**时序可能不一样**：有一块把 `dataRef` 的赋值放进
+         * passive effect，于是它永远画上一帧的数据。
+         *
+         * 现在只有 `shared/canvasLayer` 知道这些事；画布只提供"画什么"。
+         */
+        const canvases = [
             "MidiEditorNotesCanvas.tsx",
+            "MidiEditorKeys.tsx",
             "MidiVelocityLane.tsx",
             "MidiExpressionLane.tsx",
-        ]) {
+            "MidiItemBoundary.tsx",
+            "MidiPlayheadOverlay.tsx",
+        ];
+        for (const name of canvases) {
             const text = midiSource(name);
-            // passive effect 里赋值 = 永远晚一次提交（见 D2）。
-            expect(text, name + " 又用 useEffect 写 dataRef 了").not.toMatch(
-                /useEffect\(\(\) => \{\s*dataRef\.current/,
-            );
-            // 赋值必须与绘制同处一个 useLayoutEffect（顺序也要对：先赋值后绘制）。
-            expect(text, name + " 缺少 layout effect 里的 dataRef 赋值").toMatch(
-                /useLayoutEffect\(\(\) => \{\s*dataRef\.current[\s\S]{0,120}?paint\(\);\s*\}\);/,
-            );
+            expect(text, name + " 没有接共享图层原语").toContain("useCanvasLayer(");
+            expect(text, name + " 又自己取了 2D 上下文").not.toContain('getContext("2d")');
+            expect(text, name + " 又自己读了 DPR").not.toContain("readDevicePixelRatio");
         }
+        const layer = source("components/layout/shared/canvasLayer.ts");
+        // 赋值与绘制在同一个 layout effect 里，且顺序是"先赋值后绘制"。
+        expect(layer).toMatch(
+            /useLayoutEffect\(\(\) => \{\s*dataRef\.current = data;[\s\S]{0,120}?repaint\(\);\s*\}\);/,
+        );
+        expect(layer).toContain("readDevicePixelRatio");
+        expect(layer).toContain("setTransform(dpr, 0, 0, dpr, 0, 0)");
+        // 琴键列按依赖重绘：选中一个音符不该重画 128 个键（D-25）。
+        expect(midiSource("MidiEditorKeys.tsx")).toContain("deps:");
     });
 
     it("★ 内容盒由四个入口写：attach / setSize / setLengthSec / commit", () => {

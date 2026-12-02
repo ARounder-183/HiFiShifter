@@ -36,10 +36,10 @@
 
 import React from "react";
 
-import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
 import { frontendLog } from "../../../services/frontendLog";
 import { noteName } from "../../../features/midiEditor/types";
 import { CANVAS_TEXT_SIZE_PX, canvasFont, ellipsizeCanvasText } from "../shared/canvasText";
+import { useCanvasLayer, type CanvasFrame } from "../shared/canvasLayer";
 import type { MidiNote } from "../../../features/midiEditor/types";
 import type { MidiEditorColors } from "./midiEditorColors";
 import {
@@ -156,322 +156,289 @@ export function MidiEditorNotesCanvas({
     onDoubleClick: (event: React.MouseEvent<HTMLCanvasElement>) => void;
     onContextMenu: (event: React.MouseEvent<HTMLCanvasElement>) => void;
 }) {
-    const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
-    const dataRef = React.useRef(data);
+    const paint = React.useCallback(
+        (frame: CanvasFrame, data: MidiNotesCanvasData) => {
+            const { ctx, width, height, dpr } = frame;
 
-    const paint = React.useCallback(() => {
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        const rect = canvas.getBoundingClientRect();
-        const width = Math.max(1, Math.round(rect.width));
-        const height = Math.max(1, Math.round(rect.height));
-        const dpr = readDevicePixelRatio();
-        if (
-            canvas.width !== Math.round(width * dpr) ||
-            canvas.height !== Math.round(height * dpr)
-        ) {
-            canvas.width = Math.round(width * dpr);
-            canvas.height = Math.round(height * dpr);
-        }
-        const ctx = canvas.getContext("2d");
-        if (!ctx) return;
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.clearRect(0, 0, width, height);
+            const view: MidiViewport = {
+                ...readViewport(),
+                viewportWidthPx: width,
+                viewportHeightPx: height,
+            };
+            const d = data;
+            const colors = d.colors;
 
-        const view: MidiViewport = {
-            ...readViewport(),
-            viewportWidthPx: width,
-            viewportHeightPx: height,
-        };
-        const d = dataRef.current;
-        const colors = d.colors;
-
-        // ── 1. 黑键行背景带 ────────────────────────────────────────
-        const bounds = visiblePitchBounds(view);
-        ctx.fillStyle = colors.blackKeyRowBand;
-        for (let pitch = bounds.low; pitch <= bounds.high; pitch += 1) {
-            const isBlack = [1, 3, 6, 8, 10].includes(((pitch % 12) + 12) % 12);
-            if (!isBlack) continue;
-            const top = rowTopAtPitch(view, pitch);
-            if (top > height || top + view.rowHeightPx < 0) continue;
-            ctx.fillRect(0, top, width, view.rowHeightPx);
-        }
-
-        /*
-         * ── 1b. 音阶行高亮 ───────────────────────────────────────
-         *
-         * 与参数编辑器**同一个**音级集合（`scaleNotes` 由模型从工程音阶解析）。
-         * 只画属于当前音阶的音高行，压在黑键带之上、音符之下 —— 它是背景信息，
-         * 不该盖住任何可交互对象。
-         */
-        if (d.scaleNotes.length > 0) {
-            const pitchClasses = new Set(d.scaleNotes.map((value) => ((value % 12) + 12) % 12));
-            ctx.fillStyle = colors.scaleRowBand;
+            // ── 1. 黑键行背景带 ────────────────────────────────────────
+            const bounds = visiblePitchBounds(view);
+            ctx.fillStyle = colors.blackKeyRowBand;
             for (let pitch = bounds.low; pitch <= bounds.high; pitch += 1) {
-                if (!pitchClasses.has(((pitch % 12) + 12) % 12)) continue;
+                const isBlack = [1, 3, 6, 8, 10].includes(((pitch % 12) + 12) % 12);
+                if (!isBlack) continue;
                 const top = rowTopAtPitch(view, pitch);
                 if (top > height || top + view.rowHeightPx < 0) continue;
                 ctx.fillRect(0, top, width, view.rowHeightPx);
             }
-        }
 
-        // ── 2. 鬼影音符 ───────────────────────────────────────────
-        if (d.showGhosts) {
-            ctx.globalAlpha = colors.ghostAlpha;
-            ctx.fillStyle = colors.ghostFill;
-            for (const note of d.ghostNotes) {
-                const box = noteRect(view, note);
-                if (box.left > width || box.left + box.width < 0) continue;
-                ctx.fillRect(box.left, box.top, box.width, box.height);
-            }
-            ctx.globalAlpha = 1;
-        }
-
-        // ── 3. 消费窗口遮罩 ───────────────────────────────────────
-        if (d.consumeWindow) {
-            const startX = secToX(view, d.consumeWindow.startSec);
-            const endX = secToX(view, d.consumeWindow.endSec);
-            ctx.fillStyle = colors.consumeMask;
-            if (startX > 0) ctx.fillRect(0, 0, Math.min(startX, width), height);
-            if (endX < width) ctx.fillRect(Math.max(0, endX), 0, width - Math.max(0, endX), height);
-        }
-
-        // ── 4. 音符 ───────────────────────────────────────────────
-        const notes = d.readNotes();
-        const preview = d.readSelectionPreview();
-        // 框选预览（手势期间的下标集合）优先；否则读模型算好的选中下标。
-        const selectedIndices = preview ?? d.readSelected();
-        const hoverIndex = d.readHoverIndex();
-        const itemEndSec = Math.max(0, d.readItemEndSec());
-
-        /**
-         * 画一枚音符。
-         *
-         * 【为什么通道色进**填充**】旧实现把通道压成 2px 左缘竖条，且宽度 ≥ 4px 才画：
-         * 常见 16 分音符只有 8px 宽，用户看到的是"一条彩边 + 一整块蓝"。通道是音符
-         * **身份**，必须占据主体；选中/静音/不可听/越界都是在身份之上的**状态叠加**。
-         */
-        const drawNote = (index: number) => {
-            const note = notes[index]!;
-            const box = noteRect(view, note);
-            if (box.left > width || box.left + box.width < 0) return;
-            if (box.top > height || box.top + box.height < 0) return;
-            const selected = selectedIndices.has(index);
-            const hovered = index === hoverIndex;
-            const audible = isChannelAudible(d.audibleChannels, note.channel);
-            const spec = d.channelPaint(note.channel);
-            const beyond = note.endSec > itemEndSec + 1e-6 || note.startSec < -1e-6;
-            // 不可听（试听通道过滤）与越界都是"整体降透明"，两者相乘。
-            const alpha =
-                (audible ? 1 : colors.noteInaudibleAlpha) * (beyond ? BEYOND_ITEM_ALPHA : 1);
-            ctx.globalAlpha = alpha;
-            ctx.fillStyle = note.muted
-                ? colors.noteMutedFill
-                : selected
-                  ? spec.selectedFill
-                  : spec.fill;
-            ctx.fillRect(box.left, box.top, box.width, box.height);
-
-            /** 在矩形内画斜线（clip 到框内，超出部分不画）。 */
-            const hatch = (stepPx: number, color: string) => {
-                ctx.save();
-                ctx.beginPath();
-                ctx.rect(box.left, box.top, box.width, box.height);
-                ctx.clip();
-                ctx.beginPath();
-                for (let offset = -box.height; offset < box.width; offset += stepPx) {
-                    ctx.moveTo(box.left + offset, box.top + box.height);
-                    ctx.lineTo(box.left + offset + box.height, box.top);
+            /*
+             * ── 1b. 音阶行高亮 ───────────────────────────────────────
+             *
+             * 与参数编辑器**同一个**音级集合（`scaleNotes` 由模型从工程音阶解析）。
+             * 只画属于当前音阶的音高行，压在黑键带之上、音符之下 —— 它是背景信息，
+             * 不该盖住任何可交互对象。
+             */
+            if (d.scaleNotes.length > 0) {
+                const pitchClasses = new Set(d.scaleNotes.map((value) => ((value % 12) + 12) % 12));
+                ctx.fillStyle = colors.scaleRowBand;
+                for (let pitch = bounds.low; pitch <= bounds.high; pitch += 1) {
+                    if (!pitchClasses.has(((pitch % 12) + 12) % 12)) continue;
+                    const top = rowTopAtPitch(view, pitch);
+                    if (top > height || top + view.rowHeightPx < 0) continue;
+                    ctx.fillRect(0, top, width, view.rowHeightPx);
                 }
-                ctx.strokeStyle = color;
-                ctx.lineWidth = 1;
-                ctx.stroke();
-                ctx.restore();
+            }
+
+            // ── 2. 鬼影音符 ───────────────────────────────────────────
+            if (d.showGhosts) {
+                ctx.globalAlpha = colors.ghostAlpha;
+                ctx.fillStyle = colors.ghostFill;
+                for (const note of d.ghostNotes) {
+                    const box = noteRect(view, note);
+                    if (box.left > width || box.left + box.width < 0) continue;
+                    ctx.fillRect(box.left, box.top, box.width, box.height);
+                }
+                ctx.globalAlpha = 1;
+            }
+
+            // ── 3. 消费窗口遮罩 ───────────────────────────────────────
+            if (d.consumeWindow) {
+                const startX = secToX(view, d.consumeWindow.startSec);
+                const endX = secToX(view, d.consumeWindow.endSec);
+                ctx.fillStyle = colors.consumeMask;
+                if (startX > 0) ctx.fillRect(0, 0, Math.min(startX, width), height);
+                if (endX < width)
+                    ctx.fillRect(Math.max(0, endX), 0, width - Math.max(0, endX), height);
+            }
+
+            // ── 4. 音符 ───────────────────────────────────────────────
+            const notes = d.readNotes();
+            const preview = d.readSelectionPreview();
+            // 框选预览（手势期间的下标集合）优先；否则读模型算好的选中下标。
+            const selectedIndices = preview ?? d.readSelected();
+            const hoverIndex = d.readHoverIndex();
+            const itemEndSec = Math.max(0, d.readItemEndSec());
+
+            /**
+             * 画一枚音符。
+             *
+             * 【为什么通道色进**填充**】旧实现把通道压成 2px 左缘竖条，且宽度 ≥ 4px 才画：
+             * 常见 16 分音符只有 8px 宽，用户看到的是"一条彩边 + 一整块蓝"。通道是音符
+             * **身份**，必须占据主体；选中/静音/不可听/越界都是在身份之上的**状态叠加**。
+             */
+            const drawNote = (index: number) => {
+                const note = notes[index]!;
+                const box = noteRect(view, note);
+                if (box.left > width || box.left + box.width < 0) return;
+                if (box.top > height || box.top + box.height < 0) return;
+                const selected = selectedIndices.has(index);
+                const hovered = index === hoverIndex;
+                const audible = isChannelAudible(d.audibleChannels, note.channel);
+                const spec = d.channelPaint(note.channel);
+                const beyond = note.endSec > itemEndSec + 1e-6 || note.startSec < -1e-6;
+                // 不可听（试听通道过滤）与越界都是"整体降透明"，两者相乘。
+                const alpha =
+                    (audible ? 1 : colors.noteInaudibleAlpha) * (beyond ? BEYOND_ITEM_ALPHA : 1);
+                ctx.globalAlpha = alpha;
+                ctx.fillStyle = note.muted
+                    ? colors.noteMutedFill
+                    : selected
+                      ? spec.selectedFill
+                      : spec.fill;
+                ctx.fillRect(box.left, box.top, box.width, box.height);
+
+                /** 在矩形内画斜线（clip 到框内，超出部分不画）。 */
+                const hatch = (stepPx: number, color: string) => {
+                    ctx.save();
+                    ctx.beginPath();
+                    ctx.rect(box.left, box.top, box.width, box.height);
+                    ctx.clip();
+                    ctx.beginPath();
+                    for (let offset = -box.height; offset < box.width; offset += stepPx) {
+                        ctx.moveTo(box.left + offset, box.top + box.height);
+                        ctx.lineTo(box.left + offset + box.height, box.top);
+                    }
+                    ctx.strokeStyle = color;
+                    ctx.lineWidth = 1;
+                    ctx.stroke();
+                    ctx.restore();
+                };
+
+                // 静音：斜线（与时间轴的静音片段同一语义）。
+                if (note.muted) {
+                    ctx.globalAlpha = 0.55;
+                    hatch(6, colors.noteBorder);
+                }
+                // 越界：更稀的斜线 + 降透明（见 §4.5，不删除、不改写）。
+                if (beyond) {
+                    ctx.globalAlpha = 1;
+                    hatch(BEYOND_ITEM_HATCH_STEP_PX, colors.beyondItemHatch);
+                }
+
+                /*
+                 * 描边：选中 = 1.5 物理像素级别的高对比边；悬停 = 1 物理像素的强调边。
+                 * 两者不叠加（否则行高 12px 时相邻音符会把边盖掉一半）。
+                 */
+                if (selected || hovered) {
+                    ctx.globalAlpha = 1;
+                    const physical = selected ? 2 : 1;
+                    const lineWidth = physical / dpr;
+                    ctx.strokeStyle = selected ? spec.selectedBorder : colors.noteHoverBorder;
+                    ctx.lineWidth = lineWidth;
+                    const inset = lineWidth / 2;
+                    ctx.strokeRect(
+                        box.left + inset,
+                        box.top + inset,
+                        Math.max(1, box.width - lineWidth),
+                        Math.max(1, box.height - lineWidth),
+                    );
+                }
+                ctx.globalAlpha = 1;
             };
 
-            // 静音：斜线（与时间轴的静音片段同一语义）。
-            if (note.muted) {
-                ctx.globalAlpha = 0.55;
-                hatch(6, colors.noteBorder);
+            /*
+             * 【两趟】先画未选中的，再画选中与悬停的。
+             * 行高 12px、行缝 1px 时，相邻音符的填充一定会盖掉邻居的外描边 —— 只有把
+             * "被强调的那些"放到最后，用户才真的看得见自己选/指的那一枚。
+             */
+            for (let index = 0; index < notes.length; index += 1) {
+                if (selectedIndices.has(index)) continue;
+                if (index === hoverIndex) continue;
+                drawNote(index);
             }
-            // 越界：更稀的斜线 + 降透明（见 §4.5，不删除、不改写）。
-            if (beyond) {
+            for (let index = 0; index < notes.length; index += 1) {
+                if (!selectedIndices.has(index) && index !== hoverIndex) continue;
+                drawNote(index);
+            }
+
+            // 高缩放时给音符写音名（行高够大才有意义）
+            if (view.rowHeightPx >= 18) {
+                ctx.font = canvasFont(d.fontFamily, CANVAS_TEXT_SIZE_PX);
+                ctx.textBaseline = "middle";
+                ctx.textAlign = "left";
+                ctx.globalAlpha = 0.85;
+                for (let index = 0; index < notes.length; index += 1) {
+                    const note = notes[index]!;
+                    const box = noteRect(view, note);
+                    if (box.left > width || box.left + box.width < 0) continue;
+                    if (box.width < 28) continue;
+                    const spec = d.channelPaint(note.channel);
+                    // 静音音符的底色是中性灰：通道文字色（亮色主题为白）在灰底上读不出。
+                    ctx.fillStyle = note.muted ? colors.noteMutedText : spec.text;
+                    // 先量宽再画：超宽用省略号，而不是让文字压到下一个音符上。
+                    const label = ellipsizeCanvasText(
+                        noteName(note.note),
+                        box.width - 10,
+                        d.fontFamily,
+                    );
+                    if (!label) continue;
+                    ctx.fillText(label, box.left + 5, box.top + box.height / 2);
+                }
                 ctx.globalAlpha = 1;
-                hatch(BEYOND_ITEM_HATCH_STEP_PX, colors.beyondItemHatch);
             }
 
             /*
-             * 描边：选中 = 1.5 物理像素级别的高对比边；悬停 = 1 物理像素的强调边。
-             * 两者不叠加（否则行高 12px 时相邻音符会把边盖掉一半）。
+             * 通道号徽标（右端，1..16）。
+             *
+             * 【为什么保留数字】16 个色相在色觉障碍用户眼里可能塌缩成 3–4 组；一个两位
+             * 数字是**唯一**与色觉无关的冗余编码。只在放得下时画（宽 ≥ 44px、行高 ≥ 14px）。
              */
-            if (selected || hovered) {
+            if (d.showChannelBadge && view.rowHeightPx >= CHANNEL_BADGE_MIN_ROW_PX) {
+                ctx.font = canvasFont(d.fontFamily, CANVAS_TEXT_SIZE_PX);
+                ctx.textBaseline = "middle";
+                ctx.textAlign = "right";
+                for (let index = 0; index < notes.length; index += 1) {
+                    const note = notes[index]!;
+                    const box = noteRect(view, note);
+                    if (box.left > width || box.left + box.width < 0) continue;
+                    if (box.width < CHANNEL_BADGE_MIN_WIDTH_PX) continue;
+                    // 静音音符只画音名：通道徽标在灰底上与"它现在不发声"这条信息打架。
+                    if (note.muted) continue;
+                    const label = String((Math.round(note.channel) & 15) + 1);
+                    const labelWidth = ctx.measureText(label).width;
+                    // 音名已经占了左侧 5px + 宽度：两者会撞上时不画徽标。
+                    if (box.width < labelWidth + 12 + 28) continue;
+                    ctx.globalAlpha = 0.55;
+                    ctx.fillStyle = d.channelPaint(note.channel).text;
+                    ctx.fillText(label, box.left + box.width - 5, box.top + box.height / 2);
+                }
                 ctx.globalAlpha = 1;
-                const physical = selected ? 2 : 1;
-                const lineWidth = physical / dpr;
-                ctx.strokeStyle = selected ? spec.selectedBorder : colors.noteHoverBorder;
-                ctx.lineWidth = lineWidth;
-                const inset = lineWidth / 2;
-                ctx.strokeRect(
-                    box.left + inset,
-                    box.top + inset,
-                    Math.max(1, box.width - lineWidth),
-                    Math.max(1, box.height - lineWidth),
-                );
             }
-            ctx.globalAlpha = 1;
-        };
 
-        /*
-         * 【两趟】先画未选中的，再画选中与悬停的。
-         * 行高 12px、行缝 1px 时，相邻音符的填充一定会盖掉邻居的外描边 —— 只有把
-         * "被强调的那些"放到最后，用户才真的看得见自己选/指的那一枚。
-         */
-        for (let index = 0; index < notes.length; index += 1) {
-            if (selectedIndices.has(index)) continue;
-            if (index === hoverIndex) continue;
-            drawNote(index);
-        }
-        for (let index = 0; index < notes.length; index += 1) {
-            if (!selectedIndices.has(index) && index !== hoverIndex) continue;
-            drawNote(index);
-        }
-
-        // 高缩放时给音符写音名（行高够大才有意义）
-        if (view.rowHeightPx >= 18) {
-            ctx.font = canvasFont(d.fontFamily, CANVAS_TEXT_SIZE_PX);
-            ctx.textBaseline = "middle";
-            ctx.textAlign = "left";
-            ctx.globalAlpha = 0.85;
-            for (let index = 0; index < notes.length; index += 1) {
-                const note = notes[index]!;
-                const box = noteRect(view, note);
-                if (box.left > width || box.left + box.width < 0) continue;
-                if (box.width < 28) continue;
-                const spec = d.channelPaint(note.channel);
-                // 静音音符的底色是中性灰：通道文字色（亮色主题为白）在灰底上读不出。
-                ctx.fillStyle = note.muted ? colors.noteMutedText : spec.text;
-                // 先量宽再画：超宽用省略号，而不是让文字压到下一个音符上。
-                const label = ellipsizeCanvasText(
-                    noteName(note.note),
-                    box.width - 10,
-                    d.fontFamily,
-                );
-                if (!label) continue;
-                ctx.fillText(label, box.left + 5, box.top + box.height / 2);
-            }
-            ctx.globalAlpha = 1;
-        }
-
-        /*
-         * 通道号徽标（右端，1..16）。
-         *
-         * 【为什么保留数字】16 个色相在色觉障碍用户眼里可能塌缩成 3–4 组；一个两位
-         * 数字是**唯一**与色觉无关的冗余编码。只在放得下时画（宽 ≥ 44px、行高 ≥ 14px）。
-         */
-        if (d.showChannelBadge && view.rowHeightPx >= CHANNEL_BADGE_MIN_ROW_PX) {
-            ctx.font = canvasFont(d.fontFamily, CANVAS_TEXT_SIZE_PX);
-            ctx.textBaseline = "middle";
-            ctx.textAlign = "right";
-            for (let index = 0; index < notes.length; index += 1) {
-                const note = notes[index]!;
-                const box = noteRect(view, note);
-                if (box.left > width || box.left + box.width < 0) continue;
-                if (box.width < CHANNEL_BADGE_MIN_WIDTH_PX) continue;
-                // 静音音符只画音名：通道徽标在灰底上与"它现在不发声"这条信息打架。
-                if (note.muted) continue;
-                const label = String((Math.round(note.channel) & 15) + 1);
-                const labelWidth = ctx.measureText(label).width;
-                // 音名已经占了左侧 5px + 宽度：两者会撞上时不画徽标。
-                if (box.width < labelWidth + 12 + 28) continue;
-                ctx.globalAlpha = 0.55;
-                ctx.fillStyle = d.channelPaint(note.channel).text;
-                ctx.fillText(label, box.left + box.width - 5, box.top + box.height / 2);
-            }
-            ctx.globalAlpha = 1;
-        }
-
-        // ── 5. 框选与吸附线 ───────────────────────────────────────
-        const marquee = d.readMarquee();
-        if (marquee) {
-            // 内容坐标 → 视口投影。滚动 / 缩放后框会跟着内容伸/缩，而不是留在屏幕上。
-            const x0 = secToX(view, marquee.anchor.sec);
-            const x1 = secToX(view, marquee.current.sec);
-            const y0 = rowTopAtPitch(view, marquee.anchor.pitch);
-            const y1 = rowTopAtPitch(view, marquee.current.pitch);
-            const left = Math.min(x0, x1);
-            const top = Math.min(y0, y1);
-            const w = Math.abs(x1 - x0);
-            const h = Math.abs(y1 - y0);
-            ctx.fillStyle = colors.selectionBand;
-            ctx.fillRect(left, top, w, h);
-            ctx.strokeStyle = colors.selectionBorder;
-            ctx.lineWidth = 1;
-            ctx.strokeRect(left + 0.5, top + 0.5, Math.max(1, w - 1), Math.max(1, h - 1));
-        }
-        const guide = d.readSnapGuide();
-        if (guide) {
-            const drawGuide = (sec: number, color: string) => {
-                const x = Math.round(secToX(view, sec)) + 0.5;
-                ctx.strokeStyle = color;
+            // ── 5. 框选与吸附线 ───────────────────────────────────────
+            const marquee = d.readMarquee();
+            if (marquee) {
+                // 内容坐标 → 视口投影。滚动 / 缩放后框会跟着内容伸/缩，而不是留在屏幕上。
+                const x0 = secToX(view, marquee.anchor.sec);
+                const x1 = secToX(view, marquee.current.sec);
+                const y0 = rowTopAtPitch(view, marquee.anchor.pitch);
+                const y1 = rowTopAtPitch(view, marquee.current.pitch);
+                const left = Math.min(x0, x1);
+                const top = Math.min(y0, y1);
+                const w = Math.abs(x1 - x0);
+                const h = Math.abs(y1 - y0);
+                ctx.fillStyle = colors.selectionBand;
+                ctx.fillRect(left, top, w, h);
+                ctx.strokeStyle = colors.selectionBorder;
                 ctx.lineWidth = 1;
-                ctx.beginPath();
-                ctx.moveTo(x, 0);
-                ctx.lineTo(x, height);
-                ctx.stroke();
-                // 顶部 3px 小三角：锁定的那条更暗，实时的那条更亮。
-                ctx.fillStyle = color;
-                ctx.beginPath();
-                ctx.moveTo(x - 3, 0);
-                ctx.lineTo(x + 3, 0);
-                ctx.lineTo(x, 4);
-                ctx.closePath();
-                ctx.fill();
-            };
-            if (guide.startSec != null) drawGuide(guide.startSec, colors.snapGuideLocked);
-            if (guide.endSec != null) drawGuide(guide.endSec, colors.snapGuide);
-        }
+                ctx.strokeRect(left + 0.5, top + 0.5, Math.max(1, w - 1), Math.max(1, h - 1));
+            }
+            const guide = d.readSnapGuide();
+            if (guide) {
+                const drawGuide = (sec: number, color: string) => {
+                    const x = Math.round(secToX(view, sec)) + 0.5;
+                    ctx.strokeStyle = color;
+                    ctx.lineWidth = 1;
+                    ctx.beginPath();
+                    ctx.moveTo(x, 0);
+                    ctx.lineTo(x, height);
+                    ctx.stroke();
+                    // 顶部 3px 小三角：锁定的那条更暗，实时的那条更亮。
+                    ctx.fillStyle = color;
+                    ctx.beginPath();
+                    ctx.moveTo(x - 3, 0);
+                    ctx.lineTo(x + 3, 0);
+                    ctx.lineTo(x, 4);
+                    ctx.closePath();
+                    ctx.fill();
+                };
+                if (guide.startSec != null) drawGuide(guide.startSec, colors.snapGuideLocked);
+                if (guide.endSec != null) drawGuide(guide.endSec, colors.snapGuide);
+            }
 
-        // 不变式断言：画布 CSS 高度必须等于绘制高度（k ≡ 1）。
-        //
-        // 【为什么这里必须留一条运行期检查】k ≠ 1 正是旧实现"左键选择偏移"的根因，
-        // 而它只在真实布局里才暴露 —— 单元测试量的是投影函数，量不到浏览器给出的
-        // 画布矩形。一旦某次重构又把"减去 lane 高度"之类的算式塞回绘制路径，这条
-        // 日志会在第一次绘制就点名两个数字，而不是等用户报"点不准"。
-        //
-        // 走 frontendLog 而不是 console：全仓唯一日志出口，按用户档位过滤、
-        // 60s 去重（每帧调用也只留一条），并且会进文件日志。
-        if (Math.abs(rect.height - view.viewportHeightPx) > 1) {
-            frontendLog("error", "MIDI 画布尺寸与绘制高度不一致（k != 1）", {
-                canvasHeight: rect.height,
-                drawHeight: view.viewportHeightPx,
-            });
-        }
-    }, [readViewport]);
+            // 不变式断言：画布 CSS 高度必须等于绘制高度（k ≡ 1）。
+            //
+            // 【为什么这里必须留一条运行期检查】k ≠ 1 正是旧实现"左键选择偏移"的根因，
+            // 而它只在真实布局里才暴露 —— 单元测试量的是投影函数，量不到浏览器给出的
+            // 画布矩形。一旦某次重构又把"减去 lane 高度"之类的算式塞回绘制路径，这条
+            // 日志会在第一次绘制就点名两个数字，而不是等用户报"点不准"。
+            //
+            // 走 frontendLog 而不是 console：全仓唯一日志出口，按用户档位过滤、
+            // 60s 去重（每帧调用也只留一条），并且会进文件日志。
+            if (Math.abs(height - view.viewportHeightPx) > 1) {
+                frontendLog("error", "MIDI 画布尺寸与绘制高度不一致（k != 1）", {
+                    canvasHeight: height,
+                    drawHeight: view.viewportHeightPx,
+                });
+            }
+        },
+        [readViewport],
+    );
 
     /*
-     * 每次提交后重绘。
-     *
-     * 【为什么不在这里上报尺寸】画布的 CSS 尺寸由视口尺寸决定，视口尺寸又来自
-     * 量测 —— 量画布是循环定义（初值 0 ⇒ 画布 0 ⇒ 报回 1×1 ⇒ 永远 1×1，卷帘一片
-     * 空白）。尺子是**滚动容器**，由 `useMidiEditorViewport` 统一量；
-     * 尺寸变化会经 `subscribePaint` 的 `notify()` 回到这里重绘。
+     * 内容层：**每次提交都画**。任何一次提交都可能改了它读的那份数据（音符、选区、
+     * 主题、鬼影、可听通道），而"改没改"的判据要比对一千枚音符 —— 比画一帧贵得多。
+     * 视口滚动 / 缩放走订阅（不经过 React）。
      */
-    /*
-     * 【赋值与绘制必须在同一个 layout effect 里】
-     *
-     * React 的提交顺序是 layout effects → 浏览器绘制 → passive effects。把
-     * `dataRef.current = data` 放进 `useEffect`（passive），而把 `paint()` 放进
-     * `useLayoutEffect`，就等于让画布永远读**上一次**提交的 `data` —— 选中态、
-     * 主题、鬼影、可听通道都要等下一次视口重绘才上屏。
-     *
-     * 注意：`paint` 的依赖仍然是 `[readViewport]`（它必须稳定，因为 paint 是
-     * `subscribePaint` 的订阅者）。画布要的是「每次提交后画一次」，不是「data 变了才画」。
-     */
-    React.useLayoutEffect(() => {
-        dataRef.current = data;
-        paint();
-    });
-    React.useEffect(() => subscribePaint(paint), [paint, subscribePaint]);
+    const { canvasRef } = useCanvasLayer({ data, paint, subscribe: subscribePaint });
 
     return (
         <canvas

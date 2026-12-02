@@ -15,11 +15,8 @@
  */
 import React from "react";
 
-import {
-    HAIRLINE_PHYSICAL_PX,
-    deviceColumnLeftPx,
-    readDevicePixelRatio,
-} from "../../../utils/devicePixelLine";
+import { HAIRLINE_PHYSICAL_PX, deviceColumnLeftPx } from "../../../utils/devicePixelLine";
+import { useCanvasLayer, type CanvasFrame } from "../shared/canvasLayer";
 import { LAYER_ORDER } from "../timeline/runtime/timelineFrameCommitter";
 import type { MidiViewportBus } from "./midiViewportBus";
 import type { MidiEditorColors } from "./midiEditorColors";
@@ -39,60 +36,49 @@ export function MidiItemBoundary({
     viewportBus: MidiViewportBus | null;
     subscribePaint: (listener: () => void) => () => void;
 }) {
-    const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
+    const paint = React.useCallback(
+        (frame: CanvasFrame) => {
+            const { ctx, width, height, dpr } = frame;
+            const view: MidiViewport = {
+                ...readViewport(),
+                viewportWidthPx: width,
+                viewportHeightPx: height,
+            };
+            const endSec = Math.max(0, readItemEndSec());
+            const rawX = secToX(view, endSec);
 
-    const paint = React.useCallback(() => {
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        const width = Math.max(1, Math.round(canvas.clientWidth));
-        const height = Math.max(1, Math.round(canvas.clientHeight));
-        const dpr = readDevicePixelRatio();
-        const backingWidth = Math.max(1, Math.round(width * dpr));
-        const backingHeight = Math.max(1, Math.round(height * dpr));
-        if (canvas.width !== backingWidth || canvas.height !== backingHeight) {
-            canvas.width = backingWidth;
-            canvas.height = backingHeight;
-        }
-        const ctx = canvas.getContext("2d");
-        if (!ctx) return;
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.clearRect(0, 0, width, height);
+            // 越界暗区：从边界右缘到视口右缘（边界在视口外时不画）。
+            const shadeLeft = Math.max(0, rawX);
+            if (shadeLeft < width) {
+                ctx.fillStyle = colors.beyondItemMask;
+                ctx.fillRect(shadeLeft, 0, width - shadeLeft, height);
+            }
 
-        const view: MidiViewport = {
-            ...readViewport(),
-            viewportWidthPx: width,
-            viewportHeightPx: height,
-        };
-        const endSec = Math.max(0, readItemEndSec());
-        const rawX = secToX(view, endSec);
+            // 边界线：1 物理像素，落在设备列上（与网格/标尺同一张线宽表）。
+            const lineWidth = HAIRLINE_PHYSICAL_PX / dpr;
+            const left = deviceColumnLeftPx(rawX, dpr, HAIRLINE_PHYSICAL_PX);
+            if (left > -lineWidth - 1 && left < width + 1) {
+                ctx.fillStyle = colors.itemBoundary;
+                ctx.fillRect(left, 0, lineWidth, height);
+            }
+        },
+        [colors, readItemEndSec, readViewport],
+    );
 
-        // 越界暗区：从边界右缘到视口右缘（边界在视口外时不画）。
-        const shadeLeft = Math.max(0, rawX);
-        if (shadeLeft < width) {
-            ctx.fillStyle = colors.beyondItemMask;
-            ctx.fillRect(shadeLeft, 0, width - shadeLeft, height);
-        }
+    /** 内容层：每次提交都画（见 `canvasLayer` 头注）。 */
+    const { canvasRef, repaint } = useCanvasLayer({ data: null, paint, subscribe: subscribePaint });
 
-        // 边界线：1 物理像素，落在设备列上（与网格/标尺同一张线宽表）。
-        const lineWidth = HAIRLINE_PHYSICAL_PX / dpr;
-        const left = deviceColumnLeftPx(rawX, dpr, HAIRLINE_PHYSICAL_PX);
-        if (left > -lineWidth - 1 && left < width + 1) {
-            ctx.fillStyle = colors.itemBoundary;
-            ctx.fillRect(left, 0, lineWidth, height);
-        }
-    }, [colors, readItemEndSec, readViewport]);
-
-    // 注册与首次绘制都必须在 layout 阶段：父级的 layout effect 会立刻提交一帧。
-    React.useLayoutEffect(() => {
-        paint();
-    });
-
-    React.useEffect(() => subscribePaint(paint), [paint, subscribePaint]);
-
+    /*
+     * 视口总线：边界线在**内容坐标**里，滚动时必须逐帧平移（只靠 React 重渲染会
+     * 像旧网格那样每 256px 跳一次）。注册的是稳定的 `repaint`，不是每次都新建的闭包。
+     */
     React.useLayoutEffect(() => {
         if (!viewportBus) return undefined;
-        return viewportBus.register({ name: "midi-item-boundary", paint }, LAYER_ORDER.gridOverlay);
-    }, [paint, viewportBus]);
+        return viewportBus.register(
+            { name: "midi-item-boundary", paint: repaint },
+            LAYER_ORDER.gridOverlay,
+        );
+    }, [repaint, viewportBus]);
 
     return (
         <canvas
