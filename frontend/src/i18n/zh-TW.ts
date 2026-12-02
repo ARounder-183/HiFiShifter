@@ -2645,6 +2645,8 @@ export const zhTW = {
     midi_readonly_host_hint: "宿主沒有為這個媒體項目提供 MIDI 寫入",
     midi_snap: "MIDI 吸附",
     midi_snap_grid: "吸附劃分",
+    midi_scope_selected: "作用於選取的 {n} 枚音符",
+    midi_scope_all: "未選取音符：將作用於全部 {n} 枚",
     midi_export_failed: "匯出 MIDI 檔案失敗",
     midi_toolbar_grid: "網格",
     midi_settings_defaults_menu: "新音符預設值...",

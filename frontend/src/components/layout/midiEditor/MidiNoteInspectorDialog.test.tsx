@@ -48,8 +48,8 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiEditor
     const merged = {
         t: (key: string) => key,
         tVars: (key: string, vars: Record<string, unknown>) => key + JSON.stringify(vars),
-        dialogs: { inspector: true },
-        setDialogs: vi.fn(),
+        inspectorOpen: true,
+        setInspectorOpen: vi.fn(),
         notes: [NOTE],
         selectedNotes: [NOTE],
         selectedCount: 1,
@@ -232,7 +232,7 @@ test("Esc 只关闭，绝不写后端", async () => {
         );
     });
     expect(model.commitOps as unknown as ReturnType<typeof vi.fn>).not.toHaveBeenCalled();
-    expect(model.setDialogs as unknown as ReturnType<typeof vi.fn>).toHaveBeenCalled();
+    expect(model.setInspectorOpen as unknown as ReturnType<typeof vi.fn>).toHaveBeenCalled();
 });
 
 test("没有选中音符时给一句说明，而不是一排灰输入框", async () => {

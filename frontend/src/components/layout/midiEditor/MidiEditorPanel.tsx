@@ -37,20 +37,8 @@ import { MidiEditorToolbar } from "./MidiEditorToolbar";
 import { MidiEditorArea } from "./MidiEditorArea";
 import { MidiReadout } from "./MidiReadout";
 import { MidiEditorMenu } from "./MidiEditorMenu";
-import { NewMidiClipDialog } from "./NewMidiClipDialog";
+import { MidiDialogHost } from "./MidiDialogHost";
 import { MidiNoteInspectorDialog } from "./MidiNoteInspectorDialog";
-import { MidiPreviewSettingsDialog } from "./MidiPreviewSettingsDialog";
-import { MidiPitchReferenceDialog } from "./MidiPitchReferenceDialog";
-import { MidiInfoDialog } from "./MidiInfoDialog";
-import { MidiSettingsDialog } from "./MidiSettingsDialog";
-import { MidiTimeStretchDialog } from "./MidiTimeStretchDialog";
-import {
-    MidiHumanizeDialog,
-    MidiLegatoDialog,
-    MidiQuantizeDialog,
-    MidiTransposeDialog,
-    MidiVelocityFixedDialog,
-} from "./MidiTransformDialogs";
 import { setActiveMidiEditorRoot, useMidiEditorModel } from "./useMidiEditorModel";
 
 interface Props {
@@ -79,7 +67,6 @@ export function MidiEditorPanel(_props: Props) {
 
     const rootRef = React.useRef<HTMLDivElement | null>(null);
     const model = useMidiEditorModel({ clipId, takeId, rootRef });
-    const [newClipOpen, setNewClipOpen] = React.useState(false);
 
     /*
      * 绑定失效（片段被删 / take 被删 / 宿主重载后 GUID 变了）⇒ 清空绑定。
@@ -172,7 +159,7 @@ export function MidiEditorPanel(_props: Props) {
             onPointerDownCapture={() => setActiveMidiEditorRoot(rootRef.current)}
             onFocusCapture={() => setActiveMidiEditorRoot(rootRef.current)}
         >
-            <MidiEditorToolbar model={model} onCreateClip={() => setNewClipOpen(true)} />
+            <MidiEditorToolbar model={model} onCreateClip={() => model.dialogs.open("newClip")} />
             <MidiEditorArea model={model} />
             {/* 读数气泡：挂在面板根节点，因此卷帘、琴键、lane 共用同一套坐标与样式。 */}
             <MidiReadout api={model.readout} />
@@ -204,22 +191,41 @@ export function MidiEditorPanel(_props: Props) {
             />
 
             <MidiNoteInspectorDialog model={model} />
-            <MidiSettingsDialog model={model} />
-            <MidiTimeStretchDialog model={model} />
-            <MidiPreviewSettingsDialog model={model} />
-            <MidiPitchReferenceDialog model={model} />
-            <MidiInfoDialog model={model} />
-            <MidiQuantizeDialog model={model} />
-            <MidiTransposeDialog model={model} />
-            <MidiLegatoDialog model={model} />
-            <MidiHumanizeDialog model={model} />
-            <MidiVelocityFixedDialog model={model} />
-            <NewMidiClipDialog
-                open={newClipOpen}
-                onOpenChange={setNewClipOpen}
-                onCreated={(createdClipId) => {
-                    if (createdClipId) setNewClipOpen(false);
+            {/*
+             * 对话框的**唯一**挂载点：同一时刻至多一个（见 MidiDialogHost 头注）。
+             * 11 个 AppDialog 全部常挂、各由一个布尔控制，正是"两层叠在一起"的根因。
+             */}
+            <MidiDialogHost
+                dialogs={model.dialogs}
+                settings={model.midiSettings}
+                patchSettings={model.patchMidiSettings}
+                scaleHighlightAlways={model.scaleHighlightMode === "always"}
+                toggleScaleHighlight={model.toggleScaleHighlight}
+                preview={model.preview ?? null}
+                isDark={model.isDark}
+                applyPreview={model.applyPreview}
+                pitchReference={model.snapshot?.data.pitchReference}
+                setPitchReferenceOptions={model.setPitchReferenceOptions}
+                snapshotData={model.snapshot?.data ?? null}
+                primaryTimeUnit={model.primaryTimeUnit}
+                timeContext={model.timeContext}
+                transform={{
+                    notes: model.notes,
+                    selectedNotes: model.selectedNotes,
+                    gridSec: model.gridSec,
+                    commitNextNotes: model.commitNextNotes,
+                    quantizeNotesLocal: model.quantizeNotesLocal,
+                    transposeNotesLocal: model.transposeNotesLocal,
+                    legatoNotesLocal: model.legatoNotesLocal,
+                    setVelocityFixed: model.setVelocityFixed,
+                    setError: model.setError,
+                    t: model.t,
+                    tVars: model.tVars,
                 }}
+                stretchSelection={model.stretchSelection}
+                onClipCreated={() => {}}
+                t={model.t}
+                tVars={model.tVars}
             />
         </div>
     );

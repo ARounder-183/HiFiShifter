@@ -19,7 +19,7 @@ import { DEFAULT_MIDI_EDITOR_SETTINGS } from "../../../features/midiEditor/setti
 import { I18nProvider } from "../../../i18n/I18nProvider";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
 import { MidiSettingsDialog } from "./MidiSettingsDialog";
-import type { MidiEditorModel } from "./useMidiEditorModel";
+import type { MidiEditorSettings } from "../../../features/midiEditor/settings";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -30,15 +30,18 @@ class ResizeObserverStub {
 }
 (globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= ResizeObserverStub;
 
-function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiEditorModel {
+/** 对话框真正读到的那些 props（不是整个面板模型）。 */
+function makeProps(overrides: Partial<Record<string, unknown>> = {}) {
     return {
         t: (key: string) => key,
-        dialogs: { settings: true },
-        setDialogs: vi.fn(),
-        midiSettings: { ...DEFAULT_MIDI_EDITOR_SETTINGS },
-        patchMidiSettings: vi.fn(),
+        tVars: (key: string) => key,
+        settings: { ...DEFAULT_MIDI_EDITOR_SETTINGS } as MidiEditorSettings,
+        patchSettings: vi.fn(),
+        scaleHighlightAlways: false,
+        toggleScaleHighlight: vi.fn(),
+        onClose: vi.fn(),
         ...overrides,
-    } as unknown as MidiEditorModel;
+    };
 }
 
 let host: HTMLDivElement;
@@ -66,13 +69,13 @@ function makeStore() {
     });
 }
 
-async function mountDialog(model: MidiEditorModel) {
+async function mountDialog(props: ReturnType<typeof makeProps>) {
     await act(async () => {
         root.render(
             <Provider store={makeStore()}>
                 <AppThemeProvider>
                     <I18nProvider>
-                        <MidiSettingsDialog model={model} />
+                        <MidiSettingsDialog {...props} />
                     </I18nProvider>
                 </AppThemeProvider>
             </Provider>,
@@ -81,7 +84,7 @@ async function mountDialog(model: MidiEditorModel) {
 }
 
 test("新音符默认值 / Swing / 跟随时间轴网格 全部有入口", async () => {
-    await mountDialog(makeModel());
+    await mountDialog(makeProps());
     const text = document.body.textContent ?? "";
     for (const key of [
         "midi_settings_section_notes",
@@ -97,7 +100,7 @@ test("新音符默认值 / Swing / 跟随时间轴网格 全部有入口", async
 });
 
 test("改默认力度立刻 patch（没有确定 / 取消）", async () => {
-    const model = makeModel();
+    const model = makeProps();
     await mountDialog(model);
     const input = Array.from(document.querySelectorAll<HTMLInputElement>("input")).find(
         (node) => node.value === "100",
@@ -113,12 +116,12 @@ test("改默认力度立刻 patch（没有确定 / 取消）", async () => {
     await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 40));
     });
-    const patch = model.patchMidiSettings as unknown as ReturnType<typeof vi.fn>;
+    const patch = model.patchSettings as unknown as ReturnType<typeof vi.fn>;
     expect(patch).toHaveBeenCalledWith({ defaultVelocity: 101 });
 });
 
 test("打开「跟随时间轴网格」立刻 patch followArrangeGrid", async () => {
-    const model = makeModel();
+    const model = makeProps();
     await mountDialog(model);
     /*
      * AppSwitchRow 用 <label htmlFor> 关联控件，没有 aria-label：
@@ -134,12 +137,12 @@ test("打开「跟随时间轴网格」立刻 patch followArrangeGrid", async ()
     await act(async () => {
         toggle!.click();
     });
-    const patch = model.patchMidiSettings as unknown as ReturnType<typeof vi.fn>;
+    const patch = model.patchSettings as unknown as ReturnType<typeof vi.fn>;
     expect(patch).toHaveBeenCalledWith({ followArrangeGrid: true });
 });
 
 test("绘制试听开关有入口且立刻 patch", async () => {
-    const model = makeModel();
+    const model = makeProps();
     await mountDialog(model);
     const toggle = Array.from(document.querySelectorAll<HTMLElement>('[role="switch"]')).find(
         (node) => {
@@ -151,6 +154,6 @@ test("绘制试听开关有入口且立刻 patch", async () => {
     await act(async () => {
         toggle!.click();
     });
-    const patch = model.patchMidiSettings as unknown as ReturnType<typeof vi.fn>;
+    const patch = model.patchSettings as unknown as ReturnType<typeof vi.fn>;
     expect(patch).toHaveBeenCalledWith({ auditionWhileDrawing: false });
 });

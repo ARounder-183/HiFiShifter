@@ -16,16 +16,31 @@
 import React from "react";
 
 import { AppDialog } from "../../../ui/Dialog";
-import { formatCursorUnit, formatDurationUnit } from "../timeline/timeFormat";
+import {
+    formatCursorUnit,
+    formatDurationUnit,
+    type TimeFormatContext,
+    type TimeUnit,
+} from "../timeline/timeFormat";
 import { midiPitchFlattenLabelKey } from "../../../features/midiEditor/pitchReference";
-import type { MidiEditorModel } from "./useMidiEditorModel";
+import type { MidiTakeSnapshot } from "../../../features/midiEditor/types";
+import type { MidiText } from "./midiTransformScope";
 
-export function MidiInfoDialog({ model }: { model: MidiEditorModel }) {
-    const { t, tVars, primaryTimeUnit, timeContext } = model;
-    const open = model.dialogs.info;
-    const data = model.snapshot?.data ?? null;
-    const close = () => model.setDialogs((previous) => ({ ...previous, info: false }));
+export interface MidiInfoDialogProps extends MidiText {
+    readonly data: MidiTakeSnapshot["data"] | null;
+    readonly primaryTimeUnit: TimeUnit;
+    readonly timeContext: TimeFormatContext;
+    readonly onClose: () => void;
+}
 
+export function MidiInfoDialog({
+    data,
+    primaryTimeUnit,
+    timeContext,
+    onClose,
+    t,
+    tVars,
+}: MidiInfoDialogProps) {
     const at = (sec: number) => formatCursorUnit(primaryTimeUnit, sec, timeContext);
 
     const rows: Array<[string, string]> = data
@@ -67,13 +82,13 @@ export function MidiInfoDialog({ model }: { model: MidiEditorModel }) {
 
     return (
         <AppDialog
-            open={open}
+            open
             onOpenChange={(next) => {
-                if (!next) close();
+                if (!next) onClose();
             }}
             title={t("midi_info")}
             size="md"
-            actions={[{ id: "close", label: t("close"), onClick: close }]}
+            actions={[{ id: "close", label: t("close"), onClick: onClose }]}
         >
             {!data ? (
                 <div className="text-qt-xs text-qt-text-muted">{t("midi_info_empty")}</div>

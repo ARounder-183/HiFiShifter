@@ -55,7 +55,7 @@ function toDraft(note: MidiNote): Draft {
 
 export function MidiNoteInspectorDialog({ model }: { model: MidiEditorModel }) {
     const t = model.t;
-    const open = model.dialogs.inspector;
+    const open = model.inspectorOpen;
     const note = model.selectedNotes[0] ?? null;
     const [draft, setDraft] = React.useState<Draft | null>(null);
     const [collapsed, setCollapsed] = React.useState(false);
@@ -65,10 +65,7 @@ export function MidiNoteInspectorDialog({ model }: { model: MidiEditorModel }) {
         setDraft(note ? toDraft(note) : null);
     }, [open, note]);
 
-    const close = React.useCallback(
-        () => model.setDialogs((previous) => ({ ...previous, inspector: false })),
-        [model],
-    );
+    const close = React.useCallback(() => model.setInspectorOpen(false), [model]);
 
     /*
      * Esc 是**浮层级**快捷键，不是输入框级：用户可能刚点过卷帘，焦点不在面板里。

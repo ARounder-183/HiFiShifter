@@ -3,9 +3,9 @@
  *
  * 立即提交（没有"预览"）：伸缩是一次显式编辑，走 `commitNextNotes` —— 与
  * 量化 / 移调同一条撤销路径。
+ *
+ * 草稿住在 `MidiDialog` 联合的载荷里（见 `midiDialogs`）：取消再打开时回到上次的值。
  */
-import React from "react";
-
 import { AppDialog } from "../../../ui/Dialog";
 import { AppField, AppForm } from "../../../ui/Field";
 import { AppNumberField, AppSelect } from "../../../ui";
@@ -14,64 +14,75 @@ import {
     MIDI_TIME_STRETCH_ANCHORS,
     type MidiTimeStretchAnchor,
 } from "./midiTimeStretch";
-import type { MidiEditorModel } from "./useMidiEditorModel";
+import type { MidiDialog } from "./midiDialogs";
+import type { MidiText } from "./midiTransformScope";
 
-export function MidiTimeStretchDialog({ model }: { model: MidiEditorModel }) {
-    const open = model.dialogs.timeStretch;
-    const [percent, setPercent] = React.useState(100);
-    const [anchor, setAnchor] = React.useState<MidiTimeStretchAnchor>("start");
+export interface MidiTimeStretchDialogProps extends MidiText {
+    readonly dialog: Extract<MidiDialog, { kind: "timeStretch" }>;
+    readonly patch: (next: MidiDialog) => void;
+    readonly stretchSelection: (percent: number, anchor: MidiTimeStretchAnchor) => void;
+    readonly onClose: () => void;
+}
 
-    React.useEffect(() => {
-        if (!open) return;
-        setPercent(100);
-        setAnchor("start");
-    }, [open]);
-
-    const close = () => model.setDialogs((previous) => ({ ...previous, timeStretch: false }));
-    const apply = () => {
-        void model.stretchSelection(percent, anchor);
-        close();
-    };
-
+export function MidiTimeStretchDialog({
+    dialog,
+    patch,
+    stretchSelection,
+    onClose,
+    t,
+}: MidiTimeStretchDialogProps) {
     const anchorLabel = (value: MidiTimeStretchAnchor): string => {
         switch (value) {
             case "end":
-                return model.t("midi_time_stretch_anchor_end");
+                return t("midi_time_stretch_anchor_end");
             case "center":
-                return model.t("midi_time_stretch_anchor_center");
+                return t("midi_time_stretch_anchor_center");
             default:
-                return model.t("midi_time_stretch_anchor_start");
+                return t("midi_time_stretch_anchor_start");
         }
     };
 
     return (
         <AppDialog
-            open={open}
+            open
             onOpenChange={(next) => {
-                if (!next) close();
+                if (!next) onClose();
             }}
-            title={model.t("midi_time_stretch")}
+            title={t("midi_time_stretch")}
             size="sm"
             actions={[
-                { id: "cancel", label: model.t("cancel"), onClick: close },
-                { id: "apply", label: model.t("ok"), onClick: apply, intent: "primary" },
+                { id: "cancel", label: t("cancel"), onClick: onClose },
+                {
+                    id: "apply",
+                    label: t("ok"),
+                    intent: "primary",
+                    onClick: () => {
+                        void stretchSelection(dialog.percent, dialog.anchor);
+                        onClose();
+                    },
+                },
             ]}
         >
             <AppForm>
-                <AppField label={model.t("midi_time_stretch_percent")}>
+                <AppField label={t("midi_time_stretch_percent")}>
                     <AppNumberField
-                        value={percent}
+                        value={dialog.percent}
                         unit="percent"
                         min={10}
                         max={400}
-                        onCommit={(value) => setPercent(Math.max(10, Math.min(400, value)))}
+                        onCommit={(value) =>
+                            patch({
+                                ...dialog,
+                                percent: Math.max(10, Math.min(400, value)),
+                            })
+                        }
                     />
                 </AppField>
-                <AppField label={model.t("midi_time_stretch_anchor")}>
+                <AppField label={t("midi_time_stretch_anchor")}>
                     <AppSelect
-                        value={anchor}
+                        value={dialog.anchor}
                         onValueChange={(value) => {
-                            if (isMidiTimeStretchAnchor(value)) setAnchor(value);
+                            if (isMidiTimeStretchAnchor(value)) patch({ ...dialog, anchor: value });
                         }}
                         options={MIDI_TIME_STRETCH_ANCHORS.map((value) => ({
                             value,

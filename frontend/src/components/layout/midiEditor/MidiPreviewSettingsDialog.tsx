@@ -2,6 +2,10 @@
  * 试听设置对话框：音色 / 复音 / 增益 / 通道掩码。
  *
  * 只影响**监听**：MIDI 预览永不进入 mixdown / 导出 / 渲染缓存 / 插件 Offline。
+ *
+ * 【为什么草稿留在这里】它有一对"确定 / 取消"，而试听参数是一次显式的应用；
+ * 草稿因此是本组件的局部状态，不进 `MidiDialog` 联合的载荷（联合只装"取消后仍要
+ * 记住"的那些参数）。
  */
 
 import React from "react";
@@ -9,18 +13,19 @@ import React from "react";
 import { AppDialog } from "../../../ui/Dialog";
 import { AppField, AppForm, AppSwitchRow } from "../../../ui/Field";
 import { AppNumberField, AppSelect } from "../../../ui";
+import type { MidiPreviewSettings } from "../../../features/midiEditor/types";
 import { MidiChannelMatrix } from "./MidiChannelMatrix";
-import type { MidiEditorModel } from "./useMidiEditorModel";
+import type { MidiText } from "./midiTransformScope";
 
-interface Draft {
-    enabled: boolean;
-    gainDb: number;
-    timbre: "soft_sine" | "triangle" | "saw";
-    polyphony: number;
-    channels: number;
+export interface MidiPreviewSettingsDialogProps extends MidiText {
+    /** 草稿优先的那一份（与工具条、画布同一份真值）。`null` = 还没有快照。 */
+    readonly preview: MidiPreviewSettings | null;
+    readonly isDark: boolean;
+    readonly applyPreview: (draft: MidiPreviewSettings) => void;
+    readonly onClose: () => void;
 }
 
-const FALLBACK: Draft = {
+const FALLBACK: MidiPreviewSettings = {
     enabled: false,
     gainDb: -12,
     timbre: "soft_sine",
@@ -28,16 +33,19 @@ const FALLBACK: Draft = {
     channels: 0xffff,
 };
 
-export function MidiPreviewSettingsDialog({ model }: { model: MidiEditorModel }) {
-    const t = model.t;
-    const open = model.dialogs.preview;
+export function MidiPreviewSettingsDialog({
+    preview,
+    isDark,
+    applyPreview,
+    onClose,
+    t,
+}: MidiPreviewSettingsDialogProps) {
     /*
      * 【读草稿，不读快照】上一次 patch 可能还在 IPC 里：此时打开对话框若读
      * `snapshot`，显示的是旧值 —— 用户会以为"我刚才改的没保存"。
-     * `model.preview` 是草稿优先的那一份（与工具条、画布同一份真值）。
+     * `preview` 是草稿优先的那一份（与工具条、画布同一份真值）。
      */
-    const settings = model.preview ?? model.snapshot?.data.preview;
-    const [draft, setDraft] = React.useState<Draft>(FALLBACK);
+    const [draft, setDraft] = React.useState<MidiPreviewSettings>(preview ?? FALLBACK);
     /**
      * 用户是否已经在对话框里改过值。
      *
@@ -46,50 +54,37 @@ export function MidiPreviewSettingsDialog({ model }: { model: MidiEditorModel })
      */
     const dirtyRef = React.useRef(false);
 
-    const patch = React.useCallback((updater: (current: Draft) => Draft) => {
-        dirtyRef.current = true;
-        setDraft(updater);
-    }, []);
+    const patch = React.useCallback(
+        (updater: (current: MidiPreviewSettings) => MidiPreviewSettings) => {
+            dirtyRef.current = true;
+            setDraft(updater);
+        },
+        [],
+    );
 
     React.useEffect(() => {
-        if (!open) {
-            dirtyRef.current = false;
-            return;
-        }
         if (dirtyRef.current) return;
-        setDraft(
-            settings
-                ? {
-                      enabled: settings.enabled,
-                      gainDb: settings.gainDb,
-                      timbre: settings.timbre,
-                      polyphony: settings.polyphony,
-                      channels: settings.channels,
-                  }
-                : FALLBACK,
-        );
-    }, [open, settings]);
-
-    const close = () => model.setDialogs((previous) => ({ ...previous, preview: false }));
+        setDraft(preview ?? FALLBACK);
+    }, [preview]);
 
     return (
         <AppDialog
-            open={open}
+            open
             onOpenChange={(next) => {
-                if (!next) close();
+                if (!next) onClose();
             }}
             title={t("midi_preview_settings")}
             size="sm"
             actions={[
-                { id: "cancel", label: t("cancel"), onClick: close },
+                { id: "cancel", label: t("cancel"), onClick: onClose },
                 {
                     id: "apply",
                     label: t("ok"),
                     intent: "primary",
                     onClick: () => {
                         dirtyRef.current = false;
-                        void model.applyPreview(draft);
-                        close();
+                        void applyPreview(draft);
+                        onClose();
                     },
                 },
             ]}
@@ -115,7 +110,7 @@ export function MidiPreviewSettingsDialog({ model }: { model: MidiEditorModel })
                         onValueChange={(value) =>
                             patch((current) => ({
                                 ...current,
-                                timbre: value as Draft["timbre"],
+                                timbre: value as MidiPreviewSettings["timbre"],
                             }))
                         }
                         options={[
@@ -148,7 +143,7 @@ export function MidiPreviewSettingsDialog({ model }: { model: MidiEditorModel })
                             }))
                         }
                         t={t}
-                        theme={model.isDark ? "dark" : "light"}
+                        theme={isDark ? "dark" : "light"}
                     />
                 </AppField>
             </AppForm>

@@ -2713,6 +2713,8 @@ export const koKR = {
     midi_readonly_host_hint: "호스트가 이 항목에 MIDI 쓰기를 제공하지 않습니다",
     midi_snap: "MIDI 스냅",
     midi_snap_grid: "스냅 분할",
+    midi_scope_selected: "선택한 {n}개 노트에 적용",
+    midi_scope_all: "선택된 노트가 없어 전체 {n}개에 적용합니다",
     midi_export_failed: "MIDI 파일을 내보내지 못했습니다",
     midi_toolbar_grid: "그리드",
     midi_settings_defaults_menu: "새 노트 기본값...",

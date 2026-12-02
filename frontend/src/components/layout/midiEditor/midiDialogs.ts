@@ -1,0 +1,108 @@
+/**
+ * 面板的**对话框联合**：同一时刻至多一个，且每一层都能被 Esc 单独关掉。
+ *
+ * # 它取代了什么
+ *
+ * 旧实现是 11 个布尔（`MidiEditorDialogs`）+ 14 个 `useState`（每张草稿一个）。
+ * 头注里写着"一次只开一个"，但没有任何代码执行这条规则 —— `setDialogs` 是裸
+ * setState，11 个 `AppDialog` 全部常挂，于是"打开设置再打开试听"会叠两层。
+ * 而且每个新对话框都要改三处（布尔表、草稿 state、面板里的挂载点）。
+ *
+ * # 为什么草稿住在联合里
+ *
+ * "取消不丢参数"是既有语义：用户调了三次量化参数、取消、再打开，看到的是上次的值。
+ * 把草稿放进联合的载荷，再配一张按 kind 记忆的表（`useMidiDialogs` 里的
+ * `memoryRef`），这条语义不需要 14 个 state 也能成立 —— 而"两个对话框同时存在"
+ * 从类型上就不可能。
+ *
+ * # 为什么不是 `ReactNode` 载荷
+ *
+ * 联合必须是**纯数据**：它能被单测断言、能被日志打印、不会因为持有旧闭包而让
+ * 组件树无法回收。渲染映射在 `MidiDialogHost` 里，一个 `switch` 到底。
+ */
+
+/** 量化的作用点。 */
+export type MidiQuantizeTarget = "start" | "end" | "both";
+
+/** 连奏的三种收尾方式。 */
+export type MidiLegatoMode = "next" | "overlap" | "fixed";
+
+/** 时间伸缩的锚点（与 `midiTimeStretch` 同一份联合）。 */
+export type MidiTimeStretchAnchorKind = "start" | "end" | "center";
+
+export type MidiDialog =
+    | { readonly kind: "none" }
+    | { readonly kind: "newClip" }
+    | { readonly kind: "settings" }
+    | { readonly kind: "preview" }
+    | { readonly kind: "pitchReference" }
+    | { readonly kind: "info" }
+    | {
+          readonly kind: "quantize";
+          readonly target: MidiQuantizeTarget;
+          readonly strength: number;
+      }
+    | { readonly kind: "transpose"; readonly semitones: number }
+    | {
+          readonly kind: "legato";
+          readonly mode: MidiLegatoMode;
+          readonly overlapMs: number;
+          readonly fixedSec: number;
+      }
+    | { readonly kind: "humanize"; readonly velocityRange: number; readonly timingMs: number }
+    | { readonly kind: "velocityFixed"; readonly value: number }
+    | {
+          readonly kind: "timeStretch";
+          readonly percent: number;
+          readonly anchor: MidiTimeStretchAnchorKind;
+      };
+
+/** 除 `none` 之外的每一种（= 可被打开的那些）。 */
+export type MidiDialogKind = Exclude<MidiDialog["kind"], "none">;
+
+export const NO_DIALOG: MidiDialog = { kind: "none" };
+
+/**
+ * 每种对话框的默认草稿。
+ *
+ * 【为什么是函数而不是常量对象】`quantize` 这类载荷是可变的（`patch` 换掉整个对象），
+ * 共享同一个常量会让两次打开之间互相污染 —— 而这正是"取消不丢参数"的**反面**：
+ * 用户想保留的是自己刚调过的值，不是别人调过的值。
+ */
+export function defaultMidiDialog(kind: MidiDialogKind): MidiDialog {
+    switch (kind) {
+        case "quantize":
+            return { kind: "quantize", target: "both", strength: 100 };
+        case "transpose":
+            return { kind: "transpose", semitones: 1 };
+        case "legato":
+            return { kind: "legato", mode: "next", overlapMs: 10, fixedSec: 0.5 };
+        case "humanize":
+            return { kind: "humanize", velocityRange: 12, timingMs: 8 };
+        case "velocityFixed":
+            return { kind: "velocityFixed", value: 100 };
+        case "timeStretch":
+            return { kind: "timeStretch", percent: 100, anchor: "start" };
+        case "newClip":
+            return { kind: "newClip" };
+        case "settings":
+            return { kind: "settings" };
+        case "preview":
+            return { kind: "preview" };
+        case "pitchReference":
+            return { kind: "pitchReference" };
+        case "info":
+            return { kind: "info" };
+    }
+}
+
+export interface MidiDialogsApi {
+    /** 当前打开的那一个（`none` = 全关）。 */
+    readonly current: MidiDialog;
+    /** 打开一个对话框；**覆盖**当前那一个。再次打开同一个 kind 会带回上次的草稿。 */
+    readonly open: (kind: MidiDialogKind) => void;
+    /** 只改草稿（同时写回记忆）。 */
+    readonly patch: (next: MidiDialog) => void;
+    /** 关闭当前对话框（没有打开的就什么都不做）。 */
+    readonly close: () => void;
+}

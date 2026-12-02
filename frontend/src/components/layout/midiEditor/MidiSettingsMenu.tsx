@@ -16,7 +16,7 @@ function buildMidiSettingsMenu(
     requestReset: () => void,
 ): AppMenuItemSpec[] {
     const { t } = model;
-    const openSettings = () => model.setDialogs((previous) => ({ ...previous, settings: true }));
+    const openSettings = () => model.dialogs.open("settings");
     return [
         {
             key: "defaults",

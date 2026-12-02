@@ -223,7 +223,8 @@ export function MidiEditorToolbar({
               .join("\n")
         : undefined;
 
-    const { runCommand, patchPreview, setLaneVisible, locateClipStart, openDialog } = model;
+    const { runCommand, patchPreview, setLaneVisible, locateClipStart, dialogs } = model;
+    const openDialog = dialogs.open;
 
     /*
      * 「⋯」的内容 = 被收走的六个控件各自的**菜单形态**（不是它们的第二份命令清单）。

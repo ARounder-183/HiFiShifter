@@ -103,7 +103,7 @@ import { useMidiEditorCanvasHandlers } from "./useMidiEditorCanvasHandlers";
 import { useMidiEditorLaneGestures } from "./useMidiEditorLaneGestures";
 import { useMidiEditorDerived } from "./useMidiEditorDerived";
 import { useMidiGhostNotes } from "./useMidiGhostNotes";
-import { useMidiEditorDialogState } from "./useMidiEditorDialogState";
+import { useMidiDialogs } from "./useMidiDialogs";
 import { useMidiLaneChrome } from "./useMidiLaneChrome";
 import { useMidiTakeRefresh } from "./useMidiTakeRefresh";
 
@@ -122,7 +122,7 @@ export interface MidiEditorModelArgs {
     readonly rootRef: React.RefObject<HTMLDivElement | null>;
 }
 
-export type { MidiEditorDialogs } from "./midiEditorDialogs";
+export type { MidiDialog, MidiDialogKind, MidiDialogsApi } from "./midiDialogs";
 export type { MidiPendingEdit } from "./midiEditorTransaction";
 
 /** 会话阶段（只影响工具条状态片，不遮挡画布）。 */
@@ -367,33 +367,15 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const [expressionChannel, setExpressionChannel] = React.useState<number | null>(null);
     const [noteClipboard, setNoteClipboard] = React.useState<MidiNote[]>([]);
     /*
-     * 对话框的打开状态与草稿（见 `useMidiEditorDialogState` 头注）。
+     * 对话框：**一个联合**（见 `midiDialogs` 头注）。同一时刻至多一个，
+     * 草稿按 kind 记忆；不再是 11 个布尔 + 14 个 useState。
      */
-    const dialogState = useMidiEditorDialogState();
-    const {
-        dialogs,
-        setDialogs,
-        openDialog,
-        closeDialog,
-        quantizeTarget,
-        setQuantizeTarget,
-        quantizeStrength,
-        setQuantizeStrength,
-        transposeSemitones,
-        setTransposeSemitones,
-        legatoMode,
-        setLegatoMode,
-        legatoOverlapMs,
-        setLegatoOverlapMs,
-        legatoFixedSec,
-        setLegatoFixedSec,
-        velocityFixedValue,
-        setVelocityFixedValue,
-        humanizeVelocityRange,
-        setHumanizeVelocityRange,
-        humanizeTimingMs,
-        setHumanizeTimingMs,
-    } = dialogState;
+    const dialogs = useMidiDialogs();
+    /**
+     * 音符检查器是**卷帘内的右轨**，不是对话框 —— 它必须与卷帘同时可见、同时可操作，
+     * 因此不参与"一次只开一个"的联合。
+     */
+    const [inspectorOpen, setInspectorOpen] = React.useState(false);
     // ── refs（手势期间的可变状态）────────────────────────────────────
     /** 音阶吸附的**最新**实现（每渲染更新；手势里按 ref 读，避免闭包过期）。 */
     const snapPitchRef = React.useRef<(pitch: number) => number>((pitch) => pitch);
@@ -773,7 +755,8 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         reportFailure,
         showError,
         showNotice,
-        setDialogs,
+        dialogs,
+        openInspector: () => setInspectorOpen(true),
         dispatch,
         t,
     });
@@ -1204,30 +1187,11 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         laneMenuEntries,
         closeLaneMenu,
         runCommand,
-        // 对话框
+        // 对话框：一个联合（同一时刻至多一个）
         dialogs,
-        setDialogs,
-        /** 唯一的打开路径：同一时刻至多一个对话框（见 `useMidiEditorDialogState`）。 */
-        openDialog,
-        closeDialog,
-        quantizeTarget,
-        setQuantizeTarget,
-        quantizeStrength,
-        setQuantizeStrength,
-        transposeSemitones,
-        setTransposeSemitones,
-        legatoMode,
-        setLegatoMode,
-        legatoOverlapMs,
-        setLegatoOverlapMs,
-        legatoFixedSec,
-        setLegatoFixedSec,
-        velocityFixedValue,
-        setVelocityFixedValue,
-        humanizeVelocityRange,
-        setHumanizeVelocityRange,
-        humanizeTimingMs,
-        setHumanizeTimingMs,
+        /** 音符检查器右轨（不是对话框，见 `inspectorOpen` 的说明）。 */
+        inspectorOpen,
+        setInspectorOpen,
         // 命令（对话框提交用）
         commitNextNotes,
         commitOps,

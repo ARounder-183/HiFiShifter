@@ -27,7 +27,7 @@ import {
     type MidiPitchFlatten,
     type MidiPitchReferenceOptions,
 } from "../../../features/midiEditor/pitchReference";
-import type { MidiEditorModel } from "./useMidiEditorModel";
+import type { MidiText } from "./midiTransformScope";
 
 /** 下拉里"通道 N"选项的前缀（与压平方式的字面量区分开）。 */
 const CHANNEL_PREFIX = "channel:";
@@ -47,23 +47,33 @@ function valueToFlatten(value: string): MidiPitchFlatten {
     return "highest";
 }
 
-export function MidiPitchReferenceDialog({ model }: { model: MidiEditorModel }) {
-    const { t, tVars } = model;
-    const open = model.dialogs.pitchReference;
-    const current = normalizeMidiPitchReference(model.snapshot?.data.pitchReference);
+export interface MidiPitchReferenceDialogProps extends MidiText {
+    /** 快照里的原始值（`unknown`：宿主可能给任何形态，归一化在这一层做）。 */
+    readonly pitchReference: unknown;
+    readonly setOptions: (options: MidiPitchReferenceOptions) => void;
+    readonly onClose: () => void;
+}
+
+export function MidiPitchReferenceDialog({
+    pitchReference,
+    setOptions,
+    onClose,
+    t,
+    tVars,
+}: MidiPitchReferenceDialogProps) {
+    const current = React.useMemo(
+        () => normalizeMidiPitchReference(pitchReference),
+        [pitchReference],
+    );
     const [draft, setDraft] = React.useState<MidiPitchReferenceOptions>(
         DEFAULT_MIDI_PITCH_REFERENCE,
     );
     const dirtyRef = React.useRef(false);
 
     React.useEffect(() => {
-        if (!open) {
-            dirtyRef.current = false;
-            return;
-        }
         if (dirtyRef.current) return;
         setDraft(current);
-    }, [open, current]);
+    }, [current]);
 
     const patch = React.useCallback(
         (updater: (value: MidiPitchReferenceOptions) => MidiPitchReferenceOptions) => {
@@ -72,8 +82,6 @@ export function MidiPitchReferenceDialog({ model }: { model: MidiEditorModel }) 
         },
         [],
     );
-
-    const close = () => model.setDialogs((previous) => ({ ...previous, pitchReference: false }));
 
     /** 18 个选项：三种策略 + 16 个通道（通道是"再在通道内取最高音"）。 */
     const options = React.useMemo(() => {
@@ -92,22 +100,22 @@ export function MidiPitchReferenceDialog({ model }: { model: MidiEditorModel }) 
 
     return (
         <AppDialog
-            open={open}
+            open
             onOpenChange={(next) => {
-                if (!next) close();
+                if (!next) onClose();
             }}
             title={t("midi_pitch_reference_settings")}
             size="sm"
             actions={[
-                { id: "cancel", label: t("cancel"), onClick: close },
+                { id: "cancel", label: t("cancel"), onClick: onClose },
                 {
                     id: "apply",
                     label: t("ok"),
                     intent: "primary",
                     onClick: () => {
                         dirtyRef.current = false;
-                        void model.setPitchReferenceOptions(draft);
-                        close();
+                        void setOptions(draft);
+                        onClose();
                     },
                 },
             ]}

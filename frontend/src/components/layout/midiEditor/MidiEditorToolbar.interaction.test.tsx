@@ -72,8 +72,7 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
             channels: 0xffff,
         },
         patchPreview: vi.fn(),
-        openDialog: vi.fn(),
-        closeDialog: vi.fn(),
+        dialogs: { current: { kind: "none" }, open: vi.fn(), patch: vi.fn(), close: vi.fn() },
         isPlaying: false,
         locateClipStart: vi.fn(),
     };
@@ -169,7 +168,7 @@ test("设置：左键开对话框、右键开它自己的菜单", async () => {
     await act(async () => {
         control("midiSettings").click();
     });
-    expect(model.openDialog).toHaveBeenCalledWith("settings");
+    expect(model.dialogs.open).toHaveBeenCalledWith("settings");
     expect(openMenu()).toBeNull();
     await rightClick(control("midiSettings"));
     const menu = openMenu();
@@ -200,6 +199,6 @@ test("试听：左键开关；右键**贴按钮**打开设置对话框（不走 
     expect(model.patchPreview).toHaveBeenCalledTimes(1);
     await rightClick(control("midiPreview"));
     expect(model.runCommand).not.toHaveBeenCalledWith("previewSettings");
-    expect(model.openDialog).toHaveBeenCalledTimes(1);
-    expect(model.openDialog).toHaveBeenCalledWith("preview");
+    expect(model.dialogs.open).toHaveBeenCalledTimes(1);
+    expect(model.dialogs.open).toHaveBeenCalledWith("preview");
 });

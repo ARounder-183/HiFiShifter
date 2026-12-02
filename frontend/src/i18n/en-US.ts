@@ -2739,6 +2739,8 @@ export const enUS = {
     midi_readonly_host_hint: "The host does not provide MIDI writes for this item",
     midi_snap: "MIDI snap",
     midi_snap_grid: "Snap grid",
+    midi_scope_selected: "Applies to the {n} selected notes",
+    midi_scope_all: "Nothing is selected: this applies to all {n} notes",
     midi_export_failed: "Could not export the MIDI file",
     midi_toolbar_grid: "Grid",
     midi_settings_defaults_menu: "New note defaults...",

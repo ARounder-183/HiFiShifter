@@ -2748,6 +2748,8 @@ export const jaJP = {
     midi_readonly_host_hint: "ホストがこのアイテムの MIDI 書き込みを提供していません",
     midi_snap: "MIDI スナップ",
     midi_snap_grid: "スナップ分割",
+    midi_scope_selected: "選択中の {n} 個のノートに適用",
+    midi_scope_all: "選択がないため、全 {n} 個のノートに適用します",
     midi_export_failed: "MIDI ファイルを書き出せませんでした",
     midi_toolbar_grid: "グリッド",
     midi_settings_defaults_menu: "新しいノートの既定値...",

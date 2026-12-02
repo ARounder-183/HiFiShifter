@@ -468,6 +468,52 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(slots).toMatch(/sourceName:\s*4/);
     });
 
+    it("★ 同一时刻至多一个对话框：一个联合 + 一个挂载点", () => {
+        /*
+         * 旧实现是 11 个布尔 + 11 个常挂的 `AppDialog`：头注写着"一次只开一个"，
+         * 但没有任何代码执行它。现在状态是一个可辨识联合，渲染只有 `MidiDialogHost`
+         * 一处 —— 叠层从结构上不可能。
+         */
+        const dialogs = midiSource("midiDialogs.ts");
+        const kinds = Array.from(
+            new Set(
+                Array.from(dialogs.matchAll(/readonly kind: "([a-zA-Z]+)"/g)).map(
+                    (match) => match[1]!,
+                ),
+            ),
+        ).filter((kind) => kind !== "none");
+        expect(kinds.length).toBeGreaterThanOrEqual(11);
+
+        // 每一种 kind 都在 host 的 switch 里有分支。
+        const host = midiSource("MidiDialogHost.tsx");
+        for (const kind of kinds) {
+            expect(host, "MidiDialogHost 缺少分支：" + kind).toContain(`case "${kind}"`);
+        }
+
+        // 面板不再自己挂对话框（唯一挂载点是 host）。
+        const panel = midiSource("MidiEditorPanel.tsx");
+        expect(panel).toContain("<MidiDialogHost");
+        expect(panel).not.toContain("<AppDialog");
+        for (const component of [
+            "MidiSettingsDialog",
+            "MidiPreviewSettingsDialog",
+            "MidiQuantizeDialog",
+            "MidiTransposeDialog",
+            "MidiLegatoDialog",
+            "MidiHumanizeDialog",
+            "MidiVelocityFixedDialog",
+            "MidiTimeStretchDialog",
+            "MidiPitchReferenceDialog",
+            "MidiInfoDialog",
+        ]) {
+            expect(panel, "面板不该直接挂 " + component).not.toContain("<" + component);
+        }
+
+        // 11 个布尔必须彻底消失。
+        expect(() => midiSource("midiEditorDialogs.ts")).toThrow();
+        expect(() => midiSource("useMidiEditorDialogState.ts")).toThrow();
+    });
+
     it("★ 工具条上的按钮一律不进 Tab 序（与参数编辑器同一条）", () => {
         /*
          * 同一条工具条里混两套 Tab 序，用户按 Tab 会在半途掉进"某个按钮"，再按一次又

@@ -2641,6 +2641,8 @@ export const zhCN = {
     midi_readonly_host_hint: "宿主没有为这个媒体项提供 MIDI 写入",
     midi_snap: "MIDI 吸附",
     midi_snap_grid: "吸附划分",
+    midi_scope_selected: "作用于选中的 {n} 枚音符",
+    midi_scope_all: "未选中音符：将作用于全部 {n} 枚",
     midi_export_failed: "导出 MIDI 文件失败",
     midi_toolbar_grid: "网格",
     midi_settings_defaults_menu: "新音符默认值...",

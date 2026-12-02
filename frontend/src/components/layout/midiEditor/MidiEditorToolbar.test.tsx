@@ -46,8 +46,7 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
             );
         },
         runCommand: vi.fn(),
-        openDialog: vi.fn(),
-        closeDialog: vi.fn(),
+        dialogs: { current: { kind: "none" }, open: vi.fn(), patch: vi.fn(), close: vi.fn() },
         grid: "1/16",
         snapEnabled: true,
         phase: "ready",
@@ -72,8 +71,6 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
         busy: false,
         error: "",
         notice: "",
-        dialogs: {} as Record<string, boolean>,
-        setDialogs: vi.fn(),
         snapshot: { role: "midi_take" },
         preview: {
             enabled: true,

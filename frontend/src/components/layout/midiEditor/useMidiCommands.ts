@@ -24,6 +24,7 @@ import {
 } from "../../../features/session/sessionSlice";
 import type { ClipInfo, GridSize } from "../../../features/session/sessionTypes";
 import type { MessageKey } from "../../../i18n/messages";
+import type { MidiDialogsApi } from "./midiDialogs";
 import { coreApi } from "../../../services/api/core";
 import { paramsApi } from "../../../services/api/params";
 import {
@@ -136,9 +137,10 @@ export interface MidiCommandsContext {
     readonly reportFailure: (cause: unknown) => void;
     readonly showError: (text: string, detail?: string) => void;
     readonly showNotice: (text: string) => void;
-    readonly setDialogs: React.Dispatch<
-        React.SetStateAction<import("./useMidiEditorModel").MidiEditorDialogs>
-    >;
+    /** 对话框联合：命令只负责"打开哪一个"，草稿与提交都在对话框里。 */
+    readonly dialogs: MidiDialogsApi;
+    /** 音符检查器右轨（它不是对话框，见 `midiDialogs` 头注）。 */
+    readonly openInspector: () => void;
     readonly dispatch: AppDispatch;
     readonly t: (key: MessageKey) => string;
 }
@@ -236,7 +238,8 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
         reportFailure,
         showError,
         showNotice,
-        setDialogs,
+        dialogs,
+        openInspector,
         dispatch,
         t,
     } = ctx;
@@ -1016,16 +1019,16 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
                     return;
                 }
                 case "quantize":
-                    setDialogs((previous) => ({ ...previous, quantize: true }));
+                    dialogs.open("quantize");
                     return;
                 case "transpose":
-                    setDialogs((previous) => ({ ...previous, transpose: true }));
+                    dialogs.open("transpose");
                     return;
                 case "legato":
-                    setDialogs((previous) => ({ ...previous, legato: true }));
+                    dialogs.open("legato");
                     return;
                 case "humanize":
-                    setDialogs((previous) => ({ ...previous, humanize: true }));
+                    dialogs.open("humanize");
                     return;
                 case "reverse": {
                     const base = baseNotes();
@@ -1043,7 +1046,7 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
                     return;
                 }
                 case "timeStretch":
-                    setDialogs((previous) => ({ ...previous, timeStretch: true }));
+                    dialogs.open("timeStretch");
                     return;
                 case "fitLength":
                     void fitLengthToContent();
@@ -1117,13 +1120,13 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
                     void changeVelocity(-10);
                     return;
                 case "velocityFixed":
-                    setDialogs((previous) => ({ ...previous, velocityFixed: true }));
+                    dialogs.open("velocityFixed");
                     return;
                 case "mute":
                     void toggleMuteSelected();
                     return;
                 case "noteProperties":
-                    setDialogs((previous) => ({ ...previous, inspector: true }));
+                    openInspector();
                     return;
                 case "zoomIn":
                     viewportRef.current.zoomBy(1.25);
@@ -1186,10 +1189,10 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
                     return;
                 }
                 case "previewSettings":
-                    setDialogs((previous) => ({ ...previous, preview: true }));
+                    dialogs.open("preview");
                     return;
                 case "pitchReferenceSettings":
-                    setDialogs((previous) => ({ ...previous, pitchReference: true }));
+                    dialogs.open("pitchReference");
                     return;
                 case "roleMidiTake":
                     void changeRole("midi_take");
@@ -1207,7 +1210,7 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
                     void openHostEditor();
                     return;
                 case "midiInfo":
-                    setDialogs((previous) => ({ ...previous, info: true }));
+                    dialogs.open("info");
                     return;
                 case "newNoteHere": {
                     if (menuPointerRef.current.sec >= lengthSec) {
@@ -1230,7 +1233,8 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
             baseNotes,
             menuPointerRef,
             selectionRef,
-            setDialogs,
+            dialogs,
+            openInspector,
             snapshotRef,
             viewportRef,
             changeRole,
