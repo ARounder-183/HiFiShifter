@@ -25,6 +25,10 @@ import {
 import type { ClipInfo, GridSize } from "../../../features/session/sessionTypes";
 import type { MessageKey } from "../../../i18n/messages";
 import type { MidiDialogsApi } from "./midiDialogs";
+import {
+    readNoteClipboardNotes,
+    writeNoteClipboard,
+} from "../../../features/midiEditor/noteClipboard";
 import { coreApi } from "../../../services/api/core";
 import { paramsApi } from "../../../services/api/params";
 import {
@@ -109,8 +113,7 @@ export interface MidiCommandsContext {
     readonly expressionEditChannel: number;
     /** 控制器行是否只读（往返能力位决定）。 */
     readonly laneReadonly: boolean;
-    readonly noteClipboard: MidiNote[];
-    readonly setNoteClipboard: React.Dispatch<React.SetStateAction<MidiNote[]>>;
+
     readonly selectionRef: React.MutableRefObject<ReadonlySet<MidiNoteHandle>>;
     readonly midiSettings: MidiEditorSettings;
     readonly timelineSnap: { readonly showMidiNotesInParamEditor: boolean };
@@ -219,8 +222,6 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
         expressionSource,
         expressionEditChannel,
         laneReadonly,
-        noteClipboard,
-        setNoteClipboard,
         selectionRef,
         midiSettings,
         timelineSnap,
@@ -300,9 +301,13 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
     const copySelected = React.useCallback(() => {
         const clipboard = copyNotesRelative(baseNotes(), selectedIndices());
         if (clipboard.length === 0) return;
-        setNoteClipboard(clipboard);
+        /*
+         * 【为什么写到模块级单例】剪贴板天然是进程内唯一的：两块 MIDI 面板必须共享，
+         * 面板卸载也不该丢（见 `features/midiEditor/noteClipboard`）。
+         */
+        writeNoteClipboard({ notes: clipboard, sourceTakeId: snapshotRef.current?.takeId ?? null });
         showNotice(t("midi_copied"));
-    }, [baseNotes, selectedIndices, setNoteClipboard, showNotice, t]);
+    }, [baseNotes, selectedIndices, showNotice, snapshotRef, t]);
 
     const cutSelected = React.useCallback(async () => {
         const indices = selectedIndices();
@@ -967,7 +972,7 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
                         command === "pasteAtPointer"
                             ? Math.max(0, menuPointerRef.current.sec)
                             : pasteAnchorSec();
-                    void insertNotesAt(pasteNotesRelative(noteClipboard, anchor));
+                    void insertNotesAt(pasteNotesRelative(readNoteClipboardNotes(), anchor));
                     return;
                 }
                 case "duplicate":
@@ -1255,7 +1260,6 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
             insertNotesAt,
             joinSelected,
             lengthSec,
-            noteClipboard,
             nudgeSelected,
             openHostEditor,
             pasteAnchorSec,

@@ -77,7 +77,6 @@ import {
 } from "../../../features/midiEditor/midiEditorModel";
 import {
     type MidiExpressionEvent,
-    type MidiNote,
     type MidiPreviewSettings,
 } from "../../../features/midiEditor/types";
 import type { GestureState } from "./midiGestureState";
@@ -104,6 +103,10 @@ import { useMidiEditorLaneGestures } from "./useMidiEditorLaneGestures";
 import { useMidiEditorDerived } from "./useMidiEditorDerived";
 import { useMidiGhostNotes } from "./useMidiGhostNotes";
 import { useMidiDialogs } from "./useMidiDialogs";
+import {
+    readNoteClipboardNotes,
+    subscribeNoteClipboard,
+} from "../../../features/midiEditor/noteClipboard";
 import { clearMidiLayers, popTopMidiLayer } from "./midiLayerStack";
 import { useMidiLaneChrome } from "./useMidiLaneChrome";
 import { useMidiTakeRefresh } from "./useMidiTakeRefresh";
@@ -389,7 +392,15 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const [expressionKind, setExpressionKind] = React.useState<"pitch_bend" | "cc">("pitch_bend");
     const [expressionController, setExpressionController] = React.useState(1);
     const [expressionChannel, setExpressionChannel] = React.useState<number | null>(null);
-    const [noteClipboard, setNoteClipboard] = React.useState<MidiNote[]>([]);
+    /*
+     * 音符剪贴板是**模块级单例**（见 `features/midiEditor/noteClipboard`）：
+     * 两块面板共享，面板卸载不丢。这里只订阅"枚数"，用于工具条读数与菜单可用态。
+     */
+    const noteClipboard = React.useSyncExternalStore(
+        subscribeNoteClipboard,
+        readNoteClipboardNotes,
+        readNoteClipboardNotes,
+    );
     /*
      * 对话框：**一个联合**（见 `midiDialogs` 头注）。同一时刻至多一个，
      * 草稿按 kind 记忆；不再是 11 个布尔 + 14 个 useState。
@@ -759,8 +770,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         expressionSource,
         expressionEditChannel,
         laneReadonly,
-        noteClipboard,
-        setNoteClipboard,
         selectionRef,
         midiSettings,
         timelineSnap,
