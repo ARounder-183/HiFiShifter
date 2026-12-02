@@ -15,7 +15,7 @@
  * 现在标签宽度只有三档，且**由表单容器统一下发**：同一张表单里的所有行
  * 天然对齐，各行的作者根本不需要（也无法）表达宽度。
  */
-import { createContext, useContext, useId, type ReactNode } from "react";
+import { createContext, useContext, useId, type InputHTMLAttributes, type ReactNode } from "react";
 import { Checkbox, Switch } from "@radix-ui/themes";
 
 import { cx } from "./cx";
@@ -194,6 +194,47 @@ export interface AppSwitchRowProps {
      */
     control?: "switch" | "checkbox";
     className?: string;
+}
+
+/**
+ * 单行文本输入 —— 表单行里**唯一**的文本控件写法。
+ *
+ * 【为什么需要它】三个对话框各自写了一遍
+ * `className="w-full rounded border border-qt-border bg-qt-base px-2 py-1 text-qt-xs text-qt-text"`，
+ * 而第四处少写了 `w-full`、第五处把 `text-qt-xs` 换成 `text-qt-sm`。这些差异没有
+ * 任何设计意图，只是"复制粘贴时改了一半"。把类名收进一个原语之后，控件外观与
+ * `AppNumberField` 的输入框天然同源，表单里不会再出现两种边框/两种字号。
+ *
+ * 【为什么接受原生 props】它是 <input>，不是新的抽象：`value`/`onChange`/`id`/
+ * `readOnly`/`maxLength` 全部透传，调用方不需要再学一套 API。
+ */
+export interface AppTextFieldProps extends Omit<
+    InputHTMLAttributes<HTMLInputElement>,
+    "className" | "style"
+> {
+    /** 撑满控件列（默认）。`false` 用于"输入框 + 按钮"同一行。 */
+    readonly fullWidth?: boolean;
+    /**
+     * 文本色调。
+     *
+     * `muted` 用于"只读展示一段算出来的值"（路径、生成的名字）：它必须看起来
+     * 与可编辑输入框不同，否则用户会去点它。不提供 `style` 透传 —— 那会让每个
+     * 调用点重新决定边框与字号，正是这个原语要消灭的东西。
+     */
+    readonly tone?: "default" | "muted";
+}
+
+export function AppTextField({ fullWidth = true, tone = "default", ...rest }: AppTextFieldProps) {
+    return (
+        <input
+            {...rest}
+            className={cx(
+                "min-w-0 rounded border border-qt-border bg-qt-base px-2 py-1 text-qt-xs",
+                tone === "muted" ? "text-qt-text-muted" : "text-qt-text",
+                fullWidth ? "w-full" : "flex-1",
+            )}
+        />
+    );
 }
 
 /**

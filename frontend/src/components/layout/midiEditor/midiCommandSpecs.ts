@@ -55,6 +55,7 @@ import {
     deleteSelected,
     duplicateSelected,
     exportMidi,
+    exportSelectionMidi,
     fitLengthToContent,
     insertNotesAt,
     joinSelected,
@@ -202,6 +203,7 @@ export type MidiEditCommand =
     | "split"
     | "join"
     | "quantize"
+    | "quantizeToScale"
     | "transpose"
     | "legato"
     | "humanize"
@@ -235,8 +237,11 @@ export type MidiEditCommand =
     | "roleMidiTake"
     | "rolePitchReference"
     | "pitchReferenceSettings"
+    | "extractFromSelection"
+    | "extractFromChannels"
     | "copyMidiToClipboard"
     | "exportMidi"
+    | "exportSelectionMidi"
     | "openHostEditor"
     | "midiInfo"
     | "nudgeLeft"
@@ -414,6 +419,15 @@ export const MIDI_COMMANDS = {
         visible: writeOnly,
         disabled: noSelection,
         run: (ctx) => ctx.dialogs.open("quantize"),
+    },
+    quantizeToScale: {
+        group: "transform",
+        labelKey: "midi_quantize_to_scale",
+        surfaces: ["noteMenu", "menuBar"],
+        submenu: "transform",
+        visible: writeOnly,
+        disabled: noSelection,
+        run: (ctx) => ctx.dialogs.open("quantizeToScale"),
     },
     transpose: {
         group: "transform",
@@ -804,6 +818,35 @@ export const MIDI_COMMANDS = {
             void changeRole(ctx, "pitch_reference");
         },
     },
+    /*
+     * 从选中音符 / 选中通道提取音高参考（F-11）。
+     *
+     * 【为什么两条而不是一条带参数的命令】入口不同、默认作用域不同：从音符菜单
+     * 进来是"这几枚"，从通道入口进来是"这些通道"。两条命令各自把作用域固定下来，
+     * 对话框因此不需要"猜用户从哪来"。
+     */
+    extractFromSelection: {
+        group: "clip",
+        labelKey: "midi_extract_from_selection",
+        surfaces: ["noteMenu", "menuBar"],
+        submenu: "pitchReference",
+        visible: (state) => state.caps.canExtractPitchReference,
+        disabled: noSelection,
+        run: (ctx) => {
+            ctx.dialogs.openWith({ kind: "pitchReferenceExtract", scope: "selection" });
+        },
+    },
+    extractFromChannels: {
+        group: "clip",
+        labelKey: "midi_extract_from_channels",
+        surfaces: ["noteMenu", "menuBar"],
+        submenu: "pitchReference",
+        visible: (state) => state.caps.canExtractPitchReference,
+        disabled: noSelection,
+        run: (ctx) => {
+            ctx.dialogs.openWith({ kind: "pitchReferenceExtract", scope: "channels" });
+        },
+    },
     pitchReferenceSettings: {
         group: "clip",
         labelKey: "midi_pitch_reference_settings",
@@ -838,6 +881,17 @@ export const MIDI_COMMANDS = {
         menuBarExcludedReason: "片段级文件动作",
         run: (ctx) => {
             void exportMidi(ctx);
+        },
+    },
+    exportSelectionMidi: {
+        group: "clip",
+        labelKey: "midi_export_selection",
+        surfaces: ["noteMenu", "menuBar"],
+        submenu: "file",
+        visible: writeOnly,
+        disabled: noSelection,
+        run: (ctx) => {
+            void exportSelectionMidi(ctx);
         },
     },
     openHostEditor: {

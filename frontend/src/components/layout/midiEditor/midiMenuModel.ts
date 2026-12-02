@@ -91,6 +91,13 @@ export interface MidiMenuCaps {
      * 还没有 take，打开它只会显示一排"没有"。I8 要求能力不可用 ⇒ 整项消失。
      */
     readonly canShowInfo: boolean;
+    /**
+     * 能否从选中的音符 / 通道提取音高参考。
+     *
+     * 【为什么单列一位】提取要建新片段，草稿态（还没有 clip）无处可建；插件路径
+     * 需要宿主事务，本轮未实现。两种情况都必须让整项消失（I8）。
+     */
+    readonly canExtractPitchReference: boolean;
 }
 
 /** 菜单模型输入：命令状态 + 这一张菜单自己的两件事。 */
@@ -195,7 +202,8 @@ const MENU_LAYOUT: Readonly<Record<MidiMenuTreeSurface, readonly MidiMenuSlot[]>
         { kind: "submenu", submenu: "select" },
         { kind: "submenu", submenu: "file" },
         { kind: "submenu", submenu: "view" },
-        { kind: "commands", group: "property", separatorBefore: true },
+        { kind: "submenu", submenu: "pitchReference", separatorBefore: true },
+        { kind: "commands", group: "property" },
     ],
 };
 

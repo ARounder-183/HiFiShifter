@@ -17,7 +17,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { paramsApi } from "../../services/api/params";
 import { AppButton, AppNumberField } from "../../ui";
 import { AppDialog, type AppDialogAction } from "../../ui/Dialog";
-import { AppForm, AppSwitchRow } from "../../ui/Field";
+import { AppForm, AppSwitchRow, AppTextField } from "../../ui/Field";
 import { frontendLog } from "../../services/frontendLog";
 
 /** MIDI 轨道信息（与后端返回结构对齐）。 */
@@ -387,10 +387,11 @@ export const MidiPitchImportDialog: React.FC<MidiPitchImportDialogProps> = ({
                 <Flex direction="column" gap="1" mt="3">
                     <span className="hs-type-label font-medium">{tf("midi_file_path")}</span>
                     <Flex gap="2" align="center">
-                        <input
+                        <AppTextField
                             type="text"
-                            className="flex-1 px-2 py-1 text-qt-xs rounded border border-qt-border bg-qt-base text-qt-text"
+                            fullWidth={false}
                             readOnly
+                            tone={effectivePath || effectiveClipboardGuid ? "default" : "muted"}
                             value={
                                 effectiveClipboardGuid
                                     ? tVars("midi_clipboard_midi_file", {
@@ -400,11 +401,6 @@ export const MidiPitchImportDialog: React.FC<MidiPitchImportDialogProps> = ({
                                       ? effectivePath
                                       : tf("midi_no_file_selected")
                             }
-                            style={{
-                                color: effectivePath || effectiveClipboardGuid ? undefined : "#888",
-                                cursor: "default",
-                                minWidth: 0,
-                            }}
                         />
                         <AppButton size="sm" onClick={handleBrowse} disabled={importing}>
                             {tf("midi_browse")}

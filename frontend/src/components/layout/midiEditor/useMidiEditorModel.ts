@@ -113,6 +113,9 @@ import {
     resolveMidiItemTarget,
 } from "./midiItemTarget";
 import { itemBoundsOf } from "./midiItemBounds";
+import { fetchTimeline } from "../../../features/session/sessionSlice";
+import { paramsApi } from "../../../services/api/params";
+import type { MidiExtractRequestPayload } from "../../../features/midiEditor/pitchReferenceExtract";
 import { setClipStateRemote } from "../../../features/session/thunks/timelineThunks";
 import { useMidiGhostNotes } from "./useMidiGhostNotes";
 import { useMidiDialogs } from "./useMidiDialogs";
@@ -882,8 +885,10 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
             canOpenHostEditor: isItem && isPluginMode() && canReadHostMidi(),
             canChangeRole: isItem,
             canShowInfo: isItem,
+            // 提取要建新片段：草稿态无处可建，且至少要有一枚音符可提取。
+            canExtractPitchReference: isItem && canWrite && (snapshot?.data.notes.length ?? 0) > 0,
         };
-    }, [canWrite, itemTarget.kind]);
+    }, [canWrite, itemTarget.kind, snapshot]);
 
     // ── 悬停 ────────────────────────────────────────────────────────
     /*
@@ -1001,6 +1006,77 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         closeLaneMenu,
         openMenuAt,
     } = menuApi;
+
+    /*
+     * 音高参考提取（F-11）：对话框只负责收参数，**提交**在这里 —— 因为"建片段 +
+     * 建轨道 + 可能删源音符"是一次 IPC、一个撤销步，收尾还要刷新时间线与 take。
+     *
+     * 【为什么 context 在渲染期算一份快照】对话框是模态的：打开那一刻的选区就是
+     * 用户要提取的那些音符。让对话框每帧重算会引入"对话框开着、选区被快捷键改掉"
+     * 的竞态，而那种竞态的结果是删错音符。
+     */
+    const [extractBusy, setExtractBusy] = React.useState(false);
+    const submitPitchExtract = React.useCallback(
+        async (request: MidiExtractRequestPayload) => {
+            setExtractBusy(true);
+            try {
+                const result = await paramsApi.extractMidiPitchReference(request);
+                if (!result?.ok) {
+                    const code = String(result?.error ?? "");
+                    showError(
+                        t(
+                            code === "midi_extract_stale"
+                                ? "midi_extract_stale"
+                                : "midi_extract_failed",
+                        ),
+                        code,
+                    );
+                    return;
+                }
+                await dispatch(fetchTimeline()).unwrap();
+                await refreshTake({ silent: true });
+                showNotice(
+                    tVars("midi_extract_created", {
+                        n: result.created_clip_ids?.length ?? 1,
+                    }),
+                );
+                dialogs.close();
+            } finally {
+                setExtractBusy(false);
+            }
+        },
+        [dialogs, dispatch, refreshTake, showError, showNotice, t, tVars],
+    );
+    const pitchExtract = React.useMemo(() => {
+        const notes = baseNotes();
+        const indices = selectedIndices();
+        return {
+            context: {
+                notes,
+                indices,
+                sourceName: clip?.name ?? "",
+                // 移动模式只在"有源片段 + 源可写"时成立；草稿态没有源。
+                canRemoveFromSource: itemTarget.kind === "item" && canWrite,
+            },
+            clipId: itemTarget.kind === "item" ? itemTarget.clipId : null,
+            takeId: snapshot?.takeId ?? (takeId || null),
+            contentHash: snapshot?.contentHash ?? "",
+            canExtract:
+                itemTarget.kind === "item" && canWrite && (snapshot?.data.notes.length ?? 0) > 0,
+            busy: extractBusy,
+            submit: submitPitchExtract,
+        };
+    }, [
+        baseNotes,
+        canWrite,
+        clip,
+        extractBusy,
+        itemTarget,
+        selectedIndices,
+        snapshot,
+        submitPitchExtract,
+        takeId,
+    ]);
 
     // ── 编辑命令 ────────────────────────────────────────────────────
     /*
@@ -1434,6 +1510,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         itemTarget,
         /** 改片段长度（与时间轴拖右缘同一个提交入口）。 */
         setItemLength,
+        /** 音高参考提取：上下文快照 + 提交入口（对话框只收参数）。 */
+        pitchExtract,
         lengthSec,
         itemWindow: itemTarget.itemWindow,
         gridSec,

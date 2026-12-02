@@ -112,6 +112,7 @@ export const MIDI_FACADE_FIELDS = {
         "musicalGrid",
         "itemWindow",
         "scaleSegments",
+        "pitchExtract",
         "preview",
         "isDark",
         "isPlaying",

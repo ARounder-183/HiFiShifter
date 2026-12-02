@@ -328,8 +328,11 @@ function base64ByteLen(dataBase64: string): number {
 const mockAddedClips: Record<string, unknown>[] = [];
 let mockAddedClipSeq = 0;
 
+/** 提取音高参考时新建的轨道（与 `mockAddedClips` 同一条思路：夹具是静态的，命令会加东西）。 */
+const mockAddedTracks: Record<string, unknown>[] = [];
+
 function buildMockTimeline(): Record<string, unknown> {
-    const tracks = Array.from({ length: 6 }, (_, index) => ({
+    const tracks: Record<string, unknown>[] = Array.from({ length: 6 }, (_, index) => ({
         id: `track-${index + 1}`,
         name: `Track ${index + 1}`,
         parent_id: null,
@@ -515,6 +518,7 @@ function buildMockTimeline(): Record<string, unknown> {
         }
     }
 
+    for (const extra of mockAddedTracks) tracks.push({ ...extra });
     for (const extra of mockAddedClips) clips.push({ ...extra });
 
     /*
@@ -977,6 +981,146 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
             time_signature_count: 1,
             key_signature_count: 0,
         }),
+        extract_midi_pitch_reference: (...args: unknown[]) => {
+            const request = (args[0] ?? {}) as {
+                sourceClipId?: string;
+                scope?: { kind?: string; indices?: number[]; channels?: number[] };
+                perChannel?: boolean;
+                target?: string;
+                options?: { fill_gaps?: boolean; flatten?: unknown };
+                name?: string | null;
+                removeFromSource?: boolean;
+                expectedContentHash?: string;
+            };
+            const clipId = String(request.sourceClipId ?? "");
+            const notes = mockMidiNotesFor(clipId);
+            if (!notes) return { ok: false, error: "clip_not_found" };
+            if (
+                request.expectedContentHash &&
+                request.expectedContentHash !== mockMidiHash(notes)
+            ) {
+                return { ok: false, error: "midi_extract_stale" };
+            }
+            const source = (
+                buildMockTimeline() as { clips?: Array<Record<string, unknown>> }
+            ).clips?.find((clip) => clip.id === clipId);
+            if (!source) return { ok: false, error: "clip_not_found" };
+
+            const fallback = String(request.name ?? "Pitch Reference");
+            const scope = request.scope ?? {};
+            const groups: Array<{
+                channels: number[];
+                indices: number[];
+                flatten: unknown;
+                name: string;
+            }> = [];
+            if (scope.kind === "channels") {
+                const wanted = [
+                    ...new Set(
+                        (scope.channels ?? []).map((value) =>
+                            Math.max(0, Math.min(15, Math.round(Number(value)))),
+                        ),
+                    ),
+                ].sort((left, right) => left - right);
+                if (wanted.length === 0) return { ok: false, error: "midi_extract_empty" };
+                if (request.perChannel) {
+                    for (const channel of wanted) {
+                        const indices = notes
+                            .map((note, index) =>
+                                Number(note.channel ?? 0) === channel ? index : -1,
+                            )
+                            .filter((index) => index >= 0);
+                        if (indices.length === 0) continue;
+                        groups.push({
+                            channels: [channel],
+                            indices,
+                            flatten: { channel },
+                            name: fallback + " · CH " + String(channel + 1),
+                        });
+                    }
+                } else {
+                    const indices = notes
+                        .map((note, index) =>
+                            wanted.includes(Number(note.channel ?? 0)) ? index : -1,
+                        )
+                        .filter((index) => index >= 0);
+                    if (indices.length === 0) return { ok: false, error: "midi_extract_empty" };
+                    groups.push({
+                        channels: wanted,
+                        indices,
+                        flatten: request.options?.flatten ?? "highest",
+                        name: fallback,
+                    });
+                }
+            } else {
+                const indices = [...new Set((scope.indices ?? []).map((value) => Number(value)))]
+                    .filter(
+                        (index) => Number.isInteger(index) && index >= 0 && index < notes.length,
+                    )
+                    .sort((left, right) => left - right);
+                if (indices.length === 0) return { ok: false, error: "midi_extract_empty" };
+                const channels = [
+                    ...new Set(indices.map((index) => Number(notes[index]?.channel ?? 0))),
+                ].sort((left, right) => left - right);
+                groups.push({
+                    channels,
+                    indices,
+                    flatten: request.options?.flatten ?? "highest",
+                    name: fallback,
+                });
+            }
+            if (groups.length === 0) return { ok: false, error: "midi_extract_empty" };
+
+            const createdTrackIds: string[] = [];
+            const createdClipIds: string[] = [];
+            for (const group of groups) {
+                let trackId = String(source.track_id ?? "track-1");
+                if (request.target && request.target !== "same_track") {
+                    const id = "mock-ref-track-" + String(mockAddedTracks.length + 1);
+                    mockAddedTracks.push({
+                        id,
+                        name: group.name,
+                        parent_id: null,
+                        depth: 0,
+                        child_track_ids: [],
+                        muted: false,
+                        solo: false,
+                        volume: 1,
+                        compose_enabled: true,
+                        pitch_analysis_algo: "rmvpe",
+                        color: "cyan",
+                    });
+                    createdTrackIds.push(id);
+                    trackId = id;
+                }
+                const created = mockAddMidiClip({
+                    trackId,
+                    startSec: Number(source.start_sec ?? 0),
+                    lengthSec: Number(source.length_sec ?? 4),
+                    name: group.name,
+                    role: "pitch_reference",
+                    notes: group.indices.map((index) => ({ ...notes[index]! })),
+                });
+                mockMidiMetaFor(created).pitchReference = {
+                    flatten: mockMidiFlattenOption(group.flatten),
+                    fillGaps: Boolean(request.options?.fill_gaps),
+                };
+                createdClipIds.push(created);
+            }
+            if (request.removeFromSource) {
+                const removed = new Set<number>();
+                for (const group of groups) for (const index of group.indices) removed.add(index);
+                mockMidiNotes.set(
+                    clipId,
+                    notes.filter((_note, index) => !removed.has(index)),
+                );
+            }
+            return {
+                ...buildMockTimeline(),
+                created_clip_ids: createdClipIds,
+                created_track_ids: createdTrackIds,
+            };
+        },
         create_midi_clip: (...args: unknown[]) => {
             const clipId = mockAddMidiClip({
                 trackId: args[0] == null ? null : String(args[0]),

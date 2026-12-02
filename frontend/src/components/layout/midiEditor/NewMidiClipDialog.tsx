@@ -14,7 +14,7 @@ import { fetchTimeline } from "../../../features/session/sessionSlice";
 import { paramsApi } from "../../../services/api/params";
 import { hostMode } from "../../../services/hostCapabilities";
 import { AppDialog } from "../../../ui/Dialog";
-import { AppField, AppForm } from "../../../ui/Field";
+import { AppField, AppForm, AppTextField } from "../../../ui/Field";
 import { AppNumberField, AppSelect } from "../../../ui";
 import { formatDurationText } from "../timeline/timeValueText";
 
@@ -158,11 +158,10 @@ export function NewMidiClipDialog({ open, onOpenChange, onCreated }: Props) {
                     />
                 </AppField>
                 <AppField label={tf("midi_new_clip_name")} htmlFor={nameFieldId}>
-                    <input
+                    <AppTextField
                         id={nameFieldId}
                         type="text"
                         maxLength={200}
-                        className="w-full rounded border border-qt-border bg-qt-base px-2 py-1 text-qt-xs text-qt-text"
                         value={name}
                         onChange={(event) => setName(event.target.value)}
                     />

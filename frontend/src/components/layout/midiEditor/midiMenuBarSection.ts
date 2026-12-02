@@ -68,6 +68,7 @@ function menuBarState(ui: MidiEditorUiState, t: (key: MessageKey) => string): Mi
             canChangeRole: true,
             // 菜单栏只在有 MIDI 面板且可写时出现；它拿不到"有没有 clip"，取乐观值。
             canShowInfo: true,
+            canExtractPitchReference: true,
         },
         selectionCount: ui.selectionCount,
         noteCount: null,

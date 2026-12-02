@@ -21,6 +21,10 @@ import { AppField, AppForm } from "../../../ui/Field";
 import { AppNumberField, AppSelect } from "../../../ui";
 import type { MidiNote } from "../../../features/midiEditor/types";
 import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
+import {
+    quantizePitchToScale,
+    type MidiScaleSegment,
+} from "../../../features/midiEditor/scaleTools";
 import type {
     legatoNotesLocal,
     quantizeNotesLocal,
@@ -45,6 +49,8 @@ export interface MidiTransformContext extends MidiText {
     readonly selectedNotes: readonly MidiNote[];
     /** 音乐网格（I18）：量化与显示网格必须同一份。 */
     readonly grid: MidiMusicalGrid;
+    /** 按段音阶（`useMidiEditorDerived` 的 `scaleSegments`）。 */
+    readonly scaleSegments: readonly MidiScaleSegment[];
     readonly commitNextNotes: (
         next: readonly MidiNote[],
         indices: readonly number[],
@@ -382,6 +388,80 @@ export function MidiVelocityFixedDialog({
                                 value: Math.max(0, Math.min(127, Math.round(value))),
                             })
                         }
+                    />
+                </AppField>
+                <ScopeRow scope={scope} text={ctx} />
+            </AppForm>
+        </AppDialog>
+    );
+}
+
+/**
+ * 量化到音阶（M-04）。
+ *
+ * 【为什么阈值只有"±1 半音"和"总是"两档】音阶量化会**改变音高**：把一段半音经过音
+ * 全部吸到音阶上，听感就从"爵士"变成"儿歌"。±1 半音是"明显跑调的那些"，"总是"是
+ * "我要一条纯音阶线"。中间的阈值（±2、±3）没有可解释的音乐含义，给三档只会让用户
+ * 每次都要想一遍。
+ */
+export function MidiQuantizeToScaleDialog({
+    dialog,
+    ctx,
+    onPatch,
+    onClose,
+}: {
+    dialog: Extract<MidiDialog, { kind: "quantizeToScale" }>;
+    ctx: MidiTransformContext;
+    onPatch: (next: MidiDialog) => void;
+    onClose: () => void;
+}) {
+    const { t } = ctx;
+    const scope = resolveTransformScope(ctx.notes, ctx.selectedNotes);
+    const apply = () => {
+        const next = quantizePitchToScale({
+            notes: ctx.notes,
+            indices: scope.indices,
+            segments: ctx.scaleSegments,
+            strength: dialog.strength / 100,
+            maxDistanceSemitones: dialog.always ? null : 1,
+        });
+        // 一枚都没变就不提交：那会产生一个空撤销步（"按了没反应，但撤销有东西"）。
+        if (next && pitchQuantizeChanged(ctx.notes, next)) {
+            void ctx.commitNextNotes(next, scope.indices);
+        }
+        onClose();
+    };
+    return (
+        <AppDialog
+            open
+            onOpenChange={(next) => {
+                if (!next) onClose();
+            }}
+            title={t("midi_quantize_to_scale")}
+            size="sm"
+            actions={[
+                { id: "cancel", label: t("cancel"), onClick: onClose },
+                { id: "apply", label: t("ok"), intent: "primary", onClick: apply },
+            ]}
+        >
+            <AppForm>
+                <AppField label={t("midi_quantize_threshold")}>
+                    <AppSelect
+                        value={dialog.always ? "always" : "within1"}
+                        onValueChange={(value) =>
+                            onPatch({ ...dialog, always: value === "always" })
+                        }
+                        options={[
+                            { value: "within1", label: t("midi_quantize_threshold_1") },
+                            { value: "always", label: t("midi_quantize_threshold_always") },
+                        ]}
+                    />
+                </AppField>
+                <AppField label={t("midi_quantize_strength")}>
+                    <AppNumberField
+                        value={dialog.strength}
+                        unit="percent"
+                        onCommit={(value) => onPatch({ ...dialog, strength: value })}
                     />
                 </AppField>
                 <ScopeRow scope={scope} text={ctx} />

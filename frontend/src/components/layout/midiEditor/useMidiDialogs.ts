@@ -36,9 +36,18 @@ export function useMidiDialogs(): MidiDialogsApi {
         setCurrent(next);
     }, []);
 
+    /** 带着这一次的载荷打开：写记忆（下次 `open` 会带回），并立刻显示。 */
+    const openWith = React.useCallback((next: MidiDialog) => {
+        if (next.kind !== "none") memoryRef.current[next.kind] = next;
+        setCurrent(next);
+    }, []);
+
     const close = React.useCallback(() => {
         setCurrent((previous) => (previous.kind === "none" ? previous : NO_DIALOG));
     }, []);
 
-    return React.useMemo(() => ({ current, open, patch, close }), [close, current, open, patch]);
+    return React.useMemo(
+        () => ({ current, open, openWith, patch, close }),
+        [close, current, open, openWith, patch],
+    );
 }

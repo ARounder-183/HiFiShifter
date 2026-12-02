@@ -1162,6 +1162,31 @@ pub(super) fn set_midi_take_role(
     payload
 }
 
+///
+/// 从一条 MIDI Take 的**一部分**提取音高参考片段（F-11 / M-01 / M-02）。
+///
+/// 【为什么是一个命令而不是"前端循环调 set_midi_take_role"】一次提取要建 N 条片段
+/// + N 条轨道 + 可能删源音符，全部必须落在**一个** checkpoint 里。拆成多次 IPC 就
+/// 变成 N 个撤销步，用户按一次撤销只撤掉最后一条。
+pub(super) fn extract_midi_pitch_reference(
+    state: &AppState,
+    request: hifishifter_kernel::state::MidiPitchReferenceExtractRequest,
+) -> crate::models::TimelineStatePayload {
+    let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+    state.checkpoint_timeline(&tl, crate::state::HistoryOp::EditMidi);
+    let outcome = match tl.extract_midi_pitch_reference(&request, "Pitch Reference") {
+        Ok(outcome) => outcome,
+        Err(error) => return error_payload(&error),
+    };
+    tl.sync_clip_takes_from_flat();
+    state.audio_engine.update_timeline(tl.clone());
+    let mut payload = tl.to_payload();
+    payload.project = Some(state.project_meta_payload());
+    payload.created_clip_ids = Some(outcome.created_clip_ids);
+    payload.created_track_ids = Some(outcome.created_track_ids);
+    payload
+}
+
 /// 切换 MIDI Take 的试听开关（只影响监听，不进入导出/渲染）。
 pub(super) fn set_midi_preview(
     state: &AppState,
@@ -1197,11 +1222,17 @@ pub(super) fn set_midi_preview(
     payload
 }
 
+///
 /// 直接导出某个 MIDI Take 的复调内容，不做音高曲线压平。
+///
+/// `note_indices = Some(..)` 时只导出这些下标（"导出选中"）：
+/// tempo map / 拍号 / 调号 / 通道全部原样保留，只在轨道事件里过滤音符 ——
+/// 一个只含选中音符的 .mid 仍然要能在别的 DAW 里按原来的速度播放。
 pub(super) fn export_midi_take(
     state: &AppState,
     clip_id: String,
     output_path: String,
+    note_indices: Option<Vec<usize>>,
 ) -> serde_json::Value {
     let tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
     let Some(clip) = tl.clips.iter().find(|clip| clip.id == clip_id) else {
@@ -1214,7 +1245,28 @@ pub(super) fn export_midi_take(
     if !path.is_absolute() {
         return serde_json::json!({"ok":false,"error":"an absolute .mid output path is required"});
     }
-    match crate::midi_export::export_midi_take_to_file(data, path, tl.bpm) {
+    let export = match note_indices {
+        None => data.clone(),
+        Some(indices) => {
+            let mut picked: Vec<usize> = indices
+                .into_iter()
+                .filter(|index| *index < data.notes.len())
+                .collect();
+            picked.sort_unstable();
+            picked.dedup();
+            if picked.is_empty() {
+                return serde_json::json!({"ok":false,"error":"midi_export_empty"});
+            }
+            let mut filtered = data.clone();
+            filtered.notes = picked
+                .iter()
+                .filter_map(|index| data.notes.get(*index).cloned())
+                .collect();
+            filtered.refresh_hash();
+            filtered
+        }
+    };
+    match crate::midi_export::export_midi_take_to_file(&export, path, tl.bpm) {
         Ok(()) => serde_json::json!({"ok":true,"path":output_path}),
         Err(error) => serde_json::json!({"ok":false,"error":error}),
     }

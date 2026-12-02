@@ -586,6 +586,28 @@ export async function exportMidi(ctx: MidiCommandContext) {
     if (result && result.ok === false) showError(t("midi_export_failed"));
 }
 
+/**
+ * 导出**选中的音符**为 .mid（M-05）。
+ *
+ * 【为什么复用 export_midi_take 而不是新命令】导出器只有一份（`midi_export`），
+ * 多一个命令就多一份"SMF 怎么写"的分支。这里只多传一个下标集合，tempo map /
+ * 拍号 / 调号 / 通道仍由同一份编码器写出 —— 一个只含选中音符的 .mid 依然能在
+ * 别的 DAW 里按原来的速度播放。
+ */
+export async function exportSelectionMidi(ctx: MidiCommandContext) {
+    const { clip, selectedIndices, showError, showNotice, t } = ctx;
+    if (!clip) return;
+    const indices = selectedIndices();
+    if (indices.length === 0) {
+        showNotice(t("midi_smf_empty"));
+        return;
+    }
+    const picked = await coreApi.pickMidiOutputPath();
+    if (!picked.ok || picked.canceled || !picked.path) return;
+    const result = await paramsApi.exportMidiTake(clip.id, picked.path, indices);
+    if (result && result.ok === false) showError(t("midi_export_failed"));
+}
+
 export async function openHostEditor(ctx: MidiCommandContext) {
     const { clip, reportFailure } = ctx;
     if (!clip) return;

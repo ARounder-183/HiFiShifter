@@ -5,6 +5,7 @@ import type {
     TimelineResult,
 } from "../../types/api";
 
+import type { MidiExtractRequestPayload } from "../../features/midiEditor/pitchReferenceExtract";
 import { invoke } from "../invoke";
 import {
     decodeParamFramesFromBase64,
@@ -447,11 +448,29 @@ export const paramsApi = {
             channels,
         ),
 
-    exportMidiTake: (clipId: string, outputPath: string) =>
+    /**
+     * 从一条 MIDI Take 的**一部分**提取音高参考片段。
+     *
+     * 【为什么是一条命令】一次提取要建 N 条片段 + N 条轨道 + 可能删源音符，全部必须
+     * 落在**一个** checkpoint 里。拆成多次 IPC 就变成 N 个撤销步。
+     */
+    extractMidiPitchReference: (request: MidiExtractRequestPayload) =>
+        invoke<TimelineResult & { ok: boolean; error?: string }>(
+            "extract_midi_pitch_reference",
+            request,
+        ),
+
+    /**
+     * 导出某个 MIDI Take。
+     *
+     * `noteIndices` 省略 = 整条；给了 = 只导出这些下标（"导出选中"）。
+     */
+    exportMidiTake: (clipId: string, outputPath: string, noteIndices?: readonly number[]) =>
         invoke<{ ok: boolean; error?: string; path?: string }>(
             "export_midi_take",
             clipId,
             outputPath,
+            noteIndices ?? null,
         ),
 
     /**

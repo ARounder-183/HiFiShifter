@@ -21,6 +21,8 @@
  * 组件树无法回收。渲染映射在 `MidiDialogHost` 里，一个 `switch` 到底。
  */
 
+import type { MidiExtractScope } from "../../../features/midiEditor/pitchReferenceExtract";
+
 /** 量化的作用点。 */
 export type MidiQuantizeTarget = "start" | "end" | "both";
 
@@ -51,6 +53,17 @@ export type MidiDialog =
       }
     | { readonly kind: "humanize"; readonly velocityRange: number; readonly timingMs: number }
     | { readonly kind: "velocityFixed"; readonly value: number }
+    | {
+          readonly kind: "quantizeToScale";
+          readonly strength: number;
+          /** true = 总是吸到音阶；false = 只在 ±1 半音内才动。 */
+          readonly always: boolean;
+      }
+    | {
+          readonly kind: "pitchReferenceExtract";
+          /** 入口决定作用域：音符菜单进"选中音符"，按通道入口进"按通道"。 */
+          readonly scope: MidiExtractScope;
+      }
     | {
           readonly kind: "timeStretch";
           readonly percent: number;
@@ -93,6 +106,10 @@ export function defaultMidiDialog(kind: MidiDialogKind): MidiDialog {
             return { kind: "pitchReference" };
         case "info":
             return { kind: "info" };
+        case "quantizeToScale":
+            return { kind: "quantizeToScale", strength: 100, always: true };
+        case "pitchReferenceExtract":
+            return { kind: "pitchReferenceExtract", scope: "selection" };
     }
 }
 
@@ -101,6 +118,14 @@ export interface MidiDialogsApi {
     readonly current: MidiDialog;
     /** 打开一个对话框；**覆盖**当前那一个。再次打开同一个 kind 会带回上次的草稿。 */
     readonly open: (kind: MidiDialogKind) => void;
+    /**
+     * 带着**这一次的**载荷打开（不读记忆）。
+     *
+     * 【为什么需要它】音高参考提取的入口决定作用域（选中音符 / 按通道）；用
+     * `open(kind)` 会把上一次的作用域带过来，用户从"按通道"入口打开却看到
+     * "选中音符"的界面。
+     */
+    readonly openWith: (next: MidiDialog) => void;
     /** 只改草稿（同时写回记忆）。 */
     readonly patch: (next: MidiDialog) => void;
     /** 关闭当前对话框（没有打开的就什么都不做）。 */

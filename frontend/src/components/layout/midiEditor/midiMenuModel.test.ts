@@ -59,6 +59,7 @@ function input(overrides: Partial<MidiMenuInput> = {}): MidiMenuInput {
             canOpenHostEditor: false,
             canChangeRole: true,
             canShowInfo: true,
+            canExtractPitchReference: true,
         },
         view: { ghostNotes: false, showMidiLayer: true },
         midiSnapEnabled: true,
@@ -117,6 +118,7 @@ describe("能力位决定可见性", () => {
                     canOpenHostEditor: false,
                     canChangeRole: false,
                     canShowInfo: false,
+                    canExtractPitchReference: false,
                 },
             }),
         );
@@ -415,6 +417,7 @@ describe("草稿态的能力位（G-DRAFT-CAPS）", () => {
         canOpenHostEditor: false,
         canChangeRole: false,
         canShowInfo: false,
+        canExtractPitchReference: false,
     };
 
     it("空白菜单没有角色 / 复制 MIDI / 导出 / 信息", () => {

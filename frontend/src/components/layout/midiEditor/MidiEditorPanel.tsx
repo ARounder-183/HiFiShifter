@@ -231,6 +231,7 @@ export function MidiEditorPanel(_props: Props) {
                     notes: shell.notes,
                     selectedNotes: shell.selectedNotes,
                     grid: shell.musicalGrid,
+                    scaleSegments: shell.scaleSegments,
                     commitNextNotes: shell.commitNextNotes,
                     quantizeNotesLocal: shell.quantizeNotesLocal,
                     transposeNotesLocal: shell.transposeNotesLocal,
@@ -240,6 +241,7 @@ export function MidiEditorPanel(_props: Props) {
                     t: shell.t,
                     tVars: shell.tVars,
                 }}
+                pitchExtract={shell.pitchExtract}
                 stretchSelection={shell.stretchSelection}
                 onClipCreated={() => {}}
                 t={shell.t}

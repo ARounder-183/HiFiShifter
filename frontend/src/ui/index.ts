@@ -34,10 +34,12 @@ export {
 export {
     AppForm,
     AppField,
+    AppTextField,
     AppFormSection,
     AppSwitchRow,
     type AppFieldLabelWidth,
     type AppFieldProps,
+    type AppTextFieldProps,
     type AppFormProps,
     type AppFormSectionProps,
     type AppSwitchRowProps,

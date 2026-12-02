@@ -100,15 +100,6 @@ export function nearestScalePitch(
     return { pitch: best, distance: Number.isFinite(bestDistance) ? bestDistance : 0 };
 }
 
-/** 一个音高到音级集合的最近距离（半音数，0 = 已在音阶上）。 */
-export function distanceToScale(pitch: number, pitchClasses: readonly number[]): number {
-    return nearestScalePitch(pitch, pitchClasses).distance;
-}
-
-/** 音高吸到音级集合里最近的一个（已夹到 0..127）。 */
-export function snapPitchToScaleClasses(pitch: number, pitchClasses: readonly number[]): number {
-    return nearestScalePitch(pitch, pitchClasses).pitch;
-}
 
 /**
  * 量化到音阶。

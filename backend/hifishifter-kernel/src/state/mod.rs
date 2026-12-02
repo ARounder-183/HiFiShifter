@@ -9,6 +9,7 @@ pub mod model;
 // 类型真值与自由函数仍在 `model.rs`；各文件只承载对应域的方法实现。
 mod clips;
 mod midi;
+mod midi_extract;
 mod params;
 mod payload;
 mod source_files;
@@ -17,6 +18,9 @@ mod tempo;
 mod tracks;
 
 pub use midi::MidiTakeSnapshot;
+pub use midi_extract::{
+    MidiExtractOutcome, MidiExtractScope, MidiExtractTarget, MidiPitchReferenceExtractRequest,
+};
 pub use model::*;
 pub use tracks::{compute_track_output_gains, TrackOutputGain};
 

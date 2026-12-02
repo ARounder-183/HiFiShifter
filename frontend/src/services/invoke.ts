@@ -937,6 +937,10 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
                 ...(args[10] !== undefined ? { midiRole: args[10] } : {}),
             };
 
+        case "extract_midi_pitch_reference":
+            // 整个请求体原样透传：后端收一个 serde 结构。
+            return { request: args[0] };
+
         case "set_midi_take_role":
             return {
                 clipId: args[0],
@@ -989,7 +993,12 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
             return { clipId: args[0], trackIndices: args[1] ?? [] };
 
         case "export_midi_take":
-            return { clipId: args[0], outputPath: args[1] };
+            // 第三个参数 = "只导出这些下标"（省略 / null = 整条）。
+            return {
+                clipId: args[0],
+                outputPath: args[1],
+                ...(args[2] != null ? { noteIndices: args[2] } : {}),
+            };
 
         case "copy_midi_take":
             return { clipId: args[0], takeId: args[1] ?? null };

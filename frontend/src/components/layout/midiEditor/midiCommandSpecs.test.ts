@@ -36,6 +36,7 @@ function readyInput(): MidiMenuInput {
             canOpenHostEditor: true,
             canChangeRole: true,
             canShowInfo: true,
+            canExtractPitchReference: true,
         },
         selectionCount: 2,
         noteCount: 8,

@@ -303,11 +303,12 @@ pub fn export_midi_take(
     state: State<'_, AppState>,
     clip_id: String,
     output_path: String,
+    note_indices: Option<Vec<usize>>,
 ) -> serde_json::Value {
     common::guard_command(
         "export_midi_take",
         serde_json::json!({"ok": false, "error": "panic in command: export_midi_take"}),
-        || midi::export_midi_take(state.inner(), clip_id, output_path),
+        || midi::export_midi_take(state.inner(), clip_id, output_path, note_indices),
     )
 }
 
@@ -362,6 +363,18 @@ pub fn set_midi_take_role(
         "set_midi_take_role",
         common::timeline_error_payload("panic in command: set_midi_take_role"),
         || midi::set_midi_take_role(state.inner(), clip_id, take_id, role, pitch_reference),
+    )
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn extract_midi_pitch_reference(
+    state: State<'_, AppState>,
+    request: hifishifter_kernel::state::MidiPitchReferenceExtractRequest,
+) -> crate::models::TimelineStatePayload {
+    common::guard_command(
+        "extract_midi_pitch_reference",
+        common::timeline_error_payload("panic in command: extract_midi_pitch_reference"),
+        || midi::extract_midi_pitch_reference(state.inner(), request),
     )
 }
 

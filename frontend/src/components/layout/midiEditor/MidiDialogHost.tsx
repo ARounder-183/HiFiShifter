@@ -17,6 +17,9 @@ import type { MidiPreviewSettings, MidiTakeSnapshot } from "../../../features/mi
 import type { MidiPitchReferenceOptions } from "../../../features/midiEditor/pitchReference";
 import type { TimeFormatContext, TimeUnit } from "../timeline/timeFormat";
 import { MidiInfoDialog } from "./MidiInfoDialog";
+import { MidiPitchReferenceExtractDialog } from "./MidiPitchReferenceExtractDialog";
+import type { MidiExtractRequestPayload } from "../../../features/midiEditor/pitchReferenceExtract";
+import type { MidiExtractContext } from "../../../features/midiEditor/pitchReferenceExtract";
 import { MidiPitchReferenceDialog } from "./MidiPitchReferenceDialog";
 import { MidiPreviewSettingsDialog } from "./MidiPreviewSettingsDialog";
 import { MidiSettingsDialog } from "./MidiSettingsDialog";
@@ -26,6 +29,7 @@ import {
     MidiLegatoDialog,
     MidiQuantizeDialog,
     MidiTransposeDialog,
+    MidiQuantizeToScaleDialog,
     MidiVelocityFixedDialog,
     type MidiTransformContext,
 } from "./MidiTransformDialogs";
@@ -55,6 +59,16 @@ export interface MidiDialogHostProps extends MidiText {
     readonly timeContext: TimeFormatContext;
     readonly transform: MidiTransformContext;
     readonly stretchSelection: (percent: number, anchor: MidiTimeStretchAnchor) => void;
+    /** 音高参考提取：上下文快照 + 提交入口（见 `useMidiEditorModel` 的 `pitchExtract`）。 */
+    readonly pitchExtract: {
+        readonly context: MidiExtractContext;
+        readonly clipId: string | null;
+        readonly takeId: string | null;
+        readonly contentHash: string;
+        readonly canExtract: boolean;
+        readonly busy: boolean;
+        readonly submit: (request: MidiExtractRequestPayload) => void;
+    };
     readonly onClipCreated: (clipId: string | null) => void;
 }
 
@@ -110,6 +124,34 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
                     onClose={close}
                     t={t}
                     tVars={tVars}
+                />
+            );
+        case "pitchReferenceExtract": {
+            const extract = props.pitchExtract;
+            if (extract.clipId == null) return null;
+            return (
+                <MidiPitchReferenceExtractDialog
+                    scope={dialog.scope}
+                    context={extract.context}
+                    clipId={extract.clipId}
+                    takeId={extract.takeId}
+                    contentHash={extract.contentHash}
+                    canExtract={extract.canExtract}
+                    busy={extract.busy}
+                    onSubmit={(request) => extract.submit(request)}
+                    onClose={close}
+                    t={t}
+                    tVars={tVars}
+                />
+            );
+        }
+        case "quantizeToScale":
+            return (
+                <MidiQuantizeToScaleDialog
+                    dialog={dialog}
+                    ctx={props.transform}
+                    onPatch={dialogs.patch}
+                    onClose={close}
                 />
             );
         case "pitchReference":
