@@ -1352,4 +1352,24 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             (midiSource("MidiEditorArea.tsx").match(/midiScrollbarGeometry\(/g) ?? []).length,
         ).toBeGreaterThanOrEqual(3);
     });
+
+    /*
+     * ★ 缩放的两条共享契约：锚点策略与聚焦事件。
+     *
+     * 工具条上的「基于播放光标缩放」与缩放按钮都是**会话级**能力。MIDI 面板自己
+     * 写一份缩放算术、又不监听那个事件，结果是"改了设置只有时间轴听话"和
+     * "面板聚焦在 MIDI 上，缩放的却是别的面板"。
+     */
+    it("G-SHARED-ZOOM：锚点走共享解析器，聚焦事件真的接上", () => {
+        const viewport = stripSourceComments(midiSource("midiViewport.ts"));
+        // 锚点策略（指针 / 播放头 / 画面外校正）只有一份实现。
+        expect(viewport).toContain("resolveHorizontalWheelZoom");
+        expect(viewport).not.toContain("anchorSec * next");
+        const state = midiSource("useMidiViewportState.ts");
+        expect(state).toContain("hifi:zoomTimelineFocus");
+        // 必须判活跃实例：面板可以开多个，不判的话一次缩放会打中全部。
+        expect(state).toContain("isActiveMidiEditorRoot");
+        // 会话开关必须被读过（否则"设置里改了，只有这一处不听话"）。
+        expect(midiSource("useMidiEditorModel.ts")).toContain("playheadZoomEnabled");
+    });
 });

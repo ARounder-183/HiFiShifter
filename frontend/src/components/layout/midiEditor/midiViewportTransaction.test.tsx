@@ -39,6 +39,9 @@ const WHEEL_BINDINGS = {
     scrollbarZoom: { key: "Control", ctrl: true, shift: false, alt: false },
 };
 
+/** 面板根节点（活跃实例判定的输入；本用例不涉及聚焦缩放）。 */
+const ROOT_REF = { current: null } as React.RefObject<HTMLElement | null>;
+
 /** 只挂 hook 的宿主：把 API 暴露到外部，便于直接驱动。 */
 function Harness({ onReady }: { onReady: (api: MidiEditorViewportApi) => void }) {
     const api = useMidiViewportState({
@@ -58,6 +61,7 @@ function Harness({ onReady }: { onReady: (api: MidiEditorViewportApi) => void })
         // 锚点策略：默认锚在指针上（「基于播放光标缩放」关闭），播放头不在片段内。
         playheadZoomEnabled: false,
         readPlayheadSourceSec: () => null,
+        rootRef: ROOT_REF,
     });
     onReady(api);
     return (
@@ -169,6 +173,44 @@ describe("MIDI 视口事务", () => {
         await settle();
         expect(seen).toHaveLength(1);
         expect(seen[0]!.commit).toBeCloseTo(seen[0]!.react, 9);
+    });
+
+    /*
+     * 工具条缩放按钮 / 缩放快捷键走 `hifi:zoomTimelineFocus`。
+     *
+     * 【为什么这条曾经是"面板聚焦在 MIDI 上，缩放的却是时间轴"】这个事件只有两个
+     * 监听者（时间轴、参数编辑器）。MIDI 面板没有接，于是用户按放大键时看到的是
+     * 另一块界面在动。
+     */
+    it("hifi:zoomTimelineFocus 在活跃面板上真的缩放", async () => {
+        // 活跃实例判定要求一个真实节点（null 一律返回 false）。
+        ROOT_REF.current = document.createElement("div");
+        await mount();
+        const before = api!.pxPerSec;
+        await act(async () => {
+            window.dispatchEvent(
+                new CustomEvent("hifi:zoomTimelineFocus", { detail: { factor: 2 } }),
+            );
+        });
+        await settle();
+        // 读**最新一次渲染**暴露的 API（mount 返回的那个是挂载那一帧的快照）。
+        expect(api!.pxPerSec).toBeGreaterThan(before);
+    });
+
+    it("hifi:zoomTimelineFocus 忽略非法 factor，也不在非活跃实例上生效", async () => {
+        ROOT_REF.current = null;
+        await mount();
+        const before = api!.pxPerSec;
+        await act(async () => {
+            window.dispatchEvent(
+                new CustomEvent("hifi:zoomTimelineFocus", { detail: { factor: 2 } }),
+            );
+            window.dispatchEvent(
+                new CustomEvent("hifi:zoomTimelineFocus", { detail: { factor: 0 } }),
+            );
+        });
+        await settle();
+        expect(api!.pxPerSec).toBe(before);
     });
 
     it("纯滚动不走事务：位置立刻落到内核，且不改缩放", async () => {

@@ -162,4 +162,3 @@ describe("水平缩放锚点：指针 / 播放头（与时间轴同一套）", (
         expect(withOptions).toEqual(without);
     });
 });
-

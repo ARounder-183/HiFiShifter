@@ -77,6 +77,7 @@ import {
     type MidiViewportKernel,
 } from "./midiViewportKernel";
 import { createMidiViewportBus, type MidiViewportBus } from "./midiViewportBus";
+import { isActiveMidiEditorRoot } from "./midiEditorActiveRoot";
 import { rulerLayerTranslatePx } from "../renderKernel/timelineAxis";
 import type { TimeUnit, TimeUnitChoice } from "../timeline/timeFormat";
 
@@ -119,6 +120,13 @@ export interface MidiViewportStateArgs {
      * 不经过 React 渲染。传一个数会在下一次渲染之前一直是旧的。
      */
     readonly readPlayheadSourceSec: () => number | null;
+    /**
+     * 面板根节点（判断"本实例是不是活跃的 MIDI 面板"）。
+     *
+     * 【为什么必须判活跃】面板可以开多个实例。不判的话，一次工具条缩放会把所有
+     * MIDI 面板一起缩放 —— 而用户点的那一个只是其中一个。
+     */
+    readonly rootRef: React.RefObject<HTMLElement | null>;
 }
 
 /**
@@ -489,25 +497,62 @@ export function useMidiViewportState(args: MidiViewportStateArgs): MidiEditorVie
     }, [initialViewport, queueCommit, restoreKey, size.h, size.w]);
 
     // ── 缩放入口（全部走事务）───────────────────────────────────────
+    /**
+     * 一次水平缩放（唯一实现）。
+     *
+     * @param forcePlayhead 工具条 / 快捷键的聚焦缩放**强制**以播放头为中心 ——
+     *   与时间轴、参数编辑器同一条（它们在那条路径上写死 `playheadZoomEnabled: true`）。
+     *   播放头不在片段内时自动退化为 `anchorLocalX`（视口中心）。
+     */
+    const applyZoom = React.useCallback(
+        (factor: number, anchorLocalX: number, forcePlayhead: boolean) => {
+            if (!Number.isFinite(factor) || factor <= 0) return;
+            const target = planZoom(
+                { view: pendingView(), lengthSec: lengthRef.current },
+                factor,
+                anchorLocalX,
+                {
+                    // 工具条上那个开关与时间轴 / 参数编辑器是**同一个**会话字段。
+                    playheadZoomEnabled: forcePlayhead || playheadZoomEnabledRef.current,
+                    playheadSourceSec: readPlayheadSourceSecRef.current(),
+                },
+            );
+            if (target) queueCommit(target);
+        },
+        [pendingView, queueCommit],
+    );
+
     const zoomBy = React.useCallback(
         (factor: number, anchorClientX?: number | null) => {
-            if (!Number.isFinite(factor) || factor <= 0) return;
             const frame = pendingView();
             const rect = scrollerRef.current?.getBoundingClientRect();
             const localX =
                 anchorClientX != null && rect
                     ? anchorClientX - rect.left
                     : frame.viewportWidthPx / 2;
-            const target = planZoom({ view: frame, lengthSec: lengthRef.current }, factor, localX, {
-                // 工具条上那个开关与时间轴 / 参数编辑器是**同一个**会话字段：
-                // 打开它，MIDI 面板的滚轮缩放也必须以播放光标为中心。
-                playheadZoomEnabled: playheadZoomEnabledRef.current,
-                playheadSourceSec: readPlayheadSourceSecRef.current(),
-            });
-            if (target) queueCommit(target);
+            applyZoom(factor, localX, false);
         },
-        [pendingView, queueCommit],
+        [applyZoom, pendingView, scrollerRef],
     );
+
+    /*
+     * 工具条缩放按钮 / 缩放快捷键（`hifi:zoomTimelineFocus`）。
+     *
+     * 【为什么 MIDI 必须接它】这个事件只有两个监听者（时间轴、参数编辑器）。面板聚焦
+     * 在 MIDI 上时按放大键，缩放的却是**别的面板** —— 用户看不到任何反应，而另一块
+     * 界面在动。
+     */
+    React.useEffect(() => {
+        const onZoomFocus = (event: Event) => {
+            if (!isActiveMidiEditorRoot(args.rootRef.current)) return;
+            const factor = Number((event as CustomEvent<{ factor?: number }>).detail?.factor ?? 1);
+            if (!Number.isFinite(factor) || factor <= 0) return;
+            applyZoom(factor, kernel.read().viewportWidthPx / 2, true);
+        };
+        window.addEventListener("hifi:zoomTimelineFocus", onZoomFocus as EventListener);
+        return () =>
+            window.removeEventListener("hifi:zoomTimelineFocus", onZoomFocus as EventListener);
+    }, [applyZoom, args.rootRef, kernel]);
 
     const zoomVerticalBy = React.useCallback(
         (factor: number, anchorClientY?: number | null) => {

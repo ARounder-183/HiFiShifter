@@ -568,6 +568,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     const viewportApi = useMidiViewportState({
         playheadZoomEnabled,
         readPlayheadSourceSec: readPlayheadSourceSecForZoom,
+        rootRef,
         lengthSec: contentLengthSec,
         primaryUnit: primaryTimeUnit,
         secondaryUnit: secondaryTimeUnit,
