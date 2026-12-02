@@ -78,6 +78,7 @@ import { midiChannelMenuItems } from "./midiChannelMenu";
 import { MidiSnapMenu } from "./MidiSnapMenu";
 import { MidiSourceMenu } from "./MidiSourceMenu";
 import { MidiSettingsMenu } from "./MidiSettingsMenu";
+import { MidiSelectionReadout } from "./MidiSelectionReadout";
 import { MIDI_TOOLBAR_MAX_TIER, MIDI_TOOLBAR_TIERS } from "./midiToolbarSlots";
 import { dispatchTransportAction } from "./midiTransport";
 import type { MidiEditorModel } from "./useMidiEditorModel";
@@ -548,12 +549,28 @@ export function MidiEditorToolbar({
                 />
             </Flex>
 
-            <Flex align="center" gap="1" style={{ flex: "0 0 auto" }}>
+            <Flex align="center" gap="2" style={{ flex: "0 0 auto" }}>
+                {/*
+                 * 读数与状态片**并列**：读数是最先让位的槽位（tier 1），状态片永不隐藏。
+                 * 两者承载不同的事实（见 MidiSelectionReadout 头注）。
+                 */}
+                <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.readout} tier={tier}>
+                    <MidiSelectionReadout model={model} />
+                </ToolbarSlot>
                 {primary ? (
                     <AppStatusChip
                         tone={primary.tone}
                         className="max-w-[180px] truncate"
                         tooltip={statusTooltip}
+                        /*
+                         * 错误与只读是"现在必须知道、而且只发生一次"的结论 ⇒ 播报一次。
+                         * 常规状态（角色 / 空态）不播报：否则每次切片段都念一遍。
+                         */
+                        live={
+                            primary.tone === "danger" || primary.tone === "warning"
+                                ? "polite"
+                                : "off"
+                        }
                     >
                         {primary.text}
                     </AppStatusChip>

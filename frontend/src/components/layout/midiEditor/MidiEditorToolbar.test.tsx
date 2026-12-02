@@ -83,7 +83,11 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
         isPlaying: false,
         locateClipStart: vi.fn(),
         selectedCount: 0,
+        selectedNotes: [] as unknown[],
         noteCount: 8,
+        readoutPosition: (sec: number) => sec.toFixed(2) + "s",
+        readoutDuration: (sec: number) => sec.toFixed(2) + "s",
+        noteClipboard: [] as unknown[],
         followArrangeGrid: false,
         midiSettings: { defaultChannel: 0 },
         snapModifierHint: "",
@@ -306,10 +310,43 @@ test("吸附按钮：左键开关、右键展开划分菜单；tooltip 走模板
     expect(model.runCommand).toHaveBeenCalledWith("toggleMidiSnap");
 });
 
-test("有选区时工具条**仍然**没有读数", async () => {
-    await mount(makeModel({ selectedCount: 3 }));
-    expect(host.textContent ?? "").not.toContain("selected");
-    expect(host.textContent ?? "").not.toContain("3 of 8");
+/*
+ * 读数槽：有选区时是「选中数 / 总数 · 主音符 · 起点 · 长度」，无选区时是「总数 · 网格」。
+ *
+ * 【为什么它与状态片并列】状态片承载结论（错误 / 只读），读数承载事实（选了什么）。
+ * 把两者合成一枚 chip 会让"状态出现时读数消失"，而那正是用户最需要读数的时候。
+ */
+test("有选区时读数槽给出选中数、主音符、起点与长度", async () => {
+    await mount(
+        makeModel({
+            selectedCount: 3,
+            selectedNotes: [{ note: 60, startSec: 1.25, endSec: 1.75, velocity: 100, channel: 0 }],
+        }),
+    );
+    const readout = host.querySelector("[data-hs-midi-selection-readout]");
+    expect(readout).not.toBeNull();
+    const text = readout!.textContent ?? "";
+    expect(text).toContain("3 / 8");
+    expect(text).toContain("C4");
+    expect(text).toContain("1.25s");
+    expect(text).toContain("0.50s");
+});
+
+test("无选区时读数槽只说总数与网格", async () => {
+    await mount(makeModel({ selectedCount: 0 }));
+    const readout = host.querySelector("[data-hs-midi-selection-readout]");
+    expect(readout).not.toBeNull();
+    expect(readout!.textContent ?? "").toContain("8");
+    expect(readout!.textContent ?? "").toContain("1/16");
+});
+
+test("读数槽是最先让位的槽位（tier 1），状态片永不隐藏", async () => {
+    await mount(makeModel({ selectedCount: 0, canWrite: false }));
+    const readout = host.querySelector("[data-hs-midi-selection-readout]");
+    const slot = readout!.closest<HTMLElement>("[data-hide-at]");
+    expect(slot!.dataset.hideAt).toBe("1");
+    // 状态片没有槽位包装 ⇒ 任何档位下都在。
+    expect(host.textContent ?? "").toContain(enUS.midi_readonly_host);
 });
 
 test("试听关闭时按钮不再处于激活态", async () => {
