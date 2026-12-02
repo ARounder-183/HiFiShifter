@@ -2552,6 +2552,7 @@ export const zhTW = {
     midi_channel_new_note: "新音符：通道 {channel}",
     midi_preview_channels_active: "試聽通道：{channels}",
     midi_channel_all: "全部通道",
+    midi_channel_number: "通道 {channel}",
     midi_mute_notes: "靜音音符",
     midi_note_properties: "音符屬性...",
     midi_zoom_in: "放大",

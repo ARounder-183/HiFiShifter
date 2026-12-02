@@ -6,6 +6,11 @@
  * 两份的取值、顺序、`aria` 语义必然漂移，而"第 13 个通道是哪一位"这种错位在
  * 截图上根本看不出来（它只是把 13 拨成了 12）。
  *
+ * 【为什么不再整颗刷强调色】旧实现 `intent={on ? "primary" : "default"}`：16 颗按钮
+ * 全部点亮时是一片同样的强调色，通道身份（16 种色相）在这块唯一的"查表"界面里
+ * 完全消失。现在**激活 = 通道色描边 + 左侧 2px 通道色条**，填充保持透明 ——
+ * 颜色只表达"是哪个通道"，不表达"开没开"（后者由 `aria-pressed` 与描边承担）。
+ *
  * 【为什么通道表不在这里】见 `features/midiEditor/channels.ts`：纯模型也要用它，
  * 而它们不能被拖进组件树。菜单形态的构造器见 `midiChannelMenu.ts`。
  */
@@ -34,6 +39,8 @@ export interface MidiChannelMatrixProps {
      */
     readonly onPatch: (updater: (current: number) => number) => void;
     readonly t: (key: MessageKey) => string;
+    /** 模板文案（「通道 {channel}」这类需要插值的标签）。 */
+    readonly tVars: (key: MessageKey, vars: Record<string, string | number>) => string;
     /**
      * 当前主题（决定色块取哪一套身份色）。
      *
@@ -50,7 +57,7 @@ export interface MidiChannelMatrixProps {
  * 试听设置撑成两屏。4×4 也让"通道 1–4 / 5–8"这类分组一眼可数。
  */
 export function MidiChannelMatrix(props: MidiChannelMatrixProps) {
-    const { value, onPatch, t, theme } = props;
+    const { value, onPatch, t, tVars, theme } = props;
     return (
         <div
             role="group"
@@ -59,21 +66,37 @@ export function MidiChannelMatrix(props: MidiChannelMatrixProps) {
         >
             {MIDI_CHANNEL_INDICES.map((channel) => {
                 const on = (value & midiChannelBit(channel)) !== 0;
+                const paint = midiChannelPaint(channel, theme);
                 return (
                     <AppButton
                         key={channel}
                         size="sm"
-                        intent={on ? "primary" : "default"}
+                        intent="default"
                         aria-pressed={on}
+                        /* 数字本身可读，但读屏需要"通道"这个词（「13」是什么？）。 */
+                        aria-label={tVars("midi_channel_number", { channel: channel + 1 })}
+                        data-hs-midi-channel-button={channel}
+                        data-on={on ? "true" : undefined}
+                        className="relative overflow-hidden"
+                        /* 激活态只换描边颜色：填充保持透明，通道色相才是身份。 */
+                        style={on ? { borderColor: paint.chip } : undefined}
                         onClick={() => onPatch((current) => toggleChannelBit(current, channel))}
                     >
+                        {on ? (
+                            // 左侧 2px 通道色条：与时间轴片段上的通道条同一个记号。
+                            <span
+                                aria-hidden
+                                className="absolute left-0 top-0 h-full w-0.5"
+                                style={{ background: paint.chip }}
+                            />
+                        ) : null}
                         {/* 色块 = 通道身份的唯一图例。矩阵是用户"查表"的地方，
                             没有它就等于让用户去猜音符颜色。 */}
                         <span
                             aria-hidden
                             data-hs-midi-channel-chip={channel}
                             className="mr-1 inline-block size-1.5 shrink-0 rounded-[2px]"
-                            style={{ background: midiChannelPaint(channel, theme).chip }}
+                            style={{ background: paint.chip }}
                         />
                         {String(channel + 1)}
                     </AppButton>

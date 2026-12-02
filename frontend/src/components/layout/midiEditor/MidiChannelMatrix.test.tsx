@@ -23,6 +23,8 @@ import { midiChannelMenuItems } from "./midiChannelMenu";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const t = (key: keyof typeof enUS) => String(enUS[key]);
+const tVars = (key: keyof typeof enUS, vars: Record<string, string | number>) =>
+    String(enUS[key]).replace(/\{(\w+)\}/g, (_match, name: string) => String(vars[name] ?? ""));
 
 test("菜单形态：逐位切换只翻转那一位", () => {
     let mask = 0b0000_0000_0000_0101; // 通道 1 与 3
@@ -32,6 +34,7 @@ test("菜单形态：逐位切换只翻转那一位", () => {
             mask = updater(mask);
         },
         t,
+        tVars,
         theme: "dark",
     });
 
@@ -60,6 +63,7 @@ test("菜单形态：逐位切换只翻转那一位", () => {
         value: 0b10,
         onPatch: () => undefined,
         t,
+        tVars,
         theme: "dark",
     });
     expect(rechecked.find((item) => item.key === "ch-1")!.checked).toBe(true);
@@ -88,6 +92,7 @@ function Matrix({ initial }: { initial: number }) {
             value={mask}
             onPatch={(updater) => setMask((current) => updater(current))}
             t={t}
+            tVars={tVars}
             theme="dark"
         />
     );
@@ -110,6 +115,16 @@ test("对话框形态：4×4 共 16 枚，逐位切换不清空其它位", async
     );
     expect(buttons[0]!.getAttribute("aria-pressed")).toBe("true");
     expect(buttons[3]!.getAttribute("aria-pressed")).toBe("false");
+    /*
+     * 身份表达：每颗按钮都有"通道 N"的可读名（数字本身读不出含义），
+     * 且激活态**不是**整颗刷强调色 —— 填充保持透明，只有通道色描边与左侧色条。
+     */
+    expect(buttons[0]!.getAttribute("aria-label")).toBe("Channel 1");
+    expect(buttons[15]!.getAttribute("aria-label")).toBe("Channel 16");
+    expect(buttons[0]!.hasAttribute("data-on")).toBe(true);
+    expect(buttons[0]!.className).not.toContain("rt-variant-solid");
+    // 16 个色块都在（矩阵是唯一的"查表"界面）。
+    expect(host.querySelectorAll("[data-hs-midi-channel-chip]")).toHaveLength(16);
 
     await act(async () => buttons[3]!.click());
     expect(buttons[0]!.getAttribute("aria-pressed")).toBe("true");

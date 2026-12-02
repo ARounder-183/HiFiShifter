@@ -181,8 +181,8 @@ export function MidiEditorToolbar({
 
     const theme = model.isDark ? "dark" : "light";
     const channelItems = React.useMemo(
-        () => midiChannelMenuItems({ value: mask, onPatch: patchChannels, t, theme }),
-        [mask, patchChannels, t, theme],
+        () => midiChannelMenuItems({ value: mask, onPatch: patchChannels, t, tVars, theme }),
+        [mask, patchChannels, t, tVars, theme],
     );
 
     const laneLabel = midiLaneLabel(t, {

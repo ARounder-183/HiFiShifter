@@ -8,6 +8,7 @@
  */
 
 import type { AppMenuItemSpec } from "../../../ui/Menu";
+import { midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
 import type { MidiChannelMatrixProps } from "./MidiChannelMatrix";
 import {
     MIDI_CHANNEL_ALL,
@@ -23,7 +24,7 @@ import {
  * （或只放在菜单里）会让两条路径的能力不一致。
  */
 export function midiChannelMenuItems(props: MidiChannelMatrixProps): AppMenuItemSpec[] {
-    const { value, onPatch, t } = props;
+    const { value, onPatch, t, theme } = props;
     return [
         {
             key: "all",
@@ -37,6 +38,24 @@ export function midiChannelMenuItems(props: MidiChannelMatrixProps): AppMenuItem
         },
         ...MIDI_CHANNEL_INDICES.map((channel) => ({
             key: "ch-" + String(channel),
+            /*
+             * 【菜单项必须有色块】它是用户唯一能"查表"的地方：只写数字 13，用户
+             * 看不出 13 对应卷帘里哪一种颜色。色块与音符填充取自同一份身份板
+             * （`midiChannelPaint`），因此两处永远是同一个颜色。
+             */
+            icon: (
+                <span
+                    aria-hidden
+                    data-hs-midi-channel-chip={channel}
+                    style={{
+                        display: "inline-block",
+                        width: 8,
+                        height: 8,
+                        borderRadius: 2,
+                        background: midiChannelPaint(channel, theme).chip,
+                    }}
+                />
+            ),
             label: String(channel + 1),
             checked: (value & midiChannelBit(channel)) !== 0,
             // 勾选是"连点多个通道"的动作：关掉菜单就等于每点一次都要重开一次。

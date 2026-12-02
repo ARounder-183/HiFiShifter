@@ -2652,6 +2652,7 @@ export const jaJP = {
     midi_channel_new_note: "新規ノート: Ch {channel}",
     midi_preview_channels_active: "試聴チャンネル: {channels}",
     midi_channel_all: "すべてのチャンネル",
+    midi_channel_number: "チャンネル {channel}",
     midi_mute_notes: "ノートをミュート",
     midi_note_properties: "ノートのプロパティ...",
     midi_zoom_in: "拡大",

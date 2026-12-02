@@ -39,6 +39,7 @@ export function MidiPreviewSettingsDialog({
     applyPreview,
     onClose,
     t,
+    tVars,
 }: MidiPreviewSettingsDialogProps) {
     /*
      * 【读草稿，不读快照】上一次 patch 可能还在 IPC 里：此时打开对话框若读
@@ -143,6 +144,7 @@ export function MidiPreviewSettingsDialog({
                             }))
                         }
                         t={t}
+                        tVars={tVars}
                         theme={isDark ? "dark" : "light"}
                     />
                 </AppField>
