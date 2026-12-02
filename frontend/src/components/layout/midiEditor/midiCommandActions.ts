@@ -136,7 +136,8 @@ export interface MidiCommandContext {
     readonly timelineSnap: { readonly showMidiNotesInParamEditor: boolean };
     /** 音乐网格（I18）：吸附与步长的唯一来源。 */
     readonly grid: MidiMusicalGrid;
-    readonly noteLengthSec: number;
+    /** 新音符默认长度的时值网格（按落点所在段换算，见 `planDrawNote`）。 */
+    readonly noteLengthGrid: MidiMusicalGrid;
     /** 片段工程长度（显示 / 收口）。 */
     readonly lengthSec: number;
     /** 片段源域窗口（边界 / 越界 / fit 的唯一来源）。 */
@@ -615,10 +616,25 @@ export async function openHostEditor(ctx: MidiCommandContext) {
     if (result && result.ok === false) reportFailure(result.error ?? "");
 }
 
+/**
+ * 缩放至片段：适配**源窗口**（I15）。
+ *
+ * 【为什么不是 `(0, lengthSec)`】`lengthSec` 是工程域长度。在 rate = 2、
+ * sourceStart > 0、裁剪或 Loop 的片段上，编辑器真正画的是源域 `[start, end)`：
+ * 从 0 开始适配会让内容整体跑到视口右侧，用户点「适配」之后看到的是片段之前的一片空白。
+ */
 export function zoomToFit(ctx: MidiCommandContext) {
-    const { baseNotes, lengthSec, viewportRef } = ctx;
-    viewportRef.current.zoomToRange(0, lengthSec);
-    const pitches = baseNotes().map((note) => note.note);
+    const { baseNotes, itemWindow, viewportRef } = ctx;
+    const notes = baseNotes();
+    const contentEnd = notes.reduce(
+        (max, note) => Math.max(max, note.endSec),
+        itemWindow.sourceStartSec,
+    );
+    viewportRef.current.zoomToRange(
+        itemWindow.sourceStartSec,
+        Math.max(itemWindow.sourceEndSec, contentEnd),
+    );
+    const pitches = notes.map((note) => note.note);
     if (pitches.length > 0) {
         viewportRef.current.zoomToPitchRange(Math.min(...pitches), Math.max(...pitches));
     }
@@ -717,7 +733,7 @@ export function createNoteAt(
     endSec?: number,
     /** 按下时冻结的吸附判定；缺省时按当前设置现取（菜单 / 双击路径）。 */ latch?: MidiSnapLatch,
 ) {
-    const { grid, itemWindow, midiSettings, noteLengthSec, snapEnabled } = ctx;
+    const { grid, itemWindow, midiSettings, noteLengthGrid, snapEnabled } = ctx;
     const anchorLatch = latch ?? latchSnap({ grid, snapEnabled, noSnapModifier: false });
     return planDrawNote({
         anchorSec: sec,
@@ -726,7 +742,7 @@ export function createNoteAt(
         endLatch: anchorLatch,
         pitch,
         grid,
-        lengthSec: noteLengthSec,
+        lengthGrid: noteLengthGrid,
         velocity: midiSettings.defaultVelocity,
         channel: midiSettings.defaultChannel,
         snapPitch: ctx.snapPitch,

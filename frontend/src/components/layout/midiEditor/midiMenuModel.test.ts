@@ -49,6 +49,7 @@ function input(overrides: Partial<MidiMenuInput> = {}): MidiMenuInput {
             channel: 0,
             muted: false,
         },
+        common: { channel: 0, muted: false },
         pointer: { sec: 1, pitch: 60 },
         playheadInClip: true,
         canWrite: true,
@@ -64,6 +65,7 @@ function input(overrides: Partial<MidiMenuInput> = {}): MidiMenuInput {
         view: { ghostNotes: false, showMidiLayer: true },
         midiSnapEnabled: true,
         midiGrid: "1/16",
+        itemResizable: true,
         role: "midi_take",
         clipboardCount: 2,
         noteCount: 4,
@@ -389,6 +391,17 @@ describe("菜单形状（G-MENU-SHAPE）", () => {
         }
     });
 
+    it("G-MENU-LIMITS：上限是设计常量，不是「刚好等于当前项数」", () => {
+        expect(MIDI_MENU_TOP_LIMIT).toEqual({ note: 10, empty: 7, menuBar: 12 });
+        for (const surface of TREE_SURFACES) {
+            const nodes = midiMenuTree(
+                surface,
+                input({ surface: surface === "menuBar" ? "note" : surface }),
+            );
+            expect(nodes.length, surface).toBeLessThanOrEqual(MIDI_MENU_TOP_LIMIT[surface]);
+        }
+    });
+
     it("渲染出的菜单同样满足上限（拍平后顶层就是顶层）", () => {
         const note = buildNoteMenu(input());
         expect(note.length).toBeLessThanOrEqual(MIDI_MENU_TOP_LIMIT.note);
@@ -400,6 +413,105 @@ describe("菜单形状（G-MENU-SHAPE）", () => {
             if (entry.key === "setChannel") expect(entry.items).toHaveLength(16);
             else expect(entry.items.length).toBeGreaterThanOrEqual(2);
         }
+    });
+});
+
+/*
+ * ★ 2026-12-08：勾选态读"整批共同值"（F-21 / G-COMMON-CHECK）。
+ *
+ * 勾选态问的是"这一批是不是都在通道 3"，不是"唯一那一枚是不是通道 3"。
+ * 旧实现只有 single，于是选中 3 枚同通道音符时通道子菜单一个勾都没有。
+ */
+describe("多选同值的勾选（G-COMMON-CHECK）", () => {
+    it("两枚同通道音符：通道子菜单勾住该通道", () => {
+        const menu = buildNoteMenu(
+            input({
+                selectionCount: 2,
+                single: null,
+                common: { channel: 3, muted: false },
+            }),
+        );
+        expect(
+            find(menu, "setChannel")!
+                .items!.filter((item) => item.checked === true)
+                .map((item) => item.key),
+        ).toEqual(["channel-3"]);
+    });
+
+    it("混合通道：一个都不勾（common 的 channel 为 null）", () => {
+        const menu = buildNoteMenu(
+            input({
+                selectionCount: 2,
+                single: null,
+                selectionMixed: { pitch: false, channel: true, velocity: false, muted: false },
+                common: { channel: null, muted: false },
+            }),
+        );
+        expect(find(menu, "setChannel")!.items!.every((item) => item.checked !== true)).toBe(true);
+    });
+
+    it("倒放 / Loop 片段：收口到内容被禁用（与末端手柄同一判据）", () => {
+        const menu = buildNoteMenu(input({ itemResizable: false }));
+        expect(find(menu, "fitLength")!.disabled).toBe(true);
+        expect(find(buildNoteMenu(input()), "fitLength")!.disabled).toBe(false);
+    });
+
+    it("整批静音时 Mute 带勾，部分静音时不带", () => {
+        const allMuted = buildNoteMenu(
+            input({ selectionCount: 2, single: null, common: { channel: 0, muted: true } }),
+        );
+        expect(find(allMuted, "mute")!.checked).toBe(true);
+        const someMuted = buildNoteMenu(
+            input({
+                selectionCount: 2,
+                single: null,
+                selectionMixed: { pitch: false, channel: false, velocity: false, muted: true },
+                common: { channel: 0, muted: null },
+            }),
+        );
+        expect(find(someMuted, "mute")!.checked).toBe(false);
+    });
+});
+
+/*
+ * ★ 2026-12-08：只读 take 上角色项整体消失（F-22 / G-READONLY-ROLE）。
+ */
+describe("只读 take 的角色项（G-READONLY-ROLE）", () => {
+    const READONLY_CAPS = {
+        canWrite: false,
+        canCopyMidi: true,
+        canExportMidi: true,
+        canOpenHostEditor: false,
+        canChangeRole: false,
+        canShowInfo: true,
+        canExtractPitchReference: false,
+    };
+
+    it("音符菜单没有音高参考子菜单（角色 / 提取 / 设置都写）", () => {
+        const menu = buildNoteMenu(input({ canWrite: false, caps: READONLY_CAPS }));
+        expect(find(menu, "pitchReference")).toBeUndefined();
+        expect(find(menu, "roleMidiTake")).toBeUndefined();
+        expect(find(menu, "rolePitchReference")).toBeUndefined();
+        expect(find(menu, "extractFromSelection")).toBeUndefined();
+    });
+
+    it("空白菜单同样没有（角色是写入，不是视图）", () => {
+        const menu = buildEmptyMenu(
+            input({ surface: "empty", canWrite: false, caps: READONLY_CAPS }),
+        );
+        expect(find(menu, "pitchReference")).toBeUndefined();
+        expect(find(menu, "rolePitchReference")).toBeUndefined();
+        expect(find(menu, "pitchReferenceSettings")).toBeUndefined();
+    });
+
+    it("可写形态下这些项都在（否则上面两条断言是空的）", () => {
+        // 角色两条只住在空白菜单；提取两条只住在音符菜单 / 菜单栏。
+        const note = buildNoteMenu(input());
+        expect(find(note, "pitchReference")).toBeDefined();
+        expect(find(note, "extractFromSelection")).toBeDefined();
+        const empty = buildEmptyMenu(input({ surface: "empty" }));
+        expect(find(empty, "pitchReference")).toBeDefined();
+        expect(find(empty, "rolePitchReference")).toBeDefined();
     });
 });
 

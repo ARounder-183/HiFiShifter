@@ -195,7 +195,7 @@ export const MIDI_FACADE_FIELDS = {
         "itemWindow",
         "setItemLength",
         "lengthSec",
-        "scaleNotes",
+        "scalePitchClassesAt",
         "selectedNotes",
         "selection",
         "notes",

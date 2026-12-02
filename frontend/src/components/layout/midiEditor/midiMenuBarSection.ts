@@ -76,6 +76,12 @@ function menuBarState(ui: MidiEditorUiState, t: (key: MessageKey) => string): Mi
         playheadInClip: ui.playheadInClip,
         selectionMixed: { pitch: false, channel: false, velocity: false, muted: false },
         single: null,
+        // 菜单栏只知道汇总计数（见 MidiCommandState.noteCount 的说明）：没有选区
+        // 详情，因此"共同值"也拿不到。
+        common: null,
+        // 菜单栏命令派发给**当前活跃面板**，由面板自己的模型拒绝不能做的事；
+        // 这里不预判片段形状（否则会与面板的真实状态分叉）。
+        itemResizable: true,
         role: "midi_take",
         view: { ghostNotes: false, showMidiLayer: false },
         midiSnapEnabled: true,

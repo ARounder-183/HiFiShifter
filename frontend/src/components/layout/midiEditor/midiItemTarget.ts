@@ -115,6 +115,30 @@ export function midiDraftLengthSec(barSec: number): number {
 }
 
 /**
+ * 片段末端**为什么不能拖**（`null` = 能拖）。
+ *
+ * 三种"不能"原因不同，提示语也不同：
+ *
+ * - `host`：宿主 / 只读 take 不允许写；
+ * - `reversed`：倒放片段的工程末端对应的是源窗口**右缘**，拖它改的是"从哪里开始
+ *   往回播"，用户以为在加内容，实际在挪起点；
+ * - `looped`：Loop 片段的长度只是循环的裁剪窗，源窗口由存储的
+ *   `[sourceStart, sourceEnd]` 决定，拖末端不会带来更多内容。
+ *
+ * 【为什么禁用而不是"拖了也没用"】后两种情况下手柄会跟手、松手回弹，是"看起来
+ * 能用、实际不能用"的最坏形态（F-05）。宁可禁用并说明去哪里改。
+ */
+export type MidiItemEndResizeBlock = "host" | "reversed" | "looped";
+
+/** 片段末端能不能拖；不能时给出原因。 */
+export function resolveItemEndResizeBlock(target: MidiItemTarget): MidiItemEndResizeBlock | null {
+    if (!target.writable) return "host";
+    if (target.itemWindow.reversed) return "reversed";
+    if (target.itemWindow.loopEnabled) return "looped";
+    return null;
+}
+
+/**
  * 把任意长度夹进 `MIDI_ITEM_LENGTH` 并去掉浮点尾巴（1ms 取整）。
  *
  * 【为什么取整在这里】长度会写回宿主（`D_LENGTH`）。`0.30000000000000004`

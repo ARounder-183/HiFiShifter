@@ -142,6 +142,63 @@ describe("buildTempoMapFromTake", () => {
         expect(takeBeatsPerBar(take())).toBeNull();
     });
 
+    it("folds key signatures into the scale of each point (F-12)", () => {
+        const map = buildTempoMapFromTake(
+            take({
+                sourceBpm: 120,
+                keySignatures: [
+                    { timeSec: 0, sharpsFlats: 0 },
+                    { timeSec: 4, sharpsFlats: 2 },
+                ],
+            }),
+        );
+        // 调号是变化点：0 秒 C（0 个升号）、4 秒 D（2 个升号）。
+        expect(map?.points.map((point) => [point.positionSec, point.scale])).toEqual([
+            [0, { key: "C" }],
+            [4, { key: "D" }],
+        ]);
+    });
+
+    it("carries the last key signature forward across tempo-only points", () => {
+        const map = buildTempoMapFromTake(
+            take({
+                sourceBpm: 120,
+                tempoMap: [
+                    { timeSec: 0, bpm: 120 },
+                    { timeSec: 2, bpm: 90 },
+                ],
+                keySignatures: [{ timeSec: 1, sharpsFlats: -3 }],
+            }),
+        );
+        expect(map?.points.map((point) => [point.positionSec, point.scale])).toEqual([
+            [0, null],
+            [1, { key: "Eb" }],
+            [2, { key: "Eb" }],
+        ]);
+    });
+
+    it("ignores non-finite key signatures but keeps their neighbours", () => {
+        const map = buildTempoMapFromTake(
+            take({
+                sourceBpm: 120,
+                keySignatures: [
+                    { timeSec: Number.NaN, sharpsFlats: 4 },
+                    { timeSec: 3, sharpsFlats: Number.NaN },
+                    { timeSec: 5, sharpsFlats: 1 },
+                ],
+            }),
+        );
+        expect(map?.points.map((point) => point.positionSec)).toEqual([0, 5]);
+        expect(map?.points[1]?.scale).toEqual({ key: "G" });
+    });
+
+    it("returns null for a take with only key signatures (no source-domain time base)", () => {
+        // 没有速度信息就没有源域的音乐时间：调号无处安放，只能回落到工程网格。
+        expect(
+            buildTempoMapFromTake(take({ keySignatures: [{ timeSec: 0, sharpsFlats: 2 }] })),
+        ).toBeNull();
+    });
+
     it("sorts unsorted events and ignores non-finite positions", () => {
         const map = buildTempoMapFromTake(
             take({

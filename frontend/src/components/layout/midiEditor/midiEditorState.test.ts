@@ -7,6 +7,8 @@
 import { describe, expect, it } from "vitest";
 
 import { testGrid } from "../../../test/midiGrid";
+import { createMidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
+import type { TempoMap } from "../../../utils/tempoMap";
 
 import type { MidiNote } from "../../../features/midiEditor/types";
 import { latchSnap } from "./midiSnapLatch";
@@ -328,6 +330,41 @@ describe("绘制", () => {
             channel: 0,
         });
         expect(tiny.endSec - tiny.startSec).toBeCloseTo(minNoteLengthSec(0.25), 9);
+    });
+
+    it("默认长度按**落点所在段**换算：Tempo Map 之后 1/4 是 1s（F-04）", () => {
+        /*
+         * 默认长度是**音乐时值**（1/4），不是秒。旧实现在 0 秒换算一次，于是
+         * 4 秒处从 120 BPM 变 60 BPM 之后，画出来的 1/4 音符仍是 0.5s。
+         */
+        const map: TempoMap = {
+            points: [
+                { id: "a", positionSec: 0, bpm: 120, timeSignature: null, scale: null },
+                { id: "b", positionSec: 4, bpm: 60, timeSignature: null, scale: null },
+            ],
+        };
+        const lengthGrid = createMidiMusicalGrid({
+            bpm: 120,
+            beatsPerBar: 4,
+            grid: "1/4",
+            tempoMap: map,
+            swingPercent: 0,
+        });
+        const draw = (anchorSec: number) =>
+            planDrawNote({
+                anchorSec,
+                anchorLatch: latch(true, 0.5),
+                pitch: 60,
+                grid: testGrid(0.5),
+                lengthGrid,
+                velocity: 100,
+                channel: 0,
+            });
+        const early = draw(0);
+        expect(early.endSec - early.startSec).toBeCloseTo(0.5, 6);
+        const late = draw(5);
+        expect(late.startSec).toBeCloseTo(5, 6);
+        expect(late.endSec - late.startSec).toBeCloseTo(1, 6);
     });
 
     it("默认长度不被网格吃掉：grid=1/4、length=1/16 就是 1/16（U9）", () => {

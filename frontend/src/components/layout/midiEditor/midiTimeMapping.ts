@@ -12,8 +12,9 @@
  * 本模块只做两件纯事：
  *
  * 1. `sourceToProject`：源域 → 工程域（`projectToSource` 的逆）；
- * 2. `buildTempoMapFromTake`：把 take 自带的速度/拍号事件折成一份 `TempoMap`，
- *    让卷帘的节拍网格与 MIDI 自己的小节对齐，而不是与工程的小节对齐。
+ * 2. `buildTempoMapFromTake`：把 take 自带的速度 / 拍号 / **调号**事件折成一份
+ *    `TempoMap`，让卷帘的节拍网格与 MIDI 自己的小节对齐，而不是与工程的小节对齐，
+ *    并让音阶高亮 / 吸附 / 量化到音阶能按**段**取音阶（调号是源域里唯一的调信息）。
  *
  * # 为什么网格必须用 take 自己的速度
  *
@@ -31,9 +32,10 @@ import {
     resolveMidiClipWindow,
     sourceToProject as windowSourceToProject,
 } from "../../../features/midiEditor/itemWindow";
-import type { TempoMap, TempoPoint } from "../../../utils/tempoMap";
+import type { TempoMap, TempoMapScaleData, TempoPoint } from "../../../utils/tempoMap";
+import { scaleKeyForSignature } from "../../../utils/musicalScales";
 
-/** take 自带的速度/拍号信息（结构上兼容 MidiTakeData，测试可直接构造）。 */
+/** take 自带的速度/拍号/调号信息（结构上兼容 MidiTakeData，测试可直接构造）。 */
 export interface MidiTakeTempoSource {
     readonly sourceBpm: number;
     readonly tempoMap: readonly { readonly timeSec: number; readonly bpm: number }[];
@@ -41,6 +43,20 @@ export interface MidiTakeTempoSource {
         readonly timeSec: number;
         readonly numerator: number;
         readonly denominator: number;
+    }[];
+    /**
+     * 调号事件（源域秒）。
+     *
+     * 【为什么速度映射要读调号】音阶高亮、音高吸附与"量化到音阶"都从
+     * `TempoMap.points[].scale` 取分段音阶；而 SMF 里唯一携带"这一段是什么调"的
+     * 信息就是调号。不折进来，带转调的 MIDI 永远用 0 秒那一段的音阶（F-12）。
+     *
+     * `minor` 不参与换算：`ScaleLike` 的键名代表音级集合，关系大小调同集合
+     * （见 `scaleKeyForSignature`）。
+     */
+    readonly keySignatures?: readonly {
+        readonly timeSec: number;
+        readonly sharpsFlats: number;
     }[];
 }
 
@@ -70,13 +86,18 @@ export function sourceToProject(clip: ClipInfo, sourceSec: number): number | nul
 }
 
 /**
- * 把 take 自带的速度与拍号折成一份 TempoMap。
+ * 把 take 自带的速度 / 拍号 / 调号折成一份 TempoMap。
  *
  * 规则：
  *
- * - 变化点 = {0} ∪ 速度事件位置 ∪ 拍号事件位置（升序去重，第一个点恒在 0）；
+ * - 变化点 = {0} ∪ 速度事件位置 ∪ 拍号事件位置 ∪ 调号事件位置（升序去重，第一个点恒在 0）；
  * - 每个点的 BPM = 它之前（含）最近一次速度事件；都没有时用 sourceBpm；
- * - 每个点的拍号 = 它之前（含）最近一次拍号事件；都没有时为 null（沿用工程拍号）。
+ * - 每个点的拍号 = 它之前（含）最近一次拍号事件；都没有时为 null（沿用工程拍号）；
+ * - 每个点的音阶 = 它之前（含）最近一次调号事件；没有调号时为 null（沿用工程音阶）。
+ *
+ * 【为什么调号只影响音阶、不影响变化点密度】调号不带时间之外的语义，但它是
+ * 音阶的**唯一**来源。把它折进变化点之后，`buildScaleSegments` 无需任何改动
+ * 就能在源域里按段切分音阶 —— 这正是"音阶固定在 0 秒"那条缺陷的正解。
  *
  * 【为什么返回 null 而不是空表】TempoMap 的语义是"工程的速度曲线"，空表会让
  * buildTimelineTicks 走"没有速度信息"的退化分支。take 既没有速度事件也没有
@@ -108,9 +129,25 @@ export function buildTempoMapFromTake(data: MidiTakeTempoSource): TempoMap | nul
         }))
         .sort((a, b) => a.timeSec - b.timeSec);
 
+    /*
+     * 调号 → 音阶覆盖。
+     *
+     * 只认 `sharpsFlats`：`ScaleLike` 的键名是音级集合，关系大小调同集合
+     * （见 `scaleKeyForSignature`）。非法数值在这里就被过滤掉，不让它变成
+     * 一个 NaN 位置的变化点 —— 那会让 pointIndexAtSec 的二分查找错位。
+     */
+    const scales = (data.keySignatures ?? [])
+        .filter((event) => Number.isFinite(event.timeSec) && Number.isFinite(event.sharpsFlats))
+        .map((event) => ({
+            timeSec: Math.max(0, event.timeSec),
+            scale: { key: scaleKeyForSignature(event.sharpsFlats) } as TempoMapScaleData,
+        }))
+        .sort((a, b) => a.timeSec - b.timeSec);
+
     const positions: number[] = [0];
     for (const event of tempos) positions.push(event.timeSec);
     for (const event of signatures) positions.push(event.timeSec);
+    for (const event of scales) positions.push(event.timeSec);
     positions.sort((a, b) => a - b);
     const unique: number[] = [];
     for (const position of positions) {
@@ -136,13 +173,22 @@ export function buildTempoMapFromTake(data: MidiTakeTempoSource): TempoMap | nul
         return found;
     };
 
+    const scaleAt = (position: number): TempoMapScaleData | null => {
+        let found: TempoMapScaleData | null = null;
+        for (const event of scales) {
+            if (event.timeSec > position + TIME_EPSILON_SEC) break;
+            found = event.scale;
+        }
+        return found;
+    };
+
     const points: TempoPoint[] = unique.map((position, index) => ({
         // id 必须稳定：它参与 TempoMap 的相等判定，随机 id 会让 memo 每次失效。
         id: "take-tempo-" + String(index),
         positionSec: position,
         bpm: bpmAt(position),
         timeSignature: signatureAt(position),
-        scale: null,
+        scale: scaleAt(position),
     }));
     return { points };
 }

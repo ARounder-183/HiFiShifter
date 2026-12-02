@@ -163,7 +163,6 @@ function makeData(readSelected: () => ReadonlySet<number>) {
         consumeWindow: null,
         readMarquee: () => null,
         readSnapGuide: () => null,
-        scaleNotes: [],
         channelPaint: (channel: number) => midiChannelPaint(channel, "dark"),
         showChannelBadge: false,
         readItemWindow: () => resolveMidiDraftWindow(4),

@@ -290,8 +290,16 @@ export function planDrawNote(args: {
     readonly pitch: number;
     /** 音乐网格（I18）：起点 / 终点吸附与默认长度的**唯一**来源。 */
     readonly grid: MidiMusicalGrid;
-    /** 新音符默认长度（秒）。`undefined` / 非法值 = 一个网格步长。 */
+    /** 显式长度（秒）。给定时优先于 `lengthGrid`。 */
     readonly lengthSec?: number;
+    /**
+     * 默认长度的**时值网格**（`midiSettings.noteLength`）。
+     *
+     * 【为什么在这里换算】只有这个函数知道**吸附之后**的起点。默认长度是音乐时值，
+     * 换算成秒必须用起点所在那一段的速度 —— 在 0 秒换算一次会让 Tempo Map 之后
+     * 画出来的音符长度全错（F-04）。缺省 = 用编辑网格的一步。
+     */
+    readonly lengthGrid?: MidiMusicalGrid;
     readonly velocity: number;
     readonly channel: number;
     /** 音阶吸附（可选）：把音高吸到音阶音（±1 半音内才修正）。 */
@@ -312,12 +320,11 @@ export function planDrawNote(args: {
      * noteLength=1/16 时它被吸回 start，再被最小长度兜底 ⇒ 画出来永远是**一格**，
      * 设置里的"默认长度"形同虚设。
      */
-    const stepSec = args.grid.stepSecAt(startSec);
     const stepMin = args.grid.minStepSecAt(startSec);
     const length =
         Number.isFinite(args.lengthSec) && (args.lengthSec as number) > 0
             ? (args.lengthSec as number)
-            : stepSec;
+            : (args.lengthGrid ?? args.grid).stepSecAt(startSec);
     let endSec =
         args.endSec == null
             ? startSec + Math.max(minNoteLengthSec(stepMin), length)

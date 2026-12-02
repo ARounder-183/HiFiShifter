@@ -41,6 +41,7 @@ import { MidiNoteInspectorRail } from "./MidiNoteInspectorRail";
 import { MidiItemBoundary } from "./MidiItemBoundary";
 import { MidiItemEndBand } from "./MidiItemEndBand";
 import { withWindowLength } from "../../../features/midiEditor/itemWindow";
+import { resolveItemEndResizeBlock } from "./midiItemTarget";
 import { midiScrollbarGeometry } from "./midiScrollbar";
 import { maxScrollLeftPx, maxScrollTopPx } from "./midiViewport";
 import {
@@ -83,6 +84,7 @@ export function MidiEditorArea({
         consumeWindow,
         readPlayheadSourceSec,
         readDisplayNotes,
+        scalePitchClassesAt,
         readSelectionPreview,
         onCanvasPointerDown,
         onCanvasPointerMove,
@@ -156,6 +158,28 @@ export function MidiEditorArea({
         [laneSpecs, maxStackPx],
     );
 
+    /*
+     * 琴键列的音阶带取**视口中心**那一秒的音阶。
+     *
+     * 【为什么不是 0 秒】音阶按秒分段（调号 / Tempo Map 音阶覆盖）；0 秒那一段
+     * 只对片段开头成立 —— 用户滚到 8 秒时看到的是另一套调，琴键列却还停在
+     * 第一段（F-12）。
+     *
+     * 【为什么不是播放头】琴键列是 128 行的一张静态画布，重绘一次要重画全部键与
+     * 音名；跟着播放头走等于给面板加一条逐帧重绘通路（见 MidiEditorKeys 的
+     * "重绘由它自己依赖的那几个值决定"）。视口中心只随滚动锚点（256px 量化）
+     * 变化，重绘次数与"用户真的换了视野"同频。
+     */
+    const viewportCenterSec = React.useMemo(() => {
+        const width = Math.max(1, viewportApi.canvasWidthPx);
+        const pxPerSec = Math.max(1e-9, viewportApi.pxPerSec);
+        return (viewportApi.viewport.scrollLeftPx + width / 2) / pxPerSec;
+    }, [viewportApi.canvasWidthPx, viewportApi.pxPerSec, viewportApi.viewport.scrollLeftPx]);
+    const keysScaleNotes = React.useMemo(
+        () => scalePitchClassesAt(viewportCenterSec),
+        [scalePitchClassesAt, viewportCenterSec],
+    );
+
     const gridLayerRef = React.useRef<HTMLDivElement | null>(null);
     const rulerLineRef = React.useRef<HTMLDivElement | null>(null);
     const rulerHeadRef = React.useRef<HTMLDivElement | null>(null);
@@ -203,6 +227,22 @@ export function MidiEditorArea({
         () => roll.itemTarget.kind === "draft",
         [roll.itemTarget],
     );
+    /*
+     * 末端手柄的可用性与**原因**。
+     *
+     * 【为什么原因在这里算】"能不能拖"和"为什么不能拖"必须同源：把它们分给两个
+     * 判断（一个看 writable、一个看 reversed），迟早出现"能拖但提示说不能"。
+     */
+    const itemEndBlock = React.useMemo(
+        () => resolveItemEndResizeBlock(roll.itemTarget),
+        [roll.itemTarget],
+    );
+    const itemEndDisabledTooltip =
+        itemEndBlock === "reversed"
+            ? t("midi_item_end_reversed")
+            : itemEndBlock === "looped"
+              ? t("midi_item_end_looped")
+              : t("midi_item_end_disabled");
 
     /*
      * 选区数量的 dev 出口：验收脚本要在不读 React 内部状态的情况下确认
@@ -350,7 +390,6 @@ export function MidiEditorArea({
             showChannelBadge: midiSettings.showChannelBadge,
             readItemWindow,
             readHoverIndex: roll.readHoverIndex,
-            scaleNotes: roll.scaleNotes,
             scaleSegments: roll.scaleSegments,
         }),
         [
@@ -367,7 +406,6 @@ export function MidiEditorArea({
             readSelectionPreview,
             roll.readHoverIndex,
             roll.readSelected,
-            roll.scaleNotes,
             roll.scaleSegments,
             snapGuideRef,
             roll.preview?.channels,
@@ -477,7 +515,7 @@ export function MidiEditorArea({
                         readout={readout}
                         audition={roll.audition}
                         label={t("midi_keys_label")}
-                        scaleNotes={roll.scaleNotes}
+                        scaleNotes={keysScaleNotes}
                         t={t}
                     />
                 </div>
@@ -575,8 +613,8 @@ export function MidiEditorArea({
                         snapEnabled={roll.snapEnabled}
                         label={t("midi_item_end")}
                         tooltip={t("midi_item_end_tooltip")}
-                        disabledTooltip={t("midi_item_end_disabled")}
-                        canResize={roll.itemTarget.writable}
+                        disabledTooltip={itemEndDisabledTooltip}
+                        canResize={itemEndBlock === null}
                         isNoSnap={roll.isNoSnapEvent}
                         formatLength={roll.readoutDuration}
                     />

@@ -101,9 +101,13 @@ export interface MidiNotesCanvasData {
         readonly current: { readonly sec: number; readonly pitch: number };
     } | null;
     readonly readSnapGuide: () => MidiSnapGuide | null;
-    /** 当前音阶的音级（0 秒段；仅分段数据缺失时兜底）。 */
-    readonly scaleNotes: readonly number[];
-    /** 按 Tempo Map 分段的音阶行带。 */
+    /**
+     * 按 Tempo Map / 调号分段的音阶行带（**唯一**的音阶真值）。
+     *
+     * 【为什么没有"整宽一条"的兜底】分段表在"没有任何分段"时由派生层给出一段
+     * 覆盖整个窗口的工程音阶（见 `useMidiEditorDerived`）；再留一条 `scaleNotes`
+     * 整宽路径，就等于允许画布画出一份与吸附 / 量化不同的音阶（F-12）。
+     */
     readonly scaleSegments: readonly {
         readonly startSec: number;
         readonly endSec: number;
@@ -192,22 +196,11 @@ export function MidiEditorNotesCanvas({
             /*
              * ── 1b. 音阶行高亮 ───────────────────────────────────────
              *
-             * 与参数编辑器**同一个**音级集合（`scaleNotes` 由模型从工程音阶解析）。
-             * 只画属于当前音阶的音高行，压在黑键带之上、音符之下 —— 它是背景信息，
-             * 不该盖住任何可交互对象。
+             * 与参数编辑器**同一个**音级集合，但按段裁剪 x 范围：一份带转调的 MIDI
+             * 在第 4 秒换了调，行带必须跟着换（F-12）。只画属于该段音阶的音高行，
+             * 压在黑键带之上、音符之下 —— 它是背景信息，不该盖住任何可交互对象。
              */
-            const scaleSegments =
-                d.scaleSegments.length > 0
-                    ? d.scaleSegments
-                    : d.scaleNotes.length > 0
-                      ? [
-                            {
-                                startSec: Number.NEGATIVE_INFINITY,
-                                endSec: Number.POSITIVE_INFINITY,
-                                pitchClasses: d.scaleNotes.map((value) => ((value % 12) + 12) % 12),
-                            },
-                        ]
-                      : [];
+            const scaleSegments = d.scaleSegments;
             if (scaleSegments.length > 0) {
                 ctx.fillStyle = colors.scaleRowBand;
                 for (const segment of scaleSegments) {
@@ -409,8 +402,9 @@ export function MidiEditorNotesCanvas({
                 const x1 = secToX(view, marquee.current.sec);
                 /*
                  * 框选锚点是**连续音高**（pitchAtY 的返回值），必须用 yOfPitch 投影。
-                 * rowTopAtPitch 只接受整数行（内部再 +1），把连续值传进去会让框整体
-                 * 上移最多一整行 —— 用户看到的就是"实际选择范围比框往下一个半音"。
+                 * rowTopAtPitch 只接受整数行（内部再 +1）：把连续值传进去，
+                 * `rowTopAtPitch(pitchAtY(y))` 恒等于 `y - rowHeight`，框会整体上移
+                 * **整整一行** —— 用户看到的就是"实际选择范围比框往下一个半音"。
                  */
                 const y0 = yOfPitch(view, marquee.anchor.pitch);
                 const y1 = yOfPitch(view, marquee.current.pitch);

@@ -2702,6 +2702,8 @@ export const koKR = {
     midi_pitch_reference_lowest: "최저음",
     midi_pitch_reference_channel: "채널 {channel}",
     midi_pitch_reference_fill_gaps: "노트 사이 빈 구간 채우기",
+    midi_pitch_reference_help_extract:
+        "일부만 참조로 만들려면 노트 메뉴의 피치 레퍼런스 ▸ 선택한 노트에서 만들기...를 사용하세요.",
     midi_pitch_reference_help:
         "음소거된 노트는 제외됩니다. 콘텐츠 설정이므로 미리듣기 채널 필터는 피치 곡선을 바꾸지 않습니다.",
     midi_pitch_reference_on: "켜짐",
@@ -2749,6 +2751,8 @@ export const koKR = {
     midi_item_end: "클립 끝",
     midi_item_end_tooltip: "드래그하여 클립 길이를 변경",
     midi_item_end_disabled: "호스트가 이 항목의 길이 변경을 허용하지 않습니다",
+    midi_item_end_reversed: "반전된 항목은 타임라인에서 길이를 조정하세요",
+    midi_item_end_looped: "루프 항목은 타임라인에서 길이를 조정하세요",
     midi_snap_modifier_hint: "{key}를 누르는 동안 스냅이 해제됩니다",
     midi_fit_length: "클립 길이를 내용에 맞추기",
     midi_scale_snap: "스케일에 스냅",

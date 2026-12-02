@@ -13,6 +13,7 @@ import {
     clampMidiItemLength,
     midiBarSec,
     midiDraftLengthSec,
+    resolveItemEndResizeBlock,
     resolveMidiItemTarget,
 } from "./midiItemTarget";
 
@@ -79,6 +80,38 @@ describe("resolveMidiItemTarget —— 四种绑定状态", () => {
     it("宿主不可写：草稿也不可写（不能假装能建片段）", () => {
         const target = resolve({ clip: null, isMidiClip: false, hostWritable: false });
         expect(target.writable).toBe(false);
+    });
+});
+
+describe("resolveItemEndResizeBlock —— 末端手柄为什么不能拖", () => {
+    it("普通片段能拖（null）", () => {
+        expect(resolveItemEndResizeBlock(resolve())).toBeNull();
+    });
+
+    it("只读 take / 宿主不可写：原因是 host", () => {
+        expect(resolveItemEndResizeBlock(resolve({ takeReadonly: true }))).toBe("host");
+        expect(resolveItemEndResizeBlock(resolve({ hostWritable: false }))).toBe("host");
+    });
+
+    it("倒放片段：原因是 reversed（工程末端对应的是源窗口右缘）", () => {
+        const target = resolve({ clip: { ...CLIP, reversed: true } });
+        expect(resolveItemEndResizeBlock(target)).toBe("reversed");
+    });
+
+    it("Loop 片段：原因是 looped（长度只是循环的裁剪窗）", () => {
+        const target = resolve({
+            clip: { ...CLIP, loopEnabled: true, sourceEndSec: 4 },
+        });
+        expect(resolveItemEndResizeBlock(target)).toBe("looped");
+    });
+
+    it("倒放 + Loop：先说倒放（它改的是起点，更容易误判）", () => {
+        const target = resolve({ clip: { ...CLIP, reversed: true, loopEnabled: true } });
+        expect(resolveItemEndResizeBlock(target)).toBe("reversed");
+    });
+
+    it("草稿始终能拖（长度还没有写进任何片段）", () => {
+        expect(resolveItemEndResizeBlock(resolve({ clip: null, isMidiClip: false }))).toBeNull();
     });
 });
 

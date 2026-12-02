@@ -77,7 +77,7 @@ async function waitForSnapshot(
 }
 
 export function useMidiDraftItem(args: MidiDraftItemArgs): MidiDraftItemApi {
-    const { bind, dispatch, draftLengthSec, nextName, readDraftStartSec, readSnapshot } = args;
+    const { bind, dispatch, nextName, readDraftStartSec, readSnapshot } = args;
 
     // 每次渲染都是最新的一份（`ensureItem` 因此可以拥有恒定身份）。
     const argsRef = React.useRef(args);
@@ -93,7 +93,13 @@ export function useMidiDraftItem(args: MidiDraftItemArgs): MidiDraftItemApi {
 
         const run = (async (): Promise<string | null> => {
             const startSec = Math.max(0, readDraftStartSec());
-            const lengthSec = Math.max(MIDI_ITEM_LENGTH.min, draftLengthSec);
+            /*
+             * 【必须读 ref，不能读闭包】`ensureItem` 的身份是稳定的（它在手势里被
+             * 记住），闭包里的 `draftLengthSec` 因此是**创建那一帧**的值。用户在
+             * 空编辑器里拖过末端之后才画第一枚音符时，闭包值仍是旧长度 ——
+             * 物化出来的片段长度与屏幕上那条虚线不一致（F-07 的最后一公里）。
+             */
+            const lengthSec = Math.max(MIDI_ITEM_LENGTH.min, argsRef.current.draftLengthSec);
             const name = nextName();
             try {
                 if (hostMode() === "plugin") {
@@ -140,7 +146,12 @@ export function useMidiDraftItem(args: MidiDraftItemArgs): MidiDraftItemApi {
         } finally {
             inFlightRef.current = null;
         }
-    }, [bind, dispatch, draftLengthSec, nextName, readDraftStartSec, readSnapshot]);
+        /*
+         * 【为什么依赖里没有 `draftLengthSec`】长度是从 `argsRef.current` 现读的
+         * （见上面那行），正是为了"拖过末端再落笔"时不拿到开面板那一刻的旧值；
+         * 把它写进依赖只会造出一个"看起来更完整、实际读的不是它"的假依赖。
+         */
+    }, [bind, dispatch, nextName, readDraftStartSec, readSnapshot]);
 
     return React.useMemo<MidiDraftItemApi>(() => ({ ensureItem }), [ensureItem]);
 }

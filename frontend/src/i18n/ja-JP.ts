@@ -2736,6 +2736,8 @@ export const jaJP = {
     midi_pitch_reference_lowest: "最低音",
     midi_pitch_reference_channel: "チャンネル {channel}",
     midi_pitch_reference_fill_gaps: "ノート間の隙間を埋める",
+    midi_pitch_reference_help_extract:
+        "一部だけをリファレンスにしたい場合は、音符メニューの「ピッチリファレンス ▸ 選択したノートから作成...」を使います。",
     midi_pitch_reference_help:
         "ミュートしたノートは対象外です。これは内容の設定で、試聴チャンネルの絞り込みがピッチ曲線を変えることはありません。",
     midi_pitch_reference_on: "オン",
@@ -2783,6 +2785,8 @@ export const jaJP = {
     midi_item_end: "クリップの終端",
     midi_item_end_tooltip: "ドラッグでクリップ長を変更",
     midi_item_end_disabled: "ホストがこのアイテムの長さ変更を許可していません",
+    midi_item_end_reversed: "逆再生アイテムはタイムラインで長さを調整してください",
+    midi_item_end_looped: "ループアイテムはタイムラインで長さを調整してください",
     midi_snap_modifier_hint: "{key} を押している間はスナップしません",
     midi_fit_length: "クリップ長を内容に合わせる",
     midi_scale_snap: "スケールにスナップ",

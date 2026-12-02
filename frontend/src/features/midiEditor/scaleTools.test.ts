@@ -12,6 +12,7 @@ import {
     nearestScalePitch,
     pitchQuantizeChanged,
     quantizePitchToScale,
+    scalePitchClassesAt,
     scaleSegmentAt,
     type MidiScaleSegment,
 } from "./scaleTools";
@@ -50,6 +51,23 @@ describe("scaleSegmentAt", () => {
 
     it("空分段返回 null", () => {
         expect(scaleSegmentAt([], 1)).toBeNull();
+    });
+});
+
+describe("scalePitchClassesAt", () => {
+    it("按秒取音级集合（琴键列 / 读数共用这一处）", () => {
+        expect(scalePitchClassesAt(SEGMENTS, 1)).toEqual(C_MAJOR);
+        expect(scalePitchClassesAt(SEGMENTS, 5)).toContain(10);
+    });
+
+    it("没有分段时是空集合，不是 0 秒那一段", () => {
+        // 【为什么重要】F-12 的形态就是"任何地方都退回 0 秒"。空集合 = 不高亮，
+        // 它不会替用户宣布一个可能是错的调。
+        expect(scalePitchClassesAt([], 5)).toEqual([]);
+    });
+
+    it("段内无音阶时也是空集合", () => {
+        expect(scalePitchClassesAt([{ startSec: 0, endSec: 4, pitchClasses: [] }], 1)).toEqual([]);
     });
 });
 

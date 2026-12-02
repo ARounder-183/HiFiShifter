@@ -159,10 +159,30 @@ export interface MidiCommandState {
         readonly channel: number;
         readonly muted: boolean;
     } | null;
+    /**
+     * 整份选区**共同**拥有的值；`null` = 混合或没有选中。
+     *
+     * 【为什么与 `single` 并存】两者回答不同的问题：`single` 是"唯一那一枚是什么"
+     * （检查器、属性对话框）；`common` 是"这一批是不是都在通道 3"（勾选态）。
+     * 只用 `single` 时，选中 3 枚同通道音符，通道子菜单一个勾都没有 ——
+     * 用户读到的是"选中的是混合通道"，而事实相反（F-21）。
+     */
+    readonly common: {
+        readonly channel: number | null;
+        readonly muted: boolean | null;
+    } | null;
     readonly role: "midi_take" | "pitch_reference";
     readonly view: { readonly ghostNotes: boolean; readonly showMidiLayer: boolean };
     readonly midiSnapEnabled: boolean;
     readonly midiGrid: GridSize;
+    /**
+     * 片段末端能不能改长度（倒放 / Loop / 只读时为 false）。
+     *
+     * 只有"收口到内容"读它：那是一条改 `clip.lengthSec` 的命令，而倒放片段的
+     * 工程末端对应源窗口右缘、Loop 片段的长度只是裁剪窗（与末端手柄同一判据，
+     * 见 `resolveItemEndResizeBlock`）。
+     */
+    readonly itemResizable: boolean;
     readonly t: (key: MessageKey) => string;
 }
 
@@ -509,6 +529,8 @@ export const MIDI_COMMANDS = {
         surfaces: ["noteMenu", "menuBar"],
         submenu: "transform",
         visible: writeOnly,
+        // 倒放 / Loop 片段没有"内容末端"可收（与末端手柄同一判据）。
+        disabled: (state) => !state.itemResizable,
         run: (ctx) => {
             void fitLengthToContent(ctx);
         },
@@ -597,7 +619,9 @@ export const MIDI_COMMANDS = {
         actionId: "midiEditor.toggleMute",
         surfaces: ["noteMenu", "menuBar"],
         disabled: (state) => state.selectionCount === 0 || !state.canWrite,
-        checked: (state) => !state.selectionMixed.muted && state.single?.muted === true,
+        // 勾选问的是"整批都静音了吗"，不是"唯一那一枚静音了吗"（F-21）；
+        // mixed 与 common 矛盾时以 mixed 为准（见 midiMenuModel 的通道勾选）。
+        checked: (state) => state.common?.muted === true && !state.selectionMixed.muted,
         run: (ctx) => {
             void toggleMuteSelected(ctx);
         },

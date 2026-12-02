@@ -137,7 +137,8 @@ export interface MidiGestureContext {
     readonly snapEnabled: boolean;
     /** 片段边界（**源域**秒，见 I15）：移动 / 拉伸 / 绘制的硬边界。 */
     readonly itemBounds: MidiItemBounds;
-    readonly noteLengthSec: number;
+    /** 新音符默认长度的时值网格（按落点所在段换算）。 */
+    readonly noteLengthGrid: MidiMusicalGrid;
     readonly minLengthSec: number;
     readonly midiSettings: MidiEditorSettings;
     readonly showNotice: (text: string) => void;
@@ -357,7 +358,7 @@ function drawMove(
         endLatch,
         pitch: Math.round(gesture.anchorPoint.pitch),
         grid: ctx.grid,
-        lengthSec: ctx.noteLengthSec,
+        lengthGrid: ctx.noteLengthGrid,
         velocity: ctx.midiSettings.defaultVelocity,
         channel: ctx.midiSettings.defaultChannel,
         snapPitch: ctx.snapPitchRef.current,

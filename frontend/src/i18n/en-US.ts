@@ -2729,6 +2729,8 @@ export const enUS = {
     midi_pitch_reference_lowest: "Lowest note",
     midi_pitch_reference_channel: "Channel {channel}",
     midi_pitch_reference_fill_gaps: "Fill gaps between notes",
+    midi_pitch_reference_help_extract:
+        "Need only part of this take? Use Pitch Reference ▸ Create from Selected Notes in the note menu.",
     midi_pitch_reference_help:
         "Muted notes are ignored. This is content: the preview channel filter never changes the resulting pitch curve.",
     midi_pitch_reference_on: "On",
@@ -2774,6 +2776,8 @@ export const enUS = {
     midi_item_end: "Item end",
     midi_item_end_tooltip: "Drag to change the item length",
     midi_item_end_disabled: "The host does not allow resizing this item",
+    midi_item_end_reversed: "Reversed items are resized on the timeline",
+    midi_item_end_looped: "Looped items are resized on the timeline",
     midi_snap_modifier_hint: "Hold {key} to disable snap temporarily",
     midi_fit_length: "Fit clip length to content",
     midi_scale_snap: "Snap to scale",

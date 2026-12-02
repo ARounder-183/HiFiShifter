@@ -614,6 +614,22 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(midiSource("midiLayerStack.ts")).toContain("export function popTopMidiLayer");
     });
 
+    it("★ 上下文菜单是层栈的一层，且随绑定一起关闭", () => {
+        /*
+         * 【为什么菜单必须进层栈】全局快捷键分发器在 window 捕获阶段就命中裸 Esc
+         * （`midiEditor.deselect`）并 `stopPropagation()`，菜单自己的 `document`
+         * 监听永远收不到 —— 用户看到的是"Esc 关不掉菜单，选区却被清空了"。
+         *
+         * 【为什么换绑定要关菜单】菜单是指针锚定的弹出表面，上面每条命令都指向
+         * "打开那一刻的那个片段"。绑定一换，旧菜单里的"删除 / 量化"就会作用到
+         * 另一份内容上。
+         */
+        expect(midiSource("MidiEditorMenu.tsx")).toContain("pushMidiLayer");
+        const menuHook = midiSource("useMidiEditorMenu.ts");
+        expect(menuHook).toContain("[bindingKey]");
+        expect(menuHook).toContain("setMenu(null)");
+    });
+
     it("★ 同一时刻至多一个对话框：一个联合 + 一个挂载点", () => {
         /*
          * 旧实现是 11 个布尔 + 11 个常挂的 `AppDialog`：头注写着"一次只开一个"，
@@ -1458,5 +1474,83 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(dialog).toContain("tf(text.title)");
         expect(dialog).toContain("tf(text.button)");
         expect(dialog).toContain("split:");
+    });
+
+    /*
+     * ★ 2026-12-08 的第一组：**一个时间域**（I15 / G-ONE-WINDOW）。
+     *
+     * 编辑器的 x 轴是 take 源域秒；`clip.lengthSec` 是工程域秒。两者只在
+     * rate = 1、sourceStart = 0、不裁剪、不 Loop 时恰好相等 —— 旧实现拿后者直接
+     * 与 `note.startSec` 比较，于是变速 / 裁剪 / 倒放 / Loop 的片段上边界线、
+     * 越界阴影、fitLength、zoomToFit 全部错位。
+     *
+     * 这条门禁钉的是"**只有一个翻译点**"：除 `midiItemTarget`（解析窗口）与
+     * `useMidiTransport`（定位播放头，本来就是工程域）之外，任何文件都不许直接读
+     * `clip.lengthSec`；边界必须从 `itemWindow` / `itemBoundsOf` 来。
+     */
+    it("G-ONE-WINDOW：工程长度只在两个时间域翻译点出现", () => {
+        // useMidiTransport 算的是"播放头跳到片段末尾"的工程位置，从不与音符比较。
+        const allowed = new Set(["midiItemTarget.ts", "useMidiTransport.ts"]);
+        const offenders: string[] = [];
+        for (const name of midiProductFiles()) {
+            if (allowed.has(name)) continue;
+            const code = stripSourceComments(midiSource(name));
+            if (/clip\.lengthSec/.test(code)) offenders.push(name);
+        }
+        expect(offenders, "clip.lengthSec 必须经 MidiItemWindow 投影（I15）").toEqual([]);
+
+        // 翻译点自己必须仍然读它，否则上面那条是空的。
+        expect(stripSourceComments(midiSource("midiItemTarget.ts"))).toContain("clip.lengthSec");
+        expect(stripSourceComments(midiSource("midiItemTarget.ts"))).toContain(
+            "resolveMidiItemWindow",
+        );
+
+        // 边界消费者只能收 MidiItemBounds / MidiItemWindow。
+        expect(stripSourceComments(midiSource("midiItemBounds.ts"))).toContain(
+            "export function itemBoundsOf",
+        );
+        expect(stripSourceComments(midiSource("midiEditorState.ts"))).toContain("itemStartSec");
+        expect(stripSourceComments(midiSource("MidiEditorNotesCanvas.tsx"))).toContain(
+            "itemBoundsOf(",
+        );
+        // 命令层收的是**已经算好的**边界（模型里过一次 itemBoundsOf）。
+        expect(stripSourceComments(midiSource("midiCommandActions.ts"))).toContain(
+            "ctx.itemBounds",
+        );
+        expect(stripSourceComments(midiSource("useMidiEditorModel.ts"))).toContain("itemBoundsOf(");
+        expect(stripSourceComments(midiSource("MidiItemBoundary.tsx"))).toContain("readItemWindow");
+    });
+
+    /*
+     * ★ 2026-12-08 的第二组：**一张音乐网格**（I18 / G-ONE-GRID）。
+     *
+     * 显示走 `buildTimelineTicks`（认 Tempo Map、认 Swing），编辑走
+     * `gridSecFor(editorBpm, grid)`（常量、直线）。Swing 一开，"看到的格子"与
+     * "吸到的格子"必然错开。现在吸附 / 绘制 / 量化 / 控制器点共用 `MidiMusicalGrid`；
+     * 片段末端另用 `MidiProjectGrid`，两者不得互换。
+     */
+    it("G-ONE-GRID：编辑网格只有一张，且没有裸 gridSec 乘法", () => {
+        for (const name of midiProductFiles()) {
+            const code = stripSourceComments(midiSource(name));
+            expect(code, name + " 又用回了常量网格").not.toContain("gridSecFor(");
+            expect(code, name + " 又出现了裸 gridSec 吸附").not.toMatch(
+                /snapSec\([^)]*,\s*gridSec\s*\)/,
+            );
+            expect(code, name + " 又用除法算格点").not.toMatch(
+                /Math\.round\([^)]*\/\s*gridSec\s*\)/,
+            );
+        }
+        // 三个入口收的是网格对象，不是秒数。
+        for (const name of ["midiSnapLatch.ts", "midiEditorState.ts", "midiExpressionEdit.ts"]) {
+            expect(stripSourceComments(midiSource(name)), name).toContain("MidiMusicalGrid");
+        }
+        // 片段末端只认工程网格。
+        const band = stripSourceComments(midiSource("MidiItemEndBand.tsx"));
+        expect(band).toContain("MidiProjectGrid");
+        expect(band).not.toContain("gridSec");
+        // 两张网格都从同一个模块造。
+        const derived = stripSourceComments(midiSource("useMidiEditorDerived.ts"));
+        expect(derived).toContain("createMidiMusicalGrid");
+        expect(derived).toContain("createMidiProjectGrid");
     });
 });

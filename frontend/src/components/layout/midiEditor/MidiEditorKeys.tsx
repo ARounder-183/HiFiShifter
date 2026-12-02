@@ -99,7 +99,13 @@ export function MidiEditorKeys({
     audition: MidiAuditionController;
     /** 无障碍标签（含键盘操作说明）。 */
     label?: string;
-    /** 当前音阶的音级（0..11）；空数组 = 不高亮。 */
+    /**
+     * 要画的音级集合（0..11）；空数组 = 不高亮。
+     *
+     * 【取值口径】琴键列没有时间轴，只能表达"一处"的音阶。调用方给的是**视口
+     * 中心**那一秒生效的音级集合（见 `MidiEditorArea` 的 `keysScaleNotes`）：
+     * 它随视野变化，而不是随播放头逐帧变化 —— 后者会让这列 128 个键每帧重画。
+     */
     scaleNotes?: readonly number[];
     /** i18n 文案（右键菜单）。 */
     /**

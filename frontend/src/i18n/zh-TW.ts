@@ -2635,6 +2635,8 @@ export const zhTW = {
     midi_pitch_reference_lowest: "最低音",
     midi_pitch_reference_channel: "通道 {channel}",
     midi_pitch_reference_fill_gaps: "填補音符之間的空隙",
+    midi_pitch_reference_help_extract:
+        "只想把其中一部分變成參考？用音符右鍵選單的「音高參考 ▸ 從選取音符建立...」。",
     midi_pitch_reference_help:
         "靜音音符不參與。這是內容設定：試聽通道過濾永遠不會改變最終音高曲線。",
     midi_pitch_reference_on: "開",
@@ -2680,6 +2682,8 @@ export const zhTW = {
     midi_item_end: "片段末端",
     midi_item_end_tooltip: "拖動改變片段長度",
     midi_item_end_disabled: "宿主不允許修改這個片段的長度",
+    midi_item_end_reversed: "倒放片段請在時間軸調整長度",
+    midi_item_end_looped: "Loop 片段請在時間軸調整長度",
     midi_snap_modifier_hint: "按住 {key} 暫時關閉吸附",
     midi_fit_length: "將片段長度適配內容",
     midi_scale_snap: "吸附到音階",

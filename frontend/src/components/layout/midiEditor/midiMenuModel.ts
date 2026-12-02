@@ -352,7 +352,12 @@ function toSpecs(nodes: readonly MidiMenuNode[], input: MidiMenuInput): AppMenuI
                     key: "channel-" + String(value),
                     label: String(value + 1),
                     radio: true,
-                    checked: !input.selectionMixed.channel && input.single?.channel === value,
+                    /*
+                     * 勾选读 common（多选同一通道时也要有勾，F-21），并用 mixed 兜一层：
+                     * 两个事实互相矛盾时，"混合"必须赢 —— 显示一个勾比显示零个勾
+                     * 更容易让用户改错通道。
+                     */
+                    checked: input.common?.channel === value && !input.selectionMixed.channel,
                     disabled,
                     onSelect: () => input.onCommand(node.command, value),
                 })),

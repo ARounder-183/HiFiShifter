@@ -63,6 +63,20 @@ export function scaleSegmentAt(
 }
 
 /**
+ * 某一秒生效的音级集合（`scaleSegmentAt` 的空值归一）。
+ *
+ * 【为什么要有这一行】调用点若各写 `scaleSegmentAt(...)?.pitchClasses ?? []`，
+ * "没有音阶时怎么办"就变成了每个消费者的自由选择；琴键列曾因此退回一份
+ * 0 秒的音级集合（F-12）。空集合 = 不高亮，只有这一个答案。
+ */
+export function scalePitchClassesAt(
+    segments: readonly MidiScaleSegment[],
+    sec: number,
+): readonly number[] {
+    return scaleSegmentAt(segments, sec)?.pitchClasses ?? [];
+}
+
+/**
  * 一个音高到音级集合的最近落点与距离（半音）。
  *
  * 【为什么只写一次】量化（要不要动、动到哪里）与读数（差几个半音）必须同源；

@@ -142,6 +142,16 @@ export function MidiPitchReferenceDialog({
                 <div className="text-qt-xs leading-relaxed text-qt-text-muted">
                     {t("midi_pitch_reference_help")}
                 </div>
+                {/*
+                 * 指向"提取"的下一步。
+                 *
+                 * 【为什么是说明而不是按钮】这个对话框只改**本片段**的角色选项；
+                 * 提取要建新片段、还要选作用域与目标轨道。在这里放一个按钮等于把
+                 * 两个对话框串成流程，用户中途关掉就得到半个状态。指路即可。
+                 */}
+                <div className="text-qt-xs leading-relaxed text-qt-text-muted">
+                    {t("midi_pitch_reference_help_extract")}
+                </div>
             </AppForm>
         </AppDialog>
     );

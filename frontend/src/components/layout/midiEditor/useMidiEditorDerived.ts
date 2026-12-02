@@ -36,6 +36,7 @@ import {
     type MidiProjectGrid,
 } from "../../../features/midiEditor/musicalGrid";
 import { buildScaleSegments, effectiveScaleAtSec } from "../../../utils/tempoMap";
+import { scalePitchClassesAt as pitchClassesInSegments } from "../../../features/midiEditor/scaleTools";
 import type { MidiPendingEditLike } from "./midiEditorTransaction";
 import { minNoteLengthSec } from "./midiEditorState";
 import { MIDI_COMMAND_ACTION_IDS } from "./midiMenuModel";
@@ -105,16 +106,30 @@ export interface MidiEditorDerived {
     /** @deprecated 只给尚未迁移的视觉消费者兜底：0 秒处的网格步长。 */
     readonly gridSec: number;
     readonly minLengthSec: number;
-    readonly noteLengthSec: number;
+    /**
+     * 新音符默认长度的**音乐时值网格**（`midiSettings.noteLength`）。
+     *
+     * 【为什么是网格而不是秒】默认长度是一个音乐时值（1/16…）。把它在 0 秒换算
+     * 成秒，等于宣布"整条片段只有一个速度"：Tempo Map 在 4 秒从 120 变 60 之后，
+     * 同样一个 1/4 音符应当是 1s，而 0 秒算出来是 0.5s（F-04）。消费方拿到网格后
+     * 用**落点所在段**的 `stepSecAt(startSec)` 换算。
+     */
+    readonly noteLengthGrid: MidiMusicalGrid;
     readonly projectScale: ScaleLike | undefined;
-    /** 当前（0 秒 / 视口基准）音阶音级；画布请用 `scaleSegments`。 */
-    readonly scaleNotes: readonly number[];
-    /** 按 Tempo Map 分段的音阶行带。 */
+    /**
+     * 按 Tempo Map 分段的音阶行带（**唯一**的音阶真值）。
+     *
+     * 【为什么不再有"当前音阶"别名】音阶是按秒分段的东西；再导出一份"0 秒那一段"
+     * 的 `scaleNotes`，就等于给每个消费者一次选错的机会 —— 琴键列曾因此永远画
+     * 0 秒的调（F-12）。谁需要某一秒的音阶，就调 `scalePitchClassesAt(sec)`。
+     */
     readonly scaleSegments: readonly {
         readonly startSec: number;
         readonly endSec: number;
         readonly pitchClasses: readonly number[];
     }[];
+    /** 某一秒生效的音级集合（分段为空 / 该段无音阶时为空数组）。 */
+    readonly scalePitchClassesAt: (sec: number) => readonly number[];
     /** 音阶吸附：±1 半音内才修正（按 `sec` 所在段）。 */
     readonly snapPitchToScale: (pitch: number, sec?: number) => number;
     readonly colors: MidiEditorColors;
@@ -168,6 +183,9 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
             sourceBpm: snapshot?.data.sourceBpm ?? 0,
             tempoMap: snapshot?.data.tempoMap ?? [],
             timeSignatures: snapshot?.data.timeSignatures ?? [],
+            // 调号 → 源域音阶覆盖（见 buildTempoMapFromTake）：转调 MIDI 的行带 /
+            // 吸附 / 量化到音阶必须按段走，而不是永远用 0 秒那一段（F-12）。
+            keySignatures: snapshot?.data.keySignatures ?? [],
         }),
         [snapshot],
     );
@@ -247,9 +265,11 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
     const gridSec = React.useMemo(() => musicalGrid.stepSecAt(0), [musicalGrid]);
     const minLengthSec = React.useMemo(() => minNoteLengthSec(gridSec), [gridSec]);
     /**
-     * 新音符的默认长度（秒）。用同一张音乐网格的时值换算，而不是另写一份 BPM 算术。
+     * 新音符默认长度的时值网格（见 `noteLengthGrid` 的说明）。
+     *
+     * Swing 恒为 0：默认长度是"一个十六分音符"，不是一个"摇摆的十六分音符"。
      */
-    const noteLengthSec = React.useMemo(
+    const noteLengthGrid = React.useMemo(
         () =>
             createMidiMusicalGrid({
                 bpm: editorBpm,
@@ -257,7 +277,7 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
                 grid: midiSettings.noteLength,
                 tempoMap: editorTempoMap,
                 swingPercent: 0,
-            }).stepSecAt(0),
+            }),
         [editorBpm, editorBeatsPerBar, editorTempoMap, midiSettings.noteLength],
     );
 
@@ -269,12 +289,6 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
                 : project.baseScale,
         [project],
     );
-    /** 当前（0 秒）要画的音级集合；分段绘制见 `scaleSegments`。 */
-    const scaleNotes = React.useMemo<readonly number[]>(() => {
-        if (scaleHighlightMode !== "always") return [];
-        const scale = effectiveScaleAtSec(editorTempoMap, 0, projectScale);
-        return scale ? resolveScaleNotes(scale) : [];
-    }, [editorTempoMap, projectScale, scaleHighlightMode]);
     const scaleSegments = React.useMemo(() => {
         if (scaleHighlightMode !== "always") return [];
         const built = buildScaleSegments(
@@ -315,6 +329,16 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         projectScale,
         scaleHighlightMode,
     ]);
+    /**
+     * 某一秒生效的音级集合（琴键列 / 读数 / 任何"这一秒是什么调"的消费者）。
+     *
+     * 【为什么是函数而不是值】音阶按秒分段；把它压成一个值就等于宣布"只有 0 秒
+     * 那一段算数"，那正是 F-12。
+     */
+    const scalePitchClassesAt = React.useCallback(
+        (sec: number) => pitchClassesInSegments(scaleSegments, sec),
+        [scaleSegments],
+    );
     /** 音阶吸附：±1 半音内才修正（按目标起点所在段取音阶）。 */
     const snapPitchToScale = React.useCallback(
         (pitch: number, sec = 0): number => {
@@ -381,10 +405,10 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         projectGrid,
         gridSec,
         minLengthSec,
-        noteLengthSec,
+        noteLengthGrid,
         projectScale,
-        scaleNotes,
         scaleSegments,
+        scalePitchClassesAt,
         snapPitchToScale,
         colors,
         timeContext,
