@@ -47,13 +47,9 @@ export function midiChannelMenuItems(props: MidiChannelMatrixProps): AppMenuItem
                 <span
                     aria-hidden
                     data-hs-midi-channel-chip={channel}
-                    style={{
-                        display: "inline-block",
-                        width: 8,
-                        height: 8,
-                        borderRadius: 2,
-                        background: midiChannelPaint(channel, theme).chip,
-                    }}
+                    /* 圆角走类而不是数值：用户的圆角风格设置要能影响它。 */
+                    className="inline-block size-2 rounded-[2px]"
+                    style={{ background: midiChannelPaint(channel, theme).chip }}
                 />
             ),
             label: String(channel + 1),

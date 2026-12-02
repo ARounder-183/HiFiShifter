@@ -841,7 +841,9 @@ export const ACTION_META: Record<ActionId, ActionMeta> = {
     "modifier.transportSeek": {
         labelKey: "kb_modifier_transport_seek",
         group: "modEdit",
-        // 它不与任何音符手势冲突：只作用在"滚动容器的 Home/End"这一条按键上。
+        // 按住 + 按键（Home/End）：与其余修饰键动作同属"状态"，不是可执行命令，
+        // 因此不进移动端抽屉（那条门禁按 modifierOperationType 区分）。
+        modifierOperationType: "click",
     },
     "modifier.noteErase": {
         labelKey: "kb_modifier_note_erase",
