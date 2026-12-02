@@ -36,12 +36,18 @@ import { useAppSelector } from "../../../app/hooks";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { MidiEditorKeys } from "./MidiEditorKeys";
 import { MidiEditorNotesCanvas, type MidiNotesCanvasData } from "./MidiEditorNotesCanvas";
-import { MidiEditorLane, MidiLaneLabel } from "./MidiEditorLane";
+import { MidiLaneLabel } from "./MidiLaneLabel";
+import { MidiLaneStack } from "./MidiLaneStack";
 import { MidiNoteInspectorRail } from "./MidiNoteInspectorRail";
 import { MidiItemBoundary } from "./MidiItemBoundary";
 import { MidiItemEndHandle } from "./MidiItemEndHandle";
-import { MidiLaneGrip } from "./MidiLaneGrip";
-import { MIDI_LANE_HEIGHT } from "../../../features/midiEditor/settings";
+import {
+    MIDI_LANE_HEIGHT,
+    fitMidiLaneHeights,
+    midiLaneHeightBudget,
+    updateMidiLane,
+    type MidiLaneSpec,
+} from "../../../features/midiEditor/lanes";
 import { MidiPlayheadOverlay, type MidiPlayheadCanvasHandle } from "./MidiPlayheadOverlay";
 import { MidiPlayheadDriver } from "./MidiPlayheadDriver";
 import type { MidiLanesModel, MidiRollModel } from "./midiModelFacades";
@@ -95,43 +101,58 @@ export function MidiEditorArea({
 
     const showTempoRow = Boolean(tempoMap && tempoMap.points.length > 0 && tempoMapVisible);
     const rulerHeight = timeRulerHeightPx(showTempoRow);
-    // 【显隐与类型正交】`laneVisible` 是工具条按钮左键控制的开关，`lane` 是右键菜单
-    // 选的类型。两者都在设置片里（见 features/midiEditor/settings.ts）。
+    // 【显隐与内容正交】`laneVisible` 是工具条按钮左键控制的开关；行栈本身是
+    // `midiSettings.lanes`（0..4 条）。隐藏不丢配置。
     const laneVisible = lanes.laneVisible;
-    const laneHeightPx = lanes.laneHeightPx;
+    const laneSpecs = lanes.laneSpecs;
     const areaRef = React.useRef<HTMLDivElement | null>(null);
-    const leftLaneRef = React.useRef<HTMLDivElement | null>(null);
-    const rightLaneRef = React.useRef<HTMLDivElement | null>(null);
 
     /*
-     * 卷帘永远至少留 160px：拖到再高也不该把音符区压成一条缝。
-     * 面板高度是布局事实，只有 ResizeObserver 能可靠地告诉 React。
+     * 行栈的高度预算：面板高度减去 chrome，再减卷帘的最小高（见
+     * `midiLaneHeightBudget`）。卷帘永远至少留 160px —— 拖到再高也不该把音符区
+     * 压成一条缝。面板高度是布局事实，只有 ResizeObserver 能可靠地告诉 React。
      */
-    const [maxLaneHeight, setMaxLaneHeight] = React.useState<number>(MIDI_LANE_HEIGHT.max);
+    const [maxStackPx, setMaxStackPx] = React.useState<number>(MIDI_LANE_HEIGHT.max);
+    const chromePx = rulerHeight + PARAM_EDITOR_BOTTOM_BAR_PX;
     React.useEffect(() => {
         const element = areaRef.current;
         if (!element || typeof ResizeObserver !== "function") return;
-        const measure = () =>
-            setMaxLaneHeight(
-                Math.max(
-                    MIDI_LANE_HEIGHT.min,
-                    Math.min(
-                        MIDI_LANE_HEIGHT.max,
-                        element.clientHeight - MIDI_LANE_HEIGHT.minRollPx,
-                    ),
-                ),
-            );
+        const measure = () => setMaxStackPx(midiLaneHeightBudget(element.clientHeight, chromePx));
         measure();
         const observer = new ResizeObserver(measure);
         observer.observe(element);
         return () => observer.disconnect();
+    }, [chromePx]);
+
+    /**
+     * 拖动中：把预算内重新分配后的每一行高度**直接写进 DOM**。
+     *
+     * 【为什么两列都要写】左列是标签、右列是画布，两列各自是一棵子树；只写一边会
+     * 让第 N 行的刻度与柱子错开。行元素用 `data-hs-midi-lane-row` 标记（两列各一个）。
+     */
+    const writeLaneHeights = React.useCallback((next: readonly MidiLaneSpec[]) => {
+        const root = areaRef.current;
+        if (!root) return;
+        for (const lane of next) {
+            const rows = root.querySelectorAll<HTMLElement>(`[data-hs-midi-lane-row="${lane.id}"]`);
+            for (const row of rows) row.style.height = lane.heightPx + "px";
+        }
     }, []);
 
-    const writeLaneHeight = React.useCallback((px: number) => {
-        const value = Math.max(0, Math.round(px));
-        if (leftLaneRef.current) leftLaneRef.current.style.height = value + "px";
-        if (rightLaneRef.current) rightLaneRef.current.style.height = value + "px";
-    }, []);
+    /** 拖高：被拖的那一行保持，其它行按预算压缩（不拒绝这一次拖动）。 */
+    const onLiveLaneHeight = React.useCallback(
+        (id: string, heightPx: number) => {
+            const draft = updateMidiLane(laneSpecs, id, { heightPx });
+            writeLaneHeights(fitMidiLaneHeights(draft, maxStackPx, id));
+        },
+        [laneSpecs, maxStackPx, writeLaneHeights],
+    );
+
+    /** 渲染用的行高：设置里存的是"意图"，屏幕上的高度还要过一遍预算。 */
+    const laneRows = React.useMemo(
+        () => fitMidiLaneHeights(laneSpecs, maxStackPx),
+        [laneSpecs, maxStackPx],
+    );
 
     const gridLayerRef = React.useRef<HTMLDivElement | null>(null);
     const rulerLineRef = React.useRef<HTMLDivElement | null>(null);
@@ -493,13 +514,27 @@ export function MidiEditorArea({
                         t={t}
                     />
                 </div>
-                {laneVisible ? (
+                {laneVisible && laneRows.length > 0 ? (
                     <div
-                        ref={leftLaneRef}
-                        className="relative shrink-0 border-t border-r border-qt-border bg-qt-window"
-                        style={{ width: AXIS_W, height: laneHeightPx }}
+                        className="shrink-0 border-r border-qt-border bg-qt-window"
+                        style={{ width: AXIS_W }}
                     >
-                        <MidiLaneLabel lanes={lanes} />
+                        {laneRows.map((spec) => (
+                            <div
+                                key={spec.id}
+                                data-hs-midi-lane-row={spec.id}
+                                /* 与右列**同一个** class（含第一条的上边线）。 */
+                                className="relative border-t border-qt-border"
+                                style={{ height: spec.heightPx }}
+                            >
+                                <MidiLaneLabel
+                                    lanes={lanes}
+                                    spec={spec}
+                                    maxStackPx={maxStackPx}
+                                    onLiveHeight={(heightPx) => onLiveLaneHeight(spec.id, heightPx)}
+                                />
+                            </div>
+                        ))}
                     </div>
                 ) : null}
             </Flex>
@@ -734,22 +769,17 @@ export function MidiEditorArea({
                     </div>
                 </div>
 
-                {laneVisible ? (
-                    <div
-                        ref={rightLaneRef}
-                        className="relative shrink-0 border-t border-qt-border bg-qt-window"
-                        style={{ height: laneHeightPx }}
-                    >
-                        {/* 手柄是 lane 的**第一个子元素**：顶边内侧 6px，永不越出 lane。 */}
-                        <MidiLaneGrip
-                            laneHeightPx={laneHeightPx}
-                            maxHeightPx={maxLaneHeight}
-                            onLive={writeLaneHeight}
-                            onCommit={lanes.commitLaneHeight}
-                            onReset={lanes.resetLaneHeight}
-                            label={t("midi_lane_resize")}
+                {laneVisible && laneRows.length > 0 ? (
+                    /*
+                     * 行栈：高度由各行自己决定（拖动中直接改 DOM），因此容器不写死高度。
+                     * 手柄只在左列 —— 绘图区顶边不再被"拖高"吃掉（F-11）。
+                     */
+                    <div className="relative shrink-0 bg-qt-window">
+                        <MidiLaneStack
+                            lanes={lanes}
+                            maxStackPx={maxStackPx}
+                            playheadLineRef={lanePlayheadRef}
                         />
-                        <MidiEditorLane lanes={lanes} playheadLineRef={lanePlayheadRef} />
                     </div>
                 ) : null}
             </Flex>

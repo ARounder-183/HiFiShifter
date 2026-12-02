@@ -21,6 +21,7 @@ import { I18nProvider } from "../../../i18n/I18nProvider";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
 import { MidiEditorToolbar } from "./MidiEditorToolbar";
 import type { MidiShellModel, MidiToolbarModel } from "./midiModelFacades";
+import { DEFAULT_MIDI_LANES } from "../../../features/midiEditor/lanes";
 
 /** 工具条读到的两个窗口（外壳状态片 + 控件）。 */
 type ToolbarHarness = MidiToolbarModel & MidiShellModel;
@@ -57,17 +58,18 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
         clip: null,
         canImportMidiAsClip: () => true,
         patchMidiSettings: vi.fn(),
-        lane: "velocity",
+        laneSpecs: DEFAULT_MIDI_LANES,
         laneVisible: true,
-        setLane: vi.fn(),
         setLaneVisible: vi.fn(),
         toggleChannelFilter: vi.fn(),
-        expressionKind: "pitch_bend",
-        expressionController: 1,
-        expressionChannel: null,
-        setExpressionKind: vi.fn(),
-        setExpressionController: vi.fn(),
-        setExpressionChannel: vi.fn(),
+        addLane: vi.fn(),
+        removeLane: vi.fn(),
+        setLaneSource: vi.fn(),
+        setLaneChannel: vi.fn(),
+        setLaneHeight: vi.fn(),
+        laneReadonlyFor: () => false,
+        laneReadonlyReasonFor: () => null,
+        expressionEditChannelFor: () => 0,
         canWrite: true,
         busy: false,
         error: "",
@@ -155,13 +157,15 @@ test("控制器行：左键翻转显隐，**不**打开菜单", async () => {
     expect(openMenu()).toBeNull();
 });
 
-test("控制器行：右键打开菜单，且菜单里没有「隐藏」", async () => {
+test("行栈：右键打开菜单，且菜单里没有「隐藏」单选组", async () => {
     await mount(makeModel());
     await rightClick(control("midiLane"));
     const menu = openMenu();
     expect(menu).not.toBeNull();
-    expect(menu!.textContent ?? "").toContain(enUS.midi_velocity_lane);
-    // 「隐藏」不是一种 lane：菜单里不该出现任何"隐藏"项（显隐归按钮左键）。
+    // 菜单是"显隐 + 添加 + 删除"三组；添加子菜单里才有具体的源。
+    expect(menu!.textContent ?? "").toContain(enUS.midi_lane_add);
+    expect(menu!.textContent ?? "").toContain(enUS.midi_lane_remove);
+    // 「隐藏」不是一条 lane：菜单里不该出现任何"隐藏"项（显隐归按钮左键）。
     expect((menu!.textContent ?? "").toLowerCase()).not.toContain("hidden");
 });
 

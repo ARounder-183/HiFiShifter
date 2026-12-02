@@ -1,22 +1,30 @@
 /**
- * 控制器行的手势层：力度柱（velocity）与控制器点（expression）。
+ * 控制器**行栈**的手势层：一台状态机 + 一张穷尽的表。
  *
- * # 为什么与卷帘手势分开
+ * # 它管哪些手势
  *
- * 两条手势共享的只有"一次只允许一个手势"这条纪律，其余全部不同：力度行的命中
- * 是"经过某个 x 的柱"，控制器行的命中是"曲线上的一个点"；力度写的是音符表，
- * 控制器写的是事件表。合在一个 hook 里，每个 `switch (gesture.kind)` 都要多一条
- * 永远不会命中的分支。
+ * | 行 | 手势 | 写什么 |
+ * |---|---|---|
+ * | 力度 | 拖动柱子 / Alt 斜坡 / 空白涂抹 | 音符表（`update_notes`） |
+ * | 控制器 | 描点 / 拖点 / Alt 擦点 / 双击删点 | 事件表（`set_expression`） |
+ *
+ * # 为什么与卷帘分开、又共享守卫
+ *
+ * 两张表作用在两种数据上（音符 vs 事件），合成一张会让每一支都带一个"这一支永远
+ * 用不到"的字段。但"同一时刻只允许一个手势"必须是**一个**事实：两个机器共用同一个
+ * `gestureRef` 与 `gestureEndRef`，因此拖音符时按 Esc 与拖 CC 点时按 Esc 走同一条
+ * 收尾路径（旧实现里控制器手势有自己的 ref，Esc 根本到不了它 —— D-30）。
  *
  * # 为什么草稿单独一份
  *
- * 控制器的草稿（`expressionDraftRef`）是**事件表**，不是音符表。拖动期间它让
- * 曲线跟手，松手才合成一条 `set_expression`（一次手势 = 一次 undo）。
+ * 控制器的草稿是**事件表**，不是音符表。拖动期间它让曲线跟手，松手才合成一条
+ * `set_expression`（一次手势 = 一次 undo）。草稿带 `laneId`：只有正在拖的那一行
+ * 读它，其余行照旧读 confirmed。
  *
  * # 时间吸附发生在产生落点的那一处
  *
- * 只吸附"画出来的那条线"会让写回的点与用户看到的线错开。`expressionLanePoint`
- * 因此是唯一的落点来源：绘制、移动、删除、右键都从它取时间与值。
+ * 只吸附"画出来的那条线"会让写回的点与用户看到的线错开。`lanePoint` 因此是唯一的
+ * 落点来源：绘制、移动、删除、右键都从它取时间与值。
  */
 
 import React from "react";
@@ -27,6 +35,7 @@ import type {
     MidiNote,
     MidiTakeSnapshot,
 } from "../../../features/midiEditor/types";
+import type { MidiLaneSpec } from "../../../features/midiEditor/lanes";
 import type { MessageKey } from "../../../i18n/messages";
 import { toBackendExpression } from "../../../features/midiEditor/types";
 import { isModifierActive } from "../../../features/keybindings/keybindingsSlice";
@@ -35,20 +44,21 @@ import { startPointerGesture, type GestureEndReason } from "../pianoRoll/gesture
 import { registerDragAbort } from "../../../utils/gestureFocusGuard";
 import type { MidiCursor } from "./midiCursor";
 import { hitVelocityBar } from "./midiVelocityLayout";
-import { expressionLaneValueAtY, hitExpressionPoint } from "./midiExpressionLayout";
+import { applyStroke, snapExpressionTime, type MidiExpressionSource } from "./midiExpressionEdit";
 import {
-    applyStroke,
-    movePoint,
-    removePoints,
-    snapExpressionTime,
-    type MidiExpressionSource,
-} from "./midiExpressionEdit";
-import {
-    makeGesture,
-    type ExpressionGestureState,
-    type MidiGesture,
+    isMidiLaneGesture,
+    makeLaneGesture,
+    type MidiAnyGesture,
     type MidiGestureBase,
+    type MidiLaneGesture,
 } from "./midiGestureState";
+import {
+    MIDI_LANE_GESTURE_TABLE,
+    cancelMidiLaneGesture,
+    type MidiLaneGestureContext,
+    type MidiLaneGestureHandler,
+} from "./midiLaneGestureTable";
+import { midiLaneValueAtY, hitMidiExpressionPoint } from "./midiLaneModel";
 import type { MidiLaneMenuContext, MidiLaneMenuState } from "./useMidiEditorMenu";
 import type { MidiLaneMenuSurface } from "./midiLaneContextMenu";
 import { latchSnap } from "./midiSnapLatch";
@@ -56,36 +66,29 @@ import { indicesOfHandles, type MidiNoteHandle } from "./midiNoteIdentity";
 import { resolveMidiSelectionModifiers } from "./midiSelection";
 import { xToSec, type MidiViewport } from "./midiViewport";
 import type { MidiReadoutApi } from "./useMidiReadout";
+import type { MidiCommitToken } from "./useMidiTakeSession";
 
 export interface MidiEditorLaneGesturesApi {
-    readonly onVelocityPointerDown: (event: React.PointerEvent<HTMLCanvasElement>) => void;
-    readonly onVelocityPointerMove: (event: React.PointerEvent<HTMLCanvasElement>) => void;
-    readonly onVelocityPointerLeave: () => void;
-    readonly onVelocityContextMenu: (event: React.MouseEvent<HTMLCanvasElement>) => void;
-    readonly onExpressionPointerDown: (event: React.PointerEvent<HTMLCanvasElement>) => void;
-    readonly onExpressionPointerMove: (event: React.PointerEvent<HTMLCanvasElement>) => void;
-    readonly onExpressionPointerLeave: () => void;
-    readonly onExpressionDoubleClick: (event: React.MouseEvent<HTMLCanvasElement>) => void;
-    readonly onExpressionContextMenu: (event: React.MouseEvent<HTMLCanvasElement>) => void;
-    /** lane 画的就是这一份（`draft ?? confirmed`）。 */
-    readonly readExpressionEvents: () => readonly MidiExpressionEvent[];
+    onLanePointerDown(spec: MidiLaneSpec, event: React.PointerEvent<HTMLCanvasElement>): void;
+    onLanePointerMove(spec: MidiLaneSpec, event: React.PointerEvent<HTMLCanvasElement>): void;
+    onLanePointerLeave(spec: MidiLaneSpec): void;
+    onLaneDoubleClick(spec: MidiLaneSpec, event: React.MouseEvent<HTMLCanvasElement>): void;
+    onLaneContextMenu(spec: MidiLaneSpec, event: React.MouseEvent<HTMLCanvasElement>): void;
+    /** 某一行要画的事件（草稿优先）。 */
+    readExpressionEvents(spec: MidiLaneSpec): readonly MidiExpressionEvent[];
 }
 
 export interface MidiEditorLaneGesturesArgs {
     readonly snapshotRef: React.RefObject<MidiTakeSnapshot | null>;
     readonly canWrite: boolean;
-    /** 控制器行是否只读（宿主不返回全部 CC 时）。 */
-    readonly laneReadonly: boolean;
     readonly gridSec: number;
     readonly snapEnabled: boolean;
     readonly lengthSec: number;
     readonly kbNoSnap: Keybinding;
-    /** 「只改值」（默认 Ctrl / ⌘）：拖动控制器点时锁住时间。 */
     readonly kbValueOnly: Keybinding;
-    /** 「擦除」（默认 Alt）：点击控制器点 = 删掉它。 */
     readonly kbErase: Keybinding;
-    /** 「力度斜坡」（默认 Alt）：拖动力度柱 = 画斜坡。 */
     readonly kbVelocityRamp: Keybinding;
+    readonly kbFineAdjust: Keybinding;
     readonly kbMultiSelect: Keybinding;
     readonly kbRangeSelect: Keybinding;
     readonly baseNotes: () => readonly MidiNote[];
@@ -95,12 +98,17 @@ export interface MidiEditorLaneGesturesArgs {
         indices: readonly number[],
         intentional: boolean,
     ) => void;
-    /** 开始一次卷帘手势（力度手势也走同一条收尾路径）。 */
-    readonly beginGesture: (state: MidiGesture, captureTarget: Element | null) => void;
-    readonly gestureRef: React.RefObject<MidiGesture | null>;
+    /** 共享的手势守卫（与卷帘同一个）。 */
+    readonly gestureRef: React.RefObject<MidiAnyGesture | null>;
+    readonly gestureEndRef: React.RefObject<((reason?: GestureEndReason) => void) | null>;
     readonly draftRef: React.RefObject<readonly MidiNote[] | null>;
     readonly laneMenuRef: React.RefObject<MidiLaneMenuContext | null>;
     readonly setLaneMenu: React.Dispatch<React.SetStateAction<MidiLaneMenuState | null>>;
+    readonly beginCommit: (
+        ops: MidiEditOp[],
+        keepKeys?: ReadonlySet<MidiNoteHandle> | null,
+    ) => MidiCommitToken | null;
+    readonly flushCommit: (token: MidiCommitToken, attempt?: number) => Promise<boolean>;
     readonly commitOps: (
         ops: MidiEditOp[],
         keepKeys?: ReadonlySet<MidiNoteHandle> | null,
@@ -112,20 +120,20 @@ export interface MidiEditorLaneGesturesArgs {
     readonly applyCursor: (next: MidiCursor, canvas: HTMLCanvasElement | null) => void;
     /** 请求一帧（控制器草稿跟手）。 */
     readonly requestFrame: () => void;
+    readonly repaint: () => void;
     readonly readViewport: () => MidiViewport;
-    readonly expressionEvents: readonly MidiExpressionEvent[];
-    /**
-     * 控制器事件的**同步镜像**（命令层读它，不读 state）。
-     *
-     * 【为什么由调用方持有】命令层与手势层都要读它，而命令层在手势层之前建立 ——
-     * 让模型持有这份镜像，两层就都只依赖一个 ref，不必互相等待。
-     */
+    /** 控制器事件的**同步镜像**（命令层读它，不读 state）。 */
     readonly expressionEventsRef: React.RefObject<readonly MidiExpressionEvent[]>;
-    readonly expressionKind: "pitch_bend" | "cc";
-    readonly expressionController: number;
-    readonly expressionChannel: number | null;
-    readonly expressionEditChannel: number;
-    readonly expressionSource: MidiExpressionSource;
+    /** 这一行是否只读（往返能力位）。 */
+    readonly laneReadonlyFor: (spec: MidiLaneSpec) => boolean;
+    /** 新点写进哪个通道。 */
+    readonly expressionEditChannelFor: (spec: MidiLaneSpec) => number;
+}
+
+/** 草稿带着 laneId：只有正在拖的那一行读它。 */
+interface ExpressionDraft {
+    readonly laneId: string;
+    readonly events: readonly MidiExpressionEvent[];
 }
 
 export function useMidiEditorLaneGestures(
@@ -134,31 +142,30 @@ export function useMidiEditorLaneGestures(
     const {
         applyCursor,
         baseNotes,
-        beginGesture,
+        beginCommit,
         canWrite,
         commitOps,
         draftRef,
-        expressionChannel,
-        expressionController,
-        expressionEditChannel,
-        expressionEvents,
+        expressionEditChannelFor,
         expressionEventsRef,
-        expressionKind,
-        expressionSource,
+        flushCommit,
+        gestureEndRef,
         gestureRef,
         gridSec,
+        kbErase,
+        kbFineAdjust,
         kbMultiSelect,
         kbNoSnap,
         kbRangeSelect,
         kbValueOnly,
-        kbErase,
         kbVelocityRamp,
         laneMenuRef,
-        laneReadonly,
+        laneReadonlyFor,
         lengthSec,
         readViewport,
         readout,
         readoutPosition,
+        repaint,
         requestFrame,
         selectAgainst,
         selectionRef,
@@ -169,36 +176,140 @@ export function useMidiEditorLaneGestures(
         tVars,
     } = args;
 
-    /*
-     * 控制器草稿的**三层读取**（draft → confirmed）。
-     *
-     * 【为什么必须有 ref】拖动期间草稿在 `expressionDraftRef` 里，面板不重渲染；
-     * lane 的 paint 由内核帧驱动，读的是这个函数。只读 state 会让曲线停在抬手前的
-     * 位置，直到回包。
-     */
-    const expressionDraftRef = React.useRef<readonly MidiExpressionEvent[] | null>(null);
+    const expressionDraftRef = React.useRef<ExpressionDraft | null>(null);
+
     const readExpressionEvents = React.useCallback(
-        (): readonly MidiExpressionEvent[] =>
-            expressionDraftRef.current ?? expressionEventsRef.current,
+        (spec: MidiLaneSpec): readonly MidiExpressionEvent[] => {
+            const draft = expressionDraftRef.current;
+            return draft && draft.laneId === spec.id ? draft.events : expressionEventsRef.current;
+        },
         [expressionEventsRef],
     );
 
-    // ── 力度 lane ───────────────────────────────────────────────────
-    const onVelocityPointerDown = React.useCallback(
-        (event: React.PointerEvent<HTMLCanvasElement>) => {
-            if (!snapshotRef.current || event.button !== 0) return;
-            if (gestureRef.current) return;
-            const rect = event.currentTarget.getBoundingClientRect();
+    /** 草稿的唯一读写入口：手势表不需要知道"草稿带 laneId"这件事。 */
+    const readExpressionDraft = React.useCallback(
+        (laneId: string): readonly MidiExpressionEvent[] | null => {
+            const draft = expressionDraftRef.current;
+            return draft && draft.laneId === laneId ? draft.events : null;
+        },
+        [],
+    );
+    const writeExpressionDraft = React.useCallback(
+        (laneId: string, events: readonly MidiExpressionEvent[] | null) => {
+            expressionDraftRef.current = events == null ? null : { laneId, events };
+        },
+        [],
+    );
+
+    /** 手势表看到的上下文（纯数据袋子，每次渲染重建；事件里读 ref 里的那一份）。 */
+    const laneContext: MidiLaneGestureContext = {
+        draftRef,
+        readExpressionDraft,
+        writeExpressionDraft,
+        repaint,
+        requestFrame,
+        readViewport,
+        readout,
+        readoutPosition,
+        t,
+        tVars,
+        kbFineAdjust,
+        kbNoSnap,
+        kbValueOnly,
+        gridSec,
+        snapEnabled,
+        lengthSec,
+        beginCommit,
+        flushCommit,
+        commitOps,
+    };
+    const contextRef = React.useRef<MidiLaneGestureContext>(laneContext);
+    contextRef.current = laneContext;
+
+    // ── 收尾 ────────────────────────────────────────────────────────
+    const finishLaneGesture = React.useCallback(
+        (
+            gesture: MidiLaneGesture,
+            reason: GestureEndReason,
+            event: globalThis.PointerEvent | null,
+        ) => {
+            const ctx = contextRef.current;
+            // 读数与"手势中"标志由收尾统一收掉（两种手势共用）。
+            readout.setGestureActive(false);
+            readout.hidePointer();
+            if (reason === "cancel") {
+                cancelMidiLaneGesture(gesture, ctx);
+                return;
+            }
+            const handler = MIDI_LANE_GESTURE_TABLE[gesture.kind] as MidiLaneGestureHandler;
+            handler.onRelease(gesture, ctx, event);
+        },
+        [readout],
+    );
+
+    /** 手势移动（window 级）：只做派发。 */
+    const handleLaneMove = React.useCallback(
+        (event: globalThis.PointerEvent) => {
+            const gesture = gestureRef.current;
+            if (!gesture || !isMidiLaneGesture(gesture)) return;
+            if (event.pointerId !== gesture.pointerId) return;
+            const ctx = contextRef.current;
+            const canvas = gesture.captureTarget;
+            if (!canvas) return;
+            const rect = canvas.getBoundingClientRect();
             const x = event.clientX - rect.left;
+            const y = event.clientY - rect.top;
             const view = readViewport();
-            const base = baseNotes();
-            const hit = hitVelocityBar({ notes: base, v: view, xPx: x, tolerancePx: 6 });
-            /** 力度手势的基础事实（与卷帘手势同一批字段，见 midiGestureState）。 */
-            const velocityGestureBase = (): MidiGestureBase => ({
+            gesture.lastX = x;
+            gesture.lastY = y;
+            gesture.lastPoint = { sec: xToSec(view, x), pitch: 0 };
+            const handler = MIDI_LANE_GESTURE_TABLE[gesture.kind] as MidiLaneGestureHandler;
+            handler.onMove(gesture, ctx, gesture.lastPoint, event);
+        },
+        [gestureRef, readViewport],
+    );
+
+    /** 开始一次行栈手势（window 级 move / up / cancel）。 */
+    const beginLaneGesture = React.useCallback(
+        (gesture: MidiLaneGesture, captureTarget: Element | null) => {
+            gestureRef.current = gesture;
+            readout.setGestureActive(true);
+            readout.hideHover();
+            let unregisterAbort: (() => void) | null = null;
+            const handle = startPointerGesture({
+                pointerId: gesture.pointerId,
+                captureTarget,
+                onMove: handleLaneMove,
+                onEnd: (reason, event) => {
+                    unregisterAbort?.();
+                    unregisterAbort = null;
+                    if (gestureEndRef.current === handle.end) gestureEndRef.current = null;
+                    gestureRef.current = null;
+                    finishLaneGesture(gesture, reason, event);
+                },
+            });
+            // Esc / 历史跳转 / 宿主改内容：与卷帘走同一个"取消当前手势"的入口。
+            gestureEndRef.current = handle.end;
+            unregisterAbort = registerDragAbort(() => handle.end("cancel"));
+        },
+        [finishLaneGesture, gestureEndRef, gestureRef, handleLaneMove, readout],
+    );
+
+    /** 一次按下的公共基础事实。 */
+    const gestureBase = React.useCallback(
+        (
+            event: React.PointerEvent<HTMLCanvasElement>,
+            rect: DOMRect,
+            base: readonly MidiNote[],
+        ): MidiGestureBase => {
+            const view = readViewport();
+            const x = event.clientX - rect.left;
+            const y = event.clientY - rect.top;
+            return {
                 pointerId: event.nativeEvent.pointerId,
                 captureTarget: event.currentTarget,
                 startX: x,
-                startY: event.clientY - rect.top,
+                startY: y,
                 downMods: resolveMidiSelectionModifiers({
                     event: event.nativeEvent,
                     multiSelectKb: kbMultiSelect,
@@ -213,492 +324,202 @@ export function useMidiEditorLaneGestures(
                 dragging: true,
                 lastPoint: { sec: xToSec(view, x), pitch: 0 },
                 lastX: x,
-                lastY: event.clientY - rect.top,
-            });
-            if (hit == null) {
+                lastY: y,
+            };
+        },
+        [gridSec, kbMultiSelect, kbRangeSelect, readViewport, selectionRef, snapEnabled],
+    );
+
+    // ── 按下 ────────────────────────────────────────────────────────
+    const onLanePointerDown = React.useCallback(
+        (spec: MidiLaneSpec, event: React.PointerEvent<HTMLCanvasElement>) => {
+            if (!snapshotRef.current || event.button !== 0) return;
+            if (gestureRef.current) return;
+            if (!canWrite || laneReadonlyFor(spec)) return;
+            const rect = event.currentTarget.getBoundingClientRect();
+            const base = baseNotes();
+            const baseFields = gestureBase(event, rect, base);
+
+            if (spec.source.kind === "velocity") {
+                const hit = hitVelocityBar({
+                    notes: base,
+                    v: readViewport(),
+                    xPx: baseFields.lastX,
+                    tolerancePx: 6,
+                });
+                if (hit == null) {
+                    /*
+                     * 空白处按下 = 力度涂抹：这一笔划过哪些柱，就把它们刷成指针的高度。
+                     * 起点不选中、不改选区：涂抹是"改值"，不是"选谁"。
+                     */
+                    draftRef.current = base;
+                    beginLaneGesture(
+                        makeLaneGesture(baseFields, "velocity-paint", {
+                            indices: [],
+                            primaryIndex: -1,
+                        }),
+                        event.currentTarget,
+                    );
+                    return;
+                }
                 /*
-                 * 【空白处按下 = 力度涂抹】没有命中任何柱子时，此前是"什么都不做"：
-                 * 用户在力度行上拖动，界面毫无反应。DAW 的语义是"这一笔划过哪些柱，
-                 * 就把它们刷成指针的高度" —— 一条手势、一次 undo。
-                 *
-                 * 起点不选中、不改选区：涂抹是"改值"，不是"选谁"。
+                 * 【为什么"命中柱在选区里"要改整组】和弦的柱是**一根**，而选区可能是
+                 * 八枚音符。此时用户按下的意思是"把这批一起调"，不是"只调这一枚"；
+                 * 反之若命中的柱不在选区里，选区先被替换成这一根柱代表的全部音符。
                  */
-                if (!canWrite || laneReadonly) return;
+                let indices = indicesOfHandles(base, selectionRef.current);
+                if (!hit.indices.some((index) => indices.includes(index))) {
+                    selectAgainst(base, hit.indices, false);
+                    indices = [...hit.indices];
+                }
                 draftRef.current = base;
-                beginGesture(
-                    makeGesture(velocityGestureBase(), "velocity-paint", {
-                        indices: [],
-                        primaryIndex: -1,
+                /*
+                 * Alt + 拖动 = 力度**渐变**（起点值 → 终点值，区间内线性插值）。
+                 * 与自由笔画互斥：按下时的修饰键决定这一笔走哪条路径。
+                 */
+                beginLaneGesture(
+                    isModifierActive(kbVelocityRamp, event)
+                        ? makeLaneGesture(baseFields, "velocity-ramp", {
+                              indices,
+                              primaryIndex: hit.index,
+                          })
+                        : makeLaneGesture(baseFields, "velocity", {
+                              indices,
+                              primaryIndex: hit.index,
+                          }),
+                    event.currentTarget,
+                );
+                return;
+            }
+
+            const source: MidiExpressionSource = spec.source;
+            const channel = expressionEditChannelFor(spec);
+            const events = expressionEventsRef.current;
+            const point = expressionPointOf(source, event.currentTarget, event, {
+                gridSec,
+                lengthSec,
+                readViewport,
+                snapEnabled,
+                noSnap: isModifierActive(kbNoSnap, event.nativeEvent),
+            });
+            const hit = hitMidiExpressionPoint({
+                events,
+                source,
+                channel: spec.channel,
+                view: point.view,
+                xPx: point.x,
+                yPx: point.y,
+                heightPx: point.heightPx,
+                tolerancePx: 6,
+            });
+            const expressionExtra = { laneId: spec.id, source, channel, baseEvents: events };
+            const erase = isModifierActive(kbErase, event);
+            if (erase) {
+                const erased = new Set<number>(hit ? [hit.index] : []);
+                writeExpressionDraft(spec.id, events);
+                beginLaneGesture(
+                    makeLaneGesture(baseFields, "expression-erase", {
+                        ...expressionExtra,
+                        erased,
                     }),
                     event.currentTarget,
                 );
                 return;
             }
-            /*
-             * 【为什么"命中柱在选区里"要改整组】和弦的柱是**一根**，而选区可能是八枚
-             * 音符。此时用户按下的意思是"把这批一起调"，不是"只调这一枚"；反之若命中
-             * 的柱不在选区里，选区先被替换成这一根柱代表的全部音符（聚合柱 = 整组）。
-             */
-            let indices = indicesOfHandles(base, selectionRef.current);
-            if (!hit.indices.some((index) => indices.includes(index))) {
-                selectAgainst(base, hit.indices, false);
-                indices = [...hit.indices];
+            if (hit) {
+                writeExpressionDraft(spec.id, events);
+                beginLaneGesture(
+                    makeLaneGesture(baseFields, "expression-move", {
+                        ...expressionExtra,
+                        pointIndex: hit.index,
+                    }),
+                    event.currentTarget,
+                );
+                return;
             }
-            draftRef.current = base;
-            /*
-             * Alt + 拖动 = 力度**渐变**（起点值 → 终点值，区间内线性插值）。
-             * 与自由笔画互斥：按下时的修饰键决定这一笔走哪条路径。
-             */
-            beginGesture(
-                isModifierActive(kbVelocityRamp, event)
-                    ? makeGesture(velocityGestureBase(), "velocity-ramp", {
-                          indices,
-                          primaryIndex: hit.index,
-                      })
-                    : makeGesture(velocityGestureBase(), "velocity", {
-                          indices,
-                          primaryIndex: hit.index,
-                      }),
+            // 描点：第一个采样立刻出现（否则按下不动时曲线毫无反应）。
+            const stroke = [{ timeSec: point.timeSec, value: point.value }];
+            writeExpressionDraft(
+                spec.id,
+                applyStroke({ events, source, channel, samples: stroke }),
+            );
+            beginLaneGesture(
+                makeLaneGesture(baseFields, "expression-stroke", { ...expressionExtra, stroke }),
                 event.currentTarget,
             );
+            requestFrame();
         },
         [
             baseNotes,
-            beginGesture,
+            beginLaneGesture,
             canWrite,
             draftRef,
+            expressionEditChannelFor,
+            expressionEventsRef,
+            gestureBase,
             gestureRef,
             gridSec,
-            kbMultiSelect,
-            kbRangeSelect,
+            kbErase,
+            kbNoSnap,
             kbVelocityRamp,
-            laneReadonly,
+            laneReadonlyFor,
+            lengthSec,
             readViewport,
+            requestFrame,
             selectAgainst,
             selectionRef,
             snapEnabled,
             snapshotRef,
+            writeExpressionDraft,
         ],
     );
 
-    /**
-     * 力度行悬停：柱子上是 ns-resize + 该柱的力度读数，空白是默认箭头。
-     *
-     * 【为什么悬停也给读数】拖动时才出现的读数等于"只有动手的人看得到"：用户在
-     * 决定"要不要动这一笔"之前就想知道它是多少。参数编辑器的曲线读数也是悬停即有。
-     */
-    const onVelocityPointerMove = React.useCallback(
-        (event: React.PointerEvent<HTMLCanvasElement>) => {
+    // ── 悬停 ────────────────────────────────────────────────────────
+    const onLanePointerMove = React.useCallback(
+        (spec: MidiLaneSpec, event: React.PointerEvent<HTMLCanvasElement>) => {
             if (gestureRef.current) {
-                applyCursor("grabbing", event.currentTarget);
-                return;
-            }
-            const rect = event.currentTarget.getBoundingClientRect();
-            const view = readViewport();
-            const base = baseNotes();
-            const hit = hitVelocityBar({
-                notes: base,
-                v: view,
-                xPx: event.clientX - rect.left,
-                tolerancePx: 6,
-            });
-            applyCursor(hit == null ? "default" : "ns-resize", event.currentTarget);
-            const note = hit == null ? undefined : base[hit.index];
-            if (note) {
-                readout.showHover(event, [
-                    tVars("midi_velocity_value", {
-                        lane: t("midi_velocity_lane"),
-                        value: Math.round(note.velocity),
-                    }),
-                ]);
-            } else {
-                readout.hideHover();
-            }
-        },
-        [applyCursor, baseNotes, gestureRef, readout, readViewport, t, tVars],
-    );
-
-    /** 离开力度行：读数必须跟着消失（拖动中不隐藏 —— 那时读数由手势层接管）。 */
-    const onVelocityPointerLeave = React.useCallback(() => {
-        if (gestureRef.current) return;
-        readout.hideHover();
-    }, [gestureRef, readout]);
-
-    /**
-     * 力度行右键：打开**项目自己的**菜单。
-     *
-     * 【为什么必须 preventDefault】不拦就会落到 WebView 的默认菜单（重新加载 /
-     * 检查元素）—— 在一个 DAW 里对着力度柱右键弹出浏览器菜单，等于暴露了宿主。
-     */
-    const onVelocityContextMenu = React.useCallback(
-        (event: React.MouseEvent<HTMLCanvasElement>) => {
-            event.preventDefault();
-            if (!snapshotRef.current) return;
-            const rect = event.currentTarget.getBoundingClientRect();
-            const x = event.clientX - rect.left;
-            const view = readViewport();
-            const base = baseNotes();
-            const hit = hitVelocityBar({ notes: base, v: view, xPx: x, tolerancePx: 6 });
-            const note = hit ? base[hit.index] : undefined;
-            const context = {
-                surface: (hit ? "velocity-bar" : "velocity-empty") as MidiLaneMenuSurface,
-                barIndices: hit?.indices ?? [],
-                pointIndex: -1,
-                timeSec: xToSec(view, x),
-                value: note ? Math.round(note.velocity) : 0,
-                muted: hit ? hit.indices.every((index) => base[index]?.muted === true) : false,
-            };
-            laneMenuRef.current = context;
-            setLaneMenu({ x: event.clientX, y: event.clientY, ...context });
-        },
-        [baseNotes, laneMenuRef, readViewport, setLaneMenu, snapshotRef],
-    );
-
-    // ── 控制器行编辑 ─────────────────────────────────────────────────
-    const expressionGestureRef = React.useRef<ExpressionGestureState | null>(null);
-    const expressionGestureEndRef = React.useRef<((reason?: GestureEndReason) => void) | null>(
-        null,
-    );
-    const expressionAbortRef = React.useRef<(() => void) | null>(null);
-
-    /**
-     * 指针位置 → 内容坐标（时间 + 值），lane 与手势共用同一份换算。
-     *
-     * 【时间吸附在这里，不在绘制里】只吸附"画出来的那条线"会让写回的点与用户
-     * 看到的线错开；吸附必须发生在**产生落点**的这一处。
-     *
-     * @param noSnap 用户此刻按住"免吸附"修饰键（由调用方按绑定判定）。
-     */
-    const expressionLanePoint = React.useCallback(
-        (canvas: HTMLCanvasElement, clientX: number, clientY: number, noSnap = false) => {
-            const rect = canvas.getBoundingClientRect();
-            const view = {
-                ...readViewport(),
-                viewportWidthPx: Math.max(1, Math.round(rect.width)),
-                viewportHeightPx: Math.max(1, Math.round(rect.height)),
-            };
-            const x = clientX - rect.left;
-            const y = clientY - rect.top;
-            return {
-                rect,
-                view,
-                x,
-                y,
-                timeSec: snapExpressionTime({
-                    timeSec: xToSec(view, x),
-                    gridSec,
-                    snapEnabled,
-                    noSnap,
-                    lengthSec,
-                }),
-                value: expressionLaneValueAtY(expressionSource, y, rect.height),
-            };
-        },
-        [expressionSource, gridSec, lengthSec, readViewport, snapEnabled],
-    );
-
-    const hitExpressionAt = React.useCallback(
-        (hitArgs: {
-            readonly events: readonly MidiExpressionEvent[];
-            readonly view: MidiViewport;
-            readonly x: number;
-            readonly y: number;
-            readonly height: number;
-        }) =>
-            hitExpressionPoint({
-                events: hitArgs.events,
-                source: expressionSource,
-                // 命中按**显示**过滤：用户看得见的那条曲线才点得到。
-                channel: expressionChannel,
-                view: hitArgs.view,
-                xPx: hitArgs.x,
-                yPx: hitArgs.y,
-                heightPx: hitArgs.height,
-                tolerancePx: 6,
-            }),
-        [expressionChannel, expressionSource],
-    );
-
-    /** 控制器手势收尾：一次手势 = 一条 set_expression。 */
-    const finishExpressionGesture = React.useCallback(
-        (reason: GestureEndReason) => {
-            const gesture = expressionGestureRef.current;
-            expressionGestureRef.current = null;
-            expressionGestureEndRef.current = null;
-            const abort = expressionAbortRef.current;
-            expressionAbortRef.current = null;
-            abort?.();
-            const draft = expressionDraftRef.current;
-            expressionDraftRef.current = null;
-            if (gesture && draft && reason !== "cancel" && draft !== gesture.base) {
-                void commitOps(
-                    [
-                        {
-                            type: "set_expression",
-                            expression: draft.map(toBackendExpression),
-                        },
-                    ],
-                    null,
-                );
-            }
-            readout.hidePointer();
-            readout.setGestureActive(false);
-            requestFrame();
-        },
-        [commitOps, readout, requestFrame],
-    );
-
-    const handleExpressionGestureMove = React.useCallback(
-        (event: globalThis.PointerEvent) => {
-            const gesture = expressionGestureRef.current;
-            if (!gesture) return;
-            const point = expressionLanePoint(
-                gesture.canvas,
-                event.clientX,
-                event.clientY,
-                isModifierActive(kbNoSnap, event),
-            );
-            if (gesture.mode === "erase") {
-                const hit = hitExpressionAt({
-                    events: gesture.base,
-                    view: point.view,
-                    x: point.x,
-                    y: point.y,
-                    height: point.rect.height,
-                });
-                if (hit && !gesture.erased.has(hit.index)) {
-                    gesture.erased.add(hit.index);
-                    expressionDraftRef.current = removePoints({
-                        events: gesture.base,
-                        indices: [...gesture.erased],
-                    });
-                    requestFrame();
+                if (spec.source.kind === "velocity") {
+                    applyCursor("grabbing", event.currentTarget);
                 }
                 return;
             }
-            if (gesture.mode === "move") {
-                const baseEvent = gesture.base[gesture.pointIndex];
-                /*
-                 * 「只改值」= 时间锁在原处（微调 CC 时手会横向抖）。
-                 *
-                 * 【为什么不再读 event.shiftKey】Shift 同时是"免吸附"的默认键 ——
-                 * 写死之后，用户把免吸附改绑到 Alt，Shift 就只剩"锁时间"这一半语义；
-                 * 把"只改值"改绑到别处更是完全无效。两个维度各读各的绑定。
-                 */
-                const timeSec =
-                    isModifierActive(kbValueOnly, event) && baseEvent
-                        ? baseEvent.timeSec
-                        : point.timeSec;
-                expressionDraftRef.current = movePoint({
-                    events: gesture.base,
-                    index: gesture.pointIndex,
-                    timeSec,
-                    value: point.value,
-                    lengthSec,
+            const rect = event.currentTarget.getBoundingClientRect();
+            const view = readViewport();
+            const base = baseNotes();
+            if (spec.source.kind === "velocity") {
+                const hit = hitVelocityBar({
+                    notes: base,
+                    v: view,
+                    xPx: event.clientX - rect.left,
+                    tolerancePx: 6,
                 });
-                readout.showPointer(event, [
-                    tVars("midi_readout_point", {
-                        time: readoutPosition(timeSec),
-                        value: Math.round(point.value),
-                    }),
-                ]);
-                requestFrame();
+                applyCursor(hit == null ? "default" : "ns-resize", event.currentTarget);
+                const note = hit == null ? undefined : base[hit.index];
+                if (note) {
+                    readout.showHover(event, [
+                        tVars("midi_velocity_value", {
+                            lane: t("midi_velocity_lane"),
+                            value: Math.round(note.velocity),
+                        }),
+                    ]);
+                } else {
+                    readout.hideHover();
+                }
                 return;
             }
-            const last = gesture.stroke[gesture.stroke.length - 1];
-            if (last && Math.abs(point.x - gesture.lastX) < 2) {
-                // 同一个 x：覆盖最后那个采样（不是再插一个）。
-                last.timeSec = point.timeSec;
-                last.value = point.value;
-            } else {
-                gesture.stroke.push({ timeSec: point.timeSec, value: point.value });
-                gesture.lastX = point.x;
-            }
-            expressionDraftRef.current = applyStroke({
-                events: gesture.base,
-                source: expressionSource,
-                channel: gesture.channel,
-                samples: gesture.stroke,
-            });
-            readout.showPointer(event, [
-                tVars("midi_readout_point", {
-                    time: readoutPosition(point.timeSec),
-                    value: Math.round(point.value),
-                }),
-            ]);
-            requestFrame();
-        },
-        [
-            expressionLanePoint,
-            expressionSource,
-            hitExpressionAt,
-            kbNoSnap,
-            kbValueOnly,
-            lengthSec,
-            readout,
-            readoutPosition,
-            requestFrame,
-            tVars,
-        ],
-    );
-
-    const onExpressionPointerDown = React.useCallback(
-        (event: React.PointerEvent<HTMLCanvasElement>) => {
-            if (laneReadonly || !canWrite || !snapshotRef.current) return;
-            if (gestureRef.current || expressionGestureRef.current) return;
-            const canvas = event.currentTarget;
-            const point = expressionLanePoint(
-                canvas,
-                event.clientX,
-                event.clientY,
-                isModifierActive(kbNoSnap, event.nativeEvent),
-            );
-            const base = expressionEventsRef.current;
-            const hit = hitExpressionAt({
-                events: base,
-                view: point.view,
-                x: point.x,
-                y: point.y,
-                height: point.rect.height,
-            });
-            const mode: ExpressionGestureState["mode"] = isModifierActive(kbErase, event)
-                ? "erase"
-                : hit
-                  ? "move"
-                  : "stroke";
-            const gesture: ExpressionGestureState = {
-                pointerId: event.nativeEvent.pointerId,
-                mode,
-                canvas,
-                base,
-                channel: expressionEditChannel,
-                stroke: [],
-                pointIndex: hit?.index ?? -1,
-                erased: new Set(),
-                lastX: point.x,
-            };
-            if (mode === "stroke") {
-                gesture.stroke.push({ timeSec: point.timeSec, value: point.value });
-                expressionDraftRef.current = applyStroke({
-                    events: base,
-                    source: expressionSource,
-                    channel: gesture.channel,
-                    samples: gesture.stroke,
-                });
-            } else if (mode === "erase") {
-                if (hit) gesture.erased.add(hit.index);
-                expressionDraftRef.current = hit
-                    ? removePoints({ events: base, indices: [hit.index] })
-                    : base;
-            } else {
-                expressionDraftRef.current = base;
-            }
-            expressionGestureRef.current = gesture;
-            readout.setGestureActive(true);
-            readout.hideHover();
-            event.preventDefault();
-            const handle = startPointerGesture({
-                pointerId: gesture.pointerId,
-                captureTarget: canvas,
-                onMove: handleExpressionGestureMove,
-                onEnd: (reason) => {
-                    const abort = expressionAbortRef.current;
-                    expressionAbortRef.current = null;
-                    abort?.();
-                    finishExpressionGesture(reason);
-                },
-            });
-            expressionGestureEndRef.current = handle.end;
-            expressionAbortRef.current = registerDragAbort(() => handle.end("cancel"));
-            requestFrame();
-        },
-        [
-            canWrite,
-            expressionEditChannel,
-            expressionEventsRef,
-            expressionLanePoint,
-            expressionSource,
-            finishExpressionGesture,
-            gestureRef,
-            handleExpressionGestureMove,
-            hitExpressionAt,
-            kbNoSnap,
-            kbErase,
-            laneReadonly,
-            readout,
-            requestFrame,
-            snapshotRef,
-        ],
-    );
-
-    /** 双击一个点 = 删掉它（与卷帘双击音符同一条手势语言）。 */
-    const onExpressionDoubleClick = React.useCallback(
-        (event: React.MouseEvent<HTMLCanvasElement>) => {
-            if (laneReadonly || !canWrite) return;
-            const point = expressionLanePoint(
-                event.currentTarget,
-                event.clientX,
-                event.clientY,
-                isModifierActive(kbNoSnap, event.nativeEvent),
-            );
-            const base = expressionEventsRef.current;
-            const hit = hitExpressionAt({
-                events: base,
-                view: point.view,
-                x: point.x,
-                y: point.y,
-                height: point.rect.height,
-            });
-            if (!hit) return;
-            void commitOps(
-                [
-                    {
-                        type: "set_expression",
-                        expression: removePoints({ events: base, indices: [hit.index] }).map(
-                            toBackendExpression,
-                        ),
-                    },
-                ],
-                null,
-            );
-        },
-        [
-            canWrite,
-            commitOps,
-            expressionEventsRef,
-            expressionLanePoint,
-            hitExpressionAt,
-            kbNoSnap,
-            laneReadonly,
-        ],
-    );
-
-    /**
-     * 控制器行悬停：给出**指针处那条曲线**的值。
-     *
-     * 【为什么取"最后一条不晚于指针的事件"】CC 与弯音都是阶跃量：指针停在两点之间时，
-     * 那一段的真实取值就是前一个点。弯音在 DAW 里通常画成折线，但读数取阶跃值不会
-     * 误导用户 —— 它回答的是"此刻这条 lane 上是什么值"。
-     */
-    const onExpressionPointerMove = React.useCallback(
-        (event: React.PointerEvent<HTMLCanvasElement>) => {
-            const rect = event.currentTarget.getBoundingClientRect();
-            const view = {
-                ...readViewport(),
-                viewportWidthPx: Math.max(1, Math.round(rect.width)),
-            };
+            applyCursor("default", event.currentTarget);
             const sec = xToSec(view, event.clientX - rect.left);
-            const channel = expressionChannel;
+            const source: MidiExpressionSource = spec.source;
             let found: MidiExpressionEvent | null = null;
-            for (const entry of expressionEvents) {
+            for (const entry of expressionEventsRef.current) {
                 if (entry.timeSec > sec) break;
                 const entryChannel = "channel" in entry.kind ? entry.kind.channel : null;
-                if (channel != null && entryChannel !== channel) continue;
-                if (expressionKind === "pitch_bend") {
+                if (spec.channel != null && entryChannel !== spec.channel) continue;
+                if (source.kind === "pitch_bend") {
                     if (entry.kind.type !== "pitch_bend") continue;
                 } else if (
                     entry.kind.type !== "control_change" ||
-                    entry.kind.controller !== expressionController
+                    entry.kind.controller !== source.controller
                 ) {
                     continue;
                 }
@@ -719,79 +540,200 @@ export function useMidiEditorLaneGestures(
             }
             if (found.kind.type === "control_change") {
                 readout.showHover(event, [
-                    tVars("midi_readout_cc", {
-                        n: found.kind.controller,
-                        value: found.kind.value,
-                    }),
+                    tVars("midi_readout_cc", { n: found.kind.controller, value: found.kind.value }),
                 ]);
             }
         },
+        [applyCursor, baseNotes, expressionEventsRef, gestureRef, readViewport, readout, t, tVars],
+    );
+
+    /** 离开一行：读数必须跟着消失（拖动中不隐藏 —— 那时读数由手势层接管）。 */
+    const onLanePointerLeave = React.useCallback(
+        (_spec: MidiLaneSpec) => {
+            if (gestureRef.current) return;
+            readout.hideHover();
+        },
+        [gestureRef, readout],
+    );
+
+    /** 双击一个控制器点 = 删掉它（与卷帘双击音符同一条手势语言）。 */
+    const onLaneDoubleClick = React.useCallback(
+        (spec: MidiLaneSpec, event: React.MouseEvent<HTMLCanvasElement>) => {
+            if (spec.source.kind === "velocity") return;
+            if (!canWrite || laneReadonlyFor(spec)) return;
+            const source: MidiExpressionSource = spec.source;
+            const point = expressionPointOf(source, event.currentTarget, event, {
+                gridSec,
+                lengthSec,
+                readViewport,
+                snapEnabled,
+                noSnap: isModifierActive(kbNoSnap, event.nativeEvent),
+            });
+            const events = expressionEventsRef.current;
+            const hit = hitMidiExpressionPoint({
+                events,
+                source,
+                channel: spec.channel,
+                view: point.view,
+                xPx: point.x,
+                yPx: point.y,
+                heightPx: point.heightPx,
+                tolerancePx: 6,
+            });
+            if (!hit) return;
+            void commitOps(
+                [
+                    {
+                        type: "set_expression",
+                        expression: removePointAt(events, hit.index),
+                    },
+                ],
+                null,
+            );
+        },
         [
-            expressionChannel,
-            expressionController,
-            expressionEvents,
-            expressionKind,
-            readout,
+            canWrite,
+            commitOps,
+            expressionEventsRef,
+            gridSec,
+            kbNoSnap,
+            laneReadonlyFor,
+            lengthSec,
             readViewport,
-            tVars,
+            snapEnabled,
         ],
     );
 
-    const onExpressionPointerLeave = React.useCallback(() => {
-        readout.hideHover();
-    }, [readout]);
-
-    /** 控制器行右键（同一条纪律：拦默认菜单，开项目菜单）。 */
-    const onExpressionContextMenu = React.useCallback(
-        (event: React.MouseEvent<HTMLCanvasElement>) => {
+    /** 右键（同一条纪律：拦默认菜单，开项目菜单）。 */
+    const onLaneContextMenu = React.useCallback(
+        (spec: MidiLaneSpec, event: React.MouseEvent<HTMLCanvasElement>) => {
             event.preventDefault();
             if (!snapshotRef.current) return;
-            const point = expressionLanePoint(
-                event.currentTarget,
-                event.clientX,
-                event.clientY,
-                isModifierActive(kbNoSnap, event.nativeEvent),
-            );
-            const base = expressionEventsRef.current;
-            const hit = hitExpressionAt({
-                events: base,
-                view: point.view,
-                x: point.x,
-                y: point.y,
-                height: point.rect.height,
-            });
-            const context = {
-                surface: (hit ? "expression-point" : "expression-empty") as MidiLaneMenuSurface,
-                barIndices: [],
-                pointIndex: hit?.index ?? -1,
-                timeSec: point.timeSec,
-                value: Math.round(point.value),
-                muted: false,
-            };
+            const rect = event.currentTarget.getBoundingClientRect();
+            const view = readViewport();
+            const base = baseNotes();
+            const x = event.clientX - rect.left;
+            const y = event.clientY - rect.top;
+            let context: MidiLaneMenuContext;
+            if (spec.source.kind === "velocity") {
+                const hit = hitVelocityBar({ notes: base, v: view, xPx: x, tolerancePx: 6 });
+                const note = hit ? base[hit.index] : undefined;
+                context = {
+                    laneId: spec.id,
+                    surface: (hit ? "velocity-bar" : "velocity-empty") as MidiLaneMenuSurface,
+                    barIndices: hit?.indices ?? [],
+                    pointIndex: -1,
+                    timeSec: xToSec(view, x),
+                    value: note ? Math.round(note.velocity) : 0,
+                    muted: hit ? hit.indices.every((index) => base[index]?.muted === true) : false,
+                };
+            } else {
+                const source: MidiExpressionSource = spec.source;
+                const point = expressionPointOf(source, event.currentTarget, event, {
+                    gridSec,
+                    lengthSec,
+                    readViewport,
+                    snapEnabled,
+                    noSnap: isModifierActive(kbNoSnap, event.nativeEvent),
+                });
+                const hit = hitMidiExpressionPoint({
+                    events: expressionEventsRef.current,
+                    source,
+                    channel: spec.channel,
+                    view,
+                    xPx: x,
+                    yPx: y,
+                    heightPx: point.heightPx,
+                    tolerancePx: 6,
+                });
+                context = {
+                    laneId: spec.id,
+                    surface: (hit ? "expression-point" : "expression-empty") as MidiLaneMenuSurface,
+                    barIndices: [],
+                    pointIndex: hit?.index ?? -1,
+                    timeSec: point.timeSec,
+                    value: Math.round(point.value),
+                    muted: false,
+                };
+            }
             laneMenuRef.current = context;
             setLaneMenu({ x: event.clientX, y: event.clientY, ...context });
         },
         [
+            baseNotes,
             expressionEventsRef,
-            expressionLanePoint,
-            hitExpressionAt,
+            gridSec,
             kbNoSnap,
             laneMenuRef,
+            lengthSec,
+            readViewport,
             setLaneMenu,
+            snapEnabled,
             snapshotRef,
         ],
     );
 
     return {
-        onVelocityPointerDown,
-        onVelocityPointerMove,
-        onVelocityPointerLeave,
-        onVelocityContextMenu,
-        onExpressionPointerDown,
-        onExpressionPointerMove,
-        onExpressionPointerLeave,
-        onExpressionDoubleClick,
-        onExpressionContextMenu,
+        onLanePointerDown,
+        onLanePointerMove,
+        onLanePointerLeave,
+        onLaneDoubleClick,
+        onLaneContextMenu,
         readExpressionEvents,
     };
+}
+
+/** 指针 → 这一行的落点（时间已吸附、值已夹到值域）。 */
+function expressionPointOf(
+    source: MidiExpressionSource,
+    canvas: HTMLCanvasElement,
+    event: { clientX: number; clientY: number },
+    options: {
+        readonly gridSec: number;
+        readonly lengthSec: number;
+        readonly snapEnabled: boolean;
+        readonly noSnap: boolean;
+        readonly readViewport: () => MidiViewport;
+    },
+): {
+    readonly x: number;
+    readonly y: number;
+    readonly heightPx: number;
+    readonly timeSec: number;
+    readonly value: number;
+    /** 与画布尺寸一致的视口（命中测试必须用它，否则横向比例会与绘制差一截）。 */
+    readonly view: MidiViewport;
+} {
+    const rect = canvas.getBoundingClientRect();
+    const view = {
+        ...options.readViewport(),
+        viewportWidthPx: Math.max(1, Math.round(rect.width)),
+        viewportHeightPx: Math.max(1, Math.round(rect.height)),
+    };
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+    return {
+        x,
+        y,
+        heightPx: Math.max(1, Math.round(rect.height)),
+        timeSec: snapExpressionTime({
+            timeSec: xToSec(view, x),
+            gridSec: options.gridSec,
+            snapEnabled: options.snapEnabled,
+            noSnap: options.noSnap,
+            lengthSec: options.lengthSec,
+        }),
+        value: midiLaneValueAtY(source, y, rect.height),
+        view,
+    };
+}
+
+/** 删掉一个控制器点（返回后端格式的事件表）。 */
+function removePointAt(
+    events: readonly MidiExpressionEvent[],
+    index: number,
+): ReturnType<typeof toBackendExpression>[] {
+    return events
+        .filter((_entry, position) => position !== index)
+        .map((entry) => toBackendExpression(entry));
 }

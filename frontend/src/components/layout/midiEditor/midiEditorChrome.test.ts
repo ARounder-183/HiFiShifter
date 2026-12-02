@@ -149,17 +149,23 @@ describe("MIDI 交互保真（读数 / 播放头 / 吸附 / lane）", () => {
         for (const name of midiProductFiles()) {
             expect(midiSource(name), name).not.toContain("MIDI_LANE_HEIGHT_PX");
         }
-        // 高度从**行栈门面**来，不再从面板模型的扁平字段来（见 midiModelFacades）。
-        expect(midiSource("MidiEditorArea.tsx")).toContain("lanes.laneHeightPx");
+        // 行栈从**行栈门面**来，不再从面板模型的扁平字段来（见 midiModelFacades）。
+        // 高度是每一条 lane 的属性：渲染前按预算压一次（`fitMidiLaneHeights`）。
+        const area = midiSource("MidiEditorArea.tsx");
+        expect(area).toContain("lanes.laneSpecs");
+        expect(area).toContain("fitMidiLaneHeights");
+        expect(area).toContain("midiLaneHeightBudget");
     });
 
     it("G9 lane 内边距字面量只在 midiLaneGeometry", () => {
         for (const name of [
             "MidiVelocityLane.tsx",
-            "midiExpressionLayout.ts",
+            "MidiExpressionLane.tsx",
+            "midiLaneModel.ts",
             "useMidiEditorModel.ts",
         ]) {
-            const text = midiSource(name);
+            // 头注里**解释**了旧实现的那两个数字，断言只看代码。
+            const text = stripSourceComments(midiSource(name));
             expect(text, name).not.toContain("LANE_PADDING_PX = 6");
             expect(text, name).not.toContain("laneHeight - 12");
         }
@@ -688,10 +694,11 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             ["MidiEditorToolbar.tsx", "shell: MidiShellModel"],
             ["MidiEditorArea.tsx", "roll: MidiRollModel"],
             ["MidiEditorArea.tsx", "lanes: MidiLanesModel"],
+            ["MidiLaneStack.tsx", "lanes: MidiLanesModel"],
+            ["MidiLaneLabel.tsx", "lanes: MidiLanesModel"],
             ["MidiNoteInspectorRail.tsx", "roll: MidiRollModel"],
             ["MidiSelectionReadout.tsx", "toolbar: MidiToolbarModel"],
             ["MidiSettingsMenu.tsx", "toolbar: MidiToolbarModel"],
-            ["MidiEditorLane.tsx", "lanes: MidiLanesModel"],
         ];
         for (const [file, marker] of windows) {
             expect(stripComments(midiSource(file)), file + " 必须声明自己的门面").toContain(marker);
@@ -770,7 +777,11 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         const table = midiSource("midiGestureTable.ts");
         // 穷尽性：联合的每一种 kind 都必须有一条，且每条只接受自己那一支的类型。
         expect(table).toContain('satisfies { readonly [K in MidiGesture["kind"]]');
-        // 带连字符的 kind 在对象字面量里必须是引号键，因此两种写法都要认。
+        /*
+         * 卷帘表只收**卷帘**手势；力度三种与控制器三种在行栈表里（见
+         * `midiLaneGestureTable`）。两张表各自穷尽自己的联合。
+         */
+        const kindRow = (kind: string) => new RegExp('^\\s+"?' + kind + '"?: \\{$', "m");
         for (const kind of [
             "empty",
             "draw",
@@ -782,14 +793,26 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             "marquee",
             "menu",
             "pan",
+        ]) {
+            expect(table, "卷帘手势表里缺少 " + kind).toMatch(kindRow(kind));
+        }
+        const laneTable = midiSource("midiLaneGestureTable.ts");
+        // Prettier 会把 `satisfies {` 拆行，因此只钉"按 kind 穷尽的映射"这一句。
+        expect(laneTable).toContain("satisfies {");
+        expect(laneTable).toContain('[K in MidiLaneGesture["kind"]]');
+        for (const kind of [
             "velocity",
             "velocity-ramp",
             "velocity-paint",
+            "expression-stroke",
+            "expression-move",
+            "expression-erase",
         ]) {
-            expect(table, "手势表里缺少 " + kind).toMatch(
-                new RegExp('^\\s+"?' + kind + '"?: \\{$', "m"),
-            );
+            expect(laneTable, "行栈手势表里缺少 " + kind).toMatch(kindRow(kind));
         }
+        // 两张表 = 两个联合：卷帘表里不得再出现力度 / 控制器手势。
+        expect(table).not.toContain('"velocity":');
+        expect(table).not.toContain("expression-stroke");
         // 状态机只做派发，不再按种类写 if 链（头注解释旧实现，断言只看代码）。
         const machine = midiSource("useMidiEditorGestures.ts");
         const machineCode = stripSourceComments(machine);
@@ -1117,7 +1140,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
     it("★ lane 名只有一处计算（工具条与标签都调 midiLaneLabel）", () => {
         const labels = source(join("features", "midiEditor", "labels.ts"));
         expect(labels).toContain("export function midiLaneLabel(");
-        for (const name of ["MidiEditorToolbar.tsx", "MidiEditorLane.tsx"]) {
+        for (const name of ["MidiEditorToolbar.tsx", "MidiLaneLabel.tsx"]) {
             const text = midiSource(name);
             expect(text, name + " 没有调 midiLaneLabel").toContain("midiLaneLabel(");
             // 两个分支的文案键不得在调用点重新出现（那就是第二份三元式）。

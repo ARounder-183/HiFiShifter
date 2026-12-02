@@ -25,7 +25,8 @@
 import React from "react";
 
 import type { MidiEditOp, MidiNote, MidiPreviewSettings } from "../../../features/midiEditor/types";
-import type { MidiEditorSettings, MidiLaneKind } from "../../../features/midiEditor/settings";
+import type { MidiEditorSettings } from "../../../features/midiEditor/settings";
+import type { MidiLaneSource } from "../../../features/midiEditor/lanes";
 import type { MidiPitchReferenceOptions } from "../../../features/midiEditor/pitchReference";
 import type { MidiTimeStretchAnchor } from "./midiTimeStretch";
 import type { MidiSnapLatch } from "./midiSnapLatch";
@@ -51,9 +52,13 @@ import {
     openHostEditor as openHostEditorImpl,
     pasteAnchorSec as pasteAnchorSecImpl,
     pasteFromSmf as pasteFromSmfImpl,
+    addLane as addLaneImpl,
     patchMidiSettings as patchMidiSettingsImpl,
     patchPreview as patchPreviewImpl,
-    setLane as setLaneImpl,
+    removeLane as removeLaneImpl,
+    setLaneChannel as setLaneChannelImpl,
+    setLaneHeight as setLaneHeightImpl,
+    setLaneSource as setLaneSourceImpl,
     setLaneVisible as setLaneVisibleImpl,
     setPitchReferenceOptions as setPitchReferenceOptionsImpl,
     setVelocityFixed as setVelocityFixedImpl,
@@ -102,7 +107,13 @@ export interface MidiCommandsApi {
     readonly zoomToFit: () => void;
     readonly zoomToSelection: () => void;
     readonly patchMidiSettings: (patch: Partial<MidiEditorSettings>) => void;
-    readonly setLane: (lane: MidiLaneKind) => void;
+    /** 加一条行（已满 / 源重复时静默不动）。 */
+    readonly addLane: (source: MidiLaneSource) => void;
+    readonly removeLane: (id: string) => void;
+    readonly setLaneSource: (id: string, source: MidiLaneSource) => void;
+    readonly setLaneChannel: (id: string, channel: number | null) => void;
+    /** 拖动结束时提交一次行高（拖动中只写 DOM）。 */
+    readonly setLaneHeight: (id: string, heightPx: number) => void;
     readonly setLaneVisible: (next: boolean) => void;
     readonly toggleChannelFilter: () => void;
     readonly createNoteAt: (
@@ -172,7 +183,11 @@ export function useMidiCommands(ctx: MidiCommandContext): MidiCommandsApi {
             zoomToFit: () => zoomToFitImpl(contextRef.current),
             zoomToSelection: () => zoomToSelectionImpl(contextRef.current),
             patchMidiSettings: (patch) => patchMidiSettingsImpl(contextRef.current, patch),
-            setLane: (lane) => setLaneImpl(contextRef.current, lane),
+            addLane: (source) => addLaneImpl(contextRef.current, source),
+            removeLane: (id) => removeLaneImpl(contextRef.current, id),
+            setLaneSource: (id, source) => setLaneSourceImpl(contextRef.current, id, source),
+            setLaneChannel: (id, channel) => setLaneChannelImpl(contextRef.current, id, channel),
+            setLaneHeight: (id, heightPx) => setLaneHeightImpl(contextRef.current, id, heightPx),
             setLaneVisible: (next) => setLaneVisibleImpl(contextRef.current, next),
             toggleChannelFilter: () => toggleChannelFilterImpl(contextRef.current),
             createNoteAt: (sec, pitch, endSec, latch) =>

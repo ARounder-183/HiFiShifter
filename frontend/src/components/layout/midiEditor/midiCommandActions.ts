@@ -41,7 +41,15 @@ import {
     projectToSource,
     splitNotesAt,
 } from "../../../features/midiEditor/midiEditorModel";
-import type { MidiEditorSettings, MidiLaneKind } from "../../../features/midiEditor/settings";
+import type { MidiEditorSettings } from "../../../features/midiEditor/settings";
+import {
+    addMidiLane,
+    findMidiLane,
+    removeMidiLane,
+    updateMidiLane,
+    type MidiLaneSource,
+    type MidiLaneSpec,
+} from "../../../features/midiEditor/lanes";
 import {
     normalizeMidiTakeSnapshot,
     toBackendExpression,
@@ -63,13 +71,7 @@ import {
     planDrawNote,
     planVelocity,
 } from "./midiEditorState";
-import {
-    applyStroke,
-    movePoint,
-    removePoints,
-    snapExpressionTime,
-    type MidiExpressionSource,
-} from "./midiExpressionEdit";
+import { applyStroke, movePoint, removePoints, snapExpressionTime } from "./midiExpressionEdit";
 import { boundsChanged, clampNotesToBounds } from "./midiItemBounds";
 import { handleAt, type MidiNoteHandle } from "./midiNoteIdentity";
 import { latchSnap, type MidiSnapLatch } from "./midiSnapLatch";
@@ -108,12 +110,12 @@ export interface MidiCommandContext {
     readonly laneMenuRef: React.MutableRefObject<MidiLaneMenuContext | null>;
     /** 控制器事件的当前表（draft 优先，与 lane 画布同一入口）。 */
     readonly expressionEventsRef: React.MutableRefObject<readonly MidiExpressionEvent[]>;
-    /** 当前 lane 画的是哪个源（弯音 / 某个 CC 号）。 */
-    readonly expressionSource: MidiExpressionSource;
-    /** 新点写进哪个通道。 */
-    readonly expressionEditChannel: number;
-    /** 控制器行是否只读（往返能力位决定）。 */
-    readonly laneReadonly: boolean;
+    /** 行栈（每一条自带源 / 高度 / 通道过滤）。 */
+    readonly lanes: readonly MidiLaneSpec[];
+    /** 某一行是否只读（力度只看能否写音符；控制器还要看往返能力位）。 */
+    readonly laneReadonlyFor: (spec: MidiLaneSpec) => boolean;
+    /** 某一行的新点写进哪个通道。 */
+    readonly expressionEditChannelFor: (spec: MidiLaneSpec) => number;
 
     readonly selectionRef: React.MutableRefObject<ReadonlySet<MidiNoteHandle>>;
     readonly midiSettings: MidiEditorSettings;
@@ -555,8 +557,36 @@ export function patchMidiSettings(ctx: MidiCommandContext, patch: Partial<MidiEd
     void dispatch(persistUiSettings());
 }
 
-export function setLane(ctx: MidiCommandContext, next: MidiLaneKind) {
-    patchMidiSettings(ctx, { lane: next, laneVisible: true });
+/* ── 行栈（增删改）────────────────────────────────────────────── */
+
+/** 行栈的唯一写入路径：一次改动 = 一次设置补丁（随 UI 设置落盘）。 */
+function writeLanes(ctx: MidiCommandContext, lanes: readonly MidiLaneSpec[]) {
+    patchMidiSettings(ctx, { lanes: [...lanes], laneVisible: true });
+}
+
+/** 加一条行（已满 / 源重复时静默不动，菜单项本身也已禁用）。 */
+export function addLane(ctx: MidiCommandContext, source: MidiLaneSource) {
+    writeLanes(ctx, addMidiLane(ctx.lanes, source));
+}
+
+/** 删掉一条行。删到空 = 行栈里没有行（`laneVisible` 不变：隐藏与清空是两件事）。 */
+export function removeLane(ctx: MidiCommandContext, id: string) {
+    patchMidiSettings(ctx, { lanes: [...removeMidiLane(ctx.lanes, id)] });
+}
+
+/** 改一条行的源（id 不变：手势 / 菜单上下文不会指向一个不存在的行）。 */
+export function setLaneSource(ctx: MidiCommandContext, id: string, source: MidiLaneSource) {
+    writeLanes(ctx, updateMidiLane(ctx.lanes, id, { source }));
+}
+
+/** 改一条行的通道过滤（null = 全部通道，只影响显示与命中）。 */
+export function setLaneChannel(ctx: MidiCommandContext, id: string, channel: number | null) {
+    writeLanes(ctx, updateMidiLane(ctx.lanes, id, { channel }));
+}
+
+/** 改一条行的高度（拖动结束时提交一次；拖动中只写 DOM）。 */
+export function setLaneHeight(ctx: MidiCommandContext, id: string, heightPx: number) {
+    patchMidiSettings(ctx, { lanes: [...updateMidiLane(ctx.lanes, id, { heightPx })] });
 }
 
 export function setLaneVisible(ctx: MidiCommandContext, next: boolean) {
@@ -652,6 +682,21 @@ function laneContext(ctx: MidiCommandContext): MidiLaneMenuContext | null {
     return ctx.laneMenuRef.current;
 }
 
+/**
+ * 菜单那一行 + 它的规格。
+ *
+ * 【为什么必须按 id 找】行栈里可能同时有 CC11 与弯音：菜单只记"我落在哪一行的哪个
+ * 点"，源与通道必须现查那一行。拿一个全局的"当前源"去写，等于把弯音的点写进 CC11。
+ */
+function laneTarget(
+    ctx: MidiCommandContext,
+): { readonly context: MidiLaneMenuContext; readonly spec: MidiLaneSpec } | null {
+    const context = laneContext(ctx);
+    if (!context) return null;
+    const spec = findMidiLane(ctx.lanes, context.laneId);
+    return spec ? { context, spec } : null;
+}
+
 /** 把命中的力度柱设成某个值（预设档位 / 菜单里的数值）。 */
 export function laneSetVelocity(ctx: MidiCommandContext, payload?: string | number): void {
     const { baseNotes } = ctx;
@@ -710,19 +755,15 @@ export function laneSelectAllNotes(ctx: MidiCommandContext): void {
 
 /** 在指针处插入一个控制器点。 */
 export function laneInsertPoint(ctx: MidiCommandContext): void {
-    const {
-        commitOps,
-        expressionEditChannel,
-        expressionEventsRef,
-        expressionSource,
-        laneReadonly,
-    } = ctx;
-    const context = laneContext(ctx);
-    if (!context || laneReadonly) return;
+    const { commitOps, expressionEventsRef } = ctx;
+    const target = laneTarget(ctx);
+    if (!target) return;
+    const { context, spec } = target;
+    if (spec.source.kind === "velocity" || ctx.laneReadonlyFor(spec)) return;
     const next = applyStroke({
         events: expressionEventsRef.current,
-        source: expressionSource,
-        channel: expressionEditChannel,
+        source: spec.source,
+        channel: ctx.expressionEditChannelFor(spec),
         samples: [{ timeSec: context.timeSec, value: context.value }],
     });
     void commitOps([{ type: "set_expression", expression: next.map(toBackendExpression) }], null);
@@ -730,9 +771,13 @@ export function laneInsertPoint(ctx: MidiCommandContext): void {
 
 /** 删除命中的控制器点。 */
 export function laneDeletePoint(ctx: MidiCommandContext): void {
-    const { commitOps, expressionEventsRef, laneReadonly } = ctx;
-    const context = laneContext(ctx);
-    if (!context || laneReadonly || context.pointIndex < 0) return;
+    const { commitOps, expressionEventsRef } = ctx;
+    const target = laneTarget(ctx);
+    if (!target) return;
+    const { context, spec } = target;
+    if (spec.source.kind === "velocity" || ctx.laneReadonlyFor(spec) || context.pointIndex < 0) {
+        return;
+    }
     void commitOps(
         [
             {
@@ -749,9 +794,13 @@ export function laneDeletePoint(ctx: MidiCommandContext): void {
 
 /** 把命中的控制器点吸到网格。 */
 export function laneSnapPoint(ctx: MidiCommandContext): void {
-    const { commitOps, expressionEventsRef, gridSec, laneReadonly, lengthSec, snapEnabled } = ctx;
-    const context = laneContext(ctx);
-    if (!context || laneReadonly || context.pointIndex < 0) return;
+    const { commitOps, expressionEventsRef, gridSec, lengthSec, snapEnabled } = ctx;
+    const target = laneTarget(ctx);
+    if (!target) return;
+    const { context, spec } = target;
+    if (spec.source.kind === "velocity" || ctx.laneReadonlyFor(spec) || context.pointIndex < 0) {
+        return;
+    }
     const events = expressionEventsRef.current;
     const event = events[context.pointIndex];
     if (!event) return;
@@ -775,15 +824,18 @@ export function laneSnapPoint(ctx: MidiCommandContext): void {
     void commitOps([{ type: "set_expression", expression: next.map(toBackendExpression) }], null);
 }
 
-/** 清空当前 lane 的那条曲线（别的控制器原样保留）。 */
+/** 清空这一行的那条曲线（别的控制器原样保留）。 */
 export function laneClearController(ctx: MidiCommandContext): void {
-    const { commitOps, expressionEventsRef, expressionSource, laneReadonly } = ctx;
-    if (!laneContext(ctx) || laneReadonly) return;
+    const { commitOps, expressionEventsRef } = ctx;
+    const target = laneTarget(ctx);
+    if (!target) return;
+    const { spec } = target;
+    if (spec.source.kind === "velocity" || ctx.laneReadonlyFor(spec)) return;
+    const source = spec.source;
     const kept = expressionEventsRef.current.filter((entry) => {
-        if (expressionSource.kind === "pitch_bend") return entry.kind.type !== "pitch_bend";
+        if (source.kind === "pitch_bend") return entry.kind.type !== "pitch_bend";
         return !(
-            entry.kind.type === "control_change" &&
-            entry.kind.controller === expressionSource.controller
+            entry.kind.type === "control_change" && entry.kind.controller === source.controller
         );
     });
     void commitOps([{ type: "set_expression", expression: kept.map(toBackendExpression) }], null);

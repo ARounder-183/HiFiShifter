@@ -50,6 +50,8 @@ export interface MidiNoteMenuState {
 export interface MidiLaneMenuState {
     readonly x: number;
     readonly y: number;
+    /** 哪一行（行栈里可能同时有 CC11 与弯音）。 */
+    readonly laneId: string;
     readonly surface: MidiLaneMenuSurface;
     readonly barIndices: readonly number[];
     readonly pointIndex: number;
@@ -101,7 +103,8 @@ export interface MidiEditorMenuArgs {
     readonly shortcuts: MidiMenuShortcuts;
     readonly midiSnapEnabled: boolean;
     readonly midiGrid: GridSize;
-    readonly laneReadonly: boolean;
+    /** 某一行是否只读（力度只看能否写音符；控制器还要看往返能力位）。 */
+    readonly laneReadonlyFor: (laneId: string) => boolean;
     /**
      * 命令入口（稳定身份）。
      *
@@ -120,7 +123,7 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
         caps,
         clip,
         clipboardCount,
-        laneReadonly,
+        laneReadonlyFor,
         midiGrid,
         midiSnapEnabled,
         noteCount,
@@ -254,7 +257,7 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
             surface: laneMenu.surface,
             t,
             canWrite,
-            laneReadonly,
+            laneReadonly: laneReadonlyFor(laneMenu.laneId),
             selectionCount: selectedNotes.length,
             pointValue: laneMenu.surface === "velocity-empty" ? null : laneMenu.value,
             muted: laneMenu.surface === "velocity-bar" ? laneMenu.muted : null,
@@ -263,7 +266,7 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
                 closeLaneMenu();
             },
         });
-    }, [canWrite, closeLaneMenu, laneMenu, laneReadonly, runCommand, selectedNotes.length, t]);
+    }, [canWrite, closeLaneMenu, laneMenu, laneReadonlyFor, runCommand, selectedNotes.length, t]);
 
     return {
         menu,

@@ -41,12 +41,8 @@ import {
     planDrawNote,
     planMoveNotes,
     planResizeNotes,
-    planVelocity,
 } from "./midiEditorState";
-import { planVelocityRamp } from "./midiVelocityRamp";
-import { velocityValueAtY } from "./midiLaneGeometry";
 import { edgeBandForInput, hitNote } from "./midiHitTest";
-import { hitVelocityBar } from "./midiVelocityLayout";
 import { handleAt, type MidiNoteHandle } from "./midiNoteIdentity";
 import { planMidiGestureRelease } from "./midiGesturePlanner";
 import type {
@@ -55,7 +51,7 @@ import type {
     MidiGestureBase,
     MidiGestureOf,
 } from "./midiGestureState";
-import { xToSec, type MidiViewport } from "./midiViewport";
+import type { MidiViewport } from "./midiViewport";
 
 /**
  * 手势层需要的全部句柄。
@@ -425,87 +421,6 @@ function eraseMove(
     ctx.repaint();
 }
 
-/** 力度：整组设为同一个值（按住精细调整时按相对增量）。 */
-function velocityMove(
-    gesture: MidiGestureOf<"velocity">,
-    ctx: MidiGestureContext,
-    _point: MidiContentPoint,
-    event: globalThis.PointerEvent,
-): void {
-    const value = velocityValueAtY(event.clientY - gesture.laneTop, gesture.laneHeight);
-    ctx.draftRef.current = planVelocity({
-        base: gesture.base,
-        indices: gesture.indices,
-        primaryIndex: gesture.primaryIndex,
-        value,
-        // 按住"精细调整"时按相对增量同步整组（保持力度差），否则整组设为同值。
-        relative: isModifierActive(ctx.kbFineAdjust, event),
-    });
-    ctx.readout.showPointer(event, [
-        ctx.tVars("midi_velocity_value", { lane: ctx.t("midi_velocity_lane"), value }),
-    ]);
-    ctx.repaint();
-}
-
-/** 力度斜坡：按下点到当前位置画一条线性斜坡。 */
-function velocityRampMove(
-    gesture: MidiGestureOf<"velocity-ramp">,
-    ctx: MidiGestureContext,
-    _point: MidiContentPoint,
-    event: globalThis.PointerEvent,
-): void {
-    const view = ctx.readViewport();
-    const fromValue = velocityValueAtY(gesture.startY, gesture.laneHeight);
-    const toValue = velocityValueAtY(event.clientY - gesture.laneTop, gesture.laneHeight);
-    ctx.draftRef.current = planVelocityRamp({
-        notes: gesture.base,
-        indices: gesture.indices,
-        fromSec: xToSec(view, gesture.startX),
-        toSec: xToSec(view, gesture.lastX),
-        fromValue,
-        toValue,
-    });
-    ctx.readout.showPointer(event, [
-        ctx.tVars("midi_velocity_ramp_values", {
-            label: ctx.t("midi_velocity_ramp"),
-            from: fromValue,
-            to: toValue,
-        }),
-    ]);
-    ctx.repaint();
-}
-
-/** 力度涂抹：扫过的柱子刷成当前高度。 */
-function velocityPaintMove(
-    gesture: MidiGestureOf<"velocity-paint">,
-    ctx: MidiGestureContext,
-    _point: MidiContentPoint,
-    event: globalThis.PointerEvent,
-): void {
-    const view = ctx.readViewport();
-    const value = velocityValueAtY(event.clientY - gesture.laneTop, gesture.laneHeight);
-    const bar = hitVelocityBar({
-        notes: gesture.base,
-        v: view,
-        xPx: gesture.lastX,
-        tolerancePx: 1,
-    });
-    if (bar) {
-        const current = ctx.draftRef.current ?? gesture.base;
-        const next = current.map((note, index) =>
-            bar.indices.includes(index) ? { ...note, velocity: value } : note,
-        );
-        ctx.draftRef.current = next;
-        // 触摸到的柱都记进 indices：收尾时选区保持在"被刷过的那几枚"上。
-        const touched = new Set([...gesture.indices, ...bar.indices]);
-        gesture.indices = [...touched];
-    }
-    ctx.readout.showPointer(event, [
-        ctx.tVars("midi_velocity_value", { lane: ctx.t("midi_velocity_lane"), value }),
-    ]);
-    ctx.repaint();
-}
-
 /** 平移：用**绝对**位置写入（相对累加会在指针回到原点时回不到原点）。 */
 function panMove(gesture: MidiGestureOf<"pan">, ctx: MidiGestureContext): void {
     ctx.viewportRef.current.scrollToPx(
@@ -689,17 +604,5 @@ export const MIDI_GESTURE_TABLE = {
             ctx.resetCursor(gesture);
             ctx.repaint();
         },
-    },
-    velocity: {
-        onMove: (gesture, ctx, point, event) => velocityMove(gesture, ctx, point, event),
-        onRelease: (gesture, ctx) => commitDraft(ctx, gesture, gesture.indices),
-    },
-    "velocity-ramp": {
-        onMove: (gesture, ctx, point, event) => velocityRampMove(gesture, ctx, point, event),
-        onRelease: (gesture, ctx) => commitDraft(ctx, gesture, gesture.indices),
-    },
-    "velocity-paint": {
-        onMove: (gesture, ctx, point, event) => velocityPaintMove(gesture, ctx, point, event),
-        onRelease: (gesture, ctx) => commitDraft(ctx, gesture, gesture.indices),
     },
 } satisfies { readonly [K in MidiGesture["kind"]]: MidiGestureHandler<MidiGestureOf<K>> };

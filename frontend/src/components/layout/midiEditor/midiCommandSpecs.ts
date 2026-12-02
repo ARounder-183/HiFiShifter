@@ -71,7 +71,6 @@ import {
     pasteFromSmf,
     patchMidiSettings,
     selectAdjacentNote,
-    setLane,
     splitAtPlayhead,
     toggleMuteSelected,
     zoomToFit,
@@ -230,7 +229,6 @@ export type MidiEditCommand =
     | "setGrid"
     | "setMidiSnapGrid"
     | "toggleMidiSnap"
-    | "setLane"
     | "togglePreview"
     | "previewSettings"
     | "laneSetVelocity"
@@ -885,15 +883,6 @@ export const MIDI_COMMANDS = {
         checked: (state) => state.midiSnapEnabled,
         menuBarExcludedReason: "吸附是工具条磁铁（左键开关 / 右键选划分）",
         run: (ctx) => patchMidiSettings(ctx, { snapEnabled: !ctx.snapEnabled }),
-    },
-    setLane: {
-        group: "toolbar",
-        labelKey: "midi_lane_menu",
-        surfaces: ["toolbarOverflow"],
-        menuBarExcludedReason: "控制器行是工具条按钮的右键菜单（带当前 lane 的勾选态）",
-        run: (ctx, payload) => {
-            if (payload === "velocity" || payload === "expression") setLane(ctx, payload);
-        },
     },
     togglePreview: {
         group: "toolbar",

@@ -73,7 +73,7 @@ import {
     midiPitchFlattenLabelKey,
     normalizeMidiPitchReference,
 } from "../../../features/midiEditor/pitchReference";
-import { buildMidiLaneMenu } from "./midiLaneMenu";
+import { buildMidiLaneStackMenu } from "./midiLaneMenu";
 import { midiChannelMenuItems } from "./midiChannelMenu";
 import { MidiSnapMenu } from "./MidiSnapMenu";
 import { MidiSourceMenu } from "./MidiSourceMenu";
@@ -194,28 +194,34 @@ export function MidiEditorToolbar({
         [mask, patchChannels, t, tVars, theme],
     );
 
-    const laneLabel = midiLaneLabel(t, {
-        lane: toolbar.lane,
-        expressionKind: toolbar.expressionKind,
-        expressionController: toolbar.expressionController,
-    });
-    const laneTooltip = tVars("midi_lane_tooltip", { lane: laneLabel });
+    /*
+     * 行栈的标签与提示：一条行时就是它的名字，多条时用本语言的列举分隔符串起来。
+     *
+     * 【为什么不在按钮上写"3 条"】按钮是图标（SliderIcon），数字只能进 tooltip；
+     * 而"哪几条"正是用户打开菜单前最想知道的事。
+     */
+    const laneNames = toolbar.laneSpecs.map((spec) => midiLaneLabel(t, tVars, spec.source));
+    const laneLabel = laneNames[0] ?? t("midi_expression_lane");
+    const laneTooltip =
+        laneNames.length > 0
+            ? tVars("midi_lane_tooltip", { lane: laneNames.join(t("midi_list_separator")) })
+            : t("midi_lane_stack_empty");
 
-    const laneMenuItems = buildMidiLaneMenu(
+    const laneMenuItems = buildMidiLaneStackMenu(
         {
-            lane: toolbar.lane,
-            expressionKind: toolbar.expressionKind,
-            expressionController: toolbar.expressionController,
-            expressionChannel: toolbar.expressionChannel,
+            lanes: toolbar.laneSpecs,
+            laneVisible: toolbar.laneVisible,
             expressionRoundTrip: toolbar.expressionRoundTrip,
+            targetLaneId: null,
             t,
             tVars,
         },
         {
-            setLane: toolbar.setLane,
-            setExpressionKind: toolbar.setExpressionKind,
-            setExpressionController: toolbar.setExpressionController,
-            setExpressionChannel: toolbar.setExpressionChannel,
+            addLane: toolbar.addLane,
+            removeLane: toolbar.removeLane,
+            setLaneSource: toolbar.setLaneSource,
+            setLaneChannel: toolbar.setLaneChannel,
+            setLaneVisible: toolbar.setLaneVisible,
         },
     );
 
@@ -294,7 +300,7 @@ export function MidiEditorToolbar({
                 separatorBefore: true,
                 onSelect: () => setLaneVisible(!toolbar.laneVisible),
             },
-            { key: "lane-kind", label: t("midi_lane_menu"), items: laneMenuItems },
+            { key: "lane-stack", label: t("midi_lane_menu"), items: laneMenuItems },
             {
                 key: "preview",
                 label: t("midi_preview_toggle"),

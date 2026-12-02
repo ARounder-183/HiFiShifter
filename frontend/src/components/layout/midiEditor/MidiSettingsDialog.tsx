@@ -16,7 +16,7 @@ import type { ReactNode } from "react";
 import { AppDialog } from "../../../ui/Dialog";
 import { AppField, AppForm, AppSwitchRow } from "../../../ui/Field";
 import { AppNumberField, AppSelect } from "../../../ui";
-import { MIDI_GRID_SIZE_CHOICES, MIDI_LANE_HEIGHT } from "../../../features/midiEditor/settings";
+import { MIDI_GRID_SIZE_CHOICES } from "../../../features/midiEditor/settings";
 import type { MidiEditorSettings } from "../../../features/midiEditor/settings";
 import { midiChannelOptions } from "../../../features/midiEditor/channels";
 import type { MidiText } from "./midiTransformScope";
@@ -163,25 +163,13 @@ export function MidiSettingsDialog({
                 <div className="my-1 h-px bg-qt-border" />
 
                 <Section title={t("midi_settings_section_lane")}>
+                    {/*
+                     * 【为什么这里没有"行高"】行高是**每一条** lane 的属性，而且
+                     * 最高频的调法是直接拖它左列顶边的那条手柄（见 MidiLaneLabel）。
+                     * 在对话框里再放一个"行高"数字框，等于给同一件事造第二个入口，
+                     * 而它只能改"某一条"——对话框却不知道用户指的是哪一条。
+                     */}
                     <div className="grid grid-cols-2 gap-3">
-                        <AppField label={t("midi_settings_lane_height")}>
-                            <AppNumberField
-                                value={settings.laneHeightPx}
-                                unit="integer"
-                                min={MIDI_LANE_HEIGHT.min}
-                                max={MIDI_LANE_HEIGHT.max}
-                                disabled={!settings.laneVisible}
-                                onCommit={(value) =>
-                                    patchSettings({
-                                        laneVisible: true,
-                                        laneHeightPx: Math.max(
-                                            MIDI_LANE_HEIGHT.min,
-                                            Math.min(MIDI_LANE_HEIGHT.max, Math.round(value)),
-                                        ),
-                                    })
-                                }
-                            />
-                        </AppField>
                         <AppSwitchRow
                             label={t("midi_settings_lane_visible")}
                             checked={settings.laneVisible}

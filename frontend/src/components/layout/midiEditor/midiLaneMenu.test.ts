@@ -1,16 +1,19 @@
 /**
- * 控制器行菜单的**结构契约**。
+ * 行栈菜单的**结构契约**。
  *
- * 三条硬约束：
- * 1. 菜单里**没有「隐藏」** —— 显隐是工具条按钮左键的事，不是一种 lane；
+ * 四条硬约束：
+ * 1. 菜单里**没有「隐藏」**作为单选组 —— 显隐是工具条按钮左键的事，菜单里只有一条
+ *    显式勾选项；
  * 2. 控制器清单是**完整的 0–127**（分四页），不是"四个常用号"；
- * 3. "只读"标注只在**往返能力位**为 partial 时出现 —— 可写时出现"只读"就是谎报。
+ * 3. "只读"标注只在**往返能力位**为 partial 时出现 —— 可写时出现"只读"就是谎报；
+ * 4. 已经加进行栈的源**不能再加一次**（同一份数据画两遍只会让人以为它有两份）。
  */
 import { describe, expect, it, vi } from "vitest";
 
-import { buildMidiLaneMenu, type MidiLaneMenuActions } from "./midiLaneMenu";
+import { buildMidiLaneStackMenu, type MidiLaneMenuActions } from "./midiLaneMenu";
 import type { MessageKey } from "../../../i18n/messages";
 import type { ExpressionRoundTrip } from "../../../features/midiEditor/types";
+import { DEFAULT_MIDI_LANES, type MidiLaneSpec } from "../../../features/midiEditor/lanes";
 
 /** 一份最小词表：只用来确认"哪一项是哪一项"，不测文案。 */
 const t = (key: MessageKey): string => String(key);
@@ -20,48 +23,66 @@ const tVars = (key: MessageKey, vars: Record<string, string | number>): string =
 
 function actions(): MidiLaneMenuActions {
     return {
-        setLane: vi.fn(),
-        setExpressionKind: vi.fn(),
-        setExpressionController: vi.fn(),
-        setExpressionChannel: vi.fn(),
+        addLane: vi.fn(),
+        removeLane: vi.fn(),
+        setLaneSource: vi.fn(),
+        setLaneChannel: vi.fn(),
+        setLaneVisible: vi.fn(),
     };
 }
 
 function build(
-    lane: "velocity" | "expression" = "velocity",
-    expressionRoundTrip: ExpressionRoundTrip = "full",
+    options: {
+        readonly lanes?: readonly MidiLaneSpec[];
+        readonly targetLaneId?: string | null;
+        readonly expressionRoundTrip?: ExpressionRoundTrip;
+    } = {},
 ) {
-    return buildMidiLaneMenu(
+    const act = actions();
+    const items = buildMidiLaneStackMenu(
         {
-            lane,
-            expressionKind: "pitch_bend",
-            expressionController: 1,
-            expressionChannel: null,
-            expressionRoundTrip,
+            lanes: options.lanes ?? DEFAULT_MIDI_LANES,
+            laneVisible: true,
+            expressionRoundTrip: options.expressionRoundTrip ?? "full",
+            targetLaneId: options.targetLaneId ?? null,
             t,
             tVars,
         },
-        actions(),
+        act,
     );
+    return { items, act };
 }
 
-describe("控制器行菜单", () => {
-    it('没有「隐藏」项，也没有任何一种 "none" lane', () => {
-        const keys = build().map((item) => item.key);
-        expect(keys).not.toContain("lane-none");
-        expect(keys).toEqual(["lane-velocity", "lane-expression"]);
-        expect(JSON.stringify(build())).not.toContain("midi_lane_none");
+/** 在二级子菜单里按 key 找一项（找不到就抛错，避免断言静默通过）。 */
+function item(items: ReturnType<typeof build>["items"], key: string) {
+    const found = items.find((entry) => entry.key === key);
+    if (!found) throw new Error("missing menu item " + key);
+    return found;
+}
+
+describe("行栈菜单", () => {
+    it("工具条菜单：显隐 + 添加 + 删除，没有「隐藏」单选组", () => {
+        const { items } = build();
+        expect(items.map((entry) => entry.key)).toEqual([
+            "lane-visible",
+            "lane-add",
+            "lane-remove",
+        ]);
+        expect(JSON.stringify(items)).not.toContain("midi_lane_none");
     });
 
-    it("力度是单选，且当前 lane 被勾选", () => {
-        expect(build("velocity")[0]!.checked).toBe(true);
-        expect(build("expression")[0]!.checked).toBe(false);
+    it("显隐是勾选项，点一下就是取反（不是一条命令）", () => {
+        const { items, act } = build();
+        item(items, "lane-visible").onSelect?.();
+        expect(act.setLaneVisible).toHaveBeenCalledWith(false);
     });
 
-    it("控制器子菜单：弯音 + 四页 0–127 + 通道，可写时**没有**只读标注", () => {
-        const items = build()[1]!.items ?? [];
-        const pages = items.filter((item) => item.key.startsWith("lane-cc-page-"));
-        expect(pages.map((item) => item.key)).toEqual([
+    it("添加子菜单：弯音 + 四页 0–127，可写时**没有**只读标注", () => {
+        const { items } = build();
+        const add = item(items, "lane-add");
+        const cc = item(add.items ?? [], "lane-source-cc");
+        const pages = cc.items ?? [];
+        expect(pages.map((entry) => entry.key)).toEqual([
             "lane-cc-page-0",
             "lane-cc-page-32",
             "lane-cc-page-64",
@@ -70,46 +91,97 @@ describe("控制器行菜单", () => {
         // 四页合起来正好 128 个控制器，一个不少、一个不重。
         const controllers = pages.flatMap((page) => page.items ?? []);
         expect(controllers).toHaveLength(128);
-        expect(new Set(controllers.map((item) => item.key)).size).toBe(128);
+        expect(new Set(controllers.map((entry) => entry.key)).size).toBe(128);
         // 可写时不应出现任何只读标注。
-        expect(items.every((item) => item.hint === undefined)).toBe(true);
+        expect(controllers.every((entry) => entry.hint === undefined)).toBe(true);
+    });
+
+    it("已经在行栈里的源不能再加（力度默认就有一条）", () => {
+        const { items } = build();
+        const add = item(items, "lane-add");
+        const velocity = item(add.items ?? [], "lane-source-velocity");
+        expect(velocity.disabled).toBe(true);
+        const pitchBend = item(add.items ?? [], "lane-source-pitch-bend");
+        expect(pitchBend.disabled).toBe(false);
     });
 
     it("往返能力位为 partial 时，弯音与每个 CC 都标出只读原因", () => {
-        const items = build("expression", "notesAndControllersOnly")[1]!.items ?? [];
-        const selectable = items.filter((item) => item.radio === true);
+        const { items } = build({ expressionRoundTrip: "notesAndControllersOnly" });
+        const add = item(items, "lane-add");
+        // 力度行写的是音符表，与控制器往返能力无关 —— 它不该带只读标注。
+        const selectable = (add.items ?? []).filter(
+            (entry) => entry.radio === true && entry.key !== "lane-source-velocity",
+        );
         expect(selectable.length).toBeGreaterThan(0);
-        for (const item of selectable) {
-            expect(item.hint, item.key).toBe("midi_lane_roundtrip_partial");
+        for (const entry of selectable) {
+            expect(entry.hint, entry.key).toBe("midi_lane_roundtrip_partial");
+        }
+        const ccPages = item(add.items ?? [], "lane-source-cc").items ?? [];
+        for (const page of ccPages) {
+            for (const entry of page.items ?? []) {
+                expect(entry.hint, entry.key).toBe("midi_lane_roundtrip_partial");
+            }
         }
     });
 
-    it("选控制器项 = 切 lane + 设源（一次点击完成两件事）", () => {
-        const act = actions();
-        const items = buildMidiLaneMenu(
-            {
-                lane: "velocity",
-                expressionKind: "pitch_bend",
-                expressionController: 1,
-                expressionChannel: null,
-                expressionRoundTrip: "full",
-                t,
-                tVars,
-            },
-            act,
-        );
-        const page = items[1]!.items!.find((item) => item.key === "lane-cc-page-0")!;
-        const cc11 = page.items!.find((item) => item.key === "lane-cc-11")!;
+    it("添加一条 CC11 = 一次 addLane（不再有「切 lane + 设源」的三步）", () => {
+        const { items, act } = build();
+        const add = item(items, "lane-add");
+        const cc = item(add.items ?? [], "lane-source-cc");
+        const page = item(cc.items ?? [], "lane-cc-page-0");
+        const cc11 = item(page.items ?? [], "lane-cc-11");
         cc11.onSelect?.();
-        expect(act.setExpressionKind).toHaveBeenCalledWith("cc");
-        expect(act.setExpressionController).toHaveBeenCalledWith(11);
-        expect(act.setLane).toHaveBeenCalledWith("expression");
+        expect(act.addLane).toHaveBeenCalledWith({ kind: "control_change", controller: 11 });
     });
 
-    it("通道子菜单是「全部 + 16 个通道」", () => {
-        const items = build()[1]!.items!;
-        const channel = items.find((item) => item.key === "lane-channel")!;
+    it("标签菜单：数据源 + 通道 + 删除这一行", () => {
+        const { items } = build({ targetLaneId: "lane-1" });
+        expect(items.map((entry) => entry.key)).toEqual([
+            "lane-source",
+            "lane-channel",
+            "lane-remove",
+        ]);
+        const source = item(items, "lane-source");
+        const velocity = item(source.items ?? [], "lane-source-velocity");
+        expect(velocity.checked).toBe(true);
+        const channel = item(items, "lane-channel");
         expect(channel.items).toHaveLength(17);
         expect(channel.items![0]!.checked).toBe(true);
+    });
+
+    it("改源不换 id：setLaneSource(这一行的 id, 新源)", () => {
+        const { items, act } = build({ targetLaneId: "lane-1" });
+        const source = item(items, "lane-source");
+        item(source.items ?? [], "lane-source-pitch-bend").onSelect?.();
+        expect(act.setLaneSource).toHaveBeenCalledWith("lane-1", { kind: "pitch_bend" });
+    });
+
+    it("删除这一行走 removeLane(这一行的 id)", () => {
+        const { items, act } = build({ targetLaneId: "lane-1" });
+        item(items, "lane-remove").onSelect?.();
+        expect(act.removeLane).toHaveBeenCalledWith("lane-1");
+    });
+
+    it("行栈满了：添加项禁用并给出上限文案", () => {
+        const lanes: MidiLaneSpec[] = [
+            { id: "lane-1", source: { kind: "velocity" }, heightPx: 96, channel: null },
+            { id: "lane-2", source: { kind: "pitch_bend" }, heightPx: 96, channel: null },
+            {
+                id: "lane-3",
+                source: { kind: "control_change", controller: 1 },
+                heightPx: 96,
+                channel: null,
+            },
+            {
+                id: "lane-4",
+                source: { kind: "control_change", controller: 11 },
+                heightPx: 96,
+                channel: null,
+            },
+        ];
+        const { items } = build({ lanes });
+        const add = item(items, "lane-add");
+        expect(add.disabled).toBe(true);
+        expect(add.hint).toBe("midi_lane_stack_full");
     });
 });

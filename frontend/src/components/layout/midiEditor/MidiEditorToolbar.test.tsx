@@ -25,6 +25,7 @@ import { MidiEditorToolbar } from "./MidiEditorToolbar";
 import { TRANSPORT_ACTION_EVENT, type TransportActionDetail } from "./midiTransport";
 import { MIDI_TOOLBAR_TIERS } from "./midiToolbarSlots";
 import type { MidiShellModel, MidiToolbarModel } from "./midiModelFacades";
+import { DEFAULT_MIDI_LANES } from "../../../features/midiEditor/lanes";
 
 /** 工具条读到的两个窗口（外壳状态片 + 控件）。 */
 type ToolbarHarness = MidiToolbarModel & MidiShellModel;
@@ -64,17 +65,18 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
         clip: null,
         canImportMidiAsClip: () => true,
         patchMidiSettings: vi.fn(),
-        lane: "velocity",
+        laneSpecs: DEFAULT_MIDI_LANES,
         laneVisible: true,
-        setLane: vi.fn(),
         setLaneVisible: vi.fn(),
         toggleChannelFilter: vi.fn(),
-        expressionKind: "pitch_bend",
-        expressionController: 1,
-        expressionChannel: null,
-        setExpressionKind: vi.fn(),
-        setExpressionController: vi.fn(),
-        setExpressionChannel: vi.fn(),
+        addLane: vi.fn(),
+        removeLane: vi.fn(),
+        setLaneSource: vi.fn(),
+        setLaneChannel: vi.fn(),
+        setLaneHeight: vi.fn(),
+        laneReadonlyFor: () => false,
+        laneReadonlyReasonFor: () => null,
+        expressionEditChannelFor: () => 0,
         canWrite: true,
         takeReadonly: false,
         errorDetail: "",

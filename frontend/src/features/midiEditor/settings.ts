@@ -26,17 +26,12 @@
 
 import type { GridSize } from "../session/sessionTypes";
 import { VALID_GRID_SIZES } from "../session/sessionSlice/settings";
-
-/**
- * 控制器行的**类型**。与"是否展开"正交 —— 见 `MidiEditorSettings.laneVisible`。
- *
- * 【为什么它住在这里】它现在是一份**持久化设置**（用户上次看的是哪条 lane，重开面板
- * 要回到那一条）。类型跟着数据走，界面层只消费。
- */
-export type MidiLaneKind = "velocity" | "expression";
-
-/** 合法的 lane 类型（词表只有一处）。 */
-export const MIDI_LANE_KINDS: readonly MidiLaneKind[] = ["velocity", "expression"];
+import {
+    DEFAULT_MIDI_LANES,
+    migrateLegacyMidiLanes,
+    normalizeMidiLanes,
+    type MidiLaneSpec,
+} from "./lanes";
 
 /** MIDI 编辑器自己的设置片（持久化到 UI 设置）。 */
 export interface MidiEditorSettings {
@@ -89,22 +84,16 @@ export interface MidiEditorSettings {
      */
     followSelection: boolean;
     /**
-     * 控制器行显示**哪一条**（力度 / 控制器）。
+     * 控制器**行栈**：0..4 条行（见 `features/midiEditor/lanes`）。
      *
-     * 【为什么与 `laneVisible` 分开】显隐是二元开关（工具条按钮左键，高频），
-     * lane 是互斥选择（菜单，低频）。合成一个三态字段时，"隐藏"只能变成单选组里的
-     * 一项 —— 那正是"菜单里不该有隐藏"的由来。两者正交，就不该共用一个入口。
+     * 【为什么是一个数组而不是一个枚举】同时看两条（力度 + CC11）是同一次编辑的
+     * 常态；"哪一条"与"多高"也必须是同一份数据 —— 分成两个字段时，任何一方都能
+     * 单独把行栈压成一条缝。空数组 = 行栈里没有行（与 `laneVisible` 正交：
+     * 隐藏行栈不丢配置）。
      */
-    lane: MidiLaneKind;
-    /** 控制器行是否展开（工具条按钮左键）。 */
+    lanes: MidiLaneSpec[];
+    /** 行栈是否展开（工具条按钮左键）。与 `lanes` 正交 —— 隐藏不丢配置。 */
     laneVisible: boolean;
-    /**
-     * 控制器行高度（CSS px）。0 = 折叠。
-     *
-     * 【为什么与 `laneVisible` 分开】显隐是二元开关，高度是连续量。合成一个字段时
-     * "隐藏"只能变成高度的一个特殊值，拖拽恢复时就没有"上次多高"可回。
-     */
-    laneHeightPx: number;
     /** 新音符是否吸附到当前音阶（±1 半音内才修正）。 */
     scaleSnap: boolean;
     /**
@@ -123,26 +112,6 @@ export interface MidiEditorSettings {
      */
     channelMask: number;
 }
-
-/**
- * 控制器行高度的约束。
- *
- * `collapseBelow` 是"拖到这个值以下就视为折叠"的阈值：低于它放不下一根柱子 +
- * 一条参考线，继续保留只会变成一条看不清的缝。
- */
-export const MIDI_LANE_HEIGHT = {
-    min: 28,
-    default: 96,
-    max: 320,
-    collapseBelow: 44,
-    /**
-     * 卷帘至少保留的高度（CSS px）。
-     *
-     * 【为什么是常量】旧实现把它写成 `element.clientHeight - 160` 的字面量，
-     * 与 `max: 320` 是同一个约束的两半，改一处忘一处就会出现"lane 能把卷帘压成缝"。
-     */
-    minRollPx: 160,
-} as const;
 
 /**
  * 片段长度的可拖范围（秒）。
@@ -169,9 +138,8 @@ export const DEFAULT_MIDI_EDITOR_SETTINGS: MidiEditorSettings = {
     showGhosts: false,
     followArrangeGrid: false,
     followSelection: false,
-    lane: "velocity",
+    lanes: [...DEFAULT_MIDI_LANES],
     laneVisible: true,
-    laneHeightPx: MIDI_LANE_HEIGHT.default,
     scaleSnap: false,
     showChannelBadge: true,
     channelMask: 0xffff,
@@ -207,7 +175,7 @@ function bool(value: unknown, fallback: boolean): boolean {
  */
 export function normalizeMidiEditorSettings(
     base: MidiEditorSettings,
-    patch: Partial<MidiEditorSettings> | null | undefined,
+    patch: (Partial<MidiEditorSettings> & LegacyMidiLaneSettings) | null | undefined,
 ): MidiEditorSettings {
     const input = patch ?? {};
     return {
@@ -223,14 +191,8 @@ export function normalizeMidiEditorSettings(
         showGhosts: bool(input.showGhosts, base.showGhosts),
         followArrangeGrid: bool(input.followArrangeGrid, base.followArrangeGrid),
         followSelection: bool(input.followSelection, base.followSelection),
-        lane: isMidiLaneKind(input.lane) ? input.lane : base.lane,
+        lanes: resolveLanes(input, base),
         laneVisible: bool(input.laneVisible, base.laneVisible),
-        // 【显示但高度 0 是死状态】归一化时纠正为默认高度。
-        laneHeightPx: resolveLaneHeight(
-            bool(input.laneVisible, base.laneVisible),
-            clampInt(input.laneHeightPx, base.laneHeightPx, 0, MIDI_LANE_HEIGHT.max),
-            base.laneHeightPx,
-        ),
         scaleSnap: bool(input.scaleSnap, base.scaleSnap),
         showChannelBadge: bool(input.showChannelBadge, base.showChannelBadge),
         channelMask: clampMask(input.channelMask, base.channelMask),
@@ -238,23 +200,35 @@ export function normalizeMidiEditorSettings(
 }
 
 /**
- * 归一化控制器行高度。
+ * 归一化行栈，并把**旧版本落盘过的 lane 字段**迁移过来。
  *
- * 两条规则：
- * 1. 展开时高度必须 ≥ min（"显示但高度 0"是死状态）；
- * 2. 折叠时允许 0，但恢复时要能回到一个合法值 —— 由调用方记住上次高度。
+ * 旧载荷里有 `lane: "velocity" | "expression"` 与 `laneHeightPx`，没有 `lanes`。
+ * 迁移只在 `lanes` **缺失**时发生：一旦用户有了行栈，旧字段就该被忽略，
+ * 而不是每次读设置都把它拼回去。
  */
-function resolveLaneHeight(visible: boolean, height: number, fallback: number): number {
-    if (!visible) return Math.max(0, Math.min(MIDI_LANE_HEIGHT.max, height));
-    if (height < MIDI_LANE_HEIGHT.min) {
-        return Math.max(MIDI_LANE_HEIGHT.min, Math.min(MIDI_LANE_HEIGHT.max, fallback));
+function resolveLanes(
+    input: Partial<MidiEditorSettings> & LegacyMidiLaneSettings,
+    base: MidiEditorSettings,
+): MidiLaneSpec[] {
+    if (input.lanes !== undefined) return normalizeMidiLanes(input.lanes, base.lanes);
+    if (input.lane !== undefined || input.laneHeightPx !== undefined) {
+        return migrateLegacyMidiLanes({
+            lane: input.lane,
+            laneHeightPx: input.laneHeightPx,
+        });
     }
-    return Math.min(MIDI_LANE_HEIGHT.max, height);
+    return base.lanes;
 }
 
-/** 合法的 lane 类型。 */
-export function isMidiLaneKind(value: unknown): value is MidiLaneKind {
-    return typeof value === "string" && (MIDI_LANE_KINDS as readonly string[]).includes(value);
+/**
+ * 旧版本落盘过的 lane 字段（**只读**，用于迁移）。
+ *
+ * 【为什么单独一个类型】它们已经从 `MidiEditorSettings` 里删掉了；留在这里是为了
+ * 让"读旧载荷"这件事在类型上可见，而不是在 normalize 里用 `as any` 抹过去。
+ */
+interface LegacyMidiLaneSettings {
+    readonly lane?: unknown;
+    readonly laneHeightPx?: unknown;
 }
 
 /** 通道掩码：只保留低 16 位；坏值退回 base。 */
@@ -273,7 +247,7 @@ export function readMidiEditorSettings(value: unknown): MidiEditorSettings {
     if (value == null || typeof value !== "object") return { ...DEFAULT_MIDI_EDITOR_SETTINGS };
     return normalizeMidiEditorSettings(
         DEFAULT_MIDI_EDITOR_SETTINGS,
-        value as Partial<MidiEditorSettings>,
+        value as Partial<MidiEditorSettings> & LegacyMidiLaneSettings,
     );
 }
 

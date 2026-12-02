@@ -28,7 +28,7 @@ import type { MidiExpressionEvent } from "../../../features/midiEditor/types";
 import type { MidiEditorColors } from "./midiEditorColors";
 import { secToX, type MidiViewport } from "./midiViewport";
 import { matchingPoints, type MidiExpressionSource } from "./midiExpressionEdit";
-import { expressionLaneValueY } from "./midiExpressionLayout";
+import { midiLaneReferenceValues, midiLaneValueToY } from "./midiLaneModel";
 import { drawLaneGrid } from "./midiLaneChrome";
 import type { TimelineTick } from "../timeline/runtime/buildTimelineTicks";
 
@@ -94,10 +94,9 @@ export function MidiExpressionLane({
              * 【设备像素】与力度行、卷帘网格同一条落笔契约（见 horizontalHairlineGeometry）。
              */
             ctx.fillStyle = d.colors.laneGrid;
-            const guides = d.source.kind === "pitch_bend" ? [-8192, 0, 8191] : [0, 64, 127];
-            for (const value of guides) {
+            for (const value of midiLaneReferenceValues(d.source)) {
                 const geometry = horizontalHairlineGeometry(
-                    expressionLaneValueY(d.source, value, height),
+                    midiLaneValueToY(d.source, value, height),
                     1,
                     dpr,
                 );
@@ -107,7 +106,7 @@ export function MidiExpressionLane({
             const points = matchingPoints(d.readEvents(), d.source, d.channel)
                 .map((point) => ({
                     x: secToX(view, point.timeSec),
-                    y: expressionLaneValueY(d.source, point.value, height),
+                    y: midiLaneValueToY(d.source, point.value, height),
                 }))
                 // 表可能未排序（刚插入的点在末尾）：画线前按时间排。
                 .sort((a, b) => a.x - b.x);

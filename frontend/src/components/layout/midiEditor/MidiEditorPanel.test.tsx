@@ -24,6 +24,7 @@ import { enUS } from "../../../i18n/en-US";
 import { I18nProvider } from "../../../i18n/I18nProvider";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
 import { setMidiEditorUi } from "../../../features/session/sessionSlice";
+import { DEFAULT_MIDI_LANES } from "../../../features/midiEditor/lanes";
 import { MidiEditorPanel } from "./MidiEditorPanel";
 import type {
     MidiLanesModel,
@@ -94,10 +95,19 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiEditor
         patchPreview: noop,
         isPlaying: false,
         locateClipStart: noop,
-        lane: "velocity",
+        laneSpecs: DEFAULT_MIDI_LANES,
         laneVisible: true,
-        setLane: noop,
         setLaneVisible: noop,
+        addLane: noop,
+        removeLane: noop,
+        setLaneSource: noop,
+        setLaneChannel: noop,
+        setLaneHeight: noop,
+        laneReadonlyFor: () => false,
+        laneReadonlyReasonFor: () => null,
+        expressionEditChannelFor: () => 0,
+        expressionRoundTrip: "full",
+        expressionEvents: [],
         readout: {
             enabled: false,
             pointerRef: { current: null },
@@ -107,18 +117,10 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiEditor
             showAxis: noop,
             hideAxis: noop,
         },
-        expressionKind: "pitch_bend",
-        setExpressionKind: noop,
-        expressionController: 1,
-        setExpressionController: noop,
-        expressionChannel: null,
-        setExpressionChannel: noop,
         canWrite: true,
         takeReadonly: false,
         isActive: false,
         playheadInClip: false,
-        laneReadonly: false,
-        laneReadonlyReason: "",
         errorDetail: "",
         showError: noop,
         canImportMidiAsClip: () => true,

@@ -68,8 +68,10 @@ describe("监控边界", () => {
 
     it("控制器行栈不读试听掩码（它画的是内容，不是监听）", () => {
         // 行栈是本轮新增的表面：控制器曲线属于内容，任何监听状态都不得影响它。
-        const lane = read("components/layout/midiEditor/MidiEditorLane.tsx");
-        expect(lane).not.toContain("preview");
+        for (const name of ["MidiLaneStack.tsx", "MidiLaneLabel.tsx"]) {
+            const lane = read("components/layout/midiEditor/" + name);
+            expect(lane, name).not.toContain("preview");
+        }
     });
 
     it("时间轴预览不按试听状态改色（只见内容）", () => {

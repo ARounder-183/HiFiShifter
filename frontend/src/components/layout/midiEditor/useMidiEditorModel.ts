@@ -87,7 +87,7 @@ import { useMidiTransport } from "./useMidiTransport";
 import { isActiveMidiEditorRoot, subscribeActiveMidiEditorRoot } from "./midiEditorActiveRoot";
 import { indicesOfHandles } from "./midiNoteIdentity";
 import { isMidiEditCommand, type MidiEditCommand, type MidiMenuCaps } from "./midiMenuModel";
-import type { MidiExpressionSource } from "./midiExpressionEdit";
+import type { MidiLaneSpec } from "../../../features/midiEditor/lanes";
 import { useMidiCommands } from "./useMidiCommands";
 import type { MidiWheelBindings } from "./midiWheelMatrix";
 import { midiSessionBindingKey, readMidiSession, writeMidiSession } from "./midiEditorSessionCache";
@@ -108,7 +108,6 @@ import {
     subscribeNoteClipboard,
 } from "../../../features/midiEditor/noteClipboard";
 import { clearMidiLayers, popTopMidiLayer } from "./midiLayerStack";
-import { useMidiLaneChrome } from "./useMidiLaneChrome";
 import { useMidiTakeRefresh } from "./useMidiTakeRefresh";
 import type {
     MidiEditorFacades,
@@ -120,12 +119,7 @@ import type {
 
 export { isActiveMidiEditorRoot, setActiveMidiEditorRoot } from "./midiEditorActiveRoot";
 
-export type {
-    ExpressionGestureState,
-    GestureKind,
-    MidiGesture,
-    MidiContentPoint,
-} from "./midiGestureState";
+export type { MidiAnyGesture, MidiContentPoint, MidiGesture } from "./midiGestureState";
 
 export interface MidiEditorModelArgs {
     readonly clipId: string | null;
@@ -394,9 +388,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         });
 
     // ── 状态 ────────────────────────────────────────────────────────
-    const [expressionKind, setExpressionKind] = React.useState<"pitch_bend" | "cc">("pitch_bend");
-    const [expressionController, setExpressionController] = React.useState(1);
-    const [expressionChannel, setExpressionChannel] = React.useState<number | null>(null);
     /*
      * 音符剪贴板是**模块级单例**（见 `features/midiEditor/noteClipboard`）：
      * 两块面板共享，面板卸载不丢。这里只订阅"枚数"，用于工具条读数与菜单可用态。
@@ -567,42 +558,54 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      */
     const expressionEventsRef = React.useRef<readonly MidiExpressionEvent[]>(expressionEvents);
     expressionEventsRef.current = expressionEvents;
-    /** 当前要画的源（弯音 / 某个 CC）。 */
-    const expressionSource = React.useMemo<MidiExpressionSource>(
-        () =>
-            expressionKind === "pitch_bend"
-                ? { kind: "pitch_bend" }
-                : { kind: "control_change", controller: expressionController },
-        [expressionController, expressionKind],
+    /*
+     * ── 行栈 ────────────────────────────────────────────────────────
+     *
+     * 行栈是**一份数组**（`midiSettings.lanes`），每一条自带源 / 高度 / 通道过滤。
+     * 下面这组派生值回答"某一行现在能不能写、写进哪个通道、画哪份事件"。
+     *
+     * 【为什么提前到命令层之前】lane 右键菜单与命令都要读它们（只读时写入项禁用）。
+     * 放在 `useMidiCommands` 之后会形成"命令层引用尚未声明的变量"。
+     */
+    const laneSpecs = midiSettings.lanes;
+    const expressionRoundTrip = snapshot?.expressionRoundTrip ?? "full";
+    /**
+     * 这一行是否只读。
+     *
+     * 力度行只受"能不能写音符"约束；控制器行还要看**往返能力位**（含 SysEx / Meta
+     * 的 take 写回去会丢事件）。逐行判断而不是全局一个布尔：同一份 take 上，力度
+     * 可写而 CC 不可写是常态。
+     */
+    const laneReadonlyFor = React.useCallback(
+        (spec: MidiLaneSpec): boolean =>
+            spec.source.kind !== "velocity" && expressionRoundTrip !== "full",
+        [expressionRoundTrip],
     );
-
+    const laneReadonlyReasonFor = React.useCallback(
+        (spec: MidiLaneSpec): string | null =>
+            laneReadonlyFor(spec) ? t("midi_lane_roundtrip_partial") : null,
+        [laneReadonlyFor, t],
+    );
     /**
      * 新点写进哪个通道。
      *
-     * 【为什么不是 `expressionChannel`】它可以是 null（"全部通道"只用于**显示**）。
-     * 写事件必须有具体通道：优先用选中的唯一通道，其次通道 1 —— 与 DAW 里
-     * "没选通道就写第一条"的默认一致。
+     * 【为什么不是这一行的显示通道】它可以是 null（"全部通道"只用于**显示**）。
+     * 写事件必须有具体通道：优先用这一行选的通道，其次选区里唯一的通道，最后通道 1
+     * —— 与 DAW 里"没选通道就写第一条"的默认一致。
      */
-    const expressionEditChannel = React.useMemo(() => {
-        if (expressionChannel != null) return expressionChannel;
-        const channels = new Set(
-            indicesOfHandles(notes, selection).map(
-                (index) => Math.round(notes[index]!.channel) & 15,
-            ),
-        );
-        if (channels.size === 1) return [...channels][0]!;
-        return 0;
-    }, [expressionChannel, notes, selection]);
-
-    /*
-     * 控制器行**是否只读**（以及原因）。
-     *
-     * 【为什么提前到命令层之前】lane 右键菜单的命令要读它（只读时写入项禁用）。
-     * 放在 `useMidiCommands` 之后会形成"命令层引用尚未声明的变量"。
-     */
-    const expressionRoundTrip = snapshot?.expressionRoundTrip ?? "full";
-    const laneReadonly = midiSettings.lane === "expression" && expressionRoundTrip !== "full";
-    const laneReadonlyReason = laneReadonly ? t("midi_lane_roundtrip_partial") : null;
+    const expressionEditChannelFor = React.useCallback(
+        (spec: MidiLaneSpec): number => {
+            if (spec.channel != null) return spec.channel;
+            const channels = new Set(
+                indicesOfHandles(notes, selection).map(
+                    (index) => Math.round(notes[index]!.channel) & 15,
+                ),
+            );
+            if (channels.size === 1) return [...channels][0]!;
+            return 0;
+        },
+        [notes, selection],
+    );
 
     /*
      * 视口变化（滚动 / 缩放 / 手势请求的帧）都要重绘画布。
@@ -751,7 +754,11 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         shortcuts: shortcutLabels,
         midiSnapEnabled: snapEnabled,
         midiGrid: grid,
-        laneReadonly,
+        // 菜单只知道"哪一行的 id"（它不持有行栈）；这里把它翻成"这一行是否只读"。
+        laneReadonlyFor: (laneId: string) => {
+            const spec = laneSpecs.find((lane) => lane.id === laneId);
+            return spec ? laneReadonlyFor(spec) : false;
+        },
         runCommand: runMenuCommand,
         t,
     });
@@ -790,9 +797,9 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         menuPointerRef,
         laneMenuRef,
         expressionEventsRef,
-        expressionSource,
-        expressionEditChannel,
-        laneReadonly,
+        lanes: laneSpecs,
+        laneReadonlyFor,
+        expressionEditChannelFor,
         selectionRef,
         midiSettings,
         timelineSnap,
@@ -835,7 +842,11 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         zoomToFit,
         zoomToSelection,
         patchMidiSettings,
-        setLane,
+        addLane,
+        removeLane,
+        setLaneSource,
+        setLaneChannel,
+        setLaneHeight,
         setLaneVisible,
         toggleChannelFilter,
         createNoteAt,
@@ -855,11 +866,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * 【为什么留在本体】它们没有"动作"，只有"当前是什么"；放进命令 hook 会让那个
      * hook 同时承担读取与写入，正是拆分要消除的耦合。
      */
-    /*
-     * 控制器行的外观状态（哪一条 / 是否展开 / 多高）。见 `useMidiLaneChrome` 头注。
-     */
-    const laneChrome = useMidiLaneChrome({ midiSettings, patchMidiSettings });
-    const { lane, laneVisible, laneHeightPx, commitLaneHeight, resetLaneHeight } = laneChrome;
+    /** 行栈是否展开（工具条按钮左键）。 */
+    const laneVisible = midiSettings.laneVisible;
     const toggleScaleHighlight = React.useCallback(() => {
         dispatch(setScaleHighlightMode(scaleHighlightMode === "always" ? "off" : "always"));
     }, [dispatch, scaleHighlightMode]);
@@ -987,7 +995,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     const laneGestures = useMidiEditorLaneGestures({
         snapshotRef,
         canWrite,
-        laneReadonly,
         gridSec,
         snapEnabled,
         lengthSec,
@@ -995,16 +1002,19 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         kbValueOnly,
         kbErase,
         kbVelocityRamp,
+        kbFineAdjust,
         kbMultiSelect,
         kbRangeSelect,
         baseNotes,
         selectionRef,
         selectAgainst,
-        beginGesture,
         gestureRef,
+        gestureEndRef,
         draftRef,
         laneMenuRef,
         setLaneMenu,
+        beginCommit,
+        flushCommit,
         commitOps,
         readout,
         readoutPosition,
@@ -1012,25 +1022,18 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         tVars,
         applyCursor,
         requestFrame,
+        repaint,
         readViewport,
-        expressionEvents,
         expressionEventsRef,
-        expressionKind,
-        expressionController,
-        expressionChannel,
-        expressionEditChannel,
-        expressionSource,
+        laneReadonlyFor,
+        expressionEditChannelFor,
     });
     const {
-        onVelocityPointerDown,
-        onVelocityPointerMove,
-        onVelocityPointerLeave,
-        onVelocityContextMenu,
-        onExpressionPointerDown,
-        onExpressionPointerMove,
-        onExpressionPointerLeave,
-        onExpressionDoubleClick,
-        onExpressionContextMenu,
+        onLanePointerDown,
+        onLanePointerMove,
+        onLanePointerLeave,
+        onLaneDoubleClick,
+        onLaneContextMenu,
         readExpressionEvents,
     } = laneGestures;
 
@@ -1210,25 +1213,21 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         // 传输
         isPlaying,
         locateClipStart,
-        // lane / 视图
-        lane,
+        // 行栈 / 视图
+        laneSpecs,
         laneVisible,
-        laneHeightPx,
-        commitLaneHeight,
-        resetLaneHeight,
+        laneReadonlyFor,
+        laneReadonlyReasonFor,
+        expressionEditChannelFor,
+        expressionRoundTrip,
+        addLane,
+        removeLane,
+        setLaneSource,
+        setLaneChannel,
+        setLaneHeight,
+        setLaneVisible,
         scaleHighlightMode,
         toggleScaleHighlight,
-        laneReadonly,
-        laneReadonlyReason,
-        expressionRoundTrip,
-        setLane,
-        setLaneVisible,
-        expressionKind,
-        setExpressionKind,
-        expressionController,
-        setExpressionController,
-        expressionChannel,
-        setExpressionChannel,
         // 视口
         viewportApi,
         subscribePaint,
@@ -1239,7 +1238,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
          */
         readDisplayNotes,
         readExpressionEvents,
-        expressionEditChannel,
         readSelectionPreview,
         readHoverIndex,
         // refs
@@ -1254,15 +1252,11 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         onCanvasPointerLeave,
         onCanvasDoubleClick,
         onCanvasContextMenu,
-        onVelocityPointerDown,
-        onVelocityPointerMove,
-        onVelocityPointerLeave,
-        onExpressionPointerDown,
-        onExpressionPointerMove,
-        onExpressionPointerLeave,
-        onExpressionDoubleClick,
-        onVelocityContextMenu,
-        onExpressionContextMenu,
+        onLanePointerDown,
+        onLanePointerMove,
+        onLanePointerLeave,
+        onLaneDoubleClick,
+        onLaneContextMenu,
         onRulerPointerDown,
         seekClipEdge,
         // 菜单

@@ -163,6 +163,15 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
             // 拖动试听的去重状态也要清：下一次拖动要从"还没发过音"开始。
             auditionDragNote(null);
             consumeOnceModifiers();
+            /*
+             * 读数层的"手势中"标志必须收掉。
+             *
+             * 【为什么以前没出事】`beginGesture` 把它置为 true 之后没有任何地方置回
+             * false —— 于是**第一次**拖动结束后，悬停读数就再也不会出现（`showHover`
+             * 在 gestureActive 时直接返回）。它是"只在第二次交互才看得见"的缺陷，
+             * 因此截图与一次性手测都发现不了。
+             */
+            readout.setGestureActive(false);
 
             if (reason === "cancel") {
                 draftRef.current = null;
@@ -172,7 +181,7 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
 
             releaseGesture(gesture, contextRef.current, event);
         },
-        [auditionDragNote, draftRef, longPressTimerRef, repaint, stopAudition],
+        [auditionDragNote, draftRef, longPressTimerRef, readout, repaint, stopAudition],
     );
 
     /** 手势移动（window 级）。 */

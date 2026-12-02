@@ -48,6 +48,8 @@ export const MIDI_VELOCITY_PRESETS: readonly number[] = [32, 64, 100, 127];
 
 /** 打开菜单那一刻的上下文（命令层读它，见 `laneMenuRef`）。 */
 export interface MidiLaneMenuContext {
+    /** 哪一行：命令要按这条行的源 / 通道去写事件（行栈里可能同时有 CC11 与弯音）。 */
+    readonly laneId: string;
     readonly surface: MidiLaneMenuSurface;
     readonly barIndices: readonly number[];
     readonly pointIndex: number;
