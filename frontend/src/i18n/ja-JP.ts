@@ -2548,6 +2548,8 @@ export const jaJP = {
     midi_source_track_clip: "{track} / {clip}",
     midi_source_with_take: "{source}（{take}）",
     midi_editor_follow_selection: "選択に追従",
+    midi_draft_item: "未保存の MIDI クリップ",
+    midi_draft_item_hint: "編集を始めるとここに MIDI クリップが作成されます",
     midi_editor_empty: "MIDI クリップが選択されていません",
     midi_new_clip_title: "新しい MIDI クリップ",
     midi_new_clip_track: "トラック",

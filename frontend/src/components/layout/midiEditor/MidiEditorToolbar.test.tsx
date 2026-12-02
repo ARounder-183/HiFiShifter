@@ -62,6 +62,17 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
         snapEnabled: true,
         phase: "ready",
         isMidiClip: true,
+        // 片段目标（状态片读它判断"空态是草稿还是只读"）。
+        itemTarget: {
+            kind: "item" as const,
+            clipId: "clip",
+            takeId: null,
+            trackId: "track",
+            startSec: 0,
+            lengthSec: 8,
+            role: "midi_take" as const,
+            writable: true,
+        },
         clip: null,
         canImportMidiAsClip: () => true,
         patchMidiSettings: vi.fn(),

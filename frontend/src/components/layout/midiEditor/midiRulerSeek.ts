@@ -46,6 +46,8 @@ export interface MidiRulerSeekArgs {
     /** 标尺宿主元素（按下时捕获；拖动期间量它的 rect）。 */
     readonly ruler: HTMLElement;
     readonly clip: ClipInfo | null;
+    /** 草稿片段的工程域起点（没有绑定片段时用，见 `resolveMidiSourceSeek`）。 */
+    readonly draftStartSec: number;
     readonly gridSec: number;
     readonly snapEnabled: boolean;
     /** 按下那一刻的"免吸附"状态（用户配置的绑定，不是写死的 Shift）。 */
@@ -85,6 +87,7 @@ export function startMidiRulerSeek(args: MidiRulerSeekArgs): () => void {
         return resolveMidiSourceSeek({
             sourceSec,
             clip: args.clip,
+            draftStartSec: args.draftStartSec,
             snapEnabled: args.snapEnabled,
             gridSec: args.gridSec,
             noSnap,

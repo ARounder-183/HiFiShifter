@@ -41,6 +41,14 @@ export function resolveMidiSourceSeek(args: {
     readonly gridSec: number;
     /** 用户按住"免吸附"修饰键 ⇒ 不做网格吸附（但仍做源→工程映射）。 */
     readonly noSnap: boolean;
+    /**
+     * 草稿片段的**工程域起点**（没有绑定片段时用）。
+     *
+     * 【为什么草稿也需要一个起点】空编辑器里卷帘的 0 秒不是工程的 0 秒 —— 它
+     * 是"开始编辑时新建的那个片段"的起点。不传它，空面板里点标尺会把播放头
+     * 送到工程开头，而画出来的音符却落在别处。
+     */
+    readonly draftStartSec?: number;
 }): number | null {
     if (!Number.isFinite(args.sourceSec)) return null;
     const source = args.noSnap
@@ -54,7 +62,10 @@ export function resolveMidiSourceSeek(args: {
      * 没有绑定片段时源域与工程域是同一个坐标系（面板只是一块空卷帘）：
      * 标尺仍然应该能移动播放头，否则用户在空面板里连"听一下这里"都做不到。
      */
-    if (!args.clip) return source;
+    if (!args.clip) {
+        const origin = Number.isFinite(args.draftStartSec) ? (args.draftStartSec as number) : 0;
+        return Math.max(0, origin + source);
+    }
     const project = sourceToProject(args.clip, source);
     if (project == null || !Number.isFinite(project)) return null;
     return project;

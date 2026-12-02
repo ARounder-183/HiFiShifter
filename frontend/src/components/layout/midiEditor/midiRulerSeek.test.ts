@@ -64,6 +64,8 @@ function start(args: { playing?: boolean; clientX?: number; noSnap?: boolean } =
         clientX: args.clientX ?? 0,
         ruler,
         clip: CLIP,
+        // 有片段时草稿原点不参与映射（用例里恒为 0）。
+        draftStartSec: 0,
         gridSec: 0.25,
         snapEnabled: true,
         noSnapAtPress: args.noSnap ?? false,

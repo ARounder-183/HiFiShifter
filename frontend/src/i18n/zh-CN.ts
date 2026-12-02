@@ -2446,6 +2446,8 @@ export const zhCN = {
     midi_source_track_clip: "{track} / {clip}",
     midi_source_with_take: "{source}（{take}）",
     midi_editor_follow_selection: "跟随选择",
+    midi_draft_item: "未保存的 MIDI 片段",
+    midi_draft_item_hint: "开始编辑会在这里新建一个 MIDI 片段",
     midi_editor_empty: "未选择 MIDI 片段",
     midi_new_clip_title: "新建 MIDI 片段",
     midi_new_clip_track: "目标轨道",

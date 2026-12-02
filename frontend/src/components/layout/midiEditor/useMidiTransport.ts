@@ -26,6 +26,13 @@ import { resolveMidiSourceSeek } from "./midiSeekTarget";
 
 export interface MidiTransportArgs {
     readonly clip: ClipInfo | null;
+    /**
+     * 草稿片段的工程域起点（空编辑器）。
+     *
+     * 【为什么是一个读取器】它由模型在"进入草稿态"那一刻冻结，之后不再随播放头
+     * 移动 —— 否则"点标尺 → 播放头动 → 原点跟着动 → 再点又动"会形成反馈。
+     */
+    readonly readDraftStartSec: () => number;
     readonly dispatch: AppDispatch;
     readonly store: { getState: () => RootState; subscribe: (listener: () => void) => () => void };
     readonly gridSec: number;
@@ -61,6 +68,7 @@ export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
         gridSec,
         snapEnabled,
         isNoSnapEvent,
+        readDraftStartSec,
         readViewport,
         subscribeViewport,
         viewportRef,
@@ -91,6 +99,7 @@ export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
             const project = resolveMidiSourceSeek({
                 sourceSec,
                 clip,
+                draftStartSec: readDraftStartSec(),
                 snapEnabled,
                 gridSec,
                 noSnap,
@@ -99,7 +108,7 @@ export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
             dispatch(setPlayheadSec(project));
             void dispatch(seekPlayhead(project));
         },
-        [clip, dispatch, gridSec, snapEnabled],
+        [clip, dispatch, gridSec, readDraftStartSec, snapEnabled],
     );
 
     const locateClipStart = React.useCallback(() => {
@@ -134,6 +143,7 @@ export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
                 clientX: event.clientX,
                 ruler,
                 clip,
+                draftStartSec: readDraftStartSec(),
                 gridSec,
                 snapEnabled,
                 // 免吸附修饰键来自用户绑定（不是写死的 Shift）。
@@ -154,6 +164,7 @@ export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
             dispatch,
             gridSec,
             isNoSnapEvent,
+            readDraftStartSec,
             readViewport,
             snapEnabled,
             store,

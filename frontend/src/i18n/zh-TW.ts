@@ -2450,6 +2450,8 @@ export const zhTW = {
     midi_source_track_clip: "{track} / {clip}",
     midi_source_with_take: "{source}（{take}）",
     midi_editor_follow_selection: "跟隨選取",
+    midi_draft_item: "未儲存的 MIDI 片段",
+    midi_draft_item_hint: "開始編輯會在這裡新增一個 MIDI 片段",
     midi_editor_empty: "未選擇 MIDI 片段",
     midi_new_clip_title: "新建 MIDI 片段",
     midi_new_clip_track: "目標軌道",

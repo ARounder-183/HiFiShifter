@@ -1379,4 +1379,26 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         // 会话开关必须被读过（否则"设置里改了，只有这一处不听话"）。
         expect(midiSource("useMidiEditorModel.ts")).toContain("playheadZoomEnabled");
     });
+
+    /*
+     * ★ 2026-12-07 的第四组：**空编辑器就是编辑器**。
+     *
+     * 旧实现三处早退把空态掐死（`if (!snapshotRef.current) return`），于是工具条上
+     * 的写入命令全都在，画布却一个动作都做不了。现在交互门槛问的是"载入完了没有"，
+     * 不是"有没有内容"。
+     */
+    it("G-DRAFT-EDITABLE：空态可交互，草稿有原点", () => {
+        const handlers = stripSourceComments(midiSource("useMidiEditorCanvasHandlers.ts"));
+        // 交互门槛不再是"有没有快照"。
+        expect(handlers).not.toContain("snapshotRef");
+        expect(handlers).toContain("interactive");
+        // 载入态是唯一的不交互理由（骨架屏正在画）。
+        expect(stripSourceComments(midiSource("useMidiTakeSession.ts"))).toContain("loading");
+        expect(midiSource("useMidiEditorModel.ts")).toContain("interactive: !loading");
+        // 草稿原点参与源域 → 工程域映射。
+        expect(stripSourceComments(midiSource("midiSeekTarget.ts"))).toContain("draftStartSec");
+        expect(midiSource("useMidiEditorModel.ts")).toContain("readDraftStartSec");
+        // 空态状态片说"草稿"，不说"未选择"。
+        expect(midiSource("MidiEditorToolbar.tsx")).toContain("midi_draft_item");
+    });
 });

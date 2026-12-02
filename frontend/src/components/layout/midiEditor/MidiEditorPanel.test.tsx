@@ -230,8 +230,13 @@ test("没有 MIDI 内容时仍然渲染完整外壳，不写居中说明", async
     // 外壳在：工具条（传输）与卷帘都在。
     expect(host.querySelector('[data-toolbar-control="midiSnap"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="midi-area"]')).not.toBeNull();
-    // 状态片表达“没有绑定”，但**没有**页面级标题 / hint。
-    expect(host.textContent ?? "").toContain(enUS.midi_editor_empty);
+    /*
+     * 状态片表达"这里是草稿"（不是"未选择"），但**没有**页面级标题 / hint。
+     *
+     * 【为什么文案变了】空编辑器现在可以直接编辑：画一笔就有一个片段。
+     * 说"未选择"会让用户以为得先点一个按钮才能开始。
+     */
+    expect(host.textContent ?? "").toContain(enUS.midi_draft_item);
     // 行动入口在工具条上。
     expect(createButton()).not.toBeNull();
     expect(createButton()!.disabled).toBe(false);
@@ -263,7 +268,8 @@ test("绑定失效（片段被删）时回到空外壳，不崩", async () => {
     store.session.clips = [];
     await mount();
     expect(surfaceRoot()).not.toBeNull();
-    expect(host.textContent ?? "").toContain(enUS.midi_editor_empty);
+    // 绑定失效 ⇒ 回到草稿态（仍然可编辑），而不是一张"未选择"的只读海报。
+    expect(host.textContent ?? "").toContain(enUS.midi_draft_item);
 });
 
 test("发布给菜单栏的状态随绑定与选区变化 dispatch", async () => {
@@ -299,5 +305,7 @@ test("绑定来自会话：音频片段不会被静默跟随选中项", async ()
     store.session.selectedClipId = "clip-audio";
     store.session.clips = [{ id: "clip-audio", name: "Vox" }];
     await mount();
-    expect(host.textContent ?? "").toContain(enUS.midi_editor_empty);
+    // 绑定仍为空 ⇒ 草稿态；关键是它**没有**跟着选中项跳到那条音频片段上。
+    expect(host.textContent ?? "").toContain(enUS.midi_draft_item);
+    expect(host.textContent ?? "").not.toContain("Vox");
 });

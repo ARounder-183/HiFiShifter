@@ -383,6 +383,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         snapshot,
         snapshotRef,
         phase,
+        loading,
         previewDraft,
         setPreviewDraft,
         busy,
@@ -565,6 +566,16 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         [],
     );
 
+    /**
+     * 草稿片段（空编辑器）在**工程域**的起点。
+     *
+     * 【为什么必须冻结】空编辑器里卷帘的 0 秒不是工程的 0 秒，而是"开始编辑时
+     * 新建的那个片段"的起点。若它跟着播放头走，就会形成反馈：点标尺 → 播放头动
+     * → 原点跟着动 → 再点又动。因此只在**进入草稿态**那一刻取一次（见下面的 effect）。
+     */
+    const draftStartSecRef = React.useRef(0);
+    const readDraftStartSec = React.useCallback(() => draftStartSecRef.current, []);
+
     const viewportApi = useMidiViewportState({
         playheadZoomEnabled,
         readPlayheadSourceSec: readPlayheadSourceSecForZoom,
@@ -615,6 +626,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      */
     const transport = useMidiTransport({
         clip,
+        readDraftStartSec,
         dispatch,
         store,
         gridSec,
@@ -626,6 +638,16 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     });
     const { playheadSecRef, seekToSource, locateClipStart, seekClipEdge, onRulerPointerDown } =
         transport;
+    /*
+     * 进入草稿态：把原点冻结在**此刻**的播放头。
+     *
+     * 依赖里只有"是不是草稿"与绑定键 —— 播放头移动不会重新冻结（见
+     * `draftStartSecRef` 的说明）。
+     */
+    React.useEffect(() => {
+        if (itemTarget.kind !== "draft") return;
+        draftStartSecRef.current = Math.max(0, playheadSecRef.current);
+    }, [bindingKey, itemTarget.kind, playheadSecRef]);
 
     /*
      * 读数层（四类读数、一个开关）。见 `useMidiReadout` 的头注。
@@ -1055,7 +1077,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * `useMidiEditorCanvasHandlers` 头注）。
      */
     const canvasHandlers = useMidiEditorCanvasHandlers({
-        snapshotRef,
+        // 载入中不可交互（骨架屏正在画）；其余状态一律可交互 —— 空编辑器也有草稿。
+        interactive: !loading,
         canWrite,
         gestureRef,
         gestureEndRef,
@@ -1318,7 +1341,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         caps,
         // 状态
         phase,
-        loading: phase === "opening" && snapshot == null,
+        loading,
         busy,
         error,
         errorDetail,

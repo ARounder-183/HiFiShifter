@@ -88,6 +88,13 @@ export interface MidiTakeSession {
     readonly snapshot: MidiTakeSnapshot | null;
     readonly snapshotRef: React.RefObject<MidiTakeSnapshot | null>;
     readonly phase: MidiSessionPhase;
+    /**
+     * 首次载入中（骨架屏）。
+     *
+     * 【为什么与 `phase` 分开】"正在打开"是过程，"还没有内容"是结论 —— 卷帘的
+     * 交互门槛问的是后者：空编辑器（没有绑定）不是载入中，它**可以**直接编辑。
+     */
+    readonly loading: boolean;
     /** 试听设置的**乐观草稿**（草稿优先，见 `preview`）。 */
     readonly previewDraft: MidiPreviewSettings | null;
     readonly setPreviewDraft: React.Dispatch<React.SetStateAction<MidiPreviewSettings | null>>;
@@ -601,6 +608,7 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
         snapshot,
         snapshotRef,
         phase,
+        loading: phase === "opening" && snapshot == null,
         previewDraft,
         setPreviewDraft,
         busy,

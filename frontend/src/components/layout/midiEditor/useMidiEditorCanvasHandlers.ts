@@ -63,7 +63,15 @@ export interface MidiEditorCanvasHandlersApi {
 }
 
 export interface MidiEditorCanvasHandlersArgs {
-    readonly snapshotRef: React.RefObject<unknown>;
+    /**
+     * 这块画布现在能不能接受指针交互。
+     *
+     * 【为什么不再是"有没有快照"】空编辑器也是编辑器：草稿片段、标尺、播放头、
+     * 框选、平移全都要能用（见 §9）。"有没有内容"是**读取**的事，"能不能交互"
+     * 是**载入状态**的事 —— 旧实现把两者焊死在 `if (!snapshotRef.current) return`
+     * 里，于是没打开片段时整块卷帘是一张只读海报。
+     */
+    readonly interactive: boolean;
     readonly canWrite: boolean;
     readonly gestureRef: React.RefObject<MidiGesture | null>;
     readonly gestureEndRef: React.RefObject<((reason?: GestureEndReason) => void) | null>;
@@ -141,8 +149,8 @@ export function useMidiEditorCanvasHandlers(
         selectionIntentionalRef,
         selectionRef,
         showNoteHoverAt,
+        interactive,
         snapEnabled,
-        snapshotRef,
         startAudition,
         toolDefaultCursor,
     } = args;
@@ -150,7 +158,7 @@ export function useMidiEditorCanvasHandlers(
     // ── 画布指针 ────────────────────────────────────────────────────
     const onCanvasPointerDown = React.useCallback(
         (event: React.PointerEvent<HTMLCanvasElement>) => {
-            if (!snapshotRef.current) return;
+            if (!interactive) return;
             const native = event.nativeEvent;
             const target = event.currentTarget;
             // 一次只允许一个手势。第二根手指（掌压）、笔尖切换、以及“上一笔的
@@ -367,7 +375,7 @@ export function useMidiEditorCanvasHandlers(
             selectionAnchorRef,
             selectionIntentionalRef,
             selectionRef,
-            snapshotRef,
+            interactive,
             startAudition,
         ],
     );
@@ -441,7 +449,8 @@ export function useMidiEditorCanvasHandlers(
      */
     const onCanvasDoubleClick = React.useCallback(
         (event: React.MouseEvent<HTMLCanvasElement>) => {
-            if (!snapshotRef.current) return;
+            // 【为什么不再需要"有没有快照"的守卫】空表的 `hitNote` 恒为 null，
+            // 于是这里本来就只有"什么都不发生"这一条路径。
             const { x, y } = canvasPoint(event.nativeEvent);
             const view = readViewport();
             const base = baseNotes();
@@ -456,7 +465,7 @@ export function useMidiEditorCanvasHandlers(
              * **不创建**。单击不创建之后，这里也不再有"刚建出来又被删掉"的冲突。
              */
         },
-        [baseNotes, canWrite, canvasPoint, commitOps, readViewport, snapshotRef],
+        [baseNotes, canWrite, canvasPoint, commitOps, readViewport],
     );
 
     /** 右键菜单事件只吞掉浏览器菜单；真正的菜单由 pointerup 决定。 */

@@ -2541,6 +2541,8 @@ export const enUS = {
     midi_source_track_clip: "{track} / {clip}",
     midi_source_with_take: "{source} ({take})",
     midi_editor_follow_selection: "Follow selection",
+    midi_draft_item: "Unsaved MIDI clip",
+    midi_draft_item_hint: "Start editing and a MIDI clip is created here",
     midi_editor_empty: "No MIDI clip selected",
     midi_new_clip_title: "New MIDI Clip",
     midi_new_clip_track: "Track",

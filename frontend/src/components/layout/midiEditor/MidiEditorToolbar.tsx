@@ -140,10 +140,23 @@ function collectStatuses(shell: MidiShellModel): MidiStatusEntry[] {
             detail: t("midi_role_pitch_reference_hint"),
         });
     }
-    if (!shell.isMidiClip) {
+    /*
+     * 空态状态片：说清楚"这里现在是什么"，以及"开始编辑会发生什么"。
+     *
+     * 【为什么不再是"未选择 MIDI 片段"】空编辑器已经**可以直接编辑**（草稿片段，
+     * 见 §9）。告诉用户"未选择"会让他以为要点点什么才能开始 —— 而事实是画一笔
+     * 就有一个片段。
+     */
+    if (shell.itemTarget.kind === "draft") {
         out.push({
             tone: "neutral",
-            text: shell.clip != null ? t("midi_editor_not_midi") : t("midi_editor_empty"),
+            text:
+                shell.clip != null
+                    ? t("midi_editor_not_midi")
+                    : shell.itemTarget.writable
+                      ? t("midi_draft_item")
+                      : t("midi_editor_empty"),
+            detail: shell.itemTarget.writable ? t("midi_draft_item_hint") : undefined,
         });
     }
     return out;

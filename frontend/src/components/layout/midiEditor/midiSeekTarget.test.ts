@@ -140,6 +140,40 @@ describe("resolveMidiSourceSeek", () => {
         ).toBe(1.25);
     });
 
+    it("草稿态：源域相对**草稿原点**（空编辑器里卷帘的 0 秒不是工程的 0 秒）", () => {
+        expect(
+            resolveMidiSourceSeek({
+                sourceSec: 1.13,
+                clip: null,
+                draftStartSec: 12,
+                snapEnabled: true,
+                gridSec: 0.25,
+                noSnap: false,
+            }),
+        ).toBe(13.25);
+        // 原点缺失 / 非法 ⇒ 退回 0（空面板仍然可以定位）。
+        expect(
+            resolveMidiSourceSeek({
+                sourceSec: 2,
+                clip: null,
+                snapEnabled: false,
+                gridSec: 0.25,
+                noSnap: false,
+            }),
+        ).toBe(2);
+        // 原点在工程最前面时不会出现负位置。
+        expect(
+            resolveMidiSourceSeek({
+                sourceSec: 0,
+                clip: null,
+                draftStartSec: 0,
+                snapEnabled: false,
+                gridSec: 0.25,
+                noSnap: false,
+            }),
+        ).toBe(0);
+    });
+
     it("非法输入 ⇒ null", () => {
         expect(
             resolveMidiSourceSeek({
