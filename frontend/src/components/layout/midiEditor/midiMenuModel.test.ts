@@ -118,7 +118,7 @@ describe("能力位决定可见性", () => {
         expect(find(menu, "copyMidiToClipboard")).toBeUndefined();
         expect(find(menu, "exportMidi")).toBeUndefined();
         expect(find(menu, "openHostEditor")).toBeUndefined();
-        expect(find(menu, "role-midi-take")).toBeUndefined();
+        expect(find(menu, "roleMidiTake")).toBeUndefined();
         // 整个"角色"子菜单随之消失
         expect(find(menu, "role")).toBeUndefined();
     });
@@ -228,8 +228,8 @@ describe("勾选态与视图开关", () => {
 
     it("角色子菜单勾选当前角色", () => {
         const menu = buildEmptyMenu(input({ surface: "empty", role: "pitch_reference" }));
-        expect(find(menu, "role-pitch-reference")!.checked).toBe(true);
-        expect(find(menu, "role-midi-take")!.checked).toBe(false);
+        expect(find(menu, "rolePitchReference")!.checked).toBe(true);
+        expect(find(menu, "roleMidiTake")!.checked).toBe(false);
     });
 });
 

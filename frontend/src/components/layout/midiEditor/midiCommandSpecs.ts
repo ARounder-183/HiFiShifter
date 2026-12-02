@@ -1,0 +1,1033 @@
+/**
+ * MIDI 编辑器的**命令注册表**：一条命令一行，六件事写在一起。
+ *
+ * 分组、标签键、键位、出现在哪些菜单、什么时候可用、执行什么。
+ *
+ * # 为什么必须是"一张表"
+ *
+ * 旧实现有三份手写清单：`useMidiCommands` 里 1273 行的 `switch`、
+ * `midiMenuModel` 里按组手写的菜单项、`midiMenuBarSection` 里再抄一遍的菜单栏段，
+ * 外加一张 `MIDI_MENU_BAR_EXCLUDED` 豁免表。四份清单互相校验**靠人**，于是
+ * "菜单里能做、快捷键不能""能力关了但按钮还在""新命令只进了右键菜单"这三类缺陷
+ * 每加一条命令都会复发一次。
+ *
+ * 现在只有这一张表：菜单、菜单栏、控制器行菜单、工具条溢出、快捷键全部由它生成
+ * 或由它校验。新增一条命令 = 在这里加一行，TypeScript 会强制把六个字段都写全。
+ *
+ * # 门禁（`midiCommandSpecs.test.ts` 与 `midiEditorChrome.test.ts`）
+ *
+ * 1. **覆盖**：`Record<MidiEditCommand, …>` 与 `satisfies` 一起保证"联合的每个成员
+ *    都在表里、表里没有联合之外的键"——两个方向都是编译期错误。
+ * 2. **有家**：每条命令要么出现在某个表面，要么写 `excludedReason`；
+ *    不在菜单栏段的每一条都要写 `menuBarExcludedReason`。
+ * 3. **有键位就有标签**：`actionId` 的类型是 `ActionId`，写错一个字母编译不过。
+ * 4. **右键菜单不重复**：同一命令不得同时出现在 `noteMenu` 与 `emptyMenu`。
+ * 5. **文案齐全**：`labelKey` 由 i18n 门禁保证五套词典都有。
+ */
+import type { MessageKey } from "../../../i18n/messages";
+import type { ActionId } from "../../../features/keybindings/types";
+import type { GridSize } from "../../../features/session/sessionTypes";
+import { setTimelineSnapSettings } from "../../../features/session/sessionSlice";
+import {
+    indicesByChannel,
+    indicesByPitch,
+    invertIndices,
+    removeOverlaps,
+    reverseNotes,
+} from "./midiEditorState";
+import { readNoteClipboardNotes } from "../../../features/midiEditor/noteClipboard";
+import { paramsApi } from "../../../services/api/params";
+import type { MidiNote } from "../../../features/midiEditor/types";
+import { pasteNotesRelative } from "../../../features/midiEditor/midiEditorModel";
+import type { MidiMenuCaps } from "./midiMenuModel";
+import {
+    MIDI_ARROW_SCROLL_PX,
+    changeRole,
+    changeVelocity,
+    commitNextNotes,
+    copyMidiToClipboard,
+    copySelected,
+    copySelectionAsSmf,
+    createNoteAt,
+    cutSelected,
+    deleteSelected,
+    duplicateSelected,
+    exportMidi,
+    fitLengthToContent,
+    insertNotesAt,
+    joinSelected,
+    laneClearController,
+    laneDeleteNotes,
+    laneDeletePoint,
+    laneInsertPoint,
+    laneMuteNotes,
+    laneSelectAllNotes,
+    laneSelectNotes,
+    laneSetVelocity,
+    laneSnapPoint,
+    nudgeSelected,
+    openHostEditor,
+    pasteAnchorSec,
+    pasteFromSmf,
+    patchMidiSettings,
+    selectAdjacentNote,
+    setLane,
+    splitAtPlayhead,
+    toggleMuteSelected,
+    zoomToFit,
+    zoomToSelection,
+    type MidiCommandContext,
+} from "./midiCommandActions";
+
+/**
+ * 一条命令出现的**表面**。
+ *
+ * `toolbarOverflow` 不是"菜单"，但它同样是一处入口：工具条「⋯」里的每一项都是
+ * 命令。把它算作表面之后，"溢出菜单里的这条命令到底是谁"就不再靠读工具条的 JSX。
+ */
+export type MidiCommandSurface =
+    "noteMenu" | "emptyMenu" | "menuBar" | "laneMenu" | "toolbarOverflow";
+
+/** 菜单分组（决定分隔线与顺序，见 `midiMenuModel` 的组序表）。 */
+export type MidiCommandGroup =
+    | "edit"
+    | "structure"
+    | "transform"
+    | "value"
+    | "property"
+    | "select"
+    | "view"
+    | "clip"
+    | "info"
+    | "lane"
+    | "toolbar";
+
+/**
+ * 命令的**情境状态**：菜单可见性、勾选态与禁用态只读它。
+ *
+ * 【为什么是值而不是句柄】菜单与菜单栏必须在**不渲染面板**的情况下也能构建
+ * （纯模型测试）；它们需要的是"现在选中了几枚""剪贴板里有几枚"，不是
+ * "把选区再算一遍"。
+ */
+export interface MidiCommandState {
+    readonly canWrite: boolean;
+    readonly caps: MidiMenuCaps;
+    readonly selectionCount: number;
+    /**
+     * 当前音符表长度。
+     *
+     * `null` = 调用方拿不到（菜单栏只有汇总状态）。此时"有没有对象"类判断
+     * **不成立**（不禁用）—— 菜单栏宁可让一条命令在点下之后静默不动，也不要
+     * 因为读不到总数而永远灰着。
+     */
+    readonly noteCount: number | null;
+    readonly clipboardCount: number;
+    readonly playheadInClip: boolean;
+    readonly selectionMixed: {
+        readonly pitch: boolean;
+        readonly channel: boolean;
+        readonly velocity: boolean;
+        readonly muted: boolean;
+    };
+    readonly single: {
+        readonly pitch: number;
+        readonly startSec: number;
+        readonly lengthSec: number;
+        readonly velocity: number;
+        readonly channel: number;
+        readonly muted: boolean;
+    } | null;
+    readonly role: "midi_take" | "pitch_reference";
+    readonly view: { readonly ghostNotes: boolean; readonly showMidiLayer: boolean };
+    readonly midiSnapEnabled: boolean;
+    readonly midiGrid: GridSize;
+    readonly t: (key: MessageKey) => string;
+}
+
+/** 一条命令的全部声明。 */
+export interface MidiCommandSpec {
+    readonly group: MidiCommandGroup;
+    readonly labelKey: MessageKey;
+    /** 键位表里的动作（有键位的命令必须写，见门禁 3）。 */
+    readonly actionId?: ActionId;
+    readonly surfaces: readonly MidiCommandSurface[];
+    /**
+     * 这条命令进哪一个**子菜单**。
+     *
+     * `channel`：16 个通道由构建器展开（值域是 MIDI 通道，不是命令）；
+     * `role`：角色三项合成一个子菜单。
+     */
+    readonly submenu?: "channel" | "role";
+    readonly danger?: boolean;
+    /** 能力不可用 ⇒ 整项消失（不是灰掉）。缺省 = 永远可见。 */
+    readonly visible?: (state: MidiCommandState) => boolean;
+    /** 情境不满足 ⇒ 只禁用。 */
+    readonly disabled?: (state: MidiCommandState, surface: MidiCommandSurface) => boolean;
+    readonly checked?: (state: MidiCommandState) => boolean;
+    /** 不进菜单栏段时的理由（与 `surfaces` 互斥：进了菜单栏就不该有理由）。 */
+    readonly menuBarExcludedReason?: string;
+    /** 一个菜单表面都没有时的理由（例如只由方向键触发的微移）。 */
+    readonly excludedReason?: string;
+    readonly run: (ctx: MidiCommandContext, payload?: string | number) => void;
+}
+
+const noSelection = (state: MidiCommandState): boolean => state.selectionCount === 0;
+/** 只读时整项消失的那一类（写入命令）。 */
+const writeOnly = (state: MidiCommandState): boolean => state.caps.canWrite;
+
+export type MidiEditCommand =
+    | "cut"
+    | "copy"
+    | "paste"
+    | "pasteAtPointer"
+    | "duplicate"
+    | "delete"
+    | "newNoteHere"
+    | "split"
+    | "join"
+    | "quantize"
+    | "transpose"
+    | "legato"
+    | "humanize"
+    | "reverse"
+    | "removeOverlaps"
+    | "timeStretch"
+    | "fitLength"
+    | "copySmf"
+    | "pasteSmf"
+    | "velocityUp"
+    | "velocityDown"
+    | "velocityFixed"
+    | "setChannel"
+    | "mute"
+    | "noteProperties"
+    | "selectAll"
+    | "deselect"
+    | "selectSamePitch"
+    | "selectChannel"
+    | "invertSelection"
+    | "selectPreviousNote"
+    | "selectNextNote"
+    | "zoomIn"
+    | "zoomOut"
+    | "zoomToSelection"
+    | "zoomToFit"
+    | "toggleGhosts"
+    | "toggleMidiLayer"
+    | "roleMidiTake"
+    | "rolePitchReference"
+    | "pitchReferenceSettings"
+    | "copyMidiToClipboard"
+    | "exportMidi"
+    | "openHostEditor"
+    | "midiInfo"
+    | "nudgeLeft"
+    | "nudgeRight"
+    | "nudgeUp"
+    | "nudgeDown"
+    | "nudgeOctaveUp"
+    | "nudgeOctaveDown"
+    | "setGrid"
+    | "setMidiSnapGrid"
+    | "toggleMidiSnap"
+    | "setLane"
+    | "togglePreview"
+    | "previewSettings"
+    | "laneSetVelocity"
+    | "laneMuteNotes"
+    | "laneSelectNotes"
+    | "laneDeleteNotes"
+    | "laneSelectAllNotes"
+    | "laneInsertPoint"
+    | "laneDeletePoint"
+    | "laneSnapPoint"
+    | "laneClearController";
+
+/**
+ * 快捷键列（由调用方从键位系统实时取）。
+ *
+ * 【为什么定义在这里】它的键是命令词表，而词表由本文件拥有 —— 放在菜单模型里会
+ * 让"命令 → 键位"这条关系跟着菜单排版一起被搬来搬去。
+ */
+export type MidiMenuShortcuts = Partial<Record<MidiEditCommand, string>>;
+
+export const MIDI_COMMANDS = {
+    // ── 编辑（剪贴板 / 结构 / 新建）──────────────────────────────
+    cut: {
+        group: "edit",
+        labelKey: "midi_cut",
+        actionId: "midiEditor.cut",
+        surfaces: ["noteMenu", "menuBar"],
+        visible: writeOnly,
+        disabled: noSelection,
+        run: (ctx) => {
+            void cutSelected(ctx);
+        },
+    },
+    copy: {
+        group: "edit",
+        labelKey: "midi_copy",
+        actionId: "midiEditor.copy",
+        surfaces: ["noteMenu", "menuBar"],
+        visible: writeOnly,
+        disabled: noSelection,
+        run: (ctx) => {
+            copySelected(ctx);
+        },
+    },
+    paste: {
+        group: "edit",
+        labelKey: "midi_paste",
+        actionId: "midiEditor.paste",
+        surfaces: ["noteMenu", "menuBar"],
+        visible: writeOnly,
+        disabled: (state) => state.clipboardCount === 0,
+        run: (ctx) => {
+            void insertNotesAt(
+                ctx,
+                pasteNotesRelative(readNoteClipboardNotes(), pasteAnchorSec(ctx)),
+            );
+        },
+    },
+    pasteAtPointer: {
+        group: "edit",
+        labelKey: "midi_paste_here",
+        surfaces: ["emptyMenu"],
+        visible: writeOnly,
+        disabled: (state) => state.clipboardCount === 0,
+        menuBarExcludedReason: "需要指针位置：菜单栏没有指针上下文（画布空白右键里有）",
+        /*
+         * 【为什么没有快捷键】Ctrl+V 执行的是 paste（在播放头处粘贴），不是这一条
+         * （在指针处粘贴）。把 paste 的键位挂过来，用户会以为"按 Ctrl+V 就是在这儿粘"，
+         * 而实际位置差很远。
+         */
+        run: (ctx) => {
+            const anchor = Math.max(0, ctx.menuPointerRef.current.sec);
+            void insertNotesAt(ctx, pasteNotesRelative(readNoteClipboardNotes(), anchor));
+        },
+    },
+    duplicate: {
+        group: "edit",
+        labelKey: "midi_duplicate",
+        actionId: "midiEditor.duplicate",
+        surfaces: ["noteMenu", "menuBar"],
+        visible: writeOnly,
+        disabled: noSelection,
+        run: (ctx) => {
+            void duplicateSelected(ctx);
+        },
+    },
+    delete: {
+        group: "edit",
+        labelKey: "midi_delete",
+        actionId: "midiEditor.delete",
+        surfaces: ["noteMenu", "menuBar"],
+        danger: true,
+        visible: writeOnly,
+        disabled: noSelection,
+        run: (ctx) => {
+            void deleteSelected(ctx);
+        },
+    },
+    newNoteHere: {
+        group: "edit",
+        labelKey: "midi_new_note_here",
+        surfaces: ["emptyMenu"],
+        visible: writeOnly,
+        menuBarExcludedReason: "需要指针位置：它落在指针处，不在播放头处",
+        run: (ctx) => {
+            const { lengthSec, menuPointerRef, showNotice, t } = ctx;
+            if (menuPointerRef.current.sec >= lengthSec) {
+                showNotice(t("midi_notice_beyond_item"));
+                return;
+            }
+            const created = createNoteAt(
+                ctx,
+                menuPointerRef.current.sec,
+                menuPointerRef.current.pitch,
+            );
+            void insertNotesAt(ctx, [created]);
+        },
+    },
+
+    // ── 结构（分割 / 合并）──────────────────────────────────────
+    split: {
+        group: "structure",
+        labelKey: "midi_split_at_playhead",
+        actionId: "midiEditor.split",
+        surfaces: ["noteMenu", "menuBar"],
+        visible: writeOnly,
+        disabled: (state) => state.selectionCount === 0 || !state.playheadInClip,
+        run: (ctx) => {
+            void splitAtPlayhead(ctx);
+        },
+    },
+    join: {
+        group: "structure",
+        labelKey: "midi_join_notes",
+        actionId: "midiEditor.join",
+        surfaces: ["noteMenu", "menuBar"],
+        visible: writeOnly,
+        /*
+         * 合并要求"至少两枚、且同音高"。菜单栏拿不到"是否混着不同音高"
+         * （`MidiEditorUiState` 只有计数），因此它只判数量 —— 与旧实现一致。
+         */
+        disabled: (state) =>
+            state.selectionCount < 2 || (state.noteCount !== null && state.selectionMixed.pitch),
+        run: (ctx) => {
+            void joinSelected(ctx);
+        },
+    },
+
+    // ── 变换 ────────────────────────────────────────────────────
+    quantize: {
+        group: "transform",
+        labelKey: "midi_quantize",
+        actionId: "midiEditor.quantize",
+        surfaces: ["noteMenu", "menuBar"],
+        visible: writeOnly,
+        disabled: noSelection,
+        run: (ctx) => ctx.dialogs.open("quantize"),
+    },
+    transpose: {
+        group: "transform",
+        labelKey: "midi_transpose",
+        actionId: "midiEditor.transpose",
+        surfaces: ["noteMenu", "menuBar"],
+        visible: writeOnly,
+        disabled: noSelection,
+        run: (ctx) => ctx.dialogs.open("transpose"),
+    },
+    legato: {
+        group: "transform",
+        labelKey: "midi_legato",
+        actionId: "midiEditor.legato",
+        surfaces: ["noteMenu", "menuBar"],
+        visible: writeOnly,
+        disabled: noSelection,
+        run: (ctx) => ctx.dialogs.open("legato"),
+    },
+    humanize: {
+        group: "transform",
+        labelKey: "midi_humanize",
+        surfaces: ["noteMenu", "menuBar"],
+        visible: writeOnly,
+        disabled: noSelection,
+        run: (ctx) => ctx.dialogs.open("humanize"),
+    },
+    reverse: {
+        group: "transform",
+        labelKey: "midi_reverse",
+        surfaces: ["noteMenu", "menuBar"],
+        visible: writeOnly,
+        disabled: noSelection,
+        run: (ctx) => {
+            const base = ctx.baseNotes();
+            const indices = ctx.selectedIndices();
+            if (indices.length === 0) return;
+            const picked = indices
+                .map((index) => base[index])
+                .filter((note): note is MidiNote => note != null);
+            if (picked.length === 0) return;
+            const next = reverseNotes(base, indices, {
+                startSec: Math.min(...picked.map((note) => note.startSec)),
+                endSec: Math.max(...picked.map((note) => note.endSec)),
+            });
+            void commitNextNotes(ctx, next, indices);
+        },
+    },
+    removeOverlaps: {
+        group: "transform",
+        labelKey: "midi_remove_overlaps",
+        surfaces: ["noteMenu", "menuBar"],
+        visible: writeOnly,
+        disabled: noSelection,
+        run: (ctx) => {
+            const base = ctx.baseNotes();
+            const indices = ctx.selectedIndices();
+            if (indices.length === 0) return;
+            void commitNextNotes(ctx, removeOverlaps(base, indices), indices);
+        },
+    },
+    timeStretch: {
+        group: "transform",
+        labelKey: "midi_time_stretch",
+        surfaces: ["noteMenu", "menuBar"],
+        visible: writeOnly,
+        disabled: noSelection,
+        run: (ctx) => ctx.dialogs.open("timeStretch"),
+    },
+    fitLength: {
+        group: "transform",
+        labelKey: "midi_fit_length",
+        surfaces: ["noteMenu", "menuBar"],
+        visible: writeOnly,
+        run: (ctx) => {
+            void fitLengthToContent(ctx);
+        },
+    },
+    copySmf: {
+        group: "transform",
+        labelKey: "midi_copy_smf",
+        surfaces: ["noteMenu", "menuBar"],
+        visible: writeOnly,
+        disabled: noSelection,
+        run: (ctx) => {
+            void copySelectionAsSmf(ctx);
+        },
+    },
+    pasteSmf: {
+        group: "transform",
+        labelKey: "midi_paste_smf",
+        surfaces: ["noteMenu", "menuBar"],
+        visible: writeOnly,
+        run: (ctx) => {
+            void pasteFromSmf(ctx);
+        },
+    },
+
+    // ── 力度与通道 ──────────────────────────────────────────────
+    velocityUp: {
+        group: "value",
+        labelKey: "midi_velocity_up",
+        actionId: "midiEditor.velocityUp",
+        surfaces: ["noteMenu", "menuBar"],
+        visible: writeOnly,
+        disabled: noSelection,
+        run: (ctx) => {
+            void changeVelocity(ctx, 10);
+        },
+    },
+    velocityDown: {
+        group: "value",
+        labelKey: "midi_velocity_down",
+        actionId: "midiEditor.velocityDown",
+        surfaces: ["noteMenu", "menuBar"],
+        visible: writeOnly,
+        disabled: noSelection,
+        run: (ctx) => {
+            void changeVelocity(ctx, -10);
+        },
+    },
+    velocityFixed: {
+        group: "value",
+        labelKey: "midi_velocity_fixed",
+        surfaces: ["noteMenu", "menuBar"],
+        visible: writeOnly,
+        disabled: noSelection,
+        run: (ctx) => ctx.dialogs.open("velocityFixed"),
+    },
+    setChannel: {
+        group: "value",
+        labelKey: "midi_note_channel",
+        surfaces: ["noteMenu"],
+        submenu: "channel",
+        visible: writeOnly,
+        disabled: noSelection,
+        menuBarExcludedReason: "改的是选中音符的通道，已在音符右键菜单的 16 项子菜单里",
+        run: (ctx, payload) => {
+            const channel = typeof payload === "number" ? payload : Number(payload);
+            if (!Number.isInteger(channel)) return;
+            const indices = ctx.selectedIndices();
+            if (indices.length === 0) return;
+            const base = ctx.baseNotes();
+            const next = base.map((note, index) =>
+                indices.includes(index) ? { ...note, channel } : note,
+            );
+            void commitNextNotes(ctx, next, indices);
+        },
+    },
+
+    // ── 音符属性 ────────────────────────────────────────────────
+    mute: {
+        group: "property",
+        labelKey: "midi_mute_notes",
+        actionId: "midiEditor.toggleMute",
+        surfaces: ["noteMenu", "menuBar"],
+        disabled: (state) => state.selectionCount === 0 || !state.canWrite,
+        checked: (state) => !state.selectionMixed.muted && state.single?.muted === true,
+        run: (ctx) => {
+            void toggleMuteSelected(ctx);
+        },
+    },
+    noteProperties: {
+        group: "property",
+        labelKey: "midi_note_properties",
+        surfaces: ["noteMenu", "menuBar"],
+        disabled: noSelection,
+        run: (ctx) => ctx.openInspector(),
+    },
+
+    // ── 选择 ────────────────────────────────────────────────────
+    selectAll: {
+        group: "select",
+        labelKey: "midi_select_all",
+        actionId: "midiEditor.selectAll",
+        surfaces: ["emptyMenu", "menuBar"],
+        run: (ctx) => {
+            /*
+             * 【为什么不算"用户显式选择"】全选是动作填充：抓住其中一个拖动
+             * 应当只移动它（与 Clip 的 shouldCollapseStaleSelectionOnDrag 同判据）。
+             */
+            ctx.applySelectionIndices(
+                ctx.baseNotes().map((_note, index) => index),
+                false,
+            );
+        },
+    },
+    deselect: {
+        group: "select",
+        labelKey: "midi_deselect_all",
+        actionId: "midiEditor.deselect",
+        surfaces: ["emptyMenu", "menuBar"],
+        disabled: noSelection,
+        run: (ctx) => ctx.applySelectionIndices([], false),
+    },
+    selectSamePitch: {
+        group: "select",
+        labelKey: "midi_select_same_pitch",
+        surfaces: ["noteMenu", "menuBar"],
+        disabled: noSelection,
+        run: (ctx) => {
+            const base = ctx.baseNotes();
+            const indices = ctx.selectedIndices();
+            if (indices.length === 0) return;
+            const pitches = new Set(indices.map((index) => base[index]!.note));
+            ctx.applySelectionIndices(indicesByPitch(base, pitches), true);
+        },
+    },
+    selectChannel: {
+        group: "select",
+        labelKey: "midi_select_same_channel",
+        surfaces: ["noteMenu", "menuBar"],
+        disabled: noSelection,
+        run: (ctx) => {
+            const base = ctx.baseNotes();
+            const indices = ctx.selectedIndices();
+            if (indices.length === 0) return;
+            const channels = new Set(indices.map((index) => base[index]!.channel));
+            ctx.applySelectionIndices(indicesByChannel(base, channels), true);
+        },
+    },
+    invertSelection: {
+        group: "select",
+        labelKey: "midi_invert_selection",
+        surfaces: ["emptyMenu", "menuBar"],
+        disabled: (state) => state.noteCount === 0,
+        run: (ctx) => {
+            const base = ctx.baseNotes();
+            ctx.applySelectionIndices(invertIndices(base.length, ctx.selectedIndices()), true);
+        },
+    },
+    selectPreviousNote: {
+        group: "select",
+        labelKey: "midi_select_previous_note",
+        actionId: "midiEditor.selectPreviousNote",
+        surfaces: ["emptyMenu", "menuBar"],
+        disabled: (state) => state.noteCount === 0,
+        run: (ctx) => selectAdjacentNote(ctx, -1),
+    },
+    selectNextNote: {
+        group: "select",
+        labelKey: "midi_select_next_note",
+        actionId: "midiEditor.selectNextNote",
+        surfaces: ["emptyMenu", "menuBar"],
+        disabled: (state) => state.noteCount === 0,
+        run: (ctx) => selectAdjacentNote(ctx, 1),
+    },
+
+    // ── 视图 ────────────────────────────────────────────────────
+    zoomIn: {
+        group: "view",
+        labelKey: "midi_zoom_in",
+        actionId: "midiEditor.zoomIn",
+        surfaces: ["emptyMenu", "menuBar"],
+        run: (ctx) => ctx.viewportRef.current.zoomBy(1.25),
+    },
+    zoomOut: {
+        group: "view",
+        labelKey: "midi_zoom_out",
+        actionId: "midiEditor.zoomOut",
+        surfaces: ["emptyMenu", "menuBar"],
+        run: (ctx) => ctx.viewportRef.current.zoomBy(1 / 1.25),
+    },
+    zoomToSelection: {
+        group: "view",
+        labelKey: "midi_zoom_to_selection",
+        surfaces: ["emptyMenu", "menuBar"],
+        disabled: noSelection,
+        run: (ctx) => zoomToSelection(ctx),
+    },
+    zoomToFit: {
+        group: "view",
+        labelKey: "midi_zoom_to_fit",
+        actionId: "midiEditor.zoomToFit",
+        surfaces: ["emptyMenu", "menuBar"],
+        run: (ctx) => zoomToFit(ctx),
+    },
+    toggleGhosts: {
+        group: "view",
+        labelKey: "midi_ghost_notes",
+        surfaces: ["emptyMenu"],
+        checked: (state) => state.view.ghostNotes,
+        menuBarExcludedReason: "视图偏好，住在空白右键菜单",
+        run: (ctx) => patchMidiSettings(ctx, { showGhosts: !ctx.showGhosts }),
+    },
+    toggleMidiLayer: {
+        group: "view",
+        labelKey: "midi_show_notes_in_param_editor",
+        surfaces: ["emptyMenu"],
+        checked: (state) => state.view.showMidiLayer,
+        menuBarExcludedReason: "同上：参数编辑器里画不画 MIDI 音符是视图偏好",
+        run: (ctx) => {
+            ctx.dispatch(
+                setTimelineSnapSettings({
+                    showMidiNotesInParamEditor: !ctx.timelineSnap.showMidiNotesInParamEditor,
+                }),
+            );
+        },
+    },
+
+    // ── 片段级 ──────────────────────────────────────────────────
+    roleMidiTake: {
+        group: "clip",
+        labelKey: "midi_role_take",
+        surfaces: ["emptyMenu"],
+        submenu: "role",
+        visible: (state) => state.caps.canChangeRole,
+        checked: (state) => state.role === "midi_take",
+        menuBarExcludedReason: "片段级属性，住在片段右键菜单",
+        run: (ctx) => {
+            void changeRole(ctx, "midi_take");
+        },
+    },
+    rolePitchReference: {
+        group: "clip",
+        labelKey: "midi_role_pitch_reference",
+        surfaces: ["emptyMenu"],
+        submenu: "role",
+        visible: (state) => state.caps.canChangeRole,
+        checked: (state) => state.role === "pitch_reference",
+        menuBarExcludedReason: "同上",
+        run: (ctx) => {
+            void changeRole(ctx, "pitch_reference");
+        },
+    },
+    pitchReferenceSettings: {
+        group: "clip",
+        labelKey: "midi_pitch_reference_settings",
+        surfaces: ["emptyMenu"],
+        submenu: "role",
+        visible: (state) => state.caps.canChangeRole,
+        /*
+         * 选项只在音高参考角色下有意义；普通 MIDI Take 上灰着，但**不隐藏** ——
+         * 用户需要知道"切过去就能设"。
+         */
+        disabled: (state) => state.role !== "pitch_reference",
+        menuBarExcludedReason: "音高参考的压平策略是片段级属性，住在角色子菜单与信息对话框里",
+        run: (ctx) => ctx.dialogs.open("pitchReference"),
+    },
+    copyMidiToClipboard: {
+        group: "clip",
+        labelKey: "ctx_copy_midi",
+        surfaces: ["emptyMenu"],
+        visible: (state) => state.caps.canCopyMidi,
+        menuBarExcludedReason: "片段级文件动作",
+        run: (ctx) => {
+            void copyMidiToClipboard(ctx);
+        },
+    },
+    exportMidi: {
+        group: "clip",
+        labelKey: "midi_export",
+        surfaces: ["emptyMenu"],
+        visible: (state) => state.caps.canExportMidi,
+        menuBarExcludedReason: "片段级文件动作",
+        run: (ctx) => {
+            void exportMidi(ctx);
+        },
+    },
+    openHostEditor: {
+        group: "clip",
+        labelKey: "midi_open_host_editor",
+        actionId: "midiEditor.openHostEditor",
+        surfaces: ["emptyMenu"],
+        visible: (state) => state.caps.canOpenHostEditor,
+        menuBarExcludedReason: "片段级动作：把整个 take 交给宿主编辑器",
+        run: (ctx) => {
+            void openHostEditor(ctx);
+        },
+    },
+
+    // ── 信息 ────────────────────────────────────────────────────
+    midiInfo: {
+        group: "info",
+        labelKey: "midi_info",
+        surfaces: ["emptyMenu"],
+        menuBarExcludedReason: "只读元数据，住在空白右键菜单",
+        run: (ctx) => ctx.dialogs.open("info"),
+    },
+
+    // ── 微移（只有键位，没有菜单）───────────────────────────────
+    nudgeLeft: {
+        group: "value",
+        labelKey: "kb_midi_editor_nudge_left",
+        actionId: "midiEditor.nudgeLeft",
+        surfaces: [],
+        excludedReason: "方向键专用：菜单里六条微移会把右键菜单撑长两倍",
+        run: (ctx) => {
+            /*
+             * 方向键：**有选区 = 微移音符，无选区 = 滚动视图**。
+             *
+             * 全局 window keydown 捕获先命中 midiEditor.nudge* 并 stopPropagation，
+             * 滚动容器的 onKeyDown 永远收不到方向键 —— "无选区时滚动"必须由命令自己完成。
+             */
+            if (ctx.selectionRef.current.size === 0) {
+                ctx.viewportRef.current.scrollBy(-MIDI_ARROW_SCROLL_PX, 0);
+                return;
+            }
+            void nudgeSelected(ctx, -ctx.gridSec, 0);
+        },
+    },
+    nudgeRight: {
+        group: "value",
+        labelKey: "kb_midi_editor_nudge_right",
+        actionId: "midiEditor.nudgeRight",
+        surfaces: [],
+        excludedReason: "同上",
+        run: (ctx) => {
+            if (ctx.selectionRef.current.size === 0) {
+                ctx.viewportRef.current.scrollBy(MIDI_ARROW_SCROLL_PX, 0);
+                return;
+            }
+            void nudgeSelected(ctx, ctx.gridSec, 0);
+        },
+    },
+    nudgeUp: {
+        group: "value",
+        labelKey: "kb_midi_editor_nudge_up",
+        actionId: "midiEditor.nudgeUp",
+        surfaces: [],
+        excludedReason: "同上",
+        run: (ctx) => {
+            if (ctx.selectionRef.current.size === 0) {
+                ctx.viewportRef.current.scrollBy(0, -MIDI_ARROW_SCROLL_PX);
+                return;
+            }
+            void nudgeSelected(ctx, 0, 1);
+        },
+    },
+    nudgeDown: {
+        group: "value",
+        labelKey: "kb_midi_editor_nudge_down",
+        actionId: "midiEditor.nudgeDown",
+        surfaces: [],
+        excludedReason: "同上",
+        run: (ctx) => {
+            if (ctx.selectionRef.current.size === 0) {
+                ctx.viewportRef.current.scrollBy(0, MIDI_ARROW_SCROLL_PX);
+                return;
+            }
+            void nudgeSelected(ctx, 0, -1);
+        },
+    },
+    nudgeOctaveUp: {
+        group: "value",
+        labelKey: "kb_midi_editor_nudge_octave_up",
+        actionId: "midiEditor.nudgeOctaveUp",
+        surfaces: [],
+        excludedReason: "同上（八度是 ±12，不受音阶影响）",
+        run: (ctx) => {
+            if (ctx.selectionRef.current.size === 0) return;
+            void nudgeSelected(ctx, 0, 12);
+        },
+    },
+    nudgeOctaveDown: {
+        group: "value",
+        labelKey: "kb_midi_editor_nudge_octave_down",
+        actionId: "midiEditor.nudgeOctaveDown",
+        surfaces: [],
+        excludedReason: "同上",
+        run: (ctx) => {
+            if (ctx.selectionRef.current.size === 0) return;
+            void nudgeSelected(ctx, 0, -12);
+        },
+    },
+
+    // ── 工具条（常驻控件，不进任何菜单）─────────────────────────
+    setGrid: {
+        group: "toolbar",
+        labelKey: "midi_toolbar_grid",
+        surfaces: ["toolbarOverflow"],
+        menuBarExcludedReason: "网格是工具条上的常驻选择器（带当前值），不是一条命令",
+        run: (ctx, payload) => {
+            // 【写本地设置，不写全局 session.grid】改 MIDI 网格不该改时间轴网格。
+            if (typeof payload === "string") {
+                patchMidiSettings(ctx, { grid: payload as GridSize });
+            }
+        },
+    },
+    setMidiSnapGrid: {
+        group: "toolbar",
+        labelKey: "midi_snap_grid",
+        surfaces: ["toolbarOverflow"],
+        menuBarExcludedReason: "同上",
+        run: (ctx, payload) => {
+            if (typeof payload === "string") {
+                patchMidiSettings(ctx, { grid: payload as GridSize, snapEnabled: true });
+            }
+        },
+    },
+    toggleMidiSnap: {
+        group: "toolbar",
+        labelKey: "midi_snap",
+        surfaces: ["toolbarOverflow"],
+        checked: (state) => state.midiSnapEnabled,
+        menuBarExcludedReason: "吸附是工具条磁铁（左键开关 / 右键选划分）",
+        run: (ctx) => patchMidiSettings(ctx, { snapEnabled: !ctx.snapEnabled }),
+    },
+    setLane: {
+        group: "toolbar",
+        labelKey: "midi_lane_menu",
+        surfaces: ["toolbarOverflow"],
+        menuBarExcludedReason: "控制器行是工具条按钮的右键菜单（带当前 lane 的勾选态）",
+        run: (ctx, payload) => {
+            if (payload === "velocity" || payload === "expression") setLane(ctx, payload);
+        },
+    },
+    togglePreview: {
+        group: "toolbar",
+        labelKey: "midi_preview_toggle",
+        surfaces: ["toolbarOverflow"],
+        menuBarExcludedReason: "试听是工具条按钮（左键开关 / 右键设置）",
+        run: (ctx) => {
+            const current = ctx.snapshotRef.current;
+            if (!ctx.clip || !current) return;
+            const { clip, takeId, refreshTake } = ctx;
+            void paramsApi
+                .setMidiPreview(clip.id, takeId || null, !current.data.preview.enabled)
+                .then(() => refreshTake({ silent: true }));
+        },
+    },
+    previewSettings: {
+        group: "toolbar",
+        labelKey: "midi_preview_settings",
+        surfaces: ["toolbarOverflow"],
+        menuBarExcludedReason: "同上",
+        run: (ctx) => ctx.dialogs.open("preview"),
+    },
+
+    // ── 控制器行（右键菜单）────────────────────────────────────
+    laneSetVelocity: {
+        group: "lane",
+        labelKey: "midi_lane_set_velocity",
+        surfaces: ["laneMenu"],
+        excludedReason: "需要命中的力度柱：输入是指针位置，菜单栏没有",
+        run: (ctx, payload) => laneSetVelocity(ctx, payload),
+    },
+    laneMuteNotes: {
+        group: "lane",
+        labelKey: "midi_lane_mute",
+        surfaces: ["laneMenu"],
+        excludedReason: "同上",
+        run: (ctx) => laneMuteNotes(ctx),
+    },
+    laneSelectNotes: {
+        group: "lane",
+        labelKey: "midi_lane_select_notes",
+        surfaces: ["laneMenu"],
+        excludedReason: "同上",
+        run: (ctx) => laneSelectNotes(ctx),
+    },
+    laneDeleteNotes: {
+        group: "lane",
+        labelKey: "midi_lane_delete_notes",
+        surfaces: ["laneMenu"],
+        excludedReason: "同上",
+        run: (ctx) => laneDeleteNotes(ctx),
+    },
+    laneSelectAllNotes: {
+        group: "lane",
+        labelKey: "midi_lane_select_all",
+        surfaces: ["laneMenu"],
+        excludedReason: "控制器行的批量选择，入口在控制器行右键菜单",
+        run: (ctx) => laneSelectAllNotes(ctx),
+    },
+    laneInsertPoint: {
+        group: "lane",
+        labelKey: "midi_lane_insert_point",
+        surfaces: ["laneMenu"],
+        excludedReason: "需要指针时间与值（控制器行空白右键）",
+        run: (ctx) => laneInsertPoint(ctx),
+    },
+    laneDeletePoint: {
+        group: "lane",
+        labelKey: "midi_lane_delete_point",
+        surfaces: ["laneMenu"],
+        excludedReason: "需要命中的控制器点（控制器行右键菜单）",
+        run: (ctx) => laneDeletePoint(ctx),
+    },
+    laneSnapPoint: {
+        group: "lane",
+        labelKey: "midi_lane_snap_point",
+        surfaces: ["laneMenu"],
+        excludedReason: "同上",
+        run: (ctx) => laneSnapPoint(ctx),
+    },
+    laneClearController: {
+        group: "lane",
+        labelKey: "midi_lane_clear_controller",
+        surfaces: ["laneMenu"],
+        excludedReason: "作用于当前 lane 的整条曲线，入口在控制器行右键菜单",
+        run: (ctx) => laneClearController(ctx),
+    },
+} as const satisfies Record<MidiEditCommand, MidiCommandSpec>;
+
+/**
+ * 面板能执行的全部命令（词表）。
+ *
+ * 它由注册表**生成**：`hifi:midiEditOp` 的 `op` 字段与快捷键后缀都过这里，
+ * 未知后缀被显式丢弃（不是 `as MidiEditCommand` 强转 —— 拼错一个字母会静默
+ * 变成"按了没反应"）。
+ */
+/**
+ * 取一条命令的声明。
+ *
+ * 【为什么需要它】表是用 `as const satisfies` 声明的：索引出来的类型是**每个成员
+ * 各自的字面量类型**的联合，直接读 `.actionId` 会在没有这个字段的成员上编译失败。
+ * 通过这个函数取值，类型统一成 `MidiCommandSpec`，可选项就是可选的。
+ */
+export function midiCommandSpec(command: MidiEditCommand): MidiCommandSpec {
+    return MIDI_COMMANDS[command];
+}
+
+export const MIDI_EDIT_COMMANDS: readonly MidiEditCommand[] = Object.keys(
+    MIDI_COMMANDS,
+) as MidiEditCommand[];
+
+const MIDI_EDIT_COMMAND_SET: ReadonlySet<string> = new Set<string>(MIDI_EDIT_COMMANDS);
+
+/** 运行时的命令类型守卫（快捷键后缀、事件载荷都过它）。 */
+export function isMidiEditCommand(value: string): value is MidiEditCommand {
+    return MIDI_EDIT_COMMAND_SET.has(value);
+}
+
+/** 命令 → 键位动作（只列真的绑了键的那些；菜单的快捷键列读它）。 */
+export const MIDI_COMMAND_ACTION_IDS: Partial<Record<MidiEditCommand, ActionId>> =
+    Object.fromEntries(
+        MIDI_EDIT_COMMANDS.filter((command) => midiCommandSpec(command).actionId != null).map(
+            (command) => [command, midiCommandSpec(command).actionId],
+        ),
+    ) as Partial<Record<MidiEditCommand, ActionId>>;
+
+/** 不进菜单栏段的命令 → 理由（由注册表生成，不再是第四份手写清单）。 */
+export const MIDI_MENU_BAR_EXCLUDED: Readonly<Record<string, string>> = Object.fromEntries(
+    MIDI_EDIT_COMMANDS.filter((command) => !midiCommandSpec(command).surfaces.includes("menuBar"))
+        .map((command) => [
+            command,
+            midiCommandSpec(command).menuBarExcludedReason ??
+                midiCommandSpec(command).excludedReason ??
+                "",
+        ])
+        .filter(([, reason]) => reason !== ""),
+);

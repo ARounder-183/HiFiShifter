@@ -140,6 +140,7 @@ import {
 import { copyTextToClipboard } from "../../utils/copyText";
 import { MIDI_COMMAND_ACTION_IDS, type MidiMenuShortcuts } from "./midiEditor/midiMenuModel";
 import { midiMenuBarEntries } from "./midiEditor/midiMenuBarSection";
+import { readActiveMidiPlayheadInClip } from "./midiEditor/midiEditorCommandState";
 import { logFolderNotice } from "./logFolderNotice";
 // import type { VibratoParams } from "../editDialogs/EditDialogs"; // 已移除无效导入
 
@@ -861,7 +862,17 @@ export const MenuBar: React.FC<MenuBarProps> = ({
      * 领焦点的那个实例），常驻会让一半菜单项永远是灰的。
      */
     const midiSectionItems: AppMenuItemSpec[] = midiMenuBarEntries({
-        ui: s.midiEditorUi,
+        /*
+         * 「播放头在片段内」**现问**活跃面板，不读发布到 session 里的那份快照。
+         *
+         * 【为什么】播放头由传输层 33Hz 推进；为它订阅一条重渲染通路是不可接受的，
+         * 因此发布出去的那个布尔只在别的字段变化时顺带更新 —— 用户选好音符再把
+         * 播放头移进片段，「在播放头处分割」会一直是灰的（D-14）。
+         */
+        ui: {
+            ...s.midiEditorUi,
+            playheadInClip: readActiveMidiPlayheadInClip(s.midiEditorUi.playheadInClip),
+        },
         shortcuts: midiShortcuts,
         t,
     }).map((entry, index) => ({

@@ -65,6 +65,7 @@ export const MIDI_FACADE_FIELDS = {
         "caps",
         "isActive",
         "playheadInClip",
+        "readPlayheadInClip",
         "readPlayheadSourceSec",
         "noteCount",
         "selectedCount",

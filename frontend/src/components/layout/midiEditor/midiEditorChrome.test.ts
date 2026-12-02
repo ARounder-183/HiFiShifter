@@ -394,9 +394,8 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(area).not.toContain('case "ArrowLeft"');
         expect(area).not.toContain('case "ArrowRight"');
         expect(area).not.toContain('case "ArrowUp"');
-        // 无选区时的滚动必须由 nudge 命令自己做（命令层已拆到 useMidiCommands）。
-        const commands = midiSource("useMidiCommands.ts");
-        expect(commands).toContain("MIDI_ARROW_SCROLL_PX");
+        // 无选区时的滚动必须由 nudge 命令自己做（命令声明已拆到 midiCommandSpecs）。
+        expect(midiSource("midiCommandSpecs.ts")).toContain("MIDI_ARROW_SCROLL_PX");
         expect(midiSource("useMidiEditorModel.ts")).toContain("seekClipEdge");
     });
 
@@ -680,6 +679,62 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(facades).toContain(
             "satisfies Record<string, readonly (keyof MidiEditorModelFlat)[]>",
         );
+    });
+
+    it("★ 命令只有一张表：菜单 / 菜单栏 / 快捷键都由注册表生成", () => {
+        /*
+         * 旧实现有四份手写清单：1273 行的 `switch`、按组手写的菜单项、再抄一遍的
+         * 菜单栏段、以及一张"为什么这条没进菜单栏"的豁免表。四份互相校验靠人，
+         * 于是"菜单能做、快捷键不能""能力关了但按钮还在"每加一条命令都会复发。
+         */
+        const stripComments = (text: string) =>
+            text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+        const specs = midiSource("midiCommandSpecs.ts");
+        expect(specs).toContain("as const satisfies Record<MidiEditCommand, MidiCommandSpec>");
+        // 豁免表与键位映射表由注册表生成（不是第四、第五份清单）。
+        expect(specs).toContain("export const MIDI_MENU_BAR_EXCLUDED");
+        expect(specs).toContain("export const MIDI_COMMAND_ACTION_IDS");
+
+        // 命令层不再是一个上千行的 switch。
+        const commands = stripComments(midiSource("useMidiCommands.ts"));
+        expect(commands).not.toContain("switch (");
+        expect(commands).toContain("midiCommandSpec(command).run(");
+        // 方案的目标是 < 200 行；留几行余量给格式化。
+        expect(commands.split("\n").length).toBeLessThan(210);
+
+        // 菜单与菜单栏由注册表生成：不再手写 command: "…" 清单。
+        const menuBar = stripComments(midiSource("midiMenuBarSection.ts"));
+        expect(menuBar).toContain("midiCommandSpec");
+        expect(menuBar).not.toMatch(/command: "/);
+        const menuModel = stripComments(midiSource("midiMenuModel.ts"));
+        expect(menuModel).toContain("midiCommandSpec");
+        // 唯一允许的字面量是通道子菜单的值域展开（16 项共用一条命令）。
+        expect((menuModel.match(/command: "/g) ?? []).length).toBeLessThanOrEqual(1);
+
+        // 命令词表只有一处声明。
+        for (const name of midiProductFiles()) {
+            if (name === "midiCommandSpecs.ts") continue;
+            expect(stripComments(midiSource(name)), name).not.toContain(
+                "export type MidiEditCommand =",
+            );
+        }
+    });
+
+    it("★ 菜单栏的「在播放头处分割」问的是此刻（D-14）", () => {
+        /*
+         * 旧实现把"播放头在不在片段内"算进一个 `useMemo([clip, playheadSecRef])`：
+         * ref 的 identity 永远不变，于是那个值冻结在"换片段那一刻"。用户选好音符、
+         * 再把播放头移进片段，菜单栏里那一条仍然是灰的。
+         */
+        const model = midiSource("useMidiEditorModel.ts");
+        expect(model).toContain("const readPlayheadInClip = React.useCallback");
+        expect(model).toContain("const playheadInClip = readPlayheadInClip();");
+        // 面板把读取器登记给菜单栏，菜单栏在构建菜单时现问。
+        expect(midiSource("MidiEditorPanel.tsx")).toContain("registerMidiPlayheadReader");
+        expect(midiSource("midiEditorCommandState.ts")).toContain(
+            "export function readActiveMidiPlayheadInClip",
+        );
+        expect(source("components/layout/MenuBar.tsx")).toContain("readActiveMidiPlayheadInClip");
     });
 
     it("★ 工具条上的按钮一律不进 Tab 序（与参数编辑器同一条）", () => {

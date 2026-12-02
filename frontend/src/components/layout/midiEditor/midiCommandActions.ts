@@ -1,0 +1,790 @@
+/**
+ * MIDI 命令的**实现**（一条命令一个函数，全部接收同一个上下文）。
+ *
+ * # 为什么与注册表分开
+ *
+ * 注册表（`midiCommandSpecs`）回答"这条命令叫什么、出现在哪些菜单、什么时候可用"；
+ * 本文件回答"它到底改什么"。两者混在一个文件里，改一个禁用条件就要翻过两千行
+ * 实现才能确认自己没有动到别的命令。
+ *
+ * # 为什么是"上下文参数"而不是闭包
+ *
+ * 旧实现是一堆 `useCallback` 闭包：每条命令各自捕获自己需要的十几个变量，于是
+ * 依赖数组成了唯一的契约，漏一项就是一个只在特定顺序下复现的缺陷。现在上下文是
+ * **一个显式对象**，函数只从里面取自己声明的那几个字段（每个函数的首行就是它的
+ * 完整依赖表）。
+ *
+ * # 上下文是"稳定句柄"的集合
+ *
+ * 对象字面量每次渲染重建，但字段本身的 identity 不变（ref / useCallback / setter）。
+ * 因此 `useMidiCommands` 可以把它放进一个 ref，再给出**恒定身份**的入口函数 ——
+ * 工具条那些 `useMemo` 才不会被每次渲染打回重算（D-29）。
+ */
+import type { AppDispatch } from "../../../app/store";
+import {
+    fetchTimeline,
+    persistUiSettings,
+    setMidiEditorSettings,
+} from "../../../features/session/sessionSlice";
+import type { ClipInfo, GridSize } from "../../../features/session/sessionTypes";
+import type { MessageKey } from "../../../i18n/messages";
+import type { MidiDialogsApi } from "./midiDialogs";
+import { writeNoteClipboard } from "../../../features/midiEditor/noteClipboard";
+import { coreApi } from "../../../services/api/core";
+import { paramsApi } from "../../../services/api/params";
+import {
+    copyNotesRelative,
+    duplicateNotes,
+    joinNotes,
+    nudgeNotes,
+    pasteNotesRelative,
+    projectToSource,
+    splitNotesAt,
+} from "../../../features/midiEditor/midiEditorModel";
+import type { MidiEditorSettings, MidiLaneKind } from "../../../features/midiEditor/settings";
+import {
+    normalizeMidiTakeSnapshot,
+    toBackendExpression,
+    toBackendNote,
+    type MidiEditOp,
+    type MidiExpressionEvent,
+    type MidiNote,
+    type MidiPreviewSettings,
+    type MidiTakeSnapshot,
+} from "../../../features/midiEditor/types";
+import {
+    toBackendMidiPitchReference,
+    type MidiPitchReferenceOptions,
+} from "../../../features/midiEditor/pitchReference";
+import {
+    applyMidiOpsLocally,
+    buildOpsForNextNotes,
+    minNoteLengthSec,
+    planDrawNote,
+    planVelocity,
+} from "./midiEditorState";
+import {
+    applyStroke,
+    movePoint,
+    removePoints,
+    snapExpressionTime,
+    type MidiExpressionSource,
+} from "./midiExpressionEdit";
+import { boundsChanged, clampNotesToBounds } from "./midiItemBounds";
+import { handleAt, type MidiNoteHandle } from "./midiNoteIdentity";
+import { latchSnap, type MidiSnapLatch } from "./midiSnapLatch";
+import { stretchNotes, type MidiTimeStretchAnchor } from "./midiTimeStretch";
+import type { MidiEditCommand } from "./midiCommandSpecs";
+import type { MidiLaneMenuContext } from "./midiLaneContextMenu";
+import { midiNoteNavigationOrder, nextMidiNavigationIndex } from "./midiNoteNavigation";
+import type { MidiEditorViewportApi } from "./useMidiViewportState";
+import { pitchToY, type MidiViewport } from "./midiViewport";
+
+/** 方向键在无选区时的滚动步长（CSS px）。 */
+export const MIDI_ARROW_SCROLL_PX = 40;
+
+/**
+ * 命令层需要的面板上下文。
+ *
+ * 【为什么全部是"句柄"】每条命令都在事件里执行：它必须看到**此刻**的音符表、
+ * 选区、播放头与设置。值拷贝会让命令读到打开菜单那一刻的旧值；ref 与稳定回调
+ * 让"此刻"永远是此刻。
+ */
+export interface MidiCommandContext {
+    readonly clip: ClipInfo | null;
+    readonly takeId: string;
+    readonly snapshotRef: React.MutableRefObject<MidiTakeSnapshot | null>;
+    readonly pendingRef: React.MutableRefObject<
+        import("./useMidiEditorModel").MidiPendingEdit | null
+    >;
+    readonly notesRef: React.MutableRefObject<MidiNote[]>;
+    readonly previewDraft: MidiPreviewSettings | null;
+    readonly setPreviewDraft: React.Dispatch<React.SetStateAction<MidiPreviewSettings | null>>;
+    readonly playheadSecRef: React.MutableRefObject<number>;
+    readonly viewportRef: React.MutableRefObject<MidiEditorViewportApi>;
+    readonly readViewport: () => MidiViewport;
+    readonly menuPointerRef: React.MutableRefObject<{ sec: number; pitch: number }>;
+    /** 控制器行右键菜单的上下文（见 `midiLaneContextMenu`）。 */
+    readonly laneMenuRef: React.MutableRefObject<MidiLaneMenuContext | null>;
+    /** 控制器事件的当前表（draft 优先，与 lane 画布同一入口）。 */
+    readonly expressionEventsRef: React.MutableRefObject<readonly MidiExpressionEvent[]>;
+    /** 当前 lane 画的是哪个源（弯音 / 某个 CC 号）。 */
+    readonly expressionSource: MidiExpressionSource;
+    /** 新点写进哪个通道。 */
+    readonly expressionEditChannel: number;
+    /** 控制器行是否只读（往返能力位决定）。 */
+    readonly laneReadonly: boolean;
+
+    readonly selectionRef: React.MutableRefObject<ReadonlySet<MidiNoteHandle>>;
+    readonly midiSettings: MidiEditorSettings;
+    readonly timelineSnap: { readonly showMidiNotesInParamEditor: boolean };
+    readonly gridSec: number;
+    readonly noteLengthSec: number;
+    readonly lengthSec: number;
+    /** take 的音乐 BPM（SMF 往返的 fallback）。 */
+    readonly editorBpm: number;
+    readonly snapEnabled: boolean;
+    readonly showGhosts: boolean;
+    /** 音阶吸附：把音高吸到当前音阶（±1 半音内才修正）。 */
+    readonly snapPitch: (pitch: number) => number;
+    readonly commitOps: (
+        ops: MidiEditOp[],
+        keepKeys?: ReadonlySet<MidiNoteHandle> | null,
+    ) => Promise<boolean>;
+    readonly baseNotes: () => readonly MidiNote[];
+    readonly selectedIndices: () => number[];
+    readonly applySelectionIndices: (indices: readonly number[], intentional: boolean) => void;
+    readonly refreshTake: (options?: {
+        readonly silent?: boolean;
+        readonly centerOnFirstOpen?: boolean;
+    }) => Promise<void>;
+    readonly reportFailure: (cause: unknown) => void;
+    readonly showError: (text: string, detail?: string) => void;
+    readonly showNotice: (text: string) => void;
+    /** 对话框联合：命令只负责"打开哪一个"，草稿与提交都在对话框里。 */
+    readonly dialogs: MidiDialogsApi;
+    /** 音符检查器右轨（它不是对话框，见 `midiDialogs` 头注）。 */
+    readonly openInspector: () => void;
+    readonly dispatch: AppDispatch;
+    readonly t: (key: MessageKey) => string;
+}
+
+/** 未使用的类型在门禁里是"零消费者导出"，这里显式保留给实现文件的签名。 */
+export type { GridSize, MidiEditCommand };
+
+export function pasteAnchorSec(ctx: MidiCommandContext) {
+    const { clip, playheadSecRef, readViewport } = ctx;
+    if (clip) {
+        const source = projectToSource(clip, playheadSecRef.current);
+        if (source != null) return Math.max(0, source);
+    }
+    const view = readViewport();
+    return Math.max(0, view.scrollLeftPx / view.pxPerSec);
+}
+
+export async function insertNotesAt(ctx: MidiCommandContext, inserted: readonly MidiNote[]) {
+    const { commitOps, gridSec, notesRef, pendingRef, showNotice, snapshotRef, t } = ctx;
+    const current = snapshotRef.current;
+    if (inserted.length === 0 || !current) return;
+    const bounds = {
+        endSec: current.data.lengthSec,
+        minLengthSec: minNoteLengthSec(gridSec),
+    };
+    const clamped = clampNotesToBounds(inserted, bounds.endSec, bounds.minLengthSec);
+    if (clamped.length === 0) {
+        showNotice(t("midi_notice_beyond_item"));
+        return;
+    }
+    if (boundsChanged(inserted, clamped)) showNotice(t("midi_notice_truncated"));
+    const ops: MidiEditOp[] = [{ type: "insert_notes", notes: clamped.map(toBackendNote) }];
+    const after = applyMidiOpsLocally(pendingRef.current?.after ?? notesRef.current, ops);
+    const keep = new Set<MidiNoteHandle>();
+    if (after) {
+        const from = after.length - clamped.length;
+        for (let index = from; index < after.length; index += 1) {
+            const handle = handleAt(after, index);
+            if (handle) keep.add(handle);
+        }
+    }
+    await commitOps(ops, keep);
+}
+
+export async function deleteSelected(ctx: MidiCommandContext) {
+    const { commitOps, selectedIndices } = ctx;
+    const indices = selectedIndices();
+    if (indices.length === 0) return;
+    await commitOps([{ type: "remove_notes", indices }], new Set());
+}
+
+export function copySelected(ctx: MidiCommandContext) {
+    const { baseNotes, selectedIndices, showNotice, snapshotRef, t } = ctx;
+    const clipboard = copyNotesRelative(baseNotes(), selectedIndices());
+    if (clipboard.length === 0) return;
+    /*
+     * 【为什么写到模块级单例】剪贴板天然是进程内唯一的：两块 MIDI 面板必须共享，
+     * 面板卸载也不该丢（见 `features/midiEditor/noteClipboard`）。
+     */
+    writeNoteClipboard({ notes: clipboard, sourceTakeId: snapshotRef.current?.takeId ?? null });
+    showNotice(t("midi_copied"));
+}
+
+export async function cutSelected(ctx: MidiCommandContext) {
+    const { commitOps, selectedIndices } = ctx;
+    const indices = selectedIndices();
+    if (indices.length === 0) return;
+    copySelected(ctx);
+    await commitOps([{ type: "remove_notes", indices }], new Set());
+}
+
+export async function duplicateSelected(ctx: MidiCommandContext) {
+    const { baseNotes, gridSec, selectedIndices } = ctx;
+    const indices = selectedIndices();
+    if (indices.length === 0) return;
+    const base = baseNotes();
+    const picked = indices
+        .map((index) => base[index])
+        .filter((note): note is MidiNote => note != null);
+    if (picked.length === 0) return;
+    const span =
+        Math.max(...picked.map((note) => note.endSec)) -
+        Math.min(...picked.map((note) => note.startSec));
+    await insertNotesAt(ctx, duplicateNotes(base, indices, span > 1e-6 ? span : gridSec));
+}
+
+export async function commitNextNotes(
+    ctx: MidiCommandContext,
+    next: readonly MidiNote[],
+    indices: readonly number[],
+) {
+    const { baseNotes, commitOps } = ctx;
+    const ops = buildOpsForNextNotes(baseNotes(), next);
+    if (ops.length === 0) return;
+    const keep = new Set<MidiNoteHandle>();
+    for (const index of indices) {
+        const handle = handleAt(next, index);
+        if (handle) keep.add(handle);
+    }
+    await commitOps(ops, keep);
+}
+
+export async function stretchSelection(
+    ctx: MidiCommandContext,
+    percent: number,
+    anchor: MidiTimeStretchAnchor,
+) {
+    const { baseNotes, gridSec, selectedIndices } = ctx;
+    const indices = selectedIndices();
+    if (indices.length === 0) return;
+    const next = stretchNotes({
+        notes: baseNotes(),
+        indices,
+        factor: percent / 100,
+        anchor,
+        gridSec,
+    });
+    if (!next) return;
+    await commitNextNotes(ctx, next, indices);
+}
+
+export async function fitLengthToContent(ctx: MidiCommandContext) {
+    const { baseNotes, commitOps } = ctx;
+    const base = baseNotes();
+    const maxEnd = base.reduce((max, note) => Math.max(max, note.endSec), 0);
+    if (!(maxEnd > 0)) return;
+    await commitOps([{ type: "set_length", lengthSec: Math.ceil(maxEnd * 1000) / 1000 }]);
+}
+
+export async function copySelectionAsSmf(ctx: MidiCommandContext) {
+    const { clip, selectedIndices, showNotice, t, takeId } = ctx;
+    const clipId = clip?.id;
+    const indices = selectedIndices();
+    if (!clipId || indices.length === 0) {
+        showNotice(t("midi_smf_empty"));
+        return;
+    }
+    const result = await paramsApi.copyMidiNotes(clipId, takeId || null, indices);
+    if (!result?.ok) {
+        showNotice(t("midi_smf_empty"));
+        return;
+    }
+    showNotice(t("midi_copy_smf"));
+}
+
+export async function pasteFromSmf(ctx: MidiCommandContext) {
+    const { clip, editorBpm, showError, showNotice, t, takeId } = ctx;
+    const result = await paramsApi.pasteMidiNotes(editorBpm);
+    if (!result?.ok || !result.data) {
+        if (result?.error === "midi_smf_empty") showNotice(t("midi_smf_empty"));
+        else if (result?.error) showError(t("midi_smf_empty"), result.error);
+        return;
+    }
+    const snapshot = normalizeMidiTakeSnapshot({
+        clipId: clip?.id ?? "",
+        takeId,
+        role: "midi_take",
+        contentHash: "",
+        data: result.data,
+    });
+    await insertNotesAt(ctx, pasteNotesRelative(snapshot.data.notes, pasteAnchorSec(ctx)));
+}
+
+export async function nudgeSelected(ctx: MidiCommandContext, deltaSec: number, deltaPitch: number) {
+    const { baseNotes, selectedIndices, showError, snapPitch, t } = ctx;
+    const indices = selectedIndices();
+    if (indices.length === 0) return;
+    const base = baseNotes();
+    /*
+     * 音阶吸附也覆盖 ↑/↓ 的 nudge。
+     *
+     * 【为什么只处理 ±1 半音】八度 nudge（±12）永远是 ±12：音阶里的八度
+     * 就是 12 个半音，把它"吸到音级"只会让它变成 11 或 13。而 ±1 半音
+     * 的 nudge 在开启音阶吸附后应当落到**相邻音级**上 —— 否则用户看到的是
+     * "吸附开了，但键盘仍然把它移到半音上"。
+     *
+     * 【为什么按主音符算位移】与拖动同一条规则：整组沿用同一个位移，
+     * 和弦形状不变（见 `planMoveNotes` 的 `snapPitch`）。
+     */
+    let pitchDelta = deltaPitch;
+    if (Math.abs(deltaPitch) === 1) {
+        const primary = base[indices[0]!];
+        if (primary) {
+            const from = Math.round(primary.note);
+            const to = Math.round(snapPitch(from + deltaPitch));
+            pitchDelta = to - from;
+        }
+    }
+    const next = nudgeNotes(base, indices, deltaSec, pitchDelta);
+    if (!next) {
+        showError(t("midi_transpose_out_of_range"));
+        return;
+    }
+    await commitNextNotes(ctx, next, indices);
+}
+
+export async function changeVelocity(ctx: MidiCommandContext, delta: number) {
+    const { baseNotes, selectedIndices } = ctx;
+    const indices = selectedIndices();
+    if (indices.length === 0) return;
+    const base = baseNotes();
+    const next = base.map((note, index) =>
+        indices.includes(index)
+            ? {
+                  ...note,
+                  velocity: Math.max(0, Math.min(127, Math.round(note.velocity + delta))),
+              }
+            : note,
+    );
+    await commitNextNotes(ctx, next, indices);
+}
+
+export async function setVelocityFixed(ctx: MidiCommandContext, value: number) {
+    const { baseNotes, selectedIndices } = ctx;
+    const indices = selectedIndices();
+    if (indices.length === 0) return;
+    const next = planVelocity({
+        base: baseNotes(),
+        indices,
+        primaryIndex: indices[0]!,
+        value,
+        relative: false,
+    });
+    await commitNextNotes(ctx, next, indices);
+}
+
+export async function toggleMuteSelected(ctx: MidiCommandContext) {
+    const { baseNotes, selectedIndices } = ctx;
+    const indices = selectedIndices();
+    if (indices.length === 0) return;
+    const base = baseNotes();
+    const allMuted = indices.every((index) => base[index]?.muted === true);
+    const next = base.map((note, index) =>
+        indices.includes(index) ? { ...note, muted: !allMuted } : note,
+    );
+    await commitNextNotes(ctx, next, indices);
+}
+
+export async function splitAtPlayhead(ctx: MidiCommandContext) {
+    const { baseNotes, clip, commitOps, playheadSecRef, selectedIndices, snapshotRef } = ctx;
+    const indices = selectedIndices();
+    const current = snapshotRef.current;
+    if (indices.length === 0 || !clip || !current) return;
+    const at = projectToSource(clip, playheadSecRef.current);
+    // 播放头不在本片段内 = 这个命令此刻无意义。菜单里它已经是灰的，
+    // 快捷键走到这里则**静默不动** —— 不弹一句解释，也不遮挡画布。
+    if (at == null) return;
+    const base = baseNotes();
+    const { updates, inserts } = splitNotesAt(base, indices, at);
+    if (updates.length === 0) return;
+    const ops: MidiEditOp[] = [
+        {
+            type: "update_notes",
+            updates: updates.map((entry) => ({
+                index: entry.index,
+                note: toBackendNote(entry.note),
+            })),
+        },
+    ];
+    if (inserts.length > 0) {
+        ops.push({ type: "insert_notes", notes: inserts.map(toBackendNote) });
+    }
+    const keep = new Set<MidiNoteHandle>();
+    for (const entry of updates) {
+        const after = applyMidiOpsLocally(base, [
+            {
+                type: "update_notes",
+                updates: [{ index: entry.index, note: toBackendNote(entry.note) }],
+            },
+        ]);
+        if (after) {
+            const handle = handleAt(after, entry.index);
+            if (handle) keep.add(handle);
+        }
+    }
+    await commitOps(ops, keep);
+}
+
+export async function joinSelected(ctx: MidiCommandContext) {
+    const { baseNotes, commitOps, selectedIndices } = ctx;
+    const indices = selectedIndices();
+    if (indices.length < 2) return;
+    const merged = joinNotes(baseNotes(), indices);
+    // 同上：选区里音高不一致时“连接音符”无意义，菜单里灰着，快捷键静默不动。
+    if (!merged) return;
+    const first = merged.selection[0]!;
+    await commitOps(
+        [{ type: "replace_notes", notes: merged.notes.map(toBackendNote) }],
+        new Set(
+            [handleAt(merged.notes, first)].filter(
+                (entry): entry is MidiNoteHandle => entry != null,
+            ),
+        ),
+    );
+}
+
+export async function changeRole(
+    ctx: MidiCommandContext,
+    role: "midi_take" | "pitch_reference",
+    pitchReference?: MidiPitchReferenceOptions,
+) {
+    const { clip, dispatch, refreshTake, takeId } = ctx;
+    if (!clip) return;
+    await paramsApi.setMidiTakeRole(
+        clip.id,
+        takeId || null,
+        role,
+        pitchReference ? toBackendMidiPitchReference(pitchReference) : undefined,
+    );
+    await dispatch(fetchTimeline());
+    await refreshTake({ silent: true });
+}
+
+export async function setPitchReferenceOptions(
+    ctx: MidiCommandContext,
+    options: MidiPitchReferenceOptions,
+) {
+    const { snapshotRef } = ctx;
+    const role = snapshotRef.current?.role ?? "midi_take";
+    await changeRole(ctx, role, options);
+}
+
+export async function applyPreview(ctx: MidiCommandContext, patch: MidiPreviewSettings) {
+    const { clip, dispatch, refreshTake, setPreviewDraft, takeId } = ctx;
+    if (!clip) return;
+    setPreviewDraft(patch);
+    await paramsApi.setMidiPreview(
+        clip.id,
+        takeId || null,
+        patch.enabled,
+        patch.gainDb,
+        patch.timbre,
+        patch.polyphony,
+        patch.channels,
+    );
+    await dispatch(fetchTimeline());
+    await refreshTake({ silent: true });
+}
+
+export function patchPreview(
+    ctx: MidiCommandContext,
+    patch:
+        | Partial<MidiPreviewSettings>
+        | ((current: MidiPreviewSettings) => Partial<MidiPreviewSettings>),
+) {
+    const { previewDraft, snapshotRef } = ctx;
+    const base = previewDraft ?? snapshotRef.current?.data.preview;
+    if (!base) return;
+    const delta = typeof patch === "function" ? patch(base) : patch;
+    void applyPreview(ctx, { ...base, ...delta });
+}
+
+export async function copyMidiToClipboard(ctx: MidiCommandContext) {
+    const { clip, reportFailure, showNotice, t, takeId } = ctx;
+    if (!clip) return;
+    const result = await paramsApi.copyMidiTake(clip.id, takeId || null);
+    if (result && result.ok === false) {
+        reportFailure(result.error ?? "midi_copy_failed");
+        return;
+    }
+    showNotice(t("midi_copied"));
+}
+
+export async function exportMidi(ctx: MidiCommandContext) {
+    const { clip, showError, t } = ctx;
+    if (!clip) return;
+    const picked = await coreApi.pickMidiOutputPath();
+    if (!picked.ok || picked.canceled || !picked.path) return;
+    const result = await paramsApi.exportMidiTake(clip.id, picked.path);
+    if (result && result.ok === false) showError(t("midi_export_failed"));
+}
+
+export async function openHostEditor(ctx: MidiCommandContext) {
+    const { clip, reportFailure } = ctx;
+    if (!clip) return;
+    const result = await paramsApi.openHostMidiEditor(clip.id);
+    if (result && result.ok === false) reportFailure(result.error ?? "");
+}
+
+export function zoomToFit(ctx: MidiCommandContext) {
+    const { baseNotes, lengthSec, viewportRef } = ctx;
+    viewportRef.current.zoomToRange(0, lengthSec);
+    const pitches = baseNotes().map((note) => note.note);
+    if (pitches.length > 0) {
+        viewportRef.current.zoomToPitchRange(Math.min(...pitches), Math.max(...pitches));
+    }
+}
+
+export function zoomToSelection(ctx: MidiCommandContext) {
+    const { baseNotes, selectedIndices, viewportRef } = ctx;
+    const indices = selectedIndices();
+    const base = baseNotes();
+    const picked = indices.map((index) => base[index]).filter(Boolean) as MidiNote[];
+    if (picked.length === 0) return;
+    viewportRef.current.zoomToRange(
+        Math.min(...picked.map((note) => note.startSec)),
+        Math.max(...picked.map((note) => note.endSec)),
+    );
+    viewportRef.current.zoomToPitchRange(
+        Math.min(...picked.map((note) => note.note)),
+        Math.max(...picked.map((note) => note.note)),
+    );
+}
+
+export function patchMidiSettings(ctx: MidiCommandContext, patch: Partial<MidiEditorSettings>) {
+    const { dispatch } = ctx;
+    dispatch(setMidiEditorSettings(patch));
+    void dispatch(persistUiSettings());
+}
+
+export function setLane(ctx: MidiCommandContext, next: MidiLaneKind) {
+    patchMidiSettings(ctx, { lane: next, laneVisible: true });
+}
+
+export function setLaneVisible(ctx: MidiCommandContext, next: boolean) {
+    patchMidiSettings(ctx, { laneVisible: next });
+}
+
+export function toggleChannelFilter(ctx: MidiCommandContext) {
+    const { baseNotes, midiSettings, snapshotRef, previewDraft, selectedIndices, showNotice, t } =
+        ctx;
+    const current = (previewDraft ?? snapshotRef.current?.data.preview)?.channels ?? 0xffff;
+    if (current !== 0xffff) {
+        // 关掉过滤：记住这一组，下次左键直接回到它。
+        patchMidiSettings(ctx, { channelMask: current & 0xffff });
+        patchPreview(ctx, { channels: 0xffff });
+        return;
+    }
+    const remembered = midiSettings.channelMask & 0xffff;
+    if (remembered !== 0xffff && remembered !== 0) {
+        patchPreview(ctx, { channels: remembered });
+        return;
+    }
+    const base = baseNotes();
+    let mask = 0;
+    for (const index of selectedIndices()) {
+        const note = base[index];
+        if (note) mask |= 1 << (Math.round(note.channel) & 15);
+    }
+    if (mask === 0) {
+        showNotice(t("midi_channel_filter_no_selection"));
+        return;
+    }
+    patchPreview(ctx, { channels: mask });
+}
+
+export function createNoteAt(
+    ctx: MidiCommandContext,
+    sec: number,
+    pitch: number,
+    endSec?: number,
+    /** 按下时冻结的吸附判定；缺省时按当前设置现取（菜单 / 双击路径）。 */ latch?: MidiSnapLatch,
+) {
+    const { gridSec, lengthSec, midiSettings, noteLengthSec, snapEnabled } = ctx;
+    const anchorLatch = latch ?? latchSnap({ gridSec, snapEnabled, noSnapModifier: false });
+    return planDrawNote({
+        anchorSec: sec,
+        anchorLatch,
+        endSec,
+        endLatch: anchorLatch,
+        pitch,
+        gridSec,
+        lengthSec: noteLengthSec,
+        velocity: midiSettings.defaultVelocity,
+        channel: midiSettings.defaultChannel,
+        snapPitch: ctx.snapPitch,
+        // 片段末端是硬边界：新建音符在预览里就已经被截。
+        itemEndSec: lengthSec,
+    });
+}
+
+export function selectAdjacentNote(ctx: MidiCommandContext, direction: 1 | -1) {
+    const { applySelectionIndices, baseNotes, readViewport, selectedIndices, viewportRef } = ctx;
+    const base = baseNotes();
+    if (base.length === 0) return;
+    const order = midiNoteNavigationOrder(base);
+    const index = nextMidiNavigationIndex(order, new Set(selectedIndices()), direction);
+    if (index == null) return;
+    applySelectionIndices([index], true);
+    const view = readViewport();
+    const note = base[index]!;
+    const targetX = note.startSec * view.pxPerSec;
+    const margin = Math.min(48, view.viewportWidthPx * 0.1);
+    if (
+        targetX < view.scrollLeftPx + margin ||
+        targetX > view.scrollLeftPx + view.viewportWidthPx - margin
+    ) {
+        viewportRef.current.scrollToPx(Math.max(0, targetX - margin), view.scrollTopPx);
+    }
+    const targetY = pitchToY(view, note.note);
+    if (targetY < 0 || targetY > view.viewportHeightPx) {
+        viewportRef.current.centerOnPitch(note.note);
+    }
+}
+
+/* ── 控制器行（右键菜单）────────────────────────────────────────── */
+
+/**
+ * 九条控制器行命令的**共同前置**：读取打开菜单那一刻的上下文。
+ *
+ * 【为什么返回 null 而不是抛错】菜单可能已经被关掉（例如用户先点了菜单外的
+ * 地方再触发快捷键）；此时命令静默不动，而不是对着一个空上下文改数据。
+ */
+function laneContext(ctx: MidiCommandContext): MidiLaneMenuContext | null {
+    return ctx.laneMenuRef.current;
+}
+
+/** 把命中的力度柱设成某个值（预设档位 / 菜单里的数值）。 */
+export function laneSetVelocity(ctx: MidiCommandContext, payload?: string | number): void {
+    const { baseNotes } = ctx;
+    const context = laneContext(ctx);
+    if (!context) return;
+    const value = typeof payload === "number" ? payload : Number(payload);
+    if (!Number.isFinite(value)) return;
+    const indices = context.barIndices;
+    if (indices.length === 0) return;
+    const next = baseNotes().map((note, index) =>
+        indices.includes(index)
+            ? { ...note, velocity: Math.max(0, Math.min(127, Math.round(value))) }
+            : note,
+    );
+    void commitNextNotes(ctx, next, [...indices]);
+}
+
+/** 整组静音 / 取消静音。 */
+export function laneMuteNotes(ctx: MidiCommandContext): void {
+    const { baseNotes } = ctx;
+    const context = laneContext(ctx);
+    if (!context) return;
+    const indices = context.barIndices;
+    if (indices.length === 0) return;
+    const muted = !context.muted;
+    const next = baseNotes().map((note, index) =>
+        indices.includes(index) ? { ...note, muted } : note,
+    );
+    void commitNextNotes(ctx, next, [...indices]);
+}
+
+/** 选中这几根柱对应的音符。 */
+export function laneSelectNotes(ctx: MidiCommandContext): void {
+    const { applySelectionIndices } = ctx;
+    const context = laneContext(ctx);
+    if (!context || context.barIndices.length === 0) return;
+    applySelectionIndices([...context.barIndices], true);
+}
+
+/** 删除这几根柱对应的音符。 */
+export function laneDeleteNotes(ctx: MidiCommandContext): void {
+    const { commitOps } = ctx;
+    const context = laneContext(ctx);
+    if (!context || context.barIndices.length === 0) return;
+    void commitOps([{ type: "remove_notes", indices: [...context.barIndices] }], new Set());
+}
+
+/** 选中全部音符（控制器行空白的批量入口）。 */
+export function laneSelectAllNotes(ctx: MidiCommandContext): void {
+    const { applySelectionIndices, baseNotes } = ctx;
+    applySelectionIndices(
+        baseNotes().map((_note, index) => index),
+        false,
+    );
+}
+
+/** 在指针处插入一个控制器点。 */
+export function laneInsertPoint(ctx: MidiCommandContext): void {
+    const {
+        commitOps,
+        expressionEditChannel,
+        expressionEventsRef,
+        expressionSource,
+        laneReadonly,
+    } = ctx;
+    const context = laneContext(ctx);
+    if (!context || laneReadonly) return;
+    const next = applyStroke({
+        events: expressionEventsRef.current,
+        source: expressionSource,
+        channel: expressionEditChannel,
+        samples: [{ timeSec: context.timeSec, value: context.value }],
+    });
+    void commitOps([{ type: "set_expression", expression: next.map(toBackendExpression) }], null);
+}
+
+/** 删除命中的控制器点。 */
+export function laneDeletePoint(ctx: MidiCommandContext): void {
+    const { commitOps, expressionEventsRef, laneReadonly } = ctx;
+    const context = laneContext(ctx);
+    if (!context || laneReadonly || context.pointIndex < 0) return;
+    void commitOps(
+        [
+            {
+                type: "set_expression",
+                expression: removePoints({
+                    events: expressionEventsRef.current,
+                    indices: [context.pointIndex],
+                }).map(toBackendExpression),
+            },
+        ],
+        null,
+    );
+}
+
+/** 把命中的控制器点吸到网格。 */
+export function laneSnapPoint(ctx: MidiCommandContext): void {
+    const { commitOps, expressionEventsRef, gridSec, laneReadonly, lengthSec, snapEnabled } = ctx;
+    const context = laneContext(ctx);
+    if (!context || laneReadonly || context.pointIndex < 0) return;
+    const events = expressionEventsRef.current;
+    const event = events[context.pointIndex];
+    if (!event) return;
+    const snapped = snapExpressionTime({
+        timeSec: event.timeSec,
+        gridSec,
+        snapEnabled,
+        noSnap: false,
+        lengthSec,
+    });
+    const next = movePoint({
+        events,
+        index: context.pointIndex,
+        timeSec: snapped,
+        value:
+            event.kind.type === "pitch_bend" || event.kind.type === "control_change"
+                ? event.kind.value
+                : 0,
+        lengthSec,
+    });
+    void commitOps([{ type: "set_expression", expression: next.map(toBackendExpression) }], null);
+}
+
+/** 清空当前 lane 的那条曲线（别的控制器原样保留）。 */
+export function laneClearController(ctx: MidiCommandContext): void {
+    const { commitOps, expressionEventsRef, expressionSource, laneReadonly } = ctx;
+    if (!laneContext(ctx) || laneReadonly) return;
+    const kept = expressionEventsRef.current.filter((entry) => {
+        if (expressionSource.kind === "pitch_bend") return entry.kind.type !== "pitch_bend";
+        return !(
+            entry.kind.type === "control_change" &&
+            entry.kind.controller === expressionSource.controller
+        );
+    });
+    void commitOps([{ type: "set_expression", expression: kept.map(toBackendExpression) }], null);
+}

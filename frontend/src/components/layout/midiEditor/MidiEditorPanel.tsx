@@ -39,6 +39,7 @@ import { MidiReadout } from "./MidiReadout";
 import { MidiEditorMenu } from "./MidiEditorMenu";
 import { MidiDialogHost } from "./MidiDialogHost";
 import { setActiveMidiEditorRoot, useMidiEditorModel } from "./useMidiEditorModel";
+import { registerMidiPlayheadReader } from "./midiEditorCommandState";
 
 interface Props {
     dockFormId?: string;
@@ -138,6 +139,19 @@ export function MidiEditorPanel(_props: Props) {
         shell.playheadInClip,
         shell.noteClipboard.length,
     ]);
+
+    /*
+     * 把"播放头此刻在不在片段内"登记给菜单栏（见 `midiEditorCommandState`）。
+     *
+     * 【为什么是 effect 而不是渲染期】根节点要等第一次提交之后才存在；读取器本身
+     * 是稳定回调，登记一次即可。
+     */
+    const readPlayheadInClip = shell.readPlayheadInClip;
+    React.useEffect(() => {
+        const root = rootRef.current;
+        if (!root) return;
+        return registerMidiPlayheadReader(root, () => readPlayheadInClip());
+    }, [readPlayheadInClip, rootRef]);
 
     React.useEffect(
         () => () => {

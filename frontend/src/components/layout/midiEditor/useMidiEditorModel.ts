@@ -1113,11 +1113,19 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         () => isActiveMidiEditorRoot(rootRef.current),
         () => false,
     );
-    /** 播放头是否落在当前片段内（决定「在播放头处分割」是否可用）。 */
-    const playheadInClip = React.useMemo(
+    /**
+     * 播放头是否落在当前片段内（决定「在播放头处分割」是否可用）。
+     *
+     * 【为什么不再 `useMemo([clip, playheadSecRef])`】ref 的 identity 永远不变，
+     * 那个 memo 因此只在换片段时算一次，之后**永远**返回换片段那一刻的答案。
+     * 现在它每次渲染现算（两个浮点比较，比 memo 更便宜），并把**读取函数**交给
+     * 菜单栏 —— 菜单栏要的是"打开菜单那一刻"的事实，不是上一次渲染的快照。
+     */
+    const readPlayheadInClip = React.useCallback(
         () => clip != null && projectToSource(clip, playheadSecRef.current) != null,
         [clip, playheadSecRef],
     );
+    const playheadInClip = readPlayheadInClip();
     const readPlayheadSourceSec = React.useCallback(
         () => (clip ? projectToSource(clip, playheadSecRef.current) : null),
         [clip, playheadSecRef],
@@ -1157,6 +1165,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         consumeWindow,
         isActive,
         playheadInClip,
+        readPlayheadInClip,
         readPlayheadSourceSec,
         // 能力
         canWrite,
