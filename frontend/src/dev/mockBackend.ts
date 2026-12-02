@@ -277,8 +277,6 @@ const mockUiSettings: Record<string, unknown> = {
     midiNoteBpmMode: "midi",
     midiSpecifiedBpm: 120,
     midiCloseLeadingGap: true,
-    midiImportTargetMenu: "pitchRef",
-    midiImportTargetDragDrop: "pitchRef",
     midiImportAsTempoMap: false,
     midiImportTempoMapTempo: true,
     midiImportTempoMapTimeSignature: true,

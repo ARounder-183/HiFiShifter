@@ -268,8 +268,6 @@ export interface UiSettings {
     midiNoteBpmMode?: string;
     midiSpecifiedBpm?: number;
     midiCloseLeadingGap?: boolean;
-    midiImportTargetMenu?: string;
-    midiImportTargetDragDrop?: string;
     midiImportTargetReaperClipboard?: string;
     midiImportTargetParamEditor?: string;
     midiImportAsTempoMap?: boolean;

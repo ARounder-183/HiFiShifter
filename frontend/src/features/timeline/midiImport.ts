@@ -32,7 +32,7 @@ export const MIDI_DIRECT_IMPORT = {
     /** 多轨合并成一条片段：这是"拖一个 .mid 进来"的默认预期。 */
     multiTrackMerge: true,
     /** 音符 BPM 取文件自身（少数文件没有 tempo，那条路径走轨道选择器）。 */
-    noteBpmMode: "file" as const,
+    noteBpmMode: "midi" as const,
     /** 关掉开头空隙：很多 .mid 前面有 2 秒静音，不关就对不齐。 */
     closeLeadingGap: true,
     /** 导入后的角色：MIDI 片段（"音高参考"是一个内容角色，不是导入目标）。 */
