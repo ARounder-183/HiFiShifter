@@ -222,6 +222,7 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
         expressionSource,
         expressionEditChannel,
         laneReadonly,
+        snapPitch,
         selectionRef,
         midiSettings,
         timelineSnap,
@@ -409,14 +410,35 @@ export function useMidiCommands(ctx: MidiCommandsContext): MidiCommandsApi {
         async (deltaSec: number, deltaPitch: number) => {
             const indices = selectedIndices();
             if (indices.length === 0) return;
-            const next = nudgeNotes(baseNotes(), indices, deltaSec, deltaPitch);
+            const base = baseNotes();
+            /*
+             * 音阶吸附也覆盖 ↑/↓ 的 nudge。
+             *
+             * 【为什么只处理 ±1 半音】八度 nudge（±12）永远是 ±12：音阶里的八度
+             * 就是 12 个半音，把它"吸到音级"只会让它变成 11 或 13。而 ±1 半音
+             * 的 nudge 在开启音阶吸附后应当落到**相邻音级**上 —— 否则用户看到的是
+             * "吸附开了，但键盘仍然把它移到半音上"。
+             *
+             * 【为什么按主音符算位移】与拖动同一条规则：整组沿用同一个位移，
+             * 和弦形状不变（见 `planMoveNotes` 的 `snapPitch`）。
+             */
+            let pitchDelta = deltaPitch;
+            if (Math.abs(deltaPitch) === 1) {
+                const primary = base[indices[0]!];
+                if (primary) {
+                    const from = Math.round(primary.note);
+                    const to = Math.round(snapPitch(from + deltaPitch));
+                    pitchDelta = to - from;
+                }
+            }
+            const next = nudgeNotes(base, indices, deltaSec, pitchDelta);
             if (!next) {
                 showError(t("midi_transpose_out_of_range"));
                 return;
             }
             await commitNextNotes(next, indices);
         },
-        [baseNotes, commitNextNotes, selectedIndices, showError, t],
+        [baseNotes, commitNextNotes, selectedIndices, showError, snapPitch, t],
     );
 
     const changeVelocity = React.useCallback(

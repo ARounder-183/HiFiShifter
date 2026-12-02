@@ -72,6 +72,60 @@ describe("选区下标工具", () => {
 });
 
 describe("移动", () => {
+    /*
+     * 音阶吸附：只吸**主音符**，整组沿用同一个位移。
+     *
+     * 【为什么这条必须存在】旧实现只让绘制参与音阶吸附：用户打开"音阶吸附"之后
+     * 拖音符，仍然会拖到半音上 —— 功能看起来坏了。而逐枚吸附会让和弦变形，
+     * 所以正确做法是"吸主音符、整组平移"。
+     */
+    it("音阶吸附：整组落到音级上，和弦音程不变", () => {
+        // C4(60) / E4(64) / G4(67)；音阶只含白键（C 大调）。
+        const whiteKeys = new Set([60, 62, 64, 65, 67, 69, 71, 72]);
+        const snapPitch = (pitch: number) => {
+            for (let offset = 0; offset <= 6; offset += 1) {
+                if (whiteKeys.has(pitch + offset)) return pitch + offset;
+                if (whiteKeys.has(pitch - offset)) return pitch - offset;
+            }
+            return pitch;
+        };
+        // 上移 1 个半音：60→61 不是音级 ⇒ 吸到 62（D）。
+        const plan = planMoveNotes({
+            base: CHORD,
+            indices: [0, 1, 2],
+            primaryIndex: 0,
+            dxPx: 0,
+            dyPx: -12, // 一行 = 1 个半音
+            pxPerSec: 1000,
+            rowHeightPx: 12,
+            gridSec: 0.1,
+            snapEnabled: false,
+            snapPitch,
+        });
+        expect(plan).not.toBeNull();
+        // 主音符落到 62，整组 +2 半音：62 / 66 / 69（音程仍是 4 / 3）。
+        expect(plan!.notes.map((note) => note.note)).toEqual([62, 66, 69]);
+        expect(plan!.notes[1]!.note - plan!.notes[0]!.note).toBe(4);
+        expect(plan!.notes[2]!.note - plan!.notes[1]!.note).toBe(3);
+    });
+
+    it("音阶吸附关闭时逐位一致于旧行为", () => {
+        const args = {
+            base: CHORD,
+            indices: [0, 1, 2],
+            primaryIndex: 0,
+            dxPx: 0,
+            dyPx: -12,
+            pxPerSec: 1000,
+            rowHeightPx: 12,
+            gridSec: 0.1,
+            snapEnabled: false,
+        } as const;
+        const plain = planMoveNotes(args);
+        const identity = planMoveNotes({ ...args, snapPitch: (pitch: number) => pitch });
+        expect(identity!.notes).toEqual(plain!.notes);
+    });
+
     it("吸附作用在主音符上：和弦整体平移，内部相对位置不变", () => {
         // 主音符 0.03s，向右拖 0.05s → 0.08s，网格 1/4（0.25s @ 120bpm 不适用）
         // 这里用 0.1s 网格：0.03 + 0.05 = 0.08 → 吸附到 0.1

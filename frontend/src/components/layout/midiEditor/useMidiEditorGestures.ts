@@ -740,6 +740,8 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
                     gridSec,
                     snapEnabled: snapEnabled && !noSnap,
                     bounds: { endSec: lengthSec, minLengthSec },
+                    // 音阶吸附：开启时整组落到音级上，和弦不变形（见 planMoveNotes）。
+                    snapPitch: snapPitchRef.current,
                 });
                 if (!plan) return;
                 const copies: MidiNote[] = [];
@@ -769,6 +771,7 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
                     snapEnabled: snapEnabled && !noSnap,
                     // 整组停在片段末端（已越界的那一枚不参与夹取）。
                     bounds: { endSec: lengthSec, minLengthSec },
+                    snapPitch: snapPitchRef.current,
                 });
                 if (!plan) return;
                 draftRef.current = plan.notes;

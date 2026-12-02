@@ -156,6 +156,14 @@ export function planMoveNotes(args: {
     readonly snapEnabled: boolean;
     /** 片段边界：给定时整组停在 `endSec` 上（越界的那一枚不参与夹取）。 */
     readonly bounds?: MidiItemBoundInput;
+    /**
+     * 音高吸附（音阶）。给定则先算出主音符的目标音高，再按它修正整组的位移。
+     *
+     * 【为什么在**整组位移**上修正，而不是逐枚音符吸附】逐枚吸附会让和弦变形：
+     * C-E-G 上移一个半音，三枚各自吸到最近的音级，音程就从大三度变成别的音程。
+     * 这里只吸主音符，整组沿用同一个位移 —— 和弦形状永远不变。
+     */
+    readonly snapPitch?: (pitch: number) => number;
 }): MidiDragPlan | null {
     const indices = normalizeIndices(args.indices, args.base.length);
     if (indices.length === 0) return null;
@@ -181,6 +189,15 @@ export function planMoveNotes(args: {
 
     const rawPitch = -(Number.isFinite(args.dyPx) ? args.dyPx : 0) / rowHeight;
     let deltaPitch = Math.round(rawPitch);
+    /*
+     * 音阶吸附：只修正**整组位移**（见 `snapPitch` 的说明）。
+     * 吸附函数自己保证"大跳不吸"（±1 半音之外原样返回），这里不重复判断。
+     */
+    if (args.snapPitch) {
+        const rawTarget = clampPitch(Math.round(primary.note + deltaPitch));
+        const snappedTarget = clampPitch(Math.round(args.snapPitch(rawTarget)));
+        deltaPitch += snappedTarget - rawTarget;
+    }
     const range = pitchRange(args.base, indices);
     if (range.max + deltaPitch > 127) deltaPitch = 127 - range.max;
     if (range.min + deltaPitch < 0) deltaPitch = -range.min;
