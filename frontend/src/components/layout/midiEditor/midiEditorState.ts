@@ -512,6 +512,52 @@ export function indicesByPitch(notes: readonly MidiNote[], pitches: Iterable<num
     return out;
 }
 
+/**
+ * 选中集合里所有力度对应的全部音符（"这一撮都是 96"）。
+ *
+ * 【为什么按整数比较】力度是 0..127 的整数；绘制路径上它可能以浮点出现
+ * （斜坡插值），但用户看到的永远是整数 —— 按浮点相等匹配会漏掉一半。
+ */
+export function indicesByVelocity(
+    notes: readonly MidiNote[],
+    velocities: Iterable<number>,
+): number[] {
+    const wanted = new Set<number>();
+    for (const velocity of velocities) {
+        if (Number.isFinite(velocity)) wanted.add(Math.round(velocity));
+    }
+    if (wanted.size === 0) return [];
+    const out: number[] = [];
+    notes.forEach((note, index) => {
+        if (wanted.has(Math.round(note.velocity))) out.push(index);
+    });
+    return out;
+}
+
+/**
+ * 选中集合里所有**时长**对应的全部音符（"这一撮都是 1/16"）。
+ *
+ * 【为什么用容差而不是相等】时长是浮点秒（`endSec - startSec`），同一个 1/16
+ * 在不同的网格换算下会差最后几位。按 1ms 容差匹配才与"看起来一样长"一致。
+ */
+export function indicesByLength(
+    notes: readonly MidiNote[],
+    lengths: Iterable<number>,
+    toleranceSec = 1e-3,
+): number[] {
+    const wanted: number[] = [];
+    for (const length of lengths) {
+        if (Number.isFinite(length) && length >= 0) wanted.push(length);
+    }
+    if (wanted.length === 0) return [];
+    const out: number[] = [];
+    notes.forEach((note, index) => {
+        const length = Math.max(0, note.endSec - note.startSec);
+        if (wanted.some((target) => Math.abs(target - length) <= toleranceSec)) out.push(index);
+    });
+    return out;
+}
+
 /** 选中集合里所有通道对应的全部音符。 */
 export function indicesByChannel(notes: readonly MidiNote[], channels: Iterable<number>): number[] {
     const wanted = new Set<number>();

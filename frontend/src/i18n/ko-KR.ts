@@ -1294,6 +1294,8 @@ export const koKR = {
     midi_import_position_selection: "선택 범위",
     midi_select_all: "전체 선택",
     midi_select_same_pitch: "같은 음높이 선택",
+    midi_select_same_velocity: "같은 벨로시티의 노트 선택",
+    midi_select_same_length: "같은 길이의 노트 선택",
     midi_select_same_channel: "같은 채널 선택",
     midi_invert_selection: "선택 반전",
     midi_select_previous_note: "이전 음표 선택",

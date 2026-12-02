@@ -1365,6 +1365,8 @@ export const enUS = {
     midi_import_position_selection: "Selection",
     midi_select_all: "Select All",
     midi_select_same_pitch: "Select same pitch",
+    midi_select_same_velocity: "Select notes with the same velocity",
+    midi_select_same_length: "Select notes with the same length",
     midi_select_same_channel: "Select same channel",
     midi_invert_selection: "Invert selection",
     midi_select_previous_note: "Select previous note",

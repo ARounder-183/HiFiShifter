@@ -30,7 +30,9 @@ import type { GridSize } from "../../../features/session/sessionTypes";
 import { setTimelineSnapSettings } from "../../../features/session/sessionSlice";
 import {
     indicesByChannel,
+    indicesByLength,
     indicesByPitch,
+    indicesByVelocity,
     invertIndices,
     removeOverlaps,
     reverseNotes,
@@ -204,6 +206,8 @@ export type MidiEditCommand =
     | "deselect"
     | "selectSamePitch"
     | "selectChannel"
+    | "selectSameVelocity"
+    | "selectSameLength"
     | "invertSelection"
     | "selectPreviousNote"
     | "selectNextNote"
@@ -605,6 +609,44 @@ export const MIDI_COMMANDS = {
             if (indices.length === 0) return;
             const channels = new Set(indices.map((index) => base[index]!.channel));
             ctx.applySelectionIndices(indicesByChannel(base, channels), true);
+        },
+    },
+    /*
+     * 「选择相同力度 / 相同长度」是与 selectSamePitch / selectChannel 对称的两条。
+     *
+     * 【为什么值得有】用户最常做的一批操作是"把这一撮同样力度的高亮出来一起调"
+     * 和"把同样时值的挑出来一起拉伸"。手点 20 枚音符不是选择，是体力活。
+     */
+    selectSameVelocity: {
+        group: "select",
+        labelKey: "midi_select_same_velocity",
+        // 与 selectSamePitch / selectChannel 同一套表面：音符右键菜单 + 菜单栏。
+        surfaces: ["noteMenu", "menuBar"],
+        disabled: noSelection,
+        run: (ctx) => {
+            const base = ctx.baseNotes();
+            const indices = ctx.selectedIndices();
+            if (indices.length === 0) return;
+            const velocities = new Set(indices.map((index) => base[index]!.velocity));
+            ctx.applySelectionIndices(indicesByVelocity(base, velocities), true);
+        },
+    },
+    selectSameLength: {
+        group: "select",
+        labelKey: "midi_select_same_length",
+        surfaces: ["noteMenu", "menuBar"],
+        disabled: noSelection,
+        run: (ctx) => {
+            const base = ctx.baseNotes();
+            const indices = ctx.selectedIndices();
+            if (indices.length === 0) return;
+            const lengths = new Set(
+                indices.map((index) => {
+                    const note = base[index]!;
+                    return Math.max(0, note.endSec - note.startSec);
+                }),
+            );
+            ctx.applySelectionIndices(indicesByLength(base, lengths), true);
         },
     },
     invertSelection: {

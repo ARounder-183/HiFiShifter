@@ -1240,6 +1240,8 @@ export const jaJP = {
     midi_import_position_selection: "選択範囲",
     midi_select_all: "すべて選択",
     midi_select_same_pitch: "同じ音高を選択",
+    midi_select_same_velocity: "同じベロシティのノートを選択",
+    midi_select_same_length: "同じ長さのノートを選択",
     midi_select_same_channel: "同じチャンネルを選択",
     midi_invert_selection: "選択を反転",
     midi_select_previous_note: "前のノートを選択",

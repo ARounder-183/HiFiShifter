@@ -1196,6 +1196,8 @@ export const zhTW = {
     midi_import_position_selection: "選擇區域範圍",
     midi_select_all: "全選",
     midi_select_same_pitch: "選擇同音高",
+    midi_select_same_velocity: "選擇相同力度的音符",
+    midi_select_same_length: "選擇相同時長的音符",
     midi_select_same_channel: "選擇同通道",
     midi_invert_selection: "反選",
     midi_select_previous_note: "選取上一枚音符",

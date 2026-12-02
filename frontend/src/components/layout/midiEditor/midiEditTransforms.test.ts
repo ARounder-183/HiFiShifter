@@ -11,7 +11,9 @@ import type { MidiNote } from "../../../features/midiEditor/types";
 import {
     humanizeNotes,
     indicesByChannel,
+    indicesByLength,
     indicesByPitch,
+    indicesByVelocity,
     invertIndices,
     MIDI_HUMANIZE_SEED,
     removeOverlaps,
@@ -52,6 +54,31 @@ describe("选择命令", () => {
     it("空集合不选中任何音符（不是选中全部）", () => {
         expect(indicesByPitch(notes, [])).toEqual([]);
         expect(indicesByChannel(notes, [])).toEqual([]);
+        expect(indicesByVelocity(notes, [])).toEqual([]);
+        expect(indicesByLength(notes, [])).toEqual([]);
+    });
+
+    it("selectSameVelocity 按整数力度选中（绘制路径上可能是浮点）", () => {
+        const withVelocity: readonly MidiNote[] = [
+            note({ startSec: 0, velocity: 96 }),
+            note({ startSec: 1, velocity: 96.4 }),
+            note({ startSec: 2, velocity: 40 }),
+        ];
+        expect(indicesByVelocity(withVelocity, [96])).toEqual([0, 1]);
+        expect(indicesByVelocity(withVelocity, [40])).toEqual([2]);
+        // 非法值既不匹配也不崩。
+        expect(indicesByVelocity(withVelocity, [Number.NaN])).toEqual([]);
+    });
+
+    it("selectSameLength 按 1ms 容差选中（同一时值在不同网格下会差最后几位）", () => {
+        const withLength: readonly MidiNote[] = [
+            note({ startSec: 0, endSec: 0.25 }),
+            note({ startSec: 1, endSec: 1.2500001 }),
+            note({ startSec: 2, endSec: 2.5 }),
+        ];
+        expect(indicesByLength(withLength, [0.25])).toEqual([0, 1]);
+        expect(indicesByLength(withLength, [0.5])).toEqual([2]);
+        expect(indicesByLength(withLength, [Number.NaN])).toEqual([]);
     });
 
     it("invertSelection 是全表减选区，且返回升序", () => {

@@ -1194,6 +1194,8 @@ export const zhCN = {
     midi_import_position_selection: "选择区域范围",
     midi_select_all: "全选",
     midi_select_same_pitch: "选择同音高",
+    midi_select_same_velocity: "选择相同力度的音符",
+    midi_select_same_length: "选择相同时长的音符",
     midi_select_same_channel: "选择同通道",
     midi_invert_selection: "反选",
     midi_select_previous_note: "选中上一枚音符",
