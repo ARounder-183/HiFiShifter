@@ -103,6 +103,17 @@ export interface MidiGestureContext {
         ops: MidiEditOp[],
         keepKeys?: ReadonlySet<MidiNoteHandle> | null,
     ) => MidiCommitToken | null;
+    /**
+     * 提交（**先保证有片段，再立 pending**）。
+     *
+     * 【为什么收尾必须走它】草稿态没有快照，`beginCommit` 会直接返回 null ——
+     * 用户画出来的音符会因为"还没有 clip"而凭空消失。`commitOps` 是会话层
+     * 唯一带物化的入口（见 `useMidiTakeSession`）。
+     */
+    readonly commitOps: (
+        ops: MidiEditOp[],
+        keepKeys?: ReadonlySet<MidiNoteHandle> | null,
+    ) => Promise<boolean>;
     readonly flushCommit: (token: MidiCommitToken, attempt?: number) => Promise<boolean>;
     readonly insertNotesAt: (notes: readonly MidiNote[]) => Promise<unknown>;
     readonly createNoteAt: (
@@ -213,10 +224,9 @@ function commitDraft(
         if (handle) keep.add(handle);
     }
     const ops = buildOpsForNextNotes(gesture.base, draft);
-    const token = ops.length > 0 ? ctx.beginCommit(ops, keep) : null;
     ctx.draftRef.current = null;
     ctx.repaint();
-    if (token) void ctx.flushCommit(token);
+    if (ops.length > 0) void ctx.commitOps(ops, keep);
 }
 
 /**

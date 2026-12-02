@@ -1123,6 +1123,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         applySelection,
         openMenuAt,
         beginCommit,
+        commitOps,
         flushCommit,
         insertNotesAt,
         createNoteAt,

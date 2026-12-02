@@ -175,11 +175,15 @@ export function pasteAnchorSec(ctx: MidiCommandContext) {
 }
 
 export async function insertNotesAt(ctx: MidiCommandContext, inserted: readonly MidiNote[]) {
-    const { commitOps, gridSec, notesRef, pendingRef, showNotice, snapshotRef, t } = ctx;
-    const current = snapshotRef.current;
-    if (inserted.length === 0 || !current) return;
+    const { commitOps, gridSec, notesRef, pendingRef, showNotice, t } = ctx;
+    /*
+     * 【边界来自片段，不来自快照】草稿态没有快照，但用户已经可以画音符 ——
+     * 若这里要求 `current` 存在，第一笔会被静默丢掉（等物化之后才有快照，
+     * 而物化恰好由这一笔触发）。边界用 `ctx.lengthSec`（clip.lengthSec，I14）。
+     */
+    if (inserted.length === 0) return;
     const bounds = {
-        endSec: current.data.lengthSec,
+        endSec: ctx.lengthSec,
         minLengthSec: minNoteLengthSec(gridSec),
     };
     const clamped = clampNotesToBounds(inserted, bounds.endSec, bounds.minLengthSec);
