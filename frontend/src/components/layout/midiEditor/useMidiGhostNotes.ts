@@ -1,5 +1,5 @@
 /**
- * 鬼影音符：**同片段其他 take** 的音符，画在最底下一层当参考。
+ * 鬼影音符：**同片段其他 take** + **同轨道其它 MIDI 片段**，画在最底下一层当参考。
  *
  * # 为什么要一个"内容键"
  *
@@ -16,22 +16,35 @@
  * # 为什么读不到就少画一层
  *
  * 鬼影只是参考。某个 take 读不到（被删、宿主拒绝）时不该让整块面板报错。
+ *
+ * # 邻居片段的坐标
+ *
+ * 同轨道其它片段的音符是**它自己的**源域秒，必须经"邻居源域 → 工程域 → 本片段源域"
+ * 两次映射（见 `midiGhostItems`）。映射不出来 / 落在本片段之外的直接丢掉。
  */
 
 import React from "react";
 
 import type { MidiNote } from "../../../features/midiEditor/types";
 import { normalizeMidiTakeSnapshot } from "../../../features/midiEditor/types";
+import type { ClipInfo } from "../../../features/session/sessionTypes";
 import { paramsApi } from "../../../services/api/params";
+import { ghostNotesFromItems, type MidiGhostItemSource } from "./midiGhostItems";
 
 export function useMidiGhostNotes(args: {
     readonly clipId: string | null;
     readonly takeId: string;
     readonly takes: readonly { readonly id: string; readonly midiTakeContentHash?: string }[];
-    /** 设置里的「显示其他 take」开关。 */
+    /** 设置里的「显示鬼影」开关（take 与邻居片段共用它）。 */
     readonly enabled: boolean;
+    /** 本片段（邻居鬼影要映射到它的源域）。 */
+    readonly clip: ClipInfo | null;
+    /** 同轨道的其它 MIDI 片段（已由调用方筛过）。 */
+    readonly neighbourClips: readonly ClipInfo[];
+    /** 本片段长度（秒）：用来裁掉越界的鬼影。 */
+    readonly itemLengthSec: number;
 }): MidiNote[] {
-    const { clipId, enabled, takeId, takes } = args;
+    const { clip, clipId, enabled, itemLengthSec, neighbourClips, takeId, takes } = args;
     const [ghostNotes, setGhostNotes] = React.useState<MidiNote[]>([]);
 
     const ghostKey = React.useMemo(
@@ -43,15 +56,43 @@ export function useMidiGhostNotes(args: {
         [takeId, takes],
     );
 
+    /**
+     * 邻居的"内容键"。
+     *
+     * 片段一旦移动 / 改长度 / 换活动 take，映射关系就变了 —— 三者任一变化都要重读。
+     */
+    const neighbourKey = React.useMemo(
+        () =>
+            neighbourClips
+                .map(
+                    (entry) =>
+                        entry.id +
+                        ":" +
+                        String(entry.startSec) +
+                        ":" +
+                        String(entry.lengthSec) +
+                        ":" +
+                        (entry.activeTakeId ?? ""),
+                )
+                .join(","),
+        [neighbourClips],
+    );
+
     React.useEffect(() => {
-        if (!enabled || !clipId || ghostKey === "") {
+        if (!enabled || !clipId) {
+            setGhostNotes([]);
+            return;
+        }
+        if (ghostKey === "" && neighbourKey === "") {
             setGhostNotes([]);
             return;
         }
         let cancelled = false;
         void (async () => {
             const collected: MidiNote[] = [];
-            for (const id of ghostKey.split(",").map((part) => part.split(":")[0]!)) {
+            for (const id of ghostKey === ""
+                ? []
+                : ghostKey.split(",").map((part) => part.split(":")[0]!)) {
                 try {
                     const result = await paramsApi.getMidiTake(clipId, id);
                     if (cancelled) return;
@@ -62,12 +103,35 @@ export function useMidiGhostNotes(args: {
                     // 某个 take 读不到就少画一层：鬼影是参考，不是数据源。
                 }
             }
-            if (!cancelled) setGhostNotes(collected);
+            const sources: MidiGhostItemSource[] = [];
+            for (const neighbour of neighbourClips) {
+                try {
+                    const result = await paramsApi.getMidiTake(neighbour.id, null);
+                    if (cancelled) return;
+                    if (result?.ok && result.snapshot) {
+                        sources.push({
+                            clip: neighbour,
+                            notes: normalizeMidiTakeSnapshot(result.snapshot).data.notes,
+                        });
+                    }
+                } catch {
+                    // 同上：邻居读不到就少画一层。
+                }
+            }
+            if (cancelled) return;
+            setGhostNotes([
+                ...collected,
+                ...ghostNotesFromItems({
+                    sources,
+                    clip,
+                    itemLengthSec,
+                }),
+            ]);
         })();
         return () => {
             cancelled = true;
         };
-    }, [clipId, enabled, ghostKey]);
+    }, [clip, clipId, enabled, ghostKey, itemLengthSec, neighbourClips, neighbourKey]);
 
     return ghostNotes;
 }

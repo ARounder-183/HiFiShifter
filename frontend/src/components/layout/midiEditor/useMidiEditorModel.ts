@@ -870,13 +870,31 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
 
     // ── 鬼影 ────────────────────────────────────────────────────────
     /*
-     * 同片段其他 take 的音符（最底下一层，只作参考）。见 `useMidiGhostNotes` 头注。
+     * 参考层：同片段其它 take + **同轨道其它 MIDI 片段**（最底下一层）。
+     *
+     * 【为什么邻居值得画】写和声、写对位、把副歌的鼓复制到主歌 —— 都要看着邻居。
+     * 旧实现只有 take 对比，而 take 对比只解决"同一段内容的两个版本"。
      */
+    const neighbourGhostClips = React.useMemo(
+        () =>
+            clip == null
+                ? []
+                : clips.filter(
+                      (entry) =>
+                          entry.id !== clip.id &&
+                          entry.trackId === clip.trackId &&
+                          resolveClipContentKind(entry) !== "audio",
+                  ),
+        [clip, clips],
+    );
     const ghostNotes = useMidiGhostNotes({
         clipId,
         takeId,
         takes: clip?.takes ?? [],
         enabled: showGhosts,
+        clip,
+        neighbourClips: neighbourGhostClips,
+        itemLengthSec: lengthSec,
     });
 
     // ── 菜单 ────────────────────────────────────────────────────────
