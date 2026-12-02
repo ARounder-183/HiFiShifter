@@ -14,11 +14,13 @@
  *
  * # 与音符菜单共用同一个渲染器
  *
- * 条目类型就是 `MidiMenuEntry`，渲染走 `MidiEditorMenu`。两套菜单 chrome 会让
- * 右键在画布上和在 lane 上长得不一样。
+ * 条目类型就是共享的 `AppMenuItemSpec`，渲染走 `MidiEditorMenu`。两套菜单 chrome
+ * 会让右键在画布上和在 lane 上长得不一样。
  */
 import type { MessageKey } from "../../../i18n/messages";
-import type { MidiMenuEntry } from "./midiMenuModel";
+import type { AppMenuItemSpec } from "../../../ui/Menu";
+import { collapseMenuSeparators } from "../../../ui/menuSpecs";
+import type { MidiEditCommand } from "./midiMenuModel";
 
 /** 右键落在哪里。 */
 export type MidiLaneMenuSurface =
@@ -37,6 +39,8 @@ export interface MidiLaneMenuInput {
     readonly pointValue: number | null;
     /** 命中的力度柱是否整组静音（决定"取消静音 / 静音"）。 */
     readonly muted: boolean | null;
+    /** 选中一条命令时的派发入口（菜单关闭由调用方负责）。 */
+    readonly onCommand: (command: MidiEditCommand, payload?: string | number) => void;
 }
 
 /** 力度行常见的几档力度值（与 DAW 的右键"设为…"同一组档位）。 */
@@ -60,13 +64,18 @@ function writable(input: MidiLaneMenuInput): boolean {
 /**
  * 构造控制器行的右键菜单。
  *
- * 分隔线的收敛交给渲染端的 `toMenuSpecs`（与音符菜单同一条路径）。
+ * 分隔线的收敛交给共享的 `collapseMenuSeparators`（与音符菜单同一条路径）。
  */
-export function buildMidiLaneMenu(input: MidiLaneMenuInput): MidiMenuEntry[] {
-    const { t } = input;
+export function buildMidiLaneMenu(input: MidiLaneMenuInput): AppMenuItemSpec[] {
+    return collapseMenuSeparators(laneItems(input));
+}
+
+/** 每个表面各自的一组条目（顺序即语义：先做那件事，再做它旁边的）。 */
+function laneItems(input: MidiLaneMenuInput): AppMenuItemSpec[] {
+    const { onCommand, t } = input;
     const onBar = input.surface === "velocity-bar";
     const onPoint = input.surface === "expression-point";
-    const items: MidiMenuEntry[] = [];
+    const items: AppMenuItemSpec[] = [];
 
     if (onBar) {
         items.push(
@@ -76,29 +85,28 @@ export function buildMidiLaneMenu(input: MidiLaneMenuInput): MidiMenuEntry[] {
                 items: MIDI_VELOCITY_PRESETS.map((value) => ({
                     key: "lane-velocity-" + String(value),
                     label: String(value),
-                    command: "laneSetVelocity",
-                    payload: value,
                     radio: true,
                     checked: input.pointValue != null && Math.round(input.pointValue) === value,
                     disabled: !writable(input),
+                    onSelect: () => onCommand("laneSetVelocity", value),
                 })),
             },
             {
                 key: "lane-mute",
                 label: input.muted ? t("midi_lane_unmute") : t("midi_lane_mute"),
-                command: "laneMuteNotes",
+                onSelect: () => onCommand("laneMuteNotes"),
                 disabled: !writable(input),
             },
             {
                 key: "lane-select",
                 label: t("midi_lane_select_notes"),
-                command: "laneSelectNotes",
+                onSelect: () => onCommand("laneSelectNotes"),
                 separatorBefore: true,
             },
             {
                 key: "lane-delete",
                 label: t("midi_lane_delete_notes"),
-                command: "laneDeleteNotes",
+                onSelect: () => onCommand("laneDeleteNotes"),
                 danger: true,
                 disabled: !writable(input),
             },
@@ -111,21 +119,21 @@ export function buildMidiLaneMenu(input: MidiLaneMenuInput): MidiMenuEntry[] {
             {
                 key: "lane-delete-point",
                 label: t("midi_lane_delete_point"),
-                command: "laneDeletePoint",
+                onSelect: () => onCommand("laneDeletePoint"),
                 danger: true,
                 disabled: !writable(input),
             },
             {
                 key: "lane-snap-point",
                 label: t("midi_lane_snap_point"),
-                command: "laneSnapPoint",
+                onSelect: () => onCommand("laneSnapPoint"),
                 separatorBefore: true,
                 disabled: !writable(input),
             },
             {
                 key: "lane-clear",
                 label: t("midi_lane_clear_controller"),
-                command: "laneClearController",
+                onSelect: () => onCommand("laneClearController"),
                 danger: true,
                 separatorBefore: true,
                 disabled: !writable(input),
@@ -143,12 +151,12 @@ export function buildMidiLaneMenu(input: MidiLaneMenuInput): MidiMenuEntry[] {
             {
                 key: "lane-select-all",
                 label: t("midi_lane_select_all"),
-                command: "laneSelectAllNotes",
+                onSelect: () => onCommand("laneSelectAllNotes"),
             },
             {
                 key: "lane-delete",
                 label: t("midi_lane_delete_notes"),
-                command: "laneDeleteNotes",
+                onSelect: () => onCommand("laneDeleteNotes"),
                 danger: true,
                 separatorBefore: true,
                 disabled: !writable(input) || input.selectionCount === 0,
@@ -162,19 +170,19 @@ export function buildMidiLaneMenu(input: MidiLaneMenuInput): MidiMenuEntry[] {
         {
             key: "lane-insert-point",
             label: t("midi_lane_insert_point"),
-            command: "laneInsertPoint",
+            onSelect: () => onCommand("laneInsertPoint"),
             disabled: !writable(input),
         },
         {
             key: "lane-select-all",
             label: t("midi_lane_select_all"),
-            command: "laneSelectAllNotes",
+            onSelect: () => onCommand("laneSelectAllNotes"),
             separatorBefore: true,
         },
         {
             key: "lane-clear",
             label: t("midi_lane_clear_controller"),
-            command: "laneClearController",
+            onSelect: () => onCommand("laneClearController"),
             danger: true,
             disabled: !writable(input),
         },

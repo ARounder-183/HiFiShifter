@@ -8,16 +8,21 @@
  * 在不渲染 DOM 的情况下验证"能力位关闭时写入项确实消失" —— 而那正是这类菜单
  * 最容易出错的地方（能力关了但按钮还在，点了没反应）。
  *
+ * 产出的类型就是 `ui/Menu` 的 `AppMenuItemSpec`：MIDI 菜单不再有自己的条目类型
+ * （旧实现是 `MidiMenuEntry` + 一个 `toMenuSpecs` 适配层，两边字段一一对应，
+ * 于是"适配层忘了搬一个字段"永远只能靠人眼发现）。
+ *
  * # 为什么不再有"按组手写的条目列表"
  *
  * 旧实现有六个函数（`writeEntries` / `structureEntries` / …），每个函数里再抄一遍
  * 标签键、快捷键、禁用条件。于是"注册表里改了、菜单里没改"这种漂移只能靠人眼发现。
- * 现在每一条都来自 `MIDI_COMMANDS`：本文件只回答两件**排版**上的事 ——
+ * 现在每一条都来自 `MIDI_COMMANDS`，产出就是 `AppMenuItemSpec`（与时间轴、轨道
+ * 菜单同一个渲染原语）。本文件只回答两件**排版**上的事 ——
  *
  * 1. 每个表面按什么顺序排哪些**组**（`MENU_GROUP_ORDER`）；
  * 2. 组与组之间插一条分隔线（组内不插）。
  *
- * 分隔线的收敛（段首 / 连续 / 段尾、空子菜单）仍由 `collapseMidiMenuEntries` 完成 ——
+ * 分隔线的收敛（段首 / 连续 / 段尾、空子菜单）由共享的 `collapseMenuSeparators` 完成 ——
  * 那是 `clipMenuModel` 已经踩过的坑。
  *
  * # 三条规则
@@ -28,6 +33,8 @@
  */
 import type { MessageKey } from "../../../i18n/messages";
 import { MIDI_CHANNEL_INDICES } from "../../../features/midiEditor/channels";
+import type { AppMenuItemSpec } from "../../../ui/Menu";
+import { collapseMenuSeparators } from "../../../ui/menuSpecs";
 import {
     MIDI_EDIT_COMMANDS,
     midiCommandSpec,
@@ -43,31 +50,6 @@ export { MIDI_COMMAND_ACTION_IDS, MIDI_EDIT_COMMANDS, isMidiEditCommand } from "
 
 /** 菜单表面：右键点中音符 / 右键点空白。 */
 export type MidiMenuSurface = "note" | "empty";
-
-/** 菜单项（纯数据）。 */
-export interface MidiMenuEntry {
-    readonly key: string;
-    readonly label: string;
-    /** 触发的命令；子菜单触发项没有它。 */
-    readonly command?: MidiEditCommand;
-    /** 命令参数（网格值 / 通道号 / lane 类型）。 */
-    readonly payload?: string | number;
-    /** 展示用快捷键文本（不参与绑定）。 */
-    readonly shortcut?: string;
-    /*
-     * 【这里没有 hint】菜单项**不解释**"为什么点不了"。
-     *
-     * 结构性不可用的项不渲染，情境性不可用的项只用 disabled 表示。原因要么可操作
-     * （去选中 / 去复制），要么不可操作（换宿主），写出来只会把菜单撑成两倍高。
-     */
-    readonly danger?: boolean;
-    readonly disabled?: boolean;
-    readonly checked?: boolean;
-    readonly radio?: boolean;
-    readonly separatorBefore?: boolean;
-    /** 子菜单项。给了它，这一项就变成"展开子菜单"的触发项。 */
-    readonly items?: readonly MidiMenuEntry[];
-}
 
 /** 能力位：决定"有没有这一项"。 */
 export interface MidiMenuCaps {
@@ -89,6 +71,8 @@ export interface MidiMenuInput extends MidiCommandState {
     /** 指针处的源域时间与音高（空白菜单用来"在此新建"）。 */
     readonly pointer: { readonly sec: number; readonly pitch: number };
     readonly shortcuts: MidiMenuShortcuts;
+    /** 选中一条命令时的派发入口（菜单关闭由调用方负责）。 */
+    readonly onCommand: (command: MidiEditCommand, payload?: string | number) => void;
 }
 
 /**
@@ -119,53 +103,21 @@ const SUBMENU_LABEL_KEYS = {
 type MidiSubmenuKind = keyof typeof SUBMENU_LABEL_KEYS;
 
 /**
- * 收敛分隔线并丢弃空子菜单。
- *
- * 规则：
- * 1. 递归处理子菜单；子菜单收敛后为空 ⇒ **整项丢弃**；
- * 2. 首项不带 `separatorBefore`；
- * 3. 连续两项都带 `separatorBefore` 时只保留第一个；
- * 4. 末项的 `separatorBefore` 保留（它分隔的是"最后一段"，不是段尾线）。
- */
-export function collapseMidiMenuEntries(entries: readonly MidiMenuEntry[]): MidiMenuEntry[] {
-    const out: MidiMenuEntry[] = [];
-    for (const entry of entries) {
-        if (entry.items) {
-            const items = collapseMidiMenuEntries(entry.items);
-            if (items.length === 0) continue;
-            out.push({ ...entry, items, separatorBefore: entry.separatorBefore === true });
-            continue;
-        }
-        out.push({ ...entry, separatorBefore: entry.separatorBefore === true });
-    }
-    if (out.length === 0) return out;
-    // 段首不能有分隔线；连续分隔线只留一条（读取的是**已更新**的前一项）。
-    out[0] = { ...out[0]!, separatorBefore: false };
-    for (let index = 1; index < out.length; index += 1) {
-        if (out[index]!.separatorBefore && out[index - 1]!.separatorBefore) {
-            out[index] = { ...out[index]!, separatorBefore: false };
-        }
-    }
-    return out;
-}
-
-/**
  * 通道子菜单的 16 项。
  *
  * 【为什么由构建器展开】通道号是**值域**，不是命令：16 项共用 `setChannel` 一条
  * 命令与同一个禁用判据。把它们写进注册表只会得到 16 条一模一样的声明。
  */
-function channelEntries(input: MidiMenuInput, surface: MidiCommandSurface): MidiMenuEntry[] {
+function channelEntries(input: MidiMenuInput, surface: MidiCommandSurface): AppMenuItemSpec[] {
     const spec = midiCommandSpec("setChannel");
     const disabled = spec.disabled ? spec.disabled(input, surface) : false;
     return MIDI_CHANNEL_INDICES.map((channel) => ({
         key: "channel-" + String(channel),
         label: String(channel + 1),
-        command: "setChannel" as const,
-        payload: channel,
         radio: true,
         checked: !input.selectionMixed.channel && input.single?.channel === channel,
         disabled,
+        onSelect: () => input.onCommand("setChannel", channel),
     }));
 }
 
@@ -174,16 +126,16 @@ function entryFor(
     command: MidiEditCommand,
     input: MidiMenuInput,
     surface: MidiCommandSurface,
-): MidiMenuEntry {
+): AppMenuItemSpec {
     const spec = midiCommandSpec(command);
     return {
         key: command,
         label: input.t(spec.labelKey),
-        command,
         shortcut: input.shortcuts[command],
         danger: spec.danger,
         disabled: spec.disabled ? spec.disabled(input, surface) : false,
         checked: spec.checked ? spec.checked(input) : false,
+        onSelect: () => input.onCommand(command),
     };
 }
 
@@ -193,15 +145,15 @@ function entryFor(
  * 【为什么两轮循环】外层是**组序**（排版），内层是注册表的声明顺序（同一组内的
  * 顺序）。这样"加一条命令"只需要在注册表里插一行，位置由它的 group 决定。
  */
-function entriesFor(surface: MidiMenuSurface, input: MidiMenuInput): MidiMenuEntry[] {
+function entriesFor(surface: MidiMenuSurface, input: MidiMenuInput): AppMenuItemSpec[] {
     const surfaceId = SURFACE_ID[surface];
-    const out: MidiMenuEntry[] = [];
+    const out: AppMenuItemSpec[] = [];
     let emittedAnyGroup = false;
 
     for (const group of MENU_GROUP_ORDER[surface]) {
         /** 本组的顶层条目（子菜单成员不进这里）。 */
-        const top: MidiMenuEntry[] = [];
-        const submenus = new Map<MidiSubmenuKind, MidiMenuEntry[]>();
+        const top: AppMenuItemSpec[] = [];
+        const submenus = new Map<MidiSubmenuKind, AppMenuItemSpec[]>();
 
         for (const command of MIDI_EDIT_COMMANDS) {
             const spec = midiCommandSpec(command);
@@ -247,8 +199,8 @@ function entriesFor(surface: MidiMenuSurface, input: MidiMenuInput): MidiMenuEnt
 }
 
 /** 构建音符菜单（右键点中音符）。 */
-export function buildNoteMenu(input: MidiMenuInput): MidiMenuEntry[] {
-    return collapseMidiMenuEntries(entriesFor("note", input));
+export function buildNoteMenu(input: MidiMenuInput): AppMenuItemSpec[] {
+    return collapseMenuSeparators(entriesFor("note", input));
 }
 
 /**
@@ -260,11 +212,11 @@ export function buildNoteMenu(input: MidiMenuInput): MidiMenuEntry[] {
  * 【为什么空白菜单里没有网格 / 控制器行 / 试听】它们是工具条上的**常驻开关**，
  * 再在菜单里放一份就是同一件事的两个入口（两处状态必然不同步）。
  */
-export function buildEmptyMenu(input: MidiMenuInput): MidiMenuEntry[] {
-    return collapseMidiMenuEntries(entriesFor("empty", input));
+export function buildEmptyMenu(input: MidiMenuInput): AppMenuItemSpec[] {
+    return collapseMenuSeparators(entriesFor("empty", input));
 }
 
 /** 按表面构建菜单。 */
-export function buildMidiMenu(input: MidiMenuInput): MidiMenuEntry[] {
+export function buildMidiMenu(input: MidiMenuInput): AppMenuItemSpec[] {
     return input.surface === "note" ? buildNoteMenu(input) : buildEmptyMenu(input);
 }

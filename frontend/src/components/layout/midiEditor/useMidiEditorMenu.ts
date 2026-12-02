@@ -31,10 +31,11 @@ import type { MidiViewport } from "./midiViewport";
 import { buildMidiLaneMenu, type MidiLaneMenuSurface } from "./midiLaneContextMenu";
 import {
     buildMidiMenu,
+    type MidiEditCommand,
     type MidiMenuCaps,
-    type MidiMenuEntry,
     type MidiMenuShortcuts,
 } from "./midiMenuModel";
+import type { AppMenuItemSpec } from "../../../ui/Menu";
 
 /** 音符菜单的落点（客户端坐标 + 内容坐标 + 命中面）。 */
 export interface MidiNoteMenuState {
@@ -63,12 +64,12 @@ export type MidiLaneMenuContext = Omit<MidiLaneMenuState, "x" | "y">;
 export interface MidiEditorMenuApi {
     readonly menu: MidiNoteMenuState | null;
     readonly setMenu: React.Dispatch<React.SetStateAction<MidiNoteMenuState | null>>;
-    readonly menuEntries: MidiMenuEntry[];
+    readonly menuEntries: AppMenuItemSpec[];
     /** 打开菜单那一刻的指针内容坐标（命令读它）。 */
     readonly menuPointerRef: React.RefObject<{ sec: number; pitch: number }>;
     readonly laneMenu: MidiLaneMenuState | null;
     readonly setLaneMenu: React.Dispatch<React.SetStateAction<MidiLaneMenuState | null>>;
-    readonly laneMenuEntries: MidiMenuEntry[];
+    readonly laneMenuEntries: AppMenuItemSpec[];
     readonly laneMenuRef: React.RefObject<MidiLaneMenuContext | null>;
     readonly closeLaneMenu: () => void;
     /** 打开音符菜单（右键点 / 触摸长按共用）。 */
@@ -101,6 +102,14 @@ export interface MidiEditorMenuArgs {
     readonly midiSnapEnabled: boolean;
     readonly midiGrid: GridSize;
     readonly laneReadonly: boolean;
+    /**
+     * 命令入口（稳定身份）。
+     *
+     * 【为什么由外部注入】菜单在命令层之前建立（它要提供 `menuPointerRef` /
+     * `laneMenuRef`），而菜单项一生成就自带 `onSelect`。模型用一个 ref 间接层
+     * 把两者接起来 —— 菜单因此不必知道"命令层是谁"。
+     */
+    readonly runCommand: (command: MidiEditCommand, payload?: string | number) => void;
     readonly t: (key: MessageKey) => string;
 }
 
@@ -120,6 +129,7 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
         role,
         scrollerRef,
         selectAgainst,
+        runCommand,
         selectedNotes,
         selectionRef,
         shortcuts,
@@ -214,17 +224,31 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
         t,
     ]);
 
-    const menuEntries: MidiMenuEntry[] = React.useMemo(() => {
+    /** 控制器行菜单的关闭（菜单项选中后也要走它）。 */
+    const closeLaneMenu = React.useCallback(() => {
+        laneMenuRef.current = null;
+        setLaneMenu(null);
+    }, []);
+
+    /*
+     * 条目在**打开那一刻**生成：每项自带 `onSelect`，选中即派发命令并收起菜单。
+     * 于是渲染端不再需要"条目 + 回调"两份 props，也不可能出现"渲染端忘了接回调"。
+     */
+    const menuEntries: AppMenuItemSpec[] = React.useMemo(() => {
         if (!menu) return [];
         return buildMidiMenu({
             ...menuInput,
             surface: menu.surface,
             pointer: { sec: menu.sec, pitch: menu.pitch },
+            onCommand: (command, payload) => {
+                runCommand(command, payload);
+                setMenu(null);
+            },
         });
-    }, [menu, menuInput]);
+    }, [menu, menuInput, runCommand]);
 
     /** 控制器行右键菜单的条目（纯数据，见 `midiLaneContextMenu`）。 */
-    const laneMenuEntries: MidiMenuEntry[] = React.useMemo(() => {
+    const laneMenuEntries: AppMenuItemSpec[] = React.useMemo(() => {
         if (!laneMenu) return [];
         return buildMidiLaneMenu({
             surface: laneMenu.surface,
@@ -234,13 +258,12 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
             selectionCount: selectedNotes.length,
             pointValue: laneMenu.surface === "velocity-empty" ? null : laneMenu.value,
             muted: laneMenu.surface === "velocity-bar" ? laneMenu.muted : null,
+            onCommand: (command, payload) => {
+                runCommand(command, payload);
+                closeLaneMenu();
+            },
         });
-    }, [canWrite, laneMenu, laneReadonly, selectedNotes.length, t]);
-
-    const closeLaneMenu = React.useCallback(() => {
-        laneMenuRef.current = null;
-        setLaneMenu(null);
-    }, []);
+    }, [canWrite, closeLaneMenu, laneMenu, laneReadonly, runCommand, selectedNotes.length, t]);
 
     return {
         menu,

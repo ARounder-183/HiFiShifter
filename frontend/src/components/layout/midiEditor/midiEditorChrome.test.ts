@@ -425,10 +425,18 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
     });
 
     it("★ 菜单渲染层不再产生第二行说明", () => {
-        // 与 ClipContextMenu 同一条约定：禁用项只有灰态，没有 description。
-        const specs = midiSource("midiMenuSpecs.ts");
-        expect(specs).not.toContain("description:");
-        expect(midiSource("midiMenuModel.ts")).not.toContain("hint:");
+        /*
+         * 与 ClipContextMenu 同一条约定：禁用项只有灰态，没有 description。
+         *
+         * 【为什么现在查两个文件】菜单项已经直接是 `AppMenuItemSpec`（见
+         * `midiMenuModel`），不再有 `midiMenuSpecs` 那层适配 —— 于是"谁可能塞进
+         * 第二行说明"只剩模型与渲染端两处。
+         */
+        for (const name of ["midiMenuModel.ts", "midiLaneContextMenu.ts", "MidiEditorMenu.tsx"]) {
+            const text = midiSource(name);
+            expect(text, name + " 里出现了第二行说明").not.toContain("description:");
+            expect(text, name + " 里出现了 hint").not.toContain("hint:");
+        }
     });
 
     /*
@@ -735,6 +743,34 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             "export function readActiveMidiPlayheadInClip",
         );
         expect(source("components/layout/MenuBar.tsx")).toContain("readActiveMidiPlayheadInClip");
+    });
+
+    it("★ 菜单只有一个条目类型：MIDI 不再有第二套菜单数据", () => {
+        /*
+         * 旧实现有自己的 `MidiMenuEntry`，外加一个 `toMenuSpecs` 适配层把它搬成
+         * `AppMenuItemSpec`：两份字段一一对应，于是"适配层忘了搬一个字段"永远只能
+         * 靠人眼发现（`description` 就是这样在时间轴菜单里被漏掉过一次）。
+         *
+         * 现在模型直接产出 `AppMenuItemSpec`，分隔线收敛也只有共享的一份。
+         */
+        const stripComments = (text: string) =>
+            text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+        for (const name of midiProductFiles()) {
+            // 头注里**解释**了旧实现，因此断言必须看剥掉注释的代码。
+            const text = stripComments(midiSource(name));
+            expect(text, name + " 又定义了第二套菜单条目类型").not.toContain(
+                "interface MidiMenuEntry",
+            );
+            expect(text, name + " 又出现了适配层").not.toContain("toMenuSpecs");
+            expect(text, name + " 又出现了本地分隔线收敛").not.toContain("collapseMidiMenuEntries");
+        }
+        expect(midiSource("midiMenuModel.ts")).toContain("AppMenuItemSpec");
+        expect(midiSource("midiLaneContextMenu.ts")).toContain("AppMenuItemSpec");
+        // 收敛规则只有一份，住在共享菜单原语里。
+        expect(source("ui/menuSpecs.ts")).toContain("export function collapseMenuSeparators");
+        // 音符 / 空白 / 控制器行三处菜单走同一个渲染器。
+        expect(midiSource("MidiEditorMenu.tsx")).toContain("AppContextMenu");
+        expect(midiSource("MidiEditorPanel.tsx")).toContain("<MidiEditorMenu");
     });
 
     it("★ 工具条上的按钮一律不进 Tab 序（与参数编辑器同一条）", () => {

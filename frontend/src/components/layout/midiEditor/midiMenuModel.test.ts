@@ -8,14 +8,8 @@ import { describe, expect, it } from "vitest";
 
 import type { MessageKey } from "../../../i18n/messages";
 import { MIDI_GRID_SIZE_CHOICES } from "../../../features/midiEditor/settings";
-import {
-    buildEmptyMenu,
-    buildMidiMenu,
-    buildNoteMenu,
-    collapseMidiMenuEntries,
-    type MidiMenuEntry,
-    type MidiMenuInput,
-} from "./midiMenuModel";
+import { buildEmptyMenu, buildMidiMenu, buildNoteMenu, type MidiMenuInput } from "./midiMenuModel";
+import type { AppMenuItemSpec } from "../../../ui/Menu";
 
 /**
  * 拍平（含子项）。
@@ -23,8 +17,8 @@ import {
  * 【为什么测试里自带一份】它曾经是 `midiMenuModel` 的导出，但产品代码零消费者 ——
  * 一条只服务测试的导出会把"模块的公开面"和"测试的需要"绑在一起。测试自己拍平即可。
  */
-function flatten(entries: readonly MidiMenuEntry[]): MidiMenuEntry[] {
-    const out: MidiMenuEntry[] = [];
+function flatten(entries: readonly AppMenuItemSpec[]): AppMenuItemSpec[] {
+    const out: AppMenuItemSpec[] = [];
     for (const entry of entries) {
         out.push(entry);
         if (entry.items) out.push(...flatten(entry.items));
@@ -64,16 +58,17 @@ function input(overrides: Partial<MidiMenuInput> = {}): MidiMenuInput {
         clipboardCount: 2,
         noteCount: 4,
         shortcuts: { copy: "Ctrl+C", paste: "Ctrl+V" },
+        onCommand: () => undefined,
         t,
         ...overrides,
     };
 }
 
-function keys(entries: readonly MidiMenuEntry[]): string[] {
+function keys(entries: readonly AppMenuItemSpec[]): string[] {
     return entries.map((entry) => entry.key);
 }
 
-function find(entries: readonly MidiMenuEntry[], key: string): MidiMenuEntry | undefined {
+function find(entries: readonly AppMenuItemSpec[], key: string): AppMenuItemSpec | undefined {
     return flatten(entries).find((entry) => entry.key === key);
 }
 
@@ -195,8 +190,8 @@ describe("情境决定禁用（不写原因）", () => {
         const menu = buildNoteMenu(input());
         const channelItems = find(menu, "channel")!.items!;
         expect(
-            channelItems.filter((item) => item.checked === true).map((item) => item.payload),
-        ).toEqual([0]);
+            channelItems.filter((item) => item.checked === true).map((item) => item.key),
+        ).toEqual(["channel-0"]);
     });
 });
 
@@ -260,53 +255,6 @@ describe("菜单不解释原因", () => {
     it("空白菜单里没有「跟随播放头」（那是全局自动滚屏）", () => {
         const menu = buildEmptyMenu(input({ surface: "empty" }));
         expect(find(menu, "toggleFollow")).toBeUndefined();
-    });
-});
-
-describe("分隔线收敛", () => {
-    it("首项永远不带分隔线", () => {
-        const menu = buildEmptyMenu(input({ surface: "empty" }));
-        expect(menu[0]!.separatorBefore).toBe(false);
-    });
-
-    it("不出现连续两条分隔线", () => {
-        for (const entries of [
-            buildNoteMenu(input()),
-            buildEmptyMenu(input({ surface: "empty" })),
-            buildNoteMenu(input({ canWrite: false, caps: { ...input().caps, canWrite: false } })),
-        ]) {
-            for (let index = 1; index < entries.length; index += 1) {
-                expect(
-                    entries[index]!.separatorBefore && entries[index - 1]!.separatorBefore,
-                    `${entries[index - 1]!.key} 与 ${entries[index]!.key} 之间有两条分隔线`,
-                ).toBe(false);
-            }
-        }
-    });
-
-    it("空子菜单被整体丢弃（不会留下一个点不开的箭头）", () => {
-        const collapsed = collapseMidiMenuEntries([
-            { key: "a", label: "A" },
-            { key: "empty", label: "E", items: [] },
-            { key: "b", label: "B" },
-        ]);
-        expect(keys(collapsed)).toEqual(["a", "b"]);
-    });
-
-    it("嵌套的空子菜单也会被丢弃", () => {
-        const collapsed = collapseMidiMenuEntries([
-            { key: "a", label: "A" },
-            { key: "outer", label: "O", items: [{ key: "inner", label: "I", items: [] }] },
-        ]);
-        expect(keys(collapsed)).toEqual(["a"]);
-    });
-
-    it("段首分隔线被清掉", () => {
-        const collapsed = collapseMidiMenuEntries([
-            { key: "a", label: "A", separatorBefore: true },
-            { key: "b", label: "B", separatorBefore: true },
-        ]);
-        expect(collapsed.map((entry) => entry.separatorBefore)).toEqual([false, true]);
     });
 });
 

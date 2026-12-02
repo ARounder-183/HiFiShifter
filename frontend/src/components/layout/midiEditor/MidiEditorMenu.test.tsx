@@ -21,7 +21,7 @@ import { I18nProvider } from "../../../i18n/I18nProvider";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
 import { menuPortalContainer } from "../../../ui/portalContainer";
 import { MidiEditorMenu } from "./MidiEditorMenu";
-import type { MidiMenuEntry } from "./midiMenuModel";
+import type { AppMenuItemSpec } from "../../../ui/Menu";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -47,24 +47,35 @@ afterEach(async () => {
     document.body.innerHTML = "";
 });
 
-const ENTRIES: readonly MidiMenuEntry[] = [
-    { key: "cut", label: "Cut", command: "cut", shortcut: "Ctrl+X" },
-    { key: "copy", label: "Copy", command: "copy", shortcut: "Ctrl+C" },
-    {
-        key: "quantize",
-        label: "Quantize...",
-        command: "quantize",
-        payload: "1/16",
-        disabled: true,
-    },
-    {
-        key: "lane",
-        label: "Lane",
-        items: [
-            { key: "lane-velocity", label: "Velocity", command: "setLane", payload: "velocity" },
-        ],
-    },
-];
+/**
+ * 条目自带 `onSelect`（模型产出 `AppMenuItemSpec`，见 `midiMenuModel`）。
+ *
+ * 【为什么用 spy 包一层】这里要验证的是"点了之后确实把命令派发出去"，
+ * 而不是"渲染端把两个 props 拼对了" —— 后者正是适配层消失的原因。
+ */
+function makeItems(onCommand: (command: string, payload?: string) => void): AppMenuItemSpec[] {
+    return [
+        { key: "cut", label: "Cut", shortcut: "Ctrl+X", onSelect: () => onCommand("cut") },
+        { key: "copy", label: "Copy", shortcut: "Ctrl+C", onSelect: () => onCommand("copy") },
+        {
+            key: "quantize",
+            label: "Quantize...",
+            disabled: true,
+            onSelect: () => onCommand("quantize", "1/16"),
+        },
+        {
+            key: "lane",
+            label: "Lane",
+            items: [
+                {
+                    key: "lane-velocity",
+                    label: "Velocity",
+                    onSelect: () => onCommand("setLane", "velocity"),
+                },
+            ],
+        },
+    ];
+}
 
 async function mountMenu(overrides: Partial<ComponentProps<typeof MidiEditorMenu>> = {}) {
     const onCommand = vi.fn();
@@ -75,8 +86,7 @@ async function mountMenu(overrides: Partial<ComponentProps<typeof MidiEditorMenu
                 <I18nProvider>
                     <MidiEditorMenu
                         menu={{ x: 40, y: 60 }}
-                        entries={ENTRIES}
-                        onCommand={onCommand}
+                        items={makeItems(onCommand)}
                         onClose={onClose}
                         ariaLabel="MIDI menu"
                         {...overrides}
@@ -141,7 +151,7 @@ test("点条目把 command 与 payload 原样交回", async () => {
     await act(async () => {
         copy.click();
     });
-    expect(onCommand).toHaveBeenCalledWith("copy", undefined);
+    expect(onCommand).toHaveBeenCalledWith("copy");
 });
 
 test("Esc 走 onClose，而不是留给面板自己猜", async () => {

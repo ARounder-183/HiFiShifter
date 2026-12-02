@@ -86,7 +86,7 @@ import { useMidiReadout } from "./useMidiReadout";
 import { useMidiTransport } from "./useMidiTransport";
 import { isActiveMidiEditorRoot, subscribeActiveMidiEditorRoot } from "./midiEditorActiveRoot";
 import { indicesOfHandles } from "./midiNoteIdentity";
-import { isMidiEditCommand, type MidiMenuCaps } from "./midiMenuModel";
+import { isMidiEditCommand, type MidiEditCommand, type MidiMenuCaps } from "./midiMenuModel";
 import type { MidiExpressionSource } from "./midiExpressionEdit";
 import { useMidiCommands } from "./useMidiCommands";
 import type { MidiWheelBindings } from "./midiWheelMatrix";
@@ -717,6 +717,21 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * 菜单项的 `runCommand` 必须看到"打开菜单那一刻"的事实，而那时 React state
      * 可能还没提交到闭包里。
      */
+    /*
+     * 菜单命令的**间接层**：菜单在命令层之前建立（它要提供 `menuPointerRef` /
+     * `laneMenuRef`），而菜单项一生成就自带 `onSelect`。这个 ref 把两者接起来 ——
+     * 菜单因此不必知道"命令层是谁"，命令层也不必知道"菜单怎么画"。
+     */
+    const menuCommandRef = React.useRef<
+        (command: MidiEditCommand, payload?: string | number) => void
+    >(() => undefined);
+    const runMenuCommand = React.useCallback(
+        (command: MidiEditCommand, payload?: string | number) => {
+            menuCommandRef.current(command, payload);
+        },
+        [],
+    );
+
     const menuApi = useMidiEditorMenu({
         baseNotes,
         readViewport,
@@ -737,6 +752,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         midiSnapEnabled: snapEnabled,
         midiGrid: grid,
         laneReadonly,
+        runCommand: runMenuCommand,
         t,
     });
     const {
@@ -800,6 +816,12 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         dispatch,
         t,
     });
+    /*
+     * 命令层就绪：把菜单项的 `onSelect` 接到唯一的派发入口上。
+     * 与 `viewportRef.current = …` 同一条做法 —— 写 ref 不触发渲染。
+     */
+    menuCommandRef.current = commands.runCommand;
+
     const {
         pasteAnchorSec,
         insertNotesAt,

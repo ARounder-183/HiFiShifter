@@ -22,6 +22,7 @@ function base(overrides: Partial<Parameters<typeof buildMidiLaneMenu>[0]> = {}) 
         selectionCount: 3,
         pointValue: 100,
         muted: false,
+        onCommand: () => undefined,
         ...overrides,
     });
 }
@@ -53,10 +54,12 @@ describe("力度行菜单", () => {
     it("力度预设档位就是那四档，且当前值被勾选", () => {
         const items = base({ pointValue: 64 });
         const group = items[0]!;
-        expect(group.items!.map((entry) => entry.payload)).toEqual([...MIDI_VELOCITY_PRESETS]);
-        expect(group.items!.filter((entry) => entry.checked).map((entry) => entry.payload)).toEqual(
-            [64],
+        expect(group.items!.map((entry) => entry.key)).toEqual(
+            MIDI_VELOCITY_PRESETS.map((value) => "lane-velocity-" + String(value)),
         );
+        expect(group.items!.filter((entry) => entry.checked).map((entry) => entry.key)).toEqual([
+            "lane-velocity-64",
+        ]);
     });
 
     it("整组已静音时菜单项变成「取消静音」", () => {

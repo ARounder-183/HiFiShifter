@@ -17,6 +17,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 import { AppContextMenu, type AppMenuItemSpec } from "./Menu";
+import { collapseMenuSeparators } from "./menuSpecs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -75,4 +76,45 @@ test("禁用但没有理由时不留空行", () => {
     mountMenu([{ key: "a", label: "Delete track", disabled: true }]);
     const [item] = menuItems();
     expect(item.querySelector(".hs-menu__description")).toBeNull();
+});
+
+/*
+ * 分隔线的收敛：三个菜单模型（片段 / 轨道 / MIDI）都踩过同一组坑 ——
+ * 段首悬空线、两条线连在一起、子菜单空了却仍然画出"点不开的箭头"。
+ * 规则只有一份，所以测试也只有一份。
+ */
+test("段首不带分隔线，连续两条只留一条", () => {
+    const collapsed = collapseMenuSeparators([
+        { key: "a", label: "A", separatorBefore: true },
+        { key: "b", label: "B", separatorBefore: true },
+        { key: "c", label: "C" },
+        { key: "d", label: "D", separatorBefore: true },
+    ]);
+    expect(collapsed.map((item) => item.separatorBefore)).toEqual([false, true, false, true]);
+});
+
+test("空子菜单被整体丢弃（不会留下一个点不开的箭头）", () => {
+    const collapsed = collapseMenuSeparators([
+        { key: "a", label: "A" },
+        { key: "empty", label: "E", items: [] },
+        { key: "b", label: "B" },
+    ]);
+    expect(collapsed.map((item) => item.key)).toEqual(["a", "b"]);
+});
+
+test("嵌套的空子菜单也会被丢弃", () => {
+    const collapsed = collapseMenuSeparators([
+        { key: "a", label: "A" },
+        { key: "outer", label: "O", items: [{ key: "inner", label: "I", items: [] }] },
+    ]);
+    expect(collapsed.map((item) => item.key)).toEqual(["a"]);
+});
+
+test("收敛不丢条目字段（onSelect / checked / disabled 原样保留）", () => {
+    const onSelect = (): void => undefined;
+    const collapsed = collapseMenuSeparators([
+        { key: "a", label: "A", onSelect, checked: true, disabled: false, danger: true },
+    ]);
+    expect(collapsed[0]).toMatchObject({ checked: true, danger: true });
+    expect(collapsed[0]!.onSelect).toBe(onSelect);
 });

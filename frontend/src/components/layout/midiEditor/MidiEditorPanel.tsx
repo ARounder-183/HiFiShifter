@@ -186,13 +186,13 @@ export function MidiEditorPanel(_props: Props) {
             {/* 读数气泡：挂在面板根节点，因此卷帘、琴键、lane 共用同一套坐标与样式。 */}
             <MidiReadout api={readout} />
 
+            {/*
+             * 菜单项自带 `onSelect`（选中即派发命令并收起菜单，见 `useMidiEditorMenu`）：
+             * 渲染端只剩"放在哪、关掉时做什么"两件事。
+             */}
             <MidiEditorMenu
                 menu={shell.menu}
-                entries={shell.menuEntries}
-                onCommand={(command, payload) => {
-                    shell.runCommand(command, payload);
-                    shell.setMenu(null);
-                }}
+                items={shell.menuEntries}
                 onClose={() => shell.setMenu(null)}
                 ariaLabel={t("midi_editor_menu")}
             />
@@ -203,11 +203,7 @@ export function MidiEditorPanel(_props: Props) {
              */}
             <MidiEditorMenu
                 menu={shell.laneMenu}
-                entries={shell.laneMenuEntries}
-                onCommand={(command, payload) => {
-                    shell.runCommand(command, payload);
-                    shell.closeLaneMenu();
-                }}
+                items={shell.laneMenuEntries}
                 onClose={shell.closeLaneMenu}
                 ariaLabel={t("midi_lane_menu")}
             />

@@ -48,17 +48,27 @@ function readyInput(): MidiMenuInput {
         midiGrid: "1/16",
         pointer: { sec: 1, pitch: 60 },
         shortcuts: {},
+        onCommand: () => undefined,
         t,
     };
 }
 
 /** 拍平（含子项）。 */
 function flattenCommands(input: MidiMenuInput): string[] {
+    /*
+     * 菜单项的 `key` 就是命令名（通道子菜单的子项是值域，`channel-0`… 不是命令）。
+     * 用词表过滤，因此这条断言同时验证"菜单里的每一项都是注册过的命令"。
+     */
     const out: string[] = [];
-    const walk = (entries: ReturnType<typeof buildNoteMenu>): void => {
-        for (const entry of entries) {
-            if (entry.command) out.push(entry.command);
-            if (entry.items) walk(entry.items as ReturnType<typeof buildNoteMenu>);
+    const walk = (items: ReturnType<typeof buildNoteMenu>): void => {
+        for (const item of items) {
+            /*
+             * 通道子菜单的容器键是 `channel`、子项键是 `channel-0`… —— 它们代表的
+             * 是 `setChannel` 这一条命令（值域由构建器展开，见 `midiMenuModel`）。
+             */
+            if (item.key === "channel") out.push("setChannel");
+            else if (isMidiEditCommand(item.key)) out.push(item.key);
+            if (item.items) walk(item.items);
         }
     };
     walk(input.surface === "note" ? buildNoteMenu(input) : buildEmptyMenu(input));
