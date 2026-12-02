@@ -320,13 +320,16 @@ export function useMidiEditorLaneGestures(
             const note = hit == null ? undefined : base[hit.index];
             if (note) {
                 readout.showHover(event, [
-                    t("midi_velocity_lane") + " " + String(Math.round(note.velocity)),
+                    tVars("midi_velocity_value", {
+                        lane: t("midi_velocity_lane"),
+                        value: Math.round(note.velocity),
+                    }),
                 ]);
             } else {
                 readout.hideHover();
             }
         },
-        [applyCursor, baseNotes, gestureRef, readout, readViewport, t],
+        [applyCursor, baseNotes, gestureRef, readout, readViewport, t, tVars],
     );
 
     /** 离开力度行：读数必须跟着消失（拖动中不隐藏 —— 那时读数由手势层接管）。 */

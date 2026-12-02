@@ -14,6 +14,9 @@ import type { ExpressionRoundTrip } from "../../../features/midiEditor/types";
 
 /** 一份最小词表：只用来确认"哪一项是哪一项"，不测文案。 */
 const t = (key: MessageKey): string => String(key);
+/** 模板文案：把占位符按名字替换（与真实实现同一个契约）。 */
+const tVars = (key: MessageKey, vars: Record<string, string | number>): string =>
+    String(key).replace(/\{(\w+)\}/g, (_match, name: string) => String(vars[name] ?? ""));
 
 function actions(): MidiLaneMenuActions {
     return {
@@ -36,6 +39,7 @@ function build(
             expressionChannel: null,
             expressionRoundTrip,
             t,
+            tVars,
         },
         actions(),
     );
@@ -90,6 +94,7 @@ describe("控制器行菜单", () => {
                 expressionChannel: null,
                 expressionRoundTrip: "full",
                 t,
+                tVars,
             },
             act,
         );

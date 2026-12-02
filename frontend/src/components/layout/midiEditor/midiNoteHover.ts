@@ -41,8 +41,16 @@ export function midiNoteHoverLines(args: MidiNoteHoverArgs): MidiNoteHoverLines 
     });
     const time = args.formatPosition(note.startSec);
     const length = args.formatDuration(Math.max(0, note.endSec - note.startSec));
+    /*
+     * 附加状态走**模板键**逐个拼装：`+= " · " + t(...)` 在各语系里会拼出半角点，
+     * 而中文/日文/韩文的读数分隔符是全角点（§3.3）。
+     */
     let line2 = args.tVars("midi_readout_note_time", { time, length });
-    if (note.muted) line2 += " · " + args.t("midi_readout_muted");
-    if (args.beyondClip) line2 += " · " + args.t("midi_readout_beyond");
+    if (note.muted) {
+        line2 = args.tVars("midi_detail_pair", { a: line2, b: args.t("midi_readout_muted") });
+    }
+    if (args.beyondClip) {
+        line2 = args.tVars("midi_detail_pair", { a: line2, b: args.t("midi_readout_beyond") });
+    }
     return { line1, line2 };
 }

@@ -867,6 +867,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         readoutPosition,
         readoutDuration,
         t,
+        tVars,
         clearHover,
         showNoteHoverAt,
         clearMarqueePreview,

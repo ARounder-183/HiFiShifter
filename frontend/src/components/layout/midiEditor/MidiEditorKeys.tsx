@@ -102,7 +102,14 @@ export function MidiEditorKeys({
     /** 当前音阶的音级（0..11）；空数组 = 不高亮。 */
     scaleNotes?: readonly number[];
     /** i18n 文案（右键菜单）。 */
-    t?: (key: MessageKey) => string;
+    /**
+     * 文案函数（**必填**）。
+     *
+     * 【为什么必填】它曾经是可选的，于是右键菜单里的三项各挂了一个英文兜底字面量
+     * （`?? "Zoom to pitch"`）—— 在中文/日文/韩文界面里那三项永远是英文，
+     * 而且五套词典里没有任何一条对应文案。必填之后"漏传"在编译期就报错。
+     */
+    t: (key: MessageKey) => string;
 }) {
     const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
     /** 键盘试听的焦点音高（↑/↓ 移动、Enter 发声；见 C9）。 */
@@ -460,11 +467,11 @@ export function MidiEditorKeys({
                       <AppContextMenu
                           x={menu.x}
                           y={menu.y}
-                          ariaLabel={t?.("midi_keys_menu") ?? "MIDI keys"}
+                          ariaLabel={t("midi_keys_menu")}
                           items={[
                               {
                                   key: "zoom-pitch",
-                                  label: t?.("midi_keys_zoom_to_pitch") ?? "Zoom to pitch",
+                                  label: t("midi_keys_zoom_to_pitch"),
                                   onSelect: () => {
                                       onZoomPitchRange?.(menu.pitch - 6, menu.pitch + 6);
                                       setMenu(null);
@@ -472,7 +479,7 @@ export function MidiEditorKeys({
                               },
                               {
                                   key: "center-pitch",
-                                  label: t?.("midi_keys_center_pitch") ?? "Center pitch",
+                                  label: t("midi_keys_center_pitch"),
                                   onSelect: () => {
                                       onCenterPitch?.(menu.pitch);
                                       setMenu(null);
@@ -480,7 +487,7 @@ export function MidiEditorKeys({
                               },
                               {
                                   key: "reset-pitch-view",
-                                  label: t?.("midi_keys_reset_pitch_view") ?? "Reset pitch view",
+                                  label: t("midi_keys_reset_pitch_view"),
                                   onSelect: () => {
                                       onResetPitchView?.();
                                       setMenu(null);

@@ -468,6 +468,29 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(slots).toMatch(/sourceName:\s*4/);
     });
 
+    it("★ 文案不拼接、不用英文兜底字面量", () => {
+        /*
+         * `t("a") + " · " + t("b")` 与 `.replace("{n}", …)` 在各语系里都会拼出错误的
+         * 标点（英文半角点、中文全角点），而 `t?.(…) ?? "English"` 会让整句在
+         * 四种语言里永远是英文。两条都必须走模板键（`tVars`）。
+         */
+        const stripComments = (text: string) =>
+            text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+        const offenders: string[] = [];
+        for (const name of midiProductFiles()) {
+            const code = stripComments(midiSource(name));
+            const hits = [
+                ...(code.match(/t\("[a-z0-9_]+"\)\s*\+/g) ?? []),
+                ...(code.match(/\+\s*" · "/g) ?? []),
+                ...(code.match(/\+\s*" \/ "/g) ?? []),
+                ...(code.match(/\.replace\(\s*"\{/g) ?? []),
+                ...(code.match(/\?\?\.?\(?\s*"[A-Z][^"]*"\s*[,)]/g) ?? []),
+            ];
+            if (hits.length > 0) offenders.push(name + ": " + hits.join(", "));
+        }
+        expect(offenders, "文案必须走 tVars / 模板键（见 i18n 风格指南 §3.3）").toEqual([]);
+    });
+
     it("★ 修饰键全部来自键位表：没有裸 shiftKey / ctrlKey / altKey 判定", () => {
         /*
          * 写死 Shift / Ctrl / Alt 的后果是"设置里改了，只有这一处不听话"——

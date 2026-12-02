@@ -143,6 +143,8 @@ export interface MidiEditorGesturesArgs {
     readonly readoutPosition: (sec: number) => string;
     readonly readoutDuration: (sec: number) => string;
     readonly t: (key: MessageKey) => string;
+    /** 模板文案（读数里的"标签 + 值"必须走模板键，不能拼接）。 */
+    readonly tVars: (key: MessageKey, vars: Record<string, string | number>) => string;
     readonly clearHover: () => void;
     readonly showNoteHoverAt: (clientX: number, clientY: number) => void;
     readonly clearMarqueePreview: () => ReadonlySet<number> | null;
@@ -243,6 +245,7 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
         snapshotRef,
         stopAudition,
         t,
+        tVars,
         updateMarqueePreview,
         viewportRef,
     } = args;
@@ -540,7 +543,11 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
                     toValue,
                 });
                 readout.showPointer(event, [
-                    t("midi_velocity_ramp") + " " + fromValue + " → " + toValue,
+                    tVars("midi_velocity_ramp_values", {
+                        label: t("midi_velocity_ramp"),
+                        from: fromValue,
+                        to: toValue,
+                    }),
                 ]);
                 repaint();
                 return;
@@ -564,7 +571,9 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
                     const touched = new Set([...gesture.indices, ...bar.indices]);
                     gesture.indices = [...touched];
                 }
-                readout.showPointer(event, [t("midi_velocity_lane") + " " + String(value)]);
+                readout.showPointer(event, [
+                    tVars("midi_velocity_value", { lane: t("midi_velocity_lane"), value }),
+                ]);
                 repaint();
                 return;
             }
@@ -580,7 +589,9 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
                     // 否则整组设为同值 —— 与 DAW 的多选力度编辑一致。
                     relative: isModifierActive(kbFineAdjust, event),
                 });
-                readout.showPointer(event, [t("midi_velocity_lane") + " " + String(value)]);
+                readout.showPointer(event, [
+                    tVars("midi_velocity_value", { lane: t("midi_velocity_lane"), value }),
+                ]);
                 repaint();
                 return;
             }
@@ -722,7 +733,10 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
                 snapGuideRef.current = { startSec: drawn.startSec, endSec: drawn.endSec };
                 readout.showPointer(event, [
                     readoutPosition(drawn.startSec),
-                    t("midi_readout_length") + " " + readoutDuration(drawn.endSec - drawn.startSec),
+                    tVars("midi_readout_length_value", {
+                        label: t("midi_readout_length"),
+                        value: readoutDuration(drawn.endSec - drawn.startSec),
+                    }),
                 ]);
                 repaint();
                 return;
@@ -807,9 +821,10 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
             if (primary) {
                 readout.showPointer(event, [
                     readoutPosition(edge === "left" ? primary.startSec : primary.endSec),
-                    t("midi_readout_length") +
-                        " " +
-                        readoutDuration(primary.endSec - primary.startSec),
+                    tVars("midi_readout_length_value", {
+                        label: t("midi_readout_length"),
+                        value: readoutDuration(primary.endSec - primary.startSec),
+                    }),
                 ]);
             }
             repaint();
@@ -827,6 +842,7 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
             gridSec,
             kbFineAdjust,
             kbNoSnap,
+            tVars,
             lengthSec,
             midiSettings.defaultChannel,
             midiSettings.defaultVelocity,

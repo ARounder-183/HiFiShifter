@@ -84,6 +84,7 @@ export function MidiLaneLabel({ model }: { model: MidiEditorModel }) {
             expressionChannel: model.expressionChannel,
             expressionRoundTrip: model.expressionRoundTrip,
             t,
+            tVars: model.tVars,
         },
         {
             setLane: model.setLane,

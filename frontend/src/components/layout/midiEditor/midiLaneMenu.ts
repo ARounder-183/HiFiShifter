@@ -47,6 +47,8 @@ export interface MidiLaneMenuInput {
     /** 往返能力位：决定菜单里有没有"只读"标注。 */
     readonly expressionRoundTrip: ExpressionRoundTrip;
     readonly t: (key: MessageKey) => string;
+    /** 模板文案（分页标签这类需要插值的）。 */
+    readonly tVars: (key: MessageKey, vars: Record<string, string | number>) => string;
 }
 
 /** 菜单动作（全部落到面板模型的 setter 上）。 */
@@ -75,7 +77,7 @@ export function buildMidiLaneMenu(
     input: MidiLaneMenuInput,
     actions: MidiLaneMenuActions,
 ): AppMenuItemSpec[] {
-    const { t, lane } = input;
+    const { t, tVars, lane } = input;
     // 只在"写回会丢事件"时标注；可写时一个"只读"字样都不该出现。
     const readonlyHint =
         input.expressionRoundTrip === "notesAndControllersOnly"
@@ -83,9 +85,8 @@ export function buildMidiLaneMenu(
             : undefined;
     const ccPages: AppMenuItemSpec[] = MIDI_LANE_CC_PAGES.map((page) => ({
         key: "lane-cc-page-" + String(page.from),
-        label: t("midi_lane_cc_page")
-            .replace("{from}", String(page.from))
-            .replace("{to}", String(page.to)),
+        // 模板键：分页标签里有两个占位符，`replace` 链在五语系里都会漏一个。
+        label: tVars("midi_lane_cc_page", { from: page.from, to: page.to }),
         items: Array.from({ length: page.to - page.from + 1 }, (_unused, offset) => {
             const controller = page.from + offset;
             return {

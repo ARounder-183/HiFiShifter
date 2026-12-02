@@ -103,7 +103,8 @@ interface MidiStatusEntry {
  * 不是结论 —— 载入中的反馈画在**画布中央**（见 MidiEditorArea 的骨架），不是工具条。
  * 只有失败才需要占用这一格：它是唯一"现在必须知道"的结论。
  */
-function collectStatuses(model: MidiEditorModel, t: MidiEditorModel["t"]): MidiStatusEntry[] {
+function collectStatuses(model: MidiEditorModel): MidiStatusEntry[] {
+    const { t, tVars } = model;
     const out: MidiStatusEntry[] = [];
     if (model.error)
         out.push({ tone: "danger", text: model.error, detail: model.errorDetail || undefined });
@@ -132,7 +133,10 @@ function collectStatuses(model: MidiEditorModel, t: MidiEditorModel["t"]): MidiS
                   });
         out.push({
             tone: "neutral",
-            text: t("midi_role_pitch_reference") + " · " + flatten,
+            text: tVars("midi_detail_pair", {
+                a: t("midi_role_pitch_reference"),
+                b: flatten,
+            }),
             detail: t("midi_role_pitch_reference_hint"),
         });
     }
@@ -201,6 +205,7 @@ export function MidiEditorToolbar({
             expressionChannel: model.expressionChannel,
             expressionRoundTrip: model.expressionRoundTrip,
             t,
+            tVars,
         },
         {
             setLane: model.setLane,
@@ -211,8 +216,15 @@ export function MidiEditorToolbar({
     );
 
     const snapLabel = tVars("midi_snap_value", { grid: model.grid });
+    /** 通道按钮 tooltip 的前两段（功能名 + 新音符通道），掩码部分按需追加。 */
+    const channelTooltipBase = tVars("midi_channel_tooltip", {
+        filter: t("midi_channel_filter"),
+        note: tVars("midi_channel_new_note", {
+            channel: (model.midiSettings?.defaultChannel ?? 0) + 1,
+        }),
+    });
 
-    const statuses = collectStatuses(model, t);
+    const statuses = collectStatuses(model);
     const primary = statuses[0] ?? null;
     const extraStatuses = statuses.length - 1;
     const statusTooltip = primary
@@ -478,22 +490,24 @@ export function MidiEditorToolbar({
                             ref={channelAnchorRef}
                             className="shrink-0"
                             icon={<MixerVerticalIcon />}
+                            /*
+                             * 三段信息（功能名 / 新音符通道 / 当前掩码）走**模板键**拼装：
+                             * 分隔符各语系不同，`+` 拼出来的东西一翻译就塌（§3.3）。
+                             */
                             tooltip={
-                                t("midi_channel_filter") +
-                                " · " +
-                                tVars("midi_channel_new_note", {
-                                    channel: (model.midiSettings?.defaultChannel ?? 0) + 1,
-                                }) +
-                                (mask === MIDI_CHANNEL_ALL
-                                    ? ""
-                                    : " · " +
-                                      tVars("midi_preview_channels_active", {
-                                          channels: MIDI_CHANNEL_INDICES.filter(
-                                              (channel) => (mask & midiChannelBit(channel)) !== 0,
-                                          )
-                                              .map((channel) => channel + 1)
-                                              .join(", "),
-                                      }))
+                                mask === MIDI_CHANNEL_ALL
+                                    ? channelTooltipBase
+                                    : tVars("midi_channel_tooltip_active", {
+                                          base: channelTooltipBase,
+                                          channels: tVars("midi_preview_channels_active", {
+                                              channels: MIDI_CHANNEL_INDICES.filter(
+                                                  (channel) =>
+                                                      (mask & midiChannelBit(channel)) !== 0,
+                                              )
+                                                  .map((channel) => channel + 1)
+                                                  .join(", "),
+                                          }),
+                                      })
                             }
                             active={mask !== MIDI_CHANNEL_ALL}
                             emphasis="accent"
