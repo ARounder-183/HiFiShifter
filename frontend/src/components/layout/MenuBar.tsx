@@ -151,6 +151,8 @@ interface MenuBarProps {
     onRecaptureMissingMedia: () => void;
     onExit: () => void;
     onImportMidiFromMenu: () => void;
+    /** 从 MIDI 导入**速度映射**（工程级，不建片段）。 */
+    onImportMidiTempoMapFromMenu: () => void;
     onImportProject: () => void;
     autoBackupSettings: AutoBackupSettings;
     onAutoBackupSettingsSaved: (settings: AutoBackupSettings) => void;
@@ -219,6 +221,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
     onRecaptureMissingMedia,
     onExit,
     onImportMidiFromMenu,
+    onImportMidiTempoMapFromMenu,
     onImportProject,
     autoBackupSettings,
     onAutoBackupSettingsSaved,
@@ -582,6 +585,10 @@ export const MenuBar: React.FC<MenuBarProps> = ({
         onImportMidiFromMenu();
     }, [onImportMidiFromMenu]);
 
+    const handleImportMidiTempoMap = useCallback(() => {
+        onImportMidiTempoMapFromMenu();
+    }, [onImportMidiTempoMapFromMenu]);
+
     /**
      * 导出诊断信息：先弹原生保存对话框选路径，再在后台打包并跑基准测试（较慢，
      * 约 20–60 秒）。期间用模态提示「仍在进行」并禁用菜单项，避免用户误以为点击
@@ -682,6 +689,16 @@ export const MenuBar: React.FC<MenuBarProps> = ({
                   label: t("menu_import_midi"),
                   shortcut: shortcutLabel("project.importMidi"),
                   onSelect: () => void handleImportMidiFromMenu(),
+              },
+              /*
+               * 速度映射是**工程级**数据，不是片段属性：它属于文件菜单，与"导入
+               * 一个片段"是两件事。旧实现把它藏在"导入为音高参考块"的一个复选框里，
+               * 于是用户以为只有音高参考块才需要速度。
+               */
+              {
+                  key: "import-midi-tempo-map",
+                  label: t("menu_import_midi_tempo_map"),
+                  onSelect: () => handleImportMidiTempoMap(),
               },
               {
                   key: "new-midi-clip",
@@ -784,6 +801,16 @@ export const MenuBar: React.FC<MenuBarProps> = ({
                   label: t("menu_import_midi"),
                   shortcut: shortcutLabel("project.importMidi"),
                   onSelect: () => void handleImportMidiFromMenu(),
+              },
+              /*
+               * 速度映射是**工程级**数据，不是片段属性：它属于文件菜单，与"导入
+               * 一个片段"是两件事。旧实现把它藏在"导入为音高参考块"的一个复选框里，
+               * 于是用户以为只有音高参考块才需要速度。
+               */
+              {
+                  key: "import-midi-tempo-map",
+                  label: t("menu_import_midi_tempo_map"),
+                  onSelect: () => handleImportMidiTempoMap(),
               },
               {
                   key: "new-midi-clip",

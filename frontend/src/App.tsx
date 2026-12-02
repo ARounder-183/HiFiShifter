@@ -60,6 +60,7 @@ import {
 import { useSaveProjectAsNotice } from "./features/session/useSaveProjectAsNotice";
 import { useSaveVersionConflictActions } from "./features/session/useSaveVersionConflictActions";
 import { webApi } from "./services/webviewApi";
+import { MidiTempoMapImportDialog } from "./components/layout/midiEditor/MidiTempoMapImportDialog";
 import { settingsApi } from "./services/api/settings";
 import { clipboardErrorKey } from "./utils/clipboardError";
 import { resolveStatusText } from "./utils/statusText";
@@ -98,6 +99,7 @@ import {
     persistUiSettings,
     toggleAutoScroll,
     importMidiDirectRemote,
+    importMidiAsClip,
     setMidiEditorBinding,
 } from "./features/session/sessionSlice";
 import { resolveTransportShortcutCommand } from "./features/session/transportShortcuts";
@@ -536,6 +538,8 @@ function AppInner() {
 
     // MIDI clip import dialog state (lifted from TimelinePanel)
     const [midiClipDialogOpen, setMidiClipDialogOpen] = useState(false);
+    /** 从 MIDI 导入速度映射的源文件（null = 对话框关闭）。 */
+    const [tempoMapImportPath, setTempoMapImportPath] = useState<string | null>(null);
     const [midiClipPath, setMidiClipPath] = useState<string | null>(null);
     const [midiClipStartSec, setMidiClipStartSec] = useState(0);
     const [midiClipTrackId, setMidiClipTrackId] = useState<string | null>(null);
@@ -669,6 +673,18 @@ function AppInner() {
      * 【为什么不再开对话框】一次导入 = 一个撤销步；角色、拆分都是**事后**动作
      * （片段右键菜单）。默认值见 `MIDI_DIRECT_IMPORT`。
      */
+    /**
+     * 文件 → 从 MIDI 导入速度映射。
+     *
+     * 【为什么是一条独立命令】tempo map 是**工程级**数据。把它挂在"导入为音高参考块"
+     * 下面，等于说"只有音高参考块才需要速度"—— 而任何 MIDI 导入都可能需要它。
+     */
+    const handleImportMidiTempoMapFromMenu = useCallback(async () => {
+        const picked = await webApi.openMidiDialog();
+        if (!picked.ok || picked.canceled || !picked.path) return;
+        setTempoMapImportPath(picked.path);
+    }, []);
+
     const handleImportMidiFromMenu = useCallback(async () => {
         const picked = await webApi.openMidiDialog();
         if (!picked.ok || picked.canceled || !picked.path) return;
@@ -3523,6 +3539,7 @@ function AppInner() {
             onImportProject={handleImportProject}
             onExit={handleExitApp}
             onImportMidiFromMenu={handleImportMidiFromMenu}
+            onImportMidiTempoMapFromMenu={handleImportMidiTempoMapFromMenu}
             autoBackupSettings={autoBackupSettings}
             onAutoBackupSettingsSaved={handleAutoBackupSettingsSaved}
             autoReloadModifiedMedia={autoReloadModifiedMedia}
@@ -3594,6 +3611,35 @@ function AppInner() {
                 saveAsFromVersionConflict={saveAsFromVersionConflict}
                 continueForceSave={continueForceSave}
                 sourceFiles={sourceFileMonitor}
+            />
+
+            {/*
+              从 MIDI 导入**速度映射**：工程级命令，与"导入一个片段"是两件事。
+              对话框本身只回答"这三类事件要不要写进工程"。
+            */}
+            <MidiTempoMapImportDialog
+                key={tempoMapImportPath ?? "closed"}
+                open={tempoMapImportPath != null}
+                midiPath={tempoMapImportPath}
+                onOpenChange={(next) => {
+                    if (!next) setTempoMapImportPath(null);
+                }}
+                onConfirm={(selection) => {
+                    const path = tempoMapImportPath;
+                    if (!path) return;
+                    void dispatch(
+                        importMidiAsClip({
+                            midiPath: path,
+                            trackIndices: [],
+                            // 导入速度映射时音符时间沿用文件自身速度（不做全局缩放）。
+                            noteBpmMode: "midi",
+                            importAsTempoMap: true,
+                            importTempo: selection.tempo,
+                            importTimeSignature: selection.timeSignature,
+                            importKeySignature: selection.keySignature,
+                        }),
+                    );
+                }}
             />
 
             <ImportProjectDialog
