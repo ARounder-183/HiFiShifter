@@ -582,7 +582,25 @@ export function MidiEditorArea({
                     />
                 </div>
 
-                <div className="relative min-h-0 flex-1">
+                {/*
+                 * 卷帘盒子的宽度变量：检查器与竖直滚动条**共用**同一个值。
+                 *
+                 * 【为什么必须共用】检查器 z-30、滚动条 z-20，两者都在右缘；
+                 * 检查器一开就把滚动条整个盖住 —— 用户只能靠滚轮，而且看不出来
+                 * 还能滚（F-08）。把"检查器占多宽"写成一个变量，滚动条就贴在它左边，
+                 * 始终可见可点；检查器仍然是覆盖而不是挤压（否则 480px 的面板会被
+                 * 压到 180px）。
+                 */}
+                <div
+                    className="relative min-h-0 flex-1"
+                    style={
+                        {
+                            ["--midi-inspector-w" as string]: roll.inspectorOpen
+                                ? "min(300px, 70%)"
+                                : "0px",
+                        } as React.CSSProperties
+                    }
+                >
                     <div
                         ref={setScroller}
                         /*
@@ -740,8 +758,12 @@ export function MidiEditorArea({
                             attachVerticalScrollbarWheel(element);
                         }}
                         data-hs-scrollbar="1"
-                        className="absolute right-0 top-0 z-20 w-2 cursor-default"
-                        style={{ bottom: PARAM_EDITOR_BOTTOM_BAR_PX }}
+                        className="absolute top-0 z-20 w-2 cursor-default"
+                        style={{
+                            bottom: PARAM_EDITOR_BOTTOM_BAR_PX,
+                            // 让开检查器：两者共用同一个宽度变量（见卷帘容器的注释）。
+                            right: "var(--midi-inspector-w, 0px)",
+                        }}
                     >
                         <div
                             ref={viewportApi.vScrollbarThumbRef}

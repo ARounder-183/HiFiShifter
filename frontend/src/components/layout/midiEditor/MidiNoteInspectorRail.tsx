@@ -191,7 +191,12 @@ export function MidiNoteInspectorRail({ roll }: { roll: MidiRollModel }) {
              * `inset-y-0` 绑定**卷帘盒子**（父级是 relative 的卷帘容器）——
              * 面板变矮时它跟着变矮，永不溢出。
              */
-            className="absolute inset-y-0 right-0 z-30 flex w-[300px] max-w-[70%] flex-col border-l border-qt-border bg-qt-panel shadow-lg"
+            /*
+             * 宽度来自卷帘容器的 `--midi-inspector-w`：竖直滚动条按同一个值左移，
+             * 因此检查器打开时滚动条仍然可见可点（F-08）。
+             */
+            className="absolute inset-y-0 right-0 z-30 flex flex-col border-l border-qt-border bg-qt-panel shadow-lg"
+            style={{ width: "var(--midi-inspector-w, min(300px, 70%))" }}
         >
             <header className="flex shrink-0 items-center gap-2 border-b border-qt-border px-3 py-2">
                 <div className="min-w-0 flex-1 truncate text-qt-sm font-medium text-qt-text">

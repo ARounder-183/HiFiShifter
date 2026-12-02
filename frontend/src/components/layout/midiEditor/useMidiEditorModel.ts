@@ -482,6 +482,16 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     );
 
     /**
+     * 草稿片段的长度**覆盖值**（`null` = 用默认 4 小节）。
+     *
+     * 【为什么草稿长度必须是可改的】空编辑器里末端手柄此前"线跟手走、松手弹回"
+     * （F-07）：`setItemLength` 对 draft 直接返回，而手柄看起来是可拖的。草稿没有
+     * clip，长度只能住在模型里；物化时它成为新片段的 `lengthSec`。
+     */
+    const [draftLengthOverride, setDraftLengthOverride] = React.useState<number | null>(null);
+    const effectiveDraftLengthSec = draftLengthOverride ?? draftLengthSec;
+
+    /**
      * 编辑器当前作用于哪一段（**片段边界的唯一真值**，见 `midiItemTarget`）。
      *
      * 【为什么在派生值之前】`lengthSec` 就是它给出的那条边界；派生值、视口内容宽、
@@ -497,11 +507,11 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
                 takeReadonly,
                 hostWritable,
                 fallbackTrackId: selectedTrackId ?? tracks[0]?.id ?? null,
-                draftLengthSec,
+                draftLengthSec: effectiveDraftLengthSec,
             }),
         [
             clip,
-            draftLengthSec,
+            effectiveDraftLengthSec,
             hostWritable,
             isMidiClip,
             selectedTrackId,
@@ -523,14 +533,23 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      */
     const setItemLength = React.useCallback(
         (lengthSec: number) => {
-            if (itemTarget.kind !== "item") return;
-            void dispatch(
-                setClipStateRemote({
-                    clipId: itemTarget.clipId,
-                    lengthSec: clampMidiItemLength(lengthSec),
-                    checkpoint: true,
-                }),
-            );
+            const next = clampMidiItemLength(lengthSec);
+            if (itemTarget.kind === "item") {
+                void dispatch(
+                    setClipStateRemote({
+                        clipId: itemTarget.clipId,
+                        lengthSec: next,
+                        checkpoint: true,
+                    }),
+                );
+                return;
+            }
+            /*
+             * 草稿：只改本地长度。没有 clip 可提交，也**不该**产生撤销步 ——
+             * 用户的第一次撤销应该撤掉"画的第一枚音符"，而不是撤掉"调过的长度"。
+             * 物化时这个长度随 `createMidiClip` 一起落盘（见 `useMidiDraftItem`）。
+             */
+            setDraftLengthOverride(next);
         },
         [dispatch, itemTarget],
     );
@@ -613,6 +632,14 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     const draftStartSecRef = React.useRef(0);
     const readDraftStartSec = React.useCallback(() => draftStartSecRef.current, []);
 
+    /*
+     * 换绑定（或换片段）时把草稿长度恢复成默认值：上一段被拖过的长度属于上一段，
+     * 带过去会让"新建的空片段"莫名其妙地比 4 小节长。
+     */
+    React.useEffect(() => {
+        setDraftLengthOverride(null);
+    }, [bindingKey]);
+
     /** 新片段的默认名字（模板键 + 序号：五语言各自一份，不是硬编码 "MIDI 1"）。 */
     const nextDraftName = React.useCallback(
         () =>
@@ -631,7 +658,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     const draftItem = useMidiDraftItem({
         itemTarget,
         readDraftStartSec,
-        draftLengthSec,
+        draftLengthSec: effectiveDraftLengthSec,
         readSnapshot: () => snapshotRef.current,
         bind: (createdClipId) => {
             dispatch(setMidiEditorBinding({ clipId: createdClipId, takeId: null }));
@@ -841,16 +868,22 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * 自己刚填的 64 被吃掉了。
      */
     const releaseVelocityRoundTrip = !isPluginMode();
-    const caps: MidiMenuCaps = React.useMemo(
-        () => ({
+    const caps: MidiMenuCaps = React.useMemo(() => {
+        /*
+         * 草稿态（空编辑器 / 只绑了音频片段）没有 clip：复制 MIDI、导出、切角色、
+         * 信息、宿主编辑器全部无处可去。I8：能力不可用 ⇒ **整项消失**，而不是
+         * 让用户点了之后静默不动（F-06）。
+         */
+        const isItem = itemTarget.kind === "item";
+        return {
             canWrite,
-            canCopyMidi: true,
-            canExportMidi: true,
-            canOpenHostEditor: isPluginMode() && canReadHostMidi(),
-            canChangeRole: true,
-        }),
-        [canWrite],
-    );
+            canCopyMidi: isItem,
+            canExportMidi: isItem,
+            canOpenHostEditor: isItem && isPluginMode() && canReadHostMidi(),
+            canChangeRole: isItem,
+            canShowInfo: isItem,
+        };
+    }, [canWrite, itemTarget.kind]);
 
     // ── 悬停 ────────────────────────────────────────────────────────
     /*
@@ -1000,7 +1033,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         midiSettings,
         timelineSnap,
         grid: musicalGrid,
-        gridSec,
         noteLengthSec,
         lengthSec,
         itemWindow: itemTarget.itemWindow,

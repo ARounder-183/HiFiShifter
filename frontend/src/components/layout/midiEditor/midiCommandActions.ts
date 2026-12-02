@@ -134,10 +134,8 @@ export interface MidiCommandContext {
     readonly selectionRef: React.MutableRefObject<ReadonlySet<MidiNoteHandle>>;
     readonly midiSettings: MidiEditorSettings;
     readonly timelineSnap: { readonly showMidiNotesInParamEditor: boolean };
-    /** 音乐网格（I18）。 */
+    /** 音乐网格（I18）：吸附与步长的唯一来源。 */
     readonly grid: MidiMusicalGrid;
-    /** @deprecated 视觉 / 迁移兜底。 */
-    readonly gridSec: number;
     readonly noteLengthSec: number;
     /** 片段工程长度（显示 / 收口）。 */
     readonly lengthSec: number;
@@ -263,7 +261,7 @@ export async function cutSelected(ctx: MidiCommandContext) {
 }
 
 export async function duplicateSelected(ctx: MidiCommandContext) {
-    const { baseNotes, gridSec, selectedIndices } = ctx;
+    const { baseNotes, grid, selectedIndices } = ctx;
     const indices = selectedIndices();
     if (indices.length === 0) return;
     const base = baseNotes();
@@ -274,7 +272,8 @@ export async function duplicateSelected(ctx: MidiCommandContext) {
     const span =
         Math.max(...picked.map((note) => note.endSec)) -
         Math.min(...picked.map((note) => note.startSec));
-    await insertNotesAt(ctx, duplicateNotes(base, indices, span > 1e-6 ? span : gridSec));
+    // 零跨度选区（同一时刻的几枚音符）按一格后移，格来自音乐网格而不是秒数常量。
+    await insertNotesAt(ctx, duplicateNotes(base, indices, span > 1e-6 ? span : grid.stepSecAt(0)));
 }
 
 export async function commitNextNotes(
@@ -298,7 +297,7 @@ export async function stretchSelection(
     percent: number,
     anchor: MidiTimeStretchAnchor,
 ) {
-    const { baseNotes, gridSec, selectedIndices } = ctx;
+    const { baseNotes, grid, selectedIndices } = ctx;
     const indices = selectedIndices();
     if (indices.length === 0) return;
     const next = stretchNotes({
@@ -306,7 +305,7 @@ export async function stretchSelection(
         indices,
         factor: percent / 100,
         anchor,
-        gridSec,
+        gridSec: grid.minStepSecAt(0),
     });
     if (!next) return;
     await commitNextNotes(ctx, next, indices);
@@ -322,12 +321,16 @@ export async function stretchSelection(
 export async function fitLengthToContent(ctx: MidiCommandContext) {
     const { barSec, baseNotes, itemTarget, itemWindow, setItemLength } = ctx;
     if (itemTarget.kind === "draft") {
+        /*
+         * 草稿：长度就是"内容末端 + 一小节"。这里**不再**取 max(当前长度, …) ——
+         * 那会让"收口到内容"在草稿态只会变长，永远收不回来（F-07）。
+         */
         const base = baseNotes();
         const maxEnd = base.reduce(
             (max, note) => Math.max(max, note.endSec),
             itemWindow.sourceStartSec,
         );
-        setItemLength(Math.max(itemWindow.projectLengthSec, maxEnd + barSec));
+        setItemLength(maxEnd + barSec);
         return;
     }
     if (itemWindow.reversed || itemWindow.loopEnabled) return;

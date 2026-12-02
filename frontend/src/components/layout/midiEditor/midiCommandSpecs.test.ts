@@ -35,6 +35,7 @@ function readyInput(): MidiMenuInput {
             canExportMidi: true,
             canOpenHostEditor: true,
             canChangeRole: true,
+            canShowInfo: true,
         },
         selectionCount: 2,
         noteCount: 8,

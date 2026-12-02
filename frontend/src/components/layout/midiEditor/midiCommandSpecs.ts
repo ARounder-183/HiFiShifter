@@ -859,6 +859,7 @@ export const MIDI_COMMANDS = {
         labelKey: "midi_info",
         surfaces: ["emptyMenu"],
         submenu: "clip",
+        visible: (state) => state.caps.canShowInfo,
         menuBarExcludedReason: "只读元数据，住在空白右键菜单",
         run: (ctx) => ctx.dialogs.open("info"),
     },

@@ -58,6 +58,7 @@ function input(overrides: Partial<MidiMenuInput> = {}): MidiMenuInput {
             canExportMidi: true,
             canOpenHostEditor: false,
             canChangeRole: true,
+            canShowInfo: true,
         },
         view: { ghostNotes: false, showMidiLayer: true },
         midiSnapEnabled: true,
@@ -115,6 +116,7 @@ describe("能力位决定可见性", () => {
                     canExportMidi: false,
                     canOpenHostEditor: false,
                     canChangeRole: false,
+                    canShowInfo: false,
                 },
             }),
         );
@@ -396,5 +398,42 @@ describe("菜单形状（G-MENU-SHAPE）", () => {
             if (entry.key === "setChannel") expect(entry.items).toHaveLength(16);
             else expect(entry.items.length).toBeGreaterThanOrEqual(2);
         }
+    });
+});
+
+/*
+ * ★ 2026-12-08：草稿态不显示片段级命令（F-06 / G-DRAFT-CAPS）。
+ *
+ * 空编辑器里右键曾经能看到"角色 ▸ 音高参考""复制 MIDI""导出 MIDI""信息"，
+ * 点下去**静默不动** —— 草稿还没有 clip。I8：能力不可用 ⇒ 整项消失。
+ */
+describe("草稿态的能力位（G-DRAFT-CAPS）", () => {
+    const DRAFT_CAPS = {
+        canWrite: true,
+        canCopyMidi: false,
+        canExportMidi: false,
+        canOpenHostEditor: false,
+        canChangeRole: false,
+        canShowInfo: false,
+    };
+
+    it("空白菜单没有角色 / 复制 MIDI / 导出 / 信息", () => {
+        const menu = buildEmptyMenu(input({ surface: "empty", caps: DRAFT_CAPS }));
+        expect(find(menu, "roleMidiTake")).toBeUndefined();
+        expect(find(menu, "rolePitchReference")).toBeUndefined();
+        expect(find(menu, "pitchReferenceSettings")).toBeUndefined();
+        expect(find(menu, "copyMidiToClipboard")).toBeUndefined();
+        expect(find(menu, "exportMidi")).toBeUndefined();
+        expect(find(menu, "midiInfo")).toBeUndefined();
+        // 整个"片段"子菜单随之消失（没有成员就不该留一个空箭头）。
+        expect(find(menu, "clip")).toBeUndefined();
+    });
+
+    it("空白菜单仍然可编辑：在此粘贴 / 在此新建 / 全选 / 鬼影", () => {
+        const menu = buildEmptyMenu(input({ surface: "empty", caps: DRAFT_CAPS }));
+        expect(find(menu, "newNoteHere")).toBeDefined();
+        expect(find(menu, "pasteAtPointer")).toBeDefined();
+        expect(find(menu, "selectAll")).toBeDefined();
+        expect(find(menu, "toggleGhosts")).toBeDefined();
     });
 });

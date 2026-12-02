@@ -84,6 +84,13 @@ export interface MidiMenuCaps {
     readonly canOpenHostEditor: boolean;
     /** 能否切换角色（会改变音高语义，只读形态下不可）。 */
     readonly canChangeRole: boolean;
+    /**
+     * 能否查看片段信息。
+     *
+     * 【为什么单列一位】信息对话框读的是 take 元数据；草稿态（空编辑器 / 音频片段）
+     * 还没有 take，打开它只会显示一排"没有"。I8 要求能力不可用 ⇒ 整项消失。
+     */
+    readonly canShowInfo: boolean;
 }
 
 /** 菜单模型输入：命令状态 + 这一张菜单自己的两件事。 */
