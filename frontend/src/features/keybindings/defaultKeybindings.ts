@@ -337,6 +337,15 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
     ],
     "modifier.noteNoSnap": [{ key: "shift", modifierOnly: true, shift: true }],
     "modifier.noteFineAdjust": [{ key: "control", modifierOnly: true, ctrl: true }],
+    // 控制器点拖动时"只改值"：锁住时间轴、只改纵向。与"免吸附"是两个维度，
+    // 因此可以同时按住（免吸附 + 锁时间）。
+    "modifier.noteValueOnly": [{ key: "control", modifierOnly: true, ctrl: true }],
+    // 滚动容器里的 Home/End：默认滚到内容首尾；按住主修饰键改为移动播放头。
+    "modifier.transportSeek": [{ key: "control", modifierOnly: true, ctrl: true }],
+    // 擦除（旁路一切选择修饰键）：点击音符 = 删掉它，点击控制器点 = 删掉那个点。
+    "modifier.noteErase": [{ key: "alt", modifierOnly: true, alt: true }],
+    // 力度柱拖动：按住 = 在起点与终点之间画一条斜坡，而不是逐柱设置。
+    "modifier.noteVelocityRamp": [{ key: "alt", modifierOnly: true, alt: true }],
 
     // 快速搜索
     "quickSearch.open": [{ key: "f", ctrl: true }],
@@ -822,6 +831,29 @@ export const ACTION_META: Record<ActionId, ActionMeta> = {
         group: "modEdit",
         modifierOperationType: "drag",
         conflictScenes: ["note.move", "note.edge"],
+    },
+    "modifier.noteValueOnly": {
+        labelKey: "kb_modifier_note_value_only",
+        group: "modEdit",
+        modifierOperationType: "drag",
+        conflictScenes: ["note.velocity"],
+    },
+    "modifier.transportSeek": {
+        labelKey: "kb_modifier_transport_seek",
+        group: "modEdit",
+        // 它不与任何音符手势冲突：只作用在"滚动容器的 Home/End"这一条按键上。
+    },
+    "modifier.noteErase": {
+        labelKey: "kb_modifier_note_erase",
+        group: "modEdit",
+        modifierOperationType: "click",
+        conflictScenes: ["note.select"],
+    },
+    "modifier.noteVelocityRamp": {
+        labelKey: "kb_modifier_note_velocity_ramp",
+        group: "modEdit",
+        modifierOperationType: "drag",
+        conflictScenes: ["note.velocity"],
     },
     "modifier.noteFineAdjust": {
         labelKey: "kb_modifier_note_fine_adjust",

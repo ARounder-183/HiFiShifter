@@ -209,6 +209,10 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     const kbCopyDrag = useAppSelector((s) => selectKeybinding(s, "modifier.noteCopyDrag"));
     const kbNoSnap = useAppSelector((s) => selectKeybinding(s, "modifier.noteNoSnap"));
     const kbFineAdjust = useAppSelector((s) => selectKeybinding(s, "modifier.noteFineAdjust"));
+    const kbValueOnly = useAppSelector((s) => selectKeybinding(s, "modifier.noteValueOnly"));
+    const kbTransportSeek = useAppSelector((s) => selectKeybinding(s, "modifier.transportSeek"));
+    const kbErase = useAppSelector((s) => selectKeybinding(s, "modifier.noteErase"));
+    const kbVelocityRamp = useAppSelector((s) => selectKeybinding(s, "modifier.noteVelocityRamp"));
 
     /**
      * 事件是否按住「免吸附」修饰键。
@@ -225,6 +229,23 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
             readonly metaKey?: boolean;
         }) => isModifierActive(kbNoSnap, event),
         [kbNoSnap],
+    );
+
+    /**
+     * 事件是否按住「Home/End 移动播放头」修饰键。
+     *
+     * 【为什么不再写 `event.ctrlKey || event.metaKey`】卷帘滚动容器的 Home/End
+     * 默认是"滚到内容首尾"；按住修饰键才移动播放头。写死之后这条按键在键位设置里
+     * 没有任何对应项，用户改不了、也发现不了（I8）。
+     */
+    const isTransportSeekEvent = React.useCallback(
+        (event: {
+            readonly altKey: boolean;
+            readonly ctrlKey: boolean;
+            readonly shiftKey: boolean;
+            readonly metaKey?: boolean;
+        }) => isModifierActive(kbTransportSeek, event),
+        [kbTransportSeek],
     );
 
     const clip = React.useMemo<ClipInfo | null>(
@@ -904,6 +925,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         kbRangeSelect,
         kbCopyDrag,
         kbNoSnap,
+        kbErase,
         gridSec,
         snapEnabled,
     });
@@ -931,6 +953,9 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         snapEnabled,
         lengthSec,
         kbNoSnap,
+        kbValueOnly,
+        kbErase,
+        kbVelocityRamp,
         kbMultiSelect,
         kbRangeSelect,
         baseNotes,
@@ -1103,6 +1128,7 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         snapEnabled,
         snapModifierHint,
         isNoSnapEvent,
+        isTransportSeekEvent,
         midiSettings,
         patchMidiSettings,
         colors,

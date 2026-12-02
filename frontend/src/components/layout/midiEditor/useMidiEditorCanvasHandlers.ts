@@ -97,6 +97,8 @@ export interface MidiEditorCanvasHandlersArgs {
     readonly kbRangeSelect: Keybinding;
     readonly kbCopyDrag: Keybinding;
     readonly kbNoSnap: Keybinding;
+    /** 「擦除」（默认 Alt）：点击音符 / 控制器点 = 删掉它。 */
+    readonly kbErase: Keybinding;
     readonly gridSec: number;
     readonly snapEnabled: boolean;
 }
@@ -121,6 +123,7 @@ export function useMidiEditorCanvasHandlers(
         kbCopyDrag,
         kbMultiSelect,
         kbNoSnap,
+        kbErase,
         kbRangeSelect,
         liveNotes,
         longPressTimerRef,
@@ -252,8 +255,8 @@ export function useMidiEditorCanvasHandlers(
                 }, MIDI_LONG_PRESS_MENU_MS);
             }
 
-            // Alt = 擦除（旁路一切选择修饰键）。
-            if (mods.altKeyDown) {
+            // 「擦除」修饰键（`modifier.noteErase`，默认 Alt）旁路一切选择修饰键。
+            if (isModifierActive(kbErase, native)) {
                 if (!canWrite) return;
                 const erased = new Set<number>();
                 if (hit) addErasedIndex(erased, hit.index);
@@ -429,6 +432,7 @@ export function useMidiEditorCanvasHandlers(
             gridSec,
             kbCopyDrag,
             kbNoSnap,
+            kbErase,
             snapEnabled,
             kbMultiSelect,
             kbRangeSelect,
@@ -476,7 +480,7 @@ export function useMidiEditorCanvasHandlers(
                     dragging: false,
                     overVelocityBar: false,
                     canWrite,
-                    eraseModifier: event.nativeEvent.altKey,
+                    eraseModifier: isModifierActive(kbErase, event.nativeEvent),
                 }),
                 event.currentTarget,
             );
@@ -491,6 +495,7 @@ export function useMidiEditorCanvasHandlers(
             canWrite,
             canvasPoint,
             clearHoverKeepPointer,
+            kbErase,
             gestureRef,
             liveNotes,
             readViewport,

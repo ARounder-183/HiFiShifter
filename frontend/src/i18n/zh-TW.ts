@@ -2706,6 +2706,10 @@ export const zhTW = {
     kb_modifier_note_copy_drag: "拖曳時複製音符",
     kb_modifier_note_no_snap: "拖曳時停用音符吸附",
     kb_modifier_note_fine_adjust: "力度精細調整",
+    kb_modifier_note_value_only: "鎖住時間（只改數值）",
+    kb_modifier_transport_seek: "Home / End 移動播放頭",
+    kb_modifier_note_erase: "擦除音符",
+    kb_modifier_note_velocity_ramp: "畫力度斜坡",
     kb_group_midi_editor: "MIDI 音符編輯器",
     kb_group_mod_edit: "修飾鍵 · 音符編輯",
 } as const;

@@ -468,6 +468,38 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(slots).toMatch(/sourceName:\s*4/);
     });
 
+    it("★ 修饰键全部来自键位表：没有裸 shiftKey / ctrlKey / altKey 判定", () => {
+        /*
+         * 写死 Shift / Ctrl / Alt 的后果是"设置里改了，只有这一处不听话"——
+         * 可发现性最差的一类缺陷。所有修饰键必须经 `isModifierActive(binding, event)`。
+         *
+         * 【允许的两种形状】
+         * 1. 事件形状类型里的字段声明（`readonly altKey: boolean;`）—— 那不是判定；
+         * 2. 滚轮矩阵（`midiWheelMatrix`）：它按"按住了哪几个修饰键"的组合决定缩放 /
+         *    滚动，是六表面的**组合语义**，不是某条命令的绑定，因此不进键位表。
+         */
+        const ALLOWED = new Set(["midiWheelMatrix.ts"]);
+        const stripComments = (text: string) =>
+            text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+        const offenders: string[] = [];
+        for (const name of midiProductFiles()) {
+            if (ALLOWED.has(name)) continue;
+            const code = stripComments(midiSource(name));
+            const hits = code.match(/\.(?:shiftKey|ctrlKey|altKey|metaKey)\b/g) ?? [];
+            if (hits.length > 0) offenders.push(name + ": " + hits.join(", "));
+        }
+        expect(offenders, "修饰键判定必须走 isModifierActive(绑定, event)").toEqual([]);
+        // 三条新绑定都必须真的被读过（不是登记完就忘）。
+        for (const action of [
+            "modifier.noteValueOnly",
+            "modifier.transportSeek",
+            "modifier.noteErase",
+            "modifier.noteVelocityRamp",
+        ]) {
+            expect(sourceCorpus(), action + " 没有任何消费者").toContain('"' + action + '"');
+        }
+    });
+
     it("★ 焦点环：MIDI 目录里没有 outline-none / outline-hidden", () => {
         /*
          * 焦点环是键盘可达性的唯一视觉凭据。在类名里写 `outline-none` 会编译成

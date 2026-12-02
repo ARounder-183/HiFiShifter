@@ -172,6 +172,10 @@ export type ActionId =
     | "modifier.noteCopyDrag" // MIDI 音符：按住拖动 = 复制拖动
     | "modifier.noteNoSnap" // MIDI 音符：按住拖动 = 不吸附网格
     | "modifier.noteFineAdjust" // MIDI 力度 lane：按住拖动 = 精细调整
+    | "modifier.noteValueOnly" // MIDI 控制器点：按住拖动 = 只改值，锁住时间
+    | "modifier.transportSeek" // 滚动容器里按住 + Home/End = 移动播放头（否则滚到首尾）
+    | "modifier.noteErase" // MIDI 音符 / 控制器点：按住点击 = 擦除
+    | "modifier.noteVelocityRamp" // MIDI 力度 lane：按住拖动 = 画斜坡
     // 快速搜索
     | "quickSearch.open" // 打开快速搜索弹窗
     | "quickSearch.navigate.up" // 快速搜索：向上切换候选项

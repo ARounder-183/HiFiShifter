@@ -393,7 +393,13 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
         (event: React.KeyboardEvent<HTMLDivElement>) => {
             const view = readViewport();
             const maxLeft = Math.max(0, view.contentWidthPx - view.viewportWidthPx);
-            const transportModifier = event.ctrlKey || event.metaKey;
+            /*
+             * 按住「移动播放头」修饰键（`modifier.transportSeek`，默认 Ctrl / ⌘）。
+             *
+             * 【为什么不再写 `event.ctrlKey || event.metaKey`】那条判定在键位设置里
+             * 没有任何对应项 —— 用户既改不了，也发现不了（I8）。
+             */
+            const transportModifier = model.isTransportSeekEvent(event.nativeEvent);
             switch (event.key) {
                 case "PageUp":
                     viewportApi.scrollBy(0, -view.viewportHeightPx * 0.9);
@@ -415,7 +421,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
             event.preventDefault();
             event.stopPropagation();
         },
-        [readViewport, seekClipEdge, viewportApi],
+        [model, readViewport, seekClipEdge, viewportApi],
     );
 
     /*

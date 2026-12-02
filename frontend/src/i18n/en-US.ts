@@ -2800,6 +2800,10 @@ export const enUS = {
     kb_modifier_note_copy_drag: "Copy notes while dragging",
     kb_modifier_note_no_snap: "Disable note snapping while dragging",
     kb_modifier_note_fine_adjust: "Fine velocity adjust",
+    kb_modifier_note_value_only: "Lock time (change value only)",
+    kb_modifier_transport_seek: "Move the playhead with Home / End",
+    kb_modifier_note_erase: "Erase notes",
+    kb_modifier_note_velocity_ramp: "Draw a velocity ramp",
     kb_group_midi_editor: "MIDI Note Editor",
     kb_group_mod_edit: "Modifiers · Note Editing",
 } as const;

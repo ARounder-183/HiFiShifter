@@ -75,6 +75,12 @@ export interface MidiEditorLaneGesturesArgs {
     readonly snapEnabled: boolean;
     readonly lengthSec: number;
     readonly kbNoSnap: Keybinding;
+    /** 「只改值」（默认 Ctrl / ⌘）：拖动控制器点时锁住时间。 */
+    readonly kbValueOnly: Keybinding;
+    /** 「擦除」（默认 Alt）：点击控制器点 = 删掉它。 */
+    readonly kbErase: Keybinding;
+    /** 「力度斜坡」（默认 Alt）：拖动力度柱 = 画斜坡。 */
+    readonly kbVelocityRamp: Keybinding;
     readonly kbMultiSelect: Keybinding;
     readonly kbRangeSelect: Keybinding;
     readonly baseNotes: () => readonly MidiNote[];
@@ -139,6 +145,9 @@ export function useMidiEditorLaneGestures(
         kbMultiSelect,
         kbNoSnap,
         kbRangeSelect,
+        kbValueOnly,
+        kbErase,
+        kbVelocityRamp,
         laneMenuRef,
         laneReadonly,
         lengthSec,
@@ -238,7 +247,7 @@ export function useMidiEditorLaneGestures(
              */
             beginGesture(
                 {
-                    kind: event.altKey ? "velocity-ramp" : "velocity",
+                    kind: isModifierActive(kbVelocityRamp, event) ? "velocity-ramp" : "velocity",
                     pointerId: event.nativeEvent.pointerId,
                     startX: x,
                     startY: event.clientY - rect.top,
@@ -276,6 +285,7 @@ export function useMidiEditorLaneGestures(
             gridSec,
             kbMultiSelect,
             kbRangeSelect,
+            kbVelocityRamp,
             laneReadonly,
             readViewport,
             selectAgainst,
@@ -479,8 +489,17 @@ export function useMidiEditorLaneGestures(
             }
             if (gesture.mode === "move") {
                 const baseEvent = gesture.base[gesture.pointIndex];
-                // Shift = 只改值（时间锁在原处）：微调 CC 时手会横向抖。
-                const timeSec = event.shiftKey && baseEvent ? baseEvent.timeSec : point.timeSec;
+                /*
+                 * 「只改值」= 时间锁在原处（微调 CC 时手会横向抖）。
+                 *
+                 * 【为什么不再读 event.shiftKey】Shift 同时是"免吸附"的默认键 ——
+                 * 写死之后，用户把免吸附改绑到 Alt，Shift 就只剩"锁时间"这一半语义；
+                 * 把"只改值"改绑到别处更是完全无效。两个维度各读各的绑定。
+                 */
+                const timeSec =
+                    isModifierActive(kbValueOnly, event) && baseEvent
+                        ? baseEvent.timeSec
+                        : point.timeSec;
                 expressionDraftRef.current = movePoint({
                     events: gesture.base,
                     index: gesture.pointIndex,
@@ -525,6 +544,7 @@ export function useMidiEditorLaneGestures(
             expressionSource,
             hitExpressionAt,
             kbNoSnap,
+            kbValueOnly,
             lengthSec,
             readout,
             readoutPosition,
@@ -552,7 +572,7 @@ export function useMidiEditorLaneGestures(
                 y: point.y,
                 height: point.rect.height,
             });
-            const mode: ExpressionGestureState["mode"] = event.altKey
+            const mode: ExpressionGestureState["mode"] = isModifierActive(kbErase, event)
                 ? "erase"
                 : hit
                   ? "move"
@@ -614,6 +634,7 @@ export function useMidiEditorLaneGestures(
             handleExpressionGestureMove,
             hitExpressionAt,
             kbNoSnap,
+            kbErase,
             laneReadonly,
             readout,
             requestFrame,

@@ -2809,6 +2809,10 @@ export const jaJP = {
     kb_modifier_note_copy_drag: "ドラッグ中にノートをコピー",
     kb_modifier_note_no_snap: "ドラッグ中はノートをスナップしない",
     kb_modifier_note_fine_adjust: "ベロシティの微調整",
+    kb_modifier_note_value_only: "時間を固定（値のみ変更）",
+    kb_modifier_transport_seek: "Home / End で再生ヘッドを移動",
+    kb_modifier_note_erase: "ノートを消去",
+    kb_modifier_note_velocity_ramp: "ベロシティのランプを描く",
     kb_group_midi_editor: "MIDI ノートエディタ",
     kb_group_mod_edit: "修飾キー · ノート編集",
 } as const;

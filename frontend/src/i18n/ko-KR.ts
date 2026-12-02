@@ -2774,6 +2774,10 @@ export const koKR = {
     kb_modifier_note_copy_drag: "드래그 중 노트 복사",
     kb_modifier_note_no_snap: "드래그 중 노트 스냅 해제",
     kb_modifier_note_fine_adjust: "벨로시티 미세 조정",
+    kb_modifier_note_value_only: "시간 고정(값만 변경)",
+    kb_modifier_transport_seek: "Home / End 로 재생 헤드 이동",
+    kb_modifier_note_erase: "노트 지우기",
+    kb_modifier_note_velocity_ramp: "벨로시티 램프 그리기",
     kb_group_midi_editor: "MIDI 노트 편집기",
     kb_group_mod_edit: "수정 키 · 노트 편집",
 } as const;

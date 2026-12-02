@@ -2702,6 +2702,10 @@ export const zhCN = {
     kb_modifier_note_copy_drag: "拖动时复制音符",
     kb_modifier_note_no_snap: "拖动时禁用音符吸附",
     kb_modifier_note_fine_adjust: "力度精细调整",
+    kb_modifier_note_value_only: "锁住时间（只改数值）",
+    kb_modifier_transport_seek: "Home / End 移动播放头",
+    kb_modifier_note_erase: "擦除音符",
+    kb_modifier_note_velocity_ramp: "画力度斜坡",
     kb_group_midi_editor: "MIDI 音符编辑器",
     kb_group_mod_edit: "修饰键 · 音符编辑",
 } as const;
