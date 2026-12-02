@@ -100,7 +100,6 @@ export function nearestScalePitch(
     return { pitch: best, distance: Number.isFinite(bestDistance) ? bestDistance : 0 };
 }
 
-
 /**
  * 量化到音阶。
  *

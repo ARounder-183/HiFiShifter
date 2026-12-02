@@ -1047,36 +1047,30 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         },
         [dialogs, dispatch, refreshTake, showError, showNotice, t, tVars],
     );
-    const pitchExtract = React.useMemo(() => {
-        const notes = baseNotes();
-        const indices = selectedIndices();
-        return {
-            context: {
-                notes,
-                indices,
-                sourceName: clip?.name ?? "",
-                // 移动模式只在"有源片段 + 源可写"时成立；草稿态没有源。
-                canRemoveFromSource: itemTarget.kind === "item" && canWrite,
-            },
-            clipId: itemTarget.kind === "item" ? itemTarget.clipId : null,
-            takeId: snapshot?.takeId ?? (takeId || null),
-            contentHash: snapshot?.contentHash ?? "",
-            canExtract:
-                itemTarget.kind === "item" && canWrite && (snapshot?.data.notes.length ?? 0) > 0,
-            busy: extractBusy,
-            submit: submitPitchExtract,
-        };
-    }, [
-        baseNotes,
-        canWrite,
-        clip,
-        extractBusy,
-        itemTarget,
-        selectedIndices,
-        snapshot,
-        submitPitchExtract,
-        takeId,
-    ]);
+    /*
+     * 【为什么不用 useMemo】`baseNotes()` / `selectedIndices()` 读的是 ref，函数
+     * 身份恒定 —— 把它们写进依赖数组，这个对象就会**永远**停在第一次渲染时的选区上，
+     * 而对话框恰恰要"打开这一刻"的选区。每帧重建一个几百字节的对象比一个陈旧的
+     * 选区便宜得多（后者会删错音符）。
+     */
+    const pitchExtractNotes = baseNotes();
+    const pitchExtractIndices = selectedIndices();
+    const pitchExtract = {
+        context: {
+            notes: pitchExtractNotes,
+            indices: pitchExtractIndices,
+            sourceName: clip?.name ?? "",
+            // 移动模式只在"有源片段 + 源可写"时成立；草稿态没有源。
+            canRemoveFromSource: itemTarget.kind === "item" && canWrite,
+        },
+        clipId: itemTarget.kind === "item" ? itemTarget.clipId : null,
+        takeId: snapshot?.takeId ?? (takeId || null),
+        contentHash: snapshot?.contentHash ?? "",
+        canExtract:
+            itemTarget.kind === "item" && canWrite && (snapshot?.data.notes.length ?? 0) > 0,
+        busy: extractBusy,
+        submit: submitPitchExtract,
+    };
 
     // ── 编辑命令 ────────────────────────────────────────────────────
     /*

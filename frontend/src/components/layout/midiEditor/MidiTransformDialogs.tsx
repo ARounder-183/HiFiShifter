@@ -22,9 +22,11 @@ import { AppNumberField, AppSelect } from "../../../ui";
 import type { MidiNote } from "../../../features/midiEditor/types";
 import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 import {
+    pitchQuantizeChanged,
     quantizePitchToScale,
     type MidiScaleSegment,
 } from "../../../features/midiEditor/scaleTools";
+
 import type {
     legatoNotesLocal,
     quantizeNotesLocal,
