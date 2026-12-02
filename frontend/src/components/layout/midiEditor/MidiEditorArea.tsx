@@ -37,6 +37,7 @@ import { useI18n } from "../../../i18n/I18nProvider";
 import { MidiEditorKeys } from "./MidiEditorKeys";
 import { MidiEditorNotesCanvas, type MidiNotesCanvasData } from "./MidiEditorNotesCanvas";
 import { MidiEditorLane, MidiLaneLabel } from "./MidiEditorLane";
+import { MidiNoteInspectorRail } from "./MidiNoteInspectorRail";
 import { MidiItemBoundary } from "./MidiItemBoundary";
 import { MidiItemEndHandle } from "./MidiItemEndHandle";
 import { MidiLaneGrip } from "./MidiLaneGrip";
@@ -565,7 +566,13 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                          * 内核是唯一写入者（见 `midiViewportKernel`），浏览器的这次改写必须
                          * 从源头关掉，而不是在 scroll 事件里抢回来（那会与真实滚动打架）。
                          */
-                        className="absolute inset-0 hide-scrollbar no-scroll-anchor overflow-scroll bg-qt-graph-bg outline-hidden focus:outline-hidden"
+                        /*
+                         * 【不写 outline-none】卷帘是 Tab 可达的表面（方向键滚屏、
+                         * PageUp/Down、Home/End）。焦点环由 `[data-hs-midi-scroller]:focus-visible`
+                         * 那条显式规则画（见 index.css），与琴键列同一条 ——
+                         * 在类名里写 `outline-hidden` 会把那条规则整体改写掉。
+                         */
+                        className="absolute inset-0 hide-scrollbar no-scroll-anchor overflow-scroll bg-qt-graph-bg"
                         data-hs-midi-scroller
                         /*
                          * 调试出口（`data-midi-px-per-sec` / `data-midi-row-height`）由
@@ -670,6 +677,12 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                             aria-hidden
                         />
                     </div>
+
+                    {/*
+                     * 音符检查器：**卷帘盒子内**的右轨（`absolute inset-y-0 right-0`）。
+                     * 它绑定的是这个盒子而不是视口 —— 面板只有 220px 高时也永不溢出。
+                     */}
+                    <MidiNoteInspectorRail model={model} />
 
                     {/*
                      * 载入中：画布中央的一行小字。

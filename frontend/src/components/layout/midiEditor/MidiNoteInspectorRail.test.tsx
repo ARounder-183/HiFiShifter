@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 /**
- * 音符检查器（非模态浮层）的契约。
+ * 音符检查器（**卷帘内右轨**）的契约。
  *
  * 【这个文件钉住什么】
- * 1. 它是 region 浮层，不是 modal dialog —— 不遮挡卷帘、不抢焦点；
+ * 1. 它是 region 右轨，不是 modal dialog —— 不遮挡卷帘、不抢焦点；
  * 2. 每个字段 blur / Enter 提交一次（一次 update_notes），不是"改完整张表单再确定"；
- * 3. 多选只开放力度 / 通道 / 静音；
- * 4. Esc 只关闭，不写后端；
+ * 3. 多选时逐音符字段禁用并标 `—`（可批量字段照常可用）；
+ * 4. Esc 经**层栈**关闭（不再是组件自己注册 window 监听）；
  * 5. 没有选中音符时给一句说明，而不是一排灰输入框。
  */
 import { combineReducers, configureStore } from "@reduxjs/toolkit";
@@ -21,8 +21,9 @@ import sessionReducer from "../../../features/session/sessionSlice";
 import type { MidiNote } from "../../../features/midiEditor/types";
 import { I18nProvider } from "../../../i18n/I18nProvider";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
-import { MidiNoteInspectorDialog } from "./MidiNoteInspectorDialog";
+import { MidiNoteInspectorRail } from "./MidiNoteInspectorRail";
 import { handlesOfIndices } from "./midiNoteIdentity";
+import { clearMidiLayers, popTopMidiLayer } from "./midiLayerStack";
 import type { MidiEditorModel } from "./useMidiEditorModel";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -78,11 +79,13 @@ beforeEach(() => {
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
+    clearMidiLayers();
 });
 
 afterEach(async () => {
     await act(async () => root.unmount());
     document.body.innerHTML = "";
+    clearMidiLayers();
 });
 
 function makeStore() {
@@ -102,7 +105,7 @@ async function mountPanel(model: MidiEditorModel) {
             <Provider store={store}>
                 <AppThemeProvider>
                     <I18nProvider>
-                        <MidiNoteInspectorDialog model={model} />
+                        <MidiNoteInspectorRail model={model} />
                     </I18nProvider>
                 </AppThemeProvider>
             </Provider>,
@@ -123,12 +126,21 @@ function typeInto(input: HTMLInputElement, value: string) {
     input.blur();
 }
 
-test("渲染为非模态 region 浮层，五个字段与静音开关都在", async () => {
+test("渲染为非模态 region 右轨，五个字段与静音开关都在", async () => {
     await mountPanel(makeModel());
     const element = panel();
     expect(element).not.toBeNull();
     expect(element!.getAttribute("role")).toBe("region");
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+    // 右轨绑定卷帘盒子：inset-y-0 + 右缘，不是 top-14 的浮层。
+    expect(element!.className).toContain("inset-y-0");
+    expect(element!.className).toContain("right-0");
+    // 字段区参与 flex 布局（min-h-0 flex-1），因此只有一条滚动条。
+    const body = element!.querySelector<HTMLElement>(".overflow-y-auto");
+    expect(body).not.toBeNull();
+    expect(body!.className).toContain("min-h-0");
+    expect(body!.className).toContain("flex-1");
+    expect(element!.className).not.toContain("max-h-");
     const text = element!.textContent ?? "";
     for (const key of [
         "midi_inspector_note",
@@ -162,7 +174,7 @@ test("字段 blur 提交一次，且只含一条 update_notes", async () => {
     expect([...keep]).toHaveLength(1);
 });
 
-test("多选：只开放力度 / 通道 / 静音，一次提交批量生效", async () => {
+test("多选：逐音符字段禁用并标 —，可批量字段照常提交", async () => {
     const second: MidiNote = { ...NOTE, startSec: 3, endSec: 3.5, note: 67, channel: 2 };
     const model = makeModel({
         notes: [NOTE, second],
@@ -170,17 +182,25 @@ test("多选：只开放力度 / 通道 / 静音，一次提交批量生效", as
         selectedCount: 2,
     });
     await mountPanel(model);
-    const text = panel()!.textContent ?? "";
-    expect(text).not.toContain("midi_inspector_note");
-    expect(text).not.toContain("midi_inspector_start");
-    expect(text).not.toContain("midi_inspector_end");
-    expect(text).toContain("midi_inspector_velocity");
-    expect(text).toContain("midi_inspector_channel");
-    expect(text).toContain("midi_inspector_muted");
+    const element = panel()!;
+    const text = element.textContent ?? "";
+    // 逐音符字段仍然在（用户要看到"这些值不一致"），但输入被禁用。
+    for (const key of ["midi_inspector_note", "midi_inspector_start", "midi_inspector_end"]) {
+        expect(text, key + " 没有渲染").toContain(key);
+    }
+    const disabled = Array.from(element.querySelectorAll<HTMLInputElement>("input")).filter(
+        (input) => input.disabled,
+    );
+    expect(disabled.length).toBeGreaterThanOrEqual(3);
+    // 混合值标记：音高不同 ⇒ 至少一枚 — 出现。
+    expect(element.querySelectorAll("[data-hs-midi-inspector-mixed]").length).toBeGreaterThan(0);
 
-    const input = panel()!.querySelector<HTMLInputElement>("input")!;
+    // 力度在两枚上相同（96）⇒ 不标 —，且提交对两枚同时生效。
+    const inputs = Array.from(element.querySelectorAll<HTMLInputElement>("input")).filter(
+        (input) => !input.disabled,
+    );
     await act(async () => {
-        typeInto(input, "80");
+        typeInto(inputs[0]!, "80");
     });
     const commitOps = model.commitOps as unknown as ReturnType<typeof vi.fn>;
     expect(commitOps).toHaveBeenCalledTimes(1);
@@ -221,18 +241,20 @@ test("宿主读不回释放力度时给出说明（不是静默吃掉）", async
     expect(panel()!.textContent ?? "").toContain("midi_inspector_release_velocity_hint");
 });
 
-test("Esc 只关闭，绝不写后端", async () => {
+test("Esc 经层栈关闭，且绝不写后端", async () => {
     const model = makeModel();
     await mountPanel(model);
-    const element = panel();
-    expect(element).not.toBeNull();
+    expect(panel()).not.toBeNull();
+    // 打开时登记了一层（Esc 的唯一出口，见 midiLayerStack）。
     await act(async () => {
-        element!.dispatchEvent(
-            new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
-        );
+        expect(popTopMidiLayer()).toBe(true);
     });
+    // 弹空之后再弹一次必须安全地返回 false（调用方据此决定要不要清空选区）。
+    expect(popTopMidiLayer()).toBe(false);
     expect(model.commitOps as unknown as ReturnType<typeof vi.fn>).not.toHaveBeenCalled();
-    expect(model.setInspectorOpen as unknown as ReturnType<typeof vi.fn>).toHaveBeenCalled();
+    expect(model.setInspectorOpen as unknown as ReturnType<typeof vi.fn>).toHaveBeenCalledWith(
+        false,
+    );
 });
 
 test("没有选中音符时给一句说明，而不是一排灰输入框", async () => {

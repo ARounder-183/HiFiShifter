@@ -2515,8 +2515,6 @@ export const zhCN = {
     midi_expression_channel_all: "全部通道",
     midi_loading: "正在载入 MIDI...",
     midi_inspector_empty: "选择音符后可编辑。",
-    midi_inspector_expand: "展开检查器",
-    midi_inspector_collapse: "折叠检查器",
     midi_inspector_note: "音高",
     midi_inspector_start: "起点",
     midi_inspector_end: "终点",

@@ -468,6 +468,67 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(slots).toMatch(/sourceName:\s*4/);
     });
 
+    it("★ 焦点环：MIDI 目录里没有 outline-none / outline-hidden", () => {
+        /*
+         * 焦点环是键盘可达性的唯一视觉凭据。在类名里写 `outline-none` 会编译成
+         * `outline: 2px solid transparent` 的**简写**且带 `:focus`，优先级高于
+         * index.css 里那些显式环规则 —— 琴键列踩过这个坑（环被整体改写成透明），
+         * 卷帘容器也踩过。棘轮 0：新代码不许再写。
+         */
+        const stripComments = (text: string) =>
+            text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+        for (const name of midiProductFiles()) {
+            const source = stripComments(midiSource(name));
+            expect(source, name + " 里不得出现 outline-none / outline-hidden").not.toMatch(
+                /outline-(?:none|hidden)/,
+            );
+        }
+        // 两个键盘表面都必须有一条显式环规则（同一个文件、同一套令牌）。
+        const css = source("index.css");
+        expect(css).toContain("[data-hs-midi-keys]:focus-visible");
+        expect(css).toContain("[data-hs-midi-scroller]:focus-visible");
+    });
+
+    it("★ 检查器是卷帘内的右轨，不是无界浮层", () => {
+        /*
+         * 旧实现是 `absolute top-14 right-3` + `max-h-[60vh]`：60vh 是**视口**高度的
+         * 比例，面板 220px 高时浮层会溢出到面板之外。而且它恰好绕过了"禁止有界滚动盒"
+         * 那条门禁（正则只匹配 px）。现在它绑定卷帘盒子（inset-y-0）并参与 flex 布局。
+         */
+        const rail = midiSource("MidiNoteInspectorRail.tsx");
+        // 头注里**解释**了旧写法，因此断言必须看剥掉注释的代码。
+        const railCode = rail.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+        expect(railCode).toContain("inset-y-0");
+        expect(railCode).toContain("min-h-0");
+        expect(railCode).toContain("flex-1");
+        expect(railCode).not.toContain("max-h-[");
+        expect(railCode).not.toContain("top-14");
+        // 它必须挂在**卷帘盒子**里（MidiEditorArea），不是面板根节点。
+        expect(midiSource("MidiEditorArea.tsx")).toContain("<MidiNoteInspectorRail");
+        expect(midiSource("MidiEditorPanel.tsx")).not.toContain("<MidiNoteInspectorRail");
+        // 旧的浮层组件必须彻底消失。
+        expect(() => midiSource("MidiNoteInspectorDialog.tsx")).toThrow();
+    });
+
+    it("★ Esc 只有一个出口：window 级 keydown 只允许面板模型注册", () => {
+        /*
+         * 同一 target 上的两个捕获监听按注册顺序执行，`stopPropagation` 拦不住
+         * 同 target 的另一个 —— 一次 Esc 会同时关检查器并清空选区。
+         */
+        const stripComments = (text: string) =>
+            text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+        const offenders: string[] = [];
+        for (const name of midiProductFiles()) {
+            const source = stripComments(midiSource(name));
+            const hits = source.match(/window\.addEventListener\(["']keydown["']/g) ?? [];
+            if (hits.length > 0 && name !== "useMidiEditorModel.ts") offenders.push(name);
+        }
+        expect(offenders).toEqual([]);
+        // 层栈是唯一出口。
+        expect(midiSource("useMidiEditorModel.ts")).toContain("popTopMidiLayer");
+        expect(midiSource("midiLayerStack.ts")).toContain("export function popTopMidiLayer");
+    });
+
     it("★ 同一时刻至多一个对话框：一个联合 + 一个挂载点", () => {
         /*
          * 旧实现是 11 个布尔 + 11 个常挂的 `AppDialog`：头注写着"一次只开一个"，

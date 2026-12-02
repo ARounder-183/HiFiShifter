@@ -2610,8 +2610,6 @@ export const enUS = {
     midi_expression_channel_all: "All channels",
     midi_loading: "Loading MIDI...",
     midi_inspector_empty: "Select notes to edit them.",
-    midi_inspector_expand: "Expand inspector",
-    midi_inspector_collapse: "Collapse inspector",
     midi_inspector_note: "Note",
     midi_inspector_start: "Start",
     midi_inspector_end: "End",

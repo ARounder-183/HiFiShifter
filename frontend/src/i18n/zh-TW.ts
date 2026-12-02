@@ -2519,8 +2519,6 @@ export const zhTW = {
     midi_expression_channel_all: "全部通道",
     midi_loading: "正在載入 MIDI...",
     midi_inspector_empty: "選擇音符後可編輯。",
-    midi_inspector_expand: "展開檢查器",
-    midi_inspector_collapse: "收合檢查器",
     midi_inspector_note: "音高",
     midi_inspector_start: "起點",
     midi_inspector_end: "終點",

@@ -2582,8 +2582,6 @@ export const koKR = {
     midi_expression_channel_all: "모든 채널",
     midi_loading: "MIDI 불러오는 중...",
     midi_inspector_empty: "노트를 선택하면 편집할 수 있습니다.",
-    midi_inspector_expand: "검사기 펼치기",
-    midi_inspector_collapse: "검사기 접기",
     midi_inspector_note: "노트",
     midi_inspector_start: "시작",
     midi_inspector_end: "끝",

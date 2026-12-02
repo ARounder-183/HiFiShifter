@@ -2617,8 +2617,6 @@ export const jaJP = {
     midi_expression_channel_all: "すべてのチャンネル",
     midi_loading: "MIDI を読み込み中...",
     midi_inspector_empty: "ノートを選択すると編集できます。",
-    midi_inspector_expand: "インスペクターを展開",
-    midi_inspector_collapse: "インスペクターを折りたたむ",
     midi_inspector_note: "ノート",
     midi_inspector_start: "開始",
     midi_inspector_end: "終了",

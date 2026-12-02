@@ -38,7 +38,6 @@ import { MidiEditorArea } from "./MidiEditorArea";
 import { MidiReadout } from "./MidiReadout";
 import { MidiEditorMenu } from "./MidiEditorMenu";
 import { MidiDialogHost } from "./MidiDialogHost";
-import { MidiNoteInspectorDialog } from "./MidiNoteInspectorDialog";
 import { setActiveMidiEditorRoot, useMidiEditorModel } from "./useMidiEditorModel";
 
 interface Props {
@@ -155,7 +154,7 @@ export function MidiEditorPanel(_props: Props) {
             ref={rootRef}
             data-hs-surface="midiEditor"
             data-panel-hairline="midiEditor"
-            className="relative flex h-full min-h-0 flex-col border-t border-qt-border bg-qt-graph-bg text-qt-text outline-none"
+            className="relative flex h-full min-h-0 flex-col border-t border-qt-border bg-qt-graph-bg text-qt-text"
             onPointerDownCapture={() => setActiveMidiEditorRoot(rootRef.current)}
             onFocusCapture={() => setActiveMidiEditorRoot(rootRef.current)}
         >
@@ -190,7 +189,6 @@ export function MidiEditorPanel(_props: Props) {
                 ariaLabel={t("midi_lane_menu")}
             />
 
-            <MidiNoteInspectorDialog model={model} />
             {/*
              * 对话框的**唯一**挂载点：同一时刻至多一个（见 MidiDialogHost 头注）。
              * 11 个 AppDialog 全部常挂、各由一个布尔控制，正是"两层叠在一起"的根因。

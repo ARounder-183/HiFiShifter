@@ -528,7 +528,8 @@ describe("抽象层不能空转（采用率）", () => {
             if (hits.length > 0) offenders.push(`${file}: ${hits.length} 处`);
         }
         expect(offenders, "请改用 `tf`（键名有类型，拼错会在编译期报错）").toEqual([]);
-    });
+        // 扫描类用例：并发跑时给足预算（理由见"有界滚动盒"那条）。
+    }, 30_000);
 
     test("颜色只从语义令牌取（域内固定色相有豁免清单）", () => {
         /*
@@ -567,7 +568,8 @@ describe("抽象层不能空转（采用率）", () => {
             "请改用 `qt-*` 语义色（danger/warning/success/info/text/text-muted/border…）。" +
                 "确实需要固定色相时，把文件加进本测试的 ALLOWED 并写明理由",
         ).toEqual([]);
-    });
+        // 扫描类用例：并发跑时给足预算（理由见"有界滚动盒"那条）。
+    }, 30_000);
 
     test("不得使用 Radix 内部调色板变量（改用 --qt-* 语义令牌）", () => {
         /*
@@ -682,8 +684,13 @@ describe("抽象层不能空转（采用率）", () => {
         const ALLOWED = new Set([
             join("src", "components", "layout", "AppearanceSettingsPanel.tsx"),
         ]);
+        /*
+         * 【正则为什么不再限定 `px`】上一版只匹配 `max-h-[<数字>px]`，于是
+         * `max-h-[60vh]` 正好掉进门禁的缝里 —— MIDI 音符检查器就是这样在矮面板里
+         * 溢出到面板之外，而门禁全绿。任何单位都算"有界"。
+         */
         const BOUNDED_SCROLL =
-            /["'`](?=[^"'`]*max-h-\[\d+px\])(?=[^"'`]*overflow-(?:x|y)?-auto)[^"'`]*["'`]/g;
+            /["'`](?=[^"'`]*max-h-\[[^\]]+\])(?=[^"'`]*overflow-(?:x|y)?-auto)[^"'`]*["'`]/g;
 
         const offenders: string[] = [];
         for (const file of sourceFiles(/\.tsx?$/)) {
@@ -698,7 +705,12 @@ describe("抽象层不能空转（采用率）", () => {
             "有界滚动盒会和外层滚动条叠成两层。请改为 `min-h-0 flex-1` 参与外层 flex 布局，" +
                 "让外层不溢出（确需保留两层时加进本测试的 ALLOWED 并写明理由）",
         ).toEqual([]);
-    });
+        /*
+         * 【为什么给显式超时】这条要扫全部源码。整套 670+ 个测试文件并发时，单条
+         * 用例的耗时会被拉长到默认 5s 之外（实测单独跑 0.5s、并发跑偶发 >5s），
+         * 表现是"每次红在不同的扫描类用例上"。判据本身与耗时无关，给足预算即可。
+         */
+    }, 30_000);
 
     test("裁切盒不许留绘制余量（`overflow-clip-margin` 必须为 0）", () => {
         /*

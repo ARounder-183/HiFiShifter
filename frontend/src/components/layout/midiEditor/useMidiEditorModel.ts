@@ -104,6 +104,7 @@ import { useMidiEditorLaneGestures } from "./useMidiEditorLaneGestures";
 import { useMidiEditorDerived } from "./useMidiEditorDerived";
 import { useMidiGhostNotes } from "./useMidiGhostNotes";
 import { useMidiDialogs } from "./useMidiDialogs";
+import { clearMidiLayers, popTopMidiLayer } from "./midiLayerStack";
 import { useMidiLaneChrome } from "./useMidiLaneChrome";
 import { useMidiTakeRefresh } from "./useMidiTakeRefresh";
 
@@ -980,10 +981,16 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     }, [rootRef, runCommand]);
 
     /*
-     * Escape：**手势优先**。
+     * Escape：**手势优先，其次层栈，最后选区**。
      *
      * 拖到一半按 Esc 应当取消这一次拖动（回到 confirmed），而不是清空选区 ——
-     * 后者会让用户以为“拖坏了”。没有手势时才清空选择。
+     * 后者会让用户以为"拖坏了"。检查器右轨是非模态的，用户完全可能一边开着它一边
+     * 拖动，所以手势排在层栈之前。没有手势、层栈也空了，才清空选择。
+     *
+     * 【为什么只剩这一个 Esc 监听】检查器曾经自己注册一个 window 捕获监听，与这里
+     * 并列 —— 同一 target 上的两个监听按注册顺序执行，`stopPropagation` 拦不住
+     * 同 target 的另一个，于是"关检查器"与"清空选区"同时发生。现在所有层都进
+     * `midiLayerStack`，只有一个出口。
      */
     React.useEffect(() => {
         const onKeyDown = (event: KeyboardEvent) => {
@@ -995,13 +1002,25 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
                 gestureEndRef.current?.("cancel");
                 return;
             }
+            if (popTopMidiLayer()) {
+                event.preventDefault();
+                event.stopPropagation();
+                return;
+            }
             if (selectionRef.current.size > 0) {
                 event.preventDefault();
                 applySelection(new Set(), false);
             }
         };
         window.addEventListener("keydown", onKeyDown, true);
-        return () => window.removeEventListener("keydown", onKeyDown, true);
+        return () => {
+            window.removeEventListener("keydown", onKeyDown, true);
+            /*
+             * 【卸载必须清空】层栈是模块级的：一个已销毁的面板实例若把层留在栈上，
+             * 另一个面板按 Esc 会去关一个不存在的右轨（用户看到"Esc 没反应"）。
+             */
+            clearMidiLayers();
+        };
     }, [applySelection, gestureEndRef, gestureRef, rootRef, selectionRef]);
 
     /*

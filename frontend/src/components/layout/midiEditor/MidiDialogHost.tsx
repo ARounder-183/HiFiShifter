@@ -30,7 +30,10 @@ import {
     type MidiTransformContext,
 } from "./MidiTransformDialogs";
 import { NewMidiClipDialog } from "./NewMidiClipDialog";
+import React from "react";
+
 import type { MidiDialogsApi } from "./midiDialogs";
+import { pushMidiLayer } from "./midiLayerStack";
 import type { MidiTimeStretchAnchor } from "./midiTimeStretch";
 import type { MidiText } from "./midiTransformScope";
 
@@ -57,6 +60,16 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
     const { dialogs, t, tVars } = props;
     const dialog = dialogs.current;
     const close = dialogs.close;
+    const kind = dialog.kind;
+
+    /*
+     * 对话框也是一层：Esc 先关它，而不是顺手清空选区（见 `midiLayerStack`）。
+     * 这里只登记"打开着的这一层"—— kind 变化时旧层自动弹出。
+     */
+    React.useEffect(() => {
+        if (kind === "none") return;
+        return pushMidiLayer({ id: "midi-dialog", close });
+    }, [close, kind]);
 
     switch (dialog.kind) {
         case "none":
