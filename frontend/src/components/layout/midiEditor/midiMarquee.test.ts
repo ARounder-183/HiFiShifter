@@ -31,6 +31,7 @@ function view(scrollLeftPx: number, rowHeightPx = MIDI_DEFAULT_ROW_HEIGHT_PX): M
         scrollLeftPx,
         scrollTopPx: 0,
         contentWidthPx: 1000,
+        paddedContentWidthPx: 1400,
         rowHeightPx,
         viewportWidthPx: 400,
         viewportHeightPx: 300,

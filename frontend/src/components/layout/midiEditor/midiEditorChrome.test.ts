@@ -1319,4 +1319,37 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             "setClipStateRemote(",
         );
     });
+
+    /*
+     * ★ 2026-12-07 的第三组：**水平范围只有一份**（与时间轴 / 参数编辑器同一个函数）。
+     *
+     * 旧实现自造了一套：`contentWidth = 片段长 × 缩放 + 32`、
+     * `maxScrollLeft = contentWidth − viewport`。并排放在同一个窗口里时，MIDI 与时间轴
+     * 的右端行为、滚到底的位置、滚动条几何没有一处相同。
+     *
+     * 现在上限 = 内容宽（`resolveTimelineScrollRange` 的语义），右侧多出一整屏。
+     */
+    it("G-ONE-RANGE：水平范围只有一份", () => {
+        for (const name of midiProductFiles()) {
+            const code = stripSourceComments(midiSource(name));
+            expect(code, name + " 又自己算了一遍滚动上限（应当走 midiScrollRange）").not.toMatch(
+                /contentWidthPx\s*-\s*\w*[Ww]idthPx/,
+            );
+        }
+        const viewport = stripSourceComments(midiSource("midiViewport.ts"));
+        expect(viewport).toContain("resolveTimelineScrollRange");
+        expect(viewport).toContain("export function midiScrollRange");
+        expect(viewport).toContain("export function midiContentWidthPx");
+        // 三个消费者都走它。
+        for (const name of ["midiViewportKernel.ts", "useMidiViewportState.ts"]) {
+            expect(midiSource(name), name + " 没有走共享范围").toContain("midiScrollRange");
+        }
+        // 滚动条几何三处（写入 / 拖拽 / 点轨道）共用一份，且走共享内容尺寸口径。
+        const scrollbar = midiSource("midiScrollbar.ts");
+        expect(scrollbar).toContain("scrollbarContentSizePx");
+        expect(midiSource("MidiEditorArea.tsx")).toContain("midiScrollbarGeometry");
+        expect(
+            (midiSource("MidiEditorArea.tsx").match(/midiScrollbarGeometry\(/g) ?? []).length,
+        ).toBeGreaterThanOrEqual(3);
+    });
 });

@@ -13,7 +13,8 @@ import {
     clampRowHeightPx,
     clampScrollTopPx,
     contentHeightPx,
-    contentWidthFor,
+    midiContentWidthPx,
+    midiScrollRange,
     maxScrollTopPx,
     noteRect,
     pitchAtY,
@@ -34,6 +35,7 @@ function view(overrides: Partial<MidiViewport> = {}): MidiViewport {
         scrollLeftPx: 0,
         scrollTopPx: 0,
         contentWidthPx: 512,
+        paddedContentWidthPx: 1312,
         rowHeightPx: MIDI_DEFAULT_ROW_HEIGHT_PX,
         viewportWidthPx: 800,
         viewportHeightPx: 432,
@@ -183,8 +185,31 @@ describe("缩放与派生值", () => {
         expect(scrollTopForCenterPitch(v, 127)).toBe(0);
     });
 
-    it("内容宽度包含尾部留白且不小于一个最小值", () => {
-        expect(contentWidthFor(64, 4)).toBeCloseTo(288, 9);
-        expect(contentWidthFor(64, 0)).toBeGreaterThanOrEqual(64);
+    it("内容宽 = 片段长 × 缩放，向上取整，且恒为正", () => {
+        // 旧实现是 `length × pxPerSec + 32`（尾部留白）。右侧多出一整屏之后那 32px
+        // 只让"滚到最右"的位置与时间轴差 32 像素。
+        expect(midiContentWidthPx(64, 4)).toBe(256);
+        expect(midiContentWidthPx(64, 4.001)).toBe(257);
+        expect(midiContentWidthPx(64, 0)).toBe(1);
+        expect(midiContentWidthPx(64, -5)).toBe(1);
+        expect(midiContentWidthPx(64, Number.NaN)).toBe(1);
+    });
+
+    it("水平范围与时间轴同一个函数：上限 = 内容宽，右侧多一整屏", () => {
+        // 照抄 timelineScrollRange.test.ts 的三点连续判据。
+        const narrow = midiScrollRange(64, 2, 800); // 内容 128 < 视口 800
+        const equal = midiScrollRange(64, 12.5, 800); // 内容 800 = 视口
+        const wide = midiScrollRange(64, 40, 800); // 内容 2560 > 视口
+        expect(narrow.maxScrollLeft).toBe(128);
+        expect(equal.maxScrollLeft).toBe(800);
+        expect(wide.maxScrollLeft).toBe(2560);
+        // 连续性：跨过"内容 = 视口"那一点时上限不跳变。
+        const before = midiScrollRange(64, 12.499, 800).maxScrollLeft;
+        const after = midiScrollRange(64, 12.501, 800).maxScrollLeft;
+        expect(equal.maxScrollLeft - before).toBeLessThanOrEqual(1);
+        expect(after - equal.maxScrollLeft).toBeLessThanOrEqual(1);
+        // 内容外层宽 = 内容宽 + 视口宽（spacer / 滚动条口径）。
+        expect(narrow.paddedContentWidth).toBe(928);
+        expect(wide.paddedContentWidth).toBe(3360);
     });
 });

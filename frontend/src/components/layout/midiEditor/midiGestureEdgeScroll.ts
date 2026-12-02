@@ -76,10 +76,8 @@ export function createMidiEdgeScrollDriver(args: {
                     const view = viewportRef.current.readViewport();
                     viewportRef.current.scrollToPx(next, view.scrollTopPx);
                 },
-                getMaxScrollLeft: () => {
-                    const view = viewportRef.current.readViewport();
-                    return Math.max(0, view.contentWidthPx - view.viewportWidthPx);
-                },
+                // 上限**就是**内容宽（与时间轴 / 参数编辑器同一个数，见 midiScrollRange）。
+                getMaxScrollLeft: () => viewportRef.current.readViewport().contentWidthPx,
                 getMinScrollLeft: () => 0,
                 maxSpeedPxPerSec: MIDI_EDGE_SCROLL_X_PX_PER_SEC,
             }),

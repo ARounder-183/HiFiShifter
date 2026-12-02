@@ -30,6 +30,7 @@ const VIEWPORT = {
     scrollLeftPx: 0,
     scrollTopPx: 0,
     contentWidthPx: 1000,
+    paddedContentWidthPx: 1400,
     rowHeightPx: 12,
     viewportWidthPx: 400,
     viewportHeightPx: 72,

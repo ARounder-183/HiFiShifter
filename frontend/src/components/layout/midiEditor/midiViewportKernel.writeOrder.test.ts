@@ -48,20 +48,25 @@ describe("MidiViewportKernel 写入顺序", () => {
         // 浏览器读的是 scrollWidth —— 它由 spacer 的当前宽度决定。
         const readContentWidth = () => Number.parseFloat(spacer.style.width) || 0;
         const { element, order } = clampingScroller(400, 300, readContentWidth);
-        const kernel = createMidiViewportKernel({ lengthSec: 10 });
+        const kernel = createMidiViewportKernel({ lengthSec: 4 });
         kernel.attach({ scroller: element, spacer });
         kernel.setSize(400, 300);
 
-        // 初始内容宽度 = 64 × 10 + 32 = 672。
-        spacer.style.width = "672px";
+        /*
+         * spacer 是**内容外层**宽（= 内容宽 + 视口宽），与原生 `scrollWidth` 同口径：
+         * 4 秒 × 64px/s = 256，加视口 400 ⇒ 656。桩按 `宽 − 视口` 夹取，正好等于
+         * 内核允许的上限（= 内容宽），两者不会分叉。
+         */
+        spacer.style.width = "656px";
         kernel.commit({ scrollLeftPx: 200, scrollTopPx: 0, reason: "scroll" });
         expect(kernel.read().scrollLeftPx).toBe(200);
 
         order.length = 0;
-        const zoom = planZoom({ view: kernel.read(), lengthSec: 10 }, 2, 0);
+        const zoom = planZoom({ view: kernel.read(), lengthSec: 4 }, 2, 0);
         expect(zoom).not.toBeNull();
         kernel.commit(zoom!);
-        expect(spacer.style.width).toBe("1312px");
+        // 4 秒 × 128px/s = 512，加视口 400 ⇒ 912。
+        expect(spacer.style.width).toBe("912px");
         // 指针在 x=0、锚点秒 = 200/64 = 3.125 ⇒ 目标 = 3.125 × 128 = 400。
         expect(kernel.read().scrollLeftPx).toBeCloseTo(400, 5);
         // 写入顺序：scrollLeft 只在 spacer 已更新之后发生（内容宽度在 setter 里读到的

@@ -20,6 +20,7 @@ const VIEW = {
     viewportWidthPx: 900,
     viewportHeightPx: 500,
     contentWidthPx: 4000,
+    paddedContentWidthPx: 4900,
 } as unknown as MidiViewport;
 
 /** 确定性伪随机（不用 Math.random：失败要能复现）。 */

@@ -36,6 +36,8 @@
  * @see midiHitTest —— 唯一允许回答"点到谁"的模块，它只消费本模块的投影。
  */
 
+import { resolveTimelineScrollRange } from "../timeline/runtime/timelineScrollRange";
+
 /** 一个音符的几何形状（只取投影需要的字段，便于纯函数单测）。 */
 export interface MidiNoteLike {
     readonly startSec: number;
@@ -65,8 +67,19 @@ export interface MidiViewport {
     readonly scrollLeftPx: number;
     /** 内容坐标的竖直滚动量（= 原生 scrollTop）。 */
     readonly scrollTopPx: number;
-    /** 内容宽度（秒 × pxPerSec，含尾部留白）。 */
+    /**
+     * **内容宽**（= 片段长度 × 缩放）。它同时就是**水平滚动上限** ——
+     * 与轨道时间轴、参数编辑器同一口径（见 `midiScrollRange`）。
+     */
     readonly contentWidthPx: number;
+    /**
+     * **内容外层宽**（= 内容宽 + 视口宽）：spacer 与滚动条用它。
+     *
+     * 【为什么两个宽度都要有】它们回答两个不同的问题："能滚多远"与"内容盒多宽"。
+     * 旧实现只有一个字段，被两处各按各的理解使用 —— 这正是右侧留白、滚动条几何、
+     * End 键、边缘自动滚屏四处口径分叉的源头（见 `midiScrollRange`）。
+     */
+    readonly paddedContentWidthPx: number;
     /** 每半音行高（CSS px）—— **它本身就是纵向缩放值**。 */
     readonly rowHeightPx: number;
     /** 卷帘视口宽高（**不含**左列与标尺）。 */
@@ -272,10 +285,37 @@ export function rectsIntersect(a: MidiRect, b: MidiRect): boolean {
     );
 }
 
-/** 内容宽度：片段长度 × 缩放 + 尾部留白（留白让最后一个音符不贴边）。 */
-export function contentWidthFor(pxPerSec: number, lengthSec: number): number {
-    const length = Number.isFinite(lengthSec) && lengthSec > 0 ? lengthSec : 1;
-    return Math.max(64, length * pxPerSec + 32);
+/**
+ * **内容宽**（= 片段长度 × 缩放，向上取整到整像素）。
+ *
+ * 【为什么不再有 +32 的尾部留白】那 32px 是为了让最后一个音符不贴边。右侧多出
+ * **一整屏**之后它已经被更好地做到了（而且做得与时间轴一致），留着它只是让
+ * "滚到最右"的位置与时间轴差 32px。
+ */
+export function midiContentWidthPx(pxPerSec: number, itemLengthSec: number): number {
+    const length = Number.isFinite(itemLengthSec) && itemLengthSec > 0 ? itemLengthSec : 0;
+    const scale = Number.isFinite(pxPerSec) && pxPerSec > 0 ? pxPerSec : MIDI_MIN_PX_PER_SEC;
+    return Math.max(1, Math.ceil(length * scale));
+}
+
+/**
+ * 水平范围：**与轨道时间轴、参数编辑器同一个函数、同一个语义**。
+ *
+ * `maxScrollLeft = contentWidth`（不是 `contentWidth - viewport`）是承重的一条：
+ * 它让"滚到最右"在任何缩放下都等于"片段末端贴在视口左缘"，并且随缩放**连续**
+ * 变化 —— 跨过"内容宽 = 视口宽"时不会突然跳一下。
+ *
+ * @see timelineScrollRange —— 共享口径的唯一实现。
+ */
+export function midiScrollRange(
+    pxPerSec: number,
+    itemLengthSec: number,
+    viewportWidthPx: number,
+): { minScrollLeft: number; maxScrollLeft: number; paddedContentWidth: number } {
+    return resolveTimelineScrollRange({
+        contentWidth: midiContentWidthPx(pxPerSec, itemLengthSec),
+        viewportWidth: Math.max(1, viewportWidthPx),
+    });
 }
 
 // ── 视口事务的**策略**层 ──────────────────────────────────────────────
@@ -315,13 +355,19 @@ export interface MidiViewportPlanInput {
     readonly lengthSec: number;
 }
 
-/** 水平滚动的合法上限（内容比视口窄时为 0）。 */
+/**
+ * 水平滚动的合法上限。
+ *
+ * 【为什么不再减视口宽】上限 = 内容宽（共享口径）。减去视口宽会让"滚到最右"
+ * 在内容比视口窄时变成 0、在内容比视口宽时变成 content-viewport —— 跨过那一点
+ * 上限跳变一次，用户看到的是"滚到底之后又弹回来"。
+ */
 export function maxScrollLeftPx(
     pxPerSec: number,
     lengthSec: number,
     viewportWidthPx: number,
 ): number {
-    return Math.max(0, contentWidthFor(pxPerSec, lengthSec) - Math.max(1, viewportWidthPx));
+    return midiScrollRange(pxPerSec, lengthSec, viewportWidthPx).maxScrollLeft;
 }
 
 /** 把水平位置夹进目标缩放下的合法范围。 */
@@ -467,7 +513,9 @@ export function applyCommitToView(
             commit.scrollLeftPx,
         ),
         scrollTopPx: clampScrollTopPx({ ...view, rowHeightPx }, commit.scrollTopPx),
-        contentWidthPx: contentWidthFor(pxPerSec, lengthSec),
+        contentWidthPx: midiContentWidthPx(pxPerSec, lengthSec),
+        paddedContentWidthPx: midiScrollRange(pxPerSec, lengthSec, view.viewportWidthPx)
+            .paddedContentWidth,
         viewportWidthPx: view.viewportWidthPx,
         viewportHeightPx: view.viewportHeightPx,
     };

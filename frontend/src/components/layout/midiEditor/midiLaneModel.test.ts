@@ -91,6 +91,7 @@ describe("控制器点命中", () => {
         scrollLeftPx: 0,
         scrollTopPx: 0,
         contentWidthPx: 1000,
+        paddedContentWidthPx: 1400,
         rowHeightPx: 12,
         viewportWidthPx: 400,
         viewportHeightPx: HEIGHT,

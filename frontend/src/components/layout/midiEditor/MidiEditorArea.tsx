@@ -29,7 +29,6 @@ import { Flex, Box } from "@radix-ui/themes";
 import { BackgroundGrid, TimeRuler } from "../timeline";
 import { timeRulerHeightPx } from "../timeline/rulerHeight";
 import { AXIS_W, PARAM_EDITOR_BOTTOM_BAR_PX } from "../pianoRoll/constants";
-import { computeScrollbar } from "../renderKernel/scrollbars";
 import { attachDomScrollbar, syncDomScrollbar } from "../shared/domScrollbar";
 import { useNonPassiveWheel } from "../../../utils/useNonPassiveWheel";
 import { useAppSelector } from "../../../app/hooks";
@@ -42,6 +41,8 @@ import { MidiNoteInspectorRail } from "./MidiNoteInspectorRail";
 import { MidiItemBoundary } from "./MidiItemBoundary";
 import { MidiItemEndBand } from "./MidiItemEndBand";
 import { midiBarSec } from "./midiItemTarget";
+import { midiScrollbarGeometry } from "./midiScrollbar";
+import { maxScrollLeftPx, maxScrollTopPx } from "./midiViewport";
 import {
     MIDI_LANE_HEIGHT,
     fitMidiLaneHeights,
@@ -230,20 +231,13 @@ export function MidiEditorArea({
             const vTrack = viewportApi.vScrollbarTrackRef.current;
             const hThumb = viewportApi.hScrollbarThumbRef.current;
             const vThumb = viewportApi.vScrollbarThumbRef.current;
-            const hMax = Math.max(0, frame.contentWidthPx - frame.viewportWidthPx);
-            const vMax = Math.max(0, 128 * frame.rowHeightPx - frame.viewportHeightPx);
             if (hThumb) {
                 syncDomScrollbar({
                     axis: "x",
                     track: hTrack,
                     thumb: hThumb,
                     insetPx: AXIS_W,
-                    geometry: computeScrollbar({
-                        contentSizePx: frame.contentWidthPx,
-                        viewportSizePx: frame.viewportWidthPx,
-                        scrollPx: frame.scrollLeftPx,
-                        maxScrollPx: hMax,
-                    }),
+                    geometry: midiScrollbarGeometry(frame, "x"),
                 });
             }
             if (vThumb) {
@@ -251,12 +245,7 @@ export function MidiEditorArea({
                     axis: "y",
                     track: vTrack,
                     thumb: vThumb,
-                    geometry: computeScrollbar({
-                        contentSizePx: 128 * frame.rowHeightPx,
-                        viewportSizePx: frame.viewportHeightPx,
-                        scrollPx: frame.scrollTopPx,
-                        maxScrollPx: vMax,
-                    }),
+                    geometry: midiScrollbarGeometry(frame, "y"),
                 });
             }
         };
@@ -288,19 +277,11 @@ export function MidiEditorArea({
                     track: hTrack,
                     thumb: hThumb,
                     insetPx: AXIS_W,
-                    getGeometry: () => {
-                        const frame = kernel.read();
-                        return computeScrollbar({
-                            contentSizePx: frame.contentWidthPx,
-                            viewportSizePx: frame.viewportWidthPx,
-                            scrollPx: frame.scrollLeftPx,
-                            maxScrollPx: Math.max(0, frame.contentWidthPx - frame.viewportWidthPx),
-                        });
-                    },
+                    getGeometry: () => midiScrollbarGeometry(kernel.read(), "x"),
                     getScroll: () => kernel.read().scrollLeftPx,
                     getViewportSize: () => kernel.read().viewportWidthPx,
-                    getMaxScroll: () =>
-                        Math.max(0, kernel.read().contentWidthPx - kernel.read().viewportWidthPx),
+                    // 水平滚动上限**就是**内容宽（共享口径，见 midiScrollRange）。
+                    getMaxScroll: () => kernel.read().contentWidthPx,
                     setScroll: (next) =>
                         kernel.commit({
                             scrollLeftPx: next,
@@ -318,25 +299,10 @@ export function MidiEditorArea({
                     axis: "y",
                     track: vTrack,
                     thumb: vThumb,
-                    getGeometry: () => {
-                        const frame = kernel.read();
-                        return computeScrollbar({
-                            contentSizePx: 128 * frame.rowHeightPx,
-                            viewportSizePx: frame.viewportHeightPx,
-                            scrollPx: frame.scrollTopPx,
-                            maxScrollPx: Math.max(
-                                0,
-                                128 * frame.rowHeightPx - frame.viewportHeightPx,
-                            ),
-                        });
-                    },
+                    getGeometry: () => midiScrollbarGeometry(kernel.read(), "y"),
                     getScroll: () => kernel.read().scrollTopPx,
                     getViewportSize: () => kernel.read().viewportHeightPx,
-                    getMaxScroll: () =>
-                        Math.max(
-                            0,
-                            128 * kernel.read().rowHeightPx - kernel.read().viewportHeightPx,
-                        ),
+                    getMaxScroll: () => maxScrollTopPx(kernel.read()),
                     setScroll: (next) =>
                         kernel.commit({
                             scrollLeftPx: kernel.read().scrollLeftPx,
@@ -412,7 +378,7 @@ export function MidiEditorArea({
     const onScrollerKeyDown = React.useCallback(
         (event: React.KeyboardEvent<HTMLDivElement>) => {
             const view = readViewport();
-            const maxLeft = Math.max(0, view.contentWidthPx - view.viewportWidthPx);
+            const maxLeft = maxScrollLeftPx(view.pxPerSec, roll.lengthSec, view.viewportWidthPx);
             /*
              * 按住「移动播放头」修饰键（`modifier.transportSeek`，默认 Ctrl / ⌘）。
              *

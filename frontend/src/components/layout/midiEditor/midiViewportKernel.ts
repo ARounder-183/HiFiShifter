@@ -44,7 +44,8 @@ import {
     clampScrollLeftPx,
     clampScrollTopPx,
     contentHeightPx,
-    contentWidthFor,
+    maxScrollLeftPx,
+    midiScrollRange,
     MIDI_DEFAULT_PX_PER_SEC,
     MIDI_DEFAULT_ROW_HEIGHT_PX,
     scrollTopForTopPitch,
@@ -207,15 +208,19 @@ export function createMidiViewportKernel(args: {
         (window as unknown as { __midiFrameLog?: MidiFrameLogEntry[] }).__midiFrameLog = log;
     }
 
-    const viewportOf = (): MidiViewport => ({
-        pxPerSec,
-        scrollLeftPx,
-        scrollTopPx,
-        contentWidthPx: contentWidthFor(pxPerSec, lengthSec),
-        rowHeightPx,
-        viewportWidthPx: Math.max(1, widthPx),
-        viewportHeightPx: Math.max(1, heightPx),
-    });
+    const viewportOf = (): MidiViewport => {
+        const range = midiScrollRange(pxPerSec, lengthSec, widthPx);
+        return {
+            pxPerSec,
+            scrollLeftPx,
+            scrollTopPx,
+            contentWidthPx: range.maxScrollLeft,
+            paddedContentWidthPx: range.paddedContentWidth,
+            rowHeightPx,
+            viewportWidthPx: Math.max(1, widthPx),
+            viewportHeightPx: Math.max(1, heightPx),
+        };
+    };
 
     const read = (): MidiFrame => {
         const view = viewportOf();
@@ -298,7 +303,8 @@ export function createMidiViewportKernel(args: {
     const writeContentBox = () => {
         if (!spacer) return;
         const view = viewportOf();
-        spacer.style.width = view.contentWidthPx + "px";
+        // 内容**外层**宽：原生滚动范围要能覆盖到"内容末端贴左缘"那个位置。
+        spacer.style.width = view.paddedContentWidthPx + "px";
         spacer.style.height = Math.max(0, contentHeightPx(view) - view.viewportHeightPx) + "px";
     };
 
@@ -380,8 +386,7 @@ export function createMidiViewportKernel(args: {
         setLengthSec(next) {
             lengthSec = Number.isFinite(next) && next > 0 ? next : 1;
             writeContentBox();
-            const view = viewportOf();
-            const maxLeft = Math.max(0, view.contentWidthPx - view.viewportWidthPx);
+            const maxLeft = maxScrollLeftPx(pxPerSec, lengthSec, widthPx);
             if (scrollLeftPx > maxLeft) {
                 commit({ scrollLeftPx: maxLeft, scrollTopPx, reason: "resize" });
                 return;
@@ -397,8 +402,7 @@ export function createMidiViewportKernel(args: {
             widthPx = w;
             heightPx = h;
             writeContentBox();
-            const view = viewportOf();
-            const maxLeft = Math.max(0, view.contentWidthPx - view.viewportWidthPx);
+            const maxLeft = maxScrollLeftPx(pxPerSec, lengthSec, widthPx);
             /*
              * 【高度变化只改"看见多少"，不改"上缘在哪"】按 `topPitch` 重算 scrollTop：
              * 面板变高 ⇒ 下面多露出几行；变矮 ⇒ 少露几行。上缘音高一个像素都不动。
