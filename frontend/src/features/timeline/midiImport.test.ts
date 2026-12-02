@@ -16,7 +16,7 @@ describe("MIDI_DIRECT_IMPORT 的默认值", () => {
     it("多轨合并、关闭开头空隙、BPM 取文件自身", () => {
         expect(MIDI_DIRECT_IMPORT.multiTrackMerge).toBe(true);
         expect(MIDI_DIRECT_IMPORT.closeLeadingGap).toBe(true);
-        expect(MIDI_DIRECT_IMPORT.noteBpmMode).toBe("file");
+        expect(MIDI_DIRECT_IMPORT.noteBpmMode).toBe("midi");
     });
 });
 
