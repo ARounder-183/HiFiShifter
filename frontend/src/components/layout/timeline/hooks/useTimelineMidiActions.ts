@@ -4,6 +4,8 @@ import {
     importMidiAsClip,
     replaceMidiClipDataRemote,
     fetchTimeline,
+    setMidiEditorBinding,
+    importMidiDirectRemote,
 } from "../../../../features/session/sessionSlice";
 import { webApi } from "../../../../services/webviewApi";
 import { hostMode } from "../../../../services/hostCapabilities";
@@ -159,6 +161,31 @@ export function useTimelineMidiActions({
         [dispatch, replaceMidiDialog.clipId, sessionRef, setReplaceMidiDialog],
     );
 
+    /**
+     * **没有对话框**的 MIDI 导入（拖放 / 菜单 / 文件浏览器的默认路径）。
+     *
+     * 旧流程要先回答五个问题才肯落下一个片段。现在默认值全部集中在
+     * `MIDI_DIRECT_IMPORT`，轨道集取"文件里所有含音符的轨道"，角色是
+     * `midi_take` —— 角色是一个**内容**属性，随时可以在片段右键菜单里改。
+     *
+     * @returns 是否真的导入了（文件里没有音符时 false，不会建出空片段）。
+     */
+    const handleDirectMidiImport = React.useCallback(
+        async (midiPath: string, trackId: string | null, startSec: number) => {
+            const result = await dispatch(
+                importMidiDirectRemote({ midiPath, trackId, startSec }),
+            ).unwrap();
+            /*
+             * 导入之后**自动打开 MIDI 编辑器**：用户拖一个 .mid 进来的目的就是编辑它。
+             * 片段已经被 fulfilled reducer 选中（`selectedClipId`），这里只补绑定。
+             */
+            if (result.clipId)
+                dispatch(setMidiEditorBinding({ clipId: result.clipId, takeId: null }));
+            return result.ok;
+        },
+        [dispatch],
+    );
+
     const openReplaceMidiForClip = React.useCallback(
         async (clipId: string) => {
             const picked = await webApi.openMidiDialog();
@@ -261,6 +288,7 @@ export function useTimelineMidiActions({
 
     return {
         handleMidiClipImport,
+        handleDirectMidiImport,
         handleReplaceMidiImport,
         openReplaceMidiForClip,
         midiClipRootTrackComposeEnabled,

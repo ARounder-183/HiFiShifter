@@ -229,6 +229,7 @@ export {
     importAudioAtPosition,
     importAudioFileAtPosition,
     importMidiAsClip,
+    importMidiDirectRemote,
     importMultipleAudioAtPosition,
     importMultipleAudioFilesAtPosition,
 } from "./thunks/importThunks";

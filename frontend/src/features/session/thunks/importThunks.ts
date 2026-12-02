@@ -25,7 +25,9 @@ import {
 import { computeClipNormalizationGain } from "../clipNormalization";
 import { trackNameForMedia } from "../mediaTrackName";
 import { waveformMipmapStore } from "../../../utils/waveformMipmapStore";
-import { isPluginMode } from "../../../services/hostCapabilities";
+import { hostMode, isPluginMode } from "../../../services/hostCapabilities";
+import { paramsApi } from "../../../services/api/params";
+import { MIDI_DIRECT_IMPORT, planMidiDirectImport } from "../../timeline/midiImport";
 import { getPluginHost } from "../../../services/pluginHost";
 import { reportFrontendError } from "../../../services/frontendErrorLog";
 import type { TimelineResult } from "../../../types/api";
@@ -1517,5 +1519,70 @@ export const importMidiAsClip = createAsyncThunk(
             importRun.finish();
             endUndoGroupQuietly();
         }
+    },
+);
+
+/**
+ * **没有对话框**的 MIDI 导入（拖放 / 文件菜单 / 文件浏览器的默认路径）。
+ *
+ * 旧流程要先回答五个问题（哪条轨道 / 导到哪里 / 用什么角色 / 用什么 BPM /
+ * 要不要顺带导 tempo map）才肯落下一个片段 —— 而用户拖一个 .mid 进来时想的是
+ * "放下它"。默认值集中在 `MIDI_DIRECT_IMPORT`，轨道集取"文件里所有含音符的轨道"。
+ *
+ * 角色是 `midi_take`：**音高参考是一个内容角色，不是导入目标**。想改随时可以在
+ * 片段右键菜单里转，不需要在导入前决定。
+ *
+ * @returns `clipId`（独立 App 新建的那一条）；插件路径返回 null（宿主自己造 item）。
+ */
+export const importMidiDirectRemote = createAsyncThunk(
+    "session/importMidiDirectRemote",
+    async (
+        payload: { midiPath: string; trackId: string | null; startSec: number },
+        { dispatch },
+    ) => {
+        const listed = await paramsApi.getMidiTracks(payload.midiPath);
+        const plan = listed.ok
+            ? planMidiDirectImport({
+                  midiPath: payload.midiPath,
+                  tracks: listed.tracks ?? [],
+                  trackId: payload.trackId,
+                  startSec: payload.startSec,
+              })
+            : null;
+        // 文件里一个音符都没有：不建空片段。
+        if (!plan) return { ok: false as const, clipId: null };
+
+        if (hostMode() === "plugin") {
+            await webApi.importMidiAsHostTake(
+                plan.midiPath,
+                plan.trackIndices,
+                plan.trackId ?? undefined,
+                plan.startSec,
+                MIDI_DIRECT_IMPORT.multiTrackMerge,
+                MIDI_DIRECT_IMPORT.noteBpmMode,
+                undefined,
+                false,
+                undefined,
+                MIDI_DIRECT_IMPORT.closeLeadingGap,
+                MIDI_DIRECT_IMPORT.midiRole,
+            );
+            return { ok: true as const, clipId: null };
+        }
+
+        const result = await dispatch(
+            importMidiAsClip({
+                midiPath: plan.midiPath,
+                trackIndices: plan.trackIndices,
+                trackId: plan.trackId,
+                startSec: plan.startSec,
+                fillGaps: MIDI_DIRECT_IMPORT.fillGaps,
+                multiTrackMerge: MIDI_DIRECT_IMPORT.multiTrackMerge,
+                noteBpmMode: MIDI_DIRECT_IMPORT.noteBpmMode,
+                closeLeadingGap: MIDI_DIRECT_IMPORT.closeLeadingGap,
+                midiRole: MIDI_DIRECT_IMPORT.midiRole,
+            }),
+        ).unwrap();
+        const clipId = (result as { newClipIds?: string[] } | null)?.newClipIds?.[0] ?? null;
+        return { ok: true as const, clipId };
     },
 );

@@ -619,6 +619,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     // ── MIDI clip drag-drop handler ──────────────────────
     const {
         handleMidiClipImport,
+        handleDirectMidiImport,
         handleReplaceMidiImport,
         openReplaceMidiForClip,
         midiClipRootTrackComposeEnabled,
@@ -1119,10 +1120,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
         setDropPreview,
         ensureDropPreviewDuration,
         dispatch,
-        onMidiClipPathChange,
-        onMidiClipStartSecChange,
-        onMidiClipTrackIdChange,
-        onMidiClipDialogOpenChange,
+        onDirectMidiImport: handleDirectMidiImport,
     });
     return (
         <Profiler

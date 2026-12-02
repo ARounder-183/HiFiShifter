@@ -97,6 +97,8 @@ import {
     cycleDragDirection,
     persistUiSettings,
     toggleAutoScroll,
+    importMidiDirectRemote,
+    setMidiEditorBinding,
 } from "./features/session/sessionSlice";
 import { resolveTransportShortcutCommand } from "./features/session/transportShortcuts";
 import { resolveDragDirectionTool } from "./features/session/dragDirection";
@@ -661,15 +663,26 @@ function AppInner() {
     // setState 本身就是稳定引用：包一层 useCallback 只是无谓的间接层，直接传 setMidiClipDialogOpen。
     const openMidiClipDialog = setMidiClipDialogOpen;
 
-    const handleImportMidiFromMenu = useCallback(() => {
+    /**
+     * 文件 → 导入 MIDI：**选文件之后直接导入**，不再先问五个问题。
+     *
+     * 【为什么不再开对话框】一次导入 = 一个撤销步；角色、拆分都是**事后**动作
+     * （片段右键菜单）。默认值见 `MIDI_DIRECT_IMPORT`。
+     */
+    const handleImportMidiFromMenu = useCallback(async () => {
+        const picked = await webApi.openMidiDialog();
+        if (!picked.ok || picked.canceled || !picked.path) return;
         const session = store.getState().session;
-        setMidiDialogSource("menu");
-        setMidiClipPath(null);
-        setMidiClipClipboardGuid(null);
-        setMidiClipStartSec(session.playheadSec ?? 0);
-        setMidiClipTrackId(session.selectedTrackId ?? null);
-        openMidiClipDialog(true);
-    }, [openMidiClipDialog]);
+        const result = await dispatch(
+            importMidiDirectRemote({
+                midiPath: picked.path,
+                trackId: session.selectedTrackId ?? null,
+                startSec: session.playheadSec ?? 0,
+            }),
+        ).unwrap();
+        if (result.clipId) dispatch(setMidiEditorBinding({ clipId: result.clipId, takeId: null }));
+        // store 是模块级稳定引用，不是响应式依赖，因此不进依赖数组。
+    }, [dispatch]);
 
     const handleFillGapsChange = useCallback((v: boolean) => {
         setFillGaps(v);

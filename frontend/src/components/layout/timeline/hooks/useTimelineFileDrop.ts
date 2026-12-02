@@ -36,10 +36,15 @@ type Deps = {
     setDropPreview: React.Dispatch<React.SetStateAction<DropPreview | null>>;
     ensureDropPreviewDuration: (path: string) => void;
     dispatch: AppDispatch;
-    onMidiClipPathChange: (path: string | null) => void;
-    onMidiClipStartSecChange: (sec: number) => void;
-    onMidiClipTrackIdChange: (trackId: string | null) => void;
-    onMidiClipDialogOpenChange: (open: boolean) => void;
+    /**
+     * 默认路径：**没有对话框**地导入一个 .mid。
+     *
+     * 【为什么不再先开对话框】旧流程要先选轨道、再选目标、再确认才肯落下一个片段。
+     * 一次导入 = 一个撤销步，所以"做错了"有全局撤销；"想改主意"有片段右键菜单里的
+     * 角色转换与拆分 —— 都是**事后**动作，不需要在导入前回答（见
+     * `features/timeline/midiImport`）。
+     */
+    onDirectMidiImport: (path: string, trackId: string | null, startSec: number) => void;
 };
 
 export function useTimelineFileDrop({
@@ -53,10 +58,7 @@ export function useTimelineFileDrop({
     setDropPreview,
     ensureDropPreviewDuration,
     dispatch,
-    onMidiClipPathChange,
-    onMidiClipStartSecChange,
-    onMidiClipTrackIdChange,
-    onMidiClipDialogOpenChange,
+    onDirectMidiImport,
 }: Deps) {
     const handleTimelineDragOver = (e: React.DragEvent<HTMLDivElement>) => {
         const dt = e.dataTransfer;
@@ -163,10 +165,8 @@ export function useTimelineFileDrop({
             // 准入判据（缺陷修复点）：未知扩展名不再落入下面的音频导入默认分支。
             if (actionKind === null) return;
             if (actionKind === "importMidi") {
-                onMidiClipPathChange(resolvedPath);
-                onMidiClipStartSecChange(beat);
-                onMidiClipTrackIdChange(trackId);
-                onMidiClipDialogOpenChange(true);
+                // 默认路径：直接导入，不弹对话框。
+                onDirectMidiImport(resolvedPath, trackId, beat);
                 return;
             }
             if (actionKind !== "importAudio") {
@@ -197,10 +197,7 @@ export function useTimelineFileDrop({
                 // 同上的准入判据：延迟分支也必须拒绝未知类型。
                 if (actionKind === null) return;
                 if (actionKind === "importMidi") {
-                    onMidiClipPathChange(p);
-                    onMidiClipStartSecChange(beat);
-                    onMidiClipTrackIdChange(trackId);
-                    onMidiClipDialogOpenChange(true);
+                    onDirectMidiImport(p, trackId, beat);
                     return;
                 }
                 if (actionKind !== "importAudio") {
