@@ -40,6 +40,7 @@ import {
     resolveHorizontalWheelZoom,
     resolveTimelineScrollRange,
 } from "../timeline/runtime/timelineScrollRange";
+import { resolveTimelineMinPxPerSec } from "../timeline/runtime/timelineZoomBounds";
 
 /** 一个音符的几何形状（只取投影需要的字段，便于纯函数单测）。 */
 export interface MidiNoteLike {
@@ -108,9 +109,18 @@ export const MIDI_MAX_ROW_HEIGHT_PX = 40;
 /** 默认行高：36 个半音 ≈ 432px，与旧面板的"看到 3 个八度"观感一致。 */
 export const MIDI_DEFAULT_ROW_HEIGHT_PX = 12;
 
-/** 横向缩放范围（CSS px / 秒）。 */
-export const MIDI_MIN_PX_PER_SEC = 8;
-export const MIDI_MAX_PX_PER_SEC = 800;
+/**
+ * 横向缩放的**绝对**范围（CSS px / 秒）。
+ *
+ * 【为什么下限从 8 降到 1】8px/s 是"一个音符一秒宽"的量级 —— 一段 10 分钟的
+ * 片段在那个下限下仍有 4800px，永远看不全。时间轴的绝对下限是 4，MIDI 片段通常
+ * 短得多，取 1 让"缩到看得全"在任何长度上都可达（见 `midiMinPxPerSec`）。
+ *
+ * 【为什么上限从 800 提到 2000】逐 tick 编辑需要看清 1/64 音符之间的缝隙；
+ * 800px/s 时一个 1/64 音符只有 2px。
+ */
+export const MIDI_MIN_PX_PER_SEC = 1;
+export const MIDI_MAX_PX_PER_SEC = 2000;
 export const MIDI_DEFAULT_PX_PER_SEC = 64;
 
 /** 把任意输入夹进行高范围；非有限值退回默认。 */
@@ -119,10 +129,43 @@ export function clampRowHeightPx(value: number): number {
     return Math.max(MIDI_MIN_ROW_HEIGHT_PX, Math.min(MIDI_MAX_ROW_HEIGHT_PX, value));
 }
 
-/** 把任意输入夹进横向缩放范围；非有限值退回默认。 */
-export function clampPxPerSec(value: number): number {
+/**
+ * 把任意输入夹进横向缩放范围；非有限值退回默认。
+ *
+ * @param minPxPerSec 下限。默认是绝对下限；调用方传 `midiMinPxPerSec` 时才是
+ *   "这一段片段此刻能缩到多小"。**两者必须同时用**：规划层按动态下限算，
+ *   内核写入也按同一个下限夹，否则规划出来的值会被内核抬高，
+ *   于是"写进内核的缩放"与"React 提交的缩放"不再相等（混合帧）。
+ */
+export function clampPxPerSec(value: number, minPxPerSec: number = MIDI_MIN_PX_PER_SEC): number {
     if (!Number.isFinite(value)) return MIDI_DEFAULT_PX_PER_SEC;
-    return Math.max(MIDI_MIN_PX_PER_SEC, Math.min(MIDI_MAX_PX_PER_SEC, value));
+    const floor = Number.isFinite(minPxPerSec) ? Math.max(1e-6, minPxPerSec) : MIDI_MIN_PX_PER_SEC;
+    return Math.max(floor, Math.min(MIDI_MAX_PX_PER_SEC, value));
+}
+
+/**
+ * 这一份片段**此刻**的缩放下限：永远能缩到"整段可见"。
+ *
+ * 两个约束取更小的那个：
+ *
+ * 1. `resolveTimelineMinPxPerSec`（与时间轴同一个函数）：短片段允许再缩小一档；
+ * 2. `视口宽 / 片段长`：再长也要能一次看全 —— 8 分钟以上、或窄窗口里，
+ *    绝对下限 1px/s 仍然看不全（4800px 的内容塞进 800px 的视口）。
+ *
+ * 少任何一条都会得到"缩到底也看不全"，而 DAW 的"缩放到工程"必须永远可达。
+ */
+export function midiMinPxPerSec(itemLengthSec: number, viewportWidthPx: number): number {
+    const length = Number.isFinite(itemLengthSec) && itemLengthSec > 0 ? itemLengthSec : 0.1;
+    const viewport = Math.max(1, viewportWidthPx);
+    const fitsEntireItem = viewport / length;
+    return Math.min(
+        resolveTimelineMinPxPerSec({
+            baseMinPxPerSec: MIDI_MIN_PX_PER_SEC,
+            projectSec: length,
+            viewportWidthPx: viewport,
+        }),
+        fitsEntireItem,
+    );
 }
 
 /**
@@ -427,7 +470,7 @@ export function planZoom(
         playheadZoomEnabled: options.playheadZoomEnabled,
         playheadSec: options.playheadSourceSec,
         anchorScreenX: anchorLocalX,
-        minPxPerSec: MIDI_MIN_PX_PER_SEC,
+        minPxPerSec: midiMinPxPerSec(lengthSec, view.viewportWidthPx),
         maxPxPerSec: MIDI_MAX_PX_PER_SEC,
     });
     if (!zoom) return null;
@@ -506,7 +549,7 @@ export function planFitRange(
     const { view, lengthSec } = input;
     const span = Math.max(0.05, Math.abs(endSec - startSec));
     const usable = Math.max(1, view.viewportWidthPx * (1 - paddingRatio * 2));
-    const next = clampPxPerSec(usable / span);
+    const next = clampPxPerSec(usable / span, midiMinPxPerSec(lengthSec, view.viewportWidthPx));
     const left = startSec * next - view.viewportWidthPx * paddingRatio;
     return {
         pxPerSec: next,
@@ -528,7 +571,10 @@ export function applyCommitToView(
     lengthSec: number,
 ): MidiViewport {
     if (!commit) return view;
-    const pxPerSec = clampPxPerSec(commit.pxPerSec ?? view.pxPerSec);
+    const pxPerSec = clampPxPerSec(
+        commit.pxPerSec ?? view.pxPerSec,
+        midiMinPxPerSec(lengthSec, view.viewportWidthPx),
+    );
     const rowHeightPx = clampRowHeightPx(commit.rowHeightPx ?? view.rowHeightPx);
     return {
         pxPerSec,

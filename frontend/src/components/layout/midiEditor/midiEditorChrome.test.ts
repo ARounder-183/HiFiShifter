@@ -1105,10 +1105,17 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
     it("★ 内容盒由四个入口写：attach / setSize / setLengthSec / commit", () => {
         const kernel = midiSource("midiViewportKernel.ts");
         expect(kernel).toContain("const writeContentBox = ()");
+        /*
+         * 从一个签名切到它之后的一段代码。
+         *
+         * 【为什么是 1600 而不是更紧的边界】它要覆盖的是"这个方法体里有没有调用
+         * `writeContentBox`"，而不是精确到某个括号 —— 按括号切会在任何一次
+         * 缩进/注释变化时假红。窗口足够大即可：这几个方法体都远短于 1600 字符。
+         */
         const bodyOf = (signature: string): string => {
             const start = kernel.indexOf(signature);
             if (start < 0) return "";
-            return kernel.slice(start, start + 900);
+            return kernel.slice(start, start + 1600);
         };
         expect(bodyOf("attach(parts) {")).toContain("writeContentBox()");
         expect(bodyOf("setLengthSec(next) {")).toContain("writeContentBox()");

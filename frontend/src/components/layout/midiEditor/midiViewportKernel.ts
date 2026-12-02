@@ -45,6 +45,7 @@ import {
     clampScrollTopPx,
     contentHeightPx,
     maxScrollLeftPx,
+    midiMinPxPerSec,
     midiScrollRange,
     MIDI_DEFAULT_PX_PER_SEC,
     MIDI_DEFAULT_ROW_HEIGHT_PX,
@@ -348,7 +349,14 @@ export function createMidiViewportKernel(args: {
      */
     const commit = (target: MidiViewportCommit): MidiFrame => {
         const previousPxPerSec = pxPerSec;
-        if (target.pxPerSec != null) pxPerSec = clampPxPerSec(target.pxPerSec);
+        if (target.pxPerSec != null) {
+            /*
+             * 下限与规划层**同一个**（`midiMinPxPerSec`）。若这里用绝对下限，规划出来
+             * 的 0.4px/s 会被抬到 1px/s —— React 侧提交的是前者、内核写的是后者，
+             * 同一帧里两套缩放（混合帧）。
+             */
+            pxPerSec = clampPxPerSec(target.pxPerSec, midiMinPxPerSec(lengthSec, widthPx));
+        }
         if (target.rowHeightPx != null) rowHeightPx = clampRowHeightPx(target.rowHeightPx);
         if (
             import.meta.env.DEV &&

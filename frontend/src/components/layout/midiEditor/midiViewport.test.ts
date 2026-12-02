@@ -13,7 +13,10 @@ import {
     clampRowHeightPx,
     clampScrollTopPx,
     contentHeightPx,
+    MIDI_MAX_PX_PER_SEC,
+    MIDI_MIN_PX_PER_SEC,
     midiContentWidthPx,
+    midiMinPxPerSec,
     midiScrollRange,
     maxScrollTopPx,
     noteRect,
@@ -168,8 +171,25 @@ describe("缩放与派生值", () => {
         expect(clampRowHeightPx(0)).toBe(6);
         expect(clampRowHeightPx(1000)).toBe(40);
         expect(clampRowHeightPx(Number.NaN)).toBe(MIDI_DEFAULT_ROW_HEIGHT_PX);
-        expect(clampPxPerSec(0)).toBe(8);
-        expect(clampPxPerSec(1e6)).toBe(800);
+        expect(clampPxPerSec(0)).toBe(MIDI_MIN_PX_PER_SEC);
+        expect(clampPxPerSec(1e6)).toBe(MIDI_MAX_PX_PER_SEC);
+        // 动态下限：调用方给出的下限优先（内核与规划层必须用同一个）。
+        expect(clampPxPerSec(0.1, 0.25)).toBe(0.25);
+    });
+
+    it("缩放下限永远允许整段可见（10 分钟片段也看得全）", () => {
+        const viewport = 800;
+        // 短片段：沿用时间轴的"再缩小一档"（0.5），但绝不会被"整段可见"抬高。
+        expect(midiMinPxPerSec(4, viewport)).toBe(0.5);
+        // 10 分钟：缩到底时整段装得进视口。
+        expect(600 * midiMinPxPerSec(600, viewport)).toBeLessThanOrEqual(viewport);
+        // 1 小时：绝对下限装不下，下限必须继续下降，否则永远看不全。
+        const floor = midiMinPxPerSec(3600, viewport);
+        expect(floor).toBeLessThan(1);
+        expect(3600 * floor).toBeLessThanOrEqual(viewport + 1e-9);
+        // 非法输入不产生 NaN / 0。
+        expect(midiMinPxPerSec(0, 0)).toBeGreaterThan(0);
+        expect(midiMinPxPerSec(Number.NaN, viewport)).toBeGreaterThan(0);
     });
 
     it("scrollTopForCenterPitch 把目标音高放在视口中心", () => {
