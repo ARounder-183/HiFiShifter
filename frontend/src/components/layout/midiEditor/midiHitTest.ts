@@ -23,11 +23,11 @@
 import {
     noteRect,
     rectsIntersect,
-    rowTopAtPitch,
     type MidiNoteLike,
     type MidiRect,
     type MidiViewport,
 } from "./midiViewport";
+import { hitIndexed, indexFor } from "./midiNoteIndex";
 
 /** 一次音符命中：命中的数组下标与落在哪条边缘上。 */
 export interface MidiNoteHit {
@@ -56,10 +56,14 @@ function finite(...values: readonly number[]): boolean {
  * 命中一个音符。
  *
  * 规则（顺序即语义）：
- * 1. **倒序遍历**（后画的在上），命中即返回；
- * 2. 纵向用整行高（无死区）；
- * 3. 横向用音符矩形外扩边缘带；
- * 4. 边缘带宽取 `min(edgeBandPx, width / 3)`。
+ * 1. 只考察**指针所在的那一行**（最多两行：正好压在行边界时上下各一行）；
+ * 2. 行内**倒序遍历**（后画的在上），取下标最大的那一枚；
+ * 3. 纵向用整行高（无死区）；
+ * 4. 横向用音符矩形外扩边缘带，带宽取 `min(edgeBandPx, width / 3)`。
+ *
+ * 【为什么走索引】旧实现每次都从最后一枚倒扫整张表：1000 枚音符 × 120Hz 悬停 ≈
+ * 每秒 12 万次比较。索引（`midiNoteIndex`）把"看哪些音符"从 O(n) 降到 O(行内)，
+ * 判定规则一字未改 —— 等价性由 `midiNoteIndex.test.ts` 逐项比对线性实现。
  */
 export function hitNote(args: {
     readonly notes: readonly MidiNoteLike[];
@@ -68,26 +72,7 @@ export function hitNote(args: {
     readonly yPx: number;
     readonly edgeBandPx: number;
 }): MidiNoteHit | null {
-    const { notes, v, xPx, yPx } = args;
-    if (!finite(xPx, yPx)) return null;
-    const band = Math.max(0, Number.isFinite(args.edgeBandPx) ? args.edgeBandPx : 0);
-    for (let index = notes.length - 1; index >= 0; index -= 1) {
-        const note = notes[index]!;
-        if (!finite(note.startSec, note.endSec, note.note)) continue;
-        const rowTop = rowTopAtPitch(v, note.note);
-        if (yPx < rowTop || yPx > rowTop + v.rowHeightPx) continue;
-        const rect = noteRect(v, note);
-        if (xPx < rect.left - band || xPx > rect.left + rect.width + band) continue;
-        const inner = Math.min(band, rect.width / 3);
-        const edge: "left" | "right" | null =
-            xPx <= rect.left + inner
-                ? "left"
-                : xPx >= rect.left + rect.width - inner
-                  ? "right"
-                  : null;
-        return { index, edge };
-    }
-    return null;
+    return hitIndexed(indexFor(args.notes), args.v, args.xPx, args.yPx, args.edgeBandPx);
 }
 
 /**
@@ -134,14 +119,26 @@ export function hitNotesInContentRect(args: {
     const lowPitch = Math.min(args.lowPitch, args.highPitch);
     const highPitch = Math.max(args.lowPitch, args.highPitch);
     if (!finite(startSec, endSec, lowPitch, highPitch)) return [];
-    const out: number[] = [];
-    for (let index = 0; index < notes.length; index += 1) {
-        const note = notes[index]!;
-        if (!finite(note.startSec, note.endSec, note.note)) continue;
-        // 音符占 [startSec, endSec] × [note, note + 1) —— 与绘制时的整行语义一致。
-        if (note.endSec < startSec || note.startSec > endSec) continue;
-        if (note.note + 1 <= lowPitch || note.note >= highPitch) continue;
-        out.push(index);
+    /*
+     * 只遍历音高区间覆盖到的行（见 `midiNoteIndex` 头注的键范围推导）。
+     * 一枚音符可能被注册在两三个键上，因此用 Set 去重后再排序 —— 结果仍按下标升序，
+     * 与逐枚扫描的输出完全一致。
+     */
+    const index = indexFor(notes);
+    const from = Math.ceil(lowPitch - 1);
+    const to = Math.floor(highPitch + 1);
+    const out = new Set<number>();
+    for (let row = from; row <= to; row += 1) {
+        const list = index.rows.get(row);
+        if (!list) continue;
+        for (const noteIndex of list) {
+            const note = notes[noteIndex]!;
+            if (!finite(note.startSec, note.endSec, note.note)) continue;
+            // 音符占 [startSec, endSec] × [note, note + 1) —— 与绘制时的整行语义一致。
+            if (note.endSec < startSec || note.startSec > endSec) continue;
+            if (note.note + 1 <= lowPitch || note.note >= highPitch) continue;
+            out.add(noteIndex);
+        }
     }
-    return out;
+    return [...out].sort((left, right) => left - right);
 }
