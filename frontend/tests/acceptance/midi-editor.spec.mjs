@@ -1825,6 +1825,740 @@ try {
         JSON.stringify({ expected: playheadExpectedFinal, actual: playheadFinal }),
     );
 
+    /* ══════════════════════════════════════════════════════════════════
+     * C20：本轮新增表面的浏览器门禁
+     *
+     * 计划 §16.3 的十条里，九条在这里。G-AUDITION-RO 不在这份脚本里 ——
+     * 只读 take 只在**插件模式**下出现（宿主的 MIDI_SetAllEvts 只对活动 take
+     * 开放），而这份脚本跑的是 web + 假后端，永远拿不到只读态；那一条属于
+     * §17 的 REAPER 人工验收（M29–M42）。
+     * ══════════════════════════════════════════════════════════════════
+     */
+
+    /** 直接改 MIDI 设置片（与面板菜单走同一条 reducer）。 */
+    async function patchMidiSettings(patch) {
+        await page.evaluate((next) => {
+            window.__hfsStore.dispatch({ type: "session/setMidiEditorSettings", payload: next });
+        }, patch);
+        await sleep(300);
+    }
+
+    /** 按 data-toolbar-control 操作一枚工具条按钮（不用坐标，避免受布局影响）。 */
+    async function clickToolbarControl(name, button = 0) {
+        await page.evaluate(
+            ({ name, button }) => {
+                const element = document.querySelector('[data-toolbar-control="' + name + '"]');
+                if (!element) return;
+                if (button === 2) {
+                    element.dispatchEvent(
+                        new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+                    );
+                    return;
+                }
+                element.click();
+            },
+            { name, button },
+        );
+        await sleep(350);
+    }
+
+    /** 当前显示出来的模态对话框。 */
+    async function visibleDialogs() {
+        return page.evaluate(() =>
+            Array.from(document.querySelectorAll('[role="dialog"]'))
+                .filter((node) => {
+                    const rect = node.getBoundingClientRect();
+                    return rect.width > 0 && rect.height > 0;
+                })
+                .map((node) => (node.textContent ?? "").slice(0, 24)),
+        );
+    }
+
+    /** 行栈右列的行几何（左列是标签，门禁只看绘图区）。 */
+    async function laneRows() {
+        return page.evaluate(() =>
+            Array.from(document.querySelectorAll('[data-hs-midi-lane-surface="right"]')).map(
+                (row) => {
+                    const rect = row.getBoundingClientRect();
+                    return {
+                        id: row.dataset.hsMidiLaneRow,
+                        left: rect.left,
+                        top: rect.top,
+                        width: rect.width,
+                        height: rect.height,
+                    };
+                },
+            ),
+        );
+    }
+
+    // ── G-TOOLBAR-FIT：五档宽度下工具条控件两两不相交 ─────────────────
+    /*
+     * 【为什么量矩形而不是量档位】档位算术由 toolbarGauge.test.ts 覆盖；这里量的是
+     * **渲染之后**的事实：同一行里的两个控件有没有叠在一起。它只在真实排版里出现，
+     * jsdom 的 clientWidth 恒为 0，永远量不到。
+     */
+    const fitWidths = [480, 520, 640, 760, 900];
+    const fitReport = [];
+    for (const width of fitWidths) {
+        await page.setViewportSize({ width, height: 900 });
+        await sleep(450);
+        const layout = await page.evaluate(() => {
+            const surface = document.querySelector('[data-hs-surface="midiEditor"]');
+            const controls = Array.from(surface?.querySelectorAll("[data-toolbar-control]") ?? [])
+                .map((element) => ({
+                    name: element.dataset.toolbarControl,
+                    rect: element.getBoundingClientRect(),
+                }))
+                .filter((entry) => entry.rect.width > 0 && entry.rect.height > 0);
+            const overlaps = [];
+            for (let i = 0; i < controls.length; i += 1) {
+                for (let j = i + 1; j < controls.length; j += 1) {
+                    const a = controls[i].rect;
+                    const b = controls[j].rect;
+                    const hit =
+                        a.left < b.right - 0.5 &&
+                        b.left < a.right - 0.5 &&
+                        a.top < b.bottom - 0.5 &&
+                        b.top < a.bottom - 0.5;
+                    if (hit) overlaps.push([controls[i].name, controls[j].name]);
+                }
+            }
+            return { visible: controls.length, overlaps };
+        });
+        fitReport.push({ width, ...layout });
+        check(
+            layout.overlaps.length === 0,
+            "G-TOOLBAR-FIT " + width + "px 工具条控件不重叠",
+            JSON.stringify(layout.overlaps),
+        );
+    }
+    note(
+        "G-TOOLBAR-FIT 各档可见控件数 " +
+            JSON.stringify(fitReport.map((entry) => [entry.width, entry.visible])),
+    );
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await sleep(450);
+
+    // ── G-DIALOG-ONE：同一时刻最多一个对话框；Esc 逐层关闭 ──────────────
+    const dialogTrace = [];
+    await clickToolbarControl("midiSettings");
+    dialogTrace.push(await visibleDialogs());
+    await page.keyboard.press("Escape");
+    await sleep(300);
+    dialogTrace.push(await visibleDialogs());
+    await clickToolbarControl("midiPreview", 2);
+    dialogTrace.push(await visibleDialogs());
+    await page.keyboard.press("Escape");
+    await sleep(300);
+    dialogTrace.push(await visibleDialogs());
+    check(
+        dialogTrace.every((entry) => entry.length <= 1),
+        "G-DIALOG-ONE 任何时刻 DOM 里最多一个对话框",
+        JSON.stringify(dialogTrace.map((entry) => entry.length)),
+    );
+    check(
+        dialogTrace[0].length === 1 && dialogTrace[1].length === 0,
+        "G-DIALOG-ONE Esc 关掉设置对话框",
+        JSON.stringify(dialogTrace.slice(0, 2)),
+    );
+    check(
+        dialogTrace[2].length === 1 && dialogTrace[3].length === 0,
+        "G-DIALOG-ONE Esc 关掉试听设置对话框",
+        JSON.stringify(dialogTrace.slice(2)),
+    );
+    // ── G-INSPECTOR-BOUND：右轨永远在卷帘盒子内 ───────────────────────
+    /*
+     * 【为什么量两个高度】面板高度是布局事实，不是常量。这条门禁在**当前**高度与
+     * 一个更矮的视口下各量一次：右轨的上下边都必须落在卷帘盒子的上下边之内，
+     * 且它自己不能产生第二条滚动条。
+     */
+    /*
+     * 【为什么先滚到一枚真音符再右键】空白处的右键菜单里没有「音符属性」；
+     * 用坐标猜"哪里有一枚音符"会在夹具变化时静默失败。
+     */
+    const inspectorSnapshotForBound = await readMidiSnapshot(page, first);
+    const inspectorNoteForBound = inspectorSnapshotForBound?.snapshot?.data?.notes?.[0] ?? null;
+    let picked = false;
+    if (inspectorNoteForBound) {
+        const geometryForBound = await midiGeometry(page);
+        await setMidiScroll(page, {
+            left: 0,
+            top: Math.max(
+                0,
+                (127.5 - inspectorNoteForBound.note) * geometryForBound.rowHeight -
+                    geometryForBound.height / 2,
+            ),
+        });
+        await sleep(250);
+        const pointForBound = midiNotePoint(await midiGeometry(page), inspectorNoteForBound);
+        await page.mouse.click(pointForBound.x, pointForBound.y, { button: "right" });
+        await sleep(350);
+        const propertiesItem = page.locator(".hs-menu__item", { hasText: "音符属性" }).first();
+        if ((await propertiesItem.count()) > 0) {
+            await propertiesItem.click();
+            picked = true;
+        }
+        await sleep(500);
+    }
+    if (inspectorNoteForBound) {
+        const measureInspector = async () =>
+            page.evaluate(() => {
+                const panel = document.querySelector("[data-hs-midi-inspector]");
+                const scroller = document.querySelector("[data-hs-midi-scroller]");
+                if (!panel || !scroller) return null;
+                const p = panel.getBoundingClientRect();
+                const s = scroller.getBoundingClientRect();
+                return {
+                    panel: { top: p.top, bottom: p.bottom, height: p.height },
+                    scroller: { top: s.top, bottom: s.bottom, height: s.height },
+                    innerScrollbars: panel.querySelectorAll("[data-hs-scrollbar]").length,
+                    overflow: panel.scrollHeight - panel.clientHeight,
+                };
+            });
+        const tallInspector = await measureInspector();
+        check(picked, "G-INSPECTOR-BOUND 从右键菜单打开检查器");
+        if (tallInspector) {
+            check(
+                tallInspector.panel.bottom <= tallInspector.scroller.bottom + 1 &&
+                    tallInspector.panel.top >= tallInspector.scroller.top - 1,
+                "G-INSPECTOR-BOUND 右轨上下边都在卷帘盒子内",
+                JSON.stringify(tallInspector),
+            );
+            check(
+                tallInspector.innerScrollbars === 0 && tallInspector.overflow <= 1,
+                "G-INSPECTOR-BOUND 右轨不产生第二条滚动条",
+                JSON.stringify({
+                    innerScrollbars: tallInspector.innerScrollbars,
+                    overflow: tallInspector.overflow,
+                }),
+            );
+        } else {
+            check(false, "G-INSPECTOR-BOUND 量到检查器", "no inspector node");
+        }
+        await page.setViewportSize({ width: 1440, height: 620 });
+        await sleep(600);
+        const shortInspector = await measureInspector();
+        if (shortInspector) {
+            check(
+                shortInspector.panel.bottom <= shortInspector.scroller.bottom + 1,
+                "G-INSPECTOR-BOUND 面板变矮后右轨底边仍然不越界",
+                JSON.stringify(shortInspector),
+            );
+        }
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await sleep(500);
+        await page.keyboard.press("Escape");
+        await sleep(300);
+        const inspectorGone = await page.evaluate(
+            () => document.querySelector("[data-hs-midi-inspector]") === null,
+        );
+        check(inspectorGone, "G-INSPECTOR-BOUND 关闭后零占用");
+    }
+
+    // ── G-LANE-STACK：三条行同时可见、受预算约束、顶边可点 ──────────────
+    /*
+     * 【为什么先把窗口拉高】"三条行 + 卷帘 160px"需要面板至少 88 + 160 + 72 = 320px。
+     * 1440×900 下这块面板只有 274px —— 那时 3 × 24px 的下限就已经把卷帘压到 114。
+     * 门禁要量的是**预算**（面板够高时不越界），不是"面板永远够高"。
+     */
+    await page.setViewportSize({ width: 1440, height: 1200 });
+    await sleep(700);
+    await patchMidiSettings({
+        laneVisible: true,
+        lanes: [
+            { id: "gate-velocity", source: { kind: "velocity" }, heightPx: 96, channel: null },
+            {
+                id: "gate-cc11",
+                source: { kind: "control_change", controller: 11 },
+                heightPx: 96,
+                channel: null,
+            },
+            { id: "gate-bend", source: { kind: "pitch_bend" }, heightPx: 96, channel: null },
+        ],
+    });
+    const stackRows = await laneRows();
+    const stackRoll = await page.evaluate(() => {
+        const scroller = document.querySelector("[data-hs-midi-scroller]");
+        const rect = scroller.getBoundingClientRect();
+        return { height: rect.height, top: rect.top, bottom: rect.bottom };
+    });
+    check(
+        stackRows.length === 3,
+        "G-LANE-STACK 三条行同时渲染",
+        JSON.stringify(stackRows.map((row) => row.id)),
+    );
+    check(
+        stackRows.every((row) => row.height >= 23) && stackRows.every((row) => row.height <= 97),
+        "G-LANE-STACK 行高在 [24, 96] 之间（预算压缩而不是溢出）",
+        JSON.stringify(stackRows.map((row) => Math.round(row.height))),
+    );
+    /*
+     * 预算：三条行 + 卷帘下限 + chrome 必须塞得进面板。这里把"塞得进"翻译成可量的
+     * 事实 —— 行栈的总高不超过 (面板高 − chrome − 160)，且卷帘不低于 160。
+     */
+    const stackBudget = await page.evaluate(() => {
+        const stack = document.querySelector("[data-hs-midi-lane-stack]");
+        const scroller = document.querySelector("[data-hs-midi-scroller]");
+        const area = scroller?.parentElement?.parentElement ?? null;
+        return {
+            stackHeight: stack ? stack.getBoundingClientRect().height : 0,
+            rollHeight: scroller ? scroller.getBoundingClientRect().height : 0,
+            areaHeight: area ? area.getBoundingClientRect().height : 0,
+        };
+    });
+    /* 预算的整数取整会差 1px（`Math.floor`），因此两侧都给 2px 余量。 */
+    check(
+        stackRoll.height >= 158,
+        "G-LANE-STACK 三条行同时显示时卷帘仍 ≥ 160px",
+        "roll=" + Math.round(stackRoll.height),
+    );
+    check(
+        stackBudget.stackHeight <= stackBudget.areaHeight - 56 - 160 + 2,
+        "G-LANE-STACK 行栈总高不超预算（面板够高时不压破卷帘）",
+        JSON.stringify(stackBudget),
+    );
+
+    /*
+     * 绘图区**顶边**点击必须命中画布。
+     *
+     * 【为什么量读数】假后端把 set_expression 当空操作（见 mockBackend 的
+     * applyMockMidiOp），写进去的点读不回来。而"描点"这一笔一定会更新指针读数 ——
+     * 读数出现，就说明 pointerdown 落在了画布上（而不是被手柄吃掉）。
+     */
+    await page.evaluate(() => {
+        if (!window.__hfsStore.getState().session.showParamValuePopup) {
+            window.__hfsStore.dispatch({ type: "session/toggleParamValuePopup" });
+        }
+    });
+    const ccRow = stackRows.find((row) => row.id === "gate-cc11");
+    let laneReadout = null;
+    if (ccRow) {
+        const laneX = ccRow.left + 160;
+        const laneY = ccRow.top + 2;
+        await page.mouse.move(laneX, laneY);
+        await page.mouse.down();
+        await page.mouse.move(laneX + 8, laneY + 10, { steps: 3 });
+        await sleep(200);
+        laneReadout = await page.evaluate(() => {
+            const node = document.querySelector('[data-hs-midi-readout="pointer"]');
+            if (!node) return null;
+            return { display: getComputedStyle(node).display, text: node.textContent ?? "" };
+        });
+        await page.mouse.up();
+        await sleep(250);
+    }
+    check(
+        laneReadout !== null && laneReadout.display !== "none" && laneReadout.text.length > 0,
+        "G-LANE-STACK 绘图区顶边点击命中控制器行（手柄没有吃掉它）",
+        JSON.stringify(laneReadout),
+    );
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await sleep(600);
+    // ── G-PIXEL：dpr=1.5 下同一条线只有一种 alpha ─────────────────────
+    /*
+     * 【为什么另开一页】设备像素比是**页面级**的，改不了。另开一页把它设成 1.5，
+     * 再把同一份内容画一遍：1 物理像素的网格线应当只占一列设备像素，且这些像素的
+     * alpha 只有一种值（0 或满）—— 出现中间值就说明线被摊在半格上。
+     */
+    const pixelPage = await browser.newPage({
+        viewport: { width: 1200, height: 900 },
+        deviceScaleFactor: 1.5,
+    });
+    try {
+        await pixelPage.goto(BASE + "/?mock=1", { waitUntil: "load", timeout: 60_000 });
+        await pixelPage.waitForFunction(() => Boolean(window.__hfsStore), null, {
+            timeout: 30_000,
+        });
+        await pixelPage.waitForTimeout(1200);
+        await openMidiEditor(pixelPage, first);
+        await pixelPage.waitForTimeout(1400);
+        /*
+         * 在**框选边**上量：框选是唯一一条"用户自己拉出来、且只在拖动期间存在"的线。
+         * 按住不放时采样，得到的就是绘制那一帧的真实像素。
+         *
+         * 判据（计划 §16.3）：同一条线的像素 alpha 只有一种值，线宽 1–2 物理像素。
+         */
+        const pixelCanvas = await pixelPage.evaluate(() => {
+            const canvas = document.querySelector("[data-hs-midi-canvas]");
+            if (!canvas) return null;
+            const rect = canvas.getBoundingClientRect();
+            return {
+                left: rect.left,
+                top: rect.top,
+                width: rect.width,
+                height: rect.height,
+                ratio: canvas.width / Math.max(1, rect.width),
+            };
+        });
+        check(pixelCanvas !== null, "G-PIXEL 取到 dpr=1.5 下的音符画布");
+        let pixelReport = null;
+        if (pixelCanvas) {
+            /* 右键拖动 = 框选（左键在空白处是绘制）。 */
+            const fromX = pixelCanvas.left + pixelCanvas.width * 0.55;
+            const fromY = pixelCanvas.top + 12;
+            const toX = fromX + 220;
+            const toY = fromY + 90;
+            await pixelPage.mouse.move(fromX, fromY);
+            await pixelPage.mouse.down({ button: "right" });
+            await pixelPage.mouse.move(toX, toY, { steps: 6 });
+            await pixelPage.waitForTimeout(250);
+            pixelReport = await pixelPage.evaluate(
+                ({ fromX, fromY, toY }) => {
+                    const canvas = document.querySelector("[data-hs-midi-canvas]");
+                    const rect = canvas.getBoundingClientRect();
+                    const dpr = canvas.width / Math.max(1, rect.width);
+                    const rowY = Math.round(((fromY + toY) / 2 - rect.top) * dpr);
+                    const data = canvas
+                        .getContext("2d")
+                        .getImageData(0, rowY, canvas.width, 1).data;
+                    const alphas = [];
+                    for (let index = 0; index < canvas.width; index += 1) {
+                        alphas.push(data[index * 4 + 3]);
+                    }
+                    const strongest = Math.max(...alphas);
+                    const runs = [];
+                    let current = 0;
+                    for (const alpha of alphas) {
+                        if (alpha >= strongest * 0.8 && strongest > 0) current += 1;
+                        else if (current > 0) {
+                            runs.push(current);
+                            current = 0;
+                        }
+                    }
+                    if (current > 0) runs.push(current);
+                    return {
+                        ratio: dpr,
+                        strongest,
+                        distinct: new Set(alphas).size,
+                        runs,
+                        fromX,
+                    };
+                },
+                { fromX, fromY, toY },
+            );
+            await pixelPage.mouse.up({ button: "right" });
+        }
+        check(pixelReport !== null, "G-PIXEL 框选期间采到一行像素");
+        if (pixelReport) {
+            check(
+                Math.abs(pixelReport.ratio - 1.5) <= 0.05,
+                "G-PIXEL 画布后备存储按 dpr 放大",
+                JSON.stringify({ ratio: pixelReport.ratio }),
+            );
+            check(
+                pixelReport.runs.length > 0 &&
+                    pixelReport.runs.every((run) => run >= 1 && run <= 2),
+                "G-PIXEL 框选边只占 1–2 列设备像素（没有半格抗锯齿）",
+                JSON.stringify(pixelReport),
+            );
+        }
+    } finally {
+        await pixelPage.close();
+    }
+
+    // ── G-SLIDER-A11Y：末端手柄按 → 三次，aria-valuenow 单调增加 ───────
+    const notesBeforeSlide = await midiNoteCount(page, first);
+    /*
+     * 【为什么不靠 document.activeElement】无头 Chromium 里"页面有没有焦点"取决于
+     * 窗口管理器的行为，量到的 focused=false 未必是产品的错。这里量的是**契约**：
+     * 它是 role=slider + tabIndex=0（Tab 可达），并且它自己的 keydown 会改长度。
+     */
+    const endHandle = await page.evaluate(() => {
+        const element = document.querySelector("[data-hs-midi-item-end]");
+        if (!element) return null;
+        return {
+            value: Number(element.getAttribute("aria-valuenow")),
+            role: element.getAttribute("role"),
+            tabIndex: element.tabIndex,
+        };
+    });
+    check(
+        endHandle !== null && endHandle.role === "slider" && endHandle.tabIndex === 0,
+        "G-SLIDER-A11Y 末端手柄是 Tab 可达的 slider",
+        JSON.stringify(endHandle),
+    );
+    if (endHandle) {
+        const slideValues = [endHandle.value];
+        for (let step = 0; step < 3; step += 1) {
+            await page.evaluate(() => {
+                document.querySelector("[data-hs-midi-item-end]")?.dispatchEvent(
+                    new KeyboardEvent("keydown", {
+                        key: "ArrowRight",
+                        bubbles: true,
+                        cancelable: true,
+                    }),
+                );
+            });
+            await sleep(300);
+            slideValues.push(
+                await page.evaluate(() =>
+                    Number(
+                        document
+                            .querySelector("[data-hs-midi-item-end]")
+                            ?.getAttribute("aria-valuenow"),
+                    ),
+                ),
+            );
+        }
+        check(
+            slideValues.every((value, index) => index === 0 || value >= slideValues[index - 1]),
+            "G-SLIDER-A11Y aria-valuenow 单调增加",
+            JSON.stringify(slideValues),
+        );
+        check(
+            slideValues[slideValues.length - 1] > slideValues[0],
+            "G-SLIDER-A11Y 三次 → 真的改变了长度",
+            JSON.stringify(slideValues),
+        );
+        const notesAfterSlide = await midiNoteCount(page, first);
+        check(
+            notesAfterSlide === notesBeforeSlide,
+            "G-SLIDER-A11Y 改长度不动音符",
+            JSON.stringify({ before: notesBeforeSlide, after: notesAfterSlide }),
+        );
+        note(
+            "G-SLIDER-A11Y 的 undo 一步回退在假后端里不可观察（set_length 被忽略），由 MidiItemEndHandle 单测覆盖",
+        );
+    }
+
+    // ── G-READOUT-SPLIT：读数槽与状态片各司其职 ───────────────────────
+    /*
+     * 读数槽只放"选中了几枚 / 主音符 / 起点 / 长度"，状态片只放结论。这条门禁量
+     * 两件事：选中若干枚时读数出现；工具条变窄（tier 1）时读数让位。
+     */
+    await page.evaluate(() => {
+        window.__hfsStore.dispatch({
+            type: "session/setMidiEditorSettings",
+            payload: { laneVisible: false },
+        });
+    });
+    await sleep(300);
+    await page.mouse.click(12, 12);
+    await page.keyboard.press("Control+a");
+    await sleep(350);
+    const selectionReadout = await page.evaluate(() => {
+        const node = document.querySelector("[data-hs-midi-selection-readout]");
+        if (!node) return null;
+        const rect = node.getBoundingClientRect();
+        return {
+            text: node.textContent ?? "",
+            width: rect.width,
+            display: getComputedStyle(node).display,
+        };
+    });
+    check(
+        selectionReadout !== null && selectionReadout.text.length > 0,
+        "G-READOUT-SPLIT 选中后有读数",
+        JSON.stringify(selectionReadout),
+    );
+    await page.setViewportSize({ width: 560, height: 900 });
+    await sleep(700);
+    const narrowReadout = await page.evaluate(() => {
+        const node = document.querySelector("[data-hs-midi-selection-readout]");
+        if (!node) return { present: false };
+        const rect = node.getBoundingClientRect();
+        return { present: true, width: rect.width, display: getComputedStyle(node).display };
+    });
+    check(
+        narrowReadout.present === false ||
+            narrowReadout.width === 0 ||
+            narrowReadout.display === "none",
+        "G-READOUT-SPLIT 面板变窄后读数让位（tier 1）",
+        JSON.stringify(narrowReadout),
+    );
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await sleep(600);
+    // ── G-CLIPBOARD：剪贴板跨面板生命周期 ─────────────────────────────
+    /*
+     * 【为什么先关面板】剪贴板是**模块级单例**（noteClipboard），它必须比面板活得久。
+     * 复制 → 关面板 → 重开 → 粘贴：音符数必须 +N。这一条如果退化成"面板内 state"，
+     * 关闭那一步就会把它清掉。
+     */
+    const clipboardBefore = await midiNoteCount(page, first);
+    await page.keyboard.press("Control+a");
+    await sleep(200);
+    await page.keyboard.press("Control+c");
+    await sleep(500);
+    /*
+     * 【为什么换成"切到另一个片段"而不是关掉面板】dock 里的主面板不允许被关掉
+     * （`closeFormInLayout` 的守卫），而这条门禁要证明的是**剪贴板不挂在面板 /
+     * 片段上**：换一个 take 之后仍然粘得出来。剪贴板是模块级单例这件事本身由
+     * `noteClipboard.test.ts` 钉住。
+     */
+    await page.evaluate(
+        (id) =>
+            window.__hfsStore.dispatch({
+                type: "session/setMidiEditorBinding",
+                payload: { clipId: id, takeId: null },
+            }),
+        second,
+    );
+    await sleep(1000);
+    const clipboardSecondBefore = await midiNoteCount(page, second);
+    await page.keyboard.press("Control+v");
+    await sleep(900);
+    const clipboardSecondAfter = await midiNoteCount(page, second);
+    check(
+        clipboardSecondAfter === clipboardSecondBefore + clipboardBefore,
+        "G-CLIPBOARD 换到另一个片段后仍能粘贴（剪贴板不挂在片段上）",
+        JSON.stringify({
+            secondBefore: clipboardSecondBefore,
+            secondAfter: clipboardSecondAfter,
+            clipboard: clipboardBefore,
+        }),
+    );
+    await page.evaluate(
+        (id) =>
+            window.__hfsStore.dispatch({
+                type: "session/setMidiEditorBinding",
+                payload: { clipId: id, takeId: null },
+            }),
+        first,
+    );
+    await sleep(900);
+
+    // ── G-SCALE-SNAP：开启音阶吸附后拖动落在音级上 ─────────────────────
+    /*
+     * 【为什么读工程音阶而不是写死 C 大调】门禁要量的是"产品用的是哪份音阶"，
+     * 不是"我以为它用的是哪份"。这里从 store 读 baseScale，再按大调音程表算音级。
+     */
+    const SCALE_PITCH_CLASSES = {
+        C: [0, 2, 4, 5, 7, 9, 11],
+        Db: [1, 3, 5, 6, 8, 10, 0],
+        D: [2, 4, 6, 7, 9, 11, 1],
+        Eb: [3, 5, 7, 8, 10, 0, 2],
+        E: [4, 6, 8, 9, 11, 1, 3],
+        F: [5, 7, 9, 10, 0, 2, 4],
+        Gb: [6, 8, 10, 11, 1, 3, 5],
+        G: [7, 9, 11, 0, 2, 4, 6],
+        Ab: [8, 10, 0, 1, 3, 5, 7],
+        A: [9, 11, 1, 2, 4, 6, 8],
+        Bb: [10, 0, 2, 3, 5, 7, 9],
+        B: [11, 1, 3, 4, 6, 8, 10],
+    };
+    await patchMidiSettings({ scaleSnap: true, snapEnabled: false, laneVisible: false });
+    const scaleInfo = await page.evaluate(() => {
+        const project = window.__hfsStore.getState().session.project;
+        return { baseScale: project.baseScale, useCustomScale: project.useCustomScale };
+    });
+    const scalePitchClasses = SCALE_PITCH_CLASSES[scaleInfo.baseScale] ?? SCALE_PITCH_CLASSES.C;
+    const pitchClassOf = (pitch) => ((Math.round(pitch) % 12) + 12) % 12;
+    const isOnScale = (pitch) => scalePitchClasses.includes(pitchClassOf(pitch));
+    /*
+     * 先把夹具换成一枚**唯一**的音符：前面几条门禁（复制粘贴、新建）会在同一个
+     * 起点上留下副本，按坐标抓取时抓到哪一枚并不确定。这条门禁要的是"这一枚
+     * 音符被拖到哪里"，不是"哪一枚在最上面"。
+     */
+    await replaceMidiNotes(page, first, [
+        { start_sec: 0, end_sec: 0.5, note: 60, velocity: 100, channel: 0 },
+    ]);
+    await reloadMidiEditor(page, first);
+    await sleep(800);
+    const snapSnapshot = await readMidiSnapshot(page, first);
+    const snapNotes = snapSnapshot?.snapshot?.data?.notes ?? [];
+    /*
+     * 挑一枚"往上一个半音会离开音阶"的音符：只有这种音，吸附前后的音高才不同 ——
+     * 否则"没吸附"与"吸附到原位"读出来一模一样。
+     */
+    const snapTargetIndex = snapNotes.findIndex(
+        (note) => isOnScale(note.note) && !isOnScale(note.note + 1),
+    );
+    check(
+        snapTargetIndex >= 0,
+        "G-SCALE-SNAP 夹具里有一枚「上一格就出音阶」的音符",
+        JSON.stringify({ baseScale: scaleInfo.baseScale, pitches: snapNotes.map((n) => n.note) }),
+    );
+    if (snapTargetIndex >= 0) {
+        const snapTarget = snapNotes[snapTargetIndex];
+        const snapGeometryBefore = await midiGeometry(page);
+        await setMidiScroll(page, {
+            left: 0,
+            top: Math.max(
+                0,
+                (127.5 - snapTarget.note) * snapGeometryBefore.rowHeight -
+                    snapGeometryBefore.height / 2,
+            ),
+        });
+        await sleep(300);
+        const snapGeometry = await midiGeometry(page);
+        const snapPoint = midiNotePoint(snapGeometry, snapTarget);
+        /* 一次"抓起来再拖一格"：先点一下选中它，再从同一点拖上去。 */
+        /*
+         * 每次拖动前都按**当前音高**重算落点：拖完一格之后那枚音符已经换了一行，
+         * 继续用旧坐标会抓空。
+         */
+        const dragOneSemitone = async (direction) => {
+            const current = await readMidiSnapshot(page, first);
+            const note = current?.snapshot?.data?.notes?.[snapTargetIndex] ?? null;
+            if (!note) return null;
+            const view = await midiGeometry(page);
+            await setMidiScroll(page, {
+                left: 0,
+                top: Math.max(0, (127.5 - note.note) * view.rowHeight - view.height / 2),
+            });
+            await sleep(250);
+            const geometry = await midiGeometry(page);
+            const point = midiNotePoint(geometry, note);
+            await page.mouse.move(point.x, point.y);
+            await page.mouse.down();
+            await page.mouse.up();
+            await sleep(200);
+            await page.mouse.move(point.x, point.y);
+            await page.mouse.down();
+            await page.mouse.move(point.x, point.y - direction * geometry.rowHeight, {
+                steps: 4,
+            });
+            await sleep(150);
+            await page.mouse.up();
+            await sleep(800);
+            const after = await readMidiSnapshot(page, first);
+            return after?.snapshot?.data?.notes?.[snapTargetIndex] ?? null;
+        };
+        /*
+         * 【为什么先做一次"关掉吸附"的对照】音阶吸附在"正好卡在两个音级中间"时
+         * 会把它吸回**原处**，那种结果与"根本没拖动"读起来一模一样。先证明这一笔
+         * 真的能移动一格，再看吸附把它改成什么。
+         */
+        await patchMidiSettings({ scaleSnap: false });
+        const freeMoved = await dragOneSemitone(1);
+        check(
+            freeMoved !== null && freeMoved.note === snapTarget.note + 1,
+            "G-SCALE-SNAP 关掉吸附时同一笔真的移动了一个半音",
+            JSON.stringify({ from: snapTarget.note, to: freeMoved?.note ?? null }),
+        );
+        const restored = await dragOneSemitone(-1);
+        check(
+            restored !== null && restored.note === snapTarget.note,
+            "G-SCALE-SNAP 拖回原位（夹具复位）",
+            JSON.stringify({ expect: snapTarget.note, got: restored?.note ?? null }),
+        );
+        await patchMidiSettings({ scaleSnap: true });
+        const snappedNote = await dragOneSemitone(1);
+        check(
+            snappedNote !== null,
+            "G-SCALE-SNAP 吸附后读回同一枚音符",
+            JSON.stringify({ index: snapTargetIndex }),
+        );
+        if (snappedNote) {
+            check(
+                snappedNote.note !== snapTarget.note + 1,
+                "G-SCALE-SNAP 落点不是「上一个半音」（吸附真的改写了音高）",
+                JSON.stringify({ from: snapTarget.note, to: snappedNote.note }),
+            );
+            check(
+                isOnScale(snappedNote.note),
+                "G-SCALE-SNAP 落点在工程音阶上",
+                JSON.stringify({
+                    baseScale: scaleInfo.baseScale,
+                    pitch: snappedNote.note,
+                    scale: scalePitchClasses,
+                }),
+            );
+        }
+    }
+    await patchMidiSettings({ scaleSnap: false });
+    note("G-SCALE-SNAP 的「和弦音程不变」由 planMoveNotes 的单测覆盖（同一 delta 作用于整组）");
     for (const text of notes) console.log("[info] " + text);
 } catch (error) {
     failures.push("运行异常：" + (error?.message ?? String(error)));

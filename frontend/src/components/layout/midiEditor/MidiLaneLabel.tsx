@@ -62,7 +62,7 @@ function LaneGrip({
     const rect = laneGripRect({ topPx: 0, heightPx: Math.max(0, spec.heightPx) });
     return (
         <div
-            data-hs-midi-lane-grip
+            data-hs-midi-lane-grip={spec.id}
             className="group absolute left-0 right-0 top-0 z-30 cursor-row-resize"
             style={{ height: rect.heightPx }}
         >
@@ -135,7 +135,7 @@ export function MidiLaneLabel({
 
     return (
         <>
-            <div className="flex h-full w-full flex-col pt-[6px]">
+            <div data-hs-midi-lane-label={spec.id} className="flex h-full w-full flex-col pt-[6px]">
                 <span
                     style={{ display: "contents" }}
                     data-hs-context-menu

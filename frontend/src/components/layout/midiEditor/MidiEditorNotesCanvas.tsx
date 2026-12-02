@@ -47,6 +47,7 @@ import {
     type MidiChannelPaint,
 } from "../../../features/midiEditor/channelIdentity";
 import type { MidiSnapGuide } from "./midiSnapLatch";
+import { deviceColumnLeftPx, horizontalHairlineGeometry } from "../../../utils/devicePixelLine";
 import {
     noteRect,
     rowTopAtPitch,
@@ -387,26 +388,36 @@ export function MidiEditorNotesCanvas({
                 const h = Math.abs(y1 - y0);
                 ctx.fillStyle = colors.selectionBand;
                 ctx.fillRect(left, top, w, h);
-                ctx.strokeStyle = colors.selectionBorder;
-                ctx.lineWidth = 1;
-                ctx.strokeRect(left + 0.5, top + 0.5, Math.max(1, w - 1), Math.max(1, h - 1));
+                /*
+                 * 【为什么不用 strokeRect + 0.5】半格偏移只在 dpr=1 时等于"一物理像素
+                 * 落在整格上"。dpr=1.5 时它落在 1.5 个物理像素上，被抗锯齿摊成两列
+                 * 半透明的灰 —— 与卷帘网格（严格 1 物理像素）粗细不一致。四条边改用
+                 * 同一套设备像素落笔（见 utils/devicePixelLine）。
+                 */
+                ctx.fillStyle = colors.selectionBorder;
+                const hairline = 1 / dpr;
+                const leftEdge = deviceColumnLeftPx(left, dpr, 1);
+                const rightEdge = deviceColumnLeftPx(left + w, dpr, 1);
+                ctx.fillRect(leftEdge, top, hairline, h);
+                ctx.fillRect(rightEdge, top, hairline, h);
+                const topEdge = horizontalHairlineGeometry(top, 1, dpr);
+                const bottomEdge = horizontalHairlineGeometry(top + h, 1, dpr);
+                ctx.fillRect(left, topEdge.top, w, topEdge.height);
+                ctx.fillRect(left, bottomEdge.top, w, bottomEdge.height);
             }
             const guide = d.readSnapGuide();
             if (guide) {
                 const drawGuide = (sec: number, color: string) => {
-                    const x = Math.round(secToX(view, sec)) + 0.5;
-                    ctx.strokeStyle = color;
-                    ctx.lineWidth = 1;
-                    ctx.beginPath();
-                    ctx.moveTo(x, 0);
-                    ctx.lineTo(x, height);
-                    ctx.stroke();
-                    // 顶部 3px 小三角：锁定的那条更暗，实时的那条更亮。
+                    // 与框选边同一条契约：1 物理像素，不落在半格上。
+                    const x = secToX(view, sec);
                     ctx.fillStyle = color;
+                    ctx.fillRect(deviceColumnLeftPx(x, dpr, 1), 0, 1 / dpr, height);
+                    // 顶部 3px 小三角：锁定的那条更暗，实时的那条更亮。
+                    const tip = deviceColumnLeftPx(x, dpr, 1);
                     ctx.beginPath();
-                    ctx.moveTo(x - 3, 0);
-                    ctx.lineTo(x + 3, 0);
-                    ctx.lineTo(x, 4);
+                    ctx.moveTo(tip - 3, 0);
+                    ctx.lineTo(tip + 3, 0);
+                    ctx.lineTo(tip, 4);
                     ctx.closePath();
                     ctx.fill();
                 };

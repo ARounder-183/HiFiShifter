@@ -523,6 +523,7 @@ export function MidiEditorArea({
                             <div
                                 key={spec.id}
                                 data-hs-midi-lane-row={spec.id}
+                                data-hs-midi-lane-surface="left"
                                 /* 与右列**同一个** class（含第一条的上边线）。 */
                                 className="relative border-t border-qt-border"
                                 style={{ height: spec.heightPx }}

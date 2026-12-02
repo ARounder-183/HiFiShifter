@@ -35,7 +35,7 @@ export function MidiLaneStack({
     const ticks = lanes.viewportApi.timelineTicks;
     const rows = fitMidiLaneHeights(lanes.laneSpecs, maxStackPx);
     return (
-        <div className="relative h-full w-full overflow-hidden">
+        <div data-hs-midi-lane-stack className="relative h-full w-full overflow-hidden">
             {/* 与卷帘同一条播放头：同一函数算左缘、同一颜色、同一帧更新。 */}
             <div
                 ref={playheadLineRef}
@@ -48,6 +48,7 @@ export function MidiLaneStack({
                 <div
                     key={spec.id}
                     data-hs-midi-lane-row={spec.id}
+                    data-hs-midi-lane-surface="right"
                     /* 每条行都有上边线（含第一条）：它是行与行、卷帘与行栈之间的同一条线，
                        左列与右列用**同一个** class，因此两边逐像素对齐。 */
                     className="relative w-full overflow-hidden border-t border-qt-border"
