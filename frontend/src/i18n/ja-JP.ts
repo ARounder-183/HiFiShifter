@@ -1228,11 +1228,8 @@ export const jaJP = {
 
     // MIDI インポート
     midi_import: "MIDI をインポート",
-    midi_import_title: "MIDI をピッチにインポート",
-    midi_import_desc: "MIDI トラックを選択してピッチカーブとしてインポート",
-    midi_import_clip_title: "MIDI をクリップとしてインポート",
-    midi_import_clip_desc: "タイムラインに MIDI クリップを作成するトラックを選択",
-    midi_create_clip: "クリップを作成",
+    midi_import_title: "MIDI トラックをインポート",
+    midi_import_desc: "インポートする MIDI トラックを選択",
     midi_fill_gaps: "音符間の隙間を埋める",
     midi_import_position: "インポート位置",
     midi_import_position_start: "プロジェクト先頭",

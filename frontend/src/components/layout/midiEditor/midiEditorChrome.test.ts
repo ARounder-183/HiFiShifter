@@ -1427,4 +1427,27 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(midiSource("MidiItemBoundary.tsx")).toContain("MIDI_DRAFT_DASH_PX");
         expect(midiSource("MidiEditorArea.tsx")).toContain("readIsDraftItem");
     });
+
+    /*
+     * ★ 轨道选择器的标题由**模式**决定，不由"目标"决定。
+     *
+     * 用户报障的第 6 条引用的那句原文 ——「导入 MIDI 为音高参考块」—— 就是旧实现
+     * 在「MIDI 片段」目标下仍然显示音高参考块标题的产物：标题分支按 `currentTarget`
+     * 分，而 `midiTake` 与 `pitchRef` 共用了同一支。目标本身已经是对话框里的一个
+     * 控件，标题再复述一遍只会复述错。
+     */
+    it("G-PICKER-ONE-JOB：标题由模式决定，不再按目标分叉", () => {
+        const dialog = source(join("components", "layout", "MidiTrackSelectDialog.tsx"));
+        for (const dead of [
+            "midi_import_clip_title",
+            "midi_import_clip_desc",
+            "midi_create_clip",
+        ]) {
+            expect(dialog, "对话框里还有按目标分叉的旧文案：" + dead).not.toContain(dead);
+        }
+        // 标题 / 描述 / 主按钮都只看模式。
+        expect(dialog).toContain('effectiveMode === "replaceMidi"');
+        // 目标控件仍然在（它才是"导到哪里"的唯一入口）。
+        expect(dialog).toContain("midi_import_target");
+    });
 });

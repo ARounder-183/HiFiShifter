@@ -1282,11 +1282,8 @@ export const koKR = {
 
     // MIDI 가져오기
     midi_import: "MIDI 가져오기",
-    midi_import_title: "MIDI를 피치로 가져오기",
-    midi_import_desc: "MIDI 트랙을 선택하여 피치 커브로 가져오기",
-    midi_import_clip_title: "MIDI를 클립으로 가져오기",
-    midi_import_clip_desc: "타임라인에 MIDI 클립을 생성할 트랙을 선택하세요",
-    midi_create_clip: "클립 생성",
+    midi_import_title: "MIDI 트랙 가져오기",
+    midi_import_desc: "가져올 MIDI 트랙을 선택하세요",
     midi_fill_gaps: "음표 사이 간격 채우기",
     midi_import_position: "가져오기 위치",
     midi_import_position_start: "프로젝트 시작",

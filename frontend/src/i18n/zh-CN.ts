@@ -1182,11 +1182,8 @@ export const zhCN = {
 
     // MIDI 导入
     midi_import: "导入 MIDI",
-    midi_import_title: "导入 MIDI 到音高曲线",
-    midi_import_desc: "选择 MIDI 轨道导入为音高曲线",
-    midi_import_clip_title: "导入 MIDI 为音高参考块",
-    midi_import_clip_desc: "选择 MIDI 轨道在时间线上创建音高参考块",
-    midi_create_clip: "创建音高参考块",
+    midi_import_title: "导入 MIDI 轨道",
+    midi_import_desc: "选择要导入的 MIDI 轨道",
     midi_fill_gaps: "填补音符之间的空隙",
     midi_import_position: "导入位置",
     midi_import_position_start: "工程开头",

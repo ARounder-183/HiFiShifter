@@ -1353,11 +1353,8 @@ export const enUS = {
 
     // MIDI 导入
     midi_import: "Import MIDI",
-    midi_import_title: "Import MIDI to Pitch",
-    midi_import_desc: "Select MIDI tracks to import as pitch curve",
-    midi_import_clip_title: "Import MIDI as Clip",
-    midi_import_clip_desc: "Select MIDI tracks to create Pitch Reference Clips on the timeline",
-    midi_create_clip: "Create Pitch Reference Clip",
+    midi_import_title: "Import MIDI Tracks",
+    midi_import_desc: "Select the MIDI tracks to import",
     midi_fill_gaps: "Fill gaps between notes",
     midi_import_position: "Import Position",
     midi_import_position_start: "Project Start",

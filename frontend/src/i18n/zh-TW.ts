@@ -1184,11 +1184,8 @@ export const zhTW = {
 
     // MIDI 匯入
     midi_import: "匯入 MIDI",
-    midi_import_title: "匯入 MIDI 到音高曲線",
-    midi_import_desc: "選擇 MIDI 軌道匯入為音高曲線",
-    midi_import_clip_title: "匯入 MIDI 為音高參考塊",
-    midi_import_clip_desc: "選擇 MIDI 軌道在時間線上創建音高參考塊",
-    midi_create_clip: "創建音高參考塊",
+    midi_import_title: "匯入 MIDI 軌道",
+    midi_import_desc: "選擇要匯入的 MIDI 軌道",
     midi_fill_gaps: "填補音符之間的空隙",
     midi_import_position: "匯入位置",
     midi_import_position_start: "工程開頭",

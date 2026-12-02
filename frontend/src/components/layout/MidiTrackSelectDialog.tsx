@@ -644,13 +644,16 @@ export const MidiTrackSelectDialog: React.FC<MidiTrackSelectDialogProps> = ({
     // 页脚动作：仅在「有来源且加载结束」时出现；无轨道时只给关闭，
     // 有轨道时给出关闭 + 导入。原实现把这两套页脚埋在正文里，现交由 AppDialog 页脚。
     const showFooter = Boolean((effectivePath || effectiveClipboardGuid) && !loading);
+    /*
+     * 【主按钮只说"导入"】旧实现在 MIDI 片段目标下写 "创建音高参考块" —— 用户选着
+     * "MIDI 片段"，标题与按钮却在说另一种东西。目标本身已经是对话框里的一个控件，
+     * 标题再复述一遍只会复述错。
+     */
     const importLabel = importing
         ? tf("midi_importing")
         : effectiveMode === "replaceMidi"
           ? tf("midi_replace_button")
-          : currentTarget === "pitchParam"
-            ? tf("midi_import")
-            : tf("midi_create_clip");
+          : tf("midi_import");
     const footerActions: AppDialogAction[] | undefined = !showFooter
         ? undefined
         : tracks.length === 0
@@ -687,16 +690,12 @@ export const MidiTrackSelectDialog: React.FC<MidiTrackSelectDialogProps> = ({
                 title={
                     effectiveMode === "replaceMidi"
                         ? tf("midi_replace_title")
-                        : currentTarget === "pitchParam"
-                          ? tf("midi_import_title")
-                          : tf("midi_import_clip_title")
+                        : tf("midi_import_title")
                 }
                 description={
                     effectiveMode === "replaceMidi"
                         ? tf("midi_replace_desc")
-                        : currentTarget === "pitchParam"
-                          ? tf("midi_import_desc")
-                          : tf("midi_import_clip_desc")
+                        : tf("midi_import_desc")
                 }
                 size="md"
                 actions={footerActions}
