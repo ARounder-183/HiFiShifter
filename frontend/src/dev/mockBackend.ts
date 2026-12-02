@@ -320,6 +320,16 @@ function base64ByteLen(dataBase64: string): number {
  *
  * @returns 与后端 `TimelineState` 结构一致的假状态。
  */
+/**
+ * 浏览器验收里新建的 MIDI 片段（导入 / 草稿物化 / 长片段缩放）。
+ *
+ * 【为什么要可变】静态夹具无法表达"导入之后时间线上多了一条片段"。这些条目
+ * 由 mock 的 MIDI 命令写入，buildMockTimeline() 每次重建时把它们接在静态
+ * 夹具后面 —— 与真实后端"命令返回全量时间轴"同形。
+ */
+const mockAddedClips: Record<string, unknown>[] = [];
+let mockAddedClipSeq = 0;
+
 function buildMockTimeline(): Record<string, unknown> {
     const tracks = Array.from({ length: 6 }, (_, index) => ({
         id: `track-${index + 1}`,
@@ -506,6 +516,8 @@ function buildMockTimeline(): Record<string, unknown> {
             cursor += lengthSec + gapSec;
         }
     }
+
+    for (const extra of mockAddedClips) clips.push({ ...extra });
 
     /*
      * 把 MIDI Take 的**当前内容 / 角色 / 压平结果**合并回时间轴夹具。
@@ -829,6 +841,59 @@ function mockMidiSnapshot(clipId: string, takeId: string): Record<string, unknow
     };
 }
 
+/**
+ * 在 mock 时间线里新建一条 MIDI 片段。
+ *
+ * 【与真实后端的共同点】片段长度是 `clip.length_sec`，音符长度是 take 的内容
+ * 长度 —— 两者刻意可以不同（长片段 + 短内容正是"缩放下限"与"片段末端"两条
+ * 门禁需要的夹具）。
+ */
+function mockAddMidiClip(args: {
+    trackId?: string | null;
+    startSec: number;
+    lengthSec: number;
+    name?: string;
+    role?: "midi_take" | "pitch_reference";
+    notes?: Array<Record<string, unknown>>;
+}): string {
+    mockAddedClipSeq += 1;
+    const id = `mock-midi-${mockAddedClipSeq}`;
+    const lengthSec = Math.max(0.1, Number(args.lengthSec) || 4);
+    const notes = args.notes ?? [];
+    mockMidiNotes.set(id, notes);
+    mockMidiMetaFor(id).role = args.role ?? "midi_take";
+    mockAddedClips.push({
+        id,
+        track_id: args.trackId ?? "track-1",
+        name: args.name ?? "Mock MIDI",
+        start_sec: Math.max(0, Number(args.startSec) || 0),
+        length_sec: lengthSec,
+        color: "blue",
+        source_start_sec: 0,
+        source_end_sec: lengthSec,
+        duration_sec: lengthSec,
+        gain: 0,
+        clip_gain: 0,
+        muted: false,
+        playback_rate: 1,
+        clip_playback_rate: 1,
+        reversed: false,
+        loop_enabled: false,
+        snap_offset_sec: 0,
+        fade_in_sec: 0,
+        fade_out_sec: 0,
+        fade_in_shape: 0,
+        fade_out_shape: 0,
+        fade_in_dir: 0,
+        fade_out_dir: 0,
+        auto_fade_in_sec: 0,
+        auto_fade_out_sec: 0,
+        active_take_id: `${id}-take-1`,
+    });
+    mockSelectedClipId = id;
+    return id;
+}
+
 /** 显式实现的 mock 方法表；未命中的方法由 Proxy 兜底。 */
 function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
     /**
@@ -899,6 +964,73 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
             sortMockNotes(notes);
             const snapshot = mockMidiSnapshot(clipId, takeId);
             return { ok: true, data: snapshot?.data, contentHash: snapshot?.contentHash };
+        },
+        get_midi_tracks: () => ({
+            ok: true,
+            tracks: [
+                { index: 0, name: "Mock Piano", note_count: 4, min_note: 60, max_note: 72 },
+                { index: 1, name: "Mock Bass", note_count: 2, min_note: 36, max_note: 48 },
+            ],
+            initial_bpm: 120,
+            has_bpm: true,
+            has_time_signature: true,
+            has_key_signature: false,
+            tempo_point_count: 1,
+            time_signature_count: 1,
+            key_signature_count: 0,
+        }),
+        create_midi_clip: (...args: unknown[]) => {
+            const clipId = mockAddMidiClip({
+                trackId: args[0] == null ? null : String(args[0]),
+                startSec: Number(args[1] ?? 0),
+                lengthSec: Number(args[2] ?? 4),
+                name: args[3] == null ? undefined : String(args[3]),
+                role: args[4] === "pitch_reference" ? "pitch_reference" : "midi_take",
+            });
+            return { ...buildMockTimeline(), created_clip_ids: [clipId] };
+        },
+        import_midi_as_take: (...args: unknown[]) => {
+            const clipId = mockAddMidiClip({
+                trackId: args[2] == null ? null : String(args[2]),
+                startSec: Number(args[3] ?? 0),
+                lengthSec: 4,
+                name: "Imported MIDI",
+                role: args[10] === "pitch_reference" ? "pitch_reference" : "midi_take",
+                notes: [
+                    { start_sec: 0, end_sec: 1, note: 60, velocity: 100, channel: 0 },
+                    { start_sec: 1, end_sec: 2, note: 64, velocity: 100, channel: 0 },
+                    { start_sec: 2, end_sec: 3, note: 67, velocity: 100, channel: 0 },
+                    { start_sec: 3, end_sec: 4, note: 72, velocity: 100, channel: 0 },
+                ],
+            });
+            return { ...buildMockTimeline(), created_clip_ids: [clipId] };
+        },
+        split_midi_clip_tracks: (...args: unknown[]) => {
+            const clipId = String(args[0] ?? "");
+            const source = mockAddedClips.find((clip) => clip.id === clipId);
+            const startSec = Number(source?.start_sec ?? 0);
+            mockAddedClips.splice(
+                mockAddedClips.findIndex((clip) => clip.id === clipId),
+                1,
+            );
+            mockMidiNotes.delete(clipId);
+            const created = [0, 1].map((index) =>
+                mockAddMidiClip({
+                    startSec,
+                    lengthSec: 2,
+                    name: `Split ${index + 1}`,
+                    notes: [
+                        {
+                            start_sec: 0,
+                            end_sec: 2,
+                            note: 60 + index * 7,
+                            velocity: 100,
+                            channel: 0,
+                        },
+                    ],
+                }),
+            );
+            return { ...buildMockTimeline(), created_clip_ids: created };
         },
         get_clip_syllable_spans: (...args: unknown[]) => {
             const clipId = String(args[0] ?? "");

@@ -65,14 +65,21 @@ export function useTimelineFileDrop({
         const tauriPath = tauriDraggedPathRef.current;
         const hasDomFile = Boolean(dt?.files && dt.files.length > 0);
         const isTauri = isTauriRuntime();
-        if (!isTauri && !hasFileDrag(dt) && !hasDomFile && !tauriPath) return;
+        /*
+         * 自定义 MIME 的本地路径：桌面 WebView 与浏览器验收的**同一条**入口。
+         * 真实拖放由 Tauri 原生通道给出 `tauriPath`；在浏览器里没有那条通道，
+         * 但 `DataTransfer` 可以携带这条路径（验收脚本据此走真实的 dragover/drop
+         * 处理器，而不是绕过它直接调导入函数）。
+         */
+        const customPath = dt?.getData?.("application/x-hifishifter-path") ?? "";
+        if (!isTauri && !hasFileDrag(dt) && !hasDomFile && !customPath && !tauriPath) return;
         e.preventDefault();
         const info = extractLocalFilePath(dt);
         const el = e.currentTarget as HTMLDivElement;
         const bounds = el.getBoundingClientRect();
         const beat = beatFromClientX(e.clientX, bounds, dragScrollLeftOf(el));
         const trackId = resolveTrackIdAtClientY(e.clientY);
-        const path = info?.path || tauriPath || "";
+        const path = info?.path || customPath || tauriPath || "";
         const fileName =
             info?.name ||
             (tauriPath
@@ -143,7 +150,8 @@ export function useTimelineFileDrop({
         const lastTauriDropPath = tauriLastDropPathRef.current;
         const hasDomFile = Boolean(dt?.files && dt.files.length > 0);
         const isTauri = isTauriRuntime();
-        if (!isTauri && !hasFileDrag(dt) && !hasDomFile && !tauriPath) return;
+        const customPath = dt?.getData?.("application/x-hifishifter-path") ?? "";
+        if (!isTauri && !hasFileDrag(dt) && !hasDomFile && !customPath && !tauriPath) return;
         e.preventDefault();
 
         if (isTauri && Date.now() - (tauriDropHandledAtRef.current || 0) < 500) {
@@ -157,7 +165,7 @@ export function useTimelineFileDrop({
         const beat = beatFromClientX(e.clientX, bounds, dragScrollLeftOf(el));
         const trackId = resolveTrackIdAtClientY(e.clientY);
         setDropPreview(null);
-        const resolvedPath = info?.path || lastTauriDropPath || tauriPath;
+        const resolvedPath = info?.path || customPath || lastTauriDropPath || tauriPath;
         if (resolvedPath) {
             tauriDraggedPathRef.current = null;
             tauriLastDropPathRef.current = null;

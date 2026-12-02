@@ -694,16 +694,6 @@ export const MenuBar: React.FC<MenuBarProps> = ({
                   onSelect: () => void handleImportMidiFromMenu(),
               },
               /*
-               * 【为什么还留一个"选择轨道"入口】默认路径（拖放 / 导入 MIDI…）
-               * 不等用户回答任何问题；但"这个文件里我只想要第 3 条轨道"是真实
-               * 需求。轨道选择器只做这一件事 —— 不再问导入目标 / 角色 / tempo map。
-               */
-              {
-                  key: "import-midi-tracks",
-                  label: t("menu_import_midi_tracks"),
-                  onSelect: () => void onImportMidiTracksFromMenu(),
-              },
-              /*
                * 速度映射是**工程级**数据，不是片段属性：它属于文件菜单，与"导入
                * 一个片段"是两件事。旧实现把它藏在"导入为音高参考块"的一个复选框里，
                * 于是用户以为只有音高参考块才需要速度。
@@ -814,6 +804,16 @@ export const MenuBar: React.FC<MenuBarProps> = ({
                   label: t("menu_import_midi"),
                   shortcut: shortcutLabel("project.importMidi"),
                   onSelect: () => void handleImportMidiFromMenu(),
+              },
+              /*
+               * 【为什么还留一个"选择轨道"入口】默认路径（拖放 / 导入 MIDI…）
+               * 不等用户回答任何问题；但"这个文件里我只想要第 3 条轨道"是真实
+               * 需求。轨道选择器只做这一件事 —— 不再问导入目标 / 角色 / tempo map。
+               */
+              {
+                  key: "import-midi-tracks",
+                  label: t("menu_import_midi_tracks"),
+                  onSelect: () => void onImportMidiTracksFromMenu(),
               },
               /*
                * 速度映射是**工程级**数据，不是片段属性：它属于文件菜单，与"导入

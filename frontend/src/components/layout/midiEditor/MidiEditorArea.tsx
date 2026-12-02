@@ -599,6 +599,8 @@ export function MidiEditorArea({
                          */
                         className="absolute inset-0 hide-scrollbar no-scroll-anchor overflow-scroll bg-qt-graph-bg"
                         data-hs-midi-scroller
+                        // 鬼影数量：浏览器门禁据此确认"同轨道其它片段确实被画了"。
+                        data-midi-ghost-count={ghostNotes.length}
                         /*
                          * 调试出口（`data-midi-px-per-sec` / `data-midi-row-height`）由
                          * 下面的内核订阅**每帧命令式写入**。

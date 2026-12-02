@@ -299,6 +299,104 @@ async function openMidiEditor(page, clipId) {
     }, clipId);
 }
 
+/** 片段在 store 里的边界与角色（G-ITEM-END / G-GHOST-ITEM 的夹具）。 */
+async function midiClipInfo(page, clipId) {
+    return page.evaluate((id) => {
+        const clip = window.__hfsStore.getState().session.clips.find((item) => item.id === id);
+        return clip
+            ? {
+                  startSec: clip.startSec,
+                  lengthSec: clip.lengthSec,
+                  trackId: clip.trackId,
+                  midiRole: clip.midiRole ?? null,
+                  midiSourcePath: clip.midiSourcePath ?? null,
+                  midiNoteCount: clip.midiNoteCount ?? null,
+              }
+            : null;
+    }, clipId);
+}
+
+/** 卷帘的滚动 / 内容 / 视口宽度（全部来自内核 dataset 与原生 scroller）。 */
+async function midiScrollMetrics(page, clipId) {
+    return page.evaluate((id) => {
+        const scroller = document.querySelector("[data-hs-midi-scroller]");
+        const clip = window.__hfsStore.getState().session.clips.find((item) => item.id === id);
+        if (!scroller || !clip) return null;
+        const pxPerSec = Number(scroller.dataset.midiPxPerSec);
+        return {
+            pxPerSec,
+            lengthSec: clip.lengthSec,
+            contentWidthPx: clip.lengthSec * pxPerSec,
+            viewportWidthPx: scroller.clientWidth,
+            scrollLeft: scroller.scrollLeft,
+            scrollWidth: scroller.scrollWidth,
+        };
+    }, clipId);
+}
+
+/** 把指针停在画布右上角（高音区通常没有音符，避免悬停改变像素）。 */
+async function parkMidiPointer(page) {
+    const geometry = await midiGeometry(page);
+    if (!geometry) return;
+    await page.mouse.move(geometry.left + geometry.width - 24, geometry.top + 8);
+    await sleep(350);
+}
+
+/** 在 mock 时间线里建一条带指定音符的 MIDI 片段，并把快照落进 store。 */
+async function createMidiClipWithNotes(page, args) {
+    return page.evaluate(async (payload) => {
+        const api = window.pywebview.api;
+        const created = await api.create_midi_clip(
+            payload.trackId,
+            payload.startSec,
+            payload.lengthSec,
+            payload.name,
+            "midi_take",
+        );
+        const clipId = created?.created_clip_ids?.[0] ?? null;
+        if (!clipId) return null;
+        const snapshot = await api.get_midi_take(clipId, null);
+        await api.edit_midi_take(clipId, null, {
+            expectedHash: snapshot?.snapshot?.contentHash,
+            ops: [{ type: "replace_notes", notes: payload.notes }],
+        });
+        const timeline = await api.get_timeline_state();
+        window.__hfsStore.dispatch({ type: "session/applyTimelinePayload", payload: timeline });
+        return clipId;
+    }, args);
+}
+
+/** 画布上 7×7 区域里与"背景参考点"的最小颜色距离。 */
+async function regionDistanceFromBackground(page, selector, x, y, referenceX) {
+    return page.evaluate(
+        ({ query, sx, sy, rx }) => {
+            const canvas = document.querySelector(query);
+            if (!canvas) return -1;
+            const rect = canvas.getBoundingClientRect();
+            const dpr = canvas.width / rect.width;
+            const ctx = canvas.getContext("2d");
+            const px = Math.round((sx - rect.left) * dpr);
+            const py = Math.round((sy - rect.top) * dpr);
+            const rxPx = Math.round((rx - rect.left) * dpr);
+            const reference = ctx.getImageData(rxPx, py, 1, 1).data;
+            const data = ctx.getImageData(px - 3, py - 3, 7, 7).data;
+            let minimum = Infinity;
+            for (let index = 0; index < data.length; index += 4) {
+                minimum = Math.min(
+                    minimum,
+                    Math.hypot(
+                        data[index] - reference[0],
+                        data[index + 1] - reference[1],
+                        data[index + 2] - reference[2],
+                    ),
+                );
+            }
+            return minimum;
+        },
+        { query: selector, sx: x, sy: y, rx: referenceX },
+    );
+}
+
 // 【为什么允许指定可执行文件】这台机器的 Edge 在 `Program Files (x86)`，而
 // playwright 的 `channel: "msedge"` 只找 `Program Files`。`HFS_BROWSER` 让同一份
 // 脚本在任何装了 Chromium 系浏览器的机器上都能跑，不需要下载浏览器。
@@ -2559,6 +2657,578 @@ try {
     }
     await patchMidiSettings({ scaleSnap: false });
     note("G-SCALE-SNAP 的「和弦音程不变」由 planMoveNotes 的单测覆盖（同一 delta 作用于整组）");
+
+    /*
+     * ══════════════════════════════════════════════════════════════════
+     * 本轮新增门禁（计划 §16.3，C14）。
+     * ══════════════════════════════════════════════════════════════════
+     */
+    await openMidiEditor(page, first);
+    await sleep(900);
+    await setMidiScroll(page, { left: 0, top: 0 });
+
+    // G-TRANSIENT：原地放下 / 右键框选松手后，画布逐像素复原。
+    {
+        const geometry = await midiGeometry(page);
+        const snapshot = await readMidiSnapshot(page, first);
+        const notesNow = snapshot?.snapshot?.data?.notes ?? [];
+        check(notesNow.length > 0, "G-TRANSIENT 夹具里有音符");
+        if (geometry && notesNow.length > 0) {
+            const note = notesNow[0];
+            const point = midiNotePoint(geometry, note);
+            await page.mouse.click(point.x, point.y);
+            await sleep(350);
+            await parkMidiPointer(page);
+            const base = await canvasHash(page, "[data-hs-midi-canvas]");
+            await page.mouse.move(point.x, point.y);
+            await page.mouse.down();
+            await page.mouse.move(point.x + 3, point.y + 1, { steps: 2 });
+            await page.mouse.move(point.x, point.y, { steps: 2 });
+            await page.mouse.up();
+            await parkMidiPointer(page);
+            await sleep(550);
+            const afterDrag = await canvasHash(page, "[data-hs-midi-canvas]");
+            check(
+                afterDrag === base,
+                "G-TRANSIENT 原地拖动松手后画布逐像素复原",
+                JSON.stringify({ base, afterDrag }),
+            );
+
+            const from = { x: geometry.left + 40, y: geometry.top + 18 };
+            const to = { x: from.x + 120, y: from.y + 100 };
+            const dragMarquee = async () => {
+                await page.mouse.move(from.x, from.y);
+                await page.mouse.down({ button: "right" });
+                await page.mouse.move(to.x, to.y, { steps: 6 });
+                await sleep(180);
+                const active = await canvasHash(page, "[data-hs-midi-canvas]");
+                await page.mouse.up({ button: "right" });
+                await parkMidiPointer(page);
+                await sleep(450);
+                return { active, settled: await canvasHash(page, "[data-hs-midi-canvas]") };
+            };
+            await dragMarquee();
+            const once = await dragMarquee();
+            check(
+                once.active !== once.settled,
+                "G-TRANSIENT 框选期间画布上确实出现了矩形",
+                JSON.stringify(once),
+            );
+            const twice = await dragMarquee();
+            check(
+                twice.settled === once.settled,
+                "G-TRANSIENT 框选松手后画布逐像素复原",
+                JSON.stringify({ once: once.settled, twice: twice.settled }),
+            );
+        }
+    }
+
+    // G-ITEM-END：整宽 6px 命中带拖动，aria / clip.lengthSec / 时间轴重绘同步。
+    {
+        const itemClip = await midiClipInfo(page, first);
+        const beforeHash = await timelineCanvasHash(page);
+        const band = await page.evaluate(() => {
+            const element = document.querySelector("[data-hs-midi-item-end]");
+            if (!element) return null;
+            const rect = element.getBoundingClientRect();
+            return {
+                x: rect.left + rect.width * 0.5,
+                y: rect.top + rect.height * 0.5,
+                value: Number(element.getAttribute("aria-valuenow")),
+                role: element.getAttribute("role"),
+                height: rect.height,
+                width: rect.width,
+            };
+        });
+        check(
+            band !== null && band.role === "slider",
+            "G-ITEM-END 找到片段末端滑块",
+            JSON.stringify(band),
+        );
+        check(band !== null && Math.abs(band.height - 6) <= 1, "G-ITEM-END 命中带仍是 6px");
+        check(
+            band !== null && band.width > 100,
+            "G-ITEM-END 命中带是整宽，不是浮块",
+            String(band?.width),
+        );
+        if (band && itemClip) {
+            await page.mouse.move(band.x, band.y);
+            await page.mouse.down();
+            await page.mouse.move(band.x + 100, band.y, { steps: 6 });
+            await page.mouse.up();
+            await sleep(900);
+            const afterClip = await midiClipInfo(page, first);
+            const afterBand = await page.evaluate(() => {
+                const element = document.querySelector("[data-hs-midi-item-end]");
+                return element ? Number(element.getAttribute("aria-valuenow")) : null;
+            });
+            const afterHash = await timelineCanvasHash(page);
+            check(
+                afterClip !== null && afterClip.lengthSec > itemClip.lengthSec + 0.05,
+                "G-ITEM-END 拖动真的改写了 clip.lengthSec",
+                JSON.stringify({ before: itemClip.lengthSec, after: afterClip?.lengthSec }),
+            );
+            check(
+                afterBand !== null &&
+                    afterClip !== null &&
+                    Math.abs(afterBand - afterClip.lengthSec) <= 0.05,
+                "G-ITEM-END aria-valuenow 与 clip.lengthSec 同步",
+                JSON.stringify({ aria: afterBand, clip: afterClip?.lengthSec }),
+            );
+            check(
+                beforeHash !== null && afterHash !== null && beforeHash !== afterHash,
+                "G-ITEM-END 时间轴画布同步重绘（矩形宽度来自同一个 clip.lengthSec）",
+                JSON.stringify({ beforeHash, afterHash }),
+            );
+        }
+    }
+
+    // G-SCROLL-END：End 滚到 contentWidth，末端边界在视口 x ≈ 0。
+    {
+        await page.evaluate(() =>
+            window.dispatchEvent(
+                new CustomEvent("hifi:zoomTimelineFocus", { detail: { factor: 2 } }),
+            ),
+        );
+        await sleep(500);
+        await page.evaluate(() => document.querySelector("[data-hs-midi-scroller]")?.focus());
+        await page.keyboard.press("End");
+        await sleep(600);
+        const metrics = await midiScrollMetrics(page, first);
+        check(metrics !== null, "G-SCROLL-END 读到卷帘几何");
+        if (metrics) {
+            check(
+                Math.abs(metrics.scrollLeft - metrics.contentWidthPx) <= 2,
+                "G-SCROLL-END scrollLeft === contentWidthPx",
+                JSON.stringify({
+                    scrollLeft: metrics.scrollLeft,
+                    contentWidthPx: metrics.contentWidthPx,
+                    max: metrics.scrollWidth - metrics.viewportWidthPx,
+                }),
+            );
+            const boundaryX = metrics.lengthSec * metrics.pxPerSec - metrics.scrollLeft;
+            check(
+                Math.abs(boundaryX) <= 2,
+                "G-SCROLL-END 片段末端边界竖线在视口 x ≈ 0",
+                String(boundaryX),
+            );
+        }
+    }
+
+    // G-ZOOM-FOCUS：聚焦缩放事件作用在当前活跃 MIDI 面板。
+    {
+        const before = await page.evaluate(() =>
+            Number(document.querySelector("[data-hs-midi-scroller]")?.dataset.midiPxPerSec),
+        );
+        await page.evaluate(() =>
+            window.dispatchEvent(
+                new CustomEvent("hifi:zoomTimelineFocus", { detail: { factor: 1.2 } }),
+            ),
+        );
+        await sleep(500);
+        const after = await page.evaluate(() =>
+            Number(document.querySelector("[data-hs-midi-scroller]")?.dataset.midiPxPerSec),
+        );
+        check(
+            Number.isFinite(before) && Number.isFinite(after) && after > before * 1.01,
+            "G-ZOOM-FOCUS 工具条缩放事件让 data-midi-px-per-sec 变大",
+            JSON.stringify({ before, after }),
+        );
+    }
+
+    // G-ZOOM-FLOOR：10 分钟片段缩到底，内容宽度不得超过视口宽度。
+    {
+        const longClipId = await page.evaluate(async () => {
+            const api = window.pywebview.api;
+            const created = await api.create_midi_clip("track-1", 0, 600, "Long MIDI", "midi_take");
+            const timeline = await api.get_timeline_state();
+            window.__hfsStore.dispatch({ type: "session/applyTimelinePayload", payload: timeline });
+            return created?.created_clip_ids?.[0] ?? null;
+        });
+        check(longClipId !== null, "G-ZOOM-FLOOR 建出 10 分钟片段");
+        if (longClipId) {
+            await openMidiEditor(page, longClipId);
+            await sleep(900);
+            for (let step = 0; step < 40; step += 1) {
+                await page.evaluate(() =>
+                    window.dispatchEvent(
+                        new CustomEvent("hifi:zoomTimelineFocus", { detail: { factor: 0.75 } }),
+                    ),
+                );
+                await sleep(15);
+            }
+            await sleep(500);
+            const metrics = await midiScrollMetrics(page, longClipId);
+            check(metrics !== null, "G-ZOOM-FLOOR 读到卷帘几何");
+            if (metrics) {
+                check(
+                    metrics.contentWidthPx <= metrics.viewportWidthPx + 4,
+                    "G-ZOOM-FLOOR 10 分钟片段缩到底仍整段可见",
+                    JSON.stringify(metrics),
+                );
+                check(
+                    metrics.pxPerSec <= metrics.viewportWidthPx / 600 + 1e-3,
+                    "G-ZOOM-FLOOR 缩放下限随片段长 / 视口宽变化",
+                    JSON.stringify({ pxPerSec: metrics.pxPerSec }),
+                );
+            }
+        }
+    }
+
+    // G-EMPTY-MARQUEE / G-EMPTY-EDIT：空态框选，再拖出一枚音符并物化片段。
+    {
+        await openMidiEditor(page, first);
+        await sleep(700);
+        for (let step = 0; step < 12; step += 1) {
+            await page.evaluate(() =>
+                window.dispatchEvent(
+                    new CustomEvent("hifi:zoomTimelineFocus", { detail: { factor: 1.5 } }),
+                ),
+            );
+            await sleep(20);
+        }
+        await sleep(400);
+        await page.evaluate(() =>
+            window.__hfsStore.dispatch({ type: "session/setMidiEditorBinding", payload: null }),
+        );
+        await sleep(700);
+        await setMidiScroll(page, { left: 0, top: 0 });
+        const emptyGeom = await midiGeometry(page);
+        check(emptyGeom !== null, "G-EMPTY-MARQUEE 空编辑器仍渲染卷帘");
+        if (emptyGeom) {
+            await parkMidiPointer(page);
+            const emptyBase = await canvasHash(page, "[data-hs-midi-canvas]");
+            const from = { x: emptyGeom.left + 60, y: emptyGeom.top + 40 };
+            const to = { x: from.x + 140, y: from.y + 110 };
+            await page.mouse.move(from.x, from.y);
+            await page.mouse.down({ button: "right" });
+            await page.mouse.move(to.x, to.y, { steps: 6 });
+            await sleep(180);
+            const active = await canvasHash(page, "[data-hs-midi-canvas]");
+            await page.mouse.up({ button: "right" });
+            await parkMidiPointer(page);
+            await sleep(500);
+            const settled = await canvasHash(page, "[data-hs-midi-canvas]");
+            check(active !== emptyBase, "G-EMPTY-MARQUEE 空态框选矩形出现");
+            check(settled === emptyBase, "G-EMPTY-MARQUEE 松手后矩形消失");
+        }
+        // 再归零一次：切到草稿 binding 之后视口会恢复上一会话的滚动位置，
+        // 若留着它，按下点会被换算成"片段末端之后"，绘制会被正确地拒绝。
+        await page.evaluate(() => {
+            const scroller = document.querySelector("[data-hs-midi-scroller]");
+            scroller.scrollLeft = 0;
+            scroller.scrollTop = 0;
+            scroller.dispatchEvent(new Event("scroll"));
+        });
+        await sleep(500);
+        const beforeClips = await page.evaluate(
+            () => window.__hfsStore.getState().session.clips.length,
+        );
+        const editGeom = await midiGeometry(page);
+        if (editGeom) {
+            const startX = editGeom.left + 160;
+            const startY = editGeom.top + editGeom.height * 0.55;
+            await page.mouse.move(startX, startY);
+            await page.mouse.down();
+            await page.mouse.move(startX + 80, startY, { steps: 8 });
+            await page.mouse.up();
+            await sleep(2600);
+        }
+        const emptyEdit = await page.evaluate(async () => {
+            const timeline = await window.pywebview.api.get_timeline_state();
+            window.__hfsStore.dispatch({ type: "session/applyTimelinePayload", payload: timeline });
+            const clips = timeline.clips ?? [];
+            const midi = clips.filter((clip) => clip.midi_note_count != null);
+            const newest = midi[midi.length - 1] ?? null;
+            return {
+                count: clips.length,
+                newestId: newest?.id ?? null,
+                newestNotes: newest?.midi_note_count ?? -1,
+                binding: window.__hfsStore.getState().session.midiEditorBinding,
+            };
+        });
+        check(
+            emptyEdit.count > beforeClips && emptyEdit.newestNotes >= 1,
+            "G-EMPTY-EDIT 空编辑器拖音符后时间线出现含音符的 MIDI 片段",
+            JSON.stringify(emptyEdit),
+        );
+        check(
+            emptyEdit.newestId !== null && emptyEdit.binding?.clipId === emptyEdit.newestId,
+            "G-EMPTY-EDIT 草稿物化后编辑器绑定到新片段",
+            JSON.stringify(emptyEdit),
+        );
+    }
+
+    // G-IMPORT-DROP：拖 .mid 到时间轴 —— 无对话框、片段出现、编辑器自动打开。
+    {
+        await openMidiEditor(page, first);
+        await sleep(600);
+        const beforeDrop = await page.evaluate(() => ({
+            clips: window.__hfsStore.getState().session.clips.length,
+            binding: window.__hfsStore.getState().session.midiEditorBinding,
+        }));
+        const dropInfo = await page.evaluate(() => {
+            const target = document.querySelector('[data-hs-timeline-kernel="1"]');
+            if (!target) return null;
+            const rect = target.getBoundingClientRect();
+            const dataTransfer = new DataTransfer();
+            dataTransfer.setData("application/x-hifishifter-path", "C:\\mock\\drop.mid");
+            const options = {
+                bubbles: true,
+                cancelable: true,
+                dataTransfer,
+                clientX: rect.left + 360,
+                clientY: rect.top + 150,
+            };
+            target.dispatchEvent(new DragEvent("dragover", options));
+            target.dispatchEvent(new DragEvent("drop", options));
+            return true;
+        });
+        check(dropInfo === true, "G-IMPORT-DROP 找到时间轴画布");
+        await sleep(2600);
+        const afterDrop = await page.evaluate(() => ({
+            clips: window.__hfsStore.getState().session.clips.length,
+            binding: window.__hfsStore.getState().session.midiEditorBinding,
+            dialog: Boolean(document.querySelector('[role="dialog"]')),
+            midiTabs: Array.from(document.querySelectorAll("[data-dock-tab]")).filter((tab) =>
+                (tab.textContent ?? "").includes("MIDI"),
+            ).length,
+        }));
+        check(
+            afterDrop.clips > beforeDrop.clips,
+            "G-IMPORT-DROP 拖入 .mid 后片段出现",
+            JSON.stringify(afterDrop),
+        );
+        check(afterDrop.dialog === false, "G-IMPORT-DROP 没有弹出对话框");
+        check(
+            afterDrop.binding?.clipId != null &&
+                afterDrop.binding.clipId !== beforeDrop.binding?.clipId,
+            "G-IMPORT-DROP 自动打开并绑定新的 MIDI 片段",
+            JSON.stringify({ before: beforeDrop.binding, after: afterDrop.binding }),
+        );
+        check(
+            afterDrop.midiTabs === 1,
+            "G-IMPORT-DROP 仍然是单例 MIDI 面板",
+            String(afterDrop.midiTabs),
+        );
+    }
+
+    // G-IMPORT-TITLE：文件 → 导入 MIDI（选择轨道）… 的标题就是 midi_import_title。
+    {
+        const menuOpened = await page.evaluate(async () => {
+            const api = window.pywebview?.api;
+            if (!api || typeof api !== "object") return false;
+            api.open_midi_dialog = async () => ({
+                ok: true,
+                canceled: false,
+                path: "C:\\mock\\menu.mid",
+            });
+            const trigger = Array.from(document.querySelectorAll("button")).find(
+                (button) => (button.textContent ?? "").trim() === "文件",
+            );
+            if (!trigger) return false;
+            trigger.click();
+            return true;
+        });
+        check(menuOpened, "G-IMPORT-TITLE 打开文件菜单");
+        await sleep(300);
+        const clicked = await page.evaluate(() => {
+            const item = Array.from(document.querySelectorAll('[role="menuitem"]')).find(
+                (node) =>
+                    (node.textContent ?? "").includes("选择轨道") ||
+                    (node.textContent ?? "").includes("Choose Tracks"),
+            );
+            if (!item) return false;
+            item.click();
+            return true;
+        });
+        check(clicked, "G-IMPORT-TITLE 点中「导入 MIDI（选择轨道）…」");
+        await sleep(700);
+        const dialogText = await page.evaluate(() => {
+            const dialog = document.querySelector('[role="dialog"]');
+            return dialog ? (dialog.textContent ?? "") : null;
+        });
+        check(dialogText !== null, "G-IMPORT-TITLE 轨道选择器已打开");
+        check(
+            dialogText !== null && dialogText.includes("导入 MIDI 轨道"),
+            "G-IMPORT-TITLE 标题等于 midi_import_title",
+            dialogText?.slice(0, 80),
+        );
+        await page.keyboard.press("Escape");
+        await sleep(300);
+    }
+
+    // G-GHOST-ITEM：同轨道两条 MIDI 片段，编辑其一 —— 另一条的鬼影像素存在。
+    {
+        await page.evaluate(() =>
+            window.__hfsStore.dispatch({
+                type: "session/setMidiEditorSettings",
+                payload: { showGhosts: true },
+            }),
+        );
+        const ghostHostId = await createMidiClipWithNotes(page, {
+            trackId: "track-1",
+            startSec: 20,
+            lengthSec: 6,
+            name: "Ghost host",
+            notes: [
+                { start_sec: 0, end_sec: 1, note: 60, velocity: 100, channel: 0 },
+                { start_sec: 1, end_sec: 2, note: 64, velocity: 100, channel: 0 },
+            ],
+        });
+        const ghostHost = ghostHostId ? await midiClipInfo(page, ghostHostId) : null;
+        if (!ghostHost) {
+            note("G-GHOST-ITEM 跳过：建不出宿主 MIDI 片段");
+        } else {
+            const neighborId = await createMidiClipWithNotes(page, {
+                trackId: ghostHost.trackId,
+                startSec: ghostHost.startSec + 0.5,
+                lengthSec: 4,
+                name: "Ghost neighbour",
+                notes: [{ start_sec: 0.5, end_sec: 1.5, note: 80, velocity: 100, channel: 0 }],
+            });
+            check(neighborId !== null, "G-GHOST-ITEM 建出同轨道的邻居片段");
+            await openMidiEditor(page, ghostHostId);
+            await sleep(900);
+            // 前面的门禁可能把缩放推到 2000 px/s；鬼影在 1s 处会跑到视口外。
+            for (let step = 0; step < 12; step += 1) {
+                await page.evaluate(() =>
+                    window.dispatchEvent(
+                        new CustomEvent("hifi:zoomTimelineFocus", { detail: { factor: 0.7 } }),
+                    ),
+                );
+                await sleep(15);
+            }
+            await sleep(400);
+            const ghostCount = await page.evaluate(() =>
+                Number(
+                    document.querySelector("[data-hs-midi-scroller]")?.dataset.midiGhostCount ?? 0,
+                ),
+            );
+            check(ghostCount > 0, "G-GHOST-ITEM 编辑器收到邻居片段的鬼影", String(ghostCount));
+            /*
+             * 像素判据：鬼影层开关前后画布必须不同。直接采某个点会被"音符恰好
+             * 不在那个像素上"误导，而整张画布的差异只可能来自鬼影层（这一帧
+             * 没有别的瞬态）。
+             */
+            await parkMidiPointer(page);
+            const ghostOn = await canvasHash(page, "[data-hs-midi-canvas]");
+            await page.evaluate(() =>
+                window.__hfsStore.dispatch({
+                    type: "session/setMidiEditorSettings",
+                    payload: { showGhosts: false },
+                }),
+            );
+            await sleep(400);
+            await parkMidiPointer(page);
+            const ghostOff = await canvasHash(page, "[data-hs-midi-canvas]");
+            await page.evaluate(() =>
+                window.__hfsStore.dispatch({
+                    type: "session/setMidiEditorSettings",
+                    payload: { showGhosts: true },
+                }),
+            );
+            check(
+                ghostOn !== ghostOff,
+                "G-GHOST-ITEM 鬼影层确实画出了像素",
+                JSON.stringify({ ghostOn, ghostOff }),
+            );
+        }
+    }
+
+    // G-READOUT-OWNER：拖动中指针移到音符上，气泡保持手势读数。
+    {
+        const ownerClipId = await createMidiClipWithNotes(page, {
+            trackId: "track-1",
+            startSec: 30,
+            lengthSec: 6,
+            name: "Readout owner",
+            notes: [
+                { start_sec: 0, end_sec: 1, note: 60, velocity: 100, channel: 0 },
+                { start_sec: 1, end_sec: 2, note: 67, velocity: 100, channel: 0 },
+                { start_sec: 2, end_sec: 3, note: 72, velocity: 100, channel: 0 },
+            ],
+        });
+        await openMidiEditor(page, ownerClipId ?? first);
+        await sleep(900);
+        for (let step = 0; step < 12; step += 1) {
+            await page.evaluate(() =>
+                window.dispatchEvent(
+                    new CustomEvent("hifi:zoomTimelineFocus", { detail: { factor: 0.7 } }),
+                ),
+            );
+            await sleep(15);
+        }
+        await sleep(400);
+        await setMidiScroll(page, { left: 0, top: 0 });
+        const ownerSnapshot = await readMidiSnapshot(page, ownerClipId ?? first);
+        const ownerNotes = ownerSnapshot?.snapshot?.data?.notes ?? [];
+        check(ownerNotes.length >= 2, "G-READOUT-OWNER 夹具里至少两枚音符");
+        const ownerPre = await midiGeometry(page);
+        if (ownerPre && ownerNotes.length > 0) {
+            await setMidiScroll(page, {
+                left: 0,
+                top: Math.max(
+                    0,
+                    (127.5 - ownerNotes[0].note) * ownerPre.rowHeight - ownerPre.height / 2,
+                ),
+            });
+        }
+        const ownerGeom = await midiGeometry(page);
+        if (ownerGeom && ownerNotes.length >= 2) {
+            const firstNote = ownerNotes[0];
+            const secondNote =
+                ownerNotes.find((note) => note.note !== firstNote.note) ?? ownerNotes[1];
+            const firstPoint = midiNotePoint(ownerGeom, firstNote);
+            const secondPoint = midiNotePoint(ownerGeom, secondNote);
+            await page.mouse.move(firstPoint.x, firstPoint.y);
+            await page.mouse.down();
+            await page.mouse.move(firstPoint.x + 20, firstPoint.y, { steps: 5 });
+            await sleep(200);
+            const gestureText = await page.evaluate(() => {
+                const node = document.querySelector('[data-hs-midi-readout="pointer"]');
+                return node && window.getComputedStyle(node).display !== "none"
+                    ? (node.textContent ?? "")
+                    : null;
+            });
+            await page.mouse.move(secondPoint.x, secondPoint.y, { steps: 4 });
+            await sleep(250);
+            const overNoteText = await page.evaluate(() => {
+                const node = document.querySelector('[data-hs-midi-readout="pointer"]');
+                return node && window.getComputedStyle(node).display !== "none"
+                    ? (node.textContent ?? "")
+                    : null;
+            });
+            await page.mouse.up();
+            await sleep(500);
+            check(
+                gestureText !== null && !gestureText.includes("力度"),
+                "G-READOUT-OWNER 拖动中是手势读数（不是悬停读数）",
+                JSON.stringify(gestureText),
+            );
+            check(
+                overNoteText !== null && !overNoteText.includes("力度"),
+                "G-READOUT-OWNER 指针移到音符上仍保持手势读数",
+                JSON.stringify(overNoteText),
+            );
+            await page.mouse.move(secondPoint.x + 30, secondPoint.y + 2);
+            await sleep(250);
+            await page.mouse.move(secondPoint.x + 1, secondPoint.y);
+            await sleep(600);
+            const hoverText = await page.evaluate(() => {
+                const node = document.querySelector('[data-hs-midi-readout="pointer"]');
+                return node && window.getComputedStyle(node).display !== "none"
+                    ? (node.textContent ?? "")
+                    : null;
+            });
+            check(
+                hoverText !== null && hoverText.includes("力度"),
+                "G-READOUT-OWNER 松手后悬停读数恢复",
+                JSON.stringify(hoverText),
+            );
+        }
+    }
+
     for (const text of notes) console.log("[info] " + text);
 } catch (error) {
     failures.push("运行异常：" + (error?.message ?? String(error)));

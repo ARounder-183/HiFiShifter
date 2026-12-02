@@ -3518,7 +3518,7 @@ function AppInner() {
               对话框本身只回答"这三类事件要不要写进工程"。
             */}
             <MidiTempoMapImportDialog
-                key={tempoMapImportPath ?? "closed"}
+                key={tempoMapImportPath ?? "tempo-map-closed"}
                 open={tempoMapImportPath != null}
                 midiPath={tempoMapImportPath}
                 onOpenChange={(next) => {
@@ -3543,7 +3543,11 @@ function AppInner() {
             />
 
             <ImportProjectDialog
-                key={projectImportPick.open ? (projectImportPick.path ?? "open") : "closed"}
+                key={
+                    projectImportPick.open
+                        ? (projectImportPick.path ?? "project-import-open")
+                        : "project-import-closed"
+                }
                 open={projectImportPick.open}
                 projectPath={projectImportPick.path}
                 hasExistingTempoMap={hasExistingTempoMap}
