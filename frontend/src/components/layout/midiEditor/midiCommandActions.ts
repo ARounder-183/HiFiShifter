@@ -78,6 +78,10 @@ import { latchSnap, type MidiSnapLatch } from "./midiSnapLatch";
 import { stretchNotes, type MidiTimeStretchAnchor } from "./midiTimeStretch";
 import type { MidiEditCommand } from "./midiCommandSpecs";
 import type { MidiItemTarget } from "./midiItemTarget";
+import type { MidiItemWindow } from "../../../features/midiEditor/itemWindow";
+import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
+import type { MidiItemBounds } from "./midiItemBounds";
+import type { MidiScaleSegment } from "../../../features/midiEditor/scaleTools";
 import type { MidiLaneMenuContext } from "./midiLaneContextMenu";
 import { midiNoteNavigationOrder, nextMidiNavigationIndex } from "./midiNoteNavigation";
 import type { MidiEditorViewportApi } from "./useMidiViewportState";
@@ -130,15 +134,27 @@ export interface MidiCommandContext {
     readonly selectionRef: React.MutableRefObject<ReadonlySet<MidiNoteHandle>>;
     readonly midiSettings: MidiEditorSettings;
     readonly timelineSnap: { readonly showMidiNotesInParamEditor: boolean };
+    /** 音乐网格（I18）。 */
+    readonly grid: MidiMusicalGrid;
+    /** @deprecated 视觉 / 迁移兜底。 */
     readonly gridSec: number;
     readonly noteLengthSec: number;
+    /** 片段工程长度（显示 / 收口）。 */
     readonly lengthSec: number;
+    /** 片段源域窗口（边界 / 越界 / fit 的唯一来源）。 */
+    readonly itemWindow: MidiItemWindow;
+    /** 片段源域边界（plan* 的唯一入参）。 */
+    readonly itemBounds: MidiItemBounds;
+    /** 工程一小节秒数（草稿收口 / Page 步进）。 */
+    readonly barSec: number;
+    /** 按段音阶（量化到音阶用）。 */
+    readonly scaleSegments: readonly MidiScaleSegment[];
     /** take 的音乐 BPM（SMF 往返的 fallback）。 */
     readonly editorBpm: number;
     readonly snapEnabled: boolean;
     readonly showGhosts: boolean;
     /** 音阶吸附：把音高吸到当前音阶（±1 半音内才修正）。 */
-    readonly snapPitch: (pitch: number) => number;
+    readonly snapPitch: (pitch: number, sec?: number) => number;
     readonly commitOps: (
         ops: MidiEditOp[],
         keepKeys?: ReadonlySet<MidiNoteHandle> | null,
@@ -175,18 +191,16 @@ export function pasteAnchorSec(ctx: MidiCommandContext) {
 }
 
 export async function insertNotesAt(ctx: MidiCommandContext, inserted: readonly MidiNote[]) {
-    const { commitOps, gridSec, notesRef, pendingRef, showNotice, t } = ctx;
+    const { commitOps, grid, notesRef, pendingRef, showNotice, t } = ctx;
     /*
      * 【边界来自片段，不来自快照】草稿态没有快照，但用户已经可以画音符 ——
      * 若这里要求 `current` 存在，第一笔会被静默丢掉（等物化之后才有快照，
      * 而物化恰好由这一笔触发）。边界用 `ctx.lengthSec`（clip.lengthSec，I14）。
      */
     if (inserted.length === 0) return;
-    const bounds = {
-        endSec: ctx.lengthSec,
-        minLengthSec: minNoteLengthSec(gridSec),
-    };
-    const clamped = clampNotesToBounds(inserted, bounds.endSec, bounds.minLengthSec);
+    const bounds = ctx.itemBounds;
+    const minLengthSec = minNoteLengthSec(grid.minStepSecAt(ctx.itemWindow.sourceStartSec));
+    const clamped = clampNotesToBounds(inserted, bounds, minLengthSec);
     if (clamped.length === 0) {
         showNotice(t("midi_notice_beyond_item"));
         return;
@@ -203,6 +217,22 @@ export async function insertNotesAt(ctx: MidiCommandContext, inserted: readonly 
         }
     }
     await commitOps(ops, keep);
+}
+
+/**
+ * 微移一步的秒数。
+ *
+ * 【为什么取选区最早起点处的步长】Swing 与 Tempo Map 下"一格"是逐段不同的。
+ * 用 0 秒处的步长会让 4 秒之后的音符在 120→60 BPM 变化后每次只挪半格。
+ */
+export function nudgeStepSec(ctx: MidiCommandContext): number {
+    const base = ctx.baseNotes();
+    let earliest = Number.POSITIVE_INFINITY;
+    for (const index of ctx.selectedIndices()) {
+        const note = base[index];
+        if (note) earliest = Math.min(earliest, note.startSec);
+    }
+    return ctx.grid.stepSecAt(Number.isFinite(earliest) ? earliest : 0);
 }
 
 export async function deleteSelected(ctx: MidiCommandContext) {
@@ -290,12 +320,24 @@ export async function stretchSelection(
  * 旧实现"收口"之后片段宽度纹丝不动 —— 用户看到的是"点了没反应"（I14）。
  */
 export async function fitLengthToContent(ctx: MidiCommandContext) {
-    const { baseNotes, itemTarget, setItemLength } = ctx;
-    if (itemTarget.kind !== "item") return;
+    const { barSec, baseNotes, itemTarget, itemWindow, setItemLength } = ctx;
+    if (itemTarget.kind === "draft") {
+        const base = baseNotes();
+        const maxEnd = base.reduce(
+            (max, note) => Math.max(max, note.endSec),
+            itemWindow.sourceStartSec,
+        );
+        setItemLength(Math.max(itemWindow.projectLengthSec, maxEnd + barSec));
+        return;
+    }
+    if (itemWindow.reversed || itemWindow.loopEnabled) return;
     const base = baseNotes();
-    const maxEnd = base.reduce((max, note) => Math.max(max, note.endSec), 0);
-    if (!(maxEnd > 0)) return;
-    setItemLength(maxEnd);
+    const maxEnd = base.reduce(
+        (max, note) => Math.max(max, note.endSec),
+        itemWindow.sourceStartSec,
+    );
+    if (!(maxEnd > itemWindow.sourceStartSec)) return;
+    setItemLength((maxEnd - itemWindow.sourceStartSec) / itemWindow.playbackRate);
 }
 
 export async function copySelectionAsSmf(ctx: MidiCommandContext) {
@@ -650,21 +692,22 @@ export function createNoteAt(
     endSec?: number,
     /** 按下时冻结的吸附判定；缺省时按当前设置现取（菜单 / 双击路径）。 */ latch?: MidiSnapLatch,
 ) {
-    const { gridSec, lengthSec, midiSettings, noteLengthSec, snapEnabled } = ctx;
-    const anchorLatch = latch ?? latchSnap({ gridSec, snapEnabled, noSnapModifier: false });
+    const { grid, itemWindow, midiSettings, noteLengthSec, snapEnabled } = ctx;
+    const anchorLatch = latch ?? latchSnap({ grid, snapEnabled, noSnapModifier: false });
     return planDrawNote({
         anchorSec: sec,
         anchorLatch,
         endSec,
         endLatch: anchorLatch,
         pitch,
-        gridSec,
+        grid,
         lengthSec: noteLengthSec,
         velocity: midiSettings.defaultVelocity,
         channel: midiSettings.defaultChannel,
         snapPitch: ctx.snapPitch,
-        // 片段末端是硬边界：新建音符在预览里就已经被截。
-        itemEndSec: lengthSec,
+        // 窗口是硬边界：新建音符在预览里就已经被截。
+        itemStartSec: itemWindow.sourceStartSec,
+        itemEndSec: itemWindow.sourceEndSec,
     });
 }
 
@@ -816,7 +859,7 @@ export function laneDeletePoint(ctx: MidiCommandContext): void {
 
 /** 把命中的控制器点吸到网格。 */
 export function laneSnapPoint(ctx: MidiCommandContext): void {
-    const { commitOps, expressionEventsRef, gridSec, lengthSec, snapEnabled } = ctx;
+    const { commitOps, expressionEventsRef, grid, itemWindow, snapEnabled } = ctx;
     const target = laneTarget(ctx);
     if (!target) return;
     const { context, spec } = target;
@@ -828,10 +871,10 @@ export function laneSnapPoint(ctx: MidiCommandContext): void {
     if (!event) return;
     const snapped = snapExpressionTime({
         timeSec: event.timeSec,
-        gridSec,
+        grid,
         snapEnabled,
         noSnap: false,
-        lengthSec,
+        lengthSec: itemWindow.sourceEndSec,
     });
     const next = movePoint({
         events,
@@ -841,7 +884,7 @@ export function laneSnapPoint(ctx: MidiCommandContext): void {
             event.kind.type === "pitch_bend" || event.kind.type === "control_change"
                 ? event.kind.value
                 : 0,
-        lengthSec,
+        lengthSec: itemWindow.sourceEndSec,
     });
     void commitOps([{ type: "set_expression", expression: next.map(toBackendExpression) }], null);
 }

@@ -20,11 +20,12 @@
  * - `snapWithLatch`：按冻结值吸一个**时间位置**；
  * - `liveEndLatch`：终点用的实时判定（只改修饰键，网格与总开关沿用起点那一份）。
  */
-import { snapSec } from "../../../features/midiEditor/midiEditorModel";
+import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 
 /** 一次吸附判定的全部输入（冻结后不再变）。 */
 export interface MidiSnapLatch {
-    readonly gridSec: number;
+    /** 冻结的音乐网格（I18）。手势期间不再重新读取设置。 */
+    readonly grid: MidiMusicalGrid;
     readonly enabled: boolean;
     /** "临时关闭吸附"修饰键是否按下。 */
     readonly noSnap: boolean;
@@ -32,7 +33,7 @@ export interface MidiSnapLatch {
 
 /** 手势开始时的输入。 */
 export interface MidiSnapSource {
-    readonly gridSec: number;
+    readonly grid: MidiMusicalGrid;
     readonly snapEnabled: boolean;
     readonly noSnapModifier: boolean;
 }
@@ -45,10 +46,8 @@ export interface MidiSnapGuide {
 
 /** 手势开始那一刻的判定：之后**永不**改变。 */
 export function latchSnap(source: MidiSnapSource): MidiSnapLatch {
-    const gridSec =
-        Number.isFinite(source.gridSec) && source.gridSec > 1e-9 ? source.gridSec : 0.25;
     return {
-        gridSec,
+        grid: source.grid,
         enabled: Boolean(source.snapEnabled),
         noSnap: Boolean(source.noSnapModifier),
     };
@@ -57,8 +56,8 @@ export function latchSnap(source: MidiSnapSource): MidiSnapLatch {
 /** 按 latch 吸一个位置（`enabled && !noSnap` 才吸）。 */
 export function snapWithLatch(latch: MidiSnapLatch, sec: number): number {
     const value = Number.isFinite(sec) ? sec : 0;
-    if (!latch.enabled || latch.noSnap || !(latch.gridSec > 1e-9)) return Math.max(0, value);
-    return snapSec(value, latch.gridSec);
+    if (!latch.enabled || latch.noSnap) return Math.max(0, value);
+    return latch.grid.snapSec(value);
 }
 
 /** 终点用的实时判定：只改修饰键，网格与总开关沿用起点那一份。 */

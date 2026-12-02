@@ -40,7 +40,7 @@ import { MidiLaneStack } from "./MidiLaneStack";
 import { MidiNoteInspectorRail } from "./MidiNoteInspectorRail";
 import { MidiItemBoundary } from "./MidiItemBoundary";
 import { MidiItemEndBand } from "./MidiItemEndBand";
-import { midiBarSec } from "./midiItemTarget";
+import { withWindowLength } from "../../../features/midiEditor/itemWindow";
 import { midiScrollbarGeometry } from "./midiScrollbar";
 import { maxScrollLeftPx, maxScrollTopPx } from "./midiViewport";
 import {
@@ -179,9 +179,12 @@ export function MidiEditorArea({
      * `roll.lengthSec` 在下一个渲染就已经是新值。旧实现另存一份"已提交值"，
      * 它的清空条件是"回读追上提交值" —— 一旦提交失败，那个值就永久挡住真实长度。
      */
-    const readItemEndSec = React.useCallback(
-        () => itemEndDraftRef.current ?? Math.max(0, roll.lengthSec),
-        [roll.lengthSec],
+    const readItemWindow = React.useCallback(
+        () =>
+            itemEndDraftRef.current == null
+                ? roll.itemWindow
+                : withWindowLength(roll.itemWindow, itemEndDraftRef.current),
+        [roll.itemWindow],
     );
     const setItemEndDraft = React.useCallback(
         (lengthSec: number | null) => {
@@ -195,8 +198,7 @@ export function MidiEditorArea({
         (lengthSec: number) => roll.setItemLength(lengthSec),
         [roll],
     );
-    const barSec = midiBarSec(timeContext.bpm, timeContext.beatsPerBar);
-    /** 草稿态（还没有实体片段）：边界线画虚线、不画越界暗区。 */
+    /** 草稿态（还没有实体片段）：边界线画虚线。 */
     const readIsDraftItem = React.useCallback(
         () => roll.itemTarget.kind === "draft",
         [roll.itemTarget],
@@ -346,9 +348,10 @@ export function MidiEditorArea({
             readSnapGuide: () => snapGuideRef.current,
             channelPaint: (channel: number) => midiChannelPaint(channel, isDark ? "dark" : "light"),
             showChannelBadge: midiSettings.showChannelBadge,
-            readItemEndSec,
+            readItemWindow,
             readHoverIndex: roll.readHoverIndex,
             scaleNotes: roll.scaleNotes,
+            scaleSegments: roll.scaleSegments,
         }),
         [
             colors,
@@ -360,11 +363,12 @@ export function MidiEditorArea({
             midiSettings.showChannelBadge,
             midiSettings.showGhosts,
             readDisplayNotes,
-            readItemEndSec,
+            readItemWindow,
             readSelectionPreview,
             roll.readHoverIndex,
             roll.readSelected,
             roll.scaleNotes,
+            roll.scaleSegments,
             snapGuideRef,
             roll.preview?.channels,
         ],
@@ -551,7 +555,7 @@ export function MidiEditorArea({
                     {/* 片段末端命中带：标尺底整宽 6px，拖它改片段长度（见组件头注）。 */}
                     <MidiItemEndBand
                         readViewport={readViewport}
-                        readItemEndSec={readItemEndSec}
+                        readItemWindow={readItemWindow}
                         onDraft={setItemEndDraft}
                         onCommit={commitItemEnd}
                         onReset={() => {
@@ -567,8 +571,7 @@ export function MidiEditorArea({
                         }}
                         onReadoutEnd={() => roll.readout.hidePointer()}
                         subscribePaint={subscribePaint}
-                        gridSec={roll.gridSec}
-                        barSec={barSec}
+                        projectGrid={roll.projectGrid}
                         snapEnabled={roll.snapEnabled}
                         label={t("midi_item_end")}
                         tooltip={t("midi_item_end_tooltip")}
@@ -661,7 +664,7 @@ export function MidiEditorArea({
                                 {/* 片段边界：越界暗区 + 1 物理像素竖线。挂在网格之上、音符之下。 */}
                                 <MidiItemBoundary
                                     readViewport={readViewport}
-                                    readItemEndSec={readItemEndSec}
+                                    readItemWindow={readItemWindow}
                                     readIsDraft={readIsDraftItem}
                                     colors={colors}
                                     viewportBus={viewportApi.bus}

@@ -62,6 +62,7 @@ import { midiLaneValueAtY, hitMidiExpressionPoint } from "./midiLaneModel";
 import type { MidiLaneMenuContext, MidiLaneMenuState } from "./useMidiEditorMenu";
 import type { MidiLaneMenuSurface } from "./midiLaneContextMenu";
 import { latchSnap } from "./midiSnapLatch";
+import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 import { indicesOfHandles, type MidiNoteHandle } from "./midiNoteIdentity";
 import { resolveMidiSelectionModifiers } from "./midiSelection";
 import type { MidiInteractionScope } from "./midiInteractionScope";
@@ -82,7 +83,7 @@ export interface MidiEditorLaneGesturesApi {
 export interface MidiEditorLaneGesturesArgs {
     readonly snapshotRef: React.RefObject<MidiTakeSnapshot | null>;
     readonly canWrite: boolean;
-    readonly gridSec: number;
+    readonly grid: MidiMusicalGrid;
     readonly snapEnabled: boolean;
     readonly lengthSec: number;
     readonly kbNoSnap: Keybinding;
@@ -159,7 +160,7 @@ export function useMidiEditorLaneGestures(
         flushCommit,
         gestureEndRef,
         gestureRef,
-        gridSec,
+        grid,
         interactionScope,
         kbErase,
         kbFineAdjust,
@@ -225,7 +226,7 @@ export function useMidiEditorLaneGestures(
         kbFineAdjust,
         kbNoSnap,
         kbValueOnly,
-        gridSec,
+        grid,
         snapEnabled,
         lengthSec,
         beginCommit,
@@ -332,7 +333,7 @@ export function useMidiEditorLaneGestures(
                 }),
                 anchorPoint: { sec: xToSec(view, x), pitch: 0 },
                 originSelection: selectionRef.current,
-                startLatch: latchSnap({ gridSec, snapEnabled, noSnapModifier: false }),
+                startLatch: latchSnap({ grid, snapEnabled, noSnapModifier: false }),
                 base,
                 laneTop: rect.top,
                 laneHeight: rect.height,
@@ -342,7 +343,7 @@ export function useMidiEditorLaneGestures(
                 lastY: y,
             };
         },
-        [gridSec, kbMultiSelect, kbRangeSelect, readViewport, selectionRef, snapEnabled],
+        [grid, kbMultiSelect, kbRangeSelect, readViewport, selectionRef, snapEnabled],
     );
 
     // ── 按下 ────────────────────────────────────────────────────────
@@ -411,7 +412,7 @@ export function useMidiEditorLaneGestures(
             const channel = expressionEditChannelFor(spec);
             const events = expressionEventsRef.current;
             const point = expressionPointOf(source, event.currentTarget, event, {
-                gridSec,
+                grid,
                 lengthSec,
                 readViewport,
                 snapEnabled,
@@ -473,7 +474,7 @@ export function useMidiEditorLaneGestures(
             expressionEventsRef,
             gestureBase,
             gestureRef,
-            gridSec,
+            grid,
             kbErase,
             kbNoSnap,
             kbVelocityRamp,
@@ -578,7 +579,7 @@ export function useMidiEditorLaneGestures(
             if (!canWrite || laneReadonlyFor(spec)) return;
             const source: MidiExpressionSource = spec.source;
             const point = expressionPointOf(source, event.currentTarget, event, {
-                gridSec,
+                grid,
                 lengthSec,
                 readViewport,
                 snapEnabled,
@@ -610,7 +611,7 @@ export function useMidiEditorLaneGestures(
             canWrite,
             commitOps,
             expressionEventsRef,
-            gridSec,
+            grid,
             kbNoSnap,
             laneReadonlyFor,
             lengthSec,
@@ -645,7 +646,7 @@ export function useMidiEditorLaneGestures(
             } else {
                 const source: MidiExpressionSource = spec.source;
                 const point = expressionPointOf(source, event.currentTarget, event, {
-                    gridSec,
+                    grid,
                     lengthSec,
                     readViewport,
                     snapEnabled,
@@ -677,7 +678,7 @@ export function useMidiEditorLaneGestures(
         [
             baseNotes,
             expressionEventsRef,
-            gridSec,
+            grid,
             kbNoSnap,
             laneMenuRef,
             lengthSec,
@@ -704,7 +705,7 @@ function expressionPointOf(
     canvas: HTMLCanvasElement,
     event: { clientX: number; clientY: number },
     options: {
-        readonly gridSec: number;
+        readonly grid: MidiMusicalGrid;
         readonly lengthSec: number;
         readonly snapEnabled: boolean;
         readonly noSnap: boolean;
@@ -733,7 +734,7 @@ function expressionPointOf(
         heightPx: Math.max(1, Math.round(rect.height)),
         timeSec: snapExpressionTime({
             timeSec: xToSec(view, x),
-            gridSec: options.gridSec,
+            grid: options.grid,
             snapEnabled: options.snapEnabled,
             noSnap: options.noSnap,
             lengthSec: options.lengthSec,

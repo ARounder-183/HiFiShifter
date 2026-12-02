@@ -29,12 +29,17 @@ import type { MidiMenuShortcuts, MidiEditCommand } from "./midiMenuModel";
 import type { MessageKey } from "../../../i18n/messages";
 import type { Keybinding } from "../../../features/keybindings/types";
 import { formatKeybinding } from "../../../features/keybindings/keybindingsSlice";
-import { gridSecFor } from "../../../features/midiEditor/midiEditorModel";
+import {
+    createMidiMusicalGrid,
+    createMidiProjectGrid,
+    type MidiMusicalGrid,
+    type MidiProjectGrid,
+} from "../../../features/midiEditor/musicalGrid";
+import { buildScaleSegments, effectiveScaleAtSec } from "../../../utils/tempoMap";
 import type { MidiPendingEditLike } from "./midiEditorTransaction";
 import { minNoteLengthSec } from "./midiEditorState";
 import { MIDI_COMMAND_ACTION_IDS } from "./midiMenuModel";
 import { buildTempoMapFromTake, takeBeatsPerBar } from "./midiTimeMapping";
-import { effectiveScaleAtSec } from "../../../utils/tempoMap";
 import { resolveScaleNotes, snapToScale, type ScaleLike } from "../../../utils/musicalScales";
 import { resolveMidiEditorColors, type MidiEditorColors } from "./midiEditorColors";
 import type { MidiItemTarget } from "./midiItemTarget";
@@ -65,7 +70,11 @@ export interface MidiEditorDerivedArgs {
     readonly beatsPerBar: number;
     readonly tempoMap: TempoMap | null;
     readonly midiSettings: MidiEditorSettings;
-    readonly timelineSnap: { readonly snapSpacing: GridSize };
+    readonly timelineSnap: {
+        readonly snapSpacing: GridSize;
+        readonly swingEnabled: boolean;
+        readonly swingPercent: number;
+    };
     readonly project: {
         readonly useCustomScale: boolean;
         readonly customScale: { readonly notes: ScaleLike } | null;
@@ -89,13 +98,25 @@ export interface MidiEditorDerived {
     readonly grid: GridSize;
     readonly snapEnabled: boolean;
     readonly showGhosts: boolean;
+    /** 音乐网格（显示 / 吸附 / 绘制 / 量化共用）。 */
+    readonly musicalGrid: MidiMusicalGrid;
+    /** 片段末端专用的工程网格（与音符网格分开，见 I18）。 */
+    readonly projectGrid: MidiProjectGrid;
+    /** @deprecated 只给尚未迁移的视觉消费者兜底：0 秒处的网格步长。 */
     readonly gridSec: number;
     readonly minLengthSec: number;
     readonly noteLengthSec: number;
     readonly projectScale: ScaleLike | undefined;
+    /** 当前（0 秒 / 视口基准）音阶音级；画布请用 `scaleSegments`。 */
     readonly scaleNotes: readonly number[];
-    /** 音阶吸附：±1 半音内才修正（大跳不吸，避免"画到别的八度"）。 */
-    readonly snapPitchToScale: (pitch: number) => number;
+    /** 按 Tempo Map 分段的音阶行带。 */
+    readonly scaleSegments: readonly {
+        readonly startSec: number;
+        readonly endSec: number;
+        readonly pitchClasses: readonly number[];
+    }[];
+    /** 音阶吸附：±1 半音内才修正（按 `sec` 所在段）。 */
+    readonly snapPitchToScale: (pitch: number, sec?: number) => number;
     readonly colors: MidiEditorColors;
     readonly timeContext: TimeFormatContext;
     /** 绝对位置：项目当前主时间单位（与标尺、光标读数、片段提示同一个函数）。 */
@@ -133,7 +154,8 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
      * take 的 `length_sec` 仍然是内容长度：它出现在信息对话框里、决定导出 SMF 的
      * 末事件、是"收口到内容"的目标 —— 但它不再是这条竖线。
      */
-    const lengthSec = itemTarget.lengthSec;
+    const lengthSec = itemTarget.projectLengthSec;
+    const itemWindow = itemTarget.itemWindow;
 
     /*
      * 编辑器的**音乐时间**来自 take 自己，而不是工程。
@@ -170,8 +192,8 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         const barSec = (60 / Math.max(1, editorBpm)) * Math.max(1, editorBeatsPerBar);
         const visible = pending?.after ?? notes;
         const maxEnd = visible.reduce((max, note) => Math.max(max, note.endSec), 0);
-        return Math.max(lengthSec, maxEnd) + barSec;
-    }, [editorBpm, editorBeatsPerBar, lengthSec, notes, pending]);
+        return Math.max(itemWindow.sourceEndSec, maxEnd) + barSec;
+    }, [editorBpm, editorBeatsPerBar, itemWindow.sourceEndSec, notes, pending]);
 
     /**
      * MIDI 自己的网格 / 吸附划分。
@@ -186,17 +208,57 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         : midiSettings.grid;
     const snapEnabled = midiSettings.snapEnabled;
     const showGhosts = midiSettings.showGhosts;
-    const gridSec = React.useMemo(() => gridSecFor(editorBpm, grid), [editorBpm, grid]);
+    const musicalGrid = React.useMemo(
+        () =>
+            createMidiMusicalGrid({
+                bpm: editorBpm,
+                beatsPerBar: editorBeatsPerBar,
+                grid,
+                tempoMap: editorTempoMap,
+                swingPercent: midiSettings.swingEnabled ? midiSettings.swingPercent : 0,
+            }),
+        [
+            editorBpm,
+            editorBeatsPerBar,
+            editorTempoMap,
+            grid,
+            midiSettings.swingEnabled,
+            midiSettings.swingPercent,
+        ],
+    );
+    const projectGrid = React.useMemo(
+        () =>
+            createMidiProjectGrid({
+                bpm,
+                beatsPerBar,
+                grid: timelineSnap.snapSpacing,
+                tempoMap,
+                swingPercent: timelineSnap.swingEnabled ? timelineSnap.swingPercent : 0,
+            }),
+        [
+            bpm,
+            beatsPerBar,
+            tempoMap,
+            timelineSnap.snapSpacing,
+            timelineSnap.swingEnabled,
+            timelineSnap.swingPercent,
+        ],
+    );
+    const gridSec = React.useMemo(() => musicalGrid.stepSecAt(0), [musicalGrid]);
     const minLengthSec = React.useMemo(() => minNoteLengthSec(gridSec), [gridSec]);
     /**
-     * 新音符的默认长度（秒）。
-     *
-     * 【为什么用同一个 `gridSecFor`】默认长度与网格是**同一种量**（音乐时值的划分），
-     * 换算必须走同一个函数 —— 各写一份 BPM 换算，在 6/8 或变速工程里就会分叉。
+     * 新音符的默认长度（秒）。用同一张音乐网格的时值换算，而不是另写一份 BPM 算术。
      */
     const noteLengthSec = React.useMemo(
-        () => gridSecFor(editorBpm, midiSettings.noteLength),
-        [editorBpm, midiSettings.noteLength],
+        () =>
+            createMidiMusicalGrid({
+                bpm: editorBpm,
+                beatsPerBar: editorBeatsPerBar,
+                grid: midiSettings.noteLength,
+                tempoMap: editorTempoMap,
+                swingPercent: 0,
+            }).stepSecAt(0),
+        [editorBpm, editorBeatsPerBar, editorTempoMap, midiSettings.noteLength],
     );
 
     /** 工程音阶（与参数编辑器**同一份**状态：自定义音阶优先，否则基础音阶）。 */
@@ -207,17 +269,57 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
                 : project.baseScale,
         [project],
     );
-    /** 当前要画的音级集合（空 = 不高亮）。 */
+    /** 当前（0 秒）要画的音级集合；分段绘制见 `scaleSegments`。 */
     const scaleNotes = React.useMemo<readonly number[]>(() => {
         if (scaleHighlightMode !== "always") return [];
         const scale = effectiveScaleAtSec(editorTempoMap, 0, projectScale);
         return scale ? resolveScaleNotes(scale) : [];
     }, [editorTempoMap, projectScale, scaleHighlightMode]);
-    /** 音阶吸附：±1 半音内才修正（大跳不吸，避免"画到别的八度"）。 */
+    const scaleSegments = React.useMemo(() => {
+        if (scaleHighlightMode !== "always") return [];
+        const built = buildScaleSegments(
+            editorTempoMap,
+            projectScale,
+            itemWindow.sourceStartSec,
+            Math.max(itemWindow.sourceEndSec, contentLengthSec),
+        );
+        if (built == null) {
+            const notes = projectScale ? resolveScaleNotes(projectScale) : [];
+            return notes.length === 0
+                ? []
+                : [
+                      {
+                          startSec: itemWindow.sourceStartSec,
+                          endSec: Math.max(itemWindow.sourceEndSec, contentLengthSec),
+                          pitchClasses: notes.map((value) => ((value % 12) + 12) % 12),
+                      },
+                  ];
+        }
+        return built
+            .filter(
+                (segment): segment is typeof segment & { scale: ScaleLike } =>
+                    segment.scale != null,
+            )
+            .map((segment) => ({
+                startSec: segment.startSec,
+                endSec: segment.endSec,
+                pitchClasses: resolveScaleNotes(segment.scale).map(
+                    (value) => ((value % 12) + 12) % 12,
+                ),
+            }));
+    }, [
+        contentLengthSec,
+        editorTempoMap,
+        itemWindow.sourceEndSec,
+        itemWindow.sourceStartSec,
+        projectScale,
+        scaleHighlightMode,
+    ]);
+    /** 音阶吸附：±1 半音内才修正（按目标起点所在段取音阶）。 */
     const snapPitchToScale = React.useCallback(
-        (pitch: number): number => {
+        (pitch: number, sec = 0): number => {
             if (!midiSettings.scaleSnap) return pitch;
-            const scale = effectiveScaleAtSec(editorTempoMap, 0, projectScale);
+            const scale = effectiveScaleAtSec(editorTempoMap, sec, projectScale);
             if (!scale) return pitch;
             const candidate = snapToScale(pitch, scale);
             return Math.abs(candidate - pitch) <= 1 ? candidate : pitch;
@@ -275,11 +377,14 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         grid,
         snapEnabled,
         showGhosts,
+        musicalGrid,
+        projectGrid,
         gridSec,
         minLengthSec,
         noteLengthSec,
         projectScale,
         scaleNotes,
+        scaleSegments,
         snapPitchToScale,
         colors,
         timeContext,

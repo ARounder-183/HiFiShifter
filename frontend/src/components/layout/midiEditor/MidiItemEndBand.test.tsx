@@ -20,6 +20,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { MIDI_ITEM_LENGTH } from "../../../features/midiEditor/settings";
+import { resolveMidiDraftWindow, withWindowLength } from "../../../features/midiEditor/itemWindow";
+import { testGrid } from "../../../test/midiGrid";
 import { MIDI_ITEM_END_HIT_PX, MidiItemEndBand } from "./MidiItemEndBand";
 import type { MidiViewport } from "./midiViewport";
 
@@ -72,16 +74,19 @@ function pointerEvent(
     return event;
 }
 
+/** 基线片段窗口：0 起点、2.5s 长度、无速率（拖动草稿在它之上换长度）。 */
+const BASE_WINDOW = resolveMidiDraftWindow(2.5);
+
 function mount(overrides: Partial<Record<string, unknown>> = {}) {
     /*
-     * 草稿与读取器必须**连起来**：面板的 `readItemEndSec` 读的就是 `onDraft` 写进去
+     * 草稿与读取器必须**连起来**：面板的 `readItemWindow` 读的就是 `onDraft` 写进去
      * 的那个 ref（`itemEndDraftRef`）。把它们各造一个常量，测的就不是真实接线 ——
      * 拖动时锚点会不会跟手，只有连起来才测得到。
      */
     let draft: number | null = null;
     const props = {
         readViewport: () => VIEW,
-        readItemEndSec: () => draft ?? 2.5,
+        readItemWindow: () => withWindowLength(BASE_WINDOW, draft ?? 2.5),
         onDraft: vi.fn((next: number | null) => {
             draft = next;
         }),
@@ -90,8 +95,8 @@ function mount(overrides: Partial<Record<string, unknown>> = {}) {
         onReadout: vi.fn(),
         onReadoutEnd: vi.fn(),
         subscribePaint: () => () => {},
-        gridSec: 0.25,
-        barSec: 2,
+        // 工程网格：一步 0.25s、一小节 8 步（= 2s）。
+        projectGrid: testGrid(0.25, 8),
         snapEnabled: true,
         label: "Item end",
         tooltip: "Drag to change the clip length",
@@ -144,7 +149,7 @@ test("命中带是整宽的 6px，锚点不可点", () => {
 });
 
 test("末端跑出视口时只藏锚点，命中带仍在（这是它存在的理由）", () => {
-    const { element } = mount({ readItemEndSec: () => 100 });
+    const { element } = mount({ readItemWindow: () => withWindowLength(BASE_WINDOW, 100) });
     const anchor = element.firstElementChild as HTMLElement;
     expect(anchor.style.display).toBe("none");
     expect(element.style.height).toBe("6px");
@@ -257,7 +262,9 @@ test("PageUp / PageDown = ±1 小节（DAW 的通用步长）", () => {
 });
 
 test("已经在上界时按 → 不产生空提交", () => {
-    const { element, props } = mount({ readItemEndSec: () => MIDI_ITEM_LENGTH.max });
+    const { element, props } = mount({
+        readItemWindow: () => withWindowLength(BASE_WINDOW, MIDI_ITEM_LENGTH.max),
+    });
     press(element, "ArrowRight");
     expect(props.onCommit).not.toHaveBeenCalled();
 });

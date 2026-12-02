@@ -47,11 +47,14 @@ import {
     type MidiChannelPaint,
 } from "../../../features/midiEditor/channelIdentity";
 import type { MidiSnapGuide } from "./midiSnapLatch";
+import type { MidiItemWindow } from "../../../features/midiEditor/itemWindow";
+import { isBeyondItem, itemBoundsOf } from "./midiItemBounds";
 import { deviceColumnLeftPx, horizontalHairlineGeometry } from "../../../utils/devicePixelLine";
 import {
     noteRect,
     rowTopAtPitch,
     secToX,
+    yOfPitch,
     visiblePitchBounds,
     type MidiViewport,
 } from "./midiViewport";
@@ -98,8 +101,14 @@ export interface MidiNotesCanvasData {
         readonly current: { readonly sec: number; readonly pitch: number };
     } | null;
     readonly readSnapGuide: () => MidiSnapGuide | null;
-    /** 当前音阶的音级（空数组 = 不高亮）。 */
+    /** 当前音阶的音级（0 秒段；仅分段数据缺失时兜底）。 */
     readonly scaleNotes: readonly number[];
+    /** 按 Tempo Map 分段的音阶行带。 */
+    readonly scaleSegments: readonly {
+        readonly startSec: number;
+        readonly endSec: number;
+        readonly pitchClasses: readonly number[];
+    }[];
     /**
      * 通道身份色（16 色身份调色板，跟随主题）。
      *
@@ -111,12 +120,12 @@ export interface MidiNotesCanvasData {
     /** 是否在宽音符右端写通道号（色觉障碍的唯一冗余编码）。 */
     readonly showChannelBadge: boolean;
     /**
-     * 片段末端（秒）。
+     * 片段窗口（源域）。
      *
      * 越界音符（导入的素材）不删除、不改写，但必须**看得出来**在片段之外：
      * 降 alpha + 稀疏斜线。夹取规则见 `midiItemBounds`。
      */
-    readonly readItemEndSec: () => number;
+    readonly readItemWindow: () => MidiItemWindow;
     /**
      * 当前悬停音符的**下标**（-1 = 没有）。
      *
@@ -187,14 +196,31 @@ export function MidiEditorNotesCanvas({
              * 只画属于当前音阶的音高行，压在黑键带之上、音符之下 —— 它是背景信息，
              * 不该盖住任何可交互对象。
              */
-            if (d.scaleNotes.length > 0) {
-                const pitchClasses = new Set(d.scaleNotes.map((value) => ((value % 12) + 12) % 12));
+            const scaleSegments =
+                d.scaleSegments.length > 0
+                    ? d.scaleSegments
+                    : d.scaleNotes.length > 0
+                      ? [
+                            {
+                                startSec: Number.NEGATIVE_INFINITY,
+                                endSec: Number.POSITIVE_INFINITY,
+                                pitchClasses: d.scaleNotes.map((value) => ((value % 12) + 12) % 12),
+                            },
+                        ]
+                      : [];
+            if (scaleSegments.length > 0) {
                 ctx.fillStyle = colors.scaleRowBand;
-                for (let pitch = bounds.low; pitch <= bounds.high; pitch += 1) {
-                    if (!pitchClasses.has(((pitch % 12) + 12) % 12)) continue;
-                    const top = rowTopAtPitch(view, pitch);
-                    if (top > height || top + view.rowHeightPx < 0) continue;
-                    ctx.fillRect(0, top, width, view.rowHeightPx);
+                for (const segment of scaleSegments) {
+                    const left = Math.max(0, secToX(view, segment.startSec));
+                    const right = Math.min(width, secToX(view, segment.endSec));
+                    if (right <= left) continue;
+                    const pitchClasses = new Set(segment.pitchClasses);
+                    for (let pitch = bounds.low; pitch <= bounds.high; pitch += 1) {
+                        if (!pitchClasses.has(((pitch % 12) + 12) % 12)) continue;
+                        const top = rowTopAtPitch(view, pitch);
+                        if (top > height || top + view.rowHeightPx < 0) continue;
+                        ctx.fillRect(left, top, right - left, view.rowHeightPx);
+                    }
                 }
             }
 
@@ -226,7 +252,7 @@ export function MidiEditorNotesCanvas({
             // 框选预览（手势期间的下标集合）优先；否则读模型算好的选中下标。
             const selectedIndices = preview ?? d.readSelected();
             const hoverIndex = d.readHoverIndex();
-            const itemEndSec = Math.max(0, d.readItemEndSec());
+            const itemBounds = itemBoundsOf(d.readItemWindow());
 
             /**
              * 画一枚音符。
@@ -244,7 +270,8 @@ export function MidiEditorNotesCanvas({
                 const hovered = index === hoverIndex;
                 const audible = isChannelAudible(d.audibleChannels, note.channel);
                 const spec = d.channelPaint(note.channel);
-                const beyond = note.endSec > itemEndSec + 1e-6 || note.startSec < -1e-6;
+                const beyondState = isBeyondItem(note, itemBounds);
+                const beyond = beyondState.start || beyondState.end;
                 // 不可听（试听通道过滤）与越界都是"整体降透明"，两者相乘。
                 const alpha =
                     (audible ? 1 : colors.noteInaudibleAlpha) * (beyond ? BEYOND_ITEM_ALPHA : 1);
@@ -380,8 +407,13 @@ export function MidiEditorNotesCanvas({
                 // 内容坐标 → 视口投影。滚动 / 缩放后框会跟着内容伸/缩，而不是留在屏幕上。
                 const x0 = secToX(view, marquee.anchor.sec);
                 const x1 = secToX(view, marquee.current.sec);
-                const y0 = rowTopAtPitch(view, marquee.anchor.pitch);
-                const y1 = rowTopAtPitch(view, marquee.current.pitch);
+                /*
+                 * 框选锚点是**连续音高**（pitchAtY 的返回值），必须用 yOfPitch 投影。
+                 * rowTopAtPitch 只接受整数行（内部再 +1），把连续值传进去会让框整体
+                 * 上移最多一整行 —— 用户看到的就是"实际选择范围比框往下一个半音"。
+                 */
+                const y0 = yOfPitch(view, marquee.anchor.pitch);
+                const y1 = yOfPitch(view, marquee.current.pitch);
                 const left = Math.min(x0, x1);
                 const top = Math.min(y0, y1);
                 const w = Math.abs(x1 - x0);

@@ -6,6 +6,8 @@
  */
 import { describe, expect, it } from "vitest";
 
+import { testGrid } from "../../../test/midiGrid";
+
 import { resolveMidiSourceSeek, snapMidiSourceSec } from "./midiSeekTarget";
 import type { ClipInfo } from "../../../features/session/sessionTypes";
 
@@ -28,17 +30,21 @@ function clip(overrides: Partial<ClipInfo>): ClipInfo {
 
 describe("snapMidiSourceSec", () => {
     it("吸附开启时按网格取整", () => {
-        expect(snapMidiSourceSec({ sourceSec: 1.13, gridSec: 0.25, snapEnabled: true })).toBe(1.25);
+        expect(
+            snapMidiSourceSec({ sourceSec: 1.13, grid: testGrid(0.25), snapEnabled: true }),
+        ).toBe(1.25);
     });
 
     it("吸附关闭时原样返回", () => {
-        expect(snapMidiSourceSec({ sourceSec: 1.13, gridSec: 0.25, snapEnabled: false })).toBe(
-            1.13,
-        );
+        expect(
+            snapMidiSourceSec({ sourceSec: 1.13, grid: testGrid(0.25), snapEnabled: false }),
+        ).toBe(1.13);
     });
 
-    it("网格非法时退回原值（不除以 0）", () => {
-        expect(snapMidiSourceSec({ sourceSec: 1.13, gridSec: 0, snapEnabled: true })).toBe(1.13);
+    it("步长非法时网格回退到 1/4（不除以 0）", () => {
+        expect(snapMidiSourceSec({ sourceSec: 1.13, grid: testGrid(0), snapEnabled: true })).toBe(
+            1.25,
+        );
     });
 });
 
@@ -49,7 +55,7 @@ describe("resolveMidiSourceSeek", () => {
                 sourceSec: 1,
                 clip: clip({ startSec: 10 }),
                 snapEnabled: false,
-                gridSec: 0.25,
+                grid: testGrid(0.25),
                 noSnap: false,
             }),
         ).toBe(11);
@@ -61,7 +67,7 @@ describe("resolveMidiSourceSeek", () => {
                 sourceSec: 1.13,
                 clip: clip({ startSec: 10 }),
                 snapEnabled: true,
-                gridSec: 0.25,
+                grid: testGrid(0.25),
                 noSnap: false,
             }),
         ).toBe(11.25);
@@ -73,7 +79,7 @@ describe("resolveMidiSourceSeek", () => {
                 sourceSec: 1.13,
                 clip: clip({ startSec: 10 }),
                 snapEnabled: true,
-                gridSec: 0.25,
+                grid: testGrid(0.25),
                 noSnap: true,
             }),
         ).toBeCloseTo(11.13, 9);
@@ -85,7 +91,7 @@ describe("resolveMidiSourceSeek", () => {
                 sourceSec: 2,
                 clip: clip({ startSec: 0, playbackRate: 2 }),
                 snapEnabled: false,
-                gridSec: 0.25,
+                grid: testGrid(0.25),
                 noSnap: false,
             }),
         ).toBe(1);
@@ -98,7 +104,7 @@ describe("resolveMidiSourceSeek", () => {
                 sourceSec: 1,
                 clip: clip({ reversed: true }),
                 snapEnabled: false,
-                gridSec: 0.25,
+                grid: testGrid(0.25),
                 noSnap: false,
             }),
         ).toBe(3);
@@ -110,7 +116,7 @@ describe("resolveMidiSourceSeek", () => {
                 sourceSec: 5,
                 clip: clip({ loopEnabled: true, loopPeriodSec: 4 }),
                 snapEnabled: false,
-                gridSec: 0.25,
+                grid: testGrid(0.25),
                 noSnap: false,
             }),
         ).toBe(1);
@@ -122,7 +128,7 @@ describe("resolveMidiSourceSeek", () => {
                 sourceSec: 0.5,
                 clip: clip({ sourceStartSec: 1 }),
                 snapEnabled: false,
-                gridSec: 0.25,
+                grid: testGrid(0.25),
                 noSnap: false,
             }),
         ).toBeNull();
@@ -134,7 +140,7 @@ describe("resolveMidiSourceSeek", () => {
                 sourceSec: 1.13,
                 clip: null,
                 snapEnabled: true,
-                gridSec: 0.25,
+                grid: testGrid(0.25),
                 noSnap: false,
             }),
         ).toBe(1.25);
@@ -147,7 +153,7 @@ describe("resolveMidiSourceSeek", () => {
                 clip: null,
                 draftStartSec: 12,
                 snapEnabled: true,
-                gridSec: 0.25,
+                grid: testGrid(0.25),
                 noSnap: false,
             }),
         ).toBe(13.25);
@@ -157,7 +163,7 @@ describe("resolveMidiSourceSeek", () => {
                 sourceSec: 2,
                 clip: null,
                 snapEnabled: false,
-                gridSec: 0.25,
+                grid: testGrid(0.25),
                 noSnap: false,
             }),
         ).toBe(2);
@@ -168,7 +174,7 @@ describe("resolveMidiSourceSeek", () => {
                 clip: null,
                 draftStartSec: 0,
                 snapEnabled: false,
-                gridSec: 0.25,
+                grid: testGrid(0.25),
                 noSnap: false,
             }),
         ).toBe(0);
@@ -180,7 +186,7 @@ describe("resolveMidiSourceSeek", () => {
                 sourceSec: Number.NaN,
                 clip: clip({}),
                 snapEnabled: false,
-                gridSec: 0.25,
+                grid: testGrid(0.25),
                 noSnap: false,
             }),
         ).toBeNull();

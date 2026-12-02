@@ -230,7 +230,7 @@ export function MidiEditorPanel(_props: Props) {
                 transform={{
                     notes: shell.notes,
                     selectedNotes: shell.selectedNotes,
-                    gridSec: shell.gridSec,
+                    grid: shell.musicalGrid,
                     commitNextNotes: shell.commitNextNotes,
                     quantizeNotesLocal: shell.quantizeNotesLocal,
                     transposeNotesLocal: shell.transposeNotesLocal,

@@ -82,7 +82,16 @@ describe("sourceToProject", () => {
     it("returns null for a source position before the window", () => {
         expect(sourceToProject(clip(), 1.5)).toBeNull();
         expect(sourceToProject(clip(), Number.NaN)).toBeNull();
-        expect(sourceToProject(clip({ sourceEndSec: 2 }), 2)).toBeNull();
+    });
+
+    /*
+     * 【为什么陈旧 sourceEndSec 必须被忽略】它是**存储**字段：裁剪之后、长度改动
+     * 之后都可能还是旧值。正放分支的窗口由 `sourceStart + length × rate` 唯一决定，
+     * 读它就等于让"上一次的长度"决定"这一次能点到哪里"。
+     */
+    it("ignores a stale sourceEndSec in the forward branch", () => {
+        expect(sourceToProject(clip({ sourceEndSec: 2 }), 2)).toBeCloseTo(10, 9);
+        expect(sourceToProject(clip({ sourceEndSec: 2 }), 6)).toBeCloseTo(14, 9);
     });
 
     it("keeps positions past the window end (the ruler extends there)", () => {

@@ -6,6 +6,8 @@
  */
 import { describe, expect, it } from "vitest";
 
+import { testGrid } from "../../../test/midiGrid";
+
 import type { MidiNote } from "../../../features/midiEditor/types";
 import { latchSnap } from "./midiSnapLatch";
 import {
@@ -98,7 +100,7 @@ describe("移动", () => {
             dyPx: -12, // 一行 = 1 个半音
             pxPerSec: 1000,
             rowHeightPx: 12,
-            gridSec: 0.1,
+            grid: testGrid(0.1),
             snapEnabled: false,
             snapPitch,
         });
@@ -118,7 +120,7 @@ describe("移动", () => {
             dyPx: -12,
             pxPerSec: 1000,
             rowHeightPx: 12,
-            gridSec: 0.1,
+            grid: testGrid(0.1),
             snapEnabled: false,
         } as const;
         const plain = planMoveNotes(args);
@@ -137,7 +139,7 @@ describe("移动", () => {
             dyPx: 0,
             pxPerSec: 1000,
             rowHeightPx: 12,
-            gridSec: 0.1,
+            grid: testGrid(0.1),
             snapEnabled: true,
         });
         expect(plan).not.toBeNull();
@@ -160,7 +162,7 @@ describe("移动", () => {
             dyPx: 0,
             pxPerSec: 100,
             rowHeightPx: 12,
-            gridSec: 0.1,
+            grid: testGrid(0.1),
             snapEnabled: false,
         });
         expect(plan!.deltaSec).toBeCloseTo(0.33, 9);
@@ -175,7 +177,7 @@ describe("移动", () => {
             dyPx: -24,
             pxPerSec: 100,
             rowHeightPx: 12,
-            gridSec: 0.1,
+            grid: testGrid(0.1),
             snapEnabled: false,
         });
         expect(plan!.deltaPitch).toBe(2);
@@ -193,7 +195,7 @@ describe("移动", () => {
             dyPx: 120, // 向下 10 行
             pxPerSec: 100,
             rowHeightPx: 12,
-            gridSec: 0.1,
+            grid: testGrid(0.1),
             snapEnabled: false,
         });
         // 最低音 1 只能降到 0，因此整组只降 1
@@ -211,7 +213,7 @@ describe("移动", () => {
             dyPx: 0,
             pxPerSec: 100,
             rowHeightPx: 12,
-            gridSec: 0.1,
+            grid: testGrid(0.1),
             snapEnabled: false,
         });
         expect(plan!.notes[0]!.startSec).toBeCloseTo(0, 9);
@@ -228,7 +230,7 @@ describe("移动", () => {
                 dyPx: 0,
                 pxPerSec: 100,
                 rowHeightPx: 12,
-                gridSec: 0.1,
+                grid: testGrid(0.1),
                 snapEnabled: true,
             }),
         ).toBeNull();
@@ -244,7 +246,7 @@ describe("拉伸", () => {
             edge: "right",
             dxPx: -10000,
             pxPerSec: 100,
-            gridSec: 0.5,
+            grid: testGrid(0.5),
             snapEnabled: false,
         });
         expect(plan!.notes[0]!.endSec).toBeGreaterThan(plan!.notes[0]!.startSec);
@@ -262,7 +264,7 @@ describe("拉伸", () => {
             edge: "left",
             dxPx: -10000,
             pxPerSec: 100,
-            gridSec: 0.1,
+            grid: testGrid(0.1),
             snapEnabled: false,
         });
         expect(plan!.notes[0]!.startSec).toBeGreaterThanOrEqual(0);
@@ -277,7 +279,7 @@ describe("拉伸", () => {
             edge: "left",
             dxPx: 2,
             pxPerSec: 100,
-            gridSec: 0.25,
+            grid: testGrid(0.25),
             snapEnabled: true,
         });
         // 0.31 + 0.02 = 0.33 → 最近格点是 0.25（1.32 舍入到 1）
@@ -286,15 +288,15 @@ describe("拉伸", () => {
 });
 
 describe("绘制", () => {
-    const latch = (snapEnabled: boolean, gridSec = 0.25) =>
-        latchSnap({ gridSec, snapEnabled, noSnapModifier: false });
+    const latch = (snapEnabled: boolean, stepSec = 0.25) =>
+        latchSnap({ grid: testGrid(stepSec), snapEnabled, noSnapModifier: false });
 
     it("长度默认一个网格步长，音高取整并夹紧", () => {
         const created = planDrawNote({
             anchorSec: 0.3,
             anchorLatch: latch(true),
             pitch: 60.6,
-            gridSec: 0.25,
+            grid: testGrid(0.25),
             velocity: 100,
             channel: 3,
         });
@@ -309,7 +311,7 @@ describe("绘制", () => {
             anchorSec: 0,
             anchorLatch: latch(true),
             pitch: 60,
-            gridSec: 0.25,
+            grid: testGrid(0.25),
             lengthSec: 0.5,
             velocity: 100,
             channel: 0,
@@ -320,7 +322,7 @@ describe("绘制", () => {
             anchorSec: 0,
             anchorLatch: latch(true),
             pitch: 60,
-            gridSec: 0.25,
+            grid: testGrid(0.25),
             lengthSec: 0.001,
             velocity: 100,
             channel: 0,
@@ -333,7 +335,7 @@ describe("绘制", () => {
             anchorSec: 0,
             anchorLatch: latch(true, 0.5),
             pitch: 60,
-            gridSec: 0.5,
+            grid: testGrid(0.5),
             lengthSec: 0.125,
             velocity: 100,
             channel: 0,
@@ -350,7 +352,7 @@ describe("绘制", () => {
             // 拖到一半按下"临时关闭吸附"：起点仍在 0.25，终点保持 0.62。
             endLatch: { ...anchorLatch, noSnap: true },
             pitch: 60,
-            gridSec: 0.25,
+            grid: testGrid(0.25),
             velocity: 100,
             channel: 0,
         });
@@ -363,7 +365,7 @@ describe("绘制", () => {
             anchorSec: 0.313,
             anchorLatch: latch(false),
             pitch: 60,
-            gridSec: 0.25,
+            grid: testGrid(0.25),
             velocity: 100,
             channel: 0,
         });
@@ -375,7 +377,7 @@ describe("绘制", () => {
             anchorSec: 0,
             anchorLatch: latch(false),
             pitch: 200,
-            gridSec: 0.25,
+            grid: testGrid(0.25),
             velocity: 999,
             channel: 99,
         });

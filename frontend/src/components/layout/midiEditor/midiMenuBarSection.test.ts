@@ -16,6 +16,7 @@ import { MIDI_EDIT_COMMANDS, type MidiEditCommand, type MidiMenuShortcuts } from
 import {
     MIDI_MENU_BAR_EXCLUDED,
     midiMenuBarEntries,
+    type MidiMenuBarEntry,
     type MidiMenuBarInput,
 } from "./midiMenuBarSection";
 import type { MidiEditorUiState } from "../../../features/session/sessionSlice/types";
@@ -37,15 +38,26 @@ function build(ui: Partial<MidiEditorUiState> = {}): MidiMenuBarInput {
     return { ui: { ...READY_UI, ...ui }, shortcuts: SHORTCUTS, t };
 }
 
+/** 拍平（含子菜单）：菜单栏与右键菜单共用一棵树，因此命令可能住在容器里。 */
+function flatten(entries: readonly MidiMenuBarEntry[]): MidiMenuBarEntry[] {
+    const out: MidiMenuBarEntry[] = [];
+    for (const entry of entries) {
+        out.push(entry);
+        if (entry.items) out.push(...flatten(entry.items));
+    }
+    return out;
+}
+
 function commandsOf(input: MidiMenuBarInput): MidiEditCommand[] {
-    return midiMenuBarEntries(input)
+    return flatten(midiMenuBarEntries(input))
         .map((entry) => entry.command)
         .filter((command): command is MidiEditCommand => command != null);
 }
 
 /** 某条命令在给定状态下的禁用态（不存在的命令返回 `undefined`）。 */
 function disabled(ui: Partial<MidiEditorUiState>, command: MidiEditCommand): boolean | undefined {
-    return midiMenuBarEntries(build(ui)).find((entry) => entry.command === command)?.disabled;
+    return flatten(midiMenuBarEntries(build(ui))).find((entry) => entry.command === command)
+        ?.disabled;
 }
 
 describe("菜单栏 MIDI 段", () => {
@@ -89,7 +101,7 @@ describe("菜单栏 MIDI 段", () => {
         // 没有选区时"取消选择"没有对象。
         expect(disabled({ selectionCount: 0 }, "deselect")).toBe(true);
 
-        const entries = midiMenuBarEntries(build());
+        const entries = flatten(midiMenuBarEntries(build()));
         // 快捷键文本来自键位系统，不是在这里写死的。
         expect(entries.find((entry) => entry.command === "copy")?.shortcut).toBe("Ctrl+C");
         // 标签走翻译函数（英文环境里不该出现中文）。

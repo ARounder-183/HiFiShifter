@@ -27,7 +27,10 @@
  */
 
 import type { ClipInfo } from "../../../features/session/sessionTypes";
-import { clipSourceWindow } from "../../../features/midiEditor/midiEditorModel";
+import {
+    resolveMidiClipWindow,
+    sourceToProject as windowSourceToProject,
+} from "../../../features/midiEditor/itemWindow";
 import type { TempoMap, TempoPoint } from "../../../utils/tempoMap";
 
 /** take 自带的速度/拍号信息（结构上兼容 MidiTakeData，测试可直接构造）。 */
@@ -63,25 +66,7 @@ const TIME_EPSILON_SEC = 1e-6;
  * @returns 工程域秒；源位置无法映射时为 null。
  */
 export function sourceToProject(clip: ClipInfo, sourceSec: number): number | null {
-    if (!Number.isFinite(sourceSec)) return null;
-    const window = clipSourceWindow(clip);
-    const span = window.endSec - window.startSec;
-    if (span <= 1e-9) return null;
-    const rate =
-        Number.isFinite(clip.playbackRate) && clip.playbackRate > 1e-6 ? clip.playbackRate : 1;
-    let offset = clip.reversed ? window.endSec - sourceSec : sourceSec - window.startSec;
-    if (offset < -1e-9) return null;
-    if (clip.loopEnabled) {
-        const cycle = Math.max(
-            1e-6,
-            Math.min(
-                span,
-                clip.loopPeriodSec && clip.loopPeriodSec > 0 ? clip.loopPeriodSec : span,
-            ),
-        );
-        offset = ((offset % cycle) + cycle) % cycle;
-    }
-    return clip.startSec + offset / rate;
+    return windowSourceToProject(resolveMidiClipWindow(clip), sourceSec);
 }
 
 /**

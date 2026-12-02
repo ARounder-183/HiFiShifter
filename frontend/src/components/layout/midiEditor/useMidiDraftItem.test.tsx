@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { MidiTakeSnapshot } from "../../../features/midiEditor/types";
 import type { MidiItemTarget } from "./midiItemTarget";
+import { resolveMidiDraftWindow } from "../../../features/midiEditor/itemWindow";
 import { useMidiDraftItem, type MidiDraftItemApi } from "./useMidiDraftItem";
 
 const params = vi.hoisted(() => ({
@@ -33,7 +34,9 @@ vi.mock("../../../services/hostCapabilities", () => ({
 const DRAFT: MidiItemTarget = {
     kind: "draft",
     trackId: "track-1",
+    projectLengthSec: 8,
     lengthSec: 8,
+    itemWindow: resolveMidiDraftWindow(8),
     role: "midi_take",
     writable: true,
 };
@@ -44,7 +47,9 @@ const ITEM: MidiItemTarget = {
     takeId: null,
     trackId: "track-1",
     startSec: 0,
+    projectLengthSec: 8,
     lengthSec: 8,
+    itemWindow: resolveMidiDraftWindow(8),
     role: "midi_take",
     writable: true,
 };

@@ -139,7 +139,7 @@ import {
 } from "../../ui";
 import { copyTextToClipboard } from "../../utils/copyText";
 import { MIDI_COMMAND_ACTION_IDS, type MidiMenuShortcuts } from "./midiEditor/midiMenuModel";
-import { midiMenuBarEntries } from "./midiEditor/midiMenuBarSection";
+import { midiMenuBarEntries, type MidiMenuBarEntry } from "./midiEditor/midiMenuBarSection";
 import { readActiveMidiPlayheadInClip } from "./midiEditor/midiEditorCommandState";
 import { logFolderNotice } from "./logFolderNotice";
 // import type { VibratoParams } from "../editDialogs/EditDialogs"; // 已移除无效导入
@@ -901,7 +901,30 @@ export const MenuBar: React.FC<MenuBarProps> = ({
      * 的一种。焦点条件则是必需的 —— 面板没打开时这些命令无处可去（runCommand 只认
      * 领焦点的那个实例），常驻会让一半菜单项永远是灰的。
      */
-    const midiSectionItems: AppMenuItemSpec[] = midiMenuBarEntries({
+    /*
+     * 菜单栏条目 → 菜单项（递归）：与右键菜单同一棵树，因此子菜单也照搬。
+     * 命令通过 `hifi:midiEditOp` 事件派发给**领焦点**的那个 MIDI 面板 —— 菜单栏
+     * 不在面板的 React 树里，直接调 `runCommand` 会绑到错误的实例。
+     */
+    const toMidiMenuItems = (entries: readonly MidiMenuBarEntry[]): AppMenuItemSpec[] =>
+        entries.map((entry, index) => ({
+            key: "midi-" + entry.key,
+            label: entry.label,
+            shortcut: entry.shortcut,
+            disabled: entry.disabled,
+            items: entry.items ? toMidiMenuItems(entry.items) : undefined,
+            separatorBefore: index === 0 ? true : entry.separatorBefore,
+            onSelect: entry.command
+                ? () =>
+                      window.dispatchEvent(
+                          new CustomEvent("hifi:midiEditOp", {
+                              detail: { op: entry.command },
+                          }),
+                      )
+                : undefined,
+        }));
+
+    const midiSectionEntries: readonly MidiMenuBarEntry[] = midiMenuBarEntries({
         /*
          * 「播放头在片段内」**现问**活跃面板，不读发布到 session 里的那份快照。
          *
@@ -915,17 +938,8 @@ export const MenuBar: React.FC<MenuBarProps> = ({
         },
         shortcuts: midiShortcuts,
         t,
-    }).map((entry, index) => ({
-        key: "midi-" + entry.key,
-        label: entry.label,
-        shortcut: entry.shortcut,
-        disabled: entry.disabled,
-        separatorBefore: index === 0 ? true : entry.separatorBefore,
-        onSelect: () =>
-            window.dispatchEvent(
-                new CustomEvent("hifi:midiEditOp", { detail: { op: entry.command } }),
-            ),
-    }));
+    });
+    const midiSectionItems: AppMenuItemSpec[] = toMidiMenuItems(midiSectionEntries);
 
     /* ── 编辑 ── */
     const editMenuItems: AppMenuItemSpec[] = [

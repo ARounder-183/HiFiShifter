@@ -53,6 +53,8 @@ import type {
     MidiMarquee,
 } from "./midiGestureState";
 import type { MidiViewport } from "./midiViewport";
+import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
+import type { MidiItemBounds } from "./midiItemBounds";
 
 /**
  * 手势层需要的全部句柄。
@@ -130,9 +132,11 @@ export interface MidiGestureContext {
     readonly snapPitchRef: React.RefObject<(pitch: number) => number>;
     readonly kbNoSnap: Keybinding;
     readonly kbFineAdjust: Keybinding;
-    readonly gridSec: number;
+    /** 音乐网格（I18）：移动 / 拉伸 / 绘制的吸附都走它。 */
+    readonly grid: MidiMusicalGrid;
     readonly snapEnabled: boolean;
-    readonly lengthSec: number;
+    /** 片段边界（**源域**秒，见 I15）：移动 / 拉伸 / 绘制的硬边界。 */
+    readonly itemBounds: MidiItemBounds;
     readonly noteLengthSec: number;
     readonly minLengthSec: number;
     readonly midiSettings: MidiEditorSettings;
@@ -278,7 +282,7 @@ function moveLike(
     const dxPx = (gesture.lastPoint.sec - gesture.anchorPoint.sec) * view.pxPerSec;
     const dyPx = -(gesture.lastPoint.pitch - gesture.anchorPoint.pitch) * view.rowHeightPx;
     const noSnap = noSnapFor(gesture, ctx, event);
-    const bounds = { endSec: ctx.lengthSec, minLengthSec: ctx.minLengthSec };
+    const bounds = { ...ctx.itemBounds, minLengthSec: ctx.minLengthSec };
 
     if (edge === "move") {
         const plan = planMoveNotes({
@@ -289,7 +293,7 @@ function moveLike(
             dyPx,
             pxPerSec: view.pxPerSec,
             rowHeightPx: view.rowHeightPx,
-            gridSec: ctx.gridSec,
+            grid: ctx.grid,
             snapEnabled: ctx.snapEnabled && !noSnap,
             // 整组停在片段末端（已越界的那一枚不参与夹取）。
             bounds,
@@ -314,7 +318,7 @@ function moveLike(
         edge,
         dxPx,
         pxPerSec: view.pxPerSec,
-        gridSec: ctx.gridSec,
+        grid: ctx.grid,
         snapEnabled: ctx.snapEnabled && !noSnap,
         bounds,
     });
@@ -352,13 +356,14 @@ function drawMove(
         endSec: point.sec,
         endLatch,
         pitch: Math.round(gesture.anchorPoint.pitch),
-        gridSec: ctx.gridSec,
+        grid: ctx.grid,
         lengthSec: ctx.noteLengthSec,
         velocity: ctx.midiSettings.defaultVelocity,
         channel: ctx.midiSettings.defaultChannel,
         snapPitch: ctx.snapPitchRef.current,
         // 预览即所见：拖到片段外时终点停在片段末端。
-        itemEndSec: ctx.lengthSec,
+        itemStartSec: ctx.itemBounds.startSec,
+        itemEndSec: ctx.itemBounds.endSec,
     });
     ctx.draftRef.current = [...gesture.base, drawn];
     ctx.snapGuideRef.current = { startSec: drawn.startSec, endSec: drawn.endSec };
@@ -389,9 +394,9 @@ function copyMove(
         dyPx,
         pxPerSec: view.pxPerSec,
         rowHeightPx: view.rowHeightPx,
-        gridSec: ctx.gridSec,
+        grid: ctx.grid,
         snapEnabled: ctx.snapEnabled && !noSnapFor(gesture, ctx, event),
-        bounds: { endSec: ctx.lengthSec, minLengthSec: ctx.minLengthSec },
+        bounds: { ...ctx.itemBounds, minLengthSec: ctx.minLengthSec },
         // 音阶吸附：开启时整组落到音级上，和弦不变形（见 planMoveNotes）。
         snapPitch: ctx.snapPitchRef.current,
     });

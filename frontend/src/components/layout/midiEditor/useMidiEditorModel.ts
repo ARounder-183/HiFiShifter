@@ -112,6 +112,7 @@ import {
     midiDraftLengthSec,
     resolveMidiItemTarget,
 } from "./midiItemTarget";
+import { itemBoundsOf } from "./midiItemBounds";
 import { setClipStateRemote } from "../../../features/session/thunks/timelineThunks";
 import { useMidiGhostNotes } from "./useMidiGhostNotes";
 import { useMidiDialogs } from "./useMidiDialogs";
@@ -565,10 +566,13 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         grid,
         snapEnabled,
         showGhosts,
+        musicalGrid,
+        projectGrid,
         gridSec,
         minLengthSec,
         noteLengthSec,
         scaleNotes,
+        scaleSegments,
         snapPitchToScale,
         colors,
         timeContext,
@@ -578,6 +582,11 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         shortcutLabels,
     } = derived;
     snapPitchRef.current = snapPitchToScale;
+
+    /** 片段源域边界：所有 `plan*` / 夹取 / 越界的**唯一**入参（I15）。 */
+    const itemBounds = React.useMemo(() => itemBoundsOf(itemTarget.itemWindow), [itemTarget]);
+    /** 工程一小节秒数：草稿收口与 Page 步进用（片段末端走 `projectGrid`）。 */
+    const barSec = React.useMemo(() => projectGrid.barSecAt(0), [projectGrid]);
 
     const cachedSession = React.useMemo(() => readMidiSession(bindingKey), [bindingKey]);
 
@@ -686,7 +695,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         readDraftStartSec,
         dispatch,
         store,
-        gridSec,
+        grid: musicalGrid,
         snapEnabled,
         isNoSnapEvent,
         readViewport,
@@ -858,7 +867,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         readout,
         scrollerRef: viewportApi.scrollerRef,
         readViewport,
-        lengthSec,
+        itemWindow: itemTarget.itemWindow,
         readoutPosition,
         readoutDuration,
         subscribePaint,
@@ -894,7 +903,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         enabled: showGhosts,
         clip,
         neighbourClips: neighbourGhostClips,
-        itemLengthSec: lengthSec,
+        itemWindow: itemTarget.itemWindow,
     });
 
     // ── 菜单 ────────────────────────────────────────────────────────
@@ -990,9 +999,14 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         selectionRef,
         midiSettings,
         timelineSnap,
+        grid: musicalGrid,
         gridSec,
         noteLengthSec,
         lengthSec,
+        itemWindow: itemTarget.itemWindow,
+        itemBounds,
+        barSec,
+        scaleSegments,
         editorBpm,
         snapEnabled,
         showGhosts,
@@ -1134,9 +1148,9 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         snapPitchRef,
         kbNoSnap,
         kbFineAdjust,
-        gridSec,
+        grid: musicalGrid,
         snapEnabled,
-        lengthSec,
+        itemBounds,
         noteLengthSec,
         minLengthSec,
         midiSettings,
@@ -1184,7 +1198,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         kbCopyDrag,
         kbNoSnap,
         kbErase,
-        gridSec,
+        grid: musicalGrid,
         snapEnabled,
     });
     const {
@@ -1207,7 +1221,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         interactionScope,
         snapshotRef,
         canWrite,
-        gridSec,
+        grid: musicalGrid,
         snapEnabled,
         lengthSec,
         kbNoSnap,
@@ -1389,8 +1403,11 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         /** 改片段长度（与时间轴拖右缘同一个提交入口）。 */
         setItemLength,
         lengthSec,
+        itemWindow: itemTarget.itemWindow,
         gridSec,
         grid,
+        musicalGrid,
+        projectGrid,
         followArrangeGrid: midiSettings.followArrangeGrid,
         snapEnabled,
         snapModifierHint,
@@ -1402,6 +1419,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         isDark,
         fontFamily,
         scaleNotes,
+        scaleSegments,
         timeContext,
         primaryTimeUnit,
         editorTempoMap,

@@ -63,11 +63,10 @@ function flattenCommands(input: MidiMenuInput): string[] {
     const walk = (items: ReturnType<typeof buildNoteMenu>): void => {
         for (const item of items) {
             /*
-             * 通道子菜单的容器键是 `channel`、子项键是 `channel-0`… —— 它们代表的
-             * 是 `setChannel` 这一条命令（值域由构建器展开，见 `midiMenuModel`）。
+             * 容器与命令的键都是命令名（值域子菜单的键是 `setChannel`，子项键是
+             * `channel-0`…）—— 值域由构建器展开，见 `midiMenuModel`。
              */
-            if (item.key === "channel") out.push("setChannel");
-            else if (isMidiEditCommand(item.key)) out.push(item.key);
+            if (isMidiEditCommand(item.key)) out.push(item.key);
             if (item.items) walk(item.items);
         }
     };

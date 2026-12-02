@@ -1,26 +1,19 @@
 import type { ClipInfo } from "../session/sessionTypes";
 import { clampPitch, type MidiNote } from "./types";
+import { resolveMidiClipWindow, projectToSource as windowProjectToSource } from "./itemWindow";
+import type { MidiMusicalGrid } from "./musicalGrid";
 
-export function snapSec(value: number, gridSec: number): number {
-    if (!Number.isFinite(value) || !Number.isFinite(gridSec) || gridSec <= 1e-9)
-        return Math.max(0, value);
-    return Math.max(0, Math.round(value / gridSec) * gridSec);
-}
-
-export function gridSecFor(bpm: number, grid: string): number {
-    const match = /^1\/(\d+)([dt]?)$/.exec(grid);
-    const denominator = match ? Number(match[1]) : 4;
-    const beat = 60 / (Number.isFinite(bpm) && bpm > 1 ? bpm : 120);
-    const base = beat * (4 / Math.max(1, denominator));
-    if (match?.[2] === "d") return base * 1.5;
-    if (match?.[2] === "t") return base * (2 / 3);
-    return base;
-}
-
+/**
+ * 量化（起点 / 终点 / 两端），带强度。
+ *
+ * 【为什么收一个网格而不是一个步长】Swing 与 Tempo Map 下"最近的格"不是
+ * `round(sec / gridSec) * gridSec`。量化必须与显示网格、拖拽吸附同一份（I18），
+ * 否则"看着在格上、量化完跑掉"。
+ */
 export function quantizeNotesLocal(args: {
     notes: readonly MidiNote[];
     indices: readonly number[];
-    gridSec: number;
+    grid: MidiMusicalGrid;
     strength: number;
     target: "start" | "end" | "both";
 }): MidiNote[] {
@@ -31,11 +24,11 @@ export function quantizeNotesLocal(args: {
         const start =
             args.target === "end"
                 ? note.startSec
-                : note.startSec + (snapSec(note.startSec, args.gridSec) - note.startSec) * strength;
+                : note.startSec + (args.grid.snapSec(note.startSec) - note.startSec) * strength;
         const end =
             args.target === "start"
                 ? note.endSec
-                : note.endSec + (snapSec(note.endSec, args.gridSec) - note.endSec) * strength;
+                : note.endSec + (args.grid.snapSec(note.endSec) - note.endSec) * strength;
         return {
             ...note,
             startSec: Math.max(0, start),
@@ -79,41 +72,18 @@ export function legatoNotesLocal(args: {
     });
 }
 
-/** 当前 Clip 实际消费的源域窗口（用于编辑器遮罩）。 */
+/**
+ * @deprecated 用 `itemWindow.resolveMidiClipWindow`。保留这个薄包装只为让没有消费
+ * 窗口的旧调用点在迁移期继续编译；产品代码不得新增调用。
+ */
 export function clipSourceWindow(clip: ClipInfo): { startSec: number; endSec: number } {
-    const rate =
-        Number.isFinite(clip.playbackRate) && clip.playbackRate > 1e-6 ? clip.playbackRate : 1;
-    const end =
-        Number.isFinite(clip.sourceEndSec) && clip.sourceEndSec > 0
-            ? clip.sourceEndSec
-            : clip.lengthSec * rate;
-    const start = clip.reversed ? end - clip.lengthSec * rate : clip.sourceStartSec;
-    return { startSec: Math.max(0, start), endSec: Math.max(0, end) };
+    const window = resolveMidiClipWindow(clip);
+    return { startSec: window.sourceStartSec, endSec: window.sourceEndSec };
 }
 
-/** 工程时间 → 源域时间（与 midi_preview.rs 同一套窗口公式；失败返回 null）。 */
+/** 工程时间 → 源域时间（走唯一窗口翻译层）。 */
 export function projectToSource(clip: ClipInfo, projectSec: number): number | null {
-    if (!Number.isFinite(projectSec)) return null;
-    const rate =
-        Number.isFinite(clip.playbackRate) && clip.playbackRate > 1e-6 ? clip.playbackRate : 1;
-    const local = projectSec - clip.startSec;
-    if (local < -1e-9 || local > clip.lengthSec + 1e-9) return null;
-    const window = clipSourceWindow(clip);
-    const span = Math.max(0, window.endSec - window.startSec);
-    if (span <= 1e-9) return null;
-    if (clip.loopEnabled) {
-        const cycle = Math.max(
-            1e-6,
-            Math.min(
-                span,
-                clip.loopPeriodSec && clip.loopPeriodSec > 0 ? clip.loopPeriodSec : span,
-            ),
-        );
-        const offset = ((local % cycle) + cycle) % cycle;
-        return clip.reversed ? window.endSec - offset * rate : window.startSec + offset * rate;
-    }
-    const offset = local * rate;
-    return clip.reversed ? window.endSec - offset : window.startSec + offset;
+    return windowProjectToSource(resolveMidiClipWindow(clip), projectSec);
 }
 
 /** 选中音符 → 以最早起点为 0 的剪贴板快照（跨片段粘贴时保持内部相对位置）。 */

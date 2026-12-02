@@ -20,8 +20,12 @@
  */
 import type { MidiNote } from "../../../features/midiEditor/types";
 import type { ClipInfo } from "../../../features/session/sessionTypes";
-import { projectToSource } from "../../../features/midiEditor/midiEditorModel";
-import { sourceToProject } from "./midiTimeMapping";
+import {
+    projectToSource,
+    resolveMidiClipWindow,
+    sourceToProject,
+    type MidiItemWindow,
+} from "../../../features/midiEditor/itemWindow";
 
 /** 一条邻居片段（只取映射需要的字段 + 它自己的音符）。 */
 export interface MidiGhostItemSource {
@@ -32,31 +36,40 @@ export interface MidiGhostItemSource {
 /**
  * 把同轨道其它片段的音符映射到**本片段的源域**并裁掉越界部分。
  *
- * @param args.itemLengthSec 本片段的长度（秒）—— 只用来裁切，不参与映射。
+ * @param args.itemWindow 本片段的源域窗口 —— 只用来裁切，不参与映射。
  */
 export function ghostNotesFromItems(args: {
     readonly sources: readonly MidiGhostItemSource[];
     /** 本片段；null = 草稿态（没有坐标可映射，直接返回空）。 */
     readonly clip: ClipInfo | null;
-    readonly itemLengthSec: number;
+    readonly itemWindow: MidiItemWindow;
     /** 越界容差（秒）：1ms 以下视为界内，避免浮点把边界上的音符裁掉。 */
     readonly toleranceSec?: number;
 }): MidiNote[] {
-    const { clip, itemLengthSec, sources } = args;
+    const { clip, itemWindow, sources } = args;
     if (!clip) return [];
     const tolerance = args.toleranceSec ?? 1e-3;
-    const limit = Math.max(0, itemLengthSec) + tolerance;
     const out: MidiNote[] = [];
     for (const source of sources) {
+        const sourceWindow = resolveMidiClipWindow(source.clip);
         for (const note of source.notes) {
-            const projectStart = sourceToProject(source.clip, note.startSec);
-            const projectEnd = sourceToProject(source.clip, note.endSec);
+            const projectStart = sourceToProject(sourceWindow, note.startSec);
+            const projectEnd = sourceToProject(sourceWindow, note.endSec);
             if (projectStart == null || projectEnd == null) continue;
-            const startSec = projectToSource(clip, projectStart);
-            const endSec = projectToSource(clip, projectEnd);
+            const startSec = projectToSource(itemWindow, projectStart);
+            const endSec = projectToSource(itemWindow, projectEnd);
             if (startSec == null || endSec == null) continue;
-            if (endSec <= 0 || startSec >= limit) continue;
-            out.push({ ...note, startSec, endSec });
+            if (
+                endSec <= itemWindow.sourceStartSec - tolerance ||
+                startSec >= itemWindow.sourceEndSec + tolerance
+            ) {
+                continue;
+            }
+            out.push({
+                ...note,
+                startSec: Math.max(itemWindow.sourceStartSec, startSec),
+                endSec: Math.min(itemWindow.sourceEndSec, endSec),
+            });
         }
     }
     return out;

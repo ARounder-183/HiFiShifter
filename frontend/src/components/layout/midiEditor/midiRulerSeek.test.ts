@@ -7,6 +7,8 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { testGrid } from "../../../test/midiGrid";
+
 import { midiRulerSourceSecAt, startMidiRulerSeek } from "./midiRulerSeek";
 import type { ClipInfo } from "../../../features/session/sessionTypes";
 
@@ -66,7 +68,7 @@ function start(args: { playing?: boolean; clientX?: number; noSnap?: boolean } =
         clip: CLIP,
         // 有片段时草稿原点不参与映射（用例里恒为 0）。
         draftStartSec: 0,
-        gridSec: 0.25,
+        grid: testGrid(0.25),
         snapEnabled: true,
         noSnapAtPress: args.noSnap ?? false,
         noSnapAt: () => false,

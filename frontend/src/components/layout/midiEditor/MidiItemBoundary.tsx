@@ -1,5 +1,5 @@
 /**
- * 片段边界层：末端竖线 + 越界暗区。
+ * 片段边界层：末端竖线。
  *
  * # 为什么它必须单独成层
  *
@@ -20,6 +20,7 @@ import { useCanvasLayer, type CanvasFrame } from "../shared/canvasLayer";
 import { LAYER_ORDER } from "../timeline/runtime/timelineFrameCommitter";
 import type { MidiViewportBus } from "./midiViewportBus";
 import type { MidiEditorColors } from "./midiEditorColors";
+import type { MidiItemWindow } from "../../../features/midiEditor/itemWindow";
 import { secToX, type MidiViewport } from "./midiViewport";
 
 /**
@@ -34,8 +35,8 @@ const MIDI_DRAFT_GAP_PX = 4;
 
 export function MidiItemBoundary({
     readViewport,
-    /** 片段末端（秒）。拖动末端手柄时返回的是**草稿**长度。 */
-    readItemEndSec,
+    /** 片段窗口（源域）。拖动末端手柄时返回的是**草稿**窗口。 */
+    readItemWindow,
     /** 这条边界是**草稿**（还没有实体片段）时为 true：虚线 + 不画越界暗区。 */
     readIsDraft,
     colors,
@@ -43,7 +44,7 @@ export function MidiItemBoundary({
     subscribePaint,
 }: {
     readViewport: () => MidiViewport;
-    readItemEndSec: () => number;
+    readItemWindow: () => MidiItemWindow;
     readIsDraft: () => boolean;
     colors: MidiEditorColors;
     viewportBus: MidiViewportBus | null;
@@ -57,23 +58,14 @@ export function MidiItemBoundary({
                 viewportWidthPx: width,
                 viewportHeightPx: height,
             };
-            const endSec = Math.max(0, readItemEndSec());
+            const endSec = readItemWindow().sourceEndSec;
             const rawX = secToX(view, endSec);
             const isDraft = readIsDraft();
 
             /*
-             * 越界暗区：从边界右缘到视口右缘（边界在视口外时不画）。
-             *
-             * 【草稿不画】草稿里没有"越界"这个概念 —— 越界的含义是"这段内容不会被
-             * 播放 / 写回"，而草稿整个都还没有被写回。
+             * 边界层**只画线**。越界暗区由消费窗口（`consumeWindow`）画一次；
+             * 这里再画一层会让片段右侧比左侧暗一倍，用户以为"末端之后更严重"。
              */
-            if (!isDraft) {
-                const shadeLeft = Math.max(0, rawX);
-                if (shadeLeft < width) {
-                    ctx.fillStyle = colors.beyondItemMask;
-                    ctx.fillRect(shadeLeft, 0, width - shadeLeft, height);
-                }
-            }
 
             // 边界线：1 物理像素，落在设备列上（与网格/标尺同一张线宽表）。
             const lineWidth = HAIRLINE_PHYSICAL_PX / dpr;
@@ -90,7 +82,7 @@ export function MidiItemBoundary({
                 ctx.fillRect(left, y, lineWidth, Math.min(MIDI_DRAFT_DASH_PX, height - y));
             }
         },
-        [colors, readIsDraft, readItemEndSec, readViewport],
+        [colors, readIsDraft, readItemWindow, readViewport],
     );
 
     /** 内容层：每次提交都画（见 `canvasLayer` 头注）。 */

@@ -9,6 +9,8 @@
  */
 import { describe, expect, it } from "vitest";
 
+import { testGrid } from "../../../test/midiGrid";
+
 import {
     MIDI_LANE_GESTURE_TABLE,
     cancelMidiLaneGesture,
@@ -69,7 +71,7 @@ describe("行栈手势表", () => {
                 },
                 anchorPoint: { sec: 0, pitch: 60 },
                 originSelection: new Set(),
-                startLatch: { gridSec: 0.25, noSnap: false },
+                startLatch: { grid: testGrid(0.25), noSnap: false },
                 base: [],
                 laneTop: 0,
                 laneHeight: 96,

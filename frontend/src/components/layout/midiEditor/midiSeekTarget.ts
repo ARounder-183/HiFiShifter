@@ -16,17 +16,24 @@
  * `Shift`。旧实现把 Shift 写死在两处，用户改绑之后就"只有一部分控件听话"。
  */
 import type { ClipInfo } from "../../../features/session/sessionTypes";
+import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 import { sourceToProject } from "./midiTimeMapping";
 
-/** 把源域秒吸到网格上（吸附关闭 / 网格非法时原样返回）。 */
+/**
+ * 把源域秒吸到网格上（吸附关闭 / 网格非法时原样返回）。
+ *
+ * 【为什么优先 grid】Swing 与 Tempo Map 下"最近的格"不是
+ * round(sec / gridSec) * gridSec —— 那是直线网格的公式。grid.snapSec()
+ * 向**显示网格**要候选点，两者因此永远同一份（I18）。
+ */
 export function snapMidiSourceSec(args: {
     readonly sourceSec: number;
-    readonly gridSec: number;
+    readonly grid: MidiMusicalGrid;
     readonly snapEnabled: boolean;
 }): number {
     if (!Number.isFinite(args.sourceSec)) return 0;
-    if (!args.snapEnabled || !(args.gridSec > 1e-9)) return args.sourceSec;
-    return Math.round(args.sourceSec / args.gridSec) * args.gridSec;
+    if (!args.snapEnabled) return args.sourceSec;
+    return args.grid.snapSec(args.sourceSec);
 }
 
 /**
@@ -38,7 +45,8 @@ export function resolveMidiSourceSeek(args: {
     readonly sourceSec: number;
     readonly clip: ClipInfo | null;
     readonly snapEnabled: boolean;
-    readonly gridSec: number;
+    /** 音乐网格（I18）。 */
+    readonly grid: MidiMusicalGrid;
     /** 用户按住"免吸附"修饰键 ⇒ 不做网格吸附（但仍做源→工程映射）。 */
     readonly noSnap: boolean;
     /**
@@ -55,7 +63,7 @@ export function resolveMidiSourceSeek(args: {
         ? args.sourceSec
         : snapMidiSourceSec({
               sourceSec: args.sourceSec,
-              gridSec: args.gridSec,
+              grid: args.grid,
               snapEnabled: args.snapEnabled,
           });
     /*

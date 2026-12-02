@@ -25,7 +25,8 @@ import type { MessageKey } from "../../../i18n/messages";
 import type { MidiViewport } from "./midiViewport";
 import type { MidiReadoutApi } from "./useMidiReadout";
 import { hitNote } from "./midiHitTest";
-import { isBeyondItem } from "./midiItemBounds";
+import type { MidiItemWindow } from "../../../features/midiEditor/itemWindow";
+import { isBeyondItem, itemBoundsOf } from "./midiItemBounds";
 import { midiNoteHoverLines } from "./midiNoteHover";
 import { MIDI_NO_HOVER, resolveMidiHoverIndex } from "./midiHoverState";
 
@@ -52,8 +53,8 @@ export interface MidiEditorHoverArgs {
     readonly readout: MidiReadoutApi;
     readonly scrollerRef: React.RefObject<HTMLDivElement | null>;
     readonly readViewport: () => MidiViewport;
-    /** 片段长度（越界判定用）。 */
-    readonly lengthSec: number;
+    /** 片段窗口（越界判定用；源域，见 I15）。 */
+    readonly itemWindow: MidiItemWindow;
     readonly readoutPosition: (sec: number) => string;
     readonly readoutDuration: (sec: number) => string;
     readonly subscribePaint: (listener: () => void) => () => void;
@@ -67,7 +68,7 @@ export function useMidiEditorHover(args: MidiEditorHoverArgs): MidiEditorHoverAp
     const {
         applyHoverIndex,
         isGestureActive,
-        lengthSec,
+        itemWindow,
         liveNotes,
         readHoverIndex,
         readout,
@@ -119,7 +120,7 @@ export function useMidiEditorHover(args: MidiEditorHoverArgs): MidiEditorHoverAp
              * 越界判定走**唯一一份**规则（`isBeyondItem`）：它同时回答"起点在前"与
              * "终点在后"，而旧实现把两条不等式写在这里 —— 与夹取/绘制各写一份就会分叉。
              */
-            const beyond = isBeyondItem(note, lengthSec);
+            const beyond = isBeyondItem(note, itemBoundsOf(itemWindow));
             const lines = midiNoteHoverLines({
                 note,
                 formatPosition: readoutPosition,
@@ -133,7 +134,7 @@ export function useMidiEditorHover(args: MidiEditorHoverArgs): MidiEditorHoverAp
         [
             applyHoverIndex,
             isGestureActive,
-            lengthSec,
+            itemWindow,
             liveNotes,
             readout,
             readoutDuration,

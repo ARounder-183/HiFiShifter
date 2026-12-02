@@ -47,6 +47,8 @@ import { registerDragAbort } from "../../../utils/gestureFocusGuard";
 import { startPointerGesture } from "../pianoRoll/gestures/pointerGesture";
 import { clampMidiItemLength } from "./midiItemTarget";
 import { secToX, type MidiViewport } from "./midiViewport";
+import type { MidiItemWindow } from "../../../features/midiEditor/itemWindow";
+import type { MidiProjectGrid } from "../../../features/midiEditor/musicalGrid";
 
 /**
  * 命中带高度（CSS px）。
@@ -66,15 +68,14 @@ type ModifierEventLike = {
 
 export function MidiItemEndBand({
     readViewport,
-    readItemEndSec,
+    readItemWindow,
     onDraft,
     onCommit,
     onReset,
     onReadout,
     onReadoutEnd,
     subscribePaint,
-    gridSec,
-    barSec,
+    projectGrid,
     snapEnabled,
     label,
     tooltip,
@@ -84,7 +85,7 @@ export function MidiItemEndBand({
     formatLength,
 }: {
     readViewport: () => MidiViewport;
-    readItemEndSec: () => number;
+    readItemWindow: () => MidiItemWindow;
     /** 拖动中：写入草稿长度（null = 结束草稿）。 */
     onDraft: (lengthSec: number | null) => void;
     onCommit: (lengthSec: number) => void;
@@ -93,9 +94,8 @@ export function MidiItemEndBand({
     onReadout: (anchor: { clientX: number; clientY: number }, lengthSec: number) => void;
     onReadoutEnd: () => void;
     subscribePaint: (listener: () => void) => () => void;
-    gridSec: number;
-    /** 一小节的秒数（PageUp / PageDown 的步长）。 */
-    barSec: number;
+    /** 工程网格：片段长度是工程域属性，与音符网格分开（I18）。 */
+    projectGrid: MidiProjectGrid;
     snapEnabled: boolean;
     label: string;
     tooltip: string;
@@ -115,8 +115,9 @@ export function MidiItemEndBand({
         const host = hostRef.current;
         if (!host) return;
         const view = readViewport();
-        const lengthSec = Math.max(0, readItemEndSec());
-        const x = secToX(view, lengthSec);
+        const window = readItemWindow();
+        const lengthSec = Math.max(0, window.projectLengthSec);
+        const x = secToX(view, window.sourceEndSec);
         /*
          * 【为什么 aria 值在这里写】见模块头。`aria-valuenow` 用毫秒整数：读屏与
          * 断言都需要一个稳定、可比较的数；`aria-valuetext` 才是给人念的那一句。
@@ -134,7 +135,7 @@ export function MidiItemEndBand({
         }
         anchor.style.display = "";
         anchor.style.left = `${x}px`;
-    }, [formatLength, readItemEndSec, readViewport]);
+    }, [formatLength, readItemWindow, readViewport]);
 
     React.useLayoutEffect(() => {
         place();
@@ -151,7 +152,8 @@ export function MidiItemEndBand({
             if (!canResize) return;
             const view = readViewport();
             const startX = event.clientX;
-            const startLength = Math.max(MIDI_ITEM_LENGTH.min, readItemEndSec());
+            const startWindow = readItemWindow();
+            const startLength = Math.max(MIDI_ITEM_LENGTH.min, startWindow.projectLengthSec);
             const pxPerSec = Math.max(1e-9, view.pxPerSec);
             let draft = startLength;
             let abort: (() => void) | null = null;
@@ -159,12 +161,22 @@ export function MidiItemEndBand({
                 pointerId: event.nativeEvent.pointerId,
                 captureTarget: event.currentTarget,
                 onMove: (move) => {
-                    const raw = startLength + (move.clientX - startX) / pxPerSec;
-                    const snapped =
-                        snapEnabled && !isNoSnap(move) && gridSec > 1e-9
-                            ? Math.round(raw / gridSec) * gridSec
-                            : raw;
-                    draft = clampMidiItemLength(snapped);
+                    /*
+                     * 手柄画在**源域**（它跟着内容末端走），提交的是**工程长度**。
+                     * 源域位移先除以播放速率折算成工程长度，再吸到**工程网格**，
+                     * 最后取差值 —— 这就是"一个值，两个域"的全部算术。
+                     */
+                    const rawSourceEnd =
+                        startWindow.sourceEndSec + (move.clientX - startX) / pxPerSec;
+                    const rawLength =
+                        (rawSourceEnd - startWindow.sourceStartSec) /
+                        Math.max(1e-9, startWindow.playbackRate);
+                    const rawProjectEnd = startWindow.projectStartSec + rawLength;
+                    const snappedProjectEnd =
+                        snapEnabled && !isNoSnap(move)
+                            ? projectGrid.snapSec(rawProjectEnd)
+                            : rawProjectEnd;
+                    draft = clampMidiItemLength(snappedProjectEnd - startWindow.projectStartSec);
                     onDraft(draft);
                     // 锚点自己跟手：不依赖"下一帧有人重绘"（拖动期间不碰 React）。
                     place();
@@ -186,14 +198,14 @@ export function MidiItemEndBand({
         },
         [
             canResize,
-            gridSec,
             isNoSnap,
             onCommit,
             onDraft,
             onReadout,
             onReadoutEnd,
             place,
-            readItemEndSec,
+            projectGrid,
+            readItemWindow,
             readViewport,
             snapEnabled,
         ],
@@ -202,7 +214,7 @@ export function MidiItemEndBand({
     const onKeyDown = React.useCallback(
         (event: React.KeyboardEvent<HTMLDivElement>) => {
             if (!canResize) return;
-            const current = Math.max(MIDI_ITEM_LENGTH.min, readItemEndSec());
+            const current = Math.max(MIDI_ITEM_LENGTH.min, readItemWindow().projectLengthSec);
             /*
              * 步长：一步网格；按住「免吸附」键 = 1ms 精细调整。
              *
@@ -210,7 +222,14 @@ export function MidiItemEndBand({
              * "这一次不要吸格"，键盘与指针不该有两条不同的绑定。
              */
             const fine = isNoSnap(event.nativeEvent);
-            const step = fine ? 0.001 : snapEnabled && gridSec > 1e-9 ? gridSec : 0.001;
+            const step = fine
+                ? 0.001
+                : snapEnabled
+                  ? Math.max(
+                        0.001,
+                        projectGrid.stepSecAt(readItemWindow().projectStartSec + current),
+                    )
+                  : 0.001;
             // 每个非 return 的分支都会赋值，因此不需要初始值（默认分支直接 return）。
             let next: number;
             switch (event.key) {
@@ -223,10 +242,20 @@ export function MidiItemEndBand({
                     next = current + step;
                     break;
                 case "PageDown":
-                    next = current - Math.max(0.05, barSec);
+                    next =
+                        current -
+                        Math.max(
+                            0.05,
+                            projectGrid.barSecAt(readItemWindow().projectStartSec + current),
+                        );
                     break;
                 case "PageUp":
-                    next = current + Math.max(0.05, barSec);
+                    next =
+                        current +
+                        Math.max(
+                            0.05,
+                            projectGrid.barSecAt(readItemWindow().projectStartSec + current),
+                        );
                     break;
                 case "Home":
                     next = MIDI_ITEM_LENGTH.min;
@@ -249,7 +278,7 @@ export function MidiItemEndBand({
             // 一次按键 = 一个撤销单元（与拖动松手一致）。
             onCommit(clamped);
         },
-        [barSec, canResize, gridSec, isNoSnap, onCommit, onReset, readItemEndSec, snapEnabled],
+        [canResize, isNoSnap, onCommit, onReset, projectGrid, readItemWindow, snapEnabled],
     );
 
     return (

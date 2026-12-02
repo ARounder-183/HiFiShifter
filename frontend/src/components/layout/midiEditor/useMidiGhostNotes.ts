@@ -28,6 +28,7 @@ import React from "react";
 import type { MidiNote } from "../../../features/midiEditor/types";
 import { normalizeMidiTakeSnapshot } from "../../../features/midiEditor/types";
 import type { ClipInfo } from "../../../features/session/sessionTypes";
+import type { MidiItemWindow } from "../../../features/midiEditor/itemWindow";
 import { paramsApi } from "../../../services/api/params";
 import { ghostNotesFromItems, type MidiGhostItemSource } from "./midiGhostItems";
 
@@ -41,10 +42,10 @@ export function useMidiGhostNotes(args: {
     readonly clip: ClipInfo | null;
     /** 同轨道的其它 MIDI 片段（已由调用方筛过）。 */
     readonly neighbourClips: readonly ClipInfo[];
-    /** 本片段长度（秒）：用来裁掉越界的鬼影。 */
-    readonly itemLengthSec: number;
+    /** 本片段源域窗口：用来裁掉越界的鬼影。 */
+    readonly itemWindow: MidiItemWindow;
 }): MidiNote[] {
-    const { clip, clipId, enabled, itemLengthSec, neighbourClips, takeId, takes } = args;
+    const { clip, clipId, enabled, itemWindow, neighbourClips, takeId, takes } = args;
     const [ghostNotes, setGhostNotes] = React.useState<MidiNote[]>([]);
 
     const ghostKey = React.useMemo(
@@ -64,15 +65,19 @@ export function useMidiGhostNotes(args: {
     const neighbourKey = React.useMemo(
         () =>
             neighbourClips
-                .map(
-                    (entry) =>
-                        entry.id +
-                        ":" +
-                        String(entry.startSec) +
-                        ":" +
-                        String(entry.lengthSec) +
-                        ":" +
-                        (entry.activeTakeId ?? ""),
+                .map((entry) =>
+                    JSON.stringify({
+                        id: entry.id,
+                        startSec: entry.startSec,
+                        lengthSec: entry.lengthSec,
+                        sourceStartSec: entry.sourceStartSec,
+                        sourceEndSec: entry.sourceEndSec,
+                        playbackRate: entry.playbackRate,
+                        reversed: entry.reversed,
+                        loopEnabled: entry.loopEnabled,
+                        loopPeriodSec: entry.loopPeriodSec ?? null,
+                        activeTakeId: entry.activeTakeId ?? null,
+                    }),
                 )
                 .join(","),
         [neighbourClips],
@@ -124,14 +129,14 @@ export function useMidiGhostNotes(args: {
                 ...ghostNotesFromItems({
                     sources,
                     clip,
-                    itemLengthSec,
+                    itemWindow,
                 }),
             ]);
         })();
         return () => {
             cancelled = true;
         };
-    }, [clip, clipId, enabled, ghostKey, itemLengthSec, neighbourClips, neighbourKey]);
+    }, [clip, clipId, enabled, ghostKey, itemWindow, neighbourClips, neighbourKey]);
 
     return ghostNotes;
 }

@@ -12,6 +12,8 @@
  */
 import { describe, expect, it, vi } from "vitest";
 
+import { testGrid } from "../../../test/midiGrid";
+
 import type { MidiNote } from "../../../features/midiEditor/types";
 import type { MidiGestureBase, MidiMarquee } from "./midiGestureState";
 import type { MidiGestureContext } from "./midiGestureTable";
@@ -47,7 +49,7 @@ function gestureBase(base: readonly MidiNote[]): MidiGestureBase {
         },
         anchorPoint: { sec: 0, pitch: 60 },
         originSelection: new Set(),
-        startLatch: { gridSec: 0.25, enabled: true, noSnap: false },
+        startLatch: { grid: testGrid(0.25), enabled: true, noSnap: false },
         base,
         laneTop: 0,
         laneHeight: 0,

@@ -28,6 +28,11 @@
  */
 
 import { MIDI_ITEM_LENGTH } from "../../../features/midiEditor/settings";
+import {
+    resolveMidiDraftWindow,
+    resolveMidiItemWindow,
+    type MidiItemWindow,
+} from "../../../features/midiEditor/itemWindow";
 
 /** 片段在 MIDI 编辑器里的角色。 */
 export type MidiItemRole = "midi_take" | "pitch_reference";
@@ -40,8 +45,12 @@ export interface MidiItemTargetItem {
     readonly trackId: string;
     /** 工程域起点。 */
     readonly startSec: number;
-    /** **片段长度**（唯一边界，见 I14）。 */
+    /** **片段长度**（工程域；唯一边界，见 I14）。 */
+    readonly projectLengthSec: number;
+    /** @deprecated 读 `projectLengthSec`；保留别名只为逐点迁移。 */
     readonly lengthSec: number;
+    /** 源域消费窗口（边界 / 越界 / 裁切 / 适配的唯一来源，见 I15）。 */
+    readonly itemWindow: MidiItemWindow;
     readonly role: MidiItemRole;
     /** 能不能写（插件只读 / 非活动 take）。 */
     readonly writable: boolean;
@@ -56,7 +65,11 @@ export interface MidiItemTargetItem {
 export interface MidiItemTargetDraft {
     readonly kind: "draft";
     readonly trackId: string | null;
+    readonly projectLengthSec: number;
+    /** @deprecated 读 `projectLengthSec`。 */
     readonly lengthSec: number;
+    /** 草稿窗口（源域与工程域同起点，0..length）。 */
+    readonly itemWindow: MidiItemWindow;
     readonly role: "midi_take";
     readonly writable: boolean;
 }
@@ -70,6 +83,13 @@ export interface MidiClipBoundary {
     readonly trackId: string;
     readonly startSec: number;
     readonly lengthSec: number;
+    /** 以下五项只在「片段消费窗口」里使用；缺省按未裁剪正放处理。 */
+    readonly sourceStartSec?: number;
+    readonly sourceEndSec?: number;
+    readonly playbackRate?: number;
+    readonly reversed?: boolean;
+    readonly loopEnabled?: boolean;
+    readonly loopPeriodSec?: number | null;
 }
 
 /**
@@ -137,6 +157,19 @@ export function resolveMidiItemTarget(args: {
 }): MidiItemTarget {
     const { clip, draftLengthSec, fallbackTrackId, hostWritable, isMidiClip, role, takeId } = args;
     if (clip != null && isMidiClip) {
+        const projectLengthSec = clampMidiItemLength(clip.lengthSec);
+        const itemWindow = resolveMidiItemWindow({
+            startSec: clip.startSec,
+            lengthSec: projectLengthSec,
+            sourceStartSec: clip.sourceStartSec ?? 0,
+            sourceEndSec:
+                clip.sourceEndSec ??
+                (clip.sourceStartSec ?? 0) + projectLengthSec * (clip.playbackRate ?? 1),
+            playbackRate: clip.playbackRate ?? 1,
+            reversed: clip.reversed ?? false,
+            loopEnabled: clip.loopEnabled ?? false,
+            loopPeriodSec: clip.loopPeriodSec ?? null,
+        });
         return {
             kind: "item",
             clipId: clip.id,
@@ -144,16 +177,21 @@ export function resolveMidiItemTarget(args: {
             trackId: clip.trackId,
             startSec: Math.max(0, clip.startSec),
             // 边界来自 **clip**，不是 take —— 这就是 I14 的全部内容。
-            lengthSec: clampMidiItemLength(clip.lengthSec),
+            projectLengthSec,
+            lengthSec: projectLengthSec,
+            itemWindow,
             role: role ?? "midi_take",
             writable: hostWritable && !args.takeReadonly,
         };
     }
+    const draftLength = clampMidiItemLength(draftLengthSec);
     return {
         kind: "draft",
         // 有音频片段时，草稿落在它所在的轨道上（用户是在"这一轨"里工作）。
         trackId: clip?.trackId ?? fallbackTrackId,
-        lengthSec: clampMidiItemLength(draftLengthSec),
+        projectLengthSec: draftLength,
+        lengthSec: draftLength,
+        itemWindow: resolveMidiDraftWindow(draftLength),
         role: "midi_take",
         writable: hostWritable,
     };

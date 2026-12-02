@@ -16,6 +16,7 @@
  * 4. **纯函数**：不读 DOM、不读时钟、不产生随机数。
  */
 import type { MidiExpressionEvent, MidiExpressionKind } from "../../../features/midiEditor/types";
+import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 
 /** 表情源：弯音，或某一个控制器号。 */
 export type MidiExpressionSource =
@@ -47,14 +48,14 @@ export function expressionValueRange(source: MidiExpressionSource): {
  * 由调用方判定后作为 `noSnap` 传进来。写死 Shift 会让改绑之后的用户以为吸附坏了。
  *
  * @param args.timeSec 原始时间（源域秒）。
- * @param args.gridSec 网格间隔；非法或过小时不吸附。
+ * @param args.grid 音乐网格（I18）。
  * @param args.snapEnabled 吸附总开关。
  * @param args.noSnap 用户此刻按住"免吸附"。
  * @param args.lengthSec 上界（片段长度）；结果被夹在 `[0, lengthSec]`。
  */
 export function snapExpressionTime(args: {
     readonly timeSec: number;
-    readonly gridSec: number;
+    readonly grid: MidiMusicalGrid;
     readonly snapEnabled: boolean;
     readonly noSnap: boolean;
     readonly lengthSec: number;
@@ -63,9 +64,7 @@ export function snapExpressionTime(args: {
     const raw = Number.isFinite(args.timeSec) ? args.timeSec : 0;
     const clamped = Math.max(0, Math.min(length, raw));
     if (!args.snapEnabled || args.noSnap) return clamped;
-    if (!(args.gridSec > 1e-9)) return clamped;
-    const snapped = Math.round(clamped / args.gridSec) * args.gridSec;
-    return Math.max(0, Math.min(length, snapped));
+    return Math.max(0, Math.min(length, args.grid.snapSec(clamped)));
 }
 
 /** 事件是否属于这个源（不看通道）。 */

@@ -1,35 +1,39 @@
 /**
- * MIDI 编辑器的菜单：**由命令注册表生成**，不再手写。
+ * MIDI 编辑器的菜单：**一棵树**，由命令注册表生成（不变量 I16）。
  *
  * # 为什么是"模型 + 渲染"而不是"直接写 JSX"
  *
- * 与 `clipMenuModel` 同一结构：菜单的**可见性与禁用条件**是纯逻辑，它决定
+ * 与 clipMenuModel 同一结构：菜单的**可见性与禁用条件**是纯逻辑，它决定
  * "这一项该不该出现"，与"这一项长什么样"无关。把两者混在组件里，就没有任何办法
  * 在不渲染 DOM 的情况下验证"能力位关闭时写入项确实消失" —— 而那正是这类菜单
  * 最容易出错的地方（能力关了但按钮还在，点了没反应）。
  *
- * 产出的类型就是 `ui/Menu` 的 `AppMenuItemSpec`：MIDI 菜单不再有自己的条目类型
- * （旧实现是 `MidiMenuEntry` + 一个 `toMenuSpecs` 适配层，两边字段一一对应，
- * 于是"适配层忘了搬一个字段"永远只能靠人眼发现）。
+ * # 为什么是**一棵树**而不是三张表
  *
- * # 为什么不再有"按组手写的条目列表"
+ * 音符右键、空白右键、菜单栏三段此前各有一份顺序表与一份子菜单归属，于是
+ * "同一个命令在三个地方的层级不同"只能靠人眼发现。现在只有两件事：
  *
- * 旧实现有六个函数（`writeEntries` / `structureEntries` / …），每个函数里再抄一遍
- * 标签键、快捷键、禁用条件。于是"注册表里改了、菜单里没改"这种漂移只能靠人眼发现。
- * 现在每一条都来自 `MIDI_COMMANDS`，产出就是 `AppMenuItemSpec`（与时间轴、轨道
- * 菜单同一个渲染原语）。本文件只回答两件**排版**上的事 ——
+ * 1. MIDI_COMMANDS：每条命令声明它的 group（语义分组）与 submenu（容器）；
+ * 2. MENU_LAYOUT：每个表面按什么顺序摆哪些**容器与顶层命令组**。
  *
- * 1. 每个表面按什么顺序排哪些**组**（`MENU_GROUP_ORDER`）；
- * 2. 组与组之间插一条分隔线（组内不插）。
+ * 两者都不是"条目清单"：标签、快捷键、禁用、勾选全部来自注册表；层级只由
+ * submenu 决定，位置只由 MENU_LAYOUT 决定。排版表里**不出现任何命令名**。
  *
- * 分隔线的收敛（段首 / 连续 / 段尾、空子菜单）由共享的 `collapseMenuSeparators` 完成 ——
- * 那是 `clipMenuModel` 已经踩过的坑。
+ * # 三条排版规则（§9.5）
  *
- * # 三条规则
+ * 1. **子菜单至少 2 项**：不足时成员被提升到父级（不留下"点开只有一项"的箭头）；
+ * 2. **值域不是子菜单的成员**：Channel 自己就是那个容器（16 项），再包一层会得到
+ *    两级箭头做同一件事；
+ * 3. **顶层有上限**（MIDI_MENU_TOP_LIMIT）：超了就是设计回归，由门禁拦住。
  *
- * 1. **能力不可用 → 整项隐藏**（`visible`：只读形态下所有写入项消失）；
- * 2. **情境不满足 → 只禁用**（`disabled`：播放头不在片段内时"在播放头处分割"）；
- * 3. **菜单项不解释原因**（与 `ClipContextMenu` 的明文约定一致）。
+ * 分隔线的收敛（段首 / 连续 / 段尾、空子菜单）由共享的 collapseMenuSeparators
+ * 完成 —— 它已经会递归处理子菜单。
+ *
+ * # 三条可见性规则（与旧实现一致）
+ *
+ * 1. **能力不可用 → 整项隐藏**（visible）；
+ * 2. **情境不满足 → 只禁用**（disabled）；
+ * 3. **菜单项不解释原因**（与 ClipContextMenu 的明文约定一致）。
  */
 import type { MessageKey } from "../../../i18n/messages";
 import { MIDI_CHANNEL_INDICES } from "../../../features/midiEditor/channels";
@@ -43,13 +47,30 @@ import {
     type MidiCommandSurface,
     type MidiEditCommand,
     type MidiMenuShortcuts,
+    type MidiSubmenuKind,
 } from "./midiCommandSpecs";
 
 export type { MidiEditCommand, MidiMenuShortcuts } from "./midiCommandSpecs";
+export type { MidiSubmenuKind } from "./midiCommandSpecs";
 export { MIDI_COMMAND_ACTION_IDS, MIDI_EDIT_COMMANDS, isMidiEditCommand } from "./midiCommandSpecs";
 
-/** 菜单表面：右键点中音符 / 右键点空白。 */
+/** 右键菜单表面：点中音符 / 点空白。 */
 export type MidiMenuSurface = "note" | "empty";
+
+/** 树的表面：右键菜单两个 + 菜单栏段。 */
+export type MidiMenuTreeSurface = MidiMenuSurface | "menuBar";
+
+/**
+ * 每个表面的**顶层上限**。
+ *
+ * 【为什么是常量而不是注释】"菜单太长了"是本轮用户报告的第 2 条。写成常量之后，
+ * 它是可断言的：加一条顶层命令而不收进子菜单，单测立刻失败。
+ */
+export const MIDI_MENU_TOP_LIMIT = {
+    note: 10,
+    empty: 7,
+    menuBar: 12,
+} as const satisfies Record<MidiMenuTreeSurface, number>;
 
 /** 能力位：决定"有没有这一项"。 */
 export interface MidiMenuCaps {
@@ -75,132 +96,268 @@ export interface MidiMenuInput extends MidiCommandState {
     readonly onCommand: (command: MidiEditCommand, payload?: string | number) => void;
 }
 
-/**
- * 每个表面的**组序**。
- *
- * 【为什么组序是数据而不是代码】三个表面共用同一批命令，但顺序不同：音符菜单
- * 把"分割 / 合并"排在变换之前（它们改的是结构，不是参数），菜单栏则相反
- * （参数变换更高频）。写成数据之后，"为什么这个表面是这个顺序"一眼可读，
- * 也不会再出现两处各自手写一遍的问题。
- */
-const MENU_GROUP_ORDER: Readonly<Record<MidiMenuSurface, readonly MidiCommandGroup[]>> = {
-    note: ["edit", "structure", "transform", "value", "select", "property"],
-    empty: ["edit", "select", "view", "clip", "info"],
-};
-
 /** 表面 → 注册表里的表面名。 */
-const SURFACE_ID: Readonly<Record<MidiMenuSurface, MidiCommandSurface>> = {
+const SURFACE_ID: Readonly<Record<MidiMenuTreeSurface, MidiCommandSurface>> = {
     note: "noteMenu",
     empty: "emptyMenu",
+    menuBar: "menuBar",
 };
 
-/** 两个子菜单的标题键。 */
-const SUBMENU_LABEL_KEYS = {
+/** 值域子菜单：成员不是命令，而是某个值域里的取值。永不因"只有一项"被提升。 */
+const VALUE_SUBMENUS: ReadonlySet<MidiSubmenuKind> = new Set<MidiSubmenuKind>(["channel"]);
+
+const SUBMENU_LABEL_KEYS: Readonly<Record<MidiSubmenuKind, MessageKey>> = {
+    edit: "midi_menu_edit",
+    transform: "midi_menu_transform",
+    structure: "midi_menu_structure",
+    velocity: "midi_menu_velocity",
+    select: "midi_menu_select",
+    file: "midi_menu_file",
+    view: "midi_menu_view",
+    clip: "midi_menu_clip",
+    pitchReference: "midi_pitch_reference",
     channel: "midi_note_channel",
-    role: "midi_role",
-} as const satisfies Record<string, MessageKey>;
+};
 
-type MidiSubmenuKind = keyof typeof SUBMENU_LABEL_KEYS;
-
-/**
- * 通道子菜单的 16 项。
- *
- * 【为什么由构建器展开】通道号是**值域**，不是命令：16 项共用 `setChannel` 一条
- * 命令与同一个禁用判据。把它们写进注册表只会得到 16 条一模一样的声明。
- */
-function channelEntries(input: MidiMenuInput, surface: MidiCommandSurface): AppMenuItemSpec[] {
-    const spec = midiCommandSpec("setChannel");
-    const disabled = spec.disabled ? spec.disabled(input, surface) : false;
-    return MIDI_CHANNEL_INDICES.map((channel) => ({
-        key: "channel-" + String(channel),
-        label: String(channel + 1),
-        radio: true,
-        checked: !input.selectionMixed.channel && input.single?.channel === channel,
-        disabled,
-        onSelect: () => input.onCommand("setChannel", channel),
-    }));
+/** 一个子菜单容器（位置在这里，成员在注册表里）。 */
+interface MidiSubmenuSlot {
+    readonly kind: "submenu";
+    readonly submenu: MidiSubmenuKind;
+    readonly separatorBefore?: boolean;
 }
 
-/** 一条命令 → 一个菜单项（不含子菜单归属）。 */
-function entryFor(
+/**
+ * 一组**顶层命令**：这个组里没有 submenu 的命令，按注册表声明顺序铺在这里。
+ *
+ * 【为什么是组名而不是命令名】"哪几条在顶层"必须由注册表决定（submenu 缺省），
+ * 否则排版表就变成了第二份条目清单 —— 加一条命令要改两个地方。这里只回答
+ * "这一组的顶层命令摆在哪一段"。
+ */
+interface MidiCommandGroupSlot {
+    readonly kind: "commands";
+    readonly group: MidiCommandGroup;
+    readonly separatorBefore?: boolean;
+}
+
+type MidiMenuSlot = MidiSubmenuSlot | MidiCommandGroupSlot;
+
+/**
+ * 每个表面的**排版**：容器与顶层命令组的顺序。
+ *
+ * 【为什么命令的成员不写在这里】成员由 submenu 决定，写在这里就是第二份清单 ——
+ * 加一条命令要改两个地方，漏一个不会有任何报错。这里只回答"先摆哪个盒子"。
+ */
+const MENU_LAYOUT: Readonly<Record<MidiMenuTreeSurface, readonly MidiMenuSlot[]>> = {
+    /*
+     * 音符右键（顶层 10）：
+     * Edit / Transform / Structure / Velocity / Channel / Select / MIDI File /
+     * Pitch Reference / Mute / Note Properties…
+     */
+    note: [
+        { kind: "submenu", submenu: "edit" },
+        { kind: "submenu", submenu: "transform" },
+        { kind: "submenu", submenu: "structure" },
+        { kind: "submenu", submenu: "velocity" },
+        { kind: "submenu", submenu: "channel" },
+        { kind: "submenu", submenu: "select" },
+        { kind: "submenu", submenu: "file" },
+        { kind: "submenu", submenu: "pitchReference" },
+        // Mute / Note Properties…（property 组里没有 submenu 的两条）。
+        { kind: "commands", group: "property", separatorBefore: true },
+    ],
+    /*
+     * 空白右键（顶层 6）：
+     * Paste Here / New Note Here / Select / View / Clip / Pitch Reference
+     */
+    empty: [
+        // Paste Here / New Note Here（edit 组里没有 submenu 的两条）。
+        { kind: "commands", group: "edit" },
+        { kind: "submenu", submenu: "select", separatorBefore: true },
+        { kind: "submenu", submenu: "view" },
+        { kind: "submenu", submenu: "clip" },
+        { kind: "submenu", submenu: "pitchReference" },
+    ],
+    /*
+     * 菜单栏（顶层 9）：与音符菜单同构，但去掉只能由指针触发的项。
+     */
+    menuBar: [
+        { kind: "submenu", submenu: "edit" },
+        { kind: "submenu", submenu: "transform" },
+        { kind: "submenu", submenu: "structure" },
+        { kind: "submenu", submenu: "velocity" },
+        { kind: "submenu", submenu: "select" },
+        { kind: "submenu", submenu: "file" },
+        { kind: "submenu", submenu: "view" },
+        { kind: "commands", group: "property", separatorBefore: true },
+    ],
+};
+
+/** 树节点（渲染层只读它）。 */
+export type MidiMenuNode = (
+    | { readonly kind: "command"; readonly command: MidiEditCommand }
+    | {
+          readonly kind: "values";
+          readonly command: MidiEditCommand;
+          readonly values: readonly number[];
+          readonly labelKey: MessageKey;
+      }
+    | {
+          readonly kind: "submenu";
+          readonly submenu: MidiSubmenuKind;
+          readonly labelKey: MessageKey;
+          readonly members: readonly MidiMenuNode[];
+      }
+) & { readonly separatorBefore?: boolean };
+
+/** 一条命令能不能出现在这个表面（能力位 + 表面声明）。 */
+function commandVisible(
     command: MidiEditCommand,
-    input: MidiMenuInput,
     surface: MidiCommandSurface,
-): AppMenuItemSpec {
+    state: MidiCommandState,
+): boolean {
     const spec = midiCommandSpec(command);
-    return {
-        key: command,
-        label: input.t(spec.labelKey),
-        shortcut: input.shortcuts[command],
-        danger: spec.danger,
-        disabled: spec.disabled ? spec.disabled(input, surface) : false,
-        checked: spec.checked ? spec.checked(input) : false,
-        onSelect: () => input.onCommand(command),
-    };
+    if (!spec.surfaces.includes(surface)) return false;
+    if (spec.visible && !spec.visible(state)) return false;
+    return true;
+}
+
+/** 一个容器在当前状态下的成员（已按注册表声明顺序排列）。 */
+function membersOf(
+    kind: MidiSubmenuKind,
+    surface: MidiCommandSurface,
+    state: MidiCommandState,
+): MidiMenuNode[] {
+    if (VALUE_SUBMENUS.has(kind)) {
+        if (kind !== "channel") return [];
+        if (!commandVisible("setChannel", surface, state)) return [];
+        return [
+            {
+                kind: "values",
+                command: "setChannel",
+                values: MIDI_CHANNEL_INDICES,
+                labelKey: SUBMENU_LABEL_KEYS.channel,
+            },
+        ];
+    }
+    const out: MidiMenuNode[] = [];
+    for (const command of MIDI_EDIT_COMMANDS) {
+        if (midiCommandSpec(command).submenu !== kind) continue;
+        if (!commandVisible(command, surface, state)) continue;
+        out.push({ kind: "command", command });
+    }
+    return out;
 }
 
 /**
- * 按表面生成条目。
+ * 构建一棵菜单树。
  *
- * 【为什么两轮循环】外层是**组序**（排版），内层是注册表的声明顺序（同一组内的
- * 顺序）。这样"加一条命令"只需要在注册表里插一行，位置由它的 group 决定。
+ * 【为什么先建树、再渲染】三个表面（音符 / 空白 / 菜单栏）与两个渲染目标
+ * （AppMenuItemSpec / 菜单栏条目）都需要同一份层级。先建树就把"层级"这件事
+ * 收敛到一个函数里；两个渲染目标只负责"这一层怎么画"。
  */
-function entriesFor(surface: MidiMenuSurface, input: MidiMenuInput): AppMenuItemSpec[] {
+export function midiMenuTree(
+    surface: MidiMenuTreeSurface,
+    state: MidiCommandState,
+): MidiMenuNode[] {
     const surfaceId = SURFACE_ID[surface];
-    const out: AppMenuItemSpec[] = [];
-    let emittedAnyGroup = false;
-
-    for (const group of MENU_GROUP_ORDER[surface]) {
-        /** 本组的顶层条目（子菜单成员不进这里）。 */
-        const top: AppMenuItemSpec[] = [];
-        const submenus = new Map<MidiSubmenuKind, AppMenuItemSpec[]>();
-
-        for (const command of MIDI_EDIT_COMMANDS) {
-            const spec = midiCommandSpec(command);
-            if (spec.group !== group) continue;
-            if (!spec.surfaces.includes(surfaceId)) continue;
-            if (spec.visible && !spec.visible(input)) continue;
-            const entry = entryFor(command, input, surfaceId);
-            const kind = spec.submenu;
-            if (kind == null) {
-                top.push(entry);
-                continue;
-            }
-            const bucket = submenus.get(kind) ?? [];
-            bucket.push(entry);
-            submenus.set(kind, bucket);
-            // 子菜单容器在**第一个成员**的位置出现（顺序仍由组决定）。
-            if (bucket.length === 1) {
-                top.push({
-                    key: kind,
-                    label: input.t(SUBMENU_LABEL_KEYS[kind]),
-                    items: [],
+    const out: MidiMenuNode[] = [];
+    for (const slot of MENU_LAYOUT[surface]) {
+        if (slot.kind === "commands") {
+            let first = true;
+            for (const command of MIDI_EDIT_COMMANDS) {
+                const spec = midiCommandSpec(command);
+                if (spec.group !== slot.group) continue;
+                if (spec.submenu != null) continue;
+                if (!commandVisible(command, surfaceId, state)) continue;
+                out.push({
+                    kind: "command",
+                    command,
+                    separatorBefore: first ? slot.separatorBefore : false,
                 });
+                first = false;
             }
+            continue;
         }
-
-        if (top.length === 0) continue;
-        for (const entry of top) {
-            const items = submenus.get(entry.key as MidiSubmenuKind);
-            out.push(items ? { ...entry, items: items } : entry);
+        const members = membersOf(slot.submenu, surfaceId, state);
+        if (members.length === 0) continue;
+        /*
+         * 值域不是"子菜单的成员"，它自己就是那个容器（Channel ▸ 1..16）：
+         * 再包一层会得到"Channel ▸ MIDI 通道 ▸ 1..16"，两级箭头做同一件事。
+         */
+        if (VALUE_SUBMENUS.has(slot.submenu)) {
+            out.push({ ...members[0]!, separatorBefore: slot.separatorBefore });
+            continue;
         }
-        // 组与组之间一条分隔线（组内不插）。首组由 collapse 清掉段首线。
-        if (emittedAnyGroup) {
-            const start = out.length - top.length;
-            out[start] = { ...out[start]!, separatorBefore: true };
+        /*
+         * 只有一项的子菜单不是"子菜单"，是一个多余的箭头（§9.5）。成员被提升到
+         * 父级 —— 用户少一次点击，界面少一个空壳。
+         */
+        if (members.length === 1) {
+            out.push({ ...members[0]!, separatorBefore: slot.separatorBefore });
+            continue;
         }
-        emittedAnyGroup = true;
+        out.push({
+            kind: "submenu",
+            submenu: slot.submenu,
+            labelKey: SUBMENU_LABEL_KEYS[slot.submenu],
+            members,
+            separatorBefore: slot.separatorBefore,
+        });
     }
+    return out;
+}
 
-    // 通道子菜单的成员由值域展开（见 `channelEntries`）。
-    return out.map((entry) =>
-        entry.key === "channel" ? { ...entry, items: channelEntries(input, surfaceId) } : entry,
-    );
+/** 树节点 → AppMenuItemSpec（右键菜单的渲染目标）。 */
+function toSpecs(nodes: readonly MidiMenuNode[], input: MidiMenuInput): AppMenuItemSpec[] {
+    const out: AppMenuItemSpec[] = [];
+    for (const node of nodes) {
+        if (node.kind === "command") {
+            const spec = midiCommandSpec(node.command);
+            out.push({
+                key: node.command,
+                label: input.t(spec.labelKey),
+                shortcut: input.shortcuts[node.command],
+                danger: spec.danger,
+                disabled: spec.disabled ? spec.disabled(input, SURFACE_ID[input.surface]) : false,
+                checked: spec.checked ? spec.checked(input) : false,
+                separatorBefore: node.separatorBefore,
+                onSelect: () => input.onCommand(node.command),
+            });
+            continue;
+        }
+        if (node.kind === "values") {
+            const spec = midiCommandSpec(node.command);
+            const disabled = spec.disabled
+                ? spec.disabled(input, SURFACE_ID[input.surface])
+                : false;
+            out.push({
+                key: node.command,
+                label: input.t(node.labelKey),
+                items: node.values.map((value) => ({
+                    key: "channel-" + String(value),
+                    label: String(value + 1),
+                    radio: true,
+                    checked: !input.selectionMixed.channel && input.single?.channel === value,
+                    disabled,
+                    onSelect: () => input.onCommand(node.command, value),
+                })),
+                separatorBefore: node.separatorBefore,
+            });
+            continue;
+        }
+        out.push({
+            key: node.submenu,
+            label: input.t(node.labelKey),
+            items: toSpecs(node.members, input),
+            separatorBefore: node.separatorBefore,
+        });
+    }
+    return out;
 }
 
 /** 构建音符菜单（右键点中音符）。 */
 export function buildNoteMenu(input: MidiMenuInput): AppMenuItemSpec[] {
-    return collapseMenuSeparators(entriesFor("note", input));
+    return collapseMenuSeparators(toSpecs(midiMenuTree("note", input), input));
 }
 
 /**
@@ -213,7 +370,7 @@ export function buildNoteMenu(input: MidiMenuInput): AppMenuItemSpec[] {
  * 再在菜单里放一份就是同一件事的两个入口（两处状态必然不同步）。
  */
 export function buildEmptyMenu(input: MidiMenuInput): AppMenuItemSpec[] {
-    return collapseMenuSeparators(entriesFor("empty", input));
+    return collapseMenuSeparators(toSpecs(midiMenuTree("empty", input), input));
 }
 
 /** 按表面构建菜单。 */

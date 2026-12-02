@@ -6,6 +6,8 @@
  */
 import { describe, expect, it } from "vitest";
 
+import { testGrid } from "../../../test/midiGrid";
+
 import type { MidiExpressionEvent } from "../../../features/midiEditor/types";
 import {
     applyStroke,
@@ -135,7 +137,7 @@ describe("matchingPoints", () => {
 });
 
 describe("snapExpressionTime", () => {
-    const base = { gridSec: 0.25, snapEnabled: true, noSnap: false, lengthSec: 4 };
+    const base = { grid: testGrid(0.25), snapEnabled: true, noSnap: false, lengthSec: 4 };
 
     it("吸附开启：落到最近的网格线", () => {
         expect(snapExpressionTime({ ...base, timeSec: 1.13 })).toBe(1.25);
@@ -153,8 +155,8 @@ describe("snapExpressionTime", () => {
         expect(snapExpressionTime({ ...base, noSnap: true, timeSec: 9 })).toBe(4);
     });
 
-    it("网格非法 / 非有限时间：不吸附，也不产生 NaN", () => {
-        expect(snapExpressionTime({ ...base, gridSec: 0, timeSec: 1.13 })).toBe(1.13);
+    it("步长非法时网格回退到 1/4；非有限时间不产生 NaN", () => {
+        expect(snapExpressionTime({ ...base, grid: testGrid(0), timeSec: 1.13 })).toBe(1.25);
         expect(Number.isFinite(snapExpressionTime({ ...base, timeSec: Number.NaN }))).toBe(true);
     });
 });

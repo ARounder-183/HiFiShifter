@@ -8,7 +8,15 @@ import { describe, expect, it } from "vitest";
 
 import type { MessageKey } from "../../../i18n/messages";
 import { MIDI_GRID_SIZE_CHOICES } from "../../../features/midiEditor/settings";
-import { buildEmptyMenu, buildMidiMenu, buildNoteMenu, type MidiMenuInput } from "./midiMenuModel";
+import {
+    MIDI_MENU_TOP_LIMIT,
+    buildEmptyMenu,
+    buildMidiMenu,
+    buildNoteMenu,
+    midiMenuTree,
+    type MidiMenuInput,
+    type MidiMenuNode,
+} from "./midiMenuModel";
 import type { AppMenuItemSpec } from "../../../ui/Menu";
 
 /**
@@ -181,14 +189,14 @@ describe("情境决定禁用（不写原因）", () => {
                 selectionMixed: { pitch: false, channel: true, velocity: false, muted: false },
             }),
         );
-        const channelItems = find(menu, "channel")!.items!;
+        const channelItems = find(menu, "setChannel")!.items!;
         expect(channelItems).toHaveLength(16);
         expect(channelItems.every((item) => item.checked !== true)).toBe(true);
     });
 
     it("单枚音符时勾选它所属的通道", () => {
         const menu = buildNoteMenu(input());
-        const channelItems = find(menu, "channel")!.items!;
+        const channelItems = find(menu, "setChannel")!.items!;
         expect(
             channelItems.filter((item) => item.checked === true).map((item) => item.key),
         ).toEqual(["channel-0"]);
@@ -249,7 +257,7 @@ describe("菜单不解释原因", () => {
 
     it("音符菜单的通道子菜单用「MIDI 通道」，不是试听过滤的文案", () => {
         const menu = buildNoteMenu(input());
-        expect(find(menu, "channel")!.label).toBe("midi_note_channel");
+        expect(find(menu, "setChannel")!.label).toBe("midi_note_channel");
     });
 
     it("空白菜单里没有「跟随播放头」（那是全局自动滚屏）", () => {
@@ -317,5 +325,76 @@ describe("片段内音符导航", () => {
         const menu = buildEmptyMenu(input({ surface: "empty", noteCount: 0 }));
         expect(find(menu, "selectPreviousNote")!.disabled).toBe(true);
         expect(find(menu, "selectNextNote")!.disabled).toBe(true);
+    });
+});
+
+/*
+ * ★ 2026-12-08：菜单**形状**（I16 / §9.5）。
+ *
+ * 用户报告的第 2 条是"上下文菜单太长了"。这三条断言把"长度"变成可检查的事实：
+ * 顶层项数有上限、子菜单至少两项、层级不超过两层（值域除外）。
+ */
+describe("菜单形状（G-MENU-SHAPE）", () => {
+    const TREE_SURFACES = ["note", "empty", "menuBar"] as const;
+
+    /** 树的深度（子菜单 = 2；值域子菜单里的值不算一层）。 */
+    function depth(nodes: readonly MidiMenuNode[]): number {
+        let deepest = 1;
+        for (const node of nodes) {
+            if (node.kind !== "submenu") continue;
+            deepest = Math.max(deepest, 1 + depth(node.members));
+        }
+        return deepest;
+    }
+
+    it("每个表面的顶层项数不超过上限", () => {
+        for (const surface of TREE_SURFACES) {
+            const nodes = midiMenuTree(
+                surface,
+                input({ surface: surface === "menuBar" ? "note" : surface }),
+            );
+            expect(nodes.length, surface + " 的顶层项数").toBeLessThanOrEqual(
+                MIDI_MENU_TOP_LIMIT[surface],
+            );
+            // 上限不是"刚好够用"：至少要有一项，否则这张菜单是空的。
+            expect(nodes.length, surface + " 至少一项").toBeGreaterThan(0);
+        }
+    });
+
+    it("每个子菜单至少两项（只有一项时已被提升到父级）", () => {
+        for (const surface of TREE_SURFACES) {
+            const nodes = midiMenuTree(
+                surface,
+                input({ surface: surface === "menuBar" ? "note" : surface }),
+            );
+            for (const node of nodes) {
+                // 值域节点不是子菜单：它自己展开成 16 个取值（见 VALUE_SUBMENUS）。
+                if (node.kind !== "submenu") continue;
+                expect(node.members.length, surface + "/" + node.submenu).toBeGreaterThanOrEqual(2);
+            }
+        }
+    });
+
+    it("层级不超过两层（除值域外）", () => {
+        for (const surface of TREE_SURFACES) {
+            const nodes = midiMenuTree(
+                surface,
+                input({ surface: surface === "menuBar" ? "note" : surface }),
+            );
+            expect(depth(nodes), surface + " 的深度").toBeLessThanOrEqual(2);
+        }
+    });
+
+    it("渲染出的菜单同样满足上限（拍平后顶层就是顶层）", () => {
+        const note = buildNoteMenu(input());
+        expect(note.length).toBeLessThanOrEqual(MIDI_MENU_TOP_LIMIT.note);
+        const empty = buildEmptyMenu(input({ surface: "empty" }));
+        expect(empty.length).toBeLessThanOrEqual(MIDI_MENU_TOP_LIMIT.empty);
+        // 子菜单容器带 items，顶层命令不带；值域容器展开成 16 个通道。
+        for (const entry of note) {
+            if (!entry.items) continue;
+            if (entry.key === "setChannel") expect(entry.items).toHaveLength(16);
+            else expect(entry.items.length).toBeGreaterThanOrEqual(2);
+        }
     });
 });

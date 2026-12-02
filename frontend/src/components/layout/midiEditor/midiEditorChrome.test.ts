@@ -1316,7 +1316,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         const derived = stripSourceComments(midiSource("useMidiEditorDerived.ts"));
         // take 的 lengthSec 曾经是这条边界的来源（`snapshot?.data.lengthSec ?? 4`）。
         expect(derived).not.toContain("data.lengthSec");
-        expect(derived).toContain("itemTarget.lengthSec");
+        expect(derived).toContain("itemTarget.projectLengthSec");
         // 目标解析器自己必须读 clip 的边界。
         const target = stripSourceComments(midiSource("midiItemTarget.ts"));
         expect(target).toContain("clip.lengthSec");

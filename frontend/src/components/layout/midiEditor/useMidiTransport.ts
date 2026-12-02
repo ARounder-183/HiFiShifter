@@ -23,6 +23,7 @@ import type { ClipInfo } from "../../../features/session/sessionTypes";
 import type { MidiEditorViewportApi } from "./useMidiViewportState";
 import { startMidiRulerSeek } from "./midiRulerSeek";
 import { resolveMidiSourceSeek } from "./midiSeekTarget";
+import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 
 export interface MidiTransportArgs {
     readonly clip: ClipInfo | null;
@@ -35,7 +36,8 @@ export interface MidiTransportArgs {
     readonly readDraftStartSec: () => number;
     readonly dispatch: AppDispatch;
     readonly store: { getState: () => RootState; subscribe: (listener: () => void) => () => void };
-    readonly gridSec: number;
+    /** 音乐网格（I18）：标尺落点与卷帘网格同一份。 */
+    readonly grid: MidiMusicalGrid;
     readonly snapEnabled: boolean;
     /** 事件是否按住「免吸附」修饰键（用户绑定，不是写死的 Shift）。 */
     readonly isNoSnapEvent: (event: {
@@ -65,7 +67,7 @@ export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
         clip,
         dispatch,
         store,
-        gridSec,
+        grid,
         snapEnabled,
         isNoSnapEvent,
         readDraftStartSec,
@@ -101,14 +103,14 @@ export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
                 clip,
                 draftStartSec: readDraftStartSec(),
                 snapEnabled,
-                gridSec,
+                grid,
                 noSnap,
             });
             if (project == null) return;
             dispatch(setPlayheadSec(project));
             void dispatch(seekPlayhead(project));
         },
-        [clip, dispatch, gridSec, readDraftStartSec, snapEnabled],
+        [clip, dispatch, grid, readDraftStartSec, snapEnabled],
     );
 
     const locateClipStart = React.useCallback(() => {
@@ -144,7 +146,7 @@ export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
                 ruler,
                 clip,
                 draftStartSec: readDraftStartSec(),
-                gridSec,
+                grid,
                 snapEnabled,
                 // 免吸附修饰键来自用户绑定（不是写死的 Shift）。
                 noSnapAtPress: isNoSnapEvent(event.nativeEvent),
@@ -162,7 +164,7 @@ export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
         [
             clip,
             dispatch,
-            gridSec,
+            grid,
             isNoSnapEvent,
             readDraftStartSec,
             readViewport,

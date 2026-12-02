@@ -50,6 +50,7 @@ import {
 } from "./midiSelection";
 import { isModifierActive } from "../../../features/keybindings/keybindingsSlice";
 import { pitchAtY, xToSec } from "./midiViewport";
+import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 
 /** 触摸长按打开上下文菜单的时延。 */
 const MIDI_LONG_PRESS_MENU_MS = 500;
@@ -113,7 +114,8 @@ export interface MidiEditorCanvasHandlersArgs {
     readonly kbNoSnap: Keybinding;
     /** 「擦除」（默认 Alt）：点击音符 / 控制器点 = 删掉它。 */
     readonly kbErase: Keybinding;
-    readonly gridSec: number;
+    /** 音乐网格（I18）：按下那一刻冻结进 latch。 */
+    readonly grid: MidiMusicalGrid;
     readonly snapEnabled: boolean;
 }
 
@@ -133,7 +135,7 @@ export function useMidiEditorCanvasHandlers(
         draftRef,
         gestureEndRef,
         gestureRef,
-        gridSec,
+        grid,
         kbCopyDrag,
         kbMultiSelect,
         kbNoSnap,
@@ -189,7 +191,7 @@ export function useMidiEditorCanvasHandlers(
                 anchorPoint: point,
                 originSelection: selectionRef.current,
                 startLatch: latchSnap({
-                    gridSec,
+                    grid,
                     snapEnabled,
                     noSnapModifier: isModifierActive(kbNoSnap, native),
                 }),
@@ -343,7 +345,7 @@ export function useMidiEditorCanvasHandlers(
                 applySelection(new Set(), false);
             }
             const startLatch = latchSnap({
-                gridSec,
+                grid,
                 snapEnabled,
                 noSnapModifier: isModifierActive(kbNoSnap, native),
             });
@@ -357,7 +359,7 @@ export function useMidiEditorCanvasHandlers(
             canWrite,
             canvasPoint,
             gestureEndRef,
-            gridSec,
+            grid,
             kbCopyDrag,
             kbNoSnap,
             kbErase,

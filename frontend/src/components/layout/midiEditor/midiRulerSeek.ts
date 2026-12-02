@@ -23,6 +23,7 @@ import { planSeekGesture } from "../timeline/kernel/interaction/seekGesture";
 import { clearSnapHighlights, SNAP_HIGHLIGHT_GROUP } from "../../../utils/snapHighlight";
 import { registerDragAbort } from "../../../utils/gestureFocusGuard";
 import type { ClipInfo } from "../../../features/session/sessionTypes";
+import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 import { resolveMidiSourceSeek } from "./midiSeekTarget";
 
 /**
@@ -48,7 +49,8 @@ export interface MidiRulerSeekArgs {
     readonly clip: ClipInfo | null;
     /** 草稿片段的工程域起点（没有绑定片段时用，见 `resolveMidiSourceSeek`）。 */
     readonly draftStartSec: number;
-    readonly gridSec: number;
+    /** 音乐网格（I18）：标尺落点与卷帘网格必须同一份。 */
+    readonly grid: MidiMusicalGrid;
     readonly snapEnabled: boolean;
     /** 按下那一刻的"免吸附"状态（用户配置的绑定，不是写死的 Shift）。 */
     readonly noSnapAtPress: boolean;
@@ -89,7 +91,7 @@ export function startMidiRulerSeek(args: MidiRulerSeekArgs): () => void {
             clip: args.clip,
             draftStartSec: args.draftStartSec,
             snapEnabled: args.snapEnabled,
-            gridSec: args.gridSec,
+            grid: args.grid,
             noSnap,
         });
     };

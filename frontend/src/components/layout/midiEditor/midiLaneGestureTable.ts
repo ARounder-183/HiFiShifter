@@ -27,6 +27,7 @@ import type { Keybinding } from "../../../features/keybindings/types";
 import type { MidiReadoutApi } from "./useMidiReadout";
 import type { MidiCommitToken } from "./useMidiTakeSession";
 import type { MidiViewport } from "./midiViewport";
+import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 import { xToSec } from "./midiViewport";
 import { buildOpsForNextNotes, planVelocity } from "./midiEditorState";
 import { planVelocityRamp } from "./midiVelocityRamp";
@@ -73,8 +74,9 @@ export interface MidiLaneGestureContext {
     readonly kbFineAdjust: Keybinding;
     readonly kbNoSnap: Keybinding;
     readonly kbValueOnly: Keybinding;
-    readonly gridSec: number;
+    readonly grid: MidiMusicalGrid;
     readonly snapEnabled: boolean;
+    /** 片段源域末端（控制器时间上界）。 */
     readonly lengthSec: number;
     readonly beginCommit: (
         ops: MidiEditOp[],
@@ -244,7 +246,7 @@ function lanePoint(
         heightPx: Math.max(1, Math.round(rect.height)),
         timeSec: snapExpressionTime({
             timeSec: xToSec(view, x),
-            gridSec: ctx.gridSec,
+            grid: ctx.grid,
             snapEnabled: ctx.snapEnabled,
             noSnap,
             lengthSec: ctx.lengthSec,

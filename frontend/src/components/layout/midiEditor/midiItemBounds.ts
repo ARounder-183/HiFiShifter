@@ -1,51 +1,68 @@
 /**
- * 片段边界（**时间域的唯一一条线**）。
+ * 片段边界（**源域**的唯一一条线，见 I15）。
  *
- * # 三个区域
+ * 边界来自 `MidiItemWindow`：`startSec` / `endSec` 都是 take 源域秒。
+ * 工程域的 `clip.lengthSec` 不能直接与 `note.startSec` 比较 —— 那正是旧实现
+ * 在 rate / trim / reverse / loop 片段上全部错位的根因。
  *
- * | 区域 | 区间 | 语义 |
- * |---|---|---|
- * | 片段内 | `[0, L]` | 会被播放、会被写回宿主 |
- * | 尾部余量 | `(L, max(L, maxEnd) + 1 bar]` | 只为了让用户看见边界、能把拖到边上的音符拉回来 |
- * | 源窗之外 | `consumeWindow` 之外 | 已有语义：压暗 |
- *
- * "MIDI 区域以外"= 片段范围 `[0, L]`（`length_sec`），**不是**画布可视区 —— DAW 从不在
- * 画布边缘截断音符，画布只是窗口。
- *
- * # 为什么夹取在这里、而不是在各手势里
- *
- * 四条写入路径（绘制 / 拉伸 / 移动 / 粘贴）都要回答同一个问题："目标越界时停在
- * 哪里"。写在四处就是四份稍有差别的算术 —— 用户看到的是"有时候截、有时候不截"。
- * 这里给出唯一一份，纯函数、可单测。
+ * 三件事只在这里回答：
+ * 1. 一枚音符是否越界（只回答事实，不删除、不改写）；
+ * 2. 新建音符夹到哪里；
+ * 3. 整组粘贴 / 移动之后哪些越界部分被丢弃。
  */
 
 import type { MidiNote } from "../../../features/midiEditor/types";
+import type { MidiItemWindow } from "../../../features/midiEditor/itemWindow";
 
-/** 浮点容差：1ms 以下视为同一点（与内核的取整口径一致）。 */
+/** 浮点容差：1ms 以下视为同一点（与内核取整口径一致）。 */
 export const MIDI_BOUNDS_EPS_SEC = 1e-6;
+
+/** 片段在源域的边界。 */
+export interface MidiItemBounds {
+    readonly startSec: number;
+    readonly endSec: number;
+}
 
 /** 一枚音符在片段边界上处于什么状态。 */
 export interface MidiBeyondItem {
-    /** 起点在片段之前（< 0）。 */
+    /** 起点在片段之前。 */
     readonly start: boolean;
-    /** 终点在片段之后（> L）。 */
+    /** 终点在片段之后。 */
     readonly end: boolean;
+}
+
+/**
+ * 片段窗口 → 源域边界（**唯一**的转换点）。
+ *
+ * 【为什么要有它】窗口还带工程域起点、播放速率、Loop 等信息，边界只需要两条
+ * 源域秒。让每个消费者自己写 `{ startSec: w.sourceStartSec, ... }` 就等于让它们
+ * 各自决定"边界读哪个字段" —— 那正是旧实现分叉的形态。
+ */
+export function itemBoundsOf(window: MidiItemWindow): MidiItemBounds {
+    return { startSec: window.sourceStartSec, endSec: window.sourceEndSec };
+}
+
+function normalizeBounds(bounds: MidiItemBounds): MidiItemBounds {
+    const start = Number.isFinite(bounds.startSec) ? bounds.startSec : 0;
+    const end = Number.isFinite(bounds.endSec) ? bounds.endSec : start;
+    return { startSec: start, endSec: Math.max(start, end) };
 }
 
 /**
  * 这枚音符是否越界（只回答事实，不改数据）。
  *
- * 【为什么越界不删除】导入的 SMF / 宿主里已有的越界音符是**用户的素材**。
- * 它们不发声，但可能在别的片段里被用到；静默删掉比显示错位置糟糕得多。
+ * 【为什么越界不删除】导入的 SMF / 宿主里已有的越界音符是用户的素材；静默删掉
+ * 比显示错位置糟糕得多。
  */
 export function isBeyondItem(
     note: MidiNote,
-    endSec: number,
+    bounds: MidiItemBounds,
     eps: number = MIDI_BOUNDS_EPS_SEC,
 ): MidiBeyondItem {
+    const window = normalizeBounds(bounds);
     return {
-        start: note.startSec < -eps,
-        end: note.endSec > Math.max(0, endSec) + eps,
+        start: note.startSec < window.startSec - eps,
+        end: note.endSec > window.endSec + eps,
     };
 }
 
@@ -56,42 +73,39 @@ export function isBeyondItem(
  */
 export function clampNoteToBounds(
     note: MidiNote,
-    endSec: number,
+    bounds: MidiItemBounds,
     minLengthSec: number,
 ): MidiNote | null {
-    const upper = Math.max(0, endSec);
-    if (!(upper > 0)) return null;
-    if (note.startSec < -MIDI_BOUNDS_EPS_SEC) return null;
-    if (note.startSec >= upper - MIDI_BOUNDS_EPS_SEC) return null;
+    const window = normalizeBounds(bounds);
+    if (!(window.endSec > window.startSec)) return null;
+    if (note.startSec < window.startSec - MIDI_BOUNDS_EPS_SEC) return null;
+    if (note.startSec >= window.endSec - MIDI_BOUNDS_EPS_SEC) return null;
     const min = Math.max(1e-6, minLengthSec);
-    const startSec = Math.max(0, Math.min(note.startSec, upper - Math.min(min, upper)));
-    const room = Math.max(0, upper - startSec);
-    const end = Math.max(startSec + Math.min(min, room), Math.min(note.endSec, upper));
+    const startSec = Math.max(
+        window.startSec,
+        Math.min(note.startSec, window.endSec - Math.min(min, window.endSec - window.startSec)),
+    );
+    const room = Math.max(0, window.endSec - startSec);
+    const end = Math.max(startSec + Math.min(min, room), Math.min(note.endSec, window.endSec));
     if (!(end > startSec + 1e-9)) return null;
     return { ...note, startSec, endSec: end };
 }
 
-/**
- * 夹取整组音符（粘贴 / 复制移动 / 变换之后）。
- *
- * 越界部分被丢弃，界内部分被截到末端 —— 与手画完全一致。
- */
+/** 夹取整组音符（粘贴 / 复制移动 / 变换之后）。 */
 export function clampNotesToBounds(
     notes: readonly MidiNote[],
-    endSec: number,
+    bounds: MidiItemBounds,
     minLengthSec: number,
 ): MidiNote[] {
     const out: MidiNote[] = [];
     for (const note of notes) {
-        const clamped = clampNoteToBounds(note, endSec, minLengthSec);
+        const clamped = clampNoteToBounds(note, bounds, minLengthSec);
         if (clamped) out.push(clamped);
     }
     return out;
 }
 
-/**
- * 两组音符是否因为夹取而不同（用来决定要不要给"已截断"提示）。
- */
+/** 两组音符是否因为夹取而不同（用来决定要不要给"已截断"提示）。 */
 export function boundsChanged(before: readonly MidiNote[], after: readonly MidiNote[]): boolean {
     if (before.length !== after.length) return true;
     for (let index = 0; index < before.length; index += 1) {

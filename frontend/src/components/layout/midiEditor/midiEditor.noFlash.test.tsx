@@ -18,6 +18,7 @@ import { MidiEditorNotesCanvas } from "./MidiEditorNotesCanvas";
 import { resolveMidiEditorColors } from "./midiEditorColors";
 import { midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
 import type { MidiNote } from "../../../features/midiEditor/types";
+import { resolveMidiDraftWindow } from "../../../features/midiEditor/itemWindow";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -92,7 +93,8 @@ describe("MidiEditorNotesCanvas 松手不闪回", () => {
             scaleNotes: [],
             channelPaint: (channel: number) => midiChannelPaint(channel, "dark"),
             showChannelBadge: false,
-            readItemEndSec: () => 4,
+            readItemWindow: () => resolveMidiDraftWindow(4),
+            scaleSegments: [],
             readHoverIndex: () => -1,
         };
 

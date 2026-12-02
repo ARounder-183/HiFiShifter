@@ -20,6 +20,7 @@ import { AppDialog } from "../../../ui/Dialog";
 import { AppField, AppForm } from "../../../ui/Field";
 import { AppNumberField, AppSelect } from "../../../ui";
 import type { MidiNote } from "../../../features/midiEditor/types";
+import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 import type {
     legatoNotesLocal,
     quantizeNotesLocal,
@@ -42,7 +43,8 @@ import {
 export interface MidiTransformContext extends MidiText {
     readonly notes: readonly MidiNote[];
     readonly selectedNotes: readonly MidiNote[];
-    readonly gridSec: number;
+    /** 音乐网格（I18）：量化与显示网格必须同一份。 */
+    readonly grid: MidiMusicalGrid;
     readonly commitNextNotes: (
         next: readonly MidiNote[],
         indices: readonly number[],
@@ -88,7 +90,7 @@ export function MidiQuantizeDialog({
         const next = ctx.quantizeNotesLocal({
             notes: ctx.notes,
             indices: scope.indices,
-            gridSec: ctx.gridSec,
+            grid: ctx.grid,
             strength: dialog.strength / 100,
             target: dialog.target,
         });

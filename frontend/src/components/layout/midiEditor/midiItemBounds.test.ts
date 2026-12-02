@@ -13,6 +13,8 @@
  */
 import { describe, expect, it } from "vitest";
 
+import { testGrid } from "../../../test/midiGrid";
+
 import type { MidiNote } from "../../../features/midiEditor/types";
 import { latchSnap } from "./midiSnapLatch";
 import { planDrawNote, planMoveNotes, planResizeNotes } from "./midiEditorState";
@@ -36,23 +38,26 @@ function note(overrides: Partial<MidiNote> = {}): MidiNote {
     };
 }
 
-const LATCH_ON = latchSnap({ gridSec: 0.25, snapEnabled: true, noSnapModifier: false });
-const LATCH_OFF = latchSnap({ gridSec: 0.25, snapEnabled: false, noSnapModifier: false });
+/** 片段边界：[0, endSec)（源域秒）。 */
+const B = (endSec: number) => ({ startSec: 0, endSec });
+
+const LATCH_ON = latchSnap({ grid: testGrid(0.25), snapEnabled: true, noSnapModifier: false });
+const LATCH_OFF = latchSnap({ grid: testGrid(0.25), snapEnabled: false, noSnapModifier: false });
 
 describe("clampNoteToBounds", () => {
     it("truncates the end at the item boundary", () => {
-        const clamped = clampNoteToBounds(note({ startSec: 3.5, endSec: 4.5 }), 4, 0.05);
+        const clamped = clampNoteToBounds(note({ startSec: 3.5, endSec: 4.5 }), B(4), 0.05);
         expect(clamped?.endSec).toBe(4);
         expect(clamped?.startSec).toBe(3.5);
     });
 
     it("refuses a note that starts outside the item", () => {
-        expect(clampNoteToBounds(note({ startSec: 4.2, endSec: 4.7 }), 4, 0.05)).toBeNull();
-        expect(clampNoteToBounds(note({ startSec: -0.2, endSec: 0.3 }), 4, 0.05)).toBeNull();
+        expect(clampNoteToBounds(note({ startSec: 4.2, endSec: 4.7 }), B(4), 0.05)).toBeNull();
+        expect(clampNoteToBounds(note({ startSec: -0.2, endSec: 0.3 }), B(4), 0.05)).toBeNull();
     });
 
     it("pulls the start back so the minimum length fits", () => {
-        const clamped = clampNoteToBounds(note({ startSec: 3.99, endSec: 5 }), 4, 0.1);
+        const clamped = clampNoteToBounds(note({ startSec: 3.99, endSec: 5 }), B(4), 0.1);
         expect(clamped?.startSec).toBeCloseTo(3.9, 9);
         expect(clamped?.endSec).toBe(4);
     });
@@ -62,7 +67,7 @@ describe("clampNotesToBounds", () => {
     it("drops the notes that fall outside and keeps the rest", () => {
         const clamped = clampNotesToBounds(
             [note({ startSec: 0, endSec: 1 }), note({ startSec: 5, endSec: 6 })],
-            4,
+            B(4),
             0.05,
         );
         expect(clamped).toHaveLength(1);
@@ -72,15 +77,15 @@ describe("clampNotesToBounds", () => {
 
 describe("isBeyondItem / boundsChanged", () => {
     it("reports the two beyond states independently", () => {
-        expect(isBeyondItem(note({ startSec: -1, endSec: 0.5 }), 4)).toEqual({
+        expect(isBeyondItem(note({ startSec: -1, endSec: 0.5 }), B(4))).toEqual({
             start: true,
             end: false,
         });
-        expect(isBeyondItem(note({ startSec: 3, endSec: 5 }), 4)).toEqual({
+        expect(isBeyondItem(note({ startSec: 3, endSec: 5 }), B(4))).toEqual({
             start: false,
             end: true,
         });
-        expect(isBeyondItem(note({ startSec: 0, endSec: 4 }), 4)).toEqual({
+        expect(isBeyondItem(note({ startSec: 0, endSec: 4 }), B(4))).toEqual({
             start: false,
             end: false,
         });
@@ -88,8 +93,8 @@ describe("isBeyondItem / boundsChanged", () => {
 
     it("detects when a clamp changed something", () => {
         const before = [note({ startSec: 0, endSec: 5 })];
-        expect(boundsChanged(before, clampNotesToBounds(before, 4, 0.05))).toBe(true);
-        expect(boundsChanged(before, clampNotesToBounds(before, 6, 0.05))).toBe(false);
+        expect(boundsChanged(before, clampNotesToBounds(before, B(4), 0.05))).toBe(true);
+        expect(boundsChanged(before, clampNotesToBounds(before, B(6), 0.05))).toBe(false);
     });
 });
 
@@ -101,7 +106,7 @@ describe("planDrawNote honours the item end", () => {
             endSec: 5,
             endLatch: LATCH_OFF,
             pitch: 60,
-            gridSec: 0.25,
+            grid: testGrid(0.25),
             lengthSec: 0.25,
             velocity: 100,
             channel: 0,
@@ -116,7 +121,7 @@ describe("planDrawNote honours the item end", () => {
             anchorSec: 3.99,
             anchorLatch: LATCH_OFF,
             pitch: 60,
-            gridSec: 0.25,
+            grid: testGrid(0.25),
             lengthSec: 0.25,
             velocity: 100,
             channel: 0,
@@ -131,7 +136,7 @@ describe("planDrawNote honours the item end", () => {
             anchorSec: 0,
             anchorLatch: LATCH_ON,
             pitch: 60,
-            gridSec: 0.25,
+            grid: testGrid(0.25),
             lengthSec: 0.25,
             velocity: 100,
             channel: 0,
@@ -153,9 +158,9 @@ describe("planMoveNotes / planResizeNotes stop at the item end", () => {
             dyPx: 0,
             pxPerSec: 100,
             rowHeightPx: 12,
-            gridSec: 0.25,
+            grid: testGrid(0.25),
             snapEnabled: false,
-            bounds: { endSec: 2, minLengthSec: 0.01 },
+            bounds: { startSec: 0, endSec: 2, minLengthSec: 0.01 },
         });
         expect(plan).not.toBeNull();
         // 最晚的那枚停在 2s，另一枚保持相对距离（和弦不变形）。
@@ -174,9 +179,9 @@ describe("planMoveNotes / planResizeNotes stop at the item end", () => {
             dyPx: 0,
             pxPerSec: 100,
             rowHeightPx: 12,
-            gridSec: 0.25,
+            grid: testGrid(0.25),
             snapEnabled: false,
-            bounds: { endSec: 2, minLengthSec: 0.01 },
+            bounds: { startSec: 0, endSec: 2, minLengthSec: 0.01 },
         });
         expect(plan!.notes[0]!.endSec).toBeCloseTo(2, 9);
         // 夹取按**界内**那枚算位移（0.5 → 2 需要 +1.5s），界外那枚跟着同一个位移走。
@@ -191,9 +196,9 @@ describe("planMoveNotes / planResizeNotes stop at the item end", () => {
             edge: "right",
             dxPx: 500,
             pxPerSec: 100,
-            gridSec: 0.25,
+            grid: testGrid(0.25),
             snapEnabled: false,
-            bounds: { endSec: 2, minLengthSec: 0.01 },
+            bounds: { startSec: 0, endSec: 2, minLengthSec: 0.01 },
         });
         expect(plan!.notes[0]!.endSec).toBeCloseTo(2, 9);
     });
