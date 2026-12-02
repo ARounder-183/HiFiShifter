@@ -36,7 +36,10 @@
  * @see midiHitTest —— 唯一允许回答"点到谁"的模块，它只消费本模块的投影。
  */
 
-import { resolveTimelineScrollRange } from "../timeline/runtime/timelineScrollRange";
+import {
+    resolveHorizontalWheelZoom,
+    resolveTimelineScrollRange,
+} from "../timeline/runtime/timelineScrollRange";
 
 /** 一个音符的几何形状（只取投影需要的字段，便于纯函数单测）。 */
 export interface MidiNoteLike {
@@ -381,12 +384,30 @@ export function clampScrollLeftPx(
     return Math.max(0, Math.min(maxScrollLeftPx(pxPerSec, lengthSec, viewportWidthPx), value));
 }
 
+/** 缩放锚点的两种策略（与轨道时间轴 / 参数编辑器同一套开关）。 */
+export interface MidiZoomAnchorOptions {
+    /** 会话里的「基于播放光标缩放」。 */
+    readonly playheadZoomEnabled: boolean;
+    /**
+     * 播放头在**源域**的位置；null = 播放头不在片段内。
+     *
+     * 【为什么不在片段内就退化为指针】把播放头钳到片段内会把缩放中心钉在末端，
+     * 于是"以播放光标为中心"永远到不了允许的右端 —— 时间轴已经踩过这个坑
+     * （见 `timelineScrollRange` 里那段注释），这里照搬同一条结论。
+     */
+    readonly playheadSourceSec: number | null;
+}
+
 /**
- * 缩放：锚定指针下的**内容秒**。
+ * 缩放：锚定指针下的**内容秒**，或（开关打开时）播放头。
  *
  * 顺序不能反 —— 先把指针位置换算成"内容里的哪一秒"（用**旧**缩放），再换缩放、
  * 再反算滚动量。反过来做会得到"指针下的那一秒变了"，也就是用户报告的"缩放时画面
  * 往一边跑"。
+ *
+ * 【为什么委托给 `resolveHorizontalWheelZoom`】锚点策略、播放头在画面外的校正、
+ * 以及"只向右延长"的范围约束，是**同一个问题**。MIDI 自己写一份就意味着工具条上
+ * 那个开关在 MIDI 面板里没有任何效果 —— 用户改了设置，只有时间轴听话。
  *
  * @returns `null` = 已经在缩放边界上，不需要写入（调用方据此跳过整次事务）。
  */
@@ -394,19 +415,25 @@ export function planZoom(
     input: MidiViewportPlanInput,
     factor: number,
     anchorLocalX: number,
+    options: MidiZoomAnchorOptions = { playheadZoomEnabled: false, playheadSourceSec: null },
 ): MidiViewportCommit | null {
     const { view, lengthSec } = input;
-    const next = clampPxPerSec(view.pxPerSec * factor);
-    if (!(Math.abs(next - view.pxPerSec) > 1e-9)) return null;
-    const anchorSec = xToSec(view, anchorLocalX);
+    const zoom = resolveHorizontalWheelZoom({
+        factor,
+        basePxPerSec: view.pxPerSec,
+        baseScrollLeft: view.scrollLeftPx,
+        totalSec: lengthSec,
+        viewportWidth: view.viewportWidthPx,
+        playheadZoomEnabled: options.playheadZoomEnabled,
+        playheadSec: options.playheadSourceSec,
+        anchorScreenX: anchorLocalX,
+        minPxPerSec: MIDI_MIN_PX_PER_SEC,
+        maxPxPerSec: MIDI_MAX_PX_PER_SEC,
+    });
+    if (!zoom) return null;
     return {
-        pxPerSec: next,
-        scrollLeftPx: clampScrollLeftPx(
-            next,
-            lengthSec,
-            view.viewportWidthPx,
-            anchorSec * next - anchorLocalX,
-        ),
+        pxPerSec: zoom.nextPxPerSec,
+        scrollLeftPx: zoom.nextScrollLeft,
         scrollTopPx: view.scrollTopPx,
         reason: "zoom",
     };

@@ -55,6 +55,9 @@ function Harness({ onReady }: { onReady: (api: MidiEditorViewportApi) => void })
         wheelBindings: WHEEL_BINDINGS as never,
         initialViewport: null,
         restoreKey: "k",
+        // 锚点策略：默认锚在指针上（「基于播放光标缩放」关闭），播放头不在片段内。
+        playheadZoomEnabled: false,
+        readPlayheadSourceSec: () => null,
     });
     onReady(api);
     return (

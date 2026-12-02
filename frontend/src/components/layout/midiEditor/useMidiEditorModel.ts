@@ -166,6 +166,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     const isPlaying = useAppSelector((state) => state.session.runtime.isPlaying);
     /** 「弹出展示参数」：四类读数（琴键 / 手势 / 力度 / 控制器）的唯一开关。 */
     const showParamValuePopup = useAppSelector((state) => state.session.showParamValuePopup);
+    /** 「基于播放光标缩放」：与时间轴 / 参数编辑器**同一个**开关。 */
+    const playheadZoomEnabled = useAppSelector((state) => state.session.playheadZoomEnabled);
     const historyRevision = useAppSelector((state) => state.session.historyRevision);
     const keybindings = useAppSelector(selectMergedKeybindings);
 
@@ -550,7 +552,22 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
 
     const cachedSession = React.useMemo(() => readMidiSession(bindingKey), [bindingKey]);
 
+    /**
+     * 缩放锚点要读"播放头此刻在源域的哪一秒"。
+     *
+     * 【为什么是一个延迟绑定的 ref】播放头位置来自传输层，而传输层依赖视口
+     * （它要 `scrollToPx`）。同一个环已经用 `earlyViewportRef` 破过一次，
+     * 这里用同一条做法：先给一个恒定的读取器，就绪后把实现填进去。
+     */
+    const latePlayheadSourceRef = React.useRef<() => number | null>(() => null);
+    const readPlayheadSourceSecForZoom = React.useCallback(
+        () => latePlayheadSourceRef.current(),
+        [],
+    );
+
     const viewportApi = useMidiViewportState({
+        playheadZoomEnabled,
+        readPlayheadSourceSec: readPlayheadSourceSecForZoom,
         lengthSec: contentLengthSec,
         primaryUnit: primaryTimeUnit,
         secondaryUnit: secondaryTimeUnit,
@@ -1250,6 +1267,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         () => (clip ? projectToSource(clip, playheadSecRef.current) : null),
         [clip, playheadSecRef],
     );
+    // 缩放锚点（见 `readPlayheadSourceSecForZoom`）：此刻起读到的就是真实播放头。
+    latePlayheadSourceRef.current = readPlayheadSourceSec;
 
     return {
         // 数据

@@ -12,7 +12,13 @@
 import { describe, expect, it } from "vitest";
 
 import { createMidiViewportKernel } from "./midiViewportKernel";
-import { pitchTopAt, scrollTopForTopPitch, topPitchOf } from "./midiViewport";
+import {
+    pitchTopAt,
+    planZoom,
+    scrollTopForTopPitch,
+    topPitchOf,
+    type MidiViewport,
+} from "./midiViewport";
 
 function fakeScroller(width = 800, height = 400) {
     const element = document.createElement("div");
@@ -95,3 +101,65 @@ describe("kernel keeps the top pitch across viewport height changes", () => {
         expect(frame.scrollTopPx).toBeGreaterThanOrEqual(0);
     });
 });
+
+describe("水平缩放锚点：指针 / 播放头（与时间轴同一套）", () => {
+    /*
+     * 用户报障第 3 条的另一半：工具条上的「基于播放光标缩放」在 MIDI 面板里**没有任何
+     * 效果**。根因是 `planZoom` 的锚点恒为指针 —— 它自己写了一份缩放算术，而时间轴与
+     * 参数编辑器用的是 `resolveHorizontalWheelZoom`。
+     */
+    const view: MidiViewport = {
+        pxPerSec: 64,
+        scrollLeftPx: 0,
+        scrollTopPx: 0,
+        contentWidthPx: 4096,
+        paddedContentWidthPx: 4896,
+        rowHeightPx: 12,
+        viewportWidthPx: 800,
+        viewportHeightPx: 400,
+    };
+
+    it("默认锚在指针下的内容秒", () => {
+        const plan = planZoom({ view, lengthSec: 64 }, 2, 300);
+        expect(plan).not.toBeNull();
+        expect(plan!.pxPerSec).toBe(128);
+        // 指针下那一秒 = 300 / 64 = 4.6875；缩放后它必须仍然停在 x = 300。
+        expect(plan!.scrollLeftPx).toBeCloseTo(4.6875 * 128 - 300, 6);
+    });
+
+    it("打开「基于播放光标缩放」后，播放头在画面内就锚在播放头", () => {
+        const plan = planZoom({ view, lengthSec: 64 }, 2, 300, {
+            playheadZoomEnabled: true,
+            // 5 秒在 x = 320 处（画面内）。
+            playheadSourceSec: 5,
+        });
+        expect(plan!.scrollLeftPx).toBeCloseTo(5 * 128 - 320, 6);
+    });
+
+    it("播放头在画面外时被校正到画面正中", () => {
+        const plan = planZoom({ view, lengthSec: 64 }, 2, 300, {
+            playheadZoomEnabled: true,
+            // 20 秒在 x = 1280 处（画面外）。
+            playheadSourceSec: 20,
+        });
+        expect(plan!.scrollLeftPx).toBeCloseTo(20 * 128 - 400, 6);
+    });
+
+    it("播放头不在片段内时退化为指针锚点（不钳到片段末端）", () => {
+        const plan = planZoom({ view, lengthSec: 64 }, 2, 300, {
+            playheadZoomEnabled: true,
+            playheadSourceSec: null,
+        });
+        expect(plan!.scrollLeftPx).toBeCloseTo(4.6875 * 128 - 300, 6);
+    });
+
+    it("开关关闭时与不传选项完全一致", () => {
+        const withOptions = planZoom({ view, lengthSec: 64 }, 2, 300, {
+            playheadZoomEnabled: false,
+            playheadSourceSec: 5,
+        });
+        const without = planZoom({ view, lengthSec: 64 }, 2, 300);
+        expect(withOptions).toEqual(without);
+    });
+});
+

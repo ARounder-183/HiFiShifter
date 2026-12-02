@@ -105,6 +105,20 @@ export interface MidiViewportStateArgs {
     readonly initialViewport?: MidiEditorSessionViewport | null;
     /** 只在"换了一条绑定"时恢复一次。 */
     readonly restoreKey?: string;
+    /**
+     * 会话里的「基于播放光标缩放」（与时间轴 / 参数编辑器同一个字段）。
+     *
+     * 【为什么 MIDI 必须读它】它是工具条上的一个开关。旧实现只在时间轴与参数编辑器
+     * 里生效 —— 用户在 MIDI 面板打开它，滚轮缩放仍然锚在指针上。
+     */
+    readonly playheadZoomEnabled: boolean;
+    /**
+     * 播放头在**源域**的位置；null = 播放头不在片段内。
+     *
+     * 【为什么是一个读取器而不是一个数】播放头由传输层的驱动逐帧写入 ref，
+     * 不经过 React 渲染。传一个数会在下一次渲染之前一直是旧的。
+     */
+    readonly readPlayheadSourceSec: () => number | null;
 }
 
 /**
@@ -206,6 +220,18 @@ export function useMidiViewportState(args: MidiViewportStateArgs): MidiEditorVie
         initialViewport,
         restoreKey,
     } = args;
+
+    /*
+     * 缩放锚点策略的**最新值**。
+     *
+     * 【为什么走 ref 而不是依赖】`zoomBy` 的 identity 挂在滚轮矩阵与工具条按钮上；
+     * 把这两个值放进依赖会让它每次渲染都换身份。它们又必须读"此刻"的值 ——
+     * 与 `viewportRef.current` 同一条做法。
+     */
+    const playheadZoomEnabledRef = React.useRef(args.playheadZoomEnabled);
+    playheadZoomEnabledRef.current = args.playheadZoomEnabled;
+    const readPlayheadSourceSecRef = React.useRef(args.readPlayheadSourceSec);
+    readPlayheadSourceSecRef.current = args.readPlayheadSourceSec;
 
     const kernelRef = React.useRef<MidiViewportKernel | null>(null);
     if (kernelRef.current === null) {
@@ -472,7 +498,12 @@ export function useMidiViewportState(args: MidiViewportStateArgs): MidiEditorVie
                 anchorClientX != null && rect
                     ? anchorClientX - rect.left
                     : frame.viewportWidthPx / 2;
-            const target = planZoom({ view: frame, lengthSec: lengthRef.current }, factor, localX);
+            const target = planZoom({ view: frame, lengthSec: lengthRef.current }, factor, localX, {
+                // 工具条上那个开关与时间轴 / 参数编辑器是**同一个**会话字段：
+                // 打开它，MIDI 面板的滚轮缩放也必须以播放光标为中心。
+                playheadZoomEnabled: playheadZoomEnabledRef.current,
+                playheadSourceSec: readPlayheadSourceSecRef.current(),
+            });
             if (target) queueCommit(target);
         },
         [pendingView, queueCommit],
