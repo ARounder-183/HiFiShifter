@@ -79,7 +79,7 @@ import {
     type MidiExpressionEvent,
     type MidiPreviewSettings,
 } from "../../../features/midiEditor/types";
-import type { GestureState } from "./midiGestureState";
+import type { MidiGesture } from "./midiGestureState";
 import type { GestureEndReason } from "../pianoRoll/gestures/pointerGesture";
 import { useMidiViewportState } from "./useMidiViewportState";
 import { useMidiReadout } from "./useMidiReadout";
@@ -123,7 +123,7 @@ export { isActiveMidiEditorRoot, setActiveMidiEditorRoot } from "./midiEditorAct
 export type {
     ExpressionGestureState,
     GestureKind,
-    GestureState,
+    MidiGesture,
     MidiContentPoint,
 } from "./midiGestureState";
 
@@ -428,7 +428,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * 画布入口要读它 —— 三处读的必须是**同一个** ref，否则"第二根手指按下"、
      * "收尾后重算悬停"这些路径就会各看各的。
      */
-    const gestureRef = React.useRef<GestureState | null>(null);
+    const gestureRef = React.useRef<MidiGesture | null>(null);
     /** 取消当前手势（Escape / 历史跳转 / 宿主改了内容）。 */
     const gestureEndRef = React.useRef<((reason?: GestureEndReason) => void) | null>(null);
     const longPressTimerRef = React.useRef<number | null>(null);

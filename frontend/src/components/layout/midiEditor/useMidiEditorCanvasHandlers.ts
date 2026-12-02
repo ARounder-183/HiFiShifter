@@ -28,10 +28,16 @@ import type { MidiNote } from "../../../features/midiEditor/types";
 import type { Keybinding } from "../../../features/keybindings/types";
 import type { GestureEndReason } from "../pianoRoll/gestures/pointerGesture";
 import type { MidiCursor } from "./midiCursor";
-import type { GestureKind, GestureState, MidiContentPoint } from "./midiGestureState";
+import {
+    makeGesture,
+    type MidiContentPoint,
+    type MidiGesture,
+    type MidiGestureBase,
+} from "./midiGestureState";
 import type { MidiNoteHandle } from "./midiNoteIdentity";
 import type { MidiEditorViewportApi } from "./useMidiViewportState";
 import { midiCursorFor } from "./midiCursor";
+import { resolveMidiGestureKind } from "./midiGesturePlanner";
 import { latchSnap } from "./midiSnapLatch";
 import { addErasedIndex, primaryIndexOf } from "./midiEditorState";
 import { indicesOfHandles } from "./midiNoteIdentity";
@@ -59,9 +65,9 @@ export interface MidiEditorCanvasHandlersApi {
 export interface MidiEditorCanvasHandlersArgs {
     readonly snapshotRef: React.RefObject<unknown>;
     readonly canWrite: boolean;
-    readonly gestureRef: React.RefObject<GestureState | null>;
+    readonly gestureRef: React.RefObject<MidiGesture | null>;
     readonly gestureEndRef: React.RefObject<((reason?: GestureEndReason) => void) | null>;
-    readonly beginGesture: (state: GestureState, captureTarget: Element | null) => void;
+    readonly beginGesture: (state: MidiGesture, captureTarget: Element | null) => void;
     readonly canvasPoint: (event: { clientX: number; clientY: number }) => { x: number; y: number };
     readonly readViewport: () => ReturnType<MidiEditorViewportApi["readViewport"]>;
     readonly applyCursor: (next: MidiCursor, canvas: HTMLCanvasElement | null) => void;
@@ -160,6 +166,33 @@ export function useMidiEditorCanvasHandlers(
                 multiSelectKb: kbMultiSelect,
                 rangeSelectKb: kbRangeSelect,
             });
+            /**
+             * 这次按下的**基础事实**（所有手势共享，按下即冻结）。
+             *
+             * 【为什么是一个函数】四种手势共用同一批字段；每处各写一遍的话，
+             * 漏一个字段只会在"某一种手势少了一个事实"时才发现。
+             */
+            const noteGestureBase = (): MidiGestureBase => ({
+                pointerId: native.pointerId,
+                captureTarget: target,
+                startX: x,
+                startY: y,
+                downMods: mods,
+                anchorPoint: point,
+                originSelection: selectionRef.current,
+                startLatch: latchSnap({
+                    gridSec,
+                    snapEnabled,
+                    noSnapModifier: isModifierActive(kbNoSnap, native),
+                }),
+                base,
+                laneTop: 0,
+                laneHeight: 0,
+                dragging: false,
+                lastPoint: point,
+                lastX: x,
+                lastY: y,
+            });
 
             /*
              * 中键拖动 = 平移视图（不改任何音符）。
@@ -167,38 +200,6 @@ export function useMidiEditorCanvasHandlers(
              * 【为什么必须有】128 行音高 + 长片段，没有中键平移就只能去够那两条
              * 8px 的滚动条。
              */
-            if (native.button === 1) {
-                native.preventDefault();
-                applyCursor("grabbing", target);
-                beginGesture(
-                    {
-                        kind: "pan",
-                        pointerId: native.pointerId,
-                        startX: x,
-                        startY: y,
-                        downMods: mods,
-                        anchorPoint: point,
-                        originSelection: selectionRef.current,
-                        startLatch: latchSnap({ gridSec, snapEnabled, noSnapModifier: false }),
-                        base,
-                        indices: [],
-                        primaryIndex: -1,
-                        drawIndex: -1,
-                        erased: new Set(),
-                        laneTop: 0,
-                        laneHeight: 0,
-                        panLeft: view.scrollLeftPx,
-                        panTop: view.scrollTopPx,
-                        dragging: true,
-                        lastPoint: point,
-                        lastX: x,
-                        lastY: y,
-                    },
-                    target,
-                );
-                return;
-            }
-
             const hit = hitNote({
                 notes: base,
                 v: view,
@@ -206,40 +207,38 @@ export function useMidiEditorCanvasHandlers(
                 yPx: y,
                 edgeBandPx: edgeBandForInput(native.pointerType === "touch"),
             });
+            /*
+             * 【按了什么 → 开哪种手势】三条优先级住在纯函数里（见
+             * `resolveMidiGestureKind`）：中键 > 右键 > 左键；左键上「擦除」修饰键
+             * 旁路一切选择修饰键。写成一串 if 时，这三条顺序只能靠读代码确认。
+             */
+            const pressKind = resolveMidiGestureKind({
+                button: native.button,
+                eraseModifier: isModifierActive(kbErase, native),
+                copyModifier: isModifierActive(kbCopyDrag, native),
+                hit,
+            });
+            if (pressKind == null) return;
 
-            // 右键：按下只记录，拖动升级为框选，松开（未拖动）才开菜单。
-            if (native.button === 2) {
+            if (pressKind === "pan") {
                 native.preventDefault();
+                applyCursor("grabbing", target);
                 beginGesture(
-                    {
-                        kind: "menu",
-                        pointerId: native.pointerId,
-                        startX: x,
-                        startY: y,
-                        downMods: mods,
-                        anchorPoint: point,
-                        originSelection: selectionRef.current,
-                        startLatch: latchSnap({ gridSec, snapEnabled, noSnapModifier: false }),
-                        base,
-                        indices: [],
-                        primaryIndex: -1,
-                        drawIndex: -1,
-                        erased: new Set(),
-                        laneTop: 0,
-                        laneHeight: 0,
+                    makeGesture({ ...noteGestureBase(), dragging: true }, "pan", {
                         panLeft: view.scrollLeftPx,
                         panTop: view.scrollTopPx,
-                        dragging: false,
-                        lastPoint: point,
-                        lastX: x,
-                        lastY: y,
-                    },
+                    }),
                     target,
                 );
                 return;
             }
 
-            if (native.button !== 0) return;
+            // 右键：按下只记录，拖动升级为框选，松开（未拖动）才开菜单。
+            if (pressKind === "menu") {
+                native.preventDefault();
+                beginGesture(makeGesture(noteGestureBase(), "menu", {}), target);
+                return;
+            }
 
             // 触摸没有右键：长按 = 上下文菜单。
             if (native.pointerType === "touch") {
@@ -256,37 +255,12 @@ export function useMidiEditorCanvasHandlers(
             }
 
             // 「擦除」修饰键（`modifier.noteErase`，默认 Alt）旁路一切选择修饰键。
-            if (isModifierActive(kbErase, native)) {
+            if (pressKind === "erase") {
                 if (!canWrite) return;
                 const erased = new Set<number>();
                 if (hit) addErasedIndex(erased, hit.index);
                 draftRef.current = base.filter((_note, index) => !erased.has(index));
-                beginGesture(
-                    {
-                        kind: "erase",
-                        pointerId: native.pointerId,
-                        startX: x,
-                        startY: y,
-                        downMods: mods,
-                        anchorPoint: point,
-                        originSelection: selectionRef.current,
-                        startLatch: latchSnap({ gridSec, snapEnabled, noSnapModifier: false }),
-                        base,
-                        indices: [],
-                        primaryIndex: hit ? hit.index : -1,
-                        drawIndex: -1,
-                        erased,
-                        laneTop: 0,
-                        laneHeight: 0,
-                        panLeft: view.scrollLeftPx,
-                        panTop: view.scrollTopPx,
-                        dragging: false,
-                        lastPoint: point,
-                        lastX: x,
-                        lastY: y,
-                    },
-                    target,
-                );
+                beginGesture(makeGesture(noteGestureBase(), "erase", { erased }), target);
                 repaint();
                 return;
             }
@@ -333,43 +307,14 @@ export function useMidiEditorCanvasHandlers(
                 // 只读：选中与试听照常，但不开始手势（拖动不改内容）。
                 if (!canWrite) return;
 
-                const copyDrag = isModifierActive(kbCopyDrag, native);
-                const kind: GestureKind = copyDrag
-                    ? "copy-move"
-                    : hit.edge === "left"
-                      ? "resize-left"
-                      : hit.edge === "right"
-                        ? "resize-right"
-                        : "move";
-                const gesture: GestureState = {
-                    kind,
-                    pointerId: native.pointerId,
-                    startX: x,
-                    startY: y,
-                    downMods: mods,
-                    anchorPoint: point,
-                    originSelection: selectionRef.current,
-                    startLatch: latchSnap({
-                        gridSec,
-                        snapEnabled,
-                        noSnapModifier: isModifierActive(kbNoSnap, native),
-                    }),
-                    base,
-                    indices,
-                    primaryIndex: primaryIndexOf(base, indices),
-                    drawIndex: -1,
-                    erased: new Set(),
-                    laneTop: 0,
-                    laneHeight: 0,
-                    panLeft: view.scrollLeftPx,
-                    panTop: view.scrollTopPx,
-                    dragging: false,
-                    lastPoint: point,
-                    lastX: x,
-                    lastY: y,
-                };
                 void intentional;
-                beginGesture(gesture, target);
+                beginGesture(
+                    makeGesture(noteGestureBase(), pressKind, {
+                        indices,
+                        primaryIndex: primaryIndexOf(base, indices),
+                    }),
+                    target,
+                );
                 return;
             }
 
@@ -394,32 +339,7 @@ export function useMidiEditorCanvasHandlers(
                 snapEnabled,
                 noSnapModifier: isModifierActive(kbNoSnap, native),
             });
-            beginGesture(
-                {
-                    kind: "empty",
-                    pointerId: native.pointerId,
-                    startX: x,
-                    startY: y,
-                    downMods: mods,
-                    anchorPoint: point,
-                    originSelection: selectionRef.current,
-                    startLatch,
-                    base,
-                    indices: [],
-                    primaryIndex: -1,
-                    drawIndex: -1,
-                    erased: new Set(),
-                    laneTop: 0,
-                    laneHeight: 0,
-                    panLeft: view.scrollLeftPx,
-                    panTop: view.scrollTopPx,
-                    dragging: false,
-                    lastPoint: point,
-                    lastX: x,
-                    lastY: y,
-                },
-                target,
-            );
+            beginGesture(makeGesture({ ...noteGestureBase(), startLatch }, "empty", {}), target);
             repaint();
         },
         [

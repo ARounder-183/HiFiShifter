@@ -81,6 +81,16 @@ function midiSource(name: string): string {
     return readFileSync(join(MIDI_DIR, name), "utf8");
 }
 
+/**
+ * 剥掉注释后的源码。
+ *
+ * 【为什么需要】这些门禁防的是"**又写了一遍**旧实现"，而头注里往往正在解释
+ * 旧实现长什么样。断言必须只看代码，否则"解释旧实现"会被当成"又做了一次"。
+ */
+function stripSourceComments(text: string): string {
+    return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+}
+
 describe("MIDI 交互保真（读数 / 播放头 / 吸附 / lane）", () => {
     it("G1 读数层零 useState", () => {
         expect(midiSource("useMidiReadout.ts")).not.toContain("React.useState");
@@ -177,9 +187,10 @@ describe("MIDI 交互保真（读数 / 播放头 / 吸附 / lane）", () => {
          * 两处都必须走 `midiSnapLatch`，谁也不许自己写一条吸附不等式。
          */
         expect(midiSource("useMidiEditorCanvasHandlers.ts")).toContain("latchSnap");
-        const machine = midiSource("useMidiEditorGestures.ts");
-        expect(machine).toContain("liveEndLatch");
-        expect(machine).toContain("startLatch");
+        // 终点实时的那一半住在手势表里（见 midiGestureTable 的 drawMove）。
+        const table = midiSource("midiGestureTable.ts");
+        expect(table).toContain("liveEndLatch");
+        expect(table).toContain("startLatch");
     });
 
     it("G13 音符悬停读数复用 hitNote", () => {
@@ -403,8 +414,13 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         const model = midiSource("useMidiEditorModel.ts");
         // 手势状态机：光标策略、边缘滚屏、中键平移的滚动写入。
         const machine = midiSource("useMidiEditorGestures.ts");
-        expect(machine).toContain("createEdgeScrollDriver");
-        expect(machine).toContain("scrollToPx");
+        // 边缘滚屏的装配已经拆到 midiGestureEdgeScroll（状态机只关心"这一帧"）。
+        const edgeScroll = midiSource("midiGestureEdgeScroll.ts");
+        expect(edgeScroll).toContain("export function createMidiEdgeScrollDriver");
+        // 视口写入只有这一处（状态机拿到的是"要不要滚"，不是"滚到哪"）。
+        expect(edgeScroll).toContain("scrollToPx");
+        expect(machine).not.toContain("scrollToPx");
+        expect(machine).toContain("createMidiEdgeScrollDriver");
         // 光标策略只在画布入口算（命中边缘 = ew-resize 之类）。
         expect(midiSource("useMidiEditorCanvasHandlers.ts")).toContain("midiCursorFor");
         /*
@@ -415,8 +431,8 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(audition).toContain("pianoKeySound");
         expect(audition).toContain("MidiAuditionController");
         expect(model).toContain("useMidiAudition");
-        // 中键平移：button === 1 且不改数据。
-        expect(midiSource("useMidiEditorCanvasHandlers.ts")).toContain("native.button === 1");
+        // 中键平移：button === 1 且不改数据（判定在纯函数里，见 resolveMidiGestureKind）。
+        expect(midiSource("midiGesturePlanner.ts")).toContain("args.button === 1");
         // 琴键试听五条收尾（含窗口失焦）。
         const keys = midiSource("MidiEditorKeys.tsx");
         // 琴键发声走面板的试听控制器（设置开关 / 增益 / 音色都对它生效）。
@@ -745,6 +761,55 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(source("components/layout/MenuBar.tsx")).toContain("readActiveMidiPlayheadInClip");
     });
 
+    it("★ 手势只有一张表：移动与收尾按种类穷尽", () => {
+        /*
+         * 旧实现是 900 多行 hook 里的一条 `if (gesture.kind === …)` 长链 —— 移动一条、
+         * 收尾一条，两处各自 10 个分支。读的人要同时记住两张分支表才知道"拖到一半
+         * 按 Esc 会怎样"，加一种手势要改两个地方、漏一个也不会有任何报错。
+         */
+        const table = midiSource("midiGestureTable.ts");
+        // 穷尽性：联合的每一种 kind 都必须有一条，且每条只接受自己那一支的类型。
+        expect(table).toContain('satisfies { readonly [K in MidiGesture["kind"]]');
+        // 带连字符的 kind 在对象字面量里必须是引号键，因此两种写法都要认。
+        for (const kind of [
+            "empty",
+            "draw",
+            "move",
+            "resize-left",
+            "resize-right",
+            "copy-move",
+            "erase",
+            "marquee",
+            "menu",
+            "pan",
+            "velocity",
+            "velocity-ramp",
+            "velocity-paint",
+        ]) {
+            expect(table, "手势表里缺少 " + kind).toMatch(
+                new RegExp('^\\s+"?' + kind + '"?: \\{$', "m"),
+            );
+        }
+        // 状态机只做派发，不再按种类写 if 链（头注解释旧实现，断言只看代码）。
+        const machine = midiSource("useMidiEditorGestures.ts");
+        const machineCode = stripSourceComments(machine);
+        expect(machineCode).not.toMatch(/if \(gesture\.kind === /);
+        expect(machineCode).not.toMatch(/switch \(gesture\.kind\)/);
+        expect(machineCode).toContain("MIDI_GESTURE_TABLE[gesture.kind]");
+        // 越过阈值的那一次副作用（光标 / 多选收拢）也住在表里。
+        expect(table).toContain("onDragStart?: (gesture: G");
+        expect(table).toContain("function collapseSelectionOnDrag");
+        expect(table).toContain("function beginRightDrag");
+        expect(machineCode).toContain("handler.onDragStart?.(");
+        // 方案的目标是 < 400 行；边缘滚屏已经拆到 midiGestureEdgeScroll。
+        expect(machine.split("\n").length).toBeLessThan(400);
+        // 三条优先级住在纯函数里（Alt > 中键 > 右键 > 左键）。
+        expect(midiSource("midiGesturePlanner.ts")).toContain(
+            "export function resolveMidiGestureKind",
+        );
+        expect(midiSource("midiGesturePlanner.test.ts")).toContain("按下的优先级");
+    });
+
     it("★ 菜单只有一个条目类型：MIDI 不再有第二套菜单数据", () => {
         /*
          * 旧实现有自己的 `MidiMenuEntry`，外加一个 `toMenuSpecs` 适配层把它搬成
@@ -753,11 +818,9 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
          *
          * 现在模型直接产出 `AppMenuItemSpec`，分隔线收敛也只有共享的一份。
          */
-        const stripComments = (text: string) =>
-            text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
         for (const name of midiProductFiles()) {
             // 头注里**解释**了旧实现，因此断言必须看剥掉注释的代码。
-            const text = stripComments(midiSource(name));
+            const text = stripSourceComments(midiSource(name));
             expect(text, name + " 又定义了第二套菜单条目类型").not.toContain(
                 "interface MidiMenuEntry",
             );

@@ -1,19 +1,27 @@
 /**
- * 手势状态：**一次指针交互的全部可变事实**。
+ * 手势状态：**一次指针交互的全部可变事实**（可辨识联合）。
  *
- * # 为什么单独成模块
+ * # 为什么是联合而不是"一个袋子"
  *
- * 这四张表被三处共享 —— 画布手势（`useMidiEditorGestures`）、控制器行手势
- * （`useMidiEditorLaneGestures`）、选区（`useMidiEditorSelection` 的框选预览）。
- * 放在任何一个 hook 里，另外两个就得反向依赖它；放在这里，三者只依赖**类型**。
+ * 旧形状是一个二十多字段的接口：`drawIndex` 只有绘制用、`erased` 只有擦除用、
+ * `indices` 只有移动 / 力度用。读代码的人必须先看完整个手势机才知道"这个字段在
+ * 哪种手势里是活的"，而写代码的人可以把任意两个不相关的字段混着用。
  *
- * # 为什么字段这么多、而不是几个小对象
+ * 现在**种类决定字段**：`kind: "draw"` 才带 `drawIndex`，`kind: "erase"` 才带
+ * `erased`。新增一种手势 = 在联合里加一支 + 在手势表里加一条，TypeScript 会强制
+ * 两处都写（`satisfies` 对键做穷尽检查）。
  *
- * 手势期间每一帧都要读它们（`handleGestureMove` 是 120Hz 路径）。拆成嵌套对象
- * 会让每个 move 多几次属性跳转，也会让"按下时冻结的事实"与"拖动中改写的事实"
- * 混在同一个袋子里 —— 而现在 `readonly` 恰好标出了前者：`startLatch`、`downMods`、
- * `base`、`originSelection` 在手势期间**永不改变**，`kind`、`indices`、`dragging`
- * 是手势中途唯一允许改写的东西。
+ * # 哪些字段在基础里
+ *
+ * 基础字段全部是"按下那一刻就确定、整个手势期间不改"的事实：指针 id、按下坐标、
+ * 按下时的修饰键、锚点、原选区、冻结的吸附判定、手势开始时的音符表。唯一可变的
+ * 是 `dragging` / `lastPoint` / `lastX` / `lastY`（每帧更新，120Hz 路径）。
+ *
+ * # 为什么还有 ExpressionGestureState
+ *
+ * 控制器行的手势（描点 / 拖点 / 擦点）与音符手势不共享任何字段，也不共享
+ * `gestureRef`：它们各自持有"同一时刻只允许一个手势"的守卫。合成一个联合只会让
+ * 每个 `switch` 多出永远不会命中的分支。
  */
 
 import type { MidiExpressionEvent, MidiNote } from "../../../features/midiEditor/types";
@@ -27,7 +35,7 @@ export interface MidiContentPoint {
     readonly pitch: number;
 }
 
-/** 手势类型。 */
+/** 手势类型（联合的判别式）。 */
 export type GestureKind =
     | "empty"
     | "move"
@@ -43,23 +51,23 @@ export type GestureKind =
     | "pan"
     | "menu";
 
-/**
- * 卷帘上的手势状态。
- *
- * 【为什么 `kind` 可写】空手势（`empty`）在指针越过 4px 阈值的那一刻**升级**为
- * `draw`：单击与拖拽不是两个手势，而是同一个手势的两种结局。升级只发生一次，
- * 之后的 move 都走 drawing 分支。
- */
-export interface GestureState {
-    /** 手势类型（`empty` 可升级为 `draw`，见上）。 */
-    kind: GestureKind;
+/** 所有手势共享的、按下那一刻就冻结的事实。 */
+export interface MidiGestureBase {
     readonly pointerId: number;
+    /**
+     * 手势按下时捕获指针的那块画布。
+     *
+     * 【为什么必须记下来】收尾时要把光标复位（平移结束后不能停在 grabbing）。
+     * 旧实现在收尾时传 `null`，而 `applyCursor` 对 null 直接返回 —— 等于没复位，
+     * 用户看到的是"松手后光标还是抓取状"（D-03）。
+     */
+    readonly captureTarget: HTMLCanvasElement | null;
     /** 按下时的视口坐标（只用于 4px 阈值判定）。 */
     readonly startX: number;
     readonly startY: number;
     /** 按下时的修饰键状态。拖拽语义只看它，不看中途变化。 */
     readonly downMods: MidiSelectionModifierState;
-    /** 按下处的内容点（框选/绘制的锚点）。 */
+    /** 按下处的内容点（框选 / 绘制的锚点）。 */
     readonly anchorPoint: MidiContentPoint;
     /** 按下前的选区（框选模式用）。 */
     readonly originSelection: ReadonlySet<MidiNoteHandle>;
@@ -67,20 +75,10 @@ export interface GestureState {
     readonly startLatch: MidiSnapLatch;
     /** 手势开始时的音符表（confirmed / pending 视图）。 */
     readonly base: readonly MidiNote[];
-    /** 手势作用的音符下标（empty → draw 升级时改写为新建的那一枚）。 */
-    indices: readonly number[];
-    primaryIndex: number;
-    /** draw 用：新建的音符在 draft 末尾的下标（-1 = 还没有创建）。 */
-    drawIndex: number;
-    /** erase 用：已删除的下标集合。 */
-    readonly erased: Set<number>;
     /** 力度 lane 用：lane 顶边在客户端坐标中的位置（其余手势为 0）。 */
     readonly laneTop: number;
     readonly laneHeight: number;
-    /** 平移用：按下时的滚动位置与客户端坐标。 */
-    readonly panLeft: number;
-    readonly panTop: number;
-    /** 是否已越过 4px 阈值（可变：手势期间由 move 升级）。 */
+    /** 是否已越过 4px 阈值（手势期间由 move 升级）。 */
     dragging: boolean;
     /** 最近一次指针的内容点。 */
     lastPoint: MidiContentPoint;
@@ -90,12 +88,57 @@ export interface GestureState {
 }
 
 /**
+ * 一次卷帘手势。
+ *
+ * 【为什么 `indices` 在力度手势里也有】力度手势同样"作用在这几枚音符上"：
+ * 收尾时选区要保持在它们身上（与移动完全一致）。`draw` 也带它，因为绘制结束后
+ * 新建的那一枚要被选中 —— 那时它就是"下标集合只有一项"。
+ */
+export type MidiGesture =
+    | (MidiGestureBase & { kind: "empty" })
+    | (MidiGestureBase & {
+          kind: "draw";
+          drawIndex: number;
+          indices: number[];
+          primaryIndex: number;
+      })
+    | (MidiGestureBase & { kind: "move"; indices: readonly number[]; primaryIndex: number })
+    | (MidiGestureBase & { kind: "resize-left"; indices: readonly number[]; primaryIndex: number })
+    | (MidiGestureBase & { kind: "resize-right"; indices: readonly number[]; primaryIndex: number })
+    | (MidiGestureBase & { kind: "copy-move"; indices: readonly number[]; primaryIndex: number })
+    | (MidiGestureBase & { kind: "velocity"; indices: number[]; primaryIndex: number })
+    | (MidiGestureBase & { kind: "velocity-ramp"; indices: number[]; primaryIndex: number })
+    | (MidiGestureBase & { kind: "velocity-paint"; indices: number[]; primaryIndex: number })
+    | (MidiGestureBase & { kind: "erase"; erased: Set<number> })
+    | (MidiGestureBase & { kind: "marquee" })
+    | (MidiGestureBase & { kind: "menu" })
+    | (MidiGestureBase & { kind: "pan"; panLeft: number; panTop: number });
+
+/** 某种手势的具体类型（手势表里每一条的参数类型）。 */
+export type MidiGestureOf<K extends GestureKind> = Extract<MidiGesture, { kind: K }>;
+
+/**
+ * 构造一种手势：基础字段 + 这一支独有的字段。
+ *
+ * 【为什么需要它】判别式经常是**算出来的**（"按住复制键就是 copy-move，否则看命中
+ * 的是边缘还是主体"）。直接写对象字面量时 `kind` 的类型是一个联合，TypeScript
+ * 无法把它归到联合的某一支；这个函数把"归位"收在一处（唯一的断言），调用点仍然
+ * 逐字段检查。
+ */
+export function makeGesture<K extends GestureKind>(
+    base: MidiGestureBase,
+    kind: K,
+    extra: Omit<MidiGestureOf<K>, keyof MidiGestureBase | "kind">,
+): MidiGestureOf<K> {
+    return { ...base, kind, ...extra } as MidiGestureOf<K>;
+}
+
+/**
  * 控制器行的手势状态（与音符手势**分开**一份）。
  *
- * 【为什么不塞进 GestureState】音符手势的字段（选区、下标、草稿音符表）在这里
- * 一个都用不上；硬塞进去会让每个 `switch (gesture.kind)` 多一条永远不会命中的分支，
- * 也会让"音符手势"与"控制器手势"共享一个 `gestureRef` —— 两边同时只允许一个手势
- * 这条不变量反而更难保证。
+ * 【为什么不塞进 MidiGesture】音符手势的字段（选区、下标、草稿音符表）在这里
+ * 一个都用不上；硬塞进去会让每个分支多一条永远不会命中的路径，也会让
+ * "同一时刻只允许一个手势"这条不变量更难保证。
  */
 export interface ExpressionGestureState {
     readonly pointerId: number;

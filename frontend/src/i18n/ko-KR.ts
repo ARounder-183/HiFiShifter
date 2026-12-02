@@ -2737,6 +2737,7 @@ export const koKR = {
     midi_velocity_value: "{lane} {value}",
     midi_velocity_ramp_values: "{label} {from} → {to}",
     midi_readout_length_value: "{label} {value}",
+    midi_note_move_delta: "{pitch} ({delta})",
     midi_take_activate: "활성 테이크로 설정",
     midi_fail_conflict: "다른 곳에서 내용이 변경되어 다시 불러왔습니다",
     midi_fail_host_unavailable: "호스트가 이 항목에 MIDI 쓰기를 제공하지 않습니다",

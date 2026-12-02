@@ -38,6 +38,54 @@ export function planEmptyGestureUpgrade(args: {
     return "draw";
 }
 
+/**
+ * 按下时的**手势种类判定**（纯函数）。
+ *
+ * # 为什么单独抽出来
+ *
+ * 它是"按了什么 → 开哪种手势"的唯一真源，而它有三条**顺序**规则，写在一串 `if`
+ * 里时只能靠读代码确认：
+ *
+ * 1. **中键优先于一切**：中键永远是平移，即使指针正落在一枚音符上（否则
+ *    "在音符上按中键"会变成拖动音符，而用户想的是挪视图）；
+ * 2. **右键优先于左键**：右键永远是菜单 / 框选，绝不移动音符；
+ * 3. **擦除修饰键旁路选择修饰键**：按住 Alt 时即使同时按着多选键，也是擦除。
+ *
+ * 这三条在 `midiGesturePlanner.test.ts` 里各有一条顺序单测。
+ *
+ * @returns 手势种类；`null` = 这个按键不开始任何手势（侧键 / 第四键）。
+ */
+export function resolveMidiGestureKind(args: {
+    /** `PointerEvent.button`：0 左、1 中、2 右。 */
+    readonly button: number;
+    /** 按下时是否按着「擦除」修饰键（`modifier.noteErase`）。 */
+    readonly eraseModifier: boolean;
+    /** 按下时是否按着「复制拖动」修饰键（`modifier.noteCopyDrag`）。 */
+    readonly copyModifier: boolean;
+    /** 命中的音符（含命中的边缘）；`null` = 空白。 */
+    readonly hit: { readonly edge: "left" | "right" | null } | null;
+}):
+    | "pan"
+    | "menu"
+    | "erase"
+    | "empty"
+    | "draw"
+    | "copy-move"
+    | "resize-left"
+    | "resize-right"
+    | "move"
+    | null {
+    if (args.button === 1) return "pan";
+    if (args.button === 2) return "menu";
+    if (args.button !== 0) return null;
+    if (args.eraseModifier) return "erase";
+    if (args.hit == null) return "empty";
+    if (args.copyModifier) return "copy-move";
+    if (args.hit.edge === "left") return "resize-left";
+    if (args.hit.edge === "right") return "resize-right";
+    return "move";
+}
+
 /** 松手时的结局。 */
 export type MidiGestureRelease = "seek" | "commit-draw" | "commit-edit" | "discard";
 

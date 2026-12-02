@@ -28,7 +28,7 @@ import {
 import { mergeMarqueeSelection, type MidiSelectionAnchor } from "./midiSelection";
 import { hitNotesInContentRect } from "./midiHitTest";
 import { normalizeContentRect } from "./midiEditorState";
-import type { GestureState, MidiContentPoint } from "./midiGestureState";
+import type { MidiContentPoint, MidiGestureBase } from "./midiGestureState";
 
 export interface MidiEditorSelection {
     readonly selection: ReadonlySet<MidiNoteHandle>;
@@ -56,9 +56,9 @@ export interface MidiEditorSelection {
     /** 框选预览命中的下标（null = 没有预览）。 */
     readSelectionPreview(): ReadonlySet<number> | null;
     /** 框选**预览**：只写 ref + 请求一帧。 */
-    updateMarqueePreview(gesture: GestureState, current: MidiContentPoint): void;
+    updateMarqueePreview(gesture: MidiGestureBase, current: MidiContentPoint): void;
     /** 框选**提交**：松手时一次 setState。 */
-    commitMarqueeSelection(gesture: GestureState, indices: ReadonlySet<number>): void;
+    commitMarqueeSelection(gesture: MidiGestureBase, indices: ReadonlySet<number>): void;
     /** 丢弃框选预览（松手 / 取消）。 */
     clearMarqueePreview(): ReadonlySet<number> | null;
 }
@@ -160,7 +160,7 @@ export function useMidiEditorSelection(args: {
      * 命中音符各拼一次是每个 move 的主要分配来源。下标在提交时才转成 key。
      */
     const updateMarqueePreview = React.useCallback(
-        (gesture: GestureState, current: MidiContentPoint) => {
+        (gesture: MidiGestureBase, current: MidiContentPoint) => {
             marqueeRef.current = { anchor: gesture.anchorPoint, current };
             const rect = normalizeContentRect(gesture.anchorPoint, current);
             const hits = hitNotesInContentRect({
@@ -179,7 +179,7 @@ export function useMidiEditorSelection(args: {
 
     /** 框选**提交**：松手时一次 setState。 */
     const commitMarqueeSelection = React.useCallback(
-        (gesture: GestureState, indices: ReadonlySet<number>) => {
+        (gesture: MidiGestureBase, indices: ReadonlySet<number>) => {
             const hitKeys = new Set<MidiNoteHandle>();
             for (const index of indices) {
                 const handle = handleAt(gesture.base, index);

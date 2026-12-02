@@ -43,7 +43,12 @@ import {
     snapExpressionTime,
     type MidiExpressionSource,
 } from "./midiExpressionEdit";
-import type { ExpressionGestureState, GestureState } from "./midiGestureState";
+import {
+    makeGesture,
+    type ExpressionGestureState,
+    type MidiGesture,
+    type MidiGestureBase,
+} from "./midiGestureState";
 import type { MidiLaneMenuContext, MidiLaneMenuState } from "./useMidiEditorMenu";
 import type { MidiLaneMenuSurface } from "./midiLaneContextMenu";
 import { latchSnap } from "./midiSnapLatch";
@@ -91,8 +96,8 @@ export interface MidiEditorLaneGesturesArgs {
         intentional: boolean,
     ) => void;
     /** 开始一次卷帘手势（力度手势也走同一条收尾路径）。 */
-    readonly beginGesture: (state: GestureState, captureTarget: Element | null) => void;
-    readonly gestureRef: React.RefObject<GestureState | null>;
+    readonly beginGesture: (state: MidiGesture, captureTarget: Element | null) => void;
+    readonly gestureRef: React.RefObject<MidiGesture | null>;
     readonly draftRef: React.RefObject<readonly MidiNote[] | null>;
     readonly laneMenuRef: React.RefObject<MidiLaneMenuContext | null>;
     readonly setLaneMenu: React.Dispatch<React.SetStateAction<MidiLaneMenuState | null>>;
@@ -188,6 +193,28 @@ export function useMidiEditorLaneGestures(
             const view = readViewport();
             const base = baseNotes();
             const hit = hitVelocityBar({ notes: base, v: view, xPx: x, tolerancePx: 6 });
+            /** 力度手势的基础事实（与卷帘手势同一批字段，见 midiGestureState）。 */
+            const velocityGestureBase = (): MidiGestureBase => ({
+                pointerId: event.nativeEvent.pointerId,
+                captureTarget: event.currentTarget,
+                startX: x,
+                startY: event.clientY - rect.top,
+                downMods: resolveMidiSelectionModifiers({
+                    event: event.nativeEvent,
+                    multiSelectKb: kbMultiSelect,
+                    rangeSelectKb: kbRangeSelect,
+                }),
+                anchorPoint: { sec: xToSec(view, x), pitch: 0 },
+                originSelection: selectionRef.current,
+                startLatch: latchSnap({ gridSec, snapEnabled, noSnapModifier: false }),
+                base,
+                laneTop: rect.top,
+                laneHeight: rect.height,
+                dragging: true,
+                lastPoint: { sec: xToSec(view, x), pitch: 0 },
+                lastX: x,
+                lastY: event.clientY - rect.top,
+            });
             if (hit == null) {
                 /*
                  * 【空白处按下 = 力度涂抹】没有命中任何柱子时，此前是"什么都不做"：
@@ -199,33 +226,10 @@ export function useMidiEditorLaneGestures(
                 if (!canWrite || laneReadonly) return;
                 draftRef.current = base;
                 beginGesture(
-                    {
-                        kind: "velocity-paint",
-                        pointerId: event.nativeEvent.pointerId,
-                        startX: x,
-                        startY: event.clientY - rect.top,
-                        downMods: resolveMidiSelectionModifiers({
-                            event: event.nativeEvent,
-                            multiSelectKb: kbMultiSelect,
-                            rangeSelectKb: kbRangeSelect,
-                        }),
-                        anchorPoint: { sec: xToSec(view, x), pitch: 0 },
-                        originSelection: selectionRef.current,
-                        startLatch: latchSnap({ gridSec, snapEnabled, noSnapModifier: false }),
-                        base,
+                    makeGesture(velocityGestureBase(), "velocity-paint", {
                         indices: [],
                         primaryIndex: -1,
-                        drawIndex: -1,
-                        erased: new Set(),
-                        laneTop: rect.top,
-                        laneHeight: rect.height,
-                        panLeft: 0,
-                        panTop: 0,
-                        dragging: true,
-                        lastPoint: { sec: xToSec(view, x), pitch: 0 },
-                        lastX: x,
-                        lastY: event.clientY - rect.top,
-                    },
+                    }),
                     event.currentTarget,
                 );
                 return;
@@ -246,33 +250,15 @@ export function useMidiEditorLaneGestures(
              * 与自由笔画互斥：按下时的修饰键决定这一笔走哪条路径。
              */
             beginGesture(
-                {
-                    kind: isModifierActive(kbVelocityRamp, event) ? "velocity-ramp" : "velocity",
-                    pointerId: event.nativeEvent.pointerId,
-                    startX: x,
-                    startY: event.clientY - rect.top,
-                    downMods: resolveMidiSelectionModifiers({
-                        event: event.nativeEvent,
-                        multiSelectKb: kbMultiSelect,
-                        rangeSelectKb: kbRangeSelect,
-                    }),
-                    anchorPoint: { sec: xToSec(view, x), pitch: 0 },
-                    originSelection: selectionRef.current,
-                    startLatch: latchSnap({ gridSec, snapEnabled, noSnapModifier: false }),
-                    base,
-                    indices,
-                    primaryIndex: hit.index,
-                    drawIndex: -1,
-                    erased: new Set(),
-                    laneTop: rect.top,
-                    laneHeight: rect.height,
-                    panLeft: 0,
-                    panTop: 0,
-                    dragging: true,
-                    lastPoint: { sec: xToSec(view, x), pitch: 0 },
-                    lastX: x,
-                    lastY: event.clientY - rect.top,
-                },
+                isModifierActive(kbVelocityRamp, event)
+                    ? makeGesture(velocityGestureBase(), "velocity-ramp", {
+                          indices,
+                          primaryIndex: hit.index,
+                      })
+                    : makeGesture(velocityGestureBase(), "velocity", {
+                          indices,
+                          primaryIndex: hit.index,
+                      }),
                 event.currentTarget,
             );
         },

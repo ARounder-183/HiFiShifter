@@ -2669,6 +2669,7 @@ export const zhTW = {
     midi_velocity_value: "{lane} {value}",
     midi_velocity_ramp_values: "{label} {from} → {to}",
     midi_readout_length_value: "{label} {value}",
+    midi_note_move_delta: "{pitch}（{delta}）",
     midi_take_activate: "設為使用中的 Take",
     midi_fail_conflict: "內容已在別處改變，已重新載入",
     midi_fail_host_unavailable: "宿主沒有為這個媒體項目提供 MIDI 寫入",

@@ -2763,6 +2763,7 @@ export const enUS = {
     midi_velocity_value: "{lane} {value}",
     midi_velocity_ramp_values: "{label} {from} → {to}",
     midi_readout_length_value: "{label} {value}",
+    midi_note_move_delta: "{pitch} ({delta})",
     midi_take_activate: "Make active take",
     midi_fail_conflict: "The clip changed elsewhere; reloaded",
     midi_fail_host_unavailable: "The host does not provide MIDI writes for this item",

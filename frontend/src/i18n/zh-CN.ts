@@ -2665,6 +2665,7 @@ export const zhCN = {
     midi_velocity_value: "{lane} {value}",
     midi_velocity_ramp_values: "{label} {from} → {to}",
     midi_readout_length_value: "{label} {value}",
+    midi_note_move_delta: "{pitch}（{delta}）",
     midi_take_activate: "设为活动 Take",
     midi_fail_conflict: "内容已在别处改变，已重新载入",
     midi_fail_host_unavailable: "宿主没有为这个媒体项提供 MIDI 写入",
