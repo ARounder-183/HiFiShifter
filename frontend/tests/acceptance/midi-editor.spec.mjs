@@ -3529,6 +3529,1083 @@ try {
         }
     }
 
+    /* ══════════════════════════════════════════════════════════════════
+     * 2026-12-08 的第二批：时间域、网格、音阶与选择
+     *
+     * G-MARQUEE-ROW / G-ITEM-WINDOW / G-ITEM-END-GRID / G-SWING-SNAP /
+     * G-TEMPO-GRID / G-SCALE-TIME / G-SCALE-QUANTIZE / G-EXPORT-SELECTION /
+     * G-PITCH-CHANNELS / G-PITCH-MOVE / G-DRAFT-END。
+     *
+     * 这一批全部**真的造夹具**：rate=2 的片段、转调的 take、Swing 50% 的网格。
+     * 纯单测能证明算术，但证明不了"面板读到的是这份状态" —— 而那正是本轮四条
+     * 不变量（I15–I18）最容易在装配层被绕过的地方。
+     * ══════════════════════════════════════════════════════════════════ */
+
+    /** 用 dev 出口造一条 MIDI 片段（可带消费窗口 / take 音乐时间）。 */
+    async function createFixtureClip(args) {
+        return page.evaluate(async (payload) => {
+            if (!window.__mockMidi) return null;
+            const clipId = window.__mockMidi.addClip(payload);
+            const timeline = await window.pywebview.api.get_timeline_state();
+            window.__hfsStore.dispatch({ type: "session/applyTimelinePayload", payload: timeline });
+            return clipId;
+        }, args);
+    }
+
+    /** 读一条 take 的音符（后端形状）。 */
+    async function readFixtureNotes(clipId) {
+        const snapshot = await readMidiSnapshot(page, clipId);
+        return snapshot?.snapshot?.data?.notes ?? [];
+    }
+
+    /** 改 MIDI 编辑器设置（走产品同一个 reducer，不是测试私有状态）。 */
+    async function setMidiSettings(patch) {
+        await page.evaluate((next) => {
+            window.__hfsStore.dispatch({ type: "session/setMidiEditorSettings", payload: next });
+        }, patch);
+        await sleep(450);
+    }
+
+    /** 派发一条 MIDI 编辑命令（与菜单 / 快捷键同一个入口）。 */
+    async function runMidiCommand(op) {
+        await page.evaluate((name) => {
+            window.dispatchEvent(new CustomEvent("hifi:midiEditOp", { detail: { op: name } }));
+        }, op);
+        await sleep(500);
+    }
+
+    /**
+     * 内容坐标 → 画布 CSS 坐标。
+     *
+     * `fraction` 是**行内比例**：0 = 行顶、1 = 行底（与 `pitchAtY` 同一口径）。
+     */
+    function pointAt(geometry, sec, pitch, fraction = 0.5) {
+        return {
+            x: geometry.left + sec * geometry.pxPerSec - geometry.scrollLeft,
+            y: geometry.top + (geometry.topPitch - pitch - 1 + fraction) * geometry.rowHeight,
+        };
+    }
+
+    /** 画布上某一点的颜色（RGBA）。 */
+    async function midiPixelAt(x, y) {
+        return page.evaluate(
+            ({ cx, cy }) => {
+                const canvas = document.querySelector("[data-hs-midi-canvas]");
+                if (!canvas) return null;
+                const rect = canvas.getBoundingClientRect();
+                const dpr = canvas.width / rect.width;
+                const data = canvas
+                    .getContext("2d")
+                    .getImageData(
+                        Math.round((cx - rect.left) * dpr),
+                        Math.round((cy - rect.top) * dpr),
+                        1,
+                        1,
+                    ).data;
+                return [data[0], data[1], data[2], data[3]];
+            },
+            { cx: x, cy: y },
+        );
+    }
+
+    /**
+     * 画布快照（设备像素），供 `midiCanvasDiffBox` 比对。
+     *
+     * 尺寸也一起记下来：比对函数在"画布被换掉 / 改尺寸"时返回 null，
+     * 没有这一份就分不清"没有矩形"和"量不了"。
+     */
+    async function snapshotMidiCanvas() {
+        await page.evaluate(() => {
+            const canvas = document.querySelector("[data-hs-midi-canvas]");
+            window.__midiPix0 = canvas
+                .getContext("2d")
+                .getImageData(0, 0, canvas.width, canvas.height);
+            window.__midiPix0Size = { width: canvas.width, height: canvas.height };
+        });
+    }
+
+    /**
+     * 与快照的差异包围盒（设备像素）。
+     *
+     * `columnRange`（CSS 像素，相对画布左缘）把比对限制在一条竖带里。
+     *
+     * 【为什么需要它】框选期间变的不只是矩形：命中预览会让**框到的音符**换上选中
+     * 描边，于是差异包围盒量到的是"矩形 ∪ 音符"—— 音符比框高出一整行时，量出来的
+     * 就是"框整体上移一行"的假象（实测：期望 63..123，量到 33..152）。选一条
+     * **没有音符**的竖带，差异就只剩矩形的填充与上下描边。
+     */
+    async function midiCanvasDiffBox(columnRange = null) {
+        return page.evaluate((range) => {
+            const canvas = document.querySelector("[data-hs-midi-canvas]");
+            const before = window.__midiPix0;
+            if (!canvas || !before) return null;
+            const after = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
+            if (before.width !== after.width || before.height !== after.height) return null;
+            const a = before.data;
+            const b = after.data;
+            const dpr = canvas.width / canvas.getBoundingClientRect().width;
+            const x0 = range ? Math.max(0, Math.round(range.leftPx * dpr)) : 0;
+            const x1 = range
+                ? Math.min(after.width - 1, Math.round(range.rightPx * dpr))
+                : after.width - 1;
+            let minX = Infinity;
+            let minY = Infinity;
+            let maxX = -1;
+            let maxY = -1;
+            for (let y = 0; y < after.height; y += 1) {
+                for (let x = x0; x <= x1; x += 1) {
+                    const i = (y * after.width + x) * 4;
+                    if (
+                        a[i] !== b[i] ||
+                        a[i + 1] !== b[i + 1] ||
+                        a[i + 2] !== b[i + 2] ||
+                        a[i + 3] !== b[i + 3]
+                    ) {
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                    }
+                }
+            }
+            if (maxX < 0) return null;
+            return {
+                minX,
+                minY,
+                maxX,
+                maxY,
+                dpr: canvas.width / canvas.getBoundingClientRect().width,
+            };
+        }, columnRange);
+    }
+
+    /** 最后一次 `set_clip_state` 提交的长度（参数 3 = lengthSec）。 */
+    async function lastCommittedLength() {
+        return page.evaluate(() => {
+            const args = window.__mockArgsAll?.set_clip_state;
+            return Array.isArray(args) ? Number(args[3]) : null;
+        });
+    }
+
+    /** 清空写操作记录（每一次提交都要能单独读出来）。 */
+    async function clearMockArgs() {
+        await page.evaluate(() => {
+            window.__mockArgsAll = {};
+            window.__mockArgs = {};
+        });
+    }
+
+    /**
+     * 等画布稳定（连续两次哈希相同）。
+     *
+     * 【为什么需要】视口是会话级的：换片段、恢复缓存、滚动都会让内核排一次重绘。
+     * 在重绘落地之前取快照，差异包围盒会把"整块重绘"算成"框选矩形"。
+     */
+    async function settleMidiCanvas() {
+        let previous = null;
+        for (let attempt = 0; attempt < 12; attempt += 1) {
+            const current = await canvasHash(page, "[data-hs-midi-canvas]");
+            if (current !== null && current === previous) return true;
+            previous = current;
+            await sleep(120);
+        }
+        return false;
+    }
+
+    /**
+     * 把视口适配到片段，并把要操作的音高行放到视口顶部附近。
+     *
+     * 【为什么每条夹具都要适配】视口是**会话级**的（同一片段再次打开会恢复上次的
+     * 缩放 / 滚动）。不先适配，夹具就会继承上一条片段留下的 pxPerSec，坐标算出来
+     * 可能落在画布之外 —— 那种失败测的是夹具，不是产品。
+     */
+    async function focusFixture(topPitch = 62) {
+        await runMidiCommand("zoomToFit");
+        await sleep(300);
+        const base = await midiGeometry(page);
+        if (!base) return null;
+        /*
+         * 【只动纵向】水平位置是 `zoomToFit` 刚算出来的（源窗口起点 + 5% 留白）。
+         * 顺手把它归零会把"适配到底滚到哪"这件事一起抹掉，量出来的就不再是产品行为。
+         */
+        await setMidiScroll(page, {
+            left: base.scrollLeft,
+            top: (128 - topPitch) * base.rowHeight,
+        });
+        await settleMidiCanvas();
+        return midiGeometry(page);
+    }
+
+    /** 打开上下文菜单里某个**顶层**条目（按文案精确匹配）。 */
+    async function clickMenuTop(label) {
+        const clicked = await page.evaluate((text) => {
+            const item = Array.from(document.querySelectorAll(".hs-menu .hs-menu__item")).find(
+                (node) =>
+                    node.closest(".hs-menu--submenu") === null &&
+                    (node.textContent ?? "").trim() === text,
+            );
+            if (!item) return false;
+            item.click();
+            return true;
+        }, label);
+        await sleep(900);
+        return clicked;
+    }
+
+    /** 读 store 里某条片段（含音高参考选项）。 */
+    async function readStoreClip(clipId) {
+        return page.evaluate((id) => {
+            const clip = window.__hfsStore.getState().session.clips.find((item) => item.id === id);
+            if (!clip) return null;
+            return {
+                id: clip.id,
+                trackId: clip.trackId,
+                startSec: clip.startSec,
+                lengthSec: clip.lengthSec,
+                midiRole: clip.midiRole ?? null,
+                noteCount: clip.midiTakeNoteData?.length ?? clip.midiNoteCount ?? 0,
+                notes: (clip.midiTakeNoteData ?? []).map((note) => ({
+                    note: note.note,
+                    channel: note.channel,
+                    startSec: note.startSec,
+                })),
+            };
+        }, clipId);
+    }
+
+    // ── G-MARQUEE-ROW：框的上下边就是指针所在行的上下边 ──────────────
+    {
+        const clipId = await createFixtureClip({
+            trackId: "track-1",
+            startSec: 300,
+            lengthSec: 8,
+            name: "Marquee rows",
+            notes: [
+                { start_sec: 0.5, end_sec: 1.5, note: 60, velocity: 100, channel: 0 },
+                { start_sec: 2.5, end_sec: 3.5, note: 61, velocity: 100, channel: 0 },
+                { start_sec: 4.5, end_sec: 5.5, note: 62, velocity: 100, channel: 0 },
+            ],
+        });
+        if (!clipId) {
+            note("G-MARQUEE-ROW 跳过：建不出夹具片段");
+        } else {
+            await openMidiEditor(page, clipId);
+            await sleep(1100);
+            /*
+             * 【夹具为什么是三行相邻音符、且必须落在画布中段】
+             *
+             * 手势期间指针只要进入视口边缘 32px 就会触发边缘自动滚屏（见
+             * `midiGestureEdgeScroll`）：整块内容跟着视口走，差异包围盒量到的就不再
+             * 是"框"，而是"位移 + 重绘"——第一版夹具把终点放在画布顶端 20px 处，量出来
+             * 的 minY 直接是 0。
+             *
+             * 三行相邻音符让 `zoomToFit` 把行高撑到上限 40px；1.5 行的框只有 60px 高，
+             * 稳稳落在 160px 画布的中段（上下各留 50px），指针全程在安全带内。
+             */
+            const fitted = await focusFixture(65);
+            const rowHeight = fitted.rowHeight;
+            const spanPx = 1.5 * rowHeight;
+            const rowTopY = fitted.height / 2 + spanPx / 2;
+            // 行 60 的 1/4 处落在 rowTopY：由 y = (topPitch - pitch - 1 + fraction) * rowHeight 反解。
+            const topPitch = 60.75 + rowTopY / rowHeight;
+            await setMidiScroll(page, {
+                left: fitted.scrollLeft,
+                top: (128 - topPitch) * rowHeight,
+            });
+            await settleMidiCanvas();
+            const geometry = await midiGeometry(page);
+            const from = pointAt(geometry, 0.45, 62, 0.75);
+            const to = pointAt(geometry, 5.8, 60, 0.25);
+            const boundClipId = await page.evaluate(
+                () => window.__hfsStore.getState().session.midiEditorBinding?.clipId ?? null,
+            );
+            check(
+                boundClipId === clipId,
+                "G-MARQUEE-ROW 编辑器绑定的是本条夹具片段",
+                JSON.stringify({ clipId, boundClipId }),
+            );
+            await page.mouse.move(from.x, from.y);
+            await snapshotMidiCanvas();
+            await page.mouse.down({ button: "right" });
+            await page.mouse.move(to.x, to.y, { steps: 6 });
+            await sleep(260);
+            /*
+             * 只在 1.6..2.4s 这条竖带里量：那里一行音符都没有，差异就只剩矩形本身
+             * （填充 + 上下描边）。整幅比对会把"命中预览的选中描边"算进来 ——
+             * 音符比框高一整行，量到的会是"框整体上移一行"的假象。
+             */
+            const box = await midiCanvasDiffBox({
+                leftPx: 1.6 * geometry.pxPerSec - geometry.scrollLeft,
+                rightPx: 2.4 * geometry.pxPerSec - geometry.scrollLeft,
+            });
+            /* 尺寸对不上 = 量不了（不是"没有矩形"）：把两份尺寸一起带进失败信息。 */
+            const diag = await page.evaluate(() => {
+                const canvas = document.querySelector("[data-hs-midi-canvas]");
+                return {
+                    before: window.__midiPix0Size ?? null,
+                    after: { width: canvas.width, height: canvas.height },
+                };
+            });
+            const scrollTopDuring = await page.evaluate(() =>
+                Number(
+                    document.querySelector("[data-hs-midi-scroller]")?.dataset.midiScrollTop ?? -1,
+                ),
+            );
+            await page.mouse.up({ button: "right" });
+            await sleep(600);
+            const selected = await page.evaluate(() =>
+                Number(
+                    document.querySelector("[data-hs-midi-scroller]")?.dataset.midiSelectionCount ??
+                        -1,
+                ),
+            );
+            check(
+                box !== null,
+                "G-MARQUEE-ROW 框选期间画布上出现了矩形",
+                JSON.stringify({ box, diag }),
+            );
+            /*
+             * 先证明"夹具没有掉进自动滚屏带"：视口一旦自己动过，后面三条几何断言量的
+             * 就是位移而不是框，失败信息也会指向错误的方向。
+             */
+            check(
+                Math.abs(scrollTopDuring - geometry.scrollTop) <= 1,
+                "G-MARQUEE-ROW 框选期间视口没有被边缘自动滚屏带走",
+                JSON.stringify({ before: geometry.scrollTop, during: scrollTopDuring }),
+            );
+            if (box) {
+                const expectedTop = (Math.min(from.y, to.y) - geometry.top) * box.dpr;
+                const expectedBottom = (Math.max(from.y, to.y) - geometry.top) * box.dpr;
+                check(
+                    Math.abs(box.minY - expectedTop) <= 2,
+                    "G-MARQUEE-ROW 框的上边就是指针所在行的上边（不再整体上移一行）",
+                    JSON.stringify({ expectedTop, got: box.minY }),
+                );
+                check(
+                    Math.abs(box.maxY - expectedBottom) <= 2,
+                    "G-MARQUEE-ROW 框的下边就是指针所在行的下边",
+                    JSON.stringify({ expectedBottom, got: box.maxY }),
+                );
+                check(
+                    Math.abs(box.maxY - box.minY - (expectedBottom - expectedTop)) <= 2,
+                    "G-MARQUEE-ROW 框的高度 = 指针跨过的行数",
+                    JSON.stringify({
+                        expected: expectedBottom - expectedTop,
+                        got: box.maxY - box.minY,
+                    }),
+                );
+            }
+            check(
+                selected === 3,
+                "G-MARQUEE-ROW 选中的是 60 / 61 / 62 三行（不是 61 / 62 / 63）",
+                JSON.stringify({ selected, diag }),
+            );
+        }
+    }
+
+    // ── G-ITEM-WINDOW：边界 / 适配 / 收口都走源窗口 ──────────────────
+    {
+        const clipId = await createFixtureClip({
+            trackId: "track-1",
+            startSec: 320,
+            lengthSec: 2,
+            sourceStartSec: 2,
+            sourceEndSec: 6,
+            playbackRate: 2,
+            name: "Window 2..6",
+            notes: [
+                { start_sec: 1.0, end_sec: 1.5, note: 55, velocity: 100, channel: 0 },
+                { start_sec: 2.5, end_sec: 3.0, note: 60, velocity: 100, channel: 0 },
+                { start_sec: 4.0, end_sec: 4.5, note: 64, velocity: 100, channel: 0 },
+                { start_sec: 5.0, end_sec: 5.4, note: 67, velocity: 100, channel: 0 },
+            ],
+        });
+        if (!clipId) {
+            note("G-ITEM-WINDOW 跳过：建不出夹具片段");
+        } else {
+            await openMidiEditor(page, clipId);
+            await sleep(1100);
+            const geometry = await focusFixture(67);
+            /*
+             * 适配把**源窗口**铺满视口，两侧各留 5% 白（planFitRange 的 paddingRatio）：
+             * 于是 2s 落在视口左缘的 5% 处。旧实现适配的是 (0, 工程长度)，量到的
+             * 会是 0 —— 而那时片段内容整块在视口右侧之外。
+             */
+            const windowLeftPx = 2 * geometry.pxPerSec - geometry.scrollLeft;
+            check(
+                Math.abs(windowLeftPx - geometry.width * 0.05) <= 5,
+                "G-ITEM-WINDOW 适配后源窗口起点落在视口左缘的 5% 留白处",
+                JSON.stringify({ windowLeftPx, width: geometry.width }),
+            );
+            const anchor = await page.evaluate(() => {
+                const dot = document.querySelector("[data-hs-midi-item-end]")?.firstElementChild;
+                if (!dot) return null;
+                return { left: Number.parseFloat(dot.style.left), display: dot.style.display };
+            });
+            const expectedAnchor = 6 * geometry.pxPerSec - geometry.scrollLeft;
+            check(
+                anchor !== null && Math.abs(anchor.left - expectedAnchor) <= 2,
+                "G-ITEM-WINDOW 末端锚点在源窗口右缘（6s），不是工程长度 2s",
+                JSON.stringify({ anchor, expectedAnchor }),
+            );
+            await clearMockArgs();
+            await runMidiCommand("fitLength");
+            await sleep(400);
+            const committed = await lastCommittedLength();
+            check(
+                committed !== null && Math.abs(committed - 1.7) <= 0.01,
+                "G-ITEM-WINDOW 收口到内容按源窗口折算（(5.4 − 2) ÷ 2 = 1.7s）",
+                JSON.stringify({ committed }),
+            );
+        }
+    }
+
+    // ── G-ITEM-END-GRID：末端拖动落在**工程**网格上 ──────────────────
+    {
+        const clipId = await createFixtureClip({
+            trackId: "track-1",
+            startSec: 340,
+            lengthSec: 2,
+            sourceStartSec: 2,
+            sourceEndSec: 6,
+            playbackRate: 2,
+            name: "End grid",
+            notes: [{ start_sec: 3, end_sec: 4, note: 60, velocity: 100, channel: 0 }],
+        });
+        if (!clipId) {
+            note("G-ITEM-END-GRID 跳过：建不出夹具片段");
+        } else {
+            await setMidiSettings({ snapEnabled: true, grid: "1/16" });
+            await openMidiEditor(page, clipId);
+            await sleep(1100);
+            await runMidiCommand("zoomToFit");
+            await sleep(400);
+            const geometry = await midiGeometry(page);
+            const band = await page.evaluate(() => {
+                const element = document.querySelector("[data-hs-midi-item-end]");
+                if (!element) return null;
+                const rect = element.getBoundingClientRect();
+                return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+            });
+            if (!band) {
+                note("G-ITEM-END-GRID 跳过：找不到末端命中带");
+            } else {
+                await clearMockArgs();
+                // +0.52s 源域：工程网格（1/4 = 0.5s）给出 2.5s；take 网格（1/16 = 0.125s
+                // 源域 → 0.0625s 工程域）会给出 2.25s。两者只差 0.25s，必须精确断言。
+                await page.mouse.move(band.x, band.y);
+                await page.mouse.down();
+                await page.mouse.move(band.x + 0.52 * geometry.pxPerSec, band.y, { steps: 5 });
+                await page.mouse.up();
+                await sleep(700);
+                const committed = await lastCommittedLength();
+                check(
+                    committed !== null && Math.abs(committed - 2.5) <= 0.01,
+                    "G-ITEM-END-GRID 拖动落在工程 1/4 网格（2.5s），不是 take 网格（2.25s）",
+                    JSON.stringify({ committed }),
+                );
+            }
+        }
+    }
+
+    // ── G-SWING-SNAP：Swing 50% 下画出来的音符落在奇数格偏移位 ───────
+    {
+        const clipId = await createFixtureClip({
+            trackId: "track-1",
+            startSec: 360,
+            lengthSec: 8,
+            name: "Swing",
+            notes: [],
+        });
+        if (!clipId) {
+            note("G-SWING-SNAP 跳过：建不出夹具片段");
+        } else {
+            await setMidiSettings({
+                snapEnabled: true,
+                grid: "1/16",
+                swingEnabled: true,
+                swingPercent: 50,
+            });
+            await openMidiEditor(page, clipId);
+            await sleep(1100);
+            const geometry = await focusFixture(62);
+            const start = pointAt(geometry, 0.15, 60, 0.7);
+            await page.mouse.move(start.x, start.y);
+            await page.mouse.down();
+            await page.mouse.move(start.x + 0.4 * geometry.pxPerSec, start.y, { steps: 4 });
+            await page.mouse.up();
+            await sleep(1100);
+            const notes = await readFixtureNotes(clipId);
+            const created = notes[0];
+            check(notes.length === 1, "G-SWING-SNAP 只创建一枚音符", "n=" + notes.length);
+            if (created) {
+                // 1/16 @ 120 BPM = 0.125s；Swing 50% 把奇数格右移半步 = +0.03125s。
+                check(
+                    Math.abs(created.start_sec - 0.15625) <= 0.002,
+                    "G-SWING-SNAP 起点落在奇数格偏移位（0.15625s）",
+                    JSON.stringify({ start: created.start_sec }),
+                );
+                check(
+                    Math.abs(created.start_sec - 0.125) > 0.02,
+                    "G-SWING-SNAP 起点不是直线网格的 0.125s",
+                    JSON.stringify({ start: created.start_sec }),
+                );
+            }
+            await setMidiSettings({ swingEnabled: false, swingPercent: 0 });
+        }
+    }
+
+    // ── G-TEMPO-GRID：Tempo Map 之后的默认长度按**该段**换算 ─────────
+    {
+        const clipId = await createFixtureClip({
+            trackId: "track-1",
+            startSec: 380,
+            lengthSec: 10,
+            name: "Tempo grid",
+            notes: [],
+            tempo: {
+                sourceBpm: 120,
+                tempoMap: [
+                    { time_sec: 0, bpm: 120 },
+                    { time_sec: 4, bpm: 60 },
+                ],
+            },
+        });
+        if (!clipId) {
+            note("G-TEMPO-GRID 跳过：建不出夹具片段");
+        } else {
+            await setMidiSettings({
+                snapEnabled: true,
+                grid: "1/4",
+                noteLength: "1/4",
+                swingEnabled: false,
+            });
+            await openMidiEditor(page, clipId);
+            await sleep(1100);
+            const geometry = await focusFixture(62);
+            const point = pointAt(geometry, 5, 60, 0.7);
+            await page.mouse.click(point.x, point.y, { button: "right" });
+            const opened = await waitFor(
+                page,
+                () => Boolean(document.querySelector(".hs-menu")),
+                2000,
+            );
+            check(opened, "G-TEMPO-GRID 右键打开了空白菜单");
+            if (opened) {
+                const clicked = await clickMenuTop("在指针处新建音符");
+                check(clicked, "G-TEMPO-GRID 菜单里有「在指针处新建音符」");
+                await sleep(900);
+                const notes = await readFixtureNotes(clipId);
+                const created = notes[0];
+                check(notes.length === 1, "G-TEMPO-GRID 只创建一枚音符", "n=" + notes.length);
+                if (created) {
+                    check(
+                        Math.abs(created.start_sec - 5) <= 0.01,
+                        "G-TEMPO-GRID 起点落在指针处（5s）",
+                        JSON.stringify({ start: created.start_sec }),
+                    );
+                    check(
+                        Math.abs(created.end_sec - created.start_sec - 1) <= 0.01,
+                        "G-TEMPO-GRID 60 BPM 段的 1/4 音符长 1s（不是 0.5s）",
+                        JSON.stringify({ length: created.end_sec - created.start_sec }),
+                    );
+                }
+            }
+            await setMidiSettings({ grid: "1/16", noteLength: "1/16" });
+        }
+    }
+
+    // ── G-SCALE-TIME：音阶按段（调号）而不是固定在 0 秒 ──────────────
+    {
+        const clipId = await createFixtureClip({
+            trackId: "track-1",
+            startSec: 400,
+            lengthSec: 8,
+            name: "Key change",
+            /*
+             * 两枚"标尺音符"（48 / 84，都在 0..0.2s）：它们把纵向缩放压到最小行高，
+             * 于是 C（60）与 F#（66）能同时进视口 —— 这一条要同时看两行。
+             * 它们离 2.03s / 6.03s 的采样列很远，不影响像素读数。
+             */
+            notes: [
+                { start_sec: 0, end_sec: 0.2, note: 48, velocity: 100, channel: 0 },
+                { start_sec: 0, end_sec: 0.2, note: 84, velocity: 100, channel: 0 },
+            ],
+            tempo: {
+                sourceBpm: 120,
+                keySignatures: [
+                    { time_sec: 0, sharps_flats: 0 },
+                    { time_sec: 4, sharps_flats: 1 },
+                ],
+            },
+        });
+        if (!clipId) {
+            note("G-SCALE-TIME 跳过：建不出夹具片段");
+        } else {
+            await page.evaluate(() => {
+                window.__hfsStore.dispatch({
+                    type: "session/setScaleHighlightMode",
+                    payload: "always",
+                });
+            });
+            await setMidiSettings({ snapEnabled: true, grid: "1/16", scaleSnap: true });
+            await openMidiEditor(page, clipId);
+            await sleep(1100);
+            const geometry = await focusFixture(68);
+            /*
+             * 采样点避开网格线（2.03s / 6.03s）：C 在 C 大调里、F# 在 G 大调里。
+             * 恒定音阶的实现会让两列一模一样 —— 那正是 F-12 的形态。
+             */
+            /*
+             * 【为什么是 C / F / F# 三行】只测"两列不一样"会被音乐本身骗过去：
+             * C 在 C 大调与 G 大调里**都**是音级，两列本来就该同色。真正随调号
+             * 变化的是 F ↔ F#：C 大调有 F 没有 F#，G 大调有 F# 没有 F。
+             */
+            const cLeft = await midiPixelAt(
+                pointAt(geometry, 2.03, 60, 0.5).x,
+                pointAt(geometry, 2.03, 60, 0.5).y,
+            );
+            const cRight = await midiPixelAt(
+                pointAt(geometry, 6.03, 60, 0.5).x,
+                pointAt(geometry, 6.03, 60, 0.5).y,
+            );
+            const fLeft = await midiPixelAt(
+                pointAt(geometry, 2.03, 65, 0.5).x,
+                pointAt(geometry, 2.03, 65, 0.5).y,
+            );
+            const fRight = await midiPixelAt(
+                pointAt(geometry, 6.03, 65, 0.5).x,
+                pointAt(geometry, 6.03, 65, 0.5).y,
+            );
+            const sharpLeft = await midiPixelAt(
+                pointAt(geometry, 2.03, 66, 0.5).x,
+                pointAt(geometry, 2.03, 66, 0.5).y,
+            );
+            const sharpRight = await midiPixelAt(
+                pointAt(geometry, 6.03, 66, 0.5).x,
+                pointAt(geometry, 6.03, 66, 0.5).y,
+            );
+            check(
+                cLeft !== null && cRight !== null && cLeft.join() === cRight.join(),
+                "G-SCALE-TIME C 在 C 大调与 G 大调里都是音级（两处同色）",
+                JSON.stringify({ cLeft, cRight }),
+            );
+            check(
+                fLeft !== null && fRight !== null && fLeft.join() !== fRight.join(),
+                "G-SCALE-TIME F 行带只在 2s 有（6s 是 G 大调，音级是 F#）",
+                JSON.stringify({ fLeft, fRight }),
+            );
+            check(
+                sharpLeft !== null && sharpRight !== null && sharpLeft.join() !== sharpRight.join(),
+                "G-SCALE-TIME F# 行带只在 6s 有（2s 是 C 大调，没有 F#）",
+                JSON.stringify({ sharpLeft, sharpRight }),
+            );
+            check(
+                cLeft !== null && fRight !== null && cLeft.join() !== fRight.join(),
+                "G-SCALE-TIME 行带确实画出来了（音级行 ≠ 非音级行的底色）",
+                JSON.stringify({ cLeft, fRight }),
+            );
+            // 6 秒处画一枚 F（65）：C 大调里它合法，G 大调里要吸到 E（64）。
+            const target = pointAt(geometry, 6, 65, 0.7);
+            await page.mouse.move(target.x, target.y);
+            await page.mouse.down();
+            await page.mouse.move(target.x + 0.3 * geometry.pxPerSec, target.y, { steps: 4 });
+            await page.mouse.up();
+            await sleep(1100);
+            const notes = await readFixtureNotes(clipId);
+            const drawn = notes.find((note) => note.start_sec > 5.5) ?? null;
+            check(drawn !== null, "G-SCALE-TIME 6s 处创建了一枚音符", "n=" + notes.length);
+            if (drawn) {
+                check(
+                    drawn.note === 64,
+                    "G-SCALE-TIME 6s 处 F 吸到 E（G 大调），不是原样保留（C 大调）",
+                    JSON.stringify({ note: drawn.note }),
+                );
+            }
+            await setMidiSettings({ scaleSnap: false });
+        }
+    }
+
+    // ── G-SCALE-QUANTIZE：把已有音符量化到所在段音阶 ─────────────────
+    {
+        const clipId = await createFixtureClip({
+            trackId: "track-1",
+            startSec: 420,
+            lengthSec: 6,
+            name: "Quantize scale",
+            notes: [
+                { start_sec: 0, end_sec: 0.5, note: 61, velocity: 100, channel: 0 },
+                { start_sec: 1, end_sec: 1.5, note: 63, velocity: 100, channel: 0 },
+            ],
+            tempo: { sourceBpm: 120, keySignatures: [{ time_sec: 0, sharps_flats: 0 }] },
+        });
+        if (!clipId) {
+            note("G-SCALE-QUANTIZE 跳过：建不出夹具片段");
+        } else {
+            await openMidiEditor(page, clipId);
+            await sleep(1100);
+            await runMidiCommand("selectAll");
+            await runMidiCommand("quantizeToScale");
+            const opened = await waitFor(
+                page,
+                () =>
+                    Boolean(
+                        Array.from(document.querySelectorAll('[role="dialog"]')).find(
+                            (node) => node.getBoundingClientRect().width > 0,
+                        ),
+                    ),
+                2500,
+            );
+            check(opened, "G-SCALE-QUANTIZE 量化对话框打开");
+            if (opened) {
+                const clicked = await page.evaluate(() => {
+                    const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find(
+                        (node) => node.getBoundingClientRect().width > 0,
+                    );
+                    const button = Array.from(dialog.querySelectorAll("button")).find(
+                        (candidate) => (candidate.textContent ?? "").trim() === "确定",
+                    );
+                    if (!button) return false;
+                    button.click();
+                    return true;
+                });
+                check(clicked, "G-SCALE-QUANTIZE 对话框有「确定」按钮");
+                await sleep(1500);
+                const notes = await readFixtureNotes(clipId);
+                check(
+                    notes.length === 2 &&
+                        notes.every((note) => note.note === 60 || note.note === 62),
+                    "G-SCALE-QUANTIZE C#/D# 被吸到 C/D（C 大调）",
+                    JSON.stringify(notes.map((note) => note.note)),
+                );
+            }
+        }
+    }
+
+    // ── G-EXPORT-SELECTION：只导出选中的音符 ────────────────────────
+    {
+        const clipId = await createFixtureClip({
+            trackId: "track-1",
+            startSec: 440,
+            lengthSec: 6,
+            name: "Export selection",
+            notes: [
+                { start_sec: 0, end_sec: 0.5, note: 60, velocity: 100, channel: 0 },
+                { start_sec: 1, end_sec: 1.5, note: 64, velocity: 100, channel: 0 },
+                { start_sec: 2, end_sec: 2.5, note: 67, velocity: 100, channel: 0 },
+            ],
+        });
+        if (!clipId) {
+            note("G-EXPORT-SELECTION 跳过：建不出夹具片段");
+        } else {
+            await openMidiEditor(page, clipId);
+            await sleep(1100);
+            await runMidiCommand("selectAll");
+            await page.evaluate(() => {
+                window.__mockExports = [];
+            });
+            await runMidiCommand("exportSelectionMidi");
+            await sleep(800);
+            const exported = await page.evaluate(() => window.__mockExports ?? []);
+            const last = exported[exported.length - 1] ?? null;
+            check(
+                last !== null,
+                "G-EXPORT-SELECTION 发出了一次 export_midi_take",
+                JSON.stringify(exported),
+            );
+            if (last) {
+                check(
+                    Array.isArray(last.noteIndices) && last.noteIndices.join(",") === "0,1,2",
+                    "G-EXPORT-SELECTION note_indices 就是选中的三枚",
+                    JSON.stringify(last.noteIndices),
+                );
+                check(
+                    typeof last.path === "string" && last.path.length > 0,
+                    "G-EXPORT-SELECTION 带了输出路径",
+                    JSON.stringify(last.path),
+                );
+            }
+        }
+    }
+
+    // ── G-PITCH-CHANNELS：三通道 → 每通道一条参考 ────────────────────
+    {
+        const clipId = await createFixtureClip({
+            trackId: "track-1",
+            startSec: 460,
+            lengthSec: 6,
+            name: "Channels",
+            notes: [
+                { start_sec: 0, end_sec: 1, note: 40, velocity: 100, channel: 0 },
+                { start_sec: 1, end_sec: 2, note: 48, velocity: 100, channel: 1 },
+                { start_sec: 2, end_sec: 3, note: 55, velocity: 100, channel: 2 },
+            ],
+        });
+        if (!clipId) {
+            note("G-PITCH-CHANNELS 跳过：建不出夹具片段");
+        } else {
+            await openMidiEditor(page, clipId);
+            await sleep(1100);
+            const idsBefore = await page.evaluate(() =>
+                window.__hfsStore.getState().session.clips.map((clip) => clip.id),
+            );
+            await runMidiCommand("selectAll");
+            await runMidiCommand("extractFromChannels");
+            const opened = await waitFor(
+                page,
+                () =>
+                    Boolean(
+                        Array.from(document.querySelectorAll('[role="dialog"]')).find(
+                            (node) => node.getBoundingClientRect().width > 0,
+                        ),
+                    ),
+                2500,
+            );
+            check(opened, "G-PITCH-CHANNELS 提取对话框打开");
+            if (opened) {
+                const summary = await page.evaluate(() => {
+                    const node = document.querySelector("[data-hs-midi-extract-summary]");
+                    return node ? (node.textContent ?? "").trim() : null;
+                });
+                check(
+                    summary !== null && /3/.test(summary),
+                    "G-PITCH-CHANNELS 摘要说的是三条片段",
+                    JSON.stringify(summary),
+                );
+                const clicked = await page.evaluate(() => {
+                    const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find(
+                        (node) => node.getBoundingClientRect().width > 0,
+                    );
+                    const button = Array.from(dialog.querySelectorAll("button")).find(
+                        (candidate) => (candidate.textContent ?? "").trim() === "创建",
+                    );
+                    if (!button) return false;
+                    button.click();
+                    return true;
+                });
+                check(clicked, "G-PITCH-CHANNELS 对话框有「创建」按钮");
+                await sleep(2200);
+                await applyMockTimeline(page);
+                const created = await page.evaluate((before) => {
+                    const clips = window.__hfsStore.getState().session.clips;
+                    const known = new Set(before);
+                    return clips
+                        .filter((clip) => !known.has(clip.id))
+                        .map((clip) => ({
+                            id: clip.id,
+                            role: clip.midiRole ?? null,
+                            channels: [
+                                ...new Set(
+                                    (clip.midiTakeNoteData ?? []).map((note) => note.channel),
+                                ),
+                            ].sort((left, right) => left - right),
+                            notes: (clip.midiTakeNoteData ?? []).length,
+                        }));
+                }, idsBefore);
+                check(
+                    created.length === 3,
+                    "G-PITCH-CHANNELS 新建三条片段",
+                    JSON.stringify({ before: idsBefore.length, created: created.length }),
+                );
+                check(
+                    created.every((clip) => clip.role === "pitch_reference"),
+                    "G-PITCH-CHANNELS 三条都是音高参考",
+                    JSON.stringify(created.map((clip) => clip.role)),
+                );
+                check(
+                    created.length === 3 &&
+                        created.every((clip) => clip.channels.length === 1 && clip.notes === 1),
+                    "G-PITCH-CHANNELS 每条只含自己通道的那一枚音符",
+                    JSON.stringify(created),
+                );
+                check(
+                    created.map((clip) => clip.channels[0]).join(",") === "0,1,2",
+                    "G-PITCH-CHANNELS 三条分别对应通道 0 / 1 / 2",
+                    JSON.stringify(created.map((clip) => clip.channels[0])),
+                );
+            }
+        }
+    }
+
+    // ── G-PITCH-MOVE：勾选「从源片段移除」后源音符减少 ───────────────
+    {
+        const clipId = await createFixtureClip({
+            trackId: "track-1",
+            startSec: 480,
+            lengthSec: 6,
+            name: "Move",
+            notes: [
+                { start_sec: 0, end_sec: 1, note: 40, velocity: 100, channel: 0 },
+                { start_sec: 1, end_sec: 2, note: 48, velocity: 100, channel: 1 },
+                { start_sec: 2, end_sec: 3, note: 55, velocity: 100, channel: 2 },
+            ],
+        });
+        if (!clipId) {
+            note("G-PITCH-MOVE 跳过：建不出夹具片段");
+        } else {
+            await openMidiEditor(page, clipId);
+            await sleep(1100);
+            const before = await midiNoteCount(page, clipId);
+            await runMidiCommand("selectAll");
+            await runMidiCommand("extractFromChannels");
+            const opened = await waitFor(
+                page,
+                () =>
+                    Boolean(
+                        Array.from(document.querySelectorAll('[role="dialog"]')).find(
+                            (node) => node.getBoundingClientRect().width > 0,
+                        ),
+                    ),
+                2500,
+            );
+            check(opened, "G-PITCH-MOVE 提取对话框打开");
+            if (opened) {
+                /*
+                 * 勾选「从源片段移除这些音符」。
+                 *
+                 * 【为什么按文案找，再点控件本身】对话框里有两行布尔：填充空隙
+                 * （Checkbox）与从源片段移除（Switch）。按下标 / 类型取"第一个"
+                 * 会点到填充空隙，于是这条门禁会静默地测成"复制模式"。
+                 *
+                 * 【为什么不点 label】label 的默认动作会把点击**再转发一次**给它
+                 * 关联的控件；遇到 Radix Switch 就是"开 → 关"两次切换，读回来
+                 * 永远是关。门禁要的是"最终是开"，所以先读状态、没开才点控件。
+                 */
+                const toggled = await page.evaluate(async (label) => {
+                    const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find(
+                        (node) => node.getBoundingClientRect().width > 0,
+                    );
+                    if (!dialog) return { ok: false, reason: "dialog-missing" };
+                    const row = Array.from(dialog.querySelectorAll("label")).find(
+                        (node) => (node.textContent ?? "").trim() === label,
+                    );
+                    if (!row || !row.htmlFor) return { ok: false, reason: "label-missing" };
+                    const control = dialog.querySelector("#" + CSS.escape(row.htmlFor));
+                    if (!control) {
+                        return { ok: false, reason: "control-missing", id: row.htmlFor };
+                    }
+                    const before = control.getAttribute("aria-checked");
+                    if (before !== "true") control.click();
+                    /*
+                     * 【必须等一拍再读回】React 的离散更新在事件回调返回之后才落到
+                     * DOM：同步读 `aria-checked` 永远读到点击前的值，门禁会误判成
+                     * "点不动"。
+                     */
+                    await new Promise((resolve) => setTimeout(resolve, 80));
+                    return {
+                        ok: control.getAttribute("aria-checked") === "true",
+                        before,
+                        after: control.getAttribute("aria-checked"),
+                    };
+                }, "从源片段移除这些音符");
+                check(toggled.ok, "G-PITCH-MOVE 勾上了「从源片段移除」", JSON.stringify(toggled));
+                /*
+                 * 勾上之后主按钮会换文案（「创建」→「提取并移除」，见
+                 * `midi_extract_apply_move`）：两个都认，门禁只关心"能提交"。
+                 */
+                const clicked = await page.evaluate(() => {
+                    const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find(
+                        (node) => node.getBoundingClientRect().width > 0,
+                    );
+                    if (!dialog) return false;
+                    const button = Array.from(dialog.querySelectorAll("button")).find((candidate) =>
+                        ["创建", "提取并移除"].includes((candidate.textContent ?? "").trim()),
+                    );
+                    if (!button) return false;
+                    button.click();
+                    return true;
+                });
+                check(clicked, "G-PITCH-MOVE 对话框有提交按钮（创建 / 提取并移除）");
+                await sleep(2200);
+                const after = await midiNoteCount(page, clipId);
+                check(
+                    after === 0 && before === 3,
+                    "G-PITCH-MOVE 源片段的音符被移走（3 → 0）",
+                    JSON.stringify({ before, after }),
+                );
+            }
+        }
+    }
+
+    // ── G-DRAFT-END：草稿末端可拖，物化后长度一致 ───────────────────
+    {
+        await page.evaluate(() =>
+            window.__hfsStore.dispatch({
+                type: "session/setMidiEditorBinding",
+                payload: { clipId: null, takeId: null },
+            }),
+        );
+        await sleep(900);
+        // 草稿也继承会话视口：先适配，否则坐标可能落在画布之外。
+        const geometry = await focusFixture(62);
+        const band = await page.evaluate(() => {
+            const element = document.querySelector("[data-hs-midi-item-end]");
+            if (!element) return null;
+            const rect = element.getBoundingClientRect();
+            return {
+                x: rect.left + rect.width / 2,
+                y: rect.top + rect.height / 2,
+                value: Number(element.getAttribute("aria-valuenow")),
+            };
+        });
+        if (!band) {
+            note("G-DRAFT-END 跳过：草稿态没有末端命中带");
+        } else {
+            await page.mouse.move(band.x, band.y);
+            await page.mouse.down();
+            await page.mouse.move(band.x + 0.7 * geometry.pxPerSec, band.y, { steps: 5 });
+            await page.mouse.up();
+            await sleep(700);
+            const dragged = await page.evaluate(() =>
+                Number(
+                    document
+                        .querySelector("[data-hs-midi-item-end]")
+                        ?.getAttribute("aria-valuenow"),
+                ),
+            );
+            check(
+                Number.isFinite(dragged) && dragged > band.value + 0.2,
+                "G-DRAFT-END 草稿末端跟着指针变长",
+                JSON.stringify({ before: band.value, after: dragged }),
+            );
+            check(
+                Math.abs(dragged - band.value) > 1e-6 && dragged !== band.value,
+                "G-DRAFT-END 松手后不回弹（长度真的留在草稿上）",
+                JSON.stringify({ before: band.value, after: dragged }),
+            );
+            const idsBeforeDraft = await page.evaluate(() =>
+                window.__hfsStore.getState().session.clips.map((clip) => clip.id),
+            );
+            const point = pointAt(geometry, 1, 60, 0.7);
+            await page.mouse.move(point.x, point.y);
+            await page.mouse.down();
+            await page.mouse.move(point.x + 0.4 * geometry.pxPerSec, point.y, { steps: 4 });
+            await page.mouse.up();
+            await sleep(1800);
+            await applyMockTimeline(page);
+            const materialized = await page.evaluate((before) => {
+                const known = new Set(before);
+                const clip = window.__hfsStore
+                    .getState()
+                    .session.clips.find((item) => !known.has(item.id));
+                return clip
+                    ? {
+                          id: clip.id,
+                          lengthSec: clip.lengthSec,
+                          notes: clip.midiNoteCount ?? 0,
+                      }
+                    : null;
+            }, idsBeforeDraft);
+            check(
+                materialized !== null &&
+                    materialized.notes > 0 &&
+                    Math.abs(materialized.lengthSec - dragged) <= 0.01,
+                "G-DRAFT-END 物化后的片段长度等于拖动后的草稿长度",
+                JSON.stringify({ dragged, materialized }),
+            );
+        }
+    }
+
     for (const text of notes) console.log("[info] " + text);
 } catch (error) {
     failures.push("运行异常：" + (error?.message ?? String(error)) + " @ " + lastCheck);
