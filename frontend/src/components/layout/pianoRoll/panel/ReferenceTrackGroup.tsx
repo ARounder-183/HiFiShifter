@@ -33,7 +33,7 @@ import { AppAnchoredMenu, type AppMenuItemSpec } from "../../../../ui/Menu";
 import { buildReferencePitchStrokeColor } from "../referenceRootTracks";
 import { buildReferenceRootTrackTriggerElement } from "../referenceRootTrackTrigger";
 import type { PianoRollPanelModel } from "./usePianoRollPanelModel";
-import { ToolbarSlot } from "./toolbarParts";
+import { ToolbarSlot } from "../../shared/ToolbarSlot";
 
 /** 本文件用到的模型字段（AST 扫描得出）。 */
 type Props = {

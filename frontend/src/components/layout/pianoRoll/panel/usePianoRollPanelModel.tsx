@@ -45,8 +45,8 @@ import type { ScaleLike } from "../../../../utils/musicalScales";
 import { clamp } from "../../timeline";
 import { effectiveScaleAtSec } from "../../../../utils/tempoMap";
 import { resolveTimelineScrollRange } from "../../timeline/runtime/timelineScrollRange";
-import { TOOLBAR_MAX_TIER } from "../toolbarOverflow";
-import { useToolbarOverflowTier } from "../useToolbarOverflowTier";
+import { TOOLBAR_MAX_TIER } from "../../shared/toolbarOverflow";
+import { useToolbarOverflowTier } from "../../shared/useToolbarOverflowTier";
 import { selectionBoundingSpan, type ParamSelection } from "../paramSelection";
 import {
     expandParamBlockSelection,

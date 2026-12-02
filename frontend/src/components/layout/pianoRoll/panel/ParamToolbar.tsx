@@ -22,7 +22,7 @@ import { TimelineDisplaySettingsDialog } from "../../TimelineDisplaySettingsDial
 import { wholeDevicePxLength } from "../../../../utils/devicePixelLine";
 import { AppIconButton } from "../../../../ui";
 import { EDITOR_TOOLBAR_CLASS } from "../../shared/editorToolbar";
-import { ToolbarSlot } from "./toolbarParts";
+import { ToolbarSlot } from "../../shared/ToolbarSlot";
 import { ParamButtons } from "./ParamButtons";
 import { DrawToolMenu } from "./DrawToolMenu";
 import { SelectToolMenu } from "./SelectToolMenu";
@@ -35,7 +35,7 @@ import { ChildPitchGroup } from "./ChildPitchGroup";
 import { SmoothingSlider } from "./SmoothingSlider";
 import { ParamStaticControls } from "./ParamStaticControls";
 import { ToolbarOverflowMenu } from "./ToolbarOverflowMenu";
-import { TIER_ALL_PILLS, TIER_STATIC_PARAMS } from "../toolbarOverflow";
+import { TIER_ALL_PILLS, TIER_STATIC_PARAMS } from "../../shared/toolbarOverflow";
 import type { PianoRollPanelModel } from "./usePianoRollPanelModel";
 
 /**

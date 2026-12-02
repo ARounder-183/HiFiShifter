@@ -18,7 +18,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { ProcessorParamDescriptor } from "../../../../types/api";
-import { NEVER_HIDE_TIER } from "../toolbarOverflow";
+import { NEVER_HIDE_TIER } from "../../shared/toolbarOverflow";
 import { ParamButtons } from "./ParamButtons";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

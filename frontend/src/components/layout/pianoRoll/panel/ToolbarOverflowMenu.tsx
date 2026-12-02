@@ -35,8 +35,8 @@ import { ChildPitchGroup } from "./ChildPitchGroup";
 import { ParamButtons } from "./ParamButtons";
 import { ParamStaticControls } from "./ParamStaticControls";
 import { ReferenceTrackGroup } from "./ReferenceTrackGroup";
-import { ToolbarSlot } from "./toolbarParts";
-import { NEVER_HIDE_TIER, TIER_ALL_PILLS, TIER_STATIC_PARAMS } from "../toolbarOverflow";
+import { ToolbarSlot } from "../../shared/ToolbarSlot";
+import { NEVER_HIDE_TIER, TIER_ALL_PILLS, TIER_STATIC_PARAMS } from "../../shared/toolbarOverflow";
 import type { ParamToolbarModel } from "./ParamToolbar";
 
 export function ToolbarOverflowMenu({ m }: { m: ParamToolbarModel }) {
