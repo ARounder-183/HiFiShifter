@@ -64,6 +64,7 @@ import type { MidiLaneMenuSurface } from "./midiLaneContextMenu";
 import { latchSnap } from "./midiSnapLatch";
 import { indicesOfHandles, type MidiNoteHandle } from "./midiNoteIdentity";
 import { resolveMidiSelectionModifiers } from "./midiSelection";
+import type { MidiInteractionScope } from "./midiInteractionScope";
 import { xToSec, type MidiViewport } from "./midiViewport";
 import type { MidiReadoutApi } from "./useMidiReadout";
 import type { MidiCommitToken } from "./useMidiTakeSession";
@@ -101,6 +102,13 @@ export interface MidiEditorLaneGesturesArgs {
     /** 共享的手势守卫（与卷帘同一个）。 */
     readonly gestureRef: React.RefObject<MidiAnyGesture | null>;
     readonly gestureEndRef: React.RefObject<((reason?: GestureEndReason) => void) | null>;
+    /**
+     * 一次交互的瞬态收口（与卷帘**同一个**实例）。
+     *
+     * 【为什么必须是同一个】两个手势机共享 `gestureRef`，也就共享"现在有没有手势"。
+     * 各建一个收口就意味着两套草稿 / 光标 / 读数生命周期，而屏幕上只有一个。
+     */
+    readonly interactionScope: MidiInteractionScope;
     readonly draftRef: React.RefObject<readonly MidiNote[] | null>;
     readonly laneMenuRef: React.RefObject<MidiLaneMenuContext | null>;
     readonly setLaneMenu: React.Dispatch<React.SetStateAction<MidiLaneMenuState | null>>;
@@ -152,6 +160,7 @@ export function useMidiEditorLaneGestures(
         gestureEndRef,
         gestureRef,
         gridSec,
+        interactionScope,
         kbErase,
         kbFineAdjust,
         kbMultiSelect,
@@ -227,6 +236,13 @@ export function useMidiEditorLaneGestures(
     contextRef.current = laneContext;
 
     // ── 收尾 ────────────────────────────────────────────────────────
+    /**
+     * 收尾：**先业务，后收口**（与卷帘同一条）。
+     *
+     * 【为什么不能再"先藏读数"】`commitVelocity` 要读 `draftRef` —— 而草稿是收口
+     * 清掉的。旧实现把"藏读数"写在业务之前，看起来只是顺序不同，实际上是"收口
+     * 的一半先跑了"；一旦收口扩展到七样瞬态，那个顺序就会把草稿提前抹掉。
+     */
     const finishLaneGesture = React.useCallback(
         (
             gesture: MidiLaneGesture,
@@ -234,17 +250,17 @@ export function useMidiEditorLaneGestures(
             event: globalThis.PointerEvent | null,
         ) => {
             const ctx = contextRef.current;
-            // 读数与"手势中"标志由收尾统一收掉（两种手势共用）。
-            readout.setGestureActive(false);
-            readout.hidePointer();
+            // (1) 业务收尾：提交 / 回滚。
             if (reason === "cancel") {
                 cancelMidiLaneGesture(gesture, ctx);
-                return;
+            } else {
+                const handler = MIDI_LANE_GESTURE_TABLE[gesture.kind] as MidiLaneGestureHandler;
+                handler.onRelease(gesture, ctx, event);
             }
-            const handler = MIDI_LANE_GESTURE_TABLE[gesture.kind] as MidiLaneGestureHandler;
-            handler.onRelease(gesture, ctx, event);
+            // (2) 收口瞬态：七样一律清空（I13）。
+            interactionScope.end(reason, gesture);
         },
-        [readout],
+        [interactionScope],
     );
 
     /** 手势移动（window 级）：只做派发。 */
@@ -273,8 +289,7 @@ export function useMidiEditorLaneGestures(
     const beginLaneGesture = React.useCallback(
         (gesture: MidiLaneGesture, captureTarget: Element | null) => {
             gestureRef.current = gesture;
-            readout.setGestureActive(true);
-            readout.hideHover();
+            interactionScope.begin(gesture);
             let unregisterAbort: (() => void) | null = null;
             const handle = startPointerGesture({
                 pointerId: gesture.pointerId,
@@ -292,7 +307,7 @@ export function useMidiEditorLaneGestures(
             gestureEndRef.current = handle.end;
             unregisterAbort = registerDragAbort(() => handle.end("cancel"));
         },
-        [finishLaneGesture, gestureEndRef, gestureRef, handleLaneMove, readout],
+        [finishLaneGesture, gestureEndRef, gestureRef, handleLaneMove, interactionScope],
     );
 
     /** 一次按下的公共基础事实。 */

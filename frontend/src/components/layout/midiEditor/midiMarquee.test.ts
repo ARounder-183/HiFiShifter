@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import type { MidiNote } from "../../../features/midiEditor/types";
 import { hitNotesInContentRect } from "./midiHitTest";
 import { normalizeContentRect } from "./midiEditorState";
+import type { MidiMarquee } from "./midiGestureState";
+import { clearMidiTransients } from "./midiInteractionScope";
 import {
     MIDI_DEFAULT_PX_PER_SEC,
     MIDI_DEFAULT_ROW_HEIGHT_PX,
@@ -43,6 +45,36 @@ describe("normalizeContentRect", () => {
             lowPitch: 60,
             highPitch: 72,
         });
+    });
+});
+
+describe("框选对象：矩形与命中预览是同一个东西", () => {
+    /*
+     * 用户报障第 5 条：右键拖动框选、松手之后**选择框永久留在画布上**。
+     *
+     * 旧实现有两个 ref：`marqueeRef`（画布读它画框）与 `previewSelectionRef`
+     * （选区读它高亮）。松手时只清了后者 —— 于是"框还在、预览没了"，而且没有任何
+     * 代码会再清它（`clearTransient` 只由快照到达触发，而框选不产生提交）。
+     *
+     * 现在是一个对象：清它一次，画布与选区同时归零。
+     */
+    it("清瞬态之后矩形与命中预览同时为 null", () => {
+        const marqueeRef = {
+            current: {
+                anchor: { sec: 1, pitch: 60 },
+                current: { sec: 2, pitch: 64 },
+                hits: new Set([0, 1]),
+            } as MidiMarquee | null,
+        };
+        expect(marqueeRef.current?.hits).not.toBeNull();
+        clearMidiTransients({
+            draftRef: { current: null },
+            marqueeRef,
+            snapGuideRef: { current: null },
+        });
+        expect(marqueeRef.current).toBeNull();
+        // 预览就是从它派生的：矩形没了，预览必然也没了（没有第二个 ref 能残留）。
+        expect(marqueeRef.current?.hits ?? null).toBeNull();
     });
 });
 

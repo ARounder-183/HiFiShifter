@@ -29,7 +29,8 @@ import React from "react";
 import type { MidiNote } from "../../../features/midiEditor/types";
 import { reconcileMidiHoverIndex, MIDI_NO_HOVER } from "./midiHoverState";
 import { displayNotesOf, type MidiPendingEdit } from "./midiEditorTransaction";
-import type { MidiContentPoint } from "./midiGestureState";
+import type { MidiMarquee } from "./midiGestureState";
+import { clearMidiTransients } from "./midiInteractionScope";
 import type { MidiSnapGuide } from "./midiSnapLatch";
 
 export interface MidiEditorContent {
@@ -44,11 +45,8 @@ export interface MidiEditorContent {
     readonly displayNotesRef: React.RefObject<MidiNote[]>;
     /** 手势草稿（null = 没有手势）。草稿只整体替换，从不原地改。 */
     readonly draftRef: React.RefObject<readonly MidiNote[] | null>;
-    /** 框选矩形（null = 没有框选）。 */
-    readonly marqueeRef: React.RefObject<{
-        anchor: MidiContentPoint;
-        current: MidiContentPoint;
-    } | null>;
+    /** 框选（矩形 + 命中预览是同一个对象；null = 没有框选）。 */
+    readonly marqueeRef: React.RefObject<MidiMarquee | null>;
     /** 吸附提示线（null = 不显示）。 */
     readonly snapGuideRef: React.RefObject<MidiSnapGuide | null>;
     /** confirmed / pending 变化的**唯一**写入口。 */
@@ -84,10 +82,7 @@ export function useMidiEditorContent(): MidiEditorContent {
     const pendingRef = React.useRef<MidiPendingEdit | null>(null);
     const displayNotesRef = React.useRef<MidiNote[]>([]);
     const draftRef = React.useRef<readonly MidiNote[] | null>(null);
-    const marqueeRef = React.useRef<{
-        anchor: MidiContentPoint;
-        current: MidiContentPoint;
-    } | null>(null);
+    const marqueeRef = React.useRef<MidiMarquee | null>(null);
     const snapGuideRef = React.useRef<MidiSnapGuide | null>(null);
     const hoverIndexRef = React.useRef(MIDI_NO_HOVER);
     const paintListenersRef = React.useRef(new Set<() => void>());
@@ -135,10 +130,15 @@ export function useMidiEditorContent(): MidiEditorContent {
         [repaint],
     );
 
+    /**
+     * 清掉内容层的三个瞬态（草稿 / 框选 / 吸附线）。
+     *
+     * 【为什么走 `clearMidiTransients`】"谁允许把框选矩形写回 null"必须只有一处
+     * 答案（I13 的机械判据）。这里只是"快照到达"这一个触发点，清理动作本身住在
+     * `midiInteractionScope`。
+     */
     const clearTransient = React.useCallback(() => {
-        draftRef.current = null;
-        marqueeRef.current = null;
-        snapGuideRef.current = null;
+        clearMidiTransients({ draftRef, marqueeRef, snapGuideRef });
     }, []);
 
     const baseNotes = React.useCallback(() => pendingRef.current?.after ?? notesRef.current, []);

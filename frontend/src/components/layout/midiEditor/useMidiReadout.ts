@@ -15,13 +15,17 @@
  * 永不参与它们的内容。指针事件只写 ref，rAF 合帧后直接写 `textContent` /
  * `transform` / `display`。
  *
- * # 三类读数
+ * # 三类读数与一个持有者
  *
  * | 形态 | 触发 | 节点 |
  * |---|---|---|
  * | 手势 | 移动 / 拉伸 / 绘制 / 力度 / 控制器拖动 | pointer（最高优先级） |
  * | 悬停 | 音符 / 力度柱 / 控制器点 | pointer（手势期间被压制） |
  * | 轴列 | 指针在左列琴键上移动 | axis（位置互斥） |
+ *
+ * "谁现在持有气泡"只有**一个**事实（`ownerRef`），每条请求在
+ * `MIDI_READOUT_OWNER_TABLE` 里查一格。优先级不再是三处散落的 `if`：
+ * 见 `midiReadoutOwner.ts` 头注与 `midiReadoutOwner.test.ts` 的 24 格断言。
  *
  * # 开关
  *
@@ -31,6 +35,12 @@
 import React from "react";
 
 import { readoutTransform, type ReadoutAnchor } from "../shared/readoutOverlay";
+import {
+    decideMidiReadoutOwner,
+    readoutNodeHiddenBy,
+    type MidiReadoutOwner,
+    type MidiReadoutRequest,
+} from "./midiReadoutOwner";
 
 /** 指针读数的一行（`pointer` 节点用 `pre-line` 渲染多行）。 */
 interface MidiPointerReadout {
@@ -72,7 +82,7 @@ export interface MidiReadoutApi {
      */
     showAxis(anchor: ReadoutAnchor, text: string): void;
     hideAxis(): void;
-    /** 手势开始 / 结束：只切优先级，不重排节点。 */
+    /** 手势开始 / 结束：只切持有者，不重排节点。 */
     setGestureActive(active: boolean): void;
 }
 
@@ -92,9 +102,8 @@ export function useMidiReadout({ enabled, getContainerRect }: MidiReadoutArgs): 
     const axisRef = React.useRef<HTMLDivElement | null>(null);
     const pointerPendingRef = React.useRef<MidiPointerReadout | null>(null);
     const axisPendingRef = React.useRef<MidiAxisReadout | null>(null);
-    const gestureActiveRef = React.useRef(false);
-    /** 最近一次真正上屏的读数类型（用于让 hideHover 不误伤手势读数）。 */
-    const lastShownKindRef = React.useRef<"gesture" | "hover" | null>(null);
+    /** 谁现在持有气泡（**唯一**的优先级事实，见 midiReadoutOwner）。 */
+    const ownerRef = React.useRef<MidiReadoutOwner>("none");
     const frameRef = React.useRef<number | null>(null);
     const enabledRef = React.useRef(enabled);
     enabledRef.current = enabled;
@@ -115,22 +124,21 @@ export function useMidiReadout({ enabled, getContainerRect }: MidiReadoutArgs): 
         if (!enabledRef.current) {
             hideNode(pointerNode);
             hideNode(axisNode);
-            lastShownKindRef.current = null;
+            ownerRef.current = "none";
             return;
         }
         const rect = getContainerRect();
 
         // ── 指针气泡 ────────────────────────────────────────────────
-        const suppressed = pointer != null && pointer.kind === "hover" && gestureActiveRef.current;
+        // 压制已经由持有者表决定（手势期间 showHover 根本没被采纳），
+        // 这里不再需要第二条 suppressed 判据。
         if (pointerNode) {
-            if (!rect || pointer == null || suppressed || pointer.lines.length === 0) {
+            if (!rect || pointer == null || pointer.lines.length === 0) {
                 pointerNode.style.display = "none";
-                lastShownKindRef.current = null;
             } else {
                 pointerNode.textContent = pointer.lines.join("\n");
                 pointerNode.style.transform = readoutTransform(pointer.anchor, rect).transform;
                 pointerNode.style.display = "block";
-                lastShownKindRef.current = pointer.kind;
             }
         }
 
@@ -151,38 +159,61 @@ export function useMidiReadout({ enabled, getContainerRect }: MidiReadoutArgs): 
         frameRef.current = requestAnimationFrame(flush);
     }, [flush]);
 
+    /**
+     * 走一遍持有者表。
+     *
+     * @returns `true` = 采纳（调用方写 pending / 藏节点）；`false` = 忽略。
+     */
+    const adopt = React.useCallback(
+        (request: MidiReadoutRequest): boolean => {
+            const next = decideMidiReadoutOwner(ownerRef.current, request);
+            if (next == null) return false;
+            ownerRef.current = next;
+            const node = readoutNodeHiddenBy(request);
+            if (node === "pointer") hideNode(pointerRef.current);
+            if (node === "axis") hideNode(axisRef.current);
+            return true;
+        },
+        [hideNode],
+    );
+
     const showPointer = React.useCallback(
         (anchor: { clientX: number; clientY: number }, lines: readonly string[]) => {
             if (!enabledRef.current) return;
+            if (!adopt("showGesture")) return;
             pointerPendingRef.current = { kind: "gesture", anchor, lines };
             schedule();
         },
-        [schedule],
+        [adopt, schedule],
     );
 
     const showHover = React.useCallback(
         (anchor: { clientX: number; clientY: number }, lines: readonly string[]) => {
-            if (!enabledRef.current || gestureActiveRef.current) return;
+            if (!enabledRef.current) return;
+            if (!adopt("showHover")) return;
             pointerPendingRef.current = { kind: "hover", anchor, lines };
             schedule();
         },
-        [schedule],
+        [adopt, schedule],
     );
 
     const hidePointer = React.useCallback(() => {
+        // 忽略的那一格不存在（任何持有者都允许藏指针气泡），但保留判据形状：
+        // 将来若引入"锁定的读数"，只改表、不改这里。
+        if (!adopt("hidePointer")) return;
         pointerPendingRef.current = null;
-        lastShownKindRef.current = null;
-        hideNode(pointerRef.current);
-    }, [hideNode]);
+    }, [adopt]);
 
     const hideHover = React.useCallback(() => {
-        if (pointerPendingRef.current?.kind === "hover") pointerPendingRef.current = null;
-        // 【只隐藏悬停读数】手势读数由手势层自己收尾；离开画布 / lane 的
-        // pointerleave 在手势期间本来就不该把正在拖的那条读数抹掉。
-        if (lastShownKindRef.current !== "hover") return;
-        lastShownKindRef.current = null;
-        hideNode(pointerRef.current);
-    }, [hideNode]);
+        const hoverPending = pointerPendingRef.current?.kind === "hover";
+        if (!adopt("hideHover")) {
+            // 被忽略（手势读数在屏上）：仍未上屏的悬停读数必须丢掉，否则它会在
+            // 手势读数之后偷偷补一帧。
+            if (hoverPending) pointerPendingRef.current = null;
+            return;
+        }
+        if (hoverPending) pointerPendingRef.current = null;
+    }, [adopt]);
 
     const showAxis = React.useCallback(
         (anchor: ReadoutAnchor, text: string) => {
@@ -191,6 +222,7 @@ export function useMidiReadout({ enabled, getContainerRect }: MidiReadoutArgs): 
                 hideNode(axisRef.current);
                 return;
             }
+            if (!adopt("showAxis")) return;
             axisPendingRef.current = {
                 text,
                 clientX: anchor.clientX,
@@ -198,26 +230,35 @@ export function useMidiReadout({ enabled, getContainerRect }: MidiReadoutArgs): 
             };
             schedule();
         },
-        [hideNode, schedule],
+        [adopt, hideNode, schedule],
     );
 
     const hideAxis = React.useCallback(() => {
+        if (!adopt("hideAxis")) return;
         axisPendingRef.current = null;
-        hideNode(axisRef.current);
-    }, [hideNode]);
+    }, [adopt]);
 
-    const setGestureActive = React.useCallback((active: boolean) => {
-        gestureActiveRef.current = active;
-        if (active && pointerPendingRef.current?.kind === "hover") {
-            pointerPendingRef.current = null;
-        }
-    }, []);
+    const setGestureActive = React.useCallback(
+        (active: boolean) => {
+            if (active) {
+                // 手势一开始就没有"悬停"：还没上屏的那一条要丢掉，已经上屏的那一条
+                // 要立刻藏掉（否则它会一直挂到第一次 showPointer 为止）。
+                if (ownerRef.current === "hover") hideNode(pointerRef.current);
+                if (pointerPendingRef.current?.kind === "hover") pointerPendingRef.current = null;
+                ownerRef.current = "gesture";
+                return;
+            }
+            ownerRef.current = "none";
+        },
+        [hideNode],
+    );
 
     // 开关关掉：两类读数都必须立刻消失（包括正在拖动的那一个）。
     React.useEffect(() => {
         if (enabled) return;
         pointerPendingRef.current = null;
         axisPendingRef.current = null;
+        ownerRef.current = "none";
         if (frameRef.current != null) {
             cancelAnimationFrame(frameRef.current);
             frameRef.current = null;

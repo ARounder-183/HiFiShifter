@@ -39,7 +39,32 @@ export interface MidiContentPoint {
     readonly pitch: number;
 }
 
-/** 卷帘手势的种类（联合的判别式）。 */
+/**
+ * 框选：**矩形与命中预览是同一个对象**。
+ *
+ * 【为什么必须合成一个】旧实现有两个 ref —— `marqueeRef`（画布读它画框）与
+ * `previewSelectionRef`（选区读它高亮）。松手时只清了后者，于是选择框**永久留在
+ * 画布上**，直到下一次快照到达触发 `clearTransient`。分成两个字段之后，"矩形消失
+ * 但预览还在"这类分叉在类型上就写不出来。
+ *
+ * `hits` 是命中下标（不是 handle）：手势期间每个 move 都要算一次，为几百枚命中
+ * 各拼一次身份字符串是这条 120Hz 路径上的主要分配来源。下标在松手那一刻才转 key。
+ */
+export interface MidiMarquee {
+    readonly anchor: MidiContentPoint;
+    readonly current: MidiContentPoint;
+    /** 命中下标；`null` = 还没算过。 */
+    readonly hits: ReadonlySet<number> | null;
+}
+
+/**
+ * 卷帘手势的种类（联合的判别式）。
+ *
+ * 【为什么没有 `marquee`】左键在空白处**只有一种**语义（绘制），框选**只有**右键
+ * 一种到达方式（`menu` 越过 4px 阈值之后就是框选）。曾经存在过一个 `marquee`
+ * 种类：判定函数从不返回它，表里那一条永远执行不到 —— 一个"看起来有、实际没有"
+ * 的分支比缺一条更坏，因为它让人以为左键也能框选。
+ */
 export type MidiGestureKind =
     | "empty"
     | "move"
@@ -48,7 +73,6 @@ export type MidiGestureKind =
     | "copy-move"
     | "draw"
     | "erase"
-    | "marquee"
     | "pan"
     | "menu";
 
@@ -124,7 +148,6 @@ export type MidiGesture =
     | (MidiGestureBase & { kind: "resize-right"; indices: readonly number[]; primaryIndex: number })
     | (MidiGestureBase & { kind: "copy-move"; indices: readonly number[]; primaryIndex: number })
     | (MidiGestureBase & { kind: "erase"; erased: Set<number> })
-    | (MidiGestureBase & { kind: "marquee" })
     | (MidiGestureBase & { kind: "menu" })
     | (MidiGestureBase & { kind: "pan"; panLeft: number; panTop: number });
 

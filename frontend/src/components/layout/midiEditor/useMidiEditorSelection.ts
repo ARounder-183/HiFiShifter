@@ -28,7 +28,7 @@ import {
 import { mergeMarqueeSelection, type MidiSelectionAnchor } from "./midiSelection";
 import { hitNotesInContentRect } from "./midiHitTest";
 import { normalizeContentRect } from "./midiEditorState";
-import type { MidiContentPoint, MidiGestureBase } from "./midiGestureState";
+import type { MidiContentPoint, MidiGestureBase, MidiMarquee } from "./midiGestureState";
 
 export interface MidiEditorSelection {
     readonly selection: ReadonlySet<MidiNoteHandle>;
@@ -59,8 +59,6 @@ export interface MidiEditorSelection {
     updateMarqueePreview(gesture: MidiGestureBase, current: MidiContentPoint): void;
     /** 框选**提交**：松手时一次 setState。 */
     commitMarqueeSelection(gesture: MidiGestureBase, indices: ReadonlySet<number>): void;
-    /** 丢弃框选预览（松手 / 取消）。 */
-    clearMarqueePreview(): ReadonlySet<number> | null;
 }
 
 export function useMidiEditorSelection(args: {
@@ -72,11 +70,8 @@ export function useMidiEditorSelection(args: {
     readonly baseNotes: () => readonly MidiNote[];
     /** 请求一帧（框选矩形每帧都要动）。 */
     readonly requestFrame: () => void;
-    /** 框选矩形（画布通过 ref 读）。 */
-    readonly marqueeRef: React.RefObject<{
-        anchor: MidiContentPoint;
-        current: MidiContentPoint;
-    } | null>;
+    /** 框选（矩形 + 命中预览；画布通过 ref 读矩形，选区读命中）。 */
+    readonly marqueeRef: React.RefObject<MidiMarquee | null>;
 }): MidiEditorSelection {
     const { baseNotes, displayNotes, marqueeRef, notes, requestFrame } = args;
     const [selection, setSelection] = React.useState<ReadonlySet<MidiNoteHandle>>(() => new Set());
@@ -85,7 +80,6 @@ export function useMidiEditorSelection(args: {
     const selectionRef = React.useRef<ReadonlySet<MidiNoteHandle>>(new Set());
     const selectionIntentionalRef = React.useRef(false);
     const selectionAnchorRef = React.useRef<MidiSelectionAnchor | null>(null);
-    const previewSelectionRef = React.useRef<ReadonlySet<number> | null>(null);
 
     const applySelection = React.useCallback(
         (nextSelection: ReadonlySet<MidiNoteHandle>, intentional: boolean) => {
@@ -142,16 +136,17 @@ export function useMidiEditorSelection(args: {
     selectedIndexSetRef.current = selectedIndexSet;
     const readSelected = React.useCallback(() => selectedIndexSetRef.current, []);
 
+    /*
+     * 【预览从哪来】就是框选对象自己带的命中集合。
+     *
+     * 旧实现有第二个 ref（`previewSelectionRef`），松手时只清它 —— 于是"框消失了
+     * 但预览还在"与"预览没了但框还在"这两种分叉都能发生，而后者真的发生了：
+     * 选择框在松手后永久留在画布上（用户报障第 5 条）。
+     */
     const readSelectionPreview = React.useCallback(
-        (): ReadonlySet<number> | null => previewSelectionRef.current,
-        [],
+        (): ReadonlySet<number> | null => marqueeRef.current?.hits ?? null,
+        [marqueeRef],
     );
-
-    const clearMarqueePreview = React.useCallback(() => {
-        const preview = previewSelectionRef.current;
-        previewSelectionRef.current = null;
-        return preview;
-    }, []);
 
     /**
      * 框选**预览**：只写 ref + 请求一帧。
@@ -161,7 +156,6 @@ export function useMidiEditorSelection(args: {
      */
     const updateMarqueePreview = React.useCallback(
         (gesture: MidiGestureBase, current: MidiContentPoint) => {
-            marqueeRef.current = { anchor: gesture.anchorPoint, current };
             const rect = normalizeContentRect(gesture.anchorPoint, current);
             const hits = hitNotesInContentRect({
                 notes: gesture.base,
@@ -170,7 +164,8 @@ export function useMidiEditorSelection(args: {
                 lowPitch: rect.lowPitch,
                 highPitch: rect.highPitch,
             });
-            previewSelectionRef.current = new Set(hits);
+            // 矩形与命中写在**同一次**赋值里：画布与选区永远看到同一个框。
+            marqueeRef.current = { anchor: gesture.anchorPoint, current, hits: new Set(hits) };
             // 框本身每帧都要动，因此这里每帧请求一次（合并到 rAF）。
             requestFrame();
         },
@@ -218,6 +213,5 @@ export function useMidiEditorSelection(args: {
         readSelectionPreview,
         updateMarqueePreview,
         commitMarqueeSelection,
-        clearMarqueePreview,
     };
 }

@@ -37,7 +37,8 @@ import { startPointerGesture, type GestureEndReason } from "../pianoRoll/gesture
 import type { EdgeScrollDriver } from "../pianoRoll/kernel/edgeScrollDriver";
 import { createMidiEdgeScrollDriver } from "./midiGestureEdgeScroll";
 import type { MidiCursor } from "./midiCursor";
-import type { MidiGesture, MidiGestureBase, MidiGestureOf } from "./midiGestureState";
+import type { MidiInteractionScope } from "./midiInteractionScope";
+import type { MidiGesture, MidiGestureOf } from "./midiGestureState";
 import {
     MIDI_GESTURE_TABLE,
     type MidiGestureContext,
@@ -57,10 +58,15 @@ export interface MidiEditorGesturesApi {
 }
 
 /** 手势层入参 = 手势表的上下文 + 三个"只有状态机自己知道"的 ref。 */
-export interface MidiEditorGesturesArgs extends Omit<
-    MidiGestureContext,
-    "applyCursor" | "resetCursor"
-> {
+export interface MidiEditorGesturesArgs extends Omit<MidiGestureContext, "applyCursor"> {
+    /**
+     * 一次交互的瞬态收口（I13）。
+     *
+     * 【为什么由它持有光标】"光标复位"是七样瞬态之一，与草稿 / 框选 / 吸附线 /
+     * 读数 / 试听同一个生命周期。放在状态机里就意味着"两个手势机各要记得复位一次"，
+     * 而旧实现里只有平移那一支记得。
+     */
+    readonly interactionScope: MidiInteractionScope;
     /**
      * 同一时刻只允许一个手势。
      *
@@ -75,7 +81,7 @@ export interface MidiEditorGesturesArgs extends Omit<
 export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorGesturesApi {
     const {
         applySelection,
-        auditionDragNote,
+        interactionScope,
         canvasPoint,
         clearHover,
         draftRef,
@@ -90,22 +96,18 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
         selectionRef,
         showNoteHoverAt,
         showNotice,
-        stopAudition,
         t,
         viewportRef,
         ...context
     } = args;
 
-    // ── 光标 ────────────────────────────────────────────────────────
-    const cursorRef = React.useRef<MidiCursor | null>(null);
-    const applyCursor = React.useCallback((next: MidiCursor, canvas: HTMLCanvasElement | null) => {
-        if (!canvas) return;
-        if (cursorRef.current === next) return;
-        cursorRef.current = next;
-        canvas.style.cursor = next;
-    }, []);
-    /** 没有工具模式之后，默认光标只由"能否写入"决定。 */
-    const toolDefaultCursor: MidiCursor = args.canWrite ? "crosshair" : "default";
+    /*
+     * 光标住在收口里（它是七样瞬态之一）。
+     *
+     * 【为什么不再有一份自己的 ref】两份光标状态必然分叉：状态机记住"我把它设成了
+     * grabbing"，收口记住"我把它复位成 crosshair"，而 DOM 上只有一个值。
+     */
+    const { applyCursor, toolDefaultCursor } = interactionScope;
 
     // ── 边缘自动滚屏 ────────────────────────────────────────────────
     const edgeDriverRef = React.useRef<EdgeScrollDriver | null>(null);
@@ -121,7 +123,6 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
         ...context,
         applyCursor,
         applySelection,
-        auditionDragNote,
         canWrite: args.canWrite,
         canvasPoint,
         clearHover,
@@ -134,11 +135,8 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
         selectionRef,
         selectionIntentionalRef,
         showNotice,
-        stopAudition,
         t,
         viewportRef,
-        resetCursor: (gesture: MidiGestureBase) =>
-            applyCursor(toolDefaultCursor, gesture.captureTarget),
     };
     /*
      * 上下文进 ref：`finishGesture` / `handleGestureMove` 因此可以拥有**恒定身份**
@@ -149,6 +147,14 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
     contextRef.current = gestureContext;
 
     // ── 手势收尾 ────────────────────────────────────────────────────
+    /**
+     * 收尾：**先业务，后收口**。
+     *
+     * 【顺序是承重的】`commitDraft` 要读 `draftRef`，框选的 `onRelease` 要读命中
+     * 集合 —— 先清瞬态就等于先抹掉证据。而"清理"本身不能绑在"有没有提交"上：
+     * 拖动音符又拖回原位是零 op（没有提交、没有回读），旧实现里吸附提示线因此
+     * 永久留屏（F-03）。
+     */
     const finishGesture = React.useCallback(
         (gesture: MidiGesture, reason: GestureEndReason, event: globalThis.PointerEvent | null) => {
             if (longPressTimerRef.current != null) {
@@ -156,32 +162,18 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
                 longPressTimerRef.current = null;
             }
             // 收尾三条路径（pointerup / pointercancel / 失焦）共用这里：
-            // 边缘滚屏与试听都必须在这里停，否则"松手后视图还在滑、音符还在响"。
+            // 边缘滚屏必须在这里停，否则"松手后视图还在滑"。
             edgeDriverRef.current?.stop();
             edgeDriverRef.current = null;
-            stopAudition();
-            // 拖动试听的去重状态也要清：下一次拖动要从"还没发过音"开始。
-            auditionDragNote(null);
             consumeOnceModifiers();
-            /*
-             * 读数层的"手势中"标志必须收掉。
-             *
-             * 【为什么以前没出事】`beginGesture` 把它置为 true 之后没有任何地方置回
-             * false —— 于是**第一次**拖动结束后，悬停读数就再也不会出现（`showHover`
-             * 在 gestureActive 时直接返回）。它是"只在第二次交互才看得见"的缺陷，
-             * 因此截图与一次性手测都发现不了。
-             */
-            readout.setGestureActive(false);
 
-            if (reason === "cancel") {
-                draftRef.current = null;
-                repaint();
-                return;
-            }
+            // (1) 业务收尾：提交 / 回滚。取消不提交（用户看不到窗口时不该发生编辑）。
+            if (reason !== "cancel") releaseGesture(gesture, contextRef.current, event);
 
-            releaseGesture(gesture, contextRef.current, event);
+            // (2) 收口瞬态：七样一律清空，不看原因、不看有没有提交（I13）。
+            interactionScope.end(reason, gesture);
         },
-        [auditionDragNote, draftRef, longPressTimerRef, readout, repaint, stopAudition],
+        [interactionScope, longPressTimerRef],
     );
 
     /** 手势移动（window 级）。 */
@@ -240,9 +232,8 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
     const beginGesture = React.useCallback(
         (state: MidiGesture, captureTarget: Element | null) => {
             gestureRef.current = state;
-            readout.setGestureActive(true);
-            // 手势一开始就没有"悬停"：下标、读数、最后指针一起清。
-            clearHover();
+            // 手势一开始就没有"悬停"：置"手势中"、清下标与读数（收口负责）。
+            interactionScope.begin(state);
             let unregisterAbort: (() => void) | null = null;
             const handle = startPointerGesture({
                 pointerId: state.pointerId,
@@ -296,12 +287,11 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
             unregisterAbort = registerDragAbort(() => handle.end("cancel"));
         },
         [
-            clearHover,
             finishGesture,
             gestureEndRef,
             gestureRef,
             handleGestureMove,
-            readout,
+            interactionScope,
             showNoteHoverAt,
             viewportRef,
         ],

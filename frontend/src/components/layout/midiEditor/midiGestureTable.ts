@@ -50,6 +50,7 @@ import type {
     MidiGesture,
     MidiGestureBase,
     MidiGestureOf,
+    MidiMarquee,
 } from "./midiGestureState";
 import type { MidiViewport } from "./midiViewport";
 
@@ -61,10 +62,7 @@ import type { MidiViewport } from "./midiViewport";
  */
 export interface MidiGestureContext {
     readonly canWrite: boolean;
-    readonly marqueeRef: React.RefObject<{
-        anchor: MidiContentPoint;
-        current: MidiContentPoint;
-    } | null>;
+    readonly marqueeRef: React.RefObject<MidiMarquee | null>;
     readonly snapGuideRef: React.RefObject<MidiSnapGuide | null>;
     readonly draftRef: React.RefObject<readonly MidiNote[] | null>;
     readonly snapshotRef: React.RefObject<unknown>;
@@ -83,7 +81,8 @@ export interface MidiGestureContext {
     readonly tVars: (key: MessageKey, vars: Record<string, string | number>) => string;
     readonly clearHover: () => void;
     readonly showNoteHoverAt: (clientX: number, clientY: number) => void;
-    readonly clearMarqueePreview: () => ReadonlySet<number> | null;
+    /** 框选命中的下标（**只读**：矩形由收口清，见 midiInteractionScope）。 */
+    readonly readMarqueeHits: () => ReadonlySet<number> | null;
     readonly commitMarqueeSelection: (
         gesture: MidiGestureBase,
         indices: ReadonlySet<number>,
@@ -127,15 +126,15 @@ export interface MidiGestureContext {
     readonly minLengthSec: number;
     readonly midiSettings: MidiEditorSettings;
     readonly showNotice: (text: string) => void;
-    /** 拖拽开始时切换光标（右键拖动 = 框选，光标要变成十字）。 */
-    readonly applyCursor: (next: MidiCursor, canvas: HTMLCanvasElement | null) => void;
     /**
-     * 手势收尾时把光标复位。
+     * 拖拽开始时切换光标（右键拖动 = 框选，光标要变成十字）。
      *
-     * 【为什么带参数】复位要作用在**捕获指针的那块画布**上。旧实现传 null，
-     * 而 `applyCursor` 对 null 直接返回 —— 平移结束后光标停在 grabbing（D-03）。
+     * 【复位为什么不在这里】复位属于"一次交互结束"，与草稿 / 框选 / 吸附线 / 读数
+     * 一起由 `midiInteractionScope.end` 收口。表里再留一个 `resetCursor`，就等于
+     * 承认"收尾时可能有人忘了复位" —— 那正是旧实现里平移结束后光标停在 grabbing
+     * 的原因（D-03）。
      */
-    readonly resetCursor: (gesture: MidiGestureBase) => void;
+    readonly applyCursor: (next: MidiCursor, canvas: HTMLCanvasElement | null) => void;
 }
 
 /** 一条手势的三个入口。 */
@@ -576,14 +575,6 @@ export const MIDI_GESTURE_TABLE = {
             if (token) void ctx.flushCommit(token);
         },
     },
-    marquee: {
-        onMove: (gesture, ctx, point) => marqueeMove(gesture, ctx, point),
-        onRelease: (gesture, ctx) => {
-            const preview = ctx.clearMarqueePreview();
-            if (preview) ctx.commitMarqueeSelection(gesture, preview);
-            ctx.repaint();
-        },
-    },
     menu: {
         onDragStart: (gesture, ctx) => beginRightDrag(gesture, ctx),
         onMove: (gesture, ctx, point) => marqueeMove(gesture, ctx, point),
@@ -592,17 +583,16 @@ export const MIDI_GESTURE_TABLE = {
                 ctx.openMenuAt(event?.clientX ?? 0, event?.clientY ?? 0, gesture.lastPoint);
             } else {
                 // 右键**拖动** = 框选：松手才提交选区（手势期间只更新预览）。
-                const preview = ctx.clearMarqueePreview();
-                if (preview) ctx.commitMarqueeSelection(gesture, preview);
+                // 命中集合**只读**：矩形由收口清（见 midiInteractionScope）。
+                const hits = ctx.readMarqueeHits();
+                if (hits) ctx.commitMarqueeSelection(gesture, hits);
             }
             ctx.repaint();
         },
     },
     pan: {
         onMove: (gesture, ctx) => panMove(gesture, ctx),
-        onRelease: (gesture, ctx) => {
-            ctx.resetCursor(gesture);
-            ctx.repaint();
-        },
+        // 光标复位不在这里：收口统一做（否则平移结束后会停在 grabbing，D-03）。
+        onRelease: (_gesture, ctx) => ctx.repaint(),
     },
 } satisfies { readonly [K in MidiGesture["kind"]]: MidiGestureHandler<MidiGestureOf<K>> };

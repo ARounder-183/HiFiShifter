@@ -98,6 +98,7 @@ import { useMidiAudition } from "./useMidiAudition";
 import { useMidiEditorHover } from "./useMidiEditorHover";
 import { useMidiEditorMenu } from "./useMidiEditorMenu";
 import { useMidiEditorGestures } from "./useMidiEditorGestures";
+import { useMidiInteractionScope } from "./midiInteractionScope";
 import { useMidiEditorCanvasHandlers } from "./useMidiEditorCanvasHandlers";
 import { useMidiEditorLaneGestures } from "./useMidiEditorLaneGestures";
 import { useMidiEditorDerived } from "./useMidiEditorDerived";
@@ -326,7 +327,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         readSelectionPreview,
         updateMarqueePreview,
         commitMarqueeSelection,
-        clearMarqueePreview,
     } = editorSelection;
 
     /*
@@ -882,12 +882,33 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         [viewportApi.scrollerRef],
     );
 
+    // ── 瞬态收口 ────────────────────────────────────────────────────
+    /*
+     * 一次交互的**唯一**收口（I13）：草稿 / 框选 / 命中预览 / 吸附线 / 读数 /
+     * 光标 / 拖动试听，七样都由 `begin` / `end` 一对管理。
+     *
+     * 【为什么在 gestures 之前】两个手势机都只是它的调用方；它自己只依赖内容层
+     * 的 ref 与读数层，没有任何环。
+     */
+    const interactionScope = useMidiInteractionScope({
+        draftRef,
+        marqueeRef,
+        snapGuideRef,
+        canWrite,
+        readout,
+        clearHover,
+        stopAudition,
+        auditionDragNote,
+        repaint,
+    });
+
     // ── 手势状态机 ──────────────────────────────────────────────────
     /*
      * 一个 `gestureRef`、window 级的 move / up / cancel、边缘滚屏、光标
      * （见 `useMidiEditorGestures` 头注）。
      */
     const gestures = useMidiEditorGestures({
+        interactionScope,
         canWrite,
         marqueeRef,
         snapGuideRef,
@@ -907,7 +928,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         tVars,
         clearHover,
         showNoteHoverAt,
-        clearMarqueePreview,
+        // 命中集合就是框选对象自己带的预览（没有第二个 ref）。
+        readMarqueeHits: readSelectionPreview,
         commitMarqueeSelection,
         updateMarqueePreview,
         selectAgainst,
@@ -993,6 +1015,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * 手势"这条不变量，因此必须由同一份 `gestureRef` 把关。
      */
     const laneGestures = useMidiEditorLaneGestures({
+        interactionScope,
         snapshotRef,
         canWrite,
         gridSec,

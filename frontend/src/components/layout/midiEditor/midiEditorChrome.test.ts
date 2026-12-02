@@ -790,7 +790,6 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             "resize-right",
             "copy-move",
             "erase",
-            "marquee",
             "menu",
             "pan",
         ]) {
@@ -1199,5 +1198,89 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(PARAM_EDITOR_BOTTOM_BAR_PX).toBe(8);
         expect(AXIS_W).toBe(56);
         expect(toolbarHeight + rulerHeight + PARAM_EDITOR_BOTTOM_BAR_PX).toBe(88);
+    });
+
+    /*
+     * ★ 2026-12-07 的第一组：**瞬态只有一个收口**（I13）。
+     *
+     * 用户报障的九条里有三条落在同一件事上：松手之后屏幕上还剩东西（气泡 / 选择框 /
+     * 吸附线）。它们的共同根因不是"某处忘了清"，而是**清理散在六条代码路径里**：
+     * 草稿在每个 onRelease、框选预览在 clearMarqueePreview、框选矩形与吸附线只在
+     * 快照到达时、读数只有行栈、光标只有平移。于是"松手后还剩什么"取决于这一次
+     * 有没有产生宿主往返。
+     *
+     * 这条门禁钉的是**形状**：两个手势机与两张手势表里不许再出现任何"清瞬态"的
+     * 语句。想清瞬态，只能调 `midiInteractionScope`。
+     */
+    it("G-ONE-SCOPE：清瞬态的语句只出现在收口模块", () => {
+        /** 不许自己清瞬态的文件：两个手势机 + 两张手势表 + 选区 + 内容层。 */
+        const mustDelegate = [
+            "useMidiEditorGestures.ts",
+            "useMidiEditorLaneGestures.ts",
+            "midiGestureTable.ts",
+            "midiLaneGestureTable.ts",
+            "useMidiEditorSelection.ts",
+            "useMidiEditorContent.ts",
+        ];
+        const forbidden = [
+            "hidePointer",
+            "marqueeRef.current = null",
+            "snapGuideRef.current = null",
+        ];
+        for (const name of mustDelegate) {
+            const code = stripSourceComments(midiSource(name));
+            for (const marker of forbidden) {
+                expect(code, name + " 自己清了瞬态（" + marker + "）").not.toContain(marker);
+            }
+        }
+        // 收口模块必须真的持有这三样（否则上一条会因为"谁都没清"而通过）。
+        const scope = stripSourceComments(midiSource("midiInteractionScope.ts"));
+        expect(scope).toContain("hidePointer");
+        expect(scope).toContain("marqueeRef.current = null");
+        expect(scope).toContain("snapGuideRef.current = null");
+        // 两个手势机都只通过它收尾。
+        for (const name of ["useMidiEditorGestures.ts", "useMidiEditorLaneGestures.ts"]) {
+            expect(midiSource(name), name + " 没有走收口").toContain("interactionScope.end(");
+        }
+    });
+
+    /*
+     * ★ 手势表的键必须与联合**逐一相等**。
+     *
+     * 曾经有一个 `marquee` 种类：联合里有、表里有，判定函数从不返回它 —— 于是那
+     * 一条永远执行不到。死分支比缺分支更坏：它让人以为左键在空白处也能框选。
+     */
+    it("G-NO-DEAD-GESTURE：手势表的键与联合逐一相等", () => {
+        const state = midiSource("midiGestureState.ts");
+        const union = /export type MidiGestureKind =([\s\S]*?);/.exec(state)?.[1] ?? "";
+        const kinds = Array.from(union.matchAll(/"([a-z-]+)"/g)).map((match) => match[1]!);
+        expect(kinds.length).toBeGreaterThanOrEqual(8);
+        const table = midiSource("midiGestureTable.ts");
+        // 只有顶格（4 空格）的键是手势种类；更深的是每种手势自己的字段。
+        const tableKinds = Array.from(table.matchAll(/^ {4}"?([a-z][a-z-]*)"?: \{$/gm)).map(
+            (match) => match[1]!,
+        );
+        expect(tableKinds.sort()).toEqual([...kinds].sort());
+        // 左键在空白处只有"绘制"一种语义，框选只走右键。
+        expect(kinds).not.toContain("marquee");
+    });
+
+    /*
+     * ★ 读数优先级只有**一张表**。
+     *
+     * 旧实现把优先级写成三处隐式判据（`suppressed` 表达式、`lastShownKindRef`
+     * 守卫、`gestureActiveRef` 早退），合起来漏掉了"手势结束后只藏悬停"那一格 ——
+     * 气泡因此永久留在画布上。现在只有 `MIDI_READOUT_OWNER_TABLE`。
+     */
+    it("G-READOUT-OWNER：读数优先级只有一张表", () => {
+        const readout = stripSourceComments(midiSource("useMidiReadout.ts"));
+        expect(readout).not.toContain("lastShownKindRef");
+        expect(readout).not.toContain("gestureActiveRef");
+        expect(readout).toContain("decideMidiReadoutOwner");
+        const owner = midiSource("midiReadoutOwner.ts");
+        expect(owner).toContain("MIDI_READOUT_OWNER_TABLE");
+        expect(owner).toContain("readoutNodeHiddenBy");
+        // 24 格逐条断言在它自己的测试里（表少一格就是少一条契约）。
+        expect(midiSource("midiReadoutOwner.test.ts")).toContain("24 格");
     });
 });

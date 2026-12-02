@@ -160,6 +160,81 @@ describe("MIDI 读数层", () => {
         expect(midiTransform).toBe(readoutTransformForTest({ clientX: 41.5, clientY: 87.25 }));
     });
 
+    /*
+     * ★ 用户报障第 1 条：拖拽结束后气泡不消失。
+     *
+     * 旧实现里 `hideHover()` 有一道"只隐藏悬停读数"的守卫（`lastShownKindRef`）：
+     * 手势读数上屏之后它是 `"gesture"`，于是收尾后的 `hideHover()` 直接 return ——
+     * 气泡停在原地，直到下一次 `showPointer` 把它顶掉。
+     *
+     * 修法不是给守卫打补丁，而是把优先级收进一张表：`gesture` 行对 `hideHover`
+     * 是"忽略"（手势读数只能由 `hidePointer` 收），而 `hidePointer` 在任何持有者
+     * 下都被采纳。
+     */
+    it("手势读数在手势期间不被 hideHover 抹掉（守卫仍然有效）", async () => {
+        const readout = await mount(true);
+        await act(async () => {
+            readout.setGestureActive(true);
+            readout.showPointer({ clientX: 10, clientY: 10 }, ["gesture"]);
+        });
+        await flush();
+        await act(async () => {
+            readout.hideHover();
+        });
+        await flush();
+        expect(pointerNode()!.style.display).toBe("block");
+        expect(pointerNode()!.textContent).toBe("gesture");
+    });
+
+    it("手势结束 + hidePointer 之后气泡一定消失（F-01 回归）", async () => {
+        const readout = await mount(true);
+        await act(async () => {
+            readout.setGestureActive(true);
+            readout.showPointer({ clientX: 10, clientY: 10 }, ["gesture"]);
+        });
+        await flush();
+        expect(pointerNode()!.style.display).toBe("block");
+        await act(async () => {
+            // 收口的顺序：先交还持有者，再藏节点（见 midiInteractionScope）。
+            readout.setGestureActive(false);
+            readout.hidePointer();
+        });
+        expect(pointerNode()!.style.display).toBe("none");
+        // 之后的悬停必须能重新点亮（持有者已经回到 none）。
+        await act(async () => {
+            readout.showHover({ clientX: 20, clientY: 20 }, ["hover"]);
+        });
+        await flush();
+        expect(pointerNode()!.style.display).toBe("block");
+        expect(pointerNode()!.textContent).toBe("hover");
+    });
+
+    it("hideHover 在悬停读数上生效，在轴列持有者下也生效", async () => {
+        const readout = await mount(true);
+        await act(async () => {
+            readout.showHover({ clientX: 20, clientY: 20 }, ["hover"]);
+        });
+        await flush();
+        expect(pointerNode()!.style.display).toBe("block");
+        await act(async () => {
+            readout.hideHover();
+        });
+        expect(pointerNode()!.style.display).toBe("none");
+
+        // 轴列持有者：hideHover 仍然采纳（指针气泡与轴列气泡互不压制）。
+        await act(async () => {
+            readout.showAxis({ clientX: 30, clientY: 120 }, "E4");
+            readout.showHover({ clientX: 20, clientY: 20 }, ["hover"]);
+        });
+        await flush();
+        expect(pointerNode()!.style.display).toBe("block");
+        await act(async () => {
+            readout.hideHover();
+        });
+        expect(pointerNode()!.style.display).toBe("none");
+        expect(axisNode()!.style.display).toBe("block");
+    });
+
     it("开关从开变关时，正在显示的两类读数都立刻消失", async () => {
         const readout = await mount(true);
         await act(async () => {
