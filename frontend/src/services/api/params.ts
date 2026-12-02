@@ -585,6 +585,21 @@ export const paramsApi = {
             payload.multiTrackMerge,
         ),
 
+    /**
+     * 把一条 MIDI 片段按**原始文件里的轨道**拆成多条。
+     *
+     * 「按轨道」的权威是源文件，而不是片段里合并后的音符：一次多轨合并导入之后，
+     * 音符已经没有"来自第几条轨道"的标记。片段保留了 `midiSourcePath`（见
+     * `MidiTakeData::source_path`），后端据此重读文件 —— 与导入时同一份解析器，
+     * 因此拆分结果与"当初不合并、直接导入"逐字相同。
+     */
+    splitMidiClipTracks: (clipId: string, trackIndices: number[]) =>
+        invoke<TimelineResult & { ok: boolean; error?: string }>(
+            "split_midi_clip_tracks",
+            clipId,
+            trackIndices,
+        ),
+
     exportPitchToMidi: (request: {
         outputPath: string;
         tracks: Array<{

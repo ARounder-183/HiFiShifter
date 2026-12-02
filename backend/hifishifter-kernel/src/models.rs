@@ -299,6 +299,12 @@ pub struct TimelineClip {
     /// 完整内容仍走 `get_midi_take` 按需读取，不进入常规载荷。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub midi_take_content_hash: Option<String>,
+    /// MIDI 内容的源文件路径（仅文件导入的 Take 有值）。
+    ///
+    /// 供「按轨道拆分」重读原始文件；剪贴板来源与旧工程没有这个字段，前端据此
+    /// 隐藏拆分入口（而不是让命令在点击后报错）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi_source_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

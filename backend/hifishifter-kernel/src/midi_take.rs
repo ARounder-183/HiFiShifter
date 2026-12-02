@@ -251,6 +251,14 @@ pub struct MidiTakeData {
     pub key_signatures: Vec<MidiKeySignatureEvent>,
     #[serde(default)]
     pub name: String,
+    /// 产生这份内容的 MIDI 源文件路径（仅当内容来自一次文件导入）。
+    ///
+    /// 【为什么它属于内容而不是片段】"按轨道拆分"必须重读**原始文件**：多轨合并
+    /// 之后，音符已经没有"来自第几条轨道"的标记，而角色 / BPM 这些重建片段的
+    /// 参数也属于同一份内容。放在 Take 上让复制 / 换 take 都能带着来源走。
+    /// 剪贴板来源没有文件路径，保持空串（拆分入口据此不出现）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source_path: String,
     #[serde(default)]
     pub pitch_reference: PitchReferenceOptions,
     /// 运行时缓存键；不落盘。加载后由 [`Self::refresh_hash`] 重算。
@@ -298,6 +306,7 @@ impl MidiTakeData {
             time_signatures: Vec::new(),
             key_signatures: Vec::new(),
             name,
+            source_path: String::new(),
             pitch_reference: PitchReferenceOptions {
                 fill_gaps,
                 flatten: MidiFlattenMode::Highest,
@@ -679,6 +688,7 @@ impl Default for MidiTakeData {
             time_signatures: Vec::new(),
             key_signatures: Vec::new(),
             name: "MIDI".to_string(),
+            source_path: String::new(),
             pitch_reference: PitchReferenceOptions::default(),
             content_hash: String::new(),
             preview: MidiPreviewSettings::default(),

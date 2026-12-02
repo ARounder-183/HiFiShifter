@@ -127,43 +127,8 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     midiClipPath,
     midiClipStartSec,
     midiClipTrackId,
-    fillGaps,
-    multiTrackMerge,
-    importBpmAsProject,
-    noteBpmMode,
-    specifiedBpm,
     onMidiClipDialogOpenChange,
-    onMidiClipPathChange,
-    onMidiClipStartSecChange,
-    onMidiClipTrackIdChange,
-    onFillGapsChange,
-    onMultiTrackMergeChange,
-    onImportBpmAsProjectChange,
-    onNoteBpmModeChange,
-    onSpecifiedBpmChange,
-    midiClipClipboardGuid,
-    importPosition,
-    onImportPositionChange,
-    closeLeadingGap,
-    onCloseLeadingGapChange,
-    midiDialogSource,
-    onMidiDialogSourceChange,
-    importTargetMenu,
-    onImportTargetMenuChange,
-    importTargetDragDrop,
-    onImportTargetDragDropChange,
-    importTempoMapEnabled,
-    onImportTempoMapEnabledChange,
-    importTempoMapTempo,
-    onImportTempoMapTempoChange,
-    importTempoMapTimeSignature,
-    onImportTempoMapTimeSignatureChange,
-    importTempoMapKeySignature,
-    onImportTempoMapKeySignatureChange,
 }) => {
-    const importTarget = midiDialogSource === "dragDrop" ? importTargetDragDrop : importTargetMenu;
-    const onImportTargetChange =
-        midiDialogSource === "dragDrop" ? onImportTargetDragDropChange : onImportTargetMenuChange;
     const { t, tf, tVars } = useI18n();
     // 轨道头宽度是**布局状态**的一部分（用户调过的尺寸必须随布局持久化），
     // 取代了原先写死的 `w-64`。
@@ -201,6 +166,11 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
         return () => window.removeEventListener("hifi:newMidiClip", handler);
     }, []);
     const [replaceMidiDialog, setReplaceMidiDialog] = React.useState<{
+        open: boolean;
+        clipId: string | null;
+        midiPath: string | null;
+    }>({ open: false, clipId: null, midiPath: null });
+    const [splitMidiDialog, setSplitMidiDialog] = React.useState<{
         open: boolean;
         clipId: string | null;
         midiPath: string | null;
@@ -621,18 +591,20 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
         handleMidiClipImport,
         handleDirectMidiImport,
         handleReplaceMidiImport,
+        handleSplitMidiTracks,
         openReplaceMidiForClip,
-        midiClipRootTrackComposeEnabled,
-        handleRequestEnableCompose,
+        openSplitMidiForClip,
         handleExportMidi,
     } = useTimelineMidiActions({
         dispatch,
+        getState: store.getState,
         s,
         sessionRef,
         midiClipTrackId,
-        midiClipStartSec,
         replaceMidiDialog,
         setReplaceMidiDialog,
+        splitMidiDialog,
+        setSplitMidiDialog,
     });
     const { tauriDraggedPathRef, tauriLastDropPathRef, tauriDropHandledAtRef } =
         useTimelineDragDrop({
@@ -658,11 +630,9 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
             pxPerSec,
             rowHeight,
             onMidiDrop: (payload) => {
-                onMidiDialogSourceChange("dragDrop");
-                onMidiClipPathChange(payload.midiPath);
-                onMidiClipStartSecChange(payload.startSec);
-                onMidiClipTrackIdChange(payload.trackId);
-                onMidiClipDialogOpenChange(true);
+                // 拖入 .mid 的**默认**行为：立即导入。想挑轨道走文件菜单的
+                // 「导入 MIDI（选择轨道）…」，那条路径会显式打开选择器。
+                void handleDirectMidiImport(payload.midiPath, payload.trackId, payload.startSec);
             },
         });
 
@@ -1649,6 +1619,10 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                                               void openReplaceMidiForClip(ids[0]);
                                           }
                                       }}
+                                      onSplitMidiTracks={(clipId) => {
+                                          setContextMenu(null);
+                                          openSplitMidiForClip(clipId);
+                                      }}
                                       onEditMidi={(clipId, takeId) => {
                                           setContextMenu(null);
                                           openMidiEditor(dispatch, store.getState, clipId, takeId);
@@ -1948,36 +1922,10 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                     <MidiTrackSelectDialog
                         open={midiClipDialogOpen}
                         onOpenChange={onMidiClipDialogOpenChange}
+                        mode="import"
                         midiPath={midiClipPath}
-                        importTarget={importTarget}
-                        onImportTargetChange={onImportTargetChange}
-                        clipboardGuid={midiClipClipboardGuid ?? null}
-                        rootTrackComposeEnabled={midiClipRootTrackComposeEnabled}
-                        onRequestEnableCompose={handleRequestEnableCompose}
-                        onImportAsClip={handleMidiClipImport}
-                        importPosition={importPosition}
-                        onImportPositionChange={onImportPositionChange}
-                        fillGaps={fillGaps}
-                        onFillGapsChange={onFillGapsChange}
-                        multiTrackMerge={multiTrackMerge}
-                        onMultiTrackMergeChange={onMultiTrackMergeChange}
-                        projectBpm={s.bpm}
-                        importBpmAsProject={importBpmAsProject}
-                        onImportBpmAsProjectChange={onImportBpmAsProjectChange}
-                        noteBpmMode={noteBpmMode}
-                        onNoteBpmModeChange={onNoteBpmModeChange}
-                        specifiedBpm={specifiedBpm}
-                        onSpecifiedBpmChange={onSpecifiedBpmChange}
-                        closeLeadingGap={closeLeadingGap}
-                        onCloseLeadingGapChange={onCloseLeadingGapChange}
-                        importTempoMapEnabled={importTempoMapEnabled}
-                        onImportTempoMapEnabledChange={onImportTempoMapEnabledChange}
-                        importTempoMapTempo={importTempoMapTempo}
-                        onImportTempoMapTempoChange={onImportTempoMapTempoChange}
-                        importTempoMapTimeSignature={importTempoMapTimeSignature}
-                        onImportTempoMapTimeSignatureChange={onImportTempoMapTimeSignatureChange}
-                        importTempoMapKeySignature={importTempoMapKeySignature}
-                        onImportTempoMapKeySignatureChange={onImportTempoMapKeySignatureChange}
+                        dropTarget={{ trackId: midiClipTrackId, startSec: midiClipStartSec }}
+                        onConfirm={handleMidiClipImport}
                     />
 
                     <NewMidiClipDialog
@@ -1999,20 +1947,25 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                                     midiPath: null,
                                 });
                         }}
+                        mode="replace"
                         midiPath={replaceMidiDialog.midiPath}
-                        mode="replaceMidi"
-                        onImportAsClip={handleReplaceMidiImport}
-                        fillGaps={fillGaps}
-                        onFillGapsChange={onFillGapsChange}
-                        projectBpm={s.bpm}
-                        importBpmAsProject={importBpmAsProject}
-                        onImportBpmAsProjectChange={onImportBpmAsProjectChange}
-                        noteBpmMode={noteBpmMode}
-                        onNoteBpmModeChange={onNoteBpmModeChange}
-                        specifiedBpm={specifiedBpm}
-                        onSpecifiedBpmChange={onSpecifiedBpmChange}
-                        closeLeadingGap={closeLeadingGap}
-                        onCloseLeadingGapChange={onCloseLeadingGapChange}
+                        sourceClipId={replaceMidiDialog.clipId}
+                        onConfirm={handleReplaceMidiImport}
+                    />
+                    <MidiTrackSelectDialog
+                        open={splitMidiDialog.open}
+                        onOpenChange={(open) => {
+                            if (!open)
+                                setSplitMidiDialog({
+                                    open: false,
+                                    clipId: null,
+                                    midiPath: null,
+                                });
+                        }}
+                        mode="split"
+                        midiPath={splitMidiDialog.midiPath}
+                        sourceClipId={splitMidiDialog.clipId}
+                        onConfirm={handleSplitMidiTracks}
                     />
 
                     <AppDialog

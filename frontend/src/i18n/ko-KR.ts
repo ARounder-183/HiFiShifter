@@ -136,6 +136,7 @@ export const koKR = {
         "현재 프로젝트에 이미 템포 맵이 있어 가져온 템포 맵은 건너뜁니다.",
     import_project_import: "가져오기",
     menu_import_midi: "MIDI 가져오기...",
+    menu_import_midi_tracks: "MIDI 가져오기(트랙 선택)...",
     menu_import_midi_tempo_map: "MIDI에서 템포 맵 가져오기...",
     menu_import_external_project: "외부 프로젝트 가져오기",
     menu_clone_selected_track: "선택 트랙 복제",
@@ -941,6 +942,7 @@ export const koKR = {
     ctx_cut: "잘라내기",
     ctx_replace: "교체",
     ctx_replace_midi: "MIDI 교체",
+    ctx_split_midi_tracks: "MIDI 트랙별로 분할...",
     ctx_replace_midi_all: "모든 MIDI 교체",
     ctx_split_at_playhead: "재생 위치에서 분할",
     ctx_split_here: "여기서 분할",
@@ -1284,6 +1286,14 @@ export const koKR = {
     // MIDI 가져오기
     midi_import: "MIDI 가져오기",
     midi_import_title: "MIDI 트랙 가져오기",
+    midi_import_done: "MIDI 가져옴: 트랙 {tracks}개 / 노트 {notes}개",
+    midi_import_advanced: "고급",
+    midi_pitch_import_title: "MIDI를 피치 커브로 가져오기",
+    midi_pitch_import_desc: "선택한 MIDI 노트를 현재 피치 커브에 기록합니다",
+    midi_split_tracks_title: "MIDI 아이템을 트랙별로 분할",
+    midi_split_tracks_desc: "개별 MIDI 아이템으로 분할할 트랙을 선택하세요",
+    midi_split_tracks: "분할",
+    midi_split_done: "MIDI 아이템을 {count}개로 분할했습니다",
     midi_import_desc: "가져올 MIDI 트랙을 선택하세요",
     midi_fill_gaps: "음표 사이 간격 채우기",
     midi_import_position: "가져오기 위치",
@@ -1343,10 +1353,6 @@ export const koKR = {
     ctx_midi_preview_off: "MIDI 미리 듣기 끄기",
     ctx_midi_as_pitch_ref: "음높이 참조로 사용",
     ctx_midi_clear_pitch_ref: "음높이 참조 해제",
-    midi_import_target_midi_take: "MIDI 테이크",
-    midi_import_target: "가져오기 대상",
-    midi_import_target_pitch_block: "음높이 참조 블록",
-    midi_import_target_pitch_param: "음높이 파라미터",
     param_editor_drop_midi_hint: "드롭하여 MIDI를 음높이 파라미터로 가져오기",
     midi_clipboard_midi_file: "클립보드 MIDI: {file}",
 
@@ -1553,14 +1559,6 @@ export const koKR = {
     scale_custom_group: "사용자 정의 스케일",
 
     // MIDI를 템포 맵으로 가져오기
-    midi_import_as_tempo_map: "템포 맵으로 가져오기",
-    midi_import_tempo_map_tempo: "템포 가져오기",
-    midi_import_tempo_map_time_signature: "박자표 가져오기",
-    midi_import_tempo_map_key_signature: "스케일 가져오기",
-    midi_import_as_tempo_map_hint:
-        "활성화하면 MIDI의 템포/박자표/스케일 변경이 프로젝트 템포 맵을 대체합니다. 음표 시간은 MIDI 자체 템포를 사용합니다.",
-
-    // Scale highlight setting
     scale_highlight: "스케일 하이라이트",
 
     // 수정 키 리네임
@@ -1765,8 +1763,6 @@ export const koKR = {
     import_dialog_title: "파일 가져오기",
     import_across_tracks: "트랙 간 추가",
     import_as_takes: "테이크로 추가",
-    midi_import_clip_plugin_unavailable:
-        "이 호스트는 MIDI 아이템을 만들 수 없습니다. MIDI Take에는 호스트 아이템이 필요합니다. 피치 커브로 가져오기를 사용하세요.",
     folder_import_title: "폴더 가져오기",
     folder_import_import: "가져오기",
     folder_import_mode: "배치 방식",
@@ -2603,7 +2599,6 @@ export const koKR = {
     midi_inspector_muted: "음소거",
     midi_inspector_selected: "{n}개 선택됨",
     midi_context_edit: "MIDI 편집...",
-    midi_reaper_import_role: "REAPER MIDI 가져오기 대상",
     ctx_copy_midi: "MIDI 복사",
     ctx_open_host_midi_editor: "호스트 MIDI 에디터에서 열기",
     midi_copied: "MIDI를 복사했습니다",

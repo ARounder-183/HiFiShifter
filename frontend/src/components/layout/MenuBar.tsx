@@ -151,6 +151,8 @@ interface MenuBarProps {
     onRecaptureMissingMedia: () => void;
     onExit: () => void;
     onImportMidiFromMenu: () => void;
+    /** 打开"导入 MIDI（选择轨道）…"轨道选择器。 */
+    onImportMidiTracksFromMenu: () => void;
     /** 从 MIDI 导入**速度映射**（工程级，不建片段）。 */
     onImportMidiTempoMapFromMenu: () => void;
     onImportProject: () => void;
@@ -221,6 +223,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
     onRecaptureMissingMedia,
     onExit,
     onImportMidiFromMenu,
+    onImportMidiTracksFromMenu,
     onImportMidiTempoMapFromMenu,
     onImportProject,
     autoBackupSettings,
@@ -689,6 +692,16 @@ export const MenuBar: React.FC<MenuBarProps> = ({
                   label: t("menu_import_midi"),
                   shortcut: shortcutLabel("project.importMidi"),
                   onSelect: () => void handleImportMidiFromMenu(),
+              },
+              /*
+               * 【为什么还留一个"选择轨道"入口】默认路径（拖放 / 导入 MIDI…）
+               * 不等用户回答任何问题；但"这个文件里我只想要第 3 条轨道"是真实
+               * 需求。轨道选择器只做这一件事 —— 不再问导入目标 / 角色 / tempo map。
+               */
+              {
+                  key: "import-midi-tracks",
+                  label: t("menu_import_midi_tracks"),
+                  onSelect: () => void onImportMidiTracksFromMenu(),
               },
               /*
                * 速度映射是**工程级**数据，不是片段属性：它属于文件菜单，与"导入

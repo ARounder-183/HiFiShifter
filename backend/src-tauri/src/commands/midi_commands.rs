@@ -286,6 +286,19 @@ pub fn replace_midi_take(
 }
 
 #[tauri::command(rename_all = "camelCase")]
+pub fn split_midi_clip_tracks(
+    state: State<'_, AppState>,
+    clip_id: String,
+    track_indices: Vec<usize>,
+) -> crate::models::TimelineStatePayload {
+    common::guard_command(
+        "split_midi_clip_tracks",
+        common::timeline_error_payload("panic in command: split_midi_clip_tracks"),
+        || midi::split_midi_clip_tracks(state.inner(), clip_id, track_indices),
+    )
+}
+
+#[tauri::command(rename_all = "camelCase")]
 pub fn export_midi_take(
     state: State<'_, AppState>,
     clip_id: String,

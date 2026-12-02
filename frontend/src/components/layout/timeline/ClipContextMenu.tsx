@@ -254,6 +254,8 @@ export const ClipContextMenu: React.FC<{
     onCut: (ids: string[]) => void;
     onReplace: (ids: string[]) => void;
     onReplaceMidi?: (ids: string[]) => void;
+    /** 把一条 MIDI 片段按轨道拆成多条（独立 App）。 */
+    onSplitMidiTracks?: (clipId: string) => void;
     /** 打开 MIDI 音符编辑器（以当前 Clip/Take 为上下文）。 */
     onEditMidi?: (clipId: string, takeId: string | null) => void;
     /** 把该 Clip/Take 的 MIDI 内容以 SMF 写进系统剪贴板。 */
@@ -311,6 +313,7 @@ export const ClipContextMenu: React.FC<{
     onCut,
     onReplace,
     onReplaceMidi,
+    onSplitMidiTracks,
     onEditMidi,
     onCopyMidi,
     onOpenHostMidiEditor,
@@ -435,6 +438,7 @@ export const ClipContextMenu: React.FC<{
         },
         available: {
             replaceMidi: onReplaceMidi != null,
+            splitMidi: onSplitMidiTracks != null,
             group: onGroup != null,
             ungroup: onUngroup != null,
             convertToPitchRef: onConvertToPitchRef != null,
@@ -517,6 +521,7 @@ export const ClipContextMenu: React.FC<{
         "replace-all": () => onReplace(anyPitch ? audioOnlyIds : ids),
         "replace-midi": () => onReplaceMidi?.(midiContentIds),
         "replace-midi-all": () => onReplaceMidi?.(midiContentIds),
+        "split-midi-tracks": () => onSplitMidiTracks?.(clip.id),
         "edit-midi": () => {
             const active =
                 clip.takes?.find((take) => take.id === clip.activeTakeId) ?? clip.takes?.[0];

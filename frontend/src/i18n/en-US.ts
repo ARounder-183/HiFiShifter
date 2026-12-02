@@ -281,6 +281,7 @@ export const enUS = {
         "The current project already has a tempo map, so the imported tempo map will be skipped.",
     import_project_import: "Import",
     menu_import_midi: "Import MIDI...",
+    menu_import_midi_tracks: "Import MIDI (Choose Tracks)...",
     menu_import_midi_tempo_map: "Import Tempo Map from MIDI...",
     menu_import_external_project: "Import External Projects",
     menu_clone_selected_track: "Clone Selected Track",
@@ -1013,6 +1014,7 @@ export const enUS = {
     ctx_cut: "Cut",
     ctx_replace: "Replace",
     ctx_replace_midi: "Replace MIDI",
+    ctx_split_midi_tracks: "Split MIDI Tracks...",
     ctx_replace_midi_all: "Replace MIDI All",
     ctx_split_at_playhead: "Split at Playhead",
     ctx_split_here: "Split Here",
@@ -1355,6 +1357,14 @@ export const enUS = {
     // MIDI 导入
     midi_import: "Import MIDI",
     midi_import_title: "Import MIDI Tracks",
+    midi_import_done: "Imported MIDI: {tracks} tracks / {notes} notes",
+    midi_import_advanced: "Advanced",
+    midi_pitch_import_title: "Import MIDI to Pitch",
+    midi_pitch_import_desc: "Write the selected MIDI notes into the current pitch curve",
+    midi_split_tracks_title: "Split MIDI Item by Tracks",
+    midi_split_tracks_desc: "Choose the tracks to split into separate MIDI items",
+    midi_split_tracks: "Split",
+    midi_split_done: "Split MIDI item into {count} items",
     midi_import_desc: "Select the MIDI tracks to import",
     midi_fill_gaps: "Fill gaps between notes",
     midi_import_position: "Import Position",
@@ -1414,10 +1424,6 @@ export const enUS = {
     ctx_midi_preview_off: "Mute MIDI preview",
     ctx_midi_as_pitch_ref: "Use as pitch reference",
     ctx_midi_clear_pitch_ref: "Stop using as pitch reference",
-    midi_import_target_midi_take: "MIDI Take",
-    midi_import_target: "Import Target",
-    midi_import_target_pitch_block: "Pitch Reference Block",
-    midi_import_target_pitch_param: "Pitch Parameter",
     param_editor_drop_midi_hint: "Drop to import MIDI into the pitch parameter",
     midi_clipboard_midi_file: "Clipboard MIDI: {file}",
 
@@ -1624,14 +1630,6 @@ export const enUS = {
     scale_custom_group: "Custom Scales",
 
     // MIDI import as Tempo Map
-    midi_import_as_tempo_map: "Import as Tempo Map",
-    midi_import_tempo_map_tempo: "Import Tempo",
-    midi_import_tempo_map_time_signature: "Import Time Signature",
-    midi_import_tempo_map_key_signature: "Import Key Signature",
-    midi_import_as_tempo_map_hint:
-        "When enabled, tempo/time-signature/key changes from the MIDI replace the project Tempo Map; note times keep the MIDI's own tempo.",
-
-    // Scale highlight setting
     scale_highlight: "Scale Highlight",
 
     // Modifier key rename
@@ -1836,8 +1834,6 @@ export const enUS = {
     import_dialog_title: "Import files",
     import_across_tracks: "Add Across Tracks",
     import_as_takes: "Add as Takes",
-    midi_import_clip_plugin_unavailable:
-        "This host cannot create MIDI items: a MIDI take lives on a host item. Import into the pitch curve instead.",
     folder_import_title: "Import Folder",
     folder_import_import: "Import",
     folder_import_mode: "Arrangement",
@@ -2631,7 +2627,6 @@ export const enUS = {
     midi_inspector_muted: "Muted",
     midi_inspector_selected: "{n} selected",
     midi_context_edit: "Edit MIDI...",
-    midi_reaper_import_role: "REAPER MIDI import as",
     ctx_copy_midi: "Copy MIDI",
     ctx_open_host_midi_editor: "Open in Host MIDI Editor",
     midi_copied: "MIDI copied",

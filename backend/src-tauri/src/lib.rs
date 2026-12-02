@@ -990,6 +990,7 @@ pub fn run() {
             commands::midi_commands::edit_midi_take,
             commands::midi_commands::create_midi_clip,
             commands::midi_commands::replace_midi_take,
+            commands::midi_commands::split_midi_clip_tracks,
             commands::midi_commands::export_midi_take,
         commands::midi_commands::copy_midi_take,
         commands::midi_commands::copy_midi_notes,

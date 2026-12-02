@@ -985,6 +985,9 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
                 ...(args[8] !== undefined ? { multiTrackMerge: args[8] } : {}),
             };
 
+        case "split_midi_clip_tracks":
+            return { clipId: args[0], trackIndices: args[1] ?? [] };
+
         case "export_midi_take":
             return { clipId: args[0], outputPath: args[1] };
 

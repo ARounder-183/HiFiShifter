@@ -201,8 +201,6 @@ export interface TimelineSnapSettings {
     showMidiNotesInParamEditor: boolean;
     /** MIDI 音高吸附范围。 */
     midiPitchSnapScope: "clip" | "root" | "reference";
-    /** REAPER 工程 / 剪贴板导入的 MIDI item 落到哪种角色。 */
-    reaperMidiImportRole: "midi_take" | "pitch_reference";
 }
 
 export interface TrackInfo {
@@ -283,6 +281,8 @@ export interface ClipTakeInfo {
     midiPreviewGainDb?: number;
     /** MIDI 内容哈希（lite 载荷也携带；编辑器判断缓存是否失效用）。 */
     midiTakeContentHash?: string;
+    /** MIDI 内容的源文件路径（仅文件导入的片段有值；供「按轨道拆分」重读）。 */
+    midiSourcePath?: string;
     /** 源域音节区间；显示时再按裁切 / 速率 / 倒放 / Loop 投影。 */
     syllableSpansSec?: Array<{
         startSec: number;
@@ -408,6 +408,8 @@ export interface ClipInfo {
     midiPreviewGainDb?: number;
     /** MIDI 内容哈希（lite 载荷也携带；编辑器判断缓存是否失效用）。 */
     midiTakeContentHash?: string;
+    /** MIDI 内容的源文件路径（仅文件导入的片段有值；供「按轨道拆分」重读）。 */
+    midiSourcePath?: string;
     /** 当前 Take 的源域音节区间（主投影字段的镜像）。 */
     syllableSpansSec?: Array<{
         startSec: number;

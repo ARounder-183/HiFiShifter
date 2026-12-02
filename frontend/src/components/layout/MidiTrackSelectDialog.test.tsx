@@ -1,14 +1,13 @@
 /**
- * MIDI 导入对话框在插件模式下的**导入目标**。
+ * MIDI **轨道选择器**的三个 mode。
  *
- * 【要钉死什么】插件的时间线是宿主清单的投影（`workspace_timeline_locked` 只保留
- * 已分配 region 的 clip），因此"建成片段"（`import_midi_as_clip` /
- * `replace_midi_clip_data`）在插件里做不到 —— 造出来的片段会在下一次宿主同步时
- * 消失。而"导入到音高曲线"写的是插件自己的权威，完全可用。
+ * 【要钉死什么】标题 / 描述 / 主按钮必须由 `mode` 决定，而不是由"当前导入目标"
+ * 之类的第二个状态决定。旧实现在 MIDI 片段目标下仍然显示"导入为音高参考块"的
+ * 标题与按钮 —— 用户选着 MIDI 片段，文案却在说另一种东西。这里逐 mode 对照
+ * i18n 表，任何"文案读另一格"的回归都会当场失败。
  *
- * 于是对话框必须做两件事：把目标**锁**到音高曲线（不沿用独立 App 里持久化的
- * `pitchRef`），并把那个不可用的选项**禁用并说明**。此前整条链路在开启点就被挡掉，
- * 用户在一个本来能用的功能上什么也得不到。
+ * 另外钉死两件事：选择器里**没有**角色 / 导入目标控件；`split` 模式不显示
+ * "多轨合并"（拆分本身就是逐轨）。
  */
 // @vitest-environment jsdom
 import { act } from "react";
@@ -18,12 +17,18 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { enUS } from "../../i18n/en-US";
 import { AppThemeProvider } from "../../theme/AppThemeProvider";
-import { MidiTrackSelectDialog } from "./MidiTrackSelectDialog";
+import { MidiTrackSelectDialog, type MidiTrackPickMode } from "./MidiTrackSelectDialog";
 
-// `vi.mock` 会被提升到文件顶部，所以这个 spy 必须用 `vi.hoisted` 一起提升 ——
-// 否则工厂函数在初始化前就引用了它。
-const { importMidiToPitch } = vi.hoisted(() => ({
-    importMidiToPitch: vi.fn(async () => ({ ok: true, notes_imported: 4, frames_touched: 40 })),
+const { getMidiTracks } = vi.hoisted(() => ({
+    getMidiTracks: vi.fn(async () => ({
+        ok: true,
+        tracks: [
+            { index: 0, name: "Piano", note_count: 4, min_note: 60, max_note: 64 },
+            { index: 1, name: "Bass", note_count: 3, min_note: 36, max_note: 40 },
+        ],
+        initial_bpm: 120,
+        has_bpm: true,
+    })),
 }));
 
 vi.mock("../../services/api/params", async () => {
@@ -32,23 +37,26 @@ vi.mock("../../services/api/params", async () => {
     );
     return {
         ...actual,
-        paramsApi: {
-            ...actual.paramsApi,
-            getMidiTracks: vi.fn(async () => ({
-                ok: true,
-                tracks: [{ index: 0, name: "Piano", note_count: 4, min_note: 60, max_note: 64 }],
-                initial_bpm: 120,
-                has_bpm: true,
-            })),
-            readMidiClipboardToMemory: vi.fn(async () => ({ ok: false })),
-            importMidiToPitch,
+        paramsApi: { ...actual.paramsApi, getMidiTracks },
+    };
+});
+
+vi.mock("../../services/api/settings", async () => {
+    const actual = await vi.importActual<typeof import("../../services/api/settings")>(
+        "../../services/api/settings",
+    );
+    return {
+        ...actual,
+        settingsApi: {
+            ...actual.settingsApi,
+            getUiSettings: vi.fn(async () => ({})),
+            saveUiSettings: vi.fn(async () => ({ ok: true })),
         },
     };
 });
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-// Radix 的 RadioGroup 量尺寸；jsdom 没有 ResizeObserver。
 class ResizeObserverStub {
     observe() {}
     unobserve() {}
@@ -62,7 +70,7 @@ let root: Root;
 beforeEach(() => {
     localStorage.setItem("hifishifter.locale", "en-US");
     vi.spyOn(console, "error").mockImplementation(() => undefined);
-    importMidiToPitch.mockClear();
+    getMidiTracks.mockClear();
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -73,12 +81,10 @@ afterEach(() => {
     container.remove();
     document.body.innerHTML = "";
     localStorage.removeItem("hifishifter.locale");
-    delete window.__HFS_PLUGIN_BOOTSTRAP__;
     vi.restoreAllMocks();
 });
 
-/** 挂载对话框；`onImportAsClip` 用 spy 以便区分两条导入路径。 */
-async function render(onImportAsClip = vi.fn()) {
+async function render(mode: MidiTrackPickMode, onConfirm = vi.fn()) {
     await act(async () =>
         root.render(
             <AppThemeProvider>
@@ -86,72 +92,74 @@ async function render(onImportAsClip = vi.fn()) {
                     <MidiTrackSelectDialog
                         open
                         onOpenChange={() => undefined}
+                        mode={mode}
                         midiPath="C:\\midi\\note.mid"
-                        importTarget="pitchRef"
-                        projectBpm={120}
-                        onImportAsClip={onImportAsClip}
+                        dropTarget={{ trackId: "track-1", startSec: 2 }}
+                        onConfirm={onConfirm}
                     />
                 </I18nProvider>
             </AppThemeProvider>,
         ),
     );
-    // 轨道列表是异步拉回来的，页脚按钮要等它落地。
     await act(async () => undefined);
-    return onImportAsClip;
-}
-
-/**
- * 按标签文字定位"导入目标"的两个单选。
- *
- * 【为什么不直接查 `[role="radio"]`】对话框里还有别的单选组（导入位置、音符 BPM
- * 模式…），全量查询会把它们一起捞进来。这里按标签文字收窄到目标那一组。
- */
-function targetRadio(labelText: string) {
-    const label = Array.from(document.querySelectorAll("label")).find((candidate) =>
-        candidate.textContent?.includes(labelText),
-    );
-    const radio = label?.querySelector<HTMLButtonElement>('[role="radio"]');
-    if (!label || !radio) throw new Error(`target radio not found: ${labelText}`);
-    return { label, radio };
+    return onConfirm;
 }
 
 function buttonNamed(label: string): HTMLButtonElement | undefined {
-    return Array.from(document.querySelectorAll("button")).find((b) =>
-        b.textContent?.includes(label),
+    return Array.from(document.querySelectorAll("button")).find((button) =>
+        (button.textContent ?? "").includes(label),
     );
 }
 
-test("standalone keeps both targets, including the persisted clip target", async () => {
-    await render();
-    const param = targetRadio(enUS.midi_import_target_pitch_param);
-    const block = targetRadio(enUS.midi_import_target_pitch_block);
-    expect(param.radio.disabled).toBe(false);
-    expect(block.radio.disabled).toBe(false);
-    // 独立 App 里持久化的 `pitchRef` 照常生效。
-    expect(block.radio.getAttribute("aria-checked")).toBe("true");
+function bodyText(): string {
+    return document.body.textContent ?? "";
+}
+
+test("import mode uses the import title and primary button", async () => {
+    await render("import");
+    expect(bodyText()).toContain(enUS.midi_import_title);
+    expect(bodyText()).toContain(enUS.midi_import_desc);
+    expect(buttonNamed(enUS.midi_import)).toBeTruthy();
 });
 
-test("plugin locks the target to the pitch curve and explains the missing one", async () => {
-    window.__HFS_PLUGIN_BOOTSTRAP__ = { version: 1, viewId: "midi" };
-    const onImportAsClip = await render();
+test("replace mode uses the replace title and primary button", async () => {
+    await render("replace");
+    expect(bodyText()).toContain(enUS.midi_replace_title);
+    expect(buttonNamed(enUS.midi_replace_button)).toBeTruthy();
+    expect(buttonNamed(enUS.midi_import)).toBeUndefined();
+});
 
-    const param = targetRadio(enUS.midi_import_target_pitch_param);
-    const block = targetRadio(enUS.midi_import_target_pitch_block);
-    // 目标被锁到音高曲线：持久化的 `pitchRef` 不得在插件里生效。
-    expect(param.radio.getAttribute("aria-checked")).toBe("true");
-    expect(block.radio.getAttribute("aria-checked")).toBe("false");
-    // 不可用的选项必须禁用**并给出原因**，而不是留着点了没反应。
-    expect(block.radio.disabled).toBe(true);
-    // 【为什么是 data-tooltip】原因必须走项目自定义气泡（`data-tooltip`），
-    // 而不是原生 `title`：前者跟随明暗主题并支持本项目排版；后者会把多行
-    // 折成一行，样式也不受控制（见 `AppStatusChip` / `dockTooltips.ts`）。
-    expect(block.label.getAttribute("data-tooltip")).toBe(enUS.midi_import_clip_plugin_unavailable);
-    expect(block.label.getAttribute("title")).toBeNull();
+test("split mode uses the split title and primary button, without advanced options", async () => {
+    await render("split");
+    expect(bodyText()).toContain(enUS.midi_split_tracks_title);
+    expect(buttonNamed(enUS.midi_split_tracks)).toBeTruthy();
+    // 拆分逐轨进行，没有"多轨合并"这一格。
+    expect(buttonNamed(enUS.midi_import_advanced)).toBeUndefined();
+});
 
-    const importButton = buttonNamed(enUS.midi_import);
-    expect(importButton).toBeTruthy();
-    await act(async () => importButton!.click());
-    // 走的是"导入到音高曲线"，而不是建本地片段。
-    expect(importMidiToPitch).toHaveBeenCalledTimes(1);
-    expect(onImportAsClip).not.toHaveBeenCalled();
+test("confirm passes every selected track plus the drop target", async () => {
+    const onConfirm = await render("import");
+    const confirm = buttonNamed(enUS.midi_import);
+    expect(confirm).toBeTruthy();
+    await act(async () => confirm!.click());
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    const args = onConfirm.mock.calls[0][0] as {
+        trackIndices: number[];
+        target: { trackId: string | null; startSec: number };
+        options: { multiTrackMerge: boolean; closeLeadingGap: boolean };
+    };
+    expect(args.trackIndices).toEqual([0, 1]);
+    expect(args.target).toEqual({ trackId: "track-1", startSec: 2 });
+    expect(args.options.multiTrackMerge).toBe(true);
+    expect(args.options.closeLeadingGap).toBe(true);
+});
+
+test("the picker never offers an import target or a role", async () => {
+    await render("import");
+    const text = bodyText();
+    // 旧对话框里的三格目标 + 角色文案都不得出现在这里。
+    expect(text).not.toContain("Import Target");
+    expect(text).not.toContain("Pitch Parameter");
+    expect(text).not.toContain("Pitch Reference Block");
+    expect(text).not.toContain("MIDI Take");
 });

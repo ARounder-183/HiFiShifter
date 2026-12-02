@@ -132,6 +132,7 @@ export const zhTW = {
     import_project_tempo_map_unavailable: "目前專案已有速度映射，將跳過匯入專案的速度映射。",
     import_project_import: "匯入",
     menu_import_midi: "匯入 MIDI...",
+    menu_import_midi_tracks: "匯入 MIDI（選擇軌道）...",
     menu_import_midi_tempo_map: "從 MIDI 匯入速度對應...",
     menu_import_external_project: "匯入外部工程",
     menu_clone_selected_track: "複製選取軌道",
@@ -846,6 +847,7 @@ export const zhTW = {
     ctx_cut: "剪下",
     ctx_replace: "取代",
     ctx_replace_midi: "取代 MIDI",
+    ctx_split_midi_tracks: "依軌道拆分 MIDI...",
     ctx_replace_midi_all: "取代全部 MIDI",
     ctx_split_at_playhead: "在播放頭處分割",
     ctx_split_here: "在此處分割",
@@ -1186,6 +1188,14 @@ export const zhTW = {
     // MIDI 匯入
     midi_import: "匯入 MIDI",
     midi_import_title: "匯入 MIDI 軌道",
+    midi_import_done: "已匯入 MIDI：{tracks} 條軌道 / {notes} 個音符",
+    midi_import_advanced: "進階",
+    midi_pitch_import_title: "匯入 MIDI 到音高曲線",
+    midi_pitch_import_desc: "把選取的 MIDI 音符寫入目前音高曲線",
+    midi_split_tracks_title: "依軌道拆分 MIDI 片段",
+    midi_split_tracks_desc: "選擇要拆分成獨立 MIDI 片段的軌道",
+    midi_split_tracks: "拆分",
+    midi_split_done: "已把 MIDI 片段拆成 {count} 條",
     midi_import_desc: "選擇要匯入的 MIDI 軌道",
     midi_fill_gaps: "填補音符之間的空隙",
     midi_import_position: "匯入位置",
@@ -1244,10 +1254,6 @@ export const zhTW = {
     ctx_midi_preview_off: "關閉 MIDI 試聽",
     ctx_midi_as_pitch_ref: "作為音高參考",
     ctx_midi_clear_pitch_ref: "取消音高參考",
-    midi_import_target_midi_take: "MIDI 片段",
-    midi_import_target: "匯入目標",
-    midi_import_target_pitch_block: "音高參考塊",
-    midi_import_target_pitch_param: "音高參數",
     param_editor_drop_midi_hint: "拖放以將 MIDI 匯入至音高參數",
     midi_clipboard_midi_file: "剪貼簿 MIDI：{file}",
 
@@ -1448,14 +1454,6 @@ export const zhTW = {
     scale_custom_group: "自訂音階",
 
     // MIDI 匯入為速度映射
-    midi_import_as_tempo_map: "匯入為速度映射",
-    midi_import_tempo_map_tempo: "匯入 Tempo",
-    midi_import_tempo_map_time_signature: "匯入拍號",
-    midi_import_tempo_map_key_signature: "匯入音階",
-    midi_import_as_tempo_map_hint:
-        "啟用後，MIDI 的速度、拍號與音階變化將取代專案速度映射；音符時間使用 MIDI 自身速度。",
-
-    // 音階醒目提示設定
     scale_highlight: "音階醒目提示",
 
     // 修飾鍵重新命名
@@ -1660,8 +1658,6 @@ export const zhTW = {
     import_dialog_title: "匯入檔案",
     import_across_tracks: "跨軌道新增",
     import_as_takes: "作為 Take 新增",
-    midi_import_clip_plugin_unavailable:
-        "此宿主不支援新建 MIDI item：MIDI Take 需要一條宿主 MIDI 片段，請改為匯入到音高曲線。",
     folder_import_title: "匯入資料夾",
     folder_import_import: "匯入",
     folder_import_mode: "排列方式",
@@ -2539,7 +2535,6 @@ export const zhTW = {
     midi_inspector_muted: "靜音",
     midi_inspector_selected: "已選 {n} 個",
     midi_context_edit: "編輯 MIDI...",
-    midi_reaper_import_role: "REAPER MIDI 匯入為",
     ctx_copy_midi: "複製 MIDI",
     ctx_open_host_midi_editor: "在宿主 MIDI 編輯器中開啟",
     midi_copied: "已複製 MIDI",

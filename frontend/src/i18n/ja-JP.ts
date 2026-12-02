@@ -141,6 +141,7 @@ export const jaJP = {
         "現在のプロジェクトには既にテンポマップがあるため、インポート側のテンポマップはスキップされます。",
     import_project_import: "インポート",
     menu_import_midi: "MIDI をインポート...",
+    menu_import_midi_tracks: "MIDI をインポート（トラック選択）...",
     menu_import_midi_tempo_map: "MIDI からテンポマップをインポート...",
     menu_import_external_project: "外部プロジェクトをインポート",
     menu_clone_selected_track: "選択トラックを複製",
@@ -879,6 +880,7 @@ export const jaJP = {
     ctx_cut: "カット",
     ctx_replace: "置換",
     ctx_replace_midi: "MIDIを置換",
+    ctx_split_midi_tracks: "MIDI をトラックごとに分割...",
     ctx_replace_midi_all: "すべてのMIDIを置換",
     ctx_split_at_playhead: "再生ヘッドで分割",
     ctx_split_here: "ここで分割",
@@ -1230,6 +1232,14 @@ export const jaJP = {
     // MIDI インポート
     midi_import: "MIDI をインポート",
     midi_import_title: "MIDI トラックをインポート",
+    midi_import_done: "MIDI をインポートしました：{tracks} トラック / {notes} ノート",
+    midi_import_advanced: "詳細設定",
+    midi_pitch_import_title: "MIDI をピッチカーブへインポート",
+    midi_pitch_import_desc: "選択した MIDI ノートを現在のピッチカーブに書き込みます",
+    midi_split_tracks_title: "MIDI アイテムをトラックごとに分割",
+    midi_split_tracks_desc: "個別の MIDI アイテムに分割するトラックを選択",
+    midi_split_tracks: "分割",
+    midi_split_done: "MIDI アイテムを {count} 個に分割しました",
     midi_import_desc: "インポートする MIDI トラックを選択",
     midi_fill_gaps: "音符間の隙間を埋める",
     midi_import_position: "インポート位置",
@@ -1289,10 +1299,6 @@ export const jaJP = {
     ctx_midi_preview_off: "MIDI 試聴をオフ",
     ctx_midi_as_pitch_ref: "音高リファレンスとして使用",
     ctx_midi_clear_pitch_ref: "音高リファレンスを解除",
-    midi_import_target_midi_take: "MIDI テイク",
-    midi_import_target: "インポート対象",
-    midi_import_target_pitch_block: "音高リファレンスブロック",
-    midi_import_target_pitch_param: "音高パラメータ",
     param_editor_drop_midi_hint: "ドロップで MIDI を音高パラメータにインポート",
     midi_clipboard_midi_file: "クリップボード MIDI：{file}",
 
@@ -1500,15 +1506,6 @@ export const jaJP = {
     scale_custom_group: "カスタムスケール",
 
     // MIDI をテンポマップとしてインポート
-    midi_import_as_tempo_map: "テンポマップとしてインポート",
-    midi_import_tempo_map_tempo: "テンポをインポート",
-    midi_import_tempo_map_time_signature: "拍子をインポート",
-    midi_import_tempo_map_key_signature: "スケールをインポート",
-    midi_import_as_tempo_map_hint:
-        "有効にすると、MIDI のテンポ・拍子・スケールの変化がプロジェクトのテンポマップを置き換えます。音符の時間は MIDI 自身のテンポを使用します。",
-
-    // 修飾キーリネーム
-    // Scale highlight setting
     scale_highlight: "スケール強調表示",
 
     // ファイルブラウザ拡張
@@ -1712,8 +1709,6 @@ export const jaJP = {
     import_dialog_title: "ファイルをインポート",
     import_across_tracks: "トラック間に追加",
     import_as_takes: "テイクとして追加",
-    midi_import_clip_plugin_unavailable:
-        "このホストは MIDI アイテムを作成できません。MIDI Take にはホストのアイテムが必要です。ピッチカーブへの読み込みをご利用ください。",
     folder_import_title: "フォルダをインポート",
     folder_import_import: "インポート",
     folder_import_mode: "配置方法",
@@ -2638,7 +2633,6 @@ export const jaJP = {
     midi_inspector_muted: "ミュート",
     midi_inspector_selected: "{n} 個選択",
     midi_context_edit: "MIDI を編集...",
-    midi_reaper_import_role: "REAPER MIDI の読み込み先",
     ctx_copy_midi: "MIDI をコピー",
     ctx_open_host_midi_editor: "ホストの MIDI エディターで開く",
     midi_copied: "MIDI をコピーしました",

@@ -131,6 +131,7 @@ export const zhCN = {
     import_project_tempo_map_unavailable: "当前工程已有速度映射，导入工程的速度映射将被跳过。",
     import_project_import: "导入",
     menu_import_midi: "导入 MIDI...",
+    menu_import_midi_tracks: "导入 MIDI（选择轨道）...",
     menu_import_midi_tempo_map: "从 MIDI 导入速度映射...",
     menu_import_external_project: "导入外部工程",
     menu_clone_selected_track: "克隆选中轨道",
@@ -845,6 +846,7 @@ export const zhCN = {
     ctx_cut: "剪切",
     ctx_replace: "替换",
     ctx_replace_midi: "替换 MIDI",
+    ctx_split_midi_tracks: "按轨道拆分 MIDI...",
     ctx_replace_midi_all: "替换全部 MIDI",
     ctx_split_at_playhead: "在播放头处分割",
     ctx_split_here: "在此处分割",
@@ -1184,6 +1186,14 @@ export const zhCN = {
     // MIDI 导入
     midi_import: "导入 MIDI",
     midi_import_title: "导入 MIDI 轨道",
+    midi_import_done: "已导入 MIDI：{tracks} 条轨道 / {notes} 个音符",
+    midi_import_advanced: "高级",
+    midi_pitch_import_title: "导入 MIDI 到音高曲线",
+    midi_pitch_import_desc: "把选中的 MIDI 音符写入当前音高曲线",
+    midi_split_tracks_title: "按轨道拆分 MIDI 片段",
+    midi_split_tracks_desc: "选择要拆分成独立 MIDI 片段的轨道",
+    midi_split_tracks: "拆分",
+    midi_split_done: "已把 MIDI 片段拆成 {count} 条",
     midi_import_desc: "选择要导入的 MIDI 轨道",
     midi_fill_gaps: "填补音符之间的空隙",
     midi_import_position: "导入位置",
@@ -1242,10 +1252,6 @@ export const zhCN = {
     ctx_midi_preview_off: "关闭 MIDI 试听",
     ctx_midi_as_pitch_ref: "作为音高参考",
     ctx_midi_clear_pitch_ref: "取消音高参考",
-    midi_import_target_midi_take: "MIDI 片段",
-    midi_import_target: "导入目标",
-    midi_import_target_pitch_block: "音高参考块",
-    midi_import_target_pitch_param: "音高参数",
     param_editor_drop_midi_hint: "拖放以将 MIDI 导入到音高参数",
     midi_clipboard_midi_file: "剪贴板 MIDI：{file}",
 
@@ -1446,14 +1452,6 @@ export const zhCN = {
     scale_custom_group: "自定义音阶",
 
     // MIDI 导入为速度映射
-    midi_import_as_tempo_map: "导入为速度映射",
-    midi_import_tempo_map_tempo: "导入 Tempo",
-    midi_import_tempo_map_time_signature: "导入拍号",
-    midi_import_tempo_map_key_signature: "导入音阶",
-    midi_import_as_tempo_map_hint:
-        "启用后，MIDI 的速度、拍号与音阶变化将替换工程速度映射；音符时间使用 MIDI 自身速度。",
-
-    // 音阶高亮设置
     scale_highlight: "音阶高亮",
 
     // Modifier key rename
@@ -1657,8 +1655,6 @@ export const zhCN = {
     import_dialog_title: "导入文件",
     import_across_tracks: "跨轨道添加",
     import_as_takes: "作为 Take 添加",
-    midi_import_clip_plugin_unavailable:
-        "此宿主不支持新建 MIDI item：MIDI Take 需要一条宿主 MIDI 片段，请改为导入到音高曲线。",
     folder_import_title: "导入文件夹",
     folder_import_import: "导入",
     folder_import_mode: "排列方式",
@@ -2535,7 +2531,6 @@ export const zhCN = {
     midi_inspector_muted: "静音",
     midi_inspector_selected: "已选 {n} 个",
     midi_context_edit: "编辑 MIDI...",
-    midi_reaper_import_role: "REAPER MIDI 导入为",
     ctx_copy_midi: "复制 MIDI",
     ctx_open_host_midi_editor: "在宿主 MIDI 编辑器中打开",
     midi_copied: "已复制 MIDI",

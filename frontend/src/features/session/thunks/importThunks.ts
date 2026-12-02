@@ -1550,7 +1550,9 @@ export const importMidiDirectRemote = createAsyncThunk(
               })
             : null;
         // 文件里一个音符都没有：不建空片段。
-        if (!plan) return { ok: false as const, clipId: null };
+        if (!plan) {
+            return { ok: false as const, clipId: null, trackCount: 0, notesCount: 0 };
+        }
 
         if (hostMode() === "plugin") {
             await webApi.importMidiAsHostTake(
@@ -1566,7 +1568,12 @@ export const importMidiDirectRemote = createAsyncThunk(
                 MIDI_DIRECT_IMPORT.closeLeadingGap,
                 MIDI_DIRECT_IMPORT.midiRole,
             );
-            return { ok: true as const, clipId: null };
+            return {
+                ok: true as const,
+                clipId: null,
+                trackCount: plan.trackIndices.length,
+                notesCount: plan.notesCount,
+            };
         }
 
         const result = await dispatch(
@@ -1583,6 +1590,11 @@ export const importMidiDirectRemote = createAsyncThunk(
             }),
         ).unwrap();
         const clipId = (result as { newClipIds?: string[] } | null)?.newClipIds?.[0] ?? null;
-        return { ok: true as const, clipId };
+        return {
+            ok: true as const,
+            clipId,
+            trackCount: plan.trackIndices.length,
+            notesCount: plan.notesCount,
+        };
     },
 );

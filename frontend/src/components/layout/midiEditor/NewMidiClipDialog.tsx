@@ -16,6 +16,7 @@ import { hostMode } from "../../../services/hostCapabilities";
 import { AppDialog } from "../../../ui/Dialog";
 import { AppField, AppForm } from "../../../ui/Field";
 import { AppNumberField, AppSelect } from "../../../ui";
+import { formatDurationText } from "../timeline/timeValueText";
 
 interface Props {
     open: boolean;
@@ -25,10 +26,20 @@ interface Props {
 
 export function NewMidiClipDialog({ open, onOpenChange, onCreated }: Props) {
     const dispatch = useAppDispatch();
-    const { t, tf } = useI18n();
+    const { t, tf, tVars } = useI18n();
     const tracks = useAppSelector((state) => state.session.tracks);
     const selectedTrackId = useAppSelector((state) => state.session.selectedTrackId);
     const playheadSec = useAppSelector((state) => state.session.playheadSec);
+    const clips = useAppSelector((state) => state.session.clips);
+    const bpm = useAppSelector((state) => state.session.bpm);
+    const primaryTimeUnit = useAppSelector((state) => state.session.primaryTimeUnit);
+    const secondaryTimeUnit = useAppSelector((state) => state.session.secondaryTimeUnit);
+    const grid = useAppSelector((state) => state.session.grid);
+    const beatsPerBar = useAppSelector((state) => state.session.project?.beatsPerBar ?? 4);
+    const timeContext = React.useMemo(
+        () => ({ primaryTimeUnit, secondaryTimeUnit, bpm, beatsPerBar, grid }),
+        [primaryTimeUnit, secondaryTimeUnit, bpm, beatsPerBar, grid],
+    );
     const [trackId, setTrackId] = React.useState<string>("");
     const [startSec, setStartSec] = React.useState(0);
     const [lengthSec, setLengthSec] = React.useState(4);
@@ -45,10 +56,19 @@ export function NewMidiClipDialog({ open, onOpenChange, onCreated }: Props) {
         setTrackId(selectedTrackId ?? tracks[0]?.id ?? "");
         setStartSec(Math.max(0, Number(playheadSec) || 0));
         setLengthSec(4);
-        setName("MIDI 1");
+        /*
+         * 默认名走**本地化模板**（`midi_default_clip_name` = "MIDI {n}"），
+         * 序号取"工程里现有的 MIDI 片段数 + 1"。硬编码 "MIDI 1" 在五个语言里
+         * 都是英文，而且第二条片段仍然叫 "MIDI 1" —— 两条同名片段在时间轴上
+         * 无法区分。
+         */
+        const midiCount = clips.filter(
+            (clip) => clip.midiRole != null || clip.midiNoteCount != null,
+        ).length;
+        setName(tVars("midi_default_clip_name", { n: midiCount + 1 }));
         setRole("midi_take");
         setError("");
-    }, [open, playheadSec, selectedTrackId, tracks]);
+    }, [open, playheadSec, selectedTrackId, tracks, clips, tVars]);
 
     async function create() {
         setBusy(true);
@@ -113,13 +133,27 @@ export function NewMidiClipDialog({ open, onOpenChange, onCreated }: Props) {
                         options={tracks.map((track) => ({ value: track.id, label: track.name }))}
                     />
                 </AppField>
-                <AppField label={tf("midi_new_clip_start")}>
-                    <AppNumberField value={startSec} unit="seconds" onCommit={setStartSec} />
+                <AppField
+                    label={tf("midi_new_clip_start")}
+                    hint={formatDurationText(startSec, timeContext)}
+                >
+                    <AppNumberField
+                        value={startSec}
+                        unit="clipSeconds"
+                        suffix="s"
+                        min={0}
+                        onCommit={(value) => setStartSec(Math.max(0, value))}
+                    />
                 </AppField>
-                <AppField label={tf("midi_new_clip_length")}>
+                <AppField
+                    label={tf("midi_new_clip_length")}
+                    hint={formatDurationText(lengthSec, timeContext)}
+                >
                     <AppNumberField
                         value={lengthSec}
-                        unit="seconds"
+                        unit="clipSeconds"
+                        suffix="s"
+                        min={0.1}
                         onCommit={(value) => setLengthSec(Math.max(0.1, value))}
                     />
                 </AppField>

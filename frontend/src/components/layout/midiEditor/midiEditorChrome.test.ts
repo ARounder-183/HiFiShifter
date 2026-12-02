@@ -1436,7 +1436,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
      * 分，而 `midiTake` 与 `pitchRef` 共用了同一支。目标本身已经是对话框里的一个
      * 控件，标题再复述一遍只会复述错。
      */
-    it("G-PICKER-ONE-JOB：标题由模式决定，不再按目标分叉", () => {
+    it("G-PICKER-ONE-JOB：轨道选择器只挑轨道，标题由模式决定", () => {
         const dialog = source(join("components", "layout", "MidiTrackSelectDialog.tsx"));
         for (const dead of [
             "midi_import_clip_title",
@@ -1445,9 +1445,18 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         ]) {
             expect(dialog, "对话框里还有按目标分叉的旧文案：" + dead).not.toContain(dead);
         }
-        // 标题 / 描述 / 主按钮都只看模式。
-        expect(dialog).toContain('effectiveMode === "replaceMidi"');
-        // 目标控件仍然在（它才是"导到哪里"的唯一入口）。
-        expect(dialog).toContain("midi_import_target");
+        /*
+         * 【门禁从"有目标控件"翻转为"没有目标概念"】目标 / 角色 / tempo map
+         * 都已经搬走：角色是内容属性，tempo map 是工程级命令。选择器里再出现
+         * 这三个词，就说明有分支被搬回来了。
+         */
+        for (const gone of ["importTarget", "pitchRef", "midiTake"]) {
+            expect(dialog, "轨道选择器里又出现了导入目标概念：" + gone).not.toContain(gone);
+        }
+        // 标题 / 描述 / 主按钮读同一张 mode 表。
+        expect(dialog).toContain("MODE_TEXT");
+        expect(dialog).toContain("tf(text.title)");
+        expect(dialog).toContain("tf(text.button)");
+        expect(dialog).toContain("split:");
     });
 });

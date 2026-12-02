@@ -580,25 +580,6 @@ export function SnapGridSettingsDialog({ open, onOpenChange }: Props) {
                             persist();
                         }}
                     />
-                    <AppField label={t("midi_reaper_import_role")}>
-                        <AppSelect
-                            value={snap.reaperMidiImportRole}
-                            ariaLabel={t("midi_reaper_import_role")}
-                            options={[
-                                {
-                                    value: "pitch_reference",
-                                    label: t("midi_role_pitch_reference"),
-                                },
-                                { value: "midi_take", label: t("midi_role_take") },
-                            ]}
-                            onValueChange={(v) => {
-                                patch({
-                                    reaperMidiImportRole: v as "midi_take" | "pitch_reference",
-                                });
-                                persist();
-                            }}
-                        />
-                    </AppField>
                 </AppFormSection>
             </AppForm>
         </AppDialog>

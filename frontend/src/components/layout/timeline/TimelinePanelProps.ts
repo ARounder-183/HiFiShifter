@@ -1,40 +1,16 @@
 // TimelinePanel 的公开 props。拆自 TimelinePanel。
+//
+// 【为什么只剩"对话框开关 + 落点"】导入参数（多轨合并 / 关闭开头空隙 / 音符 BPM）
+// 属于**轨道选择器自己的高级选项**，由它持有并持久化；导入目标 / 导入位置 /
+// tempo map 这些"在导入前回答的问题"已经被删除（见 MidiTrackSelectDialog 的文件头）。
+// 时间轴只需要知道"对话框开没开、从哪来、落在哪"。
 export interface TimelinePanelProps {
     midiClipDialogOpen: boolean;
     midiClipPath: string | null;
     midiClipStartSec: number;
     midiClipTrackId: string | null;
-    fillGaps: boolean;
-    multiTrackMerge: boolean;
-    importBpmAsProject: boolean;
-    noteBpmMode: string;
-    specifiedBpm: number;
     onMidiClipDialogOpenChange: (open: boolean) => void;
     onMidiClipPathChange: (path: string | null) => void;
     onMidiClipStartSecChange: (sec: number) => void;
     onMidiClipTrackIdChange: (trackId: string | null) => void;
-    onFillGapsChange: (v: boolean) => void;
-    onMultiTrackMergeChange: (v: boolean) => void;
-    onImportBpmAsProjectChange: (v: boolean) => void;
-    onNoteBpmModeChange: (v: string) => void;
-    onSpecifiedBpmChange: (v: number) => void;
-    midiClipClipboardGuid?: string | null;
-    importPosition: string;
-    onImportPositionChange: (position: string) => void;
-    closeLeadingGap: boolean;
-    onCloseLeadingGapChange: (v: boolean) => void;
-    midiDialogSource: "menu" | "dragDrop";
-    onMidiDialogSourceChange: (v: "menu" | "dragDrop") => void;
-    importTargetMenu?: string;
-    onImportTargetMenuChange?: (v: string) => void;
-    importTargetDragDrop?: string;
-    onImportTargetDragDropChange?: (v: string) => void;
-    importTempoMapEnabled?: boolean;
-    onImportTempoMapEnabledChange?: (v: boolean) => void;
-    importTempoMapTempo?: boolean;
-    onImportTempoMapTempoChange?: (v: boolean) => void;
-    importTempoMapTimeSignature?: boolean;
-    onImportTempoMapTimeSignatureChange?: (v: boolean) => void;
-    importTempoMapKeySignature?: boolean;
-    onImportTempoMapKeySignatureChange?: (v: boolean) => void;
 }

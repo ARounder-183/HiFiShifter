@@ -58,6 +58,8 @@ import {
     saveProjectAsWithLastFormat,
 } from "./features/session/saveProjectCommands";
 import { useSaveProjectAsNotice } from "./features/session/useSaveProjectAsNotice";
+import { openMidiEditor } from "./features/midiEditor/openMidiEditor";
+import { publishMidiNotice, subscribeMidiNotice } from "./features/timeline/midiImportNotice";
 import { useSaveVersionConflictActions } from "./features/session/useSaveVersionConflictActions";
 import { webApi } from "./services/webviewApi";
 import { MidiTempoMapImportDialog } from "./components/layout/midiEditor/MidiTempoMapImportDialog";
@@ -100,7 +102,6 @@ import {
     toggleAutoScroll,
     importMidiDirectRemote,
     importMidiAsClip,
-    setMidiEditorBinding,
 } from "./features/session/sessionSlice";
 import { resolveTransportShortcutCommand } from "./features/session/transportShortcuts";
 import { resolveDragDirectionTool } from "./features/session/dragDirection";
@@ -543,21 +544,6 @@ function AppInner() {
     const [midiClipPath, setMidiClipPath] = useState<string | null>(null);
     const [midiClipStartSec, setMidiClipStartSec] = useState(0);
     const [midiClipTrackId, setMidiClipTrackId] = useState<string | null>(null);
-    const [midiClipClipboardGuid, setMidiClipClipboardGuid] = useState<string | null>(null);
-    const [fillGaps, setFillGaps] = useState(false);
-    const [multiTrackMerge, setMultiTrackMerge] = useState(true);
-    const [importBpmAsProject, setImportBpmAsProject] = useState(false);
-    const [noteBpmMode, setNoteBpmMode] = useState<string>("midi");
-    const [specifiedBpm, setSpecifiedBpm] = useState<number>(120);
-    const [importPosition, setImportPosition] = useState<string>("selection");
-    const [closeLeadingGap, setCloseLeadingGap] = useState(true);
-    const [importTempoMapEnabled, setImportTempoMapEnabled] = useState(false);
-    const [importTempoMapTempo, setImportTempoMapTempo] = useState(true);
-    const [importTempoMapTimeSignature, setImportTempoMapTimeSignature] = useState(true);
-    const [importTempoMapKeySignature, setImportTempoMapKeySignature] = useState(false);
-    const [midiImportTargetMenu, setMidiImportTargetMenu] = useState<string>("pitchRef");
-    const [midiImportTargetDragDrop, setMidiImportTargetDragDrop] = useState<string>("pitchRef");
-    const [midiDialogSource, setMidiDialogSource] = useState<"menu" | "dragDrop">("menu");
     const [autoReloadModifiedMedia, setAutoReloadModifiedMedia] = useState(true);
     // 为新的音频块启用循环（Loop / 循环源，默认开启）
     const [loopNewClips, setLoopNewClips] = useState(true);
@@ -575,45 +561,6 @@ function AppInner() {
             .unwrap()
             .then((s) => {
                 if (cancelled) return;
-                if (s?.midiFillGaps != null) {
-                    setFillGaps(s.midiFillGaps);
-                }
-                if (s?.midiMultiTrackMerge != null) {
-                    setMultiTrackMerge(s.midiMultiTrackMerge);
-                }
-                if (s?.midiImportBpmAsProject != null) {
-                    setImportBpmAsProject(s.midiImportBpmAsProject);
-                }
-                if (s?.midiNoteBpmMode != null) {
-                    setNoteBpmMode(s.midiNoteBpmMode);
-                }
-                if (s?.midiSpecifiedBpm != null) {
-                    setSpecifiedBpm(s.midiSpecifiedBpm);
-                }
-                if (s?.midiImportPosition != null) {
-                    setImportPosition(s.midiImportPosition);
-                }
-                if (s?.midiCloseLeadingGap != null) {
-                    setCloseLeadingGap(s.midiCloseLeadingGap);
-                }
-                if (s?.midiImportAsTempoMap != null) {
-                    setImportTempoMapEnabled(Boolean(s.midiImportAsTempoMap));
-                }
-                if (s?.midiImportTempoMapTempo != null) {
-                    setImportTempoMapTempo(Boolean(s.midiImportTempoMapTempo));
-                }
-                if (s?.midiImportTempoMapTimeSignature != null) {
-                    setImportTempoMapTimeSignature(Boolean(s.midiImportTempoMapTimeSignature));
-                }
-                if (s?.midiImportTempoMapKeySignature != null) {
-                    setImportTempoMapKeySignature(Boolean(s.midiImportTempoMapKeySignature));
-                }
-                if (s?.midiImportTargetMenu != null) {
-                    setMidiImportTargetMenu(s.midiImportTargetMenu);
-                }
-                if (s?.midiImportTargetDragDrop != null) {
-                    setMidiImportTargetDragDrop(s.midiImportTargetDragDrop);
-                }
                 if (typeof s?.autoReloadModifiedMedia === "boolean") {
                     setAutoReloadModifiedMedia(s.autoReloadModifiedMedia);
                 }
@@ -685,24 +632,47 @@ function AppInner() {
         setTempoMapImportPath(picked.path);
     }, []);
 
+    /**
+     * 没有对话框的 MIDI 导入（菜单 / 文件关联 / 默认拖放共用）。
+     *
+     * 默认值集中在 `MIDI_DIRECT_IMPORT`；导入后自动打开 MIDI 编辑器并报一条
+     * 4 秒事实提示。一次导入 = 一个撤销步，所以"做错了"有全局撤销。
+     */
+    const importMidiDirectly = useCallback(
+        async (midiPath: string, trackId: string | null, startSec: number) => {
+            const result = await dispatch(
+                importMidiDirectRemote({ midiPath, trackId, startSec }),
+            ).unwrap();
+            if (!result.ok) return;
+            if (result.clipId) openMidiEditor(dispatch, store.getState, result.clipId);
+            publishMidiNotice({
+                kind: "import",
+                tracks: result.trackCount,
+                notes: result.notesCount,
+            });
+        },
+        [dispatch],
+    );
+
     const handleImportMidiFromMenu = useCallback(async () => {
         const picked = await webApi.openMidiDialog();
         if (!picked.ok || picked.canceled || !picked.path) return;
         const session = store.getState().session;
-        const result = await dispatch(
-            importMidiDirectRemote({
-                midiPath: picked.path,
-                trackId: session.selectedTrackId ?? null,
-                startSec: session.playheadSec ?? 0,
-            }),
-        ).unwrap();
-        if (result.clipId) dispatch(setMidiEditorBinding({ clipId: result.clipId, takeId: null }));
-        // store 是模块级稳定引用，不是响应式依赖，因此不进依赖数组。
-    }, [dispatch]);
+        await importMidiDirectly(
+            picked.path,
+            session.selectedTrackId ?? null,
+            session.playheadSec ?? 0,
+        );
+    }, [importMidiDirectly]);
 
-    const handleFillGapsChange = useCallback((v: boolean) => {
-        setFillGaps(v);
-        void settingsApi.saveUiSettings({ midiFillGaps: v }).catch(() => {});
+    const handleImportMidiTracksFromMenu = useCallback(async () => {
+        const picked = await webApi.openMidiDialog();
+        if (!picked.ok || picked.canceled || !picked.path) return;
+        const session = store.getState().session;
+        setMidiClipPath(picked.path);
+        setMidiClipStartSec(session.playheadSec ?? 0);
+        setMidiClipTrackId(session.selectedTrackId ?? null);
+        setMidiClipDialogOpen(true);
     }, []);
 
     const handleAutoReloadModifiedMediaChange = useCallback((v: boolean) => {
@@ -713,63 +683,6 @@ function AppInner() {
     const handleLoopNewClipsChange = useCallback((v: boolean) => {
         setLoopNewClips(v);
         void settingsApi.saveUiSettings({ loopNewClips: v }).catch(() => {});
-    }, []);
-
-    const handleMultiTrackMergeChange = useCallback((v: boolean) => {
-        setMultiTrackMerge(v);
-        void settingsApi.saveUiSettings({ midiMultiTrackMerge: v }).catch(() => {});
-    }, []);
-
-    const handleImportBpmAsProjectChange = useCallback((v: boolean) => {
-        setImportBpmAsProject(v);
-        void settingsApi.saveUiSettings({ midiImportBpmAsProject: v }).catch(() => {});
-    }, []);
-
-    const handleNoteBpmModeChange = useCallback((v: string) => {
-        setNoteBpmMode(v);
-        void settingsApi.saveUiSettings({ midiNoteBpmMode: v }).catch(() => {});
-    }, []);
-
-    const handleSpecifiedBpmChange = useCallback((v: number) => {
-        setSpecifiedBpm(v);
-        void settingsApi.saveUiSettings({ midiSpecifiedBpm: v }).catch(() => {});
-    }, []);
-
-    const handleImportPositionChange = useCallback((position: string) => {
-        setImportPosition(position);
-        void settingsApi.saveUiSettings({ midiImportPosition: position }).catch(() => {});
-    }, []);
-
-    const handleCloseLeadingGapChange = useCallback((v: boolean) => {
-        setCloseLeadingGap(v);
-        void settingsApi.saveUiSettings({ midiCloseLeadingGap: v }).catch(() => {});
-    }, []);
-
-    const handleImportTempoMapEnabledChange = useCallback((v: boolean) => {
-        setImportTempoMapEnabled(v);
-        void settingsApi.saveUiSettings({ midiImportAsTempoMap: v }).catch(() => {});
-    }, []);
-    const handleImportTempoMapTempoChange = useCallback((v: boolean) => {
-        setImportTempoMapTempo(v);
-        void settingsApi.saveUiSettings({ midiImportTempoMapTempo: v }).catch(() => {});
-    }, []);
-    const handleImportTempoMapTimeSignatureChange = useCallback((v: boolean) => {
-        setImportTempoMapTimeSignature(v);
-        void settingsApi.saveUiSettings({ midiImportTempoMapTimeSignature: v }).catch(() => {});
-    }, []);
-    const handleImportTempoMapKeySignatureChange = useCallback((v: boolean) => {
-        setImportTempoMapKeySignature(v);
-        void settingsApi.saveUiSettings({ midiImportTempoMapKeySignature: v }).catch(() => {});
-    }, []);
-
-    const handleImportTargetMenuChange = useCallback((v: string) => {
-        setMidiImportTargetMenu(v);
-        void settingsApi.saveUiSettings({ midiImportTargetMenu: v }).catch(() => {});
-    }, []);
-
-    const handleImportTargetDragDropChange = useCallback((v: string) => {
-        setMidiImportTargetDragDrop(v);
-        void settingsApi.saveUiSettings({ midiImportTargetDragDrop: v }).catch(() => {});
     }, []);
 
     /**
@@ -1462,6 +1375,24 @@ function AppInner() {
     );
     // 另存为失败统一走状态栏提示（见 hook 内的说明）。
     useSaveProjectAsNotice(showNotice);
+    // 「已导入 MIDI：N 条轨道 / M 个音符」——4 秒后自动消失（只报事实）。
+    useEffect(
+        () =>
+            subscribeMidiNotice((notice) => {
+                if (notice.kind === "split") {
+                    showNotice(tVars("midi_split_done", { count: notice.count }), 4000);
+                    return;
+                }
+                showNotice(
+                    tVars("midi_import_done", {
+                        tracks: notice.tracks,
+                        notes: notice.notes,
+                    }),
+                    4000,
+                );
+            }),
+        [showNotice, tVars],
+    );
     useEffect(() => {
         if (!renderCacheShowHitStats) return;
         let disposed = false;
@@ -2001,11 +1932,8 @@ function AppInner() {
         onOpenProjectPath: handleExternalFileAction,
         onImportProjectPick: (path) => setProjectImportPick({ open: true, path }),
         onImportMidi: (detail: ImportMidiRequestDetail) => {
-            setMidiClipPath(detail.path);
-            setMidiClipStartSec(detail.startSec ?? 0);
-            setMidiClipTrackId(detail.trackId ?? null);
-            setMidiClipClipboardGuid(null);
-            openMidiClipDialog(true);
+            // 文件关联 / 系统"打开方式"：与菜单导入同一件事 —— 立即导入，不弹窗。
+            void importMidiDirectly(detail.path, detail.trackId ?? null, detail.startSec ?? 0);
         },
     });
 
@@ -3343,39 +3271,10 @@ function AppInner() {
                 midiClipPath={midiClipPath}
                 midiClipStartSec={midiClipStartSec}
                 midiClipTrackId={midiClipTrackId}
-                midiClipClipboardGuid={midiClipClipboardGuid}
-                fillGaps={fillGaps}
-                multiTrackMerge={multiTrackMerge}
-                importBpmAsProject={importBpmAsProject}
-                noteBpmMode={noteBpmMode}
-                specifiedBpm={specifiedBpm}
-                importPosition={importPosition}
-                closeLeadingGap={closeLeadingGap}
                 onMidiClipDialogOpenChange={openMidiClipDialog}
                 onMidiClipPathChange={setMidiClipPath}
                 onMidiClipStartSecChange={setMidiClipStartSec}
                 onMidiClipTrackIdChange={setMidiClipTrackId}
-                onFillGapsChange={handleFillGapsChange}
-                onMultiTrackMergeChange={handleMultiTrackMergeChange}
-                onImportBpmAsProjectChange={handleImportBpmAsProjectChange}
-                onNoteBpmModeChange={handleNoteBpmModeChange}
-                onSpecifiedBpmChange={handleSpecifiedBpmChange}
-                onImportPositionChange={handleImportPositionChange}
-                onCloseLeadingGapChange={handleCloseLeadingGapChange}
-                importTempoMapEnabled={importTempoMapEnabled}
-                onImportTempoMapEnabledChange={handleImportTempoMapEnabledChange}
-                importTempoMapTempo={importTempoMapTempo}
-                onImportTempoMapTempoChange={handleImportTempoMapTempoChange}
-                importTempoMapTimeSignature={importTempoMapTimeSignature}
-                onImportTempoMapTimeSignatureChange={handleImportTempoMapTimeSignatureChange}
-                importTempoMapKeySignature={importTempoMapKeySignature}
-                onImportTempoMapKeySignatureChange={handleImportTempoMapKeySignatureChange}
-                midiDialogSource={midiDialogSource}
-                onMidiDialogSourceChange={setMidiDialogSource}
-                importTargetMenu={midiImportTargetMenu}
-                onImportTargetMenuChange={handleImportTargetMenuChange}
-                importTargetDragDrop={midiImportTargetDragDrop}
-                onImportTargetDragDropChange={handleImportTargetDragDropChange}
             />
         </Suspense>
     ));
@@ -3539,6 +3438,7 @@ function AppInner() {
             onImportProject={handleImportProject}
             onExit={handleExitApp}
             onImportMidiFromMenu={handleImportMidiFromMenu}
+            onImportMidiTracksFromMenu={handleImportMidiTracksFromMenu}
             onImportMidiTempoMapFromMenu={handleImportMidiTempoMapFromMenu}
             autoBackupSettings={autoBackupSettings}
             onAutoBackupSettingsSaved={handleAutoBackupSettingsSaved}

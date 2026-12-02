@@ -83,6 +83,11 @@ impl TimelineState {
                     .as_ref()
                     .map(|data| data.content_hash.clone())
                     .filter(|hash| !hash.is_empty()),
+                midi_source_path: c
+                    .midi_take
+                    .as_ref()
+                    .map(|data| data.source_path.clone())
+                    .filter(|path| !path.is_empty()),
 
                 midi_fill_gaps: if c.midi_note_data.is_some() {
                     Some(c.midi_fill_gaps)
@@ -204,6 +209,11 @@ impl TimelineState {
                     .as_ref()
                     .map(|data| data.content_hash.clone())
                     .filter(|hash| !hash.is_empty()),
+                midi_source_path: c
+                    .midi_take
+                    .as_ref()
+                    .map(|data| data.source_path.clone())
+                    .filter(|path| !path.is_empty()),
 
                 midi_fill_gaps: if c.midi_note_data.is_some() {
                     Some(c.midi_fill_gaps)

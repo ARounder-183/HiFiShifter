@@ -473,6 +473,7 @@ impl NativeHost {
             time_signatures: Vec::new(),
             key_signatures: Vec::new(),
             name: String::new(),
+            source_path: String::new(),
             pitch_reference: Default::default(),
             content_hash: String::new(),
             preview: Default::default(),

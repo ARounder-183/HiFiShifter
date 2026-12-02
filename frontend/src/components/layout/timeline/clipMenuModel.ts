@@ -131,6 +131,8 @@ export interface ClipMenuCaps {
 /** 哪些可选回调真的传进来了（父组件按场景给，菜单不能凭空造入口）。 */
 export interface ClipMenuAvailability {
     replaceMidi?: boolean;
+    /** 把一条 MIDI 片段按轨道拆成多条（只在独立 App 可用：要建新片段）。 */
+    splitMidi?: boolean;
     group?: boolean;
     ungroup?: boolean;
     convertToPitchRef?: boolean;
@@ -462,6 +464,14 @@ export function buildClipMenuModel(input: ClipMenuInput): ClipMenuEntry[] {
                         isMulti ? t("ctx_replace_midi_all") : t("ctx_replace_midi"),
                     ),
                 );
+            }
+            /*
+             * 「按轨道拆分」是**事后动作**：导入时不再问"要不要分轨"，用户看到内容
+             * 之后才决定。它要建新片段，因此与"替换 MIDI"共用 `caps.midiAsClip`
+             * —— 插件里片段归宿主，拆不出来（该能力位在插件里恒为 false）。
+             */
+            if (anyMidiContent && available.splitMidi && caps.midiAsClip) {
+                takeChildren.push(item("split-midi-tracks", t("ctx_split_midi_tracks")));
             }
         }
     }

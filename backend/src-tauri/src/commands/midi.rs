@@ -109,6 +109,119 @@ pub(super) fn import_midi_to_pitch(
     )
 }
 
+/// 把一条 MIDI 片段按**原始文件里的轨道**拆成多条。
+///
+/// 【为什么重读文件而不是按音符分组】多轨合并之后，音符没有"来自第几条轨道"
+/// 的标记；而拆分要重建的不仅是音符，还有每条轨道的名字、tempo/拍号、角色。
+/// 片段在 Take 上保留了 `source_path`（见 `MidiTakeData::source_path`），
+/// 这里用**同一个解析器**重读 —— 结果与"当初不合并、逐轨导入"逐字相同。
+///
+/// 第一段留在原轨道，其余各建一条新轨道（与导入时多轨不合并的行为同构）。
+pub(super) fn split_midi_clip_tracks(
+    state: &AppState,
+    clip_id: String,
+    track_indices: Vec<usize>,
+) -> crate::models::TimelineStatePayload {
+    let (source_path, start_sec, track_id, clip_name, role, project_bpm) = {
+        let tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(clip) = tl.clips.iter().find(|clip| clip.id == clip_id) else {
+            return error_payload("clip_not_found");
+        };
+        let Some(take) = clip.midi_take.as_ref() else {
+            return error_payload("not_midi_item");
+        };
+        if take.source_path.trim().is_empty() {
+            return error_payload("midi_split_source_missing");
+        }
+        (
+            take.source_path.clone(),
+            clip.start_sec,
+            clip.track_id.clone(),
+            clip.name.clone(),
+            take.role,
+            tl.bpm,
+        )
+    };
+
+    let (parse_result, _) = match resolve_midi_source(state, Some(&source_path), None, Some(project_bpm))
+    {
+        Ok(value) => value,
+        Err(error) => return error_payload(&error),
+    };
+    let indices: Vec<usize> = if track_indices.is_empty() {
+        (0..parse_result.track_data.len()).collect()
+    } else {
+        track_indices
+            .iter()
+            .copied()
+            .filter(|index| *index < parse_result.track_data.len())
+            .collect()
+    };
+    if indices.is_empty() {
+        return error_payload("no_notes_in_track");
+    }
+
+    let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+    state.checkpoint_timeline(&tl, crate::state::HistoryOp::ImportMidi);
+
+    let mut created_clip_ids: Vec<String> = Vec::new();
+    let mut current_track_id = Some(track_id);
+    for (position, &index) in indices.iter().enumerate() {
+        let mut data = parse_result.track_data[index].clone();
+        if data.notes.is_empty() {
+            continue;
+        }
+        data.role = role;
+        data.preview.enabled = role == crate::midi_take::MidiTakeRole::MidiTake;
+        let track_label = if data.name.trim().is_empty() {
+            clip_name.clone()
+        } else {
+            format!("{} - {}", clip_name, data.name)
+        };
+        if position > 0 {
+            current_track_id = Some(tl.add_track(Some(track_label.clone()), None, None));
+        }
+        let length = data.effective_length_sec().max(0.1);
+        let new_clip_id = tl.add_clip(
+            current_track_id.clone(),
+            Some(track_label),
+            Some(start_sec),
+            Some(length),
+            None,
+        );
+        if let Some(clip) = tl.clips.iter_mut().find(|clip| clip.id == new_clip_id) {
+            clip.pitch_range = Some(crate::models::PitchRange {
+                min: data.notes.iter().fold(127.0f32, |m, note| m.min(note.note)),
+                max: data.notes.iter().fold(0.0f32, |m, note| m.max(note.note)),
+            });
+            clip.color = if role == crate::midi_take::MidiTakeRole::PitchReference {
+                "cyan".to_string()
+            } else {
+                "blue".to_string()
+            };
+            clip.source_path = None;
+            clip.source_path_relative = None;
+            clip.set_midi_take(data);
+        }
+        created_clip_ids.push(new_clip_id);
+    }
+
+    if created_clip_ids.is_empty() {
+        return error_payload("no_notes_in_track");
+    }
+    // 拆分 = 用 N 条替换 1 条。按 id 移除，避免按位置误删刚建出的片段。
+    tl.clips.retain(|clip| clip.id != clip_id);
+    if tl.selected_clip_id.as_deref() == Some(clip_id.as_str()) {
+        tl.selected_clip_id = created_clip_ids.first().cloned();
+    }
+    tl.sync_clip_takes_from_flat();
+    state.audio_engine.update_timeline(tl.clone());
+    let mut payload = state.timeline_payload(&tl);
+    payload.created_clip_ids = Some(created_clip_ids);
+    payload.project = Some(state.project_meta_payload());
+    payload
+}
+
 /// 导入 MIDI 文件为时间线上的 MIDI clip（无音频源）。
 ///
 /// 创建一个特殊的 clip，其中 `source_path` 为 None，`midi_note_data` 包含
@@ -672,6 +785,19 @@ pub(super) fn import_midi_as_take(
             }
         }
     }
+    /*
+     * 记录来源文件：多轨合并之后，"按轨道拆分"只能重读原始文件 —— 音符本身
+     * 没有轨道标记。剪贴板来源没有路径，保持空串（拆分入口据此不出现）。
+     */
+    let source_path = if !midi_path.is_empty() && clipboard_guid.is_none() {
+        midi_path.clone()
+    } else {
+        String::new()
+    };
+    for data in &mut parse_result.track_data {
+        data.source_path = source_path.clone();
+    }
+
     let role = match midi_role.as_deref() {
         Some("pitch_reference") => crate::midi_take::MidiTakeRole::PitchReference,
         _ => crate::midi_take::MidiTakeRole::MidiTake,
@@ -714,6 +840,7 @@ pub(super) fn import_midi_as_take(
             merged.trim_leading_silence();
         }
         merged.role = role;
+        merged.source_path = source_path.clone();
         merged.preview.enabled = role == crate::midi_take::MidiTakeRole::MidiTake;
         let length = merged.effective_length_sec().max(0.1);
         let clip_id = tl.add_clip(

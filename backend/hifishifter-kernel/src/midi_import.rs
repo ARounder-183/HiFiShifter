@@ -768,6 +768,7 @@ fn build_track_data(
                 time_signatures: time_signatures.clone(),
                 key_signatures: key_signatures.clone(),
                 name,
+                source_path: String::new(),
                 pitch_reference: Default::default(),
                 content_hash: String::new(),
                 preview: crate::midi_take::MidiPreviewSettings::default(),
