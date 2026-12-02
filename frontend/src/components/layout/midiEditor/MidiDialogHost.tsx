@@ -49,6 +49,8 @@ export interface MidiDialogHostProps extends MidiText {
     readonly pitchReference: unknown;
     readonly setPitchReferenceOptions: (options: MidiPitchReferenceOptions) => void;
     readonly snapshotData: MidiTakeSnapshot["data"] | null;
+    /** 片段长度（`clip.lengthSec`）；没有绑定片段时为 null。 */
+    readonly itemLengthSec: number | null;
     readonly primaryTimeUnit: TimeUnit;
     readonly timeContext: TimeFormatContext;
     readonly transform: MidiTransformContext;
@@ -124,6 +126,7 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
             return (
                 <MidiInfoDialog
                     data={props.snapshotData}
+                    itemLengthSec={props.itemLengthSec}
                     primaryTimeUnit={props.primaryTimeUnit}
                     timeContext={props.timeContext}
                     onClose={close}

@@ -49,6 +49,7 @@ export const MIDI_FACADE_FIELDS = {
     /** 面板根节点：外壳状态 + 菜单 + 命令入口 + 对话框装配。 */
     shell: [
         "clip",
+        "itemTarget",
         "takeId",
         "snapshot",
         "isMidiClip",
@@ -183,6 +184,8 @@ export const MIDI_FACADE_FIELDS = {
         "onCanvasContextMenu",
         "onRulerPointerDown",
         "seekClipEdge",
+        "itemTarget",
+        "setItemLength",
         "lengthSec",
         "scaleNotes",
         "selectedNotes",

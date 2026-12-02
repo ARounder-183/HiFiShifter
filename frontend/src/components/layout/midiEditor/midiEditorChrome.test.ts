@@ -1283,4 +1283,40 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         // 24 格逐条断言在它自己的测试里（表少一格就是少一条契约）。
         expect(midiSource("midiReadoutOwner.test.ts")).toContain("24 格");
     });
+
+    /*
+     * ★ 2026-12-07 的第二组：**片段边界只有一个真值**（I14）。
+     *
+     * 旧实现里 `clip.length_sec` 与 `MidiTakeData.length_sec` 是两个互不投影的数：
+     * 末端手柄改后者，时间轴画前者。于是"拖了没反应"——在插件里更糟，下一轮
+     * `project_host_item_geometry_locked` 还会用宿主的 `D_LENGTH` 把它覆盖回去。
+     *
+     * 这两条门禁钉的是形状：MIDI 目录里不许再**构造** `set_length`，边界也不许
+     * 再从 take 里取。
+     */
+    it("G-NO-SET-LENGTH：MIDI 目录里不再构造 set_length", () => {
+        const offenders: string[] = [];
+        for (const name of midiProductFiles()) {
+            const code = stripSourceComments(midiSource(name));
+            if (code.includes('type: "set_length"')) offenders.push(name);
+        }
+        expect(offenders, "片段长度是 clip 的属性，不再走 MIDI 的内容长度补丁").toEqual([]);
+        // 变体仍然存在于共享类型里（旧撤销记录要能反序列化），只是没人再发它。
+        expect(source(join("features", "midiEditor", "types.ts"))).toContain('type: "set_length"');
+    });
+
+    it("G-ITEM-BOUNDARY：派生长度来自 clip，不来自 take", () => {
+        const derived = stripSourceComments(midiSource("useMidiEditorDerived.ts"));
+        // take 的 lengthSec 曾经是这条边界的来源（`snapshot?.data.lengthSec ?? 4`）。
+        expect(derived).not.toContain("data.lengthSec");
+        expect(derived).toContain("itemTarget.lengthSec");
+        // 目标解析器自己必须读 clip 的边界。
+        const target = stripSourceComments(midiSource("midiItemTarget.ts"));
+        expect(target).toContain("clip.lengthSec");
+        expect(target).toContain("MIDI_DRAFT_ITEM_BARS");
+        // 末端提交与时间轴拖右缘是同一个入口。
+        expect(stripSourceComments(midiSource("useMidiEditorModel.ts"))).toContain(
+            "setClipStateRemote(",
+        );
+    });
 });

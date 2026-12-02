@@ -37,6 +37,7 @@ import { buildTempoMapFromTake, takeBeatsPerBar } from "./midiTimeMapping";
 import { effectiveScaleAtSec } from "../../../utils/tempoMap";
 import { resolveScaleNotes, snapToScale, type ScaleLike } from "../../../utils/musicalScales";
 import { resolveMidiEditorColors, type MidiEditorColors } from "./midiEditorColors";
+import type { MidiItemTarget } from "./midiItemTarget";
 import {
     formatCursorTime,
     formatDurationUnit,
@@ -47,6 +48,14 @@ import {
 import type { TempoMap } from "../../../utils/tempoMap";
 
 export interface MidiEditorDerivedArgs {
+    /**
+     * 编辑器当前作用于哪一段（见 `midiItemTarget`）。
+     *
+     * 【为什么边界从这里来】旧实现读 `snapshot.data.lengthSec`（take 的内容长度），
+     * 而时间轴画的是 `clip.lengthSec`。两者互不投影 —— 拖末端手柄改的永远是那个
+     * 没人看的数（I14）。
+     */
+    readonly itemTarget: MidiItemTarget;
     readonly snapshot: MidiTakeSnapshot | null;
     /** confirmed 音符表。 */
     readonly notes: readonly MidiNote[];
@@ -71,7 +80,7 @@ export interface MidiEditorDerivedArgs {
 }
 
 export interface MidiEditorDerived {
-    /** 片段长度（`length_sec`）：编辑边界，不是内容长度。 */
+    /** **片段长度**（`clip.lengthSec`）：编辑边界，不是内容长度（见 I14）。 */
     readonly lengthSec: number;
     readonly editorBpm: number;
     readonly editorBeatsPerBar: number;
@@ -103,6 +112,7 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         bpm,
         beatsPerBar,
         isDark,
+        itemTarget,
         keybindings,
         midiSettings,
         notes,
@@ -117,7 +127,13 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         tVars,
     } = args;
 
-    const lengthSec = Math.max(0.1, snapshot?.data.lengthSec ?? 4);
+    /*
+     * 边界**只**来自片段（I14）。
+     *
+     * take 的 `length_sec` 仍然是内容长度：它出现在信息对话框里、决定导出 SMF 的
+     * 末事件、是"收口到内容"的目标 —— 但它不再是这条竖线。
+     */
+    const lengthSec = itemTarget.lengthSec;
 
     /*
      * 编辑器的**音乐时间**来自 take 自己，而不是工程。

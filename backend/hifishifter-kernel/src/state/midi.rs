@@ -256,6 +256,65 @@ mod tests {
         assert_eq!(clip_ref.midi_note_data.as_ref().unwrap().len(), 1);
     }
 
+    /// **编辑 take 的内容长度不会移动片段边界（I14）。**
+    ///
+    /// 【为什么钉这一条】旧实现里 `Clip.length_sec` 与 `MidiTakeData.length_sec` 是
+    /// 两个互不投影的数：末端手柄改后者，时间轴画前者，于是"拖了没反应"。
+    /// 现在两者各归其位 —— take 长度是**内容**长度，片段长度只有 `patch_clip_state`
+    /// 能改。
+    #[test]
+    fn editing_a_take_never_moves_the_item_boundary() {
+        let (mut state, clip) = state_with_clip();
+        let before = state
+            .clips
+            .iter()
+            .find(|c| c.id == clip)
+            .unwrap()
+            .length_sec;
+        assert_eq!(before, 4.0);
+
+        let snapshot = state.midi_take_snapshot(&clip, None).unwrap();
+        let next = state
+            .edit_midi_take(
+                &clip,
+                None,
+                MidiEditPatch {
+                    expected_hash: snapshot.content_hash,
+                    ops: vec![MidiEditOp::SetLength { length_sec: 8.0 }],
+                },
+            )
+            .unwrap();
+        assert_eq!(next.length_sec, 8.0, "内容长度可以被改");
+
+        let clip_ref = state.clips.iter().find(|c| c.id == clip).unwrap();
+        assert_eq!(
+            clip_ref.length_sec, before,
+            "片段边界不跟着 take 的内容长度走"
+        );
+    }
+
+    /// **改片段长度不会动 take 的内容长度。**
+    #[test]
+    fn patching_the_item_boundary_never_touches_the_content_length() {
+        let (mut state, clip) = state_with_clip();
+        let take_before = state
+            .midi_take_snapshot(&clip, None)
+            .unwrap()
+            .data
+            .length_sec;
+
+        state.set_clip_state(&clip, Some(12.0), None, None, None, None, None, None, None, None);
+
+        let clip_ref = state.clips.iter().find(|c| c.id == clip).unwrap();
+        assert_eq!(clip_ref.length_sec, 12.0);
+        let take_after = state
+            .midi_take_snapshot(&clip, None)
+            .unwrap()
+            .data
+            .length_sec;
+        assert_eq!(take_after, take_before, "片段长度不是内容长度");
+    }
+
     /// **角色切换可以顺带写入音高参考选项，且 `None` 不会重置已有选项。**
     ///
     /// 【为什么钉这一条】"转成音高参考"与"选好压平方式"是一次用户操作：

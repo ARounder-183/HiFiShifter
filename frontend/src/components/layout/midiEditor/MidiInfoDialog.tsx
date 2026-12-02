@@ -28,6 +28,15 @@ import type { MidiText } from "./midiTransformScope";
 
 export interface MidiInfoDialogProps extends MidiText {
     readonly data: MidiTakeSnapshot["data"] | null;
+    /**
+     * 片段长度（`clip.lengthSec`）；没有绑定片段时为 null。
+     *
+     * 【为什么两个长度都要显示】它们从本轮开始是**两个数**（I14）：片段长度决定
+     * 时间轴上的矩形宽度与播放区间，内容长度是 take 里最后一个音符的结束时间。
+     * 旧实现只显示后者却把它叫"长度"，于是"片段明明更长，为什么显示 8.0 秒"
+     * 永远解释不通。
+     */
+    readonly itemLengthSec: number | null;
     readonly primaryTimeUnit: TimeUnit;
     readonly timeContext: TimeFormatContext;
     readonly onClose: () => void;
@@ -35,6 +44,7 @@ export interface MidiInfoDialogProps extends MidiText {
 
 export function MidiInfoDialog({
     data,
+    itemLengthSec,
     primaryTimeUnit,
     timeContext,
     onClose,
@@ -47,6 +57,14 @@ export function MidiInfoDialog({
         ? [
               [
                   t("midi_info_length"),
+                  itemLengthSec == null
+                      ? "—"
+                      : tVars("midi_info_duration", {
+                            value: formatDurationUnit(primaryTimeUnit, itemLengthSec, timeContext),
+                        }),
+              ],
+              [
+                  t("midi_info_content_length"),
                   tVars("midi_info_duration", {
                       value: formatDurationUnit(primaryTimeUnit, data.lengthSec, timeContext),
                   }),

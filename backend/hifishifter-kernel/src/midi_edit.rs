@@ -48,7 +48,16 @@ pub enum MidiEditOp {
     SetExpression {
         expression: Vec<MidiExpressionEvent>,
     },
-    /// 显式设置内容长度（秒）。
+    /// 显式设置**内容长度**（秒）。
+    ///
+    /// # 已废弃（deprecated）
+    ///
+    /// 片段边界由 `clip.length_sec` 拥有（见 `TimelineState::patch_clip_state` 与前端
+    /// `midiItemTarget`）。这个变体只为**读旧撤销记录**而保留：前端不再发送它，
+    /// 新代码也不该再发 —— 要改片段长度请走 `set_clip_state`。
+    ///
+    /// 【为什么保留变体而不删除】撤销记录里可能已经有它；删掉枚举项会让一份旧工程的
+    /// 撤销栈在反序列化时整体失败（用户丢掉全部历史）。
     SetLength { length_sec: f64 },
     /// 设置内容名称。
     SetName { name: String },

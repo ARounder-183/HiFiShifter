@@ -70,6 +70,19 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiEditor
     const noop = () => undefined;
     const flat = {
         clip: null,
+        /**
+         * 片段目标（I14 的唯一真值）。
+         *
+         * 【为什么这里必须有一条】面板把它的长度交给信息对话框；没有它，装配层
+         * 一读 `itemTarget.kind` 就崩 —— 这正是"新增一个字段"最容易被漏掉的地方。
+         */
+        itemTarget: {
+            kind: "draft" as const,
+            trackId: null,
+            lengthSec: 8,
+            role: "midi_take" as const,
+            writable: true,
+        },
         isMidiClip: false,
         takeId: "",
         snapshot: null,

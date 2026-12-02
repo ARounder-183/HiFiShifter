@@ -224,6 +224,7 @@ export function MidiEditorPanel(_props: Props) {
                 pitchReference={shell.snapshot?.data.pitchReference}
                 setPitchReferenceOptions={shell.setPitchReferenceOptions}
                 snapshotData={shell.snapshot?.data ?? null}
+                itemLengthSec={shell.itemTarget.kind === "item" ? shell.itemTarget.lengthSec : null}
                 primaryTimeUnit={shell.primaryTimeUnit}
                 timeContext={shell.timeContext}
                 transform={{

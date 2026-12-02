@@ -77,6 +77,7 @@ import { handleAt, type MidiNoteHandle } from "./midiNoteIdentity";
 import { latchSnap, type MidiSnapLatch } from "./midiSnapLatch";
 import { stretchNotes, type MidiTimeStretchAnchor } from "./midiTimeStretch";
 import type { MidiEditCommand } from "./midiCommandSpecs";
+import type { MidiItemTarget } from "./midiItemTarget";
 import type { MidiLaneMenuContext } from "./midiLaneContextMenu";
 import { midiNoteNavigationOrder, nextMidiNavigationIndex } from "./midiNoteNavigation";
 import type { MidiEditorViewportApi } from "./useMidiViewportState";
@@ -94,6 +95,15 @@ export const MIDI_ARROW_SCROLL_PX = 40;
  */
 export interface MidiCommandContext {
     readonly clip: ClipInfo | null;
+    /**
+     * 编辑器当前作用于哪一段（片段边界的唯一真值，见 `midiItemTarget`）。
+     *
+     * 【为什么命令层要它】"收口到内容"改的是**片段长度**；改它必须知道 clipId。
+     * 草稿态下没有 clipId，这条命令就什么都不做（物化之后才成立）。
+     */
+    readonly itemTarget: MidiItemTarget;
+    /** 改片段长度（唯一入口；与时间轴拖右缘同一个提交）。 */
+    readonly setItemLength: (lengthSec: number) => void;
     readonly takeId: string;
     readonly snapshotRef: React.MutableRefObject<MidiTakeSnapshot | null>;
     readonly pendingRef: React.MutableRefObject<
@@ -268,12 +278,20 @@ export async function stretchSelection(
     await commitNextNotes(ctx, next, indices);
 }
 
+/**
+ * 把**片段长度**收到内容的最后结束时间。
+ *
+ * 【为什么不再发 `set_length`】`set_length` 改的是 take 的**内容长度**，而时间轴
+ * 上的矩形宽度、播放区间、宿主 item 的 `D_LENGTH` 都由 `clip.lengthSec` 决定。
+ * 旧实现"收口"之后片段宽度纹丝不动 —— 用户看到的是"点了没反应"（I14）。
+ */
 export async function fitLengthToContent(ctx: MidiCommandContext) {
-    const { baseNotes, commitOps } = ctx;
+    const { baseNotes, itemTarget, setItemLength } = ctx;
+    if (itemTarget.kind !== "item") return;
     const base = baseNotes();
     const maxEnd = base.reduce((max, note) => Math.max(max, note.endSec), 0);
     if (!(maxEnd > 0)) return;
-    await commitOps([{ type: "set_length", lengthSec: Math.ceil(maxEnd * 1000) / 1000 }]);
+    setItemLength(maxEnd);
 }
 
 export async function copySelectionAsSmf(ctx: MidiCommandContext) {

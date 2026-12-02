@@ -1,0 +1,284 @@
+// @vitest-environment jsdom
+/**
+ * 片段末端**命中带**的两组契约。
+ *
+ * # 1. 可访问性（继承自旧手柄，一条不删）
+ *
+ * 它曾经是 `role="separator"` 的 11×6 像素 div：没有 `tabIndex`、没有
+ * `aria-valuenow`，**键盘用户没有任何办法改片段长度**。这里钉住"它是一个真正的
+ * slider"：Tab 可达、方向键可改、aria 值跟着变、一次按键一个撤销单元。
+ *
+ * # 2. 整宽命中带（本轮新增）
+ *
+ * 命中面从"末端那 11×6 像素"变成"标尺底部整条 6px"。这条变化修的不是手感，而是
+ * 一个**不可达**：末端跑出视口之后，那枚浮块跟着一起跑出去了，用户没有任何办法
+ * 把它拖回来。这里用一条完整的 `pointerdown → pointermove → pointerup` 序列钉住
+ * 它 —— 旧实现从来没有被这样的序列驱动过（F-18）。
+ */
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+
+import { MIDI_ITEM_LENGTH } from "../../../features/midiEditor/settings";
+import { MIDI_ITEM_END_HIT_PX, MidiItemEndBand } from "./MidiItemEndBand";
+import type { MidiViewport } from "./midiViewport";
+
+const VIEW = {
+    pxPerSec: 100,
+    scrollLeftPx: 0,
+    scrollTopPx: 0,
+    contentWidthPx: 4000,
+    paddedContentWidthPx: 4800,
+    rowHeightPx: 12,
+    viewportWidthPx: 800,
+    viewportHeightPx: 400,
+} as unknown as MidiViewport;
+
+let host: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+});
+
+afterEach(async () => {
+    await act(async () => root.unmount());
+    document.body.innerHTML = "";
+});
+
+/**
+ * 造一个指针事件。
+ *
+ * 【为什么不直接用 `new PointerEvent`】jsdom 对 `PointerEvent` 的支持随版本变化，
+ * 而 React 只读 `nativeEvent.pointerId` / `buttons`。用一个 MouseEvent + 补两个只读
+ * 字段，在任何 jsdom 版本上行为一致。
+ */
+function pointerEvent(
+    type: string,
+    init: { pointerId: number; clientX: number; clientY: number; button?: number },
+): Event {
+    const Ctor = (globalThis as { PointerEvent?: typeof MouseEvent }).PointerEvent ?? MouseEvent;
+    const event = new Ctor(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: init.clientX,
+        clientY: init.clientY,
+        button: init.button ?? 0,
+    });
+    Object.defineProperty(event, "pointerId", { value: init.pointerId, configurable: true });
+    Object.defineProperty(event, "buttons", { value: 1, configurable: true });
+    return event;
+}
+
+function mount(overrides: Partial<Record<string, unknown>> = {}) {
+    /*
+     * 草稿与读取器必须**连起来**：面板的 `readItemEndSec` 读的就是 `onDraft` 写进去
+     * 的那个 ref（`itemEndDraftRef`）。把它们各造一个常量，测的就不是真实接线 ——
+     * 拖动时锚点会不会跟手，只有连起来才测得到。
+     */
+    let draft: number | null = null;
+    const props = {
+        readViewport: () => VIEW,
+        readItemEndSec: () => draft ?? 2.5,
+        onDraft: vi.fn((next: number | null) => {
+            draft = next;
+        }),
+        onCommit: vi.fn(),
+        onReset: vi.fn(),
+        onReadout: vi.fn(),
+        onReadoutEnd: vi.fn(),
+        subscribePaint: () => () => {},
+        gridSec: 0.25,
+        barSec: 2,
+        snapEnabled: true,
+        label: "Item end",
+        tooltip: "Drag to change the clip length",
+        disabledTooltip: "The host does not allow resizing this item",
+        canResize: true,
+        isNoSnap: () => false,
+        formatLength: (sec: number) => sec.toFixed(2) + "s",
+        ...overrides,
+    };
+    act(() => {
+        root.render(<MidiItemEndBand {...props} />);
+    });
+    const element = host.querySelector<HTMLElement>("[data-hs-midi-item-end]");
+    if (!element) throw new Error("band not rendered");
+    return { element, props };
+}
+
+function press(element: HTMLElement, key: string) {
+    act(() => {
+        element.dispatchEvent(
+            new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+        );
+    });
+}
+
+test("是 role=slider，Tab 可达，aria 值域与当前值都在", () => {
+    const { element } = mount();
+    expect(element.getAttribute("role")).toBe("slider");
+    expect(element.getAttribute("tabindex")).toBe("0");
+    expect(element.getAttribute("aria-valuemin")).toBe(String(MIDI_ITEM_LENGTH.min));
+    expect(element.getAttribute("aria-valuemax")).toBe(String(MIDI_ITEM_LENGTH.max));
+    expect(element.getAttribute("aria-valuenow")).toBe("2.5");
+    expect(element.getAttribute("aria-valuetext")).toBe("2.50s");
+    expect(element.getAttribute("role")).not.toBe("separator");
+});
+
+test("命中带是整宽的 6px，锚点不可点", () => {
+    const { element } = mount();
+    expect(MIDI_ITEM_END_HIT_PX).toBe(6);
+    expect(element.style.height).toBe("6px");
+    // 整宽：左右都贴边（旧实现是 `-translate-x-1/2` + `left: x`）。
+    expect(element.className).toContain("left-0");
+    expect(element.className).toContain("right-0");
+    expect(element.className).toContain("cursor-col-resize");
+    // 锚点只是视觉锚点：它不能吃掉命中面积。
+    const anchor = element.firstElementChild as HTMLElement;
+    expect(anchor.className).toContain("pointer-events-none");
+    // 末端在 2.5s × 100px/s = 250px 处。
+    expect(anchor.style.left).toBe("250px");
+});
+
+test("末端跑出视口时只藏锚点，命中带仍在（这是它存在的理由）", () => {
+    const { element } = mount({ readItemEndSec: () => 100 });
+    const anchor = element.firstElementChild as HTMLElement;
+    expect(anchor.style.display).toBe("none");
+    expect(element.style.height).toBe("6px");
+});
+
+test("完整 down → move × 3 → up：草稿跟手、读数上屏、松手一条提交", () => {
+    const { element, props } = mount();
+    act(() => {
+        element.dispatchEvent(
+            pointerEvent("pointerdown", { pointerId: 1, clientX: 300, clientY: 10 }),
+        );
+    });
+    // 每帧都写草稿 + 读数（今天拖末端手柄完全没有数值反馈，S-15）。
+    for (const clientX of [340, 380, 400]) {
+        act(() => {
+            window.dispatchEvent(
+                pointerEvent("pointermove", { pointerId: 1, clientX, clientY: 10 }),
+            );
+        });
+    }
+    expect(props.onDraft).toHaveBeenLastCalledWith(3.5);
+    expect(props.onReadout).toHaveBeenCalled();
+    const anchor = element.firstElementChild as HTMLElement;
+    // 3.5s × 100px/s = 350px。
+    expect(anchor.style.left).toBe("350px");
+
+    act(() => {
+        window.dispatchEvent(
+            pointerEvent("pointerup", { pointerId: 1, clientX: 400, clientY: 10 }),
+        );
+    });
+    expect(props.onDraft).toHaveBeenLastCalledWith(null);
+    expect(props.onReadoutEnd).toHaveBeenCalled();
+    expect(props.onCommit).toHaveBeenCalledTimes(1);
+    expect(props.onCommit).toHaveBeenCalledWith(3.5);
+});
+
+test("拖回原位（零改动）不产生提交，但草稿与读数都要收干净", () => {
+    const { element, props } = mount();
+    act(() => {
+        element.dispatchEvent(
+            pointerEvent("pointerdown", { pointerId: 1, clientX: 300, clientY: 10 }),
+        );
+    });
+    act(() => {
+        window.dispatchEvent(
+            pointerEvent("pointermove", { pointerId: 1, clientX: 302, clientY: 10 }),
+        );
+    });
+    act(() => {
+        window.dispatchEvent(
+            pointerEvent("pointerup", { pointerId: 1, clientX: 302, clientY: 10 }),
+        );
+    });
+    expect(props.onCommit).not.toHaveBeenCalled();
+    expect(props.onDraft).toHaveBeenLastCalledWith(null);
+    expect(props.onReadoutEnd).toHaveBeenCalled();
+});
+
+test("pointercancel 回滚：不提交", () => {
+    const { element, props } = mount();
+    act(() => {
+        element.dispatchEvent(
+            pointerEvent("pointerdown", { pointerId: 1, clientX: 300, clientY: 10 }),
+        );
+    });
+    act(() => {
+        window.dispatchEvent(
+            pointerEvent("pointermove", { pointerId: 1, clientX: 400, clientY: 10 }),
+        );
+    });
+    act(() => {
+        window.dispatchEvent(
+            pointerEvent("pointercancel", { pointerId: 1, clientX: 400, clientY: 10 }),
+        );
+    });
+    expect(props.onCommit).not.toHaveBeenCalled();
+    expect(props.onDraft).toHaveBeenLastCalledWith(null);
+});
+
+test("→ 一步网格，一次按键一条提交", () => {
+    const { element, props } = mount();
+    press(element, "ArrowRight");
+    expect(props.onCommit).toHaveBeenCalledTimes(1);
+    expect(props.onCommit).toHaveBeenCalledWith(2.75);
+});
+
+test("按住「免吸附」键时步长变成 1ms（不是写死 Shift）", () => {
+    const { element, props } = mount({ isNoSnap: () => true });
+    press(element, "ArrowRight");
+    expect(props.onCommit).toHaveBeenCalledWith(2.501);
+});
+
+test("Home / End 到值域两端，Enter 复位", () => {
+    const { element, props } = mount();
+    press(element, "Home");
+    expect(props.onCommit).toHaveBeenCalledWith(MIDI_ITEM_LENGTH.min);
+    press(element, "End");
+    expect(props.onCommit).toHaveBeenCalledWith(MIDI_ITEM_LENGTH.max);
+    press(element, "Enter");
+    expect(props.onReset).toHaveBeenCalledTimes(1);
+});
+
+test("PageUp / PageDown = ±1 小节（DAW 的通用步长）", () => {
+    const { element, props } = mount();
+    press(element, "PageUp");
+    expect(props.onCommit).toHaveBeenCalledWith(4.5);
+    press(element, "PageDown");
+    expect(props.onCommit).toHaveBeenCalledWith(0.5);
+});
+
+test("已经在上界时按 → 不产生空提交", () => {
+    const { element, props } = mount({ readItemEndSec: () => MIDI_ITEM_LENGTH.max });
+    press(element, "ArrowRight");
+    expect(props.onCommit).not.toHaveBeenCalled();
+});
+
+test("宿主不允许改长度：aria-disabled、tooltip 换成原因、拖动与按键都不写", () => {
+    const { element, props } = mount({ canResize: false });
+    expect(element.getAttribute("aria-disabled")).toBe("true");
+    expect(element.getAttribute("data-tooltip")).toBe("The host does not allow resizing this item");
+    act(() => {
+        element.dispatchEvent(
+            pointerEvent("pointerdown", { pointerId: 1, clientX: 300, clientY: 10 }),
+        );
+    });
+    act(() => {
+        window.dispatchEvent(
+            pointerEvent("pointermove", { pointerId: 1, clientX: 400, clientY: 10 }),
+        );
+    });
+    expect(props.onDraft).not.toHaveBeenCalled();
+    press(element, "ArrowRight");
+    expect(props.onCommit).not.toHaveBeenCalled();
+    // 仍然可聚焦：用户需要知道"这里有东西，只是宿主不允许"。
+    expect(element.getAttribute("tabindex")).toBe("0");
+});

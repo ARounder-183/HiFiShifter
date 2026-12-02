@@ -1,26 +1,36 @@
 /**
- * 标尺底部的**片段末端手柄** —— 一个真正的 `role="slider"`。
+ * 标尺底部的**片段末端命中带** —— 一条整宽的 6px 带，不是一枚 11×6 的浮块。
  *
- * # 为什么手柄在标尺上
+ * # 为什么整宽
  *
- * 片段长度是**时间**属性，不是卷帘属性：它属于标尺这一排。放在卷帘里会和"拖动音符末端"
- * 抢同一块像素；放在标尺底部则既不挡音符，也和 DAW 的 item-end 手柄位置一致。
+ * REAPER 的 item-end 手柄本身就是"标尺上任意位置都能拖"：指针一进入这条带就变成
+ * `col-resize`，按住后抓的是**当前片段末端**。整宽带还解决了一个隐蔽问题 ——
+ * 片段末端在视口之外时，用户原本没有任何办法把它拖回来（那枚 11×6 的浮块跟着
+ * 末端一起跑到视口外了）。现在只要在带内任意处按下，就会从"当前长度"开始拖。
  *
- * # 交互
+ * ```text
+ * 标尺 48px
+ *   1   2   3   4  ...
+ * +---------------------------------------------------+
+ * |                                                   |
+ * +-------------------------------------------------+-+  <- 6px 命中带（整宽）
+ *                                                    ^
+ *                                               末端锚点（3x6，pointer-events: none）
+ * ```
  *
- * | 输入 | 行为 |
- * |---|---|
- * | 拖动 | 改长度（吸附到当前网格；按住"免吸附"键时自由） |
- * | ←/→ | 一步网格（按住"免吸附"键 = 1ms） |
- * | Home / End | 到最小 / 最大长度 |
- * | Enter / 双击 | 收口到内容长度（fitLengthFromContent） |
+ * # 为什么它仍然是 `role="slider"`
  *
- * # 为什么它是 slider 而不是 `role="separator"`
- *
- * 旧实现是一个 `role="separator"` 的 11×6 像素 div：没有 `tabIndex`、没有
+ * 旧实现是一个 `role="separator"` 的 11×6 div：没有 `tabIndex`、没有
  * `aria-valuenow`、键盘完全够不到。**键盘用户没有任何办法改片段长度** ——
  * 而这是一个有明确数值（秒）、有明确值域（`MIDI_ITEM_LENGTH`）的控件，
  * 它本来就该是 slider（I11：可访问性不是补丁）。
+ *
+ * | 键 | 行为 |
+ * |---|---|
+ * | ← / → | 一步网格（按住「免吸附」键 = 1ms） |
+ * | Home / End | 到最小 / 最大长度 |
+ * | PageUp / PageDown | ±1 小节 |
+ * | Enter / 双击 | 收口到内容末端 |
  *
  * # 为什么 aria 值走命令式写入
  *
@@ -28,14 +38,23 @@
  * React state，每一次 pointermove 都要重渲染整个面板。这里在同一个 `place()`
  * 里写位置与值：读屏在焦点元素上会读到最新的 `aria-valuenow` / `aria-valuetext`。
  *
- * 一次按键 = 一个撤销单元（与拖动一致：松手/按键各提交一条 `set_length`）。
+ * 一次拖动 / 一次按键 = 一个撤销单元（松手 / 按键各提交一条 `set_clip_state`）。
  */
 import React from "react";
 
 import { MIDI_ITEM_LENGTH } from "../../../features/midiEditor/settings";
 import { registerDragAbort } from "../../../utils/gestureFocusGuard";
 import { startPointerGesture } from "../pianoRoll/gestures/pointerGesture";
+import { clampMidiItemLength } from "./midiItemTarget";
 import { secToX, type MidiViewport } from "./midiViewport";
+
+/**
+ * 命中带高度（CSS px）。
+ *
+ * 【为什么是 6】它是"标尺底部的一条带"，与标尺里其它可点区域不重叠；再高就会
+ * 抢走标尺定位的指针面积，再低在 4K 屏上只剩 3 物理像素。
+ */
+export const MIDI_ITEM_END_HIT_PX = 6;
 
 /** 修饰键判定的最小事件形状（与 `isModifierActive` 的入参一致）。 */
 type ModifierEventLike = {
@@ -45,17 +64,22 @@ type ModifierEventLike = {
     readonly metaKey?: boolean;
 };
 
-export function MidiItemEndHandle({
+export function MidiItemEndBand({
     readViewport,
     readItemEndSec,
     onDraft,
     onCommit,
     onReset,
+    onReadout,
+    onReadoutEnd,
     subscribePaint,
     gridSec,
+    barSec,
     snapEnabled,
     label,
     tooltip,
+    disabledTooltip,
+    canResize,
     isNoSnap,
     formatLength,
 }: {
@@ -65,19 +89,28 @@ export function MidiItemEndHandle({
     onDraft: (lengthSec: number | null) => void;
     onCommit: (lengthSec: number) => void;
     onReset: () => void;
+    /** 拖动中显示长度读数（与音符拉伸同一套模板键）。 */
+    onReadout: (anchor: { clientX: number; clientY: number }, lengthSec: number) => void;
+    onReadoutEnd: () => void;
     subscribePaint: (listener: () => void) => () => void;
     gridSec: number;
+    /** 一小节的秒数（PageUp / PageDown 的步长）。 */
+    barSec: number;
     snapEnabled: boolean;
     label: string;
     tooltip: string;
+    /** 宿主不允许改长度时的说明（不是"消失"，而是"说明为什么不能"）。 */
+    disabledTooltip: string;
+    canResize: boolean;
     /** 事件是否按住「免吸附」修饰键（用户绑定，不是写死的 Shift）。 */
     isNoSnap: (event: ModifierEventLike) => boolean;
     /** 秒 → 当前时间单位的可读文本（与标尺、读数同一套格式化器）。 */
     formatLength: (lengthSec: number) => string;
 }) {
     const hostRef = React.useRef<HTMLDivElement | null>(null);
+    const anchorRef = React.useRef<HTMLDivElement | null>(null);
 
-    /** 把 handle 放到当前片段末端（视口坐标，每帧刷新），并同步 aria 值。 */
+    /** 把末端锚点放到当前片段末端（视口坐标，每帧刷新），并同步 aria 值。 */
     const place = React.useCallback(() => {
         const host = hostRef.current;
         if (!host) return;
@@ -88,15 +121,19 @@ export function MidiItemEndHandle({
          * 【为什么 aria 值在这里写】见模块头。`aria-valuenow` 用毫秒整数：读屏与
          * 断言都需要一个稳定、可比较的数；`aria-valuetext` 才是给人念的那一句。
          */
-        host.setAttribute("aria-valuenow", String(Math.round(lengthSec * 1000) / 1000));
+        host.setAttribute("aria-valuenow", String(clampMidiItemLength(lengthSec)));
         host.setAttribute("aria-valuetext", formatLength(lengthSec));
-        // 视口外不显示（留 2px 余量，避免半枚把手贴在边缘闪）。
+        const anchor = anchorRef.current;
+        if (!anchor) return;
+        // 视口外不画锚点（留 2px 余量，避免半条锚点贴在边缘闪）。
+        // 【为什么只藏锚点、不藏命中带】带是整宽的：末端跑出视口时，用户仍然
+        // 需要在带内按下去把它拖回来。
         if (x < -2 || x > view.viewportWidthPx + 2) {
-            host.style.display = "none";
+            anchor.style.display = "none";
             return;
         }
-        host.style.display = "";
-        host.style.left = `${x}px`;
+        anchor.style.display = "";
+        anchor.style.left = `${x}px`;
     }, [formatLength, readItemEndSec, readViewport]);
 
     React.useLayoutEffect(() => {
@@ -111,6 +148,7 @@ export function MidiItemEndHandle({
             event.stopPropagation();
             // 拖动前先聚焦：松手后键盘可以继续微调（与原生滑块一致）。
             event.currentTarget.focus({ preventScroll: true });
+            if (!canResize) return;
             const view = readViewport();
             const startX = event.clientX;
             const startLength = Math.max(MIDI_ITEM_LENGTH.min, readItemEndSec());
@@ -126,13 +164,19 @@ export function MidiItemEndHandle({
                         snapEnabled && !isNoSnap(move) && gridSec > 1e-9
                             ? Math.round(raw / gridSec) * gridSec
                             : raw;
-                    draft = Math.max(MIDI_ITEM_LENGTH.min, Math.min(MIDI_ITEM_LENGTH.max, snapped));
+                    draft = clampMidiItemLength(snapped);
                     onDraft(draft);
+                    // 锚点自己跟手：不依赖"下一帧有人重绘"（拖动期间不碰 React）。
+                    place();
+                    // 读数跟着手指：今天拖末端手柄完全没有数值反馈（S-15）。
+                    onReadout({ clientX: move.clientX, clientY: move.clientY }, draft);
                 },
                 onEnd: (reason) => {
                     abort?.();
                     abort = null;
                     onDraft(null);
+                    place();
+                    onReadoutEnd();
                     if (reason === "cancel") return;
                     if (Math.abs(draft - startLength) < 1e-6) return;
                     onCommit(draft);
@@ -140,11 +184,24 @@ export function MidiItemEndHandle({
             });
             abort = registerDragAbort(() => handle.end("cancel"));
         },
-        [gridSec, isNoSnap, onCommit, onDraft, readItemEndSec, readViewport, snapEnabled],
+        [
+            canResize,
+            gridSec,
+            isNoSnap,
+            onCommit,
+            onDraft,
+            onReadout,
+            onReadoutEnd,
+            place,
+            readItemEndSec,
+            readViewport,
+            snapEnabled,
+        ],
     );
 
     const onKeyDown = React.useCallback(
         (event: React.KeyboardEvent<HTMLDivElement>) => {
+            if (!canResize) return;
             const current = Math.max(MIDI_ITEM_LENGTH.min, readItemEndSec());
             /*
              * 步长：一步网格；按住「免吸附」键 = 1ms 精细调整。
@@ -165,6 +222,12 @@ export function MidiItemEndHandle({
                 case "ArrowUp":
                     next = current + step;
                     break;
+                case "PageDown":
+                    next = current - Math.max(0.05, barSec);
+                    break;
+                case "PageUp":
+                    next = current + Math.max(0.05, barSec);
+                    break;
                 case "Home":
                     next = MIDI_ITEM_LENGTH.min;
                     break;
@@ -181,12 +244,12 @@ export function MidiItemEndHandle({
             }
             event.preventDefault();
             event.stopPropagation();
-            const clamped = Math.max(MIDI_ITEM_LENGTH.min, Math.min(MIDI_ITEM_LENGTH.max, next));
+            const clamped = clampMidiItemLength(next);
             if (Math.abs(clamped - current) < 1e-9) return;
             // 一次按键 = 一个撤销单元（与拖动松手一致）。
             onCommit(clamped);
         },
-        [gridSec, isNoSnap, onCommit, onReset, readItemEndSec, snapEnabled],
+        [barSec, canResize, gridSec, isNoSnap, onCommit, onReset, readItemEndSec, snapEnabled],
     );
 
     return (
@@ -199,12 +262,11 @@ export function MidiItemEndHandle({
             aria-label={label}
             aria-valuemin={MIDI_ITEM_LENGTH.min}
             aria-valuemax={MIDI_ITEM_LENGTH.max}
-            data-tooltip={tooltip}
-            className="absolute z-20 -translate-x-1/2 cursor-col-resize select-none"
+            aria-disabled={canResize ? undefined : true}
+            data-tooltip={canResize ? tooltip : disabledTooltip}
+            className="absolute bottom-0 left-0 right-0 z-20 cursor-col-resize select-none"
             style={{
-                bottom: 0,
-                width: 11,
-                height: 6,
+                height: MIDI_ITEM_END_HIT_PX,
                 touchAction: "none",
             }}
             onPointerDown={onPointerDown}
@@ -212,15 +274,16 @@ export function MidiItemEndHandle({
             onDoubleClick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
+                if (!canResize) return;
                 onReset();
             }}
         >
             <div
-                className="pointer-events-none absolute left-1/2 rounded-sm"
+                ref={anchorRef}
+                className="pointer-events-none absolute top-0 rounded-sm"
                 style={{
-                    top: 0,
                     width: 3,
-                    height: 6,
+                    height: MIDI_ITEM_END_HIT_PX,
                     transform: "translateX(-50%)",
                     background: "var(--qt-text-muted)",
                     opacity: 0.75,

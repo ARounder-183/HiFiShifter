@@ -102,6 +102,13 @@ import { useMidiInteractionScope } from "./midiInteractionScope";
 import { useMidiEditorCanvasHandlers } from "./useMidiEditorCanvasHandlers";
 import { useMidiEditorLaneGestures } from "./useMidiEditorLaneGestures";
 import { useMidiEditorDerived } from "./useMidiEditorDerived";
+import {
+    clampMidiItemLength,
+    midiBarSec,
+    midiDraftLengthSec,
+    resolveMidiItemTarget,
+} from "./midiItemTarget";
+import { setClipStateRemote } from "../../../features/session/thunks/timelineThunks";
 import { useMidiGhostNotes } from "./useMidiGhostNotes";
 import { useMidiDialogs } from "./useMidiDialogs";
 import {
@@ -143,6 +150,9 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     const isDark = themeMode === "dark";
 
     const clips = useAppSelector((state) => state.session.clips);
+    const tracks = useAppSelector((state) => state.session.tracks);
+    /** 空编辑器落在哪条轨道（"选中轨道 → 第一条"）。 */
+    const selectedTrackId = useAppSelector((state) => state.session.selectedTrackId);
     const bpm = useAppSelector((state) => state.session.bpm);
     const beatsPerBar = useAppSelector((state) => state.session.project.beatsPerBar);
     const midiSettings = useAppSelector((state) => state.session.midiEditor);
@@ -259,6 +269,20 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     );
     const isMidiClip = clip != null && resolveClipContentKind(clip) !== "audio";
     const bindingKey = midiSessionBindingKey(clipId, takeId || null);
+
+    // ── 能力位 ──────────────────────────────────────────────────────
+    /*
+     * 插件里**只有活动 take 可写**：宿主的 `MIDI_SetAllEvts` 只对活动 take 开放，对其它
+     * take 的写请求会被回成一句英文错误（"MIDI editing is limited to the active take
+     * of a host item"）。与其让用户点一下再看到那句英文，不如在这里就把"不可写"算出来：
+     * 工具条显示「只读：宿主只允许编辑活动 Take」，写入口全部消失。
+     *
+     * 独立 App 不受此限（后端本来就允许写任意 take）。
+     */
+    const takeReadonly =
+        isPluginMode() && clip?.activeTakeId != null && takeId !== clip.activeTakeId;
+    /** 宿主是否允许写入（与 take 无关的那一半）。 */
+    const hostWritable = !isPluginMode() || canWriteHostMidi();
 
     /*
      * 内容三层（confirmed / pending / draft）与画布的瞬态层。
@@ -424,11 +448,67 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     const gestureEndRef = React.useRef<((reason?: GestureEndReason) => void) | null>(null);
     const longPressTimerRef = React.useRef<number | null>(null);
 
+    /**
+     * 编辑器当前作用于哪一段（**片段边界的唯一真值**，见 `midiItemTarget`）。
+     *
+     * 【为什么在派生值之前】`lengthSec` 就是它给出的那条边界；派生值、视口内容宽、
+     * 越界判定、末端命中带全部以它为输入（I14）。
+     */
+    const itemTarget = React.useMemo(
+        () =>
+            resolveMidiItemTarget({
+                clip,
+                isMidiClip,
+                takeId: takeId || null,
+                role: snapshot?.role ?? null,
+                takeReadonly,
+                hostWritable,
+                fallbackTrackId: selectedTrackId ?? tracks[0]?.id ?? null,
+                draftLengthSec: midiDraftLengthSec(midiBarSec(bpm, beatsPerBar)),
+            }),
+        [
+            bpm,
+            beatsPerBar,
+            clip,
+            hostWritable,
+            isMidiClip,
+            selectedTrackId,
+            snapshot?.role,
+            takeId,
+            takeReadonly,
+            tracks,
+        ],
+    );
+
+    /**
+     * 改片段长度（**唯一**提交入口）。
+     *
+     * 【为什么是 `set_clip_state` 而不是 MIDI 编辑操作】片段长度是**时间轴属性**：
+     * 它决定矩形宽度、播放区间、宿主 item 的 `D_LENGTH`。MIDI 的 `set_length`
+     * 改的是 take 的内容长度 —— 那是另一个数（I14）。时间轴拖右缘用的也是这一条。
+     *
+     * 一次拖动 / 一次按键 = 一个 `checkpoint` = 一个撤销单元。
+     */
+    const setItemLength = React.useCallback(
+        (lengthSec: number) => {
+            if (itemTarget.kind !== "item") return;
+            void dispatch(
+                setClipStateRemote({
+                    clipId: itemTarget.clipId,
+                    lengthSec: clampMidiItemLength(lengthSec),
+                    checkpoint: true,
+                }),
+            );
+        },
+        [dispatch, itemTarget],
+    );
+
     /*
      * 派生值（长度 / 网格 / 时间上下文 / 音阶 / 读数格式化 / 快捷键列）。
      * 见 `useMidiEditorDerived` 头注 —— 它们一个都不写状态，只回答"当前是什么"。
      */
     const derived = useMidiEditorDerived({
+        itemTarget,
         snapshot,
         notes,
         pending,
@@ -644,18 +724,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         };
     }, [bindingKey, subscribe]);
 
-    // ── 能力位 ──────────────────────────────────────────────────────
-    /*
-     * 插件里**只有活动 take 可写**：宿主的 `MIDI_SetAllEvts` 只对活动 take 开放，对其它
-     * take 的写请求会被回成一句英文错误（"MIDI editing is limited to the active take
-     * of a host item"）。与其让用户点一下再看到那句英文，不如在这里就把"不可写"算出来：
-     * 工具条显示「只读：宿主只允许编辑活动 Take」，写入口全部消失。
-     *
-     * 独立 App 不受此限（后端本来就允许写任意 take）。
-     */
-    const takeReadonly =
-        isPluginMode() && clip?.activeTakeId != null && takeId !== clip.activeTakeId;
-    const canWrite = (!isPluginMode() || canWriteHostMidi()) && !takeReadonly;
+    // ── 能力位（`takeReadonly` / `hostWritable` 见文件上方）──────────
+    const canWrite = hostWritable && !takeReadonly;
     /**
      * 释放力度能否**读回**。
      *
@@ -785,6 +855,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      */
     const commands = useMidiCommands({
         clip,
+        itemTarget,
+        setItemLength,
         takeId,
         snapshotRef,
         pendingRef,
@@ -1193,6 +1265,10 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         selectedCount: selectedNotes.length,
         expressionEvents,
         ghostNotes,
+        /** 片段边界（I14）：长度、起点、角色、能不能写都从这里来。 */
+        itemTarget,
+        /** 改片段长度（与时间轴拖右缘同一个提交入口）。 */
+        setItemLength,
         lengthSec,
         gridSec,
         grid,

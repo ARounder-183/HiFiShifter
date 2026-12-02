@@ -40,7 +40,8 @@ import { MidiLaneLabel } from "./MidiLaneLabel";
 import { MidiLaneStack } from "./MidiLaneStack";
 import { MidiNoteInspectorRail } from "./MidiNoteInspectorRail";
 import { MidiItemBoundary } from "./MidiItemBoundary";
-import { MidiItemEndHandle } from "./MidiItemEndHandle";
+import { MidiItemEndBand } from "./MidiItemEndBand";
+import { midiBarSec } from "./midiItemTarget";
 import {
     MIDI_LANE_HEIGHT,
     fitMidiLaneHeights,
@@ -91,7 +92,7 @@ export function MidiEditorArea({
         seekClipEdge,
     } = roll;
 
-    const { t, tf } = useI18n();
+    const { t, tf, tVars } = useI18n();
     const tempoMap = editorTempoMap;
     const tempoMapVisible = useAppSelector((state) => state.session.tempoMapVisible);
     const timelineSnap = useAppSelector((state) => state.session.timelineSnap);
@@ -169,22 +170,16 @@ export function MidiEditorArea({
      * 不碰 React"这条硬约束直接冲突。
      */
     const itemEndDraftRef = React.useRef<number | null>(null);
-    /**
-     * 已提交、等回读的片段长度（**乐观层**）。
+    /*
+     * 边界读数：草稿优先，否则就是 **clip 的长度**。
      *
-     * 【为什么需要】拖动末端手柄松手后，提交要等一次 IPC + 回读才更新 `snapshot`。
-     * 若这期间只读 `roll.lengthSec`，边界线会先弹回旧位置、再跳到新位置 —— 一次
-     * 可见的闪动。这里把提交值记住，直到回读的长度追上它为止。
+     * 【为什么不再有"等回读"的乐观层】`set_clip_state` 的 `pending` reducer 会
+     * 立刻把 `clip.lengthSec` 写成提交值（`applyOptimisticClipState`），因此
+     * `roll.lengthSec` 在下一个渲染就已经是新值。旧实现另存一份"已提交值"，
+     * 它的清空条件是"回读追上提交值" —— 一旦提交失败，那个值就永久挡住真实长度。
      */
-    const committedItemEndRef = React.useRef<number | null>(null);
-    React.useEffect(() => {
-        const pending = committedItemEndRef.current;
-        if (pending != null && Math.abs(roll.lengthSec - pending) < 1e-6) {
-            committedItemEndRef.current = null;
-        }
-    }, [roll.lengthSec]);
     const readItemEndSec = React.useCallback(
-        () => itemEndDraftRef.current ?? committedItemEndRef.current ?? Math.max(0, roll.lengthSec),
+        () => itemEndDraftRef.current ?? Math.max(0, roll.lengthSec),
         [roll.lengthSec],
     );
     const setItemEndDraft = React.useCallback(
@@ -194,15 +189,12 @@ export function MidiEditorArea({
         },
         [viewportApi.kernel],
     );
+    /** 一次拖动 / 一次按键 = 一条 `set_clip_state` = 一个撤销单元。 */
     const commitItemEnd = React.useCallback(
-        (lengthSec: number) => {
-            // 一次拖动 = 一条 set_length = 一个撤销单元（向上取整到 1ms，去掉浮点尾巴）。
-            const rounded = Math.max(0.05, Math.round(lengthSec * 1000) / 1000);
-            committedItemEndRef.current = rounded;
-            void roll.commitOps([{ type: "set_length", lengthSec: rounded }]);
-        },
+        (lengthSec: number) => roll.setItemLength(lengthSec),
         [roll],
     );
+    const barSec = midiBarSec(timeContext.bpm, timeContext.beatsPerBar);
 
     /*
      * 选区数量的 dev 出口：验收脚本要在不读 React 内部状态的情况下确认
@@ -585,8 +577,8 @@ export function MidiEditorArea({
                         timelineSnap={timelineSnap}
                         fallbackDenominator={project.timeSignatureDenominator}
                     />
-                    {/* 片段末端手柄：贴在标尺底部，拖它改长度（见组件头注）。 */}
-                    <MidiItemEndHandle
+                    {/* 片段末端命中带：标尺底整宽 6px，拖它改片段长度（见组件头注）。 */}
+                    <MidiItemEndBand
                         readViewport={readViewport}
                         readItemEndSec={readItemEndSec}
                         onDraft={setItemEndDraft}
@@ -594,11 +586,23 @@ export function MidiEditorArea({
                         onReset={() => {
                             void roll.fitLengthToContent();
                         }}
+                        onReadout={(anchor, lengthSec) => {
+                            roll.readout.showPointer(anchor, [
+                                tVars("midi_readout_length_value", {
+                                    label: t("midi_readout_length"),
+                                    value: roll.readoutDuration(lengthSec),
+                                }),
+                            ]);
+                        }}
+                        onReadoutEnd={() => roll.readout.hidePointer()}
                         subscribePaint={subscribePaint}
                         gridSec={roll.gridSec}
+                        barSec={barSec}
                         snapEnabled={roll.snapEnabled}
                         label={t("midi_item_end")}
                         tooltip={t("midi_item_end_tooltip")}
+                        disabledTooltip={t("midi_item_end_disabled")}
+                        canResize={roll.itemTarget.writable}
                         isNoSnap={roll.isNoSnapEvent}
                         formatLength={roll.readoutDuration}
                     />
