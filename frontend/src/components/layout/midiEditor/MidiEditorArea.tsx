@@ -44,10 +44,18 @@ import { MidiLaneGrip } from "./MidiLaneGrip";
 import { MIDI_LANE_HEIGHT } from "../../../features/midiEditor/settings";
 import { MidiPlayheadOverlay, type MidiPlayheadCanvasHandle } from "./MidiPlayheadOverlay";
 import { MidiPlayheadDriver } from "./MidiPlayheadDriver";
-import type { MidiEditorModel } from "./useMidiEditorModel";
+import type { MidiLanesModel, MidiRollModel } from "./midiModelFacades";
 import { midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
 
-export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
+export function MidiEditorArea({
+    roll,
+    lanes,
+}: {
+    /** 卷帘窗口（画布、命中、读数、检查器）。 */
+    roll: MidiRollModel;
+    /** 控制器行窗口（行栈高度与标签）。 */
+    lanes: MidiLanesModel;
+}) {
     const {
         colors,
         isDark,
@@ -75,7 +83,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
         onCanvasContextMenu,
         onRulerPointerDown,
         seekClipEdge,
-    } = model;
+    } = roll;
 
     const { t, tf } = useI18n();
     const tempoMap = editorTempoMap;
@@ -89,8 +97,8 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
     const rulerHeight = timeRulerHeightPx(showTempoRow);
     // 【显隐与类型正交】`laneVisible` 是工具条按钮左键控制的开关，`lane` 是右键菜单
     // 选的类型。两者都在设置片里（见 features/midiEditor/settings.ts）。
-    const laneVisible = model.laneVisible;
-    const laneHeightPx = model.laneHeightPx;
+    const laneVisible = lanes.laneVisible;
+    const laneHeightPx = lanes.laneHeightPx;
     const areaRef = React.useRef<HTMLDivElement | null>(null);
     const leftLaneRef = React.useRef<HTMLDivElement | null>(null);
     const rightLaneRef = React.useRef<HTMLDivElement | null>(null);
@@ -144,20 +152,19 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
      * 已提交、等回读的片段长度（**乐观层**）。
      *
      * 【为什么需要】拖动末端手柄松手后，提交要等一次 IPC + 回读才更新 `snapshot`。
-     * 若这期间只读 `model.lengthSec`，边界线会先弹回旧位置、再跳到新位置 —— 一次
+     * 若这期间只读 `roll.lengthSec`，边界线会先弹回旧位置、再跳到新位置 —— 一次
      * 可见的闪动。这里把提交值记住，直到回读的长度追上它为止。
      */
     const committedItemEndRef = React.useRef<number | null>(null);
     React.useEffect(() => {
         const pending = committedItemEndRef.current;
-        if (pending != null && Math.abs(model.lengthSec - pending) < 1e-6) {
+        if (pending != null && Math.abs(roll.lengthSec - pending) < 1e-6) {
             committedItemEndRef.current = null;
         }
-    }, [model.lengthSec]);
+    }, [roll.lengthSec]);
     const readItemEndSec = React.useCallback(
-        () =>
-            itemEndDraftRef.current ?? committedItemEndRef.current ?? Math.max(0, model.lengthSec),
-        [model.lengthSec],
+        () => itemEndDraftRef.current ?? committedItemEndRef.current ?? Math.max(0, roll.lengthSec),
+        [roll.lengthSec],
     );
     const setItemEndDraft = React.useCallback(
         (lengthSec: number | null) => {
@@ -171,9 +178,9 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
             // 一次拖动 = 一条 set_length = 一个撤销单元（向上取整到 1ms，去掉浮点尾巴）。
             const rounded = Math.max(0.05, Math.round(lengthSec * 1000) / 1000);
             committedItemEndRef.current = rounded;
-            void model.commitOps([{ type: "set_length", lengthSec: rounded }]);
+            void roll.commitOps([{ type: "set_length", lengthSec: rounded }]);
         },
-        [model],
+        [roll],
     );
 
     /*
@@ -182,8 +189,8 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
      */
     React.useEffect(() => {
         const scroller = viewportApi.scrollerRef.current;
-        if (scroller) scroller.dataset.midiSelectionCount = String(model.selectedCount);
-    }, [model.selectedCount, viewportApi.scrollerRef]);
+        if (scroller) scroller.dataset.midiSelectionCount = String(roll.selectedCount);
+    }, [roll.selectedCount, viewportApi.scrollerRef]);
 
     const subscribeViewport = viewportApi.subscribe;
     const kernel = viewportApi.kernel;
@@ -342,12 +349,12 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
             // 【唯一入口】draft ?? pending.after ?? confirmed —— 见 readDisplayNotes。
             readNotes: readDisplayNotes,
             readSelectionPreview,
-            readSelected: model.readSelected,
+            readSelected: roll.readSelected,
             fontFamily,
             ghostNotes,
             // 【草稿优先】连点两个通道时，第二次点击必须在**同一次提交**里看到效果，
             // 不能等一次 IPC 回读（否则第二次点击像是没反应）。
-            audibleChannels: model.preview?.channels ?? 0xffff,
+            audibleChannels: roll.preview?.channels ?? 0xffff,
             colors,
             showGhosts: midiSettings.showGhosts,
             consumeWindow,
@@ -356,8 +363,8 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
             channelPaint: (channel: number) => midiChannelPaint(channel, isDark ? "dark" : "light"),
             showChannelBadge: midiSettings.showChannelBadge,
             readItemEndSec,
-            readHoverIndex: model.readHoverIndex,
-            scaleNotes: model.scaleNotes,
+            readHoverIndex: roll.readHoverIndex,
+            scaleNotes: roll.scaleNotes,
         }),
         [
             colors,
@@ -371,11 +378,11 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
             readDisplayNotes,
             readItemEndSec,
             readSelectionPreview,
-            model.readHoverIndex,
-            model.readSelected,
-            model.scaleNotes,
+            roll.readHoverIndex,
+            roll.readSelected,
+            roll.scaleNotes,
             snapGuideRef,
-            model.preview?.channels,
+            roll.preview?.channels,
         ],
     );
 
@@ -399,7 +406,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
              * 【为什么不再写 `event.ctrlKey || event.metaKey`】那条判定在键位设置里
              * 没有任何对应项 —— 用户既改不了，也发现不了（I8）。
              */
-            const transportModifier = model.isTransportSeekEvent(event.nativeEvent);
+            const transportModifier = roll.isTransportSeekEvent(event.nativeEvent);
             switch (event.key) {
                 case "PageUp":
                     viewportApi.scrollBy(0, -view.viewportHeightPx * 0.9);
@@ -421,7 +428,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
             event.preventDefault();
             event.stopPropagation();
         },
-        [model, readViewport, seekClipEdge, viewportApi],
+        [roll, readViewport, seekClipEdge, viewportApi],
     );
 
     /*
@@ -480,9 +487,9 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                         }}
                         onWheel={(event) => viewportApi.handleSurfaceWheel("keys", event)}
                         readout={readout}
-                        audition={model.audition}
+                        audition={roll.audition}
                         label={t("midi_keys_label")}
-                        scaleNotes={model.scaleNotes}
+                        scaleNotes={roll.scaleNotes}
                         t={t}
                     />
                 </div>
@@ -492,7 +499,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                         className="relative shrink-0 border-t border-r border-qt-border bg-qt-window"
                         style={{ width: AXIS_W, height: laneHeightPx }}
                     >
-                        <MidiLaneLabel model={model} />
+                        <MidiLaneLabel lanes={lanes} />
                     </div>
                 ) : null}
             </Flex>
@@ -549,15 +556,15 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                         onDraft={setItemEndDraft}
                         onCommit={commitItemEnd}
                         onReset={() => {
-                            void model.fitLengthToContent();
+                            void roll.fitLengthToContent();
                         }}
                         subscribePaint={subscribePaint}
-                        gridSec={model.gridSec}
-                        snapEnabled={model.snapEnabled}
+                        gridSec={roll.gridSec}
+                        snapEnabled={roll.snapEnabled}
                         label={t("midi_item_end")}
                         tooltip={t("midi_item_end_tooltip")}
-                        isNoSnap={model.isNoSnapEvent}
-                        formatLength={model.readoutDuration}
+                        isNoSnap={roll.isNoSnapEvent}
+                        formatLength={roll.readoutDuration}
                     />
                 </div>
 
@@ -689,7 +696,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                      * 音符检查器：**卷帘盒子内**的右轨（`absolute inset-y-0 right-0`）。
                      * 它绑定的是这个盒子而不是视口 —— 面板只有 220px 高时也永不溢出。
                      */}
-                    <MidiNoteInspectorRail model={model} />
+                    <MidiNoteInspectorRail roll={roll} />
 
                     {/*
                      * 载入中：画布中央的一行小字。
@@ -698,7 +705,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                      * "现在必须知道"的状态（错误 / 只读 / 角色），过程放那里会让每一次
                      * 打开、每一次提交都闪一下。
                      */}
-                    {model.loading ? (
+                    {roll.loading ? (
                         <div
                             className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center"
                             data-hs-midi-loading
@@ -738,11 +745,11 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                             laneHeightPx={laneHeightPx}
                             maxHeightPx={maxLaneHeight}
                             onLive={writeLaneHeight}
-                            onCommit={model.commitLaneHeight}
-                            onReset={model.resetLaneHeight}
+                            onCommit={lanes.commitLaneHeight}
+                            onReset={lanes.resetLaneHeight}
                             label={t("midi_lane_resize")}
                         />
-                        <MidiEditorLane model={model} playheadLineRef={lanePlayheadRef} />
+                        <MidiEditorLane lanes={lanes} playheadLineRef={lanePlayheadRef} />
                     </div>
                 ) : null}
             </Flex>

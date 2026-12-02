@@ -19,24 +19,24 @@
  * 指针读数同一个格式化器，因此不会出现"读数里是裸秒、标尺上是小节"。
  */
 import { midiToLabel } from "../pianoRoll/utils";
-import type { MidiEditorModel } from "./useMidiEditorModel";
+import type { MidiToolbarModel } from "./midiModelFacades";
 
-export function MidiSelectionReadout({ model }: { model: MidiEditorModel }) {
-    const { tVars, selectedCount, noteCount, selectedNotes, grid } = model;
+export function MidiSelectionReadout({ toolbar }: { toolbar: MidiToolbarModel }) {
+    const { tVars, selectedCount, noteCount, selectedNotes, grid } = toolbar;
     const primary = selectedNotes[0] ?? null;
     const text = primary
         ? tVars("midi_readout_selection", {
               selected: selectedCount,
               total: noteCount,
               pitch: midiToLabel(Math.round(primary.note)),
-              position: model.readoutPosition(primary.startSec),
-              length: model.readoutDuration(primary.endSec - primary.startSec),
+              position: toolbar.readoutPosition(primary.startSec),
+              length: toolbar.readoutDuration(primary.endSec - primary.startSec),
           })
         : tVars("midi_readout_all", { total: noteCount, grid });
     /*
      * 剪贴板枚数进 tooltip：它解释"为什么粘贴是灰的"，但不该占用常驻宽度。
      */
-    const clipboard = model.noteClipboard.length;
+    const clipboard = toolbar.noteClipboard.length;
     return (
         <span
             data-hs-midi-selection-readout

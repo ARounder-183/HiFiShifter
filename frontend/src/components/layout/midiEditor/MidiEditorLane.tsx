@@ -24,7 +24,7 @@ import { AppAnchoredMenu, type AppMenuItemSpec } from "../../../ui/Menu";
 import { PanelToolbarTextButton } from "../shared/PanelToolbar";
 import { midiLaneLabel } from "../../../features/midiEditor/labels";
 import { buildMidiLaneMenu } from "./midiLaneMenu";
-import type { MidiEditorModel } from "./useMidiEditorModel";
+import type { MidiLanesModel } from "./midiModelFacades";
 import { MidiVelocityLane } from "./MidiVelocityLane";
 import { MidiExpressionLane } from "./MidiExpressionLane";
 import { midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
@@ -34,9 +34,9 @@ import { midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
  *
  * 力度：127 / 64 / 0；弯音：满量程两条 + 中线。CC 与力度同一套 0..127。
  */
-function laneScaleLabels(model: MidiEditorModel): readonly string[] {
-    if (model.lane === "velocity") return ["127", "64", "0"];
-    return model.expressionKind === "pitch_bend" ? ["+8191", "0", "-8192"] : ["127", "64", "0"];
+function laneScaleLabels(lanes: MidiLanesModel): readonly string[] {
+    if (lanes.lane === "velocity") return ["127", "64", "0"];
+    return lanes.expressionKind === "pitch_bend" ? ["+8191", "0", "-8192"] : ["127", "64", "0"];
 }
 
 /**
@@ -47,11 +47,11 @@ function laneScaleLabels(model: MidiEditorModel): readonly string[] {
  * 【左键与右键都打开同一个菜单】它**本身就是**一个下拉（带 chevron），没有"那件事"
  * 可做；与同一排的其它控件不冲突 —— 那些是图标按钮，这个是下拉标签。
  */
-export function MidiLaneLabel({ model }: { model: MidiEditorModel }) {
+export function MidiLaneLabel({ lanes }: { lanes: MidiLanesModel }) {
     const anchorRef = React.useRef<HTMLButtonElement | null>(null);
     const menuRef = React.useRef<HTMLDivElement | null>(null);
     const [open, setOpen] = React.useState(false);
-    const { t } = model;
+    const { t } = lanes;
 
     /*
      * 标签用**本地化名称**，不用 VEL / PB 这类英文缩写。
@@ -65,32 +65,32 @@ export function MidiLaneLabel({ model }: { model: MidiEditorModel }) {
      * 只读不再等于「控制器行」：控制器行在阶段 4 变成可写，只读只由**往返能力位**决定。
      * 因此这里读模型算好的 `laneReadonly`（含原因文案），而不是自己判断 lane 类型。
      */
-    const readonly = model.laneReadonly;
+    const readonly = lanes.laneReadonly;
     const label = midiLaneLabel(t, {
-        lane: model.lane,
-        expressionKind: model.expressionKind,
-        expressionController: model.expressionController,
+        lane: lanes.lane,
+        expressionKind: lanes.expressionKind,
+        expressionController: lanes.expressionController,
     });
     const tooltip = readonly
-        ? (model.laneReadonlyReason ?? t("midi_expression_readonly"))
+        ? (lanes.laneReadonlyReason ?? t("midi_expression_readonly"))
         : t("midi_lane_menu");
 
     // 与工具条上的控制器行按钮共用**同一份**菜单数据（见 midiLaneMenu）。
     const items: AppMenuItemSpec[] = buildMidiLaneMenu(
         {
-            lane: model.lane,
-            expressionKind: model.expressionKind,
-            expressionController: model.expressionController,
-            expressionChannel: model.expressionChannel,
-            expressionRoundTrip: model.expressionRoundTrip,
+            lane: lanes.lane,
+            expressionKind: lanes.expressionKind,
+            expressionController: lanes.expressionController,
+            expressionChannel: lanes.expressionChannel,
+            expressionRoundTrip: lanes.expressionRoundTrip,
             t,
-            tVars: model.tVars,
+            tVars: lanes.tVars,
         },
         {
-            setLane: model.setLane,
-            setExpressionKind: model.setExpressionKind,
-            setExpressionController: model.setExpressionController,
-            setExpressionChannel: model.setExpressionChannel,
+            setLane: lanes.setLane,
+            setExpressionKind: lanes.setExpressionKind,
+            setExpressionController: lanes.setExpressionController,
+            setExpressionChannel: lanes.setExpressionChannel,
         },
     );
 
@@ -126,7 +126,7 @@ export function MidiLaneLabel({ model }: { model: MidiEditorModel }) {
                         icon={
                             readonly ? (
                                 <LockClosedIcon width={10} height={10} aria-hidden />
-                            ) : model.lane === "expression" ? (
+                            ) : lanes.lane === "expression" ? (
                                 /*
                                  * 通道色点只属于控制器行：力度柱按"经过的柱"聚合，
                                  * 没有单一通道可指。在力度行显示色点会让用户以为
@@ -138,8 +138,8 @@ export function MidiLaneLabel({ model }: { model: MidiEditorModel }) {
                                     className="size-1.5 shrink-0 rounded-[2px]"
                                     style={{
                                         background: midiChannelPaint(
-                                            model.expressionEditChannel,
-                                            model.isDark ? "dark" : "light",
+                                            lanes.expressionEditChannel,
+                                            lanes.isDark ? "dark" : "light",
                                         ).chip,
                                     }}
                                 />
@@ -156,7 +156,7 @@ export function MidiLaneLabel({ model }: { model: MidiEditorModel }) {
                     data-hs-midi-lane-scale
                     className="flex flex-1 flex-col justify-between pr-1 text-right text-qt-micro text-qt-text-muted tabular-nums"
                 >
-                    {laneScaleLabels(model).map((text) => (
+                    {laneScaleLabels(lanes).map((text) => (
                         <span key={text}>{text}</span>
                     ))}
                 </div>
@@ -181,14 +181,14 @@ export function MidiLaneLabel({ model }: { model: MidiEditorModel }) {
  * 小节线"，没有网格与播放头的 lane 只是一张画。
  */
 export function MidiEditorLane({
-    model,
+    lanes,
     playheadLineRef,
 }: {
-    model: MidiEditorModel;
+    lanes: MidiLanesModel;
     /** 播放头竖线（由 `MidiPlayheadDriver` 逐帧写入，见该组件头注）。 */
     playheadLineRef?: React.RefObject<HTMLDivElement | null>;
 }) {
-    const ticks = model.viewportApi.timelineTicks;
+    const ticks = lanes.viewportApi.timelineTicks;
     return (
         <div className="relative h-full w-full overflow-hidden">
             {/* 与卷帘同一条播放头：同一函数算左缘、同一颜色、同一帧更新。 */}
@@ -199,38 +199,38 @@ export function MidiEditorLane({
                 className="pointer-events-none absolute top-0 bottom-0 w-px"
                 style={{ background: "var(--qt-playhead)", display: "none" }}
             />
-            {model.lane === "velocity" ? (
+            {lanes.lane === "velocity" ? (
                 <MidiVelocityLane
                     ticks={ticks}
-                    readNotes={model.readDisplayNotes}
-                    readSelected={model.readSelected}
-                    colors={model.colors}
-                    readViewport={model.readViewport}
-                    subscribePaint={model.subscribePaint}
-                    onPointerDown={model.onVelocityPointerDown}
-                    onPointerMove={model.onVelocityPointerMove}
-                    onPointerLeave={model.onVelocityPointerLeave}
-                    onContextMenu={model.onVelocityContextMenu}
+                    readNotes={lanes.readDisplayNotes}
+                    readSelected={lanes.readSelected}
+                    colors={lanes.colors}
+                    readViewport={lanes.readViewport}
+                    subscribePaint={lanes.subscribePaint}
+                    onPointerDown={lanes.onVelocityPointerDown}
+                    onPointerMove={lanes.onVelocityPointerMove}
+                    onPointerLeave={lanes.onVelocityPointerLeave}
+                    onContextMenu={lanes.onVelocityContextMenu}
                 />
             ) : (
                 <MidiExpressionLane
                     ticks={ticks}
-                    readEvents={model.readExpressionEvents}
+                    readEvents={lanes.readExpressionEvents}
                     source={
-                        model.expressionKind === "pitch_bend"
+                        lanes.expressionKind === "pitch_bend"
                             ? { kind: "pitch_bend" }
-                            : { kind: "control_change", controller: model.expressionController }
+                            : { kind: "control_change", controller: lanes.expressionController }
                     }
-                    channel={model.expressionChannel}
-                    colors={model.colors}
-                    readViewport={model.readViewport}
-                    subscribePaint={model.subscribePaint}
-                    readOnly={model.laneReadonly}
-                    onPointerDown={model.onExpressionPointerDown}
-                    onPointerMove={model.onExpressionPointerMove}
-                    onPointerLeave={model.onExpressionPointerLeave}
-                    onDoubleClick={model.onExpressionDoubleClick}
-                    onContextMenu={model.onExpressionContextMenu}
+                    channel={lanes.expressionChannel}
+                    colors={lanes.colors}
+                    readViewport={lanes.readViewport}
+                    subscribePaint={lanes.subscribePaint}
+                    readOnly={lanes.laneReadonly}
+                    onPointerDown={lanes.onExpressionPointerDown}
+                    onPointerMove={lanes.onExpressionPointerMove}
+                    onPointerLeave={lanes.onExpressionPointerLeave}
+                    onDoubleClick={lanes.onExpressionDoubleClick}
+                    onContextMenu={lanes.onExpressionContextMenu}
                 />
             )}
         </div>

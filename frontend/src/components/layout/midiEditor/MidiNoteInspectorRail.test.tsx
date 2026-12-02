@@ -24,7 +24,7 @@ import { AppThemeProvider } from "../../../theme/AppThemeProvider";
 import { MidiNoteInspectorRail } from "./MidiNoteInspectorRail";
 import { handlesOfIndices } from "./midiNoteIdentity";
 import { clearMidiLayers, popTopMidiLayer } from "./midiLayerStack";
-import type { MidiEditorModel } from "./useMidiEditorModel";
+import type { MidiRollModel } from "./midiModelFacades";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -45,7 +45,7 @@ const NOTE: MidiNote = {
     releaseVelocity: 64,
 };
 
-function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiEditorModel {
+function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiRollModel {
     const merged = {
         t: (key: string) => key,
         tVars: (key: string, vars: Record<string, unknown>) => key + JSON.stringify(vars),
@@ -68,7 +68,7 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiEditor
         ...merged,
         selection: handlesOfIndices(notes, indices),
         readSelected: () => new Set(indices),
-    } as unknown as MidiEditorModel;
+    } as unknown as MidiRollModel;
 }
 
 let host: HTMLDivElement;
@@ -98,14 +98,14 @@ function makeStore() {
     });
 }
 
-async function mountPanel(model: MidiEditorModel) {
+async function mountPanel(model: MidiRollModel) {
     const store = makeStore();
     await act(async () => {
         root.render(
             <Provider store={store}>
                 <AppThemeProvider>
                     <I18nProvider>
-                        <MidiNoteInspectorRail model={model} />
+                        <MidiNoteInspectorRail roll={model} />
                     </I18nProvider>
                 </AppThemeProvider>
             </Provider>,

@@ -1,0 +1,277 @@
+/**
+ * 面板模型的**六个有类型的子门面**。
+ *
+ * # 为什么要有这一层
+ *
+ * `useMidiEditorModel` 返回过一百多个字段的**单一对象**：工具条、卷帘、琴键、
+ * 控制器行、检查器右轨全部拿同一份。后果不是"类型不好看"，而是**边界不存在** ——
+ * 任何一个组件都能顺手读一个不属于它的字段，于是"这个值为什么是旧的"永远查不出来。
+ *
+ * 现在每个组件只拿自己那一扇窗：
+ *
+ * | 门面 | 谁读 | 装什么 |
+ * |---|---|---|
+ * | shell | 面板根节点 / 状态片 / 菜单栏 | 外壳状态、菜单、命令入口、对话框装配 |
+ * | toolbar | `MidiEditorToolbar` / `MidiSelectionReadout` / `MidiSettingsMenu` | 工具条控件与右簇读数 |
+ * | roll | `MidiEditorArea` / `MidiEditorNotesCanvas` / `MidiNoteInspectorRail` | 卷帘、命中、读数、检查器 |
+ * | lanes | `MidiEditorLane`（行栈） | 力度柱与控制器点 |
+ * | dialogs | `MidiDialogHost` | 对话框联合 |
+ * | readout | 读数气泡 | 共享读数原语 |
+ *
+ * # 为什么是"同一个对象的受限视图"而不是六个新对象
+ *
+ * 门面**不复制字段**：`shell === toolbar === roll === lanes`（同一个活对象），
+ * 只是静态类型不同。复制会立刻制造第二个真值源 —— 而"两个真值源不同步"正是本轮
+ * 要消灭的那类缺陷。类型上的窄窗口才是纪律，运行期的身份不重要。
+ *
+ * # 为什么没有 keys 门面
+ *
+ * `MidiEditorKeys` 从来不吃模型：它拿的是十三个**显式 props**（视口、订阅、试听、
+ * 读数、文案）。给它加一个门面只是把 props 换成另一个袋子，不增加任何边界。
+ * 方案里列的 keys 门面在实现时因此不成立 —— 这一条写在这里，而不是留一个空壳。
+ *
+ * # 字段只能属于门面
+ *
+ * `MIDI_FACADE_FIELDS` 是**唯一**的字段归属表：模型返回的每一个字段都必须在
+ * 某一张表里出现（`AssertNoOrphanField` 在编译期强制）。新增字段忘了登记会编译
+ * 失败，而不是悄悄变成"谁都读得到的全局变量"。
+ */
+import type { MidiEditorModelFlat } from "./useMidiEditorModel";
+import type { MidiDialogsApi } from "./midiDialogs";
+import type { MidiReadoutApi } from "./useMidiReadout";
+
+/**
+ * 每个门面的字段名。
+ *
+ * 顺序即"这块组件真正需要的顺序"，方便对照组件里的解构。
+ */
+export const MIDI_FACADE_FIELDS = {
+    /** 面板根节点：外壳状态 + 菜单 + 命令入口 + 对话框装配。 */
+    shell: [
+        "clip",
+        "takeId",
+        "snapshot",
+        "isMidiClip",
+        "phase",
+        "loading",
+        "busy",
+        "error",
+        "errorDetail",
+        "notice",
+        "setError",
+        "canWrite",
+        "takeReadonly",
+        "releaseVelocityRoundTrip",
+        "caps",
+        "isActive",
+        "playheadInClip",
+        "readPlayheadSourceSec",
+        "noteCount",
+        "selectedCount",
+        "selectedNotes",
+        "notes",
+        "midiSettings",
+        "patchMidiSettings",
+        "noteClipboard",
+        "menu",
+        "setMenu",
+        "menuEntries",
+        "laneMenu",
+        "setLaneMenu",
+        "laneMenuEntries",
+        "closeLaneMenu",
+        "runCommand",
+        "openDialog",
+        "dialogs",
+        "readout",
+        "commitNextNotes",
+        "commitOps",
+        "insertNotesAt",
+        "pasteAnchorSec",
+        "applyPreview",
+        "changeRole",
+        "setPitchReferenceOptions",
+        "setVelocityFixed",
+        "stretchSelection",
+        "fitLengthToContent",
+        "copyMidiToClipboard",
+        "copySelectionAsSmf",
+        "pasteFromSmf",
+        "zoomToFit",
+        "zoomToSelection",
+        "quantizeNotesLocal",
+        "transposeNotesLocal",
+        "legatoNotesLocal",
+        "scaleHighlightMode",
+        "toggleScaleHighlight",
+        "primaryTimeUnit",
+        "timeContext",
+        "gridSec",
+        "preview",
+        "isDark",
+        "isPlaying",
+        "locateClipStart",
+        "t",
+        "tVars",
+    ],
+    /** 工具条 + 右簇读数 + 设置菜单。 */
+    toolbar: [
+        "grid",
+        "followArrangeGrid",
+        "snapEnabled",
+        "snapModifierHint",
+        "preview",
+        "patchPreview",
+        "lane",
+        "laneVisible",
+        "expressionKind",
+        "expressionController",
+        "expressionChannel",
+        "setLane",
+        "setLaneVisible",
+        "setExpressionKind",
+        "setExpressionController",
+        "setExpressionChannel",
+        "expressionRoundTrip",
+        "laneReadonly",
+        "laneReadonlyReason",
+        "toggleChannelFilter",
+        "canImportMidiAsClip",
+        "isPlaying",
+        "locateClipStart",
+        "runCommand",
+        "openDialog",
+        "readoutPosition",
+        "readoutDuration",
+        "noteClipboard",
+        "selectedNotes",
+        "patchMidiSettings",
+        "selectedCount",
+        "noteCount",
+        "t",
+        "tVars",
+    ],
+    /** 卷帘 + 琴键数据 + 检查器右轨。 */
+    roll: [
+        "viewportApi",
+        "readViewport",
+        "subscribePaint",
+        "readDisplayNotes",
+        "readSelected",
+        "readHoverIndex",
+        "readSelectionPreview",
+        "marqueeRef",
+        "snapGuideRef",
+        "readout",
+        "readoutPosition",
+        "readoutDuration",
+        "colors",
+        "isDark",
+        "fontFamily",
+        "grid",
+        "gridSec",
+        "snapEnabled",
+        "midiSettings",
+        "timeContext",
+        "editorTempoMap",
+        "ghostNotes",
+        "consumeWindow",
+        "readPlayheadSourceSec",
+        "onCanvasPointerDown",
+        "onCanvasPointerMove",
+        "onCanvasPointerLeave",
+        "onCanvasDoubleClick",
+        "onCanvasContextMenu",
+        "onRulerPointerDown",
+        "seekClipEdge",
+        "lengthSec",
+        "scaleNotes",
+        "selectedNotes",
+        "selection",
+        "notes",
+        "selectedCount",
+        "commitOps",
+        "fitLengthToContent",
+        "isNoSnapEvent",
+        "isTransportSeekEvent",
+        "loading",
+        "preview",
+        "audition",
+        "inspectorOpen",
+        "setInspectorOpen",
+        "releaseVelocityRoundTrip",
+        "t",
+        "tVars",
+    ],
+    /** 控制器行（行栈）：力度柱与控制器点。 */
+    lanes: [
+        "lane",
+        "laneVisible",
+        "laneHeightPx",
+        "commitLaneHeight",
+        "resetLaneHeight",
+        "laneReadonly",
+        "laneReadonlyReason",
+        "expressionKind",
+        "expressionController",
+        "expressionChannel",
+        "expressionEditChannel",
+        "expressionEvents",
+        "expressionRoundTrip",
+        "readExpressionEvents",
+        "readDisplayNotes",
+        "readSelected",
+        "readViewport",
+        "subscribePaint",
+        "colors",
+        "isDark",
+        "viewportApi",
+        "onVelocityPointerDown",
+        "onVelocityPointerMove",
+        "onVelocityPointerLeave",
+        "onVelocityContextMenu",
+        "onExpressionPointerDown",
+        "onExpressionPointerMove",
+        "onExpressionPointerLeave",
+        "onExpressionDoubleClick",
+        "onExpressionContextMenu",
+        "setLane",
+        "setLaneVisible",
+        "setExpressionKind",
+        "setExpressionController",
+        "setExpressionChannel",
+        "t",
+        "tVars",
+    ],
+} as const satisfies Record<string, readonly (keyof MidiEditorModelFlat)[]>;
+
+export type MidiShellModel = Pick<MidiEditorModelFlat, (typeof MIDI_FACADE_FIELDS.shell)[number]>;
+export type MidiToolbarModel = Pick<
+    MidiEditorModelFlat,
+    (typeof MIDI_FACADE_FIELDS.toolbar)[number]
+>;
+export type MidiRollModel = Pick<MidiEditorModelFlat, (typeof MIDI_FACADE_FIELDS.roll)[number]>;
+export type MidiLanesModel = Pick<MidiEditorModelFlat, (typeof MIDI_FACADE_FIELDS.lanes)[number]>;
+
+/** 面板模型暴露给组件的全部窗口。 */
+export interface MidiEditorFacades {
+    readonly shell: MidiShellModel;
+    readonly toolbar: MidiToolbarModel;
+    readonly roll: MidiRollModel;
+    readonly lanes: MidiLanesModel;
+    readonly dialogs: MidiDialogsApi;
+    readonly readout: MidiReadoutApi;
+}
+
+/**
+ * 编译期断言：模型返回的字段**不得**落在所有门面之外。
+ *
+ * 【为什么用类型而不是运行时测试】"有没有登记"是一个静态事实。写成类型之后，
+ * 删掉一个门面字段会立刻让这个别名变成 `never` 以外的值 —— 编译失败，
+ * 而不是等到某个门禁测试跑起来才发现。
+ */
+type ClaimedField = (typeof MIDI_FACADE_FIELDS)[keyof typeof MIDI_FACADE_FIELDS][number];
+type OrphanField = Exclude<keyof MidiEditorModelFlat, ClaimedField>;
+export type AssertNoOrphanField = OrphanField extends never ? true : OrphanField;
+const _noOrphanField: AssertNoOrphanField = true;
+void _noOrphanField;

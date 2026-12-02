@@ -66,6 +66,11 @@ export function MidiEditorPanel(_props: Props) {
 
     const rootRef = React.useRef<HTMLDivElement | null>(null);
     const model = useMidiEditorModel({ clipId, takeId, rootRef });
+    /*
+     * 组合根是**唯一**同时拿到全部六个门面的文件（见 `midiModelFacades`）：
+     * 它只做一件事 —— 把每个窗口交给唯一该读它的组件。
+     */
+    const { shell, toolbar, roll, lanes, dialogs, readout } = model;
 
     /*
      * 绑定失效（片段被删 / take 被删 / 宿主重载后 GUID 变了）⇒ 清空绑定。
@@ -118,20 +123,20 @@ export function MidiEditorPanel(_props: Props) {
     React.useEffect(() => {
         dispatch(
             setMidiEditorUi({
-                active: model.isActive,
-                canWrite: model.canWrite,
-                selectionCount: model.selectedCount,
-                playheadInClip: model.playheadInClip,
-                clipboardCount: model.noteClipboard.length,
+                active: shell.isActive,
+                canWrite: shell.canWrite,
+                selectionCount: shell.selectedCount,
+                playheadInClip: shell.playheadInClip,
+                clipboardCount: shell.noteClipboard.length,
             }),
         );
     }, [
         dispatch,
-        model.isActive,
-        model.canWrite,
-        model.selectedCount,
-        model.playheadInClip,
-        model.noteClipboard.length,
+        shell.isActive,
+        shell.canWrite,
+        shell.selectedCount,
+        shell.playheadInClip,
+        shell.noteClipboard.length,
     ]);
 
     React.useEffect(
@@ -158,19 +163,23 @@ export function MidiEditorPanel(_props: Props) {
             onPointerDownCapture={() => setActiveMidiEditorRoot(rootRef.current)}
             onFocusCapture={() => setActiveMidiEditorRoot(rootRef.current)}
         >
-            <MidiEditorToolbar model={model} onCreateClip={() => model.dialogs.open("newClip")} />
-            <MidiEditorArea model={model} />
+            <MidiEditorToolbar
+                toolbar={toolbar}
+                shell={shell}
+                onCreateClip={() => dialogs.open("newClip")}
+            />
+            <MidiEditorArea roll={roll} lanes={lanes} />
             {/* 读数气泡：挂在面板根节点，因此卷帘、琴键、lane 共用同一套坐标与样式。 */}
-            <MidiReadout api={model.readout} />
+            <MidiReadout api={readout} />
 
             <MidiEditorMenu
-                menu={model.menu}
-                entries={model.menuEntries}
+                menu={shell.menu}
+                entries={shell.menuEntries}
                 onCommand={(command, payload) => {
-                    model.runCommand(command, payload);
-                    model.setMenu(null);
+                    shell.runCommand(command, payload);
+                    shell.setMenu(null);
                 }}
-                onClose={() => model.setMenu(null)}
+                onClose={() => shell.setMenu(null)}
                 ariaLabel={t("midi_editor_menu")}
             />
 
@@ -179,13 +188,13 @@ export function MidiEditorPanel(_props: Props) {
              * 因此两处的 chrome、键盘导航、portal 容器完全一致。
              */}
             <MidiEditorMenu
-                menu={model.laneMenu}
-                entries={model.laneMenuEntries}
+                menu={shell.laneMenu}
+                entries={shell.laneMenuEntries}
                 onCommand={(command, payload) => {
-                    model.runCommand(command, payload);
-                    model.closeLaneMenu();
+                    shell.runCommand(command, payload);
+                    shell.closeLaneMenu();
                 }}
-                onClose={model.closeLaneMenu}
+                onClose={shell.closeLaneMenu}
                 ariaLabel={t("midi_lane_menu")}
             />
 
@@ -194,36 +203,36 @@ export function MidiEditorPanel(_props: Props) {
              * 11 个 AppDialog 全部常挂、各由一个布尔控制，正是"两层叠在一起"的根因。
              */}
             <MidiDialogHost
-                dialogs={model.dialogs}
-                settings={model.midiSettings}
-                patchSettings={model.patchMidiSettings}
-                scaleHighlightAlways={model.scaleHighlightMode === "always"}
-                toggleScaleHighlight={model.toggleScaleHighlight}
-                preview={model.preview ?? null}
-                isDark={model.isDark}
-                applyPreview={model.applyPreview}
-                pitchReference={model.snapshot?.data.pitchReference}
-                setPitchReferenceOptions={model.setPitchReferenceOptions}
-                snapshotData={model.snapshot?.data ?? null}
-                primaryTimeUnit={model.primaryTimeUnit}
-                timeContext={model.timeContext}
+                dialogs={dialogs}
+                settings={shell.midiSettings}
+                patchSettings={shell.patchMidiSettings}
+                scaleHighlightAlways={shell.scaleHighlightMode === "always"}
+                toggleScaleHighlight={shell.toggleScaleHighlight}
+                preview={shell.preview ?? null}
+                isDark={shell.isDark}
+                applyPreview={shell.applyPreview}
+                pitchReference={shell.snapshot?.data.pitchReference}
+                setPitchReferenceOptions={shell.setPitchReferenceOptions}
+                snapshotData={shell.snapshot?.data ?? null}
+                primaryTimeUnit={shell.primaryTimeUnit}
+                timeContext={shell.timeContext}
                 transform={{
-                    notes: model.notes,
-                    selectedNotes: model.selectedNotes,
-                    gridSec: model.gridSec,
-                    commitNextNotes: model.commitNextNotes,
-                    quantizeNotesLocal: model.quantizeNotesLocal,
-                    transposeNotesLocal: model.transposeNotesLocal,
-                    legatoNotesLocal: model.legatoNotesLocal,
-                    setVelocityFixed: model.setVelocityFixed,
-                    setError: model.setError,
-                    t: model.t,
-                    tVars: model.tVars,
+                    notes: shell.notes,
+                    selectedNotes: shell.selectedNotes,
+                    gridSec: shell.gridSec,
+                    commitNextNotes: shell.commitNextNotes,
+                    quantizeNotesLocal: shell.quantizeNotesLocal,
+                    transposeNotesLocal: shell.transposeNotesLocal,
+                    legatoNotesLocal: shell.legatoNotesLocal,
+                    setVelocityFixed: shell.setVelocityFixed,
+                    setError: shell.setError,
+                    t: shell.t,
+                    tVars: shell.tVars,
                 }}
-                stretchSelection={model.stretchSelection}
+                stretchSelection={shell.stretchSelection}
                 onClipCreated={() => {}}
-                t={model.t}
-                tVars={model.tVars}
+                t={shell.t}
+                tVars={shell.tVars}
             />
         </div>
     );

@@ -20,7 +20,10 @@ import { enUS } from "../../../i18n/en-US";
 import { I18nProvider } from "../../../i18n/I18nProvider";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
 import { MidiEditorToolbar } from "./MidiEditorToolbar";
-import type { MidiEditorModel } from "./useMidiEditorModel";
+import type { MidiShellModel, MidiToolbarModel } from "./midiModelFacades";
+
+/** 工具条读到的两个窗口（外壳状态片 + 控件）。 */
+type ToolbarHarness = MidiToolbarModel & MidiShellModel;
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -32,6 +35,12 @@ class ResizeObserverStub {
 (globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= ResizeObserverStub;
 
 function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
+    /*
+     * `openDialog` 与 `dialogs.open` 是**同一个函数**：模型里前者就是后者的
+     * 稳定别名（见 `midiModelFacades`）。测试断言其一即可，两者必须一致 ——
+     * 否则"右键开了设置"这条断言会在换了入口之后静默失效。
+     */
+    const openDialog = vi.fn();
     const base = {
         t: (key: keyof typeof enUS) => enUS[key],
         tVars: (key: keyof typeof enUS, vars: Record<string, string | number>) => {
@@ -78,11 +87,12 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
         readoutPosition: (sec: number) => sec.toFixed(2) + "s",
         readoutDuration: (sec: number) => sec.toFixed(2) + "s",
         noteClipboard: [] as unknown[],
-        dialogs: { current: { kind: "none" }, open: vi.fn(), patch: vi.fn(), close: vi.fn() },
+        dialogs: { current: { kind: "none" }, open: openDialog, patch: vi.fn(), close: vi.fn() },
+        openDialog,
         isPlaying: false,
         locateClipStart: vi.fn(),
     };
-    return { ...base, ...overrides } as unknown as MidiEditorModel;
+    return { ...base, ...overrides } as unknown as ToolbarHarness;
 }
 
 const store = configureStore({ reducer: { session: sessionReducer } });
@@ -103,13 +113,13 @@ afterEach(async () => {
     vi.restoreAllMocks();
 });
 
-async function mount(model: MidiEditorModel) {
+async function mount(model: ToolbarHarness) {
     await act(async () => {
         root.render(
             <Provider store={store}>
                 <AppThemeProvider>
                     <I18nProvider>
-                        <MidiEditorToolbar model={model} />
+                        <MidiEditorToolbar toolbar={model} shell={model} />
                     </I18nProvider>
                 </AppThemeProvider>
             </Provider>,

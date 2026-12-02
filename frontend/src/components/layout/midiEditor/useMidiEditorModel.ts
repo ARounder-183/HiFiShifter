@@ -110,6 +110,13 @@ import {
 import { clearMidiLayers, popTopMidiLayer } from "./midiLayerStack";
 import { useMidiLaneChrome } from "./useMidiLaneChrome";
 import { useMidiTakeRefresh } from "./useMidiTakeRefresh";
+import type {
+    MidiEditorFacades,
+    MidiLanesModel,
+    MidiRollModel,
+    MidiShellModel,
+    MidiToolbarModel,
+} from "./midiModelFacades";
 
 export { isActiveMidiEditorRoot, setActiveMidiEditorRoot } from "./midiEditorActiveRoot";
 
@@ -132,7 +139,7 @@ export type { MidiPendingEdit } from "./midiEditorTransaction";
 /** 会话阶段（只影响工具条状态片，不遮挡画布）。 */
 export type MidiSessionPhase = "idle" | "opening" | "ready" | "refreshing";
 
-export function useMidiEditorModel(args: MidiEditorModelArgs) {
+function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     const { clipId, takeId, rootRef } = args;
     const dispatch = useAppDispatch();
     const store = useAppStore();
@@ -270,7 +277,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         displayNotes,
         notesRef,
         pendingRef,
-        displayNotesRef,
         draftRef,
         marqueeRef,
         snapGuideRef,
@@ -314,7 +320,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     });
     const {
         selection,
-        selectionIntentional,
         selectionRef,
         selectionIntentionalRef,
         selectionAnchorRef,
@@ -406,6 +411,8 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
      * 草稿按 kind 记忆；不再是 11 个布尔 + 14 个 useState。
      */
     const dialogs = useMidiDialogs();
+    /** 稳定的「打开某一种对话框」句柄（见 `midiModelFacades` 的 toolbar 门面）。 */
+    const openDialog = dialogs.open;
     /**
      * 音符检查器是**卷帘内的右轨**，不是对话框 —— 它必须与卷帘同时可见、同时可操作，
      * 因此不参与"一次只开一个"的联合。
@@ -1132,7 +1139,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         ghostNotes,
         lengthSec,
         gridSec,
-        minLengthSec,
         grid,
         followArrangeGrid: midiSettings.followArrangeGrid,
         snapEnabled,
@@ -1147,8 +1153,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         scaleNotes,
         timeContext,
         primaryTimeUnit,
-        editorBpm,
-        editorBeatsPerBar,
         editorTempoMap,
         consumeWindow,
         isActive,
@@ -1162,7 +1166,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         // 状态
         phase,
         loading: phase === "opening" && snapshot == null,
-        pending,
         busy,
         error,
         errorDetail,
@@ -1197,7 +1200,6 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         setExpressionChannel,
         // 视口
         viewportApi,
-        reportCanvasSize: viewportApi.reportCanvasSize,
         subscribePaint,
         readViewport,
         /**
@@ -1210,15 +1212,11 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         readSelectionPreview,
         readHoverIndex,
         // refs
-        draftRef,
         marqueeRef,
         snapGuideRef,
         readout,
         readoutPosition,
         readoutDuration,
-        rootRef,
-        displayNotesRef,
-        selectionIntentional,
         // 交互
         onCanvasPointerDown,
         onCanvasPointerMove,
@@ -1247,6 +1245,8 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
         runCommand,
         // 对话框：一个联合（同一时刻至多一个）
         dialogs,
+        /** 打开某一种对话框（= `dialogs.open` 的稳定别名，见 `midiModelFacades`）。 */
+        openDialog,
         /** 音符检查器右轨（不是对话框，见 `inspectorOpen` 的说明）。 */
         inspectorOpen,
         setInspectorOpen,
@@ -1277,4 +1277,31 @@ export function useMidiEditorModel(args: MidiEditorModelArgs) {
     };
 }
 
-export type MidiEditorModel = ReturnType<typeof useMidiEditorModel>;
+/**
+ * 扁平模型的类型（= 钩子返回的全部字段）。
+ *
+ * 【为什么它必须存在】门面是 `Pick<MidiEditorModelFlat, …>`：字段归属表
+ * （`MIDI_FACADE_FIELDS`）要在**类型层面**核对"每个字段都有门面"，
+ * 而 `ReturnType` 递归引用 `MidiEditorModel` 会形成循环。
+ */
+export type MidiEditorModelFlat = ReturnType<typeof useMidiEditorModelFlat>;
+
+/**
+ * 面板模型 = **六个有类型的窗口**，不是一百多个字段的袋子。
+ *
+ * 见 `midiModelFacades` 头注：门面是同一个活对象的受限视图，不复制字段。
+ */
+export type MidiEditorModel = MidiEditorFacades;
+
+export function useMidiEditorModel(args: MidiEditorModelArgs): MidiEditorModel {
+    const flat = useMidiEditorModelFlat(args);
+    /*
+     * 【为什么用"赋值给窄类型"而不是 `as`】赋值由编译器逐字段核对：门面表里
+     * 写了模型没返回的字段会直接报错。`as` 会把这条检查变成一句谎话。
+     */
+    const shell: MidiShellModel = flat;
+    const toolbar: MidiToolbarModel = flat;
+    const roll: MidiRollModel = flat;
+    const lanes: MidiLanesModel = flat;
+    return { shell, toolbar, roll, lanes, dialogs: flat.dialogs, readout: flat.readout };
+}

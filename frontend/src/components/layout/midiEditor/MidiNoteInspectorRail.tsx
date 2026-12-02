@@ -44,7 +44,7 @@ import { applyMidiOpsLocally } from "./midiEditorState";
 import { handlesOfIndices, indicesOfHandles } from "./midiNoteIdentity";
 import { midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
 import { pushMidiLayer } from "./midiLayerStack";
-import type { MidiEditorModel } from "./useMidiEditorModel";
+import type { MidiRollModel } from "./midiModelFacades";
 
 interface Draft {
     note: number;
@@ -83,10 +83,10 @@ function MixedMark({ show }: { show: boolean }) {
     );
 }
 
-export function MidiNoteInspectorRail({ model }: { model: MidiEditorModel }) {
-    const t = model.t;
-    const open = model.inspectorOpen;
-    const selected = model.selectedNotes;
+export function MidiNoteInspectorRail({ roll }: { roll: MidiRollModel }) {
+    const t = roll.t;
+    const open = roll.inspectorOpen;
+    const selected = roll.selectedNotes;
     const note = selected[0] ?? null;
     const [draft, setDraft] = React.useState<Draft | null>(null);
 
@@ -95,7 +95,7 @@ export function MidiNoteInspectorRail({ model }: { model: MidiEditorModel }) {
         setDraft(note ? toDraft(note) : null);
     }, [open, note]);
 
-    const close = React.useCallback(() => model.setInspectorOpen(false), [model]);
+    const close = React.useCallback(() => roll.setInspectorOpen(false), [roll]);
 
     /*
      * Esc 只关这一层（见 `midiLayerStack`）。
@@ -116,9 +116,9 @@ export function MidiNoteInspectorRail({ model }: { model: MidiEditorModel }) {
      * 通道的值域；夹紧必须在写后端之前做，否则宿主会收到越界音符。
      */
     const commitDraft = (nextDraft: Draft) => {
-        const targets = indicesOfHandles(model.notes, model.selection).map((index) => ({
+        const targets = indicesOfHandles(roll.notes, roll.selection).map((index) => ({
             index,
-            base: model.notes[index]!,
+            base: roll.notes[index]!,
         }));
         if (targets.length === 0) return;
         const multi = selected.length > 1;
@@ -152,8 +152,8 @@ export function MidiNoteInspectorRail({ model }: { model: MidiEditorModel }) {
                 })),
             },
         ];
-        const after = applyMidiOpsLocally(model.notes, ops);
-        void model.commitOps(
+        const after = applyMidiOpsLocally(roll.notes, ops);
+        void roll.commitOps(
             ops,
             after
                 ? handlesOfIndices(
@@ -179,7 +179,7 @@ export function MidiNoteInspectorRail({ model }: { model: MidiEditorModel }) {
     const mixedChannel = !allEqual(selected.map((entry) => entry.channel));
     const mixedMuted = !allEqual(selected.map((entry) => entry.muted));
     const channelColor = draft
-        ? midiChannelPaint(draft.channel, model.isDark ? "dark" : "light").chip
+        ? midiChannelPaint(draft.channel, roll.isDark ? "dark" : "light").chip
         : "transparent";
 
     return (
@@ -197,9 +197,9 @@ export function MidiNoteInspectorRail({ model }: { model: MidiEditorModel }) {
                 <div className="min-w-0 flex-1 truncate text-qt-sm font-medium text-qt-text">
                     {t("midi_note_properties")}
                 </div>
-                {model.selectedCount > 1 ? (
+                {roll.selectedCount > 1 ? (
                     <div className="shrink-0 text-qt-xs text-qt-text-muted">
-                        {model.tVars("midi_inspector_selected", { n: model.selectedCount })}
+                        {roll.tVars("midi_inspector_selected", { n: roll.selectedCount })}
                     </div>
                 ) : null}
                 <AppButton size="sm" intent="subtle" aria-label={t("close")} onClick={close}>
@@ -233,7 +233,7 @@ export function MidiNoteInspectorRail({ model }: { model: MidiEditorModel }) {
                                 onCommit={(value) => update({ startSec: value })}
                             />
                             <div className="text-qt-xs text-qt-text-muted">
-                                {model.readoutPosition(draft.startSec)}
+                                {roll.readoutPosition(draft.startSec)}
                             </div>
                         </AppField>
                         <AppField label={t("midi_inspector_end")}>
@@ -244,7 +244,7 @@ export function MidiNoteInspectorRail({ model }: { model: MidiEditorModel }) {
                                 onCommit={(value) => update({ endSec: value })}
                             />
                             <div className="text-qt-xs text-qt-text-muted">
-                                {model.readoutPosition(draft.endSec)}
+                                {roll.readoutPosition(draft.endSec)}
                             </div>
                         </AppField>
                         <AppField label={t("midi_inspector_velocity")}>
@@ -264,7 +264,7 @@ export function MidiNoteInspectorRail({ model }: { model: MidiEditorModel }) {
                                 onCommit={(value) => update({ releaseVelocity: value })}
                             />
                             <MixedMark show={mixedRelease} />
-                            {model.releaseVelocityRoundTrip ? null : (
+                            {roll.releaseVelocityRoundTrip ? null : (
                                 <div className="text-qt-xs text-qt-text-muted">
                                     {t("midi_inspector_release_velocity_hint")}
                                 </div>

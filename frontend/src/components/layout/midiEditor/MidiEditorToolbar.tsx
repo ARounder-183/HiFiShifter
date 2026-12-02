@@ -81,7 +81,7 @@ import { MidiSettingsMenu } from "./MidiSettingsMenu";
 import { MidiSelectionReadout } from "./MidiSelectionReadout";
 import { MIDI_TOOLBAR_MAX_TIER, MIDI_TOOLBAR_TIERS } from "./midiToolbarSlots";
 import { dispatchTransportAction } from "./midiTransport";
-import type { MidiEditorModel } from "./useMidiEditorModel";
+import type { MidiShellModel, MidiToolbarModel } from "./midiModelFacades";
 
 /** 右簇的一条状态。 */
 interface MidiStatusEntry {
@@ -103,32 +103,32 @@ interface MidiStatusEntry {
  * 不是结论 —— 载入中的反馈画在**画布中央**（见 MidiEditorArea 的骨架），不是工具条。
  * 只有失败才需要占用这一格：它是唯一"现在必须知道"的结论。
  */
-function collectStatuses(model: MidiEditorModel): MidiStatusEntry[] {
-    const { t, tVars } = model;
+function collectStatuses(shell: MidiShellModel): MidiStatusEntry[] {
+    const { t, tVars } = shell;
     const out: MidiStatusEntry[] = [];
-    if (model.error)
-        out.push({ tone: "danger", text: model.error, detail: model.errorDetail || undefined });
-    else if (model.notice) out.push({ tone: "neutral", text: model.notice });
-    if (!model.canWrite) {
+    if (shell.error)
+        out.push({ tone: "danger", text: shell.error, detail: shell.errorDetail || undefined });
+    else if (shell.notice) out.push({ tone: "neutral", text: shell.notice });
+    if (!shell.canWrite) {
         out.push({
             tone: "warning",
             text: t("midi_readonly_host"),
             detail: t("midi_readonly_host_hint"),
         });
     }
-    if (model.takeReadonly) {
+    if (shell.takeReadonly) {
         out.push({ tone: "warning", text: t("midi_take_readonly") });
     }
-    if (model.snapshot?.role === "pitch_reference") {
+    if (shell.snapshot?.role === "pitch_reference") {
         /*
          * 状态片必须带上**压平策略**：只写"音高参考"时，用户看不出这条曲线
          * 取的是最高音、最低音还是某条通道 —— 而这三个结果完全不同。
          */
-        const options = normalizeMidiPitchReference(model.snapshot.data.pitchReference);
+        const options = normalizeMidiPitchReference(shell.snapshot.data.pitchReference);
         const flatten =
             typeof options.flatten === "string"
                 ? t(midiPitchFlattenLabelKey(options.flatten))
-                : model.tVars("midi_pitch_reference_channel", {
+                : shell.tVars("midi_pitch_reference_channel", {
                       channel: options.flatten.channel + 1,
                   });
         out.push({
@@ -140,24 +140,28 @@ function collectStatuses(model: MidiEditorModel): MidiStatusEntry[] {
             detail: t("midi_role_pitch_reference_hint"),
         });
     }
-    if (!model.isMidiClip) {
+    if (!shell.isMidiClip) {
         out.push({
             tone: "neutral",
-            text: model.clip != null ? t("midi_editor_not_midi") : t("midi_editor_empty"),
+            text: shell.clip != null ? t("midi_editor_not_midi") : t("midi_editor_empty"),
         });
     }
     return out;
 }
 
 export function MidiEditorToolbar({
-    model,
+    toolbar,
+    shell,
     onCreateClip,
 }: {
-    model: MidiEditorModel;
+    /** 工具条窗口（控件状态与动作）。 */
+    toolbar: MidiToolbarModel;
+    /** 外壳窗口（状态片读的结论）。 */
+    shell: MidiShellModel;
     /** 无绑定 / 音频片段时工具条上的「新建 MIDI 片段」入口。 */
     onCreateClip?: () => void;
 }) {
-    const { t, tVars } = model;
+    const { t, tVars } = shell;
     const dpr = useDevicePixelRatio();
 
     const rowRef = React.useRef<HTMLDivElement | null>(null);
@@ -175,56 +179,56 @@ export function MidiEditorToolbar({
     const settingsMenuRef = React.useRef<HTMLDivElement | null>(null);
     const [settingsOpen, setSettingsOpen] = React.useState(false);
 
-    const preview = model.preview;
+    const preview = toolbar.preview;
     const previewEnabled = preview?.enabled !== false;
     const mask = preview?.channels ?? MIDI_CHANNEL_ALL;
     const patchChannels = React.useCallback(
         (updater: (current: number) => number) =>
-            model.patchPreview((current) => ({ channels: updater(current.channels) })),
-        [model],
+            toolbar.patchPreview((current) => ({ channels: updater(current.channels) })),
+        [toolbar],
     );
 
-    const theme = model.isDark ? "dark" : "light";
+    const theme = shell.isDark ? "dark" : "light";
     const channelItems = React.useMemo(
         () => midiChannelMenuItems({ value: mask, onPatch: patchChannels, t, tVars, theme }),
         [mask, patchChannels, t, tVars, theme],
     );
 
     const laneLabel = midiLaneLabel(t, {
-        lane: model.lane,
-        expressionKind: model.expressionKind,
-        expressionController: model.expressionController,
+        lane: toolbar.lane,
+        expressionKind: toolbar.expressionKind,
+        expressionController: toolbar.expressionController,
     });
     const laneTooltip = tVars("midi_lane_tooltip", { lane: laneLabel });
 
     const laneMenuItems = buildMidiLaneMenu(
         {
-            lane: model.lane,
-            expressionKind: model.expressionKind,
-            expressionController: model.expressionController,
-            expressionChannel: model.expressionChannel,
-            expressionRoundTrip: model.expressionRoundTrip,
+            lane: toolbar.lane,
+            expressionKind: toolbar.expressionKind,
+            expressionController: toolbar.expressionController,
+            expressionChannel: toolbar.expressionChannel,
+            expressionRoundTrip: toolbar.expressionRoundTrip,
             t,
             tVars,
         },
         {
-            setLane: model.setLane,
-            setExpressionKind: model.setExpressionKind,
-            setExpressionController: model.setExpressionController,
-            setExpressionChannel: model.setExpressionChannel,
+            setLane: toolbar.setLane,
+            setExpressionKind: toolbar.setExpressionKind,
+            setExpressionController: toolbar.setExpressionController,
+            setExpressionChannel: toolbar.setExpressionChannel,
         },
     );
 
-    const snapLabel = tVars("midi_snap_value", { grid: model.grid });
+    const snapLabel = tVars("midi_snap_value", { grid: toolbar.grid });
     /** 通道按钮 tooltip 的前两段（功能名 + 新音符通道），掩码部分按需追加。 */
     const channelTooltipBase = tVars("midi_channel_tooltip", {
         filter: t("midi_channel_filter"),
         note: tVars("midi_channel_new_note", {
-            channel: (model.midiSettings?.defaultChannel ?? 0) + 1,
+            channel: (shell.midiSettings?.defaultChannel ?? 0) + 1,
         }),
     });
 
-    const statuses = collectStatuses(model);
+    const statuses = collectStatuses(shell);
     const primary = statuses[0] ?? null;
     const extraStatuses = statuses.length - 1;
     const statusTooltip = primary
@@ -236,8 +240,7 @@ export function MidiEditorToolbar({
               .join("\n")
         : undefined;
 
-    const { runCommand, patchPreview, setLaneVisible, locateClipStart, dialogs } = model;
-    const openDialog = dialogs.open;
+    const { runCommand, patchPreview, setLaneVisible, locateClipStart, openDialog } = toolbar;
 
     /*
      * 「⋯」的内容 = 被收走的六个控件各自的**菜单形态**（不是它们的第二份命令清单）。
@@ -250,8 +253,8 @@ export function MidiEditorToolbar({
             key: "grid-" + value,
             label: value,
             radio: true,
-            checked: model.grid === value,
-            disabled: model.followArrangeGrid,
+            checked: toolbar.grid === value,
+            disabled: toolbar.followArrangeGrid,
             onSelect: () => runCommand("setGrid", value),
         }));
         return [
@@ -269,7 +272,7 @@ export function MidiEditorToolbar({
             {
                 key: "snap",
                 label: t("midi_snap"),
-                checked: model.snapEnabled,
+                checked: toolbar.snapEnabled,
                 onSelect: () => runCommand("toggleMidiSnap"),
             },
             {
@@ -279,17 +282,17 @@ export function MidiEditorToolbar({
                     key: "snap-grid-" + value,
                     label: value,
                     radio: true,
-                    checked: model.grid === value,
-                    disabled: model.followArrangeGrid,
+                    checked: toolbar.grid === value,
+                    disabled: toolbar.followArrangeGrid,
                     onSelect: () => runCommand("setMidiSnapGrid", value),
                 })),
             },
             {
                 key: "lane",
                 label: laneLabel,
-                checked: model.laneVisible,
+                checked: toolbar.laneVisible,
                 separatorBefore: true,
-                onSelect: () => setLaneVisible(!model.laneVisible),
+                onSelect: () => setLaneVisible(!toolbar.laneVisible),
             },
             { key: "lane-kind", label: t("midi_lane_menu"), items: laneMenuItems },
             {
@@ -322,10 +325,10 @@ export function MidiEditorToolbar({
         laneLabel,
         laneMenuItems,
         locateClipStart,
-        model.followArrangeGrid,
-        model.grid,
-        model.laneVisible,
-        model.snapEnabled,
+        toolbar.followArrangeGrid,
+        toolbar.grid,
+        toolbar.laneVisible,
+        toolbar.snapEnabled,
         openDialog,
         patchPreview,
         previewEnabled,
@@ -362,7 +365,7 @@ export function MidiEditorToolbar({
                     <TransportIconButton
                         tone="accent"
                         fill="solid"
-                        icon={model.isPlaying ? <PauseIcon /> : <PlayIcon />}
+                        icon={toolbar.isPlaying ? <PauseIcon /> : <PlayIcon />}
                         tooltip={t("midi_transport_play")}
                         tabIndex={-1}
                         onClick={() => dispatchTransportAction("playback.toggle")}
@@ -398,10 +401,12 @@ export function MidiEditorToolbar({
                     <Box
                         style={{ flex: "0 0 auto" }}
                         data-toolbar-control="midiGrid"
-                        title={model.followArrangeGrid ? t("midi_settings_follow_grid") : undefined}
+                        title={
+                            toolbar.followArrangeGrid ? t("midi_settings_follow_grid") : undefined
+                        }
                     >
                         <AppSelect
-                            value={model.grid}
+                            value={toolbar.grid}
                             onValueChange={(value) => runCommand("setGrid", value)}
                             options={MIDI_GRID_SIZE_CHOICES.map((value) => ({
                                 value,
@@ -417,22 +422,22 @@ export function MidiEditorToolbar({
                              * 改到一个用户看不见的字段（下次打开又变回去）。
                              * 想改就先去设置里关掉跟随 —— 那是唯一的事实来源。
                              */
-                            disabled={model.followArrangeGrid}
+                            disabled={toolbar.followArrangeGrid}
                         />
                     </Box>
                 </ToolbarSlot>
 
                 <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.snap} tier={tier}>
                     <MidiSnapMenu
-                        enabled={model.snapEnabled}
-                        grid={model.grid}
+                        enabled={toolbar.snapEnabled}
+                        grid={toolbar.grid}
                         label={snapLabel}
                         menuLabel={t("midi_snap")}
                         choices={MIDI_GRID_SIZE_CHOICES}
                         onToggle={() => runCommand("toggleMidiSnap")}
                         onSelectGrid={(next) => runCommand("setMidiSnapGrid", next)}
-                        gridLocked={model.followArrangeGrid}
-                        modifierHint={model.snapModifierHint}
+                        gridLocked={toolbar.followArrangeGrid}
+                        modifierHint={toolbar.snapModifierHint}
                     />
                 </ToolbarSlot>
 
@@ -444,13 +449,13 @@ export function MidiEditorToolbar({
                             className="shrink-0"
                             icon={<SliderIcon />}
                             tooltip={laneTooltip}
-                            active={model.laneVisible}
+                            active={toolbar.laneVisible}
                             emphasis="accent"
                             menuCaret
                             tabIndex={-1}
                             data-toolbar-control="midiLane"
-                            aria-pressed={model.laneVisible}
-                            onClick={() => setLaneVisible(!model.laneVisible)}
+                            aria-pressed={toolbar.laneVisible}
+                            onClick={() => setLaneVisible(!toolbar.laneVisible)}
                             onContextMenu={(event) => {
                                 event.preventDefault();
                                 setLaneOpen(true);
@@ -515,7 +520,7 @@ export function MidiEditorToolbar({
                             tabIndex={-1}
                             data-toolbar-control="midiChannelFilter"
                             aria-pressed={mask !== MIDI_CHANNEL_ALL}
-                            onClick={() => model.toggleChannelFilter()}
+                            onClick={() => toolbar.toggleChannelFilter()}
                             onContextMenu={(event) => {
                                 event.preventDefault();
                                 setChannelOpen(true);
@@ -569,7 +574,7 @@ export function MidiEditorToolbar({
                  * 两者承载不同的事实（见 MidiSelectionReadout 头注）。
                  */}
                 <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.readout} tier={tier}>
-                    <MidiSelectionReadout model={model} />
+                    <MidiSelectionReadout toolbar={toolbar} />
                 </ToolbarSlot>
                 {primary ? (
                     <AppStatusChip
@@ -589,18 +594,18 @@ export function MidiEditorToolbar({
                         {primary.text}
                     </AppStatusChip>
                 ) : null}
-                {!model.isMidiClip && onCreateClip ? (
+                {!shell.isMidiClip && onCreateClip ? (
                     <AppIconButton
                         className="shrink-0"
                         icon={<PlusIcon />}
                         tooltip={
-                            model.canImportMidiAsClip()
+                            toolbar.canImportMidiAsClip()
                                 ? t("midi_new_clip_title")
                                 : t("midi_editor_requires_midi_item")
                         }
                         emphasis="accent"
                         tabIndex={-1}
-                        disabled={!model.canImportMidiAsClip()}
+                        disabled={!toolbar.canImportMidiAsClip()}
                         data-toolbar-control="midiNewClip"
                         onClick={onCreateClip}
                     />
@@ -624,7 +629,7 @@ export function MidiEditorToolbar({
                 ariaLabel={t("midi_channel_filter")}
             />
             <MidiSettingsMenu
-                model={model}
+                toolbar={toolbar}
                 open={settingsOpen}
                 anchorRef={settingsAnchorRef}
                 menuRef={settingsMenuRef}

@@ -9,14 +9,14 @@ import React from "react";
 import { AppConfirmDialog } from "../../../ui";
 import { AppAnchoredMenu, type AppMenuItemSpec } from "../../../ui/Menu";
 import { DEFAULT_MIDI_EDITOR_SETTINGS } from "../../../features/midiEditor/settings";
-import type { MidiEditorModel } from "./useMidiEditorModel";
+import type { MidiToolbarModel } from "./midiModelFacades";
 
 function buildMidiSettingsMenu(
-    model: MidiEditorModel,
+    toolbar: MidiToolbarModel,
     requestReset: () => void,
 ): AppMenuItemSpec[] {
-    const { t } = model;
-    const openSettings = () => model.dialogs.open("settings");
+    const { t } = toolbar;
+    const openSettings = () => toolbar.openDialog("settings");
     return [
         {
             key: "defaults",
@@ -31,10 +31,10 @@ function buildMidiSettingsMenu(
         {
             key: "follow-grid",
             label: t("midi_settings_follow_grid"),
-            checked: model.followArrangeGrid,
+            checked: toolbar.followArrangeGrid,
             keepOpen: true,
             onSelect: () =>
-                model.patchMidiSettings({ followArrangeGrid: !model.followArrangeGrid }),
+                toolbar.patchMidiSettings({ followArrangeGrid: !toolbar.followArrangeGrid }),
         },
         {
             key: "reset",
@@ -47,13 +47,13 @@ function buildMidiSettingsMenu(
 }
 
 export function MidiSettingsMenu({
-    model,
+    toolbar,
     open,
     anchorRef,
     menuRef,
     onClose,
 }: {
-    readonly model: MidiEditorModel;
+    readonly toolbar: MidiToolbarModel;
     readonly open: boolean;
     readonly anchorRef: React.RefObject<HTMLButtonElement | null>;
     readonly menuRef: React.RefObject<HTMLDivElement | null>;
@@ -61,8 +61,8 @@ export function MidiSettingsMenu({
 }) {
     const [confirmReset, setConfirmReset] = React.useState(false);
     const items = React.useMemo(
-        () => buildMidiSettingsMenu(model, () => setConfirmReset(true)),
-        [model],
+        () => buildMidiSettingsMenu(toolbar, () => setConfirmReset(true)),
+        [toolbar],
     );
     return (
         <>
@@ -72,20 +72,20 @@ export function MidiSettingsMenu({
                 menuRef={menuRef}
                 items={items}
                 onClose={onClose}
-                ariaLabel={model.t("midi_settings_menu")}
+                ariaLabel={toolbar.t("midi_settings_menu")}
             />
             <AppConfirmDialog
                 open={confirmReset}
                 onOpenChange={(next) => {
                     if (!next) setConfirmReset(false);
                 }}
-                title={model.t("midi_settings_reset")}
-                message={model.t("midi_settings_reset_confirm")}
-                confirmLabel={model.t("midi_settings_reset")}
-                cancelLabel={model.t("cancel")}
+                title={toolbar.t("midi_settings_reset")}
+                message={toolbar.t("midi_settings_reset_confirm")}
+                confirmLabel={toolbar.t("midi_settings_reset")}
+                cancelLabel={toolbar.t("cancel")}
                 intent="danger"
                 onConfirm={() => {
-                    model.patchMidiSettings({ ...DEFAULT_MIDI_EDITOR_SETTINGS });
+                    toolbar.patchMidiSettings({ ...DEFAULT_MIDI_EDITOR_SETTINGS });
                     setConfirmReset(false);
                 }}
             />

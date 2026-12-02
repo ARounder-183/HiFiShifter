@@ -25,6 +25,12 @@ import { I18nProvider } from "../../../i18n/I18nProvider";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
 import { setMidiEditorUi } from "../../../features/session/sessionSlice";
 import { MidiEditorPanel } from "./MidiEditorPanel";
+import type {
+    MidiLanesModel,
+    MidiRollModel,
+    MidiShellModel,
+    MidiToolbarModel,
+} from "./midiModelFacades";
 import type { MidiEditorModel } from "./useMidiEditorModel";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -49,10 +55,19 @@ const store = vi.hoisted(() => ({
     },
 }));
 
-/** 工具条真正读到的模型字段。 */
-function makeModel(overrides: Partial<MidiEditorModel> = {}): MidiEditorModel {
+/**
+ * 面板真正读到的模型字段。
+ *
+ * 【为什么先造"扁平"再包一层门面】面板是组合根，它读的字段横跨全部六个窗口；
+ * 测试关心的是"面板拿到这些值之后做什么"，不是门面的切分本身 —— 因此同一份假数据
+ * 同时充当六个窗口，切分由 `midiModelFacades` 的类型与源码门禁保证。
+ */
+/** 一份假数据同时充当六个窗口（见上方注释）。 */
+type FacadeHarness = MidiShellModel & MidiToolbarModel & MidiRollModel & MidiLanesModel;
+
+function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiEditorModel {
     const noop = () => undefined;
-    return {
+    const flat = {
         clip: null,
         isMidiClip: false,
         takeId: "",
@@ -117,7 +132,15 @@ function makeModel(overrides: Partial<MidiEditorModel> = {}): MidiEditorModel {
         t: (key: keyof typeof enUS) => String(enUS[key] ?? key),
         tVars: (key: keyof typeof enUS) => String(enUS[key] ?? key),
         ...overrides,
-    } as unknown as MidiEditorModel;
+    } as unknown as FacadeHarness;
+    return {
+        shell: flat,
+        toolbar: flat,
+        roll: flat,
+        lanes: flat,
+        dialogs: flat.dialogs,
+        readout: flat.readout,
+    };
 }
 
 const model = vi.hoisted(() => ({

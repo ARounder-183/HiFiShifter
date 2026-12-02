@@ -139,7 +139,8 @@ describe("MIDI 交互保真（读数 / 播放头 / 吸附 / lane）", () => {
         for (const name of midiProductFiles()) {
             expect(midiSource(name), name).not.toContain("MIDI_LANE_HEIGHT_PX");
         }
-        expect(midiSource("MidiEditorArea.tsx")).toContain("model.laneHeightPx");
+        // 高度从**行栈门面**来，不再从面板模型的扁平字段来（见 midiModelFacades）。
+        expect(midiSource("MidiEditorArea.tsx")).toContain("lanes.laneHeightPx");
     });
 
     it("G9 lane 内边距字面量只在 midiLaneGeometry", () => {
@@ -628,6 +629,57 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         // 11 个布尔必须彻底消失。
         expect(() => midiSource("midiEditorDialogs.ts")).toThrow();
         expect(() => midiSource("useMidiEditorDialogState.ts")).toThrow();
+    });
+
+    it("★ 组件只读自己的门面：除了组合根，没人拿到整个模型", () => {
+        /*
+         * 旧模型是一百多个字段的**单一对象**：工具条、卷帘、琴键、控制器行、检查器
+         * 全部拿同一份。后果不是"类型不好看"，而是边界不存在 —— 任何一个组件都能
+         * 顺手读一个不属于它的字段，于是"这个值为什么是旧的"永远查不出来。
+         *
+         * 现在只有组合根导入模型；每个组件声明自己那一扇窗（`midiModelFacades`）。
+         */
+        const stripComments = (text: string) =>
+            text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+        /** 允许导入面板模型的三个文件：模型自身、门面表、组合根。 */
+        const allowed = new Set([
+            "useMidiEditorModel.ts",
+            "midiModelFacades.ts",
+            "MidiEditorPanel.tsx",
+        ]);
+        const offenders: string[] = [];
+        for (const name of midiProductFiles()) {
+            if (allowed.has(name)) continue;
+            if (/from "\.\/useMidiEditorModel"/.test(stripComments(midiSource(name)))) {
+                offenders.push(name);
+            }
+        }
+        expect(offenders, "只有组合根可以导入面板模型").toEqual([]);
+
+        const panel = stripComments(midiSource("MidiEditorPanel.tsx"));
+        expect(panel).toContain("const { shell, toolbar, roll, lanes, dialogs, readout } = model;");
+
+        /** 每个组件声明的那一扇窗（缺一条，"只读自己的门面"就退化成口号）。 */
+        const windows: readonly (readonly [string, string])[] = [
+            ["MidiEditorToolbar.tsx", "toolbar: MidiToolbarModel"],
+            ["MidiEditorToolbar.tsx", "shell: MidiShellModel"],
+            ["MidiEditorArea.tsx", "roll: MidiRollModel"],
+            ["MidiEditorArea.tsx", "lanes: MidiLanesModel"],
+            ["MidiNoteInspectorRail.tsx", "roll: MidiRollModel"],
+            ["MidiSelectionReadout.tsx", "toolbar: MidiToolbarModel"],
+            ["MidiSettingsMenu.tsx", "toolbar: MidiToolbarModel"],
+            ["MidiEditorLane.tsx", "lanes: MidiLanesModel"],
+        ];
+        for (const [file, marker] of windows) {
+            expect(stripComments(midiSource(file)), file + " 必须声明自己的门面").toContain(marker);
+        }
+
+        // 字段归属表是唯一真值：模型返回的每个字段都必须登记（编译期断言钉住这一点）。
+        const facades = midiSource("midiModelFacades.ts");
+        expect(facades).toContain("AssertNoOrphanField");
+        expect(facades).toContain(
+            "satisfies Record<string, readonly (keyof MidiEditorModelFlat)[]>",
+        );
     });
 
     it("★ 工具条上的按钮一律不进 Tab 序（与参数编辑器同一条）", () => {
