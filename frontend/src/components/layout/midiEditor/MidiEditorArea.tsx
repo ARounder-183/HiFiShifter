@@ -557,6 +557,7 @@ export function MidiEditorArea({ model }: { model: MidiEditorModel }) {
                         label={t("midi_item_end")}
                         tooltip={t("midi_item_end_tooltip")}
                         isNoSnap={model.isNoSnapEvent}
+                        formatLength={model.readoutDuration}
                     />
                 </div>
 

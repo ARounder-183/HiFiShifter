@@ -741,6 +741,18 @@ textarea {
 }
 
 /*
+ * MIDI 片段末端手柄：`role="slider"`，Tab 可达、方向键可改。
+ *
+ * 【为什么用负偏移】它只有 11×6 像素、贴在标尺底边，外扩的环会被标尺与卷帘裁掉。
+ * 【为什么环要画得比本体大】6px 高的盒子里放不下一个看得见的环；环按 `outline`
+ * 向外扩 2px 后再用负偏移收回一半，落在标尺的可视区域内。
+ */
+[data-hs-midi-item-end]:focus-visible {
+    outline: var(--qt-focus-ring-width) solid var(--qt-focus-ring);
+    outline-offset: 1px;
+}
+
+/*
  * Qt/DAW 风格滚动条（标准 CSS 滚动条属性）。
  *
  * 不用 ::-webkit-scrollbar 自绘：WebView2/Chromium 在分数设备缩放
