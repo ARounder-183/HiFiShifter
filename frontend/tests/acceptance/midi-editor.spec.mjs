@@ -28,7 +28,10 @@ const BASE = process.env.HFS_ACCEPTANCE_URL ?? "http://127.0.0.1:5199";
 const failures = [];
 const notes = [];
 
+let lastCheck = "(none)";
+
 function check(ok, name, detail) {
+    lastCheck = name;
     const line = detail ? `${name}  (${detail})` : name;
     if (ok) console.log("[PASS] " + line);
     else {
@@ -1409,14 +1412,14 @@ try {
     const openRoleMenu = async () => {
         await page.mouse.click(roleMenuPoint.x, roleMenuPoint.y, { button: "right" });
         await sleep(250);
-        await page.locator(".hs-menu__item", { hasText: "角色" }).first().hover();
+        await page.locator(".hs-menu__item", { hasText: "音高参考" }).first().hover();
         await sleep(350);
     };
     await openRoleMenu();
     await page.evaluate(() => {
         const button = Array.from(
             document.querySelectorAll(".hs-menu--submenu .hs-menu__item"),
-        ).find((candidate) => candidate.textContent?.trim() === "音高参考");
+        ).find((candidate) => candidate.textContent?.trim() === "转换为音高参考");
         if (!button) throw new Error("role pitch_reference item missing");
         button.click();
     });
@@ -3229,9 +3232,306 @@ try {
         }
     }
 
+    /* ══════════════════════════════════════════════════════════════════
+     * 2026-12-08：第二轮的门禁
+     *
+     * G-MENU-SHAPE / G-DRAFT-CAPS / G-INSPECTOR-SCROLLBAR / G-PITCH-EXTRACT。
+     * 其余几条（G-MARQUEE-ROW / G-ITEM-WINDOW / G-SWING-SNAP / G-TEMPO-GRID /
+     * G-ITEM-END-GRID / G-SCALE-QUANTIZE / G-EXPORT-SELECTION）由纯单测覆盖同一份
+     * 几何或同一份计划函数（见 itemWindow / musicalGrid / scaleTools /
+     * pitchReferenceExtract 的 *.test.ts），这里不重复造夹具。
+     * ══════════════════════════════════════════════════════════════════ */
+
+    /** 菜单顶层项（排除子菜单里的项）。 */
+    async function menuTopLevel() {
+        return page.evaluate(() => {
+            const items = Array.from(document.querySelectorAll(".hs-menu .hs-menu__item"));
+            return items
+                .filter((item) => item.closest(".hs-menu--submenu") === null)
+                .map((item) => (item.textContent ?? "").trim());
+        });
+    }
+
+    /** 在画布上右键一次，等到菜单出现（最多 2 次尝试）。 */
+    async function openCanvasMenu(offsetX = 40, offsetY = 30) {
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+            const point = await page.evaluate(
+                ({ dx, dy }) => {
+                    const canvas = document.querySelector("[data-hs-midi-canvas]");
+                    if (!canvas) return null;
+                    const rect = canvas.getBoundingClientRect();
+                    if (rect.width < 10 || rect.height < 10) return null;
+                    return { x: rect.left + dx, y: rect.top + dy };
+                },
+                { dx: offsetX, dy: offsetY },
+            );
+            if (!point) return false;
+            await page.mouse.click(point.x, point.y, { button: "right" });
+            const opened = await waitFor(
+                page,
+                () => Boolean(document.querySelector(".hs-menu")),
+                1500,
+            );
+            if (opened) return true;
+            await sleep(250);
+        }
+        return false;
+    }
+
+    /**
+     * 用**真实鼠标移动**打开一个子菜单并返回它的条目。
+     *
+     * 【为什么不用 locator.hover()】菜单刚打开时读数气泡可能正压在条目上，而
+     * `hover()` 会一直等"元素可交互"直到超时。这里直接量条目中心再移动指针 ——
+     * 与用户做的是同一件事，且不经过 Playwright 的可操作性判定。
+     *
+     * 【为什么不用方向键】鼠标右键打开的菜单在本项目里不抢焦点（activeElement
+     * 仍是 body），方向键到不了条目；键盘路径由 `useMenuKeyboard` 的单测覆盖。
+     */
+    async function openSubmenuByPointer(label) {
+        const point = await page.evaluate((text) => {
+            const item = Array.from(document.querySelectorAll(".hs-menu .hs-menu__item")).find(
+                (node) =>
+                    node.closest(".hs-menu--submenu") === null &&
+                    (node.textContent ?? "").trim() === text,
+            );
+            if (!item) return null;
+            const rect = item.getBoundingClientRect();
+            return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+        }, label);
+        if (!point) return null;
+        await page.mouse.move(point.x, point.y, { steps: 3 });
+        await sleep(500);
+        return page.evaluate(() =>
+            Array.from(document.querySelectorAll(".hs-menu--submenu .hs-menu__item")).map((item) =>
+                (item.textContent ?? "").trim(),
+            ),
+        );
+    }
+
+    // ── G-MENU-SHAPE：顶层收成子菜单，菜单不再接近一屏 ──────────────
+    await openMidiEditor(page, first);
+    await sleep(1000);
+    {
+        const opened = await openCanvasMenu();
+        check(opened, "G-MENU-SHAPE 右键打开了菜单");
+        if (opened) {
+            const top = await menuTopLevel();
+            check(
+                top.length > 0 && top.length <= 7,
+                "G-MENU-SHAPE 空白菜单顶层 ≤ 7 项",
+                "n=" + top.length + " " + JSON.stringify(top),
+            );
+            const box = await page.evaluate(() => {
+                const menu = document.querySelector(".hs-menu");
+                if (!menu) return null;
+                const rect = menu.getBoundingClientRect();
+                return { height: Math.round(rect.height), viewport: window.innerHeight };
+            });
+            check(
+                box !== null && box.height <= box.viewport * 0.7,
+                "G-MENU-SHAPE 菜单高度 ≤ 70% 视口",
+                JSON.stringify(box),
+            );
+            const submenu = await openSubmenuByPointer("选择");
+            check(
+                submenu !== null && submenu.length >= 2,
+                "G-MENU-SHAPE 子菜单至少两项",
+                JSON.stringify(submenu),
+            );
+            await page.keyboard.press("Escape");
+            await sleep(250);
+            await page.keyboard.press("Escape");
+            await sleep(300);
+        }
+    }
+
+    // ── G-DRAFT-CAPS：空编辑器没有片段级命令 ────────────────────────
+    {
+        await page.evaluate(() =>
+            window.__hfsStore.dispatch({
+                type: "session/setMidiEditorBinding",
+                payload: { clipId: null, takeId: null },
+            }),
+        );
+        await sleep(800);
+        const hasDraftCanvas = await page.evaluate(() =>
+            Boolean(document.querySelector("[data-hs-midi-canvas]")),
+        );
+        if (!hasDraftCanvas) {
+            note("G-DRAFT-CAPS 跳过：解绑后没有草稿卷帘");
+        } else {
+            const opened = await openCanvasMenu();
+            if (!opened) {
+                note("G-DRAFT-CAPS 跳过：草稿态右键没有打开菜单");
+            } else {
+                const labels = await menuTopLevel();
+                check(
+                    labels.some((label) => label.includes("新建")) &&
+                        labels.some((label) => label.includes("粘贴")),
+                    "G-DRAFT-CAPS 草稿菜单仍有新建与粘贴",
+                    JSON.stringify(labels),
+                );
+                /*
+                 * 片段级命令整组消失：草稿还没有 clip，"复制 MIDI / 导出 / 信息 /
+                 * 角色"全都无处可去。整组不出现比逐项禁用更诚实（I8）。
+                 */
+                check(
+                    !labels.includes("片段") && !labels.includes("音高参考"),
+                    "G-DRAFT-CAPS 草稿菜单没有片段 / 音高参考子菜单",
+                    JSON.stringify(labels),
+                );
+                await page.keyboard.press("Escape");
+                await sleep(250);
+                await page.keyboard.press("Escape");
+                await sleep(300);
+            }
+        }
+        await openMidiEditor(page, first);
+        await sleep(900);
+    }
+
+    // ── G-INSPECTOR-SCROLLBAR：检查器不遮挡竖直滚动条 ───────────────
+    {
+        await page.evaluate(() =>
+            window.dispatchEvent(
+                new CustomEvent("hifi:midiEditOp", { detail: { op: "noteProperties" } }),
+            ),
+        );
+        await sleep(600);
+        const geometry = await page.evaluate(() => {
+            /*
+             * 【必须限定在 MIDI 面板内】参数编辑器与时间轴也各有自己的自绘滚动条
+             * （同一个 data 属性），querySelector 在整页范围内取到的"第一个"可能是
+             * 别人的 —— 那样量到的 1440 与检查器毫无关系。
+             */
+            const surface = document.querySelector('[data-hs-surface="midiEditor"]');
+            const scope = surface ?? document;
+            const rail = Array.from(scope.querySelectorAll('[role="region"]')).find(
+                (node) => node.getBoundingClientRect().width > 0,
+            );
+            const bar = scope.querySelector('[data-hs-scrollbar="1"]');
+            if (!rail || !bar) return null;
+            const railRect = rail.getBoundingClientRect();
+            const barRect = bar.getBoundingClientRect();
+            return {
+                railLeft: Math.round(railRect.left),
+                barRight: Math.round(barRect.right),
+                barWidth: Math.round(barRect.width),
+            };
+        });
+        check(
+            geometry !== null && geometry.barWidth > 0,
+            "G-INSPECTOR-SCROLLBAR 检查器与竖直滚动条同时存在",
+            JSON.stringify(geometry),
+        );
+        if (geometry) {
+            check(
+                geometry.barRight <= geometry.railLeft + 1,
+                "G-INSPECTOR-SCROLLBAR 滚动条右缘 ≤ 检查器左缘",
+                JSON.stringify(geometry),
+            );
+        }
+        await page.keyboard.press("Escape");
+        await sleep(400);
+    }
+
+    // ── G-PITCH-EXTRACT：选中两枚音符 → 一条参考；源不变 ────────────
+    {
+        const sourceId = await createMidiClipWithNotes(page, {
+            trackId: "track-1",
+            startSec: 60,
+            lengthSec: 6,
+            name: "Extract source",
+            notes: [
+                { start_sec: 0, end_sec: 1, note: 40, velocity: 100, channel: 0 },
+                { start_sec: 1, end_sec: 2, note: 43, velocity: 100, channel: 0 },
+                { start_sec: 2, end_sec: 3, note: 45, velocity: 100, channel: 0 },
+            ],
+        });
+        if (!sourceId) {
+            note("G-PITCH-EXTRACT 跳过：建不出源片段");
+        } else {
+            await openMidiEditor(page, sourceId);
+            await sleep(1000);
+            const before = await midiNoteCount(page, sourceId);
+            const clipsBefore = await page.evaluate(
+                () => window.__hfsStore.getState().session.clips.length,
+            );
+            await page.evaluate(() =>
+                window.dispatchEvent(
+                    new CustomEvent("hifi:midiEditOp", { detail: { op: "selectAll" } }),
+                ),
+            );
+            await sleep(300);
+            await page.evaluate(() =>
+                window.dispatchEvent(
+                    new CustomEvent("hifi:midiEditOp", {
+                        detail: { op: "extractFromSelection" },
+                    }),
+                ),
+            );
+            const dialogOpen = await waitFor(
+                page,
+                () =>
+                    Boolean(
+                        Array.from(document.querySelectorAll('[role="dialog"]')).find(
+                            (node) => node.getBoundingClientRect().width > 0,
+                        ),
+                    ),
+                2500,
+            );
+            check(dialogOpen, "G-PITCH-EXTRACT 提取对话框打开");
+            if (dialogOpen) {
+                const clicked = await page.evaluate(() => {
+                    const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find(
+                        (node) => node.getBoundingClientRect().width > 0,
+                    );
+                    const button = Array.from(dialog.querySelectorAll("button")).find(
+                        (candidate) => (candidate.textContent ?? "").trim() === "创建",
+                    );
+                    if (!button) return false;
+                    button.click();
+                    return true;
+                });
+                check(clicked, "G-PITCH-EXTRACT 对话框有「创建」按钮");
+                await sleep(2000);
+                await applyMockTimeline(page);
+                const after = await page.evaluate((id) => {
+                    const clips = window.__hfsStore.getState().session.clips;
+                    const source = clips.find((clip) => clip.id === id);
+                    const created = clips.filter(
+                        (clip) => clip.id !== id && clip.midiRole === "pitch_reference",
+                    );
+                    return {
+                        total: clips.length,
+                        sourceNotes: source?.midiTakeNoteData?.length ?? -1,
+                        created: created.length,
+                        createdNotes: created[0]?.midiTakeNoteData?.length ?? -1,
+                    };
+                }, sourceId);
+                check(
+                    after.total === clipsBefore + 1,
+                    "G-PITCH-EXTRACT 只新建一条片段",
+                    JSON.stringify({ before: clipsBefore, after: after.total }),
+                );
+                check(
+                    after.created >= 1,
+                    "G-PITCH-EXTRACT 新建片段是音高参考",
+                    JSON.stringify(after),
+                );
+                check(
+                    after.sourceNotes === before,
+                    "G-PITCH-EXTRACT 源片段音符数不变",
+                    JSON.stringify({ before, after: after.sourceNotes }),
+                );
+            }
+        }
+    }
+
     for (const text of notes) console.log("[info] " + text);
 } catch (error) {
-    failures.push("运行异常：" + (error?.message ?? String(error)));
+    failures.push("运行异常：" + (error?.message ?? String(error)) + " @ " + lastCheck);
     console.log("[FAIL] 运行异常：" + (error?.stack ?? error));
 } finally {
     await browser.close();

@@ -2566,6 +2566,8 @@ export const koKR = {
     midi_extract_from_channels: "선택한 채널에서 만들기...",
     midi_pitch_reference: "피치 참조",
     midi_role: "역할",
+    midi_convert_to_pitch_reference: "피치 참조로 변환",
+    midi_convert_to_midi_take: "MIDI 테이크로 변환",
     midi_role_take: "MIDI 테이크",
     midi_role_pitch_reference: "피치 참조",
     midi_preview_on: "미리 듣기: 켜짐",

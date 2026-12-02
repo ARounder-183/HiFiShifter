@@ -2594,6 +2594,8 @@ export const enUS = {
     midi_extract_from_channels: "Create from Selected Channels...",
     midi_pitch_reference: "Pitch Reference",
     midi_role: "Role",
+    midi_convert_to_pitch_reference: "Convert to Pitch Reference",
+    midi_convert_to_midi_take: "Convert to MIDI Take",
     midi_role_take: "MIDI Take",
     midi_role_pitch_reference: "Pitch Reference",
     midi_preview_on: "Preview: On",

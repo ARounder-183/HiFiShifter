@@ -2499,6 +2499,8 @@ export const zhCN = {
     midi_extract_from_channels: "从选中通道创建...",
     midi_pitch_reference: "音高参考",
     midi_role: "角色",
+    midi_convert_to_pitch_reference: "转换为音高参考",
+    midi_convert_to_midi_take: "转换为 MIDI Take",
     midi_role_take: "MIDI Take",
     midi_role_pitch_reference: "音高参考",
     midi_preview_on: "试听：开",

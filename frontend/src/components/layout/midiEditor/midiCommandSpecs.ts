@@ -796,7 +796,7 @@ export const MIDI_COMMANDS = {
     // ── 片段级 ──────────────────────────────────────────────────
     roleMidiTake: {
         group: "clip",
-        labelKey: "midi_role_take",
+        labelKey: "midi_convert_to_midi_take",
         surfaces: ["emptyMenu"],
         submenu: "pitchReference",
         visible: (state) => state.caps.canChangeRole,
@@ -808,7 +808,7 @@ export const MIDI_COMMANDS = {
     },
     rolePitchReference: {
         group: "clip",
-        labelKey: "midi_role_pitch_reference",
+        labelKey: "midi_convert_to_pitch_reference",
         surfaces: ["emptyMenu"],
         submenu: "pitchReference",
         visible: (state) => state.caps.canChangeRole,

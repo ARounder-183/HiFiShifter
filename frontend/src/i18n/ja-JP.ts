@@ -2600,6 +2600,8 @@ export const jaJP = {
     midi_extract_from_channels: "選択したチャンネルから作成...",
     midi_pitch_reference: "ピッチ参照",
     midi_role: "役割",
+    midi_convert_to_pitch_reference: "ピッチ参照に変換",
+    midi_convert_to_midi_take: "MIDI テイクに変換",
     midi_role_take: "MIDI テイク",
     midi_role_pitch_reference: "ピッチ参照",
     midi_preview_on: "試聴：オン",

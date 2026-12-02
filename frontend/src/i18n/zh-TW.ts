@@ -2503,6 +2503,8 @@ export const zhTW = {
     midi_extract_from_channels: "從選取通道建立...",
     midi_pitch_reference: "音高參考",
     midi_role: "角色",
+    midi_convert_to_pitch_reference: "轉換為音高參考",
+    midi_convert_to_midi_take: "轉換為 MIDI Take",
     midi_role_take: "MIDI Take",
     midi_role_pitch_reference: "音高參考",
     midi_preview_on: "試聽：開",
