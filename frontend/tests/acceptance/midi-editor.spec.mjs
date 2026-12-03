@@ -1400,161 +1400,186 @@ try {
     );
 
     /*
-     * G-PITCH：角色改为 pitch_reference，压平方式 = 通道 3；曲线只跟随通道 3；
-     * 切回 Highest 曲线变化；试听掩码不改变内容数据。
+     * G-PITCH-SOURCE：音高来源是内容上的一个**可选派生**（I20）。
+     *
+     * 旧模型把"音高参考"建模成 take 的角色，于是"提取"必须复制片段 + 复制轨道。
+     * 这里断言的是新模型的四条性质：原地、片段数不变、派生行跟随掩码、关掉不删音符。
      */
     await focusDockPanel(page, "midiEditor");
-    const roleMenuPoint = await page.evaluate(() => {
+    const pitchMenuPoint = await page.evaluate(() => {
         const canvas = document.querySelector("[data-hs-midi-canvas]");
         const rect = canvas.getBoundingClientRect();
         return { x: rect.left + 600, y: rect.top + 5 };
     });
-    const openRoleMenu = async () => {
-        await page.mouse.click(roleMenuPoint.x, roleMenuPoint.y, { button: "right" });
+    const openPitchSourceMenu = async () => {
+        await page.mouse.click(pitchMenuPoint.x, pitchMenuPoint.y, { button: "right" });
         await sleep(250);
-        await page.locator(".hs-menu__item", { hasText: "音高参考" }).first().hover();
+        await page.locator(".hs-menu__item", { hasText: "音高来源" }).first().hover();
         await sleep(350);
     };
-    await openRoleMenu();
+    const clickPitchSourceItem = async (label) => {
+        await openPitchSourceMenu();
+        await page.locator(".hs-menu--submenu .hs-menu__item", { hasText: label }).first().click();
+        await sleep(1400);
+        await applyMockTimeline(page);
+    };
+    const derivedNotes = async () => {
+        // 假后端与真后端都发 snake_case（快照是 IPC 原样回包，不经过前端归一化）。
+        const snapshot = await readMidiSnapshot(page, first);
+        return snapshot?.snapshot?.pitch_source_notes ?? [];
+    };
+
+    const clipsBeforeSource = await page.evaluate(
+        () => window.__hfsStore.getState().session.clips.length,
+    );
+    const tracksBeforeSource = await page.evaluate(
+        () => window.__hfsStore.getState().session.tracks.length,
+    );
+    const notesBeforeSource = await midiNoteCount(page, first);
+
+    await clickPitchSourceItem("作为音高来源");
+    const sourceClip = await page.evaluate((id) => {
+        const clip = window.__hfsStore.getState().session.clips.find((item) => item.id === id);
+        return { pitchSource: clip.midiPitchSource, noteCount: clip.midiTakeNoteCount };
+    }, first);
+    check(
+        sourceClip.pitchSource === true,
+        "G-PITCH-SOURCE 原地打开来源（不建片段）",
+        JSON.stringify(sourceClip),
+    );
+    check(
+        (await page.evaluate(() => window.__hfsStore.getState().session.clips.length)) ===
+            clipsBeforeSource,
+        "G-PITCH-SOURCE 片段数不变",
+    );
+    check(
+        (await page.evaluate(() => window.__hfsStore.getState().session.tracks.length)) ===
+            tracksBeforeSource,
+        "G-PITCH-SOURCE 轨道数不变",
+    );
+    check(
+        (await midiNoteCount(page, first)) === notesBeforeSource,
+        "G-PITCH-SOURCE 打开来源不改动任何音符",
+    );
+    const sourceDerived = await derivedNotes();
+    check(
+        sourceDerived.length > 0 && sourceDerived.some((note) => note.note === 72),
+        "G-PITCH-SOURCE 默认取最高音（派生行里有 72）",
+        JSON.stringify(sourceDerived.map((note) => note.note)),
+    );
+
+    /*
+     * 掩码 = 通道 3（0 基的通道 2）：派生行只剩那一路的 60。
+     */
+    await clickPitchSourceItem("音高来源设置");
+    /*
+     * 矩阵是 4×4 的**开关**（不是"点一下选中它"）：默认全开，所以"只留通道 3"
+     * 要把其余 15 个关掉。`onPatch` 是函数式更新，15 次同步点击会依次叠加。
+     */
     await page.evaluate(() => {
-        const button = Array.from(
-            document.querySelectorAll(".hs-menu--submenu .hs-menu__item"),
-        ).find((candidate) => candidate.textContent?.trim() === "转换为音高参考");
-        if (!button) throw new Error("role pitch_reference item missing");
+        for (let channel = 0; channel < 16; channel += 1) {
+            if (channel === 2) continue;
+            const button = document.querySelector(`[data-hs-midi-channel-button="${channel}"]`);
+            if (!button) throw new Error("channel button missing: " + channel);
+            button.click();
+        }
+    });
+    await sleep(200);
+    await page.evaluate(() => {
+        const button = Array.from(document.querySelectorAll("button")).find(
+            (candidate) => candidate.textContent?.trim() === "确定",
+        );
+        if (!button) throw new Error("confirm missing");
         button.click();
     });
-    await sleep(1500);
+    await sleep(1400);
     await applyMockTimeline(page);
-    const roleAfter = await page.evaluate((id) => {
-        const clip = window.__hfsStore.getState().session.clips.find((item) => item.id === id);
-        return { role: clip.midiRole, notes: clip.midiNoteData?.map((note) => note.note) ?? [] };
-    }, first);
+    const maskedDerived = await derivedNotes();
     check(
-        roleAfter.role === "pitch_reference",
-        "G-PITCH 角色切换为 pitch_reference",
-        JSON.stringify(roleAfter.role),
+        maskedDerived.length > 0 && maskedDerived.length < sourceDerived.length,
+        "G-PITCH-SOURCE 掩码改成单通道后派生行只剩该通道",
+        JSON.stringify({ all: sourceDerived.length, masked: maskedDerived.length }),
     );
+    const maskedSource = (await readMidiSnapshot(page, first))?.snapshot?.pitch_source ?? null;
     check(
-        roleAfter.notes.length > 0,
-        "G-PITCH 音高参考曲线有内容",
-        "notes=" + roleAfter.notes.length,
+        maskedSource?.channels === 1 << 2,
+        "G-PITCH-SOURCE 内核收到 1 << 2 的掩码",
+        JSON.stringify(maskedSource),
     );
 
-    await openRoleMenu();
-    await page
-        .locator(".hs-menu--submenu .hs-menu__item", { hasText: "音高参考设置" })
-        .first()
-        .click();
-    await sleep(500);
-    await page.selectOption("select", { value: "channel:2" });
-    await sleep(150);
-    const pitchOk = await page.evaluate(() => {
-        const button = Array.from(document.querySelectorAll("button")).find(
-            (candidate) => candidate.textContent?.trim() === "确定",
-        );
-        const rect = button.getBoundingClientRect();
-        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
-    });
-    await page.mouse.click(pitchOk.x, pitchOk.y);
-    await sleep(1500);
-    await applyMockTimeline(page);
-    const channelRoleArgs = await page.evaluate(
-        () => window.__mockArgsAll?.set_midi_take_role ?? null,
-    );
-    const channelNotes = await page.evaluate((id) => {
-        const clip = window.__hfsStore.getState().session.clips.find((item) => item.id === id);
-        return clip.midiNoteData?.map((note) => note.note) ?? [];
-    }, first);
+    await clickPitchSourceItem("恢复为全部通道");
+    const restoredDerived = await derivedNotes();
     check(
-        channelNotes.length > 0 && channelNotes.every((note) => note === 60),
-        "G-PITCH 选通道 3 后曲线只跟随通道 3",
-        JSON.stringify(channelNotes),
+        restoredDerived.some((note) => note.note === 72),
+        "G-PITCH-SOURCE 恢复全部通道后取回最高音",
+        JSON.stringify(restoredDerived.map((note) => note.note)),
     );
-    check(
-        Array.isArray(channelRoleArgs) &&
-            JSON.stringify(channelRoleArgs[3]) ===
-                JSON.stringify({ fill_gaps: false, flatten: { channel: 2 } }),
-        "G-PITCH set_midi_take_role 收到通道 3 的压平选项",
-        JSON.stringify(channelRoleArgs?.[3]),
+    const chipText = await page.evaluate(() =>
+        document.body.innerText.includes("音高来源 · 取最高音"),
     );
-    const channelChipText = await page.evaluate(() =>
-        document.body.innerText.includes("音高参考 · 通道 3"),
-    );
-    check(channelChipText, "G-PITCH 工具条状态片显示「音高参考 · 通道 3」");
+    check(chipText, "G-PITCH-SOURCE 工具条状态片显示「音高来源 · 取最高音」");
 
-    const hashChannel3 = await timelineCanvasHash(page);
-    await openRoleMenu();
-    await page
-        .locator(".hs-menu--submenu .hs-menu__item", { hasText: "音高参考设置" })
-        .first()
-        .click();
-    await sleep(500);
-    await page.selectOption("select", { value: "highest" });
-    await sleep(150);
-    const highestOk = await page.evaluate(() => {
-        const button = Array.from(document.querySelectorAll("button")).find(
-            (candidate) => candidate.textContent?.trim() === "确定",
+    /*
+     * G-PITCH-SOURCE-SELECTION：仅以选中音符为来源 ⇒ 其余静音，派生行只含选中。
+     */
+    await focusDockPanel(page, "midiEditor");
+    const selectionGeometry = await midiGeometry(page);
+    const allNotes = (await readMidiSnapshot(page, first))?.snapshot?.data?.notes ?? [];
+    check(allNotes.length >= 2, "G-PITCH-SOURCE-SELECTION 夹具至少两枚音符");
+    if (allNotes.length >= 2) {
+        const firstNote = allNotes[0];
+        const firstPoint = midiNotePoint(selectionGeometry, firstNote);
+        await page.mouse.click(firstPoint.x, firstPoint.y);
+        await sleep(250);
+        await page.keyboard.down("Control");
+        const secondNote = allNotes[1];
+        const secondPoint = midiNotePoint(selectionGeometry, secondNote);
+        await page.mouse.click(secondPoint.x, secondPoint.y);
+        await page.keyboard.up("Control");
+        await sleep(250);
+        await clickPitchSourceItem("仅以选中音符为来源");
+        const keptSnapshot = await readMidiSnapshot(page, first);
+        const keptNotes = keptSnapshot?.snapshot?.data?.notes ?? [];
+        const muted = keptNotes.filter((note) => note.muted).length;
+        const keptDerived = keptSnapshot?.snapshot?.pitch_source_notes ?? [];
+        check(
+            keptNotes.length === notesBeforeSource,
+            "G-PITCH-SOURCE-SELECTION 静音不是删除",
+            String(keptNotes.length),
         );
-        const rect = button.getBoundingClientRect();
-        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
-    });
-    await page.mouse.click(highestOk.x, highestOk.y);
-    await sleep(1500);
-    await applyMockTimeline(page);
-    const highestNotes = await page.evaluate((id) => {
-        const clip = window.__hfsStore.getState().session.clips.find((item) => item.id === id);
-        return clip.midiNoteData?.map((note) => note.note) ?? [];
-    }, first);
-    const hashHighest = await timelineCanvasHash(page);
-    check(
-        highestNotes.includes(72),
-        "G-PITCH 切回 Highest 后曲线取最高音（72）",
-        JSON.stringify(highestNotes),
-    );
-    check(
-        hashChannel3 !== null && hashHighest !== null && hashChannel3 !== hashHighest,
-        "G-PITCH 两种压平策略的时间轴曲线像素不同",
-        JSON.stringify({ channel3: hashChannel3, highest: hashHighest }),
-    );
-    const highestChipText = await page.evaluate(() =>
-        document.body.innerText.includes("音高参考 · 最高音"),
-    );
-    check(highestChipText, "G-PITCH 工具条状态片显示「音高参考 · 最高音」");
+        check(
+            muted === notesBeforeSource - 2,
+            "G-PITCH-SOURCE-SELECTION 其余音符被静音",
+            String(muted),
+        );
+        check(
+            keptDerived.length > 0 && keptDerived.length <= 2,
+            "G-PITCH-SOURCE-SELECTION 派生行只含选中音符",
+            JSON.stringify(keptDerived.map((note) => note.note)),
+        );
+        /*
+         * "撤销一步同时撤销来源 + 静音"由**内核的一个 checkpoint** 保证：假后端没有
+         * 撤销栈，这条在浏览器里不可观察。`keeping_only_some_notes_mutes_the_rest`
+         * 与 `a_stale_hash_rejects_the_whole_update` 两条 Rust 门禁钉的是同一件事。
+         */
+        note("G-PITCH-SOURCE-SELECTION 的「一个撤销步」由内核单测覆盖（假后端没有撤销栈）");
+    }
 
-    const highestNotesBeforeMask = JSON.stringify(highestNotes);
-    await page.mouse.click(previewButtonForColor.x, previewButtonForColor.y, { button: "right" });
-    await sleep(400);
-    const maskChip = await page.evaluate(() => {
-        const chip = document.querySelector('[data-hs-midi-channel-chip="3"]');
-        const button = chip.closest("button");
-        const rect = button.getBoundingClientRect();
-        return {
-            pressed: button.getAttribute("aria-pressed"),
-            x: rect.left + rect.width / 2,
-            y: rect.top + rect.height / 2,
-        };
-    });
-    await page.mouse.click(maskChip.x, maskChip.y);
-    await sleep(150);
-    const maskOk = await page.evaluate(() => {
-        const button = Array.from(document.querySelectorAll("button")).find(
-            (candidate) => candidate.textContent?.trim() === "确定",
-        );
-        const rect = button.getBoundingClientRect();
-        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
-    });
-    await page.mouse.click(maskOk.x, maskOk.y);
-    await sleep(1200);
-    await applyMockTimeline(page);
-    const highestNotesAfterMask = await page.evaluate((id) => {
+    /*
+     * G-PITCH-SOURCE-OFF：关掉来源，音符一枚都不少（旧实现的真实用户期待）。
+     */
+    await clickPitchSourceItem("作为音高来源");
+    const offClip = await page.evaluate((id) => {
         const clip = window.__hfsStore.getState().session.clips.find((item) => item.id === id);
-        return JSON.stringify(clip.midiNoteData?.map((note) => note.note) ?? []);
+        return { pitchSource: clip.midiPitchSource, noteCount: clip.midiTakeNoteCount };
     }, first);
+    check(offClip.pitchSource === false, "G-PITCH-SOURCE-OFF 关掉来源", JSON.stringify(offClip));
     check(
-        highestNotesAfterMask === highestNotesBeforeMask,
-        "G-PITCH 切换试听通道不改变音高参考曲线",
-        JSON.stringify({ before: highestNotesBeforeMask, after: highestNotesAfterMask }),
+        offClip.noteCount === notesBeforeSource,
+        "G-PITCH-SOURCE-OFF 关掉来源后音符一个不少",
+        String(offClip.noteCount),
     );
+    check((await derivedNotes()).length === 0, "G-PITCH-SOURCE-OFF 关掉来源后派生行消失");
 
     /*
      * G-NAV：[ / ] 只改变选区，不移动播放头、不写音符；连续按会在排序里前进。
@@ -3235,11 +3260,11 @@ try {
     /* ══════════════════════════════════════════════════════════════════
      * 2026-12-08：第二轮的门禁
      *
-     * G-MENU-SHAPE / G-DRAFT-CAPS / G-INSPECTOR-SCROLLBAR / G-PITCH-EXTRACT。
+     * G-MENU-BAND / G-DRAFT-CAPS / G-INSPECTOR-SCROLLBAR。
      * 其余几条（G-MARQUEE-ROW / G-ITEM-WINDOW / G-SWING-SNAP / G-TEMPO-GRID /
      * G-ITEM-END-GRID / G-SCALE-QUANTIZE / G-EXPORT-SELECTION）由纯单测覆盖同一份
      * 几何或同一份计划函数（见 itemWindow / musicalGrid / scaleTools /
-     * pitchReferenceExtract 的 *.test.ts），这里不重复造夹具。
+     * pitchSourceBake 的 *.test.ts），这里不重复造夹具。
      * ══════════════════════════════════════════════════════════════════ */
 
     /** 菜单顶层项（排除子菜单里的项）。 */
@@ -3446,21 +3471,21 @@ try {
         await sleep(400);
     }
 
-    // ── G-PITCH-EXTRACT：选中两枚音符 → 一条参考；源不变 ────────────
+    // ── G-PITCH-BAKE：派生行物化成一条独立片段；源不变 ────────────────
     {
         const sourceId = await createMidiClipWithNotes(page, {
             trackId: "track-1",
             startSec: 60,
             lengthSec: 6,
-            name: "Extract source",
+            name: "Bake source",
             notes: [
                 { start_sec: 0, end_sec: 1, note: 40, velocity: 100, channel: 0 },
+                { start_sec: 0, end_sec: 1, note: 52, velocity: 100, channel: 0 },
                 { start_sec: 1, end_sec: 2, note: 43, velocity: 100, channel: 0 },
-                { start_sec: 2, end_sec: 3, note: 45, velocity: 100, channel: 0 },
             ],
         });
         if (!sourceId) {
-            note("G-PITCH-EXTRACT 跳过：建不出源片段");
+            note("G-PITCH-BAKE 跳过：建不出源片段");
         } else {
             await openMidiEditor(page, sourceId);
             await sleep(1000);
@@ -3468,19 +3493,17 @@ try {
             const clipsBefore = await page.evaluate(
                 () => window.__hfsStore.getState().session.clips.length,
             );
-            await page.evaluate(() =>
-                window.dispatchEvent(
-                    new CustomEvent("hifi:midiEditOp", { detail: { op: "selectAll" } }),
-                ),
-            );
-            await sleep(300);
-            await page.evaluate(() =>
-                window.dispatchEvent(
-                    new CustomEvent("hifi:midiEditOp", {
-                        detail: { op: "extractFromSelection" },
-                    }),
-                ),
-            );
+            const runOp = (op) =>
+                page.evaluate(
+                    (name) =>
+                        window.dispatchEvent(
+                            new CustomEvent("hifi:midiEditOp", { detail: { op: name } }),
+                        ),
+                    op,
+                );
+            await runOp("pitchSourceEnabled");
+            await sleep(900);
+            await runOp("bakePitchSource");
             const dialogOpen = await waitFor(
                 page,
                 () =>
@@ -3491,48 +3514,53 @@ try {
                     ),
                 2500,
             );
-            check(dialogOpen, "G-PITCH-EXTRACT 提取对话框打开");
+            check(dialogOpen, "G-PITCH-BAKE 烘焙对话框打开");
             if (dialogOpen) {
                 const clicked = await page.evaluate(() => {
                     const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find(
                         (node) => node.getBoundingClientRect().width > 0,
                     );
                     const button = Array.from(dialog.querySelectorAll("button")).find(
-                        (candidate) => (candidate.textContent ?? "").trim() === "创建",
+                        (candidate) => (candidate.textContent ?? "").trim() === "提取为独立片段",
                     );
                     if (!button) return false;
                     button.click();
                     return true;
                 });
-                check(clicked, "G-PITCH-EXTRACT 对话框有「创建」按钮");
+                check(clicked, "G-PITCH-BAKE 对话框有提交按钮");
                 await sleep(2000);
                 await applyMockTimeline(page);
                 const after = await page.evaluate((id) => {
                     const clips = window.__hfsStore.getState().session.clips;
                     const source = clips.find((clip) => clip.id === id);
                     const created = clips.filter(
-                        (clip) => clip.id !== id && clip.midiRole === "pitch_reference",
+                        (clip) => clip.id !== id && clip.midiPitchSource === true,
                     );
                     return {
                         total: clips.length,
-                        sourceNotes: source?.midiTakeNoteData?.length ?? -1,
+                        sourceNotes: source?.midiTakeNoteCount ?? -1,
                         created: created.length,
-                        createdNotes: created[0]?.midiTakeNoteData?.length ?? -1,
+                        createdNotes: created[0]?.midiTakeNoteCount ?? -1,
                     };
                 }, sourceId);
                 check(
                     after.total === clipsBefore + 1,
-                    "G-PITCH-EXTRACT 只新建一条片段",
+                    "G-PITCH-BAKE 只新建一条片段",
                     JSON.stringify({ before: clipsBefore, after: after.total }),
                 );
                 check(
                     after.created >= 1,
-                    "G-PITCH-EXTRACT 新建片段是音高参考",
+                    "G-PITCH-BAKE 新建片段自己也是来源",
+                    JSON.stringify(after),
+                );
+                check(
+                    after.createdNotes === 2,
+                    "G-PITCH-BAKE 新片段内容 = 派生行（两段）",
                     JSON.stringify(after),
                 );
                 check(
                     after.sourceNotes === before,
-                    "G-PITCH-EXTRACT 源片段音符数不变",
+                    "G-PITCH-BAKE 源片段音符数不变",
                     JSON.stringify({ before, after: after.sourceNotes }),
                 );
             }
@@ -4255,7 +4283,7 @@ try {
             await openMidiEditor(page, clipId);
             await sleep(1100);
             await runMidiCommand("selectAll");
-            await runMidiCommand("quantizeToScale");
+            await runMidiCommand("alignPitchToScale");
             const opened = await waitFor(
                 page,
                 () =>
@@ -4338,204 +4366,15 @@ try {
         }
     }
 
-    // ── G-PITCH-CHANNELS：三通道 → 每通道一条参考 ────────────────────
-    {
-        const clipId = await createFixtureClip({
-            trackId: "track-1",
-            startSec: 460,
-            lengthSec: 6,
-            name: "Channels",
-            notes: [
-                { start_sec: 0, end_sec: 1, note: 40, velocity: 100, channel: 0 },
-                { start_sec: 1, end_sec: 2, note: 48, velocity: 100, channel: 1 },
-                { start_sec: 2, end_sec: 3, note: 55, velocity: 100, channel: 2 },
-            ],
-        });
-        if (!clipId) {
-            note("G-PITCH-CHANNELS 跳过：建不出夹具片段");
-        } else {
-            await openMidiEditor(page, clipId);
-            await sleep(1100);
-            const idsBefore = await page.evaluate(() =>
-                window.__hfsStore.getState().session.clips.map((clip) => clip.id),
-            );
-            await runMidiCommand("selectAll");
-            await runMidiCommand("extractFromChannels");
-            const opened = await waitFor(
-                page,
-                () =>
-                    Boolean(
-                        Array.from(document.querySelectorAll('[role="dialog"]')).find(
-                            (node) => node.getBoundingClientRect().width > 0,
-                        ),
-                    ),
-                2500,
-            );
-            check(opened, "G-PITCH-CHANNELS 提取对话框打开");
-            if (opened) {
-                const summary = await page.evaluate(() => {
-                    const node = document.querySelector("[data-hs-midi-extract-summary]");
-                    return node ? (node.textContent ?? "").trim() : null;
-                });
-                check(
-                    summary !== null && /3/.test(summary),
-                    "G-PITCH-CHANNELS 摘要说的是三条片段",
-                    JSON.stringify(summary),
-                );
-                const clicked = await page.evaluate(() => {
-                    const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find(
-                        (node) => node.getBoundingClientRect().width > 0,
-                    );
-                    const button = Array.from(dialog.querySelectorAll("button")).find(
-                        (candidate) => (candidate.textContent ?? "").trim() === "创建",
-                    );
-                    if (!button) return false;
-                    button.click();
-                    return true;
-                });
-                check(clicked, "G-PITCH-CHANNELS 对话框有「创建」按钮");
-                await sleep(2200);
-                await applyMockTimeline(page);
-                const created = await page.evaluate((before) => {
-                    const clips = window.__hfsStore.getState().session.clips;
-                    const known = new Set(before);
-                    return clips
-                        .filter((clip) => !known.has(clip.id))
-                        .map((clip) => ({
-                            id: clip.id,
-                            role: clip.midiRole ?? null,
-                            channels: [
-                                ...new Set(
-                                    (clip.midiTakeNoteData ?? []).map((note) => note.channel),
-                                ),
-                            ].sort((left, right) => left - right),
-                            notes: (clip.midiTakeNoteData ?? []).length,
-                        }));
-                }, idsBefore);
-                check(
-                    created.length === 3,
-                    "G-PITCH-CHANNELS 新建三条片段",
-                    JSON.stringify({ before: idsBefore.length, created: created.length }),
-                );
-                check(
-                    created.every((clip) => clip.role === "pitch_reference"),
-                    "G-PITCH-CHANNELS 三条都是音高参考",
-                    JSON.stringify(created.map((clip) => clip.role)),
-                );
-                check(
-                    created.length === 3 &&
-                        created.every((clip) => clip.channels.length === 1 && clip.notes === 1),
-                    "G-PITCH-CHANNELS 每条只含自己通道的那一枚音符",
-                    JSON.stringify(created),
-                );
-                check(
-                    created.map((clip) => clip.channels[0]).join(",") === "0,1,2",
-                    "G-PITCH-CHANNELS 三条分别对应通道 0 / 1 / 2",
-                    JSON.stringify(created.map((clip) => clip.channels[0])),
-                );
-            }
-        }
-    }
-
-    // ── G-PITCH-MOVE：勾选「从源片段移除」后源音符减少 ───────────────
-    {
-        const clipId = await createFixtureClip({
-            trackId: "track-1",
-            startSec: 480,
-            lengthSec: 6,
-            name: "Move",
-            notes: [
-                { start_sec: 0, end_sec: 1, note: 40, velocity: 100, channel: 0 },
-                { start_sec: 1, end_sec: 2, note: 48, velocity: 100, channel: 1 },
-                { start_sec: 2, end_sec: 3, note: 55, velocity: 100, channel: 2 },
-            ],
-        });
-        if (!clipId) {
-            note("G-PITCH-MOVE 跳过：建不出夹具片段");
-        } else {
-            await openMidiEditor(page, clipId);
-            await sleep(1100);
-            const before = await midiNoteCount(page, clipId);
-            await runMidiCommand("selectAll");
-            await runMidiCommand("extractFromChannels");
-            const opened = await waitFor(
-                page,
-                () =>
-                    Boolean(
-                        Array.from(document.querySelectorAll('[role="dialog"]')).find(
-                            (node) => node.getBoundingClientRect().width > 0,
-                        ),
-                    ),
-                2500,
-            );
-            check(opened, "G-PITCH-MOVE 提取对话框打开");
-            if (opened) {
-                /*
-                 * 勾选「从源片段移除这些音符」。
-                 *
-                 * 【为什么按文案找，再点控件本身】对话框里有两行布尔：填充空隙
-                 * （Checkbox）与从源片段移除（Switch）。按下标 / 类型取"第一个"
-                 * 会点到填充空隙，于是这条门禁会静默地测成"复制模式"。
-                 *
-                 * 【为什么不点 label】label 的默认动作会把点击**再转发一次**给它
-                 * 关联的控件；遇到 Radix Switch 就是"开 → 关"两次切换，读回来
-                 * 永远是关。门禁要的是"最终是开"，所以先读状态、没开才点控件。
-                 */
-                const toggled = await page.evaluate(async (label) => {
-                    const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find(
-                        (node) => node.getBoundingClientRect().width > 0,
-                    );
-                    if (!dialog) return { ok: false, reason: "dialog-missing" };
-                    const row = Array.from(dialog.querySelectorAll("label")).find(
-                        (node) => (node.textContent ?? "").trim() === label,
-                    );
-                    if (!row || !row.htmlFor) return { ok: false, reason: "label-missing" };
-                    const control = dialog.querySelector("#" + CSS.escape(row.htmlFor));
-                    if (!control) {
-                        return { ok: false, reason: "control-missing", id: row.htmlFor };
-                    }
-                    const before = control.getAttribute("aria-checked");
-                    if (before !== "true") control.click();
-                    /*
-                     * 【必须等一拍再读回】React 的离散更新在事件回调返回之后才落到
-                     * DOM：同步读 `aria-checked` 永远读到点击前的值，门禁会误判成
-                     * "点不动"。
-                     */
-                    await new Promise((resolve) => setTimeout(resolve, 80));
-                    return {
-                        ok: control.getAttribute("aria-checked") === "true",
-                        before,
-                        after: control.getAttribute("aria-checked"),
-                    };
-                }, "从源片段移除这些音符");
-                check(toggled.ok, "G-PITCH-MOVE 勾上了「从源片段移除」", JSON.stringify(toggled));
-                /*
-                 * 勾上之后主按钮会换文案（「创建」→「提取并移除」，见
-                 * `midi_extract_apply_move`）：两个都认，门禁只关心"能提交"。
-                 */
-                const clicked = await page.evaluate(() => {
-                    const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find(
-                        (node) => node.getBoundingClientRect().width > 0,
-                    );
-                    if (!dialog) return false;
-                    const button = Array.from(dialog.querySelectorAll("button")).find((candidate) =>
-                        ["创建", "提取并移除"].includes((candidate.textContent ?? "").trim()),
-                    );
-                    if (!button) return false;
-                    button.click();
-                    return true;
-                });
-                check(clicked, "G-PITCH-MOVE 对话框有提交按钮（创建 / 提取并移除）");
-                await sleep(2200);
-                const after = await midiNoteCount(page, clipId);
-                check(
-                    after === 0 && before === 3,
-                    "G-PITCH-MOVE 源片段的音符被移走（3 → 0）",
-                    JSON.stringify({ before, after }),
-                );
-            }
-        }
-    }
+    /*
+     * G-PITCH-CHANNELS / G-PITCH-MOVE 已随模型消失：
+     *
+     * 旧模型里"只要某几个通道"是压平方式的一个变体（`Channel(u8)`），所以每个通道
+     * 各建一条片段；"把选中的音符搬去参考片段"是唯一能表达"只要这几枚"的办法。
+     * 现在前者是**掩码**（G-PITCH-SOURCE 已断言 1 << 2）、后者是**静音其余**
+     * （G-PITCH-SOURCE-SELECTION 已断言），两条都不再建任何东西。
+     */
+    note("G-PITCH-CHANNELS / G-PITCH-MOVE 由 G-PITCH-SOURCE 的掩码与选区断言取代");
 
     // ── G-DRAFT-END：草稿末端可拖，物化后长度一致 ───────────────────
     {

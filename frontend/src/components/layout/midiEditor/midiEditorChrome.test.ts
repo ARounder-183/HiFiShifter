@@ -216,6 +216,66 @@ describe("MIDI 交互保真（读数 / 播放头 / 吸附 / lane）", () => {
     });
 });
 
+/*
+ * ★ 门禁：**一个音高来源**（I20）与**一个压平实现**。
+ *
+ * 这些断言读的是**后端**源码。它们防的不是"写错一行"，而是"模型被悄悄退回去"：
+ * 角色枚举一旦复活，"既是内容又是参考"就又要靠复制片段来表达，而那条路上的
+ * 每一份拷贝都会与源内容分叉。
+ */
+describe("音高来源只有一个模型（I20）", () => {
+    /** 仓库根：vitest 的 cwd 是 `frontend/`。 */
+    const repo = join("..");
+    const kernelSrc = join(repo, "backend", "hifishifter-kernel", "src");
+    const read = (path: string) => readFileSync(path, "utf8");
+
+    it("midi_extract.rs 不存在（提取不再搬家）", () => {
+        expect(existsSync(join(kernelSrc, "state", "midi_extract.rs"))).toBe(false);
+    });
+
+    it("MidiTakeRole 只出现在迁移代码里", () => {
+        const offenders: string[] = [];
+        for (const file of walkSources(kernelSrc)) {
+            if (file.endsWith("midi_take.rs")) continue;
+            const text = read(file);
+            if (/MidiTakeRole/.test(text)) offenders.push(file);
+        }
+        // 插件侧的旧存档迁移也允许读它（一次性，随后清空）。
+        const allowed = ["state_channel.rs"];
+        expect(
+            offenders.filter((file) => !allowed.some((name) => file.endsWith(name))),
+            "MidiTakeRole 是只读迁移类型，新代码不得再读它",
+        ).toEqual([]);
+    });
+
+    it("压平只有一份实现（midi_take.rs）", () => {
+        const offenders: string[] = [];
+        for (const file of walkSources(kernelSrc)) {
+            if (file.endsWith("midi_take.rs")) continue;
+            if (/flatten_with|flatten_to_note_events/.test(read(file))) offenders.push(file);
+        }
+        expect(offenders, "第二份 flatten 必然与内核漂移").toEqual([]);
+    });
+
+    it("前端不再有第二份压平或第二棵音高参考树", () => {
+        expect(existsSync(join(MIDI_DIR, "MidiPitchReferenceDialog.tsx"))).toBe(false);
+        expect(existsSync(join(MIDI_DIR, "MidiPitchReferenceExtractDialog.tsx"))).toBe(false);
+        expect(existsSync(join(ROOT, "features", "midiEditor", "pitchReference.ts"))).toBe(false);
+        expect(existsSync(join(ROOT, "features", "midiEditor", "pitchReferenceExtract.ts"))).toBe(
+            false,
+        );
+        expect(existsSync(join(MIDI_DIR, "MidiPitchSourceDialog.tsx"))).toBe(true);
+        expect(existsSync(join(MIDI_DIR, "MidiPitchSourceBakeDialog.tsx"))).toBe(true);
+    });
+
+    it("前端只消费快照给的派生行，不自己压平", () => {
+        // 派生行的几何在 `midiPitchSourcePaint`，它只读音符表、不做通道/静音决策。
+        const paint = read(join(MIDI_DIR, "midiPitchSourcePaint.ts"));
+        expect(paint).not.toMatch(/muted/);
+        expect(paint).not.toMatch(/channel/);
+    });
+});
+
 describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
     it("★ 卷帘的四个度量都来自共享模块", () => {
         const area = midiSource("MidiEditorArea.tsx");
