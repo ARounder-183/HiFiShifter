@@ -943,6 +943,13 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
                 ...(args[1] !== undefined ? { fallbackBpm: args[1] } : {}),
             };
 
+        case "read_midi_file_summary":
+            // 拖放伪影只需要摘要：参数与 `read_midi_file_notes` 同形（路径 + 回退速度）。
+            return {
+                path: args[0],
+                ...(args[1] != null ? { fallbackBpm: args[1] } : {}),
+            };
+
         case "bake_midi_pitch_source":
             // 整个请求体原样透传：后端收一个 serde 结构。
             return { request: args[0] };
