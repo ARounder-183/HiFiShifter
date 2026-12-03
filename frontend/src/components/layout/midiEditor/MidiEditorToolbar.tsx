@@ -59,6 +59,7 @@ import { useDevicePixelRatio } from "../../../hooks/useDevicePixelRatio";
 import { wholeDevicePxLength } from "../../../utils/devicePixelLine";
 import { EDITOR_TOOLBAR_CLASS } from "../shared/editorToolbar";
 import { useMidiSnapVisual } from "./midiSnapVisual";
+import { MidiPitchSourceButton, type MidiPitchSourceMode } from "./MidiPitchSourceButton";
 import { ToolbarOverflowButton } from "../shared/ToolbarOverflowButton";
 import { ToolbarSlot } from "../shared/ToolbarSlot";
 import { useToolbarOverflowTier } from "../shared/useToolbarOverflowTier";
@@ -199,6 +200,24 @@ export function MidiEditorToolbar({
         keybinding: toolbar.snapModifierKeybinding,
     });
 
+    /*
+     * 音高来源按钮的三种状态：关 / 取最高音 / 取最低音。
+     *
+     * 【为什么读快照而不读命令状态】工具条读的是"这条 take 现在是什么"；命令状态
+     * 是菜单的输入（它还要回答勾选、禁用）。两者同源（`snapshot.pitchSource`），
+     * 因此按钮与菜单永远说同一句话。
+     */
+    const pitchSource = shell.snapshot?.pitchSource ?? null;
+    const pitchSourceMode: MidiPitchSourceMode =
+        pitchSource == null ? "off" : pitchSource.flatten === "lowest" ? "lowest" : "highest";
+    /*
+     * 三个**稳定引用**提到 memo 外面：`exhaustive-deps` 无法穿透 `[...a.b]` 这种
+     * 展开表达式，只能退化成"依赖整个 toolbar"（于是选中一枚音符就重建整张「⋯」）。
+     */
+    const pitchSourceItems = toolbar.pitchSourceMenuEntries;
+    const noteLength = toolbar.midiSettings.noteLength;
+    const patchMidiSettings = toolbar.patchMidiSettings;
+
     const preview = toolbar.preview;
     const previewEnabled = preview?.enabled !== false;
     const mask = preview?.channels ?? MIDI_CHANNEL_ALL;
@@ -296,6 +315,17 @@ export function MidiEditorToolbar({
                 items: gridChoices,
             },
             {
+                key: "noteLength",
+                label: t("midi_settings_note_length"),
+                items: MIDI_GRID_SIZE_CHOICES.map((value) => ({
+                    key: "note-length-" + value,
+                    label: value,
+                    radio: true,
+                    checked: noteLength === value,
+                    onSelect: () => patchMidiSettings({ noteLength: value }),
+                })),
+            },
+            {
                 key: "snap",
                 label: t("midi_snap"),
                 checked: toolbar.snapEnabled,
@@ -309,6 +339,16 @@ export function MidiEditorToolbar({
                 onSelect: () => setLaneVisible(!toolbar.laneVisible),
             },
             { key: "lane-stack", label: t("midi_lane_menu"), items: laneMenuItems },
+            /*
+             * 音高来源盒子：与按钮右键**同一份条目**（`midiSubmenuEntries`）。
+             * 让位之后仍然可达，而且不会出现"菜单里的规则与按钮报告的不一样"。
+             */
+            {
+                key: "pitch-source",
+                label: t("midi_pitch_source"),
+                separatorBefore: true,
+                items: [...pitchSourceItems],
+            },
             {
                 key: "preview",
                 label: t("midi_preview_toggle"),
@@ -342,6 +382,9 @@ export function MidiEditorToolbar({
         toolbar.followArrangeGrid,
         toolbar.grid,
         toolbar.laneVisible,
+        noteLength,
+        patchMidiSettings,
+        pitchSourceItems,
         toolbar.snapEnabled,
         openDialog,
         patchPreview,
@@ -441,6 +484,38 @@ export function MidiEditorToolbar({
                     </Box>
                 </ToolbarSlot>
 
+                {/*
+                 * 音符长度（M-01）：与网格**同档**让位。
+                 *
+                 * 【为什么它该在工具条上】"画多长"是画音符时每十秒用一次的设置，而它此前
+                 * 只在设置对话框里 —— 同一类控件（时值网格）分居两处，用户改一次要开一个
+                 * 对话框、改一次网格却只要点一下。让位时两枚一起走，收容在「⋯」里。
+                 */}
+                <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.grid} tier={tier}>
+                    <Box
+                        style={{ flex: "0 0 auto" }}
+                        data-toolbar-control="midiNoteLength"
+                        title={t("midi_settings_note_length")}
+                    >
+                        <AppSelect
+                            value={toolbar.midiSettings.noteLength}
+                            onValueChange={(value) =>
+                                toolbar.patchMidiSettings({
+                                    noteLength: value as (typeof MIDI_GRID_SIZE_CHOICES)[number],
+                                })
+                            }
+                            options={MIDI_GRID_SIZE_CHOICES.map((value) => ({
+                                value,
+                                label: value,
+                            }))}
+                            ariaLabel={t("midi_settings_note_length")}
+                            fullWidth={false}
+                            density="compact"
+                            minWidth={64}
+                        />
+                    </Box>
+                </ToolbarSlot>
+
                 <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.snap} tier={tier}>
                     <MidiSnapMenu
                         grid={toolbar.grid}
@@ -473,6 +548,19 @@ export function MidiEditorToolbar({
                                 event.preventDefault();
                                 setLaneOpen(true);
                             }}
+                        />
+                    </Box>
+                </ToolbarSlot>
+
+                {/* 音高来源：左键开关、右键规则菜单（D-09）。 */}
+                <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.pitchSource} tier={tier}>
+                    <Box data-hs-context-menu style={{ flex: "0 0 auto" }}>
+                        <MidiPitchSourceButton
+                            mode={pitchSourceMode}
+                            items={toolbar.pitchSourceMenuEntries}
+                            onToggle={() => runCommand("pitchSourceEnabled")}
+                            t={t}
+                            tVars={tVars}
                         />
                     </Box>
                 </ToolbarSlot>

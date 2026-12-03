@@ -1825,4 +1825,42 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             "        selectionChannels,",
         );
     });
+
+    /*
+     * ★ 2026-12-10 的第五组：**工具条上的音高来源按钮只有一个盒子**（D-09）。
+     *
+     * 按钮最容易写成的样子是"自己列一遍规则"：左键翻一个布尔、右键列三条硬编码项。
+     * 那样一来注册表改一次（比如新增"烘焙"），工具条就悄悄落后一格，而没有任何东西
+     * 会报错。门禁钉的是形状：左键走注册表命令，右键渲染 `midiSubmenuEntries`。
+     */
+    it("G-PITCH-SOURCE-BUTTON：按钮不列第二份清单", () => {
+        const button = stripSourceComments(midiSource("MidiPitchSourceButton.tsx"));
+        // 它只负责画：条目由调用方给，命令名一个都不许出现。
+        expect(button).toContain("items");
+        for (const command of [
+            "pitchSourceHighest",
+            "pitchSourceLowest",
+            "pitchSourceFromChannels",
+            "pitchSourceEnabled",
+        ]) {
+            expect(button, "按钮里出现了命令名 " + command).not.toContain(command);
+        }
+
+        const toolbar = stripSourceComments(midiSource("MidiEditorToolbar.tsx"));
+        expect(toolbar).toContain("<MidiPitchSourceButton");
+        // 左键 = 注册表命令（与磁铁按钮之于 toggleMidiSnap 同一条规矩）。
+        expect(toolbar).toContain('runCommand("pitchSourceEnabled")');
+        // 右键 = 同一个盒子。
+        expect(toolbar).toContain("toolbar.pitchSourceMenuEntries");
+
+        const menu = stripSourceComments(midiSource("useMidiEditorMenu.ts"));
+        expect(menu).toContain('midiSubmenuEntries("pitchSource", "toolbarOverflow"');
+
+        // 音符长度（M-01）与网格同档：同一类控件不再分居两处。
+        expect(toolbar).toContain('data-toolbar-control="midiNoteLength"');
+        const gridSlot = toolbar.indexOf('data-toolbar-control="midiGrid"');
+        const lengthSlot = toolbar.indexOf('data-toolbar-control="midiNoteLength"');
+        expect(gridSlot).toBeGreaterThan(-1);
+        expect(lengthSlot).toBeGreaterThan(gridSlot);
+    });
 });

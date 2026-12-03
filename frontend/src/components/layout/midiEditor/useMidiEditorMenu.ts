@@ -30,6 +30,7 @@ import { hitNote } from "./midiHitTest";
 import type { MidiViewport } from "./midiViewport";
 import {
     buildMidiMenu,
+    midiSubmenuEntries,
     type MidiEditCommand,
     type MidiLaneMenuSurface,
     type MidiMenuCaps,
@@ -70,6 +71,13 @@ export interface MidiEditorMenuApi {
     readonly menu: MidiNoteMenuState | null;
     readonly setMenu: React.Dispatch<React.SetStateAction<MidiNoteMenuState | null>>;
     readonly menuEntries: AppMenuItemSpec[];
+    /**
+     * 音高来源按钮的右键菜单条目（同一个盒子，见 `midiSubmenuEntries`）。
+     *
+     * 【为什么在这里生成】只有这里同时握着命令状态与派发入口；工具条自己拼一份，
+     * 就会在注册表下一次改动时悄悄落后。
+     */
+    readonly pitchSourceMenuEntries: AppMenuItemSpec[];
     /** 打开菜单那一刻的指针内容坐标（命令读它）。 */
     readonly menuPointerRef: React.RefObject<{ sec: number; pitch: number }>;
     readonly laneMenu: MidiLaneMenuState | null;
@@ -362,10 +370,26 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
         });
     }, [canWrite, caps, closeLaneMenu, laneMenu, laneReadonlyFor, menuInput, runCommand]);
 
+    /*
+     * 音高来源按钮的右键菜单 = 同一个盒子（`midiSubmenuEntries`），不是第二份清单。
+     *
+     * 【为什么在这里生成】只有这里同时握着"命令状态"与"派发入口"；工具条若自己
+     * 拼一份，就会在注册表下一次改动时悄悄落后（比如新加的"烘焙"永远不会出现）。
+     */
+    const pitchSourceMenuEntries: AppMenuItemSpec[] = React.useMemo(
+        () =>
+            midiSubmenuEntries("pitchSource", "toolbarOverflow", {
+                ...menuInput,
+                onCommand: (command, payload) => runCommand(command, payload),
+            }),
+        [menuInput, runCommand],
+    );
+
     return {
         menu,
         setMenu,
         menuEntries,
+        pitchSourceMenuEntries,
         menuPointerRef,
         laneMenu,
         setLaneMenu,

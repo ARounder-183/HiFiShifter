@@ -583,10 +583,25 @@ export function midiMenuTree(
     return out;
 }
 
+/**
+ * 只渲染**一个盒子**时需要的输入。
+ *
+ * 【为什么比 `MidiMenuInput` 窄】工具条按钮的右键菜单与「⋯」里的子菜单都只渲染
+ * 一个盒子：它们不需要指针位置、单枚音符字段、命中值这些东西。把输入收窄之后，
+ * 工具条不必伪造一份完整菜单状态（伪造出来的指针是假的，而假输入会变成假勾选）。
+ */
+export interface MidiSubmenuInput extends MidiCommandState, MidiText {
+    readonly shortcuts: MidiMenuShortcuts;
+    readonly onCommand: (command: MidiEditCommand, payload?: string | number) => void;
+}
+
 /** 树节点 → AppMenuItemSpec（右键菜单的渲染目标）。 */
-function toSpecs(nodes: readonly MidiMenuNode[], input: MidiMenuInput): AppMenuItemSpec[] {
+function toSpecs(
+    nodes: readonly MidiMenuNode[],
+    input: MidiSubmenuInput,
+    surface: MidiCommandSurface,
+): AppMenuItemSpec[] {
     const out: AppMenuItemSpec[] = [];
-    const surface = SURFACE_ID[input.surface];
     for (const node of nodes) {
         if (node.kind === "heading") {
             out.push({
@@ -635,16 +650,38 @@ function toSpecs(nodes: readonly MidiMenuNode[], input: MidiMenuInput): AppMenuI
         out.push({
             key: node.submenu,
             label: input.t(node.labelKey),
-            items: toSpecs(node.members, input),
+            items: toSpecs(node.members, input, surface),
             separatorBefore: node.separatorBefore,
         });
     }
     return out;
 }
 
+/**
+ * 一个盒子的成员（供**工具条按钮的右键菜单**与「⋯」里的子菜单复用）。
+ *
+ * 【为什么它不是第二棵树】它只是 `membersOf` + `toSpecs` 的接线：成员、顺序、
+ * 分段、禁用、勾选全部来自注册表。工具条因此可以有自己的入口，而不必自己再写一份
+ * "音高来源有哪几项"——那份清单会在下一次改注册表时悄悄落后。
+ *
+ * 【为什么要显式给表面】工具条不是菜单：它既不在右键菜单的七个表面里，也不该被
+ * 算作菜单栏。表面决定"这条命令在这个入口可见吗"，所以必须由调用方说清楚。
+ */
+export function midiSubmenuEntries(
+    submenu: MidiSubmenuKind,
+    surface: MidiCommandSurface,
+    input: MidiSubmenuInput,
+): AppMenuItemSpec[] {
+    return collapseMenuSeparators(
+        toSpecs(membersOf(submenu, surface, input, input), input, surface),
+    );
+}
+
 /** 构建音符菜单（右键点中音符）。 */
 export function buildNoteMenu(input: MidiMenuInput): AppMenuItemSpec[] {
-    return collapseMenuSeparators(toSpecs(midiMenuTree("note", input), input));
+    return collapseMenuSeparators(
+        toSpecs(midiMenuTree("note", input), input, SURFACE_ID[input.surface]),
+    );
 }
 
 /**
@@ -657,7 +694,9 @@ export function buildNoteMenu(input: MidiMenuInput): AppMenuItemSpec[] {
  * 再在菜单里放一份就是同一件事的两个入口（两处状态必然不同步）。
  */
 export function buildEmptyMenu(input: MidiMenuInput): AppMenuItemSpec[] {
-    return collapseMenuSeparators(toSpecs(midiMenuTree("empty", input), input));
+    return collapseMenuSeparators(
+        toSpecs(midiMenuTree("empty", input), input, SURFACE_ID[input.surface]),
+    );
 }
 
 /**
@@ -671,5 +710,7 @@ export function buildEmptyMenu(input: MidiMenuInput): AppMenuItemSpec[] {
 export function buildMidiMenu(input: MidiMenuInput): AppMenuItemSpec[] {
     if (input.surface === "note") return buildNoteMenu(input);
     if (input.surface === "empty") return buildEmptyMenu(input);
-    return collapseMenuSeparators(toSpecs(midiMenuTree(input.surface, input), input));
+    return collapseMenuSeparators(
+        toSpecs(midiMenuTree(input.surface, input), input, SURFACE_ID[input.surface]),
+    );
 }

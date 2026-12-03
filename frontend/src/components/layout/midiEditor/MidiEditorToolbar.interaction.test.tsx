@@ -103,6 +103,9 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
         openDialog,
         isPlaying: false,
         locateClipStart: vi.fn(),
+        midiSettings: { defaultChannel: 0, noteLength: "1/16" },
+        snapModifierKeybinding: { key: "shift" },
+        pitchSourceMenuEntries: [],
     };
     return { ...base, ...overrides } as unknown as ToolbarHarness;
 }

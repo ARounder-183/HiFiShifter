@@ -17,6 +17,7 @@ const HIDING_SLOTS = [
     MIDI_TOOLBAR_TIERS.grid,
     MIDI_TOOLBAR_TIERS.snap,
     MIDI_TOOLBAR_TIERS.laneStack,
+    MIDI_TOOLBAR_TIERS.pitchSource,
     MIDI_TOOLBAR_TIERS.preview,
     MIDI_TOOLBAR_TIERS.channel,
     MIDI_TOOLBAR_TIERS.settings,
@@ -45,6 +46,13 @@ describe("MIDI_TOOLBAR_TIERS", () => {
         expect(MIDI_TOOLBAR_TIERS.overflowShowAt).toBe(
             Math.min(MIDI_TOOLBAR_TIERS.transportLocate, MIDI_TOOLBAR_TIERS.sourceName),
         );
+    });
+
+    it("音高来源排在试听之前：内容属性比低频开关更常看（D-09）", () => {
+        expect(MIDI_TOOLBAR_TIERS.pitchSource).toBeGreaterThan(MIDI_TOOLBAR_TIERS.laneStack);
+        expect(MIDI_TOOLBAR_TIERS.pitchSource).toBeLessThan(MIDI_TOOLBAR_TIERS.preview);
+        // 它在菜单栏与右键菜单里都有第二个入口，因此可以先于试听让位。
+        expect(MIDI_TOOLBAR_TIERS.pitchSource).toBeLessThan(MIDI_TOOLBAR_TIERS.channel);
     });
 
     it("最大级之后只剩「永不让位」的槽位（播放 / 停止 / 源图标 / 状态片 / 新建）", () => {

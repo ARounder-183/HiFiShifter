@@ -123,6 +123,8 @@ export const MIDI_FACADE_FIELDS = {
     /** 工具条 + 右簇读数 + 设置菜单。 */
     toolbar: [
         "grid",
+        // 音高来源按钮的右键菜单（同一个盒子，见 `midiSubmenuEntries`）。
+        "pitchSourceMenuEntries",
         // 设置菜单要读"Swing 现在开着吗"（就地开关的勾选态）。
         "midiSettings",
         "followArrangeGrid",

@@ -112,8 +112,10 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
         readoutDuration: (sec: number) => sec.toFixed(2) + "s",
         noteClipboard: [] as unknown[],
         followArrangeGrid: false,
-        midiSettings: { defaultChannel: 0 },
+        midiSettings: { defaultChannel: 0, noteLength: "1/16" },
         snapModifierKeybinding: { key: "shift" },
+        // 音高来源按钮的右键菜单：同一份条目（真实模型由 `midiSubmenuEntries` 生成）。
+        pitchSourceMenuEntries: [],
         isDark: false,
         expressionRoundTrip: true,
     };
@@ -321,6 +323,55 @@ test("只读形态：出现只读片，吸附开关仍然可用（它是视图�
     expect(snap!.disabled).toBe(false);
 });
 
+/*
+ * 音高来源按钮（D-09 / S-03）：它此前只有菜单栏与右键菜单两个入口。
+ * 工具条是"每天用"的地方 —— 而"这条 take 是不是参考、用的哪条规则"正是编辑时
+ * 一直在看的事。
+ */
+test("音高来源按钮：状态来自快照，左键走 pitchSourceEnabled", async () => {
+    const model = makeModel({
+        snapshot: {
+            role: "midi_take",
+            pitchSource: { channels: 0xffff, flatten: "lowest", fillGaps: false },
+        },
+    });
+    await mount(model);
+    const button = host.querySelector<HTMLButtonElement>(
+        '[data-toolbar-control="midiPitchSource"]',
+    );
+    expect(button, "工具条上没有音高来源按钮").not.toBeNull();
+    expect(button!.getAttribute("data-hs-midi-pitch-source-mode")).toBe("lowest");
+    expect(button!.getAttribute("aria-pressed")).toBe("true");
+    await act(async () => {
+        button!.click();
+    });
+    expect(model.runCommand).toHaveBeenCalledWith("pitchSourceEnabled");
+});
+
+test("来源关着时按钮不亮，但仍在（它是开关，不是状态片）", async () => {
+    await mount(makeModel({ snapshot: { role: "midi_take", pitchSource: null } }));
+    const button = host.querySelector<HTMLButtonElement>(
+        '[data-toolbar-control="midiPitchSource"]',
+    );
+    expect(button).not.toBeNull();
+    expect(button!.getAttribute("data-hs-midi-pitch-source-mode")).toBe("off");
+    expect(button!.getAttribute("aria-pressed")).toBe("false");
+    expect(button!.getAttribute("aria-label") ?? "").toContain(enUS.midi_pitch_source_off);
+});
+
+/*
+ * 音符长度（M-01）：它与网格是同一类控件（时值网格），此前却只在设置对话框里。
+ * 让位档位与网格**同一级**：两枚一起收走，收容在「⋯」。
+ */
+test("音符长度上工具条，与网格同档让位", async () => {
+    const model = makeModel();
+    await mount(model);
+    const select = byLabel(enUS.midi_settings_note_length);
+    expect(select, "找不到音符长度下拉").not.toBeNull();
+    expect(select!.closest<HTMLElement>("[data-hide-at]")!.dataset.hideAt).toBe(
+        String(MIDI_TOOLBAR_TIERS.grid),
+    );
+});
 test("吸附按钮：左键开关、右键展开划分菜单；tooltip 走模板键（含当前网格）", async () => {
     const model = makeModel();
     await mount(model);
