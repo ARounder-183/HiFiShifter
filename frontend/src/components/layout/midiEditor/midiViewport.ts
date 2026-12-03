@@ -258,7 +258,18 @@ export function xToSec(v: MidiViewport, x: number): number {
 /**
  * 音高 → 卷帘内 y（**连续投影**，不是行中心）。
  *
- * `yOfPitch(v, p)` 是音高 `p` 所在行的**上缘**；`p + 1` 给出下缘。
+ * 【方向与边界】y 向下为正、音高越大 y 越小，于是行 `p` 占
+ * `[yOfPitch(v, p + 1), yOfPitch(v, p)]`：
+ *
+ * | 量 | 表达式 |
+ * |---|---|
+ * | 行 `p` 的**上缘** | `yOfPitch(v, p + 1)`（= `rowTopAtPitch`） |
+ * | 行 `p` 的**下缘** | `yOfPitch(v, p)` |
+ * | 行 `p` 的**中心** | `yOfPitch(v, p + 0.5)`（= `pitchToY`） |
+ *
+ * 【这段注释曾经写反】它说 `yOfPitch(p)` 是上缘、`p + 1` 是下缘。派生线按那句
+ * 话用了 `yOfPitch(p)` 当行中心，于是整条线画在音符矩形的下缘外半个像素 ——
+ * 用户看到的是"线贴在音符底下"。**画线一律用 `pitchToY`。**
  */
 export function yOfPitch(v: MidiViewport, pitch: number): number {
     const value = Number.isFinite(pitch) ? pitch : 0;

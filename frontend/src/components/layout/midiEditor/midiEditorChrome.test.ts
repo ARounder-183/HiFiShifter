@@ -274,11 +274,17 @@ describe("音高来源只有一个模型（I20）", () => {
         expect(existsSync(join(MIDI_DIR, "MidiPitchSourceBakeDialog.tsx"))).toBe(true);
     });
 
-    it("前端只消费快照给的派生行，不自己压平", () => {
-        // 派生行的几何在 `midiPitchSourcePaint`，它只读音符表、不做通道/静音决策。
-        const paint = read(join(MIDI_DIR, "midiPitchSourcePaint.ts"));
-        expect(paint).not.toMatch(/muted/);
-        expect(paint).not.toMatch(/channel/);
+    it("派生线只有一份投影：逐段几何已被帧曲线取代", () => {
+        /*
+         * 第五轮之前这里还有第二个文件（`midiPitchSourcePaint`）自己算"段到线"的
+         * 几何，两个缺陷（空隙连成斜线、线画在行下缘）都出自它。现在只剩三层：
+         * `pitchRow`（规则）→ `pitchCurve`（帧）→ `pitchLinePath`（折线）。
+         */
+        expect(existsSync(join(MIDI_DIR, "midiPitchSourcePaint.ts"))).toBe(false);
+        const canvas = read(join(MIDI_DIR, "MidiEditorNotesCanvas.tsx"));
+        expect(canvas).toContain("planPitchLine");
+        expect(canvas).toContain("derivePitchRow");
+        expect(canvas).toContain("getCachedMidiCurve");
     });
 });
 

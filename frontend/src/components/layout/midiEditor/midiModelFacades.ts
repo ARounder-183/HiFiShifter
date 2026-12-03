@@ -187,6 +187,7 @@ export const MIDI_FACADE_FIELDS = {
         "editorTempoMap",
         "ghostNotes",
         "pitchSourceNotes",
+        "readPitchSource",
         "consumeWindow",
         "readPlayheadSourceSec",
         "onCanvasPointerDown",

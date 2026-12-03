@@ -455,7 +455,7 @@ function buildMidiPitchCurvePx(args: {
         sourceEndSec: srcEnd,
     });
     const midiCurve = getCachedMidiCurve(
-        notes as Array<{ startSec: number; endSec: number; note: number }>,
+        notes,
         clipLengthSec,
         curveWinStart,
         srcEnd,

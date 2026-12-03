@@ -389,7 +389,7 @@ export function MidiEditorArea({
             readItemWindow,
             readHoverIndex: roll.readHoverIndex,
             scaleSegments: roll.scaleSegments,
-            pitchSourceNotes: roll.pitchSourceNotes,
+            readPitchSource: roll.readPitchSource,
             visibleChannels: midiSettings.visibleChannels,
         }),
         [
@@ -406,7 +406,7 @@ export function MidiEditorArea({
             readSelectionPreview,
             roll.readHoverIndex,
             roll.readSelected,
-            roll.pitchSourceNotes,
+            roll.readPitchSource,
             midiSettings.visibleChannels,
             roll.scaleSegments,
             snapGuideRef,

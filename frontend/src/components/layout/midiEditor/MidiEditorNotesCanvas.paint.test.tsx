@@ -168,7 +168,7 @@ function makeData(readSelected: () => ReadonlySet<number>) {
         readItemWindow: () => resolveMidiDraftWindow(4),
         scaleSegments: [],
         readHoverIndex: () => -1,
-        pitchSourceNotes: [] as MidiNote[],
+        readPitchSource: () => null,
         visibleChannels: 0xffff,
     };
 }

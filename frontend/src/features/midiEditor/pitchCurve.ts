@@ -173,7 +173,11 @@ export function resolveLoopCycleDescriptor(args: {
  * @returns 逐帧音高数组（`NaN` 表示该帧无音高；**不要**用 `> 0` 判空）。
  */
 export function generateMidiCurveFromNotes(
-    notes: Array<{ startSec: number; endSec: number; note: number }>,
+    notes: ReadonlyArray<{
+        readonly startSec: number;
+        readonly endSec: number;
+        readonly note: number;
+    }>,
     clipLengthSec: number,
     sourceStartSec: number,
     sourceEndSec: number,
@@ -283,7 +287,7 @@ export function generateMidiCurveFromNotes(
  * 每个 notes 引用最多保留 4 份几何变体（拖拽编辑时的中间态）。
  */
 const midiCurveCache = new WeakMap<
-    Array<{ startSec: number; endSec: number; note: number }>,
+    ReadonlyArray<{ readonly startSec: number; readonly endSec: number; readonly note: number }>,
     Map<string, number[]>
 >();
 export const MIDI_CURVE_CACHE_MAX_PER_NOTES = 4;
@@ -301,7 +305,11 @@ export const MIDI_CURVE_CACHE_MAX_PER_NOTES = 4;
  * @returns 逐帧音高数组（可能是缓存里的同一引用，调用方不得就地改写）。
  */
 export function getCachedMidiCurve(
-    notes: Array<{ startSec: number; endSec: number; note: number }>,
+    notes: ReadonlyArray<{
+        readonly startSec: number;
+        readonly endSec: number;
+        readonly note: number;
+    }>,
     clipLengthSec: number,
     sourceStartSec: number,
     sourceEndSec: number,

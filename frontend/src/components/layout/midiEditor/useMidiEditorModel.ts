@@ -119,6 +119,7 @@ import { itemBoundsOf } from "./midiItemBounds";
 import { fetchTimeline } from "../../../features/session/sessionSlice";
 import { paramsApi } from "../../../services/api/params";
 import type { MidiBakeRequestPayload } from "../../../features/midiEditor/pitchSourceBake";
+import { MIDI_PITCH_SOURCE_CHANNEL_COUNT } from "../../../features/midiEditor/pitchSource";
 import { setClipStateRemote } from "../../../features/session/thunks/timelineThunks";
 import { useMidiGhostNotes } from "./useMidiGhostNotes";
 import { useMidiDialogs } from "./useMidiDialogs";
@@ -1549,6 +1550,22 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
          * 【为什么直接给快照里的那一份】内核已经压平过一次；画布只需要几何。
          */
         pitchSourceNotes: snapshot?.pitchSourceNotes ?? EMPTY_MIDI_NOTES,
+        /**
+         * 派生线的**实时输入**（规则 + 弯音烘焙所需的表达式）；`null` = 不是来源。
+         *
+         * 【为什么给规则而不是压平结果】见 `MidiNotesCanvasData.readPitchSource`：
+         * 派生线必须跟手势草稿走，而草稿在画布的 `readNotes()` 里。规则与音频侧
+         * 同一套（`derivePitchRow` ↔ 内核 `flatten_with`，共享夹具钉住）。
+         */
+        readPitchSource: React.useCallback(() => {
+            const options = snapshot?.pitchSource ?? null;
+            if (options == null) return null;
+            return {
+                options,
+                expression: snapshot?.data.expression ?? EMPTY_EXPRESSION_EVENTS,
+                pitchBendRanges: snapshot?.data.pitchBendRanges ?? DEFAULT_PITCH_BEND_RANGES,
+            };
+        }, [snapshot]),
         /** 片段边界（I14）：长度、起点、角色、能不能写都从这里来。 */
         itemTarget,
         /** 改片段长度（与时间轴拖右缘同一个提交入口）。 */
@@ -1710,6 +1727,18 @@ export type MidiEditorModel = MidiEditorFacades;
 
 /** 空的派生行（稳定引用：画布据此判断"这条 take 不是来源"）。 */
 const EMPTY_MIDI_NOTES: readonly MidiNote[] = [];
+
+/**
+ * 烘焙弯音用的两个稳定空值。
+ *
+ * 【为什么必须是**稳定引用**】`bakePitchBends` 与 `derivePitchRow` 的缓存按数组
+ * 引用命中。每次绘制都新建一个 `[]` 会让缓存永远不命中，而派生线是**每帧**画的。
+ */
+const EMPTY_EXPRESSION_EVENTS: readonly MidiExpressionEvent[] = [];
+const DEFAULT_PITCH_BEND_RANGES: readonly number[] = Array.from(
+    { length: MIDI_PITCH_SOURCE_CHANNEL_COUNT },
+    () => 2,
+);
 
 export function useMidiEditorModel(args: MidiEditorModelArgs): MidiEditorModel {
     const flat = useMidiEditorModelFlat(args);

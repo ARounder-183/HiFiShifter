@@ -6,7 +6,7 @@
  * 1. 黑键行背景带（复刻钢琴黑白交替）
  * 2. 鬼影音符（同片段的其他 take）
  * 3. 消费窗口遮罩（片段源窗口之外压暗）
- * 3b. 派生音高线（音高来源压平后的曲线）
+ * 3b. 派生音高线（音高来源压平后的曲线；**帧曲线**，不是逐段几何）
  * 3c. **循环重复**（Loop 片段第 2 圈及之后的内容）
  * 4. 音符（通道条纹 + 状态描边）
  * 5. 框选矩形 / 吸附提示线
@@ -38,12 +38,15 @@
 
 import React from "react";
 
-import { planPitchSourceLine } from "./midiPitchSourcePaint";
+import { FRAME_PERIOD_MS, getCachedMidiCurve } from "../../../features/midiEditor/pitchCurve";
+import { planPitchLine } from "../../../features/midiEditor/pitchLinePath";
+import { bakePitchBends, derivePitchRow } from "../../../features/midiEditor/pitchRow";
+import type { MidiPitchSourceOptions } from "../../../features/midiEditor/pitchSource";
 import { frontendLog } from "../../../services/frontendLog";
 import { noteName } from "../../../features/midiEditor/types";
 import { CANVAS_TEXT_SIZE_PX, canvasFont, ellipsizeCanvasText } from "../shared/canvasText";
 import { useCanvasLayer, type CanvasFrame } from "../shared/canvasLayer";
-import type { MidiNote } from "../../../features/midiEditor/types";
+import type { MidiExpressionEvent, MidiNote } from "../../../features/midiEditor/types";
 import type { MidiEditorColors } from "./midiEditorColors";
 import {
     isChannelAudible,
@@ -51,7 +54,6 @@ import {
 } from "../../../features/midiEditor/channelIdentity";
 import type { MidiSnapGuide } from "./midiSnapLatch";
 import {
-    consumedSourceInterval,
     midiItemEndSourceSec,
     midiLoopCycleSec,
     type MidiItemWindow,
@@ -151,12 +153,19 @@ export interface MidiNotesCanvasData {
      */
     readonly readHoverIndex: () => number;
     /**
-     * 这条 take 的**派生行**（音高来源压平后的单声部音符；空 = 不是来源）。
+     * 这条 take 的音高来源规则 + 烘焙弯音所需的输入；`null` = 不是来源。
      *
-     * 【为什么由调用方给】派生行由内核算（唯一一份 flatten），快照里就有现成的。
-     * 画布再算一遍就是第二份算法，而两份在"静音 / 通道 / 相邻同值合并"上必然漂移。
+     * 【为什么给的是"规则 + 表达式"而不是压平好的派生行】派生线必须在**手势期间**
+     * 跟着草稿走（拖一枚音符，线在同一帧内改 y），而手势期间不可能等一次 IPC。
+     * 因此画布每帧从 `readNotes()`（= 草稿优先的显示音符）现烘、现压平、现投影。
+     * 规则本身与音频侧**同一套**（`derivePitchRow` 与内核 `flatten_with` 由共享
+     * 夹具钉住），所以"实时"不等于"第二份行为"。
      */
-    readonly pitchSourceNotes: readonly MidiNote[];
+    readonly readPitchSource: () => {
+        readonly options: MidiPitchSourceOptions;
+        readonly expression: readonly MidiExpressionEvent[];
+        readonly pitchBendRanges: readonly number[];
+    } | null;
     /**
      * 可见通道掩码（bit i = 通道 i 可见）。
      *
@@ -273,35 +282,56 @@ export function MidiEditorNotesCanvas({
              * 越界段用 1px 虚线：那些音符在窗口外，时间轴不会装配它们 —— 与音符层
              * 的越界斜线是同一条语义。
              */
-            if (d.pitchSourceNotes.length > 0) {
-                // 越界判定按**消费区间**（I23）：Loop 片段第 2 圈的内容在区间之内。
-                const consumed = consumedSourceInterval(d.readItemWindow());
-                const line = planPitchSourceLine({
-                    view,
-                    notes: d.pitchSourceNotes,
-                    windowStartSec: consumed.startSec,
-                    windowEndSec: consumed.endSec,
-                });
-                ctx.strokeStyle = colors.pitchSourceLine;
-                ctx.lineWidth = 2;
-                ctx.beginPath();
-                for (const segment of line.segments) {
-                    ctx.moveTo(segment.x1, segment.y1);
-                    ctx.lineTo(segment.x2, segment.y2);
-                }
-                ctx.stroke();
-                if (line.excluded.length > 0) {
-                    ctx.save();
-                    ctx.setLineDash([3, 3]);
-                    ctx.lineWidth = 1;
-                    ctx.strokeStyle = colors.pitchSourceLineExcluded;
+            const pitchSource = d.readPitchSource();
+            if (pitchSource !== null) {
+                /*
+                 * 四步，每一层都只有一个实现：
+                 * 显示音符 --bakePitchBends--> 已烘焙 --derivePitchRow--> 派生行
+                 *          --getCachedMidiCurve--> 帧曲线 --planPitchLine--> 折线
+                 *
+                 * 【为什么不再有"越界段虚线"】派生线的窗口语义与**装配**同一条
+                 * （内核按窗口裁剪后照常发声）。"整枚在窗口内才算数"是旧的第二套
+                 * 判定，它与装配不符 —— 少一个概念，也少一处说谎的机会。窗口之外
+                 * 的区域由 3. 消费窗口遮罩压暗，那是它本来该表达的事。
+                 */
+                const baked = bakePitchBends(
+                    d.readNotes(),
+                    pitchSource.expression,
+                    pitchSource.pitchBendRanges,
+                );
+                const row = derivePitchRow(baked, pitchSource.options);
+                if (row.length > 0) {
+                    // 卷帘画的是**源域**：帧曲线直接铺在源域秒上（不做窗口/倒放/
+                    // Loop 变换 —— 那些是片段在工程里的播放方式，不是内容）。
+                    const spanSec = Math.max(row[row.length - 1]!.endSec, 1e-3);
+                    const curve = getCachedMidiCurve(
+                        row,
+                        spanSec,
+                        0,
+                        spanSec,
+                        1,
+                        false,
+                        pitchSource.options.fillGaps,
+                        null,
+                    );
+                    const lines = planPitchLine({
+                        view,
+                        curve,
+                        curveStartSec: 0,
+                        framePeriodMs: FRAME_PERIOD_MS,
+                    });
+                    ctx.strokeStyle = colors.pitchSourceLine;
+                    ctx.lineWidth = 2;
                     ctx.beginPath();
-                    for (const segment of line.excluded) {
-                        ctx.moveTo(segment.x1, segment.y1);
-                        ctx.lineTo(segment.x2, segment.y2);
+                    for (const line of lines) {
+                        for (let index = 1; index < line.length; index += 1) {
+                            const previous = line[index - 1]!;
+                            const point = line[index]!;
+                            ctx.moveTo(previous.x, previous.y);
+                            ctx.lineTo(point.x, point.y);
+                        }
                     }
                     ctx.stroke();
-                    ctx.restore();
                 }
             }
 
