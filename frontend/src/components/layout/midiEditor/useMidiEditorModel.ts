@@ -580,7 +580,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         secondaryTimeUnit,
         keybindings,
         isDark,
-        tVars,
     });
     const {
         lengthSec,
@@ -603,7 +602,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         timeContext,
         readoutPosition,
         readoutDuration,
-        snapModifierHint,
+        snapModifierKeybinding,
         shortcutLabels,
     } = derived;
     snapPitchRef.current = snapPitchToScale;
@@ -1558,7 +1557,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         projectGrid,
         followArrangeGrid: midiSettings.followArrangeGrid,
         snapEnabled,
-        snapModifierHint,
+        snapModifierKeybinding,
         isNoSnapEvent,
         isTransportSeekEvent,
         midiSettings,

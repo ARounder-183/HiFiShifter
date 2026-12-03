@@ -43,10 +43,13 @@ import React from "react";
 import type { MidiDialogsApi } from "./midiDialogs";
 import { pushMidiLayer } from "./midiLayerStack";
 import type { MidiTimeStretchAnchor } from "./midiTimeStretch";
+import type { Keybinding } from "../../../features/keybindings/types";
 import type { MidiText } from "./midiTransformScope";
 
 export interface MidiDialogHostProps extends MidiText {
     readonly dialogs: MidiDialogsApi;
+    /** 免吸附修饰键的主绑定：设置对话框用它解释"按住这个键"。 */
+    readonly snapModifierKeybinding: Keybinding;
     readonly settings: MidiEditorSettings;
     readonly patchSettings: (patch: Partial<MidiEditorSettings>) => void;
     readonly scaleHighlightAlways: boolean;
@@ -113,6 +116,7 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
         case "settings":
             return (
                 <MidiSettingsDialog
+                    snapModifierKeybinding={props.snapModifierKeybinding}
                     settings={props.settings}
                     patchSettings={props.patchSettings}
                     scaleHighlightAlways={props.scaleHighlightAlways}

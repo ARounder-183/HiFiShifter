@@ -44,6 +44,7 @@ import React from "react";
 
 import { MIDI_ITEM_LENGTH } from "../../../features/midiEditor/settings";
 import { registerDragAbort } from "../../../utils/gestureFocusGuard";
+import { beginSnapGesture, endSnapGesture } from "../../../utils/timelineSnapping";
 import { startPointerGesture } from "../pianoRoll/gestures/pointerGesture";
 import { clampMidiItemLength } from "./midiItemTarget";
 import { secToX, type MidiViewport } from "./midiViewport";
@@ -158,6 +159,8 @@ export function MidiItemEndBand({
             const pxPerSec = Math.max(1e-9, view.pxPerSec);
             let draft = startLength;
             let abort: (() => void) | null = null;
+            // 拖末端也是吸附感知的手势：按住免吸附键时吸附按钮必须翻灰（I24）。
+            beginSnapGesture("midi");
             const handle = startPointerGesture({
                 pointerId: event.nativeEvent.pointerId,
                 captureTarget: event.currentTarget,
@@ -191,6 +194,7 @@ export function MidiItemEndBand({
                     onReadout({ clientX: move.clientX, clientY: move.clientY }, draft);
                 },
                 onEnd: (reason) => {
+                    endSnapGesture("midi");
                     abort?.();
                     abort = null;
                     onDraft(null);

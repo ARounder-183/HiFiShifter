@@ -26,9 +26,8 @@ import type { GridSize } from "../../../features/session/sessionTypes";
 import type { MidiNote, MidiTakeSnapshot } from "../../../features/midiEditor/types";
 import type { MidiEditorSettings } from "../../../features/midiEditor/settings";
 import type { MidiMenuShortcuts, MidiEditCommand } from "./midiMenuModel";
-import type { MessageKey } from "../../../i18n/messages";
 import type { Keybinding } from "../../../features/keybindings/types";
-import { formatKeybinding } from "../../../features/keybindings/keybindingsSlice";
+import { firstBinding, formatKeybinding } from "../../../features/keybindings/keybindingsSlice";
 import {
     createMidiMusicalGrid,
     createMidiProjectGrid,
@@ -87,7 +86,6 @@ export interface MidiEditorDerivedArgs {
     readonly secondaryTimeUnit: TimeUnitChoice;
     readonly keybindings: Readonly<Record<string, readonly Keybinding[]>>;
     readonly isDark: boolean;
-    readonly tVars: (key: MessageKey, vars: Record<string, string | number>) => string;
 }
 
 export interface MidiEditorDerived {
@@ -139,8 +137,14 @@ export interface MidiEditorDerived {
     readonly readoutPosition: (sec: number) => string;
     /** 相对时长：零基点的时长格式化（淡化长度浮标用的是同一个）。 */
     readonly readoutDuration: (sec: number) => string;
-    /** 吸附修饰键的可发现性提示（不写死 "Shift"：键位由用户配置）。 */
-    readonly snapModifierHint: string;
+    /**
+     * 免吸附修饰键的**主绑定**（`modifier.noteNoSnap`）。
+     *
+     * 【为什么它出现在派生层】工具条的吸附按钮要在"手势中按住它"时翻灰（I24），
+     * 而"用户把它绑到哪个键"只有这里知道。传下去的是绑定本身，不是一句文案 ——
+     * 文案只能看，绑定才能判。
+     */
+    readonly snapModifierKeybinding: Keybinding;
     readonly shortcutLabels: MidiMenuShortcuts;
 }
 
@@ -161,7 +165,6 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         snapshot,
         tempoMap,
         timelineSnap,
-        tVars,
     } = args;
 
     /*
@@ -380,15 +383,14 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         [primaryTimeUnit, timeContext],
     );
 
-    /**
-     * 吸附修饰键的**可发现性**提示（不写死 "Shift"：键位由用户配置）。
-     * 空串 = 没有绑定，不显示。
+    /*
+     * 免吸附修饰键的主绑定：与 `isNoSnapEvent` 读同一条（`modifier.noteNoSnap`），
+     * 不写死 Shift。没有绑定时返回"无"，判据那边自然恒假。
      */
-    const snapModifierHint = React.useMemo(() => {
-        const bindings = keybindings["modifier.noteNoSnap"];
-        const text = bindings && bindings.length > 0 ? formatKeybinding(bindings[0]!, "") : "";
-        return text ? tVars("midi_snap_modifier_hint", { key: text }) : "";
-    }, [keybindings, tVars]);
+    const snapModifierKeybinding = React.useMemo(
+        () => firstBinding(keybindings["modifier.noteNoSnap"]),
+        [keybindings],
+    );
     const shortcutLabels = React.useMemo<MidiMenuShortcuts>(() => {
         const labels: MidiMenuShortcuts = {};
         for (const [command, actionId] of Object.entries(MIDI_COMMAND_ACTION_IDS)) {
@@ -421,7 +423,7 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         timeContext,
         readoutPosition,
         readoutDuration,
-        snapModifierHint,
+        snapModifierKeybinding,
         shortcutLabels,
     };
 }

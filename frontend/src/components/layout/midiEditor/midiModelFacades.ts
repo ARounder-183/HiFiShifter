@@ -127,7 +127,7 @@ export const MIDI_FACADE_FIELDS = {
         "midiSettings",
         "followArrangeGrid",
         "snapEnabled",
-        "snapModifierHint",
+        "snapModifierKeybinding",
         "preview",
         "patchPreview",
         "laneSpecs",

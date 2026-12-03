@@ -19,6 +19,8 @@ import { AppNumberField, AppSelect } from "../../../ui";
 import { MIDI_GRID_SIZE_CHOICES } from "../../../features/midiEditor/settings";
 import type { MidiEditorSettings } from "../../../features/midiEditor/settings";
 import { midiChannelOptions } from "../../../features/midiEditor/channels";
+import { formatKeybinding, isNoneBinding } from "../../../features/keybindings/keybindingsSlice";
+import type { Keybinding } from "../../../features/keybindings/types";
 import type { MidiText } from "./midiTransformScope";
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -31,6 +33,8 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 }
 
 export interface MidiSettingsDialogProps extends MidiText {
+    /** 免吸附修饰键的主绑定（`modifier.noteNoSnap`）：这里只用来**解释**它。 */
+    readonly snapModifierKeybinding: Keybinding;
     readonly settings: MidiEditorSettings;
     readonly patchSettings: (patch: Partial<MidiEditorSettings>) => void;
     readonly scaleHighlightAlways: boolean;
@@ -39,14 +43,23 @@ export interface MidiSettingsDialogProps extends MidiText {
 }
 
 export function MidiSettingsDialog({
+    snapModifierKeybinding,
     settings,
     patchSettings,
     scaleHighlightAlways,
     toggleScaleHighlight,
     onClose,
     t,
+    tVars,
 }: MidiSettingsDialogProps) {
     const gridOptions = MIDI_GRID_SIZE_CHOICES.map((value) => ({ value, label: value }));
+    /*
+     * 没有绑定就**不写**这句话。"按住 — 临时翻转吸附"不是说明，是一条错话；
+     * 而"没有绑定"本身是用户在快捷键设置里做的选择，不需要在这里再劝一次。
+     */
+    const snapModifierLabel = isNoneBinding(snapModifierKeybinding)
+        ? ""
+        : formatKeybinding(snapModifierKeybinding, "");
 
     return (
         <AppDialog
@@ -127,6 +140,18 @@ export function MidiSettingsDialog({
                         checked={settings.followArrangeGrid}
                         onCheckedChange={(checked) => patchSettings({ followArrangeGrid: checked })}
                     />
+                    {/*
+                     * 免吸附修饰键的说明**只在这里**说一次（见 MidiSnapMenu 头注）。
+                     * 工具条是"每天用"的地方，这里是"学一次"的地方。
+                     */}
+                    {snapModifierLabel ? (
+                        <p
+                            className="text-qt-xs text-qt-text-muted"
+                            data-hs-midi-snap-modifier-hint={snapModifierLabel}
+                        >
+                            {tVars("midi_settings_snap_modifier", { key: snapModifierLabel })}
+                        </p>
+                    ) : null}
                     <AppSwitchRow
                         label={t("midi_scale_snap")}
                         checked={settings.scaleSnap}

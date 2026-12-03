@@ -58,6 +58,7 @@ import { AppToolbarSeparator } from "../../../ui/Toolbar";
 import { useDevicePixelRatio } from "../../../hooks/useDevicePixelRatio";
 import { wholeDevicePxLength } from "../../../utils/devicePixelLine";
 import { EDITOR_TOOLBAR_CLASS } from "../shared/editorToolbar";
+import { useMidiSnapVisual } from "./midiSnapVisual";
 import { ToolbarOverflowButton } from "../shared/ToolbarOverflowButton";
 import { ToolbarSlot } from "../shared/ToolbarSlot";
 import { useToolbarOverflowTier } from "../shared/useToolbarOverflowTier";
@@ -185,6 +186,18 @@ export function MidiEditorToolbar({
     const settingsAnchorRef = React.useRef<HTMLButtonElement | null>(null);
     const settingsMenuRef = React.useRef<HTMLDivElement | null>(null);
     const [settingsOpen, setSettingsOpen] = React.useState(false);
+
+    /*
+     * 吸附按钮的高亮读**有效**状态，不读开关（I24）。
+     *
+     * 手势中按住免吸附键时，这一次拖动不吸 —— 按钮当场变灰，与参数编辑器的音高吸附
+     * 按钮逐字同构。手势登记在 `midiInteractionScope` / 标尺拖动 / 末端拖动三处，
+     * 都登记在 `"midi"` 这个主人名下。
+     */
+    const snapVisual = useMidiSnapVisual({
+        snapEnabled: toolbar.snapEnabled,
+        keybinding: toolbar.snapModifierKeybinding,
+    });
 
     const preview = toolbar.preview;
     const previewEnabled = preview?.enabled !== false;
@@ -430,7 +443,6 @@ export function MidiEditorToolbar({
 
                 <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.snap} tier={tier}>
                     <MidiSnapMenu
-                        enabled={toolbar.snapEnabled}
                         grid={toolbar.grid}
                         label={snapLabel}
                         menuLabel={t("midi_snap")}
@@ -438,7 +450,7 @@ export function MidiEditorToolbar({
                         onToggle={() => runCommand("toggleMidiSnap")}
                         onSelectGrid={(next) => runCommand("setGrid", next)}
                         gridLocked={toolbar.followArrangeGrid}
-                        modifierHint={toolbar.snapModifierHint}
+                        effective={snapVisual.effective}
                     />
                 </ToolbarSlot>
 

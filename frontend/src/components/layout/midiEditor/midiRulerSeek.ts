@@ -21,6 +21,7 @@
  */
 import { planSeekGesture } from "../timeline/kernel/interaction/seekGesture";
 import { clearSnapHighlights, SNAP_HIGHLIGHT_GROUP } from "../../../utils/snapHighlight";
+import { beginSnapGesture, endSnapGesture } from "../../../utils/timelineSnapping";
 import { registerDragAbort } from "../../../utils/gestureFocusGuard";
 import type { ClipInfo } from "../../../features/session/sessionTypes";
 import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
@@ -129,6 +130,12 @@ export function startMidiRulerSeek(args: MidiRulerSeekArgs): () => void {
     };
 
     // ── 按下 ───────────────────────────────────────────────────────
+    /*
+     * 标尺拖动也是一次"吸附感知的手势"：拖动期间按住免吸附键，吸附按钮必须翻灰。
+     * 登记在 "midi" 名下（I24），与卷帘手势共用同一个主人 —— 它们不会同时发生，
+     * 深度也不会互相抵消。
+     */
+    beginSnapGesture("midi");
     if (planSeekGesture("press", isPlayingNow()).playhead === "commit") {
         write(args.clientX, true);
     }
@@ -146,6 +153,7 @@ export function startMidiRulerSeek(args: MidiRulerSeekArgs): () => void {
     const finish = (commitRelease: boolean) => {
         if (disposed) return;
         disposed = true;
+        endSnapGesture("midi");
         cancelFrame();
         unsubscribeAbort();
         unsubscribeViewport();

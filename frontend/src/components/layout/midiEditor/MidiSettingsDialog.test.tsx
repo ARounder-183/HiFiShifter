@@ -34,7 +34,8 @@ class ResizeObserverStub {
 function makeProps(overrides: Partial<Record<string, unknown>> = {}) {
     return {
         t: (key: string) => key,
-        tVars: (key: string) => key,
+        tVars: (key: string, vars: Record<string, string | number>) => key + JSON.stringify(vars),
+        snapModifierKeybinding: { key: "shift", modifierOnly: true, shift: true },
         settings: { ...DEFAULT_MIDI_EDITOR_SETTINGS } as MidiEditorSettings,
         patchSettings: vi.fn(),
         scaleHighlightAlways: false,
@@ -156,4 +157,20 @@ test("绘制试听开关有入口且立刻 patch", async () => {
     });
     const patch = model.patchSettings as unknown as ReturnType<typeof vi.fn>;
     expect(patch).toHaveBeenCalledWith({ auditionWhileDrawing: false });
+});
+/*
+ * 免吸附修饰键的说明：**只**在设置对话框里说一次（工具条上没有那句提示了）。
+ * 这条测试同时钉住"键名来自绑定"——写死 Shift 的文案在用户改绑之后就是错的。
+ */
+test("网格与吸附一节解释免吸附修饰键，键名来自绑定", async () => {
+    await mountDialog(makeProps());
+    const hint = document.body.querySelector<HTMLElement>("[data-hs-midi-snap-modifier-hint]");
+    expect(hint, "设置对话框里没有免吸附修饰键说明").not.toBeNull();
+    expect(hint!.getAttribute("data-hs-midi-snap-modifier-hint")).toBe("Shift");
+    expect(document.body.textContent ?? "").toContain("midi_settings_snap_modifier");
+});
+
+test("免吸附键绑定为「无」时不写这句话（没有键可按住）", async () => {
+    await mountDialog(makeProps({ snapModifierKeybinding: { key: "__none__" } }));
+    expect(document.body.querySelector("[data-hs-midi-snap-modifier-hint]")).toBeNull();
 });

@@ -16,6 +16,10 @@
  * | 6 | 手势光标 | `applyCursor(toolDefaultCursor, …)` |
  * | 7 | 拖动试听去重 | `stopAudition` + `auditionDragNote(null)` |
  *
+ * 另外还有一对**登记**（不是瞬态，但必须与它同生共死）：`beginSnapGesture("midi")` /
+ * `endSnapGesture("midi")`。工具条的吸附按钮靠它知道"现在真的在拖"（I24）；
+ * 登记在别处就一定会有一条路径忘了注销，按钮就永久停在翻转状态。
+ *
  * # 为什么必须只有一份
  *
  * 旧实现里这七样各自由**不同的代码路径**清理：草稿在每个 `onRelease`、框选预览在
@@ -43,6 +47,7 @@
 import React from "react";
 
 import type { MidiNote } from "../../../features/midiEditor/types";
+import { beginSnapGesture, endSnapGesture } from "../../../utils/timelineSnapping";
 import type { GestureEndReason } from "../pianoRoll/gestures/pointerGesture";
 import type { MidiCursor } from "./midiCursor";
 import type { MidiGestureBase, MidiMarquee } from "./midiGestureState";
@@ -151,6 +156,8 @@ export function useMidiInteractionScope(args: MidiInteractionScopeArgs): MidiInt
 
     const begin = React.useCallback(
         (_gesture: MidiGestureBase) => {
+            // 手势开始：登记到 "midi" 这个主人名下（吸附按钮据此翻灰）。
+            beginSnapGesture("midi");
             readout.setGestureActive(true);
             clearHover();
         },
@@ -159,6 +166,11 @@ export function useMidiInteractionScope(args: MidiInteractionScopeArgs): MidiInt
 
     const end = React.useCallback(
         (_reason: GestureEndReason, gesture: MidiGestureBase | null) => {
+            /*
+             * 先注销：结算里的 repaint 会让画布重画一帧，那一帧不该再属于"手势中"。
+             * 与 begin 成对，且只注销自己的主人 —— 时间轴的高亮不受影响（I24）。
+             */
+            endSnapGesture("midi");
             settleMidiInteraction({
                 clearTransients: () => clearMidiTransients(slotsRef.current),
                 setGestureActive: readout.setGestureActive,

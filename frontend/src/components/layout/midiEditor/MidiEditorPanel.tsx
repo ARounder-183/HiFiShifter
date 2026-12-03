@@ -282,6 +282,7 @@ export function MidiEditorPanel(_props: Props) {
              */}
             <MidiDialogHost
                 dialogs={dialogs}
+                snapModifierKeybinding={toolbar.snapModifierKeybinding}
                 settings={shell.midiSettings}
                 patchSettings={shell.patchMidiSettings}
                 scaleHighlightAlways={shell.scaleHighlightMode === "always"}

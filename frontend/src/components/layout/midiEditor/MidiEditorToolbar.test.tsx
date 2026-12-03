@@ -113,7 +113,7 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
         noteClipboard: [] as unknown[],
         followArrangeGrid: false,
         midiSettings: { defaultChannel: 0 },
-        snapModifierHint: "",
+        snapModifierKeybinding: { key: "shift" },
         isDark: false,
         expressionRoundTrip: true,
     };

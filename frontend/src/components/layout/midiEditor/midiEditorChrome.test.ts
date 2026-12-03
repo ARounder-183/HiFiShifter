@@ -671,16 +671,29 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         /*
          * 同一 target 上的两个捕获监听按注册顺序执行，`stopPropagation` 拦不住
          * 同 target 的另一个 —— 一次 Esc 会同时关检查器并清空选区。
+         *
+         * 【唯一例外：修饰键按住探针】吸附按钮要在拖动中按住免吸附键时当场变灰，
+         * 而"按住"是一个**状态**，只能靠 keydown + keyup 成对跟踪。命令分发永远
+         * 不需要 keyup，所以"成对注册了 keyup"就是探针的机械特征；再要求它一个字
+         * 都不提 Escape，就排除了"探针皮、命令心"。例外也**只许有一条** —— 出现
+         * 第二条就该问"为什么不共用同一个探针"。
          */
         const stripComments = (text: string) =>
             text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
         const offenders: string[] = [];
+        const probes: string[] = [];
         for (const name of midiProductFiles()) {
+            if (name === "useMidiEditorModel.ts") continue;
             const source = stripComments(midiSource(name));
             const hits = source.match(/window\.addEventListener\(["']keydown["']/g) ?? [];
-            if (hits.length > 0 && name !== "useMidiEditorModel.ts") offenders.push(name);
+            if (hits.length === 0) continue;
+            const isHeldProbe =
+                /window\.addEventListener\(["']keyup["']/.test(source) && !/Escape/.test(source);
+            if (isHeldProbe) probes.push(name);
+            else offenders.push(name);
         }
         expect(offenders).toEqual([]);
+        expect(probes).toEqual(["midiSnapVisual.ts"]);
         // 层栈是唯一出口。
         expect(midiSource("useMidiEditorModel.ts")).toContain("popTopMidiLayer");
         expect(midiSource("midiLayerStack.ts")).toContain("export function popTopMidiLayer");
@@ -1710,5 +1723,54 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(
             stripSourceComments(source(join("features", "midiEditor", "midiEditorModel.ts"))),
         ).not.toContain("clipSourceWindow");
+    });
+
+    /*
+     * ★ 2026-12-10 的第三组：**吸附瞬态有主人**（I24）。
+     *
+     * 工具条的吸附按钮曾经只有一个亮度来源：`snapEnabled`。用户按住免吸附键开始
+     * 拖动时，那个值仍然为真 —— 按钮亮着，这一次拖动却一个格都不吸。反过来，
+     * MIDI 的手势收尾会去清**时间轴**的吸附竖线，因为登记表里只有一个深度。
+     *
+     * 门禁钉两件事：登记表按主人分域（并且只有时间轴能清时间轴的高亮）；MIDI 的
+     * 三个手势入口都必须成对登记，按钮只读"有效"这一个值。
+     */
+    it("G-SNAP-GESTURE-SCOPED：吸附瞬态按主人分域，按钮读的是自己那一份", () => {
+        const snap = stripSourceComments(source(join("utils", "timelineSnapping.ts")));
+        expect(snap).toContain('export type SnapGestureOwner = "timeline" | "midi";');
+        expect(snap).toContain("const snapGestureDepth: Record<SnapGestureOwner, number>");
+        // 只有时间轴的手势能把时间轴的高亮清掉（MIDI 不许替别人擦桌子）。
+        expect(snap).toContain('owner === "timeline" && snapGestureDepth.timeline === 0');
+
+        // MIDI 的三个手势入口：登记与收口必须成对出现。
+        for (const name of ["midiInteractionScope.ts", "midiRulerSeek.ts", "MidiItemEndBand.tsx"]) {
+            const code = stripSourceComments(midiSource(name));
+            expect(code, name + " 没有登记 MIDI 吸附手势").toContain('beginSnapGesture("midi")');
+            expect(code, name + " 登记了却没有收口").toContain('endSnapGesture("midi")');
+        }
+
+        // 按钮只有一个亮度来源，且它来自"有效"而不是"开关"。
+        const menu = stripSourceComments(midiSource("MidiSnapMenu.tsx"));
+        expect(menu).toContain("data-hs-midi-snap-effective");
+        expect(menu).toContain("active={effective}");
+        expect(menu).not.toContain("active={enabled}");
+
+        // 求值点只有一个：手势（自己那一份）+ 修饰键 + 同一条 computeEffectiveSnap。
+        const visual = stripSourceComments(midiSource("midiSnapVisual.ts"));
+        expect(visual).toContain('isSnapGestureActive("midi")');
+        expect(visual).toContain("computeEffectiveSnap(");
+        expect(visual).toContain("isModifierActive(");
+        // 工具条不许自己再写一条吸附不等式。
+        expect(stripSourceComments(midiSource("MidiEditorToolbar.tsx"))).not.toContain(
+            "computeEffectiveSnap(",
+        );
+
+        // 修饰键的说明只在设置对话框里说一次（工具条上不再有那句提示）。
+        expect(stripSourceComments(midiSource("MidiEditorToolbar.tsx"))).not.toContain(
+            "midi_snap_modifier_hint",
+        );
+        expect(stripSourceComments(midiSource("MidiSettingsDialog.tsx"))).toContain(
+            "midi_settings_snap_modifier",
+        );
     });
 });
