@@ -1955,6 +1955,26 @@ describe("I30 吸附的作用域", () => {
         );
     });
 
+    it("G-SNAP-VIA-TARGETS：吸附落点经过目标集合，而不是只认识网格", () => {
+        const gesture = stripSourceComments(midiSource("midiGestureTable.ts"));
+        /*
+         * 四个 planner 调用点（移动 / 左拉伸 / 右拉伸 / 复制移动 / 绘制）都必须拿
+         * **装饰过的**网格。漏一个，那条手势就仍然只会吸格点 —— 而用户看不出
+         * "为什么拖动吸到了末端、拉伸却没有"。
+         */
+        expect(gesture).toContain("withMidiSnapTargets(");
+        expect(gesture).toContain("function snapGridFor(");
+        expect(gesture.match(/grid: ctx\.grid/g) ?? []).toHaveLength(0);
+        expect((gesture.match(/grid: snapGridFor\(gesture, ctx\)/g) ?? []).length).toBe(4);
+        // 目标集合只在 `snapTargets` 里构造。
+        const targets = stripSourceComments(
+            source(join("features", "midiEditor", "snapTargets.ts")),
+        );
+        expect(targets).toContain("export function collectMidiSnapCandidates");
+        expect(targets).toContain("export function nearestMidiSnap");
+        expect(targets).toContain("export function withMidiSnapTargets");
+    });
+
     it("G-SELECTION-SCOPE：六条选择命令都经过作用域判据", () => {
         const specs = stripSourceComments(midiSource("midiCommandSpecs.ts"));
         const actions = stripSourceComments(midiSource("midiCommandActions.ts"));

@@ -26,6 +26,7 @@
 
 import type { GridSize } from "../session/sessionTypes";
 import { VALID_GRID_SIZES } from "../session/sessionSlice/settings";
+import { DEFAULT_MIDI_SNAP_TARGETS, type MidiSnapTargets } from "./snapTargets";
 import {
     DEFAULT_MIDI_LANES,
     migrateLegacyMidiLanes,
@@ -122,6 +123,13 @@ export interface MidiEditorSettings {
      * 改到它们。这是"隐藏"与"静音"的分界：静音仍然可见、可编辑，只是不发声。
      */
     visibleChannels: number;
+    /**
+     * 吸附**目标集合**（网格 / 片段边界 / 播放头 / 音符）。
+     *
+     * 【为什么默认只开网格 + 片段边界】音符吸附在密集处会"到处吸"—— 用户想挪半格，
+     * 结果吸到了隔壁音符的尾巴。它存在，但默认关。
+     */
+    snapTargets: MidiSnapTargets;
 }
 
 /**
@@ -155,6 +163,7 @@ export const DEFAULT_MIDI_EDITOR_SETTINGS: MidiEditorSettings = {
     showChannelBadge: true,
     channelMask: 0xffff,
     visibleChannels: 0xffff,
+    snapTargets: DEFAULT_MIDI_SNAP_TARGETS,
 };
 
 /** 合法的网格划分（与 session 同一份词表，避免两处枚举漂移）。 */
@@ -209,6 +218,7 @@ export function normalizeMidiEditorSettings(
         showChannelBadge: bool(input.showChannelBadge, base.showChannelBadge),
         channelMask: clampMask(input.channelMask, base.channelMask),
         visibleChannels: clampMask(input.visibleChannels, base.visibleChannels),
+        snapTargets: resolveSnapTargets(input.snapTargets, base.snapTargets),
     };
 }
 
@@ -242,6 +252,18 @@ function resolveLanes(
 interface LegacyMidiLaneSettings {
     readonly lane?: unknown;
     readonly laneHeightPx?: unknown;
+}
+
+/** 吸附目标：逐位布尔归一化（缺字段 = 沿用 base）。 */
+function resolveSnapTargets(value: unknown, fallback: MidiSnapTargets): MidiSnapTargets {
+    if (value == null || typeof value !== "object") return fallback;
+    const record = value as Record<string, unknown>;
+    return {
+        grid: bool(record.grid, fallback.grid),
+        item: bool(record.item, fallback.item),
+        playhead: bool(record.playhead, fallback.playhead),
+        note: bool(record.note, fallback.note),
+    };
 }
 
 /** 通道掩码：只保留低 16 位；坏值退回 base。 */

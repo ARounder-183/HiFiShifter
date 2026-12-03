@@ -205,6 +205,59 @@ export function MidiSettingsDialog({
                 <div className="my-1 h-px bg-qt-border" />
 
                 {/*
+                 * 吸附**目标**一节（M-02）。
+                 *
+                 * 【为什么网格之外还要有目标】网格只回答"最近的音乐位置"。把音符拖到
+                 * 片段末端时，用户要的是"到了"，而不是"顶住了"—— 那是一次吸附，落点
+                 * 不在格上。
+                 *
+                 * 【为什么默认只开前两项】音符吸附在密集处会"到处吸"：用户想挪半格，
+                 * 结果吸到了隔壁音符的尾巴。它存在，但默认关。
+                 */}
+                <Section title={t("midi_snap_targets")}>
+                    <div className="grid grid-cols-2 gap-3">
+                        <AppSwitchRow
+                            label={t("midi_snap_target_grid")}
+                            checked={settings.snapTargets.grid}
+                            onCheckedChange={(checked) =>
+                                patchSettings({
+                                    snapTargets: { ...settings.snapTargets, grid: checked },
+                                })
+                            }
+                        />
+                        <AppSwitchRow
+                            label={t("midi_snap_target_item")}
+                            checked={settings.snapTargets.item}
+                            onCheckedChange={(checked) =>
+                                patchSettings({
+                                    snapTargets: { ...settings.snapTargets, item: checked },
+                                })
+                            }
+                        />
+                        <AppSwitchRow
+                            label={t("midi_snap_target_playhead")}
+                            checked={settings.snapTargets.playhead}
+                            onCheckedChange={(checked) =>
+                                patchSettings({
+                                    snapTargets: { ...settings.snapTargets, playhead: checked },
+                                })
+                            }
+                        />
+                        <AppSwitchRow
+                            label={t("midi_snap_target_note")}
+                            checked={settings.snapTargets.note}
+                            onCheckedChange={(checked) =>
+                                patchSettings({
+                                    snapTargets: { ...settings.snapTargets, note: checked },
+                                })
+                            }
+                        />
+                    </div>
+                </Section>
+
+                <div className="my-1 h-px bg-qt-border" />
+
+                {/*
                  * 通道一节（D-12 / S-08）：可见性与试听各一枚矩阵。
                  *
                  * 【为什么两枚而不是一枚】它们是**两件事**：隐藏只影响画什么，试听只影响

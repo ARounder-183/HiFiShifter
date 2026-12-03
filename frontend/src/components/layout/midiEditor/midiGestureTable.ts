@@ -55,6 +55,7 @@ import type {
 import type { MidiViewport } from "./midiViewport";
 import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 import type { MidiItemBounds } from "./midiItemBounds";
+import { withMidiSnapTargets } from "../../../features/midiEditor/snapTargets";
 
 /**
  * 手势层需要的全部句柄。
@@ -283,6 +284,25 @@ function releaseAsNoteClick(_gesture: MidiGestureBase, ctx: MidiGestureContext):
     ctx.repaint();
 }
 
+/**
+ * 带**目标集合**的吸附网格（见 `features/midiEditor/snapTargets`）。
+ *
+ * 网格本身不带目标；这一层装饰器让"拖到片段末端"变成一次**吸附**而不是"顶住了"。
+ * 三个 planner 仍然只认识 `grid.snapSec(sec)` —— 它们不需要知道这里发生了什么。
+ */
+function snapGridFor(gesture: MidiGestureBase, ctx: MidiGestureContext): MidiMusicalGrid {
+    return withMidiSnapTargets(ctx.grid, {
+        itemStartSec: ctx.itemBounds.startSec,
+        itemEndSec: ctx.itemBounds.endSec,
+        // 播放头与音符吸附默认关（见 `DEFAULT_MIDI_SNAP_TARGETS`）；关着时这里
+        // 不必花任何成本去取它们的坐标。
+        playheadSourceSec: null,
+        notes: gesture.base,
+        targets: ctx.midiSettings.snapTargets,
+        pxPerSec: ctx.readViewport().pxPerSec,
+    });
+}
+
 /** 移动类手势（移动 / 左拉伸 / 右拉伸）的公共实现。 */
 function moveLike(
     gesture: MidiGestureBase & {
@@ -308,7 +328,7 @@ function moveLike(
             dyPx,
             pxPerSec: view.pxPerSec,
             rowHeightPx: view.rowHeightPx,
-            grid: ctx.grid,
+            grid: snapGridFor(gesture, ctx),
             snapEnabled: ctx.snapEnabled && !noSnap,
             // 整组停在片段末端（已越界的那一枚不参与夹取）。
             bounds,
@@ -333,7 +353,7 @@ function moveLike(
         edge,
         dxPx,
         pxPerSec: view.pxPerSec,
-        grid: ctx.grid,
+        grid: snapGridFor(gesture, ctx),
         snapEnabled: ctx.snapEnabled && !noSnap,
         bounds,
     });
@@ -371,7 +391,7 @@ function drawMove(
         endSec: point.sec,
         endLatch,
         pitch: Math.round(gesture.anchorPoint.pitch),
-        grid: ctx.grid,
+        grid: snapGridFor(gesture, ctx),
         lengthGrid: ctx.noteLengthGrid,
         velocity: ctx.midiSettings.defaultVelocity,
         channel: ctx.midiSettings.defaultChannel,
@@ -409,7 +429,7 @@ function copyMove(
         dyPx,
         pxPerSec: view.pxPerSec,
         rowHeightPx: view.rowHeightPx,
-        grid: ctx.grid,
+        grid: snapGridFor(gesture, ctx),
         snapEnabled: ctx.snapEnabled && !noSnapFor(gesture, ctx, event),
         bounds: { ...ctx.itemBounds, minLengthSec: ctx.minLengthSec },
         // 音阶吸附：开启时整组落到音级上，和弦不变形（见 planMoveNotes）。
