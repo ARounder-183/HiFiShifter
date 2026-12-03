@@ -232,7 +232,7 @@ export function MidiEditorPanel(_props: Props) {
                     selectedNotes: shell.selectedNotes,
                     grid: shell.musicalGrid,
                     scaleSegments: shell.scaleSegments,
-                    commitNextNotes: shell.commitNextNotes,
+                    commitNotes: shell.commitNotes,
                     quantizeNotesLocal: shell.quantizeNotesLocal,
                     transposeNotesLocal: shell.transposeNotesLocal,
                     legatoNotesLocal: shell.legatoNotesLocal,

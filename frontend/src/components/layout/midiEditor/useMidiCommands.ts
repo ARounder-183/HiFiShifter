@@ -36,7 +36,7 @@ import {
     applyPreview as applyPreviewImpl,
     changeRole as changeRoleImpl,
     changeVelocity as changeVelocityImpl,
-    commitNextNotes as commitNextNotesImpl,
+    commitNotes as commitNotesImpl,
     copyMidiToClipboard as copyMidiToClipboardImpl,
     copySelected as copySelectedImpl,
     copySelectionAsSmf as copySelectionAsSmfImpl,
@@ -79,10 +79,7 @@ export interface MidiCommandsApi {
     readonly copySelected: () => void;
     readonly cutSelected: () => Promise<void>;
     readonly duplicateSelected: () => Promise<void>;
-    readonly commitNextNotes: (
-        next: readonly MidiNote[],
-        indices: readonly number[],
-    ) => Promise<void>;
+    readonly commitNotes: (next: readonly MidiNote[], indices: readonly number[]) => Promise<void>;
     readonly nudgeSelected: (deltaSec: number, deltaPitch: number) => Promise<void>;
     readonly changeVelocity: (delta: number) => Promise<void>;
     readonly setVelocityFixed: (value: number) => Promise<void>;
@@ -130,7 +127,16 @@ export interface MidiCommandsApi {
     readonly copySelectionAsSmf: () => Promise<void>;
     /** 从系统剪贴板粘贴 SMF。 */
     readonly pasteFromSmf: () => Promise<void>;
-    readonly runCommand: (command: MidiEditCommand, payload?: string | number) => void;
+    /**
+     * 执行一条命令。
+     *
+     * `fromMenu` 只影响锚点（I22）：菜单锚定指针，快捷键锚定播放头。
+     */
+    readonly runCommand: (
+        command: MidiEditCommand,
+        payload?: string | number,
+        fromMenu?: boolean,
+    ) => void;
 }
 
 /** 提交一组编辑补丁（对话框与手势层共用；这里只做类型转发）。 */
@@ -162,8 +168,7 @@ export function useMidiCommands(ctx: MidiCommandContext): MidiCommandsApi {
             copySelected: () => copySelectedImpl(contextRef.current),
             cutSelected: () => cutSelectedImpl(contextRef.current),
             duplicateSelected: () => duplicateSelectedImpl(contextRef.current),
-            commitNextNotes: (next, indices) =>
-                commitNextNotesImpl(contextRef.current, next, indices),
+            commitNotes: (next, indices) => commitNotesImpl(contextRef.current, next, indices),
             nudgeSelected: (deltaSec, deltaPitch) =>
                 nudgeSelectedImpl(contextRef.current, deltaSec, deltaPitch),
             changeVelocity: (delta) => changeVelocityImpl(contextRef.current, delta),
@@ -197,8 +202,15 @@ export function useMidiCommands(ctx: MidiCommandContext): MidiCommandsApi {
             fitLengthToContent: () => fitLengthToContentImpl(contextRef.current),
             copySelectionAsSmf: () => copySelectionAsSmfImpl(contextRef.current),
             pasteFromSmf: () => pasteFromSmfImpl(contextRef.current),
-            runCommand: (command: MidiEditCommand, payload?: string | number) => {
-                midiCommandSpec(command).run(contextRef.current, payload);
+            runCommand: (command: MidiEditCommand, payload?: string | number, fromMenu = false) => {
+                const ctx = contextRef.current;
+                const previous = ctx.invokedFromMenuRef.current;
+                ctx.invokedFromMenuRef.current = fromMenu;
+                try {
+                    midiCommandSpec(command).run(ctx, payload);
+                } finally {
+                    ctx.invokedFromMenuRef.current = previous;
+                }
             },
         };
     }

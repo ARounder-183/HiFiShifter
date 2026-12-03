@@ -6,7 +6,7 @@
  * 而这里 `switch (dialog.kind)` 只渲染**一个**分支 —— 叠层从结构上不可能。
  *
  * 【它不做什么】它不持有草稿、不执行命令。草稿在 `MidiDialog` 联合的载荷里
- * （`useMidiDialogs`），命令在各自的对话框里调既有的纯函数 + `commitNextNotes`。
+ * （`useMidiDialogs`），命令在各自的对话框里调既有的纯函数 + `commitNotes`。
  *
  * 【为什么 props 这么长】它是组合根的代理：面板把每个对话框真正需要的那几个句柄
  * 交给它，而不是把一个 100+ 字段的模型塞进来。这样"某个对话框多读了一个字段"
@@ -24,6 +24,7 @@ import { MidiPitchReferenceDialog } from "./MidiPitchReferenceDialog";
 import { MidiPreviewSettingsDialog } from "./MidiPreviewSettingsDialog";
 import { MidiSettingsDialog } from "./MidiSettingsDialog";
 import { MidiTimeStretchDialog } from "./MidiTimeStretchDialog";
+import { MidiVelocityRampDialog, MidiVelocityScaleDialog } from "./MidiVelocityDialogs";
 import {
     MidiHumanizeDialog,
     MidiLegatoDialog,
@@ -226,6 +227,24 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
         case "velocityFixed":
             return (
                 <MidiVelocityFixedDialog
+                    dialog={dialog}
+                    ctx={props.transform}
+                    onPatch={dialogs.patch}
+                    onClose={close}
+                />
+            );
+        case "velocityScale":
+            return (
+                <MidiVelocityScaleDialog
+                    dialog={dialog}
+                    ctx={props.transform}
+                    onPatch={dialogs.patch}
+                    onClose={close}
+                />
+            );
+        case "velocityRamp":
+            return (
+                <MidiVelocityRampDialog
                     dialog={dialog}
                     ctx={props.transform}
                     onPatch={dialogs.patch}

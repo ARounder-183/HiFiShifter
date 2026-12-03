@@ -22,6 +22,7 @@ import type { MidiNote } from "../../../features/midiEditor/types";
 import { I18nProvider } from "../../../i18n/I18nProvider";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
 import { MidiNoteInspectorRail } from "./MidiNoteInspectorRail";
+import { buildOpsForNextNotes } from "./midiEditorState";
 import { handlesOfIndices } from "./midiNoteIdentity";
 import { clearMidiLayers, popTopMidiLayer } from "./midiLayerStack";
 import type { MidiRollModel } from "./midiModelFacades";
@@ -46,6 +47,7 @@ const NOTE: MidiNote = {
 };
 
 function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiRollModel {
+    const commitOps = vi.fn(async (..._args: unknown[]) => true);
     const merged = {
         t: (key: string) => key,
         tVars: (key: string, vars: Record<string, unknown>) => key + JSON.stringify(vars),
@@ -54,7 +56,18 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiRollMo
         notes: [NOTE],
         selectedNotes: [NOTE],
         selectedCount: 1,
-        commitOps: vi.fn(async () => true),
+        commitOps,
+        /*
+         * 检查器**只回答"用户想改成什么"**：夹取与提示由漏斗负责（I21）。
+         * 这里的假漏斗复用同一个补丁规则（buildOpsForNextNotes），因此下面
+         * 关于 update_notes 的断言测的仍然是"检查器交出了什么"。
+         */
+        commitNotes: vi.fn(async (next: MidiNote[], indices: readonly number[]) => {
+            const base = merged.notes as MidiNote[];
+            const ops = buildOpsForNextNotes(base, next);
+            if (ops.length === 0) return;
+            await commitOps(ops as never, handlesOfIndices(next, indices));
+        }),
         readoutPosition: (sec: number) => sec.toFixed(3) + "s",
         readoutDuration: (sec: number) => sec.toFixed(3) + "s",
         releaseVelocityRoundTrip: true,
@@ -172,6 +185,26 @@ test("字段 blur 提交一次，且只含一条 update_notes", async () => {
     expect(ops[0]!.updates).toHaveLength(1);
     expect(ops[0]!.updates[0]!.index).toBe(0);
     expect([...keep]).toHaveLength(1);
+});
+
+test("起点 / 终点原样交给漏斗：夹取不在这一层（F-08 / I21）", async () => {
+    const model = makeModel();
+    await mountPanel(model);
+    const inputs = panel()!.querySelectorAll<HTMLInputElement>("input");
+    // 第 2 个 input 是起点（音高 / 起点 / 终点 / 力度 / 释放力度）。
+    await act(async () => {
+        typeInto(inputs[1]!, "0.5");
+    });
+    const commitNotes = model.commitNotes as unknown as ReturnType<typeof vi.fn>;
+    expect(commitNotes).toHaveBeenCalledTimes(1);
+    const [next, indices] = commitNotes.mock.calls[0] as [MidiNote[], readonly number[]];
+    /*
+     * 旧实现把起点夹到 `0`（不是 `itemBounds.startSec`），于是同一个片段窗口
+     * 在画布拖动里成立、在检查器里不成立。现在检查器把用户输入**原样**交出去，
+     * 由 `commitNotes` 用片段窗口钉取 —— 这里钉住"它没有自己再夹一次"。
+     */
+    expect(next[0]!.startSec).toBeCloseTo(0.5, 9);
+    expect(indices).toEqual([0]);
 });
 
 test("多选：逐音符字段禁用并标 —，可批量字段照常提交", async () => {

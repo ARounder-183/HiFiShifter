@@ -964,14 +964,22 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * 菜单因此不必知道"命令层是谁"，命令层也不必知道"菜单怎么画"。
      */
     const menuCommandRef = React.useRef<
-        (command: MidiEditCommand, payload?: string | number) => void
+        (command: MidiEditCommand, payload?: string | number, fromMenu?: boolean) => void
     >(() => undefined);
+    /**
+     * 菜单触发的命令一律带 `fromMenu`（I22：菜单锚定指针，快捷键锚定播放头）。
+     *
+     * 【为什么在菜单这一侧标记而不是在命令里判断】"我是被谁调用的"只有调用方知道；
+     * 命令层看到的是一个函数指针，无从分辨。
+     */
     const runMenuCommand = React.useCallback(
         (command: MidiEditCommand, payload?: string | number) => {
-            menuCommandRef.current(command, payload);
+            menuCommandRef.current(command, payload, true);
         },
         [],
     );
+    /** 当前这次命令调用是不是来自菜单（见 `MidiCommandContext.invokedFromMenuRef`）。 */
+    const invokedFromMenuRef = React.useRef(false);
 
     const menuApi = useMidiEditorMenu({
         bindingKey,
@@ -1104,6 +1112,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         viewportRef,
         readViewport,
         menuPointerRef,
+        invokedFromMenuRef,
         laneMenuRef,
         expressionEventsRef,
         lanes: laneSpecs,
@@ -1140,12 +1149,12 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * 命令层就绪：把菜单项的 `onSelect` 接到唯一的派发入口上。
      * 与 `viewportRef.current = …` 同一条做法 —— 写 ref 不触发渲染。
      */
-    menuCommandRef.current = commands.runCommand;
+    menuCommandRef.current = (command, payload) => commands.runCommand(command, payload, true);
 
     const {
         pasteAnchorSec,
         insertNotesAt,
-        commitNextNotes,
+        commitNotes,
         setVelocityFixed,
         changeRole,
         setPitchReferenceOptions,
@@ -1626,7 +1635,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         inspectorOpen,
         setInspectorOpen,
         // 命令（对话框提交用）
-        commitNextNotes,
+        commitNotes,
         commitOps,
         applyPreview,
         changeRole,

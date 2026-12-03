@@ -46,7 +46,7 @@ import {
     MIDI_ARROW_SCROLL_PX,
     changeRole,
     changeVelocity,
-    commitNextNotes,
+    commitNotes,
     copyMidiToClipboard,
     copySelected,
     copySelectionAsSmf,
@@ -90,16 +90,17 @@ import {
  * `MENU_LAYOUT` 决定。两处都不是"条目清单" —— 标签 / 禁用 / 勾选仍只有注册表一份。
  */
 export type MidiSubmenuKind =
-    | "edit"
     | "transform"
-    | "structure"
     | "velocity"
     | "select"
     | "file"
     | "view"
-    | "clip"
-    | "pitchReference"
-    | "channel";
+    | "pitchSource"
+    | "channel"
+    /** 值域：力度档（32 / 64 / 100 / 127）。 */
+    | "velocityValue"
+    /** 值域：控制器值（0 / 32 / 64 / 96 / 127）。 */
+    | "controllerValue";
 
 /**
  * 一条命令出现的**表面**。
@@ -119,8 +120,10 @@ export type MidiCommandGroup =
     | "property"
     | "select"
     | "view"
+    | "file"
     | "clip"
     | "info"
+    | "pitchSource"
     | "lane"
     | "toolbar";
 
@@ -212,6 +215,14 @@ export interface MidiCommandSpec {
      * 就等于允许同一个盒子在两个表面里分段不同 —— 那是两份设计。
      */
     readonly separatorBefore?: boolean;
+    /**
+     * 快捷键列**只在这些表面**显示。
+     *
+     * 【为什么需要】"粘贴"是唯一一条入口决定锚点的命令（I22）：菜单里贴到指针，
+     * 快捷键贴到播放头。在右键菜单里显示 `Ctrl+V` 会让用户以为"按 Ctrl+V 就是
+     * 在这儿粘"——而实际位置差很远。菜单栏里它才是播放头语义，因此只有那里显示。
+     */
+    readonly shortcutSurfaces?: readonly MidiCommandSurface[];
     readonly danger?: boolean;
     /** 能力不可用 ⇒ 整项消失（不是灰掉）。缺省 = 永远可见。 */
     readonly visible?: (state: MidiCommandState) => boolean;
@@ -233,14 +244,13 @@ export type MidiEditCommand =
     | "cut"
     | "copy"
     | "paste"
-    | "pasteAtPointer"
     | "duplicate"
     | "delete"
     | "newNoteHere"
     | "split"
     | "join"
     | "quantize"
-    | "quantizeToScale"
+    | "alignPitchToScale"
     | "transpose"
     | "legato"
     | "humanize"
@@ -253,6 +263,8 @@ export type MidiEditCommand =
     | "velocityUp"
     | "velocityDown"
     | "velocityFixed"
+    | "velocityScale"
+    | "velocityRamp"
     | "setChannel"
     | "mute"
     | "noteProperties"
@@ -288,7 +300,6 @@ export type MidiEditCommand =
     | "nudgeOctaveUp"
     | "nudgeOctaveDown"
     | "setGrid"
-    | "setMidiSnapGrid"
     | "toggleMidiSnap"
     | "togglePreview"
     | "previewSettings"
@@ -317,7 +328,6 @@ export const MIDI_COMMANDS = {
         labelKey: "midi_cut",
         actionId: "midiEditor.cut",
         surfaces: ["noteMenu", "menuBar"],
-        submenu: "edit",
         visible: writeOnly,
         disabled: noSelection,
         run: (ctx) => {
@@ -329,19 +339,28 @@ export const MIDI_COMMANDS = {
         labelKey: "midi_copy",
         actionId: "midiEditor.copy",
         surfaces: ["noteMenu", "menuBar"],
-        submenu: "edit",
         visible: writeOnly,
         disabled: noSelection,
         run: (ctx) => {
             copySelected(ctx);
         },
     },
+    /*
+     * 粘贴：**一条命令，两个锚点**（I22）。
+     *
+     * 【为什么合并】旧实现是两条命令、两个锚点、同一个词：音符菜单的"粘贴"贴到
+     * **播放头**，空白菜单的"粘贴到指针处"贴到**指针**。用户右键点在 6 秒处、
+     * 播放头在 0 秒处，点"粘贴"——音符出现在 0 秒。他刚刚指着 6 秒。
+     *
+     * 现在锚点由**入口**决定：菜单里锚定指针，快捷键里锚定播放头。标签也跟着
+     * 入口走（菜单栏写"粘贴到播放头"），因此不存在"同一个词、两个意思"。
+     */
     paste: {
         group: "edit",
-        labelKey: "midi_paste",
+        labelKey: { default: "midi_paste_here", menuBar: "midi_paste_at_playhead" },
         actionId: "midiEditor.paste",
-        surfaces: ["noteMenu", "menuBar"],
-        submenu: "edit",
+        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
+        shortcutSurfaces: ["menuBar"],
         visible: writeOnly,
         disabled: (state) => state.clipboardCount === 0,
         run: (ctx) => {
@@ -351,29 +370,11 @@ export const MIDI_COMMANDS = {
             );
         },
     },
-    pasteAtPointer: {
-        group: "edit",
-        labelKey: "midi_paste_here",
-        surfaces: ["emptyMenu"],
-        visible: writeOnly,
-        disabled: (state) => state.clipboardCount === 0,
-        menuBarExcludedReason: "需要指针位置：菜单栏没有指针上下文（画布空白右键里有）",
-        /*
-         * 【为什么没有快捷键】Ctrl+V 执行的是 paste（在播放头处粘贴），不是这一条
-         * （在指针处粘贴）。把 paste 的键位挂过来，用户会以为"按 Ctrl+V 就是在这儿粘"，
-         * 而实际位置差很远。
-         */
-        run: (ctx) => {
-            const anchor = Math.max(0, ctx.menuPointerRef.current.sec);
-            void insertNotesAt(ctx, pasteNotesRelative(readNoteClipboardNotes(), anchor));
-        },
-    },
     duplicate: {
         group: "edit",
         labelKey: "midi_duplicate",
         actionId: "midiEditor.duplicate",
         surfaces: ["noteMenu", "menuBar"],
-        submenu: "edit",
         visible: writeOnly,
         disabled: noSelection,
         run: (ctx) => {
@@ -385,7 +386,6 @@ export const MIDI_COMMANDS = {
         labelKey: "midi_delete",
         actionId: "midiEditor.delete",
         surfaces: ["noteMenu", "menuBar"],
-        submenu: "edit",
         danger: true,
         visible: writeOnly,
         disabled: noSelection,
@@ -421,7 +421,6 @@ export const MIDI_COMMANDS = {
         labelKey: "midi_split_at_playhead",
         actionId: "midiEditor.split",
         surfaces: ["noteMenu", "menuBar"],
-        submenu: "structure",
         visible: writeOnly,
         disabled: (state) => state.selectionCount === 0 || !state.playheadInClip,
         run: (ctx) => {
@@ -433,7 +432,6 @@ export const MIDI_COMMANDS = {
         labelKey: "midi_join_notes",
         actionId: "midiEditor.join",
         surfaces: ["noteMenu", "menuBar"],
-        submenu: "structure",
         visible: writeOnly,
         /*
          * 合并要求"至少两枚、且同音高"。菜单栏拿不到"是否混着不同音高"
@@ -452,14 +450,19 @@ export const MIDI_COMMANDS = {
         labelKey: "midi_quantize",
         actionId: "midiEditor.quantize",
         surfaces: ["noteMenu", "menuBar"],
-        submenu: "transform",
         visible: writeOnly,
         disabled: noSelection,
         run: (ctx) => ctx.dialogs.open("quantize"),
     },
-    quantizeToScale: {
+    /*
+     * 音高对齐到音阶（旧名"量化音高到音阶"）。
+     *
+     * 【为什么改名】"量化"在同一个菜单里已经指**时间**量化。两个不同的操作共用
+     * 一个词，用户只能靠"音高"两个字猜（S-08）。
+     */
+    alignPitchToScale: {
         group: "transform",
-        labelKey: "midi_quantize_to_scale",
+        labelKey: "midi_align_pitch_to_scale",
         surfaces: ["noteMenu", "menuBar"],
         submenu: "transform",
         visible: writeOnly,
@@ -471,7 +474,6 @@ export const MIDI_COMMANDS = {
         labelKey: "midi_transpose",
         actionId: "midiEditor.transpose",
         surfaces: ["noteMenu", "menuBar"],
-        submenu: "transform",
         visible: writeOnly,
         disabled: noSelection,
         run: (ctx) => ctx.dialogs.open("transpose"),
@@ -514,7 +516,7 @@ export const MIDI_COMMANDS = {
                 startSec: Math.min(...picked.map((note) => note.startSec)),
                 endSec: Math.max(...picked.map((note) => note.endSec)),
             });
-            void commitNextNotes(ctx, next, indices);
+            void commitNotes(ctx, next, indices);
         },
     },
     removeOverlaps: {
@@ -528,7 +530,7 @@ export const MIDI_COMMANDS = {
             const base = ctx.baseNotes();
             const indices = ctx.selectedIndices();
             if (indices.length === 0) return;
-            void commitNextNotes(ctx, removeOverlaps(base, indices), indices);
+            void commitNotes(ctx, removeOverlaps(base, indices), indices);
         },
     },
     timeStretch: {
@@ -540,10 +542,19 @@ export const MIDI_COMMANDS = {
         disabled: noSelection,
         run: (ctx) => ctx.dialogs.open("timeStretch"),
     },
+    /*
+     * 收口到内容。
+     *
+     * 【为什么 group 是 structure 而 submenu 是 transform】它改的是**片段边界**，
+     * 不是音符 —— 与"分割 / 连接"同一类事。于是同一个 `{ kind: "commands", group:
+     * "structure" }` 槽位在音符菜单里产出"分割 / 连接"（本命令有 submenu，被跳过），
+     * 在空白菜单里产出"收口到内容"（分割 / 连接不在空白菜单）。**一个组、两个表面、
+     * 零条重复声明**。
+     */
     fitLength: {
-        group: "transform",
+        group: "structure",
         labelKey: "midi_fit_length",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
         submenu: "transform",
         visible: writeOnly,
         // 倒放 / Loop 片段没有"内容末端"可收（与末端手柄同一判据）。
@@ -553,7 +564,7 @@ export const MIDI_COMMANDS = {
         },
     },
     copySmf: {
-        group: "transform",
+        group: "file",
         labelKey: "midi_copy_smf",
         surfaces: ["noteMenu", "menuBar"],
         submenu: "file",
@@ -564,7 +575,7 @@ export const MIDI_COMMANDS = {
         },
     },
     pasteSmf: {
-        group: "transform",
+        group: "file",
         labelKey: "midi_paste_smf",
         surfaces: ["noteMenu", "menuBar"],
         submenu: "file",
@@ -608,14 +619,37 @@ export const MIDI_COMMANDS = {
         disabled: noSelection,
         run: (ctx) => ctx.dialogs.open("velocityFixed"),
     },
+    /*
+     * 力度缩放 / 渐变：整批操作。
+     *
+     * 【为什么值得有】`planVelocityRamp` 早就有渐变算术，但它只有**拖动**一个入口。
+     * 用户想"把这一小节整体压到 80%"或"从 40 渐强到 110"，只能一根根拖。
+     */
+    velocityScale: {
+        group: "value",
+        labelKey: "midi_velocity_scale",
+        surfaces: ["noteMenu", "menuBar"],
+        submenu: "velocity",
+        visible: writeOnly,
+        disabled: noSelection,
+        run: (ctx) => ctx.dialogs.open("velocityScale"),
+    },
+    velocityRamp: {
+        group: "value",
+        labelKey: "midi_velocity_ramp",
+        surfaces: ["noteMenu", "menuBar"],
+        submenu: "velocity",
+        visible: writeOnly,
+        disabled: noSelection,
+        run: (ctx) => ctx.dialogs.open("velocityRamp"),
+    },
     setChannel: {
         group: "value",
         labelKey: "midi_note_channel",
-        surfaces: ["noteMenu"],
+        surfaces: ["noteMenu", "menuBar"],
         submenu: "channel",
         visible: writeOnly,
         disabled: noSelection,
-        menuBarExcludedReason: "改的是选中音符的通道，已在音符右键菜单的 16 项子菜单里",
         run: (ctx, payload) => {
             const channel = typeof payload === "number" ? payload : Number(payload);
             if (!Number.isInteger(channel)) return;
@@ -625,7 +659,7 @@ export const MIDI_COMMANDS = {
             const next = base.map((note, index) =>
                 indices.includes(index) ? { ...note, channel } : note,
             );
-            void commitNextNotes(ctx, next, indices);
+            void commitNotes(ctx, next, indices);
         },
     },
 
@@ -635,7 +669,13 @@ export const MIDI_COMMANDS = {
         labelKey: "midi_mute_notes",
         actionId: "midiEditor.toggleMute",
         surfaces: ["noteMenu", "menuBar"],
-        disabled: (state) => state.selectionCount === 0 || !state.canWrite,
+        /*
+         * 静音是**写入**（它改音符、进撤销栈）。旧实现只 `disabled`，于是只读 take
+         * 上编辑族整族消失、静音项独自灰着 —— 用户读到的是"这个功能坏了"，
+         * 而不是"这里不能写"（F-06 / I8）。
+         */
+        visible: writeOnly,
+        disabled: noSelection,
         // 勾选问的是"整批都静音了吗"，不是"唯一那一枚静音了吗"（F-21）；
         // mixed 与 common 矛盾时以 mixed 为准（见 midiMenuModel 的通道勾选）。
         checked: (state) => state.common?.muted === true && !state.selectionMixed.muted,
@@ -656,7 +696,7 @@ export const MIDI_COMMANDS = {
         group: "select",
         labelKey: "midi_select_all",
         actionId: "midiEditor.selectAll",
-        surfaces: ["emptyMenu", "menuBar"],
+        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
         submenu: "select",
         run: (ctx) => {
             /*
@@ -673,7 +713,7 @@ export const MIDI_COMMANDS = {
         group: "select",
         labelKey: "midi_deselect_all",
         actionId: "midiEditor.deselect",
-        surfaces: ["emptyMenu", "menuBar"],
+        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
         submenu: "select",
         disabled: noSelection,
         run: (ctx) => ctx.applySelectionIndices([], false),
@@ -681,7 +721,7 @@ export const MIDI_COMMANDS = {
     selectSamePitch: {
         group: "select",
         labelKey: "midi_select_same_pitch",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
         submenu: "select",
         disabled: noSelection,
         run: (ctx) => {
@@ -695,7 +735,7 @@ export const MIDI_COMMANDS = {
     selectChannel: {
         group: "select",
         labelKey: "midi_select_same_channel",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
         submenu: "select",
         disabled: noSelection,
         run: (ctx) => {
@@ -716,7 +756,7 @@ export const MIDI_COMMANDS = {
         group: "select",
         labelKey: "midi_select_same_velocity",
         // 与 selectSamePitch / selectChannel 同一套表面：音符右键菜单 + 菜单栏。
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
         submenu: "select",
         disabled: noSelection,
         run: (ctx) => {
@@ -730,7 +770,7 @@ export const MIDI_COMMANDS = {
     selectSameLength: {
         group: "select",
         labelKey: "midi_select_same_length",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
         submenu: "select",
         disabled: noSelection,
         run: (ctx) => {
@@ -749,7 +789,7 @@ export const MIDI_COMMANDS = {
     invertSelection: {
         group: "select",
         labelKey: "midi_invert_selection",
-        surfaces: ["emptyMenu", "menuBar"],
+        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
         submenu: "select",
         disabled: (state) => state.noteCount === 0,
         run: (ctx) => {
@@ -761,7 +801,7 @@ export const MIDI_COMMANDS = {
         group: "select",
         labelKey: "midi_select_previous_note",
         actionId: "midiEditor.selectPreviousNote",
-        surfaces: ["emptyMenu", "menuBar"],
+        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
         submenu: "select",
         disabled: (state) => state.noteCount === 0,
         run: (ctx) => selectAdjacentNote(ctx, -1),
@@ -770,7 +810,7 @@ export const MIDI_COMMANDS = {
         group: "select",
         labelKey: "midi_select_next_note",
         actionId: "midiEditor.selectNextNote",
-        surfaces: ["emptyMenu", "menuBar"],
+        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
         submenu: "select",
         disabled: (state) => state.noteCount === 0,
         run: (ctx) => selectAdjacentNote(ctx, 1),
@@ -812,19 +852,17 @@ export const MIDI_COMMANDS = {
     toggleGhosts: {
         group: "view",
         labelKey: "midi_ghost_notes",
-        surfaces: ["emptyMenu"],
+        surfaces: ["emptyMenu", "menuBar"],
         submenu: "view",
         checked: (state) => state.view.ghostNotes,
-        menuBarExcludedReason: "视图偏好，住在空白右键菜单",
         run: (ctx) => patchMidiSettings(ctx, { showGhosts: !ctx.showGhosts }),
     },
     toggleMidiLayer: {
         group: "view",
         labelKey: "midi_show_notes_in_param_editor",
-        surfaces: ["emptyMenu"],
+        surfaces: ["emptyMenu", "menuBar"],
         submenu: "view",
         checked: (state) => state.view.showMidiLayer,
-        menuBarExcludedReason: "同上：参数编辑器里画不画 MIDI 音符是视图偏好",
         run: (ctx) => {
             ctx.dispatch(
                 setTimelineSnapSettings({
@@ -836,25 +874,23 @@ export const MIDI_COMMANDS = {
 
     // ── 片段级 ──────────────────────────────────────────────────
     roleMidiTake: {
-        group: "clip",
+        group: "pitchSource",
         labelKey: "midi_convert_to_midi_take",
-        surfaces: ["emptyMenu"],
-        submenu: "pitchReference",
+        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
+        submenu: "pitchSource",
         visible: (state) => state.caps.canChangeRole,
         checked: (state) => state.role === "midi_take",
-        menuBarExcludedReason: "片段级属性，住在片段右键菜单",
         run: (ctx) => {
             void changeRole(ctx, "midi_take");
         },
     },
     rolePitchReference: {
-        group: "clip",
+        group: "pitchSource",
         labelKey: "midi_convert_to_pitch_reference",
-        surfaces: ["emptyMenu"],
-        submenu: "pitchReference",
+        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
+        submenu: "pitchSource",
         visible: (state) => state.caps.canChangeRole,
         checked: (state) => state.role === "pitch_reference",
-        menuBarExcludedReason: "同上",
         run: (ctx) => {
             void changeRole(ctx, "pitch_reference");
         },
@@ -867,10 +903,10 @@ export const MIDI_COMMANDS = {
      * 对话框因此不需要"猜用户从哪来"。
      */
     extractFromSelection: {
-        group: "clip",
+        group: "pitchSource",
         labelKey: "midi_extract_from_selection",
-        surfaces: ["noteMenu", "menuBar"],
-        submenu: "pitchReference",
+        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
+        submenu: "pitchSource",
         visible: (state) => state.caps.canExtractPitchReference,
         disabled: noSelection,
         run: (ctx) => {
@@ -878,10 +914,10 @@ export const MIDI_COMMANDS = {
         },
     },
     extractFromChannels: {
-        group: "clip",
+        group: "pitchSource",
         labelKey: "midi_extract_from_channels",
-        surfaces: ["noteMenu", "menuBar"],
-        submenu: "pitchReference",
+        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
+        submenu: "pitchSource",
         visible: (state) => state.caps.canExtractPitchReference,
         disabled: noSelection,
         run: (ctx) => {
@@ -889,24 +925,22 @@ export const MIDI_COMMANDS = {
         },
     },
     pitchReferenceSettings: {
-        group: "clip",
+        group: "pitchSource",
         labelKey: "midi_pitch_reference_settings",
-        surfaces: ["emptyMenu"],
-        submenu: "pitchReference",
+        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
+        submenu: "pitchSource",
         visible: (state) => state.caps.canChangeRole,
         /*
          * 选项只在音高参考角色下有意义；普通 MIDI Take 上灰着，但**不隐藏** ——
          * 用户需要知道"切过去就能设"。
          */
         disabled: (state) => state.role !== "pitch_reference",
-        menuBarExcludedReason: "音高参考的压平策略是片段级属性，住在角色子菜单与信息对话框里",
         run: (ctx) => ctx.dialogs.open("pitchReference"),
     },
     copyMidiToClipboard: {
         group: "clip",
         labelKey: "ctx_copy_midi",
         surfaces: ["emptyMenu"],
-        submenu: "clip",
         visible: (state) => state.caps.canCopyMidi,
         menuBarExcludedReason: "片段级文件动作",
         run: (ctx) => {
@@ -917,7 +951,6 @@ export const MIDI_COMMANDS = {
         group: "clip",
         labelKey: "midi_export",
         surfaces: ["emptyMenu"],
-        submenu: "clip",
         visible: (state) => state.caps.canExportMidi,
         menuBarExcludedReason: "片段级文件动作",
         run: (ctx) => {
@@ -925,7 +958,7 @@ export const MIDI_COMMANDS = {
         },
     },
     exportSelectionMidi: {
-        group: "clip",
+        group: "file",
         labelKey: "midi_export_selection",
         surfaces: ["noteMenu", "menuBar"],
         submenu: "file",
@@ -940,7 +973,6 @@ export const MIDI_COMMANDS = {
         labelKey: "midi_open_host_editor",
         actionId: "midiEditor.openHostEditor",
         surfaces: ["emptyMenu"],
-        submenu: "clip",
         visible: (state) => state.caps.canOpenHostEditor,
         menuBarExcludedReason: "片段级动作：把整个 take 交给宿主编辑器",
         run: (ctx) => {
@@ -953,7 +985,6 @@ export const MIDI_COMMANDS = {
         group: "info",
         labelKey: "midi_info",
         surfaces: ["emptyMenu"],
-        submenu: "clip",
         visible: (state) => state.caps.canShowInfo,
         menuBarExcludedReason: "只读元数据，住在空白右键菜单",
         run: (ctx) => ctx.dialogs.open("info"),
@@ -1055,17 +1086,6 @@ export const MIDI_COMMANDS = {
             // 【写本地设置，不写全局 session.grid】改 MIDI 网格不该改时间轴网格。
             if (typeof payload === "string") {
                 patchMidiSettings(ctx, { grid: payload as GridSize });
-            }
-        },
-    },
-    setMidiSnapGrid: {
-        group: "toolbar",
-        labelKey: "midi_snap_grid",
-        surfaces: ["toolbarOverflow"],
-        menuBarExcludedReason: "同上",
-        run: (ctx, payload) => {
-            if (typeof payload === "string") {
-                patchMidiSettings(ctx, { grid: payload as GridSize, snapEnabled: true });
             }
         },
     },

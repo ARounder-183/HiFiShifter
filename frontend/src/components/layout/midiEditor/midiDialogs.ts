@@ -53,6 +53,10 @@ export type MidiDialog =
       }
     | { readonly kind: "humanize"; readonly velocityRange: number; readonly timingMs: number }
     | { readonly kind: "velocityFixed"; readonly value: number }
+    /** 按百分比缩放力度（10–200%）。 */
+    | { readonly kind: "velocityScale"; readonly percent: number }
+    /** 按时间顺序线性渐变（起始 / 结束力度）。 */
+    | { readonly kind: "velocityRamp"; readonly from: number; readonly to: number }
     | {
           readonly kind: "quantizeToScale";
           readonly strength: number;
@@ -94,6 +98,10 @@ export function defaultMidiDialog(kind: MidiDialogKind): MidiDialog {
             return { kind: "humanize", velocityRange: 12, timingMs: 8 };
         case "velocityFixed":
             return { kind: "velocityFixed", value: 100 };
+        case "velocityScale":
+            return { kind: "velocityScale", percent: 100 };
+        case "velocityRamp":
+            return { kind: "velocityRamp", from: 40, to: 110 };
         case "timeStretch":
             return { kind: "timeStretch", percent: 100, anchor: "start" };
         case "newClip":

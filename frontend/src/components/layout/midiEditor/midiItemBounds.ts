@@ -91,6 +91,61 @@ export function clampNoteToBounds(
     return { ...note, startSec, endSec: end };
 }
 
+/**
+ * 把一枚**已有**音符钉进片段：夹取，但**永不丢弃**。
+ *
+ * 【为什么与 `clampNoteToBounds` 是两条规则】两个函数回答两个不同的问题：
+ *
+ * - 插入（画 / 粘贴 / 导入）问"这些**新**音符里有哪些放得下" —— 起点在片段之前
+ *   就没有位置，丢弃是诚实的；
+ * - 变换（微移 / 伸缩 / 量化 / 连奏…）问"这枚**已经在表里**的音符最多能走到哪里" ——
+ *   丢弃等于"拖动把音符删了"，而用户按的是方向键。
+ *
+ * 旧实现只有前者，于是变换路径**根本没有夹取**：连按 ← 可以把音符推到 0 秒，
+ * 它不可听、不可导出，在画布上只是"更靠左"（F-07）。
+ */
+export function pinNoteToBounds(
+    note: MidiNote,
+    bounds: MidiItemBounds,
+    minLengthSec: number,
+): MidiNote {
+    const window = normalizeBounds(bounds);
+    if (!(window.endSec > window.startSec)) return note;
+    const min = Math.max(1e-6, Math.min(minLengthSec, window.endSec - window.startSec));
+    const latestStart = window.endSec - min;
+    const startSec = Math.max(window.startSec, Math.min(note.startSec, latestStart));
+    const endSec = Math.min(window.endSec, Math.max(note.endSec, startSec + min));
+    if (startSec === note.startSec && endSec === note.endSec) return note;
+    return { ...note, startSec, endSec };
+}
+
+/**
+ * 只钉**本次写入触及**的那几枚（I21 的"夹取只作用于本次写入"）。
+ *
+ * 【为什么必须按下标而不是整表】导入的素材、宿主里已有的越界音符都是用户的素材。
+ * 整表钉取会在"粘贴一枚音符"时把别的越界音符悄悄挪进片段 —— 一次与用户意图无关
+ * 的改写。未触及的音符原样保留，连比较都不做。
+ *
+ * @returns 没有一枚被改动时返回**同一个数组引用**（调用方据此判断要不要提示）。
+ */
+export function pinNotesAt(
+    notes: readonly MidiNote[],
+    indices: readonly number[],
+    bounds: MidiItemBounds,
+    minLengthSec: number,
+): readonly MidiNote[] {
+    let out: MidiNote[] | null = null;
+    for (const index of indices) {
+        const note = notes[index];
+        if (!note) continue;
+        const pinned = pinNoteToBounds(note, bounds, minLengthSec);
+        if (pinned === note) continue;
+        if (out === null) out = [...notes];
+        out[index] = pinned;
+    }
+    return out ?? notes;
+}
+
 /** 夹取整组音符（粘贴 / 复制移动 / 变换之后）。 */
 export function clampNotesToBounds(
     notes: readonly MidiNote[],

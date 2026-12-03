@@ -38,10 +38,9 @@ import { AppButton } from "../../../ui";
 import { AppField, AppForm, AppSwitchRow } from "../../../ui/Field";
 import { AppNumberField, AppSelect } from "../../../ui";
 import { Cross2Icon } from "@radix-ui/react-icons";
-import { toBackendNote, type MidiEditOp, type MidiNote } from "../../../features/midiEditor/types";
+import type { MidiNote } from "../../../features/midiEditor/types";
 import { midiChannelOptions } from "../../../features/midiEditor/channels";
-import { applyMidiOpsLocally } from "./midiEditorState";
-import { handlesOfIndices, indicesOfHandles } from "./midiNoteIdentity";
+import { indicesOfHandles } from "./midiNoteIdentity";
 import { midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
 import { pushMidiLayer } from "./midiLayerStack";
 import type { MidiRollModel } from "./midiModelFacades";
@@ -110,58 +109,43 @@ export function MidiNoteInspectorRail({ roll }: { roll: MidiRollModel }) {
     }, [close, open]);
 
     /*
-     * 一次字段提交 = 一条 update_notes。
+     * 一次字段提交 = 一次写入，**经过同一个漏斗**（I21）。
      *
-     * 【为什么在这里把值夹紧】AppNumberField 只保证"数字"，不保证音高 / 力度 /
-     * 通道的值域；夹紧必须在写后端之前做，否则宿主会收到越界音符。
+     * 【为什么这里不再自己拼 update_notes】旧实现把起点夹到 `0`、把终点夹到
+     * "下一个字段"，于是同一个片段窗口在画布拖动里成立、在检查器里不成立（F-08）。
+     * 现在检查器只回答"用户想改成什么"，夹取与提示都由 `commitNotes` 负责 ——
+     * 它也因此不再需要知道 `itemBounds`。
+     *
+     * 【仍然夹的是什么】音高 / 力度 / 通道的值域是 **MIDI 协议**的限制（0–127 /
+     * 0–15），与片段边界无关；它们是字段本身的约束，属于这一层。
      */
     const commitDraft = (nextDraft: Draft) => {
-        const targets = indicesOfHandles(roll.notes, roll.selection).map((index) => ({
-            index,
-            base: roll.notes[index]!,
-        }));
+        const targets = indicesOfHandles(roll.notes, roll.selection);
         if (targets.length === 0) return;
         const multi = selected.length > 1;
         const velocity = Math.max(0, Math.min(127, Math.round(nextDraft.velocity)));
         const releaseVelocity = Math.max(0, Math.min(127, Math.round(nextDraft.releaseVelocity)));
         const channel = Math.max(0, Math.min(15, Math.round(nextDraft.channel)));
-        const startSec = Math.max(0, Math.min(nextDraft.startSec, nextDraft.endSec - 0.001));
-        const endSec = Math.max(startSec + 0.001, nextDraft.endSec);
         const pitch = Math.max(0, Math.min(127, Math.round(nextDraft.note)));
+        const target = new Set(targets);
 
-        const next: MidiNote[] = targets.map(({ base }) =>
-            multi
-                ? { ...base, velocity, releaseVelocity, channel, muted: nextDraft.muted }
-                : {
-                      ...base,
-                      note: pitch,
-                      startSec,
-                      endSec,
-                      velocity,
-                      releaseVelocity,
-                      channel,
-                      muted: nextDraft.muted,
-                  },
-        );
-        const ops: MidiEditOp[] = [
-            {
-                type: "update_notes",
-                updates: targets.map((target, at) => ({
-                    index: target.index,
-                    note: toBackendNote(next[at]!),
-                })),
-            },
-        ];
-        const after = applyMidiOpsLocally(roll.notes, ops);
-        void roll.commitOps(
-            ops,
-            after
-                ? handlesOfIndices(
-                      after,
-                      targets.map((target) => target.index),
-                  )
-                : null,
-        );
+        const next: MidiNote[] = roll.notes.map((base, index) => {
+            if (!target.has(index)) return base;
+            if (multi) {
+                return { ...base, velocity, releaseVelocity, channel, muted: nextDraft.muted };
+            }
+            return {
+                ...base,
+                note: pitch,
+                startSec: nextDraft.startSec,
+                endSec: nextDraft.endSec,
+                velocity,
+                releaseVelocity,
+                channel,
+                muted: nextDraft.muted,
+            };
+        });
+        void roll.commitNotes(next, targets);
     };
 
     const update = (patch: Partial<Draft>) => {

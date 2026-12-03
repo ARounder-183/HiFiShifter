@@ -80,9 +80,9 @@ export const MIDI_SUBMENU_MIN_MEMBERS = 4;
  * 区间两端都由门禁断言：低于 min 说明该平铺的收了，高于 max 说明该收的没收。
  */
 export const MIDI_MENU_SHAPE = {
-    note: { min: 12, max: 20 },
-    empty: { min: 6, max: 12 },
-    menuBar: { min: 12, max: 20 },
+    note: { min: 16, max: 24 },
+    empty: { min: 9, max: 14 },
+    menuBar: { min: 16, max: 24 },
 } as const satisfies Record<MidiMenuTreeSurface, { readonly min: number; readonly max: number }>;
 
 /** 能力位：决定"有没有这一项"。 */
@@ -136,16 +136,15 @@ const SURFACE_ID: Readonly<Record<MidiMenuTreeSurface, MidiCommandSurface>> = {
 const VALUE_SUBMENUS: ReadonlySet<MidiSubmenuKind> = new Set<MidiSubmenuKind>(["channel"]);
 
 const SUBMENU_LABEL_KEYS: Readonly<Record<MidiSubmenuKind, MessageKey>> = {
-    edit: "midi_menu_edit",
     transform: "midi_menu_transform",
-    structure: "midi_menu_structure",
     velocity: "midi_menu_velocity",
     select: "midi_menu_select",
     file: "midi_menu_file",
     view: "midi_menu_view",
-    clip: "midi_menu_clip",
-    pitchReference: "midi_pitch_reference",
+    pitchSource: "midi_pitch_source",
     channel: "midi_note_channel",
+    velocityValue: "midi_lane_set_velocity",
+    controllerValue: "midi_lane_set_point_value",
 };
 
 /**
@@ -188,47 +187,62 @@ type MidiMenuSlot = MidiSubmenuSlot | MidiCommandGroupSlot;
  */
 const MENU_LAYOUT: Readonly<Record<MidiMenuTreeSurface, readonly MidiMenuSlot[]>> = {
     /*
-     * 音符右键（顶层 10）：
-     * Edit / Transform / Structure / Velocity / Channel / Select / MIDI File /
-     * Pitch Reference / Mute / Note Properties…
+     * 音符右键。
+     *
+     * 剪切 / 复制 / 粘贴 / 重复 / 删除（平铺）→ 量化 / 移调（平铺）+ 变换盒 →
+     * 在播放头处分割 / 连接音符（平铺）→ 选择 / 音高来源 / 文件 → 静音 / 属性。
+     *
+     * 【为什么编辑族平铺】这五条是**唯一**一组"每个用户每十秒用一次"的动作。
+     * 把它们收进"编辑 ▸"会让最高频的五次操作各多一次悬停 —— 这是上一轮最大的
+     * 体感倒退（F-01）。
      */
     note: [
-        { kind: "submenu", submenu: "edit" },
+        { kind: "commands", group: "edit" },
+        { kind: "commands", group: "transform", separatorBefore: true },
         { kind: "submenu", submenu: "transform" },
-        { kind: "submenu", submenu: "structure" },
         { kind: "submenu", submenu: "velocity" },
         { kind: "submenu", submenu: "channel" },
-        { kind: "submenu", submenu: "select" },
+        { kind: "commands", group: "structure", separatorBefore: true },
+        { kind: "submenu", submenu: "select", separatorBefore: true },
+        { kind: "submenu", submenu: "pitchSource" },
         { kind: "submenu", submenu: "file" },
-        { kind: "submenu", submenu: "pitchReference" },
-        // Mute / Note Properties…（property 组里没有 submenu 的两条）。
         { kind: "commands", group: "property", separatorBefore: true },
     ],
     /*
-     * 空白右键（顶层 6）：
-     * Paste Here / New Note Here / Select / View / Clip / Pitch Reference
+     * 空白右键。
+     *
+     * 【为什么比音符菜单短】空白画布上"没有对象"，逐音符命令（剪切 / 移调 / 连奏）
+     * 无处施加。这不是设计偷懒，是**可用命令本来就少**。
+     *
+     * 【为什么"收口到内容"在这里是平铺的】它的 group 是 structure、submenu 是
+     * transform：本表面没有 transform 盒，于是它落进 structure 组（见
+     * `midiCommandSpecs` 里 fitLength 的说明）。
      */
     empty: [
-        // Paste Here / New Note Here（edit 组里没有 submenu 的两条）。
         { kind: "commands", group: "edit" },
         { kind: "submenu", submenu: "select", separatorBefore: true },
         { kind: "submenu", submenu: "view" },
-        { kind: "submenu", submenu: "clip" },
-        { kind: "submenu", submenu: "pitchReference" },
+        { kind: "commands", group: "structure", separatorBefore: true },
+        { kind: "submenu", submenu: "pitchSource" },
+        { kind: "commands", group: "clip", separatorBefore: true },
+        { kind: "commands", group: "info", separatorBefore: true },
     ],
     /*
-     * 菜单栏（顶层 9）：与音符菜单同构，但去掉只能由指针触发的项。
+     * 菜单栏：与音符菜单**同构**（同样的盒子、同样的顺序），差别只有两处 ——
+     * 锚点（"粘贴"是播放头语义，I22）与视图盒（缩放住在菜单栏里）。
      */
     menuBar: [
-        { kind: "submenu", submenu: "edit" },
+        { kind: "commands", group: "edit" },
+        { kind: "commands", group: "transform", separatorBefore: true },
         { kind: "submenu", submenu: "transform" },
-        { kind: "submenu", submenu: "structure" },
         { kind: "submenu", submenu: "velocity" },
-        { kind: "submenu", submenu: "select" },
+        { kind: "submenu", submenu: "channel" },
+        { kind: "commands", group: "structure", separatorBefore: true },
+        { kind: "submenu", submenu: "select", separatorBefore: true },
+        { kind: "submenu", submenu: "pitchSource" },
         { kind: "submenu", submenu: "file" },
         { kind: "submenu", submenu: "view" },
-        { kind: "submenu", submenu: "pitchReference", separatorBefore: true },
-        { kind: "commands", group: "property" },
+        { kind: "commands", group: "property", separatorBefore: true },
     ],
 };
 
@@ -343,13 +357,26 @@ export function midiMenuTree(
             vars: { n: state.selectionCount },
         });
     }
+    /*
+     * 这个表面**摆出来的**盒子。
+     *
+     * 【为什么命令槽要问它】一条命令的 `submenu` 说"我属于哪个盒子"，但盒子不一定
+     * 在**每个**表面都存在。`收口到内容` 的 group 是 structure、submenu 是 transform：
+     * 音符菜单有 transform 盒，于是它住在盒子里；空白菜单没有那个盒子，于是它必须
+     * 落进 structure 组（否则它会**消失**）。一个组、两个表面、零条重复声明。
+     */
+    const laidOut = new Set<MidiSubmenuKind>(
+        MENU_LAYOUT[surface]
+            .filter((slot): slot is MidiSubmenuSlot => slot.kind === "submenu")
+            .map((slot) => slot.submenu),
+    );
     for (const slot of MENU_LAYOUT[surface]) {
         if (slot.kind === "commands") {
             let first = true;
             for (const command of MIDI_EDIT_COMMANDS) {
                 const spec = midiCommandSpec(command);
                 if (spec.group !== slot.group) continue;
-                if (spec.submenu != null) continue;
+                if (spec.submenu != null && laidOut.has(spec.submenu)) continue;
                 if (!commandVisible(command, surfaceId, state)) continue;
                 out.push({
                     kind: "command",
@@ -408,7 +435,10 @@ function toSpecs(nodes: readonly MidiMenuNode[], input: MidiMenuInput): AppMenuI
             out.push({
                 key: node.command,
                 label: input.t(midiCommandLabelKey(node.command, surface)),
-                shortcut: input.shortcuts[node.command],
+                shortcut:
+                    spec.shortcutSurfaces && !spec.shortcutSurfaces.includes(surface)
+                        ? undefined
+                        : input.shortcuts[node.command],
                 danger: spec.danger,
                 disabled: spec.disabled ? spec.disabled(input, surface) : false,
                 checked: spec.checked ? spec.checked(input) : false,

@@ -53,10 +53,7 @@ export interface MidiTransformContext extends MidiText {
     readonly grid: MidiMusicalGrid;
     /** 按段音阶（`useMidiEditorDerived` 的 `scaleSegments`）。 */
     readonly scaleSegments: readonly MidiScaleSegment[];
-    readonly commitNextNotes: (
-        next: readonly MidiNote[],
-        indices: readonly number[],
-    ) => Promise<void>;
+    readonly commitNotes: (next: readonly MidiNote[], indices: readonly number[]) => Promise<void>;
     readonly quantizeNotesLocal: typeof quantizeNotesLocal;
     readonly transposeNotesLocal: typeof transposeNotesLocal;
     readonly legatoNotesLocal: typeof legatoNotesLocal;
@@ -102,7 +99,7 @@ export function MidiQuantizeDialog({
             strength: dialog.strength / 100,
             target: dialog.target,
         });
-        void ctx.commitNextNotes(next, scope.indices);
+        void ctx.commitNotes(next, scope.indices);
         onClose();
     };
     return (
@@ -169,7 +166,7 @@ export function MidiTransposeDialog({
             onClose();
             return;
         }
-        void ctx.commitNextNotes(next, scope.indices);
+        void ctx.commitNotes(next, scope.indices);
         onClose();
     };
     return (
@@ -221,7 +218,7 @@ export function MidiLegatoDialog({
             overlapSec: dialog.overlapMs / 1000,
             fixedSec: dialog.fixedSec,
         });
-        void ctx.commitNextNotes(next, scope.indices);
+        void ctx.commitNotes(next, scope.indices);
         onClose();
     };
     return (
@@ -297,7 +294,7 @@ export function MidiHumanizeDialog({
             timingRangeSec: dialog.timingMs / 1000,
             seed: MIDI_HUMANIZE_SEED,
         });
-        void ctx.commitNextNotes(next, scope.indices);
+        void ctx.commitNotes(next, scope.indices);
         onClose();
     };
     return (
@@ -429,7 +426,7 @@ export function MidiQuantizeToScaleDialog({
         });
         // 一枚都没变就不提交：那会产生一个空撤销步（"按了没反应，但撤销有东西"）。
         if (next && pitchQuantizeChanged(ctx.notes, next)) {
-            void ctx.commitNextNotes(next, scope.indices);
+            void ctx.commitNotes(next, scope.indices);
         }
         onClose();
     };

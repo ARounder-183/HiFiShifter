@@ -119,7 +119,10 @@ function toEntries(
                 key: node.command,
                 label: t(midiCommandLabelKey(node.command, "menuBar")),
                 command: node.command,
-                shortcut: shortcuts[node.command],
+                shortcut:
+                    spec.shortcutSurfaces && !spec.shortcutSurfaces.includes("menuBar")
+                        ? undefined
+                        : shortcuts[node.command],
                 disabled: spec.disabled ? spec.disabled(state, "menuBar") : false,
                 separatorBefore: node.separatorBefore,
             });
@@ -134,6 +137,7 @@ function toEntries(
             out.push({
                 key: node.command,
                 label: t(node.labelKey),
+                command: node.command,
                 disabled: spec.disabled ? spec.disabled(state, "menuBar") : false,
                 separatorBefore: node.separatorBefore,
                 items: node.values.map((value) => ({

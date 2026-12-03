@@ -72,7 +72,7 @@ import {
     planVelocity,
 } from "./midiEditorState";
 import { applyStroke, movePoint, removePoints, snapExpressionTime } from "./midiExpressionEdit";
-import { boundsChanged, clampNotesToBounds } from "./midiItemBounds";
+import { boundsChanged, clampNotesToBounds, pinNotesAt } from "./midiItemBounds";
 import { handleAt, type MidiNoteHandle } from "./midiNoteIdentity";
 import { latchSnap, type MidiSnapLatch } from "./midiSnapLatch";
 import { stretchNotes, type MidiTimeStretchAnchor } from "./midiTimeStretch";
@@ -120,6 +120,14 @@ export interface MidiCommandContext {
     readonly viewportRef: React.MutableRefObject<MidiEditorViewportApi>;
     readonly readViewport: () => MidiViewport;
     readonly menuPointerRef: React.MutableRefObject<{ sec: number; pitch: number }>;
+    /**
+     * 这条命令是不是从**菜单**触发的（I22）。
+     *
+     * 【为什么是一个 ref 而不是参数】锚点只影响极少数命令（粘贴 / 新建），而把
+     * `fromMenu` 一路塞进 40 个 `run` 签名会让 39 条命令多一个永远用不到的参数。
+     * 注册表在执行前把它置位、执行后复位，需要它的命令自己读。
+     */
+    readonly invokedFromMenuRef: React.MutableRefObject<boolean>;
     /** 控制器行右键菜单的上下文（见 `midiLaneContextMenu`）。 */
     readonly laneMenuRef: React.MutableRefObject<MidiLaneMenuContext | null>;
     /** 控制器事件的当前表（draft 优先，与 lane 画布同一入口）。 */
@@ -179,8 +187,16 @@ export interface MidiCommandContext {
 /** 未使用的类型在门禁里是"零消费者导出"，这里显式保留给实现文件的签名。 */
 export type { GridSize, MidiEditCommand };
 
+/**
+ * 粘贴的落点（I22）。
+ *
+ * 【为什么由入口决定】菜单里的"粘贴"锚定**指针**（用户刚指着那儿），快捷键里的
+ * "粘贴"锚定**播放头**（用户刚把播放头放在那儿）。旧实现两条命令、两个锚点、
+ * 同一个词 —— 右键点在 6 秒处却贴在 0 秒，是这一轮最容易被用户发现的不一致。
+ */
 export function pasteAnchorSec(ctx: MidiCommandContext) {
-    const { clip, playheadSecRef, readViewport } = ctx;
+    const { clip, invokedFromMenuRef, menuPointerRef, playheadSecRef, readViewport } = ctx;
+    if (invokedFromMenuRef.current) return Math.max(0, menuPointerRef.current.sec);
     if (clip) {
         const source = projectToSource(clip, playheadSecRef.current);
         if (source != null) return Math.max(0, source);
@@ -189,33 +205,64 @@ export function pasteAnchorSec(ctx: MidiCommandContext) {
     return Math.max(0, view.scrollLeftPx / view.pxPerSec);
 }
 
+/**
+ * 所有音符写入的**唯一出口**（I21）。
+ *
+ * 【为什么插入与变换必须共用】它们回答同一个问题 —— "这枚音符允许落在哪里"。
+ * 两条路径各写一次夹取，就是两份边界；而边界只有一个真值（I15）。
+ *
+ * 【为什么夹取在漏斗里，不在每个命令里】11 条变换 + 5 个对话框 + 检查器 + 3 条
+ * 插入路径都要记住夹取。记住 19 次与记住 1 次的区别不是风格，是 18 个可能的漏。
+ *
+ * 【为什么只钉 `indices` 里的那几枚】夹取只作用于**本次写入**：导入的素材、
+ * 宿主里已有的越界音符原样保留（F-07 的"不做"）。
+ *
+ * 【为什么 keep 用下标而不是 handle】夹取会改 `startSec`，而 handle 的键包含它
+ * （见 `midiNoteIdentity`）。先算 handle 再夹取，松手后选中的会是另一批音符。
+ */
+export async function commitNotes(
+    ctx: MidiCommandContext,
+    next: readonly MidiNote[],
+    indices: readonly number[],
+): Promise<void> {
+    const { baseNotes, commitOps, grid, itemBounds, itemWindow, showNotice, t } = ctx;
+    const minLengthSec = minNoteLengthSec(grid.minStepSecAt(itemWindow.sourceStartSec));
+    const clamped = pinNotesAt(next, indices, itemBounds, minLengthSec);
+    if (clamped !== next) showNotice(t("midi_notice_truncated"));
+    const ops = buildOpsForNextNotes(baseNotes(), clamped);
+    if (ops.length === 0) return;
+    const keep = new Set<MidiNoteHandle>();
+    for (const index of indices) {
+        const handle = handleAt(clamped, index);
+        if (handle) keep.add(handle);
+    }
+    await commitOps(ops, keep);
+}
+
+/**
+ * 插入（画 / 粘贴 / 复制拖动 / 导入）。
+ *
+ * 【为什么它还要自己夹一次】插入回答的是另一个问题："这些**新**音符里有哪些放得
+ * 下"。起点落在片段之前的音符没有位置，丢弃是诚实的；而变换路径从不丢弃
+ * （见 `commitNotes` 的钉取语义）。
+ */
 export async function insertNotesAt(ctx: MidiCommandContext, inserted: readonly MidiNote[]) {
-    const { commitOps, grid, notesRef, pendingRef, showNotice, t } = ctx;
-    /*
-     * 【边界来自片段，不来自快照】草稿态没有快照，但用户已经可以画音符 ——
-     * 若这里要求 `current` 存在，第一笔会被静默丢掉（等物化之后才有快照，
-     * 而物化恰好由这一笔触发）。边界用 `ctx.lengthSec`（clip.lengthSec，I14）。
-     */
     if (inserted.length === 0) return;
-    const bounds = ctx.itemBounds;
-    const minLengthSec = minNoteLengthSec(grid.minStepSecAt(ctx.itemWindow.sourceStartSec));
-    const clamped = clampNotesToBounds(inserted, bounds, minLengthSec);
-    if (clamped.length === 0) {
+    const { baseNotes, grid, itemBounds, itemWindow, showNotice, t } = ctx;
+    const minLengthSec = minNoteLengthSec(grid.minStepSecAt(itemWindow.sourceStartSec));
+    const fitted = clampNotesToBounds(inserted, itemBounds, minLengthSec);
+    if (fitted.length === 0) {
         showNotice(t("midi_notice_beyond_item"));
         return;
     }
-    if (boundsChanged(inserted, clamped)) showNotice(t("midi_notice_truncated"));
-    const ops: MidiEditOp[] = [{ type: "insert_notes", notes: clamped.map(toBackendNote) }];
-    const after = applyMidiOpsLocally(pendingRef.current?.after ?? notesRef.current, ops);
-    const keep = new Set<MidiNoteHandle>();
-    if (after) {
-        const from = after.length - clamped.length;
-        for (let index = from; index < after.length; index += 1) {
-            const handle = handleAt(after, index);
-            if (handle) keep.add(handle);
-        }
-    }
-    await commitOps(ops, keep);
+    if (boundsChanged(inserted, fitted)) showNotice(t("midi_notice_truncated"));
+    const base = baseNotes();
+    const first = base.length;
+    await commitNotes(
+        ctx,
+        [...base, ...fitted],
+        fitted.map((_note, offset) => first + offset),
+    );
 }
 
 /**
@@ -277,22 +324,6 @@ export async function duplicateSelected(ctx: MidiCommandContext) {
     await insertNotesAt(ctx, duplicateNotes(base, indices, span > 1e-6 ? span : grid.stepSecAt(0)));
 }
 
-export async function commitNextNotes(
-    ctx: MidiCommandContext,
-    next: readonly MidiNote[],
-    indices: readonly number[],
-) {
-    const { baseNotes, commitOps } = ctx;
-    const ops = buildOpsForNextNotes(baseNotes(), next);
-    if (ops.length === 0) return;
-    const keep = new Set<MidiNoteHandle>();
-    for (const index of indices) {
-        const handle = handleAt(next, index);
-        if (handle) keep.add(handle);
-    }
-    await commitOps(ops, keep);
-}
-
 export async function stretchSelection(
     ctx: MidiCommandContext,
     percent: number,
@@ -309,7 +340,7 @@ export async function stretchSelection(
         gridSec: grid.minStepSecAt(0),
     });
     if (!next) return;
-    await commitNextNotes(ctx, next, indices);
+    await commitNotes(ctx, next, indices);
 }
 
 /**
@@ -408,7 +439,7 @@ export async function nudgeSelected(ctx: MidiCommandContext, deltaSec: number, d
         showError(t("midi_transpose_out_of_range"));
         return;
     }
-    await commitNextNotes(ctx, next, indices);
+    await commitNotes(ctx, next, indices);
 }
 
 export async function changeVelocity(ctx: MidiCommandContext, delta: number) {
@@ -424,7 +455,7 @@ export async function changeVelocity(ctx: MidiCommandContext, delta: number) {
               }
             : note,
     );
-    await commitNextNotes(ctx, next, indices);
+    await commitNotes(ctx, next, indices);
 }
 
 export async function setVelocityFixed(ctx: MidiCommandContext, value: number) {
@@ -438,7 +469,7 @@ export async function setVelocityFixed(ctx: MidiCommandContext, value: number) {
         value,
         relative: false,
     });
-    await commitNextNotes(ctx, next, indices);
+    await commitNotes(ctx, next, indices);
 }
 
 export async function toggleMuteSelected(ctx: MidiCommandContext) {
@@ -450,7 +481,7 @@ export async function toggleMuteSelected(ctx: MidiCommandContext) {
     const next = base.map((note, index) =>
         indices.includes(index) ? { ...note, muted: !allMuted } : note,
     );
-    await commitNextNotes(ctx, next, indices);
+    await commitNotes(ctx, next, indices);
 }
 
 export async function splitAtPlayhead(ctx: MidiCommandContext) {
@@ -817,7 +848,7 @@ export function laneSetVelocity(ctx: MidiCommandContext, payload?: string | numb
             ? { ...note, velocity: Math.max(0, Math.min(127, Math.round(value))) }
             : note,
     );
-    void commitNextNotes(ctx, next, [...indices]);
+    void commitNotes(ctx, next, [...indices]);
 }
 
 /** 整组静音 / 取消静音。 */
@@ -831,7 +862,7 @@ export function laneMuteNotes(ctx: MidiCommandContext): void {
     const next = baseNotes().map((note, index) =>
         indices.includes(index) ? { ...note, muted } : note,
     );
-    void commitNextNotes(ctx, next, [...indices]);
+    void commitNotes(ctx, next, [...indices]);
 }
 
 /** 选中这几根柱对应的音符。 */

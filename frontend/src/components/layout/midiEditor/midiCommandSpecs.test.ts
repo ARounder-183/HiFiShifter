@@ -21,7 +21,7 @@ import {
     midiCommandSpec,
     type MidiCommandSurface,
 } from "./midiCommandSpecs";
-import { buildEmptyMenu, buildNoteMenu, type MidiMenuInput } from "./midiMenuModel";
+import { buildEmptyMenu, buildNoteMenu, midiMenuTree, type MidiMenuInput } from "./midiMenuModel";
 
 const t = (key: keyof typeof enUS): string => String(enUS[key]);
 
@@ -160,13 +160,31 @@ describe("§10.3 门禁 3：有键位就有标签", () => {
     });
 });
 
-describe("§10.3 门禁 4：右键菜单不重复", () => {
-    it("同一命令不得同时出现在音符菜单与空白菜单", () => {
-        const both = MIDI_EDIT_COMMANDS.filter((command) => {
-            const surfaces = midiCommandSpec(command).surfaces;
-            return surfaces.includes("noteMenu") && surfaces.includes("emptyMenu");
-        });
-        expect(both, "这些命令在两个右键菜单里各有一份").toEqual([]);
+describe("§10.3 门禁 4：共享族同构", () => {
+    /*
+     * 旧门禁是"同一命令不得同时出现在音符菜单与空白菜单"。它编码的是一个**错误**的
+     * 设计：选择族在音符菜单里 4 项、在空白菜单里 5 项，于是用户在两处看到两张不同
+     * 的选择菜单（S-04）。命令只有一个 `run`，"两个入口"本身不是问题 ——
+     * **成员不一致**才是。
+     *
+     * 现在门禁改成正向断言：凡是两个右键菜单都有的盒子，成员集合必须**完全相同**。
+     */
+    it("同一族在音符菜单与空白菜单里成员完全一致", () => {
+        const ready = readyInput();
+        const membersOf = (surface: "note" | "empty", kind: string): string[] => {
+            const node = midiMenuTree(surface, ready).find(
+                (entry) => entry.kind === "submenu" && entry.submenu === kind,
+            );
+            if (!node || node.kind !== "submenu") return [];
+            return node.members.map((member) =>
+                member.kind === "command" ? member.command : member.kind,
+            );
+        };
+        for (const kind of ["select", "pitchSource"] as const) {
+            expect(membersOf("empty", kind), kind + " 在两个右键菜单里不同构").toEqual(
+                membersOf("note", kind),
+            );
+        }
     });
 });
 
@@ -217,6 +235,7 @@ describe("菜单确实由注册表生成", () => {
             expect(commands, command + " 在只读形态下应当消失").not.toContain(command);
         }
         expect(commands).toContain("noteProperties");
-        expect(commands).toContain("mute");
+        // 静音是写入：只读时它**消失**（F-06 / I8），不是灰着。
+        expect(commands).not.toContain("mute");
     });
 });

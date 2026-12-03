@@ -295,18 +295,6 @@ export function MidiEditorToolbar({
                 onSelect: () => runCommand("toggleMidiSnap"),
             },
             {
-                key: "snap-grid",
-                label: t("midi_snap_grid"),
-                items: MIDI_GRID_SIZE_CHOICES.map((value) => ({
-                    key: "snap-grid-" + value,
-                    label: value,
-                    radio: true,
-                    checked: toolbar.grid === value,
-                    disabled: toolbar.followArrangeGrid,
-                    onSelect: () => runCommand("setMidiSnapGrid", value),
-                })),
-            },
-            {
                 key: "lane",
                 label: laneLabel,
                 checked: toolbar.laneVisible,
@@ -454,7 +442,7 @@ export function MidiEditorToolbar({
                         menuLabel={t("midi_snap")}
                         choices={MIDI_GRID_SIZE_CHOICES}
                         onToggle={() => runCommand("toggleMidiSnap")}
-                        onSelectGrid={(next) => runCommand("setMidiSnapGrid", next)}
+                        onSelectGrid={(next) => runCommand("setGrid", next)}
                         gridLocked={toolbar.followArrangeGrid}
                         modifierHint={toolbar.snapModifierHint}
                     />

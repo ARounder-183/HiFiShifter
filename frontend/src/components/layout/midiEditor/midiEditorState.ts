@@ -732,6 +732,19 @@ export function removeOverlaps(notes: readonly MidiNote[], indices: readonly num
 }
 
 /**
+ * `next` 是不是 `base` 的**原样前缀 + 追加**。
+ *
+ * 【为什么按"原样"而不是"相同"】追加之后 base 里的每一枚都应当**逐字段不变**；
+ * 若某枚也变了，那就是"追加 + 改动"的混合写入，只能整表替换。
+ */
+function isAppend(base: readonly MidiNote[], next: readonly MidiNote[]): boolean {
+    for (let index = 0; index < base.length; index += 1) {
+        if (notesDiffer(base[index], next[index])) return false;
+    }
+    return true;
+}
+
+/**
  * 把"改完之后的整份音符表"翻译成**最小**编辑补丁。
  *
  * 【为什么不能一律 replace_notes】1000 个音符时一次提交要序列化 1000 个对象，
@@ -743,6 +756,16 @@ export function buildOpsForNextNotes(
     next: readonly MidiNote[],
 ): MidiEditOp[] {
     if (next.length !== base.length) {
+        /*
+         * 末尾追加（画 / 粘贴 / 导入）：只发新增的那些。
+         *
+         * 【为什么值得单独认出来】一次粘贴 1000 枚音符进一份 1000 枚的 take，
+         * `replace_notes` 要序列化 2000 个对象，而实际只多了 1000 个 —— 而且
+         * 后端会把整表重写一遍（撤销记录、content hash 全部按整表算）。
+         */
+        if (next.length > base.length && isAppend(base, next)) {
+            return [{ type: "insert_notes", notes: next.slice(base.length).map(toBackendNote) }];
+        }
         return [{ type: "replace_notes", notes: next.map(toBackendNote) }];
     }
     const updates = diffNoteUpdates(base, next);

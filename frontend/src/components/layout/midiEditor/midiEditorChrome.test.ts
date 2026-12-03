@@ -1513,10 +1513,12 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(stripSourceComments(midiSource("MidiEditorNotesCanvas.tsx"))).toContain(
             "itemBoundsOf(",
         );
-        // 命令层收的是**已经算好的**边界（模型里过一次 itemBoundsOf）。
-        expect(stripSourceComments(midiSource("midiCommandActions.ts"))).toContain(
-            "ctx.itemBounds",
-        );
+        // 命令层收的是**已经算好的**边界（模型里过一次 itemBoundsOf），
+        // 而且夹取只发生在漏斗里：插入走"放不下就丢"，变换走"钉进窗口"。
+        const commands = stripSourceComments(midiSource("midiCommandActions.ts"));
+        expect(commands).toContain("itemBounds");
+        expect(commands).toContain("pinNotesAt(");
+        expect(commands).toContain("clampNotesToBounds(");
         expect(stripSourceComments(midiSource("useMidiEditorModel.ts"))).toContain("itemBoundsOf(");
         expect(stripSourceComments(midiSource("MidiItemBoundary.tsx"))).toContain("readItemWindow");
     });

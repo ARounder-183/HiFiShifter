@@ -101,17 +101,16 @@ describe("能力位决定可见性", () => {
         expect(find(menu, "velocityUp")).toBeUndefined();
         // 属性对话框仍可用：它不写数据（提交时才写）。
         expect(find(menu, "noteProperties")).toBeDefined();
-        // 音符菜单里没有全选 / 取消选择 —— 它们属于空白菜单与全局编辑菜单。
-        expect(find(menu, "selectAll")).toBeUndefined();
+        // 读操作照常（S-04：选择族在三个表面**同构**，成员完全一致）。
+        expect(find(menu, "selectAll")).toBeDefined();
     });
 
-    it("只读形态下静音仍然出现但被禁用（它属于属性而不是写入）", () => {
+    it("只读形态下静音**消失**（它是写入，不是属性）", () => {
         const menu = buildNoteMenu(
             input({ canWrite: false, caps: { ...input().caps, canWrite: false } }),
         );
-        const mute = find(menu, "mute");
-        expect(mute).toBeDefined();
-        expect(mute!.disabled).toBe(true);
+        // 旧实现只 disabled，于是编辑族整族消失、静音项独自灰着（F-06 / I8）。
+        expect(find(menu, "mute")).toBeUndefined();
     });
 
     it("不能复制 MIDI / 导出 / 打开宿主编辑器时，那几项整体消失", () => {
@@ -260,10 +259,17 @@ describe("菜单不解释原因", () => {
         }
     });
 
-    it("「粘贴到指针处」不显示 Ctrl+V（那个键执行的是另一个命令）", () => {
-        const menu = buildEmptyMenu(input({ surface: "empty" }));
-        const pasteAtPointer = find(menu, "pasteAtPointer")!;
-        expect(pasteAtPointer.shortcut).toBeUndefined();
+    it("右键菜单里的「粘贴到指针处」不显示 Ctrl+V（那个键贴到播放头）", () => {
+        const empty = buildEmptyMenu(input({ surface: "empty" }));
+        expect(find(empty, "paste")!.shortcut).toBeUndefined();
+        const note = buildNoteMenu(input());
+        expect(find(note, "paste")!.shortcut).toBeUndefined();
+        // 菜单栏是播放头语义，那里才显示键位。
+        expect(
+            buildNoteMenu(input({ shortcuts: { paste: "Ctrl+V" } })).find(
+                (entry) => entry.key === "paste",
+            )!.label,
+        ).toBe("midi_paste_here");
     });
 
     it("音符菜单的通道子菜单用「MIDI 通道」，不是试听过滤的文案", () => {
@@ -291,7 +297,7 @@ describe("按表面构建", () => {
         expect(find(menu, "split")).toBeUndefined();
         expect(find(menu, "join")).toBeUndefined();
         expect(find(menu, "newNoteHere")).toBeDefined();
-        expect(find(menu, "pasteAtPointer")).toBeDefined();
+        expect(find(menu, "paste")).toBeDefined();
     });
 
     it("buildMidiMenu 按 surface 分派", () => {
@@ -586,7 +592,7 @@ describe("草稿态的能力位（G-DRAFT-CAPS）", () => {
     it("空白菜单仍然可编辑：在此粘贴 / 在此新建 / 全选 / 鬼影", () => {
         const menu = buildEmptyMenu(input({ surface: "empty", caps: DRAFT_CAPS }));
         expect(find(menu, "newNoteHere")).toBeDefined();
-        expect(find(menu, "pasteAtPointer")).toBeDefined();
+        expect(find(menu, "paste")).toBeDefined();
         expect(find(menu, "selectAll")).toBeDefined();
         expect(find(menu, "toggleGhosts")).toBeDefined();
     });
