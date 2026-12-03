@@ -41,6 +41,9 @@ export type MidiPreviewIdentity =
       }
     | { readonly kind: "midiPitchReference" };
 
+/** 身份的 kind 联合（供只关心"哪一种"的消费者使用）。 */
+export type MidiPreviewIdentityKind = MidiPreviewIdentity["kind"];
+
 /** 判据的输入（只读，结构兼容 `ClipInfo` / `SparseRenderClip` / 参数编辑器快照）。 */
 export interface MidiPreviewIdentityFields {
     readonly midiContentKind?: "midi_take" | "pitch_reference" | string | null;

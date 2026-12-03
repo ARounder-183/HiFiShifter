@@ -33,7 +33,7 @@
  *    保留下来的值"（`Vec::dedup_by` 的语义），不是"前一个元素"。
  * 3. **相邻段合并**：同通道、同音高（1e-6）、首尾相接（1e-6）合并成一段。
  */
-import type { MidiExpressionEvent, MidiNote } from "./types";
+import type { MidiExpressionEvent } from "./types";
 import {
     clampPitchSourceMask,
     type MidiPitchSourceOptions,
@@ -51,6 +51,21 @@ export interface MidiPitchRowSegment {
 }
 
 /**
+ * 派生只读这几个字段：时间、音高、力度、通道、静音。
+ *
+ * 结构类型而不是 `MidiNote`：时间轴手里的是 `clip.midiTakeNoteData`（载荷形状，
+ * 字段可选），卷帘手里的是 `snapshot.data.notes`（`MidiNote`）。两者都满足它。
+ */
+export interface BakedNoteLike {
+    readonly startSec: number;
+    readonly endSec: number;
+    readonly note: number;
+    readonly velocity?: number;
+    readonly channel?: number;
+    readonly muted?: boolean;
+}
+
+/**
  * **已经烘焙过弯音**的音符。
  *
  * 【为什么要包一层】两条输入路径的"是否已烘焙"不同：
@@ -64,11 +79,14 @@ export interface MidiPitchRowSegment {
  * 类型里，写错就编译不过 —— 比在注释里写"记得别烘"可靠。
  */
 export interface BakedNotes {
-    readonly notes: readonly MidiNote[];
+    readonly notes: readonly BakedNoteLike[];
 }
 
-/** 内核已经烘焙好的音符（时间轴的 `midiTakeNoteData`）→ 本模块的输入。 */
-export function bakedNotesFromKernel(notes: readonly MidiNote[]): BakedNotes {
+/**
+ * 内核已经烘焙好的音符（时间轴的 `midiTakeNoteData` = `baked_notes()`）→ 本模块
+ * 的输入。**不要**再传给 `bakePitchBends`：那会烘两遍，颤音变成两倍深度。
+ */
+export function bakedNotesFromKernel(notes: readonly BakedNoteLike[]): BakedNotes {
     return { notes };
 }
 
@@ -86,11 +104,11 @@ export type MidiPitchParticipation = "in" | "muted" | "channel";
  * 更接近用户的心智模型。
  */
 export function pitchSourceParticipation(
-    note: { readonly muted: boolean; readonly channel: number },
+    note: { readonly muted?: boolean; readonly channel?: number },
     options: MidiPitchSourceOptions,
 ): MidiPitchParticipation {
-    if (note.muted) return "muted";
-    const channel = Math.round(note.channel);
+    if (note.muted === true) return "muted";
+    const channel = Math.round(note.channel ?? 0);
     // 越界通道按"开"处理，与内核 `channel_enabled` 一致（旧数据不得被吞掉）。
     if (!(channel >= MIDI_PITCH_SOURCE_CHANNEL_COUNT)) {
         const mask = clampPitchSourceMask(options.channels);
@@ -110,7 +128,7 @@ interface BakeCacheEntry {
 }
 
 /** 按 notes 数组引用缓存：手势期间每帧都会调用，但输入数组在两次编辑之间不变。 */
-const bakeCache = new WeakMap<readonly MidiNote[], BakeCacheEntry>();
+const bakeCache = new WeakMap<readonly BakedNoteLike[], BakeCacheEntry>();
 
 const DEFAULT_BEND_RANGE = 2;
 
@@ -126,7 +144,7 @@ function bendRangeFor(ranges: readonly number[], channel: number): number {
  * 这里，克隆一次 5000 枚音符是白花钱。
  */
 export function bakePitchBends(
-    notes: readonly MidiNote[],
+    notes: readonly BakedNoteLike[],
     expression: readonly MidiExpressionEvent[],
     pitchBendRanges: readonly number[],
 ): BakedNotes {
@@ -140,9 +158,9 @@ export function bakePitchBends(
     if (!hasBend) {
         baked = { notes };
     } else {
-        const out: MidiNote[] = [];
+        const out: BakedNoteLike[] = [];
         for (const note of notes) {
-            const channel = Math.min(15, Math.max(0, Math.round(note.channel)));
+            const channel = Math.min(15, Math.max(0, Math.round(note.channel ?? 0)));
             const range = bendRangeFor(pitchBendRanges, channel);
             const bendValue = (value: number): number =>
                 Math.max(-96, Math.min(96, (value / 8192) * range));
@@ -273,7 +291,7 @@ interface RowCacheEntry {
 
 /** 每份烘焙数组最多保留 4 份规则变体（与曲线缓存同值）。 */
 const PITCH_ROW_CACHE_MAX_PER_BAKED = 4;
-const rowCache = new WeakMap<readonly MidiNote[], Map<string, RowCacheEntry>>();
+const rowCache = new WeakMap<readonly BakedNoteLike[], Map<string, RowCacheEntry>>();
 
 /**
  * 已烘焙音符 → 派生行（与内核 `flatten_with` 同一规则，O(n log n)）。
@@ -306,10 +324,10 @@ export function derivePitchRow(
 }
 
 function derivePitchRowUncached(
-    notes: readonly MidiNote[],
+    notes: readonly BakedNoteLike[],
     options: MidiPitchSourceOptions,
 ): readonly MidiPitchRowSegment[] {
-    const source: MidiNote[] = [];
+    const source: BakedNoteLike[] = [];
     for (const note of notes) {
         // 绘制与派生读**同一个**判据（I31）：静音与通道掩码在这里一次判完。
         if (pitchSourceParticipation(note, options) !== "in") continue;
@@ -383,7 +401,7 @@ function derivePitchRowUncached(
         const last = row[row.length - 1];
         if (
             last &&
-            last.channel === selected.channel &&
+            last.channel === (selected.channel ?? 0) &&
             Math.abs(last.endSec - start) <= 1e-6 &&
             Math.abs(last.note - selected.note) <= 1e-6
         ) {
@@ -394,8 +412,8 @@ function derivePitchRowUncached(
             startSec: start,
             endSec: end,
             note: selected.note,
-            velocity: selected.velocity,
-            channel: selected.channel,
+            velocity: selected.velocity ?? 100,
+            channel: selected.channel ?? 0,
         });
     }
     return row.length === 0 ? EMPTY_PITCH_ROW : row;

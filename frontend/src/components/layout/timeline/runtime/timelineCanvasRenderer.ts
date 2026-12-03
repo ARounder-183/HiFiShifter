@@ -329,6 +329,10 @@ export function drawTimelineCanvas(
              * 路径，否则音符间的静音会被连成一条不存在的斜线。
              */
             midiPitchCurvePx?: Array<{ x: number; y: number }>;
+            /** 预览身份（I28）：决定 header 挂 `SRC` 还是 `MIDI` 徽标。 */
+            previewIdentityKind?: import("../../../../features/midiEditor/previewIdentity").MidiPreviewIdentityKind;
+            /** 音符预览（块或密度带）；与参数编辑器同一份几何。 */
+            midiNotePreviewPx?: import("../../../../features/midiEditor/midiNotePreview").MidiNotePreview;
             /** 音高折线的描边色（缺省走 clip 调色板回退色）。 */
             midiPitchStroke?: string;
             /**
@@ -596,6 +600,7 @@ export function drawTimelineCanvas(
             name: clip.name,
             fontFamily,
             contentKind: clip.contentKind,
+            identityKind: clip.previewIdentityKind ?? null,
             groupId: clip.groupId,
             isGroupActive,
             isGroupDisabled,
@@ -898,53 +903,78 @@ export function drawTimelineCanvas(
             }
         }
 
-        for (const [visible, leftPx, widthPx, yPx, label, fillStyle, strokeStyle, textFill] of [
-            [
-                style.showMuteBadge,
-                style.muteBadgeOffsetX,
-                style.muteBadgeWidth,
-                style.muteBadgeOffsetY,
-                style.muteBadgeLabel,
-                style.muteBadgeFill,
-                style.muteBadgeStroke,
-                style.muteBadgeTextFill,
-            ],
-            [
-                style.showFormantBadge,
-                style.formantBadgeOffsetX,
-                style.formantBadgeWidth,
-                style.formantBadgeOffsetY,
-                style.formantBadgeLabel,
-                style.formantBadgeFill,
-                style.formantBadgeStroke,
-                style.formantBadgeTextFill,
-            ],
-        ] as const) {
-            if (!visible || !isClipHeaderControlVisible({ leftPx, widthPx }, headerLayout)) {
+        /*
+         * 三类徽标走同一个循环：静音 / 共振峰 / **身份**（`SRC` 或 `MIDI`）。
+         *
+         * 【为什么身份也在这一行】徽标是**状态**，不是按钮：它们都不接指针事件，
+         * 只在 header 里回答"这条片段现在是什么"。把身份塞进控件条会让它看起来
+         * 可点，塞进名字里会被截断。
+         */
+        for (const badge of [
+            {
+                visible: style.showMuteBadge,
+                leftPx: style.muteBadgeOffsetX,
+                widthPx: style.muteBadgeWidth,
+                yPx: style.muteBadgeOffsetY,
+                heightPx: style.muteBadgeHeight,
+                radius: style.muteBadgeRadius,
+                label: style.muteBadgeLabel,
+                fillStyle: style.muteBadgeFill,
+                strokeStyle: style.muteBadgeStroke,
+                textFill: style.muteBadgeTextFill,
+            },
+            {
+                visible: style.showFormantBadge,
+                leftPx: style.formantBadgeOffsetX,
+                widthPx: style.formantBadgeWidth,
+                yPx: style.formantBadgeOffsetY,
+                heightPx: style.formantBadgeHeight,
+                radius: style.formantBadgeRadius,
+                label: style.formantBadgeLabel,
+                fillStyle: style.formantBadgeFill,
+                strokeStyle: style.formantBadgeStroke,
+                textFill: style.formantBadgeTextFill,
+            },
+            {
+                visible: style.showIdentityBadge,
+                leftPx: style.identityBadgeOffsetX,
+                widthPx: style.identityBadgeWidth,
+                yPx: style.identityBadgeOffsetY,
+                heightPx: style.identityBadgeHeight,
+                radius: style.identityBadgeRadius,
+                label: style.identityBadgeLabel,
+                fillStyle: style.identityBadgeFill,
+                strokeStyle: style.identityBadgeStroke,
+                textFill: style.identityBadgeTextFill,
+            },
+        ]) {
+            if (
+                !badge.visible ||
+                !isClipHeaderControlVisible(
+                    { leftPx: badge.leftPx, widthPx: badge.widthPx },
+                    headerLayout,
+                )
+            ) {
                 continue;
             }
-            const heightPx =
-                leftPx === style.muteBadgeOffsetX
-                    ? style.muteBadgeHeight
-                    : style.formantBadgeHeight;
-            const radius =
-                leftPx === style.muteBadgeOffsetX
-                    ? style.muteBadgeRadius
-                    : style.formantBadgeRadius;
-            const badgeX = clipLeft + leftPx;
-            const badgeY = clipTop + yPx;
+            const badgeX = clipLeft + badge.leftPx;
+            const badgeY = clipTop + badge.yPx;
             ctx.beginPath();
-            ctx.roundRect(badgeX, badgeY, widthPx, heightPx, radius);
-            ctx.fillStyle = fillStyle;
+            ctx.roundRect(badgeX, badgeY, badge.widthPx, badge.heightPx, badge.radius);
+            ctx.fillStyle = badge.fillStyle;
             ctx.fill();
-            ctx.strokeStyle = strokeStyle;
+            ctx.strokeStyle = badge.strokeStyle;
             ctx.lineWidth = 1;
             ctx.stroke();
-            ctx.fillStyle = textFill;
+            ctx.fillStyle = badge.textFill;
             ctx.font = `bold 9px ${fontFamily}`;
             ctx.textBaseline = "middle";
             ctx.textAlign = "center";
-            ctx.fillText(label, badgeX + widthPx / 2, badgeY + heightPx / 2 + 0.5);
+            ctx.fillText(
+                badge.label,
+                badgeX + badge.widthPx / 2,
+                badgeY + badge.heightPx / 2 + 0.5,
+            );
             ctx.textAlign = "start";
         }
 
@@ -981,13 +1011,49 @@ export function drawTimelineCanvas(
         ctx.globalAlpha = 1;
     }
 
-    /** 绘制 body 级细节（淡变、渐变角、吸附三角）。 */
+    /**
+     * 「等待宿主音频」占位：body 画 8px 斜纹底。
+     *
+     * 【为什么必须有】注释在这里声称了它很多轮，实现却一直没画 —— 于是
+     * "宿主还没把音频给我"与"这条片段本来就是空的"在画面上**完全一样**。
+     * 斜纹是 DAW 里"这里应该有东西但没有"的通用符号，而且语言无关（时间轴上的
+     * 标记一律如此，见 `muteBadgeLabel: "M" `）。
+     *
+     * 裁剪到 body 的圆角矩形：斜线不能溢到 header 或相邻 clip 上。
+     */
+    function drawAwaitingHostAudioHatch(item: PreparedClip): void {
+        const { clip, style } = item;
+        if (clip.awaitingHostAudio !== true) return;
+        const { left: clipLeft, width: clipWidth } = item;
+        const bodyTop = item.bodyTop;
+        const bodyHeight = item.bodyHeight;
+        const radius = item.radius;
+        if (!(bodyHeight > 0) || !(clipWidth > 0)) return;
+        ctx.save();
+        ctx.beginPath();
+        ctx.roundRect(clipLeft, bodyTop, clipWidth, bodyHeight, [0, 0, 0, radius]);
+        ctx.clip();
+        ctx.globalAlpha = style.mutedAlpha;
+        ctx.strokeStyle = darkMode ? "rgba(255, 255, 255, 0.10)" : "rgba(0, 0, 0, 0.08)";
+        ctx.lineWidth = 1;
+        const step = 8;
+        for (let offset = -bodyHeight; offset < clipWidth; offset += step) {
+            ctx.beginPath();
+            ctx.moveTo(clipLeft + offset, bodyTop + bodyHeight);
+            ctx.lineTo(clipLeft + offset + bodyHeight, bodyTop);
+            ctx.stroke();
+        }
+        ctx.restore();
+    }
+
+    /** 绘制 body 级细节（斜纹占位、淡变、渐变角、吸附三角）。 */
     function drawClipBodyDetails(item: PreparedClip): void {
         const { clip, style } = item;
         const { left: clipLeft, top: clipTop, width: clipWidth, height: clipHeight } = item;
         const bodyTop = item.bodyTop;
         const bodyHeight = item.bodyHeight;
         const radius = item.radius;
+        drawAwaitingHostAudioHatch(item);
         ctx.globalAlpha = style.mutedAlpha;
 
         // ── 淡入淡出 ────────────────────────────────────────────
@@ -1280,18 +1346,9 @@ export function drawTimelineCanvas(
         /** 该 clip 的 body 矩形（内容坐标），用于**逐条**裁剪。 */
         clip: { left: number; top: number; width: number; height: number };
     }> = [];
-    /** MIDI Take 的复调音符块（最后一遍画，避免被后续块面盖住）。 */
-    const midiTakeNotes: Array<{
-        notes: Array<{
-            x: number;
-            y: number;
-            widthPx: number;
-            heightPx: number;
-            velocity: number;
-            channel: number;
-            muted: boolean;
-            note: number;
-        }>;
+    /** MIDI Take 的音符预览（块或密度带；最后一遍画，避免被后续块面盖住）。 */
+    const midiNotePreviews: Array<{
+        preview: import("../../../../features/midiEditor/midiNotePreview").MidiNotePreview;
         muted: boolean;
         clip: { left: number; top: number; width: number; height: number };
     }> = [];
@@ -1365,17 +1422,23 @@ export function drawTimelineCanvas(
                 },
             });
         }
-        if (clip.midiTakeNotesPx !== undefined && clip.midiTakeNotesPx.length > 0) {
-            midiTakeNotes.push({
-                notes: clip.midiTakeNotesPx,
-                muted: clip.muted,
-                clip: {
-                    left: item.left,
-                    top: item.bodyTop,
-                    width: item.width,
-                    height: item.bodyHeight,
-                },
-            });
+        if (clip.midiNotePreviewPx !== undefined) {
+            const empty =
+                clip.midiNotePreviewPx.mode === "blocks"
+                    ? clip.midiNotePreviewPx.blocks.length === 0
+                    : clip.midiNotePreviewPx.columns.length === 0;
+            if (!empty) {
+                midiNotePreviews.push({
+                    preview: clip.midiNotePreviewPx,
+                    muted: clip.muted,
+                    clip: {
+                        left: item.left,
+                        top: item.bodyTop,
+                        width: item.width,
+                        height: item.bodyHeight,
+                    },
+                });
+            }
         }
         if (clip.midiLoopMarkerOffsetsPx !== undefined) {
             midiLoopMarkers.push({
@@ -1447,12 +1510,10 @@ export function drawTimelineCanvas(
         ctx.restore();
     }
 
-    // ── MIDI Take 的复调音符块 ────────────────────────────────────────
-    if (midiTakeNotes.length > 0) {
+    // ── MIDI Take 的音符预览（块 / 密度带）────────────────────────────
+    if (midiNotePreviews.length > 0) {
         /*
-         * 【颜色只表达身份，音高只由 y 表达】此前这里用 8 项硬编码色相，再按
-         * 黑白键把明度改成 46/60 —— 于是第 9–16 通道回绕到前 8 个，而同一个
-         * 通道在 MIDI 编辑器里又是另一个颜色。现在填充色来自**唯一**的通道身份板
+         * 【颜色只表达身份，音高只由 y 表达】填充色来自**唯一**的通道身份板
          * （features/midiEditor/channelIdentity），与卷帘、参数编辑器 overlay、
          * 通道矩阵逐色相同。
          *
@@ -1463,17 +1524,39 @@ export function drawTimelineCanvas(
         const theme = darkMode ? "dark" : "light";
         const mutedFill = midiChannelMutedFill(theme);
         ctx.save();
-        for (const block of midiTakeNotes) {
+        for (const entry of midiNotePreviews) {
             ctx.save();
             ctx.beginPath();
-            ctx.rect(block.clip.left, block.clip.top, block.clip.width, block.clip.height);
+            ctx.rect(entry.clip.left, entry.clip.top, entry.clip.width, entry.clip.height);
             ctx.clip();
-            for (const note of block.notes) {
+            ctx.globalAlpha = entry.muted ? 0.28 : 1;
+            if (entry.preview.mode === "density") {
+                /*
+                 * 密度带：每像素一列，alpha 随该列的音符数变化。它回答的是
+                 * "这一段有多密、跨多少音高"，而不是"有哪些音符" —— 后者在这个
+                 * 缩放级别本来也读不出来。
+                 */
+                for (const column of entry.preview.columns) {
+                    const paint =
+                        column.channel == null ? null : midiChannelPaint(column.channel, theme);
+                    ctx.globalAlpha = (entry.muted ? 0.28 : 1) * (0.22 + 0.68 * column.density);
+                    ctx.fillStyle = paint?.fill ?? mutedFill;
+                    ctx.fillRect(
+                        entry.clip.left + column.leftPx,
+                        entry.clip.top + column.topPx,
+                        Math.max(1, column.widthPx),
+                        Math.max(1.5, column.heightPx),
+                    );
+                }
+                ctx.restore();
+                continue;
+            }
+            for (const note of entry.preview.blocks) {
                 const paint = midiChannelPaint(note.channel, theme);
-                ctx.globalAlpha = block.muted ? 0.28 : 1;
+                ctx.globalAlpha = entry.muted ? 0.28 : 1;
                 ctx.fillStyle = note.muted ? mutedFill : paint.fill;
-                const x = block.clip.left + note.x;
-                const y = block.clip.top + note.y;
+                const x = entry.clip.left + note.leftPx;
+                const y = entry.clip.top + note.topPx;
                 const w = Math.max(1, note.widthPx);
                 const h = Math.max(1.5, note.heightPx);
                 if (w <= 1.6 || h <= 2.2) {

@@ -428,6 +428,10 @@ test("MIDI Take loop renders one note block per cycle", () => {
         renamingClipId: null,
     });
     expect(model.drawClips[0]?.contentKind).toBe("midi_take");
-    expect(model.drawClips[0]?.midiTakeNotesPx).toHaveLength(3);
-    expect(model.drawClips[0]?.midiTakeNotesPx?.map((note) => note.x)).toEqual([0, 100, 200]);
+    expect(model.drawClips[0]?.previewIdentityKind).toBe("midiNotes");
+    const preview = model.drawClips[0]?.midiNotePreviewPx;
+    expect(preview?.mode).toBe("blocks");
+    if (preview?.mode !== "blocks") return;
+    expect(preview.blocks).toHaveLength(3);
+    expect(preview.blocks.map((block) => block.leftPx)).toEqual([0, 100, 200]);
 });

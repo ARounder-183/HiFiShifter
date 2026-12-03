@@ -40,6 +40,15 @@ import {
     strokeColorForClip,
 } from "../../../../features/midiEditor/pitchCurve.js";
 import {
+    planMidiNotePreview,
+    type MidiNotePreview,
+} from "../../../../features/midiEditor/midiNotePreview.js";
+import {
+    resolveMidiPreviewIdentity,
+    type MidiPreviewIdentityKind,
+} from "../../../../features/midiEditor/previewIdentity.js";
+import { bakedNotesFromKernel, derivePitchRow } from "../../../../features/midiEditor/pitchRow.js";
+import {
     durationToWidthPx,
     secToContentPx,
     secToSpanPx,
@@ -124,6 +133,14 @@ type SparseRenderClip = {
     midiContentKind?: "midi_take" | "pitch_reference";
     /** 是否用前一个有效音高填满音符空隙（后端 `fill_gaps_in_pitch_edit`）。 */
     midiFillGaps?: boolean;
+    /**
+     * 音高来源的**派生规则**（载荷形状，`null` = 不是来源）。
+     *
+     * 时间轴据此把 body 画成派生线而不是音符块（I28）。类型是 `unknown` 因为
+     * 载荷里它既可能是规则对象、也可能是旧布尔；归一化只发生在
+     * `resolveMidiPreviewIdentity` 一处。
+     */
+    midiPitchSource?: unknown;
 };
 export type TimelineCanvasClipModel = {
     id: string;
@@ -239,17 +256,23 @@ export type TimelineCanvasClipModel = {
      * 无标记不绘制。**同样是模型侧投影**：绘制端拿不到 `pxPerSec`。
      */
     midiLoopMarkerOffsetsPx?: number[];
-    /** MIDI Take 的复调音符块（相对 clip 左缘 / body 顶部）。 */
-    midiTakeNotesPx?: Array<{
-        x: number;
-        y: number;
-        widthPx: number;
-        heightPx: number;
-        velocity: number;
-        channel: number;
-        muted: boolean;
-        note: number;
-    }>;
+    /**
+     * 预览身份（I28）：`audio` / `midiNotes` / `midiPitchSource` /
+     * `midiPitchReference`。
+     *
+     * 绘制端据此决定 header 的身份徽标；body 的形态已由下面的字段各自表达
+     * （有 `midiNotePreviewPx` 就画音符，有 `midiPitchCurvePx` 就画线）。
+     *
+     * 可选：缺省 = 不挂徽标。既有测试夹具与基准脚本不必逐一补齐。
+     */
+    previewIdentityKind?: MidiPreviewIdentityKind;
+    /**
+     * MIDI Take 的音符预览（相对 clip 左缘 / body 顶部）。
+     *
+     * `blocks` = 逐枚音符块；`density` = 每像素一列的密度带。两者的**几何都来自**
+     * `planMidiNotePreview`（与参数编辑器同一份），绘制端只负责落笔。
+     */
+    midiNotePreviewPx?: MidiNotePreview;
 };
 
 /**
@@ -353,25 +376,25 @@ function buildMidiPitchCurvePx(args: {
     axis: TimelineAxis;
     clip: SparseRenderClip;
     bodyHeightPx: number;
-    pitchCurve?: { curveStartSec: number; midiCurve: number[]; framePeriodMs: number };
-    pitchRange?: { min: number; max: number };
 }): Array<{ x: number; y: number }> | undefined {
     const clip = args.clip;
-    // 折线只属于音高参考；普通 MIDI Take 画复调音符块。
-    if (resolveClipContentKind(clip) !== "pitch_reference") return undefined;
+    /*
+     * 身份决定 body 画什么（I28）：`midiPitchReference`（旧镜像）与
+     * `midiPitchSource`（当来源的 take）都画**一条线**；`midiNotes` 画音符块；
+     * `audio` 画波形。这里只处理前两种。
+     */
+    const identity = resolveMidiPreviewIdentity(clip);
+    if (identity.kind !== "midiPitchReference" && identity.kind !== "midiPitchSource") {
+        return undefined;
+    }
     const clipLengthSec = Number(clip.lengthSec) || 0;
     if (!(clipLengthSec > 0)) return undefined;
 
     const playbackRate = Number(clip.playbackRate) || 1;
-    let midiCurve: number[];
-    let curveStartSec: number;
-    let framePeriodMs: number;
-    const notes = clip.midiNoteData;
-
     // 每 clip 只算一次内容时长 D（曲线与回绕标记共用）。
     const resolvedContentDurSec = resolveClipContentDurationSec({
         sourcePath: clip.sourcePath,
-        midiNoteData: notes ?? null,
+        midiNoteData: clip.midiNoteData ?? null,
         midiTakeNoteData: clip.midiTakeNoteData ?? null,
         midiTakeLengthSec: clip.midiTakeLengthSec ?? null,
         durationFrames: clip.durationFrames,
@@ -384,61 +407,73 @@ function buildMidiPitchCurvePx(args: {
             ? hostLoopPeriod
             : resolvedContentDurSec;
 
-    if (notes && notes.length > 0) {
-        // 曲线消费窗口：非 Loop 正放 = 起点+长度×速率（派生），倒放 =
-        // [se−len·r, se]（锚定 se，sourceStart 不参与）；与音频渲染的窗口模型
-        // 一致 —— 否则延伸过的倒放 Clip 曲线整体错位（该有声处显示为空）。
-        // se 仅在**缺失/非法**时回退音符范围估计 —— 合法的 0/负值
-        // （倒放静音段锚点）不得被改写，否则派生链整体错位。
-        const seRaw = Number.isFinite(clip.sourceEndSec)
-            ? Number(clip.sourceEndSec)
-            : notes.reduce((max, n) => Math.max(max, n.endSec), 0);
-        const sourceStartSec = Number(clip.sourceStartSec) || 0;
-        const srcEnd = resolveSourceEndSec({
-            loopEnabled: Boolean(clip.loopEnabled),
-            reversed: Boolean(clip.reversed),
-            sourceStartSec,
-            playbackRate: Math.abs(playbackRate) || 1,
-            lengthSec: clipLengthSec,
-            sourceEndSec: seRaw,
-        });
-        const curveWinStart =
-            !clip.loopEnabled && clip.reversed
-                ? srcEnd - Math.max(0, clipLengthSec) * (Math.abs(playbackRate) || 1)
-                : sourceStartSec;
-        const loopCycle = resolveLoopCycleDescriptor({
-            loopEnabled: Boolean(clip.loopEnabled),
-            contentDurationSec: contentDurSec,
-            sourceStartSec,
-            sourceEndSec: srcEnd,
-        });
-        midiCurve = getCachedMidiCurve(
-            notes,
-            clipLengthSec,
-            curveWinStart,
-            srcEnd,
-            playbackRate,
-            Boolean(clip.reversed),
-            clip.midiFillGaps ?? false,
-            loopCycle,
-        );
-        curveStartSec = Number(clip.startSec) || 0;
-        framePeriodMs = FRAME_PERIOD_MS;
+    let notes: ReadonlyArray<{ startSec: number; endSec: number; note: number }>;
+    let fillGaps: boolean;
+    if (identity.kind === "midiPitchSource") {
+        /*
+         * 派生行：与音频**同一条规则**（`derivePitchRow` 与内核 `flatten_with` 由
+         * 共享夹具钉住），与卷帘、参数编辑器**同一串点**。
+         *
+         * 时间轴手里的 `midiTakeNoteData` 是内核的 `baked_notes()`（弯音已烘焙），
+         * 因此直接包成 `BakedNotes` —— 再烘一次就是烘两遍。
+         */
+        const source = clip.midiTakeNoteData ?? clip.midiNoteData ?? [];
+        if (source.length === 0) return undefined;
+        notes = derivePitchRow(bakedNotesFromKernel(source), identity.options);
+        fillGaps = identity.options.fillGaps;
     } else {
-        const pitchData = args.pitchCurve;
-        if (!pitchData || !pitchData.midiCurve || pitchData.midiCurve.length < 2) return undefined;
-        midiCurve = pitchData.midiCurve;
-        curveStartSec = Number(pitchData.curveStartSec ?? clip.startSec) || 0;
-        framePeriodMs = pitchData.framePeriodMs || FRAME_PERIOD_MS;
+        notes = clip.midiNoteData ?? [];
+        fillGaps = clip.midiFillGaps ?? false;
     }
-    if (!midiCurve || midiCurve.length < 2) return undefined;
+    if (notes.length === 0) return undefined;
+
+    // 曲线消费窗口：非 Loop 正放 = 起点+长度×速率（派生），倒放 =
+    // [se−len·r, se]（锚定 se，sourceStart 不参与）；与音频渲染的窗口模型
+    // 一致 —— 否则延伸过的倒放 Clip 曲线整体错位（该有声处显示为空）。
+    // se 仅在**缺失/非法**时回退音符范围估计 —— 合法的 0/负值
+    // （倒放静音段锚点）不得被改写，否则派生链整体错位。
+    const seRaw = Number.isFinite(clip.sourceEndSec)
+        ? Number(clip.sourceEndSec)
+        : notes.reduce((max, note) => Math.max(max, note.endSec), 0);
+    const sourceStartSec = Number(clip.sourceStartSec) || 0;
+    const srcEnd = resolveSourceEndSec({
+        loopEnabled: Boolean(clip.loopEnabled),
+        reversed: Boolean(clip.reversed),
+        sourceStartSec,
+        playbackRate: Math.abs(playbackRate) || 1,
+        lengthSec: clipLengthSec,
+        sourceEndSec: seRaw,
+    });
+    const curveWinStart =
+        !clip.loopEnabled && clip.reversed
+            ? srcEnd - Math.max(0, clipLengthSec) * (Math.abs(playbackRate) || 1)
+            : sourceStartSec;
+    const loopCycle = resolveLoopCycleDescriptor({
+        loopEnabled: Boolean(clip.loopEnabled),
+        contentDurationSec: contentDurSec,
+        sourceStartSec,
+        sourceEndSec: srcEnd,
+    });
+    const midiCurve = getCachedMidiCurve(
+        notes as Array<{ startSec: number; endSec: number; note: number }>,
+        clipLengthSec,
+        curveWinStart,
+        srcEnd,
+        playbackRate,
+        Boolean(clip.reversed),
+        fillGaps,
+        loopCycle,
+    );
+    const curveStartSec = Number(clip.startSec) || 0;
+    const framePeriodMs = FRAME_PERIOD_MS;
+    if (midiCurve.length < 2) return undefined;
 
     // MIDI 值 → y：与搬迁前 MidiPitchTrackCanvas 同一映射（高音在上、
     // 上下各 10% padding）。
     const displayH = args.bodyHeightPx;
     if (!(displayH > 0)) return undefined;
-    const minNote = args.pitchRange?.min ?? 0;
-    const maxNote = args.pitchRange?.max ?? 127;
+    const minNote = 0;
+    const maxNote = 127;
     const noteSpan = Math.max(1, maxNote - minNote);
     const padding = displayH * 0.1;
     const yForMidi = (midiValue: number): number => {
@@ -494,65 +529,61 @@ function buildMidiPitchCurvePx(args: {
 }
 
 /**
- * MIDI / 音高参考块的 Loop 回绕标记 x 偏移（相对 clip 左缘，CSS px）。
+ * MIDI Take 的音符预览（块或密度带）—— 与参数编辑器**同一份几何**（I33）。
  *
- * 流程：`features/midiEditor/pitchCurve.ts` 的 `resolveClipLoopMarkerOffsetsSec` 求出 clip 局部
- * 秒 → 经 `secToSpanPx` 投影为像素。
+ * 流程：
+ * 1. 身份必须是 `midiNotes`（音高来源画派生线，不画音符块 —— 见 I28）；
+ * 2. 用 `buildMidiNoteOccurrences` 把源域音符铺到 clip 局部时间（窗口 / 倒放 /
+ *    速率 / Loop 重复的**唯一**投影）；
+ * 3. 交给 `planMidiNotePreview` 决定"逐枚块"还是"每像素密度带"。
  *
- * 特殊说明：投影必须留在模型侧——绘制端只有内容坐标、拿不到 `pxPerSec`，
- * 自行换算就会重新引入「时间 × 每秒像素」的第二次实现（统一坐标投影的
- * 强制约束）。
+ * 【为什么 `maxOccurrences` 是显式的】它此前缺省 50000：一个 40px 宽的片段也会
+ * 老老实实铺出五万个块，再逐枚画。预算按**宽度**给（每像素 4 枚，下限 2000）：
+ * 到这个量级早已超过密度阈值（每像素 0.5 枚），因此预算只影响"多快降级"，
+ * 不影响降级**判定**。
  *
- * @returns 标记 x 偏移；无标记时为 undefined（不绘制）。
+ * @returns 预览（`blocks` / `density`）；无内容时为 undefined（不绘制）。
  */
-function buildMidiTakeNotesPx(args: {
+function buildMidiNotePreviewPx(args: {
     axis: TimelineAxis;
     clip: SparseRenderClip;
+    widthPx: number;
     bodyHeightPx: number;
-}):
-    | Array<{
-          x: number;
-          y: number;
-          widthPx: number;
-          heightPx: number;
-          velocity: number;
-          channel: number;
-          muted: boolean;
-          note: number;
-      }>
-    | undefined {
-    if (resolveClipContentKind(args.clip) !== "midi_take") return undefined;
-    const notes = args.clip.midiTakeNoteData;
+}): MidiNotePreview | undefined {
+    const clip = args.clip;
+    if (resolveMidiPreviewIdentity(clip).kind !== "midiNotes") return undefined;
+    const notes = clip.midiTakeNoteData;
     if (!notes || notes.length === 0) return undefined;
-    const clipLengthSec = Math.max(0, Number(args.clip.lengthSec) || 0);
+    const clipLengthSec = Math.max(0, Number(clip.lengthSec) || 0);
     if (clipLengthSec <= 1e-9) return undefined;
-    const sourceStartSec = Number(args.clip.sourceStartSec) || 0;
+    const widthPx = Math.max(1, Number(args.widthPx) || 1);
+    const sourceStartSec = Number(clip.sourceStartSec) || 0;
     const contentDurSec = resolveClipContentDurationSec({
-        sourcePath: args.clip.sourcePath,
+        sourcePath: clip.sourcePath,
         midiTakeNoteData: notes,
-        midiTakeLengthSec: args.clip.midiTakeLengthSec,
-        durationFrames: args.clip.durationFrames,
-        sourceSampleRate: args.clip.sourceSampleRate,
-        durationSec: args.clip.durationSec,
+        midiTakeLengthSec: clip.midiTakeLengthSec,
+        durationFrames: clip.durationFrames,
+        sourceSampleRate: clip.sourceSampleRate,
+        durationSec: clip.durationSec,
     });
-    const hostLoopPeriod = Number(args.clip.loopPeriodSec);
+    const hostLoopPeriod = Number(clip.loopPeriodSec);
     const loopContentDurationSec =
         Number.isFinite(hostLoopPeriod) && hostLoopPeriod > 1e-9 ? hostLoopPeriod : contentDurSec;
-    const rawSourceEnd = Number(args.clip.sourceEndSec);
+    const rawSourceEnd = Number(clip.sourceEndSec);
     const seRaw =
         Number.isFinite(rawSourceEnd) && rawSourceEnd > 1e-9
             ? rawSourceEnd
             : (loopContentDurationSec ?? (Number.isFinite(rawSourceEnd) ? rawSourceEnd : 0));
     const srcEnd = resolveSourceEndSec({
-        loopEnabled: Boolean(args.clip.loopEnabled),
-        reversed: Boolean(args.clip.reversed),
+        loopEnabled: Boolean(clip.loopEnabled),
+        reversed: Boolean(clip.reversed),
         sourceStartSec,
-        playbackRate: Math.abs(Number(args.clip.playbackRate) || 1) || 1,
+        playbackRate: Math.abs(Number(clip.playbackRate) || 1) || 1,
         lengthSec: clipLengthSec,
         sourceEndSec: seRaw,
     });
     const loopCycle = resolveLoopCycleDescriptor({
-        loopEnabled: Boolean(args.clip.loopEnabled),
+        loopEnabled: Boolean(clip.loopEnabled),
         contentDurationSec: loopContentDurationSec,
         sourceStartSec,
         sourceEndSec: srcEnd,
@@ -560,12 +591,13 @@ function buildMidiTakeNotesPx(args: {
     const occurrences = buildMidiNoteOccurrences({
         notes,
         clipLengthSec,
-        playbackRate: Number(args.clip.playbackRate) || 1,
-        reversed: Boolean(args.clip.reversed),
-        loopEnabled: Boolean(args.clip.loopEnabled),
+        playbackRate: Number(clip.playbackRate) || 1,
+        reversed: Boolean(clip.reversed),
+        loopEnabled: Boolean(clip.loopEnabled),
         sourceStartSec,
         sourceEndSec: srcEnd,
         loopCycle,
+        maxOccurrences: Math.max(2000, Math.ceil(widthPx * 4)),
     });
     if (occurrences.length === 0) return undefined;
 
@@ -581,39 +613,13 @@ function buildMidiTakeNotesPx(args: {
     }
     if (pitchMax < pitchMin) return undefined;
     const pitchPad = Math.max(1, (pitchMax - pitchMin) * 0.06);
-    pitchMin -= pitchPad;
-    pitchMax += pitchPad;
-    const span = Math.max(1, pitchMax - pitchMin);
-    const noteHeight = Math.max(2.5, Math.min(7, args.bodyHeightPx * 0.12));
-    const pad = Math.max(noteHeight / 2 + 1, args.bodyHeightPx * 0.06);
-    const usable = Math.max(1, args.bodyHeightPx - pad * 2);
-    const out: Array<{
-        x: number;
-        y: number;
-        widthPx: number;
-        heightPx: number;
-        velocity: number;
-        channel: number;
-        muted: boolean;
-        note: number;
-    }> = [];
-    for (const note of occurrences) {
-        const left = secToSpanPx(args.axis, note.startSec);
-        const width = Math.max(1.25, secToSpanPx(args.axis, note.endSec - note.startSec) - 0.6);
-        const normalized = Math.max(0, Math.min(1, (note.note - pitchMin) / span));
-        const y = pad + (1 - normalized) * usable - noteHeight / 2;
-        out.push({
-            x: left,
-            y,
-            widthPx: width,
-            heightPx: noteHeight,
-            velocity: note.velocity,
-            channel: note.channel,
-            muted: note.muted,
-            note: note.note,
-        });
-    }
-    return out.length > 0 ? out : undefined;
+    return planMidiNotePreview({
+        occurrences,
+        widthPx,
+        heightPx: Math.max(1, args.bodyHeightPx),
+        pitchRange: { min: pitchMin - pitchPad, max: pitchMax + pitchPad },
+        pxPerSec: Math.max(1e-6, args.axis.pxPerSec),
+    });
 }
 
 function buildMidiLoopMarkerOffsetsPx(args: {
@@ -674,6 +680,15 @@ function buildMidiLoopMarkerOffsetsPx(args: {
  * `strokeColorForClip` 的缺省回退色。
  */
 function resolveMidiPitchStrokeColor(clip: SparseRenderClip): string {
+    /*
+     * 音高来源是一个**身份**，不是一种素材色：同一条来源放在任何轨道色上都该
+     * 长得一样，而且要与卷帘里的派生线、header 的 `SRC` 徽标同色 —— 否则
+     * "这三个东西是一回事"只能靠记忆。`cyan` 是片段调色板里已有的那一枚，
+     * 直接复用它的描边值，不引入第二份青。
+     */
+    if (resolveMidiPreviewIdentity(clip).kind === "midiPitchSource") {
+        return strokeColorForClip({ color: "cyan" });
+    }
     return strokeColorForClip({ color: clip.color ?? "" });
 }
 
@@ -733,34 +748,6 @@ export function buildSparseClipRenderModel(args: {
      * 也随之消失。缺省 false（与「不传即不画」的保守默认一致）。
      */
     showAllTakes?: boolean;
-    /**
-     * 后端推送的 per-clip 音高曲线（Redux `session.clipPitchCurves`）。
-     *
-     * **时间轴 MIDI 参考块的兜底数据源**；同一条数据也供参数编辑器的
-     * Clip 源音高参考线使用（那里不经过 pv.orig 的单值合成）。
-     *
-     * **兜底数据源**：`clip.midiNoteData` 缺失时（后端 lite 轮询载荷会剥离
-     * `midi_note_data`，见 `to_payload_lite`）由这里提供曲线。
-     *
-     * 【当前接线状态】生产调用方 `kernel/host/timelineKernelHost` **尚未传本参数**
-     * （该文件不在本次改动范围内）——因此当前生效的是 `midiNoteData` 主路径。
-     * 该兜底通道已具备完整的取值/投影/降级逻辑，接线时只需把
-     * `session.clipPitchCurves` 透传进来即可，无需改动本文件其余逻辑。
-     * 键为 clip id；缺省 = 无兜底数据（不绘制）。
-     */
-    clipPitchCurves?: Record<
-        string,
-        { curveStartSec: number; midiCurve: number[]; framePeriodMs: number }
-    >;
-    /**
-     * per-clip 音高值域（Redux `session.clipPitchRanges`），决定 y 映射的上下界。
-     *
-     * 缺省 `0..127`（与搬迁前 `MidiPitchTrackCanvas` 的缺省一致，也正是后端给
-     * 音高参考块写入的 `pitch_range`）。**注意**：Redux 里音频 clip 的值域是
-     * 半音偏移 `-24..24`，与音高参考块的绝对音高值域语义不同——只对
-     * `midiNoteCount != null` 的 clip 取值才不会错配。
-     */
-    clipPitchRanges?: Record<string, { min: number; max: number }>;
 }): {
     drawClips: TimelineCanvasClipModel[];
     overlayClipIdsByTrackId: Record<string, string[]>;
@@ -912,116 +899,123 @@ export function buildSparseClipRenderModel(args: {
     };
 
     const drawClips = args.visibleTracks.flatMap((track, visibleIndex) =>
-        paintOrder(args.visibleTrackClipsById[track.id] ?? []).map((clip) => ({
-            id: clip.id,
-            trackId: clip.trackId,
-            name: clipDisplayName(clip),
-            leftPx: secToContentPx(args.axis, clip.startSec),
-            topPx: (args.startTrackIndex + visibleIndex) * args.rowHeight,
-            widthPx: durationToWidthPx(args.axis, clip.lengthSec),
-            heightPx: Math.max(1, args.rowHeight - CLIP_BODY_PADDING_Y),
-            headerHeightPx: CLIP_HEADER_HEIGHT,
-            fadeInPx: secToSpanPx(
-                args.axis,
-                (clip.autoFadeInSec ?? 0) > 0 ? clip.autoFadeInSec! : clip.fadeInSec,
-            ),
-            fadeOutPx: secToSpanPx(
-                args.axis,
-                (clip.autoFadeOutSec ?? 0) > 0 ? clip.autoFadeOutSec! : clip.fadeOutSec,
-            ),
-            fadeInShape: Number.isFinite(clip.fadeInShape) ? clip.fadeInShape : 0,
-            hostFades: clip.hostFades,
-            fadeOutShape: Number.isFinite(clip.fadeOutShape) ? clip.fadeOutShape : 0,
-            fadeInDir: clip.fadeInDir ?? 0,
-            fadeOutDir: clip.fadeOutDir ?? 0,
-            selected:
-                multiSelectedSet != null
-                    ? multiSelectedSet.has(clip.id)
-                    : args.selectedClipId === clip.id,
-            hovered: args.hoveredClipId === clip.id && clip.groupId == null,
-            muted: clip.muted,
-            // 渲染块与命中块同口径：item 层增益（见 clipGain.ts）。
-            gain: clipItemGain(clip),
-            playbackRate: clip.playbackRate,
-            groupId: clip.groupId,
-            isMidiClip: resolveClipContentKind(clip) !== "audio",
-            contentKind: resolveClipContentKind(clip),
-            awaitingHostAudio: isAwaitingHostAudio(clip),
-            trackColor: track.color,
-            isRenaming: clip.id === args.renamingClipId,
-            snapOffsetPx: secToSpanPx(args.axis, Number(clip.snapOffsetSec) || 0),
-            hasOverlap: overlappingClipIds.has(clip.id),
-            leadingOverlapPx: secToSpanPx(
-                args.axis,
-                args.leadingOverlapSecByClipId?.[clip.id] ?? 0,
-            ),
-            coveredUntilPx: (() => {
-                const coveredUntilSec = coveredUntilSecByClipId.get(clip.id);
-                if (coveredUntilSec === undefined) return 0;
-                const clipLeftPx = secToContentPx(args.axis, clip.startSec);
-                return Math.max(
-                    0,
-                    Math.min(
-                        durationToWidthPx(args.axis, clip.lengthSec),
-                        secToContentPx(args.axis, coveredUntilSec) - clipLeftPx,
+        paintOrder(args.visibleTrackClipsById[track.id] ?? []).map((clip) => {
+            /*
+             * 身份只解析一次：它是"这条片段是什么"的唯一判据（I28），对象字面量
+             * 里三个字段（预览形态、身份 kind、描边色）都从它派生。
+             */
+            const identity = resolveMidiPreviewIdentity(clip);
+            return {
+                id: clip.id,
+                trackId: clip.trackId,
+                name: clipDisplayName(clip),
+                leftPx: secToContentPx(args.axis, clip.startSec),
+                topPx: (args.startTrackIndex + visibleIndex) * args.rowHeight,
+                widthPx: durationToWidthPx(args.axis, clip.lengthSec),
+                heightPx: Math.max(1, args.rowHeight - CLIP_BODY_PADDING_Y),
+                headerHeightPx: CLIP_HEADER_HEIGHT,
+                fadeInPx: secToSpanPx(
+                    args.axis,
+                    (clip.autoFadeInSec ?? 0) > 0 ? clip.autoFadeInSec! : clip.fadeInSec,
+                ),
+                fadeOutPx: secToSpanPx(
+                    args.axis,
+                    (clip.autoFadeOutSec ?? 0) > 0 ? clip.autoFadeOutSec! : clip.fadeOutSec,
+                ),
+                fadeInShape: Number.isFinite(clip.fadeInShape) ? clip.fadeInShape : 0,
+                hostFades: clip.hostFades,
+                fadeOutShape: Number.isFinite(clip.fadeOutShape) ? clip.fadeOutShape : 0,
+                fadeInDir: clip.fadeInDir ?? 0,
+                fadeOutDir: clip.fadeOutDir ?? 0,
+                selected:
+                    multiSelectedSet != null
+                        ? multiSelectedSet.has(clip.id)
+                        : args.selectedClipId === clip.id,
+                hovered: args.hoveredClipId === clip.id && clip.groupId == null,
+                muted: clip.muted,
+                // 渲染块与命中块同口径：item 层增益（见 clipGain.ts）。
+                gain: clipItemGain(clip),
+                playbackRate: clip.playbackRate,
+                groupId: clip.groupId,
+                isMidiClip: resolveClipContentKind(clip) !== "audio",
+                contentKind: resolveClipContentKind(clip),
+                awaitingHostAudio: isAwaitingHostAudio(clip),
+                trackColor: track.color,
+                isRenaming: clip.id === args.renamingClipId,
+                snapOffsetPx: secToSpanPx(args.axis, Number(clip.snapOffsetSec) || 0),
+                hasOverlap: overlappingClipIds.has(clip.id),
+                leadingOverlapPx: secToSpanPx(
+                    args.axis,
+                    args.leadingOverlapSecByClipId?.[clip.id] ?? 0,
+                ),
+                coveredUntilPx: (() => {
+                    const coveredUntilSec = coveredUntilSecByClipId.get(clip.id);
+                    if (coveredUntilSec === undefined) return 0;
+                    const clipLeftPx = secToContentPx(args.axis, clip.startSec);
+                    return Math.max(
+                        0,
+                        Math.min(
+                            durationToWidthPx(args.axis, clip.lengthSec),
+                            secToContentPx(args.axis, coveredUntilSec) - clipLeftPx,
+                        ),
+                    );
+                })(),
+                trailingHeaderOverlapPx: (() => {
+                    const coveredFromSec = trailingHeaderOverlapSecByClipId.get(clip.id);
+                    if (coveredFromSec === undefined) return 0;
+                    const clipEndPx = secToContentPx(args.axis, clip.startSec + clip.lengthSec);
+                    return Math.max(
+                        0,
+                        Math.min(
+                            durationToWidthPx(args.axis, clip.lengthSec),
+                            clipEndPx - secToContentPx(args.axis, coveredFromSec),
+                        ),
+                    );
+                })(),
+                silenceSpansPx: buildSilenceSpansPx({
+                    axis: args.axis,
+                    clipStartSec: clip.startSec,
+                    clipLengthSec: clip.lengthSec,
+                    segments: args.silenceSegmentsByClipId?.[clip.id],
+                }),
+                takeLaneSeparatorOffsetsPx: buildTakeLaneSeparatorOffsets({
+                    clip,
+                    showAllTakes: args.showAllTakes === true,
+                    bodyHeightPx: Math.max(
+                        1,
+                        args.rowHeight - CLIP_BODY_PADDING_Y - CLIP_HEADER_HEIGHT,
                     ),
-                );
-            })(),
-            trailingHeaderOverlapPx: (() => {
-                const coveredFromSec = trailingHeaderOverlapSecByClipId.get(clip.id);
-                if (coveredFromSec === undefined) return 0;
-                const clipEndPx = secToContentPx(args.axis, clip.startSec + clip.lengthSec);
-                return Math.max(
-                    0,
-                    Math.min(
-                        durationToWidthPx(args.axis, clip.lengthSec),
-                        clipEndPx - secToContentPx(args.axis, coveredFromSec),
+                }),
+                previewIdentityKind: identity.kind,
+                midiPitchCurvePx: buildMidiPitchCurvePx({
+                    axis: args.axis,
+                    clip,
+                    bodyHeightPx: Math.max(
+                        1,
+                        args.rowHeight - CLIP_BODY_PADDING_Y - CLIP_HEADER_HEIGHT,
                     ),
-                );
-            })(),
-            silenceSpansPx: buildSilenceSpansPx({
-                axis: args.axis,
-                clipStartSec: clip.startSec,
-                clipLengthSec: clip.lengthSec,
-                segments: args.silenceSegmentsByClipId?.[clip.id],
-            }),
-            takeLaneSeparatorOffsetsPx: buildTakeLaneSeparatorOffsets({
-                clip,
-                showAllTakes: args.showAllTakes === true,
-                bodyHeightPx: Math.max(
-                    1,
-                    args.rowHeight - CLIP_BODY_PADDING_Y - CLIP_HEADER_HEIGHT,
-                ),
-            }),
-            midiPitchCurvePx: buildMidiPitchCurvePx({
-                axis: args.axis,
-                clip,
-                bodyHeightPx: Math.max(
-                    1,
-                    args.rowHeight - CLIP_BODY_PADDING_Y - CLIP_HEADER_HEIGHT,
-                ),
-                pitchCurve: args.clipPitchCurves?.[clip.id],
-                pitchRange: args.clipPitchRanges?.[clip.id],
-            }),
-            // 描边色只在真有折线时才产出（与「缺省即不画」的约定一致，
-            // 不为音频 clip 白写一个字段）。
-            midiPitchStroke:
-                resolveClipContentKind(clip) !== "audio"
-                    ? resolveMidiPitchStrokeColor(clip)
-                    : undefined,
-            midiTakeNotesPx: buildMidiTakeNotesPx({
-                axis: args.axis,
-                clip,
-                bodyHeightPx: Math.max(
-                    1,
-                    args.rowHeight - CLIP_BODY_PADDING_Y - CLIP_HEADER_HEIGHT,
-                ),
-            }),
-            midiLoopMarkerOffsetsPx: buildMidiLoopMarkerOffsetsPx({
-                axis: args.axis,
-                clip,
-            }),
-        })),
+                }),
+                // 描边色只在真有折线时才产出（与「缺省即不画」的约定一致，
+                // 不为音频 clip 白写一个字段）。
+                midiPitchStroke:
+                    identity.kind === "midiPitchReference" || identity.kind === "midiPitchSource"
+                        ? resolveMidiPitchStrokeColor(clip)
+                        : undefined,
+                midiNotePreviewPx: buildMidiNotePreviewPx({
+                    axis: args.axis,
+                    clip,
+                    widthPx: durationToWidthPx(args.axis, clip.lengthSec),
+                    bodyHeightPx: Math.max(
+                        1,
+                        args.rowHeight - CLIP_BODY_PADDING_Y - CLIP_HEADER_HEIGHT,
+                    ),
+                }),
+                midiLoopMarkerOffsetsPx: buildMidiLoopMarkerOffsetsPx({
+                    axis: args.axis,
+                    clip,
+                }),
+            };
+        }),
     );
 
     const overlayClipIdsByTrackId = Object.fromEntries(

@@ -23,6 +23,7 @@ import { canEditItemGain } from "../../../../services/hostCapabilities";
 import {
     resolveTimelineClipHeaderVisibility,
     type TimelineClipHeaderContentKind,
+    type TimelineClipIdentityKind,
 } from "./timelineClipHeaderVisibility.js";
 
 // ── Font helpers ─────────────────────────────────────────────────────────
@@ -529,6 +530,12 @@ export function buildTimelineClipVisualStyle(args: {
      * 片段内容类型。缺省 audio；isPitchAdjustment 仅保留给旧调用点。
      */
     contentKind?: TimelineClipHeaderContentKind;
+    /**
+     * 预览身份（与 contentKind 正交）：决定是否挂 `SRC` / `MIDI` 徽标。
+     *
+     * 缺省 `null` = 不挂徽标（旧调用点 / 基准脚本不需要它）。
+     */
+    identityKind?: TimelineClipIdentityKind | null;
     /** @deprecated 使用 contentKind。true 等价于 pitch_reference。 */
     isPitchAdjustment?: boolean;
     groupId?: string;
@@ -595,6 +602,17 @@ export function buildTimelineClipVisualStyle(args: {
     showMuteBadge: boolean;
     showChainBadge: boolean;
     showFormantBadge: boolean;
+    /** 身份徽标（`SRC` / `MIDI`）：状态，不是按钮。 */
+    showIdentityBadge: boolean;
+    identityBadgeLabel: string;
+    identityBadgeFill: string;
+    identityBadgeStroke: string;
+    identityBadgeTextFill: string;
+    identityBadgeWidth: number;
+    identityBadgeHeight: number;
+    identityBadgeRadius: number;
+    identityBadgeOffsetX: number;
+    identityBadgeOffsetY: number;
     showGainKnob: boolean;
     showGainLabel: boolean;
     showName: boolean;
@@ -641,7 +659,9 @@ export function buildTimelineClipVisualStyle(args: {
         showPlaybackRate,
         showGainLabel,
         showName,
-    } = resolveTimelineClipHeaderVisibility(args.widthPx, contentKind);
+        showSourceBadge,
+        showMidiBadge,
+    } = resolveTimelineClipHeaderVisibility(args.widthPx, contentKind, args.identityKind ?? null);
     // ARA-only 宿主读不到 item D_VOL：旋钮不显示（读数由 gainEditable 兜底）。
     const gainEditable = canEditItemGain();
     const showGainKnob = gainKnobAllowed && gainEditable;
@@ -702,7 +722,22 @@ export function buildTimelineClipVisualStyle(args: {
             : showGainKnob
               ? gainKnobCenterOffsetX + gainKnobRadius + 2
               : 8;
-    const leadingControlsWidth = controlsRightEdge + 10;
+    /*
+     * 身份徽标：`SRC`（音高来源）/ `MIDI`（普通 MIDI 内容）。两者互斥 ——
+     * 一条片段在预览上只有一种身份 —— 因此**一个槽位**就够了，不需要两套
+     * 偏移量。它排在控件条的最右端：控件是"能点的"，身份是"读的"。
+     */
+    const identityBadgeLabel = showSourceBadge ? "SRC" : showMidiBadge ? "MIDI" : "";
+    const showIdentityBadge = identityBadgeLabel.length > 0;
+    const identityBadgeWidth = showSourceBadge ? 26 : showMidiBadge ? 30 : 0;
+    const identityBadgeHeight = 14;
+    const identityBadgeRadius = 4;
+    const identityBadgeOffsetX = controlsRightEdge + 2;
+    const identityBadgeOffsetY = 3;
+    const controlsRightEdgeWithBadge = showIdentityBadge
+        ? identityBadgeOffsetX + identityBadgeWidth
+        : controlsRightEdge;
+    const leadingControlsWidth = controlsRightEdgeWithBadge + 10;
 
     // Chain badge：禁用=红（白字）、激活=金（深字）、中性=随主题的半透明底。
     const chainBadgeFill = args.isGroupDisabled
@@ -727,7 +762,7 @@ export function buildTimelineClipVisualStyle(args: {
             ? "rgba(235, 240, 248, 0.95)"
             : "rgba(28, 32, 40, 0.92)";
 
-    const textStartPx = controlsRightEdge + 6;
+    const textStartPx = controlsRightEdgeWithBadge + 6;
 
     // Font-aware average char width for name truncation.
     // 平均字宽只依赖 (fontStyle, fontFamily) 这一个组合，而它此前**每个 clip
@@ -811,6 +846,39 @@ export function buildTimelineClipVisualStyle(args: {
         formantBadgeRadius,
         formantBadgeOffsetX,
         formantBadgeOffsetY,
+        /*
+         * 来源徽标用**固定的青**，不是片段颜色：音高来源是一个身份，不是一种
+         * 素材色。同一条来源放在任何轨道色上都该长得一样，而且要与卷帘里的
+         * 派生线同色 —— 否则"这两个东西是一回事"只能靠记忆。
+         */
+        showIdentityBadge,
+        identityBadgeLabel,
+        identityBadgeFill: showSourceBadge
+            ? darkMode
+                ? "rgba(34, 211, 238, 0.20)"
+                : "rgba(8, 145, 178, 0.18)"
+            : darkMode
+              ? "rgba(255, 255, 255, 0.14)"
+              : "rgba(0, 0, 0, 0.16)",
+        identityBadgeStroke: showSourceBadge
+            ? darkMode
+                ? "rgba(34, 211, 238, 0.55)"
+                : "rgba(8, 145, 178, 0.50)"
+            : darkMode
+              ? "rgba(255, 255, 255, 0.25)"
+              : "rgba(0, 0, 0, 0.28)",
+        identityBadgeTextFill: showSourceBadge
+            ? darkMode
+                ? "rgba(34, 211, 238, 0.95)"
+                : "rgba(8, 145, 178, 0.95)"
+            : darkMode
+              ? "rgba(235, 240, 248, 0.95)"
+              : "rgba(28, 32, 40, 0.92)",
+        identityBadgeWidth,
+        identityBadgeHeight,
+        identityBadgeRadius,
+        identityBadgeOffsetX,
+        identityBadgeOffsetY,
         gainKnobFill: darkMode ? "rgba(255, 255, 255, 0.16)" : "rgba(0, 0, 0, 0.2)",
         gainKnobStroke: darkMode ? "rgba(255, 255, 255, 0.32)" : "rgba(0, 0, 0, 0.38)",
         gainKnobIndicator: darkMode ? "rgba(235, 240, 248, 0.95)" : "rgba(28, 32, 40, 0.95)",
