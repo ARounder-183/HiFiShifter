@@ -124,7 +124,8 @@ export interface MidiGestureContext {
         endSec?: number,
         latch?: MidiSnapLatch,
     ) => MidiNote;
-    readonly seekToSource: (sourceSec: number, noSnap: boolean) => void;
+    /** 定位播放头（导航，**不吸附**，见 I30）。 */
+    readonly seekToSource: (sourceSec: number) => void;
     readonly stopAudition: () => void;
     readonly auditionDrawNote: (note: MidiNote) => void;
     /** 拖动已有音符时，主音符音高变化才发一个短音（去重 + 节流在 hook 里）。 */
@@ -235,7 +236,7 @@ function commitDraft(
 }
 
 /**
- * 单击（没有越过阈值）的收尾：范围选择或定位播放头。
+ * **空白**单击（没有越过阈值）的收尾：范围选择或定位播放头。
  *
  * 【空白单击只移动播放光标，绝不创建音符】单击与拖拽的差别不是"做不做"，而是
  * "拖出来了没有"。
@@ -244,7 +245,7 @@ function commitDraft(
  * 若按下就做范围选择，用户按住它想拖音符时会先把选区改掉。范围选择也不 seek：
  * 用户在做选择，不是在做定位。
  */
-function releaseAsClick(gesture: MidiGestureBase, ctx: MidiGestureContext): void {
+function releaseAsBlankClick(gesture: MidiGestureBase, ctx: MidiGestureContext): void {
     ctx.draftRef.current = null;
     if (gesture.downMods.rangeSelectActive && ctx.snapshotRef.current) {
         const anchor =
@@ -265,8 +266,21 @@ function releaseAsClick(gesture: MidiGestureBase, ctx: MidiGestureContext): void
         return;
     }
     ctx.repaint();
-    // 免吸附修饰键在按下时冻结（`startLatch.noSnap`），与绘制同一条。
-    ctx.seekToSource(gesture.anchorPoint.sec, gesture.startLatch.noSnap);
+    ctx.seekToSource(gesture.anchorPoint.sec);
+}
+
+/**
+ * **音符**单击（没有越过阈值）的收尾：只选择，**不定位**。
+ *
+ * 【为什么与空白单击分开】点一个对象是"选中它"，不是"从这里开始播"。
+ * 时间轴上点一个片段只选中、播放头不动；MIDI 编辑器里点一枚音符却会把播放头
+ * 拖走 —— 于是播放中选音符会不断让音频跳位，同一件事在两个面板两个结果。
+ *
+ * 旧实现把两者合在 `releaseAsClick` 里，7 种手势共用它，其中 5 种是音符手势。
+ */
+function releaseAsNoteClick(_gesture: MidiGestureBase, ctx: MidiGestureContext): void {
+    ctx.draftRef.current = null;
+    ctx.repaint();
 }
 
 /** 移动类手势（移动 / 左拉伸 / 右拉伸）的公共实现。 */
@@ -498,13 +512,13 @@ function beginRightDrag(gesture: MidiGestureBase, ctx: MidiGestureContext): void
 export const MIDI_GESTURE_TABLE = {
     empty: {
         onMove: () => undefined,
-        onRelease: (gesture, ctx) => releaseAsClick(gesture, ctx),
+        onRelease: (gesture, ctx) => releaseAsBlankClick(gesture, ctx),
     },
     draw: {
         onMove: (gesture, ctx, point, event) => drawMove(gesture, ctx, point, event),
         onRelease: (gesture, ctx) => {
             if (!gesture.dragging) {
-                releaseAsClick(gesture, ctx);
+                releaseAsBlankClick(gesture, ctx);
                 return;
             }
             const draft = ctx.draftRef.current;
@@ -531,7 +545,7 @@ export const MIDI_GESTURE_TABLE = {
         onMove: (gesture, ctx, _point, event) => moveLike(gesture, ctx, "move", event),
         onRelease: (gesture, ctx) => {
             if (!gesture.dragging) {
-                releaseAsClick(gesture, ctx);
+                releaseAsNoteClick(gesture, ctx);
                 return;
             }
             commitDraft(ctx, gesture, gesture.indices);
@@ -542,7 +556,7 @@ export const MIDI_GESTURE_TABLE = {
         onMove: (gesture, ctx, _point, event) => moveLike(gesture, ctx, "left", event),
         onRelease: (gesture, ctx) => {
             if (!gesture.dragging) {
-                releaseAsClick(gesture, ctx);
+                releaseAsNoteClick(gesture, ctx);
                 return;
             }
             commitDraft(ctx, gesture, gesture.indices);
@@ -553,7 +567,7 @@ export const MIDI_GESTURE_TABLE = {
         onMove: (gesture, ctx, _point, event) => moveLike(gesture, ctx, "right", event),
         onRelease: (gesture, ctx) => {
             if (!gesture.dragging) {
-                releaseAsClick(gesture, ctx);
+                releaseAsNoteClick(gesture, ctx);
                 return;
             }
             commitDraft(ctx, gesture, gesture.indices);
@@ -563,7 +577,7 @@ export const MIDI_GESTURE_TABLE = {
         onMove: (gesture, ctx, _point, event) => copyMove(gesture, ctx, event),
         onRelease: (gesture, ctx) => {
             if (!gesture.dragging) {
-                releaseAsClick(gesture, ctx);
+                releaseAsNoteClick(gesture, ctx);
                 return;
             }
             // 副本追加在 base 之后，取尾部即可（原音符保持不动）。
@@ -578,7 +592,7 @@ export const MIDI_GESTURE_TABLE = {
         onMove: (gesture, ctx, point, event) => eraseMove(gesture, ctx, point, event),
         onRelease: (gesture, ctx) => {
             if (!gesture.dragging) {
-                releaseAsClick(gesture, ctx);
+                releaseAsNoteClick(gesture, ctx);
                 return;
             }
             const indices = [...gesture.erased].sort((a, b) => a - b);

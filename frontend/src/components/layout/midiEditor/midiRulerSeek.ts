@@ -20,11 +20,8 @@
  * 3. **失焦收尾**：切窗时 mouseup 不送达，必须摘监听且**不提交**最后坐标。
  */
 import { planSeekGesture } from "../timeline/kernel/interaction/seekGesture";
-import { clearSnapHighlights, SNAP_HIGHLIGHT_GROUP } from "../../../utils/snapHighlight";
-import { beginSnapGesture, endSnapGesture } from "../../../utils/timelineSnapping";
 import { registerDragAbort } from "../../../utils/gestureFocusGuard";
 import type { ClipInfo } from "../../../features/session/sessionTypes";
-import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 import { resolveMidiSourceSeek } from "./midiSeekTarget";
 
 /**
@@ -50,13 +47,6 @@ export interface MidiRulerSeekArgs {
     readonly clip: ClipInfo | null;
     /** 草稿片段的工程域起点（没有绑定片段时用，见 `resolveMidiSourceSeek`）。 */
     readonly draftStartSec: number;
-    /** 音乐网格（I18）：标尺落点与卷帘网格必须同一份。 */
-    readonly grid: MidiMusicalGrid;
-    readonly snapEnabled: boolean;
-    /** 按下那一刻的"免吸附"状态（用户配置的绑定，不是写死的 Shift）。 */
-    readonly noSnapAtPress: boolean;
-    /** 拖动中按事件现算"免吸附"（用户随时可以按下 / 松开修饰键）。 */
-    readonly noSnapAt: (event: MouseEvent) => boolean;
     /** 播放态的**实时**判定（store，不是滞后的镜像）。 */
     readonly isPlaying: () => boolean;
     readonly readViewport: () => { readonly scrollLeftPx: number; readonly pxPerSec: number };
@@ -72,7 +62,6 @@ export interface MidiRulerSeekArgs {
  */
 export function startMidiRulerSeek(args: MidiRulerSeekArgs): () => void {
     const isPlayingNow = () => Boolean(args.isPlaying());
-    let noSnap = args.noSnapAtPress;
     let lastClientX = args.clientX;
     let pendingClientX: number | null = null;
     let frame: number | null = null;
@@ -91,9 +80,6 @@ export function startMidiRulerSeek(args: MidiRulerSeekArgs): () => void {
             sourceSec,
             clip: args.clip,
             draftStartSec: args.draftStartSec,
-            snapEnabled: args.snapEnabled,
-            grid: args.grid,
-            noSnap,
         });
     };
 
@@ -131,11 +117,10 @@ export function startMidiRulerSeek(args: MidiRulerSeekArgs): () => void {
 
     // ── 按下 ───────────────────────────────────────────────────────
     /*
-     * 标尺拖动也是一次"吸附感知的手势"：拖动期间按住免吸附键，吸附按钮必须翻灰。
-     * 登记在 "midi" 名下（I24），与卷帘手势共用同一个主人 —— 它们不会同时发生，
-     * 深度也不会互相抵消。
+     * 【为什么这里不登记吸附手势】拖动标尺**不吸附任何东西**（I30）。旧实现登记了
+     * `beginSnapGesture("midi")`，于是拖标尺时工具条的吸附按钮翻灰 —— 一个"正在
+     * 吸附"的视觉承诺，而这次拖动一个格点都不会吸。
      */
-    beginSnapGesture("midi");
     if (planSeekGesture("press", isPlayingNow()).playhead === "commit") {
         write(args.clientX, true);
     }
@@ -146,14 +131,12 @@ export function startMidiRulerSeek(args: MidiRulerSeekArgs): () => void {
     });
 
     const onMove = (event: MouseEvent) => {
-        noSnap = args.noSnapAt(event);
         queue(event.clientX);
     };
 
     const finish = (commitRelease: boolean) => {
         if (disposed) return;
         disposed = true;
-        endSnapGesture("midi");
         cancelFrame();
         unsubscribeAbort();
         unsubscribeViewport();
@@ -163,8 +146,6 @@ export function startMidiRulerSeek(args: MidiRulerSeekArgs): () => void {
         if (commitRelease && planSeekGesture("release", isPlayingNow()).playhead === "commit") {
             write(lastClientX, true);
         }
-        // 拖动中间帧可能发布过吸附高亮：不清会冻结在画面上。
-        clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
     };
 
     const onUp = (event: MouseEvent) => {

@@ -19,6 +19,7 @@ import { getActiveSurface, resolveSurfaceFromTarget } from "../uiFocus/focusSurf
 import { resolveToolScope } from "../session/toolMode";
 import { consumeHoldRepeatKeyDown } from "./holdRepeat";
 import { isShortcutSuppressed } from "../../ui/shortcutScope";
+import { midiEditorOwnsEscape } from "../../components/layout/midiEditor/midiEditorActiveRoot";
 import {
     matchesKeybinding,
     matchesAnyKeybinding,
@@ -440,6 +441,14 @@ export function useKeybindings(handler: KeybindingActionHandler): void {
                 domain,
                 toolScopeRef.current,
             );
+            /*
+             * Esc 归 MIDI 面板所有时让路（见 `midiEditorActiveRoot.claimMidiEscape`）。
+             *
+             * 面板的 Esc 有一条优先级链（手势 → 层栈 → 选区），它必须独占这一次
+             * 按键。这里**不** preventDefault、**不** stopPropagation：面板自己的
+             * window 捕获监听随后就能收到它。
+             */
+            if (matched === "midiEditor.deselect" && midiEditorOwnsEscape()) return;
             if (!matched) {
                 /*
                  * 一条绑定都没命中 ⇒ 这个键可能是**宿主的**。

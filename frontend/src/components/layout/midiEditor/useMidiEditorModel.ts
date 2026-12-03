@@ -120,6 +120,7 @@ import { fetchTimeline } from "../../../features/session/sessionSlice";
 import { paramsApi } from "../../../services/api/params";
 import type { MidiBakeRequestPayload } from "../../../features/midiEditor/pitchSourceBake";
 import { MIDI_PITCH_SOURCE_CHANNEL_COUNT } from "../../../features/midiEditor/pitchSource";
+import { claimMidiEscape } from "./midiEditorActiveRoot";
 import { setClipStateRemote } from "../../../features/session/thunks/timelineThunks";
 import { useMidiGhostNotes } from "./useMidiGhostNotes";
 import { useMidiDialogs } from "./useMidiDialogs";
@@ -729,9 +730,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         readDraftStartSec,
         dispatch,
         store,
-        grid: musicalGrid,
-        snapEnabled,
-        isNoSnapEvent,
         readViewport,
         subscribeViewport: viewportApi.subscribe,
         viewportRef,
@@ -1424,6 +1422,14 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * 同 target 的另一个，于是"关检查器"与"清空选区"同时发生。现在所有层都进
      * `midiLayerStack`，只有一个出口。
      */
+    /*
+     * 声明 Esc 归本面板所有（见 `midiEditorActiveRoot.claimMidiEscape`）。
+     *
+     * 与下面的监听是**同一件事的两半**：声明让全局分发器让路，监听接手优先级链。
+     * 缺了声明，拖到一半按 Esc 会先被全局的 `midiEditor.deselect` 清空选区。
+     */
+    React.useEffect(() => claimMidiEscape(), []);
+
     React.useEffect(() => {
         const onKeyDown = (event: KeyboardEvent) => {
             if (event.key !== "Escape") return;

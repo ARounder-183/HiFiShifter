@@ -302,13 +302,22 @@ export function useMidiEditorCanvasHandlers(
                     indices = [hit.index];
                     intentional = false;
                 }
-                // 锚点：点击即更新（Shift 范围选择从这里扩展）。
-                selectionAnchorRef.current = anchorFromNote(
-                    base,
-                    hit.index,
-                    point.sec,
-                    point.pitch,
-                );
+                /*
+                 * 锚点：**只有普通点击才更新**。
+                 *
+                 * 【为什么范围选择不能更新它】Shift 点击的语义是"从上次锚点扩到这里"。
+                 * 若按下时无条件把锚点改成按下点，松手时 `anchor === target`，范围选择
+                 * 算出的矩形恒为零宽 —— 用户看到的是"Shift 点击只选中了它自己"。
+                 * 这与 `midiSelection` 三处注释（"Shift 点击 = 从锚点范围选择"）直接矛盾。
+                 */
+                if (!mods.rangeSelectActive) {
+                    selectionAnchorRef.current = anchorFromNote(
+                        base,
+                        hit.index,
+                        point.sec,
+                        point.pitch,
+                    );
+                }
                 if (indices.length === 0) return;
 
                 /*
@@ -347,7 +356,10 @@ export function useMidiEditorCanvasHandlers(
              * 只读不是"不能移动播放头"：空手势在只读 take 上同样成立，只是永远
              * 不会升级成绘制。
              */
-            selectionAnchorRef.current = anchorFromPoint(point.sec, point.pitch);
+            // 同音符分支：范围选择的锚点必须留给"上一次普通点击"。
+            if (!mods.rangeSelectActive) {
+                selectionAnchorRef.current = anchorFromPoint(point.sec, point.pitch);
+            }
             // 无修饰键的空白按下 = 开始一次全新选择（与 DAW 一致）；带多选 / 范围
             // 修饰键时保留当前选区 —— 用户辛苦选出的和弦不该被一次空白点击丢掉。
             if (!mods.multiSelectToggleActive && !mods.rangeSelectActive) {

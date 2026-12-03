@@ -7,8 +7,6 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { testGrid } from "../../../test/midiGrid";
-
 import { midiRulerSourceSecAt, startMidiRulerSeek } from "./midiRulerSeek";
 import type { ClipInfo } from "../../../features/session/sessionTypes";
 
@@ -61,17 +59,13 @@ function notifyViewport(): void {
     for (const listener of listeners) listener();
 }
 
-function start(args: { playing?: boolean; clientX?: number; noSnap?: boolean } = {}) {
+function start(args: { playing?: boolean; clientX?: number } = {}) {
     return startMidiRulerSeek({
         clientX: args.clientX ?? 0,
         ruler,
         clip: CLIP,
         // 有片段时草稿原点不参与映射（用例里恒为 0）。
         draftStartSec: 0,
-        grid: testGrid(0.25),
-        snapEnabled: true,
-        noSnapAtPress: args.noSnap ?? false,
-        noSnapAt: () => false,
         isPlaying: () => args.playing ?? false,
         readViewport: () => ({ ...viewport }),
         applyPlayhead: (sec, commit) => writes.push({ sec, commit }),
@@ -166,8 +160,8 @@ describe("startMidiRulerSeek", () => {
         expect(scheduler.size).toBe(1);
         scheduler.flush();
         expect(writes).toHaveLength(1);
-        // 指针 60px ⇒ 源 0.6s ⇒ 吸到 0.25 网格 = 0.5s ⇒ 工程 10.5s。
-        expect(writes[0]).toEqual({ sec: 10.5, commit: false });
+        // 指针 60px ⇒ 源 0.6s ⇒ 工程 10.6s（导航不吸附，见 I30）。
+        expect(writes[0]).toEqual({ sec: 10.6, commit: false });
     });
 
     it("视口重放：拖动中滚动后，按最后指针重算落点", () => {
@@ -190,8 +184,13 @@ describe("startMidiRulerSeek", () => {
         expect(writes).toEqual([]);
     });
 
-    it("免吸附修饰键在按下时冻结：源域不吸收网格", () => {
-        start({ clientX: 113, noSnap: true });
+    /*
+     * ★ 导航不吸附（I30）：1.13 秒原样落点，不是 1.25。
+     *
+     * 这条曾经需要按住"免吸附"修饰键才能通过 —— 而导航根本不该有吸附这回事。
+     */
+    it("标尺落点是连续的（不吸附）", () => {
+        start({ clientX: 113 });
         expect(writes[0]!.sec).toBeCloseTo(11.13, 9);
     });
 });

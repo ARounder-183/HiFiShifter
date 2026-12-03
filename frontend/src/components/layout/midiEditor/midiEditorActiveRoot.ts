@@ -51,6 +51,37 @@ export function readActiveMidiEditorRoot(): HTMLElement | null {
     return activeMidiEditorRoot;
 }
 
+/*
+ * ── Esc 的归属 ──────────────────────────────────────────────────────
+ *
+ * 面板的 Esc 有一条**优先级链**（手势 → 层栈 → 选区），它必须独占这一次按键。
+ * 而全局快捷键分发器也绑着裸 Esc（`midiEditor.deselect`），且它挂在 window 捕获
+ * 阶段、注册得**更早** —— 同一 target 上的两个捕获监听按注册顺序执行，
+ * `stopPropagation` 拦不住同 target 的另一个。于是"拖到一半按 Esc"会同时
+ * **取消手势**和**清空选区**。
+ *
+ * 【为什么是"声明归属"而不是抢注册顺序】注册顺序由挂载时机决定，任何"我先挂"
+ * 的写法都会在下一次重构里失效。而"谁拥有这个键"本来就该由**表面**回答 ——
+ * 与 `ARROW_OWNING_SELECTOR` 让方向键归列表所有是同一条规则。
+ *
+ * 只要有 MIDI 面板挂载着，Esc 就归它；分发器见到这个声明就让路（不
+ * `preventDefault`、不派发），面板自己的捕获监听接手完整优先级链。
+ */
+let mountedMidiEditors = 0;
+
+/** 声明"有一个 MIDI 面板在场"，返回卸载时的注销函数。 */
+export function claimMidiEscape(): () => void {
+    mountedMidiEditors += 1;
+    return () => {
+        mountedMidiEditors = Math.max(0, mountedMidiEditors - 1);
+    };
+}
+
+/** Esc 是否归 MIDI 面板所有（分发器据此让路）。 */
+export function midiEditorOwnsEscape(): boolean {
+    return mountedMidiEditors > 0;
+}
+
 /** 该实例是否应当处理 window 级的 MIDI 命令。 */
 export function isActiveMidiEditorRoot(root: HTMLElement | null): boolean {
     if (root === null) return false;

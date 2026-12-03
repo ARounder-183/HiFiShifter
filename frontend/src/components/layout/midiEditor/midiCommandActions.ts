@@ -71,11 +71,15 @@ import {
     applyMidiOpsLocally,
     buildOpsForNextNotes,
     indicesByChannel,
-    invertIndices,
     minNoteLengthSec,
     planDrawNote,
     planVelocity,
 } from "./midiEditorState";
+import {
+    invertScopedSelection,
+    scopedSelection,
+    selectableIndices,
+} from "../../../features/midiEditor/selectionScope";
 import { applyStroke, movePoint, removePoints, snapExpressionTime } from "./midiExpressionEdit";
 import { boundsChanged, clampNotesToBounds, pinNotesAt } from "./midiItemBounds";
 import { handleAt, type MidiNoteHandle } from "./midiNoteIdentity";
@@ -1108,16 +1112,17 @@ export function laneDeleteNotes(ctx: MidiCommandContext): void {
 /** 选中全部音符（控制器行空白的批量入口）。 */
 export function laneSelectAllNotes(ctx: MidiCommandContext): void {
     const { applySelectionIndices, baseNotes } = ctx;
-    applySelectionIndices(
-        baseNotes().map((_note, index) => index),
-        false,
-    );
+    // 与"全选"同一条判据：隐藏通道不参与（见 `selectionScope`）。
+    applySelectionIndices(selectableIndices(baseNotes(), ctx.midiSettings.visibleChannels), false);
 }
 
 /** 反选（控制器行空白的批量入口）。 */
 export function laneInvertNotes(ctx: MidiCommandContext): void {
     const { applySelectionIndices, baseNotes, selectedIndices } = ctx;
-    applySelectionIndices(invertIndices(baseNotes().length, selectedIndices()), true);
+    applySelectionIndices(
+        invertScopedSelection(baseNotes(), ctx.midiSettings.visibleChannels, selectedIndices()),
+        true,
+    );
 }
 
 /**
@@ -1142,7 +1147,10 @@ export function laneSelectChannelNotes(ctx: MidiCommandContext): void {
         if (spec?.channel != null) channels.add(spec.channel);
     }
     if (channels.size === 0) return;
-    applySelectionIndices(indicesByChannel(base, channels), true);
+    applySelectionIndices(
+        scopedSelection(base, ctx.midiSettings.visibleChannels, indicesByChannel(base, channels)),
+        true,
+    );
 }
 
 /** 把命中的控制器点设成某个值（值域五档）。 */

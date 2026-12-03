@@ -29,11 +29,15 @@ import type { ActionId } from "../../../features/keybindings/types";
 import type { GridSize } from "../../../features/session/sessionTypes";
 import { setTimelineSnapSettings } from "../../../features/session/sessionSlice";
 import {
+    invertScopedSelection,
+    scopedSelection,
+    selectableIndices,
+} from "../../../features/midiEditor/selectionScope";
+import {
     indicesByChannel,
     indicesByLength,
     indicesByPitch,
     indicesByVelocity,
-    invertIndices,
     removeOverlaps,
     reverseNotes,
 } from "./midiEditorState";
@@ -755,17 +759,9 @@ export const MIDI_COMMANDS = {
              * 【为什么不算"用户显式选择"】全选是动作填充：抓住其中一个拖动
              * 应当只移动它（与 Clip 的 shouldCollapseStaleSelectionOnDrag 同判据）。
              */
-            /*
-             * 【隐藏的通道不参与全选】隐藏即"不参与编辑"（见 `visibleChannels`）。
-             * 把它们选进来，用户下一次按 Delete 就删掉了自己看不见的东西。
-             */
-            const mask = ctx.midiSettings.visibleChannels;
+            // 隐藏的通道不参与全选：判据只有一份，见 `selectableIndices`。
             ctx.applySelectionIndices(
-                ctx
-                    .baseNotes()
-                    .map((note, index) => ({ note, index }))
-                    .filter(({ note }) => (mask & (1 << Math.round(note.channel))) !== 0)
-                    .map(({ index }) => index),
+                selectableIndices(ctx.baseNotes(), ctx.midiSettings.visibleChannels),
                 false,
             );
         },
@@ -790,7 +786,14 @@ export const MIDI_COMMANDS = {
             const indices = ctx.selectedIndices();
             if (indices.length === 0) return;
             const pitches = new Set(indices.map((index) => base[index]!.note));
-            ctx.applySelectionIndices(indicesByPitch(base, pitches), true);
+            ctx.applySelectionIndices(
+                scopedSelection(
+                    base,
+                    ctx.midiSettings.visibleChannels,
+                    indicesByPitch(base, pitches),
+                ),
+                true,
+            );
         },
     },
     selectChannel: {
@@ -804,7 +807,14 @@ export const MIDI_COMMANDS = {
             const indices = ctx.selectedIndices();
             if (indices.length === 0) return;
             const channels = new Set(indices.map((index) => base[index]!.channel));
-            ctx.applySelectionIndices(indicesByChannel(base, channels), true);
+            ctx.applySelectionIndices(
+                scopedSelection(
+                    base,
+                    ctx.midiSettings.visibleChannels,
+                    indicesByChannel(base, channels),
+                ),
+                true,
+            );
         },
     },
     /*
@@ -825,7 +835,14 @@ export const MIDI_COMMANDS = {
             const indices = ctx.selectedIndices();
             if (indices.length === 0) return;
             const velocities = new Set(indices.map((index) => base[index]!.velocity));
-            ctx.applySelectionIndices(indicesByVelocity(base, velocities), true);
+            ctx.applySelectionIndices(
+                scopedSelection(
+                    base,
+                    ctx.midiSettings.visibleChannels,
+                    indicesByVelocity(base, velocities),
+                ),
+                true,
+            );
         },
     },
     selectSameLength: {
@@ -844,7 +861,14 @@ export const MIDI_COMMANDS = {
                     return Math.max(0, note.endSec - note.startSec);
                 }),
             );
-            ctx.applySelectionIndices(indicesByLength(base, lengths), true);
+            ctx.applySelectionIndices(
+                scopedSelection(
+                    base,
+                    ctx.midiSettings.visibleChannels,
+                    indicesByLength(base, lengths),
+                ),
+                true,
+            );
         },
     },
     invertSelection: {
@@ -855,7 +879,14 @@ export const MIDI_COMMANDS = {
         disabled: (state) => state.noteCount === 0,
         run: (ctx) => {
             const base = ctx.baseNotes();
-            ctx.applySelectionIndices(invertIndices(base.length, ctx.selectedIndices()), true);
+            ctx.applySelectionIndices(
+                invertScopedSelection(
+                    base,
+                    ctx.midiSettings.visibleChannels,
+                    ctx.selectedIndices(),
+                ),
+                true,
+            );
         },
     },
     selectPreviousNote: {

@@ -586,17 +586,6 @@ export function indicesByChannel(notes: readonly MidiNote[], channels: Iterable<
     return out;
 }
 
-/** 全表 − 当前选区（返回升序下标）。 */
-export function invertIndices(count: number, indices: readonly number[]): number[] {
-    const total = Math.max(0, Math.floor(count));
-    const picked = new Set(normalizeIndices(indices, total));
-    const out: number[] = [];
-    for (let index = 0; index < total; index += 1) {
-        if (!picked.has(index)) out.push(index);
-    }
-    return out;
-}
-
 // ── 变换（P2）────────────────────────────────────────────────────────
 /*
  * 三个变换都只改"写进后端的字段"（起点 / 终点 / 力度），且都保持表长不变 ——

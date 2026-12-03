@@ -100,6 +100,60 @@ describe("MIDI_GESTURE_TABLE 的键", () => {
     });
 });
 
+/*
+ * ★ 单击的**两种**收尾（I30 的另一半）。
+ *
+ * 时间轴上点一个片段只选中、播放头不动。MIDI 编辑器里点一枚音符却会把播放头拖走
+ * —— 于是播放中选音符会不断让音频跳位，同一件事在两个面板两个结果。
+ *
+ * 旧实现把两者合在一个 `releaseAsClick` 里，7 种手势共用它，其中 5 种是音符手势。
+ */
+describe("单击：空白定位，音符不定位", () => {
+    function clickCtx() {
+        const seekToSource = vi.fn();
+        const repaint = vi.fn();
+        const draftRef = { current: null as readonly MidiNote[] | null };
+        return {
+            seekToSource,
+            repaint,
+            draftRef,
+            ctx: contextFor({
+                seekToSource,
+                repaint,
+                draftRef,
+                snapshotRef: { current: null },
+                selectionAnchorRef: { current: null },
+                applySelection: vi.fn(),
+            } as unknown as Partial<MidiGestureContext>),
+        };
+    }
+
+    it("空白单击定位播放头", () => {
+        const { ctx, seekToSource } = clickCtx();
+        MIDI_GESTURE_TABLE.empty.onRelease(
+            { ...gestureBase([note(0, 60)]), kind: "empty", dragging: false },
+            ctx,
+        );
+        expect(seekToSource).toHaveBeenCalledWith(0);
+    });
+
+    it("音符单击**不**定位播放头（五种音符手势一致）", () => {
+        const kinds = ["move", "resize-left", "resize-right", "copy-move", "erase"] as const;
+        for (const kind of kinds) {
+            const { ctx, seekToSource } = clickCtx();
+            const gesture = {
+                ...gestureBase([note(0, 60)]),
+                kind,
+                dragging: false,
+                indices: [0],
+                primaryIndex: 0,
+            };
+            MIDI_GESTURE_TABLE[kind].onRelease(gesture as never, ctx);
+            expect(seekToSource, kind + " 不该定位播放头").not.toHaveBeenCalled();
+        }
+    });
+});
+
 describe("零改动拖动：不提交，但瞬态一定收干净", () => {
     it("拖回原位不产生 op、不发 IPC，收口后吸附线与草稿都为空", () => {
         const base = [note(0, 60), note(1, 62)];

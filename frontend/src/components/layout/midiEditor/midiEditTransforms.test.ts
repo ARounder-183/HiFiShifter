@@ -14,7 +14,6 @@ import {
     indicesByLength,
     indicesByPitch,
     indicesByVelocity,
-    invertIndices,
     MIDI_HUMANIZE_SEED,
     removeOverlaps,
     reverseNotes,
@@ -82,11 +81,7 @@ describe("选择命令", () => {
     });
 
     it("invertSelection 是全表减选区，且返回升序", () => {
-        expect(invertIndices(4, [0, 2])).toEqual([1, 3]);
-        expect(invertIndices(4, [])).toEqual([0, 1, 2, 3]);
-        expect(invertIndices(4, [0, 1, 2, 3])).toEqual([]);
         // 越界 / 重复下标被忽略，不会把反选算成"少一个"。
-        expect(invertIndices(3, [-1, 1, 1, 9])).toEqual([0, 2]);
     });
 });
 

@@ -24,7 +24,6 @@ import type { MidiEditorViewportApi } from "./useMidiViewportState";
 import { startMidiRulerSeek } from "./midiRulerSeek";
 import { resolveMidiSourceSeek } from "./midiSeekTarget";
 import { resolveMidiClipWindow } from "../../../features/midiEditor/itemWindow";
-import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 
 export interface MidiTransportArgs {
     readonly clip: ClipInfo | null;
@@ -37,16 +36,6 @@ export interface MidiTransportArgs {
     readonly readDraftStartSec: () => number;
     readonly dispatch: AppDispatch;
     readonly store: { getState: () => RootState; subscribe: (listener: () => void) => () => void };
-    /** 音乐网格（I18）：标尺落点与卷帘网格同一份。 */
-    readonly grid: MidiMusicalGrid;
-    readonly snapEnabled: boolean;
-    /** 事件是否按住「免吸附」修饰键（用户绑定，不是写死的 Shift）。 */
-    readonly isNoSnapEvent: (event: {
-        readonly altKey: boolean;
-        readonly ctrlKey: boolean;
-        readonly shiftKey: boolean;
-        readonly metaKey?: boolean;
-    }) => boolean;
     readonly readViewport: MidiEditorViewportApi["readViewport"];
     readonly subscribeViewport: MidiEditorViewportApi["subscribe"];
     readonly viewportRef: React.MutableRefObject<MidiEditorViewportApi>;
@@ -55,8 +44,13 @@ export interface MidiTransportArgs {
 export interface MidiTransportApi {
     /** 播放头的**同步镜像**（不进渲染路径）。 */
     readonly playheadSecRef: React.MutableRefObject<number>;
-    /** 源域秒 → 工程域，并移动播放头。映射不出来时不动。 */
-    readonly seekToSource: (sourceSec: number, noSnap: boolean) => void;
+    /**
+     * 源域秒 → 工程域，并移动播放头。
+     *
+     * 【为什么没有第二个参数】导航不吸附（I30）。旧签名带一个 `noSnap`，于是
+     * "这一次定位要不要吸"变成每个调用点各自回答的问题 —— 而答案永远是"不吸"。
+     */
+    readonly seekToSource: (sourceSec: number) => void;
     readonly locateClipStart: () => void;
     readonly seekClipEdge: (edge: "start" | "end") => void;
     /** 标尺按下：启动一次连续拖动（见 midiRulerSeek）。 */
@@ -68,9 +62,6 @@ export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
         clip,
         dispatch,
         store,
-        grid,
-        snapEnabled,
-        isNoSnapEvent,
         readDraftStartSec,
         readViewport,
         subscribeViewport,
@@ -94,23 +85,21 @@ export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
     /**
      * 把播放头移到**源域**的某个位置。
      *
-     * 三条纪律：吸附在源域做；源域 → 工程域只走 `resolveMidiSourceSeek`；
-     * 落点钳到片段两端（点在片段外面就是片段的那一端，不回绕、也不是"没反应"）。
+     * 三条纪律：**不吸附**（导航没有落点，I30）；源域 → 工程域只走
+     * `resolveMidiSourceSeek`；落点钳到片段两端（点在片段外面就是片段的那一端，
+     * 不回绕、也不是"没反应"）。
      */
     const seekToSource = React.useCallback(
-        (sourceSec: number, noSnap: boolean) => {
+        (sourceSec: number) => {
             const project = resolveMidiSourceSeek({
                 sourceSec,
                 clip,
                 draftStartSec: readDraftStartSec(),
-                snapEnabled,
-                grid,
-                noSnap,
             });
             dispatch(setPlayheadSec(project));
             void dispatch(seekPlayhead(project));
         },
-        [clip, dispatch, grid, readDraftStartSec, snapEnabled],
+        [clip, dispatch, readDraftStartSec],
     );
 
     /**
@@ -155,11 +144,6 @@ export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
                 ruler,
                 clip,
                 draftStartSec: readDraftStartSec(),
-                grid,
-                snapEnabled,
-                // 免吸附修饰键来自用户绑定（不是写死的 Shift）。
-                noSnapAtPress: isNoSnapEvent(event.nativeEvent),
-                noSnapAt: (move) => isNoSnapEvent(move),
                 // 播放态必须读 store 的实时值：镜像要等一次 effect 提交才更新。
                 isPlaying: () => Boolean(store.getState().session.runtime.isPlaying),
                 readViewport,
@@ -170,17 +154,7 @@ export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
                 subscribeViewport,
             });
         },
-        [
-            clip,
-            dispatch,
-            grid,
-            isNoSnapEvent,
-            readDraftStartSec,
-            readViewport,
-            snapEnabled,
-            store,
-            subscribeViewport,
-        ],
+        [clip, dispatch, readDraftStartSec, readViewport, store, subscribeViewport],
     );
 
     return React.useMemo<MidiTransportApi>(

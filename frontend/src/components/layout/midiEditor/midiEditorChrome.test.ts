@@ -1748,12 +1748,24 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         // 只有时间轴的手势能把时间轴的高亮清掉（MIDI 不许替别人擦桌子）。
         expect(snap).toContain('owner === "timeline" && snapGestureDepth.timeline === 0');
 
-        // MIDI 的三个手势入口：登记与收口必须成对出现。
-        for (const name of ["midiInteractionScope.ts", "midiRulerSeek.ts", "MidiItemEndBand.tsx"]) {
+        /*
+         * MIDI 的**编辑**手势入口：登记与收口必须成对出现。
+         *
+         * 【为什么 `midiRulerSeek.ts` 不在名单里了】标尺拖动是**导航**，它不吸附
+         * 任何东西（I30）。旧实现登记了 `beginSnapGesture("midi")`，于是拖标尺时
+         * 工具条的吸附按钮翻灰 —— 一个"正在吸附"的视觉承诺，而这次拖动一个格点
+         * 都不会吸。导航登记吸附手势本身就是那个谎。
+         */
+        for (const name of ["midiInteractionScope.ts", "MidiItemEndBand.tsx"]) {
             const code = stripSourceComments(midiSource(name));
             expect(code, name + " 没有登记 MIDI 吸附手势").toContain('beginSnapGesture("midi")');
             expect(code, name + " 登记了却没有收口").toContain('endSnapGesture("midi")');
         }
+        const rulerSeek = stripSourceComments(midiSource("midiRulerSeek.ts"));
+        expect(rulerSeek, "标尺拖动是导航，不该登记吸附手势").not.toContain("SnapGesture");
+        expect(rulerSeek, "标尺拖动不该清吸附高亮（它没有画过）").not.toContain(
+            "clearSnapHighlights",
+        );
 
         // 按钮只有一个亮度来源，且它来自"有效"而不是"开关"。
         const menu = stripSourceComments(midiSource("MidiSnapMenu.tsx"));
@@ -1868,5 +1880,90 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         const lengthSlot = toolbar.indexOf('data-toolbar-control="midiNoteLength"');
         expect(gridSlot).toBeGreaterThan(-1);
         expect(lengthSlot).toBeGreaterThan(gridSlot);
+    });
+});
+
+/*
+ * ★ 第五轮：**吸附只作用于编辑，导航永远连续**（I30）。
+ *
+ * 这一组门禁的共同形状是"类型里没有，所以写不出来"。它们不检查行为，检查的是
+ * **判据的形状**：一旦有人把网格塞回导航函数的签名，这里当场变红。
+ */
+describe("I30 吸附的作用域", () => {
+    it("G-SEEK-NEVER-SNAPS：导航函数不读网格，也不读吸附开关", () => {
+        for (const name of ["midiSeekTarget.ts", "midiRulerSeek.ts"]) {
+            const code = stripSourceComments(midiSource(name));
+            expect(code, name + " 读吸附开关").not.toMatch(/snapEnabled/);
+            expect(code, name + " 读音乐网格").not.toMatch(/MidiMusicalGrid/);
+            expect(code, name + " 调网格吸附").not.toMatch(/\.snapSec\(/);
+            expect(code, name + " 读免吸附修饰键").not.toMatch(/noSnap/);
+        }
+        // 没有第二个消费者 ⇒ 整个函数删除，而不是留着"以后可能有人用"。
+        const seek = stripSourceComments(midiSource("midiSeekTarget.ts"));
+        expect(seek).not.toContain("snapMidiSourceSec");
+    });
+
+    it("G-SNAP-GESTURE-EDIT-ONLY：只有编辑手势能登记吸附", () => {
+        const allowed = new Set([
+            "midiInteractionScope.ts",
+            "MidiItemEndBand.tsx",
+            "useMidiEditorLaneGestures.ts",
+        ]);
+        for (const name of midiProductFiles()) {
+            const code = stripSourceComments(midiSource(name));
+            if (!code.includes("beginSnapGesture")) continue;
+            expect(allowed.has(name), name + " 登记了吸附手势，但它不是编辑手势").toBe(true);
+        }
+    });
+
+    it("G-NOTE-CLICK-NO-SEEK：seekToSource 只被空白单击调用", () => {
+        const code = stripSourceComments(midiSource("midiGestureTable.ts"));
+        // 唯一的**调用**在 releaseAsBlankClick 里（类型声明不算调用）。
+        const calls = code.match(/ctx\.seekToSource\(/g) ?? [];
+        expect(calls).toHaveLength(1);
+        const blank = code.slice(code.indexOf("function releaseAsBlankClick"));
+        const blankBody = blank.slice(0, blank.indexOf("\n}\n"));
+        expect(blankBody).toContain("ctx.seekToSource(");
+        const note = code.slice(code.indexOf("function releaseAsNoteClick"));
+        const noteBody = note.slice(0, note.indexOf("\n}\n"));
+        expect(noteBody).not.toContain("seekToSource");
+    });
+
+    it("G-RANGE-ANCHOR-PRESERVED：范围选择的锚点不被按下点覆盖", () => {
+        const code = stripSourceComments(midiSource("useMidiEditorCanvasHandlers.ts"));
+        const writes = code.match(/selectionAnchorRef\.current =/g) ?? [];
+        expect(writes.length).toBeGreaterThan(0);
+        // 每一处写锚点都必须在"不是范围选择"的分支里。
+        for (const match of code.matchAll(/if \((!)?mods\.rangeSelectActive\) \{/g)) {
+            expect(match[1], "锚点写在了范围选择分支里").toBe("!");
+        }
+        expect(code).toContain("if (!mods.rangeSelectActive)");
+    });
+
+    it("G-ESC-SINGLE：Esc 归面板所有时全局分发器让路", () => {
+        const dispatcher = stripSourceComments(
+            source(join("features", "keybindings", "useKeybindings.ts")),
+        );
+        expect(dispatcher).toContain("midiEditorOwnsEscape()");
+        expect(dispatcher).toContain("midiEditor.deselect");
+        const root = stripSourceComments(midiSource("midiEditorActiveRoot.ts"));
+        expect(root).toContain("export function claimMidiEscape");
+        expect(root).toContain("export function midiEditorOwnsEscape");
+        // 面板必须真的认领，否则声明永远为假。
+        expect(stripSourceComments(midiSource("useMidiEditorModel.ts"))).toContain(
+            "claimMidiEscape()",
+        );
+    });
+
+    it("G-SELECTION-SCOPE：六条选择命令都经过作用域判据", () => {
+        const specs = stripSourceComments(midiSource("midiCommandSpecs.ts"));
+        const actions = stripSourceComments(midiSource("midiCommandActions.ts"));
+        // 全选 / 反选 / 按音高 / 按通道 / 按力度 / 按长度。
+        for (const fn of ["selectableIndices(", "scopedSelection(", "invertScopedSelection("]) {
+            expect(specs + actions, "六条选择命令里缺了 " + fn).toContain(fn);
+        }
+        // 旧的"整表反选"已删除：它会选中隐藏通道。
+        expect(specs).not.toContain("invertIndices(");
+        expect(actions).not.toContain("invertIndices(");
     });
 });
