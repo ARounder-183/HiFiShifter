@@ -85,6 +85,7 @@ describe("MidiEditorNotesCanvas 松手不闪回", () => {
             fontFamily: "sans-serif",
             ghostNotes: [],
             pitchSourceNotes: [],
+            visibleChannels: 0xffff,
             audibleChannels: 0xffff,
             colors: resolveMidiEditorColors(true),
             showGhosts: false,

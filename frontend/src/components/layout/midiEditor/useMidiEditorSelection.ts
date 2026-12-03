@@ -72,8 +72,15 @@ export function useMidiEditorSelection(args: {
     readonly requestFrame: () => void;
     /** 框选（矩形 + 命中预览；画布通过 ref 读矩形，选区读命中）。 */
     readonly marqueeRef: React.RefObject<MidiMarquee | null>;
+    /**
+     * 可见通道掩码：被隐藏的音符不参与框选。
+     *
+     * 【为什么放在选区层而不是画布层】画布不画它们只是"看不见"；如果框选仍然命中，
+     * 用户下一次拖动就会移动一批自己看不见的音符。隐藏必须同时是"不可选中"。
+     */
+    readonly visibleChannels: number;
 }): MidiEditorSelection {
-    const { baseNotes, displayNotes, marqueeRef, notes, requestFrame } = args;
+    const { baseNotes, displayNotes, marqueeRef, notes, requestFrame, visibleChannels } = args;
     const [selection, setSelection] = React.useState<ReadonlySet<MidiNoteHandle>>(() => new Set());
     const [selectionIntentional, setSelectionIntentional] = React.useState(false);
 
@@ -163,13 +170,14 @@ export function useMidiEditorSelection(args: {
                 endSec: rect.endSec,
                 lowPitch: rect.lowPitch,
                 highPitch: rect.highPitch,
+                channelMask: visibleChannels,
             });
             // 矩形与命中写在**同一次**赋值里：画布与选区永远看到同一个框。
             marqueeRef.current = { anchor: gesture.anchorPoint, current, hits: new Set(hits) };
             // 框本身每帧都要动，因此这里每帧请求一次（合并到 rAF）。
             requestFrame();
         },
-        [marqueeRef, requestFrame],
+        [marqueeRef, requestFrame, visibleChannels],
     );
 
     /** 框选**提交**：松手时一次 setState。 */

@@ -459,6 +459,19 @@ export const paramsApi = {
         ),
 
     /**
+     * 读一个 MIDI **文件**，解析成可并入当前 take 的音符（不写时间线）。
+     *
+     * 【为什么与 `pasteMidiNotes` 分开】后者读系统剪贴板，要求用户先在别处
+     * "复制为 MIDI 文件"；"把这个 .mid 的第二段并进来"没有入口。
+     */
+    readMidiFileNotes: (path: string, fallbackBpm?: number) =>
+        invoke<{ ok: boolean; error?: string; data?: Record<string, unknown> }>(
+            "read_midi_file_notes",
+            path,
+            fallbackBpm,
+        ),
+
+    /**
      * 把音高来源烘焙成一条独立片段。
      *
      * 【为什么是一条命令】建片段 + 建轨道 + 写内容必须落在**一个** checkpoint 里；

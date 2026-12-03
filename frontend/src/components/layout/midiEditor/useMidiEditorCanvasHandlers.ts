@@ -117,6 +117,13 @@ export interface MidiEditorCanvasHandlersArgs {
     /** 音乐网格（I18）：按下那一刻冻结进 latch。 */
     readonly grid: MidiMusicalGrid;
     readonly snapEnabled: boolean;
+    /**
+     * 可见通道掩码：被隐藏的音符**点不到**。
+     *
+     * 【为什么交互也要过滤】画布不画它们只是"看不见"；如果点击仍然命中，用户会
+     * 拖走一批自己看不见的音符（与框选同一条理由，见 `visibleChannels`）。
+     */
+    readonly visibleChannels: number;
 }
 
 export function useMidiEditorCanvasHandlers(
@@ -153,6 +160,7 @@ export function useMidiEditorCanvasHandlers(
         showNoteHoverAt,
         interactive,
         snapEnabled,
+        visibleChannels,
         startAudition,
         toolDefaultCursor,
     } = args;
@@ -216,6 +224,7 @@ export function useMidiEditorCanvasHandlers(
                 xPx: x,
                 yPx: y,
                 edgeBandPx: edgeBandForInput(native.pointerType === "touch"),
+                channelMask: visibleChannels,
             });
             /*
              * 【按了什么 → 开哪种手势】三条优先级住在纯函数里（见
@@ -379,6 +388,7 @@ export function useMidiEditorCanvasHandlers(
             selectionRef,
             interactive,
             startAudition,
+            visibleChannels,
         ],
     );
 
@@ -403,6 +413,7 @@ export function useMidiEditorCanvasHandlers(
                 xPx: x,
                 yPx: y,
                 edgeBandPx: edgeBandForInput(event.pointerType === "touch"),
+                channelMask: visibleChannels,
             });
             applyCursor(
                 midiCursorFor({
@@ -430,6 +441,7 @@ export function useMidiEditorCanvasHandlers(
             liveNotes,
             readViewport,
             showNoteHoverAt,
+            visibleChannels,
         ],
     );
 
@@ -456,7 +468,14 @@ export function useMidiEditorCanvasHandlers(
             const { x, y } = canvasPoint(event.nativeEvent);
             const view = readViewport();
             const base = baseNotes();
-            const hit = hitNote({ notes: base, v: view, xPx: x, yPx: y, edgeBandPx: 5 });
+            const hit = hitNote({
+                notes: base,
+                v: view,
+                xPx: x,
+                yPx: y,
+                edgeBandPx: 5,
+                channelMask: visibleChannels,
+            });
             if (hit) {
                 if (!canWrite) return;
                 void commitOps([{ type: "remove_notes", indices: [hit.index] }], new Set());
@@ -467,7 +486,7 @@ export function useMidiEditorCanvasHandlers(
              * **不创建**。单击不创建之后，这里也不再有"刚建出来又被删掉"的冲突。
              */
         },
-        [baseNotes, canWrite, canvasPoint, commitOps, readViewport],
+        [baseNotes, canWrite, canvasPoint, commitOps, readViewport, visibleChannels],
     );
 
     /** 右键菜单事件只吞掉浏览器菜单；真正的菜单由 pointerup 决定。 */

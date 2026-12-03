@@ -348,6 +348,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         baseNotes,
         requestFrame,
         marqueeRef,
+        visibleChannels: midiSettings.visibleChannels,
     });
     const {
         selection,
@@ -919,6 +920,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         isGestureActive,
         t,
         tVars,
+        visibleChannels: midiSettings.visibleChannels,
     });
     const { clearHover, showNoteHoverAt, clearHoverKeepPointer } = hover;
 
@@ -1018,6 +1020,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         pitchSource: snapshot?.pitchSource != null,
         pitchSourceOptions: snapshot?.pitchSource ?? null,
         selectionChannels,
+        visibleChannels: midiSettings.visibleChannels,
         clipboardCount: noteClipboard.length,
         noteCount: displayNotes.length,
         shortcuts: shortcutLabels,
@@ -1325,6 +1328,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         kbErase,
         grid: musicalGrid,
         snapEnabled,
+        visibleChannels: midiSettings.visibleChannels,
     });
     const {
         onCanvasPointerDown,

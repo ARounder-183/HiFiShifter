@@ -169,6 +169,7 @@ function makeData(readSelected: () => ReadonlySet<number>) {
         scaleSegments: [],
         readHoverIndex: () => -1,
         pitchSourceNotes: [] as MidiNote[],
+        visibleChannels: 0xffff,
     };
 }
 

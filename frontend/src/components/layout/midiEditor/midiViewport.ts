@@ -44,6 +44,8 @@ import { resolveTimelineMinPxPerSec } from "../timeline/runtime/timelineZoomBoun
 
 /** 一个音符的几何形状（只取投影需要的字段，便于纯函数单测）。 */
 export interface MidiNoteLike {
+    /** 通道（可见性过滤用；缺省按 0 处理）。 */
+    readonly channel?: number;
     readonly startSec: number;
     readonly endSec: number;
     readonly note: number;

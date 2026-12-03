@@ -57,6 +57,8 @@ import {
     exportMidi,
     exportSelectionMidi,
     fitLengthToContent,
+    hideUnselectedChannels,
+    importMidiFile,
     insertNotesAt,
     joinSelected,
     laneChangeVelocity,
@@ -87,6 +89,7 @@ import {
     togglePitchSourceFillGaps,
     setPitchSourceFromChannels,
     setPitchSourceFromSelection,
+    showAllChannels,
     zoomToFit,
     zoomToSelection,
     type MidiCommandContext,
@@ -297,6 +300,7 @@ export type MidiEditCommand =
     | "fitLength"
     | "copySmf"
     | "pasteSmf"
+    | "importMidiFile"
     | "velocityUp"
     | "velocityDown"
     | "velocityFixed"
@@ -320,6 +324,8 @@ export type MidiEditCommand =
     | "zoomToFit"
     | "toggleGhosts"
     | "toggleMidiLayer"
+    | "hideUnselectedChannels"
+    | "showAllChannels"
     | "pitchSourceEnabled"
     | "pitchSourceHighest"
     | "pitchSourceLowest"
@@ -749,8 +755,17 @@ export const MIDI_COMMANDS = {
              * 【为什么不算"用户显式选择"】全选是动作填充：抓住其中一个拖动
              * 应当只移动它（与 Clip 的 shouldCollapseStaleSelectionOnDrag 同判据）。
              */
+            /*
+             * 【隐藏的通道不参与全选】隐藏即"不参与编辑"（见 `visibleChannels`）。
+             * 把它们选进来，用户下一次按 Delete 就删掉了自己看不见的东西。
+             */
+            const mask = ctx.midiSettings.visibleChannels;
             ctx.applySelectionIndices(
-                ctx.baseNotes().map((_note, index) => index),
+                ctx
+                    .baseNotes()
+                    .map((note, index) => ({ note, index }))
+                    .filter(({ note }) => (mask & (1 << Math.round(note.channel))) !== 0)
+                    .map(({ index }) => index),
                 false,
             );
         },
@@ -903,6 +918,27 @@ export const MIDI_COMMANDS = {
         checked: (state) => state.view.ghostNotes,
         run: (ctx) => patchMidiSettings(ctx, { showGhosts: !ctx.showGhosts }),
     },
+    /*
+     * ── 通道可见性（M-05）─────────────────────────────────────────
+     *
+     * 【为什么是"隐藏其余"而不是一个 16 位矩阵】用户想说的永远是"我只想编这条
+     * 贝斯"，而选区已经表达了"这条贝斯是哪几路"。矩阵是查表工具，不是动作。
+     */
+    hideUnselectedChannels: {
+        group: "view",
+        labelKey: "midi_hide_unselected_channels",
+        surfaces: ["emptyMenu", "menuBar"],
+        submenu: "view",
+        disabled: (state) => state.selectionChannels.length === 0,
+        run: (ctx) => hideUnselectedChannels(ctx),
+    },
+    showAllChannels: {
+        group: "view",
+        labelKey: "midi_show_all_channels",
+        surfaces: ["emptyMenu", "menuBar"],
+        submenu: "view",
+        run: (ctx) => showAllChannels(ctx),
+    },
     toggleMidiLayer: {
         group: "view",
         labelKey: "midi_show_notes_in_param_editor",
@@ -1039,6 +1075,16 @@ export const MIDI_COMMANDS = {
         visible: (state) => state.caps.canBakePitchSource,
         disabled: (state) => !state.pitchSource,
         run: (ctx) => ctx.dialogs.open("pitchSourceBake"),
+    },
+    importMidiFile: {
+        group: "file",
+        labelKey: "midi_import_file",
+        surfaces: ["noteMenu", "menuBar"],
+        submenu: "file",
+        visible: writeOnly,
+        run: (ctx) => {
+            void importMidiFile(ctx);
+        },
     },
     copyMidiToClipboard: {
         group: "clip",

@@ -2793,6 +2793,27 @@ pub(super) fn dispatch(
                 Err(error) => Ok(serde_json::json!({"ok": false, "error": error})),
             }
         }
+        "read_midi_file_notes" => {
+            /*
+             * 【为什么插件也要一条】插件里的"从文件导入"与独立 App 是同一个菜单项；
+             * 只实现一侧会让同一个命令在两个形态里一个能用、一个静默失败。
+             * 解析器与剪贴板粘贴共用一份（`parse_smf_to_take`）。
+             */
+            let path = input["path"].as_str().ok_or("path missing")?.to_owned();
+            let fallback_bpm = input["fallbackBpm"]
+                .as_f64()
+                .unwrap_or_else(|| session.timeline.lock_or_recover().bpm);
+            match std::fs::read(&path) {
+                Ok(bytes) => match hifishifter_kernel::midi_clipboard::parse_smf_to_take(
+                    &bytes,
+                    fallback_bpm,
+                ) {
+                    Ok(data) => Ok(serde_json::json!({"ok": true, "data": data})),
+                    Err(error) => Ok(serde_json::json!({"ok": false, "error": error})),
+                },
+                Err(error) => Ok(serde_json::json!({"ok": false, "error": error.to_string()})),
+            }
+        }
         "set_midi_pitch_source" | "set_midi_preview" => {
             let clip_id = input["clipId"].as_str().ok_or("clipId missing")?.to_owned();
             let take_id = input["takeId"].as_str().map(str::to_owned);

@@ -111,6 +111,17 @@ export interface MidiEditorSettings {
      * "全开 ↔ 回到我上次那组"。工具条按钮的左键就做这件事，因此上一次的掩码必须记得住。
      */
     channelMask: number;
+    /**
+     * **可见**通道掩码（16 位，1 = 画出来 / 可选）。
+     *
+     * 【为什么与 `channelMask` 是两个字段】后者回答"我想听哪几路"，它回答"我想看
+     * 哪几路"。把"我不想听弦乐"静默升级成"我看不见弦乐"是一次语义升级 —— 用户会
+     * 以为音符丢了。两个开关、两个字段，但共用同一个 16 位矩阵。
+     *
+     * 【隐藏即不参与】被隐藏的音符不画、不参与框选与全选 —— 否则用户会"看不见地"
+     * 改到它们。这是"隐藏"与"静音"的分界：静音仍然可见、可编辑，只是不发声。
+     */
+    visibleChannels: number;
 }
 
 /**
@@ -143,6 +154,7 @@ export const DEFAULT_MIDI_EDITOR_SETTINGS: MidiEditorSettings = {
     scaleSnap: false,
     showChannelBadge: true,
     channelMask: 0xffff,
+    visibleChannels: 0xffff,
 };
 
 /** 合法的网格划分（与 session 同一份词表，避免两处枚举漂移）。 */
@@ -196,6 +208,7 @@ export function normalizeMidiEditorSettings(
         scaleSnap: bool(input.scaleSnap, base.scaleSnap),
         showChannelBadge: bool(input.showChannelBadge, base.showChannelBadge),
         channelMask: clampMask(input.channelMask, base.channelMask),
+        visibleChannels: clampMask(input.visibleChannels, base.visibleChannels),
     };
 }
 

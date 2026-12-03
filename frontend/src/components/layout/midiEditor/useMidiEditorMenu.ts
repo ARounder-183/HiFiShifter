@@ -115,6 +115,8 @@ export interface MidiEditorMenuArgs {
     readonly pitchSourceOptions: MidiPitchSourceOptions | null;
     /** 选区出现的通道。 */
     readonly selectionChannels: readonly number[];
+    /** 可见通道掩码：被隐藏的音符右键也点不到（它根本不在屏幕上）。 */
+    readonly visibleChannels: number;
     readonly clipboardCount: number;
     readonly noteCount: number;
     readonly shortcuts: MidiMenuShortcuts;
@@ -172,6 +174,7 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
         showMidiLayer,
         t,
         tVars,
+        visibleChannels,
     } = args;
 
     const [menu, setMenu] = React.useState<MidiNoteMenuState | null>(null);
@@ -199,7 +202,14 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
             if (!rect) return;
             const x = clientX - rect.left;
             const y = clientY - rect.top;
-            const hit = hitNote({ notes: base, v: view, xPx: x, yPx: y, edgeBandPx: 5 });
+            const hit = hitNote({
+                notes: base,
+                v: view,
+                xPx: x,
+                yPx: y,
+                edgeBandPx: 5,
+                channelMask: visibleChannels,
+            });
             if (hit) {
                 const hitHandle = handleAt(base, hit.index);
                 if (hitHandle && !selectionRef.current.has(hitHandle)) {
@@ -215,7 +225,7 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
                 pitch: point.pitch,
             });
         },
-        [baseNotes, readViewport, scrollerRef, selectAgainst, selectionRef],
+        [baseNotes, readViewport, scrollerRef, selectAgainst, selectionRef, visibleChannels],
     );
 
     const menuInput = React.useMemo(() => {

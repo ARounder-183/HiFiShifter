@@ -71,8 +71,22 @@ export function hitNote(args: {
     readonly xPx: number;
     readonly yPx: number;
     readonly edgeBandPx: number;
+    /**
+     * 可见通道掩码（bit i = 通道 i 可见）。缺省 = 全部可见。
+     *
+     * 【为什么是后置过滤而不是索引过滤】索引按音高行分桶，与通道无关；把掩码塞进
+     * 索引会让"改一次可见性"重建整张索引。后置过滤的代价是"隐藏音符恰好压在可见
+     * 音符之上时，那一次点击落空" —— 而用户隐藏一个通道的意图正是"别让我碰到它"。
+     */
+    readonly channelMask?: number;
 }): MidiNoteHit | null {
-    return hitIndexed(indexFor(args.notes), args.v, args.xPx, args.yPx, args.edgeBandPx);
+    const hit = hitIndexed(indexFor(args.notes), args.v, args.xPx, args.yPx, args.edgeBandPx);
+    if (!hit) return null;
+    const mask = args.channelMask;
+    if (mask == null) return hit;
+    const note = args.notes[hit.index];
+    if (!note) return hit;
+    return (mask & (1 << Math.round(note.channel ?? 0))) !== 0 ? hit : null;
 }
 
 /**
@@ -112,8 +126,11 @@ export function hitNotesInContentRect(args: {
     readonly endSec: number;
     readonly lowPitch: number;
     readonly highPitch: number;
+    /** 可见通道掩码（缺省 = 全部可见）。见 `hitNote` 的同名字段。 */
+    readonly channelMask?: number;
 }): number[] {
     const { notes } = args;
+    const mask = args.channelMask;
     const startSec = Math.min(args.startSec, args.endSec);
     const endSec = Math.max(args.startSec, args.endSec);
     const lowPitch = Math.min(args.lowPitch, args.highPitch);
@@ -137,6 +154,7 @@ export function hitNotesInContentRect(args: {
             // 音符占 [startSec, endSec] × [note, note + 1) —— 与绘制时的整行语义一致。
             if (note.endSec < startSec || note.startSec > endSec) continue;
             if (note.note + 1 <= lowPitch || note.note >= highPitch) continue;
+            if (mask != null && (mask & (1 << Math.round(note.channel ?? 0))) === 0) continue;
             out.add(noteIndex);
         }
     }

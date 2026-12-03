@@ -145,6 +145,13 @@ export interface MidiNotesCanvasData {
      * 画布再算一遍就是第二份算法，而两份在"静音 / 通道 / 相邻同值合并"上必然漂移。
      */
     readonly pitchSourceNotes: readonly MidiNote[];
+    /**
+     * 可见通道掩码（bit i = 通道 i 可见）。
+     *
+     * 【为什么隐藏是"不画"而不是"画淡"】变淡会让整块画布变成一片灰，用户仍然看得见
+     * 却分不清哪条能点。隐藏必须与"不可交互"同形，否则就是"看不见地改到它们"。
+     */
+    readonly visibleChannels: number;
 }
 
 /** 通道徽标的最小音符宽度（CSS px）：再窄放不下两位数字。 */
@@ -301,6 +308,8 @@ export function MidiEditorNotesCanvas({
              */
             const drawNote = (index: number) => {
                 const note = notes[index]!;
+                // 被隐藏的通道既不画也不参与命中（见 `visibleChannels` 的说明）。
+                if ((d.visibleChannels & (1 << Math.round(note.channel))) === 0) return;
                 const box = noteRect(view, note);
                 if (box.left > width || box.left + box.width < 0) return;
                 if (box.top > height || box.top + box.height < 0) return;

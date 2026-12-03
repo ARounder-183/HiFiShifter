@@ -407,11 +407,43 @@ export async function pasteFromSmf(ctx: MidiCommandContext) {
     const snapshot = normalizeMidiTakeSnapshot({
         clipId: clip?.id ?? "",
         takeId,
-        role: "midi_take",
         contentHash: "",
         data: result.data,
     });
     await insertNotesAt(ctx, pasteNotesRelative(snapshot.data.notes, pasteAnchorSec(ctx)));
+}
+
+/**
+ * 从文件导入 MIDI 到**当前 take**（M-03）。
+ *
+ * 【为什么与 `pasteFromSmf` 分开】后者读的是系统剪贴板里的 SMF blob，要求用户先在
+ * 别处"复制为 MIDI 文件"。而"把这个 .mid 的第二段并进来"没有入口 —— 而它恰恰是
+ * 编曲里最常见的动作。
+ *
+ * 【为什么落点是指针】与"粘贴"同一条锚点规则（I22）：菜单里的命令锚定指针。
+ */
+export async function importMidiFile(ctx: MidiCommandContext) {
+    const { clip, editorBpm, showError, showNotice, t, takeId } = ctx;
+    const picked = await coreApi.openMidiDialog();
+    if (!picked.ok || picked.canceled || !picked.path) return;
+    const result = await paramsApi.readMidiFileNotes(picked.path, editorBpm);
+    if (!result?.ok || !result.data) {
+        if (result?.error === "midi_smf_empty") showNotice(t("midi_smf_empty"));
+        else showError(t("midi_import_failed"), String(result?.error ?? ""));
+        return;
+    }
+    const snapshot = normalizeMidiTakeSnapshot({
+        clipId: clip?.id ?? "",
+        takeId,
+        contentHash: "",
+        data: result.data,
+    });
+    if (snapshot.data.notes.length === 0) {
+        showNotice(t("midi_smf_empty"));
+        return;
+    }
+    await insertNotesAt(ctx, pasteNotesRelative(snapshot.data.notes, pasteAnchorSec(ctx)));
+    showNotice(t("midi_imported"));
 }
 
 export async function nudgeSelected(ctx: MidiCommandContext, deltaSec: number, deltaPitch: number) {
@@ -625,6 +657,29 @@ export async function setPitchSourceFlatten(
     const current = currentPitchSource(ctx);
     if (!current) return;
     await applyPitchSource(ctx, { ...current, flatten });
+}
+
+/**
+ * 只显示选区里出现的那几路通道（M-05）。
+ *
+ * 【为什么"隐藏其余"而不是一个可见性矩阵】用户想说的永远是"我只想编这条贝斯"，
+ * 而选区已经表达了"这条贝斯是哪几路"。矩阵是查表工具，不是动作。
+ */
+export function hideUnselectedChannels(ctx: MidiCommandContext) {
+    const notes = ctx.baseNotes();
+    const mask = pitchSourceChannelMask(
+        ctx
+            .selectedIndices()
+            .map((index) => notes[index]?.channel)
+            .filter((channel): channel is number => channel != null),
+    );
+    if (mask === 0) return;
+    patchMidiSettings(ctx, { visibleChannels: mask });
+}
+
+/** 恢复"全部通道可见"。 */
+export function showAllChannels(ctx: MidiCommandContext) {
+    patchMidiSettings(ctx, { visibleChannels: 0xffff });
 }
 
 /** 设置对话框的提交入口（整份规则）。 */

@@ -1345,6 +1345,36 @@ pub(super) fn paste_midi_notes(state: &AppState, fallback_bpm: Option<f64>) -> s
     }
 }
 
+/// 读一个 MIDI **文件**，解析成可并入当前 take 的音符（**不写时间线**）。
+///
+/// 【为什么与 `paste_midi_notes` 分开】后者读的是**系统剪贴板**里的 SMF blob ——
+/// 它要求用户先在别处"复制为 MIDI 文件"。而"把这个 .mid 的第二段并进来"没有入口。
+/// 两者共用同一个解析器（`parse_smf_to_take`），因此"多轨合并 / 时间归零 / 通道保留"
+/// 三条行为只有一份实现。
+pub(super) fn read_midi_file_notes(
+    state: &AppState,
+    path: String,
+    fallback_bpm: Option<f64>,
+) -> serde_json::Value {
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return serde_json::json!({"ok": false, "error": format!("read failed: {error}")})
+        }
+    };
+    let bpm = fallback_bpm.unwrap_or_else(|| {
+        state
+            .timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .bpm
+    });
+    match hifishifter_kernel::midi_clipboard::parse_smf_to_take(&bytes, bpm) {
+        Ok(data) => serde_json::json!({"ok": true, "data": data}),
+        Err(error) => serde_json::json!({"ok": false, "error": error}),
+    }
+}
+
 /// 从新的 MIDI 文件中解析音符，替换已有 MIDI clip 的 `midi_note_data`、
 /// `midi_pitch_bends`、`pitch_range` 和时长。
 ///

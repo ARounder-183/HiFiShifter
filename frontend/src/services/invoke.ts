@@ -937,6 +937,12 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
                 ...(args[10] !== undefined ? { midiPitchSource: args[10] } : {}),
             };
 
+        case "read_midi_file_notes":
+            return {
+                path: args[0],
+                ...(args[1] !== undefined ? { fallbackBpm: args[1] } : {}),
+            };
+
         case "bake_midi_pitch_source":
             // 整个请求体原样透传：后端收一个 serde 结构。
             return { request: args[0] };

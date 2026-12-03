@@ -392,6 +392,7 @@ export function MidiEditorArea({
             readHoverIndex: roll.readHoverIndex,
             scaleSegments: roll.scaleSegments,
             pitchSourceNotes: roll.pitchSourceNotes,
+            visibleChannels: midiSettings.visibleChannels,
         }),
         [
             colors,
@@ -408,6 +409,7 @@ export function MidiEditorArea({
             roll.readHoverIndex,
             roll.readSelected,
             roll.pitchSourceNotes,
+            midiSettings.visibleChannels,
             roll.scaleSegments,
             snapGuideRef,
             roll.preview?.channels,

@@ -62,6 +62,8 @@ export interface MidiEditorHoverArgs {
     readonly isGestureActive: () => boolean;
     readonly t: (key: MessageKey) => string;
     readonly tVars: (key: MessageKey, vars: Record<string, string | number>) => string;
+    /** 可见通道掩码：被隐藏的音符不该有悬停读数（它根本不在屏幕上）。 */
+    readonly visibleChannels: number;
 }
 
 export function useMidiEditorHover(args: MidiEditorHoverArgs): MidiEditorHoverApi {
@@ -79,6 +81,7 @@ export function useMidiEditorHover(args: MidiEditorHoverArgs): MidiEditorHoverAp
         subscribePaint,
         t,
         tVars,
+        visibleChannels,
     } = args;
 
     /** 最近一次悬停指针的客户端坐标（滚动 / 缩放后用它重算读数）。 */
@@ -102,7 +105,14 @@ export function useMidiEditorHover(args: MidiEditorHoverArgs): MidiEditorHoverAp
             const inside =
                 x >= 0 && y >= 0 && x <= view.viewportWidthPx && y <= view.viewportHeightPx;
             const hit = inside
-                ? hitNote({ notes: base, v: view, xPx: x, yPx: y, edgeBandPx: 5 })
+                ? hitNote({
+                      notes: base,
+                      v: view,
+                      xPx: x,
+                      yPx: y,
+                      edgeBandPx: 5,
+                      channelMask: visibleChannels,
+                  })
                 : null;
             applyHoverIndex(
                 resolveMidiHoverIndex({
@@ -143,6 +153,7 @@ export function useMidiEditorHover(args: MidiEditorHoverArgs): MidiEditorHoverAp
             scrollerRef,
             t,
             tVars,
+            visibleChannels,
         ],
     );
 

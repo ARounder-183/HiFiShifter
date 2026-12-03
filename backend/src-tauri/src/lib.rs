@@ -998,6 +998,7 @@ pub fn run() {
             commands::midi_commands::set_midi_pitch_source,
             commands::midi_commands::set_midi_preview,
             commands::midi_commands::bake_midi_pitch_source,
+            commands::midi_commands::read_midi_file_notes,
             commands::midi_commands::replace_midi_clip_data,
             commands::dialogs_commands::pick_midi_output_path,
     commands::dialogs_commands::save_output_to_location,
