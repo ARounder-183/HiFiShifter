@@ -257,9 +257,15 @@ export function useTimelineKernelFade({
              * 于是"我刚分割了一下"看起来像"插件坏了"。
              */
             if (text === null) {
-                switch (hostMediaState(clip)) {
+                switch (hostMediaState(clip, isPluginMode())) {
                     case "pending":
                         text = t("ara_clip_syncing_host_audio");
+                        break;
+                    case "source_missing":
+                        // 独立 App 没有宿主可等：没有媒体源就是媒体源缺失。
+                        // 这条文案与 ARA 完全无关，绝不能在插件以外的场景借用
+                        // "等待宿主完成音频分配"。
+                        text = t("clip_media_source_missing");
                         break;
                     case "unavailable":
                         // 【为什么按原因分开】"等待 REAPER 提供音频"回答不了用户最需要

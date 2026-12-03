@@ -2291,6 +2291,8 @@ export const enUS = {
     ara_host_audio_restore_body:
         "the parameters and curves saved with this project were not merged in, so the defaults are shown. Audio still works; reopen the project to retry, and restore the settings manually in the host if it persists.",
     ara_clip_syncing_host_audio: "Waiting for the host to finish assigning audio",
+    clip_media_source_missing:
+        "This audio clip has no usable media source. Relink or replace its media file.",
     ara_clip_waiting_for_host_audio: "Waiting for the host to hand over audio",
     ara_clip_host_source_read_failed:
         "The host granted sample access for this item but reading it failed; the clip cannot be rendered until the host supplies its audio",

@@ -2276,6 +2276,8 @@ export const koKR = {
     ara_host_audio_restore_body:
         "이 프로젝트와 함께 저장된 파라미터와 곡선을 병합하지 못해 기본값이 표시됩니다. 오디오는 정상입니다. 프로젝트를 다시 열어 재시도하고, 계속되면 호스트에서 직접 복원하세요.",
     ara_clip_syncing_host_audio: "호스트의 오디오 할당 완료를 기다리는 중",
+    clip_media_source_missing:
+        "이 오디오 클립에는 사용할 수 있는 미디어 소스가 없습니다. 미디어 파일을 다시 연결하거나 교체하세요.",
     ara_clip_waiting_for_host_audio: "호스트의 오디오를 기다리는 중",
     ara_clip_host_source_read_failed:
         "호스트가 이 항목의 샘플 접근을 허용했지만 읽기에 실패했습니다. 호스트가 오디오를 제공할 때까지 이 클립은 렌더링할 수 없습니다",

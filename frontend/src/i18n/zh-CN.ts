@@ -2227,6 +2227,7 @@ export const zhCN = {
     ara_host_audio_restore_body:
         "上次保存的参数与曲线没能合并进来，当前显示的是默认值。音频通路正常；如需找回设置，请重新打开工程，仍不行时在宿主里手动恢复。原因：",
     ara_clip_syncing_host_audio: "正在等待宿主完成音频分配",
+    clip_media_source_missing: "这个音频块没有可用的媒体源。请重新链接或替换媒体文件。",
     ara_clip_waiting_for_host_audio: "等待宿主提供音频",
     ara_clip_host_source_read_failed:
         "宿主已为这一条授予样本访问权，但读取失败；在宿主补上音频之前，这个片段无法渲染",

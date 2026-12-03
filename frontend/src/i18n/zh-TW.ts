@@ -2231,6 +2231,7 @@ export const zhTW = {
     ara_host_audio_restore_body:
         "上次儲存的參數與曲線沒能合併進來，目前顯示的是預設值。音訊通路正常；如需找回設定，請重新開啟專案，仍不行時在宿主裡手動恢復。原因：",
     ara_clip_syncing_host_audio: "正在等待宿主完成音訊分配",
+    clip_media_source_missing: "這個音訊區塊沒有可用的媒體來源。請重新連結或取代媒體檔案。",
     ara_clip_waiting_for_host_audio: "等待宿主提供音訊",
     ara_clip_host_source_read_failed:
         "宿主已為這一條授予樣本存取權，但讀取失敗；在宿主補上音訊之前，這個片段無法算繪",

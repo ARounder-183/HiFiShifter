@@ -300,13 +300,13 @@ export function drawTimelineCanvas(
             isMidiClip?: boolean;
             contentKind?: import("../../../../utils/clipContentKind").ClipContentKind;
             /**
-             * 该 clip 是**无源占位**：宿主尚未把音频交给插件（未分配 ARA region）。
+             * 该 clip 是**无源占位**：没有可画的音频源。
              *
-             * 模型侧由 `isAwaitingHostAudio` 判定（`source_path` 缺失且没有 MIDI
-             * 音符）。绘制端只画语言无关的斜纹底 —— 本地化文案在 DOM 侧（提示条与
-             * 悬停浮标），与 `muteBadgeLabel: "M"` 同一约定。
+             * 模型侧由 `needsAudioPlaceholder` 判定（`source_path` 缺失且没有 MIDI
+             * 音符）。插件里是"等宿主音频"，独立 App 里是"媒体源缺失"；绘制端只画
+             * 语言无关的斜纹底，本地化文案在 DOM 侧，与 `muteBadgeLabel: "M"` 同一约定。
              */
-            awaitingHostAudio?: boolean;
+            audioPlaceholder?: boolean;
             trackColor?: string;
             isRenaming?: boolean;
             /** 吸附偏移（像素，相对 Clip 左缘）—— 左下角 ◣ 标记。 */
@@ -1011,9 +1011,9 @@ export function drawTimelineCanvas(
      *
      * 裁剪到 body 的圆角矩形：斜线不能溢到 header 或相邻 clip 上。
      */
-    function drawAwaitingHostAudioHatch(item: PreparedClip): void {
+    function drawAudioPlaceholderHatch(item: PreparedClip): void {
         const { clip, style } = item;
-        if (clip.awaitingHostAudio !== true) return;
+        if (clip.audioPlaceholder !== true) return;
         const { left: clipLeft, width: clipWidth } = item;
         const bodyTop = item.bodyTop;
         const bodyHeight = item.bodyHeight;
@@ -1043,7 +1043,7 @@ export function drawTimelineCanvas(
         const bodyTop = item.bodyTop;
         const bodyHeight = item.bodyHeight;
         const radius = item.radius;
-        drawAwaitingHostAudioHatch(item);
+        drawAudioPlaceholderHatch(item);
         ctx.globalAlpha = style.mutedAlpha;
 
         // ── 淡入淡出 ────────────────────────────────────────────

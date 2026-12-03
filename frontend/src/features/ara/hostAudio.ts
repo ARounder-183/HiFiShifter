@@ -147,25 +147,43 @@ export function needsNotBoundNotice(status: HostAudioPayload | null): boolean {
 }
 
 /**
- * 该片段是否"还在等宿主音频"。
+ * 该片段是否**没有可画的音频源**。
  *
  * 【判据沿用既有的 `source_path` 缺失】占位片段没有 `source_path`（见后端
  * `present_host_inventory` 与 `retain_display_waveforms`：未经 ARA 授权不得读 PCM）。
  *
- * MIDI / 音高参考片段同样没有 `source_path`，但它有音符内容可画，不该被标成"等待音频"。
+ * MIDI / 音高参考片段同样没有 `source_path`，但它有音符内容可画，不该被标成无源占位。
  *
- * 【与 `hostMediaState` 的关系】本函数只回答"要不要画占位"，不回答"为什么"。
- * 悬停文案必须用 [`hostMediaState`] —— 一个布尔承载不了四种成因。
+ * 【这是纯呈现判据】插件里它表示"宿主还没给音频"，独立 App 里它表示"媒体源缺失"。
+ * 两者画同一个无源斜纹占位，但悬停文案必须分开 —— 见 [`hostMediaState`]。
  */
-export function isAwaitingHostAudio(clip: {
+export function needsAudioPlaceholder(clip: {
     sourcePath?: string | null;
     midiContentKind?: "midi_take" | "pitch_reference" | string | null;
     midiNoteCount?: number | null;
     midiTakeNoteCount?: number | null;
 }): boolean {
-    // 判据与 `hostMediaState` 共用同一个内容分类：MIDI 内容永远不是"等宿主音频"。
+    // 判据与 `hostMediaState` 共用同一个内容分类：MIDI 内容永远不是无源音频。
     if (resolveClipContentKind(clip) !== "audio") return false;
-    return !clip.sourcePath;
+    return !clip.sourcePath?.trim();
+}
+
+/**
+ * 插件模式：该片段是否**仍在等宿主音频**。
+ *
+ * 独立 App 没有宿主可等 —— 同样的"没有 source_path"只能说明媒体源缺失。
+ * 把形态判断放在这里，而不是让调用方各自猜，才能保证 ARA 文案永远不出现在独立 App。
+ */
+export function isAwaitingHostAudio(
+    clip: {
+        sourcePath?: string | null;
+        midiContentKind?: "midi_take" | "pitch_reference" | string | null;
+        midiNoteCount?: number | null;
+        midiTakeNoteCount?: number | null;
+    },
+    pluginMode: boolean,
+): boolean {
+    return pluginMode && needsAudioPlaceholder(clip);
 }
 
 /**
@@ -183,7 +201,13 @@ export const HOST_MEDIA_STATES: ReadonlySet<string> = new Set([
     "unavailable",
 ]);
 
-export type HostMediaState = "ready" | "midi_ready" | "pending" | "unavailable";
+export type HostMediaState =
+    | "ready"
+    | "midi_ready"
+    | "pending"
+    | "unavailable"
+    /** 独立 App 的音频片段没有可用的 source_path：媒体源缺失，不是宿主在分配。 */
+    | "source_missing";
 
 /**
  * 该片段为什么没有（或已有）音频。
@@ -199,20 +223,30 @@ export type HostMediaState = "ready" | "midi_ready" | "pending" | "unavailable";
  * 【为什么没有"倒放"这一态】倒放现在由本插件渲染（内核装配期翻转），与正放同为
  * `ready`。方向是纯渲染输入，不是用户需要处置的状态。
  *
- * 缺省（独立 App、或旧后端不带该字段）时按 `source_path` 推断 —— 沿用旧行为，
- * 不猜一个新状态。
+ * 形态由调用方显式传入：只有插件模式才读后端分类。独立 App 没有宿主，
+ * 没有 `source_path` 只能是 `source_missing` —— 绝不借用宿主的"等待"文案。
  */
-export function hostMediaState(clip: {
-    sourcePath?: string | null;
-    midiContentKind?: "midi_take" | "pitch_reference" | string | null;
-    midiNoteCount?: number | null;
-    midiTakeNoteCount?: number | null;
-    hostMedia?: string | null;
-}): HostMediaState {
+export function hostMediaState(
+    clip: {
+        sourcePath?: string | null;
+        midiContentKind?: "midi_take" | "pitch_reference" | string | null;
+        midiNoteCount?: number | null;
+        midiTakeNoteCount?: number | null;
+        hostMedia?: string | null;
+    },
+    pluginMode: boolean,
+): HostMediaState {
     // 【MIDI 内容永远不是"等宿主音频"】MIDI item 在宿主里没有可授权的音频源，
     // 所以"缺 source_path"是它的正常形状。后端已经按同一判据给 `midi_ready`，
     // 这里再兜一次：旧载荷 / 竞态里的 `pending` 不该把 MIDI 片段渲染成占位。
     if (resolveClipContentKind(clip) !== "audio") return "midi_ready";
+    // 【独立 App 没有宿主】这里必须先判形态，不能先读 host_media，也不能回落到
+    // pending：一份从插件工程拷来的载荷可能残留 host_media；而独立 App 里
+    // "没有 source_path"是**本地媒体源缺失**，唯一正确的下一步是重新链接/替换媒体，
+    // 不是等一个永远不存在的宿主。
+    if (!pluginMode) {
+        return needsAudioPlaceholder(clip) ? "source_missing" : "ready";
+    }
     const raw = clip.hostMedia;
     if (typeof raw === "string" && HOST_MEDIA_STATES.has(raw)) {
         return raw as HostMediaState;
@@ -224,7 +258,7 @@ export function hostMediaState(clip: {
     // 没说"—— 直接推成 unavailable，会让任何一条没来得及装饰的 clip 都显示成
     // "等待"，而 20 轮排查里那个"所有 Clip 都在等"的症状正是这么来的。
     // 缺字段 ⇒ pending（在途，会自己好），只有后端明确说 unavailable 才允许断言。
-    return isAwaitingHostAudio(clip) ? "pending" : "ready";
+    return isAwaitingHostAudio(clip, true) ? "pending" : "ready";
 }
 
 /**

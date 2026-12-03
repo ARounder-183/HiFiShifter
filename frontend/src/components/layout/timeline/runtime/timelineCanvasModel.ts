@@ -55,7 +55,7 @@ import {
     viewportStartSec,
     type TimelineAxis,
 } from "../../renderKernel/timelineAxis.js";
-import { isAwaitingHostAudio } from "../../../../features/ara/hostAudio.js";
+import { needsAudioPlaceholder } from "../../../../features/ara/hostAudio.js";
 import { resolveClipContentKind, type ClipContentKind } from "../../../../utils/clipContentKind.js";
 import { buildMidiNoteOccurrences } from "./midiNoteGeometry.js";
 import { compareClipLayerOrder } from "../trackOverlap";
@@ -177,13 +177,13 @@ export type TimelineCanvasClipModel = {
     /** 内容类型：决定 header 控件与 body 细节的语义。 */
     contentKind: ClipContentKind;
     /**
-     * 该 clip 是**无源占位**：宿主尚未把音频交给插件（未分配 ARA region）。
+     * 该 clip 是**无源占位**：没有可画的音频源。
      *
-     * 判据沿用既有的 `sourcePath` 缺失（见 `features/ara/hostAudio.isAwaitingHostAudio`），
-     * 不新增状态字段 —— 占位识别在后端 `retain_display_waveforms` 里用的就是同一判据，
-     * 新增字段等于让同一件事有两处真相。
+     * 插件里这通常意味着宿主尚未分配 ARA region；独立 App 里则意味着媒体源缺失。
+     * 两者画同一个斜纹占位，但悬停文案由 `hostMediaState` 按形态分开。
+     * 判据与后端 `retain_display_waveforms` 同源（`source_path` 缺失且无 MIDI 内容）。
      */
-    awaitingHostAudio?: boolean;
+    audioPlaceholder?: boolean;
     trackColor?: string;
     isRenaming: boolean;
     /** 吸附偏移（已换算为像素，相对 Clip 左缘）—— 左下角 ◣ 标记。 */
@@ -893,9 +893,9 @@ export function buildSparseClipRenderModel(args: {
      */
     const paintOrder = <T extends SparseRenderClip>(clips: T[]): T[] => {
         const ordered = clips.slice().sort(compareClipLayerOrder);
-        const placeholders = ordered.filter((clip) => isAwaitingHostAudio(clip));
+        const placeholders = ordered.filter((clip) => needsAudioPlaceholder(clip));
         if (placeholders.length === 0 || placeholders.length === ordered.length) return ordered;
-        return [...placeholders, ...ordered.filter((clip) => !isAwaitingHostAudio(clip))];
+        return [...placeholders, ...ordered.filter((clip) => !needsAudioPlaceholder(clip))];
     };
 
     const drawClips = args.visibleTracks.flatMap((track, visibleIndex) =>
@@ -939,7 +939,7 @@ export function buildSparseClipRenderModel(args: {
                 groupId: clip.groupId,
                 isMidiClip: resolveClipContentKind(clip) !== "audio",
                 contentKind: resolveClipContentKind(clip),
-                awaitingHostAudio: isAwaitingHostAudio(clip),
+                audioPlaceholder: needsAudioPlaceholder(clip),
                 trackColor: track.color,
                 isRenaming: clip.id === args.renamingClipId,
                 snapOffsetPx: secToSpanPx(args.axis, Number(clip.snapOffsetSec) || 0),

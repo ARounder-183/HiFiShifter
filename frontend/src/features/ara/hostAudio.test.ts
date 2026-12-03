@@ -10,6 +10,7 @@ import { describe, expect, test } from "vitest";
 import {
     hostMediaState,
     isAwaitingHostAudio,
+    needsAudioPlaceholder,
     needsFolderTrackNotice,
     needsRestoreUnresolvedNotice,
     needsSkippedClipsNotice,
@@ -147,25 +148,47 @@ describe("needsFolderTrackNotice", () => {
     });
 });
 
-describe("isAwaitingHostAudio", () => {
-    test("没有源、也没有音符内容的片段才在等待宿主音频", () => {
-        expect(isAwaitingHostAudio({ sourcePath: undefined, midiNoteCount: undefined })).toBe(true);
-        expect(isAwaitingHostAudio({ sourcePath: "", midiNoteCount: undefined })).toBe(true);
+describe("needsAudioPlaceholder", () => {
+    test("没有源、也没有音符内容的片段才是无源占位", () => {
+        expect(needsAudioPlaceholder({ sourcePath: undefined, midiNoteCount: undefined })).toBe(
+            true,
+        );
+        expect(needsAudioPlaceholder({ sourcePath: "", midiNoteCount: undefined })).toBe(true);
     });
 
     test("有源文件的片段不是占位", () => {
-        expect(isAwaitingHostAudio({ sourcePath: "ara://source", midiNoteCount: undefined })).toBe(
+        expect(needsAudioPlaceholder({ sourcePath: "C:/a.wav", midiNoteCount: undefined })).toBe(
             false,
         );
     });
 
     /*
-     * MIDI / 音高参考片段同样没有 `sourcePath`，但它有音符内容可画 —— 把它标成
-     * "等待音频"会让一个功能正常的片段看起来是坏的。
+     * MIDI / 音高参考片段同样没有 sourcePath，但它有音符内容可画 —— 把它标成
+     * 无源占位会让一个功能正常的片段看起来是坏的。
      */
     test("MIDI 片段不是占位", () => {
-        expect(isAwaitingHostAudio({ sourcePath: undefined, midiNoteCount: 4 })).toBe(false);
-        expect(isAwaitingHostAudio({ sourcePath: undefined, midiNoteCount: 0 })).toBe(false);
+        expect(needsAudioPlaceholder({ sourcePath: undefined, midiNoteCount: 4 })).toBe(false);
+        expect(needsAudioPlaceholder({ sourcePath: undefined, midiNoteCount: 0 })).toBe(false);
+    });
+});
+
+describe("isAwaitingHostAudio", () => {
+    test("只有插件模式才把无源音频当成等待宿主", () => {
+        const clip = { sourcePath: undefined, midiNoteCount: undefined };
+        expect(isAwaitingHostAudio(clip, true)).toBe(true);
+        // 独立 App 没有宿主可等：同一个片段只能是媒体源缺失。
+        expect(isAwaitingHostAudio(clip, false)).toBe(false);
+    });
+
+    test("有源文件的片段不是等待宿主", () => {
+        expect(
+            isAwaitingHostAudio({ sourcePath: "C:/a.wav", midiNoteCount: undefined }, true),
+        ).toBe(false);
+    });
+
+    test("MIDI 片段不是等待宿主", () => {
+        expect(isAwaitingHostAudio({ sourcePath: undefined, midiNoteCount: 4 }, true)).toBe(false);
+        expect(isAwaitingHostAudio({ sourcePath: undefined, midiNoteCount: 0 }, true)).toBe(false);
     });
 });
 
@@ -177,35 +200,44 @@ describe("isAwaitingHostAudio", () => {
  * 未知分类名必须沿用旧行为，不能凭空造一个新状态。
  */
 describe("hostMediaState", () => {
-    test("后端分类优先，且原样透传", () => {
-        expect(hostMediaState({ sourcePath: undefined, hostMedia: "pending" })).toBe("pending");
-        expect(hostMediaState({ sourcePath: "x", hostMedia: "ready" })).toBe("ready");
-        expect(hostMediaState({ sourcePath: undefined, hostMedia: "unavailable" })).toBe(
+    test("插件模式：后端分类优先，且原样透传", () => {
+        expect(hostMediaState({ sourcePath: undefined, hostMedia: "pending" }, true)).toBe(
+            "pending",
+        );
+        expect(hostMediaState({ sourcePath: "x", hostMedia: "ready" }, true)).toBe("ready");
+        expect(hostMediaState({ sourcePath: undefined, hostMedia: "unavailable" }, true)).toBe(
             "unavailable",
         );
         // 【为什么 midi_ready 必须原样透传】它回答的是"内容就绪、但音频通路不适用"。
         // 把它折成 ready 会让"逐 clip 取波形"那条路径去要一份不存在的 PCM。
-        expect(hostMediaState({ sourcePath: undefined, hostMedia: "midi_ready" })).toBe(
+        expect(hostMediaState({ sourcePath: undefined, hostMedia: "midi_ready" }, true)).toBe(
             "midi_ready",
         );
     });
 
-    test("未知分类名不被当成已知状态", () => {
+    test("插件模式：未知分类名不被当成已知状态", () => {
         // 旧前端遇到新后端的新分类时，按"没带该字段"处理（这里回落到 source_path 推断）。
-        expect(hostMediaState({ sourcePath: "x", hostMedia: "something-new" })).toBe("ready");
+        expect(hostMediaState({ sourcePath: "x", hostMedia: "something-new" }, true)).toBe("ready");
         // 【缺字段不是断言】没有分类名时只能是"在途"：说成 unavailable 等于替宿主
         // 断言"它不会给你了"，而那正是"所有 Clip 都在等"的文案。
-        expect(hostMediaState({ sourcePath: undefined, hostMedia: "something-new" })).toBe(
+        expect(hostMediaState({ sourcePath: undefined, hostMedia: "something-new" }, true)).toBe(
             "pending",
         );
     });
 
-    test("独立 App（无该字段）沿用旧行为", () => {
-        expect(hostMediaState({ sourcePath: "C:/a.wav" })).toBe("ready");
-        // 没有源、也没有分类 ⇒ 在途（不是"宿主不会给"）。
-        expect(hostMediaState({ sourcePath: undefined })).toBe("pending");
+    test("独立 App：没有 source_path 是媒体源缺失，不是等待宿主", () => {
+        expect(hostMediaState({ sourcePath: "C:/a.wav" }, false)).toBe("ready");
+        // 【用户可见的红线】独立 App 里没有宿主可等；这条曾经回落到 pending，
+        // 于是旧工程加载失败后每条 Clip 都显示"正在等待宿主完成音频分配"。
+        expect(hostMediaState({ sourcePath: undefined }, false)).toBe("source_missing");
+        // 即使载荷里残留插件的 host_media，形态判断也必须优先。
+        expect(hostMediaState({ sourcePath: "", hostMedia: "pending" }, false)).toBe(
+            "source_missing",
+        );
         // MIDI 片段有内容可画，不是占位；它是 midi_ready，不是 audio ready。
-        expect(hostMediaState({ sourcePath: undefined, midiNoteCount: 3 })).toBe("midi_ready");
+        expect(hostMediaState({ sourcePath: undefined, midiNoteCount: 3 }, false)).toBe(
+            "midi_ready",
+        );
     });
 
     test("MIDI 内容永远不是「等宿主音频」——哪怕后端仍报 pending", () => {
@@ -213,25 +245,31 @@ describe("hostMediaState", () => {
         // 「缺 source_path」是它的正常形状。竞态里旧载荷仍可能带着 pending，
         // 而那句文案会把"这条 MIDI 内容正常"说成"插件在等宿主"。
         expect(
-            hostMediaState({
-                sourcePath: undefined,
-                midiContentKind: "midi_take",
-                midiTakeNoteCount: 4,
-                hostMedia: "pending",
-            }),
+            hostMediaState(
+                {
+                    sourcePath: undefined,
+                    midiContentKind: "midi_take",
+                    midiTakeNoteCount: 4,
+                    hostMedia: "pending",
+                },
+                true,
+            ),
         ).toBe("midi_ready");
         // 空 MIDI Take（0 个音符）同样不是占位：它仍然是 MIDI 内容。
         expect(
-            hostMediaState({
-                sourcePath: undefined,
-                midiContentKind: "midi_take",
-                hostMedia: "pending",
-            }),
+            hostMediaState(
+                {
+                    sourcePath: undefined,
+                    midiContentKind: "midi_take",
+                    hostMedia: "pending",
+                },
+                true,
+            ),
         ).toBe("midi_ready");
         // 音高参考块同理。
-        expect(hostMediaState({ sourcePath: undefined, midiContentKind: "pitch_reference" })).toBe(
-            "midi_ready",
-        );
+        expect(
+            hostMediaState({ sourcePath: undefined, midiContentKind: "pitch_reference" }, true),
+        ).toBe("midi_ready");
     });
 });
 
