@@ -63,24 +63,22 @@ export function buildMidiNoteOccurrences(args: {
         playbackRate: rate,
         lengthSec: clipLength,
     });
-    const maxOccurrences = Math.max(1, args.maxOccurrences ?? 50_000);
+    const maxOccurrences = Math.max(1, Math.floor(args.maxOccurrences ?? 50_000));
 
-    const out: MidiNoteOccurrence[] = [];
-    const push = (startSec: number, endSec: number, note: MidiNoteLike): boolean => {
-        const start = Math.max(0, startSec);
-        const end = Math.min(clipLength, endSec);
-        if (end <= start + 1e-9) return true;
-        out.push({
-            startSec: start,
-            endSec: end,
-            note: Number(note.note),
-            velocity: Math.max(0, Math.min(127, Number(note.velocity ?? 100) || 0)),
-            channel: Math.max(0, Math.min(15, Number(note.channel ?? 0) || 0)),
-            muted: Boolean(note.muted),
-        });
-        return out.length < maxOccurrences;
-    };
+    interface Repetition {
+        readonly note: MidiNoteLike;
+        readonly firstSec: number;
+        readonly count: number;
+        readonly durationSec: number;
+        readonly periodic: boolean;
+    }
 
+    /*
+     * 先算每枚音符会铺出多少次，而不是一边 push 一边在预算处 return。
+     * 后者会硬截断长片段的**尾部**：用户滚到右边看到空白，以为内容丢了。
+     */
+    const repetitions: Repetition[] = [];
+    let total = 0;
     for (const note of args.notes) {
         const nStart = Number(note.startSec);
         const nEnd = Number(note.endSec);
@@ -88,13 +86,24 @@ export function buildMidiNoteOccurrences(args: {
             continue;
         }
         if (!Number.isFinite(Number(note.note))) continue;
-        if (loopCycle && cycle != null) {
+        if (loopCycle && cycle != null && period > 1e-9) {
             const duration = (nEnd - nStart) / rate;
             const first = args.reversed
                 ? modEuclid(loopCycle.revAnchorEndSec - nEnd, cycle) / rate
                 : modEuclid(nStart - loopCycle.fwdAnchorSec, cycle) / rate;
-            for (let start = first; start < clipLength - 1e-9; start += period) {
-                if (!push(start, start + duration, note)) return out;
+            const count =
+                first < clipLength - 1e-9
+                    ? Math.max(0, Math.ceil((clipLength - first) / period - 1e-9))
+                    : 0;
+            if (count > 0) {
+                repetitions.push({
+                    note,
+                    firstSec: first,
+                    count,
+                    durationSec: duration,
+                    periodic: true,
+                });
+                total += count;
             }
             continue;
         }
@@ -104,7 +113,52 @@ export function buildMidiNoteOccurrences(args: {
         const end = args.reversed
             ? (window.winEndSec - nStart) / rate
             : (nEnd - window.winStartSec) / rate;
-        if (!push(start, end, note)) return out;
+        repetitions.push({
+            note,
+            firstSec: start,
+            count: 1,
+            durationSec: end - start,
+            periodic: false,
+        });
+        total += 1;
+    }
+    if (total === 0) return [];
+
+    /*
+     * 均匀步长：保留第一枚与最后一枚（首尾都可见），中间按等距取样。
+     * 目标是“这一分辨率下仍然有内容”，不是“把第 50001 枚之后丢掉”。
+     */
+    const stride = total > maxOccurrences ? (total - 1) / Math.max(1, maxOccurrences - 1) : 1;
+    const targetCount = Math.min(total, maxOccurrences);
+    const selected =
+        total <= maxOccurrences
+            ? null
+            : new Set<number>(
+                  Array.from({ length: targetCount }, (_, index) => Math.round(index * stride)),
+              );
+
+    const out: MidiNoteOccurrence[] = [];
+    let occurrenceIndex = 0;
+    for (const repetition of repetitions) {
+        for (let repeat = 0; repeat < repetition.count; repeat += 1) {
+            const index = occurrenceIndex;
+            occurrenceIndex += 1;
+            if (selected !== null && !selected.has(index)) continue;
+            const startSec = repetition.periodic
+                ? repetition.firstSec + repeat * period
+                : repetition.firstSec;
+            const start = Math.max(0, startSec);
+            const end = Math.min(clipLength, startSec + repetition.durationSec);
+            if (end <= start + 1e-9) continue;
+            out.push({
+                startSec: start,
+                endSec: end,
+                note: Number(repetition.note.note),
+                velocity: Math.max(0, Math.min(127, Number(repetition.note.velocity ?? 100) || 0)),
+                channel: Math.max(0, Math.min(15, Number(repetition.note.channel ?? 0) || 0)),
+                muted: Boolean(repetition.note.muted),
+            });
+        }
     }
     return out;
 }

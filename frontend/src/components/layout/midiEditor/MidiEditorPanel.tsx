@@ -31,7 +31,7 @@ import React from "react";
 
 import { useAppDispatch, useAppSelector } from "../../../app/hooks";
 import { useI18n } from "../../../i18n/I18nProvider";
-import { setMidiEditorBinding, setMidiEditorUi } from "../../../features/session/sessionSlice";
+import { setMidiEditorBinding } from "../../../features/session/sessionSlice";
 import { resolveClipContentKind } from "../../../utils/clipContentKind";
 import { MidiEditorToolbar } from "./MidiEditorToolbar";
 import { MidiEditorArea } from "./MidiEditorArea";
@@ -39,8 +39,6 @@ import { MidiReadout } from "./MidiReadout";
 import { MidiEditorMenu } from "./MidiEditorMenu";
 import { MidiDialogHost } from "./MidiDialogHost";
 import { setActiveMidiEditorRoot, useMidiEditorModel } from "./useMidiEditorModel";
-import { registerMidiPlayheadReader } from "./midiEditorCommandState";
-import { resolveItemEndResizeBlock } from "./midiItemTarget";
 
 interface Props {
     dockFormId?: string;
@@ -54,9 +52,6 @@ export function MidiEditorPanel(_props: Props) {
     const selectedClipId = useAppSelector((state) => state.session.selectedClipId);
     const binding = useAppSelector((state) => state.session.midiEditorBinding);
     const followSelection = useAppSelector((state) => state.session.midiEditor.followSelection);
-    const showMidiLayer = useAppSelector(
-        (state) => state.session.timelineSnap.showMidiNotesInParamEditor,
-    );
 
     /*
      * 【绑定只有一个来源：`session.midiEditorBinding`】
@@ -114,137 +109,6 @@ export function MidiEditorPanel(_props: Props) {
             setMidiEditorBinding({ clipId: selected.id, takeId: selected.activeTakeId ?? null }),
         );
     }, [binding?.clipId, clips, dispatch, followSelection, selectedClipId]);
-
-    /*
-     * 发布给全局菜单栏的状态。
-     *
-     * 【为什么是 effect 而不是在渲染期 dispatch】渲染期 dispatch 会触发父组件重渲染 →
-     * 再渲染 → 再 dispatch。effect 里写，且依赖全部是**值**（布尔 / 数字），只在真的变了
-     * 时才 dispatch。
-     *
-     * 【为什么卸载时还要写一次】否则关掉面板之后「编辑」菜单里会留着一段指向不存在实例的
-     * MIDI 命令。
-     */
-    /*
-     * 发布的字段全部是**值**（布尔 / 数字 / 字符串），不是对象 —— 对象每次渲染都是
-     * 新引用，effect 会每次触发，于是菜单栏跟着每次重渲染。对象在 effect 内部组装。
-     */
-    const selectedNotes = shell.selectedNotes;
-    const mixedPitch = new Set(selectedNotes.map((note) => Math.round(note.note))).size > 1;
-    const mixedChannel = new Set(selectedNotes.map((note) => Math.round(note.channel))).size > 1;
-    const mixedVelocity = new Set(selectedNotes.map((note) => Math.round(note.velocity))).size > 1;
-    const mixedMuted = new Set(selectedNotes.map((note) => note.muted)).size > 1;
-    const commonChannel =
-        selectedNotes.length > 0 && !mixedChannel ? Math.round(selectedNotes[0]!.channel) : null;
-    const commonMuted = selectedNotes.length > 0 && !mixedMuted ? selectedNotes[0]!.muted : null;
-    const itemResizable = resolveItemEndResizeBlock(shell.itemTarget) === null;
-    /*
-     * 音高来源的三件事（I20）：是不是来源、规则是什么、选区落在哪几路。
-     *
-     * 【为什么逐字段发布而不是发一个对象】对象每次渲染都是新引用，effect 会每次
-     * 触发、菜单栏跟着每次重渲染；字段列表能精确到"真的变了才 dispatch"。
-     */
-    const pitchSourceOptions = shell.snapshot?.pitchSource ?? null;
-    const pitchSource = pitchSourceOptions != null;
-    const selectionChannels = shell.selectionChannels;
-    const ghostNotes = shell.midiSettings?.showGhosts ?? false;
-
-    React.useEffect(() => {
-        dispatch(
-            setMidiEditorUi({
-                active: shell.isActive,
-                canWrite: shell.canWrite,
-                selectionCount: shell.selectedCount,
-                playheadInClip: shell.playheadInClip,
-                clipboardCount: shell.noteClipboard.length,
-                itemResizable,
-                pitchSource,
-                pitchSourceOptions,
-                selectionChannels,
-                common:
-                    selectedNotes.length === 0
-                        ? null
-                        : { channel: commonChannel, muted: commonMuted },
-                selectionMixed: {
-                    pitch: mixedPitch,
-                    channel: mixedChannel,
-                    velocity: mixedVelocity,
-                    muted: mixedMuted,
-                },
-                view: { ghostNotes, showMidiLayer },
-                noteCount: shell.notes.length,
-                // 缺省值取"没有吸附 / 1/16"：发布 undefined 会让菜单栏的勾选态消失。
-                midiSnapEnabled: shell.midiSettings?.snapEnabled === true,
-                midiGrid: shell.midiSettings?.grid ?? "1/16",
-            }),
-        );
-    }, [
-        commonChannel,
-        commonMuted,
-        dispatch,
-        ghostNotes,
-        itemResizable,
-        mixedChannel,
-        mixedMuted,
-        mixedPitch,
-        mixedVelocity,
-        pitchSource,
-        pitchSourceOptions,
-        selectionChannels,
-        shell.isActive,
-        shell.canWrite,
-        shell.midiSettings?.grid,
-        shell.midiSettings?.snapEnabled,
-        shell.noteClipboard.length,
-        shell.notes.length,
-        shell.playheadInClip,
-        shell.selectedCount,
-        selectedNotes.length,
-        showMidiLayer,
-    ]);
-
-    /*
-     * 把"播放头此刻在不在片段内"登记给菜单栏（见 `midiEditorCommandState`）。
-     *
-     * 【为什么是 effect 而不是渲染期】根节点要等第一次提交之后才存在；读取器本身
-     * 是稳定回调，登记一次即可。
-     */
-    const readPlayheadInClip = shell.readPlayheadInClip;
-    React.useEffect(() => {
-        const root = rootRef.current;
-        if (!root) return;
-        return registerMidiPlayheadReader(root, () => readPlayheadInClip());
-    }, [readPlayheadInClip, rootRef]);
-
-    React.useEffect(
-        () => () => {
-            dispatch(
-                setMidiEditorUi({
-                    active: false,
-                    canWrite: false,
-                    selectionCount: 0,
-                    playheadInClip: false,
-                    clipboardCount: 0,
-                    itemResizable: false,
-                    pitchSource: false,
-                    pitchSourceOptions: null,
-                    selectionChannels: [],
-                    common: null,
-                    selectionMixed: {
-                        pitch: false,
-                        channel: false,
-                        velocity: false,
-                        muted: false,
-                    },
-                    view: { ghostNotes: false, showMidiLayer: false },
-                    noteCount: 0,
-                    midiSnapEnabled: false,
-                    midiGrid: "1/16",
-                }),
-            );
-        },
-        [dispatch],
-    );
 
     return (
         <div

@@ -29,6 +29,7 @@ import type { MidiItemWindow } from "../../../features/midiEditor/itemWindow";
 import { isBeyondItem, itemBoundsOf } from "./midiItemBounds";
 import { midiNoteHoverLines } from "./midiNoteHover";
 import { MIDI_NO_HOVER, resolveMidiHoverIndex } from "./midiHoverState";
+import { isMenuDismissOpen, subscribeMenuDismiss } from "../../../ui/menuDismissStack";
 
 export interface MidiEditorHoverApi {
     /** 最近一次悬停指针的客户端坐标（滚动 / 缩放后用它重算读数）。 */
@@ -95,6 +96,10 @@ export function useMidiEditorHover(args: MidiEditorHoverArgs): MidiEditorHoverAp
 
     const showNoteHoverAt = React.useCallback(
         (clientX: number, clientY: number) => {
+            if (isMenuDismissOpen()) {
+                clearHover();
+                return;
+            }
             lastHoverRef.current = { clientX, clientY };
             const rect = scrollerRef.current?.getBoundingClientRect();
             if (!rect) return;
@@ -143,6 +148,7 @@ export function useMidiEditorHover(args: MidiEditorHoverArgs): MidiEditorHoverAp
         },
         [
             applyHoverIndex,
+            clearHover,
             isGestureActive,
             itemWindow,
             liveNotes,
@@ -169,6 +175,18 @@ export function useMidiEditorHover(args: MidiEditorHoverArgs): MidiEditorHoverAp
             readout.hideHover();
         },
         [applyHoverIndex, readout],
+    );
+
+    /*
+     * 菜单是悬停的模态边界：打开时立即清掉下标与读数；关闭后等下一次
+     * pointermove 才恢复，不主动恢复。
+     */
+    React.useEffect(
+        () =>
+            subscribeMenuDismiss(() => {
+                if (isMenuDismissOpen()) clearHover();
+            }),
+        [clearHover],
     );
 
     /*

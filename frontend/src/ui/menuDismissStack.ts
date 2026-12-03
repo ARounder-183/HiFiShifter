@@ -29,6 +29,24 @@ interface MenuDismissLayer {
 
 /** 按打开顺序排列；**栈顶 = 最后打开 = 最内层**。 */
 const layers: MenuDismissLayer[] = [];
+const listeners = new Set<() => void>();
+
+function notify(): void {
+    for (const listener of listeners) listener();
+}
+
+/** 订阅"是否有菜单打开"的变化（悬停/预览层据此立即清空）。 */
+export function subscribeMenuDismiss(fn: () => void): () => void {
+    listeners.add(fn);
+    return () => {
+        listeners.delete(fn);
+    };
+}
+
+/** 当前是否有任何菜单层打开。 */
+export function isMenuDismissOpen(): boolean {
+    return layers.length > 0;
+}
 
 /**
  * 登记一层。
@@ -39,9 +57,11 @@ const layers: MenuDismissLayer[] = [];
 export function pushMenuDismissLayer(element: HTMLElement, dismiss: () => void): () => void {
     const layer: MenuDismissLayer = { element, dismiss };
     layers.push(layer);
+    notify();
     return () => {
         const at = layers.lastIndexOf(layer);
         if (at >= 0) layers.splice(at, 1);
+        notify();
     };
 }
 
@@ -102,4 +122,5 @@ export function menuDismissLayerCount(): number {
 export function resetMenuDismissStack(): void {
     layers.length = 0;
     lastEscapeEvent = null;
+    notify();
 }

@@ -4,7 +4,6 @@ import {
     canImportHostAudio,
     canCreateHostTracks,
     canImportAsTakes,
-    canImportMidiAsClip,
 } from "../../services/hostCapabilities";
 import { Flex } from "@radix-ui/themes";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -138,9 +137,6 @@ import {
     type AppMenuItemSpec,
 } from "../../ui";
 import { copyTextToClipboard } from "../../utils/copyText";
-import { MIDI_COMMAND_ACTION_IDS, type MidiMenuShortcuts } from "./midiEditor/midiMenuModel";
-import { midiMenuBarEntries, type MidiMenuBarEntry } from "./midiEditor/midiMenuBarSection";
-import { readActiveMidiPlayheadInClip } from "./midiEditor/midiEditorCommandState";
 import { logFolderNotice } from "./logFolderNotice";
 // import type { VibratoParams } from "../editDialogs/EditDialogs"; // 已移除无效导入
 
@@ -151,8 +147,6 @@ interface MenuBarProps {
     onRecaptureMissingMedia: () => void;
     onExit: () => void;
     onImportMidiFromMenu: () => void;
-    /** 打开"导入 MIDI（选择轨道）…"轨道选择器。 */
-    onImportMidiTracksFromMenu: () => void;
     /** 从 MIDI 导入**速度映射**（工程级，不建片段）。 */
     onImportMidiTempoMapFromMenu: () => void;
     onImportProject: () => void;
@@ -190,7 +184,6 @@ const selectMenuBarSession = (state: RootState) => {
         editParam: session.editParam,
         historyRedoDepth: session.historyRedoDepth,
         historyUndoDepth: session.historyUndoDepth,
-        midiEditorUi: session.midiEditorUi,
         multiSelectedClipIds: session.multiSelectedClipIds,
         ortDeviceKey: session.ortDeviceKey,
         ortEp: session.ortEp,
@@ -223,7 +216,6 @@ export const MenuBar: React.FC<MenuBarProps> = ({
     onRecaptureMissingMedia,
     onExit,
     onImportMidiFromMenu,
-    onImportMidiTracksFromMenu,
     onImportMidiTempoMapFromMenu,
     onImportProject,
     autoBackupSettings,
@@ -704,12 +696,6 @@ export const MenuBar: React.FC<MenuBarProps> = ({
                   onSelect: () => handleImportMidiTempoMap(),
               },
               {
-                  key: "new-midi-clip",
-                  label: t("menu_new_midi_clip"),
-                  disabled: !canImportMidiAsClip(),
-                  onSelect: () => window.dispatchEvent(new CustomEvent("hifi:newMidiClip")),
-              },
-              {
                   key: "export-audio",
                   label: t("menu_export_audio"),
                   shortcut: shortcutLabel("project.export"),
@@ -805,16 +791,6 @@ export const MenuBar: React.FC<MenuBarProps> = ({
                   onSelect: () => void handleImportMidiFromMenu(),
               },
               /*
-               * 【为什么还留一个"选择轨道"入口】默认路径（拖放 / 导入 MIDI…）
-               * 不等用户回答任何问题；但"这个文件里我只想要第 3 条轨道"是真实
-               * 需求。轨道选择器只做这一件事 —— 不再问导入目标 / 角色 / tempo map。
-               */
-              {
-                  key: "import-midi-tracks",
-                  label: t("menu_import_midi_tracks"),
-                  onSelect: () => void onImportMidiTracksFromMenu(),
-              },
-              /*
                * 速度映射是**工程级**数据，不是片段属性：它属于文件菜单，与"导入
                * 一个片段"是两件事。旧实现把它藏在"导入为音高参考块"的一个复选框里，
                * 于是用户以为只有音高参考块才需要速度。
@@ -823,12 +799,6 @@ export const MenuBar: React.FC<MenuBarProps> = ({
                   key: "import-midi-tempo-map",
                   label: t("menu_import_midi_tempo_map"),
                   onSelect: () => handleImportMidiTempoMap(),
-              },
-              {
-                  key: "new-midi-clip",
-                  label: t("menu_new_midi_clip"),
-                  disabled: !canImportMidiAsClip(),
-                  onSelect: () => window.dispatchEvent(new CustomEvent("hifi:newMidiClip")),
               },
               // 导入外部工程（HiFiShifter / Reaper / VocalShifter）
               {
@@ -880,69 +850,6 @@ export const MenuBar: React.FC<MenuBarProps> = ({
                   onSelect: onExit,
               },
           ];
-
-    /*
-     * 「编辑 ▸ MIDI 音符」段的快捷键列。
-     *
-     * 【为什么从 MIDI_COMMAND_ACTION_IDS 反查】菜单显示的快捷键必须与**真正绑定的**那份
-     * 映射同源。手写一遍字符串就会在改键位之后显示旧键 —— 而用户会照着它去按。
-     */
-    const midiShortcuts: MidiMenuShortcuts = {};
-    for (const [command, actionId] of Object.entries(MIDI_COMMAND_ACTION_IDS)) {
-        if (actionId == null) continue;
-        midiShortcuts[command as keyof MidiMenuShortcuts] = shortcutLabel(actionId as ActionId);
-    }
-
-    /*
-     * 【MIDI 段为什么在「编辑」里、且只在焦点在 MIDI 面板时出现】
-     *
-     * 与「轨道」「视图」同一条信息架构：命令按**作用对象**归组，MIDI 音符是编辑对象
-     * 的一种。焦点条件则是必需的 —— 面板没打开时这些命令无处可去（runCommand 只认
-     * 领焦点的那个实例），常驻会让一半菜单项永远是灰的。
-     */
-    /*
-     * 菜单栏条目 → 菜单项（递归）：与右键菜单同一棵树，因此子菜单也照搬。
-     * 命令通过 `hifi:midiEditOp` 事件派发给**领焦点**的那个 MIDI 面板 —— 菜单栏
-     * 不在面板的 React 树里，直接调 `runCommand` 会绑到错误的实例。
-     */
-    const toMidiMenuItems = (entries: readonly MidiMenuBarEntry[]): AppMenuItemSpec[] =>
-        entries.map((entry, index) => ({
-            key: "midi-" + entry.key,
-            label: entry.label,
-            shortcut: entry.shortcut,
-            disabled: entry.disabled,
-            checked: entry.checked,
-            radio: entry.radio,
-            items: entry.items ? toMidiMenuItems(entry.items) : undefined,
-            heading: entry.heading,
-            separatorBefore: index === 0 ? true : entry.separatorBefore,
-            onSelect: entry.command
-                ? () =>
-                      window.dispatchEvent(
-                          new CustomEvent("hifi:midiEditOp", {
-                              detail: { op: entry.command },
-                          }),
-                      )
-                : undefined,
-        }));
-
-    const midiSectionEntries: readonly MidiMenuBarEntry[] = midiMenuBarEntries({
-        /*
-         * 「播放头在片段内」**现问**活跃面板，不读发布到 session 里的那份快照。
-         *
-         * 【为什么】播放头由传输层 33Hz 推进；为它订阅一条重渲染通路是不可接受的，
-         * 因此发布出去的那个布尔只在别的字段变化时顺带更新 —— 用户选好音符再把
-         * 播放头移进片段，「在播放头处分割」会一直是灰的（D-14）。
-         */
-        ui: {
-            ...s.midiEditorUi,
-            playheadInClip: readActiveMidiPlayheadInClip(s.midiEditorUi.playheadInClip),
-        },
-        shortcuts: midiShortcuts,
-        t,
-        tVars,
-    });
-    const midiSectionItems: AppMenuItemSpec[] = toMidiMenuItems(midiSectionEntries);
 
     /* ── 编辑 ── */
     const editMenuItems: AppMenuItemSpec[] = [
@@ -1032,7 +939,6 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             shortcut: shortcutLabel("edit.removeClipsFromParamSelection"),
             onSelect: () => dispatchEditOp("removeClipsFromParamSelection"),
         },
-        ...midiSectionItems,
     ];
 
     /*

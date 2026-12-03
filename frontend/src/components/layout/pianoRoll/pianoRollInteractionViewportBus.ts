@@ -8,14 +8,11 @@
  * 【它不做什么】不判「该不该重放」（那是 `viewportReplay` 的纯函数），
  * 不读 React state，不排帧。
  *
- * 【为什么发布是**微任务**而不是同步】值轴的 `apply()` 在滚动帧内部调用发布，
- * 而订阅者（`viewportReplay`）会**同步**合成一个 `pointermove`。手势的 `onMove`
- * 收到它就会重入 `edgeScrollDriver.track()` —— 那正是「每帧多排一个 rAF」的引信
- * （见 `kernel/edgeScrollDriver` 的 `ticking` 说明）。改成微任务后，重入发生在
- * 本帧 tick 返回之后，帧令牌已经重新就位；同时同一帧内的多次发布被合并成一次。
- *
- * 【为什么 get() 仍然同步】新订阅者必须能立刻拿到当前值。只有**通知**被推迟，
- * 状态本身不推迟。
+ * 【两条通知通道】绘制订阅（`subscribePaint`）必须**同步**：主曲线、波形、网格
+ * 在 `applyScrollLayers` 的同一任务里重绘，背景 MIDI 层若等一个微任务，滚动时
+ * 就会慢一帧（视觉上"偏移量等于最近一次滚动增量"）。重放订阅
+ * （`subscribeReplay`）保留微任务：它会在回调里同步合成 pointermove，若同步
+ * 通知会重入手势的 `edgeScrollDriver.track()`，每帧多排一个 rAF。
  *
  * 【违反边界的症状】
  * - 发布改回同步：拖得越久越卡（每帧多排一个 rAF，见 driver 模块头）；
@@ -45,41 +42,57 @@ const EMPTY: PianoRollInteractionViewport = {
 };
 
 let current = EMPTY;
-const listeners = new Set<(next: PianoRollInteractionViewport) => void>();
+const paintListeners = new Set<(next: PianoRollInteractionViewport) => void>();
+const replayListeners = new Set<(next: PianoRollInteractionViewport) => void>();
 /** 待投递的最新值；同一微任务内的多次发布只保留最后一个。 */
 let pendingDelivery: PianoRollInteractionViewport | null = null;
 let deliveryScheduled = false;
+
+function scheduleReplay(next: PianoRollInteractionViewport): void {
+    pendingDelivery = next;
+    if (deliveryScheduled) return;
+    deliveryScheduled = true;
+    queueMicrotask(deliver);
+}
 
 function deliver(): void {
     deliveryScheduled = false;
     const next = pendingDelivery;
     pendingDelivery = null;
     if (next === null) return;
-    for (const listener of listeners) listener(next);
+    for (const listener of replayListeners) listener(next);
 }
 
 export const pianoRollInteractionViewportBus = {
     /**
-     * 发布一次交互视口。**同一帧内的多次发布合并成一次**，且值不变不广播。
-     *
-     * 状态（`get()`）立刻生效，通知推迟到下一个微任务 —— 见模块头。
+     * 发布一次交互视口。状态立刻生效；绘制订阅同步收到，重放订阅在微任务里合并。
      */
     publish(next: PianoRollInteractionViewport): void {
         if (isSameInteractionViewport(current, next)) return;
         current = next;
-        pendingDelivery = next;
-        if (deliveryScheduled) return;
-        deliveryScheduled = true;
-        queueMicrotask(deliver);
+        for (const listener of paintListeners) listener(next);
+        scheduleReplay(next);
     },
     get(): PianoRollInteractionViewport {
         return current;
     },
-    subscribe(fn: (next: PianoRollInteractionViewport) => void): () => void {
-        listeners.add(fn);
+    /** 同步绘制通道（背景 MIDI 预览、波形层）。 */
+    subscribePaint(fn: (next: PianoRollInteractionViewport) => void): () => void {
+        paintListeners.add(fn);
         return () => {
-            listeners.delete(fn);
+            paintListeners.delete(fn);
         };
+    },
+    /** 微任务重放通道（viewportReplay / 手势重放）。 */
+    subscribeReplay(fn: (next: PianoRollInteractionViewport) => void): () => void {
+        replayListeners.add(fn);
+        return () => {
+            replayListeners.delete(fn);
+        };
+    },
+    /** 兼容旧调用方：等同于 replay 通道。 */
+    subscribe(fn: (next: PianoRollInteractionViewport) => void): () => void {
+        return pianoRollInteractionViewportBus.subscribeReplay(fn);
     },
 };
 

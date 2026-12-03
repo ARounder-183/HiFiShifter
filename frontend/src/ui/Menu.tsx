@@ -80,6 +80,31 @@ import {
 import { menuPortalContainer } from "./portalContainer";
 import { ownsArrowKeys, useMenuKeyboard } from "./useMenuKeyboard";
 
+/**
+ * 菜单模态背板：透明、可命中，阻断背景画布的 pointermove / click。
+ * 每个打开的表面各挂一层；嵌套时全部同层，最晚挂载的一层在最上面，
+ * 但无论点哪一层，`handleMenuDismissPointerDown` 都会关闭所有更深的层。
+ */
+export function MenuBackdrop() {
+    return createPortal(
+        <div
+            data-hs-menu-backdrop
+            aria-hidden
+            className="fixed left-0 top-0 h-full w-full"
+            style={{ zIndex: "calc(var(--qt-z-menu) - 1)" }}
+            onPointerDown={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                handleMenuDismissPointerDown(event.target as Node);
+            }}
+            onPointerMove={(event) => event.stopPropagation()}
+            onWheel={(event) => event.stopPropagation()}
+            onContextMenu={(event) => event.preventDefault()}
+        />,
+        menuPortalContainer(),
+    );
+}
+
 export interface AppMenuItemSpec {
     key: string;
     label: ReactNode;
@@ -702,41 +727,44 @@ export function AppContextMenu({
     }, [activeIndex, menuId]);
 
     return (
-        <div
-            ref={ref}
-            role="menu"
-            aria-label={ariaLabel}
-            aria-activedescendant={activeDescendant}
-            data-hs-context-menu="1"
-            data-hs-floating-menu={floating ? "1" : undefined}
-            className="hs-menu"
-            // 只有需要收焦点时才可聚焦（`tabIndex=-1` 不进 Tab 序列，仅可编程聚焦）。
-            tabIndex={autoFocus ? -1 : undefined}
-            style={{
-                left: position.left,
-                top: position.top,
-                minWidth,
-                visibility: position.ready ? undefined : "hidden",
-                // 聚焦到菜单上时不该出现焦点圈：它是弹出表面，不是可交互控件本身。
-                outline: autoFocus ? "none" : undefined,
-            }}
-            // 阻止冒泡到 document 的 pointerdown 关闭逻辑：面板自身的容器
-            // 通常也监听 pointerdown 来清除选择，菜单内点击不应触发它。
-            onPointerDown={(event) => event.stopPropagation()}
-            onContextMenu={(event) => event.preventDefault()}
-        >
-            <MenuScrollScope>
-                {header ? <div className="hs-menu__header">{header}</div> : null}
-                {renderMenuEntries(
-                    items,
-                    activeIndex,
-                    reserveIconColumn,
-                    setActiveIndex,
-                    menuId,
-                    onClose,
-                )}
-            </MenuScrollScope>
-        </div>
+        <>
+            <MenuBackdrop />
+            <div
+                ref={ref}
+                role="menu"
+                aria-label={ariaLabel}
+                aria-activedescendant={activeDescendant}
+                data-hs-context-menu="1"
+                data-hs-floating-menu={floating ? "1" : undefined}
+                className="hs-menu"
+                // 只有需要收焦点时才可聚焦（`tabIndex=-1` 不进 Tab 序列，仅可编程聚焦）。
+                tabIndex={autoFocus ? -1 : undefined}
+                style={{
+                    left: position.left,
+                    top: position.top,
+                    minWidth,
+                    visibility: position.ready ? undefined : "hidden",
+                    // 聚焦到菜单上时不该出现焦点圈：它是弹出表面，不是可交互控件本身。
+                    outline: autoFocus ? "none" : undefined,
+                }}
+                // 阻止冒泡到 document 的 pointerdown 关闭逻辑：面板自身的容器
+                // 通常也监听 pointerdown 来清除选择，菜单内点击不应触发它。
+                onPointerDown={(event) => event.stopPropagation()}
+                onContextMenu={(event) => event.preventDefault()}
+            >
+                <MenuScrollScope>
+                    {header ? <div className="hs-menu__header">{header}</div> : null}
+                    {renderMenuEntries(
+                        items,
+                        activeIndex,
+                        reserveIconColumn,
+                        setActiveIndex,
+                        menuId,
+                        onClose,
+                    )}
+                </MenuScrollScope>
+            </div>
+        </>
     );
 }
 
@@ -1375,34 +1403,37 @@ export function AppAnchoredMenu({
     if (!open) return null;
 
     return createPortal(
-        <div
-            ref={menuRef}
-            role="menu"
-            aria-label={ariaLabel}
-            data-hs-context-menu="1"
-            className={cx("hs-menu", className)}
-            tabIndex={autoFocus ? -1 : undefined}
-            style={{
-                left: position.left,
-                top: position.top,
-                // 聚焦到菜单上时不该出现焦点圈：它是弹出表面，不是可交互控件本身。
-                outline: autoFocus ? "none" : undefined,
-                ...style,
-            }}
-        >
-            <MenuScrollScope contentClassName={contentClassName}>
-                {items
-                    ? renderMenuEntries(
-                          items,
-                          -1,
-                          items.some((item) => item.icon),
-                          null,
-                          null,
-                          onClose ?? (() => undefined),
-                      )
-                    : children}
-            </MenuScrollScope>
-        </div>,
+        <>
+            <MenuBackdrop />
+            <div
+                ref={menuRef}
+                role="menu"
+                aria-label={ariaLabel}
+                data-hs-context-menu="1"
+                className={cx("hs-menu", className)}
+                tabIndex={autoFocus ? -1 : undefined}
+                style={{
+                    left: position.left,
+                    top: position.top,
+                    // 聚焦到菜单上时不该出现焦点圈：它是弹出表面，不是可交互控件本身。
+                    outline: autoFocus ? "none" : undefined,
+                    ...style,
+                }}
+            >
+                <MenuScrollScope contentClassName={contentClassName}>
+                    {items
+                        ? renderMenuEntries(
+                              items,
+                              -1,
+                              items.some((item) => item.icon),
+                              null,
+                              null,
+                              onClose ?? (() => undefined),
+                          )
+                        : children}
+                </MenuScrollScope>
+            </div>
+        </>,
         menuPortalContainer(),
     );
 }

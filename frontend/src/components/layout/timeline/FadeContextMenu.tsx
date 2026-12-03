@@ -15,6 +15,8 @@
  */
 /* eslint-disable react-refresh/only-export-components -- 文件同时导出组件与 Hook/常量（刷新边界按文件粒度接受） */
 import React, { useEffect, useLayoutEffect, useRef } from "react";
+import { MenuBackdrop } from "../../../ui/Menu";
+import { pushMenuDismissLayer } from "../../../ui/menuDismissStack";
 import { createPortal } from "react-dom";
 import { MenuScrollScope } from "../../../ui/MenuScrollScope";
 import { useMenuKeyboard } from "../../../ui/useMenuKeyboard";
@@ -377,6 +379,13 @@ export const FadeContextMenu: React.FC<{
             el.style.top = `${Math.max(0, window.innerHeight - rect.height)}px`;
     }, [x, y]);
 
+    // 登记为模态菜单层：背景 pointermove / 点击被背板截断。
+    useEffect(() => {
+        const element = menuRef.current;
+        if (!element) return;
+        return pushMenuDismissLayer(element, onClose);
+    }, [onClose]);
+
     // Escape 关闭；点击外部关闭（在 document 捕获阶段，Clip 菜单同款语义）。
     useEffect(() => {
         setFadeTooltipSuppressed(true);
@@ -401,64 +410,67 @@ export const FadeContextMenu: React.FC<{
     const labelFor = (side: FadeContextSide) => (side.isOut ? t("fade_out") : t("fade_in"));
 
     return createPortal(
-        <div
-            ref={menuRef}
-            role="menu"
-            {...{ [FADE_CONTEXT_MENU_ATTR]: "1" }}
-            data-hs-floating-menu="1"
-            data-hs-context-menu="1"
-            // 与其它右键菜单共用同一个表面与条目样式（`hs-menu*`，见 index.css）。
-            // `--no-scroll`：内容是一张紧凑面板（每侧一行形状 + 一个曲率滑杆），
-            // 不滚动 —— 与迁移前一致，也避免滚动容器干扰曲率预览的指针捕获。
-            className="hs-menu hs-menu--no-scroll"
-            style={{ left: x, top: y }}
-            onContextMenu={(e) => e.preventDefault()}
-            onPointerDown={(e) => e.stopPropagation()}
-        >
-            {/* 【`scrollable={false}`】内容是一张紧凑面板（每侧一行形状 + 一个曲率
+        <>
+            <MenuBackdrop />
+            <div
+                ref={menuRef}
+                role="menu"
+                {...{ [FADE_CONTEXT_MENU_ATTR]: "1" }}
+                data-hs-floating-menu="1"
+                data-hs-context-menu="1"
+                // 与其它右键菜单共用同一个表面与条目样式（`hs-menu*`，见 index.css）。
+                // `--no-scroll`：内容是一张紧凑面板（每侧一行形状 + 一个曲率滑杆），
+                // 不滚动 —— 与迁移前一致，也避免滚动容器干扰曲率预览的指针捕获。
+                className="hs-menu hs-menu--no-scroll"
+                style={{ left: x, top: y }}
+                onContextMenu={(e) => e.preventDefault()}
+                onPointerDown={(e) => e.stopPropagation()}
+            >
+                {/* 【`scrollable={false}`】内容是一张紧凑面板（每侧一行形状 + 一个曲率
                 滑杆），高度可证明有界；壳滚起来反而会干扰曲率预览的指针捕获。
                 内边距仍然走内容层 —— 壳的内边距必须是 0，否则 sticky 提示行会内缩。 */}
-            <MenuScrollScope scrollable={false}>
-                {secondary ? (
-                    // 交叉点：双列 —— 先前者淡出、后后者淡入。
-                    <>
-                        <div className="hs-menu__label">{labelFor(primary)}</div>
-                        <SideColumn
-                            side={primary}
-                            isOut={primary.isOut}
-                            onShapeChange={onShapeChange}
-                            onDirChange={onDirChange}
-                            onSChange={onSChange}
-                            t={(key) => t(key as MessageKey)}
-                        />
-                        <div className="hs-menu__separator" role="separator" />
-                        <div className="hs-menu__label">{labelFor(secondary)}</div>
-                        <SideColumn
-                            side={secondary}
-                            isOut={secondary.isOut}
-                            onShapeChange={onShapeChange}
-                            onDirChange={onDirChange}
-                            onSChange={onSChange}
-                            t={(key) => t(key as MessageKey)}
-                        />
-                    </>
-                ) : (
-                    <>
-                        <div className="hs-menu__label">{labelFor(primary)}</div>
-                        <SideColumn
-                            side={primary}
-                            isOut={primary.isOut}
-                            onShapeChange={onShapeChange}
-                            onDirChange={onDirChange}
-                            onSChange={onSChange}
-                            t={(key) => t(key as MessageKey)}
-                        />
-                    </>
-                )}
-                {/* 形状切换重置曲率的语义提示（与 Clip 菜单一致的行为说明）。 */}
-                <div className="hs-menu__hint">{curvatureHint}</div>
-            </MenuScrollScope>
-        </div>,
+                <MenuScrollScope scrollable={false}>
+                    {secondary ? (
+                        // 交叉点：双列 —— 先前者淡出、后后者淡入。
+                        <>
+                            <div className="hs-menu__label">{labelFor(primary)}</div>
+                            <SideColumn
+                                side={primary}
+                                isOut={primary.isOut}
+                                onShapeChange={onShapeChange}
+                                onDirChange={onDirChange}
+                                onSChange={onSChange}
+                                t={(key) => t(key as MessageKey)}
+                            />
+                            <div className="hs-menu__separator" role="separator" />
+                            <div className="hs-menu__label">{labelFor(secondary)}</div>
+                            <SideColumn
+                                side={secondary}
+                                isOut={secondary.isOut}
+                                onShapeChange={onShapeChange}
+                                onDirChange={onDirChange}
+                                onSChange={onSChange}
+                                t={(key) => t(key as MessageKey)}
+                            />
+                        </>
+                    ) : (
+                        <>
+                            <div className="hs-menu__label">{labelFor(primary)}</div>
+                            <SideColumn
+                                side={primary}
+                                isOut={primary.isOut}
+                                onShapeChange={onShapeChange}
+                                onDirChange={onDirChange}
+                                onSChange={onSChange}
+                                t={(key) => t(key as MessageKey)}
+                            />
+                        </>
+                    )}
+                    {/* 形状切换重置曲率的语义提示（与 Clip 菜单一致的行为说明）。 */}
+                    <div className="hs-menu__hint">{curvatureHint}</div>
+                </MenuScrollScope>
+            </div>
+        </>,
         menuPortalContainer(),
     );
 };

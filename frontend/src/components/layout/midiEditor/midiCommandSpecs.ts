@@ -19,7 +19,6 @@
  * 1. **覆盖**：`Record<MidiEditCommand, …>` 与 `satisfies` 一起保证"联合的每个成员
  *    都在表里、表里没有联合之外的键"——两个方向都是编译期错误。
  * 2. **有家**：每条命令要么出现在某个表面，要么写 `excludedReason`；
- *    不在菜单栏段的每一条都要写 `menuBarExcludedReason`。
  * 3. **有键位就有标签**：`actionId` 的类型是 `ActionId`，写错一个字母编译不过。
  * 4. **右键菜单不重复**：同一命令不得同时出现在 `noteMenu` 与 `emptyMenu`。
  * 5. **文案齐全**：`labelKey` 由 i18n 门禁保证五套词典都有。
@@ -116,6 +115,7 @@ export type MidiSubmenuKind =
     | "file"
     | "view"
     | "pitchSource"
+    | "more"
     | "channel"
     /** 值域：力度档（32 / 64 / 100 / 127）。 */
     | "velocityValue"
@@ -131,7 +131,6 @@ export type MidiSubmenuKind =
 export type MidiCommandSurface =
     | "noteMenu"
     | "emptyMenu"
-    | "menuBar"
     | "laneVelocityBar"
     | "laneVelocityEmpty"
     | "laneExprPoint"
@@ -243,8 +242,7 @@ export interface MidiCommandState {
  * 锚定播放头、右键菜单锚定指针。同一条命令、两个入口、两个标签 —— 这是唯一需要
  * 覆盖的字段，所以它是一个带 `menuBar` 的小对象，而不是一套模板系统。
  */
-export type MidiCommandLabelKey =
-    MessageKey | { readonly default: MessageKey; readonly menuBar?: MessageKey };
+export type MidiCommandLabelKey = MessageKey;
 
 /** 一条命令的全部声明。 */
 export interface MidiCommandSpec {
@@ -277,7 +275,6 @@ export interface MidiCommandSpec {
     readonly disabled?: (state: MidiCommandState, surface: MidiCommandSurface) => boolean;
     readonly checked?: (state: MidiCommandState) => boolean;
     /** 不进菜单栏段时的理由（与 `surfaces` 互斥：进了菜单栏就不该有理由）。 */
-    readonly menuBarExcludedReason?: string;
     /** 一个菜单表面都没有时的理由（例如只由方向键触发的微移）。 */
     readonly excludedReason?: string;
     readonly run: (ctx: MidiCommandContext, payload?: string | number) => void;
@@ -390,7 +387,7 @@ export const MIDI_COMMANDS = {
         group: "edit",
         labelKey: "midi_cut",
         actionId: "midiEditor.cut",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu"],
         visible: writeOnly,
         disabled: noSelection,
         run: (ctx) => {
@@ -401,7 +398,7 @@ export const MIDI_COMMANDS = {
         group: "edit",
         labelKey: "midi_copy",
         actionId: "midiEditor.copy",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu"],
         visible: writeOnly,
         disabled: noSelection,
         run: (ctx) => {
@@ -420,10 +417,11 @@ export const MIDI_COMMANDS = {
      */
     paste: {
         group: "edit",
-        labelKey: { default: "midi_paste_here", menuBar: "midi_paste_at_playhead" },
+        labelKey: "midi_paste_here",
         actionId: "midiEditor.paste",
-        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
-        shortcutSurfaces: ["menuBar"],
+        surfaces: ["noteMenu", "emptyMenu"],
+        /* 右键菜单锚定指针，而 Ctrl+V 锚定播放头；两处语义不同，不显示键位。 */
+        shortcutSurfaces: [],
         visible: writeOnly,
         disabled: (state) => state.clipboardCount === 0,
         run: (ctx) => {
@@ -437,7 +435,7 @@ export const MIDI_COMMANDS = {
         group: "edit",
         labelKey: "midi_duplicate",
         actionId: "midiEditor.duplicate",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu"],
         visible: writeOnly,
         disabled: noSelection,
         run: (ctx) => {
@@ -448,7 +446,7 @@ export const MIDI_COMMANDS = {
         group: "edit",
         labelKey: "midi_delete",
         actionId: "midiEditor.delete",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu"],
         danger: true,
         visible: writeOnly,
         disabled: noSelection,
@@ -461,7 +459,6 @@ export const MIDI_COMMANDS = {
         labelKey: "midi_new_note_here",
         surfaces: ["emptyMenu"],
         visible: writeOnly,
-        menuBarExcludedReason: "需要指针位置：它落在指针处，不在播放头处",
         run: (ctx) => {
             const { itemWindow, menuPointerRef, showNotice, t } = ctx;
             // 边界来自片段窗口（源域），不是工程长度（I15）。
@@ -483,7 +480,7 @@ export const MIDI_COMMANDS = {
         group: "structure",
         labelKey: "midi_split_at_playhead",
         actionId: "midiEditor.split",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu"],
         visible: writeOnly,
         disabled: (state) => state.selectionCount === 0 || !state.playheadInClip,
         run: (ctx) => {
@@ -494,7 +491,7 @@ export const MIDI_COMMANDS = {
         group: "structure",
         labelKey: "midi_join_notes",
         actionId: "midiEditor.join",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu"],
         visible: writeOnly,
         /*
          * 合并要求"至少两枚、且同音高"。菜单栏拿不到"是否混着不同音高"
@@ -512,7 +509,7 @@ export const MIDI_COMMANDS = {
         group: "transform",
         labelKey: "midi_quantize",
         actionId: "midiEditor.quantize",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu"],
         visible: writeOnly,
         disabled: noSelection,
         run: (ctx) => ctx.dialogs.open("quantize"),
@@ -526,7 +523,7 @@ export const MIDI_COMMANDS = {
     alignPitchToScale: {
         group: "transform",
         labelKey: "midi_align_pitch_to_scale",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu"],
         submenu: "transform",
         visible: writeOnly,
         disabled: noSelection,
@@ -536,7 +533,7 @@ export const MIDI_COMMANDS = {
         group: "transform",
         labelKey: "midi_transpose",
         actionId: "midiEditor.transpose",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu"],
         visible: writeOnly,
         disabled: noSelection,
         run: (ctx) => ctx.dialogs.open("transpose"),
@@ -545,7 +542,7 @@ export const MIDI_COMMANDS = {
         group: "transform",
         labelKey: "midi_legato",
         actionId: "midiEditor.legato",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu"],
         submenu: "transform",
         visible: writeOnly,
         disabled: noSelection,
@@ -554,7 +551,7 @@ export const MIDI_COMMANDS = {
     humanize: {
         group: "transform",
         labelKey: "midi_humanize",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu"],
         submenu: "transform",
         visible: writeOnly,
         disabled: noSelection,
@@ -563,7 +560,7 @@ export const MIDI_COMMANDS = {
     reverse: {
         group: "transform",
         labelKey: "midi_reverse",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu"],
         submenu: "transform",
         visible: writeOnly,
         disabled: noSelection,
@@ -585,7 +582,7 @@ export const MIDI_COMMANDS = {
     removeOverlaps: {
         group: "transform",
         labelKey: "midi_remove_overlaps",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu"],
         submenu: "transform",
         visible: writeOnly,
         disabled: noSelection,
@@ -599,7 +596,7 @@ export const MIDI_COMMANDS = {
     timeStretch: {
         group: "transform",
         labelKey: "midi_time_stretch",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu"],
         submenu: "transform",
         visible: writeOnly,
         disabled: noSelection,
@@ -617,7 +614,7 @@ export const MIDI_COMMANDS = {
     fitLength: {
         group: "structure",
         labelKey: "midi_fit_length",
-        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
+        surfaces: ["noteMenu", "emptyMenu"],
         submenu: "transform",
         visible: writeOnly,
         // 倒放 / Loop 片段没有"内容末端"可收（与末端手柄同一判据）。
@@ -629,7 +626,7 @@ export const MIDI_COMMANDS = {
     copySmf: {
         group: "file",
         labelKey: "midi_copy_smf",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu"],
         submenu: "file",
         visible: writeOnly,
         disabled: noSelection,
@@ -640,7 +637,7 @@ export const MIDI_COMMANDS = {
     pasteSmf: {
         group: "file",
         labelKey: "midi_paste_smf",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu"],
         submenu: "file",
         visible: writeOnly,
         run: (ctx) => {
@@ -653,7 +650,7 @@ export const MIDI_COMMANDS = {
         group: "value",
         labelKey: "midi_velocity_up",
         actionId: "midiEditor.velocityUp",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu"],
         submenu: "velocity",
         visible: writeOnly,
         disabled: noSelection,
@@ -665,7 +662,7 @@ export const MIDI_COMMANDS = {
         group: "value",
         labelKey: "midi_velocity_down",
         actionId: "midiEditor.velocityDown",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu"],
         submenu: "velocity",
         visible: writeOnly,
         disabled: noSelection,
@@ -676,7 +673,7 @@ export const MIDI_COMMANDS = {
     velocityFixed: {
         group: "value",
         labelKey: "midi_velocity_fixed",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu"],
         submenu: "velocity",
         visible: writeOnly,
         disabled: noSelection,
@@ -721,7 +718,7 @@ export const MIDI_COMMANDS = {
     lengthToNext: {
         group: "transform",
         labelKey: "midi_length_to_next",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu"],
         submenu: "transform",
         visible: writeOnly,
         disabled: (state) => state.noteCount === 0,
@@ -730,7 +727,7 @@ export const MIDI_COMMANDS = {
     lengthToItemEnd: {
         group: "transform",
         labelKey: "midi_length_to_item_end",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu"],
         submenu: "transform",
         visible: writeOnly,
         disabled: (state) => state.noteCount === 0,
@@ -739,7 +736,7 @@ export const MIDI_COMMANDS = {
     velocityScale: {
         group: "value",
         labelKey: "midi_velocity_scale",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu"],
         submenu: "velocity",
         visible: writeOnly,
         disabled: noSelection,
@@ -748,7 +745,7 @@ export const MIDI_COMMANDS = {
     velocityRamp: {
         group: "value",
         labelKey: "midi_velocity_ramp",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu"],
         submenu: "velocity",
         visible: writeOnly,
         disabled: noSelection,
@@ -757,7 +754,7 @@ export const MIDI_COMMANDS = {
     setChannel: {
         group: "value",
         labelKey: "midi_note_channel",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu"],
         submenu: "channel",
         visible: writeOnly,
         disabled: noSelection,
@@ -779,7 +776,7 @@ export const MIDI_COMMANDS = {
         group: "property",
         labelKey: "midi_mute_notes",
         actionId: "midiEditor.toggleMute",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu"],
         /*
          * 静音是**写入**（它改音符、进撤销栈）。旧实现只 `disabled`，于是只读 take
          * 上编辑族整族消失、静音项独自灰着 —— 用户读到的是"这个功能坏了"，
@@ -797,7 +794,7 @@ export const MIDI_COMMANDS = {
     noteProperties: {
         group: "property",
         labelKey: "midi_note_properties",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu"],
         disabled: noSelection,
         run: (ctx) => ctx.openInspector(),
     },
@@ -807,7 +804,7 @@ export const MIDI_COMMANDS = {
         group: "select",
         labelKey: "midi_select_all",
         actionId: "midiEditor.selectAll",
-        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
+        surfaces: ["noteMenu", "emptyMenu"],
         submenu: "select",
         run: (ctx) => {
             /*
@@ -825,7 +822,7 @@ export const MIDI_COMMANDS = {
         group: "select",
         labelKey: "midi_deselect_all",
         actionId: "midiEditor.deselect",
-        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
+        surfaces: ["noteMenu", "emptyMenu"],
         submenu: "select",
         disabled: noSelection,
         run: (ctx) => ctx.applySelectionIndices([], false),
@@ -833,7 +830,7 @@ export const MIDI_COMMANDS = {
     selectSamePitch: {
         group: "select",
         labelKey: "midi_select_same_pitch",
-        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
+        surfaces: ["noteMenu", "emptyMenu"],
         submenu: "select",
         disabled: noSelection,
         run: (ctx) => {
@@ -854,7 +851,7 @@ export const MIDI_COMMANDS = {
     selectChannel: {
         group: "select",
         labelKey: "midi_select_same_channel",
-        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
+        surfaces: ["noteMenu", "emptyMenu"],
         submenu: "select",
         disabled: noSelection,
         run: (ctx) => {
@@ -882,7 +879,7 @@ export const MIDI_COMMANDS = {
         group: "select",
         labelKey: "midi_select_same_velocity",
         // 与 selectSamePitch / selectChannel 同一套表面：音符右键菜单 + 菜单栏。
-        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
+        surfaces: ["noteMenu", "emptyMenu"],
         submenu: "select",
         disabled: noSelection,
         run: (ctx) => {
@@ -903,7 +900,7 @@ export const MIDI_COMMANDS = {
     selectSameLength: {
         group: "select",
         labelKey: "midi_select_same_length",
-        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
+        surfaces: ["noteMenu", "emptyMenu"],
         submenu: "select",
         disabled: noSelection,
         run: (ctx) => {
@@ -929,7 +926,7 @@ export const MIDI_COMMANDS = {
     invertSelection: {
         group: "select",
         labelKey: "midi_invert_selection",
-        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
+        surfaces: ["noteMenu", "emptyMenu"],
         submenu: "select",
         disabled: (state) => state.noteCount === 0,
         run: (ctx) => {
@@ -948,7 +945,7 @@ export const MIDI_COMMANDS = {
         group: "select",
         labelKey: "midi_select_previous_note",
         actionId: "midiEditor.selectPreviousNote",
-        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
+        surfaces: ["noteMenu", "emptyMenu"],
         submenu: "select",
         disabled: (state) => state.noteCount === 0,
         run: (ctx) => selectAdjacentNote(ctx, -1),
@@ -957,7 +954,7 @@ export const MIDI_COMMANDS = {
         group: "select",
         labelKey: "midi_select_next_note",
         actionId: "midiEditor.selectNextNote",
-        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
+        surfaces: ["noteMenu", "emptyMenu"],
         submenu: "select",
         disabled: (state) => state.noteCount === 0,
         run: (ctx) => selectAdjacentNote(ctx, 1),
@@ -968,7 +965,7 @@ export const MIDI_COMMANDS = {
         group: "view",
         labelKey: "midi_zoom_in",
         actionId: "midiEditor.zoomIn",
-        surfaces: ["emptyMenu", "menuBar"],
+        surfaces: ["emptyMenu"],
         submenu: "view",
         run: (ctx) => ctx.viewportRef.current.zoomBy(1.25),
     },
@@ -976,14 +973,14 @@ export const MIDI_COMMANDS = {
         group: "view",
         labelKey: "midi_zoom_out",
         actionId: "midiEditor.zoomOut",
-        surfaces: ["emptyMenu", "menuBar"],
+        surfaces: ["emptyMenu"],
         submenu: "view",
         run: (ctx) => ctx.viewportRef.current.zoomBy(1 / 1.25),
     },
     zoomToSelection: {
         group: "view",
         labelKey: "midi_zoom_to_selection",
-        surfaces: ["emptyMenu", "menuBar"],
+        surfaces: ["emptyMenu"],
         submenu: "view",
         disabled: noSelection,
         run: (ctx) => zoomToSelection(ctx),
@@ -992,14 +989,14 @@ export const MIDI_COMMANDS = {
         group: "view",
         labelKey: "midi_zoom_to_fit",
         actionId: "midiEditor.zoomToFit",
-        surfaces: ["emptyMenu", "menuBar"],
+        surfaces: ["emptyMenu"],
         submenu: "view",
         run: (ctx) => zoomToFit(ctx),
     },
     toggleGhosts: {
         group: "view",
         labelKey: "midi_ghost_notes",
-        surfaces: ["emptyMenu", "menuBar"],
+        surfaces: ["emptyMenu"],
         submenu: "view",
         checked: (state) => state.view.ghostNotes,
         run: (ctx) => patchMidiSettings(ctx, { showGhosts: !ctx.showGhosts }),
@@ -1013,7 +1010,7 @@ export const MIDI_COMMANDS = {
     hideUnselectedChannels: {
         group: "view",
         labelKey: "midi_hide_unselected_channels",
-        surfaces: ["emptyMenu", "menuBar"],
+        surfaces: ["emptyMenu"],
         submenu: "view",
         disabled: (state) => state.selectionChannels.length === 0,
         run: (ctx) => hideUnselectedChannels(ctx),
@@ -1021,14 +1018,14 @@ export const MIDI_COMMANDS = {
     showAllChannels: {
         group: "view",
         labelKey: "midi_show_all_channels",
-        surfaces: ["emptyMenu", "menuBar"],
+        surfaces: ["emptyMenu"],
         submenu: "view",
         run: (ctx) => showAllChannels(ctx),
     },
     toggleMidiLayer: {
         group: "view",
         labelKey: "midi_show_notes_in_param_editor",
-        surfaces: ["emptyMenu", "menuBar"],
+        surfaces: ["emptyMenu"],
         submenu: "view",
         checked: (state) => state.view.showMidiLayer,
         run: (ctx) => {
@@ -1050,7 +1047,7 @@ export const MIDI_COMMANDS = {
     pitchSourceEnabled: {
         group: "pitchSource",
         labelKey: "midi_pitch_source_enabled",
-        surfaces: ["noteMenu", "emptyMenu", "menuBar", "toolbarOverflow"],
+        surfaces: ["noteMenu", "emptyMenu", "toolbarOverflow"],
         submenu: "pitchSource",
         visible: (state) => state.caps.canChangePitchSource,
         checked: (state) => state.pitchSource,
@@ -1065,7 +1062,7 @@ export const MIDI_COMMANDS = {
     pitchSourceHighest: {
         group: "pitchSource",
         labelKey: "midi_pitch_source_highest",
-        surfaces: ["noteMenu", "emptyMenu", "menuBar", "toolbarOverflow"],
+        surfaces: ["noteMenu", "emptyMenu", "toolbarOverflow"],
         submenu: "pitchSource",
         separatorBefore: true,
         visible: (state) => state.caps.canChangePitchSource,
@@ -1078,7 +1075,7 @@ export const MIDI_COMMANDS = {
     pitchSourceLowest: {
         group: "pitchSource",
         labelKey: "midi_pitch_source_lowest",
-        surfaces: ["noteMenu", "emptyMenu", "menuBar", "toolbarOverflow"],
+        surfaces: ["noteMenu", "emptyMenu", "toolbarOverflow"],
         submenu: "pitchSource",
         visible: (state) => state.caps.canChangePitchSource,
         // 同上：没有 disabled。
@@ -1095,7 +1092,7 @@ export const MIDI_COMMANDS = {
     pitchSourceFromSelection: {
         group: "pitchSource",
         labelKey: "midi_pitch_source_from_selection",
-        surfaces: ["noteMenu", "emptyMenu", "menuBar", "toolbarOverflow"],
+        surfaces: ["noteMenu", "emptyMenu", "toolbarOverflow"],
         submenu: "pitchSource",
         separatorBefore: true,
         /*
@@ -1111,7 +1108,7 @@ export const MIDI_COMMANDS = {
     pitchSourceFromChannels: {
         group: "pitchSource",
         labelKey: "midi_pitch_source_from_channels",
-        surfaces: ["noteMenu", "emptyMenu", "menuBar", "toolbarOverflow"],
+        surfaces: ["noteMenu", "emptyMenu", "toolbarOverflow"],
         submenu: "pitchSource",
         visible: (state) => state.caps.canChangePitchSource,
         disabled: (state) => state.selectionChannels.length === 0,
@@ -1122,7 +1119,7 @@ export const MIDI_COMMANDS = {
     pitchSourceAllChannels: {
         group: "pitchSource",
         labelKey: "midi_pitch_source_all_channels",
-        surfaces: ["noteMenu", "emptyMenu", "menuBar", "toolbarOverflow"],
+        surfaces: ["noteMenu", "emptyMenu", "toolbarOverflow"],
         submenu: "pitchSource",
         visible: (state) => state.caps.canChangePitchSource,
         disabled: (state) => !state.pitchSource,
@@ -1133,7 +1130,7 @@ export const MIDI_COMMANDS = {
     pitchSourceFillGaps: {
         group: "pitchSource",
         labelKey: "midi_pitch_source_fill_gaps",
-        surfaces: ["noteMenu", "emptyMenu", "menuBar", "toolbarOverflow"],
+        surfaces: ["noteMenu", "emptyMenu", "toolbarOverflow"],
         submenu: "pitchSource",
         separatorBefore: true,
         visible: (state) => state.caps.canChangePitchSource,
@@ -1146,7 +1143,7 @@ export const MIDI_COMMANDS = {
     pitchSourceSettings: {
         group: "pitchSource",
         labelKey: "midi_pitch_source_settings",
-        surfaces: ["noteMenu", "emptyMenu", "menuBar", "toolbarOverflow"],
+        surfaces: ["noteMenu", "emptyMenu", "toolbarOverflow"],
         submenu: "pitchSource",
         separatorBefore: true,
         visible: (state) => state.caps.canChangePitchSource,
@@ -1160,7 +1157,7 @@ export const MIDI_COMMANDS = {
     bakePitchSource: {
         group: "pitchSource",
         labelKey: "midi_pitch_source_bake",
-        surfaces: ["noteMenu", "emptyMenu", "menuBar", "toolbarOverflow"],
+        surfaces: ["noteMenu", "emptyMenu", "toolbarOverflow"],
         submenu: "pitchSource",
         visible: (state) => state.caps.canBakePitchSource,
         disabled: (state) => !state.pitchSource,
@@ -1169,7 +1166,7 @@ export const MIDI_COMMANDS = {
     importMidiFile: {
         group: "file",
         labelKey: "midi_import_file",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu"],
         submenu: "file",
         visible: writeOnly,
         run: (ctx) => {
@@ -1181,7 +1178,6 @@ export const MIDI_COMMANDS = {
         labelKey: "ctx_copy_midi",
         surfaces: ["emptyMenu"],
         visible: (state) => state.caps.canCopyMidi,
-        menuBarExcludedReason: "片段级文件动作",
         run: (ctx) => {
             void copyMidiToClipboard(ctx);
         },
@@ -1191,7 +1187,6 @@ export const MIDI_COMMANDS = {
         labelKey: "midi_export",
         surfaces: ["emptyMenu"],
         visible: (state) => state.caps.canExportMidi,
-        menuBarExcludedReason: "片段级文件动作",
         run: (ctx) => {
             void exportMidi(ctx);
         },
@@ -1199,7 +1194,7 @@ export const MIDI_COMMANDS = {
     exportSelectionMidi: {
         group: "file",
         labelKey: "midi_export_selection",
-        surfaces: ["noteMenu", "menuBar"],
+        surfaces: ["noteMenu"],
         submenu: "file",
         visible: writeOnly,
         disabled: noSelection,
@@ -1213,7 +1208,6 @@ export const MIDI_COMMANDS = {
         actionId: "midiEditor.openHostEditor",
         surfaces: ["emptyMenu"],
         visible: (state) => state.caps.canOpenHostEditor,
-        menuBarExcludedReason: "片段级动作：把整个 take 交给宿主编辑器",
         run: (ctx) => {
             void openHostEditor(ctx);
         },
@@ -1225,7 +1219,6 @@ export const MIDI_COMMANDS = {
         labelKey: "midi_info",
         surfaces: ["emptyMenu"],
         visible: (state) => state.caps.canShowInfo,
-        menuBarExcludedReason: "只读元数据，住在空白右键菜单",
         run: (ctx) => ctx.dialogs.open("info"),
     },
 
@@ -1320,7 +1313,6 @@ export const MIDI_COMMANDS = {
         group: "toolbar",
         labelKey: "midi_toolbar_grid",
         surfaces: ["toolbarOverflow"],
-        menuBarExcludedReason: "网格是工具条上的常驻选择器（带当前值），不是一条命令",
         run: (ctx, payload) => {
             // 【写本地设置，不写全局 session.grid】改 MIDI 网格不该改时间轴网格。
             if (typeof payload === "string") {
@@ -1333,14 +1325,12 @@ export const MIDI_COMMANDS = {
         labelKey: "midi_snap",
         surfaces: ["toolbarOverflow"],
         checked: (state) => state.midiSnapEnabled,
-        menuBarExcludedReason: "吸附是工具条磁铁（左键开关 / 右键选划分）",
         run: (ctx) => patchMidiSettings(ctx, { snapEnabled: !ctx.snapEnabled }),
     },
     togglePreview: {
         group: "toolbar",
         labelKey: "midi_preview_toggle",
         surfaces: ["toolbarOverflow"],
-        menuBarExcludedReason: "试听是工具条按钮（左键开关 / 右键设置）",
         run: (ctx) => {
             const current = ctx.snapshotRef.current;
             if (!ctx.clip || !current) return;
@@ -1354,7 +1344,6 @@ export const MIDI_COMMANDS = {
         group: "toolbar",
         labelKey: "midi_preview_settings",
         surfaces: ["toolbarOverflow"],
-        menuBarExcludedReason: "同上",
         run: (ctx) => ctx.dialogs.open("preview"),
     },
 
@@ -1513,12 +1502,9 @@ export function midiCommandSpec(command: MidiEditCommand): MidiCommandSpec {
  */
 export function midiCommandLabelKey(
     command: MidiEditCommand,
-    surface: MidiCommandSurface,
+    _surface?: MidiCommandSurface,
 ): MessageKey {
-    const key = midiCommandSpec(command).labelKey;
-    if (typeof key === "string") return key;
-    if (surface === "menuBar" && key.menuBar) return key.menuBar;
-    return key.default;
+    return midiCommandSpec(command).labelKey;
 }
 
 export const MIDI_EDIT_COMMANDS: readonly MidiEditCommand[] = Object.keys(
@@ -1539,15 +1525,3 @@ export const MIDI_COMMAND_ACTION_IDS: Partial<Record<MidiEditCommand, ActionId>>
             (command) => [command, midiCommandSpec(command).actionId],
         ),
     ) as Partial<Record<MidiEditCommand, ActionId>>;
-
-/** 不进菜单栏段的命令 → 理由（由注册表生成，不再是第四份手写清单）。 */
-export const MIDI_MENU_BAR_EXCLUDED: Readonly<Record<string, string>> = Object.fromEntries(
-    MIDI_EDIT_COMMANDS.filter((command) => !midiCommandSpec(command).surfaces.includes("menuBar"))
-        .map((command) => [
-            command,
-            midiCommandSpec(command).menuBarExcludedReason ??
-                midiCommandSpec(command).excludedReason ??
-                "",
-        ])
-        .filter(([, reason]) => reason !== ""),
-);

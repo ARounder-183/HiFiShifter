@@ -10,6 +10,7 @@
  */
 
 import React from "react";
+import { deviceSpan } from "../../../utils/devicePixelRect";
 import { createPortal } from "react-dom";
 
 import { AppContextMenu } from "../../../ui/Menu";
@@ -165,7 +166,9 @@ export function MidiEditorKeys({
             });
             for (const item of instances) {
                 ctx.fillStyle = cssRgba(item.rgba);
-                ctx.fillRect(item.x, item.y, item.w, item.h);
+                const x = deviceSpan(item.x, item.w, dpr);
+                const y = deviceSpan(item.y, item.h, dpr);
+                ctx.fillRect(x.left, y.left, x.width, y.width);
             }
 
             /*
@@ -181,7 +184,8 @@ export function MidiEditorKeys({
                 ctx.fillStyle = editorColors.scaleRowBand;
                 for (let pitch = bounds.low; pitch <= bounds.high; pitch += 1) {
                     if (!pitchClasses.has(((pitch % 12) + 12) % 12)) continue;
-                    ctx.fillRect(0, yOfPitch(view, pitch), width, view.rowHeightPx);
+                    const y = deviceSpan(yOfPitch(view, pitch), view.rowHeightPx, dpr);
+                    ctx.fillRect(0, y.left, width, y.width);
                 }
             }
 
@@ -194,7 +198,8 @@ export function MidiEditorKeys({
             if (keyboardFocusRef.current) {
                 const row = yOfPitch(view, focusedPitchRef.current);
                 ctx.fillStyle = editorColors.keyboardFocusRow;
-                ctx.fillRect(0, row, width, Math.max(1, view.rowHeightPx));
+                const y = deviceSpan(row, Math.max(1, view.rowHeightPx), dpr);
+                ctx.fillRect(0, y.left, width, y.width);
             }
 
             /*

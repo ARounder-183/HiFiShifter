@@ -48,6 +48,7 @@ import {
     midiChannelMutedFill,
     midiChannelPaint,
 } from "../../../../features/midiEditor/channelIdentity.js";
+import { deviceSpan } from "../../../../utils/devicePixelRect.js";
 
 /**
  * GL 实例数据的模块级复用缓冲。
@@ -1416,7 +1417,9 @@ export function drawTimelineCanvas(
             const empty =
                 clip.midiNotePreviewPx.mode === "blocks"
                     ? clip.midiNotePreviewPx.blocks.length === 0
-                    : clip.midiNotePreviewPx.columns.length === 0;
+                    : clip.midiNotePreviewPx.mode === "grid"
+                      ? clip.midiNotePreviewPx.runs.length === 0
+                      : clip.midiNotePreviewPx.columns.length === 0;
             if (!empty) {
                 midiNotePreviews.push({
                     preview: clip.midiNotePreviewPx,
@@ -1520,35 +1523,60 @@ export function drawTimelineCanvas(
             ctx.rect(entry.clip.left, entry.clip.top, entry.clip.width, entry.clip.height);
             ctx.clip();
             ctx.globalAlpha = entry.muted ? 0.28 : 1;
-            if (entry.preview.mode === "density") {
+            if (entry.preview.mode === "grid") {
                 /*
-                 * 密度带：每像素一列，alpha 随该列的音符数变化。它回答的是
-                 * "这一段有多密、跨多少音高"，而不是"有哪些音符" —— 后者在这个
-                 * 缩放级别本来也读不出来。
+                 * 占用栅格：每一行是音高，每一段 run 是该行连续被占用的列。
+                 * 颜色仍按 run 的主导通道；只有整段都静音时才用 muted 灰。
+                 */
+                for (const run of entry.preview.runs) {
+                    const paint = midiChannelPaint(run.channel, theme);
+                    const span = deviceSpan(entry.clip.left + run.leftPx, run.widthPx, midiDpr);
+                    const vertical = deviceSpan(entry.clip.top + run.topPx, run.heightPx, midiDpr);
+                    ctx.globalAlpha = entry.muted ? 0.28 : run.muted ? 0.28 : 0.72;
+                    ctx.fillStyle = run.muted ? mutedFill : paint.fill;
+                    ctx.fillRect(span.left, vertical.left, span.width, vertical.width);
+                }
+                ctx.restore();
+                continue;
+            }
+            if (entry.preview.mode === "profile") {
+                /*
+                 * 极窄片段：p10–p90 半透明带 + p50 实线。它们仍然回答"音符在
+                 * 哪些音高/什么时候出现"，而不是"这一段有多密"。
                  */
                 for (const column of entry.preview.columns) {
-                    const paint =
-                        column.channel == null ? null : midiChannelPaint(column.channel, theme);
-                    ctx.globalAlpha = (entry.muted ? 0.28 : 1) * (0.22 + 0.68 * column.density);
-                    ctx.fillStyle = paint?.fill ?? mutedFill;
-                    ctx.fillRect(
+                    const paint = midiChannelPaint(column.channel, theme);
+                    const span = deviceSpan(
                         entry.clip.left + column.leftPx,
-                        entry.clip.top + column.topPx,
-                        Math.max(1, column.widthPx),
-                        Math.max(1.5, column.heightPx),
+                        column.widthPx,
+                        midiDpr,
                     );
+                    const band = deviceSpan(
+                        entry.clip.top + column.topPx,
+                        column.heightPx,
+                        midiDpr,
+                    );
+                    ctx.globalAlpha = entry.muted ? 0.2 : column.muted ? 0.16 : 0.42;
+                    ctx.fillStyle = column.muted ? mutedFill : paint.fill;
+                    ctx.fillRect(span.left, band.left, span.width, band.width);
+                    const center = deviceSpan(entry.clip.top + column.centerPx, 1, midiDpr);
+                    ctx.globalAlpha = entry.muted ? 0.28 : column.muted ? 0.28 : 0.9;
+                    ctx.fillStyle = column.muted ? mutedFill : paint.fill;
+                    ctx.fillRect(span.left, center.left, span.width, center.width);
                 }
                 ctx.restore();
                 continue;
             }
             for (const note of entry.preview.blocks) {
                 const paint = midiChannelPaint(note.channel, theme);
-                ctx.globalAlpha = entry.muted ? 0.28 : 1;
+                ctx.globalAlpha = entry.muted ? 0.28 : note.muted ? 0.28 : 0.9;
                 ctx.fillStyle = note.muted ? mutedFill : paint.fill;
-                const x = entry.clip.left + note.leftPx;
-                const y = entry.clip.top + note.topPx;
-                const w = Math.max(1, note.widthPx);
-                const h = Math.max(1.5, note.heightPx);
+                const span = deviceSpan(entry.clip.left + note.leftPx, note.widthPx, midiDpr);
+                const vertical = deviceSpan(entry.clip.top + note.topPx, note.heightPx, midiDpr);
+                const x = span.left;
+                const y = vertical.left;
+                const w = span.width;
+                const h = vertical.width;
                 if (w <= 1.6 || h <= 2.2) {
                     ctx.fillRect(x, y, w, h);
                     continue;

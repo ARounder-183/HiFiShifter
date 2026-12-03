@@ -19,6 +19,7 @@
 import { resolveScaleNotes, transposePitchByScaleSteps } from "../../../../utils/musicalScales";
 import type { ScaleLike } from "../../../../utils/musicalScales";
 import { clamp } from "../../timeline";
+import { pitchValueToY } from "../../../../features/midiEditor/previewProjection";
 import { buildScaleSegments } from "../../../../utils/tempoMap";
 import { PITCH_MAX_MIDI, PITCH_MIN_MIDI } from "../constants";
 import {
@@ -280,13 +281,7 @@ export function valueToY(
 
     const H = Math.max(1, h);
     if (param === "pitch") {
-        const absMin = PITCH_MIN_MIDI;
-        const absMax = PITCH_MAX_MIDI;
-        const view = pitchViewRef.current;
-        const span = clamp(view.span, 1e-6, absMax - absMin);
-        const min = clamp(view.center - span / 2, absMin, absMax - span);
-        const t = (clamp(v, absMin, absMax) - min) / Math.max(1e-9, span);
-        return (1 - t) * H;
+        return pitchValueToY(v, pitchViewRef.current.center, pitchViewRef.current.span, H);
     }
 
     if (isChildPitchOffsetCentsParam(param)) {

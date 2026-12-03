@@ -16,7 +16,7 @@
 
 import React from "react";
 
-import { MIDI_LANE_HEIGHT, fitMidiLaneHeights } from "../../../features/midiEditor/lanes";
+import { fitMidiLaneHeights } from "../../../features/midiEditor/lanes";
 import type { MidiLanesModel } from "./midiModelFacades";
 import { MidiVelocityLane } from "./MidiVelocityLane";
 import { MidiExpressionLane } from "./MidiExpressionLane";
@@ -41,8 +41,12 @@ export function MidiLaneStack({
                 ref={playheadLineRef}
                 data-hs-midi-lane-playhead
                 aria-hidden
-                className="pointer-events-none absolute top-0 bottom-0 z-10 w-px"
-                style={{ background: "var(--qt-playhead)", display: "none" }}
+                className="pointer-events-none absolute top-0 bottom-0 z-10"
+                style={{
+                    width: 1 / (window.devicePixelRatio || 1),
+                    background: "var(--qt-playhead)",
+                    display: "none",
+                }}
             />
             {rows.map((spec) => (
                 <div
@@ -55,11 +59,10 @@ export function MidiLaneStack({
                     style={{ height: spec.heightPx }}
                 >
                     {/*
-                     * 折叠到 min 的行**不画内容**：24px 里放一根 1px 的柱和一条 0 值的
-                     * 线，读者只会以为"这条数据是空的"。标签与手柄仍在 —— 折叠 ≠ 关掉。
+                     * 32px 的折叠行仍画数据（1px 值线/极简柱），只由标签层隐藏文字。
+                     * 旧实现整行不画，用户会以为数据为空。
                      */}
-                    {spec.heightPx <= MIDI_LANE_HEIGHT.min ? null : spec.source.kind ===
-                      "velocity" ? (
+                    {spec.heightPx <= 0 ? null : spec.source.kind === "velocity" ? (
                         <MidiVelocityLane
                             ticks={ticks}
                             readNotes={lanes.readDisplayNotes}

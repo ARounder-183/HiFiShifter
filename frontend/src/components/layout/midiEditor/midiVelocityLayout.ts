@@ -50,13 +50,16 @@ export interface VelocityBarRect {
 export function velocityBarRects(
     notes: readonly VelocityNoteLike[],
     view: MidiViewport,
+    dpr = 1,
 ): VelocityBarRect[] {
-    /** 组键 = 像素列。用 Map 而不是先排序：保持"首次出现"的顺序，便于稳定输出。 */
+    const ratio = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+    const laneStepPhysical = Math.max(1, Math.round(ratio));
+    /** 组键 = **物理像素列**；滚动时不会因为半格相位拆组。 */
     const groups = new Map<number, number[]>();
     for (let index = 0; index < notes.length; index += 1) {
         const note = notes[index]!;
         if (!Number.isFinite(note.startSec)) continue;
-        const column = Math.round(secToX(view, note.startSec));
+        const column = Math.round(secToX(view, note.startSec) * ratio);
         const list = groups.get(column);
         if (list) list.push(index);
         else groups.set(column, [index]);
@@ -77,7 +80,7 @@ export function velocityBarRects(
                 out.push({
                     index: sorted[lane]!,
                     indices: [sorted[lane]!],
-                    x: column + lane,
+                    x: (column + lane * laneStepPhysical) / ratio,
                     width: VELOCITY_BAR_WIDTH_PX,
                     lane,
                 });
@@ -88,7 +91,7 @@ export function velocityBarRects(
             index: sorted[0]!,
             indices: sorted,
             // 聚合柱画在最右：它代表"这一列还有更多"，放在扇开区的末端才不会挡住前四根。
-            x: column + VELOCITY_BAR_MAX_FAN - 1,
+            x: (column + (VELOCITY_BAR_MAX_FAN - 1) * laneStepPhysical) / ratio,
             width: VELOCITY_BAR_AGGREGATE_WIDTH_PX,
             lane: -1,
         });

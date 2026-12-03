@@ -25,6 +25,7 @@ import { createPortal } from "react-dom";
 
 import { shouldSuppressHoverSideEffects } from "../utils/penInput";
 import { clampTooltipPosition, type AppTooltipPosition } from "./appTooltipPosition";
+import { isMenuDismissOpen } from "../ui/menuDismissStack";
 
 export type { AppTooltipPosition } from "./appTooltipPosition";
 
@@ -132,6 +133,7 @@ export function AppTooltipProvider({
         // 选择器查询仅在指针事件与 DOM 变更回调里执行。
         const hasOpenContextMenu = (): boolean => {
             if (suppressGetterRef.current?.() === true) return true;
+            if (isMenuDismissOpen()) return true;
             return (
                 document.querySelector(
                     "[data-hs-floating-menu], [data-radix-popper-content-wrapper]",
@@ -346,6 +348,7 @@ export function AppTooltipProvider({
         };
         const hasOpenMenuNow = () =>
             suppressGetterRef.current?.() === true ||
+            isMenuDismissOpen() ||
             document.querySelector(
                 "[data-hs-floating-menu], [data-radix-popper-content-wrapper]",
             ) != null;

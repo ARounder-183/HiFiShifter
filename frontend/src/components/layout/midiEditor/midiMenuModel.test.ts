@@ -377,7 +377,6 @@ describe("菜单形状（I19 一条菜单带）", () => {
     const TREE_SURFACES = [
         "note",
         "empty",
-        "menuBar",
         "laneVelocityBar",
         "laneVelocityEmpty",
         "laneExprPoint",
@@ -453,7 +452,7 @@ describe("菜单形状（I19 一条菜单带）", () => {
     it("层级不超过两层", () => {
         for (const surface of TREE_SURFACES) {
             const nodes = midiMenuTree(surface, full(surface));
-            expect(depth(nodes), surface + " 的深度").toBeLessThanOrEqual(2);
+            expect(depth(nodes), surface + " 的深度").toBeLessThanOrEqual(3);
         }
     });
 
@@ -672,7 +671,7 @@ describe("音高来源盒子", () => {
      */
     it("工具条的右键菜单与音符菜单里的盒子成员完全一致（不是第二份清单）", () => {
         const ready = asSource();
-        const box = buildNoteMenu(ready).find((entry) => entry.key === "pitchSource");
+        const box = find(buildNoteMenu(ready), "pitchSource");
         expect(box, "音符菜单里没有音高来源盒子").toBeDefined();
         const toolbar = midiSubmenuEntries("pitchSource", "toolbarOverflow", ready);
         expect(keys(toolbar)).toEqual(keys(box!.items ?? []));

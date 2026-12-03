@@ -34,6 +34,8 @@
  */
 import React from "react";
 
+import { isMenuDismissOpen, subscribeMenuDismiss } from "../../../ui/menuDismissStack";
+
 import { readoutTransform, type ReadoutAnchor } from "../shared/readoutOverlay";
 import {
     decideMidiReadoutOwner,
@@ -250,6 +252,27 @@ export function useMidiReadout({ enabled, getContainerRect }: MidiReadoutArgs): 
             }
             ownerRef.current = "none";
         },
+        [hideNode],
+    );
+
+    /*
+     * 菜单打开 = 读数立即清空。背板已经阻断背景 pointermove；这一条是第二道
+     * 保证：打开瞬间尚未被擦掉的节点、以及 rAF 里还没 flush 的 pending 都清掉。
+     */
+    React.useEffect(
+        () =>
+            subscribeMenuDismiss(() => {
+                if (!isMenuDismissOpen()) return;
+                pointerPendingRef.current = null;
+                axisPendingRef.current = null;
+                ownerRef.current = "none";
+                if (frameRef.current != null) {
+                    cancelAnimationFrame(frameRef.current);
+                    frameRef.current = null;
+                }
+                hideNode(pointerRef.current);
+                hideNode(axisRef.current);
+            }),
         [hideNode],
     );
 

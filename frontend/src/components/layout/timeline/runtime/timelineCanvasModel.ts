@@ -39,10 +39,8 @@ import {
     resolveLoopCycleDescriptor,
     strokeColorForClip,
 } from "../../../../features/midiEditor/pitchCurve.js";
-import {
-    planMidiNotePreview,
-    type MidiNotePreview,
-} from "../../../../features/midiEditor/midiNotePreview.js";
+import type { MidiNotePreview } from "../../../../features/midiEditor/midiNotePreview.js";
+import { buildMidiClipPreview } from "../../../../features/midiEditor/clipPreview.js";
 import {
     resolveMidiPreviewIdentity,
     type MidiPreviewIdentityKind,
@@ -57,7 +55,6 @@ import {
 } from "../../renderKernel/timelineAxis.js";
 import { needsAudioPlaceholder } from "../../../../features/ara/hostAudio.js";
 import { resolveClipContentKind, type ClipContentKind } from "../../../../utils/clipContentKind.js";
-import { buildMidiNoteOccurrences } from "./midiNoteGeometry.js";
 import { compareClipLayerOrder } from "../trackOverlap";
 
 type SparseRenderClip = {
@@ -554,72 +551,17 @@ function buildMidiNotePreviewPx(args: {
     if (resolveMidiPreviewIdentity(clip).kind !== "midiNotes") return undefined;
     const notes = clip.midiTakeNoteData;
     if (!notes || notes.length === 0) return undefined;
-    const clipLengthSec = Math.max(0, Number(clip.lengthSec) || 0);
-    if (clipLengthSec <= 1e-9) return undefined;
+    if ((Number(clip.lengthSec) || 0) <= 1e-9) return undefined;
     const widthPx = Math.max(1, Number(args.widthPx) || 1);
-    const sourceStartSec = Number(clip.sourceStartSec) || 0;
-    const contentDurSec = resolveClipContentDurationSec({
-        sourcePath: clip.sourcePath,
-        midiTakeNoteData: notes,
-        midiTakeLengthSec: clip.midiTakeLengthSec,
-        durationFrames: clip.durationFrames,
-        sourceSampleRate: clip.sourceSampleRate,
-        durationSec: clip.durationSec,
-    });
-    const hostLoopPeriod = Number(clip.loopPeriodSec);
-    const loopContentDurationSec =
-        Number.isFinite(hostLoopPeriod) && hostLoopPeriod > 1e-9 ? hostLoopPeriod : contentDurSec;
-    const rawSourceEnd = Number(clip.sourceEndSec);
-    const seRaw =
-        Number.isFinite(rawSourceEnd) && rawSourceEnd > 1e-9
-            ? rawSourceEnd
-            : (loopContentDurationSec ?? (Number.isFinite(rawSourceEnd) ? rawSourceEnd : 0));
-    const srcEnd = resolveSourceEndSec({
-        loopEnabled: Boolean(clip.loopEnabled),
-        reversed: Boolean(clip.reversed),
-        sourceStartSec,
-        playbackRate: Math.abs(Number(clip.playbackRate) || 1) || 1,
-        lengthSec: clipLengthSec,
-        sourceEndSec: seRaw,
-    });
-    const loopCycle = resolveLoopCycleDescriptor({
-        loopEnabled: Boolean(clip.loopEnabled),
-        contentDurationSec: loopContentDurationSec,
-        sourceStartSec,
-        sourceEndSec: srcEnd,
-    });
-    const occurrences = buildMidiNoteOccurrences({
+    const preview = buildMidiClipPreview({
+        clip: clip as unknown as import("../../../../features/midiEditor/clipPreview.js").MidiClipPreviewClip,
         notes,
-        clipLengthSec,
-        playbackRate: Number(clip.playbackRate) || 1,
-        reversed: Boolean(clip.reversed),
-        loopEnabled: Boolean(clip.loopEnabled),
-        sourceStartSec,
-        sourceEndSec: srcEnd,
-        loopCycle,
-        maxOccurrences: Math.max(2000, Math.ceil(widthPx * 4)),
-    });
-    if (occurrences.length === 0) return undefined;
-
-    // MIDI Take 的纵轴必须来自**自身音符**。音频的 pitch_range 是半音偏移，
-    // 拿它当绝对 MIDI 音高会把整段压成一条线。
-    let pitchMin = 127;
-    let pitchMax = 0;
-    for (const note of notes) {
-        if (!Number.isFinite(Number(note.note))) continue;
-        const value = Number(note.note);
-        if (value < pitchMin) pitchMin = value;
-        if (value > pitchMax) pitchMax = value;
-    }
-    if (pitchMax < pitchMin) return undefined;
-    const pitchPad = Math.max(1, (pitchMax - pitchMin) * 0.06);
-    return planMidiNotePreview({
-        occurrences,
         widthPx,
         heightPx: Math.max(1, args.bodyHeightPx),
-        pitchRange: { min: pitchMin - pitchPad, max: pitchMax + pitchPad },
-        pxPerSec: Math.max(1e-6, args.axis.pxPerSec),
+        axis: args.axis,
     });
+    if (preview.mode === "blocks" && preview.blocks.length === 0) return undefined;
+    return preview;
 }
 
 function buildMidiLoopMarkerOffsetsPx(args: {

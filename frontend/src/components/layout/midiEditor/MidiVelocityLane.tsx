@@ -10,11 +10,8 @@
 
 import React from "react";
 
-import {
-    deviceColumnLeftPx,
-    horizontalHairlineGeometry,
-    wholeDevicePxLength,
-} from "../../../utils/devicePixelLine";
+import { horizontalHairlineGeometry } from "../../../utils/devicePixelLine";
+import { deviceSpan } from "../../../utils/devicePixelRect";
 import { useCanvasLayer, type CanvasFrame } from "../shared/canvasLayer";
 import type { MidiNote } from "../../../features/midiEditor/types";
 import type { MidiEditorColors } from "./midiEditorColors";
@@ -99,7 +96,7 @@ export function MidiVelocityLane({
             }
 
             const notes = d.readNotes();
-            for (const bar of velocityBarRects(notes, view)) {
+            for (const bar of velocityBarRects(notes, view, dpr)) {
                 if (bar.x < -bar.width || bar.x > width) continue;
                 /*
                  * 【为什么柱高取组内**最大**力度】聚合柱代表多枚音符，画平均高度会让它
@@ -126,9 +123,8 @@ export function MidiVelocityLane({
                  * 柱子的左缘与宽度都按**设备像素**取整：只 `Math.round(x)` 是取整到
                  * CSS 像素，dpr=1.5 时柱缘落在半格上，同一排柱子粗细不一。
                  */
-                const barLeft = deviceColumnLeftPx(bar.x, dpr, 1);
-                const barWidth = wholeDevicePxLength(bar.width, dpr);
-                ctx.fillRect(barLeft, top, barWidth, Math.max(1, bottom - top));
+                const span = deviceSpan(bar.x, bar.width, dpr);
+                ctx.fillRect(span.left, top, span.width, Math.max(1, bottom - top));
             }
         },
         [colors, readNotes, readSelected, readViewport, ticks],

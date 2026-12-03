@@ -23,7 +23,6 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { enUS } from "../../../i18n/en-US";
 import { I18nProvider } from "../../../i18n/I18nProvider";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
-import { setMidiEditorUi } from "../../../features/session/sessionSlice";
 import { DEFAULT_MIDI_LANES } from "../../../features/midiEditor/lanes";
 import { MidiEditorPanel } from "./MidiEditorPanel";
 import type {
@@ -293,57 +292,6 @@ test("绑定失效（片段被删）时回到空外壳，不崩", async () => {
     expect(surfaceRoot()).not.toBeNull();
     // 绑定失效 ⇒ 回到草稿态（仍然可编辑），而不是一张"未选择"的只读海报。
     expect(host.textContent ?? "").toContain(enUS.midi_draft_item);
-});
-
-test("发布给菜单栏的状态随绑定与选区变化 dispatch", async () => {
-    model.value = makeModel({ isActive: true, canWrite: true, selectedCount: 3 });
-    await mount();
-    const published = dispatched.filter((action) => action.type === setMidiEditorUi.type);
-    expect(published.length).toBeGreaterThan(0);
-    /*
-     * 发布的字段比"五个计数"多：菜单栏的勾选与禁用读的是**面板此刻的事实**
-     * （角色 / 末端可改 / 共同值 / 混合 / 视图开关），见 F-04。
-     */
-    expect(published.at(-1)?.payload).toMatchObject({
-        active: true,
-        canWrite: true,
-        selectionCount: 3,
-        playheadInClip: false,
-        clipboardCount: 0,
-        itemResizable: true,
-        pitchSource: false,
-        pitchSourceOptions: null,
-        selectionChannels: [],
-        common: null,
-        selectionMixed: { pitch: false, channel: false, velocity: false, muted: false },
-        view: { ghostNotes: false, showMidiLayer: false },
-        // 菜单栏的勾选态读的是**面板此刻的值**，不是常量（D-17）。
-        // 夹具没有这两项 ⇒ 发布的是安全缺省值（false / 1/16），而不是 undefined。
-        noteCount: 0,
-        midiSnapEnabled: false,
-        midiGrid: "1/16",
-    });
-
-    // 卸载时必须写回一份"没有 MIDI 面板"的状态：否则「编辑」菜单里会留下
-    // 一段指向已销毁实例的命令。
-    dispatched.length = 0;
-    await act(async () => root.unmount());
-    const reset = dispatched.filter((action) => action.type === setMidiEditorUi.type).at(-1);
-    expect(reset?.payload).toMatchObject({
-        active: false,
-        canWrite: false,
-        selectionCount: 0,
-        playheadInClip: false,
-        clipboardCount: 0,
-        itemResizable: false,
-        pitchSource: false,
-        pitchSourceOptions: null,
-        selectionChannels: [],
-        common: null,
-        selectionMixed: { pitch: false, channel: false, velocity: false, muted: false },
-        view: { ghostNotes: false, showMidiLayer: false },
-    });
-    root = createRoot(host);
 });
 
 test("绑定来自会话：音频片段不会被静默跟随选中项", async () => {

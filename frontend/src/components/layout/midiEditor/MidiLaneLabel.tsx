@@ -25,25 +25,13 @@ import { ChevronDownIcon, LockClosedIcon } from "@radix-ui/react-icons";
 import { AppAnchoredMenu, type AppMenuItemSpec } from "../../../ui/Menu";
 import { PanelToolbarTextButton } from "../shared/PanelToolbar";
 import { midiLaneLabel } from "../../../features/midiEditor/labels";
-import {
-    MIDI_LANE_HEIGHT,
-    type MidiLaneSource,
-    type MidiLaneSpec,
-} from "../../../features/midiEditor/lanes";
+import { MIDI_LANE_HEIGHT, type MidiLaneSpec } from "../../../features/midiEditor/lanes";
 import { buildMidiLaneStackMenu } from "./midiLaneMenu";
 import type { MidiLanesModel } from "./midiModelFacades";
 import { midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
 import { MIDI_LANE_GRIP_BAR, laneGripRect } from "./midiLaneChrome";
 import { DockGutter } from "../../dock/DockGutter";
-
-/**
- * 值刻度的三个标签（与 lane 里的三条参考线一一对应）。
- *
- * 力度与 CC 是 127 / 64 / 0；弯音是满量程两条 + 中线。
- */
-function laneScaleLabels(source: MidiLaneSource): readonly string[] {
-    return source.kind === "pitch_bend" ? ["+8191", "0", "-8192"] : ["127", "64", "0"];
-}
+import { createMidiLaneAxis } from "./midiLaneAxis";
 
 /** 拖高手柄：左列顶边内侧的 6px 带，**永远**不越出这一行。 */
 function LaneGrip({
@@ -135,54 +123,63 @@ export function MidiLaneLabel({
 
     return (
         <>
-            <div data-hs-midi-lane-label={spec.id} className="flex h-full w-full flex-col pt-[6px]">
-                <span
-                    style={{ display: "contents" }}
-                    data-hs-context-menu
-                    onContextMenu={(event) => {
-                        event.preventDefault();
-                        setOpen(true);
-                    }}
-                >
-                    <PanelToolbarTextButton
-                        buttonRef={anchorRef}
-                        label={label}
-                        tooltip={tooltip}
-                        active={open}
-                        icon={
-                            readonly ? (
-                                <LockClosedIcon width={10} height={10} aria-hidden />
-                            ) : spec.source.kind === "velocity" ? undefined : (
-                                /*
-                                 * 通道色点只属于控制器行：力度柱按"经过的柱"聚合，
-                                 * 没有单一通道可指。
-                                 */
-                                <span
-                                    aria-hidden
-                                    data-hs-midi-lane-channel
-                                    className="size-1.5 shrink-0 rounded-[2px]"
-                                    style={{
-                                        background: midiChannelPaint(
-                                            spec.channel ?? 0,
-                                            lanes.isDark ? "dark" : "light",
-                                        ).chip,
-                                    }}
-                                />
-                            )
-                        }
-                        trailing={<ChevronDownIcon width={10} height={10} aria-hidden />}
-                        className="h-5 w-full px-1 text-qt-micro"
-                        onClick={() => setOpen((value) => !value)}
-                    />
-                </span>
+            <div data-hs-midi-lane-label={spec.id} className="relative h-full w-full">
+                <div className="absolute left-1 right-1 top-[4px] z-10 h-5">
+                    <span
+                        data-hs-context-menu
+                        onContextMenu={(event) => {
+                            event.preventDefault();
+                            setOpen(true);
+                        }}
+                    >
+                        <PanelToolbarTextButton
+                            buttonRef={anchorRef}
+                            label={label}
+                            tooltip={tooltip}
+                            active={open}
+                            icon={
+                                readonly ? (
+                                    <LockClosedIcon width={10} height={10} aria-hidden />
+                                ) : spec.source.kind === "velocity" ? undefined : (
+                                    /*
+                                     * 通道色点只属于控制器行：力度柱按"经过的柱"聚合，
+                                     * 没有单一通道可指。
+                                     */
+                                    <span
+                                        aria-hidden
+                                        data-hs-midi-lane-channel
+                                        className="size-1.5 shrink-0 rounded-[var(--qt-radius-sm)]"
+                                        style={{
+                                            background: midiChannelPaint(
+                                                spec.channel ?? 0,
+                                                lanes.isDark ? "dark" : "light",
+                                            ).chip,
+                                        }}
+                                    />
+                                )
+                            }
+                            trailing={<ChevronDownIcon width={10} height={10} aria-hidden />}
+                            className="h-5 w-full px-1 text-qt-micro"
+                            onClick={() => setOpen((value) => !value)}
+                        />
+                    </span>
+                </div>
                 <div
                     aria-hidden
                     data-hs-midi-lane-scale
-                    className="flex flex-1 flex-col justify-between pr-1 text-right text-qt-micro text-qt-text-muted tabular-nums"
+                    className="pointer-events-none absolute inset-0 text-right text-qt-micro text-qt-text-muted tabular-nums"
                 >
-                    {laneScaleLabels(spec.source).map((text) => (
-                        <span key={text}>{text}</span>
-                    ))}
+                    {createMidiLaneAxis(spec.heightPx)
+                        .labels(spec.source, (value) => String(value))
+                        .map((label) => (
+                            <span
+                                key={label.value}
+                                className="absolute right-1 -translate-y-1/2 leading-none"
+                                style={{ top: label.yPx }}
+                            >
+                                {label.text}
+                            </span>
+                        ))}
                 </div>
             </div>
             <LaneGrip

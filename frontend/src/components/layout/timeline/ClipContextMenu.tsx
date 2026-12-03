@@ -4,6 +4,8 @@
 // 情境性不可用的项只用 disabled 表示 —— 两者都不写「为什么」。原因在这里对用户
 // 不可操作（换不了设置、换不了宿主），代价却是整张菜单被撑成两倍高。
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { MenuBackdrop } from "../../../ui/Menu";
+import { pushMenuDismissLayer } from "../../../ui/menuDismissStack";
 import { createPortal } from "react-dom";
 import {
     isPluginMode,
@@ -392,6 +394,13 @@ export const ClipContextMenu: React.FC<{
         if (rect.right > vw) el.style.left = Math.max(0, vw - rect.width) + "px";
         if (rect.bottom > vh) el.style.top = Math.max(0, vh - rect.height) + "px";
     }, [x, y]);
+    // 登记为模态菜单层：背景 pointermove / 点击被背板截断。
+    useEffect(() => {
+        const element = menuRef.current;
+        if (!element) return;
+        return pushMenuDismissLayer(element, onClose);
+    }, [onClose]);
+
     // Escape 关闭菜单（键盘可达性）；输入框内的 Escape 由其自身的
     // onKeyDown stopPropagation 拦截，不会触发这里。
     useEffect(() => {
@@ -756,22 +765,25 @@ export const ClipContextMenu: React.FC<{
     // 由组件自己 portal（而不是让调用方 portal）—— 表面归组件所有，这样
     // 「菜单表面必须挂到 body」这条不变量对每个菜单都成立、也能被门禁检查。
     return createPortal(
-        <div
-            ref={menuRef}
-            role="menu"
-            data-hs-context-menu="1"
-            data-hs-floating-menu="1"
-            // 壳保持共享样式模型的滚动契约（max-height + overflow-y: auto）：窗口
-            // 高度不够时整张菜单可滚。子菜单面板（AppSubMenu）以 fixed 定位相对
-            // 视口展开，不再被壳的滚动裁切（见 src/index.css 的 .hs-menu--submenu）。
-            className="hs-menu"
-            style={{ left: x, top: y }}
-            onPointerDown={(e) => e.stopPropagation()}
-        >
-            {/* 壳自己不再持有内边距，也不再画滚动条：内容层负责内边距，两条
+        <>
+            <MenuBackdrop />
+            <div
+                ref={menuRef}
+                role="menu"
+                data-hs-context-menu="1"
+                data-hs-floating-menu="1"
+                // 壳保持共享样式模型的滚动契约（max-height + overflow-y: auto）：窗口
+                // 高度不够时整张菜单可滚。子菜单面板（AppSubMenu）以 fixed 定位相对
+                // 视口展开，不再被壳的滚动裁切（见 src/index.css 的 .hs-menu--submenu）。
+                className="hs-menu"
+                style={{ left: x, top: y }}
+                onPointerDown={(e) => e.stopPropagation()}
+            >
+                {/* 壳自己不再持有内边距，也不再画滚动条：内容层负责内边距，两条
                 sticky 提示行负责"这个方向还有内容"。见 `ui/MenuScrollScope`。 */}
-            <MenuScrollScope>{entries.map(renderEntry)}</MenuScrollScope>
-        </div>,
+                <MenuScrollScope>{entries.map(renderEntry)}</MenuScrollScope>
+            </div>
+        </>,
         document.body,
     );
 };

@@ -549,6 +549,7 @@ export function useParamBlockPointerDown(deps: ParamBlockPointerDownDeps) {
                             x: event?.clientX ?? hit.clientX,
                             y: event?.clientY ?? hit.clientY,
                         });
+                        publishParamValuePreview(null);
                     },
                     registerEnd: hit.setActivePointerGestureEnd,
                     clearEnd: hit.clearActivePointerGestureEnd,

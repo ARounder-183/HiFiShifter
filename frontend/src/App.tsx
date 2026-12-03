@@ -56,7 +56,6 @@ import { useAppDispatch, useAppSelector } from "./app/hooks";
 import { runSaveAsFormatAction } from "./features/session/saveProjectCommands";
 import { useSaveProjectAsNotice } from "./features/session/useSaveProjectAsNotice";
 import { openMidiEditor } from "./features/midiEditor/openMidiEditor";
-import { publishMidiNotice, subscribeMidiNotice } from "./features/timeline/midiImportNotice";
 import { useSaveVersionConflictActions } from "./features/session/useSaveVersionConflictActions";
 import { webApi } from "./services/webviewApi";
 import { MidiTempoMapImportDialog } from "./components/layout/midiEditor/MidiTempoMapImportDialog";
@@ -533,13 +532,8 @@ function AppInner() {
     const allowWindowCloseRef = useRef(false);
     const processorParamCacheRef = useRef(new Map<string, ProcessorParamDescriptor[]>());
 
-    // MIDI clip import dialog state (lifted from TimelinePanel)
-    const [midiClipDialogOpen, setMidiClipDialogOpen] = useState(false);
     /** 从 MIDI 导入速度映射的源文件（null = 对话框关闭）。 */
     const [tempoMapImportPath, setTempoMapImportPath] = useState<string | null>(null);
-    const [midiClipPath, setMidiClipPath] = useState<string | null>(null);
-    const [midiClipStartSec, setMidiClipStartSec] = useState(0);
-    const [midiClipTrackId, setMidiClipTrackId] = useState<string | null>(null);
     const [autoReloadModifiedMedia, setAutoReloadModifiedMedia] = useState(true);
     // 为新的音频块启用循环（Loop / 循环源，默认开启）
     const [loopNewClips, setLoopNewClips] = useState(true);
@@ -596,21 +590,6 @@ function AppInner() {
     }, [dispatch]);
 
     /**
-     * MIDI 导入对话框的**唯一**开启闸门。
-     *
-     * 【为什么在开启处收口】MIDI 导入有三个入口（文件菜单、拖入 MIDI、文件浏览器
-     * 右键），它们各自先把路径/落点写进一组 state，再打开对话框。收口在这里，三个
-     * 入口就不会各自漂移。
-     *
-     * 【为什么现在插件里也放行】"导入到音高曲线"在插件里可用（写的是插件自己的
-     * 曲线）；只有"建成片段"不可用，而那是**对话框内部**的选项问题 —— 由
-     * `MidiTrackSelectDialog` 按 `canImportMidiAsClip()` 把目标锁到音高曲线。在开启
-     * 点整条挡掉，会让一个本来能用的功能消失。
-     */
-    // setState 本身就是稳定引用：包一层 useCallback 只是无谓的间接层，直接传 setMidiClipDialogOpen。
-    const openMidiClipDialog = setMidiClipDialogOpen;
-
-    /**
      * 文件 → 导入 MIDI：**选文件之后直接导入**，不再先问五个问题。
      *
      * 【为什么不再开对话框】一次导入 = 一个撤销步；角色、拆分都是**事后**动作
@@ -641,11 +620,6 @@ function AppInner() {
             ).unwrap();
             if (!result.ok) return;
             if (result.clipId) openMidiEditor(dispatch, store.getState, result.clipId);
-            publishMidiNotice({
-                kind: "import",
-                tracks: result.trackCount,
-                notes: result.notesCount,
-            });
         },
         [dispatch],
     );
@@ -660,16 +634,6 @@ function AppInner() {
             session.playheadSec ?? 0,
         );
     }, [importMidiDirectly]);
-
-    const handleImportMidiTracksFromMenu = useCallback(async () => {
-        const picked = await webApi.openMidiDialog();
-        if (!picked.ok || picked.canceled || !picked.path) return;
-        const session = store.getState().session;
-        setMidiClipPath(picked.path);
-        setMidiClipStartSec(session.playheadSec ?? 0);
-        setMidiClipTrackId(session.selectedTrackId ?? null);
-        setMidiClipDialogOpen(true);
-    }, []);
 
     const handleAutoReloadModifiedMediaChange = useCallback((v: boolean) => {
         setAutoReloadModifiedMedia(v);
@@ -1371,24 +1335,6 @@ function AppInner() {
     );
     // 另存为失败统一走状态栏提示（见 hook 内的说明）。
     useSaveProjectAsNotice(showNotice);
-    // 「已导入 MIDI：N 条轨道 / M 个音符」——4 秒后自动消失（只报事实）。
-    useEffect(
-        () =>
-            subscribeMidiNotice((notice) => {
-                if (notice.kind === "split") {
-                    showNotice(tVars("midi_split_done", { count: notice.count }), 4000);
-                    return;
-                }
-                showNotice(
-                    tVars("midi_import_done", {
-                        tracks: notice.tracks,
-                        notes: notice.notes,
-                    }),
-                    4000,
-                );
-            }),
-        [showNotice, tVars],
-    );
     useEffect(() => {
         if (!renderCacheShowHitStats) return;
         let disposed = false;
@@ -3258,16 +3204,7 @@ function AppInner() {
     // 且读取发生在同一趟渲染里更靠后的子组件（见 `panelRenderer` 注释）。
     setPanelRenderer(PANEL_TIMELINE, () => (
         <Suspense fallback={null}>
-            <TimelinePanel
-                midiClipDialogOpen={midiClipDialogOpen}
-                midiClipPath={midiClipPath}
-                midiClipStartSec={midiClipStartSec}
-                midiClipTrackId={midiClipTrackId}
-                onMidiClipDialogOpenChange={openMidiClipDialog}
-                onMidiClipPathChange={setMidiClipPath}
-                onMidiClipStartSecChange={setMidiClipStartSec}
-                onMidiClipTrackIdChange={setMidiClipTrackId}
-            />
+            <TimelinePanel />
         </Suspense>
     ));
     // 把窗体身份传进去：参数编辑器要判断"我是否与时间轴上下堆叠"，以决定同步
@@ -3430,7 +3367,6 @@ function AppInner() {
             onImportProject={handleImportProject}
             onExit={handleExitApp}
             onImportMidiFromMenu={handleImportMidiFromMenu}
-            onImportMidiTracksFromMenu={handleImportMidiTracksFromMenu}
             onImportMidiTempoMapFromMenu={handleImportMidiTempoMapFromMenu}
             autoBackupSettings={autoBackupSettings}
             onAutoBackupSettingsSaved={handleAutoBackupSettingsSaved}

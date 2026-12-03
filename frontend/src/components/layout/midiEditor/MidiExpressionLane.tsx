@@ -22,7 +22,8 @@
  */
 import React from "react";
 
-import { deviceColumnLeftPx, horizontalHairlineGeometry } from "../../../utils/devicePixelLine";
+import { horizontalHairlineGeometry } from "../../../utils/devicePixelLine";
+import { deviceSpan } from "../../../utils/devicePixelRect";
 import { useCanvasLayer, type CanvasFrame } from "../shared/canvasLayer";
 import type { MidiExpressionEvent } from "../../../features/midiEditor/types";
 import type { MidiEditorColors } from "./midiEditorColors";
@@ -117,7 +118,7 @@ export function MidiExpressionLane({
              * 线性插值）。画法不同不是审美：阶梯画成折线会让"值什么时候变"读错。
              */
             ctx.strokeStyle = d.colors.expressionLine;
-            ctx.lineWidth = 1.5;
+            ctx.lineWidth = 1 / dpr;
             ctx.beginPath();
             if (d.source.kind === "pitch_bend") {
                 let started = false;
@@ -155,15 +156,11 @@ export function MidiExpressionLane({
             // 点：1 物理像素见方的小方点（与力度柱同一种"像素级"记号，不用圆点）。
             // 位置吸附到设备列 —— 否则 dpr=1.5 时点会落在半格上，看起来一会儿大一会儿小。
             ctx.fillStyle = d.colors.expressionPoint;
-            const pointSize = 1 / dpr;
             for (const point of points) {
                 if (point.x < 0 || point.x > width) continue;
-                ctx.fillRect(
-                    deviceColumnLeftPx(point.x, dpr, 1),
-                    horizontalHairlineGeometry(point.y, 1, dpr).top,
-                    pointSize,
-                    pointSize,
-                );
+                const x = deviceSpan(point.x, 1, dpr);
+                const y = horizontalHairlineGeometry(point.y, 1, dpr);
+                ctx.fillRect(x.left, y.top, x.width, y.height);
             }
         },
         [channel, colors, readEvents, readViewport, source, ticks],

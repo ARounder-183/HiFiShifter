@@ -72,12 +72,7 @@ export type MidiMenuSurface = "note" | "empty";
  * 七处：卷帘两处 + 菜单栏一段 + 控制器行四处。**同一棵树、同一条带**（I16 / I19）。
  */
 export type MidiMenuTreeSurface =
-    | MidiMenuSurface
-    | "menuBar"
-    | "laneVelocityBar"
-    | "laneVelocityEmpty"
-    | "laneExprPoint"
-    | "laneExprEmpty";
+    MidiMenuSurface | "laneVelocityBar" | "laneVelocityEmpty" | "laneExprPoint" | "laneExprEmpty";
 
 /**
  * 一个盒子值得被悬停的最低成员数。
@@ -96,9 +91,8 @@ export const MIDI_SUBMENU_MIN_MEMBERS = 4;
  * 区间两端都由门禁断言：低于 min 说明该平铺的收了，高于 max 说明该收的没收。
  */
 export const MIDI_MENU_SHAPE = {
-    note: { min: 16, max: 24 },
+    note: { min: 8, max: 9 },
     empty: { min: 9, max: 14 },
-    menuBar: { min: 16, max: 24 },
     /*
      * 控制器行的四处：短，但**不是空的**。
      *
@@ -163,7 +157,6 @@ export interface MidiMenuInput extends MidiCommandState {
 const SURFACE_ID: Readonly<Record<MidiMenuTreeSurface, MidiCommandSurface>> = {
     note: "noteMenu",
     empty: "emptyMenu",
-    menuBar: "menuBar",
     laneVelocityBar: "laneVelocityBar",
     laneVelocityEmpty: "laneVelocityEmpty",
     laneExprPoint: "laneExprPoint",
@@ -212,6 +205,7 @@ const SUBMENU_LABEL_KEYS: Readonly<Record<MidiSubmenuKind, MessageKey>> = {
      * 用哪几路 / 填充 / 设置 / 烘焙）。它不是"角色"，因此没有"转换"。
      */
     pitchSource: "midi_pitch_source",
+    more: "midi_more_actions",
     channel: "midi_note_channel",
     velocityValue: "midi_lane_set_velocity",
     controllerValue: "midi_lane_set_point_value",
@@ -300,23 +294,6 @@ const MENU_LAYOUT: Readonly<Record<MidiMenuTreeSurface, readonly MidiMenuSlot[]>
         { kind: "submenu", submenu: "pitchSource" },
         { kind: "commands", group: "clip", separatorBefore: true },
         { kind: "commands", group: "info", separatorBefore: true },
-    ],
-    /*
-     * 菜单栏：与音符菜单**同构**（同样的盒子、同样的顺序），差别只有两处 ——
-     * 锚点（"粘贴"是播放头语义，I22）与视图盒（缩放住在菜单栏里）。
-     */
-    menuBar: [
-        { kind: "commands", group: "edit" },
-        { kind: "commands", group: "transform", separatorBefore: true },
-        { kind: "submenu", submenu: "transform" },
-        { kind: "submenu", submenu: "velocity" },
-        { kind: "submenu", submenu: "channel" },
-        { kind: "commands", group: "structure", separatorBefore: true },
-        { kind: "submenu", submenu: "select", separatorBefore: true },
-        { kind: "submenu", submenu: "pitchSource" },
-        { kind: "submenu", submenu: "file" },
-        { kind: "submenu", submenu: "view" },
-        { kind: "commands", group: "property", separatorBefore: true },
     ],
     /*
      * 控制器行四处。四处共用**同一组声明**（`group: "lane"`）：每个落点只列出
@@ -579,6 +556,36 @@ export function midiMenuTree(
             members,
             separatorBefore: slot.separatorBefore,
         });
+    }
+    if (surface === "note") {
+        /*
+         * 顶层只留最高频的编辑命令（5）、量化/移调（2）、More（1）与静音（1）。
+         * 其它所有容器与命令原样收进 More —— 功能不删，只少一次视觉扫描。
+         */
+        const edit = out.filter(
+            (node) => node.kind === "command" && midiCommandSpec(node.command).group === "edit",
+        );
+        const transform = out.filter(
+            (node) =>
+                node.kind === "command" && midiCommandSpec(node.command).group === "transform",
+        );
+        const heading = out.filter((node) => node.kind === "heading");
+        const topLevel = new Set([...edit, ...transform]);
+        const more = out.filter((node) => !topLevel.has(node) && node.kind !== "heading");
+        if (more.length > 0) {
+            return [
+                ...heading,
+                ...edit,
+                ...transform,
+                {
+                    kind: "submenu",
+                    submenu: "more",
+                    labelKey: "midi_more_actions",
+                    members: more,
+                    separatorBefore: true,
+                },
+            ];
+        }
     }
     return out;
 }

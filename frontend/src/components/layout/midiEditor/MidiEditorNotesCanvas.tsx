@@ -70,6 +70,7 @@ import {
     deviceColumnLeftPx,
     horizontalHairlineGeometry,
 } from "../../../utils/devicePixelLine";
+import { deviceSpan } from "../../../utils/devicePixelRect";
 import {
     noteRect,
     rowTopAtPitch,
@@ -257,7 +258,8 @@ export function MidiEditorNotesCanvas({
                 if (!isBlack) continue;
                 const top = rowTopAtPitch(view, pitch);
                 if (top > height || top + view.rowHeightPx < 0) continue;
-                ctx.fillRect(0, top, width, view.rowHeightPx);
+                const row = deviceSpan(top, view.rowHeightPx, dpr);
+                ctx.fillRect(0, row.left, width, row.width);
             }
 
             /*
@@ -279,7 +281,9 @@ export function MidiEditorNotesCanvas({
                         if (!pitchClasses.has(((pitch % 12) + 12) % 12)) continue;
                         const top = rowTopAtPitch(view, pitch);
                         if (top > height || top + view.rowHeightPx < 0) continue;
-                        ctx.fillRect(left, top, right - left, view.rowHeightPx);
+                        const x = deviceSpan(left, right - left, dpr);
+                        const y = deviceSpan(top, view.rowHeightPx, dpr);
+                        ctx.fillRect(x.left, y.left, x.width, y.width);
                     }
                 }
             }
@@ -291,7 +295,9 @@ export function MidiEditorNotesCanvas({
                 for (const note of d.ghostNotes) {
                     const box = noteRect(view, note);
                     if (box.left > width || box.left + box.width < 0) continue;
-                    ctx.fillRect(box.left, box.top, box.width, box.height);
+                    const x = deviceSpan(box.left, box.width, dpr);
+                    const y = deviceSpan(box.top, box.height, dpr);
+                    ctx.fillRect(x.left, y.left, x.width, y.width);
                 }
                 ctx.globalAlpha = 1;
             }
@@ -411,7 +417,9 @@ export function MidiEditorNotesCanvas({
                             if (stopSec <= startSec) continue;
                             const box = noteRect(view, { ...note, startSec, endSec: stopSec });
                             if (box.left > width || box.left + box.width < 0) continue;
-                            ctx.fillRect(box.left, box.top, box.width, box.height);
+                            const x = deviceSpan(box.left, box.width, dpr);
+                            const y = deviceSpan(box.top, box.height, dpr);
+                            ctx.fillRect(x.left, y.left, x.width, y.width);
                         }
                     }
                     ctx.globalAlpha = 1;
@@ -479,7 +487,9 @@ export function MidiEditorNotesCanvas({
                     : selected
                       ? spec.selectedFill
                       : spec.fill;
-                ctx.fillRect(box.left, box.top, box.width, box.height);
+                const noteX = deviceSpan(box.left, box.width, dpr);
+                const noteY = deviceSpan(box.top, box.height, dpr);
+                ctx.fillRect(noteX.left, noteY.left, noteX.width, noteY.width);
 
                 /** 在矩形内画斜线（clip 到框内，超出部分不画）。 */
                 const hatch = (stepPx: number, color: string) => {
@@ -624,7 +634,9 @@ export function MidiEditorNotesCanvas({
                 const w = Math.abs(x1 - x0);
                 const h = Math.abs(y1 - y0);
                 ctx.fillStyle = colors.selectionBand;
-                ctx.fillRect(left, top, w, h);
+                const bandX = deviceSpan(left, w, dpr);
+                const bandY = deviceSpan(top, h, dpr);
+                ctx.fillRect(bandX.left, bandY.left, bandX.width, bandY.width);
                 /*
                  * 【为什么不用 strokeRect + 0.5】半格偏移只在 dpr=1 时等于"一物理像素
                  * 落在整格上"。dpr=1.5 时它落在 1.5 个物理像素上，被抗锯齿摊成两列
@@ -639,8 +651,9 @@ export function MidiEditorNotesCanvas({
                 ctx.fillRect(rightEdge, top, hairline, h);
                 const topEdge = horizontalHairlineGeometry(top, 1, dpr);
                 const bottomEdge = horizontalHairlineGeometry(top + h, 1, dpr);
-                ctx.fillRect(left, topEdge.top, w, topEdge.height);
-                ctx.fillRect(left, bottomEdge.top, w, bottomEdge.height);
+                const topSpan = deviceSpan(left, w, dpr);
+                ctx.fillRect(topSpan.left, topEdge.top, topSpan.width, topEdge.height);
+                ctx.fillRect(topSpan.left, bottomEdge.top, topSpan.width, bottomEdge.height);
             }
             const guide = d.readSnapGuide();
             if (guide) {

@@ -831,7 +831,6 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         const specs = midiSource("midiCommandSpecs.ts");
         expect(specs).toContain("as const satisfies Record<MidiEditCommand, MidiCommandSpec>");
         // 豁免表与键位映射表由注册表生成（不是第四、第五份清单）。
-        expect(specs).toContain("export const MIDI_MENU_BAR_EXCLUDED");
         expect(specs).toContain("export const MIDI_COMMAND_ACTION_IDS");
 
         // 命令层不再是一个上千行的 switch。
@@ -841,10 +840,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         // 方案的目标是 < 200 行；留几行余量给格式化。
         expect(commands.split("\n").length).toBeLessThan(210);
 
-        // 菜单与菜单栏由注册表生成：不再手写 command: "…" 清单。
-        const menuBar = stripComments(midiSource("midiMenuBarSection.ts"));
-        expect(menuBar).toContain("midiCommandSpec");
-        expect(menuBar).not.toMatch(/command: "/);
+        // 右键菜单由注册表生成：不再手写 command: "…" 清单。
         const menuModel = stripComments(midiSource("midiMenuModel.ts"));
         expect(menuModel).toContain("midiCommandSpec");
         // 唯一允许的字面量是值域表：三条值域（通道 / 力度档 / 控制器值）各自
@@ -861,21 +857,13 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         }
     });
 
-    it("★ 菜单栏的「在播放头处分割」问的是此刻（D-14）", () => {
-        /*
-         * 旧实现把"播放头在不在片段内"算进一个 `useMemo([clip, playheadSecRef])`：
-         * ref 的 identity 永远不变，于是那个值冻结在"换片段那一刻"。用户选好音符、
-         * 再把播放头移进片段，菜单栏里那一条仍然是灰的。
-         */
-        const model = midiSource("useMidiEditorModel.ts");
-        expect(model).toContain("const readPlayheadInClip = React.useCallback");
-        expect(model).toContain("const playheadInClip = readPlayheadInClip();");
-        // 面板把读取器登记给菜单栏，菜单栏在构建菜单时现问。
-        expect(midiSource("MidiEditorPanel.tsx")).toContain("registerMidiPlayheadReader");
-        expect(midiSource("midiEditorCommandState.ts")).toContain(
-            "export function readActiveMidiPlayheadInClip",
-        );
-        expect(source("components/layout/MenuBar.tsx")).toContain("readActiveMidiPlayheadInClip");
+    it("★ 编辑菜单不再发布 / 读取 MIDI 面板状态", () => {
+        expect(existsSync(join(MIDI_DIR, "midiMenuBarSection.ts"))).toBe(false);
+        expect(existsSync(join(MIDI_DIR, "midiEditorCommandState.ts"))).toBe(false);
+        const panel = midiSource("MidiEditorPanel.tsx");
+        expect(panel).not.toContain("setMidiEditorUi");
+        expect(panel).not.toContain("registerMidiPlayheadReader");
+        expect(source("components/layout/MenuBar.tsx")).not.toContain("midiEditorUi");
     });
 
     it("★ 手势只有一张表：移动与收尾按种类穷尽", () => {
@@ -1133,7 +1121,6 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             // 不是死代码，是**规格**：它记录"哪些命令刻意不进菜单栏、为什么"。
             // 读者是门禁 `midiMenuBarSection.test.ts`（G9 的完备性断言）与下一个
             // 加命令的人；产品代码里再有一个读者反而是错的（它不该影响渲染）。
-            MIDI_MENU_BAR_EXCLUDED: "给 G9 覆盖性门禁读的豁免表；产品代码不读它是设计",
         };
         const corpus = sourceCorpus();
         const offenders: string[] = [];
@@ -1295,15 +1282,11 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(toolbar).toContain("collectStatuses");
     });
 
-    it("★ 菜单栏的 MIDI 段走同一个命令词表与同一个事件", () => {
+    it("★ 编辑菜单不再有 MIDI 段", () => {
         const menuBar = source(join("components", "layout", "MenuBar.tsx"));
-        expect(menuBar).toContain("midiMenuBarEntries");
-        expect(menuBar).toContain("hifi:midiEditOp");
-        expect(menuBar).toContain("MIDI_COMMAND_ACTION_IDS");
-        // 段内条目不得自己拼命令字符串：命令来自 midiMenuBarSection 的纯数据。
-        const section = midiSource("midiMenuBarSection.ts");
-        expect(section).toContain("MidiEditCommand");
-        expect(section).toContain("MIDI_MENU_BAR_EXCLUDED");
+        expect(menuBar).not.toContain("midiMenuBarEntries");
+        expect(menuBar).not.toContain("hifi:midiEditOp");
+        expect(menuBar).not.toContain("MIDI_COMMAND_ACTION_IDS");
     });
 
     it("固定 chrome 的预算仍是 32 + 48 + 8 = 88（设计文档 §3.1）", () => {
@@ -2054,18 +2037,25 @@ describe("身份与投影", () => {
         }
     });
 
-    it("G-PREVIEW-DENSITY：音符预览先过 planMidiNotePreview，且 occurrences 有预算", () => {
+    it("G-PREVIEW-LOD：时间轴与参数编辑器共用 buildMidiClipPreview", () => {
         const model = stripSourceComments(
             source(join("components", "layout", "timeline", "runtime", "timelineCanvasModel.ts")),
         );
-        expect(model).toContain("planMidiNotePreview(");
-        expect(model).toContain("maxOccurrences:");
-        // 参数编辑器与时间轴共用同一份几何。
+        expect(model).toContain("buildMidiClipPreview(");
+        expect(model).not.toContain("buildMidiNoteOccurrences(");
         const canvas = stripSourceComments(
             source(join("components", "layout", "pianoRoll", "MidiNotePreviewCanvas.tsx")),
         );
-        expect(canvas).toContain("planMidiNotePreview(");
-        expect(canvas).toContain("maxOccurrences:");
+        expect(canvas).toContain("buildMidiClipPreview(");
+        expect(canvas).not.toContain("buildMidiNoteOccurrences(");
+        expect(canvas).not.toContain("sourceEndSec");
+        expect(canvas).not.toContain("loopPeriodSec");
+        const preview = stripSourceComments(
+            source(join("features", "midiEditor", "midiNotePreview.ts")),
+        );
+        expect(preview).not.toContain("density");
+        expect(preview).toContain('mode: "grid"');
+        expect(preview).toContain('mode: "profile"');
     });
 
     it("G-PARTICIPATION-PAINTED：画布用同一个判据决定参与状态", () => {
@@ -2105,14 +2095,12 @@ describe("身份与投影", () => {
         expect(model).toContain("readActiveMidiEditorRoot() == null");
     });
 
-    it("G-MENU-BAR-TRUTH：菜单栏不拿常量填状态", () => {
-        const section = stripSourceComments(midiSource("midiMenuBarSection.ts"));
-        expect(section).not.toContain("noteCount: null");
-        expect(section).not.toContain("midiSnapEnabled: true");
-        expect(section).not.toContain('midiGrid: "1/16"');
-        expect(section).toContain("ui.noteCount");
-        expect(section).toContain("ui.midiSnapEnabled");
-        expect(section).toContain("ui.midiGrid");
+    it("G-NO-MENU-BAR：菜单栏模块已删除，编辑菜单不引用 MIDI", () => {
+        expect(existsSync(join(MIDI_DIR, "midiMenuBarSection.ts"))).toBe(false);
+        const menuBar = source("components/layout/MenuBar.tsx");
+        expect(menuBar).not.toContain("midiMenuBarEntries");
+        expect(menuBar).not.toContain("MIDI_COMMAND_ACTION_IDS");
+        expect(menuBar).not.toContain("midiEditorUi");
     });
 
     it("G-PITCH-COUNT-LABELS：派生行计的是**段**，不是音符", () => {

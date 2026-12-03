@@ -15,7 +15,6 @@ import {
     MIDI_COMMANDS,
     MIDI_COMMAND_ACTION_IDS,
     MIDI_EDIT_COMMANDS,
-    MIDI_MENU_BAR_EXCLUDED,
     isMidiEditCommand,
     midiCommandLabelKey,
     midiCommandSpec,
@@ -89,7 +88,6 @@ function flattenCommands(input: MidiMenuInput): string[] {
 const SURFACES: readonly MidiCommandSurface[] = [
     "noteMenu",
     "emptyMenu",
-    "menuBar",
     "laneVelocityBar",
     "laneVelocityEmpty",
     "laneExprPoint",
@@ -121,22 +119,6 @@ describe("§10.3 门禁 2：有家", () => {
             return spec.surfaces.length === 0 && !spec.excludedReason;
         });
         expect(homeless, "这些命令没有任何入口，也没写理由").toEqual([]);
-    });
-
-    it("不在菜单栏段的每一条都写明了理由（豁免表由注册表生成）", () => {
-        for (const command of MIDI_EDIT_COMMANDS) {
-            const spec = midiCommandSpec(command);
-            if (spec.surfaces.includes("menuBar")) continue;
-            expect(
-                MIDI_MENU_BAR_EXCLUDED[command],
-                command + " 既不在菜单栏段里，也没有理由",
-            ).toBeTruthy();
-            expect(MIDI_MENU_BAR_EXCLUDED[command]!.trim().length).toBeGreaterThan(0);
-        }
-        // 反向：豁免表里不许混进"其实进了菜单栏"的命令。
-        for (const command of Object.keys(MIDI_MENU_BAR_EXCLUDED)) {
-            expect(midiCommandSpec(command as never).surfaces).not.toContain("menuBar");
-        }
     });
 
     it("表面名只有五个（拼错一个字母就是一条永远不会出现的命令）", () => {
@@ -179,11 +161,21 @@ describe("§10.3 门禁 4：共享族同构", () => {
      */
     it("同一族在音符菜单与空白菜单里成员完全一致", () => {
         const ready = readyInput();
+        const findSubmenu = (
+            nodes: readonly ReturnType<typeof midiMenuTree>[number][],
+            kind: string,
+        ): Extract<ReturnType<typeof midiMenuTree>[number], { kind: "submenu" }> | null => {
+            for (const node of nodes) {
+                if (node.kind !== "submenu") continue;
+                if (node.submenu === kind) return node;
+                const nested = findSubmenu(node.members, kind);
+                if (nested) return nested;
+            }
+            return null;
+        };
         const membersOf = (surface: "note" | "empty", kind: string): string[] => {
-            const node = midiMenuTree(surface, ready).find(
-                (entry) => entry.kind === "submenu" && entry.submenu === kind,
-            );
-            if (!node || node.kind !== "submenu") return [];
+            const node = findSubmenu(midiMenuTree(surface, ready), kind);
+            if (!node) return [];
             return node.members.map((member) =>
                 member.kind === "command" ? member.command : member.kind,
             );

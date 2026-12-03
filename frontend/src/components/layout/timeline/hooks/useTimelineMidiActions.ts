@@ -1,13 +1,11 @@
 // 时间轴 MIDI 导入 / 替换 / 导出与 Compose 联动。拆自 TimelinePanel。
 import {
     setTrackStateRemote,
-    importMidiAsClip,
     replaceMidiClipDataRemote,
     fetchTimeline,
     importMidiDirectRemote,
 } from "../../../../features/session/sessionSlice";
 import { openMidiEditor } from "../../../../features/midiEditor/openMidiEditor";
-import { publishMidiNotice } from "../../../../features/timeline/midiImportNotice";
 import { webApi } from "../../../../services/webviewApi";
 import { hostMode } from "../../../../services/hostCapabilities";
 import { coreApi } from "../../../../services/api/core";
@@ -27,7 +25,6 @@ type Deps = {
     getState: () => RootState;
     s: TimelineSessionSlice;
     sessionRef: React.MutableRefObject<TimelineSessionSlice>;
-    midiClipTrackId: string | null;
     replaceMidiDialog: ReplaceMidiDialog;
     setReplaceMidiDialog: React.Dispatch<React.SetStateAction<ReplaceMidiDialog>>;
     splitMidiDialog: ReplaceMidiDialog;
@@ -39,60 +36,11 @@ export function useTimelineMidiActions({
     getState,
     s,
     sessionRef,
-    midiClipTrackId,
     replaceMidiDialog,
     setReplaceMidiDialog,
     splitMidiDialog,
     setSplitMidiDialog,
 }: Deps) {
-    const handleMidiClipImport = React.useCallback(
-        (args: {
-            trackIndices: number[];
-            midiPath: string;
-            clipboardGuid?: string;
-            target: { trackId: string | null; startSec: number };
-            options: {
-                multiTrackMerge: boolean;
-                closeLeadingGap: boolean;
-                noteBpmMode: string;
-                specifiedBpm?: number;
-            };
-        }) => {
-            if (hostMode() === "plugin") {
-                void webApi.importMidiAsHostTake(
-                    args.midiPath,
-                    args.trackIndices,
-                    args.target.trackId ?? undefined,
-                    args.target.startSec,
-                    args.options.multiTrackMerge,
-                    args.options.noteBpmMode,
-                    args.options.specifiedBpm,
-                    false,
-                    args.clipboardGuid,
-                    args.options.closeLeadingGap,
-                    false,
-                );
-                return;
-            }
-            void dispatch(
-                importMidiAsClip({
-                    midiPath: args.midiPath,
-                    trackIndices: args.trackIndices,
-                    trackId: args.target.trackId,
-                    startSec: args.target.startSec,
-                    multiTrackMerge: args.options.multiTrackMerge,
-                    noteBpmMode: args.options.noteBpmMode,
-                    specifiedBpm: args.options.specifiedBpm,
-                    clipboardGuid: args.clipboardGuid,
-                    closeLeadingGap: args.options.closeLeadingGap,
-                    asMidiTake: true,
-                    midiPitchSource: false,
-                }),
-            );
-        },
-        [dispatch],
-    );
-
     // ── Replace MIDI ──
     const handleReplaceMidiImport = React.useCallback(
         (args: {
@@ -164,7 +112,6 @@ export function useTimelineMidiActions({
                 .splitMidiClipTracks(clipId, args.trackIndices)
                 .then((result) => {
                     if (!result?.ok) return;
-                    publishMidiNotice({ kind: "split", count: args.trackIndices.length });
                     return dispatch(fetchTimeline());
                 })
                 .finally(() => setSplitMidiDialog({ open: false, clipId: null, midiPath: null }));
@@ -203,15 +150,6 @@ export function useTimelineMidiActions({
              * 片段是同一条路径 —— 只写绑定不会让面板出现。
              */
             if (result.clipId) openMidiEditor(dispatch, getState, result.clipId);
-            /*
-             * 状态栏只报事实：导入了多少轨、多少音符。想再改主意 —— 角色转换、
-             * 按轨道拆分 —— 都在片段自己的右键菜单里，不需要在导入后弹一张卡。
-             */
-            publishMidiNotice({
-                kind: "import",
-                tracks: result.trackCount,
-                notes: result.notesCount,
-            });
             return true;
         },
         [dispatch, getState],
@@ -227,16 +165,18 @@ export function useTimelineMidiActions({
     );
 
     const midiClipRootTrackComposeEnabled = React.useMemo(() => {
-        if (!midiClipTrackId) return true;
-        const rootId = resolveRootTrackId(s.tracks, midiClipTrackId);
+        const trackId = s.selectedTrackId;
+        if (!trackId) return true;
+        const rootId = resolveRootTrackId(s.tracks, trackId);
         if (!rootId) return true;
         const rootTrack = s.tracks.find((t) => t.id === rootId);
         return rootTrack?.composeEnabled ?? true;
-    }, [midiClipTrackId, s.tracks]);
+    }, [s.selectedTrackId, s.tracks]);
 
     const handleRequestEnableCompose = React.useCallback(() => {
-        if (!midiClipTrackId) return;
-        const rootId = resolveRootTrackId(s.tracks, midiClipTrackId);
+        const trackId = s.selectedTrackId;
+        if (!trackId) return;
+        const rootId = resolveRootTrackId(s.tracks, trackId);
         if (!rootId) return;
         dispatch(
             setTrackStateRemote({
@@ -244,7 +184,7 @@ export function useTimelineMidiActions({
                 composeEnabled: true,
             }),
         );
-    }, [dispatch, midiClipTrackId, s.tracks]);
+    }, [dispatch, s.selectedTrackId, s.tracks]);
 
     const handleExportMidi = React.useCallback(
         async (clipIds: string[]) => {
@@ -318,7 +258,6 @@ export function useTimelineMidiActions({
     );
 
     return {
-        handleMidiClipImport,
         handleDirectMidiImport,
         handleReplaceMidiImport,
         handleSplitMidiTracks,

@@ -83,7 +83,6 @@ import { formatPitchDragCents } from "./timeline/clipPitchDrag";
 import { QuickClipExportDialog } from "./QuickClipExportDialog";
 import { SilenceDetectionDialog } from "./timeline/SilenceDetectionDialog";
 import { MidiTrackSelectDialog } from "./MidiTrackSelectDialog";
-import { NewMidiClipDialog } from "./midiEditor/NewMidiClipDialog";
 import { openMidiEditor } from "../../features/midiEditor/openMidiEditor";
 import { store } from "../../app/store";
 import { ClipContextMenu, TrackAreaContextMenu, TimeRuler, TrackList } from "./timeline";
@@ -109,7 +108,6 @@ import { useTimelineMidiActions } from "./timeline/hooks/useTimelineMidiActions"
 import { useTimelineFileDrop } from "./timeline/hooks/useTimelineFileDrop";
 import { useTimelineViewportController } from "./timeline/hooks/useTimelineViewportController";
 import { TimelineTransportBridge } from "./timeline/TimelineTransportBridge";
-import type { TimelinePanelProps } from "./timeline/TimelinePanelProps";
 import { useTimelineDragDrop } from "./timeline/hooks/useTimelineDragDrop";
 import { useTimelineClipActions } from "./timeline/hooks/useTimelineClipActions";
 import { useTimelineEventHandlers } from "./timeline/hooks/useTimelineEventHandlers";
@@ -122,13 +120,7 @@ import { ClipFormantToolWindow } from "./timeline/clip/ClipFormantToolWindow";
 import { timelineViewportBus } from "../../utils/timelineViewportBus";
 import { frontendLog } from "../../services/frontendLog";
 
-export const TimelinePanel: React.FC<TimelinePanelProps> = ({
-    midiClipDialogOpen,
-    midiClipPath,
-    midiClipStartSec,
-    midiClipTrackId,
-    onMidiClipDialogOpenChange,
-}) => {
+export const TimelinePanel: React.FC = () => {
     const { t, tf, tVars } = useI18n();
     // 轨道头宽度是**布局状态**的一部分（用户调过的尺寸必须随布局持久化），
     // 取代了原先写死的 `w-64`。
@@ -159,12 +151,6 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     }>({ open: false, clipIds: [] });
     const [silenceDialogIds, setSilenceDialogIds] = React.useState<string[] | null>(null);
 
-    const [newMidiClipOpen, setNewMidiClipOpen] = React.useState(false);
-    React.useEffect(() => {
-        const handler = () => setNewMidiClipOpen(true);
-        window.addEventListener("hifi:newMidiClip", handler);
-        return () => window.removeEventListener("hifi:newMidiClip", handler);
-    }, []);
     const [replaceMidiDialog, setReplaceMidiDialog] = React.useState<{
         open: boolean;
         clipId: string | null;
@@ -588,7 +574,6 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
 
     // ── MIDI clip drag-drop handler ──────────────────────
     const {
-        handleMidiClipImport,
         handleDirectMidiImport,
         handleReplaceMidiImport,
         handleSplitMidiTracks,
@@ -600,7 +585,6 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
         getState: store.getState,
         s,
         sessionRef,
-        midiClipTrackId,
         replaceMidiDialog,
         setReplaceMidiDialog,
         splitMidiDialog,
@@ -1942,24 +1926,6 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                         }
                     />
 
-                    <MidiTrackSelectDialog
-                        open={midiClipDialogOpen}
-                        onOpenChange={onMidiClipDialogOpenChange}
-                        mode="import"
-                        midiPath={midiClipPath}
-                        dropTarget={{ trackId: midiClipTrackId, startSec: midiClipStartSec }}
-                        onConfirm={handleMidiClipImport}
-                    />
-
-                    <NewMidiClipDialog
-                        open={newMidiClipOpen}
-                        onOpenChange={setNewMidiClipOpen}
-                        onCreated={(clipId) => {
-                            if (clipId) {
-                                openMidiEditor(dispatch, store.getState, clipId);
-                            }
-                        }}
-                    />
                     <MidiTrackSelectDialog
                         open={replaceMidiDialog.open}
                         onOpenChange={(open) => {

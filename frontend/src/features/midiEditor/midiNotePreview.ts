@@ -1,24 +1,16 @@
 /**
- * 音符预览的**唯一几何**：音符 → 像素块，或者密度带（I33）。
+ * MIDI 音符预览的**分辨率几何**：occurrences → blocks / grid / profile。
  *
- * # 为什么需要降级
+ * 旧实现的 density 把每 1px 内的最低音到最高音画成一条带；多通道时还会退化成
+ * 灰色。密度高的段落本来有节奏和声部，却被画成一排全高柱。现在按可见分辨率
+ * 三态降级：稀疏逐枚块、密集中等占用栅格、极窄轮廓；任何形态都不允许
+ * “最低音到最高音”的实心色带。
  *
- * 时间轴此前对每条 MIDI 片段逐枚 `fillRect` / `roundRect`，没有上限、没有视口
- * 裁剪（只有 clip 矩形裁剪）、没有 LOD。一个 16 通道、上万枚音符的 MIDI 在 40px
- * 宽的片段上仍然逐枚绘制 —— 既看不清，也画不完。
- *
- * 降级判据是**每像素音符数**，不是音符数：同样 3000 枚音符，在 2000px 宽的片段上
- * 是清晰的复调，在 40px 宽上是一团色。阈值取 0.5（每 2px 一枚）：`blocks` 模式下
- * 音符块最小宽 1.25px、高 2.5–7px，每 2px 超过一枚时相邻块必然重叠 —— 重叠之后
- * "看见的是块还是一团色"已无区别，不如换成有信息量的密度带（该列的音高范围）。
- *
- * # 为什么输入是 occurrences 而不是源域音符
- *
- * "源域音符 → clip 局部时间"的投影（窗口 / 倒放 / 速率 / Loop 重复 / 裁剪）只有
- * 一份实现：`buildMidiNoteOccurrences`。本模块从它手里接**已经投影好的**块，
- * 于是密度分桶不会变成第二份投影。
+ * 本模块只消费**已投影到 clip 局部时间**的 occurrence；源域窗口解析在
+ * `clipPreview.ts`，二者不混。
  */
 import type { MidiNoteOccurrence } from "../../components/layout/timeline/runtime/midiNoteGeometry";
+import { pitchValueToY } from "./previewProjection";
 
 /** 一个音符块（clip 局部像素坐标）。 */
 export interface MidiNoteBlock {
@@ -31,47 +23,65 @@ export interface MidiNoteBlock {
     readonly velocity: number;
 }
 
-/** 一列密度带（1px 宽；`topPx` / `heightPx` 是该列的音高范围）。 */
-export interface MidiDensityColumn {
+/** 占用栅格里的一段水平 run。 */
+export interface MidiPreviewRun {
+    readonly leftPx: number;
+    readonly topPx: number;
+    readonly widthPx: number;
+    readonly heightPx: number;
+    readonly channel: number;
+    readonly muted: boolean;
+}
+
+/** 极窄片段的一列轮廓。 */
+export interface MidiPreviewProfileColumn {
     readonly leftPx: number;
     readonly widthPx: number;
     readonly topPx: number;
     readonly heightPx: number;
-    /** 0..1：该列内音符数 / 最大列音符数。 */
-    readonly density: number;
-    /** 该列的主导通道（通道着色用）；多通道混合时为 null。 */
-    readonly channel: number | null;
+    /** p50 中线的 y（与 topPx/heightPx 同坐标系）。 */
+    readonly centerPx: number;
+    readonly channel: number;
+    readonly muted: boolean;
 }
 
 /** 预览形态。 */
 export type MidiNotePreview =
     | { readonly mode: "blocks"; readonly blocks: readonly MidiNoteBlock[] }
-    | { readonly mode: "density"; readonly columns: readonly MidiDensityColumn[] };
+    | {
+          readonly mode: "grid";
+          readonly runs: readonly MidiPreviewRun[];
+          readonly rows: number;
+          readonly columns: number;
+      }
+    | {
+          readonly mode: "profile";
+          readonly columns: readonly MidiPreviewProfileColumn[];
+      };
 
-/** 缺省降级阈值：每 2px 一枚音符。 */
-export const MIDI_NOTE_PREVIEW_DENSITY_THRESHOLD = 0.5;
+/** blocks → grid 的分界：每像素超过半枚就认为块会互相盖住。 */
+export const MIDI_NOTE_PREVIEW_BLOCKS_MAX_NOTES_PER_PX = 0.5;
 
-/** 音符块的最小宽度（与绘制端的历史常量一致）。 */
+/** 少于这么多可见列时，栅格不再可读，改用轮廓。 */
+export const MIDI_PREVIEW_MIN_GRID_COLUMNS = 48;
+
+/** 单次预览最多逐枚画的块数。 */
+export const MIDI_PREVIEW_MAX_BLOCKS = 2048;
+
+/** 栅格单元格上限（行 × 列）。 */
+export const MIDI_PREVIEW_MAX_GRID_CELLS = 128 * 4096;
+
+const MAX_GRID_ROWS = 128;
+const MIN_GRID_ROWS = 8;
 const MIN_BLOCK_WIDTH_PX = 1.25;
 
-/** 密度带的最小高度（1px 高的带在 1 倍屏上会消失）。 */
-const MIN_DENSITY_HEIGHT_PX = 1.5;
-
 /**
- * 音符块 / 密度带规划（纯函数，无 DOM）。
+ * 预览规划（纯函数）。
  *
- * @param args.occurrences 已投影到 clip 局部时间的音符块（`buildMidiNoteOccurrences`）。
- * @param args.widthPx clip body 宽度（CSS px）。
- * @param args.heightPx clip body 高度（CSS px）。
- * @param args.pitchRange 纵轴音高范围（半音，可为小数）。
- * @param args.pxPerSec 横向缩放（每秒像素）。
- * @param args.densityThreshold 每像素音符数超过它就降级。
- * @param args.rowHeightPx 逐半音的行高。给了就按**行**排（卷帘 / 参数编辑器的
- *        钢琴轴：音高 60 永远在同一行），不给就按 clip 的**音域**归一化
- *        （时间轴：一条 3 个音的片段也该占满 body 高度）。两种排法不是风格差异，
- *        是"纵轴回答什么"的差异：钢琴轴回答"这是哪个音"，时间轴回答"高音在
- *        上、低音在下"。同一个函数接住两者，是为了让**块的大小与降级判据**
- *        只有一份。
+ * @param args.pitchRange 时间轴：clip 自身音域（可含留白）；参数编辑器：
+ *        当前钢琴轴覆盖的绝对音高范围。
+ * @param args.rowHeightPx 给了就按绝对行中心投影（参数编辑器）；否则按
+ *        clip 音域归一化（时间轴）。
  */
 export function planMidiNotePreview(args: {
     readonly occurrences: readonly MidiNoteOccurrence[];
@@ -79,7 +89,6 @@ export function planMidiNotePreview(args: {
     readonly heightPx: number;
     readonly pitchRange: { readonly min: number; readonly max: number };
     readonly pxPerSec: number;
-    readonly densityThreshold?: number;
     readonly rowHeightPx?: number;
 }): MidiNotePreview {
     const widthPx = Math.max(0, Number(args.widthPx) || 0);
@@ -88,25 +97,15 @@ export function planMidiNotePreview(args: {
     if (widthPx <= 0 || heightPx <= 0 || args.occurrences.length === 0) {
         return { mode: "blocks", blocks: [] };
     }
-    /*
-     * 先裁剪到 clip 矩形，再决定形态。密度分桶**必须**在裁剪之后：一条横跨
-     * 整个片段的音符会把"越界部分"的音高带进第一列，密度带因此比实际更宽。
-     */
-    const clipped: Array<{
-        readonly startSec: number;
-        readonly endSec: number;
-        readonly note: number;
-        readonly velocity: number;
-        readonly channel: number;
-        readonly muted: boolean;
-    }> = [];
+
+    const clipped: ClippedNote[] = [];
     for (const occurrence of args.occurrences) {
-        const left = occurrence.startSec * pxPerSec;
-        const right = occurrence.endSec * pxPerSec;
-        if (right < 0 || left > widthPx) continue;
+        const startPx = occurrence.startSec * pxPerSec;
+        const endPx = occurrence.endSec * pxPerSec;
+        if (endPx < 0 || startPx > widthPx) continue;
         clipped.push({
-            startSec: Math.max(0, left) / pxPerSec,
-            endSec: Math.min(widthPx, right) / pxPerSec,
+            startPx: Math.max(0, startPx),
+            endPx: Math.min(widthPx, endPx),
             note: occurrence.note,
             velocity: occurrence.velocity,
             channel: occurrence.channel,
@@ -115,24 +114,33 @@ export function planMidiNotePreview(args: {
     }
     if (clipped.length === 0) return { mode: "blocks", blocks: [] };
 
-    const threshold = args.densityThreshold ?? MIDI_NOTE_PREVIEW_DENSITY_THRESHOLD;
     const notesPerPixel = clipped.length / widthPx;
-    const axis = pitchAxis(heightPx, args.pitchRange, args.rowHeightPx);
-    if (notesPerPixel > threshold) {
+    const columns = Math.max(1, Math.min(4096, Math.ceil(widthPx)));
+    if (notesPerPixel <= MIDI_NOTE_PREVIEW_BLOCKS_MAX_NOTES_PER_PX) {
         return {
-            mode: "density",
-            columns: planDensityColumns(clipped, widthPx, axis, pxPerSec),
+            mode: "blocks",
+            blocks: planBlocks(clipped, heightPx, args.pitchRange, args.rowHeightPx),
         };
     }
-    return {
-        mode: "blocks",
-        blocks: planBlocks(clipped, axis, pxPerSec),
-    };
+    if (columns < MIDI_PREVIEW_MIN_GRID_COLUMNS) {
+        return {
+            mode: "profile",
+            columns: planProfileColumns(
+                clipped,
+                widthPx,
+                heightPx,
+                args.pitchRange,
+                args.rowHeightPx,
+                columns,
+            ),
+        };
+    }
+    return planGrid(clipped, widthPx, heightPx, args.pitchRange, columns);
 }
 
 interface ClippedNote {
-    readonly startSec: number;
-    readonly endSec: number;
+    readonly startPx: number;
+    readonly endPx: number;
     readonly note: number;
     readonly velocity: number;
     readonly channel: number;
@@ -141,17 +149,9 @@ interface ClippedNote {
 
 interface PitchAxis {
     readonly noteHeightPx: number;
-    /** 音高 → 该行**中心**的 y。 */
     readonly yOf: (pitch: number) => number;
 }
 
-/**
- * 纵轴：音高 → 行中心 y 与块高。
- *
- * 两种模式见 `rowHeightPx` 的说明。归一化模式的 10% 上下留白与时间轴此前的
- * 绘制逐像素一致（`pad = max(noteHeight/2 + 1, height*0.06)`），不要"顺手"改成
- * 更漂亮的数字 —— 那会让所有既有片段的预览整体移位。
- */
 function pitchAxis(
     heightPx: number,
     pitchRange: { readonly min: number; readonly max: number },
@@ -161,36 +161,39 @@ function pitchAxis(
     const max = Number.isFinite(pitchRange.max) ? pitchRange.max : 127;
     const span = Math.max(1, max - min);
     if (rowHeightPx !== undefined && Number.isFinite(rowHeightPx) && rowHeightPx > 0) {
-        const noteHeightPx = Math.max(2, Math.min(rowHeightPx, rowHeightPx * 0.62));
-        const yOf = (pitch: number): number => {
-            const normalized = (pitch + 0.5 - min) / span;
-            return (1 - normalized) * heightPx;
+        const noteHeightPx = Math.max(2, Math.min(6, rowHeightPx * 0.62));
+        return {
+            noteHeightPx,
+            yOf: (pitch) => pitchValueToY(pitch + 0.5, (min + max) / 2, span, heightPx),
         };
-        return { noteHeightPx, yOf };
     }
     const noteHeightPx = Math.max(2.5, Math.min(7, heightPx * 0.12));
     const pad = Math.max(noteHeightPx / 2 + 1, heightPx * 0.06);
     const usable = Math.max(1, heightPx - pad * 2);
-    const yOf = (pitch: number): number => {
-        const normalized = Math.max(0, Math.min(1, (pitch - min) / span));
-        return pad + (1 - normalized) * usable;
+    return {
+        noteHeightPx,
+        yOf: (pitch) => {
+            const normalized = Math.max(0, Math.min(1, (pitch - min) / span));
+            return pad + (1 - normalized) * usable;
+        },
     };
-    return { noteHeightPx, yOf };
 }
 
 function planBlocks(
     notes: readonly ClippedNote[],
-    axis: PitchAxis,
-    pxPerSec: number,
+    heightPx: number,
+    pitchRange: { readonly min: number; readonly max: number },
+    rowHeightPx?: number,
 ): readonly MidiNoteBlock[] {
-    const { noteHeightPx, yOf } = axis;
+    const { noteHeightPx, yOf } = pitchAxis(heightPx, pitchRange, rowHeightPx);
+    const stride = Math.max(1, Math.ceil(notes.length / MIDI_PREVIEW_MAX_BLOCKS));
     const blocks: MidiNoteBlock[] = [];
-    for (const note of notes) {
-        const leftPx = note.startSec * pxPerSec;
+    for (let index = 0; index < notes.length; index += stride) {
+        const note = notes[index]!;
         blocks.push({
-            leftPx,
+            leftPx: note.startPx,
             topPx: yOf(note.note) - noteHeightPx / 2,
-            widthPx: Math.max(MIN_BLOCK_WIDTH_PX, (note.endSec - note.startSec) * pxPerSec - 0.6),
+            widthPx: Math.max(MIN_BLOCK_WIDTH_PX, note.endPx - note.startPx - 0.6),
             heightPx: noteHeightPx,
             channel: note.channel,
             muted: note.muted,
@@ -200,56 +203,177 @@ function planBlocks(
     return blocks;
 }
 
-function planDensityColumns(
+function planGrid(
     notes: readonly ClippedNote[],
     widthPx: number,
-    axis: PitchAxis,
-    pxPerSec: number,
-): readonly MidiDensityColumn[] {
-    const columnCount = Math.max(1, Math.min(4096, Math.ceil(widthPx)));
-    const minPitch = new Float32Array(columnCount).fill(Number.POSITIVE_INFINITY);
-    const maxPitch = new Float32Array(columnCount).fill(Number.NEGATIVE_INFINITY);
-    const counts = new Uint32Array(columnCount);
-    /** 该列出现过的通道：先记第一个，遇到不同的就置 -1（混合）。 */
-    const channelOf = new Int16Array(columnCount).fill(-2);
+    heightPx: number,
+    pitchRange: { readonly min: number; readonly max: number },
+    columns: number,
+): MidiNotePreview {
+    let rows = Math.max(MIN_GRID_ROWS, Math.min(MAX_GRID_ROWS, Math.round(heightPx / 2)));
+    while (rows > MIN_GRID_ROWS && rows * columns > MIDI_PREVIEW_MAX_GRID_CELLS) {
+        rows = Math.max(MIN_GRID_ROWS, Math.floor(rows / 2));
+    }
+    const min = Number.isFinite(pitchRange.min) ? pitchRange.min : 0;
+    const max = Number.isFinite(pitchRange.max) ? pitchRange.max : 127;
+    const span = Math.max(1, max - min);
+    const cellCount = rows * columns;
+    const primaryChannel = new Int8Array(cellCount).fill(-1);
+    const primaryCount = new Uint16Array(cellCount);
+    const unmuted = new Uint8Array(cellCount);
+    const mixedCounts = new Map<number, Uint16Array>();
+
     for (const note of notes) {
-        const firstColumn = Math.max(
+        const startColumn = Math.max(
             0,
-            Math.min(columnCount - 1, Math.floor(note.startSec * pxPerSec)),
+            Math.min(columns - 1, Math.floor((note.startPx / widthPx) * columns)),
         );
-        const lastColumn = Math.max(
-            firstColumn,
-            Math.min(columnCount - 1, Math.ceil(note.endSec * pxPerSec) - 1),
+        const endColumn = Math.max(
+            startColumn,
+            Math.min(columns - 1, Math.ceil((note.endPx / widthPx) * columns) - 1),
         );
-        for (let column = firstColumn; column <= lastColumn; column += 1) {
-            counts[column] = counts[column]! + 1;
-            if (note.note < minPitch[column]!) minPitch[column] = note.note;
-            if (note.note > maxPitch[column]!) maxPitch[column] = note.note;
-            const current = channelOf[column]!;
-            if (current === -2) channelOf[column] = note.channel;
-            else if (current !== note.channel) channelOf[column] = -1;
+        const normalized = Math.max(0, Math.min(1, (note.note - min) / span));
+        const row = Math.max(0, Math.min(rows - 1, Math.floor((1 - normalized) * rows)));
+        const rowOffset = row * columns;
+        const channel = Math.max(0, Math.min(15, Math.round(note.channel)));
+        for (let column = startColumn; column <= endColumn; column += 1) {
+            const cell = rowOffset + column;
+            const base = primaryChannel[cell]!;
+            if (base < 0) {
+                primaryChannel[cell] = channel;
+                primaryCount[cell] = 1;
+            } else if (base === channel) {
+                primaryCount[cell] = Math.min(65535, primaryCount[cell]! + 1);
+            } else {
+                let counts = mixedCounts.get(cell);
+                if (!counts) {
+                    counts = new Uint16Array(16);
+                    mixedCounts.set(cell, counts);
+                }
+                counts[channel] = Math.min(65535, counts[channel]! + 1);
+            }
+            if (!note.muted) unmuted[cell] = 1;
         }
     }
-    let maxCount = 0;
-    for (let column = 0; column < columnCount; column += 1) {
-        if (counts[column]! > maxCount) maxCount = counts[column]!;
+
+    const channelOfCell = (cell: number): number => {
+        const counts = mixedCounts.get(cell);
+        const base = primaryChannel[cell]!;
+        if (!counts) return base;
+        let best = base;
+        let bestCount = primaryCount[cell]!;
+        for (let channel = 0; channel < 16; channel += 1) {
+            if (counts[channel]! > bestCount) {
+                best = channel;
+                bestCount = counts[channel]!;
+            }
+        }
+        return best;
+    };
+
+    const runs: MidiPreviewRun[] = [];
+    const rowHeightPx = heightPx / rows;
+    for (let row = 0; row < rows; row += 1) {
+        const rowOffset = row * columns;
+        let column = 0;
+        while (column < columns) {
+            if (primaryChannel[rowOffset + column]! < 0) {
+                column += 1;
+                continue;
+            }
+            const start = column;
+            let anyUnmuted = false;
+            const votes = new Map<number, number>();
+            while (column < columns && primaryChannel[rowOffset + column]! >= 0) {
+                const cell = rowOffset + column;
+                const channel = channelOfCell(cell);
+                votes.set(channel, (votes.get(channel) ?? 0) + 1);
+                if (unmuted[cell] !== 0) anyUnmuted = true;
+                column += 1;
+            }
+            let bestChannel = 0;
+            let bestVotes = -1;
+            for (const [channel, count] of votes) {
+                if (count > bestVotes) {
+                    bestChannel = channel;
+                    bestVotes = count;
+                }
+            }
+            runs.push({
+                leftPx: (start / columns) * widthPx,
+                topPx: row * rowHeightPx,
+                widthPx: Math.max(1 / columns, ((column - start) / columns) * widthPx),
+                heightPx: Math.max(1, rowHeightPx),
+                channel: bestChannel,
+                muted: !anyUnmuted,
+            });
+        }
     }
-    const { noteHeightPx, yOf } = axis;
-    const columns: MidiDensityColumn[] = [];
-    for (let column = 0; column < columnCount; column += 1) {
-        const count = counts[column]!;
-        if (count === 0) continue;
-        const top = yOf(maxPitch[column]!);
-        const bottom = yOf(minPitch[column]!);
-        const channel = channelOf[column]!;
-        columns.push({
-            leftPx: column,
-            widthPx: 1,
-            topPx: Math.min(top, bottom) - noteHeightPx / 2,
-            heightPx: Math.max(MIN_DENSITY_HEIGHT_PX, Math.abs(bottom - top) + noteHeightPx),
-            density: maxCount === 0 ? 0 : count / maxCount,
-            channel: channel >= 0 ? channel : null,
+    return { mode: "grid", runs, rows, columns };
+}
+
+function planProfileColumns(
+    notes: readonly ClippedNote[],
+    widthPx: number,
+    heightPx: number,
+    pitchRange: { readonly min: number; readonly max: number },
+    rowHeightPx: number | undefined,
+    columns: number,
+): readonly MidiPreviewProfileColumn[] {
+    const buckets: Array<Array<{ note: number; channel: number; muted: boolean }>> = Array.from(
+        { length: columns },
+        () => [],
+    );
+    for (const note of notes) {
+        const startColumn = Math.max(
+            0,
+            Math.min(columns - 1, Math.floor((note.startPx / widthPx) * columns)),
+        );
+        const endColumn = Math.max(
+            startColumn,
+            Math.min(columns - 1, Math.ceil((note.endPx / widthPx) * columns) - 1),
+        );
+        for (let column = startColumn; column <= endColumn; column += 1) {
+            buckets[column]!.push({ note: note.note, channel: note.channel, muted: note.muted });
+        }
+    }
+    const { noteHeightPx, yOf } = pitchAxis(heightPx, pitchRange, rowHeightPx);
+    const out: MidiPreviewProfileColumn[] = [];
+    for (let column = 0; column < columns; column += 1) {
+        const bucket = buckets[column]!;
+        if (bucket.length === 0) continue;
+        bucket.sort((a, b) => a.note - b.note);
+        const percentile = (p: number): number =>
+            bucket[Math.max(0, Math.min(bucket.length - 1, Math.floor((bucket.length - 1) * p)))]!
+                .note;
+        const low = percentile(0.1);
+        const middle = percentile(0.5);
+        const high = percentile(0.9);
+        const counts = new Map<number, number>();
+        let anyUnmuted = false;
+        for (const entry of bucket) {
+            counts.set(entry.channel, (counts.get(entry.channel) ?? 0) + 1);
+            if (!entry.muted) anyUnmuted = true;
+        }
+        let channel = 0;
+        let best = -1;
+        for (const [value, count] of counts) {
+            if (count > best) {
+                channel = value;
+                best = count;
+            }
+        }
+        const top = yOf(high) - noteHeightPx / 2;
+        const bottom = yOf(low) + noteHeightPx / 2;
+        out.push({
+            leftPx: (column / columns) * widthPx,
+            widthPx: Math.max(1 / columns, widthPx / columns),
+            topPx: Math.min(heightPx, Math.max(0, top)),
+            heightPx: Math.max(1, Math.min(heightPx, bottom) - Math.max(0, top)),
+            centerPx: yOf(middle),
+            channel,
+            muted: !anyUnmuted,
         });
     }
-    return columns;
+    return out;
 }
