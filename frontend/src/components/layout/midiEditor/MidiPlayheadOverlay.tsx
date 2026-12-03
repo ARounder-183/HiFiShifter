@@ -10,7 +10,7 @@
  *
  * # 为什么是 `fillRect` 而不是 `stroke`
  *
- * `playheadLineLeftViewportPx` 的契约（函数名与单测都写着）是返回线的**左缘**，
+ * `planMidiPlayhead` 的契约（函数名与单测都写着）是返回线的**左缘**，
  * 并且已经替调用方补了"奇数物理宽度 + 半个设备像素"。`stroke()` 的中心语义与
  * 这个契约天然冲突：以左缘为中心向两侧各扩半个线宽，线体跨在两列像素上，被
  * 抗锯齿成两条半透明的暗红线 —— 这就是用户看到的"播放光标发虚"。
@@ -33,8 +33,8 @@ import React from "react";
 import { wholeDevicePxLength } from "../../../utils/devicePixelLine";
 import { useCanvasLayer, type CanvasFrame } from "../shared/canvasLayer";
 import { normalizeCssColor } from "../pianoRoll/colors";
-import { playheadLineLeftViewportPx } from "../renderKernel/timelineAxis";
 import type { MidiEditorColors } from "./midiEditorColors";
+import { planMidiPlayhead } from "./midiPlayheadPlacement";
 import type { MidiViewport } from "./midiViewport";
 
 /** 命令式句柄：驱动每帧调用，不经过 React。 */
@@ -63,25 +63,29 @@ export function MidiPlayheadOverlay({
      */
     const paint = React.useCallback(
         (frame: CanvasFrame) => {
-            const { ctx, width, height, dpr } = frame;
-            const sec = secRef.current;
-            if (sec == null || !Number.isFinite(sec)) return;
+            const { ctx, height, dpr } = frame;
             const view = readViewport();
-            const left = playheadLineLeftViewportPx({
-                sec,
+            /*
+             * 落点判据与标尺线、lane 线**同一个函数**（I27）。这里不再自己写
+             * “在不在视口里”：旧实现比的是 canvas 宽度，驱动比的是
+             * `viewportWidthPx`，1px 边框下两个数差一格 —— 表现为“标尺还有线、
+             * 画布已经没了”。清屏已由 `useCanvasLayer` 做过，所以不可见时直接
+             * return 就是“擦干净”，不会留旧像素。
+             */
+            const place = planMidiPlayhead({
+                sourceSec: secRef.current,
                 pxPerSec: view.pxPerSec,
                 scrollLeftPx: view.scrollLeftPx,
+                viewportWidthPx: view.viewportWidthPx,
                 dpr,
             });
-            const lineWidth = wholeDevicePxLength(1, dpr);
-            // 视口外不画（留 1px 余量，避免半条线在边缘闪）。
-            if (left < -lineWidth - 1 || left > width + 1) return;
+            if (!place.visible) return;
             if (strokeThemeRef.current !== colors) {
                 strokeThemeRef.current = colors;
                 strokeRef.current = normalizeCssColor(colors.playheadLine);
             }
             ctx.fillStyle = strokeRef.current;
-            ctx.fillRect(left, 0, lineWidth, height);
+            ctx.fillRect(place.leftPx, 0, wholeDevicePxLength(1, dpr), height);
         },
         [colors, readViewport],
     );

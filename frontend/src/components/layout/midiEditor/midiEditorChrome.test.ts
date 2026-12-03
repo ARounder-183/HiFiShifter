@@ -120,9 +120,15 @@ describe("MIDI 交互保真（读数 / 播放头 / 吸附 / lane）", () => {
     });
 
     it("G5 播放头几何来自共享函数", () => {
+        /*
+         * 叠加层不直接调 `playheadLineLeftViewportPx` 了 —— 落点判据统一收进
+         * `planMidiPlayhead`（I27）。这条仍然钉"几何来自共享函数"，只是把
+         * "共享"认在判据层：判据自己不许多算一遍，叠加层也不许绕开判据。
+         */
         const overlay = midiSource("MidiPlayheadOverlay.tsx");
-        expect(overlay).toContain("playheadLineLeftViewportPx");
+        expect(overlay).toContain("planMidiPlayhead");
         expect(overlay).toContain("wholeDevicePxLength");
+        expect(midiSource("midiPlayheadPlacement.ts")).toContain("playheadLineLeftViewportPx");
     });
 
     it("G6 播放头叠加层必须有 ResizeObserver", () => {
@@ -1622,5 +1628,37 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         const derived = stripSourceComments(midiSource("useMidiEditorDerived.ts"));
         expect(derived).toContain("createMidiMusicalGrid");
         expect(derived).toContain("createMidiProjectGrid");
+    });
+
+    /*
+     * ★ 2026-12-10 的第一组：**播放头只有一个落点判据**（I27）。
+     *
+     * 四个消费者（标尺线 / 标尺箭头 / lane 线 / 画布线）各写各的判据时，它们不会
+     * 同时错 —— 于是"画布没了、标尺还在"，或者"源域没有值时标尺线停在旧像素"。
+     * 后一种就是用户报的残影：它不是"忘了擦"，是"两条写入路径只有一条在擦"。
+     *
+     * 这条门禁钉两件事：
+     * 1. 驱动与叠加层都必须调 `planMidiPlayhead(`；
+     * 2. 它们都不许再自己写边缘判据（`left < -1` 这种）。
+     */
+    it("G-PLAYHEAD-ONE-PLACEMENT：播放头只有一个落点判据", () => {
+        for (const name of ["MidiPlayheadDriver.tsx", "MidiPlayheadOverlay.tsx"]) {
+            const code = stripSourceComments(midiSource(name));
+            expect(code, name + " 没有走共享落点判据").toContain("planMidiPlayhead(");
+            expect(code, name + " 又自己写了一遍视口边缘判据").not.toMatch(/left\s*[<>]\s*-?\d/);
+        }
+        // 判据本身必须是纯函数：不读 DOM、不读 DPR、不自己算线宽。
+        const placement = stripSourceComments(midiSource("midiPlayheadPlacement.ts"));
+        expect(placement).toContain("export function planMidiPlayhead(");
+        expect(placement).toContain("export function applyPlayheadDom(");
+        expect(placement).not.toContain("readDevicePixelRatio");
+        expect(placement).not.toContain("document.");
+        // 两个分支都要表态：只写 left 不写 display 就是残影。
+        expect(placement).toContain('el.style.display = "none"');
+        expect(placement).toContain('el.style.display = ""');
+        // 挂载首帧必须显式同步一次（订阅只保证"下一次"）。
+        expect(stripSourceComments(midiSource("MidiPlayheadDriver.tsx"))).toContain(
+            "React.useLayoutEffect(",
+        );
     });
 });

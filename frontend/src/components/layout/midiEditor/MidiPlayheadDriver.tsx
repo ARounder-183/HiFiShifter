@@ -17,9 +17,20 @@
  *
  * # 标尺与画布必须同源
  *
- * 标尺线是 DOM、卷帘线是 canvas，两者都从 `playheadLineLeftViewportPx` 取左缘，
+ * 标尺线是 DOM、卷帘线是 canvas，两者都从 `planMidiPlayhead` 取落点，
  * 并且都在**这一帧**重写。任何一处偷懒（例如标尺只在 React 提交时更新）都会让
  * 两条线分离 —— 那是用户能一眼看出来的缺陷。
+ *
+ * # “没有位置”只能写成 display:none（I27）
+ *
+ * 源域播放头可以是 `null`（播放头在片段之外）。旧实现在 null 分支里只藏了 lane
+ * 线就 `return`，标尺线与箭头保留**上一次**的像素 —— 于是滚动、缩放之后那条线
+ * 不跟视口动，用户看到的是一条“贴着屏幕不走的红线”。而 `positionFromProps === false`
+ * 时元素连 `left` 都没有（静态位置 0），冷启动第一帧同样在标尺最左缘留半条线。
+ *
+ * 现在三个 DOM 元素与画布共用 `planMidiPlayhead` 这一个判据：不可见 ⇒
+ * `display: none`，可见 ⇒ 先 `display: ""` 再写 `left`。挂载时补一次 layout
+ * effect —— 订阅只保证“下一次视口帧”，不保证“现在”。
  */
 
 import React from "react";
@@ -29,8 +40,8 @@ import { useAppSelector } from "../../../app/hooks";
 import { isTransportAdvancing } from "../../../features/session/selectors/transport";
 import { useVisualPlayhead } from "../../../hooks/useVisualPlayhead";
 import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
-import { playheadLineLeftViewportPx } from "../renderKernel/timelineAxis";
 import type { AutoScrollMode } from "../../../utils/autoFollowScroll";
+import { applyPlayheadDom, planMidiPlayhead } from "./midiPlayheadPlacement";
 import type { MidiPlayheadCanvasHandle } from "./MidiPlayheadOverlay";
 import type { MidiViewport } from "./midiViewport";
 
@@ -72,36 +83,38 @@ export const MidiPlayheadDriver = React.memo(function MidiPlayheadDriver({
     );
     const transportAdvancing = isTransportAdvancing(transport);
 
-    /** 把当前视觉播放头写进标尺线与叠加层（同一帧、同一函数）。 */
+    /** 把当前视觉播放头写进标尺线、lane 线与叠加层（同一帧、同一个判据）。 */
     const sync = React.useCallback(() => {
         const sourceSec = readPlayheadSourceSec();
-        overlayRef.current?.draw(sourceSec);
-        const laneLine = laneLineRef?.current;
-        if (sourceSec == null || !Number.isFinite(sourceSec)) {
-            // 播放头不在片段内：lane 里那条线必须**消失**，而不是停在旧位置。
-            if (laneLine) laneLine.style.display = "none";
-            return;
-        }
         const view = readViewport();
-        const left = playheadLineLeftViewportPx({
-            sec: sourceSec,
+        overlayRef.current?.draw(sourceSec);
+        const place = planMidiPlayhead({
+            sourceSec,
             pxPerSec: view.pxPerSec,
             scrollLeftPx: view.scrollLeftPx,
+            viewportWidthPx: view.viewportWidthPx,
             dpr: readDevicePixelRatio(),
         });
-        const px = `${left}px`;
-        if (rulerLineRef.current) rulerLineRef.current.style.left = px;
-        if (rulerHeadRef.current) rulerHeadRef.current.style.left = px;
-        if (laneLine) {
-            // 视口外不画（留 1px 余量，避免半条线在边缘闪）。
-            laneLine.style.display = left < -2 || left > view.viewportWidthPx + 2 ? "none" : "";
-            laneLine.style.left = px;
-        }
+        applyPlayheadDom(rulerLineRef.current, place);
+        applyPlayheadDom(rulerHeadRef.current, place);
+        applyPlayheadDom(laneLineRef?.current ?? null, place);
     }, [laneLineRef, overlayRef, readPlayheadSourceSec, readViewport, rulerHeadRef, rulerLineRef]);
 
     // 滚动 / 缩放 / 尺寸变化：同一帧重写位置，保证标尺线不落后于内容。
     // 依赖只写稳定的 useCallback 成员（不要传整个 viewportApi —— 它每次渲染都是新对象）。
     React.useEffect(() => subscribeViewport(sync), [subscribeViewport, sync]);
+
+    /*
+     * 挂载首帧：订阅只保证“下一次”视口帧，不保证“现在”。
+     *
+     * 没有这一条，从打开面板到第一次滚动之间，三个元素的 display 是 CSS 默认值
+     * 而 left 从未被写过 —— 标尺最左缘的一条红线加半个箭头，就是冷启动残影。
+     * 用 layout effect 而不是 passive effect：它必须在浏览器绘制**之前**跑完，
+     * 否则用户能看见那一帧。
+     */
+    React.useLayoutEffect(() => {
+        sync();
+    }, [sync]);
 
     const onFrame = React.useCallback(
         (visualPlayheadSec: number) => {

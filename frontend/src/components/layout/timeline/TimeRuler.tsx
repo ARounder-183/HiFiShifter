@@ -221,11 +221,14 @@ const TimeRulerPlayhead = React.memo(function TimeRulerPlayhead({
         <>
             <div
                 ref={lineRef}
+                /* 门禁选择器：MIDI 标尺与时间轴标尺共用同一对元素。 */
+                data-hs-playhead
                 className="absolute top-0 bottom-0 bg-qt-playhead z-20 pointer-events-none"
                 style={lineStyle}
             />
             <div
                 ref={headRef}
+                data-hs-playhead-head
                 className="absolute top-0 z-30 pointer-events-none"
                 style={{
                     ...(positionFromProps === false ? null : { left: playheadLeft }),
