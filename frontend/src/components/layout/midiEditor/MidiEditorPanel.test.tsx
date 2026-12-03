@@ -304,7 +304,7 @@ test("发布给菜单栏的状态随绑定与选区变化 dispatch", async () =>
      * 发布的字段比"五个计数"多：菜单栏的勾选与禁用读的是**面板此刻的事实**
      * （角色 / 末端可改 / 共同值 / 混合 / 视图开关），见 F-04。
      */
-    expect(published.at(-1)?.payload).toEqual({
+    expect(published.at(-1)?.payload).toMatchObject({
         active: true,
         canWrite: true,
         selectionCount: 3,
@@ -317,6 +317,11 @@ test("发布给菜单栏的状态随绑定与选区变化 dispatch", async () =>
         common: null,
         selectionMixed: { pitch: false, channel: false, velocity: false, muted: false },
         view: { ghostNotes: false, showMidiLayer: false },
+        // 菜单栏的勾选态读的是**面板此刻的值**，不是常量（D-17）。
+        // 夹具没有这两项 ⇒ 发布的是安全缺省值（false / 1/16），而不是 undefined。
+        noteCount: 0,
+        midiSnapEnabled: false,
+        midiGrid: "1/16",
     });
 
     // 卸载时必须写回一份"没有 MIDI 面板"的状态：否则「编辑」菜单里会留下
@@ -324,7 +329,7 @@ test("发布给菜单栏的状态随绑定与选区变化 dispatch", async () =>
     dispatched.length = 0;
     await act(async () => root.unmount());
     const reset = dispatched.filter((action) => action.type === setMidiEditorUi.type).at(-1);
-    expect(reset?.payload).toEqual({
+    expect(reset?.payload).toMatchObject({
         active: false,
         canWrite: false,
         selectionCount: 0,

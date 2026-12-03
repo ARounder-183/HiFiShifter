@@ -84,6 +84,7 @@ import {
     pasteAnchorSec,
     lengthToItemEnd,
     lengthToNext,
+    seekByGridStep,
     pasteFromSmf,
     patchMidiSettings,
     selectAdjacentNote,
@@ -302,6 +303,8 @@ export type MidiEditCommand =
     | "humanize"
     | "reverse"
     | "removeOverlaps"
+    | "seekByGridLeft"
+    | "seekByGridRight"
     | "lengthToNext"
     | "lengthToItemEnd"
     | "timeStretch"
@@ -692,6 +695,29 @@ export const MIDI_COMMANDS = {
      * "把这几枚的尾巴接到下一个"与"整段铺满"。连奏对话框仍然在（它一次能改整批
      * 并加重叠量），但最高频的两个动作不该藏在模态里。
      */
+    /*
+     * 播放头按网格步进（M-07 / D-44）。
+     *
+     * 【为什么没有菜单入口】它是**键位**动作：菜单里已经有"定位到片段头 / 尾"，
+     * 再加两条"按格挪"只会把菜单撑长。注册表要求每条不进菜单的命令说明理由 ——
+     * 这就是理由。
+     */
+    seekByGridLeft: {
+        group: "view",
+        labelKey: "midi_seek_by_grid",
+        actionId: "midiEditor.seekByGridLeft",
+        surfaces: [],
+        excludedReason: "只有键位，没有菜单入口",
+        run: (ctx) => seekByGridStep(ctx, -1),
+    },
+    seekByGridRight: {
+        group: "view",
+        labelKey: "midi_seek_by_grid",
+        actionId: "midiEditor.seekByGridRight",
+        surfaces: [],
+        excludedReason: "只有键位，没有菜单入口",
+        run: (ctx) => seekByGridStep(ctx, 1),
+    },
     lengthToNext: {
         group: "transform",
         labelKey: "midi_length_to_next",

@@ -172,6 +172,10 @@ export function MidiEditorPanel(_props: Props) {
                     muted: mixedMuted,
                 },
                 view: { ghostNotes, showMidiLayer },
+                noteCount: shell.notes.length,
+                // 缺省值取"没有吸附 / 1/16"：发布 undefined 会让菜单栏的勾选态消失。
+                midiSnapEnabled: shell.midiSettings?.snapEnabled === true,
+                midiGrid: shell.midiSettings?.grid ?? "1/16",
             }),
         );
     }, [
@@ -189,7 +193,10 @@ export function MidiEditorPanel(_props: Props) {
         selectionChannels,
         shell.isActive,
         shell.canWrite,
+        shell.midiSettings?.grid,
+        shell.midiSettings?.snapEnabled,
         shell.noteClipboard.length,
+        shell.notes.length,
         shell.playheadInClip,
         shell.selectedCount,
         selectedNotes.length,
@@ -230,6 +237,9 @@ export function MidiEditorPanel(_props: Props) {
                         muted: false,
                     },
                     view: { ghostNotes: false, showMidiLayer: false },
+                    noteCount: 0,
+                    midiSnapEnabled: false,
+                    midiGrid: "1/16",
                 }),
             );
         },

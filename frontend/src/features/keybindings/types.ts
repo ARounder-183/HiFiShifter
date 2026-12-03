@@ -129,6 +129,8 @@ export type ActionId =
     | "midiEditor.zoomOut" // 横向缩小
     | "midiEditor.zoomToFit" // 缩放至片段
     | "midiEditor.openHostEditor" // 在宿主 MIDI 编辑器中打开
+    | "midiEditor.seekByGridLeft" // 播放头按网格左移（导航，不吸附）
+    | "midiEditor.seekByGridRight" // 播放头按网格右移（导航，不吸附）
     // 模式切换
     | "mode.toggle" // 模式切换（正向）
     | "mode.selectTool" // 切换到选择工具

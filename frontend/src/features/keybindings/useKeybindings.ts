@@ -91,7 +91,17 @@ const PERSISTENT_WIDGET_SELECTOR = [
  * 覆盖的角色是标准里明确拥有方向键的那些。本仓库自己的停靠标签条与手写菜单
  * 都在其中；Radix 的 Select / Slider / Menu 也各自渲染这些角色，因此一并受益。
  */
-const ARROW_OWNING_SELECTOR = `${POPUP_SURFACE_SELECTOR},${PERSISTENT_WIDGET_SELECTOR}`;
+/*
+ * MIDI 卷帘的**琴键列**也是"拥有方向键的容器"：它把 ↑/↓ 解释成移动试听焦点、
+ * Enter/Space 解释成发声。而全局分发器绑着 `midiEditor.nudgeUp/Down`（方向键）与
+ * `playback.toggle/stop`（空格），在 window 捕获阶段就 `preventDefault()` ——
+ * 按键到不了琴键画布，用户按 ↑ 期望移动试听焦点，实际移动了选中的音符。
+ *
+ * 【为什么写在这里而不是让琴键列自己抢】"谁拥有方向键"应当由**表面声明**回答，
+ * 这正是 `ARROW_OWNING_SELECTOR` 存在的意义。让每个控件自己 stopImmediatePropagation
+ * 会变成第二个判据，下一个加键位的人还得再想一次。
+ */
+const ARROW_OWNING_SELECTOR = `${POPUP_SURFACE_SELECTOR},${PERSISTENT_WIDGET_SELECTOR},[data-hs-midi-keys]`;
 
 /** 会被复合控件接管的按键（方向键 + 标准里同组的首尾/翻页键）。 */
 const COMPOSITE_WIDGET_KEYS = new Set([

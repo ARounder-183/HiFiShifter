@@ -37,6 +37,9 @@ const READY_UI: MidiEditorUiState = {
     common: { channel: 0, muted: false },
     selectionMixed: { pitch: false, channel: false, velocity: false, muted: false },
     view: { ghostNotes: false, showMidiLayer: false },
+    noteCount: 2,
+    midiSnapEnabled: true,
+    midiGrid: "1/16",
 };
 
 const SHORTCUTS: MidiMenuShortcuts = { copy: "Ctrl+C", paste: "Ctrl+V" };

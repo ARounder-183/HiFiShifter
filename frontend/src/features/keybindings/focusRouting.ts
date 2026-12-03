@@ -170,7 +170,16 @@ export type EditOp =
     | "cycleTake"
     | "cycleTakePrev"
     | "addClipsToParamSelection"
-    | "removeClipsFromParamSelection";
+    | "removeClipsFromParamSelection"
+    /*
+     * MIDI 面板的**导航**动作（M-07）。
+     *
+     * 【为什么它们走编辑通道】`hifi:midiEditOp` 是"面板的命令入口"，导航命令与
+     * 编辑命令一样从那里进 `runCommand` —— 分成两个通道只会让"谁处理这个键"
+     * 多一处判据。它们改的是播放头，不是内容。
+     */
+    | "seekByGridLeft"
+    | "seekByGridRight";
 
 /** 事件通道即契约：hifi:editOp 只属于参数编辑器，hifi:timelineEditOp 只属于时间轴。 */
 export type EditOpChannel =
@@ -242,6 +251,8 @@ export const ACTION_TO_EDIT_OP: Partial<Record<ActionId, EditOp>> = {
     "pianoRoll.copy": "copy",
     "pianoRoll.cut": "cut",
     "pianoRoll.paste": "paste",
+    "midiEditor.seekByGridLeft": "seekByGridLeft",
+    "midiEditor.seekByGridRight": "seekByGridRight",
     "edit.selectAll": "selectAll",
     "edit.deselect": "deselect",
     "edit.pasteTracks": "pasteTracks",
@@ -301,6 +312,10 @@ export function resolveEditOpRoute(
     toolMode?: string,
 ): EditOpChannel | null {
     switch (op) {
+        case "seekByGridLeft":
+        case "seekByGridRight":
+            // 只有 MIDI 面板有"按 MIDI 网格步进"这回事。
+            return surface === "midiEditor" ? "hifi:midiEditOp" : null;
         case "copy":
         case "cut":
             if (surface === "midiEditor") return "hifi:midiEditOp";

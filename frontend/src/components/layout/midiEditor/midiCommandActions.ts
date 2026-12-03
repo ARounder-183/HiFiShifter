@@ -132,6 +132,13 @@ export interface MidiCommandContext {
     readonly previewDraft: MidiPreviewSettings | null;
     readonly setPreviewDraft: React.Dispatch<React.SetStateAction<MidiPreviewSettings | null>>;
     readonly playheadSecRef: React.MutableRefObject<number>;
+    /**
+     * 源域秒 → 工程域，并移动播放头（**导航，不吸附**，见 I30）。
+     *
+     * 【为什么命令层需要它】"播放头按网格步进"（M-07）是一条导航命令：它算落点，
+     * 但落点的写入必须与其它 seek 走同一个入口，否则会出现第二套钳制规则。
+     */
+    readonly seekToSource: (sourceSec: number) => void;
     readonly viewportRef: React.MutableRefObject<MidiEditorViewportApi>;
     readonly readViewport: () => MidiViewport;
     readonly menuPointerRef: React.MutableRefObject<{ sec: number; pitch: number }>;
@@ -1154,6 +1161,24 @@ export function lengthToItemEnd(ctx: MidiCommandContext): void {
         itemEndSec: ctx.itemBounds.endSec,
     });
     void commitNotes(ctx, next, indices);
+}
+
+/**
+ * 播放头按网格步进（M-07）。
+ *
+ * 这是**导航**（I30）：它按格走是因为它本身就是"走一格"，不是因为吸附。
+ * 落点夹在片段两端 —— 走到头就停在头，不回绕（与 seek 同一条）。
+ */
+export function seekByGridStep(ctx: MidiCommandContext, direction: -1 | 1): void {
+    const { clip, grid, playheadSecRef, seekToSource } = ctx;
+    /*
+     * 播放头在**工程域**，而网格在**源域**：先投影回来再按格走。
+     * 没有绑定片段时（草稿）源域与工程域同坐标系，直接用工程值。
+     */
+    const current = clip ? projectToSource(clip, playheadSecRef.current) : playheadSecRef.current;
+    const base = current != null && Number.isFinite(current) ? current : ctx.itemBounds.startSec;
+    const step = grid.stepSecAt(base);
+    seekToSource(base + direction * Math.max(1e-6, step));
 }
 
 /** 反选（控制器行空白的批量入口）。 */

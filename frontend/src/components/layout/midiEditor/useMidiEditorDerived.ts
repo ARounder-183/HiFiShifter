@@ -283,13 +283,14 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         ],
     );
     const gridSec = React.useMemo(() => musicalGrid.stepSecAt(0), [musicalGrid]);
-    const stepGrids = React.useMemo(
-        () => new Map<GridSize, MidiMusicalGrid>(),
-        [editorBpm, editorBeatsPerBar, editorTempoMap],
-    );
-    const stepSecFor = React.useCallback(
-        (size: GridSize, atSec: number): number => {
-            let stepGrid = stepGrids.get(size);
+    const stepSecFor = React.useMemo(() => {
+        /*
+         * 缓存与解析器**一起**建：缓存的生命周期就是这份解析器的生命周期，所以
+         * Tempo Map / BPM / 拍号一变，整表自然作废（那会让所有档的步长都变）。
+         */
+        const cache = new Map<GridSize, MidiMusicalGrid>();
+        return (size: GridSize, atSec: number): number => {
+            let stepGrid = cache.get(size);
             if (!stepGrid) {
                 stepGrid = createMidiMusicalGrid({
                     bpm: editorBpm,
@@ -299,12 +300,11 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
                     // Swing 只影响"落点在哪"，不影响"一格多长"。
                     swingPercent: 0,
                 });
-                stepGrids.set(size, stepGrid);
+                cache.set(size, stepGrid);
             }
             return stepGrid.stepSecAt(atSec);
-        },
-        [editorBpm, editorBeatsPerBar, editorTempoMap, stepGrids],
-    );
+        };
+    }, [editorBpm, editorBeatsPerBar, editorTempoMap]);
     const minLengthSec = React.useMemo(() => minNoteLengthSec(gridSec), [gridSec]);
     /**
      * 新音符默认长度的时值网格（见 `noteLengthGrid` 的说明）。

@@ -191,6 +191,15 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
     "midiEditor.nudgeDown": [{ key: "arrowdown" }],
     "midiEditor.nudgeOctaveUp": [{ key: "arrowup", shift: true }],
     "midiEditor.nudgeOctaveDown": [{ key: "arrowdown", shift: true }],
+    /*
+     * 播放头按网格步进（M-07 / D-44）。
+     *
+     * 【为什么需要】方向键在 MIDI 表面永远命中 `nudge`，全局的
+     * `playback.seekLeft/Right` 因此**不可达** —— 用户想"往前走一格"只能点标尺。
+     * 这两条是**导航**（I30）：它们按格走，不再吸附。
+     */
+    "midiEditor.seekByGridLeft": [{ key: "arrowleft", ctrl: true }],
+    "midiEditor.seekByGridRight": [{ key: "arrowright", ctrl: true }],
     "midiEditor.toggleMute": [{ key: "m" }],
     "midiEditor.velocityUp": [{ key: "arrowup", alt: true }],
     "midiEditor.velocityDown": [{ key: "arrowdown", alt: true }],
@@ -740,6 +749,16 @@ export const ACTION_META: Record<ActionId, ActionMeta> = {
     },
     "midiEditor.nudgeLeft": {
         labelKey: "kb_midi_editor_nudge_left",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.seekByGridLeft": {
+        labelKey: "kb_midi_editor_seek_by_grid_left",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.seekByGridRight": {
+        labelKey: "kb_midi_editor_seek_by_grid_right",
         group: "midiEditor",
         scopedContext: "midiEditorSelect",
     },

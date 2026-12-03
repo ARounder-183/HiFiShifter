@@ -120,7 +120,11 @@ import { fetchTimeline } from "../../../features/session/sessionSlice";
 import { paramsApi } from "../../../services/api/params";
 import type { MidiBakeRequestPayload } from "../../../features/midiEditor/pitchSourceBake";
 import { MIDI_PITCH_SOURCE_CHANNEL_COUNT } from "../../../features/midiEditor/pitchSource";
-import { claimMidiEscape } from "./midiEditorActiveRoot";
+import {
+    claimMidiEscape,
+    readActiveMidiEditorRoot,
+    setActiveMidiEditorRoot,
+} from "./midiEditorActiveRoot";
 import { setClipStateRemote } from "../../../features/session/thunks/timelineThunks";
 import { useMidiGhostNotes } from "./useMidiGhostNotes";
 import { useMidiDialogs } from "./useMidiDialogs";
@@ -1123,6 +1127,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         previewDraft,
         setPreviewDraft,
         playheadSecRef,
+        seekToSource,
         viewportRef,
         readViewport,
         menuPointerRef,
@@ -1431,6 +1436,21 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * 缺了声明，拖到一半按 Esc 会先被全局的 `midiEditor.deselect` 清空选区。
      */
     React.useEffect(() => claimMidiEscape(), []);
+
+    /*
+     * 挂载即**自我认领**活跃实例（D-19）。
+     *
+     * 【为什么】`isActiveMidiEditorRoot` 在"没人认领"时对**所有**实例返回 true ——
+     * 那是为"面板刚挂载、还没人点过"准备的兜底。但两个面板都开着、都没点过时，
+     * 同一条快捷键会在两个面板里各执行一次（用户按一次 `[`，两个面板都跳）。
+     * 第一个挂载的实例先认领，后来者要靠用户真的点它才抢走 —— 与"谁最后被点谁活跃"
+     * 完全一致。
+     */
+    React.useEffect(() => {
+        const root = rootRef.current;
+        if (!root) return;
+        if (readActiveMidiEditorRoot() == null) setActiveMidiEditorRoot(root);
+    }, [rootRef]);
 
     React.useEffect(() => {
         const onKeyDown = (event: KeyboardEvent) => {

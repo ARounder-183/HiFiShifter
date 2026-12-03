@@ -92,7 +92,7 @@ function menuBarState(ui: MidiEditorUiState, t: (key: MessageKey) => string): Mi
             canBakePitchSource: true,
         },
         selectionCount: ui.selectionCount,
-        noteCount: null,
+        noteCount: ui.noteCount,
         clipboardCount: ui.clipboardCount,
         playheadInClip: ui.playheadInClip,
         /*
@@ -113,8 +113,8 @@ function menuBarState(ui: MidiEditorUiState, t: (key: MessageKey) => string): Mi
         pitchSourceOptions: ui.pitchSourceOptions,
         selectionChannels: ui.selectionChannels,
         view: ui.view,
-        midiSnapEnabled: true,
-        midiGrid: "1/16",
+        midiSnapEnabled: ui.midiSnapEnabled,
+        midiGrid: ui.midiGrid,
         // 菜单栏没有"控制器行命中的值"这回事。
         laneValue: null,
         laneBend: false,
@@ -170,7 +170,8 @@ function toEntries(
                 separatorBefore: node.separatorBefore,
                 items: node.values.map((value) => ({
                     key: "channel-" + String(value),
-                    label: String(value + 1),
+                    // 值域标签读节点自己的偏移（通道从 1 起，控制器值从 0 起）。
+                    label: String(value + node.labelOffset),
                     disabled: spec.disabled ? spec.disabled(state, "menuBar") : false,
                     checked: node.checkedValue === value,
                     radio: true,

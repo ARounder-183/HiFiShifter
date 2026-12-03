@@ -128,6 +128,23 @@ export interface MidiEditorUiState {
     };
     /** 视图开关（鬼影 / 参数编辑器里的 MIDI 音符）。 */
     readonly view: { readonly ghostNotes: boolean; readonly showMidiLayer: boolean };
+    /**
+     * 音符总数（**可见**音符，与画布/选区同一份）。
+     *
+     * 【为什么菜单栏需要它】"反选""全选"这类命令的禁用态看的是"有没有对象"。
+     * 旧实现传 `null`，于是菜单栏永远不知道有没有音符，只能一律可用 —— 空片段上
+     * 点"反选"静默不动。
+     */
+    readonly noteCount: number;
+    /**
+     * MIDI 吸附开关与网格（工具条那两枚控件的**当前值**）。
+     *
+     * 【为什么必须发布】菜单栏里"MIDI 吸附"的勾选态与网格单选读的就是它们。旧实现
+     * 写死成 `true` / `"1/16"`，于是关掉吸附之后菜单里仍然打勾、改成 1/4 之后菜单里
+     * 仍然勾着 1/16。
+     */
+    readonly midiSnapEnabled: boolean;
+    readonly midiGrid: GridSize;
 }
 
 export interface SessionState {
