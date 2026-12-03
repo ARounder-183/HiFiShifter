@@ -341,16 +341,6 @@ export function drawTimelineCanvas(
              * 已由模型侧按统一 axis 投影——绘制端拿不到 pxPerSec，不得自行换算。
              */
             midiLoopMarkerOffsetsPx?: number[];
-            midiTakeNotesPx?: Array<{
-                x: number;
-                y: number;
-                widthPx: number;
-                heightPx: number;
-                velocity: number;
-                channel: number;
-                muted: boolean;
-                note: number;
-            }>;
         }>;
         /** 轨道横向分界线（延伸到工程末尾之后）。 */
         rowGuides?: {
