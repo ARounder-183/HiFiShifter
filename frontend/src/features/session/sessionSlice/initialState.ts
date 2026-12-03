@@ -222,7 +222,6 @@ export const initialState: SessionState = {
     builtinVibratoPresetOrder: [],
     project: {
         name: "Untitled",
-        lastSaveFormat: "hshp",
         path: null,
         dirty: false,
         recent: [],

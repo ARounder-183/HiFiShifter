@@ -27,6 +27,9 @@ pub(crate) enum ProjectSaveFormat {
 }
 
 impl ProjectSaveFormat {
+    /// 对话框里可以一次性列出的全部保存格式（顺序即菜单顺序）。
+    const ALL: [Self; 3] = [Self::Hshp, Self::Json, Self::Zip];
+
     pub(crate) fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "hshp" | "hsp" => Some(Self::Hshp),
@@ -1563,40 +1566,60 @@ fn default_project_save_name(state: &AppState) -> String {
     }
 }
 
+/// 保存对话框的过滤器表。
+///
+/// `None` = 用户还没决定格式（「保存 / 另存为」）：列出全部可保存格式，最终格式由
+/// 所选路径的扩展名决定。`Some(_)` = 「另存为其他格式」：只带该格式的单一过滤器。
+fn project_save_filters(
+    format: Option<ProjectSaveFormat>,
+) -> Vec<(&'static str, &'static [&'static str])> {
+    match format {
+        Some(format) => vec![(format.filter_name(), format.extensions())],
+        None => ProjectSaveFormat::ALL
+            .iter()
+            .map(|&format| (format.filter_name(), format.extensions()))
+            .collect(),
+    }
+}
+
 fn project_save_dialog(
-    format: ProjectSaveFormat,
+    format: Option<ProjectSaveFormat>,
     default_name: &str,
 ) -> crate::platform::dialog::FileDialog {
     let stem = Path::new(default_name)
         .file_stem()
         .and_then(|value| value.to_str())
         .unwrap_or("Untitled");
-    crate::platform::dialog::FileDialog::new()
-        .add_filter(format.filter_name(), format.extensions())
-        .set_file_name(format!("{}.{}", stem, format.extension()))
+    let mut dialog = crate::platform::dialog::FileDialog::new();
+    for (name, extensions) in project_save_filters(format) {
+        dialog = dialog.add_filter(name, extensions);
+    }
+    let extension = format.map_or("hshp", ProjectSaveFormat::extension);
+    dialog.set_file_name(format!("{}.{}", stem, extension))
 }
 
-/// 解析「另存为」原生对话框应使用的格式。
+/// 解析保存对话框的格式偏好。
 ///
-/// 缺省（`None`）按 HiFiShifter 工程（`.hshp`）处理：路径选择只有一个过滤器，
-/// 预填的扩展名就是最终写入的格式。**不再**回退到"三个过滤器 + 让用户在原生
-/// 对话框里挑类型"的老路径 —— macOS 的 `NSSavePanel` 根本没有可选的"文件类型"
-/// ComboBox，那条路径在 macOS 上表现为"只能存成第一项"。
-fn resolve_save_dialog_format(raw: Option<&str>) -> Result<ProjectSaveFormat, ()> {
+/// 缺省（`None`）**不再**锁定成 `.hshp`：普通保存 / 另存为必须能在同一个对话框里
+/// 存成任意受支持格式。macOS 的 `NSSavePanel` 没有"文件类型"下拉框，但 rfd 会把
+/// 所有过滤器的扩展名合并进 `allowedFileTypes`，因此三项扩展名都可达；Windows
+/// 则显示可切换的过滤器下拉。
+fn resolve_save_dialog_format(raw: Option<&str>) -> Result<Option<ProjectSaveFormat>, ()> {
     match raw {
-        None => Ok(ProjectSaveFormat::Hshp),
-        Some(value) => ProjectSaveFormat::parse(value).ok_or(()),
+        None => Ok(None),
+        Some(value) => ProjectSaveFormat::parse(value).map(Some).ok_or(()),
     }
 }
 
 pub(super) fn pick_project_save_path(
     app: &tauri::AppHandle,
     state: State<'_, AppState>,
-    format: String,
+    format: Option<String>,
     default_name: Option<String>,
 ) -> serde_json::Value {
-    let Some(format) = ProjectSaveFormat::parse(&format) else {
-        return serde_json::json!({"ok": false, "error": "unsupported_project_format"});
+    let format = match resolve_save_dialog_format(format.as_deref()) {
+        Ok(format) => format,
+        Err(()) => return serde_json::json!({"ok": false, "error": "unsupported_project_format"}),
     };
     let default_name = default_name
         .filter(|value| !value.trim().is_empty())
@@ -1623,24 +1646,17 @@ pub(super) fn save_project_as(
         p.notes_markdown = notes_markdown;
     }
     let default_name = default_project_save_name(state.inner());
-    let Ok(format) = resolve_save_dialog_format(format.as_deref()) else {
-        return serde_json::json!({"ok": false, "error": "unsupported_project_format"});
+    let format = match resolve_save_dialog_format(format.as_deref()) {
+        Ok(format) => format,
+        Err(()) => return serde_json::json!({"ok": false, "error": "unsupported_project_format"}),
     };
     let picked = project_save_dialog(format, &default_name).save_file(app);
     match picked {
         None => serde_json::json!({"ok": true, "canceled": true}),
         Some(path) => {
-            // 用户在保存框里手改了扩展名：能识别的格式以路径为准，否则按已选格式补全。
-            let explicit = ProjectSaveFormat::from_path(&path);
-            let format = if explicit.matches_extension(
-                path.extension()
-                    .and_then(|value| value.to_str())
-                    .unwrap_or(""),
-            ) {
-                explicit
-            } else {
-                format
-            };
+            // 未预设格式时（普通保存 / 另存为）由路径扩展名决定；预设格式时保持
+            // 「另存为其他格式」选定的那一项，扩展名不符会在 save_project_to_path 报错。
+            let format = format.unwrap_or_else(|| ProjectSaveFormat::from_path(&path));
             save_project_to_path(
                 state,
                 window,
@@ -2012,8 +2028,8 @@ pub(super) fn set_project_stretch_settings(
 #[cfg(test)]
 mod tests {
     use super::{
-        resolve_project_save_path, resolve_save_dialog_format, save_project_archive_to_zip_inner,
-        ProjectSaveFormat,
+        project_save_filters, resolve_project_save_path, resolve_save_dialog_format,
+        save_project_archive_to_zip_inner, ProjectSaveFormat,
     };
     use crate::state::{AppState, HistoryOp};
 
@@ -2053,23 +2069,36 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_save_format_defaults_to_the_project_format() {
-        // 缺省格式必须给出**单一**过滤器（`.hshp`），而不是让原生对话框自己挑类型：
-        // macOS 的 NSSavePanel 没有"文件类型"下拉框，多过滤器只会让后两项不可达。
-        assert_eq!(
-            resolve_save_dialog_format(None),
-            Ok(ProjectSaveFormat::Hshp)
-        );
+    fn a_missing_save_format_offers_every_project_format() {
+        // 普通保存 / 另存为不预设格式：对话框必须列出全部可保存类型。
+        // macOS 的 NSSavePanel 没有"文件类型"下拉框，但 rfd 会把所有过滤器的扩展名
+        // 合并进 allowedFileTypes，因此三项都可达。
+        let filters = project_save_filters(None);
+        assert_eq!(filters.len(), 3);
+        assert_eq!(filters[0], ("HiFiShifter Project", &["hshp", "hsp"][..]));
+        assert_eq!(filters[1], ("JSON Project", &["json"][..]));
+        assert_eq!(filters[2], ("Archive Zip", &["zip"][..]));
+
+        // 缺省 = 不锁定格式，最终由所选路径的扩展名决定。
+        assert_eq!(resolve_save_dialog_format(None), Ok(None));
         assert_eq!(
             resolve_save_dialog_format(Some("json")),
-            Ok(ProjectSaveFormat::Json)
+            Ok(Some(ProjectSaveFormat::Json))
         );
         assert_eq!(
             resolve_save_dialog_format(Some(" ZIP ")),
-            Ok(ProjectSaveFormat::Zip)
+            Ok(Some(ProjectSaveFormat::Zip))
         );
         // 未知格式仍是硬错误，不能悄悄退化成 `.hshp`。
         assert_eq!(resolve_save_dialog_format(Some("wav")), Err(()));
+    }
+
+    #[test]
+    fn an_explicit_save_format_keeps_a_single_filter() {
+        assert_eq!(
+            project_save_filters(Some(ProjectSaveFormat::Json)),
+            vec![("JSON Project", &["json"][..])]
+        );
     }
 
     #[test]

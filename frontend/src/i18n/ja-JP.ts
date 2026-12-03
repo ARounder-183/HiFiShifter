@@ -23,10 +23,6 @@ export const jaJP = {
     kb_project_save_as_hshp: "HiFiShifter プロジェクトとして保存",
     kb_project_save_as_json: "JSON プロジェクトとして保存",
     kb_project_save_as_zip: "アーカイブ ZIP として保存",
-    save_as_desc_hshp: "編集可能。外部メディアを参照するためファイルは小さくなります。",
-    save_as_desc_json: "読めるテキスト形式。HSHP より大きく、調査や受け渡しに向きます。",
-    save_as_desc_zip:
-        "配布・バックアップ用。参照メディアを内包するため、開く前に展開してください。",
     save_as_format_mismatch: "選択した形式と拡張子が一致しません。",
     menu_recent_projects: "最近のプロジェクト",
     menu_recent_empty: "（空）",

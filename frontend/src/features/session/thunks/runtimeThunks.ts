@@ -94,7 +94,6 @@ export const persistUiSettings = createAsyncThunk(
             reaperAutoTakePitchWrite: s.reaperAutoTakePitchWrite,
             paramAxisUnits: s.paramAxisUnits,
             paramAxisDirections: s.paramAxisDirections,
-            lastProjectSaveFormat: s.project.lastSaveFormat,
             lockParamLines: s.lockParamLinesEnabled,
             metronomeEnabled: s.metronomeEnabled,
             metronomeGain: s.metronomeGain,

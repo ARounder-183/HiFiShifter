@@ -53,10 +53,7 @@ const MidiEditorPanel = lazy(() =>
     })),
 );
 import { useAppDispatch, useAppSelector } from "./app/hooks";
-import {
-    runSaveAsFormatAction,
-    saveProjectAsWithLastFormat,
-} from "./features/session/saveProjectCommands";
+import { runSaveAsFormatAction } from "./features/session/saveProjectCommands";
 import { useSaveProjectAsNotice } from "./features/session/useSaveProjectAsNotice";
 import { openMidiEditor } from "./features/midiEditor/openMidiEditor";
 import { publishMidiNotice, subscribeMidiNotice } from "./features/timeline/midiImportNotice";
@@ -495,7 +492,6 @@ function AppInner() {
     // 注意：playbackPositionSec 以 ~30Hz 持续变化，这里不能订阅（否则每次
     // 播放 tick 都重渲 AppInner）；需要它的地方（录音自动停止）在回调内经
     // store.getState() 同步读取最新值。
-    const projectPath = useAppSelector((state) => state.session.project.path);
     const hasExistingTempoMap = useAppSelector((state) => Boolean(state.session.tempoMap));
     // 当前会话中已忽略的缺失媒体路径集合（用户点击"忽略"后不再重复弹窗）
     const vocalShifterSkippedFilesDialog = useAppSelector(
@@ -1656,11 +1652,7 @@ function AppInner() {
     const saveUnsavedAndContinue = useCallback(() => {
         void (async () => {
             try {
-                const result = (await (
-                    projectPath
-                        ? dispatch(saveProjectRemote())
-                        : saveProjectAsWithLastFormat(dispatch, store.getState)
-                ).unwrap()) as {
+                const result = (await dispatch(saveProjectRemote()).unwrap()) as {
                     canceled?: boolean;
                     versionConflict?: boolean;
                 };
@@ -1672,7 +1664,7 @@ function AppInner() {
                 // Keep the dialog open so the user can retry or cancel.
             }
         })();
-    }, [dispatch, executePendingUnsavedAction, projectPath]);
+    }, [dispatch, executePendingUnsavedAction]);
 
     const showProjectVersionConfirmationIfNeeded = useCallback((result: unknown) => {
         const payload = result as
@@ -2342,7 +2334,7 @@ function AppInner() {
                     void dispatch(saveProjectRemote());
                     break;
                 case "project.saveAs":
-                    void saveProjectAsWithLastFormat(dispatch, store.getState);
+                    void dispatch(saveProjectRemote({ saveAs: true }));
                     break;
                 case "project.export":
                     window.dispatchEvent(

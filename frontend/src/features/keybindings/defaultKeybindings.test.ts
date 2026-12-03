@@ -66,7 +66,7 @@ describe("另存为三种格式的动作", () => {
         for (const entry of SAVE_PROJECT_AS_FORMATS) {
             expect(saveAsFormatForAction(entry.actionId)).toBe(entry.format);
         }
-        // 非"指定格式"动作不得命中：`project.saveAs` 走的是"上次格式"。
+        // 非"指定格式"动作不得命中：`project.saveAs` 走的是保存对话框。
         expect(saveAsFormatForAction("project.saveAs")).toBeNull();
         expect(saveAsFormatForAction("project.save")).toBeNull();
     });

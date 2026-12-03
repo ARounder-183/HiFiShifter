@@ -759,20 +759,20 @@ export const MenuBar: React.FC<MenuBarProps> = ({
                   separatorBefore: true,
                   onSelect: () => void dispatch(saveProjectRemote()),
               },
-              // 「另存为」：按上次格式**直接**存（选路径 → 写文件），不再先弹一层应用内格式选择。
+              /*
+               * 「另存为」：每次都重新选路径，对话框列出**全部**可保存格式。
+               * 不读也不写「上次保存格式」—— 上一次存了 JSON 不该把这一次锁死在 JSON。
+               */
               {
                   key: "save-as",
                   label: t("menu_save_project_as"),
                   shortcut: shortcutLabel("project.saveAs"),
-                  onSelect: () => {
-                      void dispatch(saveProjectAsFormat(s.project.lastSaveFormat ?? "hshp"));
-                  },
+                  onSelect: () => void dispatch(saveProjectRemote({ saveAs: true })),
               },
               /*
                * 指定格式另存：格式在菜单项里一次选定，原生对话框只带该格式的单一
                * 过滤器（macOS 的 NSSavePanel 没有「文件类型」下拉框，把格式留在对话框里
-               * 等于让用户猜扩展名）。格式说明（尤其「zip 需解压后打开」）不能丢 ——
-               * 因此逐项带上 tooltip。
+               * 等于让用户猜扩展名）。子项不附带 tooltip。
                */
               {
                   key: "save-as-format",
@@ -781,7 +781,6 @@ export const MenuBar: React.FC<MenuBarProps> = ({
                       key: entry.format,
                       label: tf(entry.labelKey),
                       shortcut: shortcutLabel(entry.actionId),
-                      tooltip: tf(entry.descKey),
                       onSelect: () => {
                           void dispatch(saveProjectAsFormat(entry.format));
                       },

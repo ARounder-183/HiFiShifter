@@ -1,26 +1,17 @@
 /**
  * 「另存为」各入口的调度。
  *
- * 【为什么集中在这里】同一条流程有五个入口：文件菜单的子项、三个可绑定快捷键、
- * `project.saveAs`、首次保存（还没有工程路径）、版本冲突里的「另存为」。
- * 让每个入口各自拼一遍 `getState().session.project.lastSaveFormat ?? "hshp"`
- * 与派发，就会出现"某个入口忘了带格式"这一类静默分叉 —— 而格式正是这条流程
- * 唯一的必填参数。
+ * 【为什么集中在这里】同一条流程有多个入口：文件菜单的子项、三个可绑定快捷键、
+ * 版本冲突里的「另存为」。让每个入口各自拼一遍派发，就会出现"某个入口忘了带格式"
+ * 这一类静默分叉 —— 而格式正是「另存为指定格式」这条流程唯一的必填参数。
+ *
+ * 「保存 / 另存为」不再在这里拼格式：它们走 `saveProjectRemote`，由保存对话框
+ * 里的文件名（以及 Windows 的过滤器下拉）决定格式，见 projectThunks。
  */
-import type { AppDispatch, RootState } from "../../app/store";
+import type { AppDispatch } from "../../app/store";
 import { saveProjectAsFormat } from "./thunks/projectThunks";
 import { saveAsFormatForAction } from "./saveProjectAsMenu";
 import type { ProjectSaveFormat } from "../../services/api/project";
-
-/**
- * 按「上次保存格式」直接另存（`project.saveAs` / 首次保存）。
- *
- * 返回 thunk 自己的 promise：不需要结果的调用方 `void` 掉即可，需要判断
- * "是否取消 / 是否版本冲突"的调用方（未保存确认框）直接 `await ...unwrap()`。
- */
-export function saveProjectAsWithLastFormat(dispatch: AppDispatch, getState: () => RootState) {
-    return dispatch(saveProjectAsFormat(getState().session.project.lastSaveFormat ?? "hshp"));
-}
 
 /** 按指定格式另存（版本冲突重试：保留冲突时已知的格式）。 */
 export function saveProjectAsWithFormat(

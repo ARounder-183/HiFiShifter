@@ -6,7 +6,6 @@ import { webApi } from "../../../services/webviewApi";
 import type { ProjectSaveFormat } from "../../../services/api/project";
 import { coreApi } from "../../../services/api/core";
 import type { SessionState } from "../sessionSlice";
-import { persistUiSettings, setProjectLastSaveFormat } from "../sessionSlice";
 import { notifyHistoryJump } from "../historyJump";
 import { publishSaveProjectAsFailure } from "../saveProjectAsNotice";
 
@@ -144,19 +143,53 @@ export const openProjectFromPathForced = createAsyncThunk(
     },
 );
 
+/**
+ * 「保存」：已有路径时直接写回原文件；没有路径时退化为首次「另存为」。
+ *
+ * `saveAs: true` 强制重新选路径（菜单 / 快捷键的「另存为」）。
+ *
+ * 【为什么保存 / 另存为共用全格式对话框】上一次另存为选择了 JSON，不代表下一次
+ * 还想存 JSON —— 格式是**这一次**写文件时决定的属性，不是跨会话的用户偏好。
+ * 原生对话框列出全部可保存格式；具体格式由最终路径的扩展名决定（Windows 上还能
+ * 在过滤器下拉里切换）。macOS 的 NSSavePanel 没有格式下拉，但 rfd 会把所有过滤器
+ * 的扩展名合并进 allowedFileTypes，因此 `.hshp` / `.json` / `.zip` 都仍可输入。
+ */
 export const saveProjectRemote = createAsyncThunk(
     "session/saveProjectRemote",
-    async (_, { dispatch, rejectWithValue, getState }) => {
+    async (options: { readonly saveAs?: boolean } | undefined, { rejectWithValue, getState }) => {
         const state = getState() as { session: SessionState };
         const hasPath = Boolean(state?.session?.project?.path);
         const notesMarkdown = String(state?.session?.project?.notesMarkdown ?? "");
+        const saveAs = options?.saveAs === true;
 
-        if (!hasPath) {
-            // 还没有工程路径（新工程首次保存）：走「按上次格式直接另存」，
-            // 绝不再回退到"格式为空 → 原生对话框里自己挑类型"的老路径。
-            return (await dispatch(
-                saveProjectAsFormat(state.session.project.lastSaveFormat ?? "hshp"),
-            ).unwrap()) as SaveProjectResponse;
+        if (saveAs || !hasPath) {
+            // 「保存」在还没有路径时就是首次另存；两者都重新问路径。
+            const defaultName = String(state?.session?.project?.name ?? "").trim() || "Untitled";
+            const picked = await webApi.pickProjectSavePath(undefined, defaultName);
+            if (!picked?.ok) {
+                const code = picked?.error ?? "save_project_as_failed";
+                publishSaveProjectAsFailure(code);
+                return rejectWithValue(code);
+            }
+            if (picked.canceled || !picked.path) {
+                return { ok: true, canceled: true, saveAs } as const;
+            }
+            const res: SaveProjectResponse = await webApi.saveProjectToPath(
+                picked.path,
+                notesMarkdown,
+                false,
+                undefined,
+            );
+            // 目标已存在版本不一致的工程文件：作为 fulfilled 返回，由 reducer 弹出确认框。
+            if (res && (res as SaveVersionConflict).versionConflict) {
+                return res as SaveVersionConflict;
+            }
+            if (!res || (res as { ok?: boolean }).ok === false) {
+                const code = (res as { error?: string })?.error ?? "save_project_failed";
+                publishSaveProjectAsFailure(code);
+                return rejectWithValue(code);
+            }
+            return res;
         }
 
         const res: SaveProjectResponse = await webApi.saveProject(notesMarkdown);
@@ -172,12 +205,11 @@ export const saveProjectRemote = createAsyncThunk(
 );
 
 /**
- * 按指定格式直接另存：记住上次格式 → 单一过滤器选路径 → 写文件。
+ * 按指定格式另存：单一过滤器选路径 → 写文件。
  *
- * 【为什么是「选路径」而不是「选格式」】格式在调用点就已经定了（菜单子项 / 快捷键
- * / 上次格式），原生对话框只负责路径。macOS 的 NSSavePanel 不提供可选的文件类型
- * ComboBox，把格式选择留在原生对话框里等于让用户去猜扩展名；放在菜单子项里则
- * 一次点击直达、并且每种格式都能绑一个快捷键。
+ * 【为什么只留给「另存为其他格式」】格式已经在菜单项里一次选定，原生对话框只负责
+ * 路径。macOS 的 NSSavePanel 不提供可选的文件类型 ComboBox；把格式选择留在原生
+ * 对话框里等于让用户去猜扩展名。普通「保存 / 另存为」走全格式对话框（见上）。
  *
  * 【失败提示】错误码统一发布到 `saveProjectAsFailure` 总线，由状态栏翻译成可读文案；
  * 调用点不需要各自 catch（键盘通道尤其容易漏）。
@@ -185,9 +217,6 @@ export const saveProjectRemote = createAsyncThunk(
 export const saveProjectAsFormat = createAsyncThunk(
     "session/saveProjectAsFormat",
     async (format: ProjectSaveFormat, { dispatch, getState, rejectWithValue }) => {
-        // 先记住格式：即使这次被取消，下次 `project.saveAs` / 首次保存仍用同一格式。
-        dispatch(setProjectLastSaveFormat(format));
-        void dispatch(persistUiSettings());
         const state = getState() as { session: SessionState };
         const defaultName = String(state?.session?.project?.name ?? "").trim() || "Untitled";
         const picked = await webApi.pickProjectSavePath(format, defaultName);

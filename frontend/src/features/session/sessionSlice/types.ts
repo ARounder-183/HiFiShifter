@@ -665,8 +665,6 @@ export interface SessionState {
     project: {
         name: string;
         path: string | null;
-        /** 上次“另存为”选择的格式（默认 hshp）。 */
-        lastSaveFormat: ProjectSaveFormat;
         dirty: boolean;
         recent: string[];
         notesMarkdown: string;

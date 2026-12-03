@@ -77,7 +77,6 @@ import type { TempoMap } from "../../utils/tempoMap";
 import { clampDenominator, normalizeTempoMap } from "../../utils/tempoMap";
 import { markProjectDirty } from "./sessionDirtyState";
 import type { ClipColor, StretchAlgorithmOption } from "./sessionSlice/types";
-import type { ProjectSaveFormat } from "../../services/api/project";
 import { resolveTrackIdForClipSelection } from "./selectionFocus";
 import { applyHistoryDepths } from "./sessionSlice/history";
 import { applyTimelineState } from "./sessionSlice/helpersTimeline";
@@ -930,10 +929,6 @@ const sessionSlice = createSlice({
             const next = nextParamAxisUnit(resolveParamAxisUnit(state.paramAxisUnits, param));
             state.paramAxisUnits = { ...state.paramAxisUnits, [param]: next };
         },
-        /** 切换 pan 纵轴方向；其它参数静默忽略。 */
-        setProjectLastSaveFormat(state, action: PayloadAction<ProjectSaveFormat>) {
-            state.project.lastSaveFormat = action.payload;
-        },
         toggleParamAxisDirection(state, action: PayloadAction<string>) {
             const param = action.payload;
             if (!isPanParam(param)) return;
@@ -1423,7 +1418,6 @@ export const {
     toggleReaperAutoTakePitchWrite,
     toggleParamAxisUnit,
     toggleParamAxisDirection,
-    setProjectLastSaveFormat,
     cycleDragDirection,
     setDragDirection,
     setEdgeSmoothnessPercent,

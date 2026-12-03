@@ -669,7 +669,7 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
 
         case "pick_project_save_path":
             return {
-                format: args[0],
+                ...(args[0] !== undefined ? { format: args[0] } : {}),
                 ...(args[1] !== undefined ? { defaultName: args[1] } : {}),
             };
 

@@ -678,9 +678,6 @@ pub struct UiSettings {
     /// 后端只做透传存储（与 param_axis_units 同一约定）。
     #[serde(default)]
     pub param_axis_directions: std::collections::HashMap<String, String>,
-    /// 上次另存为选择的格式（`hshp` / `json` / `zip`）。
-    #[serde(default = "default_project_save_format")]
-    pub last_project_save_format: String,
     #[serde(default = "default_true")]
     pub lock_param_lines: bool,
 
@@ -1878,10 +1875,6 @@ impl Default for ExportSettings {
     }
 }
 
-fn default_project_save_format() -> String {
-    "hshp".to_string()
-}
-
 fn default_true() -> bool {
     true
 }
@@ -2034,7 +2027,6 @@ impl Default for UiSettings {
             reaper_auto_take_pitch_write: false,
             param_axis_units: std::collections::HashMap::new(),
             param_axis_directions: std::collections::HashMap::new(),
-            last_project_save_format: default_project_save_format(),
             lock_param_lines: true,
             metronome_enabled: false,
             metronome_gain: default_metronome_gain(),

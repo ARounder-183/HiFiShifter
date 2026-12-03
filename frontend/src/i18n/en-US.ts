@@ -23,11 +23,6 @@ export const enUS = {
     kb_project_save_as_hshp: "Save As HiFiShifter Project",
     kb_project_save_as_json: "Save As JSON Project",
     kb_project_save_as_zip: "Save As Archive Zip",
-    save_as_desc_hshp: "Editable project; references external media and stays small.",
-    save_as_desc_json:
-        "Readable text project; larger than HSHP, useful for inspection and exchange.",
-    save_as_desc_zip:
-        "Distribution/backup archive; embeds referenced media. Extract before opening.",
     save_as_format_mismatch: "Format does not match the file extension.",
     menu_recent_projects: "Recent",
     menu_recent_empty: "(Empty)",

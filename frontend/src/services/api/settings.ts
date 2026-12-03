@@ -208,7 +208,6 @@ export interface UiSettings {
      */
     paramAxisUnits?: Record<string, string>;
     paramAxisDirections?: Record<string, string>;
-    lastProjectSaveFormat?: "hshp" | "json" | "zip";
     lockParamLines?: boolean;
     metronomeEnabled?: boolean;
     metronomeGain?: number;

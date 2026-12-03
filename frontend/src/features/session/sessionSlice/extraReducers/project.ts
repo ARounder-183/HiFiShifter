@@ -36,6 +36,7 @@ export function registerProject(builder: ActionReducerMapBuilder<SessionState>) 
             const payload = action.payload as {
                 ok?: boolean;
                 canceled?: boolean;
+                saveAs?: boolean;
                 versionConflict?: boolean;
                 path?: string;
                 format?: ProjectSaveFormat;
@@ -58,7 +59,7 @@ export function registerProject(builder: ActionReducerMapBuilder<SessionState>) 
                 return;
             }
             if (payload?.ok && payload?.canceled) {
-                state.status = "Save canceled";
+                state.status = payload.saveAs ? "Save As canceled" : "Save canceled";
                 return;
             }
 
