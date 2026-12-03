@@ -3309,17 +3309,22 @@ try {
         );
     }
 
-    // ── G-MENU-SHAPE：顶层收成子菜单，菜单不再接近一屏 ──────────────
+    // ── G-MENU-BAND：顶层是一条**带**，盒子有准入门槛（I19） ─────────
     await openMidiEditor(page, first);
     await sleep(1000);
     {
         const opened = await openCanvasMenu();
-        check(opened, "G-MENU-SHAPE 右键打开了菜单");
+        check(opened, "G-MENU-BAND 右键打开了菜单");
         if (opened) {
             const top = await menuTopLevel();
+            /*
+             * 上一轮的门禁是"≤ 7 项"，它编码的正是要修的错误：空白菜单只有 6 行，
+             * 其中 4 行是箭头 —— 上限只回答"有没有太长"，不回答"有没有太空"。
+             * 现在两端都断言（与 `MIDI_MENU_SHAPE` 同一条带）。
+             */
             check(
-                top.length > 0 && top.length <= 7,
-                "G-MENU-SHAPE 空白菜单顶层 ≤ 7 项",
+                top.length >= 9 && top.length <= 14,
+                "G-MENU-BAND 空白菜单顶层落在带内（9–14）",
                 "n=" + top.length + " " + JSON.stringify(top),
             );
             const box = await page.evaluate(() => {
@@ -3330,13 +3335,18 @@ try {
             });
             check(
                 box !== null && box.height <= box.viewport * 0.7,
-                "G-MENU-SHAPE 菜单高度 ≤ 70% 视口",
+                "G-MENU-BAND 菜单高度 ≤ 70% 视口",
                 JSON.stringify(box),
             );
+            /*
+             * 盒子要有门槛：成员不足 4 项的族一律平铺（值域豁免）。上一轮"至少两项"
+             * 让"结构 ▸ [2]"与"音高参考 ▸ [2]"合法 —— 两三项的箭头不是层级，
+             * 是多一次点击。
+             */
             const submenu = await openSubmenuByPointer("选择");
             check(
-                submenu !== null && submenu.length >= 2,
-                "G-MENU-SHAPE 子菜单至少两项",
+                submenu !== null && submenu.length >= 4,
+                "G-MENU-BAND 盒子至少 4 项",
                 JSON.stringify(submenu),
             );
             await page.keyboard.press("Escape");

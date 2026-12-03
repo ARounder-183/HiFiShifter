@@ -197,7 +197,12 @@ const SUBMENU_LABEL_KEYS: Readonly<Record<MidiSubmenuKind, MessageKey>> = {
     select: "midi_menu_select",
     file: "midi_menu_file",
     view: "midi_menu_view",
-    pitchSource: "midi_pitch_source",
+    /*
+     * 盒子的名字仍然是"音高参考"：成员全部是"转换成 / 从…创建 / 设置"。
+     * 等"音高来源"（可选派生，§7）落地时，盒子与成员会一起改名 —— 现在只改一半
+     * 会得到"音高来源 ▸ 转换为音高参考"。
+     */
+    pitchSource: "midi_pitch_reference",
     channel: "midi_note_channel",
     velocityValue: "midi_lane_set_velocity",
     controllerValue: "midi_lane_set_point_value",
