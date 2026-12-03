@@ -35,7 +35,13 @@ const READY_UI: MidiEditorUiState = {
 const SHORTCUTS: MidiMenuShortcuts = { copy: "Ctrl+C", paste: "Ctrl+V" };
 
 function build(ui: Partial<MidiEditorUiState> = {}): MidiMenuBarInput {
-    return { ui: { ...READY_UI, ...ui }, shortcuts: SHORTCUTS, t };
+    return {
+        ui: { ...READY_UI, ...ui },
+        shortcuts: SHORTCUTS,
+        t,
+        tVars: (key: keyof typeof enUS, vars: Record<string, string | number>) =>
+            String(enUS[key]) + JSON.stringify(vars),
+    };
 }
 
 /** 拍平（含子菜单）：菜单栏与右键菜单共用一棵树，因此命令可能住在容器里。 */

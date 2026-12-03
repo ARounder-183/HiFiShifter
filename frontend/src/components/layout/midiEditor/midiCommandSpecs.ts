@@ -186,15 +186,32 @@ export interface MidiCommandState {
     readonly t: (key: MessageKey) => string;
 }
 
+/**
+ * 一条命令的标签键。
+ *
+ * 【为什么允许按表面覆盖】"粘贴"是唯一一条**入口决定语义**的命令（I22）：菜单栏
+ * 锚定播放头、右键菜单锚定指针。同一条命令、两个入口、两个标签 —— 这是唯一需要
+ * 覆盖的字段，所以它是一个带 `menuBar` 的小对象，而不是一套模板系统。
+ */
+export type MidiCommandLabelKey =
+    MessageKey | { readonly default: MessageKey; readonly menuBar?: MessageKey };
+
 /** 一条命令的全部声明。 */
 export interface MidiCommandSpec {
     readonly group: MidiCommandGroup;
-    readonly labelKey: MessageKey;
+    readonly labelKey: MidiCommandLabelKey;
     /** 键位表里的动作（有键位的命令必须写，见门禁 3）。 */
     readonly actionId?: ActionId;
     readonly surfaces: readonly MidiCommandSurface[];
     /** 这条命令进哪一个子菜单（见 `MidiSubmenuKind`）。缺省 = 顶层。 */
     readonly submenu?: MidiSubmenuKind;
+    /**
+     * 在盒子内部**开启新的一段**（§6.7）。
+     *
+     * 【为什么放在注册表而不是排版表】"这一条换了主语"是命令自身的语义；放进排版表
+     * 就等于允许同一个盒子在两个表面里分段不同 —— 那是两份设计。
+     */
+    readonly separatorBefore?: boolean;
     readonly danger?: boolean;
     /** 能力不可用 ⇒ 整项消失（不是灰掉）。缺省 = 永远可见。 */
     readonly visible?: (state: MidiCommandState) => boolean;
@@ -1164,6 +1181,22 @@ export const MIDI_COMMANDS = {
  */
 export function midiCommandSpec(command: MidiEditCommand): MidiCommandSpec {
     return MIDI_COMMANDS[command];
+}
+
+/**
+ * 一条命令在某个表面上的**标签键**（按表面覆盖的那一条只有 `paste`）。
+ *
+ * 【为什么是一个函数而不是三处各写一遍】"取默认值还是取覆盖值"是一个判据；
+ * 三个渲染目标各写一次，就会出现"菜单栏说粘贴到播放头、快捷键帮助说粘贴到指针"。
+ */
+export function midiCommandLabelKey(
+    command: MidiEditCommand,
+    surface: MidiCommandSurface,
+): MessageKey {
+    const key = midiCommandSpec(command).labelKey;
+    if (typeof key === "string") return key;
+    if (surface === "menuBar" && key.menuBar) return key.menuBar;
+    return key.default;
 }
 
 export const MIDI_EDIT_COMMANDS: readonly MidiEditCommand[] = Object.keys(

@@ -17,6 +17,7 @@ import {
     MIDI_EDIT_COMMANDS,
     MIDI_MENU_BAR_EXCLUDED,
     isMidiEditCommand,
+    midiCommandLabelKey,
     midiCommandSpec,
     type MidiCommandSurface,
 } from "./midiCommandSpecs";
@@ -54,6 +55,8 @@ function readyInput(): MidiMenuInput {
         shortcuts: {},
         onCommand: () => undefined,
         t,
+        tVars: (key: keyof typeof enUS, vars: Record<string, string | number>) =>
+            String(enUS[key]) + JSON.stringify(vars),
     };
 }
 
@@ -168,10 +171,15 @@ describe("§10.3 门禁 4：右键菜单不重复", () => {
 });
 
 describe("§10.3 门禁 5：文案齐全", () => {
-    it("每条命令的 labelKey 在英文词典里都有文本", () => {
+    it("每条命令的 labelKey 在英文词典里都有文本（含按表面覆盖的那一份）", () => {
         for (const command of MIDI_EDIT_COMMANDS) {
-            const key = midiCommandSpec(command).labelKey;
-            expect(String(enUS[key] ?? ""), command + " 的 labelKey 没有文案：" + key).not.toBe("");
+            for (const surface of SURFACES) {
+                const key = midiCommandLabelKey(command, surface);
+                expect(
+                    String(enUS[key] ?? ""),
+                    command + " / " + surface + " 的 labelKey 没有文案：" + key,
+                ).not.toBe("");
+            }
         }
     });
 });

@@ -9,11 +9,13 @@ import { describe, expect, it } from "vitest";
 import type { MessageKey } from "../../../i18n/messages";
 import { MIDI_GRID_SIZE_CHOICES } from "../../../features/midiEditor/settings";
 import {
-    MIDI_MENU_TOP_LIMIT,
+    MIDI_MENU_SHAPE,
+    MIDI_SUBMENU_MIN_MEMBERS,
     buildEmptyMenu,
     buildMidiMenu,
     buildNoteMenu,
     midiMenuTree,
+    submenuAdmitted,
     type MidiMenuInput,
     type MidiMenuNode,
 } from "./midiMenuModel";
@@ -35,6 +37,8 @@ function flatten(entries: readonly AppMenuItemSpec[]): AppMenuItemSpec[] {
 }
 
 const t = (key: MessageKey): string => key;
+const tVars = (key: MessageKey, vars: Record<string, string | number>): string =>
+    key + JSON.stringify(vars);
 
 function input(overrides: Partial<MidiMenuInput> = {}): MidiMenuInput {
     return {
@@ -72,6 +76,7 @@ function input(overrides: Partial<MidiMenuInput> = {}): MidiMenuInput {
         shortcuts: { copy: "Ctrl+C", paste: "Ctrl+V" },
         onCommand: () => undefined,
         t,
+        tVars,
         ...overrides,
     };
 }
@@ -335,12 +340,15 @@ describe("片段内音符导航", () => {
 });
 
 /*
- * ★ 2026-12-08：菜单**形状**（I16 / §9.5）。
+ * ★ 2026-12-09：菜单**形状**是一条**带**，不是一个上限（I19）。
  *
- * 用户报告的第 2 条是"上下文菜单太长了"。这三条断言把"长度"变成可检查的事实：
- * 顶层项数有上限、子菜单至少两项、层级不超过两层（值域除外）。
+ * 上一轮只有上限（MIDI_MENU_TOP_LIMIT = 10 / 7 / 12），于是"10 行里 8 行是箭头"
+ * 也通过 —— 上限只回答"有没有太长"，不回答"有没有太空"。现在两端都断言：
+ * 低于 min 说明该平铺的收了，高于 max 说明该收的没收。
+ *
+ * 第二条规则回答"这个盒子该不该存在"：成员 < 4 的族一律平铺（值域豁免）。
  */
-describe("菜单形状（G-MENU-SHAPE）", () => {
+describe("菜单形状（I19 一条菜单带）", () => {
     const TREE_SURFACES = ["note", "empty", "menuBar"] as const;
 
     /** 树的深度（子菜单 = 2；值域子菜单里的值不算一层）。 */
@@ -353,65 +361,96 @@ describe("菜单形状（G-MENU-SHAPE）", () => {
         return deepest;
     }
 
-    it("每个表面的顶层项数不超过上限", () => {
+    /** 遍历整棵树（含盒子的成员）。 */
+    function walk(nodes: readonly MidiMenuNode[]): MidiMenuNode[] {
+        const out: MidiMenuNode[] = [];
+        for (const node of nodes) {
+            out.push(node);
+            if (node.kind === "submenu") out.push(...walk(node.members));
+        }
+        return out;
+    }
+
+    /**
+     * 满能力夹具：所有能力都开、多选、剪贴板非空、播放头在片段内。
+     *
+     * 【为什么必须"满"】带的下界只有在"所有该出现的都出现了"时才有意义；
+     * 用只读夹具量出来的短菜单是**正确**的短，不是设计缺陷。
+     */
+    function full(surface: (typeof TREE_SURFACES)[number]): MidiMenuInput {
+        return input({
+            surface: surface === "menuBar" ? "note" : surface,
+            selectionCount: 3,
+            single: null,
+            common: { channel: 0, muted: false },
+            noteCount: 8,
+        });
+    }
+
+    it("每个表面的顶层项数落在带内（下界与上界都断言）", () => {
         for (const surface of TREE_SURFACES) {
-            const nodes = midiMenuTree(
-                surface,
-                input({ surface: surface === "menuBar" ? "note" : surface }),
-            );
-            expect(nodes.length, surface + " 的顶层项数").toBeLessThanOrEqual(
-                MIDI_MENU_TOP_LIMIT[surface],
-            );
-            // 上限不是"刚好够用"：至少要有一项，否则这张菜单是空的。
-            expect(nodes.length, surface + " 至少一项").toBeGreaterThan(0);
+            const nodes = midiMenuTree(surface, full(surface));
+            const { min, max } = MIDI_MENU_SHAPE[surface];
+            expect(nodes.length, surface + " 的顶层项数").toBeGreaterThanOrEqual(min);
+            expect(nodes.length, surface + " 的顶层项数").toBeLessThanOrEqual(max);
         }
     });
 
-    it("每个子菜单至少两项（只有一项时已被提升到父级）", () => {
+    it("没有空箭头：每个盒子至少 MIDI_SUBMENU_MIN_MEMBERS 个成员", () => {
         for (const surface of TREE_SURFACES) {
-            const nodes = midiMenuTree(
-                surface,
-                input({ surface: surface === "menuBar" ? "note" : surface }),
-            );
-            for (const node of nodes) {
-                // 值域节点不是子菜单：它自己展开成 16 个取值（见 VALUE_SUBMENUS）。
+            for (const node of walk(midiMenuTree(surface, full(surface)))) {
                 if (node.kind !== "submenu") continue;
-                expect(node.members.length, surface + "/" + node.submenu).toBeGreaterThanOrEqual(2);
+                expect(node.members.length, surface + " / " + node.submenu).toBeGreaterThanOrEqual(
+                    MIDI_SUBMENU_MIN_MEMBERS,
+                );
             }
         }
     });
 
-    it("层级不超过两层（除值域外）", () => {
+    it("submenuAdmitted：不足 4 项不成盒子，值域豁免", () => {
+        expect(submenuAdmitted("transform", 3)).toBe(false);
+        expect(submenuAdmitted("transform", 4)).toBe(true);
+        // 值域不是"族"，是一个枚举：16 个通道平铺会把顶层撑成 16 行。
+        expect(submenuAdmitted("channel", 1)).toBe(true);
+        expect(MIDI_SUBMENU_MIN_MEMBERS).toBe(4);
+    });
+
+    it("层级不超过两层", () => {
         for (const surface of TREE_SURFACES) {
-            const nodes = midiMenuTree(
-                surface,
-                input({ surface: surface === "menuBar" ? "note" : surface }),
-            );
+            const nodes = midiMenuTree(surface, full(surface));
             expect(depth(nodes), surface + " 的深度").toBeLessThanOrEqual(2);
         }
     });
 
-    it("G-MENU-LIMITS：上限是设计常量，不是「刚好等于当前项数」", () => {
-        expect(MIDI_MENU_TOP_LIMIT).toEqual({ note: 10, empty: 7, menuBar: 12 });
-        for (const surface of TREE_SURFACES) {
-            const nodes = midiMenuTree(
-                surface,
-                input({ surface: surface === "menuBar" ? "note" : surface }),
-            );
-            expect(nodes.length, surface).toBeLessThanOrEqual(MIDI_MENU_TOP_LIMIT[surface]);
+    it("渲染出的菜单同样在带内（顶层就是顶层）", () => {
+        const note = buildNoteMenu(full("note"));
+        expect(note.length).toBeGreaterThanOrEqual(MIDI_MENU_SHAPE.note.min);
+        expect(note.length).toBeLessThanOrEqual(MIDI_MENU_SHAPE.note.max);
+        const empty = buildEmptyMenu(full("empty"));
+        expect(empty.length).toBeGreaterThanOrEqual(MIDI_MENU_SHAPE.empty.min);
+        expect(empty.length).toBeLessThanOrEqual(MIDI_MENU_SHAPE.empty.max);
+        // 值域容器展开成 16 个通道；其余盒子至少 4 项。
+        for (const entry of [...note, ...empty]) {
+            if (!entry.items) continue;
+            if (entry.key === "setChannel") expect(entry.items).toHaveLength(16);
+            else expect(entry.items.length).toBeGreaterThanOrEqual(MIDI_SUBMENU_MIN_MEMBERS);
         }
     });
 
-    it("渲染出的菜单同样满足上限（拍平后顶层就是顶层）", () => {
-        const note = buildNoteMenu(input());
-        expect(note.length).toBeLessThanOrEqual(MIDI_MENU_TOP_LIMIT.note);
-        const empty = buildEmptyMenu(input({ surface: "empty" }));
-        expect(empty.length).toBeLessThanOrEqual(MIDI_MENU_TOP_LIMIT.empty);
-        // 子菜单容器带 items，顶层命令不带；值域容器展开成 16 个通道。
-        for (const entry of note) {
-            if (!entry.items) continue;
-            if (entry.key === "setChannel") expect(entry.items).toHaveLength(16);
-            else expect(entry.items.length).toBeGreaterThanOrEqual(2);
+    it("多选时首行是标题，单选时没有", () => {
+        const many = buildNoteMenu(full("note"));
+        expect(many[0]!.heading).toBe(true);
+        expect(String(many[0]!.label)).toContain('"n":3');
+        const one = buildNoteMenu(input());
+        expect(one.some((entry) => entry.heading === true)).toBe(false);
+    });
+
+    it("盒子内部的分段来自注册表（separatorBefore 透传）", () => {
+        const nodes = midiMenuTree("note", full("note"));
+        for (const node of nodes) {
+            if (node.kind !== "submenu") continue;
+            // 盒子里的第一个成员永远不带分隔线（collapseMenuSeparators 也会兜一层）。
+            expect(node.members[0]!.separatorBefore).toBeFalsy();
         }
     });
 });
@@ -507,11 +546,11 @@ describe("只读 take 的角色项（G-READONLY-ROLE）", () => {
     it("可写形态下这些项都在（否则上面两条断言是空的）", () => {
         // 角色两条只住在空白菜单；提取两条只住在音符菜单 / 菜单栏。
         const note = buildNoteMenu(input());
-        expect(find(note, "pitchReference")).toBeDefined();
         expect(find(note, "extractFromSelection")).toBeDefined();
+        expect(find(note, "extractFromChannels")).toBeDefined();
         const empty = buildEmptyMenu(input({ surface: "empty" }));
-        expect(find(empty, "pitchReference")).toBeDefined();
         expect(find(empty, "rolePitchReference")).toBeDefined();
+        expect(find(empty, "roleMidiTake")).toBeDefined();
     });
 });
 

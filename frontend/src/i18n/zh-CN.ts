@@ -2637,6 +2637,7 @@ export const zhCN = {
         "静音音符不参与。这是内容设置：试听通道过滤永远不会改变最终音高曲线。",
     midi_pitch_reference_on: "开",
     midi_pitch_reference_off: "关",
+    midi_selected_n: "已选 {n} 枚音符",
     midi_lane_set_velocity: "设置力度",
     midi_lane_mute: "静音这些音符",
     midi_lane_unmute: "取消静音",

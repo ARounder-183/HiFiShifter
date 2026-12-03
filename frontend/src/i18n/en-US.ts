@@ -2735,6 +2735,7 @@ export const enUS = {
         "Muted notes are ignored. This is content: the preview channel filter never changes the resulting pitch curve.",
     midi_pitch_reference_on: "On",
     midi_pitch_reference_off: "Off",
+    midi_selected_n: "{n} notes selected",
     midi_lane_set_velocity: "Set velocity",
     midi_lane_mute: "Mute notes",
     midi_lane_unmute: "Unmute notes",

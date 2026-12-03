@@ -132,6 +132,8 @@ export interface MidiEditorMenuArgs {
      */
     readonly runCommand: (command: MidiEditCommand, payload?: string | number) => void;
     readonly t: (key: MessageKey) => string;
+    /** 带插值的翻译（标题行"已选 {n} 枚音符"）。 */
+    readonly tVars: (key: MessageKey, vars: Record<string, string | number>) => string;
 }
 
 export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
@@ -159,6 +161,7 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
         showGhosts,
         showMidiLayer,
         t,
+        tVars,
     } = args;
 
     const [menu, setMenu] = React.useState<MidiNoteMenuState | null>(null);
@@ -260,6 +263,7 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
             midiGrid,
             itemResizable,
             t,
+            tVars,
         };
     }, [
         canWrite,
@@ -277,6 +281,7 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
         showGhosts,
         showMidiLayer,
         t,
+        tVars,
     ]);
 
     /** 控制器行菜单的关闭（菜单项选中后也要走它）。 */

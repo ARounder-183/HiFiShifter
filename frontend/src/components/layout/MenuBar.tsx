@@ -913,6 +913,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             shortcut: entry.shortcut,
             disabled: entry.disabled,
             items: entry.items ? toMidiMenuItems(entry.items) : undefined,
+            heading: entry.heading,
             separatorBefore: index === 0 ? true : entry.separatorBefore,
             onSelect: entry.command
                 ? () =>
@@ -938,6 +939,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
         },
         shortcuts: midiShortcuts,
         t,
+        tVars,
     });
     const midiSectionItems: AppMenuItemSpec[] = toMidiMenuItems(midiSectionEntries);
 

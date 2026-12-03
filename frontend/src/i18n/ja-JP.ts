@@ -2742,6 +2742,7 @@ export const jaJP = {
         "ミュートしたノートは対象外です。これは内容の設定で、試聴チャンネルの絞り込みがピッチ曲線を変えることはありません。",
     midi_pitch_reference_on: "オン",
     midi_pitch_reference_off: "オフ",
+    midi_selected_n: "{n} 個のノートを選択中",
     midi_lane_set_velocity: "ベロシティを設定",
     midi_lane_mute: "このノートをミュート",
     midi_lane_unmute: "ミュートを解除",

@@ -2641,6 +2641,7 @@ export const zhTW = {
         "靜音音符不參與。這是內容設定：試聽通道過濾永遠不會改變最終音高曲線。",
     midi_pitch_reference_on: "開",
     midi_pitch_reference_off: "關",
+    midi_selected_n: "已選 {n} 枚音符",
     midi_lane_set_velocity: "設定力度",
     midi_lane_mute: "靜音這些音符",
     midi_lane_unmute: "取消靜音",

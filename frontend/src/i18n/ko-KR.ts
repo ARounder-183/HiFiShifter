@@ -2708,6 +2708,7 @@ export const koKR = {
         "음소거된 노트는 제외됩니다. 콘텐츠 설정이므로 미리듣기 채널 필터는 피치 곡선을 바꾸지 않습니다.",
     midi_pitch_reference_on: "켜짐",
     midi_pitch_reference_off: "꺼짐",
+    midi_selected_n: "노트 {n}개 선택됨",
     midi_lane_set_velocity: "벨로시티 설정",
     midi_lane_mute: "이 노트 음소거",
     midi_lane_unmute: "음소거 해제",

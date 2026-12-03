@@ -19,12 +19,14 @@
  * 两者都不是"条目清单"：标签、快捷键、禁用、勾选全部来自注册表；层级只由
  * submenu 决定，位置只由 MENU_LAYOUT 决定。排版表里**不出现任何命令名**。
  *
- * # 三条排版规则（§9.5）
+ * # 四条排版规则（I19）
  *
- * 1. **子菜单至少 2 项**：不足时成员被提升到父级（不留下"点开只有一项"的箭头）；
- * 2. **值域不是子菜单的成员**：Channel 自己就是那个容器（16 项），再包一层会得到
- *    两级箭头做同一件事；
- * 3. **顶层有上限**（MIDI_MENU_TOP_LIMIT）：超了就是设计回归，由门禁拦住。
+ * 1. **顶层是一条带，不是一个上限**：每个表面有一个 `[min, max]`（MIDI_MENU_SHAPE）。
+ *    低于 min 说明"该平铺的收了"，高于 max 说明"该收的没收"。两端都由门禁断言。
+ * 2. **盒子要有门槛**：成员 < MIDI_SUBMENU_MIN_MEMBERS 的族一律平铺到父级；
+ *    值域（通道 / 力度档 / 控制器值）豁免 —— 16 个通道不是"族"，是一个枚举。
+ * 3. **分段用分隔线，层级用盒子**：用盒子做分组会得到"八个箭头连成一坨"。
+ * 4. **顶层不出现重复**：同一命令只在一个表面出现一次（由注册表门禁保证）。
  *
  * 分隔线的收敛（段首 / 连续 / 段尾、空子菜单）由共享的 collapseMenuSeparators
  * 完成 —— 它已经会递归处理子菜单。
@@ -41,6 +43,7 @@ import type { AppMenuItemSpec } from "../../../ui/Menu";
 import { collapseMenuSeparators } from "../../../ui/menuSpecs";
 import {
     MIDI_EDIT_COMMANDS,
+    midiCommandLabelKey,
     midiCommandSpec,
     type MidiCommandGroup,
     type MidiCommandState,
@@ -61,16 +64,26 @@ export type MidiMenuSurface = "note" | "empty";
 export type MidiMenuTreeSurface = MidiMenuSurface | "menuBar";
 
 /**
- * 每个表面的**顶层上限**。
+ * 一个盒子值得被悬停的最低成员数。
  *
- * 【为什么是常量而不是注释】"菜单太长了"是本轮用户报告的第 2 条。写成常量之后，
- * 它是可断言的：加一条顶层命令而不收进子菜单，单测立刻失败。
+ * 【为什么是 4 而不是 2】2 项的箭头不是层级，是多一次点击（实测"结构 ▸ [2]"与
+ * "音高参考 ▸ [2]"）。3 项仍然可以平铺；4 项开始平铺会挤掉更常用的邻居，那时
+ * 盒子才是"分类"而不是"藏起来"。
  */
-export const MIDI_MENU_TOP_LIMIT = {
-    note: 10,
-    empty: 7,
-    menuBar: 12,
-} as const satisfies Record<MidiMenuTreeSurface, number>;
+export const MIDI_SUBMENU_MIN_MEMBERS = 4;
+
+/**
+ * 每个表面的**顶层项数区间**（I19）。
+ *
+ * 【为什么是区间】上一轮只有上限（MIDI_MENU_TOP_LIMIT = 10 / 7 / 12），于是
+ * "10 行里 8 行是箭头"也通过 —— 上限只回答"有没有太长"，不回答"有没有太空"。
+ * 区间两端都由门禁断言：低于 min 说明该平铺的收了，高于 max 说明该收的没收。
+ */
+export const MIDI_MENU_SHAPE = {
+    note: { min: 12, max: 20 },
+    empty: { min: 6, max: 12 },
+    menuBar: { min: 12, max: 20 },
+} as const satisfies Record<MidiMenuTreeSurface, { readonly min: number; readonly max: number }>;
 
 /** 能力位：决定"有没有这一项"。 */
 export interface MidiMenuCaps {
@@ -108,6 +121,8 @@ export interface MidiMenuInput extends MidiCommandState {
     readonly shortcuts: MidiMenuShortcuts;
     /** 选中一条命令时的派发入口（菜单关闭由调用方负责）。 */
     readonly onCommand: (command: MidiEditCommand, payload?: string | number) => void;
+    /** 带插值的翻译（标题行"已选 {n} 枚音符"、力度预设的"当前：{v}"）。 */
+    readonly tVars: (key: MessageKey, vars: Record<string, string | number>) => string;
 }
 
 /** 表面 → 注册表里的表面名。 */
@@ -132,6 +147,16 @@ const SUBMENU_LABEL_KEYS: Readonly<Record<MidiSubmenuKind, MessageKey>> = {
     pitchReference: "midi_pitch_reference",
     channel: "midi_note_channel",
 };
+
+/**
+ * 一个盒子该不该存在（I19 的第二条规则）。
+ *
+ * 【为什么值域豁免】16 个通道 / 128 个 CC / 4 档力度不是"族"，是一个**枚举**：
+ * 平铺会把顶层撑成 16 行，而它们本来就是同一个概念的取值。
+ */
+export function submenuAdmitted(kind: MidiSubmenuKind, members: number): boolean {
+    return VALUE_SUBMENUS.has(kind) || members >= MIDI_SUBMENU_MIN_MEMBERS;
+}
 
 /** 一个子菜单容器（位置在这里，成员在注册表里）。 */
 interface MidiSubmenuSlot {
@@ -222,6 +247,17 @@ export type MidiMenuNode = (
           readonly labelKey: MessageKey;
           readonly members: readonly MidiMenuNode[];
       }
+    /**
+     * 不可选中的小标题（"已选 3 枚音符"）。
+     *
+     * 【为什么是一个节点而不是一条命令】标题没有 run、没有键位、没有禁用态；
+     * 把它做成命令会让注册表里多出几十条"什么都不做"的条目。
+     */
+    | {
+          readonly kind: "heading";
+          readonly labelKey: MessageKey;
+          readonly vars: Record<string, number>;
+      }
 ) & { readonly separatorBefore?: boolean };
 
 /** 一条命令能不能出现在这个表面（能力位 + 表面声明）。 */
@@ -256,11 +292,29 @@ function membersOf(
     }
     const out: MidiMenuNode[] = [];
     for (const command of MIDI_EDIT_COMMANDS) {
-        if (midiCommandSpec(command).submenu !== kind) continue;
+        const spec = midiCommandSpec(command);
+        if (spec.submenu !== kind) continue;
         if (!commandVisible(command, surface, state)) continue;
-        out.push({ kind: "command", command });
+        // 盒子内部的分段来自注册表（`separatorBefore`），不是排版表 ——
+        // "这一条换了主语"是命令自身的语义，不该随表面变化（§6.7）。
+        out.push({ kind: "command", command, separatorBefore: spec.separatorBefore });
     }
     return out;
+}
+
+/**
+ * 把盒子的成员**提升**到父级。
+ *
+ * 【为什么保留第一个成员的分隔线】被提升的一族仍然是"另一类事"，它需要与上面的
+ * 邻居分开；而后续成员之间的分段已经由各自的 `separatorBefore` 表达。
+ */
+function promote(
+    members: readonly MidiMenuNode[],
+    separatorBefore: boolean | undefined,
+): MidiMenuNode[] {
+    if (members.length === 0) return [];
+    const [first, ...rest] = members;
+    return [{ ...first!, separatorBefore: separatorBefore === true }, ...rest];
 }
 
 /**
@@ -276,6 +330,19 @@ export function midiMenuTree(
 ): MidiMenuNode[] {
     const surfaceId = SURFACE_ID[surface];
     const out: MidiMenuNode[] = [];
+    /*
+     * 标题行：多选时先说"这一批是几枚"。
+     *
+     * 【为什么只在 >= 2 时出现】选中一枚时菜单里的"音符属性…"已经说明了它是哪一枚；
+     * 而"已选 1 枚"是一句没有信息量的话，只会把第一条命令往下推一行。
+     */
+    if (surface === "note" && state.selectionCount >= 2) {
+        out.push({
+            kind: "heading",
+            labelKey: "midi_selected_n",
+            vars: { n: state.selectionCount },
+        });
+    }
     for (const slot of MENU_LAYOUT[surface]) {
         if (slot.kind === "commands") {
             let first = true;
@@ -287,7 +354,7 @@ export function midiMenuTree(
                 out.push({
                     kind: "command",
                     command,
-                    separatorBefore: first ? slot.separatorBefore : false,
+                    separatorBefore: first ? slot.separatorBefore : spec.separatorBefore,
                 });
                 first = false;
             }
@@ -304,11 +371,11 @@ export function midiMenuTree(
             continue;
         }
         /*
-         * 只有一项的子菜单不是"子菜单"，是一个多余的箭头（§9.5）。成员被提升到
-         * 父级 —— 用户少一次点击，界面少一个空壳。
+         * 盒子要有门槛（I19）：成员不足 MIDI_SUBMENU_MIN_MEMBERS 时平铺到父级 ——
+         * 两三项的箭头不是层级，是多一次点击。
          */
-        if (members.length === 1) {
-            out.push({ ...members[0]!, separatorBefore: slot.separatorBefore });
+        if (!submenuAdmitted(slot.submenu, members.length)) {
+            out.push(...promote(members, slot.separatorBefore));
             continue;
         }
         out.push({
@@ -325,15 +392,25 @@ export function midiMenuTree(
 /** 树节点 → AppMenuItemSpec（右键菜单的渲染目标）。 */
 function toSpecs(nodes: readonly MidiMenuNode[], input: MidiMenuInput): AppMenuItemSpec[] {
     const out: AppMenuItemSpec[] = [];
+    const surface = SURFACE_ID[input.surface];
     for (const node of nodes) {
+        if (node.kind === "heading") {
+            out.push({
+                key: "heading:" + node.labelKey,
+                label: input.tVars(node.labelKey, node.vars),
+                heading: true,
+                separatorBefore: node.separatorBefore,
+            });
+            continue;
+        }
         if (node.kind === "command") {
             const spec = midiCommandSpec(node.command);
             out.push({
                 key: node.command,
-                label: input.t(spec.labelKey),
+                label: input.t(midiCommandLabelKey(node.command, surface)),
                 shortcut: input.shortcuts[node.command],
                 danger: spec.danger,
-                disabled: spec.disabled ? spec.disabled(input, SURFACE_ID[input.surface]) : false,
+                disabled: spec.disabled ? spec.disabled(input, surface) : false,
                 checked: spec.checked ? spec.checked(input) : false,
                 separatorBefore: node.separatorBefore,
                 onSelect: () => input.onCommand(node.command),
@@ -342,9 +419,7 @@ function toSpecs(nodes: readonly MidiMenuNode[], input: MidiMenuInput): AppMenuI
         }
         if (node.kind === "values") {
             const spec = midiCommandSpec(node.command);
-            const disabled = spec.disabled
-                ? spec.disabled(input, SURFACE_ID[input.surface])
-                : false;
+            const disabled = spec.disabled ? spec.disabled(input, surface) : false;
             out.push({
                 key: node.command,
                 label: input.t(node.labelKey),

@@ -1002,6 +1002,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         },
         runCommand: runMenuCommand,
         t,
+        tVars,
     });
     const {
         menu,

@@ -22,6 +22,7 @@
 import type { MidiEditorUiState } from "../../../features/session/sessionSlice/types";
 import type { MessageKey } from "../../../i18n/messages";
 import {
+    midiCommandLabelKey,
     midiCommandSpec,
     type MidiCommandState,
     type MidiEditCommand,
@@ -39,6 +40,8 @@ export interface MidiMenuBarEntry {
     readonly shortcut?: string;
     readonly disabled?: boolean;
     readonly separatorBefore?: boolean;
+    /** 分组标题行（不可选中、不参与键盘导航）。 */
+    readonly heading?: boolean;
     readonly items?: readonly MidiMenuBarEntry[];
 }
 
@@ -47,6 +50,8 @@ export interface MidiMenuBarInput {
     readonly ui: MidiEditorUiState;
     readonly shortcuts: MidiMenuShortcuts;
     readonly t: (key: MessageKey) => string;
+    /** 带插值的翻译（标题行"已选 {n} 枚音符"）。 */
+    readonly tVars: (key: MessageKey, vars: Record<string, string | number>) => string;
 }
 
 /**
@@ -94,16 +99,25 @@ function menuBarState(ui: MidiEditorUiState, t: (key: MessageKey) => string): Mi
 function toEntries(
     nodes: readonly MidiMenuNode[],
     state: MidiCommandState,
-    shortcuts: MidiMenuShortcuts,
-    t: (key: MessageKey) => string,
+    input: MidiMenuBarInput,
 ): MidiMenuBarEntry[] {
+    const { shortcuts, t, tVars } = input;
     const out: MidiMenuBarEntry[] = [];
     for (const node of nodes) {
+        if (node.kind === "heading") {
+            out.push({
+                key: "heading:" + node.labelKey,
+                label: tVars(node.labelKey, node.vars),
+                heading: true,
+                separatorBefore: node.separatorBefore,
+            });
+            continue;
+        }
         if (node.kind === "command") {
             const spec = midiCommandSpec(node.command);
             out.push({
                 key: node.command,
-                label: t(spec.labelKey),
+                label: t(midiCommandLabelKey(node.command, "menuBar")),
                 command: node.command,
                 shortcut: shortcuts[node.command],
                 disabled: spec.disabled ? spec.disabled(state, "menuBar") : false,
@@ -112,10 +126,26 @@ function toEntries(
             continue;
         }
         if (node.kind === "values") {
-            // 值域子菜单（16 个通道）只在音符右键菜单里出现；菜单栏没有它。
+            /*
+             * 值域子菜单（16 个通道）**也要进菜单栏**（F-16）："选中一批音符改通道"
+             * 正是菜单栏最典型的场景 —— 右键菜单要求先指中一枚音符。
+             */
+            const spec = midiCommandSpec(node.command);
+            out.push({
+                key: node.command,
+                label: t(node.labelKey),
+                disabled: spec.disabled ? spec.disabled(state, "menuBar") : false,
+                separatorBefore: node.separatorBefore,
+                items: node.values.map((value) => ({
+                    key: "channel-" + String(value),
+                    label: String(value + 1),
+                    disabled: spec.disabled ? spec.disabled(state, "menuBar") : false,
+                    separatorBefore: false,
+                })),
+            });
             continue;
         }
-        const items = toEntries(node.members, state, shortcuts, t);
+        const items = toEntries(node.members, state, input);
         if (items.length === 0) continue;
         out.push({
             key: node.submenu,
@@ -134,8 +164,8 @@ function toEntries(
  * 而不是灰一片）。
  */
 export function midiMenuBarEntries(input: MidiMenuBarInput): MidiMenuBarEntry[] {
-    const { ui, shortcuts, t } = input;
+    const { ui, t } = input;
     if (!ui.active || !ui.canWrite) return [];
     const state = menuBarState(ui, t);
-    return toEntries(midiMenuTree("menuBar", state), state, shortcuts, t);
+    return toEntries(midiMenuTree("menuBar", state), state, input);
 }
