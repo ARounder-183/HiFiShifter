@@ -2667,6 +2667,8 @@ export const koKR = {
     midi_pitch_source_all_channels: "모든 채널로 복원",
     midi_pitch_source_fill_gaps: "노트 사이의 빈 공간 채우기",
     midi_pitch_source_state: "현재: {mode} · {channels}",
+    midi_pitch_source_empty: "파생에 참여하는 노트가 없습니다",
+    midi_pitch_source_outside: "파생 구간이 모두 아이템 밖에 있습니다",
     midi_pitch_source_failed: "피치 소스를 업데이트할 수 없습니다",
     midi_pitch_source_stale: "클립이 변경되었습니다. 메뉴를 다시 열어 주세요.",
     midi_bake_target_below: "새 트랙(아래)",

@@ -40,7 +40,12 @@ import React from "react";
 
 import { FRAME_PERIOD_MS, getCachedMidiCurve } from "../../../features/midiEditor/pitchCurve";
 import { planPitchLine } from "../../../features/midiEditor/pitchLinePath";
-import { bakePitchBends, derivePitchRow } from "../../../features/midiEditor/pitchRow";
+import {
+    bakePitchBends,
+    derivePitchRow,
+    pitchSourceParticipation,
+    type MidiPitchParticipation,
+} from "../../../features/midiEditor/pitchRow";
 import type { MidiPitchSourceOptions } from "../../../features/midiEditor/pitchSource";
 import { frontendLog } from "../../../services/frontendLog";
 import { noteName } from "../../../features/midiEditor/types";
@@ -184,6 +189,15 @@ const CHANNEL_BADGE_MIN_ROW_PX = 14;
 /** 越界音符的整体 alpha。 */
 const BEYOND_ITEM_ALPHA = 0.45;
 
+/**
+ * 通道不在音高来源掩码内的音符的 alpha。
+ *
+ * 比"不可听"（`noteInaudibleAlpha`）更淡一点：那个是"你现在听不到"，这个是
+ * "它根本不参与派生"—— 后者离声音更远。但两者都远高于"看不见"，因为音符仍然
+ * 在内容里、仍然可编辑、仍然会导出。
+ */
+const PITCH_MASKED_ALPHA = 0.35;
+
 /** 越界音符斜线间距（CSS px）：比静音更稀，避免两套 hatch 混淆。 */
 const BEYOND_ITEM_HATCH_STEP_PX = 10;
 
@@ -217,6 +231,23 @@ export function MidiEditorNotesCanvas({
             };
             const d = data;
             const colors = d.colors;
+            /*
+             * 音高来源规则**一次读清**：3b 的派生线与 4 的参与状态必须读同一份，
+             * 否则"线跳了但音符没变"这种自相矛盾的帧是可能的。
+             */
+            const pitchSource = d.readPitchSource();
+            /**
+             * 一枚音符在派生里的参与状态（I31）。
+             *
+             * 不是来源时 `channel` 不存在（没有掩码可违），只剩静音/正常两态 ——
+             * 于是"隐藏通道"与"从来源里排除通道"在画布上不会混为一谈。
+             */
+            const participationOf = (note: MidiNote): MidiPitchParticipation =>
+                pitchSource === null
+                    ? note.muted
+                        ? "muted"
+                        : "in"
+                    : pitchSourceParticipation(note, pitchSource.options);
 
             // ── 1. 黑键行背景带 ────────────────────────────────────────
             const bounds = visiblePitchBounds(view);
@@ -282,7 +313,6 @@ export function MidiEditorNotesCanvas({
              * 越界段用 1px 虚线：那些音符在窗口外，时间轴不会装配它们 —— 与音符层
              * 的越界斜线是同一条语义。
              */
-            const pitchSource = d.readPitchSource();
             if (pitchSource !== null) {
                 /*
                  * 四步，每一层都只有一个实现：
@@ -429,9 +459,20 @@ export function MidiEditorNotesCanvas({
                 const spec = d.channelPaint(note.channel);
                 const beyondState = isBeyondItem(note, itemBounds);
                 const beyond = beyondState.start || beyondState.end;
-                // 不可听（试听通道过滤）与越界都是"整体降透明"，两者相乘。
+                const participation = participationOf(note);
+                /*
+                 * 不可听（试听通道过滤）/ 越界 / **通道不在来源掩码内**都是"整体
+                 * 降透明"，三者相乘。
+                 *
+                 * 【为什么掩码要降透明而不是不画】"这条通道不驱动声音"是一个**状态**，
+                 * 不是"不存在"：音符仍然在内容里、仍然可编辑、仍然会导出。用户勾掉
+                 * 通道 3 之后派生线变了而音符没变，他就没有任何证据说明发生了什么
+                 * （M-01）。35% 足够读得出"它在那里但不参与"。
+                 */
                 const alpha =
-                    (audible ? 1 : colors.noteInaudibleAlpha) * (beyond ? BEYOND_ITEM_ALPHA : 1);
+                    (audible ? 1 : colors.noteInaudibleAlpha) *
+                    (beyond ? BEYOND_ITEM_ALPHA : 1) *
+                    (participation === "channel" ? PITCH_MASKED_ALPHA : 1);
                 ctx.globalAlpha = alpha;
                 ctx.fillStyle = note.muted
                     ? colors.noteMutedFill
@@ -547,6 +588,12 @@ export function MidiEditorNotesCanvas({
                     if (box.width < CHANNEL_BADGE_MIN_WIDTH_PX) continue;
                     // 静音音符只画音名：通道徽标在灰底上与"它现在不发声"这条信息打架。
                     if (note.muted) continue;
+                    /*
+                     * 通道不在来源掩码内：不画通道徽标。徽标是"我是第几路"的冗余编码，
+                     * 而这条音符的身份此刻是"我不参与派生" —— 两个标签抢同一块 8px 的
+                     * 地方，用户只会读到更响的那个（数字）。
+                     */
+                    if (participationOf(note) === "channel") continue;
                     const label = String((Math.round(note.channel) & 15) + 1);
                     const labelWidth = ctx.measureText(label).width;
                     // 音名已经占了左侧 5px + 宽度：两者会撞上时不画徽标。

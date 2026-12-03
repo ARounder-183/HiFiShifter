@@ -2599,6 +2599,8 @@ export const zhTW = {
     midi_pitch_source_all_channels: "回復為全部通道",
     midi_pitch_source_fill_gaps: "填補音符間隙",
     midi_pitch_source_state: "目前：{mode} · {channels}",
+    midi_pitch_source_empty: "沒有音符參與派生",
+    midi_pitch_source_outside: "派生列都在片段之外",
     midi_pitch_source_failed: "音高來源更新失敗",
     midi_pitch_source_stale: "片段內容已改變。請重新開啟選單再試。",
     midi_bake_target_below: "新軌（下方）",

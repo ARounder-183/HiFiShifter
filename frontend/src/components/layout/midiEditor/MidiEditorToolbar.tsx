@@ -74,6 +74,8 @@ import {
     midiChannelBit,
 } from "../../../features/midiEditor/channels";
 import { pitchSourceMaskLabel } from "../../../features/midiEditor/pitchSource";
+import { pitchSourceParticipation } from "../../../features/midiEditor/pitchRow";
+import { consumedSourceInterval } from "../../../features/midiEditor/itemWindow";
 import { buildMidiLaneStackMenu } from "./midiLaneMenu";
 import { midiChannelMenuItems } from "./midiChannelMenu";
 import { MidiSnapMenu } from "./MidiSnapMenu";
@@ -144,14 +146,43 @@ function collectStatuses(shell: MidiShellModel): MidiStatusEntry[] {
         const flatten = t(
             source.flatten === "lowest" ? "midi_pitch_source_lowest" : "midi_pitch_source_highest",
         );
-        out.push({
-            tone: "neutral",
-            text: tVars("midi_detail_pair", {
-                a: t("midi_pitch_source"),
-                b: flatten,
-            }),
-            detail: pitchSourceMaskLabel(source, { t, tVars: shell.tVars }),
-        });
+        /*
+         * **空态与异常态**（M-06）：掩码被清空、或所有音符都被静音时，派生线消失，
+         * 而状态片仍写"音高来源 · 取最高音" —— 用户以为功能坏了。
+         *
+         * 判据与绘制**同一份**（I31）：参与状态由 `pitchSourceParticipation` 回答，
+         * 不是这里再数一遍"没静音 && 通道对"。
+         */
+        const sourceNotes = shell.snapshot.data?.notes ?? [];
+        const derivedRow = shell.snapshot.pitchSourceNotes ?? [];
+        const participants = sourceNotes.filter(
+            (note) => pitchSourceParticipation(note, source) === "in",
+        ).length;
+        if (participants === 0) {
+            out.push({ tone: "warning", text: t("midi_pitch_source_empty") });
+        } else {
+            // 片段窗口可能缺失（草稿 / 夹具）：缺了就跳过"都在片段之外"这一态，
+            // 而不是把一条正常的状态片判成异常。
+            const consumed = shell.itemWindow ? consumedSourceInterval(shell.itemWindow) : null;
+            const inWindow =
+                consumed === null ||
+                derivedRow.some(
+                    (segment) =>
+                        segment.endSec > consumed.startSec && segment.startSec < consumed.endSec,
+                );
+            if (derivedRow.length > 0 && !inWindow) {
+                out.push({ tone: "warning", text: t("midi_pitch_source_outside") });
+            } else {
+                out.push({
+                    tone: "neutral",
+                    text: tVars("midi_detail_pair", {
+                        a: t("midi_pitch_source"),
+                        b: flatten,
+                    }),
+                    detail: pitchSourceMaskLabel(source, { t, tVars: shell.tVars }),
+                });
+            }
+        }
     }
     /*
      * 空态状态片：说清楚"这里现在是什么"，以及"开始编辑会发生什么"。

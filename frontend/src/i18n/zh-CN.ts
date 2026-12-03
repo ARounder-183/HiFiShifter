@@ -2595,6 +2595,8 @@ export const zhCN = {
     midi_pitch_source_all_channels: "恢复为全部通道",
     midi_pitch_source_fill_gaps: "填充音符间隙",
     midi_pitch_source_state: "当前：{mode} · {channels}",
+    midi_pitch_source_empty: "没有音符参与派生",
+    midi_pitch_source_outside: "派生行都在片段之外",
     midi_pitch_source_failed: "音高来源更新失败",
     midi_pitch_source_stale: "片段内容已改变。请重新打开菜单再试。",
     midi_bake_target_below: "新轨（下方）",

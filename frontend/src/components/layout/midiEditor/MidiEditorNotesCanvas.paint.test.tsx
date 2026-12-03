@@ -57,6 +57,7 @@ interface FillCall {
     readonly y: number;
     readonly width: number;
     readonly height: number;
+    readonly alpha: number;
 }
 
 /** 记录一次描边：样式、线宽与矩形。 */
@@ -87,7 +88,14 @@ function createRecordingContext(): {
         textBaseline: "",
         textAlign: "",
         fillRect(x: number, y: number, width: number, height: number) {
-            fills.push({ style: String(this.fillStyle), x, y, width, height });
+            fills.push({
+                style: String(this.fillStyle),
+                x,
+                y,
+                width,
+                height,
+                alpha: Number(this.globalAlpha),
+            });
         },
         clearRect: noop,
         strokeRect(x: number, y: number, width: number, height: number) {
@@ -168,7 +176,11 @@ function makeData(readSelected: () => ReadonlySet<number>) {
         readItemWindow: () => resolveMidiDraftWindow(4),
         scaleSegments: [],
         readHoverIndex: () => -1,
-        readPitchSource: () => null,
+        readPitchSource: (): {
+            options: { channels: number; flatten: "highest" | "lowest"; fillGaps: boolean };
+            expression: readonly never[];
+            pitchBendRanges: readonly number[];
+        } | null => null,
         visibleChannels: 0xffff,
     };
 }
@@ -239,6 +251,41 @@ describe("MidiEditorNotesCanvas 的上屏契约", () => {
         });
 
         expect(recording.fills.some((fill) => fill.style === SELECTED_FILL)).toBe(false);
+    });
+
+    /*
+     * M-01 / D-20：**哪些音符在驱动声音**必须看得见。
+     *
+     * 勾掉一个通道之后派生线变了、音符没变 —— 用户没有任何证据说明发生了什么。
+     * 这条门禁要求"通道不在来源掩码内"的音符以更低的 alpha 画出来。
+     */
+    it("通道不在音高来源掩码内的音符被降透明", async () => {
+        stubCanvasRect();
+        const recording = createRecordingContext();
+        HTMLCanvasElement.prototype.getContext = (() => recording.ctx) as never;
+        const listeners = new Set<() => void>();
+        const masked: MidiNote = { ...NOTE, channel: 3 };
+        const data = {
+            ...makeData(() => new Set<number>()),
+            readNotes: () => [NOTE, masked],
+            readPitchSource: () => ({
+                // 只有通道 0 参与派生；通道 3 的音符必须变淡。
+                options: { channels: 1, flatten: "highest" as const, fillGaps: false },
+                expression: [],
+                pitchBendRanges: Array.from({ length: 16 }, () => 2),
+            }),
+        };
+
+        await act(async () => {
+            root.render(renderCanvas(data, listeners));
+        });
+
+        const noteFills = recording.fills.filter(
+            (fill) => fill.width > 1 && fill.height > 1 && fill.style !== "rgba(0, 0, 0, 0)",
+        );
+        const alphas = noteFills.map((fill) => fill.alpha);
+        expect(Math.min(...alphas)).toBeLessThan(0.5);
+        expect(Math.max(...alphas)).toBeGreaterThan(0.9);
     });
 
     it("D2：改一次 readSelected，选中色在同一次提交里出现（不靠外部重绘）", async () => {

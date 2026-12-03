@@ -26,6 +26,7 @@ import { TRANSPORT_ACTION_EVENT, type TransportActionDetail } from "./midiTransp
 import { MIDI_TOOLBAR_TIERS } from "./midiToolbarSlots";
 import type { MidiShellModel, MidiToolbarModel } from "./midiModelFacades";
 import { DEFAULT_MIDI_LANES } from "../../../features/midiEditor/lanes";
+import { resolveMidiItemWindow } from "../../../features/midiEditor/itemWindow";
 
 /** 工具条读到的两个窗口（外壳状态片 + 控件）。 */
 type ToolbarHarness = MidiToolbarModel & MidiShellModel;
@@ -364,6 +365,81 @@ test("通道全可见时没有这条状态片（不占位）", async () => {
     await mount(makeModel({ midiSettings: { visibleChannels: 0xffff } }));
     expect(host.textContent ?? "").not.toContain(enUS.midi_hidden_channels.replace("{n}", "0"));
 });
+/*
+ * 音高来源的**空态与异常态**（M-06）。
+ *
+ * 掩码被清空、或所有音符都被静音时，派生线消失，而状态片若仍写"音高来源 ·
+ * 取最高音"，用户以为功能坏了。两条都必须说出来。
+ */
+test("没有音符参与派生时状态片直说", async () => {
+    await mount(
+        makeModel({
+            snapshot: {
+                role: "midi_take",
+                pitchSource: { channels: 0xffff, flatten: "highest", fillGaps: false },
+                pitchSourceNotes: [],
+                data: {
+                    notes: [{ startSec: 0, endSec: 1, note: 60, muted: true, channel: 0 }],
+                },
+            },
+        }),
+    );
+    expect(host.textContent ?? "").toContain(enUS.midi_pitch_source_empty);
+});
+
+test("派生行全在片段之外时状态片直说", async () => {
+    await mount(
+        makeModel({
+            itemWindow: resolveMidiItemWindow({
+                startSec: 0,
+                lengthSec: 1,
+                sourceStartSec: 0,
+                sourceEndSec: 1,
+                playbackRate: 1,
+                reversed: false,
+                loopEnabled: false,
+            }),
+            snapshot: {
+                role: "midi_take",
+                pitchSource: { channels: 0xffff, flatten: "highest", fillGaps: false },
+                pitchSourceNotes: [{ startSec: 5, endSec: 6, note: 60, velocity: 100, channel: 0 }],
+                data: {
+                    notes: [{ startSec: 5, endSec: 6, note: 60, muted: false, channel: 0 }],
+                },
+            },
+        }),
+    );
+    expect(host.textContent ?? "").toContain(enUS.midi_pitch_source_outside);
+});
+
+test("有参与音符且在窗口内时仍写规则（不误报异常）", async () => {
+    await mount(
+        makeModel({
+            itemWindow: resolveMidiItemWindow({
+                startSec: 0,
+                lengthSec: 8,
+                sourceStartSec: 0,
+                sourceEndSec: 8,
+                playbackRate: 1,
+                reversed: false,
+                loopEnabled: false,
+            }),
+            snapshot: {
+                role: "midi_take",
+                pitchSource: { channels: 0xffff, flatten: "lowest", fillGaps: false },
+                pitchSourceNotes: [{ startSec: 0, endSec: 1, note: 60, velocity: 100, channel: 0 }],
+                data: {
+                    notes: [{ startSec: 0, endSec: 1, note: 60, muted: false, channel: 0 }],
+                },
+            },
+        }),
+    );
+    const text = host.textContent ?? "";
+    expect(text).not.toContain(enUS.midi_pitch_source_empty);
+    expect(text).not.toContain(enUS.midi_pitch_source_outside);
+    expect(text).toContain(enUS.midi_pitch_source_lowest);
+});
+
 test("来源关着时按钮不亮，但仍在（它是开关，不是状态片）", async () => {
     await mount(makeModel({ snapshot: { role: "midi_take", pitchSource: null } }));
     const button = host.querySelector<HTMLButtonElement>(

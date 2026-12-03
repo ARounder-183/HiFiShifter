@@ -2693,6 +2693,8 @@ export const enUS = {
     midi_pitch_source_all_channels: "Use All Channels",
     midi_pitch_source_fill_gaps: "Fill gaps between notes",
     midi_pitch_source_state: "Now: {mode} · {channels}",
+    midi_pitch_source_empty: "No notes drive the derivation",
+    midi_pitch_source_outside: "Every derived segment lies outside the item",
     midi_pitch_source_failed: "Pitch source could not be updated",
     midi_pitch_source_stale: "The clip changed. Reopen the menu and try again.",
     midi_bake_target_below: "New track below",

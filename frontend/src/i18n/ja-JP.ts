@@ -2701,6 +2701,8 @@ export const jaJP = {
     midi_pitch_source_all_channels: "全チャンネルに戻す",
     midi_pitch_source_fill_gaps: "音符の隙間を埋める",
     midi_pitch_source_state: "現在：{mode} · {channels}",
+    midi_pitch_source_empty: "派生に参加する音符がありません",
+    midi_pitch_source_outside: "派生した区間がすべてアイテムの外にあります",
     midi_pitch_source_failed: "ピッチソースを更新できませんでした",
     midi_pitch_source_stale: "クリップが変更されました。メニューを開き直してください。",
     midi_bake_target_below: "新しいトラック（下）",
