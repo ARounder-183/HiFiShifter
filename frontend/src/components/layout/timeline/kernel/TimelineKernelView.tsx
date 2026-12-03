@@ -992,7 +992,7 @@ export const TimelineKernelView: React.FC<TimelineKernelViewProps> = (props) => 
                 标记由细节层（`timelineCanvasRenderer`）绘制，与波形同一次内容
                 坐标提交；此处**不得**再挂一个音高线面，否则同一批 clip 会被画
                 两遍（合并 feature/tools 时其独立 sticky 音高线层即因此移除，
-                数学统一在 `runtime/midiPitchCurve.ts`）。 */}
+                数学统一在 `features/midiEditor/pitchCurve.ts`）。 */}
             {hostReady && waveformAxis !== null && visibleRows.rowCount > 0 ? (
                 <div className="pointer-events-none absolute inset-0 z-1">
                     <TimelineWaveformSurface

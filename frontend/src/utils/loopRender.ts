@@ -13,7 +13,7 @@
  *   - 回绕节点在 clip 局部时间 t = k·周期（k = 1, 2, …）处绘制
  *     "倒三角"标记；恰好在 clip 起点 / 终点的回绕点不绘制。
  *
- * 周期解析逻辑见 `timeline/runtime/midiPitchCurve.ts` 的
+ * 周期解析逻辑见 `features/midiEditor/pitchCurve.ts` 的
  * `resolveLoopCycleDescriptor`（原在 `MidiPitchTrackCanvas` 中，该组件随内核
  * 改造成为孤儿后已删除，数学搬进前者）——有源媒体 → D；无源媒体 → 窗口跨度，
  * 与音频波形画布的推导保持一致。
@@ -183,7 +183,7 @@ export function resolveClipContentDurationSec(clip: {
  * 波形区顶部），x 单位为 CSS 像素。
  *
  * 当前唯一调用方是细节层 `timeline/runtime/timelineCanvasRenderer.ts`
- * （配合 `timeline/runtime/midiPitchCurve.ts` 求出的标记位置）：它已把画布
+ * （配合 `features/midiEditor/pitchCurve.ts` 求出的标记位置）：它已把画布
  * 平移到内容绝对坐标，并把原点再平移到 clip body 左上角后调用本函数。
  *
  * @param ctx          Canvas 2D 上下文

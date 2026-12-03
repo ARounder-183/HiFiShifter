@@ -1302,3 +1302,118 @@ mod tests {
         assert_eq!(derived[0].note, 0.0);
     }
 }
+
+/// **跨语言一致性**：显示侧的派生行（`features/midiEditor/pitchRow.ts`）必须与
+/// 音频侧的 `flatten_with` 逐段相同。
+///
+/// 【为什么夹具在前端目录】它同时被 TS（`pitchRow.parity.test.ts`）与这里读。
+/// 放在任何一侧都会让另一侧跨仓库引用；放在 `frontend/tests/fixtures` 是因为
+/// 那个目录已经存在，且 `frontend/` 是 vitest 的工作目录，TS 侧读它更自然。
+/// 这里用 `CARGO_MANIFEST_DIR` 反向定位，路径不对时测试会直接报"目录不可读"，
+/// 不会静默跳过。
+#[cfg(test)]
+mod parity {
+    use super::*;
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct Fixture {
+        name: String,
+        notes: Vec<MidiNoteEvent>,
+        #[serde(default)]
+        expression: Vec<MidiExpressionEvent>,
+        #[serde(default = "default_pitch_bend_ranges")]
+        pitch_bend_ranges: [f32; 16],
+        cases: Vec<Case>,
+    }
+
+    #[derive(Deserialize)]
+    struct Case {
+        options: PitchSourceOptions,
+        expected: Vec<ExpectedSegment>,
+    }
+
+    #[derive(Deserialize)]
+    struct ExpectedSegment {
+        start_sec: f64,
+        end_sec: f64,
+        note: f32,
+        velocity: u8,
+        channel: u8,
+    }
+
+    fn fixture_dir() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("frontend")
+            .join("tests")
+            .join("fixtures")
+            .join("pitch-row")
+    }
+
+    /// 夹具逐段比对（容差 1e-6，与 TS 侧同值）。
+    #[test]
+    fn the_display_projection_matches_the_audio_projection() {
+        let dir = fixture_dir();
+        let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|error| panic!("夹具目录不可读 {}: {error}", dir.display()))
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().map_or(false, |ext| ext == "json"))
+            .collect();
+        paths.sort();
+        assert!(paths.len() >= 10, "夹具太少：{}", paths.len());
+        let mut checked = 0usize;
+        for path in paths {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let fixture: Fixture = serde_json::from_str(&text)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            let length = fixture
+                .notes
+                .iter()
+                .map(|note| note.end_sec)
+                .fold(0.0f64, f64::max);
+            let mut data =
+                MidiTakeData::new_midi_take(fixture.notes, length.max(1.0), fixture.name.clone());
+            data.expression = fixture.expression;
+            data.pitch_bend_ranges = fixture.pitch_bend_ranges;
+            for (index, case) in fixture.cases.iter().enumerate() {
+                let actual = data.flatten_with(case.options);
+                assert_eq!(
+                    actual.len(),
+                    case.expected.len(),
+                    "{} 用例 {}：段数不同",
+                    fixture.name,
+                    index + 1
+                );
+                for (at, expected) in case.expected.iter().enumerate() {
+                    let got = &actual[at];
+                    let label = format!("{} 用例 {} 段 {}", fixture.name, index + 1, at);
+                    assert!(
+                        (got.start_sec - expected.start_sec).abs() <= 1e-6,
+                        "{label}：起点 {} != {}",
+                        got.start_sec,
+                        expected.start_sec
+                    );
+                    assert!(
+                        (got.end_sec - expected.end_sec).abs() <= 1e-6,
+                        "{label}：终点 {} != {}",
+                        got.end_sec,
+                        expected.end_sec
+                    );
+                    assert!(
+                        (got.note - expected.note).abs() <= 1e-6,
+                        "{label}：音高 {} != {}",
+                        got.note,
+                        expected.note
+                    );
+                    assert_eq!(got.velocity, expected.velocity, "{label}：力度");
+                    assert_eq!(got.channel, expected.channel, "{label}：通道");
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked >= 10, "用例太少：{checked}");
+    }
+}

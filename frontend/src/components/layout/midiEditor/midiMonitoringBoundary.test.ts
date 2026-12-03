@@ -19,7 +19,8 @@ function read(relativePath: string): string {
 /** 这些表面是**内容视图**，绝不能读监听状态。 */
 const CONTENT_SURFACES = [
     "components/layout/timeline/runtime/timelineCanvasRenderer.ts",
-    "components/layout/timeline/runtime/midiPitchCurve.ts",
+    "features/midiEditor/pitchCurve.ts",
+    "features/midiEditor/pitchLinePath.ts",
     "components/layout/pianoRoll/MidiNoteOverlay.tsx",
     "components/layout/pianoRoll/clipPitchOverlay.ts",
 ];

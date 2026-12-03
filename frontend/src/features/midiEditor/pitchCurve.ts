@@ -1,11 +1,16 @@
 /**
- * MIDI / 音高参考块的音高曲线数学（纯函数，无 React、无 DOM）。
- *
- * 【主要内容】把 MIDI 音符事件（`MidiNoteEvent[]`）铺放成**逐帧音高数组**，
+ * 音高曲线数学（纯函数，无 React、无 DOM）：音符事件 → **逐帧音高数组**，
  * 以及 Loop 回绕描述与回绕/媒体边界标记的 clip 局部时间求解。
  *
- * 【作用】时间线 clip 细节层据此在 MIDI / 音高参考块的 body 内画出音高折线
- * 与"▽"回绕标记（音频 clip 画波形，MIDI clip 画折线）。
+ * 【为什么住在 `features/midiEditor` 而不是 `timeline/runtime`】它曾经只服务
+ * 时间轴，因此名字里带"MIDI"却住在时间轴目录下。现在**三个**表面共用它：
+ * 时间轴 body 的派生线、参数编辑器的参考虚线、MIDI 卷帘的派生线。住在时间轴
+ * 目录下等于宣告"只有时间轴用"，于是下一个需要它的人会再写一份 —— 那份错位
+ * 的实现（`midiPitchSourcePaint`）正是第五轮要拆掉的东西。
+ *
+ * 【"无音高"的哨兵是 `NaN`，不是 0】0 是一个合法音高（C-1）。用 0 当哨兵意味着
+ * "C-1 与静音不可区分"，而绘制端又恰好用 `> 0` 判空 —— 于是一条 C-1 的派生行
+ * 会整段消失。`NaN` 让 `Number.isFinite` 成为唯一的判据。
  *
  * 【与其他模块的关系】
  * - 这些算法**逐字来自 `components/waveform/MidiPitchTrackCanvas.tsx`**（该组件
@@ -25,7 +30,7 @@
  *   `runtime/timelineCanvasRenderer.ts`（细节层落笔）。
  */
 
-import { modEuclid, resolveClipContentDurationSec } from "../../../../utils/loopRender.js";
+import { modEuclid, resolveClipContentDurationSec } from "../../utils/loopRender";
 
 // ========================================
 // 常量
@@ -143,7 +148,7 @@ export function resolveLoopCycleDescriptor(args: {
  * 以及 Loop（循环源）：按媒体时长的锚点回绕重复铺满
  * （`loopCycle` 为 null 时走非循环路径）。
  *
- * 流程：先按 `clipLengthSec / FRAME_PERIOD_MS` 分配目标帧数组（0 = 无音高），
+ * 流程：先按 `clipLengthSec / FRAME_PERIOD_MS` 分配目标帧数组（`NaN` = 无音高），
  * 再逐音符把所有命中帧写为音高值（同帧取更高音：`noteValue > curve[frame]`），
  * 最后可选 fillGaps 用前一个有效音高填满首尾之间的空隙。
  *
@@ -165,7 +170,7 @@ export function resolveLoopCycleDescriptor(args: {
  * @param fillGaps 是否用前一个有效音高填满音符之间的空隙（后端
  *        `fill_gaps_in_pitch_edit` 同逻辑）。
  * @param loopCycle Loop 回绕描述；null = 非循环。
- * @returns 逐帧音高数组（0 表示该帧无音高）。
+ * @returns 逐帧音高数组（`NaN` 表示该帧无音高；**不要**用 `> 0` 判空）。
  */
 export function generateMidiCurveFromNotes(
     notes: Array<{ startSec: number; endSec: number; note: number }>,
@@ -179,7 +184,7 @@ export function generateMidiCurveFromNotes(
 ): number[] {
     const fp = Math.max(FRAME_PERIOD_MS, 0.1);
     const targetFrames = Math.max(1, Math.round((clipLengthSec * 1000) / fp));
-    const curve = new Array<number>(targetFrames).fill(0);
+    const curve = new Array<number>(targetFrames).fill(Number.NaN);
 
     const pr = Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1;
     const srcTotalLen = sourceEndSec - sourceStartSec;
@@ -205,7 +210,7 @@ export function generateMidiCurveFromNotes(
                 const writeEnd = Math.min(cycleOffset + firstStartFrame + lenFrames, targetFrames);
                 if (writeStart >= writeEnd) break;
                 for (let frame = writeStart; frame < writeEnd; frame++) {
-                    if (noteValue > curve[frame] || curve[frame] <= 0) {
+                    if (!Number.isFinite(curve[frame]) || noteValue > curve[frame]) {
                         curve[frame] = noteValue;
                     }
                 }
@@ -230,7 +235,7 @@ export function generateMidiCurveFromNotes(
         // 非 Loop：单次写入（Loop 已在上方 placement 分支处理）。
         const writeEnd = Math.min(noteEndFrame, targetFrames);
         for (let frame = noteStartFrame; frame < writeEnd; frame++) {
-            if (noteValue > curve[frame] || curve[frame] <= 0) {
+            if (!Number.isFinite(curve[frame]) || noteValue > curve[frame]) {
                 curve[frame] = noteValue;
             }
         }
@@ -240,24 +245,24 @@ export function generateMidiCurveFromNotes(
     if (fillGaps && curve.length > 0) {
         let first = -1;
         for (let i = 0; i < curve.length; i++) {
-            if (curve[i] > 0) {
+            if (Number.isFinite(curve[i])) {
                 first = i;
                 break;
             }
         }
         let last = -1;
         for (let i = curve.length - 1; i >= 0; i--) {
-            if (curve[i] > 0) {
+            if (Number.isFinite(curve[i])) {
                 last = i;
                 break;
             }
         }
         if (first >= 0 && last > first) {
-            let lastPitch = 0;
+            let lastPitch = Number.NaN;
             for (let i = first; i <= last; i++) {
-                if (curve[i] > 0) {
+                if (Number.isFinite(curve[i])) {
                     lastPitch = curve[i];
-                } else if (lastPitch > 0) {
+                } else if (Number.isFinite(lastPitch)) {
                     curve[i] = lastPitch;
                 }
             }

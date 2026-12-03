@@ -18,8 +18,8 @@
  *   **已随旧渲染路径删除**；`overlayClipIdsByTrackId` 因此**无生产消费者**，仅基准脚本
  *   仍在读取（内核模式下不再有 DOM 覆盖层这一层分工）。
  *   同一改造删除了 `components/waveform/MidiPitchTrackCanvas.tsx`——MIDI 音高
- *   折线一度因此丢失，其纯数学现落在 `runtime/midiPitchCurve.ts`，由本文件投影、
- *   由 `runtime/timelineCanvasRenderer` 落笔。
+ *   折线一度因此丢失，其纯数学现落在 `features/midiEditor/pitchCurve.ts`（三个
+ *   表面共用），由本文件投影、由 `runtime/timelineCanvasRenderer` 落笔。
  * - 横向：所有时间↔像素换算一律走 `timelineAxis.ts`，本文件不得自行
  *   执行 `sec * pxPerSec`，否则会与波形、网格产生错位。
  */
@@ -38,7 +38,7 @@ import {
     resolveClipLoopMarkerOffsetsSec,
     resolveLoopCycleDescriptor,
     strokeColorForClip,
-} from "./midiPitchCurve.js";
+} from "../../../../features/midiEditor/pitchCurve.js";
 import {
     durationToWidthPx,
     secToContentPx,
@@ -324,7 +324,7 @@ function buildTakeLaneSeparatorOffsets(args: {
  * 流程：
  * 1. 取音符数据：优先 `clip.midiNoteData`（权威来源，拖拽/拉伸时即时反映），
  *    缺失时回退 Redux 推来的 `args.pitchCurve`（后端 `clip_pitch_data` 事件路径）；
- * 2. 用 `midiPitchCurve.ts` 的 `getCachedMidiCurve` 生成逐帧曲线（消费窗口、
+ * 2. 用 `features/midiEditor/pitchCurve.ts` 的 `getCachedMidiCurve` 生成逐帧曲线（消费窗口、
  *    playbackRate、reversed、Loop 回绕的数学全部在那边，**不在此重写**）；
  * 3. 逐帧投影：`x = secToSpanPx(axis, 帧时间 − clip 起点)`，`y` 由 MIDI 值线性
  *    映射到 body 高度内（高音在上，上下各留 10% padding）；
@@ -461,7 +461,11 @@ function buildMidiPitchCurvePx(args: {
         // 裁掉，这里先剔除以免白算。
         if (localSec < 0 || localSec > clipLengthSec) continue;
         const midiValue = midiCurve[fi];
-        if (!(midiValue > 0)) {
+        /*
+         * 【判据是 `Number.isFinite`，不是 `> 0`】"无音高"的哨兵是 `NaN`。
+         * 用 `> 0` 判空会让音高 0（C-1）整段消失 —— 那是一个合法音高。
+         */
+        if (!Number.isFinite(midiValue)) {
             // 空隙：写入 NaN 断点让绘制端抬起画笔（不连成不存在的斜线）。
             // 连续空隙只写一个断点（否则长静音段会白占大量数组槽位）。
             const prev = points[points.length - 1];
@@ -475,7 +479,11 @@ function buildMidiPitchCurvePx(args: {
     // 收尾：抽稀可能刚好跳过最后一帧，补上以免折线提前结束。仅当上一笔仍在
     // 落笔状态（非断点）时才补——断点后的孤立点画不出任何线段。
     const tailLocalSec = curveStartSec + (lastFrame * framePeriodMs) / 1000 - clipStartSec;
-    if (tailLocalSec >= 0 && tailLocalSec <= clipLengthSec && midiCurve[lastFrame] > 0) {
+    if (
+        tailLocalSec >= 0 &&
+        tailLocalSec <= clipLengthSec &&
+        Number.isFinite(midiCurve[lastFrame])
+    ) {
         const tailX = secToSpanPx(args.axis, tailLocalSec);
         const prev = points[points.length - 1];
         if (prev !== undefined && !Number.isNaN(prev.y) && prev.x < tailX) {
@@ -488,7 +496,7 @@ function buildMidiPitchCurvePx(args: {
 /**
  * MIDI / 音高参考块的 Loop 回绕标记 x 偏移（相对 clip 左缘，CSS px）。
  *
- * 流程：`midiPitchCurve.ts` 的 `resolveClipLoopMarkerOffsetsSec` 求出 clip 局部
+ * 流程：`features/midiEditor/pitchCurve.ts` 的 `resolveClipLoopMarkerOffsetsSec` 求出 clip 局部
  * 秒 → 经 `secToSpanPx` 投影为像素。
  *
  * 特殊说明：投影必须留在模型侧——绘制端只有内容坐标、拿不到 `pxPerSec`，

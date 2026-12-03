@@ -244,7 +244,8 @@ export function buildClipPitchOverlays(args: {
         };
         for (let index = 0; index < frameCount; index += 1) {
             const value = curve.midiCurve[index];
-            const voiced = value != null && Number.isFinite(value) && value > 0;
+            // "无音高"是 `NaN`；音高 0（C-1）是一个合法音高，不能当空值。
+            const voiced = value != null && Number.isFinite(value);
             if (!voiced) {
                 flush(index);
                 continue;

@@ -185,7 +185,7 @@ describe("buildClipPitchOverlays · 切段只在静音处", () => {
     it("splits voiced runs at silent frames instead of connecting across them", () => {
         const overlays = buildClipPitchOverlays({
             clips: [clip({ id: "a", lengthSec: 0.5 })],
-            curves: { a: curve([60, 61, 0, 64, 65], 100) },
+            curves: { a: curve([60, 61, Number.NaN, 64, 65], 100) },
             groupTrackIds: ROOT,
             focusClipId: null,
         });
@@ -199,11 +199,27 @@ describe("buildClipPitchOverlays · 切段只在静音处", () => {
     it("首尾静音不会让 run 越过有声区间", () => {
         const overlays = buildClipPitchOverlays({
             clips: [clip({ id: "a", lengthSec: 0.8 })],
-            curves: { a: curve([0, 0, 62, 63, 64, 0, 0, 0], 100) },
+            curves: {
+                a: curve(
+                    [Number.NaN, Number.NaN, 62, 63, 64, Number.NaN, Number.NaN, Number.NaN],
+                    100,
+                ),
+            },
             groupTrackIds: ROOT,
             focusClipId: null,
         });
         expect(overlays[0]!.runs).toEqual([{ startIndex: 2, endIndexExclusive: 5 }]);
+    });
+
+    it("音高 0（C-1）是有效音高，不是静音", () => {
+        const overlays = buildClipPitchOverlays({
+            clips: [clip({ id: "a", lengthSec: 0.3 })],
+            curves: { a: curve([0, 0, 0], 100) },
+            groupTrackIds: ROOT,
+            focusClipId: null,
+        });
+        expect(overlays).toHaveLength(1);
+        expect(overlays[0]!.runs).toEqual([{ startIndex: 0, endIndexExclusive: 3 }]);
     });
 });
 

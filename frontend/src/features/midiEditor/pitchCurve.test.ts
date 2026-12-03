@@ -1,9 +1,10 @@
 /**
- * MIDI 音高曲线生成单测。
+ * 音高曲线生成单测。
  *
- * 【主要内容】覆盖 `midiPitchCurve.ts` 的两组核心数学：
- * `generateMidiCurveFromNotes`（音符 → 逐帧音高曲线）与
- * `resolveLoopCycleDescriptor`（Loop 回绕周期/锚点解析）。
+ * 【主要内容】覆盖 `pitchCurve.ts` 的三组核心数学：
+ * `generateMidiCurveFromNotes`（音符 → 逐帧音高曲线）、
+ * `resolveLoopCycleDescriptor`（Loop 回绕周期/锚点解析）与
+ * `resolveClipLoopMarkerOffsetsSec`（回绕标记的 clip 局部时间）。
  *
  * 【作用】把"搬迁过程中被写错但不会报错"的数学钉死：曲线铺放、trim、
  * playbackRate 拉伸、reversed 镜像、fillGaps 与 Loop 周期退化。
@@ -21,7 +22,7 @@ import {
     generateMidiCurveFromNotes,
     resolveClipLoopMarkerOffsetsSec,
     resolveLoopCycleDescriptor,
-} from "./midiPitchCurve";
+} from "./pitchCurve";
 
 const NOTES = [
     { startSec: 0, endSec: 1, note: 60 },
@@ -37,7 +38,7 @@ describe("generateMidiCurveFromNotes", () => {
 
     it("trim（源窗口）只保留窗口内音符", () => {
         const curve = generateMidiCurveFromNotes(NOTES, 1, 1, 2, 1, false, false, null);
-        expect(curve.every((v) => v === 64 || v === 0)).toBe(true);
+        expect(curve.every((v) => v === 64 || !Number.isFinite(v))).toBe(true);
         expect(curve.includes(60)).toBe(false);
     });
 
@@ -58,7 +59,42 @@ describe("generateMidiCurveFromNotes", () => {
             { startSec: 1.5, endSec: 2, note: 67 },
         ];
         const filled = generateMidiCurveFromNotes(gapped, 2, 0, 2, 1, false, true, null);
-        expect(filled.every((v) => v > 0)).toBe(true);
+        expect(filled.every((v) => Number.isFinite(v))).toBe(true);
+    });
+
+    it("无音高是 NaN，不是 0（音高 0 是 C-1，必须能画出来）", () => {
+        const curve = generateMidiCurveFromNotes(NOTES, 4, 0, 2, 1, false, false, null);
+        // 2s 之后没有音符：那些帧必须是 NaN。
+        const tail = curve.slice(Math.round((2.5 * 1000) / 5));
+        expect(tail.every((v) => Number.isNaN(v))).toBe(true);
+        // 而音高 0 落在帧里时是一个**有效值**。
+        const low = generateMidiCurveFromNotes(
+            [{ startSec: 0, endSec: 1, note: 0 }],
+            1,
+            0,
+            1,
+            1,
+            false,
+            false,
+            null,
+        );
+        expect(low[0]).toBe(0);
+        expect(Number.isFinite(low[0]!)).toBe(true);
+        // 同帧"取更高音"不能让 0 覆盖 60，也不能让 60 被 0 顶掉。
+        const mixed = generateMidiCurveFromNotes(
+            [
+                { startSec: 0, endSec: 1, note: 60 },
+                { startSec: 0, endSec: 1, note: 0 },
+            ],
+            1,
+            0,
+            1,
+            1,
+            false,
+            false,
+            null,
+        );
+        expect(mixed[0]).toBe(60);
     });
 
     it("无音符 / 零时长不抛错", () => {

@@ -15,7 +15,7 @@
  *   细节字段（`silenceSpansPx` / `takeLaneSeparatorOffsetsPx` /
  *   `midiPitchCurvePx` / `midiLoopMarkerOffsetsPx`）。
  * - 横向：样式一律走 `timelineCanvasStyle`；音高折线的数学走
- *   `midiPitchCurve`；回绕标记的绘制走 `utils/loopRender.drawLoopMarkers`。
+ *   `features/midiEditor/pitchCurve`；回绕标记的绘制走 `utils/loopRender.drawLoopMarkers`。
  * - 本文件**不得**自行做时间↔像素换算（模型侧已投影；拿到的是 CSS 像素）。
  */
 
@@ -1269,7 +1269,7 @@ export function drawTimelineCanvas(
      * 的 body 色块之上**，因此只能等全部块面提交后统一画。
      *
      * 【数据来源】模型侧 `midiPitchCurvePx`（数学来自随内核改造成为孤儿的
-     * `components/waveform/MidiPitchTrackCanvas.tsx`，已搬进 `midiPitchCurve.ts`）。
+     * `components/waveform/MidiPitchTrackCanvas.tsx`，已搬进 `features/midiEditor/pitchCurve.ts`）。
      * 该组件唯一的挂载点 `TrackLane` 被删除后，MIDI clip 的 body 因此变成空白
      * ——这是本次修复的功能回归点。
      */
@@ -1546,7 +1546,7 @@ export function drawTimelineCanvas(
 
     // ── Loop 回绕 / 媒体边界 "▽" 标记 ────────────────────────────────
     // 复用 `loopRender.drawLoopMarkers`（与波形分段边界同一套锚点数学，
-    // 见 `midiPitchCurve.resolveClipLoopMarkerOffsetsSec`）。标记位置已由模型
+    // 见 `features/midiEditor/pitchCurve.resolveClipLoopMarkerOffsetsSec`）。标记位置已由模型
     // 侧投影为相对 clip 左缘的像素，这里把原点平移到 body 左上角后再调用——
     // 该函数以 (0,0) 为区域左上角、向下画三角。
     if (midiLoopMarkers.length > 0) {
