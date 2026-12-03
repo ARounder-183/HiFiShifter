@@ -39,6 +39,16 @@ export interface MidiMenuBarEntry {
     readonly command?: MidiEditCommand;
     readonly shortcut?: string;
     readonly disabled?: boolean;
+    /**
+     * 勾选态。
+     *
+     * 【为什么菜单栏也要它】"作为音高来源""静音音符""填充间隙"都是**开关**：
+     * 不显示勾，用户点一次不知道自己是打开了还是关上了 —— 而菜单栏正是这些
+     * 开关唯一的常驻入口（右键菜单要求先指中一枚音符）。
+     */
+    readonly checked?: boolean;
+    /** 值域单选（通道 / 力度档 / 控制器值）。 */
+    readonly radio?: boolean;
     readonly separatorBefore?: boolean;
     /** 分组标题行（不可选中、不参与键盘导航）。 */
     readonly heading?: boolean;
@@ -70,10 +80,10 @@ function menuBarState(ui: MidiEditorUiState, t: (key: MessageKey) => string): Mi
             canCopyMidi: true,
             canExportMidi: true,
             canOpenHostEditor: false,
-            canChangeRole: true,
+            canChangePitchSource: true,
             // 菜单栏只在有 MIDI 面板且可写时出现；它拿不到"有没有 clip"，取乐观值。
             canShowInfo: true,
-            canExtractPitchReference: true,
+            canBakePitchSource: true,
         },
         selectionCount: ui.selectionCount,
         noteCount: null,
@@ -93,7 +103,9 @@ function menuBarState(ui: MidiEditorUiState, t: (key: MessageKey) => string): Mi
         single: null,
         common: ui.common,
         itemResizable: ui.itemResizable,
-        role: ui.role,
+        pitchSource: ui.pitchSource,
+        pitchSourceOptions: ui.pitchSourceOptions,
+        selectionChannels: ui.selectionChannels,
         view: ui.view,
         midiSnapEnabled: true,
         midiGrid: "1/16",
@@ -133,6 +145,7 @@ function toEntries(
                         ? undefined
                         : shortcuts[node.command],
                 disabled: spec.disabled ? spec.disabled(state, "menuBar") : false,
+                checked: spec.checked ? spec.checked(state) : undefined,
                 separatorBefore: node.separatorBefore,
             });
             continue;
@@ -153,6 +166,8 @@ function toEntries(
                     key: "channel-" + String(value),
                     label: String(value + 1),
                     disabled: spec.disabled ? spec.disabled(state, "menuBar") : false,
+                    checked: node.checkedValue === value,
+                    radio: true,
                     separatorBefore: false,
                 })),
             });

@@ -1,4 +1,4 @@
-import { normalizeMidiPitchReference, type MidiPitchReferenceOptions } from "./pitchReference";
+import { normalizeMidiPitchSource, type MidiPitchSourceOptions } from "./pitchSource";
 
 export interface MidiNote {
     startSec: number;
@@ -44,7 +44,13 @@ export interface MidiPreviewSettings {
     channels: number;
 }
 export interface MidiTakeData {
-    role: "midi_take" | "pitch_reference";
+    /**
+     * 音高来源（`null` = 只是音符内容）。派生规则，**不是**内容。
+     *
+     * 【为什么不叫 role】角色是互斥的：一条 take 要么是内容、要么是参考。而
+     * "这条贝斯既是我要编辑的 MIDI，也是人声音高线的来源"是最常见的需求。
+     */
+    pitchSource: MidiPitchSourceOptions | null;
     notes: MidiNote[];
     expression: MidiExpressionEvent[];
     lengthSec: number;
@@ -55,7 +61,6 @@ export interface MidiTakeData {
     timeSignatures: MidiTimeSignatureEvent[];
     keySignatures: MidiKeySignatureEvent[];
     name: string;
-    pitchReference: MidiPitchReferenceOptions;
     preview: MidiPreviewSettings;
 }
 /**
@@ -68,7 +73,15 @@ export type ExpressionRoundTrip = "full" | "notesAndControllersOnly";
 export interface MidiTakeSnapshot {
     clipId: string;
     takeId: string;
-    role: "midi_take" | "pitch_reference";
+    /** 音高来源（`null` = 只是音符内容）。 */
+    pitchSource: MidiPitchSourceOptions | null;
+    /**
+     * 已经压平的派生行。
+     *
+     * 【为什么由后端给】卷帘要画派生线、设置对话框要预览、时间轴要画曲线，
+     * 三处都要同一份结果。内核算一次（唯一一份 flatten 实现），前端拿现成的。
+     */
+    pitchSourceNotes: MidiNote[];
     contentHash: string;
     /** 缺省按 `full` 处理：独立 App 与旧后端都不返回这个字段。 */
     expressionRoundTrip: ExpressionRoundTrip;
@@ -179,14 +192,20 @@ export function normalizeMidiTakeSnapshot(raw: unknown): MidiTakeSnapshot {
     return {
         clipId: String(value.clipId ?? value.clip_id ?? ""),
         takeId: String(value.takeId ?? value.take_id ?? ""),
-        role: value.role === "pitch_reference" ? "pitch_reference" : "midi_take",
+        pitchSource: normalizeMidiPitchSource(value.pitchSource ?? value.pitch_source),
+        pitchSourceNotes: (() => {
+            const raw = value.pitchSourceNotes ?? value.pitch_source_notes;
+            return (Array.isArray(raw) ? raw : [])
+                .map((note) => normalizeNote(rec(note)))
+                .sort((a, b) => a.startSec - b.startSec || a.note - b.note);
+        })(),
         contentHash: String(value.contentHash ?? value.content_hash ?? ""),
         expressionRoundTrip:
             (value.expressionRoundTrip ?? value.expression_round_trip) === "notesAndControllersOnly"
                 ? "notesAndControllersOnly"
                 : "full",
         data: {
-            role: data.role === "pitch_reference" ? "pitch_reference" : "midi_take",
+            pitchSource: normalizeMidiPitchSource(data.pitchSource ?? data.pitch_source),
             notes,
             expression,
             lengthSec: num(
@@ -217,7 +236,6 @@ export function normalizeMidiTakeSnapshot(raw: unknown): MidiTakeSnapshot {
                 }),
             ),
             name: String(data.name ?? "MIDI"),
-            pitchReference: normalizeMidiPitchReference(data.pitch_reference),
             preview: {
                 enabled: preview.enabled !== false,
                 gainDb: num(preview.gain_db ?? preview.gainDb, -12),

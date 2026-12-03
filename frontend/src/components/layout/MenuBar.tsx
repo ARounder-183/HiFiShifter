@@ -912,6 +912,8 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             label: entry.label,
             shortcut: entry.shortcut,
             disabled: entry.disabled,
+            checked: entry.checked,
+            radio: entry.radio,
             items: entry.items ? toMidiMenuItems(entry.items) : undefined,
             heading: entry.heading,
             separatorBefore: index === 0 ? true : entry.separatorBefore,

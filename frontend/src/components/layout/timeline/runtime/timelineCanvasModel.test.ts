@@ -409,7 +409,7 @@ test("MIDI Take loop renders one note block per cycle", () => {
         fadeOutShape: 0,
         fadeInDir: 0,
         fadeOutDir: 0,
-        midiRole: "midi_take" as const,
+        midiContentKind: "midi_take" as const,
         midiTakeNoteCount: 1,
         midiTakeLengthSec: 1,
         midiTakeNoteData: [{ startSec: 0, endSec: 0.5, note: 60 }],

@@ -73,7 +73,8 @@ export function parseTimelineClipTake(take: TimelineClipTake): ClipTakeInfo {
         })),
         midiTakeNoteCount: take.midi_take_note_count,
         midiTakeLengthSec: take.midi_take_length_sec,
-        midiRole: take.midi_role,
+        midiContentKind: take.midi_content_kind,
+        midiPitchSource: take.midi_pitch_source,
         midiPreviewEnabled: take.midi_preview_enabled,
         midiPreviewGainDb: take.midi_preview_gain_db,
         midiTakeContentHash: take.midi_take_content_hash,
@@ -290,7 +291,8 @@ export function applyActiveTakeToFlat(clip: ClipInfo, take: ClipTakeInfo): void 
     clip.midiTakeNoteData = take.midiTakeNoteData;
     clip.midiTakeNoteCount = take.midiTakeNoteCount ?? take.midiTakeNoteData?.length;
     clip.midiTakeLengthSec = take.midiTakeLengthSec;
-    clip.midiRole = take.midiRole;
+    clip.midiContentKind = take.midiContentKind;
+    clip.midiPitchSource = take.midiPitchSource;
     clip.midiPreviewEnabled = take.midiPreviewEnabled;
     clip.midiPreviewGainDb = take.midiPreviewGainDb;
     clip.midiTakeContentHash = take.midiTakeContentHash;
@@ -386,7 +388,8 @@ export type TakeOptimisticFlat = Pick<
     | "midiTakeNoteData"
     | "midiTakeNoteCount"
     | "midiTakeLengthSec"
-    | "midiRole"
+    | "midiContentKind"
+    | "midiPitchSource"
     | "midiPreviewEnabled"
     | "midiPreviewGainDb"
     | "midiTakeContentHash"
@@ -431,7 +434,8 @@ export const TAKE_FLAT_KEYS = [
     "midiTakeNoteData",
     "midiTakeNoteCount",
     "midiTakeLengthSec",
-    "midiRole",
+    "midiContentKind",
+    "midiPitchSource",
     "midiPreviewEnabled",
     "midiPreviewGainDb",
     "midiTakeContentHash",

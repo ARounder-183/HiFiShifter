@@ -67,7 +67,9 @@ export interface TimelineClipTake {
         release_velocity?: number;
     }>;
     midi_fill_gaps?: boolean;
-    midi_role?: "midi_take" | "pitch_reference";
+    midi_content_kind?: "midi_take" | "pitch_reference";
+    /** 这条 take 是不是音高来源（与内容种类正交，见 features/midiEditor/pitchSource）。 */
+    midi_pitch_source?: boolean;
     midi_take_note_count?: number;
     midi_take_length_sec?: number;
     midi_take_note_data?: Array<{
@@ -183,7 +185,9 @@ export interface TimelineClip {
         strength: number;
     };
     midi_note_count?: number;
-    midi_role?: "midi_take" | "pitch_reference";
+    midi_content_kind?: "midi_take" | "pitch_reference";
+    /** 这条 take 是不是音高来源（与内容种类正交，见 features/midiEditor/pitchSource）。 */
+    midi_pitch_source?: boolean;
     midi_take_note_count?: number;
     midi_take_length_sec?: number;
     midi_take_note_data?: Array<{

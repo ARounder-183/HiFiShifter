@@ -121,7 +121,7 @@ type SparseRenderClip = {
     }>;
     midiTakeNoteCount?: number;
     midiTakeLengthSec?: number;
-    midiRole?: "midi_take" | "pitch_reference";
+    midiContentKind?: "midi_take" | "pitch_reference";
     /** 是否用前一个有效音高填满音符空隙（后端 `fill_gaps_in_pitch_edit`）。 */
     midiFillGaps?: boolean;
 };

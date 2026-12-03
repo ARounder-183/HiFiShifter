@@ -1057,7 +1057,7 @@ fn read_pitch_for_clip(
     let target_frames = ((clip_len * 1000.0) / fp).round().max(1.0) as usize;
 
     // ── 音高参考路径（普通 MIDI Take 不走单线导出） ──
-    if let Some(notes) = clip.pitch_reference_notes() {
+    if let Some(notes) = clip.pitch_source_notes() {
         let mut midi_curve = vec![0.0f32; target_frames];
 
         let pr = clip.playback_rate as f64;
@@ -1523,7 +1523,7 @@ mod tests {
             },
         ];
         let mut data = crate::midi_take::MidiTakeData::from_legacy_notes(notes, false, "T".into());
-        data.role = crate::midi_take::MidiTakeRole::MidiTake;
+        data.pitch_source = None;
         data.source_bpm = 120.0;
         data.ticks_per_beat = 480;
         data.length_sec = 1.0;

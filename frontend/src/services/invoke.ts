@@ -919,7 +919,7 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
                 ...(args[7] !== undefined ? { importMidiBpmAsProject: args[7] } : {}),
                 ...(args[8] != null ? { clipboardGuid: args[8] } : {}),
                 ...(args[9] !== undefined ? { closeLeadingGap: args[9] } : {}),
-                ...(args[10] !== undefined ? { midiRole: args[10] } : {}),
+                ...(args[10] !== undefined ? { midiPitchSource: args[10] } : {}),
             };
 
         case "import_midi_as_host_take":
@@ -934,19 +934,19 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
                 ...(args[7] !== undefined ? { importMidiBpmAsProject: args[7] } : {}),
                 ...(args[8] != null ? { clipboardGuid: args[8] } : {}),
                 ...(args[9] !== undefined ? { closeLeadingGap: args[9] } : {}),
-                ...(args[10] !== undefined ? { midiRole: args[10] } : {}),
+                ...(args[10] !== undefined ? { midiPitchSource: args[10] } : {}),
             };
 
-        case "extract_midi_pitch_reference":
+        case "bake_midi_pitch_source":
             // 整个请求体原样透传：后端收一个 serde 结构。
             return { request: args[0] };
 
-        case "set_midi_take_role":
+        case "set_midi_pitch_source":
+            // 第三个参数是"整份更新"：`{ pitchSource, keepIndices, expectedContentHash }`。
             return {
                 clipId: args[0],
                 takeId: args[1] ?? null,
-                role: args[2],
-                ...(args[3] !== undefined ? { pitchReference: args[3] } : {}),
+                update: args[2],
             };
 
         case "set_midi_preview":
@@ -973,7 +973,7 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
                 startSec: args[1],
                 lengthSec: args[2],
                 name: args[3],
-                role: args[4],
+                ...(args[4] !== undefined ? { pitchSource: args[4] } : {}),
             };
 
         case "replace_midi_take":

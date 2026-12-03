@@ -134,7 +134,7 @@ pub(super) fn import_vocalshifter_project(
         let midi_root_tracks: Vec<String> = tl
             .clips
             .iter()
-            .filter(|c| c.is_pitch_reference())
+            .filter(|c| c.has_pitch_source())
             .filter_map(|c| tl.resolve_root_track_id(&c.track_id))
             .collect::<std::collections::HashSet<_>>()
             .into_iter()

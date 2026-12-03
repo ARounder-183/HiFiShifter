@@ -80,7 +80,7 @@ pub fn source_note_spans(take: &ClipTake) -> Option<(Vec<NoteBlockSpan>, NoteBlo
         ));
     }
     if let Some(notes) = take
-        .pitch_reference_notes()
+        .pitch_source_notes()
         .filter(|notes| !notes.is_empty())
     {
         return Some((

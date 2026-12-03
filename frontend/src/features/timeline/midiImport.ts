@@ -35,8 +35,10 @@ export const MIDI_DIRECT_IMPORT = {
     noteBpmMode: "midi" as const,
     /** 关掉开头空隙：很多 .mid 前面有 2 秒静音，不关就对不齐。 */
     closeLeadingGap: true,
-    /** 导入后的角色：MIDI 片段（"音高参考"是一个内容角色，不是导入目标）。 */
-    midiRole: "midi_take" as const,
+    /** 走"MIDI Take"导入路径（而不是旧音高线导入）。 */
+    asMidiTake: true,
+    /** 导入后**不**自动成为音高来源：来源是一个可以随时开关的派生规则。 */
+    midiPitchSource: false,
 } as const;
 
 /** 一次默认导入的完整计划。 */

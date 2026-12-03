@@ -44,7 +44,7 @@ pub(super) fn import_reaper_project(
 
     // MIDI item 落到哪种角色由 UI 设置决定（默认音高参考，与既有行为一致）。
     // 设置读取可能触发一次磁盘 IO，放在取时间线锁之前。
-    let midi_role = state.ui_settings_snapshot().timeline_snap.reaper_midi_role();
+    let midi_role = state.ui_settings_snapshot().timeline_snap.reaper_midi_import_pitch_source();
     let mut result = match reaper_import::import_rpp(path, midi_role) {
         Ok(r) => r,
         Err(_e) => {
@@ -142,7 +142,7 @@ pub(super) fn import_reaper_project(
         let midi_root_tracks: Vec<String> = tl
             .clips
             .iter()
-            .filter(|c| c.is_pitch_reference())
+            .filter(|c| c.has_pitch_source())
             .filter_map(|c| tl.resolve_root_track_id(&c.track_id))
             .collect::<std::collections::HashSet<_>>()
             .into_iter()

@@ -172,7 +172,7 @@ pub fn import_midi_as_take(
     import_midi_bpm_as_project: Option<bool>,
     clipboard_guid: Option<String>,
     close_leading_gap: Option<bool>,
-    midi_role: Option<String>,
+    midi_pitch_source: Option<bool>,
 ) -> crate::models::TimelineStatePayload {
     {
         // 【panic 守卫】同步命令在 WebView IPC 线程内联执行：panic 越过
@@ -193,7 +193,7 @@ pub fn import_midi_as_take(
                     import_midi_bpm_as_project,
                     clipboard_guid,
                     close_leading_gap,
-                    midi_role,
+                    midi_pitch_source,
                 )
             },
         )
@@ -234,7 +234,7 @@ pub fn create_midi_clip(
     start_sec: f64,
     length_sec: f64,
     name: String,
-    role: String,
+    pitch_source: Option<bool>,
 ) -> crate::models::TimelineStatePayload {
     common::guard_command(
         "create_midi_clip",
@@ -246,7 +246,7 @@ pub fn create_midi_clip(
                 start_sec,
                 length_sec,
                 name,
-                role,
+                pitch_source,
             )
         },
     )
@@ -352,29 +352,28 @@ pub fn paste_midi_notes(
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub fn set_midi_take_role(
+pub fn set_midi_pitch_source(
     state: State<'_, AppState>,
     clip_id: String,
     take_id: Option<String>,
-    role: String,
-    pitch_reference: Option<crate::midi_take::PitchReferenceOptions>,
+    update: crate::state::PitchSourceUpdate,
 ) -> crate::models::TimelineStatePayload {
     common::guard_command(
-        "set_midi_take_role",
-        common::timeline_error_payload("panic in command: set_midi_take_role"),
-        || midi::set_midi_take_role(state.inner(), clip_id, take_id, role, pitch_reference),
+        "set_midi_pitch_source",
+        common::timeline_error_payload("panic in command: set_midi_pitch_source"),
+        || midi::set_midi_pitch_source(state.inner(), clip_id, take_id, update),
     )
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub fn extract_midi_pitch_reference(
+pub fn bake_midi_pitch_source(
     state: State<'_, AppState>,
-    request: hifishifter_kernel::state::MidiPitchReferenceExtractRequest,
+    request: hifishifter_kernel::state::BakePitchSourceRequest,
 ) -> crate::models::TimelineStatePayload {
     common::guard_command(
-        "extract_midi_pitch_reference",
-        common::timeline_error_payload("panic in command: extract_midi_pitch_reference"),
-        || midi::extract_midi_pitch_reference(state.inner(), request),
+        "bake_midi_pitch_source",
+        common::timeline_error_payload("panic in command: bake_midi_pitch_source"),
+        || midi::bake_midi_pitch_source(state.inner(), request),
     )
 }
 

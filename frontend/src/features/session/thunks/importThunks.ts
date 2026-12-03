@@ -1429,7 +1429,10 @@ export const importMidiAsClip = createAsyncThunk(
             importTempo?: boolean;
             importTimeSignature?: boolean;
             importKeySignature?: boolean;
-            midiRole?: "midi_take" | "pitch_reference";
+            /** 走"MIDI Take"导入路径（否则走旧音高线导入）。 */
+            asMidiTake?: boolean;
+            /** 导入后是否作为音高来源。 */
+            midiPitchSource?: boolean;
         },
         { dispatch, rejectWithValue, getState },
     ) => {
@@ -1468,7 +1471,7 @@ export const importMidiAsClip = createAsyncThunk(
                 return { ok: true, canceled: true, imported: null, newClipIds: [] as string[] };
             }
 
-            const imported = payload.midiRole
+            const imported = payload.asMidiTake
                 ? await webApi.importMidiAsTake(
                       payload.midiPath,
                       payload.trackIndices,
@@ -1480,7 +1483,7 @@ export const importMidiAsClip = createAsyncThunk(
                       payload.importBpmAsProject,
                       payload.clipboardGuid,
                       payload.closeLeadingGap,
-                      payload.midiRole,
+                      payload.midiPitchSource ?? false,
                   )
                 : await webApi.importMidiAsClip(
                       payload.midiPath,
@@ -1566,7 +1569,7 @@ export const importMidiDirectRemote = createAsyncThunk(
                 false,
                 undefined,
                 MIDI_DIRECT_IMPORT.closeLeadingGap,
-                MIDI_DIRECT_IMPORT.midiRole,
+                MIDI_DIRECT_IMPORT.midiPitchSource,
             );
             return {
                 ok: true as const,
@@ -1586,7 +1589,8 @@ export const importMidiDirectRemote = createAsyncThunk(
                 multiTrackMerge: MIDI_DIRECT_IMPORT.multiTrackMerge,
                 noteBpmMode: MIDI_DIRECT_IMPORT.noteBpmMode,
                 closeLeadingGap: MIDI_DIRECT_IMPORT.closeLeadingGap,
-                midiRole: MIDI_DIRECT_IMPORT.midiRole,
+                asMidiTake: MIDI_DIRECT_IMPORT.asMidiTake,
+                midiPitchSource: MIDI_DIRECT_IMPORT.midiPitchSource,
             }),
         ).unwrap();
         const clipId = (result as { newClipIds?: string[] } | null)?.newClipIds?.[0] ?? null;

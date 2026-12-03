@@ -6,9 +6,7 @@
 //! 搬家而来 —— 零行为变化；类型真值仍在 [`super::model`]。
 
 use super::model::*;
-use crate::midi_take::{
-    MidiPreviewPatch, MidiPreviewSettings, MidiTakeRole, PitchReferenceOptions,
-};
+use crate::midi_take::{MidiPreviewPatch, MidiPreviewSettings};
 
 impl TimelineState {
     /// 全部 Clip 统一规范化 Take：旧工程（takes 为空）由 active 投影生成
@@ -31,25 +29,31 @@ impl TimelineState {
         }
     }
 
-    /// 修改某条 Take 的 MIDI 角色。独立 App 的唯一写入口；插件侧由
-    /// `EditState.midi_roles` 持久化后在投影边界调用。
+    /// 修改某条 Take 的**音高来源**（I20）。独立 App 的唯一写入口；插件侧由
+    /// `EditState.midi_pitch_sources` 持久化后在投影边界调用。
     ///
-    /// `options` = 同时写入的音高参考选项（压平方式 / 填充空隙）。`None` 表示
-    /// "只改角色，不动已有选项" —— 这是从时间轴右键"作为音高参考"进来时的行为，
-    /// 也是 `set_midi_take_role` 保持向后兼容的关键。
-    pub fn set_midi_take_role(
+    /// `update.pitch_source = None` ⇒ 关掉来源。**内容一个音符都不动**：派生是内容的
+    /// 函数，取消派生不会改写内容（旧实现"切回 MIDI Take 时音符还在"的期待必须继续成立）。
+    ///
+    /// 【为什么不再同时改试听】音高来源与试听是两根正交的轴：用户可以既是来源又
+    /// 要试听，也可以两者都不是。开关只改开关。
+    ///
+    /// 【`keep_indices` 为什么用静音表达"只要这几枚"】静音是已有的、可见的、
+    /// 可撤销的、可编辑的内容属性，而 flatten 本来就跳过静音音符。用一个新的
+    /// "是否参与派生"标志会造出第二个"音符是否有效"的概念，而它与静音的区别
+    /// 用户永远说不清。
+    pub fn set_midi_pitch_source(
         &mut self,
         clip_id: &str,
         take_id: Option<&str>,
-        role: MidiTakeRole,
-        options: Option<PitchReferenceOptions>,
+        update: crate::state::PitchSourceUpdate,
     ) -> Result<(), String> {
         let clip = self
             .clips
             .iter_mut()
             .find(|clip| clip.id == clip_id)
             .ok_or_else(|| format!("clip_not_found: {clip_id}"))?;
-        let take = match take_id {
+        let take = match take_id.filter(|id| !id.is_empty()) {
             Some(id) => clip
                 .takes
                 .iter_mut()
@@ -66,12 +70,29 @@ impl TimelineState {
             .midi_take
             .as_mut()
             .ok_or_else(|| "not_a_midi_take".to_string())?;
-        data.role = role;
-        if let Some(options) = options {
-            data.pitch_reference = options;
+        // 【CAS 必须在任何写入之前】否则"哈希不符"会在内容已经被改了一半之后才报错。
+        if let Some(expected) = update
+            .expected_content_hash
+            .as_deref()
+            .filter(|hash| !hash.is_empty())
+        {
+            if data.content_hash != expected {
+                return Err("midi_pitch_source_stale".into());
+            }
         }
-        // 【不要覆盖试听开关】角色与试听是两根正交的轴：用户可以在 MIDI Take 上
-        // 关掉试听，也可以让音高参考试听。切换角色只改角色。
+        if let Some(keep) = update.keep_indices.as_deref() {
+            if keep.iter().any(|index| *index >= data.notes.len()) {
+                return Err("midi_pitch_source_invalid_index".into());
+            }
+            let wanted: std::collections::HashSet<usize> = keep.iter().copied().collect();
+            for (index, note) in data.notes.iter_mut().enumerate() {
+                note.muted = !wanted.contains(&index);
+            }
+        }
+        data.pitch_source = update.pitch_source;
+        // 静音改了内容（它进 content_hash），因此哈希必须重算。
+        data.refresh_hash();
+        // 旧镜像必须跟着来源走：时间轴的旧读取路径仍靠它画曲线。
         take.sync_legacy_midi_mirror();
         let active = clip.active_take().clone();
         active.apply_to_clip(clip);

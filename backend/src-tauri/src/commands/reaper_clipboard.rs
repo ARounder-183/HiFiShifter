@@ -245,7 +245,7 @@ pub(super) fn paste_reaper_clipboard(
     };
 
     // 解析并转换
-    let midi_role = state.ui_settings_snapshot().timeline_snap.reaper_midi_role();
+    let midi_role = state.ui_settings_snapshot().timeline_snap.reaper_midi_import_pitch_source();
     let result = match reaper_import::import_reaper_clipboard(
         &data,
         playhead_sec,
@@ -351,7 +351,7 @@ pub(super) fn paste_reaper_clipboard(
         let midi_root_tracks: Vec<String> = tl
             .clips
             .iter()
-            .filter(|c| c.is_pitch_reference())
+            .filter(|c| c.has_pitch_source())
             .filter_map(|c| tl.resolve_root_track_id(&c.track_id))
             .collect::<std::collections::HashSet<_>>()
             .into_iter()

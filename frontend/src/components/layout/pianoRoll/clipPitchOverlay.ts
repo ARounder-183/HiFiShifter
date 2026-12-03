@@ -1,3 +1,4 @@
+import { isPitchSourceClip, resolveClipContentKind } from "../../../utils/clipContentKind";
 import { CLIP_PITCH_OVERLAY_COLOR_COUNT } from "./colors";
 import { toFrame } from "./paramBlockProjection";
 
@@ -45,7 +46,8 @@ export interface ClipPitchOverlayClip {
     readonly sourcePath?: string;
     readonly midiNoteData?: readonly unknown[];
     readonly midiTakeNoteCount?: number;
-    readonly midiRole?: "midi_take" | "pitch_reference";
+    readonly midiContentKind?: "midi_take" | "pitch_reference";
+    readonly midiPitchSource?: boolean | null;
 }
 
 export interface ClipPitchCurveData {
@@ -198,9 +200,12 @@ export function buildClipPitchOverlays(args: {
     const eligible: EligibleClip[] = [];
     clips.forEach((clip, zOrder) => {
         if (!groupTrackIds.has(clip.trackId) || clip.muted === true) return;
-        // 普通 MIDI Take 不是音高参考：它的音符由时间轴画块，不能把后端
-        // 可能残留的曲线当成原声 F0 画进参数编辑器。
-        if (clip.midiRole === "midi_take" || clip.midiTakeNoteCount != null) return;
+        /*
+         * 【谁有曲线】音频片段有原声 F0；**作为音高来源**的 MIDI 片段有派生线。
+         * 普通 MIDI Take 两者都没有 —— 它的音符由时间轴画块，把后端可能残留的
+         * 曲线当成原声 F0 画进参数编辑器是纯粹的错画。
+         */
+        if (resolveClipContentKind(clip) !== "audio" && !isPitchSourceClip(clip)) return;
         const curve = curves[clip.id];
         if (curve === undefined || !Number.isFinite(curve.curveStartSec)) return;
         const framePeriodMs = curve.framePeriodMs;
@@ -256,7 +261,8 @@ export function buildClipPitchOverlays(args: {
             framePeriodMs: curve.framePeriodMs,
             midiCurve: curve.midiCurve,
             kind:
-                clip.midiRole === "pitch_reference" ||
+                isPitchSourceClip(clip) ||
+                clip.midiContentKind === "pitch_reference" ||
                 (clip.midiNoteData !== undefined && clip.midiNoteData.length > 0)
                     ? "midiReference"
                     : "sourceF0",

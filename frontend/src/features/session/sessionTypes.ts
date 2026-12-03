@@ -276,7 +276,9 @@ export interface ClipTakeInfo {
     midiTakeNoteData?: MidiNoteEvent[];
     midiTakeNoteCount?: number;
     midiTakeLengthSec?: number;
-    midiRole?: "midi_take" | "pitch_reference";
+    midiContentKind?: "midi_take" | "pitch_reference";
+    /** 这条 take 是不是音高来源（与内容种类正交）。 */
+    midiPitchSource?: boolean;
     midiPreviewEnabled?: boolean;
     midiPreviewGainDb?: number;
     /** MIDI 内容哈希（lite 载荷也携带；编辑器判断缓存是否失效用）。 */
@@ -403,7 +405,9 @@ export interface ClipInfo {
     midiTakeNoteData?: MidiNoteEvent[];
     midiTakeNoteCount?: number;
     midiTakeLengthSec?: number;
-    midiRole?: "midi_take" | "pitch_reference";
+    midiContentKind?: "midi_take" | "pitch_reference";
+    /** 这条 take 是不是音高来源（与内容种类正交）。 */
+    midiPitchSource?: boolean;
     midiPreviewEnabled?: boolean;
     midiPreviewGainDb?: number;
     /** MIDI 内容哈希（lite 载荷也携带；编辑器判断缓存是否失效用）。 */

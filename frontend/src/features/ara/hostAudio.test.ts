@@ -215,17 +215,21 @@ describe("hostMediaState", () => {
         expect(
             hostMediaState({
                 sourcePath: undefined,
-                midiRole: "midi_take",
+                midiContentKind: "midi_take",
                 midiTakeNoteCount: 4,
                 hostMedia: "pending",
             }),
         ).toBe("midi_ready");
         // 空 MIDI Take（0 个音符）同样不是占位：它仍然是 MIDI 内容。
         expect(
-            hostMediaState({ sourcePath: undefined, midiRole: "midi_take", hostMedia: "pending" }),
+            hostMediaState({
+                sourcePath: undefined,
+                midiContentKind: "midi_take",
+                hostMedia: "pending",
+            }),
         ).toBe("midi_ready");
         // 音高参考块同理。
-        expect(hostMediaState({ sourcePath: undefined, midiRole: "pitch_reference" })).toBe(
+        expect(hostMediaState({ sourcePath: undefined, midiContentKind: "pitch_reference" })).toBe(
             "midi_ready",
         );
     });

@@ -70,7 +70,7 @@ export function useTimelineMidiActions({
                     false,
                     args.clipboardGuid,
                     args.options.closeLeadingGap,
-                    "midi_take",
+                    false,
                 );
                 return;
             }
@@ -85,7 +85,8 @@ export function useTimelineMidiActions({
                     specifiedBpm: args.options.specifiedBpm,
                     clipboardGuid: args.clipboardGuid,
                     closeLeadingGap: args.options.closeLeadingGap,
-                    midiRole: "midi_take",
+                    asMidiTake: true,
+                    midiPitchSource: false,
                 }),
             );
         },
@@ -122,7 +123,7 @@ export function useTimelineMidiActions({
                 return;
             }
             const target = sessionRef.current.clips.find((clip) => clip.id === clipId);
-            if (target?.midiRole === "midi_take") {
+            if (target?.midiContentKind === "midi_take") {
                 void paramsApi
                     .replaceMidiTake({
                         clipId,

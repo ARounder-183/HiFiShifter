@@ -2793,10 +2793,9 @@ pub(super) fn dispatch(
                 Err(error) => Ok(serde_json::json!({"ok": false, "error": error})),
             }
         }
-        "set_midi_take_role" | "set_midi_preview" => {
+        "set_midi_pitch_source" | "set_midi_preview" => {
             let clip_id = input["clipId"].as_str().ok_or("clipId missing")?.to_owned();
             let take_id = input["takeId"].as_str().map(str::to_owned);
-            let role = input["role"].as_str().unwrap_or("midi_take");
             let enabled = input["enabled"].as_bool().unwrap_or(false);
             let gain_db = input["gainDb"].as_f64().map(|value| value as f32);
             let document = session.document().ok_or("document closed")?;
@@ -2820,38 +2819,61 @@ pub(super) fn dispatch(
             };
             let mut tl = session.timeline.lock_or_recover();
             let mutable_id = clip_id.clone();
-            if command == "set_midi_take_role" {
-                let role = if role == "pitch_reference" {
-                    hifishifter_kernel::midi_take::MidiTakeRole::PitchReference
-                } else {
-                    hifishifter_kernel::midi_take::MidiTakeRole::MidiTake
+            if command == "set_midi_pitch_source" {
+                /*
+                 * `pitchSource` 是**整份来源规则**，三种载荷各有一义：
+                 *
+                 * - 键缺失 ⇒ 不改（旧入口只改压平方式时走这条）；
+                 * - `null` ⇒ 关掉来源（内容一个音符都不动）；
+                 * - 对象   ⇒ 打开 / 更新来源。
+                 *
+                 * 【为什么整份而不是补丁】来源规则的三个字段互相约束（掩码为空
+                 * 与空内容同义），分三次写会经过两个中间态，而每个中间态都会被
+                 * 一次装配看见。
+                 */
+                let requested = match input.get("pitchSource") {
+                    None => None,
+                    Some(value) if value.is_null() => Some(None),
+                    Some(value) => Some(Some(
+                        serde_json::from_value::<hifishifter_kernel::midi_take::PitchSourceOptions>(
+                            value.clone(),
+                        )
+                        .map_err(|error| format!("pitchSource invalid: {error}"))?,
+                    )),
                 };
-                // 【可选】音高参考的压平策略 / 填充空隙。未传 = 保持现有值
-                // （时间轴右键"作为音高参考"走的就是这一条）。
-                let pitch_reference = input
-                    .get("pitchReference")
-                    .filter(|value| !value.is_null())
-                    .map(|value| {
-                        serde_json::from_value::<
-                            hifishifter_kernel::midi_take::PitchReferenceOptions,
-                        >(value.clone())
+                let current = tl
+                    .clips
+                    .iter()
+                    .find(|clip| clip.id == mutable_id)
+                    .and_then(|clip| {
+                        let wanted = take_id.as_deref();
+                        clip.takes
+                            .iter()
+                            .find(|take| wanted.is_none_or(|id| take.id == id))
                     })
-                    .transpose()
-                    .map_err(|error| format!("pitchReference invalid: {error}"))?;
-                tl.set_midi_take_role(
+                    .and_then(|take| take.midi_take.as_ref())
+                    .and_then(|data| data.pitch_source);
+                let next = requested.unwrap_or(current);
+                /*
+                 * 【`keep_indices` 只在独立 App 里生效】插件里音符的权威在宿主，
+                 * 静音要写回宿主 chunk；这条路径尚未接（见计划 N-03 的同一条理由）。
+                 * 传 `None` 而不是"尽力而为"：半套写入比明确不支持更难排查。
+                 */
+                tl.set_midi_pitch_source(
                     &mutable_id,
                     take_id.as_deref(),
-                    role,
-                    pitch_reference.clone(),
+                    hifishifter_kernel::state::PitchSourceUpdate {
+                        pitch_source: next,
+                        keep_indices: None,
+                        expected_content_hash: None,
+                    },
                 )
                 .map_err(|error| error.to_string())?;
-                {
-                    let mut edits = document.edits.lock_or_recover();
-                    edits.midi_roles.insert(take_key.clone(), role);
-                    if let Some(options) = pitch_reference {
-                        edits.midi_pitch_references.insert(take_key, options);
-                    }
-                }
+                document
+                    .edits
+                    .lock_or_recover()
+                    .midi_pitch_sources
+                    .insert(take_key.clone(), next);
             } else {
                 // 【补丁语义】只改用户真正动过的字段；音色/复音数等未传字段
                 // 保持原值，不被 MidiPreviewSettings::default() 重置。

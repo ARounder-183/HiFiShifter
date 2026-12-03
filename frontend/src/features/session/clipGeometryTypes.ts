@@ -58,7 +58,8 @@ export interface ClipSourceTake {
     readonly midiNoteData?: Array<ClipSourceMidiNote>;
     readonly midiTakeNoteData?: Array<ClipSourceMidiNote>;
     readonly midiTakeLengthSec?: number | null;
-    readonly midiRole?: "midi_take" | "pitch_reference";
+    readonly midiContentKind?: "midi_take" | "pitch_reference";
+    readonly midiPitchSource?: boolean;
 }
 
 /**
@@ -134,7 +135,8 @@ export interface ClipSourceGeometry {
     readonly midiNoteData?: Array<ClipSourceMidiNote>;
     readonly midiTakeNoteData?: Array<ClipSourceMidiNote>;
     readonly midiTakeLengthSec?: number | null;
-    readonly midiRole?: "midi_take" | "pitch_reference";
+    readonly midiContentKind?: "midi_take" | "pitch_reference";
+    readonly midiPitchSource?: boolean;
 }
 
 function cloneSpans(
@@ -224,6 +226,7 @@ export function toClipSourceGeometry(clip: ClipSourceGeometry): ClipSourceGeomet
         midiNoteData: cloneMidiNotes(clip.midiNoteData),
         midiTakeNoteData: cloneMidiNotes(clip.midiTakeNoteData),
         midiTakeLengthSec: clip.midiTakeLengthSec ?? null,
-        midiRole: clip.midiRole,
+        midiContentKind: clip.midiContentKind,
+        midiPitchSource: clip.midiPitchSource,
     };
 }

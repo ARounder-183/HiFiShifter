@@ -83,17 +83,21 @@ pub struct TimelineSnapSettings {
     /// MIDI 音高吸附范围：clip / root / reference。
     #[serde(default = "default_midi_pitch_snap_scope")]
     pub midi_pitch_snap_scope: String,
-    /// REAPER 工程 / REAPER 剪贴板导入的 MIDI item 落到哪种角色。
+    /// REAPER 工程 / REAPER 剪贴板导入的 MIDI item 是否**作为音高来源**。
     ///
-    /// 【为什么默认仍是 pitch_reference】REAPER 里 MIDI item 最常见的用途是给
-    /// 人声当参考线（覆盖 pitch 曲线）；改成 midi_take 会静默改变既有工程的
-    /// 打开效果。想要 MIDI 内容本身，用户在片段右键菜单里一键转换即可。
-    #[serde(default = "default_reaper_midi_import_role")]
-    pub reaper_midi_import_role: String,
+    /// 【为什么默认是 true】REAPER 里 MIDI item 最常见的用途是给人声当参考线
+    /// （覆盖 pitch 曲线）；改成 false 会静默改变既有工程的打开效果。想要"只是
+    /// 一段 MIDI 内容"，用户在片段右键里取消来源即可 —— 而且**不必**再选一次，
+    /// 因为来源与内容现在可以同时成立。
+    #[serde(default = "default_reaper_midi_import_pitch_source")]
+    pub reaper_midi_import_pitch_source: bool,
+    /// 旧设置（字符串角色）。读到就折算进上面的布尔，随后清空，永不落盘。
+    #[serde(default, skip_serializing, rename = "reaperMidiImportRole")]
+    pub legacy_reaper_midi_import_role: Option<String>,
 }
 
-fn default_reaper_midi_import_role() -> String {
-    "pitch_reference".to_string()
+fn default_reaper_midi_import_pitch_source() -> bool {
+    true
 }
 
 fn default_midi_pitch_snap_scope() -> String {
@@ -144,7 +148,8 @@ impl Default for TimelineSnapSettings {
             double_click_midi_clip_opens_editor: true,
             show_midi_notes_in_param_editor: true,
             midi_pitch_snap_scope: default_midi_pitch_snap_scope(),
-            reaper_midi_import_role: default_reaper_midi_import_role(),
+            reaper_midi_import_pitch_source: default_reaper_midi_import_pitch_source(),
+            legacy_reaper_midi_import_role: None,
         }
     }
 }
@@ -205,23 +210,17 @@ impl TimelineSnapSettings {
         if !Self::valid_grid(&self.selection_multiple) {
             self.selection_multiple = default_grid_size();
         }
-        if !Self::valid_midi_role(&self.reaper_midi_import_role) {
-            self.reaper_midi_import_role = default_reaper_midi_import_role();
+        // 旧设置迁移：`"midi_take"` ⇒ 不设来源；其余（含手改坏的取值）⇒ 设来源。
+        // 【为什么坏值按"是来源"处理】默认值是 true；把坏值当成 false 会让一份
+        // 手改坏的配置静默改变所有旧工程的打开效果。
+        if let Some(role) = self.legacy_reaper_midi_import_role.take() {
+            self.reaper_midi_import_pitch_source = role != "midi_take";
         }
     }
 
-    /// 合法的 MIDI 角色取值（手改坏的配置不能落到导入路径上）。
-    pub fn valid_midi_role(value: &str) -> bool {
-        matches!(value, "midi_take" | "pitch_reference")
-    }
-
-    /// REAPER 导入时 MIDI item 应落到的角色（非法值按音高参考处理）。
-    pub fn reaper_midi_role(&self) -> crate::midi_take::MidiTakeRole {
-        if self.reaper_midi_import_role == "midi_take" {
-            crate::midi_take::MidiTakeRole::MidiTake
-        } else {
-            crate::midi_take::MidiTakeRole::PitchReference
-        }
+    /// REAPER 导入时 MIDI item 是否作为音高来源。
+    pub fn reaper_midi_import_pitch_source(&self) -> bool {
+        self.reaper_midi_import_pitch_source
     }
 }
 
@@ -2227,37 +2226,53 @@ mod tests {
     use super::{acquire_config_file_lock, UiSettings};
     use crate::time_stretch::UserStretchAlgorithm;
 
-    /// REAPER 导入的 MIDI 角色：默认音高参考，只有显式写 `midi_take` 才变。
+    /// REAPER 导入的 MIDI 默认**作为音高来源**；旧字符串设置单向迁移。
     ///
-    /// 【为什么要钉死默认值】它决定"打开一个旧 .rpp"看到的是音高参考还是 MIDI 内容；
-    /// 默认值一变，所有既有工程的打开效果都会跟着变。
+    /// 【为什么要钉死默认值】它决定"打开一个旧 .rpp"看到的是音高参考线还是
+    /// 一段普通 MIDI 内容；默认值一变，所有既有工程的打开效果都会跟着变。
     #[test]
-    fn reaper_midi_import_role_defaults_to_pitch_reference() {
+    fn reaper_midi_import_defaults_to_a_pitch_source() {
         let settings: UiSettings = serde_json::from_value(serde_json::json!({}))
             .expect("空配置必须能读");
-        assert_eq!(settings.timeline_snap.reaper_midi_import_role, "pitch_reference");
-        assert_eq!(
-            settings.timeline_snap.reaper_midi_role(),
-            crate::midi_take::MidiTakeRole::PitchReference
-        );
+        assert!(settings.timeline_snap.reaper_midi_import_pitch_source());
+        assert!(settings.timeline_snap.legacy_reaper_midi_import_role.is_none());
 
         let explicit: UiSettings = serde_json::from_value(serde_json::json!({
-            "timelineSnap": { "reaperMidiImportRole": "midi_take" }
+            "timelineSnap": { "reaperMidiImportPitchSource": false }
         }))
         .expect("显式配置必须能读");
-        assert_eq!(
-            explicit.timeline_snap.reaper_midi_role(),
-            crate::midi_take::MidiTakeRole::MidiTake
-        );
+        assert!(!explicit.timeline_snap.reaper_midi_import_pitch_source());
 
-        // 手改坏的取值不能落到导入路径上：按音高参考处理。
-        let broken: UiSettings = serde_json::from_value(serde_json::json!({
-            "timelineSnap": { "reaperMidiImportRole": "nonsense" }
+        // 旧设置：`"midi_take"` ⇒ 不设来源。
+        let mut legacy: UiSettings = serde_json::from_value(serde_json::json!({
+            "timelineSnap": { "reaperMidiImportRole": "midi_take" }
         }))
-        .expect("坏值也必须能读");
+        .expect("旧配置必须能读");
+        legacy.timeline_snap.normalize();
+        assert!(!legacy.timeline_snap.reaper_midi_import_pitch_source());
+        assert!(legacy.timeline_snap.legacy_reaper_midi_import_role.is_none());
+
+        // 旧设置：`"pitch_reference"` / 手改坏的值 ⇒ 是来源（默认值优先）。
+        for role in ["pitch_reference", "nonsense"] {
+            let mut legacy: UiSettings = serde_json::from_value(serde_json::json!({
+                "timelineSnap": { "reaperMidiImportRole": role }
+            }))
+            .expect("旧配置必须能读");
+            legacy.timeline_snap.normalize();
+            assert!(legacy.timeline_snap.reaper_midi_import_pitch_source(), "{role}");
+        }
+
+        // 迁移是单向的：落盘不再写旧键。
+        let mut migrated: UiSettings = serde_json::from_value(serde_json::json!({
+            "timelineSnap": { "reaperMidiImportRole": "midi_take" }
+        }))
+        .expect("旧配置必须能读");
+        migrated.timeline_snap.normalize();
+        let written = serde_json::to_value(&migrated).unwrap();
+        assert!(written["timelineSnap"].get("reaperMidiImportRole").is_none());
         assert_eq!(
-            broken.timeline_snap.reaper_midi_role(),
-            crate::midi_take::MidiTakeRole::PitchReference
+            written["timelineSnap"]["reaperMidiImportPitchSource"],
+            serde_json::json!(false)
         );
     }
 

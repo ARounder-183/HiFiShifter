@@ -10,7 +10,7 @@ import { MIDI_DIRECT_IMPORT, planMidiDirectImport } from "./midiImport";
 
 describe("MIDI_DIRECT_IMPORT 的默认值", () => {
     it("角色是 MIDI 片段（音高参考是一个内容角色，不是导入目标）", () => {
-        expect(MIDI_DIRECT_IMPORT.midiRole).toBe("midi_take");
+        expect(MIDI_DIRECT_IMPORT.asMidiTake).toBe(true);
     });
 
     it("多轨合并、关闭开头空隙、BPM 取文件自身", () => {

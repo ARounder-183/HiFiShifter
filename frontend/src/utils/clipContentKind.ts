@@ -1,24 +1,29 @@
 /**
- * Clip 内容类型：音频 / 音高参考 / 普通 MIDI Take。
+ * Clip 内容类型：音频 / 旧音高参考镜像 / MIDI Take。
  *
  * 这个判据以前散落在各个组件里，而且大多数只检查 midiNoteCount，导致
  * MIDI Take（midiTakeNoteCount）在 header 命中、提示、菜单里被当成音频。
- * 统一到这里，role 永远优先于旧镜像字段。
+ * 统一到这里，内容种类永远优先于旧镜像字段。
+ *
+ * 【注意 "音高来源" 不在这里】来源是内容上的一个**可选派生**（见
+ * `isPitchSourceClip`），不是第三种内容种类 —— 一条 MIDI Take 可以同时是来源。
  */
 export type ClipContentKind = "audio" | "pitch_reference" | "midi_take";
 
 export interface ClipContentFields {
-    midiRole?: "midi_take" | "pitch_reference" | string | null;
+    midiContentKind?: "midi_take" | "pitch_reference" | string | null;
     midiNoteCount?: number | null;
     midiTakeNoteCount?: number | null;
+    /** 这条 take 是不是音高来源（与内容种类正交）。 */
+    midiPitchSource?: boolean | null;
 }
 
 export function resolveClipContentKind(
     clip: ClipContentFields | null | undefined,
 ): ClipContentKind {
     if (!clip) return "audio";
-    if (clip.midiRole === "pitch_reference") return "pitch_reference";
-    if (clip.midiRole === "midi_take") return "midi_take";
+    if (clip.midiContentKind === "pitch_reference") return "pitch_reference";
+    if (clip.midiContentKind === "midi_take") return "midi_take";
     // 旧载荷没有 role：有 midi_take 音符计数即新 MIDI Take；否则旧
     // midi_note_data 镜像按历史语义就是音高参考。
     if (clip.midiTakeNoteCount != null) return "midi_take";
@@ -36,4 +41,18 @@ export function isPitchReferenceClip(clip: ClipContentFields | null | undefined)
 
 export function isMidiTakeClip(clip: ClipContentFields | null | undefined): boolean {
     return resolveClipContentKind(clip) === "midi_take";
+}
+
+/**
+ * 这条片段是否**作为音高来源**覆盖原声（I20 的唯一前端判据）。
+ *
+ * 【为什么旧载荷要特殊处理】旧后端没有 `midi_pitch_source` 字段，而当时的
+ * `pitch_reference` 内容种类在历史语义上就是"覆盖原声"。缺字段时退回那条判据，
+ * 而不是把整条曲线判成"不该画"。
+ */
+export function isPitchSourceClip(clip: ClipContentFields | null | undefined): boolean {
+    if (!clip) return false;
+    if (clip.midiPitchSource === true) return true;
+    if (clip.midiPitchSource === false) return false;
+    return resolveClipContentKind(clip) === "pitch_reference";
 }

@@ -138,7 +138,15 @@ export function MidiEditorPanel(_props: Props) {
         selectedNotes.length > 0 && !mixedChannel ? Math.round(selectedNotes[0]!.channel) : null;
     const commonMuted = selectedNotes.length > 0 && !mixedMuted ? selectedNotes[0]!.muted : null;
     const itemResizable = resolveItemEndResizeBlock(shell.itemTarget) === null;
-    const role = shell.snapshot?.role ?? "midi_take";
+    /*
+     * 音高来源的三件事（I20）：是不是来源、规则是什么、选区落在哪几路。
+     *
+     * 【为什么逐字段发布而不是发一个对象】对象每次渲染都是新引用，effect 会每次
+     * 触发、菜单栏跟着每次重渲染；字段列表能精确到"真的变了才 dispatch"。
+     */
+    const pitchSourceOptions = shell.snapshot?.pitchSource ?? null;
+    const pitchSource = pitchSourceOptions != null;
+    const selectionChannels = shell.selectionChannels;
     const ghostNotes = shell.midiSettings?.showGhosts ?? false;
 
     React.useEffect(() => {
@@ -150,7 +158,9 @@ export function MidiEditorPanel(_props: Props) {
                 playheadInClip: shell.playheadInClip,
                 clipboardCount: shell.noteClipboard.length,
                 itemResizable,
-                role,
+                pitchSource,
+                pitchSourceOptions,
+                selectionChannels,
                 common:
                     selectedNotes.length === 0
                         ? null
@@ -174,7 +184,9 @@ export function MidiEditorPanel(_props: Props) {
         mixedMuted,
         mixedPitch,
         mixedVelocity,
-        role,
+        pitchSource,
+        pitchSourceOptions,
+        selectionChannels,
         shell.isActive,
         shell.canWrite,
         shell.noteClipboard.length,
@@ -207,7 +219,9 @@ export function MidiEditorPanel(_props: Props) {
                     playheadInClip: false,
                     clipboardCount: 0,
                     itemResizable: false,
-                    role: "midi_take",
+                    pitchSource: false,
+                    pitchSourceOptions: null,
+                    selectionChannels: [],
                     common: null,
                     selectionMixed: {
                         pitch: false,
@@ -275,8 +289,10 @@ export function MidiEditorPanel(_props: Props) {
                 preview={shell.preview ?? null}
                 isDark={shell.isDark}
                 applyPreview={shell.applyPreview}
-                pitchReference={shell.snapshot?.data.pitchReference}
-                setPitchReferenceOptions={shell.setPitchReferenceOptions}
+                pitchSource={shell.snapshot?.data.pitchSource}
+                setPitchSourceOptions={shell.setPitchSourceOptions}
+                derivedNoteCount={shell.snapshot?.pitchSourceNotes.length ?? 0}
+                channelTheme={shell.isDark ? "dark" : "light"}
                 snapshotData={shell.snapshot?.data ?? null}
                 itemLengthSec={shell.itemTarget.kind === "item" ? shell.itemTarget.lengthSec : null}
                 primaryTimeUnit={shell.primaryTimeUnit}
@@ -295,7 +311,7 @@ export function MidiEditorPanel(_props: Props) {
                     t: shell.t,
                     tVars: shell.tVars,
                 }}
-                pitchExtract={shell.pitchExtract}
+                pitchBake={shell.pitchBake}
                 stretchSelection={shell.stretchSelection}
                 onClipCreated={() => {}}
                 t={shell.t}

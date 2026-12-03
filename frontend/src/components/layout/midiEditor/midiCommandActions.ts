@@ -61,9 +61,12 @@ import {
     type MidiTakeSnapshot,
 } from "../../../features/midiEditor/types";
 import {
-    toBackendMidiPitchReference,
-    type MidiPitchReferenceOptions,
-} from "../../../features/midiEditor/pitchReference";
+    DEFAULT_MIDI_PITCH_SOURCE,
+    MIDI_PITCH_SOURCE_ALL_CHANNELS,
+    pitchSourceChannelMask,
+    toBackendPitchSource,
+    type MidiPitchSourceOptions,
+} from "../../../features/midiEditor/pitchSource";
 import {
     applyMidiOpsLocally,
     buildOpsForNextNotes,
@@ -544,30 +547,130 @@ export async function joinSelected(ctx: MidiCommandContext) {
     );
 }
 
-export async function changeRole(
+/** 选区出现的通道掩码（没有选区时退回"全部通道"）。 */
+function selectionChannelMask(ctx: MidiCommandContext): number {
+    const notes = ctx.baseNotes();
+    const channels = ctx
+        .selectedIndices()
+        .map((index) => notes[index]?.channel)
+        .filter((channel): channel is number => channel != null);
+    const mask = pitchSourceChannelMask(channels);
+    return mask === 0 ? MIDI_PITCH_SOURCE_ALL_CHANNELS : mask;
+}
+
+/**
+ * 把来源规则写回内核（**唯一出口**）。
+ *
+ * 【为什么"来源"与"只让哪几枚参与"必须同一条命令】用户按一次菜单项，撤销也只有
+ * 一步。拆成两条 IPC 会得到两个撤销步，而中间态是"来源已开、其余音符还没静音" ——
+ * 那一刻派生线是整条 take 的，不是用户选的那几枚。
+ */
+async function applyPitchSource(
     ctx: MidiCommandContext,
-    role: "midi_take" | "pitch_reference",
-    pitchReference?: MidiPitchReferenceOptions,
+    next: MidiPitchSourceOptions | null,
+    keepIndices?: readonly number[],
 ) {
-    const { clip, dispatch, refreshTake, takeId } = ctx;
+    const { clip, dispatch, refreshTake, showError, snapshotRef, t, takeId } = ctx;
     if (!clip) return;
-    await paramsApi.setMidiTakeRole(
+    const result = await paramsApi.setMidiPitchSource(
         clip.id,
         takeId || null,
-        role,
-        pitchReference ? toBackendMidiPitchReference(pitchReference) : undefined,
+        next ? toBackendPitchSource(next) : null,
+        keepIndices ? [...keepIndices] : undefined,
+        keepIndices ? (snapshotRef.current?.contentHash ?? undefined) : undefined,
     );
+    if (result && result.ok === false) {
+        const code = String(result.error ?? "");
+        showError(
+            t(
+                code === "midi_pitch_source_stale"
+                    ? "midi_pitch_source_stale"
+                    : "midi_pitch_source_failed",
+            ),
+            code,
+        );
+        return;
+    }
     await dispatch(fetchTimeline());
     await refreshTake({ silent: true });
 }
 
-export async function setPitchReferenceOptions(
+/** 当前来源规则（不是来源 ⇒ `null`）。 */
+export function currentPitchSource(ctx: MidiCommandContext): MidiPitchSourceOptions | null {
+    return ctx.snapshotRef.current?.pitchSource ?? null;
+}
+
+/**
+ * 打开 / 关闭来源（I20）。
+ *
+ * 【打开时的默认值由选区推出】"我想让这几枚当参考"是最常见的意图；选区恰好落在
+ * 一个通道上时，取最高音会挑到别的乐器。用户不满意再进设置。
+ */
+export async function togglePitchSource(ctx: MidiCommandContext) {
+    if (currentPitchSource(ctx)) {
+        await applyPitchSource(ctx, null);
+        return;
+    }
+    await applyPitchSource(ctx, {
+        channels: selectionChannelMask(ctx),
+        flatten: "highest",
+        fillGaps: false,
+    });
+}
+
+export async function setPitchSourceFlatten(
     ctx: MidiCommandContext,
-    options: MidiPitchReferenceOptions,
+    flatten: "highest" | "lowest",
 ) {
-    const { snapshotRef } = ctx;
-    const role = snapshotRef.current?.role ?? "midi_take";
-    await changeRole(ctx, role, options);
+    const current = currentPitchSource(ctx);
+    if (!current) return;
+    await applyPitchSource(ctx, { ...current, flatten });
+}
+
+/** 设置对话框的提交入口（整份规则）。 */
+export async function setPitchSourceOptions(
+    ctx: MidiCommandContext,
+    options: MidiPitchSourceOptions,
+) {
+    await applyPitchSource(ctx, options);
+}
+
+export async function setPitchSourceAllChannels(ctx: MidiCommandContext) {
+    const current = currentPitchSource(ctx);
+    if (!current) return;
+    await applyPitchSource(ctx, { ...current, channels: MIDI_PITCH_SOURCE_ALL_CHANNELS });
+}
+
+export async function togglePitchSourceFillGaps(ctx: MidiCommandContext) {
+    const current = currentPitchSource(ctx);
+    if (!current) return;
+    await applyPitchSource(ctx, { ...current, fillGaps: !current.fillGaps });
+}
+
+export async function setPitchSourceFromChannels(ctx: MidiCommandContext) {
+    const current = currentPitchSource(ctx);
+    await applyPitchSource(ctx, {
+        ...(current ?? DEFAULT_MIDI_PITCH_SOURCE),
+        channels: selectionChannelMask(ctx),
+    });
+}
+
+/**
+ * 仅以选中音符为来源（路径 B）。
+ *
+ * 【为什么用静音表达"只要这几枚"】静音是已有的、可见的、可撤销的、可编辑的内容
+ * 属性，而 flatten 本来就跳过静音音符。用一个新的"是否参与派生"标志会造出第二个
+ * "音符是否有效"的概念，而它与静音的区别用户永远说不清。
+ */
+export async function setPitchSourceFromSelection(ctx: MidiCommandContext) {
+    const indices = ctx.selectedIndices();
+    if (indices.length === 0) return;
+    const current = currentPitchSource(ctx);
+    await applyPitchSource(
+        ctx,
+        { ...(current ?? DEFAULT_MIDI_PITCH_SOURCE), channels: selectionChannelMask(ctx) },
+        indices,
+    );
 }
 
 export async function applyPreview(ctx: MidiCommandContext, patch: MidiPreviewSettings) {

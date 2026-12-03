@@ -5,7 +5,7 @@ import type {
     TimelineResult,
 } from "../../types/api";
 
-import type { MidiExtractRequestPayload } from "../../features/midiEditor/pitchReferenceExtract";
+import type { MidiBakeRequestPayload } from "../../features/midiEditor/pitchSourceBake";
 import { invoke } from "../invoke";
 import {
     decodeParamFramesFromBase64,
@@ -317,7 +317,7 @@ export const paramsApi = {
         importMidiBpmAsProject?: boolean,
         clipboardGuid?: string,
         closeLeadingGap?: boolean,
-        midiRole?: "midi_take" | "pitch_reference",
+        midiPitchSource?: boolean,
     ) =>
         invoke<TimelineResult & { ok: boolean; error?: string }>(
             "import_midi_as_take",
@@ -331,7 +331,7 @@ export const paramsApi = {
             importMidiBpmAsProject,
             clipboardGuid ?? null,
             closeLeadingGap,
-            midiRole,
+            midiPitchSource,
         ),
 
     importMidiAsHostTake: (
@@ -345,7 +345,7 @@ export const paramsApi = {
         importMidiBpmAsProject?: boolean,
         clipboardGuid?: string,
         closeLeadingGap?: boolean,
-        midiRole?: "midi_take" | "pitch_reference",
+        midiPitchSource?: boolean,
     ) =>
         invoke<TimelineResult & { ok: boolean; error?: string }>(
             "import_midi_as_host_take",
@@ -359,7 +359,7 @@ export const paramsApi = {
             importMidiBpmAsProject,
             clipboardGuid ?? null,
             closeLeadingGap,
-            midiRole,
+            midiPitchSource,
         ),
 
     replaceMidiAsHostTake: (
@@ -409,23 +409,33 @@ export const paramsApi = {
         ),
 
     /**
-     * 切换 MIDI Take 的角色，并可选地同时写入音高参考选项。
+     * 设置 / 取消一条 MIDI Take 的**音高来源**（I20）。
      *
-     * 【为什么合成一条命令】"转成音高参考 + 选好压平方式"是一次用户操作，必须
-     * 落成一个撤销单元；分成两条命令会出现"角色已经转了、选项还没写"的中间态。
+     * `null` = 关掉来源；内容一个音符都不动。
+     *
+     * 【为什么合成一条命令】"打开来源 + 选好掩码与压平方式"是一次用户操作，必须
+     * 落成一个撤销单元；分成两条命令会出现"来源已经打开、掩码还没写"的中间态，
+     * 而那个中间态会被一次装配看见。
      */
-    setMidiTakeRole: (
+    setMidiPitchSource: (
         clipId: string,
         takeId: string | null,
-        role: "midi_take" | "pitch_reference",
-        pitchReference?: { fill_gaps: boolean; flatten: unknown },
+        pitchSource: { channels: number; flatten: "highest" | "lowest"; fill_gaps: boolean } | null,
+        /**
+         * 只让这些音符参与派生（其余静音）。
+         *
+         * 【为什么与来源同一条命令】一次菜单点击 = 一个撤销步。分开两次 IPC 会留下
+         * "来源已开、其余音符还没静音"的中间态，而那一刻派生线是整条 take 的。
+         */
+        keepIndices?: readonly number[],
+        /** 内容哈希 CAS：菜单打开之后内容被改过就拒绝（否则会静音错音符）。 */
+        expectedContentHash?: string,
     ) =>
         invoke<TimelineResult & { ok: boolean; error?: string }>(
-            "set_midi_take_role",
+            "set_midi_pitch_source",
             clipId,
             takeId,
-            role,
-            pitchReference,
+            { pitchSource, keepIndices, expectedContentHash },
         ),
 
     setMidiPreview: (
@@ -449,16 +459,13 @@ export const paramsApi = {
         ),
 
     /**
-     * 从一条 MIDI Take 的**一部分**提取音高参考片段。
+     * 把音高来源烘焙成一条独立片段。
      *
-     * 【为什么是一条命令】一次提取要建 N 条片段 + N 条轨道 + 可能删源音符，全部必须
-     * 落在**一个** checkpoint 里。拆成多次 IPC 就变成 N 个撤销步。
+     * 【为什么是一条命令】建片段 + 建轨道 + 写内容必须落在**一个** checkpoint 里；
+     * 拆成多次 IPC 就变成多个撤销步。
      */
-    extractMidiPitchReference: (request: MidiExtractRequestPayload) =>
-        invoke<TimelineResult & { ok: boolean; error?: string }>(
-            "extract_midi_pitch_reference",
-            request,
-        ),
+    bakeMidiPitchSource: (request: MidiBakeRequestPayload) =>
+        invoke<TimelineResult & { ok: boolean; error?: string }>("bake_midi_pitch_source", request),
 
     /**
      * 导出某个 MIDI Take。
@@ -553,7 +560,7 @@ export const paramsApi = {
         startSec: number,
         lengthSec: number,
         name: string,
-        role: "midi_take" | "pitch_reference",
+        pitchSource?: boolean,
     ) =>
         invoke<TimelineResult & { ok: boolean; error?: string }>(
             "create_midi_clip",
@@ -561,7 +568,7 @@ export const paramsApi = {
             startSec,
             lengthSec,
             name,
-            role,
+            pitchSource,
         ),
 
     createMidiItem: (
@@ -569,7 +576,7 @@ export const paramsApi = {
         startSec: number,
         lengthSec: number,
         name: string,
-        role: "midi_take" | "pitch_reference",
+        pitchSource?: boolean,
     ) =>
         invoke<{ ok: boolean; error?: string }>(
             "create_midi_item",
@@ -577,7 +584,7 @@ export const paramsApi = {
             startSec,
             lengthSec,
             name,
-            role,
+            pitchSource,
         ),
 
     replaceMidiTake: (payload: {

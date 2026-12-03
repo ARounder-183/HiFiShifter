@@ -6,14 +6,14 @@ describe("resolveClipContentKind", () => {
     it("prefers the explicit role over legacy note counts", () => {
         expect(
             resolveClipContentKind({
-                midiRole: "midi_take",
+                midiContentKind: "midi_take",
                 midiNoteCount: 4,
                 midiTakeNoteCount: 4,
             }),
         ).toBe("midi_take");
         expect(
             resolveClipContentKind({
-                midiRole: "pitch_reference",
+                midiContentKind: "pitch_reference",
                 midiNoteCount: 4,
                 midiTakeNoteCount: 4,
             }),

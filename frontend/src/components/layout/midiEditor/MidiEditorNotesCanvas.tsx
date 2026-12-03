@@ -36,6 +36,7 @@
 
 import React from "react";
 
+import { planPitchSourceLine } from "./midiPitchSourcePaint";
 import { frontendLog } from "../../../services/frontendLog";
 import { noteName } from "../../../features/midiEditor/types";
 import { CANVAS_TEXT_SIZE_PX, canvasFont, ellipsizeCanvasText } from "../shared/canvasText";
@@ -137,6 +138,13 @@ export interface MidiNotesCanvasData {
      * 悬停只是"这一枚加一道外描边"，不该为此在每帧拼一次身份字符串。
      */
     readonly readHoverIndex: () => number;
+    /**
+     * 这条 take 的**派生行**（音高来源压平后的单声部音符；空 = 不是来源）。
+     *
+     * 【为什么由调用方给】派生行由内核算（唯一一份 flatten），快照里就有现成的。
+     * 画布再算一遍就是第二份算法，而两份在"静音 / 通道 / 相邻同值合并"上必然漂移。
+     */
+    readonly pitchSourceNotes: readonly MidiNote[];
 }
 
 /** 通道徽标的最小音符宽度（CSS px）：再窄放不下两位数字。 */
@@ -237,6 +245,43 @@ export function MidiEditorNotesCanvas({
                 if (startX > 0) ctx.fillRect(0, 0, Math.min(startX, width), height);
                 if (endX < width)
                     ctx.fillRect(Math.max(0, endX), 0, width - Math.max(0, endX), height);
+            }
+
+            /*
+             * ── 3b. 派生音高线 ───────────────────────────────────────
+             *
+             * 画在音符**之下**：它是"这些音符派生出了什么"的答案，不是可交互对象。
+             * 越界段用 1px 虚线：那些音符在窗口外，时间轴不会装配它们 —— 与音符层
+             * 的越界斜线是同一条语义。
+             */
+            if (d.pitchSourceNotes.length > 0) {
+                const line = planPitchSourceLine({
+                    view,
+                    notes: d.pitchSourceNotes,
+                    windowStartSec: d.readItemWindow().sourceStartSec,
+                    windowEndSec: d.readItemWindow().sourceEndSec,
+                });
+                ctx.strokeStyle = colors.pitchSourceLine;
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                for (const segment of line.segments) {
+                    ctx.moveTo(segment.x1, segment.y1);
+                    ctx.lineTo(segment.x2, segment.y2);
+                }
+                ctx.stroke();
+                if (line.excluded.length > 0) {
+                    ctx.save();
+                    ctx.setLineDash([3, 3]);
+                    ctx.lineWidth = 1;
+                    ctx.strokeStyle = colors.pitchSourceLineExcluded;
+                    ctx.beginPath();
+                    for (const segment of line.excluded) {
+                        ctx.moveTo(segment.x1, segment.y1);
+                        ctx.lineTo(segment.x2, segment.y2);
+                    }
+                    ctx.stroke();
+                    ctx.restore();
+                }
             }
 
             // ── 4. 音符 ───────────────────────────────────────────────

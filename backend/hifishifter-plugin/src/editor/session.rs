@@ -687,14 +687,16 @@ pub(crate) struct UiClip {
     pub(crate) start_sec: f64,
     pub(crate) length_sec: f64,
     pub(crate) active_take_id: Option<String>,
-    /// 活动 take 的 MIDI 角色；`None` = 这条片段没有 MIDI 内容。
+    /// 活动 take 的音高来源；`None` = 不是来源（与"不是 MIDI 内容"用
+    /// `midi_preview` 区分）。
     ///
-    /// 【为什么进这份索引】`edit_midi_take` 在宿主线程上要回答"这条 clip 的 MIDI
-    /// 是什么角色、试听设置是什么"，而它此前为此取 `timeline` 锁 —— 那把锁会被
-    /// 会话 actor 在整份投影期间持有（见 [`UiIndex`]）。角色与试听设置都在发布
-    /// 时已知，没有理由让宿主线程再问一次时间线。
-    pub(crate) midi_role: Option<hifishifter_kernel::midi_take::MidiTakeRole>,
-    /// 活动 take 的 MIDI 试听设置（与 `midi_role` 同源、同一次发布写入）。
+    /// 【为什么进这份索引】`edit_midi_take` 在宿主线程上要回答"这条 clip 是不是
+    /// 音高来源、试听设置是什么"，而它此前为此取 `timeline` 锁 —— 那把锁会被
+    /// 会话 actor 在整份投影期间持有（见 [`UiIndex`]）。两者都在发布时已知，
+    /// 没有理由让宿主线程再问一次时间线。
+    pub(crate) midi_pitch_source: Option<hifishifter_kernel::midi_take::PitchSourceOptions>,
+    /// 活动 take 的 MIDI 试听设置（与 `midi_pitch_source` 同源、同一次发布写入）。
+    /// `None` = 这条片段没有 MIDI 内容。
     pub(crate) midi_preview: Option<hifishifter_kernel::midi_take::MidiPreviewSettings>,
 }
 

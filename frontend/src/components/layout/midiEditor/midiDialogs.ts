@@ -21,8 +21,6 @@
  * 组件树无法回收。渲染映射在 `MidiDialogHost` 里，一个 `switch` 到底。
  */
 
-import type { MidiExtractScope } from "../../../features/midiEditor/pitchReferenceExtract";
-
 /** 量化的作用点。 */
 export type MidiQuantizeTarget = "start" | "end" | "both";
 
@@ -37,7 +35,7 @@ export type MidiDialog =
     | { readonly kind: "newClip" }
     | { readonly kind: "settings" }
     | { readonly kind: "preview" }
-    | { readonly kind: "pitchReference" }
+    | { readonly kind: "pitchSource" }
     | { readonly kind: "info" }
     | {
           readonly kind: "quantize";
@@ -63,11 +61,7 @@ export type MidiDialog =
           /** true = 总是吸到音阶；false = 只在 ±1 半音内才动。 */
           readonly always: boolean;
       }
-    | {
-          readonly kind: "pitchReferenceExtract";
-          /** 入口决定作用域：音符菜单进"选中音符"，按通道入口进"按通道"。 */
-          readonly scope: MidiExtractScope;
-      }
+    | { readonly kind: "pitchSourceBake" }
     | {
           readonly kind: "timeStretch";
           readonly percent: number;
@@ -110,14 +104,14 @@ export function defaultMidiDialog(kind: MidiDialogKind): MidiDialog {
             return { kind: "settings" };
         case "preview":
             return { kind: "preview" };
-        case "pitchReference":
-            return { kind: "pitchReference" };
+        case "pitchSource":
+            return { kind: "pitchSource" };
+        case "pitchSourceBake":
+            return { kind: "pitchSourceBake" };
         case "info":
             return { kind: "info" };
         case "quantizeToScale":
             return { kind: "quantizeToScale", strength: 100, always: true };
-        case "pitchReferenceExtract":
-            return { kind: "pitchReferenceExtract", scope: "selection" };
     }
 }
 

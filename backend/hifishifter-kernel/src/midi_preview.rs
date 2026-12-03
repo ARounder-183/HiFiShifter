@@ -543,7 +543,7 @@ pub fn clip_from_take(
 mod tests {
     use super::*;
     use crate::midi_import::MidiNoteEvent;
-    use crate::midi_take::{MidiTakeData, MidiTakeRole};
+    use crate::midi_take::MidiTakeData;
 
     fn note() -> MidiNoteEvent {
         MidiNoteEvent {
@@ -666,9 +666,9 @@ mod tests {
     }
 
     #[test]
-    fn midi_take_role_does_not_change_preview_eligibility() {
+    fn pitch_source_does_not_change_preview_eligibility() {
         let mut data = MidiTakeData::new_midi_take(vec![note()], 1.0, "x".into());
-        data.role = MidiTakeRole::PitchReference;
+        data.pitch_source = Some(crate::midi_take::PitchSourceOptions::default());
         data.preview.enabled = true;
         assert!(clip_from_take("c".into(), 0.0, 1.0, &data).is_some());
     }

@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use crate::midi_export::build_midi_take_bytes;
 use crate::midi_import::parse_midi_bytes;
-use crate::midi_take::{MidiExpressionEvent, MidiPreviewSettings, MidiTakeData, MidiTakeRole};
+use crate::midi_take::{MidiExpressionEvent, MidiPreviewSettings, MidiTakeData};
 
 /// 把选中的音符（与区间内的控制器事件）编码成 SMF 字节。
 pub fn selection_to_smf(
@@ -52,7 +52,9 @@ pub fn selection_to_smf(
         })
         .collect();
     let take = MidiTakeData {
-        role: MidiTakeRole::MidiTake,
+        pitch_source: None,
+        legacy_role: None,
+        legacy_pitch_reference: None,
         notes,
         expression,
         length_sec: max_end,
@@ -64,7 +66,6 @@ pub fn selection_to_smf(
         key_signatures: Vec::new(),
         name: String::new(),
         source_path: String::new(),
-        pitch_reference: Default::default(),
         content_hash: String::new(),
         preview: MidiPreviewSettings::default(),
     };
@@ -102,7 +103,9 @@ pub fn parse_smf_to_take(bytes: &[u8], fallback_bpm: f64) -> Result<MidiTakeData
     });
     let length_sec = notes.iter().map(|note| note.end_sec).fold(0.0f64, f64::max);
     let mut take = MidiTakeData {
-        role: MidiTakeRole::MidiTake,
+        pitch_source: None,
+        legacy_role: None,
+        legacy_pitch_reference: None,
         notes,
         expression,
         length_sec,
@@ -114,7 +117,6 @@ pub fn parse_smf_to_take(bytes: &[u8], fallback_bpm: f64) -> Result<MidiTakeData
         key_signatures: Vec::new(),
         name: String::new(),
         source_path: String::new(),
-        pitch_reference: Default::default(),
         content_hash: String::new(),
         preview: MidiPreviewSettings::default(),
     };
@@ -142,7 +144,9 @@ mod tests {
     #[test]
     fn selection_round_trips_through_smf() {
         let mut data = MidiTakeData {
-            role: MidiTakeRole::MidiTake,
+            pitch_source: None,
+            legacy_role: None,
+            legacy_pitch_reference: None,
             notes: vec![note(2.0, 2.5, 60.0), note(3.0, 3.25, 64.0)],
             expression: Vec::new(),
             length_sec: 4.0,
@@ -154,8 +158,7 @@ mod tests {
             key_signatures: Vec::new(),
             name: String::new(),
             source_path: String::new(),
-            pitch_reference: Default::default(),
-            content_hash: String::new(),
+                content_hash: String::new(),
             preview: MidiPreviewSettings::default(),
         };
         data.refresh_hash();
@@ -170,7 +173,9 @@ mod tests {
     #[test]
     fn empty_selection_is_an_error_not_an_empty_file() {
         let data = MidiTakeData {
-            role: MidiTakeRole::MidiTake,
+            pitch_source: None,
+            legacy_role: None,
+            legacy_pitch_reference: None,
             notes: vec![note(0.0, 1.0, 60.0)],
             expression: Vec::new(),
             length_sec: 1.0,
@@ -182,8 +187,7 @@ mod tests {
             key_signatures: Vec::new(),
             name: String::new(),
             source_path: String::new(),
-            pitch_reference: Default::default(),
-            content_hash: String::new(),
+                content_hash: String::new(),
             preview: MidiPreviewSettings::default(),
         };
         assert_eq!(

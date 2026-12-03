@@ -11,7 +11,7 @@ const KINDS: readonly MidiDialogKind[] = [
     "newClip",
     "settings",
     "preview",
-    "pitchReference",
+    "pitchSource",
     "info",
     "quantize",
     "transpose",

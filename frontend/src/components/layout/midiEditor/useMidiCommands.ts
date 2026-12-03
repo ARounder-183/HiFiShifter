@@ -27,14 +27,13 @@ import React from "react";
 import type { MidiEditOp, MidiNote, MidiPreviewSettings } from "../../../features/midiEditor/types";
 import type { MidiEditorSettings } from "../../../features/midiEditor/settings";
 import type { MidiLaneSource } from "../../../features/midiEditor/lanes";
-import type { MidiPitchReferenceOptions } from "../../../features/midiEditor/pitchReference";
+import type { MidiPitchSourceOptions } from "../../../features/midiEditor/pitchSource";
 import type { MidiTimeStretchAnchor } from "./midiTimeStretch";
 import type { MidiSnapLatch } from "./midiSnapLatch";
 import type { MidiEditCommand } from "./midiCommandSpecs";
 import { midiCommandSpec } from "./midiCommandSpecs";
 import {
     applyPreview as applyPreviewImpl,
-    changeRole as changeRoleImpl,
     changeVelocity as changeVelocityImpl,
     commitNotes as commitNotesImpl,
     copyMidiToClipboard as copyMidiToClipboardImpl,
@@ -60,7 +59,7 @@ import {
     setLaneHeight as setLaneHeightImpl,
     setLaneSource as setLaneSourceImpl,
     setLaneVisible as setLaneVisibleImpl,
-    setPitchReferenceOptions as setPitchReferenceOptionsImpl,
+    setPitchSourceOptions as setPitchSourceOptionsImpl,
     setVelocityFixed as setVelocityFixedImpl,
     splitAtPlayhead as splitAtPlayheadImpl,
     stretchSelection as stretchSelectionImpl,
@@ -86,12 +85,8 @@ export interface MidiCommandsApi {
     readonly toggleMuteSelected: () => Promise<void>;
     readonly splitAtPlayhead: () => Promise<void>;
     readonly joinSelected: () => Promise<void>;
-    readonly changeRole: (
-        role: "midi_take" | "pitch_reference",
-        pitchReference?: MidiPitchReferenceOptions,
-    ) => Promise<void>;
-    /** 只改音高参考选项（角色保持不变）。 */
-    readonly setPitchReferenceOptions: (options: MidiPitchReferenceOptions) => Promise<void>;
+    /** 写回整份音高来源规则（设置对话框的提交入口）。 */
+    readonly setPitchSourceOptions: (options: MidiPitchSourceOptions) => Promise<void>;
     readonly applyPreview: (patch: MidiPreviewSettings) => Promise<void>;
     readonly patchPreview: (
         patch:
@@ -176,10 +171,8 @@ export function useMidiCommands(ctx: MidiCommandContext): MidiCommandsApi {
             toggleMuteSelected: () => toggleMuteSelectedImpl(contextRef.current),
             splitAtPlayhead: () => splitAtPlayheadImpl(contextRef.current),
             joinSelected: () => joinSelectedImpl(contextRef.current),
-            changeRole: (role, pitchReference) =>
-                changeRoleImpl(contextRef.current, role, pitchReference),
-            setPitchReferenceOptions: (options) =>
-                setPitchReferenceOptionsImpl(contextRef.current, options),
+            setPitchSourceOptions: (options) =>
+                setPitchSourceOptionsImpl(contextRef.current, options),
             applyPreview: (patch) => applyPreviewImpl(contextRef.current, patch),
             patchPreview: (patch) => patchPreviewImpl(contextRef.current, patch),
             copyMidiToClipboard: () => copyMidiToClipboardImpl(contextRef.current),

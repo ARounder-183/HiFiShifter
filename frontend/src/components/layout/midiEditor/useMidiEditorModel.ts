@@ -80,6 +80,7 @@ import {
 } from "../../../features/midiEditor/midiEditorModel";
 import {
     type MidiExpressionEvent,
+    type MidiNote,
     type MidiPreviewSettings,
 } from "../../../features/midiEditor/types";
 import type { MidiGesture } from "./midiGestureState";
@@ -116,7 +117,7 @@ import {
 import { itemBoundsOf } from "./midiItemBounds";
 import { fetchTimeline } from "../../../features/session/sessionSlice";
 import { paramsApi } from "../../../services/api/params";
-import type { MidiExtractRequestPayload } from "../../../features/midiEditor/pitchReferenceExtract";
+import type { MidiBakeRequestPayload } from "../../../features/midiEditor/pitchSourceBake";
 import { setClipStateRemote } from "../../../features/session/thunks/timelineThunks";
 import { useMidiGhostNotes } from "./useMidiGhostNotes";
 import { useMidiDialogs } from "./useMidiDialogs";
@@ -507,7 +508,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
                 clip,
                 isMidiClip,
                 takeId: takeId || null,
-                role: snapshot?.role ?? null,
+                role: snapshot?.pitchSource ? "pitch_reference" : null,
                 takeReadonly,
                 hostWritable,
                 fallbackTrackId: selectedTrackId ?? tracks[0]?.id ?? null,
@@ -519,7 +520,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
             hostWritable,
             isMidiClip,
             selectedTrackId,
-            snapshot?.role,
+            snapshot?.pitchSource,
             takeId,
             takeReadonly,
             tracks,
@@ -889,10 +890,10 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
              * 只读 take 上曾经照样显示「角色 ▸ 音高参考」，点下去静默不动 ——
              * 那是"能力关了但按钮还在"的典型形态（F-22）。
              */
-            canChangeRole: isItem && canWrite,
+            canChangePitchSource: isItem && canWrite,
             canShowInfo: isItem,
-            // 提取要建新片段：草稿态无处可建，且至少要有一枚音符可提取。
-            canExtractPitchReference: isItem && canWrite && (snapshot?.data.notes.length ?? 0) > 0,
+            // 烘焙要建新片段：草稿态无处可建，且派生行里至少要有一枚音符。
+            canBakePitchSource: isItem && canWrite && (snapshot?.pitchSourceNotes.length ?? 0) > 0,
         };
     }, [canWrite, itemTarget.kind, snapshot]);
 
@@ -981,6 +982,25 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     /** 当前这次命令调用是不是来自菜单（见 `MidiCommandContext.invokedFromMenuRef`）。 */
     const invokedFromMenuRef = React.useRef(false);
 
+    /*
+     * 选区出现的通道：`pitchSourceFromChannels` 的可用性与掩码、菜单栏的勾选态都读它。
+     *
+     * 【为什么依赖 contentHash 而不是 notes】`baseNotes()` 读 ref，引用恒定；
+     * 用哈希当"内容变了"的信号，既便宜又不会在每次渲染重算。
+     */
+    const selectionChannels = React.useMemo(() => {
+        // 【为什么读一下哈希】`baseNotes()` 是 ref，ESLint 看不到"内容变了"这条依赖；
+        // 哈希是同一个信号的显式形态，写在这里让依赖数组与真实语义一致。
+        void (snapshot?.contentHash ?? "");
+        const channels = new Set<number>();
+        const notes = baseNotes();
+        for (const index of selectedIndices()) {
+            const note = notes[index];
+            if (note) channels.add(note.channel);
+        }
+        return [...channels].sort((a, b) => a - b);
+    }, [baseNotes, selectedIndices, snapshot?.contentHash]);
+
     const menuApi = useMidiEditorMenu({
         bindingKey,
         baseNotes,
@@ -995,7 +1015,9 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         caps,
         showGhosts,
         showMidiLayer: timelineSnap.showMidiNotesInParamEditor,
-        role: (snapshot?.role ?? "midi_take") as "midi_take" | "pitch_reference",
+        pitchSource: snapshot?.pitchSource != null,
+        pitchSourceOptions: snapshot?.pitchSource ?? null,
+        selectionChannels,
         clipboardCount: noteClipboard.length,
         noteCount: displayNotes.length,
         shortcuts: shortcutLabels,
@@ -1026,26 +1048,26 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     } = menuApi;
 
     /*
-     * 音高参考提取（F-11）：对话框只负责收参数，**提交**在这里 —— 因为"建片段 +
-     * 建轨道 + 可能删源音符"是一次 IPC、一个撤销步，收尾还要刷新时间线与 take。
+     * 音高来源烘焙：对话框只负责收参数，**提交**在这里 —— 因为"建片段 + 建轨道 +
+     * 写内容"是一次 IPC、一个撤销步，收尾还要刷新时间线与 take。
      *
-     * 【为什么 context 在渲染期算一份快照】对话框是模态的：打开那一刻的选区就是
-     * 用户要提取的那些音符。让对话框每帧重算会引入"对话框开着、选区被快捷键改掉"
-     * 的竞态，而那种竞态的结果是删错音符。
+     * 【为什么 context 在渲染期算一份】对话框是模态的：打开那一刻的派生行就是
+     * 用户要物化的那些音符。让对话框每帧重算会引入"对话框开着、内容被快捷键改掉"
+     * 的竞态，而那种竞态的结果是烘焙出旧内容。
      */
-    const [extractBusy, setExtractBusy] = React.useState(false);
-    const submitPitchExtract = React.useCallback(
-        async (request: MidiExtractRequestPayload) => {
-            setExtractBusy(true);
+    const [bakeBusy, setBakeBusy] = React.useState(false);
+    const submitPitchBake = React.useCallback(
+        async (request: MidiBakeRequestPayload) => {
+            setBakeBusy(true);
             try {
-                const result = await paramsApi.extractMidiPitchReference(request);
+                const result = await paramsApi.bakeMidiPitchSource(request);
                 if (!result?.ok) {
                     const code = String(result?.error ?? "");
                     showError(
                         t(
-                            code === "midi_extract_stale"
-                                ? "midi_extract_stale"
-                                : "midi_extract_failed",
+                            code === "midi_pitch_source_stale"
+                                ? "midi_pitch_source_stale"
+                                : "midi_pitch_source_failed",
                         ),
                         code,
                     );
@@ -1053,41 +1075,24 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
                 }
                 await dispatch(fetchTimeline()).unwrap();
                 await refreshTake({ silent: true });
-                showNotice(
-                    tVars("midi_extract_created", {
-                        n: result.created_clip_ids?.length ?? 1,
-                    }),
-                );
                 dialogs.close();
             } finally {
-                setExtractBusy(false);
+                setBakeBusy(false);
             }
         },
-        [dialogs, dispatch, refreshTake, showError, showNotice, t, tVars],
+        [dialogs, dispatch, refreshTake, showError, t],
     );
-    /*
-     * 【为什么不用 useMemo】`baseNotes()` / `selectedIndices()` 读的是 ref，函数
-     * 身份恒定 —— 把它们写进依赖数组，这个对象就会**永远**停在第一次渲染时的选区上，
-     * 而对话框恰恰要"打开这一刻"的选区。每帧重建一个几百字节的对象比一个陈旧的
-     * 选区便宜得多（后者会删错音符）。
-     */
-    const pitchExtractNotes = baseNotes();
-    const pitchExtractIndices = selectedIndices();
-    const pitchExtract = {
+    const pitchBake = {
         context: {
-            notes: pitchExtractNotes,
-            indices: pitchExtractIndices,
             sourceName: clip?.name ?? "",
-            // 移动模式只在"有源片段 + 源可写"时成立；草稿态没有源。
-            canRemoveFromSource: itemTarget.kind === "item" && canWrite,
+            derivedNotes: snapshot?.pitchSourceNotes.length ?? 0,
+            isPitchSource: snapshot?.pitchSource != null,
         },
         clipId: itemTarget.kind === "item" ? itemTarget.clipId : null,
         takeId: snapshot?.takeId ?? (takeId || null),
         contentHash: snapshot?.contentHash ?? "",
-        canExtract:
-            itemTarget.kind === "item" && canWrite && (snapshot?.data.notes.length ?? 0) > 0,
-        busy: extractBusy,
-        submit: submitPitchExtract,
+        busy: bakeBusy,
+        submit: submitPitchBake,
     };
 
     // ── 编辑命令 ────────────────────────────────────────────────────
@@ -1156,8 +1161,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         insertNotesAt,
         commitNotes,
         setVelocityFixed,
-        changeRole,
-        setPitchReferenceOptions,
+        setPitchSourceOptions,
         applyPreview,
         patchPreview,
         copyMidiToClipboard,
@@ -1519,12 +1523,19 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         selectedCount: selectedNotes.length,
         expressionEvents,
         ghostNotes,
+        /**
+         * 派生行（音高来源压平后的单声部音符）。空数组 = 这条 take 不是来源。
+         *
+         * 【为什么直接给快照里的那一份】内核已经压平过一次；画布只需要几何。
+         */
+        pitchSourceNotes: snapshot?.pitchSourceNotes ?? EMPTY_MIDI_NOTES,
         /** 片段边界（I14）：长度、起点、角色、能不能写都从这里来。 */
         itemTarget,
         /** 改片段长度（与时间轴拖右缘同一个提交入口）。 */
         setItemLength,
         /** 音高参考提取：上下文快照 + 提交入口（对话框只收参数）。 */
-        pitchExtract,
+        pitchBake,
+        selectionChannels,
         lengthSec,
         itemWindow: itemTarget.itemWindow,
         gridSec,
@@ -1638,8 +1649,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         commitNotes,
         commitOps,
         applyPreview,
-        changeRole,
-        setPitchReferenceOptions,
+        setPitchSourceOptions,
         copyMidiToClipboard,
         zoomToFit,
         zoomToSelection,
@@ -1676,6 +1686,9 @@ export type MidiEditorModelFlat = ReturnType<typeof useMidiEditorModelFlat>;
  * 见 `midiModelFacades` 头注：门面是同一个活对象的受限视图，不复制字段。
  */
 export type MidiEditorModel = MidiEditorFacades;
+
+/** 空的派生行（稳定引用：画布据此判断"这条 take 不是来源"）。 */
+const EMPTY_MIDI_NOTES: readonly MidiNote[] = [];
 
 export function useMidiEditorModel(args: MidiEditorModelArgs): MidiEditorModel {
     const flat = useMidiEditorModelFlat(args);

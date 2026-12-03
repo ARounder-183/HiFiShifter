@@ -62,9 +62,9 @@ function input(overrides: Partial<MidiMenuInput> = {}): MidiMenuInput {
             canCopyMidi: true,
             canExportMidi: true,
             canOpenHostEditor: false,
-            canChangeRole: true,
+            canChangePitchSource: true,
             canShowInfo: true,
-            canExtractPitchReference: true,
+            canBakePitchSource: true,
         },
         view: { ghostNotes: false, showMidiLayer: true },
         midiSnapEnabled: true,
@@ -72,7 +72,9 @@ function input(overrides: Partial<MidiMenuInput> = {}): MidiMenuInput {
         itemResizable: true,
         laneValue: null,
         laneBend: false,
-        role: "midi_take",
+        pitchSource: false,
+        pitchSourceOptions: null,
+        selectionChannels: [0],
         clipboardCount: 2,
         noteCount: 4,
         shortcuts: { copy: "Ctrl+C", paste: "Ctrl+V" },
@@ -124,18 +126,18 @@ describe("能力位决定可见性", () => {
                     canCopyMidi: false,
                     canExportMidi: false,
                     canOpenHostEditor: false,
-                    canChangeRole: false,
+                    canChangePitchSource: false,
                     canShowInfo: false,
-                    canExtractPitchReference: false,
+                    canBakePitchSource: false,
                 },
             }),
         );
         expect(find(menu, "copyMidiToClipboard")).toBeUndefined();
         expect(find(menu, "exportMidi")).toBeUndefined();
         expect(find(menu, "openHostEditor")).toBeUndefined();
-        expect(find(menu, "roleMidiTake")).toBeUndefined();
-        // 整个"角色"子菜单随之消失
-        expect(find(menu, "role")).toBeUndefined();
+        expect(find(menu, "pitchSourceEnabled")).toBeUndefined();
+        // 整个"音高来源"子菜单随之消失（没有成员就不该留一个空箭头）
+        expect(find(menu, "pitchSource")).toBeUndefined();
     });
 
     it("能打开宿主编辑器时该项出现", () => {
@@ -241,10 +243,22 @@ describe("勾选态与视图开关", () => {
         expect(find(menu, "toggleMidiLayer")!.checked).toBe(false);
     });
 
-    it("角色子菜单勾选当前角色", () => {
-        const menu = buildEmptyMenu(input({ surface: "empty", role: "pitch_reference" }));
-        expect(find(menu, "rolePitchReference")!.checked).toBe(true);
-        expect(find(menu, "roleMidiTake")!.checked).toBe(false);
+    it("音高来源子菜单勾选当前规则", () => {
+        const menu = buildEmptyMenu(
+            input({
+                surface: "empty",
+                pitchSource: true,
+                pitchSourceOptions: { channels: 0xffff, flatten: "lowest", fillGaps: true },
+            }),
+        );
+        expect(find(menu, "pitchSourceEnabled")!.checked).toBe(true);
+        expect(find(menu, "pitchSourceLowest")!.checked).toBe(true);
+        expect(find(menu, "pitchSourceHighest")!.checked).toBe(false);
+        expect(find(menu, "pitchSourceFillGaps")!.checked).toBe(true);
+        // 不是来源时开关不勾，规则项仍然出现（只是灰着）。
+        const off = buildEmptyMenu(input({ surface: "empty", pitchSource: false }));
+        expect(find(off, "pitchSourceEnabled")!.checked).toBe(false);
+        expect(find(off, "pitchSourceLowest")).toBeDefined();
     });
 });
 
@@ -566,36 +580,36 @@ describe("只读 take 的角色项（G-READONLY-ROLE）", () => {
         canCopyMidi: true,
         canExportMidi: true,
         canOpenHostEditor: false,
-        canChangeRole: false,
+        canChangePitchSource: false,
         canShowInfo: true,
-        canExtractPitchReference: false,
+        canBakePitchSource: false,
     };
 
-    it("音符菜单没有音高参考子菜单（角色 / 提取 / 设置都写）", () => {
+    it("音符菜单没有音高来源子菜单（每一条都是写入）", () => {
         const menu = buildNoteMenu(input({ canWrite: false, caps: READONLY_CAPS }));
-        expect(find(menu, "pitchReference")).toBeUndefined();
-        expect(find(menu, "roleMidiTake")).toBeUndefined();
-        expect(find(menu, "rolePitchReference")).toBeUndefined();
-        expect(find(menu, "extractFromSelection")).toBeUndefined();
+        expect(find(menu, "pitchSource")).toBeUndefined();
+        expect(find(menu, "pitchSourceEnabled")).toBeUndefined();
+        expect(find(menu, "pitchSourceFromSelection")).toBeUndefined();
+        expect(find(menu, "pitchSourceSettings")).toBeUndefined();
     });
 
-    it("空白菜单同样没有（角色是写入，不是视图）", () => {
+    it("空白菜单同样没有（来源是写入，不是视图）", () => {
         const menu = buildEmptyMenu(
             input({ surface: "empty", canWrite: false, caps: READONLY_CAPS }),
         );
-        expect(find(menu, "pitchReference")).toBeUndefined();
-        expect(find(menu, "rolePitchReference")).toBeUndefined();
-        expect(find(menu, "pitchReferenceSettings")).toBeUndefined();
+        expect(find(menu, "pitchSource")).toBeUndefined();
+        expect(find(menu, "pitchSourceLowest")).toBeUndefined();
+        expect(find(menu, "pitchSourceSettings")).toBeUndefined();
     });
 
     it("可写形态下这些项都在（否则上面两条断言是空的）", () => {
-        // 角色两条只住在空白菜单；提取两条只住在音符菜单 / 菜单栏。
         const note = buildNoteMenu(input());
-        expect(find(note, "extractFromSelection")).toBeDefined();
-        expect(find(note, "extractFromChannels")).toBeDefined();
+        expect(find(note, "pitchSourceFromSelection")).toBeDefined();
+        expect(find(note, "pitchSourceFromChannels")).toBeDefined();
+        expect(find(note, "bakePitchSource")).toBeDefined();
         const empty = buildEmptyMenu(input({ surface: "empty" }));
-        expect(find(empty, "rolePitchReference")).toBeDefined();
-        expect(find(empty, "roleMidiTake")).toBeDefined();
+        expect(find(empty, "pitchSourceEnabled")).toBeDefined();
+        expect(find(empty, "pitchSourceLowest")).toBeDefined();
     });
 });
 
@@ -611,16 +625,16 @@ describe("草稿态的能力位（G-DRAFT-CAPS）", () => {
         canCopyMidi: false,
         canExportMidi: false,
         canOpenHostEditor: false,
-        canChangeRole: false,
+        canChangePitchSource: false,
         canShowInfo: false,
-        canExtractPitchReference: false,
+        canBakePitchSource: false,
     };
 
-    it("空白菜单没有角色 / 复制 MIDI / 导出 / 信息", () => {
+    it("空白菜单没有音高来源 / 复制 MIDI / 导出 / 信息", () => {
         const menu = buildEmptyMenu(input({ surface: "empty", caps: DRAFT_CAPS }));
-        expect(find(menu, "roleMidiTake")).toBeUndefined();
-        expect(find(menu, "rolePitchReference")).toBeUndefined();
-        expect(find(menu, "pitchReferenceSettings")).toBeUndefined();
+        expect(find(menu, "pitchSourceEnabled")).toBeUndefined();
+        expect(find(menu, "pitchSourceLowest")).toBeUndefined();
+        expect(find(menu, "pitchSourceSettings")).toBeUndefined();
         expect(find(menu, "copyMidiToClipboard")).toBeUndefined();
         expect(find(menu, "exportMidi")).toBeUndefined();
         expect(find(menu, "midiInfo")).toBeUndefined();

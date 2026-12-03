@@ -753,7 +753,9 @@ fn build_track_data(
             }
             notes.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
             let mut data = MidiTakeData {
-                role: crate::midi_take::MidiTakeRole::MidiTake,
+                pitch_source: None,
+                legacy_role: None,
+                legacy_pitch_reference: None,
                 notes,
                 expression,
                 length_sec: end_sec.max(0.0),
@@ -769,7 +771,6 @@ fn build_track_data(
                 key_signatures: key_signatures.clone(),
                 name,
                 source_path: String::new(),
-                pitch_reference: Default::default(),
                 content_hash: String::new(),
                 preview: crate::midi_take::MidiPreviewSettings::default(),
             };

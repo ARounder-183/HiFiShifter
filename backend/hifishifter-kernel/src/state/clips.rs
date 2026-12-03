@@ -1880,7 +1880,7 @@ impl TimelineState {
         selected.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
 
         // 针对音高参考块的胶合流程
-        let all_pitch = selected.iter().all(|c| c.is_pitch_reference());
+        let all_pitch = selected.iter().all(|c| c.has_pitch_source());
         if all_pitch {
             let original_ids: Vec<String> = clip_ids.to_vec();
             self.glue_pitch_clips(&selected, &original_ids);
@@ -2087,7 +2087,7 @@ impl TimelineState {
             };
 
             // 跳过已经是音高参考块的 clip；普通 MIDI Take 有内容但不是参考。
-            if clip.is_pitch_reference() {
+            if clip.has_pitch_source() {
                 continue;
             }
 
@@ -2176,7 +2176,7 @@ impl TimelineState {
             .iter()
             .filter_map(|clip_id| {
                 let clip = self.clips.iter().find(|c| c.id == *clip_id)?;
-                let original_midi = clip.pitch_reference_notes()?;
+                let original_midi = clip.pitch_source_notes()?;
                 let root = self.resolve_root_track_id(&clip.track_id)?;
                 // 源域上下文（消费窗口 + Loop 回绕描述）与转换路径共用同一份
                 // 实现，保证两条写音符的路径落在同一个坐标系里。
@@ -2544,7 +2544,7 @@ impl TimelineState {
         let mut merged_notes: Vec<MidiNoteEvent> = Vec::new();
         for clip in selected {
             let offset = clip.start_sec - start;
-            if let Some(notes) = clip.pitch_reference_notes() {
+            if let Some(notes) = clip.pitch_source_notes() {
                 for note in notes {
                     merged_notes.push(MidiNoteEvent {
                         start_sec: note.start_sec + offset,

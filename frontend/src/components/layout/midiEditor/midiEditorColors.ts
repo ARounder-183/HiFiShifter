@@ -89,6 +89,15 @@ export interface MidiEditorColors {
     readonly beyondItemMask: string;
     /** 越界音符的斜线（与静音同一套 hatch，密度更稀）。 */
     readonly beyondItemHatch: string;
+    /**
+     * 派生音高线（音高来源画在音符**之下**的那条 2px 线）。
+     *
+     * 【为什么是青色】时间轴上"这条 MIDI 在当参考"用的就是青色；两处同色，
+     * 用户才能在时间轴与卷帘之间认出"这是同一条线"。
+     */
+    readonly pitchSourceLine: string;
+    /** 派生线里落在片段窗口之外的部分（1px 虚线：不参与装配）。 */
+    readonly pitchSourceLineExcluded: string;
 }
 
 /** 深色主题配色。 */
@@ -121,6 +130,9 @@ const DARK: MidiEditorColors = {
     itemBoundary: "rgba(148,163,184,0.95)",
     beyondItemMask: "rgba(0,0,0,0.18)",
     beyondItemHatch: "rgba(226,232,240,0.30)",
+    // 与时间轴"这条 MIDI 在当参考"的青色同源：两处同色才是同一条线。
+    pitchSourceLine: "rgba(34,211,238,0.95)",
+    pitchSourceLineExcluded: "rgba(34,211,238,0.35)",
 };
 
 /** 浅色主题配色。 */
@@ -150,6 +162,8 @@ const LIGHT: MidiEditorColors = {
     itemBoundary: "rgba(51,65,85,0.95)",
     beyondItemMask: "rgba(255,255,255,0.35)",
     beyondItemHatch: "rgba(15,23,42,0.22)",
+    pitchSourceLine: "rgba(8,145,178,0.95)",
+    pitchSourceLineExcluded: "rgba(8,145,178,0.30)",
 };
 
 /**

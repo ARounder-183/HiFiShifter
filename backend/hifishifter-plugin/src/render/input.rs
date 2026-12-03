@@ -288,7 +288,7 @@ impl RenderInput {
     /// # 判据
     ///
     /// - 宿主已经发布了 region ⇒ 有（region 本身就是音频）；
-    /// - 否则看内核时间线：存在 `source_path.is_some()` 且 `midi_role().is_none()`
+    /// - 否则看内核时间线：存在 `source_path.is_some()` 且 `midi_content_kind().is_none()`
     ///   的 clip ⇒ 有；
     /// - 两者都没有 ⇒ **没有音频内容**。
     ///
@@ -308,7 +308,7 @@ impl RenderInput {
         timeline
             .clips
             .iter()
-            .any(|clip| clip.source_path.is_some() && clip.midi_role().is_none())
+            .any(|clip| clip.source_path.is_some() && clip.midi_content_kind().is_none())
     }
 
     /// 宿主声明的工程率（Hz）；缺席/非法时退回 44100。
@@ -1851,7 +1851,7 @@ mod tests {
         let mut timeline = plain_clip();
         for clip in &mut timeline.clips {
             // MIDI take 也可以带 source_path（导入的 .mid 落在源文件名上），
-            // 但它不产生音频 —— 判据必须用 midi_role 而不是 source_path。
+            // 但它不产生音频 —— 判据必须用 midi_content_kind 而不是 source_path。
             clip.source_path = Some("imported.mid".into());
             clip.midi_note_data = Some(Vec::new());
         }
@@ -1885,7 +1885,7 @@ mod tests {
             timeline
                 .clips
                 .iter()
-                .any(|clip| clip.source_path.is_some() && clip.midi_role().is_none()),
+                .any(|clip| clip.source_path.is_some() && clip.midi_content_kind().is_none()),
             "夹具必须是一条真正的音频 clip，否则这条测试什么也没证明"
         );
         let input = RenderInput {

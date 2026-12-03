@@ -42,9 +42,9 @@ import { paramsApi } from "../../../services/api/params";
 import type { MidiNote } from "../../../features/midiEditor/types";
 import { pasteNotesRelative } from "../../../features/midiEditor/midiEditorModel";
 import type { MidiMenuCaps } from "./midiMenuModel";
+import type { MidiPitchSourceOptions } from "../../../features/midiEditor/pitchSource";
 import {
     MIDI_ARROW_SCROLL_PX,
-    changeRole,
     changeVelocity,
     commitNotes,
     copyMidiToClipboard,
@@ -81,6 +81,12 @@ import {
     selectAdjacentNote,
     splitAtPlayhead,
     toggleMuteSelected,
+    setPitchSourceAllChannels,
+    setPitchSourceFlatten,
+    togglePitchSource,
+    togglePitchSourceFillGaps,
+    setPitchSourceFromChannels,
+    setPitchSourceFromSelection,
     zoomToFit,
     zoomToSelection,
     type MidiCommandContext,
@@ -185,7 +191,12 @@ export interface MidiCommandState {
         readonly channel: number | null;
         readonly muted: boolean | null;
     } | null;
-    readonly role: "midi_take" | "pitch_reference";
+    /** 这条 take 是不是音高来源（I20）。 */
+    readonly pitchSource: boolean;
+    /** 来源规则（菜单的勾选态与掩码标签读它）；`null` = 不是来源。 */
+    readonly pitchSourceOptions: MidiPitchSourceOptions | null;
+    /** 选区里出现的通道（"以选中通道为来源"读它）。 */
+    readonly selectionChannels: readonly number[];
     readonly view: { readonly ghostNotes: boolean; readonly showMidiLayer: boolean };
     readonly midiSnapEnabled: boolean;
     readonly midiGrid: GridSize;
@@ -309,11 +320,15 @@ export type MidiEditCommand =
     | "zoomToFit"
     | "toggleGhosts"
     | "toggleMidiLayer"
-    | "roleMidiTake"
-    | "rolePitchReference"
-    | "pitchReferenceSettings"
-    | "extractFromSelection"
-    | "extractFromChannels"
+    | "pitchSourceEnabled"
+    | "pitchSourceHighest"
+    | "pitchSourceLowest"
+    | "pitchSourceFromSelection"
+    | "pitchSourceFromChannels"
+    | "pitchSourceAllChannels"
+    | "pitchSourceFillGaps"
+    | "pitchSourceSettings"
+    | "bakePitchSource"
     | "copyMidiToClipboard"
     | "exportMidi"
     | "exportSelectionMidi"
@@ -903,70 +918,127 @@ export const MIDI_COMMANDS = {
         },
     },
 
-    // ── 片段级 ──────────────────────────────────────────────────
-    roleMidiTake: {
+    // ── 音高来源（I20）──────────────────────────────────────────
+    /*
+     * 【为什么是"来源"而不是"角色"】来源是内容上的一个**可选派生**：一条 take
+     * 可以既是可编辑的 MIDI，又是人声音高线的来源。因此这里的每一项都只改一条
+     * 派生规则，**没有任何一项会改动音符** —— 唯一的例外是"仅以选中音符为来源"，
+     * 它把其余音符静音（可见、可撤销、可编辑，见 `useSelectionAsPitchSource`）。
+     */
+    pitchSourceEnabled: {
         group: "pitchSource",
-        labelKey: "midi_convert_to_midi_take",
+        labelKey: "midi_pitch_source_enabled",
         surfaces: ["noteMenu", "emptyMenu", "menuBar"],
         submenu: "pitchSource",
-        visible: (state) => state.caps.canChangeRole,
-        checked: (state) => state.role === "midi_take",
+        visible: (state) => state.caps.canChangePitchSource,
+        checked: (state) => state.pitchSource,
         run: (ctx) => {
-            void changeRole(ctx, "midi_take");
-        },
-    },
-    rolePitchReference: {
-        group: "pitchSource",
-        labelKey: "midi_convert_to_pitch_reference",
-        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
-        submenu: "pitchSource",
-        visible: (state) => state.caps.canChangeRole,
-        checked: (state) => state.role === "pitch_reference",
-        run: (ctx) => {
-            void changeRole(ctx, "pitch_reference");
+            void togglePitchSource(ctx);
         },
     },
     /*
-     * 从选中音符 / 选中通道提取音高参考（F-11）。
-     *
-     * 【为什么两条而不是一条带参数的命令】入口不同、默认作用域不同：从音符菜单
-     * 进来是"这几枚"，从通道入口进来是"这些通道"。两条命令各自把作用域固定下来，
-     * 对话框因此不需要"猜用户从哪来"。
+     * 【为什么压平方式是两项而不是一个下拉】它是二选一，而且用户改它的原因永远是
+     * "这条线上现在挑错了音"。两项平铺 = 一次点击；下拉 = 两次。
      */
-    extractFromSelection: {
+    pitchSourceHighest: {
         group: "pitchSource",
-        labelKey: "midi_extract_from_selection",
+        labelKey: "midi_pitch_source_highest",
         surfaces: ["noteMenu", "emptyMenu", "menuBar"],
         submenu: "pitchSource",
-        visible: (state) => state.caps.canExtractPitchReference,
-        disabled: noSelection,
+        separatorBefore: true,
+        visible: (state) => state.caps.canChangePitchSource,
+        disabled: (state) => !state.pitchSource,
+        checked: (state) => state.pitchSourceOptions?.flatten === "highest",
         run: (ctx) => {
-            ctx.dialogs.openWith({ kind: "pitchReferenceExtract", scope: "selection" });
+            void setPitchSourceFlatten(ctx, "highest");
         },
     },
-    extractFromChannels: {
+    pitchSourceLowest: {
         group: "pitchSource",
-        labelKey: "midi_extract_from_channels",
+        labelKey: "midi_pitch_source_lowest",
         surfaces: ["noteMenu", "emptyMenu", "menuBar"],
         submenu: "pitchSource",
-        visible: (state) => state.caps.canExtractPitchReference,
-        disabled: noSelection,
+        visible: (state) => state.caps.canChangePitchSource,
+        disabled: (state) => !state.pitchSource,
+        checked: (state) => state.pitchSourceOptions?.flatten === "lowest",
         run: (ctx) => {
-            ctx.dialogs.openWith({ kind: "pitchReferenceExtract", scope: "channels" });
+            void setPitchSourceFlatten(ctx, "lowest");
         },
     },
-    pitchReferenceSettings: {
+    /*
+     * 【三条"以谁为来源"】它们各自回答一个不同的问题：整条 take、选中的通道、
+     * 选中的音符。三条都**不建任何东西** —— 旧实现的"提取"会建片段 + 建轨道，
+     * 于是改源音符不会更新参考线（两份数据）。
+     */
+    pitchSourceFromSelection: {
         group: "pitchSource",
-        labelKey: "midi_pitch_reference_settings",
+        labelKey: "midi_pitch_source_from_selection",
         surfaces: ["noteMenu", "emptyMenu", "menuBar"],
         submenu: "pitchSource",
-        visible: (state) => state.caps.canChangeRole,
+        separatorBefore: true,
+        visible: (state) => state.caps.canChangePitchSource,
+        disabled: noSelection,
+        run: (ctx) => {
+            void setPitchSourceFromSelection(ctx);
+        },
+    },
+    pitchSourceFromChannels: {
+        group: "pitchSource",
+        labelKey: "midi_pitch_source_from_channels",
+        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
+        submenu: "pitchSource",
+        visible: (state) => state.caps.canChangePitchSource,
+        disabled: (state) => state.selectionChannels.length === 0,
+        run: (ctx) => {
+            void setPitchSourceFromChannels(ctx);
+        },
+    },
+    pitchSourceAllChannels: {
+        group: "pitchSource",
+        labelKey: "midi_pitch_source_all_channels",
+        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
+        submenu: "pitchSource",
+        visible: (state) => state.caps.canChangePitchSource,
+        disabled: (state) => !state.pitchSource,
+        run: (ctx) => {
+            void setPitchSourceAllChannels(ctx);
+        },
+    },
+    pitchSourceFillGaps: {
+        group: "pitchSource",
+        labelKey: "midi_pitch_source_fill_gaps",
+        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
+        submenu: "pitchSource",
+        separatorBefore: true,
+        visible: (state) => state.caps.canChangePitchSource,
+        disabled: (state) => !state.pitchSource,
+        checked: (state) => state.pitchSourceOptions?.fillGaps === true,
+        run: (ctx) => {
+            void togglePitchSourceFillGaps(ctx);
+        },
+    },
+    pitchSourceSettings: {
+        group: "pitchSource",
+        labelKey: "midi_pitch_source_settings",
+        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
+        submenu: "pitchSource",
+        separatorBefore: true,
+        visible: (state) => state.caps.canChangePitchSource,
         /*
-         * 选项只在音高参考角色下有意义；普通 MIDI Take 上灰着，但**不隐藏** ——
-         * 用户需要知道"切过去就能设"。
+         * 规则只在"是来源"时有意义；不是来源时灰着，但**不隐藏** ——
+         * 用户需要知道"打开来源之后就能设"。
          */
-        disabled: (state) => state.role !== "pitch_reference",
-        run: (ctx) => ctx.dialogs.open("pitchReference"),
+        disabled: (state) => !state.pitchSource,
+        run: (ctx) => ctx.dialogs.open("pitchSource"),
+    },
+    bakePitchSource: {
+        group: "pitchSource",
+        labelKey: "midi_pitch_source_bake",
+        surfaces: ["noteMenu", "emptyMenu", "menuBar"],
+        submenu: "pitchSource",
+        visible: (state) => state.caps.canBakePitchSource,
+        disabled: (state) => !state.pitchSource,
+        run: (ctx) => ctx.dialogs.open("pitchSourceBake"),
     },
     copyMidiToClipboard: {
         group: "clip",

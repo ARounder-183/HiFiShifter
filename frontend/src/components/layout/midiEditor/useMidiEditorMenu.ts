@@ -36,6 +36,7 @@ import {
     type MidiMenuShortcuts,
 } from "./midiMenuModel";
 import type { AppMenuItemSpec } from "../../../ui/Menu";
+import type { MidiPitchSourceOptions } from "../../../features/midiEditor/pitchSource";
 
 /** 音符菜单的落点（客户端坐标 + 内容坐标 + 命中面）。 */
 export interface MidiNoteMenuState {
@@ -108,7 +109,12 @@ export interface MidiEditorMenuArgs {
     readonly caps: MidiMenuCaps;
     readonly showGhosts: boolean;
     readonly showMidiLayer: boolean;
-    readonly role: "midi_take" | "pitch_reference";
+    /** 这条 take 是不是音高来源（I20）。 */
+    readonly pitchSource: boolean;
+    /** 来源规则；`null` = 不是来源。 */
+    readonly pitchSourceOptions: MidiPitchSourceOptions | null;
+    /** 选区出现的通道。 */
+    readonly selectionChannels: readonly number[];
     readonly clipboardCount: number;
     readonly noteCount: number;
     readonly shortcuts: MidiMenuShortcuts;
@@ -152,9 +158,11 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
         midiSnapEnabled,
         noteCount,
         playheadSecRef,
+        pitchSource,
+        pitchSourceOptions,
         readViewport,
-        role,
         scrollerRef,
+        selectionChannels,
         selectAgainst,
         runCommand,
         selectedNotes,
@@ -257,7 +265,9 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
             canWrite,
             caps,
             view: { ghostNotes: showGhosts, showMidiLayer },
-            role,
+            pitchSource,
+            pitchSourceOptions,
+            selectionChannels,
             clipboardCount,
             noteCount,
             shortcuts,
@@ -280,8 +290,10 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
         itemResizable,
         noteCount,
         playheadSecRef,
-        role,
+        pitchSource,
+        pitchSourceOptions,
         selectedNotes,
+        selectionChannels,
         shortcuts,
         showGhosts,
         showMidiLayer,

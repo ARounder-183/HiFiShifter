@@ -130,7 +130,7 @@ describe("useMidiDraftItem.ensureItem", () => {
             },
         });
         await expect(value.ensureItem()).resolves.toBe("clip-new");
-        expect(params.createMidiClip).toHaveBeenCalledWith("track-1", 4, 8, "MIDI 1", "midi_take");
+        expect(params.createMidiClip).toHaveBeenCalledWith("track-1", 4, 8, "MIDI 1", false);
         expect(bound).toBe("clip-new");
     });
 
@@ -195,6 +195,6 @@ describe("useMidiDraftItem.ensureItem", () => {
         });
         // dispatch 的假 timeline 里没有匹配的 clip ⇒ 建不出来，返回 null。
         await expect(value.ensureItem()).resolves.toBeNull();
-        expect(params.createMidiItem).toHaveBeenCalledWith("track-1", 4, 8, "MIDI 1", "midi_take");
+        expect(params.createMidiItem).toHaveBeenCalledWith("track-1", 4, 8, "MIDI 1", false);
     });
 });

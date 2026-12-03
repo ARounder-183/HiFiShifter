@@ -108,14 +108,14 @@ export function useMidiDraftItem(args: MidiDraftItemArgs): MidiDraftItemApi {
                         startSec,
                         lengthSec,
                         name,
-                        "midi_take",
+                        false,
                     );
                     const timeline = await dispatch(fetchTimeline()).unwrap();
                     const created = timeline.clips.find(
                         (clip) =>
                             clip.name === name &&
                             Math.abs(clip.start_sec - startSec) < 1e-3 &&
-                            clip.midi_role != null,
+                            clip.midi_content_kind != null,
                     );
                     if (!created) return null;
                     bind(created.id);
@@ -126,7 +126,7 @@ export function useMidiDraftItem(args: MidiDraftItemArgs): MidiDraftItemApi {
                     startSec,
                     lengthSec,
                     name,
-                    "midi_take",
+                    false,
                 );
                 if (result.ok === false) return null;
                 const clipId = result.created_clip_ids?.[0] ?? null;

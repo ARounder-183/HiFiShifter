@@ -122,7 +122,7 @@ pub(super) fn split_midi_clip_tracks(
     clip_id: String,
     track_indices: Vec<usize>,
 ) -> crate::models::TimelineStatePayload {
-    let (source_path, start_sec, track_id, clip_name, role, project_bpm) = {
+    let (source_path, start_sec, track_id, clip_name, pitch_source, project_bpm) = {
         let tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
         let Some(clip) = tl.clips.iter().find(|clip| clip.id == clip_id) else {
             return error_payload("clip_not_found");
@@ -138,7 +138,7 @@ pub(super) fn split_midi_clip_tracks(
             clip.start_sec,
             clip.track_id.clone(),
             clip.name.clone(),
-            take.role,
+            take.pitch_source,
             tl.bpm,
         )
     };
@@ -171,8 +171,8 @@ pub(super) fn split_midi_clip_tracks(
         if data.notes.is_empty() {
             continue;
         }
-        data.role = role;
-        data.preview.enabled = role == crate::midi_take::MidiTakeRole::MidiTake;
+        data.pitch_source = pitch_source;
+        data.preview.enabled = pitch_source.is_none();
         let track_label = if data.name.trim().is_empty() {
             clip_name.clone()
         } else {
@@ -194,7 +194,7 @@ pub(super) fn split_midi_clip_tracks(
                 min: data.notes.iter().fold(127.0f32, |m, note| m.min(note.note)),
                 max: data.notes.iter().fold(0.0f32, |m, note| m.max(note.note)),
             });
-            clip.color = if role == crate::midi_take::MidiTakeRole::PitchReference {
+            clip.color = if pitch_source.is_some() {
                 "cyan".to_string()
             } else {
                 "blue".to_string()
@@ -751,7 +751,7 @@ pub(super) fn import_midi_as_take(
     import_midi_bpm_as_project: Option<bool>,
     clipboard_guid: Option<String>,
     close_leading_gap: Option<bool>,
-    midi_role: Option<String>,
+    midi_pitch_source: Option<bool>,
 ) -> crate::models::TimelineStatePayload {
     let project_bpm = {
         let tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
@@ -798,12 +798,14 @@ pub(super) fn import_midi_as_take(
         data.source_path = source_path.clone();
     }
 
-    let role = match midi_role.as_deref() {
-        Some("pitch_reference") => crate::midi_take::MidiTakeRole::PitchReference,
-        _ => crate::midi_take::MidiTakeRole::MidiTake,
-    };
-    let close_gap =
-        close_leading_gap.unwrap_or(role == crate::midi_take::MidiTakeRole::PitchReference);
+    /*
+     * 【为什么默认是"作为音高来源"】REAPER / 外部 .mid 最常见的用途是给人声当参考线。
+     * 想只要内容，用户在片段右键里取消来源即可 —— 而且取消不会丢音符。
+     */
+    let pitch_source = midi_pitch_source
+        .unwrap_or(true)
+        .then(crate::midi_take::PitchSourceOptions::default);
+    let close_gap = close_leading_gap.unwrap_or(pitch_source.is_some());
     let merge = multi_track_merge.unwrap_or(true);
     let indices: Vec<usize> = if track_indices.is_empty() {
         (0..parse_result.track_data.len()).collect()
@@ -826,8 +828,7 @@ pub(super) fn import_midi_as_take(
     if merge {
         let mut merged = crate::midi_take::MidiTakeData::default();
         for &index in &indices {
-            let mut data = parse_result.track_data[index].clone();
-            data.pitch_reference.flatten = crate::midi_take::MidiFlattenMode::Highest;
+            let data = parse_result.track_data[index].clone();
             if data.notes.is_empty() {
                 continue;
             }
@@ -839,9 +840,9 @@ pub(super) fn import_midi_as_take(
         if close_gap {
             merged.trim_leading_silence();
         }
-        merged.role = role;
+        merged.pitch_source = pitch_source;
         merged.source_path = source_path.clone();
-        merged.preview.enabled = role == crate::midi_take::MidiTakeRole::MidiTake;
+        merged.preview.enabled = pitch_source.is_none();
         let length = merged.effective_length_sec().max(0.1);
         let clip_id = tl.add_clip(
             current_track_id.clone(),
@@ -856,7 +857,7 @@ pub(super) fn import_midi_as_take(
                 min: merged.notes.iter().fold(127.0f32, |m, n| m.min(n.note)),
                 max: merged.notes.iter().fold(0.0f32, |m, n| m.max(n.note)),
             });
-            clip.color = if role == crate::midi_take::MidiTakeRole::PitchReference {
+            clip.color = if pitch_source.is_some() {
                 "cyan".to_string()
             } else {
                 "blue".to_string()
@@ -868,9 +869,8 @@ pub(super) fn import_midi_as_take(
     } else {
         for (position, &index) in indices.iter().enumerate() {
             let mut data = parse_result.track_data[index].clone();
-            data.role = role;
-            data.pitch_reference.flatten = crate::midi_take::MidiFlattenMode::Highest;
-            data.preview.enabled = role == crate::midi_take::MidiTakeRole::MidiTake;
+            data.pitch_source = pitch_source;
+            data.preview.enabled = pitch_source.is_none();
             if data.notes.is_empty() {
                 continue;
             }
@@ -902,7 +902,7 @@ pub(super) fn import_midi_as_take(
                     min: data.notes.iter().fold(127.0f32, |m, n| m.min(n.note)),
                     max: data.notes.iter().fold(0.0f32, |m, n| m.max(n.note)),
                 });
-                clip.color = if role == crate::midi_take::MidiTakeRole::PitchReference {
+                clip.color = if pitch_source.is_some() {
                     "cyan".to_string()
                 } else {
                     "blue".to_string()
@@ -1004,16 +1004,14 @@ pub(super) fn create_midi_clip(
     start_sec: f64,
     length_sec: f64,
     name: String,
-    role: String,
+    pitch_source: Option<bool>,
 ) -> crate::models::TimelineStatePayload {
-    let role = if role == "pitch_reference" {
-        crate::midi_take::MidiTakeRole::PitchReference
-    } else {
-        crate::midi_take::MidiTakeRole::MidiTake
-    };
+    let pitch_source = pitch_source
+        .unwrap_or(false)
+        .then(crate::midi_take::PitchSourceOptions::default);
     let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
     state.checkpoint_timeline(&tl, crate::state::HistoryOp::AddClip);
-    let clip_id = match tl.create_midi_clip(track_id, start_sec, length_sec, name, role) {
+    let clip_id = match tl.create_midi_clip(track_id, start_sec, length_sec, name, pitch_source) {
         Ok(clip_id) => clip_id,
         Err(error) => return error_payload(&error),
     };
@@ -1108,7 +1106,7 @@ pub(super) fn replace_midi_take(
     let Some(existing) = existing else {
         return error_payload("not_a_midi_take");
     };
-    merged.role = existing.role;
+    merged.pitch_source = existing.pitch_source;
     merged.preview = existing.preview;
     if merged.name.trim().is_empty() {
         merged.name = existing.name.clone();
@@ -1137,22 +1135,19 @@ pub(super) fn replace_midi_take(
     payload
 }
 
-/// 切换 MIDI Take / 音高参考角色。写权威数据并同步旧镜像。
-pub(super) fn set_midi_take_role(
+/// 设置 / 取消一条 MIDI Take 的**音高来源**（I20）。写权威数据并同步旧镜像。
+///
+/// `update.pitch_source = None` ⇒ 关掉来源；内容一个音符都不动。
+/// `update.keep_indices` ⇒ 只让这些音符参与派生（其余静音），与来源同一个撤销步。
+pub(super) fn set_midi_pitch_source(
     state: &AppState,
     clip_id: String,
     take_id: Option<String>,
-    role: String,
-    pitch_reference: Option<crate::midi_take::PitchReferenceOptions>,
+    update: crate::state::PitchSourceUpdate,
 ) -> crate::models::TimelineStatePayload {
-    let role = if role == "pitch_reference" {
-        crate::midi_take::MidiTakeRole::PitchReference
-    } else {
-        crate::midi_take::MidiTakeRole::MidiTake
-    };
     let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
     state.checkpoint_timeline(&tl, crate::state::HistoryOp::EditMidi);
-    if let Err(error) = tl.set_midi_take_role(&clip_id, take_id.as_deref(), role, pitch_reference) {
+    if let Err(error) = tl.set_midi_pitch_source(&clip_id, take_id.as_deref(), update) {
         return error_payload(&error);
     }
     tl.sync_clip_takes_from_flat();
@@ -1163,18 +1158,17 @@ pub(super) fn set_midi_take_role(
 }
 
 ///
-/// 从一条 MIDI Take 的**一部分**提取音高参考片段（F-11 / M-01 / M-02）。
+/// 把音高来源**烘焙**成一条独立片段。
 ///
-/// 【为什么是一个命令而不是"前端循环调 set_midi_take_role"】一次提取要建 N 条片段
-/// + N 条轨道 + 可能删源音符，全部必须落在**一个** checkpoint 里。拆成多次 IPC 就
-/// 变成 N 个撤销步，用户按一次撤销只撤掉最后一条。
-pub(super) fn extract_midi_pitch_reference(
+/// 【为什么与"原地当来源"并存】原地是默认（一份数据）；烘焙是"我现在要一份快照，
+/// 之后改源不影响它"。两者都只在用户显式要求时才发生。
+pub(super) fn bake_midi_pitch_source(
     state: &AppState,
-    request: hifishifter_kernel::state::MidiPitchReferenceExtractRequest,
+    request: hifishifter_kernel::state::BakePitchSourceRequest,
 ) -> crate::models::TimelineStatePayload {
     let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
     state.checkpoint_timeline(&tl, crate::state::HistoryOp::EditMidi);
-    let outcome = match tl.extract_midi_pitch_reference(&request, "Pitch Reference") {
+    let outcome = match tl.bake_midi_pitch_source(&request, "Pitch Source") {
         Ok(outcome) => outcome,
         Err(error) => return error_payload(&error),
     };

@@ -7,7 +7,7 @@ use super::{checked, NativeHost};
 use crate::host::geometry::HostClipGeometry;
 use hifishifter_kernel::midi_import::MidiNoteEvent;
 use hifishifter_kernel::midi_take::{
-    ExpressionRoundTrip, MidiExpressionEvent, MidiExpressionKind, MidiTakeData, MidiTakeRole,
+    ExpressionRoundTrip, MidiExpressionEvent, MidiExpressionKind, MidiTakeData,
 };
 use std::ffi::{c_char, c_void};
 use std::sync::Arc;
@@ -453,7 +453,9 @@ impl NativeHost {
             log::debug!("[midi] host take diagnostics: {:?}", diagnostics);
         }
         let data = MidiTakeData {
-            role: MidiTakeRole::MidiTake,
+            pitch_source: None,
+            legacy_role: None,
+            legacy_pitch_reference: None,
             notes,
             expression,
             // 【源总长可能是 0】REAPER 对 MIDI source 常常报 0（它不是采样文件）。
@@ -474,7 +476,6 @@ impl NativeHost {
             key_signatures: Vec::new(),
             name: String::new(),
             source_path: String::new(),
-            pitch_reference: Default::default(),
             content_hash: String::new(),
             preview: Default::default(),
         };

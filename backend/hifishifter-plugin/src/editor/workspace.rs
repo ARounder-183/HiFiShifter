@@ -2074,7 +2074,7 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
             .iter()
             // 【MIDI 内容永远不算在途】MIDI item 没有音频源可等；把它计进来会让
             // 左下角的"进行中"永不停转（`EditorSession::state` 的 `inventory_pending`）。
-            .filter(|clip| !clip.muted && clip.source_path.is_none() && clip.midi_role().is_none())
+            .filter(|clip| !clip.muted && clip.source_path.is_none() && clip.midi_content_kind().is_none())
             .map(|clip| clip.id.as_str())
             .collect();
         if missing.is_empty() {

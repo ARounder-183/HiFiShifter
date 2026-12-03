@@ -61,10 +61,11 @@ impl TimelineState {
                     .map(crate::models::ClipFormantMorphPayload::from),
                 midi_note_count: c.midi_note_data.as_ref().map(|n| n.len()),
                 midi_note_data: c.midi_note_data.clone(),
-                midi_role: c.midi_role().map(|role| match role {
-                    crate::midi_take::MidiTakeRole::MidiTake => "midi_take".to_string(),
-                    crate::midi_take::MidiTakeRole::PitchReference => "pitch_reference".to_string(),
+                midi_content_kind: c.midi_content_kind().map(|kind| match kind {
+                    crate::state::MidiContentKind::MidiTake => "midi_take".to_string(),
+                    crate::state::MidiContentKind::PitchReference => "pitch_reference".to_string(),
                 }),
+                midi_pitch_source: c.midi_take.as_ref().map(|data| data.has_pitch_source()),
                 midi_take_note_count: c.midi_take.as_ref().map(|data| data.notes.len()),
                 midi_take_length_sec: c.midi_take.as_ref().map(|data| data.effective_length_sec()),
                 midi_take_note_data: c.midi_take.as_ref().map(|data| data.notes.clone()),
@@ -187,10 +188,11 @@ impl TimelineState {
                     .map(crate::models::ClipFormantMorphPayload::from),
                 midi_note_count: c.midi_note_data.as_ref().map(|n| n.len()),
                 midi_note_data: None, // skip — frontend caches separately
-                midi_role: c.midi_role().map(|role| match role {
-                    crate::midi_take::MidiTakeRole::MidiTake => "midi_take".to_string(),
-                    crate::midi_take::MidiTakeRole::PitchReference => "pitch_reference".to_string(),
+                midi_content_kind: c.midi_content_kind().map(|kind| match kind {
+                    crate::state::MidiContentKind::MidiTake => "midi_take".to_string(),
+                    crate::state::MidiContentKind::PitchReference => "pitch_reference".to_string(),
                 }),
+                midi_pitch_source: c.midi_take.as_ref().map(|data| data.has_pitch_source()),
                 midi_take_note_count: c.midi_take.as_ref().map(|data| data.notes.len()),
                 midi_take_length_sec: c.midi_take.as_ref().map(|data| data.effective_length_sec()),
                 midi_take_note_data: None, // skip — 由内容哈希按需加载,

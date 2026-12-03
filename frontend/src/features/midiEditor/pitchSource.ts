@@ -1,0 +1,187 @@
+/**
+ * 音高来源（pitch source）：一条 MIDI Take 作为 `pitch_orig` 来源的**派生规则**。
+ *
+ * # 为什么是派生而不是角色
+ *
+ * 旧模型把"音高参考"建模成 take 的**角色**（互斥枚举），于是"既是内容又是参考"
+ * 无法表达，只能复制出一个新片段；复制出来的片段与原片段没有关系 —— 改了源音符，
+ * 参考线不跟着变，而用户以为它们是一份数据。
+ *
+ * 现在它是内容上的一个**可选字段**：`pitch_source: Option<PitchSourceOptions>`。
+ * 派生由 `(notes, options)` 现算，永不落盘，因此：
+ *
+ * - 正交：一条 take 可以既是可编辑的 MIDI，又是人声音高线的来源；
+ * - 原地：开关就是一次属性写入，不建片段、不建轨道、不删音符；
+ * - 一致：派生跟着内容变，因为派生**就是**内容的函数。
+ *
+ * # 三个字段各自回答什么
+ *
+ * | 字段 | 回答 |
+ * |---|---|
+ * | `channels` | 这条 take 的**哪几路**参与派生（bit i = 通道 i） |
+ * | `flatten` | 同时发声时取**最高**还是**最低** |
+ * | `fillGaps` | 首尾音符之间的空隙要不要填满 |
+ *
+ * 【为什么通道是掩码而不是单值】"只要通道 3"与"通道 1 和 3"是同一个概念的两个
+ * 取值，不是两种模式。旧实现的 `Channel(u8)` 只能表达前者，于是"按通道提取"不得不
+ * 为每个通道各建一条片段。
+ */
+import type { MessageKey } from "../../i18n/messages";
+
+/** 同时发声时取哪个音。 */
+export type MidiPitchFlattenMode = "highest" | "lowest";
+
+/** 音高来源规则（与后端 `PitchSourceOptions` 一一对应）。 */
+export interface MidiPitchSourceOptions {
+    /** 参与派生的通道掩码（bit i = 通道 i）。`0xFFFF` = 全部通道。 */
+    readonly channels: number;
+    readonly flatten: MidiPitchFlattenMode;
+    /** 首尾音符之间是否填满。 */
+    readonly fillGaps: boolean;
+}
+
+/** 通道数（与声道身份板同一个数字）。 */
+export const MIDI_PITCH_SOURCE_CHANNEL_COUNT = 16;
+
+/** 全部通道都参与派生。 */
+export const MIDI_PITCH_SOURCE_ALL_CHANNELS = 0xffff;
+
+/** 默认值 = 后端默认 = "全部通道 / 取最高 / 不填隙"。 */
+export const DEFAULT_MIDI_PITCH_SOURCE: MidiPitchSourceOptions = {
+    channels: MIDI_PITCH_SOURCE_ALL_CHANNELS,
+    flatten: "highest",
+    fillGaps: false,
+};
+
+/** 把任意值夹成合法的 16 位掩码（NaN / 负数 / 越界都能落地）。 */
+export function clampPitchSourceMask(value: unknown): number {
+    const numeric = Math.round(Number(value));
+    if (!Number.isFinite(numeric)) return MIDI_PITCH_SOURCE_ALL_CHANNELS;
+    if (numeric < 0) return 0;
+    return Math.min(MIDI_PITCH_SOURCE_ALL_CHANNELS, numeric);
+}
+
+/**
+ * 归一化整份规则。
+ *
+ * 接受后端可能给出的所有形状：`{ channels, flatten, fill_gaps }`（新）、
+ * `{ fill_gaps, flatten: { channel: n } }`（旧 `pitch_reference` 的残留形状）、
+ * 缺省、垃圾值。**旧形状折成掩码**：`{ channel: n }` ⇒ `1 << n`。
+ */
+export function normalizeMidiPitchSource(value: unknown): MidiPitchSourceOptions | null {
+    if (value == null) return null;
+    if (typeof value !== "object") return null;
+    const record = value as Record<string, unknown>;
+    const rawFlatten = record.flatten;
+    let channels = clampPitchSourceMask(
+        record.channels ?? record.mask ?? MIDI_PITCH_SOURCE_ALL_CHANNELS,
+    );
+    let flatten: MidiPitchFlattenMode = "highest";
+    if (rawFlatten === "lowest") {
+        flatten = "lowest";
+    } else if (rawFlatten && typeof rawFlatten === "object") {
+        const raw =
+            (rawFlatten as Record<string, unknown>).channel ??
+            (rawFlatten as Record<string, unknown>).Channel;
+        if (raw !== undefined) {
+            const channel = Math.max(0, Math.min(15, Math.round(Number(raw))));
+            channels = Number.isFinite(channel) ? 1 << channel : channels;
+        }
+    }
+    return {
+        channels,
+        flatten,
+        fillGaps: record.fillGaps === true || record.fill_gaps === true,
+    };
+}
+
+/**
+ * 转成**后端 JSON**（Tauri 命令与插件命令共用同一份）。
+ *
+ * 字段名用后端的 snake_case：`PitchSourceOptions` 是嵌套结构，Tauri 的
+ * `rename_all = "camelCase"` 只作用于命令的**顶层参数**。
+ */
+export function toBackendPitchSource(options: MidiPitchSourceOptions): {
+    channels: number;
+    flatten: MidiPitchFlattenMode;
+    fill_gaps: boolean;
+} {
+    return {
+        channels: clampPitchSourceMask(options.channels),
+        flatten: options.flatten === "lowest" ? "lowest" : "highest",
+        fill_gaps: options.fillGaps === true,
+    };
+}
+
+/** 两份规则是否相同（用于"有没有改动"与菜单勾选）。 */
+export function samePitchSource(
+    a: MidiPitchSourceOptions | null | undefined,
+    b: MidiPitchSourceOptions | null | undefined,
+): boolean {
+    if (a == null || b == null) return a == null && b == null;
+    return (
+        clampPitchSourceMask(a.channels) === clampPitchSourceMask(b.channels) &&
+        a.flatten === b.flatten &&
+        a.fillGaps === b.fillGaps
+    );
+}
+
+/** 掩码里被打开的通道（升序）。 */
+export function pitchSourceChannels(options: MidiPitchSourceOptions): number[] {
+    const mask = clampPitchSourceMask(options.channels);
+    const out: number[] = [];
+    for (let channel = 0; channel < MIDI_PITCH_SOURCE_CHANNEL_COUNT; channel += 1) {
+        if (mask & (1 << channel)) out.push(channel);
+    }
+    return out;
+}
+
+/** 一组通道 → 掩码。 */
+export function pitchSourceChannelMask(channels: readonly number[]): number {
+    let mask = 0;
+    for (const channel of channels) {
+        const safe = Math.round(Number(channel));
+        if (!Number.isFinite(safe) || safe < 0 || safe >= MIDI_PITCH_SOURCE_CHANNEL_COUNT) continue;
+        mask |= 1 << safe;
+    }
+    return mask;
+}
+
+/** 翻转一个通道（"仅以选中通道为来源"与矩阵勾选共用）。 */
+export function togglePitchSourceChannel(
+    options: MidiPitchSourceOptions,
+    channel: number,
+): MidiPitchSourceOptions {
+    const bit = 1 << Math.max(0, Math.min(15, Math.round(channel)));
+    return { ...options, channels: clampPitchSourceMask(options.channels) ^ bit };
+}
+
+/** 掩码是否是"全部通道"。 */
+export function pitchSourceCoversAllChannels(options: MidiPitchSourceOptions): boolean {
+    return clampPitchSourceMask(options.channels) === MIDI_PITCH_SOURCE_ALL_CHANNELS;
+}
+
+/**
+ * 掩码的三种标签形态。
+ *
+ * 【为什么返回 key + 变量而不是拼好的字符串】文案必须由词典决定；
+ * "通道 1、3"里的分隔符也要跟着语言走（`midi_list_separator`）。
+ */
+export function pitchSourceMaskLabel(
+    options: MidiPitchSourceOptions,
+    format: {
+        readonly t: (key: MessageKey) => string;
+        readonly tVars: (key: MessageKey, vars: Record<string, string | number>) => string;
+    },
+): string {
+    const channels = pitchSourceChannels(options);
+    if (channels.length === 0) return format.t("midi_pitch_source_mask_none");
+    if (channels.length === MIDI_PITCH_SOURCE_CHANNEL_COUNT) {
+        return format.t("midi_pitch_source_mask_all");
+    }
+    const separator = format.t("midi_list_separator");
+    const list = channels
+        .map((channel) => format.tVars("midi_channel_number", { channel: channel + 1 }))
+        .join(separator);
+    return format.tVars("midi_pitch_source_mask_list", { channels: list });
+}

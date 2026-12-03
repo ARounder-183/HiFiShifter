@@ -2327,9 +2327,9 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                         .or_else(|| clip.active_take_id.clone())
                         .unwrap_or_default();
                     (
-                        match (clip.midi_role, clip.midi_preview) {
-                            (Some(role), Some(preview)) => Some((role, preview)),
-                            _ => None,
+                        match clip.midi_preview {
+                            Some(preview) => Some((clip.midi_pitch_source, preview)),
+                            None => None,
                         },
                         take,
                     )
@@ -2338,8 +2338,8 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 let target=owner.host_edit_target(bare)?;
                 let host_snapshot=target.read_midi_take(&allowed)?.ok_or("host MIDI take is unavailable")?;
                 let mut base=host_snapshot.data.clone();
-                if let Some((role,preview))=base_role {
-                    base.role=role;
+                if let Some((source,preview))=base_role {
+                    base.pitch_source=source;
                     base.preview=preview;
                 }
                 /*
@@ -2364,7 +2364,8 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                         let snapshot = hifishifter_kernel::state::MidiTakeSnapshot {
                             clip_id: clip_id.to_owned(),
                             take_id: resolved_take,
-                            role: fresh.role,
+                            pitch_source: fresh.pitch_source,
+                            pitch_source_notes: fresh.pitch_source_notes().unwrap_or_default(),
                             content_hash: fresh.content_hash.clone(),
                             expression_round_trip: round_trip,
                             data: fresh,
@@ -2378,8 +2379,8 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                     }
                     Err(error) => return Err(error),
                 };
-                if let Some((role,preview))=base_role {
-                    next.role=role;
+                if let Some((source,preview))=base_role {
+                    next.pitch_source=source;
                     next.preview=preview;
                 }
                 next.refresh_hash();
@@ -2396,7 +2397,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                  */
                 let readback=target.read_midi_take(&allowed)?.ok_or("host MIDI take is unavailable after write")?;
                 let mut data=readback.data.clone();
-                if let Some((role,preview))=base_role { data.role=role; data.preview=preview; }
+                if let Some((source,preview))=base_role { data.pitch_source=source; data.preview=preview; }
                 data.normalize();
                 data.refresh_hash();
                 let content_hash=data.content_hash.clone();
@@ -2442,10 +2443,11 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 let start_sec=request["args"]["startSec"].as_f64().unwrap_or(0.0);
                 let length_sec=request["args"]["lengthSec"].as_f64().unwrap_or(4.0).clamp(0.01,86_400.0);
                 let name=request["args"]["name"].as_str().unwrap_or("MIDI").to_owned();
-                let role=if request["args"]["role"].as_str()==Some("pitch_reference"){hifishifter_kernel::midi_take::MidiTakeRole::PitchReference}else{hifishifter_kernel::midi_take::MidiTakeRole::MidiTake};
+                let pitch_source=request["args"]["pitchSource"].as_bool().unwrap_or(false)
+                    .then(hifishifter_kernel::midi_take::PitchSourceOptions::default);
                 let mut data=hifishifter_kernel::midi_take::MidiTakeData::new_midi_take(Vec::new(),length_sec,name.clone());
-                data.role=role;
-                data.preview.enabled=role==hifishifter_kernel::midi_take::MidiTakeRole::MidiTake;
+                data.pitch_source=pitch_source;
+                data.preview.enabled=pitch_source.is_none();
                 data.refresh_hash();
                 let target=document.ui_tracks.lock_or_recover().values().find(|track|track.id==track_id).map(|track|track.target.clone()).ok_or("MIDI target track not in host inventory")?;
                 state.borrow_mut().undo_document=Some(Arc::downgrade(&document));
@@ -2453,10 +2455,10 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 let result=target.create_midi_item(start_sec,length_sec,&data,&name,&allowed);
                 document.host_undo.finish_request(&view_id,id);
                 let guid=result?;
-                if role==hifishifter_kernel::midi_take::MidiTakeRole::PitchReference{
-                    document.edits.lock_or_recover().midi_roles.insert(
-                        crate::state_channel::midi_clip_role_key(&format!("ara-item-{guid}")),
-                        role,
+                if let Some(source)=pitch_source{
+                    document.edits.lock_or_recover().midi_pitch_sources.insert(
+                        crate::state_channel::midi_clip_pitch_source_key(&format!("ara-item-{guid}")),
+                        Some(source),
                     );
                 }
                 owner.refresh_host_transport();editor.notify_timeline();
@@ -2605,9 +2607,10 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                         for data in &mut track_data{data.scale_time(scale);}
                     }
                 }
-                let requested_role=request["args"]["midiRole"].as_str().map(|role|if role=="pitch_reference"{hifishifter_kernel::midi_take::MidiTakeRole::PitchReference}else{hifishifter_kernel::midi_take::MidiTakeRole::MidiTake});
-                if let Some(role)=requested_role{
-                    for data in &mut track_data{data.role=role;data.preview.enabled=role==hifishifter_kernel::midi_take::MidiTakeRole::MidiTake;}
+                let requested_source=request["args"]["midiPitchSource"].as_bool();
+                if let Some(as_source)=requested_source{
+                    let source=as_source.then(hifishifter_kernel::midi_take::PitchSourceOptions::default);
+                    for data in &mut track_data{data.pitch_source=source;data.preview.enabled=source.is_none();}
                 }
                 if close_gap { for data in &mut track_data { data.trim_leading_silence(); } }
                 let target=document.ui_tracks.lock_or_recover().values().find(|track|track.id==track_id).map(|track|track.target.clone()).ok_or("MIDI target track not in host inventory")?;
@@ -2638,12 +2641,12 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 // 下一次清单刷新用宿主快照覆盖 `midi_take` 时角色会被重置成 MIDI Take。
                 // 这里按**片段级默认角色**记进插件私有表（键用 clip 身份，见
                 // `midi_clip_role_key`）—— 装配与呈现随后都会按它播种。
-                if requested_role==Some(hifishifter_kernel::midi_take::MidiTakeRole::PitchReference){
+                if requested_source==Some(true){
                     let mut edits=document.edits.lock_or_recover();
                     for guid in &created{
-                        edits.midi_roles.insert(
-                            crate::state_channel::midi_clip_role_key(&format!("ara-item-{guid}")),
-                            hifishifter_kernel::midi_take::MidiTakeRole::PitchReference,
+                        edits.midi_pitch_sources.insert(
+                            crate::state_channel::midi_clip_pitch_source_key(&format!("ara-item-{guid}")),
+                            Some(hifishifter_kernel::midi_take::PitchSourceOptions::default()),
                         );
                     }
                 }

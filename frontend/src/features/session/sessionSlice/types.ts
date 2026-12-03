@@ -107,8 +107,16 @@ export interface MidiEditorUiState {
      * `true`，于是倒放片段上那一项永远可点，点下去静默不动。
      */
     readonly itemResizable: boolean;
-    /** 这条 take 的角色（音高参考片段的"角色"勾选态读它）。 */
-    readonly role: "midi_take" | "pitch_reference";
+    /** 这条 take 是不是音高来源（"作为音高来源"的勾选态读它）。 */
+    readonly pitchSource: boolean;
+    /** 来源规则；`null` = 不是来源（"压平方式 / 填充空隙"的勾选态读它）。 */
+    readonly pitchSourceOptions: {
+        readonly channels: number;
+        readonly flatten: "highest" | "lowest";
+        readonly fillGaps: boolean;
+    } | null;
+    /** 选区里出现的通道（"以选中通道为来源"的可用性与掩码读它）。 */
+    readonly selectionChannels: number[];
     /** 选区的共同值；混合或没有选中时为 null。 */
     readonly common: { readonly channel: number | null; readonly muted: boolean | null } | null;
     /** 选区里是否混着不同的值。 */

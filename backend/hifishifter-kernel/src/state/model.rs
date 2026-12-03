@@ -17,7 +17,7 @@
 //! `source_files.rs`（源文件完整性）。行为测试在兄弟 `*_tests.rs`。
 
 use crate::midi_import::MidiNoteEvent;
-use crate::midi_take::{MidiTakeData, MidiTakeRole};
+use crate::midi_take::MidiTakeData;
 use crate::models::{PitchRange, TimelineTrack};
 use crate::project::CustomScale;
 use crate::time_stretch::UserStretchAlgorithm;
@@ -1175,42 +1175,56 @@ pub struct ClipTake {
     pub envelopes: Option<ClipTakeEnvelopeSet>,
 }
 
+/// 一条 Clip / Take 的 MIDI **内容种类**。
+///
+/// 【为什么不是“角色”】角色是互斥的：一条 take 要么是内容、要么是参考。而
+/// “这条贝斯既是我要编辑的 MIDI，也是人声音高线的来源”是最常见的需求。
+/// 音高来源因此搬到 `MidiTakeData::pitch_source` 上，成为一个**可选派生**；
+/// 这里只剩“有没有 MIDI 内容”这一件事。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MidiContentKind {
+    /// 有权威 MIDI 内容（可编辑、可试听、可导出）。
+    MidiTake,
+    /// 只有旧版本的 `midi_note_data` 镜像（迁移前的纯音高参考块）。
+    PitchReference,
+}
+
 impl ClipTake {
-    /// 该 Take 是否承担“覆盖原声”的音高参考角色。
+    /// 该 Take 是否**作为音高来源**覆盖原声（I20 的唯一判据）。
     ///
-    /// 旧数据（只有 `midi_note_data`、没有 `midi_take`）按旧语义视为音高参考；
-    /// 新 MIDI Take 即使带音符也不会被误判。
-    pub fn is_pitch_reference(&self) -> bool {
+    /// 旧数据（只有 `midi_note_data`、没有 `midi_take`）按旧语义视为音高来源；
+    /// 新 MIDI Take 只有在 `pitch_source.is_some()` 时才覆盖原声。
+    pub fn has_pitch_source(&self) -> bool {
         match self.midi_take.as_ref() {
-            Some(data) => data.is_pitch_reference(),
+            Some(data) => data.has_pitch_source(),
             None => self.midi_note_data.is_some(),
         }
     }
 
+    /// 这条 Take 有没有权威 MIDI 内容（与“是不是来源”正交）。
     pub fn is_midi_take(&self) -> bool {
-        self.midi_take
-            .as_ref()
-            .is_some_and(MidiTakeData::is_midi_take)
+        self.midi_take.is_some()
     }
 
-    pub fn midi_role(&self) -> Option<MidiTakeRole> {
-        self.midi_take.as_ref().map(|data| data.role).or_else(|| {
-            self.midi_note_data
-                .as_ref()
-                .map(|_| MidiTakeRole::PitchReference)
-        })
+    pub fn midi_content_kind(&self) -> Option<MidiContentKind> {
+        self.midi_take
+            .as_ref()
+            .map(|_| MidiContentKind::MidiTake)
+            .or_else(|| {
+                self.midi_note_data
+                    .as_ref()
+                    .map(|_| MidiContentKind::PitchReference)
+            })
     }
 
     pub fn midi_content(&self) -> Option<&MidiTakeData> {
         self.midi_take.as_ref()
     }
 
-    /// 音高参考派生音符：只对 PitchReference 返回，且已经按 flatten 策略压平。
-    pub fn pitch_reference_notes(&self) -> Option<Vec<MidiNoteEvent>> {
+    /// 音高来源的派生行：只对“作为来源”的 Take 返回，且已经按选项压平。
+    pub fn pitch_source_notes(&self) -> Option<Vec<MidiNoteEvent>> {
         if let Some(data) = self.midi_take.as_ref() {
-            return data
-                .is_pitch_reference()
-                .then(|| data.flatten_to_note_events());
+            return data.pitch_source_notes();
         }
         self.midi_note_data.clone()
     }
@@ -1261,9 +1275,12 @@ impl ClipTake {
     /// 写兼容镜像。只允许本函数与 `set_midi_take` 改这两个字段。
     pub fn sync_legacy_midi_mirror(&mut self) {
         match self.midi_take.as_ref() {
-            Some(data) if data.is_pitch_reference() => {
+            Some(data) if data.has_pitch_source() => {
                 self.midi_note_data = data.legacy_mirror_notes();
-                self.midi_fill_gaps = data.pitch_reference.fill_gaps;
+                self.midi_fill_gaps = data
+                    .pitch_source
+                    .map(|source| source.fill_gaps)
+                    .unwrap_or(false);
             }
             Some(_) => {
                 self.midi_note_data = None;
@@ -1909,9 +1926,9 @@ impl Clip {
         self.takes.get(self.active_take_index())
     }
 
-    pub fn is_pitch_reference(&self) -> bool {
+    pub fn has_pitch_source(&self) -> bool {
         self.active_take_ref()
-            .is_some_and(ClipTake::is_pitch_reference)
+            .is_some_and(ClipTake::has_pitch_source)
             || (self.midi_note_data.is_some() && !self.is_midi_take())
     }
 
@@ -1919,19 +1936,19 @@ impl Clip {
         self.active_take_ref().is_some_and(ClipTake::is_midi_take)
     }
 
-    pub fn midi_role(&self) -> Option<MidiTakeRole> {
+    pub fn midi_content_kind(&self) -> Option<MidiContentKind> {
         self.active_take_ref()
-            .and_then(ClipTake::midi_role)
+            .and_then(ClipTake::midi_content_kind)
             .or_else(|| {
                 self.midi_note_data
                     .as_ref()
-                    .map(|_| MidiTakeRole::PitchReference)
+                    .map(|_| MidiContentKind::PitchReference)
             })
     }
 
-    pub fn pitch_reference_notes(&self) -> Option<Vec<MidiNoteEvent>> {
+    pub fn pitch_source_notes(&self) -> Option<Vec<MidiNoteEvent>> {
         self.active_take_ref()
-            .and_then(ClipTake::pitch_reference_notes)
+            .and_then(ClipTake::pitch_source_notes)
             .or_else(|| self.midi_note_data.clone())
     }
 
@@ -2592,10 +2609,11 @@ fn timeline_fingerprint_impl(timeline: &TimelineState, key_presence: bool) -> u6
         h.maybe(clip.group_id.as_deref());
         h.maybe(clip.source_path.as_deref());
         h.maybe(clip.active_take_id.as_deref());
-        h.maybe(clip.midi_role().map(|role| match role {
-            MidiTakeRole::MidiTake => "midi_take",
-            MidiTakeRole::PitchReference => "pitch_reference",
+        h.maybe(clip.midi_content_kind().map(|kind| match kind {
+            MidiContentKind::MidiTake => "midi_take",
+            MidiContentKind::PitchReference => "pitch_reference",
         }));
+        h.flag(clip.has_pitch_source());
         h.u64(clip.midi_display_notes().map_or(0, |notes| notes.len()) as u64);
         h.f64(clip.midi_content_length_sec().unwrap_or(f64::NAN));
         h.flag(

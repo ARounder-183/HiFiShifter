@@ -22,7 +22,7 @@ import {
     type TimeFormatContext,
     type TimeUnit,
 } from "../timeline/timeFormat";
-import { midiPitchFlattenLabelKey } from "../../../features/midiEditor/pitchReference";
+import { pitchSourceMaskLabel } from "../../../features/midiEditor/pitchSource";
 import type { MidiTakeSnapshot } from "../../../features/midiEditor/types";
 import type { MidiText } from "./midiTransformScope";
 
@@ -77,21 +77,25 @@ export function MidiInfoDialog({
                * 音高参考的两行只在角色是 pitch_reference 时出现：普通 MIDI Take
                * 上显示"最高音"只会让用户以为自己已经转了。
                */
-              ...(data.role === "pitch_reference"
+              ...(data.pitchSource != null
                   ? ([
                         [
-                            t("midi_pitch_reference_flatten"),
-                            typeof data.pitchReference.flatten === "string"
-                                ? t(midiPitchFlattenLabelKey(data.pitchReference.flatten))
-                                : tVars("midi_pitch_reference_channel", {
-                                      channel: data.pitchReference.flatten.channel + 1,
-                                  }),
+                            t("midi_pitch_source_flatten"),
+                            t(
+                                data.pitchSource.flatten === "lowest"
+                                    ? "midi_pitch_source_lowest"
+                                    : "midi_pitch_source_highest",
+                            ),
                         ],
                         [
-                            t("midi_pitch_reference_fill_gaps"),
-                            data.pitchReference.fillGaps
-                                ? t("midi_pitch_reference_on")
-                                : t("midi_pitch_reference_off"),
+                            t("midi_pitch_source_channels"),
+                            pitchSourceMaskLabel(data.pitchSource, { t, tVars }),
+                        ],
+                        [
+                            t("midi_pitch_source_fill_gaps"),
+                            data.pitchSource.fillGaps
+                                ? t("midi_pitch_source_on")
+                                : t("midi_pitch_source_off"),
                         ],
                     ] as Array<[string, string]>)
                   : []),

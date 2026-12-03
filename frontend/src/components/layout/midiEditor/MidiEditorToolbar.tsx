@@ -69,10 +69,7 @@ import {
     MIDI_CHANNEL_INDICES,
     midiChannelBit,
 } from "../../../features/midiEditor/channels";
-import {
-    midiPitchFlattenLabelKey,
-    normalizeMidiPitchReference,
-} from "../../../features/midiEditor/pitchReference";
+import { pitchSourceMaskLabel } from "../../../features/midiEditor/pitchSource";
 import { buildMidiLaneStackMenu } from "./midiLaneMenu";
 import { midiChannelMenuItems } from "./midiChannelMenu";
 import { MidiSnapMenu } from "./MidiSnapMenu";
@@ -119,25 +116,22 @@ function collectStatuses(shell: MidiShellModel): MidiStatusEntry[] {
     if (shell.takeReadonly) {
         out.push({ tone: "warning", text: t("midi_take_readonly") });
     }
-    if (shell.snapshot?.role === "pitch_reference") {
+    if (shell.snapshot?.pitchSource) {
         /*
-         * 状态片必须带上**压平策略**：只写"音高参考"时，用户看不出这条曲线
-         * 取的是最高音、最低音还是某条通道 —— 而这三个结果完全不同。
+         * 状态片必须带上**来源规则**：只写"音高来源"时，用户看不出这条曲线取的是
+         * 最高音还是最低音、走的是哪几路 —— 而这些结果完全不同。
          */
-        const options = normalizeMidiPitchReference(shell.snapshot.data.pitchReference);
-        const flatten =
-            typeof options.flatten === "string"
-                ? t(midiPitchFlattenLabelKey(options.flatten))
-                : shell.tVars("midi_pitch_reference_channel", {
-                      channel: options.flatten.channel + 1,
-                  });
+        const source = shell.snapshot.pitchSource;
+        const flatten = t(
+            source.flatten === "lowest" ? "midi_pitch_source_lowest" : "midi_pitch_source_highest",
+        );
         out.push({
             tone: "neutral",
             text: tVars("midi_detail_pair", {
-                a: t("midi_role_pitch_reference"),
+                a: t("midi_pitch_source"),
                 b: flatten,
             }),
-            detail: t("midi_role_pitch_reference_hint"),
+            detail: pitchSourceMaskLabel(source, { t, tVars: shell.tVars }),
         });
     }
     /*

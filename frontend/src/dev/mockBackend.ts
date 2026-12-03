@@ -539,14 +539,14 @@ function buildMockTimeline(): Record<string, unknown> {
         clip.midi_take_note_count = notes.length;
         clip.midi_take_length_sec = lengthSec > 0 ? lengthSec : 4;
         clip.midi_take_content_hash = mockMidiHash(notes);
-        clip.midi_role = meta.role;
+        clip.midi_content_kind = "midi_take";
+        clip.midi_pitch_source = meta.pitchSource != null;
         const preview = mockMidiPreviewFor(clipId);
         clip.midi_preview_enabled = preview.enabled;
         clip.midi_preview_gain_db = preview.gainDb;
-        clip.midi_note_data =
-            meta.role === "pitch_reference"
-                ? mockMidiFlatten(notes, meta.pitchReference)
-                : notes.map((note) => ({ ...note }));
+        clip.midi_note_data = meta.pitchSource
+            ? mockMidiFlatten(notes, meta.pitchSource)
+            : notes.map((note) => ({ ...note }));
     }
 
     return {
@@ -598,14 +598,15 @@ const mockMidiNotes = new Map<string, Array<Record<string, unknown>>>();
  * 永远看不到"音高参考 · 通道 3"这类可观察结果，G-PITCH 只能靠源码门禁。
  * 这里按真实后端的形状保存一份最小状态：角色 + 压平方式 + 填充空隙。
  */
-interface MockMidiPitchReference {
-    flatten: "highest" | "lowest" | { channel: number };
+interface MockMidiPitchSource {
+    channels: number;
+    flatten: "highest" | "lowest";
     fillGaps: boolean;
 }
 
 interface MockMidiTakeMeta {
-    role: "midi_take" | "pitch_reference";
-    pitchReference: MockMidiPitchReference;
+    /** `null` = 只是音符内容（与"是不是 MIDI Take"正交）。 */
+    pitchSource: MockMidiPitchSource | null;
 }
 
 const mockMidiTakeMeta = new Map<string, MockMidiTakeMeta>();
@@ -640,10 +641,7 @@ function mockMidiPreviewFor(clipId: string): MockMidiPreview {
 function mockMidiMetaFor(clipId: string): MockMidiTakeMeta {
     const existing = mockMidiTakeMeta.get(clipId);
     if (existing) return existing;
-    const created: MockMidiTakeMeta = {
-        role: "midi_take",
-        pitchReference: { flatten: "highest", fillGaps: false },
-    };
+    const created: MockMidiTakeMeta = { pitchSource: null };
     mockMidiTakeMeta.set(clipId, created);
     return created;
 }
@@ -703,14 +701,18 @@ function mockMidiTempoFor(clipId: string): MockMidiTakeTempo {
     return created;
 }
 
-/** 把后端可能传来的 flatten 归一成前端/内核认识的三种形态。 */
-function mockMidiFlattenOption(value: unknown): "highest" | "lowest" | { channel: number } {
-    if (value === "lowest") return "lowest";
-    if (value && typeof value === "object" && "channel" in value) {
-        const channel = Number((value as { channel?: unknown }).channel);
-        return { channel: Number.isFinite(channel) ? Math.max(0, Math.min(15, channel)) : 0 };
-    }
-    return "highest";
+/** 把后端可能传来的来源规则归一成假后端认识的形状。 */
+function mockMidiPitchSourceFrom(value: unknown): MockMidiPitchSource | null {
+    if (value == null || typeof value !== "object") return null;
+    const record = value as { channels?: unknown; flatten?: unknown; fill_gaps?: unknown };
+    const rawChannels = Number(record.channels ?? 0xffff);
+    return {
+        channels: Number.isFinite(rawChannels)
+            ? Math.max(0, Math.min(0xffff, Math.round(rawChannels)))
+            : 0xffff,
+        flatten: record.flatten === "lowest" ? "lowest" : "highest",
+        fillGaps: record.fill_gaps === true,
+    };
 }
 
 /** 与内核同一排序：起点升序，同起点按音高。下标操作依赖这个顺序。 */
@@ -765,7 +767,7 @@ function mockMidiHash(notes: Array<Record<string, unknown>>): string {
  */
 function mockMidiFlatten(
     notes: Array<Record<string, unknown>>,
-    options: MockMidiPitchReference,
+    options: MockMidiPitchSource,
 ): Array<Record<string, unknown>> {
     const source = notes
         .filter((note) => !note.muted)
@@ -790,10 +792,8 @@ function mockMidiFlatten(
         let active = source.filter(
             (note) => note.start_sec < end - 1e-9 && note.end_sec > start + 1e-9,
         );
-        if (typeof options.flatten === "object") {
-            const want = Math.max(0, Math.min(15, options.flatten.channel));
-            active = active.filter((note) => note.channel === want);
-        }
+        // 掩码是"只要哪几路"的唯一表达方式（旧实现的 Channel(n) 只是单通道的特例）。
+        active = active.filter((note) => (options.channels & (1 << note.channel)) !== 0);
         if (active.length === 0) continue;
         const selected =
             options.flatten === "lowest"
@@ -866,13 +866,27 @@ function mockMidiSnapshot(clipId: string, takeId: string): Record<string, unknow
     const preview = mockMidiPreviewFor(clipId);
     const tempo = mockMidiTempoFor(clipId);
     const lengthSec = notes.reduce((max, note) => Math.max(max, Number(note.end_sec ?? 0)), 0);
+    const derived = meta.pitchSource ? mockMidiFlatten(notes, meta.pitchSource) : [];
     return {
         clipId,
         takeId,
-        role: meta.role,
+        pitch_source: meta.pitchSource
+            ? {
+                  channels: meta.pitchSource.channels,
+                  flatten: meta.pitchSource.flatten,
+                  fill_gaps: meta.pitchSource.fillGaps,
+              }
+            : null,
+        pitch_source_notes: derived,
         contentHash: mockMidiHash(notes),
         data: {
-            role: meta.role,
+            pitch_source: meta.pitchSource
+                ? {
+                      channels: meta.pitchSource.channels,
+                      flatten: meta.pitchSource.flatten,
+                      fill_gaps: meta.pitchSource.fillGaps,
+                  }
+                : null,
             notes,
             expression: [],
             // 空 take 的长度不能是 0（空内容仍是 MIDI take），至少给一个 4 秒窗口。
@@ -884,10 +898,6 @@ function mockMidiSnapshot(clipId: string, takeId: string): Record<string, unknow
             time_signatures: tempo.timeSignatures.map((event) => ({ ...event })),
             key_signatures: tempo.keySignatures.map((event) => ({ ...event })),
             name: "MIDI 1",
-            pitch_reference: {
-                fill_gaps: meta.pitchReference.fillGaps,
-                flatten: meta.pitchReference.flatten,
-            },
             preview: {
                 enabled: preview.enabled,
                 gain_db: preview.gainDb,
@@ -911,7 +921,7 @@ function mockAddMidiClip(args: {
     startSec: number;
     lengthSec: number;
     name?: string;
-    role?: "midi_take" | "pitch_reference";
+    pitchSource?: MockMidiPitchSource | null;
     notes?: Array<Record<string, unknown>>;
     /**
      * 消费窗口（源域）。缺省 = 未裁剪、未变速的正放片段。
@@ -940,7 +950,7 @@ function mockAddMidiClip(args: {
     const notes = args.notes ?? [];
     sortMockNotes(notes);
     mockMidiNotes.set(id, notes);
-    mockMidiMetaFor(id).role = args.role ?? "midi_take";
+    mockMidiMetaFor(id).pitchSource = args.pitchSource ?? null;
     if (args.tempo) mockMidiTakeTempo.set(id, mockMidiTempoFrom(args.tempo));
     const playbackRate =
         Number.isFinite(args.playbackRate) && (args.playbackRate as number) > 0
@@ -1012,23 +1022,28 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
             if (args[6] != null) preview.channels = Number(args[6]) & 0xffff;
             return { ok: true };
         },
-        set_midi_take_role: (...args: unknown[]) => {
+        set_midi_pitch_source: (...args: unknown[]) => {
             const clipId = String(args[0] ?? "");
             const notes = mockMidiNotesFor(clipId);
             if (!notes) return { ok: false, error: "clip_not_found" };
-            const role = args[2] === "pitch_reference" ? "pitch_reference" : "midi_take";
-            const options = (args[3] ?? null) as {
-                fill_gaps?: unknown;
-                flatten?: unknown;
-            } | null;
-            const meta = mockMidiMetaFor(clipId);
-            meta.role = role;
-            if (options) {
-                meta.pitchReference = {
-                    fillGaps: Boolean(options.fill_gaps),
-                    flatten: mockMidiFlattenOption(options.flatten),
-                };
+            const update = (args[2] ?? {}) as {
+                pitchSource?: unknown;
+                keepIndices?: number[];
+                expectedContentHash?: string;
+            };
+            if (update.expectedContentHash && update.expectedContentHash !== mockMidiHash(notes)) {
+                return { ok: false, error: "midi_pitch_source_stale" };
             }
+            if (update.keepIndices) {
+                const wanted = new Set(update.keepIndices);
+                if (update.keepIndices.some((index) => index >= notes.length)) {
+                    return { ok: false, error: "midi_pitch_source_invalid_index" };
+                }
+                notes.forEach((note, index) => {
+                    note.muted = !wanted.has(index);
+                });
+            }
+            mockMidiMetaFor(clipId).pitchSource = mockMidiPitchSourceFrom(update.pitchSource);
             return { ok: true };
         },
         get_midi_take: (...args: unknown[]) => {
@@ -1069,15 +1084,11 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
             time_signature_count: 1,
             key_signature_count: 0,
         }),
-        extract_midi_pitch_reference: (...args: unknown[]) => {
+        bake_midi_pitch_source: (...args: unknown[]) => {
             const request = (args[0] ?? {}) as {
                 sourceClipId?: string;
-                scope?: { kind?: string; indices?: number[]; channels?: number[] };
-                perChannel?: boolean;
                 target?: string;
-                options?: { fill_gaps?: boolean; flatten?: unknown };
                 name?: string | null;
-                removeFromSource?: boolean;
                 expectedContentHash?: string;
             };
             const clipId = String(request.sourceClipId ?? "");
@@ -1087,125 +1098,49 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
                 request.expectedContentHash &&
                 request.expectedContentHash !== mockMidiHash(notes)
             ) {
-                return { ok: false, error: "midi_extract_stale" };
+                return { ok: false, error: "midi_pitch_source_stale" };
             }
+            const meta = mockMidiMetaFor(clipId);
+            if (!meta.pitchSource) return { ok: false, error: "midi_pitch_source_missing" };
+            const derived = mockMidiFlatten(notes, meta.pitchSource);
+            if (derived.length === 0) return { ok: false, error: "midi_pitch_source_empty" };
             const source = (
                 buildMockTimeline() as { clips?: Array<Record<string, unknown>> }
             ).clips?.find((clip) => clip.id === clipId);
             if (!source) return { ok: false, error: "clip_not_found" };
 
-            const fallback = String(request.name ?? "Pitch Reference");
-            const scope = request.scope ?? {};
-            const groups: Array<{
-                channels: number[];
-                indices: number[];
-                flatten: unknown;
-                name: string;
-            }> = [];
-            if (scope.kind === "channels") {
-                const wanted = [
-                    ...new Set(
-                        (scope.channels ?? []).map((value) =>
-                            Math.max(0, Math.min(15, Math.round(Number(value)))),
-                        ),
-                    ),
-                ].sort((left, right) => left - right);
-                if (wanted.length === 0) return { ok: false, error: "midi_extract_empty" };
-                if (request.perChannel) {
-                    for (const channel of wanted) {
-                        const indices = notes
-                            .map((note, index) =>
-                                Number(note.channel ?? 0) === channel ? index : -1,
-                            )
-                            .filter((index) => index >= 0);
-                        if (indices.length === 0) continue;
-                        groups.push({
-                            channels: [channel],
-                            indices,
-                            flatten: { channel },
-                            name: fallback + " · CH " + String(channel + 1),
-                        });
-                    }
-                } else {
-                    const indices = notes
-                        .map((note, index) =>
-                            wanted.includes(Number(note.channel ?? 0)) ? index : -1,
-                        )
-                        .filter((index) => index >= 0);
-                    if (indices.length === 0) return { ok: false, error: "midi_extract_empty" };
-                    groups.push({
-                        channels: wanted,
-                        indices,
-                        flatten: request.options?.flatten ?? "highest",
-                        name: fallback,
-                    });
-                }
-            } else {
-                const indices = [...new Set((scope.indices ?? []).map((value) => Number(value)))]
-                    .filter(
-                        (index) => Number.isInteger(index) && index >= 0 && index < notes.length,
-                    )
-                    .sort((left, right) => left - right);
-                if (indices.length === 0) return { ok: false, error: "midi_extract_empty" };
-                const channels = [
-                    ...new Set(indices.map((index) => Number(notes[index]?.channel ?? 0))),
-                ].sort((left, right) => left - right);
-                groups.push({
-                    channels,
-                    indices,
-                    flatten: request.options?.flatten ?? "highest",
-                    name: fallback,
-                });
-            }
-            if (groups.length === 0) return { ok: false, error: "midi_extract_empty" };
-
             const createdTrackIds: string[] = [];
-            const createdClipIds: string[] = [];
-            for (const group of groups) {
-                let trackId = String(source.track_id ?? "track-1");
-                if (request.target && request.target !== "same_track") {
-                    const id = "mock-ref-track-" + String(mockAddedTracks.length + 1);
-                    mockAddedTracks.push({
-                        id,
-                        name: group.name,
-                        parent_id: null,
-                        depth: 0,
-                        child_track_ids: [],
-                        muted: false,
-                        solo: false,
-                        volume: 1,
-                        compose_enabled: true,
-                        pitch_analysis_algo: "rmvpe",
-                        color: "cyan",
-                    });
-                    createdTrackIds.push(id);
-                    trackId = id;
-                }
-                const created = mockAddMidiClip({
-                    trackId,
-                    startSec: Number(source.start_sec ?? 0),
-                    lengthSec: Number(source.length_sec ?? 4),
-                    name: group.name,
-                    role: "pitch_reference",
-                    notes: group.indices.map((index) => ({ ...notes[index]! })),
+            let trackId = String(source.track_id ?? "track-1");
+            if (request.target && request.target !== "same_track") {
+                const id = "mock-ref-track-" + String(mockAddedTracks.length + 1);
+                mockAddedTracks.push({
+                    id,
+                    name: String(request.name ?? "Pitch Source"),
+                    parent_id: null,
+                    depth: 0,
+                    child_track_ids: [],
+                    muted: false,
+                    solo: false,
+                    volume: 1,
+                    compose_enabled: true,
+                    pitch_analysis_algo: "rmvpe",
+                    color: "cyan",
                 });
-                mockMidiMetaFor(created).pitchReference = {
-                    flatten: mockMidiFlattenOption(group.flatten),
-                    fillGaps: Boolean(request.options?.fill_gaps),
-                };
-                createdClipIds.push(created);
+                createdTrackIds.push(id);
+                trackId = id;
             }
-            if (request.removeFromSource) {
-                const removed = new Set<number>();
-                for (const group of groups) for (const index of group.indices) removed.add(index);
-                mockMidiNotes.set(
-                    clipId,
-                    notes.filter((_note, index) => !removed.has(index)),
-                );
-            }
+            const created = mockAddMidiClip({
+                trackId,
+                startSec: Number(source.start_sec ?? 0),
+                lengthSec: Number(source.length_sec ?? 4),
+                name: String(request.name ?? "Pitch Source"),
+                // 烘焙出来的片段**自己也是来源**：它的派生行与源片段完全重合。
+                pitchSource: { ...meta.pitchSource },
+                notes: derived.map((note) => ({ ...note })),
+            });
             return {
                 ...buildMockTimeline(),
-                created_clip_ids: createdClipIds,
+                created_clip_ids: [created],
                 created_track_ids: createdTrackIds,
             };
         },
@@ -1239,7 +1174,10 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
                 startSec: Number(args[1] ?? 0),
                 lengthSec: Number(args[2] ?? 4),
                 name: args[3] == null ? undefined : String(args[3]),
-                role: args[4] === "pitch_reference" ? "pitch_reference" : "midi_take",
+                pitchSource:
+                    args[4] === true
+                        ? { channels: 0xffff, flatten: "highest", fillGaps: false }
+                        : null,
             });
             return { ...buildMockTimeline(), created_clip_ids: [clipId] };
         },
@@ -1249,7 +1187,10 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
                 startSec: Number(args[3] ?? 0),
                 lengthSec: 4,
                 name: "Imported MIDI",
-                role: args[10] === "pitch_reference" ? "pitch_reference" : "midi_take",
+                pitchSource:
+                    args[10] === true
+                        ? { channels: 0xffff, flatten: "highest", fillGaps: false }
+                        : null,
                 notes: [
                     { start_sec: 0, end_sec: 1, note: 60, velocity: 100, channel: 0 },
                     { start_sec: 1, end_sec: 2, note: 64, velocity: 100, channel: 0 },

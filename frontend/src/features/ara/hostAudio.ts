@@ -159,7 +159,7 @@ export function needsNotBoundNotice(status: HostAudioPayload | null): boolean {
  */
 export function isAwaitingHostAudio(clip: {
     sourcePath?: string | null;
-    midiRole?: "midi_take" | "pitch_reference" | string | null;
+    midiContentKind?: "midi_take" | "pitch_reference" | string | null;
     midiNoteCount?: number | null;
     midiTakeNoteCount?: number | null;
 }): boolean {
@@ -204,7 +204,7 @@ export type HostMediaState = "ready" | "midi_ready" | "pending" | "unavailable";
  */
 export function hostMediaState(clip: {
     sourcePath?: string | null;
-    midiRole?: "midi_take" | "pitch_reference" | string | null;
+    midiContentKind?: "midi_take" | "pitch_reference" | string | null;
     midiNoteCount?: number | null;
     midiTakeNoteCount?: number | null;
     hostMedia?: string | null;

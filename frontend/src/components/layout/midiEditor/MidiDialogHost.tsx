@@ -14,13 +14,16 @@
  */
 import type { MidiEditorSettings } from "../../../features/midiEditor/settings";
 import type { MidiPreviewSettings, MidiTakeSnapshot } from "../../../features/midiEditor/types";
-import type { MidiPitchReferenceOptions } from "../../../features/midiEditor/pitchReference";
+import type { MidiPitchSourceOptions } from "../../../features/midiEditor/pitchSource";
+import type { MidiChannelTheme } from "../../../features/midiEditor/channelIdentity";
 import type { TimeFormatContext, TimeUnit } from "../timeline/timeFormat";
 import { MidiInfoDialog } from "./MidiInfoDialog";
-import { MidiPitchReferenceExtractDialog } from "./MidiPitchReferenceExtractDialog";
-import type { MidiExtractRequestPayload } from "../../../features/midiEditor/pitchReferenceExtract";
-import type { MidiExtractContext } from "../../../features/midiEditor/pitchReferenceExtract";
-import { MidiPitchReferenceDialog } from "./MidiPitchReferenceDialog";
+import { MidiPitchSourceBakeDialog } from "./MidiPitchSourceBakeDialog";
+import type {
+    MidiBakeContext,
+    MidiBakeRequestPayload,
+} from "../../../features/midiEditor/pitchSourceBake";
+import { MidiPitchSourceDialog } from "./MidiPitchSourceDialog";
 import { MidiPreviewSettingsDialog } from "./MidiPreviewSettingsDialog";
 import { MidiSettingsDialog } from "./MidiSettingsDialog";
 import { MidiTimeStretchDialog } from "./MidiTimeStretchDialog";
@@ -51,8 +54,12 @@ export interface MidiDialogHostProps extends MidiText {
     readonly preview: MidiPreviewSettings | null;
     readonly isDark: boolean;
     readonly applyPreview: (draft: MidiPreviewSettings) => void;
-    readonly pitchReference: unknown;
-    readonly setPitchReferenceOptions: (options: MidiPitchReferenceOptions) => void;
+    readonly pitchSource: unknown;
+    /** 派生行里有几枚音符（快照给出；设置对话框的摘要读它）。 */
+    readonly derivedNoteCount: number;
+    /** 通道矩阵的配色主题（与卷帘同一套身份色）。 */
+    readonly channelTheme: MidiChannelTheme;
+    readonly setPitchSourceOptions: (options: MidiPitchSourceOptions) => void;
     readonly snapshotData: MidiTakeSnapshot["data"] | null;
     /** 片段长度（`clip.lengthSec`）；没有绑定片段时为 null。 */
     readonly itemLengthSec: number | null;
@@ -60,15 +67,14 @@ export interface MidiDialogHostProps extends MidiText {
     readonly timeContext: TimeFormatContext;
     readonly transform: MidiTransformContext;
     readonly stretchSelection: (percent: number, anchor: MidiTimeStretchAnchor) => void;
-    /** 音高参考提取：上下文快照 + 提交入口（见 `useMidiEditorModel` 的 `pitchExtract`）。 */
-    readonly pitchExtract: {
-        readonly context: MidiExtractContext;
+    /** 烘焙：上下文快照 + 提交入口（见 `useMidiEditorModel` 的 `pitchBake`）。 */
+    readonly pitchBake: {
+        readonly context: MidiBakeContext;
         readonly clipId: string | null;
         readonly takeId: string | null;
         readonly contentHash: string;
-        readonly canExtract: boolean;
         readonly busy: boolean;
-        readonly submit: (request: MidiExtractRequestPayload) => void;
+        readonly submit: (request: MidiBakeRequestPayload) => void;
     };
     readonly onClipCreated: (clipId: string | null) => void;
 }
@@ -127,19 +133,17 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
                     tVars={tVars}
                 />
             );
-        case "pitchReferenceExtract": {
-            const extract = props.pitchExtract;
-            if (extract.clipId == null) return null;
+        case "pitchSourceBake": {
+            const bake = props.pitchBake;
+            if (bake.clipId == null) return null;
             return (
-                <MidiPitchReferenceExtractDialog
-                    scope={dialog.scope}
-                    context={extract.context}
-                    clipId={extract.clipId}
-                    takeId={extract.takeId}
-                    contentHash={extract.contentHash}
-                    canExtract={extract.canExtract}
-                    busy={extract.busy}
-                    onSubmit={(request) => extract.submit(request)}
+                <MidiPitchSourceBakeDialog
+                    context={bake.context}
+                    clipId={bake.clipId}
+                    takeId={bake.takeId}
+                    contentHash={bake.contentHash}
+                    busy={bake.busy}
+                    submit={bake.submit}
                     onClose={close}
                     t={t}
                     tVars={tVars}
@@ -155,11 +159,13 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
                     onClose={close}
                 />
             );
-        case "pitchReference":
+        case "pitchSource":
             return (
-                <MidiPitchReferenceDialog
-                    pitchReference={props.pitchReference}
-                    setOptions={props.setPitchReferenceOptions}
+                <MidiPitchSourceDialog
+                    pitchSource={props.pitchSource}
+                    derivedNotes={props.derivedNoteCount}
+                    theme={props.channelTheme}
+                    setOptions={props.setPitchSourceOptions}
                     onClose={close}
                     t={t}
                     tVars={tVars}

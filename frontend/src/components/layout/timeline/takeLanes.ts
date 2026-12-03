@@ -28,8 +28,8 @@ export const MIN_TAKE_LANE_HEIGHT_PX = 14;
  */
 function isAudioTake(take: ClipTakeInfo): boolean {
     return (
-        take.midiRole !== "pitch_reference" &&
-        take.midiRole !== "midi_take" &&
+        take.midiContentKind !== "pitch_reference" &&
+        take.midiContentKind !== "midi_take" &&
         (!take.midiNoteData || take.midiNoteData.length === 0) &&
         (!take.midiTakeNoteData || take.midiTakeNoteData.length === 0) &&
         (take.midiTakeLengthSec ?? 0) <= 1e-9

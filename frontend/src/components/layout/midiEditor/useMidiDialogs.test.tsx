@@ -56,12 +56,12 @@ it("换绑定就关闭当前对话框", async () => {
 
 it("openWith 不写记忆：下一次 open 拿到的是默认载荷", async () => {
     await mount("clip-a|take-1");
-    await act(async () => api!.openWith({ kind: "pitchReferenceExtract", scope: "channels" }));
-    expect(api!.current).toEqual({ kind: "pitchReferenceExtract", scope: "channels" });
+    await act(async () => api!.openWith({ kind: "transpose", semitones: 7 }));
+    expect(api!.current).toEqual({ kind: "transpose", semitones: 7 });
 
     await act(async () => api!.close());
-    await act(async () => api!.open("pitchReferenceExtract"));
-    expect(api!.current).toEqual({ kind: "pitchReferenceExtract", scope: "selection" });
+    await act(async () => api!.open("transpose"));
+    expect(api!.current).toEqual({ kind: "transpose", semitones: 1 });
 });
 
 it("patch 写记忆：再次打开回到用户调过的值", async () => {

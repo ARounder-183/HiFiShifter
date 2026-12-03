@@ -111,7 +111,7 @@ fn midi_source(take: &ClipTake, bpm: f64) -> ReaperSource {
         .clamp(24, 32767);
     let owned_notes;
     let notes: &[hifishifter_kernel::midi_import::MidiNoteEvent] = if let Some(data) = data {
-        owned_notes = if data.is_pitch_reference() {
+        owned_notes = if data.has_pitch_source() {
             data.baked_notes()
         } else {
             data.notes.clone()

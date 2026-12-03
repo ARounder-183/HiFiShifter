@@ -6,8 +6,67 @@
 
 use super::model::*;
 use crate::midi_edit::{apply_patch, MidiEditPatch};
-use crate::midi_take::{ExpressionRoundTrip, MidiTakeData, MidiTakeRole};
-use serde::Serialize;
+use crate::midi_import::MidiNoteEvent;
+use crate::midi_take::{ExpressionRoundTrip, MidiTakeData, PitchSourceOptions};
+use serde::{Deserialize, Serialize};
+
+/// 设置音高来源的一次请求（I20）。
+///
+/// 【为什么"来源"与"只让哪几枚参与"在同一条命令里】用户按一次菜单项，撤销也
+/// 应当只有一步。拆成两条 IPC 就会得到两个撤销步，而中间态是"来源已开、其余
+/// 音符还没静音" —— 那一刻派生线是整条 take 的，不是用户选的那几枚。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PitchSourceUpdate {
+    /// 新的来源规则；`None` = 关掉来源（内容一个音符都不动）。
+    #[serde(default)]
+    pub pitch_source: Option<PitchSourceOptions>,
+    /// `Some(indices)` ⇒ 只让这些音符参与派生，其余静音。
+    #[serde(default)]
+    pub keep_indices: Option<Vec<usize>>,
+    /// 内容哈希 CAS：菜单打开之后内容被改过就拒绝，绝不按旧下标静音错音符。
+    #[serde(default)]
+    pub expected_content_hash: Option<String>,
+}
+
+/// 烘焙出的新片段放在哪里。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BakeTarget {
+    SameTrack,
+    NewTrackAbove,
+    #[default]
+    NewTrackBelow,
+}
+
+/// 把音高来源**烘焙**成一条独立片段。
+///
+/// 【为什么要这个入口】派生线是内容的函数：改源音符它就会变。想把它固定下来
+/// （例如当作另一条轨道的静态参考）就要物化一份。它不是默认路径 —— 默认是
+/// "原地当来源"，因为那才是一份数据。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BakePitchSourceRequest {
+    pub source_clip_id: String,
+    #[serde(default)]
+    pub take_id: Option<String>,
+    #[serde(default)]
+    pub target: BakeTarget,
+    #[serde(default)]
+    pub name: Option<String>,
+    /// 内容哈希 CAS：对话框打开之后源被改过就拒绝（否则烘焙的是旧内容）。
+    #[serde(default)]
+    pub expected_content_hash: String,
+}
+
+/// 烘焙结果。
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BakePitchSourceOutcome {
+    pub created_clip_ids: Vec<String>,
+    pub created_track_ids: Vec<String>,
+    pub note_count: usize,
+}
 
 /// 编辑器加载所需的完整 MIDI 快照。
 ///
@@ -18,7 +77,14 @@ use serde::Serialize;
 pub struct MidiTakeSnapshot {
     pub clip_id: String,
     pub take_id: String,
-    pub role: MidiTakeRole,
+    /// 音高来源（None = 只是音符内容）。派生规则，**不是**内容（I20）。
+    pub pitch_source: Option<PitchSourceOptions>,
+    /// 已经压平的派生行。
+    ///
+    /// 【为什么放进快照】卷帘要画派生线、设置对话框要预览、时间轴要画曲线，
+    /// 三处都需要同一份结果。内核算一次（[`MidiTakeData::flatten_with`] 是唯一
+    /// 实现），前端拿现成的 —— 否则就是第二份压平算法（I20）。
+    pub pitch_source_notes: Vec<MidiNoteEvent>,
     pub content_hash: String,
     /// 控制器事件能否无损写回（独立 App 恒为 `Full`；插件按内容判定）。
     pub expression_round_trip: ExpressionRoundTrip,
@@ -59,10 +125,13 @@ impl TimelineState {
         if data.content_hash.is_empty() {
             data.refresh_hash();
         }
+        let pitch_source = data.pitch_source;
+        let pitch_source_notes = data.pitch_source_notes().unwrap_or_default();
         Ok(MidiTakeSnapshot {
             clip_id: clip.id.clone(),
             take_id: take.id.clone(),
-            role: data.role,
+            pitch_source,
+            pitch_source_notes,
             content_hash: data.content_hash.clone(),
             // 独立 App 的写回走 `apply_patch`，sys_ex / meta 原样保留。
             expression_round_trip: ExpressionRoundTrip::Full,
@@ -118,6 +187,7 @@ impl TimelineState {
     /// 新建一个空白 MIDI Clip。
     ///
     /// 空内容仍是 MIDI Take：`length_sec` 由用户给定并保留，不因“没有音符”变成 0。
+    /// `pitch_source = Some(..)` 表示“建出来就是音高来源”（默认关试听）。
     /// 返回值是新建 Clip 的 id。
     pub fn create_midi_clip(
         &mut self,
@@ -125,7 +195,7 @@ impl TimelineState {
         start_sec: f64,
         length_sec: f64,
         name: String,
-        role: MidiTakeRole,
+        pitch_source: Option<PitchSourceOptions>,
     ) -> Result<String, String> {
         if !start_sec.is_finite() || start_sec < 0.0 {
             return Err("invalid_start_sec".into());
@@ -134,10 +204,9 @@ impl TimelineState {
             return Err("invalid_length_sec".into());
         }
         let length = length_sec.clamp(0.01, 86_400.0);
-        let data = MidiTakeData::new_midi_take(Vec::new(), length, name.clone());
-        let mut data = data;
-        data.role = role;
-        data.preview.enabled = role == MidiTakeRole::MidiTake;
+        let mut data = MidiTakeData::new_midi_take(Vec::new(), length, name.clone());
+        data.pitch_source = pitch_source;
+        data.preview.enabled = pitch_source.is_none();
         data.refresh_hash();
         let clip_id = self.add_clip(
             track_id,
@@ -152,7 +221,7 @@ impl TimelineState {
         );
         if let Some(clip) = self.clips.iter_mut().find(|clip| clip.id == clip_id) {
             clip.set_midi_take(data);
-            clip.color = if role == MidiTakeRole::PitchReference {
+            clip.color = if pitch_source.is_some() {
                 "cyan".to_string()
             } else {
                 "blue".to_string()
@@ -164,22 +233,159 @@ impl TimelineState {
         self.selected_clip_id = Some(clip_id.clone());
         Ok(clip_id)
     }
+
+    /// 某个轨道在**同级**中的位置（`add_track` 的 `index` 语义）。
+    fn sibling_index_of(&self, track_id: &str) -> Option<(usize, Option<String>)> {
+        let track = self.tracks.iter().find(|track| track.id == track_id)?;
+        let mut siblings: Vec<&Track> = self
+            .tracks
+            .iter()
+            .filter(|other| other.parent_id == track.parent_id)
+            .collect();
+        siblings.sort_by_key(|other| other.order);
+        let position = siblings
+            .iter()
+            .position(|other| other.id == track_id)?;
+        Some((position, track.parent_id.clone()))
+    }
+
+    /// 把音高来源**烘焙**成一条独立片段。
+    ///
+    /// 新片段的内容 = 当前的派生行，并且它**自己也是来源**（同样的规则）——
+    /// 于是"烘焙出来的参考线"与"源 take 的参考线"在时间轴上完全重合，用户不会
+    /// 看到两条不同高度的曲线。
+    ///
+    /// 窗口字段原样复制：任何"重新按工程域铺一遍音符"的换算都会在 rate ≠ 1 或
+    /// 倒放的片段上错位。
+    pub fn bake_midi_pitch_source(
+        &mut self,
+        request: &BakePitchSourceRequest,
+        fallback_name: &str,
+    ) -> Result<BakePitchSourceOutcome, String> {
+        let source_index = self
+            .clips
+            .iter()
+            .position(|clip| clip.id == request.source_clip_id)
+            .ok_or_else(|| format!("clip_not_found: {}", request.source_clip_id))?;
+        let source = self.clips[source_index].clone();
+        let take_index = match request.take_id.as_deref().filter(|id| !id.is_empty()) {
+            Some(id) => source
+                .takes
+                .iter()
+                .position(|take| take.id == id)
+                .ok_or_else(|| format!("take_not_found: {id}"))?,
+            None => source.active_take_index(),
+        };
+        let source_take = source
+            .takes
+            .get(take_index)
+            .ok_or_else(|| "take_not_found".to_string())?;
+        let data = source_take
+            .midi_take
+            .as_ref()
+            .ok_or_else(|| "not_a_midi_take".to_string())?
+            .clone();
+        let options = data
+            .pitch_source
+            .ok_or_else(|| "midi_pitch_source_missing".to_string())?;
+        if !request.expected_content_hash.is_empty()
+            && data.content_hash != request.expected_content_hash
+        {
+            return Err("midi_pitch_source_stale".into());
+        }
+        let notes = data.flatten_with(options);
+        if notes.is_empty() {
+            return Err("midi_pitch_source_empty".into());
+        }
+        let name = request
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                if source.name.trim().is_empty() {
+                    fallback_name.to_string()
+                } else {
+                    format!("{} · {}", source.name, fallback_name)
+                }
+            });
+
+        let mut created_track_ids: Vec<String> = Vec::new();
+        let track_id = match request.target {
+            BakeTarget::SameTrack => source.track_id.clone(),
+            BakeTarget::NewTrackAbove | BakeTarget::NewTrackBelow => {
+                let above = matches!(request.target, BakeTarget::NewTrackAbove);
+                let (position, parent) = self
+                    .sibling_index_of(&source.track_id)
+                    .unwrap_or((0, None));
+                let index = if above { position } else { position + 1 };
+                let id = self.add_track(Some(name.clone()), parent, Some(index));
+                created_track_ids.push(id.clone());
+                id
+            }
+        };
+
+        let clip_id = self.add_clip(
+            Some(track_id),
+            Some(name.clone()),
+            Some(source.start_sec),
+            Some(source.length_sec),
+            None,
+        );
+        let mut next = MidiTakeData::new_midi_take(notes.clone(), source.length_sec, name);
+        next.pitch_source = Some(options);
+        next.preview.enabled = false;
+        next.source_bpm = data.source_bpm;
+        next.ticks_per_beat = data.ticks_per_beat;
+        next.refresh_hash();
+        if let Some(clip) = self.clips.iter_mut().find(|clip| clip.id == clip_id) {
+            clip.color = "cyan".to_string();
+            /*
+             * 【顺序是承重的】`set_midi_take` 会走 `take.apply_to_clip`，把 take 自己的
+             * 窗口字段写回 clip —— 先写窗口再 `set_midi_take` 会被它覆盖成 0。
+             * 因此先装内容，再把窗口逐项盖上去。
+             */
+            clip.set_midi_take(next);
+            clip.source_start_sec = source.source_start_sec;
+            clip.source_end_sec = source.source_end_sec;
+            clip.playback_rate = source.playback_rate;
+            clip.clip_playback_rate = source.clip_playback_rate;
+            clip.reversed = source.reversed;
+            clip.loop_enabled = source.loop_enabled;
+            clip.loop_period_sec = source.loop_period_sec;
+            clip.snap_offset_sec = source.snap_offset_sec;
+        }
+        self.selected_clip_id = Some(clip_id.clone());
+        Ok(BakePitchSourceOutcome {
+            created_clip_ids: vec![clip_id],
+            created_track_ids,
+            note_count: notes.len(),
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::midi_edit::MidiEditOp;
-    use crate::midi_import::MidiNoteEvent;
-    use crate::midi_take::{MidiFlattenMode, PitchReferenceOptions};
+    use crate::midi_take::{MidiFlattenMode, PitchSourceOptions};
 
     fn state_with_clip() -> (TimelineState, String) {
         let mut state = TimelineState::default();
         let track = state.tracks[0].id.clone();
         let clip = state
-            .create_midi_clip(Some(track), 0.0, 4.0, "Guide".into(), MidiTakeRole::MidiTake)
+            .create_midi_clip(Some(track), 0.0, 4.0, "Guide".into(), None)
             .unwrap();
         (state, clip)
+    }
+
+    fn update(options: Option<PitchSourceOptions>) -> PitchSourceUpdate {
+        PitchSourceUpdate {
+            pitch_source: options,
+            keep_indices: None,
+            expected_content_hash: None,
+        }
     }
 
     fn note(start: f64, end: f64, pitch: f32) -> MidiNoteEvent {
@@ -200,7 +406,8 @@ mod tests {
         let snapshot = state.midi_take_snapshot(&clip, None).unwrap();
         assert!(snapshot.data.notes.is_empty());
         assert_eq!(snapshot.data.length_sec, 4.0);
-        assert_eq!(snapshot.role, MidiTakeRole::MidiTake);
+        assert!(snapshot.pitch_source.is_none());
+        assert!(snapshot.pitch_source_notes.is_empty());
         assert!(!snapshot.content_hash.is_empty());
     }
 
@@ -231,13 +438,15 @@ mod tests {
         assert_eq!(stale.unwrap_err(), "midi_take_conflict");
     }
 
+    /// 一条 take 既是内容又是来源：编辑音符不会掉出来源，来源也不会吞掉音符。
     #[test]
-    fn pitch_reference_edit_keeps_role_and_legacy_mirror() {
+    fn a_pitch_source_still_accepts_edits_and_keeps_its_derivation() {
         let (mut state, clip) = state_with_clip();
         state
-            .set_midi_take_role(&clip, None, MidiTakeRole::PitchReference, None)
+            .set_midi_pitch_source(&clip, None, update(Some(PitchSourceOptions::default())))
             .unwrap();
         let snapshot = state.midi_take_snapshot(&clip, None).unwrap();
+        assert!(snapshot.pitch_source.is_some());
         let next = state
             .edit_midi_take(
                 &clip,
@@ -250,10 +459,47 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(next.role, MidiTakeRole::PitchReference);
+        assert_eq!(next.notes.len(), 1);
+        assert!(next.has_pitch_source(), "编辑内容不该关掉来源");
         let clip_ref = state.clips.iter().find(|c| c.id == clip).unwrap();
-        assert!(clip_ref.midi_note_data.is_some());
+        assert!(clip_ref.midi_note_data.is_some(), "旧镜像必须跟着来源走");
         assert_eq!(clip_ref.midi_note_data.as_ref().unwrap().len(), 1);
+    }
+
+    /// 派生行随快照一起给出，且只包含来源掩码里的通道。
+    #[test]
+    fn the_snapshot_carries_the_derived_line() {
+        let (mut state, clip) = state_with_clip();
+        {
+            let clip_ref = state.clips.iter_mut().find(|c| c.id == clip).unwrap();
+            let mut data = MidiTakeData::new_midi_take(
+                vec![note(0.0, 1.0, 60.0), note(0.0, 1.0, 72.0)],
+                4.0,
+                "x".into(),
+            );
+            data.notes[1].channel = 3;
+            clip_ref.set_midi_take(data);
+        }
+        state
+            .set_midi_pitch_source(
+                &clip,
+                None,
+                update(Some(PitchSourceOptions {
+                    channels: 1 << 3,
+                    ..PitchSourceOptions::default()
+                })),
+            )
+            .unwrap();
+        let snapshot = state.midi_take_snapshot(&clip, None).unwrap();
+        assert!(!snapshot.pitch_source_notes.is_empty());
+        assert!(snapshot
+            .pitch_source_notes
+            .iter()
+            .all(|event| event.channel == 3));
+        assert!(snapshot
+            .pitch_source_notes
+            .iter()
+            .all(|event| (event.note - 72.0).abs() < 1e-6));
     }
 
     /// **编辑 take 的内容长度不会移动片段边界（I14）。**
@@ -315,41 +561,210 @@ mod tests {
         assert_eq!(take_after, take_before, "片段长度不是内容长度");
     }
 
-    /// **角色切换可以顺带写入音高参考选项，且 `None` 不会重置已有选项。**
+    /// **来源选项是补丁语义：只传部分字段不重置其余。**
     ///
-    /// 【为什么钉这一条】"转成音高参考"与"选好压平方式"是一次用户操作：
-    /// 若第二条命令才写选项，中间态会出现"角色已转、曲线却没变"的闪烁；
-    /// 而如果 `None` 会重置选项，从时间轴右键转换就会把用户选的 Channel 3 抹掉。
+    /// 【为什么钉这一条】"打开来源"与"选好压平方式"常常是两次操作：若第二次
+    /// 只写 flatten 而把掩码重置成全部通道，用户选的通道就静默丢了。
     #[test]
-    fn role_change_can_carry_pitch_reference_options() {
+    fn pitch_source_options_round_trip_through_the_snapshot() {
         let (mut state, clip) = state_with_clip();
         state
-            .set_midi_take_role(
+            .set_midi_pitch_source(
                 &clip,
                 None,
-                MidiTakeRole::PitchReference,
-                Some(PitchReferenceOptions {
+                update(Some(PitchSourceOptions {
+                    channels: 1 << 2,
+                    flatten: MidiFlattenMode::Lowest,
                     fill_gaps: true,
-                    flatten: MidiFlattenMode::Channel(2),
-                }),
+                })),
             )
             .unwrap();
         let snapshot = state.midi_take_snapshot(&clip, None).unwrap();
-        assert!(snapshot.data.pitch_reference.fill_gaps);
-        assert_eq!(
-            snapshot.data.pitch_reference.flatten,
-            MidiFlattenMode::Channel(2)
-        );
+        let source = snapshot.pitch_source.unwrap();
+        assert_eq!(source.channels, 1 << 2);
+        assert_eq!(source.flatten, MidiFlattenMode::Lowest);
+        assert!(source.fill_gaps);
 
-        // 只改角色：选项必须原样保留。
+        // 关掉来源：内容一个音符都不少。
+        state.set_midi_pitch_source(&clip, None, update(None)).unwrap();
+        let snapshot = state.midi_take_snapshot(&clip, None).unwrap();
+        assert!(snapshot.pitch_source.is_none());
+        assert!(snapshot.pitch_source_notes.is_empty());
+        assert!(state
+            .clips
+            .iter()
+            .find(|c| c.id == clip)
+            .unwrap()
+            .midi_take
+            .is_some());
+    }
+
+    /// **"仅以选中音符为来源"用静音表达，且与来源同一个撤销步。**
+    #[test]
+    fn keeping_only_some_notes_mutes_the_rest() {
+        let (mut state, clip) = state_with_clip();
+        {
+            let clip_ref = state.clips.iter_mut().find(|c| c.id == clip).unwrap();
+            clip_ref.set_midi_take(MidiTakeData::new_midi_take(
+                vec![note(0.0, 1.0, 60.0), note(1.0, 2.0, 62.0), note(2.0, 3.0, 64.0)],
+                4.0,
+                "x".into(),
+            ));
+        }
+        let snapshot = state.midi_take_snapshot(&clip, None).unwrap();
         state
-            .set_midi_take_role(&clip, None, MidiTakeRole::PitchReference, None)
+            .set_midi_pitch_source(
+                &clip,
+                None,
+                PitchSourceUpdate {
+                    pitch_source: Some(PitchSourceOptions::default()),
+                    keep_indices: Some(vec![0, 2]),
+                    expected_content_hash: Some(snapshot.content_hash.clone()),
+                },
+            )
+            .unwrap();
+        let next = state.midi_take_snapshot(&clip, None).unwrap();
+        assert!(next.pitch_source.is_some());
+        assert_eq!(next.data.notes.len(), 3, "静音不是删除");
+        assert_eq!(
+            next.data.notes.iter().filter(|n| n.muted).count(),
+            1,
+            "只有没被选中的那一枚被静音"
+        );
+        assert_eq!(
+            next.pitch_source_notes.iter().map(|n| n.note).collect::<Vec<_>>(),
+            vec![60.0, 64.0],
+            "派生行只走没被静音的那两枚"
+        );
+    }
+
+    /// 陈旧的内容哈希必须**整笔拒绝**，且不留下半套静音。
+    #[test]
+    fn a_stale_hash_rejects_the_whole_update() {
+        let (mut state, clip) = state_with_clip();
+        {
+            let clip_ref = state.clips.iter_mut().find(|c| c.id == clip).unwrap();
+            clip_ref.set_midi_take(MidiTakeData::new_midi_take(
+                vec![note(0.0, 1.0, 60.0), note(1.0, 2.0, 62.0)],
+                4.0,
+                "x".into(),
+            ));
+        }
+        let error = state
+            .set_midi_pitch_source(
+                &clip,
+                None,
+                PitchSourceUpdate {
+                    pitch_source: Some(PitchSourceOptions::default()),
+                    keep_indices: Some(vec![0]),
+                    expected_content_hash: Some("not-the-hash".into()),
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error, "midi_pitch_source_stale");
+        let snapshot = state.midi_take_snapshot(&clip, None).unwrap();
+        assert!(snapshot.pitch_source.is_none(), "失败的更新不得留下来源");
+        assert!(
+            snapshot.data.notes.iter().all(|note| !note.muted),
+            "失败的更新不得留下静音"
+        );
+    }
+
+    /// 越界下标拒绝（而不是静默把整条 take 静音）。
+    #[test]
+    fn an_out_of_range_keep_index_is_rejected() {
+        let (mut state, clip) = state_with_clip();
+        {
+            let clip_ref = state.clips.iter_mut().find(|c| c.id == clip).unwrap();
+            clip_ref.set_midi_take(MidiTakeData::new_midi_take(
+                vec![note(0.0, 1.0, 60.0)],
+                4.0,
+                "x".into(),
+            ));
+        }
+        let error = state
+            .set_midi_pitch_source(
+                &clip,
+                None,
+                PitchSourceUpdate {
+                    pitch_source: Some(PitchSourceOptions::default()),
+                    keep_indices: Some(vec![9]),
+                    expected_content_hash: None,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error, "midi_pitch_source_invalid_index");
+    }
+
+    /// **烘焙**：新片段的内容 = 派生行，窗口原样复制，且它自己也是来源。
+    #[test]
+    fn baking_writes_the_derived_line_into_a_new_clip() {
+        let (mut state, clip) = state_with_clip();
+        {
+            let clip_ref = state.clips.iter_mut().find(|c| c.id == clip).unwrap();
+            clip_ref.set_midi_take(MidiTakeData::new_midi_take(
+                vec![note(0.0, 1.0, 60.0), note(0.0, 1.0, 72.0)],
+                4.0,
+                "x".into(),
+            ));
+            clip_ref.source_start_sec = 1.0;
+            clip_ref.playback_rate = 2.0;
+        }
+        state
+            .set_midi_pitch_source(&clip, None, update(Some(PitchSourceOptions::default())))
             .unwrap();
         let snapshot = state.midi_take_snapshot(&clip, None).unwrap();
-        assert_eq!(
-            snapshot.data.pitch_reference.flatten,
-            MidiFlattenMode::Channel(2)
+        let outcome = state
+            .bake_midi_pitch_source(
+                &BakePitchSourceRequest {
+                    source_clip_id: clip.clone(),
+                    take_id: None,
+                    target: BakeTarget::NewTrackBelow,
+                    name: Some("Guide".into()),
+                    expected_content_hash: snapshot.content_hash.clone(),
+                },
+                "Pitch Source",
+            )
+            .unwrap();
+        assert_eq!(outcome.created_clip_ids.len(), 1);
+        assert_eq!(outcome.created_track_ids.len(), 1);
+        let baked = state
+            .midi_take_snapshot(&outcome.created_clip_ids[0], None)
+            .unwrap();
+        assert_eq!(baked.data.name, "Guide");
+        assert!(baked.pitch_source.is_some(), "烘焙出来的片段自己也是来源");
+        assert!(
+            baked.data.notes.iter().all(|note| (note.note - 72.0).abs() < 1e-6),
+            "内容 = 派生行（取最高音）"
         );
+        let source = state.clips.iter().find(|c| c.id == clip).unwrap();
+        let created = state
+            .clips
+            .iter()
+            .find(|c| c.id == outcome.created_clip_ids[0])
+            .unwrap();
+        assert_eq!(created.source_start_sec, source.source_start_sec);
+        assert_eq!(created.playback_rate, source.playback_rate);
+        assert_eq!(created.length_sec, source.length_sec);
+    }
+
+    /// 不是来源就无从烘焙（错误码与"空派生行"分开）。
+    #[test]
+    fn baking_a_take_that_is_not_a_source_is_an_error() {
+        let (mut state, clip) = state_with_clip();
+        let error = state
+            .bake_midi_pitch_source(
+                &BakePitchSourceRequest {
+                    source_clip_id: clip,
+                    take_id: None,
+                    target: BakeTarget::SameTrack,
+                    name: None,
+                    expected_content_hash: String::new(),
+                },
+                "Pitch Source",
+            )
+            .unwrap_err();
+        assert_eq!(error, "midi_pitch_source_missing");
     }
 
     /// **回归：宿主令牌不能当 CAS 基准。**

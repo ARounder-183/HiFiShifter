@@ -31,7 +31,9 @@ const READY_UI: MidiEditorUiState = {
     playheadInClip: true,
     clipboardCount: 1,
     itemResizable: true,
-    role: "midi_take",
+    pitchSource: false,
+    pitchSourceOptions: null,
+    selectionChannels: [0],
     common: { channel: 0, muted: false },
     selectionMixed: { pitch: false, channel: false, velocity: false, muted: false },
     view: { ghostNotes: false, showMidiLayer: false },
@@ -94,17 +96,21 @@ describe("菜单栏 MIDI 段", () => {
         }
     });
 
-    it("角色 / 收口 / 静音三项反映面板的真实状态（F-04）", () => {
+    it("来源 / 收口 / 静音三项反映面板的真实状态（F-04）", () => {
         /*
          * 这三项曾经被写死成常量，于是三条可推演的谎话：
          * 音高参考片段上"MIDI Take"打勾、倒放片段上"收口到内容"可点、
          * 全选静音之后"静音音符"没有勾（再点一次会把它取消）。
          */
-        const entries = flatten(midiMenuBarEntries(build({ role: "pitch_reference" })));
-        expect(entries.find((entry) => entry.command === "rolePitchReference")?.disabled).toBe(
-            false,
-        );
-        expect(disabled({ role: "pitch_reference" }, "roleMidiTake")).toBe(false);
+        const asSource = build({
+            pitchSource: true,
+            pitchSourceOptions: { channels: 0xffff, flatten: "highest", fillGaps: false },
+        });
+        const entries = flatten(midiMenuBarEntries(asSource));
+        expect(entries.find((entry) => entry.command === "pitchSourceEnabled")?.checked).toBe(true);
+        // 不是来源时，规则类命令灰着（"打开来源之后就能设"）。
+        expect(disabled({ pitchSource: false }, "pitchSourceHighest")).toBe(true);
+        expect(disabled({ pitchSource: true }, "pitchSourceHighest")).toBe(false);
         expect(disabled({ itemResizable: false }, "fitLength")).toBe(true);
         expect(disabled({ itemResizable: true }, "fitLength")).toBe(false);
         expect(disabled({ common: { channel: 0, muted: true } }, "mute")).toBe(false);

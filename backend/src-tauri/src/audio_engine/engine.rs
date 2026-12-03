@@ -2775,7 +2775,7 @@ pub(crate) fn build_clip_pitch_data_payload(
     );
 
     // ── 音高参考路径：普通 MIDI Take 不得覆盖原声 ──
-    if let Some(notes) = clip.pitch_reference_notes() {
+    if let Some(notes) = clip.pitch_source_notes() {
         let fp = frame_period_ms.max(0.1);
         let clip_len_sec = clip.length_sec.max(0.0);
         let target_frames = ((clip_len_sec * 1000.0) / fp).round().max(1.0) as usize;

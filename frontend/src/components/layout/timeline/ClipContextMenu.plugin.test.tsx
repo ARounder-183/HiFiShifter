@@ -255,7 +255,7 @@ test("MIDI take role and preview stay usable without any host MIDI capability", 
     setBootstrap(pluginCaps({ midiRead: false, midiWrite: false, midiCreate: false }));
     const clip = {
         ...clipWithTakes(),
-        midiRole: "midi_take",
+        midiContentKind: "midi_take",
         midiTakeNoteCount: 2,
         midiPreviewEnabled: true,
     } as ClipInfo;

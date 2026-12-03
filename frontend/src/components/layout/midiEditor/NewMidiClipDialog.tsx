@@ -14,7 +14,7 @@ import { fetchTimeline } from "../../../features/session/sessionSlice";
 import { paramsApi } from "../../../services/api/params";
 import { hostMode } from "../../../services/hostCapabilities";
 import { AppDialog } from "../../../ui/Dialog";
-import { AppField, AppForm, AppTextField } from "../../../ui/Field";
+import { AppField, AppForm, AppSwitchRow, AppTextField } from "../../../ui/Field";
 import { AppNumberField, AppSelect } from "../../../ui";
 import { formatDurationText } from "../timeline/timeValueText";
 
@@ -44,7 +44,7 @@ export function NewMidiClipDialog({ open, onOpenChange, onCreated }: Props) {
     const [startSec, setStartSec] = React.useState(0);
     const [lengthSec, setLengthSec] = React.useState(4);
     const [name, setName] = React.useState("MIDI 1");
-    const [role, setRole] = React.useState<"midi_take" | "pitch_reference">("midi_take");
+    const [pitchSource, setPitchSource] = React.useState(false);
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState("");
     // 名称输入框的 id：`AppField` 靠 `htmlFor` 把标签和控件连起来，点标签即聚焦。
@@ -63,10 +63,10 @@ export function NewMidiClipDialog({ open, onOpenChange, onCreated }: Props) {
          * 无法区分。
          */
         const midiCount = clips.filter(
-            (clip) => clip.midiRole != null || clip.midiNoteCount != null,
+            (clip) => clip.midiContentKind != null || clip.midiNoteCount != null,
         ).length;
         setName(tVars("midi_default_clip_name", { n: midiCount + 1 }));
-        setRole("midi_take");
+        setPitchSource(false);
         setError("");
     }, [open, playheadSec, selectedTrackId, tracks, clips, tVars]);
 
@@ -75,13 +75,19 @@ export function NewMidiClipDialog({ open, onOpenChange, onCreated }: Props) {
         setError("");
         try {
             if (hostMode() === "plugin") {
-                await paramsApi.createMidiItem(trackId || null, startSec, lengthSec, name, role);
+                await paramsApi.createMidiItem(
+                    trackId || null,
+                    startSec,
+                    lengthSec,
+                    name,
+                    pitchSource,
+                );
                 const timeline = await dispatch(fetchTimeline()).unwrap();
                 const created = timeline.clips.find(
                     (clip) =>
                         clip.name === name &&
                         Math.abs(clip.start_sec - startSec) < 1e-3 &&
-                        clip.midi_role != null,
+                        clip.midi_content_kind != null,
                 );
                 onCreated?.(created?.id ?? null);
             } else {
@@ -90,7 +96,7 @@ export function NewMidiClipDialog({ open, onOpenChange, onCreated }: Props) {
                     startSec,
                     lengthSec,
                     name,
-                    role,
+                    pitchSource,
                 );
                 if (result.ok === false) {
                     setError(String(result.error ?? "create_failed"));
@@ -166,16 +172,16 @@ export function NewMidiClipDialog({ open, onOpenChange, onCreated }: Props) {
                         onChange={(event) => setName(event.target.value)}
                     />
                 </AppField>
-                <AppField label={tf("midi_role")}>
-                    <AppSelect
-                        value={role}
-                        onValueChange={(value) => setRole(value as "midi_take" | "pitch_reference")}
-                        options={[
-                            { value: "midi_take", label: tf("midi_role_take") },
-                            { value: "pitch_reference", label: tf("midi_role_pitch_reference") },
-                        ]}
-                    />
-                </AppField>
+                {/*
+                 * 【为什么是一个开关而不是"角色"下拉】角色是互斥的；来源不是 ——
+                 * 一条 take 可以既是可编辑的 MIDI，又是人声音高线的来源。这里只问
+                 * "建出来要不要顺便当来源"，之后随时可以在菜单里改。
+                 */}
+                <AppSwitchRow
+                    label={t("midi_pitch_source_enabled")}
+                    checked={pitchSource}
+                    onCheckedChange={setPitchSource}
+                />
                 {error ? <div className="text-qt-xs text-qt-danger-text">{error}</div> : null}
                 <div className="text-qt-xs text-qt-text-muted">{t("midi_new_clip_hint")}</div>
             </AppForm>

@@ -49,10 +49,10 @@ pub fn assemble_pitch_orig_from_cache(
             continue;
         }
         // 普通 MIDI Take 不是音高参考：它没有音频源、也不得覆盖原声。
-        if clip.source_path.is_none() && !clip.is_pitch_reference() {
+        if clip.source_path.is_none() && !clip.has_pitch_source() {
             continue;
         }
-        if clip.is_pitch_reference() {
+        if clip.has_pitch_source() {
             has_pitch_adjustment = true;
         }
         track_clips
@@ -92,7 +92,7 @@ pub fn assemble_pitch_orig_from_cache(
         let clip_len_frames = clip_end_frame - clip_start_frame;
 
         // ── 音高参考路径：只接受 PitchReference 角色；MidiTake 在这里不可见 ──
-        if let Some(notes) = clip.pitch_reference_notes() {
+        if let Some(notes) = clip.pitch_source_notes() {
             let pr = clip.playback_rate as f64;
             let pr_valid = if pr.is_finite() && pr > 0.0 { pr } else { 1.0 };
             // 消费窗口（非 Loop 倒放锚定 se：win=[se−len·r, se]）——

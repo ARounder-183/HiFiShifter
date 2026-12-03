@@ -665,7 +665,8 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             "MidiHumanizeDialog",
             "MidiVelocityFixedDialog",
             "MidiTimeStretchDialog",
-            "MidiPitchReferenceDialog",
+            "MidiPitchSourceDialog",
+            "MidiPitchSourceBakeDialog",
             "MidiInfoDialog",
         ]) {
             expect(panel, "面板不该直接挂 " + component).not.toContain("<" + component);

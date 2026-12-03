@@ -64,16 +64,47 @@ pub(crate) fn midi_take_key(clip_id: &str, take_id: &str) -> String {
     format!("{clip}\u{001f}{take}")
 }
 
-/// 片段级 MIDI 角色默认值（键里没有 take 段）。
+/// 片段级音高来源默认值（键里没有 take 段）。
 ///
 /// 【为什么需要第二把键】新建宿主 MIDI item 的那一刻**还不知道**它的 take GUID
-/// （`CreateNewMIDIItemInProj` 只返回 item），而"导入为音高参考块"这个角色必须在
+/// （`CreateNewMIDIItemInProj` 只返回 item），而"导入为音高来源"这个决定必须在
 /// 那时记下来 —— 否则下一次清单刷新用宿主快照覆盖 `midi_take` 时，
-/// `read_midi_take` 的默认角色（`MidiTake`）会把用户选的角色抹掉。片段级键表达
-/// "这条 clip 的 active take 默认是什么角色"；take 级键（[`midi_take_key`]）表达
+/// `read_midi_take` 的默认值（不是来源）会把用户的决定抹掉。片段级键表达
+/// "这条 clip 的 active take 默认是不是来源"；take 级键（[`midi_take_key`]）表达
 /// "用户显式改过的那一条"，后者优先。
-pub(crate) fn midi_clip_role_key(clip_id: &str) -> String {
+pub(crate) fn midi_clip_pitch_source_key(clip_id: &str) -> String {
     crate::editor::capture_edits::strip_session_namespace(clip_id).to_owned()
+}
+
+/// 把任意键归一到宿主裸身份（片段级键与 take 级键共用一条规则）。
+fn normalize_midi_key(key: &str) -> String {
+    match key.split_once('\u{001f}') {
+        Some((clip, take)) => midi_take_key(clip, take),
+        None => midi_clip_pitch_source_key(key),
+    }
+}
+
+/// 旧选项 → 新来源规则（`Channel(n)` ⇒ 掩码只有第 n 位）。
+pub(crate) fn legacy_pitch_source_options(
+    options: Option<hifishifter_kernel::midi_take::LegacyPitchReferenceOptions>,
+) -> hifishifter_kernel::midi_take::PitchSourceOptions {
+    use hifishifter_kernel::midi_take::{
+        MidiFlattenMode, MidiFlattenModeLegacy, PitchSourceOptions,
+    };
+    let Some(options) = options else {
+        return PitchSourceOptions::default();
+    };
+    PitchSourceOptions {
+        channels: match options.flatten {
+            MidiFlattenModeLegacy::Channel(n) => 1u16 << n.min(15),
+            _ => hifishifter_kernel::midi_take::default_pitch_source_channels(),
+        },
+        flatten: match options.flatten {
+            MidiFlattenModeLegacy::Lowest => MidiFlattenMode::Lowest,
+            _ => MidiFlattenMode::Highest,
+        },
+        fill_gaps: options.fill_gaps,
+    }
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -106,20 +137,27 @@ pub struct EditState {
     )]
     pub take_syllables:
         BTreeMap<TakeSyllableKey, hifishifter_kernel::pitch_analysis::TakeSyllableAnalysis>,
-    /// 插件私有的 MIDI Take 角色（宿主只提供音符，不提供“这是音高参考”）。
+    /// 插件私有的**音高来源**（宿主只提供音符，不提供“这条 take 是不是参考”）。
+    ///
+    /// 【为什么值是 Option】键的**存在**表示“用户决定过”，值表示“决定成什么”：
+    /// `Some(options)` = 作为来源，`None` = 不是来源。缺失 = 从未决定（保留导入时
+    /// 的默认），这样“宿主读回来的 take”不会被一张空表静默改掉。
+    ///
+    /// 【为什么必须持久化】宿主只保存音符，不保存“用哪条通道当参考”。不存这一份，
+    /// 用户选完通道 3 之后下一次刷新就回到全部通道。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub midi_roles: BTreeMap<String, hifishifter_kernel::midi_take::MidiTakeRole>,
+    pub midi_pitch_sources:
+        BTreeMap<String, Option<hifishifter_kernel::midi_take::PitchSourceOptions>>,
+    /// 旧存档：MIDI 角色表。读到就折算进 `midi_pitch_sources`，随后清空。
+    #[serde(default, skip_serializing, rename = "midi_roles")]
+    pub legacy_midi_roles: BTreeMap<String, hifishifter_kernel::midi_take::MidiTakeRole>,
+    /// 旧存档：音高参考选项表。只在角色是参考时读。
+    #[serde(default, skip_serializing, rename = "midi_pitch_references")]
+    pub legacy_midi_pitch_references:
+        BTreeMap<String, hifishifter_kernel::midi_take::LegacyPitchReferenceOptions>,
     /// 插件私有的 MIDI 试听设置。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub midi_previews: BTreeMap<String, hifishifter_kernel::midi_take::MidiPreviewSettings>,
-    /// 插件私有的音高参考选项（压平方式 / 填充空隙）。
-    ///
-    /// 【为什么必须持久化】宿主只保存音符，不保存"用哪条通道当参考"。
-    /// 不存这一份，用户选完 Channel 3 之后下一次刷新就回到 Highest —— 与
-    /// "转成音高参考块下一次刷新又变回 MIDI Take"是同一个坑。
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub midi_pitch_references:
-        BTreeMap<String, hifishifter_kernel::midi_take::PitchReferenceOptions>,
     /// 参数块的唯一用户编辑权威：root → Take 源域编辑集。
     ///
     /// 【为什么独立于音频权威】块是离散分段，曲线是连续函数；宿主重建不能把
@@ -769,29 +807,25 @@ impl EditState {
     }
 
     fn apply_midi_take_settings(&self, clip: &mut hifishifter_kernel::state::Clip) {
-        let clip_default = midi_clip_role_key(&clip.id);
+        let clip_default = midi_clip_pitch_source_key(&clip.id);
         let active = clip.active_take_index();
         for (index, take) in clip.takes.iter_mut().enumerate() {
             let key = midi_take_key(&clip.id, &take.id);
-            // 片段级默认只作用于**当前 take**：它是"这条 clip 的默认角色"，不是
-            // "这条 clip 里每一条 take 的角色"（多 take item 的兄弟 take 各有自己的
+            // 片段级默认只作用于**当前 take**：它是"这条 clip 的默认来源"，不是
+            // "这条 clip 里每一条 take 的来源"（多 take item 的兄弟 take 各有自己的
             // 内容，用户对它们的选择走 take 级键）。
             let fallback = (index == active)
-                .then(|| self.midi_roles.get(&clip_default))
+                .then(|| self.midi_pitch_sources.get(&clip_default))
                 .flatten();
-            if let Some(role) = self.midi_roles.get(&key).or(fallback) {
+            let decided = self.midi_pitch_sources.get(&key).or(fallback);
+            if let Some(source) = decided {
                 if let Some(data) = take.midi_take.as_mut() {
-                    data.role = *role;
+                    data.pitch_source = *source;
                 }
             }
             if let Some(preview) = self.midi_previews.get(&key) {
                 if let Some(data) = take.midi_take.as_mut() {
                     data.preview = *preview;
-                }
-            }
-            if let Some(options) = self.midi_pitch_references.get(&key) {
-                if let Some(data) = take.midi_take.as_mut() {
-                    data.pitch_reference = options.clone();
                 }
             }
             take.sync_legacy_midi_mirror();
@@ -991,23 +1025,18 @@ impl EditState {
         }
         Ok(bytes)
     }
-    /// 把 MIDI 角色 / 试听表的键归一到**宿主裸身份**。
+    /// 把音高来源 / 试听表的键归一到**宿主裸身份**。
     ///
     /// 【为什么要做】早期版本的写入口用了编辑器时间线的 id（带 `hfs-ui-{pid}-{n}-`
     /// 前缀）当键，而读入口用文档时间线的裸 id —— 同一份设置被写进了另一个键空间，
     /// 于是"转成音高参考块"在下一次刷新后回退。修复落在键构造函数里，但**已经写进
     /// 存档**的旧键仍是前缀形态：加载时归一化一次，用户的历史选择才不会凭空消失。
     fn normalize_midi_keys(&mut self) {
-        let roles = std::mem::take(&mut self.midi_roles);
-        self.midi_roles = roles
+        self.migrate_legacy_pitch_source_tables();
+        let sources = std::mem::take(&mut self.midi_pitch_sources);
+        self.midi_pitch_sources = sources
             .into_iter()
-            .map(|(key, role)| {
-                let normalized = match key.split_once('\u{001f}') {
-                    Some((clip, take)) => midi_take_key(clip, take),
-                    None => midi_clip_role_key(&key),
-                };
-                (normalized, role)
-            })
+            .map(|(key, source)| (normalize_midi_key(&key), source))
             .collect();
         let previews = std::mem::take(&mut self.midi_previews);
         self.midi_previews = previews
@@ -1021,6 +1050,31 @@ impl EditState {
             })
             .collect();
     }
+    /// 把旧存档里的 `midi_roles` + `midi_pitch_references` 折算成来源表。
+    ///
+    /// 【为什么值得写】它们是用户手选过的设置：旧版存的是"角色 + 压平方式"，
+    /// 新版存的是"来源 + 掩码"。不迁移的话，所有既有工程打开后来源全部丢失。
+    /// 迁移只发生一次：旧字段 `skip_serializing`，落盘即消失。
+    fn migrate_legacy_pitch_source_tables(&mut self) {
+        let roles = std::mem::take(&mut self.legacy_midi_roles);
+        let references = std::mem::take(&mut self.legacy_midi_pitch_references);
+        if roles.is_empty() {
+            return;
+        }
+        for (key, role) in roles {
+            let options = references.get(&key).copied();
+            let source = match role {
+                hifishifter_kernel::midi_take::MidiTakeRole::PitchReference => {
+                    Some(legacy_pitch_source_options(options))
+                }
+                hifishifter_kernel::midi_take::MidiTakeRole::MidiTake => None,
+            };
+            self.midi_pitch_sources
+                .entry(normalize_midi_key(&key))
+                .or_insert(source);
+        }
+    }
+
     /// 恢复使乐观并发revision前进，防止旧GUI再次覆盖宿主undo/恢复。
     pub fn restore(&mut self, bytes: &[u8]) -> Result<(), String> {
         if bytes.is_empty() {
@@ -1744,13 +1798,13 @@ mod tests {
         assert_eq!(restored.params.len(), 3);
     }
 
-    /// **MIDI 角色键必须跨两个 id 空间**。
+    /// **音高来源键必须跨两个 id 空间**。
     ///
     /// 写入口是编辑器时间线（clip/take id 带 `hfs-ui-{pid}-{n}-` 前缀），读入口是
     /// 文档时间线（宿主裸身份）。键一旦按写入侧的形状存下来，读入口就永远查不到 ——
     /// 用户看到的是"把 MIDI Take 转成音高参考块，下一次刷新又变回 MIDI Take"。
     #[test]
-    fn midi_role_keys_are_identical_across_editor_and_document_id_spaces() {
+    fn pitch_source_keys_are_identical_across_editor_and_document_id_spaces() {
         let editor_clip = "hfs-ui-4242-7-ara-item-{11111111-2222-3333-4444-555555555555}";
         let editor_take = "hfs-ui-4242-7-{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}";
         let document_clip = "ara-item-{11111111-2222-3333-4444-555555555555}";
@@ -1761,13 +1815,13 @@ mod tests {
             "同一份设置必须落在同一个键上"
         );
         assert_eq!(
-            midi_clip_role_key(editor_clip),
-            midi_clip_role_key(document_clip)
+            midi_clip_pitch_source_key(editor_clip),
+            midi_clip_pitch_source_key(document_clip)
         );
         assert_ne!(
-            midi_clip_role_key(document_clip),
+            midi_clip_pitch_source_key(document_clip),
             midi_take_key(document_clip, document_take),
-            "片段级默认角色与 take 级显式选择是两把键，不得混同"
+            "片段级默认来源与 take 级显式选择是两把键，不得混同"
         );
     }
 

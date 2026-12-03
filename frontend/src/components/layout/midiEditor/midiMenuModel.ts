@@ -119,8 +119,8 @@ export interface MidiMenuCaps {
     readonly canExportMidi: boolean;
     /** 能否在宿主 MIDI 编辑器里打开。 */
     readonly canOpenHostEditor: boolean;
-    /** 能否切换角色（会改变音高语义，只读形态下不可）。 */
-    readonly canChangeRole: boolean;
+    /** 能否改音高来源（它改的是派生规则，只读形态下不可）。 */
+    readonly canChangePitchSource: boolean;
     /**
      * 能否查看片段信息。
      *
@@ -129,12 +129,12 @@ export interface MidiMenuCaps {
      */
     readonly canShowInfo: boolean;
     /**
-     * 能否从选中的音符 / 通道提取音高参考。
+     * 能否把音高来源烘焙成独立片段。
      *
-     * 【为什么单列一位】提取要建新片段，草稿态（还没有 clip）无处可建；插件路径
+     * 【为什么单列一位】烘焙要建新片段，草稿态（还没有 clip）无处可建；插件路径
      * 需要宿主事务，本轮未实现。两种情况都必须让整项消失（I8）。
      */
-    readonly canExtractPitchReference: boolean;
+    readonly canBakePitchSource: boolean;
 }
 
 /** 菜单模型输入：命令状态 + 这一张菜单自己的两件事。 */
@@ -198,11 +198,10 @@ const SUBMENU_LABEL_KEYS: Readonly<Record<MidiSubmenuKind, MessageKey>> = {
     file: "midi_menu_file",
     view: "midi_menu_view",
     /*
-     * 盒子的名字仍然是"音高参考"：成员全部是"转换成 / 从…创建 / 设置"。
-     * 等"音高来源"（可选派生，§7）落地时，盒子与成员会一起改名 —— 现在只改一半
-     * 会得到"音高来源 ▸ 转换为音高参考"。
+     * 盒子的名字是"音高来源"：成员全部围绕**一条派生规则**（开关 / 取哪个音 /
+     * 用哪几路 / 填充 / 设置 / 烘焙）。它不是"角色"，因此没有"转换"。
      */
-    pitchSource: "midi_pitch_reference",
+    pitchSource: "midi_pitch_source",
     channel: "midi_note_channel",
     velocityValue: "midi_lane_set_velocity",
     controllerValue: "midi_lane_set_point_value",
