@@ -1,67 +1,50 @@
 {
-  "name": "tie-highest",
-  "notes": [
-    {
-      "start_sec": 0,
-      "end_sec": 1,
-      "note": 60,
-      "velocity": 10,
-      "channel": 0,
-      "muted": false,
-      "release_velocity": 0
-    },
-    {
-      "start_sec": 0.5,
-      "end_sec": 1.5,
-      "note": 60,
-      "velocity": 20,
-      "channel": 1,
-      "muted": false,
-      "release_velocity": 0
-    }
-  ],
-  "expression": [],
-  "pitch_bend_ranges": [
-    2,
-    2,
-    2,
-    2,
-    2,
-    2,
-    2,
-    2,
-    2,
-    2,
-    2,
-    2,
-    2,
-    2,
-    2,
-    2
-  ],
-  "cases": [
-    {
-      "options": {
-        "channels": 65535,
-        "flatten": "highest",
-        "fill_gaps": false
-      },
-      "expected": [
+    "name": "tie-highest",
+    "notes": [
         {
-          "start_sec": 0,
-          "end_sec": 0.5,
-          "note": 60,
-          "velocity": 10,
-          "channel": 0
+            "start_sec": 0,
+            "end_sec": 1,
+            "note": 60,
+            "velocity": 10,
+            "channel": 0,
+            "muted": false,
+            "release_velocity": 0
         },
         {
-          "start_sec": 0.5,
-          "end_sec": 1.5,
-          "note": 60,
-          "velocity": 20,
-          "channel": 1
+            "start_sec": 0.5,
+            "end_sec": 1.5,
+            "note": 60,
+            "velocity": 20,
+            "channel": 1,
+            "muted": false,
+            "release_velocity": 0
         }
-      ]
-    }
-  ]
+    ],
+    "expression": [],
+    "pitch_bend_ranges": [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2],
+    "cases": [
+        {
+            "options": {
+                "channels": 65535,
+                "flatten": "highest",
+                "fill_gaps": false
+            },
+            "expected": [
+                {
+                    "start_sec": 0,
+                    "end_sec": 0.5,
+                    "note": 60,
+                    "velocity": 10,
+                    "channel": 0
+                },
+                {
+                    "start_sec": 0.5,
+                    "end_sec": 1.5,
+                    "note": 60,
+                    "velocity": 20,
+                    "channel": 1
+                }
+            ]
+        }
+    ]
 }

@@ -2015,3 +2015,116 @@ describe("I30 吸附的作用域", () => {
         expect(actions).not.toContain("invertIndices(");
     });
 });
+
+/*
+ * ★ 第五轮：**身份 / 投影 / 参与**三条不变量的静态门禁（I28 / I29 / I31 / I33）。
+ *
+ * 与 I30 那一组同一形状：检查的不是行为，而是"判据有几个"。
+ */
+describe("身份与投影", () => {
+    it("G-IDENTITY-ONE-RESOLVER：身份只有一个判据", () => {
+        const identity = stripSourceComments(
+            source(join("features", "midiEditor", "previewIdentity.ts")),
+        );
+        expect(identity).toContain("export function resolveMidiPreviewIdentity");
+        /*
+         * 判据是"**同时**决定内容种类、又读来源开关"：那正是"我自己判断这条片段是
+         * 什么"的形态，也正是四个表面各说一套的成因。
+         *
+         * 只出现其中一个字段是正当的：变更检测问"内容变了没有"，新建片段写默认值，
+         * 菜单项读"这条 take 是不是来源"—— 它们都不回答"长什么样"。
+         */
+        for (const file of walkSources(ROOT)) {
+            if (file.endsWith(join("features", "midiEditor", "previewIdentity.ts"))) continue;
+            if (file.endsWith(join("utils", "clipContentKind.ts"))) continue;
+            const code = stripSourceComments(readFileSync(file, "utf8"));
+            // 只认**读取**（`.midiPitchSource`）：类型声明与文档不算判断。
+            const both =
+                code.includes("resolveClipContentKind(") && /\.midiPitchSource\b/.test(code);
+            expect(both, file + " 自己判断了「内容种类 + 来源」—— 身份判据只能有一处").toBe(false);
+        }
+        // `isPitchSourceClip` 只允许被身份判据调用。
+        for (const file of walkSources(ROOT)) {
+            if (file.endsWith(join("utils", "clipContentKind.ts"))) continue;
+            if (file.endsWith(join("features", "midiEditor", "previewIdentity.ts"))) continue;
+            const code = stripSourceComments(readFileSync(file, "utf8"));
+            expect(code.includes("isPitchSourceClip("), file + " 自己判断了「是不是来源」").toBe(
+                false,
+            );
+        }
+    });
+
+    it("G-PREVIEW-DENSITY：音符预览先过 planMidiNotePreview，且 occurrences 有预算", () => {
+        const model = stripSourceComments(
+            source(join("components", "layout", "timeline", "runtime", "timelineCanvasModel.ts")),
+        );
+        expect(model).toContain("planMidiNotePreview(");
+        expect(model).toContain("maxOccurrences:");
+        // 参数编辑器与时间轴共用同一份几何。
+        const canvas = stripSourceComments(
+            source(join("components", "layout", "pianoRoll", "MidiNotePreviewCanvas.tsx")),
+        );
+        expect(canvas).toContain("planMidiNotePreview(");
+        expect(canvas).toContain("maxOccurrences:");
+    });
+
+    it("G-PARTICIPATION-PAINTED：画布用同一个判据决定参与状态", () => {
+        const canvas = stripSourceComments(midiSource("MidiEditorNotesCanvas.tsx"));
+        expect(canvas).toContain("pitchSourceParticipation(");
+        expect(canvas).toContain("PITCH_MASKED_ALPHA");
+        // 通道位运算只允许出现在 channels / pitchRow / pitchSource 里。
+        expect(canvas).not.toContain("options.channels &");
+        expect(canvas).not.toContain("1 << note.channel");
+    });
+
+    it("G-PARAM-MIDI-CANVAS：参数编辑器的 MIDI 层是 canvas，不是 4000 个 div", () => {
+        expect(
+            existsSync(join(ROOT, "components", "layout", "pianoRoll", "MidiNoteOverlay.tsx")),
+        ).toBe(false);
+        const canvas = readFileSync(
+            join(ROOT, "components", "layout", "pianoRoll", "MidiNotePreviewCanvas.tsx"),
+            "utf8",
+        );
+        expect(canvas).toContain("<canvas");
+        expect(canvas).toContain("pointer-events-none");
+        expect(canvas).toContain("pianoRollInteractionViewportBus.subscribe");
+        // 不许在渲染体里为每枚音符建 DOM 节点。
+        expect(canvas).not.toContain(".map((note)");
+    });
+
+    it('G-CURVE-SENTINEL："无音高"是 NaN，不是 0', () => {
+        const curve = stripSourceComments(source(join("features", "midiEditor", "pitchCurve.ts")));
+        expect(curve).toContain("Number.NaN");
+        expect(curve).not.toMatch(/curve\[i\] > 0/);
+        expect(curve).not.toMatch(/curve\[frame\] <= 0/);
+    });
+
+    it("G-ACTIVE-ROOT-CLAIMED：面板挂载即认领活跃实例", () => {
+        const model = stripSourceComments(midiSource("useMidiEditorModel.ts"));
+        expect(model).toContain("setActiveMidiEditorRoot(root)");
+        expect(model).toContain("readActiveMidiEditorRoot() == null");
+    });
+
+    it("G-MENU-BAR-TRUTH：菜单栏不拿常量填状态", () => {
+        const section = stripSourceComments(midiSource("midiMenuBarSection.ts"));
+        expect(section).not.toContain("noteCount: null");
+        expect(section).not.toContain("midiSnapEnabled: true");
+        expect(section).not.toContain('midiGrid: "1/16"');
+        expect(section).toContain("ui.noteCount");
+        expect(section).toContain("ui.midiSnapEnabled");
+        expect(section).toContain("ui.midiGrid");
+    });
+
+    it("G-PITCH-COUNT-LABELS：派生行计的是**段**，不是音符", () => {
+        for (const locale of ["zh-CN", "zh-TW", "en-US", "ja-JP", "ko-KR"]) {
+            const catalog = readFileSync(join(ROOT, "i18n", locale + ".ts"), "utf8");
+            const line = catalog
+                .split("\n")
+                .find((entry) => entry.includes("midi_pitch_source_bake_summary"));
+            expect(line, locale + " 里没有那条摘要").toBeDefined();
+            expect(line, locale + " 仍然把段数说成音符数").not.toMatch(
+                /枚音符|個の派生音符|파생 노트|derived notes/,
+            );
+        }
+    });
+});

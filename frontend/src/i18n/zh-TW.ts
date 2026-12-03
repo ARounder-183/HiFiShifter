@@ -2629,7 +2629,7 @@ export const zhTW = {
     midi_show_all_channels: "顯示全部通道",
     midi_pitch_source_settings: "音高來源設定",
     midi_pitch_source_bake: "提取為獨立片段",
-    midi_pitch_source_bake_summary: "這條來源會衍生 {notes} 枚音符。",
+    midi_pitch_source_bake_summary: "這條來源會衍生 {notes} 段音高。",
     midi_pitch_source_mask_all: "全部通道",
     midi_pitch_source_mask_none: "無通道",
     midi_pitch_source_mask_list: "通道 {channels}",

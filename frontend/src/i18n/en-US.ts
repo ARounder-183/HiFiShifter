@@ -2724,7 +2724,7 @@ export const enUS = {
     midi_show_all_channels: "Show All Channels",
     midi_pitch_source_settings: "Pitch Source Settings",
     midi_pitch_source_bake: "Bake into a Separate Clip",
-    midi_pitch_source_bake_summary: "This source produces {notes} derived notes.",
+    midi_pitch_source_bake_summary: "This source produces {notes} derived segments.",
     midi_pitch_source_mask_all: "All channels",
     midi_pitch_source_mask_none: "No channels",
     midi_pitch_source_mask_list: "Channels {channels}",

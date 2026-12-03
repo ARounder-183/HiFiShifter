@@ -2698,7 +2698,7 @@ export const koKR = {
     midi_show_all_channels: "모든 채널 표시",
     midi_pitch_source_settings: "피치 소스 설정",
     midi_pitch_source_bake: "별도 클립으로 굽기",
-    midi_pitch_source_bake_summary: "이 소스는 파생 노트 {notes}개를 만듭니다.",
+    midi_pitch_source_bake_summary: "이 소스는 파생 구간 {notes}개를 만듭니다.",
     midi_pitch_source_mask_all: "모든 채널",
     midi_pitch_source_mask_none: "채널 없음",
     midi_pitch_source_mask_list: "채널 {channels}",

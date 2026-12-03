@@ -1,82 +1,65 @@
 {
-  "name": "pitch-bend",
-  "notes": [
-    {
-      "start_sec": 0,
-      "end_sec": 2,
-      "note": 60,
-      "velocity": 100,
-      "channel": 0,
-      "muted": false,
-      "release_velocity": 0
-    }
-  ],
-  "expression": [
-    {
-      "time_sec": 0.5,
-      "kind": {
-        "type": "pitch_bend",
-        "channel": 0,
-        "value": 4096
-      }
-    },
-    {
-      "time_sec": 1,
-      "kind": {
-        "type": "pitch_bend",
-        "channel": 0,
-        "value": 8192
-      }
-    }
-  ],
-  "pitch_bend_ranges": [
-    2,
-    2,
-    2,
-    2,
-    2,
-    2,
-    2,
-    2,
-    2,
-    2,
-    2,
-    2,
-    2,
-    2,
-    2,
-    2
-  ],
-  "cases": [
-    {
-      "options": {
-        "channels": 65535,
-        "flatten": "highest",
-        "fill_gaps": false
-      },
-      "expected": [
+    "name": "pitch-bend",
+    "notes": [
         {
-          "start_sec": 0,
-          "end_sec": 0.5,
-          "note": 60,
-          "velocity": 100,
-          "channel": 0
-        },
-        {
-          "start_sec": 0.5,
-          "end_sec": 1,
-          "note": 61,
-          "velocity": 100,
-          "channel": 0
-        },
-        {
-          "start_sec": 1,
-          "end_sec": 2,
-          "note": 62,
-          "velocity": 100,
-          "channel": 0
+            "start_sec": 0,
+            "end_sec": 2,
+            "note": 60,
+            "velocity": 100,
+            "channel": 0,
+            "muted": false,
+            "release_velocity": 0
         }
-      ]
-    }
-  ]
+    ],
+    "expression": [
+        {
+            "time_sec": 0.5,
+            "kind": {
+                "type": "pitch_bend",
+                "channel": 0,
+                "value": 4096
+            }
+        },
+        {
+            "time_sec": 1,
+            "kind": {
+                "type": "pitch_bend",
+                "channel": 0,
+                "value": 8192
+            }
+        }
+    ],
+    "pitch_bend_ranges": [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2],
+    "cases": [
+        {
+            "options": {
+                "channels": 65535,
+                "flatten": "highest",
+                "fill_gaps": false
+            },
+            "expected": [
+                {
+                    "start_sec": 0,
+                    "end_sec": 0.5,
+                    "note": 60,
+                    "velocity": 100,
+                    "channel": 0
+                },
+                {
+                    "start_sec": 0.5,
+                    "end_sec": 1,
+                    "note": 61,
+                    "velocity": 100,
+                    "channel": 0
+                },
+                {
+                    "start_sec": 1,
+                    "end_sec": 2,
+                    "note": 62,
+                    "velocity": 100,
+                    "channel": 0
+                }
+            ]
+        }
+    ]
 }

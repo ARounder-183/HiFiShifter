@@ -2625,7 +2625,7 @@ export const zhCN = {
     midi_show_all_channels: "显示全部通道",
     midi_pitch_source_settings: "音高来源设置",
     midi_pitch_source_bake: "提取为独立片段",
-    midi_pitch_source_bake_summary: "这条来源会派生 {notes} 枚音符。",
+    midi_pitch_source_bake_summary: "这条来源会派生 {notes} 段音高。",
     midi_pitch_source_mask_all: "全部通道",
     midi_pitch_source_mask_none: "无通道",
     midi_pitch_source_mask_list: "通道 {channels}",

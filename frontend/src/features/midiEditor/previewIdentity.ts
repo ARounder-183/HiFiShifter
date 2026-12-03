@@ -49,6 +49,14 @@ export interface MidiPreviewIdentityFields {
     readonly midiContentKind?: "midi_take" | "pitch_reference" | string | null;
     readonly midiNoteCount?: number | null;
     readonly midiTakeNoteCount?: number | null;
+    /**
+     * 旧镜像音符（`midi_note_data`）。
+     *
+     * 【为什么要读它】旧载荷没有 `midi_content_kind`，也没有 `midi_note_count`，
+     * 但**有**这串镜像音符 —— 按历史语义它就是音高参考。判据必须接住这个形状，
+     * 否则老工程上的参考线会整条消失（"身份只有一个判据"不等于"只认新字段"）。
+     */
+    readonly midiNoteData?: unknown;
     /** 载荷形状（规则对象）或旧布尔；由 `normalizeMidiPitchSource` 归一化。 */
     readonly midiPitchSource?: unknown;
 }
@@ -71,6 +79,10 @@ export function resolveMidiPreviewIdentity(
         return { kind: "midiPitchSource", options, noteCount };
     }
     if (content === "pitch_reference") return { kind: "midiPitchReference" };
+    // 旧镜像兜底：有镜像音符 = 音高参考（见 `midiNoteData` 的说明）。
+    if (Array.isArray(clip.midiNoteData) && clip.midiNoteData.length > 0) {
+        return { kind: "midiPitchReference" };
+    }
     if (content === "midi_take") return { kind: "midiNotes", noteCount };
     return { kind: "audio" };
 }

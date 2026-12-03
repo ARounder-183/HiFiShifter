@@ -1,4 +1,4 @@
-import { isPitchSourceClip, resolveClipContentKind } from "../../../utils/clipContentKind";
+import { resolveMidiPreviewIdentity } from "../../../features/midiEditor/previewIdentity";
 import { CLIP_PITCH_OVERLAY_COLOR_COUNT } from "./colors";
 import { toFrame } from "./paramBlockProjection";
 
@@ -205,7 +205,8 @@ export function buildClipPitchOverlays(args: {
          * 普通 MIDI Take 两者都没有 —— 它的音符由时间轴画块，把后端可能残留的
          * 曲线当成原声 F0 画进参数编辑器是纯粹的错画。
          */
-        if (resolveClipContentKind(clip) !== "audio" && !isPitchSourceClip(clip)) return;
+        const identity = resolveMidiPreviewIdentity(clip);
+        if (identity.kind === "midiNotes") return;
         const curve = curves[clip.id];
         if (curve === undefined || !Number.isFinite(curve.curveStartSec)) return;
         const framePeriodMs = curve.framePeriodMs;
@@ -261,12 +262,17 @@ export function buildClipPitchOverlays(args: {
             frameCount,
             framePeriodMs: curve.framePeriodMs,
             midiCurve: curve.midiCurve,
-            kind:
-                isPitchSourceClip(clip) ||
-                clip.midiContentKind === "pitch_reference" ||
-                (clip.midiNoteData !== undefined && clip.midiNoteData.length > 0)
+            /*
+             * 身份只有一个判据（I28）：`midiPitchReference` 与 `midiPitchSource`
+             * 都画成"参考线"，`audio` 才画原声 F0。旧实现自己拼了三个条件
+             * （来源 / 旧内容种类 / 有镜像音符），与时间轴和卷帘的判据各说一套。
+             */
+            kind: (() => {
+                const kind = resolveMidiPreviewIdentity(clip).kind;
+                return kind === "midiPitchReference" || kind === "midiPitchSource"
                     ? "midiReference"
-                    : "sourceF0",
+                    : "sourceF0";
+            })(),
             colorIndex: colorIndices.get(clip.id) ?? 0,
             focused: focusClipId === clip.id,
             zOrder,

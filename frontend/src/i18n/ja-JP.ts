@@ -2732,7 +2732,7 @@ export const jaJP = {
     midi_show_all_channels: "すべてのチャンネルを表示",
     midi_pitch_source_settings: "ピッチソースの設定",
     midi_pitch_source_bake: "独立したクリップに焼き込む",
-    midi_pitch_source_bake_summary: "このソースは {notes} 個の派生音符を生成します。",
+    midi_pitch_source_bake_summary: "このソースは {notes} 個の派生区間を生成します。",
     midi_pitch_source_mask_all: "全チャンネル",
     midi_pitch_source_mask_none: "チャンネルなし",
     midi_pitch_source_mask_list: "チャンネル {channels}",

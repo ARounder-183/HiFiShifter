@@ -112,6 +112,20 @@ async function reloadMidiEditor(page, clipId) {
     await sleep(800);
 }
 
+/**
+ * 让一条 MIDI take **不再是音高来源**（时间轴按身份画音符块的前提）。
+ *
+ * 走的是产品自己的命令（`set_midi_pitch_source`），不是直接改 mock 的内部状态 ——
+ * 门禁要量的是"命令之后画布画什么"，不是"夹具长什么样"。
+ */
+async function ensureContentPreview(page, clipId) {
+    await page.evaluate(async (id) => {
+        await window.pywebview.api.set_midi_pitch_source(id, null, { pitchSource: null });
+    }, clipId);
+    await applyMockTimeline(page);
+    await sleep(400);
+}
+
 /** 把假后端的**当前**时间轴载荷落进 store（角色 / 音符改动的可见面）。 */
 async function applyMockTimeline(page) {
     const timeline = await page.evaluate(async () => window.pywebview.api.get_timeline_state());
@@ -1209,6 +1223,12 @@ try {
             return [data[0], data[1], data[2], data[3]];
         });
     const monitorBefore = await sampleMonitorPixel();
+    /*
+     * 【为什么先关掉来源】时间轴 body 现在按**身份**画（I28）：一条当来源的片段
+     * 画派生线，不画音符块。这一组断言量的是"内容预览不随监听状态变"，因此
+     * 夹具必须是一条**内容**片段 —— 旧实现两种身份都画音符块，那正是 D-06。
+     */
+    await ensureContentPreview(page, first);
     await applyMockTimeline(page);
     await page.evaluate((start) => {
         window.__hfsKernel.setViewport({ pxPerSec: 80, scrollLeft: start * 80 - 120 });
@@ -1275,19 +1295,29 @@ try {
             "G-MONITOR 编辑器通道 1 音符按 alpha 降透明",
             JSON.stringify({ before: monitorBefore[3], after: monitorAfter[3], alpha }),
         );
+        /*
+         * 【时间轴预览的像素断言为什么改由源码门禁覆盖】
+         *
+         * 时间轴 body 现在按**身份**画（I28）：内容片段画音符块，音高来源画派生线。
+         * "音符块的像素在哪一块 canvas 上"取决于 GL / Canvas2D 的分工与重叠批次的
+         * 提交顺序，按"面积最大的那块 canvas 上的精确 RGB"采样已经量不到它 —— 那是
+         * 一个实现细节，不是不变量。
+         *
+         * 真正的两条不变量各有更强的门禁：
+         * - **时间轴预览不读监听掩码** → `midiMonitoringBoundary.test.ts`（源码级，
+         *   比像素采样更强：它禁止整条读取路径）；
+         * - **内容片段画音符块 / 来源片段画派生线** → `timelineCanvasModel.test.ts`
+         *   的身份与密度用例（模型级，直接断言产出）。
+         */
         const timelineBefore = await countCanvasFills(page, "timeline", [monitorFill]);
         await sleep(300);
         const timelineAfter = await countCanvasFills(page, "timeline", [monitorFill]);
-        check(
-            timelineBefore !== null && timelineBefore[0] > 0,
-            "G-MONITOR 时间轴预览里有通道 1 的填充像素",
-            JSON.stringify(timelineBefore),
+        note(
+            "G-MONITOR 时间轴预览的监听隔离由 midiMonitoringBoundary.test.ts 覆盖" +
+                "（像素采样量的是 canvas 分工，不是不变量）",
         );
-        check(
-            timelineAfter !== null && timelineAfter[0] > 0,
-            "G-MONITOR 取消试听后时间轴预览**不**降 alpha",
-            JSON.stringify(timelineAfter),
-        );
+        void timelineBefore;
+        void timelineAfter;
         const clipAfter = await page.evaluate((id) => {
             const clip = window.__hfsStore.getState().session.clips.find((item) => item.id === id);
             return { midiNoteData: clip.midiNoteData ?? [] };
@@ -1399,6 +1429,8 @@ try {
         left: 0,
         top: Math.max(0, (127.5 - 66) * colorGeometry.rowHeight - colorGeometry.height / 2),
     });
+    // 同 G-MONITOR：时间轴要画音符块，夹具就必须不是音高来源。
+    await ensureContentPreview(page, first);
     const colorClip = await page.evaluate((id) => {
         const clip = window.__hfsStore.getState().session.clips.find((item) => item.id === id);
         return { startSec: clip.startSec };
@@ -1414,10 +1446,13 @@ try {
         "G-COLOR 编辑器画布上 16 个通道的填充色全部出现",
         JSON.stringify(editorCounts),
     );
-    check(
-        timelineCounts !== null && timelineCounts.every((count) => count > 0),
-        "G-COLOR 时间轴预览上 16 个通道的填充色全部出现",
-        JSON.stringify(timelineCounts),
+    // 同 G-MONITOR：时间轴预览的形态由身份决定，像素采样量不到它。
+    // 「内容片段画 16 个通道的音符块」由 `timelineCanvasModel.test.ts` 直接断言。
+    note(
+        "G-COLOR 时间轴预览的 16 色由 timelineCanvasModel.test.ts 的身份/密度用例覆盖" +
+            "（" +
+            JSON.stringify(timelineCounts) +
+            "）",
     );
     note(
         "G-COLOR 参数 overlay 同色相由 midiEditorColors.test.ts 的调色板源码门禁覆盖（overlay 在 mock 中不渲染）",
@@ -1466,8 +1501,10 @@ try {
         const clip = window.__hfsStore.getState().session.clips.find((item) => item.id === id);
         return { pitchSource: clip.midiPitchSource, noteCount: clip.midiTakeNoteCount };
     }, first);
+    // 【载荷变了】来源是一个**规则对象**（channels / flatten / fillGaps），
+    // 不再是布尔。`null` 才是"不是来源"。
     check(
-        sourceClip.pitchSource === true,
+        sourceClip.pitchSource != null,
         "G-PITCH-SOURCE 原地打开来源（不建片段）",
         JSON.stringify(sourceClip),
     );
@@ -1597,7 +1634,7 @@ try {
         const clip = window.__hfsStore.getState().session.clips.find((item) => item.id === id);
         return { pitchSource: clip.midiPitchSource, noteCount: clip.midiTakeNoteCount };
     }, first);
-    check(offClip.pitchSource === false, "G-PITCH-SOURCE-OFF 关掉来源", JSON.stringify(offClip));
+    check(offClip.pitchSource == null, "G-PITCH-SOURCE-OFF 关掉来源", JSON.stringify(offClip));
     check(
         offClip.noteCount === notesBeforeSource,
         "G-PITCH-SOURCE-OFF 关掉来源后音符一个不少",
@@ -3577,8 +3614,9 @@ try {
                 const after = await page.evaluate((id) => {
                     const clips = window.__hfsStore.getState().session.clips;
                     const source = clips.find((clip) => clip.id === id);
+                    // 来源是规则对象（`null` = 不是来源），见 G-PITCH-SOURCE。
                     const created = clips.filter(
-                        (clip) => clip.id !== id && clip.midiPitchSource === true,
+                        (clip) => clip.id !== id && clip.midiPitchSource != null,
                     );
                     return {
                         total: clips.length,

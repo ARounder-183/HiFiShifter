@@ -435,3 +435,56 @@ test("MIDI Take loop renders one note block per cycle", () => {
     expect(preview.blocks).toHaveLength(3);
     expect(preview.blocks.map((block) => block.leftPx)).toEqual([0, 100, 200]);
 });
+
+/*
+ * 浏览器夹具的形状（G-MONITOR / G-COLOR）：一条 9 秒、从 40 秒开始、源窗口
+ * 0..4 的 MIDI take，8 枚音符。它必须是 blocks —— 时间轴预览的职责就是
+ * "这里有哪些音符"，密度带只在挤不下的时候才接管。
+ */
+test("MIDI take 在浏览器夹具的形状下产出音符块（不是空）", () => {
+    const clip = {
+        id: "midi",
+        trackId: "track",
+        name: "MIDI",
+        startSec: 40,
+        lengthSec: 9,
+        gain: 1,
+        playbackRate: 1,
+        muted: false,
+        fadeInSec: 0,
+        fadeOutSec: 0,
+        fadeInShape: 0,
+        fadeOutShape: 0,
+        fadeInDir: 0,
+        fadeOutDir: 0,
+        midiContentKind: "midi_take" as const,
+        midiTakeNoteCount: 8,
+        midiTakeLengthSec: 4,
+        midiTakeNoteData: Array.from({ length: 8 }, (_, index) => ({
+            startSec: index * 0.5,
+            endSec: index * 0.5 + 0.4,
+            note: 60 + index,
+            channel: index,
+            velocity: 100,
+            muted: false,
+        })),
+        loopEnabled: false,
+        sourceStartSec: 0,
+        sourceEndSec: 4,
+    };
+    const model = buildSparseClipRenderModel({
+        visibleTracks: [{ id: "track" }],
+        startTrackIndex: 0,
+        visibleTrackClipsById: { track: [clip] },
+        axis: createTimelineAxis({ pxPerSec: 80, viewportWidthPx: 1200 }),
+        rowHeight: 96,
+        selectedClipId: null,
+        multiSelectedClipIds: [],
+        renamingClipId: null,
+    });
+    const preview = model.drawClips[0]?.midiNotePreviewPx;
+    expect(preview?.mode).toBe("blocks");
+    if (preview?.mode !== "blocks") return;
+    expect(preview.blocks).toHaveLength(8);
+    expect(preview.blocks[0]!.leftPx).toBeCloseTo(0, 6);
+});
