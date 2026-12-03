@@ -983,7 +983,7 @@ export const MIDI_COMMANDS = {
         submenu: "pitchSource",
         separatorBefore: true,
         visible: (state) => state.caps.canChangePitchSource,
-        disabled: (state) => !state.pitchSource,
+        // 没有 disabled：来源关着时点它 = 以"取最高音"打开来源（一次点击、一个撤销步）。
         checked: (state) => state.pitchSourceOptions?.flatten === "highest",
         run: (ctx) => {
             void setPitchSourceFlatten(ctx, "highest");
@@ -995,7 +995,7 @@ export const MIDI_COMMANDS = {
         surfaces: ["noteMenu", "emptyMenu", "menuBar"],
         submenu: "pitchSource",
         visible: (state) => state.caps.canChangePitchSource,
-        disabled: (state) => !state.pitchSource,
+        // 同上：没有 disabled。
         checked: (state) => state.pitchSourceOptions?.flatten === "lowest",
         run: (ctx) => {
             void setPitchSourceFlatten(ctx, "lowest");
@@ -1012,7 +1012,11 @@ export const MIDI_COMMANDS = {
         surfaces: ["noteMenu", "emptyMenu", "menuBar"],
         submenu: "pitchSource",
         separatorBefore: true,
-        visible: (state) => state.caps.canChangePitchSource,
+        /*
+         * 它**改动音符**（把其余音符静音），而插件形态下音符的权威在宿主 ——
+         * 那条写入路径没有接。I8：能力不可用 ⇒ 整项消失，不再"点下去只写半套"。
+         */
+        visible: (state) => state.caps.canChangePitchSource && state.caps.canMuteOthers,
         disabled: noSelection,
         run: (ctx) => {
             void setPitchSourceFromSelection(ctx);

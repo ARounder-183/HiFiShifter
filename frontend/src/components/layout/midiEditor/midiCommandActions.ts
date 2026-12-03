@@ -177,6 +177,13 @@ export interface MidiCommandContext {
     ) => Promise<boolean>;
     readonly baseNotes: () => readonly MidiNote[];
     readonly selectedIndices: () => number[];
+    /**
+     * 选区里出现的通道（升序去重）。
+     *
+     * 【为什么是值而不是回调】菜单的"能不能点"读的是同一个数组（I25）。回调身份恒定，
+     * 命令读到的永远是此刻，而菜单读到的会是打开那一刻 —— 两个答案、一个判据。
+     */
+    readonly selectionChannels: readonly number[];
     readonly applySelectionIndices: (indices: readonly number[], intentional: boolean) => void;
     readonly refreshTake: (options?: {
         readonly silent?: boolean;
@@ -601,14 +608,14 @@ export async function joinSelected(ctx: MidiCommandContext) {
     );
 }
 
-/** 选区出现的通道掩码（没有选区时退回"全部通道"）。 */
+/**
+ * 选区出现的通道掩码（没有选区时退回"全部通道"）。
+ *
+ * 【为什么只读 `ctx.selectionChannels`】它与菜单项的 `disabled` 是同一个数组。
+ * 旧实现自己又扫了一遍下标，于是"灰不灰"与"做什么"可以不同 —— 那正是 I25 要禁的。
+ */
 function selectionChannelMask(ctx: MidiCommandContext): number {
-    const notes = ctx.baseNotes();
-    const channels = ctx
-        .selectedIndices()
-        .map((index) => notes[index]?.channel)
-        .filter((channel): channel is number => channel != null);
-    const mask = pitchSourceChannelMask(channels);
+    const mask = pitchSourceChannelMask(ctx.selectionChannels);
     return mask === 0 ? MIDI_PITCH_SOURCE_ALL_CHANNELS : mask;
 }
 
@@ -672,12 +679,23 @@ export async function togglePitchSource(ctx: MidiCommandContext) {
     });
 }
 
+/**
+ * 压平方式（取最高音 / 取最低音）。
+ *
+ * 【为什么来源关着时也要工作】这两个按钮是菜单里最常点的两项，而冷启动时来源是
+ * 关着的 —— 上一版让它们 `disabled: !pitchSource`，于是用户的第一屏里 9 项有 8 项
+ * 是灰的，唯一的出路是先去点"启用"。现在点它 = **以这条规则打开来源**：一次点击、
+ * 一个撤销步（`applyPitchSource` 是唯一出口）。
+ */
 export async function setPitchSourceFlatten(
     ctx: MidiCommandContext,
     flatten: "highest" | "lowest",
 ) {
-    const current = currentPitchSource(ctx);
-    if (!current) return;
+    const current = currentPitchSource(ctx) ?? {
+        channels: selectionChannelMask(ctx),
+        flatten,
+        fillGaps: false,
+    };
     await applyPitchSource(ctx, { ...current, flatten });
 }
 
@@ -688,13 +706,8 @@ export async function setPitchSourceFlatten(
  * 而选区已经表达了"这条贝斯是哪几路"。矩阵是查表工具，不是动作。
  */
 export function hideUnselectedChannels(ctx: MidiCommandContext) {
-    const notes = ctx.baseNotes();
-    const mask = pitchSourceChannelMask(
-        ctx
-            .selectedIndices()
-            .map((index) => notes[index]?.channel)
-            .filter((channel): channel is number => channel != null),
-    );
+    // 同一个数组既是菜单的准入判据，也是这里写下去的掩码（I25）。
+    const mask = pitchSourceChannelMask(ctx.selectionChannels);
     if (mask === 0) return;
     patchMidiSettings(ctx, { visibleChannels: mask });
 }

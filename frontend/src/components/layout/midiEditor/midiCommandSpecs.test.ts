@@ -36,6 +36,7 @@ function readyInput(): MidiMenuInput {
             canExportMidi: true,
             canOpenHostEditor: true,
             canChangePitchSource: true,
+            canMuteOthers: true,
             canShowInfo: true,
             canBakePitchSource: true,
         },

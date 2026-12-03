@@ -2692,6 +2692,7 @@ export const enUS = {
     midi_pitch_source_from_channels: "Use Only Selected Channels",
     midi_pitch_source_all_channels: "Use All Channels",
     midi_pitch_source_fill_gaps: "Fill gaps between notes",
+    midi_pitch_source_state: "Now: {mode} · {channels}",
     midi_pitch_source_failed: "Pitch source could not be updated",
     midi_pitch_source_stale: "The clip changed. Reopen the menu and try again.",
     midi_bake_target_below: "New track below",

@@ -1773,4 +1773,56 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             "midi_settings_snap_modifier",
         );
     });
+
+    /*
+     * ★ 2026-12-10 的第四组：**准入与效果同源**（I25）。
+     *
+     * `selectionChannels` 的 `useMemo` 依赖过 `baseNotes()` 与 `selectedIndices()` ——
+     * 两者都是"读 ref 的稳定回调"，身份恒定。拿它们当依赖等于宣布"选区不会变"：
+     * 选中三枚通道 2 的音符，菜单里的"仅以选中通道为来源"仍然灰着，而快捷键走另一
+     * 条路径真的动手了。同一条病还有第二个出口：命令层自己又扫了一遍下标算掩码。
+     */
+    it("G-SELECTION-CHANNELS-LIVE：通道派生只依赖选中的那几枚音符", () => {
+        const model = stripSourceComments(midiSource("useMidiEditorModel.ts"));
+        const start = model.indexOf("const selectionChannels =");
+        expect(start, "模型里没有 selectionChannels").toBeGreaterThan(-1);
+        const rest = model.slice(start);
+        const stop = rest.indexOf("\n\n");
+        const memo = (stop === -1 ? rest : rest.slice(0, stop)).replace(/\s+/g, " ");
+        expect(memo).toContain("selectionChannelsOf(selectedNotes)");
+        expect(memo).toContain("[selectedNotes]");
+        // 三个"身份恒定"的读取器都不许再当依赖。
+        for (const forbidden of ["selectedIndices", "baseNotes", "contentHash"]) {
+            expect(memo, forbidden + " 又回到了依赖里").not.toContain(forbidden);
+        }
+        // 派生只有一份实现，住在纯函数里。
+        expect(source(join("features", "midiEditor", "channels.ts"))).toContain(
+            "export function selectionChannelsOf(",
+        );
+    });
+
+    it("G-PITCH-SOURCE-ENTRY：冷启动不是一片灰，掩码与准入同源", () => {
+        const specs = stripSourceComments(midiSource("midiCommandSpecs.ts"));
+        /*
+         * 取最高音 / 取最低音**没有** disabled：来源关着时点它 = 以这条规则打开来源。
+         * 断言看的是条目自身的文本块 —— 整份注册表里其它条目当然有 disabled。
+         */
+        for (const command of ["pitchSourceHighest", "pitchSourceLowest"]) {
+            const start = specs.indexOf("    " + command + ": {");
+            expect(start, command + " 不在注册表里").toBeGreaterThan(-1);
+            const end = specs.indexOf("\n    },", start);
+            const body = specs.slice(start, end);
+            expect(body, command + " 仍然被 !pitchSource 挡住").not.toContain("disabled");
+        }
+        // "仅以选中音符为来源"会改音符 ⇒ 插件里整项消失（能力不可用 ⇒ 整项消失）。
+        expect(specs).toContain("state.caps.canMuteOthers");
+        // 命令层不再自己扫下标：掩码只来自注入的那个数组。
+        const actions = stripSourceComments(midiSource("midiCommandActions.ts"));
+        expect(actions).toContain("pitchSourceChannelMask(ctx.selectionChannels)");
+        expect(actions, "命令层又自己扫了一遍下标算掩码").not.toContain("notes[index]?.channel");
+        // 注入的是**值**，不是读取器。
+        expect(stripSourceComments(midiSource("useMidiEditorModel.ts"))).toContain(
+            "        selectionChannels,",
+        );
+    });
 });

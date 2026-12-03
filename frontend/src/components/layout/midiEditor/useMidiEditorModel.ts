@@ -78,6 +78,7 @@ import {
     transposeNotesLocal,
 } from "../../../features/midiEditor/midiEditorModel";
 import { consumedSourceInterval } from "../../../features/midiEditor/itemWindow";
+import { selectionChannelsOf } from "../../../features/midiEditor/channels";
 import {
     type MidiExpressionEvent,
     type MidiNote,
@@ -891,6 +892,13 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
              * 那是"能力关了但按钮还在"的典型形态（F-22）。
              */
             canChangePitchSource: isItem && canWrite,
+            /*
+             * "仅以选中音符为来源"是唯一会**改动音符**的音高来源命令：它把其余音符静音。
+             * 插件形态下音符的权威在宿主，静音要写回宿主 chunk —— 那条路径没有接（见
+             * `hifishifter-plugin` 的 `keep_indices: None`）。I8：能力不可用 ⇒ 整项消失，
+             * 而不是点下去只写半套。
+             */
+            canMuteOthers: isItem && canWrite && !isPluginMode(),
             canShowInfo: isItem,
             // 烘焙要建新片段：草稿态无处可建，且派生行里至少要有一枚音符。
             canBakePitchSource: isItem && canWrite && (snapshot?.pitchSourceNotes.length ?? 0) > 0,
@@ -984,23 +992,20 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     const invokedFromMenuRef = React.useRef(false);
 
     /*
-     * 选区出现的通道：`pitchSourceFromChannels` 的可用性与掩码、菜单栏的勾选态都读它。
+     * 选区出现的通道：`pitchSourceFromChannels` 的可用性、它的掩码、菜单栏的勾选态，
+     * 以及"仅以选中音符为来源"写下去的掩码 —— **全都是这一个数组**（I25）。
      *
-     * 【为什么依赖 contentHash 而不是 notes】`baseNotes()` 读 ref，引用恒定；
-     * 用哈希当"内容变了"的信号，既便宜又不会在每次渲染重算。
+     * 【为什么从 `selectedNotes` 派生】上一版依赖 `baseNotes()` 与 `selectedIndices()`：
+     * 两者都是"读 ref 的稳定回调"，身份恒定 —— 拿它们当 `useMemo` 的依赖，等于宣布
+     * "选区永远不会变"。于是选中三枚通道 2 的音符，菜单里的"仅以选中通道为来源"
+     * 仍然是灰的；而快捷键走的是另一条路径，真的动手了。
+     *
+     * `selectedNotes` 的 memo 依赖 `[notes, selection]`：选区一变它必变。
      */
-    const selectionChannels = React.useMemo(() => {
-        // 【为什么读一下哈希】`baseNotes()` 是 ref，ESLint 看不到"内容变了"这条依赖；
-        // 哈希是同一个信号的显式形态，写在这里让依赖数组与真实语义一致。
-        void (snapshot?.contentHash ?? "");
-        const channels = new Set<number>();
-        const notes = baseNotes();
-        for (const index of selectedIndices()) {
-            const note = notes[index];
-            if (note) channels.add(note.channel);
-        }
-        return [...channels].sort((a, b) => a - b);
-    }, [baseNotes, selectedIndices, snapshot?.contentHash]);
+    const selectionChannels = React.useMemo(
+        () => selectionChannelsOf(selectedNotes),
+        [selectedNotes],
+    );
 
     const menuApi = useMidiEditorMenu({
         bindingKey,
@@ -1142,6 +1147,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         commitOps,
         baseNotes,
         selectedIndices,
+        selectionChannels,
         applySelectionIndices,
         refreshTake,
         reportFailure,

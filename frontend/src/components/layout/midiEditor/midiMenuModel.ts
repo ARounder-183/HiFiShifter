@@ -39,6 +39,8 @@
  */
 import type { MessageKey } from "../../../i18n/messages";
 import { MIDI_CHANNEL_INDICES } from "../../../features/midiEditor/channels";
+import { pitchSourceMaskLabel } from "../../../features/midiEditor/pitchSource";
+import type { MidiText } from "./midiTransformScope";
 import {
     MIDI_CONTROLLER_VALUE_PRESETS,
     MIDI_VELOCITY_PRESETS,
@@ -121,6 +123,14 @@ export interface MidiMenuCaps {
     readonly canOpenHostEditor: boolean;
     /** 能否改音高来源（它改的是派生规则，只读形态下不可）。 */
     readonly canChangePitchSource: boolean;
+    /**
+     * 能否把"其余音符"静音（`pitchSourceFromSelection` 的唯一副作用）。
+     *
+     * 【为什么单列一位】插件形态下音符的权威在宿主：静音要写回宿主 chunk，而那条
+     * 路径没有接（`hifishifter-plugin` 传 `keep_indices: None`）。能力不可用 ⇒ 整项
+     * 消失（I8），而不是让用户点下去只改来源、不改静音。
+     */
+    readonly canMuteOthers: boolean;
     /**
      * 能否查看片段信息。
      *
@@ -356,7 +366,15 @@ export type MidiMenuNode = (
     | {
           readonly kind: "heading";
           readonly labelKey: MessageKey;
-          readonly vars: Record<string, number>;
+          /**
+           * 插值变量。
+           *
+           * 【为什么允许字符串】标题行有一类读的是**已经本地化**的片段（音高来源盒子
+           * 的"当前：{mode} · {channels}"里，mode 是两条命令标签之一，channels 是
+           * `pitchSourceMaskLabel` 的三种形态之一）。把它们的 key 塞进树里、再由每个
+           * 渲染目标各拼一次，就会有两份"当前是什么"的拼法。
+           */
+          readonly vars: Record<string, string | number>;
       }
 ) & { readonly separatorBefore?: boolean };
 
@@ -372,11 +390,39 @@ function commandVisible(
     return true;
 }
 
+/**
+ * 音高来源盒子的**标题行**："当前：最高音 · 通道 1、3"。
+ *
+ * 【为什么盒子需要标题行】九项里有八项在回答"改成什么"，没有一项说"现在是什么"。
+ * 用户要逐项看勾（而且勾只在恰好匹配时才出现：`fillGaps` 关着就没有勾），
+ * 于是"我现在到底是哪条规则"只能靠反推。标题行把这句话说在第一条之前。
+ *
+ * 【为什么可以带字符串】`mode` 与 `channels` 都已经是本地化好的片段（见
+ * `MidiMenuNode` 的 `vars`）。树里只放结果，两个渲染目标各自 `tVars` 一次。
+ */
+function pitchSourceHeading(state: MidiCommandState, text: MidiText): MidiMenuNode | null {
+    const options = state.pitchSourceOptions;
+    if (!options) return null;
+    return {
+        kind: "heading",
+        labelKey: "midi_pitch_source_state",
+        vars: {
+            mode: text.t(
+                options.flatten === "lowest"
+                    ? "midi_pitch_source_lowest"
+                    : "midi_pitch_source_highest",
+            ),
+            channels: pitchSourceMaskLabel(options, text),
+        },
+    };
+}
+
 /** 一个容器在当前状态下的成员（已按注册表声明顺序排列）。 */
 function membersOf(
     kind: MidiSubmenuKind,
     surface: MidiCommandSurface,
     state: MidiCommandState,
+    text: MidiText,
 ): MidiMenuNode[] {
     if (isValueSubmenu(kind)) {
         const domain = VALUE_SUBMENUS[kind]!;
@@ -411,6 +457,19 @@ function membersOf(
         // "这一条换了主语"是命令自身的语义，不该随表面变化（§6.7）。
         out.push({ kind: "command", command, separatorBefore: spec.separatorBefore });
     }
+    if (kind === "pitchSource" && out.length > 0) {
+        const heading = pitchSourceHeading(state, text);
+        if (heading) {
+            /*
+             * 标题行**接管**第一项的分段线：标题属于它下面那一组，中间再插一条
+             * 分隔线，读起来像"标题自己是一组、下面又是一组"。
+             */
+            const first = out[0]!;
+            const carried = first.kind === "command" && first.separatorBefore === true;
+            if (carried) out[0] = { ...first, separatorBefore: undefined };
+            out.unshift(carried ? { ...heading, separatorBefore: true } : heading);
+        }
+    }
     return out;
 }
 
@@ -435,11 +494,17 @@ function promote(
  * 【为什么先建树、再渲染】三个表面（音符 / 空白 / 菜单栏）与两个渲染目标
  * （AppMenuItemSpec / 菜单栏条目）都需要同一份层级。先建树就把"层级"这件事
  * 收敛到一个函数里；两个渲染目标只负责"这一层怎么画"。
+ *
+ * 【为什么第二参数要带 `tVars`】音高来源盒子的标题行读的是**已经本地化**的两段
+ * 文字（模式名 + 通道标签）。把它留给渲染目标去拼，就等于让两个渲染目标各写一次
+ * "当前是什么"；而菜单栏与右键菜单会漂移。树只放结果，谁渲染谁 `tVars` 一次。
  */
 export function midiMenuTree(
     surface: MidiMenuTreeSurface,
-    state: MidiCommandState,
+    input: MidiCommandState & MidiText,
 ): MidiMenuNode[] {
+    const state = input;
+    const text: MidiText = input;
     const surfaceId = SURFACE_ID[surface];
     const out: MidiMenuNode[] = [];
     /*
@@ -485,7 +550,7 @@ export function midiMenuTree(
             }
             continue;
         }
-        const members = membersOf(slot.submenu, surfaceId, state);
+        const members = membersOf(slot.submenu, surfaceId, state, text);
         if (members.length === 0) continue;
         /*
          * 值域不是"子菜单的成员"，它自己就是那个容器（Channel ▸ 1..16）：
@@ -498,8 +563,12 @@ export function midiMenuTree(
         /*
          * 盒子要有门槛（I19）：成员不足 MIDI_SUBMENU_MIN_MEMBERS 时平铺到父级 ——
          * 两三项的箭头不是层级，是多一次点击。
+         *
+         * 【为什么标题行不算成员】门槛数的是"这个盒子里有几件事可以做"。标题行不是
+         * 一件事，它只描述其余成员此刻的取值。
          */
-        if (!submenuAdmitted(slot.submenu, members.length)) {
+        const commandMembers = members.filter((node) => node.kind !== "heading").length;
+        if (!submenuAdmitted(slot.submenu, commandMembers)) {
             out.push(...promote(members, slot.separatorBefore));
             continue;
         }

@@ -51,3 +51,20 @@ export function midiChannelBit(channel: number): number {
 export function toggleChannelBit(current: number, channel: number): number {
     return (current ^ midiChannelBit(channel)) & MIDI_CHANNEL_ALL;
 }
+
+/**
+ * 一组音符出现过的通道（升序、去重）。
+ *
+ * 【为什么要有这个函数】菜单的"准入"与命令的"效果"必须读同一个数组（I25）。
+ * 旧的模型在 `useMemo` 里依赖 `selectedIndices` / `baseNotes` 这两个**身份恒定**的
+ * ref 读取器，于是选区变了、掩码不变 —— 菜单项一直灰着，点快捷键却真的动手。
+ * 现在两侧都从这里取，派生只依赖"选中的那几枚音符"这个值本身。
+ *
+ * 【为什么排序】通道号是掩码位序，用户读到的顺序必须与 16 位矩阵一致；
+ * 用 `Set` 的去重顺序会让结果随选中顺序漂移。
+ */
+export function selectionChannelsOf(notes: readonly { readonly channel: number }[]): number[] {
+    const channels = new Set<number>();
+    for (const note of notes) channels.add(note.channel);
+    return [...channels].sort((a, b) => a - b);
+}

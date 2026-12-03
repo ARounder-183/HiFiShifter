@@ -81,6 +81,12 @@ function menuBarState(ui: MidiEditorUiState, t: (key: MessageKey) => string): Mi
             canExportMidi: true,
             canOpenHostEditor: false,
             canChangePitchSource: true,
+            /*
+             * 菜单栏读不到"现在是不是插件形态"（那是宿主能力位，不在发布的状态里）。
+             * 取乐观值：若这条命令在插件里其实不可用，点下去由面板的命令层拒绝 ——
+             * 菜单栏不替面板猜能力。
+             */
+            canMuteOthers: true,
             // 菜单栏只在有 MIDI 面板且可写时出现；它拿不到"有没有 clip"，取乐观值。
             canShowInfo: true,
             canBakePitchSource: true,
@@ -196,8 +202,8 @@ function toEntries(
  * 段出现的条件因此只剩一条：`ui.active`（焦点在 MIDI 面板）。
  */
 export function midiMenuBarEntries(input: MidiMenuBarInput): MidiMenuBarEntry[] {
-    const { ui, t } = input;
+    const { ui, t, tVars } = input;
     if (!ui.active) return [];
     const state = menuBarState(ui, t);
-    return toEntries(midiMenuTree("menuBar", state), state, input);
+    return toEntries(midiMenuTree("menuBar", { ...state, tVars }), state, input);
 }

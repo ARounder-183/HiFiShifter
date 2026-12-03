@@ -63,6 +63,7 @@ function input(overrides: Partial<MidiMenuInput> = {}): MidiMenuInput {
             canExportMidi: true,
             canOpenHostEditor: false,
             canChangePitchSource: true,
+            canMuteOthers: true,
             canShowInfo: true,
             canBakePitchSource: true,
         },
@@ -127,6 +128,7 @@ describe("能力位决定可见性", () => {
                     canExportMidi: false,
                     canOpenHostEditor: false,
                     canChangePitchSource: false,
+                    canMuteOthers: false,
                     canShowInfo: false,
                     canBakePitchSource: false,
                 },
@@ -581,6 +583,7 @@ describe("只读 take 的角色项（G-READONLY-ROLE）", () => {
         canExportMidi: true,
         canOpenHostEditor: false,
         canChangePitchSource: false,
+        canMuteOthers: false,
         canShowInfo: true,
         canBakePitchSource: false,
     };
@@ -626,6 +629,7 @@ describe("草稿态的能力位（G-DRAFT-CAPS）", () => {
         canExportMidi: false,
         canOpenHostEditor: false,
         canChangePitchSource: false,
+        canMuteOthers: false,
         canShowInfo: false,
         canBakePitchSource: false,
     };
@@ -648,5 +652,49 @@ describe("草稿态的能力位（G-DRAFT-CAPS）", () => {
         expect(find(menu, "paste")).toBeDefined();
         expect(find(menu, "selectAll")).toBeDefined();
         expect(find(menu, "toggleGhosts")).toBeDefined();
+    });
+    /*
+     * 音高来源盒子（I25 / D-10）：九项里有八项在回答"改成什么"，没有一项说"现在是什么"。
+     * 上一版还让"取最高音 / 取最低音"跟着 `pitchSource` 灰 —— 冷启动时 9 项有 8 项点不动，
+     * 唯一出路是先去点"启用"。
+     */
+    describe("音高来源盒子", () => {
+        const asSource = (overrides: Partial<MidiMenuInput> = {}) =>
+            input({
+                pitchSource: true,
+                pitchSourceOptions: { channels: 0b0101, flatten: "lowest", fillGaps: false },
+                ...overrides,
+            });
+
+        it("第一行说清「现在是什么」：模式名 + 通道标签，都是本地化片段", () => {
+            const menu = buildNoteMenu(asSource());
+            const heading = find(menu, "heading:midi_pitch_source_state");
+            expect(heading?.heading).toBe(true);
+            expect(heading?.label).toContain("midi_pitch_source_lowest");
+            expect(heading?.label).toContain("midi_pitch_source_mask_list");
+        });
+
+        it("来源关着时没有标题行（没有「当前」可说）", () => {
+            const menu = buildNoteMenu(input({ pitchSource: false, pitchSourceOptions: null }));
+            expect(find(menu, "heading:midi_pitch_source_state")).toBeUndefined();
+        });
+
+        it("取最高音 / 取最低音永远可点：一次点击即以这条规则打开来源", () => {
+            const menu = buildNoteMenu(input({ pitchSource: false, pitchSourceOptions: null }));
+            expect(find(menu, "pitchSourceHighest")?.disabled).toBe(false);
+            expect(find(menu, "pitchSourceLowest")?.disabled).toBe(false);
+            // 反过来，"恢复全部通道"在关着时无处可恢复，仍然灰着。
+            expect(find(menu, "pitchSourceAllChannels")?.disabled).toBe(true);
+        });
+
+        it("插件形态（canMuteOthers=false）里「仅以选中音符为来源」整项消失", () => {
+            const menu = buildNoteMenu(
+                asSource({ caps: { ...input().caps, canMuteOthers: false } }),
+            );
+            expect(find(menu, "pitchSourceFromSelection")).toBeUndefined();
+            // 其余来源命令不改音符，照旧出现。
+            expect(find(menu, "pitchSourceHighest")).toBeDefined();
+            expect(find(menu, "pitchSourceFromChannels")).toBeDefined();
+        });
     });
 });

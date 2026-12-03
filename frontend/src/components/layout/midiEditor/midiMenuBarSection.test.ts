@@ -108,9 +108,16 @@ describe("菜单栏 MIDI 段", () => {
         });
         const entries = flatten(midiMenuBarEntries(asSource));
         expect(entries.find((entry) => entry.command === "pitchSourceEnabled")?.checked).toBe(true);
-        // 不是来源时，规则类命令灰着（"打开来源之后就能设"）。
-        expect(disabled({ pitchSource: false }, "pitchSourceHighest")).toBe(true);
+        /*
+         * 取最高音 / 取最低音**永远可点**：来源关着时点它 = 以这条规则打开来源。
+         * 上一版让它们跟着 `pitchSource` 灰，于是冷启动时 9 项有 8 项点不动。
+         */
+        expect(disabled({ pitchSource: false }, "pitchSourceHighest")).toBe(false);
         expect(disabled({ pitchSource: true }, "pitchSourceHighest")).toBe(false);
+        expect(disabled({ pitchSource: false }, "pitchSourceLowest")).toBe(false);
+        // "恢复全部通道 / 填空隙 / 设置" 仍然只在来源开着时才有意义。
+        expect(disabled({ pitchSource: false }, "pitchSourceAllChannels")).toBe(true);
+        expect(disabled({ pitchSource: true }, "pitchSourceAllChannels")).toBe(false);
         expect(disabled({ itemResizable: false }, "fitLength")).toBe(true);
         expect(disabled({ itemResizable: true }, "fitLength")).toBe(false);
         expect(disabled({ common: { channel: 0, muted: true } }, "mute")).toBe(false);
