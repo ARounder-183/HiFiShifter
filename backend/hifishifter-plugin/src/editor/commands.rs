@@ -2814,6 +2814,26 @@ pub(super) fn dispatch(
                 Err(error) => Ok(serde_json::json!({"ok": false, "error": error.to_string()})),
             }
         }
+        "read_midi_file_summary" => {
+            /*
+             * 【为什么插件也要一条】拖放伪影是界面的事，与宿主无关；只实现一侧会让
+             * 插件里的伪影永远停在 fallback 宽度（用户看到的是"拖进来之后变长了"）。
+             * 解析与缓存在核心里，与独立 App 逐字同一条路径。
+             */
+            let path = input["path"].as_str().ok_or("path missing")?.to_owned();
+            let fallback_bpm = input["fallbackBpm"]
+                .as_f64()
+                .unwrap_or_else(|| session.timeline.lock_or_recover().bpm);
+            match hifishifter_kernel::midi_import::midi_file_summary(
+                std::path::Path::new(&path),
+                Some(fallback_bpm),
+            ) {
+                Ok(summary) => Ok(hifishifter_kernel::midi_import::midi_file_summary_payload(
+                    summary,
+                )),
+                Err(error) => Ok(serde_json::json!({"ok": false, "error": error})),
+            }
+        }
         "set_midi_pitch_source" | "set_midi_preview" => {
             let clip_id = input["clipId"].as_str().ok_or("clipId missing")?.to_owned();
             let take_id = input["takeId"].as_str().map(str::to_owned);

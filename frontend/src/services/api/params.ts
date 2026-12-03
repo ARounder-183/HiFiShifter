@@ -270,6 +270,25 @@ export const paramsApi = {
             closeLeadingGap,
         ),
 
+    /**
+     * 一个 MIDI 文件的**摘要**（拖放伪影只需要跨度，不要整份音符）。
+     *
+     * 与 `import_midi_as_clip` 共用同一个解析器与同一条长度定义：
+     * `durationSec` = 内容跨度（导入默认 `closeLeadingGap`），因此伪影的宽度
+     * 就是片段落地之后的宽度。
+     */
+    readMidiFileSummary: (midiPath: string, fallbackBpm?: number) =>
+        invoke<{
+            ok: boolean;
+            error?: string;
+            contentStartSec?: number;
+            contentEndSec?: number;
+            durationSec?: number;
+            trackCount?: number;
+            noteCount?: number;
+            initialBpm?: number;
+        }>("read_midi_file_summary", midiPath, fallbackBpm ?? null),
+
     importMidiAsClip: (
         midiPath: string,
         trackIndices: number[],

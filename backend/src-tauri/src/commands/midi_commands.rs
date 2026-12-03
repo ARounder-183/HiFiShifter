@@ -365,6 +365,19 @@ pub fn read_midi_file_notes(
 }
 
 #[tauri::command(rename_all = "camelCase")]
+pub fn read_midi_file_summary(
+    state: State<'_, AppState>,
+    path: String,
+    fallback_bpm: Option<f64>,
+) -> serde_json::Value {
+    common::guard_command(
+        "read_midi_file_summary",
+        serde_json::json!({"ok": false, "error": "panic in command: read_midi_file_summary"}),
+        || midi::read_midi_file_summary(state.inner(), path, fallback_bpm),
+    )
+}
+
+#[tauri::command(rename_all = "camelCase")]
 pub fn set_midi_pitch_source(
     state: State<'_, AppState>,
     clip_id: String,

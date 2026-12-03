@@ -1375,6 +1375,33 @@ pub(super) fn read_midi_file_notes(
     }
 }
 
+/// 一个 MIDI 文件的**摘要**（拖放伪影只需要跨度，不要整份音符）。
+///
+/// 【为什么单独一条命令】伪影的宽度 = 导入之后片段的长度 = 内容跨度（导入默认
+/// `close_leading_gap = true`）。为了两个数把整份音符送到前端，等于每次拖拽都
+/// 传一遍几百 KB 的 JSON —— 而伪影在指针移动时每秒重画几十次。缓存在核心里
+/// （按 `(path, mtime, size)`，8 项），因此同一个文件的几十次询问只解析一次。
+pub(super) fn read_midi_file_summary(
+    state: &AppState,
+    path: String,
+    fallback_bpm: Option<f64>,
+) -> serde_json::Value {
+    let bpm = fallback_bpm.unwrap_or_else(|| {
+        state
+            .timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .bpm
+    });
+    match hifishifter_kernel::midi_import::midi_file_summary(
+        std::path::Path::new(&path),
+        Some(bpm),
+    ) {
+        Ok(summary) => hifishifter_kernel::midi_import::midi_file_summary_payload(summary),
+        Err(error) => serde_json::json!({"ok": false, "error": error}),
+    }
+}
+
 /// 从新的 MIDI 文件中解析音符，替换已有 MIDI clip 的 `midi_note_data`、
 /// `midi_pitch_bends`、`pitch_range` 和时长。
 ///

@@ -1215,3 +1215,207 @@ pub fn split_notes_into_non_overlapping_groups(notes: &[MidiNoteEvent]) -> Vec<V
 
     groups
 }
+
+// ── 文件摘要（拖放伪影用）────────────────────────────────────────────────
+
+/// 一个 MIDI 文件的**摘要**：落成片段之后它有多长、有多大。
+///
+/// 【为什么不是"整份音符"】拖放伪影只要一个宽度。把 `track_notes` 全送到前端，
+/// 一次拖拽要传几百 KB 的 JSON —— 而伪影在指针移动时每秒重画几十次。
+///
+/// 【为什么 `duration_sec` 是 `end - start`】导入默认 `close_leading_gap = true`
+/// （见 `import_midi_as_clip`）：片段长度就是内容跨度，不是"文件末事件的时间"。
+/// 伪影若按后者画，用户会看到"放下去之后变短了"。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MidiFileSummary {
+    /// 第一枚音符的起点（秒）。
+    pub content_start_sec: f64,
+    /// 最后一枚音符的终点（秒）。
+    pub content_end_sec: f64,
+    /// 导入之后片段的长度。
+    pub duration_sec: f64,
+    /// 有音符的轨道数（= 能导入的轨道数）。
+    pub track_count: usize,
+    pub note_count: usize,
+    /// 文件里的初始 BPM（没有 Tempo 事件时是回退值）。
+    pub initial_bpm: f64,
+}
+
+impl MidiParseResult {
+    /// 这份解析结果落成**一个片段**时的跨度与规模。
+    pub fn summary(&self) -> MidiFileSummary {
+        let mut start = f64::INFINITY;
+        let mut end = f64::NEG_INFINITY;
+        let mut note_count = 0usize;
+        let mut track_count = 0usize;
+        for track in &self.track_notes {
+            if track.is_empty() {
+                continue;
+            }
+            track_count += 1;
+            for note in track {
+                note_count += 1;
+                start = start.min(note.start_sec);
+                end = end.max(note.end_sec);
+            }
+        }
+        if note_count == 0 {
+            return MidiFileSummary {
+                content_start_sec: 0.0,
+                content_end_sec: 0.0,
+                duration_sec: 0.0,
+                track_count: 0,
+                note_count: 0,
+                initial_bpm: self.initial_bpm,
+            };
+        }
+        /*
+         * 【为什么至少 0.1 秒】与 `import_midi_as_clip` 的 `length_sec` 逐字一致：
+         * 零长度片段在时间轴上不可见、也抓不住。
+         */
+        MidiFileSummary {
+            content_start_sec: start,
+            content_end_sec: end,
+            duration_sec: (end - start).max(0.1),
+            track_count,
+            note_count,
+            initial_bpm: self.initial_bpm,
+        }
+    }
+}
+
+/// 摘要缓存的容量。
+const MIDI_SUMMARY_CACHE_MAX: usize = 8;
+
+/// 缓存键：`(路径, mtime 毫秒, 字节数)`。
+type MidiSummaryCacheKey = (String, u64, u64);
+
+fn midi_summary_cache(
+) -> &'static std::sync::Mutex<std::collections::VecDeque<(MidiSummaryCacheKey, MidiFileSummary)>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::VecDeque<(MidiSummaryCacheKey, MidiFileSummary)>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::VecDeque::new()))
+}
+
+/// 读一个 MIDI 文件的摘要（带 `(path, mtime, size)` 的 8 项 LRU 缓存）。
+///
+/// 【为什么键里有 mtime 与 size】拖拽期间同一个文件会被问几十次，而摘要不会变；
+/// 但用户完全可能在两次拖拽之间重新导出一份同名文件。键里带上它们之后，
+/// "文件变了"自然失效 —— 不需要任何"清缓存"入口，也就不会有人忘了清。
+pub fn midi_file_summary(path: &Path, fallback_bpm: Option<f64>) -> Result<MidiFileSummary, String> {
+    let metadata = fs::metadata(path).map_err(|error| format!("io_error: {}", error))?;
+    let mtime_ms = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0);
+    let key: MidiSummaryCacheKey = (path.to_string_lossy().to_string(), mtime_ms, metadata.len());
+    {
+        let mut cache = midi_summary_cache()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(index) = cache.iter().position(|(cached, _)| *cached == key) {
+            // 命中即提到队尾：这八项的顺序是"最近用过"，不是"最近写过"。
+            let (cached_key, cached) = cache.remove(index).expect("index from position");
+            let summary = cached.clone();
+            cache.push_back((cached_key, cached));
+            return Ok(summary);
+        }
+    }
+    let summary = parse_midi_file(path, fallback_bpm)?.summary();
+    {
+        let mut cache = midi_summary_cache()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        cache.push_back((key, summary.clone()));
+        while cache.len() > MIDI_SUMMARY_CACHE_MAX {
+            cache.pop_front();
+        }
+    }
+    Ok(summary)
+}
+
+/// 摘要的 IPC 载荷：`{ ok: true, ...summary }`。
+///
+/// 【为什么形状在核心里】独立 App 与插件是两条 IPC 通道，而前端只认一种形状。
+/// 各写一份 `json!({...})` 就是两份会漂移的字段名。
+pub fn midi_file_summary_payload(summary: MidiFileSummary) -> serde_json::Value {
+    match serde_json::to_value(summary) {
+        Ok(serde_json::Value::Object(mut fields)) => {
+            fields.insert("ok".to_string(), serde_json::Value::Bool(true));
+            serde_json::Value::Object(fields)
+        }
+        _ => serde_json::json!({"ok": false, "error": "summary_serialize_failed"}),
+    }
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::*;
+
+    fn note(start_sec: f64, end_sec: f64) -> MidiNoteEvent {
+        MidiNoteEvent {
+            start_sec,
+            end_sec,
+            note: 60.0,
+            velocity: 100,
+            channel: 0,
+            muted: false,
+            release_velocity: 0,
+        }
+    }
+
+    /// 只填摘要用得到的字段：其余字段在这三条断言里不参与计算。
+    fn parsed(tracks: Vec<Vec<MidiNoteEvent>>) -> MidiParseResult {
+        MidiParseResult {
+            tracks: vec![],
+            track_notes: tracks,
+            track_data: vec![],
+            initial_bpm: 120.0,
+            has_tempo: false,
+            tempo_events: vec![],
+            time_signature_events: vec![],
+            key_signature_events: vec![],
+            ticks_per_beat: 480.0,
+            is_smpte: false,
+        }
+    }
+
+    #[test]
+    fn summary_of_an_empty_file_is_zero() {
+        let summary = parsed(vec![vec![], vec![]]).summary();
+        assert_eq!(summary.note_count, 0);
+        assert_eq!(summary.track_count, 0);
+        assert_eq!(summary.duration_sec, 0.0);
+    }
+
+    /// 前导空隙：跨度是 `末音符终点 - 首音符起点`，不是"文件末事件的时间"。
+    /// 导入默认 `close_leading_gap`，片段落地之后就是 6 秒 —— 伪影必须画 6 秒。
+    #[test]
+    fn summary_measures_the_content_span_not_the_file_end() {
+        let summary = parsed(vec![vec![note(2.0, 5.0), note(6.0, 8.0)]]).summary();
+        assert_eq!(summary.content_start_sec, 2.0);
+        assert_eq!(summary.content_end_sec, 8.0);
+        assert_eq!(summary.duration_sec, 6.0);
+    }
+
+    /// 多轨：合并之后的跨度横跨所有轨道的音符；只有带音符的轨道算"能导入的轨道"。
+    #[test]
+    fn summary_spans_every_track_with_notes() {
+        let summary = parsed(vec![vec![note(1.0, 2.0)], vec![], vec![note(3.0, 9.0)]])
+            .summary();
+        assert_eq!(summary.track_count, 2);
+        assert_eq!(summary.note_count, 2);
+        assert_eq!(summary.duration_sec, 8.0);
+    }
+
+    /// 零长度文件给 0.1 秒：与 `import_midi_as_clip` 的 `length_sec` 逐字一致。
+    #[test]
+    fn summary_never_returns_a_zero_length_clip() {
+        let summary = parsed(vec![vec![note(4.0, 4.0)]]).summary();
+        assert_eq!(summary.duration_sec, 0.1);
+    }
+}

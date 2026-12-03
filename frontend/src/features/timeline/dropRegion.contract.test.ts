@@ -84,3 +84,38 @@ describe("G-ONE-DROP-OWNER", () => {
         expect(drop).not.toContain("currentTarget");
     });
 });
+describe("G-NO-HARDCODED-DROP-LENGTH", () => {
+    /*
+     * 伪影宽度曾经对 MIDI 是一个字面量 `2`。它看起来"只是个预览"，实际后果是：
+     * 拖入一段 8 秒的素材，用户看到一个两秒宽的方块，松手之后它突然变成八秒。
+     * 拖放预览的全部意义就是"先看看它落在哪、有多长"。
+     */
+    it("三条拖放通道里没有写死的秒数", () => {
+        const files = [
+            "components/layout/timeline/hooks/useTimelineDragDrop.ts",
+            "components/layout/timeline/hooks/useTimelineFileDrop.ts",
+            "components/layout/fileBrowserPanel/useFileBrowserDrag.ts",
+        ];
+        for (const file of files) {
+            const text = code(file);
+            expect(text, file + " 又把伪影宽度写死了").not.toMatch(/durationSec:\s*2\b/);
+            /*
+             * 三个通道的用法不同：两个拖放通道读"已经探到的值"并触发探测，
+             * 文件浏览器面板直接 await 探针。共同点是**都只从这一层拿宽度**。
+             */
+            const usesSharedProbe = [
+                "probeDropPreviewDuration(",
+                "readDropPreviewDuration(",
+                "ensureDropPreviewDuration(",
+            ].some((symbol) => text.includes(symbol));
+            expect(usesSharedProbe, file + " 没有走共享探针").toBe(true);
+        }
+    });
+
+    it("探测层有回落值，且音频与 MIDI 各走一条", () => {
+        const probe = code("features/timeline/dropPreviewDuration.ts");
+        expect(probe).toContain("MIDI_DROP_PREVIEW_FALLBACK_SEC");
+        expect(probe).toContain("readMidiFileSummary");
+        expect(probe).toContain("getAudioFileInfo");
+    });
+});

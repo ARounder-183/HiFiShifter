@@ -21,6 +21,11 @@ import {
     resolveDropTarget,
     type DropRect,
 } from "../../../../features/timeline/dropRegion";
+import {
+    MIDI_DROP_PREVIEW_FALLBACK_SEC,
+    readDropPreviewDuration,
+    type DropPreviewDurationKind,
+} from "../../../../features/timeline/dropPreviewDuration";
 
 type DropPreview = {
     path: string;
@@ -47,7 +52,7 @@ type Deps = {
     resolveTrackIdAtClientY: (clientY: number) => string | null;
     dropPreview: DropPreview | null;
     setDropPreview: React.Dispatch<React.SetStateAction<DropPreview | null>>;
-    ensureDropPreviewDuration: (path: string) => void;
+    ensureDropPreviewDuration: (path: string, kind?: DropPreviewDurationKind) => void;
     dispatch: AppDispatch;
     /**
      * 默认路径：**没有对话框**地导入一个 .mid。
@@ -153,7 +158,14 @@ export function useTimelineFileDrop({
         // 整条挡掉，理由是"插件没有 MIDI 导入链路" —— 那条理由已经不成立。
         // dragover 在文件悬停期间高频连发；落点各字段都没变时不 setState（新对象
         // 无法让 React 跳过重渲，逐事件重渲整个面板纯属浪费）。
-        const nextDurationSec = dragAction === "importMidi" ? 2 : 0;
+        /*
+         * 伪影宽度：音频与 MIDI 走**同一条**探测（`probeDropPreviewDuration`）。
+         * 旧实现给 MIDI 一个字面量 2 秒，于是 8 秒的素材在松手那一刻突然变长。
+         */
+        const nextDurationSec =
+            dragAction === "importMidi"
+                ? (readDropPreviewDuration(path) ?? MIDI_DROP_PREVIEW_FALLBACK_SEC)
+                : (readDropPreviewDuration(path) ?? 0);
         if (
             dropPreview !== null &&
             dropPreview.path === path &&
@@ -164,27 +176,19 @@ export function useTimelineFileDrop({
         ) {
             return;
         }
-        if (dragAction === "importMidi") {
-            // MIDI 文件使用默认时长显示 drop preview
-            setDropPreview({
+        if (path) {
+            ensureDropPreviewDuration(
                 path,
-                fileName,
-                trackId,
-                startSec: beat,
-                durationSec: 2,
-            });
-        } else {
-            if (path) {
-                ensureDropPreviewDuration(path);
-            }
-            setDropPreview({
-                path,
-                fileName,
-                trackId,
-                startSec: beat,
-                durationSec: 0,
-            });
+                dragAction === "importMidi" ? "importMidi" : "importAudio",
+            );
         }
+        setDropPreview({
+            path,
+            fileName,
+            trackId,
+            startSec: beat,
+            durationSec: nextDurationSec,
+        });
     };
 
     const handleTimelineDrop = (e: React.DragEvent<HTMLDivElement>) => {

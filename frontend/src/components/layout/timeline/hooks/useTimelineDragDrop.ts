@@ -31,6 +31,11 @@ import {
     type DropRect,
     type DropTarget,
 } from "../../../../features/timeline/dropRegion";
+import {
+    MIDI_DROP_PREVIEW_FALLBACK_SEC,
+    readDropPreviewDuration,
+    type DropPreviewDurationKind,
+} from "../../../../features/timeline/dropPreviewDuration";
 import { SNAP_HIGHLIGHT_GROUP, clearSnapHighlights } from "../../../../utils/snapHighlight";
 import type { SnapTimelineFn } from "./useTimelineState";
 import type { TimelineViewportAccess } from "./timelineViewportAccess";
@@ -77,7 +82,8 @@ export interface UseTimelineDragDropArgs {
             durationSec: number;
         } | null>
     >;
-    ensureDropPreviewDuration: (path: string) => void;
+    /** 探测伪影宽度（音频走媒体探针，MIDI 走摘要命令）。 */
+    ensureDropPreviewDuration: (path: string, kind?: DropPreviewDurationKind) => void;
     getDropPreviewWidthPx: (durationSec: number) => number;
     setImportModeMenu: React.Dispatch<
         React.SetStateAction<{
@@ -371,10 +377,16 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
                     if (type === "enter" || type === "over") {
                         if (primaryPath) {
                             tauriDraggedPathRef.current = primaryPath;
-                            // MIDI 文件不需要预加载时长，使用默认值
+                            /*
+                             * MIDI 也要探：伪影的宽度就是素材跨度。旧实现给 MIDI 一个
+                             * 字面量 2 秒（注释写的是"不需要预加载时长"）—— 那是把
+                             * "不需要解码"当成了"不需要知道长度"。
+                             */
                             const primaryAction = detectExternalPathAction(primaryPath);
                             if (primaryAction === "importAudio") {
-                                ensureDropPreviewDuration(primaryPath);
+                                ensureDropPreviewDuration(primaryPath, "importAudio");
+                            } else if (primaryAction === "importMidi") {
+                                ensureDropPreviewDuration(primaryPath, "importMidi");
                             }
                         }
                         /*
@@ -412,8 +424,16 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
                                     fileName: prev?.fileName ?? fileNameFromPath(path),
                                     trackId,
                                     startSec: beat,
+                                    /*
+                                     * 伪影宽度 = 素材的真实跨度。MIDI 走摘要命令
+                                     * （`read_midi_file_summary`），探到之前先用占位宽度：
+                                     * 写死 2 秒会让 8 秒的素材在松手时"突然变长"。
+                                     */
                                     durationSec:
-                                        action === "importMidi" ? 2 : (prev?.durationSec ?? 0),
+                                        action === "importMidi"
+                                            ? (readDropPreviewDuration(path) ??
+                                              MIDI_DROP_PREVIEW_FALLBACK_SEC)
+                                            : (prev?.durationSec ?? 0),
                                 };
                             }
                             return prev;
@@ -443,11 +463,13 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
                             tauriDraggedPathRef.current = primaryPath;
                             tauriLastDropPathRef.current = primaryPath;
                         }
-                        if (
-                            primaryPath &&
-                            detectExternalPathAction(primaryPath) === "importAudio"
-                        ) {
-                            ensureDropPreviewDuration(primaryPath);
+                        if (primaryPath) {
+                            const dropAction = detectExternalPathAction(primaryPath);
+                            if (dropAction === "importAudio") {
+                                ensureDropPreviewDuration(primaryPath, "importAudio");
+                            } else if (dropAction === "importMidi") {
+                                ensureDropPreviewDuration(primaryPath, "importMidi");
+                            }
                         }
                         setDropPreview(null);
 
@@ -718,13 +740,23 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
                             dropPreviewRef.current.style.width = `${getDropPreviewWidthPx(prev.durationSec)}px`;
                         }
                         if (!prev || prev.trackId !== trackId || prev.path !== path) {
-                            ensureDropPreviewDuration(path);
+                            const moveKind =
+                                moveAction === "importMidi"
+                                    ? ("importMidi" as const)
+                                    : ("importAudio" as const);
+                            ensureDropPreviewDuration(path, moveKind);
                             return {
                                 path,
                                 fileName,
                                 trackId,
                                 startSec: beat,
-                                durationSec: prev?.path === path ? prev.durationSec : 2,
+                                durationSec:
+                                    prev?.path === path
+                                        ? prev.durationSec
+                                        : moveKind === "importMidi"
+                                          ? (readDropPreviewDuration(path) ??
+                                            MIDI_DROP_PREVIEW_FALLBACK_SEC)
+                                          : 0,
                             };
                         }
                         return prev;

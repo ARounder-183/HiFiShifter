@@ -26,7 +26,11 @@ import { createTickAxis } from "../runtime/tickAxis.js";
 import { rulerLayerTranslatePx } from "../../renderKernel/timelineAxis.js";
 import { readDevicePixelRatio } from "../../../../utils/devicePixelLine";
 import { waveformMipmapStore } from "../../../../utils/waveformMipmapStore";
-import { fileBrowserApi } from "../../../../services/api/fileBrowser";
+import {
+    probeDropPreviewDuration,
+    readDropPreviewDuration,
+    type DropPreviewDurationKind,
+} from "../../../../features/timeline/dropPreviewDuration";
 import { seekPlayhead, setPlayheadSec } from "../../../../features/session/sessionSlice";
 import { selectKeybinding } from "../../../../features/keybindings/keybindingsSlice";
 import type { Keybinding } from "../../../../features/keybindings/types";
@@ -1134,22 +1138,33 @@ export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineState
     }
 
     // ── Drop preview helpers ─────────────────────────────────
-    function ensureDropPreviewDuration(path: string) {
-        if (!path || pendingDropDurationPathRef.current === path) return;
+    /**
+     * 探测伪影宽度（音频走媒体探针，MIDI 走摘要命令），探到之后改预览对象。
+     *
+     * 【为什么 MIDI 也要探】伪影宽度此前对 MIDI 是一个字面量 2 秒：拖入一段 8 秒的
+     * 素材，用户看到两秒、松手变八秒 —— 而拖放的全部意义就是"先看看它有多长"。
+     */
+    function ensureDropPreviewDuration(
+        path: string,
+        kind: DropPreviewDurationKind = "importAudio",
+    ) {
+        if (!path) return;
+        const known = readDropPreviewDuration(path);
+        if (known !== undefined) {
+            setDropPreview((prev) =>
+                prev && prev.path === path && prev.durationSec !== known
+                    ? { ...prev, durationSec: known }
+                    : prev,
+            );
+            return;
+        }
+        if (pendingDropDurationPathRef.current === path) return;
         pendingDropDurationPathRef.current = path;
-        void fileBrowserApi
-            .getAudioFileInfo(path)
-            .then((info) => {
-                setDropPreview((prev) => {
-                    if (!prev || prev.path !== path) return prev;
-                    return {
-                        ...prev,
-                        durationSec: Math.max(
-                            0,
-                            Number(info?.durationSec ?? prev.durationSec) || 0,
-                        ),
-                    };
-                });
+        void probeDropPreviewDuration(path, kind)
+            .then((duration) => {
+                setDropPreview((prev) =>
+                    prev && prev.path === path ? { ...prev, durationSec: duration } : prev,
+                );
             })
             .catch(() => undefined)
             .finally(() => {
