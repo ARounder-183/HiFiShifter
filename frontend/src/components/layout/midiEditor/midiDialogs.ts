@@ -22,6 +22,7 @@
  */
 
 import type { GridSize } from "../../../features/session/sessionTypes";
+import type { MidiVelocityCurve } from "./midiVelocityRamp";
 
 /** 量化的作用点。 */
 export type MidiQuantizeTarget = "start" | "end" | "both";
@@ -63,7 +64,13 @@ export type MidiDialog =
     /** 按百分比缩放力度（10–200%）。 */
     | { readonly kind: "velocityScale"; readonly percent: number }
     /** 按时间顺序线性渐变（起始 / 结束力度）。 */
-    | { readonly kind: "velocityRamp"; readonly from: number; readonly to: number }
+    | {
+          readonly kind: "velocityRamp";
+          readonly from: number;
+          readonly to: number;
+          /** 曲线类型（M-04：线性 / 缓入缓出 / 随机）。 */
+          readonly curve: MidiVelocityCurve;
+      }
     | {
           readonly kind: "quantizeToScale";
           readonly strength: number;
@@ -104,7 +111,7 @@ export function defaultMidiDialog(kind: MidiDialogKind): MidiDialog {
         case "velocityScale":
             return { kind: "velocityScale", percent: 100 };
         case "velocityRamp":
-            return { kind: "velocityRamp", from: 40, to: 110 };
+            return { kind: "velocityRamp", from: 40, to: 110, curve: "linear" };
         case "timeStretch":
             return { kind: "timeStretch", percent: 100, anchor: "start" };
         case "newClip":

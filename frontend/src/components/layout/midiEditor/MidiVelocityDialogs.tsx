@@ -15,9 +15,9 @@
  */
 import { AppDialog } from "../../../ui/Dialog";
 import { AppField, AppForm } from "../../../ui/Field";
-import { AppNumberField } from "../../../ui";
+import { AppNumberField, AppSelect } from "../../../ui";
 import { scaleVelocities } from "../../../features/midiEditor/velocity";
-import { planVelocityRamp } from "./midiVelocityRamp";
+import { MIDI_VELOCITY_CURVES, normalizeVelocityCurve, planVelocityRamp } from "./midiVelocityRamp";
 import type { MidiDialog } from "./midiDialogs";
 import {
     resolveTransformScope,
@@ -122,6 +122,7 @@ export function MidiVelocityRampDialog({
             toSec: Math.max(...picked.map((note) => note.startSec)),
             fromValue: dialog.from,
             toValue: dialog.to,
+            curve: dialog.curve,
         });
         void ctx.commitNotes(next, scope.indices);
         onClose();
@@ -152,6 +153,27 @@ export function MidiVelocityRampDialog({
                                 from: Math.max(0, Math.min(127, Math.round(value))),
                             })
                         }
+                    />
+                </AppField>
+                <AppField label={t("midi_velocity_curve")}>
+                    <AppSelect
+                        value={dialog.curve}
+                        onValueChange={(value) =>
+                            onPatch({
+                                ...dialog,
+                                curve: normalizeVelocityCurve(value),
+                            })
+                        }
+                        options={MIDI_VELOCITY_CURVES.map((curve) => ({
+                            value: curve,
+                            label: t(
+                                curve === "ease"
+                                    ? "midi_velocity_curve_ease"
+                                    : curve === "random"
+                                      ? "midi_velocity_curve_random"
+                                      : "midi_velocity_curve_linear",
+                            ),
+                        }))}
                     />
                 </AppField>
                 <AppField label={t("midi_velocity_ramp_to")}>

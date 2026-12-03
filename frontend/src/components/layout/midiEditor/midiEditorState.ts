@@ -586,6 +586,79 @@ export function indicesByChannel(notes: readonly MidiNote[], channels: Iterable<
     return out;
 }
 
+// ── 长度工具（M-03）──────────────────────────────────────────────────
+/*
+ * DAW 里"一键到下一个 / 到末端"是两条独立命令，而不是"打开连奏对话框、选一个
+ * 模式、点确定"。连奏对话框仍然存在（它一次能改整批，且能加重叠量），但最高频的
+ * 那两个动作不该藏在一个模态里。
+ *
+ * 两条命令都**只改终点**：起点是用户排好的位置，改它等于移动音符。
+ */
+
+/**
+ * 每枚音符的终点延到**同通道下一个音符的起点**（没有下一个则到片段末端）。
+ *
+ * 【为什么按通道找】不同通道是不同声部：让长笛的音符延到中提琴的起点，会在
+ * 两条声部之间造出一个没人写过的长音。
+ */
+export function lengthToNextNote(args: {
+    readonly notes: readonly MidiNote[];
+    readonly indices: readonly number[];
+    readonly minLengthSec: number;
+    readonly itemEndSec: number;
+}): MidiNote[] {
+    const indices = normalizeIndices(args.indices, args.notes.length);
+    if (indices.length === 0) return args.notes.slice();
+    const minLength = Math.max(1e-3, Number(args.minLengthSec) || 1e-3);
+    const itemEnd = Number.isFinite(args.itemEndSec) ? args.itemEndSec : Number.POSITIVE_INFINITY;
+    // 每通道的起点表（升序）：一次排序换掉每枚音符一次全扫。
+    const startsByChannel = new Map<number, number[]>();
+    for (const note of args.notes) {
+        const channel = Math.round(note.channel) & 15;
+        const list = startsByChannel.get(channel) ?? [];
+        list.push(note.startSec);
+        startsByChannel.set(channel, list);
+    }
+    for (const list of startsByChannel.values()) list.sort((a, b) => a - b);
+    const nextStartAfter = (channel: number, sec: number): number | null => {
+        const list = startsByChannel.get(channel);
+        if (!list) return null;
+        for (const start of list) {
+            if (start > sec + 1e-9) return start;
+        }
+        return null;
+    };
+    const selected = new Set(indices);
+    return args.notes.map((note, index) => {
+        if (!selected.has(index)) return note;
+        const channel = Math.round(note.channel) & 15;
+        const next = nextStartAfter(channel, note.startSec);
+        const endSec = Math.min(next ?? itemEnd, itemEnd);
+        return {
+            ...note,
+            endSec: Math.max(note.startSec + minLength, endSec),
+        };
+    });
+}
+
+/** 每枚音符的终点延到**片段末端**（受最小长度约束）。 */
+export function lengthToItemEnd(args: {
+    readonly notes: readonly MidiNote[];
+    readonly indices: readonly number[];
+    readonly minLengthSec: number;
+    readonly itemEndSec: number;
+}): MidiNote[] {
+    const indices = normalizeIndices(args.indices, args.notes.length);
+    if (indices.length === 0) return args.notes.slice();
+    const minLength = Math.max(1e-3, Number(args.minLengthSec) || 1e-3);
+    const itemEnd = Number.isFinite(args.itemEndSec) ? args.itemEndSec : 0;
+    const selected = new Set(indices);
+    return args.notes.map((note, index) => {
+        if (!selected.has(index)) return note;
+        return { ...note, endSec: Math.max(note.startSec + minLength, itemEnd) };
+    });
+}
+
 // ── 变换（P2）────────────────────────────────────────────────────────
 /*
  * 三个变换都只改"写进后端的字段"（起点 / 终点 / 力度），且都保持表长不变 ——

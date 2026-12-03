@@ -2675,6 +2675,12 @@ export const koKR = {
     midi_snap_target_note: "노트 끝",
     midi_quantize_strength_hint:
         "강도 100%에서 노트가 그리드에 맞춰집니다. 그 아래는 비례해 가까워질 뿐입니다",
+    midi_velocity_curve: "커브",
+    midi_velocity_curve_linear: "선형",
+    midi_velocity_curve_ease: "이즈 인/아웃",
+    midi_velocity_curve_random: "랜덤",
+    midi_length_to_next: "길이를 다음 노트까지 늘리기",
+    midi_length_to_item_end: "길이를 아이템 끝까지 늘리기",
     midi_pitch_source_outside: "파생 구간이 모두 아이템 밖에 있습니다",
     midi_pitch_source_failed: "피치 소스를 업데이트할 수 없습니다",
     midi_pitch_source_stale: "클립이 변경되었습니다. 메뉴를 다시 열어 주세요.",

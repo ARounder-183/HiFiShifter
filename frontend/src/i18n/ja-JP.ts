@@ -2709,6 +2709,12 @@ export const jaJP = {
     midi_snap_target_note: "ノートの端",
     midi_quantize_strength_hint:
         "強度 100% でグリッドに乗ります。100% 未満は比例して近づくだけです",
+    midi_velocity_curve: "カーブ",
+    midi_velocity_curve_linear: "リニア",
+    midi_velocity_curve_ease: "イーズイン/アウト",
+    midi_velocity_curve_random: "ランダム",
+    midi_length_to_next: "長さを次のノートまで延ばす",
+    midi_length_to_item_end: "長さをアイテムの終端まで延ばす",
     midi_pitch_source_outside: "派生した区間がすべてアイテムの外にあります",
     midi_pitch_source_failed: "ピッチソースを更新できませんでした",
     midi_pitch_source_stale: "クリップが変更されました。メニューを開き直してください。",

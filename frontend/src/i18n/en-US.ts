@@ -2701,6 +2701,12 @@ export const enUS = {
     midi_snap_target_note: "Note edges",
     midi_quantize_strength_hint:
         "At 100% notes land on the grid; below that they only move part of the way",
+    midi_velocity_curve: "Curve",
+    midi_velocity_curve_linear: "Linear",
+    midi_velocity_curve_ease: "Ease in/out",
+    midi_velocity_curve_random: "Random",
+    midi_length_to_next: "Extend length to the next note",
+    midi_length_to_item_end: "Extend length to the item end",
     midi_pitch_source_outside: "Every derived segment lies outside the item",
     midi_pitch_source_failed: "Pitch source could not be updated",
     midi_pitch_source_stale: "The clip changed. Reopen the menu and try again.",

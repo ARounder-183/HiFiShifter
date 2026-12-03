@@ -71,6 +71,8 @@ import {
     applyMidiOpsLocally,
     buildOpsForNextNotes,
     indicesByChannel,
+    lengthToItemEnd as lengthToItemEndNotes,
+    lengthToNextNote,
     minNoteLengthSec,
     planDrawNote,
     planVelocity,
@@ -1114,6 +1116,44 @@ export function laneSelectAllNotes(ctx: MidiCommandContext): void {
     const { applySelectionIndices, baseNotes } = ctx;
     // 与"全选"同一条判据：隐藏通道不参与（见 `selectionScope`）。
     applySelectionIndices(selectableIndices(baseNotes(), ctx.midiSettings.visibleChannels), false);
+}
+
+/**
+ * 长度工具（M-03）：把选区的终点延到**同通道下一个音符**或**片段末端**。
+ *
+ * 作用域与其它变换命令一致：有选区用选区，无选区用**可见**音符（隐藏通道不参与，
+ * 见 `selectionScope`）。
+ */
+function lengthToolScope(ctx: MidiCommandContext): readonly number[] {
+    const selected = ctx.selectedIndices();
+    if (selected.length > 0) return selected;
+    return selectableIndices(ctx.baseNotes(), ctx.midiSettings.visibleChannels);
+}
+
+export function lengthToNext(ctx: MidiCommandContext): void {
+    const base = ctx.baseNotes();
+    const indices = lengthToolScope(ctx);
+    if (indices.length === 0) return;
+    const next = lengthToNextNote({
+        notes: base,
+        indices,
+        minLengthSec: minNoteLengthSec(ctx.grid.minStepSecAt(ctx.itemWindow.sourceStartSec)),
+        itemEndSec: ctx.itemBounds.endSec,
+    });
+    void commitNotes(ctx, next, indices);
+}
+
+export function lengthToItemEnd(ctx: MidiCommandContext): void {
+    const base = ctx.baseNotes();
+    const indices = lengthToolScope(ctx);
+    if (indices.length === 0) return;
+    const next = lengthToItemEndNotes({
+        notes: base,
+        indices,
+        minLengthSec: minNoteLengthSec(ctx.grid.minStepSecAt(ctx.itemWindow.sourceStartSec)),
+        itemEndSec: ctx.itemBounds.endSec,
+    });
+    void commitNotes(ctx, next, indices);
 }
 
 /** 反选（控制器行空白的批量入口）。 */

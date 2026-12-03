@@ -82,6 +82,8 @@ import {
     nudgeStepSec,
     openHostEditor,
     pasteAnchorSec,
+    lengthToItemEnd,
+    lengthToNext,
     pasteFromSmf,
     patchMidiSettings,
     selectAdjacentNote,
@@ -300,6 +302,8 @@ export type MidiEditCommand =
     | "humanize"
     | "reverse"
     | "removeOverlaps"
+    | "lengthToNext"
+    | "lengthToItemEnd"
     | "timeStretch"
     | "fitLength"
     | "copySmf"
@@ -681,6 +685,31 @@ export const MIDI_COMMANDS = {
      * 【为什么值得有】`planVelocityRamp` 早就有渐变算术，但它只有**拖动**一个入口。
      * 用户想"把这一小节整体压到 80%"或"从 40 渐强到 110"，只能一根根拖。
      */
+    /*
+     * 长度工具（M-03）。
+     *
+     * 【为什么是两条命令而不是连奏对话框的一个模式】DAW 里这是**一键**动作：
+     * "把这几枚的尾巴接到下一个"与"整段铺满"。连奏对话框仍然在（它一次能改整批
+     * 并加重叠量），但最高频的两个动作不该藏在模态里。
+     */
+    lengthToNext: {
+        group: "transform",
+        labelKey: "midi_length_to_next",
+        surfaces: ["noteMenu", "menuBar"],
+        submenu: "transform",
+        visible: writeOnly,
+        disabled: (state) => state.noteCount === 0,
+        run: (ctx) => lengthToNext(ctx),
+    },
+    lengthToItemEnd: {
+        group: "transform",
+        labelKey: "midi_length_to_item_end",
+        surfaces: ["noteMenu", "menuBar"],
+        submenu: "transform",
+        visible: writeOnly,
+        disabled: (state) => state.noteCount === 0,
+        run: (ctx) => lengthToItemEnd(ctx),
+    },
     velocityScale: {
         group: "value",
         labelKey: "midi_velocity_scale",
