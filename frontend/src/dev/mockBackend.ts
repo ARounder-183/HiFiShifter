@@ -910,6 +910,16 @@ function mockMidiSnapshot(clipId: string, takeId: string): Record<string, unknow
 }
 
 /**
+ * 拖放伪影夹具：路径 → MIDI 文件摘要（由 `__mockMidi.setFileSummary` 注册）。
+ *
+ * 【为什么按路径注册，而不是按扩展名编一个数】`read_midi_file_summary` 的载荷是
+ * 内核的 `MidiFileSummary`（`midi_import.rs`）—— 六个数，其中 `durationSec`
+ * 才是伪影宽度。只有让两个路径给出**不同**的跨度，门禁才能断言"伪影宽度随文件
+ * 跨度变化"；一个常数只能断言"伪影有一个宽度"，那正是旧的字面量 2 秒也能通过的判据。
+ */
+const mockFileSummaries = new Map<string, Record<string, unknown>>();
+
+/**
  * 在 mock 时间线里新建一条 MIDI 片段。
  *
  * 【与真实后端的共同点】片段长度是 `clip.length_sec`，音符长度是 take 的内容
@@ -1084,6 +1094,19 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
             time_signature_count: 1,
             key_signature_count: 0,
         }),
+        /*
+         * 拖放伪影的宽度：一个 MIDI 文件的**摘要**（与内核 `midi_file_summary_payload`
+         * 同形：camelCase 六字段 + `ok`）。
+         *
+         * 未注册的路径回 `{ ok: false }` —— 与真实后端"读不到文件"同形，前端据此
+         * 走 fallback 宽度（1 秒）。这使"探测失败"与"探测到 8 秒"在门禁里可区分。
+         */
+        read_midi_file_summary: (...args: unknown[]) => {
+            const path = String(args[0] ?? "");
+            const summary = mockFileSummaries.get(path);
+            if (!summary) return { ok: false, error: "io_error: mock file not found" };
+            return { ok: true, ...summary };
+        },
         bake_midi_pitch_source: (...args: unknown[]) => {
             const request = (args[0] ?? {}) as {
                 sourceClipId?: string;
@@ -1870,6 +1893,11 @@ export function installMockBackend(): void {
             mockMidiTakeTempo.set(String(clipId), mockMidiTempoFrom(tempo));
             return true;
         },
+        /** 注册一个"磁盘上存在的 .mid"及其内容跨度（拖放伪影门禁的夹具）。 */
+        setFileSummary: (path: string, summary: Record<string, unknown>) => {
+            mockFileSummaries.set(String(path), { ...summary });
+            return true;
+        },
         timeline: () => buildMockTimeline(),
         /** 把夹具恢复到静态基线（门禁之间互不污染）。 */
         reset: () => {
@@ -1879,6 +1907,7 @@ export function installMockBackend(): void {
             mockMidiTakeMeta.clear();
             mockMidiPreview.clear();
             mockMidiTakeTempo.clear();
+            mockFileSummaries.clear();
         },
     };
 }
