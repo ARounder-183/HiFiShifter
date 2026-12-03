@@ -83,7 +83,11 @@ import { latchSnap, type MidiSnapLatch } from "./midiSnapLatch";
 import { stretchNotes, type MidiTimeStretchAnchor } from "./midiTimeStretch";
 import type { MidiEditCommand } from "./midiCommandSpecs";
 import type { MidiItemTarget } from "./midiItemTarget";
-import type { MidiItemWindow } from "../../../features/midiEditor/itemWindow";
+import {
+    consumedSourceInterval,
+    midiLoopCycleSec,
+    type MidiItemWindow,
+} from "../../../features/midiEditor/itemWindow";
 import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 import type { MidiItemBounds } from "./midiItemBounds";
 import type { MidiScaleSegment } from "../../../features/midiEditor/scaleTools";
@@ -370,14 +374,32 @@ export async function fitLengthToContent(ctx: MidiCommandContext) {
         setItemLength(maxEnd + barSec);
         return;
     }
-    if (itemWindow.reversed || itemWindow.loopEnabled) return;
+    const rate = Math.max(1e-9, itemWindow.playbackRate);
+    /*
+     * 三种模式各有定义（第四轮改判 —— 旧实现对倒放 / Loop 直接 return）。
+     *
+     * | 模式 | 收口到 |
+     * |---|---|
+     * | 正放 | 内容最晚结束时间 |
+     * | 倒放 | 内容最早开始时间（工程末端在源窗口左缘，见 I23） |
+     * | Loop | **一个循环周期** |
+     *
+     * 【为什么 Loop 是"一圈"而不是"内容末端"】Loop 的长度是"播几圈"，内容由存储
+     * 窗口决定；收口到内容末端在 Loop 上没有意义（末端永远落在周期之内）。收口到
+     * 一圈是用户按"收口"时唯一能预期的事：刚好播完一遍。
+     */
+    if (itemWindow.loopEnabled) {
+        setItemLength(midiLoopCycleSec(itemWindow) / rate);
+        return;
+    }
     const base = baseNotes();
-    const maxEnd = base.reduce(
-        (max, note) => Math.max(max, note.endSec),
-        itemWindow.sourceStartSec,
-    );
-    if (!(maxEnd > itemWindow.sourceStartSec)) return;
-    setItemLength((maxEnd - itemWindow.sourceStartSec) / itemWindow.playbackRate);
+    if (base.length === 0) return;
+    const minStart = base.reduce((min, note) => Math.min(min, note.startSec), Infinity);
+    const maxEnd = base.reduce((max, note) => Math.max(max, note.endSec), -Infinity);
+    const length = itemWindow.reversed
+        ? (itemWindow.sourceEndSec - minStart) / rate
+        : (maxEnd - itemWindow.sourceStartSec) / rate;
+    setItemLength(length);
 }
 
 export async function copySelectionAsSmf(ctx: MidiCommandContext) {
@@ -821,10 +843,12 @@ export function zoomToFit(ctx: MidiCommandContext) {
         (max, note) => Math.max(max, note.endSec),
         itemWindow.sourceStartSec,
     );
-    viewportRef.current.zoomToRange(
-        itemWindow.sourceStartSec,
-        Math.max(itemWindow.sourceEndSec, contentEnd),
-    );
+    /*
+     * 范围取**消费区间**（I23）∪ 内容末端：Loop 片段拖长后第 2 圈画在消费区间
+     * 里，只按存储窗口适配会让"适配"之后看不到那几圈。
+     */
+    const consumed = consumedSourceInterval(itemWindow);
+    viewportRef.current.zoomToRange(consumed.startSec, Math.max(consumed.endSec, contentEnd));
     const pitches = notes.map((note) => note.note);
     if (pitches.length > 0) {
         viewportRef.current.zoomToPitchRange(Math.min(...pitches), Math.max(...pitches));

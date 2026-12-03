@@ -117,25 +117,30 @@ export function midiDraftLengthSec(barSec: number): number {
 /**
  * 片段末端**为什么不能拖**（`null` = 能拖）。
  *
- * 三种"不能"原因不同，提示语也不同：
+ * 只有一种"不能"：宿主 / 只读 take 不允许写。提示语也只有一句。
  *
- * - `host`：宿主 / 只读 take 不允许写；
- * - `reversed`：倒放片段的工程末端对应的是源窗口**右缘**，拖它改的是"从哪里开始
- *   往回播"，用户以为在加内容，实际在挪起点；
- * - `looped`：Loop 片段的长度只是循环的裁剪窗，源窗口由存储的
- *   `[sourceStart, sourceEnd]` 决定，拖末端不会带来更多内容。
+ * # 为什么倒放与 Loop 不再禁用（第四轮改判）
  *
- * 【为什么禁用而不是"拖了也没用"】后两种情况下手柄会跟手、松手回弹，是"看起来
- * 能用、实际不能用"的最坏形态（F-05）。宁可禁用并说明去哪里改。
+ * 旧实现把这两种情况判成"拖了不会带来更多内容"，于是手柄禁用并提示"请在时间轴
+ * 调整长度"。那条判据的**事实是错的**：`clip.lengthSec` 从来不是"内容有多长"，
+ * 它是**裁剪窗**——播放多久、消费多少源。
+ *
+ * - Loop：长度就是循环播几圈，拖长 = 多播几圈（内容按周期重复，见
+ *   `MidiEditorNotesCanvas` 的"循环重复"层）；
+ * - 倒放：长度是"从 `sourceEndSec` 往回消费多少"，拖长 = 往前多取一段。
+ *
+ * 两种情况下 `patch_clip_state` 都只写 `c.length_sec`，而
+ * `clip_playback_window_sec` 对这两种模式都有正确的窗口公式 —— 后端早就支持，
+ * 是前端的准入判据在撒谎（I25：准入与效果必须读同一份事实）。
+ *
+ * 【为什么不再"禁用而不是拖了没用"】那条理由只在"拖了真的没用"时成立。现在拖了
+ * 有用，禁用就成了"明明能做却不给做"——比拖了回弹更糟。
  */
-export type MidiItemEndResizeBlock = "host" | "reversed" | "looped";
+export type MidiItemEndResizeBlock = "host";
 
 /** 片段末端能不能拖；不能时给出原因。 */
 export function resolveItemEndResizeBlock(target: MidiItemTarget): MidiItemEndResizeBlock | null {
-    if (!target.writable) return "host";
-    if (target.itemWindow.reversed) return "reversed";
-    if (target.itemWindow.loopEnabled) return "looped";
-    return null;
+    return target.writable ? null : "host";
 }
 
 /**

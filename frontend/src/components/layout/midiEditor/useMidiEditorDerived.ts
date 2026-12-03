@@ -37,6 +37,7 @@ import {
 } from "../../../features/midiEditor/musicalGrid";
 import { buildScaleSegments, effectiveScaleAtSec } from "../../../utils/tempoMap";
 import { scalePitchClassesAt as pitchClassesInSegments } from "../../../features/midiEditor/scaleTools";
+import { midiItemEndSourceSec } from "../../../features/midiEditor/itemWindow";
 import type { MidiPendingEditLike } from "./midiEditorTransaction";
 import { minNoteLengthSec } from "./midiEditorState";
 import { MIDI_COMMAND_ACTION_IDS } from "./midiMenuModel";
@@ -210,8 +211,14 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         const barSec = (60 / Math.max(1, editorBpm)) * Math.max(1, editorBeatsPerBar);
         const visible = pending?.after ?? notes;
         const maxEnd = visible.reduce((max, note) => Math.max(max, note.endSec), 0);
-        return Math.max(itemWindow.sourceEndSec, maxEnd) + barSec;
-    }, [editorBpm, editorBeatsPerBar, itemWindow.sourceEndSec, notes, pending]);
+        /*
+         * 画布必须覆盖三样东西的**并集**：存储窗口（倒放时内容全在里面）、
+         * 消费区间末端（Loop 拖长后第 2 圈及之后画在那里）、内容末端。
+         * 只取 `sourceEndSec` 会让 Loop 片段拖长后的重复内容落在画布之外 ——
+         * 用户看到"拖长了，但多出来的部分没有内容"。
+         */
+        return Math.max(itemWindow.sourceEndSec, midiItemEndSourceSec(itemWindow), maxEnd) + barSec;
+    }, [editorBpm, editorBeatsPerBar, itemWindow, notes, pending]);
 
     /**
      * MIDI 自己的网格 / 吸附划分。

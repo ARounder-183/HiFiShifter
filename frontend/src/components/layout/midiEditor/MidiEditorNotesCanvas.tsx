@@ -6,6 +6,8 @@
  * 1. 黑键行背景带（复刻钢琴黑白交替）
  * 2. 鬼影音符（同片段的其他 take）
  * 3. 消费窗口遮罩（片段源窗口之外压暗）
+ * 3b. 派生音高线（音高来源压平后的曲线）
+ * 3c. **循环重复**（Loop 片段第 2 圈及之后的内容）
  * 4. 音符（通道条纹 + 状态描边）
  * 5. 框选矩形 / 吸附提示线
  *
@@ -48,9 +50,19 @@ import {
     type MidiChannelPaint,
 } from "../../../features/midiEditor/channelIdentity";
 import type { MidiSnapGuide } from "./midiSnapLatch";
-import type { MidiItemWindow } from "../../../features/midiEditor/itemWindow";
+import {
+    consumedSourceInterval,
+    midiItemEndSourceSec,
+    midiLoopCycleSec,
+    type MidiItemWindow,
+} from "../../../features/midiEditor/itemWindow";
 import { isBeyondItem, itemBoundsOf } from "./midiItemBounds";
-import { deviceColumnLeftPx, horizontalHairlineGeometry } from "../../../utils/devicePixelLine";
+import { strokeDashedColumn } from "../shared/canvasDashes";
+import {
+    HAIRLINE_PHYSICAL_PX,
+    deviceColumnLeftPx,
+    horizontalHairlineGeometry,
+} from "../../../utils/devicePixelLine";
 import {
     noteRect,
     rowTopAtPitch,
@@ -262,11 +274,13 @@ export function MidiEditorNotesCanvas({
              * 的越界斜线是同一条语义。
              */
             if (d.pitchSourceNotes.length > 0) {
+                // 越界判定按**消费区间**（I23）：Loop 片段第 2 圈的内容在区间之内。
+                const consumed = consumedSourceInterval(d.readItemWindow());
                 const line = planPitchSourceLine({
                     view,
                     notes: d.pitchSourceNotes,
-                    windowStartSec: d.readItemWindow().sourceStartSec,
-                    windowEndSec: d.readItemWindow().sourceEndSec,
+                    windowStartSec: consumed.startSec,
+                    windowEndSec: consumed.endSec,
                 });
                 ctx.strokeStyle = colors.pitchSourceLine;
                 ctx.lineWidth = 2;
@@ -288,6 +302,72 @@ export function MidiEditorNotesCanvas({
                     }
                     ctx.stroke();
                     ctx.restore();
+                }
+            }
+
+            /*
+             * ── 3c. 循环重复 ─────────────────────────────────────────
+             *
+             * 【为什么必须画】Loop 片段的长度是"播几圈"。拖长之后若只画第一圈，
+             * 用户看到的是一段**空白** —— 比"拖不动"更糟（他会以为自己删掉了内容）。
+             * 第 2 圈及之后的内容按周期平移，用鬼影同一档透明度画：它们是真会播放
+             * 的内容，但不是"这里的音符"，不该与本体抢注意力。
+             *
+             * 【为什么按视口算圈数范围】0.5 秒周期、10 分钟的片段有 1200 圈；逐圈
+             * 遍历会把每帧变成几十万次 fillRect。视口里能看见的圈数不超过
+             * 视口宽 / 周期像素 + 2。
+             */
+            const loopWindow = d.readItemWindow();
+            if (loopWindow.loopEnabled) {
+                const cycle = midiLoopCycleSec(loopWindow);
+                const loopEndSec = midiItemEndSourceSec(loopWindow);
+                const loopOriginSec = loopWindow.sourceStartSec;
+                const totalCycles = Math.floor((loopEndSec - loopOriginSec) / cycle + 1e-9);
+                if (totalCycles >= 1) {
+                    const safePxPerSec = Math.max(1e-9, view.pxPerSec);
+                    const viewStartSec = view.scrollLeftPx / safePxPerSec;
+                    const viewEndSec = viewStartSec + width / safePxPerSec;
+                    const kMin = Math.max(
+                        1,
+                        Math.floor((viewStartSec - loopOriginSec) / cycle) - 1,
+                    );
+                    const kMax = Math.min(
+                        totalCycles,
+                        Math.ceil((viewEndSec - loopOriginSec) / cycle) + 1,
+                    );
+                    const loopNotes = d.readNotes();
+                    ctx.globalAlpha = colors.ghostAlpha;
+                    ctx.fillStyle = colors.ghostFill;
+                    for (let k = kMin; k <= kMax; k += 1) {
+                        const shift = k * cycle;
+                        for (const note of loopNotes) {
+                            // 只有**一个周期之内**的音符参与重复（那才是循环的内容）。
+                            const phase = note.startSec - loopOriginSec;
+                            if (phase < -1e-6 || phase >= cycle - 1e-6) continue;
+                            if ((d.visibleChannels & (1 << Math.round(note.channel))) === 0)
+                                continue;
+                            const startSec = note.startSec + shift;
+                            const stopSec = Math.min(note.endSec + shift, loopEndSec);
+                            if (stopSec <= startSec) continue;
+                            const box = noteRect(view, { ...note, startSec, endSec: stopSec });
+                            if (box.left > width || box.left + box.width < 0) continue;
+                            ctx.fillRect(box.left, box.top, box.width, box.height);
+                        }
+                    }
+                    ctx.globalAlpha = 1;
+                    // 每圈的分界：与草稿边界同一套手画虚线（"这条线是规则，不是实体"）。
+                    const loopLineWidth = HAIRLINE_PHYSICAL_PX / dpr;
+                    ctx.fillStyle = colors.itemBoundary;
+                    for (let k = kMin; k <= kMax; k += 1) {
+                        const x = secToX(view, loopOriginSec + k * cycle);
+                        if (x < -loopLineWidth - 1 || x > width + 1) continue;
+                        strokeDashedColumn({
+                            ctx,
+                            leftPx: deviceColumnLeftPx(x, dpr, HAIRLINE_PHYSICAL_PX),
+                            lineWidth: loopLineWidth,
+                            heightPx: height,
+                        });
+                    }
                 }
             }
 

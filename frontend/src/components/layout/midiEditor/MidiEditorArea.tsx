@@ -232,17 +232,15 @@ export function MidiEditorArea({
      *
      * 【为什么原因在这里算】"能不能拖"和"为什么不能拖"必须同源：把它们分给两个
      * 判断（一个看 writable、一个看 reversed），迟早出现"能拖但提示说不能"。
+     *
+     * 【为什么只剩一种原因】倒放与 Loop 的"请在时间轴调整长度"已经删除：它们能拖，
+     * 而且拖了有意义（长度是裁剪窗，不是内容长度 —— 见 `resolveItemEndResizeBlock`）。
      */
     const itemEndBlock = React.useMemo(
         () => resolveItemEndResizeBlock(roll.itemTarget),
         [roll.itemTarget],
     );
-    const itemEndDisabledTooltip =
-        itemEndBlock === "reversed"
-            ? t("midi_item_end_reversed")
-            : itemEndBlock === "looped"
-              ? t("midi_item_end_looped")
-              : t("midi_item_end_disabled");
+    const itemEndDisabledTooltip = t("midi_item_end_disabled");
 
     /*
      * 选区数量的 dev 出口：验收脚本要在不读 React 内部状态的情况下确认

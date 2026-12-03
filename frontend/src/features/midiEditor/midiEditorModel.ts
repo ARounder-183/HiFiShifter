@@ -72,15 +72,6 @@ export function legatoNotesLocal(args: {
     });
 }
 
-/**
- * @deprecated 用 `itemWindow.resolveMidiClipWindow`。保留这个薄包装只为让没有消费
- * 窗口的旧调用点在迁移期继续编译；产品代码不得新增调用。
- */
-export function clipSourceWindow(clip: ClipInfo): { startSec: number; endSec: number } {
-    const window = resolveMidiClipWindow(clip);
-    return { startSec: window.sourceStartSec, endSec: window.sourceEndSec };
-}
-
 /** 工程时间 → 源域时间（走唯一窗口翻译层）。 */
 export function projectToSource(clip: ClipInfo, projectSec: number): number | null {
     return windowProjectToSource(resolveMidiClipWindow(clip), projectSec);

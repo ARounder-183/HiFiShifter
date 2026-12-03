@@ -76,8 +76,8 @@ import {
     projectToSource,
     quantizeNotesLocal,
     transposeNotesLocal,
-    clipSourceWindow,
 } from "../../../features/midiEditor/midiEditorModel";
+import { consumedSourceInterval } from "../../../features/midiEditor/itemWindow";
 import {
     type MidiExpressionEvent,
     type MidiNote,
@@ -1480,7 +1480,17 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
 
     // ── 派生 ────────────────────────────────────────────────────────
     const visibleNotes = displayNotes;
-    const consumeWindow = React.useMemo(() => (clip ? clipSourceWindow(clip) : null), [clip]);
+    /*
+     * 越界遮罩的边界 = 窗口**真正消费**的源域区间（I23）。
+     *
+     * 【为什么不再读 clip】`clipSourceWindow` 只把存储字段抄了一遍：Loop 片段拖长
+     * 之后，第 2 圈的内容会被画成"在片段之外"（暗区盖住它）；倒放片段则整块反了边。
+     * 消费区间由 `MidiItemWindow` 回答 —— 它是唯一知道长度与方向的一层。
+     */
+    const consumeWindow = React.useMemo(
+        () => consumedSourceInterval(itemTarget.itemWindow),
+        [itemTarget.itemWindow],
+    );
     /*
      * 本实例是否"活跃"（决定菜单栏里有没有 MIDI 段、以及 window 级命令由谁执行）。
      *

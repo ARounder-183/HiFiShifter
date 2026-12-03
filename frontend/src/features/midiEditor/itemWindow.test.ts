@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
+    consumedSourceInterval,
     isSourceBeyondWindow,
+    midiItemEndSourceSec,
+    midiLoopCycleSec,
     projectToSource,
     resolveMidiItemWindow,
     sourceToProject,
@@ -96,5 +99,106 @@ describe("窗口双向投影", () => {
             start: false,
             end: false,
         });
+    });
+});
+
+/*
+ * ★ I23：片段末端在源域**只有一个数**。
+ *
+ * 旧实现有四个答案（边界层 / 末端手柄 / 消费窗口 / 收口到内容），它们在正放非 Loop
+ * 上恰好一致，在倒放上全部反了边，在 Loop 上全部无意义。这三组用例钉的是
+ * "三模式 × 两个长度"的自洽性，以及"正放上它与存储字段相等"这条唯一的巧合。
+ */
+describe("midiItemEndSourceSec —— 末端只有一个数（I23）", () => {
+    it("正放：末端 = 起点 + 长度 × 速率，且恰好等于存储的 sourceEnd", () => {
+        const window = resolveMidiItemWindow({ ...base, sourceEndSec: 99 });
+        expect(midiItemEndSourceSec(window)).toBeCloseTo(4, 9);
+        // 正放分支里 sourceEndSec 由公式算出，所以这条等式是**结构**上的，不是巧合。
+        expect(midiItemEndSourceSec(window)).toBeCloseTo(window.sourceEndSec, 9);
+    });
+
+    it("正放 + 速率 2：末端跟着消费量走", () => {
+        const window = resolveMidiItemWindow({ ...base, playbackRate: 2, lengthSec: 3 });
+        expect(midiItemEndSourceSec(window)).toBeCloseTo(8, 9);
+    });
+
+    it("倒放：末端 = 右缘 − 长度 × 速率（工程末端在源窗口左缘）", () => {
+        const window = resolveMidiItemWindow({ ...base, reversed: true, lengthSec: 2 });
+        expect(window.sourceEndSec).toBe(6);
+        expect(midiItemEndSourceSec(window)).toBeCloseTo(4, 9);
+    });
+
+    it("倒放 + 整窗消费：末端恰好等于 sourceStart", () => {
+        const window = resolveMidiItemWindow({ ...base, reversed: true, lengthSec: 4 });
+        expect(midiItemEndSourceSec(window)).toBeCloseTo(window.sourceStartSec, 9);
+    });
+
+    it("Loop：末端随长度走，与存储的 sourceEnd **无关**", () => {
+        const window = resolveMidiItemWindow({ ...base, loopEnabled: true, lengthSec: 20 });
+        expect(window.sourceEndSec).toBe(6);
+        expect(midiItemEndSourceSec(window)).toBeCloseTo(22, 9);
+    });
+
+    it("Loop + 短长度：末端小于存储锚点（存储锚点是周期，不是末端）", () => {
+        const window = resolveMidiItemWindow({ ...base, loopEnabled: true, lengthSec: 1 });
+        expect(midiItemEndSourceSec(window)).toBeCloseTo(3, 9);
+    });
+});
+
+describe("consumedSourceInterval —— 窗口真正消费的源域区间", () => {
+    it("正放：起点固定，末端随长度走", () => {
+        const window = resolveMidiItemWindow({ ...base, sourceEndSec: 99, lengthSec: 3 });
+        expect(consumedSourceInterval(window)).toEqual({ startSec: 2, endSec: 5 });
+    });
+
+    it("倒放：整窗都被消费（末端在左缘，但区间仍是 [ss, se]）", () => {
+        const window = resolveMidiItemWindow({ ...base, reversed: true, lengthSec: 2 });
+        expect(consumedSourceInterval(window)).toEqual({ startSec: 4, endSec: 6 });
+    });
+
+    it("Loop 拖长：区间越过存储锚点（第 2 圈在那里）", () => {
+        const window = resolveMidiItemWindow({ ...base, loopEnabled: true, lengthSec: 20 });
+        const consumed = consumedSourceInterval(window);
+        expect(consumed.startSec).toBe(2);
+        expect(consumed.endSec).toBeCloseTo(22, 9);
+        expect(consumed.endSec).toBeGreaterThan(window.sourceEndSec);
+    });
+
+    it("零长度也不会返回反向区间", () => {
+        const window = resolveMidiItemWindow({ ...base, lengthSec: 0 });
+        const consumed = consumedSourceInterval(window);
+        expect(consumed.endSec).toBeGreaterThanOrEqual(consumed.startSec);
+    });
+});
+
+describe("midiLoopCycleSec —— 循环周期", () => {
+    it("宿主给了周期就用它（小于窗口跨度时）", () => {
+        const window = resolveMidiItemWindow({
+            ...base,
+            loopEnabled: true,
+            loopPeriodSec: 1.5,
+            lengthSec: 20,
+        });
+        expect(midiLoopCycleSec(window)).toBeCloseTo(1.5, 9);
+    });
+
+    it("没给周期时按窗口跨度推断", () => {
+        const window = resolveMidiItemWindow({ ...base, loopEnabled: true, lengthSec: 20 });
+        expect(midiLoopCycleSec(window)).toBeCloseTo(4, 9);
+    });
+
+    it("周期大于跨度时夹到跨度（否则会空转）", () => {
+        const window = resolveMidiItemWindow({
+            ...base,
+            loopEnabled: true,
+            loopPeriodSec: 99,
+            lengthSec: 20,
+        });
+        expect(midiLoopCycleSec(window)).toBeCloseTo(4, 9);
+    });
+
+    it("恒为正（零跨度也不返回 0，否则取模会 NaN）", () => {
+        const window = resolveMidiItemWindow({ ...base, loopEnabled: true, lengthSec: 0 });
+        expect(midiLoopCycleSec(window)).toBeGreaterThan(0);
     });
 });

@@ -20,7 +20,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { MIDI_ITEM_LENGTH } from "../../../features/midiEditor/settings";
-import { resolveMidiDraftWindow, withWindowLength } from "../../../features/midiEditor/itemWindow";
+import {
+    resolveMidiDraftWindow,
+    resolveMidiItemWindow,
+    withWindowLength,
+    type MidiItemWindow,
+} from "../../../features/midiEditor/itemWindow";
 import { testGrid } from "../../../test/midiGrid";
 import { MIDI_ITEM_END_HIT_PX, MidiItemEndBand } from "./MidiItemEndBand";
 import type { MidiViewport } from "./midiViewport";
@@ -77,7 +82,10 @@ function pointerEvent(
 /** 基线片段窗口：0 起点、2.5s 长度、无速率（拖动草稿在它之上换长度）。 */
 const BASE_WINDOW = resolveMidiDraftWindow(2.5);
 
-function mount(overrides: Partial<Record<string, unknown>> = {}) {
+function mount(
+    overrides: Partial<Record<string, unknown>> = {},
+    baseWindow: MidiItemWindow = BASE_WINDOW,
+) {
     /*
      * 草稿与读取器必须**连起来**：面板的 `readItemWindow` 读的就是 `onDraft` 写进去
      * 的那个 ref（`itemEndDraftRef`）。把它们各造一个常量，测的就不是真实接线 ——
@@ -86,7 +94,7 @@ function mount(overrides: Partial<Record<string, unknown>> = {}) {
     let draft: number | null = null;
     const props = {
         readViewport: () => VIEW,
-        readItemWindow: () => withWindowLength(BASE_WINDOW, draft ?? 2.5),
+        readItemWindow: () => withWindowLength(baseWindow, draft ?? baseWindow.projectLengthSec),
         onDraft: vi.fn((next: number | null) => {
             draft = next;
         }),
@@ -267,6 +275,85 @@ test("已经在上界时按 → 不产生空提交", () => {
     });
     press(element, "ArrowRight");
     expect(props.onCommit).not.toHaveBeenCalled();
+});
+
+/*
+ * ★ 倒放 / Loop 上"末端在哪儿"与"往哪边拖变长"（I23 / D-06）。
+ *
+ * 旧实现把这两种情况判成"不能拖"，理由是"拖了不会带来更多内容"。而
+ * `clip.lengthSec` 是**裁剪窗**：Loop 拖长 = 多播几圈，倒放拖长 = 往前多取一段。
+ * 这两条用例钉的是几何事实 —— 倒放片段的工程末端在源窗口**左缘**，所以"往左拖
+ * 变长"，而且锚点必须画在左缘而不是右缘。
+ */
+test("倒放片段：末端锚点在源窗口左缘，往左拖变长", () => {
+    const reversed = resolveMidiItemWindow({
+        startSec: 0,
+        lengthSec: 2.5,
+        sourceStartSec: 3.5,
+        sourceEndSec: 6,
+        playbackRate: 1,
+        reversed: true,
+        loopEnabled: false,
+        loopPeriodSec: null,
+    });
+    const { element, props } = mount({}, reversed);
+    const anchor = element.firstElementChild as HTMLElement;
+    // 末端 = 6 − 2.5 = 3.5s ⇒ 350px（不是右缘的 600px）。
+    expect(anchor.style.left).toBe("350px");
+
+    act(() => {
+        element.dispatchEvent(
+            pointerEvent("pointerdown", { pointerId: 1, clientX: 350, clientY: 10 }),
+        );
+    });
+    // 指针左移 100px ⇒ 末端到 2.5s ⇒ 长度 (6 − 2.5) / 1 = 3.5s。
+    act(() => {
+        window.dispatchEvent(
+            pointerEvent("pointermove", { pointerId: 1, clientX: 250, clientY: 10 }),
+        );
+    });
+    expect(props.onDraft).toHaveBeenLastCalledWith(3.5);
+    act(() => {
+        window.dispatchEvent(
+            pointerEvent("pointerup", { pointerId: 1, clientX: 250, clientY: 10 }),
+        );
+    });
+    expect(props.onCommit).toHaveBeenCalledWith(3.5);
+});
+
+test("Loop 片段：末端随长度走，往右拖变长（不再禁用）", () => {
+    const looped = resolveMidiItemWindow({
+        startSec: 0,
+        lengthSec: 2.5,
+        sourceStartSec: 0,
+        sourceEndSec: 2,
+        playbackRate: 1,
+        reversed: false,
+        loopEnabled: true,
+        loopPeriodSec: 2,
+    });
+    const { element, props } = mount({}, looped);
+    const anchor = element.firstElementChild as HTMLElement;
+    // 末端 = 0 + 2.5 × 1 = 2.5s（存储锚点 2s 是周期，不是末端）。
+    expect(anchor.style.left).toBe("250px");
+
+    act(() => {
+        element.dispatchEvent(
+            pointerEvent("pointerdown", { pointerId: 1, clientX: 250, clientY: 10 }),
+        );
+    });
+    act(() => {
+        window.dispatchEvent(
+            pointerEvent("pointermove", { pointerId: 1, clientX: 300, clientY: 10 }),
+        );
+    });
+    expect(props.onDraft).toHaveBeenLastCalledWith(3);
+    act(() => {
+        window.dispatchEvent(
+            pointerEvent("pointerup", { pointerId: 1, clientX: 300, clientY: 10 }),
+        );
+    });
+    expect(props.onCommit).toHaveBeenCalledWith(3);
 });
 
 test("宿主不允许改长度：aria-disabled、tooltip 换成原因、拖动与按键都不写", () => {

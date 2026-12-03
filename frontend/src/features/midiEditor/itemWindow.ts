@@ -130,6 +130,72 @@ export function resolveMidiDraftWindow(lengthSec: number): MidiItemWindow {
     };
 }
 
+/**
+ * 片段**末端**在源域的位置 —— 末端只有这一个数（不变量 I23）。
+ *
+ * # 为什么必须是一个函数
+ *
+ * "片段到哪儿结束"今天有**四个**互不相干的答案：边界层画 `sourceEndSec`、
+ * 末端手柄把锚点放 `sourceEndSec`、消费窗口用 `[sourceStart, sourceEnd]`、
+ * 收口到内容用 `maxEnd - sourceStart`。前三个在**正放非 Loop** 上恰好一致，
+ * 在**倒放**上全部反了边（工程末端对应的是窗口左缘），在 **Loop** 上全部无意义
+ * （`sourceEndSec` 只是一个存储锚点，与工程长度无关）。
+ *
+ * # 三种模式
+ *
+ * | 模式 | 末端 | 与 `sourceEndSec` 的关系 |
+ * |---|---|---|
+ * | 正放非 Loop | `ss + L × rate` | 相等 |
+ * | 倒放 | `se − L × rate` | 等于 `sourceStartSec` |
+ * | Loop | `ss + L × rate` | **无关**（`se` 是循环周期锚点） |
+ *
+ * @param window 片段窗口。
+ * @returns 工程末端对应的源域秒。
+ */
+export function midiItemEndSourceSec(window: MidiItemWindow): number {
+    const span = window.projectLengthSec * window.playbackRate;
+    return window.reversed ? window.sourceEndSec - span : window.sourceStartSec + span;
+}
+
+/**
+ * 这个窗口**真正消费**的源域区间（越界遮罩用它）。
+ *
+ * - 正放 / Loop：起点固定，末端随长度走。Loop 的长度超出周期时区间会越过存储的
+ *   `sourceEndSec` —— 那正是"循环第二圈"所在的位置，越界判定必须按它来，
+ *   否则第二圈的音符会被画成"在片段之外"。
+ * - 倒放：整窗 `[ss, se]` 都被消费，工程末端在左缘。
+ *
+ * @param window 片段窗口。
+ * @returns 源域消费区间（`startSec <= endSec`）。
+ */
+export function consumedSourceInterval(window: MidiItemWindow): {
+    readonly startSec: number;
+    readonly endSec: number;
+} {
+    return window.reversed
+        ? { startSec: window.sourceStartSec, endSec: window.sourceEndSec }
+        : {
+              startSec: window.sourceStartSec,
+              endSec: Math.max(window.sourceStartSec, midiItemEndSourceSec(window)),
+          };
+}
+
+/**
+ * Loop 片段的**循环周期**（源域秒）。
+ *
+ * 宿主没给 `loopPeriodSec` 时按整个存储窗口推断；两者都不超过窗口跨度。
+ * 【为什么是一个函数】这个 `Math.max(1e-6, Math.min(span, period))` 在
+ * `sourceToProject` 与 `projectToSource` 里各写过一遍，收口到内容的
+ * 公式还要用第三次 —— 抄三遍就一定会有一处漏掉 `Math.max`。
+ *
+ * @param window 片段窗口。
+ * @returns 周期（秒），恒 > 0。
+ */
+export function midiLoopCycleSec(window: MidiItemWindow): number {
+    const span = Math.max(0, window.sourceSpanSec);
+    return Math.max(1e-6, Math.min(span, window.loopPeriodSec ?? span));
+}
+
 /** 源域秒 → 工程域秒；源位置落在窗口左侧时返回 null（无法表达工程位置）。 */
 export function sourceToProject(window: MidiItemWindow, sourceSec: number): number | null {
     if (!Number.isFinite(sourceSec)) return null;
@@ -139,10 +205,7 @@ export function sourceToProject(window: MidiItemWindow, sourceSec: number): numb
         : sourceSec - window.sourceStartSec;
     if (offset < -EPS) return null;
     if (window.loopEnabled) {
-        const cycle = Math.max(
-            1e-6,
-            Math.min(window.sourceSpanSec, window.loopPeriodSec ?? window.sourceSpanSec),
-        );
+        const cycle = midiLoopCycleSec(window);
         offset = ((offset % cycle) + cycle) % cycle;
     }
     return window.projectStartSec + offset / window.playbackRate;
@@ -155,10 +218,7 @@ export function projectToSource(window: MidiItemWindow, projectSec: number): num
     if (local < -EPS || local > window.projectLengthSec + EPS) return null;
     if (window.sourceSpanSec <= EPS) return null;
     if (window.loopEnabled) {
-        const cycle = Math.max(
-            1e-6,
-            Math.min(window.sourceSpanSec, window.loopPeriodSec ?? window.sourceSpanSec),
-        );
+        const cycle = midiLoopCycleSec(window);
         const offset = ((local % cycle) + cycle) % cycle;
         return window.reversed
             ? window.sourceEndSec - offset * window.playbackRate

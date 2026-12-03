@@ -2656,8 +2656,6 @@ export const zhCN = {
     midi_item_end: "片段末端",
     midi_item_end_tooltip: "拖动改变片段长度",
     midi_item_end_disabled: "宿主不允许修改这个片段的长度",
-    midi_item_end_reversed: "倒放片段请在时间轴调整长度",
-    midi_item_end_looped: "Loop 片段请在时间轴调整长度",
     midi_snap_modifier_hint: "按住 {key} 临时关闭吸附",
     midi_fit_length: "将片段长度适配内容",
     midi_scale_snap: "吸附到音阶",

@@ -2762,8 +2762,6 @@ export const jaJP = {
     midi_item_end: "クリップの終端",
     midi_item_end_tooltip: "ドラッグでクリップ長を変更",
     midi_item_end_disabled: "ホストがこのアイテムの長さ変更を許可していません",
-    midi_item_end_reversed: "逆再生アイテムはタイムラインで長さを調整してください",
-    midi_item_end_looped: "ループアイテムはタイムラインで長さを調整してください",
     midi_snap_modifier_hint: "{key} を押している間はスナップしません",
     midi_fit_length: "クリップ長を内容に合わせる",
     midi_scale_snap: "スケールにスナップ",

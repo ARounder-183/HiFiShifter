@@ -2728,8 +2728,6 @@ export const koKR = {
     midi_item_end: "클립 끝",
     midi_item_end_tooltip: "드래그하여 클립 길이를 변경",
     midi_item_end_disabled: "호스트가 이 항목의 길이 변경을 허용하지 않습니다",
-    midi_item_end_reversed: "반전된 항목은 타임라인에서 길이를 조정하세요",
-    midi_item_end_looped: "루프 항목은 타임라인에서 길이를 조정하세요",
     midi_snap_modifier_hint: "{key}를 누르는 동안 스냅이 해제됩니다",
     midi_fit_length: "클립 길이를 내용에 맞추기",
     midi_scale_snap: "스케일에 스냅",

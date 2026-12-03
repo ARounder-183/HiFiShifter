@@ -1514,7 +1514,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         // 等快照落地，而不是拿旧快照提交。
         expect(draft).toContain("waitForSnapshot");
         // 草稿的边界线是虚线（"还没有实体"）。
-        expect(midiSource("MidiItemBoundary.tsx")).toContain("MIDI_DRAFT_DASH_PX");
+        expect(midiSource("MidiItemBoundary.tsx")).toContain("strokeDashedColumn(");
         expect(midiSource("MidiEditorArea.tsx")).toContain("readIsDraftItem");
     });
 
@@ -1660,5 +1660,49 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(stripSourceComments(midiSource("MidiPlayheadDriver.tsx"))).toContain(
             "React.useLayoutEffect(",
         );
+    });
+
+    /*
+     * ★ 2026-12-10 的第二组：**片段末端只有一个数**（I23）。
+     *
+     * "片段到哪儿结束"曾经有四个互不相干的答案：边界层画 `sourceEndSec`、末端
+     * 手柄把锚点放 `sourceEndSec`、消费窗口用 `[ss, se]`、收口到内容用
+     * `maxEnd - ss`。前三者在**正放非 Loop** 上恰好一致 —— 所以这个错误只在
+     * 倒放片段（边界线画在起点那一侧）和 Loop 片段（拖长之后第 2 圈被当成越界）
+     * 上可见。
+     *
+     * 门禁钉的是形状：两个"末端"消费者都必须读 `midiItemEndSourceSec`，
+     * 而"末端不能拖"的三种理由必须只剩一种。
+     */
+    it("G-ITEM-END-ONE-NUMBER：片段末端只有一个数", () => {
+        for (const name of ["MidiItemBoundary.tsx", "MidiItemEndBand.tsx"]) {
+            expect(stripSourceComments(midiSource(name)), name).toContain("midiItemEndSourceSec(");
+        }
+        // 判据自己必须住在唯一的翻译层里，且三种模式各有一条分支。
+        const window = stripSourceComments(source(join("features", "midiEditor", "itemWindow.ts")));
+        for (const symbol of [
+            "export function midiItemEndSourceSec(",
+            "export function consumedSourceInterval(",
+            "export function midiLoopCycleSec(",
+        ]) {
+            expect(window, "itemWindow 少了 " + symbol).toContain(symbol);
+        }
+        expect(window).toContain("window.reversed ? window.sourceEndSec - span");
+        // 消费窗口与收口都读它，不再自己拼区间。
+        expect(stripSourceComments(midiSource("useMidiEditorModel.ts"))).toContain(
+            "consumedSourceInterval(",
+        );
+        expect(stripSourceComments(midiSource("midiCommandActions.ts"))).toContain(
+            "midiLoopCycleSec(",
+        );
+        // "不能拖"的理由只剩一种：宿主不允许写。
+        const target = stripSourceComments(midiSource("midiItemTarget.ts"));
+        expect(target).toContain('export type MidiItemEndResizeBlock = "host";');
+        expect(target).not.toContain('"reversed"');
+        expect(target).not.toContain('"looped"');
+        // 零消费者的旧薄包装已经删除。
+        expect(
+            stripSourceComments(source(join("features", "midiEditor", "midiEditorModel.ts"))),
+        ).not.toContain("clipSourceWindow");
     });
 });

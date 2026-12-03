@@ -93,21 +93,38 @@ describe("resolveItemEndResizeBlock —— 末端手柄为什么不能拖", () =
         expect(resolveItemEndResizeBlock(resolve({ hostWritable: false }))).toBe("host");
     });
 
-    it("倒放片段：原因是 reversed（工程末端对应的是源窗口右缘）", () => {
+    /*
+     * 【第四轮改判】倒放与 Loop 不再是"不能拖"。
+     *
+     * 旧判据的理由是"拖了不会带来更多内容"，而 `clip.lengthSec` 从来不是内容
+     * 长度 —— 它是**裁剪窗**：Loop 的长度是播几圈，倒放的长度是往回消费多少。
+     * 两种情况下后端都只写 `c.length_sec` 并且窗口公式正确，所以"不能拖"是
+     * 前端在撒谎（I25）。能力只增不减。
+     */
+    it("倒放片段能拖（长度 = 从右缘往回消费多少）", () => {
         const target = resolve({ clip: { ...CLIP, reversed: true } });
-        expect(resolveItemEndResizeBlock(target)).toBe("reversed");
+        expect(resolveItemEndResizeBlock(target)).toBeNull();
     });
 
-    it("Loop 片段：原因是 looped（长度只是循环的裁剪窗）", () => {
+    it("Loop 片段能拖（长度 = 循环播几圈）", () => {
         const target = resolve({
             clip: { ...CLIP, loopEnabled: true, sourceEndSec: 4 },
         });
-        expect(resolveItemEndResizeBlock(target)).toBe("looped");
+        expect(resolveItemEndResizeBlock(target)).toBeNull();
     });
 
-    it("倒放 + Loop：先说倒放（它改的是起点，更容易误判）", () => {
+    it("倒放 + Loop 也能拖", () => {
         const target = resolve({ clip: { ...CLIP, reversed: true, loopEnabled: true } });
-        expect(resolveItemEndResizeBlock(target)).toBe("reversed");
+        expect(resolveItemEndResizeBlock(target)).toBeNull();
+    });
+
+    it("不可写的倒放 / Loop 片段仍然只说 host（唯一的原因）", () => {
+        for (const clip of [
+            { ...CLIP, reversed: true },
+            { ...CLIP, loopEnabled: true, sourceEndSec: 4 },
+        ]) {
+            expect(resolveItemEndResizeBlock(resolve({ clip, takeReadonly: true }))).toBe("host");
+        }
     });
 
     it("草稿始终能拖（长度还没有写进任何片段）", () => {

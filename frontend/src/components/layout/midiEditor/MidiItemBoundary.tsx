@@ -16,22 +16,13 @@
 import React from "react";
 
 import { HAIRLINE_PHYSICAL_PX, deviceColumnLeftPx } from "../../../utils/devicePixelLine";
+import { strokeDashedColumn } from "../shared/canvasDashes";
 import { useCanvasLayer, type CanvasFrame } from "../shared/canvasLayer";
 import { LAYER_ORDER } from "../timeline/runtime/timelineFrameCommitter";
 import type { MidiViewportBus } from "./midiViewportBus";
 import type { MidiEditorColors } from "./midiEditorColors";
-import type { MidiItemWindow } from "../../../features/midiEditor/itemWindow";
+import { midiItemEndSourceSec, type MidiItemWindow } from "../../../features/midiEditor/itemWindow";
 import { secToX, type MidiViewport } from "./midiViewport";
-
-/**
- * 草稿边界线的虚线节拍（CSS px）。
- *
- * 【为什么手画虚线】画布上的 `setLineDash` 会让线宽随变换缩放、并对不齐设备像素列；
- * 边界线必须与网格一样是**严格 1 物理像素**的实心矩形。用一串短矩形拼出来，
- * 每一段都落在设备列上。
- */
-export const MIDI_DRAFT_DASH_PX = 4;
-const MIDI_DRAFT_GAP_PX = 4;
 
 export function MidiItemBoundary({
     readViewport,
@@ -58,8 +49,13 @@ export function MidiItemBoundary({
                 viewportWidthPx: width,
                 viewportHeightPx: height,
             };
-            const endSec = readItemWindow().sourceEndSec;
-            const rawX = secToX(view, endSec);
+            /*
+             * 末端只有一个数（I23）：倒放片段的工程末端对应窗口**左缘**，
+             * 画 `sourceEndSec` 会把"片段到哪儿结束"这条唯一的语义线
+             * 画在**起点**上。正放 / Loop 上两者恰好一致，所以这个错误只在
+             * 倒放片段上可见 —— 那正是它活了这么久的原因。
+             */
+            const rawX = secToX(view, midiItemEndSourceSec(readItemWindow()));
             const isDraft = readIsDraft();
 
             /*
@@ -76,11 +72,8 @@ export function MidiItemBoundary({
                 ctx.fillRect(left, 0, lineWidth, height);
                 return;
             }
-            // 虚线：一串短矩形，每段都落在同一列上（见 `MIDI_DRAFT_DASH_PX`）。
-            const period = MIDI_DRAFT_DASH_PX + MIDI_DRAFT_GAP_PX;
-            for (let y = 0; y < height; y += period) {
-                ctx.fillRect(left, y, lineWidth, Math.min(MIDI_DRAFT_DASH_PX, height - y));
-            }
+            // 虚线：一串短矩形，每段都落在同一列上（见 `shared/canvasDashes`）。
+            strokeDashedColumn({ ctx, leftPx: left, lineWidth, heightPx: height });
         },
         [colors, readIsDraft, readItemWindow, readViewport],
     );

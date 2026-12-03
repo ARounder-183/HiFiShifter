@@ -47,7 +47,7 @@ import { registerDragAbort } from "../../../utils/gestureFocusGuard";
 import { startPointerGesture } from "../pianoRoll/gestures/pointerGesture";
 import { clampMidiItemLength } from "./midiItemTarget";
 import { secToX, type MidiViewport } from "./midiViewport";
-import type { MidiItemWindow } from "../../../features/midiEditor/itemWindow";
+import { midiItemEndSourceSec, type MidiItemWindow } from "../../../features/midiEditor/itemWindow";
 import type { MidiProjectGrid } from "../../../features/midiEditor/musicalGrid";
 
 /**
@@ -117,7 +117,8 @@ export function MidiItemEndBand({
         const view = readViewport();
         const window = readItemWindow();
         const lengthSec = Math.max(0, window.projectLengthSec);
-        const x = secToX(view, window.sourceEndSec);
+        // 末端只有一个数（I23）：倒放片段的锚点落在窗口**左缘**。
+        const x = secToX(view, midiItemEndSourceSec(window));
         /*
          * 【为什么 aria 值在这里写】见模块头。`aria-valuenow` 用毫秒整数：读屏与
          * 断言都需要一个稳定、可比较的数；`aria-valuetext` 才是给人念的那一句。
@@ -163,14 +164,20 @@ export function MidiItemEndBand({
                 onMove: (move) => {
                     /*
                      * 手柄画在**源域**（它跟着内容末端走），提交的是**工程长度**。
-                     * 源域位移先除以播放速率折算成工程长度，再吸到**工程网格**，
-                     * 最后取差值 —— 这就是"一个值，两个域"的全部算术。
+                     * 指针位移直接加在**末端**上（末端是 I23 的那一个数），长度由
+                     * "新末端"反算，反算公式随方向翻转 —— 这就是"一个值，两个域"
+                     * 的全部算术。
+                     *
+                     * 【为什么手柄永远跟手、只有公式翻转】倒放片段的工程末端在源
+                     * 窗口**左缘**，所以"往左拖 = 变长"是几何事实，不是反直觉：
+                     * 指针在左、末端就在左，长度读数（已有）同步报出变长。
                      */
-                    const rawSourceEnd =
-                        startWindow.sourceEndSec + (move.clientX - startX) / pxPerSec;
-                    const rawLength =
-                        (rawSourceEnd - startWindow.sourceStartSec) /
-                        Math.max(1e-9, startWindow.playbackRate);
+                    const rate = Math.max(1e-9, startWindow.playbackRate);
+                    const nextEnd =
+                        midiItemEndSourceSec(startWindow) + (move.clientX - startX) / pxPerSec;
+                    const rawLength = startWindow.reversed
+                        ? (startWindow.sourceEndSec - nextEnd) / rate
+                        : (nextEnd - startWindow.sourceStartSec) / rate;
                     const rawProjectEnd = startWindow.projectStartSec + rawLength;
                     const snappedProjectEnd =
                         snapEnabled && !isNoSnap(move)
