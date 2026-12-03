@@ -92,6 +92,87 @@ pub struct MidiTakeSnapshot {
 }
 
 impl TimelineState {
+    /// 定位一条 take 的 MIDI 内容（只读）。`take_id` 为空时取 active take。
+    fn midi_take_content(
+        &self,
+        clip_id: &str,
+        take_id: Option<&str>,
+    ) -> Result<&MidiTakeData, String> {
+        let clip = self
+            .clips
+            .iter()
+            .find(|clip| clip.id == clip_id)
+            .ok_or_else(|| format!("clip_not_found: {clip_id}"))?;
+        let take = match take_id.filter(|id| !id.is_empty()) {
+            Some(id) => clip
+                .takes
+                .iter()
+                .find(|take| take.id == id)
+                .ok_or_else(|| format!("take_not_found: {id}"))?,
+            None => clip
+                .takes
+                .get(clip.active_take_index())
+                .ok_or_else(|| "take_not_found".to_string())?,
+        };
+        take.midi_take
+            .as_ref()
+            .ok_or_else(|| "not_a_midi_take".to_string())
+    }
+
+    /// 校验一次音高来源修改**是否会成功**（不改任何状态）。
+    ///
+    /// 【为什么要单独一个入口】命令层必须在 `checkpoint_timeline` **之前**知道
+    /// 这次写入会不会失败 —— 否则 CAS 冲突也会留下一个"什么都没发生"的撤销步
+    /// （用户按 Ctrl+Z 会先撤掉空气）。判据必须与
+    /// [`Self::set_midi_pitch_source`] 完全一致，否则会出现"校验通过、写入失败"
+    /// 的空步，或"校验失败、其实能写"的死路。
+    pub fn validate_midi_pitch_source(
+        &self,
+        clip_id: &str,
+        take_id: Option<&str>,
+        update: &crate::state::PitchSourceUpdate,
+    ) -> Result<(), String> {
+        let data = self.midi_take_content(clip_id, take_id)?;
+        if let Some(expected) = update
+            .expected_content_hash
+            .as_deref()
+            .filter(|hash| !hash.is_empty())
+        {
+            if data.content_hash != expected {
+                return Err("midi_pitch_source_stale".into());
+            }
+        }
+        if let Some(keep) = update.keep_indices.as_deref() {
+            if keep.iter().any(|index| *index >= data.notes.len()) {
+                return Err("midi_pitch_source_invalid_index".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// 校验一次"烘焙音高来源"是否会成功（不改任何状态）。
+    ///
+    /// 判据与 [`Self::bake_midi_pitch_source`] 逐条对应：来源缺失 / 内容哈希过期 /
+    /// 派生行为空。三条都在 `checkpoint_timeline` 之前跑完。
+    pub fn validate_bake_midi_pitch_source(
+        &self,
+        request: &BakePitchSourceRequest,
+    ) -> Result<(), String> {
+        let data = self.midi_take_content(&request.source_clip_id, request.take_id.as_deref())?;
+        let options = data
+            .pitch_source
+            .ok_or_else(|| "midi_pitch_source_missing".to_string())?;
+        if !request.expected_content_hash.is_empty()
+            && data.content_hash != request.expected_content_hash
+        {
+            return Err("midi_pitch_source_stale".into());
+        }
+        if data.flatten_with(options).is_empty() {
+            return Err("midi_pitch_source_empty".into());
+        }
+        Ok(())
+    }
+
     /// 读取某个 Clip/Take 的完整 MIDI 内容。`take_id` 为空时取 active take。
     pub fn midi_take_snapshot(
         &self,
@@ -876,5 +957,97 @@ mod tests {
         let snapshot = state.midi_take_snapshot(&clip, None).unwrap();
         assert!(snapshot.data.notes.is_empty(), "空就是空");
         assert!(!snapshot.content_hash.is_empty(), "空内容也有规范哈希");
+    }
+
+    /// 校验入口与写入入口必须**报同一条错**。
+    ///
+    /// 【为什么这条比"撤销步数"更重要】命令层把 `checkpoint_timeline` 放在
+    /// `validate_*` 之后。整条不变量的正确性完全依赖"校验说不行 ⇒ 写入也不行"。
+    /// 一旦两者分叉，用户要么拿到一个空撤销步（校验放过、写入失败），要么被
+    /// 挡在一条其实能成功的命令外面（校验失败、写入能行）。这里逐条对齐三种失败。
+    #[test]
+    fn pitch_source_validation_matches_the_write() {
+        let (mut state, clip) = state_with_clip();
+        state
+            .clips
+            .iter_mut()
+            .find(|c| c.id == clip)
+            .unwrap()
+            .set_midi_take(MidiTakeData::new_midi_take(
+                vec![note(0.0, 1.0, 60.0), note(1.0, 2.0, 62.0)],
+                4.0,
+                "x".into(),
+            ));
+        let cases = [
+            PitchSourceUpdate {
+                pitch_source: Some(PitchSourceOptions::default()),
+                keep_indices: None,
+                expected_content_hash: Some("not-the-hash".into()),
+            },
+            PitchSourceUpdate {
+                pitch_source: Some(PitchSourceOptions::default()),
+                keep_indices: Some(vec![9]),
+                expected_content_hash: None,
+            },
+        ];
+        for case in cases {
+            let validated = state
+                .validate_midi_pitch_source(&clip, None, &case)
+                .unwrap_err();
+            let written = state
+                .set_midi_pitch_source(&clip, None, case)
+                .unwrap_err();
+            assert_eq!(validated, written);
+        }
+        let missing = state.validate_midi_pitch_source("nope", None, &update(None));
+        assert_eq!(missing.unwrap_err(), "clip_not_found: nope");
+    }
+
+    /// 烘焙的三条失败同样"校验先行、报同一条错"。
+    #[test]
+    fn bake_validation_matches_the_write() {
+        let (mut state, clip) = state_with_clip();
+        let request = |hash: &str| BakePitchSourceRequest {
+            source_clip_id: clip.clone(),
+            take_id: None,
+            target: BakeTarget::NewTrackBelow,
+            name: None,
+            expected_content_hash: hash.to_string(),
+        };
+        // ① 根本不是来源。
+        let not_a_source = request("");
+        assert_eq!(
+            state
+                .validate_bake_midi_pitch_source(&not_a_source)
+                .unwrap_err(),
+            state
+                .bake_midi_pitch_source(&not_a_source, "Pitch Source")
+                .unwrap_err()
+        );
+        // ② 是来源但派生行为空（一枚音符都没有）。
+        state
+            .set_midi_pitch_source(&clip, None, update(Some(PitchSourceOptions::default())))
+            .unwrap();
+        let empty = request("");
+        assert_eq!(
+            state.validate_bake_midi_pitch_source(&empty).unwrap_err(),
+            state
+                .bake_midi_pitch_source(&empty, "Pitch Source")
+                .unwrap_err()
+        );
+        // ③ 内容哈希过期。
+        {
+            let clip_ref = state.clips.iter_mut().find(|c| c.id == clip).unwrap();
+            let mut data = MidiTakeData::new_midi_take(vec![note(0.0, 1.0, 60.0)], 4.0, "x".into());
+            data.pitch_source = Some(PitchSourceOptions::default());
+            clip_ref.set_midi_take(data);
+        }
+        let stale = request("not-the-hash");
+        assert_eq!(
+            state.validate_bake_midi_pitch_source(&stale).unwrap_err(),
+            state
+                .bake_midi_pitch_source(&stale, "Pitch Source")
+                .unwrap_err()
+        );
     }
 }

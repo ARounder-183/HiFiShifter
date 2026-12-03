@@ -86,6 +86,21 @@ pub fn default_pitch_source_channels() -> u16 {
     0xFFFF
 }
 
+/// 音高的**全序键**：把 f32 映射成保序的 u32（负数取反、非负数翻符号位）。
+///
+/// 【为什么要它】派生压平需要"按音高排序的活动音符集合"，而 `f32` 没有
+/// `Ord`。逐个用 `total_cmp` 比较在有序容器里做不到 O(log n)；映射成 u32 之后
+/// `BTreeSet<(u32, usize)>` 的键序与 `total_cmp` 完全一致（音符已被
+/// `normalize` 夹在 0..=127，不含 NaN）。
+pub fn pitch_order_key(value: f32) -> u32 {
+    let bits = value.to_bits();
+    if bits & 0x8000_0000 != 0 {
+        !bits
+    } else {
+        bits ^ 0x8000_0000
+    }
+}
+
 impl Default for PitchSourceOptions {
     fn default() -> Self {
         Self {
@@ -770,40 +785,80 @@ impl MidiTakeData {
         if source.is_empty() {
             return Vec::new();
         }
-        let mut bounds: Vec<f64> = Vec::with_capacity(source.len() * 2);
+        /*
+         * 【为什么是扫描线】旧实现对每个边界区间重新扫一遍全部音符：n 枚音符约
+         * 2n 个区间 × n 次比较 = O(n²)。1000 枚约 200 万次，20000 枚约 8 亿次 ——
+         * 而本函数在**每次读快照**、**每次参数块布局键**、**每次分析缓存键**、
+         * **每次装配**里都会被调用，且不缓存。扫描线把"当前在响的音符"做成一个
+         * 按 (音高, 序号) 排序的有序集合，每个边界只做 O(log n) 次增删。
+         *
+         * 【等价性为什么成立】边界是去重后的 b[0] < … < b[m-1]。旧实现里区间
+         * (b[i], b[i+1]) 的活动集合是 `start < b[i+1] - 1e-9 && end > b[i] + 1e-9`；
+         * 由于每个 start / end 本身就是某个边界、而相邻边界相距 > 1e-9，这两条
+         * 等价于 `start <= b[i]` 与 `end >= b[i+1]`。于是"走过边界 b[i] 时先移除
+         * end == b[i] 的、再加入 start == b[i] 的"恰好给出该区间的活动集合。
+         *
+         * 【并列取值为什么照旧】`max_by` 在并列时返回**最后**一个、`min_by` 返回
+         * **第一个**（std 的承诺）。有序集合的键是 (音高, 源序号)，于是
+         * `next_back()` / `next()` 分别给出"最大音高里序号最大"与"最小音高里
+         * 序号最小"——与旧实现逐位相同。
+         */
+        let mut times: Vec<f64> = Vec::with_capacity(source.len() * 2);
         for note in &source {
-            bounds.push(note.start_sec);
-            bounds.push(note.end_sec);
+            times.push(note.start_sec);
+            times.push(note.end_sec);
         }
-        bounds.sort_by(f64::total_cmp);
-        bounds.dedup_by(|a, b| (*a - *b).abs() <= 1e-9);
+        times.sort_by(f64::total_cmp);
+        /*
+         * 去重规则必须与 `Vec::dedup_by` 逐位相同：拿**当前元素与最后一个保留
+         * 元素**比较（而不是与前一个元素），容差 1e-9。写成"相邻比较"会在
+         * 1.0 / 1.0+0.6e-9 / 1.0+1.2e-9 这种链上给出不同的边界集合。
+         */
+        let mut bounds: Vec<f64> = Vec::with_capacity(times.len());
+        for time in times {
+            let same_as_last = bounds
+                .last()
+                .map_or(false, |last| (time - *last).abs() <= 1e-9);
+            if !same_as_last {
+                bounds.push(time);
+            }
+        }
+        // 每个音符的起止落在哪个边界上（边界是所在等值段的**首个**时间，恒 <= 该时间）。
+        let bound_index = |time: f64| -> usize {
+            bounds
+                .partition_point(|bound| *bound <= time)
+                .saturating_sub(1)
+        };
+        let mut starts_at: Vec<Vec<usize>> = vec![Vec::new(); bounds.len()];
+        let mut stops_at: Vec<Vec<usize>> = vec![Vec::new(); bounds.len()];
+        for (index, note) in source.iter().enumerate() {
+            starts_at[bound_index(note.start_sec)].push(index);
+            stops_at[bound_index(note.end_sec)].push(index);
+        }
+        let mut active: std::collections::BTreeSet<(u32, usize)> = std::collections::BTreeSet::new();
         let mut out: Vec<MidiNoteEvent> = Vec::new();
-        for pair in bounds.windows(2) {
-            let start = pair[0];
-            let end = pair[1];
+        for index in 0..bounds.len() {
+            for note_index in &stops_at[index] {
+                active.remove(&(pitch_order_key(source[*note_index].note), *note_index));
+            }
+            for note_index in &starts_at[index] {
+                active.insert((pitch_order_key(source[*note_index].note), *note_index));
+            }
+            let Some(end) = bounds.get(index + 1).copied() else {
+                break;
+            };
+            let start = bounds[index];
             if end <= start + 1e-9 {
                 continue;
             }
-            let active: Vec<&MidiNoteEvent> = source
-                .iter()
-                .filter(|note| note.start_sec < end - 1e-9 && note.end_sec > start + 1e-9)
-                .collect();
-            if active.is_empty() {
-                continue;
-            }
             let selected = match options.flatten {
-                MidiFlattenMode::Lowest => active
-                    .iter()
-                    .min_by(|a, b| a.note.total_cmp(&b.note))
-                    .copied(),
-                MidiFlattenMode::Highest => active
-                    .iter()
-                    .max_by(|a, b| a.note.total_cmp(&b.note))
-                    .copied(),
+                MidiFlattenMode::Lowest => active.iter().next().copied(),
+                MidiFlattenMode::Highest => active.iter().next_back().copied(),
             };
-            let Some(selected) = selected else {
+            let Some((_, selected_index)) = selected else {
                 continue;
             };
+            let selected = &source[selected_index];
             if let Some(last) = out.last_mut() {
                 if last.channel == selected.channel
                     && (last.end_sec - start).abs() <= 1e-6
@@ -1068,5 +1123,182 @@ mod tests {
         assert_eq!(masked(1 << 3).single_channel(), Some(3));
         assert_eq!(masked(0b101).single_channel(), None);
         assert_eq!(masked(0).single_channel(), None);
+    }
+
+    /// 旧实现的**逐字复制**（对每个边界区间全扫一遍）。
+    ///
+    /// 【为什么留在测试里】扫描线必须与它逐位相同：并列取值（`max_by` 取最后、
+    /// `min_by` 取第一）、边界去重（与最后一个保留值比较，容差 1e-9）、相邻段
+    /// 合并（1e-6）三件事只要有一处不同，用户就会看到"升级之后派生线变了"。
+    /// 参考实现 + 伪随机输入比手写夹具更能钉住这三件事。
+    fn flatten_reference(data: &MidiTakeData, options: PitchSourceOptions) -> Vec<MidiNoteEvent> {
+        let source: Vec<MidiNoteEvent> = data
+            .baked_notes()
+            .into_iter()
+            .filter(|note| !note.muted)
+            .filter(|note| options.channel_enabled(note.channel))
+            .collect();
+        if source.is_empty() {
+            return Vec::new();
+        }
+        let mut bounds: Vec<f64> = Vec::with_capacity(source.len() * 2);
+        for note in &source {
+            bounds.push(note.start_sec);
+            bounds.push(note.end_sec);
+        }
+        bounds.sort_by(f64::total_cmp);
+        bounds.dedup_by(|a, b| (*a - *b).abs() <= 1e-9);
+        let mut out: Vec<MidiNoteEvent> = Vec::new();
+        for pair in bounds.windows(2) {
+            let start = pair[0];
+            let end = pair[1];
+            if end <= start + 1e-9 {
+                continue;
+            }
+            let active: Vec<&MidiNoteEvent> = source
+                .iter()
+                .filter(|note| note.start_sec < end - 1e-9 && note.end_sec > start + 1e-9)
+                .collect();
+            if active.is_empty() {
+                continue;
+            }
+            let selected = match options.flatten {
+                MidiFlattenMode::Lowest => {
+                    active.iter().min_by(|a, b| a.note.total_cmp(&b.note)).copied()
+                }
+                MidiFlattenMode::Highest => {
+                    active.iter().max_by(|a, b| a.note.total_cmp(&b.note)).copied()
+                }
+            };
+            let Some(selected) = selected else {
+                continue;
+            };
+            if let Some(last) = out.last_mut() {
+                if last.channel == selected.channel
+                    && (last.end_sec - start).abs() <= 1e-6
+                    && (last.note - selected.note).abs() <= 1e-6
+                {
+                    last.end_sec = end;
+                    continue;
+                }
+            }
+            out.push(MidiNoteEvent {
+                start_sec: start,
+                end_sec: end,
+                note: selected.note,
+                velocity: selected.velocity,
+                channel: selected.channel,
+                muted: false,
+                release_velocity: selected.release_velocity,
+            });
+        }
+        out
+    }
+
+    /// 确定性伪随机（测试不用 rand：同一条种子必须给出同一组音符）。
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next_u32(&mut self, bound: u32) -> u32 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((self.0 >> 33) % u64::from(bound.max(1))) as u32
+        }
+
+        fn next_f64(&mut self) -> f64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((self.0 >> 11) as f64) / ((1u64 << 53) as f64)
+        }
+    }
+
+    /// 扫描线压平与参考实现**逐位相同**（含并列取值 / 边界去重 / 合并）。
+    #[test]
+    fn flatten_matches_the_brute_force_reference() {
+        const PITCHES: [f32; 5] = [60.0, 64.0, 67.0, 67.0, 72.0];
+        for seed in 0..40u64 {
+            let mut rng = Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xDEAD_BEEF);
+            let count = 4 + rng.next_u32(14) as usize;
+            let mut notes = Vec::with_capacity(count);
+            for index in 0..count {
+                // 起点 / 长度量化到 1/8 秒：同一时刻、同一长度的碰撞因此经常发生。
+                let start = f64::from(rng.next_u32(24)) * 0.125;
+                let length = f64::from(1 + rng.next_u32(8)) * 0.125;
+                // 每 7 枚里有 1 枚故意偏 5e-10：钉住"与最后一个保留值比较"的去重。
+                let jitter = if index % 7 == 0 { 5e-10 } else { 0.0 };
+                notes.push(MidiNoteEvent {
+                    start_sec: start + jitter,
+                    end_sec: start + length + jitter,
+                    note: PITCHES[rng.next_u32(5) as usize],
+                    velocity: 20 + rng.next_u32(100) as u8,
+                    channel: rng.next_u32(3) as u8,
+                    muted: rng.next_u32(11) == 0,
+                    release_velocity: rng.next_u32(64) as u8,
+                });
+            }
+            let data = MidiTakeData::new_midi_take(notes, 8.0, "parity".into());
+            for flatten in [MidiFlattenMode::Highest, MidiFlattenMode::Lowest] {
+                for channels in [0xFFFFu16, 0b001, 0b011, 0b100, 0] {
+                    let options = PitchSourceOptions {
+                        channels,
+                        flatten,
+                        fill_gaps: false,
+                    };
+                    assert_eq!(
+                        data.flatten_with(options),
+                        flatten_reference(&data, options),
+                        "seed={seed} flatten={flatten:?} channels={channels:#06b}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// 扫描线的成本必须随音符数**近似线性**增长（旧实现是 O(n²)）。
+    ///
+    /// 预算按构建类型分开：release 下 50ms（计划里的门禁），debug 下 2s ——
+    /// 旧实现在 20000 枚音符上要跑 8 亿次比较，debug 下是分钟级，因此 2s 已经
+    /// 足以证明"不再是平方级"，而不会把门禁变成对机器速度的赌注。
+    #[test]
+    fn flatten_perf() {
+        let mut rng = Lcg(0x5EED);
+        let mut notes = Vec::with_capacity(20_000);
+        for _ in 0..20_000 {
+            let start = rng.next_f64() * 900.0;
+            notes.push(MidiNoteEvent {
+                start_sec: start,
+                end_sec: start + 0.05 + rng.next_f64() * 1.5,
+                note: 36.0 + (rng.next_u32(60) as f32),
+                velocity: 100,
+                channel: rng.next_u32(16) as u8,
+                muted: false,
+                release_velocity: 0,
+            });
+        }
+        let data = MidiTakeData::new_midi_take(notes, 900.0, "perf".into());
+        let options = PitchSourceOptions::default();
+        let started = std::time::Instant::now();
+        let derived = data.flatten_with(options);
+        let elapsed = started.elapsed();
+        assert!(!derived.is_empty());
+        let budget_ms = if cfg!(debug_assertions) { 2_000.0 } else { 50.0 };
+        assert!(
+            elapsed.as_secs_f64() * 1000.0 < budget_ms,
+            "20000 枚音符压平用了 {elapsed:?}，超出 {budget_ms}ms 预算"
+        );
+    }
+
+    /// 音高 0（C-1）是**一个音高**，不是"无音高"。
+    #[test]
+    fn pitch_zero_is_a_real_pitch() {
+        let mut data = MidiTakeData::new_midi_take(vec![note(0.0, 1.0, 0.0, 0)], 1.0, "x".into());
+        data.pitch_source = Some(PitchSourceOptions::default());
+        let derived = data.pitch_source_notes().unwrap();
+        assert_eq!(derived.len(), 1);
+        assert_eq!(derived[0].note, 0.0);
     }
 }

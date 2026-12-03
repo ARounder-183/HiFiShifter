@@ -14,8 +14,8 @@ export interface ClipContentFields {
     midiContentKind?: "midi_take" | "pitch_reference" | string | null;
     midiNoteCount?: number | null;
     midiTakeNoteCount?: number | null;
-    /** 这条 take 是不是音高来源（与内容种类正交）。 */
-    midiPitchSource?: boolean | null;
+    /** 音高来源的**派生规则**（与内容种类正交）。`null` / 缺省 = 不是来源。 */
+    midiPitchSource?: unknown;
 }
 
 export function resolveClipContentKind(
@@ -52,7 +52,13 @@ export function isMidiTakeClip(clip: ClipContentFields | null | undefined): bool
  */
 export function isPitchSourceClip(clip: ClipContentFields | null | undefined): boolean {
     if (!clip) return false;
-    if (clip.midiPitchSource === true) return true;
-    if (clip.midiPitchSource === false) return false;
+    /*
+     * 【为什么是"非空即来源"】载荷里的这个字段是**规则对象**
+     * （`{ channels, flatten, fill_gaps }`），`null` 才是"不是来源"。
+     * 旧载荷的布尔也落进这里：`true` 非空 ⇒ 来源，`false` 非空 ⇒ **也是来源** ——
+     * 那是唯一会骗人的形状，所以归一化（`normalizeMidiPitchSource`）必须在写进
+     * Redux 之前就把 `false` 折成 `null`。见 `helpersTakes` / `helpersTimeline`。
+     */
+    if (clip.midiPitchSource != null) return true;
     return resolveClipContentKind(clip) === "pitch_reference";
 }

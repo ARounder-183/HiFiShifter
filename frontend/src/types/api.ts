@@ -68,8 +68,13 @@ export interface TimelineClipTake {
     }>;
     midi_fill_gaps?: boolean;
     midi_content_kind?: "midi_take" | "pitch_reference";
-    /** 这条 take 是不是音高来源（与内容种类正交，见 features/midiEditor/pitchSource）。 */
-    midi_pitch_source?: boolean;
+    /**
+     * 音高来源的**派生规则**（与内容种类正交，见 features/midiEditor/pitchSource）。
+     *
+     * `null` / 缺省 = 不是来源。旧后端与旧插件回布尔，读的时候一并归一化。
+     */
+    midi_pitch_source?:
+        { channels?: number; flatten?: "highest" | "lowest"; fill_gaps?: boolean } | boolean | null;
     midi_take_note_count?: number;
     midi_take_length_sec?: number;
     midi_take_note_data?: Array<{
@@ -186,8 +191,13 @@ export interface TimelineClip {
     };
     midi_note_count?: number;
     midi_content_kind?: "midi_take" | "pitch_reference";
-    /** 这条 take 是不是音高来源（与内容种类正交，见 features/midiEditor/pitchSource）。 */
-    midi_pitch_source?: boolean;
+    /**
+     * 音高来源的**派生规则**（与内容种类正交，见 features/midiEditor/pitchSource）。
+     *
+     * `null` / 缺省 = 不是来源。旧后端与旧插件回布尔，读的时候一并归一化。
+     */
+    midi_pitch_source?:
+        { channels?: number; flatten?: "highest" | "lowest"; fill_gaps?: boolean } | boolean | null;
     midi_take_note_count?: number;
     midi_take_length_sec?: number;
     midi_take_note_data?: Array<{

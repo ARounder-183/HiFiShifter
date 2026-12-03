@@ -48,6 +48,9 @@ impl TimelineState {
         take_id: Option<&str>,
         update: crate::state::PitchSourceUpdate,
     ) -> Result<(), String> {
+        // 校验先行：命令层在 checkpoint 之前会再跑一遍（`validate_midi_pitch_source`），
+        // 这里再跑一次是为了让"直接调本方法"的调用方也拿到同一条错误。
+        self.validate_midi_pitch_source(clip_id, take_id, &update)?;
         let clip = self
             .clips
             .iter_mut()

@@ -1146,6 +1146,10 @@ pub(super) fn set_midi_pitch_source(
     update: crate::state::PitchSourceUpdate,
 ) -> crate::models::TimelineStatePayload {
     let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+    // 【先校验、后 checkpoint】失败（CAS 冲突 / 下标越界）不得留下一个空的撤销步。
+    if let Err(error) = tl.validate_midi_pitch_source(&clip_id, take_id.as_deref(), &update) {
+        return error_payload(&error);
+    }
     state.checkpoint_timeline(&tl, crate::state::HistoryOp::EditMidi);
     if let Err(error) = tl.set_midi_pitch_source(&clip_id, take_id.as_deref(), update) {
         return error_payload(&error);
@@ -1167,6 +1171,10 @@ pub(super) fn bake_midi_pitch_source(
     request: hifishifter_kernel::state::BakePitchSourceRequest,
 ) -> crate::models::TimelineStatePayload {
     let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+    // 【先校验、后 checkpoint】同 `set_midi_pitch_source`：失败的烘焙不留空撤销步。
+    if let Err(error) = tl.validate_bake_midi_pitch_source(&request) {
+        return error_payload(&error);
+    }
     state.checkpoint_timeline(&tl, crate::state::HistoryOp::EditMidi);
     let outcome = match tl.bake_midi_pitch_source(&request, "Pitch Source") {
         Ok(outcome) => outcome,

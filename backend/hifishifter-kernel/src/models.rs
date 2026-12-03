@@ -88,9 +88,13 @@ pub struct TimelineClipTake {
     /// MIDI **内容种类**（`midi_take` / `pitch_reference`）；不是角色。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub midi_content_kind: Option<String>,
-    /// 这条 take 是不是音高来源（I20）。与内容种类正交。
+    /// 音高来源的**派生规则**（I20）。`None` = 不是来源；与内容种类正交。
+    ///
+    /// 【为什么发规则而不是布尔】前端要自己画派生线（时间轴 body、参数编辑器），
+    /// 而"画成什么样"由 `channels` / `flatten` / `fill_gaps` 三个字段决定。
+    /// 发规则（3 个标量）比发结果（压平后上万段）小三个数量级。
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub midi_pitch_source: Option<bool>,
+    pub midi_pitch_source: Option<crate::midi_take::PitchSourceOptions>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub midi_take_note_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -158,7 +162,7 @@ impl TimelineClipTake {
                 crate::state::MidiContentKind::MidiTake => "midi_take".to_string(),
                 crate::state::MidiContentKind::PitchReference => "pitch_reference".to_string(),
             }),
-            midi_pitch_source: take.midi_take.as_ref().map(|data| data.has_pitch_source()),
+            midi_pitch_source: take.midi_take.as_ref().and_then(|data| data.pitch_source),
             midi_take_note_count: take.midi_take.as_ref().map(|data| data.notes.len()),
             midi_take_length_sec: take
                 .midi_take
@@ -291,9 +295,13 @@ pub struct TimelineClip {
     /// MIDI **内容种类**（`midi_take` / `pitch_reference`）；不是角色。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub midi_content_kind: Option<String>,
-    /// 这条 take 是不是音高来源（I20）。与内容种类正交。
+    /// 音高来源的**派生规则**（I20）。`None` = 不是来源；与内容种类正交。
+    ///
+    /// 【为什么发规则而不是布尔】前端要自己画派生线（时间轴 body、参数编辑器），
+    /// 而"画成什么样"由 `channels` / `flatten` / `fill_gaps` 三个字段决定。
+    /// 发规则（3 个标量）比发结果（压平后上万段）小三个数量级。
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub midi_pitch_source: Option<bool>,
+    pub midi_pitch_source: Option<crate::midi_take::PitchSourceOptions>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub midi_take_note_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]

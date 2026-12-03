@@ -31,7 +31,7 @@ export function useMidiTakeRefresh(args: {
         readonly midiTakeContentHash?: string;
         readonly midiTakeNoteCount?: number;
         readonly midiContentKind?: string;
-        readonly midiPitchSource?: boolean;
+        readonly midiPitchSource?: unknown;
     }[];
     readonly takeId: string;
     /** 作废在途写（迟到的回包不得覆盖重读结果）。 */
@@ -73,7 +73,7 @@ export function useMidiTakeRefresh(args: {
               boundTake.midiTakeContentHash ?? "",
               String(boundTake.midiTakeNoteCount ?? -1),
               boundTake.midiContentKind ?? "",
-              boundTake.midiPitchSource === true ? "src" : "",
+              boundTake.midiPitchSource != null ? "src" : "",
           ].join("|")
         : "";
 

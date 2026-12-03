@@ -40,6 +40,19 @@ export interface MidiPitchSourceOptions {
     readonly fillGaps: boolean;
 }
 
+/**
+ * 后端形状的规则（snake_case，与 `PitchSourceOptions` 一一对应）。
+ *
+ * 【为什么载荷里发规则而不是布尔】时间轴与参数编辑器要自己画派生线，"画成
+ * 什么样"由这三个字段决定。发规则（3 个标量）比发结果（压平后上万段）小三个
+ * 数量级。
+ */
+export interface MidiPitchSourcePayload {
+    readonly channels?: number;
+    readonly flatten?: MidiPitchFlattenMode;
+    readonly fill_gaps?: boolean;
+}
+
 /** 通道数（与声道身份板同一个数字）。 */
 export const MIDI_PITCH_SOURCE_CHANNEL_COUNT = 16;
 
@@ -70,6 +83,14 @@ export function clampPitchSourceMask(value: unknown): number {
  */
 export function normalizeMidiPitchSource(value: unknown): MidiPitchSourceOptions | null {
     if (value == null) return null;
+    /*
+     * 【为什么还认 `true`】第三轮之前的载荷里这个字段是布尔（"是不是来源"），
+     * 插件侧也有过一段只回布尔的历史。`true` 的唯一合理含义就是"是来源、
+     * 规则取默认"；`false` 与 `null` 同义（不是来源）。多认一个形状，换来
+     * "旧宿主里打开工程不丢参考线"。
+     */
+    if (value === true) return DEFAULT_MIDI_PITCH_SOURCE;
+    if (value === false) return null;
     if (typeof value !== "object") return null;
     const record = value as Record<string, unknown>;
     const rawFlatten = record.flatten;

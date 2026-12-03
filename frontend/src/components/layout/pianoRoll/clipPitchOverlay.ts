@@ -47,7 +47,7 @@ export interface ClipPitchOverlayClip {
     readonly midiNoteData?: readonly unknown[];
     readonly midiTakeNoteCount?: number;
     readonly midiContentKind?: "midi_take" | "pitch_reference";
-    readonly midiPitchSource?: boolean | null;
+    readonly midiPitchSource?: unknown;
 }
 
 export interface ClipPitchCurveData {
