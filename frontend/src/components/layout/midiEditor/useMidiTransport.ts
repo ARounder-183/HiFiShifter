@@ -23,6 +23,7 @@ import type { ClipInfo } from "../../../features/session/sessionTypes";
 import type { MidiEditorViewportApi } from "./useMidiViewportState";
 import { startMidiRulerSeek } from "./midiRulerSeek";
 import { resolveMidiSourceSeek } from "./midiSeekTarget";
+import { resolveMidiClipWindow } from "../../../features/midiEditor/itemWindow";
 import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 
 export interface MidiTransportArgs {
@@ -94,7 +95,7 @@ export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
      * 把播放头移到**源域**的某个位置。
      *
      * 三条纪律：吸附在源域做；源域 → 工程域只走 `resolveMidiSourceSeek`；
-     * 映射不出来时不动播放头（那里没有对应的工程时刻）。
+     * 落点钳到片段两端（点在片段外面就是片段的那一端，不回绕、也不是"没反应"）。
      */
     const seekToSource = React.useCallback(
         (sourceSec: number, noSnap: boolean) => {
@@ -106,18 +107,24 @@ export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
                 grid,
                 noSnap,
             });
-            if (project == null) return;
             dispatch(setPlayheadSec(project));
             void dispatch(seekPlayhead(project));
         },
         [clip, dispatch, grid, readDraftStartSec, snapEnabled],
     );
 
+    /**
+     * 定位到片段头：播放头到工程起点，视口滚到**源域窗口起点**。
+     *
+     * 【为什么不是滚到 0】`sourceStartSec = 2` 的裁剪片段上，滚到源 0 会让
+     * 片段头留在视口右侧 2 秒处 —— 用户按了"定位到片段头"，看到的却是一片空白
+     * 加一条偏在右边的边界线。时间轴的 `locateClipStart` 也是滚到片段自己的起点。
+     */
     const locateClipStart = React.useCallback(() => {
         if (!clip) return;
         dispatch(setPlayheadSec(clip.startSec));
         void dispatch(seekPlayhead(clip.startSec));
-        viewportRef.current.scrollToSec(0);
+        viewportRef.current.scrollToSec(resolveMidiClipWindow(clip).sourceStartSec);
     }, [clip, dispatch, viewportRef]);
 
     const seekClipEdge = React.useCallback(
@@ -126,7 +133,9 @@ export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
             const target = edge === "start" ? clip.startSec : clip.startSec + clip.lengthSec;
             dispatch(setPlayheadSec(target));
             void dispatch(seekPlayhead(target));
-            if (edge === "start") viewportRef.current.scrollToSec(0);
+            if (edge === "start") {
+                viewportRef.current.scrollToSec(resolveMidiClipWindow(clip).sourceStartSec);
+            }
         },
         [clip, dispatch, viewportRef],
     );

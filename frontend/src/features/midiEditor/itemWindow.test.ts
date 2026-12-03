@@ -8,6 +8,7 @@ import {
     projectToSource,
     resolveMidiItemWindow,
     sourceToProject,
+    sourceToProjectClamped,
 } from "./itemWindow";
 
 const base = {
@@ -168,6 +169,58 @@ describe("consumedSourceInterval —— 窗口真正消费的源域区间", () =
         const window = resolveMidiItemWindow({ ...base, lengthSec: 0 });
         const consumed = consumedSourceInterval(window);
         expect(consumed.endSec).toBeGreaterThanOrEqual(consumed.startSec);
+    });
+});
+
+describe("sourceToProjectClamped —— seek 钳到片段两端（不回绕）", () => {
+    it("正放：左侧之外钳到片段起点", () => {
+        const window = resolveMidiItemWindow({ ...base, sourceEndSec: 99 });
+        // 窗口 [2, 4)、工程 [10, 12)。
+        expect(sourceToProjectClamped(window, 0)).toBe(10);
+    });
+
+    it("正放：右侧之外钳到片段末端", () => {
+        const window = resolveMidiItemWindow({ ...base, sourceEndSec: 99 });
+        expect(sourceToProjectClamped(window, 99)).toBe(12);
+    });
+
+    it("正放：窗口内按速率线性映射", () => {
+        const window = resolveMidiItemWindow({ ...base, sourceEndSec: 99, playbackRate: 2 });
+        // 窗口 [2, 6)、速率 2 ⇒ 源 4 是工程 +1s。
+        expect(sourceToProjectClamped(window, 4)).toBe(11);
+    });
+
+    it("倒放：源窗口之前 = 工程**末端**", () => {
+        const window = resolveMidiItemWindow({ ...base, reversed: true, lengthSec: 2 });
+        // 窗口 [4, 6)、工程 [10, 12)；源 0 在窗口之前。
+        expect(sourceToProjectClamped(window, 0)).toBe(12);
+    });
+
+    it("倒放：源窗口之后 = 工程起点", () => {
+        const window = resolveMidiItemWindow({ ...base, reversed: true, lengthSec: 2 });
+        expect(sourceToProjectClamped(window, 99)).toBe(10);
+    });
+
+    it("倒放：窗口内按速率递减映射", () => {
+        const window = resolveMidiItemWindow({ ...base, reversed: true, lengthSec: 2 });
+        expect(sourceToProjectClamped(window, 5)).toBe(11);
+    });
+
+    it("Loop：多圈位置线性映射（不回绕到第 1 圈）", () => {
+        const window = resolveMidiItemWindow({ ...base, loopEnabled: true, lengthSec: 20 });
+        // 窗口起点 2、工程 [10, 30]；源 12 ⇒ 工程 20（第 3 圈）。
+        expect(sourceToProjectClamped(window, 12)).toBe(20);
+        // 超出末端 ⇒ 钳到 30。
+        expect(sourceToProjectClamped(window, 99)).toBe(30);
+    });
+
+    it("非有限输入 / 零长度都不会产生 NaN 或越界", () => {
+        const window = resolveMidiItemWindow({ ...base, sourceEndSec: 99 });
+        expect(sourceToProjectClamped(window, Number.NaN)).toBe(10);
+        const zero = resolveMidiItemWindow({ ...base, lengthSec: 0 });
+        const value = sourceToProjectClamped(zero, 3);
+        expect(Number.isFinite(value)).toBe(true);
+        expect(value).toBe(10);
     });
 });
 

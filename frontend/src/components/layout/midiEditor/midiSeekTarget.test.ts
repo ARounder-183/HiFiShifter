@@ -110,7 +110,15 @@ describe("resolveMidiSourceSeek", () => {
         ).toBe(3);
     });
 
-    it("循环片段把偏移折进一个周期", () => {
+    /*
+     * ★ 循环**不**回绕（第四轮改判）。
+     *
+     * 旧实现把偏移折进一个周期，于是"点击第 3 圈"会把播放头送回第 1 圈 —— 用户明明
+     * 指着一个位置，播放头跳到别处。回绕是**播放**的语义，不是定位的语义。
+     *
+     * 单圈片段（长度 = 周期）上，周期之外的源位置就是片段之外，钳到末端。
+     */
+    it("单圈 Loop：周期之外钳到片段末端，不回绕", () => {
         expect(
             resolveMidiSourceSeek({
                 sourceSec: 5,
@@ -119,10 +127,28 @@ describe("resolveMidiSourceSeek", () => {
                 grid: testGrid(0.25),
                 noSnap: false,
             }),
-        ).toBe(1);
+        ).toBe(4);
     });
 
-    it("源位置在窗口之前 ⇒ null（不猜一个工程位置）", () => {
+    it("多圈 Loop：第 3 圈的源位置落在第 3 圈的工程位置（线性，不回绕）", () => {
+        // 周期 4s、工程长度 20s = 5 圈；源 9s = 第 3 圈（8..12）里的第 1 秒。
+        expect(
+            resolveMidiSourceSeek({
+                sourceSec: 9,
+                clip: clip({
+                    loopEnabled: true,
+                    loopPeriodSec: 4,
+                    sourceEndSec: 4,
+                    lengthSec: 20,
+                }),
+                snapEnabled: false,
+                grid: testGrid(0.25),
+                noSnap: false,
+            }),
+        ).toBe(9);
+    });
+
+    it("源位置在窗口之前 ⇒ 钳到片段起点（不是 null，也不是回绕）", () => {
         expect(
             resolveMidiSourceSeek({
                 sourceSec: 0.5,
@@ -131,7 +157,43 @@ describe("resolveMidiSourceSeek", () => {
                 grid: testGrid(0.25),
                 noSnap: false,
             }),
-        ).toBeNull();
+        ).toBe(0);
+    });
+
+    it("源位置在窗口之后 ⇒ 钳到片段末端", () => {
+        // 片段工程范围 [10, 14]；源 99 远超窗口。
+        expect(
+            resolveMidiSourceSeek({
+                sourceSec: 99,
+                clip: clip({ startSec: 10 }),
+                snapEnabled: false,
+                grid: testGrid(0.25),
+                noSnap: false,
+            }),
+        ).toBe(14);
+    });
+
+    it("倒放：源窗口之前 = 工程**末端**，之后 = 工程起点（映射递减）", () => {
+        const reversed = clip({ startSec: 10, reversed: true });
+        // 窗口 [0,4] 倒放：源 0 ⇒ 工程 14；源 4 ⇒ 工程 10。
+        expect(
+            resolveMidiSourceSeek({
+                sourceSec: -5,
+                clip: reversed,
+                snapEnabled: false,
+                grid: testGrid(0.25),
+                noSnap: false,
+            }),
+        ).toBe(14);
+        expect(
+            resolveMidiSourceSeek({
+                sourceSec: 9,
+                clip: reversed,
+                snapEnabled: false,
+                grid: testGrid(0.25),
+                noSnap: false,
+            }),
+        ).toBe(10);
     });
 
     it("没有绑定片段：源域即工程域（空面板仍可定位）", () => {
@@ -180,15 +242,15 @@ describe("resolveMidiSourceSeek", () => {
         ).toBe(0);
     });
 
-    it("非法输入 ⇒ null", () => {
+    it("非法输入 ⇒ 片段起点（落点永远有答案）", () => {
         expect(
             resolveMidiSourceSeek({
                 sourceSec: Number.NaN,
-                clip: clip({}),
+                clip: clip({ startSec: 10 }),
                 snapEnabled: false,
                 grid: testGrid(0.25),
                 noSnap: false,
             }),
-        ).toBeNull();
+        ).toBe(10);
     });
 });

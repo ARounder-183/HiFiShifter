@@ -444,7 +444,13 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
          */
         const transport = midiSource("useMidiTransport.ts");
         expect(transport).toContain("resolveMidiSourceSeek");
-        expect(midiSource("midiSeekTarget.ts")).toContain("sourceToProject(");
+        /*
+         * seek 走的是**钳制**版本（I23 / D-02）：点在片段外面就是片段的那一端。
+         * 回绕版本 `sourceToProject` 仍在，但它服务的是鬼影（邻居片段的第 2 圈
+         * 音符确实落在第 2 圈的工程位置）—— 两个问题，两个函数。
+         */
+        expect(midiSource("midiSeekTarget.ts")).toContain("sourceToProjectClamped(");
+        expect(midiSource("midiSeekTarget.ts")).not.toContain("sourceToProject(");
         const model = midiSource("useMidiEditorModel.ts");
         // 两条路径都只经传输层，模型自己不再直接写播放头。
         expect(model).not.toContain("dispatch(setPlayheadSec(sec))");

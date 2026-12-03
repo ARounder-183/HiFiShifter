@@ -77,7 +77,7 @@ export function startMidiRulerSeek(args: MidiRulerSeekArgs): () => void {
     let frame: number | null = null;
     let disposed = false;
 
-    const resolveAt = (clientX: number): number | null => {
+    const resolveAt = (clientX: number): number => {
         const rect = args.ruler.getBoundingClientRect();
         const view = args.readViewport();
         const sourceSec = midiRulerSourceSecAt({
@@ -96,10 +96,12 @@ export function startMidiRulerSeek(args: MidiRulerSeekArgs): () => void {
         });
     };
 
+    /*
+     * 落点永远有答案（钳到片段两端，见 `resolveMidiSourceSeek`）：标尺上
+     * 任何一点都对应一个合法的工程位置，所以这里不再有"映射不出来就不动"的分支。
+     */
     const write = (clientX: number, commit: boolean) => {
-        const project = resolveAt(clientX);
-        if (project == null) return;
-        args.applyPlayhead(project, commit);
+        args.applyPlayhead(resolveAt(clientX), commit);
     };
 
     const cancelFrame = () => {

@@ -211,6 +211,57 @@ export function sourceToProject(window: MidiItemWindow, sourceSec: number): numb
     return window.projectStartSec + offset / window.playbackRate;
 }
 
+/**
+ * 源域位置 → 工程域位置，**钳制到片段两端**。
+ *
+ * # 与 `sourceToProject` 的分工
+ *
+ * - `sourceToProject`：回答"这个源位置**在不在**片段的工程范围里"，可以返回
+ *   `null`，也可以返回范围之外的值。鬼影用它 —— 一个 Loop 邻居的第 2 圈音符
+ *   确实落在第 2 圈的工程位置上。
+ * - 本函数：回答"点在片段外面时该跳到哪儿"。它**永远**有答案，而且答案永远在
+ *   `[projectStart, projectStart + projectLength]` 之内。
+ *
+ * # 为什么 Loop 不回绕
+ *
+ * 回绕是**播放**的语义（播到末端回到起点），不是**定位**的语义。旧实现把偏移
+ * 折进一个周期，于是点击第 3 圈会把播放头送回第 1 圈 —— 用户明明指着一个位置，
+ * 播放头跳到别处。
+ *
+ * 不回绕同时也是"第几圈"的正解：Loop 片段的工程长度 = 圈数 × 周期，所以源域
+ * 偏移与工程域偏移成**线性**关系，点击第 k 圈的位置自然落在第 k 圈的工程位置。
+ *
+ * # 为什么钳的是源域而不是工程域
+ *
+ * 倒放片段的源→工程映射是**递减**的：源越小，工程越大。先算工程位置再钳会让
+ * "窗口之前"与"窗口之后"都落到同一个端点。按源域两端钳，两个方向各自落在
+ * 正确的那一端。
+ *
+ * @param window 片段窗口。
+ * @param sourceSec 源域秒（非有限值按窗口起点处理）。
+ * @returns 工程域秒，恒在片段范围内。
+ */
+export function sourceToProjectClamped(window: MidiItemWindow, sourceSec: number): number {
+    const min = window.projectStartSec;
+    const max = window.projectStartSec + window.projectLengthSec;
+    if (!Number.isFinite(sourceSec)) return min;
+    if (window.sourceSpanSec <= EPS) return min;
+    /*
+     * 源域的两端：起点固定，另一端随方向取。
+     *
+     * - 正放 / Loop：末端是 `midiItemEndSourceSec`（随长度走）；
+     * - 倒放：可点的源域上界是存储窗口的**右缘**（工程末端在左缘，映射后
+     *   自然落在 `projectStart + length`）。
+     */
+    const highSec = window.reversed ? window.sourceEndSec : midiItemEndSourceSec(window);
+    const clamped = Math.min(highSec, Math.max(window.sourceStartSec, sourceSec));
+    const offset = window.reversed
+        ? window.sourceEndSec - clamped
+        : clamped - window.sourceStartSec;
+    const project = min + Math.max(0, offset) / window.playbackRate;
+    return Math.min(max, Math.max(min, project));
+}
+
 /** 工程域秒 → 源域秒（`sourceToProject` 的逆）。 */
 export function projectToSource(window: MidiItemWindow, projectSec: number): number | null {
     if (!Number.isFinite(projectSec)) return null;

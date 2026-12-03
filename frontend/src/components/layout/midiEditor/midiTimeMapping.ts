@@ -31,6 +31,7 @@ import type { ClipInfo } from "../../../features/session/sessionTypes";
 import {
     resolveMidiClipWindow,
     sourceToProject as windowSourceToProject,
+    sourceToProjectClamped as windowSourceToProjectClamped,
 } from "../../../features/midiEditor/itemWindow";
 import type { TempoMap, TempoMapScaleData, TempoPoint } from "../../../utils/tempoMap";
 import { scaleKeyForSignature } from "../../../utils/musicalScales";
@@ -71,18 +72,30 @@ const TIME_EPSILON_SEC = 1e-6;
  * 1. 取片段实际消费的源窗口 [start, end)；
  * 2. 源秒 → 窗口内偏移（反向片段从右端量起）；
  * 3. 偏移小于 0 = 落在窗口**之前**（反向时是之后）⇒ 无法映射，返回 null；
- * 4. 循环片段把偏移折进一个周期（源域里同一个位置可能对应多个工程时刻，
- *    取离窗口起点最近的那个 —— 与播放头"从片段起点开始播"的直觉一致）；
+ * 4. 循环片段把偏移折进一个周期（源域里同一个位置可能对应多个工程时刻）；
  * 5. 偏移 ÷ 播放速率 + 片段起点 = 工程秒。
  *
- * 【为什么不夹到窗口内】超出窗口右侧（非反向）是合法点击：标尺一直画到片段
- * 结尾之后，用户点在那里就是想把播放头放到片段末尾之后。夹住会让点击"没反应"。
- * 只有**左侧**（源域窗口之前）无法表达任何工程位置，才返回 null。
+ * 【为什么不夹到窗口内】这个函数回答的是"这个源位置**在不在**片段的工程范围里"，
+ * 可以返回范围之外的值，也可以返回 null —— **鬼影**需要它：一个 Loop 邻居的第 2 圈
+ * 音符确实落在第 2 圈的工程位置上。需要"点在片段外面时该跳到哪儿"的调用方走
+ * {@link sourceToProjectClamped}，那是另一个问题。
  *
  * @returns 工程域秒；源位置无法映射时为 null。
  */
 export function sourceToProject(clip: ClipInfo, sourceSec: number): number | null {
     return windowSourceToProject(resolveMidiClipWindow(clip), sourceSec);
+}
+
+/**
+ * 源域秒 → 工程域秒，**钳制到片段两端**（seek 用）。
+ *
+ * 与 {@link sourceToProject} 的唯一差别：这里回答"点在片段外面时该跳到哪儿"。
+ * "片段外面"没有任何可回绕的位置 —— 回绕是播放的语义，不是定位的语义。
+ *
+ * @returns 工程域秒，恒在片段范围内。
+ */
+export function sourceToProjectClamped(clip: ClipInfo, sourceSec: number): number {
+    return windowSourceToProjectClamped(resolveMidiClipWindow(clip), sourceSec);
 }
 
 /**
