@@ -16,6 +16,11 @@ import {
 } from "../../timeline";
 import type { AppDispatch } from "../../../../app/store";
 import type React from "react";
+import {
+    resolveDropRegion,
+    resolveDropTarget,
+    type DropRect,
+} from "../../../../features/timeline/dropRegion";
 
 type DropPreview = {
     path: string;
@@ -29,8 +34,16 @@ type Deps = {
     tauriDraggedPathRef: React.MutableRefObject<string | null>;
     tauriLastDropPathRef: React.MutableRefObject<string | null>;
     tauriDropHandledAtRef: React.MutableRefObject<number>;
-    beatFromClientX: (clientX: number, rect: DOMRect, scrollLeft: number) => number;
-    dragScrollLeftOf: (el: HTMLElement) => number;
+    /** 时间轴视口矩形（client 坐标）；没挂载时为 null。 */
+    viewRect: () => DropRect | null;
+    /** 轨道头列矩形；没挂载时为 null。 */
+    headerRect: () => DropRect | null;
+    /** 模式无关的水平滚动量（内核模式下 DOM 容器的 scrollLeft 恒为 0）。 */
+    scrollLeftPx: () => number;
+    pxPerSec: number;
+    playheadSec: number;
+    /** 落点吸附（与拖动同一条网格）。 */
+    snapDropStartSec: (sec: number, trackId: string | null) => number;
     resolveTrackIdAtClientY: (clientY: number) => string | null;
     dropPreview: DropPreview | null;
     setDropPreview: React.Dispatch<React.SetStateAction<DropPreview | null>>;
@@ -51,8 +64,12 @@ export function useTimelineFileDrop({
     tauriDraggedPathRef,
     tauriLastDropPathRef,
     tauriDropHandledAtRef,
-    beatFromClientX,
-    dragScrollLeftOf,
+    viewRect,
+    headerRect,
+    scrollLeftPx,
+    pxPerSec,
+    playheadSec,
+    snapDropStartSec,
     resolveTrackIdAtClientY,
     dropPreview,
     setDropPreview,
@@ -60,6 +77,35 @@ export function useTimelineFileDrop({
     dispatch,
     onDirectMidiImport,
 }: Deps) {
+    /**
+     * 这一次拖放的接收者与落点（I26）。
+     *
+     * 【为什么事件挂在面板根、x 却从视口算】拖到轨道头也是拖到时间轴上（S-10），
+     * 而轨道头在视口左侧之外。事件挂在面板根才能同时收到两处；x 必须从**视口**
+     * 矩形算，否则面板根的左缘（= 轨道头左缘）会让落点整体偏移一个轨道头宽度。
+     */
+    const dropTargetAt = (e: { clientX: number; clientY: number }) => {
+        const view = viewRect();
+        if (!view) return null;
+        const region = resolveDropRegion({
+            point: { x: e.clientX, y: e.clientY },
+            timelineView: view,
+            timelineHeader: headerRect(),
+            paramEditor: null,
+        });
+        return resolveDropTarget({
+            region,
+            clientX: e.clientX,
+            clientY: e.clientY,
+            viewRect: view,
+            scrollLeftPx: scrollLeftPx(),
+            pxPerSec,
+            playheadSec,
+            trackIdAt: resolveTrackIdAtClientY,
+            snap: snapDropStartSec,
+        });
+    };
+
     const handleTimelineDragOver = (e: React.DragEvent<HTMLDivElement>) => {
         const dt = e.dataTransfer;
         const tauriPath = tauriDraggedPathRef.current;
@@ -73,12 +119,16 @@ export function useTimelineFileDrop({
          */
         const customPath = dt?.getData?.("application/x-hifishifter-path") ?? "";
         if (!isTauri && !hasFileDrag(dt) && !hasDomFile && !customPath && !tauriPath) return;
-        e.preventDefault();
         const info = extractLocalFilePath(dt);
-        const el = e.currentTarget as HTMLDivElement;
-        const bounds = el.getBoundingClientRect();
-        const beat = beatFromClientX(e.clientX, bounds, dragScrollLeftOf(el));
-        const trackId = resolveTrackIdAtClientY(e.clientY);
+        const target = dropTargetAt(e);
+        // 不是我的落点（面板外 / 参数编辑器）⇒ 不认领这次拖放，预览清掉。
+        if (!target) {
+            if (dropPreview !== null) setDropPreview(null);
+            return;
+        }
+        e.preventDefault();
+        const beat = target.startSec;
+        const trackId = target.trackId;
         const path = info?.path || customPath || tauriPath || "";
         const fileName =
             info?.name ||
@@ -160,11 +210,16 @@ export function useTimelineFileDrop({
         }
 
         const info = extractLocalFilePath(dt);
-        const el = e.currentTarget as HTMLDivElement;
-        const bounds = el.getBoundingClientRect();
-        const beat = beatFromClientX(e.clientX, bounds, dragScrollLeftOf(el));
-        const trackId = resolveTrackIdAtClientY(e.clientY);
+        /*
+         * 落点由位置决定（I26）：落在参数编辑器或面板外时**不处理**。
+         * 旧实现挂在校滚容器上，于是拖到轨道头什么都不会发生（S-10）；
+         * 而两条通道各自判断"是不是我的"，又会让同一个文件被导入两次。
+         */
+        const target = dropTargetAt(e);
+        const beat = target?.startSec ?? playheadSec;
+        const trackId = target?.trackId ?? null;
         setDropPreview(null);
+        if (!target) return;
         const resolvedPath = info?.path || customPath || lastTauriDropPath || tauriPath;
         if (resolvedPath) {
             tauriDraggedPathRef.current = null;

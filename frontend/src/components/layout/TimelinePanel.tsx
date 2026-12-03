@@ -629,6 +629,8 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
             setProjectActionMenu,
             pxPerSec,
             rowHeight,
+            // 轨道头也是拖放接收者（落点 = 播放头）：原生通道需要它的宽度。
+            dropHeaderWidthPx: trackHeaderWidthPx,
             onMidiDrop: (payload) => {
                 // 拖入 .mid 的**默认**行为：立即导入。想挑轨道走文件菜单的
                 // 「导入 MIDI（选择轨道）…」，那条路径会显式打开选择器。
@@ -646,7 +648,6 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
      * @returns 当前水平滚动量（CSS px）。
      */
     const {
-        dragScrollLeftOf,
         handleKernelSeek,
         handleKernelSeekTo,
         handleKernelSelectClip,
@@ -1083,9 +1084,25 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
         tauriDraggedPathRef,
         tauriLastDropPathRef,
         tauriDropHandledAtRef,
-        beatFromClientX,
-        dragScrollLeftOf,
-        resolveTrackIdAtClientY,
+        /*
+         * 几何全部来自**视口**与**轨道头**两个矩形，而不是事件目标：
+         * HTML5 处理器挂在面板根（轨道头 + 视口），用面板根算 x 会整体偏移一个
+         * 轨道头宽度 —— 落点永远偏左（I26 的另一半：位置决定接收者，也决定落点）。
+         */
+        viewRect: () => viewportAccess.getRect(),
+        headerRect: () => trackHeaderRef.current?.getBoundingClientRect() ?? null,
+        scrollLeftPx: () => viewportAccess.getScrollLeft(),
+        pxPerSec,
+        playheadSec: s.playheadSec ?? 0,
+        snapDropStartSec: (sec, trackId) =>
+            s.timelineSnap.enabled
+                ? snapTimeline(sec, "clip", {
+                      anchorTrackId: trackId,
+                      originSec: sec,
+                      highlight: { sources: [{ trackId }] },
+                  })
+                : sec,
+        resolveTrackIdAtClientY: resolveDropTrackIdAtClientY,
         dropPreview,
         setDropPreview,
         ensureDropPreviewDuration,
@@ -1144,6 +1161,23 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                             }
                         });
                     }
+                }}
+                /*
+                 * 拖放处理器挂在**面板根**（轨道头 + 标尺 + 轨道区），不是轨道区。
+                 *
+                 * 【为什么】轨道头也是时间轴的一部分：拖到轨道头 = 在该轨道、以播放头
+                 * 为起点导入（REAPER 的 TCP 拖放惯例）。挂在轨道区时轨道头没有任何
+                 * 接收者，拖上去什么都不发生（S-10）。而"这一次是谁的"由位置唯一决定
+                 * （`resolveDropRegion`），所以两个接收者不会各接一次。
+                 */
+                onDragOver={handleTimelineDragOver}
+                onDrop={handleTimelineDrop}
+                onDragLeave={(event) => {
+                    const related = event.relatedTarget as Node | null;
+                    if (related !== null && event.currentTarget.contains(related)) {
+                        return;
+                    }
+                    setDropPreview(null);
                 }}
             >
                 {/*
@@ -1316,20 +1350,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                                               contentHeight,
                                           }
                                 }
-                                onDragOver={handleTimelineDragOver}
-                                onDrop={handleTimelineDrop}
-                                // 拖出容器即清掉落点预览。旧实现（`TimelineScrollArea`
-                                // 的 `onDragLeave`）同源：只看 `relatedTarget` 是否仍在
-                                // 容器内——子元素之间移动也会触发 `dragleave`，不加这层
-                                // 判断会把预览抖掉。缺了它，把文件拖出时间轴后预览会一直
-                                // 挂着（没有任何后续事件会清它）。
-                                onDragLeave={(event) => {
-                                    const related = event.relatedTarget as Node | null;
-                                    if (related !== null && event.currentTarget.contains(related)) {
-                                        return;
-                                    }
-                                    setDropPreview(null);
-                                }}
+                                // 拖放处理器在**面板根**（见那里的说明）：轨道头也是接收者。
                                 // 预览内层元素的 ref：`useTimelineDragDrop` 拖动期间
                                 // 直接写它的 style 移动预览（不 setState）。不接上时
                                 // 同一条轨道内移动指针预览不动（见该 prop 的说明）。
