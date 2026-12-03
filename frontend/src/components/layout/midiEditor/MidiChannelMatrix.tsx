@@ -42,6 +42,13 @@ export interface MidiChannelMatrixProps {
     /** 模板文案（「通道 {channel}」这类需要插值的标签）。 */
     readonly tVars: (key: MessageKey, vars: Record<string, string | number>) => string;
     /**
+     * 这一枚矩阵的**无障碍名**。
+     *
+     * 【为什么必须能覆盖】设置对话框里并排两枚（可见 / 试听），它们此前共用一个
+     * 名字 —— 屏幕阅读器读到的是两个同名分组，用户分不清哪一个是哪一个。
+     */
+    readonly label?: string;
+    /**
      * 当前主题（决定色块取哪一套身份色）。
      *
      * 【为什么必填】两套主题同色相、不同明度：拿错一套不会报错，只会让矩阵里的
@@ -57,11 +64,11 @@ export interface MidiChannelMatrixProps {
  * 试听设置撑成两屏。4×4 也让"通道 1–4 / 5–8"这类分组一眼可数。
  */
 export function MidiChannelMatrix(props: MidiChannelMatrixProps) {
-    const { value, onPatch, t, tVars, theme } = props;
+    const { value, onPatch, t, tVars, theme, label } = props;
     return (
         <div
             role="group"
-            aria-label={t("midi_preview_channels")}
+            aria-label={label ?? t("midi_preview_channels")}
             className="grid grid-cols-4 gap-1"
         >
             {MIDI_CHANNEL_INDICES.map((channel) => {

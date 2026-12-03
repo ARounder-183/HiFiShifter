@@ -68,7 +68,9 @@ import { MIDI_GRID_SIZE_CHOICES } from "../../../features/midiEditor/settings";
 import { midiLaneLabel } from "../../../features/midiEditor/labels";
 import {
     MIDI_CHANNEL_ALL,
+    MIDI_CHANNEL_COUNT,
     MIDI_CHANNEL_INDICES,
+    countChannels,
     midiChannelBit,
 } from "../../../features/midiEditor/channels";
 import { pitchSourceMaskLabel } from "../../../features/midiEditor/pitchSource";
@@ -117,6 +119,21 @@ function collectStatuses(shell: MidiShellModel): MidiStatusEntry[] {
     }
     if (shell.takeReadonly) {
         out.push({ tone: "warning", text: t("midi_take_readonly") });
+    }
+    /*
+     * 被隐藏的通道必须说出来（S-08）。
+     *
+     * 【为什么这是一条状态而不是一个开关】隐藏之后音符**真的不在屏幕上**了：
+     * 用户拖入一段 MIDI、点了"只显示选中通道"，然后看到一条空卷帘 —— 没有这条
+     * 状态片，唯一的解释是他以为导入失败了。"隐藏 ≠ 静音"这句解释放在设置
+     * 对话框的矩阵旁；这里只说"现在藏了几个"。
+     */
+    const hiddenChannels = MIDI_CHANNEL_COUNT - countChannels(shell.midiSettings.visibleChannels);
+    if (hiddenChannels > 0) {
+        out.push({
+            tone: "neutral",
+            text: tVars("midi_hidden_channels", { n: hiddenChannels }),
+        });
     }
     if (shell.snapshot?.pitchSource) {
         /*

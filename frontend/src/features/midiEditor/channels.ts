@@ -53,6 +53,23 @@ export function toggleChannelBit(current: number, channel: number): number {
 }
 
 /**
+ * 掩码里有几位是亮的（= 有几个通道）。
+ *
+ * 【为什么需要它】"已隐藏 N 个通道"要一个数，而不是一个 16 位整数。
+ * 直接 `toString(2)` 数 '1' 会在负数与越界值上给出无意义的结果；这里先夹到 16 位。
+ */
+export function countChannels(mask: number): number {
+    if (!Number.isFinite(mask)) return 0;
+    let bits = Math.trunc(mask) & MIDI_CHANNEL_ALL;
+    let count = 0;
+    while (bits !== 0) {
+        bits &= bits - 1;
+        count += 1;
+    }
+    return count;
+}
+
+/**
  * 一组音符出现过的通道（升序、去重）。
  *
  * 【为什么要有这个函数】菜单的"准入"与命令的"效果"必须读同一个数组（I25）。

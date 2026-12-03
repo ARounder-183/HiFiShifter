@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 
 import {
     MIDI_CHANNEL_ALL,
+    countChannels,
     midiChannelBit,
     selectionChannelsOf,
     toggleChannelBit,
@@ -51,5 +52,18 @@ describe("掩码位", () => {
         expect(once & (1 << 3)).toBe(0);
         expect(toggleChannelBit(once, 3)).toBe(MIDI_CHANNEL_ALL);
         expect(toggleChannelBit(MIDI_CHANNEL_ALL, 40)).toBe(MIDI_CHANNEL_ALL);
+    });
+});
+describe("countChannels", () => {
+    it("数的是亮的位，不是位数上限", () => {
+        expect(countChannels(0xffff)).toBe(16);
+        expect(countChannels(0)).toBe(0);
+        expect(countChannels(0b101)).toBe(2);
+    });
+
+    it("越界与非法值不产生假数（掩码先夹到 16 位）", () => {
+        expect(countChannels(-1)).toBe(16);
+        expect(countChannels(0x1ffff)).toBe(16);
+        expect(countChannels(Number.NaN)).toBe(0);
     });
 });

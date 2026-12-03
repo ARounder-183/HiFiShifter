@@ -710,6 +710,14 @@ export function hideUnselectedChannels(ctx: MidiCommandContext) {
     const mask = pitchSourceChannelMask(ctx.selectionChannels);
     if (mask === 0) return;
     patchMidiSettings(ctx, { visibleChannels: mask });
+    /*
+     * 藏起来之后必须说一句（D-12）。
+     *
+     * 【为什么这条反馈不是装饰】这条命令的**直接效果是让音符从屏幕上消失**。
+     * 用户看到一条空卷帘时，唯一合理的推断是"导入失败 / 数据丢了"；而它其实只是
+     * 被过滤掉了。状态片还会常驻一条"已隐藏 N 个通道"，这句是一次性确认。
+     */
+    ctx.showNotice(ctx.t("midi_hidden_channels_notice"));
 }
 
 /** 恢复"全部通道可见"。 */

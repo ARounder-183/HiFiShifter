@@ -112,7 +112,7 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
         readoutDuration: (sec: number) => sec.toFixed(2) + "s",
         noteClipboard: [] as unknown[],
         followArrangeGrid: false,
-        midiSettings: { defaultChannel: 0, noteLength: "1/16" },
+        midiSettings: { defaultChannel: 0, noteLength: "1/16", visibleChannels: 0xffff },
         snapModifierKeybinding: { key: "shift" },
         // 音高来源按钮的右键菜单：同一份条目（真实模型由 `midiSubmenuEntries` 生成）。
         pitchSourceMenuEntries: [],
@@ -348,6 +348,22 @@ test("音高来源按钮：状态来自快照，左键走 pitchSourceEnabled", a
     expect(model.runCommand).toHaveBeenCalledWith("pitchSourceEnabled");
 });
 
+/*
+ * 隐藏通道的状态片（D-12 / S-08）。
+ *
+ * 【为什么必须有】隐藏通道的直接效果是音符**从屏幕上消失**。用户拖入一段 MIDI、
+ * 点了"只显示选中通道"，然后看到一条空卷帘 —— 没有这条状态片，唯一的解释是
+ * "导入失败了"。
+ */
+test("隐藏了通道就在状态片上说出来（数字是真的）", async () => {
+    await mount(makeModel({ midiSettings: { visibleChannels: 0b0000000000000111 } }));
+    expect(host.textContent ?? "").toContain(enUS.midi_hidden_channels.replace("{n}", "13"));
+});
+
+test("通道全可见时没有这条状态片（不占位）", async () => {
+    await mount(makeModel({ midiSettings: { visibleChannels: 0xffff } }));
+    expect(host.textContent ?? "").not.toContain(enUS.midi_hidden_channels.replace("{n}", "0"));
+});
 test("来源关着时按钮不亮，但仍在（它是开关，不是状态片）", async () => {
     await mount(makeModel({ snapshot: { role: "midi_take", pitchSource: null } }));
     const button = host.querySelector<HTMLButtonElement>(

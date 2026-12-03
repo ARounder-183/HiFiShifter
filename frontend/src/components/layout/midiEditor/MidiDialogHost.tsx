@@ -118,6 +118,9 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
                 <MidiSettingsDialog
                     snapModifierKeybinding={props.snapModifierKeybinding}
                     settings={props.settings}
+                    preview={props.preview}
+                    applyPreview={props.applyPreview}
+                    channelTheme={props.channelTheme}
                     patchSettings={props.patchSettings}
                     scaleHighlightAlways={props.scaleHighlightAlways}
                     toggleScaleHighlight={props.toggleScaleHighlight}

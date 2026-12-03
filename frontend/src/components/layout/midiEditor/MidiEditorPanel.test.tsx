@@ -116,6 +116,7 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiEditor
             swingEnabled: false,
             swingPercent: 0,
             noteLength: "1/16",
+            visibleChannels: 0xffff,
         },
         patchMidiSettings: noop,
         snapModifierKeybinding: { key: "shift" },

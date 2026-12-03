@@ -16,6 +16,10 @@ import type { ReactNode } from "react";
 import { AppDialog } from "../../../ui/Dialog";
 import { AppField, AppForm, AppSwitchRow } from "../../../ui/Field";
 import { AppNumberField, AppSelect } from "../../../ui";
+import { MIDI_CHANNEL_ALL } from "../../../features/midiEditor/channels";
+import type { MidiChannelTheme } from "../../../features/midiEditor/channelIdentity";
+import type { MidiPreviewSettings } from "../../../features/midiEditor/types";
+import { MidiChannelMatrix } from "./MidiChannelMatrix";
 import { MIDI_GRID_SIZE_CHOICES } from "../../../features/midiEditor/settings";
 import type { MidiEditorSettings } from "../../../features/midiEditor/settings";
 import { midiChannelOptions } from "../../../features/midiEditor/channels";
@@ -36,6 +40,16 @@ export interface MidiSettingsDialogProps extends MidiText {
     /** 免吸附修饰键的主绑定（`modifier.noteNoSnap`）：这里只用来**解释**它。 */
     readonly snapModifierKeybinding: Keybinding;
     readonly settings: MidiEditorSettings;
+    /**
+     * 试听设置（`null` = 还没有快照）。
+     *
+     * 【为什么设置对话框要它】"可见通道"与"试听通道"是同一个 16 位矩阵的两种
+     * 语义，而它们此前分居两个对话框：一个藏起来就不见了（可见性只在工具条右键
+     * 菜单里），一个要再开一个窗口。放在同一节里，"隐藏 ≠ 静音"才有地方讲。
+     */
+    readonly preview: MidiPreviewSettings | null;
+    readonly applyPreview: (draft: MidiPreviewSettings) => void;
+    readonly channelTheme: MidiChannelTheme;
     readonly patchSettings: (patch: Partial<MidiEditorSettings>) => void;
     readonly scaleHighlightAlways: boolean;
     readonly toggleScaleHighlight: () => void;
@@ -45,6 +59,9 @@ export interface MidiSettingsDialogProps extends MidiText {
 export function MidiSettingsDialog({
     snapModifierKeybinding,
     settings,
+    preview,
+    applyPreview,
+    channelTheme,
     patchSettings,
     scaleHighlightAlways,
     toggleScaleHighlight,
@@ -183,6 +200,56 @@ export function MidiSettingsDialog({
                             />
                         </AppField>
                     </div>
+                </Section>
+
+                <div className="my-1 h-px bg-qt-border" />
+
+                {/*
+                 * 通道一节（D-12 / S-08）：可见性与试听各一枚矩阵。
+                 *
+                 * 【为什么两枚而不是一枚】它们是**两件事**：隐藏只影响画什么，试听只影响
+                 * 听什么。合成一枚会造出"我看不见它，所以它也听不见"这条错误推论 ——
+                 * 而这正是用户最常问的那个问题。
+                 */}
+                <Section title={t("midi_settings_section_channels")}>
+                    <AppField
+                        label={t("midi_settings_visible_channels")}
+                        hint={t("midi_settings_visible_channels_hint")}
+                    >
+                        <MidiChannelMatrix
+                            label={t("midi_settings_visible_channels")}
+                            value={settings.visibleChannels}
+                            onPatch={(updater) =>
+                                patchSettings({
+                                    visibleChannels:
+                                        updater(settings.visibleChannels) & MIDI_CHANNEL_ALL,
+                                })
+                            }
+                            t={t}
+                            tVars={tVars}
+                            theme={channelTheme}
+                        />
+                    </AppField>
+                    {preview ? (
+                        <AppField
+                            label={t("midi_settings_audible_channels")}
+                            hint={t("midi_settings_audible_channels_hint")}
+                        >
+                            <MidiChannelMatrix
+                                label={t("midi_settings_audible_channels")}
+                                value={preview.channels}
+                                onPatch={(updater) =>
+                                    applyPreview({
+                                        ...preview,
+                                        channels: updater(preview.channels) & MIDI_CHANNEL_ALL,
+                                    })
+                                }
+                                t={t}
+                                tVars={tVars}
+                                theme={channelTheme}
+                            />
+                        </AppField>
+                    ) : null}
                 </Section>
 
                 <div className="my-1 h-px bg-qt-border" />

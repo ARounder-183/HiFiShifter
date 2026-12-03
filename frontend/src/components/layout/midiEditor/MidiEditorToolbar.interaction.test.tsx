@@ -103,7 +103,7 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
         openDialog,
         isPlaying: false,
         locateClipStart: vi.fn(),
-        midiSettings: { defaultChannel: 0, noteLength: "1/16" },
+        midiSettings: { defaultChannel: 0, noteLength: "1/16", visibleChannels: 0xffff },
         snapModifierKeybinding: { key: "shift" },
         pitchSourceMenuEntries: [],
     };

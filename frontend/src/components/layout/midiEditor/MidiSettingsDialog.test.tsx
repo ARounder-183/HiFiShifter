@@ -37,6 +37,15 @@ function makeProps(overrides: Partial<Record<string, unknown>> = {}) {
         tVars: (key: string, vars: Record<string, string | number>) => key + JSON.stringify(vars),
         snapModifierKeybinding: { key: "shift", modifierOnly: true, shift: true },
         settings: { ...DEFAULT_MIDI_EDITOR_SETTINGS } as MidiEditorSettings,
+        preview: {
+            enabled: true,
+            gainDb: -12,
+            timbre: "soft_sine" as const,
+            polyphony: 32,
+            channels: 0xffff,
+        },
+        applyPreview: vi.fn(),
+        channelTheme: "dark" as const,
         patchSettings: vi.fn(),
         scaleHighlightAlways: false,
         toggleScaleHighlight: vi.fn(),
@@ -173,4 +182,49 @@ test("网格与吸附一节解释免吸附修饰键，键名来自绑定", async
 test("免吸附键绑定为「无」时不写这句话（没有键可按住）", async () => {
     await mountDialog(makeProps({ snapModifierKeybinding: { key: "__none__" } }));
     expect(document.body.querySelector("[data-hs-midi-snap-modifier-hint]")).toBeNull();
+});
+/*
+ * 通道一节（D-12 / S-08）：可见与试听是**两枚**矩阵，而且可见那一条要写清
+ * "隐藏 ≠ 静音"。合成一枚会造出"我看不见它，所以它也听不见"这条错误推论。
+ */
+test("通道一节：可见与试听两枚矩阵都在，且各有无障碍名", async () => {
+    await mountDialog(makeProps());
+    const groups = Array.from(document.body.querySelectorAll<HTMLElement>('[role="group"]'));
+    const labels = groups.map((node) => node.getAttribute("aria-label") ?? "");
+    expect(labels).toContain("midi_settings_visible_channels");
+    expect(labels).toContain("midi_settings_audible_channels");
+    // 16 位矩阵 = 16 颗按钮，两枚共 32 颗。
+    expect(
+        groups
+            .filter(
+                (node) => node.getAttribute("aria-label") === "midi_settings_visible_channels",
+            )[0]!
+            .querySelectorAll("button").length,
+    ).toBe(16);
+});
+
+test("可见通道的说明写清「隐藏 ≠ 静音」", async () => {
+    await mountDialog(makeProps());
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("midi_settings_visible_channels_hint");
+    expect(text).toContain("midi_settings_audible_channels_hint");
+});
+
+test("点可见矩阵里的通道立刻 patch visibleChannels", async () => {
+    const model = makeProps({
+        settings: {
+            ...DEFAULT_MIDI_EDITOR_SETTINGS,
+            visibleChannels: 0xffff,
+        } as MidiEditorSettings,
+    });
+    await mountDialog(model);
+    const group = Array.from(document.body.querySelectorAll<HTMLElement>('[role="group"]')).find(
+        (node) => node.getAttribute("aria-label") === "midi_settings_visible_channels",
+    );
+    expect(group, "找不到可见通道矩阵").not.toBeNull();
+    await act(async () => {
+        group!.querySelectorAll("button")[0]!.click();
+    });
+    const patch = model.patchSettings as unknown as ReturnType<typeof vi.fn>;
+    expect(patch).toHaveBeenCalledWith({ visibleChannels: 0xfffe });
 });
