@@ -46,7 +46,15 @@ type Deps = {
     /** 模式无关的水平滚动量（内核模式下 DOM 容器的 scrollLeft 恒为 0）。 */
     scrollLeftPx: () => number;
     pxPerSec: number;
-    playheadSec: number;
+    /**
+     * 播放头（秒）—— **读的时候才取**，不是渲染期捕获的常数。
+     *
+     * 【为什么必须是 getter】面板的会话选集刻意忽略 `playheadSec`（播放时 30 Hz
+     * 变化，见 `TIMELINE_VOLATILE_SESSION_KEYS`）：捕获成 prop 的话，这个值会冻结在
+     * "上一次因为别的字段变化而重渲染"的那一刻。播放中拖一个 .mid 到轨道头，落点
+     * 就成了几秒前的光标位置 —— 而"轨道头 = 在播放头处导入"正是这条通道的定义。
+     */
+    playheadSec: () => number;
     /** 落点吸附（与拖动同一条网格）。 */
     snapDropStartSec: (sec: number, trackId: string | null) => number;
     resolveTrackIdAtClientY: (clientY: number) => string | null;
@@ -105,7 +113,7 @@ export function useTimelineFileDrop({
             viewRect: view,
             scrollLeftPx: scrollLeftPx(),
             pxPerSec,
-            playheadSec,
+            playheadSec: playheadSec(),
             trackIdAt: resolveTrackIdAtClientY,
             snap: snapDropStartSec,
         });
@@ -220,7 +228,7 @@ export function useTimelineFileDrop({
          * 而两条通道各自判断"是不是我的"，又会让同一个文件被导入两次。
          */
         const target = dropTargetAt(e);
-        const beat = target?.startSec ?? playheadSec;
+        const beat = target?.startSec ?? playheadSec();
         const trackId = target?.trackId ?? null;
         setDropPreview(null);
         if (!target) return;

@@ -84,6 +84,29 @@ describe("G-ONE-DROP-OWNER", () => {
         expect(drop).not.toContain("currentTarget");
     });
 });
+describe("G-DROP-PLAYHEAD-LIVE", () => {
+    /*
+     * 轨道头的落点是"播放头"，而播放头在播放时 30 Hz 变化。面板的会话选集刻意
+     * **忽略**它（`TIMELINE_VOLATILE_SESSION_KEYS`）—— 于是"渲染期捕获成一个
+     * prop"会让这个值冻结在上一次因为别的字段变化而重渲染的那一刻：播放中拖一个
+     * .mid 到轨道头，落点成了几秒前的位置。
+     *
+     * 判据：这条通道拿到的必须是一个**读的时候才取值**的 getter。
+     */
+    it("HTML5 通道的播放头是 getter，不是渲染期快照", () => {
+        const drop = code("components/layout/timeline/hooks/useTimelineFileDrop.ts");
+        expect(drop).toContain("playheadSec: () => number;");
+        expect(drop).toContain("playheadSec: playheadSec(),");
+        expect(drop).toContain("target?.startSec ?? playheadSec()");
+        const panel = code("components/layout/TimelinePanel.tsx");
+        expect(panel).toContain("playheadSec: () => sessionRef.current.playheadSec ?? 0,");
+    });
+
+    it("原生通道读的是同一份实时会话（不是渲染期值）", () => {
+        const native = code("components/layout/timeline/hooks/useTimelineDragDrop.ts");
+        expect(native).toContain("playheadSec: sessionRef.current.playheadSec");
+    });
+});
 describe("G-NO-HARDCODED-DROP-LENGTH", () => {
     /*
      * 伪影宽度曾经对 MIDI 是一个字面量 `2`。它看起来"只是个预览"，实际后果是：

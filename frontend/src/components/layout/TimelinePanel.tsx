@@ -1093,7 +1093,9 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
         headerRect: () => trackHeaderRef.current?.getBoundingClientRect() ?? null,
         scrollLeftPx: () => viewportAccess.getScrollLeft(),
         pxPerSec,
-        playheadSec: s.playheadSec ?? 0,
+        // 播放头是**读**出来的（`sessionRef` 由 store.subscribe 同步），不是渲染期快照：
+        // 面板不因播放头变化而重渲染（见 `TIMELINE_VOLATILE_SESSION_KEYS`）。
+        playheadSec: () => sessionRef.current.playheadSec ?? 0,
         snapDropStartSec: (sec, trackId) =>
             s.timelineSnap.enabled
                 ? snapTimeline(sec, "clip", {
