@@ -14,7 +14,7 @@ import { timeRulerHeightPx } from "../../timeline/rulerHeight";
 import { TempoMapCornerButton } from "../../timeline/TempoMapCornerButton";
 import { AXIS_W, PARAM_EDITOR_BOTTOM_BAR_PX } from "../constants";
 import { PianoRollWaveformSurface } from "../PianoRollWaveformSurface";
-import { MidiNoteOverlay } from "../MidiNoteOverlay";
+import { MidiNotePreviewCanvas } from "../MidiNotePreviewCanvas";
 import { PianoRollSnapGuideLayer } from "./PianoRollSnapGuideLayer";
 import { pianoRollViewportBus } from "../pianoRollViewportBus";
 import { READOUT_OVERLAY_CLASS, readoutTransform } from "../../shared/readoutOverlay";
@@ -421,7 +421,7 @@ export function EditorArea({ m }: Props) {
                                     amplitudeMap={pianoRollAmplitudeMap}
                                 />
 
-                                <MidiNoteOverlay
+                                <MidiNotePreviewCanvas
                                     clips={s.clips}
                                     tracks={s.tracks}
                                     rootTrackId={rootTrackId}

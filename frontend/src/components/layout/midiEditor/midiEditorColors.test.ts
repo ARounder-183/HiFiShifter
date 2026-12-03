@@ -210,7 +210,7 @@ describe("调色板被所有表面使用", () => {
 
     it("参数编辑器的 MIDI 音符层用同一份调色板", () => {
         const overlay = readFileSync(
-            join("src", "components", "layout", "pianoRoll", "MidiNoteOverlay.tsx"),
+            join("src", "components", "layout", "pianoRoll", "MidiNotePreviewCanvas.tsx"),
             "utf8",
         );
         expect(overlay).toContain("midiChannelPaint");

@@ -66,6 +66,12 @@ const MIN_DENSITY_HEIGHT_PX = 1.5;
  * @param args.pitchRange 纵轴音高范围（半音，可为小数）。
  * @param args.pxPerSec 横向缩放（每秒像素）。
  * @param args.densityThreshold 每像素音符数超过它就降级。
+ * @param args.rowHeightPx 逐半音的行高。给了就按**行**排（卷帘 / 参数编辑器的
+ *        钢琴轴：音高 60 永远在同一行），不给就按 clip 的**音域**归一化
+ *        （时间轴：一条 3 个音的片段也该占满 body 高度）。两种排法不是风格差异，
+ *        是"纵轴回答什么"的差异：钢琴轴回答"这是哪个音"，时间轴回答"高音在
+ *        上、低音在下"。同一个函数接住两者，是为了让**块的大小与降级判据**
+ *        只有一份。
  */
 export function planMidiNotePreview(args: {
     readonly occurrences: readonly MidiNoteOccurrence[];
@@ -74,6 +80,7 @@ export function planMidiNotePreview(args: {
     readonly pitchRange: { readonly min: number; readonly max: number };
     readonly pxPerSec: number;
     readonly densityThreshold?: number;
+    readonly rowHeightPx?: number;
 }): MidiNotePreview {
     const widthPx = Math.max(0, Number(args.widthPx) || 0);
     const heightPx = Math.max(0, Number(args.heightPx) || 0);
@@ -110,15 +117,16 @@ export function planMidiNotePreview(args: {
 
     const threshold = args.densityThreshold ?? MIDI_NOTE_PREVIEW_DENSITY_THRESHOLD;
     const notesPerPixel = clipped.length / widthPx;
+    const axis = pitchAxis(heightPx, args.pitchRange, args.rowHeightPx);
     if (notesPerPixel > threshold) {
         return {
             mode: "density",
-            columns: planDensityColumns(clipped, widthPx, heightPx, args.pitchRange, pxPerSec),
+            columns: planDensityColumns(clipped, widthPx, axis, pxPerSec),
         };
     }
     return {
         mode: "blocks",
-        blocks: planBlocks(clipped, heightPx, args.pitchRange, pxPerSec),
+        blocks: planBlocks(clipped, axis, pxPerSec),
     };
 }
 
@@ -131,20 +139,38 @@ interface ClippedNote {
     readonly muted: boolean;
 }
 
-/** 纵轴：音高 → 行中心 y 与行高。 */
+interface PitchAxis {
+    readonly noteHeightPx: number;
+    /** 音高 → 该行**中心**的 y。 */
+    readonly yOf: (pitch: number) => number;
+}
+
+/**
+ * 纵轴：音高 → 行中心 y 与块高。
+ *
+ * 两种模式见 `rowHeightPx` 的说明。归一化模式的 10% 上下留白与时间轴此前的
+ * 绘制逐像素一致（`pad = max(noteHeight/2 + 1, height*0.06)`），不要"顺手"改成
+ * 更漂亮的数字 —— 那会让所有既有片段的预览整体移位。
+ */
 function pitchAxis(
     heightPx: number,
     pitchRange: { readonly min: number; readonly max: number },
-): {
-    readonly noteHeightPx: number;
-    readonly yOf: (pitch: number) => number;
-} {
-    const noteHeightPx = Math.max(2.5, Math.min(7, heightPx * 0.12));
-    const pad = Math.max(noteHeightPx / 2 + 1, heightPx * 0.06);
-    const usable = Math.max(1, heightPx - pad * 2);
+    rowHeightPx?: number,
+): PitchAxis {
     const min = Number.isFinite(pitchRange.min) ? pitchRange.min : 0;
     const max = Number.isFinite(pitchRange.max) ? pitchRange.max : 127;
     const span = Math.max(1, max - min);
+    if (rowHeightPx !== undefined && Number.isFinite(rowHeightPx) && rowHeightPx > 0) {
+        const noteHeightPx = Math.max(2, Math.min(rowHeightPx, rowHeightPx * 0.62));
+        const yOf = (pitch: number): number => {
+            const normalized = (pitch + 0.5 - min) / span;
+            return (1 - normalized) * heightPx;
+        };
+        return { noteHeightPx, yOf };
+    }
+    const noteHeightPx = Math.max(2.5, Math.min(7, heightPx * 0.12));
+    const pad = Math.max(noteHeightPx / 2 + 1, heightPx * 0.06);
+    const usable = Math.max(1, heightPx - pad * 2);
     const yOf = (pitch: number): number => {
         const normalized = Math.max(0, Math.min(1, (pitch - min) / span));
         return pad + (1 - normalized) * usable;
@@ -154,11 +180,10 @@ function pitchAxis(
 
 function planBlocks(
     notes: readonly ClippedNote[],
-    heightPx: number,
-    pitchRange: { readonly min: number; readonly max: number },
+    axis: PitchAxis,
     pxPerSec: number,
 ): readonly MidiNoteBlock[] {
-    const { noteHeightPx, yOf } = pitchAxis(heightPx, pitchRange);
+    const { noteHeightPx, yOf } = axis;
     const blocks: MidiNoteBlock[] = [];
     for (const note of notes) {
         const leftPx = note.startSec * pxPerSec;
@@ -178,8 +203,7 @@ function planBlocks(
 function planDensityColumns(
     notes: readonly ClippedNote[],
     widthPx: number,
-    heightPx: number,
-    pitchRange: { readonly min: number; readonly max: number },
+    axis: PitchAxis,
     pxPerSec: number,
 ): readonly MidiDensityColumn[] {
     const columnCount = Math.max(1, Math.min(4096, Math.ceil(widthPx)));
@@ -210,7 +234,7 @@ function planDensityColumns(
     for (let column = 0; column < columnCount; column += 1) {
         if (counts[column]! > maxCount) maxCount = counts[column]!;
     }
-    const { noteHeightPx, yOf } = pitchAxis(heightPx, pitchRange);
+    const { noteHeightPx, yOf } = axis;
     const columns: MidiDensityColumn[] = [];
     for (let column = 0; column < columnCount; column += 1) {
         const count = counts[column]!;
