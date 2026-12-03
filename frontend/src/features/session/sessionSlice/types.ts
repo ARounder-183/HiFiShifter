@@ -100,6 +100,26 @@ export interface MidiEditorUiState {
     readonly playheadInClip: boolean;
     /** 音符剪贴板里的条数（决定「粘贴」是否禁用）。 */
     readonly clipboardCount: number;
+    /**
+     * 片段末端能不能改（倒放 / Loop / 只读时为 false）。
+     *
+     * 【为什么菜单栏需要它】"收口到内容"改的就是片段长度；旧实现把它写死成
+     * `true`，于是倒放片段上那一项永远可点，点下去静默不动。
+     */
+    readonly itemResizable: boolean;
+    /** 这条 take 的角色（音高参考片段的"角色"勾选态读它）。 */
+    readonly role: "midi_take" | "pitch_reference";
+    /** 选区的共同值；混合或没有选中时为 null。 */
+    readonly common: { readonly channel: number | null; readonly muted: boolean | null } | null;
+    /** 选区里是否混着不同的值。 */
+    readonly selectionMixed: {
+        readonly pitch: boolean;
+        readonly channel: boolean;
+        readonly velocity: boolean;
+        readonly muted: boolean;
+    };
+    /** 视图开关（鬼影 / 参数编辑器里的 MIDI 音符）。 */
+    readonly view: { readonly ghostNotes: boolean; readonly showMidiLayer: boolean };
 }
 
 export interface SessionState {

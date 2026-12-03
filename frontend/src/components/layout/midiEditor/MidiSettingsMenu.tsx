@@ -11,22 +11,32 @@ import { AppAnchoredMenu, type AppMenuItemSpec } from "../../../ui/Menu";
 import { DEFAULT_MIDI_EDITOR_SETTINGS } from "../../../features/midiEditor/settings";
 import type { MidiToolbarModel } from "./midiModelFacades";
 
+/**
+ * 构建「MIDI 设置」按钮的右键菜单。
+ *
+ * 【为什么只剩一个"设置…"】旧实现有两条**行为完全相同**的项（"新音符默认值…"与
+ * "Swing"都调 `openSettings()`），标签不同、结果一样（F-14）。现在一条打开对话框，
+ * 其余是**就地开关** —— 布尔值不需要进对话框再点确定。
+ */
 function buildMidiSettingsMenu(
     toolbar: MidiToolbarModel,
     requestReset: () => void,
 ): AppMenuItemSpec[] {
     const { t } = toolbar;
     const openSettings = () => toolbar.openDialog("settings");
+    const swingEnabled = toolbar.midiSettings?.swingEnabled === true;
     return [
         {
-            key: "defaults",
+            key: "settings",
             label: t("midi_settings_defaults_menu"),
             onSelect: openSettings,
         },
         {
             key: "swing",
             label: t("midi_settings_swing"),
-            onSelect: openSettings,
+            checked: swingEnabled,
+            keepOpen: true,
+            onSelect: () => toolbar.patchMidiSettings({ swingEnabled: !swingEnabled }),
         },
         {
             key: "follow-grid",

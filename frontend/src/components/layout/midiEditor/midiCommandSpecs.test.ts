@@ -51,6 +51,8 @@ function readyInput(): MidiMenuInput {
         midiSnapEnabled: true,
         midiGrid: "1/16",
         itemResizable: true,
+        laneValue: null,
+        laneBend: false,
         pointer: { sec: 1, pitch: 60 },
         shortcuts: {},
         onCommand: () => undefined,
@@ -85,7 +87,10 @@ const SURFACES: readonly MidiCommandSurface[] = [
     "noteMenu",
     "emptyMenu",
     "menuBar",
-    "laneMenu",
+    "laneVelocityBar",
+    "laneVelocityEmpty",
+    "laneExprPoint",
+    "laneExprEmpty",
     "toolbarOverflow",
 ];
 

@@ -39,6 +39,10 @@
  */
 import type { MessageKey } from "../../../i18n/messages";
 import { MIDI_CHANNEL_INDICES } from "../../../features/midiEditor/channels";
+import {
+    MIDI_CONTROLLER_VALUE_PRESETS,
+    MIDI_VELOCITY_PRESETS,
+} from "../../../features/midiEditor/velocity";
 import type { AppMenuItemSpec } from "../../../ui/Menu";
 import { collapseMenuSeparators } from "../../../ui/menuSpecs";
 import {
@@ -57,11 +61,21 @@ export type { MidiEditCommand, MidiMenuShortcuts } from "./midiCommandSpecs";
 export type { MidiSubmenuKind } from "./midiCommandSpecs";
 export { MIDI_COMMAND_ACTION_IDS, MIDI_EDIT_COMMANDS, isMidiEditCommand } from "./midiCommandSpecs";
 
-/** 右键菜单表面：点中音符 / 点空白。 */
+/** 卷帘右键菜单表面：点中音符 / 点空白。 */
 export type MidiMenuSurface = "note" | "empty";
 
-/** 树的表面：右键菜单两个 + 菜单栏段。 */
-export type MidiMenuTreeSurface = MidiMenuSurface | "menuBar";
+/**
+ * 树的表面。
+ *
+ * 七处：卷帘两处 + 菜单栏一段 + 控制器行四处。**同一棵树、同一条带**（I16 / I19）。
+ */
+export type MidiMenuTreeSurface =
+    | MidiMenuSurface
+    | "menuBar"
+    | "laneVelocityBar"
+    | "laneVelocityEmpty"
+    | "laneExprPoint"
+    | "laneExprEmpty";
 
 /**
  * 一个盒子值得被悬停的最低成员数。
@@ -83,6 +97,16 @@ export const MIDI_MENU_SHAPE = {
     note: { min: 16, max: 24 },
     empty: { min: 9, max: 14 },
     menuBar: { min: 16, max: 24 },
+    /*
+     * 控制器行的四处：短，但**不是空的**。
+     *
+     * 【为什么下界是 4 而不是 2】旧实现里"力度行空白"只有两项（全选 / 删除），
+     * 用户右键一根柱子旁边的空白，得到的是一张几乎什么都不做的菜单。
+     */
+    laneVelocityBar: { min: 5, max: 9 },
+    laneVelocityEmpty: { min: 4, max: 7 },
+    laneExprPoint: { min: 4, max: 7 },
+    laneExprEmpty: { min: 4, max: 7 },
 } as const satisfies Record<MidiMenuTreeSurface, { readonly min: number; readonly max: number }>;
 
 /** 能力位：决定"有没有这一项"。 */
@@ -115,7 +139,7 @@ export interface MidiMenuCaps {
 
 /** 菜单模型输入：命令状态 + 这一张菜单自己的两件事。 */
 export interface MidiMenuInput extends MidiCommandState {
-    readonly surface: MidiMenuSurface;
+    readonly surface: MidiMenuTreeSurface;
     /** 指针处的源域时间与音高（空白菜单用来"在此新建"）。 */
     readonly pointer: { readonly sec: number; readonly pitch: number };
     readonly shortcuts: MidiMenuShortcuts;
@@ -130,10 +154,42 @@ const SURFACE_ID: Readonly<Record<MidiMenuTreeSurface, MidiCommandSurface>> = {
     note: "noteMenu",
     empty: "emptyMenu",
     menuBar: "menuBar",
+    laneVelocityBar: "laneVelocityBar",
+    laneVelocityEmpty: "laneVelocityEmpty",
+    laneExprPoint: "laneExprPoint",
+    laneExprEmpty: "laneExprEmpty",
 };
 
-/** 值域子菜单：成员不是命令，而是某个值域里的取值。永不因"只有一项"被提升。 */
-const VALUE_SUBMENUS: ReadonlySet<MidiSubmenuKind> = new Set<MidiSubmenuKind>(["channel"]);
+/**
+ * 值域子菜单：成员不是命令，而是某个值域里的取值。
+ *
+ * 【为什么是一张表而不是一个 Set】三条值域各有自己的命令与取值表（通道 / 力度档 /
+ * 控制器值）。写成表之后，"这个盒子怎么展开"只有一处答案。
+ */
+interface MidiValueDomain {
+    readonly command: MidiEditCommand;
+    readonly values: readonly number[];
+    /** 值 → 标签的偏移（通道从 1 开始数，力度与控制器值从 0）。 */
+    readonly labelOffset: number;
+}
+
+const VALUE_SUBMENUS: Readonly<Record<string, MidiValueDomain>> = {
+    channel: { command: "setChannel", values: MIDI_CHANNEL_INDICES, labelOffset: 1 },
+    velocityValue: {
+        command: "laneSetVelocity",
+        values: MIDI_VELOCITY_PRESETS,
+        labelOffset: 0,
+    },
+    controllerValue: {
+        command: "laneSetPointValue",
+        values: MIDI_CONTROLLER_VALUE_PRESETS,
+        labelOffset: 0,
+    },
+};
+
+function isValueSubmenu(kind: MidiSubmenuKind): boolean {
+    return Object.prototype.hasOwnProperty.call(VALUE_SUBMENUS, kind);
+}
 
 const SUBMENU_LABEL_KEYS: Readonly<Record<MidiSubmenuKind, MessageKey>> = {
     transform: "midi_menu_transform",
@@ -147,6 +203,10 @@ const SUBMENU_LABEL_KEYS: Readonly<Record<MidiSubmenuKind, MessageKey>> = {
     controllerValue: "midi_lane_set_point_value",
 };
 
+/** 控制器行的四个落点。 */
+export type MidiLaneMenuSurface =
+    "laneVelocityBar" | "laneVelocityEmpty" | "laneExprPoint" | "laneExprEmpty";
+
 /**
  * 一个盒子该不该存在（I19 的第二条规则）。
  *
@@ -154,7 +214,7 @@ const SUBMENU_LABEL_KEYS: Readonly<Record<MidiSubmenuKind, MessageKey>> = {
  * 平铺会把顶层撑成 16 行，而它们本来就是同一个概念的取值。
  */
 export function submenuAdmitted(kind: MidiSubmenuKind, members: number): boolean {
-    return VALUE_SUBMENUS.has(kind) || members >= MIDI_SUBMENU_MIN_MEMBERS;
+    return isValueSubmenu(kind) || members >= MIDI_SUBMENU_MIN_MEMBERS;
 }
 
 /** 一个子菜单容器（位置在这里，成员在注册表里）。 */
@@ -244,6 +304,24 @@ const MENU_LAYOUT: Readonly<Record<MidiMenuTreeSurface, readonly MidiMenuSlot[]>
         { kind: "submenu", submenu: "view" },
         { kind: "commands", group: "property", separatorBefore: true },
     ],
+    /*
+     * 控制器行四处。四处共用**同一组声明**（`group: "lane"`）：每个落点只列出
+     * 自己那几个表面，分隔线由每条命令的 `separatorBefore` 决定，因此四张菜单
+     * 长度不同、结构同构。
+     */
+    laneVelocityBar: [
+        { kind: "submenu", submenu: "velocityValue" },
+        { kind: "commands", group: "lane" },
+    ],
+    laneVelocityEmpty: [
+        { kind: "submenu", submenu: "velocityValue" },
+        { kind: "commands", group: "lane" },
+    ],
+    laneExprPoint: [
+        { kind: "submenu", submenu: "controllerValue" },
+        { kind: "commands", group: "lane" },
+    ],
+    laneExprEmpty: [{ kind: "commands", group: "lane" }],
 };
 
 /** 树节点（渲染层只读它）。 */
@@ -254,6 +332,10 @@ export type MidiMenuNode = (
           readonly command: MidiEditCommand;
           readonly values: readonly number[];
           readonly labelKey: MessageKey;
+          /** 值 → 标签的偏移（通道从 1 开始数，力度与控制器值从 0）。 */
+          readonly labelOffset: number;
+          /** 当前值（radio 勾选）；null = 混合或没有命中。 */
+          readonly checkedValue: number | null;
       }
     | {
           readonly kind: "submenu";
@@ -292,15 +374,27 @@ function membersOf(
     surface: MidiCommandSurface,
     state: MidiCommandState,
 ): MidiMenuNode[] {
-    if (VALUE_SUBMENUS.has(kind)) {
-        if (kind !== "channel") return [];
-        if (!commandVisible("setChannel", surface, state)) return [];
+    if (isValueSubmenu(kind)) {
+        const domain = VALUE_SUBMENUS[kind]!;
+        if (!commandVisible(domain.command, surface, state)) return [];
+        /*
+         * 弯音行的"设为值"五档是 CC 的值域；在弯音行上它不是"设值"而是"破坏"
+         * （见 `MidiCommandState.laneBend`）。盒子因此不出现。
+         */
+        if (kind === "controllerValue" && state.laneBend) return [];
         return [
             {
                 kind: "values",
-                command: "setChannel",
-                values: MIDI_CHANNEL_INDICES,
-                labelKey: SUBMENU_LABEL_KEYS.channel,
+                command: domain.command,
+                values: domain.values,
+                labelKey: SUBMENU_LABEL_KEYS[kind],
+                labelOffset: domain.labelOffset,
+                checkedValue:
+                    kind === "channel"
+                        ? state.common?.channel != null && !state.selectionMixed.channel
+                            ? state.common.channel
+                            : null
+                        : state.laneValue,
             },
         ];
     }
@@ -393,7 +487,7 @@ export function midiMenuTree(
          * 值域不是"子菜单的成员"，它自己就是那个容器（Channel ▸ 1..16）：
          * 再包一层会得到"Channel ▸ MIDI 通道 ▸ 1..16"，两级箭头做同一件事。
          */
-        if (VALUE_SUBMENUS.has(slot.submenu)) {
+        if (isValueSubmenu(slot.submenu)) {
             out.push({ ...members[0]!, separatorBefore: slot.separatorBefore });
             continue;
         }
@@ -454,15 +548,10 @@ function toSpecs(nodes: readonly MidiMenuNode[], input: MidiMenuInput): AppMenuI
                 key: node.command,
                 label: input.t(node.labelKey),
                 items: node.values.map((value) => ({
-                    key: "channel-" + String(value),
-                    label: String(value + 1),
+                    key: node.command + "-" + String(value),
+                    label: String(value + node.labelOffset),
                     radio: true,
-                    /*
-                     * 勾选读 common（多选同一通道时也要有勾，F-21），并用 mixed 兜一层：
-                     * 两个事实互相矛盾时，"混合"必须赢 —— 显示一个勾比显示零个勾
-                     * 更容易让用户改错通道。
-                     */
-                    checked: input.common?.channel === value && !input.selectionMixed.channel,
+                    checked: node.checkedValue === value,
                     disabled,
                     onSelect: () => input.onCommand(node.command, value),
                 })),
@@ -498,7 +587,16 @@ export function buildEmptyMenu(input: MidiMenuInput): AppMenuItemSpec[] {
     return collapseMenuSeparators(toSpecs(midiMenuTree("empty", input), input));
 }
 
-/** 按表面构建菜单。 */
+/**
+ * 按表面构建菜单（七个表面共用一条路径）。
+ *
+ * 【为什么不再有 `buildLaneMenu`】控制器行菜单曾经是**第二棵手写树**
+ * （`midiLaneContextMenu.ts`，193 行）：键名、标签、顺序、分隔线、禁用条件全部
+ * 在注册表之外。那是 I16 的字面违背 —— 上一轮把音符 / 空白 / 菜单栏收敛成一棵树，
+ * 漏掉了控制器行。现在它只是同一棵树的第七个表面。
+ */
 export function buildMidiMenu(input: MidiMenuInput): AppMenuItemSpec[] {
-    return input.surface === "note" ? buildNoteMenu(input) : buildEmptyMenu(input);
+    if (input.surface === "note") return buildNoteMenu(input);
+    if (input.surface === "empty") return buildEmptyMenu(input);
+    return collapseMenuSeparators(toSpecs(midiMenuTree(input.surface, input), input));
 }

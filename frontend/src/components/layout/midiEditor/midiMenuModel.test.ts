@@ -70,6 +70,8 @@ function input(overrides: Partial<MidiMenuInput> = {}): MidiMenuInput {
         midiSnapEnabled: true,
         midiGrid: "1/16",
         itemResizable: true,
+        laneValue: null,
+        laneBend: false,
         role: "midi_take",
         clipboardCount: 2,
         noteCount: 4,
@@ -209,7 +211,7 @@ describe("情境决定禁用（不写原因）", () => {
         const channelItems = find(menu, "setChannel")!.items!;
         expect(
             channelItems.filter((item) => item.checked === true).map((item) => item.key),
-        ).toEqual(["channel-0"]);
+        ).toEqual(["setChannel-0"]);
     });
 });
 
@@ -355,7 +357,15 @@ describe("片段内音符导航", () => {
  * 第二条规则回答"这个盒子该不该存在"：成员 < 4 的族一律平铺（值域豁免）。
  */
 describe("菜单形状（I19 一条菜单带）", () => {
-    const TREE_SURFACES = ["note", "empty", "menuBar"] as const;
+    const TREE_SURFACES = [
+        "note",
+        "empty",
+        "menuBar",
+        "laneVelocityBar",
+        "laneVelocityEmpty",
+        "laneExprPoint",
+        "laneExprEmpty",
+    ] as const;
 
     /** 树的深度（子菜单 = 2；值域子菜单里的值不算一层）。 */
     function depth(nodes: readonly MidiMenuNode[]): number {
@@ -385,11 +395,13 @@ describe("菜单形状（I19 一条菜单带）", () => {
      */
     function full(surface: (typeof TREE_SURFACES)[number]): MidiMenuInput {
         return input({
-            surface: surface === "menuBar" ? "note" : surface,
+            surface,
             selectionCount: 3,
             single: null,
             common: { channel: 0, muted: false },
             noteCount: 8,
+            // 控制器行表面要一个"命中的值"，否则值域盒子没有勾选态。
+            laneValue: surface.startsWith("lane") ? 64 : null,
         });
     }
 
@@ -443,6 +455,33 @@ describe("菜单形状（I19 一条菜单带）", () => {
         }
     });
 
+    it("控制器行的四处都来自同一棵树，且各自不空", () => {
+        /*
+         * 【为什么这条值得单独写】控制器行菜单曾经是**第二棵手写树**
+         * （`midiLaneContextMenu.ts`，193 行）。它被删掉之后，这四个表面的形状
+         * 只能由同一棵树决定 —— 于是"力度行空白只有两项"这种缺陷不可能再回来。
+         */
+        for (const surface of [
+            "laneVelocityBar",
+            "laneVelocityEmpty",
+            "laneExprPoint",
+            "laneExprEmpty",
+        ] as const) {
+            const nodes = midiMenuTree(surface, full(surface));
+            expect(nodes.length, surface).toBeGreaterThanOrEqual(4);
+            for (const node of nodes) {
+                if (node.kind !== "submenu") continue;
+                // 值域盒子（设为力度 / 设为值）是唯一的盒子形态。
+                expect(node.submenu, surface).toMatch(/Value$/);
+            }
+        }
+    });
+
+    it("弯音行没有「设为值」盒子（值域是 ±8191，不是 0..127）", () => {
+        const nodes = midiMenuTree("laneExprPoint", { ...full("laneExprPoint"), laneBend: true });
+        expect(nodes.some((node) => node.kind === "submenu")).toBe(false);
+    });
+
     it("多选时首行是标题，单选时没有", () => {
         const many = buildNoteMenu(full("note"));
         expect(many[0]!.heading).toBe(true);
@@ -480,7 +519,7 @@ describe("多选同值的勾选（G-COMMON-CHECK）", () => {
             find(menu, "setChannel")!
                 .items!.filter((item) => item.checked === true)
                 .map((item) => item.key),
-        ).toEqual(["channel-3"]);
+        ).toEqual(["setChannel-3"]);
     });
 
     it("混合通道：一个都不勾（common 的 channel 为 null）", () => {

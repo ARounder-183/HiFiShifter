@@ -59,13 +59,17 @@ import {
     fitLengthToContent,
     insertNotesAt,
     joinSelected,
+    laneChangeVelocity,
     laneClearController,
     laneDeleteNotes,
     laneDeletePoint,
     laneInsertPoint,
+    laneInvertNotes,
     laneMuteNotes,
     laneSelectAllNotes,
+    laneSelectChannelNotes,
     laneSelectNotes,
+    laneSetPointValue,
     laneSetVelocity,
     laneSnapPoint,
     nudgeSelected,
@@ -109,7 +113,14 @@ export type MidiSubmenuKind =
  * 命令。把它算作表面之后，"溢出菜单里的这条命令到底是谁"就不再靠读工具条的 JSX。
  */
 export type MidiCommandSurface =
-    "noteMenu" | "emptyMenu" | "menuBar" | "laneMenu" | "toolbarOverflow";
+    | "noteMenu"
+    | "emptyMenu"
+    | "menuBar"
+    | "laneVelocityBar"
+    | "laneVelocityEmpty"
+    | "laneExprPoint"
+    | "laneExprEmpty"
+    | "toolbarOverflow";
 
 /** 菜单分组（决定分隔线与顺序，见 `midiMenuModel` 的组序表）。 */
 export type MidiCommandGroup =
@@ -178,6 +189,21 @@ export interface MidiCommandState {
     readonly view: { readonly ghostNotes: boolean; readonly showMidiLayer: boolean };
     readonly midiSnapEnabled: boolean;
     readonly midiGrid: GridSize;
+    /**
+     * 控制器行右键**命中的那个值**（力度柱的力度 / 控制器点的值）。
+     *
+     * 【为什么在状态里而不是菜单参数里】值域子菜单的勾选态要读它，而勾选态是
+     * 注册表的事（`checked`）。其他表面没有"命中的值"，一律 null。
+     */
+    readonly laneValue: number | null;
+    /**
+     * 命中的那一行是不是**弯音**。
+     *
+     * 【为什么需要】弯音的值域是 -8192..8191，而"设为值"的五档（0 / 32 / 64 /
+     * 96 / 127）是 CC 的。在弯音行上给一个 CC 档位表，点了会把弯音压成几乎为 0
+     * 的常量 —— 那不是"设值"，是"破坏"。因此弯音行**没有**这个盒子。
+     */
+    readonly laneBend: boolean;
     /**
      * 片段末端能不能改长度（倒放 / Loop / 只读时为 false）。
      *
@@ -304,10 +330,15 @@ export type MidiEditCommand =
     | "togglePreview"
     | "previewSettings"
     | "laneSetVelocity"
+    | "laneSetPointValue"
+    | "laneVelocityUp"
+    | "laneVelocityDown"
     | "laneMuteNotes"
     | "laneSelectNotes"
     | "laneDeleteNotes"
     | "laneSelectAllNotes"
+    | "laneInvertNotes"
+    | "laneSelectChannelNotes"
     | "laneInsertPoint"
     | "laneDeletePoint"
     | "laneSnapPoint"
@@ -1120,66 +1151,129 @@ export const MIDI_COMMANDS = {
     },
 
     // ── 控制器行（右键菜单）────────────────────────────────────
+    /*
+     * 控制器行的**四个表面**（F-03）。
+     *
+     * 【为什么不再是 `laneMenu` 一个表面】四个落点（力度柱 / 力度行空白 /
+     * 控制器点 / 控制器行空白）能做的事本来就不同：力度行没有"插入点"这个概念
+     * （力度属于音符，不能凭空存在），而控制器行空白没有"删除这个点"。
+     * 拆成四个表面之后，条目仍然只有注册表一份，但每个落点只列出它真的能做的事。
+     *
+     * 【为什么顺序就是语义】组内按本文件声明顺序铺开；`separatorBefore` 决定分段，
+     * 因此同一份声明在四个表面上得到四段不同长度、但**同构**的菜单。
+     */
     laneSetVelocity: {
         group: "lane",
         labelKey: "midi_lane_set_velocity",
-        surfaces: ["laneMenu"],
+        surfaces: ["laneVelocityBar", "laneVelocityEmpty"],
+        submenu: "velocityValue",
+        /*
+         * 力度柱命中时改这几根柱；空白处右键时改**选中**的音符 —— 否则"设为力度"
+         * 在空白处是一条点了没反应的空命令。
+         */
+        disabled: (state) => state.selectionCount === 0 && state.laneValue == null,
         excludedReason: "需要命中的力度柱：输入是指针位置，菜单栏没有",
         run: (ctx, payload) => laneSetVelocity(ctx, payload),
+    },
+    laneVelocityUp: {
+        group: "lane",
+        labelKey: "midi_lane_velocity_up",
+        surfaces: ["laneVelocityBar"],
+        excludedReason: "同上",
+        run: (ctx) => laneChangeVelocity(ctx, 10),
+    },
+    laneVelocityDown: {
+        group: "lane",
+        labelKey: "midi_lane_velocity_down",
+        surfaces: ["laneVelocityBar"],
+        excludedReason: "同上",
+        run: (ctx) => laneChangeVelocity(ctx, -10),
     },
     laneMuteNotes: {
         group: "lane",
         labelKey: "midi_lane_mute",
-        surfaces: ["laneMenu"],
+        surfaces: ["laneVelocityBar"],
+        separatorBefore: true,
+        disabled: (state) => state.laneValue == null,
         excludedReason: "同上",
         run: (ctx) => laneMuteNotes(ctx),
     },
     laneSelectNotes: {
         group: "lane",
         labelKey: "midi_lane_select_notes",
-        surfaces: ["laneMenu"],
+        surfaces: ["laneVelocityBar"],
+        separatorBefore: true,
         excludedReason: "同上",
         run: (ctx) => laneSelectNotes(ctx),
     },
     laneDeleteNotes: {
         group: "lane",
         labelKey: "midi_lane_delete_notes",
-        surfaces: ["laneMenu"],
+        surfaces: ["laneVelocityBar", "laneVelocityEmpty"],
+        danger: true,
+        disabled: (state) => state.selectionCount === 0 && state.laneValue == null,
         excludedReason: "同上",
         run: (ctx) => laneDeleteNotes(ctx),
     },
     laneSelectAllNotes: {
         group: "lane",
         labelKey: "midi_lane_select_all",
-        surfaces: ["laneMenu"],
+        surfaces: ["laneVelocityEmpty", "laneExprEmpty"],
+        separatorBefore: true,
         excludedReason: "控制器行的批量选择，入口在控制器行右键菜单",
         run: (ctx) => laneSelectAllNotes(ctx),
+    },
+    laneInvertNotes: {
+        group: "lane",
+        labelKey: "midi_lane_invert",
+        surfaces: ["laneVelocityEmpty"],
+        excludedReason: "同上",
+        run: (ctx) => laneInvertNotes(ctx),
+    },
+    laneSelectChannelNotes: {
+        group: "lane",
+        labelKey: "midi_lane_select_channel",
+        surfaces: ["laneExprEmpty"],
+        excludedReason: "同上",
+        run: (ctx) => laneSelectChannelNotes(ctx),
     },
     laneInsertPoint: {
         group: "lane",
         labelKey: "midi_lane_insert_point",
-        surfaces: ["laneMenu"],
+        surfaces: ["laneExprEmpty"],
         excludedReason: "需要指针时间与值（控制器行空白右键）",
         run: (ctx) => laneInsertPoint(ctx),
+    },
+    laneSetPointValue: {
+        group: "lane",
+        labelKey: "midi_lane_set_point_value",
+        surfaces: ["laneExprPoint"],
+        submenu: "controllerValue",
+        excludedReason: "需要命中的控制器点（控制器行右键菜单）",
+        run: (ctx, payload) => laneSetPointValue(ctx, payload),
     },
     laneDeletePoint: {
         group: "lane",
         labelKey: "midi_lane_delete_point",
-        surfaces: ["laneMenu"],
-        excludedReason: "需要命中的控制器点（控制器行右键菜单）",
+        surfaces: ["laneExprPoint"],
+        danger: true,
+        excludedReason: "同上",
         run: (ctx) => laneDeletePoint(ctx),
     },
     laneSnapPoint: {
         group: "lane",
         labelKey: "midi_lane_snap_point",
-        surfaces: ["laneMenu"],
+        surfaces: ["laneExprPoint"],
+        separatorBefore: true,
         excludedReason: "同上",
         run: (ctx) => laneSnapPoint(ctx),
     },
     laneClearController: {
         group: "lane",
         labelKey: "midi_lane_clear_controller",
-        surfaces: ["laneMenu"],
+        surfaces: ["laneExprPoint", "laneExprEmpty"],
+        danger: true,
+        separatorBefore: true,
         excludedReason: "作用于当前 lane 的整条曲线，入口在控制器行右键菜单",
         run: (ctx) => laneClearController(ctx),
     },

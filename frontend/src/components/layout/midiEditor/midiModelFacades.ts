@@ -123,6 +123,8 @@ export const MIDI_FACADE_FIELDS = {
     /** 工具条 + 右簇读数 + 设置菜单。 */
     toolbar: [
         "grid",
+        // 设置菜单要读"Swing 现在开着吗"（就地开关的勾选态）。
+        "midiSettings",
         "followArrangeGrid",
         "snapEnabled",
         "snapModifierHint",

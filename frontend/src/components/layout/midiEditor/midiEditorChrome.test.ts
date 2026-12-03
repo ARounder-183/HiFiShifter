@@ -20,7 +20,7 @@
  * 3. 四个共享度量必须从共享模块**引用**，不得写字面量；
  * 4. 预算表本身（32 + 48 + 8 = 88）必须仍是文档写下的那四个数。
  */
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -454,7 +454,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
          * `midiMenuModel`），不再有 `midiMenuSpecs` 那层适配 —— 于是"谁可能塞进
          * 第二行说明"只剩模型与渲染端两处。
          */
-        for (const name of ["midiMenuModel.ts", "midiLaneContextMenu.ts", "MidiEditorMenu.tsx"]) {
+        for (const name of ["midiMenuModel.ts", "MidiEditorMenu.tsx"]) {
             const text = midiSource(name);
             expect(text, name + " 里出现了第二行说明").not.toContain("description:");
             expect(text, name + " 里出现了 hint").not.toContain("hint:");
@@ -755,8 +755,10 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(menuBar).not.toMatch(/command: "/);
         const menuModel = stripComments(midiSource("midiMenuModel.ts"));
         expect(menuModel).toContain("midiCommandSpec");
-        // 唯一允许的字面量是通道子菜单的值域展开（16 项共用一条命令）。
-        expect((menuModel.match(/command: "/g) ?? []).length).toBeLessThanOrEqual(1);
+        // 唯一允许的字面量是值域表：三条值域（通道 / 力度档 / 控制器值）各自
+        // 指向一条命令，取值与标签偏移都写在表里，不在排版表里。
+        expect((menuModel.match(/command: "/g) ?? []).length).toBeLessThanOrEqual(3);
+        expect(menuModel).toContain("const VALUE_SUBMENUS");
 
         // 命令词表只有一处声明。
         for (const name of midiProductFiles()) {
@@ -866,7 +868,12 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             expect(text, name + " 又出现了本地分隔线收敛").not.toContain("collapseMidiMenuEntries");
         }
         expect(midiSource("midiMenuModel.ts")).toContain("AppMenuItemSpec");
-        expect(midiSource("midiLaneContextMenu.ts")).toContain("AppMenuItemSpec");
+        /*
+         * 控制器行菜单**不再有第二棵树**（F-03 / I16）：`midiLaneContextMenu.ts`
+         * 是 193 行手写条目清单，键名 / 标签 / 顺序 / 分隔线 / 禁用条件全在注册表
+         * 之外。它已经删除 —— 四个控制器行表面现在只是同一棵树的另外四个表面。
+         */
+        expect(existsSync(join(MIDI_DIR, "midiLaneContextMenu.ts"))).toBe(false);
         // 收敛规则只有一份，住在共享菜单原语里。
         expect(source("ui/menuSpecs.ts")).toContain("export function collapseMenuSeparators");
         // 音符 / 空白 / 控制器行三处菜单走同一个渲染器。

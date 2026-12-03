@@ -67,6 +67,8 @@ import {
 import {
     applyMidiOpsLocally,
     buildOpsForNextNotes,
+    indicesByChannel,
+    invertIndices,
     minNoteLengthSec,
     planDrawNote,
     planVelocity,
@@ -82,7 +84,7 @@ import type { MidiItemWindow } from "../../../features/midiEditor/itemWindow";
 import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 import type { MidiItemBounds } from "./midiItemBounds";
 import type { MidiScaleSegment } from "../../../features/midiEditor/scaleTools";
-import type { MidiLaneMenuContext } from "./midiLaneContextMenu";
+import type { MidiLaneMenuContext } from "./useMidiEditorMenu";
 import { midiNoteNavigationOrder, nextMidiNavigationIndex } from "./midiNoteNavigation";
 import type { MidiEditorViewportApi } from "./useMidiViewportState";
 import { pitchToY, type MidiViewport } from "./midiViewport";
@@ -841,11 +843,27 @@ export function laneSetVelocity(ctx: MidiCommandContext, payload?: string | numb
     if (!context) return;
     const value = typeof payload === "number" ? payload : Number(payload);
     if (!Number.isFinite(value)) return;
+    // 命中柱子 = 改这几根；空白处右键 = 改选中的音符（否则这是一条空命令）。
+    const indices = context.barIndices.length > 0 ? [...context.barIndices] : ctx.selectedIndices();
+    if (indices.length === 0) return;
+    const next = baseNotes().map((note, index) =>
+        indices.includes(index)
+            ? { ...note, velocity: Math.max(1, Math.min(127, Math.round(value))) }
+            : note,
+    );
+    void commitNotes(ctx, next, indices);
+}
+
+/** 命中的力度柱整体 ±delta。 */
+export function laneChangeVelocity(ctx: MidiCommandContext, delta: number): void {
+    const { baseNotes } = ctx;
+    const context = laneContext(ctx);
+    if (!context) return;
     const indices = context.barIndices;
     if (indices.length === 0) return;
     const next = baseNotes().map((note, index) =>
         indices.includes(index)
-            ? { ...note, velocity: Math.max(0, Math.min(127, Math.round(value))) }
+            ? { ...note, velocity: Math.max(1, Math.min(127, Math.round(note.velocity + delta))) }
             : note,
     );
     void commitNotes(ctx, next, [...indices]);
@@ -877,8 +895,11 @@ export function laneSelectNotes(ctx: MidiCommandContext): void {
 export function laneDeleteNotes(ctx: MidiCommandContext): void {
     const { commitOps } = ctx;
     const context = laneContext(ctx);
-    if (!context || context.barIndices.length === 0) return;
-    void commitOps([{ type: "remove_notes", indices: [...context.barIndices] }], new Set());
+    // 同 `laneSetVelocity`：命中柱子删这几根，空白处删选中的。
+    const indices =
+        context && context.barIndices.length > 0 ? [...context.barIndices] : ctx.selectedIndices();
+    if (indices.length === 0) return;
+    void commitOps([{ type: "remove_notes", indices }], new Set());
 }
 
 /** 选中全部音符（控制器行空白的批量入口）。 */
@@ -888,6 +909,61 @@ export function laneSelectAllNotes(ctx: MidiCommandContext): void {
         baseNotes().map((_note, index) => index),
         false,
     );
+}
+
+/** 反选（控制器行空白的批量入口）。 */
+export function laneInvertNotes(ctx: MidiCommandContext): void {
+    const { applySelectionIndices, baseNotes, selectedIndices } = ctx;
+    applySelectionIndices(invertIndices(baseNotes().length, selectedIndices()), true);
+}
+
+/**
+ * 选中与命中的力度柱**同通道**的音符。
+ *
+ * 【为什么值得有】力度行空白处最常见的下一步是"把这条通道整体调一遍" —— 而
+ * 用户刚刚点在某个通道的柱子上，通道身份已经在上下文里了。
+ */
+export function laneSelectChannelNotes(ctx: MidiCommandContext): void {
+    const { applySelectionIndices, baseNotes } = ctx;
+    const context = laneContext(ctx);
+    if (!context) return;
+    const base = baseNotes();
+    const channels = new Set<number>();
+    for (const index of context.barIndices) {
+        const note = base[index];
+        if (note) channels.add(Math.round(note.channel) & 15);
+    }
+    if (channels.size === 0) {
+        // 没有命中柱子时退回"这一行自己的通道"（行栈里那一行的过滤）。
+        const spec = findMidiLane(ctx.lanes, context.laneId);
+        if (spec?.channel != null) channels.add(spec.channel);
+    }
+    if (channels.size === 0) return;
+    applySelectionIndices(indicesByChannel(base, channels), true);
+}
+
+/** 把命中的控制器点设成某个值（值域五档）。 */
+export function laneSetPointValue(ctx: MidiCommandContext, payload?: string | number): void {
+    const { commitOps, expressionEventsRef, itemWindow } = ctx;
+    const target = laneTarget(ctx);
+    if (!target) return;
+    const { context, spec } = target;
+    if (spec.source.kind === "velocity" || ctx.laneReadonlyFor(spec) || context.pointIndex < 0) {
+        return;
+    }
+    const value = typeof payload === "number" ? payload : Number(payload);
+    if (!Number.isFinite(value)) return;
+    const events = expressionEventsRef.current;
+    const event = events[context.pointIndex];
+    if (!event) return;
+    const next = movePoint({
+        events,
+        index: context.pointIndex,
+        timeSec: event.timeSec,
+        value: Math.max(0, Math.min(127, Math.round(value))),
+        lengthSec: itemWindow.sourceEndSec,
+    });
+    void commitOps([{ type: "set_expression", expression: next.map(toBackendExpression) }], null);
 }
 
 /** 在指针处插入一个控制器点。 */

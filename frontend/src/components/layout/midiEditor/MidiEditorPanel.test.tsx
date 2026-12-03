@@ -52,6 +52,7 @@ const store = vi.hoisted(() => ({
         selectedTrackId: null as string | null,
         playheadSec: 0,
         midiEditor: { followSelection: false },
+        timelineSnap: { showMidiNotesInParamEditor: false },
         midiEditorBinding: null as { clipId: string; takeId: string | null } | null,
     },
 }));
@@ -82,6 +83,18 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiEditor
             lengthSec: 8,
             role: "midi_take" as const,
             writable: true,
+            // 末端可改判据读窗口（倒放 / Loop）；草稿窗口是 0..8 的正放。
+            itemWindow: {
+                projectStartSec: 0,
+                projectLengthSec: 8,
+                sourceStartSec: 0,
+                sourceEndSec: 8,
+                sourceSpanSec: 8,
+                playbackRate: 1,
+                reversed: false,
+                loopEnabled: false,
+                loopPeriodSec: null,
+            },
         },
         isMidiClip: false,
         takeId: "",
@@ -277,12 +290,21 @@ test("发布给菜单栏的状态随绑定与选区变化 dispatch", async () =>
     await mount();
     const published = dispatched.filter((action) => action.type === setMidiEditorUi.type);
     expect(published.length).toBeGreaterThan(0);
+    /*
+     * 发布的字段比"五个计数"多：菜单栏的勾选与禁用读的是**面板此刻的事实**
+     * （角色 / 末端可改 / 共同值 / 混合 / 视图开关），见 F-04。
+     */
     expect(published.at(-1)?.payload).toEqual({
         active: true,
         canWrite: true,
         selectionCount: 3,
         playheadInClip: false,
         clipboardCount: 0,
+        itemResizable: true,
+        role: "midi_take",
+        common: null,
+        selectionMixed: { pitch: false, channel: false, velocity: false, muted: false },
+        view: { ghostNotes: false, showMidiLayer: false },
     });
 
     // 卸载时必须写回一份"没有 MIDI 面板"的状态：否则「编辑」菜单里会留下
@@ -296,6 +318,11 @@ test("发布给菜单栏的状态随绑定与选区变化 dispatch", async () =>
         selectionCount: 0,
         playheadInClip: false,
         clipboardCount: 0,
+        itemResizable: false,
+        role: "midi_take",
+        common: null,
+        selectionMixed: { pitch: false, channel: false, velocity: false, muted: false },
+        view: { ghostNotes: false, showMidiLayer: false },
     });
     root = createRoot(host);
 });

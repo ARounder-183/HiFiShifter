@@ -40,6 +40,7 @@ import { MidiEditorMenu } from "./MidiEditorMenu";
 import { MidiDialogHost } from "./MidiDialogHost";
 import { setActiveMidiEditorRoot, useMidiEditorModel } from "./useMidiEditorModel";
 import { registerMidiPlayheadReader } from "./midiEditorCommandState";
+import { resolveItemEndResizeBlock } from "./midiItemTarget";
 
 interface Props {
     dockFormId?: string;
@@ -53,6 +54,9 @@ export function MidiEditorPanel(_props: Props) {
     const selectedClipId = useAppSelector((state) => state.session.selectedClipId);
     const binding = useAppSelector((state) => state.session.midiEditorBinding);
     const followSelection = useAppSelector((state) => state.session.midiEditor.followSelection);
+    const showMidiLayer = useAppSelector(
+        (state) => state.session.timelineSnap.showMidiNotesInParamEditor,
+    );
 
     /*
      * 【绑定只有一个来源：`session.midiEditorBinding`】
@@ -121,6 +125,22 @@ export function MidiEditorPanel(_props: Props) {
      * 【为什么卸载时还要写一次】否则关掉面板之后「编辑」菜单里会留着一段指向不存在实例的
      * MIDI 命令。
      */
+    /*
+     * 发布的字段全部是**值**（布尔 / 数字 / 字符串），不是对象 —— 对象每次渲染都是
+     * 新引用，effect 会每次触发，于是菜单栏跟着每次重渲染。对象在 effect 内部组装。
+     */
+    const selectedNotes = shell.selectedNotes;
+    const mixedPitch = new Set(selectedNotes.map((note) => Math.round(note.note))).size > 1;
+    const mixedChannel = new Set(selectedNotes.map((note) => Math.round(note.channel))).size > 1;
+    const mixedVelocity = new Set(selectedNotes.map((note) => Math.round(note.velocity))).size > 1;
+    const mixedMuted = new Set(selectedNotes.map((note) => note.muted)).size > 1;
+    const commonChannel =
+        selectedNotes.length > 0 && !mixedChannel ? Math.round(selectedNotes[0]!.channel) : null;
+    const commonMuted = selectedNotes.length > 0 && !mixedMuted ? selectedNotes[0]!.muted : null;
+    const itemResizable = resolveItemEndResizeBlock(shell.itemTarget) === null;
+    const role = shell.snapshot?.role ?? "midi_take";
+    const ghostNotes = shell.midiSettings?.showGhosts ?? false;
+
     React.useEffect(() => {
         dispatch(
             setMidiEditorUi({
@@ -129,15 +149,39 @@ export function MidiEditorPanel(_props: Props) {
                 selectionCount: shell.selectedCount,
                 playheadInClip: shell.playheadInClip,
                 clipboardCount: shell.noteClipboard.length,
+                itemResizable,
+                role,
+                common:
+                    selectedNotes.length === 0
+                        ? null
+                        : { channel: commonChannel, muted: commonMuted },
+                selectionMixed: {
+                    pitch: mixedPitch,
+                    channel: mixedChannel,
+                    velocity: mixedVelocity,
+                    muted: mixedMuted,
+                },
+                view: { ghostNotes, showMidiLayer },
             }),
         );
     }, [
+        commonChannel,
+        commonMuted,
         dispatch,
+        ghostNotes,
+        itemResizable,
+        mixedChannel,
+        mixedMuted,
+        mixedPitch,
+        mixedVelocity,
+        role,
         shell.isActive,
         shell.canWrite,
-        shell.selectedCount,
-        shell.playheadInClip,
         shell.noteClipboard.length,
+        shell.playheadInClip,
+        shell.selectedCount,
+        selectedNotes.length,
+        showMidiLayer,
     ]);
 
     /*
@@ -162,6 +206,16 @@ export function MidiEditorPanel(_props: Props) {
                     selectionCount: 0,
                     playheadInClip: false,
                     clipboardCount: 0,
+                    itemResizable: false,
+                    role: "midi_take",
+                    common: null,
+                    selectionMixed: {
+                        pitch: false,
+                        channel: false,
+                        velocity: false,
+                        muted: false,
+                    },
+                    view: { ghostNotes: false, showMidiLayer: false },
                 }),
             );
         },

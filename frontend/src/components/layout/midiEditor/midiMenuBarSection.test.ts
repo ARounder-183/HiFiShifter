@@ -30,6 +30,11 @@ const READY_UI: MidiEditorUiState = {
     selectionCount: 2,
     playheadInClip: true,
     clipboardCount: 1,
+    itemResizable: true,
+    role: "midi_take",
+    common: { channel: 0, muted: false },
+    selectionMixed: { pitch: false, channel: false, velocity: false, muted: false },
+    view: { ghostNotes: false, showMidiLayer: false },
 };
 
 const SHORTCUTS: MidiMenuShortcuts = { copy: "Ctrl+C", paste: "Ctrl+V" };
@@ -89,9 +94,37 @@ describe("菜单栏 MIDI 段", () => {
         }
     });
 
-    it("只读形态下整段消失，情境不满足的项只禁用", () => {
-        expect(midiMenuBarEntries(build({ canWrite: false }))).toEqual([]);
-        // 面板没激活（焦点不在 MIDI 上）时也不该出现一个指向空实例的段。
+    it("角色 / 收口 / 静音三项反映面板的真实状态（F-04）", () => {
+        /*
+         * 这三项曾经被写死成常量，于是三条可推演的谎话：
+         * 音高参考片段上"MIDI Take"打勾、倒放片段上"收口到内容"可点、
+         * 全选静音之后"静音音符"没有勾（再点一次会把它取消）。
+         */
+        const entries = flatten(midiMenuBarEntries(build({ role: "pitch_reference" })));
+        expect(entries.find((entry) => entry.command === "rolePitchReference")?.disabled).toBe(
+            false,
+        );
+        expect(disabled({ role: "pitch_reference" }, "roleMidiTake")).toBe(false);
+        expect(disabled({ itemResizable: false }, "fitLength")).toBe(true);
+        expect(disabled({ itemResizable: true }, "fitLength")).toBe(false);
+        expect(disabled({ common: { channel: 0, muted: true } }, "mute")).toBe(false);
+        expect(disabled({ selectionCount: 0 }, "mute")).toBe(true);
+    });
+
+    it("只读形态下段仍在，写入项消失、读操作可用（F-05）", () => {
+        /*
+         * 旧实现让整段在只读时**消失**，而同一个只读 take 上右键菜单仍然显示
+         * "选择 / 视图 / 缩放 / 复制"。两个表面对"只读"给出相反的答案。
+         */
+        const readonly = commandsOf(build({ canWrite: false }));
+        expect(readonly).not.toContain("cut");
+        expect(readonly).not.toContain("delete");
+        expect(readonly).not.toContain("quantize");
+        expect(readonly).not.toContain("transpose");
+        expect(readonly).toContain("selectAll");
+        expect(readonly).toContain("zoomToFit");
+        expect(readonly).toContain("selectPreviousNote");
+        // 面板没激活（焦点不在 MIDI 上）时仍然不该出现一个指向空实例的段。
         expect(midiMenuBarEntries(build({ active: false }))).toEqual([]);
 
         expect(disabled({}, "paste")).toBeFalsy();

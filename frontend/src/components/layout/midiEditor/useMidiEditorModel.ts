@@ -451,7 +451,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * 对话框：**一个联合**（见 `midiDialogs` 头注）。同一时刻至多一个，
      * 草稿按 kind 记忆；不再是 11 个布尔 + 14 个 useState。
      */
-    const dialogs = useMidiDialogs();
+    const dialogs = useMidiDialogs(bindingKey);
     /** 稳定的「打开某一种对话框」句柄（见 `midiModelFacades` 的 toolbar 门面）。 */
     const openDialog = dialogs.open;
     /**

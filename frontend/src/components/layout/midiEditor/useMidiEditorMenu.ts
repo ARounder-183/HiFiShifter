@@ -28,10 +28,10 @@ import type { MidiNoteHandle } from "./midiNoteIdentity";
 import { handleAt } from "./midiNoteIdentity";
 import { hitNote } from "./midiHitTest";
 import type { MidiViewport } from "./midiViewport";
-import { buildMidiLaneMenu, type MidiLaneMenuSurface } from "./midiLaneContextMenu";
 import {
     buildMidiMenu,
     type MidiEditCommand,
+    type MidiLaneMenuSurface,
     type MidiMenuCaps,
     type MidiMenuShortcuts,
 } from "./midiMenuModel";
@@ -58,6 +58,8 @@ export interface MidiLaneMenuState {
     readonly timeSec: number;
     readonly value: number;
     readonly muted: boolean;
+    /** 命中的那一行是不是弯音（值域 ±8191，不是 0..127）。 */
+    readonly bend: boolean;
 }
 
 /** lane 菜单的**同步镜像**（不含客户端坐标）。 */
@@ -262,6 +264,9 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
             midiSnapEnabled,
             midiGrid,
             itemResizable,
+            // 卷帘表面没有"命中的控制器值"；控制器行菜单自己覆盖这两项。
+            laneValue: null,
+            laneBend: false,
             t,
             tVars,
         };
@@ -307,23 +312,33 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
         });
     }, [menu, menuInput, runCommand]);
 
-    /** 控制器行右键菜单的条目（纯数据，见 `midiLaneContextMenu`）。 */
+    /**
+     * 控制器行右键菜单的条目：**同一棵树**（I16），不是第二棵手写树。
+     *
+     * 【为什么 `canWrite` 要在这里折一次】行栈里"这一行只读"（往返能力受限）与
+     * "整条 take 只读"是两件事，但菜单只需要一个答案：能不能写。折进 `canWrite`
+     * 之后，写入类命令按 I8 **整项消失**，而不是灰着。
+     */
     const laneMenuEntries: AppMenuItemSpec[] = React.useMemo(() => {
         if (!laneMenu) return [];
-        return buildMidiLaneMenu({
+        const laneWritable = canWrite && !laneReadonlyFor(laneMenu.laneId);
+        const isBar = laneMenu.surface === "laneVelocityBar";
+        const isPoint = laneMenu.surface === "laneExprPoint";
+        return buildMidiMenu({
+            ...menuInput,
             surface: laneMenu.surface,
-            t,
-            canWrite,
-            laneReadonly: laneReadonlyFor(laneMenu.laneId),
-            selectionCount: selectedNotes.length,
-            pointValue: laneMenu.surface === "velocity-empty" ? null : laneMenu.value,
-            muted: laneMenu.surface === "velocity-bar" ? laneMenu.muted : null,
+            canWrite: laneWritable,
+            caps: { ...caps, canWrite: laneWritable },
+            pointer: { sec: laneMenu.timeSec, pitch: 60 },
+            // 命中的值只对"点 / 柱"两类落点有意义；空白落点没有命中值。
+            laneValue: isBar || isPoint ? laneMenu.value : null,
+            laneBend: isPoint && laneMenu.bend,
             onCommand: (command, payload) => {
                 runCommand(command, payload);
                 closeLaneMenu();
             },
         });
-    }, [canWrite, closeLaneMenu, laneMenu, laneReadonlyFor, runCommand, selectedNotes.length, t]);
+    }, [canWrite, caps, closeLaneMenu, laneMenu, laneReadonlyFor, menuInput, runCommand]);
 
     return {
         menu,

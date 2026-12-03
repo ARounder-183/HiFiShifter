@@ -60,7 +60,7 @@ import {
 } from "./midiLaneGestureTable";
 import { midiLaneValueAtY, hitMidiExpressionPoint } from "./midiLaneModel";
 import type { MidiLaneMenuContext, MidiLaneMenuState } from "./useMidiEditorMenu";
-import type { MidiLaneMenuSurface } from "./midiLaneContextMenu";
+import type { MidiLaneMenuSurface } from "./midiMenuModel";
 import { latchSnap } from "./midiSnapLatch";
 import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 import { indicesOfHandles, type MidiNoteHandle } from "./midiNoteIdentity";
@@ -636,12 +636,13 @@ export function useMidiEditorLaneGestures(
                 const note = hit ? base[hit.index] : undefined;
                 context = {
                     laneId: spec.id,
-                    surface: (hit ? "velocity-bar" : "velocity-empty") as MidiLaneMenuSurface,
+                    surface: (hit ? "laneVelocityBar" : "laneVelocityEmpty") as MidiLaneMenuSurface,
                     barIndices: hit?.indices ?? [],
                     pointIndex: -1,
                     timeSec: xToSec(view, x),
                     value: note ? Math.round(note.velocity) : 0,
                     muted: hit ? hit.indices.every((index) => base[index]?.muted === true) : false,
+                    bend: false,
                 };
             } else {
                 const source: MidiExpressionSource = spec.source;
@@ -664,12 +665,13 @@ export function useMidiEditorLaneGestures(
                 });
                 context = {
                     laneId: spec.id,
-                    surface: (hit ? "expression-point" : "expression-empty") as MidiLaneMenuSurface,
+                    surface: (hit ? "laneExprPoint" : "laneExprEmpty") as MidiLaneMenuSurface,
                     barIndices: [],
                     pointIndex: hit?.index ?? -1,
                     timeSec: point.timeSec,
                     value: Math.round(point.value),
                     muted: false,
+                    bend: spec.source.kind === "pitch_bend",
                 };
             }
             laneMenuRef.current = context;

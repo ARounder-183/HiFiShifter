@@ -79,18 +79,27 @@ function menuBarState(ui: MidiEditorUiState, t: (key: MessageKey) => string): Mi
         noteCount: null,
         clipboardCount: ui.clipboardCount,
         playheadInClip: ui.playheadInClip,
-        selectionMixed: { pitch: false, channel: false, velocity: false, muted: false },
+        /*
+         * 【这些不再是常量】它们曾经被写死（`itemResizable: true`、`common: null`、
+         * `role: "midi_take"`），于是三条可推演的谎话：
+         *
+         * 1. 音高参考片段上"MIDI Take"那一项永远打着勾；
+         * 2. 倒放 / Loop 片段上"收口到内容"永远可点，点下去静默不动；
+         * 3. 全选并静音之后"静音音符"没有勾 —— 用户再点一次，把它**取消**。
+         *
+         * 现在面板把这三件事一起发布过来（见 `MidiEditorPanel`）。
+         */
+        selectionMixed: ui.selectionMixed,
         single: null,
-        // 菜单栏只知道汇总计数（见 MidiCommandState.noteCount 的说明）：没有选区
-        // 详情，因此"共同值"也拿不到。
-        common: null,
-        // 菜单栏命令派发给**当前活跃面板**，由面板自己的模型拒绝不能做的事；
-        // 这里不预判片段形状（否则会与面板的真实状态分叉）。
-        itemResizable: true,
-        role: "midi_take",
-        view: { ghostNotes: false, showMidiLayer: false },
+        common: ui.common,
+        itemResizable: ui.itemResizable,
+        role: ui.role,
+        view: ui.view,
         midiSnapEnabled: true,
         midiGrid: "1/16",
+        // 菜单栏没有"控制器行命中的值"这回事。
+        laneValue: null,
+        laneBend: false,
         t,
     };
 }
@@ -164,12 +173,16 @@ function toEntries(
 /**
  * 构建菜单栏段。
  *
- * 只读形态下**整段消失**（与画布右键菜单同一条纪律：能力不可用 ⇒ 不渲染，
- * 而不是灰一片）。
+ * 【只读形态下整段**不再**消失（F-05）】"选择 / 缩放 / 复制 MIDI / 信息"都是读
+ * 操作，只读 take 上它们照样能做。写入类命令靠各自的 `visible: writeOnly` 消失
+ * （注册表已有的机制），而不是让整段消失 —— 那会让两个表面（右键菜单 / 菜单栏）
+ * 对"只读"给出**相反**的答案。
+ *
+ * 段出现的条件因此只剩一条：`ui.active`（焦点在 MIDI 面板）。
  */
 export function midiMenuBarEntries(input: MidiMenuBarInput): MidiMenuBarEntry[] {
     const { ui, t } = input;
-    if (!ui.active || !ui.canWrite) return [];
+    if (!ui.active) return [];
     const state = menuBarState(ui, t);
     return toEntries(midiMenuTree("menuBar", state), state, input);
 }
