@@ -2516,8 +2516,17 @@ try {
         await page.setViewportSize({ width, height: 900 });
         await sleep(450);
         const probe = await page.evaluate(() => {
-            const row = document.querySelector("[data-toolbar-tier]");
+            /*
+             * 【档位必须读**读数自己那一行**】DOM 里同时挂着参数编辑器的工具条，
+             * 它带同名的 `data-toolbar-tier`（停靠布局里两者是同一个标签组的两个
+             * 标签页）。`document.querySelector` 取到的可能是另一行，于是"读数
+             * 让位"与"档位"量的不是同一条工具条 —— 那是误报，不是缺陷。
+             *
+             * 读数节点常挂载（`ToolbarSlot` 只改 display，不卸载），因此从它向上
+             * 找那一行总是找得到。
+             */
             const node = document.querySelector("[data-hs-midi-selection-readout]");
+            const row = node?.closest("[data-toolbar-tier]") ?? null;
             const tier = row ? Number(row.getAttribute("data-toolbar-tier")) : null;
             const hidden = !node || node.getBoundingClientRect().width === 0;
             return { tier, hidden };
@@ -4490,52 +4499,7 @@ try {
         }
     }
 
-    // ── 第四轮门禁：定位钳制 / 播放头存在性 / Loop 末端可拖 ──────────────
-    /*
-     * G-SEEK-CLAMP：在标尺上点片段**外面**，播放头停在片段端点。
-     *
-     * 旧实现把"片段外"当成 Loop 的回绕点：点到片段右侧 300px，播放头跳回片段起点。
-     * 回绕属于**播放**，不属于**定位** —— 用户点哪儿都到不了那儿。
-     */
-    {
-        await disableMidiSnap(page);
-        await setMidiScroll(page, { left: 0, top: 0 });
-        const seekRuler = await page.evaluate(() => {
-            const node = document.querySelector("[data-hs-midi-ruler]");
-            if (!node) return null;
-            const rect = node.getBoundingClientRect();
-            return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
-        });
-        const seekGeo = await midiGeometry(page);
-        const seekClip = await midiClipInfo(page, first);
-        if (!seekRuler || !seekGeo || !seekClip) {
-            note("G-SEEK-CLAMP 跳过：拿不到标尺 / 卷帘几何 / 片段信息");
-        } else {
-            const endSec = seekClip.startSec + seekClip.lengthSec;
-            const endX = seekRuler.left + (endSec - seekClip.startSec) * seekGeo.pxPerSec;
-            const targetX = Math.min(seekRuler.left + seekRuler.width - 4, endX + 300);
-            const targetSec =
-                seekClip.startSec +
-                (targetX - seekRuler.left + seekGeo.scrollLeft) / seekGeo.pxPerSec;
-            if (targetSec <= endSec + 0.05) {
-                note("G-SEEK-CLAMP 跳过：视口装不下片段右侧的空白区");
-            } else {
-                await page.mouse.move(targetX, seekRuler.top + seekRuler.height / 2);
-                await page.mouse.down();
-                await page.mouse.up();
-                await sleep(400);
-                const clamped = await page.evaluate(
-                    () => window.__hfsStore.getState().session.playheadSec,
-                );
-                check(
-                    Math.abs(clamped - endSec) <= 0.05,
-                    "G-SEEK-CLAMP 片段右侧点击钳到片段末端（不回绕）",
-                    JSON.stringify({ target: targetSec, end: endSec, playhead: clamped }),
-                );
-            }
-        }
-    }
-
+    // ── 第四轮门禁：播放头存在性 / Loop 末端可拖 ──────────────────────────
     /*
      * G-PLAYHEAD-OUTSIDE：播放头落在片段之外时**不存在**，不是"存在但画在边界"。
      *
@@ -4712,18 +4676,323 @@ try {
         }
     }
 
+    // ── G-SEEK-CLAMP：定位钳到片段端点，不回绕 ───────────────────────────
     /*
-     * G-DROP-HEADER / G-DROP-GHOST-LENGTH：**本轮不自动化**。
-     *
-     * 两条都要求一次真实的文件拖放（磁盘上的 .mid）。浏览器验收跑在假后端上：既没有
-     * 磁盘文件，也没有原生拖放通道；而伪影画在内核 canvas 上，量宽度只能数像素 ——
-     * 那测的是渲染，不是"伪影知道自己的长度"。两条留给人工验收（M95 / M96）；判据层
-     * 由 `dropRegion.test.ts` / `dropPreviewDuration.test.ts` 与静态门禁
-     * `G-ONE-DROP-OWNER` / `G-NO-HARDCODED-DROP-LENGTH` 钉住。
+     * 【为什么排在最后】它要换夹具（一条 4 秒片段）并重设缩放 —— 视口是**会话级**
+     * 的，排在 G-PLAYHEAD-OUTSIDE 之前会让那条门禁继承这里的 pxPerSec，量出来的
+     * 坐标就不是它自己的夹具了。门禁之间的顺序也是夹具的一部分。
      */
-    note(
-        "G-DROP-HEADER / G-DROP-GHOST-LENGTH 本轮不自动化：需要真实文件与原生拖放（见 M95 / M96）",
-    );
+    {
+        /*
+         * 【夹具】一条 4 秒片段 + 适配缩放。
+         *
+         * 这条门禁的前提是"片段右侧还有空白可点"：片段铺满视口时，标尺上根本点不到
+         * 片段外面（点了也仍在片段内，钳制与回绕都无从区分）。此前用的是主夹具（9 秒、
+         * 已放大），于是这条门禁**永远跳过** —— 跳过不是通过。
+         */
+        await disableMidiSnap(page);
+        const seekFixture = await createFixtureClip({
+            trackId: null,
+            startSec: 20,
+            lengthSec: 4,
+            name: "Seek Clamp Fixture",
+            notes: [
+                { start_sec: 0, end_sec: 1, note: 60, velocity: 100, channel: 0 },
+                { start_sec: 2, end_sec: 3, note: 64, velocity: 100, channel: 0 },
+            ],
+        });
+        if (!seekFixture) {
+            note("G-SEEK-CLAMP 跳过：没有 __mockMidi 夹具入口（非 ?mock=1）");
+        } else {
+            await openMidiEditor(page, seekFixture);
+            await sleep(700);
+            await runMidiCommand("zoomToFit");
+            await sleep(300);
+            const fitted = await midiGeometry(page);
+            // 适配之后把横向滚动归零：右侧的空白才真的落在右侧。
+            if (fitted) await setMidiScroll(page, { left: 0, top: fitted.scrollTop });
+            const seekRuler = await page.evaluate(() => {
+                const node = document.querySelector("[data-hs-midi-ruler]");
+                if (!node) return null;
+                const rect = node.getBoundingClientRect();
+                return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+            });
+            const seekGeo = await midiGeometry(page);
+            const seekClip = await midiClipInfo(page, seekFixture);
+            if (!seekRuler || !seekGeo || !seekClip) {
+                note("G-SEEK-CLAMP 跳过：拿不到标尺 / 卷帘几何 / 片段信息");
+            } else {
+                const endSec = seekClip.startSec + seekClip.lengthSec;
+                const endX = seekRuler.left + (endSec - seekClip.startSec) * seekGeo.pxPerSec;
+                const targetX = Math.min(seekRuler.left + seekRuler.width - 8, endX + 60);
+                const targetSec =
+                    seekClip.startSec +
+                    (targetX - seekRuler.left + seekGeo.scrollLeft) / seekGeo.pxPerSec;
+                if (targetSec <= endSec + 0.05) {
+                    note(
+                        "G-SEEK-CLAMP 跳过：适配后片段右侧仍无空白",
+                        JSON.stringify({ endX, targetX, width: seekRuler.width }),
+                    );
+                } else {
+                    /*
+                     * 【断言读"请求"而不是"回读"】假后端的 `get_playback_state` 恒定回
+                     * 播放头 12.5 秒（它没有播放引擎），轮询会把 store 里的乐观值覆盖
+                     * 回去 —— 读 store 量到的是轮询时机，不是钳制结果。钳制发生在前端
+                     * （`resolveMidiSourceSeek`），因此"发给后端的 seek 参数"就是这个
+                     * 行为的唯一可观察面。
+                     */
+                    await clearMockArgs();
+                    await page.mouse.move(targetX, seekRuler.top + seekRuler.height / 2);
+                    await page.mouse.down();
+                    await page.mouse.up();
+                    await sleep(400);
+                    const requested = await page.evaluate(() => {
+                        // `set_transport` 走**位置参数**（`invoke("set_transport", sec, bpm)`），
+                        // 因此读 `__mockArgsAll` 的第一个参数，而不是 `__mockArgs` 的对象字段。
+                        const args = window.__mockArgsAll?.set_transport;
+                        return Array.isArray(args) && Number.isFinite(Number(args[0]))
+                            ? Number(args[0])
+                            : null;
+                    });
+                    check(
+                        requested !== null && Math.abs(requested - endSec) <= 0.05,
+                        "G-SEEK-CLAMP 片段右侧点击钳到片段末端（不回绕）",
+                        JSON.stringify({ target: targetSec, end: endSec, seek: requested }),
+                    );
+                    check(
+                        requested !== null && requested > seekClip.startSec + 0.5,
+                        "G-SEEK-CLAMP 没有回绕到片段起点",
+                        JSON.stringify({ start: seekClip.startSec, seek: requested }),
+                    );
+                }
+            }
+            // 回到主夹具，后面的门禁不受影响。
+            await openMidiEditor(page, first);
+            await sleep(600);
+        }
+    }
+
+    // ── G-DROP-HEADER：轨道头也是接收者，落点 = 播放头 ────────────────────
+    /*
+     * 【为什么这条能自动化】HTML5 通道接受自定义 MIME
+     * `application/x-hifishifter-path`（`useTimelineFileDrop` 的入口），因此浏览器里
+     * 可以走**真实的** dragover / drop 处理器，不需要磁盘文件。
+     *
+     * 【哪一半仍然只能人工】原生 Tauri 通道（`tauri://drag-drop`）没有 DOM 事件可
+     * 派发；它那一条由 M101 人工验收覆盖。这里量的是"落点由位置决定"这一层（I26）。
+     */
+    {
+        await openMidiEditor(page, first);
+        await sleep(600);
+        const headerBefore = await page.evaluate(() => {
+            const state = window.__hfsStore.getState().session;
+            return {
+                clipIds: state.clips.map((clip) => clip.id),
+                tracks: state.tracks.map((track) => track.id),
+            };
+        });
+        const headerPoint = await page.evaluate(() => {
+            const kernel = document.querySelector('[data-hs-timeline-kernel="1"]');
+            const panel = document.querySelector('[data-hs-surface="timeline"]');
+            if (!kernel || !panel) return null;
+            const kernelRect = kernel.getBoundingClientRect();
+            const panelRect = panel.getBoundingClientRect();
+            /*
+             * 轨道头在时间轴视口**左侧之外**（S-10 的落点）；纵向贴第一行上沿，
+             * 于是"哪条轨道"只由这一行决定，不依赖行高。
+             */
+            return { x: panelRect.left + 48, y: kernelRect.top + 6 };
+        });
+        if (!headerPoint) {
+            note("G-DROP-HEADER 跳过：找不到时间轴面板 / 内核画布");
+        } else {
+            await page.evaluate(({ x, y }) => {
+                const panel = document.querySelector('[data-hs-surface="timeline"]');
+                const dataTransfer = new DataTransfer();
+                dataTransfer.setData("application/x-hifishifter-path", "C:\\mock\\header-drop.mid");
+                panel.dispatchEvent(
+                    new DragEvent("dragover", {
+                        bubbles: true,
+                        cancelable: true,
+                        dataTransfer,
+                        clientX: x,
+                        clientY: y,
+                    }),
+                );
+            }, headerPoint);
+            await sleep(300);
+            /*
+             * 伪影的 `top` / `height` 是**面板自己算出来的行位置**
+             * （`trackIndex * rowHeight + 8`、`rowHeight - 16`）：从它反推行高与行号，
+             * 量到的就是产品的解析结果，而不是测试另写一份"我以为的行高"。
+             */
+            const preview = await page.evaluate(() => {
+                const item = document.querySelector(
+                    '[data-hs-drop-preview="1"]',
+                )?.firstElementChild;
+                if (!item) return null;
+                const top = Number.parseFloat(item.style.top);
+                const height = Number.parseFloat(item.style.height);
+                return { top, height, rowHeight: height + 16 };
+            });
+            check(
+                preview !== null && preview.rowHeight > 0,
+                "G-DROP-HEADER 轨道头上出现了落点伪影",
+                JSON.stringify(preview),
+            );
+            if (preview === null || !(preview.rowHeight > 0)) {
+                note("G-DROP-HEADER 跳过：轨道头上没有落点伪影");
+            } else {
+                const trackIndex = Math.round((preview.top - 8) / preview.rowHeight);
+                const expectedTrack = headerBefore.tracks[trackIndex] ?? null;
+                const dropped = await page.evaluate(({ x, y }) => {
+                    const store = window.__hfsStore;
+                    const playhead = store.getState().session.playheadSec;
+                    const panel = document.querySelector('[data-hs-surface="timeline"]');
+                    const dataTransfer = new DataTransfer();
+                    dataTransfer.setData(
+                        "application/x-hifishifter-path",
+                        "C:\\mock\\header-drop.mid",
+                    );
+                    panel.dispatchEvent(
+                        new DragEvent("drop", {
+                            bubbles: true,
+                            cancelable: true,
+                            dataTransfer,
+                            clientX: x,
+                            clientY: y,
+                        }),
+                    );
+                    return { playhead };
+                }, headerPoint);
+                await sleep(2600);
+                const headerAfter = await page.evaluate((before) => {
+                    const state = window.__hfsStore.getState().session;
+                    return {
+                        added: state.clips
+                            .filter((clip) => !before.includes(clip.id))
+                            .map((clip) => ({
+                                id: clip.id,
+                                trackId: clip.trackId,
+                                startSec: clip.startSec,
+                            })),
+                        binding: state.midiEditorBinding?.clipId ?? null,
+                        dialogs: document.querySelectorAll('[role="dialog"]').length,
+                    };
+                }, headerBefore.clipIds);
+                const landed = headerAfter.added[0] ?? null;
+                check(
+                    headerAfter.added.length === 1,
+                    "G-DROP-HEADER 轨道头拖入 .mid 落下一个片段（此前什么都不发生）",
+                    JSON.stringify(headerAfter.added),
+                );
+                check(
+                    landed !== null && expectedTrack !== null && landed.trackId === expectedTrack,
+                    "G-DROP-HEADER 落在指针所在的那条轨道上",
+                    JSON.stringify({ expectedTrack, landed }),
+                );
+                /*
+                 * 【起点必须是播放头，不是指针 x】轨道头在视口左侧之外：若实现拿指针 x
+                 * 折时间，折出来是一个负数并被钳到 0 —— 因此"起点 > 1 秒"本身就是
+                 * "用的是播放头"的证据。
+                 */
+                check(
+                    landed !== null &&
+                        Math.abs(landed.startSec - dropped.playhead) <= 0.5 &&
+                        landed.startSec > 1,
+                    "G-DROP-HEADER 起点是播放头",
+                    JSON.stringify({ playhead: dropped.playhead, startSec: landed?.startSec }),
+                );
+                check(
+                    landed !== null && headerAfter.binding === landed.id,
+                    "G-DROP-HEADER 编辑器自动打开并绑定新片段",
+                    JSON.stringify({ binding: headerAfter.binding, landed: landed?.id ?? null }),
+                );
+                check(headerAfter.dialogs === 0, "G-DROP-HEADER 没有弹出对话框");
+            }
+        }
+    }
+
+    // ── G-DROP-GHOST-LENGTH：伪影宽度 = 文件内容跨度 ──────────────────────
+    /*
+     * 【计划里"伪影画在 canvas 上、只能数像素"这个判断是错的】素材拖入预览是
+     * `[data-hs-drop-preview]` 里的一个 **DOM** 盒子，宽度直接写在 `style.width` 上
+     * （`TimelineKernelView`）。于是这里量的是一个精确的数，不是像素。
+     *
+     * 【判据为什么是"两个文件的宽度比 = 跨度比"】绝对宽度还乘着 `pxPerSec`；比值
+     * 把它约掉了。旧实现对 MIDI 用一个字面量 2 秒 —— 两个文件画出来一样宽，比值为 1，
+     * 必失败；探测失败（回 fallback 1 秒）同样比值为 1，也必失败。
+     */
+    {
+        const ghost = await page.evaluate(async () => {
+            const api = window.__mockMidi;
+            const panel = document.querySelector('[data-hs-surface="timeline"]');
+            const kernel = document.querySelector('[data-hs-timeline-kernel="1"]');
+            if (!api || !panel || !kernel) return null;
+            const kernelRect = kernel.getBoundingClientRect();
+            const point = { x: kernelRect.left + 320, y: kernelRect.top + 120 };
+            api.setFileSummary("C:\\mock\\ghost-8s.mid", {
+                contentStartSec: 0,
+                contentEndSec: 8,
+                durationSec: 8,
+                trackCount: 1,
+                noteCount: 16,
+                initialBpm: 120,
+            });
+            api.setFileSummary("C:\\mock\\ghost-2s.mid", {
+                contentStartSec: 0,
+                contentEndSec: 2,
+                durationSec: 2,
+                trackCount: 1,
+                noteCount: 4,
+                initialBpm: 120,
+            });
+            const over = (path) => {
+                const dataTransfer = new DataTransfer();
+                dataTransfer.setData("application/x-hifishifter-path", path);
+                panel.dispatchEvent(
+                    new DragEvent("dragover", {
+                        bubbles: true,
+                        cancelable: true,
+                        dataTransfer,
+                        clientX: point.x,
+                        clientY: point.y,
+                    }),
+                );
+            };
+            const widthNow = () => {
+                const item = document.querySelector(
+                    '[data-hs-drop-preview="1"]',
+                )?.firstElementChild;
+                return item ? Number.parseFloat(item.style.width) : null;
+            };
+            const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+            over("C:\\mock\\ghost-8s.mid");
+            await wait(400);
+            const wide = widthNow();
+            over("C:\\mock\\ghost-2s.mid");
+            await wait(400);
+            const narrow = widthNow();
+            return { wide, narrow };
+        });
+        check(ghost !== null, "G-DROP-GHOST-LENGTH 找到时间轴面板与夹具入口");
+        if (ghost === null) {
+            note("G-DROP-GHOST-LENGTH 跳过：没有 __mockMidi 夹具入口（非 ?mock=1）");
+        } else {
+            check(
+                ghost.wide !== null && ghost.narrow !== null && ghost.narrow > 0,
+                "G-DROP-GHOST-LENGTH 两次拖入都画出了伪影",
+                JSON.stringify(ghost),
+            );
+            const ratio = ghost.narrow ? ghost.wide / ghost.narrow : 0;
+            check(
+                Math.abs(ratio - 4) <= 0.25,
+                "G-DROP-GHOST-LENGTH 伪影宽度比 = 文件跨度比（8s : 2s）",
+                JSON.stringify({ ...ghost, ratio }),
+            );
+        }
+    }
+    note("原生 Tauri 拖放通道（tauri://drag-drop）仍只能人工验收：它没有 DOM 事件可派发");
     for (const text of notes) console.log("[info] " + text);
 } catch (error) {
     failures.push("运行异常：" + (error?.message ?? String(error)) + " @ " + lastCheck);
