@@ -2707,6 +2707,8 @@ export const jaJP = {
     midi_snap_target_item: "アイテム境界",
     midi_snap_target_playhead: "再生ヘッド",
     midi_snap_target_note: "ノートの端",
+    midi_quantize_strength_hint:
+        "強度 100% でグリッドに乗ります。100% 未満は比例して近づくだけです",
     midi_pitch_source_outside: "派生した区間がすべてアイテムの外にあります",
     midi_pitch_source_failed: "ピッチソースを更新できませんでした",
     midi_pitch_source_stale: "クリップが変更されました。メニューを開き直してください。",

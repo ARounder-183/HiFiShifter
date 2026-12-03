@@ -2673,6 +2673,8 @@ export const koKR = {
     midi_snap_target_item: "아이템 경계",
     midi_snap_target_playhead: "재생 헤드",
     midi_snap_target_note: "노트 끝",
+    midi_quantize_strength_hint:
+        "강도 100%에서 노트가 그리드에 맞춰집니다. 그 아래는 비례해 가까워질 뿐입니다",
     midi_pitch_source_outside: "파생 구간이 모두 아이템 밖에 있습니다",
     midi_pitch_source_failed: "피치 소스를 업데이트할 수 없습니다",
     midi_pitch_source_stale: "클립이 변경되었습니다. 메뉴를 다시 열어 주세요.",

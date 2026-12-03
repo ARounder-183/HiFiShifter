@@ -27,6 +27,14 @@ export interface MidiTransformScope {
     readonly explicit: boolean;
     /** 作用域里的音符数（= `indices.length`，单列出来是为了读起来清楚）。 */
     readonly count: number;
+    /**
+     * 作用域的**参考时刻**（第一枚音符的起点，空作用域为 0）。
+     *
+     * 【为什么需要一个时刻】音乐单位（1/8、15% 网格）换算成秒时，步长随 Tempo Map
+     * 变化 —— 用 0 秒那一段的步长换算，在"4 秒处从 120 变 60"的工程上会给出错误
+     * 的长度。对话框用这个时刻取段。
+     */
+    readonly anchorSec: number;
 }
 
 /**
@@ -41,12 +49,22 @@ export function resolveTransformScope(
     selected: readonly MidiNote[],
 ): MidiTransformScope {
     if (selected.length === 0) {
-        return { indices: notes.map((_, index) => index), explicit: false, count: notes.length };
+        return {
+            indices: notes.map((_, index) => index),
+            explicit: false,
+            count: notes.length,
+            anchorSec: notes[0]?.startSec ?? 0,
+        };
     }
     const chosen = new Set(selected);
     const indices: number[] = [];
     notes.forEach((note, index) => {
         if (chosen.has(note)) indices.push(index);
     });
-    return { indices, explicit: true, count: indices.length };
+    return {
+        indices,
+        explicit: true,
+        count: indices.length,
+        anchorSec: notes[indices[0] ?? 0]?.startSec ?? 0,
+    };
 }

@@ -302,6 +302,8 @@ export function MidiEditorPanel(_props: Props) {
                     notes: shell.notes,
                     selectedNotes: shell.selectedNotes,
                     grid: shell.musicalGrid,
+                    gridSize: shell.gridSize,
+                    stepSecFor: shell.stepSecFor,
                     scaleSegments: shell.scaleSegments,
                     commitNotes: shell.commitNotes,
                     quantizeNotesLocal: shell.quantizeNotesLocal,

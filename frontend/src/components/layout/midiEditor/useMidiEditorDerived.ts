@@ -104,6 +104,16 @@ export interface MidiEditorDerived {
     readonly projectGrid: MidiProjectGrid;
     /** @deprecated 只给尚未迁移的视觉消费者兜底：0 秒处的网格步长。 */
     readonly gridSec: number;
+    /** 当前网格的音乐时值（人性化按它的百分比算，见 I32）。 */
+    readonly gridSize: GridSize;
+    /**
+     * 任意音乐时值在某一秒的步长（秒）。
+     *
+     * 【为什么要这个函数】音乐单位换算成秒必须用**落点所在那一段**的步长：Tempo Map
+     * 在 4 秒从 120 变 60 之后，同一个 1/8 在两个位置是两个长度。缓存按网格划分
+     * 分档，Tempo Map / BPM / 拍号变化时整表失效（那会让**所有**档的步长都变）。
+     */
+    readonly stepSecFor: (size: GridSize, atSec: number) => number;
     readonly minLengthSec: number;
     /**
      * 新音符默认长度的**音乐时值网格**（`midiSettings.noteLength`）。
@@ -273,6 +283,28 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         ],
     );
     const gridSec = React.useMemo(() => musicalGrid.stepSecAt(0), [musicalGrid]);
+    const stepGrids = React.useMemo(
+        () => new Map<GridSize, MidiMusicalGrid>(),
+        [editorBpm, editorBeatsPerBar, editorTempoMap],
+    );
+    const stepSecFor = React.useCallback(
+        (size: GridSize, atSec: number): number => {
+            let stepGrid = stepGrids.get(size);
+            if (!stepGrid) {
+                stepGrid = createMidiMusicalGrid({
+                    bpm: editorBpm,
+                    beatsPerBar: editorBeatsPerBar,
+                    grid: size,
+                    tempoMap: editorTempoMap,
+                    // Swing 只影响"落点在哪"，不影响"一格多长"。
+                    swingPercent: 0,
+                });
+                stepGrids.set(size, stepGrid);
+            }
+            return stepGrid.stepSecAt(atSec);
+        },
+        [editorBpm, editorBeatsPerBar, editorTempoMap, stepGrids],
+    );
     const minLengthSec = React.useMemo(() => minNoteLengthSec(gridSec), [gridSec]);
     /**
      * 新音符默认长度的时值网格（见 `noteLengthGrid` 的说明）。
@@ -413,6 +445,8 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         musicalGrid,
         projectGrid,
         gridSec,
+        gridSize: grid,
+        stepSecFor,
         minLengthSec,
         noteLengthGrid,
         projectScale,

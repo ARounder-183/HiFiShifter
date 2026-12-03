@@ -39,6 +39,9 @@ import {
     type MidiText,
     type MidiTransformScope,
 } from "./midiTransformScope";
+import { formatSecondsHint, percentOfStepToSec } from "../../../features/midiEditor/unitSpec";
+import { MIDI_GRID_SIZE_CHOICES } from "../../../features/midiEditor/settings";
+import type { GridSize } from "../../../features/session/sessionTypes";
 
 /**
  * 变换对话框需要的全部句柄。
@@ -51,6 +54,16 @@ export interface MidiTransformContext extends MidiText {
     readonly selectedNotes: readonly MidiNote[];
     /** 音乐网格（I18）：量化与显示网格必须同一份。 */
     readonly grid: MidiMusicalGrid;
+    /** 当前网格的音乐时值（人性化的"时间范围"按它的百分比算，见 I32）。 */
+    readonly gridSize: GridSize;
+    /**
+     * 任意音乐时值在某一秒的步长（秒）。
+     *
+     * 【为什么由外部给】换算需要 tempo map 与拍号，而对话框只读纯数据。给一个
+     * 函数而不是给一整张"每种时值的网格"，是因为后者的构造成本与用户实际会选的
+     * 那几档无关。
+     */
+    readonly stepSecFor: (size: GridSize, atSec: number) => number;
     /** 按段音阶（`useMidiEditorDerived` 的 `scaleSegments`）。 */
     readonly scaleSegments: readonly MidiScaleSegment[];
     readonly commitNotes: (next: readonly MidiNote[], indices: readonly number[]) => Promise<void>;
@@ -139,6 +152,16 @@ export function MidiQuantizeDialog({
                         onCommit={(value) => onPatch({ ...dialog, strength: value })}
                     />
                 </AppField>
+                {/*
+                 * 强度 < 100% 时结果**不在格上**（`原值 + (格点 − 原值) × 强度`）。
+                 * 这与"吸附"给人的直觉不同，所以必须说出来；100% 是默认值，也是唯一
+                 * "落在格上"的取值 —— 那时这句话是噪声，隐藏。
+                 */}
+                {dialog.strength < 100 ? (
+                    <p className="text-qt-xs text-qt-text-muted" data-hs-midi-quantize-hint>
+                        {t("midi_quantize_strength_hint")}
+                    </p>
+                ) : null}
                 <ScopeRow scope={scope} text={ctx} />
             </AppForm>
         </AppDialog>
@@ -215,8 +238,13 @@ export function MidiLegatoDialog({
             notes: ctx.notes,
             indices: scope.indices,
             mode: dialog.mode,
-            overlapSec: dialog.overlapMs / 1000,
-            fixedSec: dialog.fixedSec,
+            overlapSec: dialog.overlapSec,
+            /*
+             * 「固定长度」提交的是**音乐时值**（I32）。换算发生在使用点，并且用
+             * 作用域第一枚音符所在那一段的步长 —— 0 秒那一段在 Tempo Map 变化之后
+             * 已经不是同一件事了。
+             */
+            fixedSec: ctx.stepSecFor(dialog.fixedSize, scope.anchorSec),
         });
         void ctx.commitNotes(next, scope.indices);
         onClose();
@@ -249,20 +277,34 @@ export function MidiLegatoDialog({
                     />
                 </AppField>
                 {dialog.mode === "overlap" ? (
-                    <AppField label={t("midi_legato_overlap_ms")}>
+                    <AppField
+                        label={t("midi_legato_overlap_ms")}
+                        hint={formatSecondsHint(dialog.overlapSec)}
+                    >
                         <AppNumberField
-                            value={dialog.overlapMs}
-                            unit="milliseconds"
-                            onCommit={(value) => onPatch({ ...dialog, overlapMs: value })}
+                            value={dialog.overlapSec}
+                            unit="seconds"
+                            min={0}
+                            onCommit={(value) =>
+                                onPatch({ ...dialog, overlapSec: Math.max(0, value) })
+                            }
                         />
                     </AppField>
                 ) : null}
                 {dialog.mode === "fixed" ? (
-                    <AppField label={t("midi_legato_fixed_sec")}>
-                        <AppNumberField
-                            value={dialog.fixedSec}
-                            unit="seconds"
-                            onCommit={(value) => onPatch({ ...dialog, fixedSec: value })}
+                    <AppField
+                        label={t("midi_legato_fixed_sec")}
+                        hint={formatSecondsHint(ctx.stepSecFor(dialog.fixedSize, scope.anchorSec))}
+                    >
+                        <AppSelect
+                            value={dialog.fixedSize}
+                            onValueChange={(value) =>
+                                onPatch({ ...dialog, fixedSize: value as GridSize })
+                            }
+                            options={MIDI_GRID_SIZE_CHOICES.map((size) => ({
+                                value: size,
+                                label: size,
+                            }))}
                         />
                     </AppField>
                 ) : null}
@@ -291,7 +333,12 @@ export function MidiHumanizeDialog({
             notes: ctx.notes,
             indices: scope.indices,
             velocityRange: dialog.velocityRange,
-            timingRangeSec: dialog.timingMs / 1000,
+            // 「时间范围」是**网格步长的百分比**（I32）：同一个 15% 在 1/16 与 1/4
+            // 上是两个不同的抖动半径，而那正是用户说「抖一点」时想表达的东西。
+            timingRangeSec: percentOfStepToSec(
+                dialog.timingPercent,
+                ctx.stepSecFor(ctx.gridSize, scope.anchorSec),
+            ),
             seed: MIDI_HUMANIZE_SEED,
         });
         void ctx.commitNotes(next, scope.indices);
@@ -325,13 +372,25 @@ export function MidiHumanizeDialog({
                         }
                     />
                 </AppField>
-                <AppField label={t("midi_humanize_timing")}>
+                <AppField
+                    label={t("midi_humanize_timing")}
+                    hint={formatSecondsHint(
+                        percentOfStepToSec(
+                            dialog.timingPercent,
+                            ctx.stepSecFor(ctx.gridSize, scope.anchorSec),
+                        ),
+                    )}
+                >
                     <AppNumberField
-                        value={dialog.timingMs}
-                        unit="milliseconds"
+                        value={dialog.timingPercent}
+                        unit="percent"
                         min={0}
+                        max={100}
                         onCommit={(value) =>
-                            onPatch({ ...dialog, timingMs: Math.max(0, Math.round(value)) })
+                            onPatch({
+                                ...dialog,
+                                timingPercent: Math.max(0, Math.min(100, value)),
+                            })
                         }
                     />
                 </AppField>

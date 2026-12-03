@@ -2601,6 +2601,7 @@ export const zhCN = {
     midi_snap_target_item: "片段边界",
     midi_snap_target_playhead: "播放头",
     midi_snap_target_note: "音符起止",
+    midi_quantize_strength_hint: "强度 100% 时音符落在格上；低于 100% 只按比例靠近",
     midi_pitch_source_outside: "派生行都在片段之外",
     midi_pitch_source_failed: "音高来源更新失败",
     midi_pitch_source_stale: "片段内容已改变。请重新打开菜单再试。",

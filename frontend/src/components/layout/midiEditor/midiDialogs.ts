@@ -21,6 +21,8 @@
  * 组件树无法回收。渲染映射在 `MidiDialogHost` 里，一个 `switch` 到底。
  */
 
+import type { GridSize } from "../../../features/session/sessionTypes";
+
 /** 量化的作用点。 */
 export type MidiQuantizeTarget = "start" | "end" | "both";
 
@@ -46,10 +48,17 @@ export type MidiDialog =
     | {
           readonly kind: "legato";
           readonly mode: MidiLegatoMode;
-          readonly overlapMs: number;
-          readonly fixedSec: number;
+          /** 重叠量：**物理秒**（I32：物理参数用秒，毫秒只作为辅助读数）。 */
+          readonly overlapSec: number;
+          /** 固定长度：**音乐时值**（不是秒，见 `features/midiEditor/unitSpec`）。 */
+          readonly fixedSize: GridSize;
       }
-    | { readonly kind: "humanize"; readonly velocityRange: number; readonly timingMs: number }
+    | {
+          readonly kind: "humanize";
+          readonly velocityRange: number;
+          /** 时间抖动半径：**网格步长的百分比**（不是毫秒）。 */
+          readonly timingPercent: number;
+      }
     | { readonly kind: "velocityFixed"; readonly value: number }
     /** 按百分比缩放力度（10–200%）。 */
     | { readonly kind: "velocityScale"; readonly percent: number }
@@ -87,9 +96,9 @@ export function defaultMidiDialog(kind: MidiDialogKind): MidiDialog {
         case "transpose":
             return { kind: "transpose", semitones: 1 };
         case "legato":
-            return { kind: "legato", mode: "next", overlapMs: 10, fixedSec: 0.5 };
+            return { kind: "legato", mode: "next", overlapSec: 0.01, fixedSize: "1/8" };
         case "humanize":
-            return { kind: "humanize", velocityRange: 12, timingMs: 8 };
+            return { kind: "humanize", velocityRange: 12, timingPercent: 15 };
         case "velocityFixed":
             return { kind: "velocityFixed", value: 100 };
         case "velocityScale":

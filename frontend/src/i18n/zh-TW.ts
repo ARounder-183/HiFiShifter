@@ -2605,6 +2605,7 @@ export const zhTW = {
     midi_snap_target_item: "片段邊界",
     midi_snap_target_playhead: "播放頭",
     midi_snap_target_note: "音符起止",
+    midi_quantize_strength_hint: "強度 100% 時音符落在格上；低於 100% 只按比例靠近",
     midi_pitch_source_outside: "派生列都在片段之外",
     midi_pitch_source_failed: "音高來源更新失敗",
     midi_pitch_source_stale: "片段內容已改變。請重新開啟選單再試。",

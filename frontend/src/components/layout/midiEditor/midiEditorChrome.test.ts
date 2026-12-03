@@ -1975,6 +1975,34 @@ describe("I30 吸附的作用域", () => {
         expect(targets).toContain("export function withMidiSnapTargets");
     });
 
+    it("G-UNITS-DECLARED：三个对话框里的每个数值字段都声明了单位", () => {
+        for (const name of [
+            "MidiTransformDialogs.tsx",
+            "MidiVelocityDialogs.tsx",
+            "MidiTimeStretchDialog.tsx",
+        ]) {
+            const code = stripSourceComments(midiSource(name));
+            /*
+             * 每个 `<AppNumberField` 都必须带 `unit`。这条检查很笨，但"某个字段忘了
+             * 写单位"正是 I32 要防的那件事 —— 而漏写不会报错，只会让用户看到一个
+             * 没有量纲的数字。
+             */
+            const fields = code.split("<AppNumberField").slice(1);
+            expect(fields.length, name + " 里没有数值字段？").toBeGreaterThan(0);
+            for (const field of fields) {
+                const head = field.slice(0, field.indexOf("/>") + 2);
+                expect(head, name + " 里有一个没写单位的数值字段").toContain("unit=");
+            }
+            // 毫秒只允许作为**辅助读数**（`formatSecondsHint` 的输出），不是提交值。
+            expect(code, name + " 里还有以毫秒提交的字段").not.toContain('unit="milliseconds"');
+        }
+        // 音乐单位的取值与网格下拉同一份（13 档），不是第二份字面量。
+        const transform = stripSourceComments(midiSource("MidiTransformDialogs.tsx"));
+        expect(transform).toContain("MIDI_GRID_SIZE_CHOICES");
+        expect(transform).toContain("formatSecondsHint(");
+        expect(transform).toContain("percentOfStepToSec(");
+    });
+
     it("G-SELECTION-SCOPE：六条选择命令都经过作用域判据", () => {
         const specs = stripSourceComments(midiSource("midiCommandSpecs.ts"));
         const actions = stripSourceComments(midiSource("midiCommandActions.ts"));

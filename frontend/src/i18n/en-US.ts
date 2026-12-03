@@ -2699,6 +2699,8 @@ export const enUS = {
     midi_snap_target_item: "Item boundaries",
     midi_snap_target_playhead: "Playhead",
     midi_snap_target_note: "Note edges",
+    midi_quantize_strength_hint:
+        "At 100% notes land on the grid; below that they only move part of the way",
     midi_pitch_source_outside: "Every derived segment lies outside the item",
     midi_pitch_source_failed: "Pitch source could not be updated",
     midi_pitch_source_stale: "The clip changed. Reopen the menu and try again.",
