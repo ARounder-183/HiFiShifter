@@ -174,6 +174,30 @@ async function setMidiScroll(page, { left = 0, top = 0 } = {}) {
     await sleep(350);
 }
 
+/**
+ * 关掉 MIDI 吸附（工具条上的磁铁：左键开关）。
+ *
+ * 【为什么门禁要能关它】"钳到片段端点"与"落在网格上"是两条独立的断言：吸附开着
+ * 时落点会被吸到最近的格子，端点断言只能放宽到"一个格子"。关掉之后两者都能用
+ * 0.05 秒的精度钉住。
+ */
+async function disableMidiSnap(page) {
+    const snap = await page.evaluate(() => {
+        const button = document.querySelector('[data-toolbar-control="midiSnap"]');
+        if (!button) return null;
+        const rect = button.getBoundingClientRect();
+        return {
+            pressed: button.getAttribute("aria-pressed"),
+            x: rect.left + rect.width / 2,
+            y: rect.top + rect.height / 2,
+        };
+    });
+    if (snap?.pressed === "true") {
+        await page.mouse.click(snap.x, snap.y);
+        await sleep(250);
+    }
+}
+
 /** 音符在画布上的中心点（CSS px）。 */
 function midiNotePoint(geometry, note) {
     const startSec = note.startSec ?? note.start_sec;
@@ -2478,21 +2502,32 @@ try {
         "G-READOUT-SPLIT 选中后有读数",
         JSON.stringify(selectionReadout),
     );
-    await page.setViewportSize({ width: 560, height: 900 });
-    await sleep(700);
-    const narrowReadout = await page.evaluate(() => {
-        const node = document.querySelector("[data-hs-midi-selection-readout]");
-        if (!node) return { present: false };
-        const rect = node.getBoundingClientRect();
-        return { present: true, width: rect.width, display: getComputedStyle(node).display };
-    });
-    check(
-        narrowReadout.present === false ||
-            narrowReadout.width === 0 ||
-            narrowReadout.display === "none",
-        "G-READOUT-SPLIT 面板变窄后读数让位（tier 1）",
-        JSON.stringify(narrowReadout),
-    );
+    /*
+     * 【改写：档位蕴含，不再量"某个视口宽度下读数消失"】
+     *
+     * 旧断言是"视口 560 ⇒ 读数让位"。它依赖**停靠布局**：面板的实际宽度由 gutter
+     * 决定，与视口宽度不是同一个数，换个布局就误报 —— 而误报比不测更糟。
+     *
+     * 新断言把两件本来就同源的事绑在一起：读数是否让位 ⟺ `tier >= readout`。
+     * 档位表本身（谁先走、没有空档、max 自洽）由 `midiToolbarSlots.test.ts` 钉住；
+     * 浏览器只验证"DOM 真的按档位表让位了"。
+     */
+    for (const width of [1200, 800, 560]) {
+        await page.setViewportSize({ width, height: 900 });
+        await sleep(450);
+        const probe = await page.evaluate(() => {
+            const row = document.querySelector("[data-toolbar-tier]");
+            const node = document.querySelector("[data-hs-midi-selection-readout]");
+            const tier = row ? Number(row.getAttribute("data-toolbar-tier")) : null;
+            const hidden = !node || node.getBoundingClientRect().width === 0;
+            return { tier, hidden };
+        });
+        check(
+            probe.tier !== null && probe.hidden === probe.tier >= 1,
+            "G-READOUT-SPLIT 读数让位与档位一致",
+            JSON.stringify({ width, ...probe }),
+        );
+    }
     await page.setViewportSize({ width: 1440, height: 900 });
     await sleep(600);
     // ── G-CLIPBOARD：剪贴板跨面板生命周期 ─────────────────────────────
@@ -4455,6 +4490,240 @@ try {
         }
     }
 
+    // ── 第四轮门禁：定位钳制 / 播放头存在性 / Loop 末端可拖 ──────────────
+    /*
+     * G-SEEK-CLAMP：在标尺上点片段**外面**，播放头停在片段端点。
+     *
+     * 旧实现把"片段外"当成 Loop 的回绕点：点到片段右侧 300px，播放头跳回片段起点。
+     * 回绕属于**播放**，不属于**定位** —— 用户点哪儿都到不了那儿。
+     */
+    {
+        await disableMidiSnap(page);
+        await setMidiScroll(page, { left: 0, top: 0 });
+        const seekRuler = await page.evaluate(() => {
+            const node = document.querySelector("[data-hs-midi-ruler]");
+            if (!node) return null;
+            const rect = node.getBoundingClientRect();
+            return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+        });
+        const seekGeo = await midiGeometry(page);
+        const seekClip = await midiClipInfo(page, first);
+        if (!seekRuler || !seekGeo || !seekClip) {
+            note("G-SEEK-CLAMP 跳过：拿不到标尺 / 卷帘几何 / 片段信息");
+        } else {
+            const endSec = seekClip.startSec + seekClip.lengthSec;
+            const endX = seekRuler.left + (endSec - seekClip.startSec) * seekGeo.pxPerSec;
+            const targetX = Math.min(seekRuler.left + seekRuler.width - 4, endX + 300);
+            const targetSec =
+                seekClip.startSec +
+                (targetX - seekRuler.left + seekGeo.scrollLeft) / seekGeo.pxPerSec;
+            if (targetSec <= endSec + 0.05) {
+                note("G-SEEK-CLAMP 跳过：视口装不下片段右侧的空白区");
+            } else {
+                await page.mouse.move(targetX, seekRuler.top + seekRuler.height / 2);
+                await page.mouse.down();
+                await page.mouse.up();
+                await sleep(400);
+                const clamped = await page.evaluate(
+                    () => window.__hfsStore.getState().session.playheadSec,
+                );
+                check(
+                    Math.abs(clamped - endSec) <= 0.05,
+                    "G-SEEK-CLAMP 片段右侧点击钳到片段末端（不回绕）",
+                    JSON.stringify({ target: targetSec, end: endSec, playhead: clamped }),
+                );
+            }
+        }
+    }
+
+    /*
+     * G-PLAYHEAD-OUTSIDE：播放头落在片段之外时**不存在**，不是"存在但画在边界"。
+     *
+     * 【夹具怎么造】播放头本身不动：把片段末端拖到播放头左边，播放头自然就在片段外。
+     * 这是真实用户路径（"我把片段缩短到光标后面"），也绕开了假后端对 `playhead_sec`
+     * 的轮询覆盖。
+     */
+    {
+        await setMidiScroll(page, { left: 0, top: 0 });
+        const insideClip = await midiClipInfo(page, first);
+        if (!insideClip || insideClip.lengthSec < 1.5) {
+            note("G-PLAYHEAD-OUTSIDE 跳过：片段太短，造不出「播放头在片段内」的起点");
+        } else {
+            const playRuler = await page.evaluate(() => {
+                const node = document.querySelector("[data-hs-midi-ruler]");
+                if (!node) return null;
+                const rect = node.getBoundingClientRect();
+                return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+            });
+            const playGeo = await midiGeometry(page);
+            const playBand = await page.evaluate(() => {
+                const element = document.querySelector("[data-hs-midi-item-end]");
+                if (!element) return null;
+                const rect = element.getBoundingClientRect();
+                return {
+                    x: rect.left + rect.width * 0.5,
+                    y: rect.top + rect.height * 0.5,
+                    value: Number(element.getAttribute("aria-valuenow")),
+                };
+            });
+            if (!playRuler || !playGeo || !playBand) {
+                note("G-PLAYHEAD-OUTSIDE 跳过：拿不到标尺 / 卷帘几何 / 末端滑块");
+            } else {
+                // 先把播放头放到片段中间（标尺点击 = 产品路径）。
+                const midX = playRuler.left + (insideClip.lengthSec / 2) * playGeo.pxPerSec;
+                await page.mouse.move(midX, playRuler.top + playRuler.height / 2);
+                await page.mouse.down();
+                await page.mouse.up();
+                await sleep(400);
+                const insideDisplay = await page.evaluate(() => {
+                    const line = document.querySelector("[data-hs-midi-ruler] [data-hs-playhead]");
+                    return line ? getComputedStyle(line).display : "missing";
+                });
+                // 把末端拖到播放头左边：长度缩到播放头之前。
+                const shrinkPx = (playBand.value - insideClip.lengthSec / 4) * playGeo.pxPerSec;
+                await page.mouse.move(playBand.x, playBand.y);
+                await page.mouse.down();
+                await page.mouse.move(playBand.x - shrinkPx, playBand.y, { steps: 8 });
+                await page.mouse.up();
+                await sleep(900);
+                const probe = await page.evaluate(() => {
+                    const rulerLine = document.querySelector(
+                        "[data-hs-midi-ruler] [data-hs-playhead]",
+                    );
+                    const rulerHead = document.querySelector(
+                        "[data-hs-midi-ruler] [data-hs-playhead-head]",
+                    );
+                    const laneLine = document.querySelector("[data-hs-midi-lane-playhead]");
+                    const display = (node) => (node ? getComputedStyle(node).display : "missing");
+                    return {
+                        line: display(rulerLine),
+                        head: display(rulerHead),
+                        lane: display(laneLine),
+                    };
+                });
+                check(
+                    insideDisplay !== "none",
+                    "G-PLAYHEAD-OUTSIDE 片段内播放头是可见的（对照组）",
+                    JSON.stringify({ display: insideDisplay }),
+                );
+                check(
+                    probe.line === "none" && probe.head === "none",
+                    "G-PLAYHEAD-OUTSIDE 片段外：标尺线与箭头 display:none",
+                    JSON.stringify(probe),
+                );
+                check(
+                    probe.lane === "none" || probe.lane === "missing",
+                    "G-PLAYHEAD-OUTSIDE 片段外：控制器行播放头也不画",
+                    JSON.stringify(probe),
+                );
+                // 滚动 200px 之后仍不得"复活"（残影的典型形态是滚动时重算回一个坐标）。
+                const afterGeo = await midiGeometry(page);
+                await setMidiScroll(page, {
+                    left: (afterGeo?.scrollLeft ?? 0) + 200,
+                    top: afterGeo?.scrollTop ?? 0,
+                });
+                const scrolled = await page.evaluate(() => {
+                    const line = document.querySelector("[data-hs-midi-ruler] [data-hs-playhead]");
+                    return line ? getComputedStyle(line).display : "missing";
+                });
+                check(
+                    scrolled === "none",
+                    "G-PLAYHEAD-OUTSIDE 滚动之后仍不复活",
+                    JSON.stringify({ display: scrolled }),
+                );
+                await setMidiScroll(page, { left: 0, top: 0 });
+            }
+        }
+    }
+
+    /*
+     * G-ITEM-END-LOOP：Loop 片段上末端**能拖**，而且拖长之后画布出现重复内容。
+     *
+     * 旧实现把 Loop 与倒放一起挡掉（提示"请在时间轴调整长度"），于是"把 Loop 拖长"
+     * 这条最基本的操作在 MIDI 编辑器里不存在。夹具用 `__mockMidi.addClip` 造一个
+     * `loopEnabled` 的片段。
+     */
+    {
+        const loopId = await page.evaluate(() => {
+            const api = window.__mockMidi;
+            if (!api) return null;
+            return api.addClip({
+                trackId: null,
+                startSec: 0,
+                lengthSec: 4,
+                name: "Loop Fixture",
+                notes: [
+                    { start_sec: 0, end_sec: 0.5, note: 60, velocity: 100, channel: 0 },
+                    { start_sec: 0.5, end_sec: 1, note: 64, velocity: 100, channel: 0 },
+                ],
+                sourceStartSec: 0,
+                sourceEndSec: 1,
+                loopEnabled: true,
+                loopPeriodSec: 1,
+            });
+        });
+        if (!loopId) {
+            note("G-ITEM-END-LOOP 跳过：没有 __mockMidi 夹具入口（非 ?mock=1）");
+        } else {
+            await applyMockTimeline(page);
+            await openMidiEditor(page, loopId);
+            await sleep(800);
+            const before = await midiClipInfo(page, loopId);
+            const beforeHash = await canvasHash(page, "[data-hs-midi-canvas]");
+            const loopBand = await page.evaluate(() => {
+                const element = document.querySelector("[data-hs-midi-item-end]");
+                if (!element) return null;
+                const rect = element.getBoundingClientRect();
+                return {
+                    x: rect.left + rect.width * 0.5,
+                    y: rect.top + rect.height * 0.5,
+                    disabled: element.getAttribute("aria-disabled"),
+                };
+            });
+            if (!loopBand) {
+                note("G-ITEM-END-LOOP 跳过：找不到末端滑块");
+            } else {
+                check(
+                    loopBand.disabled !== "true",
+                    "G-ITEM-END-LOOP Loop 片段的末端滑块不是禁用的",
+                    JSON.stringify(loopBand),
+                );
+                await page.mouse.move(loopBand.x, loopBand.y);
+                await page.mouse.down();
+                await page.mouse.move(loopBand.x + 120, loopBand.y, { steps: 6 });
+                await page.mouse.up();
+                await sleep(900);
+                const after = await midiClipInfo(page, loopId);
+                const afterHash = await canvasHash(page, "[data-hs-midi-canvas]");
+                check(
+                    before !== null && after !== null && after.lengthSec > before.lengthSec + 0.05,
+                    "G-ITEM-END-LOOP 拖动真的把 Loop 片段拉长了",
+                    JSON.stringify({ before: before?.lengthSec, after: after?.lengthSec }),
+                );
+                check(
+                    beforeHash !== null && afterHash !== null && beforeHash !== afterHash,
+                    "G-ITEM-END-LOOP 拖长之后画布重绘（重复圈被画出来）",
+                    JSON.stringify({ beforeHash, afterHash }),
+                );
+            }
+            // 回到主夹具，后面的门禁不受影响。
+            await openMidiEditor(page, first);
+            await sleep(600);
+        }
+    }
+
+    /*
+     * G-DROP-HEADER / G-DROP-GHOST-LENGTH：**本轮不自动化**。
+     *
+     * 两条都要求一次真实的文件拖放（磁盘上的 .mid）。浏览器验收跑在假后端上：既没有
+     * 磁盘文件，也没有原生拖放通道；而伪影画在内核 canvas 上，量宽度只能数像素 ——
+     * 那测的是渲染，不是"伪影知道自己的长度"。两条留给人工验收（M95 / M96）；判据层
+     * 由 `dropRegion.test.ts` / `dropPreviewDuration.test.ts` 与静态门禁
+     * `G-ONE-DROP-OWNER` / `G-NO-HARDCODED-DROP-LENGTH` 钉住。
+     */
+    note(
+        "G-DROP-HEADER / G-DROP-GHOST-LENGTH 本轮不自动化：需要真实文件与原生拖放（见 M95 / M96）",
+    );
     for (const text of notes) console.log("[info] " + text);
 } catch (error) {
     failures.push("运行异常：" + (error?.message ?? String(error)) + " @ " + lastCheck);
