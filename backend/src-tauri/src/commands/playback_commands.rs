@@ -85,16 +85,28 @@ pub fn get_playback_state(state: State<'_, AppState>) -> crate::models::Playback
 /// 后台预渲染：编辑操作后立即在后台开始渲染，无需等待播放。
 /// 启用后，用户可在渲染进行中随时播放已渲染完成的内容。
 #[tauri::command(rename_all = "camelCase")]
-pub fn start_background_render(app: tauri::AppHandle) -> serde_json::Value {
-    {
-        // 【panic 守卫】同步命令在 WebView IPC 线程内联执行：panic 越过
-        // Win32 消息循环的 FFI 边界 = abort 整个 App。拦成明确的失败值。
-        common::guard_command(
-            "start_background_render",
-            serde_json::json!({ "ok": false, "error": "panic in command: start_background_render" }),
-            || playback::start_background_render(app),
-        )
-    }
+pub async fn start_background_render(app: tauri::AppHandle) -> serde_json::Value {
+    /*
+     * 【为什么是 async + spawn_blocking】函数体要锁时间线并**整份克隆**（含 115 秒
+     * MIDI Take 的全部音符）、遍历全部 clip 算渲染键哈希、读全局缓存锁、一次大
+     * 扩容、再发事件。同步命令在 WebView IPC 线程内联执行，而那条线程同时跑窗口
+     * 消息泵 —— 这些工作直接等于"窗口停住"。
+     *
+     * breadcrumb 在**派发之前**打：它记录的是"用户触发了什么"，与哪个线程跑完
+     * 无关；而且崩溃现场的那条 `[ui] action=start_background_render` 必须仍然
+     * 出现在日志里（上一轮就是靠它对时序的）。
+     *
+     * 任务边界同时把 panic 收成 JoinError（等价于原来的 guard_command 语义）。
+     */
+    common::breadcrumb("start_background_render");
+    tauri::async_runtime::spawn_blocking(move || playback::start_background_render(app))
+        .await
+        .unwrap_or_else(|error| {
+            serde_json::json!({
+                "ok": false,
+                "error": format!("start_background_render task failed: {error}"),
+            })
+        })
 }
 
 /// 取消正在进行的后台预渲染。

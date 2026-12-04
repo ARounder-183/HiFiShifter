@@ -1,4 +1,4 @@
-﻿# Static gates: the set of cross-file conventions that compile nothing, touch no network,
+# Static gates: the set of cross-file conventions that compile nothing, touch no network,
 # and finish in tens of seconds.
 #
 # Breaking any one of them raises no error; it only shows up for users as "FFI crashed the
@@ -102,6 +102,13 @@ Invoke-Gate 'Mobile form gate' { python scripts/checks/check-mobile-form-gate.py
 # where two different actions invalidate each other ("I split it and it did not split").
 # Only reproducible under latency, so it needs a machine to remember it.
 Invoke-Gate 'Timeline payload gate' { python scripts/checks/check-timeline-payload-gate.py }
+
+# A synchronous Tauri command runs inline on the thread that pumps the window message
+# loop, so O(clips) or O(notes) work there *is* a frozen window -- and the log stops
+# too, because the thread that writes it is the one that is busy. That is exactly what
+# Alt+Slip on a 115 second MIDI take looked like: no crash, no panic, no last line.
+# Nothing about it is a compile error, so it needs a machine to remember it.
+Invoke-Gate 'Main thread work gate' { python scripts/checks/check-main-thread-work.py }
 
 # And the layer that made the phone unusable: both canvases must be able to answer
 # "is this input a finger?". Zero occurrences of "touch" in either canvas directory
