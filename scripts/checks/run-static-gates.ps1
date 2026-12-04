@@ -1,4 +1,4 @@
-# Static gates: the set of cross-file conventions that compile nothing, touch no network,
+﻿# Static gates: the set of cross-file conventions that compile nothing, touch no network,
 # and finish in tens of seconds.
 #
 # Breaking any one of them raises no error; it only shows up for users as "FFI crashed the
