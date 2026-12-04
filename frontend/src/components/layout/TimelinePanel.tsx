@@ -86,6 +86,8 @@ import { QuickClipExportDialog } from "./QuickClipExportDialog";
 import { SilenceDetectionDialog } from "./timeline/SilenceDetectionDialog";
 import { MidiTrackSelectDialog } from "./MidiTrackSelectDialog";
 import { openMidiEditor } from "../../features/midiEditor/openMidiEditor";
+import { midiBarSec } from "./midiEditor/midiItemTarget";
+import { planEmptyLaneMidiClip } from "../../features/midiEditor/emptyLaneClip";
 import { normalizeMidiTakeSnapshot } from "../../features/midiEditor/types";
 import { store } from "../../app/store";
 import { ClipContextMenu, TrackAreaContextMenu, TimeRuler, TrackList } from "./timeline";
@@ -609,6 +611,7 @@ export const TimelinePanel: React.FC = () => {
 
     // ── MIDI clip drag-drop handler ──────────────────────
     const {
+        handleCreateEmptyMidiClip,
         handleDirectMidiImport,
         handleReplaceMidiImport,
         handleSplitMidiTracks,
@@ -797,6 +800,48 @@ export const TimelinePanel: React.FC = () => {
                 openMidiEditor(dispatch, store.getState, clipId, take?.id ?? null);
                 return true;
             },
+            /*
+             * 双击轨道空白 = 在指针处建一条 1 小节的空 MIDI 片段并打开编辑器（M-03）。
+             *
+             * 【为什么落点是"小节起点"而不是指针的精确秒】新建的片段长度就是一
+             * 小节；从指针所在小节的起点开始，双击得到的永远是一条与网格对齐、
+             * 不会与相邻片段重叠的片段。落在指针精确位置则会得到"半小节起、一小节
+             * 长"的片段 —— 每一次都要手动对齐。
+             *
+             * 【为什么已有片段时不接管】同一小节里已经有内容时再建一条会重叠；
+             * 此时返回 false，内核退回 seek —— 用户的这一次双击至少还是一次
+             * 播放头跳转，而不是静默失败。
+             */
+            onEmptyLaneDoubleClick: ({
+                trackId,
+                timeSec,
+            }: {
+                trackId: string;
+                timeSec: number;
+            }) => {
+                const current = sessionRef.current;
+                const barSec = midiBarSec(
+                    current.bpm,
+                    current.project?.beatsPerBar ?? current.beats ?? 4,
+                );
+                const plan = planEmptyLaneMidiClip({
+                    trackId,
+                    timeSec,
+                    barSec,
+                    clips: current.clips,
+                });
+                if (!plan) return false;
+                const midiCount = current.clips.filter(
+                    (clip) => clip.midiContentKind != null || clip.midiTakeNoteCount != null,
+                ).length;
+                void handleCreateEmptyMidiClip({
+                    trackId,
+                    startSec: plan.startSec,
+                    lengthSec: plan.lengthSec,
+                    name: tVars("midi_default_clip_name", { n: midiCount + 1 }),
+                });
+                return true;
+            },
             // MIDI 身份 chip：左键永远打开编辑器（不读"双击打开"设置）。
             onMidiChipActivate: (clipId: string) => {
                 const current = sessionRef.current;
@@ -891,6 +936,8 @@ export const TimelinePanel: React.FC = () => {
             handleKernelCrossfadeGripCommit,
             handleFadeShapeCycleClick,
             handleCrossfadeCycleClick,
+            handleCreateEmptyMidiClip,
+            tVars,
             dispatch,
             sessionRef,
         ],
