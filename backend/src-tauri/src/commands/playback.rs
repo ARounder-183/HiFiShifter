@@ -1469,6 +1469,9 @@ pub(crate) fn start_background_render(app: tauri::AppHandle) -> serde_json::Valu
     // 每次启动递增代数：旧渲染线程的清理逻辑不能再影响这一次新渲染。
     BG_RENDER_GENERATION.fetch_add(1, Ordering::AcqRel);
     let render_generation = BG_RENDER_GENERATION.load(Ordering::Acquire);
+    // 请求序号：进日志用来区分"同一条信息被重复打印"与"真的来了两次请求"
+    // （见 BG_RENDER_REQUEST_SEQ 的说明）。
+    BG_RENDER_REQUEST_SEQ.fetch_add(1, Ordering::AcqRel);
 
     // ★ panic 隔离：收集/启动阶段（native 推理库、缓存锁、AppState 访问等）
     // 可能 panic。本函数现在也会被 `request_background_render` 放到独立线程
@@ -1506,6 +1509,7 @@ fn start_background_render_inner(
     // 与 play_original 相同：clone 和版本号必须同锁域读取，避免旧 timeline
     // 配新版本号导致后台渲染覆盖更新的编辑。
     let (timeline, render_timeline_version) = {
+        let _stage = StageTimer::begin("bg_render.clone_timeline");
         let guard = match state.timeline.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
@@ -1522,7 +1526,10 @@ fn start_background_render_inner(
     // 跨轮必然不同（见 `PlaybackRenderingStateEvent::pass` 的说明）。
     let render_pass_id = BG_RENDER_PASS_EPOCH.load(Ordering::Acquire);
 
-    let mut clips_to_render = collect_clips_needing_render(&timeline, sr);
+    let mut clips_to_render = {
+        let _stage = StageTimer::begin("bg_render.collect_clips");
+        collect_clips_needing_render(&timeline, sr)
+    };
     let unfiltered_total = clips_to_render.len();
     // 工程级汇总的分母：本工程需要渲染的 clip 总数。它只取决于时间线上需要
     // pitch edit 的 clip 集合，与音高分析进度无关 —— 因此整个加载过程中恒定，
@@ -1547,7 +1554,10 @@ fn start_background_render_inner(
     // ★ 剔除已经完成的 clip：音高分析逐批完成会触发一批又一批渲染请求，而每轮
     // pass 都从头遍历全部可渲染 clip。不做这道剔除，绝大多数轮次都是"零进展的
     // 空转"——既刷屏，又对每个 clip 做一次全量快照重建（见 `retain_clips_needing_work`）。
-    let already_done = retain_clips_needing_work(&mut clips_to_render);
+    let already_done = {
+        let _stage = StageTimer::begin("bg_render.retain_needing_work");
+        retain_clips_needing_work(&mut clips_to_render)
+    };
     clips_to_render.sort_by(|a, b| a.clip.start_sec.total_cmp(&b.clip.start_sec));
 
     // Save len before clips_to_render is moved into the thread closure
@@ -1559,22 +1569,29 @@ fn start_background_render_inner(
         //   （音高分析逐批完成期间这是绝大多数请求的归宿）；
         // - 否则：所有 clip 都还在等音高分析。
         //
-        // 去重：同一个 (已完成数, 未就绪数) 组合在加载期间会被反复命中，
-        // 同一条信息刷几十遍没有意义。计数变化时才记一行。
-        let key = ((already_done as u64) << 32) | (skipped_not_ready as u64 & 0xFFFF_FFFF);
-        if LAST_IDLE_LOG_KEY.swap(key, Ordering::AcqRel) != key {
-            if already_done > 0 {
-                log::info!(
-                    "[bg_render] idle: {} clip(s) already rendered, {} waiting for pitch analysis",
-                    already_done,
-                    skipped_not_ready
-                );
-            } else {
-                log::info!(
-                    "[bg_render] idle: no clips need rendering (skipped_not_ready={})",
-                    skipped_not_ready
-                );
-            }
+        /*
+         * 【为什么不再去重】上一版按进程全局的 `(已完成数, 未就绪数)` 去重，于是同样的
+         * 组合第二次出现时**一行都不打**。崩溃现场的最后三条 collect 全部命中了这条
+         * 去重：日志看起来"停在 collect 之后"，实际是 collect 早就返回、只是没人说。
+         *
+         * 现在每条请求都打，但降到 `debug` 档：默认（info）级别下不刷屏，而诊断
+         * 档（high，崩溃现场用的就是它）能看到**每一条**。用级别控制噪音，不用
+         * 沉默控制噪音 —— 沉默会把证据一起删掉。
+         */
+        let request = BG_RENDER_REQUEST_SEQ.load(Ordering::Acquire);
+        if already_done > 0 {
+            debug_eprintln!(
+                "[bg_render] idle: request={} {} clip(s) already rendered, {} waiting for pitch analysis",
+                request,
+                already_done,
+                skipped_not_ready
+            );
+        } else {
+            debug_eprintln!(
+                "[bg_render] idle: request={} no clips need rendering (skipped_not_ready={})",
+                request,
+                skipped_not_ready
+            );
         }
         BG_RENDER_ACTIVE.store(false, Ordering::Release);
         BG_RENDER_CANCEL.store(false, Ordering::Release);
@@ -1610,7 +1627,8 @@ fn start_background_render_inner(
     }
 
     log::info!(
-        "[bg_render] starting background render: {} clips, engine_sr={}, timeline_version={} ({} already done, {} not pitch-ready)",
+        "[bg_render] starting background render: request={} {} clips, engine_sr={}, timeline_version={} ({} already done, {} not pitch-ready)",
+        BG_RENDER_REQUEST_SEQ.load(Ordering::Acquire),
         total,
         sr,
         render_timeline_version,
@@ -1629,6 +1647,7 @@ fn start_background_render_inner(
 
     // 动态扩容缓存
     {
+        let _stage = StageTimer::begin("bg_render.grow_caches");
         let mut rendered_cache = crate::synth_clip_cache::global_rendered_clip_cache()
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -1886,12 +1905,49 @@ fn schedule_settled_render_cache_summary(app: tauri::AppHandle) {
     });
 }
 
-/// 上一次"本轮无事可做"日志的 `(已完成数 << 32) | 未就绪数`，用于去重。
+/// 渲染请求序号：**每次请求**自增一次，进日志用来区分"同一条信息被重复打印"与
+/// "真的来了两次请求"。
 ///
-/// 加载期间音高分析每完成一批就触发一次渲染请求，而绝大多数请求到来时已无待办；
-/// 不去重的话同一条"无事可做"会刷几十遍。`u64::MAX` = 尚未记录过。
-static LAST_IDLE_LOG_KEY: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(u64::MAX);
+/// 【为什么需要它】崩溃现场的最后三条 `[collect_clips_needing_render]` 之间有两条
+/// `[bg_render] idle` **完全消失**了：当时的去重键是进程全局的
+/// `(已完成数 << 32) | 未就绪数`，同样的组合第二次出现就什么都不打。于是"日志停在
+/// collect 之后"看起来像"卡在 collect 里面"，而 collect 其实早就返回了。
+///
+/// **诊断信息说谎，比没有诊断信息更贵。**
+static BG_RENDER_REQUEST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 阶段计时的成对日志：`[stage] begin=X` / `[stage] end=X elapsed_ms=N`。
+///
+/// 【为什么用 Drop 而不是 begin/end 两次手写】重活阶段里有大量提前返回（取消、
+/// 无待办、错误分支）。手写 end 必然漏掉其中几条，而**漏掉的那条正好是异常路径**
+/// —— 也就是出问题时最需要的那条。Drop 在 return、`?` 与 panic 展开时都会跑。
+///
+/// 【为什么是 debug 档】默认级别下不刷屏；诊断档（崩溃现场用的 high）能看到完整
+/// 的成对记录，从而回答"主线程最后进的是哪个阶段、有没有出来"。
+struct StageTimer {
+    name: &'static str,
+    started: std::time::Instant,
+}
+
+impl StageTimer {
+    fn begin(name: &'static str) -> Self {
+        debug_eprintln!("[stage] begin={name}");
+        Self {
+            name,
+            started: std::time::Instant::now(),
+        }
+    }
+}
+
+impl Drop for StageTimer {
+    fn drop(&mut self) {
+        debug_eprintln!(
+            "[stage] end={} elapsed_ms={}",
+            self.name,
+            self.started.elapsed().as_millis()
+        );
+    }
+}
 
 /// 单个 clip 处理耗时超过该阈值才单独告警（毫秒）。
 ///
@@ -2632,8 +2688,8 @@ pub(super) fn cancel_background_render(app: Option<&tauri::AppHandle>) -> serde_
     // 视为"又有新一轮结束"而继续等待（而不是醒来就把新工程的中途值报出去）。
     crate::commands::render_summary::reset();
     BG_RENDER_PASS_EPOCH.fetch_add(1, Ordering::AcqRel);
-    // 新工程要能重新记录一次"无事可做"（否则会沿用上一个工程去重后的静默）。
-    LAST_IDLE_LOG_KEY.store(u64::MAX, Ordering::Release);
+    // 新工程从请求 0 重新计数：日志里的 request= 只在一次加载内可比。
+    BG_RENDER_REQUEST_SEQ.store(0, Ordering::Release);
     // 新工程要能重新上报一次"本次打开复用"（见 `try_emit_render_cache_summary`）。
     reset_load_summary_slot();
     log::warn!("[bg_render] cancel requested, was_active={was_active}");

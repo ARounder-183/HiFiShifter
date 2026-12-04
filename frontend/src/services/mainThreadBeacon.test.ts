@@ -25,6 +25,8 @@ import {
     endStage,
     markStage,
     resetMainThreadBeaconForTests,
+    setSlowStageReporter,
+    SLOW_STAGE_THRESHOLD_MS,
     subscribeBeacon,
     withStage,
 } from "./mainThreadBeacon";
@@ -113,6 +115,60 @@ describe("mainThreadBeacon · 阶段生命周期", () => {
         // 退出受控块后回到粘性标记，而不是 idle —— Slip 期间两帧之间不能"失去身份"。
         expect(beaconSnapshot().stageId).toBe(stageIdFor("slip.preview"));
         expect(beaconSnapshot().depth).toBe(0);
+    });
+});
+
+describe("mainThreadBeacon · 慢阶段", () => {
+    /** 忙等而不是 sleep：这里要的正是"主线程被占住"。 */
+    function burn(milliseconds: number): void {
+        const until = performance.now() + milliseconds;
+        while (performance.now() < until) {
+            // spin
+        }
+    }
+
+    it("快阶段不上报（这条路径每帧都会走，不能变成噪音源）", () => {
+        const seen: string[] = [];
+        setSlowStageReporter((stage) => seen.push(stage));
+        withStage("midi.curve", () => 1);
+        expect(seen).toEqual([]);
+    });
+
+    it("★ 超过阈值的阶段带着时长上报", () => {
+        const seen: Array<[string, number]> = [];
+        setSlowStageReporter((stage, elapsedMs) => seen.push([stage, elapsedMs]));
+        withStage("timeline.buildModel", () => burn(SLOW_STAGE_THRESHOLD_MS + 8));
+        expect(seen).toHaveLength(1);
+        expect(seen[0][0]).toBe("timeline.buildModel");
+        expect(seen[0][1]).toBeGreaterThanOrEqual(SLOW_STAGE_THRESHOLD_MS);
+    });
+
+    it("异常路径同样会上报，并且仍然退栈", () => {
+        const seen: string[] = [];
+        setSlowStageReporter((stage) => seen.push(stage));
+        expect(() =>
+            withStage("midi.sourceLine", () => {
+                burn(SLOW_STAGE_THRESHOLD_MS + 4);
+                throw new Error("boom");
+            }),
+        ).toThrow("boom");
+        expect(seen).toEqual(["midi.sourceLine"]);
+        expect(beaconSnapshot().depth).toBe(0);
+    });
+
+    it("上报者抛错不会影响被观测的调用", () => {
+        setSlowStageReporter(() => {
+            throw new Error("reporter exploded");
+        });
+        expect(withStage("midi.curve", () => burn(SLOW_STAGE_THRESHOLD_MS + 2))).toBeUndefined();
+    });
+
+    it("卸载之后不再上报", () => {
+        const seen: string[] = [];
+        setSlowStageReporter((stage) => seen.push(stage));
+        setSlowStageReporter(null);
+        withStage("midi.curve", () => burn(SLOW_STAGE_THRESHOLD_MS + 2));
+        expect(seen).toEqual([]);
     });
 });
 

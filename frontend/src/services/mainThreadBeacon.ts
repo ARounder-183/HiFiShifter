@@ -47,6 +47,29 @@ export const BEACON_STAGE_NOTIFY_MIN_INTERVAL_MS = 50;
 /** 嵌套栈上限：超过后不再入栈（深度被截断，但不会无限增长）。 */
 const MAX_STAGE_DEPTH = 8;
 
+/**
+ * 超过这个时长的阶段会被上报。
+ *
+ * 【为什么是 16 ms】一帧的预算。低于它的阶段在用户眼里不存在；高于它的每一次都
+ * 意味着"这一帧掉了一格"。
+ */
+export const SLOW_STAGE_THRESHOLD_MS = 16;
+
+/**
+ * 慢阶段的上报出口（由 `mainThreadWatchdog` 安装）。
+ *
+ * 【为什么是一个可注入的回调而不是直接调用日志层】信标要被 Slip、渲染模型、曲线
+ * 这些热路径模块 import。让它依赖日志层（连带宿主桥接）会把一个"写三个整数"的
+ * 模块变成一个有 IPC 依赖的模块，而它每帧都要跑。
+ */
+let slowStageReporter: ((stage: StageName, elapsedMs: number) => void) | null = null;
+
+export function setSlowStageReporter(
+    reporter: ((stage: StageName, elapsedMs: number) => void) | null,
+): void {
+    slowStageReporter = reporter;
+}
+
 const stack: number[] = [];
 /** `markStage` 写入的「粘性」阶段：栈空时信标停在这里，而不是回到 idle。 */
 let markedStageId = STAGE_ID_IDLE;
@@ -147,13 +170,25 @@ export function endStage(stage: StageName): void {
     notifyIfStageChanged();
 }
 
-/** 用 `try/finally` 包住的阶段：异常也会退出。 */
+/** 用 `try/finally` 包住的阶段：异常也会退出，慢阶段会被上报。 */
 export function withStage<T>(stage: StageName, fn: () => T): T {
+    // 没有订阅者时连两次读时钟都不做：这条路径每帧每条片段都会走。
+    const startedAt = slowStageReporter === null ? 0 : monotonicNowMs();
     beginStage(stage);
     try {
         return fn();
     } finally {
         endStage(stage);
+        if (slowStageReporter !== null) {
+            const elapsedMs = monotonicNowMs() - startedAt;
+            if (elapsedMs >= SLOW_STAGE_THRESHOLD_MS) {
+                try {
+                    slowStageReporter(stage, elapsedMs);
+                } catch {
+                    // 同上：上报不得抛错。
+                }
+            }
+        }
     }
 }
 
@@ -239,5 +274,6 @@ export function resetMainThreadBeaconForTests(): void {
     sharedBuffer = null;
     lastNotifiedAt = Number.NEGATIVE_INFINITY;
     lastNotifiedStageId = Number.NaN;
+    slowStageReporter = null;
     listeners.clear();
 }

@@ -20,10 +20,12 @@
 import { frontendLog, type FrontendLevel } from "./frontendLog";
 import {
     attachSharedBeacon,
+    setSlowStageReporter,
     sharedBeaconSupported,
     startMainThreadBeating,
     subscribeBeacon,
 } from "./mainThreadBeacon";
+import type { StageName } from "./beaconWire";
 import {
     createIdbHangJournal,
     reportPendingHangs,
@@ -79,10 +81,30 @@ export function installMainThreadWatchdog(options?: MainThreadWatchdogOptions): 
     // ② 心跳：无论有没有 Worker，主线程都要写「我在哪」。
     const stopBeating = startMainThreadBeating(options?.beatMs);
 
+    /*
+     * 慢阶段：**每个阶段每 5 秒最多一条**。
+     *
+     * 【为什么要节流】Slip 期间 `midi.preview.rebuild` 每帧都会超阈值；不节流就是
+     * 每秒几十条，把真正有用的日志挤掉 —— 而"日志里什么都看不到"正是上一轮的病。
+     * 5 秒一条仍然能证明"这个阶段一直在超预算"，同时只占极小篇幅。
+     */
+    const slowStageReportedAt = new Map<StageName, number>();
+    const SLOW_STAGE_REPEAT_MS = 5_000;
+    setSlowStageReporter((stage, elapsedMs) => {
+        const now = Date.now();
+        const last = slowStageReportedAt.get(stage);
+        if (last !== undefined && now - last < SLOW_STAGE_REPEAT_MS) return;
+        slowStageReportedAt.set(stage, now);
+        log("warn", "ui.stage.slow", { stage, elapsedMs: Math.round(elapsedMs) });
+    });
+
     // ③ 判定：交给另一条线程。
     const worker = (options?.createWorker ?? defaultCreateWorker)();
     if (worker === null) {
-        return stopBeating;
+        return () => {
+            setSlowStageReporter(null);
+            stopBeating();
+        };
     }
 
     let stopListening: (() => void) | null = null;
@@ -112,6 +134,7 @@ export function installMainThreadWatchdog(options?: MainThreadWatchdogOptions): 
 
     return () => {
         stopListening?.();
+        setSlowStageReporter(null);
         stopBeating();
         try {
             worker.terminate();
