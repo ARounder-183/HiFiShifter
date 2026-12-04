@@ -6,6 +6,35 @@
  */
 import { modEuclid, resolvePlaybackWindowSec } from "../../../../utils/loopRender";
 
+/**
+ * 平铺迭代的**安全缺省**：任何调用点不传预算都得到这个值。
+ *
+ * 【为什么缺省不能是 Infinity】上一轮的预算只加在**调用点**上，于是
+ * `buildMidiSourceLine` 那个漏掉的调用点在退化周期下无界平铺 —— 而"漏掉一个
+ * 调用点"这件事本身无法被代码阻止。把缺省改成有限值之后，新增调用点**默认安全**；
+ * 想要无界必须显式写 `Number.POSITIVE_INFINITY`，而那种写法会被门禁扫出来。
+ *
+ * 【为什么是 20 万】与 `midiPreviewBudget.MIDI_PREVIEW_MAX_OCCURRENCE_ITERATIONS`
+ * 同值：一条 4 000 音符的片段在 5 ms 帧下铺满 115 s 需要 4 000 次迭代，
+ * 20 万给足了 50 倍余量，同时把"退化周期"那种天文数字挡在外面。
+ */
+export const MIDI_OCCURRENCE_ITERATIONS_DEFAULT = 200_000;
+
+/**
+ * 把调用方给的迭代预算规约成一个可用的数。
+ *
+ * 三种输入必须分开处理，否则"显式无界"这个逃生口会被缺省值吞掉：
+ * - `undefined` ⇒ 安全缺省；
+ * - 显式 `Infinity` ⇒ 真的无界（当前没有合法用例，门禁要求白名单化）；
+ * - `NaN` / 负数 ⇒ 安全缺省（坏输入不该变成"什么都不画"，也不该变成"无界"）。
+ */
+export function resolveOccurrenceIterationBudget(requested: number | undefined): number {
+    if (requested === undefined) return MIDI_OCCURRENCE_ITERATIONS_DEFAULT;
+    if (requested === Number.POSITIVE_INFINITY) return Number.POSITIVE_INFINITY;
+    if (!Number.isFinite(requested)) return MIDI_OCCURRENCE_ITERATIONS_DEFAULT;
+    return Math.max(1, Math.floor(requested));
+}
+
 export interface MidiNoteLike {
     startSec: number;
     endSec: number;
@@ -46,6 +75,13 @@ export function buildMidiNoteOccurrences(args: {
     sourceStartSec: number;
     sourceEndSec: number;
     loopCycle?: MidiNoteLoopCycle | null;
+    /**
+     * **输出**条数上限的桶数。
+     *
+     * 【注意它是"桶"不是"条"】超限时按桶保留**首尾两枚**（见下方降采样说明），
+     * 因此真实输出最多是本值的 2 倍。保留首尾是有意的：只留一个点会让每段连续
+     * 音群的**长度**随缩放跳变。
+     */
     maxOccurrences?: number;
     /**
      * **迭代**上限（含 Loop 重复）：超预算时按均匀步长抽稀重复轮次。
@@ -53,7 +89,8 @@ export function buildMidiNoteOccurrences(args: {
      * 【为什么它与 `maxOccurrences` 是两件事】后者约束**输出**条数，前者约束
      * **循环次数**。旧实现只有前者，而后者才是会挂死的那一项：一个 0.1 s 的
      * Loop 源配 115 s 的片段，每枚音符要转 1151 轮 —— 降采样发生在转完之后。
-     * 缺省 `Infinity`（保持既有行为），生产路径由 `midiPreviewBudget` 给值。
+     * 缺省 = {@link MIDI_OCCURRENCE_ITERATIONS_DEFAULT}（**有限**）。
+     * 生产路径由 `midiPreviewBudget` 给值；无界必须显式传 `Infinity`。
      */
     maxIterations?: number;
     /** 可见通道掩码（bit i = 通道 i）；缺省 = 全部通道。 */
@@ -116,9 +153,7 @@ export function buildMidiNoteOccurrences(args: {
      * 周期决定。均分之后「1 万音符 × 1151 轮」与「10 音符 × 1151 轮」得到同量级
      * 的总代价，而前者正是现在会挂死的输入。
      */
-    const maxIterations = Number.isFinite(args.maxIterations)
-        ? Math.max(1, Math.floor(args.maxIterations as number))
-        : Number.POSITIVE_INFINITY;
+    const maxIterations = resolveOccurrenceIterationBudget(args.maxIterations);
     const perNoteBudget = Number.isFinite(maxIterations)
         ? Math.max(1, Math.floor(maxIterations / Math.max(1, sourceNotes.length)))
         : Number.POSITIVE_INFINITY;

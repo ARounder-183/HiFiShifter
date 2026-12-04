@@ -57,6 +57,7 @@ function input(overrides: Partial<MidiClipPreviewKeyInput> = {}): MidiClipPrevie
         rowHeightPx: undefined,
         dpr: 2,
         visibleChannels: 0xffff,
+        budget: { framePeriodMs: 5, maxOccurrenceIterations: 200_000, maxCellVisits: 2_000_000 },
         ...overrides,
         window: overrides.window ?? resolveMidiClipWindow(nextClip, nextNotes),
     };
@@ -123,6 +124,22 @@ describe("midiClipPreviewCacheKey", () => {
         ];
         for (const patch of mutations) {
             expect(midiClipPreviewCacheKey(input(patch)), JSON.stringify(patch)).not.toBe(base);
+        }
+    });
+
+    it("★ 预算（分辨率）也在键里（D-17 的回归门禁）", () => {
+        const base = midiClipPreviewCacheKey(input());
+        const mutations: Array<Partial<MidiClipPreviewKeyInput["budget"]>> = [
+            // 帧周期变了 ⇒ 曲线的采样密度变了 ⇒ 几何必须重算。
+            { framePeriodMs: 10 },
+            { maxOccurrenceIterations: 1_000 },
+            { maxCellVisits: 1_000 },
+        ];
+        for (const patch of mutations) {
+            expect(
+                midiClipPreviewCacheKey(input({ budget: { ...input().budget, ...patch } })),
+                JSON.stringify(patch),
+            ).not.toBe(base);
         }
     });
 

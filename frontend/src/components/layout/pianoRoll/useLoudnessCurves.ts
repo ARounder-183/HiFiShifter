@@ -39,6 +39,7 @@ import { paramsApi } from "../../../services/api";
 import type { ParamFramesPayload } from "../../../types/api";
 import { isLoudnessFetchHeld } from "../../../features/session/loudnessFetchGate";
 import { isDynParam, VOLUME_PARAM_ID } from "./paramRanges";
+import { planParamStride } from "./paramFetchWindow";
 
 /** 快照全工程点数上限：40k 点 ≈ 单曲线 160KB（binary 解码后），超出按 stride 降采样。 */
 const MAX_SNAPSHOT_FRAMES = 40_000;
@@ -291,7 +292,9 @@ export function useLoudnessCurves(args: {
                     framePeriodMs: fp,
                 } = inputsRef.current;
                 if (!trackId || !(frames > 0)) return;
-                const stride = Math.max(1, Math.ceil(frames / MAX_SNAPSHOT_FRAMES));
+                // 与参数编辑器的可见窗口共用同一份降采样算法（阈值各自不同，见
+                // `planParamStride` 的说明）。
+                const { stride } = planParamStride(frames, MAX_SNAPSHOT_FRAMES);
                 const [volumeRes, dynRes] = await Promise.all([
                     paramsApi.getParamFrames(trackId, "volume", 0, frames, stride),
                     paramsApi.getParamFrames(trackId, "dyn", 0, frames, stride),

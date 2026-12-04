@@ -34,6 +34,29 @@ const MAX_FRAME_BUDGET = 1_000_000;
  */
 export const MAX_PARAM_FRAMES = 60_000;
 
+/**
+ * 「基础帧数 + 采样点数上限」→ 采样步长与真实请求点数。
+ *
+ * 【为什么单独成一个函数】全仓有两处按预算降采样：参数编辑器的可见窗口
+ * （本文件）与响度快照的整条工程（`useLoudnessCurves`）。两处的**上限**不同是
+ * 合理的（视口与整工程的体积目标不同），但**算法**必须只有一份 —— 两份各写一遍
+ * 时，一份用 `ceil` 一份用 `floor`、一份保底 1 一份不保底，症状是"某一条曲线
+ * 偶尔少最后一帧"，没有任何报错。
+ *
+ * 不变量：`requestCount = ceil(frameCount / stride)` 且
+ * `(requestCount − 1) × stride >= frameCount − 1`（最后一帧一定被采到）。
+ */
+export function planParamStride(
+    frameCount: number,
+    maxFrames: number,
+): { readonly stride: number; readonly requestCount: number } {
+    const frames = Math.max(1, Math.floor(Number.isFinite(frameCount) ? frameCount : 1));
+    const cap = Math.max(1, Math.floor(Number.isFinite(maxFrames) ? maxFrames : 1));
+    const stride = Math.max(1, Math.ceil(frames / cap));
+    const requestCount = Math.max(1, Math.ceil(frames / stride));
+    return { stride, requestCount };
+}
+
 export interface ParamFetchWindow {
     readonly startFrame: number;
     /** 基础帧数（覆盖可见区 + 两侧余量）。 */
@@ -78,8 +101,7 @@ export function resolveParamFetchWindow(args: {
      * 步长取整到整数帧：后端按 `start + i × stride` 取样，非整数会让采样点
      * 落在两个帧之间，而回包里的 `start_frame` 只能表达整数。
      */
-    const stride = Math.max(1, Math.ceil(frameCount / MAX_PARAM_FRAMES));
-    const requestCount = Math.max(1, Math.ceil(frameCount / stride));
+    const { stride, requestCount } = planParamStride(frameCount, MAX_PARAM_FRAMES);
 
     return { startFrame, frameCount, stride, requestCount };
 }

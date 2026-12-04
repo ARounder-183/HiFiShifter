@@ -45,6 +45,16 @@ export const MIDI_PREVIEW_MAX_OCCURRENCE_ITERATIONS = 200_000;
 /** 栅格允许的最大「音符 × 列」访问次数。 */
 export const MIDI_PREVIEW_MAX_CELL_VISITS = 2_000_000;
 
+/**
+ * 帧周期最多放大多少次（5 ms × 2^20 ≈ 87 分钟）。
+ *
+ * 【为什么必须有这个上界】放大循环的终止条件此前是 `curveFrames > MAX`，而
+ * `curveFrames` 由 `clipLengthSec` 算出 —— 上游一旦给出 `Infinity`（或
+ * `1e300`），循环就永远不终止，而"永远不终止"发生在主线程上。
+ * 20 次放大足以覆盖任何真实片段，超出说明输入已经不可信。
+ */
+export const MIDI_PREVIEW_MAX_FRAME_PERIOD_DOUBLINGS = 20;
+
 /** 降级原因：只有三种，且每一种都对应一条可以单独验证的规则。 */
 export type PreviewBudgetReason = "curve-frames" | "occurrences" | "cells";
 
@@ -84,6 +94,18 @@ function positive(value: number, fallback: number): number {
 }
 
 /**
+ * `clipLengthSec` 在给定帧周期下有多少帧。
+ *
+ * 【为什么单独成一个函数】它是放大循环的**唯一**进展量：循环体必须让它变小，
+ * 而"变小"这件事必须在一个地方被证明（`framePeriodMs` 每次翻倍 ⇒ 帧数减半）。
+ * 分散在两处写过两次的除法，第二次迟早会写错。
+ */
+function frameCountFor(clipLengthSec: number, framePeriodMs: number): number {
+    const frames = Math.round((clipLengthSec * 1000) / framePeriodMs);
+    return Number.isFinite(frames) && frames > 0 ? frames : 1;
+}
+
+/**
  * 计算一份预览预算。
  *
  * 【为什么帧周期按 2 的幂放大】放大后的周期必须仍然是「整数帧」关系：
@@ -92,17 +114,29 @@ function positive(value: number, fallback: number): number {
  * 表现为「缩放时曲线左右抖动」。
  */
 export function planPreviewBudget(input: PreviewBudgetInput): PreviewBudget {
-    const clipLengthSec = Math.max(0, Number(input.clipLengthSec) || 0);
+    /*
+     * 非有限长度按 0 处理，而不是原样往下传：长度是这个 planner 的**唯一**进展量
+     * （帧周期翻倍 ⇒ 帧数减半），一个 Infinity 会让它算出 Infinity 帧，
+     * 下游 `new Array(Infinity)` 直接抛 RangeError。0 让整条预算退化成
+     * "1 帧、不降级"，调用方随后按"没有内容"处理。
+     */
+    const rawLength = Number(input.clipLengthSec);
+    const clipLengthSec = Number.isFinite(rawLength) && rawLength > 0 ? rawLength : 0;
     const rate = positive(input.playbackRate, 1);
     const noteCount = Math.max(0, Math.floor(Number(input.noteCount) || 0));
 
     // ── 规则 1：帧周期 ─────────────────────────────────────────────
     let framePeriodMs = MIDI_PREVIEW_BASE_FRAME_PERIOD_MS;
-    let curveFrames = Math.max(1, Math.round((clipLengthSec * 1000) / framePeriodMs));
+    let curveFrames = frameCountFor(clipLengthSec, framePeriodMs);
     let reason: PreviewBudgetReason | null = null;
-    while (curveFrames > MIDI_PREVIEW_MAX_CURVE_FRAMES) {
+    let doublings = 0;
+    while (
+        curveFrames > MIDI_PREVIEW_MAX_CURVE_FRAMES &&
+        doublings < MIDI_PREVIEW_MAX_FRAME_PERIOD_DOUBLINGS
+    ) {
         framePeriodMs *= 2;
-        curveFrames = Math.max(1, Math.round((clipLengthSec * 1000) / framePeriodMs));
+        curveFrames = frameCountFor(clipLengthSec, framePeriodMs);
+        doublings += 1;
         reason = "curve-frames";
     }
 

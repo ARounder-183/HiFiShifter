@@ -125,6 +125,22 @@ export interface MidiClipPreviewKeyInput {
     readonly rowHeightPx?: number;
     readonly dpr: number;
     readonly visibleChannels: number;
+    /**
+     * 本次预览的预算（D-17）。
+     *
+     * 【为什么预算也进键】预算决定**分辨率**（帧周期 / 单元格访问上限），而分辨率
+     * 决定几何。它今天是「其余入参的纯函数」，所以不进键也能算对 —— 但那是一条
+     * 依赖「planner 永远只看这些入参」的隐性契约。把它显式写进键里，planner 哪天
+     * 多读一个字段，缓存也不会把旧分辨率的几何发出去。
+     */
+    readonly budget: PreviewBudgetKey;
+}
+
+/** 进键的那部分预算：只放**影响几何**的三个数。 */
+export interface PreviewBudgetKey {
+    readonly framePeriodMs: number;
+    readonly maxOccurrenceIterations: number;
+    readonly maxCellVisits: number;
 }
 
 /**
@@ -159,6 +175,10 @@ export function midiClipPreviewCacheKey(input: MidiClipPreviewKeyInput): string 
         input.rowHeightPx != null ? Math.round(input.rowHeightPx * 100) : "",
         input.dpr,
         input.visibleChannels,
+        // ── 预算（分辨率）────────────────────────────────────────
+        input.budget.framePeriodMs,
+        input.budget.maxOccurrenceIterations,
+        input.budget.maxCellVisits,
     ].join("|");
 }
 
@@ -219,6 +239,25 @@ function buildMidiClipPreviewInner(request: MidiClipPreviewRequest): MidiNotePre
             : Number.isFinite(axis.dpr) && axis.dpr > 0
               ? axis.dpr
               : 1;
+
+    /*
+     * 预览预算：**这一条片段**允许算多少。
+     *
+     * 【为什么在查缓存之前算】预算决定分辨率，而分辨率决定几何 —— 它必须进缓存键
+     * （D-17）。预算本身只是一次比较加至多 20 次翻倍，比一次几何重建便宜五个
+     * 数量级；把它挪到缓存命中之前，代价可以忽略，而"键覆盖全部影响像素的输入"
+     * 这条不变量才真正成立。
+     */
+    const budget = planPreviewBudget({
+        clipLengthSec: lengthSec,
+        contentDurSec: window.contentDurSec,
+        playbackRate: rate,
+        noteCount: notes.length,
+        widthPx,
+        heightPx,
+        loopEnabled: Boolean(clip.loopEnabled),
+    });
+
     const cacheKey = midiClipPreviewCacheKey({
         clip,
         notes,
@@ -230,27 +269,15 @@ function buildMidiClipPreviewInner(request: MidiClipPreviewRequest): MidiNotePre
         rowHeightPx: request.rowHeightPx,
         dpr,
         visibleChannels: request.visibleChannels ?? 0xffff,
+        budget: {
+            framePeriodMs: budget.framePeriodMs,
+            maxOccurrenceIterations: budget.maxOccurrenceIterations,
+            maxCellVisits: budget.maxCellVisits,
+        },
     });
     if (cached && cached.key === cacheKey) return cached.preview;
     // 命中缓存是常态；未命中说明这一条片段的几何真的要重算（Slip 的每一帧）。
     markUiAction("midi.preview.rebuild");
-
-    /*
-     * 预览预算：**这一条片段**允许算多少。
-     *
-     * 【为什么每次重建都重算】预算只依赖片段自身的几何（长度 / 内容时长 / 速率 /
-     * 音符数 / 画布尺寸），都是一次比较的量级；把它缓存起来只会多一份要失效的
-     * 状态，而它正是"窗口变了之后第一次重算"最需要正确的那个数。
-     */
-    const budget = planPreviewBudget({
-        clipLengthSec: lengthSec,
-        contentDurSec: window.contentDurSec,
-        playbackRate: rate,
-        noteCount: notes.length,
-        widthPx,
-        heightPx,
-        loopEnabled: Boolean(clip.loopEnabled),
-    });
     reportPreviewBudgetDegradation(clip.id, budget);
 
     const occurrences = buildMidiNoteOccurrences({
@@ -454,6 +481,27 @@ function buildMidiSourceLineInner(request: {
     const row = derivePitchRow(bakedNotesFromKernel(notes), options);
     if (row.length === 0) return [];
     const window = resolveMidiClipWindow(clip, notes);
+    const pxPerSec =
+        Number.isFinite(request.pxPerSec) && request.pxPerSec > 0 ? request.pxPerSec : 1;
+    /*
+     * 【D-01 的现场】这个调用点此前**不传** `maxIterations`，而那个参数的缺省值
+     * 是 `Infinity` —— 于是钢琴卷帘的派生参考线是全仓唯一一处仍然无界平铺的
+     * 几何计算，而它恰好开在崩溃现场的那个表面上。
+     *
+     * 现在预算在**这里**算：参考线的音符数是 `derivePitchRow` 的输出长度，只有
+     * 本函数知道，调用方传不进来。用同一个 `planPreviewBudget` 保证阈值不出现
+     * 第二份（I-02）。
+     */
+    const budget = planPreviewBudget({
+        clipLengthSec: window.lengthSec,
+        contentDurSec: window.contentDurSec,
+        playbackRate: window.rate,
+        noteCount: row.length,
+        widthPx: Math.max(1, window.lengthSec * pxPerSec),
+        heightPx: request.heightPx,
+        loopEnabled: Boolean(clip.loopEnabled),
+    });
+    reportPreviewBudgetDegradation(clip.id, budget);
     const occurrences = buildMidiNoteOccurrences({
         notes: row,
         clipLengthSec: window.lengthSec,
@@ -463,10 +511,10 @@ function buildMidiSourceLineInner(request: {
         sourceStartSec: window.sourceStartSec,
         sourceEndSec: window.sourceEndSec,
         loopCycle: window.loopCycle,
+        maxOccurrences: MAX_SCAN_OCCURRENCES,
+        maxIterations: budget.maxOccurrenceIterations,
         visibleChannels: request.visibleChannels,
     });
-    const pxPerSec =
-        Number.isFinite(request.pxPerSec) && request.pxPerSec > 0 ? request.pxPerSec : 1;
     const out: MidiSourceLineSegment[] = [];
     for (const occurrence of occurrences) {
         const leftPx = occurrence.startSec * pxPerSec;

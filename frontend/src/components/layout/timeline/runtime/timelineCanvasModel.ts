@@ -547,7 +547,15 @@ function buildMidiPitchCurvePx(args: {
     const minFrameStep = Math.max(1, Math.floor(0.5 / Math.max(0.01, frameToPx)));
     const clipStartSec = Number(clip.startSec) || 0;
     const points: Array<{ x: number; y: number }> = [];
-    const lastFrame = midiCurve.length - 1;
+    /*
+     * 循环上界取**预算给出的帧数**，不是数组长度。
+     *
+     * 【为什么不能拿数组长度当上界】数组长度是**结果**，把它当上界等于"用结果约束
+     * 过程"：预算一旦失守（上游给了错误的帧周期），数组先变得巨大，这个循环就跟着
+     * 巨大，而它跑在主线程上。取 `min(数组长度, 预算帧数 + 1)` 之后，无论数组被
+     * 谁写坏，这里的迭代次数都不会超过 `MIDI_PREVIEW_MAX_CURVE_FRAMES`。
+     */
+    const lastFrame = Math.max(0, Math.min(midiCurve.length, curveBudget.maxCurveFrames + 1) - 1);
     for (let fi = 0; fi <= lastFrame; fi += minFrameStep) {
         const frameTimeSec = curveStartSec + (fi * framePeriodMs) / 1000;
         const localSec = frameTimeSec - clipStartSec;
