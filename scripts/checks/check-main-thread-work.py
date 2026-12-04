@@ -68,6 +68,13 @@ MUST_BE_ASYNC = {
         "applies N clip patches, deep-copies the timeline for the audio engine and "
         "builds a scoped payload; this is the slip commit path"
     ),
+    "get_param_frames": (
+        "the frontend asks for it 19-30 times a second while a slip gesture is "
+        "running (1137 times in one 60 second window in the field log); each call "
+        "takes the timeline lock, fills three arrays frame by frame and may schedule "
+        "background pitch analysis. Rule A cannot see this one because the cost is "
+        "in the callee, so it is pinned by name instead"
+    ),
 }
 
 COMMAND_ATTRIBUTE = re.compile(r"#\[tauri::command")

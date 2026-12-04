@@ -2,11 +2,11 @@
 // 具体实现仍在 commands/params.rs。
 use super::*;
 use crate::state::AppState;
-use tauri::State;
+use tauri::{Manager, State};
 
 #[tauri::command(rename_all = "camelCase")]
-pub fn get_param_frames(
-    state: State<'_, AppState>,
+pub async fn get_param_frames(
+    app: tauri::AppHandle,
     track_id: String,
     param: String,
     start_frame: u32,
@@ -15,17 +15,35 @@ pub fn get_param_frames(
     binary: Option<bool>,
     with_sentinel: Option<bool>,
 ) -> crate::models::ParamFramesPayload {
-    common::guarded("get_param_frames", || {
-        params::get_param_frames(
-            state,
-            track_id,
-            param,
-            start_frame,
-            frame_count,
-            stride,
-            binary,
-            with_sentinel,
-        )
+    /*
+     * 【为什么必须 async】同步命令在 WebView 的 IPC 回调里**内联**执行，而那条回调
+     * 就跑在窗口消息泵线程上。本命令在 Slip 拖拽期间被前端以 19~30 Hz 请求（现场
+     * 日志：同一窗口 60 秒 1137 次），每次都要取时间线锁、按 `frame_count` 逐帧填充
+     * 三个数组，dyn/pitch 上还要顺带投递后台分析。泵线程于是长时间不回去泵消息 ——
+     * 用户看到的正是"窗口未响应"。
+     *
+     * 任务边界同时把 panic 收成 `JoinError`（与 `guard_command` 同语义）；`guarded`
+     * 留在阻塞线程里，panic 仍然只影响这一条命令。
+     */
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        common::guarded("get_param_frames", || {
+            params::get_param_frames(
+                state,
+                track_id,
+                param,
+                start_frame,
+                frame_count,
+                stride,
+                binary,
+                with_sentinel,
+            )
+        })
+    })
+    .await
+    .unwrap_or_else(|error| {
+        log::error!("get_param_frames task failed: {error}");
+        <crate::models::ParamFramesPayload as common::PanicFallback>::panic_fallback()
     })
 }
 
