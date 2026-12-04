@@ -172,11 +172,23 @@ export function proposeSourceWindow(
     let nextSourceEnd = baseEndSec + deltaSrcSec;
 
     if (input.loopEnabled) {
-        // Loop：两端对内容时长取模环绕（floor_mod），与渲染/引擎的回绕映射一致。
+        /*
+         * Loop：两端对内容时长取模环绕（floor_mod），与渲染/引擎的回绕映射一致。
+         *
+         * 【为什么环绕之后还要看一眼跨度】当窗口跨度**恰好等于一个完整周期**时，
+         * 两端环绕到同一点 —— 跨度 0。那不是一个"锚点更精确"的结果，而是把一个
+         * 合法窗口写坏：跨度是"这条片段消费多长素材"的唯一记录。
+         * 环绕塌陷时保留**未环绕**的平移量：引擎与渲染对锚点做的都是 floor_mod，
+         * 存 1e5 与存 0 等价，而跨度 4 与跨度 0 不等价。
+         */
         const contentDur = finiteOr(input.contentDurSec, Number.NaN);
         if (Number.isFinite(contentDur) && contentDur > COLLAPSE_EPSILON) {
-            nextSourceStart = ((nextSourceStart % contentDur) + contentDur) % contentDur;
-            nextSourceEnd = ((nextSourceEnd % contentDur) + contentDur) % contentDur;
+            const wrappedStart = ((nextSourceStart % contentDur) + contentDur) % contentDur;
+            const wrappedEnd = ((nextSourceEnd % contentDur) + contentDur) % contentDur;
+            if (Math.abs(wrappedEnd - wrappedStart) > COLLAPSE_EPSILON) {
+                nextSourceStart = wrappedStart;
+                nextSourceEnd = wrappedEnd;
+            }
         }
     } else if (!input.reversed) {
         /*

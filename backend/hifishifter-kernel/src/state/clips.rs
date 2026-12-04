@@ -935,6 +935,25 @@ impl TimelineState {
                     }
                 }
             }
+            /*
+             * 修复塌陷的源窗口。
+             *
+             * 【为什么必须在 sync_take_from_flat 之前】那一步会把 Clip 的投影写回
+             * Take；顺序反了就会把 Take 里的塌陷值写回 Clip，修复白做。
+             *
+             * 【为什么每次 patch 都查一次】它是一次浮点比较；而"什么时候会写进一个
+             * 塌陷窗口"没有单一入口（set_clip_state / set_clips_state_bulk /
+             * 粘贴 / 分割 / 宿主同步都走这里）。放在唯一的公共出口上，才不需要
+             * 每个调用点各自记得校验。
+             */
+            if c.normalize_source_window() {
+                log::warn!(
+                    "[clip] repaired a collapsed source window: id={} window=[{:.3},{:.3})",
+                    c.id,
+                    c.source_start_sec,
+                    c.source_end_sec
+                );
+            }
             // active 投影已更新，写回 Take 权威数据。
             c.sync_take_from_flat();
             // 用户显式改声道模式 ⇒ 盖"用户决定"封印，自动扫描从此不再改写它。
@@ -957,6 +976,26 @@ impl TimelineState {
         for update in updates {
             self.patch_clip_state(&update.clip_id, update.patch.clone());
         }
+    }
+
+    /// 修复**全部**塌陷的源窗口，返回修好的条数。
+    ///
+    /// 【用途】打开旧工程时跑一次。崩溃现场留下的是 `[99.211, 99.211)` 这样的
+    /// 零宽窗口，它已经被写进磁盘；只在前端 Slip 与写入路径上加闸，修不了
+    /// **已经存下来的**那些工程。
+    ///
+    /// 【为什么只修 Clip 不修 Take】Clip 的窗口是 Take 的投影（见
+    /// `ClipTake::apply_to_clip`），修好 Clip 之后一次 `sync_clip_takes_from_flat`
+    /// 就会把它投影到 Take；反过来在迁移里两头各修一遍，反而会造出两个不同步的
+    /// 值。
+    pub fn normalize_clip_source_windows(&mut self) -> usize {
+        let mut repaired = 0usize;
+        for clip in &mut self.clips {
+            if clip.normalize_source_window() {
+                repaired = repaired.saturating_add(1);
+            }
+        }
+        repaired
     }
 
     pub fn create_clips_bulk(&mut self, payload: &CreateClipsBulkPayload) -> Vec<String> {

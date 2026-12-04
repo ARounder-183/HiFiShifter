@@ -79,6 +79,8 @@ import type { TempoMap } from "../../utils/tempoMap";
 import { clampDenominator, normalizeTempoMap } from "../../utils/tempoMap";
 import { markProjectDirty } from "./sessionDirtyState";
 import { markStage } from "../../services/mainThreadBeacon";
+import { isUsableSourceWindow } from "./clipSourceWindow";
+import { emitEditTelemetry } from "./editTelemetry";
 import type { ClipColor, StretchAlgorithmOption } from "./sessionSlice/types";
 import { resolveTrackIdForClipSelection } from "./selectionFocus";
 import { applyHistoryDepths } from "./sessionSlice/history";
@@ -1151,6 +1153,28 @@ const sessionSlice = createSlice({
         ) {
             const clip = state.clips.find((entry) => entry.id === action.payload.clipId);
             if (!clip) return;
+            /*
+             * 【两端同时给出时校验跨度】Slip 是唯一同时写两端的调用点，而它曾经
+             * 把一条 115 秒 MIDI Take 的窗口写成 `(99.211, 99.211)` —— 零跨度是
+             * 所有 Loop / 平铺数学的周期来源，归零之后代价放大 23 042 倍。
+             *
+             * 只校验**两端都给**的写入：trim 是单边写入，单边时跨度由另一端与
+             * 长度共同决定，不该在这里被拒绝。
+             *
+             * 拒绝的方式是"这一帧不写"（保留旧窗口），而不是把跨度夹到某个最小值
+             * —— 后者会把一个明显的错误变成一个看起来正常的状态。
+             */
+            if (
+                action.payload.sourceStartSec !== undefined &&
+                action.payload.sourceEndSec !== undefined &&
+                !isUsableSourceWindow(action.payload.sourceStartSec, action.payload.sourceEndSec)
+            ) {
+                emitEditTelemetry("warn", "clip.window.rejected", {
+                    clipId: clip.id,
+                    where: "reducer",
+                });
+                return;
+            }
             if (action.payload.sourceStartSec !== undefined) {
                 // 与 sourceEndSec 同一口径：**不得钳制到 ≥0**（Slip 向左滑出媒体
                 // 起点 ⇒ 负起点 = 前导静音，是既定合法状态；见下方注释）。这里用

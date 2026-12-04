@@ -4299,3 +4299,131 @@ fn migration_ignores_sub_threshold_curve_noise() {
         "a curve below TENSION_ACTIVE_EPSILON must not be treated as edited"
     );
 }
+
+// ─── 源窗口不变量（第二轮）───────────────────────────────────────────────────
+//
+// 崩溃现场唯一稳定复现的状态破坏是"Slip 一次就把 115 秒 MIDI Take 的窗口塌成
+// 零宽"。零跨度是所有 Loop / 回绕 / 平铺数学的周期来源，归零之后代价放大
+// 23 042 倍 —— 所以它必须在**两侧**都被拒绝，并且历史数据必须被修好。
+
+/// 造一条可以自由改窗口的片段。
+fn clip_with_window(length_sec: f64, rate: f32) -> Clip {
+    let mut tl = TimelineState::default();
+    let track_id = tl.tracks[0].id.clone();
+    let clip_id = tl
+        .add_clip(
+            Some(track_id),
+            Some("W".into()),
+            Some(0.0),
+            Some(length_sec),
+            None,
+        )
+        .clone();
+    let mut clip = tl.clips.iter().find(|c| c.id == clip_id).cloned().unwrap();
+    clip.playback_rate = rate;
+    clip
+}
+
+#[test]
+fn normalize_source_window_repairs_a_collapsed_forward_window() {
+    let mut clip = clip_with_window(115.211, 1.0);
+    clip.source_start_sec = 99.211;
+    clip.source_end_sec = 99.211;
+    assert!(clip.normalize_source_window(), "collapsed window must be repaired");
+    assert!((clip.source_start_sec - 99.211).abs() < 1e-9);
+    // 正放：终点 = 起点 + 长度 × 速率。
+    assert!((clip.source_end_sec - (99.211 + 115.211)).abs() < 1e-6);
+}
+
+#[test]
+fn normalize_source_window_uses_one_cycle_for_a_collapsed_loop_window() {
+    let mut clip = clip_with_window(115.211, 1.0);
+    clip.loop_enabled = true;
+    // 纯 MIDI 内容时长 = 4 s（Loop 的回绕周期）。
+    clip.duration_sec = Some(4.0);
+    clip.source_start_sec = 3.0;
+    clip.source_end_sec = 3.0;
+    assert!(clip.normalize_source_window());
+    assert!((clip.source_end_sec - 7.0).abs() < 1e-9);
+}
+
+#[test]
+fn normalize_source_window_leaves_a_healthy_anchor_alone() {
+    /*
+     * Loop / 倒放的 `source_end_sec` 是**独立锚点**：它与"起点 + 长度 × 速率"
+     * 不相等是合法且必要的。无条件按派生公式重写会把锚点语义整条抹掉。
+     */
+    let mut clip = clip_with_window(4.0, 1.0);
+    clip.loop_enabled = true;
+    clip.duration_sec = Some(10.0);
+    clip.source_start_sec = 2.0;
+    clip.source_end_sec = 7.0; // 跨度 5，而长度 × 速率 = 4 —— 合法。
+    assert!(!clip.normalize_source_window(), "a healthy window must not be touched");
+    assert!((clip.source_start_sec - 2.0).abs() < 1e-9);
+    assert!((clip.source_end_sec - 7.0).abs() < 1e-9);
+}
+
+#[test]
+fn normalize_source_window_repairs_a_non_finite_end() {
+    let mut clip = clip_with_window(4.0, 2.0);
+    clip.source_start_sec = -3.0;
+    clip.source_end_sec = f64::NAN;
+    assert!(clip.normalize_source_window());
+    assert!((clip.source_start_sec + 3.0).abs() < 1e-9);
+    // 跨度 = 长度 × 速率 = 8。
+    assert!((clip.source_end_sec - 5.0).abs() < 1e-9);
+}
+
+#[test]
+fn normalize_clip_source_windows_reports_how_many_it_fixed() {
+    let mut tl = TimelineState::default();
+    let track_id = tl.tracks[0].id.clone();
+    for index in 0..3 {
+        let clip_id = tl
+            .add_clip(
+                Some(track_id.clone()),
+                Some(format!("C{index}")),
+                Some(index as f64),
+                Some(4.0),
+                None,
+            )
+            .clone();
+        if index < 2 {
+            let clip = tl.clips.iter_mut().find(|c| c.id == clip_id).unwrap();
+            clip.source_start_sec = 1.0;
+            clip.source_end_sec = 1.0;
+        }
+    }
+    assert_eq!(tl.normalize_clip_source_windows(), 2);
+    for clip in &tl.clips {
+        assert!((clip.source_end_sec - clip.source_start_sec).abs() > 1e-9);
+    }
+    // 幂等：再跑一次什么都不用修。
+    assert_eq!(tl.normalize_clip_source_windows(), 0);
+}
+
+// ─── 退化周期（D-11 / E-2）───────────────────────────────────────────────────
+
+/// 周期小到不足一帧时必须**拒绝平铺**，而不是 `max(1)` 兜底。
+///
+/// 【为什么这条比"能跑通"重要】`max(1)` 把一个非法状态变成了一个看起来完全
+/// 合法的 1 帧周期，于是下游 `while cycle_offset < total_frames` 会转
+/// `total_frames` 轮 —— 一条 115 秒片段（23 042 帧）乘以音符数就是天文数字，
+/// 而日志里一个异常都没有。返回 None 让调用方走非循环路径。
+#[test]
+fn place_note_occurrence_refuses_a_cycle_shorter_than_one_frame() {
+    // fp = 5 ms、rate = 1：1e-9 秒的周期换算成帧是 0。
+    let placement = place_note_occurrence_frames(false, 1.0, 5.0, 0.0, 0.0, 2e-9, 0.0, 0.5);
+    assert!(
+        placement.is_none(),
+        "a sub-frame cycle must not become a 1-frame cycle"
+    );
+}
+
+#[test]
+fn place_note_occurrence_still_tiles_a_representable_cycle() {
+    // fp = 5 ms、rate = 1：50 ms 的周期 = 10 帧，可以平铺。
+    let placement = place_note_occurrence_frames(false, 1.0, 5.0, 0.0, 0.0, 0.05, 0.0, 0.01)
+        .expect("a representable cycle still tiles");
+    assert_eq!(placement.cycle_frames, 10);
+}

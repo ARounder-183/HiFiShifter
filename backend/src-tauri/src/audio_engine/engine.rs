@@ -2767,11 +2767,27 @@ pub(crate) fn build_clip_pitch_data_payload(
     let frame_period_ms = 5.0f64;
     let root = tl.resolve_root_track_id(&clip.track_id).unwrap_or_default();
 
+    /*
+     * 【为什么打**校验后**的窗口】旧实现打的是原始存储字段，于是日志里
+     * `src_start=99.211 src_end=99.211` 看起来像一组普通读数，而不像"窗口塌了"。
+     * 打消费窗口 + 跨度 + 一个显式的 `ok` 标志，现场一眼就能分辨：
+     * 正放的消费窗口由"起点 + 长度 × 速率"派生，因此 `span` 恒等于
+     * `len × pr`；不相等就说明这个 clip 的几何本身有问题。
+     */
+    let (window_start_sec, window_end_sec) = crate::state::clip_playback_window_sec(clip);
+    let window_span_sec = window_end_sec - window_start_sec;
     debug_eprintln!(
-        "[pitch:emit] clip_id={} start={:.3}s len={:.3}s src_start={:.3}s src_end={:.3}s pr={:.3} root={}",
-        clip.id, clip.start_sec, clip.length_sec,
-        clip.source_start_sec, clip.source_end_sec,
-        clip.playback_rate, root,
+        "[pitch:emit] clip_id={} start={:.3}s len={:.3}s window=[{:.3},{:.3}) span={:.3} ok={} pr={:.3} loop={} root={}",
+        clip.id,
+        clip.start_sec,
+        clip.length_sec,
+        window_start_sec,
+        window_end_sec,
+        window_span_sec,
+        window_span_sec.abs() > 1e-9,
+        clip.playback_rate,
+        clip.loop_enabled,
+        root,
     );
 
     // ── 音高参考路径：普通 MIDI Take 不得覆盖原声 ──

@@ -409,10 +409,26 @@ pub fn place_note_occurrence_frames(
         // 正放锚点取**原始** source_start（可为负），与音频回绕保持一致。
         (note_start_sec - fwd_anchor_sec).rem_euclid(cycle_src_sec)
     };
+    /*
+     * 【为什么退化周期返回 None 而不是 `max(1)`】周期小到不足一帧时，`max(1)` 会
+     * 把它变成一个**看起来完全合法**的 1 帧周期，于是下游的
+     * `while cycle_offset < total_frames` 会转 `total_frames` 轮 —— 一条 115 秒的
+     * 片段（23 042 帧）乘以音符数就是天文数字，而日志里一个异常都没有。
+     *
+     * 返回 None 让调用方走非循环路径：**少画几枚音符**是可见且可解释的退化，
+     * 而"卡死 23 秒"不是。
+     */
+    let cycle_frames = to_frames(cycle_src_sec);
+    if cycle_frames == 0 {
+        debug_eprintln!(
+            "[loop] degenerate cycle {cycle_src_sec:.9}s (< 1 frame at {fp:.2}ms) — refusing to tile"
+        );
+        return None;
+    }
     Some(LoopNotePlacement {
         first_start_frame: to_frames(u0),
         len_frames: to_frames(len_sec),
-        cycle_frames: to_frames(cycle_src_sec).max(1),
+        cycle_frames,
     })
 }
 
@@ -1975,7 +1991,17 @@ impl Clip {
             })
     }
 
-    /// 权威 MIDI 内容的唯一写入口。写完整投影与兼容镜像，避免三处状态漂移。
+    /// 权威 MIDI 内容的唯一写入口（**Clip 层**）。写完整投影与兼容镜像，避免三处状态漂移。
+    ///
+    /// 【它与 `ClipTake::set_midi_take` 的分工（D-15）】权威数据住在 Take 上，
+    /// 因此**全部语义**（规范化、内容哈希、纯 MIDI Take 的 `duration_sec` 投影、
+    /// 以及"只在窗口为空时补 `source_end_sec`"这条纪律）都在
+    /// `ClipTake::set_midi_take` 里，本函数只做三件事：确保有 Take、委派、把结果
+    /// 投影回 Clip。
+    ///
+    /// 两个同名函数曾经各自演化过一次：窗口纪律只加在 Take 那份上，于是从 Clip
+    /// 入口写进来的内容会把 Slip 写下的锚点抹平。把分工写在这里，是因为**名字
+    /// 相同而语义不同**的函数在 review 里看不出来 —— 只有注释能。
     pub fn set_midi_take(&mut self, data: MidiTakeData) {
         if self.takes.is_empty() {
             self.sync_take_from_flat();
@@ -2152,6 +2178,48 @@ impl Clip {
 
     pub fn take(&self, take_id: &str) -> Option<&ClipTake> {
         self.takes.iter().find(|t| t.id == take_id)
+    }
+
+    /// 修复**塌陷**的源窗口（跨度 ≤ 1e-9，或任一端非有限）。
+    ///
+    /// 【为什么只修塌陷，不按派生公式重写】非 Loop 正放的 `source_end_sec` 确实
+    /// 等于 `source_start + length × rate`，但 **Loop 与倒放的 `source_end_sec` 是
+    /// 独立锚点** —— 它与派生值不相等是合法且必要的（"带 SECTION 的循环 take"
+    /// 与"倒放前导静音"都靠这个差值表达）。无条件重写会把锚点语义整条抹掉，
+    /// 而那正是上一轮 `set_midi_take` 踩过的坑。
+    ///
+    /// 塌陷则是**没有任何合法解释**的状态：跨度是所有 Loop / 回绕 / 平铺数学的
+    /// 周期来源，归零之后一条 115 秒的片段会被放大 23 042 倍。
+    ///
+    /// @returns 是否改动（调用方据此打一行日志并重新同步 Take 投影）。
+    pub fn normalize_source_window(&mut self) -> bool {
+        let start = self.source_start_sec;
+        let end = self.source_end_sec;
+        if start.is_finite() && end.is_finite() && (end - start).abs() > 1e-9 {
+            return false;
+        }
+        let rate = if self.playback_rate.is_finite() && self.playback_rate > 1e-6 {
+            self.playback_rate as f64
+        } else {
+            1.0
+        };
+        // 与前端 `clipSourceWindow.MIN_SPAN_SEC` 同一口径：零长度片段也要有正跨度。
+        let consumed = (self.length_sec.max(0.0) * rate).max(1e-6);
+        let repaired_start = if start.is_finite() { start } else { 0.0 };
+        let repaired_end = if self.loop_enabled {
+            // Loop：优先用一个完整回绕周期（与音频/曲线读的是同一个 D）。
+            match clip_source_media_duration_sec(self) {
+                Some(duration) if duration.is_finite() && duration > 1e-9 => {
+                    repaired_start + duration
+                }
+                _ => repaired_start + consumed,
+            }
+        } else {
+            repaired_start + consumed
+        };
+        self.source_start_sec = repaired_start;
+        self.source_end_sec = repaired_end;
+        true
     }
 
     /// 把 active-take 内存投影写回 `takes` 中的对应条目；takes 为空时

@@ -29,6 +29,11 @@
 import type { SessionState } from "../../../../features/session/sessionSlice";
 import { resolveClipContentDurationSec } from "../../../../utils/loopRender";
 import type { BoundarySnapClip } from "../../../../utils/loopSnap";
+import {
+    isSourceWindowAnchored,
+    proposeSourceWindow,
+} from "../../../../features/session/clipSourceWindow";
+import { emitEditTelemetry } from "../../../../features/session/editTelemetry";
 
 /** slip 计算所需的 clip 视图（从 ClipInfo 提取，缺省值已归一化）。 */
 export interface SlipClipView {
@@ -40,16 +45,20 @@ export interface SlipClipView {
     readonly loopEnabled: boolean;
     readonly isContentBearing: boolean;
     /**
-     * 是否**派生**源终点（= 有源媒体的片段）。
+     * `sourceEndSec` 是否是**独立锚点**（= `loopEnabled || reversed`）。
      *
      * 【为什么它必须与 `isContentBearing` 分开】后者回答「这条片段有没有内容」
      * （决定边界吸附与波形占位），前者回答「`sourceEndSec` 是不是消费锚点」。
-     * 纯 MIDI 片段有内容，但**正放**时窗口终点由 `sourceStartSec + 长度 × 速率`
-     * 派生，写进去的 `sourceEndSec` 没有意义；而它恰好是**倒放 / Loop 的锚点**。
-     * 两件事合用一个谓词时，Slip 会顺手把倒放锚点抹掉 —— 症状只在「滑完再改
-     * 一个音符」时出现（后端 `set_midi_take` 也会补一次默认值）。
+     *
+     * 【为什么判据不是"有没有 sourcePath"】上一轮用 `!!clip.sourcePath` 当判据，
+     * 于是纯 MIDI Take 正放被归到"锚点"一侧，Slip 只做整体平移 —— 而它进来时
+     * 的跨度可能已经是 0（lite 载荷可以不带 `sourceEndSec`），于是"保持跨度"
+     * 保住的恰好是零宽窗口。那正是 115 秒片段被塌成 `[99.211, 99.211)` 的路径。
+     *
+     * 正确的判据是**锚点语义**：非 Loop 正放的终点由"起点 + 长度 × 速率"派生，
+     * 与素材是音频还是 MIDI 无关；倒放与 Loop 的终点才是必须平移的锚点。
      */
-    readonly derivesSourceEnd: boolean;
+    readonly anchored: boolean;
     readonly contentDurSec: number | null;
 }
 
@@ -73,10 +82,11 @@ export function readSlipClip(clip: SessionState["clips"][number]): SlipClipView 
             !!(clip.midiNoteData && clip.midiNoteData.length > 0) ||
             !!(clip.midiTakeNoteData && clip.midiTakeNoteData.length > 0) ||
             (clip.midiTakeLengthSec ?? 0) > 1e-9,
-        // 只有**有源媒体**的片段才派生终点：纯 MIDI 正放的窗口终点由起点与
-        // 长度决定（后端 `clip_playback_window_sec` 同一公式），写进去的值
-        // 只会污染倒放 / Loop 的锚点。
-        derivesSourceEnd: !!clip.sourcePath,
+        // 【唯一判据】非 Loop 正放 = 派生终点（与素材类型无关）；倒放 / Loop = 锚点。
+        anchored: isSourceWindowAnchored({
+            reversed: !!clip.reversed,
+            loopEnabled: !!clip.loopEnabled,
+        }),
         contentDurSec: resolveClipContentDurationSec({
             sourcePath: clip.sourcePath,
             midiNoteData: clip.midiNoteData ?? null,
@@ -155,54 +165,47 @@ export function computeSlipWindow(
     deltaSec: number,
 ): { sourceStartSec: number; sourceEndSec: number } | null {
     if (!Number.isFinite(deltaSec)) return null;
-    const v = readSlipClip(clip);
     /*
-     * 【为什么必须夹住平移量】Slip 的平移量来自「指针位移 ÷ pxPerSec × 速率」，
-     * 而指针位移在 Alt+拖拽时可以是任意值（甩出窗口、合成事件的巨大 delta、
-     * 缩放极小时的 1px = 数秒）。不夹的话，一次误拖就能把窗口推到 ±1e6 之外，
-     * 随后所有「源域 ↔ 工程域」的换算都在天文数字上做浮点减法 —— 精度丢光之后
-     * 下游会拿到 NaN/Inf（崩溃或整块画面消失）。
+     * 具体几何全部在 `clipSourceWindow.proposeSourceWindow` 里：
      *
-     * 【为什么上限是 ±1e6 而不是「内容时长的几倍」】Slip 本来就是**无界**的：
-     * 把窗口推到素材之外，越界部分渲染静音（前导/尾部对称），这是 REAPER 的
-     * 既定语义，也是既有门禁「任意大位移都如实换算」钉住的行为。真正的危险只有
-     * 天文数字带来的浮点精度丢失 —— 因此上限取内核里同一个 ±1e6（两端口径一致），
-     * 既不挡正常 Slip，也不让 NaN/Inf 的邻居溜进来。
+     * - 平移量夹到 ±1e6（理由见该模块的 MAX_SHIFT_SEC 说明）；
+     * - 倒放反向平移；
+     * - Loop 两端 floor_mod 环绕；
+     * - **非 Loop 正放派生终点**（本轮修掉的那条分支）；
+     * - 塌陷窗口拒绝写出。
+     *
+     * 本函数保留为稳定入口：两个调用点（内核手势 / 旧 DOM 拖拽）与既有单测都
+     * 依赖这个名字与签名。窗口的**语义**只有一个实现，这里只做适配。
      */
-    const limit = 1_000_000;
-    const clampedDeltaSec = Math.max(-limit, Math.min(limit, deltaSec));
-    // 方向语义：倒放的播放时间轴是镜像的，源窗口必须沿指针反方向平移。
-    const dir = v.reversed ? -1 : 1;
-    const deltaSrcSec = clampedDeltaSec * v.playbackRate * dir;
-    let nextSourceStart = v.sourceStartSec + deltaSrcSec;
-    let nextSourceEnd = v.sourceEndSec + deltaSrcSec;
-
-    if (v.loopEnabled) {
-        // Loop（循环源）：窗口两端对内容时长取模环绕（floor_mod），与
-        // 渲染/引擎的回绕映射一致；音高参考块的 D = 音符内容范围。
-        if (v.contentDurSec != null && v.contentDurSec > 1e-9) {
-            const mediaDur = v.contentDurSec;
-            nextSourceStart = ((nextSourceStart % mediaDur) + mediaDur) % mediaDur;
-            nextSourceEnd = ((nextSourceEnd % mediaDur) + mediaDur) % mediaDur;
-        }
-        // 内容时长未知：保持平移，避免卡死。
-    } else if (v.derivesSourceEnd && !v.reversed) {
-        // 非 Loop 正放的**媒体**片段：派生窗口模型 —— 终点 = 起点 + 长度 × 速率；
-        // 越出媒体的部分渲染静音（前导/尾部对称无界）。
-        //
-        // 纯 MIDI / 音高参考不走这里：它们的终点由消费方按同一公式派生，
-        // 存储值只是倒放 / Loop 的锚点，不该被 Slip 改写（见 `derivesSourceEnd`）。
-        nextSourceEnd = nextSourceStart + v.lengthSec * v.playbackRate;
+    const view = readSlipClip(clip);
+    const proposal = proposeSourceWindow(view, deltaSec);
+    if (proposal === null) {
+        reportRejectedWindow(clip.id);
     }
-    // 其余分支：只做整体平移（保持跨度）。
+    return proposal;
+}
 
-    /*
-     * 【最后一道闸】任何非有限值都不得离开本函数。
-     *
-     * 上游（内核手势 / 旧 DOM 拖拽）会把结果直接写进 set_clip_state；NaN 进了
-     * 内核虽然被 is_finite 挡下，但「什么都没发生」与「拖不动」在用户眼里是同一
-     * 件事 —— 不如在这里明确拒绝这一帧，让拖拽继续用上一帧的合法窗口。
-     */
-    if (!Number.isFinite(nextSourceStart) || !Number.isFinite(nextSourceEnd)) return null;
-    return { sourceStartSec: nextSourceStart, sourceEndSec: nextSourceEnd };
+/**
+ * 被拒绝的 Slip 帧**按片段去重**上报。
+ *
+ * 【为什么要去重】Slip 每帧都会调一次；一次卡在非法窗口上的拖拽会在几百毫秒内
+ * 刷满 `editTelemetry` 的 96 槽缓冲，把真正有用的事件挤掉 —— 那正是"日志里
+ * 什么都看不到"的成因之一。
+ */
+const REJECT_LOG_COOLDOWN_MS = 1_000;
+let lastRejectedClipId = "";
+let lastRejectedAt = Number.NEGATIVE_INFINITY;
+
+function reportRejectedWindow(clipId: string): void {
+    const now = Date.now();
+    if (clipId === lastRejectedClipId && now - lastRejectedAt < REJECT_LOG_COOLDOWN_MS) return;
+    lastRejectedClipId = clipId;
+    lastRejectedAt = now;
+    emitEditTelemetry("warn", "clip.window.rejected", { clipId });
+}
+
+/** 仅测试用：清掉拒绝上报的去重状态。 */
+export function resetSlipWindowTelemetryForTests(): void {
+    lastRejectedClipId = "";
+    lastRejectedAt = Number.NEGATIVE_INFINITY;
 }

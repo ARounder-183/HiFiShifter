@@ -260,6 +260,19 @@ fn apply_load_migrations(mut pf: ProjectFile) -> ProjectFile {
     pf.timeline.migrate_legacy_common_param_curves();
     pf.timeline.migrate_legacy_breath_separation(pf.version);
     pf.timeline.restore_derived_clip_fields();
+    /*
+     * 一次性修复**已经落盘**的塌陷源窗口。
+     *
+     * 【为什么必须在 sync_clip_takes_from_flat 之前】那一步把 Clip 的投影写回
+     * Take；先修 Clip 才能让修好的值一起投影过去。顺序反了会白修一次。
+     *
+     * 【为什么要在加载时做】零跨度是"拖一下就整窗卡死"的周期来源，而它已经被
+     * 写进了用户工程。只在前端 Slip 与写入路径上加闸，修不了历史数据。
+     */
+    let repaired_windows = pf.timeline.normalize_clip_source_windows();
+    if repaired_windows > 0 {
+        log::warn!("[migrate] repaired {repaired_windows} collapsed clip source window(s)");
+    }
     pf.timeline.sync_clip_takes_from_flat();
     pf
 }
