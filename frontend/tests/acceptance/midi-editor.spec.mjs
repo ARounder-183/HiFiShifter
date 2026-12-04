@@ -1580,8 +1580,9 @@ try {
         JSON.stringify({ all: sourceDerived.length, masked: maskedDerived.length }),
     );
     const maskedSource = (await readMidiSnapshot(page, first))?.snapshot?.pitch_source ?? null;
+    // 来源状态是 { enabled, options }：开关与规则分开存，关闭时规则仍然在。
     check(
-        maskedSource?.channels === 1 << 2,
+        maskedSource?.enabled === true && maskedSource?.options?.channels === 1 << 2,
         "G-PITCH-SOURCE 内核收到 1 << 2 的掩码",
         JSON.stringify(maskedSource),
     );
@@ -1652,7 +1653,12 @@ try {
         const clip = window.__hfsStore.getState().session.clips.find((item) => item.id === id);
         return { pitchSource: clip.midiPitchSource, noteCount: clip.midiTakeNoteCount };
     }, first);
-    check(offClip.pitchSource == null, "G-PITCH-SOURCE-OFF 关掉来源", JSON.stringify(offClip));
+    // 来源是 { enabled, options }：关闭只翻开关，规则必须原样保留（报告 3）。
+    check(
+        offClip.pitchSource?.enabled === false && offClip.pitchSource?.options != null,
+        "G-PITCH-SOURCE-OFF 关掉来源（规则保留）",
+        JSON.stringify(offClip),
+    );
     check(
         offClip.noteCount === notesBeforeSource,
         "G-PITCH-SOURCE-OFF 关掉来源后音符一个不少",
@@ -3613,9 +3619,9 @@ try {
                 const after = await page.evaluate((id) => {
                     const clips = window.__hfsStore.getState().session.clips;
                     const source = clips.find((clip) => clip.id === id);
-                    // 来源是规则对象（`null` = 不是来源），见 G-PITCH-SOURCE。
+                    // 来源状态是 { enabled, options }：只有 enabled 才算"是来源"。
                     const created = clips.filter(
-                        (clip) => clip.id !== id && clip.midiPitchSource != null,
+                        (clip) => clip.id !== id && clip.midiPitchSource?.enabled === true,
                     );
                     return {
                         total: clips.length,
