@@ -479,6 +479,34 @@ try {
     await page.waitForTimeout(1500);
     check(consoleErrors.length === 0, "启动无控制台错误", consoleErrors.slice(0, 3).join(" | "));
 
+    /*
+     * 参数取数记录器：从**启动起**就挂上，整场跑完再断言。
+     *
+     * 【为什么挂在最前面】`get_param_frames` 是「缩放到最小 ⇒ 一次搬回几十万帧」
+     * 的那条路径；它在整场验收里被很多门禁触发（参数编辑器、MIDI 编辑器缩放）。
+     * 只在某个门禁里临时挂载会漏掉大部分请求，而漏掉的恰好是最宽的那些。
+     */
+    const paramRecorderInstalled = await page.evaluate(async () => {
+        // 假后端由 `main.tsx` 在启动时挂上，可能晚于 store：轮询到它出现为止。
+        for (let attempt = 0; attempt < 200; attempt += 1) {
+            const api = window.pywebview && window.pywebview.api;
+            if (api && typeof api.get_param_frames === "function") {
+                if (api.__hfsParamRecorder) return true;
+                const original = api.get_param_frames.bind(api);
+                window.__hfsParamRequests = [];
+                api.get_param_frames = (trackId, param, start, count, stride, ...rest) => {
+                    window.__hfsParamRequests.push({ trackId, param, start, count, stride });
+                    return original(trackId, param, start, count, stride, ...rest);
+                };
+                api.__hfsParamRecorder = true;
+                return true;
+            }
+            await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        return false;
+    });
+    check(paramRecorderInstalled, "参数取数记录器已挂上假后端");
+
     // 取两条 MIDI clip：mock 里 MIDI clip 带 midi_note_count。
     const midiClips = await page.evaluate(() => {
         const state = window.__hfsStore.getState().session;
@@ -5070,6 +5098,241 @@ try {
             );
         }
     }
+    /*
+     * ── G-SLIP-MIDI-BUDGET：Loop 源长 Take 的预览必须有预算 ──────────────────
+     *
+     * 【这一组门禁量的是「主线程还活着吗」】报告里的「直接崩溃」是 Windows 的
+     * Application Hang：UI 线程超过 5 秒没取消息就被判定无响应。根因不是某个值算错，
+     * 而是 Slip 每帧都在重建整条片段的 MIDI 几何与曲线，而这条路径上没有任何上界。
+     * 判据因此只能是**可观测的活性**（帧还在画）与**有界的代价**（每帧耗时）。
+     *
+     * 【为什么夹具必须是 Loop 源 + 短周期】旧实现把「每枚音符铺满整条片段」写成了
+     * 双层循环：4000 音符 × (115 / 0.1) ≈ 460 万次内层写入，**每帧一次**。非 Loop
+     * 片段根本走不到那条乘法上 —— 用它做夹具等于没测这条修复。
+     *
+     * 【为什么用 store 派发而不是拖指针】时间轴是 canvas，Alt+Slip 要按像素命中一条
+     * 片段；命中测试本身随缩放 / DPI 变，量它会混入第二个变量。这里直接派发手势
+     * **每帧派发的那一个 action**（session/setClipSourceRange），量的就是手势真正做的事。
+     * 指针路径本身留给真机验收（见文件末尾的说明）。
+     */
+    {
+        const longNotes = Array.from({ length: 4000 }, (_, index) => ({
+            start_sec: (index / 4000) * 115,
+            end_sec: (index / 4000) * 115 + 0.18,
+            note: 48 + (index % 36),
+            velocity: 100,
+            channel: index % 4,
+        }));
+        const beforeErrors = consoleErrors.length;
+        const clipId = await createMidiClipWithNotes(page, {
+            trackId: "track_1",
+            startSec: 4.5,
+            lengthSec: 115.2,
+            name: "long-loop-take",
+            notes: longNotes,
+        });
+        check(clipId !== null, "G-SLIP-MIDI-BUDGET 建出一条 115 s / 4000 音符的 MIDI Take");
+
+        if (clipId !== null) {
+            // 把这条片段改成 Loop 源（0.1 s 周期）：预览要把音符按周期铺满整条片段。
+            const looped = await page.evaluate(async (id) => {
+                const api = window.pywebview.api;
+                const timeline = await api.get_timeline_state();
+                const clip = (timeline.clips ?? []).find((item) => item.id === id);
+                if (!clip) return false;
+                clip.loop_enabled = true;
+                clip.loop_period_sec = 0.1;
+                window.__hfsStore.dispatch({
+                    type: "session/applyTimelinePayload",
+                    payload: timeline,
+                });
+                return true;
+            }, clipId);
+            check(looped, "G-SLIP-MIDI-BUDGET 夹具改成 Loop 源（0.1 s 周期）");
+
+            const alive = await page.evaluate(
+                () =>
+                    new Promise((resolve) => {
+                        let frames = 0;
+                        const started = performance.now();
+                        const tick = () => {
+                            frames += 1;
+                            if (performance.now() - started < 1200) requestAnimationFrame(tick);
+                            else resolve({ frames, elapsed: performance.now() - started });
+                        };
+                        requestAnimationFrame(tick);
+                    }),
+            );
+            check(
+                alive.frames >= 20,
+                "G-SLIP-MIDI-BUDGET Loop 长 Take 落地后主线程仍在出帧",
+                JSON.stringify(alive),
+            );
+
+            const slip = await page.evaluate(
+                async (args) => {
+                    const store = window.__hfsStore;
+                    const started = performance.now();
+                    let frames = 0;
+                    let running = true;
+                    const tick = () => {
+                        frames += 1;
+                        if (running) requestAnimationFrame(tick);
+                    };
+                    requestAnimationFrame(tick);
+                    for (let step = 0; step < args.steps; step += 1) {
+                        store.dispatch({
+                            type: "session/setClipSourceRange",
+                            payload: {
+                                clipId: args.clipId,
+                                sourceStartSec: step * 0.05,
+                                sourceEndSec: step * 0.05 + args.lengthSec,
+                            },
+                        });
+                        // 与指针事件同节奏：每帧一次。
+                        await new Promise((resolve) => requestAnimationFrame(resolve));
+                    }
+                    running = false;
+                    const elapsed = performance.now() - started;
+                    const clip = store
+                        .getState()
+                        .session.clips.find((item) => item.id === args.clipId);
+                    return { elapsed, frames, sourceStartSec: clip?.sourceStartSec ?? null };
+                },
+                { clipId, steps: 30, lengthSec: 115.2 },
+            );
+            check(
+                slip.sourceStartSec !== null && Math.abs(slip.sourceStartSec - 1.45) < 1e-6,
+                "G-SLIP-MIDI-BUDGET 源窗口跟着手势逐帧变化",
+                JSON.stringify(slip),
+            );
+            check(
+                slip.elapsed / 30 < 300,
+                "G-SLIP-MIDI-BUDGET 每帧 Slip 平均 < 300 ms（旧实现是每帧数秒）",
+                JSON.stringify({
+                    perFrameMs: Math.round(slip.elapsed / 30),
+                    frames: slip.frames,
+                }),
+            );
+            check(
+                slip.frames >= 20,
+                "G-SLIP-MIDI-BUDGET Slip 期间主线程没有被占死",
+                JSON.stringify({ frames: slip.frames, elapsed: Math.round(slip.elapsed) }),
+            );
+        }
+        check(
+            consoleErrors.length === beforeErrors,
+            "G-SLIP-MIDI-BUDGET 全程没有控制台错误 / pageerror",
+            consoleErrors.slice(beforeErrors, beforeErrors + 3).join(" | "),
+        );
+    }
+
+    /*
+     * ── G-IMPORT-LONG-MIDI：导入长 MIDI 之后必须仍然可交互 ───────────────────
+     *
+     * 【为什么用 create + 6000 音符而不是真的拖一个 .mid 文件】原生拖放在浏览器里
+     * 只能靠 tauri://drag-drop，它没有 DOM 事件可派发（见文件末尾的人工验收项）。
+     * 而「导入长 MIDI 卡死」的机理与文件格式无关：它来自**一条 115 秒、数千音符的
+     * Take 落地之后**的第一次全量预览与曲线重建。这里直接造那个形状。
+     */
+    {
+        const beforeErrors = consoleErrors.length;
+        const clipId = await page.evaluate(async () => {
+            const api = window.pywebview.api;
+            const created = await api.create_midi_clip(
+                "track_1",
+                120,
+                115.2,
+                "import-long",
+                "midi_take",
+            );
+            const id = created?.created_clip_ids?.[0] ?? null;
+            if (!id) return null;
+            const snapshot = await api.get_midi_take(id, null);
+            const notes = Array.from({ length: 6000 }, (_, index) => ({
+                start_sec: (index / 6000) * 115,
+                end_sec: (index / 6000) * 115 + 0.2,
+                note: 40 + (index % 48),
+                velocity: 96,
+                channel: index % 3,
+            }));
+            await api.edit_midi_take(id, null, {
+                expectedHash: snapshot?.snapshot?.contentHash,
+                ops: [{ type: "replace_notes", notes }],
+            });
+            const timeline = await api.get_timeline_state();
+            window.__hfsStore.dispatch({ type: "session/applyTimelinePayload", payload: timeline });
+            return id;
+        });
+        check(clipId !== null, "G-IMPORT-LONG-MIDI 造出一条 115 s / 6000 音符的导入结果");
+        const alive = await page.evaluate(
+            () =>
+                new Promise((resolve) => {
+                    let frames = 0;
+                    const started = performance.now();
+                    const tick = () => {
+                        frames += 1;
+                        if (performance.now() - started < 1500) requestAnimationFrame(tick);
+                        else resolve({ frames, elapsed: performance.now() - started });
+                    };
+                    requestAnimationFrame(tick);
+                }),
+        );
+        check(
+            alive.frames >= 20,
+            "G-IMPORT-LONG-MIDI 导入之后 1.5 s 内仍连续出帧",
+            JSON.stringify(alive),
+        );
+        check(
+            consoleErrors.length === beforeErrors,
+            "G-IMPORT-LONG-MIDI 全程没有控制台错误 / pageerror",
+            consoleErrors.slice(beforeErrors, beforeErrors + 3).join(" | "),
+        );
+    }
+
+    /*
+     * ── G-PIANOROLL-MIN-ZOOM：整场会话里参数取数始终有上界 ───────────────────
+     *
+     * 【为什么量整场而不是某个门禁】`get_param_frames` 的帧数没有上界时，症状是
+     * 「缩放到最小 ⇒ 卡顿 + 内存涨」，而这取决于机器。请求形状是**确定性**的：
+     * 采样点数必须 ≤ 60 000（见 paramFetchWindow.MAX_PARAM_FRAMES）。记录器从启动
+     * 起就挂着，因此这一条覆盖了整场验收里所有面板、所有缩放档位的请求。
+     */
+    {
+        const requests = await page.evaluate(() => window.__hfsParamRequests ?? []);
+        const counts = requests.map((entry) => Number(entry.count) || 0);
+        const strides = requests.map((entry) => Number(entry.stride) || 1);
+        const covered = requests.map(
+            (entry) => (Number(entry.count) || 0) * (Number(entry.stride) || 1),
+        );
+        const worst = counts.length > 0 ? Math.max(...counts) : 0;
+        /*
+         * 【为什么允许 n = 0】假后端的轨道 `compose_enabled` 是 false，而参数编辑器的
+         * 默认参数是 pitch —— 取数在「editParam === pitch 且 !pitchEnabled」处**按设计**
+         * 提前返回，一次 IPC 都不会发。那不是缺陷，而是「这条轨道没有音高曲线可取」。
+         * 因此这一条只在**观察到请求时**断言上界；可复现的那一半（缩放到最小时窗口
+         * 必须被压到 60 000 点以内）由 paramFetchWindow.test.ts 逐档钉住。
+         */
+        if (requests.length === 0) {
+            note("G-PIANOROLL-MIN-ZOOM 本次运行没有参数取数（轨道未启用 compose，按设计跳过）");
+        } else {
+            check(
+                worst <= 60_000,
+                "G-PIANOROLL-MIN-ZOOM 单次请求的采样点数 ≤ 60 000",
+                JSON.stringify({ worst, maxStride: Math.max(1, ...strides) }),
+            );
+        }
+        note(
+            "参数取数最大覆盖 " +
+                (covered.length > 0 ? Math.max(...covered) : 0) +
+                " 帧（stride 最大 " +
+                Math.max(1, ...strides) +
+                "，请求 " +
+                requests.length +
+                " 次）",
+        );
+    }
+
     note("原生 Tauri 拖放通道（tauri://drag-drop）仍只能人工验收：它没有 DOM 事件可派发");
     for (const text of notes) console.log("[info] " + text);
 } catch (error) {
