@@ -145,7 +145,7 @@ import { createLiveOverrideReader, type LiveOverrideReader } from "../liveLoudne
 import { paramWindowScope } from "../paramWindowKey";
 import { projectLiveEdit } from "../strokeBuffer";
 import { pianoRollViewportBus } from "../pianoRollViewportBus";
-import { pianoRollInteractionViewportBus } from "../pianoRollInteractionViewportBus";
+import { pianoRollGestureViewportBus } from "../pianoRollGestureViewportBus";
 import { createLoudnessGeometryWarp, type LoudnessGeometryWarp } from "../loudnessGeometryWarp";
 import { createRenderLoop, type RenderLoop } from "../../renderKernel/renderLoop.js";
 import {
@@ -911,7 +911,7 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
 
     function publishInteractionViewport(param: string, view: ValueViewport): void {
         const size = viewSizeRef.current;
-        pianoRollInteractionViewportBus.publish({
+        pianoRollGestureViewportBus.publish({
             scrollLeftPx: scrollLeftRef.current,
             pxPerSec: pxPerSecRef.current,
             viewportWidthPx: size.w,

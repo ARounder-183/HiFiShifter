@@ -33,7 +33,7 @@
  *
  * 生产代码里这条重入是**必然发生**的：值轴的 `apply` → 提交值域视口 → 发布
  * 交互视口 → 订阅者合成 `pointermove` → 手势 `onMove` → 同一个驱动的 `track()`。
- * （Task 1 同时把那条广播改成微任务合帧，见 `pianoRollInteractionViewportBus`；
+ * （Task 1 同时把那条广播改成微任务合帧，见 `pianoRollGestureViewportBus`；
  * 但驱动本身必须自己站得住 —— 任何轴、任何调用方都可能重入。）
  *
  * 症状：拖得越久越卡。第 N 帧要跑 N 次 `tick()`，每次至少两回 `getBounds()`

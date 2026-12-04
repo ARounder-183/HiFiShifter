@@ -2,8 +2,14 @@
  * 参数编辑器的只读 MIDI 音符层（canvas）。
  *
  * 几何全部来自 `buildMidiClipPreview`（与时间轴同一份窗口解析与
- * blocks/grid/profile 降级），横向投影走 TimelineAxis，纵向走钢琴轴。
- * 视口变化订阅 `subscribePaint`，与主曲线在同一帧提交，不再慢一个微任务。
+ * blocks/grid/profile 降级）。**投影只有一个来源**：`drawPianoRollFrame` 每帧发布
+ * 的 `PianoRollRenderViewport` —— 横向轴是主画布用的那一个对象，纵向值域是主画布
+ * 绘制曲线时用的那一个值域。本文件不读任何手势总线，也不自己构造轴。
+ *
+ * 【为什么这条边界必须写死】旧实现读 `pianoRollInteractionViewportBus`，而写 ref
+ * 的路径不止一条（竖向逐帧回写只写 ref、不发布），于是每一帧竖向滚动都让背景层
+ * 落后一帧；缩放路径若不经 `onFrame`，总线里的 `pxPerSec` 会停在旧值，偏移量随
+ * 片段位置线性增大。用户报告"水平与竖直都在偏"即此。见 `panel/renderViewport.ts`。
  */
 import React from "react";
 
@@ -15,14 +21,11 @@ import {
 } from "../../../features/midiEditor/channelIdentity";
 import { buildMidiClipPreview } from "../../../features/midiEditor/clipPreview";
 import { resolveMidiPreviewIdentity } from "../../../features/midiEditor/previewIdentity";
-import {
-    createTimelineAxis,
-    durationToWidthPx,
-    secToViewportPx,
-} from "../renderKernel/timelineAxis";
+import { MIDI_PREVIEW_ALPHA } from "../../../features/midiEditor/midiPreviewAlpha";
+import { durationToWidthPx, secToViewportPx } from "../renderKernel/timelineAxis";
 import { deviceSpan } from "../../../utils/devicePixelRect";
 import { useAppTheme } from "../../../theme/AppThemeProvider";
-import { pianoRollInteractionViewportBus } from "./pianoRollInteractionViewportBus";
+import { readRenderViewport, subscribeRenderViewport } from "./panel/renderViewport";
 
 interface Props {
     readonly clips: readonly ClipInfo[];
@@ -47,9 +50,10 @@ export function MidiNotePreviewCanvas({
     const draw = React.useCallback(() => {
         const canvas = canvasRef.current;
         if (!canvas) return;
-        const view = pianoRollInteractionViewportBus.get();
-        const width = Math.max(1, Math.round(view.viewportWidthPx));
-        const height = Math.max(1, Math.round(view.viewportHeightPx));
+        // 唯一投影：主画布这一帧用的那一份（见文件头）。
+        const view = readRenderViewport();
+        const width = Math.max(1, Math.round(view.widthPx));
+        const height = Math.max(1, Math.round(view.heightPx));
         const dpr = window.devicePixelRatio || view.dpr || 1;
         if (
             canvas.width !== Math.round(width * dpr) ||
@@ -64,16 +68,15 @@ export function MidiNotePreviewCanvas({
         ctx.clearRect(0, 0, width, height);
         if (!enabled || view.param !== "pitch") return;
 
+        // 与 `pitchValueToY` 完全相同的夹取（见 previewProjection）：
+        // 行心 = pitch + 0.5，行高 = height / span。任何一处自行改写都会让
+        // 块与钢琴键错开半行 —— 这正是"投影偏了"的另一种形态。
         const span = Math.max(1e-6, Math.min(127, view.valueSpan));
         const min = Math.min(Math.max(view.valueCenter - span / 2, 0), 127 - span);
         const max = min + span;
         const rowHeight = height / span;
-        const axis = createTimelineAxis({
-            pxPerSec: view.pxPerSec,
-            scrollLeftPx: view.scrollLeftPx,
-            viewportWidthPx: width,
-            dpr,
-        });
+        // 轴直接取主画布那一份（同一个冻结对象），不再自行构造。
+        const axis = view.axis;
         const theme = isDark ? "dark" : "light";
         const mutedFill = midiChannelMutedFill(theme);
         const rootOf = (trackId: string) => resolveRootTrackId([...tracks], trackId);
@@ -98,13 +101,16 @@ export function MidiNotePreviewCanvas({
                 rowHeightPx: rowHeight,
             });
             const focused = clip.id === focusedClipId;
-            const baseAlpha = focused ? 0.3 : 0.22;
+            const baseAlpha = focused
+                ? MIDI_PREVIEW_ALPHA.paramFocused
+                : MIDI_PREVIEW_ALPHA.paramNeighbour;
             if (preview.mode === "grid") {
                 for (const run of preview.runs) {
                     const spanX = deviceSpan(clipLeftPx + run.leftPx, run.widthPx, dpr);
                     const spanY = deviceSpan(run.topPx, run.heightPx, dpr);
                     const paint = midiChannelPaint(run.channel, theme, "preview");
-                    ctx.globalAlpha = baseAlpha * (run.muted ? 0.28 : 0.72);
+                    ctx.globalAlpha =
+                        baseAlpha * (run.muted ? MIDI_PREVIEW_ALPHA.muted : MIDI_PREVIEW_ALPHA.run);
                     ctx.fillStyle = run.muted ? mutedFill : paint.fill;
                     ctx.fillRect(spanX.left, spanY.left, spanX.width, spanY.width);
                 }
@@ -116,17 +122,23 @@ export function MidiNotePreviewCanvas({
                     const band = deviceSpan(column.topPx, column.heightPx, dpr);
                     const center = deviceSpan(column.centerPx, 1, dpr);
                     const paint = midiChannelPaint(column.channel, theme, "preview");
-                    ctx.globalAlpha = baseAlpha * (column.muted ? 0.16 : 0.42);
+                    ctx.globalAlpha =
+                        baseAlpha *
+                        (column.muted ? MIDI_PREVIEW_ALPHA.muted : MIDI_PREVIEW_ALPHA.profileBand);
                     ctx.fillStyle = column.muted ? mutedFill : paint.fill;
                     ctx.fillRect(spanX.left, band.left, spanX.width, band.width);
-                    ctx.globalAlpha = baseAlpha * (column.muted ? 0.28 : 0.9);
+                    ctx.globalAlpha =
+                        baseAlpha *
+                        (column.muted ? MIDI_PREVIEW_ALPHA.muted : MIDI_PREVIEW_ALPHA.profileLine);
                     ctx.fillRect(spanX.left, center.left, spanX.width, center.width);
                 }
                 continue;
             }
             for (const block of preview.blocks) {
                 const paint = midiChannelPaint(block.channel, theme, "preview");
-                ctx.globalAlpha = block.muted ? baseAlpha * 0.28 : baseAlpha;
+                ctx.globalAlpha = block.muted
+                    ? baseAlpha * MIDI_PREVIEW_ALPHA.muted
+                    : baseAlpha;
                 ctx.fillStyle = block.muted ? mutedFill : paint.fill;
                 const spanX = deviceSpan(clipLeftPx + block.leftPx, block.widthPx, dpr);
                 const spanY = deviceSpan(block.topPx, block.heightPx, dpr);
@@ -138,7 +150,7 @@ export function MidiNotePreviewCanvas({
 
     React.useLayoutEffect(() => {
         draw();
-        return pianoRollInteractionViewportBus.subscribePaint(draw);
+        return subscribeRenderViewport(draw);
     }, [draw]);
 
     return (

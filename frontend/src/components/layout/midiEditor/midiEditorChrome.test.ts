@@ -2077,7 +2077,12 @@ describe("身份与投影", () => {
         );
         expect(canvas).toContain("<canvas");
         expect(canvas).toContain("pointer-events-none");
-        expect(canvas).toContain("pianoRollInteractionViewportBus.subscribe");
+        // 【本轮的新契约】预览层只认渲染视口（`panel/renderViewport.ts`），
+        // 不得再订阅手势总线，也不得自己构造时间轴 —— 那两条正是
+        // 「参数编辑器 MIDI 投影水平与竖直都偏移」的根因。
+        expect(canvas).toContain("subscribeRenderViewport");
+        expect(canvas).not.toContain("GestureViewportBus");
+        expect(canvas).not.toContain("createTimelineAxis");
         // 不许在渲染体里为每枚音符建 DOM 节点。
         expect(canvas).not.toContain(".map((note)");
     });

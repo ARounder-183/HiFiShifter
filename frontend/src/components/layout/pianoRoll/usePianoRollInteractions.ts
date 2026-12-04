@@ -6,7 +6,7 @@ import type {
     UIEvent,
 } from "react";
 import { useCallback, useEffect, useRef } from "react";
-import { pianoRollInteractionViewportBus } from "./pianoRollInteractionViewportBus";
+import { pianoRollGestureViewportBus } from "./pianoRollGestureViewportBus";
 import { beginParamSelectionMorph } from "./gestures/selection/paramSelectionMorph";
 import {
     resolveViewportReplay,
@@ -2054,7 +2054,7 @@ export function usePianoRollInteractions(args: {
      */
     useEffect(() => {
         let lastProjection: ViewportProjection | null = null;
-        return pianoRollInteractionViewportBus.subscribe((viewport) => {
+        return pianoRollGestureViewportBus.subscribe((viewport) => {
             const projection: ViewportProjection = {
                 scrollLeftPx: viewport.scrollLeftPx,
                 pxPerSec: viewport.pxPerSec,

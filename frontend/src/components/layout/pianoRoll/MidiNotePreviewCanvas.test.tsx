@@ -2,33 +2,45 @@
 /**
  * 参数编辑器 MIDI 音符层（canvas）的门控与重绘时机。
  *
- * 钉住三条契约：
+ * 钉住四条契约：
  * 1. **门控**：`enabled` 为假或参数轴不是 pitch 时一帧都不画；
  * 2. **永不接管指针**：`pointer-events-none`（这一层是参考，不是编辑目标）；
- * 3. **跟随视口**：总线发布新视口后**直接重绘**，且不依赖 React 重渲染
- *    （旧实现的 4000 个 div 正是每次滚动都重排一次）。
+ * 3. **跟随渲染视口**：渲染视口发布后**直接重绘**，且不依赖 React 重渲染；
+ * 4. **几何与主画布同源**：块的中心 y 必须等于 `pitchValueToY(pitch + 0.5)`，
+ *    横向必须落在 `secToViewportPx(axis, startSec)` 上（±0.5px）。
  */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { MidiNotePreviewCanvas } from "./MidiNotePreviewCanvas";
-import { pianoRollInteractionViewportBus } from "./pianoRollInteractionViewportBus";
+import {
+    publishRenderViewport,
+    resetRenderViewportForTests,
+} from "./panel/renderViewport";
+import { pitchValueToY } from "../../../features/midiEditor/previewProjection";
 import type { ClipInfo, TrackInfo } from "../../../features/session/sessionTypes";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+interface Fill {
+    readonly x: number;
+    readonly y: number;
+    readonly w: number;
+    readonly h: number;
+}
+
 /** 只记录 `fillRect` 的哑上下文（jsdom 没有 2D 上下文）。 */
-function createRecordingContext(): { ctx: unknown; fills: number[] } {
-    const fills: number[] = [];
+function createRecordingContext(): { ctx: unknown; fills: Fill[] } {
+    const fills: Fill[] = [];
     const ctx = new Proxy(
         {},
         {
             get: (_target, key) => {
                 if (key === "fillRect") {
-                    return (x: number) => {
-                        fills.push(x);
+                    return (x: number, y: number, w: number, h: number) => {
+                        fills.push({ x, y, w, h });
                     };
                 }
                 if (key === "measureText") return () => ({ width: 10 });
@@ -42,10 +54,11 @@ function createRecordingContext(): { ctx: unknown; fills: number[] } {
 
 let host: HTMLDivElement;
 let root: Root;
-let recording: { ctx: unknown; fills: number[] };
+let recording: { ctx: unknown; fills: Fill[] };
 const originalGetContext = HTMLCanvasElement.prototype.getContext;
 
 beforeEach(() => {
+    resetRenderViewportForTests();
     recording = createRecordingContext();
     HTMLCanvasElement.prototype.getContext = (() => recording.ctx) as never;
     host = document.createElement("div");
@@ -104,16 +117,17 @@ async function render(props: {
     return host;
 }
 
-function publish(param = "pitch"): void {
-    pianoRollInteractionViewportBus.publish({
+function publish(param = "pitch", overrides: Record<string, number> = {}): void {
+    publishRenderViewport({
         scrollLeftPx: 0,
         pxPerSec: 150,
-        viewportWidthPx: 400,
-        viewportHeightPx: 300,
+        widthPx: 400,
+        heightPx: 300,
         param,
         valueCenter: 60,
         valueSpan: 24,
         dpr: 1,
+        ...overrides,
     });
 }
 
@@ -164,26 +178,38 @@ describe("MidiNotePreviewCanvas", () => {
         expect(recording.fills).toHaveLength(0);
     });
 
-    it("总线发布新视口后直接重绘（不依赖 React 重渲染）", async () => {
+    it("渲染视口发布后直接重绘（不依赖 React 重渲染）", async () => {
         publish();
         recording.fills.length = 0;
         await render({ clips: [clip()], enabled: true });
         const before = recording.fills.length;
         expect(before).toBe(2);
-        // 平移一个像素：同一批音符仍被画，说明回调确实重绘了。
         await act(async () => {
-            pianoRollInteractionViewportBus.publish({
-                scrollLeftPx: 10,
-                pxPerSec: 150,
-                viewportWidthPx: 400,
-                viewportHeightPx: 300,
-                param: "pitch",
-                valueCenter: 60,
-                valueSpan: 24,
-                dpr: 1,
-            });
-            await Promise.resolve();
+            publish("pitch", { scrollLeftPx: 10 });
         });
         expect(recording.fills.length).toBeGreaterThan(before);
+    });
+
+    it("块心 y 与钢琴键行心同一函数（±0.5px）", async () => {
+        publish();
+        recording.fills.length = 0;
+        await render({ clips: [clip()], enabled: true });
+        const [first] = recording.fills;
+        expect(first).toBeDefined();
+        const expected = pitchValueToY(60 + 0.5, 60, 24, 300);
+        const center = first!.y + first!.h / 2;
+        expect(Math.abs(center - expected)).toBeLessThanOrEqual(0.5);
+    });
+
+    it("横向位置来自渲染视口的轴（±0.5px）", async () => {
+        publish();
+        recording.fills.length = 0;
+        await render({ clips: [clip()], enabled: true });
+        const [first] = recording.fills;
+        // 音符 0 从 0s 开始、片段从 0s 开始、scrollLeft=0 ⇒ x=0。
+        expect(Math.abs(first!.x - 0)).toBeLessThanOrEqual(0.5);
+        // 第二枚从 1s 开始 ⇒ 150px/s × 1s = 150px。
+        const second = recording.fills[1]!;
+        expect(Math.abs(second.x - 150)).toBeLessThanOrEqual(0.5);
     });
 });
