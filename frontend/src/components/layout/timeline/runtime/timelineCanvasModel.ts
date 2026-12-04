@@ -735,6 +735,128 @@ function resolveMidiPitchStrokeColor(clip: SparseRenderClip): string {
     return strokeColorForClip({ color: clip.color ?? "" });
 }
 
+/** 一个 clip 的**细节层**产物（折线 / 音符预览 / 回绕标记 / 头部读数）。 */
+interface ClipDetailBundle {
+    readonly midiPitchCurvePx?: Array<{ x: number; y: number }>;
+    readonly midiPitchStroke?: string;
+    readonly midiNotePreviewPx?: MidiNotePreview;
+    readonly midiLoopMarkerOffsetsPx?: number[];
+    readonly midiFactsLabel?: string;
+}
+
+/**
+ * 细节层的**复用表**：同一个 clip 对象 + 同一份几何 ⇒ 原样返回上一次的产物。
+ *
+ * 【为什么按对象引用而不是按值】Redux Toolkit 用 Immer：只有**真的被改过**的
+ * clip 才会拿到新对象，其余条目在整棵树上保持引用不变。于是「这次手势改了哪几条」
+ * 这个问题的答案就是「哪几个对象换了」—— 不需要任何额外的编辑集合，也不会因为
+ * 某个 reducer 忘了上报而漏掉。
+ *
+ * 【为什么必须有它】Slip 期间每一帧都会重跑整份模型；没有复用表时，**每一条可见
+ * 的** MIDI clip 都要重算折线与音符几何，哪怕它一动没动。多选 Slip 20 条时，
+ * 单帧的重建次数就是「可见条数」而不是 20。
+ *
+ * 【为什么键里要带几何】折线与预览是 clip 局部坐标，但依赖 `pxPerSec`（横向）、
+ * `rowHeight`（纵向）与画布宽高。缩放一变，所有条目的几何都要重算。
+ */
+const clipDetailMemo = new Map<
+    string,
+    { clipRef: object; key: string; details: ClipDetailBundle }
+>();
+
+/** 仅测试用：清空复用表。 */
+export function clearClipDetailMemo(): void {
+    clipDetailMemo.clear();
+}
+
+/** 仅测试用：当前复用表条目数（验证「集合变了要回收」）。 */
+export function clipDetailMemoSize(): number {
+    return clipDetailMemo.size;
+}
+
+/**
+ * 取一条 clip 的细节层产物（命中复用表时零计算）。
+ *
+ * @param args.editedClipIds 本次手势**确实被编辑**的 clip；集合内的条目强制重算。
+ *        生产路径通常不需要它 —— 引用比较已经足够；它存在是为了让「手势语义」
+ *        可以被显式表达（并让门禁能验证强制失效这条路径）。
+ */
+/**
+ * 细节层的几何键：只要这几个量不变，clip 局部坐标里的产物就一模一样。
+ *
+ * 【为什么不把 clip 的字段拼进来】对象引用已经表达了「这条 clip 变没变」；
+ * 再拼字段只会把键的构造变成第二个需要维护的真相。
+ */
+function detailKeyFor(
+    axis: TimelineAxis,
+    rowHeight: number,
+    showAllTakes: boolean,
+    clip: SparseRenderClip,
+): string {
+    const widthPx = durationToWidthPx(axis, clip.lengthSec);
+    const bodyHeightPx = Math.max(1, rowHeight - CLIP_BODY_PADDING_Y - CLIP_HEADER_HEIGHT);
+    return [
+        Math.round(axis.pxPerSec * 1000),
+        axis.dpr,
+        Math.round(rowHeight * 100),
+        showAllTakes ? 1 : 0,
+        Math.round(widthPx * 100),
+        Math.round(bodyHeightPx * 100),
+    ].join("|");
+}
+
+function resolveClipDetails(args: {
+    clip: SparseRenderClip;
+    identity: MidiPreviewIdentity;
+    axis: TimelineAxis;
+    widthPx: number;
+    bodyHeightPx: number;
+    detailKey: string;
+    editedClipIds?: ReadonlySet<string>;
+}): ClipDetailBundle {
+    const clip = args.clip;
+    const forced = args.editedClipIds?.has(clip.id) === true;
+    const cached = clipDetailMemo.get(clip.id);
+    if (
+        !forced &&
+        cached !== undefined &&
+        cached.clipRef === clip &&
+        cached.key === args.detailKey
+    ) {
+        return cached.details;
+    }
+    const identity = args.identity;
+    const details: ClipDetailBundle = {
+        midiFactsLabel: buildMidiFactsLabel({
+            clip,
+            identity,
+            widthPx: args.widthPx,
+        }),
+        midiPitchCurvePx: buildMidiPitchCurvePx({
+            axis: args.axis,
+            clip,
+            bodyHeightPx: args.bodyHeightPx,
+        }),
+        // 描边色只在真有折线时才产出（与「缺省即不画」的约定一致，
+        // 不为音频 clip 白写一个字段）。
+        midiPitchStroke:
+            identity.kind === "midiPitchReference" || identity.kind === "midiPitchSource"
+                ? resolveMidiPitchStrokeColor(clip)
+                : undefined,
+        midiNotePreviewPx: buildMidiNotePreviewPx({
+            axis: args.axis,
+            clip,
+            widthPx: args.widthPx,
+            bodyHeightPx: args.bodyHeightPx,
+        }),
+        midiLoopMarkerOffsetsPx: buildMidiLoopMarkerOffsetsPx({
+            axis: args.axis,
+            clip,
+        }),
+    };
+    clipDetailMemo.set(clip.id, { clipRef: clip, key: args.detailKey, details });
+    return details;
+}
 /**
  * 构建 clip 体画布的稀疏渲染模型。
  *
@@ -791,6 +913,14 @@ export function buildSparseClipRenderModel(args: {
      * 也随之消失。缺省 false（与「不传即不画」的保守默认一致）。
      */
     showAllTakes?: boolean;
+    /**
+     * 本次手势**确实被编辑**的 clip 集合（可选）。
+     *
+     * 提供时：集合内的条目强制重算（哪怕对象引用没变），集合外的照常走复用表。
+     * 不提供时：完全靠对象引用判定 —— 对 Immer 的不可变更新来说这已经是充分的，
+     * 而且不需要任何一处 reducer 额外上报。
+     */
+    editedClipIds?: ReadonlySet<string>;
 }): {
     drawClips: TimelineCanvasClipModel[];
     overlayClipIdsByTrackId: Record<string, string[]>;
@@ -1030,42 +1160,39 @@ export function buildSparseClipRenderModel(args: {
                     ),
                 }),
                 previewIdentityKind: identity.kind,
-                midiFactsLabel: buildMidiFactsLabel({
+                midiPreviewEnabled: clip.midiPreviewEnabled === true,
+                ...resolveClipDetails({
                     clip,
                     identity,
-                    widthPx: durationToWidthPx(args.axis, clip.lengthSec),
-                }),
-                midiPreviewEnabled: clip.midiPreviewEnabled === true,
-                midiPitchCurvePx: buildMidiPitchCurvePx({
                     axis: args.axis,
-                    clip,
-                    bodyHeightPx: Math.max(
-                        1,
-                        args.rowHeight - CLIP_BODY_PADDING_Y - CLIP_HEADER_HEIGHT,
-                    ),
-                }),
-                // 描边色只在真有折线时才产出（与「缺省即不画」的约定一致，
-                // 不为音频 clip 白写一个字段）。
-                midiPitchStroke:
-                    identity.kind === "midiPitchReference" || identity.kind === "midiPitchSource"
-                        ? resolveMidiPitchStrokeColor(clip)
-                        : undefined,
-                midiNotePreviewPx: buildMidiNotePreviewPx({
-                    axis: args.axis,
-                    clip,
                     widthPx: durationToWidthPx(args.axis, clip.lengthSec),
                     bodyHeightPx: Math.max(
                         1,
                         args.rowHeight - CLIP_BODY_PADDING_Y - CLIP_HEADER_HEIGHT,
                     ),
-                }),
-                midiLoopMarkerOffsetsPx: buildMidiLoopMarkerOffsetsPx({
-                    axis: args.axis,
-                    clip,
+                    detailKey: detailKeyFor(
+                        args.axis,
+                        args.rowHeight,
+                        args.showAllTakes === true,
+                        clip,
+                    ),
+                    editedClipIds: args.editedClipIds,
                 }),
             };
         }),
     );
+
+    /*
+     * 复用表按「本次模型里出现过的 clip」剪枝：删掉的片段、滚出窗口的片段都不会
+     * 留下死条目。它同时也回答了「集合变了要回收」这条纪律 —— 与 `clipFacts`
+     * 的 LRU 是同一类问题，只是这里的生命周期更短。
+     */
+    {
+        const liveClipIds = new Set(drawClips.map((clip) => clip.id));
+        for (const clipId of [...clipDetailMemo.keys()]) {
+            if (!liveClipIds.has(clipId)) clipDetailMemo.delete(clipId);
+        }
+    }
 
     const overlayClipIdsByTrackId = Object.fromEntries(
         args.visibleTracks.map((track) => [
