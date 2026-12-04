@@ -573,6 +573,20 @@ pub struct TimelineStatePayload {
     /// 的字段对旧前端也无害。字段缺省时**不得**当作 0 处理。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<u64>,
+
+    /// 本次载荷的**作用域**：`clips` 只描述这些 clip，其余条目保持原值。
+    ///
+    /// 【为什么需要它】一次「批量改两条片段」与「改整个工程」此前回同一种载荷：
+    /// 整份工程、每条 clip 都带完整的 `midi_take_note_data`。一个 5 万音符的 take
+    /// 序列化出来是 4–6 MB，工程里有几条就是几十 MB —— 全部要在 WebView 主线程上
+    /// 反序列化并逐条映射。Slip 松手时那一下停顿就来自这里。
+    ///
+    /// 【为什么不是 lite 载荷】lite 会丢掉 `midi_note_data` / `waveform_preview`，
+    /// 需要一整套「按 hash 回填」的兜底；作用域载荷保留**完整字段**，只是范围更小。
+    ///
+    /// `None` = 全量（与旧行为逐位相同）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_clip_ids: Option<Vec<String>>,
 }
 
 /// `open_project` 的返回载荷。

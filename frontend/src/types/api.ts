@@ -394,6 +394,13 @@ export interface TimelineState {
      * 缺省 = 本次跳转与记事本无关，前端必须保留当前记事本（不得清空）。
      */
     notes_markdown?: string;
+    /**
+     * 本次 `clips` 的**作用域**：只描述这些 id，其余片段保持原值。
+     *
+     * 缺省 = 全量（整份替换）。有值时前端必须按 id 合并 —— 否则一次「改两条
+     * 片段」的回包会把工程里其余片段全删掉。
+     */
+    scope_clip_ids?: string[];
 }
 
 /** Tempo Map 变化点（后端 camelCase 载荷，与 `TempoPointPayload` 对应）。 */

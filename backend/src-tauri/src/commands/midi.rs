@@ -50,6 +50,7 @@ fn error_payload(error: &str) -> crate::models::TimelineStatePayload {
         param_selection_restore: None,
         // 合成载荷（错误/占位）：不带版本号，前端不会拿它去覆盖真实状态。
         revision: None,
+        scope_clip_ids: None,
     }
 }
 
@@ -925,7 +926,7 @@ pub(super) fn import_midi_as_take(
     }
     tl.sync_clip_takes_from_flat();
     state.audio_engine.update_timeline(tl.clone());
-    let mut payload = tl.to_payload();
+    let mut payload = state.timeline_payload(&tl);
     payload.created_clip_ids = Some(created_clip_ids);
     payload.created_track_ids = Some(created_track_ids);
     payload.project = Some(state.project_meta_payload());
@@ -1024,7 +1025,7 @@ pub(super) fn create_midi_clip(
     };
     tl.sync_clip_takes_from_flat();
     state.audio_engine.update_timeline(tl.clone());
-    let mut payload = tl.to_payload();
+    let mut payload = state.timeline_payload(&tl);
     payload.created_clip_ids = Some(vec![clip_id]);
     payload.project = Some(state.project_meta_payload());
     payload
@@ -1163,7 +1164,7 @@ pub(super) fn set_midi_pitch_source(
     }
     tl.sync_clip_takes_from_flat();
     state.audio_engine.update_timeline(tl.clone());
-    let mut payload = tl.to_payload();
+    let mut payload = state.timeline_payload(&tl);
     payload.project = Some(state.project_meta_payload());
     payload
 }
@@ -1189,7 +1190,7 @@ pub(super) fn bake_midi_pitch_source(
     };
     tl.sync_clip_takes_from_flat();
     state.audio_engine.update_timeline(tl.clone());
-    let mut payload = tl.to_payload();
+    let mut payload = state.timeline_payload(&tl);
     payload.project = Some(state.project_meta_payload());
     payload.created_clip_ids = Some(outcome.created_clip_ids);
     payload.created_track_ids = Some(outcome.created_track_ids);
@@ -1226,7 +1227,7 @@ pub(super) fn set_midi_preview(
     }
     tl.sync_clip_takes_from_flat();
     state.audio_engine.update_timeline(tl.clone());
-    let mut payload = tl.to_payload();
+    let mut payload = state.timeline_payload(&tl);
     payload.project = Some(state.project_meta_payload());
     payload
 }

@@ -1209,7 +1209,10 @@ pub(super) fn set_clips_state_bulk(
     if let Some(gesture_id) = preview_gesture_id {
         state.audio_engine.clear_gain_preview(gesture_id);
     }
-    let mut payload = state.timeline_payload(&tl);
+    // 作用域载荷：只回被改过的那几条。Slip 松手时的整份工程回包（含每条 clip
+    // 的完整 MIDI 音符数组）要在 WebView 主线程上反序列化，工程越大停顿越久。
+    let touched: Vec<String> = updates.iter().map(|u| u.clip_id.clone()).collect();
+    let mut payload = state.timeline_payload_scoped(&tl, &touched);
     payload.project = Some(state.project_meta_payload());
     drop(tl);
     for root in &root_track_ids {
@@ -1270,6 +1273,7 @@ fn take_error_payload_with_missing(
         param_selection_restore: None,
         // 合成载荷（错误/占位）：不带版本号，前端不会拿它去覆盖真实状态。
         revision: None,
+        scope_clip_ids: None,
     };
     payload.project = Some(state.project_meta_payload());
     payload

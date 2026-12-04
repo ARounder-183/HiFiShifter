@@ -134,7 +134,7 @@ export function applyTimelineState(
 
     // 补丁没有 `clips` = 这次载荷与片段无关：保留现有片段，连 `clipPitchRanges`
     // 都不动（旧实现在这里整份铺，缺字段时会把音高范围清空）。
-    const nextClips = patch.clips?.map((clip: TimelineClip) => {
+    const parseClipPayload = (clip: TimelineClip) => {
         // 【active take 只查一次】下面对 active take 的六个字段读取共享同一次
         // `takes.find`：此前每处都内联同一条表达式，其中两条还挂在逐 span 的
         // `.map()` 里 —— 每个快照应用（每次编辑 / 撤销 / 保存回包 / 导入）都是
@@ -330,8 +330,39 @@ export function applyTimelineState(
                     ? clip.active_take_id
                     : (takes[0]?.id ?? `${clip.id}_take_1`),
         };
-    });
-    if (nextClips !== undefined) state.clips = nextClips;
+    };
+
+    if (patch.clips !== undefined) {
+        const parsed = patch.clips.map(parseClipPayload);
+        const scope = patch.scopeClipIds;
+        if (scope === undefined) {
+            state.clips = parsed;
+        } else {
+            /*
+             * **作用域载荷 = 按 id 合并**。
+             *
+             * 【为什么不能整份替换】作用域载荷只描述「这次被改的那几条」，整份替换
+             * 会把工程里其余片段全部删掉 —— 而且它走的是最高频的路径（每次批量编辑
+             * 都回作用域载荷），所以这个错误会在第一次使用时就把工程清空。
+             *
+             * 【为什么未命中的条目必须保持引用】时间轴每帧都会比较 clip 对象：换成
+             * 新对象会让那一条的预览与折线全部重算，等于把「只改两条」重新放大成
+             * 「整条时间线重建」。
+             */
+            const byId = new Map(parsed.map((clip) => [clip.id, clip] as const));
+            const consumed = new Set<string>();
+            const merged = state.clips.map((clip) => {
+                const next = byId.get(clip.id);
+                if (next === undefined) return clip;
+                consumed.add(clip.id);
+                return next;
+            });
+            for (const clip of parsed) {
+                if (!consumed.has(clip.id)) merged.push(clip);
+            }
+            state.clips = merged;
+        }
+    }
     // 剪枝孤儿条目：先建一次 Set（O(clips)），逐条 O(1) 查询 —— `.some()` 内层
     // 线性扫描是 O(entries × clips)，本函数在每个编辑 / 撤销 / 保存回包上都会跑，
     // 千级 clip 下那是每次数百万次比较。
@@ -513,7 +544,11 @@ export function applyTimelineState(
         for (const clip of patch.clips) {
             nextPitchRanges[clip.id] = clip.pitch_range ?? { min: -24, max: 24 };
         }
-        state.clipPitchRanges = nextPitchRanges;
+        // 作用域载荷只带被改的那几条：整份替换会把其余片段的音高范围清空。
+        state.clipPitchRanges =
+            patch.scopeClipIds !== undefined
+                ? { ...state.clipPitchRanges, ...nextPitchRanges }
+                : nextPitchRanges;
     }
 
     // Any timeline refresh may change pitch analysis inputs and therefore param curves.

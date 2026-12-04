@@ -263,6 +263,20 @@ impl AppState {
         payload
     }
 
+    /// **作用域载荷**：只描述 `clip_ids` 里那些片段（其余保持原值）。
+    ///
+    /// 与 `timeline_payload` 同一约定：版本号在持锁期间领取，因此两种载荷共用
+    /// 同一个单调序列 —— 前端不需要知道「这份是全量还是作用域」就能正确仲裁。
+    pub fn timeline_payload_scoped(
+        &self,
+        tl: &TimelineState,
+        clip_ids: &[String],
+    ) -> TimelineStatePayload {
+        let revision = self.next_payload_revision();
+        let mut payload = tl.to_payload_scoped(clip_ids);
+        payload.revision = Some(revision);
+        payload
+    }
     /// 领取下一个载荷版本号（全仓唯一自增点）。
     ///
     /// 【为什么单独暴露】`get_timeline_state_lite` 走的是 `to_payload_lite()`，

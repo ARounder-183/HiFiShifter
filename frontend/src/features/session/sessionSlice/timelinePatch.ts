@@ -26,6 +26,13 @@ import { readPayloadRevision } from "../gestureSession";
 export interface TimelinePatch {
     readonly tracks?: TimelineTrack[];
     readonly clips?: TimelineClip[];
+    /**
+     * 本次 `clips` 的**作用域**：只描述这些 id，其余片段保持原值。
+     *
+     * 缺省 = 全量（整份替换，与旧行为逐位相同）。有值时调用方必须**按 id 合并**
+     * 而不是整份替换 —— 否则一次「改两条片段」的回包会把工程里其余片段全删掉。
+     */
+    readonly scopeClipIds?: string[];
     readonly selectedTrackId?: string | null;
     readonly selectedClipId?: string | null;
     readonly bpm?: number;
@@ -70,6 +77,18 @@ export function readTimelinePatch(payload: unknown): TimelinePatch | null {
         if (!Array.isArray(payload.clips)) return null;
         patch.clips = payload.clips as TimelineClip[];
     }
+    if (has(payload, "scope_clip_ids")) {
+        /*
+         * 形状不对**不整份丢弃**：作用域是一个「缩小范围」的提示，坏掉时退回
+         * 全量语义是安全的（最坏情况是多刷几条片段），而丢掉整份载荷会让这次
+         * 编辑在界面上消失。
+         */
+        if (Array.isArray(payload.scope_clip_ids)) {
+            patch.scopeClipIds = payload.scope_clip_ids.filter(
+                (id): id is string => typeof id === "string",
+            );
+        }
+    }
 
     // 标量字段：类型不对只当作「没提到」，不让一个坏字段毁掉整份载荷
     // （它们没有「半铺」风险 —— 最多是这一项停在旧值）。
@@ -111,6 +130,7 @@ export function isTimelinePatchEmpty(patch: TimelinePatch): boolean {
     return (
         patch.tracks === undefined &&
         patch.clips === undefined &&
+        patch.scopeClipIds === undefined &&
         patch.selectedTrackId === undefined &&
         patch.selectedClipId === undefined &&
         patch.bpm === undefined &&
