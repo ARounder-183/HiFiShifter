@@ -5175,7 +5175,17 @@ try {
                     const started = performance.now();
                     let frames = 0;
                     let running = true;
+                    let lastFrameAt = performance.now();
+                    /*
+                     * 主线程**最长静止时间**：这是"卡住"与"慢一点"的唯一区别。
+                     * 累计耗时会被 30 帧平均掉，而一次永久挂起只要发生一次就够
+                     * 让窗口被判"停止与 Windows 交互"。
+                     */
+                    let maxGapMs = 0;
                     const tick = () => {
+                        const now = performance.now();
+                        maxGapMs = Math.max(maxGapMs, now - lastFrameAt);
+                        lastFrameAt = now;
                         frames += 1;
                         if (running) requestAnimationFrame(tick);
                     };
@@ -5197,7 +5207,37 @@ try {
                     const clip = store
                         .getState()
                         .session.clips.find((item) => item.id === args.clipId);
-                    return { elapsed, frames, sourceStartSec: clip?.sourceStartSec ?? null };
+                    /*
+                     * G-SLIP-NO-ZERO-SPAN：零跨度窗口必须被 reducer 拒绝。
+                     *
+                     * 崩溃现场唯一稳定复现的状态破坏就是它 —— 而零跨度是所有
+                     * Loop / 平铺数学的周期来源。
+                     */
+                    const before = {
+                        start: clip?.sourceStartSec ?? null,
+                        end: clip?.sourceEndSec ?? null,
+                    };
+                    store.dispatch({
+                        type: "session/setClipSourceRange",
+                        payload: {
+                            clipId: args.clipId,
+                            sourceStartSec: 12.5,
+                            sourceEndSec: 12.5,
+                        },
+                    });
+                    const afterRejected = store
+                        .getState()
+                        .session.clips.find((item) => item.id === args.clipId);
+                    return {
+                        elapsed,
+                        frames,
+                        maxGapMs,
+                        sourceStartSec: clip?.sourceStartSec ?? null,
+                        sourceEndSec: clip?.sourceEndSec ?? null,
+                        collapsedRejected:
+                            afterRejected?.sourceStartSec === before.start &&
+                            afterRejected?.sourceEndSec === before.end,
+                    };
                 },
                 { clipId, steps: 30, lengthSec: 115.2 },
             );
@@ -5218,6 +5258,41 @@ try {
                 slip.frames >= 20,
                 "G-SLIP-MIDI-BUDGET Slip 期间主线程没有被占死",
                 JSON.stringify({ frames: slip.frames, elapsed: Math.round(slip.elapsed) }),
+            );
+            /*
+             * ── G-SLIP-NO-ZERO-SPAN：源窗口的跨度必须活下来 ──────────────────
+             *
+             * 【为什么这条比"每帧多快"更重要】崩溃现场唯一稳定复现、且与崩溃一一
+             * 对应的状态破坏是窗口塌成零宽（`[99.211, 99.211)`）。跨度是所有
+             * Loop / 回绕 / 平铺数学的周期来源，归零之后代价放大 23 042 倍 ——
+             * 也就是说"慢"与"挂死"其实是同一个缺陷的两个阶段。
+             */
+            check(
+                slip.sourceEndSec !== null &&
+                    slip.sourceStartSec !== null &&
+                    Math.abs(slip.sourceEndSec - slip.sourceStartSec) > 1e-9,
+                "G-SLIP-NO-ZERO-SPAN Slip 之后源窗口跨度仍然 > 0",
+                JSON.stringify({
+                    start: slip.sourceStartSec,
+                    end: slip.sourceEndSec,
+                }),
+            );
+            check(
+                slip.collapsedRejected === true,
+                "G-SLIP-NO-ZERO-SPAN 零跨度的写入被 reducer 拒绝（旧窗口保留）",
+                JSON.stringify({ collapsedRejected: slip.collapsedRejected }),
+            );
+            /*
+             * ── G-SLIP-MAIN-THREAD-ALIVE：主线程最长静止时间 ─────────────────
+             *
+             * 1.5 s 远高于任何一次合法的预览重建（实测约 130 ms），又远低于
+             * Windows 判定"停止与 Windows 交互"的 5 s。落在这个区间里的记录
+             * 一定是真的卡过。
+             */
+            check(
+                slip.maxGapMs < 1500,
+                "G-SLIP-MAIN-THREAD-ALIVE Slip 期间主线程最长静止 < 1.5 s",
+                JSON.stringify({ maxGapMs: Math.round(slip.maxGapMs) }),
             );
         }
         check(

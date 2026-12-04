@@ -11,19 +11,27 @@
  * （MIDI 或空素材）这几条分支上分叉——而这些分支的差异只在听感/波形上体现，
  * 极难归因。
  *
- * 【三条分支（与旧实现逐条一致）】
+ * 【三条分支（几何实现已下沉到 `features/session/clipSourceWindow`）】
  * 1. `loopEnabled`：窗口两端对内容时长取模环绕（floor_mod），与渲染/引擎的回绕
- *    映射一致；内容时长未知时保持平移（避免卡死）。
- * 2. 非 Loop **正放**且内容承载：窗口按派生模型给出 —— 终点 = 起点 + 长度 × 速率，
- *    越出媒体的部分渲染静音（前导/尾部对称无界）。
- * 3. 其余（非 Loop 倒放 / 非内容承载）：只做整体平移，保持跨度不变
- *    （倒放的 `sourceEndSec` 是反向锚点，跨度可合法大于 长度 × 速率）。
+ *    映射一致；内容时长未知时保持平移（避免卡死）。环绕之后若跨度塌成 0
+ *    （窗口恰好等于一个完整周期），保留未环绕的平移量 —— 跨度才是那条信息。
+ * 2. 非 Loop **正放**（不论素材是音频还是 MIDI）：派生模型 —— 终点 = 起点 +
+ *    长度 × 速率，越出媒体的部分渲染静音（前导/尾部对称无界）。
+ * 3. 非 Loop 倒放：只做整体平移，保持跨度不变（`sourceEndSec` 是反向锚点，
+ *    跨度可合法大于 长度 × 速率）。
+ *
+ * ⚠️ 上一轮把分支 2 的条件写成了"且**有源媒体**"，于是纯 MIDI Take 落进分支 3，
+ * Slip 只平移不改跨度 —— 而它进来时的跨度可能已经是 0。判据现在是**锚点语义**：
+ * `loopEnabled || reversed`（见 `clipSourceWindow.isSourceWindowAnchored`）。
  *
  * 【方向语义】倒放的播放时间轴是镜像的，源窗口必须沿指针**反方向**平移。
  *
  * 【与其他模块的关系】
  * - 上游：`useSlipDrag`（旧实现 DOM 拖拽）与 `TimelinePanel`（内核手势）。
- * - 依赖：`utils/loopRender` 的内容时长解析、`features/session` 的 ClipInfo 类型。
+ * - 依赖：`utils/loopRender` 的内容时长解析、`features/session` 的 ClipInfo 类型，
+ *   以及 `features/session/clipSourceWindow` 的窗口几何（唯一实现）。
+ * - 下游：本模块的返回值被直接写进 `session/setClipSourceRange`，再由后端
+ *   `patch_clip_state` 落库；两侧都有跨度闸门（见 G-04）。
  */
 
 import type { SessionState } from "../../../../features/session/sessionSlice";
