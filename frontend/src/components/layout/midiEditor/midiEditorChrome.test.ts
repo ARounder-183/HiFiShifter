@@ -2091,10 +2091,18 @@ describe("身份与投影", () => {
     });
 
     it('G-CURVE-SENTINEL："无音高"是 NaN，不是 0', () => {
+        /*
+         * 逐帧曲线的填充已搬到 `midiCurveDomain`（区间 + 逐帧扫描）。判据跟着
+         * 实现走，但**两个文件都要查**：曲线生成与投影分居两处时，任何一处用
+         * `0` 当哨兵都会让 C-1 整段消失。
+         */
         const curve = stripSourceComments(source(join("features", "midiEditor", "pitchCurve.ts")));
-        expect(curve).toContain("Number.NaN");
-        expect(curve).not.toMatch(/curve\[i\] > 0/);
-        expect(curve).not.toMatch(/curve\[frame\] <= 0/);
+        const domain = stripSourceComments(
+            source(join("features", "midiEditor", "midiCurveDomain.ts")),
+        );
+        expect(domain).toContain("Number.NaN");
+        expect(curve + domain).not.toMatch(/curve\[i\] > 0/);
+        expect(curve + domain).not.toMatch(/curve\[frame\] <= 0/);
     });
 
     it("G-ACTIVE-ROOT-CLAIMED：面板挂载即认领活跃实例", () => {

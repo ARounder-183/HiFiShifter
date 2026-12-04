@@ -20,6 +20,7 @@ function read(relativePath: string): string {
 const CONTENT_SURFACES = [
     "components/layout/timeline/runtime/timelineCanvasRenderer.ts",
     "features/midiEditor/pitchCurve.ts",
+    "features/midiEditor/midiCurveDomain.ts",
     "features/midiEditor/pitchLinePath.ts",
     "components/layout/pianoRoll/MidiNotePreviewCanvas.tsx",
     "components/layout/pianoRoll/clipPitchOverlay.ts",
