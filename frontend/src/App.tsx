@@ -17,7 +17,6 @@ import { HostAudioNotice } from "./features/ara/HostAudioNotice";
 import { useSyllableAnalysisEvents } from "./features/session/useSyllableAnalysisEvents";
 import { useGestureSessionWatchdog } from "./features/session/gestureWatchdog";
 import { installUiStallWatchdog } from "./services/uiStallWatchdog";
-import { installMainThreadWatchdog } from "./services/mainThreadWatchdog";
 import { PluginApplyStatus } from "./features/ara/PluginApplyStatus";
 import { CaptureHostLinkExportControl } from "./features/hostLink/HostLinkExportControl";
 import { getPluginApplySnapshot, subscribePluginApply } from "./features/ara/pluginApplyStore";
@@ -465,10 +464,10 @@ function AppInner() {
      */
     useEffect(() => installUiStallWatchdog(), []);
     /*
-     * 主线程看门狗：信标（主线程写阶段）+ Worker（另一条线程判定）+ IndexedDB
-     * （进程被杀也留得下）。见 services/mainThreadWatchdog。
+     * 主线程看门狗（信标 + Worker + IndexedDB）**不在**这里装：它住在 `main.tsx`，
+     * 因为那一段比本组件早 —— 覆盖偏好灌入、形态剖面、应用挂载的整段时间。
+     * 两处都装会得到两份 Worker、两份日志本，反而把现场搅浑。
      */
-    useEffect(() => installMainThreadWatchdog(), []);
     const dispatch = useAppDispatch();
     const { t, tf, tVars, plural } = useI18n();
 

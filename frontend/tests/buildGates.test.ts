@@ -446,9 +446,17 @@ test("★ 挂起探针必须在另一条线程上，且记录要落盘（G-05）
     // ② 记录落 IndexedDB（进程被杀也留得下）。
     const report = readFileSync(join(services, "hangReport.ts"), "utf8");
     expect(report, "挂起记录必须落 IndexedDB").toContain("indexedDB");
-    // ③ 应用入口真的装了它（写了安全网却没接线 = 没有安全网）。
+    // ③ 应用入口真的装了它，而且**只装一次**。
+    //
+    // 【为什么两端都要钉】"写了安全网却没接线"等于没有安全网（这一轮就是这么
+    // 白丢了一整次现场）；而"接两次"会得到两份 Worker + 两份日志本，把现场搅浑。
+    // 入口必须在 `main.tsx`：它比 `App.tsx` 早，覆盖偏好灌入到应用挂载的整段时间。
+    const entry = readFileSync(join(process.cwd(), "src/main.tsx"), "utf8");
+    expect(entry, "main.tsx 必须安装看门狗").toContain("installMainThreadWatchdog()");
     const app = readFileSync(join(process.cwd(), "src/App.tsx"), "utf8");
-    expect(app, "App.tsx 必须安装看门狗").toContain("installMainThreadWatchdog()");
+    expect(app, "App.tsx 不得再装一次（会得到两份 Worker）").not.toContain(
+        "installMainThreadWatchdog()",
+    );
     // ④ 跨线程读不到 SharedArrayBuffer 时必须有降级路径。
     const installer = readFileSync(join(services, "mainThreadWatchdog.ts"), "utf8");
     expect(installer, "必须实现 postMessage 降级路径").toContain('kind: "beacon"');
