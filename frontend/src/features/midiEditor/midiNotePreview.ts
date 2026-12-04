@@ -25,6 +25,8 @@
  */
 import type { MidiNoteOccurrence } from "../../components/layout/timeline/runtime/midiNoteGeometry";
 import { MIN_PITCH_SPAN_SEMITONES, normalizePitchRange } from "./clipFacts";
+import { sweepRowRuns } from "./midiGridSweep";
+import { MIDI_PREVIEW_MAX_CELL_VISITS } from "./midiPreviewBudget";
 import { pitchValueToY } from "./previewProjection";
 
 /** 一个音符块（clip 局部像素坐标）。 */
@@ -191,6 +193,10 @@ export function pitchRows(args: {
  * @param args.rowHeightPx 给了就按绝对行中心投影（参数编辑器）；否则按
  *        clip 音域归一化（时间轴）。
  * @param args.dpr 设备像素比（行缝粗细；缺省 1）。
+ * @param args.maxCellVisits 「音符 × 列」的访问次数上限（来自
+ *        `midiPreviewBudget.planPreviewBudget`；缺省用同一常量）。超过时轮廓模式
+ *        按步长抽稀音符 —— 它只在 < 48px 宽的片段上生效，抽稀看不出来，
+ *        但不抽稀会让「50k 音符 × 47 列」这种输入在每次窗口变化时重跑一遍。
  */
 export function planMidiNotePreview(args: {
     readonly occurrences: readonly MidiNoteOccurrence[];
@@ -200,6 +206,7 @@ export function planMidiNotePreview(args: {
     readonly pxPerSec: number;
     readonly rowHeightPx?: number;
     readonly dpr?: number;
+    readonly maxCellVisits?: number;
 }): MidiNotePreview {
     const widthPx = Math.max(0, Number(args.widthPx) || 0);
     const heightPx = Math.max(0, Number(args.heightPx) || 0);
@@ -238,7 +245,14 @@ export function planMidiNotePreview(args: {
     if (columns < MIDI_PREVIEW_MIN_GRID_COLUMNS) {
         return {
             mode: "profile",
-            columns: planProfileColumns(clipped, widthPx, heightPx, rows, columns),
+            columns: planProfileColumns(
+                clipped,
+                widthPx,
+                heightPx,
+                rows,
+                columns,
+                args.maxCellVisits ?? MIDI_PREVIEW_MAX_CELL_VISITS,
+            ),
         };
     }
     return planGrid(clipped, widthPx, heightPx, args.pitchRange, rows, columns);
@@ -293,98 +307,39 @@ function planGrid(
     const firstPitch = Math.ceil(min);
     const lastPitch = Math.floor(max);
     const rowCount = Math.max(1, Math.min(MAX_GRID_ROWS, lastPitch - firstPitch + 1));
-    const cellCount = rowCount * columns;
-    const primaryChannel = new Int8Array(cellCount).fill(-1);
-    const primaryCount = new Uint16Array(cellCount);
-    const unmuted = new Uint8Array(cellCount);
-    const mixedCounts = new Map<number, Uint16Array>();
 
-    for (const note of notes) {
-        const startColumn = Math.max(
-            0,
-            Math.min(columns - 1, Math.floor((note.startPx / widthPx) * columns)),
-        );
-        const endColumn = Math.max(
-            startColumn,
-            Math.min(columns - 1, Math.ceil((note.endPx / widthPx) * columns) - 1),
-        );
-        const row = Math.max(0, Math.min(rowCount - 1, Math.round(note.note) - firstPitch));
-        const rowOffset = row * columns;
-        const channel = Math.max(0, Math.min(15, Math.round(note.channel)));
-        for (let column = startColumn; column <= endColumn; column += 1) {
-            const cell = rowOffset + column;
-            const base = primaryChannel[cell]!;
-            if (base < 0) {
-                primaryChannel[cell] = channel;
-                primaryCount[cell] = 1;
-            } else if (base === channel) {
-                primaryCount[cell] = Math.min(65535, primaryCount[cell]! + 1);
-            } else {
-                let counts = mixedCounts.get(cell);
-                if (!counts) {
-                    counts = new Uint16Array(16);
-                    mixedCounts.set(cell, counts);
-                }
-                counts[channel] = Math.min(65535, counts[channel]! + 1);
-            }
-            if (!note.muted) unmuted[cell] = 1;
-        }
-    }
-
-    const channelOfCell = (cell: number): number => {
-        const counts = mixedCounts.get(cell);
-        const base = primaryChannel[cell]!;
-        if (!counts) return base;
-        let best = base;
-        let bestCount = primaryCount[cell]!;
-        for (let channel = 0; channel < 16; channel += 1) {
-            if (counts[channel]! > bestCount) {
-                best = channel;
-                bestCount = counts[channel]!;
-            }
-        }
-        return best;
-    };
+    /*
+     * 【为什么改扫描线】旧实现是 `for (note) for (column = start..end)` ——
+     * 代价与「音符跨了多少列」成正比。一条长片段上每枚音符都可能跨满全宽，
+     * 于是 5 万音符 × 4096 列 = 两亿次内层写入，而它发生在**每次窗口变化**上
+     * （Slip 的每一帧）。扫描线把这一步换成 O(音符数 + 行数 × 列数)，
+     * 两项都有编译期上界。语义（run 边界 / 主导通道 / 静音位）见
+     * `midiGridSweep` 的文件头。
+     */
+    const rowRuns = sweepRowRuns({
+        notes,
+        rowCount,
+        columns,
+        firstPitch,
+        widthPx,
+    });
 
     const runs: MidiPreviewRun[] = [];
-    for (let row = 0; row < rowCount; row += 1) {
-        const rowOffset = row * columns;
+    const rowHeightPx = Math.max(1, rows.rowHeightPx);
+    for (const run of rowRuns) {
         // 行体上缘 = 该半音行的上边界（`firstPitch + row + 1` 的行心上方一行）。
-        const topPx = Math.max(0, Math.min(heightPx, rows.topOf(firstPitch + row + 1)));
-        const heightPxRow = Math.max(1, rows.rowHeightPx);
-        let column = 0;
-        while (column < columns) {
-            if (primaryChannel[rowOffset + column]! < 0) {
-                column += 1;
-                continue;
-            }
-            const start = column;
-            let anyUnmuted = false;
-            const votes = new Map<number, number>();
-            while (column < columns && primaryChannel[rowOffset + column]! >= 0) {
-                const cell = rowOffset + column;
-                const channel = channelOfCell(cell);
-                votes.set(channel, (votes.get(channel) ?? 0) + 1);
-                if (unmuted[cell] !== 0) anyUnmuted = true;
-                column += 1;
-            }
-            let bestChannel = 0;
-            let bestVotes = -1;
-            for (const [channel, count] of votes) {
-                if (count > bestVotes) {
-                    bestChannel = channel;
-                    bestVotes = count;
-                }
-            }
-            runs.push({
-                leftPx: (start / columns) * widthPx,
-                topPx,
-                widthPx: Math.max(1 / columns, ((column - start) / columns) * widthPx),
-                heightPx: heightPxRow,
-                channel: bestChannel,
-                muted: !anyUnmuted,
-            });
-        }
+        const topPx = Math.max(0, Math.min(heightPx, rows.topOf(firstPitch + run.row + 1)));
+        runs.push({
+            leftPx: (run.startColumn / columns) * widthPx,
+            topPx,
+            widthPx: Math.max(
+                1 / columns,
+                ((run.endColumn - run.startColumn + 1) / columns) * widthPx,
+            ),
+            heightPx: rowHeightPx,
+            channel: run.channel,
+            muted: run.muted,
+        });
     }
     return { mode: "grid", runs, rows: rowCount, columns };
 }
@@ -395,12 +350,25 @@ function planProfileColumns(
     heightPx: number,
     rows: PitchRows,
     columns: number,
+    maxVisits: number,
 ): readonly MidiPreviewProfileColumn[] {
     const buckets: Array<Array<{ note: number; channel: number; muted: boolean }>> = Array.from(
         { length: columns },
         () => [],
     );
-    for (const note of notes) {
+    /*
+     * 【为什么这里也要有预算】轮廓模式只在 < 48px 宽的片段上生效，但它是
+     * **唯一**仍然按「音符 × 列」遍历的路径：5 万音符 × 47 列 = 235 万次
+     * 对象分配，而它同样发生在每次窗口变化上。超预算时按步长抽稀**输入音符**：
+     * 48px 宽的带子上少一半音符看不出来，重跑一遍 235 万次却看得出来（掉帧）。
+     *
+     * 抽稀只影响这一档分辨率下的 p10/p50/p90 采样，不改变任何阈值判定 ——
+     * 是否进入轮廓模式仍由「每像素音符数」决定。
+     */
+    const budget = Math.max(1, Math.floor(maxVisits) || 1);
+    const noteStride = Math.max(1, Math.ceil((notes.length * columns) / budget));
+    for (let noteIndex = 0; noteIndex < notes.length; noteIndex += noteStride) {
+        const note = notes[noteIndex]!;
         const startColumn = Math.max(
             0,
             Math.min(columns - 1, Math.floor((note.startPx / widthPx) * columns)),

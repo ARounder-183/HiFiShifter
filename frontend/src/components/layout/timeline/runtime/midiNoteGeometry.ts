@@ -47,6 +47,15 @@ export function buildMidiNoteOccurrences(args: {
     sourceEndSec: number;
     loopCycle?: MidiNoteLoopCycle | null;
     maxOccurrences?: number;
+    /**
+     * **迭代**上限（含 Loop 重复）：超预算时按均匀步长抽稀重复轮次。
+     *
+     * 【为什么它与 `maxOccurrences` 是两件事】后者约束**输出**条数，前者约束
+     * **循环次数**。旧实现只有前者，而后者才是会挂死的那一项：一个 0.1 s 的
+     * Loop 源配 115 s 的片段，每枚音符要转 1151 轮 —— 降采样发生在转完之后。
+     * 缺省 `Infinity`（保持既有行为），生产路径由 `midiPreviewBudget` 给值。
+     */
+    maxIterations?: number;
     /** 可见通道掩码（bit i = 通道 i）；缺省 = 全部通道。 */
     visibleChannels?: number;
 }): MidiNoteOccurrence[] {
@@ -90,6 +99,8 @@ export function buildMidiNoteOccurrences(args: {
         readonly note: MidiNoteLike;
         readonly firstSec: number;
         readonly count: number;
+        /** 实际迭代的轮次数（≤ count；超预算时按均匀步长抽稀，首尾都保留）。 */
+        readonly iterations: number;
         readonly durationSec: number;
         readonly periodic: boolean;
     }
@@ -98,6 +109,20 @@ export function buildMidiNoteOccurrences(args: {
      * 先算每枚音符会铺出多少次，而不是一边 push 一边在预算处 return。
      * 后者会硬截断长片段的**尾部**：用户滚到右边看到空白，以为内容丢了。
      */
+    /*
+     * 每枚音符允许的重复轮次上限。
+     *
+     * 【为什么按音符数均分】预算是「总迭代次数」，而每枚音符的轮次数由 Loop
+     * 周期决定。均分之后「1 万音符 × 1151 轮」与「10 音符 × 1151 轮」得到同量级
+     * 的总代价，而前者正是现在会挂死的输入。
+     */
+    const maxIterations = Number.isFinite(args.maxIterations)
+        ? Math.max(1, Math.floor(args.maxIterations as number))
+        : Number.POSITIVE_INFINITY;
+    const perNoteBudget = Number.isFinite(maxIterations)
+        ? Math.max(1, Math.floor(maxIterations / Math.max(1, sourceNotes.length)))
+        : Number.POSITIVE_INFINITY;
+
     const repetitions: Repetition[] = [];
     let total = 0;
     for (const note of sourceNotes) {
@@ -117,14 +142,16 @@ export function buildMidiNoteOccurrences(args: {
                     ? Math.max(0, Math.ceil((clipLength - first) / period - 1e-9))
                     : 0;
             if (count > 0) {
+                const iterations = Math.min(count, perNoteBudget);
                 repetitions.push({
                     note,
                     firstSec: first,
                     count,
+                    iterations,
                     durationSec: duration,
                     periodic: true,
                 });
-                total += count;
+                total += iterations;
             }
             continue;
         }
@@ -138,6 +165,7 @@ export function buildMidiNoteOccurrences(args: {
             note,
             firstSec: start,
             count: 1,
+            iterations: 1,
             durationSec: end - start,
             periodic: false,
         });
@@ -170,10 +198,22 @@ export function buildMidiNoteOccurrences(args: {
     const out: MidiNoteOccurrence[] = [];
     let occurrenceIndex = 0;
     for (const repetition of repetitions) {
-        for (let repeat = 0; repeat < repetition.count; repeat += 1) {
+        for (let iteration = 0; iteration < repetition.iterations; iteration += 1) {
             const index = occurrenceIndex;
             occurrenceIndex += 1;
             if (selected !== null && !selected.has(index)) continue;
+            /*
+             * 抽稀后的轮次下标：**首尾都保留**（`iteration = 0` 映射到第 0 轮，
+             * 最后一轮映射到 `count - 1`）。用「按比例映射」而不是「每 stride
+             * 取一个」，否则尾部的最后一段永远落不到采样点上 —— 用户滚到右边
+             * 会看到一段空白，以为内容丢了。
+             */
+            const repeat =
+                repetition.iterations <= 1
+                    ? 0
+                    : Math.round(
+                          (iteration * (repetition.count - 1)) / (repetition.iterations - 1),
+                      );
             const startSec = repetition.periodic
                 ? repetition.firstSec + repeat * period
                 : repetition.firstSec;

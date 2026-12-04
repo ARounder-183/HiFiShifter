@@ -33,7 +33,6 @@ import {
     resolveSourceEndSec,
 } from "../../../../utils/loopRender.js";
 import {
-    FRAME_PERIOD_MS,
     getCachedMidiCurve,
     resolveClipLoopMarkerOffsetsSec,
     resolveLoopCycleDescriptor,
@@ -42,6 +41,7 @@ import {
 import type { MidiNotePreview } from "../../../../features/midiEditor/midiNotePreview.js";
 import { pitchRows } from "../../../../features/midiEditor/midiNotePreview.js";
 import { buildMidiClipPreview } from "../../../../features/midiEditor/clipPreview.js";
+import { planPreviewBudget } from "../../../../features/midiEditor/midiPreviewBudget.js";
 import {
     formatMidiClipFactsLabel,
     midiClipGeneration,
@@ -363,6 +363,11 @@ function buildTakeLaneSeparatorOffsets(args: {
     return layouts.slice(1).map((lane) => lane.top);
 }
 
+/** body 高度的安全值（预算只需要一个"有界"的量，不参与任何几何）。 */
+function displayH0(heightPx: number): number {
+    return Number.isFinite(heightPx) && heightPx > 0 ? heightPx : 1;
+}
+
 /**
  * MIDI / 音高参考块的音高折线点（相对 clip 左缘 / body 顶部，CSS px）。
  *
@@ -476,6 +481,26 @@ function buildMidiPitchCurvePx(args: {
         sourceStartSec,
         sourceEndSec: srcEnd,
     });
+    /*
+     * 曲线预算：**帧周期**是唯一允许被放大的量。
+     *
+     * 600 s 以上的片段在 5 ms 下是 12 万个槽位，而 Slip 期间这条曲线**每帧**
+     * 都会因为窗口变化而重建。放大帧周期仍然覆盖整条片段（只是采样更粗），
+     * 而且它同时是 x 投影的分母 —— 下面必须用**同一个** `framePeriodMs`，
+     * 否则曲线会横向整体缩放错位。
+     *
+     * 这里不传宽度：栅格预算与曲线无关，传 0 让"单元格"这一档永不触发，
+     * 避免把一条本该只降帧率的片段误判成"要降列数"。
+     */
+    const curveBudget = planPreviewBudget({
+        clipLengthSec,
+        contentDurSec,
+        playbackRate: Math.abs(playbackRate) || 1,
+        noteCount: notes.length,
+        widthPx: 0,
+        heightPx: displayH0(args.bodyHeightPx),
+        loopEnabled: Boolean(clip.loopEnabled),
+    });
     const midiCurve = getCachedMidiCurve(
         notes,
         clipLengthSec,
@@ -485,9 +510,10 @@ function buildMidiPitchCurvePx(args: {
         Boolean(clip.reversed),
         fillGaps,
         loopCycle,
+        { framePeriodMs: curveBudget.framePeriodMs },
     );
     const curveStartSec = Number(clip.startSec) || 0;
-    const framePeriodMs = FRAME_PERIOD_MS;
+    const framePeriodMs = curveBudget.framePeriodMs;
     if (midiCurve.length < 2) return undefined;
 
     /*

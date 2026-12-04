@@ -170,6 +170,11 @@ export function resolveLoopCycleDescriptor(args: {
  * @param fillGaps 是否用前一个有效音高填满音符之间的空隙（后端
  *        `fill_gaps_in_pitch_edit` 同逻辑）。
  * @param loopCycle Loop 回绕描述；null = 非循环。
+ * @param budget.framePeriodMs 帧周期（毫秒）；缺省 `FRAME_PERIOD_MS`。
+ *        【为什么允许放大】帧周期同时决定数组长度与 x 投影：600 s 以上的片段在
+ *        5 ms 下是 12 万个槽位，而它**每帧**都会重建。放大帧周期是唯一一种
+ *        「只降分辨率、不截断内容」的降级方式（见 `midiPreviewBudget`）。
+ *        调用方必须用**同一个值**做 x 投影，否则曲线会横向缩放错位。
  * @returns 逐帧音高数组（`NaN` 表示该帧无音高；**不要**用 `> 0` 判空）。
  */
 export function generateMidiCurveFromNotes(
@@ -185,13 +190,46 @@ export function generateMidiCurveFromNotes(
     reversed: boolean,
     fillGaps: boolean,
     loopCycle: LoopCycleDescriptor | null,
+    budget?: { readonly framePeriodMs?: number },
 ): number[] {
-    const fp = Math.max(FRAME_PERIOD_MS, 0.1);
+    const budgetPeriod = Number(budget?.framePeriodMs);
+    const fp = Math.max(
+        FRAME_PERIOD_MS,
+        Number.isFinite(budgetPeriod) && budgetPeriod > 0 ? budgetPeriod : 0.1,
+    );
     const targetFrames = Math.max(1, Math.round((clipLengthSec * 1000) / fp));
     const curve = new Array<number>(targetFrames).fill(Number.NaN);
 
     const pr = Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1;
     const srcTotalLen = sourceEndSec - sourceStartSec;
+
+    /*
+     * 【为什么 Loop 分支先算**一个周期**再平铺】旧实现对每枚音符按回绕周期
+     * 重复写入：`for (cycleOffset = 0; cycleOffset < targetFrames; += cycleFrames)`。
+     * 一个 0.1 s 的 Loop 源（20 帧周期）配 115 s 的片段（23042 帧）就是
+     * 每枚音符 1151 轮 —— 1 万音符 ≈ 1150 万次内层写入，**每一帧预览都要重跑**。
+     *
+     * 而这条路径的输出**从第二周期起是周期的**：第 i 枚音符在每一轮写入的都是
+     * 同一个偏移量上的同一段值，逐帧取最大值之后，第 c ≥ 1 个周期完全相同。
+     * 因此先写完两个周期（代价 O(Σ 音符长度)），再平铺到全长（代价 O(帧数)）
+     * —— **逐帧结果与旧实现完全相同**，只是不再乘上轮数。
+     *
+     * 【为什么是**两个**周期而不是一个】旧实现的写入是**线性**的：一枚跨越
+     * 周期边界的音符会写到下一个周期的开头（`writeEnd` 只按 `targetFrames`
+     * 截断）。于是第 0 个周期**没有**上一周期溢回来的那一段，而第 1 个周期
+     * 及之后都有。只用一个周期平铺会把「溢回段」错误地也铺进第 0 个周期，
+     * 表现为片段开头凭空多出一段本不该有的音高。
+     *
+     * 唯一的边界差异必须显式挡掉：某枚音符的起始帧已经越过 `targetFrames`
+     * 时旧实现什么都不写（`writeStart >= writeEnd` 直接 break），而平铺会把它
+     * 环绕回片段内部。因此这里用同一个判据先跳过它。
+     */
+    const loopPeriodFrames =
+        loopCycle != null ? Math.max(1, Math.round(((loopCycle.cycleSec / pr) * 1000) / fp)) : 0;
+    /** 第 0 个周期：只有「在本周期内开始」的音符，且不接收上一周期的溢回。 */
+    let loopHead: number[] | null = null;
+    /** 第 1 个周期及之后：包含跨越周期边界溢回开头的那一段。 */
+    let loopPattern: number[] | null = null;
 
     for (const note of notes) {
         // Loop（循环源）：按媒体时长 D 的锚点回绕放置（与音频渲染的
@@ -207,15 +245,29 @@ export function generateMidiCurveFromNotes(
                 1,
                 Math.round((((note.endSec - note.startSec) / pr) * 1000) / fp),
             );
-            const cycleFrames = Math.max(1, Math.round(((cycleSec / pr) * 1000) / fp));
             const noteValue = note.note;
-            for (let cycleOffset = 0; cycleOffset < targetFrames; cycleOffset += cycleFrames) {
-                const writeStart = cycleOffset + firstStartFrame;
-                const writeEnd = Math.min(cycleOffset + firstStartFrame + lenFrames, targetFrames);
-                if (writeStart >= writeEnd) break;
-                for (let frame = writeStart; frame < writeEnd; frame++) {
-                    if (!Number.isFinite(curve[frame]) || noteValue > curve[frame]) {
-                        curve[frame] = noteValue;
+            if (firstStartFrame >= targetFrames) continue;
+            if (loopPattern === null) {
+                loopPattern = new Array<number>(loopPeriodFrames).fill(Number.NaN);
+                loopHead = new Array<number>(loopPeriodFrames).fill(Number.NaN);
+            }
+            const patternOffset =
+                ((firstStartFrame % loopPeriodFrames) + loopPeriodFrames) % loopPeriodFrames;
+            for (let index = 0; index < lenFrames; index += 1) {
+                const frame = (patternOffset + index) % loopPeriodFrames;
+                if (!Number.isFinite(loopPattern[frame]) || noteValue > loopPattern[frame]!) {
+                    loopPattern[frame] = noteValue;
+                }
+                // 第 0 个周期只接收「本周期内开始且未跨越周期末端」的那一段。
+                if (firstStartFrame < loopPeriodFrames) {
+                    const headFrame = patternOffset + index;
+                    if (headFrame < loopPeriodFrames) {
+                        if (
+                            !Number.isFinite(loopHead![headFrame]) ||
+                            noteValue > loopHead![headFrame]!
+                        ) {
+                            loopHead![headFrame] = noteValue;
+                        }
                     }
                 }
             }
@@ -241,6 +293,17 @@ export function generateMidiCurveFromNotes(
         for (let frame = noteStartFrame; frame < writeEnd; frame++) {
             if (!Number.isFinite(curve[frame]) || noteValue > curve[frame]) {
                 curve[frame] = noteValue;
+            }
+        }
+    }
+
+    // 平铺：第 0 个周期用 head，其余用 pattern（见上方「为什么是两个周期」）。
+    if (loopPattern !== null && loopHead !== null) {
+        for (let offset = 0; offset < targetFrames; offset += loopPeriodFrames) {
+            const source = offset === 0 ? loopHead : loopPattern;
+            const count = Math.min(loopPeriodFrames, targetFrames - offset);
+            for (let index = 0; index < count; index += 1) {
+                curve[offset + index] = source[index]!;
             }
         }
     }
@@ -300,8 +363,11 @@ export const MIDI_CURVE_CACHE_MAX_PER_NOTES = 4;
  * 压到每 notes 最多 `MIDI_CURVE_CACHE_MAX_PER_NOTES` 份。
  *
  * 特殊说明：键里**必须**包含全部影响结果的参数——漏掉任一项（典型是
- * `fillGaps` 或 `loopCycle`）会让拖拽中的中间态复用上一次的曲线。
+ * `fillGaps`、`loopCycle` 或 `framePeriodMs`）会让拖拽中的中间态复用上一次的曲线。
  *
+ * @param budget.framePeriodMs 帧周期预算（见 `generateMidiCurveFromNotes`）；
+ *        它同时进缓存键 —— 否则「超长片段被降到 10 ms」之后，缩放回来仍会拿到
+ *        那份 10 ms 的曲线，x 投影随之整体错位。
  * @returns 逐帧音高数组（可能是缓存里的同一引用，调用方不得就地改写）。
  */
 export function getCachedMidiCurve(
@@ -317,15 +383,20 @@ export function getCachedMidiCurve(
     reversed: boolean,
     fillGaps: boolean,
     loopCycle: LoopCycleDescriptor | null,
+    budget?: { readonly framePeriodMs?: number },
 ): number[] {
     let inner = midiCurveCache.get(notes);
     if (!inner) {
         inner = new Map();
         midiCurveCache.set(notes, inner);
     }
+    const framePeriodMs =
+        Number.isFinite(Number(budget?.framePeriodMs)) && Number(budget?.framePeriodMs) > 0
+            ? Number(budget?.framePeriodMs)
+            : FRAME_PERIOD_MS;
     const key =
         `${clipLengthSec}|${sourceStartSec}|${sourceEndSec}|${playbackRate}|` +
-        `${reversed ? 1 : 0}|${fillGaps ? 1 : 0}|` +
+        `${reversed ? 1 : 0}|${fillGaps ? 1 : 0}|${framePeriodMs}|` +
         (loopCycle
             ? `${loopCycle.cycleSec}|${loopCycle.fwdAnchorSec}|${loopCycle.revAnchorEndSec}|${loopCycle.cycleFromMedia ? 1 : 0}`
             : "null");
@@ -340,6 +411,7 @@ export function getCachedMidiCurve(
         reversed,
         fillGaps,
         loopCycle,
+        { framePeriodMs },
     );
     if (inner.size >= MIDI_CURVE_CACHE_MAX_PER_NOTES) {
         const oldest = inner.keys().next().value;

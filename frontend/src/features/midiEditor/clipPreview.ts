@@ -24,6 +24,7 @@ import {
     stablePitchRangeFor,
 } from "./clipFacts";
 import { planMidiNotePreview, type MidiNotePreview } from "./midiNotePreview";
+import { planPreviewBudget, reportPreviewBudgetDegradation } from "./midiPreviewBudget";
 import { bakedNotesFromKernel, derivePitchRow, type BakedNoteLike } from "./pitchRow";
 import { pitchValueToY } from "./previewProjection";
 import type { MidiPitchSourceOptions } from "./pitchSource";
@@ -143,6 +144,24 @@ export function buildMidiClipPreview(request: MidiClipPreviewRequest): MidiNoteP
     ].join("|");
     if (cached && cached.key === cacheKey) return cached.preview;
 
+    /*
+     * 预览预算：**这一条片段**允许算多少。
+     *
+     * 【为什么每次重建都重算】预算只依赖片段自身的几何（长度 / 内容时长 / 速率 /
+     * 音符数 / 画布尺寸），都是一次比较的量级；把它缓存起来只会多一份要失效的
+     * 状态，而它正是"窗口变了之后第一次重算"最需要正确的那个数。
+     */
+    const budget = planPreviewBudget({
+        clipLengthSec: lengthSec,
+        contentDurSec: window.contentDurSec,
+        playbackRate: rate,
+        noteCount: notes.length,
+        widthPx,
+        heightPx,
+        loopEnabled: Boolean(clip.loopEnabled),
+    });
+    reportPreviewBudgetDegradation(clip.id, budget);
+
     const occurrences = buildMidiNoteOccurrences({
         notes,
         // 与窗口解析读**同一对**数字（rate 的夹取只做一次）。
@@ -154,6 +173,9 @@ export function buildMidiClipPreview(request: MidiClipPreviewRequest): MidiNoteP
         sourceEndSec: srcEnd,
         loopCycle,
         maxOccurrences: MAX_SCAN_OCCURRENCES,
+        // 【迭代预算】降采样发生在**转完之后**，所以光有 maxOccurrences 挡不住
+        // 「0.1 s Loop 源 × 115 s 片段 × 1 万音符」这类输入。
+        maxIterations: budget.maxOccurrenceIterations,
         visibleChannels: request.visibleChannels,
     });
     const preview = planMidiNotePreview({
@@ -164,6 +186,7 @@ export function buildMidiClipPreview(request: MidiClipPreviewRequest): MidiNoteP
         pxPerSec: axis.pxPerSec,
         rowHeightPx: request.rowHeightPx,
         dpr,
+        maxCellVisits: budget.maxCellVisits,
     });
     previewCache.set(clip.id, { key: cacheKey, preview });
     return preview;
