@@ -49,7 +49,21 @@ pub(crate) fn breadcrumb(command: &str) {
 
 pub(crate) fn guard_command<T>(name: &str, fallback: T, f: impl FnOnce() -> T) -> T {
     breadcrumb(name);
-    match catch_unwind(AssertUnwindSafe(f)) {
+    /*
+     * 记录「主线程当前在跑哪条命令」。
+     *
+     * 【为什么写在这里】同步 Tauri 命令在 WebView IPC 线程内联执行（见下方
+     * `PanicFallback` 的说明），而那条线程同时是窗口消息泵。`guard_command` 是
+     * 全部同步命令的唯一入口，因此这里写入之后，「主线程卡住时在跑什么」就只有
+     * 一处写入者、一处读者（`diagnostics::main_thread_beat`）。
+     *
+     * 【为什么必须在 panic 路径上也离开】leave 漏掉会让「当前命令」永久停在一条
+     * 早已结束的命令上 —— 下一次挂起会被归因到完全无关的地方。
+     */
+    crate::diagnostics::main_thread_beat::enter_command(name);
+    let result = catch_unwind(AssertUnwindSafe(f));
+    crate::diagnostics::main_thread_beat::leave_command();
+    match result {
         Ok(v) => v,
         Err(_) => {
             log::error!("command panicked: {name}");

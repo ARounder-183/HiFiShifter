@@ -62,6 +62,8 @@ mod renderer_cross_checks;
 // app 层的事件出口：把 Tauri 的 `AppHandle` 包成内核认识的 `EventSink`，
 // 并给 app 层自己留一个 `AppHandle` 出口。内核模块不再直接引用 `tauri::`。
 mod app_events;
+// 进程级诊断：主线程心跳 / 当前命令 / 挂起落盘。见 diagnostics/main_thread_beat.rs。
+mod diagnostics;
 pub mod logging;
 mod zip_util;
 // Linux 桌面会话的启动前准备（逃生开关 / 会话诊断 / EGL 预检），
@@ -451,6 +453,11 @@ pub fn run() {
             }
             // 内核找宿主的出口（后台渲染开关 / 请求）。必须在任何内核 worker 启动前装配。
             let _ = app_events::install_host_callbacks();
+
+            // 主线程心跳：后台线程每 250 ms 往事件循环投递一次「我还在」，投递了却
+            // 不执行 = 主线程被占住。这是"崩溃现场没有任何栈"时唯一能回答
+            // 「主线程当时在跑哪条命令」的机制（见 diagnostics/main_thread_beat.rs）。
+            diagnostics::main_thread_beat::install(app.handle());
 
             // 平台收敛层的一次性准备：音频会话、窗口形态、进程级内存预算。
             platform::init(app.handle());
