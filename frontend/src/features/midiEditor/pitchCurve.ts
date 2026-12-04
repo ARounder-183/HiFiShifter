@@ -31,6 +31,7 @@
  */
 
 import { modEuclid, resolveClipContentDurationSec } from "../../utils/loopRender";
+import { projectCurveToClip } from "./midiCurveDomain";
 
 // ========================================
 // 常量
@@ -192,151 +193,26 @@ export function generateMidiCurveFromNotes(
     loopCycle: LoopCycleDescriptor | null,
     budget?: { readonly framePeriodMs?: number },
 ): number[] {
-    const budgetPeriod = Number(budget?.framePeriodMs);
-    const fp = Math.max(
-        FRAME_PERIOD_MS,
-        Number.isFinite(budgetPeriod) && budgetPeriod > 0 ? budgetPeriod : 0.1,
-    );
-    const targetFrames = Math.max(1, Math.round((clipLengthSec * 1000) / fp));
-    const curve = new Array<number>(targetFrames).fill(Number.NaN);
-
-    const pr = Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1;
-    const srcTotalLen = sourceEndSec - sourceStartSec;
-
     /*
-     * 【为什么 Loop 分支先算**一个周期**再平铺】旧实现对每枚音符按回绕周期
-     * 重复写入：`for (cycleOffset = 0; cycleOffset < targetFrames; += cycleFrames)`。
-     * 一个 0.1 s 的 Loop 源（20 帧周期）配 115 s 的片段（23042 帧）就是
-     * 每枚音符 1151 轮 —— 1 万音符 ≈ 1150 万次内层写入，**每一帧预览都要重跑**。
+     * 实现在 `midiCurveDomain.projectCurveToClip`：先把每枚音符压成一个
+     * `[startFrame, endFrame)` 区间，再逐帧扫描取最大值。代价从
+     * `Σ 音符长度` 降到 `音符数 log 音符数 + 帧数` —— Slip 期间这条曲线
+     * **每帧**都要重建，差别就是「卡死」与「看不见」的区别。
      *
-     * 而这条路径的输出**从第二周期起是周期的**：第 i 枚音符在每一轮写入的都是
-     * 同一个偏移量上的同一段值，逐帧取最大值之后，第 c ≥ 1 个周期完全相同。
-     * 因此先写完两个周期（代价 O(Σ 音符长度)），再平铺到全长（代价 O(帧数)）
-     * —— **逐帧结果与旧实现完全相同**，只是不再乘上轮数。
-     *
-     * 【为什么是**两个**周期而不是一个】旧实现的写入是**线性**的：一枚跨越
-     * 周期边界的音符会写到下一个周期的开头（`writeEnd` 只按 `targetFrames`
-     * 截断）。于是第 0 个周期**没有**上一周期溢回来的那一段，而第 1 个周期
-     * 及之后都有。只用一个周期平铺会把「溢回段」错误地也铺进第 0 个周期，
-     * 表现为片段开头凭空多出一段本不该有的音高。
-     *
-     * 唯一的边界差异必须显式挡掉：某枚音符的起始帧已经越过 `targetFrames`
-     * 时旧实现什么都不写（`writeStart >= writeEnd` 直接 break），而平铺会把它
-     * 环绕回片段内部。因此这里用同一个判据先跳过它。
+     * 本函数保留为**稳定入口**：三个表面（时间轴派生线、参数编辑器参考虚线、
+     * MIDI 卷帘派生线）都从这里取曲线，换实现不该让调用方跟着改。
      */
-    const loopPeriodFrames =
-        loopCycle != null ? Math.max(1, Math.round(((loopCycle.cycleSec / pr) * 1000) / fp)) : 0;
-    /** 第 0 个周期：只有「在本周期内开始」的音符，且不接收上一周期的溢回。 */
-    let loopHead: number[] | null = null;
-    /** 第 1 个周期及之后：包含跨越周期边界溢回开头的那一段。 */
-    let loopPattern: number[] | null = null;
-
-    for (const note of notes) {
-        // Loop（循环源）：按媒体时长 D 的锚点回绕放置（与音频渲染的
-        // floor_mod 映射一致）。不能用窗口比较过滤可见性 —— split 产生的
-        // "环绕窗口"（start > end）会把所有音符误判为越界而全部丢弃。
-        if (loopCycle && note.endSec - note.startSec > 1e-9) {
-            const { cycleSec, fwdAnchorSec, revAnchorEndSec } = loopCycle;
-            const u0 = reversed
-                ? modEuclid(revAnchorEndSec - note.endSec, cycleSec)
-                : modEuclid(note.startSec - fwdAnchorSec, cycleSec);
-            const firstStartFrame = Math.round(((u0 / pr) * 1000) / fp);
-            const lenFrames = Math.max(
-                1,
-                Math.round((((note.endSec - note.startSec) / pr) * 1000) / fp),
-            );
-            const noteValue = note.note;
-            if (firstStartFrame >= targetFrames) continue;
-            if (loopPattern === null) {
-                loopPattern = new Array<number>(loopPeriodFrames).fill(Number.NaN);
-                loopHead = new Array<number>(loopPeriodFrames).fill(Number.NaN);
-            }
-            const patternOffset =
-                ((firstStartFrame % loopPeriodFrames) + loopPeriodFrames) % loopPeriodFrames;
-            for (let index = 0; index < lenFrames; index += 1) {
-                const frame = (patternOffset + index) % loopPeriodFrames;
-                if (!Number.isFinite(loopPattern[frame]) || noteValue > loopPattern[frame]!) {
-                    loopPattern[frame] = noteValue;
-                }
-                // 第 0 个周期只接收「本周期内开始且未跨越周期末端」的那一段。
-                if (firstStartFrame < loopPeriodFrames) {
-                    const headFrame = patternOffset + index;
-                    if (headFrame < loopPeriodFrames) {
-                        if (
-                            !Number.isFinite(loopHead![headFrame]) ||
-                            noteValue > loopHead![headFrame]!
-                        ) {
-                            loopHead![headFrame] = noteValue;
-                        }
-                    }
-                }
-            }
-            continue;
-        }
-
-        if (note.endSec <= sourceStartSec || note.startSec >= sourceEndSec) continue;
-        const relStart = Math.max(0, note.startSec - sourceStartSec);
-        const relEnd = Math.min(srcTotalLen, note.endSec - sourceStartSec);
-        if (relEnd <= relStart) continue;
-
-        const [effStart, effEnd] = reversed
-            ? [Math.max(0, srcTotalLen - relEnd), Math.min(srcTotalLen, srcTotalLen - relStart)]
-            : [relStart, relEnd];
-        if (effEnd <= effStart) continue;
-
-        const noteStartFrame = Math.round(((effStart / pr) * 1000) / fp);
-        const noteEndFrame = Math.round(((effEnd / pr) * 1000) / fp);
-        const noteValue = note.note;
-
-        // 非 Loop：单次写入（Loop 已在上方 placement 分支处理）。
-        const writeEnd = Math.min(noteEndFrame, targetFrames);
-        for (let frame = noteStartFrame; frame < writeEnd; frame++) {
-            if (!Number.isFinite(curve[frame]) || noteValue > curve[frame]) {
-                curve[frame] = noteValue;
-            }
-        }
-    }
-
-    // 平铺：第 0 个周期用 head，其余用 pattern（见上方「为什么是两个周期」）。
-    if (loopPattern !== null && loopHead !== null) {
-        for (let offset = 0; offset < targetFrames; offset += loopPeriodFrames) {
-            const source = offset === 0 ? loopHead : loopPattern;
-            const count = Math.min(loopPeriodFrames, targetFrames - offset);
-            for (let index = 0; index < count; index += 1) {
-                curve[offset + index] = source[index]!;
-            }
-        }
-    }
-
-    // 填补音符之间的空隙（与后端 fill_gaps_in_pitch_edit 逻辑一致）
-    if (fillGaps && curve.length > 0) {
-        let first = -1;
-        for (let i = 0; i < curve.length; i++) {
-            if (Number.isFinite(curve[i])) {
-                first = i;
-                break;
-            }
-        }
-        let last = -1;
-        for (let i = curve.length - 1; i >= 0; i--) {
-            if (Number.isFinite(curve[i])) {
-                last = i;
-                break;
-            }
-        }
-        if (first >= 0 && last > first) {
-            let lastPitch = Number.NaN;
-            for (let i = first; i <= last; i++) {
-                if (Number.isFinite(curve[i])) {
-                    lastPitch = curve[i];
-                } else if (Number.isFinite(lastPitch)) {
-                    curve[i] = lastPitch;
-                }
-            }
-        }
-    }
-
-    return curve;
+    return projectCurveToClip({
+        notes,
+        clipLengthSec,
+        sourceStartSec,
+        sourceEndSec,
+        playbackRate,
+        reversed,
+        fillGaps,
+        loopCycle,
+        framePeriodMs: budget?.framePeriodMs,
+    });
 }
 
 /**
