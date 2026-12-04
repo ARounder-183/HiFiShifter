@@ -143,9 +143,10 @@ test("禁用项只有灰态，没有第二行说明", async () => {
     // 与 ClipContextMenu 同一条约定：情境不满足只用 disabled 表示，不解释原因。
     // 说明行会把禁用项撑成两倍高，而信息量只有一句"现在不能做"。
     expect(quantize.textContent).toBe("Quantize...");
-    // 原语用按钮的 `disabled`（不是 `aria-disabled`）：原生禁用同时挡住点击与
-    // 键盘激活，读屏也会跳过它 —— 两套标记并存只会分叉。
-    expect((quantize as HTMLButtonElement).disabled).toBe(true);
+    // 原语用 `aria-disabled`：原生 `disabled` 不派发 mouseenter，禁用项因此永远
+    // 拿不到悬停带 —— 而"禁用项"与"分组标题"的区别只能靠悬停带来表达。
+    // 激活由原语自己早退（onClick / onKeyDown），方向键由 MENU_ITEM_SELECTOR 跳过。
+    expect(quantize.getAttribute("aria-disabled")).toBe("true");
 });
 
 test("点条目把 command 与 payload 原样交回", async () => {

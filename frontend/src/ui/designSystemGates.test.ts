@@ -17,6 +17,7 @@
  */
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import * as ts from "typescript";
 import { describe, expect, test } from "vitest";
 
 const UI_DIR = join("src", "ui");
@@ -1466,4 +1467,53 @@ describe("菜单滚动模型的门禁", () => {
             "自己渲染菜单壳的文件必须包一层 MenuScrollScope（内边距与提示行都在它里面）",
         ).toEqual([]);
     });
+});
+
+/*
+ * ── 菜单项的禁用态只能用 aria-disabled ──────────────────────────────────────
+ *
+ * 【为什么是结构门禁而不是一条注释约定】禁用项必须仍能被指针点亮，而原生
+ * `<button disabled>` 在 Chromium 上**根本不派发** mouseenter / mousemove ——
+ * 也就是说"写了 disabled"这件事会**静默地**抹掉悬停带，让禁用命令退化成
+ * 分组标题。这个退化不报错、不崩，只会在某一张菜单里悄悄发生（本轮报告 4
+ * 就是它，六处手写菜单里只有两处踩到）。所以判据必须是"渲染处没有这个属性"。
+ *
+ * 【为什么用 TypeScript 语法树而不是正则】`disabled={` 也会出现在 props 传递里
+ * （`<MenuItem disabled={entry.disabled} />`），而那**不是** DOM 属性。正则分不清
+ * "传给组件的 prop"与"落在 .hs-menu__item 上的属性"，只能靠 JSX 结构区分。
+ */
+test("菜单项的禁用态只用 aria-disabled", () => {
+    const offenders: string[] = [];
+    const files = walk("src").filter((file) => /\.tsx$/.test(file) && !/\.test\.tsx$/.test(file));
+    for (const file of files) {
+        const source = readFileSync(file, "utf8");
+        if (!source.includes("hs-menu__item")) continue;
+        const sf = ts.createSourceFile(
+            file,
+            source,
+            ts.ScriptTarget.Latest,
+            true,
+            ts.ScriptKind.TSX,
+        );
+        const lineOf = (node: ts.Node): number =>
+            sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+        const visit = (node: ts.Node): void => {
+            if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+                const attrs = node.attributes.properties.filter(ts.isJsxAttribute);
+                const classAttr = attrs.find((attr) => attr.name.getText(sf) === "className");
+                const classText = classAttr?.initializer?.getText(sf) ?? "";
+                if (classText.includes("hs-menu__item")) {
+                    const native = attrs.find((attr) => attr.name.getText(sf) === "disabled");
+                    if (native !== undefined) offenders.push(`${file}:${lineOf(native)}`);
+                }
+            }
+            ts.forEachChild(node, visit);
+        };
+        visit(sf);
+    }
+    expect(
+        offenders,
+        "菜单项请用 aria-disabled + data-disabled：原生 disabled 不派发 mouseenter，" +
+            "禁用项会静默失去悬停带，与分组标题再也分不开",
+    ).toEqual([]);
 });

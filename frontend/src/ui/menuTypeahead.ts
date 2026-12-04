@@ -12,7 +12,13 @@
  */
 
 /**
- * 可导航的项：真实禁用（`disabled`）的项不参与，与鼠标行为一致。
+ * 可导航的项：禁用项不参与，与原生菜单一致（方向键不落在点不动的项上）。
+ *
+ * 【为什么 `aria-disabled` 也要排除】原语已改用 `aria-disabled` 表达禁用
+ * （原生 `disabled` 不派发 mouseenter，禁用项因此永远没有悬停反馈 —— 见
+ * `ui/Menu.tsx`）。而 `aria-disabled` **不会**让浏览器把它移出 Tab 序列或
+ * 挡住激活，所以"跳过禁用项"这件事必须在这里显式写出来。漏掉它，方向键会
+ * 停在一条按下去毫无反应的项上。
  *
  * 【为什么三种角色都要收】勾选态让项渲染成 `menuitemcheckbox`，单选态渲染成
  * `menuitemradio`（`aria-checked` 只允许挂在这两个角色上）。只认 `menuitem`
@@ -22,7 +28,9 @@
  * 迟早出现"方向键能到、打字跳不到"（或反过来）的项。
  */
 export const MENU_ITEM_SELECTOR =
-    '[role="menuitem"]:not([disabled]), [role="menuitemcheckbox"]:not([disabled]), [role="menuitemradio"]:not([disabled])';
+    '[role="menuitem"]:not([disabled]):not([aria-disabled="true"]), ' +
+    '[role="menuitemcheckbox"]:not([disabled]):not([aria-disabled="true"]), ' +
+    '[role="menuitemradio"]:not([disabled]):not([aria-disabled="true"])';
 
 /**
  * 本层菜单的项（按 DOM 顺序）。

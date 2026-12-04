@@ -76,12 +76,21 @@ const MenuItem: React.FC<{
 }> = ({ label, shortcut, disabled, danger, onClick }) => (
     <button
         role="menuitem"
-        disabled={disabled}
+        // 与 `AppContextMenuItem` 同一条纪律：禁用项仍要能被指到（悬停带），
+        // 只是点不动。原生 `disabled` 会连 mouseenter 一起吞掉。
+        aria-disabled={disabled || undefined}
+        data-disabled={disabled ? "1" : undefined}
+        tabIndex={-1}
         data-danger={danger ? "1" : undefined}
         className="hs-menu__item"
         onPointerDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+            if (!disabled) return;
+            if (e.key === "Enter" || e.key === " ") e.preventDefault();
+        }}
         onClick={(e) => {
             e.stopPropagation();
+            if (disabled) return;
             onClick();
         }}
     >
@@ -129,10 +138,18 @@ const TakeMenuItem: React.FC<{
         <button
             role="menuitem"
             className="hs-menu__item flex-1 min-w-0"
-            disabled={disabled}
+            // 不可切换的 Take 行同样要能被指到（见 `MenuItem` 的说明）。
+            aria-disabled={disabled || undefined}
+            data-disabled={disabled ? "1" : undefined}
+            tabIndex={-1}
             onPointerDown={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+                if (!disabled) return;
+                if (e.key === "Enter" || e.key === " ") e.preventDefault();
+            }}
             onClick={(e) => {
                 e.stopPropagation();
+                if (disabled) return;
                 onSwitch();
             }}
         >

@@ -173,9 +173,10 @@ test("a scope with nothing in it is disabled instead of silently doing nothing",
     );
     const empty = entries.find((el) => (el.textContent ?? "").startsWith("Current track (0)"));
     expect(empty, "当前轨道 (0) 必须仍然列出（作用域是稳定的），但点不动").toBeTruthy();
-    expect(empty!.disabled).toBe(true);
+    // 禁用态用 `aria-disabled`（原生 disabled 会吞掉悬停，见 ui/Menu.tsx）。
+    expect(empty!.getAttribute("aria-disabled")).toBe("true");
     const filled = entries.find((el) => (el.textContent ?? "").startsWith("All clips (1)"));
-    expect(filled!.disabled).toBe(false);
+    expect(filled!.getAttribute("aria-disabled")).toBeNull();
 });
 test("the left button exports the current track while the right button opens the scopes", async () => {
     setBootstrap(pluginCaps({ takePitchBridge: true }));

@@ -430,7 +430,10 @@ test("AppContextMenu：菜单项挂共享类，标签与尾部区各就各位", 
 
     // 危险态与禁用态是**数据属性**（由 CSS 决定外观），不是调用方拼的类名。
     expect(items[1].getAttribute("data-danger")).toBe("1");
-    expect(items[1].hasAttribute("disabled")).toBe(true);
+    // 禁用态用 `aria-disabled`：原生 `disabled` 不派发 mouseenter，禁用项会因此
+    // 永远拿不到悬停带（见 `ui/Menu.tsx` 与 index.css 的三态模型说明）。
+    expect(items[1].hasAttribute("disabled")).toBe(false);
+    expect(items[1].getAttribute("aria-disabled")).toBe("true");
     expect(items[1].querySelector(".hs-menu__check")).toBeNull();
 });
 

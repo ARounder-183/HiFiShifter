@@ -290,7 +290,8 @@ test("split is contextually disabled and carries no explanation", async () => {
     setBootstrap(pluginCaps());
     await mountMenu({ playheadInClip: false });
     const split = entryByLabel(enUS.ctx_split_at_playhead);
-    expect(split?.disabled).toBe(true);
+    // 禁用态是 `aria-disabled`（原生 disabled 会吞掉 mouseenter，见 ui/Menu.tsx）。
+    expect(split?.getAttribute("aria-disabled")).toBe("true");
     expect(split?.querySelector(".hs-menu__description")).toBeNull();
 });
 

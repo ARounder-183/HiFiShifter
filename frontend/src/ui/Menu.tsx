@@ -255,10 +255,12 @@ function renderMenuEntries(
                     reserveIcon={reserveIcon}
                     // 触发项与子面板都要把"指针在哪"汇报给本层 —— 否则本层的高亮
                     // 会停在最后一个被划过的普通项上（见 `onHoverChange`）。
+                    // 【为什么不判 item.disabled】禁用项的触发项同样要能「被指到」——
+                    // 见下方 onActive 与 §5.5 的三态模型：悬停带 = 「这是一行」，
+                    // 弱化文字 = 「它现在不能用」，两者正交。把禁用项排除在外，
+                    // 它就和分组标题长得一模一样了。
                     onHoverChange={
-                        onHoverItem
-                            ? (onTrigger) => onHoverItem(onTrigger && !item.disabled ? index : -1)
-                            : undefined
+                        onHoverItem ? (onTrigger) => onHoverItem(onTrigger ? index : -1) : undefined
                     }
                 >
                     {renderMenuEntries(item.items, -1, reserveIcon, null, null, onClose)}
@@ -269,9 +271,11 @@ function renderMenuEntries(
                     active={index === layerActiveIndex}
                     reserveIcon={reserveIcon}
                     id={idPrefix ? `${idPrefix}-item-${index}` : undefined}
-                    onActive={
-                        onHoverItem ? () => onHoverItem(item.disabled ? -1 : index) : undefined
-                    }
+                    // 【为什么不再对禁用项汇报 -1】那会让禁用项永远拿不到 data-active，
+                    // 悬停带随之消失。指针高亮只回答「指针在哪一行」；能不能点是另一件事
+                    // （onClick / onKeyDown 各自早退）。键盘高亮仍然跳过禁用项 ——
+                    // 由 selectableIndexes 保证，见那里的注释。
+                    onActive={onHoverItem ? () => onHoverItem(index) : undefined}
                     onSelect={() => {
                         item.onSelect?.();
                         if (!item.keepOpen) onClose();
@@ -808,12 +812,24 @@ function AppContextMenuItem({
         <button
             type="button"
             id={id}
-            disabled={item.disabled}
+            /*
+             * 【为什么是 aria-disabled 而不是原生 disabled】原生禁用的 <button> 在
+             * Chromium 上**根本不派发** mouseenter / mousemove —— CSS 改多少都不会有
+             * 悬停反馈。于是「禁用项」与「分组标题」在菜单里长得一模一样（都是灰字、
+             * 都不能点），而这两者的区别**只能**靠「能不能被指到」表达。
+             *
+             * 代价是浏览器不再替我们挡激活，因此：onClick 早退、onKeyDown 拦下
+             * Enter / Space、tabIndex=-1 把它挡在 Tab 序列之外。
+             */
+            aria-disabled={item.disabled || undefined}
+            data-disabled={item.disabled ? "1" : undefined}
+            tabIndex={-1}
             role={role}
             aria-checked={item.checked === undefined ? undefined : item.checked ? "true" : "false"}
             // 键盘高亮与鼠标悬停在 CSS 里是**同一条规则**（`[data-active]` 与
             // `:hover` 并列），因此这里只需如实标出"当前高亮的是这一项"。
-            data-active={active && !item.disabled ? "1" : undefined}
+            // 禁用项也照样标：高亮只说「指针在这一行」，不说「这一行能点」。
+            data-active={active ? "1" : undefined}
             data-danger={item.danger ? "1" : undefined}
             data-tooltip={item.tooltip}
             className="hs-menu__item"
@@ -824,8 +840,17 @@ function AppContextMenuItem({
                 item.onHover?.();
             }}
             onMouseLeave={() => item.onHoverEnd?.()}
-            onClick={() => {
-                if (item.disabled) return;
+            onKeyDown={(event) => {
+                // aria-disabled 不会让浏览器拦住 Enter / Space（原生 disabled 会）。
+                // 这里只拦激活键：Esc / 方向键仍要冒泡给菜单外壳。
+                if (!item.disabled) return;
+                if (event.key === "Enter" || event.key === " ") event.preventDefault();
+            }}
+            onClick={(event) => {
+                if (item.disabled) {
+                    event.preventDefault();
+                    return;
+                }
                 onSelect();
             }}
         >
@@ -1070,12 +1095,20 @@ export function AppSubMenu({
                 type="button"
                 role="menuitem"
                 className="hs-menu__item"
-                disabled={disabled}
+                // 与 AppContextMenuItem 同一条纪律：禁用项必须仍可被指到（悬停带），
+                // 只是点不开。原生 disabled 会连 mouseenter 一起吞掉。
+                aria-disabled={disabled || undefined}
+                data-disabled={disabled ? "1" : undefined}
+                tabIndex={-1}
                 data-menu-key={itemKey}
                 // 父层的键盘高亮（`activeIndex`）与鼠标悬停走同一条 CSS 规则，
                 // 因此这里只要如实标出"当前高亮的是这一项"。
-                data-active={active && !disabled ? "1" : undefined}
+                data-active={active ? "1" : undefined}
                 onPointerDown={(e) => e.stopPropagation()}
+                onKeyDown={(e) => {
+                    if (!disabled) return;
+                    if (e.key === "Enter" || e.key === " ") e.preventDefault();
+                }}
                 onClick={(e) => {
                     e.stopPropagation();
                     if (!disabled) setOpen((value) => !value);

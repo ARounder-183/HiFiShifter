@@ -1369,9 +1369,10 @@ html[data-form="mobile"]
  * 正是本次要消除的问题（统一前有 text-qt-sm / text-qt-md / hs-type-label /
  * hs-type-body 四种）。
  *
- * 【为什么同时支持 :disabled 与 [aria-disabled]】原语用真实 `<button disabled>`，
- * 而带尾随按钮的复合行（Take 行）整行是 `<div>`，只能用 `aria-disabled` 表达。
- * 两者必须同款，否则"禁用"在同一张菜单里长成两样。
+ * 【为什么同时支持 :disabled 与 [aria-disabled]】原语已统一改用 `aria-disabled`
+ * （原生 `disabled` 在 Chromium 上不派发 mouseenter，禁用项因此永远拿不到悬停带 ——
+ * 见 `ui/Menu.tsx` 的说明）。仍认 `:disabled` 是因为同一张菜单里还有复合行
+ * （Take 行）与历史写法，两者必须同款，否则"禁用"在同一张菜单里长成两样。
  *
  * 【为什么禁用态是弱化色而不是 opacity】不透明度会同时削弱文字与底色的对比度，
  * 浅色主题下不可控；直接给弱化色是"这一项不可点"的诚实表达。
@@ -1407,21 +1408,34 @@ html[data-form="mobile"]
    而它**不会自己消失** —— 点过的触发项从此一直亮着，指针再划到别的项上就是
    两条同时高亮（实测：点「格式」后划进它的子菜单，「格式」与子项一起亮）。
    `:focus-visible` 只在键盘交互导致的焦点上生效，鼠标点击不匹配。 */
-.hs-menu__item:hover:not(:disabled):not([aria-disabled="true"]),
+/* 【为什么悬停不排除禁用项】见 docs/plans/2026-12-04-…-gesture-safety.md §5.5 的
+   三态模型：**悬停带 = "这是一行"**，**弱化文字 = "它现在不能用"**。两者正交，
+   所以禁用命令与分组标题在任何时候都分得开（前者能被指到，后者不能）。
+   原生菜单（Windows / macOS / REAPER / Ableton）全部是"禁用项可高亮、不可激活"。 */
+.hs-menu__item:hover,
 .hs-menu__item:focus-visible,
 .hs-menu__item[data-active="1"] {
     background: var(--qt-menu-item-hover);
 }
 
+/* 禁用态只弱化**文字**与光标，不碰底色 —— 悬停带照常出现，但文字不提亮
+   （提亮会让它读起来像可用项，那正是这一条要避免的误读）。 */
 .hs-menu__item:disabled,
 .hs-menu__item[aria-disabled="true"] {
     color: var(--qt-menu-item-disabled);
     cursor: default;
 }
 
-.hs-menu__item[data-danger="1"]:hover:not(:disabled):not([aria-disabled="true"]),
+/* 破坏性项：底色说"这一行会做危险的事"，文字色说"它现在能不能做"。
+   禁用时仍然给底色（破坏性项被禁用时更该能被指到 —— 用户需要知道
+   "这里有一条危险的命令，现在不能用"），但不换成危险文字色。 */
+.hs-menu__item[data-danger="1"]:hover,
 .hs-menu__item[data-danger="1"][data-active="1"] {
     background: var(--qt-danger-bg);
+}
+
+.hs-menu__item[data-danger="1"]:not(:disabled):not([aria-disabled="true"]):hover,
+.hs-menu__item[data-danger="1"]:not(:disabled):not([aria-disabled="true"])[data-active="1"] {
     color: var(--qt-danger-text);
 }
 
