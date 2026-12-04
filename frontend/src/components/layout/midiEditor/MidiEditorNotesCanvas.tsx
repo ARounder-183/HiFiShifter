@@ -526,16 +526,32 @@ export function MidiEditorNotesCanvas({
                 if (selected || hovered) {
                     ctx.globalAlpha = 1;
                     const physical = selected ? 2 : 1;
-                    const lineWidth = physical / dpr;
+                    /*
+                     * 【为什么先量化到物理像素再描边】stroke 的中心线落在**物理像素边界**
+                     * 上时，一条 1 物理像素的边会被两列各分一半，颜色于是变成"边 × 填充"
+                     * 的混合：悬停边看起来发灰，且在 125% / 150% 缩放下随滚动位置忽浓忽淡。
+                     * 量化到整数物理坐标、再把中心线放到半像素上，边才真的只占一列。
+                     */
+                    const left = Math.round(box.left * dpr);
+                    const top = Math.round(box.top * dpr);
+                    const right = Math.round((box.left + box.width) * dpr);
+                    const bottom = Math.round((box.top + box.height) * dpr);
+                    const width = Math.max(physical, right - left);
+                    const height = Math.max(physical, bottom - top);
                     ctx.strokeStyle = selected ? spec.selectedBorder : colors.noteHoverBorder;
-                    ctx.lineWidth = lineWidth;
-                    const inset = lineWidth / 2;
-                    ctx.strokeRect(
-                        box.left + inset,
-                        box.top + inset,
-                        Math.max(1, box.width - lineWidth),
-                        Math.max(1, box.height - lineWidth),
-                    );
+                    if (right - left <= physical || bottom - top <= physical) {
+                        // 比一条边还窄的音符：整格涂成边色，否则 stroke 只剩一条线。
+                        ctx.fillStyle = ctx.strokeStyle;
+                        ctx.fillRect(left / dpr, top / dpr, width / dpr, height / dpr);
+                    } else {
+                        ctx.lineWidth = physical / dpr;
+                        ctx.strokeRect(
+                            (left + physical / 2) / dpr,
+                            (top + physical / 2) / dpr,
+                            (width - physical) / dpr,
+                            (height - physical) / dpr,
+                        );
+                    }
                 }
                 ctx.globalAlpha = 1;
             };

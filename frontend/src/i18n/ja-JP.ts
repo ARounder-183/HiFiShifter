@@ -2832,6 +2832,7 @@ export const jaJP = {
     midi_status_more: "他に {n} 件の状態",
     midi_take_readonly: "読み取り専用：ホストはアクティブテイクのみ編集できます",
     midi_more_actions: "MIDI のその他の操作",
+    midi_more: "その他",
     midi_readout_selection: "{selected} / {total} · {pitch} · {position} · {length}",
     midi_readout_all: "{total} · {grid}",
     midi_readout_clipboard: "クリップボード：{count}",

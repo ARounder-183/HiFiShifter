@@ -2799,6 +2799,7 @@ export const koKR = {
     midi_status_more: "상태 {n}개 더 있음",
     midi_take_readonly: "읽기 전용: 호스트는 활성 테이크만 편집할 수 있습니다",
     midi_more_actions: "MIDI 추가 작업",
+    midi_more: "더 보기",
     midi_readout_selection: "{selected} / {total} · {pitch} · {position} · {length}",
     midi_readout_all: "{total} · {grid}",
     midi_readout_clipboard: "클립보드: {count}",

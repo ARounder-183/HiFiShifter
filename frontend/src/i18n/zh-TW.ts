@@ -2728,6 +2728,7 @@ export const zhTW = {
     midi_status_more: "另有 {n} 條狀態",
     midi_take_readonly: "唯讀：宿主只允許編輯使用中的 Take",
     midi_more_actions: "更多 MIDI 操作",
+    midi_more: "更多",
     midi_readout_selection: "{selected} / {total} · {pitch} · {position} · {length}",
     midi_readout_all: "{total} · {grid}",
     midi_readout_clipboard: "剪貼簿：{count}",

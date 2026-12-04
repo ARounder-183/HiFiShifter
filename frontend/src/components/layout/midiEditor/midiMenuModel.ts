@@ -205,7 +205,8 @@ const SUBMENU_LABEL_KEYS: Readonly<Record<MidiSubmenuKind, MessageKey>> = {
      * 用哪几路 / 填充 / 设置 / 烘焙）。它不是"角色"，因此没有"转换"。
      */
     pitchSource: "midi_pitch_source",
-    more: "midi_more_actions",
+    /* 音符菜单里的收口盒子：菜单本身已经是 MIDI 的，名字再带一次 MIDI 只是噪音。 */
+    more: "midi_more",
     channel: "midi_note_channel",
     velocityValue: "midi_lane_set_velocity",
     controllerValue: "midi_lane_set_point_value",
@@ -580,7 +581,7 @@ export function midiMenuTree(
                 {
                     kind: "submenu",
                     submenu: "more",
-                    labelKey: "midi_more_actions",
+                    labelKey: "midi_more",
                     members: more,
                     separatorBefore: true,
                 },

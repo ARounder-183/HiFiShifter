@@ -2823,6 +2823,7 @@ export const enUS = {
     midi_status_more: "{n} more statuses",
     midi_take_readonly: "Read-only: the host only allows editing the active take",
     midi_more_actions: "More MIDI actions",
+    midi_more: "More",
     midi_readout_selection: "{selected} / {total} · {pitch} · {position} · {length}",
     midi_readout_all: "{total} · {grid}",
     midi_readout_clipboard: "Clipboard: {count}",

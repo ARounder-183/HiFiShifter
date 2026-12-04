@@ -226,6 +226,24 @@ function midiNotePoint(geometry, note) {
     };
 }
 
+/**
+ * 右键音符菜单 → 更多 ▸ → 音符属性…。
+ *
+ * 【为什么不再是顶层项】计划 §11.2 把音符菜单顶层收到 8–9 项，属性跟着"力度 / 通道 /
+ * 选择 / 音高来源"一起住进「更多」。功能没删，只是少一次视觉扫描 —— 这条门禁跟着
+ * 菜单结构走，量的是"还够得着"，而不是"它排第几"。
+ */
+async function openNoteProperties(page) {
+    const more = page.locator(".hs-menu .hs-menu__item", { hasText: "更多" }).first();
+    if ((await more.count()) === 0) return false;
+    await more.hover();
+    await sleep(350);
+    const item = page.locator(".hs-menu--submenu .hs-menu__item", { hasText: "音符属性" }).first();
+    if ((await item.count()) === 0) return false;
+    await item.click();
+    return true;
+}
+
 /** 画布像素哈希（FNV-1a；只用于"有没有变化"）。 */
 async function canvasHash(page, selector) {
     return page.evaluate((query) => {
@@ -1707,9 +1725,7 @@ try {
         const inspectorPoint = midiNotePoint(await midiGeometry(page), inspectorNote);
         await page.mouse.click(inspectorPoint.x, inspectorPoint.y, { button: "right" });
         await sleep(300);
-        const noteProperties = page.locator(".hs-menu__item", { hasText: "音符属性" }).first();
-        check((await noteProperties.count()) > 0, "G-INSPECTOR 右键菜单有音符属性");
-        await noteProperties.click();
+        check(await openNoteProperties(page), "G-INSPECTOR 右键菜单有音符属性");
         await sleep(400);
         const inspector = await page.evaluate(() => {
             const panel = document.querySelector("[data-hs-midi-inspector]");
@@ -2181,11 +2197,7 @@ try {
         const pointForBound = midiNotePoint(await midiGeometry(page), inspectorNoteForBound);
         await page.mouse.click(pointForBound.x, pointForBound.y, { button: "right" });
         await sleep(350);
-        const propertiesItem = page.locator(".hs-menu__item", { hasText: "音符属性" }).first();
-        if ((await propertiesItem.count()) > 0) {
-            await propertiesItem.click();
-            picked = true;
-        }
+        if (await openNoteProperties(page)) picked = true;
         await sleep(500);
     }
     if (inspectorNoteForBound) {
@@ -3122,16 +3134,15 @@ try {
         );
     }
 
-    // G-IMPORT-TITLE：文件 → 导入 MIDI（选择轨道）… 的标题就是 midi_import_title。
+    /*
+     * G-IMPORT-MENU：文件菜单里不再有「导入 MIDI（选择轨道）…」与「新建 MIDI 片段」。
+     *
+     * 【为什么这条门禁反过来量】计划 §11.4 删掉了「选轨道导入」整条入口：拖入 .mid
+     * 与工具条 + 已经是唯一的两条新建路径。菜单里还留着它，用户就会走进一条已经
+     * 不属于产品的路 —— 所以这里钉的是「它不在」，而不是「它的标题对不对」。
+     */
     {
-        const menuOpened = await page.evaluate(async () => {
-            const api = window.pywebview?.api;
-            if (!api || typeof api !== "object") return false;
-            api.open_midi_dialog = async () => ({
-                ok: true,
-                canceled: false,
-                path: "C:\\mock\\menu.mid",
-            });
+        const menuOpened = await page.evaluate(() => {
             const trigger = Array.from(document.querySelectorAll("button")).find(
                 (button) => (button.textContent ?? "").trim() === "文件",
             );
@@ -3139,29 +3150,17 @@ try {
             trigger.click();
             return true;
         });
-        check(menuOpened, "G-IMPORT-TITLE 打开文件菜单");
+        check(menuOpened, "G-IMPORT-MENU 打开文件菜单");
         await sleep(300);
-        const clicked = await page.evaluate(() => {
-            const item = Array.from(document.querySelectorAll('[role="menuitem"]')).find(
-                (node) =>
-                    (node.textContent ?? "").includes("选择轨道") ||
-                    (node.textContent ?? "").includes("Choose Tracks"),
-            );
-            if (!item) return false;
-            item.click();
-            return true;
-        });
-        check(clicked, "G-IMPORT-TITLE 点中「导入 MIDI（选择轨道）…」");
-        await sleep(700);
-        const dialogText = await page.evaluate(() => {
-            const dialog = document.querySelector('[role="dialog"]');
-            return dialog ? (dialog.textContent ?? "") : null;
-        });
-        check(dialogText !== null, "G-IMPORT-TITLE 轨道选择器已打开");
+        const leftovers = await page.evaluate(() =>
+            Array.from(document.querySelectorAll('[role="menuitem"]'))
+                .map((node) => (node.textContent ?? "").trim())
+                .filter((text) => text.includes("选择轨道") || text.includes("新建 MIDI")),
+        );
         check(
-            dialogText !== null && dialogText.includes("导入 MIDI 轨道"),
-            "G-IMPORT-TITLE 标题等于 midi_import_title",
-            dialogText?.slice(0, 80),
+            leftovers.length === 0,
+            "G-IMPORT-MENU 文件菜单没有「导入 MIDI（选择轨道）」与「新建 MIDI 片段」",
+            JSON.stringify(leftovers),
         );
         await page.keyboard.press("Escape");
         await sleep(300);

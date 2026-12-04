@@ -2724,6 +2724,7 @@ export const zhCN = {
     midi_status_more: "另有 {n} 条状态",
     midi_take_readonly: "只读：宿主只允许编辑活动 Take",
     midi_more_actions: "更多 MIDI 操作",
+    midi_more: "更多",
     midi_readout_selection: "{selected} / {total} · {pitch} · {position} · {length}",
     midi_readout_all: "{total} · {grid}",
     midi_readout_clipboard: "剪贴板：{count}",
