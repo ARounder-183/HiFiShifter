@@ -1146,12 +1146,13 @@ impl ExtensionOwner {
             // `8426 frames at 138.338s` 的 WARN 就是这样一条 —— 同一份 `Vocal-5-1.wav`
             // 在 3.8245 s 处有一段 8425 帧的数字零，item 起点不同 ⇒ 洞落在不同的工程秒。
             // 报成 WARN 会让每一轮排查都从"混音写零了"开始，而方向恰好相反。
-            hifishifter_kernel::log_limiter::emit_limited_key(
-                log::Level::Info,
-                "ara.snapshot.integrity.source-gap",
-                format_args!(
-                    "[ara] snapshot integrity: {from_source} short silent run(s) inside signal are also silent in the source material ({silent_frames} frames total); first at {places:?}s — nothing was introduced by the mixdown",
-                ),
+            //
+            // 【为什么不过限流器】限流器只放行 Warn / Error：一条挂在它下面的 `Info`
+            // 在默认级别下**永远不会打印** —— 那等于把"素材本来就在这里静音"这个结论
+            // 藏起来，下一轮排查又只能从"混音写零了"开始。同一函数的 `else` 分支本来
+            // 就是一条不带限流的 `log::info!`，这里与它对齐。
+            log::info!(
+                "[ara] snapshot integrity: {from_source} short silent run(s) inside signal are also silent in the source material ({silent_frames} frames total); first at {places:?}s — nothing was introduced by the mixdown",
             );
         } else {
             log::info!(

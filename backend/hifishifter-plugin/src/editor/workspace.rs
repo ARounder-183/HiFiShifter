@@ -1498,15 +1498,18 @@ impl DocumentSession {
                 true
             });
             if !dropped_aliases.is_empty() {
-                hifishifter_kernel::log_limiter::emit_limited_key(
-                    log::Level::Info,
-                    "ara.inventory.alias-track-dropped",
-                    format_args!(
-                        "[ara] dropped {} empty region-sequence alias track(s) (one host track \
-                         must yield exactly one workspace track): {:?}",
-                        dropped_aliases.len(),
-                        dropped_aliases
-                    ),
+                // 【为什么不再过限流器】限流器只放行 Warn / Error：一条挂在它下面的
+                // `Info` 在默认级别下**永远不会打印**，而这条消息正是"轨道为什么少了
+                // 一条"的唯一解释 —— 诊断写着、现场却查不到，是比不写更坏的一种。
+                //
+                // 这里也不需要限流：`!is_empty()` 本身就是自然闸门，而别名轨一旦被剔除
+                // 就不会在同一份时间线里重新长出来（见下面 `known` 的推进），因此它只在
+                // 真正发生剔除的那一轮出现。
+                log::info!(
+                    "[ara] dropped {} empty region-sequence alias track(s) (one host track \
+                     must yield exactly one workspace track): {:?}",
+                    dropped_aliases.len(),
+                    dropped_aliases
                 );
             }
         }
