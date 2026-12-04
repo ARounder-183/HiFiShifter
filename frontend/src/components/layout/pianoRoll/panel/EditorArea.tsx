@@ -430,6 +430,7 @@ export function EditorArea({ m }: Props) {
                                         editParam === "pitch"
                                     }
                                     focusedClipId={s.selectedClipId ?? null}
+                                    visibleChannels={s.midiEditor.visibleChannels}
                                 />
 
                                 {/* GL 静态层（阶段 2）：网格等静态图层。

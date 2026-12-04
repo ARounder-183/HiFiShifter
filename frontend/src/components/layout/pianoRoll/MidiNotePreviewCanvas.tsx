@@ -33,6 +33,15 @@ interface Props {
     readonly rootTrackId: string | null;
     readonly enabled: boolean;
     readonly focusedClipId: string | null;
+    /**
+     * 可见通道掩码（bit i = 通道 i）。缺省 = 全部可见。
+     *
+     * 【为什么要传进来】参数编辑器里藏起来的通道，背景层也不该画（N-01）：
+     * 否则「我把弦乐藏了」之后，画面上仍有它们的音符块，而点不到、选不中 ——
+     * 用户会以为界面坏了。过滤发生在 buildMidiNoteOccurrences 最前面，
+     * 因此密度统计与可见内容用同一套口径。
+     */
+    readonly visibleChannels?: number;
 }
 
 /** 参数编辑器只读 MIDI 音符层：画在波形之上、曲线之下，永不接管指针。 */
@@ -42,6 +51,7 @@ export function MidiNotePreviewCanvas({
     rootTrackId,
     enabled,
     focusedClipId,
+    visibleChannels = 0xffff,
 }: Props) {
     const { mode } = useAppTheme();
     const isDark = mode === "dark";
@@ -121,6 +131,7 @@ export function MidiNotePreviewCanvas({
                 axis,
                 pitchRange: { min, max },
                 rowHeightPx: rowHeight,
+                visibleChannels,
             });
             const focused = clip.id === focusedClipId;
             const baseAlpha = focused
@@ -166,7 +177,7 @@ export function MidiNotePreviewCanvas({
             }
         }
         ctx.globalAlpha = 1;
-    }, [clips, enabled, focusedClipId, isDark, rootTrackId, tracks]);
+    }, [clips, enabled, focusedClipId, isDark, rootTrackId, tracks, visibleChannels]);
 
     React.useLayoutEffect(() => {
         draw();
