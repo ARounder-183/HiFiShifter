@@ -57,10 +57,7 @@ export interface PianoRollRenderViewport {
 }
 
 /** 发布入参：派生字段（axis / revision）由本模块填。 */
-export type PianoRollRenderViewportInput = Omit<
-    PianoRollRenderViewport,
-    "axis" | "revision"
->;
+export type PianoRollRenderViewportInput = Omit<PianoRollRenderViewport, "axis" | "revision">;
 
 const EMPTY_INPUT: PianoRollRenderViewportInput = {
     param: "pitch",
@@ -118,9 +115,7 @@ export function isSameRenderViewport(
  * @param next 本帧的标量视口。
  * @returns 生效后的视口（可能是上一份，如果这次没有变化）。
  */
-export function publishRenderViewport(
-    next: PianoRollRenderViewportInput,
-): PianoRollRenderViewport {
+export function publishRenderViewport(next: PianoRollRenderViewportInput): PianoRollRenderViewport {
     if (isSameRenderViewport(current, next)) return current;
     current = derive(next, current.revision + 1);
     for (const listener of listeners) listener(current);
@@ -133,9 +128,7 @@ export function readRenderViewport(): PianoRollRenderViewport {
 }
 
 /** 订阅视口变化（同步回调）。返回取消订阅。 */
-export function subscribeRenderViewport(
-    fn: (next: PianoRollRenderViewport) => void,
-): () => void {
+export function subscribeRenderViewport(fn: (next: PianoRollRenderViewport) => void): () => void {
     listeners.add(fn);
     return () => {
         listeners.delete(fn);

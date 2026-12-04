@@ -158,9 +158,7 @@ export function MidiNotePreviewCanvas({
             }
             for (const block of preview.blocks) {
                 const paint = midiChannelPaint(block.channel, theme, "preview");
-                ctx.globalAlpha = block.muted
-                    ? baseAlpha * MIDI_PREVIEW_ALPHA.muted
-                    : baseAlpha;
+                ctx.globalAlpha = block.muted ? baseAlpha * MIDI_PREVIEW_ALPHA.muted : baseAlpha;
                 ctx.fillStyle = block.muted ? mutedFill : paint.fill;
                 const spanX = deviceSpan(clipLeftPx + block.leftPx, block.widthPx, dpr);
                 const spanY = deviceSpan(block.topPx, block.heightPx, dpr);

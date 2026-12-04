@@ -190,7 +190,11 @@ export function buildMidiClipPreview(request: MidiClipPreviewRequest): MidiNoteP
     const previousRange = cached?.pitchRange ?? null;
     const pitchRange = request.pitchRange ?? stablePitchRange(notes, previousRange);
     if (!pitchRange) {
-        previewCache.set(clip, { key: "", preview: { mode: "blocks", blocks: [] }, pitchRange: null });
+        previewCache.set(clip, {
+            key: "",
+            preview: { mode: "blocks", blocks: [] },
+            pitchRange: null,
+        });
         return { mode: "blocks", blocks: [] };
     }
 

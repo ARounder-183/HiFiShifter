@@ -161,10 +161,10 @@ export function buildMidiNoteOccurrences(args: {
         bucketSize <= 1
             ? null
             : new Set<number>(
-                  Array.from(
-                      { length: Math.ceil(total / bucketSize) },
-                      (_, bucket) => [bucket * bucketSize, Math.min(total - 1, (bucket + 1) * bucketSize - 1)],
-                  ).flat(),
+                  Array.from({ length: Math.ceil(total / bucketSize) }, (_, bucket) => [
+                      bucket * bucketSize,
+                      Math.min(total - 1, (bucket + 1) * bucketSize - 1),
+                  ]).flat(),
               );
 
     const out: MidiNoteOccurrence[] = [];

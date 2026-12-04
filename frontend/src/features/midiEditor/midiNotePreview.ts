@@ -129,9 +129,7 @@ export function pitchRows(args: {
     const max = Number.isFinite(args.pitchRange.max) ? args.pitchRange.max : 127;
     const dpr = Number.isFinite(args.dpr) && (args.dpr as number) > 0 ? (args.dpr as number) : 1;
     const absolute =
-        args.rowHeightPx !== undefined &&
-        Number.isFinite(args.rowHeightPx) &&
-        args.rowHeightPx > 0;
+        args.rowHeightPx !== undefined && Number.isFinite(args.rowHeightPx) && args.rowHeightPx > 0;
 
     let rowHeightPx: number;
     let topOf: (pitch: number) => number;
@@ -160,10 +158,7 @@ export function pitchRows(args: {
 
     const gap = rowHeightPx >= 6 ? Math.max(1, 1 / dpr) : 0;
     const rawHeight = gap > 0 ? rowHeightPx - gap : rowHeightPx * 0.92;
-    const blockHeightPx = Math.max(
-        MIN_BLOCK_HEIGHT_PX,
-        Math.min(MAX_BLOCK_HEIGHT_PX, rawHeight),
-    );
+    const blockHeightPx = Math.max(MIN_BLOCK_HEIGHT_PX, Math.min(MAX_BLOCK_HEIGHT_PX, rawHeight));
     return { rowHeightPx, blockHeightPx, topOf, centerOf };
 }
 
@@ -292,10 +287,7 @@ function planGrid(
             startColumn,
             Math.min(columns - 1, Math.ceil((note.endPx / widthPx) * columns) - 1),
         );
-        const row = Math.max(
-            0,
-            Math.min(rowCount - 1, Math.round(note.note) - firstPitch),
-        );
+        const row = Math.max(0, Math.min(rowCount - 1, Math.round(note.note) - firstPitch));
         const rowOffset = row * columns;
         const channel = Math.max(0, Math.min(15, Math.round(note.channel)));
         for (let column = startColumn; column <= endColumn; column += 1) {

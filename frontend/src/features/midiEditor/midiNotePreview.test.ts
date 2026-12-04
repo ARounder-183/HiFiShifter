@@ -184,10 +184,7 @@ describe("planMidiNotePreview · 行高几何（v2）", () => {
     it("块心与行心同一函数（绝对模式）", () => {
         const rows = rowsOf(300, { min: 48, max: 72 });
         for (const pitch of [48, 55, 60, 72]) {
-            expect(rows.centerOf(pitch)).toBeCloseTo(
-                pitchValueToY(pitch + 0.5, 60, 24, 300),
-                6,
-            );
+            expect(rows.centerOf(pitch)).toBeCloseTo(pitchValueToY(pitch + 0.5, 60, 24, 300), 6);
             // 行体上缘 = 行心 - 半个行高（行心在 pitch+0.5，上缘在 pitch+1）。
             expect(rows.topOf(pitch)).toBeCloseTo(rows.centerOf(pitch) - rows.rowHeightPx / 2, 6);
         }

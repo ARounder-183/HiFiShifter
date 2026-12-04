@@ -85,9 +85,7 @@ describe("renderViewport 源码门禁", () => {
     }
 
     it("绘制层只从渲染视口取投影", () => {
-        const canvas = stripComments(
-            readFileSync(join(root, "MidiNotePreviewCanvas.tsx"), "utf8"),
-        );
+        const canvas = stripComments(readFileSync(join(root, "MidiNotePreviewCanvas.tsx"), "utf8"));
         expect(canvas).toContain("readRenderViewport()");
         expect(canvas).toContain("subscribeRenderViewport");
         expect(canvas).not.toContain("GestureViewportBus");
@@ -95,9 +93,7 @@ describe("renderViewport 源码门禁", () => {
     });
 
     it("主画布的帧入口是唯一的发布点", () => {
-        const draw = stripComments(
-            readFileSync(join(root, "panel", "drawFrame.ts"), "utf8"),
-        );
+        const draw = stripComments(readFileSync(join(root, "panel", "drawFrame.ts"), "utf8"));
         expect(draw).toContain("publishRenderViewport(");
     });
 });

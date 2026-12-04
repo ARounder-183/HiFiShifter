@@ -111,7 +111,13 @@ describe("buildMidiClipPreview · 音域与缓存（v2）", () => {
             { startSec: 1, endSec: 2, note: 72, velocity: 100, channel: 0 },
         ];
         const c = clip({ id: "hysteresis", midiTakeContentHash: undefined });
-        const first = buildMidiClipPreview({ clip: c, notes: base, widthPx: 400, heightPx: 80, axis });
+        const first = buildMidiClipPreview({
+            clip: c,
+            notes: base,
+            widthPx: 400,
+            heightPx: 80,
+            axis,
+        });
         // 在音域内部插入一枚音符：音域两端都没变，迟滞必须让映射保持原样，
         // 于是已有两枚音符的纵向位置逐像素不变（只有新音符出现）。
         const edited = [...base, { startSec: 2, endSec: 3, note: 66, velocity: 100, channel: 0 }];
@@ -137,7 +143,13 @@ describe("buildMidiClipPreview · 音域与缓存（v2）", () => {
         ];
         const first = buildMidiClipPreview({ clip: c, notes, widthPx: 400, heightPx: 40, axis });
         const muted = notes.map((n, index) => (index === 0 ? { ...n, muted: true } : n));
-        const second = buildMidiClipPreview({ clip: c, notes: muted, widthPx: 400, heightPx: 40, axis });
+        const second = buildMidiClipPreview({
+            clip: c,
+            notes: muted,
+            widthPx: 400,
+            heightPx: 40,
+            axis,
+        });
         if (first.mode !== "blocks" || second.mode !== "blocks") throw new Error("expected blocks");
         expect(first.blocks[0]!.muted).toBe(false);
         expect(second.blocks[0]!.muted).toBe(true);
