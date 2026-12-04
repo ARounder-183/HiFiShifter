@@ -5,7 +5,7 @@ import { modEuclid, resolveLoopMediaDurationSec } from "../../../utils/loopRende
 import { clampTakeGain } from "../../../utils/gainDb";
 import { normalizeChannelMode } from "../../../utils/channelMode";
 import { clamp } from "./helpersCore";
-import { normalizeMidiPitchSource } from "../../midiEditor/pitchSource";
+import { normalizePitchSourceState } from "../../midiEditor/pitchSource";
 import { applyTimelineState } from "./helpersTimeline";
 import type { SessionState } from "./types";
 export function parseSelectClipRemoteArg(
@@ -75,7 +75,7 @@ export function parseTimelineClipTake(take: TimelineClipTake): ClipTakeInfo {
         midiTakeNoteCount: take.midi_take_note_count,
         midiTakeLengthSec: take.midi_take_length_sec,
         midiContentKind: take.midi_content_kind,
-        midiPitchSource: normalizeMidiPitchSource(take.midi_pitch_source),
+        midiPitchSource: normalizePitchSourceState(take.midi_pitch_source),
         midiPreviewEnabled: take.midi_preview_enabled,
         midiPreviewGainDb: take.midi_preview_gain_db,
         midiTakeContentHash: take.midi_take_content_hash,

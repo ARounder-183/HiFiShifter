@@ -453,7 +453,7 @@ impl NativeHost {
             log::debug!("[midi] host take diagnostics: {:?}", diagnostics);
         }
         let data = MidiTakeData {
-            pitch_source: None,
+            pitch_source: hifishifter_kernel::midi_take::PitchSourceState::default(),
             legacy_role: None,
             legacy_pitch_reference: None,
             notes,

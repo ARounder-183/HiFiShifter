@@ -1277,10 +1277,7 @@ impl ClipTake {
         match self.midi_take.as_ref() {
             Some(data) if data.has_pitch_source() => {
                 self.midi_note_data = data.legacy_mirror_notes();
-                self.midi_fill_gaps = data
-                    .pitch_source
-                    .map(|source| source.fill_gaps)
-                    .unwrap_or(false);
+                self.midi_fill_gaps = data.pitch_source.options.fill_gaps;
             }
             Some(_) => {
                 self.midi_note_data = None;

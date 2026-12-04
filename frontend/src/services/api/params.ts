@@ -439,7 +439,16 @@ export const paramsApi = {
     setMidiPitchSource: (
         clipId: string,
         takeId: string | null,
-        pitchSource: { channels: number; flatten: "highest" | "lowest"; fill_gaps: boolean } | null,
+        /**
+         * **补丁**：只写传入的字段。
+         *
+         * `enabled` 只翻开关（规则原样保留），`options` 只改规则（开关不变）。
+         * 旧形状"传 null 表示关闭"已被删除 —— 它把"关闭"与"忘掉规则"绑成一次写入。
+         */
+        update: {
+            enabled?: boolean;
+            options?: { channels: number; flatten: "highest" | "lowest"; fill_gaps: boolean };
+        },
         /**
          * 只让这些音符参与派生（其余静音）。
          *
@@ -454,7 +463,12 @@ export const paramsApi = {
             "set_midi_pitch_source",
             clipId,
             takeId,
-            { pitchSource, keepIndices, expectedContentHash },
+            {
+                enabled: update.enabled,
+                options: update.options,
+                keepIndices,
+                expectedContentHash,
+            },
         ),
 
     setMidiPreview: (

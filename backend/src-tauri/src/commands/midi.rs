@@ -171,8 +171,9 @@ pub(super) fn split_midi_clip_tracks(
         if data.notes.is_empty() {
             continue;
         }
+        // 这里是"按轨道拆分"：新片段原样继承源 take 的来源状态（开关 + 规则）。
         data.pitch_source = pitch_source;
-        data.preview.enabled = pitch_source.is_none();
+        data.preview.enabled = !pitch_source.enabled;
         let track_label = if data.name.trim().is_empty() {
             clip_name.clone()
         } else {
@@ -194,7 +195,7 @@ pub(super) fn split_midi_clip_tracks(
                 min: data.notes.iter().fold(127.0f32, |m, note| m.min(note.note)),
                 max: data.notes.iter().fold(0.0f32, |m, note| m.max(note.note)),
             });
-            clip.color = if pitch_source.is_some() {
+            clip.color = if pitch_source.enabled {
                 "cyan".to_string()
             } else {
                 "blue".to_string()
@@ -840,7 +841,10 @@ pub(super) fn import_midi_as_take(
         if close_gap {
             merged.trim_leading_silence();
         }
-        merged.pitch_source = pitch_source;
+        merged.pitch_source = pitch_source.map_or_else(
+            Default::default,
+            crate::midi_take::PitchSourceState::enabled_with,
+        );
         merged.source_path = source_path.clone();
         merged.preview.enabled = pitch_source.is_none();
         let length = merged.effective_length_sec().max(0.1);
@@ -869,7 +873,10 @@ pub(super) fn import_midi_as_take(
     } else {
         for (position, &index) in indices.iter().enumerate() {
             let mut data = parse_result.track_data[index].clone();
-            data.pitch_source = pitch_source;
+            data.pitch_source = pitch_source.map_or_else(
+            Default::default,
+            crate::midi_take::PitchSourceState::enabled_with,
+        );
             data.preview.enabled = pitch_source.is_none();
             if data.notes.is_empty() {
                 continue;

@@ -1,4 +1,4 @@
-import { normalizeMidiPitchSource, type MidiPitchSourceOptions } from "./pitchSource";
+import { normalizePitchSourceState, type MidiPitchSourceState } from "./pitchSource";
 
 export interface MidiNote {
     startSec: number;
@@ -50,7 +50,7 @@ export interface MidiTakeData {
      * 【为什么不叫 role】角色是互斥的：一条 take 要么是内容、要么是参考。而
      * "这条贝斯既是我要编辑的 MIDI，也是人声音高线的来源"是最常见的需求。
      */
-    pitchSource: MidiPitchSourceOptions | null;
+    pitchSource: MidiPitchSourceState;
     notes: MidiNote[];
     expression: MidiExpressionEvent[];
     lengthSec: number;
@@ -73,8 +73,8 @@ export type ExpressionRoundTrip = "full" | "notesAndControllersOnly";
 export interface MidiTakeSnapshot {
     clipId: string;
     takeId: string;
-    /** 音高来源（`null` = 只是音符内容）。 */
-    pitchSource: MidiPitchSourceOptions | null;
+    /** 音高来源状态（开关 + 规则）。 */
+    pitchSource: MidiPitchSourceState;
     /**
      * 已经压平的派生行。
      *
@@ -192,7 +192,7 @@ export function normalizeMidiTakeSnapshot(raw: unknown): MidiTakeSnapshot {
     return {
         clipId: String(value.clipId ?? value.clip_id ?? ""),
         takeId: String(value.takeId ?? value.take_id ?? ""),
-        pitchSource: normalizeMidiPitchSource(value.pitchSource ?? value.pitch_source),
+        pitchSource: normalizePitchSourceState(value.pitchSource ?? value.pitch_source),
         pitchSourceNotes: (() => {
             const raw = value.pitchSourceNotes ?? value.pitch_source_notes;
             return (Array.isArray(raw) ? raw : [])
@@ -205,7 +205,7 @@ export function normalizeMidiTakeSnapshot(raw: unknown): MidiTakeSnapshot {
                 ? "notesAndControllersOnly"
                 : "full",
         data: {
-            pitchSource: normalizeMidiPitchSource(data.pitchSource ?? data.pitch_source),
+            pitchSource: normalizePitchSourceState(data.pitchSource ?? data.pitch_source),
             notes,
             expression,
             lengthSec: num(

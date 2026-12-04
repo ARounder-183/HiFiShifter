@@ -540,12 +540,15 @@ function buildMockTimeline(): Record<string, unknown> {
         clip.midi_take_length_sec = lengthSec > 0 ? lengthSec : 4;
         clip.midi_take_content_hash = mockMidiHash(notes);
         clip.midi_content_kind = "midi_take";
-        clip.midi_pitch_source = meta.pitchSource != null;
+        clip.midi_pitch_source = {
+            enabled: meta.pitchSource.enabled,
+            options: { ...meta.pitchSource.options },
+        };
         const preview = mockMidiPreviewFor(clipId);
         clip.midi_preview_enabled = preview.enabled;
         clip.midi_preview_gain_db = preview.gainDb;
-        clip.midi_note_data = meta.pitchSource
-            ? mockMidiFlatten(notes, meta.pitchSource)
+        clip.midi_note_data = meta.pitchSource.enabled
+            ? mockMidiFlatten(notes, meta.pitchSource.options)
             : notes.map((note) => ({ ...note }));
     }
 
@@ -604,9 +607,21 @@ interface MockMidiPitchSource {
     fillGaps: boolean;
 }
 
+/** 音高来源状态：开关与规则是两个字段（与内核 `PitchSourceState` 同形）。 */
+interface MockMidiPitchState {
+    enabled: boolean;
+    options: MockMidiPitchSource;
+}
+
+const MOCK_PITCH_OPTIONS_DEFAULT: MockMidiPitchSource = {
+    channels: 0xffff,
+    flatten: "highest",
+    fillGaps: false,
+};
+
 interface MockMidiTakeMeta {
-    /** `null` = 只是音符内容（与"是不是 MIDI Take"正交）。 */
-    pitchSource: MockMidiPitchSource | null;
+    /** 关闭时 `options` 仍然保留（重开不需要重新选规则）。 */
+    pitchSource: MockMidiPitchState;
 }
 
 const mockMidiTakeMeta = new Map<string, MockMidiTakeMeta>();
@@ -641,7 +656,9 @@ function mockMidiPreviewFor(clipId: string): MockMidiPreview {
 function mockMidiMetaFor(clipId: string): MockMidiTakeMeta {
     const existing = mockMidiTakeMeta.get(clipId);
     if (existing) return existing;
-    const created: MockMidiTakeMeta = { pitchSource: null };
+    const created: MockMidiTakeMeta = {
+        pitchSource: { enabled: false, options: { ...MOCK_PITCH_OPTIONS_DEFAULT } },
+    };
     mockMidiTakeMeta.set(clipId, created);
     return created;
 }
@@ -701,9 +718,9 @@ function mockMidiTempoFor(clipId: string): MockMidiTakeTempo {
     return created;
 }
 
-/** 把后端可能传来的来源规则归一成假后端认识的形状。 */
-function mockMidiPitchSourceFrom(value: unknown): MockMidiPitchSource | null {
-    if (value == null || typeof value !== "object") return null;
+/** 把后端可能传来的**规则**归一成假后端认识的形状。 */
+function mockMidiPitchOptionsFrom(value: unknown): MockMidiPitchSource {
+    if (value == null || typeof value !== "object") return { ...MOCK_PITCH_OPTIONS_DEFAULT };
     const record = value as { channels?: unknown; flatten?: unknown; fill_gaps?: unknown };
     const rawChannels = Number(record.channels ?? 0xffff);
     return {
@@ -713,6 +730,29 @@ function mockMidiPitchSourceFrom(value: unknown): MockMidiPitchSource | null {
         flatten: record.flatten === "lowest" ? "lowest" : "highest",
         fillGaps: record.fill_gaps === true,
     };
+}
+
+/**
+ * 把后端可能传来的**状态**归一成假后端认识的形状。
+ *
+ * 同时接受三种历史形状：`{ enabled, options }`、旧规则对象（= 已启用）、
+ * `true` / `false` / `null`。
+ */
+function mockMidiPitchStateFrom(value: unknown): MockMidiPitchState {
+    if (value == null || value === false) {
+        return { enabled: false, options: { ...MOCK_PITCH_OPTIONS_DEFAULT } };
+    }
+    if (value === true) {
+        return { enabled: true, options: { ...MOCK_PITCH_OPTIONS_DEFAULT } };
+    }
+    if (typeof value !== "object") {
+        return { enabled: false, options: { ...MOCK_PITCH_OPTIONS_DEFAULT } };
+    }
+    const record = value as { enabled?: unknown; options?: unknown };
+    if (typeof record.enabled === "boolean") {
+        return { enabled: record.enabled, options: mockMidiPitchOptionsFrom(record.options) };
+    }
+    return { enabled: true, options: mockMidiPitchOptionsFrom(value) };
 }
 
 /** 与内核同一排序：起点升序，同起点按音高。下标操作依赖这个顺序。 */
@@ -866,27 +906,25 @@ function mockMidiSnapshot(clipId: string, takeId: string): Record<string, unknow
     const preview = mockMidiPreviewFor(clipId);
     const tempo = mockMidiTempoFor(clipId);
     const lengthSec = notes.reduce((max, note) => Math.max(max, Number(note.end_sec ?? 0)), 0);
-    const derived = meta.pitchSource ? mockMidiFlatten(notes, meta.pitchSource) : [];
+    const derived = meta.pitchSource.enabled
+        ? mockMidiFlatten(notes, meta.pitchSource.options)
+        : [];
+    const pitchSourcePayload = {
+        enabled: meta.pitchSource.enabled,
+        options: {
+            channels: meta.pitchSource.options.channels,
+            flatten: meta.pitchSource.options.flatten,
+            fill_gaps: meta.pitchSource.options.fillGaps,
+        },
+    };
     return {
         clipId,
         takeId,
-        pitch_source: meta.pitchSource
-            ? {
-                  channels: meta.pitchSource.channels,
-                  flatten: meta.pitchSource.flatten,
-                  fill_gaps: meta.pitchSource.fillGaps,
-              }
-            : null,
+        pitch_source: pitchSourcePayload,
         pitch_source_notes: derived,
         contentHash: mockMidiHash(notes),
         data: {
-            pitch_source: meta.pitchSource
-                ? {
-                      channels: meta.pitchSource.channels,
-                      flatten: meta.pitchSource.flatten,
-                      fill_gaps: meta.pitchSource.fillGaps,
-                  }
-                : null,
+            pitch_source: pitchSourcePayload,
             notes,
             expression: [],
             // 空 take 的长度不能是 0（空内容仍是 MIDI take），至少给一个 4 秒窗口。
@@ -931,7 +969,7 @@ function mockAddMidiClip(args: {
     startSec: number;
     lengthSec: number;
     name?: string;
-    pitchSource?: MockMidiPitchSource | null;
+    pitchSource?: MockMidiPitchState | null;
     notes?: Array<Record<string, unknown>>;
     /**
      * 消费窗口（源域）。缺省 = 未裁剪、未变速的正放片段。
@@ -960,7 +998,7 @@ function mockAddMidiClip(args: {
     const notes = args.notes ?? [];
     sortMockNotes(notes);
     mockMidiNotes.set(id, notes);
-    mockMidiMetaFor(id).pitchSource = args.pitchSource ?? null;
+    mockMidiMetaFor(id).pitchSource = mockMidiPitchStateFrom(args.pitchSource);
     if (args.tempo) mockMidiTakeTempo.set(id, mockMidiTempoFrom(args.tempo));
     const playbackRate =
         Number.isFinite(args.playbackRate) && (args.playbackRate as number) > 0
@@ -1037,7 +1075,8 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
             const notes = mockMidiNotesFor(clipId);
             if (!notes) return { ok: false, error: "clip_not_found" };
             const update = (args[2] ?? {}) as {
-                pitchSource?: unknown;
+                enabled?: unknown;
+                options?: unknown;
                 keepIndices?: number[];
                 expectedContentHash?: string;
             };
@@ -1053,7 +1092,12 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
                     note.muted = !wanted.has(index);
                 });
             }
-            mockMidiMetaFor(clipId).pitchSource = mockMidiPitchSourceFrom(update.pitchSource);
+            // 补丁语义：只改传入的字段（开关与规则互不牵连）。
+            const state = mockMidiMetaFor(clipId).pitchSource;
+            if (typeof update.enabled === "boolean") state.enabled = update.enabled;
+            if (update.options !== undefined) {
+                state.options = mockMidiPitchOptionsFrom(update.options);
+            }
             return { ok: true };
         },
         get_midi_take: (...args: unknown[]) => {
@@ -1124,8 +1168,10 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
                 return { ok: false, error: "midi_pitch_source_stale" };
             }
             const meta = mockMidiMetaFor(clipId);
-            if (!meta.pitchSource) return { ok: false, error: "midi_pitch_source_missing" };
-            const derived = mockMidiFlatten(notes, meta.pitchSource);
+            if (!meta.pitchSource.enabled) {
+                return { ok: false, error: "midi_pitch_source_missing" };
+            }
+            const derived = mockMidiFlatten(notes, meta.pitchSource.options);
             if (derived.length === 0) return { ok: false, error: "midi_pitch_source_empty" };
             const source = (
                 buildMockTimeline() as { clips?: Array<Record<string, unknown>> }
@@ -1158,7 +1204,10 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
                 lengthSec: Number(source.length_sec ?? 4),
                 name: String(request.name ?? "Pitch Source"),
                 // 烘焙出来的片段**自己也是来源**：它的派生行与源片段完全重合。
-                pitchSource: { ...meta.pitchSource },
+                pitchSource: {
+                    enabled: true,
+                    options: { ...meta.pitchSource.options },
+                },
                 notes: derived.map((note) => ({ ...note })),
             });
             return {
@@ -1199,7 +1248,7 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
                 name: args[3] == null ? undefined : String(args[3]),
                 pitchSource:
                     args[4] === true
-                        ? { channels: 0xffff, flatten: "highest", fillGaps: false }
+                        ? { enabled: true, options: { ...MOCK_PITCH_OPTIONS_DEFAULT } }
                         : null,
             });
             return { ...buildMockTimeline(), created_clip_ids: [clipId] };
@@ -1212,7 +1261,7 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
                 name: "Imported MIDI",
                 pitchSource:
                     args[10] === true
-                        ? { channels: 0xffff, flatten: "highest", fillGaps: false }
+                        ? { enabled: true, options: { ...MOCK_PITCH_OPTIONS_DEFAULT } }
                         : null,
                 notes: [
                     { start_sec: 0, end_sec: 1, note: 60, velocity: 100, channel: 0 },

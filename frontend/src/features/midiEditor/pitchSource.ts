@@ -206,3 +206,70 @@ export function pitchSourceMaskLabel(
         .join(separator);
     return format.tVars("midi_pitch_source_mask_list", { channels: list });
 }
+
+/* ─────────────────────────── 来源状态（开关 + 规则） ─────────────────────────── */
+
+/**
+ * 音高来源的**状态**。
+ *
+ * 【为什么不是 `MidiPitchSourceOptions | null`】可空字段把"是否启用"和"用什么
+ * 规则"合成了一件事：关掉来源 = 忘掉规则。用户选过"只要第 3 通道、取最低音"，
+ * 关一次再开就变成整条 take —— 这正是报告 3。
+ *
+ * 现在关闭只翻 `enabled`，`options` 原样保留；重开时规则还在。
+ */
+export interface MidiPitchSourceState {
+    readonly enabled: boolean;
+    readonly options: MidiPitchSourceOptions;
+}
+
+/** 默认状态：关闭 + 出厂规则。 */
+export const DEFAULT_PITCH_SOURCE_STATE: MidiPitchSourceState = {
+    enabled: false,
+    options: DEFAULT_MIDI_PITCH_SOURCE,
+};
+
+/**
+ * 归一化任意载荷成状态。
+ *
+ * 接受的形状：
+ * - `{ enabled, options }`（新）；
+ * - `{ channels, flatten, fill_gaps }`（旧规则形状 = 已启用）；
+ * - `true` / `false` / `null`（更早的布尔载荷）。
+ */
+export function normalizePitchSourceState(value: unknown): MidiPitchSourceState {
+    if (value == null || value === false) return DEFAULT_PITCH_SOURCE_STATE;
+    if (value === true) return { enabled: true, options: DEFAULT_MIDI_PITCH_SOURCE };
+    if (typeof value !== "object") return DEFAULT_PITCH_SOURCE_STATE;
+    const record = value as Record<string, unknown>;
+    if (typeof record.enabled === "boolean") {
+        return {
+            enabled: record.enabled,
+            options: normalizeMidiPitchSource(record.options) ?? DEFAULT_MIDI_PITCH_SOURCE,
+        };
+    }
+    const legacy = normalizeMidiPitchSource(value);
+    return legacy ? { enabled: true, options: legacy } : DEFAULT_PITCH_SOURCE_STATE;
+}
+
+/**
+ * 把一次补丁转成后端载荷（`set_midi_pitch_source` 的第三个参数）。
+ *
+ * 【为什么是补丁】开关与规则是两条独立的写入：关掉来源不应顺手把规则发过去
+ * （那会让"关闭"变成"关闭并重置"），改规则也不应顺手把开关拨一遍。
+ */
+export function toBackendPitchSourceUpdate(update: {
+    readonly enabled?: boolean;
+    readonly options?: MidiPitchSourceOptions;
+}): {
+    enabled?: boolean;
+    options?: { channels: number; flatten: MidiPitchFlattenMode; fill_gaps: boolean };
+} {
+    const out: {
+        enabled?: boolean;
+        options?: { channels: number; flatten: MidiPitchFlattenMode; fill_gaps: boolean };
+    } = {};
+    if (update.enabled !== undefined) out.enabled = update.enabled;
+    if (update.options !== undefined) out.options = toBackendPitchSource(update.options);
+    return out;
+}

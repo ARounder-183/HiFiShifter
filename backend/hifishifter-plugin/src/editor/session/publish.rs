@@ -67,7 +67,7 @@ impl EditorSession {
                     start_sec: clip.start_sec,
                     length_sec: clip.length_sec,
                     active_take_id: clip.active_take_id.clone(),
-                    midi_pitch_source: midi.and_then(|data| data.pitch_source),
+                    midi_pitch_source: midi.map(|data| data.pitch_source).unwrap_or_default(),
                     midi_preview: midi.map(|data| data.preview),
                 }
             })

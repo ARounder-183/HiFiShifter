@@ -2893,7 +2893,14 @@ pub(super) fn dispatch(
                             .find(|take| wanted.is_none_or(|id| take.id == id))
                     })
                     .and_then(|take| take.midi_take.as_ref())
-                    .and_then(|data| data.pitch_source);
+                    .map(|data| {
+                        if data.pitch_source.enabled {
+                            Some(data.pitch_source.options)
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(None);
                 let next = requested.unwrap_or(current);
                 /*
                  * 【`keep_indices` 只在独立 App 里生效】插件里音符的权威在宿主，
@@ -2904,7 +2911,8 @@ pub(super) fn dispatch(
                     &mutable_id,
                     take_id.as_deref(),
                     hifishifter_kernel::state::PitchSourceUpdate {
-                        pitch_source: next,
+                        enabled: Some(next.is_some()),
+                        options: next,
                         keep_indices: None,
                         expected_content_hash: None,
                     },
@@ -2914,7 +2922,7 @@ pub(super) fn dispatch(
                     .edits
                     .lock_or_recover()
                     .midi_pitch_sources
-                    .insert(take_key.clone(), next);
+                    .insert(take_key.clone(), next.map_or_else(Default::default, hifishifter_kernel::midi_take::PitchSourceState::enabled_with));
             } else {
                 // 【补丁语义】只改用户真正动过的字段；音色/复音数等未传字段
                 // 保持原值，不被 MidiPreviewSettings::default() 重置。

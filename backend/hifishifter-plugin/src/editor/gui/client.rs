@@ -2446,7 +2446,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 let pitch_source=request["args"]["pitchSource"].as_bool().unwrap_or(false)
                     .then(hifishifter_kernel::midi_take::PitchSourceOptions::default);
                 let mut data=hifishifter_kernel::midi_take::MidiTakeData::new_midi_take(Vec::new(),length_sec,name.clone());
-                data.pitch_source=pitch_source;
+                data.pitch_source=pitch_source.map_or_else(Default::default,hifishifter_kernel::midi_take::PitchSourceState::enabled_with);
                 data.preview.enabled=pitch_source.is_none();
                 data.refresh_hash();
                 let target=document.ui_tracks.lock_or_recover().values().find(|track|track.id==track_id).map(|track|track.target.clone()).ok_or("MIDI target track not in host inventory")?;
@@ -2458,7 +2458,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 if let Some(source)=pitch_source{
                     document.edits.lock_or_recover().midi_pitch_sources.insert(
                         crate::state_channel::midi_clip_pitch_source_key(&format!("ara-item-{guid}")),
-                        Some(source),
+                        hifishifter_kernel::midi_take::PitchSourceState::enabled_with(source),
                     );
                 }
                 owner.refresh_host_transport();editor.notify_timeline();
@@ -2610,7 +2610,10 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 let requested_source=request["args"]["midiPitchSource"].as_bool();
                 if let Some(as_source)=requested_source{
                     let source=as_source.then(hifishifter_kernel::midi_take::PitchSourceOptions::default);
-                    for data in &mut track_data{data.pitch_source=source;data.preview.enabled=source.is_none();}
+                    for data in &mut track_data{
+                        data.pitch_source=source.map_or_else(Default::default,hifishifter_kernel::midi_take::PitchSourceState::enabled_with);
+                        data.preview.enabled=source.is_none();
+                    }
                 }
                 if close_gap { for data in &mut track_data { data.trim_leading_silence(); } }
                 let target=document.ui_tracks.lock_or_recover().values().find(|track|track.id==track_id).map(|track|track.target.clone()).ok_or("MIDI target track not in host inventory")?;
@@ -2646,7 +2649,9 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                     for guid in &created{
                         edits.midi_pitch_sources.insert(
                             crate::state_channel::midi_clip_pitch_source_key(&format!("ara-item-{guid}")),
-                            Some(hifishifter_kernel::midi_take::PitchSourceOptions::default()),
+                            hifishifter_kernel::midi_take::PitchSourceState::enabled_with(
+                                hifishifter_kernel::midi_take::PitchSourceOptions::default(),
+                            ),
                         );
                     }
                 }

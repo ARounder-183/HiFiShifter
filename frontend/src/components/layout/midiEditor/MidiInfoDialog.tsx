@@ -77,23 +77,23 @@ export function MidiInfoDialog({
                * 音高参考的两行只在角色是 pitch_reference 时出现：普通 MIDI Take
                * 上显示"最高音"只会让用户以为自己已经转了。
                */
-              ...(data.pitchSource != null
+              ...(data.pitchSource?.enabled === true
                   ? ([
                         [
                             t("midi_pitch_source_flatten"),
                             t(
-                                data.pitchSource.flatten === "lowest"
+                                data.pitchSource.options.flatten === "lowest"
                                     ? "midi_pitch_source_lowest"
                                     : "midi_pitch_source_highest",
                             ),
                         ],
                         [
                             t("midi_pitch_source_channels"),
-                            pitchSourceMaskLabel(data.pitchSource, { t, tVars }),
+                            pitchSourceMaskLabel(data.pitchSource.options, { t, tVars }),
                         ],
                         [
                             t("midi_pitch_source_fill_gaps"),
-                            data.pitchSource.fillGaps
+                            data.pitchSource.options.fillGaps
                                 ? t("midi_pitch_source_on")
                                 : t("midi_pitch_source_off"),
                         ],

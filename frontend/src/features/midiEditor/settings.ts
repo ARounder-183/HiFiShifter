@@ -51,6 +51,15 @@ export interface MidiEditorSettings {
     /** 新音符的默认通道（0..15）。 */
     defaultChannel: number;
     /**
+     * **试听总开关**（点击 / 绘制 / 拖动时发一个短音）。
+     *
+     * 【为什么与监听分开】监听（preview.enabled）决定「时间轴播放时这条 MIDI 响不响」，
+     * 试听决定「我点它的时候响不响」。合成一个开关的后果是：关掉监听（很常见的操作，
+     * 因为你在听音频轨）之后，点音符**一声不响** —— 用户以为编辑器坏了。
+     * 两条语义必须两条开关。
+     */
+    auditionEnabled: boolean;
+    /**
      * 拖动绘制越过阈值后是否发一个短音（试听）。
      *
      * 【为什么默认开】画音符时最直接的反馈是"听到它"。它走 MidiAuditionController，
@@ -152,6 +161,7 @@ export const DEFAULT_MIDI_EDITOR_SETTINGS: MidiEditorSettings = {
     noteLength: "1/16",
     defaultVelocity: 100,
     defaultChannel: 0,
+    auditionEnabled: true,
     auditionWhileDrawing: true,
     auditionWhileDragging: true,
     showGhosts: false,
@@ -207,6 +217,7 @@ export function normalizeMidiEditorSettings(
         noteLength: isGridSize(input.noteLength) ? input.noteLength : base.noteLength,
         defaultVelocity: clampInt(input.defaultVelocity, base.defaultVelocity, 0, 127),
         defaultChannel: clampInt(input.defaultChannel, base.defaultChannel, 0, 15),
+        auditionEnabled: bool(input.auditionEnabled, base.auditionEnabled),
         auditionWhileDrawing: bool(input.auditionWhileDrawing, base.auditionWhileDrawing),
         auditionWhileDragging: bool(input.auditionWhileDragging, base.auditionWhileDragging),
         showGhosts: bool(input.showGhosts, base.showGhosts),

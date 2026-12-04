@@ -457,7 +457,10 @@ fn apply_midi_import_pitch_source(result: &mut ReaperImportResult, as_pitch_sour
         let Some(data) = clip.midi_take.as_mut() else {
             continue;
         };
-        data.pitch_source = source;
+        data.pitch_source = source.map_or_else(
+            Default::default,
+            hifishifter_kernel::midi_take::PitchSourceState::enabled_with,
+        );
         if source.is_some() {
             data.preview.enabled = false;
         }

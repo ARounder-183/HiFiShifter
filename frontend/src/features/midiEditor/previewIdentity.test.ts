@@ -36,7 +36,10 @@ describe("resolveMidiPreviewIdentity", () => {
         const identity = resolveMidiPreviewIdentity({
             midiContentKind: "midi_take",
             midiTakeNoteCount: 5000,
-            midiPitchSource: { channels: 1 << 3, flatten: "lowest", fill_gaps: true },
+            midiPitchSource: {
+                enabled: true,
+                options: { channels: 1 << 3, flatten: "lowest", fill_gaps: true },
+            },
         });
         expect(identity).toEqual({
             kind: "midiPitchSource",

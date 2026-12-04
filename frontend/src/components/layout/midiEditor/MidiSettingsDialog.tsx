@@ -112,6 +112,11 @@ export function MidiSettingsDialog({
                         onCheckedChange={(checked) => patchSettings({ showChannelBadge: checked })}
                     />
                     <AppSwitchRow
+                        label={t("midi_settings_audition_enabled")}
+                        checked={settings.auditionEnabled}
+                        onCheckedChange={(checked) => patchSettings({ auditionEnabled: checked })}
+                    />
+                    <AppSwitchRow
                         label={t("midi_settings_audition_while_drawing")}
                         checked={settings.auditionWhileDrawing}
                         onCheckedChange={(checked) =>

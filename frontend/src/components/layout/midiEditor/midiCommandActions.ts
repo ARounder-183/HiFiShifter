@@ -61,11 +61,12 @@ import {
     type MidiTakeSnapshot,
 } from "../../../features/midiEditor/types";
 import {
-    DEFAULT_MIDI_PITCH_SOURCE,
     MIDI_PITCH_SOURCE_ALL_CHANNELS,
+    normalizePitchSourceState,
     pitchSourceChannelMask,
-    toBackendPitchSource,
+    toBackendPitchSourceUpdate,
     type MidiPitchSourceOptions,
+    type MidiPitchSourceState,
 } from "../../../features/midiEditor/pitchSource";
 import {
     applyMidiOpsLocally,
@@ -641,7 +642,7 @@ function selectionChannelMask(ctx: MidiCommandContext): number {
  */
 async function applyPitchSource(
     ctx: MidiCommandContext,
-    next: MidiPitchSourceOptions | null,
+    update: { readonly enabled?: boolean; readonly options?: MidiPitchSourceOptions },
     keepIndices?: readonly number[],
 ) {
     const { clip, dispatch, refreshTake, showError, snapshotRef, t, takeId } = ctx;
@@ -649,7 +650,7 @@ async function applyPitchSource(
     const result = await paramsApi.setMidiPitchSource(
         clip.id,
         takeId || null,
-        next ? toBackendPitchSource(next) : null,
+        toBackendPitchSourceUpdate(update),
         keepIndices ? [...keepIndices] : undefined,
         keepIndices ? (snapshotRef.current?.contentHash ?? undefined) : undefined,
     );
@@ -667,11 +668,25 @@ async function applyPitchSource(
     }
     await dispatch(fetchTimeline());
     await refreshTake({ silent: true });
+    /*
+     * 首次打开来源时把**监听**打开一次（Q4 的答案）。
+     *
+     * 【为什么只做一次】打开来源的语义是「这条 MIDI 现在是别的东西的音高来源」。
+     * 若监听还关着，用户听不到任何变化，会以为没生效。但「之后要不要听」必须交回
+     * 用户 —— 所以只在这次写入后检查一次，不持续强制。
+     */
+    if (update.enabled === true) {
+        const preview = snapshotRef.current?.data?.preview;
+        if (preview && !preview.enabled) {
+            await applyPreview(ctx, { ...preview, enabled: true });
+            ctx.showNotice(t("midi_pitch_source_monitor_on"));
+        }
+    }
 }
 
-/** 当前来源规则（不是来源 ⇒ `null`）。 */
-export function currentPitchSource(ctx: MidiCommandContext): MidiPitchSourceOptions | null {
-    return ctx.snapshotRef.current?.pitchSource ?? null;
+/** 当前来源**状态**（开关 + 规则；关闭时规则仍然在）。 */
+export function currentPitchSourceState(ctx: MidiCommandContext): MidiPitchSourceState {
+    return normalizePitchSourceState(ctx.snapshotRef.current?.pitchSource);
 }
 
 /**
@@ -681,15 +696,16 @@ export function currentPitchSource(ctx: MidiCommandContext): MidiPitchSourceOpti
  * 一个通道上时，取最高音会挑到别的乐器。用户不满意再进设置。
  */
 export async function togglePitchSource(ctx: MidiCommandContext) {
-    if (currentPitchSource(ctx)) {
-        await applyPitchSource(ctx, null);
-        return;
-    }
-    await applyPitchSource(ctx, {
-        channels: selectionChannelMask(ctx),
-        flatten: "highest",
-        fillGaps: false,
-    });
+    /*
+     * 【只翻开关】这是报告 3 的修法：关闭不再等于"忘掉规则"。
+     *
+     * 旧实现在关闭时把整份规则置空，重开时用**当前选区**重新推一遍通道掩码；
+     * 没有选区就退回"全部通道"，于是"选 3 枚音符 → 关 → 不选 → 开"会得到一条
+     * 完全不同的派生线。现在重开拿回的是同一份规则，"哪些音符参与"（静音位）
+     * 也一个都没动过。
+     */
+    const state = currentPitchSourceState(ctx);
+    await applyPitchSource(ctx, { enabled: !state.enabled });
 }
 
 /**
@@ -704,12 +720,8 @@ export async function setPitchSourceFlatten(
     ctx: MidiCommandContext,
     flatten: "highest" | "lowest",
 ) {
-    const current = currentPitchSource(ctx) ?? {
-        channels: selectionChannelMask(ctx),
-        flatten,
-        fillGaps: false,
-    };
-    await applyPitchSource(ctx, { ...current, flatten });
+    const current = currentPitchSourceState(ctx).options;
+    await applyPitchSource(ctx, { enabled: true, options: { ...current, flatten } });
 }
 
 /**
@@ -743,26 +755,31 @@ export async function setPitchSourceOptions(
     ctx: MidiCommandContext,
     options: MidiPitchSourceOptions,
 ) {
-    await applyPitchSource(ctx, options);
+    // 改规则 = 以这条规则打开来源（一次点击、一个撤销步）。
+    await applyPitchSource(ctx, { enabled: true, options });
 }
 
 export async function setPitchSourceAllChannels(ctx: MidiCommandContext) {
-    const current = currentPitchSource(ctx);
-    if (!current) return;
-    await applyPitchSource(ctx, { ...current, channels: MIDI_PITCH_SOURCE_ALL_CHANNELS });
+    const current = currentPitchSourceState(ctx).options;
+    await applyPitchSource(ctx, {
+        enabled: true,
+        options: { ...current, channels: MIDI_PITCH_SOURCE_ALL_CHANNELS },
+    });
 }
 
 export async function togglePitchSourceFillGaps(ctx: MidiCommandContext) {
-    const current = currentPitchSource(ctx);
-    if (!current) return;
-    await applyPitchSource(ctx, { ...current, fillGaps: !current.fillGaps });
+    const current = currentPitchSourceState(ctx).options;
+    await applyPitchSource(ctx, {
+        enabled: true,
+        options: { ...current, fillGaps: !current.fillGaps },
+    });
 }
 
 export async function setPitchSourceFromChannels(ctx: MidiCommandContext) {
-    const current = currentPitchSource(ctx);
+    const current = currentPitchSourceState(ctx).options;
     await applyPitchSource(ctx, {
-        ...(current ?? DEFAULT_MIDI_PITCH_SOURCE),
-        channels: selectionChannelMask(ctx),
+        enabled: true,
+        options: { ...current, channels: selectionChannelMask(ctx) },
     });
 }
 
@@ -776,10 +793,10 @@ export async function setPitchSourceFromChannels(ctx: MidiCommandContext) {
 export async function setPitchSourceFromSelection(ctx: MidiCommandContext) {
     const indices = ctx.selectedIndices();
     if (indices.length === 0) return;
-    const current = currentPitchSource(ctx);
+    const current = currentPitchSourceState(ctx).options;
     await applyPitchSource(
         ctx,
-        { ...(current ?? DEFAULT_MIDI_PITCH_SOURCE), channels: selectionChannelMask(ctx) },
+        { enabled: true, options: { ...current, channels: selectionChannelMask(ctx) } },
         indices,
     );
 }

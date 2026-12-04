@@ -13,7 +13,7 @@
  * 任何与具体窗口绑定的对象。手势快照会作为 Redux action 经 detachBridge 发送。
  */
 
-import type { MidiPitchSourceOptions } from "../midiEditor/pitchSource";
+import type { MidiPitchSourceState } from "../midiEditor/pitchSource";
 
 /** 源域音符/音节片段（参数块投影与 GAME 基线共用）。 */
 export interface ClipSourceNoteSpan {
@@ -61,7 +61,7 @@ export interface ClipSourceTake {
     readonly midiTakeNoteData?: Array<ClipSourceMidiNote>;
     readonly midiTakeLengthSec?: number | null;
     readonly midiContentKind?: "midi_take" | "pitch_reference";
-    readonly midiPitchSource?: MidiPitchSourceOptions | null;
+    readonly midiPitchSource?: MidiPitchSourceState | null;
 }
 
 /**
@@ -138,7 +138,7 @@ export interface ClipSourceGeometry {
     readonly midiTakeNoteData?: Array<ClipSourceMidiNote>;
     readonly midiTakeLengthSec?: number | null;
     readonly midiContentKind?: "midi_take" | "pitch_reference";
-    readonly midiPitchSource?: MidiPitchSourceOptions | null;
+    readonly midiPitchSource?: MidiPitchSourceState | null;
 }
 
 function cloneSpans(

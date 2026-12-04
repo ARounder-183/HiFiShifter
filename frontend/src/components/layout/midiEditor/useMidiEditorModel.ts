@@ -442,8 +442,31 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     const { audition, startAudition, stopAudition, auditionDrawNote, auditionDragNote } =
         useMidiAudition({
             preview,
+            enabled: midiSettings.auditionEnabled,
             auditionWhileDrawing: midiSettings.auditionWhileDrawing,
             auditionWhileDragging: midiSettings.auditionWhileDragging,
+            /*
+             * 来源片段：点音符听到的是**派生行**在这一刻的音高，而不是音符的名义音高。
+             * 派生行由内核给出（snapshot.pitchSourceNotes），这里只做时间查表 ——
+             * 前端不再自己压平一遍（I20）。
+             */
+            resolvePitch: React.useCallback(
+                (note: MidiNote) => {
+                    const state = snapshot?.pitchSource;
+                    if (state == null || !state.enabled) return note.note;
+                    const row = snapshot?.pitchSourceNotes ?? [];
+                    for (const segment of row) {
+                        if (
+                            note.startSec >= segment.startSec - 1e-6 &&
+                            note.startSec < segment.endSec + 1e-6
+                        ) {
+                            return segment.note;
+                        }
+                    }
+                    return note.note;
+                },
+                [snapshot],
+            ),
         });
 
     // ── 状态 ────────────────────────────────────────────────────────
@@ -1027,7 +1050,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         showGhosts,
         showMidiLayer: timelineSnap.showMidiNotesInParamEditor,
         pitchSource: snapshot?.pitchSource != null,
-        pitchSourceOptions: snapshot?.pitchSource ?? null,
+        // 菜单勾选态只认"启用的规则"：关闭时规则仍在，但菜单要显示未勾选。
+        pitchSourceOptions: snapshot?.pitchSource.enabled ? snapshot.pitchSource.options : null,
         selectionChannels,
         visibleChannels: midiSettings.visibleChannels,
         clipboardCount: noteClipboard.length,
@@ -1586,10 +1610,11 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
          * 同一套（`derivePitchRow` ↔ 内核 `flatten_with`，共享夹具钉住）。
          */
         readPitchSource: React.useCallback(() => {
-            const options = snapshot?.pitchSource ?? null;
-            if (options == null) return null;
+            // 画布要的是**规则**（参与状态与派生线都用它）；关闭时没有派生线。
+            const state = snapshot?.pitchSource;
+            if (state == null || !state.enabled) return null;
             return {
-                options,
+                options: state.options,
                 expression: snapshot?.data.expression ?? EMPTY_EXPRESSION_EVENTS,
                 pitchBendRanges: snapshot?.data.pitchBendRanges ?? DEFAULT_PITCH_BEND_RANGES,
             };

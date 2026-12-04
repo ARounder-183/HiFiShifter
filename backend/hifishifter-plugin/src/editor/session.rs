@@ -694,7 +694,7 @@ pub(crate) struct UiClip {
     /// 音高来源、试听设置是什么"，而它此前为此取 `timeline` 锁 —— 那把锁会被
     /// 会话 actor 在整份投影期间持有（见 [`UiIndex`]）。两者都在发布时已知，
     /// 没有理由让宿主线程再问一次时间线。
-    pub(crate) midi_pitch_source: Option<hifishifter_kernel::midi_take::PitchSourceOptions>,
+    pub(crate) midi_pitch_source: hifishifter_kernel::midi_take::PitchSourceState,
     /// 活动 take 的 MIDI 试听设置（与 `midi_pitch_source` 同源、同一次发布写入）。
     /// `None` = 这条片段没有 MIDI 内容。
     pub(crate) midi_preview: Option<hifishifter_kernel::midi_take::MidiPreviewSettings>,

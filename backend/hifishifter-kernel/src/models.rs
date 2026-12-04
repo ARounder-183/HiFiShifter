@@ -94,7 +94,7 @@ pub struct TimelineClipTake {
     /// 而"画成什么样"由 `channels` / `flatten` / `fill_gaps` 三个字段决定。
     /// 发规则（3 个标量）比发结果（压平后上万段）小三个数量级。
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub midi_pitch_source: Option<crate::midi_take::PitchSourceOptions>,
+    pub midi_pitch_source: Option<crate::midi_take::PitchSourceState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub midi_take_note_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -162,7 +162,7 @@ impl TimelineClipTake {
                 crate::state::MidiContentKind::MidiTake => "midi_take".to_string(),
                 crate::state::MidiContentKind::PitchReference => "pitch_reference".to_string(),
             }),
-            midi_pitch_source: take.midi_take.as_ref().and_then(|data| data.pitch_source),
+            midi_pitch_source: take.midi_take.as_ref().map(|data| data.pitch_source),
             midi_take_note_count: take.midi_take.as_ref().map(|data| data.notes.len()),
             midi_take_length_sec: take
                 .midi_take
@@ -301,7 +301,7 @@ pub struct TimelineClip {
     /// 而"画成什么样"由 `channels` / `flatten` / `fill_gaps` 三个字段决定。
     /// 发规则（3 个标量）比发结果（压平后上万段）小三个数量级。
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub midi_pitch_source: Option<crate::midi_take::PitchSourceOptions>,
+    pub midi_pitch_source: Option<crate::midi_take::PitchSourceState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub midi_take_note_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]

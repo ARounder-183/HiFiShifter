@@ -45,12 +45,27 @@ export interface MidiAuditionApi {
 export function useMidiAudition(args: {
     /** 草稿优先的试听设置（`previewDraft ?? snapshot.data.preview`）。 */
     readonly preview: MidiPreviewSettings | null;
+    /**
+     * **试听总开关**（设置项）。
+     *
+     * 【为什么不再读 preview.enabled】那个字段是**监听**（时间轴播放时响不响）。
+     * 用它当试听开关的后果是：为了听清音频轨而关掉监听之后，点音符一声不响 ——
+     * 用户以为编辑器坏了。两条语义两条开关（见 MidiEditorSettings.auditionEnabled）。
+     */
+    readonly enabled: boolean;
     /** 绘制时是否试听（设置里的一个开关）。 */
     readonly auditionWhileDrawing: boolean;
     /** 拖动已有音符时音高变化是否试听（设置项，默认开）。 */
     readonly auditionWhileDragging: boolean;
+    /**
+     * 音高来源片段：把「被点的音符」映射成**那一刻实际发声的派生音高**。
+     *
+     * 【为什么必须有】来源片段响的不是这些音符，而是压平后的那条线。点一枚音符
+     * 却听到它的名义音高，等于对用户撒谎 —— 而且他会据此判断自己改错了音。
+     */
+    readonly resolvePitch?: (note: MidiNote) => number;
 }): MidiAuditionApi {
-    const { auditionWhileDragging, auditionWhileDrawing, preview } = args;
+    const { auditionWhileDragging, auditionWhileDrawing, enabled, preview, resolvePitch } = args;
 
     /**
      * 每块面板一个试听控制器。
@@ -76,12 +91,17 @@ export function useMidiAudition(args: {
      * 【为什么只在这里调一次】绘制期间音高由按下时的锚点锁定，草稿每帧只改终点；
      * 重复 start 会让每一帧都重新起振。手势收尾统一 stopAll（见 finishGesture）。
      */
+    const pitchOf = React.useCallback(
+        (note: MidiNote) => (resolvePitch ? resolvePitch(note) : note.note),
+        [resolvePitch],
+    );
+
     const auditionDrawNote = React.useCallback(
         (note: MidiNote) => {
             if (!auditionWhileDrawing) return;
-            startAudition(note.note, note.velocity, note.channel);
+            startAudition(pitchOf(note), note.velocity, note.channel);
         },
-        [auditionWhileDrawing, startAudition],
+        [auditionWhileDrawing, pitchOf, startAudition],
     );
 
     /**
@@ -99,7 +119,7 @@ export function useMidiAudition(args: {
                 return;
             }
             if (!auditionWhileDragging) return;
-            const pitch = Math.round(note.note);
+            const pitch = Math.round(pitchOf(note));
             const now = typeof performance !== "undefined" ? performance.now() : Date.now();
             const previous = dragAuditionRef.current;
             // 同一音高：不重复起振（拖动时每帧都会走到这里）。
@@ -112,19 +132,20 @@ export function useMidiAudition(args: {
             dragAuditionRef.current = { pitch, at: now };
             startAudition(pitch, note.velocity, note.channel);
         },
-        [auditionWhileDragging, startAudition],
+        [auditionWhileDragging, pitchOf, startAudition],
     );
 
     const auditionSettings = React.useMemo<MidiAuditionSettings | null>(() => {
         if (!preview) return null;
         return {
-            enabled: preview.enabled,
+            // 试听只认**自己的**开关；监听（preview.enabled）与它无关。
+            enabled,
             gainDb: preview.gainDb,
             timbre: preview.timbre,
             polyphony: preview.polyphony,
             channels: preview.channels,
         };
-    }, [preview]);
+    }, [enabled, preview]);
     React.useEffect(() => {
         if (!auditionSettings) return;
         audition.setSettings(auditionSettings);

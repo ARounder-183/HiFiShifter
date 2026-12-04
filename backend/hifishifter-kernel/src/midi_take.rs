@@ -81,6 +81,77 @@ pub struct PitchSourceOptions {
     pub fill_gaps: bool,
 }
 
+/// 音高来源的**状态**：开关与规则是两个字段。
+///
+/// 【为什么不是 Option<PitchSourceOptions>】「是否启用」与「用什么规则」是两个
+/// 问题。合成一个可空字段的后果是：关掉来源就等于**忘掉规则**，重开时只能拿
+/// 当前选区重新猜一遍 —— 用户明明选过「只要第 3 通道、取最低音」，关一次再开
+/// 就变成了整条 take。
+///
+/// 现在关闭只翻 enabled，options 原样保留。它同时是「关闭来源不改动任何音符」
+/// 的前提：开关不是内容，只是这条内容的一个只读投影开关。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct PitchSourceState {
+    /// 是否作为音高来源参与派生 / 装配 / 导出。
+    pub enabled: bool,
+    /// 派生规则。关闭时仍然保留（见类型说明）。
+    pub options: PitchSourceOptions,
+}
+
+impl Default for PitchSourceState {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            options: PitchSourceOptions::default(),
+        }
+    }
+}
+
+impl PitchSourceState {
+    /// 启用并给出规则（菜单里「选一个规则」= 一次点击同时打开）。
+    pub fn enabled_with(options: PitchSourceOptions) -> Self {
+        Self {
+            enabled: true,
+            options,
+        }
+    }
+
+    /// 是否是「出厂默认」（关闭且规则也是默认）—— 落盘时省略这种状态。
+    pub fn is_default(&self) -> bool {
+        !self.enabled && self.options == PitchSourceOptions::default()
+    }
+}
+
+/// 旧工程里的两种形状，读到就折算成 PitchSourceState。
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PitchSourceStateRepr {
+    /// 新形状：{ enabled, options }。enabled 必填，否则任何对象都能匹配。
+    State {
+        enabled: bool,
+        #[serde(default)]
+        options: PitchSourceOptions,
+    },
+    /// 旧形状：{ channels, flatten, fill_gaps } = 已启用。
+    Legacy(PitchSourceOptions),
+}
+
+impl<'de> Deserialize<'de> for PitchSourceState {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let repr = PitchSourceStateRepr::deserialize(deserializer)?;
+        Ok(match repr {
+            PitchSourceStateRepr::State { enabled, options } => Self { enabled, options },
+            PitchSourceStateRepr::Legacy(options) => Self {
+                enabled: true,
+                options,
+            },
+        })
+    }
+}
+
 /// 全部 16 个通道都参与派生。
 pub fn default_pitch_source_channels() -> u16 {
     0xFFFF
@@ -338,12 +409,12 @@ pub fn default_pitch_bend_ranges() -> [f32; 16] {
 /// `length_sec` 是内容总长度，空 MIDI item 也仍然可循环/裁剪。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MidiTakeData {
-    /// 音高来源（None = 只是音符内容）。派生规则，**不是**内容。
+    /// 音高来源的状态（开关 + 规则）。派生规则，**不是**内容。
     ///
-    /// 【为什么不进 content_hash】改了来源通道，音符一个都没变，撤销栈里不该
-    /// 出现一次“内容变更”。派生规则与内容正交，见 [`Self::refresh_hash`]。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pitch_source: Option<PitchSourceOptions>,
+    /// 【为什么不进 content_hash】改了来源通道或开关，音符一个都没变，撤销栈里
+    /// 不该出现一次「内容变更」。派生规则与内容正交，见 refresh_hash。
+    #[serde(default, skip_serializing_if = "PitchSourceState::is_default")]
+    pub pitch_source: PitchSourceState,
 
     /// 旧工程迁移：读到 `role` 就折算进 `pitch_source`，随后清空，永不落盘。
     #[serde(default, skip_serializing, rename = "role")]
@@ -415,7 +486,7 @@ impl MidiTakeData {
     pub fn from_legacy_notes(notes: Vec<MidiNoteEvent>, fill_gaps: bool, name: String) -> Self {
         let length_sec = notes.iter().map(|n| n.end_sec).fold(0.0f64, f64::max);
         Self {
-            pitch_source: Some(PitchSourceOptions {
+            pitch_source: PitchSourceState::enabled_with(PitchSourceOptions {
                 fill_gaps,
                 ..PitchSourceOptions::default()
             }),
@@ -442,7 +513,7 @@ impl MidiTakeData {
 
     pub fn new_midi_take(notes: Vec<MidiNoteEvent>, length_sec: f64, name: String) -> Self {
         let mut data = Self {
-            pitch_source: None,
+            pitch_source: PitchSourceState::default(),
             notes,
             length_sec,
             name,
@@ -454,13 +525,16 @@ impl MidiTakeData {
     }
 
     /// 这条 take 是不是音高来源（I20 的唯一判据）。
+    ///
+    /// 【只看 enabled】规则是否存在不再等于「是不是来源」：关闭之后规则仍被
+    /// 保留（见 PitchSourceState），判据必须只看开关。
     pub fn has_pitch_source(&self) -> bool {
-        self.pitch_source.is_some()
+        self.pitch_source.enabled
     }
 
     /// 只是音符内容、不是来源（旧二态入口读它）。
     pub fn is_pure_midi_take(&self) -> bool {
-        self.pitch_source.is_none()
+        !self.pitch_source.enabled
     }
 
     pub fn effective_length_sec(&self) -> f64 {
@@ -555,13 +629,13 @@ impl MidiTakeData {
     fn migrate_legacy_pitch_source(&mut self) {
         let legacy_role = self.legacy_role.take();
         let legacy = self.legacy_pitch_reference.take();
-        if self.pitch_source.is_some() {
+        if self.pitch_source.enabled {
             return;
         }
         if !matches!(legacy_role, Some(MidiTakeRole::PitchReference)) {
             return;
         }
-        self.pitch_source = Some(PitchSourceOptions {
+        self.pitch_source = PitchSourceState::enabled_with(PitchSourceOptions {
             channels: legacy
                 .as_ref()
                 .map(|options| match options.flatten {
@@ -765,8 +839,10 @@ impl MidiTakeData {
 
     /// 这条 take 的派生行（None = 不是音高来源）。
     pub fn pitch_source_notes(&self) -> Option<Vec<MidiNoteEvent>> {
-        let options = self.pitch_source?;
-        Some(self.flatten_with(options))
+        if !self.pitch_source.enabled {
+            return None;
+        }
+        Some(self.flatten_with(self.pitch_source.options))
     }
 
     /// 按给定规则压平。**唯一的 flatten 实现**（I20）。
@@ -885,7 +961,7 @@ impl MidiTakeData {
 impl Default for MidiTakeData {
     fn default() -> Self {
         Self {
-            pitch_source: None,
+            pitch_source: PitchSourceState::default(),
             legacy_role: None,
             legacy_pitch_reference: None,
             notes: Vec::new(),
@@ -932,7 +1008,7 @@ mod tests {
     #[test]
     fn pitch_source_defaults_to_none() {
         let data = MidiTakeData::new_midi_take(vec![note(0.0, 1.0, 60.0, 0)], 1.0, "x".into());
-        assert!(data.pitch_source.is_none());
+        assert!(!data.pitch_source.enabled);
         assert!(data.is_pure_midi_take());
         assert!(data.pitch_source_notes().is_none());
         assert!(data.legacy_mirror_notes().is_none());
@@ -950,7 +1026,7 @@ mod tests {
             1.0,
             "x".into(),
         );
-        data.pitch_source = Some(masked(1 << 2));
+        data.pitch_source = PitchSourceState::enabled_with(masked(1 << 2));
         let derived = data.pitch_source_notes().unwrap();
         assert!(!derived.is_empty());
         assert!(derived.iter().all(|event| event.channel == 2));
@@ -965,7 +1041,7 @@ mod tests {
             1.0,
             "x".into(),
         );
-        data.pitch_source = Some(PitchSourceOptions::default());
+        data.pitch_source = PitchSourceState::enabled_with(PitchSourceOptions::default());
         assert!(data
             .pitch_source_notes()
             .unwrap()
@@ -985,10 +1061,10 @@ mod tests {
         let mut data = MidiTakeData::new_midi_take(vec![note(0.0, 1.0, 60.0, 0)], 1.0, "x".into());
         data.refresh_hash();
         let before = data.content_hash.clone();
-        data.pitch_source = Some(masked(1 << 3));
+        data.pitch_source = PitchSourceState::enabled_with(masked(1 << 3));
         data.refresh_hash();
         assert_eq!(data.content_hash, before);
-        data.pitch_source = None;
+        data.pitch_source = PitchSourceState::default();
         data.refresh_hash();
         assert_eq!(data.content_hash, before);
     }
@@ -1005,7 +1081,8 @@ mod tests {
         });
         let mut data: MidiTakeData = serde_json::from_value(json).unwrap();
         data.normalize();
-        let source = data.pitch_source.expect("旧角色必须迁移成来源");
+        assert!(data.pitch_source.enabled, "旧角色必须迁移成来源");
+        let source = data.pitch_source.options;
         assert_eq!(source.channels, 1 << 2);
         assert_eq!(source.flatten, MidiFlattenMode::Highest);
         assert!(source.fill_gaps);
@@ -1022,7 +1099,7 @@ mod tests {
         ] {
             let mut data: MidiTakeData = serde_json::from_value(json).unwrap();
             data.normalize();
-            assert!(data.pitch_source.is_none());
+            assert!(!data.pitch_source.enabled);
         }
     }
 
@@ -1039,7 +1116,9 @@ mod tests {
         let written = serde_json::to_value(&data).unwrap();
         assert!(written.get("role").is_none(), "旧 role 不得回写");
         assert!(written.get("pitch_reference").is_none(), "旧选项不得回写");
-        assert_eq!(written["pitch_source"]["flatten"], "lowest");
+        // 落盘形状是 { enabled, options }：开关与规则分开存，关掉也不会丢规则。
+        assert_eq!(written["pitch_source"]["enabled"], true);
+        assert_eq!(written["pitch_source"]["options"]["flatten"], "lowest");
     }
 
     /// 关掉来源之后音符一枚都不少（旧实现的真实用户期待）。
@@ -1047,9 +1126,9 @@ mod tests {
     fn disabling_the_source_keeps_every_note() {
         let notes = vec![note(0.0, 1.0, 60.0, 0), note(0.5, 1.5, 64.0, 1)];
         let mut data = MidiTakeData::new_midi_take(notes.clone(), 2.0, "x".into());
-        data.pitch_source = Some(PitchSourceOptions::default());
+        data.pitch_source = PitchSourceState::enabled_with(PitchSourceOptions::default());
         let before = data.notes.clone();
-        data.pitch_source = None;
+        data.pitch_source = PitchSourceState::default();
         assert_eq!(data.notes, before);
         assert_eq!(data.notes, notes);
     }
@@ -1061,9 +1140,9 @@ mod tests {
             1.0,
             "x".into(),
         );
-        data.pitch_source = Some(PitchSourceOptions::default());
+        data.pitch_source = PitchSourceState::enabled_with(PitchSourceOptions::default());
         assert_eq!(data.pitch_source_notes().unwrap()[1].note, 72.0);
-        data.pitch_source = Some(PitchSourceOptions {
+        data.pitch_source = PitchSourceState::enabled_with(PitchSourceOptions {
             flatten: MidiFlattenMode::Lowest,
             ..PitchSourceOptions::default()
         });
@@ -1078,7 +1157,7 @@ mod tests {
     #[test]
     fn an_empty_mask_yields_an_empty_derivation() {
         let mut data = MidiTakeData::new_midi_take(vec![note(0.0, 1.0, 60.0, 0)], 1.0, "x".into());
-        data.pitch_source = Some(masked(0));
+        data.pitch_source = PitchSourceState::enabled_with(masked(0));
         assert!(data.pitch_source_notes().unwrap().is_empty());
     }
 
@@ -1113,7 +1192,8 @@ mod tests {
     #[test]
     fn legacy_notes_become_a_pitch_source_even_when_empty() {
         let data = MidiTakeData::from_legacy_notes(vec![note(0.0, 1.0, 60.0, 0)], true, "x".into());
-        let source = data.pitch_source.expect("旧镜像按历史语义就是音高来源");
+        assert!(data.pitch_source.enabled, "旧镜像按历史语义就是音高来源");
+        let source = data.pitch_source.options;
         assert!(source.fill_gaps);
         assert_eq!(data.legacy_mirror_notes().unwrap().len(), 1);
     }
@@ -1296,7 +1376,7 @@ mod tests {
     #[test]
     fn pitch_zero_is_a_real_pitch() {
         let mut data = MidiTakeData::new_midi_take(vec![note(0.0, 1.0, 0.0, 0)], 1.0, "x".into());
-        data.pitch_source = Some(PitchSourceOptions::default());
+        data.pitch_source = PitchSourceState::enabled_with(PitchSourceOptions::default());
         let derived = data.pitch_source_notes().unwrap();
         assert_eq!(derived.len(), 1);
         assert_eq!(derived[0].note, 0.0);

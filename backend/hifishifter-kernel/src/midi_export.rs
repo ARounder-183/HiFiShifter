@@ -1372,6 +1372,7 @@ pub fn export_pitch_to_midi(
 #[cfg(test)]
 mod tests {
     use super::TempoTickConverter;
+    use crate::midi_take::PitchSourceState;
     use crate::state::{TempoPointData, TimelineState};
 
     fn point(id: &str, position_sec: f64, bpm: f64) -> TempoPointData {
@@ -1523,7 +1524,7 @@ mod tests {
             },
         ];
         let mut data = crate::midi_take::MidiTakeData::from_legacy_notes(notes, false, "T".into());
-        data.pitch_source = None;
+        data.pitch_source = PitchSourceState::default();
         data.source_bpm = 120.0;
         data.ticks_per_beat = 480;
         data.length_sec = 1.0;

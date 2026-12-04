@@ -147,7 +147,7 @@ pub struct EditState {
     /// 用户选完通道 3 之后下一次刷新就回到全部通道。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub midi_pitch_sources:
-        BTreeMap<String, Option<hifishifter_kernel::midi_take::PitchSourceOptions>>,
+        BTreeMap<String, hifishifter_kernel::midi_take::PitchSourceState>,
     /// 旧存档：MIDI 角色表。读到就折算进 `midi_pitch_sources`，随后清空。
     #[serde(default, skip_serializing, rename = "midi_roles")]
     pub legacy_midi_roles: BTreeMap<String, hifishifter_kernel::midi_take::MidiTakeRole>,
@@ -820,6 +820,7 @@ impl EditState {
             let decided = self.midi_pitch_sources.get(&key).or(fallback);
             if let Some(source) = decided {
                 if let Some(data) = take.midi_take.as_mut() {
+                    // 补丁语义：私有表只决定「是不是来源」与规则，不覆盖 take 的其它字段。
                     data.pitch_source = *source;
                 }
             }
@@ -1071,7 +1072,12 @@ impl EditState {
             };
             self.midi_pitch_sources
                 .entry(normalize_midi_key(&key))
-                .or_insert(source);
+                .or_insert_with(|| {
+                    source.map_or_else(
+                        Default::default,
+                        hifishifter_kernel::midi_take::PitchSourceState::enabled_with,
+                    )
+                });
         }
     }
 

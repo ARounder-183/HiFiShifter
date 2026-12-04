@@ -28,7 +28,7 @@
  * 4. 都不是 ⇒ 音频。
  */
 import { resolveClipContentKind } from "../../utils/clipContentKind";
-import { normalizeMidiPitchSource, type MidiPitchSourceOptions } from "./pitchSource";
+import { normalizePitchSourceState, type MidiPitchSourceOptions } from "./pitchSource";
 
 /** 一条片段在**预览**上的身份（四选一，互斥）。 */
 export type MidiPreviewIdentity =
@@ -74,9 +74,10 @@ export function resolveMidiPreviewIdentity(
     if (!clip) return { kind: "audio" };
     const content = resolveClipContentKind(clip);
     const noteCount = Math.max(0, Number(clip.midiTakeNoteCount ?? 0) || 0);
-    const options = normalizeMidiPitchSource(clip.midiPitchSource);
-    if (options != null && content !== "audio") {
-        return { kind: "midiPitchSource", options, noteCount };
+    // 判据只看 `enabled`：规则存在 ≠ 是来源（关闭后规则仍被保留，见 PitchSourceState）。
+    const pitchSource = normalizePitchSourceState(clip.midiPitchSource);
+    if (pitchSource.enabled && content !== "audio") {
+        return { kind: "midiPitchSource", options: pitchSource.options, noteCount };
     }
     if (content === "pitch_reference") return { kind: "midiPitchReference" };
     // 旧镜像兜底：有镜像音符 = 音高参考（见 `midiNoteData` 的说明）。

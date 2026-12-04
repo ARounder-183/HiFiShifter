@@ -576,18 +576,15 @@ export const ClipContextMenu: React.FC<{
             const active =
                 clip.takes?.find((take) => take.id === clip.activeTakeId) ?? clip.takes?.[0];
             void paramsApi
-                .setMidiPitchSource(clip.id, active?.id ?? null, {
-                    channels: 0xffff,
-                    flatten: "highest",
-                    fill_gaps: false,
-                })
+                // 只打开开关：已选好的规则（通道 / 压平）必须原样保留。
+                .setMidiPitchSource(clip.id, active?.id ?? null, { enabled: true })
                 .then(() => void dispatch(fetchTimeline()));
         },
         "midi-clear-pitch-ref": () => {
             const active =
                 clip.takes?.find((take) => take.id === clip.activeTakeId) ?? clip.takes?.[0];
             void paramsApi
-                .setMidiPitchSource(clip.id, active?.id ?? null, null)
+                .setMidiPitchSource(clip.id, active?.id ?? null, { enabled: false })
                 .then(() => void dispatch(fetchTimeline()));
         },
         "quick-export": () => onQuickExport(anyPitch ? audioOnlyIds : ids),

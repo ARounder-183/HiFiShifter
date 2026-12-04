@@ -7,7 +7,7 @@
 use super::model::*;
 use crate::midi_edit::{apply_patch, MidiEditPatch};
 use crate::midi_import::MidiNoteEvent;
-use crate::midi_take::{ExpressionRoundTrip, MidiTakeData, PitchSourceOptions};
+use crate::midi_take::{ExpressionRoundTrip, MidiTakeData, PitchSourceOptions, PitchSourceState};
 use serde::{Deserialize, Serialize};
 
 /// 设置音高来源的一次请求（I20）。
@@ -18,9 +18,15 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PitchSourceUpdate {
-    /// 新的来源规则；`None` = 关掉来源（内容一个音符都不动）。
+    /// 开关的补丁；`None` = 不改开关。
+    ///
+    /// 【为什么开关与规则要分开传】关掉来源只应翻这一位，规则必须原样留下。
+    /// 合成一个可空字段时，"关掉"与"忘掉规则"是同一次写入 —— 重开就只能重新猜。
     #[serde(default)]
-    pub pitch_source: Option<PitchSourceOptions>,
+    pub enabled: Option<bool>,
+    /// 规则的补丁；`None` = 不改规则。
+    #[serde(default)]
+    pub options: Option<PitchSourceOptions>,
     /// `Some(indices)` ⇒ 只让这些音符参与派生，其余静音。
     #[serde(default)]
     pub keep_indices: Option<Vec<usize>>,
@@ -77,8 +83,8 @@ pub struct BakePitchSourceOutcome {
 pub struct MidiTakeSnapshot {
     pub clip_id: String,
     pub take_id: String,
-    /// 音高来源（None = 只是音符内容）。派生规则，**不是**内容（I20）。
-    pub pitch_source: Option<PitchSourceOptions>,
+    /// 音高来源的状态（开关 + 规则）。派生规则，**不是**内容（I20）。
+    pub pitch_source: PitchSourceState,
     /// 已经压平的派生行。
     ///
     /// 【为什么放进快照】卷帘要画派生线、设置对话框要预览、时间轴要画曲线，
@@ -159,9 +165,10 @@ impl TimelineState {
         request: &BakePitchSourceRequest,
     ) -> Result<(), String> {
         let data = self.midi_take_content(&request.source_clip_id, request.take_id.as_deref())?;
-        let options = data
-            .pitch_source
-            .ok_or_else(|| "midi_pitch_source_missing".to_string())?;
+        if !data.pitch_source.enabled {
+            return Err("midi_pitch_source_missing".to_string());
+        }
+        let options = data.pitch_source.options;
         if !request.expected_content_hash.is_empty()
             && data.content_hash != request.expected_content_hash
         {
@@ -268,7 +275,7 @@ impl TimelineState {
     /// 新建一个空白 MIDI Clip。
     ///
     /// 空内容仍是 MIDI Take：`length_sec` 由用户给定并保留，不因“没有音符”变成 0。
-    /// `pitch_source = Some(..)` 表示“建出来就是音高来源”（默认关试听）。
+    /// `pitch_source = PitchSourceState::enabled_with(..)` 表示“建出来就是音高来源”（默认关试听）。
     /// 返回值是新建 Clip 的 id。
     pub fn create_midi_clip(
         &mut self,
@@ -286,8 +293,12 @@ impl TimelineState {
         }
         let length = length_sec.clamp(0.01, 86_400.0);
         let mut data = MidiTakeData::new_midi_take(Vec::new(), length, name.clone());
-        data.pitch_source = pitch_source;
-        data.preview.enabled = pitch_source.is_none();
+        // 参数是"建出来就是来源"的便捷形状：Some = 启用并带上规则。
+        data.pitch_source = match pitch_source {
+            Some(options) => PitchSourceState::enabled_with(options),
+            None => PitchSourceState::default(),
+        };
+        data.preview.enabled = !data.pitch_source.enabled;
         data.refresh_hash();
         let clip_id = self.add_clip(
             track_id,
@@ -366,9 +377,10 @@ impl TimelineState {
             .as_ref()
             .ok_or_else(|| "not_a_midi_take".to_string())?
             .clone();
-        let options = data
-            .pitch_source
-            .ok_or_else(|| "midi_pitch_source_missing".to_string())?;
+        if !data.pitch_source.enabled {
+            return Err("midi_pitch_source_missing".to_string());
+        }
+        let options = data.pitch_source.options;
         if !request.expected_content_hash.is_empty()
             && data.content_hash != request.expected_content_hash
         {
@@ -415,7 +427,7 @@ impl TimelineState {
             None,
         );
         let mut next = MidiTakeData::new_midi_take(notes.clone(), source.length_sec, name);
-        next.pitch_source = Some(options);
+        next.pitch_source = PitchSourceState::enabled_with(options);
         next.preview.enabled = false;
         next.source_bpm = data.source_bpm;
         next.ticks_per_beat = data.ticks_per_beat;
@@ -462,8 +474,10 @@ mod tests {
     }
 
     fn update(options: Option<PitchSourceOptions>) -> PitchSourceUpdate {
+        // 旧测试的口径：Some = 打开并给出规则，None = 关掉（规则保留）。
         PitchSourceUpdate {
-            pitch_source: options,
+            enabled: Some(options.is_some()),
+            options,
             keep_indices: None,
             expected_content_hash: None,
         }
@@ -487,7 +501,7 @@ mod tests {
         let snapshot = state.midi_take_snapshot(&clip, None).unwrap();
         assert!(snapshot.data.notes.is_empty());
         assert_eq!(snapshot.data.length_sec, 4.0);
-        assert!(snapshot.pitch_source.is_none());
+        assert!(!snapshot.pitch_source.enabled);
         assert!(snapshot.pitch_source_notes.is_empty());
         assert!(!snapshot.content_hash.is_empty());
     }
@@ -527,7 +541,7 @@ mod tests {
             .set_midi_pitch_source(&clip, None, update(Some(PitchSourceOptions::default())))
             .unwrap();
         let snapshot = state.midi_take_snapshot(&clip, None).unwrap();
-        assert!(snapshot.pitch_source.is_some());
+        assert!(snapshot.pitch_source.enabled);
         let next = state
             .edit_midi_take(
                 &clip,
@@ -661,7 +675,7 @@ mod tests {
             )
             .unwrap();
         let snapshot = state.midi_take_snapshot(&clip, None).unwrap();
-        let source = snapshot.pitch_source.unwrap();
+        let source = snapshot.pitch_source.options;
         assert_eq!(source.channels, 1 << 2);
         assert_eq!(source.flatten, MidiFlattenMode::Lowest);
         assert!(source.fill_gaps);
@@ -669,7 +683,7 @@ mod tests {
         // 关掉来源：内容一个音符都不少。
         state.set_midi_pitch_source(&clip, None, update(None)).unwrap();
         let snapshot = state.midi_take_snapshot(&clip, None).unwrap();
-        assert!(snapshot.pitch_source.is_none());
+        assert!(!snapshot.pitch_source.enabled);
         assert!(snapshot.pitch_source_notes.is_empty());
         assert!(state
             .clips
@@ -698,14 +712,15 @@ mod tests {
                 &clip,
                 None,
                 PitchSourceUpdate {
-                    pitch_source: Some(PitchSourceOptions::default()),
+                    enabled: Some(true),
+                    options: Some(PitchSourceOptions::default()),
                     keep_indices: Some(vec![0, 2]),
                     expected_content_hash: Some(snapshot.content_hash.clone()),
                 },
             )
             .unwrap();
         let next = state.midi_take_snapshot(&clip, None).unwrap();
-        assert!(next.pitch_source.is_some());
+        assert!(next.pitch_source.enabled);
         assert_eq!(next.data.notes.len(), 3, "静音不是删除");
         assert_eq!(
             next.data.notes.iter().filter(|n| n.muted).count(),
@@ -736,7 +751,8 @@ mod tests {
                 &clip,
                 None,
                 PitchSourceUpdate {
-                    pitch_source: Some(PitchSourceOptions::default()),
+                    enabled: Some(true),
+                    options: Some(PitchSourceOptions::default()),
                     keep_indices: Some(vec![0]),
                     expected_content_hash: Some("not-the-hash".into()),
                 },
@@ -744,7 +760,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(error, "midi_pitch_source_stale");
         let snapshot = state.midi_take_snapshot(&clip, None).unwrap();
-        assert!(snapshot.pitch_source.is_none(), "失败的更新不得留下来源");
+        assert!(!snapshot.pitch_source.enabled, "失败的更新不得留下来源");
         assert!(
             snapshot.data.notes.iter().all(|note| !note.muted),
             "失败的更新不得留下静音"
@@ -768,7 +784,8 @@ mod tests {
                 &clip,
                 None,
                 PitchSourceUpdate {
-                    pitch_source: Some(PitchSourceOptions::default()),
+                    enabled: Some(true),
+                    options: Some(PitchSourceOptions::default()),
                     keep_indices: Some(vec![9]),
                     expected_content_hash: None,
                 },
@@ -813,7 +830,7 @@ mod tests {
             .midi_take_snapshot(&outcome.created_clip_ids[0], None)
             .unwrap();
         assert_eq!(baked.data.name, "Guide");
-        assert!(baked.pitch_source.is_some(), "烘焙出来的片段自己也是来源");
+        assert!(baked.pitch_source.enabled, "烘焙出来的片段自己也是来源");
         assert!(
             baked.data.notes.iter().all(|note| (note.note - 72.0).abs() < 1e-6),
             "内容 = 派生行（取最高音）"
@@ -980,12 +997,14 @@ mod tests {
             ));
         let cases = [
             PitchSourceUpdate {
-                pitch_source: Some(PitchSourceOptions::default()),
+                enabled: Some(true),
+                options: Some(PitchSourceOptions::default()),
                 keep_indices: None,
                 expected_content_hash: Some("not-the-hash".into()),
             },
             PitchSourceUpdate {
-                pitch_source: Some(PitchSourceOptions::default()),
+                enabled: Some(true),
+                options: Some(PitchSourceOptions::default()),
                 keep_indices: Some(vec![9]),
                 expected_content_hash: None,
             },
@@ -1039,7 +1058,7 @@ mod tests {
         {
             let clip_ref = state.clips.iter_mut().find(|c| c.id == clip).unwrap();
             let mut data = MidiTakeData::new_midi_take(vec![note(0.0, 1.0, 60.0)], 4.0, "x".into());
-            data.pitch_source = Some(PitchSourceOptions::default());
+            data.pitch_source = PitchSourceState::enabled_with(PitchSourceOptions::default());
             clip_ref.set_midi_take(data);
         }
         let stale = request("not-the-hash");
@@ -1049,5 +1068,78 @@ mod tests {
                 .bake_midi_pitch_source(&stale, "Pitch Source")
                 .unwrap_err()
         );
+    }
+
+    /// **开关不是内容**（I-06 / I-07）。
+    ///
+    /// 只翻 `enabled` 时：`content_hash` 不变、音符一个都没动、规则原样保留。
+    /// 这条测试挡的是"关闭来源顺手清空规则"的回归 —— 它会让重开时只能重新猜。
+    #[test]
+    fn toggling_the_source_is_reversible_and_never_touches_content() {
+        let (mut state, clip) = state_with_clip();
+        {
+            let clip_ref = state.clips.iter_mut().find(|c| c.id == clip).unwrap();
+            clip_ref.set_midi_take(MidiTakeData::new_midi_take(
+                vec![note(0.0, 1.0, 60.0), note(1.0, 2.0, 64.0)],
+                4.0,
+                "x".into(),
+            ));
+        }
+        let before = state.midi_take_snapshot(&clip, None).unwrap();
+        // 夹具里的音符在通道 0，掩码必须覆盖它（否则派生行本来就是空的）。
+        let options = PitchSourceOptions {
+            channels: 0xffff,
+            flatten: MidiFlattenMode::Lowest,
+            fill_gaps: true,
+        };
+        state
+            .set_midi_pitch_source(
+                &clip,
+                None,
+                PitchSourceUpdate {
+                    enabled: Some(true),
+                    options: Some(options),
+                    keep_indices: None,
+                    expected_content_hash: None,
+                },
+            )
+            .unwrap();
+        let enabled = state.midi_take_snapshot(&clip, None).unwrap();
+        assert!(enabled.pitch_source.enabled);
+        assert_eq!(enabled.pitch_source.options, options);
+        assert_eq!(enabled.content_hash, before.content_hash, "打开来源不是内容变更");
+        assert!(!enabled.pitch_source_notes.is_empty());
+
+        state
+            .set_midi_pitch_source(
+                &clip,
+                None,
+                PitchSourceUpdate {
+                    enabled: Some(false),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let disabled = state.midi_take_snapshot(&clip, None).unwrap();
+        assert!(!disabled.pitch_source.enabled);
+        assert_eq!(disabled.pitch_source.options, options, "关闭不得丢掉规则");
+        assert_eq!(disabled.content_hash, before.content_hash, "关闭来源不是内容变更");
+        assert!(disabled.pitch_source_notes.is_empty());
+        assert_eq!(disabled.data.notes, before.data.notes, "关闭来源不改动任何音符");
+
+        // 再打开：规则仍是同一份，派生行逐字段相同。
+        state
+            .set_midi_pitch_source(
+                &clip,
+                None,
+                PitchSourceUpdate {
+                    enabled: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let reopened = state.midi_take_snapshot(&clip, None).unwrap();
+        assert_eq!(reopened.pitch_source.options, options);
+        assert_eq!(reopened.pitch_source_notes, enabled.pitch_source_notes);
     }
 }

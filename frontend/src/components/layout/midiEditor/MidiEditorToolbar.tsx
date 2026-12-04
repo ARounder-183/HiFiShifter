@@ -137,12 +137,12 @@ function collectStatuses(shell: MidiShellModel): MidiStatusEntry[] {
             text: tVars("midi_hidden_channels", { n: hiddenChannels }),
         });
     }
-    if (shell.snapshot?.pitchSource) {
+    if (shell.snapshot?.pitchSource?.enabled) {
         /*
          * 状态片必须带上**来源规则**：只写"音高来源"时，用户看不出这条曲线取的是
          * 最高音还是最低音、走的是哪几路 —— 而这些结果完全不同。
          */
-        const source = shell.snapshot.pitchSource;
+        const source = shell.snapshot.pitchSource.options;
         const flatten = t(
             source.flatten === "lowest" ? "midi_pitch_source_lowest" : "midi_pitch_source_highest",
         );
@@ -257,7 +257,11 @@ export function MidiEditorToolbar({
      */
     const pitchSource = shell.snapshot?.pitchSource ?? null;
     const pitchSourceMode: MidiPitchSourceMode =
-        pitchSource == null ? "off" : pitchSource.flatten === "lowest" ? "lowest" : "highest";
+        pitchSource == null || !pitchSource.enabled
+            ? "off"
+            : pitchSource.options.flatten === "lowest"
+              ? "lowest"
+              : "highest";
     /*
      * 三个**稳定引用**提到 memo 外面：`exhaustive-deps` 无法穿透 `[...a.b]` 这种
      * 展开表达式，只能退化成"依赖整个 toolbar"（于是选中一枚音符就重建整张「⋯」）。

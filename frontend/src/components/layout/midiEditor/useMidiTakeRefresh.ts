@@ -21,6 +21,7 @@
 
 import React from "react";
 
+import { normalizePitchSourceState } from "../../../features/midiEditor/pitchSource";
 import { frontendLog } from "../../../services/frontendLog";
 
 export function useMidiTakeRefresh(args: {
@@ -73,7 +74,7 @@ export function useMidiTakeRefresh(args: {
               boundTake.midiTakeContentHash ?? "",
               String(boundTake.midiTakeNoteCount ?? -1),
               boundTake.midiContentKind ?? "",
-              boundTake.midiPitchSource != null ? "src" : "",
+              normalizePitchSourceState(boundTake.midiPitchSource).enabled ? "src" : "",
           ].join("|")
         : "";
 

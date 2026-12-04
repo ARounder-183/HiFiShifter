@@ -21,7 +21,7 @@ import { AppSelect } from "../../../ui";
 import { MidiChannelMatrix } from "./MidiChannelMatrix";
 import {
     MIDI_PITCH_SOURCE_ALL_CHANNELS,
-    normalizeMidiPitchSource,
+    normalizePitchSourceState,
     pitchSourceChannels,
     type MidiPitchSourceOptions,
 } from "../../../features/midiEditor/pitchSource";
@@ -48,7 +48,8 @@ export function MidiPitchSourceDialog({
     tVars,
 }: MidiPitchSourceDialogProps) {
     const current = React.useMemo(
-        () => normalizeMidiPitchSource(pitchSource) ?? null,
+        // 对话框编辑的是**规则**：从状态里取 options（关闭时规则仍然在）。
+        () => (pitchSource == null ? null : normalizePitchSourceState(pitchSource).options),
         [pitchSource],
     );
     const [draft, setDraft] = React.useState<MidiPitchSourceOptions | null>(current);

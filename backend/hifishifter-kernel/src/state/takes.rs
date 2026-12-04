@@ -32,8 +32,10 @@ impl TimelineState {
     /// 修改某条 Take 的**音高来源**（I20）。独立 App 的唯一写入口；插件侧由
     /// `EditState.midi_pitch_sources` 持久化后在投影边界调用。
     ///
-    /// `update.pitch_source = None` ⇒ 关掉来源。**内容一个音符都不动**：派生是内容的
-    /// 函数，取消派生不会改写内容（旧实现"切回 MIDI Take 时音符还在"的期待必须继续成立）。
+    /// 补丁语义：`enabled` 只翻开关，`options` 只改规则，两者互不牵连。
+    /// 关掉来源时规则**原样保留**（重开不需要重新选一遍），且**内容一个音符都不动**：
+    /// 派生是内容的函数，取消派生不会改写内容（旧实现「切回 MIDI Take 时音符还在」
+    /// 的期待必须继续成立）。
     ///
     /// 【为什么不再同时改试听】音高来源与试听是两根正交的轴：用户可以既是来源又
     /// 要试听，也可以两者都不是。开关只改开关。
@@ -92,7 +94,14 @@ impl TimelineState {
                 note.muted = !wanted.contains(&index);
             }
         }
-        data.pitch_source = update.pitch_source;
+        // 【补丁语义】只改传入的字段。关掉来源不动规则，改规则不动开关 ——
+        // 这正是「关掉再打开会丢掉选过的音符」的修法：开关不是规则。
+        if let Some(enabled) = update.enabled {
+            data.pitch_source.enabled = enabled;
+        }
+        if let Some(options) = update.options {
+            data.pitch_source.options = options;
+        }
         // 静音改了内容（它进 content_hash），因此哈希必须重算。
         data.refresh_hash();
         // 旧镜像必须跟着来源走：时间轴的旧读取路径仍靠它画曲线。

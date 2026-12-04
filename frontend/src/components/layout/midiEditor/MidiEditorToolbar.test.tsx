@@ -333,7 +333,10 @@ test("音高来源按钮：状态来自快照，左键走 pitchSourceEnabled", a
     const model = makeModel({
         snapshot: {
             role: "midi_take",
-            pitchSource: { channels: 0xffff, flatten: "lowest", fillGaps: false },
+            pitchSource: {
+                enabled: true,
+                options: { channels: 0xffff, flatten: "lowest", fillGaps: false },
+            },
         },
     });
     await mount(model);
@@ -376,7 +379,10 @@ test("没有音符参与派生时状态片直说", async () => {
         makeModel({
             snapshot: {
                 role: "midi_take",
-                pitchSource: { channels: 0xffff, flatten: "highest", fillGaps: false },
+                pitchSource: {
+                    enabled: true,
+                    options: { channels: 0xffff, flatten: "highest", fillGaps: false },
+                },
                 pitchSourceNotes: [],
                 data: {
                     notes: [{ startSec: 0, endSec: 1, note: 60, muted: true, channel: 0 }],
@@ -401,7 +407,10 @@ test("派生行全在片段之外时状态片直说", async () => {
             }),
             snapshot: {
                 role: "midi_take",
-                pitchSource: { channels: 0xffff, flatten: "highest", fillGaps: false },
+                pitchSource: {
+                    enabled: true,
+                    options: { channels: 0xffff, flatten: "highest", fillGaps: false },
+                },
                 pitchSourceNotes: [{ startSec: 5, endSec: 6, note: 60, velocity: 100, channel: 0 }],
                 data: {
                     notes: [{ startSec: 5, endSec: 6, note: 60, muted: false, channel: 0 }],
@@ -426,7 +435,10 @@ test("有参与音符且在窗口内时仍写规则（不误报异常）", async
             }),
             snapshot: {
                 role: "midi_take",
-                pitchSource: { channels: 0xffff, flatten: "lowest", fillGaps: false },
+                pitchSource: {
+                    enabled: true,
+                    options: { channels: 0xffff, flatten: "lowest", fillGaps: false },
+                },
                 pitchSourceNotes: [{ startSec: 0, endSec: 1, note: 60, velocity: 100, channel: 0 }],
                 data: {
                     notes: [{ startSec: 0, endSec: 1, note: 60, muted: false, channel: 0 }],
@@ -441,7 +453,17 @@ test("有参与音符且在窗口内时仍写规则（不误报异常）", async
 });
 
 test("来源关着时按钮不亮，但仍在（它是开关，不是状态片）", async () => {
-    await mount(makeModel({ snapshot: { role: "midi_take", pitchSource: null } }));
+    await mount(
+        makeModel({
+            snapshot: {
+                role: "midi_take",
+                pitchSource: {
+                    enabled: false,
+                    options: { channels: 0xffff, flatten: "highest", fillGaps: false },
+                },
+            },
+        }),
+    );
     const button = host.querySelector<HTMLButtonElement>(
         '[data-toolbar-control="midiPitchSource"]',
     );

@@ -15,7 +15,7 @@ import {
     importedClipId,
     basenameFromPath,
 } from "./helpersCore";
-import { normalizeMidiPitchSource } from "../../midiEditor/pitchSource";
+import { normalizePitchSourceState } from "../../midiEditor/pitchSource";
 import { parseClipTakes } from "./helpersTakes";
 import { intentPlayheadSec } from "./playheadIntent";
 import { VALID_GRID_SIZES } from "./settings";
@@ -254,7 +254,7 @@ export function applyTimelineState(
             midiTakeNoteCount: clip.midi_take_note_count,
             midiTakeLengthSec: clip.midi_take_length_sec,
             midiContentKind: clip.midi_content_kind,
-            midiPitchSource: normalizeMidiPitchSource(clip.midi_pitch_source),
+            midiPitchSource: normalizePitchSourceState(clip.midi_pitch_source),
             midiTakeContentHash: clip.midi_take_content_hash,
             midiSourcePath: clip.midi_source_path,
             midiPreviewEnabled: clip.midi_preview_enabled,

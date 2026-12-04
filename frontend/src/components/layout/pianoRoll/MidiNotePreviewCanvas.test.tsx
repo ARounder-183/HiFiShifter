@@ -14,10 +14,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { MidiNotePreviewCanvas } from "./MidiNotePreviewCanvas";
-import {
-    publishRenderViewport,
-    resetRenderViewportForTests,
-} from "./panel/renderViewport";
+import { publishRenderViewport, resetRenderViewportForTests } from "./panel/renderViewport";
 import { pitchValueToY } from "../../../features/midiEditor/previewProjection";
 import type { ClipInfo, TrackInfo } from "../../../features/session/sessionTypes";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
@@ -170,7 +167,10 @@ describe("MidiNotePreviewCanvas", () => {
         await render({
             clips: [
                 clip({
-                    midiPitchSource: { channels: 0xffff, flatten: "highest", fillGaps: false },
+                    midiPitchSource: {
+                        enabled: true,
+                        options: { channels: 0xffff, flatten: "highest", fillGaps: false },
+                    },
                 }),
             ],
             enabled: true,
