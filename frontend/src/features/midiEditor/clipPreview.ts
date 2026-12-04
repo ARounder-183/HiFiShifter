@@ -97,9 +97,90 @@ const previewCache = new Map<string, CacheEntry>();
 export const stablePitchRange = stablePitchRangeFor;
 
 /**
+ * 预览缓存键的**全部输入**。
+ *
+ * 【为什么它是一个类型而不是一串临时变量】旧实现的键是就地拼的一个字符串数组，
+ * 注释写着「必须覆盖一切影响像素的输入」而代码没有任何强制。结果就是源窗口
+ * （`sourceStartSec` / `sourceEndSec` / `reversed` / `loopEnabled` /
+ * `playbackRate` / `loopCycle`）**一个都不在键里** —— 而 `buildMidiNoteOccurrences`
+ * 的每一个输出都依赖它们。
+ *
+ * 症状是两层：Slip 拖动时画面完全不动（用户以为没生效），松手或缩放之后突然跳。
+ * 而为了"看起来在动"，实现里又会忍不住加逐帧失效 —— 那正是 Slip 卡死的放大器。
+ *
+ * 现在键由这个类型**结构性地**吃下全部入参：新增一个影响像素的字段时，
+ * 要么加进这个接口（然后表驱动门禁会强制它进键），要么它根本传不进来。
+ */
+export interface MidiClipPreviewKeyInput {
+    readonly clip: MidiClipPreviewClip;
+    readonly notes: readonly MidiNoteLike[];
+    /** `resolveMidiClipWindow` 的输出：源窗口的唯一真相。 */
+    readonly window: MidiClipWindow;
+    readonly widthPx: number;
+    readonly heightPx: number;
+    readonly axis: TimelineAxis;
+    readonly pitchRange: { readonly min: number; readonly max: number };
+    readonly rowHeightPx?: number;
+    readonly dpr: number;
+    readonly visibleChannels: number;
+}
+
+/**
+ * 预览缓存键（**唯一**允许的构造点）。
+ *
+ * 键必须覆盖 `buildMidiNoteOccurrences` 的**全部**入参 + `planMidiNotePreview`
+ * 的全部入参。漏一项的症状不是崩溃，而是「改了却没重画」——比崩溃更难查。
+ */
+export function midiClipPreviewCacheKey(input: MidiClipPreviewKeyInput): string {
+    const { clip, notes, window, axis } = input;
+    const loopCycle = window.loopCycle;
+    return [
+        clip.id,
+        midiClipGeneration(clip, notes),
+        mutedMaskFor(clip.id, notes),
+        // ── 源窗口：这一组曾经整组缺失（R3）──────────────────────
+        window.sourceStartSec,
+        window.sourceEndSec,
+        window.lengthSec,
+        window.rate,
+        clip.reversed ? 1 : 0,
+        clip.loopEnabled ? 1 : 0,
+        loopCycle
+            ? `${loopCycle.cycleSec}|${loopCycle.fwdAnchorSec}|${loopCycle.revAnchorEndSec}|${loopCycle.cycleFromMedia ? 1 : 0}`
+            : "null",
+        // ── 投影与分辨率 ─────────────────────────────────────────
+        Math.round(Math.max(1, input.widthPx) * 100),
+        Math.round(Math.max(1, input.heightPx) * 100),
+        Math.round(axis.pxPerSec * 100),
+        input.pitchRange.min,
+        input.pitchRange.max,
+        input.rowHeightPx != null ? Math.round(input.rowHeightPx * 100) : "",
+        input.dpr,
+        input.visibleChannels,
+    ].join("|");
+}
+
+/**
+ * 静音掩码的**按音符引用**记忆。
+ *
+ * 【为什么要记】掩码长度是 `音符数 / 32` 个十六进制字符（1 万音符 = 2 KB 字符串），
+ * 而它进的是**每帧、每条片段**的缓存键。音符数组在每次快照时换新，所以按 id
+ * 记住"上一次那份数组的掩码"就足够 —— 命中时零分配。
+ */
+const mutedMaskMemo = new Map<string, { notes: readonly MidiNoteLike[]; mask: string }>();
+
+function mutedMaskFor(clipId: string, notes: readonly MidiNoteLike[]): string {
+    const cached = mutedMaskMemo.get(clipId);
+    if (cached !== undefined && cached.notes === notes) return cached.mask;
+    const mask = midiMutedMask(notes);
+    mutedMaskMemo.set(clipId, { notes, mask });
+    return mask;
+}
+
+/**
  * 解析 clip 的唯一播放窗口，并产出预览几何。
  *
- * 缓存按 clip id + 内容代次 + 静音掩码 + 分辨率/投影键；滚动不进入键
+ * 缓存按 clip id + 内容代次 + 静音掩码 + **源窗口** + 分辨率/投影键；滚动不进入键
  * （预览是 clip 局部坐标），所以水平滚动不会重算。
  */
 export function buildMidiClipPreview(request: MidiClipPreviewRequest): MidiNotePreview {
@@ -129,19 +210,18 @@ export function buildMidiClipPreview(request: MidiClipPreviewRequest): MidiNoteP
             : Number.isFinite(axis.dpr) && axis.dpr > 0
               ? axis.dpr
               : 1;
-    const cacheKey = [
-        clip.id,
-        generation,
-        midiMutedMask(notes),
-        Math.round(Math.max(1, widthPx) * 100),
-        Math.round(Math.max(1, heightPx) * 100),
-        Math.round(axis.pxPerSec * 100),
-        pitchRange.min,
-        pitchRange.max,
-        request.rowHeightPx != null ? Math.round(request.rowHeightPx * 100) : "",
+    const cacheKey = midiClipPreviewCacheKey({
+        clip,
+        notes,
+        window,
+        widthPx,
+        heightPx,
+        axis,
+        pitchRange,
+        rowHeightPx: request.rowHeightPx,
         dpr,
-        request.visibleChannels ?? 0xffff,
-    ].join("|");
+        visibleChannels: request.visibleChannels ?? 0xffff,
+    });
     if (cached && cached.key === cacheKey) return cached.preview;
 
     /*
@@ -207,11 +287,15 @@ export function pruneMidiClipCaches(liveClipIds: ReadonlySet<string>): void {
     for (const clipId of [...previewCache.keys()]) {
         if (!liveClipIds.has(clipId)) previewCache.delete(clipId);
     }
+    for (const clipId of [...mutedMaskMemo.keys()]) {
+        if (!liveClipIds.has(clipId)) mutedMaskMemo.delete(clipId);
+    }
 }
 
 /** 仅测试用：清空预览几何缓存。 */
 export function resetMidiClipPreviewCacheForTests(): void {
     previewCache.clear();
+    mutedMaskMemo.clear();
 }
 
 /** 一条片段解析出来的播放窗口（预览与参数编辑器的来源参考线共用）。 */

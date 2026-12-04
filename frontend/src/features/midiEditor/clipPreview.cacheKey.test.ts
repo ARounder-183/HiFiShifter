@@ -1,0 +1,141 @@
+/**
+ * 预览缓存键的**完整性**：表驱动，逐字段变异。
+ *
+ * 【要钉死什么】`buildMidiNoteOccurrences` 的每一个入参都必须进键。漏一项的症状
+ * 不是崩溃，而是「拖了却不重画」—— 用户以为没生效，松手后画面又突然跳过去。
+ * 这条测试的做法是：对每个字段各做一次「只改这一个」的变异，断言键必须改变。
+ * 以后新增一个影响像素的字段却忘了进键 = 测试红。
+ */
+import { describe, expect, it } from "vitest";
+
+import {
+    midiClipPreviewCacheKey,
+    resolveMidiClipWindow,
+    type MidiClipPreviewClip,
+    type MidiClipPreviewKeyInput,
+    type MidiClipWindow,
+} from "./clipPreview";
+import type { MidiNoteLike } from "../../components/layout/timeline/runtime/midiNoteGeometry";
+import { createTimelineAxis } from "../../components/layout/renderKernel/timelineAxis";
+
+const notes: MidiNoteLike[] = [
+    { startSec: 0, endSec: 0.5, note: 60, velocity: 100, channel: 0, muted: false },
+    { startSec: 0.5, endSec: 1, note: 64, velocity: 100, channel: 1, muted: false },
+];
+
+const clip: MidiClipPreviewClip = {
+    id: "clip-1",
+    startSec: 0,
+    lengthSec: 4,
+    playbackRate: 1,
+    reversed: false,
+    loopEnabled: false,
+    sourceStartSec: 0,
+    sourceEndSec: 4,
+    loopPeriodSec: null,
+    sourcePath: undefined,
+    durationSec: undefined,
+    durationFrames: undefined,
+    sourceSampleRate: undefined,
+    midiTakeLengthSec: 4,
+    midiTakeContentHash: "hash-1",
+    midiTakeNoteCount: 2,
+};
+
+const axis = createTimelineAxis({ pxPerSec: 40, dpr: 2 });
+
+function input(overrides: Partial<MidiClipPreviewKeyInput> = {}): MidiClipPreviewKeyInput {
+    const nextClip = (overrides.clip ?? clip) as MidiClipPreviewClip;
+    const nextNotes = overrides.notes ?? notes;
+    return {
+        clip: nextClip,
+        notes: nextNotes,
+        widthPx: 300,
+        heightPx: 40,
+        axis,
+        pitchRange: { min: 48, max: 72 },
+        rowHeightPx: undefined,
+        dpr: 2,
+        visibleChannels: 0xffff,
+        ...overrides,
+        window: overrides.window ?? resolveMidiClipWindow(nextClip, nextNotes),
+    };
+}
+
+describe("midiClipPreviewCacheKey", () => {
+    it("同一输入两次相等（键必须稳定）", () => {
+        expect(midiClipPreviewCacheKey(input())).toBe(midiClipPreviewCacheKey(input()));
+    });
+
+    it("源窗口的每一项都在键里（R3 的回归门禁）", () => {
+        const window = resolveMidiClipWindow(clip, notes);
+        const base = midiClipPreviewCacheKey(input({ window }));
+        const mutations: Array<[string, MidiClipWindow]> = [
+            ["sourceStartSec", { ...window, sourceStartSec: window.sourceStartSec + 0.5 }],
+            ["sourceEndSec", { ...window, sourceEndSec: window.sourceEndSec + 1 }],
+            ["lengthSec", { ...window, lengthSec: window.lengthSec + 1 }],
+            ["rate", { ...window, rate: 2 }],
+        ];
+        for (const [field, mutated] of mutations) {
+            expect(
+                midiClipPreviewCacheKey(input({ window: mutated })),
+                `字段 ${field} 必须进缓存键`,
+            ).not.toBe(base);
+        }
+        // 这两个字段既进窗口也直接进键：它们改变的是**语义**（镜像 / 回绕），
+        // 窗口数值可能恰好不变，因此必须单独出现在键里。
+        expect(midiClipPreviewCacheKey(input({ clip: { ...clip, reversed: true } }))).not.toBe(
+            base,
+        );
+        expect(midiClipPreviewCacheKey(input({ clip: { ...clip, loopEnabled: true } }))).not.toBe(
+            base,
+        );
+    });
+
+    it("Loop 回绕描述的四个分量各自进键", () => {
+        const loopClip: MidiClipPreviewClip = { ...clip, loopEnabled: true, loopPeriodSec: 2 };
+        const loopWindow = resolveMidiClipWindow(loopClip, notes);
+        expect(loopWindow.loopCycle).not.toBeNull();
+        const base = midiClipPreviewCacheKey(input({ clip: loopClip, window: loopWindow }));
+        const cycle = loopWindow.loopCycle!;
+        const mutations: MidiClipWindow[] = [
+            { ...loopWindow, loopCycle: { ...cycle, cycleSec: cycle.cycleSec + 1 } },
+            { ...loopWindow, loopCycle: { ...cycle, fwdAnchorSec: cycle.fwdAnchorSec + 1 } },
+            { ...loopWindow, loopCycle: { ...cycle, revAnchorEndSec: cycle.revAnchorEndSec + 1 } },
+            { ...loopWindow, loopCycle: { ...cycle, cycleFromMedia: !cycle.cycleFromMedia } },
+        ];
+        for (const window of mutations) {
+            expect(midiClipPreviewCacheKey(input({ clip: loopClip, window }))).not.toBe(base);
+        }
+    });
+
+    it("投影与分辨率字段各自进键", () => {
+        const base = midiClipPreviewCacheKey(input());
+        const mutations: Array<Partial<MidiClipPreviewKeyInput>> = [
+            { widthPx: 301 },
+            { heightPx: 41 },
+            { axis: createTimelineAxis({ pxPerSec: 41, dpr: 2 }) },
+            { pitchRange: { min: 47, max: 72 } },
+            { pitchRange: { min: 48, max: 73 } },
+            { rowHeightPx: 3 },
+            { dpr: 1 },
+            { visibleChannels: 0b1 },
+        ];
+        for (const patch of mutations) {
+            expect(midiClipPreviewCacheKey(input(patch)), JSON.stringify(patch)).not.toBe(base);
+        }
+    });
+
+    it("内容与静音位各自进键", () => {
+        const base = midiClipPreviewCacheKey(input());
+        // 内容哈希变化。
+        expect(
+            midiClipPreviewCacheKey(input({ clip: { ...clip, midiTakeContentHash: "hash-2" } })),
+        ).not.toBe(base);
+        // 本地静音位变化（后端哈希还没回流时，掩码是唯一立刻可得的信号）。
+        const mutedNotes = notes.map((note, index) =>
+            index === 0 ? { ...note, muted: true } : note,
+        );
+        expect(midiClipPreviewCacheKey(input({ notes: mutedNotes }))).not.toBe(base);
+    });
+});
