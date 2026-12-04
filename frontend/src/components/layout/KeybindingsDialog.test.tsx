@@ -32,6 +32,15 @@ class ResizeObserverStub {
 }
 (globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= ResizeObserverStub;
 
+/*
+ * 【为什么要给本文件一个显式的超时】这里的每个用例都要在 jsdom 里把**整张快捷键表**
+ * （`ALL_ACTION_IDS`）连同 Radix Dialog + ScrollArea 渲染一遍，单跑一个文件 20 个
+ * 用例约 12 秒（每个 250~800 ms）。整份 754 文件并行跑时，5 秒的默认预算只剩下
+ * 单跑成本的六倍余量，实测会偶发超时 —— 而它偶发超时的样子与"真的卡死"完全同形，
+ * 每跑一次全量就要重新判断一次。给它一个与真实成本相称的预算，比反复怀疑它便宜。
+ */
+vi.setConfig({ testTimeout: 30_000 });
+
 /**
  * 极简 store：只挂本组件真正读的两个切片。
  *
