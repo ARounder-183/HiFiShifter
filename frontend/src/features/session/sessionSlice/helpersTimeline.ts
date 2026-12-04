@@ -23,6 +23,7 @@ import { VALID_GRID_SIZES } from "./settings";
 import { deferSnapshot, expireStaleGesture, isGestureActive } from "../gestureSession";
 import { describeRejectedPayload, readTimelinePatch } from "./timelinePatch";
 import { emitEditTelemetry } from "../editTelemetry";
+import { markUiAction } from "../../../services/uiStallWatchdog";
 /**
  * 把后端的时间线载荷应用到会话状态。
  *
@@ -54,6 +55,13 @@ export function applyTimelineState(
         requestId?: string;
     },
 ) {
+    /*
+     * 卡顿归因：这份载荷要在主线程上「反序列化 + 逐 clip 映射 + 逐 note 建对象」。
+     * 工程越大这一下越久，而它恰好发生在用户松手的那一刻 —— 出问题时日志里必须
+     * 能回答「主线程当时在干什么」。
+     */
+    markUiAction("timeline.applySnapshot");
+
     // ⓪ **载荷规约**：把任意形状的后端载荷规约成补丁（见 `timelinePatch`）。
     // 形状不对就整份丢弃 —— 半铺（轨道换了、片段没换）比不铺更难查，
     // 而 `undefined.map` 抛在 Immer 的 produce 内部会让手势深度永远减不回来。

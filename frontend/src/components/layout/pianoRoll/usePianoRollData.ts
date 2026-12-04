@@ -10,6 +10,7 @@ import { paramsApi } from "../../../services/api";
 import type { ParamName, ParamViewSegment } from "./types";
 import { isDynParam } from "./paramRanges";
 import { resolveParamFetchWindow } from "./paramFetchWindow";
+import { markUiAction } from "../../../services/uiStallWatchdog";
 import { framesToTime } from "./utils";
 import { frontendLog, getFrontendLogPolicy } from "../../../services/frontendLog";
 import { pianoRollViewportBus } from "./pianoRollViewportBus";
@@ -720,6 +721,11 @@ export function usePianoRollData(args: {
                         });
                     }
 
+                    /*
+                     * 归因标记：缩放到最小时这次请求会拉回上万帧的曲线，
+                     * 反序列化与解码都在主线程上 —— 卡顿探针要能指到它。
+                     */
+                    markUiAction("pianoroll.fetch");
                     const res = await paramsApi.getParamFrames(
                         trackId,
                         editParam,

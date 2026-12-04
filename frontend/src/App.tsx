@@ -16,6 +16,7 @@ import { HostLinkPanel } from "./features/hostLink/HostLinkPanel";
 import { HostAudioNotice } from "./features/ara/HostAudioNotice";
 import { useSyllableAnalysisEvents } from "./features/session/useSyllableAnalysisEvents";
 import { useGestureSessionWatchdog } from "./features/session/gestureWatchdog";
+import { installUiStallWatchdog } from "./services/uiStallWatchdog";
 import { PluginApplyStatus } from "./features/ara/PluginApplyStatus";
 import { CaptureHostLinkExportControl } from "./features/hostLink/HostLinkExportControl";
 import { getPluginApplySnapshot, subscribePluginApply } from "./features/ara/pluginApplyStore";
@@ -453,6 +454,11 @@ function AppInner() {
     // 手势会话看门狗：把窗口失焦 / 页面隐藏 / pointercancel 映射成一次显式收尾。
     // 挂一次就够 —— 会话深度是全局状态，不区分是哪个画布开的会。
     useGestureSessionWatchdog();
+    /*
+     * 主线程卡顿探针：心跳晚到多少，主线程就被占住了多久。没有它，
+     * 「拖一下就整窗卡死」在日志里连一行都不会留下（见 services/uiStallWatchdog）。
+     */
+    useEffect(() => installUiStallWatchdog(), []);
     const dispatch = useAppDispatch();
     const { t, tf, tVars, plural } = useI18n();
 

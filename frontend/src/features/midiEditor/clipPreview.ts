@@ -25,6 +25,7 @@ import {
 } from "./clipFacts";
 import { planMidiNotePreview, type MidiNotePreview } from "./midiNotePreview";
 import { planPreviewBudget, reportPreviewBudgetDegradation } from "./midiPreviewBudget";
+import { markUiAction } from "../../services/uiStallWatchdog";
 import { bakedNotesFromKernel, derivePitchRow, type BakedNoteLike } from "./pitchRow";
 import { pitchValueToY } from "./previewProjection";
 import type { MidiPitchSourceOptions } from "./pitchSource";
@@ -223,6 +224,8 @@ export function buildMidiClipPreview(request: MidiClipPreviewRequest): MidiNoteP
         visibleChannels: request.visibleChannels ?? 0xffff,
     });
     if (cached && cached.key === cacheKey) return cached.preview;
+    // 命中缓存是常态；未命中说明这一条片段的几何真的要重算（Slip 的每一帧）。
+    markUiAction("midi.preview.rebuild");
 
     /*
      * 预览预算：**这一条片段**允许算多少。
