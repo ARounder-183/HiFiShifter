@@ -123,6 +123,8 @@ async function render(props: {
     enabled: boolean;
     focusedClipId?: string | null;
     tracks?: TrackInfo[];
+    previewScope?: "focused" | "track";
+    visibleChannels?: number;
 }): Promise<HTMLElement> {
     await act(async () => {
         root.render(
@@ -133,6 +135,8 @@ async function render(props: {
                     rootTrackId={null}
                     enabled={props.enabled}
                     focusedClipId={props.focusedClipId ?? null}
+                    previewScope={props.previewScope ?? "focused"}
+                    visibleChannels={props.visibleChannels ?? 0xffff}
                 />
             </AppThemeProvider>,
         );
@@ -294,5 +298,88 @@ describe("MidiNotePreviewCanvas", () => {
             tracks: [{ id: "track", name: "T", muted: false, solo: false } as unknown as TrackInfo],
         });
         expect(recording.fills[0]!.alpha).toBeCloseTo(MIDI_PREVIEW_ALPHA.paramFocused, 6);
+    });
+
+    /*
+     * D-13：作用域决定"画哪些片段"。
+     *
+     * 【为什么量 fills 的数量而不是 alpha】`focused` 与 `track` 的差别是"邻居画不画"，
+     * 不是"邻居多淡"。用 alpha 断言会让这条测试在调色板微调时误报。
+     */
+    it("previewScope=focused：只画焦点片段，邻居一块都不画（D-13）", async () => {
+        // 50px/s ⇒ 400px 视口能看到 8s，两枚片段的音符都在可见范围内。
+        publish("pitch", { pxPerSec: 50 });
+        recording.fills.length = 0;
+        await render({
+            clips: [clip({ id: "focused", startSec: 0 }), clip({ id: "neighbour", startSec: 2 })],
+            enabled: true,
+            focusedClipId: "focused",
+            previewScope: "focused",
+        });
+        // 焦点片段 2 枚音符；邻居的 2 枚必须缺席。
+        expect(recording.fills).toHaveLength(2);
+    });
+
+    it("previewScope=track：整轨都画，邻居压到 paramNeighbour（D-13）", async () => {
+        publish("pitch", { pxPerSec: 50 });
+        recording.fills.length = 0;
+        await render({
+            clips: [clip({ id: "focused", startSec: 0 }), clip({ id: "neighbour", startSec: 2 })],
+            enabled: true,
+            focusedClipId: "focused",
+            previewScope: "track",
+        });
+        expect(recording.fills).toHaveLength(4);
+        expect(recording.fills[0]!.alpha).toBeCloseTo(MIDI_PREVIEW_ALPHA.paramFocused, 6);
+        // 邻居（后两枚）用邻片段浓度。
+        expect(recording.fills[2]!.alpha).toBeCloseTo(MIDI_PREVIEW_ALPHA.paramNeighbour, 6);
+    });
+
+    it("没有焦点片段时退回整轨都画（两种作用域一致）", async () => {
+        publish("pitch", { pxPerSec: 50 });
+        recording.fills.length = 0;
+        await render({
+            clips: [clip({ id: "a", startSec: 0 }), clip({ id: "b", startSec: 2 })],
+            enabled: true,
+            focusedClipId: null,
+            previewScope: "focused",
+        });
+        expect(recording.fills).toHaveLength(4);
+    });
+
+    /*
+     * N-01：可见通道掩码必须真的过滤到背景层 —— 隐藏的通道不是"画淡一点"，
+     * 而是**不画**（否则用户会看到点不到、选不中的音符块）。
+     */
+    it("visibleChannels 过滤掉隐藏通道的音符（N-01）", async () => {
+        publish();
+        recording.fills.length = 0;
+        await render({
+            clips: [
+                clip({
+                    midiTakeNoteData: [
+                        {
+                            startSec: 0,
+                            endSec: 0.5,
+                            note: 60,
+                            velocity: 100,
+                            channel: 0,
+                            muted: false,
+                        },
+                        {
+                            startSec: 1,
+                            endSec: 1.5,
+                            note: 64,
+                            velocity: 100,
+                            channel: 1,
+                            muted: false,
+                        },
+                    ],
+                }),
+            ],
+            enabled: true,
+            visibleChannels: 0x0001,
+        });
+        expect(recording.fills).toHaveLength(1);
     });
 });

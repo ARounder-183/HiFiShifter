@@ -2822,6 +2822,13 @@ export const enUS = {
         "Hiding is not muting: hidden channels still play, they are just not drawn",
     midi_settings_audible_channels: "Audition channels",
     midi_settings_audible_channels_hint: "Only the checked channels sound during audition",
+    midi_settings_section_preview: "Parameter editor preview",
+    midi_settings_preview_scope: "Clips shown",
+    midi_settings_preview_scope_hint:
+        "Which MIDI clips the parameter editor draws: only the focused clip, or the whole track",
+    midi_settings_preview_scope_focused: "Focused clip only",
+    midi_settings_preview_scope_track: "Whole track",
+    midi_settings_preview_follow_channels: "Follow the visible channel filter",
     midi_hidden_channels: "{n} channels hidden",
     midi_hidden_channels_notice: "The other channels are hidden now",
     midi_settings: "MIDI settings",

@@ -26,6 +26,7 @@ import {
 } from "../../../features/midiEditor/clipPreview";
 import { resolveMidiPreviewIdentity } from "../../../features/midiEditor/previewIdentity";
 import { MIDI_PREVIEW_ALPHA } from "../../../features/midiEditor/midiPreviewAlpha";
+import type { MidiPreviewScope } from "../../../features/midiEditor/settings";
 import { durationToWidthPx, secToViewportPx } from "../renderKernel/timelineAxis";
 import { deviceSpan } from "../../../utils/devicePixelRect";
 import { useAppTheme } from "../../../theme/AppThemeProvider";
@@ -46,6 +47,13 @@ interface Props {
      * 因此密度统计与可见内容用同一套口径。
      */
     readonly visibleChannels?: number;
+    /**
+     * 画哪些片段（D-13）。缺省 = 只画焦点片段。
+     *
+     * 【为什么由调用方传】这是**用户偏好**（`midiSettings.previewScope`），不是本层
+     * 的固有语义：本层只负责"给定作用域，画出来"。
+     */
+    readonly previewScope?: MidiPreviewScope;
 }
 
 /** 参数编辑器只读 MIDI 音符层：画在波形之上、曲线之下，永不接管指针。 */
@@ -56,6 +64,7 @@ export function MidiNotePreviewCanvas({
     enabled,
     focusedClipId,
     visibleChannels = 0xffff,
+    previewScope = "focused",
 }: Props) {
     const { mode } = useAppTheme();
     const isDark = mode === "dark";
@@ -111,21 +120,21 @@ export function MidiNotePreviewCanvas({
          *
          * 旧实现把 root track 下**所有** MIDI 片段都按同一浓度画出来，焦点片段
          * 因此被淹没在邻居里 —— 用户看不出"我正在编辑哪一条"。
-         * 现在：焦点片段 = 参数编辑器的基准浓度；同轨**时间相邻**（间隙 ≤ 4s）
-         * 的邻居 = 更淡的上下文；其余不画。没有焦点片段时退回"整轨都画"。
+         *
+         * 现在由 `previewScope` 决定：
+         * - `focused`（默认）：只画焦点片段本身，邻居一律不画；
+         * - `track`：整条 root track 都画，非焦点片段压到 `paramNeighbour`。
+         *
+         * 没有焦点片段（例如焦点在音频片段上）时两种模式都退回"整轨都画" —— 此时
+         * 参数编辑器画的本来就是"这一轨的 MIDI 概况"，没有主次可言。
          */
         const focusedClip = focusedClipId
             ? (clips.find((candidate) => candidate.id === focusedClipId) ?? null)
             : null;
         const inContext = (candidate: ClipInfo): boolean => {
-            if (!focusedClip || candidate.id === focusedClip.id) return true;
-            const gapSec = 4;
-            const candidateEnd = candidate.startSec + candidate.lengthSec;
-            const focusedEnd = focusedClip.startSec + focusedClip.lengthSec;
-            return (
-                candidate.startSec <= focusedEnd + gapSec &&
-                candidateEnd >= focusedClip.startSec - gapSec
-            );
+            if (!focusedClip) return true;
+            if (candidate.id === focusedClip.id) return true;
+            return previewScope === "track";
         };
         for (const clip of clips) {
             if (clip.muted) continue;
@@ -243,7 +252,7 @@ export function MidiNotePreviewCanvas({
             }
         }
         ctx.globalAlpha = 1;
-    }, [clips, enabled, focusedClipId, isDark, rootTrackId, tracks, visibleChannels]);
+    }, [clips, enabled, focusedClipId, isDark, previewScope, rootTrackId, tracks, visibleChannels]);
 
     React.useLayoutEffect(() => {
         draw();

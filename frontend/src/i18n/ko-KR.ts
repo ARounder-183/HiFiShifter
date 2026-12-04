@@ -2798,6 +2798,13 @@ export const koKR = {
         "숨김 ≠ 음소거: 숨긴 채널도 계속 재생되며, 피아노 롤에 그려지지 않을 뿐입니다",
     midi_settings_audible_channels: "미리듣기 채널",
     midi_settings_audible_channels_hint: "체크한 채널만 미리듣기에서 소리가 납니다",
+    midi_settings_section_preview: "파라미터 편집기 미리보기",
+    midi_settings_preview_scope: "표시할 클립",
+    midi_settings_preview_scope_hint:
+        "파라미터 편집기에 그릴 MIDI 클립: 포커스된 클립만 또는 트랙 전체",
+    midi_settings_preview_scope_focused: "포커스된 클립만",
+    midi_settings_preview_scope_track: "트랙 전체",
+    midi_settings_preview_follow_channels: "표시 채널 필터 따르기",
     midi_hidden_channels: "채널 {n}개 숨김",
     midi_hidden_channels_notice: "나머지 채널을 숨겼습니다",
     midi_settings: "MIDI 설정",

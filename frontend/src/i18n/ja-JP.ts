@@ -2831,6 +2831,13 @@ export const jaJP = {
         "非表示 ≠ ミュート：非表示のチャンネルも再生されます（ピアノロールに描かれないだけ）",
     midi_settings_audible_channels: "試聴するチャンネル",
     midi_settings_audible_channels_hint: "チェックしたチャンネルだけが試聴で鳴ります",
+    midi_settings_section_preview: "パラメータエディタのプレビュー",
+    midi_settings_preview_scope: "表示するクリップ",
+    midi_settings_preview_scope_hint:
+        "パラメータエディタに描く MIDI クリップ：フォーカスしたクリップのみ、またはトラック全体",
+    midi_settings_preview_scope_focused: "フォーカスしたクリップのみ",
+    midi_settings_preview_scope_track: "トラック全体",
+    midi_settings_preview_follow_channels: "表示チャンネルのフィルターに従う",
     midi_hidden_channels: "{n} 個のチャンネルを非表示",
     midi_hidden_channels_notice: "残りのチャンネルを非表示にしました",
     midi_settings: "MIDI 設定",

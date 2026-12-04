@@ -430,7 +430,17 @@ export function EditorArea({ m }: Props) {
                                         editParam === "pitch"
                                     }
                                     focusedClipId={s.selectedClipId ?? null}
-                                    visibleChannels={s.midiEditor.visibleChannels}
+                                    previewScope={s.midiEditor.previewScope}
+                                    /*
+                                     * N-01：预览跟随可见通道过滤（默认），或按用户
+                                     * 选择保留全貌。掩码只有一个来源，关掉开关就是
+                                     * "全部可见"，不是另算一份。
+                                     */
+                                    visibleChannels={
+                                        s.midiEditor.previewFollowsChannelFilter
+                                            ? s.midiEditor.visibleChannels
+                                            : 0xffff
+                                    }
                                 />
 
                                 {/* GL 静态层（阶段 2）：网格等静态图层。

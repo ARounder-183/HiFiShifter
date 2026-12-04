@@ -19,7 +19,7 @@ import type { MidiChannelTheme } from "../../../features/midiEditor/channelIdent
 import type { MidiPreviewSettings } from "../../../features/midiEditor/types";
 import { MidiChannelMatrix } from "./MidiChannelMatrix";
 import { MIDI_GRID_SIZE_CHOICES } from "../../../features/midiEditor/settings";
-import type { MidiEditorSettings } from "../../../features/midiEditor/settings";
+import type { MidiEditorSettings, MidiPreviewScope } from "../../../features/midiEditor/settings";
 import { midiChannelOptions } from "../../../features/midiEditor/channels";
 import { formatKeybinding, isNoneBinding } from "../../../features/keybindings/keybindingsSlice";
 import type { Keybinding } from "../../../features/keybindings/types";
@@ -291,6 +291,44 @@ export function MidiSettingsDialog({
                             />
                         </AppField>
                     ) : null}
+                </AppFormSection>
+
+                {/*
+                 * 参数编辑器预览一节（D-13 / N-01）。
+                 *
+                 * 【为什么紧跟在通道一节之后】这一节的两项都在回答"参数编辑器的背景层
+                 * 画什么"：作用域决定画**哪些片段**，跟随开关决定通道掩码要不要**跟过来**。
+                 * 后者离开"可见通道"就没有上下文，所以不能挪到别处。
+                 */}
+                <AppFormSection title={t("midi_settings_section_preview")}>
+                    <AppField
+                        label={t("midi_settings_preview_scope")}
+                        hint={t("midi_settings_preview_scope_hint")}
+                    >
+                        <AppSelect
+                            value={settings.previewScope}
+                            onValueChange={(value) =>
+                                patchSettings({ previewScope: value as MidiPreviewScope })
+                            }
+                            options={[
+                                {
+                                    value: "focused",
+                                    label: t("midi_settings_preview_scope_focused"),
+                                },
+                                {
+                                    value: "track",
+                                    label: t("midi_settings_preview_scope_track"),
+                                },
+                            ]}
+                        />
+                    </AppField>
+                    <AppSwitchRow
+                        label={t("midi_settings_preview_follow_channels")}
+                        checked={settings.previewFollowsChannelFilter}
+                        onCheckedChange={(checked) =>
+                            patchSettings({ previewFollowsChannelFilter: checked })
+                        }
+                    />
                 </AppFormSection>
 
                 <AppFormSection title={t("midi_settings_section_lane")}>
