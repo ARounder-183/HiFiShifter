@@ -14,6 +14,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { MidiNotePreviewCanvas } from "./MidiNotePreviewCanvas";
+import { MIDI_PREVIEW_ALPHA } from "../../../features/midiEditor/midiPreviewAlpha";
 import { publishRenderViewport, resetRenderViewportForTests } from "./panel/renderViewport";
 import { pitchValueToY } from "../../../features/midiEditor/previewProjection";
 import type { ClipInfo, TrackInfo } from "../../../features/session/sessionTypes";
@@ -26,24 +27,30 @@ interface Fill {
     readonly y: number;
     readonly w: number;
     readonly h: number;
+    /** 落笔时的 `globalAlpha`（N-03 的浓度断言读它）。 */
+    readonly alpha: number;
 }
 
 /** 只记录 `fillRect` 的哑上下文（jsdom 没有 2D 上下文）。 */
 function createRecordingContext(): { ctx: unknown; fills: Fill[] } {
     const fills: Fill[] = [];
+    let alpha = 1;
     const ctx = new Proxy(
         {},
         {
             get: (_target, key) => {
                 if (key === "fillRect") {
                     return (x: number, y: number, w: number, h: number) => {
-                        fills.push({ x, y, w, h });
+                        fills.push({ x, y, w, h, alpha });
                     };
                 }
                 if (key === "measureText") return () => ({ width: 10 });
                 return () => undefined;
             },
-            set: () => true,
+            set: (_target, key, value) => {
+                if (key === "globalAlpha") alpha = typeof value === "number" ? value : 1;
+                return true;
+            },
         },
     );
     return { ctx, fills };
@@ -97,13 +104,14 @@ async function render(props: {
     clips: ClipInfo[];
     enabled: boolean;
     focusedClipId?: string | null;
+    tracks?: TrackInfo[];
 }): Promise<HTMLElement> {
     await act(async () => {
         root.render(
             <AppThemeProvider>
                 <MidiNotePreviewCanvas
                     clips={props.clips}
-                    tracks={[TRACK]}
+                    tracks={props.tracks ?? [TRACK]}
                     rootTrackId={null}
                     enabled={props.enabled}
                     focusedClipId={props.focusedClipId ?? null}
@@ -211,5 +219,58 @@ describe("MidiNotePreviewCanvas", () => {
         // 第二枚从 1s 开始 ⇒ 150px/s × 1s = 150px。
         const second = recording.fills[1]!;
         expect(Math.abs(second.x - 150)).toBeLessThanOrEqual(0.5);
+    });
+
+    /*
+     * N-03：轨道静音 / 独奏必须影响背景层的浓度。
+     *
+     * 【为什么量的是 alpha 而不是"画了几块"】不可听的轨道**仍然要画**（用户需要看到
+     * 内容还在），只是与"音符自身静音"同一种弱化。若这里改成"一块都不画"，用户会
+     * 以为内容丢了 —— 那比静音没生效更糟。
+     */
+    it("轨道静音：整条片段按静音浓度画（N-03）", async () => {
+        publish();
+        recording.fills.length = 0;
+        await render({
+            clips: [clip()],
+            enabled: true,
+            focusedClipId: "clip",
+            tracks: [{ id: "track", name: "T", muted: true, solo: false } as unknown as TrackInfo],
+        });
+        expect(recording.fills.length).toBe(2);
+        expect(recording.fills[0]!.alpha).toBeCloseTo(
+            MIDI_PREVIEW_ALPHA.paramFocused * MIDI_PREVIEW_ALPHA.muted,
+            6,
+        );
+    });
+
+    it("别的轨道在独奏：本轨片段同样被压暗（N-03）", async () => {
+        publish();
+        recording.fills.length = 0;
+        await render({
+            clips: [clip()],
+            enabled: true,
+            focusedClipId: "clip",
+            tracks: [
+                { id: "track", name: "T", muted: false, solo: false } as unknown as TrackInfo,
+                { id: "other", name: "O", muted: false, solo: true } as unknown as TrackInfo,
+            ],
+        });
+        expect(recording.fills[0]!.alpha).toBeCloseTo(
+            MIDI_PREVIEW_ALPHA.paramFocused * MIDI_PREVIEW_ALPHA.muted,
+            6,
+        );
+    });
+
+    it("轨道可听时保持基准浓度（对照组）", async () => {
+        publish();
+        recording.fills.length = 0;
+        await render({
+            clips: [clip()],
+            enabled: true,
+            focusedClipId: "clip",
+            tracks: [{ id: "track", name: "T", muted: false, solo: false } as unknown as TrackInfo],
+        });
+        expect(recording.fills[0]!.alpha).toBeCloseTo(MIDI_PREVIEW_ALPHA.paramFocused, 6);
     });
 });

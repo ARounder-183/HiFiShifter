@@ -14,6 +14,7 @@
 import React from "react";
 
 import { resolveRootTrackId } from "../../../features/session/trackUtils";
+import { computeTrackAudibility } from "../../../features/session/trackAudibility";
 import type { ClipInfo, TrackInfo } from "../../../features/session/sessionTypes";
 import {
     midiChannelMutedFill,
@@ -91,6 +92,18 @@ export function MidiNotePreviewCanvas({
         const mutedFill = midiChannelMutedFill(theme);
         const rootOf = (trackId: string) => resolveRootTrackId([...tracks], trackId);
         /*
+         * 轨道可听性（N-03）。
+         *
+         * 【为什么背景层要管轨道静音 / 独奏】它画的是"这一轨会响什么"。轨道静音后
+         * 声音没了而音符块照旧全亮，用户会以为静音没生效；反过来，别的轨道在独奏
+         * 时，被独奏压下去的那些轨道的音符仍然亮着，会让人分不清"现在听到的是谁"。
+         *
+         * 结论只有两种用途：可听 = 正常浓度；不可听 = 与"音符自身静音"同一种弱化
+         * （看得见、但一眼知道它不出声）。判定规则与后端逐字一致，见
+         * `features/session/trackAudibility`。
+         */
+        const audibility = computeTrackAudibility(tracks);
+        /*
          * 焦点作用域（D-13）。
          *
          * 旧实现把 root track 下**所有** MIDI 片段都按同一浓度画出来，焦点片段
@@ -137,14 +150,17 @@ export function MidiNotePreviewCanvas({
             const baseAlpha = focused
                 ? MIDI_PREVIEW_ALPHA.paramFocused
                 : MIDI_PREVIEW_ALPHA.paramNeighbour;
+            // 轨道不可听（静音 / 被别人的独奏压下去）= 整条片段按"静音"画。
+            const silentTrack = audibility.get(clip.trackId)?.audible === false;
             if (preview.mode === "grid") {
                 for (const run of preview.runs) {
                     const spanX = deviceSpan(clipLeftPx + run.leftPx, run.widthPx, dpr);
                     const spanY = deviceSpan(run.topPx, run.heightPx, dpr);
                     const paint = midiChannelPaint(run.channel, theme, "preview");
+                    const dim = silentTrack || run.muted;
                     ctx.globalAlpha =
-                        baseAlpha * (run.muted ? MIDI_PREVIEW_ALPHA.muted : MIDI_PREVIEW_ALPHA.run);
-                    ctx.fillStyle = run.muted ? mutedFill : paint.fill;
+                        baseAlpha * (dim ? MIDI_PREVIEW_ALPHA.muted : MIDI_PREVIEW_ALPHA.run);
+                    ctx.fillStyle = dim ? mutedFill : paint.fill;
                     ctx.fillRect(spanX.left, spanY.left, spanX.width, spanY.width);
                 }
                 continue;
@@ -155,22 +171,24 @@ export function MidiNotePreviewCanvas({
                     const band = deviceSpan(column.topPx, column.heightPx, dpr);
                     const center = deviceSpan(column.centerPx, 1, dpr);
                     const paint = midiChannelPaint(column.channel, theme, "preview");
+                    const dim = silentTrack || column.muted;
                     ctx.globalAlpha =
                         baseAlpha *
-                        (column.muted ? MIDI_PREVIEW_ALPHA.muted : MIDI_PREVIEW_ALPHA.profileBand);
-                    ctx.fillStyle = column.muted ? mutedFill : paint.fill;
+                        (dim ? MIDI_PREVIEW_ALPHA.muted : MIDI_PREVIEW_ALPHA.profileBand);
+                    ctx.fillStyle = dim ? mutedFill : paint.fill;
                     ctx.fillRect(spanX.left, band.left, spanX.width, band.width);
                     ctx.globalAlpha =
                         baseAlpha *
-                        (column.muted ? MIDI_PREVIEW_ALPHA.muted : MIDI_PREVIEW_ALPHA.profileLine);
+                        (dim ? MIDI_PREVIEW_ALPHA.muted : MIDI_PREVIEW_ALPHA.profileLine);
                     ctx.fillRect(spanX.left, center.left, spanX.width, center.width);
                 }
                 continue;
             }
             for (const block of preview.blocks) {
                 const paint = midiChannelPaint(block.channel, theme, "preview");
-                ctx.globalAlpha = block.muted ? baseAlpha * MIDI_PREVIEW_ALPHA.muted : baseAlpha;
-                ctx.fillStyle = block.muted ? mutedFill : paint.fill;
+                const dim = silentTrack || block.muted;
+                ctx.globalAlpha = dim ? baseAlpha * MIDI_PREVIEW_ALPHA.muted : baseAlpha;
+                ctx.fillStyle = dim ? mutedFill : paint.fill;
                 const spanX = deviceSpan(clipLeftPx + block.leftPx, block.widthPx, dpr);
                 const spanY = deviceSpan(block.topPx, block.heightPx, dpr);
                 ctx.fillRect(spanX.left, spanY.left, spanX.width, spanY.width);
