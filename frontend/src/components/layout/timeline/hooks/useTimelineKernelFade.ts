@@ -26,9 +26,11 @@ import {
 import type { HostFadeMetadata } from "../../../../types/api";
 import {
     buildSnapOffsetInfoText,
+    formatDurationText,
     type TimeValueFormatContext,
     type TimeValueLabelLookup,
 } from "../timeValueText";
+import { resolveMidiPreviewIdentity } from "../../../../features/midiEditor/previewIdentity";
 import { effectiveFadeSec } from "../kernel/interaction/fadeTargets";
 import type { ClipHitRegion } from "../kernel/interaction/hitTest";
 import type { ClipHeaderControl } from "../kernel/interaction/clipHeaderControls";
@@ -212,6 +214,35 @@ export function useTimelineKernelFade({
                 case "rate-label":
                     text = t("clip_badge_rate_tip");
                     break;
+                /*
+                 * MIDI 身份 chip（M-16）：一句话说清"这条片段里有多少内容、多长、
+                 * 如果它是来源则用哪条规则"。
+                 *
+                 * 【为什么值得一个浮标】chip 的图形只回答"是 MIDI / 是来源"，回答不了
+                 * "里面有什么"。用户想确认"这条来源片段到底取了哪些音"时，此前只能
+                 * 打开编辑器或音高来源对话框 —— 一次悬停就够了。
+                 */
+                case "identity": {
+                    const identity = resolveMidiPreviewIdentity(clip);
+                    if (identity.kind === "midiPitchSource") {
+                        const mode = t(
+                            identity.options.flatten === "lowest"
+                                ? "midi_pitch_source_lowest"
+                                : "midi_pitch_source_highest",
+                        );
+                        text = tVars("clip_midi_chip_tooltip", {
+                            count: identity.noteCount,
+                            length: formatDurationText(clip.lengthSec, timeValueFormatCtx),
+                            mode,
+                        });
+                    } else if (identity.kind === "midiNotes") {
+                        text = tVars("clip_midi_chip_tooltip_plain", {
+                            count: identity.noteCount,
+                            length: formatDurationText(clip.lengthSec, timeValueFormatCtx),
+                        });
+                    }
+                    break;
+                }
                 case "gain-label":
                     text = canEditItemGain() ? t("clip_badge_gain_tip") : t("gain_host_controlled");
                     break;

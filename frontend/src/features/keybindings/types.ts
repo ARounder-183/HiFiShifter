@@ -175,6 +175,7 @@ export type ActionId =
     | "modifier.noteNoSnap" // MIDI 音符：按住拖动 = 不吸附网格
     | "modifier.noteFineAdjust" // MIDI 力度 lane：按住拖动 = 精细调整
     | "modifier.noteValueOnly" // MIDI 控制器点：按住拖动 = 只改值，锁住时间
+    | "modifier.sourceBypass" // MIDI 音高来源：按住 = 临时按"没有来源"观察（不改状态）
     | "modifier.transportSeek" // 滚动容器里按住 + Home/End = 移动播放头（否则滚到首尾）
     | "modifier.noteErase" // MIDI 音符 / 控制器点：按住点击 = 擦除
     | "modifier.noteVelocityRamp" // MIDI 力度 lane：按住拖动 = 画斜坡

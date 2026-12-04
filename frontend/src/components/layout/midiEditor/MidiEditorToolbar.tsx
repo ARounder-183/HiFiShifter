@@ -191,6 +191,34 @@ function collectStatuses(shell: MidiShellModel): MidiStatusEntry[] {
      * 见 §9）。告诉用户"未选择"会让他以为要点点什么才能开始 —— 而事实是画一笔
      * 就有一个片段。
      */
+    /*
+     * 内容密度（M-17）：`N 枚 · 每秒钟多少枚`。
+     *
+     * 【为什么值得一条状态】LOD（blocks / grid / profile）是按密度切的，而密度在
+     * 界面上**完全不可见**：用户缩小到"一片灰"时无法判断是"内容本来就这么密"还是
+     * "渲染降级了"。一个数字就够他把这两种情况分开。
+     *
+     * 【为什么是整条 take 的密度而不是"当前视口"】视口密度随每一次滚动变化，做成
+     * React 状态等于让工具条跟着滚动逐帧重渲 —— 与"手势期间不碰 React"的硬约束
+     * 正面冲突。整条 take 的密度是稳定的，而且与 LOD 的判据同源（同一批音符、
+     * 同一个通道掩码）。
+     */
+    const densityNotes = shell.snapshot?.data?.notes ?? [];
+    const densityLengthSec = Number(shell.snapshot?.data?.lengthSec) || 0;
+    if (densityNotes.length > 0 && densityLengthSec > 1e-6) {
+        /*
+         * 枚数取**全部**音符，不按通道掩码过滤：密度是内容属性（"这条 take 有多密"），
+         * 而"有几个通道被藏了"已经有它自己的状态片。两者混在一起会让这个数字在
+         * 切换通道显示时跳动，而内容其实一点没变。
+         */
+        out.push({
+            tone: "neutral",
+            text: tVars("midi_note_density", {
+                n: densityNotes.length,
+                density: (densityNotes.length / densityLengthSec).toFixed(1),
+            }),
+        });
+    }
     if (shell.itemTarget.kind === "draft") {
         out.push({
             tone: "neutral",

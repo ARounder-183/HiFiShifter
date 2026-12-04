@@ -345,6 +345,13 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
         },
     ],
     "modifier.noteNoSnap": [{ key: "shift", modifierOnly: true, shift: true }],
+    /*
+     * 音高来源的 A/B 旁通：默认 Shift。
+     *
+     * 与 noteRangeSelect / noteNoSnap 共用 Shift 是**刻意**的：那两条只在"点击 /
+     * 拖动"时生效，而这一条只在"按住不放"时改变**绘制**。三者不争同一次手势。
+     */
+    "modifier.sourceBypass": [{ key: "shift", modifierOnly: true, shift: true }],
     "modifier.noteFineAdjust": [{ key: "control", modifierOnly: true, ctrl: true }],
     // 控制器点拖动时"只改值"：锁住时间轴、只改纵向。与"免吸附"是两个维度，
     // 因此可以同时按住（免吸附 + 锁时间）。
@@ -850,6 +857,17 @@ export const ACTION_META: Record<ActionId, ActionMeta> = {
         group: "modEdit",
         modifierOperationType: "drag",
         conflictScenes: ["note.move", "note.edge"],
+    },
+    /*
+     * 来源 A/B 旁通：**不是**手势修饰键，而是"按住观察"的显示修饰键。
+     * `modifierOperationType` 用 `"hold"`：它不与任何点击 / 拖动场景争同一次手势，
+     * 因此 `conflictScenes` 为空。
+     */
+    "modifier.sourceBypass": {
+        labelKey: "kb_modifier_source_bypass",
+        group: "modEdit",
+        modifierOperationType: "hold",
+        conflictScenes: [],
     },
     "modifier.noteValueOnly": {
         labelKey: "kb_modifier_note_value_only",

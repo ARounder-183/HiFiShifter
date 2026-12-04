@@ -121,6 +121,11 @@ import { paramsApi } from "../../../services/api/params";
 import type { MidiBakeRequestPayload } from "../../../features/midiEditor/pitchSourceBake";
 import { MIDI_PITCH_SOURCE_CHANNEL_COUNT } from "../../../features/midiEditor/pitchSource";
 import {
+    isSourceBypassed,
+    setSourceBypassed,
+    subscribeSourceBypass,
+} from "../../../features/midiEditor/sourceBypass";
+import {
     claimMidiEscape,
     readActiveMidiEditorRoot,
     setActiveMidiEditorRoot,
@@ -242,6 +247,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     const kbRangeSelect = useAppSelector((s) => selectKeybinding(s, "modifier.noteRangeSelect"));
     const kbCopyDrag = useAppSelector((s) => selectKeybinding(s, "modifier.noteCopyDrag"));
     const kbNoSnap = useAppSelector((s) => selectKeybinding(s, "modifier.noteNoSnap"));
+    /** 来源 A/B 旁通（M-18）：按住 = 临时按"没有来源"观察。 */
+    const kbSourceBypass = useAppSelector((s) => selectKeybinding(s, "modifier.sourceBypass"));
     const kbFineAdjust = useAppSelector((s) => selectKeybinding(s, "modifier.noteFineAdjust"));
     const kbValueOnly = useAppSelector((s) => selectKeybinding(s, "modifier.noteValueOnly"));
     const kbTransportSeek = useAppSelector((s) => selectKeybinding(s, "modifier.transportSeek"));
@@ -454,6 +461,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
                 (note: MidiNote) => {
                     const state = snapshot?.pitchSource;
                     if (state == null || !state.enabled) return note.note;
+                    // 旁通时试听原始音高（M-18）：A/B 对比必须同时包括耳朵。
+                    if (isSourceBypassed()) return note.note;
                     const row = snapshot?.pitchSourceNotes ?? [];
                     for (const segment of row) {
                         if (
@@ -1441,6 +1450,30 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         readExpressionEvents,
     } = laneGestures;
 
+    /*
+     * 来源 A/B 旁通（M-18）的键盘通道。
+     *
+     * 【为什么挂在 window 捕获阶段】Shift 可能按在画布上、也可能按在工具条上；
+     * 捕获阶段能保证"按下那一刻"就切到旁通态，而不是等焦点所在元素先处理完。
+     * 失焦时强制复位：切窗后 keyup 收不到，否则旁通会永久卡住。
+     */
+    React.useEffect(() => {
+        const sync = (event: KeyboardEvent) =>
+            setSourceBypassed(isModifierActive(kbSourceBypass, event));
+        const clear = () => setSourceBypassed(false);
+        window.addEventListener("keydown", sync, true);
+        window.addEventListener("keyup", sync, true);
+        window.addEventListener("blur", clear);
+        return () => {
+            window.removeEventListener("keydown", sync, true);
+            window.removeEventListener("keyup", sync, true);
+            window.removeEventListener("blur", clear);
+            clear();
+        };
+    }, [kbSourceBypass]);
+    // 旁通态一变就重画：画布读的是模块原子，不经过 React。
+    React.useEffect(() => subscribeSourceBypass(requestFrame), [requestFrame]);
+
     // ── 快捷键通道 ──────────────────────────────────────────────────
     React.useEffect(() => {
         const onMidiEditOp = (event: Event) => {
@@ -1626,6 +1659,11 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
             // 画布要的是**规则**（参与状态与派生线都用它）；关闭时没有派生线。
             const state = snapshot?.pitchSource;
             if (state == null || !state.enabled) return null;
+            /*
+             * 按住 Shift = 临时旁通（M-18）：按"没有来源"渲染，松手恢复。
+             * 不改 snapshot、不发 IPC、不进撤销 —— 它只是一次观察。
+             */
+            if (isSourceBypassed()) return null;
             return {
                 options: state.options,
                 expression: snapshot?.data.expression ?? EMPTY_EXPRESSION_EVENTS,

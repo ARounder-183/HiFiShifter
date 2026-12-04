@@ -369,6 +369,61 @@ test("通道全可见时没有这条状态片（不占位）", async () => {
     expect(host.textContent ?? "").not.toContain(enUS.midi_hidden_channels.replace("{n}", "0"));
 });
 /*
+ * 内容密度（M-17）。
+ *
+ * 【为什么量的是"掩码之后"的枚数】被隐藏的通道既不画也不参与 LOD，密度若按全部
+ * 音符算，用户会看到"12 枚"而屏幕上只有 2 枚 —— 那个数字立刻变成谎言。
+ */
+test("内容密度：密度 = 枚数 ÷ 内容长度（M-17）", async () => {
+    await mount(
+        makeModel({
+            snapshot: {
+                role: "midi_take",
+                data: {
+                    notes: [
+                        {
+                            startSec: 0,
+                            endSec: 1,
+                            note: 60,
+                            velocity: 100,
+                            channel: 0,
+                            muted: false,
+                        },
+                        {
+                            startSec: 1,
+                            endSec: 2,
+                            note: 62,
+                            velocity: 100,
+                            channel: 1,
+                            muted: false,
+                        },
+                        {
+                            startSec: 2,
+                            endSec: 3,
+                            note: 64,
+                            velocity: 100,
+                            channel: 1,
+                            muted: false,
+                        },
+                    ],
+                    lengthSec: 2,
+                },
+            },
+            midiSettings: { visibleChannels: 0xffff },
+        }),
+    );
+    expect(host.textContent ?? "").toContain(
+        enUS.midi_note_density.replace("{n}", "3").replace("{density}", "1.5"),
+    );
+});
+
+test("没有内容时没有密度状态片（空态不写数字）", async () => {
+    await mount(makeModel({ snapshot: { role: "midi_take" } }));
+    expect(host.textContent ?? "").not.toContain(
+        enUS.midi_note_density.replace("{n}", "0").replace("{density}", "0.0"),
+    );
+});
+/*
  * 音高来源的**空态与异常态**（M-06）。
  *
  * 掩码被清空、或所有音符都被静音时，派生线消失，而状态片若仍写"音高来源 ·
