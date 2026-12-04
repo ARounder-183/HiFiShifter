@@ -22,7 +22,9 @@
 import {
     buildTimelineClipVisualStyle,
     CLIP_CORNER_RADIUS_PX,
+    CLIP_HEADER_LABEL_FONT_STYLE,
     ellipsizeClipNameToWidth,
+    measureTextWidth,
     resolveFontFamily,
     resolveThemeColor,
     timelineLaneBackgroundCss,
@@ -338,6 +340,13 @@ export function drawTimelineCanvas(
             midiPreviewEnabled?: boolean;
             /** 音符预览（块或密度带）；与参数编辑器同一份几何。 */
             midiNotePreviewPx?: import("../../../../features/midiEditor/midiNotePreview").MidiNotePreview;
+            /**
+             * 头部事实读数（音域 · 音符数，F-5）。
+             *
+             * 模型侧按**当前宽度**决定好字符串（§8.3 的 120 / 200 两档），绘制端
+             * 只负责量宽度、排版、落笔 —— 它不该再判断一次「这个宽度显示什么」。
+             */
+            midiFactsLabel?: string;
             /** 音高折线的描边色（缺省走 clip 调色板回退色）。 */
             midiPitchStroke?: string;
             /**
@@ -804,6 +813,16 @@ export function drawTimelineCanvas(
     function drawClipHeader(item: PreparedClip): void {
         const { clip, style } = item;
         const { left: clipLeft, top: clipTop, width: clipWidth } = item;
+        /*
+         * 事实读数（F-5）的宽度**在这里量**：字符串由模型侧按宽度决定好（§8.3 的
+         * 120 / 200 两档），绘制端只负责量它、排版、落笔。把它放进样式解析器意味着
+         * 样式层要知道「片段里有哪些音符」，那是另一件事的输入。
+         */
+        const factsLabel = clip.midiFactsLabel ?? null;
+        const factsWidth =
+            factsLabel === null
+                ? 0
+                : measureTextWidth(factsLabel, CLIP_HEADER_LABEL_FONT_STYLE, fontFamily);
         const headerLayout = resolveClipHeaderLayout({
             clipWidthPx: clipWidth,
             trailingOverlapPx: item.trailingHeaderOverlapPx,
@@ -812,6 +831,8 @@ export function drawTimelineCanvas(
             showPlaybackRate: style.showPlaybackRate,
             gainLabelWidth: style.gainLabelWidth,
             rateLabelWidth: style.rateLabelWidth,
+            showMidiFacts: factsLabel !== null,
+            midiFactsWidth: factsWidth,
         });
         ctx.globalAlpha = style.mutedAlpha;
 
@@ -1013,6 +1034,27 @@ export function drawTimelineCanvas(
                 );
             }
             ctx.fillText(style.gainLabel, clipLeft + headerLayout.gainLabelLeftPx, clipTop + 9);
+        }
+
+        /*
+         * MIDI 事实读数：`C3–C5 · 128`。
+         *
+         * 【为什么用 0.75 的透明度而不是另取一个颜色】Canvas2D 读不到 `--qt-text-muted`
+         * （那是一个 CSS 变量），而头部文字色已经是按主题算好的对比色；压到 75% 就是
+         * 「同一行里更次要的那一段」，与 `x1 0 dB` 并排但不同档 —— 不需要第二份色值。
+         */
+        if (factsLabel !== null && headerLayout.midiFactsVisible) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(clipLeft, clipTop, clipWidth, item.headerHeight);
+            ctx.clip();
+            ctx.fillStyle = style.textFill;
+            ctx.globalAlpha = style.mutedAlpha * 0.75;
+            ctx.font = CLIP_HEADER_LABEL_FONT_STYLE + " " + fontFamily;
+            ctx.textBaseline = "middle";
+            ctx.fillText(factsLabel, clipLeft + headerLayout.midiFactsLeftPx, clipTop + 9);
+            ctx.restore();
+            ctx.globalAlpha = style.mutedAlpha;
         }
 
         if (!clip.isRenaming && style.showName && headerLayout.nameVisible) {

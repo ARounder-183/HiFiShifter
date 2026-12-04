@@ -38,12 +38,28 @@ export const MIN_PITCH_SPAN_SEMITONES = 12;
 /** 事实缓存容量（LRU）。超出时丢最久未读的一条。 */
 export const MIDI_CLIP_FACTS_CAPACITY = 512;
 
+/** 头部读数在这么多像素宽以下整段隐藏（让位给名字）。 */
+export const MIDI_FACTS_MIN_WIDTH_PX = 120;
+/** 到这么多像素宽才加上音符数（再窄只有音域）。 */
+export const MIDI_FACTS_COUNT_MIN_WIDTH_PX = 200;
+
 /** 没有任何音符、也没有历史音域时的兜底：一个八度的中央区。 */
 const FALLBACK_PITCH_RANGE = { min: 48, max: 48 + MIN_PITCH_SPAN_SEMITONES } as const;
 
 export interface MidiClipFacts {
-    /** 纵向音域（整数对齐，已应用迟滞与最小跨度）。 */
+    /** 纵向**绘制**音域（整数对齐，已应用迟滞与最小跨度）。 */
     readonly pitchRange: { readonly min: number; readonly max: number };
+    /**
+     * **内容**音域（整数对齐，无留白、无最小跨度）。
+     *
+     * 【为什么两个都要】`pitchRange` 是画布上的标尺（留白 + 最小跨度，为了让一枚
+     * 音符不至于铺满整块高度）；而"这条片段里到底有哪些音"是另一件事 —— 头部
+     * 读数要报 C3–C5，"适配音域"要按真实内容取景。用绘制音域回答内容问题，会
+     * 凭空多报两个半音、并在单音符 take 上报出一个八度。
+     *
+     * `null` = 没有任何音符（空 take）。
+     */
+    readonly contentRange: { readonly min: number; readonly max: number } | null;
     /** 音符数（用于头部读数与"空片段"判定）。 */
     readonly noteCount: number;
     /** 内容时长（秒）；与 `resolveClipContentDurationSec` 同口径。 */
@@ -218,6 +234,7 @@ export function readMidiClipFacts(args: {
     const stabilized = stablePitchRangeFor(args.notes, cached?.pitchRange ?? null);
     const facts: MidiClipFacts = {
         pitchRange: normalizePitchRange(stabilized ?? FALLBACK_PITCH_RANGE),
+        contentRange: contentPitchRange(args.notes),
         noteCount: args.notes.length,
         contentDurSec: args.contentDurSec ?? cached?.contentDurSec ?? null,
         generation: args.generation,
@@ -242,4 +259,56 @@ export function pruneMidiClipFacts(liveClipIds: ReadonlySet<string>): void {
     for (const clipId of [...factsStore.keys()]) {
         if (!liveClipIds.has(clipId)) factsStore.delete(clipId);
     }
+}
+
+/**
+ * **内容**音域：整数对齐、无留白、无最小跨度。
+ *
+ * 【为什么与 `rawPitchRange` 分开】后者上下各留一格，是给**绘制**用的（不留白时
+ * 最高音与最低音的块会被 body 边缘各切掉一半）。头部读数要回答"这条片段里有
+ * 哪些音"，留白会把 C3–C5 报成 B2–C#5。
+ */
+function contentPitchRange(
+    notes: readonly MidiNoteLike[],
+): { readonly min: number; readonly max: number } | null {
+    let low = Number.POSITIVE_INFINITY;
+    let high = Number.NEGATIVE_INFINITY;
+    for (const note of notes) {
+        const pitch = Number(note.note);
+        if (!Number.isFinite(pitch)) continue;
+        if (pitch < low) low = pitch;
+        if (pitch > high) high = pitch;
+    }
+    if (!Number.isFinite(low) || !Number.isFinite(high)) return null;
+    return { min: Math.round(low), max: Math.round(high) };
+}
+
+/**
+ * 时间轴 MIDI 片段头部的读数：**音域 · 音符数**（F-5）。
+ *
+ * 规格（§8.3）：
+ *   - 宽度 < 120px：整段隐藏，名字优先；
+ *   - 120–200px：只显示音域；
+ *   - >= 200px：音域 + 音符数；
+ *   - 空片段显示一个破折号（**不是 0** —— "0 个音符"与"还没读出来"是两件事，
+ *     而这里只能表达前者）。
+ *
+ * @returns `null` = 这一宽度下不显示。
+ */
+export function formatMidiClipFactsLabel(args: {
+    readonly facts: MidiClipFacts;
+    readonly widthPx: number;
+    readonly noteName: (pitch: number) => string;
+    readonly formatCount: (count: number) => string;
+}): string | null {
+    const width = Number.isFinite(args.widthPx) ? args.widthPx : 0;
+    if (width < MIDI_FACTS_MIN_WIDTH_PX) return null;
+    const range = args.facts.contentRange;
+    if (range === null || args.facts.noteCount === 0) return "—";
+    const span =
+        range.min === range.max
+            ? args.noteName(range.min)
+            : `${args.noteName(range.min)}–${args.noteName(range.max)}`;
+    if (width < MIDI_FACTS_COUNT_MIN_WIDTH_PX) return span;
+    return `${span} · ${args.formatCount(args.facts.noteCount)}`;
 }

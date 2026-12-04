@@ -12,6 +12,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import {
+    formatMidiClipFactsLabel,
     MIDI_CLIP_FACTS_CAPACITY,
     MIN_PITCH_SPAN_SEMITONES,
     midiClipFactsSize,
@@ -182,5 +183,98 @@ describe("midiClipGeneration", () => {
         expect(a).not.toBe(b);
         const muted = midiClipGeneration({}, [{ ...note(60), muted: true }]);
         expect(muted).not.toBe(a);
+    });
+});
+
+/*
+ * ── F-5：头部读数（音域 · 音符数） ─────────────────────────────────────────
+ *
+ * 规格是三档宽度：< 120px 整段隐藏（让位给名字）、120–200px 只报音域、
+ * >= 200px 再带上音符数。它报的是**内容**音域，不是绘制音域 —— 后者带留白与
+ * 最小跨度，用它回答「这条片段里有哪些音」会凭空多报两个半音、并在单音符 take
+ * 上报出一个八度。
+ */
+describe("formatMidiClipFactsLabel", () => {
+    const name = (pitch: number) =>
+        ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"][pitch % 12] +
+        (Math.floor(pitch / 12) - 1);
+    const formatCount = (count: number) => String(count);
+
+    function factsWith(notes: Array<{ note: number }>) {
+        return readMidiClipFacts({
+            clipId: `label-${notes.length}-${notes[0]?.note ?? "none"}`,
+            generation: "g",
+            notes: notes.map((n, index) => ({
+                startSec: index,
+                endSec: index + 0.5,
+                note: n.note,
+                velocity: 100,
+                channel: 0,
+                muted: false,
+            })),
+        });
+    }
+
+    it("宽度不足 120px ⇒ 整段隐藏", () => {
+        expect(
+            formatMidiClipFactsLabel({
+                facts: factsWith([{ note: 48 }, { note: 72 }]),
+                widthPx: 119,
+                noteName: name,
+                formatCount,
+            }),
+        ).toBeNull();
+    });
+
+    it("120–200px ⇒ 只有音域", () => {
+        expect(
+            formatMidiClipFactsLabel({
+                facts: factsWith([{ note: 48 }, { note: 72 }]),
+                widthPx: 120,
+                noteName: name,
+                formatCount,
+            }),
+        ).toBe("C3–C5");
+    });
+
+    it(">= 200px ⇒ 音域 + 音符数", () => {
+        expect(
+            formatMidiClipFactsLabel({
+                facts: factsWith([{ note: 48 }, { note: 72 }, { note: 60 }]),
+                widthPx: 200,
+                noteName: name,
+                formatCount,
+            }),
+        ).toBe("C3–C5 · 3");
+    });
+
+    it("空片段显示破折号，不是 0", () => {
+        expect(
+            formatMidiClipFactsLabel({
+                facts: factsWith([]),
+                widthPx: 400,
+                noteName: name,
+                formatCount,
+            }),
+        ).toBe("—");
+    });
+
+    it("只有一个音 ⇒ 只报音名（不画成 C4–C4）", () => {
+        expect(
+            formatMidiClipFactsLabel({
+                facts: factsWith([{ note: 60 }]),
+                widthPx: 400,
+                noteName: name,
+                formatCount,
+            }),
+        ).toBe("C4 · 1");
+    });
+
+    it("报的是内容音域，不含绘制留白（单音符不会报成一个八度）", () => {
+        const facts = factsWith([{ note: 60 }]);
+        // 绘制音域被撑到 12 个半音（那是标尺的事）……
+        expect(facts.pitchRange.max - facts.pitchRange.min).toBeGreaterThanOrEqual(12);
+        // ……而读数只报 C4。
+        expect(facts.contentRange).toEqual({ min: 60, max: 60 });
     });
 });

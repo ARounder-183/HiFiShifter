@@ -183,7 +183,15 @@ export function resolveThemeColor(name: string, fallback: string): string {
 }
 
 const NAME_FONT_STYLE = "12px";
-const LABEL_FONT_STYLE = "10px";
+/**
+ * 头部尾部标签（倍率 / 增益 / MIDI 事实读数）的字体。
+ *
+ * 【为什么导出】绘制端要用**同一个**字号画，而宽度是用它量出来的。两处各写一个
+ * 字面量时，改字号会让"量出来的宽度"与"画出来的宽度"分叉 —— 表现为文字压到
+ * 名字上，或者明明放得下却提前隐藏。
+ */
+export const CLIP_HEADER_LABEL_FONT_STYLE = "10px";
+const LABEL_FONT_STYLE = CLIP_HEADER_LABEL_FONT_STYLE;
 
 /** A representative character set for estimating average char width. */
 const CHAR_SAMPLE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";

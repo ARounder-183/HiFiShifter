@@ -906,6 +906,29 @@ export function zoomToFit(ctx: MidiCommandContext) {
     }
 }
 
+/**
+ * 适配音域（F-6）：**只**调纵向标尺，横向一动不动。
+ *
+ * 【为什么需要一个独立的命令】`适配宽度` 顺手也会适配音域，但它的主语是时间；
+ * 用户想「把纵向调回内容范围」时不该被迫改变横向缩放。而且时间轴预览的最小跨度
+ * 规则（`MIN_PITCH_SPAN_SEMITONES`）故意保守 —— 它宁可把单音符 take 画成细带，
+ * 也不把退化的输入放大成夸张的输出。这条命令就是那个保守选择的**显式逃生门**：
+ * 用户说「我知道这条只有几个音，按我的意思铺满」。
+ *
+ * 【为什么读音符而不是读事实层】`zoomToPitchRange` 的语义就是「这几个音铺满视口」，
+ * 它天然带 ±1 个半音的留白（见实现里的 `span + 2`）。事实层的 `contentRange` 是同一
+ * 组音符的整数对齐结果，两者在这里等价；直接读音符少一次缓存查询，也不会因为
+ * 事实层还没算过而拿不到值。
+ */
+export function fitPitchRange(ctx: MidiCommandContext) {
+    const { baseNotes, viewportRef } = ctx;
+    const pitches = baseNotes()
+        .map((note) => Number(note.note))
+        .filter((pitch) => Number.isFinite(pitch));
+    if (pitches.length === 0) return;
+    viewportRef.current.zoomToPitchRange(Math.min(...pitches), Math.max(...pitches));
+}
+
 export function zoomToSelection(ctx: MidiCommandContext) {
     const { baseNotes, selectedIndices, viewportRef } = ctx;
     const indices = selectedIndices();

@@ -43,13 +43,16 @@ import type { MidiNotePreview } from "../../../../features/midiEditor/midiNotePr
 import { pitchRows } from "../../../../features/midiEditor/midiNotePreview.js";
 import { buildMidiClipPreview } from "../../../../features/midiEditor/clipPreview.js";
 import {
+    formatMidiClipFactsLabel,
     midiClipGeneration,
     readMidiClipFacts,
 } from "../../../../features/midiEditor/clipFacts.js";
 import {
     resolveMidiPreviewIdentity,
+    type MidiPreviewIdentity,
     type MidiPreviewIdentityKind,
 } from "../../../../features/midiEditor/previewIdentity.js";
+import { noteName as midiNoteName } from "../../../../features/midiEditor/types.js";
 import { bakedNotesFromKernel, derivePitchRow } from "../../../../features/midiEditor/pitchRow.js";
 import {
     durationToWidthPx,
@@ -284,6 +287,14 @@ export type TimelineCanvasClipModel = {
      * `planMidiNotePreview`（与参数编辑器同一份），绘制端只负责落笔。
      */
     midiNotePreviewPx?: MidiNotePreview;
+    /**
+     * MIDI 片段头部的事实读数：**音域 · 音符数**（F-5）。
+     *
+     * 【为什么在模型侧格式化】宽度决定"报不报"与"报几段"（§8.3），而宽度是
+     * 模型侧才知道的投影结果。绘制端拿到的是**已经决定好的字符串** —— 它不该
+     * 再判断一次"这个宽度该显示什么"。
+     */
+    midiFactsLabel?: string;
 };
 
 /**
@@ -587,6 +598,46 @@ function buildMidiNotePreviewPx(args: {
     if (preview.mode === "blocks" && preview.blocks.length === 0) return undefined;
     return preview;
 }
+
+/**
+ * 头部事实读数（F-5）：把「这条片段里有哪些音、有多少」变成一行字。
+ *
+ * 【为什么它比预览更值得做】预览回答「这里有哪些音符」，但它需要用户把片段拉宽、
+ * 或者打开编辑器才读得清。头部读数让「这条 take 是什么」在**任何缩放**下都能回答，
+ * 而且数据来自片段事实层（零额外计算：同一份 facts 已被预览算过）。
+ *
+ * 【为什么空片段是破折号】「0 个音符」与「还没读出来」在界面上必须可区分；这里只能
+ * 表达前者，所以用破折号表示「没有内容」，把「未知」留给真正未知的地方。
+ */
+function buildMidiFactsLabel(args: {
+    clip: SparseRenderClip;
+    identity: MidiPreviewIdentity;
+    widthPx: number;
+}): string | undefined {
+    // 音频片段没有「音域」这回事（波形不是音符）。
+    if (args.identity.kind === "audio") return undefined;
+    const notes = args.clip.midiTakeNoteData ?? args.clip.midiNoteData ?? [];
+    const facts = readMidiClipFacts({
+        clipId: args.clip.id,
+        generation: midiClipGeneration(args.clip, notes),
+        notes,
+    });
+    const label = formatMidiClipFactsLabel({
+        facts,
+        widthPx: args.widthPx,
+        noteName: midiNoteName,
+        formatCount: (count) => midiNoteCountFormat.format(count),
+    });
+    return label ?? undefined;
+}
+
+/**
+ * 音符数的千分位格式。
+ *
+ * 【为什么在模块级建一次】它进的是**每帧、每条片段**的路径；`Intl.NumberFormat`
+ * 的构造是这一行里最贵的操作。默认 locale 跟随宿主语言，与其它数字读数一致。
+ */
+const midiNoteCountFormat = new Intl.NumberFormat();
 
 function buildMidiLoopMarkerOffsetsPx(args: {
     axis: TimelineAxis;
@@ -953,6 +1004,11 @@ export function buildSparseClipRenderModel(args: {
                     ),
                 }),
                 previewIdentityKind: identity.kind,
+                midiFactsLabel: buildMidiFactsLabel({
+                    clip,
+                    identity,
+                    widthPx: durationToWidthPx(args.axis, clip.lengthSec),
+                }),
                 midiPreviewEnabled: clip.midiPreviewEnabled === true,
                 midiPitchCurvePx: buildMidiPitchCurvePx({
                     axis: args.axis,

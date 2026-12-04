@@ -95,6 +95,7 @@ import {
     togglePitchSourceFillGaps,
     setPitchSourceFromChannels,
     setPitchSourceFromSelection,
+    fitPitchRange,
     showAllChannels,
     zoomToFit,
     zoomToSelection,
@@ -330,6 +331,7 @@ export type MidiEditCommand =
     | "zoomOut"
     | "zoomToSelection"
     | "zoomToFit"
+    | "fitPitchRange"
     | "toggleGhosts"
     | "toggleMidiLayer"
     | "hideUnselectedChannels"
@@ -992,6 +994,19 @@ export const MIDI_COMMANDS = {
         surfaces: ["emptyMenu"],
         submenu: "view",
         run: (ctx) => zoomToFit(ctx),
+    },
+    /*
+     * 适配音域：与「适配宽度」并列 —— 两者是同一组取景动作的两个轴。
+     * 没有音符时停用（没有任何"音域"可以适配）。
+     */
+    fitPitchRange: {
+        group: "view",
+        labelKey: "midi_fit_pitch_range",
+        actionId: "midiEditor.fitPitchRange",
+        surfaces: ["emptyMenu"],
+        submenu: "view",
+        disabled: (state) => state.noteCount === 0,
+        run: (ctx) => fitPitchRange(ctx),
     },
     toggleGhosts: {
         group: "view",

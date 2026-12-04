@@ -206,6 +206,11 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
     "midiEditor.zoomIn": [{ key: "=" }],
     "midiEditor.zoomOut": [{ key: "-" }],
     "midiEditor.zoomToFit": [{ key: "z", shift: true }],
+    /*
+     * 适配音域：`Shift+Z` 已经是「适配宽度」，所以纵向那一半取同一组键的 Alt 变体。
+     * 两者成对但不互相抢占：适配宽度是"看全这条片段"，适配音域是"看全这个音域"。
+     */
+    "midiEditor.fitPitchRange": [{ key: "z", shift: true, alt: true }],
     // 【为什么不绑 Tab】Tab 是焦点导航键，抢占它会破坏键盘可达性。
     "midiEditor.openHostEditor": [{ key: "__none__" }],
 
@@ -821,6 +826,11 @@ export const ACTION_META: Record<ActionId, ActionMeta> = {
     },
     "midiEditor.zoomToFit": {
         labelKey: "kb_midi_editor_zoom_to_fit",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.fitPitchRange": {
+        labelKey: "kb_midi_editor_fit_pitch_range",
         group: "midiEditor",
         scopedContext: "midiEditorSelect",
     },
