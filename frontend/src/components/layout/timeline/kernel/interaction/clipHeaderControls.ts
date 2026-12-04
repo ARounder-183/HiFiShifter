@@ -32,10 +32,19 @@
  */
 
 import { resolveClipHeaderLayout } from "./clipHeaderLayout";
+import { hitMidiChip, type MidiChipStyle } from "./clipMidiChip";
 
 /** header 内的可交互控件；`null` = 未命中任何控件。 */
 export type ClipHeaderControl =
-    "mute" | "formant" | "chain" | "gain-knob" | "gain-label" | "rate-label" | "name" | null;
+    | "mute"
+    | "formant"
+    | "chain"
+    | "identity"
+    | "gain-knob"
+    | "gain-label"
+    | "rate-label"
+    | "name"
+    | null;
 
 /**
  * 控件命中所需的样式字段。
@@ -75,6 +84,17 @@ export interface ClipHeaderControlStyle {
     readonly gainLabelWidth: number;
     /** 速率标签像素宽度。 */
     readonly rateLabelWidth: number;
+    /**
+     * MIDI 身份 chip（报告 4）。
+     *
+     * 【为什么它必须在这里】它是"这条片段是什么"的控件化表达：左键打开编辑器、
+     * 右键出片段菜单。`MidiChipStyle` 是几何子集，与绘制端共用同一份矩形。
+     */
+    readonly showIdentityBadge?: boolean;
+    readonly identityBadgeOffsetX?: number;
+    readonly identityBadgeOffsetY?: number;
+    readonly identityBadgeWidth?: number;
+    readonly identityBadgeHeight?: number;
 }
 
 /** 控件命中参数。 */
@@ -202,6 +222,23 @@ export function hitClipHeaderControl(args: ClipHeaderControlArgs): ClipHeaderCon
         )
     ) {
         return "chain";
+    }
+
+    // ── MIDI 身份 chip（矩形，命中区比视觉边界外扩 2px）──
+    if (
+        hitMidiChip(
+            {
+                showIdentityBadge: style.showIdentityBadge === true,
+                identityBadgeOffsetX: style.identityBadgeOffsetX ?? 0,
+                identityBadgeOffsetY: style.identityBadgeOffsetY ?? 0,
+                identityBadgeWidth: style.identityBadgeWidth ?? 0,
+                identityBadgeHeight: style.identityBadgeHeight ?? 0,
+            } satisfies MidiChipStyle,
+            x,
+            y,
+        )
+    ) {
+        return "identity";
     }
 
     // ── 增益旋钮（圆形）──

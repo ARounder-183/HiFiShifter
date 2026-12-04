@@ -138,6 +138,8 @@ type SparseRenderClip = {
      * `resolveMidiPreviewIdentity` 一处。
      */
     midiPitchSource?: unknown;
+    /** 监听开（`preview.enabled`）：MIDI 身份 chip 的小圆点。 */
+    midiPreviewEnabled?: boolean;
 };
 export type TimelineCanvasClipModel = {
     id: string;
@@ -263,6 +265,13 @@ export type TimelineCanvasClipModel = {
      * 可选：缺省 = 不挂徽标。既有测试夹具与基准脚本不必逐一补齐。
      */
     previewIdentityKind?: MidiPreviewIdentityKind;
+    /**
+     * 监听开（`preview.enabled`）：MIDI 身份 chip 右上角的小圆点。
+     *
+     * 【为什么进稀疏模型】chip 是控件，而"监听中"是它唯一的附加状态。绘制端
+     * 与命中端都必须看到同一个布尔值，否则圆点与点击后的效果会互相矛盾。
+     */
+    midiPreviewEnabled?: boolean;
     /**
      * MIDI Take 的音符预览（相对 clip 左缘 / body 顶部）。
      *
@@ -929,6 +938,7 @@ export function buildSparseClipRenderModel(args: {
                     ),
                 }),
                 previewIdentityKind: identity.kind,
+                midiPreviewEnabled: clip.midiPreviewEnabled === true,
                 midiPitchCurvePx: buildMidiPitchCurvePx({
                     axis: args.axis,
                     clip,

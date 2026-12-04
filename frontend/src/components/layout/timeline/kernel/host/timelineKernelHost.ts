@@ -113,6 +113,7 @@ import {
     WHEEL_ZOOM_OUT_FACTOR,
 } from "../../constants";
 import { hitTest, type ClipHitRegion, type HitTestClip } from "../interaction/hitTest";
+import { resolveMidiPreviewIdentity } from "../../../../../features/midiEditor/previewIdentity";
 import type { SeekGesturePhase } from "../interaction/seekGesture";
 import {
     resolveDragDelta,
@@ -658,6 +659,14 @@ export interface TimelineKernelInteractions {
      */
     /** 双击 clip 主体：面板可接管（例如 MIDI Clip 打开音符编辑器）。 */
     readonly onClipDoubleClick?: (args: { readonly clipId: string }) => boolean;
+    /**
+     * MIDI 身份 chip 被左键激活：打开 MIDI 编辑器。
+     *
+     * 【为什么单列一条】chip 是「这条片段是什么」的控件化表达，与"双击主体"
+     * 是两条独立入口：前者永远打开编辑器（不读 `doubleClickMidiClipOpensEditor`
+     * 设置），后者是可选的手势。
+     */
+    readonly onMidiChipActivate?: (clipId: string) => void;
 
     readonly onClipPointerDownIntercept?: (args: {
         readonly clipId: string;
@@ -2387,6 +2396,9 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
                 groupId: clip.groupId,
                 isMidiClip: resolveClipContentKind(clip) !== "audio",
                 contentKind: resolveClipContentKind(clip),
+                // 身份与监听：MIDI chip 的可见性与"有没有小圆点"都读它们。
+                previewIdentityKind: resolveMidiPreviewIdentity(clip).kind,
+                midiPreviewEnabled: clip.midiPreviewEnabled === true,
                 fadeInSec: clip.fadeInSec,
                 autoFadeInSec: clip.autoFadeInSec,
                 fadeInShape: clip.fadeInShape,
@@ -3185,7 +3197,7 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
                * 派发，于是"按一下静音键再拖走"也会切换静音，且双击静音会落到参数
                * 编辑器选区。这里改成延后到松开、并复用同一套阈值/收尾。
                */
-              headerControl: "mute" | "chain" | "formant" | null;
+              headerControl: "mute" | "chain" | "formant" | "identity" | null;
           }
         | {
               kind: "clip-fade";
@@ -4034,6 +4046,8 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
             name: clip.name ?? "",
             fontFamily: resolveFontFamily(),
             contentKind: clip.contentKind,
+            identityKind: clip.previewIdentityKind ?? null,
+            midiPreviewEnabled: clip.midiPreviewEnabled === true,
             groupId: clip.groupId,
             isGroupActive: clip.groupId != null && d.activeGroupIds.includes(clip.groupId),
             isGroupDisabled: clip.groupId != null && d.disabledGroupIds.includes(clip.groupId),
@@ -4255,6 +4269,9 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
                 } else if (control === "gain-knob") {
                     // 双击旋钮 = 恢复 0 dB（手册：「双击恢复为 0 dB」）。
                     interactions?.onGainReset?.(hit.clip.id);
+                } else if (control === "identity") {
+                    // 双击 chip 与单击同义（幂等）。
+                    interactions?.onMidiChipActivate?.(hit.clip.id);
                 } else if (control === "gain-label" || control === "rate-label") {
                     // 双击徽标 = 原地输入数值（手册：「双击徽标即可在原位置输入数值」）。
                     interactions?.onBadgeEditStart?.(
@@ -4302,7 +4319,12 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
                 }
                 // 增益 / 速率徽标：单击不进入编辑（手册：「双击徽标即可在原位置输入
                 // 数值」），因此这里只放行——继续往下走选中 / 拖拽，双击在双击分支处理。
-                if (control === "mute" || control === "chain" || control === "formant") {
+                if (
+                    control === "mute" ||
+                    control === "chain" ||
+                    control === "formant" ||
+                    control === "identity"
+                ) {
                     // 消费型控件：按下**吃掉**事件（不选中、不拖拽），动作延后到松开
                     // 且指针仍在同一控件上时触发——旧实现是 `<button onClick>` 加法
                     // `onPointerDown` 里的 `stopPropagation`。见手势类型里
@@ -5374,6 +5396,9 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
                         interactions?.onToggleClipMute?.(pressedClipId, muted !== true);
                     } else if (pressedControl === "formant") {
                         interactions?.onOpenClipFormant?.(pressedClipId, anchor.x, anchor.y);
+                    } else if (pressedControl === "identity") {
+                        // chip 左键 = 打开 MIDI 编辑器（报告 4）。
+                        interactions?.onMidiChipActivate?.(pressedClipId);
                     } else {
                         const groupId = data().clips.find(
                             (item) => item.id === pressedClipId,

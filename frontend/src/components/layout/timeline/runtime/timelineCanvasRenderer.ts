@@ -27,6 +27,7 @@ import {
     resolveThemeColor,
     timelineLaneBackgroundCss,
 } from "./timelineCanvasStyle.js";
+import { midiChipBars, midiChipGeometry } from "../kernel/interaction/clipMidiChip.js";
 import {
     fadeCornerHandleBoxPx,
     isFadeCornerBandReachable,
@@ -331,8 +332,10 @@ export function drawTimelineCanvas(
              * 路径，否则音符间的静音会被连成一条不存在的斜线。
              */
             midiPitchCurvePx?: Array<{ x: number; y: number }>;
-            /** 预览身份（I28）：决定 header 挂 `SRC` 还是 `MIDI` 徽标。 */
+            /** 预览身份（I28）：决定 header 是否挂 MIDI 身份 chip。 */
             previewIdentityKind?: import("../../../../features/midiEditor/previewIdentity").MidiPreviewIdentityKind;
+            /** 监听开（preview.enabled）：chip 右上角的小圆点。 */
+            midiPreviewEnabled?: boolean;
             /** 音符预览（块或密度带）；与参数编辑器同一份几何。 */
             midiNotePreviewPx?: import("../../../../features/midiEditor/midiNotePreview").MidiNotePreview;
             /** 音高折线的描边色（缺省走 clip 调色板回退色）。 */
@@ -593,6 +596,7 @@ export function drawTimelineCanvas(
             fontFamily,
             contentKind: clip.contentKind,
             identityKind: clip.previewIdentityKind ?? null,
+            midiPreviewEnabled: clip.midiPreviewEnabled === true,
             groupId: clip.groupId,
             isGroupActive,
             isGroupDisabled,
@@ -927,18 +931,6 @@ export function drawTimelineCanvas(
                 strokeStyle: style.formantBadgeStroke,
                 textFill: style.formantBadgeTextFill,
             },
-            {
-                visible: style.showIdentityBadge,
-                leftPx: style.identityBadgeOffsetX,
-                widthPx: style.identityBadgeWidth,
-                yPx: style.identityBadgeOffsetY,
-                heightPx: style.identityBadgeHeight,
-                radius: style.identityBadgeRadius,
-                label: style.identityBadgeLabel,
-                fillStyle: style.identityBadgeFill,
-                strokeStyle: style.identityBadgeStroke,
-                textFill: style.identityBadgeTextFill,
-            },
         ]) {
             if (
                 !badge.visible ||
@@ -968,6 +960,45 @@ export function drawTimelineCanvas(
                 badgeY + badge.heightPx / 2 + 0.5,
             );
             ctx.textAlign = "start";
+        }
+
+        /*
+         * MIDI 身份 chip（报告 4）：三段琴键 + 来源下划线 + 监听圆点。
+         *
+         * 【为什么不再是文字】它现在是**控件**：左键打开 MIDI 编辑器、右键出片段
+         * 菜单。绘制与命中读同一份矩形（midiChipGeometry），因此「看到的」与
+         * 「可点的」不会分叉。
+         */
+        if (style.showIdentityBadge) {
+            const chip = midiChipGeometry(style);
+            if (
+                chip.visible &&
+                isClipHeaderControlVisible({ leftPx: chip.x, widthPx: chip.width }, headerLayout)
+            ) {
+                const chipX = clipLeft + chip.x;
+                const chipY = clipTop + chip.y;
+                ctx.beginPath();
+                ctx.roundRect(chipX, chipY, chip.width, chip.height, style.identityBadgeRadius);
+                ctx.fillStyle = style.identityBadgeFill;
+                ctx.fill();
+                ctx.strokeStyle = style.identityBadgeStroke;
+                ctx.lineWidth = 1;
+                ctx.stroke();
+                ctx.fillStyle = style.identityBadgeGlyph;
+                for (const bar of midiChipBars(chip, style.identityBadgeKind)) {
+                    ctx.fillRect(clipLeft + bar.x, clipTop + bar.y, bar.width, bar.height);
+                }
+                // 来源：底部 2px 的 accent 下划线（与「普通 MIDI」在不看颜色时也能分开）。
+                if (style.identityBadgeKind === "midiPitchSource") {
+                    ctx.fillRect(chipX + 2, chipY + chip.height - 3, chip.width - 4, 2);
+                }
+                // 监听开：右上角 3px 圆点。
+                if (style.identityBadgeMonitor) {
+                    ctx.beginPath();
+                    ctx.arc(chipX + chip.width - 3.5, chipY + 3.5, 1.5, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            }
         }
 
         if (style.showGainLabel && headerLayout.gainLabelVisible) {

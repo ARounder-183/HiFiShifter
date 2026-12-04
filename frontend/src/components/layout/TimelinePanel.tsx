@@ -797,6 +797,16 @@ export const TimelinePanel: React.FC = () => {
                 openMidiEditor(dispatch, store.getState, clipId, take?.id ?? null);
                 return true;
             },
+            // MIDI 身份 chip：左键永远打开编辑器（不读"双击打开"设置）。
+            onMidiChipActivate: (clipId: string) => {
+                const current = sessionRef.current;
+                const target = current.clips.find((entry) => entry.id === clipId);
+                if (!target || resolveClipContentKind(target) === "audio") return;
+                const take =
+                    target.takes?.find((entry) => entry.id === target.activeTakeId) ??
+                    target.takes?.[0];
+                openMidiEditor(dispatch, store.getState, clipId, take?.id ?? null);
+            },
             onClipPointerDownIntercept: (args: {
                 clipId: string;
                 clientX: number;

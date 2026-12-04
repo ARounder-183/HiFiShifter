@@ -536,6 +536,8 @@ export function buildTimelineClipVisualStyle(args: {
      * 缺省 `null` = 不挂徽标（旧调用点 / 基准脚本不需要它）。
      */
     identityKind?: TimelineClipIdentityKind | null;
+    /** 监听开（preview.enabled）：MIDI chip 右上角的小圆点。 */
+    midiPreviewEnabled?: boolean;
     /** @deprecated 使用 contentKind。true 等价于 pitch_reference。 */
     isPitchAdjustment?: boolean;
     groupId?: string;
@@ -602,12 +604,20 @@ export function buildTimelineClipVisualStyle(args: {
     showMuteBadge: boolean;
     showChainBadge: boolean;
     showFormantBadge: boolean;
-    /** 身份徽标（`SRC` / `MIDI`）：状态，不是按钮。 */
+    /**
+     * MIDI 身份 chip：**控件**（左键打开编辑器、右键出菜单），不是状态文字。
+     *
+     * 【为什么不再是 MIDI / SRC 文字】它们是同一条信息的两种取值，而文字既不可点、
+     * 又占掉 26–30px 的头部空间。一个 16×14 的图标 chip 同时解决了「太长」与
+     * 「不像按钮」两件事。
+     */
     showIdentityBadge: boolean;
-    identityBadgeLabel: string;
+    identityBadgeKind: "audio" | "midiNotes" | "midiPitchSource" | "midiPitchReference" | "";
+    /** 监听开（preview.enabled）—— chip 右上角的小圆点。 */
+    identityBadgeMonitor: boolean;
     identityBadgeFill: string;
     identityBadgeStroke: string;
-    identityBadgeTextFill: string;
+    identityBadgeGlyph: string;
     identityBadgeWidth: number;
     identityBadgeHeight: number;
     identityBadgeRadius: number;
@@ -727,9 +737,19 @@ export function buildTimelineClipVisualStyle(args: {
      * 一条片段在预览上只有一种身份 —— 因此**一个槽位**就够了，不需要两套
      * 偏移量。它排在控件条的最右端：控件是"能点的"，身份是"读的"。
      */
-    const identityBadgeLabel = showSourceBadge ? "SRC" : showMidiBadge ? "MIDI" : "";
-    const showIdentityBadge = identityBadgeLabel.length > 0;
-    const identityBadgeWidth = showSourceBadge ? 26 : showMidiBadge ? 30 : 0;
+    /*
+     * chip 的可见性沿用绘制端原有的三档宽度阈值（它们保证"放得下"），
+     * 但宽度从 26/30 收到 16 —— 省下的 10–14px 直接还给名称区。
+     */
+    const identityBadgeKind = (args.identityKind ?? "") as
+        "audio" | "midiNotes" | "midiPitchSource" | "midiPitchReference" | "";
+    const showIdentityBadge =
+        identityBadgeKind === "midiPitchSource"
+            ? showSourceBadge
+            : identityBadgeKind === "midiNotes"
+              ? showMidiBadge
+              : identityBadgeKind === "midiPitchReference";
+    const identityBadgeWidth = showIdentityBadge ? 16 : 0;
     const identityBadgeHeight = 14;
     const identityBadgeRadius = 4;
     const identityBadgeOffsetX = controlsRightEdge + 2;
@@ -852,7 +872,8 @@ export function buildTimelineClipVisualStyle(args: {
          * 派生线同色 —— 否则"这两个东西是一回事"只能靠记忆。
          */
         showIdentityBadge,
-        identityBadgeLabel,
+        identityBadgeKind,
+        identityBadgeMonitor: args.midiPreviewEnabled === true,
         identityBadgeFill: showSourceBadge
             ? darkMode
                 ? "rgba(34, 211, 238, 0.20)"
@@ -867,7 +888,7 @@ export function buildTimelineClipVisualStyle(args: {
             : darkMode
               ? "rgba(255, 255, 255, 0.25)"
               : "rgba(0, 0, 0, 0.28)",
-        identityBadgeTextFill: showSourceBadge
+        identityBadgeGlyph: showSourceBadge
             ? darkMode
                 ? "rgba(34, 211, 238, 0.95)"
                 : "rgba(8, 145, 178, 0.95)"
