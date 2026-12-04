@@ -1703,3 +1703,102 @@ mod mix_conversion_tests {
         assert_eq!(writes[2], (9, vec![9.0, 8.0]));
     }
 }
+
+#[cfg(test)]
+mod stride_contract_tests {
+    use super::*;
+    use crate::state::{HistoryOp, TimelineState};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Mutex;
+
+    struct Host {
+        timeline: Mutex<TimelineState>,
+        dirty: AtomicBool,
+    }
+
+    impl ParamHost for Host {
+        fn timeline(&self) -> &Mutex<TimelineState> {
+            &self.timeline
+        }
+        fn checkpoint_timeline(&self, _timeline: &TimelineState, _operation: HistoryOp) {}
+        fn mark_dirty(&self) {
+            self.dirty.store(true, std::sync::atomic::Ordering::Release);
+        }
+        fn publish_timeline(&self, _timeline: TimelineState) {}
+    }
+
+    /// 一条轨道 + 一条已知的 pitch 编辑曲线（值 = 帧号）。
+    fn host() -> Host {
+        let timeline: TimelineState = serde_json::from_value(serde_json::json!({
+            "tracks": [{
+                "id": "track",
+                "name": "stride",
+                "order": 0,
+                "pitch_analysis_algo": "none",
+                "compose_enabled": true
+            }],
+            "clips": [],
+            "bpm": 120,
+            "project_sec": 8
+        }))
+        .unwrap();
+        let host = Host {
+            timeline: Mutex::new(timeline),
+            dirty: AtomicBool::new(false),
+        };
+        {
+            let mut tl = host.timeline.lock().unwrap();
+            tl.ensure_params_for_root("track");
+            let entry = tl.params_by_root_track.get_mut("track").unwrap();
+            entry.pitch_orig = (0..40).map(|index| index as f32).collect();
+            entry.pitch_edit = (0..40).map(|index| 100.0 + index as f32).collect();
+        }
+        host
+    }
+
+    /// **`stride` 的语义必须被钉住**：从 `start_frame` 起每隔 `stride` 帧取一个值，
+    /// 回包里的 `frame_period_ms` 仍是**基础**周期（不是周期 × stride）。
+    ///
+    /// 【为什么这条契约值得一条测试】前端按 `framesToTime(startFrame + i × stride, fp)`
+    /// 把采样点摆到时间轴上。若后端把 `frame_period_ms` 乘上 stride，而前端又按
+    /// stride 折算一次，曲线就会横向压缩成原来的 1/stride —— 而且它「看起来只是
+    /// 缩放不对」，没有任何报错。钢琴卷帘缩放到最小时正是这条路径。
+    #[test]
+    fn stride_samples_every_nth_frame_and_reports_the_base_period() {
+        let host = host();
+        let payload = get_param_frames(
+            &host,
+            "track".to_string(),
+            "pitch".to_string(),
+            2,
+            4,
+            Some(3),
+            Some(false),
+            Some(false),
+        );
+        assert!(payload.ok);
+        assert!((payload.frame_period_ms - 5.0).abs() < 1e-9, "必须是基础周期");
+        assert_eq!(payload.start_frame, 2, "起点仍是基础帧号");
+        assert_eq!(payload.orig.len(), 4, "回包长度 = 请求的采样点数");
+        // 采样帧号：2, 5, 8, 11。
+        assert_eq!(payload.orig, vec![2.0, 5.0, 8.0, 11.0]);
+        assert_eq!(payload.edit, vec![102.0, 105.0, 108.0, 111.0]);
+    }
+
+    /// 不传 stride 时逐帧返回（既有行为）。
+    #[test]
+    fn without_stride_every_frame_is_returned() {
+        let host = host();
+        let payload = get_param_frames(
+            &host,
+            "track".to_string(),
+            "pitch".to_string(),
+            0,
+            3,
+            None,
+            Some(false),
+            Some(false),
+        );
+        assert_eq!(payload.orig, vec![0.0, 1.0, 2.0]);
+    }
+}

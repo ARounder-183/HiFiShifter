@@ -452,8 +452,15 @@ export function usePianoRollData(args: {
             framePeriodMs: fpMs,
         });
         const startFrame = mainWindow.startFrame;
-        const frameCount = mainWindow.frameCount;
-        const stride = 1;
+        /*
+         * 【frameCount 是**采样点数**，不是基础帧数】后端从 `start_frame` 起每隔
+         * `stride` 帧取一个值、返回 `frame_count` 个点。因此要覆盖
+         * `mainWindow.frameCount` 个基础帧，请求的点数是 `ceil(frameCount / stride)`。
+         * 传基础帧数会让回包跨度变成 stride 倍 —— 曲线整体被拉长，而且没有任何报错。
+         */
+        const frameCount = mainWindow.requestCount;
+        const stride = mainWindow.stride;
+        const baseFrameCount = mainWindow.frameCount;
         // Version 2: Fixed coordinate calculation to use unquantized time
         const paramKey = `v2|${trackId}|${editParam}|${startFrame}|${frameCount}|${stride}`;
 
@@ -469,6 +476,8 @@ export function usePianoRollData(args: {
                 visibleEndSec,
                 startFrame,
                 frameCount,
+                baseFrameCount,
+                stride,
                 framePeriodMs: fpMs,
             });
         }
@@ -483,14 +492,16 @@ export function usePianoRollData(args: {
                 framePeriodMs: secondaryFpMs,
             });
             const secondaryStartFrame = secondaryWindow.startFrame;
-            const secondaryFrameCount = secondaryWindow.frameCount;
-            const secondaryParamKey = `v2|${trackId}|${secondaryParam}|${secondaryStartFrame}|${secondaryFrameCount}|${stride}`;
+            const secondaryFrameCount = secondaryWindow.requestCount;
+            const secondaryStride = secondaryWindow.stride;
+            const secondaryParamKey = `v2|${trackId}|${secondaryParam}|${secondaryStartFrame}|${secondaryFrameCount}|${secondaryStride}`;
             return {
                 secondaryParam,
                 secondaryFpKey,
                 secondaryFpMs,
                 secondaryStartFrame,
                 secondaryFrameCount,
+                secondaryStride,
                 secondaryParamKey,
             };
         });
@@ -511,14 +522,16 @@ export function usePianoRollData(args: {
                               framePeriodMs: referenceFpMs,
                           });
                           const referenceStartFrame = referenceWindow.startFrame;
-                          const referenceFrameCount = referenceWindow.frameCount;
-                          const referenceParamKey = `v2|${referenceTrackId}|pitch|${referenceStartFrame}|${referenceFrameCount}|${stride}`;
+                          const referenceFrameCount = referenceWindow.requestCount;
+                          const referenceStride = referenceWindow.stride;
+                          const referenceParamKey = `v2|${referenceTrackId}|pitch|${referenceStartFrame}|${referenceFrameCount}|${referenceStride}`;
                           return {
                               referenceTrackId,
                               referenceFpKey,
                               referenceFpMs,
                               referenceStartFrame,
                               referenceFrameCount,
+                              referenceStride,
                               referenceParamKey,
                           };
                       })
@@ -533,6 +546,7 @@ export function usePianoRollData(args: {
             paramKey,
             startFrame,
             frameCount,
+            baseFrameCount,
             stride,
             fpMs,
             fpKey,
@@ -582,7 +596,7 @@ export function usePianoRollData(args: {
                                 "pitch",
                                 referenceReq.referenceStartFrame,
                                 referenceReq.referenceFrameCount,
-                                stride,
+                                referenceReq.referenceStride,
                             );
                             if (!res?.ok) return null;
                             const payload = res as ParamFramesPayload;
@@ -599,7 +613,7 @@ export function usePianoRollData(args: {
                                         Number(
                                             payload.start_frame ?? referenceReq.referenceStartFrame,
                                         ) || referenceReq.referenceStartFrame,
-                                    stride,
+                                    stride: referenceReq.referenceStride,
                                     referenceKind: payload.reference_kind ?? "source_curve",
                                     orig: (payload.orig ?? []).map((v) => Number(v) || 0),
                                     edit: (payload.edit ?? []).map((v) => Number(v) || 0),
@@ -642,7 +656,7 @@ export function usePianoRollData(args: {
                             secondaryReq.secondaryParam,
                             secondaryReq.secondaryStartFrame,
                             secondaryReq.secondaryFrameCount,
-                            stride,
+                            secondaryReq.secondaryStride,
                         );
                         if (!res?.ok) return null;
                         const payload = res as ParamFramesPayload;
@@ -659,7 +673,7 @@ export function usePianoRollData(args: {
                                     Number(
                                         payload.start_frame ?? secondaryReq.secondaryStartFrame,
                                     ) || secondaryReq.secondaryStartFrame,
-                                stride,
+                                stride: secondaryReq.secondaryStride,
                                 referenceKind: payload.reference_kind ?? "source_curve",
                                 orig: (payload.orig ?? []).map((v) => Number(v) || 0),
                                 edit: (payload.edit ?? []).map((v) => Number(v) || 0),

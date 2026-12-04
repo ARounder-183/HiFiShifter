@@ -1,7 +1,7 @@
 import { timeToFrame } from "./utils";
 
 /**
- * 参数曲线取数窗口：保证请求范围始终覆盖当前可见区。
+ * 参数曲线取数窗口：保证请求范围始终覆盖当前可见区，且**采样点数有上界**。
  *
  * 【为什么需要它】旧实现把 frameCount 固定钳到 200_000（5ms 帧周期 = 1000s），
  * 而请求窗口按“可见区 + 两侧各一屏”计算。宽视口 / 最小缩放时 3×visibleDur
@@ -12,14 +12,36 @@ import { timeToFrame } from "./utils";
  * 与 IPC 体积；只有可见区本身接近 / 超过 1M 帧时才把预算抬到可见区大小。
  * 因而“窗口覆盖可见区”永远优先于“窗口大小上限”。
  *
+ * 【为什么还要 stride】覆盖可见区与「一次搬多少点」是两件事：缩放到最小时
+ * 可见区可以是 320 000 帧（1600px @ 1px/s），逐帧取数就是每个参数 32 万个
+ * float，三个参数 ≈ 1.3 M 个值加 JSON 文本 —— 全部在主线程上解析。
+ * 因此**请求侧降采样**：基础窗口不变，采样步长按预算放大。后端本来就支持
+ * `stride`（从 `start_frame` 起每隔 stride 帧取一个值），前端此前永远传 1。
+ *
  * 【不变量】返回窗口必须满足：
- *   startFrame <= visibleStartFrame 且 startFrame + frameCount > visibleEndFrame。
+ *   startFrame <= visibleStartFrame
+ *   且 startFrame + (requestCount − 1) × stride >= visibleEndFrame
+ *   且 requestCount <= MAX_PARAM_FRAMES
  */
 const MAX_FRAME_BUDGET = 1_000_000;
 
+/**
+ * 单次 `get_param_frames` 的采样点数上限。
+ *
+ * 【为什么是 60 000】5 ms 帧周期下它覆盖 300 s，而最小缩放（1 px/s）的 1600px
+ * 视口只有 1600 个像素 —— 60 000 个点已经是每像素 37 个。再多的点在屏幕上
+ * 不可能被分辨，只会变成 IPC 与反序列化的开销。
+ */
+export const MAX_PARAM_FRAMES = 60_000;
+
 export interface ParamFetchWindow {
     readonly startFrame: number;
+    /** 基础帧数（覆盖可见区 + 两侧余量）。 */
     readonly frameCount: number;
+    /** 采样步长（基础帧）：1 = 逐帧。 */
+    readonly stride: number;
+    /** 实际请求的采样点数 = ceil(frameCount / stride)。 */
+    readonly requestCount: number;
 }
 
 export function resolveParamFetchWindow(args: {
@@ -52,5 +74,12 @@ export function resolveParamFetchWindow(args: {
     const marginBefore = Math.floor((frameCount - visibleFrames) / 2);
     const startFrame = Math.max(0, visibleStartFrame - marginBefore);
 
-    return { startFrame, frameCount };
+    /*
+     * 步长取整到整数帧：后端按 `start + i × stride` 取样，非整数会让采样点
+     * 落在两个帧之间，而回包里的 `start_frame` 只能表达整数。
+     */
+    const stride = Math.max(1, Math.ceil(frameCount / MAX_PARAM_FRAMES));
+    const requestCount = Math.max(1, Math.ceil(frameCount / stride));
+
+    return { startFrame, frameCount, stride, requestCount };
 }
