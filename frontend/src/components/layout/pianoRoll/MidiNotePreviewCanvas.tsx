@@ -80,6 +80,27 @@ export function MidiNotePreviewCanvas({
         const theme = isDark ? "dark" : "light";
         const mutedFill = midiChannelMutedFill(theme);
         const rootOf = (trackId: string) => resolveRootTrackId([...tracks], trackId);
+        /*
+         * 焦点作用域（D-13）。
+         *
+         * 旧实现把 root track 下**所有** MIDI 片段都按同一浓度画出来，焦点片段
+         * 因此被淹没在邻居里 —— 用户看不出"我正在编辑哪一条"。
+         * 现在：焦点片段 = 参数编辑器的基准浓度；同轨**时间相邻**（间隙 ≤ 4s）
+         * 的邻居 = 更淡的上下文；其余不画。没有焦点片段时退回"整轨都画"。
+         */
+        const focusedClip = focusedClipId
+            ? (clips.find((candidate) => candidate.id === focusedClipId) ?? null)
+            : null;
+        const inContext = (candidate: ClipInfo): boolean => {
+            if (!focusedClip || candidate.id === focusedClip.id) return true;
+            const gapSec = 4;
+            const candidateEnd = candidate.startSec + candidate.lengthSec;
+            const focusedEnd = focusedClip.startSec + focusedClip.lengthSec;
+            return (
+                candidate.startSec <= focusedEnd + gapSec &&
+                candidateEnd >= focusedClip.startSec - gapSec
+            );
+        };
         for (const clip of clips) {
             if (clip.muted) continue;
             if (resolveMidiPreviewIdentity(clip).kind !== "midiNotes") continue;
@@ -88,6 +109,7 @@ export function MidiNotePreviewCanvas({
             if (rootTrackId && rootOf(clip.trackId) !== rootTrackId && clip.id !== focusedClipId) {
                 continue;
             }
+            if (!inContext(clip)) continue;
             const clipLeftPx = secToViewportPx(axis, clip.startSec);
             const clipWidthPx = durationToWidthPx(axis, clip.lengthSec);
             if (clipLeftPx + clipWidthPx < 0 || clipLeftPx > width) continue;

@@ -48,6 +48,7 @@ import {
     midiChannelMutedFill,
     midiChannelPaint,
 } from "../../../../features/midiEditor/channelIdentity.js";
+import { MIDI_PREVIEW_ALPHA } from "../../../../features/midiEditor/midiPreviewAlpha.js";
 import { deviceSpan } from "../../../../utils/devicePixelRect.js";
 
 /**
@@ -1516,13 +1517,16 @@ export function drawTimelineCanvas(
         const midiDpr = window.devicePixelRatio || 1;
         const theme = darkMode ? "dark" : "light";
         const mutedFill = midiChannelMutedFill(theme);
+        // 不透明度只来自 `MIDI_PREVIEW_ALPHA`（D-19）：三个表面共用一套数字，
+        // 否则同一条片段在时间轴 / 参数编辑器 / 卷帘上浓淡不一致。
+        const alpha = MIDI_PREVIEW_ALPHA;
         ctx.save();
         for (const entry of midiNotePreviews) {
             ctx.save();
             ctx.beginPath();
             ctx.rect(entry.clip.left, entry.clip.top, entry.clip.width, entry.clip.height);
             ctx.clip();
-            ctx.globalAlpha = entry.muted ? 0.28 : 1;
+            ctx.globalAlpha = entry.muted ? alpha.muted : alpha.timeline;
             if (entry.preview.mode === "grid") {
                 /*
                  * 占用栅格：每一行是音高，每一段 run 是该行连续被占用的列。
@@ -1532,7 +1536,11 @@ export function drawTimelineCanvas(
                     const paint = midiChannelPaint(run.channel, theme, "preview");
                     const span = deviceSpan(entry.clip.left + run.leftPx, run.widthPx, midiDpr);
                     const vertical = deviceSpan(entry.clip.top + run.topPx, run.heightPx, midiDpr);
-                    ctx.globalAlpha = entry.muted ? 0.28 : run.muted ? 0.28 : 0.72;
+                    ctx.globalAlpha = entry.muted
+                        ? alpha.muted
+                        : run.muted
+                          ? alpha.muted
+                          : alpha.timeline * alpha.run;
                     ctx.fillStyle = run.muted ? mutedFill : paint.fill;
                     ctx.fillRect(span.left, vertical.left, span.width, vertical.width);
                 }
@@ -1556,11 +1564,19 @@ export function drawTimelineCanvas(
                         column.heightPx,
                         midiDpr,
                     );
-                    ctx.globalAlpha = entry.muted ? 0.2 : column.muted ? 0.16 : 0.42;
+                    ctx.globalAlpha = entry.muted
+                        ? alpha.muted
+                        : column.muted
+                          ? alpha.muted
+                          : alpha.timeline * alpha.profileBand;
                     ctx.fillStyle = column.muted ? mutedFill : paint.fill;
                     ctx.fillRect(span.left, band.left, span.width, band.width);
                     const center = deviceSpan(entry.clip.top + column.centerPx, 1, midiDpr);
-                    ctx.globalAlpha = entry.muted ? 0.28 : column.muted ? 0.28 : 0.9;
+                    ctx.globalAlpha = entry.muted
+                        ? alpha.muted
+                        : column.muted
+                          ? alpha.muted
+                          : alpha.timeline * alpha.profileLine;
                     ctx.fillStyle = column.muted ? mutedFill : paint.fill;
                     ctx.fillRect(span.left, center.left, span.width, center.width);
                 }
@@ -1569,7 +1585,11 @@ export function drawTimelineCanvas(
             }
             for (const note of entry.preview.blocks) {
                 const paint = midiChannelPaint(note.channel, theme, "preview");
-                ctx.globalAlpha = entry.muted ? 0.28 : note.muted ? 0.28 : 0.9;
+                ctx.globalAlpha = entry.muted
+                    ? alpha.muted
+                    : note.muted
+                      ? alpha.muted
+                      : alpha.timeline;
                 ctx.fillStyle = note.muted ? mutedFill : paint.fill;
                 const span = deviceSpan(entry.clip.left + note.leftPx, note.widthPx, midiDpr);
                 const vertical = deviceSpan(entry.clip.top + note.topPx, note.heightPx, midiDpr);

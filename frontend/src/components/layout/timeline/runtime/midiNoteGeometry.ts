@@ -47,6 +47,8 @@ export function buildMidiNoteOccurrences(args: {
     sourceEndSec: number;
     loopCycle?: MidiNoteLoopCycle | null;
     maxOccurrences?: number;
+    /** 可见通道掩码（bit i = 通道 i）；缺省 = 全部通道。 */
+    visibleChannels?: number;
 }): MidiNoteOccurrence[] {
     const clipLength = Math.max(0, Number(args.clipLengthSec) || 0);
     if (clipLength <= 1e-9 || args.notes.length === 0) return [];
@@ -64,6 +66,25 @@ export function buildMidiNoteOccurrences(args: {
         lengthSec: clipLength,
     });
     const maxOccurrences = Math.max(1, Math.floor(args.maxOccurrences ?? 50_000));
+    /*
+     * 通道过滤在**最前面**做：被隐藏的通道既不进密度统计也不进几何。
+     * 放在渲染期过滤会让「密度」与「可见内容」用两套口径 —— 缩小后明明
+     * 只看得见一个通道，LOD 却仍按全部通道的密度降级。
+     */
+    const visibleMask =
+        args.visibleChannels == null
+            ? 0xffff
+            : Math.max(0, Math.min(0xffff, Math.round(args.visibleChannels)));
+    const sourceNotes =
+        visibleMask === 0xffff
+            ? args.notes
+            : args.notes.filter((note) => {
+                  const channel = Math.max(
+                      0,
+                      Math.min(15, Math.round(Number(note.channel ?? 0) || 0)),
+                  );
+                  return (visibleMask & (1 << channel)) !== 0;
+              });
 
     interface Repetition {
         readonly note: MidiNoteLike;
@@ -79,7 +100,7 @@ export function buildMidiNoteOccurrences(args: {
      */
     const repetitions: Repetition[] = [];
     let total = 0;
-    for (const note of args.notes) {
+    for (const note of sourceNotes) {
         const nStart = Number(note.startSec);
         const nEnd = Number(note.endSec);
         if (!Number.isFinite(nStart) || !Number.isFinite(nEnd) || nEnd <= nStart + 1e-9) {
@@ -128,13 +149,22 @@ export function buildMidiNoteOccurrences(args: {
      * 均匀步长：保留第一枚与最后一枚（首尾都可见），中间按等距取样。
      * 目标是“这一分辨率下仍然有内容”，不是“把第 50001 枚之后丢掉”。
      */
-    const stride = total > maxOccurrences ? (total - 1) / Math.max(1, maxOccurrences - 1) : 1;
-    const targetCount = Math.min(total, maxOccurrences);
+    /*
+     * 超预算时的降采样：**按桶保留首尾**，不是每隔 stride 取一个点。
+     *
+     * 旧实现取的是等距单点，等于把每段连续音群的**长度**随机砍短（同一段内容
+     * 在不同缩放下被砍的位置不同）—— 用户看到的是「密度随缩放跳变」。
+     * 保留每个桶的首尾两枚，音群的起止与断点都还在，只有中间被抽稀。
+     */
+    const bucketSize = total > maxOccurrences ? Math.ceil(total / maxOccurrences) : 0;
     const selected =
-        total <= maxOccurrences
+        bucketSize <= 1
             ? null
             : new Set<number>(
-                  Array.from({ length: targetCount }, (_, index) => Math.round(index * stride)),
+                  Array.from(
+                      { length: Math.ceil(total / bucketSize) },
+                      (_, bucket) => [bucket * bucketSize, Math.min(total - 1, (bucket + 1) * bucketSize - 1)],
+                  ).flat(),
               );
 
     const out: MidiNoteOccurrence[] = [];
