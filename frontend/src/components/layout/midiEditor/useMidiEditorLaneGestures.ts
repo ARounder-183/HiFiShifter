@@ -43,7 +43,7 @@ import type { Keybinding } from "../../../features/keybindings/types";
 import { startPointerGesture, type GestureEndReason } from "../pianoRoll/gestures/pointerGesture";
 import { registerDragAbort } from "../../../utils/gestureFocusGuard";
 import type { MidiCursor } from "./midiCursor";
-import { hitVelocityBar } from "./midiVelocityLayout";
+import { hitVelocityBar, planVelocityBarEdit } from "./midiVelocityLayout";
 import { applyStroke, snapExpressionTime, type MidiExpressionSource } from "./midiExpressionEdit";
 import {
     isMidiLaneGesture,
@@ -137,6 +137,15 @@ export interface MidiEditorLaneGesturesArgs {
     readonly laneReadonlyFor: (spec: MidiLaneSpec) => boolean;
     /** 新点写进哪个通道。 */
     readonly expressionEditChannelFor: (spec: MidiLaneSpec) => number;
+    /**
+     * 打开"固定力度"对话框，并预填这个值（D-15）。
+     *
+     * 【为什么由手势层开、而不是让它自己算作用域】双击的对象是**一根柱子**，
+     * 而对话框的作用域来自选区。两者要对上，必须先由手势层把选区搬到那根柱子上
+     * （见 `planVelocityBarEdit` 的 `keepSelection`），再开对话框。反过来让对话框
+     * 自己去找柱子，它就得知道视口、命中容差与柱几何 —— 那是手势层的知识。
+     */
+    readonly openVelocityFixedDialog: (value: number) => void;
 }
 
 /** 草稿带着 laneId：只有正在拖的那一行读它。 */
@@ -172,6 +181,7 @@ export function useMidiEditorLaneGestures(
         laneMenuRef,
         laneReadonlyFor,
         lengthSec,
+        openVelocityFixedDialog,
         readViewport,
         readout,
         readoutPosition,
@@ -572,11 +582,32 @@ export function useMidiEditorLaneGestures(
         [gestureRef, readout],
     );
 
-    /** 双击一个控制器点 = 删掉它（与卷帘双击音符同一条手势语言）。 */
+    /**
+     * 双击一行。
+     *
+     * - 控制器点：删掉它（与卷帘双击音符同一条手势语言）；
+     * - 力度柱：打开"固定力度"对话框并预填该柱的值（D-15）—— 删的是音符而不是
+     *   力度，所以不能照抄"双击 = 删除"，但"就地改这一个值"是同一种期望。
+     */
     const onLaneDoubleClick = React.useCallback(
         (spec: MidiLaneSpec, event: React.MouseEvent<HTMLCanvasElement>) => {
-            if (spec.source.kind === "velocity") return;
             if (!canWrite || laneReadonlyFor(spec)) return;
+            if (spec.source.kind === "velocity") {
+                const base = baseNotes();
+                const rect = event.currentTarget.getBoundingClientRect();
+                const plan = planVelocityBarEdit({
+                    notes: base,
+                    v: readViewport(),
+                    xPx: event.clientX - rect.left,
+                    tolerancePx: 6,
+                    selectedIndices: indicesOfHandles(base, selectionRef.current),
+                });
+                if (!plan) return;
+                // 双击选区之外的柱 = "我要改的是这一根"；选区内的柱保留整段选区。
+                if (!plan.keepSelection) selectAgainst(base, plan.indices, false);
+                openVelocityFixedDialog(plan.value);
+                return;
+            }
             const source: MidiExpressionSource = spec.source;
             const point = expressionPointOf(source, event.currentTarget, event, {
                 grid,
@@ -608,6 +639,7 @@ export function useMidiEditorLaneGestures(
             );
         },
         [
+            baseNotes,
             canWrite,
             commitOps,
             expressionEventsRef,
@@ -615,7 +647,10 @@ export function useMidiEditorLaneGestures(
             kbNoSnap,
             laneReadonlyFor,
             lengthSec,
+            openVelocityFixedDialog,
             readViewport,
+            selectAgainst,
+            selectionRef,
             snapEnabled,
         ],
     );

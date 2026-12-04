@@ -487,6 +487,18 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     /** 稳定的「打开某一种对话框」句柄（见 `midiModelFacades` 的 toolbar 门面）。 */
     const openDialog = dialogs.open;
     /**
+     * 双击力度柱要用的"带着**这一次**的值打开"（D-15）。
+     *
+     * 【为什么不是 `open`】`open("velocityFixed")` 会带回上一次的草稿值 —— 双击一根
+     * 力度是 64 的柱子，对话框却预填 100，用户一按确定就把别的值写进去。`openWith`
+     * 不读记忆，装的永远是这一根柱子的值。
+     */
+    const openDialogWith = dialogs.openWith;
+    const openVelocityFixedDialog = React.useCallback(
+        (value: number) => openDialogWith({ kind: "velocityFixed", value }),
+        [openDialogWith],
+    );
+    /**
      * 音符检查器是**卷帘内的右轨**，不是对话框 —— 它必须与卷帘同时可见、同时可操作，
      * 因此不参与"一次只开一个"的联合。
      */
@@ -1418,6 +1430,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         expressionEventsRef,
         laneReadonlyFor,
         expressionEditChannelFor,
+        openVelocityFixedDialog,
     });
     const {
         onLanePointerDown,

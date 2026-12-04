@@ -73,6 +73,7 @@ export function MidiLaneStack({
                             onPointerDown={(event) => lanes.onLanePointerDown(spec, event)}
                             onPointerMove={(event) => lanes.onLanePointerMove(spec, event)}
                             onPointerLeave={() => lanes.onLanePointerLeave(spec)}
+                            onDoubleClick={(event) => lanes.onLaneDoubleClick(spec, event)}
                             onContextMenu={(event) => lanes.onLaneContextMenu(spec, event)}
                         />
                     ) : (

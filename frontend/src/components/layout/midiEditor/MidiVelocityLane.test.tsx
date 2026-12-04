@@ -9,6 +9,7 @@
  *
  * jsdom 没有 2D 上下文，也没有布局：画布矩形恒为 0×0，必须桩成真实面板尺寸。
  */
+import type React from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -138,7 +139,10 @@ function stubCanvasRect(): void {
     } as never;
 }
 
-async function mountLane(notes: readonly MidiNote[]): Promise<FillCall[]> {
+async function mountLane(
+    notes: readonly MidiNote[],
+    options: { readonly onDoubleClick?: (event: React.MouseEvent<HTMLCanvasElement>) => void } = {},
+): Promise<FillCall[]> {
     stubCanvasRect();
     const recording = createRecordingContext();
     HTMLCanvasElement.prototype.getContext = (() => recording.ctx) as never;
@@ -154,6 +158,7 @@ async function mountLane(notes: readonly MidiNote[]): Promise<FillCall[]> {
                 onPointerDown={() => undefined}
                 onPointerMove={() => undefined}
                 onPointerLeave={() => undefined}
+                onDoubleClick={options.onDoubleClick}
             />,
         );
     });
@@ -187,5 +192,23 @@ describe("MidiVelocityLane", () => {
         // 反向：第三根柱的 x 也确实来自同一份几何。
         const rects = velocityBarRects(CHORD, VIEWPORT);
         expect(rects[2]!.x).toBe(third.x);
+    });
+
+    /**
+     * D-15：双击柱子必须真的**冒到组件外**。
+     *
+     * 【为什么只断言"转发"】柱子的命中与预填值由 `planVelocityBarEdit` 的单测覆盖；
+     * 这条门禁只回答另一个问题：画布上的 dblclick 有没有被组件吃掉。吃掉的表现是
+     * 双击毫无反应 —— 而"毫无反应"在截图里看不出来，只能靠事件计数。
+     */
+    it("双击画布会转发给 onDoubleClick（而不是被组件吞掉）", async () => {
+        const seen: number[] = [];
+        await mountLane(CHORD, { onDoubleClick: () => seen.push(1) });
+        const canvas = document.querySelector<HTMLCanvasElement>("[data-hs-midi-velocity-lane]");
+        expect(canvas).not.toBeNull();
+        await act(async () => {
+            canvas!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: 10 }));
+        });
+        expect(seen).toHaveLength(1);
     });
 });

@@ -26,6 +26,14 @@ export const VELOCITY_BAR_AGGREGATE_WIDTH_PX = 4;
 /** 力度柱需要的最小音符形状（多一个可选通道，用于组内排序）。 */
 export interface VelocityNoteLike extends MidiNoteLike {
     readonly channel?: number;
+    /**
+     * 力度（0–127）。
+     *
+     * 【为什么是可选】几何（`velocityBarRects` / `hitVelocityBar`）只关心起点像素列，
+     * 不读力度；把它变成必填会让只画柱位置的调用方（测试夹具、命中测试）被迫编一个
+     * 值。双击预填值读它，缺省按 0 处理。
+     */
+    readonly velocity?: number;
 }
 
 /** 一根柱子的几何。 */
@@ -139,4 +147,59 @@ export function hitVelocityBar(args: {
         }
     }
     return best == null ? null : { index: best.index, indices: best.indices };
+}
+
+/** 双击力度柱的编辑计划。 */
+export interface VelocityBarEditPlan {
+    /** 该柱代表的全部音符下标。 */
+    readonly indices: readonly number[];
+    /** 预填到对话框里的力度值（1..127）。 */
+    readonly value: number;
+    /** true = 不要缩小选区（该柱已经整个在选区里）。 */
+    readonly keepSelection: boolean;
+}
+
+/**
+ * 双击一根力度柱要打开的**编辑目标**（D-15）。
+ *
+ * # 为什么要一个纯函数
+ *
+ * 双击的手势层只做三件事：命中、选、开对话框。前两件都会决定"对话框里的那个值
+ * 会不会作用到用户以为的那几枚音符"，而判据（聚合柱取组内**最大**力度、柱已在
+ * 选区里就别缩小选区）都是可以脱离 DOM 断言的算术。放进手势层就只能靠模拟事件
+ * 去测，而模拟事件测不到"值取错了"。
+ *
+ * # 为什么"已在选区里"要单独说
+ *
+ * 对话框的作用域行写的是"作用于选中 N 枚"。若双击一根已经在选区里的柱时把选区
+ * 缩成这一根，那句话就变成假话 —— 用户明明选了 8 枚，界面却说 1 枚。反过来，
+ * 双击选区之外的柱意味着"我要改的是这一根"，此时缩小选区才是对的。
+ *
+ * @param args 音符表、视口、指针 x、命中容差、当前选区下标
+ * @returns 命中失败为 null；否则给出该柱的下标、预填值与是否保留选区
+ */
+export function planVelocityBarEdit(args: {
+    readonly notes: readonly VelocityNoteLike[];
+    readonly v: MidiViewport;
+    readonly xPx: number;
+    readonly tolerancePx: number;
+    readonly selectedIndices: readonly number[];
+}): VelocityBarEditPlan | null {
+    const hit = hitVelocityBar(args);
+    if (!hit) return null;
+    const chosen = new Set(args.selectedIndices);
+    /*
+     * 值取组内**最大**力度：与绘制同一条规则（聚合柱的高度就是组内最高那根）。
+     * 若这里取平均或首枚，用户双击看到的预填值会和柱子的顶端对不上。
+     */
+    let value = 0;
+    for (const index of hit.indices) {
+        const note = args.notes[index];
+        if (note) value = Math.max(value, Math.round(note.velocity ?? 0));
+    }
+    return {
+        indices: hit.indices,
+        value: Math.max(0, Math.min(127, value)),
+        keepSelection: hit.indices.every((index) => chosen.has(index)),
+    };
 }

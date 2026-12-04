@@ -10,7 +10,12 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { hitVelocityBar, velocityBarRects, VELOCITY_BAR_WIDTH_PX } from "./midiVelocityLayout";
+import {
+    hitVelocityBar,
+    planVelocityBarEdit,
+    velocityBarRects,
+    VELOCITY_BAR_WIDTH_PX,
+} from "./midiVelocityLayout";
 import { MIDI_DEFAULT_ROW_HEIGHT_PX, secToX, type MidiViewport } from "./midiViewport";
 
 function view(overrides: Partial<MidiViewport> = {}): MidiViewport {
@@ -102,5 +107,80 @@ describe("力度柱几何", () => {
         const notes = [note(1)];
         expect(hitVelocityBar({ notes, v, xPx: secToX(v, 1) + 40, tolerancePx: 6 })).toBeNull();
         expect(hitVelocityBar({ notes, v, xPx: Number.NaN, tolerancePx: 6 })).toBeNull();
+    });
+});
+
+describe("双击力度柱的编辑计划（D-15）", () => {
+    /** 带力度的音符（力度柱的纵轴只读这一个字段）。 */
+    function withVelocity(startSec: number, velocity: number, channel = 0) {
+        return { startSec, endSec: startSec + 0.25, note: 60, channel, velocity };
+    }
+
+    it("命中单柱：值就是那枚音符的力度", () => {
+        const v = view();
+        const notes = [withVelocity(1, 64)];
+        const column = Math.round(secToX(v, 1));
+        const plan = planVelocityBarEdit({
+            notes,
+            v,
+            xPx: column + 1,
+            tolerancePx: 2,
+            selectedIndices: [],
+        });
+        expect(plan).not.toBeNull();
+        expect(plan!.indices).toEqual([0]);
+        expect(plan!.value).toBe(64);
+        // 选区里没有它 ⇒ 要把选区搬过来，否则对话框改的是别人。
+        expect(plan!.keepSelection).toBe(false);
+    });
+
+    it("命中聚合柱：值取组内**最大**力度（与柱高同一规则）", () => {
+        const v = view();
+        const notes = [
+            withVelocity(1, 30),
+            withVelocity(1, 118),
+            withVelocity(1, 77),
+            withVelocity(1, 12),
+            withVelocity(1, 99),
+            withVelocity(1, 55),
+        ];
+        const rect = velocityBarRects(notes, v)[0]!;
+        expect(rect.indices).toEqual([0, 1, 2, 3, 4, 5]);
+        const plan = planVelocityBarEdit({
+            notes,
+            v,
+            xPx: rect.x + 1,
+            tolerancePx: 2,
+            selectedIndices: [],
+        });
+        expect(plan!.value).toBe(118);
+        expect(plan!.indices).toEqual([0, 1, 2, 3, 4, 5]);
+    });
+
+    it("柱整个在选区里：不缩小选区（对话框的“作用于选中 N 枚”才是真话）", () => {
+        const v = view();
+        const notes = [withVelocity(1, 64), withVelocity(2, 80), withVelocity(3, 90)];
+        const column = Math.round(secToX(v, 2));
+        const plan = planVelocityBarEdit({
+            notes,
+            v,
+            xPx: column + 1,
+            tolerancePx: 2,
+            selectedIndices: [0, 1, 2],
+        });
+        expect(plan!.indices).toEqual([1]);
+        expect(plan!.keepSelection).toBe(true);
+    });
+
+    it("点在空白处：没有计划（不弹对话框）", () => {
+        const v = view();
+        const plan = planVelocityBarEdit({
+            notes: [withVelocity(1, 64)],
+            v,
+            xPx: 500,
+            tolerancePx: 6,
+            selectedIndices: [],
+        });
+        expect(plan).toBeNull();
     });
 });

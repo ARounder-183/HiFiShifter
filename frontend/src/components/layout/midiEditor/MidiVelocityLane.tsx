@@ -31,6 +31,7 @@ export function MidiVelocityLane({
     onPointerDown,
     onPointerMove,
     onPointerLeave,
+    onDoubleClick,
     onContextMenu,
 }: {
     /** 与卷帘同一份刻度（见 midiLaneChrome.drawLaneGrid）。 */
@@ -53,6 +54,14 @@ export function MidiVelocityLane({
     onPointerMove: (event: React.PointerEvent<HTMLCanvasElement>) => void;
     /** 离开：读数必须跟着消失（否则它会停在最后那个位置上）。 */
     onPointerLeave?: () => void;
+    /**
+     * 双击一根柱子 = 打开"固定力度"对话框（D-15）。
+     *
+     * 【为什么与控制器行同一条手势语言】控制器点双击是"删掉它"，力度柱双击不能删
+     * （删的是音符，不是力度）—— 但它同样应该是"就地改这一个值"，而不是逼用户
+     * 先选中、再走菜单、再输入。对话框预填该柱的力度，一次提交。
+     */
+    onDoubleClick?: (event: React.MouseEvent<HTMLCanvasElement>) => void;
     /** 右键：打开项目自己的菜单（不拦会落到 WebView 的默认菜单上）。 */
     onContextMenu?: (event: React.MouseEvent<HTMLCanvasElement>) => void;
 }) {
@@ -142,6 +151,7 @@ export function MidiVelocityLane({
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerLeave={onPointerLeave}
+            onDoubleClick={onDoubleClick}
             onContextMenu={onContextMenu}
         />
     );
