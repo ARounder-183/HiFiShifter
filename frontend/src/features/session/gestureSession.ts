@@ -17,8 +17,6 @@
 // 而「整份推迟到手势结束」是唯一既简单又正确的做法 —— 而且手势结束时后端
 // 必然还会再回一份提交后的快照，被推迟的那份通常已经被它取代。
 
-import type { TimelineState } from "../../types/api";
-
 /** 手势种类。只用于日志与诊断，不参与仲裁判定。 */
 export type GestureKind =
     | "clip-move"
@@ -35,8 +33,25 @@ export type GestureKind =
 export interface DeferredSnapshot {
     /** 载荷自带的版本号；旧后端不带时为 `null`。 */
     revision: number | null;
-    payload: TimelineState;
+    /**
+     * 载荷本体。
+     *
+     * 【为什么是 `unknown` 而不是 `TimelineState`】推迟的载荷来自**任意**回包，
+     * 而其中至少有一种（批量 clip 补丁的回执）并不是全量时间线。用 `TimelineState`
+     * 标注它，等于让类型系统替运行期撒谎 —— 事故正是从这里开始的。
+     */
+    payload: unknown;
 }
+
+/**
+ * 手势会话的**硬超时**（毫秒）。
+ *
+ * 【为什么必须有】深度只能靠一次**成功执行完**的 reducer 递减。任何一次抛异常
+ * 都会把它永久留在 1，而"永远为 1"= 所有后端快照被无限推迟 = 时间轴冻死。
+ * 30s 覆盖任何正常手势（最长的参数绘制也在个位数秒）；超时后强制归零，
+ * 丢掉被推迟的那一份（此刻正有新载荷在落地，它已被取代），并记一条 warn。
+ */
+export const GESTURE_MAX_MS = 30_000;
 
 /** 手势会话需要的状态切片（结构化子集，便于用普通对象单测）。 */
 export interface GestureSessionState {
@@ -45,6 +60,10 @@ export interface GestureSessionState {
     /** 会话开始时的 `timelineRevision`（诊断用，不参与仲裁）。 */
     _gestureBaseRevision: number;
     _deferredSnapshot: DeferredSnapshot | null;
+    /** 会话开启的墙钟时刻（ms）；0 = 当前没有会话。看门狗据此判超时。 */
+    _gestureOpenedAtMs: number;
+    /** 上一次会话是被谁中止的（`null` = 正常结束）。诊断用。 */
+    _gestureAbortReason: string | null;
 }
 
 /** 读出载荷版本号；缺失 / 非法一律视为「旧后端」。 */
@@ -80,6 +99,8 @@ export function beginGestureSession(
     if (depth === 0) {
         state._gestureKind = input?.kind ?? "interaction";
         state._gestureBaseRevision = Number(currentRevision) || 0;
+        state._gestureOpenedAtMs = Date.now();
+        state._gestureAbortReason = null;
     } else if (input?.kind) {
         // 嵌套手势（例如拖拽中途又按下一根手指）：保留**最早**的种类，
         // 它才是这次连续交互的语义归属。
@@ -103,9 +124,65 @@ export function endGestureSession(state: GestureSessionState): DeferredSnapshot 
     state._gestureDepth = depth - 1;
     if (state._gestureDepth > 0) return null;
     state._gestureKind = null;
+    state._gestureOpenedAtMs = 0;
     const deferred = state._deferredSnapshot;
     state._deferredSnapshot = null;
     return deferred;
+}
+
+/** 看门狗的判定结果。 */
+export interface GestureExpiry {
+    /** 是否真的中止了一个超时会话。 */
+    expired: boolean;
+    /** 被中止的会话种类（诊断用）。 */
+    kind: GestureKind | null;
+    /** 是否连带丢下了一份被推迟的快照。 */
+    droppedDeferred: boolean;
+}
+
+const NO_EXPIRY: GestureExpiry = { expired: false, kind: null, droppedDeferred: false };
+
+/**
+ * 会话自愈①：超时强制归零。
+ *
+ * 【为什么丢弃被推迟的快照而不是落地它】调用点（`applyTimelineState`）正要落地
+ * 一份**更新**的载荷；被推迟的那份一定更旧。落地它只会让界面先退回中间态、
+ * 再被新载荷纠正一次 —— 那正是用户描述的"回弹"。
+ */
+export function expireStaleGesture(
+    state: GestureSessionState,
+    nowMs: number = Date.now(),
+): GestureExpiry {
+    const depth = Math.max(0, Number(state._gestureDepth) || 0);
+    if (depth === 0) return NO_EXPIRY;
+    const openedAt = Number(state._gestureOpenedAtMs) || 0;
+    // 没有时间戳（旧状态 / 单测直接构造的对象）不做超时判定：宁可不管，
+    // 也不要凭一个默认值把正常手势掐断。
+    if (openedAt <= 0) return NO_EXPIRY;
+    if (nowMs - openedAt < GESTURE_MAX_MS) return NO_EXPIRY;
+    return forceEndGesture(state, "watchdog-timeout");
+}
+
+/**
+ * 会话自愈②：显式中止（窗口失焦 / 页面隐藏 / `pointercancel`）。
+ *
+ * 与超时共用同一条收尾路径：深度归零、丢掉推迟项、记下原因。
+ */
+export function abortGestureSession(state: GestureSessionState, reason: string): GestureExpiry {
+    const depth = Math.max(0, Number(state._gestureDepth) || 0);
+    if (depth === 0) return NO_EXPIRY;
+    return forceEndGesture(state, reason);
+}
+
+function forceEndGesture(state: GestureSessionState, reason: string): GestureExpiry {
+    const kind = state._gestureKind ?? null;
+    const droppedDeferred = state._deferredSnapshot != null;
+    state._gestureDepth = 0;
+    state._gestureKind = null;
+    state._gestureOpenedAtMs = 0;
+    state._deferredSnapshot = null;
+    state._gestureAbortReason = reason;
+    return { expired: true, kind, droppedDeferred };
 }
 
 /**

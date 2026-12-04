@@ -2,6 +2,7 @@
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
 import { isPluginMode } from "../../services/hostCapabilities";
 import {
+    abortGestureReducer,
     beginGestureReducer,
     endGestureReducer,
     flushDeferredSnapshot,
@@ -276,6 +277,15 @@ const sessionSlice = createSlice({
         beginGesture: beginGestureReducer,
         /** 结束一次手势会话；深度归零时落地被推迟的最新快照。 */
         endGesture: endGestureReducer,
+        /**
+         * 显式中止一次手势会话（窗口失焦 / 页面隐藏 / `pointercancel`）。
+         *
+         * 【为什么需要它】会话深度只能靠一次成功执行完的 reducer 递减。指针事件
+         * 丢了（切窗口、被系统打断、触摸被浏览器接管）时，收尾的 reducer 永远不会
+         * 被派发，深度就永久停在 1 —— 之后所有后端快照被无限推迟，时间轴冻死。
+         * 中止是一条不依赖指针事件的收尾通道。
+         */
+        abortGesture: abortGestureReducer,
         /** 乐观更新轨道名称（立即反映到 UI，不等后端响应） */
         setTrackName(state, action: PayloadAction<{ trackId: string; name: string }>) {
             const track = state.tracks.find((entry) => entry.id === action.payload.trackId);
@@ -1369,6 +1379,7 @@ export const {
     endInteraction,
     beginGesture,
     endGesture,
+    abortGesture,
     setTrackName,
     setTrackMeters,
     clearTrackMeters,

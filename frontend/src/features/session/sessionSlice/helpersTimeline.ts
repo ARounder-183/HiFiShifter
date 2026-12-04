@@ -1,5 +1,5 @@
 // Session 时间线快照应用与导入 upsert helper。
-import type { TimelineClip, TimelineState } from "../../../types/api";
+import type { TimelineClip } from "../../../types/api";
 import type { GridSize } from "../sessionTypes";
 import { clampGain, clampTakeGain } from "../../../utils/gainDb";
 import { normalizeChannelMode } from "../../../utils/channelMode";
@@ -19,7 +19,8 @@ import { normalizePitchSourceState } from "../../midiEditor/pitchSource";
 import { parseClipTakes } from "./helpersTakes";
 import { intentPlayheadSec } from "./playheadIntent";
 import { VALID_GRID_SIZES } from "./settings";
-import { deferSnapshot, isGestureActive, readPayloadRevision } from "../gestureSession";
+import { deferSnapshot, expireStaleGesture, isGestureActive } from "../gestureSession";
+import { describeRejectedPayload, readTimelinePatch } from "./timelinePatch";
 import { emitEditTelemetry } from "../editTelemetry";
 /**
  * 把后端的时间线载荷应用到会话状态。
@@ -44,7 +45,7 @@ import { emitEditTelemetry } from "../editTelemetry";
  */
 export function applyTimelineState(
     state: SessionState,
-    timeline: TimelineState,
+    timeline: unknown,
     opts?: {
         force?: boolean;
         preserveProjectNotes?: boolean;
@@ -52,9 +53,30 @@ export function applyTimelineState(
         requestId?: string;
     },
 ) {
-    const revision = readPayloadRevision(timeline);
+    // ⓪ **载荷规约**：把任意形状的后端载荷规约成补丁（见 `timelinePatch`）。
+    // 形状不对就整份丢弃 —— 半铺（轨道换了、片段没换）比不铺更难查，
+    // 而 `undefined.map` 抛在 Immer 的 produce 内部会让手势深度永远减不回来。
+    const patch = readTimelinePatch(timeline);
+    if (patch === null) {
+        emitEditTelemetry("warn", "snapshot.rejected", {
+            reason: describeRejectedPayload(timeline),
+        });
+        return;
+    }
+
+    const revision = patch.revision;
 
     // ① 手势会话期间：只推迟，不落地。
+    // 先做一次**会话自愈**：卡死的手势会话必须在下一份快照到达时被强制收尾，
+    // 否则深度永远停在 1、所有快照被无限推迟、时间轴再也不更新（"程序死了"）。
+    const expiry = expireStaleGesture(state);
+    if (expiry.expired) {
+        emitEditTelemetry("warn", "gesture.expired", {
+            kind: expiry.kind ?? "none",
+            droppedDeferred: expiry.droppedDeferred,
+            reason: state._gestureAbortReason ?? "unknown",
+        });
+    }
     if (!opts?.force && isGestureActive(state)) {
         const replaced = deferSnapshot(state, { revision, payload: timeline });
         emitEditTelemetry("debug", "snapshot.deferred", {
@@ -91,7 +113,12 @@ export function applyTimelineState(
         return;
     }
 
-    applyTimelineTracksOnly(state, timeline);
+    // 补丁没有 `tracks` = 这次载荷与轨道无关：保留现有轨道（旧实现会 `undefined.map`）。
+    if (patch.tracks !== undefined) {
+        applyTimelineTracksOnly(state, patch.tracks, patch.selectedTrackId);
+    } else if (patch.selectedTrackId !== undefined) {
+        state.selectedTrackId = patch.selectedTrackId;
+    }
 
     // 静音检测预览覆盖层锚定在旧时间线上，任何全量快照应用即失效。
     // 请求 id 必须随之作废：否则在途分析的 fulfilled 只比对 id（ id 未变），
@@ -104,7 +131,9 @@ export function applyTimelineState(
     // 否则 per-clip find 会让千级 clip 工程的全量快照应用退化为 O(n²)。
     const oldClipsById = new Map(state.clips.map((c) => [c.id, c]));
 
-    state.clips = timeline.clips.map((clip: TimelineClip) => {
+    // 补丁没有 `clips` = 这次载荷与片段无关：保留现有片段，连 `clipPitchRanges`
+    // 都不动（旧实现在这里整份铺，缺字段时会把音高范围清空）。
+    const nextClips = patch.clips?.map((clip: TimelineClip) => {
         // 【active take 只查一次】下面对 active take 的六个字段读取共享同一次
         // `takes.find`：此前每处都内联同一条表达式，其中两条还挂在逐 span 的
         // `.map()` 里 —— 每个快照应用（每次编辑 / 撤销 / 保存回包 / 导入）都是
@@ -301,6 +330,7 @@ export function applyTimelineState(
                     : (takes[0]?.id ?? `${clip.id}_take_1`),
         };
     });
+    if (nextClips !== undefined) state.clips = nextClips;
     // 剪枝孤儿条目：先建一次 Set（O(clips)），逐条 O(1) 查询 —— `.some()` 内层
     // 线性扫描是 O(entries × clips)，本函数在每个编辑 / 撤销 / 保存回包上都会跑，
     // 千级 clip 下那是每次数百万次比较。
@@ -321,10 +351,9 @@ export function applyTimelineState(
         state.clipFormantToolWindow.clipId = null;
     }
 
-    state.selectedTrackId = timeline.selected_track_id;
-    state.selectedClipId = timeline.selected_clip_id;
+    if (patch.selectedClipId !== undefined) state.selectedClipId = patch.selectedClipId;
     // 与 Tempo Map 变化点一致的 BPM 范围（10-960）。
-    state.bpm = clamp(Number(timeline.bpm ?? state.bpm), 10, 960);
+    if (patch.bpm !== undefined) state.bpm = clamp(patch.bpm, 10, 960);
     // 播放头归传输层（轮询 / seek / stop_audio / 显式跳转）所有。编辑命令
     // 返回的全量快照携带的 playhead_sec 是编辑未触及的旧值（播放期间停留
     // 在本次播放的起始位置），无条件采纳会让光标跳回起点——尤其在播放中
@@ -332,14 +361,16 @@ export function applyTimelineState(
     // 工程生命周期载入流程才采纳。需要移动光标的操作（如粘贴跳转
     // pasteEndSec）在本函数之后显式设置，不受影响。
     if (opts?.adoptPlayhead) {
-        state.playheadSec = Math.max(0, Number(timeline.playhead_sec ?? 0));
+        state.playheadSec = Math.max(0, Number(patch.playheadSec ?? 0));
     }
-    state.projectSec = Math.max(4, Number(timeline.project_sec ?? state.projectSec));
-    state.disabledGroupIds = Array.isArray(timeline.disabled_group_ids)
-        ? [...timeline.disabled_group_ids]
-        : [];
+    if (patch.projectSec !== undefined) {
+        state.projectSec = Math.max(4, patch.projectSec);
+    }
+    if (patch.disabledGroupIds !== undefined) {
+        state.disabledGroupIds = [...patch.disabledGroupIds];
+    }
 
-    const project = timeline.project as
+    const project = patch.project as
         | {
               name?: string;
               path?: string | null;
@@ -401,8 +432,8 @@ export function applyTimelineState(
                 // 现场值 —— 早期实现一律用 `project.notes_markdown` 覆盖，
                 // 而后端只在保存时看到记事本，于是"记事本有内容时为任意操作
                 // 撤销都会清空它"。
-                typeof timeline.notes_markdown === "string"
-                    ? timeline.notes_markdown
+                patch.notesMarkdown !== undefined
+                    ? patch.notesMarkdown
                     : opts?.preserveProjectNotes === false
                       ? String(project.notes_markdown ?? "")
                       : state.project.notesMarkdown,
@@ -433,7 +464,7 @@ export function applyTimelineState(
 
     // Tempo Map（后端载荷始终带 tempo_map 字段；旧后端无此字段时保持现值）。
     // 在工程元数据之后解析：初始点缺失时用工程音阶物化（初始点即工程基准记录）。
-    const rawTempoMap = (timeline as unknown as { tempo_map?: unknown }).tempo_map;
+    const rawTempoMap = patch.tempoMap;
     if (rawTempoMap !== undefined) {
         const projectScale: ScaleLike | null =
             state.project.useCustomScale && state.project.customScale
@@ -470,11 +501,13 @@ export function applyTimelineState(
         );
     }
 
-    const nextPitchRanges: Record<string, { min: number; max: number }> = {};
-    for (const clip of timeline.clips) {
-        nextPitchRanges[clip.id] = clip.pitch_range ?? { min: -24, max: 24 };
+    if (patch.clips !== undefined) {
+        const nextPitchRanges: Record<string, { min: number; max: number }> = {};
+        for (const clip of patch.clips) {
+            nextPitchRanges[clip.id] = clip.pitch_range ?? { min: -24, max: 24 };
+        }
+        state.clipPitchRanges = nextPitchRanges;
     }
-    state.clipPitchRanges = nextPitchRanges;
 
     // Any timeline refresh may change pitch analysis inputs and therefore param curves.
     state.paramsEpoch = (Number(state.paramsEpoch) || 0) + 1;

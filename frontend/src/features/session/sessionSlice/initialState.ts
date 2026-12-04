@@ -244,6 +244,8 @@ export const initialState: SessionState = {
     _gestureKind: null,
     _gestureBaseRevision: -1,
     _deferredSnapshot: null,
+    _gestureOpenedAtMs: 0,
+    _gestureAbortReason: null,
     _transportEpoch: 0,
     _stopInterruptedPlayback: false,
 };

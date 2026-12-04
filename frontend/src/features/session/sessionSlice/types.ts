@@ -743,6 +743,19 @@ export interface SessionState {
     _deferredSnapshot: DeferredSnapshot | null;
 
     /**
+     * 当前手势会话开启的墙钟时刻（ms）；0 = 没有会话。
+     *
+     * 【为什么它必须进 store】会话深度只能靠一次**成功执行完**的 reducer 递减。
+     * 任何一次抛异常都会把深度永久留在 1，而"永远为 1"= 所有后端快照被无限推迟、
+     * 时间轴冻死。有了这个时间戳，下一份载荷到达时就能判定"这个会话已经死了"
+     * 并强制收尾（见 `expireStaleGesture`）。
+     */
+    _gestureOpenedAtMs: number;
+
+    /** 上一次手势会话是被谁中止的（`null` = 正常结束 / 从未中止）。诊断用。 */
+    _gestureAbortReason: string | null;
+
+    /**
      * 最近一次**编辑类**请求的 requestId（setClipState / bulk / move 族）。
      * 编辑 thunk 的 fulfilled 会 force-apply 后端全量快照；多选批量等场景
      * 若旧请求的响应迟到（或后端返回中间状态），会覆盖更新的乐观状态、

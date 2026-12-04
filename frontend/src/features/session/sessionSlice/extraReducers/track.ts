@@ -83,7 +83,7 @@ export function registerTrack(builder: ActionReducerMapBuilder<SessionState>) {
             const currentParamsEpoch = state.paramsEpoch;
             // 浅拷贝快照：restoreClipPitchCurves 需遍历原始条目重建 map。
             const currentClipPitchCurves = { ...state.clipPitchCurves };
-            applyTimelineTracksOnly(state, payload);
+            applyTimelineTracksOnly(state, payload.tracks, payload.selected_track_id);
             state.playheadSec = currentPlayheadSec;
             state.paramsEpoch = currentParamsEpoch;
             restoreClipPitchCurves(state, currentClipPitchCurves);
@@ -234,7 +234,7 @@ export function registerTrack(builder: ActionReducerMapBuilder<SessionState>) {
                 return;
             }
             const currentPlayheadSec = state.playheadSec;
-            applyTimelineTracksOnly(state, payload);
+            applyTimelineTracksOnly(state, payload.tracks, payload.selected_track_id);
             // applySelectedClip: false（点击轨道空白切轨）时不得恢复后端
             // 记住的 selected_clip_id —— 否则异步 fulfilled 会把刚完成的
             // "点击空白取消选中"覆盖回去。

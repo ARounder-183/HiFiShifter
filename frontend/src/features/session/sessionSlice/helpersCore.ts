@@ -200,9 +200,26 @@ export function mapTimelineTracks(tracks: TimelineState["tracks"]): TrackInfo[] 
     }));
 }
 
-export function applyTimelineTracksOnly(state: SessionState, timeline: TimelineState) {
-    state.tracks = mapTimelineTracks(timeline.tracks);
-    state.selectedTrackId = timeline.selected_track_id;
+/**
+ * 只应用轨道列表（不动片段）。
+ *
+ * 【为什么签名是 `tracks` 而不是 `timeline`】旧签名收一份 `TimelineState`，函数体
+ * 读 `timeline.tracks` —— 于是一个**没有** `tracks` 的载荷（批量 clip 补丁回执、
+ * 派生发布、宿主差量）会让 `tracks.map` 抛异常。抛在 Immer 的 `produce` 内部时，
+ * 连"手势深度减一"都一起作废，会话永久卡死。改成收数组之后，
+ * "传进来一个没有 tracks 的东西"在类型上就不可能了。
+ *
+ * @param selectedTrackId 传 `undefined` = 不改选中轨道（缺字段 = 不动）。
+ */
+export function applyTimelineTracksOnly(
+    state: SessionState,
+    tracks: TimelineState["tracks"] | undefined | null,
+    selectedTrackId?: string | null,
+) {
+    // 运行时兜底：插件宿主/旧后端可能给出非数组。缺字段一律"不动"，绝不铺空。
+    if (!Array.isArray(tracks)) return;
+    state.tracks = mapTimelineTracks(tracks);
+    if (selectedTrackId !== undefined) state.selectedTrackId = selectedTrackId;
 }
 
 /** 建轨回执的形状（插件自己的轨道与宿主轨道共用）。 */
@@ -225,7 +242,7 @@ export function applyAddedTrack(state: SessionState, payload: AddedTrackPayload)
     }
     markProjectDirty(state.project);
     if (state._interactionLockCount > 0) {
-        applyTimelineTracksOnly(state, payload);
+        applyTimelineTracksOnly(state, payload.tracks, payload.selected_track_id);
         return;
     }
     applyTimelineState(state, payload, { force: true });

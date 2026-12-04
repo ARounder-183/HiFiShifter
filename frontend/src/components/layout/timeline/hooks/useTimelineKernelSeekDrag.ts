@@ -865,6 +865,10 @@ export function useTimelineKernelSeekDrag({
                             sourceStartSec: window.sourceStartSec,
                             sourceEndSec: window.sourceEndSec,
                         })),
+                        // Slip 是**唯一**在交互锁仍被持有时派发提交的路径。标上
+                        // `settlesGesture` 之后，回包当场落地，不再走
+                        // "推迟 → 锁释放时落地" 那条会踩空的路。
+                        settlesGesture: true,
                     }),
                 )
                     .unwrap()
