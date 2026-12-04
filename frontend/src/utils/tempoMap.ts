@@ -14,6 +14,7 @@
  * 变化点处的拍号为 null 时表示“跟随之前的拍号”（0 位置初始点必须显式携带拍号）。
  */
 
+import { MAX_DOUBLINGS, growStepUntilSpacing, reportLoopGuard } from "./loopBudget.ts";
 import type { ScaleLike } from "./musicalScales.ts";
 import {
     SCALE_KEYS,
@@ -793,6 +794,15 @@ export function snapSecToTempoGrid(
 }
 
 /**
+ * 一次生成最多允许的网格线条数。
+ *
+ * 【为什么需要它】"范围有限"不等于"范围小"：视口跨度由 `像素 / pxPerSec` 得到，
+ * 一个被钳到 1e-9 的 `pxPerSec` 仍然给出天文数字的跨度。上限让最坏情况变成
+ * "网格画得比该有的粗"，而不是"主线程停在那里"。
+ */
+const MAX_GRID_LINES = 4_000;
+
+/**
  * 生成 [startSec, endSec] 范围内的网格线（弱网格 + 小节强网格）。
  *
  * 有 Tempo Map 时，每个变化点处重新对齐小节/节拍（与标尺标签、barBeatAtSec 一致）：
@@ -812,8 +822,29 @@ export function buildTempoGridLines(args: {
     strongStride?: number;
 }): TempoGridLine[] {
     const { startSec, endSec, map, stepBeats, fallbackBpm, fallbackBeatsPerBar } = args;
-    if (endSec < startSec) return [];
     const safeStep = Math.max(1e-9, stepBeats);
+    /*
+     * 【为什么必须挡住非有限范围 —— 这是 2026-12-05 那次 42 秒卡死的形状】
+     *
+     * 下面两处生成都是 `for (k = first; k <= last; k += 1)`，而 `first` / `last` 由
+     * `范围 / step` 算出。一旦范围是 `Infinity`（上游把 `像素 / pxPerSec` 算成了
+     * `Infinity`，例如 `pxPerSec` 恰好是 0），`Infinity <= Infinity` 恒真、
+     * `Infinity + 1 === Infinity` —— 循环**永不结束**，一次不分配、不留日志，
+     * 只是把主线程按住。而它在渲染期跑，没有抢占也没有超时。
+     *
+     * 现场读数与之逐条吻合：主线程连续 42 252 ms 没有发出一次心跳，最后停在
+     * `history.checkpoint`（`depth=0`，即不在任何 `withStage` 作用域内），进程
+     * 再没恢复。
+     */
+    if (
+        !Number.isFinite(startSec) ||
+        !Number.isFinite(endSec) ||
+        !Number.isFinite(safeStep) ||
+        endSec < startSec
+    ) {
+        reportLoopGuard("tempoMap.buildTempoGridLines.range", { startSec, endSec, stepBeats });
+        return [];
+    }
     const swingPercent = Math.max(0, Math.min(100, args.swingPercent ?? 0));
     const strongStride = Math.max(1, Math.floor(args.strongStride ?? 1));
     const lines: TempoGridLine[] = [];
@@ -844,7 +875,14 @@ export function buildTempoGridLines(args: {
         const endBeat = secToBeat(null, endSec, fallbackBpm);
         const firstIndex = Math.floor(startBeat / safeStep - 1e-9);
         const lastIndex = Math.ceil(endBeat / safeStep + 1e-9);
-        for (let index = firstIndex; index <= lastIndex; index += 1) {
+        // 【条数上限是最后一道闸】范围已经验过有限，但"有限"不等于"小"：一个被钳到
+        // 1e-9 的 `pxPerSec` 仍然给出天文数字的视口跨度。上限让最坏情况变成"画粗了"
+        // 而不是"卡死了"。
+        for (
+            let index = firstIndex;
+            index <= lastIndex && lines.length < MAX_GRID_LINES;
+            index += 1
+        ) {
             if (index < 0) continue;
             const beat = index * safeStep;
             add(beatToSec(null, beat, fallbackBpm) + swingAt(fallbackBpm, index), false, index);
@@ -855,7 +893,10 @@ export function buildTempoGridLines(args: {
         );
         const firstBarIndex = Math.floor(startBeat / bpb + 1e-9);
         const lastBarIndex = Math.ceil(endBeat / bpb - 1e-9);
-        for (let k = firstBarIndex; k <= lastBarIndex; k += 1) {
+        // 【这条循环同样必须有上限】它此前被漏掉了：`endSec` 极大时 `lastBarIndex`
+        // 可以是 6e11，而每一次 `add()` 都真的落一条线 —— 实测直接把测试进程的堆
+        // 打爆（4 GB，`Ineffective mark-compacts near heap limit`）。
+        for (let k = firstBarIndex; k <= lastBarIndex && lines.length < MAX_GRID_LINES; k += 1) {
             const barBeat = k * bpb;
             add(beatToSec(null, barBeat, fallbackBpm), true, weakIndexOfBeat(barBeat, safeStep));
         }
@@ -889,7 +930,7 @@ export function buildTempoGridLines(args: {
         // 弱网格线（段内 stepBeats 的整数倍）。
         const firstWeak = Math.ceil(localStartBeat / safeStep - 1e-9);
         const lastWeak = Math.floor(localEndBeat / safeStep + 1e-9);
-        for (let k = firstWeak; k <= lastWeak; k += 1) {
+        for (let k = firstWeak; k <= lastWeak && lines.length < MAX_GRID_LINES; k += 1) {
             if (k < 0) continue;
             add(
                 segment.startSec + k * safeStep * segSecPerBeat + swingAt(segBpm, k),
@@ -901,7 +942,7 @@ export function buildTempoGridLines(args: {
         // 强网格线（段内小节边界；段起点本身也是对齐点）。
         const firstBar = Math.ceil(localStartBeat / segBpb - 1e-9);
         const lastBar = Math.floor(localEndBeat / segBpb + 1e-9);
-        for (let k = firstBar; k <= lastBar; k += 1) {
+        for (let k = firstBar; k <= lastBar && lines.length < MAX_GRID_LINES; k += 1) {
             if (k < 0) continue;
             if (k % strongStride !== 0) continue;
             const barBeat = k * segBpb;
@@ -1178,10 +1219,15 @@ export function buildTempoGridLineXsForViewport(args: {
         secToBeat(tempoMap, startSec + viewportSpanSec, fallbackBpm) -
             secToBeat(tempoMap, startSec, fallbackBpm),
     );
-    let weakStep = Math.max(1e-9, stepBeats);
-    while (spanBeats / weakStep > MAX_WEAK) {
-        weakStep *= 2;
-    }
+    // `spanBeats / weakStep <= MAX_WEAK` ⇔ `weakStep >= spanBeats / MAX_WEAK`。
+    // 用有界放大替换裸 `while`：`MAX_WEAK` 为 0 或 `spanBeats` 非有限时，裸循环
+    // 在数学上不会终止（见 `utils/loopBudget`）。
+    let weakStep = growStepUntilSpacing({
+        step: Math.max(1e-9, stepBeats),
+        unit: 1,
+        target: spanBeats / MAX_WEAK,
+        label: "tempoMap.gridLines.step",
+    });
     // 强网格（小节线）抽取步长：按工程拍号近似估算每小节拍数。
     const bpbEst = Math.max(
         1,
@@ -1206,14 +1252,30 @@ export function buildTempoGridLineXsForViewport(args: {
 
     let weakLines = buildLines();
     // 兜底：分段对齐可能让估算偏少，仍保留按实际条数加倍的逻辑。
-    while (weakLines.filter((l) => !l.isBar).length > MAX_WEAK) {
+    //
+    // 【为什么必须有次数上限】这两轮循环的判据是**重建之后的结果条数**，而不是
+    // 一个可以直接验算的标量：只要 `buildLines()` 的条数不随步长严格减半（例如被
+    // 内部的强线/段边界主导），判据就永远成立 —— 而每一轮都会重新生成整份数组。
+    // 那是一条"每轮分配一次、永不收敛"的循环，比单纯空转更贵。上限让它必然结束，
+    // 并在被截断时留下读数（`ui.loop.guard`）。
+    let densityGuard = 0;
+    while (weakLines.filter((l) => !l.isBar).length > MAX_WEAK && densityGuard < MAX_DOUBLINGS) {
+        densityGuard += 1;
         weakStep *= 2;
         weakLines = buildLines();
     }
+    if (densityGuard >= MAX_DOUBLINGS) {
+        reportLoopGuard("tempoMap.gridLines.weakDensity", { MAX_WEAK, weakStep });
+    }
     // 不同段拍号/速度会让强线估算失准，同样按实际条数加粗抽取步长。
-    while (weakLines.filter((l) => l.isBar).length > MAX_STRONG) {
+    densityGuard = 0;
+    while (weakLines.filter((l) => l.isBar).length > MAX_STRONG && densityGuard < MAX_DOUBLINGS) {
+        densityGuard += 1;
         strongStride *= 2;
         weakLines = buildLines();
+    }
+    if (densityGuard >= MAX_DOUBLINGS) {
+        reportLoopGuard("tempoMap.gridLines.strongDensity", { MAX_STRONG, strongStride });
     }
     const weak = dedupeSorted(weakLines.filter((l) => !l.isBar).map((l) => l.sec * pxPerSec));
     const strong = dedupeSorted(weakLines.filter((l) => l.isBar).map((l) => l.sec * pxPerSec));

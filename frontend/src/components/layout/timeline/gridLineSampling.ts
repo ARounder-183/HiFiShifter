@@ -1,3 +1,4 @@
+import { growStepUntilSpacing } from "../../../utils/loopBudget.ts";
 import { gridStepBeats } from "./grid.ts";
 import { selectRulerStep } from "./timeFormat.ts";
 
@@ -53,19 +54,24 @@ export function selectUniformGridStepBeats(args: {
     });
     // Grid lines may be denser than labels, but must never select a coarser
     // musical step than the ruler; otherwise the two layers visibly diverge.
-    let step = Math.max(1e-9, gridStepBeats(args.grid));
-    while (step * pxPerBeat < spacing - 1e-9) step *= 2;
+    const step = growStepUntilSpacing({
+        step: Math.max(1e-9, gridStepBeats(args.grid)),
+        unit: pxPerBeat,
+        target: spacing - 1e-9,
+        label: "gridLineSampling.selectUniformGridStepBeats",
+    });
     return Math.min(rulerStep, step);
 }
 
 export function selectStrongGridBarMultiple(barStepPx: number, minSpacingPx: number): number {
     const stepPx = Math.max(1e-9, barStepPx);
     const spacing = Math.max(1, minSpacingPx);
-    let multiple = 1;
-    while (multiple * stepPx < spacing - 1e-9) {
-        multiple *= 2;
-    }
-    return multiple;
+    return growStepUntilSpacing({
+        step: 1,
+        unit: stepPx,
+        target: spacing - 1e-9,
+        label: "gridLineSampling.selectStrongGridBarMultiple",
+    });
 }
 
 export interface GridLineSamplingPlan {
