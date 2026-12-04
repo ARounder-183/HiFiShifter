@@ -1113,14 +1113,15 @@ test("右键预设行打开上下文菜单", async () => {
         (button) => button.textContent?.trim() === "Move up",
     ) as HTMLButtonElement | undefined;
     expect(moveUp, "上移菜单项应已渲染").toBeTruthy();
-    expect(moveUp!.disabled, "首项的「上移」应禁用").toBe(true);
+    // 菜单项的禁用态是 `aria-disabled`（原生 disabled 会吞掉悬停，见 ui/Menu.tsx）。
+    expect(moveUp!.getAttribute("aria-disabled"), "首项的「上移」应禁用").toBe("true");
 
     // 系统预设的名字来自词条：重命名不可用。
     const renameItem = [...document.querySelectorAll("button")].find(
         (button) => button.textContent?.trim() === "Rename",
     ) as HTMLButtonElement | undefined;
     expect(renameItem, "重命名菜单项应已渲染").toBeTruthy();
-    expect(renameItem!.disabled, "系统预设的「重命名」应禁用").toBe(true);
+    expect(renameItem!.getAttribute("aria-disabled"), "系统预设的「重命名」应禁用").toBe("true");
 
     /*
      * 层级契约：菜单必须在**对话框的 DOM 子树里**。
