@@ -2149,6 +2149,41 @@ try {
     await page.setViewportSize({ width: 1440, height: 900 });
     await sleep(450);
 
+    /*
+     * ── G-SETTINGS-ACCENT：设置按钮与相邻开关同色 ──────────────────────────
+     *
+     * 【为什么这条值得一条浏览器门禁】它已经回退过一次，而回退它的提交标题是
+     * "align editor chrome" —— "对齐"可以指向两个相反的方向。单元门禁断言的是
+     * `data-emphasis`（声明了什么），这里量的是**算出来的颜色**（真的同色吗）：
+     * 前者防漏写，后者防"声明对了但颜色没跟上"。
+     */
+    const accentProbe = await page.evaluate(() => {
+        const read = (name) => {
+            const element = document.querySelector('[data-toolbar-control="' + name + '"]');
+            if (element === null) return null;
+            return {
+                color: getComputedStyle(element).color,
+                emphasis: element.getAttribute("data-emphasis"),
+            };
+        };
+        return { settings: read("midiSettings"), snap: read("midiSnap") };
+    });
+    check(
+        accentProbe.settings !== null && accentProbe.snap !== null,
+        "G-SETTINGS-ACCENT 找得到设置与吸附两枚按钮",
+        JSON.stringify(accentProbe),
+    );
+    check(
+        accentProbe.settings?.emphasis === "accent",
+        "G-SETTINGS-ACCENT 设置按钮声明了 accent",
+        JSON.stringify(accentProbe.settings),
+    );
+    check(
+        accentProbe.settings?.color === accentProbe.snap?.color,
+        "G-SETTINGS-ACCENT 设置按钮与相邻吸附按钮计算色相同",
+        JSON.stringify([accentProbe.settings?.color, accentProbe.snap?.color]),
+    );
+
     // ── G-DIALOG-ONE：同一时刻最多一个对话框；Esc 逐层关闭 ──────────────
     const dialogTrace = [];
     await clickToolbarControl("midiSettings");
