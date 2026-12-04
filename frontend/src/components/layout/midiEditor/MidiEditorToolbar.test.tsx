@@ -225,6 +225,45 @@ test("槽位表真的写进了 DOM：每个控件带着自己的让位区间", a
     expect(host.querySelector("[data-toolbar-tier]")?.getAttribute("data-toolbar-tier")).toBe("0");
 });
 
+/*
+ * ── 同排按钮的 emphasis 只有一个值：accent ──────────────────────────────────
+ *
+ * 【为什么要一条门禁】这条已经回退过一次，而且回退它的提交标题是
+ * "align editor chrome" —— "对齐"这个词可以指向两个相反的方向。没有门禁时，
+ * 下一个人会把某一枚按钮的 emphasis 删掉，理由是"它和旁边不一样"，而旁边那
+ * 几枚才是对的。
+ *
+ * 【判据为什么是"集合 == {accent}"而不是逐枚列举】逐枚列举只能钉住今天存在的
+ * 按钮；新增一枚时它照样可以是 neutral。集合判据让"多出来的一枚"自己暴露。
+ *
+ * 唯一允许的例外是「⋯」：它是收容菜单的触发器，不表达任何开关状态，也不与
+ * 状态开关同排（它永远在最右，且被 display:none 收着）。
+ */
+test("同排的状态开关一律声明 accent（neutral 与禁用态同属灰档）", async () => {
+    await mount(makeModel());
+    const buttons = [...host.querySelectorAll<HTMLElement>("button[data-toolbar-control]")];
+    expect(buttons.length, "没有找到任何工具条按钮，选择器已失效").toBeGreaterThan(3);
+    const declared = buttons
+        .filter((element) => element.dataset.toolbarControl !== "midiOverflow")
+        .map((element) => element.getAttribute("data-emphasis"));
+    expect(new Set(declared)).toEqual(new Set(["accent"]));
+    // 逐枚点名：漏一枚，整排读起来就像"这一枚不能用"。
+    for (const control of [
+        "midiSnap",
+        "midiLane",
+        "midiPreview",
+        "midiChannelFilter",
+        "midiSettings",
+    ]) {
+        expect(
+            host
+                .querySelector('[data-toolbar-control="' + control + '"]')
+                ?.getAttribute("data-emphasis"),
+            control,
+        ).toBe("accent");
+    }
+});
+
 test("「⋯」的内容覆盖每一个被收走的槽位（让位不是隐藏）", async () => {
     const model = makeModel();
     await mount(model);

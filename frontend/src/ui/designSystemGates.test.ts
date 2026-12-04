@@ -1517,3 +1517,50 @@ test("菜单项的禁用态只用 aria-disabled", () => {
             "禁用项会静默失去悬停带，与分组标题再也分不开",
     ).toEqual([]);
 });
+
+/*
+ * ── 参数编辑器工具条的图标按钮也一律 accent ────────────────────────────────
+ *
+ * 【为什么同一判据要覆盖两处】报告 5 是 MIDI 工具条上的回归，但"这一排里
+ * neutral 与禁用态同属灰档"是**这一族按钮**的性质，不是某一个面板的性质。
+ * 参数编辑器工具条目前全部正确 —— 这条门禁是把它钉住，而不是修它。
+ *
+ * 【判据为什么是"必须声明 emphasis"而不是"必须等于 accent"】声明了才谈得上
+ * 取值。原语在缺省时回落到 neutral，于是"忘了写"与"故意写 neutral"在 DOM 上
+ * 无法区分 —— 前者才是真实风险。若某处确实需要 neutral，正确做法是在这里
+ * 登记一行豁免并写明理由（豁免表本身也是文档），而不是让它悄悄通过。
+ */
+test("参数编辑器工具条的图标按钮一律声明 emphasis", () => {
+    const offenders: string[] = [];
+    const files = walk(join("src", "components", "layout", "pianoRoll")).filter(
+        (file) => /\.tsx$/.test(file) && !/\.test\.tsx$/.test(file),
+    );
+    for (const file of files) {
+        const sf = ts.createSourceFile(
+            file,
+            readFileSync(file, "utf8"),
+            ts.ScriptTarget.Latest,
+            true,
+            ts.ScriptKind.TSX,
+        );
+        const visit = (node: ts.Node): void => {
+            if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+                if (node.tagName.getText(sf) === "AppIconButton") {
+                    const attrs = node.attributes.properties.filter(ts.isJsxAttribute);
+                    if (!attrs.some((attr) => attr.name.getText(sf) === "emphasis")) {
+                        const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+                        offenders.push(`${file}:${line}`);
+                    }
+                }
+            }
+            ts.forEachChild(node, visit);
+        };
+        visit(sf);
+    }
+    expect(
+        offenders,
+        "参数编辑器工具条的图标按钮必须显式声明 emphasis（通常 accent）：同一排里 " +
+            'neutral 与禁用态同属灰档，掉回 neutral 的那一枚会被读成"不能用"。' +
+            "若确有例外，请在本用例里登记豁免并写明理由",
+    ).toEqual([]);
+});

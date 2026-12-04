@@ -723,9 +723,12 @@ export function MidiEditorToolbar({
                             icon={<GearIcon />}
                             tooltip={t("midi_settings")}
                             /*
-                             * 颜色只表达状态（active/disabled），不表达类别。设置是普通
-                             * 命令按钮，不常亮 accent；只有已启用开关才用 active。
+                             * 【emphasis 不是装饰】这一排里 `neutral` 与禁用态同属
+                             * 灰档：实测设置按钮是工具条里**唯一**一个 neutral，于是
+                             * 用户读到的不是"另一种按钮"，而是"这枚不能用"。
+                             * 颜色只表达状态（active/disabled），不表达类别。
                              */
+                            emphasis="accent"
                             menuCaret
                             tabIndex={-1}
                             data-toolbar-control="midiSettings"
