@@ -874,27 +874,41 @@ export function buildTimelineClipVisualStyle(args: {
         showIdentityBadge,
         identityBadgeKind,
         identityBadgeMonitor: args.midiPreviewEnabled === true,
+        /*
+         * 徽标颜色一律走主题 token（N-06）。
+         *
+         * 【为什么不能再写死 rgba】这三笔是时间轴上**唯一**还硬编码颜色的控件：
+         * 换主题、换强调色之后，其它所有控件都跟着变，只有 MIDI chip 还是那抹青 ——
+         * 而它恰好是"这条片段是什么"的第一眼信息。token 的兜底值保留旧观感，
+         * 只用于没有 CSS 变量的环境（单测、离屏渲染）。
+         */
         identityBadgeFill: showSourceBadge
-            ? darkMode
-                ? "rgba(34, 211, 238, 0.20)"
-                : "rgba(8, 145, 178, 0.18)"
-            : darkMode
-              ? "rgba(255, 255, 255, 0.14)"
-              : "rgba(0, 0, 0, 0.16)",
+            ? resolveThemeColor(
+                  "--qt-accent-subtle",
+                  darkMode ? "rgba(34, 211, 238, 0.20)" : "rgba(8, 145, 178, 0.18)",
+              )
+            : resolveThemeColor(
+                  "--qt-subtle-3",
+                  darkMode ? "rgba(255, 255, 255, 0.14)" : "rgba(0, 0, 0, 0.16)",
+              ),
         identityBadgeStroke: showSourceBadge
-            ? darkMode
-                ? "rgba(34, 211, 238, 0.55)"
-                : "rgba(8, 145, 178, 0.50)"
-            : darkMode
-              ? "rgba(255, 255, 255, 0.25)"
-              : "rgba(0, 0, 0, 0.28)",
+            ? resolveThemeColor(
+                  "--qt-accent",
+                  darkMode ? "rgba(34, 211, 238, 0.55)" : "rgba(8, 145, 178, 0.50)",
+              )
+            : resolveThemeColor(
+                  "--qt-border",
+                  darkMode ? "rgba(255, 255, 255, 0.25)" : "rgba(0, 0, 0, 0.28)",
+              ),
         identityBadgeGlyph: showSourceBadge
-            ? darkMode
-                ? "rgba(34, 211, 238, 0.95)"
-                : "rgba(8, 145, 178, 0.95)"
-            : darkMode
-              ? "rgba(235, 240, 248, 0.95)"
-              : "rgba(28, 32, 40, 0.92)",
+            ? resolveThemeColor(
+                  "--qt-accent-text",
+                  darkMode ? "rgba(34, 211, 238, 0.95)" : "rgba(8, 145, 178, 0.95)",
+              )
+            : resolveThemeColor(
+                  "--qt-text",
+                  darkMode ? "rgba(235, 240, 248, 0.95)" : "rgba(28, 32, 40, 0.92)",
+              ),
         identityBadgeWidth,
         identityBadgeHeight,
         identityBadgeRadius,
