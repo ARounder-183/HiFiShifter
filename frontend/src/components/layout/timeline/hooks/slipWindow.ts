@@ -39,6 +39,17 @@ export interface SlipClipView {
     readonly reversed: boolean;
     readonly loopEnabled: boolean;
     readonly isContentBearing: boolean;
+    /**
+     * 是否**派生**源终点（= 有源媒体的片段）。
+     *
+     * 【为什么它必须与 `isContentBearing` 分开】后者回答「这条片段有没有内容」
+     * （决定边界吸附与波形占位），前者回答「`sourceEndSec` 是不是消费锚点」。
+     * 纯 MIDI 片段有内容，但**正放**时窗口终点由 `sourceStartSec + 长度 × 速率`
+     * 派生，写进去的 `sourceEndSec` 没有意义；而它恰好是**倒放 / Loop 的锚点**。
+     * 两件事合用一个谓词时，Slip 会顺手把倒放锚点抹掉 —— 症状只在「滑完再改
+     * 一个音符」时出现（后端 `set_midi_take` 也会补一次默认值）。
+     */
+    readonly derivesSourceEnd: boolean;
     readonly contentDurSec: number | null;
 }
 
@@ -62,6 +73,10 @@ export function readSlipClip(clip: SessionState["clips"][number]): SlipClipView 
             !!(clip.midiNoteData && clip.midiNoteData.length > 0) ||
             !!(clip.midiTakeNoteData && clip.midiTakeNoteData.length > 0) ||
             (clip.midiTakeLengthSec ?? 0) > 1e-9,
+        // 只有**有源媒体**的片段才派生终点：纯 MIDI 正放的窗口终点由起点与
+        // 长度决定（后端 `clip_playback_window_sec` 同一公式），写进去的值
+        // 只会污染倒放 / Loop 的锚点。
+        derivesSourceEnd: !!clip.sourcePath,
         contentDurSec: resolveClipContentDurationSec({
             sourcePath: clip.sourcePath,
             midiNoteData: clip.midiNoteData ?? null,
@@ -171,9 +186,12 @@ export function computeSlipWindow(
             nextSourceEnd = ((nextSourceEnd % mediaDur) + mediaDur) % mediaDur;
         }
         // 内容时长未知：保持平移，避免卡死。
-    } else if (v.isContentBearing && !v.reversed) {
-        // 非 Loop 正放：派生窗口模型 —— 终点 = 起点 + 长度 × 速率；
+    } else if (v.derivesSourceEnd && !v.reversed) {
+        // 非 Loop 正放的**媒体**片段：派生窗口模型 —— 终点 = 起点 + 长度 × 速率；
         // 越出媒体的部分渲染静音（前导/尾部对称无界）。
+        //
+        // 纯 MIDI / 音高参考不走这里：它们的终点由消费方按同一公式派生，
+        // 存储值只是倒放 / Loop 的锚点，不该被 Slip 改写（见 `derivesSourceEnd`）。
         nextSourceEnd = nextSourceStart + v.lengthSec * v.playbackRate;
     }
     // 其余分支：只做整体平移（保持跨度）。
