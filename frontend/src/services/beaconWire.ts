@@ -28,6 +28,12 @@ export const HANG_STAGES = [
     "pianoroll.fetch",
     "pianoroll.assemble",
     "history.checkpoint",
+    // 渲染期的重活：此前完全没有埋点，于是 2026-12-05 03:48 那次 42 秒的卡死
+    // 只能被定位到"history.checkpoint 之后"，再往后就没有名字了。
+    "timeline.gridLines",
+    "timeline.ticks",
+    "timeline.render",
+    "pianoroll.render",
 ] as const;
 
 export type StageName = (typeof HANG_STAGES)[number];

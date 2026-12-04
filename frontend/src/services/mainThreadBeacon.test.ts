@@ -70,6 +70,42 @@ describe("beaconWire · 阶段表", () => {
     });
 });
 
+describe("mainThreadBeacon · 归因不能被节流吞掉", () => {
+    /*
+     * 【这是一次真实的误归因】2026-12-05 03:48 的转储把 42 秒的卡死报成
+     * `history.checkpoint`（`depth=0`），而真正卡住的地方很可能就在紧随其后的
+     * 一次 `withStage` 里 —— 那次进入被 50 ms 节流吞掉了，Worker 于是记着上一个阶段。
+     *
+     * 顶层进入（深度 0 → 1）是"一个任务开始了"，必须无条件推送。
+     */
+    it("顶层 withStage 的进入立刻可见，不受节流限制", () => {
+        const seen: number[] = [];
+        subscribeBeacon((snapshot) => seen.push(snapshot.stageId));
+
+        // 先制造一次通知，让节流窗口进入"刚刚推送过"的状态。
+        markStage("history.checkpoint");
+        const afterMark = seen.length;
+
+        // 紧接着进入一个顶层阶段：旧实现会因 50 ms 节流而**不推送**。
+        withStage("timeline.buildModel", () => {
+            expect(seen.length).toBeGreaterThan(afterMark);
+            expect(seen[seen.length - 1]).toBe(stageIdFor("timeline.buildModel"));
+            expect(beaconSnapshot().depth).toBe(1);
+        });
+    });
+
+    it("嵌套进入仍然走节流，不会把 Worker 唤醒打满", () => {
+        const seen: number[] = [];
+        subscribeBeacon((snapshot) => seen.push(snapshot.stageId));
+        withStage("timeline.buildModel", () => {
+            const before = seen.length;
+            // 同一毫秒内连续进入两层：第二层属于嵌套，允许被节流。
+            withStage("midi.curve", () => undefined);
+            expect(seen.length - before).toBeLessThanOrEqual(1);
+        });
+    });
+});
+
 describe("mainThreadBeacon · 阶段生命周期", () => {
     it("withStage 进入后报出阶段，退出后回到 idle", () => {
         expect(beaconSnapshot().stageId).toBe(STAGE_ID_IDLE);

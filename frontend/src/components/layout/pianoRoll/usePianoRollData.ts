@@ -15,6 +15,40 @@ import { markStage } from "../../../services/mainThreadBeacon";
 import { framesToTime } from "./utils";
 import { frontendLog, getFrontendLogPolicy } from "../../../services/frontendLog";
 import { pianoRollViewportBus } from "./pianoRollViewportBus";
+/** 取数重复检测的窗口与阈值。 */
+const FETCH_REPEAT_WINDOW_MS = 1_000;
+const FETCH_REPEAT_LIMIT = 5;
+const fetchRepeatCounters = new Map<string, { count: number; since: number }>();
+
+/**
+ * 记一次「同一窗口的取数」。
+ *
+ * 【为什么需要这条读数】现场日志里出现过"同一窗口 60 秒 1137 次"的读数：同一组
+ * `paramKey` / `frameCount` / `stride` 被反复请求。那既可能是正常的逐帧补窗，
+ * 也可能是一条自激的取数循环（响应改状态、状态又触发下一次取数）。两者在日志里
+ * 的形状不同 —— 前者 `paramKey` 一直在变，后者**完全不变**。
+ *
+ * 【为什么只是读数，不是闸门】拦掉请求会把"曲线缺一段"变成更难查的问题。
+ */
+function noteRepeatedFetch(paramKey: string): void {
+    const now = Date.now();
+    const entry = fetchRepeatCounters.get(paramKey);
+    if (entry === undefined || now - entry.since >= FETCH_REPEAT_WINDOW_MS) {
+        // 表也必须封顶：paramKey 含窗口身份，长会话里会一直长。
+        if (fetchRepeatCounters.size > 64) fetchRepeatCounters.clear();
+        fetchRepeatCounters.set(paramKey, { count: 1, since: now });
+        return;
+    }
+    entry.count += 1;
+    if (entry.count === FETCH_REPEAT_LIMIT + 1) {
+        frontendLog("warn", "ui.fetch.repeat", {
+            paramKey,
+            count: entry.count,
+            windowMs: FETCH_REPEAT_WINDOW_MS,
+        });
+    }
+}
+
 const paramFramePeriodCache = new Map<string, number>();
 
 const pianoRollDebug = createDebugLogger("pianoRoll");
@@ -576,6 +610,9 @@ export function usePianoRollData(args: {
         } = req;
 
         const reqId = ++fetchReqIdRef.current;
+
+        // 读数：同一窗口被反复取数时留下一条（见 `noteRepeatedFetch`）。
+        noteRepeatedFetch(paramKey);
 
         if (editParam === "pitch" && !pitchEnabled) {
             // Skip pitch fetch when disabled; waveform still updates.

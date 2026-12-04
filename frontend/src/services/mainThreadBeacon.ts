@@ -42,7 +42,7 @@ export const BEACON_BEAT_INTERVAL_MS = 200;
  * 【代价是什么】一次挂起最多被归因到「上一个阶段」，误差 ≤ 本值。对一次 23 秒的
  * 挂起，50 ms 的归因误差是噪声；而每秒 3600 次唤醒会真的干扰测量。
  */
-export const BEACON_STAGE_NOTIFY_MIN_INTERVAL_MS = 50;
+export const BEACON_STAGE_NOTIFY_MIN_INTERVAL_MS = 8;
 
 /** 嵌套栈上限：超过后不再入栈（深度被截断，但不会无限增长）。 */
 const MAX_STAGE_DEPTH = 8;
@@ -126,6 +126,25 @@ function emitToListeners(snapshot: BeaconSnapshot): void {
     }
 }
 
+/**
+ * **无条件**推送当前快照（不受节流限制）。
+ *
+ * 【为什么必须有这一条 —— 它是一次真实的误归因】节流原本是为了压住"每帧每条片段"
+ * 的进入/退出。但它也吞掉了**一次顶层任务的开始**：如果 `history.checkpoint` 之后
+ * 50 ms 内又进了 `timeline.buildModel`，那次进入不会推送，Worker 记下的快照就停在
+ * `history.checkpoint`。主线程随后卡死，转储于是把**上一个**阶段报成了现场 ——
+ * 2026-12-05 03:48 那份记录正是这个样子。
+ *
+ * 顶层进入（深度 0 → 1）是"一个任务开始了"这个信号，每秒最多一次量级，不构成洪泛；
+ * 被节流保护的嵌套进入仍然走 `notifyIfStageChanged`。
+ */
+function notifyNow(): void {
+    if (listeners.size === 0) return;
+    lastNotifiedAt = monotonicNowMs();
+    lastNotifiedStageId = lastStageId;
+    emitToListeners(beaconSnapshot());
+}
+
 function notifyIfStageChanged(): void {
     if (listeners.size === 0) return;
     if (lastStageId === lastNotifiedStageId) return;
@@ -153,10 +172,13 @@ export function beat(): void {
 /** 进入一个阶段（必须与 `endStage` 成对；优先用 `withStage`）。 */
 export function beginStage(stage: StageName): void {
     const id = stageIdFor(stage);
+    // 深度 0 → 1 是一次**任务开始**：它必须立刻可见，不能被节流吞掉（见 `notifyNow`）。
+    const startsTask = stack.length === 0;
     if (stack.length < MAX_STAGE_DEPTH) stack.push(id);
     syncStageClock();
     publish();
-    notifyIfStageChanged();
+    if (startsTask) notifyNow();
+    else notifyIfStageChanged();
 }
 
 /** 退出一个阶段。栈里找不到同名帧时退一格 —— 异常路径也不能把深度留在高处。 */
