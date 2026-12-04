@@ -47,6 +47,8 @@ import {
     type MidiPitchParticipation,
 } from "../../../features/midiEditor/pitchRow";
 import type { MidiPitchSourceOptions } from "../../../features/midiEditor/pitchSource";
+import { readMidiTimeRange } from "../../../features/midiEditor/timeRange";
+import { MIDI_TIME_RANGE_BAND_PX } from "../pianoRoll/constants";
 import { frontendLog } from "../../../services/frontendLog";
 import { noteName } from "../../../features/midiEditor/types";
 import { CANVAS_TEXT_SIZE_PX, canvasFont, ellipsizeCanvasText } from "../shared/canvasText";
@@ -689,6 +691,30 @@ export function MidiEditorNotesCanvas({
                 };
                 if (guide.startSec != null) drawGuide(guide.startSec, colors.snapGuideLocked);
                 if (guide.endSec != null) drawGuide(guide.endSec, colors.snapGuide);
+            }
+
+            /*
+             * 时间范围（M-02）：顶部 6px band + 两条 1px 竖线。
+             *
+             * 【为什么最后画】它是**作用域**提示，必须盖在音符与选区之上 —— 否则一段
+             * 密集音符会把边线吃掉，用户看不出命令会作用到哪里。
+             */
+            const timeRange = readMidiTimeRange();
+            if (timeRange !== null) {
+                const startX = secToX(view, timeRange.startSec);
+                const endX = secToX(view, timeRange.endSec);
+                const bandLeft = Math.max(0, Math.min(startX, endX));
+                const bandRight = Math.min(width, Math.max(startX, endX));
+                if (bandRight > bandLeft) {
+                    const band = deviceSpan(bandLeft, bandRight - bandLeft, dpr);
+                    ctx.fillStyle = colors.selectionBand;
+                    ctx.fillRect(band.left, 0, band.width, MIDI_TIME_RANGE_BAND_PX);
+                }
+                ctx.fillStyle = colors.selectionBorder;
+                for (const edgeX of [startX, endX]) {
+                    if (edgeX < 0 || edgeX > width) continue;
+                    ctx.fillRect(deviceColumnLeftPx(edgeX, dpr, 1), 0, 1 / dpr, height);
+                }
             }
 
             // 不变式断言：画布 CSS 高度必须等于绘制高度（k ≡ 1）。

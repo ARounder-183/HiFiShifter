@@ -28,7 +28,11 @@ import { Flex, Box } from "@radix-ui/themes";
 
 import { BackgroundGrid, TimeRuler } from "../timeline";
 import { timeRulerHeightPx } from "../timeline/rulerHeight";
-import { AXIS_W, PARAM_EDITOR_BOTTOM_BAR_PX } from "../pianoRoll/constants";
+import {
+    AXIS_W,
+    MIDI_TIME_RANGE_BAND_PX,
+    PARAM_EDITOR_BOTTOM_BAR_PX,
+} from "../pianoRoll/constants";
 import { attachDomScrollbar, syncDomScrollbar } from "../shared/domScrollbar";
 import { useNonPassiveWheel } from "../../../utils/useNonPassiveWheel";
 import { useAppSelector } from "../../../app/hooks";
@@ -92,6 +96,7 @@ export function MidiEditorArea({
         onCanvasDoubleClick,
         onCanvasContextMenu,
         onRulerPointerDown,
+        onTimeRangePointerDown,
         seekClipEdge,
     } = roll;
 
@@ -554,6 +559,20 @@ export function MidiEditorArea({
                 style={{ paddingBottom: PARAM_EDITOR_BOTTOM_BAR_PX }}
             >
                 <div className="relative shrink-0" data-hs-midi-ruler>
+                    {/*
+                     * 时间范围拖动带（M-02）：标尺顶部 6px。
+                     *
+                     * 【为什么必须压在标尺上】标尺其余部分已经是"按住拖 = 播放头
+                     * 跟随"，范围拖动只能占一条专用带；而这条带同时就是范围自身的
+                     * 视觉（顶部 6px band），看到哪就能拖哪。
+                     */}
+                    <div
+                        data-hs-midi-time-range-band
+                        aria-hidden
+                        className="absolute inset-x-0 top-0 z-20 cursor-crosshair"
+                        style={{ height: MIDI_TIME_RANGE_BAND_PX }}
+                        onPointerDown={(event) => onTimeRangePointerDown(event)}
+                    />
                     <TimeRuler
                         scrollLeft={viewportApi.viewport.scrollLeftPx}
                         scrollLeftLive={viewportApi.readScrollLeft}

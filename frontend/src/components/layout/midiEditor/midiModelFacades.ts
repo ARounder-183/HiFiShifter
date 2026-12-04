@@ -200,6 +200,7 @@ export const MIDI_FACADE_FIELDS = {
         "onCanvasDoubleClick",
         "onCanvasContextMenu",
         "onRulerPointerDown",
+        "onTimeRangePointerDown",
         "seekClipEdge",
         "itemTarget",
         "itemWindow",

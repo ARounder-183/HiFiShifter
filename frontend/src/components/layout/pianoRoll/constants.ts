@@ -17,3 +17,11 @@ export const PITCH_MAX_MIDI = 96; // C8
  * - 变更本值时须复核 `AXIS_TICK_LABEL_DESCENT_PX` 是否仍 ≤ 本值（有单测钉住）。
  */
 export const PARAM_EDITOR_BOTTOM_BAR_PX = 8;
+
+/**
+ * MIDI 标尺顶部**时间范围拖动带**的高度（M-02）。
+ *
+ * 【为什么必须是共享常量】这条带同时是"能拖的地方"与"画出来的 band"：两者差
+ * 1px，用户就会觉得"看着在带里，拖了却没反应"。视觉与命中读同一个数。
+ */
+export const MIDI_TIME_RANGE_BAND_PX = 6;

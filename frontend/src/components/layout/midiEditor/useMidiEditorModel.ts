@@ -132,6 +132,7 @@ import {
 } from "./midiEditorActiveRoot";
 import { setClipStateRemote } from "../../../features/session/thunks/timelineThunks";
 import { useMidiGhostNotes } from "./useMidiGhostNotes";
+import { useMidiEditorTimeRange } from "./useMidiEditorTimeRange";
 import { useMidiDialogs } from "./useMidiDialogs";
 import {
     readNoteClipboardNotes,
@@ -786,6 +787,20 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     });
     const { playheadSecRef, seekToSource, locateClipStart, seekClipEdge, onRulerPointerDown } =
         transport;
+    /*
+     * 时间范围（M-02）：标尺顶部 6px 的拖动带。
+     *
+     * 【为什么在 transport 之后】范围拖动与 seek 共用同一份视口读数与同一个
+     * "指针 → 内容秒"投影；放在 transport 之后就保证了这一点。
+     */
+    const { onTimeRangePointerDown } = useMidiEditorTimeRange({
+        bindingKey,
+        readViewport,
+        baseNotes,
+        selectionRef,
+        selectAgainst,
+        requestFrame,
+    });
     /*
      * 进入草稿态：把原点冻结在**此刻**的播放头。
      *
@@ -1771,6 +1786,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         onLaneDoubleClick,
         onLaneContextMenu,
         onRulerPointerDown,
+        onTimeRangePointerDown,
         seekClipEdge,
         // 菜单
         menu,
