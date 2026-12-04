@@ -17,6 +17,9 @@ import type { TimelineAxis } from "../../components/layout/renderKernel/timeline
 import { resolveClipContentDurationSec, resolveSourceEndSec } from "../../utils/loopRender";
 import { resolveLoopCycleDescriptor } from "./pitchCurve";
 import { planMidiNotePreview, type MidiNotePreview } from "./midiNotePreview";
+import { bakedNotesFromKernel, derivePitchRow, type BakedNoteLike } from "./pitchRow";
+import { pitchValueToY } from "./previewProjection";
+import type { MidiPitchSourceOptions } from "./pitchSource";
 
 /** 预览只读的 clip 窗口字段（`ClipInfo` 与时间轴稀疏模型都满足）。 */
 export type MidiClipPreviewClip = Pick<
@@ -136,55 +139,8 @@ export function stablePitchRange(
  */
 export function buildMidiClipPreview(request: MidiClipPreviewRequest): MidiNotePreview {
     const { clip, notes, widthPx, heightPx, axis } = request;
-    const contentDurSec = resolveClipContentDurationSec({
-        sourcePath: clip.sourcePath,
-        midiTakeNoteData: notes,
-        midiTakeLengthSec: clip.midiTakeLengthSec,
-        durationFrames: clip.durationFrames,
-        sourceSampleRate: clip.sourceSampleRate,
-        durationSec: clip.durationSec,
-    });
-    const hostLoopPeriod = Number(clip.loopPeriodSec);
-    const loopContentDur =
-        Number.isFinite(hostLoopPeriod) && hostLoopPeriod > 1e-9 ? hostLoopPeriod : contentDurSec;
-    const sourceStartSec = Number(clip.sourceStartSec) || 0;
-    const rate = Math.abs(Number(clip.playbackRate) || 1) || 1;
-    const lengthSec = Math.max(0, Number(clip.lengthSec) || 0);
-    /*
-     * 源末端的三级兜底（N-07）。
-     *
-     * 旧实现只退回 `loopContentDur`，而纯 MIDI 片段在 lite 载荷里既没有
-     * `sourceEndSec`、也可能没有 `midiTakeLengthSec`（音符数组是稀疏的）⇒ 退回
-     * 音频字段 `durationSec`（纯 MIDI 通常为 0）⇒ `srcEnd = 0` ⇒ 窗口跨度为 0
-     * ⇒ **整块预览消失**（不是画错，是根本没有）。
-     *
-     * 最后一级用"这条片段自己消费的窗口末端"，它对任何片段都恒为正：
-     * 正放 `ss + L×rate`，与后端 `clip_playback_window_sec` 同一公式。
-     */
-    const rawSourceEnd = Number(clip.sourceEndSec);
-    const midiLength = Number(clip.midiTakeLengthSec);
-    const sourceEndFallback =
-        Number.isFinite(rawSourceEnd) && rawSourceEnd > 1e-9
-            ? rawSourceEnd
-            : loopContentDur != null && Number.isFinite(loopContentDur) && loopContentDur > 1e-9
-              ? loopContentDur
-              : Number.isFinite(midiLength) && midiLength > 1e-9
-                ? midiLength
-                : sourceStartSec + Math.max(1e-6, lengthSec) * rate;
-    const srcEnd = resolveSourceEndSec({
-        loopEnabled: Boolean(clip.loopEnabled),
-        reversed: Boolean(clip.reversed),
-        sourceStartSec,
-        playbackRate: rate,
-        lengthSec,
-        sourceEndSec: sourceEndFallback,
-    });
-    const loopCycle = resolveLoopCycleDescriptor({
-        loopEnabled: Boolean(clip.loopEnabled),
-        contentDurationSec: loopContentDur,
-        sourceStartSec,
-        sourceEndSec: srcEnd,
-    });
+    const window = resolveMidiClipWindow(clip, notes);
+    const { sourceStartSec, lengthSec, rate, sourceEndSec: srcEnd, loopCycle } = window;
 
     const cached = previewCache.get(clip);
     const previousRange = cached?.pitchRange ?? null;
@@ -221,8 +177,9 @@ export function buildMidiClipPreview(request: MidiClipPreviewRequest): MidiNoteP
 
     const occurrences = buildMidiNoteOccurrences({
         notes,
-        clipLengthSec: clip.lengthSec,
-        playbackRate: clip.playbackRate,
+        // 与窗口解析读**同一对**数字（rate 的夹取只做一次）。
+        clipLengthSec: lengthSec,
+        playbackRate: rate,
         reversed: clip.reversed,
         loopEnabled: clip.loopEnabled,
         sourceStartSec,
@@ -246,3 +203,169 @@ export function buildMidiClipPreview(request: MidiClipPreviewRequest): MidiNoteP
 
 /** 时间轴预览的纵向音域（导出给单测；`buildMidiClipPreview` 用同一实现）。 */
 export { stablePitchRange as clipPitchRangeWithHysteresis };
+
+/** 一条片段解析出来的播放窗口（预览与参数编辑器的来源参考线共用）。 */
+export interface MidiClipWindow {
+    /** 内容时长（音频由帧/采样率推导，纯 MIDI 由音符范围推导）。 */
+    readonly contentDurSec: ReturnType<typeof resolveClipContentDurationSec>;
+    /** Loop 的周期：宿主给了 `loopPeriodSec` 就用它，否则退回内容时长。 */
+    readonly loopContentDur: ReturnType<typeof resolveClipContentDurationSec>;
+    readonly sourceStartSec: number;
+    readonly lengthSec: number;
+    /** |playbackRate|，恒 > 0。 */
+    readonly rate: number;
+    readonly sourceEndSec: number;
+    readonly loopCycle: ReturnType<typeof resolveLoopCycleDescriptor>;
+}
+
+/**
+ * 解析 clip 的唯一播放窗口。
+ *
+ * 【为什么必须导出】参数编辑器要画"来源片段派生出什么音高"，而派生行是**源域**
+ * 的时间；要把它摆到 clip 局部坐标上，必须知道窗口（sourceStart / rate / loop /
+ * reverse）。这段解析此前只存在于 `buildMidiClipPreview` 内部，第二个消费者出现的
+ * 那一刻若各自抄一份，trim / 拉伸 / Loop 三种情况下参考线就会与音符块错位 —— 而
+ * 错位在截图里看起来"就是那样"，没人会怀疑。
+ *
+ * @param clip 片段（只读窗口字段）
+ * @param notes 源域音符（用于兜底内容时长）
+ */
+export function resolveMidiClipWindow(
+    clip: MidiClipPreviewClip,
+    notes: readonly MidiNoteLike[],
+): MidiClipWindow {
+    const contentDurSec = resolveClipContentDurationSec({
+        sourcePath: clip.sourcePath,
+        midiTakeNoteData: notes,
+        midiTakeLengthSec: clip.midiTakeLengthSec,
+        durationFrames: clip.durationFrames,
+        sourceSampleRate: clip.sourceSampleRate,
+        durationSec: clip.durationSec,
+    });
+    const hostLoopPeriod = Number(clip.loopPeriodSec);
+    const loopContentDur =
+        Number.isFinite(hostLoopPeriod) && hostLoopPeriod > 1e-9 ? hostLoopPeriod : contentDurSec;
+    const sourceStartSec = Number(clip.sourceStartSec) || 0;
+    const rate = Math.abs(Number(clip.playbackRate) || 1) || 1;
+    const lengthSec = Math.max(0, Number(clip.lengthSec) || 0);
+    /*
+     * 源末端的三级兜底（N-07）。
+     *
+     * 旧实现只退回 `loopContentDur`，而纯 MIDI 片段在 lite 载荷里既没有
+     * `sourceEndSec`、也可能没有 `midiTakeLengthSec`（音符数组是稀疏的）⇒ 退回
+     * 音频字段 `durationSec`（纯 MIDI 通常为 0）⇒ `srcEnd = 0` ⇒ 窗口跨度为 0
+     * ⇒ **整块预览消失**（不是画错，是根本没有）。
+     *
+     * 最后一级用"这条片段自己消费的窗口末端"，它对任何片段都恒为正：
+     * 正放 `ss + L×rate`，与后端 `clip_playback_window_sec` 同一公式。
+     */
+    const rawSourceEnd = Number(clip.sourceEndSec);
+    const midiLength = Number(clip.midiTakeLengthSec);
+    const sourceEndFallback =
+        Number.isFinite(rawSourceEnd) && rawSourceEnd > 1e-9
+            ? rawSourceEnd
+            : loopContentDur != null && Number.isFinite(loopContentDur) && loopContentDur > 1e-9
+              ? loopContentDur
+              : Number.isFinite(midiLength) && midiLength > 1e-9
+                ? midiLength
+                : sourceStartSec + Math.max(1e-6, lengthSec) * rate;
+    const sourceEndSec = resolveSourceEndSec({
+        loopEnabled: Boolean(clip.loopEnabled),
+        reversed: Boolean(clip.reversed),
+        sourceStartSec,
+        playbackRate: rate,
+        lengthSec,
+        sourceEndSec: sourceEndFallback,
+    });
+    const loopCycle = resolveLoopCycleDescriptor({
+        loopEnabled: Boolean(clip.loopEnabled),
+        contentDurationSec: loopContentDur,
+        sourceStartSec,
+        sourceEndSec,
+    });
+    return {
+        contentDurSec,
+        loopContentDur,
+        sourceStartSec,
+        lengthSec,
+        rate,
+        sourceEndSec,
+        loopCycle,
+    };
+}
+
+/** 参考线的一段（clip 局部坐标，CSS px）。 */
+export interface MidiSourceLineSegment {
+    readonly leftPx: number;
+    readonly widthPx: number;
+    /** 该音高行的**中心** y（与音符块的块心同一个投影）。 */
+    readonly centerPx: number;
+    readonly channel: number;
+}
+
+/**
+ * 来源片段 → 参数编辑器的**派生参考线**（M-15）。
+ *
+ * # 为什么这条线必须存在
+ *
+ * 一条"音高来源"片段在时间轴上画的是**派生行**（每段取最高/最低音），而不是音符
+ * 块。用户在参数编辑器里编辑它时，看到的却是普通音频波形 —— 于是"我改了一个音符，
+ * 为什么曲线在别处变"没有答案。参考线把"派生行"直接摆到同一张图上：它就是
+ * `derivePitchRow` 的输出，与时间轴、卷帘、导出读的是同一条规则。
+ *
+ * # 为什么按段上色
+ *
+ * 派生行的每一段都来自**某一枚**音符（扫描线选中的那枚），因此它有自己的通道。
+ * 用通道身份色画，用户能一眼看出"这段是弦乐、那段是铜管"；若统一成一种颜色，
+ * 多通道来源就退化成一条无信息的折线。
+ *
+ * @param request 片段、源域音符、来源规则、横向比例、纵向投影与高度
+ * @returns 按时间升序的线段（空行返回空数组）
+ */
+export function buildMidiSourceLine(request: {
+    readonly clip: MidiClipPreviewClip;
+    readonly notes: readonly BakedNoteLike[];
+    readonly options: MidiPitchSourceOptions;
+    readonly pxPerSec: number;
+    /** 参数编辑器当前音高轴的中心（与 `pitchValueToY` 同一个入参）。 */
+    readonly valueCenter: number;
+    /** 参数编辑器当前音高轴的跨度（半音）。 */
+    readonly valueSpan: number;
+    readonly heightPx: number;
+    readonly visibleChannels?: number;
+}): readonly MidiSourceLineSegment[] {
+    const { clip, notes, options } = request;
+    const row = derivePitchRow(bakedNotesFromKernel(notes), options);
+    if (row.length === 0) return [];
+    const window = resolveMidiClipWindow(clip, notes);
+    const occurrences = buildMidiNoteOccurrences({
+        notes: row,
+        clipLengthSec: window.lengthSec,
+        playbackRate: window.rate,
+        reversed: Boolean(clip.reversed),
+        loopEnabled: Boolean(clip.loopEnabled),
+        sourceStartSec: window.sourceStartSec,
+        sourceEndSec: window.sourceEndSec,
+        loopCycle: window.loopCycle,
+        visibleChannels: request.visibleChannels,
+    });
+    const pxPerSec =
+        Number.isFinite(request.pxPerSec) && request.pxPerSec > 0 ? request.pxPerSec : 1;
+    const out: MidiSourceLineSegment[] = [];
+    for (const occurrence of occurrences) {
+        const leftPx = occurrence.startSec * pxPerSec;
+        const widthPx = Math.max(1, (occurrence.endSec - occurrence.startSec) * pxPerSec);
+        out.push({
+            leftPx,
+            widthPx,
+            centerPx: pitchValueToY(
+                occurrence.note + 0.5,
+                request.valueCenter,
+                request.valueSpan,
+                request.heightPx,
+            ),
+            channel: occurrence.channel,
+        });
+    }
+    return out;
+}

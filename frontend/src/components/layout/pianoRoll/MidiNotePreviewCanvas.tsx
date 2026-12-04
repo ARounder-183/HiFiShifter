@@ -20,7 +20,10 @@ import {
     midiChannelMutedFill,
     midiChannelPaint,
 } from "../../../features/midiEditor/channelIdentity";
-import { buildMidiClipPreview } from "../../../features/midiEditor/clipPreview";
+import {
+    buildMidiClipPreview,
+    buildMidiSourceLine,
+} from "../../../features/midiEditor/clipPreview";
 import { resolveMidiPreviewIdentity } from "../../../features/midiEditor/previewIdentity";
 import { MIDI_PREVIEW_ALPHA } from "../../../features/midiEditor/midiPreviewAlpha";
 import { durationToWidthPx, secToViewportPx } from "../renderKernel/timelineAxis";
@@ -126,7 +129,7 @@ export function MidiNotePreviewCanvas({
         };
         for (const clip of clips) {
             if (clip.muted) continue;
-            if (resolveMidiPreviewIdentity(clip).kind !== "midiNotes") continue;
+            const identity = resolveMidiPreviewIdentity(clip);
             const notes = clip.midiTakeNoteData;
             if (!notes || notes.length === 0) continue;
             if (rootTrackId && rootOf(clip.trackId) !== rootTrackId && clip.id !== focusedClipId) {
@@ -136,6 +139,51 @@ export function MidiNotePreviewCanvas({
             const clipLeftPx = secToViewportPx(axis, clip.startSec);
             const clipWidthPx = durationToWidthPx(axis, clip.lengthSec);
             if (clipLeftPx + clipWidthPx < 0 || clipLeftPx > width) continue;
+            /*
+             * 音高来源：画**派生参考线**（M-15）。
+             *
+             * 【为什么不是音符块】来源片段在时间轴上也不画音符块 —— 它响的是
+             * `derivePitchRow` 的结果。参数编辑器若把原始音符块画出来，用户会以为
+             * "派生没生效"；画派生线，才与耳朵听到的是同一条东西。
+             *
+             * 2px 虚线 + 通道色：虚线是"这是推导出来的、不是可编辑的音符"的视觉
+             * 语言（与时间轴的实线区分），通道色让多通道来源的每一段仍能分辨。
+             */
+            if (identity.kind === "midiPitchSource") {
+                const segments = buildMidiSourceLine({
+                    clip,
+                    notes,
+                    options: identity.options,
+                    pxPerSec: axis.pxPerSec,
+                    valueCenter: view.valueCenter,
+                    valueSpan: span,
+                    heightPx: height,
+                    visibleChannels,
+                });
+                if (segments.length === 0) continue;
+                const focusedSource = clip.id === focusedClipId;
+                const sourceAlpha = focusedSource
+                    ? MIDI_PREVIEW_ALPHA.paramFocused
+                    : MIDI_PREVIEW_ALPHA.paramNeighbour;
+                ctx.save();
+                ctx.lineWidth = 2;
+                ctx.setLineDash([4, 3]);
+                ctx.lineCap = "butt";
+                for (const segment of segments) {
+                    const paint = midiChannelPaint(segment.channel, theme, "preview");
+                    ctx.globalAlpha = sourceAlpha * MIDI_PREVIEW_ALPHA.profileLine;
+                    ctx.strokeStyle = paint.fill;
+                    const y = Math.round(segment.centerPx) + 0.5;
+                    ctx.beginPath();
+                    ctx.moveTo(clipLeftPx + segment.leftPx, y);
+                    ctx.lineTo(clipLeftPx + segment.leftPx + segment.widthPx, y);
+                    ctx.stroke();
+                }
+                ctx.restore();
+                ctx.globalAlpha = 1;
+                continue;
+            }
+            if (identity.kind !== "midiNotes") continue;
             const preview = buildMidiClipPreview({
                 clip,
                 notes,

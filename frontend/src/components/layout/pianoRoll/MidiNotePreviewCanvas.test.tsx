@@ -32,9 +32,18 @@ interface Fill {
 }
 
 /** 只记录 `fillRect` 的哑上下文（jsdom 没有 2D 上下文）。 */
-function createRecordingContext(): { ctx: unknown; fills: Fill[] } {
+interface Stroke {
+    readonly dash: readonly number[];
+    readonly lineWidth: number;
+    readonly alpha: number;
+}
+
+function createRecordingContext(): { ctx: unknown; fills: Fill[]; strokes: Stroke[] } {
     const fills: Fill[] = [];
+    const strokes: Stroke[] = [];
     let alpha = 1;
+    let dash: readonly number[] = [];
+    let lineWidth = 1;
     const ctx = new Proxy(
         {},
         {
@@ -44,21 +53,30 @@ function createRecordingContext(): { ctx: unknown; fills: Fill[] } {
                         fills.push({ x, y, w, h, alpha });
                     };
                 }
+                if (key === "stroke") {
+                    return () => strokes.push({ dash: [...dash], lineWidth, alpha });
+                }
+                if (key === "setLineDash") {
+                    return (next: readonly number[]) => {
+                        dash = Array.isArray(next) ? [...next] : [];
+                    };
+                }
                 if (key === "measureText") return () => ({ width: 10 });
                 return () => undefined;
             },
             set: (_target, key, value) => {
                 if (key === "globalAlpha") alpha = typeof value === "number" ? value : 1;
+                if (key === "lineWidth") lineWidth = typeof value === "number" ? value : 1;
                 return true;
             },
         },
     );
-    return { ctx, fills };
+    return { ctx, fills, strokes };
 }
 
 let host: HTMLDivElement;
 let root: Root;
-let recording: { ctx: unknown; fills: Fill[] };
+let recording: { ctx: unknown; fills: Fill[]; strokes: Stroke[] };
 const originalGetContext = HTMLCanvasElement.prototype.getContext;
 
 beforeEach(() => {
@@ -169,9 +187,10 @@ describe("MidiNotePreviewCanvas", () => {
         expect(recording.fills.length).toBe(2);
     });
 
-    it("音高来源身份不挂音符层（那条片段只画参考虚线）", async () => {
+    it("音高来源身份不挂音符层，只画 2px 虚线参考线（M-15）", async () => {
         publish();
         recording.fills.length = 0;
+        recording.strokes.length = 0;
         await render({
             clips: [
                 clip({
@@ -184,6 +203,9 @@ describe("MidiNotePreviewCanvas", () => {
             enabled: true,
         });
         expect(recording.fills).toHaveLength(0);
+        expect(recording.strokes.length).toBeGreaterThan(0);
+        expect(recording.strokes[0]!.dash).toEqual([4, 3]);
+        expect(recording.strokes[0]!.lineWidth).toBe(2);
     });
 
     it("渲染视口发布后直接重绘（不依赖 React 重渲染）", async () => {
