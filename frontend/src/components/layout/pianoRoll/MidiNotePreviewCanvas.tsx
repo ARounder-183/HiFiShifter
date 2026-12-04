@@ -103,7 +103,7 @@ export function MidiNotePreviewCanvas({
                 for (const run of preview.runs) {
                     const spanX = deviceSpan(clipLeftPx + run.leftPx, run.widthPx, dpr);
                     const spanY = deviceSpan(run.topPx, run.heightPx, dpr);
-                    const paint = midiChannelPaint(run.channel, theme);
+                    const paint = midiChannelPaint(run.channel, theme, "preview");
                     ctx.globalAlpha = baseAlpha * (run.muted ? 0.28 : 0.72);
                     ctx.fillStyle = run.muted ? mutedFill : paint.fill;
                     ctx.fillRect(spanX.left, spanY.left, spanX.width, spanY.width);
@@ -115,7 +115,7 @@ export function MidiNotePreviewCanvas({
                     const spanX = deviceSpan(clipLeftPx + column.leftPx, column.widthPx, dpr);
                     const band = deviceSpan(column.topPx, column.heightPx, dpr);
                     const center = deviceSpan(column.centerPx, 1, dpr);
-                    const paint = midiChannelPaint(column.channel, theme);
+                    const paint = midiChannelPaint(column.channel, theme, "preview");
                     ctx.globalAlpha = baseAlpha * (column.muted ? 0.16 : 0.42);
                     ctx.fillStyle = column.muted ? mutedFill : paint.fill;
                     ctx.fillRect(spanX.left, band.left, spanX.width, band.width);
@@ -125,7 +125,7 @@ export function MidiNotePreviewCanvas({
                 continue;
             }
             for (const block of preview.blocks) {
-                const paint = midiChannelPaint(block.channel, theme);
+                const paint = midiChannelPaint(block.channel, theme, "preview");
                 ctx.globalAlpha = block.muted ? baseAlpha * 0.28 : baseAlpha;
                 ctx.fillStyle = block.muted ? mutedFill : paint.fill;
                 const spanX = deviceSpan(clipLeftPx + block.leftPx, block.widthPx, dpr);

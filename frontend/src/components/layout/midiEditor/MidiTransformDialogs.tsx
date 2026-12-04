@@ -122,7 +122,7 @@ export function MidiQuantizeDialog({
                 if (!next) onClose();
             }}
             title={t("midi_quantize")}
-            size="sm"
+            size="md"
             actions={[
                 { id: "cancel", label: t("cancel"), onClick: onClose },
                 { id: "apply", label: t("ok"), intent: "primary", onClick: apply },
@@ -199,7 +199,7 @@ export function MidiTransposeDialog({
                 if (!next) onClose();
             }}
             title={t("midi_transpose")}
-            size="sm"
+            size="md"
             actions={[
                 { id: "cancel", label: t("cancel"), onClick: onClose },
                 { id: "apply", label: t("ok"), intent: "primary", onClick: apply },
@@ -256,7 +256,7 @@ export function MidiLegatoDialog({
                 if (!next) onClose();
             }}
             title={t("midi_legato")}
-            size="sm"
+            size="md"
             actions={[
                 { id: "cancel", label: t("cancel"), onClick: onClose },
                 { id: "apply", label: t("ok"), intent: "primary", onClick: apply },
@@ -351,7 +351,7 @@ export function MidiHumanizeDialog({
                 if (!next) onClose();
             }}
             title={t("midi_humanize")}
-            size="sm"
+            size="md"
             actions={[
                 { id: "cancel", label: t("cancel"), onClick: onClose },
                 { id: "apply", label: t("ok"), intent: "primary", onClick: apply },
@@ -421,7 +421,7 @@ export function MidiVelocityFixedDialog({
                 if (!next) onClose();
             }}
             title={t("midi_velocity_fixed")}
-            size="sm"
+            size="md"
             actions={[
                 { id: "cancel", label: t("cancel"), onClick: onClose },
                 {
@@ -496,7 +496,7 @@ export function MidiQuantizeToScaleDialog({
                 if (!next) onClose();
             }}
             title={t("midi_quantize_to_scale")}
-            size="sm"
+            size="md"
             actions={[
                 { id: "cancel", label: t("cancel"), onClick: onClose },
                 { id: "apply", label: t("ok"), intent: "primary", onClick: apply },

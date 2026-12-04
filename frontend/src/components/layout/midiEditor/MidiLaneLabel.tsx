@@ -118,6 +118,7 @@ export function MidiLaneLabel({
             setLaneSource: lanes.setLaneSource,
             setLaneChannel: lanes.setLaneChannel,
             setLaneVisible: lanes.setLaneVisible,
+            setLaneHeight: lanes.setLaneHeight,
         },
     );
 

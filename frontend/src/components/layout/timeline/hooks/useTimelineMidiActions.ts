@@ -48,7 +48,6 @@ export function useTimelineMidiActions({
             midiPath: string;
             clipboardGuid?: string;
             options: {
-                multiTrackMerge: boolean;
                 closeLeadingGap: boolean;
                 noteBpmMode: string;
                 specifiedBpm?: number;

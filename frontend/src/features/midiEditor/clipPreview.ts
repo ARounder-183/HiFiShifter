@@ -8,12 +8,8 @@
  */
 import type { ClipInfo } from "../session/sessionTypes";
 import type { MidiNoteLike } from "../../components/layout/timeline/runtime/midiNoteGeometry";
-import {
-    buildMidiNoteOccurrences,
-    type MidiNoteOccurrence,
-} from "../../components/layout/timeline/runtime/midiNoteGeometry";
+import { buildMidiNoteOccurrences } from "../../components/layout/timeline/runtime/midiNoteGeometry";
 import type { TimelineAxis } from "../../components/layout/renderKernel/timelineAxis";
-import { secToSpanPx } from "../../components/layout/renderKernel/timelineAxis";
 import { resolveClipContentDurationSec, resolveSourceEndSec } from "../../utils/loopRender";
 import { resolveLoopCycleDescriptor } from "./pitchCurve";
 import { planMidiNotePreview, type MidiNotePreview } from "./midiNotePreview";
@@ -167,9 +163,4 @@ function clipPitchRange(
     if (max < min) return null;
     const pad = Math.max(1, (max - min) * 0.06);
     return { min: min - pad, max: max + pad };
-}
-
-/** 把 occurrence 的 clip 局部秒投影为像素（供测试与绘制端点使用）。 */
-export function occurrenceLeftPx(axis: TimelineAxis, occurrence: MidiNoteOccurrence): number {
-    return secToSpanPx(axis, occurrence.startSec);
 }

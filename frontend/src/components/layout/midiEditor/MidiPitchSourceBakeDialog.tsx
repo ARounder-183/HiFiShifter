@@ -51,7 +51,7 @@ export function MidiPitchSourceBakeDialog({
                 if (!next) onClose();
             }}
             title={t("midi_pitch_source_bake")}
-            size="sm"
+            size="md"
             actions={[
                 { id: "cancel", label: t("cancel"), onClick: onClose },
                 {

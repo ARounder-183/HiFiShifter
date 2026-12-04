@@ -13,7 +13,11 @@ import { describe, expect, it, vi } from "vitest";
 import { buildMidiLaneStackMenu, type MidiLaneMenuActions } from "./midiLaneMenu";
 import type { MessageKey } from "../../../i18n/messages";
 import type { ExpressionRoundTrip } from "../../../features/midiEditor/types";
-import { DEFAULT_MIDI_LANES, type MidiLaneSpec } from "../../../features/midiEditor/lanes";
+import {
+    DEFAULT_MIDI_LANES,
+    MIDI_LANE_HEIGHT,
+    type MidiLaneSpec,
+} from "../../../features/midiEditor/lanes";
 
 /** 一份最小词表：只用来确认"哪一项是哪一项"，不测文案。 */
 const t = (key: MessageKey): string => String(key);
@@ -28,6 +32,7 @@ function actions(): MidiLaneMenuActions {
         setLaneSource: vi.fn(),
         setLaneChannel: vi.fn(),
         setLaneVisible: vi.fn(),
+        setLaneHeight: vi.fn(),
     };
 }
 
@@ -134,11 +139,12 @@ describe("行栈菜单", () => {
         expect(act.addLane).toHaveBeenCalledWith({ kind: "control_change", controller: 11 });
     });
 
-    it("标签菜单：数据源 + 通道 + 删除这一行", () => {
+    it("标签菜单：数据源 + 通道 + 行高 + 删除这一行", () => {
         const { items } = build({ targetLaneId: "lane-1" });
         expect(items.map((entry) => entry.key)).toEqual([
             "lane-source",
             "lane-channel",
+            "lane-height",
             "lane-remove",
         ]);
         const source = item(items, "lane-source");
@@ -154,6 +160,21 @@ describe("行栈菜单", () => {
         const source = item(items, "lane-source");
         item(source.items ?? [], "lane-source-pitch-bend").onSelect?.();
         expect(act.setLaneSource).toHaveBeenCalledWith("lane-1", { kind: "pitch_bend" });
+    });
+
+    it("行高子菜单：三档单选，选中即 setLaneHeight(这一行的 id, 档位)", () => {
+        const { items, act } = build({ targetLaneId: "lane-1" });
+        const height = item(items, "lane-height");
+        expect((height.items ?? []).map((entry) => entry.key)).toEqual([
+            "lane-height-compact",
+            "lane-height-standard",
+            "lane-height-tall",
+        ]);
+        // 默认 96 落在"标准"档上，且只有它被勾选。
+        expect(item(height.items ?? [], "lane-height-standard").checked).toBe(true);
+        expect(item(height.items ?? [], "lane-height-compact").checked).toBe(false);
+        item(height.items ?? [], "lane-height-tall").onSelect?.();
+        expect(act.setLaneHeight).toHaveBeenCalledWith("lane-1", MIDI_LANE_HEIGHT.tall);
     });
 
     it("删除这一行走 removeLane(这一行的 id)", () => {

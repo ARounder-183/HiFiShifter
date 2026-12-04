@@ -34,7 +34,7 @@
  */
 import React from "react";
 
-import { AppButton } from "../../../ui";
+import { AppIconButton } from "../../../ui";
 import { AppField, AppForm, AppSwitchRow } from "../../../ui/Field";
 import { AppNumberField, AppSelect } from "../../../ui";
 import { Cross2Icon } from "@radix-ui/react-icons";
@@ -179,7 +179,7 @@ export function MidiNoteInspectorRail({ roll }: { roll: MidiRollModel }) {
              * 宽度来自卷帘容器的 `--midi-inspector-w`：竖直滚动条按同一个值左移，
              * 因此检查器打开时滚动条仍然可见可点（F-08）。
              */
-            className="absolute inset-y-0 right-0 z-30 flex flex-col border-l border-qt-border bg-qt-panel shadow-lg"
+            className="absolute inset-y-0 right-0 z-30 flex flex-col border-l border-qt-border bg-qt-panel"
             style={{ width: "var(--midi-inspector-w, min(300px, 70%))" }}
         >
             <header className="flex shrink-0 items-center gap-2 border-b border-qt-border px-3 py-2">
@@ -191,9 +191,12 @@ export function MidiNoteInspectorRail({ roll }: { roll: MidiRollModel }) {
                         {roll.tVars("midi_inspector_selected", { n: roll.selectedCount })}
                     </div>
                 ) : null}
-                <AppButton size="sm" intent="subtle" aria-label={t("close")} onClick={close}>
-                    <Cross2Icon />
-                </AppButton>
+                <AppIconButton
+                    icon={<Cross2Icon />}
+                    tooltip={t("close")}
+                    aria-label={t("close")}
+                    onClick={close}
+                />
             </header>
             {/*
              * 字段列表在 300px 宽、可能只有 100px 高的右轨里滚动。
@@ -263,7 +266,7 @@ export function MidiNoteInspectorRail({ roll }: { roll: MidiRollModel }) {
                             <span
                                 aria-hidden
                                 data-hs-midi-inspector-channel={draft.channel}
-                                className="mb-1 inline-block size-2 rounded-[2px]"
+                                className="mb-1 inline-block size-1.5 rounded-[var(--qt-radius-sm)]"
                                 style={{ background: channelColor }}
                             />
                             <AppSelect

@@ -112,7 +112,7 @@ export function registerBuiltinPanels(): void {
         defaultWidth: 1000,
         defaultHeight: 420,
         minHeight: 220,
-        minWidth: 480,
+        minWidth: 400,
         order: 25,
         /*
          * 【为什么必须声明 tabWith】没有它时 `openPanelInLayout` 取

@@ -1,11 +1,10 @@
 /**
  * MIDI **轨道选择器** —— 只做一件事：从一份 MIDI 文件里挑出要处理的轨道。
  *
- * # 三个 mode，同一张表
+ * # 两个 mode，同一张表
  *
  * | mode | 来源 | 主按钮 | 用途 |
  * |---|---|---|---|
- * | `import` | 文件 / 剪贴板 | 导入 | 把选中的轨道建到时间线的落点上 |
  * | `replace` | 文件 | 替换 | 用选中的轨道替换一条已有 MIDI 片段的内容 |
  * | `split` | 已有片段 | 拆分 | 把一条已有片段按轨道拆成多条 |
  *
@@ -42,11 +41,10 @@ interface MidiTrackInfo {
 }
 
 /** 选择器的三个职责。 */
-export type MidiTrackPickMode = "import" | "replace" | "split";
+export type MidiTrackPickMode = "replace" | "split";
 
 /** 高级选项：只影响"怎么把轨道变成片段"。 */
 export interface MidiTrackPickOptions {
-    readonly multiTrackMerge: boolean;
     readonly closeLeadingGap: boolean;
     readonly noteBpmMode: string;
     readonly specifiedBpm?: number;
@@ -62,8 +60,6 @@ export interface MidiTrackSelectDialogProps {
     readonly clipboardGuid?: string | null;
     /** split 的来源片段。 */
     readonly sourceClipId?: string | null;
-    /** 落点（import 模式）。 */
-    readonly dropTarget?: { trackId: string | null; startSec: number } | null;
     readonly onConfirm: (args: {
         readonly trackIndices: number[];
         readonly midiPath: string;
@@ -82,11 +78,6 @@ function noteToName(note: number): string {
 
 /** 三种 mode 的标题 / 描述 / 主按钮（唯一一张表）。 */
 const MODE_TEXT = {
-    import: {
-        title: "midi_import_title",
-        description: "midi_import_desc",
-        button: "midi_import",
-    },
     replace: {
         title: "midi_replace_title",
         description: "midi_replace_desc",
@@ -105,7 +96,6 @@ export const MidiTrackSelectDialog: React.FC<MidiTrackSelectDialogProps> = ({
     mode,
     midiPath,
     clipboardGuid = null,
-    dropTarget = null,
     onConfirm,
 }) => {
     const { tf } = useI18n();
@@ -118,7 +108,6 @@ export const MidiTrackSelectDialog: React.FC<MidiTrackSelectDialogProps> = ({
     const [initialBpm, setInitialBpm] = useState<number | null>(null);
     const [midiHasBpm, setMidiHasBpm] = useState<boolean>(true);
     const [advancedOpen, setAdvancedOpen] = useState(false);
-    const [multiTrackMerge, setMultiTrackMerge] = useState(true);
     const [closeLeadingGap, setCloseLeadingGap] = useState(true);
     const [noteBpmMode, setNoteBpmMode] = useState<string>("midi");
     const [specifiedBpm, setSpecifiedBpm] = useState(120);
@@ -129,9 +118,6 @@ export const MidiTrackSelectDialog: React.FC<MidiTrackSelectDialogProps> = ({
         settingsApi
             .getUiSettings()
             .then((settings) => {
-                if (settings?.midiMultiTrackMerge != null) {
-                    setMultiTrackMerge(settings.midiMultiTrackMerge);
-                }
                 if (settings?.midiCloseLeadingGap != null) {
                     setCloseLeadingGap(settings.midiCloseLeadingGap);
                 }
@@ -215,9 +201,8 @@ export const MidiTrackSelectDialog: React.FC<MidiTrackSelectDialogProps> = ({
             trackIndices: selectedTracks,
             midiPath: midiPath ?? "",
             clipboardGuid: clipboardGuid ?? undefined,
-            target: dropTarget ?? { trackId: null, startSec: 0 },
+            target: { trackId: null, startSec: 0 },
             options: {
-                multiTrackMerge,
                 closeLeadingGap,
                 noteBpmMode,
                 specifiedBpm: noteBpmMode === "specified" ? specifiedBpm : undefined,
@@ -228,8 +213,6 @@ export const MidiTrackSelectDialog: React.FC<MidiTrackSelectDialogProps> = ({
         selectedTracks,
         midiPath,
         clipboardGuid,
-        dropTarget,
-        multiTrackMerge,
         closeLeadingGap,
         noteBpmMode,
         specifiedBpm,
@@ -376,19 +359,6 @@ export const MidiTrackSelectDialog: React.FC<MidiTrackSelectDialogProps> = ({
                                     gap="2"
                                     className="rounded border border-qt-border p-2"
                                 >
-                                    {mode === "import" && (
-                                        <AppForm booleanRow="leading">
-                                            <AppSwitchRow
-                                                control="checkbox"
-                                                label={tf("midi_multi_track_merge")}
-                                                checked={multiTrackMerge}
-                                                onCheckedChange={(checked) => {
-                                                    setMultiTrackMerge(checked);
-                                                    persistOption({ midiMultiTrackMerge: checked });
-                                                }}
-                                            />
-                                        </AppForm>
-                                    )}
                                     <AppForm booleanRow="leading">
                                         <AppSwitchRow
                                             control="checkbox"

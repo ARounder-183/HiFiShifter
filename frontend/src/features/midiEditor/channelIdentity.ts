@@ -166,26 +166,30 @@ function accessibleLightness(
     return Math.max(0, Math.min(100, lightness));
 }
 
-function buildPalette(theme: MidiChannelTheme): readonly MidiChannelPaint[] {
+function buildPalette(
+    theme: MidiChannelTheme,
+    variant: "editor" | "preview" = "editor",
+): readonly MidiChannelPaint[] {
     const spec = THEME_SPEC[theme];
+    const saturation = variant === "preview" ? (theme === "dark" ? 42 : 46) : spec.saturation;
     const darken = theme === "light";
     const palette: MidiChannelPaint[] = [];
     for (let channel = 0; channel < MIDI_CHANNEL_COUNT; channel += 1) {
         const hue = channel * HUE_STEP_DEG;
         const lightness = accessibleLightness(
             hue,
-            spec.saturation,
+            saturation,
             spec.lightness,
             spec.text,
             spec.textAlpha,
             darken,
         );
-        const [r, g, b] = hslToRgb(hue, spec.saturation, lightness);
+        const [r, g, b] = hslToRgb(hue, saturation, lightness);
         const selectedLightness = Math.max(0, Math.min(100, lightness + spec.selectedDelta));
-        const [sr, sg, sb] = hslToRgb(hue, spec.saturation, selectedLightness);
+        const [sr, sg, sb] = hslToRgb(hue, saturation, selectedLightness);
         const [br, bg, bb] = hslToRgb(
             hue,
-            Math.min(100, spec.saturation + 8),
+            Math.min(100, saturation + 8),
             Math.max(0, lightness + spec.borderDelta),
         );
         palette.push({
@@ -215,6 +219,16 @@ export const MIDI_CHANNEL_PAINT_DARK: readonly MidiChannelPaint[] = buildPalette
 /** 浅色主题的 16 通道身份色（同色相，压暗）。 */
 export const MIDI_CHANNEL_PAINT_LIGHT: readonly MidiChannelPaint[] = buildPalette("light");
 
+/** 时间轴 / 参数编辑器缩略图用的低饱和版本（色相不变，身份仍可辨）。 */
+export const MIDI_CHANNEL_PREVIEW_DARK: readonly MidiChannelPaint[] = buildPalette(
+    "dark",
+    "preview",
+);
+export const MIDI_CHANNEL_PREVIEW_LIGHT: readonly MidiChannelPaint[] = buildPalette(
+    "light",
+    "preview",
+);
+
 /** 把任意通道号折进 0..15（NaN / 负值 / 越界都能落地）。 */
 function normalizeChannel(channel: number): number {
     const rounded = Math.round(Number.isFinite(channel) ? channel : 0);
@@ -222,8 +236,19 @@ function normalizeChannel(channel: number): number {
 }
 
 /** 取某个通道的身份色（越界回绕）。 */
-export function midiChannelPaint(channel: number, theme: MidiChannelTheme): MidiChannelPaint {
-    const palette = theme === "dark" ? MIDI_CHANNEL_PAINT_DARK : MIDI_CHANNEL_PAINT_LIGHT;
+export function midiChannelPaint(
+    channel: number,
+    theme: MidiChannelTheme,
+    variant: "editor" | "preview" = "editor",
+): MidiChannelPaint {
+    const palette =
+        variant === "preview"
+            ? theme === "dark"
+                ? MIDI_CHANNEL_PREVIEW_DARK
+                : MIDI_CHANNEL_PREVIEW_LIGHT
+            : theme === "dark"
+              ? MIDI_CHANNEL_PAINT_DARK
+              : MIDI_CHANNEL_PAINT_LIGHT;
     return palette[normalizeChannel(channel)]!;
 }
 

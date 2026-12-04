@@ -22,6 +22,7 @@ import type {
     SilenceDetectSettings,
     TrackMeterInfo,
     ToolMode,
+    MidiNoteEvent,
 } from "./sessionTypes";
 import { normalizeSearchSettings, type SearchSettings } from "../search/searchSettings";
 import {
@@ -497,6 +498,22 @@ const sessionSlice = createSlice({
                 clipId: next.clipId,
                 takeId: next.takeId ?? null,
             };
+        },
+        /** 把可见 MIDI clip 的按需音符缓存写回会话（lite 载荷不带 note data）。 */
+        hydrateMidiTakeNotes(
+            state,
+            action: PayloadAction<{
+                clipId: string;
+                contentHash: string;
+                notes: MidiNoteEvent[];
+            }>,
+        ) {
+            const clip = state.clips.find((entry) => entry.id === action.payload.clipId);
+            if (!clip) return;
+            if (clip.midiTakeContentHash !== action.payload.contentHash) return;
+            if (clip.midiTakeNoteData != null && clip.midiTakeNoteData.length > 0) return;
+            // 只补音符；count 是服务端权威值，不在这里改写。
+            clip.midiTakeNoteData = action.payload.notes;
         },
         togglePitchSnap(state) {
             state.pitchSnapEnabled = !state.pitchSnapEnabled;
@@ -1385,6 +1402,7 @@ export const {
     setTimelineSnapSettings,
     setMidiEditorSettings,
     setMidiEditorBinding,
+    hydrateMidiTakeNotes,
     setTempoMap,
     setTempoMapVisible,
     toggleTempoMapVisible,

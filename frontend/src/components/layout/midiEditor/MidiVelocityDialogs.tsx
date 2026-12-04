@@ -68,7 +68,7 @@ export function MidiVelocityScaleDialog({
                 if (!next) onClose();
             }}
             title={t("midi_velocity_scale")}
-            size="sm"
+            size="md"
             actions={[
                 { id: "cancel", label: t("cancel"), onClick: onClose },
                 { id: "apply", label: t("ok"), intent: "primary", onClick: apply },
@@ -134,7 +134,7 @@ export function MidiVelocityRampDialog({
                 if (!next) onClose();
             }}
             title={t("midi_velocity_ramp")}
-            size="sm"
+            size="md"
             actions={[
                 { id: "cancel", label: t("cancel"), onClick: onClose },
                 { id: "apply", label: t("ok"), intent: "primary", onClick: apply },

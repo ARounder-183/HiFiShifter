@@ -31,12 +31,12 @@ describe("buildKeyboardLabelRequests", () => {
         expect(texts).toContain("F#4");
     });
 
-    it("黑键 8px、白键 9px、C 加粗", () => {
+    it("黑键 9px、白键 10px、C 加粗", () => {
         const labels = build(12);
         const byText = (text: string) => labels.find((label) => label.text === text);
-        expect(byText("C#4")?.fontKey).toBe("8px Inter, sans-serif");
-        expect(byText("D4")?.fontKey).toBe("9px Inter, sans-serif");
-        expect(byText("C4")?.fontKey).toBe("bold 9px Inter, sans-serif");
+        expect(byText("C#4")?.fontKey).toBe("9px Inter, sans-serif");
+        expect(byText("D4")?.fontKey).toBe("10px Inter, sans-serif");
+        expect(byText("C4")?.fontKey).toBe("bold 10px Inter, sans-serif");
     });
 
     it("键高不足 6px 时不画（相邻行会重叠）", () => {

@@ -503,7 +503,7 @@ export function MidiEditorNotesCanvas({
                         ctx.lineTo(box.left + offset + box.height, box.top);
                     }
                     ctx.strokeStyle = color;
-                    ctx.lineWidth = 1;
+                    ctx.lineWidth = 1 / dpr;
                     ctx.stroke();
                     ctx.restore();
                 };

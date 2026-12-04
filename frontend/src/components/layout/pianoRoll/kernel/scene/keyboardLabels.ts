@@ -10,7 +10,7 @@
  * # 规则（与 `render.ts` 的既有观感一致）
  *
  * - 每个键都写音名（`midiToLabel`：C4 / F#3 …）；
- * - 黑键 8px、白键 9px、C 加粗 9px；
+ * - 黑键 9px、白键 10px、C 加粗 10px；
  * - 黑键文字贴左缘 3px、白键 4px（黑键更窄，靠右会压到键缝）；
  * - 键高 < 6px 不画（否则相邻两行会叠在一起）。
  *
@@ -62,10 +62,10 @@ export function buildKeyboardLabelRequests(args: KeyboardLabelArgs): TextRequest
         requests.push({
             text: midiToLabel(midi),
             fontKey: black
-                ? `8px ${family}`
+                ? `9px ${family}`
                 : pitchClass === 0
-                  ? `bold 9px ${family}`
-                  : `9px ${family}`,
+                  ? `bold 10px ${family}`
+                  : `10px ${family}`,
             x: black ? 3 : 4,
             y: keyTop + keyHeight / 2,
             align: "left",

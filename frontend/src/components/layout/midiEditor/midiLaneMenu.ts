@@ -30,6 +30,7 @@
 import type { AppMenuItemSpec } from "../../../ui/Menu";
 import type { MessageKey } from "../../../i18n/messages";
 import {
+    MIDI_LANE_HEIGHT,
     MAX_MIDI_LANES,
     hasMidiLaneSource,
     midiLaneSourceEquals,
@@ -67,6 +68,7 @@ export interface MidiLaneMenuActions {
     setLaneSource(id: string, source: MidiLaneSource): void;
     setLaneChannel(id: string, channel: number | null): void;
     setLaneVisible(visible: boolean): void;
+    setLaneHeight(id: string, heightPx: number): void;
 }
 
 /**
@@ -189,6 +191,34 @@ export function buildMidiLaneStackMenu(
                         checked: target.channel === channel,
                         onSelect: () => actions.setLaneChannel(target.id, channel),
                     })),
+                ],
+            },
+            {
+                key: "lane-height",
+                label: t("midi_lane_height"),
+                separatorBefore: true,
+                items: [
+                    {
+                        key: "lane-height-compact",
+                        label: t("midi_lane_height_compact"),
+                        radio: true,
+                        checked: target.heightPx === MIDI_LANE_HEIGHT.compact,
+                        onSelect: () => actions.setLaneHeight(target.id, MIDI_LANE_HEIGHT.compact),
+                    },
+                    {
+                        key: "lane-height-standard",
+                        label: t("midi_lane_height_standard"),
+                        radio: true,
+                        checked: target.heightPx === MIDI_LANE_HEIGHT.default,
+                        onSelect: () => actions.setLaneHeight(target.id, MIDI_LANE_HEIGHT.default),
+                    },
+                    {
+                        key: "lane-height-tall",
+                        label: t("midi_lane_height_tall"),
+                        radio: true,
+                        checked: target.heightPx === MIDI_LANE_HEIGHT.tall,
+                        onSelect: () => actions.setLaneHeight(target.id, MIDI_LANE_HEIGHT.tall),
+                    },
                 ],
             },
             {

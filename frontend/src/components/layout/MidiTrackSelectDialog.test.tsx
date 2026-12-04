@@ -1,5 +1,5 @@
 /**
- * MIDI **轨道选择器**的三个 mode。
+ * MIDI **轨道选择器**的两个 mode。
  *
  * 【要钉死什么】标题 / 描述 / 主按钮必须由 `mode` 决定，而不是由"当前导入目标"
  * 之类的第二个状态决定。旧实现在 MIDI 片段目标下仍然显示"导入为音高参考块"的
@@ -94,7 +94,6 @@ async function render(mode: MidiTrackPickMode, onConfirm = vi.fn()) {
                         onOpenChange={() => undefined}
                         mode={mode}
                         midiPath="C:\\midi\\note.mid"
-                        dropTarget={{ trackId: "track-1", startSec: 2 }}
                         onConfirm={onConfirm}
                     />
                 </I18nProvider>
@@ -115,13 +114,6 @@ function bodyText(): string {
     return document.body.textContent ?? "";
 }
 
-test("import mode uses the import title and primary button", async () => {
-    await render("import");
-    expect(bodyText()).toContain(enUS.midi_import_title);
-    expect(bodyText()).toContain(enUS.midi_import_desc);
-    expect(buttonNamed(enUS.midi_import)).toBeTruthy();
-});
-
 test("replace mode uses the replace title and primary button", async () => {
     await render("replace");
     expect(bodyText()).toContain(enUS.midi_replace_title);
@@ -137,25 +129,24 @@ test("split mode uses the split title and primary button, without advanced optio
     expect(buttonNamed(enUS.midi_import_advanced)).toBeUndefined();
 });
 
-test("confirm passes every selected track plus the drop target", async () => {
-    const onConfirm = await render("import");
-    const confirm = buttonNamed(enUS.midi_import);
+test("confirm passes every selected track", async () => {
+    const onConfirm = await render("replace");
+    const confirm = buttonNamed(enUS.midi_replace_button);
     expect(confirm).toBeTruthy();
     await act(async () => confirm!.click());
     expect(onConfirm).toHaveBeenCalledTimes(1);
     const args = onConfirm.mock.calls[0][0] as {
         trackIndices: number[];
         target: { trackId: string | null; startSec: number };
-        options: { multiTrackMerge: boolean; closeLeadingGap: boolean };
+        options: { closeLeadingGap: boolean };
     };
     expect(args.trackIndices).toEqual([0, 1]);
-    expect(args.target).toEqual({ trackId: "track-1", startSec: 2 });
-    expect(args.options.multiTrackMerge).toBe(true);
+    expect(args.target).toEqual({ trackId: null, startSec: 0 });
     expect(args.options.closeLeadingGap).toBe(true);
 });
 
 test("the picker never offers an import target or a role", async () => {
-    await render("import");
+    await render("replace");
     const text = bodyText();
     // 旧对话框里的三格目标 + 角色文案都不得出现在这里。
     expect(text).not.toContain("Import Target");

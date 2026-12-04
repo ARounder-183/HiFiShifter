@@ -1529,7 +1529,7 @@ export function drawTimelineCanvas(
                  * 颜色仍按 run 的主导通道；只有整段都静音时才用 muted 灰。
                  */
                 for (const run of entry.preview.runs) {
-                    const paint = midiChannelPaint(run.channel, theme);
+                    const paint = midiChannelPaint(run.channel, theme, "preview");
                     const span = deviceSpan(entry.clip.left + run.leftPx, run.widthPx, midiDpr);
                     const vertical = deviceSpan(entry.clip.top + run.topPx, run.heightPx, midiDpr);
                     ctx.globalAlpha = entry.muted ? 0.28 : run.muted ? 0.28 : 0.72;
@@ -1545,7 +1545,7 @@ export function drawTimelineCanvas(
                  * 哪些音高/什么时候出现"，而不是"这一段有多密"。
                  */
                 for (const column of entry.preview.columns) {
-                    const paint = midiChannelPaint(column.channel, theme);
+                    const paint = midiChannelPaint(column.channel, theme, "preview");
                     const span = deviceSpan(
                         entry.clip.left + column.leftPx,
                         column.widthPx,
@@ -1568,7 +1568,7 @@ export function drawTimelineCanvas(
                 continue;
             }
             for (const note of entry.preview.blocks) {
-                const paint = midiChannelPaint(note.channel, theme);
+                const paint = midiChannelPaint(note.channel, theme, "preview");
                 ctx.globalAlpha = entry.muted ? 0.28 : note.muted ? 0.28 : 0.9;
                 ctx.fillStyle = note.muted ? mutedFill : paint.fill;
                 const span = deviceSpan(entry.clip.left + note.leftPx, note.widthPx, midiDpr);

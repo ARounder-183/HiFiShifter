@@ -223,7 +223,7 @@ describe("调色板被所有表面使用", () => {
             join("src", "components", "layout", "timeline", "runtime", "timelineCanvasRenderer.ts"),
             "utf8",
         );
-        expect(renderer).toContain("midiChannelPaint(note.channel, theme)");
+        expect(renderer).toContain('midiChannelPaint(note.channel, theme, "preview")');
         expect(renderer).not.toContain("channelHues");
         expect(renderer).not.toContain("blackKeys.has(Math.round(note.note)");
     });

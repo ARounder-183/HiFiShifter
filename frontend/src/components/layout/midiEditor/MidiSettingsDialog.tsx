@@ -11,10 +11,8 @@
  * 【为什么不再持有草稿】它改的每一项都是"立即生效的偏好"，草稿在这里只会制造
  * "对话框里的值和实际值不一致"的窗口。
  */
-import type { ReactNode } from "react";
-
 import { AppDialog } from "../../../ui/Dialog";
-import { AppField, AppForm, AppSwitchRow } from "../../../ui/Field";
+import { AppField, AppForm, AppFormSection, AppSwitchRow } from "../../../ui/Field";
 import { AppNumberField, AppSelect } from "../../../ui";
 import { MIDI_CHANNEL_ALL } from "../../../features/midiEditor/channels";
 import type { MidiChannelTheme } from "../../../features/midiEditor/channelIdentity";
@@ -26,15 +24,6 @@ import { midiChannelOptions } from "../../../features/midiEditor/channels";
 import { formatKeybinding, isNoneBinding } from "../../../features/keybindings/keybindingsSlice";
 import type { Keybinding } from "../../../features/keybindings/types";
 import type { MidiText } from "./midiTransformScope";
-
-function Section({ title, children }: { title: string; children: ReactNode }) {
-    return (
-        <div className="flex flex-col gap-2">
-            <div className="text-qt-xs font-medium text-qt-text-muted">{title}</div>
-            {children}
-        </div>
-    );
-}
 
 export interface MidiSettingsDialogProps extends MidiText {
     /** 免吸附修饰键的主绑定（`modifier.noteNoSnap`）：这里只用来**解释**它。 */
@@ -85,11 +74,11 @@ export function MidiSettingsDialog({
                 if (!next) onClose();
             }}
             title={t("midi_settings")}
-            size="sm"
+            size="md"
             actions={[{ id: "close", label: t("close"), onClick: onClose }]}
         >
             <AppForm>
-                <Section title={t("midi_settings_section_notes")}>
+                <AppFormSection title={t("midi_settings_section_notes")}>
                     <div className="grid grid-cols-2 gap-3">
                         <AppField label={t("midi_settings_velocity")}>
                             <AppNumberField
@@ -147,11 +136,9 @@ export function MidiSettingsDialog({
                             options={gridOptions}
                         />
                     </AppField>
-                </Section>
+                </AppFormSection>
 
-                <div className="my-1 h-px bg-qt-border" />
-
-                <Section title={t("midi_settings_section_grid")}>
+                <AppFormSection title={t("midi_settings_section_grid")}>
                     <AppSwitchRow
                         label={t("midi_settings_follow_grid")}
                         checked={settings.followArrangeGrid}
@@ -200,9 +187,7 @@ export function MidiSettingsDialog({
                             />
                         </AppField>
                     </div>
-                </Section>
-
-                <div className="my-1 h-px bg-qt-border" />
+                </AppFormSection>
 
                 {/*
                  * 吸附**目标**一节（M-02）。
@@ -214,7 +199,7 @@ export function MidiSettingsDialog({
                  * 【为什么默认只开前两项】音符吸附在密集处会"到处吸"：用户想挪半格，
                  * 结果吸到了隔壁音符的尾巴。它存在，但默认关。
                  */}
-                <Section title={t("midi_snap_targets")}>
+                <AppFormSection title={t("midi_snap_targets")}>
                     <div className="grid grid-cols-2 gap-3">
                         <AppSwitchRow
                             label={t("midi_snap_target_grid")}
@@ -253,9 +238,7 @@ export function MidiSettingsDialog({
                             }
                         />
                     </div>
-                </Section>
-
-                <div className="my-1 h-px bg-qt-border" />
+                </AppFormSection>
 
                 {/*
                  * 通道一节（D-12 / S-08）：可见性与试听各一枚矩阵。
@@ -264,7 +247,7 @@ export function MidiSettingsDialog({
                  * 听什么。合成一枚会造出"我看不见它，所以它也听不见"这条错误推论 ——
                  * 而这正是用户最常问的那个问题。
                  */}
-                <Section title={t("midi_settings_section_channels")}>
+                <AppFormSection title={t("midi_settings_section_channels")}>
                     <AppField
                         label={t("midi_settings_visible_channels")}
                         hint={t("midi_settings_visible_channels_hint")}
@@ -303,11 +286,9 @@ export function MidiSettingsDialog({
                             />
                         </AppField>
                     ) : null}
-                </Section>
+                </AppFormSection>
 
-                <div className="my-1 h-px bg-qt-border" />
-
-                <Section title={t("midi_settings_section_lane")}>
+                <AppFormSection title={t("midi_settings_section_lane")}>
                     {/*
                      * 【为什么这里没有"行高"】行高是**每一条** lane 的属性，而且
                      * 最高频的调法是直接拖它左列顶边的那条手柄（见 MidiLaneLabel）。
@@ -321,7 +302,7 @@ export function MidiSettingsDialog({
                             onCheckedChange={(checked) => patchSettings({ laneVisible: checked })}
                         />
                     </div>
-                </Section>
+                </AppFormSection>
             </AppForm>
         </AppDialog>
     );

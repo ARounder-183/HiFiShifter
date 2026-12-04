@@ -63,6 +63,8 @@ export const MIDI_LANE_HEIGHT = {
     /** 紧凑档：仍画值线/柱，只隐藏文字。 */
     compact: 40,
     default: 96,
+    /** 高档：曲线细节（CC 台阶、弯音折点）看得清。 */
+    tall: 160,
     max: 320,
     /** 卷帘至少保留的高度（CSS px）。与 `max` 是同一个约束的两半。 */
     minRollPx: 160,

@@ -21,14 +21,7 @@
 
 /** 卷帘上可能出现的光标。 */
 export type MidiCursor =
-    | "default"
-    | "move"
-    | "ew-resize"
-    | "crosshair"
-    | "pointer"
-    | "grabbing"
-    | "ns-resize"
-    | "not-allowed";
+    "default" | "move" | "ew-resize" | "crosshair" | "grabbing" | "ns-resize" | "not-allowed";
 
 /** 光标判定的输入。 */
 export interface MidiCursorInput {

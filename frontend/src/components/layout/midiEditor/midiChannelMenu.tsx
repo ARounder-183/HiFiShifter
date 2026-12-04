@@ -48,7 +48,7 @@ export function midiChannelMenuItems(props: MidiChannelMatrixProps): AppMenuItem
                     aria-hidden
                     data-hs-midi-channel-chip={channel}
                     /* 圆角走类而不是数值：用户的圆角风格设置要能影响它。 */
-                    className="inline-block size-2 rounded-[2px]"
+                    className="inline-block size-1.5 rounded-[var(--qt-radius-sm)]"
                     style={{ background: midiChannelPaint(channel, theme).chip }}
                 />
             ),

@@ -75,7 +75,7 @@ export function MidiPreviewSettingsDialog({
                 if (!next) onClose();
             }}
             title={t("midi_preview_settings")}
-            size="sm"
+            size="md"
             actions={[
                 { id: "cancel", label: t("cancel"), onClick: onClose },
                 {

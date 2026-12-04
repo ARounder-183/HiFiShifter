@@ -102,7 +102,7 @@ export function MidiChannelMatrix(props: MidiChannelMatrixProps) {
                         <span
                             aria-hidden
                             data-hs-midi-channel-chip={channel}
-                            className="mr-1 inline-block size-1.5 shrink-0 rounded-[2px]"
+                            className="mr-1 inline-block size-1.5 shrink-0 rounded-[var(--qt-radius-sm)]"
                             style={{ background: paint.chip }}
                         />
                         {String(channel + 1)}

@@ -240,7 +240,16 @@ export function applyTimelineState(
                         }),
                     );
                 }
-                return oldClipsById.get(clip.id)?.midiTakeNoteData;
+                const previous = oldClipsById.get(clip.id);
+                if (
+                    clip.midi_take_content_hash != null &&
+                    previous?.midiTakeContentHash != null &&
+                    clip.midi_take_content_hash !== previous.midiTakeContentHash
+                ) {
+                    // hash 变了：旧音符属于上一版内容，绝不能借 lite 载荷继续画。
+                    return undefined;
+                }
+                return previous?.midiTakeNoteData;
             })(),
             midiTakeNoteCount: clip.midi_take_note_count,
             midiTakeLengthSec: clip.midi_take_length_sec,
