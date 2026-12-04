@@ -2960,4 +2960,55 @@ mod slip_guard_tests {
         let moved = state.clips.iter().find(|c| c.id == clip).unwrap();
         assert!((moved.source_start_sec - (before_start + 0.5)).abs() < 1e-9);
     }
+
+    /// **把源窗口推到 ±1e6 之后，MIDI 内容与来源规则必须原样保留**（G-1）。
+    ///
+    /// 【为什么这条测试值得存在】报告 6 的崩溃修好之后，真正需要钉住的是**它没有
+    /// 顺手改坏别的东西**。Slip 只该平移源窗口；而 MIDI Take 与音高来源都是"内容
+    /// 上的可选字段"，一次越界的 clamp 若写错位置（例如写进了 take 重建路径），
+    /// 症状会是"拖一下，这条 take 的 MIDI 内容没了"——它不崩、不报错，只是内容
+    /// 消失，而用户的工程里已经存不回来了。
+    ///
+    /// 因此判据是三条：take 还在、来源还开着、窗口本身仍然有限。
+    #[test]
+    fn slip_with_extreme_window_keeps_the_take_intact() {
+        let mut state = TimelineState::default();
+        let track = state.tracks[0].id.clone();
+        let clip = state
+            .create_midi_clip(
+                Some(track),
+                0.0,
+                4.0,
+                "slip-midi".into(),
+                Some(crate::midi_take::PitchSourceOptions::default()),
+            )
+            .unwrap();
+
+        {
+            let before = state.clips.iter().find(|c| c.id == clip).unwrap();
+            assert!(before.midi_take.is_some(), "前提：这条片段必须带着 MIDI Take");
+            assert!(before.has_pitch_source(), "前提：这条片段必须已是音高来源");
+        }
+
+        for (start, end) in [(1_000_000.0_f64, 1_000_004.0_f64), (-1_000_000.0, -999_996.0)] {
+            state.set_clip_state(
+                &clip,
+                None,
+                None,
+                None,
+                Some(start),
+                Some(end),
+                None,
+                None,
+                None,
+                None,
+            );
+            let after = state.clips.iter().find(|c| c.id == clip).unwrap();
+            assert!(after.midi_take.is_some(), "Slip 不得顺带丢掉 MIDI Take");
+            assert!(after.has_pitch_source(), "Slip 不得顺带关掉音高来源");
+            assert!(after.source_start_sec.is_finite());
+            assert!(after.source_end_sec.is_finite());
+            assert!((after.source_start_sec - start.clamp(-1_000_000.0, 1_000_000.0)).abs() < 1e-9);
+        }
+    }
 }
