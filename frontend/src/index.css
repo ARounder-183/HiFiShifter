@@ -753,6 +753,50 @@ textarea {
 }
 
 /*
+ * MIDI 标尺顶部的时间范围带（M-02 / C-5）。
+ *
+ * 【它此前为什么没人发现】它是一条 6px 高、`aria-hidden`、无底色、无悬停反馈的
+ * 透明层 —— 唯一的线索是光标变成十字。用户不可能靠「鼠标形状变了」发现一条藏在
+ * 标尺上沿的手势带，于是「按时间范围限定编辑」这个能力等于不存在。
+ *
+ * 【三态】
+ *   静止 —— 标尺顶上一条 1px 细线（「这里有一条边」）；
+ *   悬停 —— 整条染上 accent 底色并长高 2px（「这里可以拖」）；
+ *   拖动中 —— 实心范围色 + accent 上边线（「我正在改它」）。
+ *
+ * 【为什么悬停只染淡底、不变成实心块】实心块是「已经选中的范围」的语义；悬停时
+ * 用同一档强度会让用户以为范围已经存在。
+ *
+ * 【为什么高度走变量】带高同时被 Canvas 侧使用（`MIDI_TIME_RANGE_BAND_PX`，卷帘顶部
+ * 画同一条带）。行内写死高度会让 CSS 的悬停加高失效；这里由组件把常量写成变量，
+ * 两边仍然是同一个数字。
+ */
+[data-hs-midi-time-range-band] {
+    height: var(--hs-midi-range-band-h, 6px);
+    border-top: 1px solid var(--qt-border);
+    opacity: 0.6;
+    transition:
+        height 160ms ease,
+        background-color 160ms ease,
+        opacity 160ms ease;
+}
+
+[data-hs-midi-time-range-band]:hover,
+[data-hs-midi-time-range-band][data-hs-midi-time-range-dragging="1"] {
+    height: calc(var(--hs-midi-range-band-h, 6px) + 2px);
+    opacity: 1;
+}
+
+[data-hs-midi-time-range-band]:hover {
+    background: var(--qt-accent-subtle);
+}
+
+[data-hs-midi-time-range-band][data-hs-midi-time-range-dragging="1"] {
+    background: var(--qt-accent-subtle);
+    border-top-color: var(--qt-accent);
+}
+
+/*
  * Qt/DAW 风格滚动条（标准 CSS 滚动条属性）。
  *
  * 不用 ::-webkit-scrollbar 自绘：WebView2/Chromium 在分数设备缩放

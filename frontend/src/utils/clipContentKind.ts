@@ -5,8 +5,10 @@
  * MIDI Take（midiTakeNoteCount）在 header 命中、提示、菜单里被当成音频。
  * 统一到这里，内容种类永远优先于旧镜像字段。
  *
- * 【注意 "音高来源" 不在这里】来源是内容上的一个**可选派生**（见
- * `isPitchSourceClip`），不是第三种内容种类 —— 一条 MIDI Take 可以同时是来源。
+ * 【注意 "音高来源" 不在这里】来源是内容上的一个**可选派生**，不是第三种内容
+ * 种类 —— 一条 MIDI Take 可以同时是来源。它由 `resolveMidiPreviewIdentity`
+ * 判定（`features/midiEditor/previewIdentity.ts`），本模块**不**回答那个问题：
+ * 两处各判一次，就是四个表面各说一套的起点。
  */
 export type ClipContentKind = "audio" | "pitch_reference" | "midi_take";
 
@@ -41,24 +43,4 @@ export function isPitchReferenceClip(clip: ClipContentFields | null | undefined)
 
 export function isMidiTakeClip(clip: ClipContentFields | null | undefined): boolean {
     return resolveClipContentKind(clip) === "midi_take";
-}
-
-/**
- * 这条片段是否**作为音高来源**覆盖原声（I20 的唯一前端判据）。
- *
- * 【为什么旧载荷要特殊处理】旧后端没有 `midi_pitch_source` 字段，而当时的
- * `pitch_reference` 内容种类在历史语义上就是"覆盖原声"。缺字段时退回那条判据，
- * 而不是把整条曲线判成"不该画"。
- */
-export function isPitchSourceClip(clip: ClipContentFields | null | undefined): boolean {
-    if (!clip) return false;
-    /*
-     * 【为什么是"非空即来源"】载荷里的这个字段是**规则对象**
-     * （`{ channels, flatten, fill_gaps }`），`null` 才是"不是来源"。
-     * 旧载荷的布尔也落进这里：`true` 非空 ⇒ 来源，`false` 非空 ⇒ **也是来源** ——
-     * 那是唯一会骗人的形状，所以归一化（`normalizeMidiPitchSource`）必须在写进
-     * Redux 之前就把 `false` 折成 `null`。见 `helpersTakes` / `helpersTimeline`。
-     */
-    if (clip.midiPitchSource != null) return true;
-    return resolveClipContentKind(clip) === "pitch_reference";
 }

@@ -236,12 +236,14 @@ export function useLiveParamEditing(args: {
         liveEditWrittenRangeRef.current = null;
     }, []);
 
-    /** 快照刷新到位后撤下"已提交"的覆盖层（拖动中的覆盖层不受影响）。 */
-    const clearCommittedLiveEditOverride = useCallback(() => {
-        const cur = liveEditOverrideRef.current;
-        if (cur !== null && cur.committed === true) clearLiveEditOverride();
-    }, [clearLiveEditOverride]);
-
+    /*
+     * 【这里原本有一个 `clearCommittedLiveEditOverride()`】它"无条件撤下已提交的
+     * 覆盖层"，但没有任何调用方 —— 也就是说它从来没有被验证过。真正的撤下判据
+     * 必须是**内容**（`clearCommittedLiveEditOverrideIfCaughtUp`）：无条件撤下会在
+     * 快照还没追上时就把占位拿掉，波形于是先退回旧值再跳到新值。
+     *
+     * 删掉而不是留着：一个没人用的导出会让下一个人以为"撤下"有两种合法语义。
+     */
     /**
      * 参数窗口真正带上提交值后才撤 live 覆盖。
      *
@@ -633,7 +635,6 @@ export function useLiveParamEditing(args: {
         applyDenseToLiveEdit,
         resetLiveEditPreview,
         clearLiveEditOverride,
-        clearCommittedLiveEditOverride,
         clearCommittedLiveEditOverrideIfCaughtUp,
         markLiveEditCommitted,
         commitStroke,

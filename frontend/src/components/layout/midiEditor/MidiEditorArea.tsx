@@ -568,9 +568,20 @@ export function MidiEditorArea({
                      */}
                     <div
                         data-hs-midi-time-range-band
-                        aria-hidden
+                        /*
+                         * 【为什么是 `separator` 而不是 `aria-hidden`】它是一条**可拖动的
+                         * 分隔**（把编辑范围切成一段），不是装饰。`aria-hidden` 让读屏
+                         * 完全不知道这里有一条能改变命令作用域的手势带 —— 而那正是它
+                         * 此前"没人发现"的另一半原因（看不见 + 念不到）。
+                         */
+                        role="separator"
+                        aria-label={t("midi_time_range_band")}
+                        data-tooltip={t("midi_time_range_band_hint")}
                         className="absolute inset-x-0 top-0 z-20 cursor-crosshair"
-                        style={{ height: MIDI_TIME_RANGE_BAND_PX }}
+                        /* 高度由 CSS 拥有（悬停要长高 2px，行内样式会压住它）。 */
+                        style={{
+                            ["--hs-midi-range-band-h" as string]: `${MIDI_TIME_RANGE_BAND_PX}px`,
+                        }}
                         onPointerDown={(event) => onTimeRangePointerDown(event)}
                     />
                     <TimeRuler

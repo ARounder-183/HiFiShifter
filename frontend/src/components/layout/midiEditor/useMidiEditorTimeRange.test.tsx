@@ -18,6 +18,7 @@ import {
     resetMidiTimeRangeForTests,
 } from "../../../features/midiEditor/timeRange";
 import { useMidiEditorTimeRange } from "./useMidiEditorTimeRange";
+import type { MidiReadoutApi } from "./useMidiReadout";
 import type { MidiViewport } from "./midiViewport";
 import type { MidiNoteHandle } from "./midiNoteIdentity";
 
@@ -49,6 +50,22 @@ function note(startSec: number): MidiNote {
 let host: HTMLDivElement;
 let root: Root;
 
+/** 读数层的替身：只记录调用（真实现见 `MidiReadout.test.tsx`）。 */
+function stubReadout(): MidiReadoutApi {
+    return {
+        enabled: true,
+        pointerRef: { current: null },
+        axisRef: { current: null },
+        showPointer: vi.fn(),
+        hidePointer: vi.fn(),
+        showHover: vi.fn(),
+        hideHover: vi.fn(),
+        showAxis: vi.fn(),
+        hideAxis: vi.fn(),
+        setGestureActive: vi.fn(),
+    };
+}
+
 beforeEach(() => {
     resetMidiTimeRangeForTests();
     host = document.createElement("div");
@@ -68,10 +85,11 @@ function mount(args: {
         indices: readonly number[],
         intentional: boolean,
     ) => void;
-}): HTMLElement {
+}): { band: HTMLElement; readout: MidiReadoutApi } {
     const selectionRef: React.RefObject<ReadonlySet<MidiNoteHandle>> = {
         current: new Set<MidiNoteHandle>(),
     };
+    const readout = stubReadout();
     function Harness() {
         const api = useMidiEditorTimeRange({
             bindingKey: "clip|take",
@@ -80,6 +98,8 @@ function mount(args: {
             selectionRef,
             selectAgainst: args.selectAgainst,
             requestFrame: () => undefined,
+            readout,
+            describeRange: (startSec, endSec) => [`${startSec}–${endSec}`],
         });
         return (
             <div
@@ -106,7 +126,7 @@ function mount(args: {
             y: 0,
             toJSON: () => ({}),
         }) as DOMRect;
-    return band;
+    return { band, readout };
 }
 
 function pointerDown(band: HTMLElement, clientX: number): void {
@@ -133,7 +153,7 @@ describe("useMidiEditorTimeRange", () => {
     it("拖出 1s–3s：范围写进原子，选区取范围内的音符", () => {
         const notes = [note(0.5), note(1.5), note(2.5), note(4)];
         const selectAgainst = vi.fn();
-        const band = mount({ notes, selectAgainst });
+        const { band } = mount({ notes, selectAgainst });
 
         pointerDown(band, 100); // 1.0s
         moveTo(300); // 3.0s
@@ -148,7 +168,7 @@ describe("useMidiEditorTimeRange", () => {
     it("单击不拖动 = 清除范围，且不动选区", () => {
         const notes = [note(0.5), note(1.5)];
         const selectAgainst = vi.fn();
-        const band = mount({ notes, selectAgainst });
+        const { band } = mount({ notes, selectAgainst });
 
         pointerDown(band, 100);
         release(100);
@@ -156,4 +176,32 @@ describe("useMidiEditorTimeRange", () => {
         expect(readMidiTimeRange()).toBeNull();
         expect(selectAgainst).not.toHaveBeenCalled();
     });
+});
+
+/*
+ * ── C-5：范围带必须"可被发现" ────────────────────────────────────────────────
+ *
+ * 它此前是一条 6px 高、`aria-hidden`、无底色、无悬停反馈的透明层 —— 唯一的线索是
+ * 光标变成十字。用户不可能靠"鼠标形状变了"发现一条藏在标尺上沿的手势带，于是
+ * "按时间范围限定编辑"这个能力等于不存在。
+ *
+ * 外观（细线 / 悬停加高）由 CSS 承担，这条钉住**手势期间**的两件事：带子进入
+ * 拖动态（CSS 据此画实心范围色），标尺读数里出现起止时间。
+ */
+it("拖动中：带子进入拖动态，读数显示起止时间", () => {
+    const { band, readout } = mount({ notes: [note(1.5)], selectAgainst: vi.fn() });
+
+    pointerDown(band, 100); // 1.0s
+    expect(band.dataset.hsMidiTimeRangeDragging).toBe("1");
+    expect(readout.setGestureActive).toHaveBeenCalledWith(true);
+
+    moveTo(300); // 3.0s
+    expect(vi.mocked(readout.showPointer)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(readout.showPointer).mock.calls[0]![1]).toEqual(["1–3"]);
+
+    release(300);
+    // 松手后必须复位：否则下一次悬停会带着"拖动中"的实心底色。
+    expect(band.dataset.hsMidiTimeRangeDragging).toBeUndefined();
+    expect(vi.mocked(readout.hidePointer)).toHaveBeenCalledTimes(1);
+    expect(readout.setGestureActive).toHaveBeenLastCalledWith(false);
 });

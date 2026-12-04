@@ -788,6 +788,17 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     const { playheadSecRef, seekToSource, locateClipStart, seekClipEdge, onRulerPointerDown } =
         transport;
     /*
+     * 读数层（四类读数、一个开关）。见 `useMidiReadout` 的头注。
+     *
+     * 容器 rect 取**面板根节点**：指针气泡与轴列气泡都在面板坐标系里定位，因此同一个
+     * 节点既能服务卷帘、琴键，也能服务 lane（lane 在滚动容器之外）。
+     */
+    const readout = useMidiReadout({
+        enabled: showParamValuePopup,
+        getContainerRect: () => rootRef.current?.getBoundingClientRect() ?? null,
+    });
+
+    /*
      * 时间范围（M-02）：标尺顶部 6px 的拖动带。
      *
      * 【为什么在 transport 之后】范围拖动与 seek 共用同一份视口读数与同一个
@@ -800,6 +811,14 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         selectionRef,
         selectAgainst,
         requestFrame,
+        readout,
+        // 读数只报「这一段是从哪到哪」：范围是时间概念，不是音高概念。
+        describeRange: (startSec, endSec) => [
+            tVars("midi_readout_range", {
+                start: readoutPosition(startSec),
+                end: readoutPosition(endSec),
+            }),
+        ],
     });
     /*
      * 进入草稿态：把原点冻结在**此刻**的播放头。
@@ -812,16 +831,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         draftStartSecRef.current = Math.max(0, playheadSecRef.current);
     }, [bindingKey, itemTarget.kind, playheadSecRef]);
 
-    /*
-     * 读数层（四类读数、一个开关）。见 `useMidiReadout` 的头注。
-     *
-     * 容器 rect 取**面板根节点**：指针气泡与轴列气泡都在面板坐标系里定位，因此同一个
-     * 节点既能服务卷帘、琴键，也能服务 lane（lane 在滚动容器之外）。
-     */
-    const readout = useMidiReadout({
-        enabled: showParamValuePopup,
-        getContainerRect: () => rootRef.current?.getBoundingClientRect() ?? null,
-    });
     /**
      * 控制器行画的就是这一份（弯音 / 某一个 CC 号的事件表）。
      *

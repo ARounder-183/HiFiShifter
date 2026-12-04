@@ -2026,14 +2026,17 @@ describe("身份与投影", () => {
                 code.includes("resolveClipContentKind(") && /\.midiPitchSource\b/.test(code);
             expect(both, file + " 自己判断了「内容种类 + 来源」—— 身份判据只能有一处").toBe(false);
         }
-        // `isPitchSourceClip` 只允许被身份判据调用。
+        /*
+         * 【第二个判据：连函数都不许存在】上一轮的写法是"除身份判据外不许调用
+         * `isPitchSourceClip`" —— 于是那个函数一直躺在 `clipContentKind.ts` 里，
+         * 下一个人只要"合法地"从身份判据里调一次，就会以为它仍然是被维护的 API。
+         * 它其实有两个调用点、各自绕过了身份判据（报告 7 的 N-08）。
+         *
+         * 现在判据只剩一个：这个符号在全仓任何地方都不该出现（含它原来的定义处）。
+         */
         for (const file of walkSources(ROOT)) {
-            if (file.endsWith(join("utils", "clipContentKind.ts"))) continue;
-            if (file.endsWith(join("features", "midiEditor", "previewIdentity.ts"))) continue;
             const code = stripSourceComments(readFileSync(file, "utf8"));
-            expect(code.includes("isPitchSourceClip("), file + " 自己判断了「是不是来源」").toBe(
-                false,
-            );
+            expect(code.includes("isPitchSourceClip"), file + " 还在判「是不是来源」").toBe(false);
         }
     });
 

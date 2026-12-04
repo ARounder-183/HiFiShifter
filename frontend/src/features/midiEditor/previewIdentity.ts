@@ -66,7 +66,8 @@ export interface MidiPreviewIdentityFields {
  *
  * 任何"这条片段该画波形 / 音符块 / 派生线"的问题都必须经过这里。两条静态门禁
  * 守住它：除本文件外不得同时比较 `midiContentKind` 与 `midiPitchSource`；
- * `isPitchSourceClip` 只允许被本文件调用。
+ * 且全仓不得再有第二个"是不是来源"的函数（旧的 `isPitchSourceClip` 已删除 ——
+ * 它有两个调用点，各自都绕过了身份判据）。
  */
 export function resolveMidiPreviewIdentity(
     clip: MidiPreviewIdentityFields | null | undefined,

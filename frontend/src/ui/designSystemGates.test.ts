@@ -1601,3 +1601,40 @@ test("测试文件名必须指向同目录里真实存在的模块", () => {
             "并在文件头写明它测的是谁",
     ).toEqual([]);
 });
+
+/*
+ * ── 已删除的死导出不得回来 ──────────────────────────────────────────────────
+ *
+ * 【为什么是墓碑表，而不是"全仓扫死导出"】一次全仓扫描会把几百条**合法**的
+ * 导出报成死代码：SDK 的公开面、只为单测而导出的常量、同一文件内自用的辅助。
+ * 逐条判断那几百条是一次独立的重构，不是一条门禁能替代的判断 —— 而"门禁报出
+ * 三百条、于是被加进静音清单"是比没有门禁更坏的结果。
+ *
+ * 这里登记的是**本轮真的删掉**的导出，以及它们为什么必须保持删除。每条都是
+ * 一次已完成的判断，不是静音开关。
+ */
+const DELETED_EXPORTS: Record<string, string> = {
+    clearCommittedLiveEditOverride:
+        "无条件撤下已提交的覆盖层：快照还没追上就把占位拿掉，波形会先退回旧值再跳到新值。" +
+        "唯一的合法撤下判据是内容（clearCommittedLiveEditOverrideIfCaughtUp）。" +
+        "留着一个没人用的导出，会让下一个人以为「撤下」有两种语义。",
+    isPitchSourceClip:
+        "「是不是音高来源」的第二个判据。它有两个调用点、各自绕过身份判据，" +
+        "正是四个表面各说一套的起点。判据只能有一处：resolveMidiPreviewIdentity。",
+};
+
+test("已删除的死导出不得回来", () => {
+    const offenders: string[] = [];
+    for (const file of walk("src").filter((file) => /\.tsx?$/.test(file))) {
+        const code = stripCommentsAndStrings(readFileSync(file, "utf8"));
+        for (const name of Object.keys(DELETED_EXPORTS)) {
+            if (new RegExp(`\\b${name}\\b`).test(code)) offenders.push(`${file}: ${name}`);
+        }
+    }
+    expect(
+        offenders,
+        Object.entries(DELETED_EXPORTS)
+            .map(([name, reason]) => `${name} —— ${reason}`)
+            .join("\n"),
+    ).toEqual([]);
+});

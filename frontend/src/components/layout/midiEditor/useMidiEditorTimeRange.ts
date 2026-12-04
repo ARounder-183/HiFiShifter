@@ -22,6 +22,7 @@ import {
     setMidiTimeRange,
 } from "../../../features/midiEditor/timeRange";
 import { indicesOfHandles, type MidiNoteHandle } from "./midiNoteIdentity";
+import type { MidiReadoutApi } from "./useMidiReadout";
 import { xToSec, type MidiViewport } from "./midiViewport";
 import { registerDragAbort } from "../../../utils/gestureFocusGuard";
 
@@ -42,8 +43,21 @@ export function useMidiEditorTimeRange(args: {
         intentional: boolean,
     ) => void;
     readonly requestFrame: () => void;
+    /** 手势读数层：拖动期间在标尺上显示起止时间（C-5）。 */
+    readonly readout: MidiReadoutApi;
+    /** 起止秒 → 读数行。i18n 留在调用方（这里不该知道分隔符长什么样）。 */
+    readonly describeRange: (startSec: number, endSec: number) => readonly string[];
 }): MidiEditorTimeRangeApi {
-    const { baseNotes, bindingKey, readViewport, requestFrame, selectAgainst, selectionRef } = args;
+    const {
+        baseNotes,
+        bindingKey,
+        describeRange,
+        readout,
+        readViewport,
+        requestFrame,
+        selectAgainst,
+        selectionRef,
+    } = args;
 
     // 换片段 = 清范围（范围是内容坐标，换一条内容后它没有意义）。
     React.useEffect(() => {
@@ -69,15 +83,26 @@ export function useMidiEditorTimeRange(args: {
             let lastSec = startSec;
             let moved = false;
 
-            const write = (clientX: number) => {
+            /*
+             * 拖动中的视觉：带子自己变成实心范围色（CSS 按这个属性选规则），
+             * 并在标尺上显示起止时间。
+             *
+             * 【为什么用 DOM 属性而不是 React 状态】拖动是逐帧的；把它抬进 state 会让
+             * 整个面板以指针频率重渲染（与"松手才改选区"是同一条理由）。
+             */
+            band.dataset.hsMidiTimeRangeDragging = "1";
+            readout.setGestureActive(true);
+
+            const write = (clientX: number, clientY: number) => {
                 lastSec = secAt(clientX);
                 // 静默：拖动中的每一帧只改值，画布由 requestFrame 跟手。
                 setMidiTimeRange(normalizeMidiTimeRange(startSec, lastSec), { silent: true });
+                readout.showPointer({ clientX, clientY }, describeRange(startSec, lastSec));
             };
 
             const onMove = (moveEvent: MouseEvent) => {
                 moved = true;
-                write(moveEvent.clientX);
+                write(moveEvent.clientX, moveEvent.clientY);
                 requestFrame();
             };
 
@@ -88,6 +113,9 @@ export function useMidiEditorTimeRange(args: {
                 unsubscribeAbort();
                 window.removeEventListener("mousemove", onMove, true);
                 window.removeEventListener("mouseup", onUp, true);
+                delete band.dataset.hsMidiTimeRangeDragging;
+                readout.hidePointer();
+                readout.setGestureActive(false);
 
                 const range = commit && moved ? normalizeMidiTimeRange(startSec, lastSec) : null;
                 if (range === null) {
@@ -121,7 +149,15 @@ export function useMidiEditorTimeRange(args: {
             window.addEventListener("mousemove", onMove, true);
             window.addEventListener("mouseup", onUp, true);
         },
-        [baseNotes, readViewport, requestFrame, selectAgainst, selectionRef],
+        [
+            baseNotes,
+            describeRange,
+            readViewport,
+            readout,
+            requestFrame,
+            selectAgainst,
+            selectionRef,
+        ],
     );
 
     return { onTimeRangePointerDown };
