@@ -1,6 +1,18 @@
-import { describe, expect, it } from "vitest";
-import { buildMidiClipPreview, type MidiClipPreviewClip } from "./clipPreview";
+import { beforeEach, describe, expect, it } from "vitest";
+import {
+    buildMidiClipPreview,
+    resetMidiClipPreviewCacheForTests,
+    type MidiClipPreviewClip,
+} from "./clipPreview";
+import { resetMidiClipFactsForTests } from "./clipFacts";
 import { createTimelineAxis } from "../../components/layout/renderKernel/timelineAxis";
+
+// 事实层与几何层都是模块级缓存：用例之间必须归零，否则「第 100 个对象」会读到
+// 上一条用例留下的音域。
+beforeEach(() => {
+    resetMidiClipFactsForTests();
+    resetMidiClipPreviewCacheForTests();
+});
 
 const axis = createTimelineAxis({ pxPerSec: 20, viewportWidthPx: 1645 });
 
@@ -194,5 +206,59 @@ describe("buildMidiClipPreview · 音域与缓存（v2）", () => {
         if (only3.mode !== "blocks") throw new Error("expected blocks");
         expect(only3.blocks).toHaveLength(1);
         expect(only3.blocks[0]!.channel).toBe(3);
+    });
+});
+
+describe("buildMidiClipPreview · 片段事实（I-P3）", () => {
+    const single = [{ startSec: 0, endSec: 1, note: 60, velocity: 100, channel: 0 }];
+
+    it("★ 同一 clip 的 100 个不同对象：几何逐值相同、只算一次（N-11）", () => {
+        /*
+         * 生产里每次快照都会重建 clip 对象。旧实现把缓存挂在**对象**上，于是 100 次
+         * 快照 = 100 次重算，而"记住上一份音域"也一并失效 —— 报告 3 的整条链条。
+         */
+        const base = clip({ id: "stable-facts", midiTakeContentHash: "hash-stable" });
+        const reference = buildMidiClipPreview({
+            clip: { ...base },
+            notes: single,
+            widthPx: 400,
+            heightPx: 60,
+            axis,
+        });
+        expect(reference.mode).toBe("blocks");
+        for (let index = 0; index < 100; index += 1) {
+            const preview = buildMidiClipPreview({
+                clip: { ...base },
+                notes: single,
+                widthPx: 400,
+                heightPx: 60,
+                axis,
+            });
+            // 同一个对象 ⇒ 缓存真的命中了（重算次数 = 1）。
+            expect(preview).toBe(reference);
+        }
+    });
+
+    it("★ 代次每次都变（哈希回流中）也不改变几何：音域来自事实层", () => {
+        const base = clip({ id: "changing-hash" });
+        const heights: number[] = [];
+        const tops: number[] = [];
+        for (let index = 0; index < 100; index += 1) {
+            const preview = buildMidiClipPreview({
+                clip: { ...base, midiTakeContentHash: `hash-${index}` },
+                notes: single,
+                widthPx: 400,
+                heightPx: 60,
+                axis,
+            });
+            if (preview.mode !== "blocks") throw new Error("expected blocks");
+            heights.push(preview.blocks[0]!.heightPx);
+            tops.push(preview.blocks[0]!.topPx);
+        }
+        expect(new Set(heights).size, "块高必须逐像素稳定").toBe(1);
+        expect(new Set(tops).size, "块心必须逐像素稳定").toBe(1);
+        // 一枚音符 = 一条细带（约 body/12），不是 28px 的厚块。
+        expect(heights[0]!).toBeLessThan(60 * 0.34);
+        expect(heights[0]!).toBeGreaterThan(3);
     });
 });

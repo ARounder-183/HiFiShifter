@@ -16,6 +16,13 @@ import { buildMidiNoteOccurrences } from "../../components/layout/timeline/runti
 import type { TimelineAxis } from "../../components/layout/renderKernel/timelineAxis";
 import { resolveClipContentDurationSec, resolveSourceEndSec } from "../../utils/loopRender";
 import { resolveLoopCycleDescriptor } from "./pitchCurve";
+import {
+    midiClipGeneration,
+    midiMutedMask,
+    pruneMidiClipFacts,
+    readMidiClipFacts,
+    stablePitchRangeFor,
+} from "./clipFacts";
 import { planMidiNotePreview, type MidiNotePreview } from "./midiNotePreview";
 import { bakedNotesFromKernel, derivePitchRow, type BakedNoteLike } from "./pitchRow";
 import { pitchValueToY } from "./previewProjection";
@@ -64,77 +71,34 @@ export const MAX_SCAN_OCCURRENCES = 50_000;
 interface CacheEntry {
     readonly key: string;
     readonly preview: MidiNotePreview;
-    /** 上一次的稳定音域（迟滞用）。与 key 无关，随重算一起更新。 */
-    readonly pitchRange: { readonly min: number; readonly max: number } | null;
-}
-
-const previewCache = new WeakMap<object, CacheEntry>();
-
-/**
- * 静音掩码：每 32 枚一个 bit 的十六进制串。
- *
- * 【为什么单列一项】内容哈希**理论上**包含静音位（后端 `refresh_hash` 把整个
- * `notes` 序列化进去），但前端在"本地乐观切换静音"与"后端哈希回流"之间有一段
- * 时间窗，窗口期内哈希还是旧的 —— 预览会停在旧画面上。掩码是本地立刻可得的。
- */
-function mutedMask(notes: readonly MidiNoteLike[]): string {
-    let out = "";
-    for (let index = 0; index < notes.length; index += 32) {
-        let word = 0;
-        for (let bit = 0; bit < 32 && index + bit < notes.length; bit += 1) {
-            if (notes[index + bit]!.muted) word |= 1 << bit;
-        }
-        out += word.toString(16).padStart(8, "0");
-    }
-    return out;
-}
-
-function noteSignature(notes: readonly MidiNoteLike[], clip: MidiClipPreviewClip): string {
-    const first = notes[0];
-    const last = notes[notes.length - 1];
-    return [
-        notes.length,
-        clip.midiTakeContentHash ?? "",
-        clip.midiTakeNoteCount ?? "",
-        first ? `${first.startSec}:${first.note}` : "",
-        last ? `${last.endSec}:${last.note}` : "",
-    ].join("|");
 }
 
 /**
- * 时间轴预览的纵向音域：**整数对齐 + 迟滞**。
+ * 预览几何缓存。
  *
- * 【为什么整数对齐】行 = 半音。音域边界落在半音中间时，同一行会被切成两半，
- * 相邻片段的"行"就错开了。
+ * 【键为什么是 clip id 而不是 clip 对象】每次快照都会重建 clip 对象，以对象为键
+ * 的缓存**从来不会命中** —— 而它看起来「只是慢一点」，所以没人发现。改成 id 之后，
+ * 拖拽时只有被拖的那几条会重算（其余片段的几何没变，键也没变）。
  *
- * 【为什么要迟滞】音域来自"当前有哪些音符"。每编辑一枚音符就重算，会让整块
- * 预览上下跳一次 —— 用户移动一个音，看到的却是整条片段在动。
- * 规则：新范围必须**窄 2 个半音以上**或**宽出 2 个半音以上**才替换旧范围。
+ * 音域（迟滞用的「上一份」）不在这里：它属于**片段事实**，见 `clipFacts.ts`。
  */
-export function stablePitchRange(
-    notes: readonly MidiNoteLike[],
-    previous: { readonly min: number; readonly max: number } | null,
-): { readonly min: number; readonly max: number } | null {
-    let low = Number.POSITIVE_INFINITY;
-    let high = Number.NEGATIVE_INFINITY;
-    for (const note of notes) {
-        const pitch = Number(note.note);
-        if (!Number.isFinite(pitch)) continue;
-        if (pitch < low) low = pitch;
-        if (pitch > high) high = pitch;
-    }
-    if (!Number.isFinite(low) || !Number.isFinite(high)) return previous;
-    const raw = { min: Math.floor(low) - 1, max: Math.ceil(high) + 1 };
-    if (previous == null) return raw;
-    const shrunk = raw.min > previous.min + 1 && raw.max < previous.max - 1;
-    const grown = raw.min < previous.min - 1 || raw.max > previous.max + 1;
-    return shrunk || grown ? raw : previous;
-}
+const previewCache = new Map<string, CacheEntry>();
+
+/**
+ * 时间轴预览的纵向音域：**整数对齐 + 迟滞 + 最小跨度**。
+ *
+ * 【为什么它搬去了 `clipFacts.ts`】这条规则的输入必须**显式**。它此前读一个以
+ * clip 对象为键的 `WeakMap`，而每次快照都会重建 clip 对象 —— 于是「上一份音域」
+ * 永远是 `null`，迟滞从未生效。搬到事实层之后，键是 clip id，代次是内容哈希。
+ *
+ * 这里保留同名导出只为兼容既有单测；新代码请直接用 `readMidiClipFacts`。
+ */
+export const stablePitchRange = stablePitchRangeFor;
 
 /**
  * 解析 clip 的唯一播放窗口，并产出预览几何。
  *
- * 缓存按 clip 对象 + 内容签名 + 静音掩码 + 分辨率/投影键；滚动不进入键
+ * 缓存按 clip id + 内容代次 + 静音掩码 + 分辨率/投影键；滚动不进入键
  * （预览是 clip 局部坐标），所以水平滚动不会重算。
  */
 export function buildMidiClipPreview(request: MidiClipPreviewRequest): MidiNotePreview {
@@ -142,17 +106,21 @@ export function buildMidiClipPreview(request: MidiClipPreviewRequest): MidiNoteP
     const window = resolveMidiClipWindow(clip, notes);
     const { sourceStartSec, lengthSec, rate, sourceEndSec: srcEnd, loopCycle } = window;
 
-    const cached = previewCache.get(clip);
-    const previousRange = cached?.pitchRange ?? null;
-    const pitchRange = request.pitchRange ?? stablePitchRange(notes, previousRange);
-    if (!pitchRange) {
-        previewCache.set(clip, {
-            key: "",
-            preview: { mode: "blocks", blocks: [] },
-            pitchRange: null,
-        });
-        return { mode: "blocks", blocks: [] };
-    }
+    /*
+     * 纵向音域来自**片段事实**（按 clip id + 代次缓存），不是"上次用的那个对象"。
+     * 参数编辑器会显式传 `pitchRange`（当前钢琴轴）—— 那时纵向标尺由它决定，
+     * 但事实层仍然要记下片段自己的音域：那是"这条片段是什么"的一部分，
+     * 头部读数与"适配音域"都要读它。
+     */
+    const generation = midiClipGeneration(clip, notes);
+    const facts = readMidiClipFacts({
+        clipId: clip.id,
+        generation,
+        notes,
+        contentDurSec: window.contentDurSec,
+    });
+    const pitchRange = request.pitchRange ?? facts.pitchRange;
+    const cached = previewCache.get(clip.id);
 
     const dpr =
         Number.isFinite(request.dpr) && (request.dpr as number) > 0
@@ -162,8 +130,8 @@ export function buildMidiClipPreview(request: MidiClipPreviewRequest): MidiNoteP
               : 1;
     const cacheKey = [
         clip.id,
-        noteSignature(notes, clip),
-        mutedMask(notes),
+        generation,
+        midiMutedMask(notes),
         Math.round(Math.max(1, widthPx) * 100),
         Math.round(Math.max(1, heightPx) * 100),
         Math.round(axis.pxPerSec * 100),
@@ -197,12 +165,31 @@ export function buildMidiClipPreview(request: MidiClipPreviewRequest): MidiNoteP
         rowHeightPx: request.rowHeightPx,
         dpr,
     });
-    previewCache.set(clip, { key: cacheKey, preview, pitchRange });
+    previewCache.set(clip.id, { key: cacheKey, preview });
     return preview;
 }
 
 /** 时间轴预览的纵向音域（导出给单测；`buildMidiClipPreview` 用同一实现）。 */
 export { stablePitchRange as clipPitchRangeWithHysteresis };
+
+/**
+ * 回收已删除片段的缓存。
+ *
+ * 【为什么两个缓存一起收】它们都由 `applyTimelineState` 的"片段集合变了"这一个
+ * 事件驱动。拆成两次调用，第二个调用点迟早会被忘掉 —— 而症状只是内存慢慢涨，
+ * 没有任何报错。
+ */
+export function pruneMidiClipCaches(liveClipIds: ReadonlySet<string>): void {
+    pruneMidiClipFacts(liveClipIds);
+    for (const clipId of [...previewCache.keys()]) {
+        if (!liveClipIds.has(clipId)) previewCache.delete(clipId);
+    }
+}
+
+/** 仅测试用：清空预览几何缓存。 */
+export function resetMidiClipPreviewCacheForTests(): void {
+    previewCache.clear();
+}
 
 /** 一条片段解析出来的播放窗口（预览与参数编辑器的来源参考线共用）。 */
 export interface MidiClipWindow {

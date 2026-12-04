@@ -16,6 +16,7 @@ import {
     basenameFromPath,
 } from "./helpersCore";
 import { normalizePitchSourceState } from "../../midiEditor/pitchSource";
+import { pruneMidiClipCaches } from "../../midiEditor/clipPreview";
 import { parseClipTakes } from "./helpersTakes";
 import { intentPlayheadSec } from "./playheadIntent";
 import { VALID_GRID_SIZES } from "./settings";
@@ -335,6 +336,12 @@ export function applyTimelineState(
     // 线性扫描是 O(entries × clips)，本函数在每个编辑 / 撤销 / 保存回包上都会跑，
     // 千级 clip 下那是每次数百万次比较。
     const availableClipIds = new Set(state.clips.map((clip) => clip.id));
+    /*
+     * 片段集合变了 ⇒ 顺手回收 MIDI 预览的两份缓存（事实层 + 几何层）。
+     * 片段被删掉之后没人会再读它的事实；不回收的话一个长会话会留下几百条死条目。
+     * 放在这里而不是"每次渲染时顺手清"：这是唯一一个"集合真的变了"的事件。
+     */
+    pruneMidiClipCaches(availableClipIds);
     state.clipFormantStatus = Object.fromEntries(
         Object.entries(state.clipFormantStatus).filter(([clipId]) => availableClipIds.has(clipId)),
     ) as Record<string, "ready" | "rebuilding" | "failed">;

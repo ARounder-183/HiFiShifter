@@ -40,7 +40,12 @@ import {
     strokeColorForClip,
 } from "../../../../features/midiEditor/pitchCurve.js";
 import type { MidiNotePreview } from "../../../../features/midiEditor/midiNotePreview.js";
+import { pitchRows } from "../../../../features/midiEditor/midiNotePreview.js";
 import { buildMidiClipPreview } from "../../../../features/midiEditor/clipPreview.js";
+import {
+    midiClipGeneration,
+    readMidiClipFacts,
+} from "../../../../features/midiEditor/clipFacts.js";
 import {
     resolveMidiPreviewIdentity,
     type MidiPreviewIdentityKind,
@@ -474,19 +479,29 @@ function buildMidiPitchCurvePx(args: {
     const framePeriodMs = FRAME_PERIOD_MS;
     if (midiCurve.length < 2) return undefined;
 
-    // MIDI 值 → y：与搬迁前 MidiPitchTrackCanvas 同一映射（高音在上、
-    // 上下各 10% padding）。
+    /*
+     * MIDI 值 → y：**与音符块同一个函数、同一个入参**（`pitchRows`）。
+     *
+     * 【为什么不再是 0..127 的绝对映射】旧实现用绝对 0..127 + 上下 10% padding，
+     * 而音符块用**片段音域**归一化。同一条片段在「是音高来源」与「不是」之间
+     * 切换时，内容会上下跳一次；而且折线的位置与钢琴键、参数编辑器的参考线都
+     * 对不上。现在两者都走 `pitchRows({ heightPx, pitchRange })`，折线的点因此与
+     * 音符块的块心**逐像素重合**。
+     *
+     * 副作用（有意的）：一条「只有 C4」的来源片段，折线会落在 body 中央而不是
+     * 顶端。这是正确的 —— 顶端意味着「C4 在这条片段的最高处」，而片段里只有 C4。
+     */
     const displayH = args.bodyHeightPx;
     if (!(displayH > 0)) return undefined;
-    const minNote = 0;
-    const maxNote = 127;
-    const noteSpan = Math.max(1, maxNote - minNote);
-    const padding = displayH * 0.1;
-    const yForMidi = (midiValue: number): number => {
-        const normalized = (midiValue - minNote) / noteSpan;
-        const y = displayH - padding - normalized * (displayH - 2 * padding);
-        return Math.max(padding, Math.min(displayH - padding, y));
-    };
+    const facts = readMidiClipFacts({
+        clipId: clip.id,
+        generation: midiClipGeneration(clip, clip.midiTakeNoteData ?? clip.midiNoteData ?? []),
+        notes: clip.midiTakeNoteData ?? clip.midiNoteData ?? [],
+        contentDurSec: resolvedContentDurSec,
+    });
+    const rows = pitchRows({ heightPx: displayH, pitchRange: facts.pitchRange });
+    const yForMidi = (midiValue: number): number =>
+        Math.max(0, Math.min(displayH, rows.centerOf(midiValue)));
 
     // 帧步长抽稀（沿用搬迁前的 minFrameStep）：保证相邻点至少隔 0.5px，
     // 否则全览缩放下每个 clip 会产出上万点。

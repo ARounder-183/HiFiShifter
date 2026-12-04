@@ -488,3 +488,74 @@ test("MIDI take 在浏览器夹具的形状下产出音符块（不是空）", (
     expect(preview.blocks).toHaveLength(8);
     expect(preview.blocks[0]!.leftPx).toBeCloseTo(0, 6);
 });
+
+/*
+ * ── I-P4：同一条片段只允许一条纵向标尺 ────────────────────────────────────
+ *
+ * 报告 9 的 C-4：`buildMidiPitchCurvePx` 用**绝对 0..127** 映射，而
+ * `buildMidiNotePreviewPx` 用**片段音域**归一化。同一条片段在"是音高来源"与
+ * "不是"之间切换时内容会上下跳，而且折线的位置与钢琴键、参数编辑器的参考线都
+ * 对不上。
+ *
+ * 修法之后两者走同一个 `pitchRows({ heightPx, pitchRange })`，因此折线的点与
+ * 音符块的**块心逐像素重合** —— 这条断言就是"同一片段只有一条标尺"的判据。
+ */
+test("★ 音高折线与音符块共用同一条纵向标尺（身份切换不位移）", () => {
+    const notes = [
+        { startSec: 0, endSec: 1, note: 60, channel: 0, velocity: 100, muted: false },
+        { startSec: 1, endSec: 2, note: 60, channel: 0, velocity: 100, muted: false },
+    ];
+    const base = {
+        id: "scale-parity",
+        trackId: "track",
+        name: "MIDI",
+        startSec: 0,
+        lengthSec: 2,
+        gain: 1,
+        playbackRate: 1,
+        muted: false,
+        fadeInSec: 0,
+        fadeOutSec: 0,
+        fadeInShape: 0,
+        fadeOutShape: 0,
+        fadeInDir: 0,
+        fadeOutDir: 0,
+        midiContentKind: "midi_take" as const,
+        midiTakeNoteCount: 2,
+        midiTakeLengthSec: 2,
+        midiTakeNoteData: notes,
+        loopEnabled: false,
+        sourceStartSec: 0,
+        sourceEndSec: 2,
+    };
+    const build = (overrides: Record<string, unknown>) =>
+        buildSparseClipRenderModel({
+            visibleTracks: [{ id: "track" }],
+            startTrackIndex: 0,
+            visibleTrackClipsById: { track: [{ ...base, ...overrides }] },
+            axis: createTimelineAxis({ pxPerSec: 100, viewportWidthPx: 600 }),
+            rowHeight: 96,
+            selectedClipId: null,
+            multiSelectedClipIds: [],
+            renamingClipId: null,
+        }).drawClips[0]!;
+
+    // ① 普通 MIDI take：画音符块。
+    const noteClip = build({});
+    const preview = noteClip.midiNotePreviewPx;
+    if (preview?.mode !== "blocks") throw new Error("expected blocks");
+    const blockCenter = preview.blocks[0]!.topPx + preview.blocks[0]!.heightPx / 2;
+
+    // ② 同一条片段当音高来源：画折线。
+    const sourceClip = build({ midiPitchSource: { enabled: true, fillGaps: true } });
+    expect(sourceClip.previewIdentityKind).toBe("midiPitchSource");
+    const curve = sourceClip.midiPitchCurvePx;
+    expect(curve, "身份是音高来源时必须画折线").toBeTruthy();
+    expect(curve!.length).toBeGreaterThan(1);
+
+    // 折线的每一个落笔点都落在块心上：同一条标尺，没有第二套映射。
+    for (const point of curve!) {
+        if (Number.isNaN(point.y)) continue;
+        expect(point.y).toBeCloseTo(blockCenter, 6);
+    }
+});

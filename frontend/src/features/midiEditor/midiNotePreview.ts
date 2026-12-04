@@ -24,6 +24,7 @@
  * `clipPreview.ts`，二者不混。
  */
 import type { MidiNoteOccurrence } from "../../components/layout/timeline/runtime/midiNoteGeometry";
+import { MIN_PITCH_SPAN_SEMITONES, normalizePitchRange } from "./clipFacts";
 import { pitchValueToY } from "./previewProjection";
 
 /** 一个音符块（clip 局部像素坐标）。 */
@@ -90,6 +91,14 @@ const MIN_BLOCK_WIDTH_PX = 1.25;
 /** 块高的绝对上下限：低于 1.5px 画不出"行"，高于 28px 一行也太厚。 */
 const MIN_BLOCK_HEIGHT_PX = 1.5;
 const MAX_BLOCK_HEIGHT_PX = 28;
+/**
+ * 块高的相对上限：一枚音符最多占 body 高度的 34%。
+ *
+ * 【为什么需要一条相对上限】绝对上限 28px 在矮 body（40px）上已经是 70% ——
+ * 那时"一枚音符"看起来像"这条片段的全部内容"。相对上限让"一条细带"在任何
+ * body 高度下都成立，而不是只在大 body 上成立。
+ */
+const MAX_BLOCK_HEIGHT_RATIO = 0.34;
 
 /**
  * 音高轴的"行"：本模块唯一的纵向真值。
@@ -148,17 +157,29 @@ export function pitchRows(args: {
         topOf = (pitch) => pitchValueToY(pitch + 1, center, span, heightPx);
         centerOf = (pitch) => pitchValueToY(pitch + 0.5, center, span, heightPx);
     } else {
-        const span = Math.max(1, max - min);
+        /*
+         * 最小跨度在这里**重新居中**，而不是只把分母夹到 12：只夹分母会让一个
+         * "只有 C4"的音域落到 body 底部（因为 min 仍是 60），上方的 11/12 全空。
+         * 归一化同时撑开范围与移动边界，内容因此落在中央。
+         *
+         * 绝对模式（参数编辑器）不走这一步：那里的音域是**用户当前的钢琴轴**，
+         * 撑开它等于偷偷改掉用户的缩放。
+         */
+        const normalized = normalizePitchRange({ min, max });
+        const span = Math.max(MIN_PITCH_SPAN_SEMITONES, normalized.max - normalized.min);
         const pad = Math.min(heightPx * 0.25, Math.max(1, heightPx * 0.06));
         const usable = Math.max(1, heightPx - pad * 2);
         rowHeightPx = usable / span;
-        topOf = (pitch) => pad + (1 - (pitch - min) / span) * usable;
-        centerOf = (pitch) => pad + (1 - (pitch + 0.5 - min) / span) * usable;
+        topOf = (pitch) => pad + (1 - (pitch - normalized.min) / span) * usable;
+        centerOf = (pitch) => pad + (1 - (pitch + 0.5 - normalized.min) / span) * usable;
     }
 
     const gap = rowHeightPx >= 6 ? Math.max(1, 1 / dpr) : 0;
     const rawHeight = gap > 0 ? rowHeightPx - gap : rowHeightPx * 0.92;
-    const blockHeightPx = Math.max(MIN_BLOCK_HEIGHT_PX, Math.min(MAX_BLOCK_HEIGHT_PX, rawHeight));
+    const blockHeightPx = Math.max(
+        MIN_BLOCK_HEIGHT_PX,
+        Math.min(MAX_BLOCK_HEIGHT_PX, heightPx * MAX_BLOCK_HEIGHT_RATIO, rawHeight),
+    );
     return { rowHeightPx, blockHeightPx, topOf, centerOf };
 }
 

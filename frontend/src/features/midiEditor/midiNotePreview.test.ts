@@ -254,3 +254,55 @@ describe("planMidiNotePreview · 行高几何（v2）", () => {
         }
     });
 });
+
+/*
+ * ── I-P5：块高由**行高**决定，且一枚音符永远是一条细带 ──────────────────────
+ *
+ * 报告 3 的可见症状是"细线变成厚块"：同一条片段在操作前后块高从 ~4px 跳到 28px。
+ * 成因是音域从 ~82 个半音塌成 2 个 —— 行高随之从 ~1px 涨到 ~35px，块高撞上绝对
+ * 上限 28px。这条矩阵把"跨度 → 块高"钉死，其中 1 / 2 个半音的退化输入必须与
+ * 12 个半音**逐值相同**（最小跨度规则），而真实宽音域按真实范围收窄。
+ */
+describe("pitchRows · 音域跨度 → 块高（I-P5）", () => {
+    const HEIGHT = 60;
+    const blockHeightFor = (span: number): number =>
+        pitchRows({ heightPx: HEIGHT, pitchRange: { min: 60, max: 60 + span } }).blockHeightPx;
+
+    it("1 / 2 个半音被撑到 12：三者块高逐值相同", () => {
+        expect(blockHeightFor(1)).toBeCloseTo(blockHeightFor(12), 6);
+        expect(blockHeightFor(2)).toBeCloseTo(blockHeightFor(12), 6);
+    });
+
+    it("12 个半音 ≈ body/12：一条细带，不是厚块", () => {
+        const height = blockHeightFor(12);
+        expect(height).toBeGreaterThan(3);
+        expect(height).toBeLessThan(5);
+    });
+
+    it("真实宽音域按真实范围（不放大）", () => {
+        expect(blockHeightFor(48)).toBeLessThan(blockHeightFor(12));
+        expect(blockHeightFor(128)).toBeLessThanOrEqual(blockHeightFor(48) + 1e-9);
+    });
+
+    it("任何跨度下都不超过 body 的 34%", () => {
+        for (const span of [1, 2, 12, 48, 128]) {
+            expect(blockHeightFor(span)).toBeLessThanOrEqual(HEIGHT * 0.34 + 1e-9);
+        }
+    });
+
+    it("最小跨度撑开时以原中心为中心（内容落在 body 中央附近）", () => {
+        const rows = pitchRows({ heightPx: 100, pitchRange: { min: 60, max: 61 } });
+        // 撑开后的范围是 55..67；行心 60 落在 body 中央附近（不是贴着底边）。
+        expect(Math.abs(rows.centerOf(60) - 50)).toBeLessThan(8);
+    });
+
+    it("绝对模式（参数编辑器）不被最小跨度改写：用户缩放是用户的", () => {
+        const rows = pitchRows({
+            heightPx: 100,
+            pitchRange: { min: 60, max: 62 },
+            rowHeightPx: 50,
+        });
+        // 2 个半音铺满 100px ⇒ 行高 50px，而不是被撑到 12 个半音。
+        expect(rows.rowHeightPx).toBeCloseTo(50, 6);
+    });
+});
