@@ -4454,16 +4454,13 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         drawParamBlocks(null);
     }, [drawParamBlocks, paramView]);
 
-    // 工具图标是纯 JSX 常量（只依赖当前工具），见 `toolIcons.tsx`。
-    const {
-        vibratoToolIcon,
-        lineToolIcon,
-        pitchSnapSemitoneIcon,
-        pitchSnapScaleIcon,
-        currentDrawToolIcon,
-        currentSelectToolIcon,
-        paramBlockToolIcon,
-    } = buildToolIcons(currentDrawTool, s.selectToolMode);
+    // 工具图标来自 `toolIcons.tsx` 的注册表（只依赖当前工具）。
+    // 菜单里的三枚 / 两枚固定图标由各自的菜单组件直接取注册表 —— 它们不随
+    // 当前工具变化，绕一层模型只会多一次"模型里有没有这一项"的维护成本。
+    const { currentDrawToolIcon, currentSelectToolIcon } = buildToolIcons(
+        currentDrawTool,
+        s.selectToolMode,
+    );
 
     // 标尺刻度 / 时间格式 / 复制播放头时间整块在 `useTimelineDisplayControls` 里
     // （见该文件头）。它们只依赖会话切片与刻度轴。
@@ -4595,7 +4592,6 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         selectToolKb,
         blockSelectionKb,
         selectToolButtonTitle,
-        paramBlockToolIcon,
         paramBlockToolActive,
         effectivePitchSnapVisual,
         enabledVibratoPresetList,
@@ -4605,7 +4601,6 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         getStaticOptionLabel,
         handleOpenMidiDialog,
         handleStaticParamChange,
-        lineToolIcon,
         lineToolKb,
         openVibratoDialog,
         orderedProcessorParams,
@@ -4656,8 +4651,6 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         onCanvasPointerMoveForBlocks,
         canSplitParamBlockAtPlayhead,
         splitParamBlockAtPlayhead,
-        pitchSnapScaleIcon,
-        pitchSnapSemitoneIcon,
         presetFlyoutMaxHeight,
         processorParamsRef,
         processorStaticParams,
@@ -4684,7 +4677,6 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         toolbarRowRef,
         toolbarTier,
         updateVisibleReferenceRootTrackIds,
-        vibratoToolIcon,
         vibratoToolKb,
         visibleReferenceRootTrackIds,
         attachHorizontalScrollbarTrack,

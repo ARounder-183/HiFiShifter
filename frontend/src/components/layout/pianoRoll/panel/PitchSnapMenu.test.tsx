@@ -60,8 +60,6 @@ function Harness() {
         setPitchSnapOpen: () => {
             settingsOpened += 1;
         },
-        pitchSnapSemitoneIcon: <svg data-hs-test-icon="semitone" />,
-        pitchSnapScaleIcon: <svg data-hs-test-icon="scale" />,
     } as unknown as ComponentProps<typeof PitchSnapMenu>["m"];
 
     return <PitchSnapMenu m={m} />;
@@ -126,17 +124,19 @@ test("出厂：画「半音」、未激活、tooltip 是「功能名：模式名
     await render();
     expect(button().getAttribute("aria-label")).toBe("Pitch Snap: Semitone");
     expect(button().getAttribute("aria-pressed")).toBeNull();
-    expect(button().querySelector('[data-hs-test-icon="semitone"]')).toBeTruthy();
+    // 图标身份来自注册表：`data-tool-icon` 是"这枚图标是什么"的 DOM 事实，
+    // 于是"MIDI 吸附复用了半音图标"这类缺陷可以被一条断言直接量出来。
+    expect(button().querySelector('[data-tool-icon="snapSemitone"]')).toBeTruthy();
     // 右下角小三角：提示"右键还有模式可选"。
     expect(button().querySelector("[data-hs-menu-caret]")).toBeTruthy();
 });
 
 test("关闭状态下图标与 tooltip 仍只表达模式（没有第三种「带斜杠」形态）", async () => {
     await render();
-    const icons = Array.from(container.querySelectorAll("[data-hs-test-icon]")).map((node) =>
-        node.getAttribute("data-hs-test-icon"),
+    const icons = Array.from(container.querySelectorAll("[data-tool-icon]")).map((node) =>
+        node.getAttribute("data-tool-icon"),
     );
-    expect(icons).toEqual(["semitone"]);
+    expect(icons).toEqual(["snapSemitone"]);
     // 斜杠叠加层已随三态图标一起移除：按钮里只有一枚图形。
     expect(container.querySelectorAll("svg").length).toBe(2); // 图标 + 小三角
 });
@@ -175,7 +175,7 @@ test("★ 选模式 = 立即生效：写入模式、同时开启、图标与 too
     const session = store.getState().session;
     expect(session.pitchSnapUnit).toBe("scale");
     expect(session.pitchSnapEnabled).toBe(true);
-    expect(button().querySelector('[data-hs-test-icon="scale"]')).toBeTruthy();
+    expect(button().querySelector('[data-tool-icon="snapScale"]')).toBeTruthy();
     expect(button().getAttribute("aria-label")).toBe("Pitch Snap: Scale");
     expect(button().getAttribute("aria-pressed")).toBe("true");
 });
@@ -193,4 +193,33 @@ test("菜单里的「设置…」打开对话框并关闭菜单", async () => {
     });
     expect(settingsOpened).toBe(1);
     expect(document.body.querySelector('[data-hs-context-menu="1"]')).toBeNull();
+});
+
+/*
+ * ── 三个吸附模式必须有三枚不同的图标 ────────────────────────────────────────
+ *
+ * 【为什么这条必须存在】报告 2 的现象是「MIDI 吸附」与「半音吸附」的图标逐像素
+ * 相同。成因有两处：菜单第三项直接复用了 `pitchSnapSemitoneIcon`；按钮的图标
+ * 是三元式（`scale` / 其它），于是 `midi_note` 静默落进了半音那一支。
+ * 两处都修好之后，这条断言把"三枚互不相同"钉死 —— 复制粘贴一枚图标改个名，
+ * 或者再写一次两支的三元式，都会立刻失败。
+ */
+test("★ 三个吸附模式各有一枚不同的图标（菜单与按钮同源）", async () => {
+    await render();
+    const menu = await openMenu();
+    const menuIcons = ["Semitone", "Scale", "MIDI note"].map((label) => {
+        const icon = menuItem(menu, label).querySelector("[data-tool-icon]");
+        expect(icon, `${label} 没有图标`).toBeTruthy();
+        return icon!.getAttribute("data-tool-icon");
+    });
+    expect(new Set(menuIcons).size, "菜单里三枚图标必须两两不同").toBe(3);
+    expect(menuIcons).toEqual(["snapSemitone", "snapScale", "snapMidiNote"]);
+
+    // 切到 MIDI 吸附：按钮本体也必须换成第三枚，而不是停在半音上。
+    await act(async () => {
+        menuItem(menu, "MIDI note").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(button().querySelector('[data-tool-icon="snapMidiNote"]')).toBeTruthy();
+    expect(button().querySelector('[data-tool-icon="snapSemitone"]')).toBeNull();
+    expect(button().getAttribute("aria-label")).toBe("Pitch Snap: MIDI note");
 });

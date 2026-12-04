@@ -12,7 +12,7 @@
  */
 import { AppIconButton } from "../../../../ui";
 import type { PianoRollPanelModel } from "./usePianoRollPanelModel";
-import { buildParamBlocksAlwaysShowIcon } from "./toolIcons";
+import { TOOL_ICONS } from "./toolIcons";
 
 type Props = {
     m: Pick<PianoRollPanelModel, "alwaysShowParamBlocks" | "toggleAlwaysShowParamBlocks" | "tf">;
@@ -42,7 +42,7 @@ export function ParamBlockAlwaysShowToggle({ m }: Props) {
             aria-pressed={alwaysShowParamBlocks}
             tabIndex={-1}
             onClick={toggleAlwaysShowParamBlocks}
-            icon={buildParamBlocksAlwaysShowIcon(alwaysShowParamBlocks)}
+            icon={TOOL_ICONS.paramBlocksAlwaysShow(alwaysShowParamBlocks)}
         />
     );
 }

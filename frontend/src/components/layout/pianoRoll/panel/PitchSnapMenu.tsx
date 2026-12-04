@@ -25,6 +25,7 @@ import {
     togglePitchSnap,
 } from "../../../../features/session/sessionSlice";
 import { AppAnchoredMenu, AppIconButton } from "../../../../ui";
+import { snapIconFor, TOOL_ICONS } from "./toolIcons";
 import type { PianoRollPanelModel } from "./usePianoRollPanelModel";
 
 /** 本文件用到的模型字段（AST 扫描得出）。 */
@@ -36,8 +37,6 @@ type Props = {
         | "pitchSnapMenuAnchorRef"
         | "pitchSnapMenuOpen"
         | "pitchSnapMenuRef"
-        | "pitchSnapScaleIcon"
-        | "pitchSnapSemitoneIcon"
         | "s"
         | "setPitchSnapMenuOpen"
         | "setPitchSnapOpen"
@@ -53,8 +52,6 @@ export function PitchSnapMenu({ m }: Props) {
         pitchSnapMenuAnchorRef,
         pitchSnapMenuOpen,
         pitchSnapMenuRef,
-        pitchSnapScaleIcon,
-        pitchSnapSemitoneIcon,
         s,
         setPitchSnapMenuOpen,
         setPitchSnapOpen,
@@ -90,7 +87,9 @@ export function PitchSnapMenu({ m }: Props) {
                     e.preventDefault();
                     setPitchSnapMenuOpen(true);
                 }}
-                icon={s.pitchSnapUnit === "scale" ? pitchSnapScaleIcon : pitchSnapSemitoneIcon}
+                // 图标画**当前模式**：查表而不是三元式 —— 三元式只有两支，
+                // 第三个模式会静默落进第一支（报告 2 的另一半）。
+                icon={TOOL_ICONS[snapIconFor(s.pitchSnapUnit)]()}
             />
 
             <AppAnchoredMenu
@@ -105,7 +104,7 @@ export function PitchSnapMenu({ m }: Props) {
                         // 菜单项只说**模式名**：功能名已经在按钮的 tooltip 里，
                         // 在菜单里再念一遍"音高吸附："只会让两个选项读起来更慢。
                         label: tf("quantize_semitone"),
-                        icon: pitchSnapSemitoneIcon,
+                        icon: TOOL_ICONS.snapSemitone(),
                         checked: s.pitchSnapUnit === "semitone",
                         onSelect: () => {
                             dispatch(setPitchSnapUnit("semitone"));
@@ -117,7 +116,7 @@ export function PitchSnapMenu({ m }: Props) {
                     {
                         key: "pitch-snap-scale",
                         label: tf("quantize_scale"),
-                        icon: pitchSnapScaleIcon,
+                        icon: TOOL_ICONS.snapScale(),
                         checked: s.pitchSnapUnit === "scale",
                         onSelect: () => {
                             dispatch(setPitchSnapUnit("scale"));
@@ -128,7 +127,10 @@ export function PitchSnapMenu({ m }: Props) {
                     {
                         key: "pitch-snap-midi-note",
                         label: tf("quantize_midi_note"),
-                        icon: pitchSnapSemitoneIcon,
+                        // 【为什么这里必须是另一枚图标】它此前直接复用了「半音吸附」的
+                        // 阶梯图，于是菜单里两个不同模式的图标逐像素相同 —— 用户只能靠
+                        // 文字区分它们，而文字在两种语言下都可能被截断。
+                        icon: TOOL_ICONS.snapMidiNote(),
                         checked: s.pitchSnapUnit === "midi_note",
                         onSelect: () => {
                             dispatch(setPitchSnapUnit("midi_note"));
