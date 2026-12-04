@@ -2904,3 +2904,60 @@ impl TimelineState {
         changed
     }
 }
+
+#[cfg(test)]
+mod slip_guard_tests {
+    use super::*;
+
+    /// **非有限的源窗口必须被忽略，而不是 panic**（I-09）。
+    ///
+    /// 【为什么这条测试值得存在】Alt+Slip 的输入来自指针位移，合成事件 / 极端缩放
+    /// 都可能送进 NaN / Inf。内核里所有 clamp 的边界都是常量，NaN 不会被 clamp
+    /// 拦住 —— 只要有一条路径把它写进状态，之后每一帧的投影都会产出 NaN 坐标，
+    /// 表现为「整个时间轴消失」或直接崩溃。
+    #[test]
+    fn a_non_finite_source_window_is_ignored_not_panicked() {
+        let mut state = TimelineState::default();
+        let track = state.tracks[0].id.clone();
+        let clip = state
+            .create_midi_clip(Some(track), 0.0, 4.0, "slip".into(), None)
+            .unwrap();
+        let (before_start, before_end) = {
+            let c = state.clips.iter().find(|c| c.id == clip).unwrap();
+            (c.source_start_sec, c.source_end_sec)
+        };
+        state.set_clip_state(
+            &clip,
+            None,
+            None,
+            None,
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+            None,
+            None,
+            None,
+            None,
+        );
+        let after = state.clips.iter().find(|c| c.id == clip).unwrap();
+        assert_eq!(after.source_start_sec, before_start, "NaN 不得写进窗口");
+        assert_eq!(after.source_end_sec, before_end, "Inf 不得写进窗口");
+        assert!(after.source_start_sec.is_finite());
+        assert!(after.source_end_sec.is_finite());
+
+        // 合法的平移仍然生效（护栏不能把正常路径一起挡掉）。
+        state.set_clip_state(
+            &clip,
+            None,
+            None,
+            None,
+            Some(before_start + 0.5),
+            Some(before_end + 0.5),
+            None,
+            None,
+            None,
+            None,
+        );
+        let moved = state.clips.iter().find(|c| c.id == clip).unwrap();
+        assert!((moved.source_start_sec - (before_start + 0.5)).abs() < 1e-9);
+    }
+}

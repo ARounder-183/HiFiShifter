@@ -141,9 +141,24 @@ export function computeSlipWindow(
 ): { sourceStartSec: number; sourceEndSec: number } | null {
     if (!Number.isFinite(deltaSec)) return null;
     const v = readSlipClip(clip);
+    /*
+     * 【为什么必须夹住平移量】Slip 的平移量来自「指针位移 ÷ pxPerSec × 速率」，
+     * 而指针位移在 Alt+拖拽时可以是任意值（甩出窗口、合成事件的巨大 delta、
+     * 缩放极小时的 1px = 数秒）。不夹的话，一次误拖就能把窗口推到 ±1e6 之外，
+     * 随后所有「源域 ↔ 工程域」的换算都在天文数字上做浮点减法 —— 精度丢光之后
+     * 下游会拿到 NaN/Inf（崩溃或整块画面消失）。
+     *
+     * 【为什么上限是 ±1e6 而不是「内容时长的几倍」】Slip 本来就是**无界**的：
+     * 把窗口推到素材之外，越界部分渲染静音（前导/尾部对称），这是 REAPER 的
+     * 既定语义，也是既有门禁「任意大位移都如实换算」钉住的行为。真正的危险只有
+     * 天文数字带来的浮点精度丢失 —— 因此上限取内核里同一个 ±1e6（两端口径一致），
+     * 既不挡正常 Slip，也不让 NaN/Inf 的邻居溜进来。
+     */
+    const limit = 1_000_000;
+    const clampedDeltaSec = Math.max(-limit, Math.min(limit, deltaSec));
     // 方向语义：倒放的播放时间轴是镜像的，源窗口必须沿指针反方向平移。
     const dir = v.reversed ? -1 : 1;
-    const deltaSrcSec = deltaSec * v.playbackRate * dir;
+    const deltaSrcSec = clampedDeltaSec * v.playbackRate * dir;
     let nextSourceStart = v.sourceStartSec + deltaSrcSec;
     let nextSourceEnd = v.sourceEndSec + deltaSrcSec;
 
@@ -163,5 +178,13 @@ export function computeSlipWindow(
     }
     // 其余分支：只做整体平移（保持跨度）。
 
+    /*
+     * 【最后一道闸】任何非有限值都不得离开本函数。
+     *
+     * 上游（内核手势 / 旧 DOM 拖拽）会把结果直接写进 set_clip_state；NaN 进了
+     * 内核虽然被 is_finite 挡下，但「什么都没发生」与「拖不动」在用户眼里是同一
+     * 件事 —— 不如在这里明确拒绝这一帧，让拖拽继续用上一帧的合法窗口。
+     */
+    if (!Number.isFinite(nextSourceStart) || !Number.isFinite(nextSourceEnd)) return null;
     return { sourceStartSec: nextSourceStart, sourceEndSec: nextSourceEnd };
 }

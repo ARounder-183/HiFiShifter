@@ -269,11 +269,17 @@ export function projectToSource(window: MidiItemWindow, projectSec: number): num
     if (local < -EPS || local > window.projectLengthSec + EPS) return null;
     if (window.sourceSpanSec <= EPS) return null;
     if (window.loopEnabled) {
+        /*
+         * 【先乘 rate 再取模】`local` 是**工程域**秒，`cycle` 是**源域**秒。
+         * 旧实现直接对 `local` 取模，等于把"工程域的周期"当成"源域的周期" ——
+         * rate ≠ 1 时两个域的周期差一个倍数，逆映射因此不成立（点击定位与播放头
+         * 各偏一段，且偏移随片段位置线性增大）。
+         *
+         * 正解与 `sourceToProject` 严格互逆：源域偏移 = 工程域偏移 × rate。
+         */
         const cycle = midiLoopCycleSec(window);
-        const offset = ((local % cycle) + cycle) % cycle;
-        return window.reversed
-            ? window.sourceEndSec - offset * window.playbackRate
-            : window.sourceStartSec + offset * window.playbackRate;
+        const offset = (((local * window.playbackRate) % cycle) + cycle) % cycle;
+        return window.reversed ? window.sourceEndSec - offset : window.sourceStartSec + offset;
     }
     const offset = local * window.playbackRate;
     return window.reversed ? window.sourceEndSec - offset : window.sourceStartSec + offset;
