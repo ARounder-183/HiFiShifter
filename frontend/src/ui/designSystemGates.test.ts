@@ -1564,3 +1564,40 @@ test("参数编辑器工具条的图标按钮一律声明 emphasis", () => {
             "若确有例外，请在本用例里登记豁免并写明理由",
     ).toEqual([]);
 });
+
+/*
+ * ── 测试文件名必须指向它测的那个模块 ────────────────────────────────────────
+ *
+ * 【为什么】`strokeCommit.test.tsx` 测的是 `useLiveParamEditing` —— 文件名里没有
+ * 任何被测对象的名字，于是没人能从文件名判断"改这个模块要跑哪一份测试"。而它恰恰
+ * 是预览与提交之间唯一的那道门：读它的人可能只有一次机会，而名字什么都没说。
+ *
+ * 【判据】`<模块名>[.<场景>].test.tsx` 的 `<模块名>` 必须在同目录存在同名源文件。
+ * 只看 `pianoRoll` 子树：那里是这条债的发生地，也是测试与实现一对一最严格的地方；
+ * 全仓推行需要先给"一个测试测多个模块"的合法情形定一条规则，那是另一件事。
+ */
+test("测试文件名必须指向同目录里真实存在的模块", () => {
+    const root = join("src", "components", "layout", "pianoRoll");
+    const missing: string[] = [];
+    const visit = (dir: string): void => {
+        for (const entry of readdirSync(dir)) {
+            const full = join(dir, entry);
+            if (statSync(full).isDirectory()) {
+                visit(full);
+                continue;
+            }
+            if (!/\.test\.tsx$/.test(entry)) continue;
+            const moduleName = entry.slice(0, -".test.tsx".length).split(".")[0]!;
+            const candidates = [`${moduleName}.ts`, `${moduleName}.tsx`];
+            if (!candidates.some((name) => existsSync(join(dir, name)))) {
+                missing.push(`${full} → 找不到 ${moduleName}.ts(x)`);
+            }
+        }
+    };
+    visit(root);
+    expect(
+        missing,
+        "测试文件名必须包含被测模块名（例如 useLiveParamEditing.commit.test.tsx），" +
+            "并在文件头写明它测的是谁",
+    ).toEqual([]);
+});

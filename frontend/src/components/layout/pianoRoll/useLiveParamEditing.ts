@@ -7,6 +7,7 @@ import { paramWindowScope } from "./paramWindowKey";
 import { clampParamWriteValue } from "./paramRanges";
 import { createLiveEditOverride, liveEditCaughtUp, projectLiveEdit } from "./strokeBuffer";
 import type { LiveEditOverride, StrokeBuffer } from "./strokeBuffer";
+import { readDenseRange, runStrokePostProcessors } from "./strokePostProcess";
 import type { ParamName, ParamViewSegment, StrokeMode, StrokePoint } from "./types";
 import type { GainAudition } from "../../../features/session/gainAudition";
 
@@ -135,6 +136,14 @@ export function useLiveParamEditing(args: {
 
     bumpRefreshToken: () => void;
     invalidate: () => void;
+    /**
+     * 绘制工具的平滑度（0..100）。0 = 不跑后处理，与「没有这条链」逐值相同。
+     *
+     * 【为什么强度进提交层而不是留在交互层】后处理已经是提交的一个阶段
+     *（见 `strokePostProcess.ts` 的头注）：预览与提交共用同一份结果，
+     * 因此强度必须在提交能读到的地方，而不是在调用方跑一遍再补一次写。
+     */
+    drawSmoothnessPercent?: number;
     /** 音量自动化笔画的瞬时试听（可选；测试/纯编辑路径不传）。 */
     audition?: GainAudition;
 }) {
@@ -145,6 +154,7 @@ export function useLiveParamEditing(args: {
         paramView,
         bumpRefreshToken,
         invalidate,
+        drawSmoothnessPercent = 0,
         audition,
     } = args;
 
@@ -488,6 +498,52 @@ export function useLiveParamEditing(args: {
                     replayStrokePoints(replayed, uniq, clampLiveValue);
                     source = replayed;
                 }
+                /*
+                 * ── 后处理（平滑）：**在取段之前**跑，并把结果写回缓冲 ──
+                 *
+                 * 【为什么必须在这里】缓冲就是用户看到的那条曲线。后处理写回缓冲之后，
+                 * 松手那一帧的画面与即将提交的值**逐值相同**（I-P1），于是占位覆盖层
+                 * 能立刻被 `liveEditCaughtUp` 判定为追平并撤下 —— 而不是像旧实现那样
+                 * 留在屏幕上"平滑前"的毛边线，等下一次刷新才消失。
+                 *
+                 * 【为什么不需要读回】旧实现要 `getParamFrames` 读一次才能知道"现在是多少"。
+                 * 缓冲已经知道：它就是这一笔写进去的全部帧。零次读回（I-P2）。
+                 *
+                 * 【为什么整段一起跑】高斯平滑需要整段上下文。先分段再平滑，各段边界会
+                 * 各自 trend 延拓，接缝处出现台阶。
+                 */
+                if (mode === "draw") {
+                    const range = readDenseRange(source, minF, maxF);
+                    if (range !== null) {
+                        const processed = runStrokePostProcessors(range.dense, {
+                            param: editParam,
+                            framePeriodMs:
+                                Number(paramViewRef.current?.framePeriodMs) ||
+                                Number(pv?.framePeriodMs) ||
+                                5,
+                            minFrame: minF,
+                            maxFrame: maxF,
+                            strength: drawSmoothnessPercent,
+                            clamp: clampLiveValue,
+                        });
+                        if (processed !== null) {
+                            /*
+                             * 只写回**原本被覆盖**的帧：`defined` 掩码保证不给没画过的帧
+                             * 发明值（步长 > 1 的窗口里缓冲本来就有洞）。
+                             */
+                            source.write(
+                                minF,
+                                processed.map((value, index) =>
+                                    range.defined[index] === true ? value : undefined,
+                                ),
+                                { clamp: clampLiveValue },
+                            );
+                            // 缓冲原地更新 ⇒ 必须显式通知画布（签名靠版本号）。
+                            if (live !== null && live.buffer === source) touchLiveEdit(live);
+                            invalidate();
+                        }
+                    }
+                }
                 // 分段提交之前先取快照：段间有 await，期间用户可能已经开始下一笔，
                 // 那时缓冲会继续增长，不该被算进这一笔。
                 const segments = source.segments(MAX_FRAMES_PER_WRITE);
@@ -544,6 +600,7 @@ export function useLiveParamEditing(args: {
             pitchEnabled,
             paramView,
             clampLiveValue,
+            drawSmoothnessPercent,
             invalidate,
             bumpRefreshToken,
             clearLiveEditOverride,

@@ -38,7 +38,6 @@ type CanvasPointerDownDeps = Pick<
     | "applyEdgeScrollLeft"
     | "applyValueScrollCenter"
     | "applyMorphOverlayPreview"
-    | "applyPostStrokeSmoothing"
     | "applyVibratoChoice"
     | "applyVibratoReset"
     | "axisFromRefs"
@@ -177,7 +176,6 @@ export function handleCanvasPointerDown(
         applyEdgeScrollLeft,
         applyValueScrollCenter,
         applyMorphOverlayPreview,
-        applyPostStrokeSmoothing,
         applyVibratoChoice,
         applyVibratoReset,
         axisFromRefs,
@@ -908,7 +906,6 @@ export function handleCanvasPointerDown(
         handleVibratoPointerDown(
             {
                 applyDenseToLiveEdit,
-                applyPostStrokeSmoothing,
                 applyVibratoChoice,
                 applyVibratoReset,
                 buildVibratoDense,
@@ -961,7 +958,6 @@ export function handleCanvasPointerDown(
         handleFreehandPointerDown(
             {
                 applyDenseToLiveEdit,
-                applyPostStrokeSmoothing,
                 clearActivePointerGestureEnd,
                 commitStroke,
                 createFineAdjustedPointerState,

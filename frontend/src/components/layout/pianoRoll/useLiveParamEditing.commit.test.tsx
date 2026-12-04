@@ -1,21 +1,30 @@
 // @vitest-environment jsdom
+/*
+ * 被测模块：`useLiveParamEditing`（文件里只有它一个被测对象）。
+ *
+ * 【为什么文件名必须包含被测模块名】它此前叫 `strokeCommit.test.tsx` —— 名字里没有
+ * 任何被测对象，于是没人能从文件名判断"改这个模块要跑哪一份测试"，而它恰恰是
+ * 预览与提交之间唯一的那道门。`designSystemGates` 里有一条源码门禁钉住这条约定。
+ */
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const { setParamFrames, restoreParamFrames } = vi.hoisted(() => ({
+const { setParamFrames, restoreParamFrames, getParamFrames } = vi.hoisted(() => ({
     setParamFrames: vi.fn(async (..._args: unknown[]) => ({ ok: true })),
     restoreParamFrames: vi.fn(async (..._args: unknown[]) => ({ ok: true })),
+    getParamFrames: vi.fn(async (..._args: unknown[]) => ({ ok: true })),
 }));
 
 vi.mock("../../../services/api", () => ({
     paramsApi: {
         setParamFrames: (...args: unknown[]) => setParamFrames(...args),
         restoreParamFrames: (...args: unknown[]) => restoreParamFrames(...args),
+        getParamFrames: (...args: unknown[]) => getParamFrames(...args),
     },
 }));
 
-import { projectLiveEdit } from "./strokeBuffer";
+import { liveEditCaughtUp, projectLiveEdit } from "./strokeBuffer";
 import { useLiveParamEditing } from "./useLiveParamEditing";
 import type { ParamViewSegment } from "./types";
 
@@ -60,7 +69,7 @@ function view(key: string, startFrame: number, edit: number[]): ParamViewSegment
     };
 }
 
-async function harness(initial: ParamViewSegment) {
+async function harness(initial: ParamViewSegment, drawSmoothnessPercent = 0) {
     let live!: ReturnType<typeof useLiveParamEditing>;
     function Harness({ paramView }: { paramView: ParamViewSegment }) {
         live = useLiveParamEditing({
@@ -70,6 +79,7 @@ async function harness(initial: ParamViewSegment) {
             paramView,
             bumpRefreshToken: () => {},
             invalidate: () => {},
+            drawSmoothnessPercent,
         });
         return null;
     }
@@ -324,5 +334,101 @@ describe("提交后的占位覆盖层", () => {
 
         expect(Array.from(writtenFrames().keys())).toEqual([2]);
         expect(writtenFrames().get(2)).toBe(1.8);
+    });
+});
+
+/*
+ * ── I-P1 / I-P2：后处理是**提交的一个阶段**，不是提交之后的一步 ──────────────
+ *
+ * 旧实现（`applyPostStrokeSmoothing`）在 `commitStroke` 之后读一次后端、平滑、
+ * 再写一次后端。于是覆盖层里留着**平滑前**的值、后端是**平滑后**的值，
+ * `liveEditCaughtUp` 永远不成立 —— 占位层撤不下来，松手后屏幕上仍是那条毛边线，
+ * 直到下一次刷新才消失（报告 1 的全部现象）。
+ *
+ * 修法之后这两条必须同时成立：**预览逐帧等于提交**（I-P1），**读回次数为 0**（I-P2）。
+ */
+describe("useLiveParamEditing：后处理进提交（I-P1 / I-P2）", () => {
+    it("★ 平滑之后预览与提交逐值相同，且当帧就判定为追平", async () => {
+        const pv = view("v2|track|volume|0|12|1", 0, new Array<number>(12).fill(0.5));
+        const h = await harness(pv, 100);
+
+        // 一条台阶：平滑之后必然变成斜坡。若平滑发生在提交之后，预览会停在台阶上。
+        const dense = [1.8, 1.8, 1.8, 1.8, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4];
+        await act(async () => {
+            h.getLive().applyDenseToLiveEdit(pv, 0, dense, 0, 11, "draw");
+        });
+        await act(async () => {
+            await h.getLive().commitStroke(
+                [
+                    { frame: 0, value: 1.8 },
+                    { frame: 11, value: 0.4 },
+                ],
+                "draw",
+            );
+        });
+
+        // I-P2：整条路径零次读回。
+        expect(getParamFrames).not.toHaveBeenCalled();
+
+        const written = writtenFrames();
+        expect(written.size).toBe(12);
+        // 平滑真的发生了：台阶被抹成斜坡。
+        expect(written.get(4)).not.toBe(dense[4]);
+
+        const live = h.getLive().liveEditOverrideRef.current;
+        expect(live).not.toBeNull();
+        // I-P1：画布读到的投影值 == 后端收到的值，逐帧相同。
+        const projected = Array.from(projectLiveEdit(live!, pv));
+        for (let frame = 0; frame < 12; frame += 1) {
+            expect(projected[frame]).toBeCloseTo(written.get(frame)!, 9);
+        }
+
+        // 后端回读 = 提交值 ⇒ 占位层当帧就能撤下（旧实现里这一步永远为 false）。
+        const snapshot: ParamViewSegment = {
+            ...pv,
+            edit: pv.edit.map((base, index) => written.get(index) ?? base),
+        };
+        expect(liveEditCaughtUp(live!, snapshot)).toBe(true);
+        expect(h.getLive().clearCommittedLiveEditOverrideIfCaughtUp(snapshot)).toBe(true);
+    });
+
+    it("平滑度 0 ⇒ 提交值与笔画逐值相同（不引入任何后处理痕迹）", async () => {
+        const pv = view("v2|track|volume|0|6|1", 0, new Array<number>(6).fill(0.5));
+        const h = await harness(pv, 0);
+        const dense = [1.0, 1.1, 1.2, 1.3, 1.4, 1.5];
+        await act(async () => {
+            h.getLive().applyDenseToLiveEdit(pv, 0, dense, 0, 5, "draw");
+        });
+        await act(async () => {
+            await h.getLive().commitStroke(
+                [
+                    { frame: 0, value: 1.0 },
+                    { frame: 5, value: 1.5 },
+                ],
+                "draw",
+            );
+        });
+        expect(getParamFrames).not.toHaveBeenCalled();
+        const written = writtenFrames();
+        expect(Array.from({ length: 6 }, (_, index) => written.get(index))).toEqual(dense);
+    });
+
+    it("后处理只改被笔画覆盖的帧，不碰窗口里其它帧", async () => {
+        const pv = view("v2|track|volume|0|8|1", 0, new Array<number>(8).fill(0.5));
+        const h = await harness(pv, 100);
+        await act(async () => {
+            h.getLive().applyDenseToLiveEdit(pv, 2, [1.8, 0.2, 1.8], 2, 4, "draw");
+        });
+        await act(async () => {
+            await h.getLive().commitStroke(
+                [
+                    { frame: 2, value: 1.8 },
+                    { frame: 4, value: 1.8 },
+                ],
+                "draw",
+            );
+        });
+        const written = writtenFrames();
+        expect(Array.from(written.keys()).sort((a, b) => a - b)).toEqual([2, 3, 4]);
     });
 });

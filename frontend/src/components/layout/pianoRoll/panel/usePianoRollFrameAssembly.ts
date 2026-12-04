@@ -273,6 +273,9 @@ export function usePianoRollFrameAssembly({
         paramView,
         bumpRefreshToken,
         invalidate,
+        // 平滑度是**提交期**的输入（见 `strokePostProcess.ts`）：预览与提交共用
+        // 同一份结果，因此它必须在这里进，而不是在交互层跑完再补一次写。
+        drawSmoothnessPercent: s.edgeSmoothnessPercent,
         audition: gainAudition,
     });
 
