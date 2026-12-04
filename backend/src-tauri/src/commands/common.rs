@@ -61,8 +61,13 @@ pub(crate) fn guard_command<T>(name: &str, fallback: T, f: impl FnOnce() -> T) -
      * 早已结束的命令上 —— 下一次挂起会被归因到完全无关的地方。
      */
     crate::diagnostics::main_thread_beat::enter_command(name);
+    let started = std::time::Instant::now();
     let result = catch_unwind(AssertUnwindSafe(f));
+    let elapsed = started.elapsed();
     crate::diagnostics::main_thread_beat::leave_command();
+    // 【为什么在这里计时】同步命令内联跑在窗口消息泵线程上，"它花了多久"此前
+    // 完全没有观测 —— 现场只看到日志断掉，看不到是哪一条把泵按住了。
+    crate::diagnostics::main_thread_beat::note_slow_command(name, elapsed);
     match result {
         Ok(v) => v,
         Err(_) => {
