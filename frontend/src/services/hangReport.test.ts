@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
     createIdbHangJournal,
     createMemoryHangJournal,
+    HANG_TRACE_MAX_RECORDS,
     reportPendingHangs,
     type HangRecord,
 } from "./hangReport";
@@ -192,6 +193,65 @@ describe("reportPendingHangs", () => {
         });
         // 报完即清：下一次启动不会重复报。
         expect(await journal.takeAll()).toEqual([]);
+    });
+
+    it("★ 上报里带**整条阶段序列**：只报最长的一条回答不了「前面刚换过阶段」", async () => {
+        /*
+         * 2026-12-05 的三次现场都只有单条读数，于是每一轮都只能猜「是那个阶段
+         * 自己算不完，还是它前面刚刚换过一次」。序列把这一步变成读出来的事实。
+         */
+        const journal = createMemoryHangJournal([
+            {
+                ...sample,
+                stage: "pianoroll.fetch",
+                stageId: 3,
+                depth: 0,
+                detectedAt: 1_700_000_000_000,
+                elapsedMs: 900,
+            },
+            {
+                ...sample,
+                stage: "slip.preview",
+                stageId: 1,
+                depth: 0,
+                detectedAt: 1_700_000_001_000,
+                elapsedMs: 4_000,
+            },
+            {
+                ...sample,
+                stage: "slip.preview",
+                stageId: 1,
+                depth: 0,
+                detectedAt: 1_700_000_005_000,
+                elapsedMs: 68_000,
+            },
+        ]);
+        const log = vi.fn();
+        await reportPendingHangs(journal, log);
+        const detail = log.mock.calls[0][1] as Record<string, unknown>;
+        expect(detail.trace).toEqual([
+            "pianoroll.fetch#3@900ms",
+            "slip.preview#1@4000ms",
+            "slip.preview#1@68000ms",
+        ]);
+        // 起点必须是最早那条的判定时刻 —— 它才是「主线程从什么时候开始不动」。
+        expect(detail.firstDetectedAt).toBe(1_700_000_000_000);
+    });
+
+    it("阶段序列有条数上限（日志本会跨进程存活，不能把日志撑爆）", async () => {
+        const many = Array.from({ length: HANG_TRACE_MAX_RECORDS + 10 }, (_, index) => ({
+            ...sample,
+            detectedAt: 1_700_000_000_000 + index * 1_000,
+            elapsedMs: 1_000 + index * 100,
+        }));
+        const log = vi.fn();
+        await reportPendingHangs(createMemoryHangJournal(many), log);
+        const detail = log.mock.calls[0][1] as Record<string, unknown>;
+        expect(detail.trace).toHaveLength(HANG_TRACE_MAX_RECORDS);
+        // 保留的是**最后**若干条：挂起前的那几秒才是现场。
+        expect((detail.trace as string[])[HANG_TRACE_MAX_RECORDS - 1]).toBe(
+            "midi.sourceLine#6+1@" + (1_000 + (HANG_TRACE_MAX_RECORDS + 9) * 100) + "ms",
+        );
     });
 
     it("主线程恢复的那一次标 recovered=true", async () => {

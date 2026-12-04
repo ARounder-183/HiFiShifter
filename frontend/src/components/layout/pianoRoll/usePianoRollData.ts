@@ -2,7 +2,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ParamAuthoritySnapshot } from "./paramBlockTransaction";
 import { createDebugLogger } from "../../../utils/debugLog";
-import { shouldAcceptParamPayload, shouldClearParamRefresh } from "./paramRefreshPolicy";
+import {
+    FORCED_PARAM_REFRESH_MIN_INTERVAL_MS,
+    shouldAcceptParamPayload,
+    shouldClearParamRefresh,
+    shouldIssueParamRequest,
+    shouldStartForcedParamRefresh,
+} from "./paramRefreshPolicy";
 
 import type { ParamFramesPayload } from "../../../types/api";
 import { paramsApi } from "../../../services/api";
@@ -259,6 +265,20 @@ export function usePianoRollData(args: {
 
     const [forceParamFetchToken, setForceParamFetchToken] = useState(0);
     const lastAppliedForceParamFetchTokenRef = useRef(0);
+    /**
+     * 已在飞的**主参数**窗口身份（`paramKey`）；`null` = 没有在飞。
+     *
+     * 见 `paramRefreshPolicy.shouldIssueParamRequest`：强制刷新跳过 75 ms 去抖，
+     * 连续手势里同一窗口会一帧一次地打出去，而回包只认最后一个 —— 前面那些
+     * IPC 与反序列化全是白烧的。
+     */
+    const inFlightParamKeyRef = useRef<string | null>(null);
+    /** 在飞期间又来了同一窗口的请求：落地后**补一次**（合并成一次尾随取数）。 */
+    const pendingParamRefetchRef = useRef(false);
+    /** 上一次强制刷新的墙钟时刻（0 = 从未）。见 `shouldStartForcedParamRefresh`。 */
+    const lastForcedRefreshAtRef = useRef(0);
+    /** 被节流合并掉的尾随刷新定时器。 */
+    const forcedRefreshTimerRef = useRef<number | null>(null);
 
     // Force parameter refresh when the session state changes meaningfully (undo/redo/timeline edits).
     // 同时清除旧曲线数据，避免旧数据在新数据到达前短暂显示（也修复初次导入后曲线不显示的问题）。
@@ -295,9 +315,55 @@ export function usePianoRollData(args: {
             setReferencePitchViews({});
             setPitchEditUserModified(null);
             setPitchEditBackendAvailable(null);
+            // 换作用域是**离散事件**：它必须立刻生效，不能被下面的节流推迟。
+            lastForcedRefreshAtRef.current = 0;
         }
-        setForceParamFetchToken((x) => x + 1);
+        /*
+         * 【节流：连续手势不得逐帧强制取数】
+         *
+         * 这个 effect 的依赖是 `paramsEpoch`，而它由**任何**时间线更新递增。
+         * Slip / 拉伸 / 交叉淡化在每一帧都提交一次，于是这里曾经逐帧
+         * `setForceParamFetchToken(+1)`；而强制刷新会跳过 75 ms 去抖、无视
+         * 「已覆盖可见区」，直接发一次最多 60 000 采样点的 `get_param_frames`。
+         * 现场读数：同一 `paramKey` 每秒 6 次（`ui.fetch.repeat`）、后端每秒
+         * 4~14 次 `get_param_frames`，面板被压到 3~5 fps。
+         *
+         * 合并策略：窗口内只记一次**尾随**刷新。离散编辑（提交 / 撤销 / 回填）
+         * 距上一次刷新远超 120 ms，因此手感上仍然是立即刷新。
+         */
+        const now = Date.now();
+        if (
+            shouldStartForcedParamRefresh({
+                nowMs: now,
+                lastStartedAtMs: lastForcedRefreshAtRef.current,
+            })
+        ) {
+            lastForcedRefreshAtRef.current = now;
+            setForceParamFetchToken((x) => x + 1);
+            return;
+        }
+        // 已有一个尾随在排队：合并进去，不要再排第二个。
+        if (forcedRefreshTimerRef.current !== null) return;
+        const wait = Math.max(
+            0,
+            FORCED_PARAM_REFRESH_MIN_INTERVAL_MS - (now - lastForcedRefreshAtRef.current),
+        );
+        forcedRefreshTimerRef.current = window.setTimeout(() => {
+            forcedRefreshTimerRef.current = null;
+            lastForcedRefreshAtRef.current = Date.now();
+            setForceParamFetchToken((x) => x + 1);
+        }, wait);
     }, [paramsEpoch, rootTrackId, editParam]);
+
+    // 卸载时清掉尾随刷新：它会在已卸载的组件上 setState。
+    useEffect(() => {
+        return () => {
+            if (forcedRefreshTimerRef.current !== null) {
+                window.clearTimeout(forcedRefreshTimerRef.current);
+                forcedRefreshTimerRef.current = null;
+            }
+        };
+    }, []);
 
     // 监听 pitch_orig_updated 事件，触发曲线刷新。
     // 注意：分析进度状态（started/progress）由全局 PitchAnalysisProvider 统一管理。
@@ -743,6 +809,26 @@ export function usePianoRollData(args: {
 
         if (shouldFetchParam) {
             void (async () => {
+                /*
+                 * 【同一窗口已经在飞 ⇒ 不再发第二次，只记一次尾随补取】
+                 *
+                 * 强制刷新跳过 75 ms 去抖，因此连续手势里同一 `paramKey` 会一帧一次
+                 * 地打出去。而回包只认最后一个（`fetchReqIdRef` 仲裁）：前面那些
+                 * IPC、后端的曲线现算、以及前端的反序列化全是白烧的。
+                 *
+                 * 只合并**同一窗口**：换窗口（滚动 / 缩放 / 切参数）必须立刻发，
+                 * 否则画面会停在上一个窗口的数据上。
+                 */
+                if (
+                    !shouldIssueParamRequest({
+                        requestedKey: paramKey,
+                        inFlightKey: inFlightParamKeyRef.current,
+                    })
+                ) {
+                    pendingParamRefetchRef.current = true;
+                    return;
+                }
+                inFlightParamKeyRef.current = paramKey;
                 // 复用外层已读取的 debug 开关，避免每次取数都同步访问 localStorage
                 const debugEnabled = debug;
                 beginLoading();
@@ -881,7 +967,15 @@ export function usePianoRollData(args: {
                 } catch {
                     // ignore
                 } finally {
+                    if (inFlightParamKeyRef.current === paramKey) {
+                        inFlightParamKeyRef.current = null;
+                    }
                     endLoading();
+                    // 在飞期间被合并掉的那次：现在补发一次（只补一次）。
+                    if (pendingParamRefetchRef.current) {
+                        pendingParamRefetchRef.current = false;
+                        void Promise.resolve().then(() => refreshVisible());
+                    }
                 }
             })();
         }

@@ -273,6 +273,34 @@ function applyTimelineStateInner(
             midiFillGaps: clip.midi_fill_gaps ?? false,
             midiTakeNoteData: (() => {
                 const raw = clip.midi_take_note_data;
+                const previousClip = oldClipsById.get(clip.id);
+                /*
+                 * 【内容哈希没变 ⇒ 直接复用上一份音符数组】
+                 *
+                 * 每份快照都会把 midi_take_note_data 逐音符映射成新对象（下面是
+                 * raw.map）。一条 115 s 的 MIDI Take 有几千枚音符，而**快照的频率
+                 * 由手势决定**：Slip / 拉伸 / 交叉淡化每一帧都会推一次时间线，
+                 * 快照一旦落地就是几千个对象的分配 + 一次全量几何重建。
+                 *
+                 * 更贵的是**引用身份**：pitchCurve.getCachedMidiCurve 用
+                 * WeakMap<notes 数组, ...> 做缓存键、clipFacts 与
+                 * buildMidiClipPreview 也都按音符数组的引用判等价。每次映射出新
+                 * 数组 ⇒ 这些缓存**永远不命中**，于是每帧都要把整条片段的音符几何
+                 * 重算一遍。复用同一个数组之后，只要窗口没变就真的是零成本。
+                 *
+                 * 判据只用**内容哈希**（后端在 take 内容变化时必然换它）加一条
+                 * 长度校验，不比较任何时间线字段 —— 移动 / Slip / 变速都不改变音符
+                 * 内容，因此都不该让缓存失效。
+                 */
+                if (
+                    raw &&
+                    previousClip?.midiTakeNoteData != null &&
+                    clip.midi_take_content_hash != null &&
+                    previousClip.midiTakeContentHash === clip.midi_take_content_hash &&
+                    previousClip.midiTakeNoteData.length === raw.length
+                ) {
+                    return previousClip.midiTakeNoteData;
+                }
                 if (raw) {
                     return raw.map(
                         (n: {

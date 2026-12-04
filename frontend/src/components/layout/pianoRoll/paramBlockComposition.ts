@@ -533,13 +533,68 @@ function coverIntervalsForBase(
     return intervals;
 }
 
+/**
+ * 「已占用区间」集合：**有序、互不重叠、已合并**。
+ *
+ * 【为什么必须维持这三条不变量 —— 这是一个真实的卡死点】
+ * `composeParamBlockView` 的主循环是「按优先级依次摆放候选块，每个块减掉已经
+ * 占用的区间」。原先 `occupied` 是一个**无序、可重叠、只增不减**的数组，`subtract`
+ * 每次都从头扫一遍，于是复杂度是 O(候选块²)，并且每次内层循环都分配数组。
+ *
+ * 一条 115 s、4000 枚音符的 MIDI Take 会生成约 4000 个 auto 块 ⇒ 约 800 万次内层
+ * 迭代 + 上百万次分配。实测（Chromium CPU profile）：单帧主线程 **1.25 s**，其中
+ * `subtract` 自耗时占 23 %、GC 另占 4 %。而 Slip 是**每帧**走一遍 —— 这就是
+ * 「按住 Alt 拖 MIDI Take 会把窗口拖到无响应」的直接原因。
+ *
+ * 维持不变量之后，`subtract` 用二分找到第一个可能相交的区间，再顺序走完与之相交
+ * 的那几个（实际通常 0~2 个）：O(log n + 相交数)。
+ */
+type Coverage = Array<[number, number]>;
+
+/** 二分：第一个「终点 > start」的区间下标（前面的都不可能相交）。 */
+function firstOverlapping(coverage: readonly [number, number][], start: number): number {
+    let lo = 0;
+    let hi = coverage.length;
+    while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (coverage[mid]![1] <= start) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+/** 把一个区间并入有序集合（合并所有相交 / 相邻的邻居）。 */
+function insertCoverage(coverage: Coverage, start: number, end: number): void {
+    if (!(end > start)) return;
+    const from = firstOverlapping(coverage, start);
+    let mergedStart = start;
+    let mergedEnd = end;
+    let to = from;
+    for (let index = from; index < coverage.length; index += 1) {
+        const [a, b] = coverage[index]!;
+        if (a > mergedEnd) break;
+        if (a < mergedStart) mergedStart = a;
+        if (b > mergedEnd) mergedEnd = b;
+        to = index + 1;
+    }
+    if (to > from) coverage.splice(from, to - from, [mergedStart, mergedEnd]);
+    else coverage.splice(from, 0, [mergedStart, mergedEnd]);
+}
+
+/**
+ * 从 `[start, end)` 里减掉 `occupied`（必须满足上面的三条不变量）。
+ *
+ * 语义与旧实现逐条一致：返回仍被覆盖的那些子区间，升序。
+ */
 function subtract(
     start: number,
     end: number,
     occupied: readonly [number, number][],
 ): Array<[number, number]> {
-    let pieces: Array<[number, number]> = [[start, end]];
-    for (const [a, b] of occupied) {
+    const pieces: Array<[number, number]> = [[start, end]];
+    for (let index = firstOverlapping(occupied, start); index < occupied.length; index += 1) {
+        const [a, b] = occupied[index]!;
+        if (a >= end) break;
         const next: Array<[number, number]> = [];
         for (const [s, e] of pieces) {
             if (b <= s || a >= e) {
@@ -549,10 +604,29 @@ function subtract(
             if (s < a) next.push([s, a]);
             if (e > b) next.push([b, e]);
         }
-        pieces = next;
+        pieces.length = 0;
+        pieces.push(...next);
         if (pieces.length === 0) break;
     }
     return pieces;
+}
+
+/** 把任意区间列表规约成上面的不变量形态（排序 + 一次线性合并）。 */
+function toCoverage(intervals: readonly [number, number][]): Coverage {
+    const sorted = intervals
+        .filter(([start, end]) => end > start)
+        .map(([start, end]) => [start, end] as [number, number])
+        .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const coverage: Coverage = [];
+    for (const [start, end] of sorted) {
+        const last = coverage[coverage.length - 1];
+        if (last !== undefined && start <= last[1]) {
+            if (end > last[1]) last[1] = end;
+            continue;
+        }
+        coverage.push([start, end]);
+    }
+    return coverage;
 }
 
 function basePieceCandidate(
@@ -740,7 +814,7 @@ export function composeParamBlockView(
     const candidates: Candidate[] = [];
     for (const base of baseCandidates(orderedClips, fp)) {
         const covers = coverIntervalsForBase(base, orderedClips, edits, fp);
-        for (const [start, end] of subtract(base.start, base.end, covers)) {
+        for (const [start, end] of subtract(base.start, base.end, toCoverage(covers))) {
             if (end <= start) continue;
             if (start === base.start && end === base.end) {
                 candidates.push(base);
@@ -764,11 +838,15 @@ export function composeParamBlockView(
             b.zOrder - a.zOrder ||
             a.id.localeCompare(b.id),
     );
-    const occupied: Array<[number, number]> = [];
+    /*
+     * `occupied` 必须维持「有序、互不重叠、已合并」三条不变量 ——
+     * 否则这里就是 O(候选块²)（见 `Coverage` 的说明）。
+     */
+    const occupied: Coverage = [];
     const accepted: Candidate[] = [];
     for (const candidate of candidates) {
         const pieces = subtract(candidate.start, candidate.end, occupied);
-        occupied.push([candidate.start, candidate.end]);
+        insertCoverage(occupied, candidate.start, candidate.end);
         pieces.forEach(([start, end], index) => {
             if (end <= start) return;
             const trimmed = start !== candidate.start || end !== candidate.end || pieces.length > 1;

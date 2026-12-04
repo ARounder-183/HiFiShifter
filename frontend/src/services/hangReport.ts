@@ -50,6 +50,14 @@ const STORE = "hang";
 /** 单次启动最多上报多少条：一条挂起会留下若干条刷新记录，没必要全部铺开。 */
 export const HANG_REPORT_MAX_RECORDS = 8;
 
+/**
+ * 一次上报里最多带多少条**阶段序列**。
+ *
+ * 【为什么要有上限】日志本会跨进程存活；如果上一次挂起反复刷新了 200 次，序列会
+ * 把这条日志撑成几 KB 的 JSON。24 条已经覆盖「挂起前最后几秒」的全部阶段切换。
+ */
+export const HANG_TRACE_MAX_RECORDS = 24;
+
 function openDatabase(factory: IDBFactory): Promise<IDBDatabase> {
     return new Promise((resolve, reject) => {
         let request: IDBOpenDBRequest;
@@ -196,6 +204,32 @@ export async function reportPendingHangs(
      * 中间读数。
      */
     const worst = rows.reduce((a, b) => (b.elapsedMs > a.elapsedMs ? b : a));
+    /*
+     * 【为什么要连整条阶段序列一起报】只报最长的那一条能回答「卡在哪个阶段」，
+     * 却回答不了「那个阶段是一直停在那里，还是它前面刚刚换过一次」。两者是
+     * 完全不同的故障：前者是那个阶段自己算不完；后者是上一个阶段把主线程交出去
+     * 之后再没回来（例如它触发的取数在微任务里连成一串）。
+     *
+     * 2026-12-05 的三次现场都只有单条读数（`slip.preview` / `history.checkpoint`），
+     * 于是每一轮都只能靠猜 —— 而序列把这一步变成读出来的事实。一次挂起最多十几条，
+     * 代价可以忽略。
+     */
+    const ordered = rows
+        .slice()
+        .sort((a, b) => a.detectedAt - b.detectedAt || a.elapsedMs - b.elapsedMs);
+    const trace = ordered
+        .slice(-HANG_TRACE_MAX_RECORDS)
+        .map(
+            (row) =>
+                row.stage +
+                "#" +
+                row.stageId +
+                (row.depth > 0 ? "+" + row.depth : "") +
+                "@" +
+                Math.round(row.elapsedMs) +
+                "ms",
+        );
+    const firstDetectedAt = ordered[0]?.detectedAt ?? worst.detectedAt;
     try {
         log("ui.hang.forensic", {
             stage: worst.stage,
@@ -203,7 +237,9 @@ export async function reportPendingHangs(
             depth: worst.depth,
             elapsedMs: Math.round(worst.elapsedMs),
             detectedAt: worst.detectedAt,
+            firstDetectedAt,
             records: rows.length,
+            trace,
             recovered,
         });
     } catch {

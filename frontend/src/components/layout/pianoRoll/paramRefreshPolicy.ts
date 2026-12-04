@@ -11,6 +11,65 @@ export function shouldClearParamRefresh(scopeChanged: boolean): boolean {
 }
 
 /**
+ * 强制刷新（`paramsEpoch` 前进）的最小间隔（毫秒）。
+ *
+ * 【为什么必须节流 —— 这是现场 3~5 fps 的直接原因】`paramsEpoch` 由**任何**时间线
+ * 更新递增（十余处），而 Slip / 拉伸 / 交叉淡化这类手势会在**每一帧**提交一次。
+ * 于是 `usePianoRollData` 的 `[paramsEpoch]` effect 曾经逐帧
+ * `setForceParamFetchToken(x => x + 1)`，而强制刷新会**跳过 75 ms 去抖**并
+ * **无视「已覆盖可见区」**，直接发一次最多 60 000 个采样点的
+ * `get_param_frames`（返回值随后还要 `.map()` 两遍并整体重建 GL 几何）。
+ *
+ * 现场日志里这一条是可直接读出来的：同一 `paramKey` 每秒 6 次
+ * （`ui.fetch.repeat`）、后端每秒 4~14 次 `get_param_frames`。面板因此被压到
+ * 3~5 fps —— 而 3~5 fps 的手势本身就离「窗口无响应」只差一次更慢的帧。
+ *
+ * 取 120 ms（≈8 Hz）的理由：单次离散编辑（提交 / 撤销 / 分析回填）距上一次刷新
+ * 通常远超过这个间隔，因此**手感上仍然是立即刷新**；只有连续手势会被合并。
+ */
+export const FORCED_PARAM_REFRESH_MIN_INTERVAL_MS = 120;
+
+/**
+ * 这一次强制刷新是否可以**立刻**发出（否则应合并成一次尾随刷新）。
+ *
+ * @param args.nowMs 当前时刻（`Date.now()`）。
+ * @param args.lastStartedAtMs 上一次强制刷新的时刻；0 / 非有限值 = 从未刷新过。
+ * @param args.minIntervalMs 间隔下限；非法值回退 {@link FORCED_PARAM_REFRESH_MIN_INTERVAL_MS}。
+ */
+export function shouldStartForcedParamRefresh(args: {
+    readonly nowMs: number;
+    readonly lastStartedAtMs: number;
+    readonly minIntervalMs?: number;
+}): boolean {
+    const min =
+        Number.isFinite(args.minIntervalMs) && (args.minIntervalMs as number) >= 0
+            ? (args.minIntervalMs as number)
+            : FORCED_PARAM_REFRESH_MIN_INTERVAL_MS;
+    if (!Number.isFinite(args.lastStartedAtMs) || args.lastStartedAtMs <= 0) return true;
+    if (!Number.isFinite(args.nowMs)) return true;
+    return args.nowMs - args.lastStartedAtMs >= min;
+}
+
+/**
+ * 同一窗口的请求**已经在飞**时，不得再发一次。
+ *
+ * 【为什么去重是独立的第二道闸】节流只能把速率压到 8 Hz，而一次宽窗口的
+ * `get_param_frames` 往返在真机上可能超过 125 ms —— 8 Hz 仍然会把请求叠起来。
+ * 叠起来的代价是双份的：后端现算两遍曲线，前端把两份结果都反序列化、只采纳最后
+ * 一份（`fetchReqIdRef` 仲裁）。因此「在飞就不再发」与节流缺一不可。
+ *
+ * @param args.requestedKey 本次要取的窗口身份（`paramKey`）。
+ * @param args.inFlightKey 已在飞的窗口身份；`null` = 没有在飞。
+ */
+export function shouldIssueParamRequest(args: {
+    readonly requestedKey: string;
+    readonly inFlightKey: string | null;
+}): boolean {
+    if (args.inFlightKey === null) return true;
+    return args.inFlightKey !== args.requestedKey;
+}
+
+/**
  * Same-window empty responses are usually a transient refresh; keep the last
  * visible curve. A different window's empty response is authoritative and must
  * replace the old window, otherwise scrolling to an empty region leaves the
