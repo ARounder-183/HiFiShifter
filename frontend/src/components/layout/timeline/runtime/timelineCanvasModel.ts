@@ -64,6 +64,7 @@ import {
 import { needsAudioPlaceholder } from "../../../../features/ara/hostAudio.js";
 import { resolveClipContentKind, type ClipContentKind } from "../../../../utils/clipContentKind.js";
 import { compareClipLayerOrder } from "../trackOverlap";
+import { withStage } from "../../../../services/mainThreadBeacon";
 
 type SparseRenderClip = {
     id: string;
@@ -880,7 +881,17 @@ function resolveClipDetails(args: {
  * @returns `drawClips` 供内核构建 GL 实例；`overlayClipIdsByTrackId` 是旧 DOM 覆盖层
  *          分工的遗留产物（内核模式下无生产消费者，见文件头说明）。
  */
-export function buildSparseClipRenderModel(args: {
+export function buildSparseClipRenderModel(
+    ...args: Parameters<typeof buildSparseClipRenderModelInner>
+): ReturnType<typeof buildSparseClipRenderModelInner> {
+    /*
+     * 阶段归因：这是「一帧里最重的一次同步工作」（逐 clip 投影 + 细节层复用表
+     * + MIDI 音高折线）。主线程卡住时，看门狗读到的阶段名就是它。
+     */
+    return withStage("timeline.buildModel", () => buildSparseClipRenderModelInner(...args));
+}
+
+function buildSparseClipRenderModelInner(args: {
     visibleTracks: Array<{ id: string; color?: string }>;
     /** 窗口首行的绝对轨道索引：clip body 画布使用内容绝对坐标绘制，
      * 竖直滚动时由 scrollTopPx 统一平移（与 DOM 内容层同帧提交）。 */

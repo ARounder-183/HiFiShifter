@@ -26,6 +26,7 @@ import {
 import { planMidiNotePreview, type MidiNotePreview } from "./midiNotePreview";
 import { planPreviewBudget, reportPreviewBudgetDegradation } from "./midiPreviewBudget";
 import { markUiAction } from "../../services/uiStallWatchdog";
+import { withStage } from "../../services/mainThreadBeacon";
 import { bakedNotesFromKernel, derivePitchRow, type BakedNoteLike } from "./pitchRow";
 import { pitchValueToY } from "./previewProjection";
 import type { MidiPitchSourceOptions } from "./pitchSource";
@@ -184,7 +185,14 @@ function mutedMaskFor(clipId: string, notes: readonly MidiNoteLike[]): string {
  * 缓存按 clip id + 内容代次 + 静音掩码 + **源窗口** + 分辨率/投影键；滚动不进入键
  * （预览是 clip 局部坐标），所以水平滚动不会重算。
  */
-export function buildMidiClipPreview(request: MidiClipPreviewRequest): MidiNotePreview {
+export function buildMidiClipPreview(
+    ...args: Parameters<typeof buildMidiClipPreviewInner>
+): ReturnType<typeof buildMidiClipPreviewInner> {
+    // 阶段归因：缓存未命中时这里会把整条片段的 MIDI 几何重建一次（Slip 的每一帧）。
+    return withStage("midi.preview.rebuild", () => buildMidiClipPreviewInner(...args));
+}
+
+function buildMidiClipPreviewInner(request: MidiClipPreviewRequest): MidiNotePreview {
     const { clip, notes, widthPx, heightPx, axis } = request;
     const window = resolveMidiClipWindow(clip, notes);
     const { sourceStartSec, lengthSec, rate, sourceEndSec: srcEnd, loopCycle } = window;
@@ -419,7 +427,18 @@ export interface MidiSourceLineSegment {
  * @param request 片段、源域音符、来源规则、横向比例、纵向投影与高度
  * @returns 按时间升序的线段（空行返回空数组）
  */
-export function buildMidiSourceLine(request: {
+export function buildMidiSourceLine(
+    ...args: Parameters<typeof buildMidiSourceLineInner>
+): ReturnType<typeof buildMidiSourceLineInner> {
+    /*
+     * 阶段归因：这条参考线在钢琴卷帘里逐帧重算，而它的平铺迭代一度**没有预算**
+     * （D-01 的现场）。把它单独标出来，是为了下一次复现能一眼区分
+     * 「卡在参考线」与「卡在音符块」。
+     */
+    return withStage("midi.sourceLine", () => buildMidiSourceLineInner(...args));
+}
+
+function buildMidiSourceLineInner(request: {
     readonly clip: MidiClipPreviewClip;
     readonly notes: readonly BakedNoteLike[];
     readonly options: MidiPitchSourceOptions;

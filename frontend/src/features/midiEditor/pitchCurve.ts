@@ -32,6 +32,7 @@
 
 import { modEuclid, resolveClipContentDurationSec } from "../../utils/loopRender";
 import { projectCurveToClip } from "./midiCurveDomain";
+import { withStage } from "../../services/mainThreadBeacon";
 
 // ========================================
 // 常量
@@ -278,16 +279,23 @@ export function getCachedMidiCurve(
             : "null");
     const hit = inner.get(key);
     if (hit) return hit;
-    const curve = generateMidiCurveFromNotes(
-        notes,
-        clipLengthSec,
-        sourceStartSec,
-        sourceEndSec,
-        playbackRate,
-        reversed,
-        fillGaps,
-        loopCycle,
-        { framePeriodMs },
+    /*
+     * 阶段归因：只在**未命中**时进入受控块。命中是绘制帧的常态，那时不该为一个
+     * 纯 Map 查找写两次信标 —— 而曲线真算起来是「逐帧数组分配 + Loop 平铺」，
+     * 正是最需要被单独指认的那一段。
+     */
+    const curve = withStage("midi.curve", () =>
+        generateMidiCurveFromNotes(
+            notes,
+            clipLengthSec,
+            sourceStartSec,
+            sourceEndSec,
+            playbackRate,
+            reversed,
+            fillGaps,
+            loopCycle,
+            { framePeriodMs },
+        ),
     );
     if (inner.size >= MIDI_CURVE_CACHE_MAX_PER_NOTES) {
         const oldest = inner.keys().next().value;

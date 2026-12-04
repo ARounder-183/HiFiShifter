@@ -3,6 +3,7 @@ import React from "react";
 import { sameKernelGhostGeometry, type KernelGhostEntry } from "./kernelGhostGeometry";
 import { useKernelGestureInteractionLock } from "./useKernelGestureInteractionLock";
 import { markUiAction } from "../../../../services/uiStallWatchdog";
+import { markStage } from "../../../../services/mainThreadBeacon";
 import { isModifierActive } from "../../../../features/keybindings/keybindingsSlice";
 import { resolveClipDragCopyMode } from "../hooks/clipDragCopyMode";
 import { copyClipsFromDrag } from "../hooks/copyClipsFromDrag";
@@ -627,6 +628,9 @@ export function useTimelineKernelSeekDrag({
                 if (Math.abs(dApplied) < 1e-12) return;
                 // Slip 的每一帧都要重算被拖片段的 MIDI 几何：卡顿探针靠这一行归因。
                 markUiAction("slip.preview");
+                // 同一件事的**跨线程**版本：主线程若在这一帧里卡死，Worker 读到的
+                // 阶段名就是它（markUiAction 只存在主线程内存里，卡死时读不到）。
+                markStage("slip.preview");
                 origin.appliedSlipSec = desiredTotal;
                 const updates: Array<{
                     clipId: string;
@@ -859,6 +863,7 @@ export function useTimelineKernelSeekDrag({
                     return;
                 }
                 markUiAction("slip.commit");
+                markStage("slip.commit");
                 dispatch(checkpointHistory());
                 // 用**交互数学结果**提交（不回读 Redux——防并发更新 / 历史归一化
                 // 把窗口值污染，与旧实现 `lastById` 同源）。

@@ -78,6 +78,7 @@ import type { BaselineMode, VibratoPreset } from "../../features/vibrato/vibrato
 import type { TempoMap } from "../../utils/tempoMap";
 import { clampDenominator, normalizeTempoMap } from "../../utils/tempoMap";
 import { markProjectDirty } from "./sessionDirtyState";
+import { markStage } from "../../services/mainThreadBeacon";
 import type { ClipColor, StretchAlgorithmOption } from "./sessionSlice/types";
 import { resolveTrackIdForClipSelection } from "./selectionFocus";
 import { applyHistoryDepths } from "./sessionSlice/history";
@@ -366,6 +367,8 @@ const sessionSlice = createSlice({
             markProjectDirty(state.project);
         },
         checkpointHistory(state) {
+            // 阶段归因：撤销检查点是一次纯主线程的同步工作，且总在"用户刚松手"时发生。
+            markStage("history.checkpoint");
             // 撤销/重做由后端权威管理（undo_timeline / redo_timeline 返回完整
             // 时间线快照）。前端不再维护平行的快照栈——旧实现的本检查点与
             // 后端检查点在深度与内容上都可能错位，撤销时会先乐观渲染出任意

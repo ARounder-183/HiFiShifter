@@ -17,6 +17,7 @@ import { HostAudioNotice } from "./features/ara/HostAudioNotice";
 import { useSyllableAnalysisEvents } from "./features/session/useSyllableAnalysisEvents";
 import { useGestureSessionWatchdog } from "./features/session/gestureWatchdog";
 import { installUiStallWatchdog } from "./services/uiStallWatchdog";
+import { installMainThreadWatchdog } from "./services/mainThreadWatchdog";
 import { PluginApplyStatus } from "./features/ara/PluginApplyStatus";
 import { CaptureHostLinkExportControl } from "./features/hostLink/HostLinkExportControl";
 import { getPluginApplySnapshot, subscribePluginApply } from "./features/ara/pluginApplyStore";
@@ -457,8 +458,17 @@ function AppInner() {
     /*
      * 主线程卡顿探针：心跳晚到多少，主线程就被占住了多久。没有它，
      * 「拖一下就整窗卡死」在日志里连一行都不会留下（见 services/uiStallWatchdog）。
+     *
+     * 【它只覆盖"卡了但活过来了"】心跳定时器跑在主线程上：主线程**永久**阻塞时
+     * 它自己也不会触发，于是上一轮 23 秒的挂起上报了 0 条。永久挂起由下一行
+     * 的看门狗负责（Worker 线程 + 落盘，下次启动读出来上报）。
      */
     useEffect(() => installUiStallWatchdog(), []);
+    /*
+     * 主线程看门狗：信标（主线程写阶段）+ Worker（另一条线程判定）+ IndexedDB
+     * （进程被杀也留得下）。见 services/mainThreadWatchdog。
+     */
+    useEffect(() => installMainThreadWatchdog(), []);
     const dispatch = useAppDispatch();
     const { t, tf, tVars, plural } = useI18n();
 

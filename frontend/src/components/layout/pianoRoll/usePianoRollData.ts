@@ -11,6 +11,7 @@ import type { ParamName, ParamViewSegment } from "./types";
 import { isDynParam } from "./paramRanges";
 import { resolveParamFetchWindow } from "./paramFetchWindow";
 import { markUiAction } from "../../../services/uiStallWatchdog";
+import { markStage } from "../../../services/mainThreadBeacon";
 import { framesToTime } from "./utils";
 import { frontendLog, getFrontendLogPolicy } from "../../../services/frontendLog";
 import { pianoRollViewportBus } from "./pianoRollViewportBus";
@@ -726,6 +727,12 @@ export function usePianoRollData(args: {
                      * 反序列化与解码都在主线程上 —— 卡顿探针要能指到它。
                      */
                     markUiAction("pianoroll.fetch");
+                    /*
+                     * 阶段归因：请求本身在 IPC 上，但**反序列化与解码**在回来的
+                     * 那一刻落到主线程上 —— 缩放到最小时是上万帧。两个阶段分开标，
+                     * 才能区分「后端慢」与「前端卡」。
+                     */
+                    markStage("pianoroll.fetch");
                     const res = await paramsApi.getParamFrames(
                         trackId,
                         editParam,
@@ -758,6 +765,7 @@ export function usePianoRollData(args: {
                         return;
                     }
 
+                    markStage("pianoroll.assemble");
                     const payload = res as ParamFramesPayload;
                     if (!acceptAuthorityRevision(payload)) return;
                     if (!acceptParamPayload(payload, paramKey)) {

@@ -24,6 +24,7 @@ import { deferSnapshot, expireStaleGesture, isGestureActive } from "../gestureSe
 import { describeRejectedPayload, readTimelinePatch } from "./timelinePatch";
 import { emitEditTelemetry } from "../editTelemetry";
 import { markUiAction } from "../../../services/uiStallWatchdog";
+import { withStage } from "../../../services/mainThreadBeacon";
 /**
  * 把后端的时间线载荷应用到会话状态。
  *
@@ -46,6 +47,21 @@ import { markUiAction } from "../../../services/uiStallWatchdog";
  * @param opts.preserveProjectNotes / adoptPlayhead 语义不变。
  */
 export function applyTimelineState(
+    ...args: Parameters<typeof applyTimelineStateInner>
+): ReturnType<typeof applyTimelineStateInner> {
+    /*
+     * 阶段归因：这份载荷要在主线程上「反序列化 + 逐 clip 映射 + 逐 note 建对象」，
+     * 工程越大这一下越久，而且恰好发生在用户松手的那一刻。
+     *
+     * 【为什么用 withStage 而不是再调一次 markUiAction】markUiAction 只在内存里
+     * 留一个字符串，主线程永久阻塞时没有任何另一条线程能读到它（上一轮 23 秒挂起
+     * 上报 0 条的直接原因）。withStage 写的是跨线程可读的信标，并且用 try/finally
+     * 保证「进去了没出来」这件事本身成为证据。
+     */
+    return withStage("timeline.applySnapshot", () => applyTimelineStateInner(...args));
+}
+
+function applyTimelineStateInner(
     state: SessionState,
     timeline: unknown,
     opts?: {
