@@ -109,13 +109,10 @@ import { useMidiEditorLaneGestures } from "./useMidiEditorLaneGestures";
 import { useMidiEditorDerived } from "./useMidiEditorDerived";
 import { useMidiDraftItem } from "./useMidiDraftItem";
 import { midiBarSec, midiDraftLengthSec, resolveMidiItemTarget } from "./midiItemTarget";
+import { resolveTakeExtent } from "../../../features/midiEditor/takeExtent";
 import { clampMidiItemLength } from "../../../features/midiEditor/settings";
-import { lengthForRepeats, sourceEndForCycle } from "../../../features/midiEditor/loopCycle";
 import { planQuantizePreview } from "../../../features/midiEditor/quantizePreview";
-import { useMidiLoopAudition } from "./useMidiLoopAudition";
-import { midiLoopCycleSec } from "../../../features/midiEditor/itemWindow";
-import { resolveLoopRegion } from "../../../features/midiEditor/loopRegion";
-import { itemBoundsOf } from "./midiItemBounds";
+import type { MidiItemBounds } from "./midiItemBounds";
 import { fetchTimeline } from "../../../features/session/sessionSlice";
 import { paramsApi } from "../../../services/api/params";
 import type { MidiBakeRequestPayload } from "../../../features/midiEditor/pitchSourceBake";
@@ -581,30 +578,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         ],
     );
 
-    /*
-     * 循环试听（F-10）：把**一个周期**的内容按接缝反复播放，直到再按一次。
-     *
-     * 【为什么它必须与传输分开】传输播整个工程；想知道接缝对不对，得先摆好播放头、
-     * 再确保别的轨道不吵。这条通道只服务"这一段的接缝"。
-     *
-     * 【为什么读的是已提交的窗口】它在每圈开始时重新规划（编辑中的改动半秒内可闻），
-     * 而拖动期间草稿只活在 Area 的 ref 里 —— 为它再开一条读取器通路，等于让试听与
-     * 画布各读一份窗口。
-     */
-    const loopAudition = useMidiLoopAudition({
-        controller: audition,
-        readNotes: readDisplayNotes,
-        readRegion: () => {
-            const region = resolveLoopRegion(itemTarget.itemWindow);
-            return { startSec: region.startSec, endSec: region.endSec };
-        },
-        readCycleSec: () => midiLoopCycleSec(itemTarget.itemWindow),
-        visibleChannels: midiSettings.visibleChannels,
-        audibleChannels: preview?.channels ?? 0xffff,
-        enabled: midiSettings.auditionEnabled,
-        available: resolveLoopRegion(itemTarget.itemWindow).looped,
-    });
-
     /**
      * 改片段长度（**唯一**提交入口）。
      *
@@ -648,81 +621,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         () => Math.max(0, Number(snapshot?.data?.lengthSec ?? 0) || 0),
         [snapshot],
     );
-
-    /**
-     * 改**循环周期**（一份内容多长）—— 标尺括号右端的唯一写入口（F-01）。
-     *
-     * # 为什么写 `sourceEndSec`
-     *
-     * Loop 片段的 `[sourceStart, sourceEnd)` **就是**回绕窗口本身。后端
-     * `clip_loop_period_sec` 与前端 `midiLoopCycleSec` 在没有宿主读数时都退回
-     * 这个跨度 —— 再加一个可写字段就等于让"周期"有两个来源，而音频、音高曲线、
-     * 参数块投影各按自己的时机读其中一个（"逐圈漂移"的配方）。
-     *
-     * # 为什么不改长度
-     *
-     * 两个数是正交的：周期是"一份内容多长"，长度是"播多久"。改周期而长度不动，
-     * 圈数自动重算（`×K` 当场变），片段在时间轴上的右缘纹丝不动 —— 这正是
-     * "我在改内容，不是在改播放范围"该有的反馈。
-     */
-    const setItemCycle = React.useCallback(
-        (cycleSec: number) => {
-            if (itemTarget.kind !== "item") return;
-            const window = itemTarget.itemWindow;
-            /*
-             * 宿主读数优先且**不可写**：REAPER 的 take SOURCE SECTION 决定回绕，
-             * 我们能改自己的投影，改不了宿主怎么播。见 `features/midiEditor/loopCycle`。
-             */
-            if (!window.loopEnabled || window.loopPeriodSec != null) return;
-            const next = sourceEndForCycle(window, cycleSec);
-            if (!Number.isFinite(next) || Math.abs(next - window.sourceEndSec) < 1e-6) return;
-            void dispatch(
-                setClipStateRemote({
-                    clipId: itemTarget.clipId,
-                    sourceEndSec: next,
-                    checkpoint: true,
-                }),
-            );
-        },
-        [dispatch, itemTarget],
-    );
-
-    /**
-     * 改**循环圈数**（播几次）—— `×K` 的唯一写入口。
-     *
-     * 圈数写的是**片段长度**（工程域），所以它最终落到 `setItemLength` 上；
-     * 这里只做"圈数 → 长度"的换算（`lengthForRepeats`），让"哪个数写哪个字段"
-     * 只有一处答案。
-     */
-    const setItemRepeats = React.useCallback(
-        (repeatCount: number) => {
-            if (itemTarget.kind !== "item") return;
-            const window = itemTarget.itemWindow;
-            if (!window.loopEnabled) return;
-            setItemLength(lengthForRepeats(window, repeatCount));
-        },
-        [itemTarget, setItemLength],
-    );
-
-    /**
-     * 收口：周期 = 内容末端（"一遍刚好播完"）。
-     *
-     * 【为什么不复用 `fitLengthToContent`】那个收口的是**长度**（Loop 上是"一圈"），
-     * 本函数收口的是**周期**。两者在非 Loop 片段上恰好同值，在 Loop 片段上一个是
-     * "播几次"、一个是"一份多长" —— 合成一个命令会让 Enter 键的含义随模式漂移。
-     */
-    const fitCycleToContent = React.useCallback(() => {
-        if (itemTarget.kind !== "item") return;
-        const window = itemTarget.itemWindow;
-        if (!window.loopEnabled || window.loopPeriodSec != null) return;
-        const maxEnd = readDisplayNotes().reduce(
-            (max, note) => Math.max(max, note.endSec),
-            window.sourceStartSec,
-        );
-        const cycle = maxEnd - window.sourceStartSec;
-        if (!(cycle > 0)) return;
-        setItemCycle(cycle);
-    }, [itemTarget, readDisplayNotes, setItemCycle]);
 
     /*
      * 派生值（长度 / 网格 / 时间上下文 / 音阶 / 读数格式化 / 快捷键列）。
@@ -797,8 +695,26 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         return moves.length > 0 ? moves : null;
     }, [dialogs, musicalGrid, notes, selection]);
 
-    /** 片段源域边界：所有 `plan*` / 夹取 / 越界的**唯一**入参（I15）。 */
-    const itemBounds = React.useMemo(() => itemBoundsOf(itemTarget.itemWindow), [itemTarget]);
+    /**
+     * 编辑域：所有 `plan*` / 夹取的**唯一**入参（I15）。
+     *
+     * 【为什么它必须与画布是同一个数】画布画的是 **take**（`resolveTakeExtent`：
+     * take 的长度、音符首尾、取用窗口）。写入边界若另算一份"片段窗口"，用户就会
+     * 撞上一堵看不见的墙 —— 红色区域里的音符能看见、能选中，一拖却弹回窗口末端。
+     * 看得见的范围与改得动的范围必须是同一个区间，而它只有这一个函数能算。
+     *
+     * 【为什么用已提交的 `notes` 而不是 `pending`】预览随指针每帧变，边界跟着变
+     * 就等于"拖着拖着自己把墙推走了"。提交之后范围才长大。
+     */
+    const itemBounds = React.useMemo<MidiItemBounds>(
+        () =>
+            resolveTakeExtent({
+                notes,
+                takeLengthSec: takeContentLengthSec,
+                window: itemTarget.itemWindow,
+            }),
+        [itemTarget, notes, takeContentLengthSec],
+    );
     /** 工程一小节秒数：草稿收口与 Page 步进用（片段末端走 `projectGrid`）。 */
     const barSec = React.useMemo(() => projectGrid.barSecAt(0), [projectGrid]);
 
@@ -1764,10 +1680,13 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     // ── 派生 ────────────────────────────────────────────────────────
     const visibleNotes = displayNotes;
     /*
-     * 【可编辑区不在这里】它是**草稿敏感**的（拖末端手柄时跟着动），而模型只认识
-     * 已提交的 `itemTarget.itemWindow`。作为值从这里传出去，遮罩会停在松手前的那一刻，
-     * 而边界线已经在动 —— 两层不一致。因此它由 `MidiEditorArea` 以**读取器**的形式
-     * 提供（见那里的 `readRegion`），与边界线、末端手柄读同一个 `readItemWindow()`。
+     * 【取用窗口的**读数**不从这里出去】边界线要跟着末端拖动草稿逐帧移动，而模型
+     * 只认识已提交的 `itemTarget.itemWindow` —— 作为值传出去，线会停在松手前的
+     * 那一刻。因此 `MidiEditorArea` 用**读取器**把它交给边界线与取用窗口带
+     * （`readItemWindow`），三者读同一个函数。
+     *
+     * 【编辑域不读草稿】`itemBounds` 是**已提交**的 take 范围（见上面的 memo）：
+     * 手势期间它不动，用户不会"拖着拖着自己把墙推走"。
      */
     /*
      * 本实例是否"活跃"（决定菜单栏里有没有 MIDI 段、以及 window 级命令由谁执行）。
@@ -1847,12 +1766,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         itemTarget,
         /** 改片段长度（与时间轴拖右缘同一个提交入口）。 */
         setItemLength,
-        /** 改循环周期（标尺括号右端；写 `sourceEndSec`）。 */
-        setItemCycle,
-        /** 改循环圈数（`×K`；写 `lengthSec`）。 */
-        setItemRepeats,
-        /** 收口：周期 = 内容末端。 */
-        fitCycleToContent,
         /** 音高参考提取：上下文快照 + 提交入口（对话框只收参数）。 */
         pitchBake,
         selectionChannels,
@@ -1863,8 +1776,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         quantizePreview,
         /** 命令 → 当前生效的键位文本（快捷键参考表与菜单的快捷键列同源）。 */
         shortcutLabels,
-        /** 循环试听（F-10）：开关与状态。 */
-        loopAudition,
         /** 与其他 take 的差异（F-07）：`null` = 没有开差异高亮。 */
         takeDiff,
         /**

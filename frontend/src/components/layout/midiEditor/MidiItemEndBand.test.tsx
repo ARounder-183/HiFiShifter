@@ -321,7 +321,13 @@ test("倒放片段：末端锚点在源窗口左缘，往左拖变长", () => {
     expect(props.onCommit).toHaveBeenCalledWith(3.5);
 });
 
-test("Loop 片段：末端随长度走，往右拖变长（不再禁用）", () => {
+test("★ Loop 片段：末端锚点画在工程末端，但手柄本身被禁用（§16）", () => {
+    /*
+     * 锚点仍然按 `midiItemEndSourceSec` 画：0 + 2.5 × 1 = 2.5s。
+     *
+     * 但**拖动**被禁用 —— 在 Loop 片段上拖它改的是「播几遍」，那是放置语义。
+     * 判据在 `resolveItemEndResizeBlock`（返回 "loop"），组件只读 `canResize`。
+     */
     const looped = resolveMidiItemWindow({
         startSec: 0,
         lengthSec: 2.5,
@@ -332,10 +338,11 @@ test("Loop 片段：末端随长度走，往右拖变长（不再禁用）", () 
         loopEnabled: true,
         loopPeriodSec: 2,
     });
-    const { element, props } = mount({}, looped);
+    const { element, props } = mount({ canResize: false, disabledTooltip: "循环片段" }, looped);
     const anchor = element.firstElementChild as HTMLElement;
-    // 末端 = 0 + 2.5 × 1 = 2.5s（存储锚点 2s 是周期，不是末端）。
     expect(anchor.style.left).toBe("250px");
+    expect(element.getAttribute("aria-disabled")).toBe("true");
+    expect(element.getAttribute("data-tooltip")).toBe("循环片段");
 
     act(() => {
         element.dispatchEvent(
@@ -347,13 +354,13 @@ test("Loop 片段：末端随长度走，往右拖变长（不再禁用）", () 
             pointerEvent("pointermove", { pointerId: 1, clientX: 300, clientY: 10 }),
         );
     });
-    expect(props.onDraft).toHaveBeenLastCalledWith(3);
     act(() => {
         window.dispatchEvent(
             pointerEvent("pointerup", { pointerId: 1, clientX: 300, clientY: 10 }),
         );
     });
-    expect(props.onCommit).toHaveBeenCalledWith(3);
+    expect(props.onDraft).not.toHaveBeenCalled();
+    expect(props.onCommit).not.toHaveBeenCalled();
 });
 
 test("宿主不允许改长度：aria-disabled、tooltip 换成原因、拖动与按键都不写", () => {

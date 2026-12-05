@@ -90,8 +90,8 @@ import { latchSnap, type MidiSnapLatch } from "./midiSnapLatch";
 import { stretchNotes, type MidiTimeStretchAnchor } from "./midiTimeStretch";
 import type { MidiEditCommand } from "./midiCommandSpecs";
 import type { MidiItemTarget } from "./midiItemTarget";
-import { midiLoopCycleSec, type MidiItemWindow } from "../../../features/midiEditor/itemWindow";
-import { resolveLoopRegion } from "../../../features/midiEditor/loopRegion";
+import type { MidiItemWindow } from "../../../features/midiEditor/itemWindow";
+import { resolveTakeExtent } from "../../../features/midiEditor/takeExtent";
 import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 import type { MidiItemBounds } from "./midiItemBounds";
 import type { MidiScaleSegment } from "../../../features/midiEditor/scaleTools";
@@ -378,7 +378,7 @@ export async function stretchSelection(
  * 旧实现"收口"之后片段宽度纹丝不动 —— 用户看到的是"点了没反应"（I14）。
  */
 export async function fitLengthToContent(ctx: MidiCommandContext) {
-    const { barSec, baseNotes, itemTarget, itemWindow, setItemLength } = ctx;
+    const { barSec, baseNotes, itemTarget, itemWindow, setItemLength, showNotice, t } = ctx;
     if (itemTarget.kind === "draft") {
         /*
          * 草稿：长度就是"内容末端 + 一小节"。这里**不再**取 max(当前长度, …) ——
@@ -394,20 +394,20 @@ export async function fitLengthToContent(ctx: MidiCommandContext) {
     }
     const rate = Math.max(1e-9, itemWindow.playbackRate);
     /*
-     * 三种模式各有定义（第四轮改判 —— 旧实现对倒放 / Loop 直接 return）。
+     * 两种模式各有定义。
      *
      * | 模式 | 收口到 |
      * |---|---|
      * | 正放 | 内容最晚结束时间 |
      * | 倒放 | 内容最早开始时间（工程末端在源窗口左缘，见 I23） |
-     * | Loop | **一个循环周期** |
      *
-     * 【为什么 Loop 是"一圈"而不是"内容末端"】Loop 的长度是"播几圈"，内容由存储
-     * 窗口决定；收口到内容末端在 Loop 上没有意义（末端永远落在周期之内）。收口到
-     * 一圈是用户按"收口"时唯一能预期的事：刚好播完一遍。
+     * 【Loop 片段为什么不收口】在 Loop 上"长度"就是"播几遍" —— 那是**放置**语义，
+     * 作者是时间轴。编辑器不承载循环，也就不提供"改成刚好播一遍"这个动作；两个入口
+     * （末端命中带的 Enter、菜单里的"收口到内容"）都已经由 `resolveItemEndResizeBlock`
+     * 判成不可用。这里再拦一次，是为了让"直接调用"不会绕过那道判据。
      */
     if (itemWindow.loopEnabled) {
-        setItemLength(midiLoopCycleSec(itemWindow) / rate);
+        showNotice(t("midi_item_end_loop_disabled"));
         return;
     }
     const base = baseNotes();
@@ -878,29 +878,25 @@ export async function openHostEditor(ctx: MidiCommandContext) {
 }
 
 /**
- * 缩放至片段：适配**源窗口**（I15）。
+ * 缩放至 take：把**这份 take** 铺满视口。
  *
  * 【为什么不是 `(0, lengthSec)`】`lengthSec` 是工程域长度。在 rate = 2、
- * sourceStart > 0、裁剪或 Loop 的片段上，编辑器真正画的是源域 `[start, end)`：
- * 从 0 开始适配会让内容整体跑到视口右侧，用户点「适配」之后看到的是片段之前的一片空白。
+ * sourceStart > 0 或裁剪的片段上，编辑器画的是源域 —— 从 0 开始适配会让内容整体
+ * 跑到视口右侧，用户点「适配」之后看到的是片段之前的一片空白。
+ *
+ * 【为什么不是取用窗口】窗口在 Loop 片段上只有一个周期，Slip 之后还会整块移动。
+ * 按它适配等于让「适配」的结果取决于片段怎么摆 —— 而用户按这个键时想的是
+ * 「让我看见这份 take」。
  */
 export function zoomToFit(ctx: MidiCommandContext) {
     const { baseNotes, itemWindow, viewportRef } = ctx;
     const notes = baseNotes();
-    const contentEnd = notes.reduce(
-        (max, note) => Math.max(max, note.endSec),
-        itemWindow.sourceStartSec,
-    );
-    /*
-     * 范围取**可编辑区**（I49）∪ 内容末端。
-     *
-     * 【为什么不再是"消费区间"】消费区间到 Loop 的**重复末端**为止 —— 按它适配会
-     * 把视口铺到"播到哪儿"，而卷帘里根本没有那几圈的内容（内容只有一份，见
-     * `resolveLoopRegion`）。用户点「适配」之后看到的是右边一大片空白，而左边
-     * 真正的内容被压到 1/6 宽。
-     */
-    const region = resolveLoopRegion(itemWindow);
-    viewportRef.current.zoomToRange(region.startSec, Math.max(region.endSec, contentEnd));
+    const extent = resolveTakeExtent({
+        notes,
+        takeLengthSec: ctx.snapshotRef.current?.data?.lengthSec ?? null,
+        window: itemWindow,
+    });
+    viewportRef.current.zoomToRange(extent.startSec, extent.endSec);
     const pitches = notes.map((note) => note.note);
     if (pitches.length > 0) {
         viewportRef.current.zoomToPitchRange(Math.min(...pitches), Math.max(...pitches));
@@ -1023,7 +1019,7 @@ export function createNoteAt(
     endSec?: number,
     /** 按下时冻结的吸附判定；缺省时按当前设置现取（菜单 / 双击路径）。 */ latch?: MidiSnapLatch,
 ) {
-    const { grid, itemWindow, midiSettings, noteLengthGrid, snapEnabled } = ctx;
+    const { grid, itemBounds, midiSettings, noteLengthGrid, snapEnabled } = ctx;
     const anchorLatch = latch ?? latchSnap({ grid, snapEnabled, noSnapModifier: false });
     return planDrawNote({
         anchorSec: sec,
@@ -1036,9 +1032,9 @@ export function createNoteAt(
         velocity: midiSettings.defaultVelocity,
         channel: midiSettings.defaultChannel,
         snapPitch: ctx.snapPitch,
-        // 窗口是硬边界：新建音符在预览里就已经被截。
-        itemStartSec: itemWindow.sourceStartSec,
-        itemEndSec: itemWindow.sourceEndSec,
+        // 编辑域是硬边界：新建音符在预览里就已经被截（与手势路径同一份）。
+        itemStartSec: itemBounds.startSec,
+        itemEndSec: itemBounds.endSec,
     });
 }
 

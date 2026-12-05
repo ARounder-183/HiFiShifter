@@ -36,7 +36,7 @@ import {
 } from "../../../features/midiEditor/musicalGrid";
 import { buildScaleSegments, effectiveScaleAtSec } from "../../../utils/tempoMap";
 import { scalePitchClassesAt as pitchClassesInSegments } from "../../../features/midiEditor/scaleTools";
-import { resolveLoopRegion } from "../../../features/midiEditor/loopRegion";
+import { resolveTakeExtent } from "../../../features/midiEditor/takeExtent";
 import type { MidiPendingEditLike } from "./midiEditorTransaction";
 import { minNoteLengthSec } from "./midiEditorState";
 import { MIDI_COMMAND_ACTION_IDS } from "./midiMenuModel";
@@ -220,23 +220,30 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
      * 可以落在片段之外 —— 这与 REAPER 的 MIDI item 一致。画布按内容长度 + 一小节
      * 余量展开，用户才不会"画到边上就看不见"。见方案 §5.5。
      */
+    const takeExtent = React.useMemo(
+        () =>
+            resolveTakeExtent({
+                notes: pending?.after ?? notes,
+                takeLengthSec: snapshot?.data?.lengthSec ?? null,
+                window: itemWindow,
+            }),
+        [itemWindow, notes, pending, snapshot],
+    );
+
     const contentLengthSec = React.useMemo(() => {
         const barSec = (60 / Math.max(1, editorBpm)) * Math.max(1, editorBeatsPerBar);
-        const visible = pending?.after ?? notes;
-        const maxEnd = visible.reduce((max, note) => Math.max(max, note.endSec), 0);
         /*
-         * 画布覆盖**可编辑区** ∪ 内容末端，再加一小节余量。
+         * 画布 = **take**（见 `resolveTakeExtent`），再加一小节余量。
          *
-         * 【为什么不再是"存储窗口 ∪ 重复末端 ∪ 内容末端"】重复末端是**播放**的边界
-         * （圈数 × 周期）。按它展开画布，一个 5 圈的片段会把标尺拉到 768 s，而内容
-         * 只占 1/6 —— 用户"适配"之后看到一大片空白，还会以为右边应该有内容。
+         * 【为什么不再是三条里取最大】那三条里有一条是**播放**的边界（圈数 × 周期）。
+         * 按它展开画布，一个 5 圈的片段会把标尺拉到 768 s，而内容只占 1/6 —— 用户
+         * "适配"之后看到一大片空白，还会以为右边应该有内容。
          *
-         * 内容末端仍然要并进来：音符可以落在片段之外（与 REAPER 的 MIDI item 一致），
-         * 用户不该"画到边上就看不见"。
+         * 【为什么也不再用取用窗口】窗口在 Loop 片段上是一个周期，在 Slip 之后会整块
+         * 移动。画布跟着它动，用户会以为 take 的内容变了 —— 而 take 一个像素都没动。
          */
-        const region = resolveLoopRegion(itemWindow);
-        return Math.max(region.endSec, maxEnd) + barSec;
-    }, [editorBpm, editorBeatsPerBar, itemWindow, notes, pending]);
+        return Math.max(0, takeExtent.endSec) + barSec;
+    }, [editorBpm, editorBeatsPerBar, takeExtent]);
 
     /**
      * MIDI 自己的网格 / 吸附划分。

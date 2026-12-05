@@ -26,7 +26,10 @@ import type { MidiViewport } from "./midiViewport";
 import type { MidiReadoutApi } from "./useMidiReadout";
 import { hitNote } from "./midiHitTest";
 import type { MidiItemWindow } from "../../../features/midiEditor/itemWindow";
-import { isBeyondRegion, resolveLoopRegion } from "../../../features/midiEditor/loopRegion";
+import {
+    isOutsidePlayedWindow,
+    resolvePlayedWindow,
+} from "../../../features/midiEditor/playedWindow";
 import { midiNoteHoverLines } from "./midiNoteHover";
 import { MIDI_NO_HOVER, resolveMidiHoverIndex } from "./midiHoverState";
 import { isMenuDismissOpen, subscribeMenuDismiss } from "../../../ui/menuDismissStack";
@@ -132,11 +135,14 @@ export function useMidiEditorHover(args: MidiEditorHoverArgs): MidiEditorHoverAp
                 return;
             }
             /*
-             * 越界判定走**唯一一份**规则（`isBeyondRegion`，读可编辑区）：它同时回答
-             * "起点在前"与"终点在后"。旧实现把两条不等式写在这里，而画布用另一套
-             * 边界 —— 与夹取/绘制各写一份就必然分叉（I49）。
+             * 「会被这条片段播放吗」走**唯一一份**规则（`isOutsidePlayedWindow`，读
+             * 取用窗口）：它同时回答「起点在前」与「终点在后」。旧实现把两条不等式
+             * 写在这里，而画布用另一套边界 —— 与夹取/绘制各写一份就必然分叉。
+             *
+             * 【为什么只在这里问，不在画布上画】越过窗口的音符仍然属于这份 take，
+             * 仍然可以编辑；把它画成「区外」是在用一条**放置**语义否定**内容**。
              */
-            const beyond = isBeyondRegion(note, resolveLoopRegion(itemWindow));
+            const beyond = isOutsidePlayedWindow(note, resolvePlayedWindow(itemWindow));
             const lines = midiNoteHoverLines({
                 note,
                 formatPosition: readoutPosition,

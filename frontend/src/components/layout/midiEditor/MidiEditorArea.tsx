@@ -44,10 +44,8 @@ import { MidiLaneStack } from "./MidiLaneStack";
 import { MidiNoteInspectorRail } from "./MidiNoteInspectorRail";
 import { MidiItemBoundary } from "./MidiItemBoundary";
 import { MidiItemEndBand } from "./MidiItemEndBand";
-import { MidiLoopBracket, type MidiLoopBracketHandles } from "./MidiLoopBracket";
-import { withWindowLength, withWindowSourceEnd } from "../../../features/midiEditor/itemWindow";
-import { resolveLoopRegion } from "../../../features/midiEditor/loopRegion";
-import { resolveLoopCycleState } from "../../../features/midiEditor/loopCycle";
+import { MidiPlayedWindowBand } from "./MidiPlayedWindowBand";
+import { withWindowLength } from "../../../features/midiEditor/itemWindow";
 import { resolveItemEndResizeBlock } from "./midiItemTarget";
 import { midiScrollbarGeometry } from "./midiScrollbar";
 import { maxScrollLeftPx, maxScrollTopPx } from "./midiViewport";
@@ -198,19 +196,11 @@ export function MidiEditorArea({
     /**
      * 片段末端的**拖动草稿**（`null` = 没有在拖）。
      *
-     * 【为什么是 ref 而不是 state】拖动期间每帧都要改：边界线、越界暗区、末端手柄
-     * 三处都得跟着动。走 React 等于每个 pointermove 一次全树重渲染 —— 与"手势期间
-     * 不碰 React"这条硬约束直接冲突。
+     * 【为什么是 ref 而不是 state】拖动期间每帧都要改：边界线与末端手柄都得跟着动。
+     * 走 React 等于每个 pointermove 一次全树重渲染 —— 与"手势期间不碰 React"这条
+     * 硬约束直接冲突。
      */
     const itemEndDraftRef = React.useRef<number | null>(null);
-    /**
-     * 循环周期的**拖动草稿**（源域右缘；`null` = 没有在拖）。
-     *
-     * 【为什么与长度草稿分开】两个把手改两个数：长度是工程域（播多久），周期是
-     * 源域（一份内容多长）。共用一个 ref 会让"拖圈数"顺手把"拖周期"的草稿覆盖掉，
-     * 而两者在 Loop 片段上互不投影。
-     */
-    const itemCycleDraftRef = React.useRef<number | null>(null);
     /*
      * 边界读数：草稿优先，否则就是 **clip 的长度**。
      *
@@ -221,35 +211,13 @@ export function MidiEditorArea({
      */
     const readItemWindow = React.useCallback(() => {
         const base = roll.itemWindow;
-        const withLength =
-            itemEndDraftRef.current == null
-                ? base
-                : withWindowLength(base, itemEndDraftRef.current);
-        return itemCycleDraftRef.current == null
-            ? withLength
-            : withWindowSourceEnd(withLength, itemCycleDraftRef.current);
+        return itemEndDraftRef.current == null
+            ? base
+            : withWindowLength(base, itemEndDraftRef.current);
     }, [roll.itemWindow]);
-    /*
-     * 可编辑区的**读取器**（不是值）。
-     *
-     * 【为什么读 `readItemWindow` 而不是读模型里的那个常量】拖末端手柄时草稿只写
-     * ref + requestFrame（手势期间不碰 React）。作为值传给画布，遮罩会停在松手前
-     * 的那一刻，而边界线（读同一个 ref）已经在动 —— 两层不一致。
-     */
-    const readRegion = React.useCallback(() => {
-        const region = resolveLoopRegion(readItemWindow());
-        return { startSec: region.startSec, endSec: region.endSec };
-    }, [readItemWindow]);
     const setItemEndDraft = React.useCallback(
         (lengthSec: number | null) => {
             itemEndDraftRef.current = lengthSec;
-            viewportApi.kernel.requestFrame();
-        },
-        [viewportApi.kernel],
-    );
-    const setItemCycleDraft = React.useCallback(
-        (sourceEndSec: number | null) => {
-            itemCycleDraftRef.current = sourceEndSec;
             viewportApi.kernel.requestFrame();
         },
         [viewportApi.kernel],
@@ -268,60 +236,20 @@ export function MidiEditorArea({
      * 末端手柄的可用性与**原因**。
      *
      * 【为什么原因在这里算】"能不能拖"和"为什么不能拖"必须同源：把它们分给两个
-     * 判断（一个看 writable、一个看 reversed），迟早出现"能拖但提示说不能"。
+     * 判断（一个看 writable、一个看 loop），迟早出现"能拖但提示说不能"。
      *
-     * 【为什么只剩一种原因】倒放与 Loop 的"请在时间轴调整长度"已经删除：它们能拖，
-     * 而且拖了有意义（长度是裁剪窗，不是内容长度 —— 见 `resolveItemEndResizeBlock`）。
+     * 【为什么 Loop 片段不给拖】这个把手改的是**片段长度**。在非 Loop 片段上，
+     * 长度 = "取用 take 的多长一段"，那是内容侧的事；在 Loop 片段上，长度 =
+     * "播几遍"，那是放置侧的事 —— 编辑器不承载循环，也就不提供"多播一遍"的把手。
+     * 判据在 `resolveItemEndResizeBlock`（菜单的"收口到内容"读同一份）。
      */
     const itemEndBlock = React.useMemo(
         () => resolveItemEndResizeBlock(roll.itemTarget),
         [roll.itemTarget],
     );
-    const itemEndDisabledTooltip = t("midi_item_end_disabled");
-    /*
-     * 末端手柄的提示随模式变（S-12）。
-     *
-     * 同一个把手在 Loop 片段上改的是**圈数**（长度 = 圈数 × 周期），在非 Loop 片段上
-     * 改的是**内容长度**。提示若两处都写"改变片段长度"，用户永远学不会"拖它 = 多播
-     * 几遍" —— 而那正是这个把手在 Loop 上唯一的语义。
-     */
-    const itemEndTooltip = React.useMemo(
-        () =>
-            resolveLoopRegion(roll.itemWindow).looped
-                ? t("midi_item_end_tooltip_loop")
-                : t("midi_item_end_tooltip"),
-        [roll.itemWindow, t],
-    );
-
-    /*
-     * 循环括号的两个把手：文案 + 可拖性。
-     *
-     * 【为什么可拖性在这里算，而不是让组件自己判断】"能不能拖"和"为什么不能拖"
-     * 必须同源（与末端手柄同一条纪律）。周期有三种"不能"（非 Loop / 只读 /
-     * 宿主决定），圈数只有两种 —— 把它们各自算成一句提示，用户才不会看到
-     * "拖了没反应"。
-     */
-    const loopHandles = React.useMemo<MidiLoopBracketHandles>(() => {
-        const state = resolveLoopCycleState(roll.itemWindow, {
-            readonly: roll.itemTarget.kind !== "item" || !roll.itemTarget.writable,
-        });
-        const readonlyBlocked = t("midi_loop_blocked_readonly");
-        const hostBlocked = t("midi_loop_blocked_host");
-        return {
-            cycle: {
-                label: t("midi_loop_cycle"),
-                tooltip: t("midi_loop_cycle_tooltip"),
-                blockedTooltip: state.block === "host-period" ? hostBlocked : readonlyBlocked,
-                editable: state.editable,
-            },
-            repeats: {
-                label: t("midi_loop_repeats"),
-                tooltip: t("midi_loop_repeats_tooltip"),
-                blockedTooltip: readonlyBlocked,
-                editable: state.looped && state.block !== "readonly",
-            },
-        };
-    }, [roll.itemWindow, roll.itemTarget, t]);
+    const itemEndTooltip = t("midi_item_end_tooltip");
+    const itemEndDisabledTooltip =
+        itemEndBlock === "loop" ? t("midi_item_end_loop_disabled") : t("midi_item_end_disabled");
 
     /*
      * 选区数量的 dev 出口：验收脚本要在不读 React 内部状态的情况下确认
@@ -468,7 +396,6 @@ export function MidiEditorArea({
             audibleChannels: roll.preview?.channels ?? 0xffff,
             colors,
             showGhosts: midiSettings.showGhosts,
-            readRegion,
             readMarquee: () => marqueeRef.current,
             readSnapGuide: () => snapGuideRef.current,
             channelPaint,
@@ -506,7 +433,6 @@ export function MidiEditorArea({
             midiSettings.noteColorMode,
             midiSettings.showNoteLength,
             timeContext.bpm,
-            readRegion,
             ghostNotes,
             isDark,
             marqueeRef,
@@ -730,42 +656,20 @@ export function MidiEditorArea({
                         fallbackDenominator={project.timeSignatureDenominator}
                     />
                     {/*
-                     * 循环括号（I49 / S-11）：画出**可编辑区**并在右端写 ×K。
+                     * 取用窗口带（只读）：这条片段在 take 里取用哪一段。
                      *
-                     * 【为什么它在标尺而不是画布里】它回答"我编辑的是哪一段"，
+                     * 【为什么它在标尺而不是画布里】它回答"这条片段取用到哪儿"，
                      * 与"这一段时间是多少"同一个表面。画进音符画布会让它跟着音符
                      * 一起被重绘，而它其实只随视口与窗口变化。
+                     *
+                     * 【为什么没有把手】改变它 = 改片段长度或循环周期，两件都是时间轴
+                     * 的事。编辑器只保留末端命中带（改长度），而它在 Loop 片段上禁用。
                      */}
-                    <MidiLoopBracket
+                    <MidiPlayedWindowBand
                         readViewport={readViewport}
                         readItemWindow={readItemWindow}
+                        viewportBus={viewportApi.bus}
                         subscribePaint={subscribePaint}
-                        handles={loopHandles}
-                        snapCycle={
-                            roll.snapEnabled
-                                ? (sourceSec) => roll.musicalGrid.snapSec(sourceSec)
-                                : null
-                        }
-                        isNoSnap={roll.isNoSnapEvent}
-                        stepSecAt={(sourceSec) => roll.musicalGrid.stepSecAt(sourceSec)}
-                        barSecAt={(sourceSec) => roll.musicalGrid.barSecAt(sourceSec)}
-                        onDraft={setItemCycleDraft}
-                        onCommitCycle={roll.setItemCycle}
-                        onCommitRepeats={roll.setItemRepeats}
-                        onResetCycle={roll.fitCycleToContent}
-                        onReadout={(anchor, value) =>
-                            roll.readout.showPointer(anchor, [
-                                value.kind === "cycle"
-                                    ? tVars("midi_readout_length_value", {
-                                          label: t("midi_loop_cycle"),
-                                          value: roll.readoutDuration(value.sec),
-                                      })
-                                    : tVars("midi_loop_repeat", { cycles: value.cycles }),
-                            ])
-                        }
-                        onReadoutEnd={() => roll.readout.hidePointer()}
-                        formatRepeat={(cycles) => tVars("midi_loop_repeat", { cycles })}
-                        formatLength={roll.readoutDuration}
                         color={colors.itemBoundary}
                     />
                     {/* 片段末端命中带：标尺底整宽 6px，拖它改片段长度（见组件头注）。 */}

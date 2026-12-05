@@ -48,8 +48,6 @@ export interface MidiEditorColors {
     readonly noteInaudibleAlpha: number;
     /** 鬼影音符 alpha 乘数（0–1）。 */
     readonly ghostAlpha: number;
-    /** 消费窗口之外压暗的遮罩。 */
-    readonly consumeMask: string;
     /** 框选区域的填充。 */
     readonly selectionBand: string;
     /** 框选区域的边框。 */
@@ -85,10 +83,6 @@ export interface MidiEditorColors {
     readonly laneGrid: string;
     /** 片段末端竖线（比网格强线更亮，是"这里就是片段"的那条线）。 */
     readonly itemBoundary: string;
-    /** 片段之外的暗区（尾部余量的底噪）。 */
-    readonly beyondItemMask: string;
-    /** 越界音符的斜线（与静音同一套 hatch，密度更稀）。 */
-    readonly beyondItemHatch: string;
     /**
      * 派生音高线（音高来源画在音符**之下**的那条 2px 线）。
      *
@@ -112,7 +106,6 @@ const DARK: MidiEditorColors = {
     ghostFill: "rgba(203,213,225,0.75)",
     noteInaudibleAlpha: 0.35,
     ghostAlpha: 0.18,
-    consumeMask: "rgba(0,0,0,0.28)",
     selectionBand: "rgba(100,200,255,0.10)",
     selectionBorder: "rgba(100,200,255,0.45)",
     snapGuide: "rgba(255,200,80,0.85)",
@@ -128,8 +121,6 @@ const DARK: MidiEditorColors = {
     laneBackground: "rgba(0,0,0,0.18)",
     laneGrid: "rgba(255,255,255,0.08)",
     itemBoundary: "rgba(148,163,184,0.95)",
-    beyondItemMask: "rgba(0,0,0,0.18)",
-    beyondItemHatch: "rgba(226,232,240,0.30)",
     // 与时间轴"这条 MIDI 在当参考"的青色同源：两处同色才是同一条线。
     pitchSourceLine: "rgba(34,211,238,0.95)",
     pitchSourceLineExcluded: "rgba(34,211,238,0.35)",
@@ -145,7 +136,6 @@ const LIGHT: MidiEditorColors = {
     ghostFill: "rgba(71,85,105,0.75)",
     noteInaudibleAlpha: 0.35,
     ghostAlpha: 0.18,
-    consumeMask: "rgba(255,255,255,0.45)",
     selectionBand: "rgba(0,116,200,0.10)",
     selectionBorder: "rgba(0,116,200,0.45)",
     snapGuide: "rgba(200,120,20,0.90)",
@@ -160,8 +150,6 @@ const LIGHT: MidiEditorColors = {
     laneBackground: "rgba(0,0,0,0.04)",
     laneGrid: "rgba(0,0,0,0.08)",
     itemBoundary: "rgba(51,65,85,0.95)",
-    beyondItemMask: "rgba(255,255,255,0.35)",
-    beyondItemHatch: "rgba(15,23,42,0.22)",
     pitchSourceLine: "rgba(8,145,178,0.95)",
     pitchSourceLineExcluded: "rgba(8,145,178,0.30)",
 };

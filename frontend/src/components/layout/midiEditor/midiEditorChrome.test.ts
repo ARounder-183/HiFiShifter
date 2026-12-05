@@ -476,12 +476,15 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         const transport = midiSource("useMidiTransport.ts");
         expect(transport).toContain("resolveMidiSourceSeek");
         /*
-         * seek 走的是**钳制**版本（I23 / D-02）：点在片段外面就是片段的那一端。
+         * seek 走 `takeSecToProjectSec`（I23 / D-02 / §16.4）：画布是 take，所以
+         * **先钳后映射**，Loop 恒取第 1 圈。
+         *
          * 回绕版本 `sourceToProject` 仍在，但它服务的是鬼影（邻居片段的第 2 圈
          * 音符确实落在第 2 圈的工程位置）—— 两个问题，两个函数。
          */
-        expect(midiSource("midiSeekTarget.ts")).toContain("sourceToProjectClamped(");
+        expect(midiSource("midiSeekTarget.ts")).toContain("takeSecToProjectSec(");
         expect(midiSource("midiSeekTarget.ts")).not.toContain("sourceToProject(");
+        expect(midiSource("midiSeekTarget.ts")).not.toContain("sourceToProjectClamped(");
         const model = midiSource("useMidiEditorModel.ts");
         // 两条路径都只经传输层，模型自己不再直接写播放头。
         expect(model).not.toContain("dispatch(setPlayheadSec(sec))");
@@ -1612,26 +1615,44 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             "resolveMidiItemWindow",
         );
 
-        // 边界消费者只能收 MidiItemBounds / MidiItemWindow。
-        expect(stripSourceComments(midiSource("midiItemBounds.ts"))).toContain(
+        /*
+         * 【为什么"边界只能从 take 来"要在这里钉】`itemBoundsOf(window)` 曾经是
+         * 编辑域的答案 —— 于是 Slip 一格，可编辑范围就换一段；窗口之外那些**看得见**
+         * 的音符一拖就被拉回窗口末端。编辑域与画布域必须是同一个函数
+         * （`resolveTakeExtent`），而窗口不得再冒充它。
+         */
+        expect(stripSourceComments(midiSource("midiItemBounds.ts"))).not.toContain(
             "export function itemBoundsOf",
         );
         expect(stripSourceComments(midiSource("midiEditorState.ts"))).toContain("itemStartSec");
         /*
-         * 【为什么这里查的是 `isBeyondRegion`】越界判据已经收口到"可编辑区"
-         * （`resolveLoopRegion`），而"夹到哪儿"仍然是 `itemBoundsOf`。画布只回答
-         * 前者 —— 它读的是 `readRegion()`（与边界线、末端手柄同一个 `readItemWindow`）。
+         * 【为什么这里查的是"没有 readRegion"】画布画的是 **take**，不是"这条片段
+         * 取用的那一段"。它一旦读回一个区间，就必然要拿那个区间做压暗 / 打斜线 /
+         * 换透明度 —— 而那三件事都在说"这块不属于你"。画布只画音符。
+         *
+         * "夹到哪儿"仍然只有一个答案：`itemBoundsOf`（命令层过它一次）。
          */
-        expect(stripSourceComments(midiSource("MidiEditorNotesCanvas.tsx"))).toContain(
-            "isBeyondRegion(",
-        );
-        // 命令层收的是**已经算好的**边界（模型里过一次 itemBoundsOf），
-        // 而且夹取只发生在漏斗里：插入走"放不下就丢"，变换走"钉进窗口"。
+        const canvas = stripSourceComments(midiSource("MidiEditorNotesCanvas.tsx"));
+        expect(canvas, "画布又读回一个区间了").not.toContain("readRegion");
+        expect(canvas, "画布又画区外遮罩了").not.toContain("consumeMask");
+        // 命令层收的是**已经算好的**边界（模型里过一次 resolveTakeExtent），
+        // 而且夹取只发生在漏斗里：插入走"放不下就丢"，变换走"钉进编辑域"。
         const commands = stripSourceComments(midiSource("midiCommandActions.ts"));
         expect(commands).toContain("itemBounds");
         expect(commands).toContain("pinNotesAt(");
         expect(commands).toContain("clampNotesToBounds(");
-        expect(stripSourceComments(midiSource("useMidiEditorModel.ts"))).toContain("itemBoundsOf(");
+        expect(stripSourceComments(midiSource("useMidiEditorModel.ts"))).toContain(
+            "resolveTakeExtent(",
+        );
+        // 画新音符与手势预览必须收同一个边界：两处各读一个（窗口 / 编辑域）就会
+        // 出现"双击画不进、拖画得进"这种只有一半能用的入口。
+        const createNoteAt = commands.slice(
+            commands.indexOf("export function createNoteAt("),
+            commands.indexOf("export function selectAdjacentNote("),
+        );
+        expect(createNoteAt, "createNoteAt 没找到").not.toBe("");
+        expect(createNoteAt, "新建音符又按片段窗口截断了").not.toContain("itemWindow.sourceEndSec");
+        expect(createNoteAt, "新建音符必须收编辑域").toContain("itemBounds.endSec");
         expect(stripSourceComments(midiSource("MidiItemBoundary.tsx"))).toContain("readItemWindow");
     });
 
@@ -1712,50 +1733,51 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
      * 门禁钉的是形状：两个"末端"消费者都必须读 `midiItemEndSourceSec`，
      * 而"末端不能拖"的三种理由必须只剩一种。
      */
-    it("G-ITEM-END-ONE-NUMBER：片段末端只有一个数", () => {
+    it("G-ITEM-END-ONE-NUMBER：片段取用末端只有一个数", () => {
         /*
-         * 【为什么两个消费者读的东西不一样了】"末端"回答"播到哪儿"（Loop 时是重复
-         * 末端），只有末端手柄与时间轴需要它；而边界线、遮罩、越界样式、适配回答
-         * 的是"编到哪儿"，那是**可编辑区**（`resolveLoopRegion`）。
-         *
-         * 曾经有第三个答案 `consumedSourceInterval`（读播放末端当可编辑区）——
-         * 它让 Loop 片段的遮罩永远压不到任何东西，于是"第 2 圈之后"看起来仍属于
-         * 这条片段。本轮把它删掉了，这条门禁跟着改成"只允许这两个答案"。
+         * 旧实现的"末端"有四个互不相干的答案（存储窗口 / 播放末端 / 可编辑区 /
+         * 收口目标）。本轮把"可编辑区"整个概念删掉之后，只剩下面这两个问句 ——
+         * 它们不是同一个数，也不该被合成一个数。
          */
-        expect(stripSourceComments(midiSource("MidiItemEndBand.tsx"))).toContain(
-            "midiItemEndSourceSec(",
-        );
-        expect(stripSourceComments(midiSource("MidiItemBoundary.tsx"))).toContain(
-            "resolveLoopRegion(",
-        );
-        // 判据自己必须住在唯一的翻译层里，且三种模式各有一条分支。
-        const window = stripSourceComments(source(join("features", "midiEditor", "itemWindow.ts")));
-        for (const symbol of [
-            "export function midiItemEndSourceSec(",
-            "export function midiLoopCycleSec(",
-        ]) {
-            expect(window, "itemWindow 少了 " + symbol).toContain(symbol);
+        /*
+         * 两个不同的问句，两个不同的函数 —— 混用会让倒放片段的边界线跑到另一头：
+         *
+         * | 问句 | 函数 | 倒放时 |
+         * |---|---|---|
+         * | 片段的**工程末端**落在源域哪儿 | `midiItemEndSourceSec` | 窗口**左缘** |
+         * | 这条片段**取用** take 的哪一段 | `resolvePlayedWindow` | 整个窗口 |
+         */
+        for (const name of ["MidiItemBoundary.tsx", "MidiItemEndBand.tsx"]) {
+            expect(stripSourceComments(midiSource(name)), name + " 没有读工程末端").toContain(
+                "midiItemEndSourceSec(",
+            );
         }
-        expect(window).toContain("window.reversed ? window.sourceEndSec - span");
+        expect(stripSourceComments(midiSource("MidiPlayedWindowBand.tsx"))).toContain(
+            "resolvePlayedWindow(",
+        );
+        // 判据自己必须住在唯一模块里，且三种模式各有一条分支。
+        const played = stripSourceComments(
+            source(join("features", "midiEditor", "playedWindow.ts")),
+        );
+        for (const symbol of [
+            "export function resolvePlayedWindow(",
+            "export function isOutsidePlayedWindow(",
+        ]) {
+            expect(played, "playedWindow 少了 " + symbol).toContain(symbol);
+        }
+        expect(played).toContain("window.reversed");
         // 第三个答案必须彻底消失（它是"三个末端"里最隐蔽的那个）。
+        const window = stripSourceComments(source(join("features", "midiEditor", "itemWindow.ts")));
         expect(window, "consumedSourceInterval 是第三套末端判据，已删除").not.toContain(
             "export function consumedSourceInterval",
         );
         expect(window, "isSourceBeyondWindow 零生产调用，已删除").not.toContain(
             "export function isSourceBeyondWindow",
         );
-        // 遮罩与越界样式都读它，不再自己拼区间（由区域层以读取器提供）。
-        expect(stripSourceComments(midiSource("MidiEditorArea.tsx"))).toContain(
-            "resolveLoopRegion(",
-        );
-        expect(stripSourceComments(midiSource("midiCommandActions.ts"))).toContain(
-            "midiLoopCycleSec(",
-        );
-        // "不能拖"的理由只剩一种：宿主不允许写。
+        // "不能拖"的理由有两种：宿主不允许写 / 片段开了 Loop。
         const target = stripSourceComments(midiSource("midiItemTarget.ts"));
-        expect(target).toContain('export type MidiItemEndResizeBlock = "host";');
-        expect(target).not.toContain('"reversed"');
-        expect(target).not.toContain('"looped"');
+        expect(target).toContain('export type MidiItemEndResizeBlock = "host" | "loop";');
+        expect(target).toContain('return "loop";');
         // 零消费者的旧薄包装已经删除。
         expect(
             stripSourceComments(source(join("features", "midiEditor", "midiEditorModel.ts"))),
@@ -1943,13 +1965,11 @@ describe("I30 吸附的作用域", () => {
          * |---|---|---|
          * | `midiInteractionScope` | 卷帘内的全部音符手势 | `commitNotes` / `commitOps` |
          * | `MidiItemEndBand` | 拖片段末端（改长度 = 圈数） | `set_clip_state.lengthSec` |
-         * | `MidiLoopBracket` | 拖循环括号（改周期 / 圈数） | `set_clip_state.sourceEndSec` / `lengthSec` |
          * | `useMidiEditorLaneGestures` | 力度柱 / 控制器点 | `set_midi_take` 的 expression |
          */
         const allowed = new Set([
             "midiInteractionScope.ts",
             "MidiItemEndBand.tsx",
-            "MidiLoopBracket.tsx",
             "useMidiEditorLaneGestures.ts",
         ]);
         for (const name of midiProductFiles()) {
@@ -2319,51 +2339,79 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
         );
     });
 
-    it("G-ONE-LOOP-REGION：可编辑区只有一个答案（I49）", () => {
-        for (const name of [
-            "MidiEditorArea.tsx",
-            "useMidiEditorDerived.ts",
-            "MidiItemBoundary.tsx",
-            "MidiLoopBracket.tsx",
-            "midiCommandActions.ts",
-        ]) {
-            expect(stripSourceComments(midiSource(name)), name + " 没有读可编辑区").toContain(
-                "resolveLoopRegion(",
+    it("G-ONE-PLAYED-WINDOW：取用窗口只有一个答案，且画布不读它（I49）", () => {
+        /*
+         * 【为什么「画布不读它」也要钉】「哪些音符属于这条片段」曾经由窗口回答，
+         * 于是 Loop 片段里 take 的另一半被画成「区外」。画布一旦读回窗口，那条错误
+         * 就回来了 —— 而它的症状（一半内容看起来不可编辑）比代码更难归因。
+         */
+        expect(
+            stripSourceComments(midiSource("MidiPlayedWindowBand.tsx")),
+            "取用窗口带没有读取用窗口",
+        ).toContain("resolvePlayedWindow(");
+        /*
+         * 【收口在 Loop 上必须收手】长度 = 圈数，改它属于放置。入口（末端命中带的
+         * Enter 与菜单的"收口到内容"）已由 `resolveItemEndResizeBlock` 判成不可用，
+         * 命令自己再拦一次 —— 否则一条直接调用就能绕过那道判据。
+         */
+        const fit = stripSourceComments(midiSource("midiCommandActions.ts")).slice(
+            stripSourceComments(midiSource("midiCommandActions.ts")).indexOf(
+                "export async function fitLengthToContent",
+            ),
+        );
+        expect(fit, "收口在 Loop 上又写长度了").not.toContain("setItemLength(resolvePlayedWindow");
+        expect(fit, "收口没有拦住 Loop").toContain("midi_item_end_loop_disabled");
+        // 画布与悬停都不得按窗口划分内容（悬停只问「会不会播」这一个事实）。
+        for (const name of ["MidiEditorNotesCanvas.tsx"]) {
+            expect(stripSourceComments(midiSource(name)), name + " 又按窗口划分内容").not.toContain(
+                "readRegion",
             );
         }
-        for (const name of ["useMidiEditorHover.ts", "MidiEditorNotesCanvas.tsx"]) {
-            expect(stripSourceComments(midiSource(name)), name + " 没有读越界判据").toContain(
-                "isBeyondRegion(",
-            );
+        const canvas = stripSourceComments(midiSource("MidiEditorNotesCanvas.tsx"));
+        expect(canvas, "越窗判定又被搬回画布了").not.toContain("isOutsidePlayedWindow(");
+        const hover = stripSourceComments(midiSource("useMidiEditorHover.ts"));
+        expect(hover, "悬停读数丢了「会不会播」这一句").toContain("isOutsidePlayedWindow(");
+        // 旧模块必须彻底消失：留着就是第二份答案。
+        const live = midiProductFiles();
+        for (const gone of ["MidiLoopBracket.tsx", "useMidiLoopAudition.ts"]) {
+            expect(live, gone + " 还在").not.toContain(gone);
         }
-        // 两个旧的"末端"判据必须彻底消失（第三个答案是最隐蔽的那个）。
-        const window = stripSourceComments(source(join("features", "midiEditor", "itemWindow.ts")));
-        expect(window).not.toContain("consumedSourceInterval");
-        expect(window).not.toContain("isSourceBeyondWindow");
-        expect(stripSourceComments(midiSource("midiItemBounds.ts"))).not.toContain("isBeyondItem");
+        const features = readdirSync(join(ROOT, "features", "midiEditor"));
+        for (const gone of ["loopRegion.ts", "loopCycle.ts", "loopAudition.ts"]) {
+            expect(features, gone + " 还在").not.toContain(gone);
+        }
     });
 
-    it("G-ONE-LOOP-WRITE：周期与圈数各只有一条写回", () => {
+    it("G-NO-LOOP-SURFACE：编辑器不承载循环（§16）", () => {
         /*
-         * 两个数、两个字段：周期 → `sourceEndSec`，圈数 → `lengthSec`。
-         * 换算函数各只允许出现在**一个**产品文件里（模型），组件只负责
-         * "指针 → 那个数"。
+         * 循环是**放置**语义：它只在这份 take 被放进片段之后才存在，作者是时间轴。
+         * 编辑器里任何「改周期 / 改圈数 / 播几遍」的入口，都是把放置语义搬进内容编辑。
+         *
+         * 这条门禁钉的是**形状**：那一整套符号连出现都不允许出现。删掉实现而不删
+         * 名字，等于给下一个人留了一个「这里以前有东西」的钩子 —— 而它会被挂回去。
          */
-        const owners: Record<string, string> = {
-            "sourceEndForCycle(": "useMidiEditorModel.ts",
-            "lengthForRepeats(": "useMidiEditorModel.ts",
-        };
-        for (const [marker, owner] of Object.entries(owners)) {
-            const callers: string[] = [];
-            for (const name of productFilesIn(MIDI_DIR)) {
-                const code = stripSourceComments(midiSource(name));
-                // import 行也算调用点 —— 只允许 owner 引用它。
-                if (code.includes(marker)) callers.push(name);
+        const banned = [
+            "loopCycle",
+            "sourceEndForCycle",
+            "lengthForRepeats",
+            "setItemCycle",
+            "setItemRepeats",
+            "fitCycleToContent",
+            "loopAudition",
+            "MidiLoopBracket",
+            "midi_loop_",
+            "×K",
+        ];
+        const offenders: string[] = [];
+        for (const name of midiProductFiles()) {
+            const code = stripSourceComments(midiSource(name));
+            for (const marker of banned) {
+                if (code.includes(marker)) offenders.push(name + ": " + marker);
             }
-            expect(callers, marker + " 有第二个换算点").toEqual([owner]);
         }
+        expect(offenders, "编辑器又长出一个循环控件").toEqual([]);
         // 组件不得自己发 `set_clip_state`：写回只能走模型的回调。
-        for (const name of ["MidiLoopBracket.tsx", "MidiEditorArea.tsx"]) {
+        for (const name of ["MidiPlayedWindowBand.tsx", "MidiEditorArea.tsx"]) {
             expect(
                 stripSourceComments(midiSource(name)),
                 name + " 直接发 set_clip_state",
@@ -2371,20 +2419,37 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
         }
     });
 
-    it("G-LOOP-HANDLE-A11Y：两个把手是真控件，不在 aria-hidden 子树里（S-11 / F-01）", () => {
-        const bracket = stripSourceComments(midiSource("MidiLoopBracket.tsx"));
+    it("G-PLAYED-WINDOW-BAND-A11Y：取用带是只读装饰，长度把手仍是真控件", () => {
         /*
-         * 旧实现的容器是 `aria-hidden` + `pointer-events-none`：整块从无障碍树里
-         * 消失，指针也碰不到。现在容器必须可交互，装饰层各自 `aria-hidden`。
+         * 取用带只回答「这一圈会播到 take 的哪儿」，不提供任何手势：它 `aria-hidden`
+         * 且 `pointer-events-none`。改它 = 改片段长度或循环周期，两件都属于时间轴。
+         *
+         * 编辑器里**唯一**的长度把手是末端命中带，它必须仍然是一个真控件
+         * （`role="slider"` + `aria-valuenow` + 键盘可达）—— 上一轮为它补的可访问性
+         * 不能因为撤掉循环括号而一起消失。
          */
-        expect(bracket).not.toMatch(/data-hs-midi-loop-bracket[\s\S]{0,200}aria-hidden/);
-        expect(bracket).toContain('role="slider"');
-        expect(bracket).toContain('role="spinbutton"');
-        expect(bracket).toContain("aria-valuenow");
-        expect(bracket).toContain("aria-valuetext");
-        expect(bracket).toContain("pointer-events-auto");
-        // 装饰层（线 / 竖线）必须仍然 `aria-hidden`，否则读屏会念三遍空 div。
-        expect((bracket.match(/aria-hidden/g) ?? []).length).toBeGreaterThanOrEqual(3);
+        const band = stripSourceComments(midiSource("MidiPlayedWindowBand.tsx"));
+        expect(band).toContain("data-hs-midi-played-window");
+        expect(band).toContain("aria-hidden");
+        expect(band).toContain("pointer-events-none");
+        expect(band, "取用带又变成可拖的了").not.toContain("onPointerDown");
+        expect(band, "取用带又变成控件了").not.toContain('role="slider"');
+
+        /*
+         * 【为什么连"注册在视口总线上"也要钉】带在**内容坐标**里。只靠 React 重渲染，
+         * 滚动时它会停在上一次量化锚点上（每 256px 跳一次），与边界线脱开 —— 用户
+         * 看到的是"取用范围在动，边界线不动"。这类错位只能靠同一条总线消掉。
+         */
+        expect(band, "取用带没有跟随视口总线").toContain("viewportBus.register(");
+        expect(band, "取用带没有读视口总线类型").toContain("MidiViewportBus");
+        const area = stripSourceComments(midiSource("MidiEditorArea.tsx"));
+        expect(area, "面板没有把视口总线交给取用带").toContain("viewportBus={viewportApi.bus}");
+
+        const endBand = stripSourceComments(midiSource("MidiItemEndBand.tsx"));
+        expect(endBand).toContain('role="slider"');
+        expect(endBand).toContain("tabIndex={0}");
+        expect(endBand).toContain("aria-valuenow");
+        expect(endBand).toContain("aria-valuetext");
     });
 
     it("G-LINE-LANGUAGE：行缝只有物理像素一份，虚线只在白名单（I52）", () => {
@@ -2469,7 +2534,7 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
          */
         const toolbar = stripSourceComments(midiSource("MidiEditorToolbar.tsx"));
         expect(toolbar, "状态片又写枚数了").not.toContain("midi_note_count");
-        expect(toolbar, "状态片又写圈数了").not.toContain("midi_loop_repeat");
+        expect(toolbar, "状态片又写圈数了").not.toContain("×");
         const readout = stripSourceComments(midiSource("MidiSelectionReadout.tsx"));
         expect(readout).toContain("midi_note_count");
         expect(readout, "读数槽写结论（只读 / 错误）").not.toMatch(/readonly|error/);

@@ -462,9 +462,9 @@ export const MIDI_COMMANDS = {
         surfaces: ["emptyMenu"],
         visible: writeOnly,
         run: (ctx) => {
-            const { itemWindow, menuPointerRef, showNotice, t } = ctx;
-            // 边界来自片段窗口（源域），不是工程长度（I15）。
-            if (menuPointerRef.current.sec >= itemWindow.sourceEndSec) {
+            const { itemBounds, menuPointerRef, showNotice, t } = ctx;
+            // 边界是**编辑域**（take 的范围，源域），不是片段窗口、也不是工程长度（I15）。
+            if (menuPointerRef.current.sec >= itemBounds.endSec) {
                 showNotice(t("midi_notice_beyond_item"));
                 return;
             }
@@ -619,7 +619,7 @@ export const MIDI_COMMANDS = {
         surfaces: ["noteMenu", "emptyMenu"],
         submenu: "transform",
         visible: writeOnly,
-        // 倒放 / Loop 片段没有"内容末端"可收（与末端手柄同一判据）。
+        // Loop 片段上"长度"= 圈数，是放置语义（与末端手柄同一判据）。
         disabled: (state) => !state.itemResizable,
         run: (ctx) => {
             void fitLengthToContent(ctx);

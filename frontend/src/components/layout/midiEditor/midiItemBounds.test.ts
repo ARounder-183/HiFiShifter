@@ -72,7 +72,7 @@ describe("clampNotesToBounds", () => {
 
 describe("boundsChanged", () => {
     /*
-     * "越界了吗"已经搬去 features/midiEditor/loopRegion.isBeyondRegion（读可编辑区
+     * "越界了吗"已经搬去 features/midiEditor/playedWindow.isOutsidePlayedWindow（读取用窗口
      * 而不是存储窗口，见 loopRegion.test.ts）—— 本模块只剩写入夹取。
      */
     it("detects when a clamp changed something", () => {

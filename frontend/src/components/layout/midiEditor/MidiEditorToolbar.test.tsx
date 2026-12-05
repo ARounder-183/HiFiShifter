@@ -114,13 +114,7 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
         readoutPosition: (sec: number) => sec.toFixed(2) + "s",
         readoutDuration: (sec: number) => sec.toFixed(2) + "s",
         noteClipboard: [] as unknown[],
-        // 循环试听（F-10）：夹具里没有 Loop 片段 ⇒ 不可用、未激活。
-        loopAudition: {
-            active: false,
-            available: false,
-            toggle: vi.fn(),
-            stop: vi.fn(),
-        },
+
         followArrangeGrid: false,
         midiSettings: { defaultChannel: 0, noteLength: "1/16", visibleChannels: 0xffff },
         snapModifierKeybinding: { key: "shift" },
@@ -538,10 +532,11 @@ test("循环圈数不再进工具条：它已经是标尺上一个可拖的对�
         }),
     );
     /*
-     * `×K` 属于标尺括号（`MidiLoopBracket`，可拖）。工具条再写一遍就是同一个
-     * 事实的第二个副本 —— 而副本的代价是"用户不知道拖哪一个"。
+     * 循环圈数整个撤出了工具条：编辑器不承载循环，时间轴才是它唯一的作者。
+     * 工具条再写一遍就是同一个事实的第二个副本 —— 而副本的代价是"用户不知道
+     * 该看哪一个"。
      */
-    expect(host.textContent ?? "").not.toContain(enUS.midi_loop_repeat.replace("{cycles}", "3"));
+    expect(host.textContent ?? "").not.toContain("×3");
 });
 
 test("没有内容时没有读数状态片（空态不写数字）", async () => {

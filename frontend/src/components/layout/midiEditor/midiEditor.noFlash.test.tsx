@@ -90,7 +90,6 @@ describe("MidiEditorNotesCanvas 松手不闪回", () => {
             audibleChannels: 0xffff,
             colors: resolveMidiEditorColors(true),
             showGhosts: false,
-            readRegion: () => null,
             readMarquee: () => null,
             readSnapGuide: () => null,
             channelPaint: (channel: number) => midiChannelPaint(channel, "dark"),

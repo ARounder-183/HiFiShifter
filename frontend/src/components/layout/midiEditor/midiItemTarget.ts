@@ -117,30 +117,36 @@ export function midiDraftLengthSec(barSec: number): number {
 /**
  * 片段末端**为什么不能拖**（`null` = 能拖）。
  *
- * 只有一种"不能"：宿主 / 只读 take 不允许写。提示语也只有一句。
+ * | 原因 | 判据 | 提示语 |
+ * |---|---|---|
+ * | `host` | 宿主 / 只读 take 不允许写 | 只读 |
+ * | `loop` | 片段开了 Loop | 请在时间轴调整长度 |
  *
- * # 为什么倒放与 Loop 不再禁用（第四轮改判）
+ * # 为什么 Loop 现在禁用（第六轮改判，推翻第四轮）
  *
- * 旧实现把这两种情况判成"拖了不会带来更多内容"，于是手柄禁用并提示"请在时间轴
- * 调整长度"。那条判据的**事实是错的**：`clip.lengthSec` 从来不是"内容有多长"，
- * 它是**裁剪窗**——播放多久、消费多少源。
+ * 第四轮的理由是「长度是裁剪窗，拖了有用」—— 对**非 Loop** 片段完全正确：
+ * 长度 = 这条片段取用 take 的多长一段，那是内容侧的事。
  *
- * - Loop：长度就是循环播几圈，拖长 = 多播几圈（内容按周期重复，见
- *   `MidiEditorNotesCanvas` 的"循环重复"层）；
- * - 倒放：长度是"从 `sourceEndSec` 往回消费多少"，拖长 = 往前多取一段。
+ * 但对 **Loop** 片段，同一个把手改的是「播几遍」：
  *
- * 两种情况下 `patch_clip_state` 都只写 `c.length_sec`，而
- * `clip_playback_window_sec` 对这两种模式都有正确的窗口公式 —— 后端早就支持，
- * 是前端的准入判据在撒谎（I25：准入与效果必须读同一份事实）。
+ * ```text
+ * 长度 = 圈数 × 周期 / 速率
+ * ```
  *
- * 【为什么不再"禁用而不是拖了没用"】那条理由只在"拖了真的没用"时成立。现在拖了
- * 有用，禁用就成了"明明能做却不给做"——比拖了回弹更糟。
+ * 而「播几遍」是**放置**语义，不是内容语义 —— 它只在这份 take 被放进片段之后
+ * 才存在。MIDI 编辑器编辑的是 take，因此它不提供任何「多播一遍」的控件
+ * （见方案 §16：循环语义整体撤出编辑器）。
+ *
+ * 【为什么倒放仍然能拖】倒放的长度是「从 `sourceEndSec` 往回取多少」—— 仍然是
+ * 「取用 take 的哪一段」，与 Loop 的「播几遍」不是同一类东西。
  */
-export type MidiItemEndResizeBlock = "host";
+export type MidiItemEndResizeBlock = "host" | "loop";
 
 /** 片段末端能不能拖；不能时给出原因。 */
 export function resolveItemEndResizeBlock(target: MidiItemTarget): MidiItemEndResizeBlock | null {
-    return target.writable ? null : "host";
+    if (!target.writable) return "host";
+    if (target.itemWindow.loopEnabled) return "loop";
+    return null;
 }
 
 /**

@@ -75,7 +75,7 @@ import {
 } from "../../../features/midiEditor/channels";
 import { pitchSourceMaskLabel } from "../../../features/midiEditor/pitchSource";
 import { pitchSourceParticipation } from "../../../features/midiEditor/pitchRow";
-import { resolveLoopRegion } from "../../../features/midiEditor/loopRegion";
+import { resolvePlayedWindow } from "../../../features/midiEditor/playedWindow";
 import { buildMidiLaneStackMenu } from "./midiLaneMenu";
 import { midiChannelMenuItems } from "./midiChannelMenu";
 import { MidiSnapMenu } from "./MidiSnapMenu";
@@ -163,7 +163,7 @@ function collectStatuses(shell: MidiShellModel): MidiStatusEntry[] {
         } else {
             // 片段窗口可能缺失（草稿 / 夹具）：缺了就跳过"都在片段之外"这一态，
             // 而不是把一条正常的状态片判成异常。
-            const consumed = shell.itemWindow ? resolveLoopRegion(shell.itemWindow) : null;
+            const consumed = shell.itemWindow ? resolvePlayedWindow(shell.itemWindow) : null;
             const inWindow =
                 consumed === null ||
                 derivedRow.some(

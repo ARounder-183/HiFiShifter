@@ -15,7 +15,7 @@
  * | P1 | 参数编辑器：块上缘 vs 行格栅的上缘 | 同一集合（双向包含）⇒ 不是一个半音的偏移 |
  * | P2 | 参数编辑器：块左缘 vs 音符真实左缘 | 集合成员 ⇒ 没有单向分桶偏置 |
  * | P3 | 时间轴：同一预览里块高的**物理像素**取值个数 | 1 |
- * | P4 | 卷帘：可编辑区的周期数 | 1（播放圈数另算） |
+ * | P4 | 卷帘：画布上出现的 take 份数 | 1（圈数只属于时间轴） |
  *
  * 夹具取自现场日志：257.711 s 的 Loop 片段、`startSec = 80.789`、
  * `sourceStartSec = -54.855`、`loopPeriodSec = 115.211`、1 069 枚音符、48 个半音。
@@ -28,7 +28,8 @@ import {
     type MidiClipPreviewClip,
 } from "./clipPreview";
 import { resetMidiClipFactsForTests } from "./clipFacts";
-import { resolveLoopRegion } from "./loopRegion";
+import { resolvePlayedWindow } from "./playedWindow";
+import { resolveTakeExtent } from "./takeExtent";
 import { resolveMidiClipWindow, resolveMidiItemWindow } from "./itemWindow";
 import { resolvePitchLattice } from "./projection";
 import { createTimelineAxis } from "../../components/layout/renderKernel/timelineAxis";
@@ -209,24 +210,27 @@ describe("P3 · 时间轴预览的行高一致", () => {
     });
 });
 
-describe("P4 · 卷帘只编辑一个循环周期", () => {
-    it("可编辑区 = 一个周期；播放末端 = 圈数 × 周期", () => {
-        const region = resolveLoopRegion(
-            resolveMidiItemWindow({
-                startSec: CLIP.startSec,
-                lengthSec: CLIP.lengthSec,
-                sourceStartSec: CLIP.sourceStartSec,
-                sourceEndSec: CLIP.sourceEndSec,
-                playbackRate: CLIP.playbackRate,
-                reversed: CLIP.reversed,
-                loopEnabled: CLIP.loopEnabled,
-                loopPeriodSec: CLIP.loopPeriodSec,
-            }),
-        );
-        expect(region.looped).toBe(true);
-        expect(region.endSec - region.startSec).toBeCloseTo(LOOP_PERIOD_SEC, 6);
-        expect(region.repeatCount).toBe(5);
-        // 播放末端是编辑区的 5 倍 —— 那个倍数**只**属于时间轴与读数。
-        expect(region.playableEndSec - region.startSec).toBeCloseTo(LOOP_PERIOD_SEC * 5, 3);
+describe("P4 · 卷帘只编辑 take，不承载循环", () => {
+    it("取用窗口 = 一个周期；画布 = take 本身（圈数不进任何一端）", () => {
+        const window = resolveMidiItemWindow({
+            startSec: CLIP.startSec,
+            lengthSec: CLIP.lengthSec,
+            sourceStartSec: CLIP.sourceStartSec,
+            sourceEndSec: CLIP.sourceEndSec,
+            playbackRate: CLIP.playbackRate,
+            reversed: CLIP.reversed,
+            loopEnabled: CLIP.loopEnabled,
+            loopPeriodSec: CLIP.loopPeriodSec,
+        });
+        const played = resolvePlayedWindow(window);
+        expect(played.endSec - played.startSec).toBeCloseTo(LOOP_PERIOD_SEC, 6);
+        // 画布是 take：5 圈的片段与 1 圈的片段画出**同一块**画布。
+        const one = resolveTakeExtent({ notes: [], takeLengthSec: 60, window });
+        const many = resolveTakeExtent({
+            notes: [],
+            takeLengthSec: 60,
+            window: { ...window, projectLengthSec: LOOP_PERIOD_SEC * 5 },
+        });
+        expect(many).toEqual(one);
     });
 });

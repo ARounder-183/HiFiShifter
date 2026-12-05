@@ -108,13 +108,7 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiEditor
         noteCount: 0,
         selectedCount: 0,
         noteClipboard: [] as unknown[],
-        // 循环试听（F-10）：夹具里没有 Loop 片段 ⇒ 不可用、未激活。
-        loopAudition: {
-            active: false,
-            available: false,
-            toggle: vi.fn(),
-            stop: vi.fn(),
-        },
+
         grid: "1/16",
         snapEnabled: true,
         midiSettings: {

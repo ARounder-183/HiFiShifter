@@ -1,16 +1,26 @@
 /**
- * 片段边界层：末端竖线。
+ * 片段边界层：取用窗口末端竖线。
+ *
+ * # 它回答什么
+ *
+ * 「这条片段在 take 里取用到哪儿为止」。它不是「内容到哪儿结束」—— 内容可以比
+ * 片段长（音符落在取用窗口之外仍然属于这份 take，仍然可编辑），也可以比片段短
+ * （片段右侧是静音）。它也不是「循环播到哪儿」—— 那是时间轴上的矩形宽度。
  *
  * # 为什么它必须单独成层
  *
- * "片段到哪儿结束"是编辑器里唯一一条**语义线**（不是装饰、不是网格）：它决定哪些音符
- * 会被播放、会被写回宿主。画进网格会让它跟着网格的粗细/透明度一起变化；画进音符画布
- * 会随每次拖动重画。它自己一层，只随视口与长度变化。
+ * 这条线是编辑器里唯一一条**放置语义**的线（不是装饰、不是网格）：它决定哪些
+ * 音符会被这条片段播放、会被写回宿主。画进网格会让它跟着网格的粗细/透明度一起
+ * 变化；画进音符画布会随每次拖动重画。它自己一层，只随视口与窗口变化。
+ *
+ * 【Loop 片段上它通常在画布之外】Loop 的工程末端落在「圈数 × 周期」处，而画布只
+ * 展开到 take —— 那条线因此画不出来。这是对的：Loop 片段没有「一个末端」，取用
+ * 范围由标尺上那条带回答。
  *
  * # 为什么注册在视口总线上
  *
  * 边界线在**内容坐标**里（`sec × pxPerSec`），滚动时必须逐帧平移。总线是唯一
- * "这一帧视口是什么"的广播（见 `midiViewportBus`），注册上去就与网格、标尺同源。
+ * 「这一帧视口是什么」的广播（见 `midiViewportBus`），注册上去就与网格、标尺同源。
  * 只靠 React 重渲染会让它像旧网格那样每 256px 跳一次。
  */
 import React from "react";
@@ -21,15 +31,14 @@ import { useCanvasLayer, type CanvasFrame } from "../shared/canvasLayer";
 import { LAYER_ORDER } from "../timeline/runtime/timelineFrameCommitter";
 import type { MidiViewportBus } from "./midiViewportBus";
 import type { MidiEditorColors } from "./midiEditorColors";
-import type { MidiItemWindow } from "../../../features/midiEditor/itemWindow";
-import { resolveLoopRegion } from "../../../features/midiEditor/loopRegion";
+import { midiItemEndSourceSec, type MidiItemWindow } from "../../../features/midiEditor/itemWindow";
 import { secToX, type MidiViewport } from "./midiViewport";
 
 export function MidiItemBoundary({
     readViewport,
     /** 片段窗口（源域）。拖动末端手柄时返回的是**草稿**窗口。 */
     readItemWindow,
-    /** 这条边界是**草稿**（还没有实体片段）时为 true：虚线 + 不画越界暗区。 */
+    /** 这条边界是**草稿**（还没有实体片段）时为 true：虚线。 */
     readIsDraft,
     colors,
     viewportBus,
@@ -51,21 +60,21 @@ export function MidiItemBoundary({
                 viewportHeightPx: height,
             };
             /*
-             * 末端读**可编辑区**（I49），不再读"播放末端"。
+             * 末端读 `midiItemEndSourceSec` —— 「片段的**工程末端**落在源域的哪一秒」。
              *
-             * 【为什么】Loop 片段的播放末端是"圈数 × 周期"，而编辑器里只有**一份**
-             * 内容（一个周期）。按播放末端画线，这条唯一的语义线会落在画布右侧的
-             * 空白里 —— 用户看到"内容结束在这里，线在那里"。
+             * 【为什么不是存储的 `sourceEndSec`】Loop 片段的 `sourceEndSec` 只是回绕周期
+             * 锚点，与「播到哪儿」无关；按它画线，这条唯一的语义线会落在几圈之外。
              *
-             * 倒放仍然正确：`resolveLoopRegion` 的倒放分支给出 `[se − L·rate, se]`，
-             * 其 `endSec` 就是工程末端对应的源位置。
+             * 【为什么也不是取用窗口的 `endSec`】倒放片段的工程末端对应的是窗口**左缘**
+             * （它从右往左播）。两者只在正放与 Loop 上同值 —— 按窗口末端画线，倒放片段
+             * 的边界线会跑到另一头。
              */
-            const rawX = secToX(view, resolveLoopRegion(readItemWindow()).endSec);
+            const rawX = secToX(view, midiItemEndSourceSec(readItemWindow()));
             const isDraft = readIsDraft();
 
             /*
-             * 边界层**只画线**。越界暗区由消费窗口（`consumeWindow`）画一次；
-             * 这里再画一层会让片段右侧比左侧暗一倍，用户以为"末端之后更严重"。
+             * 边界层**只画线**。取用窗口之外的区域不压暗 —— take 里没有「区外」，
+             * 只有「这一圈没播到」。
              */
 
             // 边界线：1 物理像素，落在设备列上（与网格/标尺同一张线宽表）。

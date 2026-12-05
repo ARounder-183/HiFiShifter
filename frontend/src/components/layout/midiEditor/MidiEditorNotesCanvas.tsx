@@ -6,7 +6,6 @@
  * 1. 黑键行背景带（复刻钢琴黑白交替）
  * 1b. 音阶行高亮（按 Tempo Map 分段）
  * 2. 鬼影音符（同片段的其他 take）
- * 3. 可编辑区遮罩（`resolveLoopRegion` 之外压暗）
  * 3b. 派生音高线（音高来源压平后的曲线；**帧曲线**，不是逐段几何）
  * 4. 音符（通道色填充 + 状态描边）
  * 5. 框选矩形 / 吸附提示线 / 时间范围带
@@ -18,9 +17,18 @@
  * 一个音符，第 1/2/4/5 圈同时变（因为它们本来就是同一份数据）。这在任何 DAW 里
  * 都是不该出现的错觉。
  *
- * 现在编辑器**只编辑内容**（一份，无重复）：循环由标尺上的括号、`×K` 读数与
- * 区外遮罩表达。时间轴仍然画播放结果 —— 那是它的职责（"这一段时间会响什么"）。
- * 这条分工由门禁 `G-NO-LOOP-TILING` 钉住。
+ * 现在编辑器**只编辑 take**（一份，无重复、无回绕、无圈数）。时间轴仍然画播放
+ * 结果 —— 那是它的职责（"这一段时间会响什么"）。这条分工由门禁 `G-NO-LOOP-TILING`
+ * 与 `G-TAKE-CANVAS` 钉住。
+ *
+ * # 这里曾经有"区外遮罩"与"越界斜线"（已删除）
+ *
+ * 旧实现按**取用窗口**压暗窗口之外的区域，并给越窗音符打稀疏斜线。问题是那条
+ * 窗口在 Loop 片段上只是一个周期、在 Slip 之后还会整块移动 —— 于是 take 里真实
+ * 存在的一半内容被画成"不属于你"。用户会问"这块我能编辑吗"，而界面在说"不能"。
+ *
+ * 判定本身没错（那些音符确实不会被这条片段播放），错的是**用一条放置语义去否定
+ * 内容**。现在这条判定只活在悬停读数里（`isOutsidePlayedWindow`），画布一格都不画。
  *
  * 【这里曾经有"参考波形"层】MIDI 片段的 `sourcePath` 恒为空（`create_midi_clip` 与
  * `read_midi_take` 都不设它），于是那一层从来没有画出过任何东西 —— 它只是让
@@ -71,7 +79,7 @@ import {
     type MidiChannelPaint,
 } from "../../../features/midiEditor/channelIdentity";
 import type { MidiSnapGuide } from "./midiSnapLatch";
-import { isBeyondRegion } from "../../../features/midiEditor/loopRegion";
+
 import { takeDiffKey } from "../../../features/midiEditor/takeDiff";
 import { deviceColumnLeftPx, horizontalHairlineGeometry } from "../../../utils/devicePixelLine";
 import { deviceSpan } from "../../../utils/devicePixelRect";
@@ -114,21 +122,7 @@ export interface MidiNotesCanvasData {
      */
     readonly fontFamily: string;
     readonly showGhosts: boolean;
-    /**
-     * **可编辑区**（源域秒，`resolveLoopRegion` 的输出）—— **读取器，不是值**。
-     *
-     * 【为什么不是"消费区间"】后者是"播放到哪儿"（Loop 时是重复末端），而编辑器
-     * 编辑的是**内容**。用播放区当遮罩范围会让"区外"永远为空 —— 于是遮罩什么都不
-     * 表达，第 2 圈之后的内容看起来仍然属于这条片段（这正是旧 §3c 存在的理由）。
-     *
-     * `null` = 没有窗口（草稿尚未物化）：那时不压暗任何区域。
-     *
-     * 【为什么是读取器】拖末端手柄时草稿只写 ref、只 `requestFrame()`（手势期间不碰
-     * React）。作为**值**传进来的话，遮罩会停在松手前的那一刻，而边界线（读同一个 ref）
-     * 已经在动 —— 两层不一致。画布本来就从 `readNotes()` / `readMarquee()` 这类读取器
-     * 取瞬态，这一项没有理由例外。
-     */
-    readonly readRegion: () => { readonly startSec: number; readonly endSec: number } | null;
+
     /**
      * 框选：**内容坐标**。
      *
@@ -242,9 +236,6 @@ const CHANNEL_BADGE_MIN_WIDTH_PX = 44;
 /** 通道徽标要求的最小行高（CSS px）：12px 行高里放不下第二行小字。 */
 const CHANNEL_BADGE_MIN_ROW_PX = 14;
 
-/** 越界音符的整体 alpha。 */
-const BEYOND_ITEM_ALPHA = 0.45;
-
 /**
  * 通道不在音高来源掩码内的音符的 alpha。
  *
@@ -253,9 +244,6 @@ const BEYOND_ITEM_ALPHA = 0.45;
  * 在内容里、仍然可编辑、仍然会导出。
  */
 const PITCH_MASKED_ALPHA = 0.35;
-
-/** 越界音符斜线间距（CSS px）：比静音更稀，避免两套 hatch 混淆。 */
-const BEYOND_ITEM_HATCH_STEP_PX = 10;
 
 export function MidiEditorNotesCanvas({
     data,
@@ -392,17 +380,6 @@ export function MidiEditorNotesCanvas({
                 ctx.globalAlpha = 1;
             }
 
-            // ── 3. 可编辑区遮罩 ───────────────────────────────────────
-            const region = d.readRegion();
-            if (region) {
-                const startX = secToX(view, region.startSec);
-                const endX = secToX(view, region.endSec);
-                ctx.fillStyle = colors.consumeMask;
-                if (startX > 0) ctx.fillRect(0, 0, Math.min(startX, width), height);
-                if (endX < width)
-                    ctx.fillRect(Math.max(0, endX), 0, width - Math.max(0, endX), height);
-            }
-
             /*
              * ── 3b. 派生音高线 ───────────────────────────────────────
              *
@@ -468,14 +445,13 @@ export function MidiEditorNotesCanvas({
             // 框选预览（手势期间的下标集合）优先；否则读模型算好的选中下标。
             const selectedIndices = preview ?? d.readSelected();
             const hoverIndex = d.readHoverIndex();
-            // 越界判据 = 可编辑区（与遮罩、画布长度、适配**同一个**答案，I49）。
 
             /**
              * 画一枚音符。
              *
              * 【为什么通道色进**填充**】旧实现把通道压成 2px 左缘竖条，且宽度 ≥ 4px 才画：
              * 常见 16 分音符只有 8px 宽，用户看到的是"一条彩边 + 一整块蓝"。通道是音符
-             * **身份**，必须占据主体；选中/静音/不可听/越界都是在身份之上的**状态叠加**。
+             * **身份**，必须占据主体；选中 / 静音 / 不可听 / 通道掩码都是身份之上的**状态叠加**。
              */
             const drawNote = (index: number) => {
                 const note = notes[index]!;
@@ -489,12 +465,10 @@ export function MidiEditorNotesCanvas({
                 const audible = isChannelAudible(d.audibleChannels, note.channel);
                 const spec = d.channelPaint(note.channel);
                 const paint = d.noteColor(note);
-                const beyondState = region === null ? null : isBeyondRegion(note, region);
-                const beyond = beyondState !== null && (beyondState.start || beyondState.end);
                 const participation = participationOf(note);
                 /*
-                 * 不可听（试听通道过滤）/ 越界 / **通道不在来源掩码内**都是"整体
-                 * 降透明"，三者相乘。
+                 * 不可听（试听通道过滤）/ **通道不在来源掩码内**都是"整体降透明"，
+                 * 两者相乘。
                  *
                  * 【为什么掩码要降透明而不是不画】"这条通道不驱动声音"是一个**状态**，
                  * 不是"不存在"：音符仍然在内容里、仍然可编辑、仍然会导出。用户勾掉
@@ -503,7 +477,6 @@ export function MidiEditorNotesCanvas({
                  */
                 const alpha =
                     (audible ? 1 : colors.noteInaudibleAlpha) *
-                    (beyond ? BEYOND_ITEM_ALPHA : 1) *
                     (participation === "channel" ? PITCH_MASKED_ALPHA : 1);
                 ctx.globalAlpha = alpha;
                 ctx.fillStyle = note.muted
@@ -536,11 +509,6 @@ export function MidiEditorNotesCanvas({
                 if (note.muted) {
                     ctx.globalAlpha = 0.55;
                     hatch(6, colors.noteBorder);
-                }
-                // 越界：更稀的斜线 + 降透明（见 §4.5，不删除、不改写）。
-                if (beyond) {
-                    ctx.globalAlpha = 1;
-                    hatch(BEYOND_ITEM_HATCH_STEP_PX, colors.beyondItemHatch);
                 }
 
                 /*

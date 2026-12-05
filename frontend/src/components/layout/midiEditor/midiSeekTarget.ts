@@ -4,11 +4,13 @@
  * # 为什么必须是一个纯函数
  *
  * 这条换算同时被两处消费：空白单击定位与标尺拖动。任何一处自己写"然后写播放头"，
- * 都会漏掉另一处的一半规则：
+ * 都会漏掉另一处的一半规则。
  *
- * - 源域 → 工程域要经过 `sourceToProjectClamped`（反向 / 循环 / 播放速率 /
- *   裁剪窗口），并且**钳到片段两端**；
- * - 落点永远有答案：点在片段外面就是片段的那一端（不是"没反应"，也不是回绕）。
+ * # 换算本身不在这里
+ *
+ * 规则只有一份，在 `features/midiEditor/takeCursor`：**先钳后映射**，Loop 恒取
+ * 第 1 圈。本模块只是它在"卷帘 + 片段"这两种输入下的入口 —— 把 `ClipInfo` 换成
+ * 已经解析好的 `MidiItemWindow`，让调用方不必知道窗口怎么算。
  *
  * # 这里**没有**吸附，而且以后也不该有（I30）
  *
@@ -21,7 +23,8 @@
  * 同一个应用里**时间轴的同一个手势不吸**。
  */
 import type { ClipInfo } from "../../../features/session/sessionTypes";
-import { sourceToProjectClamped } from "./midiTimeMapping";
+import { resolveMidiClipWindow } from "../../../features/midiEditor/itemWindow";
+import { takeSecToProjectSec } from "../../../features/midiEditor/takeCursor";
 
 /**
  * 求一次 seek 的**工程域**落点。
@@ -40,15 +43,13 @@ export function resolveMidiSourceSeek(args: {
      */
     readonly draftStartSec?: number;
 }): number {
-    const source = Number.isFinite(args.sourceSec) ? args.sourceSec : 0;
     /*
-     * 没有绑定片段时源域与工程域是同一个坐标系（面板只是一块空卷帘）：
+     * 没有绑定片段时窗口为 null：源域与工程域是同一个坐标系（面板只是一块空卷帘）。
      * 标尺仍然应该能移动播放头，否则用户在空面板里连"听一下这里"都做不到。
-     * 草稿没有"片段之外"—— 它连片段都还没有，所以这里不钳制。
      */
-    if (!args.clip) {
-        const origin = Number.isFinite(args.draftStartSec) ? (args.draftStartSec ?? 0) : 0;
-        return Math.max(0, origin + source);
-    }
-    return sourceToProjectClamped(args.clip, source);
+    return takeSecToProjectSec({
+        window: args.clip == null ? null : resolveMidiClipWindow(args.clip),
+        takeSec: args.sourceSec,
+        draftStartSec: args.draftStartSec,
+    });
 }
