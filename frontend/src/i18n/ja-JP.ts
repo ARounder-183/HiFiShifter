@@ -2793,6 +2793,7 @@ export const jaJP = {
     midi_settings_section_lane: "コントローラーレーン",
     midi_settings_lane_visible: "コントローラーレーンを表示",
     midi_settings_channel_badge: "ノートにチャンネル番号を表示",
+    midi_settings_take_diff: "他のテイクとの違いを強調",
     midi_settings_audition_enabled: "クリックで試聴（UI フィードバック）",
     midi_settings_audition_while_drawing: "描画時に試聴",
     midi_settings_audition_while_dragging: "ドラッグ中に試聴",

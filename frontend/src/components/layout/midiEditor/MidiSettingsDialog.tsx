@@ -111,6 +111,12 @@ export function MidiSettingsDialog({
                             />
                         </AppField>
                     </div>
+                    {/* 差异高亮（F-07）：与鬼影是两件事（见 settings 头注）。 */}
+                    <AppSwitchRow
+                        label={t("midi_settings_take_diff")}
+                        checked={settings.highlightTakeDiff}
+                        onCheckedChange={(checked) => patchSettings({ highlightTakeDiff: checked })}
+                    />
                     <AppSwitchRow
                         label={t("midi_settings_channel_badge")}
                         checked={settings.showChannelBadge}

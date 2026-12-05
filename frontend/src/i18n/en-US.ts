@@ -2784,6 +2784,7 @@ export const enUS = {
     midi_settings_section_lane: "Controller lane",
     midi_settings_lane_visible: "Show controller lane",
     midi_settings_channel_badge: "Show channel number on notes",
+    midi_settings_take_diff: "Highlight differences from the other takes",
     midi_settings_audition_enabled: "Audition on click (UI feedback)",
     midi_settings_audition_while_drawing: "Audition while drawing",
     midi_settings_audition_while_dragging: "Audition while dragging",

@@ -128,6 +128,14 @@ export interface MidiEditorSettings {
      */
     showChannelBadge: boolean;
     /**
+     * 与其他 take 的**差异高亮**（F-07）。
+     *
+     * 【为什么与 `showGhosts` 分开】"显示鬼影"回答"另一个 take 里有什么"，
+     * 差异高亮回答"我们差在哪"。前者是背景，后者是结论 —— 想要后者的人通常
+     * 也希望看到前者，但反过来不成立（只想看着参考弹）。
+     */
+    highlightTakeDiff: boolean;
+    /**
      * 音符**着色模式**（F-06）：通道身份 / 力度 / 音高。
      *
      * 【为什么是一个模式而不是三个叠加层】一块像素只能有一种含义。通道色回答
@@ -230,6 +238,7 @@ export const DEFAULT_MIDI_EDITOR_SETTINGS: MidiEditorSettings = {
     laneVisible: true,
     scaleSnap: false,
     showChannelBadge: true,
+    highlightTakeDiff: false,
     noteColorMode: "channel",
     showNoteLength: true,
     channelMask: 0xffff,
@@ -300,6 +309,7 @@ export function normalizeMidiEditorSettings(
         laneVisible: bool(input.laneVisible, base.laneVisible),
         scaleSnap: bool(input.scaleSnap, base.scaleSnap),
         showChannelBadge: bool(input.showChannelBadge, base.showChannelBadge),
+        highlightTakeDiff: bool(input.highlightTakeDiff, base.highlightTakeDiff),
         noteColorMode: normalizeNoteColorMode(input.noteColorMode ?? base.noteColorMode),
         showNoteLength: bool(input.showNoteLength, base.showNoteLength),
         channelMask: clampMask(input.channelMask, base.channelMask),

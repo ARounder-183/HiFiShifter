@@ -2690,6 +2690,7 @@ export const zhTW = {
     midi_settings_section_lane: "控制器列",
     midi_settings_lane_visible: "顯示控制器列",
     midi_settings_channel_badge: "在音符上顯示通道號",
+    midi_settings_take_diff: "高亮與其他 take 的差異",
     midi_settings_audition_enabled: "點擊試聽（介面回饋）",
     midi_settings_audition_while_drawing: "繪製時試聽",
     midi_settings_audition_while_dragging: "拖曳時試聽",

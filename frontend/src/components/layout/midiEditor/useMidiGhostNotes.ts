@@ -44,9 +44,16 @@ export function useMidiGhostNotes(args: {
     readonly neighbourClips: readonly ClipInfo[];
     /** 本片段源域窗口：用来裁掉越界的鬼影。 */
     readonly itemWindow: MidiItemWindow;
-}): MidiNote[] {
+}): { readonly notes: MidiNote[]; readonly otherTakeNotes: MidiNote[] } {
     const { clip, clipId, enabled, itemWindow, neighbourClips, takeId, takes } = args;
     const [ghostNotes, setGhostNotes] = React.useState<MidiNote[]>([]);
+    /*
+     * **只有**其他 take 的音符（不含邻居片段）。
+     *
+     * 【为什么要单独一份】"差异高亮"（F-07）问的是"这两条 take 差在哪"。邻居片段
+     * 是**另一段内容**，与它做 diff 只会得到"全部不同" —— 一份没有信息量的全红。
+     */
+    const [otherTakeNotes, setOtherTakeNotes] = React.useState<MidiNote[]>([]);
 
     const ghostKey = React.useMemo(
         () =>
@@ -86,10 +93,12 @@ export function useMidiGhostNotes(args: {
     React.useEffect(() => {
         if (!enabled || !clipId) {
             setGhostNotes([]);
+            setOtherTakeNotes([]);
             return;
         }
         if (ghostKey === "" && neighbourKey === "") {
             setGhostNotes([]);
+            setOtherTakeNotes([]);
             return;
         }
         let cancelled = false;
@@ -124,6 +133,7 @@ export function useMidiGhostNotes(args: {
                 }
             }
             if (cancelled) return;
+            setOtherTakeNotes(collected);
             setGhostNotes([
                 ...collected,
                 ...ghostNotesFromItems({
@@ -138,5 +148,5 @@ export function useMidiGhostNotes(args: {
         };
     }, [clip, clipId, enabled, ghostKey, itemWindow, neighbourClips, neighbourKey]);
 
-    return ghostNotes;
+    return { notes: ghostNotes, otherTakeNotes };
 }

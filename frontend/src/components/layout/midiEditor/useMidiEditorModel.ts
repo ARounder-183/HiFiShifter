@@ -132,6 +132,7 @@ import {
 } from "./midiEditorActiveRoot";
 import { setClipStateRemote } from "../../../features/session/thunks/timelineThunks";
 import { useMidiGhostNotes } from "./useMidiGhostNotes";
+import { diffTakeNotes } from "../../../features/midiEditor/takeDiff";
 import { useMidiEditorTimeRange } from "./useMidiEditorTimeRange";
 import { useMidiDialogs } from "./useMidiDialogs";
 import {
@@ -1158,15 +1159,33 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
                   ),
         [clip, clips],
     );
-    const ghostNotes = useMidiGhostNotes({
+    /*
+     * 鬼影：**显示**开关与**差异高亮**是两个开关，但共用一次读取。
+     *
+     * 【为什么共用】差异高亮需要"其他 take 的音符"，而读取那份数据正是鬼影做的事。
+     * 开第二个 effect 等于把同一批 IPC 再打一遍 —— 而它们的缓存键完全相同。
+     */
+    const { notes: ghostNotes, otherTakeNotes } = useMidiGhostNotes({
         clipId,
         takeId,
         takes: clip?.takes ?? [],
-        enabled: showGhosts,
+        enabled: showGhosts || midiSettings.highlightTakeDiff,
         clip,
         neighbourClips: neighbourGhostClips,
         itemWindow: itemTarget.itemWindow,
     });
+
+    /**
+     * 与**其他 take** 的差异（F-07）：`null` = 没有开差异高亮（或没有可比的 take）。
+     *
+     * 【为什么只在开关打开时算】它是 O(n log n) 的配对，而绝大多数编辑不需要它。
+     * 开关关掉时它就是 `null`，画布据此**不画**任何标记。
+     */
+    const takeDiff = React.useMemo(() => {
+        if (!midiSettings.highlightTakeDiff) return null;
+        if (otherTakeNotes.length === 0) return null;
+        return diffTakeNotes({ active: notes, other: otherTakeNotes });
+    }, [midiSettings.highlightTakeDiff, notes, otherTakeNotes]);
 
     // ── 菜单 ────────────────────────────────────────────────────────
     /*
@@ -1846,6 +1865,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         shortcutLabels,
         /** 循环试听（F-10）：开关与状态。 */
         loopAudition,
+        /** 与其他 take 的差异（F-07）：`null` = 没有开差异高亮。 */
+        takeDiff,
         itemWindow: itemTarget.itemWindow,
         gridSec,
         gridSize,

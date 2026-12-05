@@ -2760,6 +2760,7 @@ export const koKR = {
     midi_settings_section_lane: "컨트롤러 레인",
     midi_settings_lane_visible: "컨트롤러 레인 표시",
     midi_settings_channel_badge: "노트에 채널 번호 표시",
+    midi_settings_take_diff: "다른 테이크와의 차이 강조",
     midi_settings_audition_enabled: "클릭 시 미리 듣기(UI 피드백)",
     midi_settings_audition_while_drawing: "그리는 동안 미리 듣기",
     midi_settings_audition_while_dragging: "드래그하는 동안 미리 듣기",

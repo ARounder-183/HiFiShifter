@@ -72,6 +72,7 @@ import {
 } from "../../../features/midiEditor/channelIdentity";
 import type { MidiSnapGuide } from "./midiSnapLatch";
 import { isBeyondRegion } from "../../../features/midiEditor/loopRegion";
+import { takeDiffKey } from "../../../features/midiEditor/takeDiff";
 import { deviceColumnLeftPx, horizontalHairlineGeometry } from "../../../utils/devicePixelLine";
 import { deviceSpan } from "../../../utils/devicePixelRect";
 import {
@@ -194,6 +195,15 @@ export interface MidiNotesCanvasData {
               readonly fromStartSec: number;
           }[]
         | null;
+    /**
+     * 与**其他 take** 的差异（F-07）：`null` = 没有开差异高亮。
+     *
+     * 【为什么是键集合】画布在循环里对每一枚音符做 O(1) 查询（见 `takeDiff` 头注）。
+     */
+    readonly takeDiff: {
+        readonly added: ReadonlySet<string>;
+        readonly removed: ReadonlySet<string>;
+    } | null;
     /** 是否在宽音符右端写通道号（色觉障碍的唯一冗余编码）。 */
     readonly showChannelBadge: boolean;
     /**
@@ -343,6 +353,7 @@ export function MidiEditorNotesCanvas({
             }
 
             // ── 2. 鬼影音符 ───────────────────────────────────────────
+            const diff = d.takeDiff;
             if (d.showGhosts) {
                 ctx.globalAlpha = colors.ghostAlpha;
                 ctx.fillStyle = colors.ghostFill;
@@ -359,6 +370,24 @@ export function MidiEditorNotesCanvas({
                     const x = deviceSpan(box.left, box.width, dpr);
                     const y = deviceSpan(box.top, box.height, dpr);
                     ctx.fillRect(x.left, y.left, x.width, y.width);
+                    /*
+                     * 差异高亮（F-07）：**只有对照 take 才有的**音符描一圈边。
+                     *
+                     * 【为什么描边而不是换色】鬼影的填充已经是"参考"的灰；换色会
+                     * 让"参考"与"差异"两个语义抢同一个通道。边是叠加的、不冲突的。
+                     */
+                    if (diff !== null && diff.added.has(takeDiffKey(note))) {
+                        ctx.globalAlpha = 0.9;
+                        ctx.strokeStyle = colors.noteHoverBorder;
+                        ctx.lineWidth = 1 / dpr;
+                        ctx.strokeRect(
+                            (Math.round(x.left * dpr) + 0.5) / dpr,
+                            (Math.round(y.left * dpr) + 0.5) / dpr,
+                            Math.max(1 / dpr, x.width - 1 / dpr),
+                            Math.max(1 / dpr, y.width - 1 / dpr),
+                        );
+                        ctx.globalAlpha = colors.ghostAlpha;
+                    }
                 }
                 ctx.globalAlpha = 1;
             }
@@ -547,6 +576,22 @@ export function MidiEditorNotesCanvas({
                             (height - physical) / dpr,
                         );
                     }
+                }
+                /*
+                 * 差异高亮（F-07）：**只在当前 take 才有的**音符，在右上角点一个
+                 * 小方块。它表示"对照 take 里没有这一枚"，而不是"这枚有问题"——
+                 * 因此用中性描边色，不用警告色。
+                 */
+                if (diff !== null && diff.removed.has(takeDiffKey(note))) {
+                    ctx.globalAlpha = 0.9;
+                    ctx.fillStyle = colors.noteBorder;
+                    const size = Math.max(2, Math.min(4, box.height * 0.4));
+                    ctx.fillRect(
+                        Math.round((box.left + box.width - size - 1) * dpr) / dpr,
+                        Math.round((box.top + 1) * dpr) / dpr,
+                        size,
+                        size,
+                    );
                 }
                 ctx.globalAlpha = 1;
             };

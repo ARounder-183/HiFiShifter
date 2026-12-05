@@ -2686,6 +2686,7 @@ export const zhCN = {
     midi_settings_section_lane: "控制器行",
     midi_settings_lane_visible: "显示控制器行",
     midi_settings_channel_badge: "在音符上显示通道号",
+    midi_settings_take_diff: "高亮与其他 take 的差异",
     midi_settings_audition_enabled: "点击试听（界面反馈）",
     midi_settings_audition_while_drawing: "绘制时试听",
     midi_settings_audition_while_dragging: "拖动时试听",

@@ -183,6 +183,7 @@ function makeData(readSelected: () => ReadonlySet<number>) {
             }),
         formatNoteLength: () => "",
         quantizePreview: null,
+        takeDiff: null,
         showChannelBadge: false,
         readItemWindow: () => resolveMidiDraftWindow(4),
         scaleSegments: [],
