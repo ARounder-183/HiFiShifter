@@ -239,6 +239,14 @@ import { useProcessorParams } from "./useProcessorParams";
 import { EMPTY_BLOCK_ID_SET, pianoRollSessionEqual } from "./panelSessionSubscription";
 
 /**
+ * "没有块"的**同一份**空数组。
+ *
+ * 【为什么不能每次 `[]`】面板块会进若干 `useMemo` / `useLayoutEffect` 的依赖。
+ * 每次给一个新数组，等于每次都说"块变了" —— 块层关闭时那条链会永久自激。
+ */
+const NO_PARAM_BLOCKS: ParamBlock[] = [];
+
+/**
  * 装配参数编辑器面板的模型。
  *
  * @param dockFormId 本窗体在停靠布局里的 id（判断是否与时间轴上下堆叠）。
@@ -3419,10 +3427,27 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         // eslint-disable-next-line react-hooks/exhaustive-deps -- blockPersistence 是稳定 facade；只读其 persist 方法。
         [blockPersistence.persist],
     );
+    /*
+     * 【块层没在画时，块的面板管线**不跑**】
+     *
+     * 这是本文件里唯一一处"按可见性裁剪工作量"的地方，而它必须存在：块层的
+     * 物化与取值是 O(块数) 的，一条 115 s / 4000 枚音符的 MIDI Take 就是 4000 个
+     * 块 —— 而默认设置下块层**根本不可见**（`alwaysShowParamBlocks` 缺省 false，
+     * 块选择子模式也没进）。也就是说用户在时间轴上按住 Alt 做 Slip 时，参数编辑器
+     * 每帧都在为一张不存在的图算 4000 个块的值。
+     *
+     * 判据与绘制判据**同一个**（`isParamBlockLayerVisible`）：能看见块 ⇔ 需要块的
+     * 值。合成（`composeParamBlockView`）不在这里裁剪 —— 它是块层的几何真值，
+     * `curveOwned`、布局键与编辑命令都要读它；被裁剪的只是"把几何翻成画布值"
+     * 这一步。
+     */
     /** Panel blocks = derived view + current parameter curve. */
     const paramBlocksForPanel = useMemo(
-        () => materializeParamBlocks({ rootTrackId: rootTrackId ?? "", view: paramBlockView }),
-        [rootTrackId, paramBlockView],
+        () =>
+            paramBlocksLayerVisible
+                ? materializeParamBlocks({ rootTrackId: rootTrackId ?? "", view: paramBlockView })
+                : NO_PARAM_BLOCKS,
+        [paramBlocksLayerVisible, rootTrackId, paramBlockView],
     );
     const paramBlocksForPanelRef =
         useRef<ReturnType<typeof materializeParamBlocks>>(paramBlocksForPanel);
@@ -3430,6 +3455,7 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         paramBlocksForPanelRef.current = paramBlocksForPanel;
     }, [paramBlocksForPanel]);
     const paramBlocksWithValues = useMemo(() => {
+        if (!paramBlocksLayerVisible) return NO_PARAM_BLOCKS;
         const cacheKey = `${rootTrackId ?? ""}|${editParam}`;
         const previousValues =
             paramBlockValueCacheKeyRef.current === cacheKey
@@ -3445,8 +3471,20 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
             allowFallback: false,
             currentParamDefaultValue,
         });
-    }, [currentParamDefaultValue, editParam, paramBlocksForPanel, paramView, rootTrackId]);
+    }, [
+        currentParamDefaultValue,
+        editParam,
+        paramBlocksForPanel,
+        paramBlocksLayerVisible,
+        paramView,
+        rootTrackId,
+    ]);
     useLayoutEffect(() => {
+        /*
+         * 块层没在画时**不动**这份缓存：它在 Slip 期间是块高的唯一连续性来源，
+         * 而"看不见"不等于"值作废"。清空会让下次打开块层时整片块闪一帧。
+         */
+        if (!paramBlocksLayerVisible) return;
         const cacheKey = `${rootTrackId ?? ""}|${editParam}`;
         const currentIds = new Set(paramBlocksForPanel.map((block) => logicalBlockKey(block)));
         const next = new Map<string, ParamBlockCachedValue>();
@@ -3472,7 +3510,13 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         }
         paramBlockValueCacheKeyRef.current = cacheKey;
         paramBlockValueCacheRef.current = next;
-    }, [editParam, paramBlocksForPanel, paramBlocksWithValues, rootTrackId]);
+    }, [
+        editParam,
+        paramBlocksForPanel,
+        paramBlocksLayerVisible,
+        paramBlocksWithValues,
+        rootTrackId,
+    ]);
     const paramBlocksWithValuesRef = useRef(paramBlocksWithValues);
     useLayoutEffect(() => {
         paramBlocksWithValuesRef.current = paramBlocksWithValues;

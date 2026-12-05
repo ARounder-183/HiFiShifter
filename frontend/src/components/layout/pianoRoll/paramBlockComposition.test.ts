@@ -1,6 +1,9 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
-import { composeParamBlockView } from "./paramBlockComposition";
+import { beforeEach, describe, expect, it } from "vitest";
+import {
+    composeParamBlockView,
+    resetComposeParamBlockViewMemoForTests,
+} from "./paramBlockComposition";
 import type { ParamBlockSourceClip } from "./paramBlockProjection";
 import type { ParamBlockEditSet, UserParamBlock } from "./paramBlockTypes";
 
@@ -755,5 +758,63 @@ describe("paramBlockComposition", () => {
             [100, 200],
         ]);
         expect(view.blocks[1]?.cutStart).toBe(true);
+    });
+});
+
+/**
+ * 合成记忆与「未裁剪即原样」快路径。
+ *
+ * 【要钉死什么】这两条都是**纯优化**：键相同必须给出同一份视图，键不同必须重算；
+ * 而没有用户覆盖时基块必须以**自己**的身份进入结果，不能被"恒等裁剪"改写成带
+ * 帧区间的派生 id —— 那个 id 是 React key 与编辑命令的目标，改了就是另一块。
+ */
+describe("composeParamBlockView · 记忆与快路径", () => {
+    const EMPTY_EDITS: ParamBlockEditSet = { schemaVersion: 2, revision: 0, blocks: [] };
+
+    // 记忆是模块级状态：用例之间必须归零，否则"键不同必须重算"会被上一条用例喂饱。
+    beforeEach(() => resetComposeParamBlockViewMemoForTests());
+
+    it("returns the same view object for identical inputs", () => {
+        const clips = [clip];
+        const first = composeParamBlockView("root", clips, EMPTY_EDITS, 5);
+        const second = composeParamBlockView("root", clips, EMPTY_EDITS, 5);
+        expect(second).toBe(first);
+    });
+
+    it("recomposes when the clip window changes", () => {
+        const before = composeParamBlockView("root", [clip], EMPTY_EDITS, 5);
+        const slipped = composeParamBlockView(
+            "root",
+            [{ ...clip, sourceStartSec: 0.25, sourceEndSec: 2.25 }],
+            EMPTY_EDITS,
+            5,
+        );
+        expect(slipped).not.toBe(before);
+        expect(slipped.layoutKey).not.toBe(before.layoutKey);
+    });
+
+    it("recomposes when the frame period changes", () => {
+        const before = composeParamBlockView("root", [clip], EMPTY_EDITS, 5);
+        const atTen = composeParamBlockView("root", [clip], EMPTY_EDITS, 10);
+        expect(atTen).not.toBe(before);
+        expect(atTen.framePeriodMs).toBe(10);
+    });
+
+    it("recomposes when the edit set revision changes", () => {
+        const before = composeParamBlockView("root", [clip], EMPTY_EDITS, 5);
+        const bumped = composeParamBlockView("root", [clip], { ...EMPTY_EDITS, revision: 9 }, 5);
+        expect(bumped).not.toBe(before);
+        expect(bumped.editRevision).toBe(9);
+    });
+
+    it("keeps the base block identity when nothing covers it", () => {
+        const view = composeParamBlockView("root", [clip], EMPTY_EDITS, 5);
+        expect(view.blocks.length).toBeGreaterThan(0);
+        for (const block of view.blocks) {
+            // 未裁剪的基块 id 形如 base:<hash>；被裁剪时会追加 :start:end:index。
+            expect(block.id.split(":")).toHaveLength(2);
+            expect(block.members).toHaveLength(1);
+            expect(block.startFrame).toBeLessThan(block.endFrameExclusive);
+        }
     });
 });

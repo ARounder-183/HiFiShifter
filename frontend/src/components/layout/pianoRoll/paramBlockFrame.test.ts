@@ -428,6 +428,80 @@ describe("unvalued block fallback chain", () => {
     });
 });
 
+/**
+ * 最近邻是兜底链的**倒数第二级** —— 这两条用例把它钉成「只有前面全空才求值」。
+ *
+ * 【为什么用访问器而不是计时】「没被求值」与「求值了但很便宜」在结果上无法区分，
+ * 用毫秒阈值又会随机器与并发漂移。把 averageValue 换成一个记账的访问器，就得到
+ * 一个**精确**的判据：每条块只允许被读一次（previewAverage 那一处）；一旦最近邻
+ * 被提前求值，读次数必然超过块数。
+ */
+describe("param block panel values：最近邻惰性求值", () => {
+    const NEIGHBOR_COUNT = 64;
+
+    function neighbourBlocks(overrides: (index: number) => Partial<ParamBlock>): {
+        readonly blocks: ParamBlock[];
+        readonly reads: () => number;
+    } {
+        let reads = 0;
+        const blocks = Array.from({ length: NEIGHBOR_COUNT }, (_, index) => {
+            const base: ParamBlock = {
+                id: "n" + index,
+                rootTrackId: "track",
+                kind: "auto",
+                startSec: index * 0.1,
+                endSec: index * 0.1 + 0.05,
+                members: [{ clipId: "clip", takeId: "take", cycle: 0, startSec: 0, endSec: 0.05 }],
+                averageValue: 60,
+                sourceKey: "clip|take|0",
+                ...overrides(index),
+            };
+            return Object.defineProperty({ ...base }, "averageValue", {
+                get() {
+                    reads += 1;
+                    return null;
+                },
+                enumerable: true,
+                configurable: true,
+            }) as ParamBlock;
+        });
+        return { blocks, reads: () => reads };
+    }
+
+    it("does not scan neighbours when an earlier fallback supplies the value", () => {
+        const { blocks, reads } = neighbourBlocks((index) => ({
+            sourceNote: 60 + (index % 12),
+        }));
+        const values = resolveParamBlockPanelValues({
+            blocks,
+            param: "pitch",
+            paramView: null,
+            fallbackValue: 0,
+        });
+        /*
+         * 每条块恰好被读两次：一次是兜底链对 averageValue 的探针，一次是返回时
+         * 的 { ...block } 展开（展开本身就会读一遍访问器）。最近邻一旦被提前
+         * 求值，这个数会按「邻块数」倍增 —— 那正是要禁止的。
+         */
+        expect(reads()).toBe(NEIGHBOR_COUNT * 2);
+        expect(values.map((block) => block.averageValue)).toEqual(
+            blocks.map((_, index) => 60 + (index % 12)),
+        );
+    });
+
+    it("still scans neighbours when every earlier fallback is empty", () => {
+        const { blocks, reads } = neighbourBlocks(() => ({ sourceNote: null }));
+        resolveParamBlockPanelValues({
+            blocks,
+            param: "pitch",
+            paramView: null,
+            fallbackValue: 0,
+        });
+        // 兜底链走到最近邻：每条块额外读一遍邻块的 averageValue。
+        expect(reads()).toBeGreaterThan(NEIGHBOR_COUNT * 2);
+    });
+});
+
 describe("param block visual frame：取样域（I-D1）", () => {
     it("extends the view to the viewport when the stroke reaches outside the window", () => {
         // 【回归】绘制工具拖到水平边缘自动滚屏：窗口还没跟上，笔画已经画到窗口之外。
