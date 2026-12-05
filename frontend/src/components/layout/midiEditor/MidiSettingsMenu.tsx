@@ -9,6 +9,10 @@ import React from "react";
 import { AppConfirmDialog } from "../../../ui";
 import { AppAnchoredMenu, type AppMenuItemSpec } from "../../../ui/Menu";
 import { DEFAULT_MIDI_EDITOR_SETTINGS } from "../../../features/midiEditor/settings";
+import {
+    MIDI_NOTE_COLOR_MODES,
+    noteColorModeLabelKey,
+} from "../../../features/midiEditor/noteColor";
 import type { MidiToolbarModel } from "./midiModelFacades";
 
 /**
@@ -37,6 +41,31 @@ function buildMidiSettingsMenu(
             checked: swingEnabled,
             keepOpen: true,
             onSelect: () => toolbar.patchMidiSettings({ swingEnabled: !swingEnabled }),
+        },
+        /*
+         * 着色模式（F-06）：三项**互斥**，所以是 radio 而不是三个复选。
+         * 放进右键菜单而不是工具条：它是"我习惯怎么看"，不是每次编辑都要切换的工具。
+         */
+        {
+            key: "color-mode",
+            label: t("midi_color_mode"),
+            items: MIDI_NOTE_COLOR_MODES.map((mode) => ({
+                key: "color-" + mode,
+                label: t(noteColorModeLabelKey(mode)),
+                checked: toolbar.midiSettings?.noteColorMode === mode,
+                radio: true,
+                onSelect: () => toolbar.patchMidiSettings({ noteColorMode: mode }),
+            })),
+        },
+        {
+            key: "note-length",
+            label: t("midi_show_note_length"),
+            checked: toolbar.midiSettings?.showNoteLength === true,
+            keepOpen: true,
+            onSelect: () =>
+                toolbar.patchMidiSettings({
+                    showNoteLength: toolbar.midiSettings?.showNoteLength !== true,
+                }),
         },
         {
             key: "follow-grid",

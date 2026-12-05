@@ -62,6 +62,7 @@ import { MidiPlayheadOverlay, type MidiPlayheadCanvasHandle } from "./MidiPlayhe
 import { MidiPlayheadDriver } from "./MidiPlayheadDriver";
 import type { MidiLanesModel, MidiRollModel } from "./midiModelFacades";
 import { midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
+import { noteColorFor, noteLengthLabel } from "../../../features/midiEditor/noteColor";
 
 export function MidiEditorArea({
     roll,
@@ -448,6 +449,12 @@ export function MidiEditorArea({
         viewportApi.vScrollbarTrackRef,
     ]);
 
+    /** 通道身份色（主题相关）：画布与着色模式共用**同一个**函数。 */
+    const channelPaint = React.useCallback(
+        (channel: number) => midiChannelPaint(channel, isDark ? "dark" : "light"),
+        [isDark],
+    );
+
     const canvasData: MidiNotesCanvasData = React.useMemo(
         () => ({
             // 【唯一入口】draft ?? pending.after ?? confirmed —— 见 readDisplayNotes。
@@ -464,7 +471,26 @@ export function MidiEditorArea({
             readRegion,
             readMarquee: () => marqueeRef.current,
             readSnapGuide: () => snapGuideRef.current,
-            channelPaint: (channel: number) => midiChannelPaint(channel, isDark ? "dark" : "light"),
+            channelPaint,
+            /*
+             * 着色模式（F-06）：三种模式各自回答一个问题，判定在 `noteColorFor`。
+             * 画布只问"这一枚是什么颜色"，因此切模式不需要画布知道有几种模式。
+             */
+            noteColor: (note) =>
+                noteColorFor({
+                    mode: midiSettings.noteColorMode,
+                    note,
+                    channelPaint,
+                    theme: isDark ? "dark" : "light",
+                }),
+            /*
+             * 时值标签（F-05）：关掉时返回空串 —— 画布据此**不写**，而不是写一个
+             * 空标签占位。BPM 用编辑器自己的（take 的速度），否则时值会在导入的
+             * MIDI 上整体错一档。
+             */
+            formatNoteLength: midiSettings.showNoteLength
+                ? (lengthSec: number) => noteLengthLabel(lengthSec, timeContext.bpm)
+                : () => "",
             showChannelBadge: midiSettings.showChannelBadge,
             readHoverIndex: roll.readHoverIndex,
             scaleSegments: roll.scaleSegments,
@@ -473,7 +499,11 @@ export function MidiEditorArea({
         }),
         [
             colors,
+            channelPaint,
             fontFamily,
+            midiSettings.noteColorMode,
+            midiSettings.showNoteLength,
+            timeContext.bpm,
             readRegion,
             ghostNotes,
             isDark,

@@ -19,6 +19,11 @@ import type { MidiChannelTheme } from "../../../features/midiEditor/channelIdent
 import type { MidiPreviewSettings } from "../../../features/midiEditor/types";
 import { MidiChannelMatrix } from "./MidiChannelMatrix";
 import { MIDI_GRID_SIZE_CHOICES } from "../../../features/midiEditor/settings";
+import {
+    MIDI_NOTE_COLOR_MODES,
+    normalizeNoteColorMode,
+    noteColorModeLabelKey,
+} from "../../../features/midiEditor/noteColor";
 import type { MidiEditorSettings, MidiPreviewScope } from "../../../features/midiEditor/settings";
 import { midiChannelOptions } from "../../../features/midiEditor/channels";
 import { formatKeybinding, isNoneBinding } from "../../../features/keybindings/keybindingsSlice";
@@ -110,6 +115,28 @@ export function MidiSettingsDialog({
                         label={t("midi_settings_channel_badge")}
                         checked={settings.showChannelBadge}
                         onCheckedChange={(checked) => patchSettings({ showChannelBadge: checked })}
+                    />
+                    {/*
+                     * 着色模式（F-06）：一块像素只能有一种含义，因此它是**单选**而不是
+                     * 三个开关。默认「通道」= 既有的身份编码。
+                     */}
+                    <AppField label={t("midi_color_mode")}>
+                        <AppSelect
+                            value={settings.noteColorMode}
+                            onValueChange={(value) =>
+                                patchSettings({ noteColorMode: normalizeNoteColorMode(value) })
+                            }
+                            options={MIDI_NOTE_COLOR_MODES.map((mode) => ({
+                                value: mode,
+                                label: t(noteColorModeLabelKey(mode)),
+                            }))}
+                        />
+                    </AppField>
+                    {/* 时值标签（F-05）：只在放得下时出现，因此默认开是安全的。 */}
+                    <AppSwitchRow
+                        label={t("midi_show_note_length")}
+                        checked={settings.showNoteLength}
+                        onCheckedChange={(checked) => patchSettings({ showNoteLength: checked })}
                     />
                     <AppSwitchRow
                         label={t("midi_settings_audition_enabled")}

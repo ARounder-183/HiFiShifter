@@ -27,6 +27,7 @@
 import type { GridSize } from "../session/sessionTypes";
 import { VALID_GRID_SIZES } from "../session/sessionSlice/settings";
 import { DEFAULT_MIDI_SNAP_TARGETS, type MidiSnapTargets } from "./snapTargets";
+import { normalizeNoteColorMode, type MidiNoteColorMode } from "./noteColor";
 import {
     DEFAULT_MIDI_LANES,
     migrateLegacyMidiLanes,
@@ -127,6 +128,21 @@ export interface MidiEditorSettings {
      */
     showChannelBadge: boolean;
     /**
+     * 音符**着色模式**（F-06）：通道身份 / 力度 / 音高。
+     *
+     * 【为什么是一个模式而不是三个叠加层】一块像素只能有一种含义。通道色回答
+     * "谁在响"，力度色回答"多强"，音高色回答"走到哪" —— 同时开三种等于三种都不
+     * 回答。默认 `channel`：它是既有的身份编码，也是 16 路 take 最需要的那一维。
+     */
+    noteColorMode: MidiNoteColorMode;
+    /**
+     * 是否在高缩放下把音符**时值**写在块上（F-05）。
+     *
+     * 【为什么默认开】它只在"放得下"时出现（块宽足够、行高 ≥ 18px），因此默认开
+     * 不会让密集段落变糊；而"这枚是十六分还是八分"正是数像素永远数不准的那件事。
+     */
+    showNoteLength: boolean;
+    /**
      * 试听通道掩码（16 位，1 = 试听该通道）。
      *
      * 【为什么持久化】通道过滤在 DAW 里是"临时独听某条通道"，最高频的动作是
@@ -214,6 +230,8 @@ export const DEFAULT_MIDI_EDITOR_SETTINGS: MidiEditorSettings = {
     laneVisible: true,
     scaleSnap: false,
     showChannelBadge: true,
+    noteColorMode: "channel",
+    showNoteLength: true,
     channelMask: 0xffff,
     visibleChannels: 0xffff,
     previewScope: "focused",
@@ -282,6 +300,8 @@ export function normalizeMidiEditorSettings(
         laneVisible: bool(input.laneVisible, base.laneVisible),
         scaleSnap: bool(input.scaleSnap, base.scaleSnap),
         showChannelBadge: bool(input.showChannelBadge, base.showChannelBadge),
+        noteColorMode: normalizeNoteColorMode(input.noteColorMode ?? base.noteColorMode),
+        showNoteLength: bool(input.showNoteLength, base.showNoteLength),
         channelMask: clampMask(input.channelMask, base.channelMask),
         visibleChannels: clampMask(input.visibleChannels, base.visibleChannels),
         previewScope: isPreviewScope(input.previewScope) ? input.previewScope : base.previewScope,

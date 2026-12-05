@@ -22,6 +22,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MidiEditorNotesCanvas } from "./MidiEditorNotesCanvas";
 import { resolveMidiEditorColors } from "./midiEditorColors";
 import { MIDI_CHANNEL_COUNT, midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
+import { noteColorFor } from "../../../features/midiEditor/noteColor";
 import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
 
 /** 通道 0（测试里所有音符都是它）的选中填充 —— 身份色接管了"选中"这一层。 */
@@ -172,6 +173,15 @@ function makeData(readSelected: () => ReadonlySet<number>) {
         readMarquee: () => null,
         readSnapGuide: () => null,
         channelPaint: (channel: number) => midiChannelPaint(channel, "dark"),
+        // 着色模式与时值标签：默认（通道 / 不写时值），本文件不测它们。
+        noteColor: (note: MidiNote) =>
+            noteColorFor({
+                mode: "channel",
+                note,
+                channelPaint: (channel: number) => midiChannelPaint(channel, "dark"),
+                theme: "dark",
+            }),
+        formatNoteLength: () => "",
         showChannelBadge: false,
         readItemWindow: () => resolveMidiDraftWindow(4),
         scaleSegments: [],

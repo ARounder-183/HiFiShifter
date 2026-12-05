@@ -159,6 +159,27 @@ export interface MidiNotesCanvasData {
      * 也就不可能出现"画布按深色取色、面板按浅色渲染"的分叉。
      */
     readonly channelPaint: (channel: number) => MidiChannelPaint;
+    /**
+     * 一枚音符的**填充色**（F-06）。
+     *
+     * 【为什么是回调而不是一个模式枚举】"通道 / 力度 / 音高"三选一的**判定**与
+     * 主题明暗、身份调色板都在面板层（`noteColorFor`）。画布只问"这一枚是什么颜色"，
+     * 于是"切模式"不需要画布知道有几种模式 —— 也就不会出现第二份模式表。
+     */
+    readonly noteColor: (note: MidiNote) => {
+        readonly fill: string;
+        readonly selectedFill: string;
+        readonly text: string;
+    };
+    /**
+     * 音符时值的可读标签（`1/16`）；返回空串 = 不写（F-05）。
+     *
+     * 【为什么由调用方决定"写不写"】"高缩放才写、放不下不写"是布局判断，而
+     * "1/16 还是 0.125 s"是格式化判断。前者在画布（它知道块宽），后者在面板
+     * （它知道 BPM 与设置）。合成一个 `showNoteLength` 布尔会让画布自己拼
+     * 时值字符串 —— 而那是 i18n 与乐理的事。
+     */
+    readonly formatNoteLength: (lengthSec: number) => string;
     /** 是否在宽音符右端写通道号（色觉障碍的唯一冗余编码）。 */
     readonly showChannelBadge: boolean;
     /**
@@ -424,6 +445,7 @@ export function MidiEditorNotesCanvas({
                 const hovered = index === hoverIndex;
                 const audible = isChannelAudible(d.audibleChannels, note.channel);
                 const spec = d.channelPaint(note.channel);
+                const paint = d.noteColor(note);
                 const beyondState = region === null ? null : isBeyondRegion(note, region);
                 const beyond = beyondState !== null && (beyondState.start || beyondState.end);
                 const participation = participationOf(note);
@@ -444,8 +466,8 @@ export function MidiEditorNotesCanvas({
                 ctx.fillStyle = note.muted
                     ? colors.noteMutedFill
                     : selected
-                      ? spec.selectedFill
-                      : spec.fill;
+                      ? paint.selectedFill
+                      : paint.fill;
                 const noteX = deviceSpan(box.left, box.width, dpr);
                 const noteY = deviceSpan(box.top, box.height, dpr);
                 ctx.fillRect(noteX.left, noteY.left, noteX.width, noteY.width);
@@ -541,17 +563,33 @@ export function MidiEditorNotesCanvas({
                     const box = noteRect(view, note);
                     if (box.left > width || box.left + box.width < 0) continue;
                     if (box.width < 28) continue;
-                    const spec = d.channelPaint(note.channel);
-                    // 静音音符的底色是中性灰：通道文字色（亮色主题为白）在灰底上读不出。
-                    ctx.fillStyle = note.muted ? colors.noteMutedText : spec.text;
-                    // 先量宽再画：超宽用省略号，而不是让文字压到下一个音符上。
+                    // 静音音符的底色是中性灰：填充文字色在灰底上读不出。
+                    ctx.fillStyle = note.muted ? colors.noteMutedText : d.noteColor(note).text;
+                    /*
+                     * 时值标签与音名**抢同一条基线**：先量时值，再让音名按剩下的宽度
+                     * 省略。反过来（先画音名再挤时值）会让两段文字在块边缘重叠 ——
+                     * 而重叠的文字比没有文字更难读。
+                     */
+                    const duration = d.formatNoteLength(note.endSec - note.startSec);
+                    const durationWidth = duration ? ctx.measureText(duration).width : 0;
+                    const nameBudget = box.width - 10 - (duration ? durationWidth + 6 : 0);
                     const label = ellipsizeCanvasText(
                         noteName(note.note),
-                        box.width - 10,
+                        nameBudget,
                         d.fontFamily,
                     );
                     if (!label) continue;
                     ctx.fillText(label, box.left + 5, box.top + box.height / 2);
+                    if (duration && nameBudget >= 14) {
+                        const nameWidth = ctx.measureText(label).width;
+                        ctx.globalAlpha = 0.62;
+                        ctx.fillText(
+                            duration,
+                            box.left + 5 + nameWidth + 6,
+                            box.top + box.height / 2,
+                        );
+                        ctx.globalAlpha = 0.85;
+                    }
                 }
                 ctx.globalAlpha = 1;
             }
@@ -584,7 +622,8 @@ export function MidiEditorNotesCanvas({
                     // 音名已经占了左侧 5px + 宽度：两者会撞上时不画徽标。
                     if (box.width < labelWidth + 12 + 28) continue;
                     ctx.globalAlpha = 0.55;
-                    ctx.fillStyle = d.channelPaint(note.channel).text;
+                    // 徽标颜色跟着**填充**走：力度 / 音高模式下身份色可能很亮。
+                    ctx.fillStyle = d.noteColor(note).text;
                     ctx.fillText(label, box.left + box.width - 5, box.top + box.height / 2);
                 }
                 ctx.globalAlpha = 1;

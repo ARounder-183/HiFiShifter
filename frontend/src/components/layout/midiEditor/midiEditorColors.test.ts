@@ -194,10 +194,18 @@ describe("调色板被所有表面使用", () => {
 
     it("音符画布的**填充**读通道身份色（不是突出色 + 2px 条纹）", () => {
         const canvas = readFileSync(join(MIDI_DIR, "MidiEditorNotesCanvas.tsx"), "utf8");
-        // 身份色必须决定主体填充：选中只是同一色相的另一档。
+        /*
+         * 身份色必须决定主体填充：选中只是同一色相的另一档。
+         *
+         * 【为什么填充现在读 `paint` 而不是 `spec`】着色模式（F-06）把"这一枚是
+         * 什么颜色"收口到 `noteColorFor`：`channel` 模式就是身份色，另外两个模式
+         * 是力度 / 音高。画布仍然按同一处取值，只是那一处的**名字**变了 ——
+         * 门禁钉的是"填充来自哪条通路"，不是变量名。
+         */
         expect(canvas).toContain("d.channelPaint(note.channel)");
-        expect(canvas).toContain("spec.selectedFill");
-        expect(canvas).toContain("spec.fill");
+        expect(canvas).toContain("d.noteColor(note)");
+        expect(canvas).toContain("paint.selectedFill");
+        expect(canvas).toContain("paint.fill");
         // 旧写法两件都已删除：2px 条纹常量、以及"选中边框 : 普通边框"的条纹取色。
         expect(canvas).not.toContain("CHANNEL_STRIPE_PX");
         expect(canvas).not.toContain("colors.noteSelectedBorder : colors.noteBorder");

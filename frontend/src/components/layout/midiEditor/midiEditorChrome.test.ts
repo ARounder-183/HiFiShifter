@@ -2514,6 +2514,37 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
         }
     });
 
+    it("G-COLOR-MODE-ONE-RESOLVER：着色模式的判定只有一处（F-06）", () => {
+        /*
+         * 画布只问"这一枚是什么颜色"。模式表、色相、明度全在 `noteColor`。
+         * 一旦画布自己 `if (mode === ...)`，就会有第二份模式表 —— 而"三选一"的
+         * 第二份表必然在某次加模式时漏掉一个分支（画布与设置对话框说的不是一件事）。
+         */
+        const canvas = stripSourceComments(midiSource("MidiEditorNotesCanvas.tsx"));
+        expect(canvas).toContain("d.noteColor(note)");
+        expect(canvas, "画布自己判了模式").not.toMatch(/noteColorMode|"velocity"|"pitch"/);
+        const color = stripSourceComments(source(join("features", "midiEditor", "noteColor.ts")));
+        expect(color).toContain("MIDI_NOTE_COLOR_MODES");
+        // 身份色仍然只有一份：模式模块转调它，不复制它。
+        expect(color).toContain("channelPaint(");
+        expect(color, "noteColor 复制了通道调色板").not.toContain("hsl(" + "212, 70");
+    });
+
+    it("G-NOTE-LENGTH-LABEL：时值标签只由一个纯函数产生（F-05）", () => {
+        const color = stripSourceComments(source(join("features", "midiEditor", "noteColor.ts")));
+        expect(color).toContain("export function noteLengthLabel");
+        // 画布不得自己拼 "1/N"：乐理换算在纯模块里，画布只拿字符串。
+        // （只查**字符串字面量**：`1 / dpr` 这类算术是另一回事。）
+        const canvas = stripSourceComments(midiSource("MidiEditorNotesCanvas.tsx"));
+        expect(canvas).not.toContain('"1/"');
+        expect(canvas).not.toContain("'1/'");
+        expect(canvas).toContain("formatNoteLength(");
+        // 面板把它接到设置与 BPM 上（唯一接线点）。
+        const area = stripSourceComments(midiSource("MidiEditorArea.tsx"));
+        expect(area).toContain("noteLengthLabel(");
+        expect(area).toContain("showNoteLength");
+    });
+
     it("G-ONE-ENTRY：预览只有一个入口与一个缓存所有者", () => {
         /*
          * 两个表面都必须走 buildMidiClipPreview；缓存键必须含 surface（分槽，I51）。

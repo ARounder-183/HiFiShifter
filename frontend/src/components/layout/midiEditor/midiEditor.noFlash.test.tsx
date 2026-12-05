@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MidiEditorNotesCanvas } from "./MidiEditorNotesCanvas";
 import { resolveMidiEditorColors } from "./midiEditorColors";
 import { midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
+import { noteColorFor } from "../../../features/midiEditor/noteColor";
 import type { MidiNote } from "../../../features/midiEditor/types";
 import { resolveMidiDraftWindow } from "../../../features/midiEditor/itemWindow";
 
@@ -93,6 +94,14 @@ describe("MidiEditorNotesCanvas 松手不闪回", () => {
             readMarquee: () => null,
             readSnapGuide: () => null,
             channelPaint: (channel: number) => midiChannelPaint(channel, "dark"),
+            noteColor: (note: MidiNote) =>
+                noteColorFor({
+                    mode: "channel",
+                    note,
+                    channelPaint: (channel: number) => midiChannelPaint(channel, "dark"),
+                    theme: "dark",
+                }),
+            formatNoteLength: () => "",
             showChannelBadge: false,
             readItemWindow: () => resolveMidiDraftWindow(4),
             scaleSegments: [],
