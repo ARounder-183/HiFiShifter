@@ -62,10 +62,13 @@ export function MidiShortcutDialog({ labels, onClose, t }: MidiShortcutDialogPro
             {rows.length === 0 ? (
                 <div className="text-qt-xs text-qt-text-muted">{t("midi_shortcuts_empty")}</div>
             ) : (
-                <div
-                    className="flex max-h-[60vh] flex-col gap-1 overflow-y-auto text-qt-xs"
-                    data-hs-midi-shortcuts
-                >
+                /*
+                 * 【不要自己滚】`AppDialog` 的 body 已经是 `hs-scroll-gutter
+                 * overflow-y-auto`（见 Dialog.tsx 的 bodyLayout 契约）。在这里再开一个
+                 * `max-h-[60vh] overflow-y-auto` 会叠出第二层滚动条 —— 而两层滚动条
+                 * 是"滚不动 / 滚错了"最常见的原因（designSystemGates 专门钉这条）。
+                 */
+                <div className="flex flex-col gap-1 text-qt-xs" data-hs-midi-shortcuts>
                     {rows.map((row) => (
                         <div
                             key={row.command}

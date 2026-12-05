@@ -66,10 +66,9 @@ export function MidiEventListDialog({
             {rows.length === 0 ? (
                 <div className="text-qt-xs text-qt-text-muted">{t("midi_event_list_empty")}</div>
             ) : (
-                <div
-                    className="flex max-h-[60vh] flex-col overflow-y-auto text-qt-xs"
-                    data-hs-midi-event-list
-                >
+                /* 【不要自己滚】滚动由 `AppDialog` 的 body 承担（见 Dialog.tsx 的
+                   bodyLayout 契约）—— 这里再开一个会让两层滚动条叠在一起。 */
+                <div className="flex flex-col text-qt-xs" data-hs-midi-event-list>
                     <div className="sticky top-0 flex gap-2 border-b border-qt-border bg-qt-window px-1 py-1 text-qt-text-muted">
                         <span className="w-24 shrink-0">{t("midi_inspector_start")}</span>
                         <span className="w-14 shrink-0">{t("midi_inspector_note")}</span>
