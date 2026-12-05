@@ -39,8 +39,8 @@ import {
     strokeColorForClip,
 } from "../../../../features/midiEditor/pitchCurve.js";
 import type { MidiNotePreview } from "../../../../features/midiEditor/midiNotePreview.js";
-import { pitchRows } from "../../../../features/midiEditor/midiNotePreview.js";
 import { buildMidiClipPreview } from "../../../../features/midiEditor/clipPreview.js";
+import { resolvePitchLattice } from "../../../../features/midiEditor/projection/index.js";
 import { planPreviewBudget } from "../../../../features/midiEditor/midiPreviewBudget.js";
 import {
     formatMidiClipFactsLabel,
@@ -58,6 +58,7 @@ import {
     durationToWidthPx,
     secToContentPx,
     secToSpanPx,
+    secToViewportPx,
     viewportStartSec,
     type TimelineAxis,
 } from "../../renderKernel/timelineAxis.js";
@@ -518,13 +519,16 @@ function buildMidiPitchCurvePx(args: {
     if (midiCurve.length < 2) return undefined;
 
     /*
-     * MIDI 值 → y：**与音符块同一个函数、同一个入参**（`pitchRows`）。
+     * MIDI 值 → y：**与音符块同一个格栅、同一个入参**（`resolvePitchLattice`）。
      *
      * 【为什么不再是 0..127 的绝对映射】旧实现用绝对 0..127 + 上下 10% padding，
      * 而音符块用**片段音域**归一化。同一条片段在「是音高来源」与「不是」之间
      * 切换时，内容会上下跳一次；而且折线的位置与钢琴键、参数编辑器的参考线都
-     * 对不上。现在两者都走 `pitchRows({ heightPx, pitchRange })`，折线的点因此与
-     * 音符块的块心**逐像素重合**。
+     * 对不上。现在两者都走同一个归一化格栅，折线的点因此与音符块的块心重合。
+     *
+     * 【为什么用 `centerRawPx` 而不是 `centerPx`】曲线是**连续值**（后端按帧采样
+     * 给出小数音高）。用取整过的行心画它，曲线会变成一级级台阶 —— 那是把
+     * "像素对齐"错用在了本该连续的几何上。
      *
      * 副作用（有意的）：一条「只有 C4」的来源片段，折线会落在 body 中央而不是
      * 顶端。这是正确的 —— 顶端意味着「C4 在这条片段的最高处」，而片段里只有 C4。
@@ -537,9 +541,13 @@ function buildMidiPitchCurvePx(args: {
         notes: clip.midiTakeNoteData ?? clip.midiNoteData ?? [],
         contentDurSec: resolvedContentDurSec,
     });
-    const rows = pitchRows({ heightPx: displayH, pitchRange: facts.pitchRange });
+    const lattice = resolvePitchLattice({
+        axis: { mode: "normalized", pitchRange: facts.pitchRange },
+        heightPx: displayH,
+        dpr: args.axis.dpr,
+    });
     const yForMidi = (midiValue: number): number =>
-        Math.max(0, Math.min(displayH, rows.centerOf(midiValue)));
+        Math.max(0, Math.min(displayH, lattice.centerRawPx(midiValue)));
 
     // 帧步长抽稀（沿用搬迁前的 minFrameStep）：保证相邻点至少隔 0.5px，
     // 否则全览缩放下每个 clip 会产出上万点。
@@ -614,7 +622,6 @@ function buildMidiPitchCurvePx(args: {
 function buildMidiNotePreviewPx(args: {
     axis: TimelineAxis;
     clip: SparseRenderClip;
-    widthPx: number;
     bodyHeightPx: number;
 }): MidiNotePreview | undefined {
     const clip = args.clip;
@@ -622,13 +629,19 @@ function buildMidiNotePreviewPx(args: {
     const notes = clip.midiTakeNoteData;
     if (!notes || notes.length === 0) return undefined;
     if ((Number(clip.lengthSec) || 0) <= 1e-9) return undefined;
-    const widthPx = Math.max(1, Number(args.widthPx) || 1);
+    /*
+     * 【为什么传视口位置而不是片段宽度】预览的横向分辨率由**视口**决定
+     * （一列 = 一个物理像素，见 `projection/previewWindow`）。传片段宽度会让
+     * "一列多宽"随片段长度变化 —— 长片段在缩小后整块内容往左偏，而放大时又是准的。
+     */
     const preview = buildMidiClipPreview({
         clip: clip as unknown as import("../../../../features/midiEditor/clipPreview.js").MidiClipPreviewClip,
         notes,
-        widthPx,
-        heightPx: Math.max(1, args.bodyHeightPx),
         axis: args.axis,
+        heightPx: Math.max(1, args.bodyHeightPx),
+        clipLeftPx: secToViewportPx(args.axis, Number(clip.startSec) || 0),
+        viewportWidthPx: args.axis.viewportWidthPx,
+        surface: "timeline",
     });
     if (preview.mode === "blocks" && preview.blocks.length === 0) return undefined;
     return preview;
@@ -807,6 +820,14 @@ function detailKeyFor(
     return [
         Math.round(axis.pxPerSec * 1000),
         axis.dpr,
+        /*
+         * 【滚动必须进键】细节层里有两样产物依赖视口位置：
+         * - MIDI 音符预览的**窗口**（只算可见的那一段）；
+         * - 回绕标记的起点（`buildMidiLoopMarkerOffsetsPx` 按视口左缘跳过整周期）。
+         * 漏掉它时，横向滚动之后预览会停在上一个窗口里 —— 新滚进视口的音符**根本不
+         * 存在**（不是画错，是没有）；回绕标记则整体消失（标记上限按旧起点算完了）。
+         */
+        Math.round(axis.scrollLeftPx),
         Math.round(rowHeight * 100),
         showAllTakes ? 1 : 0,
         Math.round(widthPx * 100),
@@ -855,7 +876,6 @@ function resolveClipDetails(args: {
         midiNotePreviewPx: buildMidiNotePreviewPx({
             axis: args.axis,
             clip,
-            widthPx: args.widthPx,
             bodyHeightPx: args.bodyHeightPx,
         }),
         midiLoopMarkerOffsetsPx: buildMidiLoopMarkerOffsetsPx({

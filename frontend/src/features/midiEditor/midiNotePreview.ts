@@ -1,33 +1,45 @@
 /**
  * MIDI 音符预览的**分辨率几何**：occurrences → blocks / grid / profile。
  *
- * # 一条规则：先有"行"，再有"块"
+ * # 三个真值，各来自一个模块
+ *
+ * | 量 | 唯一来源 |
+ * |---|---|
+ * | 音高 → y（行边界 / 块高 / 行心） | `projection/pitchLattice`（I41 / I42 / I43） |
+ * | 时间 → 列（一列 = 一个物理像素） | `projection/previewWindow`（I44 / I45） |
+ * | 逐枚 / 栅格 / 轮廓 | `projection/lodHysteresis`（I46） |
+ *
+ * 本模块**只做组合**：把 occurrence 摆到格上，产出三种形态之一。任何一条纵向或
+ * 横向公式再出现在这里，就说明又长出了第二份真值。
+ *
+ * # 为什么输出是 clip 局部坐标
+ *
+ * 窗口（`PreviewWindow`）只决定**分辨率**，不改变坐标原点：所有 `leftPx` 仍然以
+ * 片段左缘为 0。这样消费方的 `clipLeftPx + leftPx` 一个都不用改，而"窗口化"
+ * 只体现为"这一次只算可见的那一段"。窗口左缘已经落在设备像素边界上，所以
+ * `window.leftPx + column * columnCssPx` 与"全局设备列"逐格对齐 —— 滚动不会
+ * 改变量化相位。
+ *
+ * # 旧的纵向实现为什么被推翻
  *
  * 旧实现把块高写成 `clamp(heightPx * 0.12, 2.5, 7)` —— 只与画布高度有关，与
  * "一个半音占多少像素"毫无关系。于是同一段内容在放大时是一排漂浮的细横条
  * （行距 17px、块高 7px），缩小时却因为 grid 的行高恒为 2px 而连成厚带。
  * 用户看到的"缩小比放大好看"就是这两条互不相干的常数偶然相等的结果。
  *
- * 现在音高轴先被切成**行**（一个半音一行），块占满自己那一行：
- *
- * | 参数 | 取值 |
- * |---|---|
- * | `rowHeightPx` | 时间轴：clip 音域在可用高度里的均分；参数编辑器：`height / span` |
- * | 块高 | 行高 ≥ 6px 时减去一条设备像素缝，否则 `rowHeight × 0.92`；夹到 [1.5, 28] |
- * | grid 行 | **按半音分行**（行数 = 音域内的半音数），不再是 `height / 2` |
- * | 最小块宽 | 1.25px |
- *
- * 于是 grid 与 blocks 在任意缩放下描述的是**同一个东西**（每条半音行上的占用），
- * 缩放只改变横向分辨率。这是"缩小比放大好看"的正解，也是本模块的全部要点。
- *
- * 本模块只消费**已投影到 clip 局部时间**的 occurrence；源域窗口解析在
- * `clipPreview.ts`，二者不混。
+ * 现在音高轴先被切成**行**（一个半音一行，边界共享、落在物理像素上），块占满
+ * 自己那一行（扣除一条行缝），于是 grid 与 blocks 在任意缩放下描述的是**同一个
+ * 东西**，缩放只改变横向分辨率。
  */
 import type { MidiNoteOccurrence } from "../../components/layout/timeline/runtime/midiNoteGeometry";
-import { MIN_PITCH_SPAN_SEMITONES, normalizePitchRange } from "./clipFacts";
 import { sweepRowRuns } from "./midiGridSweep";
 import { MIDI_PREVIEW_MAX_CELL_VISITS } from "./midiPreviewBudget";
-import { pitchValueToY } from "./previewProjection";
+import {
+    resolvePreviewLod,
+    type PitchLattice,
+    type PreviewLodMode,
+    type PreviewWindow,
+} from "./projection";
 
 /** 一个音符块（clip 局部像素坐标）。 */
 export interface MidiNoteBlock {
@@ -40,7 +52,7 @@ export interface MidiNoteBlock {
     readonly velocity: number;
 }
 
-/** 占用栅格里的一段水平 run。 */
+/** 占用栅格里的一段水平 run（clip 局部像素坐标）。 */
 export interface MidiPreviewRun {
     readonly leftPx: number;
     readonly topPx: number;
@@ -50,7 +62,7 @@ export interface MidiPreviewRun {
     readonly muted: boolean;
 }
 
-/** 极窄片段的一列轮廓。 */
+/** 极窄片段的一列轮廓（clip 局部像素坐标）。 */
 export interface MidiPreviewProfileColumn {
     readonly leftPx: number;
     readonly widthPx: number;
@@ -76,12 +88,6 @@ export type MidiNotePreview =
           readonly columns: readonly MidiPreviewProfileColumn[];
       };
 
-/** blocks → grid 的分界：每像素超过半枚就认为块会互相盖住。 */
-export const MIDI_NOTE_PREVIEW_BLOCKS_MAX_NOTES_PER_PX = 0.5;
-
-/** 少于这么多可见列时，栅格不再可读，改用轮廓。 */
-export const MIDI_PREVIEW_MIN_GRID_COLUMNS = 48;
-
 /** 单次预览最多逐枚画的块数。 */
 export const MIDI_PREVIEW_MAX_BLOCKS = 2048;
 
@@ -90,139 +96,44 @@ export const MIDI_PREVIEW_MAX_GRID_CELLS = 128 * 4096;
 
 const MAX_GRID_ROWS = 128;
 const MIN_BLOCK_WIDTH_PX = 1.25;
-/** 块高的绝对上下限：低于 1.5px 画不出"行"，高于 28px 一行也太厚。 */
-const MIN_BLOCK_HEIGHT_PX = 1.5;
-const MAX_BLOCK_HEIGHT_PX = 28;
-/**
- * 块高的相对上限：一枚音符最多占 body 高度的 34%。
- *
- * 【为什么需要一条相对上限】绝对上限 28px 在矮 body（40px）上已经是 70% ——
- * 那时"一枚音符"看起来像"这条片段的全部内容"。相对上限让"一条细带"在任何
- * body 高度下都成立，而不是只在大 body 上成立。
- */
-const MAX_BLOCK_HEIGHT_RATIO = 0.34;
-
-/**
- * 音高轴的"行"：本模块唯一的纵向真值。
- *
- * 【为什么要有 `topOf` 和 `centerOf` 两个】块由行心定位（与钢琴键同一约定），
- * 栅格由行体定位（相邻行必须严丝合缝，不能有缝也不能叠）。两者差半行，
- * 只留一个就一定会有人用错。
- */
-interface PitchRows {
-    /** 一个半音的高度（CSS px）。 */
-    readonly rowHeightPx: number;
-    /** 块高（已含行缝与上下限）。 */
-    readonly blockHeightPx: number;
-    /** 行体上缘。 */
-    readonly topOf: (pitch: number) => number;
-    /** 行心（`pitch + 0.5` 的投影）。 */
-    readonly centerOf: (pitch: number) => number;
-}
-
-/**
- * 把音高轴切成行。
- *
- * @param args.heightPx 画布高度。
- * @param args.pitchRange 覆盖的音高范围（半音，可为小数）。
- * @param args.rowHeightPx 给了就按**绝对行中心**投影（参数编辑器：与钢琴键同一函数）；
- *        没给就按 clip 音域归一化（时间轴）。
- * @param args.dpr 设备像素比（决定行缝的粗细）。
- */
-export function pitchRows(args: {
-    readonly heightPx: number;
-    readonly pitchRange: { readonly min: number; readonly max: number };
-    readonly rowHeightPx?: number;
-    readonly dpr?: number;
-}): PitchRows {
-    const heightPx = Math.max(1, Number(args.heightPx) || 1);
-    const min = Number.isFinite(args.pitchRange.min) ? args.pitchRange.min : 0;
-    const max = Number.isFinite(args.pitchRange.max) ? args.pitchRange.max : 127;
-    const dpr = Number.isFinite(args.dpr) && (args.dpr as number) > 0 ? (args.dpr as number) : 1;
-    const absolute =
-        args.rowHeightPx !== undefined && Number.isFinite(args.rowHeightPx) && args.rowHeightPx > 0;
-
-    let rowHeightPx: number;
-    let topOf: (pitch: number) => number;
-    let centerOf: (pitch: number) => number;
-    if (absolute) {
-        /*
-         * 绝对模式：**必须**与钢琴键用同一函数、同一入参（`pitchValueToY`）。
-         *
-         * 行高不再取调用方传进来的 `rowHeightPx` —— 那个值只是"是不是绝对模式"
-         * 的标记。真值由 `height / span` 给出，于是块心与键行心逐像素相同；
-         * 一旦有人给两边传了不同的 span，这里也不会制造第二真相。
-         */
-        const span = Math.max(1e-6, max - min);
-        const center = (min + max) / 2;
-        rowHeightPx = heightPx / span;
-        topOf = (pitch) => pitchValueToY(pitch + 1, center, span, heightPx);
-        centerOf = (pitch) => pitchValueToY(pitch + 0.5, center, span, heightPx);
-    } else {
-        /*
-         * 最小跨度在这里**重新居中**，而不是只把分母夹到 12：只夹分母会让一个
-         * "只有 C4"的音域落到 body 底部（因为 min 仍是 60），上方的 11/12 全空。
-         * 归一化同时撑开范围与移动边界，内容因此落在中央。
-         *
-         * 绝对模式（参数编辑器）不走这一步：那里的音域是**用户当前的钢琴轴**，
-         * 撑开它等于偷偷改掉用户的缩放。
-         */
-        const normalized = normalizePitchRange({ min, max });
-        const span = Math.max(MIN_PITCH_SPAN_SEMITONES, normalized.max - normalized.min);
-        const pad = Math.min(heightPx * 0.25, Math.max(1, heightPx * 0.06));
-        const usable = Math.max(1, heightPx - pad * 2);
-        rowHeightPx = usable / span;
-        topOf = (pitch) => pad + (1 - (pitch - normalized.min) / span) * usable;
-        centerOf = (pitch) => pad + (1 - (pitch + 0.5 - normalized.min) / span) * usable;
-    }
-
-    const gap = rowHeightPx >= 6 ? Math.max(1, 1 / dpr) : 0;
-    const rawHeight = gap > 0 ? rowHeightPx - gap : rowHeightPx * 0.92;
-    const blockHeightPx = Math.max(
-        MIN_BLOCK_HEIGHT_PX,
-        Math.min(MAX_BLOCK_HEIGHT_PX, heightPx * MAX_BLOCK_HEIGHT_RATIO, rawHeight),
-    );
-    return { rowHeightPx, blockHeightPx, topOf, centerOf };
-}
 
 /**
  * 预览规划（纯函数）。
  *
- * @param args.pitchRange 时间轴：clip 自身音域（整数对齐、可含留白）；
- *        参数编辑器：当前钢琴轴覆盖的绝对音高范围。
- * @param args.rowHeightPx 给了就按绝对行中心投影（参数编辑器）；否则按
- *        clip 音域归一化（时间轴）。
- * @param args.dpr 设备像素比（行缝粗细；缺省 1）。
+ * @param args.occurrences 已投影到 **clip 局部秒** 的 occurrence。
+ * @param args.window 横向量化格（`projection/previewWindow`）。
+ * @param args.lattice 纵向行格栅（`projection/pitchLattice`）。
+ * @param args.pxPerSec 时间轴缩放。
+ * @param args.previousLod 上一次的形态（迟滞用；`null` = 没有历史）。
+ * @param args.frozen 手势进行中：形态冻结。
  * @param args.maxCellVisits 「音符 × 列」的访问次数上限（来自
- *        `midiPreviewBudget.planPreviewBudget`；缺省用同一常量）。超过时轮廓模式
- *        按步长抽稀音符 —— 它只在 < 48px 宽的片段上生效，抽稀看不出来，
- *        但不抽稀会让「50k 音符 × 47 列」这种输入在每次窗口变化时重跑一遍。
+ *        `midiPreviewBudget.planPreviewBudget`；缺省用同一常量）。
  */
 export function planMidiNotePreview(args: {
     readonly occurrences: readonly MidiNoteOccurrence[];
-    readonly widthPx: number;
-    readonly heightPx: number;
-    readonly pitchRange: { readonly min: number; readonly max: number };
+    readonly window: PreviewWindow;
+    readonly lattice: PitchLattice;
     readonly pxPerSec: number;
-    readonly rowHeightPx?: number;
-    readonly dpr?: number;
+    readonly previousLod?: PreviewLodMode | null;
+    readonly frozen?: boolean;
     readonly maxCellVisits?: number;
 }): MidiNotePreview {
-    const widthPx = Math.max(0, Number(args.widthPx) || 0);
-    const heightPx = Math.max(0, Number(args.heightPx) || 0);
+    const { window } = args;
     const pxPerSec = Number.isFinite(args.pxPerSec) && args.pxPerSec > 0 ? args.pxPerSec : 1;
-    if (widthPx <= 0 || heightPx <= 0 || args.occurrences.length === 0) {
+    if (!(window.widthPx > 0) || !(args.lattice.heightPx > 0) || args.occurrences.length === 0) {
         return { mode: "blocks", blocks: [] };
     }
 
+    const windowLeft = window.leftPx;
+    const windowRight = window.leftPx + window.widthPx;
     const clipped: ClippedNote[] = [];
     for (const occurrence of args.occurrences) {
         const startPx = occurrence.startSec * pxPerSec;
         const endPx = occurrence.endSec * pxPerSec;
-        if (endPx < 0 || startPx > widthPx) continue;
+        if (endPx < windowLeft || startPx > windowRight) continue;
         clipped.push({
-            startPx: Math.max(0, startPx),
-            endPx: Math.min(widthPx, endPx),
+            startPx: Math.max(windowLeft, startPx),
+            endPx: Math.min(windowRight, endPx),
             note: occurrence.note,
             velocity: occurrence.velocity,
             channel: occurrence.channel,
@@ -231,34 +142,29 @@ export function planMidiNotePreview(args: {
     }
     if (clipped.length === 0) return { mode: "blocks", blocks: [] };
 
-    const rows = pitchRows({
-        heightPx,
-        pitchRange: args.pitchRange,
-        rowHeightPx: args.rowHeightPx,
-        dpr: args.dpr,
+    const mode = resolvePreviewLod({
+        notesPerPx: clipped.length / window.widthPx,
+        columns: window.columns,
+        previous: args.previousLod ?? null,
+        frozen: args.frozen === true,
     });
-    const notesPerPixel = clipped.length / widthPx;
-    const columns = Math.max(1, Math.min(4096, Math.ceil(widthPx)));
-    if (notesPerPixel <= MIDI_NOTE_PREVIEW_BLOCKS_MAX_NOTES_PER_PX) {
-        return { mode: "blocks", blocks: planBlocks(clipped, rows) };
-    }
-    if (columns < MIDI_PREVIEW_MIN_GRID_COLUMNS) {
+    if (mode === "blocks") return { mode: "blocks", blocks: planBlocks(clipped, args.lattice) };
+    if (mode === "profile") {
         return {
             mode: "profile",
             columns: planProfileColumns(
                 clipped,
-                widthPx,
-                heightPx,
-                rows,
-                columns,
+                window,
+                args.lattice,
                 args.maxCellVisits ?? MIDI_PREVIEW_MAX_CELL_VISITS,
             ),
         };
     }
-    return planGrid(clipped, widthPx, heightPx, args.pitchRange, rows, columns);
+    return planGrid(clipped, window, args.lattice);
 }
 
 interface ClippedNote {
+    /** clip 局部像素（已裁剪到窗口内）。 */
     readonly startPx: number;
     readonly endPx: number;
     readonly note: number;
@@ -267,16 +173,20 @@ interface ClippedNote {
     readonly muted: boolean;
 }
 
-function planBlocks(notes: readonly ClippedNote[], rows: PitchRows): readonly MidiNoteBlock[] {
+function planBlocks(
+    notes: readonly ClippedNote[],
+    lattice: PitchLattice,
+): readonly MidiNoteBlock[] {
     const stride = Math.max(1, Math.ceil(notes.length / MIDI_PREVIEW_MAX_BLOCKS));
     const blocks: MidiNoteBlock[] = [];
     for (let index = 0; index < notes.length; index += stride) {
         const note = notes[index]!;
         blocks.push({
             leftPx: note.startPx,
-            topPx: rows.centerOf(note.note) - rows.blockHeightPx / 2,
+            // 纵向几何**全部**来自格栅：上缘、块高，不再有第二套常数。
+            topPx: lattice.topPx(note.note),
             widthPx: Math.max(MIN_BLOCK_WIDTH_PX, note.endPx - note.startPx - 0.6),
-            heightPx: rows.blockHeightPx,
+            heightPx: lattice.blockHeightPx,
             channel: note.channel,
             muted: note.muted,
             velocity: note.velocity,
@@ -287,29 +197,23 @@ function planBlocks(notes: readonly ClippedNote[], rows: PitchRows): readonly Mi
 
 function planGrid(
     notes: readonly ClippedNote[],
-    widthPx: number,
-    heightPx: number,
-    pitchRange: { readonly min: number; readonly max: number },
-    rows: PitchRows,
-    columns: number,
+    window: PreviewWindow,
+    lattice: PitchLattice,
 ): MidiNotePreview {
     /*
-     * 行 = 半音。行数取音域内的整数半音数（`ceil(min)` 到 `floor(max)`），
-     * 因此每一行都对应一个真实音高，行边界与钢琴键的行边界重合。
+     * 行 = 半音。行数取格栅枚举到的整数半音数，因此每一行都对应一个真实音高，
+     * 行边界与钢琴键的行边界重合（同一个 `edgePx`）。
      *
      * 【为什么不再按单元格预算缩行】行数上限 128、列数上限 4096，二者相乘
      * 恰好等于 `MIDI_PREVIEW_MAX_GRID_CELLS`，预算永远成立。旧实现按
      * `round(heightPx / 2)` 取行再折半缩行，既丢掉了"行=半音"的语义，又让
      * 缩小时的纹理随缩放跳变。
      */
-    const min = Number.isFinite(pitchRange.min) ? pitchRange.min : 0;
-    const max = Number.isFinite(pitchRange.max) ? pitchRange.max : 127;
-    const firstPitch = Math.ceil(min);
-    const lastPitch = Math.floor(max);
-    const rowCount = Math.max(1, Math.min(MAX_GRID_ROWS, lastPitch - firstPitch + 1));
+    const firstPitch = lattice.firstPitch;
+    const rowCount = Math.max(1, Math.min(MAX_GRID_ROWS, lattice.rows));
 
     /*
-     * 【为什么改扫描线】旧实现是 `for (note) for (column = start..end)` ——
+     * 【为什么是扫描线】旧实现是 `for (note) for (column = start..end)` ——
      * 代价与「音符跨了多少列」成正比。一条长片段上每枚音符都可能跨满全宽，
      * 于是 5 万音符 × 4096 列 = 两亿次内层写入，而它发生在**每次窗口变化**上
      * （Slip 的每一帧）。扫描线把这一步换成 O(音符数 + 行数 × 列数)，
@@ -319,64 +223,60 @@ function planGrid(
     const rowRuns = sweepRowRuns({
         notes,
         rowCount,
-        columns,
+        columns: window.columns,
         firstPitch,
-        widthPx,
+        widthPx: window.widthPx,
+        originPx: window.leftPx,
     });
 
     const runs: MidiPreviewRun[] = [];
-    const rowHeightPx = Math.max(1, rows.rowHeightPx);
+    const blockHeightPx = lattice.blockHeightPx;
     for (const run of rowRuns) {
-        // 行体上缘 = 该半音行的上边界（`firstPitch + row + 1` 的行心上方一行）。
-        const topPx = Math.max(0, Math.min(heightPx, rows.topOf(firstPitch + run.row + 1)));
+        // 行 p 的块上缘：**唯一**语义（两种模式相同）。
+        const topPx = lattice.topPx(firstPitch + run.row);
         runs.push({
-            leftPx: (run.startColumn / columns) * widthPx,
+            // 列 → 像素走 `columnToLocalPx` 的同一条式子（这里内联展开以免每 run 一次调用）。
+            leftPx: window.leftPx + run.startColumn * window.columnCssPx,
             topPx,
-            widthPx: Math.max(
-                1 / columns,
-                ((run.endColumn - run.startColumn + 1) / columns) * widthPx,
-            ),
-            heightPx: rowHeightPx,
+            widthPx: (run.endColumn - run.startColumn + 1) * window.columnCssPx,
+            heightPx: blockHeightPx,
             channel: run.channel,
             muted: run.muted,
         });
     }
-    return { mode: "grid", runs, rows: rowCount, columns };
+    return { mode: "grid", runs, rows: rowCount, columns: window.columns };
 }
 
 function planProfileColumns(
     notes: readonly ClippedNote[],
-    widthPx: number,
-    heightPx: number,
-    rows: PitchRows,
-    columns: number,
+    window: PreviewWindow,
+    lattice: PitchLattice,
     maxVisits: number,
 ): readonly MidiPreviewProfileColumn[] {
+    const columns = window.columns;
     const buckets: Array<Array<{ note: number; channel: number; muted: boolean }>> = Array.from(
         { length: columns },
         () => [],
     );
+    const columnScale = columns / window.widthPx;
+    const originPx = window.leftPx;
+    const columnOf = (px: number): number =>
+        Math.max(0, Math.min(columns - 1, Math.round((px - originPx) * columnScale)));
     /*
-     * 【为什么这里也要有预算】轮廓模式只在 < 48px 宽的片段上生效，但它是
+     * 【为什么这里也要有预算】轮廓模式只在很窄的窗口上生效，但它是
      * **唯一**仍然按「音符 × 列」遍历的路径：5 万音符 × 47 列 = 235 万次
      * 对象分配，而它同样发生在每次窗口变化上。超预算时按步长抽稀**输入音符**：
-     * 48px 宽的带子上少一半音符看不出来，重跑一遍 235 万次却看得出来（掉帧）。
+     * 窄带子上少一半音符看不出来，重跑一遍 235 万次却看得出来（掉帧）。
      *
      * 抽稀只影响这一档分辨率下的 p10/p50/p90 采样，不改变任何阈值判定 ——
-     * 是否进入轮廓模式仍由「每像素音符数」决定。
+     * 是否进入轮廓模式仍由 `lodHysteresis` 决定。
      */
     const budget = Math.max(1, Math.floor(maxVisits) || 1);
     const noteStride = Math.max(1, Math.ceil((notes.length * columns) / budget));
     for (let noteIndex = 0; noteIndex < notes.length; noteIndex += noteStride) {
         const note = notes[noteIndex]!;
-        const startColumn = Math.max(
-            0,
-            Math.min(columns - 1, Math.floor((note.startPx / widthPx) * columns)),
-        );
-        const endColumn = Math.max(
-            startColumn,
-            Math.min(columns - 1, Math.ceil((note.endPx / widthPx) * columns) - 1),
-        );
+        const startColumn = columnOf(note.startPx);
+        const endColumn = Math.max(startColumn, columnOf(note.endPx));
         for (let column = startColumn; column <= endColumn; column += 1) {
             buckets[column]!.push({ note: note.note, channel: note.channel, muted: note.muted });
         }
@@ -410,18 +310,22 @@ function planProfileColumns(
          * 带宽下限 = **行高**（不是旧的 `noteHeight × 2`）：
          * p10..p90 之间至少覆盖它们之间的每一行，否则缩小后轮廓会比实际音域窄，
          * 看起来像"高音被吞了"。
+         *
+         * 【p10/p90 现在都读块上缘】旧实现把 `topOf(high)` 当上缘、`topOf(low) + 行高`
+         * 当下缘 —— 而 `topOf` 在两个分支里语义不同（E-01），于是轮廓模式在时间轴上
+         * 整体低一个半音。现在 `topPx` / `bottomPx` 是一对，不存在选错的可能。
          */
-        const top = Math.max(0, Math.min(heightPx, rows.topOf(high)));
+        const top = Math.max(0, Math.min(lattice.heightPx, lattice.topPx(high)));
         const bottom = Math.min(
-            heightPx,
-            Math.max(top + rows.rowHeightPx, rows.topOf(low) + rows.rowHeightPx),
+            lattice.heightPx,
+            Math.max(top + lattice.rowHeightPx, lattice.bottomPx(low)),
         );
         out.push({
-            leftPx: (column / columns) * widthPx,
-            widthPx: Math.max(1 / columns, widthPx / columns),
+            leftPx: originPx + column * window.columnCssPx,
+            widthPx: window.columnCssPx,
             topPx: top,
             heightPx: Math.max(1, bottom - top),
-            centerPx: Math.max(0, Math.min(heightPx, rows.centerOf(middle))),
+            centerPx: Math.max(0, Math.min(lattice.heightPx, lattice.centerPx(middle))),
             channel,
             muted: !anyUnmuted,
         });

@@ -51,13 +51,30 @@ export interface SweepStats {
 }
 
 export interface SweepArgs {
+    /** 音符（clip 局部像素坐标，已裁剪到窗口内）。 */
     readonly notes: readonly SweepNote[];
     readonly rowCount: number;
     readonly columns: number;
     readonly firstPitch: number;
+    /** 窗口宽度（CSS px）。`columns / widthPx` 就是一列的倒数。 */
     readonly widthPx: number;
+    /** 窗口左缘（clip 局部 CSS px）：列号以它为原点。 */
+    readonly originPx: number;
     /** 可选：累计迭代次数（测试注入）。 */
     readonly stats?: SweepStats;
+}
+
+/**
+ * 局部像素 → 列（**对称**分桶，I45）。
+ *
+ * 【为什么是 `Math.round` 而不是 `Math.floor`】`floor` 的偏置恒为负、均值半个列宽 ——
+ * 在密集段落里读作"整块内容往左错了一点"，而且错多少取决于片段宽度。
+ * `round` 的偏置对称、均值 0，最大误差半列（= 半个物理像素）。
+ */
+function columnOf(px: number, originPx: number, columnScale: number, columns: number): number {
+    const raw = (px - originPx) * columnScale;
+    if (!Number.isFinite(raw)) return 0;
+    return Math.max(0, Math.min(columns - 1, Math.round(raw)));
 }
 
 function clampInt(value: number, low: number, high: number): number {
@@ -76,6 +93,8 @@ export function sweepRowRuns(args: SweepArgs): RowRun[] {
     const columns = Math.max(1, Math.floor(args.columns) || 1);
     const rowCount = Math.max(1, Math.floor(args.rowCount) || 1);
     const widthPx = Math.max(1e-6, Number(args.widthPx) || 1);
+    const originPx = Number.isFinite(args.originPx) ? args.originPx : 0;
+    const columnScale = columns / widthPx;
     const firstPitch = Number.isFinite(args.firstPitch) ? args.firstPitch : 0;
     const noteCount = args.notes.length;
     const stats = args.stats;
@@ -88,13 +107,17 @@ export function sweepRowRuns(args: SweepArgs): RowRun[] {
     for (let index = 0; index < noteCount; index += 1) {
         const note = args.notes[index]!;
         const row = clampInt(Math.round(note.note) - firstPitch, 0, rowCount - 1);
-        const startColumn = Math.max(
-            0,
-            Math.min(columns - 1, Math.floor((note.startPx / widthPx) * columns)),
-        );
+        /*
+         * 起点对称分桶、终点向外取整：一枚音符至少要覆盖它**真正压到**的那些列，
+         * 否则极短音符会整列消失（`round` 两端都向内时，宽度 < 1 列的音符会变成空集）。
+         */
+        const startColumn = columnOf(note.startPx, originPx, columnScale, columns);
         const endColumn = Math.max(
             startColumn,
-            Math.min(columns - 1, Math.ceil((note.endPx / widthPx) * columns) - 1),
+            Math.min(
+                columns - 1,
+                Math.max(startColumn, Math.ceil((note.endPx - originPx) * columnScale) - 1),
+            ),
         );
         noteRow[index] = row;
         noteStart[index] = startColumn;

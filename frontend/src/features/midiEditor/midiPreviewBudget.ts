@@ -64,6 +64,15 @@ export interface PreviewBudgetInput {
     readonly playbackRate: number;
     readonly noteCount: number;
     readonly widthPx: number;
+    /**
+     * 本次窗口的列数（`projection/previewWindow` 给出）。
+     *
+     * 【为什么优先读它】预算里的「栅格访问」一格估的是 `occurrences × columns`。
+     * 列数曾经由 `widthPx` 推（`min(4096, ceil(widthPx))`），而 `widthPx` 是**整条
+     * 片段**的宽度 —— 于是"预算够不够"取决于片段有多长，而不是屏幕有多宽。
+     * 给了 `columns` 就用它；没给才退回旧推导（参考线那条路径仍然按片段宽估）。
+     */
+    readonly columns?: number;
     readonly heightPx: number;
     readonly loopEnabled: boolean;
 }
@@ -163,7 +172,11 @@ export function planPreviewBudget(input: PreviewBudgetInput): PreviewBudget {
 
     // ── 规则 3：栅格访问 ───────────────────────────────────────────
     const estimatedOccurrences = Math.min(rawIterations, MIDI_PREVIEW_MAX_OCCURRENCE_ITERATIONS);
-    const columns = Math.max(1, Math.min(MAX_COLUMNS, Math.ceil(positive(input.widthPx, 1))));
+    const explicitColumns = Number(input.columns);
+    const columns =
+        Number.isFinite(explicitColumns) && explicitColumns > 0
+            ? Math.max(1, Math.min(MAX_COLUMNS, Math.floor(explicitColumns)))
+            : Math.max(1, Math.min(MAX_COLUMNS, Math.ceil(positive(input.widthPx, 1))));
     if (reason === null && estimatedOccurrences * columns > MIDI_PREVIEW_MAX_CELL_VISITS) {
         reason = "cells";
     }

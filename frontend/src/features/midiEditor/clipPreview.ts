@@ -9,27 +9,48 @@
  * 本模块同时是**预览缓存**的唯一所有者：缓存键必须覆盖一切影响像素的输入
  * （内容、静音掩码、音域、行高、设备像素比、缩放）。漏一项的症状不是崩溃，
  * 而是"改了却没重画" —— 比崩溃更难查。
+ *
+ * # 本轮的四条变化
+ *
+ * 1. **窗口化**：横向分辨率由**视口**决定（一列 = 一个物理像素），不再由
+ *    "整条片段的 CSS 宽度"决定（I44）；
+ * 2. **音高轴参数化**：纵向几何由 `projection/pitchLattice` 给出，本模块不再认识
+ *    `rowHeightPx` 这种"是不是绝对模式"的布尔标记（I41）；
+ * 3. **缓存分槽**：键含 `surface`。此前时间轴与参数编辑器共用一个槽位，两者同时
+ *    可见时每帧各写一次、各 miss 一次 —— `midi.preview.rebuild` 因此总在挂起记录
+ *    的最前面（I51）；
+ * 4. **手势冻结**：`frozen` 期间 LOD 与音域不变（I46 / I47）。
  */
 import type { ClipInfo } from "../session/sessionTypes";
 import type { MidiNoteLike } from "../../components/layout/timeline/runtime/midiNoteGeometry";
 import { buildMidiNoteOccurrences } from "../../components/layout/timeline/runtime/midiNoteGeometry";
 import type { TimelineAxis } from "../../components/layout/renderKernel/timelineAxis";
+import { durationToWidthPx } from "../../components/layout/renderKernel/timelineAxis";
 import { resolveClipContentDurationSec, resolveSourceEndSec } from "../../utils/loopRender";
 import { resolveLoopCycleDescriptor } from "./pitchCurve";
 import {
+    freezeMidiClipPitchRange,
     midiClipGeneration,
     midiMutedMask,
     pruneMidiClipFacts,
     readMidiClipFacts,
+    releaseMidiClipPitchRange,
     stablePitchRangeFor,
 } from "./clipFacts";
 import { planMidiNotePreview, type MidiNotePreview } from "./midiNotePreview";
 import { planPreviewBudget, reportPreviewBudgetDegradation } from "./midiPreviewBudget";
 import { markUiAction } from "../../services/uiStallWatchdog";
+import { emitEditTelemetry } from "../session/editTelemetry";
 import { withStage } from "../../services/mainThreadBeacon";
 import { bakedNotesFromKernel, derivePitchRow, type BakedNoteLike } from "./pitchRow";
 import { pitchValueToY } from "./previewProjection";
 import type { MidiPitchSourceOptions } from "./pitchSource";
+import {
+    resolvePitchLattice,
+    resolvePreviewWindow,
+    type PitchAxisSpec,
+    type PreviewWindow,
+} from "./projection";
 
 /** 预览只读的 clip 窗口字段（`ClipInfo` 与时间轴稀疏模型都满足）。 */
 export type MidiClipPreviewClip = Pick<
@@ -52,20 +73,44 @@ export type MidiClipPreviewClip = Pick<
     | "midiTakeNoteCount"
 >;
 
+/**
+ * 哪个表面在问。
+ *
+ * 【为什么要进缓存键】两个表面的**分辨率**必然不同（时间轴的片段宽度由工程缩放
+ * 决定，参数编辑器由面板缩放决定），共用一个槽位就是"互相踢出"：A 写、B miss、
+ * B 写、A miss —— 每帧各重建一次，而屏幕上两个表面同时可见时命中率恒为 0。
+ */
+export type MidiPreviewSurface = "timeline" | "param";
+
 export interface MidiClipPreviewRequest {
     readonly clip: MidiClipPreviewClip;
     readonly notes: readonly MidiNoteLike[];
-    readonly widthPx: number;
-    readonly heightPx: number;
     readonly axis: TimelineAxis;
-    /** 参数编辑器：当前钢琴轴覆盖的绝对音高范围。 */
-    readonly pitchRange?: { readonly min: number; readonly max: number };
-    /** 参数编辑器：当前每半音行高（给了就按绝对行中心投影）。 */
-    readonly rowHeightPx?: number;
+    /** 片段 body 高度（CSS px，不含头部）。 */
+    readonly heightPx: number;
+    /** 片段左缘在**视口**坐标里的位置（CSS px）。 */
+    readonly clipLeftPx: number;
+    /** 视口宽度（CSS px）。 */
+    readonly viewportWidthPx: number;
+    /**
+     * 音高轴参数。
+     *
+     * - 缺省 = 片段自身音域（时间轴 / 时间轴预览的归一化轴）；
+     * - 参数编辑器传 `{ mode: "absolute", valueCenter, valueSpan }`。
+     *
+     * 【为什么不再是 `pitchRange` + `rowHeightPx` 两个可选字段】后者是"用不用绝对
+     * 模式"的布尔标记（`rowHeightPx !== undefined`），而它同时被当成行高传进来 ——
+     * 一个字段两种含义，正是 E-01 的形态。可辨识联合把这件事写进类型。
+     */
+    readonly pitchAxis?: PitchAxisSpec;
+    /** 哪个表面在问（缓存分槽）。 */
+    readonly surface: MidiPreviewSurface;
     /** 设备像素比（行缝粗细）。缺省 1。 */
     readonly dpr?: number;
     /** 可见通道掩码（bit i = 通道 i）；缺省全部。 */
     readonly visibleChannels?: number;
+    /** 手势进行中：LOD 与音域冻结（窗口仍然逐帧更新）。 */
+    readonly frozen?: boolean;
 }
 
 /** 扫描上限：超过后由 `buildMidiNoteOccurrences` 按桶聚合（不丢音域）。 */
@@ -74,18 +119,29 @@ export const MAX_SCAN_OCCURRENCES = 50_000;
 interface CacheEntry {
     readonly key: string;
     readonly preview: MidiNotePreview;
+    /** 上一次的形态（LOD 迟滞的 `previous`，I46）。 */
+    readonly lod: MidiNotePreview["mode"];
+    /** 这条条目属于哪条片段（`prune` 用；键里带 surface，不能直接当 id）。 */
+    readonly clipId: string;
 }
 
 /**
- * 预览几何缓存。
+ * 预览几何缓存（**按表面分槽**）。
  *
  * 【键为什么是 clip id 而不是 clip 对象】每次快照都会重建 clip 对象，以对象为键
  * 的缓存**从来不会命中** —— 而它看起来「只是慢一点」，所以没人发现。改成 id 之后，
  * 拖拽时只有被拖的那几条会重算（其余片段的几何没变，键也没变）。
  *
+ * 【为什么要加 surface】两个表面的分辨率必然不同（见 `MidiPreviewSurface`）。
+ * 单槽位时它们互相踢出，命中率恒为 0。
+ *
  * 音域（迟滞用的「上一份」）不在这里：它属于**片段事实**，见 `clipFacts.ts`。
  */
 const previewCache = new Map<string, CacheEntry>();
+
+function previewCacheKeyOf(clipId: string, surface: MidiPreviewSurface): string {
+    return clipId + "|" + surface;
+}
 
 /**
  * 时间轴预览的纵向音域：**整数对齐 + 迟滞 + 最小跨度**。
@@ -118,11 +174,13 @@ export interface MidiClipPreviewKeyInput {
     readonly notes: readonly MidiNoteLike[];
     /** `resolveMidiClipWindow` 的输出：源窗口的唯一真相。 */
     readonly window: MidiClipWindow;
-    readonly widthPx: number;
+    /** 横向量化格（`projection/previewWindow`）。 */
+    readonly previewWindow: PreviewWindow;
     readonly heightPx: number;
     readonly axis: TimelineAxis;
-    readonly pitchRange: { readonly min: number; readonly max: number };
-    readonly rowHeightPx?: number;
+    readonly pitchAxis: PitchAxisSpec;
+    readonly surface: MidiPreviewSurface;
+    readonly frozen: boolean;
     readonly dpr: number;
     readonly visibleChannels: number;
     /**
@@ -150,10 +208,12 @@ export interface PreviewBudgetKey {
  * 的全部入参。漏一项的症状不是崩溃，而是「改了却没重画」——比崩溃更难查。
  */
 export function midiClipPreviewCacheKey(input: MidiClipPreviewKeyInput): string {
-    const { clip, notes, window, axis } = input;
+    const { clip, notes, window, axis, previewWindow, pitchAxis } = input;
     const loopCycle = window.loopCycle;
     return [
         clip.id,
+        // ── 表面（分槽）────────────────────────────────────────
+        input.surface,
         midiClipGeneration(clip, notes),
         mutedMaskFor(clip.id, notes),
         // ── 源窗口：这一组曾经整组缺失（R3）──────────────────────
@@ -166,13 +226,18 @@ export function midiClipPreviewCacheKey(input: MidiClipPreviewKeyInput): string 
         loopCycle
             ? `${loopCycle.cycleSec}|${loopCycle.fwdAnchorSec}|${loopCycle.revAnchorEndSec}|${loopCycle.cycleFromMedia ? 1 : 0}`
             : "null",
-        // ── 投影与分辨率 ─────────────────────────────────────────
-        Math.round(Math.max(1, input.widthPx) * 100),
+        // ── 横向量化格：窗口左缘与列宽决定每一列的落点 ────────────
+        Math.round(previewWindow.leftPx * 1000),
+        previewWindow.columns,
+        Math.round(previewWindow.columnCssPx * 1000),
+        // ── 纵向投影 ─────────────────────────────────────────────
         Math.round(Math.max(1, input.heightPx) * 100),
         Math.round(axis.pxPerSec * 100),
-        input.pitchRange.min,
-        input.pitchRange.max,
-        input.rowHeightPx != null ? Math.round(input.rowHeightPx * 100) : "",
+        pitchAxis.mode === "absolute"
+            ? `abs|${pitchAxis.valueCenter}|${pitchAxis.valueSpan}`
+            : `norm|${pitchAxis.pitchRange.min}|${pitchAxis.pitchRange.max}`,
+        // 手势冻结会改变 LOD 与音域 ⇒ 改变几何。
+        input.frozen ? 1 : 0,
         input.dpr,
         input.visibleChannels,
         // ── 预算（分辨率）────────────────────────────────────────
@@ -202,24 +267,25 @@ function mutedMaskFor(clipId: string, notes: readonly MidiNoteLike[]): string {
 /**
  * 解析 clip 的唯一播放窗口，并产出预览几何。
  *
- * 缓存按 clip id + 内容代次 + 静音掩码 + **源窗口** + 分辨率/投影键；滚动不进入键
- * （预览是 clip 局部坐标），所以水平滚动不会重算。
+ * 缓存按 **表面** + clip id + 内容代次 + 静音掩码 + **源窗口** + **横向量化格** +
+ * 纵向投影键。几何输出仍是 clip 局部坐标，因此**滚动只改变"算哪一段"**，不改变
+ * 坐标原点；而窗口左缘落在设备像素边界上，所以滚动也不改变量化相位。
  */
 export function buildMidiClipPreview(
     ...args: Parameters<typeof buildMidiClipPreviewInner>
 ): ReturnType<typeof buildMidiClipPreviewInner> {
-    // 阶段归因：缓存未命中时这里会把整条片段的 MIDI 几何重建一次（Slip 的每一帧）。
+    // 阶段归因：缓存未命中时这里会把可见窗口的 MIDI 几何重建一次（Slip 的每一帧）。
     return withStage("midi.preview.rebuild", () => buildMidiClipPreviewInner(...args));
 }
 
 function buildMidiClipPreviewInner(request: MidiClipPreviewRequest): MidiNotePreview {
-    const { clip, notes, widthPx, heightPx, axis } = request;
+    const { clip, notes, heightPx, axis, surface } = request;
     const window = resolveMidiClipWindow(clip, notes);
     const { sourceStartSec, lengthSec, rate, sourceEndSec: srcEnd, loopCycle } = window;
 
     /*
      * 纵向音域来自**片段事实**（按 clip id + 代次缓存），不是"上次用的那个对象"。
-     * 参数编辑器会显式传 `pitchRange`（当前钢琴轴）—— 那时纵向标尺由它决定，
+     * 参数编辑器会显式给 `pitchAxis`（当前钢琴轴）—— 那时纵向标尺由它决定，
      * 但事实层仍然要记下片段自己的音域：那是"这条片段是什么"的一部分，
      * 头部读数与"适配音域"都要读它。
      */
@@ -230,8 +296,23 @@ function buildMidiClipPreviewInner(request: MidiClipPreviewRequest): MidiNotePre
         notes,
         contentDurSec: window.contentDurSec,
     });
-    const pitchRange = request.pitchRange ?? facts.pitchRange;
-    const cached = previewCache.get(clip.id);
+
+    /*
+     * 手势冻结（I47）。
+     *
+     * 【为什么在**这里**做，而不是让每个手势自己登记】`frozen` 已经是这个函数的
+     * 入参：进入手势时冻结、离开时释放，两步都在同一条路径上，不可能只做一半。
+     * 若由手势层各自登记，任何一条忘记释放的路径都会让音域永久停住。
+     */
+    if (request.frozen === true) freezeMidiClipPitchRange(clip.id);
+    else releaseMidiClipPitchRange(clip.id);
+
+    const pitchAxis: PitchAxisSpec = request.pitchAxis ?? {
+        mode: "normalized",
+        pitchRange: facts.pitchRange,
+    };
+    const cacheId = previewCacheKeyOf(clip.id, surface);
+    const cached = previewCache.get(cacheId);
 
     const dpr =
         Number.isFinite(request.dpr) && (request.dpr as number) > 0
@@ -239,6 +320,21 @@ function buildMidiClipPreviewInner(request: MidiClipPreviewRequest): MidiNotePre
             : Number.isFinite(axis.dpr) && axis.dpr > 0
               ? axis.dpr
               : 1;
+
+    /*
+     * 横向量化格：**一列 = 一个物理像素**，窗口 = 片段 ∩ (视口 ± 预构建边距)。
+     *
+     * 【为什么片段宽度也在这里算】它是 `durationToWidthPx(axis, clip.lengthSec)` ——
+     * 与时间轴模型、参数编辑器同一个投影函数。让调用方各传一个宽度，就又能出现
+     * "时间轴用 item.width、参数编辑器用另一条式子"的分叉。
+     */
+    const clipWidthPx = durationToWidthPx(axis, lengthSec);
+    const previewWindow = resolvePreviewWindow({
+        clipLeftPx: request.clipLeftPx,
+        clipWidthPx,
+        viewportWidthPx: request.viewportWidthPx,
+        dpr,
+    });
 
     /*
      * 预览预算：**这一条片段**允许算多少。
@@ -253,7 +349,8 @@ function buildMidiClipPreviewInner(request: MidiClipPreviewRequest): MidiNotePre
         contentDurSec: window.contentDurSec,
         playbackRate: rate,
         noteCount: notes.length,
-        widthPx,
+        widthPx: previewWindow.widthPx,
+        columns: previewWindow.columns,
         heightPx,
         loopEnabled: Boolean(clip.loopEnabled),
     });
@@ -262,11 +359,12 @@ function buildMidiClipPreviewInner(request: MidiClipPreviewRequest): MidiNotePre
         clip,
         notes,
         window,
-        widthPx,
+        previewWindow,
         heightPx,
         axis,
-        pitchRange,
-        rowHeightPx: request.rowHeightPx,
+        pitchAxis,
+        surface,
+        frozen: request.frozen === true,
         dpr,
         visibleChannels: request.visibleChannels ?? 0xffff,
         budget: {
@@ -279,6 +377,14 @@ function buildMidiClipPreviewInner(request: MidiClipPreviewRequest): MidiNotePre
     // 命中缓存是常态；未命中说明这一条片段的几何真的要重算（Slip 的每一帧）。
     markUiAction("midi.preview.rebuild");
     reportPreviewBudgetDegradation(clip.id, budget);
+    if (previewWindow.degraded) {
+        emitEditTelemetry("debug", "midi.preview.columns", {
+            clipId: clip.id,
+            surface,
+            columns: previewWindow.columns,
+            columnCssPx: previewWindow.columnCssPx,
+        });
+    }
 
     const occurrences = buildMidiNoteOccurrences({
         notes,
@@ -296,17 +402,22 @@ function buildMidiClipPreviewInner(request: MidiClipPreviewRequest): MidiNotePre
         maxIterations: budget.maxOccurrenceIterations,
         visibleChannels: request.visibleChannels,
     });
+    const lattice = resolvePitchLattice({ axis: pitchAxis, heightPx, dpr });
     const preview = planMidiNotePreview({
         occurrences,
-        widthPx,
-        heightPx,
-        pitchRange,
+        window: previewWindow,
+        lattice,
         pxPerSec: axis.pxPerSec,
-        rowHeightPx: request.rowHeightPx,
-        dpr,
+        previousLod: cached?.lod ?? null,
+        frozen: request.frozen === true,
         maxCellVisits: budget.maxCellVisits,
     });
-    previewCache.set(clip.id, { key: cacheKey, preview });
+    previewCache.set(cacheId, {
+        key: cacheKey,
+        preview,
+        lod: preview.mode,
+        clipId: clip.id,
+    });
     return preview;
 }
 
@@ -322,8 +433,9 @@ export { stablePitchRange as clipPitchRangeWithHysteresis };
  */
 export function pruneMidiClipCaches(liveClipIds: ReadonlySet<string>): void {
     pruneMidiClipFacts(liveClipIds);
-    for (const clipId of [...previewCache.keys()]) {
-        if (!liveClipIds.has(clipId)) previewCache.delete(clipId);
+    // 键是 `clipId|surface`，所以按条目自带的 clipId 判存活（不能直接拿键去比）。
+    for (const [cacheKey, entry] of [...previewCache.entries()]) {
+        if (!liveClipIds.has(entry.clipId)) previewCache.delete(cacheKey);
     }
     for (const clipId of [...mutedMaskMemo.keys()]) {
         if (!liveClipIds.has(clipId)) mutedMaskMemo.delete(clipId);

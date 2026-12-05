@@ -33,22 +33,26 @@ function reference(args: {
     columns: number;
     firstPitch: number;
     widthPx: number;
+    originPx: number;
 }): RowRun[] {
-    const { notes, rowCount, columns, firstPitch, widthPx } = args;
+    const { notes, rowCount, columns, firstPitch, widthPx, originPx } = args;
     const clampInt = (value: number, low: number, high: number) =>
         Math.max(low, Math.min(high, Math.round(value)));
+    const columnScale = columns / widthPx;
+    /*
+     * 起点**对称**分桶、终点向外取整 —— 与实现同一条规则。
+     * 参照实现若仍用 `floor`，对拍就会把「单向偏左」当成规范。
+     */
+    const startOf = (px: number) =>
+        Math.max(0, Math.min(columns - 1, Math.round((px - originPx) * columnScale)));
+    const endOf = (px: number) =>
+        Math.max(0, Math.min(columns - 1, Math.ceil((px - originPx) * columnScale) - 1));
     const byRow: Array<Array<{ start: number; end: number; channel: number; muted: boolean }>> =
         Array.from({ length: rowCount }, () => []);
     for (const note of notes) {
         const row = clampInt(Math.round(note.note) - firstPitch, 0, rowCount - 1);
-        const start = Math.max(
-            0,
-            Math.min(columns - 1, Math.floor((note.startPx / widthPx) * columns)),
-        );
-        const end = Math.max(
-            start,
-            Math.min(columns - 1, Math.ceil((note.endPx / widthPx) * columns) - 1),
-        );
+        const start = startOf(note.startPx);
+        const end = Math.max(start, endOf(note.endPx));
         byRow[row]!.push({
             start,
             end,
@@ -95,7 +99,7 @@ function reference(args: {
     return out;
 }
 
-const BASE = { rowCount: 48, columns: 300, firstPitch: 36, widthPx: 300 } as const;
+const BASE = { rowCount: 48, columns: 300, firstPitch: 36, widthPx: 300, originPx: 0 } as const;
 
 describe("sweepRowRuns · 对拍", () => {
     it("200 组随机 fixture 与直白实现逐字段相等", () => {

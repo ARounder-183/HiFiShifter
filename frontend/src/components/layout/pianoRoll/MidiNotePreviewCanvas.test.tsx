@@ -224,7 +224,13 @@ describe("MidiNotePreviewCanvas", () => {
         expect(recording.fills.length).toBeGreaterThan(before);
     });
 
-    it("块心 y 与钢琴键行心同一函数（±0.5px）", async () => {
+    it("块心 y 与钢琴键行心同一函数（±1 物理像素）", async () => {
+        /*
+         * 【为什么是 1 个**物理**像素而不是 0.5 CSS px】行边界与块高都落在设备像素
+         * 上（行格栅）：边界取整误差 <= 0.5 物理像素，块高居中再取整又 <= 0.5，
+         * 合计上界 1 个物理像素。把它写成 0.5 CSS px 会逼着实现放弃像素对齐 ——
+         * 那正是"同一排线时粗时细"的来源。
+         */
         publish();
         recording.fills.length = 0;
         await render({ clips: [clip()], enabled: true });
@@ -232,7 +238,8 @@ describe("MidiNotePreviewCanvas", () => {
         expect(first).toBeDefined();
         const expected = pitchValueToY(60 + 0.5, 60, 24, 300);
         const center = first!.y + first!.h / 2;
-        expect(Math.abs(center - expected)).toBeLessThanOrEqual(0.5);
+        const dpr = window.devicePixelRatio || 1;
+        expect(Math.abs(center - expected)).toBeLessThanOrEqual(1 / dpr + 1e-9);
     });
 
     it("横向位置来自渲染视口的轴（±0.5px）", async () => {

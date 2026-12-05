@@ -17,6 +17,7 @@ import {
 } from "./clipPreview";
 import type { MidiNoteLike } from "../../components/layout/timeline/runtime/midiNoteGeometry";
 import { createTimelineAxis } from "../../components/layout/renderKernel/timelineAxis";
+import type { PreviewWindow } from "./projection";
 
 const notes: MidiNoteLike[] = [
     { startSec: 0, endSec: 0.5, note: 60, velocity: 100, channel: 0, muted: false },
@@ -44,17 +45,27 @@ const clip: MidiClipPreviewClip = {
 
 const axis = createTimelineAxis({ pxPerSec: 40, dpr: 2 });
 
+/** 一个合法的横向量化格（dpr 2 ⇒ 一列 = 半个 CSS 像素）。 */
+const previewWindow: PreviewWindow = {
+    leftPx: 0,
+    widthPx: 300,
+    columns: 600,
+    columnCssPx: 0.5,
+    degraded: false,
+};
+
 function input(overrides: Partial<MidiClipPreviewKeyInput> = {}): MidiClipPreviewKeyInput {
     const nextClip = (overrides.clip ?? clip) as MidiClipPreviewClip;
     const nextNotes = overrides.notes ?? notes;
     return {
         clip: nextClip,
         notes: nextNotes,
-        widthPx: 300,
+        previewWindow,
         heightPx: 40,
         axis,
-        pitchRange: { min: 48, max: 72 },
-        rowHeightPx: undefined,
+        pitchAxis: { mode: "normalized", pitchRange: { min: 48, max: 72 } },
+        surface: "timeline",
+        frozen: false,
         dpr: 2,
         visibleChannels: 0xffff,
         budget: { framePeriodMs: 5, maxOccurrenceIterations: 200_000, maxCellVisits: 2_000_000 },
@@ -113,14 +124,22 @@ describe("midiClipPreviewCacheKey", () => {
     it("投影与分辨率字段各自进键", () => {
         const base = midiClipPreviewCacheKey(input());
         const mutations: Array<Partial<MidiClipPreviewKeyInput>> = [
-            { widthPx: 301 },
+            // 窗口左缘（列格的相位）、列数、列宽：任何一个变了都是另一份量化。
+            { previewWindow: { ...previewWindow, leftPx: 0.5 } },
+            { previewWindow: { ...previewWindow, columns: 601 } },
+            { previewWindow: { ...previewWindow, columnCssPx: 0.25 } },
             { heightPx: 41 },
             { axis: createTimelineAxis({ pxPerSec: 41, dpr: 2 }) },
-            { pitchRange: { min: 47, max: 72 } },
-            { pitchRange: { min: 48, max: 73 } },
-            { rowHeightPx: 3 },
+            { pitchAxis: { mode: "normalized", pitchRange: { min: 47, max: 72 } } },
+            { pitchAxis: { mode: "normalized", pitchRange: { min: 48, max: 73 } } },
+            // 绝对轴与归一化轴是两种投影：模式本身必须进键。
+            { pitchAxis: { mode: "absolute", valueCenter: 60, valueSpan: 24 } },
             { dpr: 1 },
             { visibleChannels: 0b1 },
+            // 表面分槽：两个表面的分辨率必然不同（I51）。
+            { surface: "param" },
+            // 手势冻结会改变 LOD 与音域 ⇒ 改变几何（I46 / I47）。
+            { frozen: true },
         ];
         for (const patch of mutations) {
             expect(midiClipPreviewCacheKey(input(patch)), JSON.stringify(patch)).not.toBe(base);

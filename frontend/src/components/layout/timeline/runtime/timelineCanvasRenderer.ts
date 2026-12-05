@@ -1656,6 +1656,20 @@ export function drawTimelineCanvas(
                 ctx.restore();
                 continue;
             }
+            /*
+             * 逐枚块：**只有填充，没有描边**。
+             *
+             * 【为什么删掉那条 1 物理像素的描边】它描的是块的边界，而 Canvas2D 的
+             * 描边以路径为**中心线** —— 于是块四周各被撑出半个物理像素，且它只在
+             * `取整后高度 >= 3` 时生效：同一条片段在 100% 与 150% 缩放下"有边"的行数
+             * 不同，屏幕上就是"有的块有边、有的没有"。这正是用户报告的
+             * "按住 Alt 拖动时一排粗细不均的线"里最后那半个像素。
+             *
+             * 【为什么也不用 roundRect】块高在低缩放下只有 1–2 物理像素，圆角半径
+             * `min(2, w/2, h/2)` 会在"有圆角"与"没有圆角"之间跳；而且每条块一次
+             * 路径分配，2048 枚就是 2048 次。行缝（`ROW_GAP_PHYSICAL_PX`）已经给出
+             * 了块之间的分界，不需要再画一圈边。
+             */
             for (const note of entry.preview.blocks) {
                 const paint = midiChannelPaint(note.channel, theme, "preview");
                 ctx.globalAlpha = entry.muted
@@ -1666,28 +1680,7 @@ export function drawTimelineCanvas(
                 ctx.fillStyle = note.muted ? mutedFill : paint.fill;
                 const span = deviceSpan(entry.clip.left + note.leftPx, note.widthPx, midiDpr);
                 const vertical = deviceSpan(entry.clip.top + note.topPx, note.heightPx, midiDpr);
-                const x = span.left;
-                const y = vertical.left;
-                const w = span.width;
-                const h = vertical.width;
-                if (w <= 1.6 || h <= 2.2) {
-                    ctx.fillRect(x, y, w, h);
-                    continue;
-                }
-                const radius = Math.min(2, w / 2, h / 2);
-                ctx.beginPath();
-                ctx.roundRect(x, y, w, h, radius);
-                ctx.fill();
-                /*
-                 * 描边：只在音符块够高时画 1 **物理**像素的边，保证任意 Clip 体色
-                 * 上都能读出音符轮廓。它不替代、也不改变填充色相。
-                 */
-                if (h >= 3 && !note.muted) {
-                    ctx.globalAlpha = 1;
-                    ctx.strokeStyle = paint.border;
-                    ctx.lineWidth = 1 / midiDpr;
-                    ctx.stroke();
-                }
+                ctx.fillRect(span.left, vertical.left, span.width, vertical.width);
             }
             ctx.restore();
         }

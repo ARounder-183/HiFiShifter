@@ -76,9 +76,49 @@ export interface MidiClipFacts {
  */
 const factsStore = new Map<string, MidiClipFacts>();
 
+/**
+ * 手势期间的**音域快照**（I47）。
+ *
+ * 【为什么需要冻结】音域来自"当前有哪些音符"。手势期间窗口逐帧变化 ⇒ 可见音符
+ * 逐帧变化 ⇒ 音域跟着变 ⇒ 整块预览**上下呼吸**。它与行格栅的取整误差叠加，
+ * 就是用户描述的"线在跳、粗细不一"。冻结之后纵向标尺在手势期间是常量，
+ * 松手即更新。
+ *
+ * 【为什么放在事实层而不是手势层】"音域是多少"这个问题的答案只在这里；冻结只是
+ * 给它加一个时间维度。放到手势层就意味着手势层要知道音域怎么算 —— 那是第二份真值。
+ */
+const frozenPitchRanges = new Map<string, { readonly min: number; readonly max: number }>();
+
+/**
+ * 冻结一条片段的音域（捕获当前事实）。
+ *
+ * 幂等：手势期间的每一帧都可以调用，只有第一次真正捕获 —— 否则"每帧重新捕获"
+ * 等于没有冻结（捕获到的永远是最新值）。
+ */
+export function freezeMidiClipPitchRange(clipId: string): void {
+    if (frozenPitchRanges.has(clipId)) return;
+    const facts = factsStore.get(clipId);
+    // 还没有事实时什么都不做：第一份事实本身就是这一帧的快照。
+    if (facts === undefined) return;
+    frozenPitchRanges.set(clipId, facts.pitchRange);
+}
+
+/** 解除冻结（手势结束）。重复调用安全。 */
+export function releaseMidiClipPitchRange(clipId: string): void {
+    frozenPitchRanges.delete(clipId);
+}
+
+/** 当前冻结的音域（`null` = 未冻结）。 */
+export function frozenMidiClipPitchRange(
+    clipId: string,
+): { readonly min: number; readonly max: number } | null {
+    return frozenPitchRanges.get(clipId) ?? null;
+}
+
 /** 仅测试用：清空事实层（模块级状态必须在用例之间归零）。 */
 export function resetMidiClipFactsForTests(): void {
     factsStore.clear();
+    frozenPitchRanges.clear();
 }
 
 /** 当前存活的条目数（测试用；也用来验证 LRU 容量）。 */
@@ -192,8 +232,8 @@ export function stablePitchRangeFor(
  * 整数对齐 + **最小跨度 12**。
  *
  * 跨度已经够宽时原样返回（不放大真实音域）；不够宽时以 `(min+max)/2` 为中心
- * 向两侧撑开 —— 与 `pitchRows` 的 `centerOf` 同源，因此"音域中心"在两种缩放
- * 下都落在 body 中央。
+ * 向两侧撑开 —— 与 `projection/pitchLattice` 的归一化轴同源，因此"音域中心"在
+ * 两种缩放下都落在 body 中央。
  */
 export function normalizePitchRange(range: { readonly min: number; readonly max: number }): {
     readonly min: number;
@@ -225,15 +265,21 @@ export function readMidiClipFacts(args: {
     readonly contentDurSec?: number | null;
 }): MidiClipFacts {
     const cached = factsStore.get(args.clipId);
+    const frozen = frozenPitchRanges.get(args.clipId) ?? null;
     if (cached !== undefined && cached.generation === args.generation) {
         // LRU 触摸：删掉再插回去 = "标记为最近使用"。
         factsStore.delete(args.clipId);
-        factsStore.set(args.clipId, cached);
-        return cached;
+        const live =
+            frozen === null ||
+            (frozen.min === cached.pitchRange.min && frozen.max === cached.pitchRange.max)
+                ? cached
+                : { ...cached, pitchRange: frozen };
+        factsStore.set(args.clipId, live);
+        return live;
     }
     const stabilized = stablePitchRangeFor(args.notes, cached?.pitchRange ?? null);
     const facts: MidiClipFacts = {
-        pitchRange: normalizePitchRange(stabilized ?? FALLBACK_PITCH_RANGE),
+        pitchRange: frozen ?? normalizePitchRange(stabilized ?? FALLBACK_PITCH_RANGE),
         contentRange: contentPitchRange(args.notes),
         noteCount: args.notes.length,
         contentDurSec: args.contentDurSec ?? cached?.contentDurSec ?? null,
@@ -258,6 +304,9 @@ export function readMidiClipFacts(args: {
 export function pruneMidiClipFacts(liveClipIds: ReadonlySet<string>): void {
     for (const clipId of [...factsStore.keys()]) {
         if (!liveClipIds.has(clipId)) factsStore.delete(clipId);
+    }
+    for (const clipId of [...frozenPitchRanges.keys()]) {
+        if (!liveClipIds.has(clipId)) frozenPitchRanges.delete(clipId);
     }
 }
 

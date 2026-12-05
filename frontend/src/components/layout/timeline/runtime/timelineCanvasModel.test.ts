@@ -476,7 +476,12 @@ test("MIDI take 在浏览器夹具的形状下产出音符块（不是空）", (
         visibleTracks: [{ id: "track" }],
         startTrackIndex: 0,
         visibleTrackClipsById: { track: [clip] },
-        axis: createTimelineAxis({ pxPerSec: 80, viewportWidthPx: 1200 }),
+        /*
+         * 【为什么带 scrollLeft】预览的横向分辨率由**可见范围**决定（一列 = 一个
+         * 物理像素）。片段从 40 秒开始，在 80 px/s 下就是 3200px —— 视口不滚到
+         * 那里的话它根本不在屏幕上，预览因此为空（这是正确行为，不是丢内容）。
+         */
+        axis: createTimelineAxis({ pxPerSec: 80, viewportWidthPx: 1200, scrollLeftPx: 3200 }),
         rowHeight: 96,
         selectedClipId: null,
         multiSelectedClipIds: [],
@@ -497,8 +502,8 @@ test("MIDI take 在浏览器夹具的形状下产出音符块（不是空）", (
  * "不是"之间切换时内容会上下跳，而且折线的位置与钢琴键、参数编辑器的参考线都
  * 对不上。
  *
- * 修法之后两者走同一个 `pitchRows({ heightPx, pitchRange })`，因此折线的点与
- * 音符块的**块心逐像素重合** —— 这条断言就是"同一片段只有一条标尺"的判据。
+ * 修法之后两者走同一个音高格栅（`resolvePitchLattice`），因此折线的点与音符块的
+ * **块心重合到一个物理像素以内** —— 这条断言就是"同一片段只有一条标尺"的判据。
  */
 test("★ 音高折线与音符块共用同一条纵向标尺（身份切换不位移）", () => {
     const notes = [
@@ -553,9 +558,16 @@ test("★ 音高折线与音符块共用同一条纵向标尺（身份切换不�
     expect(curve, "身份是音高来源时必须画折线").toBeTruthy();
     expect(curve!.length).toBeGreaterThan(1);
 
-    // 折线的每一个落笔点都落在块心上：同一条标尺，没有第二套映射。
+    /*
+     * 折线的每一个落笔点都落在块心上：同一条标尺，没有第二套映射。
+     *
+     * 【为什么是 ±1 物理像素而不是精确相等】块心是**离散行**的几何（落在设备像素
+     * 上），折线是**连续音高**的几何（不能被量化，否则曲线会变成台阶）。两者
+     * 相差的只有行格栅的取整误差，上界 1 个物理像素。
+     */
+    const tolerance = 1 / (createTimelineAxis({ pxPerSec: 100 }).dpr || 1) + 1e-6;
     for (const point of curve!) {
         if (Number.isNaN(point.y)) continue;
-        expect(point.y).toBeCloseTo(blockCenter, 6);
+        expect(Math.abs(point.y - blockCenter)).toBeLessThanOrEqual(tolerance);
     }
 });

@@ -91,13 +91,16 @@ export function MidiNotePreviewCanvas({
         ctx.clearRect(0, 0, width, height);
         if (!enabled || view.param !== "pitch") return;
 
-        // 与 `pitchValueToY` 完全相同的夹取（见 previewProjection）：
-        // 行心 = pitch + 0.5，行高 = height / span。任何一处自行改写都会让
-        // 块与钢琴键错开半行 —— 这正是"投影偏了"的另一种形态。
+        /*
+         * 音高轴：**参数**交给预览层，夹取由 `pitchLattice` 与 `pitchValueToY`
+         * 共用同一份实现完成。
+         *
+         * 【为什么不再自己算 `min / max / rowHeight`】旧实现在这里用
+         * `valueCenter / valueSpan` 算一遍，主画布用 `pitchViewRef` 算另一遍 ——
+         * 两者只在"夹取完全一致"时相等，那是一条**约定**，不是同一性（D-18）。
+         * 一个字段两种来源，就是"投影偏了"最常见的形态。
+         */
         const span = Math.max(1e-6, Math.min(127, view.valueSpan));
-        const min = Math.min(Math.max(view.valueCenter - span / 2, 0), 127 - span);
-        const max = min + span;
-        const rowHeight = height / span;
         // 轴直接取主画布那一份（同一个冻结对象），不再自行构造。
         const axis = view.axis;
         const theme = isDark ? "dark" : "light";
@@ -196,11 +199,17 @@ export function MidiNotePreviewCanvas({
             const preview = buildMidiClipPreview({
                 clip,
                 notes,
-                widthPx: clipWidthPx,
-                heightPx: height,
                 axis,
-                pitchRange: { min, max },
-                rowHeightPx: rowHeight,
+                heightPx: height,
+                clipLeftPx,
+                viewportWidthPx: width,
+                // 绝对轴：与主画布的钢琴键**同一函数、同一入参**。
+                pitchAxis: {
+                    mode: "absolute",
+                    valueCenter: view.valueCenter,
+                    valueSpan: view.valueSpan,
+                },
+                surface: "param",
                 visibleChannels,
             });
             const focused = clip.id === focusedClipId;

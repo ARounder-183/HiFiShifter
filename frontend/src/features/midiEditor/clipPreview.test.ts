@@ -3,9 +3,12 @@ import {
     buildMidiClipPreview,
     resetMidiClipPreviewCacheForTests,
     type MidiClipPreviewClip,
+    type MidiPreviewSurface,
 } from "./clipPreview";
 import { resetMidiClipFactsForTests } from "./clipFacts";
 import { createTimelineAxis } from "../../components/layout/renderKernel/timelineAxis";
+import type { MidiNoteLike } from "../../components/layout/timeline/runtime/midiNoteGeometry";
+import type { PitchAxisSpec } from "./projection";
 
 // 事实层与几何层都是模块级缓存：用例之间必须归零，否则「第 100 个对象」会读到
 // 上一条用例留下的音域。
@@ -13,8 +16,6 @@ beforeEach(() => {
     resetMidiClipFactsForTests();
     resetMidiClipPreviewCacheForTests();
 });
-
-const axis = createTimelineAxis({ pxPerSec: 20, viewportWidthPx: 1645 });
 
 function clip(overrides: Partial<MidiClipPreviewClip> = {}): MidiClipPreviewClip {
     return {
@@ -43,26 +44,55 @@ function denseNotes(count = 1000) {
     }));
 }
 
+/**
+ * 以「片段宽度」构造一次预览。
+ *
+ * 【为什么保留这个形状】这些用例想表达的是"片段有这么宽时，预览长什么样"。
+ * 新 API 里宽度由 `axis.pxPerSec × lengthSec` 推出、**可见范围**由视口决定
+ * （一列 = 一个物理像素）—— 于是缩放与视口都按这个宽度给，语义与旧用例逐条对应。
+ */
+function previewAt(args: {
+    clip: MidiClipPreviewClip;
+    notes: readonly MidiNoteLike[];
+    widthPx: number;
+    heightPx: number;
+    dpr?: number;
+    visibleChannels?: number;
+    pitchAxis?: PitchAxisSpec;
+    surface?: MidiPreviewSurface;
+    frozen?: boolean;
+}) {
+    const lengthSec = Math.max(1e-6, Number(args.clip.lengthSec) || 1);
+    const widthPx = Math.max(1, args.widthPx);
+    const axis = createTimelineAxis({ pxPerSec: widthPx / lengthSec, viewportWidthPx: widthPx });
+    return buildMidiClipPreview({
+        clip: args.clip,
+        notes: args.notes,
+        axis,
+        heightPx: args.heightPx,
+        clipLeftPx: 0,
+        viewportWidthPx: widthPx,
+        surface: args.surface ?? "timeline",
+        ...(args.dpr !== undefined ? { dpr: args.dpr } : {}),
+        ...(args.visibleChannels !== undefined ? { visibleChannels: args.visibleChannels } : {}),
+        ...(args.pitchAxis !== undefined ? { pitchAxis: args.pitchAxis } : {}),
+        ...(args.frozen !== undefined ? { frozen: args.frozen } : {}),
+    });
+}
+
 describe("buildMidiClipPreview", () => {
     it("1000 音符 / 1645px 走 grid", () => {
-        const preview = buildMidiClipPreview({
+        const preview = previewAt({
             clip: clip(),
             notes: denseNotes(),
             widthPx: 1645,
             heightPx: 40,
-            axis,
         });
         expect(preview.mode).toBe("grid");
     });
 
     it("40px 走 profile", () => {
-        const preview = buildMidiClipPreview({
-            clip: clip(),
-            notes: denseNotes(),
-            widthPx: 40,
-            heightPx: 40,
-            axis: createTimelineAxis({ pxPerSec: 20 }),
-        });
+        const preview = previewAt({ clip: clip(), notes: denseNotes(), widthPx: 40, heightPx: 40 });
         expect(preview.mode).toBe("profile");
     });
 
@@ -79,12 +109,11 @@ describe("buildMidiClipPreview", () => {
                 lengthSec: 20,
             },
         ]) {
-            const preview = buildMidiClipPreview({
+            const preview = previewAt({
                 clip: clip(overrides),
                 notes,
                 widthPx: 400,
                 heightPx: 40,
-                axis: createTimelineAxis({ pxPerSec: 20 }),
             });
             expect(preview.mode).toBe("blocks");
             if (preview.mode === "blocks") {
@@ -96,11 +125,45 @@ describe("buildMidiClipPreview", () => {
     it("同一个 clip 对象命中缓存但会因宽度变化失效", () => {
         const c = clip();
         const notes = denseNotes(50);
-        const first = buildMidiClipPreview({ clip: c, notes, widthPx: 200, heightPx: 40, axis });
-        const same = buildMidiClipPreview({ clip: c, notes, widthPx: 200, heightPx: 40, axis });
+        const first = previewAt({ clip: c, notes, widthPx: 200, heightPx: 40 });
+        const same = previewAt({ clip: c, notes, widthPx: 200, heightPx: 40 });
         expect(same).toBe(first);
-        const wider = buildMidiClipPreview({ clip: c, notes, widthPx: 400, heightPx: 40, axis });
+        const wider = previewAt({ clip: c, notes, widthPx: 400, heightPx: 40 });
         expect(wider).not.toBe(first);
+    });
+
+    /*
+     * ★ 缓存**分槽**（I51）。
+     *
+     * 两个表面的分辨率必然不同（时间轴按工程缩放、参数编辑器按面板缩放）。单槽位时
+     * 它们互相踢出：A 写、B miss、B 写、A miss —— 屏幕上两个表面同时可见时命中率
+     * 恒为 0，`midi.preview.rebuild` 每帧触发一次。
+     */
+    it("★ 两个表面各有一槽：交替调用仍然命中", () => {
+        const c = clip({ id: "two-surfaces" });
+        const notes = denseNotes(50);
+        const timeline = previewAt({ clip: c, notes, widthPx: 400, heightPx: 40 });
+        const param = previewAt({
+            clip: c,
+            notes,
+            widthPx: 900,
+            heightPx: 40,
+            surface: "param",
+            pitchAxis: { mode: "absolute", valueCenter: 60, valueSpan: 24 },
+        });
+        expect(param).not.toBe(timeline);
+        // 再各取一次：两个表面都必须命中自己的槽位（引用相等 = 真的没重算）。
+        expect(previewAt({ clip: c, notes, widthPx: 400, heightPx: 40 })).toBe(timeline);
+        expect(
+            previewAt({
+                clip: c,
+                notes,
+                widthPx: 900,
+                heightPx: 40,
+                surface: "param",
+                pitchAxis: { mode: "absolute", valueCenter: 60, valueSpan: 24 },
+            }),
+        ).toBe(param);
     });
 });
 
@@ -111,9 +174,9 @@ describe("buildMidiClipPreview · 音域与缓存（v2）", () => {
             { startSec: 1, endSec: 2, note: 64.6, velocity: 100, channel: 0 },
         ];
         const c = clip({ id: "range-align", midiTakeContentHash: undefined });
-        buildMidiClipPreview({ clip: c, notes, widthPx: 400, heightPx: 40, axis });
+        previewAt({ clip: c, notes, widthPx: 400, heightPx: 40 });
         // 第二遍：同一 clip 对象，读回稳定音域（内部缓存）。
-        const preview = buildMidiClipPreview({ clip: c, notes, widthPx: 400, heightPx: 40, axis });
+        const preview = previewAt({ clip: c, notes, widthPx: 400, heightPx: 40 });
         expect(preview.mode).toBe("blocks");
     });
 
@@ -123,23 +186,11 @@ describe("buildMidiClipPreview · 音域与缓存（v2）", () => {
             { startSec: 1, endSec: 2, note: 72, velocity: 100, channel: 0 },
         ];
         const c = clip({ id: "hysteresis", midiTakeContentHash: undefined });
-        const first = buildMidiClipPreview({
-            clip: c,
-            notes: base,
-            widthPx: 400,
-            heightPx: 80,
-            axis,
-        });
+        const first = previewAt({ clip: c, notes: base, widthPx: 400, heightPx: 80 });
         // 在音域内部插入一枚音符：音域两端都没变，迟滞必须让映射保持原样，
         // 于是已有两枚音符的纵向位置逐像素不变（只有新音符出现）。
         const edited = [...base, { startSec: 2, endSec: 3, note: 66, velocity: 100, channel: 0 }];
-        const second = buildMidiClipPreview({
-            clip: c,
-            notes: edited,
-            widthPx: 400,
-            heightPx: 80,
-            axis,
-        });
+        const second = previewAt({ clip: c, notes: edited, widthPx: 400, heightPx: 80 });
         if (first.mode !== "blocks" || second.mode !== "blocks") throw new Error("expected blocks");
         expect(second.blocks).toHaveLength(3);
         expect(second.blocks.slice(0, 2).map((b) => b.topPx)).toEqual(
@@ -153,15 +204,9 @@ describe("buildMidiClipPreview · 音域与缓存（v2）", () => {
             { startSec: 0, endSec: 1, note: 60, velocity: 100, channel: 0, muted: false },
             { startSec: 1, endSec: 2, note: 64, velocity: 100, channel: 0, muted: false },
         ];
-        const first = buildMidiClipPreview({ clip: c, notes, widthPx: 400, heightPx: 40, axis });
+        const first = previewAt({ clip: c, notes, widthPx: 400, heightPx: 40 });
         const muted = notes.map((n, index) => (index === 0 ? { ...n, muted: true } : n));
-        const second = buildMidiClipPreview({
-            clip: c,
-            notes: muted,
-            widthPx: 400,
-            heightPx: 40,
-            axis,
-        });
+        const second = previewAt({ clip: c, notes: muted, widthPx: 400, heightPx: 40 });
         if (first.mode !== "blocks" || second.mode !== "blocks") throw new Error("expected blocks");
         expect(first.blocks[0]!.muted).toBe(false);
         expect(second.blocks[0]!.muted).toBe(true);
@@ -169,7 +214,7 @@ describe("buildMidiClipPreview · 音域与缓存（v2）", () => {
 
     it("缺 sourceEndSec 的纯 MIDI take 仍能画出预览（N-07）", () => {
         const notes = [{ startSec: 0, endSec: 1, note: 60, velocity: 100, channel: 0 }];
-        const preview = buildMidiClipPreview({
+        const preview = previewAt({
             clip: clip({
                 id: "no-end",
                 sourceEndSec: 0,
@@ -182,7 +227,6 @@ describe("buildMidiClipPreview · 音域与缓存（v2）", () => {
             notes,
             widthPx: 400,
             heightPx: 40,
-            axis,
         });
         expect(preview.mode).toBe("blocks");
         if (preview.mode !== "blocks") return;
@@ -195,12 +239,11 @@ describe("buildMidiClipPreview · 音域与缓存（v2）", () => {
             { startSec: 0, endSec: 1, note: 60, velocity: 100, channel: 0 },
             { startSec: 1, endSec: 2, note: 64, velocity: 100, channel: 3 },
         ];
-        const only3 = buildMidiClipPreview({
+        const only3 = previewAt({
             clip: c,
             notes,
             widthPx: 400,
             heightPx: 40,
-            axis,
             visibleChannels: 1 << 3,
         });
         if (only3.mode !== "blocks") throw new Error("expected blocks");
@@ -218,21 +261,19 @@ describe("buildMidiClipPreview · 片段事实（I-P3）", () => {
          * 快照 = 100 次重算，而"记住上一份音域"也一并失效 —— 报告 3 的整条链条。
          */
         const base = clip({ id: "stable-facts", midiTakeContentHash: "hash-stable" });
-        const reference = buildMidiClipPreview({
+        const reference = previewAt({
             clip: { ...base },
             notes: single,
             widthPx: 400,
             heightPx: 60,
-            axis,
         });
         expect(reference.mode).toBe("blocks");
         for (let index = 0; index < 100; index += 1) {
-            const preview = buildMidiClipPreview({
+            const preview = previewAt({
                 clip: { ...base },
                 notes: single,
                 widthPx: 400,
                 heightPx: 60,
-                axis,
             });
             // 同一个对象 ⇒ 缓存真的命中了（重算次数 = 1）。
             expect(preview).toBe(reference);
@@ -244,12 +285,11 @@ describe("buildMidiClipPreview · 片段事实（I-P3）", () => {
         const heights: number[] = [];
         const tops: number[] = [];
         for (let index = 0; index < 100; index += 1) {
-            const preview = buildMidiClipPreview({
+            const preview = previewAt({
                 clip: { ...base, midiTakeContentHash: `hash-${index}` },
                 notes: single,
                 widthPx: 400,
                 heightPx: 60,
-                axis,
             });
             if (preview.mode !== "blocks") throw new Error("expected blocks");
             heights.push(preview.blocks[0]!.heightPx);
@@ -257,8 +297,11 @@ describe("buildMidiClipPreview · 片段事实（I-P3）", () => {
         }
         expect(new Set(heights).size, "块高必须逐像素稳定").toBe(1);
         expect(new Set(tops).size, "块心必须逐像素稳定").toBe(1);
-        // 一枚音符 = 一条细带（约 body/12），不是 28px 的厚块。
+        /*
+         * 一枚音符 = 一条**细带**（远小于 body 的 34%），不是 28px 的厚块。
+         * 具体数值由 `pitchLattice.test.ts` 逐像素钉住；这里只钉"它仍然是一条带"。
+         */
         expect(heights[0]!).toBeLessThan(60 * 0.34);
-        expect(heights[0]!).toBeGreaterThan(3);
+        expect(heights[0]!).toBeGreaterThanOrEqual(1);
     });
 });
