@@ -28,7 +28,7 @@
  */
 import React from "react";
 
-import { wholeDevicePxLength } from "../../../utils/devicePixelLine";
+import { readDevicePixelRatio, wholeDevicePxLength } from "../../../utils/devicePixelLine";
 import { resolveLoopRegion } from "../../../features/midiEditor/loopRegion";
 import type { MidiItemWindow } from "../../../features/midiEditor/itemWindow";
 import { secToX, type MidiViewport } from "./midiViewport";
@@ -59,6 +59,13 @@ export function MidiLoopBracket({
     const startTickRef = React.useRef<HTMLDivElement | null>(null);
     const endTickRef = React.useRef<HTMLDivElement | null>(null);
     const labelRef = React.useRef<HTMLDivElement | null>(null);
+    /*
+     * 格式化函数走 ref：调用方传的是内联箭头（每次渲染都是新身份），直接进依赖会让
+     * `place` 每次渲染都换身份 ⇒ 视口订阅每次渲染都重新注册。位置本身不该因为
+     * "这一帧的文案闭包"而重建。
+     */
+    const formatRepeatRef = React.useRef(formatRepeat);
+    formatRepeatRef.current = formatRepeat;
 
     const place = React.useCallback(() => {
         const line = lineRef.current;
@@ -75,8 +82,7 @@ export function MidiLoopBracket({
             return;
         }
         const view = readViewport();
-        const dpr = window.devicePixelRatio || 1;
-        const hairline = wholeDevicePxLength(1, dpr);
+        const hairline = wholeDevicePxLength(1, readDevicePixelRatio());
         const startX = secToX(view, region.startSec);
         const endX = secToX(view, region.endSec);
         const viewportWidth = Math.max(1, view.viewportWidthPx);
@@ -113,9 +119,9 @@ export function MidiLoopBracket({
             element.style.height = BRACKET_TICK_PX + "px";
         }
         label.style.display = "";
-        label.textContent = formatRepeat(region.repeatCount);
+        label.textContent = formatRepeatRef.current(region.repeatCount);
         label.style.left = Math.min(viewportWidth, Math.max(0, endX)) + 4 + "px";
-    }, [formatRepeat, readItemWindow, readViewport]);
+    }, [readItemWindow, readViewport]);
 
     React.useLayoutEffect(() => {
         place();
