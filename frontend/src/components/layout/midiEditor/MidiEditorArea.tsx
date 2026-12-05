@@ -491,6 +491,7 @@ export function MidiEditorArea({
             formatNoteLength: midiSettings.showNoteLength
                 ? (lengthSec: number) => noteLengthLabel(lengthSec, timeContext.bpm)
                 : () => "",
+            quantizePreview: roll.quantizePreview,
             showChannelBadge: midiSettings.showChannelBadge,
             readHoverIndex: roll.readHoverIndex,
             scaleSegments: roll.scaleSegments,
@@ -510,6 +511,7 @@ export function MidiEditorArea({
             marqueeRef,
             midiSettings.showChannelBadge,
             midiSettings.showGhosts,
+            roll.quantizePreview,
             readDisplayNotes,
             readSelectionPreview,
             roll.readHoverIndex,

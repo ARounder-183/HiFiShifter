@@ -111,6 +111,7 @@ import { useMidiDraftItem } from "./useMidiDraftItem";
 import { midiBarSec, midiDraftLengthSec, resolveMidiItemTarget } from "./midiItemTarget";
 import { clampMidiItemLength } from "../../../features/midiEditor/settings";
 import { lengthForRepeats, sourceEndForCycle } from "../../../features/midiEditor/loopCycle";
+import { planQuantizePreview } from "../../../features/midiEditor/quantizePreview";
 import { itemBoundsOf } from "./midiItemBounds";
 import { fetchTimeline } from "../../../features/session/sessionSlice";
 import { paramsApi } from "../../../services/api/params";
@@ -743,6 +744,30 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         shortcutLabels,
     } = derived;
     snapPitchRef.current = snapPitchToScale;
+
+    /**
+     * 量化对话框打开时的**落点预览**（F-02）。
+     *
+     * 【为什么预览住在模型里而不是对话框里】它要读"当前选中哪几枚 + 当前网格 +
+     * 当前强度"，而对话框只持有一份草稿。模型是唯一同时看得见这三样东西的地方。
+     *
+     * 【为什么是`useMemo` 而不是每帧重算】它只在"选区 / 草稿参数 / 网格"变化时
+     * 需要重算 —— 滚动与缩放不该重新规划一次量化。
+     */
+    const quantizePreview = React.useMemo(() => {
+        const dialog = dialogs.current;
+        if (dialog.kind !== "quantize") return null;
+        const indices = indicesOfHandles(notes, selection);
+        if (indices.length === 0) return null;
+        const moves = planQuantizePreview({
+            notes,
+            indices,
+            grid: musicalGrid,
+            strength: Math.max(0, Math.min(1, dialog.strength / 100)),
+            target: dialog.target,
+        });
+        return moves.length > 0 ? moves : null;
+    }, [dialogs, musicalGrid, notes, selection]);
 
     /** 片段源域边界：所有 `plan*` / 夹取 / 越界的**唯一**入参（I15）。 */
     const itemBounds = React.useMemo(() => itemBoundsOf(itemTarget.itemWindow), [itemTarget]);
@@ -1788,6 +1813,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         lengthSec,
         /** take 的内容长度（读数用；与 `lengthSec` 是两个数，见 I14）。 */
         takeContentLengthSec,
+        /** 量化落点预览（F-02）：`null` = 没有在量化。 */
+        quantizePreview,
         itemWindow: itemTarget.itemWindow,
         gridSec,
         gridSize,

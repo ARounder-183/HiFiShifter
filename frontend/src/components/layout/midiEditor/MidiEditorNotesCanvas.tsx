@@ -180,6 +180,20 @@ export interface MidiNotesCanvasData {
      * 时值字符串 —— 而那是 i18n 与乐理的事。
      */
     readonly formatNoteLength: (lengthSec: number) => string;
+    /**
+     * 量化**落点预览**（F-02）：`null` = 没有在量化。
+     *
+     * 【为什么画在音符之后、框选之前】它是"如果我按确定，会变成这样"的一层**预言**，
+     * 必须压在音符之上才看得见，又必须压在框选之下（框选是用户此刻真的在拖的东西）。
+     */
+    readonly quantizePreview:
+        | readonly {
+              readonly startSec: number;
+              readonly endSec: number;
+              readonly note: number;
+              readonly fromStartSec: number;
+          }[]
+        | null;
     /** 是否在宽音符右端写通道号（色觉障碍的唯一冗余编码）。 */
     readonly showChannelBadge: boolean;
     /**
@@ -625,6 +639,60 @@ export function MidiEditorNotesCanvas({
                     // 徽标颜色跟着**填充**走：力度 / 音高模式下身份色可能很亮。
                     ctx.fillStyle = d.noteColor(note).text;
                     ctx.fillText(label, box.left + box.width - 5, box.top + box.height / 2);
+                }
+                ctx.globalAlpha = 1;
+            }
+
+            /*
+             * ── 4b. 量化落点预览（F-02）───────────────────────────────
+             *
+             * 只画**会移动的那几枚**：一枚 1 物理像素的目标框 + 一条从原起点到
+             * 新起点的连线。用户看到的不是"整段变了"，而是"这三枚各自往右挪了
+             * 半格"—— 这正是按确定之前唯一需要知道的事。
+             *
+             * 【为什么不用虚线】虚线在本项目里表示"推断 / 草稿"（见 G-LINE-LANGUAGE），
+             * 而这里表达的是"将要发生的编辑"。实线 + 目标框足够，且不会与草稿边界
+             * 抢同一个视觉词。
+             */
+            const quantizeMoves = d.quantizePreview;
+            if (quantizeMoves !== null && quantizeMoves.length > 0) {
+                const physical = 1 / dpr;
+                ctx.globalAlpha = 0.95;
+                ctx.strokeStyle = colors.noteHoverBorder;
+                ctx.lineWidth = physical;
+                for (const move of quantizeMoves) {
+                    const target = noteRect(view, {
+                        startSec: move.startSec,
+                        endSec: move.endSec,
+                        note: move.note,
+                    });
+                    if (target.left > width || target.left + target.width < 0) continue;
+                    if (target.top > height || target.top + target.height < 0) continue;
+                    // 目标框：量化到物理像素，1 物理像素的边（与选中描边同一套算术）。
+                    const left = Math.round(target.left * dpr);
+                    const top = Math.round(target.top * dpr);
+                    const right = Math.round((target.left + target.width) * dpr);
+                    const bottom = Math.round((target.top + target.height) * dpr);
+                    ctx.strokeRect(
+                        (left + 0.5) / dpr,
+                        (top + 0.5) / dpr,
+                        Math.max(physical, (right - left - 1) / dpr),
+                        Math.max(physical, (bottom - top - 1) / dpr),
+                    );
+                    // 连线：原起点 → 新起点（在同一行的垂直中心）。
+                    const fromX = secToX(view, move.fromStartSec);
+                    const toX = secToX(view, move.startSec);
+                    if (Math.abs(toX - fromX) < physical * 2) continue;
+                    const midY = Math.round((target.top + target.height / 2) * dpr) / dpr;
+                    ctx.beginPath();
+                    ctx.moveTo(fromX, midY);
+                    ctx.lineTo(toX, midY);
+                    ctx.stroke();
+                    // 落点端一个小竖钩，标明"方向到此为止"。
+                    ctx.beginPath();
+                    ctx.moveTo(toX, midY - 2);
+                    ctx.lineTo(toX, midY + 2);
+                    ctx.stroke();
                 }
                 ctx.globalAlpha = 1;
             }

@@ -102,6 +102,7 @@ describe("MidiEditorNotesCanvas 松手不闪回", () => {
                     theme: "dark",
                 }),
             formatNoteLength: () => "",
+            quantizePreview: null,
             showChannelBadge: false,
             readItemWindow: () => resolveMidiDraftWindow(4),
             scaleSegments: [],

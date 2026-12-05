@@ -209,6 +209,7 @@ export const MIDI_FACADE_FIELDS = {
         "setItemCycle",
         "setItemRepeats",
         "fitCycleToContent",
+        "quantizePreview",
         "lengthSec",
         "scalePitchClassesAt",
         "selectedNotes",

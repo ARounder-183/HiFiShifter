@@ -2545,6 +2545,26 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
         expect(area).toContain("showNoteLength");
     });
 
+    it("G-QUANTIZE-PREVIEW-SAME-MATH：预览与提交是同一份算术（F-02）", () => {
+        /*
+         * "预览说会到这里、提交后却到了那里"比没有预览更糟。因此预览**调用**
+         * `quantizeNotesLocal`，不自己算 `snapSec`。
+         */
+        const preview = stripSourceComments(
+            source(join("features", "midiEditor", "quantizePreview.ts")),
+        );
+        expect(preview).toContain("quantizeNotesLocal(");
+        expect(preview, "预览自己又算了一遍吸附").not.toContain(".snapSec(");
+        // 画布只画结果：它不得再算一次量化。
+        const canvas = stripSourceComments(midiSource("MidiEditorNotesCanvas.tsx"));
+        expect(canvas).toContain("d.quantizePreview");
+        expect(canvas).not.toContain("quantizeNotesLocal");
+        expect(canvas).not.toContain(".snapSec(");
+        // 模型是唯一规划点。
+        const model = stripSourceComments(midiSource("useMidiEditorModel.ts"));
+        expect(model).toContain("planQuantizePreview(");
+    });
+
     it("G-ONE-ENTRY：预览只有一个入口与一个缓存所有者", () => {
         /*
          * 两个表面都必须走 buildMidiClipPreview；缓存键必须含 surface（分槽，I51）。
