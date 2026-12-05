@@ -73,6 +73,31 @@ function countMatches(text: string, name: string): number {
     return (text.match(re) ?? []).length;
 }
 
+/**
+ * 全部源文件路径（记忆一次）。
+ *
+ * 【为什么要记】有两条门禁要**遍历全部源文件**做形状扫描（身份判据、零消费者
+ * 导出）。每次 `readdirSync` + `statSync` 走 700+ 个文件，在并行跑的测试进程里
+ * 会把 5s 的用例超时线撞破 —— 而它扫的东西一模一样。
+ */
+let sourceFilesCache: string[] | null = null;
+
+function sourceFiles(): string[] {
+    if (sourceFilesCache == null) sourceFilesCache = walkSources(ROOT);
+    return sourceFilesCache;
+}
+
+/** 剥掉注释后的源码（按文件记忆：重复剥注释是这些门禁里最贵的一步）。 */
+const strippedSourceCache = new Map<string, string>();
+
+function strippedSource(file: string): string {
+    const hit = strippedSourceCache.get(file);
+    if (hit !== undefined) return hit;
+    const text = stripSourceComments(readFileSync(file, "utf8"));
+    strippedSourceCache.set(file, text);
+    return text;
+}
+
 function source(relPath: string): string {
     return readFileSync(join(ROOT, relPath), "utf8");
 }
@@ -1592,8 +1617,13 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             "export function itemBoundsOf",
         );
         expect(stripSourceComments(midiSource("midiEditorState.ts"))).toContain("itemStartSec");
+        /*
+         * 【为什么这里查的是 `isBeyondRegion`】越界判据已经收口到"可编辑区"
+         * （`resolveLoopRegion`），而"夹到哪儿"仍然是 `itemBoundsOf`。画布只回答
+         * 前者 —— 它读的是模型算好的 `consumeWindow`，不自己解析窗口。
+         */
         expect(stripSourceComments(midiSource("MidiEditorNotesCanvas.tsx"))).toContain(
-            "itemBoundsOf(",
+            "isBeyondRegion(",
         );
         // 命令层收的是**已经算好的**边界（模型里过一次 itemBoundsOf），
         // 而且夹取只发生在漏斗里：插入走"放不下就丢"，变换走"钉进窗口"。
@@ -1683,22 +1713,40 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
      * 而"末端不能拖"的三种理由必须只剩一种。
      */
     it("G-ITEM-END-ONE-NUMBER：片段末端只有一个数", () => {
-        for (const name of ["MidiItemBoundary.tsx", "MidiItemEndBand.tsx"]) {
-            expect(stripSourceComments(midiSource(name)), name).toContain("midiItemEndSourceSec(");
-        }
+        /*
+         * 【为什么两个消费者读的东西不一样了】"末端"回答"播到哪儿"（Loop 时是重复
+         * 末端），只有末端手柄与时间轴需要它；而边界线、遮罩、越界样式、适配回答
+         * 的是"编到哪儿"，那是**可编辑区**（`resolveLoopRegion`）。
+         *
+         * 曾经有第三个答案 `consumedSourceInterval`（读播放末端当可编辑区）——
+         * 它让 Loop 片段的遮罩永远压不到任何东西，于是"第 2 圈之后"看起来仍属于
+         * 这条片段。本轮把它删掉了，这条门禁跟着改成"只允许这两个答案"。
+         */
+        expect(stripSourceComments(midiSource("MidiItemEndBand.tsx"))).toContain(
+            "midiItemEndSourceSec(",
+        );
+        expect(stripSourceComments(midiSource("MidiItemBoundary.tsx"))).toContain(
+            "resolveLoopRegion(",
+        );
         // 判据自己必须住在唯一的翻译层里，且三种模式各有一条分支。
         const window = stripSourceComments(source(join("features", "midiEditor", "itemWindow.ts")));
         for (const symbol of [
             "export function midiItemEndSourceSec(",
-            "export function consumedSourceInterval(",
             "export function midiLoopCycleSec(",
         ]) {
             expect(window, "itemWindow 少了 " + symbol).toContain(symbol);
         }
         expect(window).toContain("window.reversed ? window.sourceEndSec - span");
-        // 消费窗口与收口都读它，不再自己拼区间。
+        // 第三个答案必须彻底消失（它是"三个末端"里最隐蔽的那个）。
+        expect(window, "consumedSourceInterval 是第三套末端判据，已删除").not.toContain(
+            "export function consumedSourceInterval",
+        );
+        expect(window, "isSourceBeyondWindow 零生产调用，已删除").not.toContain(
+            "export function isSourceBeyondWindow",
+        );
+        // 可编辑区与遮罩都读它，不再自己拼区间。
         expect(stripSourceComments(midiSource("useMidiEditorModel.ts"))).toContain(
-            "consumedSourceInterval(",
+            "resolveLoopRegion(",
         );
         expect(stripSourceComments(midiSource("midiCommandActions.ts"))).toContain(
             "midiLoopCycleSec(",
@@ -2005,6 +2053,11 @@ describe("I30 吸附的作用域", () => {
  * 与 I30 那一组同一形状：检查的不是行为，而是"判据有几个"。
  */
 describe("身份与投影", () => {
+    /*
+     * 【为什么要显式超时】这条门禁要**遍历全仓源文件**（约 800 个）做形状扫描。
+     * 默认的 5s 在并行跑 700+ 个测试文件时会撞线 —— 而它扫的东西与负载无关。
+     * 给足余量，让"红"只表示真的有两个身份判据。
+     */
     it("G-IDENTITY-ONE-RESOLVER：身份只有一个判据", () => {
         const identity = stripSourceComments(
             source(join("features", "midiEditor", "previewIdentity.ts")),
@@ -2017,10 +2070,10 @@ describe("身份与投影", () => {
          * 只出现其中一个字段是正当的：变更检测问"内容变了没有"，新建片段写默认值，
          * 菜单项读"这条 take 是不是来源"—— 它们都不回答"长什么样"。
          */
-        for (const file of walkSources(ROOT)) {
+        for (const file of sourceFiles()) {
             if (file.endsWith(join("features", "midiEditor", "previewIdentity.ts"))) continue;
             if (file.endsWith(join("utils", "clipContentKind.ts"))) continue;
-            const code = stripSourceComments(readFileSync(file, "utf8"));
+            const code = strippedSource(file);
             // 只认**读取**（`.midiPitchSource`）：类型声明与文档不算判断。
             const both =
                 code.includes("resolveClipContentKind(") && /\.midiPitchSource\b/.test(code);
@@ -2034,11 +2087,13 @@ describe("身份与投影", () => {
          *
          * 现在判据只剩一个：这个符号在全仓任何地方都不该出现（含它原来的定义处）。
          */
-        for (const file of walkSources(ROOT)) {
-            const code = stripSourceComments(readFileSync(file, "utf8"));
-            expect(code.includes("isPitchSourceClip"), file + " 还在判「是不是来源」").toBe(false);
+        for (const file of sourceFiles()) {
+            expect(
+                strippedSource(file).includes("isPitchSourceClip"),
+                file + " 还在判「是不是来源」",
+            ).toBe(false);
         }
-    });
+    }, 20_000);
 
     it("G-PREVIEW-LOD：时间轴与参数编辑器共用 buildMidiClipPreview", () => {
         const model = stripSourceComments(
@@ -2129,6 +2184,189 @@ describe("身份与投影", () => {
             expect(line, locale + " 仍然把段数说成音符数").not.toMatch(
                 /枚音符|個の派生音符|파생 노트|derived notes/,
             );
+        }
+    });
+});
+
+/*
+ * ★ 第七轮：**一个投影、一个循环区、一套线语言**（I41–I52）。
+ *
+ * 这一组的共同形状是"某个量有两个来源"。它们全都在类型上合法、在放大时看起来
+ * 正确，只在缩小时、在 Loop 片段上、在 Slip 拖动中才显形 —— 因此只能从源码形状上
+ * 钉住"第二份实现不存在"。
+ */
+describe("投影 / 循环区 / 线语言（I41–I52）", () => {
+    const PROJECTION_DIR = join(ROOT, "features", "midiEditor", "projection");
+
+    /** 目录下的产品源文件（测试与门禁自身不算）。 */
+    function productFilesIn(dir: string): string[] {
+        return readdirSync(dir)
+            .filter((name) => /\.(ts|tsx)$/.test(name) && !/\.test\./.test(name))
+            .sort();
+    }
+
+    it("G-ONE-ROW-EDGE：行上边界只有一个实现（I41）", () => {
+        /*
+         * 旧实现的 `pitchRows().topOf` 在两个分支里是两种语义，两个消费者各对一半，
+         * 误差恒为一个半音。现在纵向几何只允许出现在 projection/pitchLattice。
+         */
+        const preview = stripSourceComments(
+            source(join("features", "midiEditor", "midiNotePreview.ts")),
+        );
+        for (const symbol of ["topOf", "centerOf", "pitchValueToY"]) {
+            expect(preview, "midiNotePreview 又自己算了一遍纵向几何：" + symbol).not.toContain(
+                symbol,
+            );
+        }
+        // 行高只能**读**格栅，不能自己除出来。
+        expect(preview).toContain("lattice.rowHeightPx");
+        const lattice = stripSourceComments(
+            source(join("features", "midiEditor", "projection", "pitchLattice.ts")),
+        );
+        expect(lattice).toContain("edgeDevice");
+        expect(lattice).toContain("blockDevicePx");
+        expect(lattice).toContain("centerRawPx");
+        // 预览层必须**调**它，否则上一条只是"没人用"。
+        expect(preview).toContain("lattice.topPx(");
+        expect(preview).toContain("lattice.blockHeightPx");
+    });
+
+    it("G-WINDOWED-PREVIEW：预览按**可见窗口**规划，不按片段宽度（I44）", () => {
+        const model = stripSourceComments(
+            source(join("components", "layout", "timeline", "runtime", "timelineCanvasModel.ts")),
+        );
+        expect(model).toContain("clipLeftPx");
+        expect(model).toContain("viewportWidthPx");
+        expect(model).toContain('surface: "timeline"');
+        expect(model, "又按片段宽度规划了预览").not.toContain("widthPx: item.width");
+        const canvas = stripSourceComments(
+            source(join("components", "layout", "pianoRoll", "MidiNotePreviewCanvas.tsx")),
+        );
+        expect(canvas).toContain("clipLeftPx");
+        expect(canvas).toContain('surface: "param"');
+        expect(canvas, "又按片段宽度规划了预览").not.toContain("widthPx: clipWidthPx");
+        // 列格只在 projection/previewWindow 里解析，且只有一个调用点。
+        expect(
+            stripSourceComments(source(join("features", "midiEditor", "clipPreview.ts"))),
+        ).toContain("resolvePreviewWindow(");
+        expect(
+            stripSourceComments(
+                source(join("features", "midiEditor", "projection", "previewWindow.ts")),
+            ),
+        ).toContain("export function resolvePreviewWindow(");
+    });
+
+    it("G-SYMMETRIC-BUCKET：列号分桶对称（I45）", () => {
+        const sweep = stripSourceComments(
+            source(join("features", "midiEditor", "midiGridSweep.ts")),
+        );
+        expect(sweep, "扫描线又用 floor 分桶（单向偏左）").not.toContain("/ widthPx) * columns");
+        expect(sweep).toContain("function columnOf(");
+        expect(sweep).toContain("Math.round(raw)");
+        const preview = stripSourceComments(
+            source(join("features", "midiEditor", "midiNotePreview.ts")),
+        );
+        expect(preview).toContain("columnOf(");
+        expect(preview, "轮廓模式又用 floor 分桶").not.toContain(
+            "(note.startPx / widthPx) * columns",
+        );
+    });
+
+    it("G-LOD-HYSTERESIS：LOD 阈值只在 projection/lodHysteresis（I46）", () => {
+        const lod = stripSourceComments(
+            source(join("features", "midiEditor", "projection", "lodHysteresis.ts")),
+        );
+        for (const symbol of [
+            "MIDI_PREVIEW_LOD_BLOCKS_ENTER",
+            "MIDI_PREVIEW_LOD_BLOCKS_EXIT",
+            "MIDI_PREVIEW_LOD_PROFILE_ENTER_COLUMNS",
+            "MIDI_PREVIEW_LOD_PROFILE_EXIT_COLUMNS",
+        ]) {
+            expect(lod, "lodHysteresis 少了 " + symbol).toContain(symbol);
+        }
+        const preview = stripSourceComments(
+            source(join("features", "midiEditor", "midiNotePreview.ts")),
+        );
+        expect(preview).toContain("resolvePreviewLod(");
+        expect(preview, "midiNotePreview 又写了一遍密度阈值").not.toContain("NOTES_PER_PX");
+        expect(preview, "midiNotePreview 又写了一遍最小列数").not.toContain("MIN_GRID_COLUMNS");
+    });
+
+    it("G-NO-LOOP-TILING：卷帘不画循环重复（I48）", () => {
+        const offenders: string[] = [];
+        for (const name of productFilesIn(MIDI_DIR)) {
+            const code = stripSourceComments(midiSource(name));
+            for (const marker of ["k * cycle", "totalCycles", "loopNotes"]) {
+                if (code.includes(marker)) offenders.push(name + ": " + marker);
+            }
+        }
+        expect(offenders, "卷帘又把同一份内容按周期平移重画了").toEqual([]);
+        // 每圈虚线也必须消失（画布上只剩草稿边界那一种虚线）。
+        expect(stripSourceComments(midiSource("MidiEditorNotesCanvas.tsx"))).not.toContain(
+            "strokeDashedColumn",
+        );
+    });
+
+    it("G-ONE-LOOP-REGION：可编辑区只有一个答案（I49）", () => {
+        for (const name of [
+            "useMidiEditorModel.ts",
+            "useMidiEditorDerived.ts",
+            "MidiItemBoundary.tsx",
+            "MidiLoopBracket.tsx",
+            "midiCommandActions.ts",
+        ]) {
+            expect(stripSourceComments(midiSource(name)), name + " 没有读可编辑区").toContain(
+                "resolveLoopRegion(",
+            );
+        }
+        for (const name of ["useMidiEditorHover.ts", "MidiEditorNotesCanvas.tsx"]) {
+            expect(stripSourceComments(midiSource(name)), name + " 没有读越界判据").toContain(
+                "isBeyondRegion(",
+            );
+        }
+        // 两个旧的"末端"判据必须彻底消失（第三个答案是最隐蔽的那个）。
+        const window = stripSourceComments(source(join("features", "midiEditor", "itemWindow.ts")));
+        expect(window).not.toContain("consumedSourceInterval");
+        expect(window).not.toContain("isSourceBeyondWindow");
+        expect(stripSourceComments(midiSource("midiItemBounds.ts"))).not.toContain("isBeyondItem");
+    });
+
+    it("G-LINE-LANGUAGE：行缝只有物理像素一份，虚线只在白名单（I52）", () => {
+        // 行缝常量只在 utils/devicePixelLine 声明，其他文件只能 import。
+        expect(source(join("utils", "devicePixelLine.ts"))).toContain(
+            "export const ROW_GAP_PHYSICAL_PX",
+        );
+        for (const name of ["midiViewport.ts", "MidiEditorNotesCanvas.tsx"]) {
+            const code = stripSourceComments(midiSource(name));
+            expect(code, name + " 又声明了一份行缝").not.toContain("MIDI_ROW_GAP_PX");
+            expect(code, name + " 又声明了一份最小块高").not.toContain("MIDI_NOTE_MIN_HEIGHT_PX");
+        }
+        // 虚线（strokeDashedColumn）只允许出现在草稿边界与它自己的实现里。
+        const dashed: string[] = [];
+        for (const name of productFilesIn(MIDI_DIR)) {
+            if (name === "MidiItemBoundary.tsx") continue;
+            if (stripSourceComments(midiSource(name)).includes("strokeDashedColumn")) {
+                dashed.push(name);
+            }
+        }
+        expect(dashed, "虚线只表示「推断 / 草稿」，不能用来表示「另一份内容」").toEqual([]);
+    });
+
+    it("G-ONE-ENTRY：预览只有一个入口与一个缓存所有者", () => {
+        /*
+         * 两个表面都必须走 buildMidiClipPreview；缓存键必须含 surface（分槽，I51）。
+         */
+        const clipPreview = stripSourceComments(
+            source(join("features", "midiEditor", "clipPreview.ts")),
+        );
+        expect(clipPreview).toContain("previewCacheKeyOf(clip.id, surface)");
+        expect(clipPreview).toContain("surface: MidiPreviewSurface");
+        // projection 目录只放纯几何：不碰 DOM / React / Redux。
+        for (const name of productFilesIn(PROJECTION_DIR)) {
+            const code = stripSourceComments(readFileSync(join(PROJECTION_DIR, name), "utf8"));
+            for (const forbidden of ["document.", "window.", "React", "useSelector"]) {
+                expect(code, name + " 不是纯几何模块：" + forbidden).not.toContain(forbidden);
+            }
         }
     });
 });
