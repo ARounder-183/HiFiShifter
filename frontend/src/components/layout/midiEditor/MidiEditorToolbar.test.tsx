@@ -451,16 +451,52 @@ test("内容密度：密度 = 枚数 ÷ 内容长度（M-17）", async () => {
             midiSettings: { visibleChannels: 0xffff },
         }),
     );
-    expect(host.textContent ?? "").toContain(
-        enUS.midi_note_density.replace("{n}", "3").replace("{density}", "1.5"),
-    );
+    /*
+     * 读数是 `N 枚`（Loop 片段再加 `循环 ×K`）。"枚/秒"搬进了 MIDI 信息对话框 ——
+     * 它不是任何 DAW 的语言，而且让工具条右簇的宽度随内容跳动。
+     */
+    expect(host.textContent ?? "").toContain(enUS.midi_note_count.replace("{n}", "3"));
 });
 
-test("没有内容时没有密度状态片（空态不写数字）", async () => {
-    await mount(makeModel({ snapshot: { role: "midi_take" } }));
-    expect(host.textContent ?? "").not.toContain(
-        enUS.midi_note_density.replace("{n}", "0").replace("{density}", "0.0"),
+test("Loop 片段的读数带上循环圈数", async () => {
+    await mount(
+        makeModel({
+            // 4 秒一个周期、工程长度 12 秒 ⇒ 3 圈。
+            itemWindow: resolveMidiItemWindow({
+                startSec: 0,
+                lengthSec: 12,
+                sourceStartSec: 0,
+                sourceEndSec: 4,
+                playbackRate: 1,
+                reversed: false,
+                loopEnabled: true,
+                loopPeriodSec: 4,
+            }),
+            snapshot: {
+                role: "midi_take",
+                data: {
+                    notes: [
+                        {
+                            startSec: 0,
+                            endSec: 1,
+                            note: 60,
+                            velocity: 100,
+                            channel: 0,
+                            muted: false,
+                        },
+                    ],
+                    lengthSec: 4,
+                },
+            },
+            midiSettings: { visibleChannels: 0xffff },
+        }),
     );
+    expect(host.textContent ?? "").toContain(enUS.midi_loop_repeat.replace("{cycles}", "3"));
+});
+
+test("没有内容时没有读数状态片（空态不写数字）", async () => {
+    await mount(makeModel({ snapshot: { role: "midi_take" } }));
+    expect(host.textContent ?? "").not.toContain(enUS.midi_note_count.replace("{n}", "0"));
 });
 /*
  * 音高来源的**空态与异常态**（M-06）。

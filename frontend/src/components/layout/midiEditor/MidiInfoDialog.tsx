@@ -72,6 +72,22 @@ export function MidiInfoDialog({
               [t("midi_info_source_bpm"), data.sourceBpm > 0 ? data.sourceBpm.toFixed(2) : "—"],
               [t("midi_info_ticks"), data.ticksPerBeat > 0 ? String(data.ticksPerBeat) : "—"],
               [t("midi_info_notes"), String(data.notes.length)],
+              /*
+               * 密度（枚/秒）**只在这里**。
+               *
+               * 【为什么从工具条搬过来】工具条是"现在能做什么"，密度是"这条 take
+               * 是什么"—— 后者属于详情。而且密度是**稳定值**（内容属性），把它做成
+               * 常驻状态片只会让工具条右簇宽度随内容跳动。
+               */
+              [
+                  t("midi_info_density"),
+                  data.lengthSec > 1e-6
+                      ? tVars("midi_note_density", {
+                            n: data.notes.length,
+                            density: (data.notes.length / data.lengthSec).toFixed(1),
+                        })
+                      : "—",
+              ],
               [t("midi_info_expression"), String(data.expression.length)],
               /*
                * 音高参考的两行只在角色是 pitch_reference 时出现：普通 MIDI Take

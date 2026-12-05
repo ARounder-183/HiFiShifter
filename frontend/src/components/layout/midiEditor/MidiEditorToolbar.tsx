@@ -75,7 +75,7 @@ import {
 } from "../../../features/midiEditor/channels";
 import { pitchSourceMaskLabel } from "../../../features/midiEditor/pitchSource";
 import { pitchSourceParticipation } from "../../../features/midiEditor/pitchRow";
-import { consumedSourceInterval } from "../../../features/midiEditor/itemWindow";
+import { resolveLoopRegion } from "../../../features/midiEditor/loopRegion";
 import { buildMidiLaneStackMenu } from "./midiLaneMenu";
 import { midiChannelMenuItems } from "./midiChannelMenu";
 import { MidiSnapMenu } from "./MidiSnapMenu";
@@ -163,7 +163,7 @@ function collectStatuses(shell: MidiShellModel): MidiStatusEntry[] {
         } else {
             // 片段窗口可能缺失（草稿 / 夹具）：缺了就跳过"都在片段之外"这一态，
             // 而不是把一条正常的状态片判成异常。
-            const consumed = shell.itemWindow ? consumedSourceInterval(shell.itemWindow) : null;
+            const consumed = shell.itemWindow ? resolveLoopRegion(shell.itemWindow) : null;
             const inWindow =
                 consumed === null ||
                 derivedRow.some(
@@ -192,31 +192,33 @@ function collectStatuses(shell: MidiShellModel): MidiStatusEntry[] {
      * 就有一个片段。
      */
     /*
-     * 内容密度（M-17）：`N 枚 · 每秒钟多少枚`。
+     * 内容读数：`N 枚`（Loop 片段再加 `循环 ×K`）。
      *
-     * 【为什么值得一条状态】LOD（blocks / grid / profile）是按密度切的，而密度在
-     * 界面上**完全不可见**：用户缩小到"一片灰"时无法判断是"内容本来就这么密"还是
-     * "渲染降级了"。一个数字就够他把这两种情况分开。
+     * 【为什么不再是"每秒钟多少枚"】"枚/秒"不是任何 DAW 的语言 —— 它回答的是
+     * "渲染器有多忙"，而用户想知道的是"这条 take 里有什么"。密度搬进了 MIDI 信息
+     * 对话框（那是"查看详情"的地方），工具条只留**能一眼对上音乐结构**的两个数：
+     * 音符数、循环圈数。
      *
-     * 【为什么是整条 take 的密度而不是"当前视口"】视口密度随每一次滚动变化，做成
-     * React 状态等于让工具条跟着滚动逐帧重渲 —— 与"手势期间不碰 React"的硬约束
-     * 正面冲突。整条 take 的密度是稳定的，而且与 LOD 的判据同源（同一批音符、
-     * 同一个通道掩码）。
+     * 【为什么圈数值得常驻】Loop 是这条片段最重要的属性之一，而它在卷帘里曾经完全
+     * 不可见（只有一层灰影暗示）。圈数把"我编辑的这一段会被播几次"变成可读的。
+     *
+     * 枚数取**全部**音符，不按通道掩码过滤：它是内容属性（"这条 take 有多少枚"），
+     * 而"有几个通道被藏了"已经有它自己的状态片。混在一起会让这个数字在切换通道
+     * 显示时跳动，而内容其实一点没变。
      */
-    const densityNotes = shell.snapshot?.data?.notes ?? [];
-    const densityLengthSec = Number(shell.snapshot?.data?.lengthSec) || 0;
-    if (densityNotes.length > 0 && densityLengthSec > 1e-6) {
-        /*
-         * 枚数取**全部**音符，不按通道掩码过滤：密度是内容属性（"这条 take 有多密"），
-         * 而"有几个通道被藏了"已经有它自己的状态片。两者混在一起会让这个数字在
-         * 切换通道显示时跳动，而内容其实一点没变。
-         */
+    const readoutNotes = shell.snapshot?.data?.notes ?? [];
+    if (readoutNotes.length > 0) {
+        const region = shell.itemWindow ? resolveLoopRegion(shell.itemWindow) : null;
+        const count = tVars("midi_note_count", { n: readoutNotes.length });
         out.push({
             tone: "neutral",
-            text: tVars("midi_note_density", {
-                n: densityNotes.length,
-                density: (densityNotes.length / densityLengthSec).toFixed(1),
-            }),
+            text:
+                region !== null && region.looped && region.repeatCount > 1
+                    ? tVars("midi_detail_pair", {
+                          a: count,
+                          b: tVars("midi_loop_repeat", { cycles: region.repeatCount }),
+                      })
+                    : count,
         });
     }
     if (shell.itemTarget.kind === "draft") {
