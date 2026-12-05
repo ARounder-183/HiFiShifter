@@ -1935,9 +1935,21 @@ describe("I30 吸附的作用域", () => {
     });
 
     it("G-SNAP-GESTURE-EDIT-ONLY：只有编辑手势能登记吸附", () => {
+        /*
+         * 白名单是**穷举**的：登记吸附 = 声明"这个手势是编辑"，而编辑手势必须
+         * 在松手时提交一次（一个撤销单元）。新加一项就要回答"它提交什么"。
+         *
+         * | 文件 | 手势 | 提交 |
+         * |---|---|---|
+         * | `midiInteractionScope` | 卷帘内的全部音符手势 | `commitNotes` / `commitOps` |
+         * | `MidiItemEndBand` | 拖片段末端（改长度 = 圈数） | `set_clip_state.lengthSec` |
+         * | `MidiLoopBracket` | 拖循环括号（改周期 / 圈数） | `set_clip_state.sourceEndSec` / `lengthSec` |
+         * | `useMidiEditorLaneGestures` | 力度柱 / 控制器点 | `set_midi_take` 的 expression |
+         */
         const allowed = new Set([
             "midiInteractionScope.ts",
             "MidiItemEndBand.tsx",
+            "MidiLoopBracket.tsx",
             "useMidiEditorLaneGestures.ts",
         ]);
         for (const name of midiProductFiles()) {
@@ -2329,6 +2341,50 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
         expect(window).not.toContain("consumedSourceInterval");
         expect(window).not.toContain("isSourceBeyondWindow");
         expect(stripSourceComments(midiSource("midiItemBounds.ts"))).not.toContain("isBeyondItem");
+    });
+
+    it("G-ONE-LOOP-WRITE：周期与圈数各只有一条写回", () => {
+        /*
+         * 两个数、两个字段：周期 → `sourceEndSec`，圈数 → `lengthSec`。
+         * 换算函数各只允许出现在**一个**产品文件里（模型），组件只负责
+         * "指针 → 那个数"。
+         */
+        const owners: Record<string, string> = {
+            "sourceEndForCycle(": "useMidiEditorModel.ts",
+            "lengthForRepeats(": "useMidiEditorModel.ts",
+        };
+        for (const [marker, owner] of Object.entries(owners)) {
+            const callers: string[] = [];
+            for (const name of productFilesIn(MIDI_DIR)) {
+                const code = stripSourceComments(midiSource(name));
+                // import 行也算调用点 —— 只允许 owner 引用它。
+                if (code.includes(marker)) callers.push(name);
+            }
+            expect(callers, marker + " 有第二个换算点").toEqual([owner]);
+        }
+        // 组件不得自己发 `set_clip_state`：写回只能走模型的回调。
+        for (const name of ["MidiLoopBracket.tsx", "MidiEditorArea.tsx"]) {
+            expect(
+                stripSourceComments(midiSource(name)),
+                name + " 直接发 set_clip_state",
+            ).not.toContain("setClipStateRemote(");
+        }
+    });
+
+    it("G-LOOP-HANDLE-A11Y：两个把手是真控件，不在 aria-hidden 子树里（S-11 / F-01）", () => {
+        const bracket = stripSourceComments(midiSource("MidiLoopBracket.tsx"));
+        /*
+         * 旧实现的容器是 `aria-hidden` + `pointer-events-none`：整块从无障碍树里
+         * 消失，指针也碰不到。现在容器必须可交互，装饰层各自 `aria-hidden`。
+         */
+        expect(bracket).not.toMatch(/data-hs-midi-loop-bracket[\s\S]{0,200}aria-hidden/);
+        expect(bracket).toContain('role="slider"');
+        expect(bracket).toContain('role="spinbutton"');
+        expect(bracket).toContain("aria-valuenow");
+        expect(bracket).toContain("aria-valuetext");
+        expect(bracket).toContain("pointer-events-auto");
+        // 装饰层（线 / 竖线）必须仍然 `aria-hidden`，否则读屏会念三遍空 div。
+        expect((bracket.match(/aria-hidden/g) ?? []).length).toBeGreaterThanOrEqual(3);
     });
 
     it("G-LINE-LANGUAGE：行缝只有物理像素一份，虚线只在白名单（I52）", () => {

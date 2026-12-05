@@ -177,6 +177,24 @@ export const MIDI_ITEM_LENGTH = {
     max: 600,
 } as const;
 
+/**
+ * 把任意长度夹进 `MIDI_ITEM_LENGTH` 并去掉浮点尾巴（1ms 取整）。
+ *
+ * 【为什么取整在这里】长度会写回宿主（`D_LENGTH`）。`0.30000000000000004`
+ * 这种尾巴在 REAPER 里表现为"item 右缘比网格差一点点"，而用户永远调不回来。
+ *
+ * 【为什么住在 `settings` 而不是组件层】它只依赖 `MIDI_ITEM_LENGTH` 这一组
+ * 常量，而常量在这里。此前它住在 `components/.../midiItemTarget`，于是
+ * `features` 层任何需要"一个合法的片段长度"的纯函数（循环区写回、内容长度
+ * 收口）都只能绕开它、自己写一遍 `Math.max/Math.min` —— 两份夹取就是两个
+ * 上界，迟早在某条分支上不一致。
+ */
+export function clampMidiItemLength(lengthSec: number): number {
+    if (!Number.isFinite(lengthSec)) return MIDI_ITEM_LENGTH.min;
+    const clamped = Math.max(MIDI_ITEM_LENGTH.min, Math.min(MIDI_ITEM_LENGTH.max, lengthSec));
+    return Math.round(clamped * 1000) / 1000;
+}
+
 /** 出厂默认值。 */
 export const DEFAULT_MIDI_EDITOR_SETTINGS: MidiEditorSettings = {
     grid: "1/16",

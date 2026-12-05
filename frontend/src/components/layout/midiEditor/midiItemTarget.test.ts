@@ -10,7 +10,6 @@ import { describe, expect, it } from "vitest";
 import { MIDI_ITEM_LENGTH } from "../../../features/midiEditor/settings";
 import {
     MIDI_DRAFT_ITEM_BARS,
-    clampMidiItemLength,
     midiBarSec,
     midiDraftLengthSec,
     resolveItemEndResizeBlock,
@@ -132,16 +131,8 @@ describe("resolveItemEndResizeBlock —— 末端手柄为什么不能拖", () =
     });
 });
 
-describe("clampMidiItemLength", () => {
-    it("夹进值域并去掉浮点尾巴（长度会写回宿主）", () => {
-        expect(clampMidiItemLength(0.1 + 0.2)).toBe(0.3);
-        expect(clampMidiItemLength(0)).toBe(MIDI_ITEM_LENGTH.min);
-        expect(clampMidiItemLength(-5)).toBe(MIDI_ITEM_LENGTH.min);
-        expect(clampMidiItemLength(1e9)).toBe(MIDI_ITEM_LENGTH.max);
-        expect(clampMidiItemLength(Number.NaN)).toBe(MIDI_ITEM_LENGTH.min);
-    });
-
-    it("clip 的非法长度也走同一条夹取", () => {
+describe("clip 长度的非法值", () => {
+    it("走 `clampMidiItemLength` 的同一条夹取（长度会写回宿主）", () => {
         const target = resolve({ clip: { ...CLIP, lengthSec: Number.NaN } });
         if (target.kind !== "item") throw new Error("unreachable");
         expect(target.lengthSec).toBe(MIDI_ITEM_LENGTH.min);

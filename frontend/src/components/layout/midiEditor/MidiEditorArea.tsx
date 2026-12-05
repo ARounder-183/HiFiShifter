@@ -44,9 +44,10 @@ import { MidiLaneStack } from "./MidiLaneStack";
 import { MidiNoteInspectorRail } from "./MidiNoteInspectorRail";
 import { MidiItemBoundary } from "./MidiItemBoundary";
 import { MidiItemEndBand } from "./MidiItemEndBand";
-import { MidiLoopBracket } from "./MidiLoopBracket";
-import { withWindowLength } from "../../../features/midiEditor/itemWindow";
+import { MidiLoopBracket, type MidiLoopBracketHandles } from "./MidiLoopBracket";
+import { withWindowLength, withWindowSourceEnd } from "../../../features/midiEditor/itemWindow";
 import { resolveLoopRegion } from "../../../features/midiEditor/loopRegion";
+import { resolveLoopCycleState } from "../../../features/midiEditor/loopCycle";
 import { resolveItemEndResizeBlock } from "./midiItemTarget";
 import { midiScrollbarGeometry } from "./midiScrollbar";
 import { maxScrollLeftPx, maxScrollTopPx } from "./midiViewport";
@@ -201,6 +202,14 @@ export function MidiEditorArea({
      * 不碰 React"这条硬约束直接冲突。
      */
     const itemEndDraftRef = React.useRef<number | null>(null);
+    /**
+     * 循环周期的**拖动草稿**（源域右缘；`null` = 没有在拖）。
+     *
+     * 【为什么与长度草稿分开】两个把手改两个数：长度是工程域（播多久），周期是
+     * 源域（一份内容多长）。共用一个 ref 会让"拖圈数"顺手把"拖周期"的草稿覆盖掉，
+     * 而两者在 Loop 片段上互不投影。
+     */
+    const itemCycleDraftRef = React.useRef<number | null>(null);
     /*
      * 边界读数：草稿优先，否则就是 **clip 的长度**。
      *
@@ -209,13 +218,16 @@ export function MidiEditorArea({
      * `roll.lengthSec` 在下一个渲染就已经是新值。旧实现另存一份"已提交值"，
      * 它的清空条件是"回读追上提交值" —— 一旦提交失败，那个值就永久挡住真实长度。
      */
-    const readItemWindow = React.useCallback(
-        () =>
+    const readItemWindow = React.useCallback(() => {
+        const base = roll.itemWindow;
+        const withLength =
             itemEndDraftRef.current == null
-                ? roll.itemWindow
-                : withWindowLength(roll.itemWindow, itemEndDraftRef.current),
-        [roll.itemWindow],
-    );
+                ? base
+                : withWindowLength(base, itemEndDraftRef.current);
+        return itemCycleDraftRef.current == null
+            ? withLength
+            : withWindowSourceEnd(withLength, itemCycleDraftRef.current);
+    }, [roll.itemWindow]);
     /*
      * 可编辑区的**读取器**（不是值）。
      *
@@ -230,6 +242,13 @@ export function MidiEditorArea({
     const setItemEndDraft = React.useCallback(
         (lengthSec: number | null) => {
             itemEndDraftRef.current = lengthSec;
+            viewportApi.kernel.requestFrame();
+        },
+        [viewportApi.kernel],
+    );
+    const setItemCycleDraft = React.useCallback(
+        (sourceEndSec: number | null) => {
+            itemCycleDraftRef.current = sourceEndSec;
             viewportApi.kernel.requestFrame();
         },
         [viewportApi.kernel],
@@ -258,6 +277,36 @@ export function MidiEditorArea({
         [roll.itemTarget],
     );
     const itemEndDisabledTooltip = t("midi_item_end_disabled");
+
+    /*
+     * 循环括号的两个把手：文案 + 可拖性。
+     *
+     * 【为什么可拖性在这里算，而不是让组件自己判断】"能不能拖"和"为什么不能拖"
+     * 必须同源（与末端手柄同一条纪律）。周期有三种"不能"（非 Loop / 只读 /
+     * 宿主决定），圈数只有两种 —— 把它们各自算成一句提示，用户才不会看到
+     * "拖了没反应"。
+     */
+    const loopHandles = React.useMemo<MidiLoopBracketHandles>(() => {
+        const state = resolveLoopCycleState(roll.itemWindow, {
+            readonly: roll.itemTarget.kind !== "item" || !roll.itemTarget.writable,
+        });
+        const readonlyBlocked = t("midi_loop_blocked_readonly");
+        const hostBlocked = t("midi_loop_blocked_host");
+        return {
+            cycle: {
+                label: t("midi_loop_cycle"),
+                tooltip: t("midi_loop_cycle_tooltip"),
+                blockedTooltip: state.block === "host-period" ? hostBlocked : readonlyBlocked,
+                editable: state.editable,
+            },
+            repeats: {
+                label: t("midi_loop_repeats"),
+                tooltip: t("midi_loop_repeats_tooltip"),
+                blockedTooltip: readonlyBlocked,
+                editable: state.looped && state.block !== "readonly",
+            },
+        };
+    }, [roll.itemWindow, roll.itemTarget, t]);
 
     /*
      * 选区数量的 dev 出口：验收脚本要在不读 React 内部状态的情况下确认
@@ -643,7 +692,32 @@ export function MidiEditorArea({
                         readViewport={readViewport}
                         readItemWindow={readItemWindow}
                         subscribePaint={subscribePaint}
+                        handles={loopHandles}
+                        snapCycle={
+                            roll.snapEnabled
+                                ? (sourceSec) => roll.musicalGrid.snapSec(sourceSec)
+                                : null
+                        }
+                        isNoSnap={roll.isNoSnapEvent}
+                        stepSecAt={(sourceSec) => roll.musicalGrid.stepSecAt(sourceSec)}
+                        barSecAt={(sourceSec) => roll.musicalGrid.barSecAt(sourceSec)}
+                        onDraft={setItemCycleDraft}
+                        onCommitCycle={roll.setItemCycle}
+                        onCommitRepeats={roll.setItemRepeats}
+                        onResetCycle={roll.fitCycleToContent}
+                        onReadout={(anchor, value) =>
+                            roll.readout.showPointer(anchor, [
+                                value.kind === "cycle"
+                                    ? tVars("midi_readout_length_value", {
+                                          label: t("midi_loop_cycle"),
+                                          value: roll.readoutDuration(value.sec),
+                                      })
+                                    : tVars("midi_loop_repeat", { cycles: value.cycles }),
+                            ])
+                        }
+                        onReadoutEnd={() => roll.readout.hidePointer()}
                         formatRepeat={(cycles) => tVars("midi_loop_repeat", { cycles })}
+                        formatLength={roll.readoutDuration}
                         color={colors.itemBoundary}
                     />
                     {/* 片段末端命中带：标尺底整宽 6px，拖它改片段长度（见组件头注）。 */}

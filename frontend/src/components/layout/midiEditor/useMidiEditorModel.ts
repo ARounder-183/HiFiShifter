@@ -108,12 +108,9 @@ import { useMidiEditorCanvasHandlers } from "./useMidiEditorCanvasHandlers";
 import { useMidiEditorLaneGestures } from "./useMidiEditorLaneGestures";
 import { useMidiEditorDerived } from "./useMidiEditorDerived";
 import { useMidiDraftItem } from "./useMidiDraftItem";
-import {
-    clampMidiItemLength,
-    midiBarSec,
-    midiDraftLengthSec,
-    resolveMidiItemTarget,
-} from "./midiItemTarget";
+import { midiBarSec, midiDraftLengthSec, resolveMidiItemTarget } from "./midiItemTarget";
+import { clampMidiItemLength } from "../../../features/midiEditor/settings";
+import { lengthForRepeats, sourceEndForCycle } from "../../../features/midiEditor/loopCycle";
 import { itemBoundsOf } from "./midiItemBounds";
 import { fetchTimeline } from "../../../features/session/sessionSlice";
 import { paramsApi } from "../../../services/api/params";
@@ -610,6 +607,81 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         },
         [dispatch, itemTarget],
     );
+
+    /**
+     * 改**循环周期**（一份内容多长）—— 标尺括号右端的唯一写入口（F-01）。
+     *
+     * # 为什么写 `sourceEndSec`
+     *
+     * Loop 片段的 `[sourceStart, sourceEnd)` **就是**回绕窗口本身。后端
+     * `clip_loop_period_sec` 与前端 `midiLoopCycleSec` 在没有宿主读数时都退回
+     * 这个跨度 —— 再加一个可写字段就等于让"周期"有两个来源，而音频、音高曲线、
+     * 参数块投影各按自己的时机读其中一个（"逐圈漂移"的配方）。
+     *
+     * # 为什么不改长度
+     *
+     * 两个数是正交的：周期是"一份内容多长"，长度是"播多久"。改周期而长度不动，
+     * 圈数自动重算（`×K` 当场变），片段在时间轴上的右缘纹丝不动 —— 这正是
+     * "我在改内容，不是在改播放范围"该有的反馈。
+     */
+    const setItemCycle = React.useCallback(
+        (cycleSec: number) => {
+            if (itemTarget.kind !== "item") return;
+            const window = itemTarget.itemWindow;
+            /*
+             * 宿主读数优先且**不可写**：REAPER 的 take SOURCE SECTION 决定回绕，
+             * 我们能改自己的投影，改不了宿主怎么播。见 `features/midiEditor/loopCycle`。
+             */
+            if (!window.loopEnabled || window.loopPeriodSec != null) return;
+            const next = sourceEndForCycle(window, cycleSec);
+            if (!Number.isFinite(next) || Math.abs(next - window.sourceEndSec) < 1e-6) return;
+            void dispatch(
+                setClipStateRemote({
+                    clipId: itemTarget.clipId,
+                    sourceEndSec: next,
+                    checkpoint: true,
+                }),
+            );
+        },
+        [dispatch, itemTarget],
+    );
+
+    /**
+     * 改**循环圈数**（播几次）—— `×K` 的唯一写入口。
+     *
+     * 圈数写的是**片段长度**（工程域），所以它最终落到 `setItemLength` 上；
+     * 这里只做"圈数 → 长度"的换算（`lengthForRepeats`），让"哪个数写哪个字段"
+     * 只有一处答案。
+     */
+    const setItemRepeats = React.useCallback(
+        (repeatCount: number) => {
+            if (itemTarget.kind !== "item") return;
+            const window = itemTarget.itemWindow;
+            if (!window.loopEnabled) return;
+            setItemLength(lengthForRepeats(window, repeatCount));
+        },
+        [itemTarget, setItemLength],
+    );
+
+    /**
+     * 收口：周期 = 内容末端（"一遍刚好播完"）。
+     *
+     * 【为什么不复用 `fitLengthToContent`】那个收口的是**长度**（Loop 上是"一圈"），
+     * 本函数收口的是**周期**。两者在非 Loop 片段上恰好同值，在 Loop 片段上一个是
+     * "播几次"、一个是"一份多长" —— 合成一个命令会让 Enter 键的含义随模式漂移。
+     */
+    const fitCycleToContent = React.useCallback(() => {
+        if (itemTarget.kind !== "item") return;
+        const window = itemTarget.itemWindow;
+        if (!window.loopEnabled || window.loopPeriodSec != null) return;
+        const maxEnd = readDisplayNotes().reduce(
+            (max, note) => Math.max(max, note.endSec),
+            window.sourceStartSec,
+        );
+        const cycle = maxEnd - window.sourceStartSec;
+        if (!(cycle > 0)) return;
+        setItemCycle(cycle);
+    }, [itemTarget, readDisplayNotes, setItemCycle]);
 
     /*
      * 派生值（长度 / 网格 / 时间上下文 / 音阶 / 读数格式化 / 快捷键列）。
@@ -1692,6 +1764,12 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         itemTarget,
         /** 改片段长度（与时间轴拖右缘同一个提交入口）。 */
         setItemLength,
+        /** 改循环周期（标尺括号右端；写 `sourceEndSec`）。 */
+        setItemCycle,
+        /** 改循环圈数（`×K`；写 `lengthSec`）。 */
+        setItemRepeats,
+        /** 收口：周期 = 内容末端。 */
+        fitCycleToContent,
         /** 音高参考提取：上下文快照 + 提交入口（对话框只收参数）。 */
         pitchBake,
         selectionChannels,

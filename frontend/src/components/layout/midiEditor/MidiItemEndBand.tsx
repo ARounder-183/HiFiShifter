@@ -46,7 +46,7 @@ import { MIDI_ITEM_LENGTH } from "../../../features/midiEditor/settings";
 import { registerDragAbort } from "../../../utils/gestureFocusGuard";
 import { beginSnapGesture, endSnapGesture } from "../../../utils/timelineSnapping";
 import { startPointerGesture } from "../pianoRoll/gestures/pointerGesture";
-import { clampMidiItemLength } from "./midiItemTarget";
+import { clampMidiItemLength } from "../../../features/midiEditor/settings";
 import { secToX, type MidiViewport } from "./midiViewport";
 import { midiItemEndSourceSec, type MidiItemWindow } from "../../../features/midiEditor/itemWindow";
 import type { MidiProjectGrid } from "../../../features/midiEditor/musicalGrid";

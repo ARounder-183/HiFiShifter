@@ -9,6 +9,8 @@ import { describe, expect, it } from "vitest";
 
 import {
     DEFAULT_MIDI_EDITOR_SETTINGS,
+    MIDI_ITEM_LENGTH,
+    clampMidiItemLength,
     isPreviewScope,
     normalizeMidiEditorSettings,
     readMidiEditorSettings,
@@ -59,5 +61,19 @@ describe("normalizeMidiEditorSettings", () => {
         expect(next.previewScope).toBe("track");
         expect(next.previewFollowsChannelFilter).toBe(false);
         expect(next.grid).toBe(base.grid);
+    });
+});
+describe("clampMidiItemLength", () => {
+    it("夹进值域并去掉浮点尾巴（长度会写回宿主）", () => {
+        expect(clampMidiItemLength(0.1 + 0.2)).toBe(0.3);
+        expect(clampMidiItemLength(0)).toBe(MIDI_ITEM_LENGTH.min);
+        expect(clampMidiItemLength(-5)).toBe(MIDI_ITEM_LENGTH.min);
+        expect(clampMidiItemLength(1e9)).toBe(MIDI_ITEM_LENGTH.max);
+        expect(clampMidiItemLength(Number.NaN)).toBe(MIDI_ITEM_LENGTH.min);
+    });
+
+    it("1ms 取整是**双向**的（宿主右缘不会比网格差一点点）", () => {
+        expect(clampMidiItemLength(0.3004)).toBe(0.3);
+        expect(clampMidiItemLength(0.3006)).toBe(0.301);
     });
 });

@@ -27,7 +27,7 @@
  * 悄悄落进 IPC 的 `null`。
  */
 
-import { MIDI_ITEM_LENGTH } from "../../../features/midiEditor/settings";
+import { clampMidiItemLength } from "../../../features/midiEditor/settings";
 import {
     resolveMidiDraftWindow,
     resolveMidiItemWindow,
@@ -141,18 +141,6 @@ export type MidiItemEndResizeBlock = "host";
 /** 片段末端能不能拖；不能时给出原因。 */
 export function resolveItemEndResizeBlock(target: MidiItemTarget): MidiItemEndResizeBlock | null {
     return target.writable ? null : "host";
-}
-
-/**
- * 把任意长度夹进 `MIDI_ITEM_LENGTH` 并去掉浮点尾巴（1ms 取整）。
- *
- * 【为什么取整在这里】长度会写回宿主（`D_LENGTH`）。`0.30000000000000004`
- * 这种尾巴在 REAPER 里表现为"item 右缘比网格差一点点"，而用户永远调不回来。
- */
-export function clampMidiItemLength(lengthSec: number): number {
-    if (!Number.isFinite(lengthSec)) return MIDI_ITEM_LENGTH.min;
-    const clamped = Math.max(MIDI_ITEM_LENGTH.min, Math.min(MIDI_ITEM_LENGTH.max, lengthSec));
-    return Math.round(clamped * 1000) / 1000;
 }
 
 /**

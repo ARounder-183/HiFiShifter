@@ -109,6 +109,28 @@ export function withWindowLength(window: MidiItemWindow, lengthSec: number): Mid
     });
 }
 
+/**
+ * 同一个窗口、换一个源域右缘（拖循环括号改周期的草稿）。
+ *
+ * 【为什么与 `withWindowLength` 分开而不是合成一个 "withWindow(patch)"】
+ * 两个草稿改的是**两个不同的数**，而且在 Loop 片段上它们互不投影：
+ * 长度是工程域（播多久），源右缘是源域（一份内容多长）。合成一个通用 patch
+ * 就等于允许"顺手改第三个字段"，而那个字段在三种方向 / 循环模式下的语义
+ * 各不相同 —— 窗口的每一次重算都必须走 `resolveMidiItemWindow` 这一条。
+ */
+export function withWindowSourceEnd(window: MidiItemWindow, sourceEndSec: number): MidiItemWindow {
+    return resolveMidiItemWindow({
+        startSec: window.projectStartSec,
+        lengthSec: window.projectLengthSec,
+        sourceStartSec: window.sourceStartSec,
+        sourceEndSec: Number.isFinite(sourceEndSec) ? sourceEndSec : window.sourceEndSec,
+        playbackRate: window.playbackRate,
+        reversed: window.reversed,
+        loopEnabled: window.loopEnabled,
+        loopPeriodSec: window.loopPeriodSec,
+    });
+}
+
 /** 从 `ClipInfo` 形状解析窗口（所有组件只走这一条，不自己拼字段）。 */
 export function resolveMidiClipWindow(clip: MidiItemWindowInput): MidiItemWindow {
     return resolveMidiItemWindow(clip);
