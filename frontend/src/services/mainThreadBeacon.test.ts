@@ -152,6 +152,29 @@ describe("mainThreadBeacon · 阶段生命周期", () => {
         expect(beaconSnapshot().stageId).toBe(stageIdFor("slip.preview"));
         expect(beaconSnapshot().depth).toBe(0);
     });
+
+    it("★ 顶层退出必须**无条件**推送 —— 否则 Worker 会把已结束的阶段当成现场", () => {
+        /*
+         * 【这是一个真实的误归因】顶层进入是无条件推送的，退出却走 8 ms 节流：
+         * 一次几毫秒的 `midi.preview.rebuild` 结束后，Worker 手里仍是那份"我在
+         * 重建预览"的快照。主线程随后在**任何未被 withStage 覆盖的地方**卡住，
+         * 转储都会把那次重建报成现场（2026-12-05 07:03 的记录正是如此：
+         * stage=midi.preview.rebuild、depth=1、elapsedMs=113996）。
+         *
+         * 判据：紧跟在一次顶层退出之后的订阅者回调，其阶段必须是 idle ——
+         * 不允许"上一个阶段"被节流留在最后一份快照里。
+         */
+        const seen: number[] = [];
+        subscribeBeacon((snapshot) => seen.push(snapshot.stageId));
+        // 先做一次顶层进出，把节流窗口打开（进入时会刷新 lastNotifiedAt）。
+        withStage("timeline.buildModel", () => undefined);
+        expect(seen[seen.length - 1]).toBe(STAGE_ID_IDLE);
+
+        // 同一毫秒内的第二次顶层进出：退出仍然必须推送 idle。
+        withStage("midi.preview.rebuild", () => undefined);
+        expect(seen[seen.length - 1]).toBe(STAGE_ID_IDLE);
+        expect(seen).toContain(stageIdFor("midi.preview.rebuild"));
+    });
 });
 
 describe("mainThreadBeacon · 慢阶段", () => {

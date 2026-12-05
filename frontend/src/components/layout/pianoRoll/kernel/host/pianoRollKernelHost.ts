@@ -88,6 +88,7 @@ import {
 import { createSdfBoxProgram, type SdfBoxProgram } from "../../../renderKernel/gl/sdfBoxProgram";
 import { createRenderLoop } from "../../../renderKernel/renderLoop";
 import { createScrollKernel, type TimelineViewportState } from "../../../renderKernel/scrollKernel";
+import { withStage } from "../../../../../services/mainThreadBeacon";
 import { isBlackKey } from "../../utils";
 import {
     AXIS_TICK_LABEL_DESCENT_PX,
@@ -2281,6 +2282,19 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
      * 完全不显示，直到发生一次滚动才出现」。这个顺序是有数据依赖的，不能调换。
      */
     function draw(): void {
+        /*
+         * 【阶段标签：`pianoroll.render`】整帧提交（面板 Canvas2D + 曲线 GL）此前
+         * **完全没有埋点**。于是"主线程卡住了"只能被归因到它前面那个已经结束的
+         * 阶段（2026-12-05 07:03 的 114 秒记录就报在 `midi.preview.rebuild` 上，
+         * 而那次重建实测只有几毫秒）。
+         *
+         * 信标的顶层进入/退出都是无条件推送的，因此这一层标签的代价是每帧两条
+         * 极小消息；它换来的是"下一份转储会直接说出是不是绘制卡住"。
+         */
+        withStage("pianoroll.render", drawInner);
+    }
+
+    function drawInner(): void {
         if (disposed) return;
         const view = scroll.get();
 

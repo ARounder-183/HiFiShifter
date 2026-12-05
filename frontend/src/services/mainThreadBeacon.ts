@@ -137,6 +137,9 @@ function emitToListeners(snapshot: BeaconSnapshot): void {
  *
  * 顶层进入（深度 0 → 1）是"一个任务开始了"这个信号，每秒最多一次量级，不构成洪泛；
  * 被节流保护的嵌套进入仍然走 `notifyIfStageChanged`。
+ *
+ * 【同一条理由适用于顶层**退出**】见 `endStage` —— 那里少了同样的一次推送，
+ * 于是"进入过又结束了"的阶段会留在 Worker 的最后一份快照里。
  */
 function notifyNow(): void {
     if (listeners.size === 0) return;
@@ -181,15 +184,32 @@ export function beginStage(stage: StageName): void {
     else notifyIfStageChanged();
 }
 
-/** 退出一个阶段。栈里找不到同名帧时退一格 —— 异常路径也不能把深度留在高处。 */
+/**
+ * 退出一个阶段。栈里找不到同名帧时退一格 —— 异常路径也不能把深度留在高处。
+ *
+ * 【顶层退出必须**无条件**推送 —— 这又是一次真实的误归因】节流原本对称地加在
+ * 进入与退出上，于是"深度 0 → 1 推送了、1 → 0 被节流吞掉"成为常态：Worker 手里
+ * 的最后一份快照说"主线程在 `midi.preview.rebuild`"，而那个阶段其实几毫秒前就
+ * 结束了。主线程随后在**任何未被 `withStage` 覆盖的地方**卡住，转储都会把那次
+ * 几毫秒的重建报成现场。
+ *
+ * 2026-12-05 07:03 那份记录正是这个样子：`stage=midi.preview.rebuild`、
+ * `depth=1`、`elapsedMs=113996` —— 而该阶段实测只有几毫秒（它的预算是有限的），
+ * 真正占满主线程的是同一条渲染链上**没有阶段标签**的部分。
+ *
+ * 顶层退出的频率与顶层进入同量级（每个任务一次），而顶层进入本来就无条件推送；
+ * 因此这里只是把一条对称的规则补全，不引入新的洪泛源。
+ */
 export function endStage(stage: StageName): void {
     const id = stageIdFor(stage);
     let index = stack.lastIndexOf(id);
     if (index < 0) index = stack.length - 1;
     if (index >= 0) stack.splice(index, 1);
+    const endsTask = stack.length === 0;
     syncStageClock();
     publish();
-    notifyIfStageChanged();
+    if (endsTask) notifyNow();
+    else notifyIfStageChanged();
 }
 
 /** 用 `try/finally` 包住的阶段：异常也会退出，慢阶段会被上报。 */
