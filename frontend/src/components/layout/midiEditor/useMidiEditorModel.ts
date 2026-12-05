@@ -77,7 +77,6 @@ import {
     quantizeNotesLocal,
     transposeNotesLocal,
 } from "../../../features/midiEditor/midiEditorModel";
-import { resolveLoopRegion } from "../../../features/midiEditor/loopRegion";
 import { selectionChannelsOf } from "../../../features/midiEditor/channels";
 import {
     type MidiExpressionEvent,
@@ -1610,30 +1609,11 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     // ── 派生 ────────────────────────────────────────────────────────
     const visibleNotes = displayNotes;
     /*
-     * 越界遮罩的边界 = 窗口**真正消费**的源域区间（I23）。
-     *
-     * 【为什么不再读 clip】`clipSourceWindow` 只把存储字段抄了一遍：Loop 片段拖长
-     * 之后，第 2 圈的内容会被画成"在片段之外"（暗区盖住它）；倒放片段则整块反了边。
-     * 消费区间由 `MidiItemWindow` 回答 —— 它是唯一知道长度与方向的一层。
+     * 【可编辑区不在这里】它是**草稿敏感**的（拖末端手柄时跟着动），而模型只认识
+     * 已提交的 `itemTarget.itemWindow`。作为值从这里传出去，遮罩会停在松手前的那一刻，
+     * 而边界线已经在动 —— 两层不一致。因此它由 `MidiEditorArea` 以**读取器**的形式
+     * 提供（见那里的 `readRegion`），与边界线、末端手柄读同一个 `readItemWindow()`。
      */
-    /*
-     * **可编辑区**（不是"消费区间"）。
-     *
-     * 【为什么换成 `resolveLoopRegion`】消费区间回答"播放到哪儿"（Loop 时是重复
-     * 末端），而遮罩、越界样式、画布长度、适配回答的是"我在编辑哪儿"。用前者时，
-     * Loop 片段的可编辑区 = 整个重复范围 ⇒ 遮罩什么都不压暗、第二圈之后的内容看起来
-     * 仍属于这条片段（旧 §3c 的循环重复层正是为填补这个错觉而存在）。
-     *
-     * 现在三样东西读同一个答案（I49）。
-     */
-    const loopRegion = React.useMemo(
-        () => resolveLoopRegion(itemTarget.itemWindow),
-        [itemTarget.itemWindow],
-    );
-    const consumeWindow = React.useMemo(
-        () => ({ startSec: loopRegion.startSec, endSec: loopRegion.endSec }),
-        [loopRegion],
-    );
     /*
      * 本实例是否"活跃"（决定菜单栏里有没有 MIDI 段、以及 window 级命令由谁执行）。
      *
@@ -1738,7 +1718,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         timeContext,
         primaryTimeUnit,
         editorTempoMap,
-        consumeWindow,
         isActive,
         playheadInClip,
         readPlayheadInClip,

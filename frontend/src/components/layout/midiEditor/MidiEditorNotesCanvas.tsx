@@ -114,15 +114,20 @@ export interface MidiNotesCanvasData {
     readonly fontFamily: string;
     readonly showGhosts: boolean;
     /**
-     * **可编辑区**（源域秒，`resolveLoopRegion` 的输出）。
+     * **可编辑区**（源域秒，`resolveLoopRegion` 的输出）—— **读取器，不是值**。
      *
      * 【为什么不是"消费区间"】后者是"播放到哪儿"（Loop 时是重复末端），而编辑器
      * 编辑的是**内容**。用播放区当遮罩范围会让"区外"永远为空 —— 于是遮罩什么都不
      * 表达，第 2 圈之后的内容看起来仍然属于这条片段（这正是旧 §3c 存在的理由）。
      *
      * `null` = 没有窗口（草稿尚未物化）：那时不压暗任何区域。
+     *
+     * 【为什么是读取器】拖末端手柄时草稿只写 ref、只 `requestFrame()`（手势期间不碰
+     * React）。作为**值**传进来的话，遮罩会停在松手前的那一刻，而边界线（读同一个 ref）
+     * 已经在动 —— 两层不一致。画布本来就从 `readNotes()` / `readMarquee()` 这类读取器
+     * 取瞬态，这一项没有理由例外。
      */
-    readonly consumeWindow: { readonly startSec: number; readonly endSec: number } | null;
+    readonly readRegion: () => { readonly startSec: number; readonly endSec: number } | null;
     /**
      * 框选：**内容坐标**。
      *
@@ -323,10 +328,11 @@ export function MidiEditorNotesCanvas({
                 ctx.globalAlpha = 1;
             }
 
-            // ── 3. 消费窗口遮罩 ───────────────────────────────────────
-            if (d.consumeWindow) {
-                const startX = secToX(view, d.consumeWindow.startSec);
-                const endX = secToX(view, d.consumeWindow.endSec);
+            // ── 3. 可编辑区遮罩 ───────────────────────────────────────
+            const region = d.readRegion();
+            if (region) {
+                const startX = secToX(view, region.startSec);
+                const endX = secToX(view, region.endSec);
                 ctx.fillStyle = colors.consumeMask;
                 if (startX > 0) ctx.fillRect(0, 0, Math.min(startX, width), height);
                 if (endX < width)
@@ -399,7 +405,6 @@ export function MidiEditorNotesCanvas({
             const selectedIndices = preview ?? d.readSelected();
             const hoverIndex = d.readHoverIndex();
             // 越界判据 = 可编辑区（与遮罩、画布长度、适配**同一个**答案，I49）。
-            const region = d.consumeWindow;
 
             /**
              * 画一枚音符。

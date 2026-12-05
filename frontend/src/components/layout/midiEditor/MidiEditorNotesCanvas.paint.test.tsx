@@ -168,7 +168,7 @@ function makeData(readSelected: () => ReadonlySet<number>) {
         audibleChannels: 0xffff,
         colors: COLORS,
         showGhosts: false,
-        consumeWindow: null,
+        readRegion: () => null,
         readMarquee: () => null,
         readSnapGuide: () => null,
         channelPaint: (channel: number) => midiChannelPaint(channel, "dark"),

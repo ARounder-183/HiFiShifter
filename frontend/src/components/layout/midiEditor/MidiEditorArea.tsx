@@ -46,6 +46,7 @@ import { MidiItemBoundary } from "./MidiItemBoundary";
 import { MidiItemEndBand } from "./MidiItemEndBand";
 import { MidiLoopBracket } from "./MidiLoopBracket";
 import { withWindowLength } from "../../../features/midiEditor/itemWindow";
+import { resolveLoopRegion } from "../../../features/midiEditor/loopRegion";
 import { resolveItemEndResizeBlock } from "./midiItemTarget";
 import { midiScrollbarGeometry } from "./midiScrollbar";
 import { maxScrollLeftPx, maxScrollTopPx } from "./midiViewport";
@@ -86,7 +87,6 @@ export function MidiEditorArea({
         snapGuideRef,
         readout,
         ghostNotes,
-        consumeWindow,
         readPlayheadSourceSec,
         readDisplayNotes,
         scalePitchClassesAt,
@@ -216,6 +216,17 @@ export function MidiEditorArea({
                 : withWindowLength(roll.itemWindow, itemEndDraftRef.current),
         [roll.itemWindow],
     );
+    /*
+     * 可编辑区的**读取器**（不是值）。
+     *
+     * 【为什么读 `readItemWindow` 而不是读模型里的那个常量】拖末端手柄时草稿只写
+     * ref + requestFrame（手势期间不碰 React）。作为值传给画布，遮罩会停在松手前
+     * 的那一刻，而边界线（读同一个 ref）已经在动 —— 两层不一致。
+     */
+    const readRegion = React.useCallback(() => {
+        const region = resolveLoopRegion(readItemWindow());
+        return { startSec: region.startSec, endSec: region.endSec };
+    }, [readItemWindow]);
     const setItemEndDraft = React.useCallback(
         (lengthSec: number | null) => {
             itemEndDraftRef.current = lengthSec;
@@ -387,7 +398,7 @@ export function MidiEditorArea({
             audibleChannels: roll.preview?.channels ?? 0xffff,
             colors,
             showGhosts: midiSettings.showGhosts,
-            consumeWindow,
+            readRegion,
             readMarquee: () => marqueeRef.current,
             readSnapGuide: () => snapGuideRef.current,
             channelPaint: (channel: number) => midiChannelPaint(channel, isDark ? "dark" : "light"),
@@ -400,7 +411,7 @@ export function MidiEditorArea({
         [
             colors,
             fontFamily,
-            consumeWindow,
+            readRegion,
             ghostNotes,
             isDark,
             marqueeRef,

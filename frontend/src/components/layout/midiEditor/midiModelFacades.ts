@@ -192,7 +192,6 @@ export const MIDI_FACADE_FIELDS = {
         "ghostNotes",
         "pitchSourceNotes",
         "readPitchSource",
-        "consumeWindow",
         "readPlayheadSourceSec",
         "onCanvasPointerDown",
         "onCanvasPointerMove",

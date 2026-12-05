@@ -1620,7 +1620,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         /*
          * 【为什么这里查的是 `isBeyondRegion`】越界判据已经收口到"可编辑区"
          * （`resolveLoopRegion`），而"夹到哪儿"仍然是 `itemBoundsOf`。画布只回答
-         * 前者 —— 它读的是模型算好的 `consumeWindow`，不自己解析窗口。
+         * 前者 —— 它读的是 `readRegion()`（与边界线、末端手柄同一个 `readItemWindow`）。
          */
         expect(stripSourceComments(midiSource("MidiEditorNotesCanvas.tsx"))).toContain(
             "isBeyondRegion(",
@@ -1744,8 +1744,8 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(window, "isSourceBeyondWindow 零生产调用，已删除").not.toContain(
             "export function isSourceBeyondWindow",
         );
-        // 可编辑区与遮罩都读它，不再自己拼区间。
-        expect(stripSourceComments(midiSource("useMidiEditorModel.ts"))).toContain(
+        // 遮罩与越界样式都读它，不再自己拼区间（由区域层以读取器提供）。
+        expect(stripSourceComments(midiSource("MidiEditorArea.tsx"))).toContain(
             "resolveLoopRegion(",
         );
         expect(stripSourceComments(midiSource("midiCommandActions.ts"))).toContain(
@@ -2309,7 +2309,7 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
 
     it("G-ONE-LOOP-REGION：可编辑区只有一个答案（I49）", () => {
         for (const name of [
-            "useMidiEditorModel.ts",
+            "MidiEditorArea.tsx",
             "useMidiEditorDerived.ts",
             "MidiItemBoundary.tsx",
             "MidiLoopBracket.tsx",
