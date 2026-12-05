@@ -1867,6 +1867,19 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         loopAudition,
         /** 与其他 take 的差异（F-07）：`null` = 没有开差异高亮。 */
         takeDiff,
+        /**
+         * 选中**指定下标**的那一枚（事件列表用，F-04）。
+         *
+         * 【为什么是下标】事件列表本来就是按 `notes` 的下标建行的；转成身份键再转
+         * 回来，中间那次转换只会在"表格打开期间内容变了"时出错。
+         */
+        selectNoteIndex: React.useCallback(
+            (index: number) => {
+                if (index < 0 || index >= notes.length) return;
+                applySelectionIndices([index], true);
+            },
+            [applySelectionIndices, notes.length],
+        ),
         itemWindow: itemTarget.itemWindow,
         gridSec,
         gridSize,

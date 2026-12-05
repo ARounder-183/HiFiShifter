@@ -79,6 +79,8 @@ export type MidiDialog =
       }
     /** 快捷键参考（F-09）：只读，没有草稿参数。 */
     | { readonly kind: "shortcuts" }
+    /** 事件列表（F-04）：只读，没有草稿参数。 */
+    | { readonly kind: "eventList" }
     | { readonly kind: "pitchSourceBake" }
     | {
           readonly kind: "timeStretch";
@@ -104,6 +106,8 @@ export function defaultMidiDialog(kind: MidiDialogKind): MidiDialog {
             return { kind: "quantize", target: "both", strength: 100 };
         case "shortcuts":
             return { kind: "shortcuts" };
+        case "eventList":
+            return { kind: "eventList" };
         case "transpose":
             return { kind: "transpose", semitones: 1 };
         case "legato":

@@ -27,6 +27,7 @@ import { MidiPitchSourceDialog } from "./MidiPitchSourceDialog";
 import { MidiPreviewSettingsDialog } from "./MidiPreviewSettingsDialog";
 import { MidiSettingsDialog } from "./MidiSettingsDialog";
 import { MidiShortcutDialog } from "./MidiShortcutDialog";
+import { MidiEventListDialog } from "./MidiEventListDialog";
 import { MidiTimeStretchDialog } from "./MidiTimeStretchDialog";
 import { MidiVelocityRampDialog, MidiVelocityScaleDialog } from "./MidiVelocityDialogs";
 import {
@@ -47,6 +48,7 @@ import type { MidiTimeStretchAnchor } from "./midiTimeStretch";
 import type { Keybinding } from "../../../features/keybindings/types";
 import type { MidiText } from "./midiTransformScope";
 import type { MidiMenuShortcuts } from "./midiMenuModel";
+import type { MidiNote } from "../../../features/midiEditor/types";
 
 export interface MidiDialogHostProps extends MidiText {
     readonly dialogs: MidiDialogsApi;
@@ -72,6 +74,13 @@ export interface MidiDialogHostProps extends MidiText {
     readonly timeContext: TimeFormatContext;
     /** 快捷键参考的绑定表（`command → "Ctrl+Q"`，来自键位表）。 */
     readonly shortcutLabels: MidiMenuShortcuts;
+    /** 事件列表（F-04）：音符表、选中入口与两个格式化器。 */
+    readonly eventList: {
+        readonly notes: readonly MidiNote[];
+        readonly select: (index: number) => void;
+        readonly formatPosition: (sec: number) => string;
+        readonly formatDuration: (sec: number) => string;
+    };
     readonly transform: MidiTransformContext;
     readonly stretchSelection: (percent: number, anchor: MidiTimeStretchAnchor) => void;
     /** 烘焙：上下文快照 + 提交入口（见 `useMidiEditorModel` 的 `pitchBake`）。 */
@@ -177,6 +186,21 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
                     derivedNotes={props.derivedNoteCount}
                     theme={props.channelTheme}
                     setOptions={props.setPitchSourceOptions}
+                    onClose={close}
+                    t={t}
+                    tVars={tVars}
+                />
+            );
+        case "eventList":
+            return (
+                <MidiEventListDialog
+                    notes={props.eventList.notes}
+                    onSelect={(index) => {
+                        props.eventList.select(index);
+                        close();
+                    }}
+                    formatPosition={props.eventList.formatPosition}
+                    formatDuration={props.eventList.formatDuration}
                     onClose={close}
                     t={t}
                     tVars={tVars}

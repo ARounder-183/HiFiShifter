@@ -57,6 +57,14 @@ function buildMidiSettingsMenu(
                   },
               ]
             : []),
+        /*
+         * 事件列表（F-04）：卷帘上点不到的（3 ms / 力度 1）音符在这里能找到。
+         */
+        {
+            key: "event-list",
+            label: t("midi_event_list"),
+            onSelect: () => toolbar.openDialog("eventList"),
+        },
         {
             key: "shortcuts",
             label: t("midi_shortcuts"),
