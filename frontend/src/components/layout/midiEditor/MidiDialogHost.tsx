@@ -28,6 +28,7 @@ import { MidiPreviewSettingsDialog } from "./MidiPreviewSettingsDialog";
 import { MidiSettingsDialog } from "./MidiSettingsDialog";
 import { MidiShortcutDialog } from "./MidiShortcutDialog";
 import { MidiEventListDialog } from "./MidiEventListDialog";
+import { MidiChordDialog } from "./MidiChordDialog";
 import { MidiTimeStretchDialog } from "./MidiTimeStretchDialog";
 import { MidiVelocityRampDialog, MidiVelocityScaleDialog } from "./MidiVelocityDialogs";
 import {
@@ -74,6 +75,11 @@ export interface MidiDialogHostProps extends MidiText {
     readonly timeContext: TimeFormatContext;
     /** 快捷键参考的绑定表（`command → "Ctrl+Q"`，来自键位表）。 */
     readonly shortcutLabels: MidiMenuShortcuts;
+    /** 和弦印章（F-03）：选中的音符（根音集合）与插入入口。 */
+    readonly chord: {
+        readonly selected: readonly MidiNote[];
+        readonly insert: (added: readonly MidiNote[]) => void;
+    };
     /** 事件列表（F-04）：音符表、选中入口与两个格式化器。 */
     readonly eventList: {
         readonly notes: readonly MidiNote[];
@@ -186,6 +192,18 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
                     derivedNotes={props.derivedNoteCount}
                     theme={props.channelTheme}
                     setOptions={props.setPitchSourceOptions}
+                    onClose={close}
+                    t={t}
+                    tVars={tVars}
+                />
+            );
+        case "chord":
+            return (
+                <MidiChordDialog
+                    preset={dialog.preset}
+                    onPatch={(preset) => dialogs.patch({ kind: "chord", preset })}
+                    selected={props.chord.selected}
+                    onInsert={props.chord.insert}
                     onClose={close}
                     t={t}
                     tVars={tVars}

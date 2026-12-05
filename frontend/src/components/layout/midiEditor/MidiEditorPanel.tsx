@@ -173,6 +173,10 @@ export function MidiEditorPanel(_props: Props) {
                 primaryTimeUnit={shell.primaryTimeUnit}
                 timeContext={shell.timeContext}
                 shortcutLabels={shell.shortcutLabels}
+                chord={{
+                    selected: shell.selectedNotes,
+                    insert: (added) => void shell.insertNotesAt(added),
+                }}
                 eventList={{
                     notes: shell.notes,
                     select: shell.selectNoteIndex,

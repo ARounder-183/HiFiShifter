@@ -60,6 +60,16 @@ function buildMidiSettingsMenu(
         /*
          * 事件列表（F-04）：卷帘上点不到的（3 ms / 力度 1）音符在这里能找到。
          */
+        /*
+         * 和弦印章（F-03）：对选中的音符叠出和弦音。没有选中时只禁用而不隐藏 ——
+         * "为什么点不了"比"这里什么都没有"更容易理解。
+         */
+        {
+            key: "chord-stamp",
+            label: t("midi_chord_stamp"),
+            disabled: toolbar.selectedCount === 0,
+            onSelect: () => toolbar.openDialog("chord"),
+        },
         {
             key: "event-list",
             label: t("midi_event_list"),

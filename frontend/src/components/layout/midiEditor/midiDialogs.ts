@@ -23,6 +23,7 @@
 
 import type { GridSize } from "../../../features/session/sessionTypes";
 import type { MidiVelocityCurve } from "./midiVelocityRamp";
+import type { ChordPresetId } from "../../../features/midiEditor/chordStamp";
 
 /** 量化的作用点。 */
 export type MidiQuantizeTarget = "start" | "end" | "both";
@@ -81,6 +82,8 @@ export type MidiDialog =
     | { readonly kind: "shortcuts" }
     /** 事件列表（F-04）：只读，没有草稿参数。 */
     | { readonly kind: "eventList" }
+    /** 和弦印章（F-03）：只记预设，根音由选中的音符决定。 */
+    | { readonly kind: "chord"; readonly preset: ChordPresetId }
     | { readonly kind: "pitchSourceBake" }
     | {
           readonly kind: "timeStretch";
@@ -108,6 +111,8 @@ export function defaultMidiDialog(kind: MidiDialogKind): MidiDialog {
             return { kind: "shortcuts" };
         case "eventList":
             return { kind: "eventList" };
+        case "chord":
+            return { kind: "chord", preset: "major" };
         case "transpose":
             return { kind: "transpose", semitones: 1 };
         case "legato":
