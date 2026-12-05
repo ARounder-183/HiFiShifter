@@ -15,6 +15,19 @@ export function readDevicePixelRatio(): number {
 export const HAIRLINE_PHYSICAL_PX = 1;
 export const BAR_LINE_PHYSICAL_PX = 2;
 
+/**
+ * 半音行之间的**可见缝**（物理像素）—— 全应用唯一一份行缝常量。
+ *
+ * 【为什么是物理像素而不是 CSS 像素】旧实现有两套：卷帘 `MIDI_ROW_GAP_PX = 1`
+ * （CSS）与预览层 `Math.max(1, 1 / dpr)`（物理意图但没落到栅格上）。dpr = 1.25 时
+ * 同一份内容在两个表面上的行缝分别是 1 与 0.8 CSS 像素，屏幕上是 1.25 与 1 个
+ * 物理像素 —— 并排看就是"两种线"。
+ *
+ * 行距小于 3 物理像素时不画缝（`pitchLattice` 的压缩模式）：那时一条缝会吃掉
+ * 三分之一的行，内容反而看不清。
+ */
+export const ROW_GAP_PHYSICAL_PX = 1;
+
 /** 把任意 dpr 收成合法值（非有限 / 非正一律按 1）。 */
 function safeRatio(dpr: number): number {
     return Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
