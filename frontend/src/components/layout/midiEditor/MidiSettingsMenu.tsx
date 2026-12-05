@@ -35,6 +35,15 @@ function buildMidiSettingsMenu(
             label: t("midi_settings_defaults_menu"),
             onSelect: openSettings,
         },
+        /*
+         * 快捷键参考（F-09）：它是**查**的地方，改绑定在设置里。
+         * 放在菜单而不是工具条：它是偶尔看一眼的东西，不值得一个常驻槽位。
+         */
+        {
+            key: "shortcuts",
+            label: t("midi_shortcuts"),
+            onSelect: () => toolbar.openDialog("shortcuts"),
+        },
         {
             key: "swing",
             label: t("midi_settings_swing"),

@@ -112,6 +112,7 @@ export const MIDI_FACADE_FIELDS = {
         "stepSecFor",
         "musicalGrid",
         "itemWindow",
+        "shortcutLabels",
         "scaleSegments",
         "pitchBake",
         "selectionChannels",

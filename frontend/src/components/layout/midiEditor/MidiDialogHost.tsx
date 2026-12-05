@@ -26,6 +26,7 @@ import type {
 import { MidiPitchSourceDialog } from "./MidiPitchSourceDialog";
 import { MidiPreviewSettingsDialog } from "./MidiPreviewSettingsDialog";
 import { MidiSettingsDialog } from "./MidiSettingsDialog";
+import { MidiShortcutDialog } from "./MidiShortcutDialog";
 import { MidiTimeStretchDialog } from "./MidiTimeStretchDialog";
 import { MidiVelocityRampDialog, MidiVelocityScaleDialog } from "./MidiVelocityDialogs";
 import {
@@ -45,6 +46,7 @@ import { pushMidiLayer } from "./midiLayerStack";
 import type { MidiTimeStretchAnchor } from "./midiTimeStretch";
 import type { Keybinding } from "../../../features/keybindings/types";
 import type { MidiText } from "./midiTransformScope";
+import type { MidiMenuShortcuts } from "./midiMenuModel";
 
 export interface MidiDialogHostProps extends MidiText {
     readonly dialogs: MidiDialogsApi;
@@ -68,6 +70,8 @@ export interface MidiDialogHostProps extends MidiText {
     readonly itemLengthSec: number | null;
     readonly primaryTimeUnit: TimeUnit;
     readonly timeContext: TimeFormatContext;
+    /** 快捷键参考的绑定表（`command → "Ctrl+Q"`，来自键位表）。 */
+    readonly shortcutLabels: MidiMenuShortcuts;
     readonly transform: MidiTransformContext;
     readonly stretchSelection: (percent: number, anchor: MidiTimeStretchAnchor) => void;
     /** 烘焙：上下文快照 + 提交入口（见 `useMidiEditorModel` 的 `pitchBake`）。 */
@@ -173,6 +177,15 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
                     derivedNotes={props.derivedNoteCount}
                     theme={props.channelTheme}
                     setOptions={props.setPitchSourceOptions}
+                    onClose={close}
+                    t={t}
+                    tVars={tVars}
+                />
+            );
+        case "shortcuts":
+            return (
+                <MidiShortcutDialog
+                    labels={props.shortcutLabels}
                     onClose={close}
                     t={t}
                     tVars={tVars}

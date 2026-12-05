@@ -77,6 +77,8 @@ export type MidiDialog =
           /** true = 总是吸到音阶；false = 只在 ±1 半音内才动。 */
           readonly always: boolean;
       }
+    /** 快捷键参考（F-09）：只读，没有草稿参数。 */
+    | { readonly kind: "shortcuts" }
     | { readonly kind: "pitchSourceBake" }
     | {
           readonly kind: "timeStretch";
@@ -100,6 +102,8 @@ export function defaultMidiDialog(kind: MidiDialogKind): MidiDialog {
     switch (kind) {
         case "quantize":
             return { kind: "quantize", target: "both", strength: 100 };
+        case "shortcuts":
+            return { kind: "shortcuts" };
         case "transpose":
             return { kind: "transpose", semitones: 1 };
         case "legato":

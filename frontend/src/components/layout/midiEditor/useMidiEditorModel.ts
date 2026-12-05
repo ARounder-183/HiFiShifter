@@ -1815,6 +1815,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         takeContentLengthSec,
         /** 量化落点预览（F-02）：`null` = 没有在量化。 */
         quantizePreview,
+        /** 命令 → 当前生效的键位文本（快捷键参考表与菜单的快捷键列同源）。 */
+        shortcutLabels,
         itemWindow: itemTarget.itemWindow,
         gridSec,
         gridSize,
