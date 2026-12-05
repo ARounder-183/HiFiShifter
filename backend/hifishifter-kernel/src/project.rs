@@ -261,17 +261,25 @@ fn apply_load_migrations(mut pf: ProjectFile) -> ProjectFile {
     pf.timeline.migrate_legacy_breath_separation(pf.version);
     pf.timeline.restore_derived_clip_fields();
     /*
-     * 一次性修复**已经落盘**的塌陷源窗口。
+     * 一次性修复**已经落盘**的、没有合法解释的源窗口与循环周期。
+     *
+     * 覆盖三种状态（判据全在 `Clip::normalize_source_window`）：
+     * - 跨度塌成零（所有回绕 / 平铺数学的周期归零）；
+     * - Loop 窗口**内翻**（`source_end < source_start`，回绕方向整体反向）；
+     * - `loop_period_sec` 退化到比一帧还小。
      *
      * 【为什么必须在 sync_clip_takes_from_flat 之前】那一步把 Clip 的投影写回
      * Take；先修 Clip 才能让修好的值一起投影过去。顺序反了会白修一次。
      *
-     * 【为什么要在加载时做】零跨度是"拖一下就整窗卡死"的周期来源，而它已经被
-     * 写进了用户工程。只在前端 Slip 与写入路径上加闸，修不了历史数据。
+     * 【为什么要在加载时做】这三种状态都是"拖一下就整窗卡死"的周期来源，而且已经
+     * 被写进了用户工程。只在前端 Slip 与写入路径上加闸，修不了历史数据。
      */
     let repaired_windows = pf.timeline.normalize_clip_source_windows();
     if repaired_windows > 0 {
-        log::warn!("[migrate] repaired {repaired_windows} collapsed clip source window(s)");
+        log::warn!(
+            "[migrate] repaired {repaired_windows} degenerate clip source window(s) \
+             (collapsed span, inside-out loop window, or sub-frame loop period)"
+        );
     }
     pf.timeline.sync_clip_takes_from_flat();
     pf
