@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from "vitest";
 
+import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
 import {
     MIDI_DEFAULT_ROW_HEIGHT_PX,
     MIDI_PITCH_COUNT,
@@ -79,11 +80,20 @@ describe("音高投影", () => {
         }
     });
 
-    it("noteRect 的纵向中心 === pitchToY（绘制与命中同一锚点）", () => {
+    it("noteRect 的纵向中心 ≈ pitchToY（绘制与命中同一锚点，误差 ≤ 半个物理像素）", () => {
+        /*
+         * 【为什么是"≈"而不是"==="】块的上缘与高度都落在**物理像素**上（行格栅），
+         * 于是块心与连续行心的差是取整误差 —— 上界半个物理像素。
+         * 精确到 0 的相等只在 dpr = 1 且行高为整数时偶然成立，把它写成契约
+         * 就会逼着实现放弃设备像素对齐（那正是"线时粗时细"的来源）。
+         */
         const v = view({ scrollTopPx: 123 });
+        const dpr = readDevicePixelRatio();
         for (const pitch of [0, 60, 127]) {
             const rect = noteRect(v, { startSec: 1, endSec: 2, note: pitch });
-            expect(rect.top + rect.height / 2).toBeCloseTo(pitchToY(v, pitch), 9);
+            expect(Math.abs(rect.top + rect.height / 2 - pitchToY(v, pitch))).toBeLessThanOrEqual(
+                1 / dpr + 1e-9,
+            );
         }
     });
 
@@ -110,12 +120,18 @@ describe("音高投影", () => {
         }
     });
 
-    it("音符矩形高度不超过行高（1px 视觉缝），但不小于 3px", () => {
+    it("音符矩形高度 ≤ 行高（一条物理像素的缝），且是**整数个物理像素**", () => {
+        const dpr = readDevicePixelRatio();
         for (const rowHeightPx of [6, 12, 40]) {
             const v = view({ rowHeightPx });
             const rect = noteRect(v, { startSec: 0, endSec: 1, note: 60 });
+            // 行高被夹进 [6, 40] 之后，块高恒为 round(rowHeight·dpr) − 1 个物理像素。
             expect(rect.height).toBeLessThanOrEqual(rowHeightPx);
-            expect(rect.height).toBeGreaterThanOrEqual(3);
+            expect(rect.height).toBeGreaterThanOrEqual(1);
+            const physical = rect.height * dpr;
+            expect(Math.abs(physical - Math.round(physical))).toBeLessThan(1e-9);
+            // 同一份格栅里所有行的块高相同（I43）。
+            expect(noteRect(v, { startSec: 0, endSec: 1, note: 72 }).height).toBe(rect.height);
         }
     });
 

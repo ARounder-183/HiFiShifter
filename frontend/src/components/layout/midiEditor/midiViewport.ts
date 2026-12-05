@@ -41,6 +41,11 @@ import {
     resolveTimelineScrollRange,
 } from "../timeline/runtime/timelineScrollRange";
 import { resolveTimelineMinPxPerSec } from "../timeline/runtime/timelineZoomBounds";
+import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
+import {
+    resolveViewportPitchLattice,
+    type PitchLattice,
+} from "../../../features/midiEditor/projection/pitchLattice";
 
 /** 一个音符的几何形状（只取投影需要的字段，便于纯函数单测）。 */
 export interface MidiNoteLike {
@@ -98,12 +103,21 @@ export const MIDI_PITCH_COUNT = 128;
 /** 最高音高编号。 */
 export const MIDI_PITCH_MAX = MIDI_PITCH_COUNT - 1;
 
-/** 音符最小绘制高度（CSS px）：行高被压到 6px 时仍要看得见一条线。 */
-export const MIDI_NOTE_MIN_HEIGHT_PX = 3;
 /** 音符最小绘制宽度（CSS px）：极短音符也要留一个可点的目标。 */
 export const MIDI_NOTE_MIN_WIDTH_PX = 2;
-/** 行内视觉缝隙：行高减去它才是音符矩形高度（整行仍是命中区）。 */
-export const MIDI_ROW_GAP_PX = 1;
+
+/*
+ * 【这里曾经有两个纵向常量】`MIDI_NOTE_MIN_HEIGHT_PX = 3` 与 `MIDI_ROW_GAP_PX = 1`。
+ *
+ * 前者让音符矩形**高于**行：行高被压到 3px 以下时相邻矩形互相覆盖，看起来是一条
+ * 连续色带，而"点击哪一行"与"看到哪一行"不一致（命中用整行高）。后者是 **CSS**
+ * 像素的缝，而预览层的缝是 `1/dpr` 的物理像素意图 —— 同一份内容在两个表面上
+ * 行缝不同（dpr 1.25 时分别是 1.25 与 1 个物理像素）。
+ *
+ * 现在两者都由 `features/midiEditor/projection/pitchLattice` 决定：行边界共享、
+ * 块高恒定、缝来自 `ROW_GAP_PHYSICAL_PX`（物理像素）。压缩模式（行跨度 < 3 物理
+ * 像素）不画缝、块与行等宽 —— 那时"连续色带"是对的，只是它**均匀**。
+ */
 
 /** 纵向缩放范围（每半音 CSS px）。 */
 export const MIDI_MIN_ROW_HEIGHT_PX = 6;
@@ -299,18 +313,68 @@ export function rowTopAtPitch(v: MidiViewport, pitch: number): number {
 }
 
 /**
+ * 卷帘的音高格栅（**每次视口变化算一次**）。
+ *
+ * 【为什么需要记忆】格栅要枚举可见行才能求出"最小行跨度"（块高由它决定），
+ * 而那是一次至多 128 次的循环。`noteRect` 在绘制与命中里被调用上千次，逐次
+ * 重算就是每帧十几万次迭代。单槽记忆足够：一帧里所有消费者用的是同一个视口。
+ */
+let latticeMemo: { readonly key: string; readonly lattice: PitchLattice } | null = null;
+
+/**
+ * 当前视口的音高格栅。
+ *
+ * @param v 卷帘视口。
+ * @returns 与预览层**同一个实现**的行格栅（I50）。
+ */
+export function midiNoteLattice(v: MidiViewport): PitchLattice {
+    const bounds = visiblePitchBounds(v);
+    const dpr = readDevicePixelRatio();
+    const key =
+        v.scrollTopPx +
+        "|" +
+        v.rowHeightPx +
+        "|" +
+        v.viewportHeightPx +
+        "|" +
+        dpr +
+        "|" +
+        bounds.low +
+        "|" +
+        bounds.high;
+    if (latticeMemo !== null && latticeMemo.key === key) return latticeMemo.lattice;
+    const lattice = resolveViewportPitchLattice({
+        scrollTopPx: v.scrollTopPx,
+        rowHeightPx: v.rowHeightPx,
+        heightPx: Math.max(1, v.viewportHeightPx),
+        dpr,
+        firstPitch: bounds.low,
+        lastPitch: bounds.high,
+    });
+    latticeMemo = { key, lattice };
+    return lattice;
+}
+
+/**
  * 音符的绘制矩形 —— **与命中判定同一个函数**。
  *
- * 高度取 `max(3, rowHeightPx - 1)`：留 1px 视觉缝让相邻半音分得开，
- * 但**命中**判定用整行高（见 `midiHitTest.hitNote`），所以那 1px 不是死区。
+ * 【纵向几何全部来自格栅】上缘与块高都由 `midiNoteLattice` 给出：行边界共享、
+ * 块高恒定、缝是 1 个物理像素。旧实现是 `max(3, rowHeightPx - 1)` —— 一个 CSS
+ * 像素常数，与设备像素无关，且下限 3 会让矩形**高于**行从而互相覆盖。
+ *
+ * **命中**判定仍用整行高（见 `midiHitTest.hitNote`），所以行缝不是死区。
  */
 export function noteRect(v: MidiViewport, note: MidiNoteLike): MidiRect {
     const left = secToX(v, note.startSec);
     const right = secToX(v, note.endSec);
     const width = Math.max(MIDI_NOTE_MIN_WIDTH_PX, right - left);
-    const height = Math.max(MIDI_NOTE_MIN_HEIGHT_PX, v.rowHeightPx - MIDI_ROW_GAP_PX);
-    const center = pitchToY(v, note.note);
-    return { left, top: center - height / 2, width, height };
+    const lattice = midiNoteLattice(v);
+    return {
+        left,
+        top: lattice.topPx(note.note),
+        width,
+        height: lattice.blockHeightPx,
+    };
 }
 
 /** 可见音高范围（含端点，已夹到 0..127）。 */
