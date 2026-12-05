@@ -4375,6 +4375,58 @@ fn normalize_source_window_repairs_a_non_finite_end() {
 }
 
 #[test]
+fn normalize_source_window_clears_a_degenerate_loop_period() {
+    let mut clip = clip_with_window(4.0, 1.0);
+    clip.loop_enabled = true;
+    clip.source_start_sec = 0.0;
+    clip.source_end_sec = 4.0;
+    clip.loop_period_sec = Some(1e-7);
+    assert!(
+        clip.normalize_source_window(),
+        "a sub-frame loop period must be cleared"
+    );
+    assert_eq!(
+        clip.loop_period_sec, None,
+        "the degenerate period must not survive"
+    );
+    // 窗口本身健康：不能被顺手改写（Loop 的终点是独立锚点）。
+    assert!(clip.source_start_sec.abs() < 1e-9);
+    assert!((clip.source_end_sec - 4.0).abs() < 1e-9);
+}
+
+#[test]
+fn normalize_source_window_keeps_a_healthy_loop_period() {
+    let mut clip = clip_with_window(4.0, 1.0);
+    clip.loop_enabled = true;
+    clip.source_start_sec = 0.0;
+    clip.source_end_sec = 4.0;
+    clip.loop_period_sec = Some(2.27);
+    assert!(!clip.normalize_source_window());
+    assert_eq!(clip.loop_period_sec, Some(2.27));
+}
+
+#[test]
+fn normalize_source_window_repairs_an_inside_out_loop_window() {
+    /*
+     * 现场记录里的真实片段：`window=[-54.855,-170.066) span=-115.211 loop=true`。
+     * 旧守卫只看 `|end − start|`，内翻的绝对值是正的，于是被当成健康放行 ——
+     * 而回绕数学随后整体反向，前端按「每音符 ceil(跨度/周期) 块」展开时爆掉。
+     */
+    let mut clip = clip_with_window(257.711, 1.0);
+    clip.loop_enabled = true;
+    clip.duration_sec = Some(115.211);
+    clip.source_start_sec = -54.855;
+    clip.source_end_sec = -170.066;
+    assert!(
+        clip.normalize_source_window(),
+        "an inside-out loop window must be repaired"
+    );
+    assert!((clip.source_start_sec + 54.855).abs() < 1e-9);
+    // 用一个完整回绕周期把窗口翻回正向。
+    assert!((clip.source_end_sec - (-54.855 + 115.211)).abs() < 1e-6);
+}
+
+#[test]
 fn normalize_clip_source_windows_reports_how_many_it_fixed() {
     let mut tl = TimelineState::default();
     let track_id = tl.tracks[0].id.clone();

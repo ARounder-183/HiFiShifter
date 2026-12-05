@@ -2193,10 +2193,39 @@ impl Clip {
     ///
     /// @returns 是否改动（调用方据此打一行日志并重新同步 Take 投影）。
     pub fn normalize_source_window(&mut self) -> bool {
+        /// 比一帧（5 ms）还小三个数量级的周期没有任何可显示的解释。
+        ///
+        /// 【为什么它必须被清掉，而不是留着】`loop_period_sec` 是所有回绕 /
+        /// 平铺数学的周期来源，而消费端按「每个源片段 ceil(跨度 / 周期) 块」展开。
+        /// 1e-7 s 的周期配一条 257 s 的片段就是每音符 2.5e6 块 —— 实测（前端
+        /// `paramBlockComposition.degenerateLoop.test.ts`）200 音符就把 JS 堆撑到
+        /// 4 GB 并 OOM，用户看到的是"按住 Alt 拖一下 MIDI Take，整个窗口死掉"。
+        /// 清成 `None` 让推导链回落到内容时长 / 窗口跨度，两者都必然 > 一帧。
+        const LOOP_PERIOD_MIN_SEC: f64 = 1e-6;
+        let mut changed = false;
+        if let Some(period) = self.loop_period_sec {
+            if !period.is_finite() || period <= LOOP_PERIOD_MIN_SEC {
+                self.loop_period_sec = None;
+                changed = true;
+            }
+        }
         let start = self.source_start_sec;
         let end = self.source_end_sec;
-        if start.is_finite() && end.is_finite() && (end - start).abs() > 1e-9 {
-            return false;
+        let finite = start.is_finite() && end.is_finite();
+        /*
+         * 两种没有合法解释的状态：
+         * - **塌陷**：跨度 ≤ 1e-9（周期归零，一条 115 s 的片段被放大 23 042 倍）；
+         * - **内翻**：Loop 窗口 `end < start`。Loop 的 `[start, end)` 就是存储的
+         *   回绕窗口本身，倒过来之后跨度是负数，回绕数学整体反向。现场记录里
+         *   确有这种片段（`window=[-54.855,-170.066) span=-115.211 loop=true`），
+         *   而旧守卫只看 `|end - start|`，内翻的绝对值是正的，于是被当成健康。
+         *
+         * 倒放**不在此列**：倒放的 `source_start = source_end − 跨度`，恒有
+         * `start < end`，不存在内翻写法。
+         */
+        let inside_out = finite && self.loop_enabled && end < start - 1e-9;
+        if finite && !inside_out && (end - start).abs() > 1e-9 {
+            return changed;
         }
         let rate = if self.playback_rate.is_finite() && self.playback_rate > 1e-6 {
             self.playback_rate as f64
@@ -2219,7 +2248,8 @@ impl Clip {
         };
         self.source_start_sec = repaired_start;
         self.source_end_sec = repaired_end;
-        true
+        changed = true;
+        changed
     }
 
     /// 把 active-take 内存投影写回 `takes` 中的对应条目；takes 为空时
