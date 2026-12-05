@@ -57,7 +57,7 @@ import { AppAnchoredMenu, type AppMenuItemSpec } from "../../../ui/Menu";
 import { AppToolbarSeparator } from "../../../ui/Toolbar";
 import { useDevicePixelRatio } from "../../../hooks/useDevicePixelRatio";
 import { wholeDevicePxLength } from "../../../utils/devicePixelLine";
-import { EDITOR_TOOLBAR_CLASS } from "../shared/editorToolbar";
+import { EDITOR_TOOLBAR_CLASS, EDITOR_TOOLBAR_GAP } from "../shared/editorToolbar";
 import { useMidiSnapVisual } from "./midiSnapVisual";
 import { MidiPitchSourceButton, type MidiPitchSourceMode } from "./MidiPitchSourceButton";
 import { ToolbarOverflowButton } from "../shared/ToolbarOverflowButton";
@@ -192,35 +192,15 @@ function collectStatuses(shell: MidiShellModel): MidiStatusEntry[] {
      * 就有一个片段。
      */
     /*
-     * 内容读数：`N 枚`（Loop 片段再加 `循环 ×K`）。
+     * 【为什么这里不再有"内容读数"】音符数与循环圈数曾经也占这一格，而工具条右簇
+     * 的读数槽（`MidiSelectionReadout`）**已经在说同一句话** —— 同一个数字出现在
+     * 相隔 12px 的两个地方，用户读到的不是强调，是"哪个才是真的"。
      *
-     * 【为什么不再是"每秒钟多少枚"】"枚/秒"不是任何 DAW 的语言 —— 它回答的是
-     * "渲染器有多忙"，而用户想知道的是"这条 take 里有什么"。密度搬进了 MIDI 信息
-     * 对话框（那是"查看详情"的地方），工具条只留**能一眼对上音乐结构**的两个数：
-     * 音符数、循环圈数。
-     *
-     * 【为什么圈数值得常驻】Loop 是这条片段最重要的属性之一，而它在卷帘里曾经完全
-     * 不可见（只有一层灰影暗示）。圈数把"我编辑的这一段会被播几次"变成可读的。
-     *
-     * 枚数取**全部**音符，不按通道掩码过滤：它是内容属性（"这条 take 有多少枚"），
-     * 而"有几个通道被藏了"已经有它自己的状态片。混在一起会让这个数字在切换通道
-     * 显示时跳动，而内容其实一点没变。
+     * 现在分工是硬的：状态片只放**结论**（错误 / 只读 / 隐藏通道 / 音高来源 /
+     * 草稿），读数槽只放**事实**（几枚音符、选了什么）。循环圈数则归标尺上的括号
+     * （`×K`，见 `MidiLoopBracket`）—— 它现在是一个**可拖的对象**，不再需要一个
+     * 文字副本。
      */
-    const readoutNotes = shell.snapshot?.data?.notes ?? [];
-    if (readoutNotes.length > 0) {
-        const region = shell.itemWindow ? resolveLoopRegion(shell.itemWindow) : null;
-        const count = tVars("midi_note_count", { n: readoutNotes.length });
-        out.push({
-            tone: "neutral",
-            text:
-                region !== null && region.looped && region.repeatCount > 1
-                    ? tVars("midi_detail_pair", {
-                          a: count,
-                          b: tVars("midi_loop_repeat", { cycles: region.repeatCount }),
-                      })
-                    : count,
-        });
-    }
     if (shell.itemTarget.kind === "draft") {
         out.push({
             tone: "neutral",
@@ -490,9 +470,9 @@ export function MidiEditorToolbar({
                 } as React.CSSProperties
             }
         >
-            <Flex align="center" gap="1" style={{ flex: "1 1 auto", minWidth: 0 }}>
+            <Flex align="center" gap={EDITOR_TOOLBAR_GAP} style={{ flex: "1 1 auto", minWidth: 0 }}>
                 {/* 传输组：它是「这个面板能发声」的第一眼证据，因此放在最左。 */}
-                <Flex align="center" gap="1" style={{ flex: "0 0 auto" }}>
+                <Flex align="center" gap={EDITOR_TOOLBAR_GAP} style={{ flex: "0 0 auto" }}>
                     <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.transportLocate} tier={tier}>
                         <TransportIconButton
                             fill="ghost"
@@ -752,7 +732,7 @@ export function MidiEditorToolbar({
                 />
             </Flex>
 
-            <Flex align="center" gap="2" style={{ flex: "0 0 auto" }}>
+            <Flex align="center" gap={EDITOR_TOOLBAR_GAP} style={{ flex: "0 0 auto" }}>
                 {/*
                  * 读数与状态片**并列**：读数是最先让位的槽位（tier 1），状态片永不隐藏。
                  * 两者承载不同的事实（见 MidiSelectionReadout 头注）。

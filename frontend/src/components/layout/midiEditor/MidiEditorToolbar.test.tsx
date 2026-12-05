@@ -193,8 +193,12 @@ test("传输 / 网格 / 吸附 / 控制器行 / 试听 / 试听通道 全部在�
     expect(host.querySelector('[data-toolbar-control="midiPreview"]')).not.toBeNull();
     expect(host.querySelector('[data-toolbar-control="midiChannelFilter"]')).not.toBeNull();
     expect(host.querySelector('[data-toolbar-control="midiSettings"]')).not.toBeNull();
-    // **没有读数**：音符数与选中数都不在工具条上（画布与音符检查器各有一处）。
-    expect(host.textContent ?? "").not.toContain("8 notes");
+    /*
+     * 读数槽说"8 枚 · 网格"（带名词，不是一个裸数字 —— 裸数字在右簇里读不出是
+     * 什么）。状态片不写任何数字（S-08：同一个数只出现一次）。
+     */
+    const readout = host.querySelector("[data-hs-midi-selection-readout]");
+    expect(readout?.textContent ?? "").toBe("8 notes · 1/16");
     expect(host.textContent ?? "").not.toContain("selected");
 });
 
@@ -449,16 +453,26 @@ test("内容密度：密度 = 枚数 ÷ 内容长度（M-17）", async () => {
                 },
             },
             midiSettings: { visibleChannels: 0xffff },
+            // 模型里 `noteCount` 与 `snapshot.data.notes.length` 同源；夹具里两者
+            // 独立，因此这里显式对齐，免得断言在"8 枚 / 3 枚"之间摇摆。
+            noteCount: 3,
         }),
     );
     /*
-     * 读数是 `N 枚`（Loop 片段再加 `循环 ×K`）。"枚/秒"搬进了 MIDI 信息对话框 ——
-     * 它不是任何 DAW 的语言，而且让工具条右簇的宽度随内容跳动。
+     * 读数槽说 `N 枚 · 网格`。"枚/秒"搬进了 MIDI 信息对话框 —— 它不是任何 DAW 的
+     * 语言，而且让工具条右簇的宽度随内容跳动。
      */
-    expect(host.textContent ?? "").toContain(enUS.midi_note_count.replace("{n}", "3"));
+    const readout = host.querySelector("[data-hs-midi-selection-readout]");
+    expect(readout?.textContent ?? "").toContain(enUS.midi_note_count.replace("{n}", "3"));
+    /*
+     * S-08：同一个数字在整条工具条上**只出现一次**。状态片不写枚数 —— 否则
+     * 用户读到的是"哪个才是真的"，而不是强调。
+     */
+    const phrase = enUS.midi_note_count.replace("{n}", "3");
+    expect((host.textContent ?? "").split(phrase).length - 1).toBe(1);
 });
 
-test("Loop 片段的读数带上循环圈数", async () => {
+test("循环圈数不再进工具条：它已经是标尺上一个可拖的对象（S-08 / F-12）", async () => {
     await mount(
         makeModel({
             // 4 秒一个周期、工程长度 12 秒 ⇒ 3 圈。
@@ -491,7 +505,11 @@ test("Loop 片段的读数带上循环圈数", async () => {
             midiSettings: { visibleChannels: 0xffff },
         }),
     );
-    expect(host.textContent ?? "").toContain(enUS.midi_loop_repeat.replace("{cycles}", "3"));
+    /*
+     * `×K` 属于标尺括号（`MidiLoopBracket`，可拖）。工具条再写一遍就是同一个
+     * 事实的第二个副本 —— 而副本的代价是"用户不知道拖哪一个"。
+     */
+    expect(host.textContent ?? "").not.toContain(enUS.midi_loop_repeat.replace("{cycles}", "3"));
 });
 
 test("没有内容时没有读数状态片（空态不写数字）", async () => {

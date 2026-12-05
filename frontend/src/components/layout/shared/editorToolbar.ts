@@ -35,3 +35,15 @@
  */
 export const EDITOR_TOOLBAR_CLASS =
     "h-qt-bar-main bg-qt-base border-b border-qt-border px-2 shrink-0 overflow-hidden whitespace-nowrap";
+
+/**
+ * 工具条内控件之间的间距（Radix space token，`"1"` = 4px）。
+ *
+ * 【为什么它是一个常量而不是两处各写一遍】S-14 现场看到的就是"两个面板的按钮间距
+ * 不一样"：MIDI 侧为了把 11 个槽位塞进 480px 用了 4px，参数编辑器用的是 8px。
+ * 并排停靠时两排按钮的中心线因此错开 —— 看得见，但没人会想到去搜第二个间距。
+ *
+ * 取 4px（而不是 8px）：让位预算按 4px 实测过（MIDI 工具条最小内容宽 482px），
+ * 而参数编辑器的控件更少，收紧一档只是更紧凑，不会溢出。
+ */
+export const EDITOR_TOOLBAR_GAP = "1" as const;

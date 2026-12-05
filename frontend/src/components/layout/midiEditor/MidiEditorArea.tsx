@@ -277,6 +277,20 @@ export function MidiEditorArea({
         [roll.itemTarget],
     );
     const itemEndDisabledTooltip = t("midi_item_end_disabled");
+    /*
+     * 末端手柄的提示随模式变（S-12）。
+     *
+     * 同一个把手在 Loop 片段上改的是**圈数**（长度 = 圈数 × 周期），在非 Loop 片段上
+     * 改的是**内容长度**。提示若两处都写"改变片段长度"，用户永远学不会"拖它 = 多播
+     * 几遍" —— 而那正是这个把手在 Loop 上唯一的语义。
+     */
+    const itemEndTooltip = React.useMemo(
+        () =>
+            resolveLoopRegion(roll.itemWindow).looped
+                ? t("midi_item_end_tooltip_loop")
+                : t("midi_item_end_tooltip"),
+        [roll.itemWindow, t],
+    );
 
     /*
      * 循环括号的两个把手：文案 + 可拖性。
@@ -742,7 +756,7 @@ export function MidiEditorArea({
                         projectGrid={roll.projectGrid}
                         snapEnabled={roll.snapEnabled}
                         label={t("midi_item_end")}
-                        tooltip={t("midi_item_end_tooltip")}
+                        tooltip={itemEndTooltip}
                         disabledTooltip={itemEndDisabledTooltip}
                         canResize={itemEndBlock === null}
                         isNoSnap={roll.isNoSnapEvent}
@@ -908,6 +922,23 @@ export function MidiEditorArea({
                      * "现在必须知道"的状态（错误 / 只读 / 角色），过程放那里会让每一次
                      * 打开、每一次提交都闪一下。
                      */}
+                    {/*
+                     * 空态：**动作 + 结果**，不是陈述（S-05）。
+                     *
+                     * "没有音符"回答的是"现在是什么"，而用户此刻要知道的是"怎么开始"。
+                     * 只在可写时出现：只读 take 上提示"双击添加"就是一句谎话。
+                     */}
+                    {!roll.loading && roll.notes.length === 0 && roll.itemTarget.writable ? (
+                        <div
+                            className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center"
+                            data-hs-midi-empty-hint
+                        >
+                            <span className="text-qt-sm text-qt-text-muted">
+                                {t("midi_canvas_empty_hint")}
+                            </span>
+                        </div>
+                    ) : null}
+
                     {roll.loading ? (
                         <div
                             className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center"

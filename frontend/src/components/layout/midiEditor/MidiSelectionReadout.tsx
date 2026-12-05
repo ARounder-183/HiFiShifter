@@ -7,6 +7,12 @@
  * 落在哪、多长）。把它们塞进同一枚 chip 会得到两个后果：状态出现时读数消失（用户正
  * 需要的那一半没了），以及 chip 宽度随选中数跳变（右簇因此每次点击都抖一下）。
  *
+ * # 为什么它独占"内容事实"
+ *
+ * 音符数、选中数、主音符、位置、长度只在这里出现一次。工具条状态片（`collectStatuses`）
+ * 因此**不写任何数字** —— 两处显示同一个数时，用户读到的不是强调，是"哪个才是真的"
+ * （S-08）。循环圈数也不在这里：它已经是标尺上一个可拖的对象（`×K`）。
+ *
  * # 为什么它是纯文本而不是 chip
  *
  * chip 是"需要被注意到"的语义（背景 + 语义色）。读数是一个**读数**：等宽数字、
@@ -32,7 +38,12 @@ export function MidiSelectionReadout({ toolbar }: { toolbar: MidiToolbarModel })
               position: toolbar.readoutPosition(primary.startSec),
               length: toolbar.readoutDuration(primary.endSec - primary.startSec),
           })
-        : tVars("midi_readout_all", { total: noteCount, grid });
+        : tVars("midi_readout_all", {
+              // 名词短语走 `midi_note_count`：各语言对"枚 / notes / 音"的计数词
+              // 不同，拼接会在翻译时塌掉（与 `midi_detail_pair` 同一条纪律）。
+              notes: tVars("midi_note_count", { n: noteCount }),
+              grid,
+          });
     /*
      * 剪贴板枚数进 tooltip：它解释"为什么粘贴是灰的"，但不该占用常驻宽度。
      */

@@ -2408,6 +2408,112 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
         expect(dashed, "虚线只表示「推断 / 草稿」，不能用来表示「另一份内容」").toEqual([]);
     });
 
+    /*
+     * ★ 表面契约（S-01 / S-03 / S-08 / S-13 / S-14）。
+     *
+     * 这一组不检查像素，检查的是"同一个概念在几个地方各有一份实现"。每一条都对应
+     * 一个**现场看到过的错位**：标尺刻度密度不同、控制器行的刻度与柱子错开、
+     * 同一个数字出现两次、两个面板的名字不成对、两排按钮间距不一样。
+     */
+    it("G-RULER-TICKS-ONE-RESOLVER：卷帘标尺与时间轴同一份刻度解析（S-01）", () => {
+        /*
+         * 【为什么密度看起来不同却**不是**缺陷】卷帘的刻度密度由它自己的
+         * `pxPerSec` 与 take 的 BPM 决定（见 `useMidiViewportState` 的
+         * `tickAxis`）。同一段工程在卷帘里显示"32 小节一个标签"、在时间轴里
+         * "16 小节一个"，唯一的含义是**两个视图的缩放不同** —— 而刻度**解析器**
+         * 必须是同一个。这条门禁钉的就是后者。
+         */
+        const viewport = stripSourceComments(midiSource("useMidiViewportState.ts"));
+        expect(viewport).toContain("buildTimelineTicks(");
+        // 控制器行不得自建刻度：它读视口的同一份。
+        expect(stripSourceComments(midiSource("MidiLaneStack.tsx"))).toContain(
+            "viewportApi.timelineTicks",
+        );
+        // 卷帘目录里不得出现第二份刻度生成（手写循环拼刻度）。
+        for (const name of productFilesIn(MIDI_DIR)) {
+            const code = stripSourceComments(midiSource(name));
+            expect(code, name + " 自己拼了刻度").not.toMatch(/ticks\.push\(/);
+        }
+    });
+
+    it("G-LANE-AXIS-ONE-PROJECTION：控制器行的刻度与柱子共用一套 y（S-03）", () => {
+        /*
+         * 旧标尺是 `flex flex-1 justify-between`：标签由 DOM 分配位置，柱子按整行高
+         * 画。行越矮差得越多。现在两边都走 `createMidiLaneAxis`。
+         */
+        const label = stripSourceComments(midiSource("MidiLaneLabel.tsx"));
+        expect(label).toContain("createMidiLaneAxis(");
+        // 不得再让 flex 分配位置（那正是旧实现）。
+        expect(label, "标签位置又被 flex 接管了").not.toContain("justify-between");
+        /*
+         * 画布侧：控制器点直接走 `midiLaneValueToY`，力度柱走它的力度分支
+         * `velocityValueToY`。两者是**同一个公式**（`midiLaneValueToY` 的
+         * `velocity` 分支就是转调 `velocityValueToY`），而不是第二份实现。
+         */
+        expect(stripSourceComments(midiSource("MidiExpressionLane.tsx"))).toContain(
+            "midiLaneValueToY(",
+        );
+        expect(stripSourceComments(midiSource("MidiVelocityLane.tsx"))).toContain(
+            "velocityValueToY(",
+        );
+        expect(
+            stripSourceComments(midiSource("midiLaneModel.ts")),
+            "力度分支不再复用同一个公式",
+        ).toContain("velocityValueToY(");
+    });
+
+    it("G-READOUT-NOT-CHIP：状态片不写数字，读数槽不写结论（S-08）", () => {
+        /*
+         * 同一个数出现在相隔 12px 的两处时，用户读到的不是强调，是"哪个才是真的"。
+         * 分工是硬的：状态片 = 结论，读数槽 = 事实。
+         */
+        const toolbar = stripSourceComments(midiSource("MidiEditorToolbar.tsx"));
+        expect(toolbar, "状态片又写枚数了").not.toContain("midi_note_count");
+        expect(toolbar, "状态片又写圈数了").not.toContain("midi_loop_repeat");
+        const readout = stripSourceComments(midiSource("MidiSelectionReadout.tsx"));
+        expect(readout).toContain("midi_note_count");
+        expect(readout, "读数槽写结论（只读 / 错误）").not.toMatch(/readonly|error/);
+    });
+
+    it("G-EDITOR-NAMES-PAIRED：两个编辑器的名字成对（S-13）", () => {
+        /*
+         * 停靠标签曾经是「Editor」与「MIDI Note Editor」：同一类窗口里一个没有名字、
+         * 一个有名字。现在两边都是完整名词，而且菜单里**成对**出现。
+         */
+        for (const loc of ["en-US", "zh-CN", "zh-TW", "ja-JP", "ko-KR"]) {
+            const catalog = readFileSync(join(ROOT, "i18n", loc + ".ts"), "utf8");
+            const value = (key: string): string => {
+                const match = new RegExp("^    " + key + ': "(.*)",$', "m").exec(catalog);
+                if (!match) throw new Error(loc + " 缺少 " + key);
+                return match[1]!;
+            };
+            const param = value("panel_editor");
+            const midi = value("panel_midi_editor");
+            expect(param.length, loc + " 的参数编辑器没有名字").toBeGreaterThan(3);
+            expect(midi.length, loc + " 的 MIDI 编辑器没有名字").toBeGreaterThan(3);
+            expect(param, loc + " 两个编辑器同名").not.toBe(midi);
+            // 菜单项与面板标题同源（同一句话），否则用户看到两个名字。
+            expect(value("menu_view_param_editor"), loc + " 菜单与面板不同名").toBe(param);
+            expect(value("menu_view_midi_editor"), loc + " 菜单与面板不同名").toBe(midi);
+        }
+        const menuBar = readFileSync(join(ROOT, "components", "layout", "MenuBar.tsx"), "utf8");
+        expect(menuBar).toContain("menu_view_param_editor");
+        expect(menuBar).toContain("menu_view_midi_editor");
+    });
+
+    it("G-TOOLBAR-GAP-SHARED：两个面板的工具条间距是同一个常量（S-14）", () => {
+        const shared = source(join("components", "layout", "shared", "editorToolbar.ts"));
+        expect(shared).toContain("export const EDITOR_TOOLBAR_GAP");
+        for (const file of [
+            "midiEditor/MidiEditorToolbar.tsx",
+            "pianoRoll/panel/ParamToolbar.tsx",
+        ]) {
+            const code = stripSourceComments(source(join("components", "layout", file)));
+            expect(code, file + " 没有用共享间距").toContain("EDITOR_TOOLBAR_GAP");
+            expect(code, file + " 又写死了间距").not.toMatch(/gap="[0-9]"/);
+        }
+    });
+
     it("G-ONE-ENTRY：预览只有一个入口与一个缓存所有者", () => {
         /*
          * 两个表面都必须走 buildMidiClipPreview；缓存键必须含 surface（分槽，I51）。
