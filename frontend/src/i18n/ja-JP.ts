@@ -702,6 +702,7 @@ export const jaJP = {
     midi_color_pitch: "音高別",
     midi_show_note_length: "ノートに音価を表示",
     midi_loop_repeat: "ループ ×{cycles}",
+    midi_loop_audition: "ループを試聴（つなぎ目）",
     midi_loop_cycle: "ループ周期",
     midi_loop_cycle_tooltip: "ドラッグして 1 周期の長さを変更",
     midi_loop_repeats: "ループ回数",

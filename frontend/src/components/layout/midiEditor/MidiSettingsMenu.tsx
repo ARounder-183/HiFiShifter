@@ -39,6 +39,24 @@ function buildMidiSettingsMenu(
          * 快捷键参考（F-09）：它是**查**的地方，改绑定在设置里。
          * 放在菜单而不是工具条：它是偶尔看一眼的东西，不值得一个常驻槽位。
          */
+        /*
+         * 循环试听（F-10）：Loop 片段才有意义 —— 非 Loop 的"一圈"就是整段，
+         * 重复播它只是在重复同一段内容，没有接缝可听。
+         *
+         * 【为什么在设置菜单里】它是"听一下"的一次性动作，不是常驻工具；工具条的
+         * 传输组已经占满（locate / play / stop），再挤一个图标会把源下拉压到读不出。
+         */
+        ...(toolbar.loopAudition.available
+            ? [
+                  {
+                      key: "loop-audition",
+                      label: t("midi_loop_audition"),
+                      checked: toolbar.loopAudition.active,
+                      keepOpen: false,
+                      onSelect: () => toolbar.loopAudition.toggle(),
+                  },
+              ]
+            : []),
         {
             key: "shortcuts",
             label: t("midi_shortcuts"),

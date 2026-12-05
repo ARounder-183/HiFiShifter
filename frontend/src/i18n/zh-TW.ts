@@ -675,6 +675,7 @@ export const zhTW = {
     midi_color_pitch: "依音高",
     midi_show_note_length: "在音符上顯示時值",
     midi_loop_repeat: "循環 ×{cycles}",
+    midi_loop_audition: "循環試聽（聽接縫）",
     midi_loop_cycle: "循環週期",
     midi_loop_cycle_tooltip: "拖曳以改變一份循環內容的長度",
     midi_loop_repeats: "循環圈數",

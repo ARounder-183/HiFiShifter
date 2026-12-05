@@ -114,6 +114,13 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
         readoutPosition: (sec: number) => sec.toFixed(2) + "s",
         readoutDuration: (sec: number) => sec.toFixed(2) + "s",
         noteClipboard: [] as unknown[],
+        // 循环试听（F-10）：夹具里没有 Loop 片段 ⇒ 不可用、未激活。
+        loopAudition: {
+            active: false,
+            available: false,
+            toggle: vi.fn(),
+            stop: vi.fn(),
+        },
         followArrangeGrid: false,
         midiSettings: { defaultChannel: 0, noteLength: "1/16", visibleChannels: 0xffff },
         snapModifierKeybinding: { key: "shift" },

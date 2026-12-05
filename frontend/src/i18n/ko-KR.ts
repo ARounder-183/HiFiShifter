@@ -764,6 +764,7 @@ export const koKR = {
     midi_color_pitch: "음높이별",
     midi_show_note_length: "노트에 음길이 표시",
     midi_loop_repeat: "루프 ×{cycles}",
+    midi_loop_audition: "루프 이음매 들어보기",
     midi_loop_cycle: "루프 주기",
     midi_loop_cycle_tooltip: "드래그하여 한 주기의 길이 변경",
     midi_loop_repeats: "루프 반복",

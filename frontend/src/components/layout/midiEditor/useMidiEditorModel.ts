@@ -112,6 +112,9 @@ import { midiBarSec, midiDraftLengthSec, resolveMidiItemTarget } from "./midiIte
 import { clampMidiItemLength } from "../../../features/midiEditor/settings";
 import { lengthForRepeats, sourceEndForCycle } from "../../../features/midiEditor/loopCycle";
 import { planQuantizePreview } from "../../../features/midiEditor/quantizePreview";
+import { useMidiLoopAudition } from "./useMidiLoopAudition";
+import { midiLoopCycleSec } from "../../../features/midiEditor/itemWindow";
+import { resolveLoopRegion } from "../../../features/midiEditor/loopRegion";
 import { itemBoundsOf } from "./midiItemBounds";
 import { fetchTimeline } from "../../../features/session/sessionSlice";
 import { paramsApi } from "../../../services/api/params";
@@ -576,6 +579,30 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
             tracks,
         ],
     );
+
+    /*
+     * 循环试听（F-10）：把**一个周期**的内容按接缝反复播放，直到再按一次。
+     *
+     * 【为什么它必须与传输分开】传输播整个工程；想知道接缝对不对，得先摆好播放头、
+     * 再确保别的轨道不吵。这条通道只服务"这一段的接缝"。
+     *
+     * 【为什么读的是已提交的窗口】它在每圈开始时重新规划（编辑中的改动半秒内可闻），
+     * 而拖动期间草稿只活在 Area 的 ref 里 —— 为它再开一条读取器通路，等于让试听与
+     * 画布各读一份窗口。
+     */
+    const loopAudition = useMidiLoopAudition({
+        controller: audition,
+        readNotes: readDisplayNotes,
+        readRegion: () => {
+            const region = resolveLoopRegion(itemTarget.itemWindow);
+            return { startSec: region.startSec, endSec: region.endSec };
+        },
+        readCycleSec: () => midiLoopCycleSec(itemTarget.itemWindow),
+        visibleChannels: midiSettings.visibleChannels,
+        audibleChannels: preview?.channels ?? 0xffff,
+        enabled: midiSettings.auditionEnabled,
+        available: resolveLoopRegion(itemTarget.itemWindow).looped,
+    });
 
     /**
      * 改片段长度（**唯一**提交入口）。
@@ -1817,6 +1844,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         quantizePreview,
         /** 命令 → 当前生效的键位文本（快捷键参考表与菜单的快捷键列同源）。 */
         shortcutLabels,
+        /** 循环试听（F-10）：开关与状态。 */
+        loopAudition,
         itemWindow: itemTarget.itemWindow,
         gridSec,
         gridSize,

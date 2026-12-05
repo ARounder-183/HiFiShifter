@@ -674,6 +674,7 @@ export const zhCN = {
     midi_color_pitch: "按音高",
     midi_show_note_length: "在音符上显示时值",
     midi_loop_repeat: "循环 ×{cycles}",
+    midi_loop_audition: "循环试听（听接缝）",
     midi_loop_cycle: "循环周期",
     midi_loop_cycle_tooltip: "拖动以改变一份循环内容的长度",
     midi_loop_repeats: "循环圈数",

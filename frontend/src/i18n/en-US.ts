@@ -835,6 +835,7 @@ export const enUS = {
     midi_color_pitch: "By pitch",
     midi_show_note_length: "Show note length on notes",
     midi_loop_repeat: "loop ×{cycles}",
+    midi_loop_audition: "Audition the loop seam",
     midi_loop_cycle: "Loop cycle",
     midi_loop_cycle_tooltip: "Drag to change how long one loop cycle is",
     midi_loop_repeats: "Loop repeats",
