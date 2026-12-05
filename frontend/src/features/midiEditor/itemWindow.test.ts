@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 
 import {
-    consumedSourceInterval,
-    isSourceBeyondWindow,
     midiItemEndSourceSec,
     midiLoopCycleSec,
     projectToSource,
@@ -84,23 +82,6 @@ describe("窗口双向投影", () => {
         expect(sourceToProject(window, 3)).toBe(11);
         expect(projectToSource(window, 11)).toBe(3);
     });
-
-    it("窗口前后的判定同源", () => {
-        const window = resolveMidiItemWindow(base);
-        expect(isSourceBeyondWindow({ startSec: 1, endSec: 3 }, window)).toEqual({
-            start: true,
-            end: false,
-        });
-        expect(isSourceBeyondWindow({ startSec: 3, endSec: 7 }, window)).toEqual({
-            start: false,
-            end: true,
-        });
-        // 正放窗口是 [2, 2 + 2 × 1) = [2, 4)：`base.sourceEndSec` 是陈旧字段，不参与。
-        expect(isSourceBeyondWindow({ startSec: 2, endSec: 4 }, window)).toEqual({
-            start: false,
-            end: false,
-        });
-    });
 });
 
 /*
@@ -143,32 +124,6 @@ describe("midiItemEndSourceSec —— 末端只有一个数（I23）", () => {
     it("Loop + 短长度：末端小于存储锚点（存储锚点是周期，不是末端）", () => {
         const window = resolveMidiItemWindow({ ...base, loopEnabled: true, lengthSec: 1 });
         expect(midiItemEndSourceSec(window)).toBeCloseTo(3, 9);
-    });
-});
-
-describe("consumedSourceInterval —— 窗口真正消费的源域区间", () => {
-    it("正放：起点固定，末端随长度走", () => {
-        const window = resolveMidiItemWindow({ ...base, sourceEndSec: 99, lengthSec: 3 });
-        expect(consumedSourceInterval(window)).toEqual({ startSec: 2, endSec: 5 });
-    });
-
-    it("倒放：整窗都被消费（末端在左缘，但区间仍是 [ss, se]）", () => {
-        const window = resolveMidiItemWindow({ ...base, reversed: true, lengthSec: 2 });
-        expect(consumedSourceInterval(window)).toEqual({ startSec: 4, endSec: 6 });
-    });
-
-    it("Loop 拖长：区间越过存储锚点（第 2 圈在那里）", () => {
-        const window = resolveMidiItemWindow({ ...base, loopEnabled: true, lengthSec: 20 });
-        const consumed = consumedSourceInterval(window);
-        expect(consumed.startSec).toBe(2);
-        expect(consumed.endSec).toBeCloseTo(22, 9);
-        expect(consumed.endSec).toBeGreaterThan(window.sourceEndSec);
-    });
-
-    it("零长度也不会返回反向区间", () => {
-        const window = resolveMidiItemWindow({ ...base, lengthSec: 0 });
-        const consumed = consumedSourceInterval(window);
-        expect(consumed.endSec).toBeGreaterThanOrEqual(consumed.startSec);
     });
 });
 

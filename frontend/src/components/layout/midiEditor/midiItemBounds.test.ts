@@ -18,12 +18,7 @@ import { testGrid } from "../../../test/midiGrid";
 import type { MidiNote } from "../../../features/midiEditor/types";
 import { latchSnap } from "./midiSnapLatch";
 import { planDrawNote, planMoveNotes, planResizeNotes } from "./midiEditorState";
-import {
-    boundsChanged,
-    clampNoteToBounds,
-    clampNotesToBounds,
-    isBeyondItem,
-} from "./midiItemBounds";
+import { boundsChanged, clampNoteToBounds, clampNotesToBounds } from "./midiItemBounds";
 
 function note(overrides: Partial<MidiNote> = {}): MidiNote {
     return {
@@ -75,22 +70,11 @@ describe("clampNotesToBounds", () => {
     });
 });
 
-describe("isBeyondItem / boundsChanged", () => {
-    it("reports the two beyond states independently", () => {
-        expect(isBeyondItem(note({ startSec: -1, endSec: 0.5 }), B(4))).toEqual({
-            start: true,
-            end: false,
-        });
-        expect(isBeyondItem(note({ startSec: 3, endSec: 5 }), B(4))).toEqual({
-            start: false,
-            end: true,
-        });
-        expect(isBeyondItem(note({ startSec: 0, endSec: 4 }), B(4))).toEqual({
-            start: false,
-            end: false,
-        });
-    });
-
+describe("boundsChanged", () => {
+    /*
+     * "越界了吗"已经搬去 features/midiEditor/loopRegion.isBeyondRegion（读可编辑区
+     * 而不是存储窗口，见 loopRegion.test.ts）—— 本模块只剩写入夹取。
+     */
     it("detects when a clamp changed something", () => {
         const before = [note({ startSec: 0, endSec: 5 })];
         expect(boundsChanged(before, clampNotesToBounds(before, B(4), 0.05))).toBe(true);

@@ -4,12 +4,23 @@
  * # 层序（从下到上，与设计文档 §6.9 一致）
  *
  * 1. 黑键行背景带（复刻钢琴黑白交替）
+ * 1b. 音阶行高亮（按 Tempo Map 分段）
  * 2. 鬼影音符（同片段的其他 take）
- * 3. 消费窗口遮罩（片段源窗口之外压暗）
+ * 3. 可编辑区遮罩（`resolveLoopRegion` 之外压暗）
  * 3b. 派生音高线（音高来源压平后的曲线；**帧曲线**，不是逐段几何）
- * 3c. **循环重复**（Loop 片段第 2 圈及之后的内容）
- * 4. 音符（通道条纹 + 状态描边）
- * 5. 框选矩形 / 吸附提示线
+ * 4. 音符（通道色填充 + 状态描边）
+ * 5. 框选矩形 / 吸附提示线 / 时间范围带
+ *
+ * # 这里曾经有"循环重复"层（已删除）
+ *
+ * 旧实现的 §3c 按周期把同一份音符平移重画，并为每圈画一条虚线。于是一个 5 圈的
+ * 片段在编辑器里看起来像 **5 条不同的内容**，而它们完全一样 —— 用户点第 3 圈改
+ * 一个音符，第 1/2/4/5 圈同时变（因为它们本来就是同一份数据）。这在任何 DAW 里
+ * 都是不该出现的错觉。
+ *
+ * 现在编辑器**只编辑内容**（一份，无重复）：循环由标尺上的括号、`×K` 读数与
+ * 区外遮罩表达。时间轴仍然画播放结果 —— 那是它的职责（"这一段时间会响什么"）。
+ * 这条分工由门禁 `G-NO-LOOP-TILING` 钉住。
  *
  * 【这里曾经有"参考波形"层】MIDI 片段的 `sourcePath` 恒为空（`create_midi_clip` 与
  * `read_midi_take` 都不设它），于是那一层从来没有画出过任何东西 —— 它只是让
@@ -60,22 +71,12 @@ import {
     type MidiChannelPaint,
 } from "../../../features/midiEditor/channelIdentity";
 import type { MidiSnapGuide } from "./midiSnapLatch";
-import {
-    midiItemEndSourceSec,
-    midiLoopCycleSec,
-    type MidiItemWindow,
-} from "../../../features/midiEditor/itemWindow";
-import { isBeyondItem, itemBoundsOf } from "./midiItemBounds";
-import { strokeDashedColumn } from "../shared/canvasDashes";
-import {
-    HAIRLINE_PHYSICAL_PX,
-    deviceColumnLeftPx,
-    horizontalHairlineGeometry,
-} from "../../../utils/devicePixelLine";
+import { isBeyondRegion } from "../../../features/midiEditor/loopRegion";
+import { deviceColumnLeftPx, horizontalHairlineGeometry } from "../../../utils/devicePixelLine";
 import { deviceSpan } from "../../../utils/devicePixelRect";
 import {
+    midiNoteLattice,
     noteRect,
-    rowTopAtPitch,
     secToX,
     yOfPitch,
     visiblePitchBounds,
@@ -112,6 +113,15 @@ export interface MidiNotesCanvasData {
      */
     readonly fontFamily: string;
     readonly showGhosts: boolean;
+    /**
+     * **可编辑区**（源域秒，`resolveLoopRegion` 的输出）。
+     *
+     * 【为什么不是"消费区间"】后者是"播放到哪儿"（Loop 时是重复末端），而编辑器
+     * 编辑的是**内容**。用播放区当遮罩范围会让"区外"永远为空 —— 于是遮罩什么都不
+     * 表达，第 2 圈之后的内容看起来仍然属于这条片段（这正是旧 §3c 存在的理由）。
+     *
+     * `null` = 没有窗口（草稿尚未物化）：那时不压暗任何区域。
+     */
     readonly consumeWindow: { readonly startSec: number; readonly endSec: number } | null;
     /**
      * 框选：**内容坐标**。
@@ -146,13 +156,6 @@ export interface MidiNotesCanvasData {
     readonly channelPaint: (channel: number) => MidiChannelPaint;
     /** 是否在宽音符右端写通道号（色觉障碍的唯一冗余编码）。 */
     readonly showChannelBadge: boolean;
-    /**
-     * 片段窗口（源域）。
-     *
-     * 越界音符（导入的素材）不删除、不改写，但必须**看得出来**在片段之外：
-     * 降 alpha + 稀疏斜线。夹取规则见 `midiItemBounds`。
-     */
-    readonly readItemWindow: () => MidiItemWindow;
     /**
      * 当前悬停音符的**下标**（-1 = 没有）。
      *
@@ -253,14 +256,22 @@ export function MidiEditorNotesCanvas({
                     : pitchSourceParticipation(note, pitchSource.options);
 
             // ── 1. 黑键行背景带 ────────────────────────────────────────
+            /*
+             * 【为什么行带也读格栅】黑键带的上下边界必须与音符行的边界**重合**：
+             * 读 `yOfPitch` 再画 `rowHeightPx` 高，会让带子与音符块各差半个像素，
+             * 低缩放下看起来像"黑键带压到了下一行"。格栅给出的是一对共享边界，
+             * 结构上不可能错开。
+             */
+            const lattice = midiNoteLattice(view);
             const bounds = visiblePitchBounds(view);
             ctx.fillStyle = colors.blackKeyRowBand;
             for (let pitch = bounds.low; pitch <= bounds.high; pitch += 1) {
                 const isBlack = [1, 3, 6, 8, 10].includes(((pitch % 12) + 12) % 12);
                 if (!isBlack) continue;
-                const top = rowTopAtPitch(view, pitch);
-                if (top > height || top + view.rowHeightPx < 0) continue;
-                const row = deviceSpan(top, view.rowHeightPx, dpr);
+                const top = lattice.edgePx(pitch);
+                const span = lattice.rowSpanPx(pitch);
+                if (top > height || top + span < 0) continue;
+                const row = deviceSpan(top, span, dpr);
                 ctx.fillRect(0, row.left, width, row.width);
             }
 
@@ -281,10 +292,11 @@ export function MidiEditorNotesCanvas({
                     const pitchClasses = new Set(segment.pitchClasses);
                     for (let pitch = bounds.low; pitch <= bounds.high; pitch += 1) {
                         if (!pitchClasses.has(((pitch % 12) + 12) % 12)) continue;
-                        const top = rowTopAtPitch(view, pitch);
-                        if (top > height || top + view.rowHeightPx < 0) continue;
+                        const top = lattice.edgePx(pitch);
+                        const span = lattice.rowSpanPx(pitch);
+                        if (top > height || top + span < 0) continue;
                         const x = deviceSpan(left, right - left, dpr);
-                        const y = deviceSpan(top, view.rowHeightPx, dpr);
+                        const y = deviceSpan(top, span, dpr);
                         ctx.fillRect(x.left, y.left, x.width, y.width);
                     }
                 }
@@ -295,6 +307,13 @@ export function MidiEditorNotesCanvas({
                 ctx.globalAlpha = colors.ghostAlpha;
                 ctx.fillStyle = colors.ghostFill;
                 for (const note of d.ghostNotes) {
+                    /*
+                     * 【为什么鬼影也要过通道掩码】隐藏一个通道之后，鬼影层仍然画它 ——
+                     * 用户看到"藏起来了却还在"，而且点不到（命中判定按掩码过滤）。
+                     * 旧实现里反而只有已删除的循环重复层做了这个过滤，可见漏的不是
+                     * "一处判断"，而是"一处共享判据"。
+                     */
+                    if ((d.visibleChannels & (1 << Math.round(note.channel))) === 0) continue;
                     const box = noteRect(view, note);
                     if (box.left > width || box.left + box.width < 0) continue;
                     const x = deviceSpan(box.left, box.width, dpr);
@@ -373,81 +392,14 @@ export function MidiEditorNotesCanvas({
                 }
             }
 
-            /*
-             * ── 3c. 循环重复 ─────────────────────────────────────────
-             *
-             * 【为什么必须画】Loop 片段的长度是"播几圈"。拖长之后若只画第一圈，
-             * 用户看到的是一段**空白** —— 比"拖不动"更糟（他会以为自己删掉了内容）。
-             * 第 2 圈及之后的内容按周期平移，用鬼影同一档透明度画：它们是真会播放
-             * 的内容，但不是"这里的音符"，不该与本体抢注意力。
-             *
-             * 【为什么按视口算圈数范围】0.5 秒周期、10 分钟的片段有 1200 圈；逐圈
-             * 遍历会把每帧变成几十万次 fillRect。视口里能看见的圈数不超过
-             * 视口宽 / 周期像素 + 2。
-             */
-            const loopWindow = d.readItemWindow();
-            if (loopWindow.loopEnabled) {
-                const cycle = midiLoopCycleSec(loopWindow);
-                const loopEndSec = midiItemEndSourceSec(loopWindow);
-                const loopOriginSec = loopWindow.sourceStartSec;
-                const totalCycles = Math.floor((loopEndSec - loopOriginSec) / cycle + 1e-9);
-                if (totalCycles >= 1) {
-                    const safePxPerSec = Math.max(1e-9, view.pxPerSec);
-                    const viewStartSec = view.scrollLeftPx / safePxPerSec;
-                    const viewEndSec = viewStartSec + width / safePxPerSec;
-                    const kMin = Math.max(
-                        1,
-                        Math.floor((viewStartSec - loopOriginSec) / cycle) - 1,
-                    );
-                    const kMax = Math.min(
-                        totalCycles,
-                        Math.ceil((viewEndSec - loopOriginSec) / cycle) + 1,
-                    );
-                    const loopNotes = d.readNotes();
-                    ctx.globalAlpha = colors.ghostAlpha;
-                    ctx.fillStyle = colors.ghostFill;
-                    for (let k = kMin; k <= kMax; k += 1) {
-                        const shift = k * cycle;
-                        for (const note of loopNotes) {
-                            // 只有**一个周期之内**的音符参与重复（那才是循环的内容）。
-                            const phase = note.startSec - loopOriginSec;
-                            if (phase < -1e-6 || phase >= cycle - 1e-6) continue;
-                            if ((d.visibleChannels & (1 << Math.round(note.channel))) === 0)
-                                continue;
-                            const startSec = note.startSec + shift;
-                            const stopSec = Math.min(note.endSec + shift, loopEndSec);
-                            if (stopSec <= startSec) continue;
-                            const box = noteRect(view, { ...note, startSec, endSec: stopSec });
-                            if (box.left > width || box.left + box.width < 0) continue;
-                            const x = deviceSpan(box.left, box.width, dpr);
-                            const y = deviceSpan(box.top, box.height, dpr);
-                            ctx.fillRect(x.left, y.left, x.width, y.width);
-                        }
-                    }
-                    ctx.globalAlpha = 1;
-                    // 每圈的分界：与草稿边界同一套手画虚线（"这条线是规则，不是实体"）。
-                    const loopLineWidth = HAIRLINE_PHYSICAL_PX / dpr;
-                    ctx.fillStyle = colors.itemBoundary;
-                    for (let k = kMin; k <= kMax; k += 1) {
-                        const x = secToX(view, loopOriginSec + k * cycle);
-                        if (x < -loopLineWidth - 1 || x > width + 1) continue;
-                        strokeDashedColumn({
-                            ctx,
-                            leftPx: deviceColumnLeftPx(x, dpr, HAIRLINE_PHYSICAL_PX),
-                            lineWidth: loopLineWidth,
-                            heightPx: height,
-                        });
-                    }
-                }
-            }
-
             // ── 4. 音符 ───────────────────────────────────────────────
             const notes = d.readNotes();
             const preview = d.readSelectionPreview();
             // 框选预览（手势期间的下标集合）优先；否则读模型算好的选中下标。
             const selectedIndices = preview ?? d.readSelected();
             const hoverIndex = d.readHoverIndex();
-            const itemBounds = itemBoundsOf(d.readItemWindow());
+            // 越界判据 = 可编辑区（与遮罩、画布长度、适配**同一个**答案，I49）。
+            const region = d.consumeWindow;
 
             /**
              * 画一枚音符。
@@ -467,8 +419,8 @@ export function MidiEditorNotesCanvas({
                 const hovered = index === hoverIndex;
                 const audible = isChannelAudible(d.audibleChannels, note.channel);
                 const spec = d.channelPaint(note.channel);
-                const beyondState = isBeyondItem(note, itemBounds);
-                const beyond = beyondState.start || beyondState.end;
+                const beyondState = region === null ? null : isBeyondRegion(note, region);
+                const beyond = beyondState !== null && (beyondState.start || beyondState.end);
                 const participation = participationOf(note);
                 /*
                  * 不可听（试听通道过滤）/ 越界 / **通道不在来源掩码内**都是"整体

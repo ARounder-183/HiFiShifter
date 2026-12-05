@@ -44,6 +44,7 @@ import { MidiLaneStack } from "./MidiLaneStack";
 import { MidiNoteInspectorRail } from "./MidiNoteInspectorRail";
 import { MidiItemBoundary } from "./MidiItemBoundary";
 import { MidiItemEndBand } from "./MidiItemEndBand";
+import { MidiLoopBracket } from "./MidiLoopBracket";
 import { withWindowLength } from "../../../features/midiEditor/itemWindow";
 import { resolveItemEndResizeBlock } from "./midiItemTarget";
 import { midiScrollbarGeometry } from "./midiScrollbar";
@@ -391,7 +392,6 @@ export function MidiEditorArea({
             readSnapGuide: () => snapGuideRef.current,
             channelPaint: (channel: number) => midiChannelPaint(channel, isDark ? "dark" : "light"),
             showChannelBadge: midiSettings.showChannelBadge,
-            readItemWindow,
             readHoverIndex: roll.readHoverIndex,
             scaleSegments: roll.scaleSegments,
             readPitchSource: roll.readPitchSource,
@@ -407,7 +407,6 @@ export function MidiEditorArea({
             midiSettings.showChannelBadge,
             midiSettings.showGhosts,
             readDisplayNotes,
-            readItemWindow,
             readSelectionPreview,
             roll.readHoverIndex,
             roll.readSelected,
@@ -621,6 +620,20 @@ export function MidiEditorArea({
                         snapEnabled={snapEnabled}
                         timelineSnap={timelineSnap}
                         fallbackDenominator={project.timeSignatureDenominator}
+                    />
+                    {/*
+                     * 循环括号（I49 / S-11）：画出**可编辑区**并在右端写 ×K。
+                     *
+                     * 【为什么它在标尺而不是画布里】它回答"我编辑的是哪一段"，
+                     * 与"这一段时间是多少"同一个表面。画进音符画布会让它跟着音符
+                     * 一起被重绘，而它其实只随视口与窗口变化。
+                     */}
+                    <MidiLoopBracket
+                        readViewport={readViewport}
+                        readItemWindow={readItemWindow}
+                        subscribePaint={subscribePaint}
+                        formatRepeat={(cycles) => tVars("midi_loop_repeat", { cycles })}
+                        color={colors.itemBoundary}
                     />
                     {/* 片段末端命中带：标尺底整宽 6px，拖它改片段长度（见组件头注）。 */}
                     <MidiItemEndBand

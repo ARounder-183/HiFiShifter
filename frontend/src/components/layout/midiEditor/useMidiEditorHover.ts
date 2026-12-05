@@ -26,7 +26,7 @@ import type { MidiViewport } from "./midiViewport";
 import type { MidiReadoutApi } from "./useMidiReadout";
 import { hitNote } from "./midiHitTest";
 import type { MidiItemWindow } from "../../../features/midiEditor/itemWindow";
-import { isBeyondItem, itemBoundsOf } from "./midiItemBounds";
+import { isBeyondRegion, resolveLoopRegion } from "../../../features/midiEditor/loopRegion";
 import { midiNoteHoverLines } from "./midiNoteHover";
 import { MIDI_NO_HOVER, resolveMidiHoverIndex } from "./midiHoverState";
 import { isMenuDismissOpen, subscribeMenuDismiss } from "../../../ui/menuDismissStack";
@@ -132,10 +132,11 @@ export function useMidiEditorHover(args: MidiEditorHoverArgs): MidiEditorHoverAp
                 return;
             }
             /*
-             * 越界判定走**唯一一份**规则（`isBeyondItem`）：它同时回答"起点在前"与
-             * "终点在后"，而旧实现把两条不等式写在这里 —— 与夹取/绘制各写一份就会分叉。
+             * 越界判定走**唯一一份**规则（`isBeyondRegion`，读可编辑区）：它同时回答
+             * "起点在前"与"终点在后"。旧实现把两条不等式写在这里，而画布用另一套
+             * 边界 —— 与夹取/绘制各写一份就必然分叉（I49）。
              */
-            const beyond = isBeyondItem(note, itemBoundsOf(itemWindow));
+            const beyond = isBeyondRegion(note, resolveLoopRegion(itemWindow));
             const lines = midiNoteHoverLines({
                 note,
                 formatPosition: readoutPosition,

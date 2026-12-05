@@ -5,10 +5,12 @@
  * 工程域的 `clip.lengthSec` 不能直接与 `note.startSec` 比较 —— 那正是旧实现
  * 在 rate / trim / reverse / loop 片段上全部错位的根因。
  *
- * 三件事只在这里回答：
- * 1. 一枚音符是否越界（只回答事实，不删除、不改写）；
- * 2. 新建音符夹到哪里；
- * 3. 整组粘贴 / 移动之后哪些越界部分被丢弃。
+ * 两件事只在这里回答：
+ * 1. 新建音符夹到哪里；
+ * 2. 整组粘贴 / 移动之后哪些越界部分被丢弃。
+ *
+ * 【"越界了吗"不在这里】那是 `loopRegion.isBeyondRegion` 的唯一职责 —— 它读的是
+ * **可编辑区**（一个循环周期），而不是存储窗口。
  */
 
 import type { MidiNote } from "../../../features/midiEditor/types";
@@ -21,14 +23,6 @@ export const MIDI_BOUNDS_EPS_SEC = 1e-6;
 export interface MidiItemBounds {
     readonly startSec: number;
     readonly endSec: number;
-}
-
-/** 一枚音符在片段边界上处于什么状态。 */
-export interface MidiBeyondItem {
-    /** 起点在片段之前。 */
-    readonly start: boolean;
-    /** 终点在片段之后。 */
-    readonly end: boolean;
 }
 
 /**
@@ -48,23 +42,15 @@ function normalizeBounds(bounds: MidiItemBounds): MidiItemBounds {
     return { startSec: start, endSec: Math.max(start, end) };
 }
 
-/**
- * 这枚音符是否越界（只回答事实，不改数据）。
+/*
+ * 【这里曾经有 `isBeyondItem`】它按**存储窗口** `[ss, se]` 回答"越界了吗"。
+ * 而 Loop 片段的存储窗口包含"第 2 圈之后"的位置 —— 那里的音符其实**不会播放**
+ * （一个周期之外没有内容）。于是同一枚音符在时间轴上是"正常播放"、在卷帘里是
+ * "越界样式"。
  *
- * 【为什么越界不删除】导入的 SMF / 宿主里已有的越界音符是用户的素材；静默删掉
- * 比显示错位置糟糕得多。
+ * 现在越界只有一个判据：`features/midiEditor/loopRegion.isBeyondRegion`，
+ * 读的是**可编辑区**（I49）。本模块只负责"写入时夹到哪儿"。
  */
-export function isBeyondItem(
-    note: MidiNote,
-    bounds: MidiItemBounds,
-    eps: number = MIDI_BOUNDS_EPS_SEC,
-): MidiBeyondItem {
-    const window = normalizeBounds(bounds);
-    return {
-        start: note.startSec < window.startSec - eps,
-        end: note.endSec > window.endSec + eps,
-    };
-}
 
 /**
  * 把一枚**新建**音符夹进片段。

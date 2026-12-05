@@ -158,29 +158,6 @@ export function midiItemEndSourceSec(window: MidiItemWindow): number {
 }
 
 /**
- * 这个窗口**真正消费**的源域区间（越界遮罩用它）。
- *
- * - 正放 / Loop：起点固定，末端随长度走。Loop 的长度超出周期时区间会越过存储的
- *   `sourceEndSec` —— 那正是"循环第二圈"所在的位置，越界判定必须按它来，
- *   否则第二圈的音符会被画成"在片段之外"。
- * - 倒放：整窗 `[ss, se]` 都被消费，工程末端在左缘。
- *
- * @param window 片段窗口。
- * @returns 源域消费区间（`startSec <= endSec`）。
- */
-export function consumedSourceInterval(window: MidiItemWindow): {
-    readonly startSec: number;
-    readonly endSec: number;
-} {
-    return window.reversed
-        ? { startSec: window.sourceStartSec, endSec: window.sourceEndSec }
-        : {
-              startSec: window.sourceStartSec,
-              endSec: Math.max(window.sourceStartSec, midiItemEndSourceSec(window)),
-          };
-}
-
-/**
  * Loop 片段的**循环周期**（源域秒）。
  *
  * 宿主没给 `loopPeriodSec` 时按整个存储窗口推断；两者都不超过窗口跨度。
@@ -283,18 +260,6 @@ export function projectToSource(window: MidiItemWindow, projectSec: number): num
     }
     const offset = local * window.playbackRate;
     return window.reversed ? window.sourceEndSec - offset : window.sourceStartSec + offset;
-}
-
-/** 音符是否落在窗口之外（只回答事实；界外音符不删除、不改写）。 */
-export function isSourceBeyondWindow(
-    note: { readonly startSec: number; readonly endSec: number },
-    window: MidiItemWindow,
-    eps = 1e-6,
-): { readonly start: boolean; readonly end: boolean } {
-    return {
-        start: note.startSec < window.sourceStartSec - eps,
-        end: note.endSec > window.sourceEndSec + eps,
-    };
 }
 
 /** 窗口在工程域的结束位置（时间轴 / 信息对话框用）。 */

@@ -21,7 +21,8 @@ import { useCanvasLayer, type CanvasFrame } from "../shared/canvasLayer";
 import { LAYER_ORDER } from "../timeline/runtime/timelineFrameCommitter";
 import type { MidiViewportBus } from "./midiViewportBus";
 import type { MidiEditorColors } from "./midiEditorColors";
-import { midiItemEndSourceSec, type MidiItemWindow } from "../../../features/midiEditor/itemWindow";
+import type { MidiItemWindow } from "../../../features/midiEditor/itemWindow";
+import { resolveLoopRegion } from "../../../features/midiEditor/loopRegion";
 import { secToX, type MidiViewport } from "./midiViewport";
 
 export function MidiItemBoundary({
@@ -50,12 +51,16 @@ export function MidiItemBoundary({
                 viewportHeightPx: height,
             };
             /*
-             * 末端只有一个数（I23）：倒放片段的工程末端对应窗口**左缘**，
-             * 画 `sourceEndSec` 会把"片段到哪儿结束"这条唯一的语义线
-             * 画在**起点**上。正放 / Loop 上两者恰好一致，所以这个错误只在
-             * 倒放片段上可见 —— 那正是它活了这么久的原因。
+             * 末端读**可编辑区**（I49），不再读"播放末端"。
+             *
+             * 【为什么】Loop 片段的播放末端是"圈数 × 周期"，而编辑器里只有**一份**
+             * 内容（一个周期）。按播放末端画线，这条唯一的语义线会落在画布右侧的
+             * 空白里 —— 用户看到"内容结束在这里，线在那里"。
+             *
+             * 倒放仍然正确：`resolveLoopRegion` 的倒放分支给出 `[se − L·rate, se]`，
+             * 其 `endSec` 就是工程末端对应的源位置。
              */
-            const rawX = secToX(view, midiItemEndSourceSec(readItemWindow()));
+            const rawX = secToX(view, resolveLoopRegion(readItemWindow()).endSec);
             const isDraft = readIsDraft();
 
             /*

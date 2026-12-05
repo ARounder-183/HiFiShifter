@@ -90,11 +90,8 @@ import { latchSnap, type MidiSnapLatch } from "./midiSnapLatch";
 import { stretchNotes, type MidiTimeStretchAnchor } from "./midiTimeStretch";
 import type { MidiEditCommand } from "./midiCommandSpecs";
 import type { MidiItemTarget } from "./midiItemTarget";
-import {
-    consumedSourceInterval,
-    midiLoopCycleSec,
-    type MidiItemWindow,
-} from "../../../features/midiEditor/itemWindow";
+import { midiLoopCycleSec, type MidiItemWindow } from "../../../features/midiEditor/itemWindow";
+import { resolveLoopRegion } from "../../../features/midiEditor/loopRegion";
 import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 import type { MidiItemBounds } from "./midiItemBounds";
 import type { MidiScaleSegment } from "../../../features/midiEditor/scaleTools";
@@ -895,11 +892,15 @@ export function zoomToFit(ctx: MidiCommandContext) {
         itemWindow.sourceStartSec,
     );
     /*
-     * 范围取**消费区间**（I23）∪ 内容末端：Loop 片段拖长后第 2 圈画在消费区间
-     * 里，只按存储窗口适配会让"适配"之后看不到那几圈。
+     * 范围取**可编辑区**（I49）∪ 内容末端。
+     *
+     * 【为什么不再是"消费区间"】消费区间到 Loop 的**重复末端**为止 —— 按它适配会
+     * 把视口铺到"播到哪儿"，而卷帘里根本没有那几圈的内容（内容只有一份，见
+     * `resolveLoopRegion`）。用户点「适配」之后看到的是右边一大片空白，而左边
+     * 真正的内容被压到 1/6 宽。
      */
-    const consumed = consumedSourceInterval(itemWindow);
-    viewportRef.current.zoomToRange(consumed.startSec, Math.max(consumed.endSec, contentEnd));
+    const region = resolveLoopRegion(itemWindow);
+    viewportRef.current.zoomToRange(region.startSec, Math.max(region.endSec, contentEnd));
     const pitches = notes.map((note) => note.note);
     if (pitches.length > 0) {
         viewportRef.current.zoomToPitchRange(Math.min(...pitches), Math.max(...pitches));

@@ -36,7 +36,7 @@ import {
 } from "../../../features/midiEditor/musicalGrid";
 import { buildScaleSegments, effectiveScaleAtSec } from "../../../utils/tempoMap";
 import { scalePitchClassesAt as pitchClassesInSegments } from "../../../features/midiEditor/scaleTools";
-import { midiItemEndSourceSec } from "../../../features/midiEditor/itemWindow";
+import { resolveLoopRegion } from "../../../features/midiEditor/loopRegion";
 import type { MidiPendingEditLike } from "./midiEditorTransaction";
 import { minNoteLengthSec } from "./midiEditorState";
 import { MIDI_COMMAND_ACTION_IDS } from "./midiMenuModel";
@@ -225,12 +225,17 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         const visible = pending?.after ?? notes;
         const maxEnd = visible.reduce((max, note) => Math.max(max, note.endSec), 0);
         /*
-         * 画布必须覆盖三样东西的**并集**：存储窗口（倒放时内容全在里面）、
-         * 消费区间末端（Loop 拖长后第 2 圈及之后画在那里）、内容末端。
-         * 只取 `sourceEndSec` 会让 Loop 片段拖长后的重复内容落在画布之外 ——
-         * 用户看到"拖长了，但多出来的部分没有内容"。
+         * 画布覆盖**可编辑区** ∪ 内容末端，再加一小节余量。
+         *
+         * 【为什么不再是"存储窗口 ∪ 重复末端 ∪ 内容末端"】重复末端是**播放**的边界
+         * （圈数 × 周期）。按它展开画布，一个 5 圈的片段会把标尺拉到 768 s，而内容
+         * 只占 1/6 —— 用户"适配"之后看到一大片空白，还会以为右边应该有内容。
+         *
+         * 内容末端仍然要并进来：音符可以落在片段之外（与 REAPER 的 MIDI item 一致），
+         * 用户不该"画到边上就看不见"。
          */
-        return Math.max(itemWindow.sourceEndSec, midiItemEndSourceSec(itemWindow), maxEnd) + barSec;
+        const region = resolveLoopRegion(itemWindow);
+        return Math.max(region.endSec, maxEnd) + barSec;
     }, [editorBpm, editorBeatsPerBar, itemWindow, notes, pending]);
 
     /**
