@@ -2756,6 +2756,7 @@ export const zhCN = {
     midi_more: "更多",
     midi_readout_selection: "{selected} / {total} · {pitch} · {position} · {length}",
     midi_readout_all: "{notes} · {grid}",
+    midi_readout_content: "{notes} · 内容 {content} / 片段 {clip}",
     midi_readout_clipboard: "剪贴板：{count}",
     midi_detail_pair: "{a} · {b}",
     midi_channel_tooltip: "{filter} · {note}",

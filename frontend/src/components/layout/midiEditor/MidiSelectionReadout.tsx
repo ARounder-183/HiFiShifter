@@ -30,6 +30,19 @@ import type { MidiToolbarModel } from "./midiModelFacades";
 export function MidiSelectionReadout({ toolbar }: { toolbar: MidiToolbarModel }) {
     const { tVars, selectedCount, noteCount, selectedNotes, grid } = toolbar;
     const primary = selectedNotes[0] ?? null;
+    /*
+     * 内容比片段短时，把**两个数一起说出来**（F-11）。
+     *
+     * "我把片段拖长了，右边为什么没有内容"只有一个解释：内容在 12 s 结束、片段有
+     * 20 s。只报"12 枚音符"永远回答不了它；报出 `内容 12.0 s / 片段 20.0 s` 之后，
+     * 用户立刻知道该拖回去，还是该继续画。
+     *
+     * 【为什么只在"内容明显更短"时出现】两者相等是常态（拖到内容末端之后），
+     * 每条读数都挂一句 `12.0 s / 12.0 s` 只是在占宽度。
+     */
+    const contentGap =
+        toolbar.takeContentLengthSec > 0 &&
+        toolbar.lengthSec - toolbar.takeContentLengthSec > 0.001;
     const text = primary
         ? tVars("midi_readout_selection", {
               selected: selectedCount,
@@ -38,12 +51,18 @@ export function MidiSelectionReadout({ toolbar }: { toolbar: MidiToolbarModel })
               position: toolbar.readoutPosition(primary.startSec),
               length: toolbar.readoutDuration(primary.endSec - primary.startSec),
           })
-        : tVars("midi_readout_all", {
-              // 名词短语走 `midi_note_count`：各语言对"枚 / notes / 音"的计数词
-              // 不同，拼接会在翻译时塌掉（与 `midi_detail_pair` 同一条纪律）。
-              notes: tVars("midi_note_count", { n: noteCount }),
-              grid,
-          });
+        : contentGap
+          ? tVars("midi_readout_content", {
+                notes: tVars("midi_note_count", { n: noteCount }),
+                content: toolbar.readoutDuration(toolbar.takeContentLengthSec),
+                clip: toolbar.readoutDuration(toolbar.lengthSec),
+            })
+          : tVars("midi_readout_all", {
+                // 名词短语走 `midi_note_count`：各语言对"枚 / notes / 音"的计数词
+                // 不同，拼接会在翻译时塌掉（与 `midi_detail_pair` 同一条纪律）。
+                notes: tVars("midi_note_count", { n: noteCount }),
+                grid,
+            });
     /*
      * 剪贴板枚数进 tooltip：它解释"为什么粘贴是灰的"，但不该占用常驻宽度。
      */

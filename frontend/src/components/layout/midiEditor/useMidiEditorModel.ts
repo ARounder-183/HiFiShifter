@@ -609,6 +609,18 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     );
 
     /**
+     * take 的**内容长度**（`length_sec`）—— 与片段长度是两个数（I14）。
+     *
+     * 【为什么它必须能被读到】"我把片段拖长了，右边为什么没有内容"是最高频的困惑，
+     * 而它只有一个解释：**内容**在 12 s 结束，**片段**有 20 s。两个数此前只出现在
+     * 信息对话框里，用户在做那件事的那一刻看不到。
+     */
+    const takeContentLengthSec = React.useMemo(
+        () => Math.max(0, Number(snapshot?.data?.lengthSec ?? 0) || 0),
+        [snapshot],
+    );
+
+    /**
      * 改**循环周期**（一份内容多长）—— 标尺括号右端的唯一写入口（F-01）。
      *
      * # 为什么写 `sourceEndSec`
@@ -1774,6 +1786,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         pitchBake,
         selectionChannels,
         lengthSec,
+        /** take 的内容长度（读数用；与 `lengthSec` 是两个数，见 I14）。 */
+        takeContentLengthSec,
         itemWindow: itemTarget.itemWindow,
         gridSec,
         gridSize,

@@ -2865,6 +2865,7 @@ export const jaJP = {
     midi_more: "その他",
     midi_readout_selection: "{selected} / {total} · {pitch} · {position} · {length}",
     midi_readout_all: "{notes} · {grid}",
+    midi_readout_content: "{notes} · 内容 {content} / クリップ {clip}",
     midi_readout_clipboard: "クリップボード：{count}",
     midi_detail_pair: "{a} · {b}",
     midi_channel_tooltip: "{filter} · {note}",

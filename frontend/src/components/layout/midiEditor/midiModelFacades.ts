@@ -158,6 +158,8 @@ export const MIDI_FACADE_FIELDS = {
         "patchMidiSettings",
         "selectedCount",
         "noteCount",
+        "lengthSec",
+        "takeContentLengthSec",
         "t",
         "tVars",
     ],

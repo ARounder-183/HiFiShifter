@@ -2760,6 +2760,7 @@ export const zhTW = {
     midi_more: "更多",
     midi_readout_selection: "{selected} / {total} · {pitch} · {position} · {length}",
     midi_readout_all: "{notes} · {grid}",
+    midi_readout_content: "{notes} · 內容 {content} / 片段 {clip}",
     midi_readout_clipboard: "剪貼簿：{count}",
     midi_detail_pair: "{a} · {b}",
     midi_channel_tooltip: "{filter} · {note}",

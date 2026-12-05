@@ -71,6 +71,8 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
             trackId: "track",
             startSec: 0,
             lengthSec: 8,
+            // take 的内容长度（F-11）：默认与片段同长 —— 常态下不出现"内容 / 片段"读数。
+            takeContentLengthSec: 8,
             role: "midi_take" as const,
             writable: true,
         },
@@ -411,6 +413,29 @@ test("通道全可见时没有这条状态片（不占位）", async () => {
     await mount(makeModel({ midiSettings: { visibleChannels: 0xffff } }));
     expect(host.textContent ?? "").not.toContain(enUS.midi_hidden_channels.replace("{n}", "0"));
 });
+/*
+ * 内容比片段短（F-11）。
+ *
+ * "我把片段拖长了，右边为什么没有内容"只有一个解释：内容在 2 s 结束、片段有 8 s。
+ * 读数必须把两个数一起说出来 —— 只报枚数永远回答不了它。
+ */
+test("内容短于片段时，读数把两个长度一起说出来", async () => {
+    await mount(makeModel({ lengthSec: 8, takeContentLengthSec: 2, noteCount: 3 }));
+    const readout = host.querySelector("[data-hs-midi-selection-readout]");
+    expect(readout?.textContent ?? "").toContain(
+        enUS.midi_readout_content
+            .replace("{notes}", enUS.midi_note_count.replace("{n}", "3"))
+            .replace("{content}", "2.00s")
+            .replace("{clip}", "8.00s"),
+    );
+});
+
+test("内容与片段等长时没有这条读数（常态不占宽度）", async () => {
+    await mount(makeModel({ lengthSec: 8, takeContentLengthSec: 8 }));
+    const readout = host.querySelector("[data-hs-midi-selection-readout]");
+    expect(readout?.textContent ?? "").not.toContain("content");
+});
+
 /*
  * 内容密度（M-17）。
  *

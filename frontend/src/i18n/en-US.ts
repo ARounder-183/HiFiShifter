@@ -2856,6 +2856,7 @@ export const enUS = {
     midi_more: "More",
     midi_readout_selection: "{selected} / {total} · {pitch} · {position} · {length}",
     midi_readout_all: "{notes} · {grid}",
+    midi_readout_content: "{notes} · content {content} / clip {clip}",
     midi_readout_clipboard: "Clipboard: {count}",
     midi_detail_pair: "{a} · {b}",
     midi_channel_tooltip: "{filter} · {note}",

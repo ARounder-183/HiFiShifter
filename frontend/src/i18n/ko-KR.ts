@@ -2832,6 +2832,7 @@ export const koKR = {
     midi_more: "더 보기",
     midi_readout_selection: "{selected} / {total} · {pitch} · {position} · {length}",
     midi_readout_all: "{notes} · {grid}",
+    midi_readout_content: "{notes} · 내용 {content} / 클립 {clip}",
     midi_readout_clipboard: "클립보드: {count}",
     midi_detail_pair: "{a} · {b}",
     midi_channel_tooltip: "{filter} · {note}",
