@@ -72,8 +72,8 @@ describe("clampNotesToBounds", () => {
 
 describe("boundsChanged", () => {
     /*
-     * "越界了吗"已经搬去 features/midiEditor/playedWindow.isOutsidePlayedWindow（读取用窗口
-     * 而不是存储窗口，见 loopRegion.test.ts）—— 本模块只剩写入夹取。
+     * "越界了吗"在编辑器里已经不存在：画布、编辑域、悬停读数都只读 take 自己的
+     * 事实，窗口在时间轴上 —— 本模块只剩写入夹取。
      */
     it("detects when a clamp changed something", () => {
         const before = [note({ startSec: 0, endSec: 5 })];

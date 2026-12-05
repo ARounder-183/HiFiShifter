@@ -378,7 +378,7 @@ export async function stretchSelection(
  * 旧实现"收口"之后片段宽度纹丝不动 —— 用户看到的是"点了没反应"（I14）。
  */
 export async function fitLengthToContent(ctx: MidiCommandContext) {
-    const { barSec, baseNotes, itemTarget, itemWindow, setItemLength, showNotice, t } = ctx;
+    const { barSec, baseNotes, itemTarget, itemWindow, setItemLength } = ctx;
     if (itemTarget.kind === "draft") {
         /*
          * 草稿：长度就是"内容末端 + 一小节"。这里**不再**取 max(当前长度, …) ——
@@ -402,14 +402,12 @@ export async function fitLengthToContent(ctx: MidiCommandContext) {
      * | 倒放 | 内容最早开始时间（工程末端在源窗口左缘，见 I23） |
      *
      * 【Loop 片段为什么不收口】在 Loop 上"长度"就是"播几遍" —— 那是**放置**语义，
-     * 作者是时间轴。编辑器不承载循环，也就不提供"改成刚好播一遍"这个动作；两个入口
-     * （末端命中带的 Enter、菜单里的"收口到内容"）都已经由 `resolveItemEndResizeBlock`
-     * 判成不可用。这里再拦一次，是为了让"直接调用"不会绕过那道判据。
+     * 作者是时间轴。编辑器不承载循环，也就不提供"改成刚好播一遍"这个动作：两个入口
+     * （末端把手、菜单里的"收口到内容"）在 Loop 片段上根本不出现（`itemResizable`）。
+     * 这里再拦一次，只是让"直接调用"同样落空 —— 不写长度、也不弹提示，因为编辑器
+     * 里没有第二个地方能完成它。
      */
-    if (itemWindow.loopEnabled) {
-        showNotice(t("midi_item_end_loop_disabled"));
-        return;
-    }
+    if (itemWindow.loopEnabled) return;
     const base = baseNotes();
     if (base.length === 0) return;
     const minStart = base.reduce((min, note) => Math.min(min, note.startSec), Infinity);
@@ -889,12 +887,11 @@ export async function openHostEditor(ctx: MidiCommandContext) {
  * 「让我看见这份 take」。
  */
 export function zoomToFit(ctx: MidiCommandContext) {
-    const { baseNotes, itemWindow, viewportRef } = ctx;
+    const { baseNotes, viewportRef } = ctx;
     const notes = baseNotes();
     const extent = resolveTakeExtent({
         notes,
         takeLengthSec: ctx.snapshotRef.current?.data?.lengthSec ?? null,
-        window: itemWindow,
     });
     viewportRef.current.zoomToRange(extent.startSec, extent.endSec);
     const pitches = notes.map((note) => note.note);

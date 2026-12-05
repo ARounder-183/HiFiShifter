@@ -699,7 +699,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * 编辑域：所有 `plan*` / 夹取的**唯一**入参（I15）。
      *
      * 【为什么它必须与画布是同一个数】画布画的是 **take**（`resolveTakeExtent`：
-     * take 的长度、音符首尾、取用窗口）。写入边界若另算一份"片段窗口"，用户就会
+     * take 的长度、音符首尾）。写入边界若另算一份"片段窗口"，用户就会
      * 撞上一堵看不见的墙 —— 红色区域里的音符能看见、能选中，一拖却弹回窗口末端。
      * 看得见的范围与改得动的范围必须是同一个区间，而它只有这一个函数能算。
      *
@@ -711,9 +711,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
             resolveTakeExtent({
                 notes,
                 takeLengthSec: takeContentLengthSec,
-                window: itemTarget.itemWindow,
             }),
-        [itemTarget, notes, takeContentLengthSec],
+        [notes, takeContentLengthSec],
     );
     /** 工程一小节秒数：草稿收口与 Page 步进用（片段末端走 `projectGrid`）。 */
     const barSec = React.useMemo(() => projectGrid.barSecAt(0), [projectGrid]);
@@ -1045,7 +1044,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         readout,
         scrollerRef: viewportApi.scrollerRef,
         readViewport,
-        itemWindow: itemTarget.itemWindow,
         readoutPosition,
         readoutDuration,
         subscribePaint,

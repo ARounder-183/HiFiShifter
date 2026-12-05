@@ -25,11 +25,6 @@ import type { MessageKey } from "../../../i18n/messages";
 import type { MidiViewport } from "./midiViewport";
 import type { MidiReadoutApi } from "./useMidiReadout";
 import { hitNote } from "./midiHitTest";
-import type { MidiItemWindow } from "../../../features/midiEditor/itemWindow";
-import {
-    isOutsidePlayedWindow,
-    resolvePlayedWindow,
-} from "../../../features/midiEditor/playedWindow";
 import { midiNoteHoverLines } from "./midiNoteHover";
 import { MIDI_NO_HOVER, resolveMidiHoverIndex } from "./midiHoverState";
 import { isMenuDismissOpen, subscribeMenuDismiss } from "../../../ui/menuDismissStack";
@@ -57,8 +52,6 @@ export interface MidiEditorHoverArgs {
     readonly readout: MidiReadoutApi;
     readonly scrollerRef: React.RefObject<HTMLDivElement | null>;
     readonly readViewport: () => MidiViewport;
-    /** 片段窗口（越界判定用；源域，见 I15）。 */
-    readonly itemWindow: MidiItemWindow;
     readonly readoutPosition: (sec: number) => string;
     readonly readoutDuration: (sec: number) => string;
     readonly subscribePaint: (listener: () => void) => () => void;
@@ -74,7 +67,6 @@ export function useMidiEditorHover(args: MidiEditorHoverArgs): MidiEditorHoverAp
     const {
         applyHoverIndex,
         isGestureActive,
-        itemWindow,
         liveNotes,
         readHoverIndex,
         readout,
@@ -135,21 +127,18 @@ export function useMidiEditorHover(args: MidiEditorHoverArgs): MidiEditorHoverAp
                 return;
             }
             /*
-             * 「会被这条片段播放吗」走**唯一一份**规则（`isOutsidePlayedWindow`，读
-             * 取用窗口）：它同时回答「起点在前」与「终点在后」。旧实现把两条不等式
-             * 写在这里，而画布用另一套边界 —— 与夹取/绘制各写一份就必然分叉。
+             * 【读数只说音符自己的事实】音高、力度、通道、起点、时长、静音。
              *
-             * 【为什么只在这里问，不在画布上画】越过窗口的音符仍然属于这份 take，
-             * 仍然可以编辑；把它画成「区外」是在用一条**放置**语义否定**内容**。
+             * 这里**不问**「这条片段会不会播到它」：那是放置语义，答案取决于片段
+             * 怎么摆、Slip 到哪、播第几圈。编辑器画的是 take，它没有立场回答这个
+             * 问题 —— 一旦回答，就会出现「看得出来、听不到」这种无从解释的标注。
              */
-            const beyond = isOutsidePlayedWindow(note, resolvePlayedWindow(itemWindow));
             const lines = midiNoteHoverLines({
                 note,
                 formatPosition: readoutPosition,
                 formatDuration: readoutDuration,
                 t,
                 tVars,
-                beyondClip: beyond.start || beyond.end,
             });
             readout.showHover({ clientX, clientY }, [lines.line1, lines.line2]);
         },
@@ -157,7 +146,6 @@ export function useMidiEditorHover(args: MidiEditorHoverArgs): MidiEditorHoverAp
             applyHoverIndex,
             clearHover,
             isGestureActive,
-            itemWindow,
             liveNotes,
             readout,
             readoutDuration,

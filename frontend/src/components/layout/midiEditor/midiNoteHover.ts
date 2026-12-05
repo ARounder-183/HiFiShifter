@@ -26,8 +26,6 @@ export interface MidiNoteHoverArgs {
     readonly formatDuration: (sec: number) => string;
     readonly t: (key: MessageKey) => string;
     readonly tVars: (key: MessageKey, vars: Record<string, string | number>) => string;
-    /** 音符是否落在片段内容长度之外（越界是正常状态，见方案 §5.5）。 */
-    readonly beyondClip: boolean;
 }
 
 /** 两行读数。 */
@@ -48,9 +46,6 @@ export function midiNoteHoverLines(args: MidiNoteHoverArgs): MidiNoteHoverLines 
     let line2 = args.tVars("midi_readout_note_time", { time, length });
     if (note.muted) {
         line2 = args.tVars("midi_detail_pair", { a: line2, b: args.t("midi_readout_muted") });
-    }
-    if (args.beyondClip) {
-        line2 = args.tVars("midi_detail_pair", { a: line2, b: args.t("midi_readout_beyond") });
     }
     return { line1, line2 };
 }

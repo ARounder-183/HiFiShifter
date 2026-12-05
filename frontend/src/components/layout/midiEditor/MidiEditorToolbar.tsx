@@ -75,7 +75,6 @@ import {
 } from "../../../features/midiEditor/channels";
 import { pitchSourceMaskLabel } from "../../../features/midiEditor/pitchSource";
 import { pitchSourceParticipation } from "../../../features/midiEditor/pitchRow";
-import { resolvePlayedWindow } from "../../../features/midiEditor/playedWindow";
 import { buildMidiLaneStackMenu } from "./midiLaneMenu";
 import { midiChannelMenuItems } from "./midiChannelMenu";
 import { MidiSnapMenu } from "./MidiSnapMenu";
@@ -154,34 +153,26 @@ function collectStatuses(shell: MidiShellModel): MidiStatusEntry[] {
          * 不是这里再数一遍"没静音 && 通道对"。
          */
         const sourceNotes = shell.snapshot.data?.notes ?? [];
-        const derivedRow = shell.snapshot.pitchSourceNotes ?? [];
         const participants = sourceNotes.filter(
             (note) => pitchSourceParticipation(note, source) === "in",
         ).length;
         if (participants === 0) {
             out.push({ tone: "warning", text: t("midi_pitch_source_empty") });
         } else {
-            // 片段窗口可能缺失（草稿 / 夹具）：缺了就跳过"都在片段之外"这一态，
-            // 而不是把一条正常的状态片判成异常。
-            const consumed = shell.itemWindow ? resolvePlayedWindow(shell.itemWindow) : null;
-            const inWindow =
-                consumed === null ||
-                derivedRow.some(
-                    (segment) =>
-                        segment.endSec > consumed.startSec && segment.startSec < consumed.endSec,
-                );
-            if (derivedRow.length > 0 && !inWindow) {
-                out.push({ tone: "warning", text: t("midi_pitch_source_outside") });
-            } else {
-                out.push({
-                    tone: "neutral",
-                    text: tVars("midi_detail_pair", {
-                        a: t("midi_pitch_source"),
-                        b: flatten,
-                    }),
-                    detail: pitchSourceMaskLabel(source, { t, tVars: shell.tVars }),
-                });
-            }
+            /*
+             * 【为什么不判「派生行都在片段之外」】那条判据读的是片段取用窗口 ——
+             * 放置语义。编辑器画的是 take，窗口不在它的知识里：Slip 一下就换一段，
+             * 同一条派生线会在「有声音 / 没声音」之间跳，而画布一个像素都没变。
+             * 状态片只说**规则**（取哪几路、最高还是最低）；事实读数在读数槽里。
+             */
+            out.push({
+                tone: "neutral",
+                text: tVars("midi_detail_pair", {
+                    a: t("midi_pitch_source"),
+                    b: flatten,
+                }),
+                detail: pitchSourceMaskLabel(source, { t, tVars: shell.tVars }),
+            });
         }
     }
     /*
@@ -197,9 +188,8 @@ function collectStatuses(shell: MidiShellModel): MidiStatusEntry[] {
      * 相隔 12px 的两个地方，用户读到的不是强调，是"哪个才是真的"。
      *
      * 现在分工是硬的：状态片只放**结论**（错误 / 只读 / 隐藏通道 / 音高来源 /
-     * 草稿），读数槽只放**事实**（几枚音符、选了什么）。循环圈数则归标尺上的括号
-     * （`×K`，见 `MidiLoopBracket`）—— 它现在是一个**可拖的对象**，不再需要一个
-     * 文字副本。
+     * 草稿），读数槽只放**事实**（几枚音符、选了什么）。片段怎么摆（长度、圈数、
+     * Slip 到哪）两个地方都不放 —— 那是时间轴的事，编辑器不承载它。
      */
     if (shell.itemTarget.kind === "draft") {
         out.push({

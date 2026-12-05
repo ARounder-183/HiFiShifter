@@ -44,7 +44,6 @@ import { MidiLaneStack } from "./MidiLaneStack";
 import { MidiNoteInspectorRail } from "./MidiNoteInspectorRail";
 import { MidiItemBoundary } from "./MidiItemBoundary";
 import { MidiItemEndBand } from "./MidiItemEndBand";
-import { MidiPlayedWindowBand } from "./MidiPlayedWindowBand";
 import { withWindowLength } from "../../../features/midiEditor/itemWindow";
 import { resolveItemEndResizeBlock } from "./midiItemTarget";
 import { midiScrollbarGeometry } from "./midiScrollbar";
@@ -233,23 +232,22 @@ export function MidiEditorArea({
         [roll.itemTarget],
     );
     /*
-     * 末端手柄的可用性与**原因**。
+     * 末端把手的可用性。
      *
-     * 【为什么原因在这里算】"能不能拖"和"为什么不能拖"必须同源：把它们分给两个
-     * 判断（一个看 writable、一个看 loop），迟早出现"能拖但提示说不能"。
+     * 【判据只有一个】`resolveItemEndResizeBlock`（菜单的"收口到内容"读同一份）：
+     * "能不能拖"与"为什么不能拖"因此不可能分叉。
      *
-     * 【为什么 Loop 片段不给拖】这个把手改的是**片段长度**。在非 Loop 片段上，
+     * 【Loop 片段为什么不是"禁用"】这个把手改的是**片段长度**。在非 Loop 片段上，
      * 长度 = "取用 take 的多长一段"，那是内容侧的事；在 Loop 片段上，长度 =
-     * "播几遍"，那是放置侧的事 —— 编辑器不承载循环，也就不提供"多播一遍"的把手。
-     * 判据在 `resolveItemEndResizeBlock`（菜单的"收口到内容"读同一份）。
+     * "播几遍"，那是放置侧的事 —— 编辑器不承载循环，所以这里**没有**这个控件，
+     * 也没有一句指向时间轴的说明（见下方渲染处的注释）。
      */
     const itemEndBlock = React.useMemo(
         () => resolveItemEndResizeBlock(roll.itemTarget),
         [roll.itemTarget],
     );
     const itemEndTooltip = t("midi_item_end_tooltip");
-    const itemEndDisabledTooltip =
-        itemEndBlock === "loop" ? t("midi_item_end_loop_disabled") : t("midi_item_end_disabled");
+    const itemEndDisabledTooltip = t("midi_item_end_disabled");
 
     /*
      * 选区数量的 dev 出口：验收脚本要在不读 React 内部状态的情况下确认
@@ -656,50 +654,44 @@ export function MidiEditorArea({
                         fallbackDenominator={project.timeSignatureDenominator}
                     />
                     {/*
-                     * 取用窗口带（只读）：这条片段在 take 里取用哪一段。
+                     * 片段末端命中带：只在**非 Loop** 片段上出现（判据见 `itemEndBlock`）。
                      *
-                     * 【为什么它在标尺而不是画布里】它回答"这条片段取用到哪儿"，
-                     * 与"这一段时间是多少"同一个表面。画进音符画布会让它跟着音符
-                     * 一起被重绘，而它其实只随视口与窗口变化。
-                     *
-                     * 【为什么没有把手】改变它 = 改片段长度或循环周期，两件都是时间轴
-                     * 的事。编辑器只保留末端命中带（改长度），而它在 Loop 片段上禁用。
+                     * 【为什么 Loop 片段上连禁用态都没有】这个把手改的是片段长度。在
+                     * 非 Loop 片段上，长度 = "取用 take 的多长一段"，那是内容侧的事；
+                     * 在 Loop 片段上，长度 = "播几遍"，那是放置侧的事 —— 作者是时间轴。
+                     * 留一个灰掉的把手加一句"请在时间轴上调整"，等于在编辑器里立一块
+                     * 指向别处的牌子：用户要学会的不是"这里能做什么"，而是"这里为什么
+                     * 不能"。所以它**不存在**。
                      */}
-                    <MidiPlayedWindowBand
-                        readViewport={readViewport}
-                        readItemWindow={readItemWindow}
-                        viewportBus={viewportApi.bus}
-                        subscribePaint={subscribePaint}
-                        color={colors.itemBoundary}
-                    />
-                    {/* 片段末端命中带：标尺底整宽 6px，拖它改片段长度（见组件头注）。 */}
-                    <MidiItemEndBand
-                        readViewport={readViewport}
-                        readItemWindow={readItemWindow}
-                        onDraft={setItemEndDraft}
-                        onCommit={commitItemEnd}
-                        onReset={() => {
-                            void roll.fitLengthToContent();
-                        }}
-                        onReadout={(anchor, lengthSec) => {
-                            roll.readout.showPointer(anchor, [
-                                tVars("midi_readout_length_value", {
-                                    label: t("midi_readout_length"),
-                                    value: roll.readoutDuration(lengthSec),
-                                }),
-                            ]);
-                        }}
-                        onReadoutEnd={() => roll.readout.hidePointer()}
-                        subscribePaint={subscribePaint}
-                        projectGrid={roll.projectGrid}
-                        snapEnabled={roll.snapEnabled}
-                        label={t("midi_item_end")}
-                        tooltip={itemEndTooltip}
-                        disabledTooltip={itemEndDisabledTooltip}
-                        canResize={itemEndBlock === null}
-                        isNoSnap={roll.isNoSnapEvent}
-                        formatLength={roll.readoutDuration}
-                    />
+                    {itemEndBlock === "loop" ? null : (
+                        <MidiItemEndBand
+                            readViewport={readViewport}
+                            readItemWindow={readItemWindow}
+                            onDraft={setItemEndDraft}
+                            onCommit={commitItemEnd}
+                            onReset={() => {
+                                void roll.fitLengthToContent();
+                            }}
+                            onReadout={(anchor, lengthSec) => {
+                                roll.readout.showPointer(anchor, [
+                                    tVars("midi_readout_length_value", {
+                                        label: t("midi_readout_length"),
+                                        value: roll.readoutDuration(lengthSec),
+                                    }),
+                                ]);
+                            }}
+                            onReadoutEnd={() => roll.readout.hidePointer()}
+                            subscribePaint={subscribePaint}
+                            projectGrid={roll.projectGrid}
+                            snapEnabled={roll.snapEnabled}
+                            label={t("midi_item_end")}
+                            tooltip={itemEndTooltip}
+                            disabledTooltip={itemEndDisabledTooltip}
+                            canResize={itemEndBlock === null}
+                            isNoSnap={roll.isNoSnapEvent}
+                            formatLength={roll.readoutDuration}
+                        />
+                    )}
                 </div>
 
                 {/*

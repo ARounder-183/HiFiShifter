@@ -568,35 +568,12 @@ test("没有音符参与派生时状态片直说", async () => {
     expect(host.textContent ?? "").toContain(enUS.midi_pitch_source_empty);
 });
 
-test("派生行全在片段之外时状态片直说", async () => {
-    await mount(
-        makeModel({
-            itemWindow: resolveMidiItemWindow({
-                startSec: 0,
-                lengthSec: 1,
-                sourceStartSec: 0,
-                sourceEndSec: 1,
-                playbackRate: 1,
-                reversed: false,
-                loopEnabled: false,
-            }),
-            snapshot: {
-                role: "midi_take",
-                pitchSource: {
-                    enabled: true,
-                    options: { channels: 0xffff, flatten: "highest", fillGaps: false },
-                },
-                pitchSourceNotes: [{ startSec: 5, endSec: 6, note: 60, velocity: 100, channel: 0 }],
-                data: {
-                    notes: [{ startSec: 5, endSec: 6, note: 60, muted: false, channel: 0 }],
-                },
-            },
-        }),
-    );
-    expect(host.textContent ?? "").toContain(enUS.midi_pitch_source_outside);
-});
-
-test("有参与音符且在窗口内时仍写规则（不误报异常）", async () => {
+/*
+ * 【为什么这里不再有「派生行都在片段之外」】那条状态片读的是片段取用窗口 —— 放置
+ * 语义。编辑器画的是 take，窗口不在它的知识里：Slip 一下就换一段，同一条派生线会在
+ * 「有声音 / 没声音」之间跳，而画布一个像素都没变。状态片只说规则。
+ */
+test("有参与音符时写规则（不判窗口）", async () => {
     await mount(
         makeModel({
             itemWindow: resolveMidiItemWindow({
@@ -623,7 +600,6 @@ test("有参与音符且在窗口内时仍写规则（不误报异常）", async
     );
     const text = host.textContent ?? "";
     expect(text).not.toContain(enUS.midi_pitch_source_empty);
-    expect(text).not.toContain(enUS.midi_pitch_source_outside);
     expect(text).toContain(enUS.midi_pitch_source_lowest);
 });
 

@@ -184,7 +184,6 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
      * 末事件、是"收口到内容"的目标 —— 但它不再是这条竖线。
      */
     const lengthSec = itemTarget.projectLengthSec;
-    const itemWindow = itemTarget.itemWindow;
 
     /*
      * 编辑器的**音乐时间**来自 take 自己，而不是工程。
@@ -225,9 +224,8 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
             resolveTakeExtent({
                 notes: pending?.after ?? notes,
                 takeLengthSec: snapshot?.data?.lengthSec ?? null,
-                window: itemWindow,
             }),
-        [itemWindow, notes, pending, snapshot],
+        [notes, pending, snapshot],
     );
 
     const contentLengthSec = React.useMemo(() => {
@@ -348,8 +346,8 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         const built = buildScaleSegments(
             editorTempoMap,
             projectScale,
-            itemWindow.sourceStartSec,
-            Math.max(itemWindow.sourceEndSec, contentLengthSec),
+            takeExtent.startSec,
+            Math.max(takeExtent.endSec, contentLengthSec),
         );
         if (built == null) {
             const notes = projectScale ? resolveScaleNotes(projectScale) : [];
@@ -357,8 +355,8 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
                 ? []
                 : [
                       {
-                          startSec: itemWindow.sourceStartSec,
-                          endSec: Math.max(itemWindow.sourceEndSec, contentLengthSec),
+                          startSec: takeExtent.startSec,
+                          endSec: Math.max(takeExtent.endSec, contentLengthSec),
                           pitchClasses: notes.map((value) => ((value % 12) + 12) % 12),
                       },
                   ];
@@ -375,14 +373,7 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
                     (value) => ((value % 12) + 12) % 12,
                 ),
             }));
-    }, [
-        contentLengthSec,
-        editorTempoMap,
-        itemWindow.sourceEndSec,
-        itemWindow.sourceStartSec,
-        projectScale,
-        scaleHighlightMode,
-    ]);
+    }, [contentLengthSec, editorTempoMap, projectScale, scaleHighlightMode, takeExtent]);
     /**
      * 某一秒生效的音级集合（琴键列 / 读数 / 任何"这一秒是什么调"的消费者）。
      *

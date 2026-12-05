@@ -1,41 +1,31 @@
 /**
  * take 的**范围**：MIDI 编辑器画布的时间域。
  *
- * # 它取代了什么
- *
- * 画布此前按「可编辑区」展开 —— 而那在 Loop 片段上是**一个循环周期**。于是：
- *
- * - 拖一下 Slip，片段取用 take 的位置变了，画布跟着整块跳；
- * - take 里真实存在、只是这一圈没播到的音符，被画成「区外」；
- * - 用户问「红色那块我能编辑吗」—— 界面在说「不能」，而事实是「能」。
- *
- * # 声明
+ * # 它只读 take
  *
  * > 编辑器画的是**这份 take**，不是「这条片段取用的那一段」。
  *
- * 这条声明直接推出三件事：
+ * 画布两端只由 take 自己的事实决定：take 的长度、音符首尾。片段怎么摆 —— 起点、
+ * 长度、速率、倒放、循环圈数、Slip 把取用窗口挪到了哪儿 —— **一个都不进来**。
  *
- * 1. 画布两端只由 take 自己的事实决定（take 长度、音符首尾、取用窗口），
- *    **不含**周期、圈数、重复末端；
- * 2. Slip 不移动画布 —— Slip 挪的是取用窗口，take 一个像素都没动；
- * 3. 没有「区外」。窗口之外不是「不属于你」，只是「这一圈没播到」。
+ * # 为什么一条放置事实都不并进来
  *
- * # 为什么取用窗口仍然并进来
+ * 那些全是**放置**语义：它们只在这份 take 被放进片段之后才存在，真正的作者是
+ * 时间轴。一旦画布跟着它们动，用户会看到两个症状：
  *
- * 片段可以取用到 take 起点之前（`sourceStartSec < 0` = 前导静音）或末端之后
- * （尾部静音）。那时取用窗口有一部分落在 take 之外 —— 若画布只按 take 展开，
- * 标尺上那条带会被裁掉，用户看不到「这条片段在哪儿播」。并进来之后，画布只会
- * **长**、不会缩，而在 take 范围内时它一动不动。
+ * - 拖一下 Slip，画布整块跳，而 take 一个字节都没变；
+ * - take 里真实存在、只是这一圈没播到的音符，被画成「区外」。
+ *
+ * 上一轮曾经为了「让取用窗口看得见」把窗口并进来。它解决的是一个**编辑器不该
+ * 回答的问题**（这条片段取用了哪儿），代价却是画布会跟着窗口长 —— Slip 几下之后
+ * 画布无边无际，里面除了 take 什么都没有。窗口在时间轴上，不在这里。
+ *
+ * # 三份消费者，同一个数
+ *
+ * 画布（`contentLengthSec`）、编辑域（`itemBounds`）、缩放适配（`zoomToFit`）
+ * 读的都是本函数 —— 「看得见的范围」与「改得动的范围」因此不可能分叉。
  */
-import type { MidiItemWindow } from "./itemWindow";
-import { resolvePlayedWindow } from "./playedWindow";
-
-/**
- * 画布的最小长度（秒）。
- *
- * 空 take 的长度是 0 —— 那会让标尺刻度、缩放、滚动条的除数全部退化。1 秒在
- * 任何缩放下都够画出一格，也够用户双击落下一枚音符。
- */
+/** 画布的最小长度（秒）。 */
 export const MIDI_TAKE_MIN_LENGTH_SEC = 1;
 
 /** 一份 take 在编辑器里占的时间域。 */
@@ -51,19 +41,15 @@ export interface MidiTakeExtent {
 /**
  * 解析画布时间域（**唯一**答案）。
  *
- * 输入只有 take 自己的事实，外加**一个**片段事实（取用窗口，用来保证它可见）：
- *
- * - `startSec` = `min(0, 最早音符起点, 取用窗口起点)`；
- * - `endSec` = `max(take 长度, 最晚音符终点, 取用窗口终点, start + 1s)`。
+ * - `startSec` = `min(0, 最早音符起点)`；
+ * - `endSec` = `max(take 长度, 最晚音符终点, start + 1s)`。
  *
  * @param args.notes 源域音符（只读首尾，O(n)）。
  * @param args.takeLengthSec take 自己的 `length_sec`（`MidiTakeData` 的内容长度）。
- * @param args.window 片段取用窗口；`null` = 草稿（还没有片段），此时不并入。
  */
 export function resolveTakeExtent(args: {
     readonly notes: readonly { readonly startSec: number; readonly endSec: number }[];
     readonly takeLengthSec?: number | null;
-    readonly window: MidiItemWindow | null;
 }): MidiTakeExtent {
     let firstStart = Number.POSITIVE_INFINITY;
     let lastEnd = Number.NEGATIVE_INFINITY;
@@ -74,16 +60,11 @@ export function resolveTakeExtent(args: {
         if (Number.isFinite(end) && end > lastEnd) lastEnd = end;
     }
     const takeLength = Number(args.takeLengthSec);
-    let startSec = Math.min(0, Number.isFinite(firstStart) ? firstStart : 0);
-    let endSec = Math.max(
+    const startSec = Math.min(0, Number.isFinite(firstStart) ? firstStart : 0);
+    const endSec = Math.max(
         Number.isFinite(lastEnd) ? lastEnd : 0,
         Number.isFinite(takeLength) && takeLength > 0 ? takeLength : 0,
+        startSec + MIDI_TAKE_MIN_LENGTH_SEC,
     );
-    if (args.window != null) {
-        const played = resolvePlayedWindow(args.window);
-        startSec = Math.min(startSec, played.startSec);
-        endSec = Math.max(endSec, played.endSec);
-    }
-    endSec = Math.max(endSec, startSec + MIDI_TAKE_MIN_LENGTH_SEC);
     return { startSec, endSec, lengthSec: endSec - startSec };
 }

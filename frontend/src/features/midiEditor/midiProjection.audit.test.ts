@@ -28,8 +28,8 @@ import {
     type MidiClipPreviewClip,
 } from "./clipPreview";
 import { resetMidiClipFactsForTests } from "./clipFacts";
-import { resolvePlayedWindow } from "./playedWindow";
 import { resolveTakeExtent } from "./takeExtent";
+import { takeSecToProjectSec } from "./takeCursor";
 import { resolveMidiClipWindow, resolveMidiItemWindow } from "./itemWindow";
 import { resolvePitchLattice } from "./projection";
 import { createTimelineAxis } from "../../components/layout/renderKernel/timelineAxis";
@@ -211,7 +211,20 @@ describe("P3 · 时间轴预览的行高一致", () => {
 });
 
 describe("P4 · 卷帘只编辑 take，不承载循环", () => {
-    it("取用窗口 = 一个周期；画布 = take 本身（圈数不进任何一端）", () => {
+    it("画布 = take 本身：圈数不进任何一端，窗口连入参都没有", () => {
+        /*
+         * 上一轮这里还得证明「取用窗口 = 一个周期」。现在窗口连函数签名都进不去：
+         * 画布只认 take（音符首尾 + take 长度），所以「5 圈的片段」与「1 圈的片段」
+         * 画出**同一块**画布，也不可能因为 Slip 而整块平移 —— 它没有那个入参。
+         */
+        const extent = resolveTakeExtent({ notes: NOTES, takeLengthSec: LOOP_PERIOD_SEC });
+        // 左端 = 最早音符（取用窗口的前导静音不再并进来）；右端 = take 的长度。
+        expect(extent.startSec).toBeCloseTo(SOURCE_START_SEC, 6);
+        expect(extent.endSec).toBeCloseTo(LOOP_PERIOD_SEC, 6);
+        expect(extent.lengthSec).toBeCloseTo(LOOP_PERIOD_SEC - SOURCE_START_SEC, 6);
+    });
+
+    it("★ 点击 take 的位置落在**第 1 圈**，不是第 k 圈", () => {
         const window = resolveMidiItemWindow({
             startSec: CLIP.startSec,
             lengthSec: CLIP.lengthSec,
@@ -222,15 +235,19 @@ describe("P4 · 卷帘只编辑 take，不承载循环", () => {
             loopEnabled: CLIP.loopEnabled,
             loopPeriodSec: CLIP.loopPeriodSec,
         });
-        const played = resolvePlayedWindow(window);
-        expect(played.endSec - played.startSec).toBeCloseTo(LOOP_PERIOD_SEC, 6);
-        // 画布是 take：5 圈的片段与 1 圈的片段画出**同一块**画布。
-        const one = resolveTakeExtent({ notes: [], takeLengthSec: 60, window });
-        const many = resolveTakeExtent({
-            notes: [],
-            takeLengthSec: 60,
-            window: { ...window, projectLengthSec: LOOP_PERIOD_SEC * 5 },
-        });
-        expect(many).toEqual(one);
+        // take 中间的位置：落在第 1 圈里，偏移 = 它在 take 里走过的秒数。
+        expect(takeSecToProjectSec({ window, takeSec: 0 })).toBeCloseTo(
+            CLIP.startSec + (0 - SOURCE_START_SEC),
+            6,
+        );
+        // 第 2 圈的内容点下去仍然回到「第 1 圈播完」处，而不是第 2 圈的工程位置。
+        expect(
+            takeSecToProjectSec({ window, takeSec: SOURCE_START_SEC + LOOP_PERIOD_SEC }),
+        ).toBeCloseTo(CLIP.startSec + LOOP_PERIOD_SEC, 6);
+        // 远远超出 take 的内容也一样：钳到跨度末端，绝不跳到第 5 圈。
+        expect(takeSecToProjectSec({ window, takeSec: 9999 })).toBeCloseTo(
+            CLIP.startSec + LOOP_PERIOD_SEC,
+            6,
+        );
     });
 });

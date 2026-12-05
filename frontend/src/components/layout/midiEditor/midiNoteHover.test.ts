@@ -1,3 +1,10 @@
+/**
+ * 悬停读数只说话符自己的事实。
+ *
+ * 【要钉死什么】它曾经会追加一句「不在播放范围」—— 那个判断读的是片段取用窗口，
+ * 于是同一枚音符在 Slip 之后会突然变成「不播」，而画布一个像素都没变。读数不回答
+ * 「这条片段会不会播到它」：那是时间轴的问题。
+ */
 import { describe, expect, it } from "vitest";
 
 import { midiNoteHoverLines } from "./midiNoteHover";
@@ -20,7 +27,6 @@ const args = {
     t: (key: string) => key,
     tVars: (key: string, vars: Record<string, string | number>) =>
         key + ":" + Object.values(vars).join("|"),
-    beyondClip: false,
 };
 
 describe("音符悬停读数", () => {
@@ -33,13 +39,15 @@ describe("音符悬停读数", () => {
         expect(lines.line2).toContain("0.500s");
     });
 
-    it("静音与越界都追加标注", () => {
-        const lines = midiNoteHoverLines({
-            ...args,
-            note: { ...note, muted: true },
-            beyondClip: true,
-        });
+    it("静音会追加标注", () => {
+        const lines = midiNoteHoverLines({ ...args, note: { ...note, muted: true } });
         expect(lines.line2).toContain("midi_readout_muted");
-        expect(lines.line2).toContain("midi_readout_beyond");
+    });
+
+    it("★ 读数里没有「播放范围」这一句（窗口不是编辑器的知识）", () => {
+        const lines = midiNoteHoverLines({ ...args, note: { ...note, muted: true } });
+        expect(lines.line2).not.toContain("midi_readout_beyond");
+        // 静音是唯一允许的附加状态：再多一条就说明有人又把窗口判定挂回来了。
+        expect(lines.line2.match(/midi_detail_pair:/g) ?? []).toHaveLength(1);
     });
 });
