@@ -418,6 +418,23 @@ export function projectTakeSpanPart<T extends ProjectableTakeSpan>(
         const out: ProjectedInterval[] = [];
         let cycle = startCycle;
         let startLocal = phase / rate + startCycle * cycleTimeline;
+        /*
+         * 【为什么必须有这两条提前退出 —— 这是主线程挂死的第二个源头】
+         *
+         * 本循环每轮只把 `startLocal` 推进 `cycleTimeline = cycleSec / rate`。周期一
+         * 退化（1e-7 s 级），推进量远小于一帧：`start`/`end` 从此**每轮完全相同**，
+         * 于是它会在 20 000 的兜底里空转，产出 20 000 个**逐值相同**的区间。而它
+         * 又是「每个源片段一份」的 —— 16 块 × 20 000 × 4 000 音符 = 12.8 亿个区间
+         * 对象，主线程在 GC 死亡螺旋里停住（实测 200 音符就撑到 4 GB 堆并 OOM）。
+         *
+         * 两条退出都**不改变输出**：
+         * 1. `start >= visibleEnd`：此后 `end <= visibleEnd <= start`，本来就什么都不
+         *    会 push（下方 `end > start` 已挡掉）。
+         * 2. 连续多轮落在**同一帧**：这些区间与上一轮逐值相同，而组合层的
+         *    `occupied` 覆盖表本来就会把它们全部丢弃。跳过它们只省时间。
+         */
+        let lastPushedStart = -1;
+        let sameStartRun = 0;
         while (startLocal < projection.projectLengthSec - EPS && out.length < 20_000) {
             const rawStartSec = clipStart + startLocal;
             const rawEndSec = rawStartSec + lengthSec;
@@ -434,7 +451,15 @@ export function projectTakeSpanPart<T extends ProjectableTakeSpan>(
             ) {
                 end = Math.min(visibleEnd, start + 1);
             }
+            if (start >= visibleEnd) break;
             if (end > start) {
+                if (start === lastPushedStart) {
+                    sameStartRun += 1;
+                    if (sameStartRun > 2) break;
+                } else {
+                    lastPushedStart = start;
+                    sameStartRun = 0;
+                }
                 out.push({
                     cycle,
                     startFrame: start,
@@ -618,6 +643,31 @@ function markHighEdgeCut<T extends ProjectableTakeSpan>(
 }
 
 /**
+ * 单个源片段最多拆成多少块。
+ *
+ * 【为什么必须是一个**小**数 —— 这是主线程挂死的直接原因】`width > cycleSec` 时
+ * 块数是 `ceil(width / cycleSec)`：**由输入决定，没有上界**。一个 0.25 s 的音符
+ * 配 1e-7 s 的 Loop 周期就是 250 万块。旧实现的 20 000 兜底是**每个源片段**的，
+ * 而组合层对每个音符都调一次 —— 4 000 音符 × 20 000 = 8 000 万个候选对象，
+ * 每个都带一个 hash 字符串。实测 200 音符就把 JS 堆撑到 4 GB 并 OOM
+ * （`paramBlockComposition.degenerateLoop.test.ts`）：主线程在 GC 死亡螺旋里
+ * 停住，Windows 判"停止与 Windows 交互"，用户看到的是"按住 Alt 拖一下 MIDI
+ * Take，窗口直接死掉，只能杀进程"。
+ *
+ * 16 与 `buildMidiNoteOccurrences` 的重复轮次预算同一思路：超限时均匀取样并
+ * 保留首尾，代价与**音符数**成正比，而不是与周期的倒数成正比。
+ */
+export const MAX_LOOP_SPAN_PARTS = 16;
+
+/** `splitLoopTakeSpanParts` 的工作预算与读数。 */
+export interface SplitLoopSpanOptions {
+    /** 单个源片段最多拆成多少块（缺省 {@link MAX_LOOP_SPAN_PARTS}）。 */
+    readonly maxParts?: number;
+    /** 拆解读数（调用方持有；发生抽稀时 `truncated` 置真，供遥测上报）。 */
+    readonly stats?: { truncated: boolean };
+}
+
+/**
  * Split any TakeSpan into fragments that each live inside one Loop cycle.
  *
  * This handles the anchor seam (head and tail belong to the same cycle), media
@@ -627,6 +677,7 @@ function markHighEdgeCut<T extends ProjectableTakeSpan>(
 export function splitLoopTakeSpanParts<T extends ProjectableTakeSpan>(
     projection: ClipProjection,
     span: T,
+    options?: SplitLoopSpanOptions,
 ): LoopSpanPart<T>[] {
     if (!projection.loopEnabled || projection.loopCycleSec === null) {
         return [{ span, cutStart: false, cutEnd: false }];
@@ -644,27 +695,71 @@ export function splitLoopTakeSpanParts<T extends ProjectableTakeSpan>(
     const anchor = loopAnchor(projection);
     const out: LoopSpanPart<T>[] = [];
     if (width > cycleSec + EPS) {
-        let start = span.sourceStartSec;
-        let cycle = span.cycle;
-        let index = 0;
-        while (start < span.sourceEndSec - SOURCE_EPS && index < 20_000) {
-            const end = Math.min(start + cycleSec, span.sourceEndSec);
-            const last = end >= span.sourceEndSec - SOURCE_EPS;
-            const [cutStart, cutEnd] = projection.reversed
-                ? [!last, index > 0]
-                : [index > 0, !last];
-            const chunk = {
-                ...span,
-                sourceStartSec: start,
-                sourceEndSec: end,
-                cycle,
-            } as T;
-            out.push(
-                ...splitLoopPiece(projection, { span: chunk, cutStart, cutEnd }, media, anchor),
-            );
-            start = end;
-            cycle += 1;
-            index += 1;
+        const totalChunks = Math.max(1, Math.ceil((width - SOURCE_EPS) / cycleSec));
+        const requested = Number(options?.maxParts);
+        const maxParts = Math.max(
+            1,
+            Math.floor(Number.isFinite(requested) ? requested : MAX_LOOP_SPAN_PARTS),
+        );
+        if (totalChunks > maxParts) {
+            if (options?.stats) options.stats.truncated = true;
+            /*
+             * 抽稀路径：**只对块号取样，不放大单块宽度**。
+             *
+             * 【为什么不能放大块宽】块宽一旦超过一个周期，`splitLoopPiece` 会按周期
+             * 再拆一次 —— 抽稀被它抵消，代价原地回到 O(1/周期)。
+             *
+             * 【为什么均匀取样并保留首尾】与 `buildMidiNoteOccurrences` 的重复轮次
+             * 预算同一理由：只在头部截断会让"片段右边一整段没有块"，均匀取样至少
+             * 保证整段仍有覆盖，只是密度变稀。
+             */
+            const stride = (totalChunks - 1) / Math.max(1, maxParts - 1);
+            let emitted = -1;
+            for (let index = 0; index < maxParts; index += 1) {
+                const chunkIndex = Math.round(index * stride);
+                if (chunkIndex === emitted) continue;
+                emitted = chunkIndex;
+                const start = span.sourceStartSec + chunkIndex * cycleSec;
+                if (!(start < span.sourceEndSec - SOURCE_EPS)) break;
+                const end = Math.min(start + cycleSec, span.sourceEndSec);
+                const last = end >= span.sourceEndSec - SOURCE_EPS;
+                const [cutStart, cutEnd] = projection.reversed
+                    ? [!last, chunkIndex > 0]
+                    : [chunkIndex > 0, !last];
+                const chunk = {
+                    ...span,
+                    sourceStartSec: start,
+                    sourceEndSec: end,
+                    cycle: span.cycle + chunkIndex,
+                } as T;
+                out.push(
+                    ...splitLoopPiece(projection, { span: chunk, cutStart, cutEnd }, media, anchor),
+                );
+            }
+        } else {
+            // 常规路径：逐块累加，与历史实现逐位相同（块数 ≤ maxParts 时不受影响）。
+            let start = span.sourceStartSec;
+            let cycle = span.cycle;
+            let index = 0;
+            while (start < span.sourceEndSec - SOURCE_EPS && index < totalChunks) {
+                const end = Math.min(start + cycleSec, span.sourceEndSec);
+                const last = end >= span.sourceEndSec - SOURCE_EPS;
+                const [cutStart, cutEnd] = projection.reversed
+                    ? [!last, index > 0]
+                    : [index > 0, !last];
+                const chunk = {
+                    ...span,
+                    sourceStartSec: start,
+                    sourceEndSec: end,
+                    cycle,
+                } as T;
+                out.push(
+                    ...splitLoopPiece(projection, { span: chunk, cutStart, cutEnd }, media, anchor),
+                );
+                start = end;
+                cycle += 1;
+                index += 1;
+            }
         }
     } else {
         out.push(
