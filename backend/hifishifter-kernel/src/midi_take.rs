@@ -537,15 +537,31 @@ impl MidiTakeData {
         !self.pitch_source.enabled
     }
 
+    /// Take 的**原长**（内容长度 / 循环周期，源域秒）。
+    ///
+    /// 【为什么是 max 而不是「显式值优先」】原长描述的是「这段内容有多长」，
+    /// 而内容的末端由最后一个音符决定。如果允许显式值**小于**内容末端，用户
+    /// 就会得到一条「原长 4 秒、却有一个 12 秒的音符」的 take：Loop 周期是 4 秒，
+    /// 12 秒的音符永远落在循环之外，试听里根本听不到它，而画布上它明明在。
+    ///
+    /// 所以这里只有一条规则：原长 = max(显式原长, 最后一个音符末端, 0)。
+    /// 它可以比内容更长（尾部静音 / 循环留白），但永远不会更短。
+    /// [`Self::normalize`] 会把结果写回 length_sec，因此「长度不变量」只有
+    /// 一个写入口。前端 features/midiEditor/takeLength.ts 的
+    /// resolveTakeLength 与本函数逐字同构（同一组测试向量钉住）。
     pub fn effective_length_sec(&self) -> f64 {
-        if self.length_sec.is_finite() && self.length_sec > 1e-9 {
-            return self.length_sec;
-        }
-        self.notes
+        let explicit = if self.length_sec.is_finite() {
+            self.length_sec
+        } else {
+            0.0
+        };
+        let last_note_end = self
+            .notes
             .iter()
             .map(|n| n.end_sec)
-            .fold(0.0f64, f64::max)
-            .max(0.0)
+            .filter(|end| end.is_finite())
+            .fold(0.0f64, f64::max);
+        explicit.max(last_note_end).max(0.0)
     }
 
     /// 旧版本兼容镜像只允许承载音高来源；普通 MIDI Take 必须显式返回空。
@@ -1380,6 +1396,48 @@ mod tests {
         let derived = data.pitch_source_notes().unwrap();
         assert_eq!(derived.len(), 1);
         assert_eq!(derived[0].note, 0.0);
+    }
+
+    /// 空 take 的原长是 0（不是 1，也不是 NaN）。
+    #[test]
+    fn an_empty_take_has_a_zero_length() {
+        let data = MidiTakeData::default();
+        assert_eq!(data.effective_length_sec(), 0.0);
+    }
+
+    /// 原长永远 >= 内容末端：这是「原长是内容长度」的唯一算术表达。
+    #[test]
+    fn the_length_never_falls_below_the_last_note_end() {
+        let mut data = MidiTakeData::new_midi_take(vec![note(0.0, 2.0, 60.0, 0)], 2.0, "x".into());
+        data.length_sec = 0.5;
+        data.normalize();
+        assert_eq!(data.length_sec, 2.0);
+
+        // 更长的显式原长被保留：尾部静音 / 循环留白是合法内容。
+        data.length_sec = 8.0;
+        data.normalize();
+        assert_eq!(data.length_sec, 8.0);
+    }
+
+    /// 追加一个更远的音符之后，原长在同一次 normalize 里被抬到它。
+    #[test]
+    fn a_far_note_raises_the_length_on_normalize() {
+        let mut data = MidiTakeData::new_midi_take(vec![note(0.0, 1.0, 60.0, 0)], 1.0, "x".into());
+        data.notes.push(note(12.0, 13.5, 64.0, 0));
+        data.normalize();
+        assert_eq!(data.length_sec, 13.5);
+    }
+
+    /// 非有限的原长被当成 0，不会把整个时间轴污染成 NaN。
+    #[test]
+    fn a_non_finite_length_is_ignored() {
+        let mut data = MidiTakeData::new_midi_take(vec![note(0.0, 3.0, 60.0, 0)], 3.0, "x".into());
+        data.length_sec = f64::NAN;
+        data.normalize();
+        assert_eq!(data.length_sec, 3.0);
+        data.length_sec = f64::INFINITY;
+        data.normalize();
+        assert_eq!(data.length_sec, 3.0);
     }
 }
 

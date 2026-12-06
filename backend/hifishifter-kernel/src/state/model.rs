@@ -1307,6 +1307,28 @@ impl ClipTake {
         data.normalize();
         data.refresh_hash();
         let content_length = data.effective_length_sec();
+        /*
+         * 【为什么要在覆盖之前取旧原长】source_end_sec 有两种身份：
+         *
+         * 1. **派生投影** —— 它等于旧 take 的原长（新建 / 导入 / 改原长时由本
+         *    函数写入）。
+         * 2. **显式窗口** —— Slip / 倒放 / Loop 把锚点写进去之后，它不再等于原长。
+         *
+         * 只有第 1 种才应该在原长变化时跟着走。判据是「旧 source_end 是否恰好
+         * 等于旧原长」：显式写窗口的路径一定会让它偏离内容长度，所以这个等式
+         * 成立就说明它只是内容长度的一个投影。
+         *
+         * 【不修会怎样】用户把原长从 4 秒改成 8 秒，source_end_sec 仍停在 4 秒；
+         * Loop 的 clip_playback_window_sec / resolveMidiClipWindow 继续读旧窗口，
+         * 于是「原长显示 8 秒、实际还在 4 秒里循环」，画布上的音符与听到的声音错位。
+         */
+        let previous_length = self
+            .midi_take
+            .as_ref()
+            .map(MidiTakeData::effective_length_sec);
+        let source_end_was_derived = previous_length
+            .map(|length| (self.source_end_sec - length).abs() <= 1e-9)
+            .unwrap_or(false);
         self.midi_take = Some(data);
         // 纯 MIDI Take 的 duration_sec 是内容长度投影，不是音频文件时长。
         // 它与 midi_take.length_sec 同源，供 Loop 周期与前端内容时长读取；
@@ -1324,7 +1346,10 @@ impl ClipTake {
              * 音符」时出现：窗口整体跳回内容长度，而用户以为自己只是改了个音高。
              * 同一份「源窗口只有一个写入口」的纪律见 `slipWindow.derivesSourceEnd`。
              */
-            if !self.source_end_sec.is_finite() || self.source_end_sec.abs() <= 1e-9 {
+            if source_end_was_derived
+                || !self.source_end_sec.is_finite()
+                || self.source_end_sec.abs() <= 1e-9
+            {
                 self.source_end_sec = content_length;
             }
         }
@@ -3473,6 +3498,31 @@ mod midi_take_window_tests {
         ));
         assert!((take.source_start_sec + 2.0).abs() < 1e-9, "起点不得被改写");
         assert!((take.source_end_sec - 115.2).abs() < 1e-9, "终点不得被改写");
+    }
+
+    /// 原长变化时，**派生出来的**窗口跟着走（否则 Loop 还在旧周期里）。
+    ///
+    /// 【为什么这条与上一条不矛盾】上一条守的是「显式写过的窗口」；这一条守的是
+    /// 「只是内容长度投影的窗口」。两者的判据是「旧 source_end 是否恰好等于旧原长」。
+    #[test]
+    fn set_midi_take_moves_a_derived_window_with_the_length() {
+        let mut take = take_with_window(0.0, 0.0);
+        take.set_midi_take(MidiTakeData::new_midi_take(
+            vec![note(0.0, 4.0)],
+            4.0,
+            "take".to_string(),
+        ));
+        assert!((take.source_end_sec - 4.0).abs() < 1e-9);
+
+        take.set_midi_take(MidiTakeData::new_midi_take(
+            vec![note(0.0, 8.0)],
+            8.0,
+            "take".to_string(),
+        ));
+        assert!(
+            (take.source_end_sec - 8.0).abs() < 1e-9,
+            "派生的窗口必须跟着原长走，否则 Loop 周期还停在 4 秒"
+        );
     }
 
     /// 窗口**为空**时仍然补默认值：旧工程 / 新建 take 的起点必须能自洽。

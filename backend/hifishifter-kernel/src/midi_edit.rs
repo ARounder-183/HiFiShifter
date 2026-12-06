@@ -48,16 +48,18 @@ pub enum MidiEditOp {
     SetExpression {
         expression: Vec<MidiExpressionEvent>,
     },
-    /// 显式设置**内容长度**（秒）。
+    /// 显式设置 **take 的内容原长**（源域秒）。
     ///
-    /// # 已废弃（deprecated）
+    /// 这是「原长」唯一的写入口。它写的是 `MidiTakeData.length_sec` ——
+    /// **不是** `clip.length_sec`：原长是内容事实（循环周期 / 内容总长），
+    /// 片段长度是放置事实（时间轴上的矩形宽度）。改原长不移动片段边界，
+    /// 改片段长度也不改原长；两者只在 Loop 播放窗口里通过
+    /// `clip_playback_window_sec` 发生关系。
     ///
-    /// 片段边界由 `clip.length_sec` 拥有（见 `TimelineState::patch_clip_state` 与前端
-    /// `midiItemTarget`）。这个变体只为**读旧撤销记录**而保留：前端不再发送它，
-    /// 新代码也不该再发 —— 要改片段长度请走 `set_clip_state`。
-    ///
-    /// 【为什么保留变体而不删除】撤销记录里可能已经有它；删掉枚举项会让一份旧工程的
-    /// 撤销栈在反序列化时整体失败（用户丢掉全部历史）。
+    /// 【为什么低于内容末端会被抬高】`MidiTakeData::normalize` 把原长收敛到
+    /// `max(显式原长, 最后一个音符末端)`。允许更短会造出「原长 4 秒、却有一个
+    /// 12 秒的音符」的 take：Loop 周期 4 秒，12 秒的音符永远落在循环外，试听里
+    /// 听不到，而画布上它明明在。
     SetLength { length_sec: f64 },
     /// 设置内容名称。
     SetName { name: String },
@@ -515,15 +517,49 @@ mod tests {
         assert!(error.contains("out of range"));
     }
 
+    /// 原长 = max(显式原长, 内容末端)：收短到内容末端之下会被抬回来。
+    ///
+    /// 【为什么不允许更短】更短的原长 = 更短的循环周期。一个 3 秒的音符落在
+    /// 1 秒的循环里，就永远只能听到第一秒，剩下的两秒在画布上却还在 ——
+    /// 「看不见的截断」比「不能收得更短」糟糕得多。
     #[test]
-    fn set_length_can_shrink_below_note_end_but_normalize_keeps_it() {
+    fn set_length_below_the_content_end_is_raised_to_the_content_end() {
         let base = data(vec![note(0.0, 3.0, 60.0)]);
         let next = apply_patch(
             &base,
             &patch(vec![MidiEditOp::SetLength { length_sec: 1.0 }]),
         )
         .unwrap();
-        assert_eq!(next.length_sec, 1.0);
+        assert_eq!(next.length_sec, 3.0);
+    }
+
+    /// 原长可以比内容更长（尾部静音 / 循环留白），而且这是唯一能变长的路径。
+    #[test]
+    fn set_length_above_the_content_end_is_kept() {
+        let base = data(vec![note(0.0, 3.0, 60.0)]);
+        let next = apply_patch(
+            &base,
+            &patch(vec![MidiEditOp::SetLength { length_sec: 8.0 }]),
+        )
+        .unwrap();
+        assert_eq!(next.length_sec, 8.0);
+        assert_eq!(next.notes.len(), 1);
+    }
+
+    /// 写入一个更远的音符会把原长一起抬起来（同一次 patch，无需第二次调用）。
+    #[test]
+    fn inserting_a_far_note_raises_the_length() {
+        let base = data(vec![note(0.0, 1.0, 60.0)]);
+        let before = base.length_sec;
+        assert!(before < 11.0, "夹具的原长必须短于新音符末端");
+        let next = apply_patch(
+            &base,
+            &patch(vec![MidiEditOp::InsertNotes {
+                notes: vec![note(9.0, 11.0, 64.0)],
+            }]),
+        )
+        .unwrap();
+        assert_eq!(next.length_sec, 11.0);
     }
 
     #[test]
