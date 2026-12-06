@@ -475,13 +475,16 @@ export function useLiveParamEditing(args: {
                         }
                     }
                     invalidate();
-                    await paramsApi.restoreParamFrames(
+                    const restoreResult = await paramsApi.restoreParamFrames(
                         trackId,
                         editParam,
                         minF,
                         maxF - minF + 1,
                         true,
                     );
+                    if (!restoreResult?.ok) {
+                        throw new Error("restore_param_frames rejected the stroke");
+                    }
                     // 提交成功：保留覆盖层，等快照带上还原后的值再撤下
                     //（见 markLiveEditCommitted）。失败路径由下方 catch 清掉。
                     markLiveEditCommitted();
