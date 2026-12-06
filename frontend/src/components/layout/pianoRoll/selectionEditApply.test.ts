@@ -132,6 +132,55 @@ describe("applySelectionEditWithEdgeSmoothing", () => {
         expect(written).toEqual(new Array<number>(20).fill(62));
     });
 
+    it("★ 回归：edited 全 false 的原始曲线，变换必须真的写回", async () => {
+        /*
+         * 分析出来的 pitch 曲线 `pitch_edit` 恒 0、`edited` 全 false。旧实现把
+         * `present` 直接复制旧掩码 ⇒ 选区移调算出的新值一个都没写回，函数却
+         * 返回 true（"只要没手画过，选区变换就没有效果"）。
+         */
+        mockedGet.mockResolvedValue({
+            ok: true,
+            edit: new Array<number>(10).fill(60),
+            edited: new Array<boolean>(10).fill(false),
+            frame_period_ms: 5,
+        } as unknown as ParamFramesPayload);
+        const ok = await applySelectionEditWithEdgeSmoothing({
+            trackId: "t1",
+            param: "pitch",
+            startFrame: 0,
+            frameCount: 10,
+            framePeriodMs: 5,
+            smoothnessPercent: 0,
+            editSelection: (vals) => vals.map((v) => v + 2),
+            isEditable: pitchEditable,
+        });
+        expect(ok).toBe(true);
+        const [, , , written, , present] = mockedSet.mock.calls[0];
+        expect(written[0]).toBe(62);
+        expect(present.every(Boolean)).toBe(true);
+    });
+
+    it("★ 回归：未改动的帧不得被物化成显式编辑（present 保持 false）", async () => {
+        mockedGet.mockResolvedValue({
+            ok: true,
+            edit: new Array<number>(10).fill(60),
+            edited: new Array<boolean>(10).fill(false),
+            frame_period_ms: 5,
+        } as unknown as ParamFramesPayload);
+        await applySelectionEditWithEdgeSmoothing({
+            trackId: "t1",
+            param: "pitch",
+            startFrame: 0,
+            frameCount: 10,
+            framePeriodMs: 5,
+            smoothnessPercent: 0,
+            editSelection: (vals) => vals,
+            isEditable: pitchEditable,
+        });
+        const present = mockedSet.mock.calls[0][5] as boolean[];
+        expect(present.every((flag) => flag === false)).toBe(true);
+    });
+
     it("缺省延拓（量化类）：选区外按边界帧实际 delta 常数延拓", async () => {
         mockedGet.mockResolvedValue(asPayload(new Array<number>(30).fill(60)));
         // 模拟量化：选区前半 +2、后半不动 → 左边界 delta=+2，右边界 delta=0

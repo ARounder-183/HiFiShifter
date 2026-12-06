@@ -155,17 +155,26 @@ export async function applySelectionEditWithEdgeSmoothing(
         });
     }
 
-    // 【默认保留，显式写值可豁免】变换类操作（平滑/量化/移调/±shift）对
-    // "未画帧"的语义是"没动它" → 写回哨兵；而"设置值"这类**显式写常量**的
-    // 操作，用户意图就是把整个选区写成该值（与 pitch 的 setPitch 物化 0 哨兵
-    // 之外的帧同一口径），由调用方传 `preserveDynSentinels: false` 豁免。
+    /*
+     * 显式编辑位图：未编辑帧不写回，避免把基线原值物化成用户编辑。
+     *
+     * 【必须包含"本次变换改变了值"的帧】只看旧的 `edited` 掩码会让整类操作
+     * 静默失效：分析出来的 pitch 曲线（`pitch_edit = 0`）在 `edited` 里全是
+     * false，用户框选后移调 / 量化 / 平滑，新值算出来了、`present` 却全 false
+     * —— 后端把这些帧按"未编辑"写回哨兵，画面与声音都不变，函数还返回 true。
+     * 于是"只要没手画过，选区变换就没有效果"。
+     *
+     * 【为什么在 restoreDynSentinels 之前算】哨兵帧在写回前会被替换成
+     * `DYN_FOLLOW_ORIG`（−1）；若在替换后比较，每一帧都"变了"，整窗的
+     * "沿用原声"都会被物化成显式编辑（正是 restoreDynSentinels 要避免的）。
+     */
+    const editedMask = payload.edited ?? new Array<boolean>(editedDense.length).fill(true);
+    const present = editedDense.map(
+        (value, index) => editedMask[index] === true || value !== beforeDense[index],
+    );
     if (preserveDynSentinels && isDynParam(param)) {
         restoreDynSentinels(editedDense, (payload as ParamFramesPayload).edit_sentinel);
     }
-
-    // 显式编辑位图：未编辑帧不写回，避免把基线原值物化成用户编辑。
-    const editedMask = payload.edited ?? new Array<boolean>(editedDense.length).fill(true);
-    const present = editedDense.map((_, index) => editedMask[index] === true);
     await paramsApi.setParamFrames(
         trackId,
         param,
