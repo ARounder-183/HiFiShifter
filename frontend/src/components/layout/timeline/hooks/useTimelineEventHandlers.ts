@@ -37,6 +37,7 @@ import {
 import { getActiveSurface } from "../../../../features/uiFocus/focusSurface";
 import { resolveHorizontalWheelZoom } from "../runtime/timelineScrollRange";
 import { gridStepBeats, MIN_PX_PER_SEC, MAX_PX_PER_SEC } from "../";
+import { beatToSec, secToBeat } from "../../../../utils/tempoMap";
 import { computeFocusCursorScrollLeft } from "../../../../utils/autoFollowScroll";
 import { resolveTimelineMinPxPerSec } from "../runtime/timelineZoomBounds";
 import { resolveScrollableProjectSec } from "../../../../features/session/projectBoundary";
@@ -364,10 +365,18 @@ export function useTimelineEventHandlers(args: UseTimelineEventHandlersArgs): vo
                 (e as CustomEvent<{ direction?: number }>).detail?.direction ?? 0,
             );
             if (!direction) return;
-            const stepSec =
-                gridStepBeats(sessionRef.current.grid) * (60 / Math.max(1, sessionRef.current.bpm));
-            const current = Number(sessionRef.current.playheadSec ?? 0) || 0;
-            const next = Math.max(0, current + Math.sign(direction) * stepSec);
+            const session = sessionRef.current;
+            const stepBeats = gridStepBeats(session.grid);
+            const fallbackBpm = Math.max(1, session.bpm);
+            const current = Math.max(0, Number(session.playheadSec ?? 0) || 0);
+            /*
+             * 步长是**拍**，必须经 Tempo Map 换算。直接乘工程基准 BPM 只在
+             * 单段恒定速度下成立：播放头位于 120 BPM 段、工程基准 60 BPM 时，
+             * 一个 1/4 步只走了半拍（反方向则走两倍）。
+             */
+            const currentBeat = secToBeat(session.tempoMap, current, fallbackBpm);
+            const nextBeat = Math.max(0, currentBeat + Math.sign(direction) * stepBeats);
+            const next = Math.max(0, beatToSec(session.tempoMap, nextBeat, fallbackBpm));
             dispatch(setPlayheadSec(next));
             void dispatch(seekPlayhead(next));
         }
