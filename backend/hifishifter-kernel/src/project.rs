@@ -1262,7 +1262,7 @@ mod load_migration_tests {
             );
             assert_eq!(take.duration_frames, Some(1_526_332), "{label}");
             assert_eq!(take.source_sample_rate, Some(48_000), "{label}");
-            assert_eq!(take.loop_enabled, true, "{label}");
+            assert!(take.loop_enabled, "{label}");
             assert_eq!(take.channel_mode, 2, "{label}");
             assert_eq!(take.source_channels, Some(2), "{label}");
             assert_eq!(
