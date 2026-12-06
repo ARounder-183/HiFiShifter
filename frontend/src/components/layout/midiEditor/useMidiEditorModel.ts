@@ -1653,7 +1653,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     );
     const playheadInClip = readPlayheadInClip();
     const readPlayheadSourceSec = React.useCallback(
-        () => (clip ? projectToSource(clip, playheadSecRef.current) : null),
+        (projectSec: number = playheadSecRef.current) =>
+            clip ? projectToSource(clip, projectSec) : null,
         [clip, playheadSecRef],
     );
     // 缩放锚点（见 `readPlayheadSourceSecForZoom`）：此刻起读到的就是真实播放头。

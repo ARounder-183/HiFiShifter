@@ -57,7 +57,8 @@ export const MidiPlayheadDriver = React.memo(function MidiPlayheadDriver({
     laneLineRef,
 }: {
     visualPlayheadSecRef: React.MutableRefObject<number>;
-    readPlayheadSourceSec: () => number | null;
+    /** 工程域秒 → 源域秒；省略时读 store 镜像（视口重绘路径）。 */
+    readPlayheadSourceSec: (projectSec?: number) => number | null;
     readViewport: () => MidiViewport;
     subscribeViewport: (listener: () => void) => () => void;
     autoScrollTo: (sec: number, mode: AutoScrollMode) => void;
@@ -84,21 +85,24 @@ export const MidiPlayheadDriver = React.memo(function MidiPlayheadDriver({
     const transportAdvancing = isTransportAdvancing(transport);
 
     /** 把当前视觉播放头写进标尺线、lane 线与叠加层（同一帧、同一个判据）。 */
-    const sync = React.useCallback(() => {
-        const sourceSec = readPlayheadSourceSec();
-        const view = readViewport();
-        overlayRef.current?.draw(sourceSec);
-        const place = planMidiPlayhead({
-            sourceSec,
-            pxPerSec: view.pxPerSec,
-            scrollLeftPx: view.scrollLeftPx,
-            viewportWidthPx: view.viewportWidthPx,
-            dpr: readDevicePixelRatio(),
-        });
-        applyPlayheadDom(rulerLineRef.current, place);
-        applyPlayheadDom(rulerHeadRef.current, place);
-        applyPlayheadDom(laneLineRef?.current ?? null, place);
-    }, [laneLineRef, overlayRef, readPlayheadSourceSec, readViewport, rulerHeadRef, rulerLineRef]);
+    const sync = React.useCallback(
+        (projectSec?: number) => {
+            const sourceSec = readPlayheadSourceSec(projectSec);
+            const view = readViewport();
+            overlayRef.current?.draw(sourceSec);
+            const place = planMidiPlayhead({
+                sourceSec,
+                pxPerSec: view.pxPerSec,
+                scrollLeftPx: view.scrollLeftPx,
+                viewportWidthPx: view.viewportWidthPx,
+                dpr: readDevicePixelRatio(),
+            });
+            applyPlayheadDom(rulerLineRef.current, place);
+            applyPlayheadDom(rulerHeadRef.current, place);
+            applyPlayheadDom(laneLineRef?.current ?? null, place);
+        },
+        [laneLineRef, overlayRef, readPlayheadSourceSec, readViewport, rulerHeadRef, rulerLineRef],
+    );
 
     // 滚动 / 缩放 / 尺寸变化：同一帧重写位置，保证标尺线不落后于内容。
     // 依赖只写稳定的 useCallback 成员（不要传整个 viewportApi —— 它每次渲染都是新对象）。
@@ -118,10 +122,11 @@ export const MidiPlayheadDriver = React.memo(function MidiPlayheadDriver({
 
     const onFrame = React.useCallback(
         (visualPlayheadSec: number) => {
-            void visualPlayheadSec;
-            sync();
+            // 用共享视觉时钟的 60fps 值，而不是 33Hz store 镜像：
+            // 否则标尺线/画布和自动滚屏都会按采样步进，播放时可见抖动。
+            sync(visualPlayheadSec);
             if (transport.autoScrollEnabled && transport.isPlaying) {
-                const sourceSec = readPlayheadSourceSec();
+                const sourceSec = readPlayheadSourceSec(visualPlayheadSec);
                 // 自动滚屏的秒域必须是**源域**：工程播放头映射不进片段时不滚。
                 if (sourceSec != null) {
                     autoScrollTo(sourceSec, transport.autoScrollMode);
