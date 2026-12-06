@@ -192,6 +192,20 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
     const snapshotRef = React.useRef<MidiTakeSnapshot | null>(null);
     const requestSeqRef = React.useRef(0);
     /**
+     * 当前绑定键的同步镜像。
+     *
+     * 【为什么需要】`refreshTake` / `flushCommit` 是可能在旧 render 的闭包里
+     * 收尾的异步函数；绑定切走后，它们捕获的 `bindingKey` 已经过期。只比较
+     * 请求序号不够 —— 空绑定分支在旧实现里根本不推进序号，于是旧 clip 的
+     * 响应会把音符写进新绑定。
+     */
+    const bindingKeyRef = React.useRef(bindingKey);
+    bindingKeyRef.current = bindingKey;
+    /** 指向最新一次 render 的 `refreshTake`，供旧闭包在写收尾时触发正确的重读。 */
+    const refreshTakeRef = React.useRef<
+        ((options?: { silent?: boolean; centerOnFirstOpen?: boolean }) => Promise<void>) | null
+    >(null);
+    /**
      * 写请求序号：**只有最新一次写**可以改 confirmed。
      *
      * 【为什么读的序号不够】旧实现给读加了序号，写却没有：用户在 IPC 在途时按
@@ -340,21 +354,33 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
                 return;
             }
             if (!clipId || !isMidiClip) {
+                // 空绑定也必须推进两个序号：否则上一个 clip 的在途读/写仍会被
+                // 当成"最新"，把已卸载绑定的音符写回画布。
+                requestSeqRef.current += 1;
+                writeSeqRef.current.invalidate();
                 snapshotRef.current = null;
                 commitConfirmed([], null);
                 applySelection(new Set(), false);
                 setSnapshot(null);
+                setPreviewDraft(null);
+                setPendingEdit(null);
+                setBusy(false);
                 setPhase("idle");
                 return;
             }
+            const requestBinding = bindingKey;
             const requestId = requestSeqRef.current + 1;
             requestSeqRef.current = requestId;
-            const hadSnapshot = snapshotRef.current != null;
+            const currentSnapshot = snapshotRef.current;
+            const hadSnapshot =
+                currentSnapshot?.clipId === clipId &&
+                (currentSnapshot?.takeId ?? "") === (takeId ?? "");
             setPhase(hadSnapshot || options.silent ? "refreshing" : "opening");
             if (!options.silent) showError("");
             try {
                 const result = await paramsApi.getMidiTake(clipId, takeId || null);
-                if (requestSeqRef.current !== requestId) return;
+                if (requestSeqRef.current !== requestId || bindingKeyRef.current !== requestBinding)
+                    return;
                 if (!result.ok || !result.snapshot) {
                     reportFailure(result.error ?? "midi_take_unavailable");
                     if (!hadSnapshot) {
@@ -398,10 +424,12 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
                     }
                 }
             } catch (cause) {
-                if (requestSeqRef.current !== requestId) return;
+                if (requestSeqRef.current !== requestId || bindingKeyRef.current !== requestBinding)
+                    return;
                 reportFailure(cause);
             } finally {
-                if (requestSeqRef.current === requestId) setPhase("ready");
+                if (requestSeqRef.current === requestId && bindingKeyRef.current === requestBinding)
+                    setPhase("ready");
             }
         },
         [
@@ -421,6 +449,8 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
             takeId,
         ],
     );
+    // 旧闭包（在途写收尾）必须调用**当前绑定**的 refreshTake，而不是自己捕获的那份。
+    refreshTakeRef.current = refreshTake;
 
     /*
      * 绑定：**打开一次**。
@@ -432,11 +462,20 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
     React.useEffect(() => {
         if (openBindingRef.current === bindingKey) return;
         openBindingRef.current = bindingKey;
+        /*
+         * 绑定切走：旧绑定的在途读/写一律作废。空绑定分支尤其不能只清 UI ——
+         * 它不经过 `refreshTake`，旧请求序号不变，旧响应回来仍会通过检查。
+         */
+        requestSeqRef.current += 1;
+        writeSeqRef.current.invalidate();
+        setBusy(false);
+        setPendingEdit(null);
         if (!bindingKey || !isMidiClip) {
             snapshotRef.current = null;
             commitConfirmed([], null);
             applySelection(new Set(), false);
             setSnapshot(null);
+            setPreviewDraft(null);
             setPhase("idle");
             return;
         }
@@ -448,8 +487,25 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
             void refreshTake({ silent: true });
             return;
         }
+        /*
+         * 新绑定没有缓存：必须先把旧绑定的快照清掉。否则 `hadSnapshot` 为 true，
+         * 旧音符会继续显示/可编辑，甚至让 `beginCommit` 拿旧快照去提交。
+         */
+        snapshotRef.current = null;
+        setSnapshot(null);
+        commitConfirmed([], null);
+        applySelection(new Set(), false);
+        setPreviewDraft(null);
         void refreshTake({ centerOnFirstOpen: true });
-    }, [applySelection, applySnapshot, bindingKey, commitConfirmed, isMidiClip, refreshTake]);
+    }, [
+        applySelection,
+        applySnapshot,
+        bindingKey,
+        commitConfirmed,
+        isMidiClip,
+        refreshTake,
+        setPendingEdit,
+    ]);
 
     React.useEffect(
         () => () => {
@@ -594,7 +650,9 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
                 if (writeSeqRef.current.isCurrent(token.writeSeq)) setBusy(false);
                 if (deferredRefreshRef.current) {
                     deferredRefreshRef.current = false;
-                    void refreshTake({ silent: true });
+                    // 用最新闭包：绑定可能在写期间已经切走，旧闭包会把旧快照
+                    // 写回新绑定。
+                    void refreshTakeRef.current?.({ silent: true });
                 }
             }
         },
