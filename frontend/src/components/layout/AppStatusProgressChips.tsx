@@ -15,6 +15,8 @@ import { useSyncExternalStore } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { useAppSelector } from "../../app/hooks";
+import { selectFolderImportProgress } from "../../features/session/interactionSlice";
+import { useRenderStatus } from "../../features/ara/useRenderStatus";
 import { AppStatusChip } from "../../ui";
 import { appStatusProgressBus } from "../../utils/appStatusProgressBus";
 
@@ -25,7 +27,8 @@ export function AppStatusProgressChips() {
         appStatusProgressBus.getSnapshot,
         appStatusProgressBus.getSnapshot,
     );
-    const renderingActive = useAppSelector((state) => state.session.playbackRenderingActive);
+    const render = useRenderStatus();
+    const folderImport = useAppSelector(selectFolderImportProgress);
 
     return (
         <>
@@ -46,20 +49,32 @@ export function AppStatusProgressChips() {
                         : ""}
                 </AppStatusChip>
             ) : null}
-            {status.folderImport.active ? (
+            {folderImport.active ? (
                 <AppStatusChip tone="accent">
                     {t("status_importing_folder")}
-                    {status.folderImport.total > 0
-                        ? ` ${status.folderImport.done}/${status.folderImport.total}`
-                        : ""}
+                    {folderImport.total > 0 ? ` ${folderImport.done}/${folderImport.total}` : ""}
                 </AppStatusChip>
             ) : null}
-            {renderingActive ? (
-                <AppStatusChip tone="accent">
+            {/* 【百分比只在这一处】右侧 PluginApplyStatus 只说「你听到的是不是当前
+                编辑」，不再拼百分比（见那里的说明）。同一件事在两处重复会把状态栏
+                撑成一条跑道，而两处判据一旦分叉就会出现"左边 40% 右边 100%"。 */}
+            {/* 【为什么不再按 `stale` 让位】旧实现在 stale 时把左侧藏起来，指望右侧
+                说"正在合成 N%" —— 而右侧那条百分比只在 `audible_state === "stale"`
+                时才会出现，那个分支在 ARA 下**恒不成立**（有快照就永远不是 stale）。
+                两边都不显示，于是"渲染中"完全没有百分比。现在百分比归左侧，与
+                stale 无关。 */}
+            {render.active ? (
+                <AppStatusChip
+                    // 【必须跟随强调色】状态片是「本插件正在工作」的提示，颜色语义与
+                    // 拉伸 / 波形分析 / 导入完全一致：用户自定义的强调色。
+                    tone="accent"
+                    tooltip={render.pluginMode ? t("plugin_render_background_hint") : undefined}
+                >
                     {t("common_rendering")}
-                    {status.renderingProgress != null
-                        ? ` ${Math.round(status.renderingProgress * 100)}%`
-                        : ""}
+                    {/* 【0% 是真读数】`null` 才是"没有进度可报"（Capture 没有进度
+                        回调；发布阶段也不报）。把 0 也藏起来，等于让"刚开始"与
+                        "不知道"长得一模一样 —— 而后者才是异常。 */}
+                    {render.progress != null ? ` ${Math.round(render.progress * 100)}%` : ""}
                 </AppStatusChip>
             ) : null}
         </>

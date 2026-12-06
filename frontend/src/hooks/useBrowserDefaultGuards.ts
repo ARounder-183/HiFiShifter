@@ -55,7 +55,10 @@ export function useBrowserDefaultGuards(): void {
                 linuxRightButtonDown = true;
             }
         };
-        let linuxDeferredDispatchTimer: number | null = null;
+        // 未决的延迟派发句柄统一收进 Set：第二次 flush 不能覆盖第一次的句柄 ——
+        // 单变量写法下旧句柄既取消不了，回调里 `= null` 还会把新句柄清掉，
+        // 卸载清理就再也碰不到它（向已拆除的事件树重放合成 contextmenu）。
+        const linuxDeferredDispatchTimers = new Set<number>();
         const flushLinuxDeferredContextMenu = () => {
             const pending = linuxDeferredContextMenu;
             linuxDeferredContextMenu = null;
@@ -63,8 +66,8 @@ export function useBrowserDefaultGuards(): void {
             if (!pending) return;
             // 句柄要留在 effect 里：卸载时清掉这拍延迟派发，避免向已拆除的
             // 事件树重放合成 contextmenu（StrictMode 双挂载窗口尤其如此）。
-            linuxDeferredDispatchTimer = window.setTimeout(() => {
-                linuxDeferredDispatchTimer = null;
+            const timer = window.setTimeout(() => {
+                linuxDeferredDispatchTimers.delete(timer);
                 const clientX = pending.clientX;
                 const clientY = pending.clientY;
                 let target = pending.target;
@@ -83,6 +86,7 @@ export function useBrowserDefaultGuards(): void {
                     }),
                 );
             }, 0);
+            linuxDeferredDispatchTimers.add(timer);
         };
         const cancelLinuxDeferredContextMenu = () => {
             linuxDeferredContextMenu = null;
@@ -192,14 +196,28 @@ export function useBrowserDefaultGuards(): void {
         }
 
         function altKeyDown(e: KeyboardEvent) {
-            if (e.key !== "Alt") isModifierRef.current = true;
+            // 新的一次 Alt 按下即重置"被当作修饰键用过"：旗标的生命周期必须钉在
+            // 单次 Alt 按下-松开区间内，跨 chord 残留会把下一次"单击 Alt"误判成
+            // 修饰键用法（见 altKeyUp）。
+            if (e.key === "Alt") {
+                isModifierRef.current = false;
+            } else {
+                isModifierRef.current = true;
+            }
         }
 
         function altKeyUp(e: KeyboardEvent) {
-            if (e.key === "Alt" && !isModifierRef.current) {
-                e.preventDefault();
+            if (e.key === "Alt") {
+                // 只在 Alt 自己的 keyup 上做判定并复位。此前在【每个】keyup 末尾
+                // 复位，于是 Alt+A 按常见顺序（先松 A、后松 Alt）松开时，A 的
+                // keyup 抢先把旗标清掉，Alt keyup 把"当过修饰键"误判成"单击"。
+                if (!isModifierRef.current) {
+                    e.preventDefault();
+                }
+                isModifierRef.current = false;
             }
-            isModifierRef.current = false;
+            // 非 Alt 键的 keyup 不碰旗标：它既可能是 Alt chord 的一员（先松成员、
+            // 后松 Alt），也可能是普通输入 —— 都不该提前结束本次 chord 的判定。
         }
 
         window.addEventListener("keydown", altKeyDown, true);
@@ -237,9 +255,10 @@ export function useBrowserDefaultGuards(): void {
                 window.removeEventListener("pointerup", handleLinuxPointerUp, true);
                 window.removeEventListener("pointercancel", cancelLinuxDeferredContextMenu, true);
             }
-            if (linuxDeferredDispatchTimer !== null) {
-                window.clearTimeout(linuxDeferredDispatchTimer);
+            for (const timer of linuxDeferredDispatchTimers) {
+                window.clearTimeout(timer);
             }
+            linuxDeferredDispatchTimers.clear();
             document.removeEventListener("contextmenu", preventContextMenu, true);
             disposeRightDragContextMenuGuard();
             document.removeEventListener("selectstart", preventNativeTextSelection, true);

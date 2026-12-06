@@ -1,12 +1,142 @@
 //! 捕获通路：渲染输入、准备作业、输出仲裁与读数。
 use super::*;
 
+/// `[click]` 读数的合并窗口（不可归因的那一半）。
+///
+/// 【为什么是 5 s】它们描述的是内容，不是故障；人看日志时问的是"这一段里有没有
+/// 异常"，5 秒的粒度正好匹配一次渲染的尺度。窗口里保留**最强**的一条，位置仍在
+/// 行里，所以放大窗口不损失定位。
+const CLICK_READOUT_WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// `[click]` 证据的合并窗口（可归因的那一半）。
+///
+/// 【为什么只有 1 s】证据要回答的是"这一下在第几秒"。窗口越短，留在手里的位置越
+/// 多；而 1 s 已经足够把"每一块都中招"这种系统性缺陷压成一行计数。
+const CLICK_BLAME_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// 事件停下这么久就把桶冲出去。
+///
+/// 【为什么必须有】一次渲染的最后一次点击落在窗口末尾时，等不到窗口结束就会随
+/// 会话一起消失 —— 而"最后那一下有没有咔"恰恰是最常被问的问题。
+const CLICK_READOUT_QUIET: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// 一桶待输出的 `[click]` 读数：同类、同归因结论。
+#[derive(Default)]
+struct ClickBucket {
+    /// 桶里第一条的时刻（窗口从它算起）。
+    since: Option<std::time::Instant>,
+    /// 最近一条的时刻（"安静了多久"从它算起）。
+    touched: Option<std::time::Instant>,
+    /// 桶里一共几条。
+    count: u32,
+    /// 桶里最强的一条：severity 与读数主体。
+    best: Option<(f32, String)>,
+}
+
+/// `[click]` 读数按（类别 × 归因）合并的累加器。**只在非实时线程上使用**。
+///
+/// 【为什么合并而不是限流】限流会丢掉"第一条之后的全部位置"，而排查"咔"要的正是
+/// 位置。合并把同一窗口里的 N 条压成一行，但仍留着最强那条的完整读数 —— 计数回答
+/// "有多少"，正文回答"在哪一下"。
+#[derive(Default)]
+pub(super) struct ClickReadout {
+    buckets: [ClickBucket; crate::render::click::ClickClass::COUNT * 2],
+}
+
+impl ClickReadout {
+    /// 记一条读数（非实时线程）。
+    pub(super) fn push(
+        &mut self,
+        report: crate::render::click::ClickReport,
+        now: std::time::Instant,
+    ) {
+        let index = report.class.index() * 2 + usize::from(report.blamed);
+        let Some(bucket) = self.buckets.get_mut(index) else {
+            return;
+        };
+        bucket.count = bucket.count.saturating_add(1);
+        if bucket.since.is_none() {
+            bucket.since = Some(now);
+        }
+        bucket.touched = Some(now);
+        // "更强"的留下：同一条读数里 severity 越大越说明问题（见 ClickReport）。
+        if bucket
+            .best
+            .as_ref()
+            .is_none_or(|(severity, _)| report.severity >= *severity)
+        {
+            bucket.best = Some((report.severity, report.body));
+        }
+    }
+
+    /// 取走到期的桶，每桶一行。
+    ///
+    /// 行的形状：只有一条时与逐条输出完全一致（`[click] envelope ratio=… block=…`），
+    /// 多条时前面加 `xN in T`，正文前标 `worst:`。
+    pub(super) fn flush_due(&mut self, now: std::time::Instant) -> Vec<(log::Level, String)> {
+        let mut out = Vec::new();
+        for (index, bucket) in self.buckets.iter_mut().enumerate() {
+            let (Some(since), Some(touched)) = (bucket.since, bucket.touched) else {
+                continue;
+            };
+            let blamed = index % 2 == 1;
+            let window = if blamed {
+                CLICK_BLAME_WINDOW
+            } else {
+                CLICK_READOUT_WINDOW
+            };
+            let aged = now.duration_since(since) >= window;
+            let quiet = now.duration_since(touched) >= CLICK_READOUT_QUIET;
+            if !aged && !quiet {
+                continue;
+            }
+            let Some((_, body)) = bucket.best.take() else {
+                *bucket = ClickBucket::default();
+                continue;
+            };
+            let class = crate::render::click::ClickClass::ALL
+                .get(index / 2)
+                .copied()
+                .unwrap_or(crate::render::click::ClickClass::Envelope);
+            let line = if bucket.count <= 1 {
+                format!("[click] {} {body}", class.as_str())
+            } else {
+                format!(
+                    "[click] {} x{} in {:.1}s worst: {body}",
+                    class.as_str(),
+                    bucket.count,
+                    now.duration_since(since).as_secs_f32(),
+                )
+            };
+            let level = if blamed {
+                log::Level::Warn
+            } else {
+                log::Level::Debug
+            };
+            out.push((level, line));
+            *bucket = ClickBucket::default();
+        }
+        out
+    }
+}
+
 /// `[capture] ctx` 在形状不变时补一行的间隔。
 ///
 /// 【为什么要有它】这一行的去重键不含位置（位置一直在走 ⇒ 按整行去重等于每块一行，
 /// 现场日志里它占 10162/26617 行）。但位置是用户真正想看的那一栏，所以形状不变时
 /// 也要定期补一行 —— 10 秒足够让人看见"宿主把位置钉在 7.375 s"，又不至于刷屏。
 const CONTEXT_SUMMARY_MS: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Capture 渲染输入的版本键：`(素材代次, 编辑代次, 带不带用户曲线)`。
+///
+/// 【为什么必须只有一份实现】版本闸（`capture_prepare_job_inner`）、离线就绪读数
+/// （`capture_offline_ready`）与空转预检（`capture_render_up_to_date`）答的是同一个
+/// 问题：“这份输入还需要准备吗”。三处各写一个位运算表达式，改版本键时漏掉任何
+/// 一处，预检就会与真闸对不上 —— 该重算的被跳过（用户听到旧曲线），不该重算的在
+/// 空转。`with_curves` 位的存在理由见 `capture_render_input` 的文档。
+fn capture_render_version(revision: u64, edit: u64, with_curves: bool) -> u64 {
+    revision ^ (edit << 32) ^ if with_curves { 0 } else { 1 << 63 }
+}
 
 impl ExtensionOwner {
     /// Capture 形态的渲染准备（不经过 ARA 文档）。
@@ -88,10 +218,14 @@ impl ExtensionOwner {
                 }
             }
         }
+        // 【这句日志此前是错的】它写"the material domain starts at project time 0"，
+        // 而片段在工程 28.000 s 的工程里素材域明明从 28.000 s 开始。真正被裁掉的只有
+        // **负**工程时间（`start_sec < 0`）—— 那是 pre-roll，宿主的时间轴里没有它。
+        // 一句错误的注释会让人以为"裁到 0"是设计，而它正是"非零起点整段偏移"的诱因。
         let trimmed = crate::capture::timeline::clamp_timeline_to_project(&mut timeline);
         if trimmed > 0 {
             log::warn!(
-                "[capture] removed pre-roll from {trimmed} clip(s) before rendering; the material domain starts at project time 0"
+                "[capture] trimmed {trimmed} clip(s) that started before project time 0;                  every remaining clip keeps its own start"
             );
         }
         let input = super::input::RenderInput {
@@ -105,6 +239,7 @@ impl ExtensionOwner {
             // 那个问题（见 `render/input.rs::mix_interleaved` 的第一支）。
             clip_parameters: std::collections::BTreeMap::new(),
             window: None,
+            gain_scope: hifishifter_kernel::gain::GainScope::HostOwned,
         };
         Ok(Some((revision, edit, with_curves, input)))
     }
@@ -128,23 +263,33 @@ impl ExtensionOwner {
         }
     }
 
-    pub(crate) fn capture_prepare_job(
+    pub fn capture_prepare_job(
         &self,
         cancel: Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<(), String> {
-        // 【离线块之后的实时准备也必须带曲线】宿主可能用 setup mode=0 进入离线
-        // 预览（VEGAS 的“应用非实时事件 FX”就是一例）。只看 setup mode 会漏掉；
-        // `offline_pass_active` 由第一个 mode=2 块置位，随后 actor 的普通准备
-        // 就必须走 require_curves 版本，不能再发布“只有几何”的快照。
-        let require_curves = self.offline_pass_active()
-            || self.processing_pass.is_preview()
-            || self.setup_process_mode() == 2;
+        let require_curves = self.capture_prepare_wants_curves();
         if require_curves {
             if let Some(session) = self.capture_session_if_initialized() {
                 session.request_reload();
             }
         }
         self.capture_prepare_job_inner(cancel, require_curves)
+    }
+
+    /// 这一轮实时准备要不要**带用户曲线**。
+    ///
+    /// 【离线块之后的实时准备也必须带曲线】宿主可能用 setup mode=0 进入离线
+    /// 预览（VEGAS 的“应用非实时事件 FX”就是一例）。只看 setup mode 会漏掉；
+    /// `offline_pass_active` 由第一个 mode=2 块置位，随后 actor 的普通准备
+    /// 就必须走 require_curves 版本，不能再发布“只有几何”的快照。
+    ///
+    /// 【为什么单独成方法】渲染的**空转预检**（`capture_render_up_to_date`）必须与
+    /// 真正执行时的 `require_curves` 判定完全一致，否则“预检说空转、执行说要等”
+    /// 会各自漂移 —— 唯一的定义只有一份。
+    pub(crate) fn capture_prepare_wants_curves(&self) -> bool {
+        self.offline_pass_active()
+            || self.processing_pass.is_preview()
+            || self.setup_process_mode() == 2
     }
 
     /// 离线准备：**要求**这一份结果带着用户曲线（见 `capture_render_input`）。
@@ -170,9 +315,61 @@ impl ExtensionOwner {
         if !with_curves {
             return Ok(false);
         }
-        let version = revision ^ (edit << 32);
-        Ok(self.capture_prepared.load(Ordering::Acquire) == version
+        Ok(self.capture_prepared.load(Ordering::Acquire)
+            == capture_render_version(revision, edit, with_curves)
             && self.snapshots.iter().all(|snapshot| snapshot.is_ready()))
+    }
+
+    /// 这一轮渲染是否**注定空转**：发布器里的快照已经是“当前 (素材代次, 编辑代次,
+    /// 曲线) 组合”的成品，再跑一遍也不会改变任何输出。
+    ///
+    /// 【为什么要在门口问这一句】渲染请求的来源只知道“该问一次”，不知道“问出来的
+    /// 这一轮有没有活”：音频线程的 `render_wanted` 闩锁、重载后的无条件置位……
+    /// 没有这道闸，一次空转轮也会发 `playback_rendering_state {active:true}` 并
+    /// spawn 一个 worker —— 左下角“渲染中”闪一下，代价是整轮线程往返。播放头停在
+    /// 素材之外（工程 0 点、take 在 33 s）时，ACID Pro 实测就是每 100 ms 一轮的
+    /// 常亮闪烁。UI 的口径应当是“有一轮真的会产出结果的渲染在进行”。
+    ///
+    /// 【为什么判定与 `capture_prepare_job_inner` 的版本闸共用一份实现】两个闸答的
+    /// 是同一个问题（“这份输入还需要准备吗”），分开写必然漂移 —— 见
+    /// [`capture_render_version`]。
+    ///
+    /// 【为什么返回值偏保守（“不空转”）而不是偏乐观】这里只省成本，不出正确性：
+    /// 预检漏判 ⇒ 这一轮照常执行，里面还有版本闸兜底；预检误判 ⇒ 真需要的一轮被
+    /// 跳过 ⇒ 声音停在旧版本。所以判定必须**只会漏判（返回 false）、不会误判**。
+    pub(crate) fn capture_render_up_to_date(&self, require_curves: bool) -> bool {
+        if !self.capture.has_material() {
+            return true;
+        }
+        if require_curves && self.capture_session_pending() {
+            // 会话还在加载：这一轮要等（离线渲染只有一次机会，见
+            // `capture_render_input`）—— 无论如何都不是“空转”。
+            return false;
+        }
+        // 【为什么不用构建完整输入】版本键只由三个原子/锁内读数决定；把
+        // `capture_render_input` 的整份 RenderInput（时间线、源表）建一遍只为算
+        // 一个版本号，是每轮空转预检都要白付的拷贝。
+        let session = self
+            .capture_session
+            .get()
+            .and_then(|session| session.as_ref().ok())
+            .filter(|session| session.is_loaded());
+        let (edit, with_curves) = match session {
+            Some(session) => {
+                // 【为什么还要看 clips 是否为空】版本闸之前还有一道“空时间线直接
+                // 返回”的门（那份输入不会推进 `capture_prepared`）；不把这一支算进
+                // 来，空时间线的会话会在这里永远“不空转”。
+                if session.timeline.lock_or_recover().clips.is_empty() {
+                    return true;
+                }
+                (session.timeline_revision(), true)
+            }
+            None => (0, false),
+        };
+        let revision = self.capture.revision();
+        self.capture_prepared.load(Ordering::Acquire)
+            == capture_render_version(revision, edit, with_curves)
+            && self.snapshots.iter().all(|snapshot| snapshot.is_ready())
     }
 
     fn capture_prepare_job_inner(
@@ -205,7 +402,7 @@ impl ExtensionOwner {
         // 的几何（`edit` 恒为 0）。若把它算作"已准备"，会话加载之后版本不变 ⇒ 这次
         // 渲染被跳过 ⇒ 用户画完线永远听不到变化。把这个事实编进版本号，会话一加载
         // 版本就变，于是恰好补一次渲染，而没加载时也不会反复重算。
-        let version = revision ^ (edit << 32) ^ if with_curves { 0 } else { 1 << 63 };
+        let version = capture_render_version(revision, edit, with_curves);
         if self.capture_prepared.load(Ordering::Acquire) == version
             && self.snapshots.iter().all(|snapshot| snapshot.is_ready())
         {
@@ -225,8 +422,45 @@ impl ExtensionOwner {
         // 处理结果晚到）在这一个数上就能分开：若 `render_ms` 与用户听到的时间同量级，
         // 那一段就是"素材在、结果还没算出来"；若它远大于 0.7 s，那 0.4 s 只能来自
         // 起播窗口。没有这个数时，两者在日志里完全同形。
+        // 【这一行是先于代码修改的判定实验】渲染错位有两个互相独立的成因，而它们在
+        // 产物上**完全同形**：
+        //
+        //   * 输出**读位置**错了（喂入域的时间轴，见 `FeedTimeline`）；
+        //   * 快照的**源窗口**本身就从偏移处开始（`source_start_sec > 0`）。
+        //
+        // 只有"这次渲染到底喂了什么"能把两者分开。它只在版本变化时打一次，不进音频
+        // 线程 —— 与 `[capture] prepared material` 同一条纪律。
+        if let Some(timeline) = input.timeline.as_ref() {
+            let clips = timeline
+                .clips
+                .iter()
+                .take(8)
+                .map(|clip| {
+                    format!(
+                        "{{start={:.3}, source_start={:.3}, length={:.3}}}",
+                        clip.start_sec, clip.source_start_sec, clip.length_sec
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            log::info!(
+                "[capture] render input: clips=[{clips}], project_sec={:.3}, rate={}",
+                timeline.project_sec,
+                self.setup_sample_rate(),
+            );
+        }
         let render_started = std::time::Instant::now();
-        let snapshots = input.render(cancel)?;
+        // 【这一轮没有可渲染内容】上面那道 `clips.is_empty()` 已经挡住最常见的形状；
+        // 这里兜住"有 clip、却没有一条能落进渲染窗口"的退化情形。发布空快照会让
+        // 处理结果整体消失（播放侧逐样本读 0），所以**什么都不发布**：版本号不动，
+        // 下一轮再试。
+        let snapshots = match input.render(cancel)? {
+            crate::render::input::RenderOutcome::Snapshots(snapshots) => snapshots,
+            crate::render::input::RenderOutcome::Nothing => {
+                log::debug!("[capture] this round has no renderable clip; nothing is published");
+                return Ok(());
+            }
+        };
         let render_ms = render_started.elapsed().as_millis() as u64;
         if self.is_closed() {
             return Ok(());
@@ -538,12 +772,12 @@ impl ExtensionOwner {
     /// 【为什么量 `max_step` 而不是别的】"咔"在波形上就是相邻样本的一次大跳变。
     /// 峰值、RMS、过零率都看不见它 —— 一个 20 ms 的音乐片段可以峰值不变而中间
     /// 跳一下。相邻差分是唯一直接对应听感的读数。
-    /// 逐块"咔"账本是否开启（`HIFISHIFTER_CLICK_AUDIT=1`，默认关闭）。
+    /// 逐块"咔"账本是否开启（由「高」档驱动，默认关闭）。
     ///
     /// 【为什么必须可关】`record_click_sample` 每块都要把整个输出缓冲扫一遍
     /// （两声道 × 块长），并且每次都在写 `[click]` 行。现场日志里 `[click]` 占了
     /// 9801/26617 行 —— 一个诊断工具的成本高到会改变被观测的行为，它就不再是诊断。
-    /// 与 `HIFISHIFTER_BUFFER_AUDIT` 同一套开关纪律：读一次就缓存，默认关闭。
+    /// 与输出写满审计共用同一份策略读数，默认关闭。
     /// 预热音频线程会读取的一次性开关（组件创建时调用，避免首块分配）。
     ///
     /// 【为什么公开】两个格式的实例创建都要调它（VST3 在组件构造、CLAP 在
@@ -556,12 +790,7 @@ impl ExtensionOwner {
     }
 
     fn click_audit_enabled() -> bool {
-        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ENABLED.get_or_init(|| {
-            std::env::var("HIFISHIFTER_CLICK_AUDIT")
-                .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
-                .unwrap_or(false)
-        })
+        hifishifter_kernel::log_policy::probes_enabled()
     }
 
     pub(super) fn record_click_sample(
@@ -624,8 +853,22 @@ impl ExtensionOwner {
         } else {
             (energy / f64::from(energy_frames)).sqrt() as f32
         };
+        // 【本块读的位置】快照发布器已经记下了它（`copy_block_at` 的第一次 relaxed
+        // store）。账本按块带着它，"这一下静音在工程第几秒"就不必再靠块序号推算 ——
+        // 而块序号只在块严格相接时才等价于时间（`RecordedBlock::jump` 回答这件事）。
+        let rate = self.setup_sample_rate();
+        let publisher = &self.snapshots[self.snapshot_index_for_rate(rate)];
+        let pos = publisher.last_sample_position();
+        let pos_sec =
+            if pos == crate::render::click::NO_POSITION || !rate.is_finite() || rate <= 0.0 {
+                f32::NAN
+            } else {
+                (pos as f64 / rate) as f32
+            };
         self.click.record(crate::render::click::BlockSample {
             stream: stream.index() as u8,
+            pos,
+            pos_sec,
             kind,
             seam,
             fade_len: self.declick[stream.index()]
@@ -644,14 +887,89 @@ impl ExtensionOwner {
         });
     }
 
-    /// 【B0】把尚未报告过的可疑块打印成 `[click]` 行。**非实时线程**（UI 定时器）。
+    /// 【B0】把尚未报告过的读数输出成 `[click]` 行。**非实时线程**（会话 actor / 界面定时器）。
     ///
-    /// 【为什么由 UI 定时器驱动】它是唯一稳定存在、且不在音频线程上的周期点；
+    /// 【为什么由非实时定时器驱动】它是唯一稳定存在、且不在音频线程上的周期点；
     /// 音频线程只负责记录。报告本身是"扫 256 个原子 + 格式化"，与一次界面刷新同量级。
+    ///
+    /// # 为什么不再逐条打 WARN
+    ///
+    /// 现场 30 秒的渲染里有 182 条 `envelope` + 30 条 `step`，而它们全部来自正常
+    /// 音乐动态（见 `click::blames_us`）。逐条以 WARN 打出来时，WARN 渠道就不再是"需要
+    /// 人看一眼的东西"，而成了"全部输出" —— 用户只能靠过滤才看得见有用的行，一个
+    /// 诊断工具走到这一步就不再是诊断。现在分成两条出口：
+    ///
+    ///   * **有证据**（这一块里有不属于我们的帧）⇒ WARN，但同类在 1 s 内合并成一行；
+    ///   * **只是读数**（内容是自己在动）⇒ DEBUG，同类在 5 s 内合并成一行。
+    ///
+    /// 两条出口都保留"最强的那一条"的完整读数（含位置），所以合并**不损失定位**。
     pub(crate) fn log_click_report(&self) {
-        for line in self.click.drain_suspicious() {
-            log::warn!("[click] {line}");
+        let now = std::time::Instant::now();
+        let reports = self.click.drain_reports();
+        let mut readout = self.click_readout.lock_or_recover();
+        for report in reports {
+            readout.push(report, now);
         }
+        for (level, line) in readout.flush_due(now) {
+            if level >= log::Level::Warn {
+                // 证据也要限流：一个系统性的覆盖缺陷会让每一块都带未覆盖帧，逐条打印
+                // 只会把日志刷满。限流行自带"抑制了多少条"，所以"是系统性的"仍然可见。
+                hifishifter_kernel::log_limiter::emit_limited_key(
+                    level,
+                    "capture.click.blame",
+                    format_args!("{line}"),
+                );
+            } else {
+                log::debug!("{line}");
+            }
+        }
+    }
+
+    /// 把"读快照时到底有没有拿到内容"打成一行（非实时线程；由 `prepare()` 驱动）。
+    ///
+    /// 【为什么这一行必须存在】"播放时断断续续的静音断点"有两种完全不同的成因，而在
+    /// 现场日志里此前**完全不可区分**：
+    ///
+    ///   * **渲染内容里就有洞** —— 导出同样能听到，问题在合成；
+    ///   * **播放时读不到内容** —— `copy_block_at` 在快照范围之外逐样本返回 `0.0`，
+    ///     问题在"这一块没内容"而不是"内容错了"。
+    ///
+    /// 内核侧已经用逐帧对拍排除了第一种（倒放 / 循环 / 倒放+循环三档渲染的最长连续
+    /// 静音都是 1 帧）。第二种此前**没有任何读数**：`SnapshotPublisher::misses` 只增
+    /// 不读，`bound_snapshot_fallback` 也已无读者。两个数一起打出来，下一次报障就能
+    /// 直接回答"这一下静音是我们没内容，还是内容本身静音"。
+    pub(crate) fn log_snapshot_readout(&self) {
+        let misses: u64 = self
+            .snapshots
+            .iter()
+            .map(|publisher| publisher.misses.load(Ordering::Relaxed))
+            .sum();
+        let past_end: u64 = self
+            .snapshots
+            .iter()
+            .map(|publisher| publisher.past_end.load(Ordering::Relaxed))
+            .sum();
+        let fallback = self.bound_snapshot_fallback.load(Ordering::Relaxed);
+        // 【为什么要带出门控计数】前两项只回答"读快照时有没有内容"；而整块被
+        // `apply_gate_fade_out` 写满零的那条路径**根本不经过读快照**，因此在前两类
+        // 读数里完全不存在 —— 现场"听到静音、读数为零"的僵局正是这么来的。把它并列
+        // 写在同一行里，"这一下是我们没内容、还是我们自己把门关了、还是下游掉帧"
+        // 才是一次就能分开的三件事。
+        //
+        // 【为什么只报 Rolling 那一档】停播时的淡出是正确的，每块都会涨；只有
+        // "位置在走、门却关了"才是缺陷证据（那个块会被真的播出来）。结构上线之
+        // 后它应当恒为 0。
+        let gate = self.gate_cleared_rolling.load(Ordering::Relaxed);
+        if misses == 0 && fallback == 0 && past_end == 0 && gate == 0 {
+            return;
+        }
+        hifishifter_kernel::log_limiter::emit_limited_key(
+            log::Level::Warn,
+            "ara.snapshot.readout",
+            format_args!(
+                "[ara] snapshot readout: misses={misses} past_end={past_end} fallback_blocks={fallback} gate_rolling={gate}                  (misses>0 = 没有快照; past_end>0 = 播放头越过了已发布快照的末尾;                 这两种是逐样本的 0; gate_rolling>0 = 位置在走却把整块门成了零)"
+            ),
+        );
     }
 
     /// 把**最近一块**的宿主上下文打成一行（非实时线程；由会话 actor 驱动）。
@@ -682,7 +1000,11 @@ impl ExtensionOwner {
             return;
         }
         *last = Some((key, now));
-        log::warn!("{line}");
+        // 【为什么是 DEBUG】这一行回答"宿主此刻给了什么形状"，不是"出了什么事"。
+        // 日志档位就是按这个分的（log_policy：High = 逐回调 / 逐块诊断），而它此前以
+        // WARN 打出来 —— 一次 30 秒的渲染里它占 91 行，WARN 渠道里全是读数。位置钉住、
+        // music 冻结这类**形状**，选了 High 的人一定会看到。
+        log::debug!("{line}");
     }
 
     /// 【B0】把 I-2 / I-3 的读数打成两行。**非实时线程**（UI 定时器）。
@@ -729,7 +1051,11 @@ impl ExtensionOwner {
             let mut last = self.last_pass_diag.lock_or_recover();
             if last.as_deref() != Some(line.as_str()) {
                 *last = Some(line.clone());
-                log::warn!("{line}");
+                // 【为什么是 DEBUG】switches 看着像故障计数，其实**不是**：一次正常
+                // 渲染里它一定有值 —— 每个 pass 的第一块都会从上一遍的源切到这一遍的
+                // 源（现场 30 秒 11 次，全部落在 pass 边界）。真正的故障计数在
+                // [capture] clock（位置倒退）与 [click]（未覆盖帧）那两行里。
+                log::debug!("{line}");
             }
         }
         // 【为什么按流遍历而不是挑一个下标】旧实现用 `snapshot_index_for_rate(工程率)`
@@ -758,28 +1084,212 @@ impl ExtensionOwner {
         // `counted=` 是"位置由计数器推进的块数"，`jumps=` 是"宿主报的位置与计数器
         // 不同"的次数。两者都大而 `rewinds` 为 0 是**健康**的：说明宿主确实钉住过
         // 位置，而每次它恢复报告时我们都跟上了。
+        // `ui_offset=` / `lead=` / `window=` 是 UI 播放头域的读数：offset 是当前
+        // 喂入位与光标之间的差；lead 是停播时实测到的宿主渲染领先量（`none` = 本次
+        // 会话还没停过播，升起时会退回预热窗中点）；window 是最近一次预热窗宽度。
         let line = format!(
-            "[capture] clock: stream={} blocks={blocks} pass={} counted={} frames={} \
-             jumps={} last_jump={} rewinds={} delta_min={} delta_max={} resyncs={} \
-             rising={} continuous={} music={}",
+            "[capture] clock: stream={} blocks={blocks} pass={} pass_reason={} counted={} frames={} \
+             jumps={} last_jump={} rewinds={} pass_rewinds={} delta_min={} delta_max={} \
+             resyncs={} rising={} continuous={} music={} ui_offset={} lead={} window={} feed={}",
             stream.as_str(),
             geometry.pass.load(Ordering::Acquire),
+            PassReason::from_code(geometry.pass_reason.load(Ordering::Acquire))
+                .map_or("none", |reason| reason.as_str()),
             geometry.counted_blocks.load(Ordering::Acquire),
             geometry.counted_frames.load(Ordering::Acquire),
             geometry.jumps.load(Ordering::Acquire),
             geometry.last_jump.load(Ordering::Acquire),
             geometry.clock_rewinds.load(Ordering::Acquire),
+            // 【为什么必须与 `rewinds` 并排】那一位不数 pass 边界，于是"每 1.024 s
+            // 重锚一次"在旧读数里完全不可见（现场 passes 20→51 而 rewinds=1）。
+            geometry.pass_rewinds.load(Ordering::Acquire),
             geometry.clock_delta_min.load(Ordering::Acquire),
             geometry.clock_delta_max.load(Ordering::Acquire),
             geometry.position_resyncs.load(Ordering::Acquire),
             geometry.rising_edges.load(Ordering::Acquire),
             geometry.continuous_used.load(Ordering::Acquire),
             geometry.music_used.load(Ordering::Acquire),
+            geometry.playhead_offset.load(Ordering::Acquire),
+            if geometry.render_lead_valid.load(Ordering::Acquire) {
+                geometry.render_lead.load(Ordering::Acquire).to_string()
+            } else {
+                "none".to_string()
+            },
+            geometry.pre_roll_window.load(Ordering::Acquire),
+            match geometry.feed.load(Ordering::Acquire) {
+                1 => "pinned",
+                _ => "transport",
+            },
         );
+        // 【读数归读数，事件归事件】这一行是**周期性读数**：只要 `jumps` 变了它就
+        // 变，而 `jumps` 在正常会话里一直在动（宿主每次恢复报位置都算一次）。于是
+        // 它每 100 ms 就可能打一行，30 秒的渲染里占 110 行 —— 全是 WARN。
+        //
+        // 它真正想报警的只有一件事：**位置倒退**（`rewinds` / `pass_rewinds` 增长）。
+        // 那是「内容被重播一遍」的签名，用户听到的就是一次咔。所以读数降到 DEBUG
+        // （High 档），倒退增长时另发一条 WARN **事件** —— 一次一条，带前后读数。
+        let rewinds = geometry.clock_rewinds.load(Ordering::Acquire)
+            + geometry.pass_rewinds.load(Ordering::Acquire);
+        let seen = self.clock_rewinds_seen[stream.index()].swap(rewinds, Ordering::AcqRel);
+        if rewinds > seen {
+            log::warn!(
+                "[capture] clock regression: stream={} rewinds {}->{} (delta_min={} delta_max={} pass={} feed={}) — content was replayed backwards, a click is audible there",
+                stream.as_str(),
+                seen,
+                rewinds,
+                geometry.clock_delta_min.load(Ordering::Acquire),
+                geometry.clock_delta_max.load(Ordering::Acquire),
+                geometry.pass.load(Ordering::Acquire),
+                match geometry.feed.load(Ordering::Acquire) {
+                    1 => "pinned",
+                    _ => "transport",
+                },
+            );
+        }
         let mut last = self.last_clock_diag.lock_or_recover();
         if last.as_deref() != Some(line.as_str()) {
             *last = Some(line.clone());
-            log::warn!("{line}");
+            log::debug!("{line}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::click::{ClickClass, ClickReport};
+    use std::time::{Duration, Instant};
+
+    fn report(class: ClickClass, blamed: bool, severity: f32, body: &str) -> ClickReport {
+        ClickReport {
+            class,
+            blamed,
+            severity,
+            body: body.to_owned(),
+        }
+    }
+
+    /// **同一窗口里的同类读数合并成一行，且留下最强的那一条。**
+    ///
+    /// 【为什么这条必须钉住】现场 30 秒的渲染有 182 条 `envelope` 读数。逐条打出来时
+    /// 日志只剩噪声；而只计数不保留正文时，「这一下在工程第几秒」就丢了 —— 那正是
+    /// 排查时要的东西。合并必须同时保住这两件事。
+    #[test]
+    fn a_window_of_readings_collapses_into_one_line_that_keeps_the_worst() {
+        let mut readout = ClickReadout::default();
+        let start = Instant::now();
+        for index in 0..40 {
+            readout.push(
+                report(
+                    ClickClass::Envelope,
+                    false,
+                    1.0 + index as f32,
+                    &format!("ratio={:.3} block={index} at=1.000s", 0.5 + index as f32),
+                ),
+                start,
+            );
+        }
+        assert!(
+            readout
+                .flush_due(start + Duration::from_millis(10))
+                .is_empty(),
+            "窗口没到就不许输出"
+        );
+        let lines = readout.flush_due(start + CLICK_READOUT_WINDOW + Duration::from_millis(1));
+        assert_eq!(lines.len(), 1, "同类必须合并成一行：{lines:?}");
+        let (level, line) = &lines[0];
+        assert_eq!(*level, log::Level::Debug, "只是读数：不许进 WARN");
+        assert!(line.contains("x40"), "必须报出一共几条：{line}");
+        assert!(
+            line.contains("block=39"),
+            "必须留下最强那一条的完整读数（含位置）：{line}"
+        );
+    }
+
+    /// **可归因的那一半走 WARN，而且收口更早**：证据要回答「在第几秒」。
+    #[test]
+    fn an_attributable_reading_is_warned_and_closed_sooner() {
+        assert!(
+            CLICK_BLAME_WINDOW < CLICK_READOUT_WINDOW,
+            "证据的窗口必须比读数短：证据的价值随位置精度衰减"
+        );
+        // 持续的证据：桶在 1 s 窗口处收口（不会攒到 5 s 的读数窗口）。
+        let mut readout = ClickReadout::default();
+        let start = Instant::now();
+        let last = CLICK_BLAME_WINDOW - Duration::from_millis(10);
+        readout.push(
+            report(
+                ClickClass::Step,
+                true,
+                0.8,
+                "block=7 at=2.500s uncovered=96",
+            ),
+            start,
+        );
+        readout.push(
+            report(
+                ClickClass::Step,
+                true,
+                0.8,
+                "block=8 at=2.520s uncovered=96",
+            ),
+            start + last,
+        );
+        assert!(
+            readout
+                .flush_due(start + CLICK_BLAME_WINDOW - Duration::from_millis(50))
+                .is_empty(),
+            "窗口没到、也还没安静下来，不许输出"
+        );
+        let lines = readout.flush_due(start + CLICK_BLAME_WINDOW + Duration::from_millis(1));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].0, log::Level::Warn);
+        assert!(lines[0].1.contains("uncovered=96"), "{}", lines[0].1);
+    }
+
+    /// **事件停下就把桶冲出去**：否则一次渲染的最后一条会随会话一起消失。
+    #[test]
+    fn a_quiet_bucket_is_flushed_before_its_window_ends() {
+        let mut readout = ClickReadout::default();
+        let start = Instant::now();
+        readout.push(
+            report(ClickClass::Hole, false, 50.0, "block=3 at=9.000s"),
+            start,
+        );
+        let lines = readout.flush_due(start + CLICK_READOUT_QUIET + Duration::from_millis(1));
+        assert_eq!(lines.len(), 1, "安静下来就必须落盘：{lines:?}");
+        assert!(lines[0].1.starts_with("[click] hole "), "{}", lines[0].1);
+    }
+
+    /// 只有一条时，输出必须与逐条打印**逐字同形**（读者不该看出它是被合并的）。
+    #[test]
+    fn a_single_reading_keeps_the_historical_line_shape() {
+        let mut readout = ClickReadout::default();
+        let start = Instant::now();
+        readout.push(
+            report(
+                ClickClass::Switch,
+                false,
+                0.0,
+                "block=2 at=0.000s seam=fade-in",
+            ),
+            start,
+        );
+        let lines = readout.flush_due(start + CLICK_READOUT_QUIET + Duration::from_millis(1));
+        assert_eq!(lines[0].1, "[click] switch block=2 at=0.000s seam=fade-in");
+    }
+
+    /// 不同归因结论各自成桶：一条读数不许把另一条「带上去」或「压下来」。
+    #[test]
+    fn blame_never_leaks_across_the_same_class() {
+        let mut readout = ClickReadout::default();
+        let start = Instant::now();
+        readout.push(report(ClickClass::Envelope, false, 4.0, "a"), start);
+        readout.push(report(ClickClass::Envelope, true, 1.0, "b"), start);
+        let lines = readout.flush_due(start + CLICK_READOUT_WINDOW + Duration::from_millis(1));
+        assert_eq!(lines.len(), 2, "两类各一行：{lines:?}");
+        let levels: Vec<log::Level> = lines.iter().map(|(level, _)| *level).collect();
+        assert!(levels.contains(&log::Level::Warn));
+        assert!(levels.contains(&log::Level::Debug));
     }
 }

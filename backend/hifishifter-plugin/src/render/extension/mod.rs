@@ -67,9 +67,12 @@ use types::*;
 // 这些类型本来就是 `pub(crate)`（别的模块按 `render::extension::X` 引用），搬家后
 // 必须在本模块名下重新导出，否则它们的可见面会静默窄一层。
 pub use render_block::RenderOutcome;
+// BlockEvidence / InstanceMode 进了壳的 process/测试 API 面（capture_observe /
+// render_block 的签名与音频边界测试），随方法一起 pub。
+pub use types::{BlockEvidence, InstanceMode};
 pub(crate) use types::{
-    BlockEvidence, CaptureOutput, CaptureStage, HostAudioState, InstanceMode,
-    RestoreIdentityVerdict, ScopeSource, SnapshotSource,
+    CaptureOutput, CaptureStage, HostAudioState, RestoreIdentityVerdict, ScopeSource,
+    SnapshotSource,
 };
 
 /// 原生接口与只读元数据属于真实组件，缓存不跨其文档/分配/host变更复用。
@@ -194,6 +197,42 @@ pub struct ExtensionOwner {
     host_geometry: Mutex<Option<CachedHostGeometry>>,
     /// 每个真实单region播放实例的有效mute；process仅读原子，不查询宿主或清修音参数。
     host_item_muted: std::sync::atomic::AtomicBool,
+    /// 宿主此刻是否把本实例的音频放进了信号链（[crate::host::reaper::FxBypass] 的编码）。
+    ///
+    /// 【为什么是原子】`prepare` 可能由会话 actor、模型线程、UI 定时器任一处触发，而它要
+    /// 在这一句上决定"要不要花几秒做神经合成"。为读一个三态量取锁毫无必要。
+    ///
+    /// 【为什么默认 0（未知）】未知必须等于改动前的行为：照常渲染。默认成"已旁通"会让
+    /// 所有不支持这一读数的宿主（Cubase / Studio One / 任何非 REAPER 宿主）静音。
+    ///
+    /// 【为什么翻转时还要让渲染输入失效】旁通解除的那一刻宿主会立刻来取音频；快照若还
+    /// 停在旁通期间那一版（或根本没算过），用户会先听到一段旧声音。失效由
+    /// [Self::sample_host_bypass] 在**同一处**完成，两个方向才不会各自漂移。
+    ///
+    /// 【为什么这里只存"确定"的读数】读失败（超时 / 找不到这个 FX）不是结论。把失败
+    /// 写成 `Unknown` 会让"用户已经旁通"这件事凭空消失 —— 下一次渲染门重新打开，
+    /// 用户看到的就是"旁通了还在渲染"。失败时保留上一次的结论，作废与否由时间戳
+    /// （`host_bypass_verdict_ms`）与 [Self::fresh_host_bypass] 决定。
+    host_bypass: AtomicU8,
+    /// 上一次**确定**读到旁通结论的时刻（毫秒，进程启动起算；`0` = 从未）。
+    ///
+    /// 【为什么要时间戳而不是布尔】"读到过"与"还作数"是两件事：宿主换轨、切工程、
+    /// 卸载 FX 之后，旧读数必须**弃权**而不是继续说话（见
+    /// [Self::fresh_host_bypass]）。
+    host_bypass_verdict_ms: AtomicU64,
+    /// 上一次**尝试**采样旁通读数的时刻（毫秒；`0` = 从未）。
+    ///
+    /// 【为什么单独限流】几何/清单枚举在结构性失败时会退避到 4 秒一次，而"用户按了
+    /// 旁通"必须在一次 UI tick 的量级内被看见：否则旁通之后插件还会再算一整次合成。
+    host_bypass_sample_ms: AtomicU64,
+    /// 测试用：把旁通读数**做旧**多少毫秒（`0` = 不做旧）。
+    ///
+    /// 【为什么不能直接把时间戳往前挪】时间戳是"进程启动以来的毫秒数"，它不可能比
+    /// 进程启动更早 —— 于是在刚启动的测试进程里"做旧 60 秒"会饱和成"刚刚采过"，
+    /// 用例会以"过期读数居然还在投票"的假失败告终。用一个独立的偏移量模拟时间流逝，
+    /// 才真的在测那个判据。
+    #[cfg(test)]
+    bypass_age_override_ms: AtomicU64,
     /// 宿主在 `setupProcessing` 声明的采样率（Hz；`0` = 尚未声明）。
     ///
     /// 【为什么必须记下来】`process` 此前用 `ProcessContext::sample_rate` 选快照，且只认
@@ -241,6 +280,12 @@ pub struct ExtensionOwner {
     /// 淡化、首块原样输出、位置跳变）只能靠**同一块上的多个读数**互相区分。只数
     /// "发生过几次"的计数器永远回答不了"这一次是哪一种"。
     click: crate::render::click::ClickLedger,
+    /// `[click]` 读数的合并器（非实时线程用）。
+    ///
+    /// 【为什么状态留在这里】合并窗口必须**跨**定时器触发存在：一次 30 秒的渲染有
+    /// 200 多条读数，只有把它们按（类别 × 归因）攒进同一个窗口，输出才会是几行而
+    /// 不是几百行（见 `capture::log_click_report`）。
+    click_readout: Mutex<capture::ClickReadout>,
     /// 【B0】本块分层拷贝的覆盖读数（音频线程写，`apply_output_declick` 读走）。
     ///
     /// 【为什么按流分开】prefetch 与 realtime 交替到达；共用一格会让一条流的
@@ -295,6 +340,28 @@ pub struct ExtensionOwner {
     blocks_playing: AtomicU64,
     blocks_flow_without_playing: AtomicU64,
     gate_cleared: AtomicU64,
+    /// 门控在**传输正在推进**（`TransportPhase::Rolling`）的块上关掉门的次数。
+    ///
+    /// 【为什么它必须单独存在】`gate_cleared` 在停播时每块都会涨（那是正确行为：
+    /// 停播就该淡出），因此它既不能进读数判据、也不能当缺陷证据。而"位置在走、
+    /// 我们却整块写零"是**结构性错误**：它意味着一个会被真的播出来的块被丢掉了。
+    /// 位置判据（`emit_allowed`）成立时门必须开，所以这个数应当恒为 0；一旦非零，
+    /// 就是又出现了一条"记 bookkeeping 而制造静音"的路径。
+    gate_cleared_rolling: AtomicU64,
+    /// 是否已经尝试过"在宿主问到第一块音频之前就把第一份快照发布出去"。
+    ///
+    /// 【为什么需要一次性闸门】它只在"这个实例还没有任何可听快照"的那一刻抢一拍
+    /// （见 `request_first_snapshot`）。抢过之后后续的排队由 `prepare()` 末尾的
+    /// `worker.request` 负责 —— 那里的判据是"版本变了没有"，与这一位无关。
+    /// 抢失败（素材还没到）时把闸门放回去，让下一拍再试。
+    first_snapshot_inlined: AtomicBool,
+    /// 版本被取代后的重排闸门（见 `prepare_job` 的 `Retry` 分支）。
+    ///
+    /// 【为什么需要闸门】一次导入会连续触发多条 region 创建/更新，每一条都推进
+    /// `document.revision`。没有闸时 `prepare_job` 会"发布成功 → 版本已变 → 重排 →
+    /// 又变 → …"一直空转：现场 22:58:08–11 的 6 次 mixdown 与 22:58:56 的 3 次全是
+    /// 这条链的脚印，而**一行** `[ara] prepared` 都没有。
+    prepare_retry: Mutex<PrepareRetryGate>,
     /// ARA 实例在快照未就绪时退到 layered（宿主原声兜底）的块数。
     ///
     /// 【为什么必须是诊断】它等于"本该由我们出声、实际让宿主原声顶替"的次数。
@@ -357,15 +424,31 @@ pub struct ExtensionOwner {
     /// `[capture] pass` / `[capture] clock` 两行的去重指纹（非实时线程用）。
     last_pass_diag: Mutex<Option<String>>,
     last_clock_diag: Mutex<Option<String>>,
+    /// 每条流上一次已经报过的「位置倒退」累计数（见 `log_clock_line`）。
+    ///
+    /// 【为什么必须留一份】倒退是**事件**，不是读数：读数每 100 ms 一行，事件只该在
+    /// 计数真的增长的那一拍出现一次。没有这份基线，`rewinds > 0` 会把同一件事每拍
+    /// 重报一遍，直到会话结束。
+    clock_rewinds_seen: [AtomicU64; 3],
     /// `[capture] ctx` 的去重指纹与上一次打印时刻（非实时线程用）。
     ///
     /// 【为什么带时刻】指纹不含位置（见 `BlockTraceRing::last_context`），而位置才是
     /// 用户真正想看的那一栏 —— 所以形状不变时也要每 `CONTEXT_SUMMARY_MS` 补一行。
     last_ctx_diag: Mutex<Option<(String, std::time::Instant)>>,
-    /// 输出写满审计的读数（`HIFISHIFTER_BUFFER_AUDIT=1`；音频线程只写原子）。
+    /// 输出写满审计的读数（「高」档；音频线程只写原子）。
     buffer_audit_channels: AtomicU32,
     buffer_audit_frames: AtomicU32,
     buffer_audit_unwritten: AtomicU64,
+    /// 因漏写而被清成 0 的非有限样本数（见 `render_block` 的写满审计；音频线程只写原子）。
+    ///
+    /// 【为什么只记原子不记日志】漏写发生时音频线程正处于最需要省时的场景（多半正是
+    /// 那次漏写引发的掉线），此刻去抢日志锁、做文件 I/O 只会放大故障。读数由
+    /// `log_buffer_audit` 的周期行带出。
+    buffer_audit_scrubbed: AtomicU64,
+    /// 因与输入平面共享内存而被跳过的输出平面数（见 `AudioBlock::poison_outputs`）。
+    buffer_audit_aliased: AtomicU32,
+    /// 本块输入与输出是否是同一份总线（in-place 宿主）。
+    buffer_audit_in_place: AtomicBool,
     buffer_audit_active: AtomicBool,
     last_buffer_diag: Mutex<Option<String>>,
     repeats_suppressed: AtomicU64,
@@ -392,6 +475,12 @@ pub struct ExtensionOwner {
     /// 这里只是一次原子写；真正的调度仍由会话 actor 的渲染任务完成 —— 它自带
     /// 在途检查、取消与重试预算，比从音频线程另开一条合成通路安全得多。
     render_wanted: AtomicBool,
+    /// 是否已有一个离线准备 worker 在跑（见 `ExtensionOwner::prepare_offline_now`）。
+    ///
+    /// 【为什么需要它】离线准备从"在宿主回调里同步等"改成"排一次 + 后台收尾"之后，
+    /// 宿主会在很短时间内连续调 `setupProcessing` 与 `setProcessing(true)` —— 每次调用
+    /// 都起一条线程的话，最坏情况是几十条线程同时抢同一份合成。这里只放行一条。
+    offline_prepare_worker: AtomicBool,
     pub(crate) edits: Arc<Mutex<crate::state_channel::EditState>>,
     pending_restore: Mutex<Option<crate::state_channel::EditState>>,
     /// 等待账：起点与签名（见 [`RestoreProgress`]）。**唯一**的时间来源。
@@ -584,6 +673,55 @@ const GATE_SETTLE_BLOCKS: u32 = 2;
 /// 的尝试次数上限提前退出，不必空等到这个上限。
 pub(crate) const OFFLINE_PREPARE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// 一个窗口内允许 `prepare_job` 补排几次。
+///
+/// 【为什么是 3】一次真实的编辑通常只推进 1–2 次版本（region 创建 + 清单刷新）；
+/// 第三次之后还在变，说明宿主那一轮编辑根本还没结束 —— 再排只会继续被丢弃。
+pub(crate) const PREPARE_RETRY_LIMIT: u32 = 3;
+
+/// 补排闸门的窗口。
+///
+/// 【为什么是 1 秒】与宿主一次编辑事务的典型时长同量级（REAPER 实测 0.3–0.8 s）。
+/// 窗口太长会把两次**独立**编辑并成一批、第二次编辑反而被挡住；太短则失去收敛作用。
+pub(crate) const PREPARE_RETRY_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// `prepare_job` 版本被取代后的补排闸门。
+///
+/// 【为什么需要它】发布成功之后才发现版本已变，是这条链上**唯一**的自旋点：
+/// 补排 → 又变 → 补排。没有闸时一次导入就能让它转上十几圈（现场 6 + 3 次
+/// `mixdown`、零行 `[ara] prepared`）。
+#[derive(Default)]
+pub(crate) struct PrepareRetryGate {
+    window: Option<std::time::Instant>,
+    attempts: u32,
+    reported: bool,
+}
+
+impl PrepareRetryGate {
+    /// 记一次"版本被取代"，返回这一次还允不允许补排。
+    pub(crate) fn allow(&mut self, now: std::time::Instant) -> bool {
+        let expired = self
+            .window
+            .is_none_or(|start| now.duration_since(start) > PREPARE_RETRY_WINDOW);
+        if expired {
+            self.window = Some(now);
+            self.attempts = 0;
+            self.reported = false;
+        }
+        self.attempts = self.attempts.saturating_add(1);
+        self.attempts <= PREPARE_RETRY_LIMIT
+    }
+
+    /// 本窗口是不是第一次"放弃补排"（每个窗口只记一行）。
+    pub(crate) fn should_report(&mut self) -> bool {
+        if self.reported {
+            return false;
+        }
+        self.reported = true;
+        true
+    }
+}
+
 /// 一份合法的空 `EditState` 字节；编码失败时返回空块（`restore` 把空块当 no-op）。
 fn default_edit_state_bytes() -> Vec<u8> {
     crate::state_channel::EditState::default()
@@ -591,6 +729,8 @@ fn default_edit_state_bytes() -> Vec<u8> {
         .unwrap_or_default()
 }
 
+#[cfg(test)]
+mod anchor_probe_tests;
 #[cfg(test)]
 mod assigned_timeline_tests;
 #[cfg(test)]
@@ -602,6 +742,8 @@ mod editor_document_tests;
 #[cfg(test)]
 mod extension_roles_tests;
 #[cfg(test)]
+mod health_tests;
+#[cfg(test)]
 mod host_audio_state_tests;
 #[cfg(test)]
 mod host_geometries_tests;
@@ -609,3 +751,50 @@ mod host_geometries_tests;
 mod host_sequence_tests;
 #[cfg(test)]
 mod region_geometry_match_tests;
+
+#[cfg(test)]
+mod prepare_retry_tests {
+    use super::*;
+
+    /// **不变量：同一个窗口里最多补排 `PREPARE_RETRY_LIMIT` 次，之后停下来。**
+    ///
+    /// 【为什么钉死】补排是这条链上唯一会自旋的地方：发布成功 → 版本已变 → 补排 →
+    /// 又变 → ……。现场一次导入就转了 6 + 3 圈，而**一行** `[ara] prepared` 都没有。
+    #[test]
+    fn a_prepare_that_never_converges_stops_after_the_limit() {
+        let mut gate = PrepareRetryGate::default();
+        let now = std::time::Instant::now();
+        for attempt in 1..=PREPARE_RETRY_LIMIT {
+            assert!(gate.allow(now), "第 {attempt} 次补排必须放行");
+        }
+        assert!(!gate.allow(now), "超过上限之后必须停下来，等下一次模型变化");
+    }
+
+    /// 窗口过期之后重新开闸：一次长时间编辑不能让后续**独立**编辑永远补排不了。
+    #[test]
+    fn a_new_window_reopens_the_gate() {
+        let mut gate = PrepareRetryGate::default();
+        let start = std::time::Instant::now();
+        for _ in 0..=PREPARE_RETRY_LIMIT {
+            gate.allow(start);
+        }
+        assert!(!gate.allow(start));
+        let later = start + PREPARE_RETRY_WINDOW + std::time::Duration::from_millis(1);
+        assert!(gate.allow(later), "新窗口必须重新放行");
+    }
+
+    /// "没有收敛"每个窗口只报一行：它是限流键的另一半，不能靠限流器兜住。
+    #[test]
+    fn the_non_convergence_line_is_reported_once_per_window() {
+        let mut gate = PrepareRetryGate::default();
+        let start = std::time::Instant::now();
+        for _ in 0..=PREPARE_RETRY_LIMIT {
+            gate.allow(start);
+        }
+        assert!(gate.should_report());
+        assert!(!gate.should_report(), "同一窗口不得重复报");
+        let later = start + PREPARE_RETRY_WINDOW + std::time::Duration::from_millis(1);
+        gate.allow(later);
+        assert!(gate.should_report(), "新窗口重新获得一次上报机会");
+    }
+}

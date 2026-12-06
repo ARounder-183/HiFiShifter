@@ -1,6 +1,8 @@
 // FileBrowser 的对话框、行内编辑、右键菜单与面板级键盘模型。拆自 FileBrowserPanel。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StarIcon } from "@radix-ui/react-icons";
+// playheadSec 在导入动作里现读（见 useFileBrowserListing 的订阅纪律）。
+import { store } from "../../../app/store";
 import {
     buildFileBrowserContextMenu,
     type FileBrowserMenuActions,
@@ -36,6 +38,7 @@ import { type AppMenuItemSpec } from "../../../ui";
 import { copyTextToClipboard } from "../../../utils/copyText";
 import { takePanelFocus } from "../fileBrowserPanelFocus";
 import { TYPE_AHEAD_RESET_MS, nextTypeAhead } from "../fileBrowserKeyboardNav";
+import { resolveFileBrowserDeleteAction } from "./fileBrowserDeleteKey";
 import type { FileBrowserListing } from "./useFileBrowserListing";
 import type { FileBrowserSelection } from "./useFileBrowserSelection";
 
@@ -57,7 +60,6 @@ export function useFileBrowserActions(
         view,
         favorites,
         selectedTrackId,
-        playheadSec,
         tracks,
         isSearchMode,
         isComputerLevel,
@@ -171,10 +173,24 @@ export function useFileBrowserActions(
                     return;
                 }
             }
-            if (!mod && !event.altKey && (event.key === "Backspace" || event.key === "F5")) {
+            // Delete / Backspace 的平台语义收口在纯函数里：macOS 的 ⌘+⌫ 删除、
+            // 普通 ⌫ 返回上级；Windows/Linux 仍为 Delete 删除、Backspace 上级。
+            const deleteAction = resolveFileBrowserDeleteAction(event.nativeEvent);
+            if (deleteAction === "delete") {
                 event.preventDefault();
-                if (event.key === "Backspace") handleParentDir();
-                else handleRefresh();
+                if (selectedPaths.size > 0 && !isComputerLevel) {
+                    setDeleteRequest(Array.from(selectedPaths));
+                }
+                return;
+            }
+            if (deleteAction === "parent") {
+                event.preventDefault();
+                handleParentDir();
+                return;
+            }
+            if (!mod && !event.altKey && event.key === "F5") {
+                event.preventDefault();
+                handleRefresh();
                 return;
             }
 
@@ -211,11 +227,6 @@ export function useFileBrowserActions(
             if (event.key === "F2" && activeEntry && !isComputerLevel) {
                 event.preventDefault();
                 setEditing({ kind: "rename", path: activeEntry.path, initial: activeEntry.name });
-                return;
-            }
-            if (event.key === "Delete" && selectedPaths.size > 0 && !isComputerLevel) {
-                event.preventDefault();
-                setDeleteRequest(Array.from(selectedPaths));
                 return;
             }
             if (event.key === "Escape") {
@@ -455,7 +466,7 @@ export function useFileBrowserActions(
                 } else if (isMidiFile(entry)) {
                     emitImportMidiRequest({
                         path: entry.path,
-                        startSec: playheadSec,
+                        startSec: store.getState().session.playheadSec,
                         trackId: selectedTrackId,
                     });
                 } else if (isReaperFile(entry)) {
@@ -473,8 +484,9 @@ export function useFileBrowserActions(
                     void dispatch(
                         importAudioAtPosition({
                             audioPath: paths[0],
-                            trackId: selectedTrackId,
-                            startSec: playheadSec,
+                            // 未选中轨 = 未指定（不是"新建"）；`null` 专指显式新建。
+                            trackId: selectedTrackId ?? undefined,
+                            startSec: store.getState().session.playheadSec,
                         }),
                     );
                 } else {
@@ -482,8 +494,8 @@ export function useFileBrowserActions(
                         importMultipleAudioAtPosition({
                             audioPaths: paths,
                             mode: "across-time",
-                            trackId: selectedTrackId,
-                            startSec: playheadSec,
+                            trackId: selectedTrackId ?? undefined,
+                            startSec: store.getState().session.playheadSec,
                         }),
                     );
                 }
@@ -497,7 +509,7 @@ export function useFileBrowserActions(
                         importAudioAtPosition({
                             audioPath: paths[0],
                             trackId: null,
-                            startSec: playheadSec,
+                            startSec: store.getState().session.playheadSec,
                         }),
                     );
                 } else {
@@ -506,7 +518,7 @@ export function useFileBrowserActions(
                             audioPaths: paths,
                             mode: "across-tracks",
                             trackId: null,
-                            startSec: playheadSec,
+                            startSec: store.getState().session.playheadSec,
                         }),
                     );
                 }
@@ -518,8 +530,8 @@ export function useFileBrowserActions(
                     importMultipleAudioAtPosition({
                         audioPaths: paths,
                         mode,
-                        trackId: selectedTrackId,
-                        startSec: playheadSec,
+                        trackId: selectedTrackId ?? undefined,
+                        startSec: store.getState().session.playheadSec,
                     }),
                 );
             },
@@ -533,7 +545,7 @@ export function useFileBrowserActions(
                     dirs,
                     looseFiles: [],
                     trackId: selectedTrackId,
-                    startSec: playheadSec,
+                    startSec: store.getState().session.playheadSec,
                     insertIndex: rootIndexAtDrop(tracks, selectedTrackId),
                     fromExplicitRequest: true,
                 });
@@ -555,7 +567,7 @@ export function useFileBrowserActions(
             importMidi: (path) =>
                 emitImportMidiRequest({
                     path,
-                    startSec: playheadSec,
+                    startSec: store.getState().session.playheadSec,
                     trackId: selectedTrackId,
                 }),
             openContainingFolder: (entry) => {
@@ -591,7 +603,6 @@ export function useFileBrowserActions(
             handleOpenFolder,
             handleRefresh,
             navigateTo,
-            playheadSec,
             previewToggle,
             selectAll,
             selectedTrackId,

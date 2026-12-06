@@ -219,8 +219,8 @@ pub struct SourceEntry {
 /// 一条**没能进来**的东西。
 ///
 /// 【为什么要结构化，而不是一句字符串】管道时代被跳过的 clip 会**消失**
-/// （`docs/host-link.md` 原文：「跳过的 clip 会消失，不是变成『空 clip』」），
-/// 而用户看到的只有一句「跳过了 N 项」。把 id 与原因留下来，面板才能说清**是什么**没进来。
+/// （不是变成『空 clip』），而用户看到的只有一句「跳过了 N 项」。
+/// 把 id 与原因留下来，面板才能说清**是什么**没进来。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LossEntry {
     /// 被跳过的 clip id / 素材键。
@@ -243,7 +243,7 @@ pub struct LinkManifest {
     pub host_label: String,
     pub created_unix_ms: u64,
     pub producer: Producer,
-    /// `TimelineState`。字段契约见 `docs/host-link.md`。
+    /// `TimelineState` 的自由 JSON 投影。
     ///
     /// 【为什么仍是自由 JSON】生产者**可以是第三方**的宿主扩展，
     /// 而 `TimelineState` 的类型住在内核里。协议 crate 不依赖内核 —— 那份契约的价值
@@ -473,6 +473,16 @@ pub mod error_code {
     pub const INVALID_EDIT: u32 = 14;
     /// 链接身份对不上：这份编辑不属于这份清单。
     pub const LINK_MISMATCH: u32 = 15;
+
+    // ── 渲染状态（'plugin_get_apply_state'）的回答 ─────────────────────────
+
+    /// 连续一段时间没有任何可渲染的 clip：宿主发布了一份空模型。
+    ///
+    /// 【为什么它值得一个码】这不是"渲染失败"，而是"渲染输入一直空着"。两者在
+    /// 状态栏上长得一样，修复动作却完全不同（前者查预算/发布，后者查宿主模型）。
+    pub const NO_RENDERABLE_CLIP: u32 = 16;
+    /// 渲染本身失败（预算、发布、合成）。
+    pub const RENDER_FAILED: u32 = 17;
 }
 
 /// 交接身份：`<source_kind>:<host_label>:<doc_key>`。

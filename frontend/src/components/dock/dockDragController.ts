@@ -562,7 +562,7 @@ function onPointerUp(event: PointerEvent): void {
         // 2) 按住修饰键 → 停靠；落空则回弹（什么都不做）。
         if (dockIntent) {
             if (!target) return;
-            commitDock(active.formId, target, active.mode, state.floatRect);
+            commitDock(active, target, active.mode, x, y, state.floatRect);
             return;
         }
         // 3) 拖出标签条 → 浮动，落在指针处。
@@ -582,7 +582,7 @@ function onPointerUp(event: PointerEvent): void {
 
     // 浮动窗体
     if (dockIntent && target) {
-        commitDock(active.formId, target, active.mode, state.floatRect);
+        commitDock(active, target, active.mode, x, y, state.floatRect);
         return;
     }
     const geometry = state.floatRect ?? active.floatStart;
@@ -608,23 +608,32 @@ function onPointerUp(event: PointerEvent): void {
  * "与另一枚浮窗组合成面板"。
  */
 function commitDock(
-    formId: string,
+    active: DragSession,
     target: DockDropTargetState,
     mode: "tab" | "float",
+    /** 松手时的指针视口坐标（浮出中间态按它落位，与"拖出即浮动"同口径）。 */
+    dropX: number,
+    dropY: number,
     /** 松手瞬间的"幽灵"矩形（指针处的浮窗预览）：组合时源窗体以它为准。 */
     pendingFloatRect?: DockRect | null,
 ): void {
+    const formId = active.formId;
     // ── 浮窗组合目标：拖到另一枚浮窗上 → 组合成面板 / 停入它的树 ──
     if (target.floatFormId) {
         if (mode === "tab") {
-            // 源还是停靠态：先按指针位置浮出（尺寸用记住的浮窗尺寸），再组合。
+            // 源还是停靠态：先按指针落点浮出（尺寸用记住的浮窗尺寸），再组合。
             // 两步在同一次事件里派发，中间态不可见。
-            const active = session;
+            //
+            // 【几何必须来自入参】本函数只在 onPointerUp 清掉拖拽会话
+            // （`session = null` / `endDockDrag()`）之后运行 —— 读模块级
+            // `session` 与拖拽 store 拿到的必然是 null，旧实现因此把该浮窗
+            // 记住的浮出几何覆盖成 0,0 420×320 回退值，之后再次浮出时
+            // "记住尺寸"的语义（见 beginTabDrag 的注释）就丢了。
             const geometry = {
-                x: Math.round(getDockDragState()?.pointerX ?? 0),
-                y: Math.round(getDockDragState()?.pointerY ?? 0),
-                w: active?.sourceSize.w ?? 420,
-                h: active?.sourceSize.h ?? 320,
+                x: Math.round(dropX - active.offsetX),
+                y: Math.round(dropY - active.offsetY),
+                w: active.sourceSize.w,
+                h: active.sourceSize.h,
             };
             store.dispatch(floatForm({ formId, geometry }));
         }
@@ -881,6 +890,14 @@ export interface TabDragArgs {
     tabsetId: string;
     tabCount: number;
     tabBarElement: HTMLElement | null;
+    /**
+     * 拆出浮窗时，指针相对浮窗左上角的偏移。
+     *
+     * 标签的缺省值是 48/12：指针落在浮窗标题栏左侧，像"从标签上拎起来"。
+     * 紧凑抓手的左上角只有 24px 宽，沿用 48 会让浮窗跑到指针左侧甚至屏幕外；
+     * 它传入指针在抓手内的偏移，使浮窗左上角贴住抓手。
+     */
+    offset?: { x: number; y: number };
 }
 
 /** 从一个标签开始拖拽。 */
@@ -919,9 +936,9 @@ export function beginTabDrag(event: React.PointerEvent, args: TabDragArgs): void
         pointerId: event.pointerId,
         startX: event.clientX,
         startY: event.clientY,
-        // 拆成浮窗时把指针放在标题栏左侧一点，符合"从标签上抓起来"的直觉。
-        offsetX: 48,
-        offsetY: 12,
+        // 缺省按"从标签上抓起来"的手感；左上角抓手传入自己的指针偏移。
+        offsetX: args.offset?.x ?? 48,
+        offsetY: args.offset?.y ?? 12,
         tabsetId: args.tabsetId,
         tabBarRect: tabBarRect
             ? { x: tabBarRect.x, y: tabBarRect.y, w: tabBarRect.width, h: tabBarRect.height }

@@ -2,12 +2,12 @@
 
 use super::extension::ExtensionOwner;
 use super::ownership::DocumentId;
-use crate::sync::MutexExt;
+use crate::sync::{try_lock_or_recover, MutexExt};
 use ara2_bridge::companion::CompanionControllerBinding;
 use ara2_bridge::core::{ApiGeneration, AraError};
 use ara2_bridge::plugin::ExtensionControllerLease;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 thread_local! {
@@ -339,6 +339,200 @@ pub struct PlaybackEndpoint {
     pub supersession: std::sync::Arc<crate::editor::host_threads::SupersessionDomain>,
 }
 
+/// 因"两份输入不同代"而推迟发布的上界。
+///
+/// 【为什么是 2 s】拖动一个 item 期间，清单每 100 ms 就可能发布一代新的，于是
+/// "输入动过 ⇒ 再等等"会一直成立。2 s 足够覆盖任何一次真实的两份输入错位
+/// （现场日志里是 40~120 ms），又远短于用户能接受"我拖完了它还没更新"的时间。
+/// 预算耗尽后照常发布（不能饿死界面），但会把两个代次写进 WARN。
+const ASSEMBLY_RETRY_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// "这一轮的 `unbound` 该不该推迟发布" —— 纯判据（可单测）。
+///
+/// 参数是四个**已经读到**的事实，因此它不碰锁、不碰宿主、不看时间以外的任何状态：
+///
+/// * `unbound` —— 这一轮没挂上任何 item 的 region 条数；
+/// * `consumed` —— 上一次装配尝试消费的那一对输入代次（`None` = 还没有过上一次）；
+/// * `inputs` —— 这一轮读到的代次；
+/// * `deferred_since` —— 当前这串推迟的起点（`None` = 没有在推迟）；
+/// * `now` —— 由调用方给出，测试因此不必睡觉。
+///
+/// 【三条判据，每条都对应一次真实的误判】
+///
+/// 1. `unbound == 0` ⇒ 不推迟。这一轮就是答案，推迟只会白白晚一帧；
+/// 2. `consumed == Some(inputs)` ⇒ 不推迟。两份输入与上一次尝试**逐位相同**，再试一次
+///    只会得到同一个结论 —— 此时推迟是纯损失（界面停在旧时间线上）；
+/// 3. `consumed == None` ⇒ 不推迟。没有上一次可比，"输入动过"无从谈起；而第一轮装配
+///    必须产出点东西（否则冷启动永远空白）。
+///
+/// 剩下的唯一情形 —— `unbound > 0` 且输入动过 —— 才是"两份输入可能还没对齐"。
+/// 预算（[`ASSEMBLY_RETRY_BUDGET`]）封住上界：拖动 item 期间清单每一代都在变，
+/// 没有预算就会一直推迟到用户松手。
+pub(crate) fn should_defer_assembly(
+    unbound: usize,
+    consumed: Option<(u64, u64)>,
+    inputs: (u64, u64),
+    deferred_since: Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> bool {
+    if unbound == 0 {
+        return false;
+    }
+    let Some(consumed) = consumed else {
+        return false;
+    };
+    if consumed == inputs {
+        return false;
+    }
+    deferred_since.is_none_or(|since| now.duration_since(since) < ASSEMBLY_RETRY_BUDGET)
+}
+
+/// 一次装配尝试的结局。
+///
+/// 【为什么不是一个 `bool`】"推迟发布"与"发布了"必须被**区别对待**：推迟时
+/// `assembly_dirty` 要留着（下一个安全点再来），发布时它要清掉。用布尔表达这件事，
+/// 唯一可能的写法是"调用方再去读一次标记" —— 而两次读写之间正好是产生新竞态的地方。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AssemblyOutcome {
+    /// 这一轮的输入被消费了：时间线已发布（或确认无需改动）。
+    Published,
+    /// 两份输入还没对齐：**保留上一轮已发布的时间线**，下一个安全点重试。
+    Deferred,
+}
+
+/// 一条"item 已在宿主里建成、但 ARA 还没认领"的导入。
+///
+/// 【为什么需要一张独立的账】导入命令能观测到的事实只有一条：宿主给了我们一个 item
+/// GUID。它什么时候被 ARA 图认领，由**宿主的**编辑会话决定 —— 现场实测 125~299 ms，
+/// 而命令的回执只有几十毫秒的生命周期。把两件事绑在同一个超时上，唯一的结局是把
+/// 宿主的调度延迟翻译成我们的失败率（用户看到的就是"导入成功了一半"）。
+///
+/// 这张表是"谁还没到"的唯一账本：导入时登记，任何一轮 ARA 图发布都来对一次账，
+/// 对上了就转正并划掉。
+pub(crate) struct PendingImport {
+    /// 宿主 item GUID。
+    pub item: String,
+    /// 导入时写下的源文件路径（波形授权判定要用，见 `pending_import_for_source`）。
+    pub source_path: String,
+    /// 落点轨道（新建轨时为采纳后的清单 guid）。
+    pub landed_track: Option<String>,
+    /// 登记时刻：`after_ms` 与绊线都从它算。
+    pub requested_at: std::time::Instant,
+    /// 经过了多少轮发布。宿主拖得久时这个数会大 —— 它是唯一能回答"等了多久"的读数。
+    pub rounds: u32,
+    /// 已经报过 `stalled`（每一条只报一次）。
+    pub stall_reported: bool,
+}
+
+/// 一次转正：待定导入终于被某一轮 ARA 图（或宿主清单）认领。
+pub(crate) struct ResolvedImport {
+    pub item: String,
+    /// 导入时写下的源文件路径（日志与前端都可能要用；它来自导入命令，不是宿主）。
+    pub source_path: String,
+    /// **未加命名空间**的 clip id（`ara-item-{guid}`）；调用方按自己的 namespace 加前缀。
+    pub clip_id: String,
+    pub landed_track: Option<String>,
+    pub rounds: u32,
+    pub elapsed: std::time::Duration,
+}
+
+/// 两个源路径是不是同一个文件。
+///
+/// 【为什么要一个比较函数】路径来自两条不同的通路：用户选中的路径（导入命令）与宿主
+/// 回报的 persistentID（ARA / 清单）。在 Windows 上两者的大小写与分隔符都可能不同，
+/// 而这条判据只决定"这次波形请求该不该等"，放宽一点是安全的 —— 它只能放宽到
+/// **我们自己登记过的那几个文件**。
+fn same_source_path(left: &str, right: &str) -> bool {
+    fn normalised(value: &str) -> String {
+        value.replace('/', "\\").to_ascii_lowercase()
+    }
+    !left.is_empty() && !right.is_empty() && normalised(left) == normalised(right)
+}
+
+/// 一条 region 连续多少轮未认领才值得 WARN。
+///
+/// 【为什么是 3】ARA 的认领是分轮的，现场实测一轮的间隔是几十毫秒、正常中间态在
+/// 213 ms 内自愈；3 轮已经覆盖"宿主慢一拍"，又不至于把真正挂不上的 region 拖到
+/// 用户看不见。低于它的一律 DEBUG。
+const UNBOUND_WARN_STREAK: u32 = 3;
+
+/// 对账所需的**事实快照**：由调用方在自己取锁之前/之后算好，作为参数传进来。
+///
+/// 【为什么必须是数据而不是方法】上一版的对账会去取 `region_items` / `clip_ids` /
+/// `ui_tracks` 三把锁，而它的调用方 `present_host_inventory` 从头到尾持着 `ui_tracks`。
+/// `std::sync::Mutex` 不可重入，于是"对账"这件小事把整个宿主卡死 —— 现场表现是
+/// REAPER 在导入成功之后整体未响应（`AppHangB1`），而状态栏那条
+/// `plugin_get_apply_state` 只是宿主线程停止泵消息 30 s 之后才浮现的读数。
+///
+/// 把输入变成数据之后，对账器**结构上不可能**再取锁：它手里没有表，只有一份快照。
+/// 这类缺陷不该靠"记得别这么写"来防。
+pub(crate) struct ImportClaims {
+    /// 本轮宿主清单里的 item GUID（`present_host_inventory` 手上那份 `ui_tracks` 的投影）。
+    pub present_items: std::collections::BTreeSet<String>,
+    /// region key → 文档 clip id（`PresentedIds` 的同一份快照）。
+    pub clip_ids: std::collections::HashMap<u64, String>,
+    /// region key → item GUID（`region_items` 的只读克隆）。
+    pub region_items: std::collections::HashMap<u64, String>,
+}
+
+impl ImportClaims {
+    /// item GUID → 当前时间线里的 clip id（**不带命名空间**，命名空间由调用方加）。
+    ///
+    /// 【两条判据、一个顺序】活着的 region 认领它 ⇒ 有源；否则退到宿主清单 ⇒ 至少
+    /// 画得出占位。这与 `clip_for_host_item` / `gui_clip_for_host_item` 是同一条边。
+    fn clip_for_item(&self, item: &str) -> Option<String> {
+        if let Some((key, _)) = self
+            .region_items
+            .iter()
+            .find(|(_, bound)| bound.as_str() == item)
+        {
+            if let Some(clip) = self.clip_ids.get(key) {
+                return Some(clip.clone());
+            }
+        }
+        self.present_items
+            .contains(item)
+            .then(|| format!("ara-item-{item}"))
+    }
+}
+
+/// 一次自动应用（`apply_workspace_edits_with_progress`）的结论。
+///
+/// 【为什么要多一个值】"发布了"与"这一轮没有可渲染内容"必须分开：后者既不能写
+/// `applied`（写了下一轮就不再重试，宿主下一次发布真模型时没人接），也不能算错误
+/// （那正是状态栏闪红字的来源）。见 [`crate::render::input::RenderOutcome`]。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ApplyOutcome {
+    /// 至少发布了一份快照。
+    Published,
+    /// 这一轮没有可渲染的 clip：**什么都不发布**，下一轮再来。
+    ///
+    /// `report` 非空 = 连续为空刚刚跨过预算，这一次值得说给用户听（一次性）。
+    Nothing { report: Option<EmptyStreak> },
+}
+
+/// 连续多少个"空轮"值得说给用户听（≈ 10 s @ 4 Hz，也覆盖一次 Click 的最坏节奏）。
+const EMPTY_ROUNDS_MAX: u32 = 40;
+
+/// 连续为空的墙钟上限：到点就说一次，不再等轮数。
+const EMPTY_BUDGET_MS: u64 = 10_000;
+
+/// 一次"空轮"的累积读数（由 [`DocumentSession::note_empty_round`] 给出，**只在跨过预算
+/// 的那一轮返回一次**）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EmptyStreak {
+    pub rounds: u32,
+    pub elapsed_ms: u64,
+}
+
+/// 墙钟毫秒：只服务"连续为空多久了"这条预算，不参与任何音视频时序。
+fn wall_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 #[derive(Default)]
 pub struct DocumentSession {
     controller: AtomicUsize,
@@ -367,8 +561,7 @@ pub struct DocumentSession {
     pub region_items: Mutex<HashMap<u64, String>>,
     /// ARA 授权那一刻，每个 region 对应 item 的 **active take GUID**（region_key → take GUID）。
     ///
-    /// 【为什么需要】ARA 只授权 active take 的 PCM（见 `probe/ara/MULTI-TAKE-FINDINGS.md`
-    /// 与 plan Part 2 的授权边界）。宿主清单重建 take 列表时（`sync_host_takes`），
+    /// 【为什么需要】ARA 只授权 active take 的 PCM（真机实测）。宿主清单重建 take 列表时（`sync_host_takes`），
     /// 只有 GUID 与这里相等的那一个 take 可以带上授权媒体；其余 take 必须保持无源。
     ///
     /// 【为什么记 GUID 而不是"就是 active 那个"】用户在 REAPER 里切换 active take 后，
@@ -486,6 +679,15 @@ pub struct DocumentSession {
     /// 音频。用户表现为"波形更新了、声音没变，编辑一下才对"（编辑是唯一能推动
     /// `PreparedVersion.edit` 的手动途径）。见 `host::geometry::RenderFacts`。
     pub render_facts: Mutex<crate::host::geometry::RenderFacts>,
+    /// 连续"这一轮没有可渲染内容"的轮数 / 起点（Unix 毫秒）/ 是否已经说过一次。
+    ///
+    /// 【为什么需要计数】`RenderOutcome::Nothing` 是**常态**：宿主在拖动一条 clip 的
+    /// 那几秒里，每几百毫秒就会发布一次空模型（`item map: attached=2 unbound=1`、
+    /// `renderer assignment regions=0`）。所以"闪一下"永远不该留痕迹；而**持续**为空
+    /// 不是常态，值得说一次。三个量就是这条分界线，且它只在这里定义一次。
+    empty_rounds: AtomicU32,
+    empty_since_ms: AtomicU64,
+    empty_reported: AtomicBool,
     pub sources: Mutex<HashMap<String, Arc<super::source::SourcePcm>>>,
     pub edit_sources: Mutex<HashMap<String, Arc<super::source::SourcePcm>>>,
     /// 每个宿主 item 最近一次观察到的**媒体事实**（item GUID → 源身份）。**只增不减**。
@@ -509,6 +711,15 @@ pub struct DocumentSession {
     /// `host_media_reason` 报成真因（`source_read_failed`），而不是含混的
     /// `awaiting_region`。
     pub source_failures: Mutex<HashMap<String, String>>,
+    /// 已经建成、但 ARA 还没认领的导入（见 `PendingImport`）。
+    pub(crate) pending_imports: Mutex<Vec<PendingImport>>,
+    /// 未认领 region 的**连续轮次**（region key → `(轮次, 首次未认领时刻)`）。
+    ///
+    /// 【为什么需要"连续多少轮"】region → item 的认领是**分轮**完成的：一轮里还没轮到
+    /// 的那条 region，下一轮就认领了（现场实测 213 ms 自愈）。把这种正常中间态记成
+    /// WARN，等于让每份日志都背着一堆假告警，真告警被压在里面。只有连续
+    /// [`UNBOUND_WARN_STREAK`] 轮仍未认领才值得 WARN，并带上 streak 与首次出现时刻。
+    pub(crate) unbound_streaks: Mutex<HashMap<u64, (u32, std::time::Instant)>>,
     /// 本插件拒绝创建 region 的原因（有界环形缓冲，最新的在尾部）。
     ///
     /// 【为什么要单独一张表】"等待宿主音频"是用户可见的唯一状态，而它把两种截然
@@ -537,6 +748,42 @@ pub struct DocumentSession {
     pub assembly_spans: Mutex<std::collections::BTreeMap<String, Vec<usize>>>,
     /// 最近一次装配里**没挂上任何 item** 的 region 行（不产生 clip，只进读数）。
     pub assembly_unbound: Mutex<Vec<usize>>,
+    /// 装配的**输入 A**（`region_rows`）写了几次。
+    ///
+    /// 【为什么要一个计数而不是"读一下内容变没变"】两份输入是**两张表**，逐字段比较
+    /// 的代价与"它们是不是同一时刻的事实"这个问题根本不对等：一个代次就够回答
+    /// "这一轮装配读到的和上一轮是不是同一对"。见 [`Self::assembly_consumed`]。
+    pub(crate) region_rows_stamp: AtomicU64,
+    /// 装配的**输入 B**（`ui_tracks`）发布了几次。
+    pub(crate) ui_tracks_stamp: AtomicU64,
+    /// 上一次装配尝试消费的那一对代次 `(ui_tracks_stamp, region_rows_stamp)`。
+    ///
+    /// 【它回答什么】"这一轮读到的两份输入，与上一轮相比**动过**吗"。动了就说明
+    /// 其中至少一份可能还没跟上另一份 —— 那正是 `unbound` 最可能的成因（item 已经
+    /// 挪到新位置、region 表还是旧的，或反过来）。没动则说明再试一次也只会得到同一个
+    /// 答案：那就是结论，该发布（并报警）。
+    pub(crate) assembly_consumed: Mutex<Option<(u64, u64)>>,
+    /// 当前这一串"推迟发布"的起点（`None` = 没有在推迟）。
+    ///
+    /// 【为什么必须有上界】清单在**拖动 item** 期间每 100 ms 就可能发布一代新的，
+    /// 于是"输入动过 ⇒ 再等等"会一直成立。没有预算的话界面会停在上一份时间线上直到
+    /// 用户松手 —— 那比"少一条片段"糟得多。
+    pub(crate) assembly_deferred_since: Mutex<Option<std::time::Instant>>,
+    /// 装配的输入变过、还没被消费。
+    ///
+    /// 【为什么必须有这个标记】装配有两份输入：ARA 侧的 region 表（模型回调写）与宿主
+    /// 侧的 item 清单（20 ms 定时器写）。此前只有一个调用点（模型收口），于是**清单自己
+    /// 的变化永远不会触发装配** —— 而在 REAPER 里复制/粘贴一个 item 时，清单先看到新
+    /// item、模型收口那一轮又可能因为宿主工程正在变化而拿不到新清单。结果是新 item 只能
+    /// 以"无源占位"出现：没有波形、没有原始音高线、永远显示"正在等待宿主完成音频分配"，
+    /// 直到下一次重新加载（那次模型收口带上了完整清单）才正确。用户报障的正是这一条。
+    ///
+    /// 【为什么是"标记 + 单一冲刷点"而不是就地重装】装配要写 `clip_ids`，而清单刷新会
+    /// 被 `host_geometries_locked` / `clip_for_host_item` 调到（那两处正持有 `clip_ids`，
+    /// `std::sync::Mutex` 不可重入），也可能被持有 `transaction` 的路径调到。就地重装
+    /// 实测会让两个 bound 用例永久挂起。标记把"该重装"与"现在能重装"分开：任何写输入的
+    /// 地方只置位，真正重装只发生在**不持任何相关锁**的定时器/收口点。
+    pub(crate) assembly_dirty: AtomicBool,
     /// ARA 模型是否**已经交付过**至少一次。
     ///
     /// 【为什么需要】`rebuild_timeline_locked` 会在每次清单刷新后跑。而清单可能先于
@@ -550,6 +797,20 @@ pub struct DocumentSession {
     pub scope_revision: AtomicU64,
     /// 纯GUI宿主装饰版本，不改变编辑曲线或神经合成代次。
     pub ui_geometry_revision: AtomicU64,
+    /// 编辑器**可见内容**的代次：装配发布、源状态变化、宿主写回后的投影变化都推进它。
+    ///
+    /// 【为什么不能复用 `ui_geometry_revision`】那个读数的语义是"宿主清单的几何变了"，
+    /// 而本轮用户报障的三种情形**都不改宿主几何**：
+    ///   * 粘贴后装配发布了新 clip（几何早就在清单里了，变的是媒体身份）；
+    ///   * 宿主重新授权样本访问，源从 Revoked 回到 Published（同代重读，PCM 一模一样）；
+    ///   * 宿主写回成功、fade 需要重新投影（fade 长度不推进 `GetProjectStateChangeCount`）。
+    ///     复用几何代次会让"几何没变"变成"不用重画"，而真正该重画的正是那些情形 ——
+    ///     用户看到的就是"新粘贴的 Clip 一直等宿主音频，重开工程才恢复"。
+    ///
+    /// 【为什么是独立原子量而不是布尔】`refresh_ui_geometry` 是**读-比较-投影-写回**
+    /// 的循环：它必须在投影成功后记住"我投影的是哪一代"。布尔只能表达"脏了"，
+    /// 无法回答"我投影的这一份是不是最新的" —— 投影期间到来的新一代会被静默吞掉。
+    pub presentation_revision: AtomicU64,
     /// 最近一次把图集重投影进 `edits.params` 时的 `ui_geometry_revision`。
     ///
     /// 【为什么需要它】视图重建只应发生在**几何真的变了**之后。没有这个读数时，
@@ -609,6 +870,13 @@ pub struct DocumentSession {
     /// 宿主给本**文档**的播放控制租约，连同它被创建时所在的那条线程。
     pub playback: Mutex<Option<PlaybackEndpoint>>,
     pub host_undo: crate::host::undo::HostUndo,
+
+    /// 渲染输入失效的"一秒钟里发生了几次"（诊断用，见 `invalidate_render_input`）。
+    ///
+    /// 【为什么需要它】"渲染停不下来"这个症状在日志里此前**完全不可见**：每次失效都只
+    /// 推进一个原子计数，而重算发生在另一条线程上。于是"某个判据把每 tick 都当成变化"
+    /// 这种缺陷只能靠读代码发现。这里只记一个窗口内的次数，超阈值发一条 WARN。
+    render_epoch_window: Mutex<(Option<std::time::Instant>, u32)>,
     /// 宿主 BPM / 拍号读数（VST3 进程上下文）。
     ///
     /// 【为什么记在文档上】Tempo Map 的音阶点需要宿主轴：0 位置点**必须**显式带拍号
@@ -923,6 +1191,336 @@ mod tests {
         document
             .reconcile_parameter_geometry_locked(&frame, &mut edits)
             .expect("a well-formed frame must reconcile")
+    }
+
+    /// **装配的两份输入里，任何一份变了都必须在安全点上重装。**
+    ///
+    /// 【为什么这条是用户报障的可执行形式】REAPER 复制/粘贴一个 item 时，宿主清单先看到
+    /// 新 item，而模型收口那一轮的清单刷新可能因为"宿主工程正在变化"被放弃。此前装配
+    /// 只在模型收口跑，于是新 item 永远进不了装配：它只能以无源占位出现 —— 没有波形、
+    /// 没有原始音高线、一直显示"正在等待宿主完成音频分配"，直到下一次重新加载。
+    ///
+    /// 这里钉住三件事：
+    /// 1. 没有输入变化时，安全点什么都不做（不允许每 20 ms 白跑一次装配）；
+    /// 2. 标记置位后，安全点必须产出 region → clip 的身份边；
+    /// 3. clip 集合真的变了就必须推进 model 版本 —— 否则编辑器与渲染都不会重读，
+    ///    装配发生了却等于没发生。
+    #[test]
+    fn a_changed_assembly_input_is_rebuilt_at_the_next_safe_point() {
+        use hifishifter_kernel::editor::assembly::{RegionRow, TrackRow};
+        use std::sync::atomic::Ordering;
+        let document = document_with_one_empty_track(0.0);
+        document.ara_model_seen.store(true, Ordering::Release);
+        *document.region_tracks.lock_or_recover() = vec![TrackRow {
+            id: "track".into(),
+            name: "track".into(),
+            order: 0,
+            color: String::new(),
+        }];
+        *document.region_rows.lock_or_recover() = vec![RegionRow {
+            key: 7,
+            clip_id: "ara-region-7".into(),
+            track_id: "track".into(),
+            start_sec: 0.0,
+            duration_sec: 2.0,
+            source_start_sec: 0.0,
+            source_end_sec: 2.0,
+            playback_rate: 1.0,
+            name: "vocal".into(),
+            source_id: "src".into(),
+            modification_id: "mod".into(),
+            source_sample_rate: 48_000.0,
+            source_duration_sec: 2.0,
+            source_channels: 1,
+        }];
+        // ① 没有任何输入变化 ⇒ 一个安全点都不该动它。
+        document.flush_pending_assembly();
+        assert!(
+            document.clip_ids.lock_or_recover().is_empty(),
+            "no input changed, so nothing may be assembled"
+        );
+        let revision = document.revision.load(Ordering::Acquire);
+        // ② 输入变了（清单发布 / region 表发布）⇒ 下一个安全点必须把装配跑掉。
+        document.note_assembly_input_changed();
+        document.flush_pending_assembly();
+        assert_eq!(
+            document
+                .clip_ids
+                .lock_or_recover()
+                .get(&7)
+                .map(String::as_str),
+            Some("ara-region-7"),
+            "the new input must reach the clip set at the next safe point"
+        );
+        // ③ clip 集合变了 ⇒ model 版本前进（读者据此重读）。
+        assert_eq!(
+            document.revision.load(Ordering::Acquire),
+            revision + 1,
+            "a changed clip set must advance the model revision"
+        );
+        // ④ 标记已被消费：再冲一次不会重复推进版本。
+        document.flush_pending_assembly();
+        assert_eq!(
+            document.revision.load(Ordering::Acquire),
+            revision + 1,
+            "the flag is consumed by one flush"
+        );
+    }
+
+    /// **回归：正常的"这一轮还没认领"不许记成 WARN。**
+    ///
+    /// 【现场】20:04:15.431 一轮里 `attached=3 unbound=1`，15.647（213 ms 后）
+    /// `attached=4 unbound=0`。这是 ARA 分轮认领的正常中间态，却以 WARN 出现，
+    /// 而且不带"已经持续了多久"这个量 —— 与"把还没轮到写成出错了"是同一个病根。
+    /// 现在只有连续 [`UNBOUND_WARN_STREAK`] 轮仍未认领才 WARN。
+    #[test]
+    fn an_unbound_region_only_warns_after_repeated_rounds() {
+        use hifishifter_kernel::editor::assembly::{Assembly, RegionRow};
+        let document = DocumentSession::new(900123);
+        let rows = vec![RegionRow {
+            key: 7,
+            clip_id: "ara-region-7".into(),
+            track_id: "track".into(),
+            start_sec: 0.0,
+            duration_sec: 2.0,
+            source_start_sec: 0.0,
+            source_end_sec: 2.0,
+            playback_rate: 1.0,
+            name: "vocal".into(),
+            source_id: "src".into(),
+            modification_id: "mod".into(),
+            source_sample_rate: 48_000.0,
+            source_duration_sec: 2.0,
+            source_channels: 1,
+        }];
+        let mut assembly = Assembly::default();
+        assembly.unbound = vec![0];
+        // 前两轮是中间态（DEBUG 档），第三轮才够 WARN。
+        assert_eq!(
+            document.track_unbound_streaks(&assembly, &rows, false)[0].1,
+            1
+        );
+        assert_eq!(
+            document.track_unbound_streaks(&assembly, &rows, false)[0].1,
+            2
+        );
+        assert_eq!(
+            document.track_unbound_streaks(&assembly, &rows, false)[0].1,
+            UNBOUND_WARN_STREAK,
+            "第三轮才够 WARN 档"
+        );
+        // 认领上了 ⇒ 账必须清掉；否则"失败 → 成功 → 又失败"会继承旧轮次直接报 WARN。
+        assert!(document
+            .track_unbound_streaks(&Assembly::default(), &rows, false)
+            .is_empty());
+        assert!(document.unbound_streaks.lock_or_recover().is_empty());
+        assert_eq!(
+            document.track_unbound_streaks(&assembly, &rows, false)[0].1,
+            1,
+            "清账之后重新从第一轮数起"
+        );
+        // 推迟的那一轮没有真的判定过：不计数，也不清账。
+        assert!(document
+            .track_unbound_streaks(&assembly, &rows, true)
+            .is_empty());
+        assert_eq!(document.unbound_streaks.lock_or_recover()[&7].0, 1);
+    }
+
+    /// **`unbound` 什么时候该推迟发布、什么时候就是结论。**
+    ///
+    /// 【为什么这条判据值得单测】它决定"一条本来有源的 clip 会不会被写成永久无源"。
+    /// 判错的方向有两个，代价完全不同：
+    ///   * 该推迟而不推迟 ⇒ 一次 100 ms 的竞态被写成终局（用户看到"一直在等宿主音频"，
+    ///     重开工程才好）；
+    ///   * 不该推迟而推迟 ⇒ 界面晚一帧（20 ms），且预算封住上界。
+    ///
+    /// 所以只有"输入确实动过"这一种情形才推迟，其余一律发布。
+    #[test]
+    fn assembly_defers_only_while_the_two_inputs_are_moving() {
+        let now = std::time::Instant::now();
+        let previous = Some((3_u64, 4_u64));
+        // 输入动过 + 有 unbound ⇒ 推迟（这是"item 挪了、region 表还没跟上"的形状）。
+        assert!(should_defer_assembly(1, previous, (4, 4), None, now));
+        assert!(should_defer_assembly(1, previous, (3, 5), None, now));
+        // 没有 unbound ⇒ 这一轮就是答案。
+        assert!(!should_defer_assembly(0, previous, (4, 5), None, now));
+        // 输入与上一次尝试逐位相同 ⇒ 再试一百次也是同一个结论。
+        assert!(!should_defer_assembly(1, previous, (3, 4), None, now));
+        // 还没有过上一次尝试 ⇒ 无从判断，先把这一轮发布出去（冷启动不能永远空白）。
+        assert!(!should_defer_assembly(1, None, (0, 0), None, now));
+    }
+
+    /// 拖动 item 期间清单每一代都在变：预算必须封住上界，不能饿死界面。
+    #[test]
+    fn assembly_publishes_after_the_retry_budget() {
+        let now = std::time::Instant::now();
+        let started = now - ASSEMBLY_RETRY_BUDGET - std::time::Duration::from_millis(1);
+        // 预算内：继续推迟。
+        assert!(should_defer_assembly(
+            2,
+            Some((1, 1)),
+            (2, 2),
+            Some(now - std::time::Duration::from_millis(10)),
+            now
+        ));
+        // 预算耗尽：照常发布（`unbound` 会连同两个代次进 WARN）。
+        assert!(!should_defer_assembly(
+            2,
+            Some((1, 1)),
+            (2, 2),
+            Some(started),
+            now
+        ));
+    }
+
+    /// 文档级的旁通结论是**派生**的：没有实例 ⇒ 未知；实例的读数怎么合成由
+    /// `fx_state::combine` 负责（它的用例钉住"只有全部确定被旁通才算旁通"）。
+    ///
+    /// 【为什么这里不再存一格】`DocumentSession` 是**每个 ARA 文档（工程）一份**，
+    /// 而旁通是**每个 FX** 的事实。存一格等于让不同轨道的结论互相覆盖 —— 那会让读数
+    /// 每轮在 `active` / `bypassed` 之间跳，每次跳都让渲染输入失效 ⇒ 每 100 ms 重算
+    /// 一整次神经合成（"无限渲染"），而且一条轨被旁通会把另一条轨一起静音。
+    #[test]
+    fn the_document_bypass_verdict_is_derived_from_the_instances() {
+        use crate::host::reaper::FxBypass;
+        let document = DocumentSession::new(9_003);
+        assert_eq!(
+            document.host_bypass(),
+            FxBypass::Unknown,
+            "没有任何渲染实例时无从判断（必须等于改动前的行为：照常渲染）"
+        );
+    }
+
+    /// **一条轨被旁通，不许把另一条轨一起静音。**
+    ///
+    /// 【为什么这是本轮最重要的一条回归】`DocumentSession` 每**文档**一份，而旁通是每
+    /// **FX** 的事实。把结论存进文档那一格，等于让两条轨道的读数互相覆盖：
+    ///   * 谁最后采样谁说了算 ⇒ 轨 2 会在轨 1 被旁通时一起静音（用户听到"整轨没声音"）；
+    ///   * 两个结论每 100 ms 互相覆盖一次 ⇒ 每次覆盖都让渲染输入失效 ⇒ 每个实例每
+    ///     tick 重算一整次神经合成（用户看到"无限渲染"）。
+    ///
+    /// 所以结论必须**派生**：只有全部播放实例都确定被旁通，才算这份工程不会出声。
+    #[test]
+    fn one_bypassed_track_never_silences_another() {
+        use crate::host::reaper::FxBypass;
+        let document = DocumentSession::new(9_004);
+        let bypassed = Arc::new(ExtensionOwner::default());
+        let other = Arc::new(ExtensionOwner::default());
+        for owner in [&bypassed, &other] {
+            owner
+                .bind_to_document(
+                    document.clone(),
+                    ApiGeneration::V2Final,
+                    ara2_bridge::plugin::ExtensionRoles::all(),
+                    ara2_bridge::plugin::ExtensionRoles::PLAYBACK_RENDERER
+                        | ara2_bridge::plugin::ExtensionRoles::EDITOR_RENDERER,
+                    None,
+                )
+                .expect("两个实例都必须能绑到同一个文档");
+        }
+        bypassed.set_host_bypass_for_tests(FxBypass::Bypassed);
+        other.set_host_bypass_for_tests(FxBypass::Active);
+        assert_eq!(
+            document.host_bypass(),
+            FxBypass::Active,
+            "一条轨被旁通时另一条轨必须照常渲染"
+        );
+        // 全部旁通才是"这份工程不会出声"。
+        other.set_host_bypass_for_tests(FxBypass::Bypassed);
+        assert_eq!(document.host_bypass(), FxBypass::Bypassed);
+        // 【没有读数 = 弃权，不是否决】REAPER 的播放实例是宿主按 item 现建的：它既没有
+        // 视图定时器也没有模型收口，用户按下旁通的那一刻它很可能一次都没被采样过。
+        // 把它当否决票，门就永远关着 —— 用户报的"旁通了还在渲染"。
+        other.set_host_bypass_for_tests(FxBypass::Unknown);
+        assert_eq!(
+            document.host_bypass(),
+            FxBypass::Bypassed,
+            "从没读到过读数的实例不得否决别人已经确定的旁通结论"
+        );
+    }
+
+    /// **播放实例从没报过读数时，编辑实例的那一票必须算数（REAPER 的真实形态）。**
+    ///
+    /// 【现场证据】2026-11-19 13:14 的 REAPER 会话里，用户按下旁通之后日志只有一行
+    /// `writer 1 host bypass: active -> bypassed` —— 那是**编辑**实例（视图定时器每
+    /// 100 ms 采一次）。播放实例（同一文档、同一 FX，由宿主按需现建）从头到尾**一行
+    /// 都没有**：它没有视图定时器，而模型收口只在宿主改模型时发生。
+    ///
+    /// 【为什么会变成"旁通了还在渲染"】上一版的门只让 `renders_playback()` 的实例投票，
+    /// 而唯一的播放实例读数永远是初始的 `Unknown` ⇒ 文档结论永远是 `Unknown` ⇒ 门
+    /// 永远开着。这条用例把那个形态原样钉住。
+    #[test]
+    fn an_editor_bypass_reading_counts_when_the_playback_instance_never_reported() {
+        use crate::host::reaper::FxBypass;
+        let document = DocumentSession::new(9_006);
+        let editor = Arc::new(ExtensionOwner::default());
+        let playback = Arc::new(ExtensionOwner::default());
+        editor
+            .bind_to_document(
+                document.clone(),
+                ApiGeneration::V2Final,
+                ara2_bridge::plugin::ExtensionRoles::all(),
+                ara2_bridge::plugin::ExtensionRoles::EDITOR_RENDERER,
+                None,
+            )
+            .expect("编辑实例必须能绑到文档");
+        playback
+            .bind_to_document(
+                document.clone(),
+                ApiGeneration::V2Final,
+                ara2_bridge::plugin::ExtensionRoles::all(),
+                ara2_bridge::plugin::ExtensionRoles::PLAYBACK_RENDERER,
+                None,
+            )
+            .expect("播放实例必须能绑到同一个文档");
+        // 让"编辑实例是 editor-only、播放实例才是渲染者"这件事成立（与宿主一致）。
+        document.report_playback_ownership();
+        assert!(!editor.renders_playback(), "编辑实例不应被当作渲染者");
+        assert!(playback.renders_playback(), "播放实例才是渲染者");
+        // 编辑实例读到了旁通；播放实例一次都没被采样过（缓存仍是初始的 `Unknown`）。
+        editor.set_host_bypass_for_tests(FxBypass::Bypassed);
+        assert_eq!(playback.host_bypass(), FxBypass::Unknown);
+        assert_eq!(
+            document.host_bypass(),
+            FxBypass::Bypassed,
+            "唯一能说话的那一票必须算数，否则门永远关不上"
+        );
+        // 播放实例真的读到 `active` 时，仍然必须照常渲染。
+        playback.set_host_bypass_for_tests(FxBypass::Active);
+        assert_eq!(document.host_bypass(), FxBypass::Active);
+    }
+
+    /// **过期读数不得再投票。**
+    ///
+    /// 【为什么这条与上一条不矛盾】"没有读数"与"读数过期"都必须回到"照常渲染"：
+    /// 过期读数若继续阻止渲染，用户解除旁通之后就没有声音；若要它继续**允许**渲染，
+    /// 就是"旁通了还在渲染"。所以它一律弃权 —— 而弃权在门上的表现就是 `Unknown`。
+    #[test]
+    fn an_expired_reading_stops_counting_as_a_bypass() {
+        use crate::host::reaper::FxBypass;
+        let document = DocumentSession::new(9_005);
+        let owner = Arc::new(ExtensionOwner::default());
+        owner
+            .bind_to_document(
+                document.clone(),
+                ApiGeneration::V2Final,
+                ara2_bridge::plugin::ExtensionRoles::all(),
+                ara2_bridge::plugin::ExtensionRoles::PLAYBACK_RENDERER,
+                None,
+            )
+            .expect("实例必须能绑到文档");
+        owner.set_host_bypass_for_tests(FxBypass::Bypassed);
+        assert_eq!(document.host_bypass(), FxBypass::Bypassed);
+        // 做旧到远超有效期：这一票作废，门回到"照常渲染"。
+        owner.age_host_bypass_for_tests(std::time::Duration::from_secs(60));
+        assert_eq!(
+            document.host_bypass(),
+            FxBypass::Unknown,
+            "过期读数必须弃权（`Unknown` = 照常渲染），而不是继续挡住渲染"
+        );
+        // 重新采到 ⇒ 立刻恢复投票权。
+        owner.set_host_bypass_for_tests(FxBypass::Bypassed);
+        assert_eq!(document.host_bypass(), FxBypass::Bypassed);
     }
 
     /// **分割一个循环源 item，参数线一根都不许动（插件侧粘合层）。**
@@ -1432,21 +2030,48 @@ impl DocumentSession {
             match result {
                 Ok(pcm) => {
                     let pcm = Arc::new(pcm);
-                    self.edit_sources
-                        .lock_or_recover()
-                        .insert(id.clone(), pcm.clone());
-                    self.sources.lock_or_recover().insert(id.clone(), pcm);
+                    // 【同一代内容不重复发布】宿主每次重新授予样本访问（起播、前台恢复、
+                    // 重同步）都会让插件把源**重读一遍**；读回来的是同一代内容
+                    // （`version` 只在宿主通知内容变更时才前进），却不加区别地推进
+                    // `editor_audio_revision` ⇒ 指纹必变 ⇒ 排一轮输出完全相同的重渲染
+                    // ⇒ 状态栏"渲染中"随每次播放开始闪一下（REAPER 23:40:34 实测）。
+                    // 同代重读是幂等的：留着手上这份，只把读数状态修好。
+                    let superseded = match self.edit_sources.lock_or_recover().get(&id) {
+                        Some(existing) if Self::same_pcm_generation(existing, &pcm) => {
+                            log::debug!(
+                                "[ara] source {id} re-read the same content generation {}; keeping the published PCM",
+                                pcm.version
+                            );
+                            true
+                        }
+                        _ => false,
+                    };
+                    if !superseded {
+                        self.edit_sources
+                            .lock_or_recover()
+                            .insert(id.clone(), pcm.clone());
+                        self.sources.lock_or_recover().insert(id.clone(), pcm);
+                        self.editor_audio_revision.fetch_add(1, Ordering::AcqRel);
+                    }
                     self.source_states
                         .lock_or_recover()
                         .insert(id.clone(), SourceState::Published);
                     self.source_failures.lock_or_recover().remove(&id);
-                    self.editor_audio_revision.fetch_add(1, Ordering::AcqRel);
+                    // 【同代重读也必须推进呈现代次】宿主每次重新授予样本访问都会重读一遍，
+                    // 读回的是同一代内容（`superseded == true`）—— 于是
+                    // `editor_audio_revision` 不动。但**界面**要的恰恰是这一次：
+                    // 源从 Revoked 回到 Published，占位应当立刻变成波形。少了这一句，
+                    // 日志里就是"re-read the same content generation 0"之后仍然 pending。
+                    self.note_presentation_changed();
                 }
                 Err(error) => {
                     self.source_states
                         .lock_or_recover()
                         .insert(id.clone(), SourceState::Failed);
                     self.source_failures.lock_or_recover().insert(id, error);
+                    // 真因同样要出现在界面上（`source_read_failed`），否则它要等到
+                    // 下一次几何刷新才被看见 —— 而那时用户早已把"还在等"当成结论。
+                    self.note_presentation_changed();
                 }
             }
         }
@@ -1485,11 +2110,43 @@ impl DocumentSession {
 
     pub(crate) fn publish_source_pcm(&self, id: String, pcm: Arc<super::source::SourcePcm>) {
         let _transaction = self.transaction.lock_or_recover();
+        // 【同一代内容不重复发布】见 `publish_source_read_result` 的说明：重读幂等。
+        if let Some(existing) = self.edit_sources.lock_or_recover().get(&id) {
+            if Self::same_pcm_generation(existing, &pcm) {
+                // 内容没变，但"这一轮有 PCM 了"是界面要的事实（见
+                // `publish_source_read_result` 的同一条说明）。
+                self.note_presentation_changed();
+                return;
+            }
+        }
         self.edit_sources
             .lock_or_recover()
             .insert(id.clone(), pcm.clone());
         self.sources.lock_or_recover().insert(id, pcm);
         self.editor_audio_revision.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// 两份源 PCM 是否同一代内容（同代重读 ⇒ 幂等，见发布点的说明）。
+    ///
+    /// 【为什么用内容代次指纹判】`version` 契约是"宿主改了内容必然通知"，但系统
+    /// 既有口径（`refresh_source_fingerprints`）本来就承认"代次没变但内容被就地
+    /// 改写"这一兜底形状 —— 去重只按 version+几何判会把它吞掉（late-PCM 测试
+    /// `late_host_pcm_refreshes_existing_editor_without_model_change` 的形状：同
+    /// version、内容不同，必须照常发布）。指纹与键刷新同源
+    /// （`render::source::source_content_stamp`），两处口径永不漂移。
+    fn same_pcm_generation(
+        existing: &super::source::SourcePcm,
+        incoming: &super::source::SourcePcm,
+    ) -> bool {
+        super::source::source_content_stamp(existing)
+            == super::source::source_content_stamp(incoming)
+            && existing.sample_rate == incoming.sample_rate
+            && existing.planes.len() == incoming.planes.len()
+            && existing
+                .planes
+                .iter()
+                .zip(&incoming.planes)
+                .all(|(a, b)| a.len() == b.len())
     }
 
     /// 宿主清单 → 装配器的**输入 B**（一条 item 一行）。
@@ -1499,7 +2156,7 @@ impl DocumentSession {
     /// 失败模式。这里每次都从同一份清单派生，装配结果因此永远与"用户此刻在宿主里
     /// 看到的东西"一致。
     pub(crate) fn collect_item_rows(&self) -> Vec<hifishifter_kernel::editor::assembly::ItemRow> {
-        let tracks = self.ui_tracks.lock_or_recover();
+        let tracks = self.ui_tracks_guard();
         tracks
             .values()
             .flat_map(|track| {
@@ -1509,6 +2166,71 @@ impl DocumentSession {
                     .map(|item| crate::host::geometry::item_row_from_host(item, &track.id))
             })
             .collect()
+    }
+
+    /// 记一次"装配的输入变了"（见 [Self::assembly_dirty]）。
+    ///
+    /// 唯一职责是置位；重装由 [Self::flush_pending_assembly] 在安全点上完成。
+    pub(crate) fn note_assembly_input_changed(&self) {
+        self.assembly_dirty.store(true, Ordering::Release);
+    }
+
+    /// 记一次"编辑器可见内容变了"（见 [Self::presentation_revision]）。
+    ///
+    /// 【为什么装配发布也要调】装配产出的 clip 集合/媒体身份是编辑器呈现的第一来源；
+    /// 它变了而 `ui_geometry_revision` 不变（清单早就枚举到这个 item 了）时，旧实现
+    /// 让 `refresh_ui_geometry` 早退 —— 已经画在画布上的无源占位永远不会被升级成
+    /// 有源 clip。这正是"粘贴后一直显示正在等待宿主完成音频分配"的那条断链。
+    pub(crate) fn note_presentation_changed(&self) {
+        self.presentation_revision.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// 在安全点上把挂起的装配跑掉（不持任何相关锁时调用）。
+    ///
+    /// 【为什么用 `try_transaction` 而不是阻塞】调用方是 20 ms 的 UI 定时器与宿主写回
+    /// 路径；后台 actor 正持事务时阻塞会把它要等的那次宿主泵堵死（见
+    /// [Self::try_transaction] 的说明）。拿不到就留到下一个 tick —— 标记还在。
+    ///
+    /// 【为什么拿不到事务也要留标记】"这一轮没装上"不是"不需要装"：清掉标记会让一次
+    /// 真正的输入变化永久丢失，而那正是本函数要消灭的那类缺陷。
+    pub(crate) fn flush_pending_assembly(&self) {
+        if !self.assembly_dirty.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(_transaction) = self.try_transaction() else {
+            return;
+        };
+        if !self.is_alive() {
+            return;
+        }
+        let before = self.clip_ids.lock_or_recover().clone();
+        match self.rebuild_timeline_locked() {
+            Ok(AssemblyOutcome::Published) => {}
+            // 【推迟不是失败，也不是"做完了"】标记必须留着：它表达的正是"这份输入
+            // 还没被消费"。清掉它等于把一次真正的输入变化永久丢失 —— 而那正是本函数
+            // 要消灭的那类缺陷。
+            Ok(AssemblyOutcome::Deferred) => return,
+            Err(error) => {
+                log::warn!("[ara] deferred timeline assembly failed: {error}");
+                return;
+            }
+        }
+        // 【clip 集合真的变了才算一次模型变化】`clip_ids` 是装配产物里唯一的身份投影
+        // （region key → clip id）；它一变，读者必须重读：编辑器按 `revision` 判"要不要
+        // 重新加载"，渲染按 `revision` 判"已发布的快照还对不对"。少了这一句，界面会
+        // 一直显示上一次装配的片段 —— 而装配本身已经发生，症状与"没重装"一模一样。
+        //
+        // 【为什么在这里直接加而不是调 `clear_renderers`】本函数持有 `transaction`，
+        // 而那个入口要取同一把不可重入的锁。这里只需要"版本前进一步"这一半语义：
+        // 已发布的快照继续可听，下一次 `prepare_job` 会因为版本不匹配而重算。
+        if *self.clip_ids.lock_or_recover() != before {
+            self.revision.fetch_add(1, Ordering::AcqRel);
+        }
+        // 【为什么无条件推进】装配发布就是"编辑器该看的那份 clip 集合/媒体身份换了"。
+        // 只在 `clip_ids` 变化时推进会漏掉最要命的一类：**clip 集合没变、媒体身份变了**
+        // （占位 → 有源）。那正是粘贴后卡在"正在等待宿主完成音频分配"的形状 ——
+        // id 一直是 `ara-item-{guid}`，变的是它背后的 `source_path`。
+        self.note_presentation_changed();
     }
 
     /// **唯一**的时间线重建入口 —— clip 集合只在这里产生。
@@ -1526,8 +2248,10 @@ impl DocumentSession {
     /// 【锁序】调用方必须已持有 `transaction`。本函数先取两张输入表（宿主事实层级），
     /// 立刻释放，再取 `timeline` / `clip_ids` —— 与 `transaction → timeline → edits →
     /// host facts` 同向。
-    pub(crate) fn rebuild_timeline_locked(&self) -> Result<(), String> {
-        use hifishifter_kernel::editor::assembly::{assemble, attach};
+    pub(crate) fn rebuild_timeline_locked(&self) -> Result<AssemblyOutcome, String> {
+        use hifishifter_kernel::editor::assembly::{
+            assemble, attach, inherit_media, inherit_presentation,
+        };
         // 【模型没交付过 ⇒ 不动已发布的时间线】见 `ara_model_seen` 的说明。装配器的
         // 输入只有两份，缺了 ARA 那一份时它只能给出"没有源窗口的占位" —— 用那份占位
         // 盖掉一份真实的图，比不刷新糟得多。
@@ -1540,8 +2264,18 @@ impl DocumentSession {
                 .as_ref()
                 .is_some_and(|timeline| !timeline.clips.is_empty())
         {
-            return Ok(());
+            // 这一轮什么也没做：清掉标记，等模型真正交付时由收口路径重装。
+            self.assembly_dirty.store(false, Ordering::Release);
+            return Ok(AssemblyOutcome::Published);
         }
+        // 【代次必须在读表**之前**取】两个写者各自把计数 +1 再写表，所以"先取后读"
+        // 只可能让记下的那一对比读到的**更旧** —— 那种情况下下一轮会被判成"输入动过"
+        // 而多推迟一次，代价是一轮 20 ms；反过来（先读后取）会把"读表期间到达的新一代"
+        // 记成已消费，于是那份输入永远等不到装配。
+        let inputs = (
+            self.ui_tracks_stamp.load(Ordering::Acquire),
+            self.region_rows_stamp.load(Ordering::Acquire),
+        );
         let rows = self.region_rows.lock_or_recover().clone();
         let tracks = self.region_tracks.lock_or_recover().clone();
         let mut items = self.collect_item_rows();
@@ -1568,7 +2302,63 @@ impl DocumentSession {
                 }
             }
         }
-        let assembly = assemble(&items, &rows);
+        let mut assembly = assemble(&items, &rows);
+        // 【"有源"不许被一次竞态降级成"无源"】
+        //
+        // 上面那次 `attach` 用的是**这一轮**的两份输入。它们不是同一时刻的事实：
+        // item 已经挪到新位置、region 表还是旧的（或反过来）时，一条本来挂得好好的
+        // region 会落在 item 的**旧**矩形之外 ⇒ `unbound` ⇒ 这个 item 的 clip 被
+        // `clip_for_item(item, track, None)` 写成无源 ⇒ 界面上波形与原始音高线一起
+        // 消失，只剩一句"正在等待宿主完成音频分配"。
+        //
+        // 但"这条 item 用哪个源"是**文档级事实**：它不会因为 item 挪了 0.39 s 而改变。
+        // 所以这里把上一轮已发布的媒体身份借回来（几何仍然取 item，判据见
+        // `assembly::inherit_media`）。借不到的那些仍然是无源 —— 那是真的没有。
+        let live_sources: std::collections::BTreeSet<String> = rows
+            .iter()
+            .map(|row| row.source_id.clone())
+            .filter(|id| !id.is_empty())
+            .collect();
+        let previous_clips = self
+            .timeline
+            .lock_or_recover()
+            .as_ref()
+            .map(|timeline| timeline.clips.clone())
+            .unwrap_or_default();
+        let inherited = inherit_media(&mut assembly.clips, &previous_clips, &live_sources);
+        // 【淡变与吸附偏移在同一处继承】见 `assembly::inherit_presentation`。装配的输入
+        // 里根本没有这些字段（`ItemRow` 只有几何与媒体身份），所以「发布一条 clip」
+        // 这个动作必须把推导不出来的东西一起带走 —— 否则每一次清单刷新都会把它们抹成
+        // 0，再由 `project_ui_fades_locked` 补回来，而那一步只在宿主几何缓存这一轮
+        // 有效时才说话，缓存恰好被这次发布本身推进的 `revision` 作废。
+        let presented = inherit_presentation(&mut assembly.clips, &previous_clips);
+        // 【`unbound` 不是结论，是"两份输入还没对齐"】
+        //
+        // 判据只有一条：**这一轮读到的两份输入，与上一次尝试相比动过吗**。
+        //   * 动过 ⇒ 其中至少一份可能还没跟上另一份，值得在下一个安全点再看一眼；
+        //   * 没动 ⇒ 再试一百次也是同一个答案：那就是结论，该发布（并报 WARN）。
+        //
+        // 推迟的代价是"界面晚 20~120 ms 才看到新片段"，收益是"不会把一次 100 ms 的
+        // 竞态写成一条永久无源的 clip"。预算（[`ASSEMBLY_RETRY_BUDGET`]）保证拖动
+        // item 期间（清单每一代都在变）不会无限推迟。
+        {
+            let now = std::time::Instant::now();
+            let consumed = *self.assembly_consumed.lock_or_recover();
+            let mut since = self.assembly_deferred_since.lock_or_recover();
+            let defer =
+                should_defer_assembly(assembly.unbound.len(), consumed, inputs, *since, now);
+            if defer {
+                if since.is_none() {
+                    *since = Some(now);
+                }
+                drop(since);
+                // 【"输入动过"这一轮也算被消费了】否则同一个代次会被反复判成"动过" ——
+                // 下一次尝试就会带着同样的输入再推迟一次，预算被白白烧掉。
+                *self.assembly_consumed.lock_or_recover() = Some(inputs);
+                self.log_item_map(&assembly, &rows, inputs, true);
+                return Ok(AssemblyOutcome::Deferred);
+            }
+        }
         // region key → clip id：由 `spans` 反算。**这是唯一写 `clip_ids` 的地方** ——
         // 此前它由映射层与清单层各写一次，于是"身份升级"窗口里两边各说一套，
         // `workspace_timeline_locked` 按 id 过滤会把全部 clip 滤掉。
@@ -1583,7 +2373,24 @@ impl DocumentSession {
             }
         }
         let mut timeline = assembly.timeline(&tracks, crate::ara::mapping::default_bpm());
-        self.log_item_map(&assembly, &rows);
+        self.log_item_map(&assembly, &rows, inputs, false);
+        // 这一轮真的发布了 ⇒ 推迟窗口结束（下一次竞态重新计时）。
+        *self.assembly_consumed.lock_or_recover() = Some(inputs);
+        *self.assembly_deferred_since.lock_or_recover() = None;
+        if inherited > 0 {
+            // 解释性跟踪：拖动 item 期间它每一轮都可能 > 0 —— 那正是这条继承在起作用，
+            // 属于竞态的自愈，用户不需要为此做任何事，所以不是 WARN。
+            log::debug!("[ara] inherited the media identity of {inherited} clip(s) this round");
+        }
+        if presented > 0 {
+            // 与上面同一档：它是「这一轮有多少条 clip 的淡变靠继承活了下来」。
+            // 拖动期间每轮都 > 0 是**正常**的（装配每轮重跑一次），不是故障。
+            log::debug!(
+                "[ara] carried the published fades of {presented} clip(s) across this rebuild"
+            );
+        }
+        // 这一轮已经把**当前**两份输入都消费掉了（含中途到达的那一份）。
+        self.assembly_dirty.store(false, Ordering::Release);
         *self.clip_ids.lock_or_recover() = ids;
         *self.assembly_spans.lock_or_recover() = assembly.spans.clone();
         *self.assembly_unbound.lock_or_recover() = assembly.unbound.clone();
@@ -1625,7 +2432,7 @@ impl DocumentSession {
             }
             *slot = Some(timeline);
         }
-        Ok(())
+        Ok(AssemblyOutcome::Published)
     }
 
     /// `[ara] item map` —— **真读数**。
@@ -1638,6 +2445,8 @@ impl DocumentSession {
         &self,
         assembly: &hifishifter_kernel::editor::assembly::Assembly,
         rows: &[hifishifter_kernel::editor::assembly::RegionRow],
+        inputs: (u64, u64),
+        deferred: bool,
     ) {
         let items = assembly.clips.len();
         let attached: usize = assembly.spans.values().map(Vec::len).sum();
@@ -1652,11 +2461,40 @@ impl DocumentSession {
             .iter()
             .filter(|clip| clip.loop_enabled)
             .count();
+        // 【连续未认领的轮次】见 `unbound_streaks`：只有"这一轮还没轮到"与"一直轮不到"
+        // 分开，中间态才不会被记成故障。推迟的那一轮不计数（它没有真的判定过）。
+        let unbound = self.track_unbound_streaks(assembly, rows, deferred);
+        let max_streak = unbound
+            .iter()
+            .map(|(_, streak, _)| *streak)
+            .max()
+            .unwrap_or(0);
         log::info!(
-            "[ara] item map: items={items} regions={} attached={attached} unbound={}                  multi={multi} max_regions_per_item={max} loops={loops}",
+            "[ara] item map: items={items} regions={} attached={attached} unbound={}                  multi={multi} max_regions_per_item={max} loops={loops} unmatched_max_streak={max_streak}",
             rows.len(),
             assembly.unbound.len()
         );
+        // 【为什么这条读数必须出现在默认档】`verbosity=low` ⇒ `LevelFilter::Warn`
+        // （`kernel/log_policy.rs`），所以上面那行 `info!` 在真机上**一行都没有**。
+        // 而"一个 item 到底吃掉了几条 region、有几条挂不上"正是"粘贴出来的片段一直
+        // 等宿主音频"这个问题的第一现场 —— 查了三轮才拿到实锤，就是因为这个。
+        //
+        // 只在**不干净**时发：稳态（每条 region 都挂上、每条 item 只吃一条）下这行
+        // 没有任何信息量，而它会随每次清单刷新重跑。带上两个代次，是为了让"哪一份
+        // 输入是旧的"从此不必再推。
+        if !assembly.unbound.is_empty() || multi > 0 {
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "ara.item-map",
+                format_args!(
+                    "[ara] item map: items={items} regions={} unbound={} multi={multi}                      items_stamp={} regions_stamp={} deferred={deferred} unmatched_max_streak={max_streak}",
+                    rows.len(),
+                    assembly.unbound.len(),
+                    inputs.0,
+                    inputs.1,
+                ),
+            );
+        }
         // 【为什么循环要单独一行】周期未知时内核会退化成"完全不循环、后半段静音"，
         // 而那在插件里无法与"宿主没给音频"区分 —— 用户只会以为素材坏了。
         for clip in assembly.clips.iter().filter(|clip| clip.loop_enabled) {
@@ -1682,19 +2520,67 @@ impl DocumentSession {
         }
         // 【挂不上的 region 必须能归因】它们不画、不渲染，只进读数；不报出来就等于
         // "宿主给了、我们丢了"，而用户看到的只是"某一段不见了"。
-        for index in &assembly.unbound {
-            let Some(row) = rows.get(*index) else {
+        // 【推迟的那一轮不逐条报】下一轮要么已经挂上（这些 region 就不该再报），要么在
+        // 发布时统一报一次（上面的汇总行）。逐条报会让同一条 region 每 20 ms 刷一行，
+        // 而它恰好是"清单每一代都在变"的拖动期间。
+        for (index, streak, age_ms) in unbound {
+            let Some(row) = rows.get(index) else {
                 continue;
             };
+            // 【分档：中间态 DEBUG，连续多轮才 WARN】见 `unbound_streaks`。
+            if streak < UNBOUND_WARN_STREAK {
+                log::debug!(
+                    "[ara] playback region {} (start={:.6} duration={:.6} source={}) is not inside any host item this round (streak={streak} age_ms={age_ms}); it produces no clip",
+                    row.key,
+                    row.start_sec,
+                    row.duration_sec,
+                    row.source_id
+                );
+                continue;
+            }
             hifishifter_kernel::log_limiter::emit_limited_key(
                 log::Level::Warn,
                 "ara.region.unbound",
                 format_args!(
-                    "[ara] playback region {} (start={:.6} duration={:.6} source={}) is not                      inside any host item this round; it produces no clip",
+                    "[ara] playback region {} (start={:.6} duration={:.6} source={}) is still not inside any host item after {streak} rounds (first seen {age_ms} ms ago); it produces no clip",
                     row.key, row.start_sec, row.duration_sec, row.source_id
                 ),
             );
         }
+    }
+
+    /// 更新每个未认领 region 的连续轮次，返回 `(region 行下标, 轮次, 已持续毫秒)`。
+    ///
+    /// 【为什么把计数与输出分开】计数是纯状态判定，必须能脱离日志后端被断言 ——
+    /// 与 `binding_report_is_new` 同一手法。它决定"正常中间态"会不会又被写成告警。
+    fn track_unbound_streaks(
+        &self,
+        assembly: &hifishifter_kernel::editor::assembly::Assembly,
+        rows: &[hifishifter_kernel::editor::assembly::RegionRow],
+        deferred: bool,
+    ) -> Vec<(usize, u32, u128)> {
+        // 推迟的那一轮没有真的判定过（清单还在变），不计数、也不清账。
+        if deferred {
+            return Vec::new();
+        }
+        let mut streaks = self.unbound_streaks.lock_or_recover();
+        let mut live = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for index in &assembly.unbound {
+            let Some(row) = rows.get(*index) else {
+                continue;
+            };
+            let entry = streaks
+                .entry(row.key)
+                .or_insert_with(|| (0, std::time::Instant::now()));
+            entry.0 = entry.0.saturating_add(1);
+            live.insert(row.key);
+            out.push((*index, entry.0, entry.1.elapsed().as_millis()));
+        }
+        // 【认领上了就必须清账】否则"失败 → 成功 → 又失败"会继承旧轮次，把一次新的
+        // 中间态直接报成 WARN，而那条 region 其实刚刚好过。
+        streaks.retain(|key, _| live.contains(key));
+        out
     }
 
     /// region key → clip id；`clip_ids` 缺席时按映射层同一算式补出来。
@@ -1898,7 +2784,7 @@ impl DocumentSession {
         Ok(())
     }
     /// 文档惰性持有唯一原编辑actor；actor只弱引用文档，组件不持第二份history。
-    pub(crate) fn editor_session(
+    pub fn editor_session(
         self: &Arc<Self>,
     ) -> Result<Arc<crate::editor::session::EditorSession>, String> {
         // UI command routing must not acquire the PCM/geometry transaction.
@@ -2077,9 +2963,199 @@ impl DocumentSession {
         }
     }
 
+    /// 撤销一次登记（轨道没建成 / 提交失败 / 被显式删除）。
+    ///
+    /// 【为什么需要显式撤销，而不是"等下一轮枚举自然丢掉"】采纳表是**枚举范围**的输入：
+    /// 一条指向已不存在轨道的 GUID 只是多一次线性扫描，无害；但一次"提交失败却留在表里"
+    /// 的登记会在中途那一轮把一条**半成品轨道**枚举进来，时间线上就凭空多出一行。
+    /// 显式撤销让"撤销"这件事与创建在同一次请求里完成，中间不留窗口。
+    pub(crate) fn unadopt_track(&self, guid: &str) {
+        if guid.is_empty() {
+            return;
+        }
+        self.adopted_tracks
+            .lock_or_recover()
+            .retain(|known| known != guid);
+    }
+
     /// 当前登记表快照（清单枚举用；返回副本以免持锁回调宿主）。
     pub(crate) fn adopted_track_ids(&self) -> Vec<String> {
         self.adopted_tracks.lock_or_recover().clone()
+    }
+
+    /// 登记一条待定导入（导入命令在宿主返回 item GUID **之后**调用）。
+    ///
+    /// 【为什么判重】回执可能被重投（媒体文档重开、视图重连）；同一个 item 登记两次
+    /// 只会让 `rounds` 翻倍，读起来像是两件事。
+    ///
+    /// 【为什么这里可以阻塞取锁】这是**写**：登记一旦丢掉，这条导入就再也不会转正，
+    /// 用户会在 60 s 后收到一条 `import_stalled`，而 item 明明在宿主里。所以宁可等。
+    /// 等得起的前提是这把锁是**叶子**：它的持有者只做纯计算（见
+    /// `take_resolved_imports`），不取别的锁、不做 I/O、不向 WebView 投递。
+    pub(crate) fn begin_pending_import(&self, pending: PendingImport) {
+        let mut imports = self.pending_imports.lock_or_recover();
+        if imports.iter().any(|entry| entry.item == pending.item) {
+            return;
+        }
+        imports.push(pending);
+    }
+
+    /// 对账一次，并把转正的每一条记一行、发一条 `import_ready`。
+    ///
+    /// 【`claims` 是参数不是自取】见 [`ImportClaims`]。这条约束是**结构性**的：本函数
+    /// 不再取任何 `DocumentSession` 的表锁，于是"在持锁的作用域里调它"不可能变成自锁。
+    pub(crate) fn publish_pending_imports(&self, claims: &ImportClaims) {
+        let Some(resolved) = self.take_resolved_imports(claims) else {
+            return;
+        };
+        if resolved.is_empty() {
+            return;
+        }
+        for done in &resolved {
+            // 【为什么要这一行】`[import] pending` 说"登记了"，这一行说"转正了，
+            // 用了多久"。两者之间没有任何别的观测点，现场只能靠这两行的差判断宿主节奏。
+            log::info!(
+                "[import] ready item={} clip={} rounds={} after_ms={} source={}",
+                done.item,
+                done.clip_id,
+                done.rounds,
+                done.elapsed.as_millis(),
+                done.source_path
+            );
+        }
+        if let Some(editor) = self.existing_editor_session() {
+            editor.announce_import_ready(&resolved);
+        }
+    }
+
+    /// 对账一次：把已经被 ARA 图（或宿主清单）认领的待定导入转正，返回本轮转正的条目。
+    ///
+    /// 给测试用；生产路径只有 `publish_pending_imports`（它要顺手把事件播报出去）。
+    #[cfg(test)]
+    pub(crate) fn resolve_pending_imports(&self, claims: &ImportClaims) -> Vec<ResolvedImport> {
+        self.take_resolved_imports(claims).unwrap_or_default()
+    }
+
+    /// 对账的实现：**只取 `pending_imports` 这一把锁**，并在同一次持锁里完成
+    /// "读候选 → 判定 → 划掉"。
+    ///
+    /// 【为什么三步必须在一次持锁里】"报了却没划掉"会让同一条导入在下一轮再发一次
+    /// `import_ready`，前端于是重复做一次规格化（用户勾了"导入后规格化"会得到一串增益）。
+    /// 返回 `None` = 账本此刻被别人持有，这一轮什么都没做，下一次发布再来。
+    fn take_resolved_imports(&self, claims: &ImportClaims) -> Option<Vec<ResolvedImport>> {
+        // 【为什么拿不到就走】对账是**机会性**的：每一次 ARA 发布、每一次清单刷新都会
+        // 再来一次。拿不到账本只有两种可能：① 有别的线程正在写它（下一个 tick 就好）；
+        // ② 我们自己已经持有它（那是缺陷，但绝不能以"挂死宿主"的形式表现）。
+        // 两种情况都只能得出同一个结论：这一轮不动，留一行可归因的字。
+        let Some(mut imports) = try_lock_or_recover(&self.pending_imports) else {
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "import.reconcile.busy",
+                format_args!(
+                    "[import] reconcile skipped: the pending ledger is busy \
+                     (retried on the next publish)"
+                ),
+            );
+            return None;
+        };
+        if imports.is_empty() || !self.is_alive() {
+            return Some(Vec::new());
+        }
+        let mut resolved = Vec::new();
+        for entry in imports.iter_mut() {
+            entry.rounds = entry.rounds.saturating_add(1);
+            let Some(clip_id) = claims.clip_for_item(&entry.item) else {
+                continue;
+            };
+            resolved.push(ResolvedImport {
+                item: entry.item.clone(),
+                source_path: entry.source_path.clone(),
+                clip_id,
+                landed_track: entry.landed_track.clone(),
+                rounds: entry.rounds,
+                elapsed: entry.requested_at.elapsed(),
+            });
+        }
+        if !resolved.is_empty() {
+            imports.retain(|entry| !resolved.iter().any(|done| done.item == entry.item));
+        }
+        Some(resolved)
+    }
+
+    /// 取宿主清单（`ui_tracks`）。**本仓对这张表的所有访问都走这里**。
+    ///
+    /// 【为什么要包一层】它是唯一一张"被长时间持有、而且持有期间还要调用别的函数"的
+    /// 表：`present_host_inventory` 拿着它跑完整个投影。一次重入就是宿主级挂死
+    /// （REAPER 现场：导入成功之后整机未响应），而挂死的样子与"什么都没发生"完全同形。
+    /// `lock_tracked` 在调试构建里让重入**当场点名**（见 `hifishifter_plugin_core::sync`），
+    /// 发布构建里与直接取锁逐字等价。
+    #[track_caller]
+    pub(crate) fn ui_tracks_guard(
+        &self,
+    ) -> crate::sync::TrackedGuard<'_, std::collections::BTreeMap<String, crate::host::UiTrack>>
+    {
+        crate::sync::lock_tracked(&self.ui_tracks)
+    }
+
+    /// 一份对账输入（三张表的快照）。
+    ///
+    /// 【调用方不得持有任何 `DocumentSession` 锁】它自己会取三把；而在**已经持有**
+    /// `ui_tracks` 的作用域里调用它就是自锁。需要"边算边用"的路径（`present_host_inventory`）
+    /// 应当自己按 [`ImportClaims`] 的形状就地组一份。
+    pub(crate) fn import_claims(&self) -> ImportClaims {
+        ImportClaims {
+            present_items: self
+                .ui_tracks
+                .lock_or_recover()
+                .values()
+                .flat_map(|track| track.items.iter().map(|item| item.geometry.item_id.clone()))
+                .collect(),
+            clip_ids: self.clip_ids.lock_or_recover().clone(),
+            region_items: self.region_items.lock_or_recover().clone(),
+        }
+    }
+
+    /// 这条路径是不是一条**还没到**的导入所写下的源？
+    ///
+    /// 【它为什么不是放松安全边界】它只承认"我们自己刚为某个宿主 item 写下的路径"，
+    /// 而那条记录是导入命令在宿主**已经建成 item 之后**才写的 —— 证据来自宿主。
+    ///
+    /// 【读不到账本时回答"不是"】这是**安全边界**的一侧：认不出这条路径时只能拒绝。
+    /// 账本被持有是微秒级的事，而拒绝的后果只是"这一拍波形读不到" —— 前端对
+    /// `source is not authorized` 本来就有"未就绪 + 有界重试"的兜底。
+    /// 反过来猜"是"会把一条与本次会话无关的路径放进来。
+    pub(crate) fn pending_import_for_source(&self, path: &str) -> bool {
+        try_lock_or_recover(&self.pending_imports).is_some_and(|imports| {
+            imports
+                .iter()
+                .any(|entry| same_source_path(&entry.source_path, path))
+        })
+    }
+
+    /// 取走"等了太久、还没转正"的导入（每一条只报一次，**不改回执、不删占位**）。
+    pub(crate) fn take_stalled_imports(
+        &self,
+        after: std::time::Duration,
+    ) -> Vec<(String, std::time::Duration)> {
+        // 【为什么这里也不能阻塞】调用方是宿主 UI 线程上的 20 ms 视图定时器。账本被
+        // 别人持有的那一拍直接跳过 —— 下一条 `ui_tick` 会再来，而"报告超期导入"
+        // 本来就不需要精确到某一块。
+        let Some(mut imports) = try_lock_or_recover(&self.pending_imports) else {
+            return Vec::new();
+        };
+        let mut stalled = Vec::new();
+        for entry in imports.iter_mut() {
+            if entry.stall_reported {
+                continue;
+            }
+            let elapsed = entry.requested_at.elapsed();
+            if elapsed < after {
+                continue;
+            }
+            entry.stall_reported = true;
+            stalled.push((entry.item.clone(), elapsed));
+        }
+        stalled
     }
 
     /// scope版本参与投影指纹；区域退出后即便edit/model没动也不能接受旧工作区。
@@ -2276,7 +3352,9 @@ impl DocumentSession {
         }
         let (dyn_curve, _) =
             hifishifter_kernel::pitch_analysis::dyn_analysis::assemble_dyn_orig_from_cache(
-                timeline, root,
+                timeline,
+                root,
+                hifishifter_kernel::gain::GainScope::HostOwned,
             );
         if dyn_curve.iter().any(|value| *value > 0.0) {
             rebuilt.dyn_orig = dyn_curve;
@@ -2425,7 +3503,11 @@ impl DocumentSession {
             .filter_map(|id| available.get(id).map(|pcm| (id.clone(), pcm.clone())))
             .collect::<Vec<_>>();
         let projection = self.workspace_projection_locked(&edits)?;
-        self.project_ui_fades_locked(&mut timeline, &edits.fades);
+        // 【与 GUI 路径同一份稀疏补丁】见 `workspace::FadeProjection`：宿主几何这一轮
+        // 说得出来的那几条才在补丁里，其余保持装配继承下来的上一轮发布值。这里的时间线
+        // 是**裸 id**（没有 GUI 命名空间），所以前缀是空串。
+        let fades = self.project_ui_fades_locked(&edits.fades);
+        crate::editor::workspace::apply_fade_projection(&mut timeline, &fades, "");
         self.project_private_group_view(&mut timeline, &edits)?;
         // 【G1】这是编辑器**真正会看到**的那份参数视图 —— 连同它的指纹一起交出去。
         // 冲突重基的唯一基线就是它（见 `accept_workspace_edits_with_groups`）；
@@ -2691,6 +3773,7 @@ impl DocumentSession {
         current: impl Fn() -> bool,
     ) -> Result<(), String> {
         self.apply_workspace_edits_with_progress(cancel, current, None)
+            .map(|_| ())
     }
     /// 这一轮该渲整段还是只渲播放头附近的一段。
     ///
@@ -2748,12 +3831,44 @@ impl DocumentSession {
         Some((start, start + window_sec))
     }
 
+    /// 记一轮"没有可渲染内容"；**只在刚刚跨过预算的那一轮**返回读数。
+    ///
+    /// 【为什么要"报一次"而不是"每轮都报"】空轮是常态：宿主拖动一条 clip 时每几百毫秒
+    /// 一次。每轮都报会把日志刷满、也会让状态栏一直红着；一次都不报则"真的空了"没有声音。
+    fn note_empty_round(&self) -> Option<EmptyStreak> {
+        let rounds = self.empty_rounds.fetch_add(1, Ordering::AcqRel) + 1;
+        let now = wall_millis();
+        let since =
+            match self
+                .empty_since_ms
+                .compare_exchange(0, now, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => now,
+                Err(known) => known,
+            };
+        let elapsed_ms = now.saturating_sub(since);
+        if rounds < EMPTY_ROUNDS_MAX && elapsed_ms < EMPTY_BUDGET_MS {
+            return None;
+        }
+        if self.empty_reported.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        Some(EmptyStreak { rounds, elapsed_ms })
+    }
+
+    /// 发布成功：三个量一起归零（下一次空轮从零开始计）。
+    fn clear_empty_rounds(&self) {
+        self.empty_rounds.store(0, Ordering::Release);
+        self.empty_since_ms.store(0, Ordering::Release);
+        self.empty_reported.store(false, Ordering::Release);
+    }
+
     pub(crate) fn apply_workspace_edits_with_progress(
         &self,
         cancel: Arc<AtomicBool>,
         current: impl Fn() -> bool,
         progress: Option<hifishifter_kernel::mixdown::ProgressCallback>,
-    ) -> Result<(), String> {
+    ) -> Result<ApplyOutcome, String> {
         let (ticket, inputs) = {
             let _transaction = self.transaction.lock_or_recover();
             if !self.is_alive() || !self.ready.load(Ordering::Acquire) {
@@ -2781,14 +3896,38 @@ impl DocumentSession {
             return Err("automatic apply superseded".into());
         }
         let mut prepared = Vec::new();
-        for (owner, keys, mut input) in inputs {
+        // 这一轮里有没有任何 owner 明确回答"没有可渲染的 clip"。
+        let mut empty = false;
+        // 【一个作业要渲染多个 owner 时，进度必须**分段聚合**】
+        //
+        // 每个 owner 的 `render_with_progress` 都从 0 走到 1。此前它们共用一个回调，
+        // 而回调侧有一条"不得回退"的判据（那是对的：回退对用户是纯粹的故障信号）——
+        // 于是第二个 owner 的 0 被挡掉、随后每个中间值也被挡掉，显示**一直停在 100%**
+        // 直到作业结束。把第 i 个 owner 的 0..1 折算到 `[i/n, (i+1)/n)` 之后，整份作业
+        // 天然单调，且最后一个 owner 的 1.0 恰好等于整份作业的 1.0。
+        let owners = inputs.len().max(1);
+        for (index, (owner, keys, mut input)) in inputs.into_iter().enumerate() {
             for publisher in &owner.snapshots {
                 publisher.collect_retired();
             }
             let window = self.plan_render_window(&input, owner.as_ref());
             input.window = window;
-            let snapshots = input.render_with_progress(cancel.clone(), progress.clone())?;
-            prepared.push((owner, keys, snapshots));
+            let slice = progress.clone().map(|callback| {
+                hifishifter_kernel::mixdown::ProgressCallback::new(move |value: f64| {
+                    let value = value.clamp(0.0, 1.0);
+                    callback.call((index as f64 + value) / owners as f64);
+                })
+            });
+            match input.render_with_progress(cancel.clone(), slice)? {
+                crate::render::input::RenderOutcome::Snapshots(snapshots) => {
+                    prepared.push((owner, keys, snapshots))
+                }
+                crate::render::input::RenderOutcome::Nothing => {
+                    // 【为什么不 push 一份空快照】空快照是一个**真实的发布动作**：播放侧
+                    // 随即逐样本读 0，用户听到一次"处理消失"。见 `RenderOutcome`。
+                    empty = true;
+                }
+            }
         }
         let _transaction = self.transaction.lock_or_recover();
         // 复核只看"这份已算好的东西还能不能用"：活着、仍就绪，且票据没有变。
@@ -2814,6 +3953,10 @@ impl DocumentSession {
                 return Err("retired snapshot budget exhausted; reopen instance".into());
             }
         }
+        // 【空轮按"这一轮"记，不按"某条 owner"】一次作业要么发布了内容，要么没有；
+        // 逐 owner 计数会让"两个 renderer 里只有一个空"变成两套时间线。
+        let report = if empty { self.note_empty_round() } else { None };
+        let published = !prepared.is_empty();
         for (owner, keys, snapshots) in prepared {
             for (publisher, snapshot) in owner.snapshots.iter().zip(snapshots) {
                 publisher
@@ -2822,7 +3965,16 @@ impl DocumentSession {
             }
             owner.record_prepared(ticket.model, ticket.edit, ticket.epoch, ticket.scope, keys);
         }
-        Ok(())
+        if published {
+            // 只要这一轮真的发布了东西，连续为空的账就一笔勾销。
+            self.clear_empty_rounds();
+        }
+        if empty {
+            // 【不写 `applied`】下一轮 150 ms 后还会再来一次：宿主把模型补回来时，
+            // 这一次的空轮就是"没人接"的那一半。
+            return Ok(ApplyOutcome::Nothing { report });
+        }
+        Ok(ApplyOutcome::Published)
     }
 
     /// 宿主专属API调用前核对真实文档仍存活，销毁后的view不能沿旧project指针查询。
@@ -4168,7 +5320,7 @@ impl DocumentSession {
         self.region_rejections.lock_or_recover().clear();
         self.pending_since.lock_or_recover().clear();
         self.skipped_regions.lock_or_recover().clear();
-        self.ui_tracks.lock_or_recover().clear();
+        self.ui_tracks_guard().clear();
         self.ui_known_tracks.lock_or_recover().clear();
         *self.ui_inventory_stamp.lock_or_recover() = None;
         *self.ui_inventory_sampled_at.lock_or_recover() = None;
@@ -4283,7 +5435,11 @@ impl DocumentSession {
         self.log_diag_if_changed();
         for owner in owners {
             owner.refresh_host_state_for_model();
-            owner.prepare();
+            // 【这里**绝不**能等】本函数的主要调用者是 ARA 的 `end_editing`（`remap_and_log`
+            // 的尾巴）与存档回调 —— 两者都在宿主线程上，且都是宿主**同步**进入我们的代码。
+            // 传 `None` 让首快照只排队：等它就是把宿主的消息泵扣在这里，现场 REAPER 因此
+            // 被判 `AppHangB1`（`reaper.exe stopped interacting with Windows`）。
+            owner.prepare_with_budget(None);
         }
     }
 
@@ -4664,10 +5820,53 @@ impl DocumentSession {
                     "busy": busy,
                     "error": error,
                     "prepared": owner.prepared_snapshot(),
+                    // 宿主是否仍在读我们的输出。它是"编辑完没有声音 / 算了但没人要"这类
+                    // 报障里最先要排除的一格：bypassed 说明渲染被有意跳过（见 prepare）。
+                    "host_bypass": owner.host_bypass().as_str(),
+                    // 【读数有多旧】`Unknown` 与"很久没采过"是两件不同的事：前者是
+                    // 宿主不提供这一族 API（非 REAPER），后者是本插件没找到采样时机。
+                    // 报障时这一格能直接分开它们（"旁通了还在渲染"最常见的原因就是
+                    // 这一格一直是 `None`）。
+                    "host_bypass_age_ms": owner.host_bypass_age().map(|age| age.as_millis() as u64),
+                    // 【确定读数有多旧】`None` = 从来没读到过。它与上面那一格合起来能
+                    // 分开"没采过"（两格都是 None）与"采了但没读到"（上面有值、这里 None）。
+                    "host_bypass_verdict_age_ms": owner
+                        .host_bypass_verdict_age()
+                        .map(|age| age.as_millis() as u64),
+                    // 这一票到底算不算数（确定 + 新鲜）。渲染门的判据就是它。
+                    "host_bypass_vote": owner.fresh_host_bypass().map(|verdict| verdict.as_str()),
+                    // 【我挂在哪条链上】`track-fx` / `take-fx` / `unbound`。旁通读的
+                    // 是哪条链、清单枚举了哪一段、能力位关掉了哪几项，全由它派生 ——
+                    // "旁通了还在渲染"的第一格要排除的就是它是不是被读错了位置。
+                    "host_placement": owner.host_placement().as_str(),
                 })
             })
             .collect::<Vec<_>>();
-        serde_json::json!({ "renderers": renderers })
+        let placements = self
+            .renderer_owners()
+            .into_iter()
+            .map(|owner| owner.host_placement().as_str())
+            .collect::<Vec<_>>();
+        serde_json::json!({
+            "renderers": renderers,
+            // 每个活实例的放置位置（顺序与 `renderers` 无关，仅供总览）。
+            "placements": placements,
+            // 【文档级的门此刻是怎么算出来的】渲染门只看这一格。它等于
+            // `combine(renderers[].host_bypass_vote)`，把两个数组放在一起就能一眼看出
+            // "为什么门没关上"：是没人投票，还是有人投了 `active`。
+            "bypass_verdict": self.host_bypass().as_str(),
+            // 【装配的两份输入各写到第几代】见 `assembly_consumed`：两者不同步时
+            // `unbound` 会先被推迟一轮，而这一对数字就是"谁还没跟上"的答案。
+            "assembly_inputs": {
+                "ui_tracks_stamp": self.ui_tracks_stamp.load(Ordering::Acquire),
+                "region_rows_stamp": self.region_rows_stamp.load(Ordering::Acquire),
+                "consumed": self.assembly_consumed.lock_or_recover().map(|(items, regions)| {
+                    serde_json::json!({ "ui_tracks_stamp": items, "region_rows_stamp": regions })
+                }),
+                "deferred": self.assembly_deferred_since.lock_or_recover().is_some(),
+                "unbound": self.assembly_unbound.lock_or_recover().len(),
+            },
+        })
     }
 
     /// 记一次"宿主侧发生了变化，渲染许可随之失效"。
@@ -4786,7 +5985,7 @@ impl DocumentSession {
         let readiness = self.readiness();
         let scope_regions = self.sequence_regions.lock_or_recover().len();
         let assignments = self.renderer_owners().len();
-        let ui_tracks = self.ui_tracks.lock_or_recover().len();
+        let ui_tracks = self.ui_tracks_guard().len();
         let region_items = self.region_items.lock_or_recover().len();
         let editing = self.editing_elapsed().map(|elapsed| elapsed.as_millis());
         // 【T11：图账本进这一行】没有它，"宿主没发图"与"我们拒了图"在这里完全同形 ——
@@ -4992,6 +6191,7 @@ clips_src={clips_src} dupes={dupes}}}"
 
     pub fn invalidate_render_input(&self) {
         self.render_epoch.fetch_add(1, Ordering::AcqRel);
+        self.note_render_epoch_pressure();
         let owners = self
             .renderers
             .lock_or_recover()
@@ -5000,7 +6200,137 @@ clips_src={clips_src} dupes={dupes}}}"
             .filter(|owner| !owner.is_closed())
             .collect::<Vec<_>>();
         for owner in owners {
+            // 【先刷新旁通缓存，再通知重排】重排是否真的发生取决于各 owner 自己缓存里的
+            // 旁通读数；缓存还是旧的时，刚被解除旁通的那个实例会以"我被旁通了"为由
+            // 直接返回，用户解除旁通后仍然没有声音。
+            owner.refresh_host_bypass_cache();
             owner.prepare();
+        }
+    }
+
+    /// **这份工程**此刻还会不会出声（三态，见 `FxBypass`）。
+    ///
+    /// 【为什么是"派生"而不是"存一格"】旁通是**每个 FX** 的属性，而一个 ARA 文档里可以
+    /// 有多条轨道、每轨一个实例（`ModelHandle` 每文档一份，所有实例绑到同一个文档）。
+    /// 把结论写进共享格子，等于让"轨 1 被旁通"与"轨 2 没被旁通"互相覆盖：读数每轮都在
+    /// 两个值之间跳，而每次跳都让渲染输入失效 ⇒ 每个实例每 100 ms 重算一整次神经合成
+    /// （用户看到的就是"无限渲染"），而且轨 2 会跟着轨 1 一起静音。
+    ///
+    /// 所以这里**只读各实例自己的读数**，用 `fx_state::combine` 合成：只有全部**有读数**
+    /// 的实例都确定被旁通，才算这份工程不会出声。
+    ///
+    /// 【为什么读数的"有没有"也算一票】上一版把"从没采到过"的实例也算成否决票
+    /// （`Unknown` ⇒ 照常渲染）。而 REAPER 的播放实例是宿主按 item 现建的，它们既没有
+    /// 视图定时器，也不会在用户按下旁通时被模型收口扫到 —— 于是一份**所有实例都被
+    /// 旁通**的工程里，只要有一个刚建好的播放实例还没被采样，结论就永远是 `Unknown`，
+    /// 门永远开着。用户看到的就是"旁通了还在渲染"。现在"没有读数"= 弃权
+    /// （见 [`crate::render::extension::ExtensionOwner::fresh_host_bypass`]），
+    /// 而不是否决。
+    pub(crate) fn host_bypass(&self) -> crate::host::reaper::FxBypass {
+        self.bypass_sample().0
+    }
+
+    /// 结论 + 每一票的来源：`(writer, 是否播放实例, 最后一次确定读数, 读数年龄 ms)`。
+    ///
+    /// 【为什么要把票源带出来】"旁通了还在渲染"只有这张表能回答：到底是**没人投出旁通**
+    /// （实例没被采样）、**有人投了反票**（读数是 `active`）、还是**票过期了**（年龄超过
+    /// `BYPASS_VERDICT_TTL`）。三种成因的治疗完全不同，而在旧日志里它们长得一模一样：
+    /// 同一个限流键、同一行 `[throttled]`，什么都看不出来。
+    ///
+    /// 【表格是给日志/诊断包的，不是判据】判据只有 [`Self::host_bypass`]。
+    pub(crate) fn bypass_sample(
+        &self,
+    ) -> (
+        crate::host::reaper::FxBypass,
+        Vec<(u64, bool, crate::host::reaper::FxBypass, Option<u64>)>,
+    ) {
+        let owners = self.renderer_owners();
+        let mut table = Vec::with_capacity(owners.len());
+        let mut votes = Vec::with_capacity(owners.len());
+        for owner in &owners {
+            let verdict = owner.host_bypass();
+            let age = owner
+                .host_bypass_verdict_age()
+                .map(|age| age.as_millis() as u64);
+            table.push((owner.writer_id(), owner.renders_playback(), verdict, age));
+            if let Some(fresh) = owner.fresh_host_bypass() {
+                votes.push(fresh);
+            }
+        }
+        // 【为什么不分"播放实例 / 编辑实例"】旁通是**这个 FX** 的属性，而一个 FX 的编辑
+        // 实例与播放实例读的是同一条 TrackFX 记录。按角色筛掉编辑实例，等于在"播放实例
+        // 还没被采样"时把唯一能说话的那一票丢掉 —— 那正是上一版的门失效的地方。
+        // 多轨工程里"轨 1 旁通、轨 2 正常"仍然成立：轨 2 的实例会说 `active`。
+        (crate::host::reaper::combine_fx_bypass(&votes), table)
+    }
+
+    /// 会话心跳：把**最该重采**的那一个实例采一次。
+    ///
+    /// 【为什么必须有这条通道】三个采样点里有两个只覆盖**可见**实例：视图定时器
+    /// （`poll_host_bypass`，要开窗口）与模型收口（`refresh_host_state_for_model`，
+    /// 要宿主改模型）。REAPER 的播放实例两样都没有 —— 用户按下旁通之后，它的缓存可以
+    /// 一直停在"上一次采样时的 active"，而渲染门正是拿它做的判据（用户报的"旁通了
+    /// 还在渲染"）。
+    ///
+    /// 【为什么一轮只采一个】实例数由宿主决定，而每次采样都是一次宿主线程往返（最坏
+    /// 250 ms）。一轮一个 + 750 ms 的间隔，几个实例就在几秒内轮一遍，而音频线程与 UI
+    /// 线程都不会被它拖住。轮不到的那些由有效期兜底：读数过期 = 弃权（照常渲染），
+    /// 绝不因为"排队没轮到"而把一条轨静音。
+    pub(crate) fn service_host_bypass_samples(&self) {
+        /// 有读数的实例：按 750 ms 保鲜（有效期 5 s，留足六次机会）。
+        const INTERVAL_MS: u64 = 750;
+        /// 从没读到过读数的实例：退到 3 s 一次。
+        ///
+        /// 【为什么要退】这类实例要么是宿主根本没给这一族 API（每次都白花一次宿主
+        /// 往返），要么这条轨上找不到本 FX。而心跳跑在会话 actor 上 —— 每 750 ms 付
+        /// 一次最坏 250 ms 的阻塞，就足以让 UI 命令排队。真正需要"随时知道"的是**已经
+        /// 读到过**的实例（旁通的跃迁）；从没读到过的那些，慢一点没有代价。
+        const NEVER_READ_MS: u64 = 3_000;
+        let owners = self.renderer_owners();
+        let Some(owner) = owners
+            .iter()
+            .filter(|owner| owner.renders_playback())
+            .max_by_key(|owner| owner.host_bypass_sample_age_ms())
+        else {
+            return;
+        };
+        let interval = if owner.host_bypass_verdict_age().is_none() {
+            NEVER_READ_MS
+        } else {
+            INTERVAL_MS
+        };
+        if owner.host_bypass_sample_age_ms() < interval {
+            return;
+        }
+        // 【为什么用 `sample_host_bypass` 而不是 `refresh_host_bypass_cache`】旁通跃迁的
+        // 两个动作（进入旁通丢队列、离开旁通重排）必须与采样在同一处发生，否则"解除
+        // 旁通之后没有声音"会以另一种形式回来。
+        owner.sample_host_bypass();
+    }
+
+    /// 一秒钟内失效太多次 ⇒ 报一次（"渲染停不下来"的唯一可查痕迹）。
+    ///
+    /// 【阈值为什么是 8】正常编辑一轮最多两三次（源物化 / 事实变化 / 旁通跃迁）；
+    /// 8 次/秒已经说明有个判据把"没变"读成了"变了"，而每一次都意味着一次完整重算。
+    fn note_render_epoch_pressure(&self) {
+        const WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
+        const THRESHOLD: u32 = 8;
+        let mut window = self.render_epoch_window.lock_or_recover();
+        let now = std::time::Instant::now();
+        let (since, count) = &mut *window;
+        if since.is_none_or(|at| now.duration_since(at) >= WINDOW) {
+            *since = Some(now);
+            *count = 0;
+        }
+        *count += 1;
+        if *count == THRESHOLD {
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "ara.render.epoch-storm",
+                format_args!(
+                    "[render] the render input was invalidated {THRESHOLD} times within one second;                      something re-invalidates it every tick, so the published snapshot can never be                      reused — this is what a render that never stops looks like from the inside"
+                ),
+            );
         }
     }
 
@@ -5124,5 +6454,147 @@ mod input_verdict_tests {
     fn a_partial_failure_degrades_a_usable_document() {
         assert_eq!(InputVerdict::decide(3, 2, 1, 2), InputVerdict::Degraded);
         assert_eq!(InputVerdict::decide(1, 0, 1, 0), InputVerdict::Degraded);
+    }
+}
+
+#[cfg(test)]
+mod presentation_revision_tests {
+    use super::*;
+
+    fn pcm(version: u64) -> crate::render::source::SourcePcm {
+        crate::render::source::SourcePcm {
+            covered: Vec::new(),
+            sample_rate: 44_100,
+            planes: vec![vec![0.25, -0.25, 0.5, -0.5]],
+            version,
+            _reservation: None,
+        }
+    }
+
+    /// **回归：同代重读也必须推进呈现代次。**
+    ///
+    /// 【为什么这条是用户报障的原形】宿主每次重新授予样本访问（起播、前台恢复、
+    /// 重同步）都会让插件把源重读一遍；读回来的是同一代内容，于是
+    /// `editor_audio_revision` 刻意**不**推进（否则每次播放开始都会排一轮输出完全
+    /// 相同的重渲染）。但界面要的恰恰是这一次：源从 `Revoked` 回到 `Published`，
+    /// 已经画成占位的 clip 应当立刻拿到波形。
+    ///
+    /// 旧实现两者都不推进 ⇒ 日志里就是 "re-read the same content generation 0"
+    /// 之后仍然 `media ready=3 pending=2`，直到用户重新加载工程。
+    #[test]
+    fn a_same_generation_reread_still_refreshes_the_presentation() {
+        let document = DocumentSession::new(50_001);
+        let cancelled = AtomicBool::new(false);
+        let id = "ara://source".to_owned();
+        document.publish_source_read_result(id.clone(), Ok(pcm(0)), &cancelled);
+        let after_first = document.presentation_revision.load(Ordering::Acquire);
+        assert!(after_first > 0, "首次发布必须推进呈现代次");
+        document.publish_source_read_result(id.clone(), Ok(pcm(0)), &cancelled);
+        assert!(
+            document.presentation_revision.load(Ordering::Acquire) > after_first,
+            "同代重读不得让界面停在旧投影上"
+        );
+        document.close();
+    }
+
+    /// **失败同样要上屏。**
+    ///
+    /// 源读不出来时界面必须立刻报 `source_read_failed`，而不是等下一次几何刷新 ——
+    /// 那段等待正是"所有 Clip 都在等宿主音频"的一部分。
+    #[test]
+    fn a_failed_read_also_refreshes_the_presentation() {
+        let document = DocumentSession::new(50_002);
+        let cancelled = AtomicBool::new(false);
+        document.publish_source_read_result(
+            "ara://broken".to_owned(),
+            Err("sample access denied".to_owned()),
+            &cancelled,
+        );
+        assert!(
+            document.presentation_revision.load(Ordering::Acquire) > 0,
+            "读取失败必须推进呈现代次，界面才能报出真因"
+        );
+        document.close();
+    }
+
+    /// **装配发布 = 编辑器该看的内容变了。**
+    ///
+    /// 这里钉的是"代次只在 `clip_ids` 变化时才推进"会漏掉的那一类：clip 集合没变、
+    /// 媒体身份变了（占位 → 有源）。它正是粘贴后卡在"正在等待宿主完成音频分配"的形状。
+    fn document_with_one_empty_track(project_sec: f64) -> Arc<DocumentSession> {
+        let document = DocumentSession::new(50_003);
+        *document.timeline.lock_or_recover() = Some(
+            serde_json::from_value(serde_json::json!({
+                "tracks": [{"id": "track", "name": "t", "order": 0}],
+                "clips": [],
+                "bpm": 120.0,
+                "project_sec": project_sec,
+            }))
+            .unwrap(),
+        );
+        document
+    }
+
+    #[test]
+    fn publishing_an_assembly_always_advances_the_presentation() {
+        let document = document_with_one_empty_track(1.0);
+        // 没有 ARA 模型 ⇒ 装配器按既有纪律不动已发布的时间线，本函数直接返回。
+        let before = document.presentation_revision.load(Ordering::Acquire);
+        document.flush_pending_assembly();
+        assert_eq!(
+            document.presentation_revision.load(Ordering::Acquire),
+            before,
+            "没有脏标记时不得白跑一次呈现"
+        );
+        // 模型交付过之后，同样的清单刷新就是一次真正的发布。
+        document.ara_model_seen.store(true, Ordering::Release);
+        document.note_assembly_input_changed();
+        document.flush_pending_assembly();
+        assert!(
+            document.presentation_revision.load(Ordering::Acquire) > before,
+            "装配发布必须推进呈现代次（clip 集合没变、媒体身份变了的情形也要推进）"
+        );
+    }
+
+    /// 【回归】连续为空**跨过预算**才说一次；说过之后不再重复。
+    ///
+    /// 空轮是常态（拖动 clip 时每几百毫秒一次），所以一个都不该留痕迹；但持续为空
+    /// 不是常态，10 s 之后值得让用户看见一条可读的话 —— 而且只看见一次。
+    #[test]
+    fn a_long_empty_streak_surfaces_once() {
+        let document = DocumentSession::new(50_004);
+        let reports = (0..EMPTY_ROUNDS_MAX)
+            .map(|_| document.note_empty_round())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            reports.iter().filter(|report| report.is_some()).count(),
+            1,
+            "整段空轮里只该有**一次**播报"
+        );
+        let streak = reports
+            .last()
+            .unwrap()
+            .expect("最后一轮就是跨过预算的那一轮");
+        assert_eq!(streak.rounds, EMPTY_ROUNDS_MAX);
+        assert!(
+            document.note_empty_round().is_none(),
+            "说过一次之后不许刷屏"
+        );
+        document.close();
+    }
+
+    /// 【不回归】一旦发布了内容，连续为空的账就一笔勾销（下一次重新从零开始）。
+    #[test]
+    fn a_published_snapshot_clears_the_empty_streak() {
+        let document = DocumentSession::new(50_005);
+        for _ in 0..10 {
+            assert!(document.note_empty_round().is_none());
+        }
+        document.clear_empty_rounds();
+        assert_eq!(document.empty_rounds.load(Ordering::Acquire), 0);
+        assert_eq!(document.empty_since_ms.load(Ordering::Acquire), 0);
+        // 清零之后重新开始计：单轮空不再是"跨过预算"。
+        assert!(document.note_empty_round().is_none());
+        document.close();
     }
 }

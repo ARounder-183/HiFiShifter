@@ -15,18 +15,18 @@ HiFiShifter는 그래픽 보컬 편집 및 합성 도구입니다. 멀티트랙 
 - **세 가지 보코더 알고리즘**: nsf-hifigan(PC-NSF-HiFiGAN), World, VsLib. 자세한 내용은 [알고리즘](#알고리즘)을 참고하세요.
 - **상호 운용성**: REAPER(`.rpp`)와 VocalShifter(`.vshp` / `.vsp`) 프로젝트 가져오기, REAPER·VocalShifter 클립보드 양방향 읽기/쓰기를 지원합니다. MIDI는 음높이 참조 블록 / 음높이 파라미터 / 템포 맵으로 가져올 수 있고, 오디오 클립과 피치 라인을 MIDI로 내보낼 수 있습니다.
 - **가져오기 / 내보내기**: 일반적인 오디오 / 비디오 포맷 가져오기(비디오는 오디오 트랙 자동 추출), 프로젝트와 분리 트랙을 `wav` / `mp3` / `flac`으로 내보냅니다.
-- **VST3 ARA 플러그인과 CLAP 플러그인**: 독립 실행형 앱 외에도 Windows x64용 VST3·CLAP 플러그인을 제공합니다. VST3 플러그인은 REAPER에서 ARA를 통해 동일한 편집 인터페이스를 바로 열 수 있습니다. 호스트가 클립 지오메트리, BPM과 페이드 오디오를 담당하고 HiFiShifter가 파라미터 곡선을 담당하며, 편집은 자동으로 호스트에 다시 적용됩니다. CLAP 플러그인은 같은 편집기의 인서트 이펙트 형태입니다(REAPER와 ARA 바인딩을 맺지 않음). 자세한 내용은 사용자 매뉴얼의 [플러그인](USERMANUAL_ko.md#8-vst3-ara-플러그인과-clap-플러그인-reaper) 장을 참고하세요.
+- **VST3 ARA 플러그인과 CLAP 플러그인**: 독립 실행형 앱 외에도 세 플랫폼의 설치 패키지에 VST3·CLAP 플러그인이 포함됩니다. VST3 플러그인은 REAPER에서 ARA를 통해 동일한 편집 인터페이스를 바로 열 수 있습니다. 호스트가 클립 지오메트리, BPM과 페이드 오디오를 담당하고 HiFiShifter가 파라미터 곡선을 담당하며, 편집은 자동으로 호스트에 다시 적용됩니다. CLAP 플러그인은 같은 편집기의 인서트 이펙트 형태입니다(REAPER와 ARA 바인딩을 맺지 않음). 자세한 내용은 사용자 매뉴얼의 [플러그인](USERMANUAL_ko.md#8-vst3-ara-플러그인과-clap-플러그인-reaper) 장을 참고하세요.
 - **기타**: 내장 파일 브라우저와 빠른 검색, 노트, 자동 백업, 다국어 인터페이스(简体中文 / 繁體中文 / English / 日本語 / 한국어), 다크/라이트 테마, 추론 장치 선택과 벤치마크.
 
 ## 설치
 
 [Releases](https://github.com/ARounder-183/HiFiShifter/releases) 페이지에서 운영체제와 아키텍처에 맞는 설치 패키지를 다운로드하세요:
 
-- **Windows**: NSIS 설치 관리자(`installer`) 또는 포터블 ZIP(`portable`), x86_64와 arm64 아키텍처를 제공합니다.
-- **macOS**: 서명되지 않은 dmg(Apple Silicon은 `arm64`, Intel은 `x86_64`). 첫 실행 시 수동으로 허용해야 합니다. "파일이 손상되었습니다"라는 메시지가 표시되면 [사용자 매뉴얼](USERMANUAL_ko.md#1-설치)의 절차에 따라 처리하세요.
-- **Linux**: AppImage(x86_64 / arm64). 실행하려면 시스템의 `webkit2gtk-4.1` 이 필요합니다(Arch/CachyOS, Ubuntu 24.04+, Fedora 39+, Debian 13+ 등 제공. Ubuntu 22.04 는 `webkit2gtk-4.0` 만 있어 미지원).
+- **Windows**: NSIS 설치 관리자(`installer`) 또는 포터블 ZIP(`portable`), x86_64와 arm64 아키텍처를 제공합니다. 설치 관리자에는 독립 실행형 앱, VST3/CLAP 플러그인과 공유 모델 라이브러리가 포함됩니다.
+- **macOS**: `macos-universal` 통합 `.pkg`(Intel과 Apple Silicon 공용 단일 파일)로 `/Applications/HiFiShifter.app`, VST3/CLAP 플러그인과 공유 모델 라이브러리를 설치합니다. 마법사에서 필요한 플러그인 형식만 선택할 수 있으며 앱과 모델 라이브러리는 항상 설치됩니다. `/Library/Application Support/HiFiShifter`에 제거 프로그램이 함께 설치되고, 같은 `-uninstaller.pkg`를 다운로드 페이지에서도 받을 수 있습니다 —— 프로젝트, 오디오 파일, 설정은 건드리지 않고 앱·플러그인·모델 라이브러리·캐시를 지웁니다. 패키지가 서명되지 않아 첫 설치 시 수동으로 허용해야 합니다. "파일이 손상되었습니다"가 표시되면 [사용자 매뉴얼](USERMANUAL_ko.md#1-설치)의 절차를 따르세요.
+- **Linux**: 배포판별 네이티브 패키지(x86_64 / arm64)입니다. Debian/Ubuntu에서는 `.deb`를 `sudo apt install ./hifishifter*.deb`(또는 파일 관리자에서 더블 클릭해 소프트웨어 센터로) 설치하고, Fedora/RHEL에서는 `.rpm`을 `sudo dnf install ./hifishifter*.rpm`으로 설치합니다. 다운로드에는 네 개의 패키지가 들어 있습니다 — `hifishifter`(앱과 데스크톱 항목), `hifishifter-models`(공유 모델 라이브러리), `hifishifter-vst3`, `hifishifter-clap`. 한 번에 모두 설치하면 됩니다. 플러그인은 `/usr/lib/vst3`와 `/usr/lib/clap`에 설치되므로 DAW에서 플러그인을 다시 스캔하세요. 제거는 `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`(모델 패키지는 이어서 `apt autoremove`) 또는 해당 `dnf remove`로 합니다. 설정, 프로젝트, 직접 추가한 모델(`~/.local/share/HiFiShifter/models-user`)은 삭제되지 않습니다. 패키지가 없는 배포판에서는 `-portable.tar.xz`를 풀고 `./install-user.sh`를 실행하면 현재 사용자(`~/.local`, `~/.vst3`, `~/.clap`, `--yes`는 무인)에 설치되며 `~/.local/bin/hifishifter-uninstall`로 제거합니다. 안에 있는 AppImage는 단독으로도 실행됩니다. 네이티브 패키지는 의존성을 선언하며, AppImage와 포터블 번들은 호스트의 `webkit2gtk-4.1`이 필요합니다(Arch/CachyOS, Ubuntu 24.04+, Fedora 39+, Debian 13+ 등 제공. Ubuntu 22.04는 `webkit2gtk-4.0`만 있어 미지원).
 
-**VST3 ARA 플러그인과 CLAP 플러그인**: Windows x64에는 두 가지 형태가 있습니다. REAPER에서는 VST3 플러그인을 ARA 임베디드 인터페이스로 사용하고(현재 REAPER에서만 검증), CLAP 플러그인은 일반 인서트 이펙트로 사용할 수 있습니다. 설치 방법, 실행 종속성과 사용 제한은 사용자 매뉴얼의 [플러그인](USERMANUAL_ko.md#8-vst3-ara-플러그인과-clap-플러그인-reaper) 장을 참고하세요.
+**VST3 ARA 플러그인과 CLAP 플러그인**: 세 플랫폼 모두 두 가지 형태가 있습니다. REAPER에서는 VST3 플러그인을 ARA 임베디드 인터페이스로 사용하고(현재 REAPER에서만 검증), CLAP 플러그인은 일반 인서트 이펙트로 사용할 수 있습니다. 설치 방법, 실행 종속성과 사용 제한은 사용자 매뉴얼의 [플러그인](USERMANUAL_ko.md#8-vst3-ara-플러그인과-clap-플러그인-reaper) 장을 참고하세요.
 
 GPU 가속: Windows는 DirectML(DirectX 12), macOS(Apple Silicon)는 CoreML + WebGPU, Linux x86_64는 WebGPU(Dawn/Vulkan)를 사용하며, 그 외 플랫폼은 CPU로 폴백합니다. 앱 내 `옵션 → 추론 장치`에서 장치를 전환하고 벤치마크를 실행할 수 있습니다.
 
@@ -72,7 +72,7 @@ HiFiShifter는 크게 상단의 트랙 패널과 하단의 파라미터 패널�
 
 ## 자주 쓰는 단축키
 
-> 단축키는 앱 내 `옵션 → 키보드 단축키...`에서 변경할 수 있으며, 아래 표는 기본값입니다. macOS에서는 `Ctrl`이 `⌘`, `Alt`가 `⌥`에 해당합니다.
+> 단축키는 앱 내 `옵션 → 키보드 단축키...`에서 변경할 수 있으며, 아래 표는 기본값입니다. macOS에서는 `Ctrl`이 `⌘`, `Alt`가 `⌥`에 해당합니다. macOS의 Delete 키는 `⌫`이며, 기본 Delete / Backspace 단축키는 `⌫`로 동작합니다(`Fn+Delete`는 앞쪽 삭제).
 
 | 동작                           | 단축키 / 마우스                                       |
 | :----------------------------- | :---------------------------------------------------- |
@@ -184,10 +184,11 @@ git -C soundtouch rev-parse HEAD
 
 #### 모델 가중치(필요할 때 받기)
 
-저장소에는 매니페스트 `backend/src-tauri/resources/models/models.json`(1.5 KB)만 커밋됩니다.
-151.6 MB의 가중치는 릴리스 자산 `models-<매니페스트 버전>.zip`으로 배포됩니다(버전은 내용
-해시이므로 오래된 파일을 받으면 파일별 검증에서 즉시 실패합니다). 빌드 스크립트가 가져오기
-스크립트를 자동으로 호출하며, 멱등이고 이미 완전하면 디렉터리 스캔만 합니다:
+저장소에는 매니페스트 `backend/src-tauri/resources/models/models.json`만 커밋됩니다.
+가중치 자체는 릴리스 자산 `models-<매니페스트 버전>.zip`으로 배포됩니다(크기는 매니페스트의
+`bytes`가 기준이며, 버전은 내용 해시이므로 오래된 파일을 받으면 파일별 검증에서 즉시
+실패합니다). 빌드 스크립트가 가져오기 스크립트를 자동으로 호출하며, 멱등이고 이미 완전하면
+디렉터리 스캔만 합니다:
 
 ```bash
 python scripts/setup/fetch-models.py                # 없으면 받기
@@ -209,7 +210,8 @@ cargo tauri dev
 cargo tauri build
 
 # Linux AppImage (vslib은 Windows 전용이므로 기본 feature 제외)
-cargo tauri build --bundles appimage -- --no-default-features --features onnx
+cargo tauri build --bundles appimage --config tauri.linux.x86_64.conf.json -- --no-default-features --features onnx  # x86_64
+cargo tauri build --bundles appimage -- --no-default-features --features onnx  # arm64 (no dawn resource)
 # 또는 보조 스크립트 사용: bash scripts/build/build-linux-appimage.sh
 
 # Windows: 통합 설치 프로그램(App + VST3 + 모델 라이브러리) + 포터블 ZIP
@@ -283,7 +285,7 @@ ONNX Runtime 바이너리는 ort crate의 `download-binaries` 기능으로 빌�
 고급 옵션:
 
 - 실행 인수 `--log-file=<path>`: 로그를 지정한 경로에 기록합니다. `--log-file=-` 은 파일 로그를 명시적으로 비활성화합니다.
-- 환경 변수 `HIFISHIFTER_LOG=debug` (또는 `trace` / `info` / `warn` / `error`): 로그 상세 수준을 조정합니다.
+- **도움말 → 로그 상세 수준** 하위 메뉴에는 네 가지 선택지만 있습니다(없음 / 낮음 / 중간 / 높음, 기본 낮음). 1단계 메뉴에는 현재 수준만 표시됩니다. `HIFISHIFTER_LOG_VERBOSITY` / `--log-verbosity`는 덮어쓰기용이고 기존 `HIFISHIFTER_LOG`도 네 단계에 대응합니다.
 - 환경 변수 `HIFISHIFTER_LOG_DIR`: 기본 로그 디렉터리를 대체합니다.
 - 환경 변수 `HIFISHIFTER_GDK_BACKEND=x11|wayland`: AppImage 가 기본으로 강제하는 `x11` 을 덮어씁니다. Wayland 에서 화면이 흐리거나 IME 문제가 있으면 `wayland` 를 시도하세요.
 - 환경 변수 `HIFISHIFTER_SAFE_GL=1`: GPU 드라이버 문제로 창이 뜨지 않을 때 WebKit 컴포지터를 끄고 소프트웨어 렌더링으로 실행합니다(표시는 되지만 느립니다).

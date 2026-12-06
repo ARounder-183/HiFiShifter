@@ -4,6 +4,7 @@ import {
     isPluginMode,
     canGroupPluginTracks,
     canCreateHostTracks,
+    canEditTrackVolume,
 } from "../../../services/hostCapabilities";
 import { registerDragAbort } from "../../../utils/gestureFocusGuard";
 import { formatEditNumber } from "./math";
@@ -21,30 +22,44 @@ import type { Keybinding } from "../../../features/keybindings/types";
 import type { MessageKey } from "../../../i18n/messages";
 import { formatTemplate } from "../../../i18n/format";
 import { useAppSelector } from "../../../app/hooks";
-import { useVisualPlayhead } from "../../../hooks/useVisualPlayhead";
-import { isTransportAdvancing } from "../../../features/session/selectors/transport";
 import { useDevicePixelRatio } from "../../../hooks/useDevicePixelRatio";
 import { wholeDevicePxLength } from "../../../utils/devicePixelLine";
 import {
-    GAIN_DISPLAY_FLOOR_DB,
-    GAIN_MAX_DB,
-    GAIN_MIN_DB,
-    GAIN_TAPER_FLOOR_DB,
-    formatGainDbValue,
+    GAIN_MAX_LINEAR,
+    clampGainDb,
+    dbOrFloor,
+    dbToGain,
+    formatGainDbLabel,
+    gainKnobAngleDeg,
+    gainToDb,
+    resolveGainDrag,
 } from "../../../utils/gainDb";
-import { formatCursorTime } from "./timeFormat";
-import type { TimeFormatContext } from "./timeFormat";
-import { MAX_ROW_HEIGHT, MIN_ROW_HEIGHT, TRACK_ADD_ROW_HEIGHT } from "./constants";
+import {
+    MAX_ROW_HEIGHT,
+    MIN_ROW_HEIGHT,
+    TRACK_ADD_ROW_HEIGHT,
+    WHEEL_ZOOM_IN_FACTOR,
+    WHEEL_ZOOM_OUT_FACTOR,
+} from "./constants";
+import {
+    createWheelZoomAccumulator,
+    resolveWheelZoomStep,
+    type WheelZoomAccumulator,
+} from "./kernel/input/wheelZoomIntent";
+import { normalizeWheelDelta } from "./kernel/input/normalizeWheel";
+import { WHEEL_LINE_HEIGHT_PX } from "../../../utils/pinchGesture";
 import { advanceFineAxisDrag, type FineAxisDragState } from "../../../utils/fineAxisDrag";
 import { shouldSuppressHoverSideEffects } from "../../../utils/penInput";
 import { AppTooltipBubble } from "../../AppTooltip";
 import { TempoMapCornerButton } from "./TempoMapCornerButton";
+import { PlayheadTimeReadoutSlot } from "../transport/PlayheadTimeReadoutSlot";
 import { computeVisibleTrackWindow } from "./runtime/timelineWindowing";
 import { resolveScrollCommitStepPx, shouldCommitScroll } from "./scrollCommit";
 import { normalizedTrackColorCss } from "./runtime/timelineCanvasStyle";
 import { useAppTheme } from "../../../theme/AppThemeProvider";
 import { AppContextMenu } from "../../../ui/Menu";
 import { AppSelect, useMenuShortcut } from "../../../ui";
+import type { GainAudition } from "../../../features/session/gainAudition";
 
 /** Color palette options shown when creating a new track.
  * 色值选取与归一化带（s 0.30-0.46、感知亮度 0.50-0.60）对齐：暖色系
@@ -61,304 +76,13 @@ const TRACK_COLOR_PALETTE_KEYS: { value: string; key: MessageKey }[] = [
     { value: "#d4bc55", key: "color_yellow" },
     { value: "#cf5252", key: "color_red" },
 ];
-function splitDigitRuns(text: string): Array<{ text: string; digits: boolean }> {
-    const parts: Array<{ text: string; digits: boolean }> = [];
-    let current = "";
-    let currentDigits = false;
-    const flush = () => {
-        if (current.length > 0) {
-            parts.push({ text: current, digits: currentDigits });
-            current = "";
-        }
-    };
-    for (const ch of text) {
-        const isDigit = ch >= "0" && ch <= "9";
-        if (isDigit !== currentDigits) {
-            flush();
-            currentDigits = isDigit;
-        }
-        current += ch;
-    }
-    flush();
-    return parts;
-}
-
-/**
- * 将时间文本中的每个数字放入固定宽度的槽位（宽度按当前字体测量），
- * 非数字字符保持自然宽度。这样即使使用不等宽字体，数字变化时文本也不会左右晃动。
- */
-const SlotTimeText = React.memo(function SlotTimeText({
-    text,
-    digitWidthPx,
-    className,
-    style,
-    tooltip,
-    selectable = false,
-}: {
-    text: string;
-    digitWidthPx: number | null;
-    className?: string;
-    style?: React.CSSProperties;
-    tooltip?: string;
-    /** 允许用户选择这段文本（显式覆盖全局 DAW 禁用文本选择的策略） */
-    selectable?: boolean;
-}) {
-    const parts = React.useMemo(() => splitDigitRuns(text), [text]);
-    return (
-        <span
-            className={`hs-type-body font-medium ${selectable ? `${className ?? ""} cursor-text` : (className ?? "")}`}
-            style={
-                selectable
-                    ? {
-                          ...style,
-                          userSelect: "text",
-                          WebkitUserSelect: "text",
-                      }
-                    : style
-            }
-            data-tooltip={tooltip}
-            data-hs-selectable={selectable ? "true" : undefined}
-            onDoubleClick={
-                selectable
-                    ? (event) => {
-                          // 文本被拆成了多个数字槽位 span，原生双击只会选中一个词；
-                          // 这里显式选中整个时间字符串，保证"双击全选"在 WebView 中稳定工作。
-                          event.preventDefault();
-                          event.stopPropagation();
-                          const selection = window.getSelection();
-                          if (!selection) return;
-                          const range = document.createRange();
-                          range.selectNodeContents(event.currentTarget);
-                          selection.removeAllRanges();
-                          selection.addRange(range);
-                      }
-                    : undefined
-            }
-        >
-            {parts.map((part, index) =>
-                part.digits && digitWidthPx != null && digitWidthPx > 0 ? (
-                    <React.Fragment key={index}>
-                        {part.text.split("").map((ch, chIndex) => (
-                            <span
-                                key={chIndex}
-                                style={{
-                                    display: "inline-block",
-                                    width: digitWidthPx,
-                                    textAlign: "center",
-                                }}
-                            >
-                                {ch}
-                            </span>
-                        ))}
-                    </React.Fragment>
-                ) : (
-                    <span key={index}>{part.text}</span>
-                ),
-            )}
-        </span>
-    );
-});
-
-const TrackHeaderPlayheadTime = React.memo(function TrackHeaderPlayheadTime() {
-    const selector = useAppSelector(
-        (state) => ({
-            playheadSec: state.session.playheadSec,
-            playheadSampledAtMs: state.session.playheadSampledAtMs,
-            isPlaying: state.session.runtime.isPlaying,
-            playbackWaitingForRender: state.session.runtime.playbackWaitingForRender,
-            playbackPositionSec: state.session.runtime.playbackPositionSec,
-            positionAdvancing: state.session.runtime.positionAdvancing,
-            positionAgeMs: state.session.runtime.positionAgeMs,
-            primaryTimeUnit: state.session.primaryTimeUnit,
-            secondaryTimeUnit: state.session.secondaryTimeUnit,
-            bpm: state.session.bpm,
-            beats: state.session.beats,
-            grid: state.session.grid,
-            projectSec: state.session.projectSec,
-            show: state.session.showPlayheadTimeInTrackHeader,
-            tempoMap: state.session.tempoMap,
-        }),
-        shallowEqual,
-    );
-    const [visualSec, setVisualSec] = useState(selector.playheadSec);
-    // 【唯一判据在 selector 里】见 `isTransportAdvancing`：三处三个公式，恰好在
-    // "位置冻结"这个场景互相分歧 —— 那正是"停止后光标还在走"。
-    const transportAdvancing = isTransportAdvancing(selector);
-    useVisualPlayhead({
-        syncedPlayheadSec: selector.playheadSec,
-        syncedAtMs: selector.playheadSampledAtMs,
-        isTransportAdvancing: transportAdvancing,
-        onFrame: React.useCallback((sec: number) => setVisualSec(sec), []),
-    });
-    const timeContext = React.useMemo<TimeFormatContext>(
-        () => ({
-            bpm: selector.bpm,
-            beatsPerBar: Math.max(1, Math.round(selector.beats || 4)),
-            grid: selector.grid,
-            tempoMap: selector.tempoMap,
-        }),
-        [selector.bpm, selector.beats, selector.grid, selector.tempoMap],
-    );
-    const formatted = React.useMemo(
-        () =>
-            formatCursorTime(
-                selector.primaryTimeUnit,
-                selector.secondaryTimeUnit,
-                visualSec,
-                timeContext,
-            ),
-        [selector.primaryTimeUnit, selector.secondaryTimeUnit, visualSec, timeContext],
-    );
-    // 为光标时间文本预留固定宽度，并把每个数字放进等宽槽位：
-    // 宽度按“当前时间单位下的最长可能文本”用真实字体度量，字体仍完全跟随用户自定义字体。
-    const maxLabelSpanRef = useRef<HTMLSpanElement | null>(null);
-    const digitProbeRef = useRef<HTMLSpanElement | null>(null);
-    const [boxWidth, setBoxWidth] = useState<number | null>(null);
-    const [digitWidth, setDigitWidth] = useState<number | null>(null);
-    const maxLabel = React.useMemo(() => {
-        const maxSec = Math.max(1, selector.projectSec, selector.playheadSec);
-        return formatCursorTime(
-            selector.primaryTimeUnit,
-            selector.secondaryTimeUnit,
-            maxSec,
-            timeContext,
-        ).combined;
-    }, [
-        selector.primaryTimeUnit,
-        selector.secondaryTimeUnit,
-        selector.projectSec,
-        selector.playheadSec,
-        timeContext,
-    ]);
-
-    const updateDigitWidth = React.useCallback(() => {
-        const probe = digitProbeRef.current;
-        if (!probe) return;
-        const font = window.getComputedStyle(probe).font;
-        const probeWidth = probe.getBoundingClientRect().width;
-        const canvas = document.createElement("canvas");
-        const ctx = canvas.getContext("2d");
-        if (!ctx) {
-            setDigitWidth(probeWidth);
-            return;
-        }
-        ctx.font = font;
-        let max = 0;
-        for (const digit of "0123456789") {
-            max = Math.max(max, ctx.measureText(digit).width);
-        }
-        // 槽位宽度至少不能小于页面中“0”的真实渲染宽度，避免个别字体下墨迹溢出。
-        const slotWidth = Math.max(max, probeWidth);
-        setDigitWidth((prev) =>
-            prev != null && Math.abs(prev - slotWidth) < 0.01 ? prev : slotWidth,
-        );
-    }, []);
-
-    useLayoutEffect(() => {
-        const el = maxLabelSpanRef.current;
-        if (!el) return;
-        const update = () => {
-            const width = el.getBoundingClientRect().width;
-            // 预留缓冲：既避免亚像素/墨迹溢出被裁掉，也让时间文本两侧不显得拥挤。
-            const paddedWidth = Math.ceil(width) + 12;
-            setBoxWidth((prev) =>
-                prev != null && Math.abs(prev - paddedWidth) < 0.01 ? prev : paddedWidth,
-            );
-        };
-        update();
-        if (typeof ResizeObserver !== "undefined") {
-            const observer = new ResizeObserver(update);
-            observer.observe(el);
-            return () => observer.disconnect();
-        }
-    }, [maxLabel]);
-
-    useLayoutEffect(() => {
-        const probe = digitProbeRef.current;
-        if (!probe) return;
-        updateDigitWidth();
-        if (typeof ResizeObserver !== "undefined") {
-            const observer = new ResizeObserver(updateDigitWidth);
-            observer.observe(probe);
-            return () => observer.disconnect();
-        }
-        if (document.fonts?.ready) {
-            void document.fonts.ready.then(updateDigitWidth);
-        }
-    }, [updateDigitWidth]);
-
-    if (!selector.show) return null;
-    return (
-        // `pr-5` 为右下角的速度映射按钮让位：该按钮绝对定位在右 3px、宽 16px，
-        // 时间读数右对齐后若不内缩，末位数字会与按钮图标叠在一起。
-        <div
-            className="min-w-0 flex-1 flex justify-end pr-5"
-            data-playhead-sec={visualSec.toFixed(6)}
-        >
-            <span
-                ref={maxLabelSpanRef}
-                aria-hidden
-                className="absolute invisible whitespace-nowrap"
-            >
-                <SlotTimeText text={maxLabel} digitWidthPx={digitWidth} className="tabular-nums" />
-            </span>
-            <span
-                ref={digitProbeRef}
-                aria-hidden
-                className="hs-type-body font-medium absolute invisible whitespace-nowrap tabular-nums"
-            >
-                0
-            </span>
-            <SlotTimeText
-                text={formatted.combined}
-                digitWidthPx={digitWidth}
-                selectable
-                className="tabular-nums text-qt-text text-right leading-none whitespace-nowrap shrink-0"
-                style={
-                    boxWidth != null ? { minWidth: boxWidth, display: "inline-block" } : undefined
-                }
-                tooltip={formatted.combined}
-            />
-        </div>
-    );
-});
-
 const TRACK_METER_MIN_DB = -48;
 const TRACK_METER_MAX_DB = 3;
 // 推子与 clip 增益共用同一个值域（见 `utils/gainDb`）。此前这里的上界是 12，
 // 而混音侧按 4.0 线性（= +12.04 dB）钳制 —— 两处都写死，改一处就会分叉。
-const TRACK_GAIN_MIN_DB = GAIN_MIN_DB;
-const TRACK_GAIN_MAX_DB = GAIN_MAX_DB;
-/** 推子**锥度**的下界：与旋钮同一条纪律，见 `utils/gainDb` 的 `GAIN_TAPER_FLOOR_DB`。 */
-const TRACK_GAIN_TAPER_DB = GAIN_TAPER_FLOOR_DB;
 const TRACK_GAIN_WHEEL_STEP_DB = 0.5;
 const TRACK_GAIN_WHEEL_FINE_STEP_DB = 0.1;
 const TRACK_GAIN_WHEEL_COMMIT_DEBOUNCE_MS = 120;
-const TRACK_GAIN_DRAG_DB_PER_PX = 0.2;
-
-function gainToDb(gain: number): number {
-    // 【不要在这里夹 1e-4】那会把 −80 dB 以下并成一个值，而显示要一路下探到 −150 dB
-    // （低于它才写 `-inf`）。判定"是否静音"由 `formatGainLabel` / `dbToGain` 各自负责。
-    if (!Number.isFinite(gain) || gain <= 0) return Number.NEGATIVE_INFINITY;
-    return 20 * Math.log10(gain);
-}
-
-function dbToGain(db: number): number {
-    if (!Number.isFinite(db) || db <= TRACK_GAIN_MIN_DB) return 0;
-    return Math.pow(10, db / 20);
-}
-
-function formatGainLabel(gain: number): string {
-    // 与 clip 增益、参数编辑器共用同一个格式化函数（含 −150 dB 边界与 `-inf`）。
-    const db = gainToDb(gain);
-    if (!Number.isFinite(db) || db < GAIN_DISPLAY_FLOOR_DB) return "-inf dB";
-    return `${formatGainDbValue(db)} dB`;
-}
-
-function clampGainDb(db: number): number {
-    if (!Number.isFinite(db)) return TRACK_GAIN_MIN_DB;
-    return Math.min(TRACK_GAIN_MAX_DB, Math.max(TRACK_GAIN_MIN_DB, db));
-}
 
 function linearToDb(linear: number): number {
     if (!Number.isFinite(linear) || linear <= 1e-6) return -Infinity;
@@ -395,7 +119,6 @@ function meterFillClass(peakLinear: number, clipped: boolean): string {
 type TrackListProps = {
     t: (key: MessageKey) => string;
     tracks: TrackInfo[];
-    trackMeters: Record<string, TrackMeterInfo>;
     selectedTrackId: string | null;
     rowHeight: number;
     setRowHeight?: React.Dispatch<React.SetStateAction<number>>;
@@ -420,7 +143,13 @@ type TrackListProps = {
     onToggleSolo: (trackId: string, nextSolo: boolean) => void;
     onToggleCompose: (trackId: string, nextComposeEnabled: boolean) => void;
     onVolumeUiChange: (trackId: string, nextVolume: number) => void;
-    onVolumeCommit: (trackId: string, nextVolume: number) => void;
+    onVolumeCommit: (
+        trackId: string,
+        nextVolume: number,
+        previewGestureId?: string,
+    ) => Promise<unknown> | void;
+    /** 拖动/滚轮期间的可丢弃试听；缺省 = 只写 Redux（测试/旧调用方）。 */
+    audition?: GainAudition;
     onAddTrack: () => void;
     onCreateTrackBelow?: (trackId: string) => void;
     onTrackColorChange?: (trackId: string, color: string) => void;
@@ -441,7 +170,6 @@ type TrackListProps = {
 const TrackListInner: React.FC<TrackListProps> = ({
     t,
     tracks,
-    trackMeters,
     selectedTrackId,
     rowHeight,
     setRowHeight,
@@ -458,6 +186,7 @@ const TrackListInner: React.FC<TrackListProps> = ({
     onToggleCompose,
     onVolumeUiChange,
     onVolumeCommit,
+    audition,
     onAddTrack,
     onCreateTrackBelow,
     onTrackColorChange,
@@ -470,6 +199,12 @@ const TrackListInner: React.FC<TrackListProps> = ({
     bottomGutterHeightPx = 0,
 }) => {
     const listRef = useRef<HTMLDivElement | null>(null);
+    // 电平表数据由本组件**自行订阅**：电平条是 trackMeters 的唯一消费方，播放中
+    // 每 33ms 一事件。此前它从 TimelinePanel 一路传下来，面板选择器因此把它纳入
+    // 浅比较 —— 每次事件连 2000 行的面板主体一起重渲染。改成本组件叶子订阅后
+    // （同文件电平表叶子订阅的先例），重渲染范围收敛到轨道头本身，
+    // 面板主体不再陪跑。
+    const trackMeters = useAppSelector((state) => state.session.trackMeters, shallowEqual);
     /** 当前 dpr：渲染期写出的物理像素细线用它，并在 dpr 变化时触发重渲染。 */
     const dpr = useDevicePixelRatio();
     // 轨道头色条/取色预览需要和时间线画布同一套主题化轨道色。
@@ -482,6 +217,17 @@ const TrackListInner: React.FC<TrackListProps> = ({
         nextRowHeight: number;
         nextScrollTop: number;
     } | null>(null);
+    // 纵向缩放的「主轴 + 死区」累积器（组件生命周期内持续有效）。
+    //
+    // 【为什么不能用 `deltaY < 0 ? in : out`】该写法把 `deltaY = 0`（纯横向手势 /
+    // 纵向噪声归零）判成缩小，且对 precision touchpad 的变号小幅增量逐事件翻转
+    // 方向 —— 内核侧（timelineKernelHost 的 onWheel）已按 Windows 实测（行高
+    // 88 → 80 → 88 → 80 往复）改为带死区的累积判定；轨道头这块画布左邻的同一条
+    // Ctrl+滚轮缩放路径必须走同一判定，否则同一手势两半 UI 缩放手感不同。
+    const wheelZoomAccumulatorRef = useRef<WheelZoomAccumulator | null>(null);
+    if (wheelZoomAccumulatorRef.current === null) {
+        wheelZoomAccumulatorRef.current = createWheelZoomAccumulator();
+    }
     const panRef = useRef<{
         pointerId: number | null;
         startY: number;
@@ -541,15 +287,15 @@ const TrackListInner: React.FC<TrackListProps> = ({
     );
     const editingGainInputRef = useRef<HTMLInputElement | null>(null);
 
-    // 轨道颜色选择器弹出状�?
+    // 轨道颜色选择器弹出状态。
     const [colorPickerTrackId, setColorPickerTrackId] = useState<string | null>(null);
 
-    // 轨道名称行内编辑状�?
+    // 轨道名称行内编辑状态。
     const [editingTrackId, setEditingTrackId] = useState<string | null>(null);
     const [editingName, setEditingName] = useState("");
     const nameInputRef = useRef<HTMLInputElement | null>(null);
 
-    // 轨道右键菜单状�?
+    // 轨道右键菜单状态。
     const [trackCtxMenu, setTrackCtxMenu] = useState<{
         x: number;
         y: number;
@@ -599,7 +345,7 @@ const TrackListInner: React.FC<TrackListProps> = ({
         return () => window.removeEventListener("pointerdown", handler, true);
     }, [editingTrackId]);
 
-    // 点击其他区域关闭颜色选择�?
+    // 点击其他区域关闭颜色选择器。
     useEffect(() => {
         if (!colorPickerTrackId) return;
         const handler = (e: PointerEvent) => {
@@ -619,7 +365,7 @@ const TrackListInner: React.FC<TrackListProps> = ({
         return m;
     }, [tracks]);
 
-    /** 根轨道数�?*/
+    /** 根轨道数量。*/
     const rootTrackCount = useMemo(
         () => tracks.filter((t) => (t.parentId ?? null) == null).length,
         [tracks],
@@ -628,7 +374,7 @@ const TrackListInner: React.FC<TrackListProps> = ({
     const backendTrackVolumeById = useMemo(() => {
         const out: Record<string, number> = {};
         for (const tr of tracks) {
-            out[tr.id] = Math.max(0, Math.min(4, Number(tr.volume ?? 1)));
+            out[tr.id] = Math.max(0, Math.min(GAIN_MAX_LINEAR, Number(tr.volume ?? 1)));
         }
         return out;
     }, [tracks]);
@@ -636,9 +382,11 @@ const TrackListInner: React.FC<TrackListProps> = ({
     const currentTrackVolumeById = useMemo(() => {
         const out: Record<string, number> = {};
         for (const tr of tracks) {
-            const backendVolume = Math.max(0, Math.min(4, Number(tr.volume ?? 1)));
+            const backendVolume = Math.max(0, Math.min(GAIN_MAX_LINEAR, Number(tr.volume ?? 1)));
             const uiOverride = trackVolumeUi[tr.id];
-            out[tr.id] = Number.isFinite(uiOverride) ? uiOverride : backendVolume;
+            out[tr.id] = Number.isFinite(uiOverride)
+                ? Math.max(0, Math.min(GAIN_MAX_LINEAR, uiOverride))
+                : backendVolume;
         }
         return out;
     }, [tracks, trackVolumeUi]);
@@ -732,9 +480,9 @@ const TrackListInner: React.FC<TrackListProps> = ({
     }, [aggregatedTrackMeters, backendTrackVolumeById, parentById, tracks]);
 
     /**
-     * 判断是否不允许删除该轨道�?
-     * 当该轨道是根轨道且只剩最后一个根轨道时，禁止删除（否则会导致零轨道）�?
-     * 子轨道的删除不会导致零轨道，始终允许�?
+     * 判断是否不允许删除该轨道。
+     * 当该轨道是根轨道且只剩最后一个根轨道时，禁止删除（否则会导致零轨道）。
+     * 子轨道的删除不会导致零轨道，始终允许。
      */
     function isLastRootTrack(trackId: string): boolean {
         if (rootTrackCount > 1) return false;
@@ -752,8 +500,9 @@ const TrackListInner: React.FC<TrackListProps> = ({
                 window.clearTimeout(timerId);
             }
             volumeCommitTimersRef.current = {};
+            audition?.cancel();
         };
-    }, []);
+    }, [audition]);
 
     function clearPendingVolumeCommit(trackId: string) {
         const timerId = volumeCommitTimersRef.current[trackId];
@@ -763,17 +512,23 @@ const TrackListInner: React.FC<TrackListProps> = ({
         }
     }
 
+    function commitVolumeWithAudition(trackId: string, nextVolume: number) {
+        const result = onVolumeCommit(trackId, nextVolume, audition?.gestureId ?? undefined);
+        if (audition) void audition.commit(Promise.resolve(result));
+    }
+
     function scheduleVolumeCommit(trackId: string, nextVolume: number) {
         clearPendingVolumeCommit(trackId);
         const timerId = window.setTimeout(() => {
             delete volumeCommitTimersRef.current[trackId];
-            onVolumeCommit(trackId, nextVolume);
+            commitVolumeWithAudition(trackId, nextVolume);
         }, TRACK_GAIN_WHEEL_COMMIT_DEBOUNCE_MS);
         volumeCommitTimersRef.current[trackId] = timerId;
     }
 
     function beginTrackGainEdit(trackId: string, volume: number) {
-        const db = clampGainDb(gainToDb(volume));
+        if (!canEditTrackVolume()) return;
+        const db = clampGainDb(dbOrFloor(volume));
         editingGainTrackIdRef.current = trackId;
         setEditingGainTrackId(trackId);
         setEditingGainValue(formatEditNumber(db));
@@ -971,7 +726,7 @@ const TrackListInner: React.FC<TrackListProps> = ({
             const volumeKnobEl = (e.target as HTMLElement | null)?.closest(
                 "[data-track-volume-knob]",
             ) as HTMLElement | null;
-            if (volumeKnobEl) {
+            if (volumeKnobEl && canEditTrackVolume()) {
                 const trackId = volumeKnobEl.dataset.trackId;
                 if (trackId) {
                     const currentVolume = currentTrackVolumeById[trackId];
@@ -984,16 +739,13 @@ const TrackListInner: React.FC<TrackListProps> = ({
                             const wheelStepDb = isModifierActive(paramFineAdjustKb, e)
                                 ? TRACK_GAIN_WHEEL_FINE_STEP_DB
                                 : TRACK_GAIN_WHEEL_STEP_DB;
-                            const currentDb = gainToDb(currentVolume);
-                            const nextDb = Math.max(
-                                TRACK_GAIN_MIN_DB,
-                                Math.min(
-                                    TRACK_GAIN_MAX_DB,
-                                    currentDb + direction * wheelStepDb * notches,
-                                ),
+                            const currentDb = dbOrFloor(currentVolume);
+                            const nextDb = clampGainDb(
+                                currentDb + direction * wheelStepDb * notches,
                             );
                             const nextVolume = dbToGain(nextDb);
                             onVolumeUiChange(trackId, nextVolume);
+                            audition?.preview([{ kind: "track", trackId, volume: nextVolume }]);
                             scheduleVolumeCommit(trackId, nextVolume);
                             e.preventDefault();
                             e.stopPropagation();
@@ -1012,10 +764,29 @@ const TrackListInner: React.FC<TrackListProps> = ({
 
             if (verticalZoomRequested && setRowHeight) {
                 e.preventDefault();
-                const factor = e.deltaY < 0 ? 1.1 : 0.9;
+                const bounds = el.getBoundingClientRect();
+                // 与内核同一判定：死区累积 + 主轴方向，方向为 0（噪声）不触发。
+                // 增量先按 deltaMode 归一（Firefox 的 line/page 量纲不同），与
+                // timelineKernelHost.onWheel 同一套换算。
+                const wheelDeltaContext = {
+                    lineHeightPx: WHEEL_LINE_HEIGHT_PX,
+                    pageHeightPx: Math.max(1, bounds.height),
+                };
+                const zoomStep = resolveWheelZoomStep({
+                    accumulator: wheelZoomAccumulatorRef.current!,
+                    deltaX: normalizeWheelDelta(e.deltaX, e.deltaMode, wheelDeltaContext),
+                    deltaY: normalizeWheelDelta(e.deltaY, e.deltaMode, wheelDeltaContext),
+                });
+                // resolveWheelZoomStep 是纯函数：返回**新的**累积状态。不写回 ref
+                // 就等于把「死区累积」整个丢掉 —— 触摸板的小幅同向增量永远到不了
+                // 死区，轨道头纵向缩放对此完全无响应（内核宿主已在写回，见
+                // timelineKernelHost 的 wheelZoomAccumulator.pending 赋值）。
+                wheelZoomAccumulatorRef.current = zoomStep.accumulator;
+                if (zoomStep.direction === 0) return;
+                const factor =
+                    zoomStep.direction < 0 ? WHEEL_ZOOM_IN_FACTOR : WHEEL_ZOOM_OUT_FACTOR;
                 const baseRowHeight =
                     pendingVerticalZoomRef.current?.nextRowHeight ?? rowHeightRef.current;
-                const bounds = el.getBoundingClientRect();
                 const pointerY = Math.max(
                     0,
                     Math.min(Math.max(1, bounds.height), e.clientY - bounds.top),
@@ -1060,6 +831,7 @@ const TrackListInner: React.FC<TrackListProps> = ({
         // eslint-disable-next-line react-hooks/exhaustive-deps -- scheduleVolumeCommit 为渲染期新建的普通函数，加入依赖会让 wheel 监听每次渲染重建（既有模式）
     }, [
         currentTrackVolumeById,
+        audition,
         onScrollTopChange,
         onVolumeCommit,
         onVolumeUiChange,
@@ -1117,12 +889,14 @@ const TrackListInner: React.FC<TrackListProps> = ({
         clearPendingVolumeCommit(trackId);
 
         const knobEl = e.currentTarget;
+        if (!canEditTrackVolume()) return;
         const startY = e.clientY;
-        const startDb = clampGainDb(gainToDb(volume));
+        const startGain = Math.max(0, Math.min(GAIN_MAX_LINEAR, Number(volume) || 0));
+        const startDb = clampGainDb(dbOrFloor(startGain));
         setVolumeDrag({ trackId, baseDb: startDb });
         setVolumeHoveredTrackId(trackId);
         setVolumeTooltipPos({ x: e.clientX, y: e.clientY });
-        let lastDb = startDb;
+        let lastGain = startGain;
         const fineAxisState: FineAxisDragState = {
             raw: startY,
             adjusted: startY,
@@ -1149,10 +923,17 @@ const TrackListInner: React.FC<TrackListProps> = ({
                 isModifierActive(paramFineAdjustKb, ev),
             );
             const deltaY = startY - adjustedY;
-            const nextDb = clampGainDb(startDb + deltaY * TRACK_GAIN_DRAG_DB_PER_PX);
-            if (Math.abs(nextDb - lastDb) < 0.01) return;
-            lastDb = nextDb;
-            onVolumeUiChange(trackId, dbToGain(nextDb));
+            const next = resolveGainDrag({
+                anchorBaseLinear: startGain,
+                deltaPx: deltaY,
+                fine: false,
+                participants: [{ clipId: trackId, baseLinear: startGain }],
+                anchorId: trackId,
+            }).anchorLinear;
+            if (Math.abs(gainToDb(next) - gainToDb(lastGain)) < 0.01) return;
+            lastGain = next;
+            onVolumeUiChange(trackId, next);
+            audition?.preview([{ kind: "track", trackId, volume: next }]);
         };
 
         // 失焦取消：切屏期间 pointerup/pointercancel 不送达本窗口，blur 时以
@@ -1168,7 +949,7 @@ const TrackListInner: React.FC<TrackListProps> = ({
                 tooltipRafId = null;
             }
             setVolumeDrag(null);
-            onVolumeCommit(trackId, dbToGain(lastDb));
+            commitVolumeWithAudition(trackId, lastGain);
         };
         const finish = () => {
             if (finished) return;
@@ -1213,7 +994,7 @@ const TrackListInner: React.FC<TrackListProps> = ({
         // 插入索引直接对应可见行缝；后端“先克隆（紧贴源）再移动到
         // target_index”的组合会把它映射到完全相同的位置。
 
-        // 当鼠标在列表容器上方时，直接插入到顶层第一个位�?
+        // 当鼠标在列表容器上方时，直接插入到顶层第一个位置。
         if (bounds && clientY < bounds.top && tracks.length > 0) {
             return {
                 parentTrackId: null,
@@ -1276,7 +1057,7 @@ const TrackListInner: React.FC<TrackListProps> = ({
             ? siblingsOf(parentTrackId)
             : siblingsOf(parentTrackId).filter((id) => id !== draggingTrackId);
         const baseIndex = Math.max(0, siblings.indexOf(over.id));
-        // 使用 35% 边缘区域：上 35% 插入到上方，�?35% 插入到下方，中间 30% 保持不动
+        // 使用 35% 边缘区域：上 35% 插入到上方，下 35% 插入到下方，中间 30% 保持不动
         const edgeZone = rowHeight * 0.35;
         const insertAfter = yInRow > rowHeight - edgeZone;
         const insertBefore = yInRow < edgeZone;
@@ -1291,11 +1072,11 @@ const TrackListInner: React.FC<TrackListProps> = ({
             };
         }
 
-        // 如果鼠标在中间区域，保持原位不触发重�?
+        // 如果鼠标在中间区域，保持原位不触发重排。
         if (!insertAfter && !insertBefore) {
             const siblingsIncl = siblingsOf(parentTrackId);
             const indexSelf = Math.max(0, siblingsIncl.indexOf(draggingTrackId));
-            // 如果不在同一层级，则追加到末�?
+            // 如果不在同一层级，则追加到末尾。
             const targetIndex = indexSelf >= 0 ? indexSelf : siblings.length;
             return { parentTrackId, targetIndex, mode: "reorder" };
         }
@@ -1333,13 +1114,16 @@ const TrackListInner: React.FC<TrackListProps> = ({
     );
 
     const buildVolumeTooltip = (trackId: string, volume: number): string => {
-        const db = clampGainDb(gainToDb(volume));
+        if (!canEditTrackVolume()) return t("gain_host_controlled");
         if (volumeDrag && volumeDrag.trackId === trackId) {
             return t("gain_value_tooltip_drag")
-                .replace("{gain}", formatGainDbValue(db))
-                .replace("{delta}", formatGainDbValue(db - volumeDrag.baseDb));
+                .replace("{gain}", formatGainDbLabel(volume))
+                .replace(
+                    "{delta}",
+                    formatGainDbLabel(dbToGain(dbOrFloor(volume) - volumeDrag.baseDb)),
+                );
         }
-        return t("gain_value_tooltip").replace("{gain}", formatGainDbValue(db));
+        return t("gain_value_tooltip").replace("{gain}", formatGainDbLabel(volume));
     };
 
     const volumeTooltipTrackId = volumeDrag?.trackId ?? volumeHoveredTrackId;
@@ -1376,8 +1160,11 @@ const TrackListInner: React.FC<TrackListProps> = ({
                 className="border-b border-qt-border px-2 bg-qt-window shadow-xs z-10 relative"
                 style={{ height: headerHeight }}
             >
+                {/* 【“轨道”标签永远在】它此前被时间读数**替换**掉了：读数一开，用户就再也
+                    看不到这一列是什么。读数只能是标签旁的附加槽位（见 PlayheadTimeReadoutSlot），
+                    而且只在放置策略指向轨道头时才出现。 */}
                 <span className="hs-type-label font-semibold shrink-0">{t("common_tracks")}</span>
-                <TrackHeaderPlayheadTime />
+                <PlayheadTimeReadoutSlot slot="trackHeader" />
                 {/* 速度映射小按钮（右下角）：显示/创建 或 清空/隐藏。 */}
                 <TempoMapCornerButton />
             </Flex>
@@ -1477,15 +1264,9 @@ const TrackListInner: React.FC<TrackListProps> = ({
                             const peakLinear = meter?.peakLinear ?? 0;
                             const maxPeakLinear = meter?.maxPeakLinear ?? 0;
                             const clipped = Boolean(meter?.clipped);
-                            const volumeDb = clampGainDb(gainToDb(volume));
-                            // 锥度按 `TRACK_GAIN_TAPER_DB` 铺开（不是显示下界 −150）：
-                            // 按下界铺会把有用的 −12~+12 dB 压进弧的 4%，推子会变得一动就飞。
-                            const knobDeg =
-                                volumeDb >= 0
-                                    ? (volumeDb / TRACK_GAIN_MAX_DB) * 135
-                                    : (Math.max(volumeDb, -TRACK_GAIN_TAPER_DB) /
-                                          TRACK_GAIN_TAPER_DB) *
-                                      135;
+                            // 与 Clip 旋钮共用同一个角度函数；负值不会被钉死在 −135°。
+                            const knobDeg = gainKnobAngleDeg(volume);
+                            const volumeEditable = canEditTrackVolume();
                             const volumeTooltip = buildVolumeTooltip(track.id, volume);
 
                             // 算法下拉的选项与取值：唯一来源（见 pitchAlgoOptions.ts）。
@@ -1628,7 +1409,7 @@ const TrackListInner: React.FC<TrackListProps> = ({
                                             if (spec.mode === "reorder") {
                                                 const listBounds =
                                                     listRef.current?.getBoundingClientRect();
-                                                // 鼠标在列表上方时，指示线固定在顶�?
+                                                // 鼠标在列表上方时，指示线固定在顶部。
                                                 if (listBounds && ev.clientY < listBounds.top) {
                                                     indicatorY = 0;
                                                 } else {
@@ -2011,6 +1792,7 @@ const TrackListInner: React.FC<TrackListProps> = ({
                                                     onClick={(e) => e.stopPropagation()}
                                                     onDoubleClick={(e) => {
                                                         e.stopPropagation();
+                                                        if (!canEditTrackVolume()) return;
                                                         const target =
                                                             e.target instanceof HTMLElement
                                                                 ? e.target
@@ -2035,6 +1817,7 @@ const TrackListInner: React.FC<TrackListProps> = ({
                                                             aria-label={volumeTooltip}
                                                             data-track-volume-knob
                                                             data-track-id={track.id}
+                                                            disabled={!volumeEditable}
                                                             onPointerEnter={(e) => {
                                                                 setVolumeHoveredTrackId(track.id);
                                                                 setVolumeTooltipPos({
@@ -2132,7 +1915,9 @@ const TrackListInner: React.FC<TrackListProps> = ({
                                                                     e.stopPropagation()
                                                                 }
                                                             >
-                                                                {formatGainLabel(volume)}
+                                                                {volumeEditable
+                                                                    ? formatGainDbLabel(volume)
+                                                                    : "—"}
                                                             </span>
                                                         )}
                                                     </Flex>

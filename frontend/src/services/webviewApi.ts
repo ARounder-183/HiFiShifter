@@ -34,6 +34,8 @@ export const webApi = {
     setPitchShift: coreApi.setPitchShift,
     synthesize: coreApi.synthesize,
     saveSynthesized: coreApi.saveSynthesized,
+    importHostTakePitch: coreApi.importHostTakePitch,
+    exportHostTakePitch: coreApi.exportHostTakePitch,
     saveSeparated: coreApi.saveSeparated,
     exportAudioAdvanced: coreApi.exportAudioAdvanced,
     playOriginal: coreApi.playOriginal,
@@ -56,6 +58,7 @@ export const webApi = {
     openProjectDialog: projectApi.openProjectDialog,
     openProject: projectApi.openProject,
     saveProject: projectApi.saveProject,
+    listProjects: projectApi.listProjects,
     saveProjectAs: projectApi.saveProjectAs,
     pickProjectSavePath: projectApi.pickProjectSavePath,
     saveProjectToPath: projectApi.saveProjectToPath,
@@ -96,6 +99,8 @@ export const webApi = {
 
     // Timeline
     getTimelineState: timelineApi.getTimelineState,
+    setGainPreview: timelineApi.setGainPreview,
+    clearGainPreview: timelineApi.clearGainPreview,
     importAudioItem: timelineApi.importAudioItem,
     importAudioBytes: timelineApi.importAudioBytes,
     importMidiAsClip: paramsApi.importMidiAsClip,

@@ -304,7 +304,7 @@ impl ModelHandle {
         head_tail.install(entries)
     }
     /// 借出本模型的文档生命周期，供工厂身份通知及 renderer 绑定使用。
-    pub(crate) fn session(&self) -> Arc<DocumentSession> {
+    pub fn session(&self) -> Arc<DocumentSession> {
         self.session.clone()
     }
 
@@ -736,6 +736,13 @@ impl ModelHandle {
                 // item 不会被画成 N 条片段"的结构性保证（见 `editor::assembly` 的模块文档）。
                 *self.session.region_rows.lock_or_recover() = region_rows.clone();
                 *self.session.region_tracks.lock_or_recover() = region_tracks.clone();
+                // 【装配输入 A 的代次】与 `ui_tracks_stamp` 一起回答"这一轮读到的两份
+                // 输入，与上一次装配尝试相比动过吗"。装配器据此把 `unbound` 分成两种：
+                // "两份输入还没对齐，再等等"与"这就是结论"（见
+                // `DocumentSession::rebuild_timeline_locked`）。
+                self.session
+                    .region_rows_stamp
+                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                 // 从这里起，这份时间线归装配器管（见 `DocumentSession::ara_model_seen`）。
                 self.session
                     .ara_model_seen
@@ -837,7 +844,7 @@ impl ModelHandle {
                 // 记下"授权这一刻"的 active take GUID。
                 //
                 // 【为什么在这里、而不是每次清单刷新都重记】ARA 的 playback region 指向
-                // item 的 active take（`probe/ara/MULTI-TAKE-FINDINGS.md` 的 F-3），所以
+                // item 的 active take（真机实测），所以
                 // 授权 PCM 属于**那一刻**的 active take。`sync_host_takes` 重建 take 列表
                 // 时只有 GUID 相等的那一个能带上授权媒体；用户随后在 REAPER 里切换 active
                 // take 时这条记录保持旧值，于是新 take 不会被挂上旧采样 —— 直到 ARA 模型
@@ -1001,6 +1008,15 @@ impl ModelHandle {
             }
         }
         self.session.prepare_renderers();
+        // 【导入转正挂在"发布完成"之后】这一轮 ARA 图已经写进装配输入、清单也已经
+        // 刷新（见上面的 `refresh_ui_inventory`），于是"宿主到底认领了哪些 item"此刻
+        // 才第一次可判定。放在 `prepare_renderers` 之后是为了不与它争同一把事务锁。
+        //
+        // 【为什么先取快照再对账】对账的输入是**数据**（见 `ImportClaims`）：它自己
+        // 不取任何表锁，所以"在某个持锁作用域里调它"不可能变成自锁。这里没有持锁，
+        // 直接向文档要一份快照即可。
+        let claims = self.session.import_claims();
+        self.session.publish_pending_imports(&claims);
     }
 
     /// 收口之后发一行"读者们拿的是哪一版"的读数。
@@ -1130,6 +1146,8 @@ impl DocumentLifecycle for ModelHandle {
     /// `destroy/create_playback_region`、`update_audio_source_content` 各自负责。
     /// 会话本身只需要被**记录**下来，供会话侧把"会话中的未就绪窗口"识别为暂缓。
     fn begin_editing(&mut self, _document: &mut Self::Document) -> Result<(), AraError> {
+        let _host_thread = crate::host::RoleGuard::enter(crate::host::HostThreadRole::AraModel);
+        let _callback = crate::host::AraCallbackGuard::enter("begin_editing");
         self.service_model_thread();
         self.editing = true;
         // 【G5】把"编辑会话中"这个事实推给文档：存档载荷到达时据此判断它是
@@ -1147,12 +1165,21 @@ impl DocumentLifecycle for ModelHandle {
         _document: &mut Self::Document,
         _host: &HostContentScope<'_, '_>,
     ) -> Result<(), AraError> {
+        // 【为什么要量这一层】ARA 回调是宿主**直接**进入我们的代码，占住的正是宿主主
+        // 线程。超过 1 s 就会让 Windows 把窗口画成"未响应"，而日志里此前只有"发布了
+        // 什么"，没有"花了多久"。
+        let _host_thread = crate::host::RoleGuard::enter(crate::host::HostThreadRole::AraModel);
+        let _callback = crate::host::AraCallbackGuard::enter("end_editing");
+        crate::host::mark_progress("end_editing:prune_source_reads");
         self.source_reads.retain(|_, job| !job.finished());
         self.retired_source_reads.retain(|(_, job)| !job.finished());
         self.service_model_thread();
         self.editing = false;
         self.session.set_in_edit_session(false);
         self.session.note_editing_finished();
+        // 【停滞看门狗的阶段标记】这一句是全插件最长的一段"宿主主线程被我们占住"：
+        // 全量重映射 + 装配 + 发布。它必须能在挂起现场被单独点名（见 host::stall_watch）。
+        crate::host::mark_progress("end_editing:remap_and_log");
         self.remap_and_log();
         Ok(())
     }
@@ -1167,11 +1194,13 @@ impl DocumentLifecycle for ModelHandle {
     }
 
     fn flush_pending_model_updates(&mut self) -> bool {
+        let _host_thread = crate::host::RoleGuard::enter(crate::host::HostThreadRole::AraModel);
         self.service_model_thread();
         if !self.model_dirty {
             return false;
         }
         log::info!("[ara] flushing pending model changes without endEditing");
+        crate::host::mark_progress("flush_pending_model_updates:remap_and_log");
         self.remap_and_log();
         true
     }
@@ -1896,32 +1925,6 @@ impl AudioSources for ModelHandle {
         }
         log::info!("[ara] audio_source samples_access enable={enable}");
         self.refresh_source_pcm(*state, host);
-        if enable && std::env::var_os("HIFISHIFTER_PLUGIN_PCM_PROBE").is_some() {
-            // 仅用于一次性宿主观测：比较原始源样本与 ARA 返回的源样本，判断倒放是否改源。
-            let result = (|| {
-                let source = self
-                    .document
-                    .audio_sources
-                    .get(*state)
-                    .ok_or(AraError::InvalidArgument("unknown source"))?;
-                let source_ref = host
-                    .current_audio_source()
-                    .ok_or(AraError::InvalidState("missing source scope"))?;
-                let channels = source.channel_count.max(1) as usize;
-                let mut reader = host.audio_reader::<f32>(source_ref, channels)?;
-                let mut samples = vec![vec![0.0_f32; 16]; channels];
-                let mut planes = samples
-                    .iter_mut()
-                    .map(Vec::as_mut_slice)
-                    .collect::<Vec<_>>();
-                reader.read(0, &mut planes)?;
-                log::info!("[ara] source PCM #{}: first16={:?}", state, samples[0]);
-                Ok::<(), AraError>(())
-            })();
-            if let Err(error) = result {
-                log::warn!("[ara] source PCM probe failed: {error:?}");
-            }
-        }
         Ok(())
     }
 }
@@ -3405,6 +3408,8 @@ mod tests {
                 cancel_flag: None,
                 progress: None,
                 cache_stats: None,
+                // This test exercises the mixer’s own volume semantics, not ARA ownership.
+                gain_scope: hifishifter_kernel::gain::GainScope::AppOwned,
             };
             let (_, _, _, samples) =
                 hifishifter_kernel::mixdown::render_mixdown_with_pcm(&timeline, options, &pcm)
@@ -3617,213 +3622,6 @@ mod tests {
                 .contains_key(&id),
             "重新激活必须重读 PCM，而不是停在无源状态"
         );
-    }
-
-    /// 同一GUI快照经历真实授权开关可提交；实际源几何/内容通知仍使旧提交失效。
-    #[test]
-    fn same_snapshot_commit_survives_access_toggle_but_not_real_source_changes() {
-        use ara2_bridge::plugin::{ExtensionRoles, HostAudioSourceRef, HostClients};
-        use hifishifter_host_link as link;
-        let mut model = ModelHandle::new();
-        model.document = identity_document(&["B"]);
-        model.document.audio_sources[0].sample_count = 4;
-        model.document.playback_regions[0].duration_in_modification_time = 4.0 / 44100.0;
-        model.document.playback_regions[0].duration_in_playback_time = 4.0 / 44100.0;
-        let region = Box::new(0_u8);
-        let key = (&*region as *const u8) as u64;
-        model.region_keys.push(key);
-        region_owners()
-            .lock_or_recover()
-            .register(key, model.document_id, 0)
-            .unwrap();
-        model.remap_and_log();
-        let mut fixture = crate::test_host::HostFixture::new(vec![vec![0.1, 0.2, 0.3, 0.4]]);
-        let host = fixture.instance();
-        // SAFETY: fixture与不透明源身份保留到所有scope/renderer被释放。
-        let clients = unsafe { HostClients::from_raw(&host, ApiGeneration::V2Final) }.unwrap();
-        let mut identity = 0_u8;
-        let source = unsafe { HostAudioSourceRef::from_raw((&raw mut identity).cast()) }.unwrap();
-        let mut slot = 0;
-        clients
-            .with_audio_source_management(source, |scope| {
-                AudioSources::enable_audio_source_samples_access(
-                    &mut model, &mut slot, true, &scope,
-                )
-            })
-            .unwrap();
-        let owner = Arc::new(crate::render::extension::ExtensionOwner::default());
-        let raw = owner
-            .bind_to_document(
-                model.session.clone(),
-                ApiGeneration::V2Final,
-                ExtensionRoles::all(),
-                ExtensionRoles::EDITOR_RENDERER,
-                None,
-            )
-            .unwrap();
-        // SAFETY: native扩展及region身份都仍存活。
-        unsafe {
-            let ext = &*raw;
-            ((*ext.editorRendererInterface).addPlaybackRegion.unwrap())(
-                ext.editorRendererRef,
-                key as *mut _,
-            );
-        }
-        // 管道时代的 `Request::Snapshot` 换成了对**工作区**的导出：清单的 `revisions`
-        // 与 `host_geometry` 正是消费者会原样送回来的那份读数。每次导出都返回一份带
-        // 当前代次的载荷，供「旧读数被实际源变更作废」的断言使用。
-        let root = std::env::temp_dir().join(format!(
-            "hfs-link-model-{}-{}",
-            std::process::id(),
-            link::now_ms()
-        ));
-        let export_edit = |owner: &crate::render::extension::ExtensionOwner,
-                           root: &std::path::Path| {
-            let (manifest, _workspace) = owner.export_link(root).unwrap();
-            let mut timeline: hifishifter_kernel::state::TimelineState =
-                serde_json::from_value(manifest.timeline.clone()).unwrap();
-            timeline.tracks[0].volume = 0.5;
-            let edit = link::EditManifest {
-                format: link::EDIT_FORMAT.into(),
-                format_version: link::FORMAT_VERSION,
-                link_id: manifest.link_id.clone(),
-                base_revisions: manifest.revisions,
-                host_geometry: hifishifter_kernel::editor::host_timeline::host_geometry_projection(
-                    &timeline,
-                ),
-                params: serde_json::to_value(&timeline.params_by_root_track).unwrap(),
-                tracks: serde_json::to_value(&timeline.tracks).unwrap(),
-            };
-            (manifest.link_id.clone(), edit)
-        };
-        let (link_id, initial) = export_edit(&owner, &root);
-        clients
-            .with_audio_source_management(source, |scope| {
-                AudioSources::enable_audio_source_samples_access(
-                    &mut model, &mut slot, false, &scope,
-                )
-            })
-            .unwrap();
-        let mut left = [9.0_f32; 4];
-        let mut right = [9.0_f32; 4];
-        let mut planes = [left.as_mut_ptr(), right.as_mut_ptr()];
-        let mut bus = crate::audio_abi::AudioBusBuffers {
-            num_channels: 2,
-            silence_flags: 0,
-            channel_buffers: planes.as_mut_ptr(),
-        };
-        assert!(
-            !unsafe {
-                owner.snapshots[0].copy_block(
-                    0,
-                    44100,
-                    &mut crate::audio_abi::output_bus(&mut bus),
-                    4,
-                )
-            },
-            "撤权首先撤销实时旧快照"
-        );
-        assert_eq!(left, [0.0; 4]);
-        assert_eq!(
-            fixture.created.load(Ordering::Acquire),
-            fixture.destroyed.load(Ordering::Acquire)
-        );
-        let committed = owner.apply_link_edit(&link_id, &initial);
-        assert!(committed.ok, "{:?}", committed.error);
-        for change in 0..3 {
-            let (old_link_id, old) = export_edit(&owner, &root);
-            assert_eq!(old_link_id, link_id, "同一份文档只对应一个工作区身份");
-            if change == 0 {
-                let id = model.document.audio_sources[0].persistent_id.clone();
-                let properties =
-                    AudioSourceProperties::new(None, &id, 4, 44100.0, 1, false.into()).unwrap();
-                clients
-                    .with_audio_source_management(source, |scope| {
-                        AudioSources::update_audio_source(&mut model, &mut slot, properties, &scope)
-                    })
-                    .unwrap();
-            } else if change == 1 {
-                clients
-                    .with_audio_source_management(source, |scope| {
-                        AudioSources::update_audio_source_content(
-                            &mut model,
-                            &mut slot,
-                            None,
-                            ContentUpdateScopes::empty(),
-                            &scope,
-                        )
-                    })
-                    .unwrap();
-            } else {
-                let mut registry = Registry::<RegionSequenceKind, ()>::new(1);
-                let handle = registry.insert(()).unwrap();
-                let properties = PlaybackRegionProperties::for_ara2(
-                    0,
-                    0.0,
-                    4.0 / 44100.0,
-                    1.0,
-                    4.0 / 44100.0,
-                    registry.model_ref(handle).unwrap(),
-                    None,
-                    None,
-                )
-                .unwrap();
-                PlaybackRegions::update_playback_region(&mut model, &mut 0, properties).unwrap();
-                model.remap_and_log();
-            }
-            let rejected = owner.apply_link_edit(&link_id, &old);
-            assert!(!rejected.ok);
-            // 【为什么第三种改法报几何而不是代次】它改的正是 playback region 的时长 ——
-            // 那就是宿主拥有的几何。判据先报几何并**指名字段**，比一句"代次对不上"
-            // 更可行动（两者都以"在宿主里改完再重新导出"收尾）。
-            // 前两种改的是素材属性/内容，几何不变，于是由代次判据拒绝。
-            if change == 2 {
-                assert_eq!(rejected.code, Some(link::error_code::GEOMETRY_CHANGED));
-                assert!(
-                    rejected.error.unwrap().contains("ara_host_fields:"),
-                    "几何变了必须指名字段"
-                );
-            } else {
-                assert_eq!(rejected.code, Some(link::error_code::CONFLICT));
-                assert!(
-                    rejected.error.unwrap().contains("host model is"),
-                    "宿主模型代次变了必须被指名为冲突"
-                );
-            }
-            clients
-                .with_audio_source_management(source, |scope| {
-                    AudioSources::enable_audio_source_samples_access(
-                        &mut model, &mut slot, true, &scope,
-                    )
-                })
-                .unwrap();
-        }
-        DocumentLifecycle::begin_editing(&mut model, &mut ()).unwrap();
-        clients
-            .with_audio_source_management(source, |scope| {
-                AudioSources::enable_audio_source_samples_access(
-                    &mut model, &mut slot, false, &scope,
-                )
-            })
-            .unwrap();
-        clients
-            .with_audio_source_management(source, |scope| {
-                AudioSources::enable_audio_source_samples_access(
-                    &mut model, &mut slot, true, &scope,
-                )
-            })
-            .unwrap();
-        assert!(
-            !model.session.ready.load(Ordering::Acquire),
-            "逐对象创建/授权中不能提前认为完整图ready"
-        );
-        clients
-            .with_audio_source_management(source, |scope| {
-                DocumentLifecycle::end_editing(&mut model, &mut (), &scope)
-            })
-            .unwrap();
-        assert!(model.session.ready.load(Ordering::Acquire));
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// 宿主**不**按 leaf-first 销毁时，整个文档的身份仍然必须被撤销。

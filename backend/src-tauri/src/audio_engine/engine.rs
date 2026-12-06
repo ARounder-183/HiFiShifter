@@ -27,6 +27,43 @@ const METER_STALL_FALLBACK: Duration = Duration::from_millis(150);
 /// 每槽 4 字节，取宽裕值让"死表"远离现实工程规模；越界时 meter 线程告警一次。
 const METER_BUS_CAPACITY: usize = 512;
 
+/// 引擎 worker 命令处理层的 panic 隔离。
+///
+/// 【为什么命令层也要接住】音频回调与 Tauri 命令边界各有一层 catch_unwind
+/// （`output_stream` 的渲染回调、`common::guard_command`），但 worker 的
+/// `handle_*` 恰好裸奔在两者之外：worker 线程一旦 panic 就整体消失，而发送侧
+/// 对 SendError 静默 —— 之后每一条播放/停止/seek 都无声丢弃，传输永久失灵且
+/// 无从察觉。接住 panic、保住线程，同一条纪律在这里补齐。
+///
+/// 【为什么 AssertUnwindSafe】worker 的 `EngineWorkerState` 借用大量循环局部
+/// 可变状态；panic 后这些状态可能不一致（半更新的快照、半清空的缓存），但
+/// 这份风险与"线程死亡、传输无声失灵"相比是明确的净收益 —— 与互斥锁
+/// `lock_or_recover` 对毒锁的取舍是同一条原则。
+fn contain_command_panic<F: FnOnce()>(what: &'static str, run: F) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err() {
+        log::error!(
+            "AudioEngine: command handler for {what} panicked; worker survived, this command was dropped"
+        );
+    }
+}
+
+/// 同 [`contain_command_panic`]，但 handler 有自己的 `Result`：panic 映射成
+/// `Err`，让调用方的失败重试路径照常接管（设备切换失败会排定退避重试）。
+fn contain_command_panic_result<T, F>(what: &'static str, run: F) -> Result<T, String>
+where
+    F: FnOnce() -> Result<T, String>,
+{
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+        Ok(result) => result,
+        Err(_) => {
+            log::error!(
+                "AudioEngine: command handler for {what} panicked; worker survived, treated as a handler failure"
+            );
+            Err(format!("{what} handler panicked"))
+        }
+    }
+}
+
 use super::device_watch::{
     output_device_changed, spawn_default_output_watcher, OutputDeviceIdentity,
 };
@@ -38,10 +75,11 @@ use super::snapshot::{
     build_snapshot, build_snapshot_for_file, schedule_stretch_jobs, source_bounds_frames,
 };
 use super::types::{
-    AudioEngineStateSnapshot, EngineCommand, EngineSnapshot, ResampledStereo, StretchJob,
-    StretchKey, TrackMeterValue,
+    AudioEngineStateSnapshot, EngineCommand, EngineSnapshot, LiveCurve, LiveFade, LiveGainFrame,
+    ResampledStereo, StretchJob, StretchKey, TrackMeterValue,
 };
 use crate::pitch_clip::schedule_clip_pitch_jobs;
+use hifishifter_kernel::engine_command::{GainPreviewTarget, VolumeCurveWindow};
 
 use crate::pitch_clip::get_clip_pitch_midi_global;
 use tauri::{Emitter, Manager};
@@ -90,6 +128,9 @@ pub struct AudioEngine {
     tx: mpsc::Sender<EngineCommand>,
 
     snapshot: Arc<ArcSwap<EngineSnapshot>>,
+    /// 拖动增益的瞬时试听帧（无锁读；worker 写）。与 snapshot 一样按 Arc 换代，
+    /// 音频回调用 Arc::ptr_eq 确认它属于当前快照。
+    live_gain: Arc<ArcSwap<LiveGainFrame>>,
 
     is_playing: Arc<AtomicBool>,
     /// "传输层原地等待渲染"标志（RT 回调动态判定）：后台渲染进行中遇到
@@ -111,6 +152,9 @@ pub struct AudioEngine {
     meter_shutdown: Arc<AtomicBool>,
     /// Shutdown flag for the default-output watcher.
     device_watch_shutdown: Arc<AtomicBool>,
+    /// `send` 遇到 SendError 只告警一次的闸（跨 Clone 共享；worker 线程消失后
+    /// 每条命令都会失败，闸住避免日志被刷爆）。
+    send_failed_logged: Arc<AtomicBool>,
 }
 
 impl Clone for AudioEngine {
@@ -118,6 +162,7 @@ impl Clone for AudioEngine {
         Self {
             tx: self.tx.clone(),
             snapshot: self.snapshot.clone(),
+            live_gain: self.live_gain.clone(),
             is_playing: self.is_playing.clone(),
             play_start_wait: self.play_start_wait.clone(),
             target: self.target.clone(),
@@ -128,6 +173,7 @@ impl Clone for AudioEngine {
             worker_ready: self.worker_ready.clone(),
             meter_shutdown: self.meter_shutdown.clone(),
             device_watch_shutdown: self.device_watch_shutdown.clone(),
+            send_failed_logged: self.send_failed_logged.clone(),
         }
     }
 }
@@ -142,8 +188,26 @@ impl AudioEngine {
     /// 【为什么需要它】内核侧的宿主回调（`app_events::AppHostCallbacks`）拿不到
     /// `AudioEngine` 的私有 channel，只能经由这个入口 —— 它取代了原来的
     /// `set_app_handle`：句柄不再经命令通道传递（那条通道现在是纯数据的内核类型）。
+    ///
+    /// 【SendError 为什么只静默到第一次】worker 线程活着时 send 不会失败；失败
+    /// 意味着 worker 已经消失（正常 Shutdown 之后，或异常死亡）。前者是退出流程
+    /// 的正常噪音（shutdown 已置位，保持静默），后者是"传输从此无声失灵"的唯一
+    /// 现场证据 —— 所以只把第一次落进日志，之后照旧静默（闸住，别把日志刷爆）。
     pub fn send(&self, command: EngineCommand) {
-        let _ = self.tx.send(command);
+        self.dispatch(command);
+    }
+
+    /// 所有命令入口共用的投递通道：`send`（宿主回调入口）与各公开方法
+    /// （`play_original` / `stop` / `update_timeline` …）走同一条告警纪律。
+    fn dispatch(&self, command: EngineCommand) {
+        if self.tx.send(command).is_err()
+            && !self.device_watch_shutdown.load(Ordering::Relaxed)
+            && !self.send_failed_logged.swap(true, Ordering::AcqRel)
+        {
+            log::error!(
+                "AudioEngine: worker is gone without shutdown; this and later commands are dropped"
+            );
+        }
     }
 
     fn with_app_handle(app_handle: Option<tauri::AppHandle>) -> Self {
@@ -163,6 +227,9 @@ impl AudioEngine {
         // This is updated by the engine worker thread.
         let snapshot: Arc<ArcSwap<EngineSnapshot>> =
             Arc::new(ArcSwap::from_pointee(EngineSnapshot::empty(44100)));
+        let live_gain: Arc<ArcSwap<LiveGainFrame>> = Arc::new(ArcSwap::from_pointee(
+            LiveGainFrame::empty(Arc::new(EngineSnapshot::empty(44100))),
+        ));
         let meter_state = Arc::new(Mutex::new(HashMap::<String, TrackMeterValue>::new()));
         let meter_generation = Arc::new(AtomicU64::new(0));
         let meter_app_handle = Arc::new(Mutex::new(app_handle.clone()));
@@ -193,6 +260,7 @@ impl AudioEngine {
         let worker_ready_thread = worker_ready.clone();
 
         let snapshot_for_thread = snapshot.clone();
+        let live_gain_for_thread = live_gain.clone();
         {
             let meter_state = meter_state.clone();
             let meter_generation = meter_generation.clone();
@@ -213,8 +281,7 @@ impl AudioEngine {
                 // 本线程**只做观测**（日志 / 电平发布）：等待的解除由渲染线程
                 // 推送 `RenderedClipsChanged` 驱动，不依赖此处的采样或判定，
                 // 因而没有任何观测窗口或时序竞态。
-                let debug_pending =
-                    std::env::var("HIFISHIFTER_DEBUG_COMMANDS").ok().as_deref() == Some("1");
+                let debug_pending = hifishifter_kernel::log_policy::probes_enabled();
                 let mut last_bus_generation = u64::MAX;
                 let mut last_map_generation = u64::MAX;
                 let mut last_pending_log_sec = u64::MAX;
@@ -404,6 +471,7 @@ impl AudioEngine {
                         sample_format,
                         channels,
                         snapshot: snapshot_for_thread.clone(),
+                        live_gain: live_gain_for_thread.clone(),
                         is_playing: is_playing_thread.clone(),
                         play_start_wait: play_start_wait_thread.clone(),
                         position_frames: position_frames_thread.clone(),
@@ -473,125 +541,160 @@ impl AudioEngine {
                 let tx_ready = tx_for_worker.clone();
                 thread::spawn(move || {
                     while let Ok(job) = stretch_rx.recv() {
-                        let runtime_available = match job.algorithm {
-                            crate::time_stretch::StretchAlgorithm::SoundTouchDll => {
-                                crate::soundtouch::is_available()
-                            }
-                            crate::time_stretch::StretchAlgorithm::SignalsmithStretch
-                            | crate::time_stretch::StretchAlgorithm::LinearResample => true,
-                            crate::time_stretch::StretchAlgorithm::ElastiqueSoloist => false,
-                        };
-                        if !runtime_available {
-                            if let Ok(mut s) = inflight.lock() {
-                                s.remove(&job.key);
-                            }
-                            continue;
-                        }
-
-                        let src = match super::io::get_resampled_stereo_cached(
-                            &job.key.path,
-                            job.key.out_rate,
-                            &cache,
-                        ) {
-                            Some(v) => v,
-                            None => {
-                                if let Ok(mut s) = inflight.lock() {
-                                    s.remove(&job.key);
+                        // 【每个任务一层 panic 隔离】任务中途 panic 若不处理，
+                        // inflight 里的 key 就永远摘不掉 —— 这个 clip 从此再也不会
+                        // 排队拉伸，界面停在"拉伸中"。catch_unwind 之后补摘 key、
+                        // 补发完成事件：worker 与命令队列都活着。与音频回调的
+                        // catch_unwind（output_stream）同一条纪律。
+                        // （源路径与 key 在闭包外先取出来：闭包的成功路径会把 key
+                        // 移进 StretchReady，panic 分支还要用它摘 inflight、落日志。）
+                        let inflight_key = job.key.clone();
+                        let job_source_path = job.key.path.clone();
+                        let job_result =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                let runtime_available = match job.algorithm {
+                                    crate::time_stretch::StretchAlgorithm::SoundTouchDll => {
+                                        crate::soundtouch::is_available()
+                                    }
+                                    crate::time_stretch::StretchAlgorithm::SignalsmithStretch
+                                    | crate::time_stretch::StretchAlgorithm::LinearResample => true,
+                                    crate::time_stretch::StretchAlgorithm::ElastiqueSoloist => {
+                                        false
+                                    }
+                                };
+                                if !runtime_available {
+                                    if let Ok(mut s) = inflight.lock() {
+                                        s.remove(&job.key);
+                                    }
+                                    return;
                                 }
-                                continue;
-                            }
-                        };
 
-                        let (src_start, src_end) = source_bounds_frames(
-                            job.source_start_sec,
-                            job.source_end_sec,
-                            src.frames,
-                            job.key.out_rate,
-                        );
-                        let loop_in_frames = src_end.saturating_sub(src_start) as usize;
-                        if loop_in_frames < 2 {
+                                let src = match super::io::get_resampled_stereo_cached(
+                                    &job.key.path,
+                                    job.key.out_rate,
+                                    &cache,
+                                ) {
+                                    Some(v) => v,
+                                    None => {
+                                        if let Ok(mut s) = inflight.lock() {
+                                            s.remove(&job.key);
+                                        }
+                                        return;
+                                    }
+                                };
+
+                                let (src_start, src_end) = source_bounds_frames(
+                                    job.source_start_sec,
+                                    job.source_end_sec,
+                                    src.frames,
+                                    job.key.out_rate,
+                                );
+                                let loop_in_frames = src_end.saturating_sub(src_start) as usize;
+                                if loop_in_frames < 2 {
+                                    if let Ok(mut s) = inflight.lock() {
+                                        s.remove(&job.key);
+                                    }
+                                    return;
+                                }
+
+                                let playback_rate =
+                                    if job.playback_rate.is_finite() && job.playback_rate > 0.0 {
+                                        job.playback_rate
+                                    } else {
+                                        1.0
+                                    };
+                                if (playback_rate - 1.0).abs() <= 1e-6 {
+                                    if let Ok(mut s) = inflight.lock() {
+                                        s.remove(&job.key);
+                                    }
+                                    return;
+                                }
+
+                                let i0 = (src_start as usize) * 2;
+                                let i1 = (src_end as usize) * 2;
+                                if i1 > src.pcm.len() || i0 + 4 > i1 {
+                                    if let Ok(mut s) = inflight.lock() {
+                                        s.remove(&job.key);
+                                    }
+                                    return;
+                                }
+
+                                let loop_pcm: Vec<f32> = src.pcm[i0..i1].to_vec();
+                                let loop_out_frames =
+                                    ((loop_in_frames as f64) / playback_rate).round().max(2.0)
+                                        as usize;
+
+                                // 向前端推送拉伸开始事件
+                                if let Some(ref app) = job.app_handle {
+                                    let _ = app.emit(
+                                        "stretch_progress",
+                                        StretchProgressPayload {
+                                            active: true,
+                                            clip_name: Some(job.clip_name.clone()),
+                                        },
+                                    );
+                                }
+
+                                let stretched = time_stretch_interleaved(
+                                    &loop_pcm,
+                                    2,
+                                    job.key.out_rate,
+                                    loop_out_frames,
+                                    job.algorithm,
+                                );
+
+                                let stretched_src = ResampledStereo {
+                                    sample_rate: job.key.out_rate,
+                                    frames: loop_out_frames,
+                                    pcm: Arc::new(stretched),
+                                };
+
+                                if let Ok(mut m) = stretch_cache.lock() {
+                                    // Byte-budgeted LRU: evicts the least-recently-used
+                                    // entry beyond the entry cap or the byte budget.
+                                    let pcm_bytes = stretched_src.pcm_bytes();
+                                    m.insert(job.key.clone(), stretched_src, pcm_bytes);
+                                }
+
+                                // 向前端推送拉伸完成事件
+                                if let Some(ref app) = job.app_handle {
+                                    let _ = app.emit(
+                                        "stretch_progress",
+                                        StretchProgressPayload {
+                                            active: false,
+                                            clip_name: None,
+                                        },
+                                    );
+                                }
+
+                                let _ = tx_ready.send(EngineCommand::StretchReady { key: job.key });
+                            }));
+                        if job_result.is_err() {
                             if let Ok(mut s) = inflight.lock() {
-                                s.remove(&job.key);
+                                s.remove(&inflight_key);
                             }
-                            continue;
-                        }
-
-                        let playback_rate =
-                            if job.playback_rate.is_finite() && job.playback_rate > 0.0 {
-                                job.playback_rate
-                            } else {
-                                1.0
-                            };
-                        if (playback_rate - 1.0).abs() <= 1e-6 {
-                            if let Ok(mut s) = inflight.lock() {
-                                s.remove(&job.key);
+                            if let Some(ref app) = job.app_handle {
+                                let _ = app.emit(
+                                    "stretch_progress",
+                                    StretchProgressPayload {
+                                        active: false,
+                                        clip_name: None,
+                                    },
+                                );
                             }
-                            continue;
-                        }
-
-                        let i0 = (src_start as usize) * 2;
-                        let i1 = (src_end as usize) * 2;
-                        if i1 > src.pcm.len() || i0 + 4 > i1 {
-                            if let Ok(mut s) = inflight.lock() {
-                                s.remove(&job.key);
-                            }
-                            continue;
-                        }
-
-                        let loop_pcm: Vec<f32> = src.pcm[i0..i1].to_vec();
-                        let loop_out_frames =
-                            ((loop_in_frames as f64) / playback_rate).round().max(2.0) as usize;
-
-                        // 向前端推送拉伸开始事件
-                        if let Some(ref app) = job.app_handle {
-                            let _ = app.emit(
-                                "stretch_progress",
-                                StretchProgressPayload {
-                                    active: true,
-                                    clip_name: Some(job.clip_name.clone()),
-                                },
+                            log::error!(
+                                "AudioEngine: stretch job for {} panicked; worker survived, clip can requeue",
+                                job_source_path.display()
                             );
                         }
-
-                        let stretched = time_stretch_interleaved(
-                            &loop_pcm,
-                            2,
-                            job.key.out_rate,
-                            loop_out_frames,
-                            job.algorithm,
-                        );
-
-                        let stretched_src = ResampledStereo {
-                            sample_rate: job.key.out_rate,
-                            frames: loop_out_frames,
-                            pcm: Arc::new(stretched),
-                        };
-
-                        if let Ok(mut m) = stretch_cache.lock() {
-                            // Byte-budgeted LRU: evicts the least-recently-used
-                            // entry beyond the entry cap or the byte budget.
-                            let pcm_bytes = stretched_src.pcm_bytes();
-                            m.insert(job.key.clone(), stretched_src, pcm_bytes);
-                        }
-
-                        // 向前端推送拉伸完成事件
-                        if let Some(ref app) = job.app_handle {
-                            let _ = app.emit(
-                                "stretch_progress",
-                                StretchProgressPayload {
-                                    active: false,
-                                    clip_name: None,
-                                },
-                            );
-                        }
-
-                        let _ = tx_ready.send(EngineCommand::StretchReady { key: job.key });
                     }
                 });
             }
 
             let mut last_timeline: Option<Arc<TimelineState>> = None;
             let mut last_play_file: Option<(PathBuf, f64, String)> = None;
+            let mut live_gain_targets: Option<GainPreviewState> = None;
+            let mut retired_live_gains = RetirementKeeper::<Arc<LiveGainFrame>>::new(8);
             let mut app_handle_for_worker: Option<tauri::AppHandle> = app_handle;
             // 合并连发推送时被 try_recv 取出的下一条命令：渲染线程可能以远快
             // 于本线程消费的速度逐 clip 推送 RenderedClipsChanged，排水时取到
@@ -654,6 +757,9 @@ impl AudioEngine {
                     position_frames: &position_frames_thread,
                     duration_frames: &duration_frames_thread,
                     snapshot: &snapshot_for_thread,
+                    live_gain: &live_gain_for_thread,
+                    live_gain_targets: &mut live_gain_targets,
+                    retired_live_gains: &mut retired_live_gains,
                     cache: &cache_for_cmd,
                     stretch_cache: &stretch_cache_for_cmd,
                     stretch_inflight: &stretch_inflight_for_cmd,
@@ -675,11 +781,19 @@ impl AudioEngine {
                         metro_for_thread.store_schedule(clicks);
                     }
                     EngineCommand::EvictSourcePath { path } => {
-                        handle_evict_source_path(&mut state, &path);
+                        contain_command_panic("EvictSourcePath", || {
+                            handle_evict_source_path(&mut state, &path)
+                        });
                     }
-                    EngineCommand::Stop => handle_stop(&mut state),
-                    EngineCommand::SeekSec { sec } => handle_seek_sec(&mut state, sec),
-                    EngineCommand::PlayFrom { sec } => handle_play_from(&mut state, sec),
+                    EngineCommand::Stop => {
+                        contain_command_panic("Stop", || handle_stop(&mut state))
+                    }
+                    EngineCommand::SeekSec { sec } => {
+                        contain_command_panic("SeekSec", || handle_seek_sec(&mut state, sec))
+                    }
+                    EngineCommand::PlayFrom { sec } => {
+                        contain_command_panic("PlayFrom", || handle_play_from(&mut state, sec))
+                    }
                     EngineCommand::DefaultOutputDeviceChanged { force } => {
                         // 【风暴节流】err_fn 对每一次流错误都发一条 force，而一次
                         // 成功的重建并不证明故障结束 —— 驱动重协商会"建好又立刻
@@ -704,21 +818,23 @@ impl AudioEngine {
                             }
                             continue;
                         }
-                        match handle_default_output_device_changed(
-                            &mut state,
-                            &mut stream,
-                            &mut sr,
-                            &mut current_output,
-                            is_playing_thread.clone(),
-                            play_start_wait_thread.clone(),
-                            position_frames_thread.clone(),
-                            duration_frames_thread.clone(),
-                            sample_rate_thread.clone(),
-                            meter_bus.clone(),
-                            metro_for_thread.clone(),
-                            &tx_for_worker,
-                            force,
-                        ) {
+                        match contain_command_panic_result("DefaultOutputDeviceChanged", || {
+                            handle_default_output_device_changed(
+                                &mut state,
+                                &mut stream,
+                                &mut sr,
+                                &mut current_output,
+                                is_playing_thread.clone(),
+                                play_start_wait_thread.clone(),
+                                position_frames_thread.clone(),
+                                duration_frames_thread.clone(),
+                                sample_rate_thread.clone(),
+                                meter_bus.clone(),
+                                metro_for_thread.clone(),
+                                &tx_for_worker,
+                                force,
+                            )
+                        }) {
                             Ok(()) => {
                                 // 成功：回到最短重试间隔，下次失败仍能快速恢复。
                                 device_retry = None;
@@ -748,13 +864,37 @@ impl AudioEngine {
                     EngineCommand::SetPlaying { playing, target } => {
                         handle_set_playing(&mut state, playing, target)
                     }
-                    EngineCommand::UpdateTimeline(tl) => handle_update_timeline(&mut state, tl),
-                    EngineCommand::RenderedClipsChanged => {
-                        handle_rendered_clips_changed(&mut state)
+                    EngineCommand::UpdateTimeline(tl) => {
+                        contain_command_panic("UpdateTimeline", || {
+                            handle_update_timeline(&mut state, tl)
+                        })
                     }
-                    EngineCommand::StretchReady { key } => handle_stretch_ready(&mut state, key),
+                    EngineCommand::SetGainPreview {
+                        gesture_id,
+                        seq,
+                        targets,
+                    } => contain_command_panic("SetGainPreview", || {
+                        handle_set_gain_preview(&mut state, gesture_id, seq, targets)
+                    }),
+                    EngineCommand::ClearGainPreview { gesture_id } => {
+                        contain_command_panic("ClearGainPreview", || {
+                            handle_clear_gain_preview(&mut state, gesture_id)
+                        })
+                    }
+                    EngineCommand::RenderedClipsChanged => {
+                        contain_command_panic("RenderedClipsChanged", || {
+                            handle_rendered_clips_changed(&mut state)
+                        })
+                    }
+                    EngineCommand::StretchReady { key } => {
+                        contain_command_panic("StretchReady", || {
+                            handle_stretch_ready(&mut state, key)
+                        })
+                    }
                     EngineCommand::ClipPitchReady { clip_id } => {
-                        handle_clip_pitch_ready(&mut state, clip_id)
+                        contain_command_panic("ClipPitchReady", || {
+                            handle_clip_pitch_ready(&mut state, clip_id)
+                        })
                     }
                     // 动态（DYN）的后台电平分析：不受 compose_enabled 门控，
                     // 由参数面板请求 dyn 参数时驱动（见 commands::params）。
@@ -763,12 +903,16 @@ impl AudioEngine {
                             schedule_clip_pitch_jobs(&tl, state.tx, state.sr);
                         }
                     }
-                    EngineCommand::AudioReady { key } => handle_audio_ready(&mut state, key),
+                    EngineCommand::AudioReady { key } => {
+                        contain_command_panic("AudioReady", || handle_audio_ready(&mut state, key))
+                    }
                     EngineCommand::PlayFile {
                         path,
                         offset_sec,
                         target,
-                    } => handle_play_file(&mut state, path, offset_sec, target),
+                    } => contain_command_panic("PlayFile", || {
+                        handle_play_file(&mut state, path, offset_sec, target)
+                    }),
                     // 两个入口（recv 与排水暂存）都已在上方对 Shutdown break；
                     // 若未来新增路径漏掉预过滤，这里降级为跳过而不是 abort。
                     EngineCommand::Shutdown => {
@@ -783,6 +927,7 @@ impl AudioEngine {
         Self {
             tx,
             snapshot,
+            live_gain,
             is_playing,
             play_start_wait,
             target,
@@ -793,6 +938,7 @@ impl AudioEngine {
             worker_ready,
             meter_shutdown,
             device_watch_shutdown,
+            send_failed_logged: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -802,18 +948,18 @@ impl AudioEngine {
 
     /// 更新节拍器配置（开关 / 音量 / 细分模式 / 重音 / 音色）。
     pub fn set_metronome(&self, config: metronome::MetronomeConfig) {
-        let _ = self.tx.send(EngineCommand::SetMetronome { config });
+        self.dispatch(EngineCommand::SetMetronome { config });
     }
 
     /// 换入节拍器响点表（升序，输出设备采样率域）。
     pub fn set_metronome_schedule(&self, clicks: Arc<Vec<metronome::MetronomeClick>>) {
-        let _ = self.tx.send(EngineCommand::SetMetronomeSchedule { clicks });
+        self.dispatch(EngineCommand::SetMetronomeSchedule { clicks });
     }
 
     pub fn shutdown(&self) {
         self.device_watch_shutdown.store(true, Ordering::Relaxed);
         self.meter_shutdown.store(true, Ordering::Relaxed);
-        let _ = self.tx.send(EngineCommand::Shutdown);
+        self.dispatch(EngineCommand::Shutdown);
     }
 
     /// 使指定源路径的解码缓存和拉伸缓存失效。
@@ -821,17 +967,31 @@ impl AudioEngine {
     /// 在 `replace_clip_source` 中被调用，早于 `update_timeline` 发送，
     /// 确保引擎在重建 snapshot 时不会使用旧文件的解码/拉伸数据。
     pub fn evict_source_path(&self, path: &str) {
-        let _ = self.tx.send(EngineCommand::EvictSourcePath {
+        self.dispatch(EngineCommand::EvictSourcePath {
             path: path.to_string(),
         });
     }
 
     pub fn update_timeline(&self, timeline: TimelineState) {
-        let _ = self.tx.send(EngineCommand::UpdateTimeline(timeline));
+        self.dispatch(EngineCommand::UpdateTimeline(timeline));
+    }
+
+    /// 拖动增益的瞬时试听。轻量命令：不取时间线锁、不写 undo、不返回 payload。
+    pub fn set_gain_preview(&self, gesture_id: String, seq: u64, targets: Vec<GainPreviewTarget>) {
+        self.dispatch(EngineCommand::SetGainPreview {
+            gesture_id,
+            seq,
+            targets,
+        });
+    }
+
+    /// 手势结束/取消：只清同名试听（迟到 clear 不会误伤新手势）。
+    pub fn clear_gain_preview(&self, gesture_id: String) {
+        self.dispatch(EngineCommand::ClearGainPreview { gesture_id });
     }
 
     pub fn seek_sec(&self, sec: f64) {
-        let _ = self.tx.send(EngineCommand::SeekSec { sec });
+        self.dispatch(EngineCommand::SeekSec { sec });
     }
 
     /// 引擎当前的**绝对**播放位置（秒）。
@@ -861,12 +1021,12 @@ impl AudioEngine {
     /// `handle_play_from`，`Some` 分支由 worker 级测试覆盖）。
     /// 调用方负责确认当前会话目标是时间线；文件预览的 base 是文件域偏移。
     pub fn play_from_current(&self) {
-        let _ = self.tx.send(EngineCommand::PlayFrom { sec: None });
+        self.dispatch(EngineCommand::PlayFrom { sec: None });
     }
 
     #[allow(dead_code)]
     pub fn set_playing(&self, playing: bool, target: Option<&str>) {
-        let _ = self.tx.send(EngineCommand::SetPlaying {
+        self.dispatch(EngineCommand::SetPlaying {
             playing,
             target: target.map(|s| s.to_string()),
         });
@@ -881,7 +1041,7 @@ impl AudioEngine {
     /// 时无需重建这条通路。
     #[allow(dead_code)]
     pub fn play_file(&self, path: &Path, offset_sec: f64, target: &str) {
-        let _ = self.tx.send(EngineCommand::PlayFile {
+        self.dispatch(EngineCommand::PlayFile {
             path: path.to_path_buf(),
             offset_sec,
             target: target.to_string(),
@@ -889,7 +1049,7 @@ impl AudioEngine {
     }
 
     pub fn stop(&self) {
-        let _ = self.tx.send(EngineCommand::Stop);
+        self.dispatch(EngineCommand::Stop);
     }
 
     pub fn is_playing(&self) -> bool {
@@ -902,7 +1062,7 @@ impl AudioEngine {
         let snap = self.snapshot.load();
         snap.clips
             .iter()
-            .any(|c| c.needs_synthesis && c.rendered_pcm.is_none())
+            .any(|c| c.gain != 0.0 && c.needs_synthesis && c.rendered_pcm.is_none())
     }
 
     pub fn snapshot_state(&self) -> AudioEngineStateSnapshot {
@@ -932,7 +1092,7 @@ impl AudioEngine {
     /// 这是"原地等待渲染"解除的唯一入口 —— 由**产出者**主动推送，
     /// 无需任何轮询、版本号比对或等待状态上报。
     pub fn refresh_rendered_snapshot(&self) {
-        let _ = self.tx.send(EngineCommand::RenderedClipsChanged);
+        self.dispatch(EngineCommand::RenderedClipsChanged);
     }
 }
 
@@ -1079,6 +1239,11 @@ struct EngineWorkerState<'a> {
     position_frames: &'a Arc<AtomicU64>,
     duration_frames: &'a Arc<AtomicU64>,
     snapshot: &'a Arc<ArcSwap<EngineSnapshot>>,
+    live_gain: &'a Arc<ArcSwap<LiveGainFrame>>,
+    /// 当前手势的试听目标（只由 worker 线程读写）。
+    live_gain_targets: &'a mut Option<GainPreviewState>,
+    /// 被换下的试听帧暂存区：析构绝不能在音频线程上发生。
+    retired_live_gains: &'a mut RetirementKeeper<Arc<LiveGainFrame>>,
     cache: &'a Arc<Mutex<ByteBudgetCache<(PathBuf, u32), ResampledStereo>>>,
     stretch_cache: &'a Arc<Mutex<ByteBudgetCache<StretchKey, ResampledStereo>>>,
     stretch_inflight: &'a Arc<Mutex<HashSet<StretchKey>>>,
@@ -1126,6 +1291,9 @@ fn handle_stop(s: &mut EngineWorkerState) {
         s.base_frames.store(0, Ordering::Relaxed);
     }
     *s.last_play_file = None;
+    *s.live_gain_targets = None;
+    let snap = s.snapshot.load_full();
+    publish_live_gain_frame(s, &snap);
     idle_track_meter_state(s.meter_state, s.meter_generation);
     // ★ 起播等待期的垫音抑制随播放会话结束而清空：抑制集合表达的是"本次
     // 起播时哪些 clip 未就绪"（见 synth_clip_cache 的垫音抑制说明），跨会话
@@ -1246,7 +1414,13 @@ fn handle_default_output_device_changed(
 
     // 1) 预构建快照（尚未发布）。
     let new_snapshot = if let Some(timeline) = s.last_timeline.as_ref() {
-        build_snapshot(timeline, new_sr, s.cache, s.stretch_cache)
+        build_snapshot(
+            timeline,
+            new_sr,
+            s.cache,
+            s.stretch_cache,
+            crate::gain::GainScope::AppOwned,
+        )
     } else if let Some((path, _offset, _target)) = s.last_play_file.as_ref() {
         // 【偏移不能重复累加】`handle_play_file` 把 `base_frames` 设成
         // `offset * sr`，因此 `audible_sec` 里已经包含 offset；这里再 `+offset`
@@ -1267,6 +1441,7 @@ fn handle_default_output_device_changed(
         sample_format,
         channels,
         snapshot: s.snapshot.clone(),
+        live_gain: s.live_gain.clone(),
         is_playing: is_playing.clone(),
         play_start_wait: play_start_wait.clone(),
         position_frames: position_frames.clone(),
@@ -1277,12 +1452,25 @@ fn handle_default_output_device_changed(
     })?;
 
     // 3) 切换播放：先停旧流；新流起不来就把它恢复，保持"切换失败等于没发生"。
+    //
+    // 【为什么先压住 is_playing】`play()` 一返回，新流的回调就可能跑起来读共享
+    // 原子量 —— 而提交（第 4 步）之前它们还是旧采样率域的值：is_playing 为真时
+    // 首个回调块会按旧快照 + 旧位置出声，表现为切设备瞬间的杂音/爆点。先置 false
+    // 让新流的头几个块走回调的"未播放"分支（数字静音、不推进位置），提交完成
+    // 后由第 4 步末尾按 was_playing 恢复播放。
+    let was_audible = was_playing;
+    if was_audible {
+        is_playing.store(false, Ordering::Relaxed);
+    }
     if let Some(old_stream) = stream.as_ref() {
         let _ = old_stream.pause();
     }
     if let Err(error) = new_stream.play() {
         if let Some(old_stream) = stream.as_ref() {
             let _ = old_stream.play();
+        }
+        if was_audible {
+            is_playing.store(true, Ordering::Relaxed);
         }
         return Err(format!("new output stream play failed: {error}"));
     }
@@ -1291,12 +1479,12 @@ fn handle_default_output_device_changed(
     let (new_base, new_position) =
         super::device_watch::rescale_position_frames(old_base, old_position, old_sr, new_sr);
     *sr = new_sr;
+    s.sr = new_sr;
     sample_rate.store(new_sr, Ordering::Relaxed);
     s.base_frames.store(new_base, Ordering::Relaxed);
     s.position_frames.store(new_position, Ordering::Relaxed);
     duration_frames.store(new_duration_frames, Ordering::Relaxed);
-    s.retired_snapshots
-        .retire(s.snapshot.swap(Arc::new(new_snapshot)));
+    publish_snapshot(s, new_snapshot);
     s.play_start_wait.store(false, Ordering::Relaxed);
     if let Some((_, offset, _)) = s.last_play_file.as_mut() {
         *offset = audible_sec.max(0.0);
@@ -1352,10 +1540,16 @@ fn handle_rendered_clips_changed(s: &mut EngineWorkerState) {
     let Some(tl) = s.last_timeline.clone() else {
         return;
     };
-    let snap = build_snapshot(&tl, s.sr, s.cache, s.stretch_cache);
+    let snap = build_snapshot(
+        &tl,
+        s.sr,
+        s.cache,
+        s.stretch_cache,
+        crate::gain::GainScope::AppOwned,
+    );
     s.duration_frames
         .store(snap.duration_frames, Ordering::Relaxed);
-    s.retired_snapshots.retire(s.snapshot.swap(Arc::new(snap)));
+    publish_snapshot(s, snap);
     idle_track_meter_state(s.meter_state, s.meter_generation);
 }
 
@@ -1433,6 +1627,408 @@ fn invalidate_root_group_clips(tl: &TimelineState, root_id: Option<&str>) -> boo
         }
     }
     invalidated
+}
+
+/// 当前试听手势的目标。seq 单调：迟到包不会覆盖新值。
+struct GainPreviewState {
+    gesture_id: String,
+    seq: u64,
+    targets: Vec<GainPreviewTarget>,
+}
+
+#[derive(Default)]
+struct ClipPreview<'a> {
+    item_gain: Option<f32>,
+    take_gain: Option<f32>,
+    fade_in_sec: Option<f64>,
+    fade_out_sec: Option<f64>,
+    fade_in_shape: Option<f64>,
+    fade_in_dir: Option<f64>,
+    fade_out_shape: Option<f64>,
+    fade_out_dir: Option<f64>,
+    volume_curve_window: Option<&'a VolumeCurveWindow>,
+}
+
+fn preview_clip_gain(clip: &crate::state::Clip, item: Option<f32>, take: Option<f32>) -> f32 {
+    let item = crate::gain::clamp_gain(item.unwrap_or(clip.clip_gain));
+    let take = crate::gain::clamp_take_gain(take.unwrap_or(clip.gain));
+    let product = item * take;
+    if product.is_finite() {
+        product.clamp(
+            -crate::gain::GAIN_PRODUCT_MAX,
+            crate::gain::GAIN_PRODUCT_MAX,
+        )
+    } else {
+        1.0
+    }
+}
+
+fn track_gain_with_overrides(
+    track_id: &str,
+    tracks_by_id: &HashMap<&str, &crate::state::Track>,
+    overrides: &HashMap<&str, f32>,
+) -> f32 {
+    let mut gain = 1.0f32;
+    let mut current = Some(track_id);
+    let mut safety = 0;
+    while let Some(id) = current {
+        let Some(track) = tracks_by_id.get(id) else {
+            break;
+        };
+        gain *= crate::gain::clamp_gain(overrides.get(id).copied().unwrap_or(track.volume));
+        current = track.parent_id.as_deref();
+        safety += 1;
+        if safety > 2048 {
+            break;
+        }
+    }
+    gain
+}
+
+fn build_live_fade(
+    clip: &crate::state::Clip,
+    preview: &ClipPreview<'_>,
+    sample_rate: u32,
+) -> LiveFade {
+    let in_sec = preview
+        .fade_in_sec
+        .unwrap_or_else(|| clip.effective_fade_in_sec())
+        .max(0.0);
+    let out_sec = preview
+        .fade_out_sec
+        .unwrap_or_else(|| clip.effective_fade_out_sec())
+        .max(0.0);
+    let fade_in_frames = (in_sec * sample_rate as f64).round().max(0.0) as u64;
+    let fade_out_frames = (out_sec * sample_rate as f64).round().max(0.0) as u64;
+    let fade_in_shape = preview.fade_in_shape.unwrap_or(clip.fade_in_shape);
+    let fade_in_dir = preview.fade_in_dir.unwrap_or(clip.fade_in_dir);
+    let fade_out_shape = preview.fade_out_shape.unwrap_or(clip.fade_out_shape);
+    let fade_out_dir = preview.fade_out_dir.unwrap_or(clip.fade_out_dir);
+    LiveFade {
+        fade_in_frames,
+        fade_in_lut: (fade_in_frames > 0)
+            .then(|| crate::fade_curves::global_fade_lut(fade_in_shape, fade_in_dir, false)),
+        fade_out_frames,
+        fade_out_lut: (fade_out_frames > 0)
+            .then(|| crate::fade_curves::global_fade_lut(fade_out_shape, fade_out_dir, true)),
+    }
+}
+
+/// 把一段窗口覆盖叠到基准曲线上。复制只发生在 worker 线程；RT 只读 Arc。
+fn build_live_curve(
+    base: Option<&[f32]>,
+    window: Option<&VolumeCurveWindow>,
+    frames: usize,
+    default_value: f32,
+) -> Arc<Vec<f32>> {
+    let mut curve = base
+        .map(|values| values.to_vec())
+        .unwrap_or_else(|| vec![default_value; frames]);
+    if curve.len() < frames {
+        curve.resize(frames, default_value);
+    }
+    if let Some(window) = window {
+        let stride = window.stride.max(1);
+        for (index, value) in window.values.iter().enumerate() {
+            if !value.is_finite() {
+                continue;
+            }
+            let frame = window
+                .start_frame
+                .saturating_add(index.saturating_mul(stride));
+            if frame < curve.len() {
+                curve[frame] = *value;
+            }
+        }
+    }
+    Arc::new(curve)
+}
+
+fn build_live_gain_frame(s: &EngineWorkerState, snap: &Arc<EngineSnapshot>) -> LiveGainFrame {
+    let Some(tl) = s.last_timeline.as_ref() else {
+        return LiveGainFrame::empty(snap.clone());
+    };
+    let Some(preview) = s.live_gain_targets.as_ref() else {
+        return LiveGainFrame::empty(snap.clone());
+    };
+
+    let mut clip_targets: HashMap<&str, ClipPreview<'_>> = HashMap::new();
+    let mut track_targets: HashMap<&str, f32> = HashMap::new();
+    let mut track_curves: HashMap<&str, &VolumeCurveWindow> = HashMap::new();
+    for target in &preview.targets {
+        match target {
+            GainPreviewTarget::Clip {
+                clip_id,
+                item_gain,
+                take_gain,
+                fade_in_sec,
+                fade_out_sec,
+                fade_in_shape,
+                fade_in_dir,
+                fade_out_shape,
+                fade_out_dir,
+                volume_curve_window,
+            } => {
+                let entry = clip_targets.entry(clip_id.as_str()).or_default();
+                if item_gain.is_some() {
+                    entry.item_gain = *item_gain;
+                }
+                if take_gain.is_some() {
+                    entry.take_gain = *take_gain;
+                }
+                if fade_in_sec.is_some() {
+                    entry.fade_in_sec = *fade_in_sec;
+                }
+                if fade_out_sec.is_some() {
+                    entry.fade_out_sec = *fade_out_sec;
+                }
+                if fade_in_shape.is_some() {
+                    entry.fade_in_shape = *fade_in_shape;
+                }
+                if fade_in_dir.is_some() {
+                    entry.fade_in_dir = *fade_in_dir;
+                }
+                if fade_out_shape.is_some() {
+                    entry.fade_out_shape = *fade_out_shape;
+                }
+                if fade_out_dir.is_some() {
+                    entry.fade_out_dir = *fade_out_dir;
+                }
+                if volume_curve_window.is_some() {
+                    entry.volume_curve_window = volume_curve_window.as_ref();
+                }
+            }
+            GainPreviewTarget::Track { track_id, volume } => {
+                track_targets.insert(track_id.as_str(), *volume);
+            }
+            GainPreviewTarget::TrackCurve {
+                track_id,
+                param_id,
+                window,
+            } => {
+                if param_id == "volume" || param_id == "hifigan_volume" {
+                    track_curves.insert(track_id.as_str(), window);
+                }
+            }
+        }
+    }
+
+    let tracks_by_id: HashMap<&str, &crate::state::Track> = tl
+        .tracks
+        .iter()
+        .map(|track| (track.id.as_str(), track))
+        .collect();
+    let clips_by_id: HashMap<&str, &crate::state::Clip> = tl
+        .clips
+        .iter()
+        .map(|clip| (clip.id.as_str(), clip))
+        .collect();
+    let root_by_track = tl.root_track_map();
+    let frame_period_ms = tl.frame_period_ms();
+    let target_frames = tl.target_param_frames(frame_period_ms);
+
+    // 只有 item/take 改变才会改变 dyn_orig；track 推子不在基线里。
+    let mut affected_roots: HashSet<String> = HashSet::new();
+    for (clip_id, target) in &clip_targets {
+        if target.item_gain.is_none() && target.take_gain.is_none() {
+            continue;
+        }
+        let Some(clip) = clips_by_id.get(clip_id) else {
+            continue;
+        };
+        if let Some(root) = root_of(&root_by_track, &clip.track_id) {
+            affected_roots.insert(root);
+        }
+    }
+    let mut baseline_by_root: HashMap<String, Vec<f32>> = HashMap::new();
+    for root in &affected_roots {
+        let has_dyn = tl
+            .params_by_root_track
+            .get(root)
+            .and_then(|entry| entry.extra_curves.get("dyn"))
+            .is_some_and(|curve| curve.iter().any(|value| value.is_finite() && *value >= 0.0));
+        if !has_dyn {
+            continue;
+        }
+        let mut overrides: HashMap<String, f32> = HashMap::new();
+        for clip in &tl.clips {
+            if root_of(&root_by_track, &clip.track_id).as_deref() != Some(root.as_str()) {
+                continue;
+            }
+            let target = clip_targets.get(clip.id.as_str());
+            overrides.insert(
+                clip.id.clone(),
+                preview_clip_gain(
+                    clip,
+                    target.and_then(|value| value.item_gain),
+                    target.and_then(|value| value.take_gain),
+                ),
+            );
+        }
+        let (baseline, _) =
+            hifishifter_kernel::pitch_analysis::dyn_analysis::assemble_dyn_orig_from_cache_with_gains(
+                tl,
+                root,
+                crate::gain::GainScope::AppOwned,
+                Some(&overrides),
+            );
+        baseline_by_root.insert(root.clone(), baseline);
+    }
+
+    let mut gains = vec![f32::NAN; snap.clips.len()];
+    let mut dyn_curves: Vec<
+        Option<Arc<hifishifter_kernel::renderer::common_params::AudioDynCurves>>,
+    > = vec![None; snap.clips.len()];
+    let mut fades: Vec<Option<LiveFade>> = (0..snap.clips.len()).map(|_| None).collect();
+    let mut volume_curves: Vec<Option<Arc<LiveCurve>>> =
+        (0..snap.clips.len()).map(|_| None).collect();
+
+    for (index, engine_clip) in snap.clips.iter().enumerate() {
+        let Some(clip) = clips_by_id.get(engine_clip.clip_id.as_str()) else {
+            continue;
+        };
+        let clip_preview = clip_targets.get(engine_clip.clip_id.as_str());
+        let track_target = track_targets.get(engine_clip.track_id.as_str()).copied();
+        let has_gain_override = clip_preview
+            .is_some_and(|value| value.item_gain.is_some() || value.take_gain.is_some())
+            || track_target.is_some();
+        if has_gain_override {
+            let audible = preview_clip_gain(
+                clip,
+                clip_preview.and_then(|value| value.item_gain),
+                clip_preview.and_then(|value| value.take_gain),
+            );
+            let track_gain =
+                track_gain_with_overrides(&clip.track_id, &tracks_by_id, &track_targets);
+            gains[index] = audible * track_gain;
+        }
+
+        let root = root_of(&root_by_track, &clip.track_id);
+        if let Some(root) = root.as_deref() {
+            if let Some(baseline) = baseline_by_root.get(root) {
+                if let Some(entry) = tl.params_by_root_track.get(root) {
+                    if let Some(curve) =
+                        crate::pitch_editing::common_dyn_curve_for_clip(entry, clip)
+                    {
+                        let resolved = crate::renderer::common_params::resolve_dyn_curves_for_audio(
+                            curve,
+                            Some(baseline),
+                        );
+                        if !resolved.target.is_empty() {
+                            dyn_curves[index] = Some(Arc::new(resolved));
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(preview) = clip_preview {
+            if preview.fade_in_sec.is_some()
+                || preview.fade_out_sec.is_some()
+                || preview.fade_in_shape.is_some()
+                || preview.fade_in_dir.is_some()
+                || preview.fade_out_shape.is_some()
+                || preview.fade_out_dir.is_some()
+            {
+                fades[index] = Some(build_live_fade(clip, preview, s.sr));
+            }
+        }
+
+        let clip_window = clip_preview.and_then(|value| value.volume_curve_window);
+        let track_window = root
+            .as_deref()
+            .and_then(|root| track_curves.get(root).copied());
+        if clip_window.is_some() || track_window.is_some() {
+            let clip_has_volume = clip.extra_curves.as_ref().is_some_and(|curves| {
+                curves.contains_key("volume") || curves.contains_key("hifigan_volume")
+            });
+            if track_window.is_some() && clip_window.is_none() && clip_has_volume {
+                continue;
+            }
+            let base = clip_window
+                .and_then(|_| {
+                    tl.params_by_root_track
+                        .get(root.as_deref().unwrap_or(""))
+                        .and_then(|entry| {
+                            crate::pitch_editing::common_volume_curve_for_clip(entry, clip)
+                        })
+                })
+                .or_else(|| {
+                    root.as_deref().and_then(|root| {
+                        tl.params_by_root_track.get(root).and_then(|entry| {
+                            entry
+                                .extra_curves
+                                .get("volume")
+                                .or_else(|| entry.extra_curves.get("hifigan_volume"))
+                                .map(Vec::as_slice)
+                        })
+                    })
+                });
+            let window = clip_window.or(track_window);
+            volume_curves[index] = Some(Arc::new(LiveCurve {
+                curve: build_live_curve(base, window, target_frames, 1.0),
+                frame_period_ms,
+            }));
+        }
+    }
+
+    LiveGainFrame {
+        snapshot: snap.clone(),
+        gains: Arc::new(gains),
+        dyn_curves: Arc::new(dyn_curves),
+        fades: Arc::new(fades),
+        volume_curves: Arc::new(volume_curves),
+    }
+}
+
+fn publish_live_gain_frame(s: &mut EngineWorkerState, snap: &Arc<EngineSnapshot>) {
+    let frame = if s.last_play_file.is_some() {
+        LiveGainFrame::empty(snap.clone())
+    } else {
+        build_live_gain_frame(s, snap)
+    };
+    let old = s.live_gain.swap(Arc::new(frame));
+    s.retired_live_gains.retire(old);
+}
+
+fn publish_snapshot(s: &mut EngineWorkerState, snap: EngineSnapshot) {
+    let snap = Arc::new(snap);
+    let old = s.snapshot.swap(snap.clone());
+    s.retired_snapshots.retire(old);
+    publish_live_gain_frame(s, &snap);
+}
+
+fn handle_set_gain_preview(
+    s: &mut EngineWorkerState,
+    gesture_id: String,
+    seq: u64,
+    targets: Vec<GainPreviewTarget>,
+) {
+    if let Some(current) = s.live_gain_targets.as_ref() {
+        if current.gesture_id == gesture_id && seq <= current.seq {
+            return;
+        }
+    }
+    *s.live_gain_targets = Some(GainPreviewState {
+        gesture_id,
+        seq,
+        targets,
+    });
+    let snap = s.snapshot.load_full();
+    publish_live_gain_frame(s, &snap);
+}
+
+fn handle_clear_gain_preview(s: &mut EngineWorkerState, gesture_id: String) {
+    let matches = s
+        .live_gain_targets
+        .as_ref()
+        .is_some_and(|current| current.gesture_id == gesture_id);
+    if !matches {
+        return;
+    }
+    *s.live_gain_targets = None;
+    let snap = s.snapshot.load_full();
+    publish_live_gain_frame(s, &snap);
 }
 
 fn handle_update_timeline(s: &mut EngineWorkerState, tl: TimelineState) {
@@ -1729,7 +2325,11 @@ fn handle_update_timeline(s: &mut EngineWorkerState, tl: TimelineState) {
             .into_iter()
             .collect();
         for root in roots_using_dyn {
-            if !crate::pitch_analysis::assemble_dyn_orig_for_engine(&mut tl, &root) {
+            if !crate::pitch_analysis::assemble_dyn_orig_for_engine(
+                &mut tl,
+                &root,
+                crate::gain::GainScope::AppOwned,
+            ) {
                 dyn_needs_analysis = true;
             }
         }
@@ -1894,10 +2494,16 @@ fn handle_update_timeline(s: &mut EngineWorkerState, tl: TimelineState) {
         }
     }
 
-    let snap = build_snapshot(&tl, s.sr, s.cache, s.stretch_cache);
+    let snap = build_snapshot(
+        &tl,
+        s.sr,
+        s.cache,
+        s.stretch_cache,
+        crate::gain::GainScope::AppOwned,
+    );
     s.duration_frames
         .store(snap.duration_frames, Ordering::Relaxed);
-    s.retired_snapshots.retire(s.snapshot.swap(Arc::new(snap)));
+    publish_snapshot(s, snap);
     idle_track_meter_state(s.meter_state, s.meter_generation);
 }
 
@@ -1935,10 +2541,16 @@ fn handle_stretch_ready(s: &mut EngineWorkerState, key: StretchKey) {
     }
 
     if let Some(tl) = s.last_timeline.as_ref() {
-        let snap = build_snapshot(tl, s.sr, s.cache, s.stretch_cache);
+        let snap = build_snapshot(
+            tl,
+            s.sr,
+            s.cache,
+            s.stretch_cache,
+            crate::gain::GainScope::AppOwned,
+        );
         s.duration_frames
             .store(snap.duration_frames, Ordering::Relaxed);
-        s.retired_snapshots.retire(s.snapshot.swap(Arc::new(snap)));
+        publish_snapshot(s, snap);
         idle_track_meter_state(s.meter_state, s.meter_generation);
     }
 }
@@ -1980,14 +2592,20 @@ fn handle_clip_pitch_ready(s: &mut EngineWorkerState, clip_id: String) {
 
     debug_eprintln!("[engine] Building snapshot...");
     if let Some(tl) = s.last_timeline.as_ref() {
-        let snap = build_snapshot(tl, s.sr, s.cache, s.stretch_cache);
+        let snap = build_snapshot(
+            tl,
+            s.sr,
+            s.cache,
+            s.stretch_cache,
+            crate::gain::GainScope::AppOwned,
+        );
         debug_eprintln!(
             "[engine] Snapshot built successfully, duration_frames={}",
             snap.duration_frames
         );
         s.duration_frames
             .store(snap.duration_frames, Ordering::Relaxed);
-        s.retired_snapshots.retire(s.snapshot.swap(Arc::new(snap)));
+        publish_snapshot(s, snap);
         idle_track_meter_state(s.meter_state, s.meter_generation);
         debug_eprintln!("[engine] Snapshot stored, handle_clip_pitch_ready done");
 
@@ -2081,16 +2699,22 @@ fn handle_audio_ready(s: &mut EngineWorkerState, _key: super::types::AudioKey) {
             s.stretch_cache,
             s.app_handle.as_ref(),
         );
-        let snap = build_snapshot(tl, s.sr, s.cache, s.stretch_cache);
+        let snap = build_snapshot(
+            tl,
+            s.sr,
+            s.cache,
+            s.stretch_cache,
+            crate::gain::GainScope::AppOwned,
+        );
         s.duration_frames
             .store(snap.duration_frames, Ordering::Relaxed);
-        s.retired_snapshots.retire(s.snapshot.swap(Arc::new(snap)));
+        publish_snapshot(s, snap);
         idle_track_meter_state(s.meter_state, s.meter_generation);
     } else if let Some((path, offset_sec, _target)) = s.last_play_file.as_ref() {
         let snap = build_snapshot_for_file(path.as_path(), s.sr, *offset_sec, s.cache);
         s.duration_frames
             .store(snap.duration_frames, Ordering::Relaxed);
-        s.retired_snapshots.retire(s.snapshot.swap(Arc::new(snap)));
+        publish_snapshot(s, snap);
         idle_track_meter_state(s.meter_state, s.meter_generation);
     }
 }
@@ -2098,6 +2722,7 @@ fn handle_audio_ready(s: &mut EngineWorkerState, _key: super::types::AudioKey) {
 fn handle_play_file(s: &mut EngineWorkerState, path: PathBuf, offset_sec: f64, target: String) {
     *s.last_timeline = None;
     *s.last_play_file = Some((path.clone(), offset_sec, target.clone()));
+    *s.live_gain_targets = None;
 
     // Request decode asynchronously (snapshot building is cache-only).
     let _ = s.resources.get_or_request(path.as_path(), s.sr);
@@ -2106,7 +2731,7 @@ fn handle_play_file(s: &mut EngineWorkerState, path: PathBuf, offset_sec: f64, t
     let snap = build_snapshot_for_file(&path, s.sr, offset_sec, s.cache);
     s.duration_frames
         .store(snap.duration_frames, Ordering::Relaxed);
-    s.retired_snapshots.retire(s.snapshot.swap(Arc::new(snap)));
+    publish_snapshot(s, snap);
     // File playback reports absolute position via base_sec + position_sec.
     let base = (offset_sec.max(0.0) * s.sr as f64).round().max(0.0) as u64;
     s.base_frames.store(base, Ordering::Relaxed);
@@ -2135,12 +2760,10 @@ fn compute_pitch_curve_start_sec(clip: &crate::state::Clip) -> f64 {
 /// 从全量缓存中读取 MIDI 曲线，根据 playback_rate 决定是否做 source range 截取 + resample。
 /// - rate==1：全量传送，curveStartSec = start_sec - source_start_sec，前端 ctx.clip() 裁剪
 /// - rate!=1：source range 截取 → resample 到 clip timeline 长度，curveStartSec = start_sec
-fn emit_clip_pitch_data_for_clip(
-    app: &tauri::AppHandle,
+pub(crate) fn build_clip_pitch_data_payload(
     tl: &crate::state::TimelineState,
     clip: &crate::state::Clip,
-) {
-    use tauri::Emitter;
+) -> Option<ClipPitchDataPayload> {
     let frame_period_ms = 5.0f64;
     let root = tl.resolve_root_track_id(&clip.track_id).unwrap_or_default();
 
@@ -2277,20 +2900,18 @@ fn emit_clip_pitch_data_for_clip(
             frame_period_ms,
             midi_curve.len() as f64 * frame_period_ms / 1000.0,
         );
-        let payload = ClipPitchDataPayload {
+        return Some(ClipPitchDataPayload {
             clip_id: clip.id.clone(),
             curve_start_sec,
             midi_curve,
             frame_period_ms,
-        };
-        let _ = app.emit("clip_pitch_data", payload);
-        return;
+        });
     }
 
     // ── 音频 clip 路径：从 FCPE 缓存获取音高曲线 ──
     let Some(cached_midi) = get_clip_pitch_midi_global(tl, clip, &root, frame_period_ms) else {
         debug_eprintln!("[pitch:emit] clip_id={} → cache miss, skipping", clip.id);
-        return;
+        return None;
     };
 
     debug_eprintln!(
@@ -2333,13 +2954,23 @@ fn emit_clip_pitch_data_for_clip(
         midi_curve.len() as f64 * frame_period_ms / 1000.0,
     );
 
-    let payload = ClipPitchDataPayload {
+    Some(ClipPitchDataPayload {
         clip_id: clip.id.clone(),
         curve_start_sec,
         midi_curve,
         frame_period_ms,
-    };
-    let _ = app.emit("clip_pitch_data", payload);
+    })
+}
+
+fn emit_clip_pitch_data_for_clip(
+    app: &tauri::AppHandle,
+    tl: &crate::state::TimelineState,
+    clip: &crate::state::Clip,
+) {
+    use tauri::Emitter;
+    if let Some(payload) = build_clip_pitch_data_payload(tl, clip) {
+        let _ = app.emit("clip_pitch_data", payload);
+    }
 }
 
 /// 判断 clip 的 pitch 分析相关参数是否发生变化。
@@ -2457,6 +3088,16 @@ mod tests {
             midi_note_data: None,
         });
         timeline
+    }
+
+    /// 试听增益必须保留 0 与负 take：0 能被拉起来，负值仍是反相而不是静音。
+    #[test]
+    fn preview_gain_preserves_zero_and_take_polarity() {
+        let timeline = make_plain_stretch_timeline();
+        let clip = &timeline.clips[0];
+        assert_eq!(preview_clip_gain(clip, Some(0.0), Some(1.0)), 0.0);
+        assert_eq!(preview_clip_gain(clip, Some(2.0), Some(-0.5)), -1.0);
+        assert_eq!(preview_clip_gain(clip, Some(16.0), Some(16.0)), 256.0);
     }
 
     /// 曲线推送的判据回归。
@@ -2594,6 +3235,11 @@ mod tests {
         let mut last_timeline = Some(Arc::new(timeline));
         let mut last_play_file = None;
         let mut retired_snapshots = RetirementKeeper::<Arc<EngineSnapshot>>::new(3);
+        let live_gain = Arc::new(ArcSwap::from_pointee(LiveGainFrame::empty(Arc::new(
+            EngineSnapshot::empty(44_100),
+        ))));
+        let mut live_gain_targets = None;
+        let mut retired_live_gains = RetirementKeeper::<Arc<LiveGainFrame>>::new(3);
 
         let mut worker = EngineWorkerState {
             sr: 44_100,
@@ -2604,6 +3250,9 @@ mod tests {
             position_frames: &position_frames,
             duration_frames: &duration_frames,
             snapshot: &snapshot,
+            live_gain: &live_gain,
+            live_gain_targets: &mut live_gain_targets,
+            retired_live_gains: &mut retired_live_gains,
             cache: &cache,
             stretch_cache: &stretch_cache,
             stretch_inflight: &stretch_inflight,
@@ -2661,6 +3310,11 @@ mod tests {
         let mut last_timeline = Some(Arc::new(make_plain_stretch_timeline()));
         let mut last_play_file = None;
         let mut retired_snapshots = RetirementKeeper::<Arc<EngineSnapshot>>::new(3);
+        let live_gain = Arc::new(ArcSwap::from_pointee(LiveGainFrame::empty(Arc::new(
+            EngineSnapshot::empty(44_100),
+        ))));
+        let mut live_gain_targets = None;
+        let mut retired_live_gains = RetirementKeeper::<Arc<LiveGainFrame>>::new(3);
 
         let mut worker = EngineWorkerState {
             sr: sample_rate,
@@ -2671,6 +3325,9 @@ mod tests {
             position_frames: &position_frames,
             duration_frames: &duration_frames,
             snapshot: &snapshot,
+            live_gain: &live_gain,
+            live_gain_targets: &mut live_gain_targets,
+            retired_live_gains: &mut retired_live_gains,
             cache: &cache,
             stretch_cache: &stretch_cache,
             stretch_inflight: &stretch_inflight,
@@ -2739,6 +3396,11 @@ mod tests {
             "file".to_string(),
         ));
         let mut retired_snapshots = RetirementKeeper::<Arc<EngineSnapshot>>::new(3);
+        let live_gain = Arc::new(ArcSwap::from_pointee(LiveGainFrame::empty(Arc::new(
+            EngineSnapshot::empty(44_100),
+        ))));
+        let mut live_gain_targets = None;
+        let mut retired_live_gains = RetirementKeeper::<Arc<LiveGainFrame>>::new(3);
 
         let mut worker = EngineWorkerState {
             sr: 44_100,
@@ -2749,6 +3411,9 @@ mod tests {
             position_frames: &position_frames,
             duration_frames: &duration_frames,
             snapshot: &snapshot,
+            live_gain: &live_gain,
+            live_gain_targets: &mut live_gain_targets,
+            retired_live_gains: &mut retired_live_gains,
             cache: &cache,
             stretch_cache: &stretch_cache,
             stretch_inflight: &stretch_inflight,
@@ -2796,6 +3461,11 @@ mod tests {
         let mut last_timeline = Some(Arc::new(timeline.clone()));
         let mut last_play_file = None;
         let mut retired_snapshots = RetirementKeeper::<Arc<EngineSnapshot>>::new(3);
+        let live_gain = Arc::new(ArcSwap::from_pointee(LiveGainFrame::empty(Arc::new(
+            EngineSnapshot::empty(44_100),
+        ))));
+        let mut live_gain_targets = None;
+        let mut retired_live_gains = RetirementKeeper::<Arc<LiveGainFrame>>::new(3);
 
         let mut worker = EngineWorkerState {
             sr: 44_100,
@@ -2806,6 +3476,9 @@ mod tests {
             position_frames: &position_frames,
             duration_frames: &duration_frames,
             snapshot: &snapshot,
+            live_gain: &live_gain,
+            live_gain_targets: &mut live_gain_targets,
+            retired_live_gains: &mut retired_live_gains,
             cache: &cache,
             stretch_cache: &stretch_cache,
             stretch_inflight: &stretch_inflight,

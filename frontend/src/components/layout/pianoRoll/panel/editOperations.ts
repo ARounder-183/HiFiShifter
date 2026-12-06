@@ -94,6 +94,7 @@ import {
 import { SELECTION_SCOPE_EXEMPT_OPS, clipTimeRangeToFrameBounds } from "./panelHelpers";
 
 import type { ModelDeps } from "./modelDeps";
+import { frontendLog } from "../../../../services/frontendLog";
 
 /** 执行一条编辑命令所需的全部捕获值（字段清单由 AST 扫描得出）。 */
 type EditOpDeps = Pick<
@@ -643,14 +644,24 @@ export async function runEditOp(
                         values,
                     });
                 }
-                // 第一个真正写入的段打撤销点
-                await paramsApi.restoreParamFrames(
-                    rootTrackId,
-                    editParam,
-                    range.startFrame,
-                    range.frameCount,
-                    !restoredAny,
-                );
+                // 第一个真正写入的段打撤销点：只在后端确认写入成功后才算
+                // "消费过撤销点"，否则后面各段都带 checkpoint=false 写入，
+                // 整次剪切一个撤销步都没有（对齐 uploadFullResCurveSegments
+                // 只在确认成功后才清 isFirstChunk 的做法）。
+                // 传输层抛错（invoke 会 throw）同样只跳过该段，不中断后续段。
+                try {
+                    const restore = await paramsApi.restoreParamFrames(
+                        rootTrackId,
+                        editParam,
+                        range.startFrame,
+                        range.frameCount,
+                        !restoredAny,
+                    );
+                    if (!restore?.ok) continue;
+                } catch (err) {
+                    frontendLog("error", "[pianoRoll] cut restore failed", err);
+                    continue;
+                }
                 restoredAny = true;
             }
             if (segments.length > 0) {
@@ -731,7 +742,7 @@ export async function runEditOp(
                         segments: convertedWrites,
                     });
                 } catch (err) {
-                    console.error("[pianoRoll] paste (converted) failed", err);
+                    frontendLog("error", "[pianoRoll] paste (converted) failed", err);
                 } finally {
                     // 无论成败都重新取数：失败时把上面乐观写入的曲线纠正回后端真值
                     // （与拖拽提交路径同一纪律）。
@@ -753,7 +764,7 @@ export async function runEditOp(
                     segments: pasteWrites,
                 });
             } catch (err) {
-                console.error("[pianoRoll] paste failed", err);
+                frontendLog("error", "[pianoRoll] paste failed", err);
             } finally {
                 // 同拖拽提交路径：失败时用重新取数把乐观写入的曲线纠正回来。
                 bumpRefreshToken();

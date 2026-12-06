@@ -474,6 +474,14 @@ fn hann_window(len: usize) -> Vec<f32> {
 /// 25 cents 的量化误差远低于人耳对共振峰位置的 JND。
 const KEY_SHIFT_QUANTUM_SEMITONES: f32 = 0.25;
 
+/// 共振峰偏移曲线值的合法范围（cents）。
+///
+/// UI 描述符与工程值域钉在 ±1200（`synth_clip_cache` 的 v5 失效说明），内核在
+/// **唯一的 cents→keyShift 换算点**（[`formant_shifts_for_frames`])再钉一次：
+/// 工程文件是外部输入，一个越界值会被换算成极端 keyShift，把受影响帧的分析窗
+/// 退化到 [`shift_n_fft`] 的下限 n_fft=4，静默产出垃圾 mel。
+const FORMANT_SHIFT_CENTS_LIMIT: f32 = 1200.0;
+
 /// 量化 keyShift 到有限档位。
 ///
 /// 【为什么必须量化】连续曲线会让每帧产出不同的 `n_fft`，导致逐帧重建 FFT plan。
@@ -772,7 +780,7 @@ pub fn cache_identity() -> Result<String, String> {
 /// 还会占用推理设备。而**整 clip 渲染键**在命令/快照构建路径上就要算出来，
 /// 那里明确不允许同步建会话（见 `infer_pitch_edit_mono_mel_stretch` 的说明）。
 ///
-/// 本函数只读模型文件做 blake3，**不建会话**：一次性约 54MB 的文件读取，
+/// 本函数只读模型文件做 blake3，**不建会话**：一次性读完整个权重文件，
 /// 代价可接受，且结果严格对应文件内容 —— 换掉磁盘上的模型文件即失效。
 ///
 /// 模型文件缺失/不可读时返回 `None`，此时渲染键退化为不含模型身份
@@ -1506,23 +1514,61 @@ fn confirmed_unavailable() -> Option<String> {
     }
 }
 
+/// 模型文件是否**在磁盘上**（不代表能建会话）。
+///
+/// 【为什么要单独判这一条】"乐观"只该覆盖"还没试过"，不能覆盖"文件根本不在"。
+/// 打包漏带权重时（见 `tauri.conf.json` 的 `bundle.resources` 与
+/// `scripts/checks/check-model-bundle.py`）会话构建必然失败，而 `is_available()`
+/// 在预热给出结论之前一直返回 true —— 界面因此照常显示"可编辑"，用户画完整条
+/// 音高线才在渲染时得到一片静音，日志里只有一行 `model not found`。
+///
+/// 【为什么缓存"命中"而不缓存"未命中"】命中是终态（同一进程内权重不会凭空出现
+/// 又消失），缓存它让热路径退化成一次原子读；未命中则每次都重新探一次，
+/// 这样用户在设置里补上模型目录后无需重启即可恢复（见 `model_store` 的
+/// 用户自备目录）。
+fn model_files_present() -> bool {
+    static PRESENT: OnceLock<()> = OnceLock::new();
+    if PRESENT.get().is_some() {
+        return true;
+    }
+    if resolve_model_paths().is_ok() {
+        let _ = PRESENT.set(());
+        return true;
+    }
+    false
+}
+
 /// **非阻塞**可用性查询：绝不构建会话（构建交给后台预热 / 显式加载路径）。
 ///
 /// 尚未预热完成时返回 true（乐观）—— 调用方在 false 时会**跳过处理器渲染**
 ///（产出未处理音频）或跳过分离/分析，乐观是安全侧；真实失败会在首次实际
 /// 使用（load / 预热完成）时暴露并缓存为 false。
+///
+/// 【例外：权重不在磁盘上就不乐观】见 [`model_files_present`]：那一种失败
+/// 不可能靠"再试一次"变好，继续上报可用只会把失败推给用户（画完线没有声音）。
 pub fn is_available() -> bool {
     // 可用性只读：快照/参数查询不应偷偷启动ORT线程。App已在登记模型后显式预热，
     // 插件真实worker使用get_or_init路径加载；避免短查询结束时线程撞上进程/DLL退出。
     match confirmed_unavailable() {
         Some(e) => {
-            let debug = std::env::var("HIFISHIFTER_DEBUG_COMMANDS").ok().as_deref() == Some("1");
+            let debug = crate::log_policy::probes_enabled();
             if debug && !LOGGED_UNAVAILABLE.swap(true, Ordering::Relaxed) {
                 log::warn!("nsf_hifigan_onnx: unavailable: {e}");
             }
             false
         }
-        None => true,
+        None => {
+            if model_files_present() {
+                return true;
+            }
+            if !LOGGED_UNAVAILABLE.swap(true, Ordering::Relaxed) {
+                log::error!(
+                    "nsf_hifigan_onnx: unavailable: model weights are not on disk ({})",
+                    resolve_model_paths().err().unwrap_or_default()
+                );
+            }
+            false
+        }
     }
 }
 
@@ -2096,7 +2142,16 @@ pub fn formant_shifts_for_frames(
     (0..frames)
         .map(|i| {
             let abs_t = start_sec + (i as f64) * hop_sec;
-            quantize_key_shift(formant_shift_at_time(abs_t) / 100.0)
+            // 【越界值在换算入口钉住】UI 描述符把共振峰偏移钉在 ±1200 cents，但工程
+            // 文件是外部输入（JSON 允许 1e9）：一个越界值会被换算成极端 keyShift，
+            // 把受影响帧的分析窗退化到 `shift_n_fft` 的下限 n_fft=4（bin_scale 放大
+            // 数百倍），静默产出垃圾 mel。在唯一的 cents→keyShift 换算点拉回合法
+            // 档位，非有限值交给 [`quantize_key_shift`] 归零。
+            quantize_key_shift(
+                formant_shift_at_time(abs_t)
+                    .clamp(-FORMANT_SHIFT_CENTS_LIMIT, FORMANT_SHIFT_CENTS_LIMIT)
+                    / 100.0,
+            )
         })
         .collect()
 }
@@ -2796,6 +2851,55 @@ fn benchmark_gpu_ep(
     Ok((median, rtf, ep))
 }
 
+/// 移动端的「基准」：只回答一个问题 —— **声码器能不能建会话、能不能推理**。
+///
+/// 【为什么不跑全量基准】Android / iOS 只暴露一个执行提供者（CPU）。全量基准的
+/// 决策空间（CPU vs GPU vs DirectML）在那里**恒为空集**：跑完 5 轮 × 13.8 秒
+/// 得到的结论永远是「用 CPU」，而那本来就是唯一选项。代价是用户等 80 秒、
+/// 设备发烫、日志被淹没。
+///
+/// 保留一次**短跑**（默认 128 帧 ≈ 1.5 秒音频、1 轮）不是为了测速，而是为了
+/// 证明「这个包里的模型在这台机器上真的能推理」—— 那是诊断包唯一真正需要的
+/// 结论，而且它能在 1 秒内给出。
+///
+/// @param frames 帧数（缺省 128 = `BENCHMARK_FRAMES / 8`）。
+/// @param runs   推理轮数（缺省 1）。
+/// @returns 本次短跑的耗时（毫秒）；失败时返回可读原因。
+pub fn run_benchmark_smoke(frames: usize, runs: usize) -> Result<u128, String> {
+    let _busy = crate::diagnostics_busy::enter("benchmark-smoke");
+    // 与全量基准同一个线程预算：诊断期间不能把实时音频线程挤没。
+    let _budget = crate::vocoder_ort_session::DiagnosticBudget::enter(2);
+    let run = crate::vocoder_ort_session::begin_diagnostic_run("benchmark-smoke")?;
+    ensure_ort_init()?;
+    let (onnx_path, cfg_path) = resolve_model_paths()?;
+    let cfg = read_config(&cfg_path)?;
+    let frames = frames.max(16);
+    let (mut session, _) = crate::vocoder_ort_session::build_ort_session_with_ep(
+        &onnx_path,
+        crate::vocoder_ort_session::OrtSessionRole::Vocoder,
+        Some("cpu"),
+    )?;
+    let mel = vec![0.0f32; cfg.num_mels * frames];
+    let f0 = vec![440.0f32; frames];
+    let started = std::time::Instant::now();
+    for _ in 0..runs.max(1) {
+        run.heartbeat();
+        let mt = Tensor::from_array(([1, cfg.num_mels, frames], mel.clone().into_boxed_slice()))
+            .map_err(|error| format!("smoke tensor build failed: {error}"))?;
+        let ft = Tensor::from_array(([1, frames], f0.clone().into_boxed_slice()))
+            .map_err(|error| format!("smoke tensor build failed: {error}"))?;
+        session
+            .run(ort::inputs![mt, ft])
+            .map_err(|error| format!("smoke inference failed: {error}"))?;
+    }
+    let elapsed = started.elapsed().as_millis();
+    log::info!(
+        "[benchmark] smoke ok frames={frames} runs={} elapsed={elapsed}ms",
+        runs.max(1)
+    );
+    Ok(elapsed)
+}
+
 pub fn run_benchmark() -> Result<BenchmarkResults, String> {
     // 【为什么在这里就上静音】见 `hifishifter_kernel::diagnostics_busy`：诊断期间实时
     // 通路没有任何时间片保证，唯一诚实的做法是**静音但不停钟**。guard 活在函数体里，
@@ -2841,29 +2945,16 @@ pub fn run_benchmark() -> Result<BenchmarkResults, String> {
         .map(|n| n.get())
         .unwrap_or(0);
 
-    log::warn!("[benchmark] ========================================");
-    log::warn!(
-        "[benchmark] model={} frames={frames} audio_sec={audio_sec:.2}s runs={runs}",
+    // 【为什么只留一行摘要】完整环境明细（providers / NVML / DML adapters / 环境变量）
+    // 已经在诊断包的 benchmark.json 里结构化存在；逐行写回日志曾把一次基准测试
+    // 变成十几行 Warn，把启动现场从轮转件里挤出去。按语义分级后归「中」档。
+    log::info!(
+        "[benchmark] model={} frames={frames} runs={runs} cpu_cores={cpu_cores} ort={ort_build_info} providers={available_providers:?}",
         onnx_path
             .file_name()
             .map(|n| n.to_string_lossy())
             .unwrap_or_default()
     );
-    log::warn!(
-        "[benchmark] model_sr={} num_mels={} hop={} n_fft={}",
-        cfg.sampling_rate,
-        cfg.num_mels,
-        cfg.hop_size,
-        cfg.n_fft
-    );
-    log::warn!("[benchmark] cpu_cores={cpu_cores} ort={ort_build_info}");
-    log::warn!("[benchmark] providers={available_providers:?}");
-    log::warn!("[benchmark] dml_adapters={dml_adapters:?}");
-    log::warn!("[benchmark] gpu_devices(NVML)={gpu_devices:?}");
-    log::warn!("[benchmark] env HIFISHIFTER_ORT_EP={:?} HIFISHIFTER_HIFIGAN_ORT_EP={:?} HIFISHIFTER_DML_DEVICE_ID={:?}",
-        std::env::var("HIFISHIFTER_ORT_EP").ok(),
-        std::env::var("HIFISHIFTER_HIFIGAN_ORT_EP").ok(),
-        std::env::var("HIFISHIFTER_DML_DEVICE_ID").ok());
 
     // 1. Benchmark CPU
     let mut cpu_times = Vec::new();
@@ -2876,8 +2967,8 @@ pub fn run_benchmark() -> Result<BenchmarkResults, String> {
             crate::vocoder_ort_session::OrtSessionRole::Vocoder,
             Some("cpu"),
         )?;
-        log::warn!(
-            "[benchmark] CPU session created in {}ms",
+        log::debug!(
+            "[benchmark] $2 session created in {}ms",
             t_session.elapsed().as_millis()
         );
 
@@ -2909,8 +3000,8 @@ pub fn run_benchmark() -> Result<BenchmarkResults, String> {
     cpu_times.sort_by(|a, b| a.total_cmp(b));
     let cpu_median = cpu_times[cpu_times.len() / 2];
     let cpu_rt_factor = audio_sec / (cpu_median / 1000.0);
-    log::warn!(
-        "[benchmark] CPU: total={}ms runs={:?} median={cpu_median:.1}ms rtf={cpu_rt_factor:.3}x",
+    log::debug!(
+        "[benchmark] $2: total={}ms runs={:?} median={cpu_median:.1}ms rtf={cpu_rt_factor:.3}x",
         t_cpu_total.elapsed().as_millis(),
         cpu_times
     );
@@ -2976,8 +3067,8 @@ pub fn run_benchmark() -> Result<BenchmarkResults, String> {
                     Some(id) => format!("#{id}"),
                     None => "(auto)".to_string(),
                 };
-                log::warn!(
-                    "[benchmark] DirectML session created in {}ms (ep=directml, device={device_desc})",
+                log::debug!(
+                    "[benchmark] $2 session created in {}ms (ep=directml, device={device_desc})",
                     dml_total.elapsed().as_millis()
                 );
                 let session = Arc::new(Mutex::new(built.session));
@@ -2990,8 +3081,8 @@ pub fn run_benchmark() -> Result<BenchmarkResults, String> {
                         // 实测跑通 ⇒ 撤销这台设备的禁用记账：用户不必重启应用，
                         // 渲染就能重新用上它。
                         crate::vocoder_ort_session::enable_directml(device);
-                        log::warn!(
-                            "[benchmark] DirectML(device={device_desc}): total={}ms runs={times:?} median={median:.1}ms rtf={rtf:.3}x",
+                        log::debug!(
+                            "[benchmark] $2(device={device_desc}): total={}ms runs={times:?} median={median:.1}ms rtf={rtf:.3}x",
                             dml_total.elapsed().as_millis()
                         );
                     }
@@ -3010,8 +3101,8 @@ pub fn run_benchmark() -> Result<BenchmarkResults, String> {
         }
     }
 
-    // Log diagnostic info for debugging
-    log::warn!(
+    // 结论归「中」档；细节留在 benchmark.json。
+    log::info!(
         "[benchmark] Providers: {:?} | GPU device_id: {} | GPU works: {} | DirectML provider present: {} | DirectML error: {:?}",
         available_providers,
         gpu_device_id,
@@ -3067,7 +3158,7 @@ mod tests {
     /// 模型内容摘要：必须惰性缓存，且与"现读文件"的结果一致。
     ///
     /// 【为什么钉住】该摘要进入整 clip 渲染键。若它不缓存，渲染键的计算就会
-    /// 在命令/快照路径上反复读 54MB；若它与文件内容脱钩，换模型后旧 PCM 会
+    /// 在命令/快照路径上反复读整个权重文件；若它与文件内容脱钩，换模型后旧 PCM 会
     /// 继续命中。
     #[test]
     fn model_digest_is_cached_and_matches_the_files() {
@@ -3709,6 +3800,27 @@ mod tests {
                 "n_fft must shrink for -12"
             );
         }
+    }
+
+    /// 越界/非有限曲线值必须在换算入口拉回合法档位。
+    ///
+    /// 【为什么必须钉住】工程文件是外部输入：1e9 cents 换算成极端 keyShift 后，
+    /// `shift_n_fft` 把分析窗退化到下限 n_fft=4（bin_scale 放大数百倍），受影响
+    /// 帧静默产出垃圾 mel —— 拉回 ±1200 档位后同样的曲线只会给出最大合法偏移。
+    #[test]
+    fn formant_shifts_clamp_out_of_range_curve_values() {
+        let curve_up = |_: f64| -> f32 { 1.0e9 };
+        let shifts = formant_shifts_for_frames(&curve_up, 0.0, 0.01, 4);
+        assert!(shifts.iter().all(|&s| (s - 12.0).abs() < 1e-4));
+
+        let curve_down = |_: f64| -> f32 { -1.0e9 };
+        let shifts = formant_shifts_for_frames(&curve_down, 0.0, 0.01, 4);
+        assert!(shifts.iter().all(|&s| (s + 12.0).abs() < 1e-4));
+
+        // 非有限值归零（quantize_key_shift 的既有语义），不得产出极端档位。
+        let curve_nan = |_: f64| -> f32 { f32::NAN };
+        let shifts = formant_shifts_for_frames(&curve_nan, 0.0, 0.01, 4);
+        assert!(shifts.iter().all(|&s| s == 0.0));
     }
 
     /// 曲线按绝对时间采样，且量化生效。

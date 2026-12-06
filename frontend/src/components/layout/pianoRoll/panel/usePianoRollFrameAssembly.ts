@@ -40,6 +40,8 @@ import { buildReferencePitchStrokeColor } from "../referenceRootTracks";
 import type { ParamViewSegment, ValueViewport } from "../types";
 import { useClipsPeaksForPianoRoll } from "../useClipsPeaksForPianoRoll";
 import { useLiveParamEditing } from "../useLiveParamEditing";
+import { useGainAudition } from "../../timeline/hooks/useGainAudition";
+import { paramWindowScope } from "../paramWindowKey";
 import type { LiveEditFlag } from "../liveEditFlag";
 import { drawPianoRollFrame } from "./drawFrame";
 import type { ModelDeps } from "./modelDeps";
@@ -254,6 +256,7 @@ export function usePianoRollFrameAssembly({
         paramViewRef.current = paramView;
     }, [paramView]);
 
+    const gainAudition = useGainAudition();
     const {
         liveEditOverrideRef,
         ensureLiveEditBase,
@@ -268,9 +271,9 @@ export function usePianoRollFrameAssembly({
         editParam,
         pitchEnabled,
         paramView,
-        setParamView,
         bumpRefreshToken,
         invalidate,
+        audition: gainAudition,
     });
 
     /**
@@ -348,7 +351,7 @@ export function usePianoRollFrameAssembly({
             if (!drag || !paramView || editParam !== "pitch" || !pitchEnabled) return;
             ensureLiveEditBase(paramView);
             const override = liveEditOverrideRef.current;
-            if (!override || override.key !== paramView.key) return;
+            if (!override || override.scope !== paramWindowScope(paramView.key)) return;
             const deltaSemitones = drag.cents / 100;
             const windowEndFrame = drag.startFrame + drag.frameCount;
             // 以 paramView 的原始帧为基准重复推导（预览事件幂等，不叠加），
@@ -357,7 +360,7 @@ export function usePianoRollFrameAssembly({
             // 时预览值与后端存下的值不一致），也不推进版本号（主画布签名与波形
             // 几何缓存都看不到变化）。
             const dense = new Array<number>(drag.frameCount);
-            for (let i = 0; i < override.edit.length; i += 1) {
+            for (let i = 0; i < paramView.edit.length; i += 1) {
                 const frame = paramView.startFrame + i * paramView.stride;
                 if (frame < drag.startFrame || frame >= windowEndFrame) continue;
                 dense[frame - drag.startFrame] = shiftPitchValue(
@@ -365,7 +368,8 @@ export function usePianoRollFrameAssembly({
                     deltaSemitones,
                 );
             }
-            // 步长 > 1 时 dense 会有空洞：写入侧 `dense[j] ?? edit[i]` 会保留原值。
+            // 步长 > 1 时 dense 会有空洞：写入侧会**跳过**这些帧（它们不在窗口栅格上，
+            // 见 strokeBuffer.write），因此预览与提交看到的是同一份值。
             applyDenseToLiveEdit(
                 paramView,
                 drag.startFrame,
@@ -532,9 +536,10 @@ export function usePianoRollFrameAssembly({
     // 分段音阶高亮）。该入参随 Canvas2D 音高网格分支一起删除（分支因 `skipGrid`
     // 恒为 true 而不可达），缓存随之失去唯一读者。
     //
-    // 【分段音阶高亮的去向】GL 网格几何是视口坐标、不含时间轴，无法表达"不同时间段
-    // 用不同音阶"，因此**分段高亮未迁移**；现在只支持单一工程音阶。见
-    // `buildGridSpec` 的说明。`s.tempoMap` 仍被自动吸附与标尺使用，未失去读者。
+    // 【分段音阶高亮的去向】已迁移到 GL 网格层：`buildGridSpec` 产出**全工程范围**
+    // 的时间分段（见其说明），宿主每帧把段投影成视口 x、实例层按视口裁剪后逐段画
+    // 强调线 —— 见 `pianoRollKernelHost.projectScaleSegments` 与
+    // `buildPitchGridInstances`。`s.tempoMap` 仍被自动吸附与标尺使用，未失去读者。
 
     /**
      * 组装曲线图层描述符（阶段 3：曲线 GL）。

@@ -40,8 +40,8 @@ impl StaticFactory {
     /// `vst3::factory_declaration_tests`；不带这条属性时它在产品构建里"从未使用"，
     /// `clippy --all-targets -D warnings` 直接红。与 `ee9d95cd` 对同类只读访问器的
     /// 处理一致。
-    #[cfg(test)]
-    pub(crate) fn factory_raw(&self) -> *const ara2_bridge::sys::ARAFactory {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn factory_raw(&self) -> *const ara2_bridge::sys::ARAFactory {
         self.0.as_raw()
     }
 }
@@ -73,7 +73,7 @@ pub struct Runtime {
 /// 没有这两个量，插件只能猜一条淡化曲线，那比让宿主用它自己那条正确的曲线更糟。
 ///
 /// 【为什么这里没有可分析内容类型】`analyzeableContentTypes` 保持为空。曾有一个
-/// `HIFISHIFTER_PLUGIN_PROBE_ANALYSIS` 探针用来验证"Cubase 是否因为插件广告不出素材的
+/// `a one-off host probe` 探针用来验证"Cubase 是否因为插件广告不出素材的
 /// 音乐时值而不交事件"，该假设已被日志否证：整个会话里宿主**一次都没有**调用
 /// `getAudioSourceContentGrade` / `isAudioSourceContentAvailable` /
 /// `createAudioSourceContentReader`，也没有发起任何分析请求 —— 它压根没问过内容。

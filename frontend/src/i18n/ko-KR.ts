@@ -6,6 +6,12 @@ export const koKR = {
     menu_track: "트랙",
     menu_options: "옵션",
     menu_help: "도움말",
+    menu_log_verbosity: "로그 상세 수준: {level}",
+    menu_log_level_off: "없음",
+    menu_log_level_low: "낮음",
+    menu_log_level_medium: "중간",
+    menu_log_level_high: "높음",
+    menu_log_saved_failed: "로그 상세 수준을 저장하지 못했습니다",
     menu_new_project: "새 프로젝트",
     menu_open_project: "프로젝트 열기...",
     menu_save_project: "저장",
@@ -54,6 +60,7 @@ export const koKR = {
     export_dialog_browse: "찾아보기",
     export_dialog_example_path: "출력 경로 예시: {path}",
     export_dialog_open_folder: "폴더 열기",
+    export_dialog_save_to_location: "다른 위치에 저장...",
     export_dialog_name_pattern: "분리 트랙 이름 패턴",
     export_pattern_placeholders: "플레이스홀더:",
     import_files_selected: "{count}개 파일 선택됨",
@@ -169,7 +176,6 @@ export const koKR = {
     appearance_font_search_placeholder: "글꼴 검색...",
     appearance_font_no_results: "일치하는 글꼴 없음",
     appearance_font_count: "{count}개 글꼴 감지됨",
-    appearance_reset: "초기화",
     appearance_font_restore_default: "기본 글꼴로 복원",
     appearance_apply: "적용",
     appearance_import_theme: "가져오기...",
@@ -264,6 +270,10 @@ export const koKR = {
 
     panel_editor: "에디터",
     panel_unavailable: "패널을 사용할 수 없음",
+    panel_render_failed: "패널을 렌더링하지 못했습니다",
+    error_boundary_copy_details: "세부 정보 복사",
+    error_boundary_reload: "다시 불러오기",
+    detached_shortcut_unavailable: "이 단축키는 분리된 창에서 사용할 수 없습니다",
     panel_timeline: "타임라인",
     panel_io: "입출력",
 
@@ -280,7 +290,7 @@ export const koKR = {
     dock_expand: "펼치기",
     dock_collapse: "탭 바 접기",
     dock_rename_tab: "이름 바꾸기...",
-    dock_drag_rearrange: "드래그하여 재배치",
+    dock_drag_float: "드래그하여 플로팅",
     dock_dock_hint: "{modifier}를 누르면 도킹",
     dock_dock_hint_always: "대상에 놓으면 도킹",
     dock_hint_dock: "여기에 도킹",
@@ -633,10 +643,12 @@ export const koKR = {
     status_export_done: "내보내기 완료",
     status_export_failed: "내보내기에 실패했습니다",
     status_export_separated_done: "트랙별 내보내기 완료",
+    status_export_separated_summary: "트랙별 내보내기 완료 — {path} ({n}개 트랙)",
     status_export_separated_failed: "트랙별 내보내기에 실패했습니다",
-    status_clipboard_copy_failed: "복사 실패: 시스템 클립보드가 사용 중입니다. 다시 시도하세요",
-    status_clipboard_cut_failed: "잘라내기 실패: 시스템 클립보드가 사용 중입니다. 다시 시도하세요",
+    status_clipboard_copy_failed: "복사 실패: 시스템 클립보드에 접근할 수 없습니다",
+    status_clipboard_cut_failed: "잘라내기 실패: 시스템 클립보드에 접근할 수 없습니다",
     status_playing_original: "오리지널 재생 중",
+    status_playback_requested: "호스트에 재생을 요청했습니다",
     status_play_original_failed: "오리지널 재생에 실패했습니다",
     status_stopping_audio: "오디오 정지 중...",
     status_audio_stopped: "오디오가 정지되었습니다",
@@ -645,11 +657,19 @@ export const koKR = {
     status_dropped_audio_imported: "드롭한 오디오를 가져왔습니다",
     status_clips_duplicated: "클립을 복제했습니다",
     status_clip_edit_rejected: "클립 편집이 거부되었습니다",
+    status_track_edit_rejected: "트랙 편집이 거부되었습니다",
     status_import_done: "가져오기 완료",
+    status_import_waiting_host: "호스트의 오디오를 기다리는 중",
+    status_import_audio_stalled:
+        "호스트의 Item은 만들어졌지만 그 오디오를 받지 못했습니다. 호스트에서 편집을 다시 하거나 가져오기를 취소하세요",
     status_import_failed: "가져오기 실패",
     status_project_imported: "프로젝트를 가져왔습니다",
     status_vocalshifter_project_imported: "VocalShifter 프로젝트를 가져왔습니다",
     status_reaper_project_imported: "REAPER 프로젝트를 가져왔습니다",
+    status_import_project_failed: "프로젝트 가져오기 실패",
+    status_import_vocalshifter_failed: "VocalShifter 프로젝트 가져오기 실패",
+    status_import_reaper_failed: "REAPER 프로젝트 가져오기 실패",
+    status_request_failed: "요청이 실패했습니다",
     status_pasted_vocalshifter_clipboard: "VocalShifter 클립보드 데이터를 붙여넣었습니다",
     status_pasted_reaper_clipboard: "REAPER 클립보드 데이터를 붙여넣었습니다",
     status_timeline_clipboard_pasted: "타임라인 클립보드를 붙여넣었습니다",
@@ -711,9 +731,9 @@ export const koKR = {
     import_audio_failed: "미디어 가져오기에 실패했습니다",
     status_project_version_confirmation: "프로젝트 파일 버전 확인",
 
-    menu_copy_diagnostics_summary: "진단 요약 복사",
     menu_open_log_folder: "로그 폴더 열기",
     menu_export_diagnostics: "진단 정보 내보내기...",
+    export_diagnostics_dialog_title: "진단 정보 내보내기",
     menu_open_log_folder_failed: "로그 폴더를 열 수 없습니다",
     menu_open_log_folder_copy_path: "경로 복사",
     menu_open_log_folder_copied: "클립보드에 복사됨",
@@ -778,8 +798,6 @@ export const koKR = {
     ctx_channel_mode: "채널 모드",
     ctx_group: "그룹",
     ctx_scan_fake_stereo: "가짜 스테레오 검사 후 변환",
-    ctx_scan_fake_stereo_hint:
-        "좌우 내용이 같은 소재는 모노로 접으면 들리는 소리는 그대로이고 렌더링 시간이 절반으로 줄어듭니다. 일괄 처리는 실행 취소 한 단계로 묶입니다.",
     clip_channel_import_dialog_title: "가져오기 채널 처리",
     clip_channel_import_dialog_desc:
         "가져올 때 좌우 채널 내용이 같은 “가짜 스테레오” 소재를 모노로 접습니다.",
@@ -861,6 +879,8 @@ export const koKR = {
     status_param_block_write_failed: "파라미터 블록 쓰기에 실패했습니다",
     status_param_block_not_ready:
         "파라미터 블록 레이어가 아직 준비되지 않았습니다. 잠시 후 다시 시도하세요.",
+    status_param_block_conflict_curve_changed: "충돌: 읽는 중에 파라미터 커브가 변경되었습니다",
+    status_param_block_edit_set_not_loaded: "파라미터 블록 편집 세트가 로드되지 않았습니다",
     kb_param_block_split: "파라미터 블록 분할",
     kb_param_block_delete: "파라미터 블록 삭제",
     kb_param_block_group: "파라미터 블록 그룹",
@@ -903,6 +923,9 @@ export const koKR = {
     fb_searching: "검색 중...",
     fb_loading: "로딩 중...",
     fb_error: "디렉토리 로딩 오류",
+    fb_error_load_directory: "디렉터리를 불러오지 못했습니다",
+    fb_error_search_failed: "검색에 실패했습니다",
+    fb_error_unknown: "알 수 없는 오류",
 
     ctx_selected_n: "{n}개 선택됨",
     ctx_delete_all: "모두 삭제",
@@ -919,8 +942,7 @@ export const koKR = {
     ctx_replace_midi: "MIDI 교체",
     ctx_replace_midi_all: "모든 MIDI 교체",
     ctx_split_at_playhead: "재생 위치에서 분할",
-    ctx_split_multi_reason: "선택한 모든 클립이 재생 위치에서 분할 가능해야 합니다",
-    ctx_split_playhead_reason: "재생 위치가 클립 범위 안에 있어야 합니다",
+    ctx_split_here: "여기서 분할",
     ctx_silence_detection: "무음 감지...",
     silence_method: "감지 방식",
     silence_method_rms: "RMS(에너지)",
@@ -950,7 +972,6 @@ export const koKR = {
     silence_preview_clip: "{n}구간, 총 {dur}s",
     silence_skipped: "건너뜀",
     silence_more_clips: "...외 {n}개 클립",
-    silence_no_audio_source: "선택한 클립에 오디오 소스가 없습니다",
     silence_apply: "적용",
     silence_double_click_reset: "파라미터를 더블클릭하면 기본값으로 재설정됩니다",
     silence_applying: "적용 중...",
@@ -1038,8 +1059,9 @@ export const koKR = {
     fade_info_side_type_label: "{side} {type}",
     common_length: "길이",
 
-    gain_value_tooltip: "게인: {gain} dB",
-    gain_value_tooltip_drag: "게인: {gain} dB ({delta} dB)",
+    gain_value_tooltip: "게인: {gain}",
+    gain_value_tooltip_drag: "게인: {gain} ({delta})",
+    gain_host_controlled: "이 게인은 호스트가 제어합니다",
     clip_pitch_drag_tooltip: "피치 오프셋: {delta} ct",
     track_change_color: "트랙 색상 변경",
     track_clone: "트랙 복제",
@@ -1208,6 +1230,7 @@ export const koKR = {
     kb_modifier_copy_drag: "복사 드래그 (클립 본체 드래그 중 누르기)",
     kb_modifier_crossfade_grip: "크로스페이드 반전 모드 (크로스페이드 그립 드래그 중 누르기)",
     kb_modifier_fade_curvature: "페이드 곡률 (페이드 엔벨로프 / 교차점 드래그 중 누르기)",
+    fade_axis_s: "S 축",
     fade_menu_curvature_hint: "곡률({keys}를 누른 채 드래그)",
     kb_modifier_fade_shape_cycle: "페이드 형태 순환 (페이드 엔벨로프 클릭 중 누르기)",
     kb_modifier_horizontal_zoom: "캔버스 수평 줌 (타임라인 / 피아노 롤 / 피아노 키 휠)",
@@ -1318,16 +1341,11 @@ export const koKR = {
     sync_edits_across_takes: "모든 테이크에 편집 동기화",
     options_show_all_takes: "모든 테이크 표시(공간이 충분할 때)",
     common_ripple: "리플 편집 (자동 추적)",
-    ripple_tooltip_off:
-        "리플 편집 (자동 추적): 꺼짐. 왼쪽 클릭으로 켜기 (트랙 단위); 오른쪽 클릭으로 모드 선택.",
-    ripple_tooltip_track:
-        "리플 편집 (자동 추적): 편집한 트랙의 뒤따르는 클립만 함께 이동. 왼쪽 클릭으로 '전체 트랙' 전환; 오른쪽 클릭으로 모드 선택.",
-    ripple_tooltip_all:
-        "리플 편집 (자동 추적): 편집 지점 이후의 모든 트랙 클립이 함께 이동. 왼쪽 클릭으로 끄기; 오른쪽 클릭으로 모드 선택.",
-    ripple_mode_off: "끄기",
+    ripple_tooltip_track: "리플 편집: 트랙 단위",
+    ripple_tooltip_all: "리플 편집: 전체 트랙",
     ripple_mode_track: "트랙 단위",
     ripple_mode_all: "전체 트랙",
-    split_transition_tooltip: "분할 트랜지션 (우클릭하여 상세 설정)",
+    split_transition_tooltip: "분할 트랜지션",
     split_transition_settings_title: "분할 트랜지션 설정",
     split_transition_settings_desc:
         "분할 후 분할 지점에 자동으로 페이드 인/아웃을 추가하거나 오버랩 확장으로 클릭 노이즈를 줄입니다.",
@@ -1392,12 +1410,14 @@ export const koKR = {
     snap_selection_multiple: "선택 영역 배수",
     snap_sync_grid_views: "편곡 뷰와 MIDI 편집기에 같은 그리드 분할 사용",
     pitch_snap: "피치 스냅",
-    pitch_snap_menu_semitone: "피치 스냅: 반음",
-    pitch_snap_menu_scale: "피치 스냅: 음계",
     pitch_snap_settings_action: "피치 스냅 설정...",
     playhead_zoom: "재생 헤드 기준 줌",
     param_editor_seek_playhead: "파라미터 에디터에서 재생 헤드 이동 허용",
     auto_scroll: "자동 스크롤",
+    auto_scroll_mode_scroll: "연속 스크롤",
+    auto_scroll_mode_page: "페이지 단위",
+    auto_scroll_tooltip_scroll: "자동 스크롤: 연속 스크롤",
+    auto_scroll_tooltip_page: "자동 스크롤: 페이지 단위",
     param_editor_timeline_click_select_track: "타임라인 클릭으로 트랙 전환",
     clipboard_preview: "클립보드 미리보기",
     param_value_popup: "파라미터 값 팝업",
@@ -1406,8 +1426,6 @@ export const koKR = {
     pan_left: "왼쪽",
     pan_center: "가운데",
     pan_right: "오른쪽",
-    param_axis_pan_left_bottom: "L↓",
-    param_axis_pan_left_top: "L↑",
     menu_flip: "뒤집기",
     dlg_pan_side: "방향",
     dlg_pan_amount: "크기",
@@ -1442,7 +1460,13 @@ export const koKR = {
     kernel_unavailable_diagnostics: "진단 정보 복사",
     kernel_unavailable_copied: "복사됨",
     ruler_label_spacing: "라벨 간격",
-    show_playhead_time_in_track_header: "트랙 헤더에 재생 헤드 시간 표시",
+    playhead_time_readout: "재생 헤드 시간",
+    playhead_time_placement: "재생 헤드 시간 위치",
+    playhead_time_placement_auto: "자동",
+    playhead_time_placement_toolbar: "툴바",
+    playhead_time_placement_status_bar: "상태 표시줄",
+    playhead_time_placement_track_header: "트랙 헤더",
+    playhead_time_placement_hidden: "숨김",
     copy_playhead_time: "재생 헤드 시간 복사",
     sync_timeline_view: "타임라인 뷰 동기화",
     sync_timeline_view_tooltip: "파라미터 에디터의 가로 위치와 확대/축소를 타임라인에 동기화합니다",
@@ -1453,7 +1477,6 @@ export const koKR = {
     quantize_unit: "퀀타이즈 단위",
     quantize_semitone: "반음",
     quantize_scale: "스케일",
-    pitch_snap_off: "끔",
     pitch_snap_tolerance: "허용 오차(센트)",
     quantize_tolerance: "허용 오차",
     base_scale: "기준 스케일",
@@ -1830,6 +1853,7 @@ export const koKR = {
     status_fake_stereo_scan_rejected: "가짜 스테레오 검사가 거부되었습니다",
     status_fake_stereo_scan_foldable: "가짜 스테레오: {m}/{n}개 접기 가능",
     status_fake_stereo_scan_folded: "가짜 스테레오: {m}/{n}개 접음",
+    status_fake_stereo_scan_unreadable: ", {count}개를 읽지 못했습니다",
     status_channel_scan_folded: "{count}개 클립을 자동으로 모노로 접었습니다",
     status_channel_scan_pending: "{count}개 소스 미읽음(다음 실행 시 재시도)",
     status_importing: "가져오는 중...",
@@ -1884,9 +1908,9 @@ export const koKR = {
     recording_auto_stop_selection: "선택 클립 끝에서 자동 정지",
     recording_path_template: "출력 경로 템플릿",
     recording_save_settings: "설정 저장",
-    recording_tooltip_start: "녹음 시작(마우스 오른쪽 클릭으로 빠른 설정)",
-    recording_tooltip_stop: "녹음 중지(마우스 오른쪽 클릭으로 빠른 설정)",
-    recording_tooltip_cancel_countdown: "녹음 카운트다운 취소(마우스 오른쪽 클릭으로 빠른 설정)",
+    recording_tooltip_start: "녹음 시작",
+    recording_tooltip_stop: "녹음 중지",
+    recording_tooltip_cancel_countdown: "녹음 카운트다운 취소",
     recording_context_settings: "녹음 설정...",
 
     kb_recording_toggle: "녹음 시작/중지",
@@ -1996,6 +2020,8 @@ export const koKR = {
     history_op_param_block_edit: "파라미터 블록 편집",
     history_op_import_midi: "MIDI 가져오기",
     history_op_edit_midi: "MIDI 데이터 편집",
+    history_op_host_pitch_import: "REAPER 테이크 피치 가져오기",
+    history_op_host_pitch_export: "REAPER 테이크 피치로 변환",
     history_op_import_vocalshifter: "VocalShifter 프로젝트 가져오기",
     history_op_recording: "녹음",
     history_op_batch: "일괄 작업",
@@ -2264,9 +2290,6 @@ export const koKR = {
     plugin_transport_play: "호스트에서 재생/일시 정지",
     plugin_transport_host_only:
         "재생은 호스트가 제어합니다. 플러그인의 재생 키는 호스트로 전달됩니다.",
-    plugin_feature_unavailable: "이 기능은 아직 VST/ARA 플러그인에서 제공되지 않습니다",
-    plugin_reverse_unavailable:
-        "ARA는 역재생 오디오를 제공하지 않습니다. 역재생은 호스트에서 하세요",
     // ── 캡처（ARA 미지원 호스트에서 호스트 재생음을 가져오기）─────────────
     capture_settings_title: "캡처 설정",
     capture_settings_desc:
@@ -2315,6 +2338,9 @@ export const koKR = {
     plugin_apply_analyzing_hint:
         "이 단계는 소재 길이에 따라 몇 초에서 몇 분 걸립니다. 분석 중에는 원본 녹음을 재생합니다.",
     plugin_apply_rendering: "합성 중...",
+    plugin_apply_bypassed: "바이패스됨 · 렌더링 안 함",
+    plugin_render_background_hint:
+        "백그라운드에서 새 버전을 생성 중입니다. 지금 들리는 것은 이전 버전입니다.",
     plugin_daw_controlled_reason:
         "호스트가 제어합니다. 파일, 클립 지오메트리, 템포, 박자, 재생은 호스트에서 조작하세요",
     cap_reason_host_owns: "이 단계는 호스트가 담당합니다(플러그인이 넘겨받지 않습니다)",
@@ -2322,6 +2348,56 @@ export const koKR = {
     cap_reason_app_only: "독립 실행형 앱에서만 사용할 수 있습니다",
     cap_reason_plugin_only: "플러그인에서만 사용할 수 있습니다",
     cap_reason_piano_roll_only: "매개변수 편집기에서만 적용됩니다",
+    cap_reason_not_in_plugin: "플러그인에서는 사용할 수 없습니다",
+    // ── 形態能力（surface capabilities）─────────────────────────────
+    surface_reason_touch_input: "터치 입력에는 이 채널이 없습니다",
+    surface_reason_no_path_access: "이 플랫폼에서는 임의의 폴더를 탐색할 수 없습니다",
+    surface_reason_not_on_this_surface: "이 플랫폼에서는 제공되지 않습니다",
+    mobile_section_playback: "재생",
+    mobile_section_mode: "모드",
+    mobile_section_clip: "클립",
+    mobile_section_param_block: "파라미터 블록",
+    mobile_section_project: "프로젝트",
+    mobile_section_param_editor: "파라미터 편집기",
+    mobile_section_piano_roll: "피아노 롤",
+    mobile_project_library: "프로젝트 라이브러리",
+    mobile_project_import: "기기에서 가져오기...",
+    mobile_project_loading: "불러오는 중...",
+    mobile_project_empty: "아직 프로젝트가 없습니다. 저장하면 여기에 표시됩니다.",
+    log_file_disabled_hint:
+        "로그 상세 수준이 '없음'이므로 로그 파일이 기록되지 않습니다. '낮음' 이상으로 변경한 뒤 앱을 다시 시작하세요.",
+    mobile_menu_title: "메뉴",
+    mobile_toolbar_title: "도구 모음",
+    mobile_actions_title: "작업",
+    mobile_windows_section: "창",
+    mobile_window_shown: "표시 중",
+    mobile_window_hidden: "닫힘",
+    mobile_window_close_current: "현재 창 닫기",
+    mobile_search_placeholder: "작업 검색...",
+    mobile_search_empty: "일치하는 작업이 없습니다",
+    // ── 클립 메뉴: REAPER 테이크 피치 변환 ─────────────────────────
+    ctx_host_pitch: "REAPER 피치",
+    ctx_host_pitch_import: "REAPER 테이크 피치 가져오기",
+    ctx_host_pitch_export: "REAPER 테이크 피치 엔벨로프로 변환",
+
+    // ── 파라미터 편집기: REAPER 피치 상호 변환 메뉴 ──────────────────
+    // 【왜 여기에 범위를 두는가】파라미터 편집기에서만 나온다(타임라인의 클립 메뉴는
+    // 클립 1개 단위).
+    pitch_bridge_menu_tooltip: "REAPER 테이크 피치 상호 변환",
+    pitch_bridge_import_heading: "테이크 피치 가져오기",
+    pitch_bridge_export_heading: "테이크 피치 엔벨로프로 변환",
+    pitch_bridge_scope_track: "현재 트랙",
+    pitch_bridge_scope_selection: "선택 범위 안",
+    pitch_bridge_scope_all: "모든 클립",
+    pitch_bridge_scope_item: "{scope} ({count})",
+    pitch_bridge_auto_write: "테이크 피치 자동 쓰기",
+    pitch_bridge_tooltip_export_track: "테이크 피치 변환: 현재 트랙 내보내기",
+    pitch_bridge_nothing_converted: "변환할 클립이 없습니다",
+    pitch_bridge_skipped_clips: "{count}개 클립 건너뜀",
+    pitch_bridge_skipped_tooltip: "변환할 피치 데이터가 없는 클립은 그대로 두었습니다",
+    status_pitch_bridge_imported: "{count}개 클립에 테이크 피치를 가져왔습니다",
+    status_pitch_bridge_exported: "{count}개 클립에 피치 엔벨로프를 기록했습니다",
+    status_pitch_bridge_failed: "피치 변환에 실패했습니다",
 
     // ── 호스트 페이드 tooltip 보충 설명 ─────────────────────────────
     fade_shape_axes_owned_by_host:
@@ -2373,8 +2449,49 @@ export const koKR = {
     installer_uninstall_options_top:
         "아래 데이터를 함께 정리할 수 있습니다. 설정과 저장하지 않은 작업은 항상 유지됩니다.",
     installer_uninstall_opt_models: "공유 모델 라이브러리 삭제",
-    installer_uninstall_opt_models_desc: "약 150 MB 확보. 모든 HiFiShifter 설치가 공유합니다.",
+    installer_uninstall_opt_models_desc: "모든 HiFiShifter 설치가 공유합니다.",
     installer_uninstall_opt_cache: "캐시 및 로그 삭제",
     installer_uninstall_opt_cache_desc: "파형/렌더 캐시, 로그, WebView 데이터 및 임시 파일.",
     installer_repair_done: "복구가 완료되었습니다.",
+    installer_reinstall_options_title: "이전 버전 제거",
+    installer_reinstall_options_subtitle: "설치 전에 공유 모델 파일을 삭제할지 선택하세요.",
+    installer_reinstall_options_top:
+        "이전 버전의 HiFiShifter가 있습니다. 새 버전을 설치하기 전에 먼저 제거하며 같은 설치 폴더를 사용합니다.",
+    installer_reinstall_uninstalling: "이전 버전을 제거하는 중...",
+    installer_reinstall_failed: "이전 버전을 제거하지 못했습니다. 직접 제거한 뒤 다시 시도하세요.",
+    // ── 설치 프로그램 (macOS pkg) ─────────────────────────────────────────────────
+    //
+    // 【为什么这些文案也在词表里】macOS 的 Distribution 只有两条本地化通道：'.lproj'
+    // 下的 welcome/readme/conclusion HTML，以及 'Localizable.strings'（choice 的
+    // title/description 是**本地化键**）。两条通道都由
+    // scripts/release/build-macos-pkg.mjs 从这一组条目生成 —— 与 NSIS 共用同一份五语
+    // 词表，因此"新增一种语言"只改词典一处，漏译则在打包时直接失败。
+    //
+    // 正文用 \n 分段：welcome / conclusion 的每行渲染成一个段落，readme 的每行渲染成
+    // 一条列表项。这样译文不需要写 HTML，也就不会有人把标签写错。
+
+    installer_macos_welcome_title: "HiFiShifter 설치를 시작합니다",
+    installer_macos_welcome_body:
+        "이 설치 프로그램은 HiFiShifter 앱, VST3·CLAP 플러그인, 공유 모델 라이브러리를 이 Mac에 설치합니다.\n계속하기 전에 HiFiShifter와 플러그인을 불러온 모든 DAW를 종료하세요.\n모델 라이브러리는 한 번만 설치되어 앱과 모든 플러그인이 함께 사용합니다. 건너뛸 수 없습니다. 앱 안에 모델을 따로 내려받는 기능은 없습니다.\nNSF-HiFiGAN 가중치는 CC BY-NC-SA 4.0으로 비상업적 용도로만 사용할 수 있습니다. 자세한 내용은 LICENSE를 참조하세요.",
+    installer_macos_readme_title: "설치되는 항목",
+    installer_macos_readme_body:
+        "/Applications/HiFiShifter.app — 독립 실행형 편집기.\n/Library/Application Support/HiFiShifter — 공유 모델 라이브러리, LICENSE, 서드파티 라이선스.\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3 — VST3 플러그인(ARA + Capture).\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap — CLAP 플러그인(ARA + Capture).\n설치 후 DAW를 다시 시작하거나 DAW에서 플러그인을 다시 검사해야 HiFiShifter를 찾습니다.\n나중에 모두 제거하려면 /Library/Application Support/HiFiShifter/Uninstall HiFiShifter.pkg를 여세요.",
+    installer_macos_conclusion_title: "HiFiShifter 설치 완료",
+    installer_macos_conclusion_body:
+        "DAW를 다시 시작하거나 DAW에서 플러그인을 다시 검사해야 HiFiShifter를 찾습니다.\n앱은 /Applications에 있습니다. 나중에 제거하려면 /Library/Application Support/HiFiShifter의 Uninstall HiFiShifter.pkg를 여세요.",
+    installer_macos_desc_vst3:
+        "VST3 플러그인(ARA + Capture). /Library/Audio/Plug-Ins/VST3에 설치합니다.",
+    installer_macos_desc_clap:
+        "CLAP 플러그인(ARA + Capture). /Library/Audio/Plug-Ins/CLAP에 설치합니다.",
+    installer_macos_desc_models_required:
+        "필수: 앱과 모든 플러그인이 이 한 곳을 읽습니다. 모델을 따로 내려받는 기능은 없습니다.",
+    installer_macos_uninstall_welcome_title: "HiFiShifter 제거",
+    installer_macos_uninstall_welcome_body:
+        "이 Mac에 있는 HiFiShifter 앱, VST3·CLAP 플러그인, 공유 모델 라이브러리, 캐시와 로그를 제거합니다.\n계속하기 전에 HiFiShifter와 플러그인을 불러온 모든 DAW를 종료하세요.\n프로젝트(.hshp/.hsp), 오디오 파일, 설정, 직접 추가한 모델 파일은 유지됩니다.",
+    installer_macos_uninstall_readme_title: "제거되는 항목",
+    installer_macos_uninstall_readme_body:
+        "/Applications/HiFiShifter.app\n/Library/Application Support/HiFiShifter — 모델 라이브러리, LICENSE, 라이선스, 제거 프로그램 사본.\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap\n~/Library/Caches/HiFiShifter, ~/Library/Logs/HiFiShifter, WebView 데이터, 창 상태.\n이전 레이아웃의 잔여물과 설치 프로그램의 영수증.",
+    installer_macos_uninstall_conclusion_title: "HiFiShifter 제거 완료",
+    installer_macos_uninstall_conclusion_body:
+        "DAW를 다시 시작하면 플러그인 목록에서 HiFiShifter가 사라집니다.\n설정, 플러그인 노트, 직접 추가한 모델 파일은 ~/Library/Application Support/HiFiShifter에 남습니다. 필요 없으면 이 폴더를 삭제하세요.",
 } as const;

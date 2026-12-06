@@ -7,6 +7,9 @@ import {
     DEFAULT_PEN_INPUT_SETTINGS,
     DEFAULT_RENDER_CACHE_SETTINGS,
 } from "../../../services/api/settings";
+import { DEFAULT_AUTO_SCROLL_MODE } from "../../../utils/autoFollowScroll";
+import { DEFAULT_RIPPLE_SCOPE } from "../rippleMode";
+import { DEFAULT_DRAG_DIRECTION_BY_TOOL } from "../dragDirection";
 import { DEFAULT_VIBRATO_BASELINE } from "../../vibrato/vibratoPresets";
 import { DEFAULT_ACTIVE_VIBRATO_PRESET_ID } from "../../vibrato/systemPresets";
 import {
@@ -16,7 +19,6 @@ import {
 } from "./settings";
 import { createDefaultTimelineSnapSettings } from "./settings";
 import { SILENCE_DETECT_DEFAULTS } from "../sessionTypes";
-import type { DragDirection, DrawDragDirection } from "../sessionTypes";
 import type { SessionState } from "./types";
 
 export const initialState: SessionState = {
@@ -31,6 +33,7 @@ export const initialState: SessionState = {
     primaryTimeUnit: DEFAULT_PRIMARY_TIME_UNIT,
     secondaryTimeUnit: DEFAULT_SECONDARY_TIME_UNIT,
     rulerLabelSpacingPx: DEFAULT_RULER_LABEL_SPACING_PX,
+    playheadTimePlacement: "auto",
     showPlayheadTimeInTrackHeader: true,
     paramEditorSyncTimeline: true,
 
@@ -58,20 +61,24 @@ export const initialState: SessionState = {
     scaleHighlightMode: "off",
     playheadZoomEnabled: false,
     autoScrollEnabled: false,
+    autoScrollMode: DEFAULT_AUTO_SCROLL_MODE,
     ignoreGrouping: false,
-    rippleMode: "off",
+    rippleEnabled: false,
+    rippleScope: DEFAULT_RIPPLE_SCOPE,
     disabledGroupIds: [],
     paramEditorSeekPlayheadEnabled: true,
     paramEditorTimelineClickSelectTrackEnabled: true,
     showClipboardPreview: true,
     showParamValuePopup: true,
     showClipPitchOverlay: true,
+    // 自动改写宿主工程的功能默认关（见 SessionState 上的字段说明）。
+    reaperAutoTakePitchWrite: false,
     // 空映射 = 全部参数按倍率显示（历史行为）。
     paramAxisUnits: {},
     paramAxisDirections: {},
-    selectDragDirection: "y-only" as DragDirection,
-    drawDragDirection: "free" as DrawDragDirection,
-    lineVibratoDragDirection: "free" as DrawDragDirection,
+    selectDragDirection: DEFAULT_DRAG_DIRECTION_BY_TOOL.select,
+    drawDragDirection: DEFAULT_DRAG_DIRECTION_BY_TOOL.draw,
+    lineVibratoDragDirection: DEFAULT_DRAG_DIRECTION_BY_TOOL.vibrato,
     edgeSmoothnessPercent: 0,
     lockParamLinesEnabled: true,
     metronomeEnabled: false,
@@ -135,6 +142,8 @@ export const initialState: SessionState = {
     ],
     trackMeters: {},
     clips: [],
+    // 还没有任何导入在等宿主交付音频（见 SessionState.pendingImports）。
+    pendingImports: [],
     selectedTrackId: "track_main",
     selectedClipId: null,
     multiSelectedClipIds: [],
@@ -227,6 +236,11 @@ export const initialState: SessionState = {
     _paramSelectionRestoreSeq: 0,
     hostAudio: null,
     _latestEditRequestId: null,
+    timelineRevision: -1,
+    _gestureDepth: 0,
+    _gestureKind: null,
+    _gestureBaseRevision: -1,
+    _deferredSnapshot: null,
     _transportEpoch: 0,
     _stopInterruptedPlayback: false,
 };

@@ -1,3 +1,4 @@
+import { modifierView } from "./modifierState";
 import {
     createListenerMiddleware,
     createSlice,
@@ -161,6 +162,12 @@ export function formatKeybinding(kb: Keybinding, noneLabel?: string): string {
 }
 
 function prettifyKey(key: string): string {
+    // macOS 没有名为 "Backspace" 的键帽：物理主 Delete 就是 ⌫（Backspace
+    // 事件），Fn+Delete 也是前向删除。两者都显示同一个符号，避免设置界面
+    // 出现 "Delete / Backspace" 的伪区分。
+    if (IS_MAC && (key.toLowerCase() === "delete" || key.toLowerCase() === "backspace")) {
+        return "⌫";
+    }
     const map: Record<string, string> = {
         space: "Space",
         delete: "Delete",
@@ -244,9 +251,15 @@ export function formatKeybindingList(
     bindings: readonly Keybinding[] | undefined,
     noneLabel?: string,
 ): string {
-    const parts = (bindings ?? []).filter((binding) => !isNoneBinding(binding));
-    if (parts.length === 0) return noneLabel ?? "—";
-    return parts.map((binding) => formatKeybinding(binding)).join(KEYBINDING_LIST_SEPARATOR);
+    const text = (bindings ?? [])
+        .filter((binding) => !isNoneBinding(binding))
+        .map((binding) => formatKeybinding(binding));
+    // 平台展示可能把两个不同绑定折叠成同一个字符串（macOS 的 Delete /
+    // Backspace 都是 ⌫）。配置本身仍保留两个槽位，但一行文本不应显示
+    // 「⌫;⌫」这种无意义重复。
+    const unique = [...new Set(text)];
+    if (unique.length === 0) return noneLabel ?? "—";
+    return unique.join(KEYBINDING_LIST_SEPARATOR);
 }
 
 // ─── Slice ───────────────────────────────────────────────────────
@@ -481,9 +494,23 @@ export function isModifierActive(
     const required = getModifierFlags(kb);
     if (!hasAnyModifierFlags(required)) return false;
 
-    const pressedCtrl = isPrimaryModifierDown(event);
-    const pressedShift = Boolean(event.shiftKey);
-    const pressedAlt = Boolean(event.altKey);
+    /*
+     * 虚拟修饰键（移动端屏幕上的芯片）在这里统一并入 —— 这是**唯一**能让 160 处
+     * 既有读取点一行不改就支持触摸的接缝。
+     *
+     * 【为什么只对指针事件生效】`isModifierActive` 同时服务键盘路径（菜单快捷键、
+     * 修饰键绑定）。若把锁存的芯片也算进键盘事件，用户点一下「slip」之后按 Ctrl+Z
+     * 就会变成一次「按住 slip 的撤销」—— 语义串台，而且没有任何报错。判据是
+     * 「这个事件带不带 `key` 字段」：指针 / 滚轮事件没有，键盘事件一定有。
+     *
+     * 【桌面恒等】没有锁存时 `modifierView` 原样返回入参，下面三个布尔与改动前
+     * 逐字段相同。
+     */
+    const view = "key" in (event as object) ? event : modifierView(event);
+
+    const pressedCtrl = isPrimaryModifierDown(view);
+    const pressedShift = Boolean(view.shiftKey);
+    const pressedAlt = Boolean(view.altKey);
 
     return (
         (!required.ctrl || pressedCtrl) &&

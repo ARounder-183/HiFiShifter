@@ -77,6 +77,9 @@ mod launch_args;
 mod link_bridge;
 #[cfg(target_os = "macos")]
 mod macos_menu;
+/// 平台收敛层：形态 / 能力 / 平台门面。**全仓唯一允许出现 `cfg(target_os)` 的地方**
+/// （见模块文档与 `scripts/checks/check-platform-boundary.py`）。
+pub mod platform;
 mod recording;
 mod search;
 #[path = "audio/silence_detect.rs"]
@@ -100,7 +103,10 @@ pub(crate) use hifishifter_kernel::{
 };
 
 // 这几个的可见性跟着自己的 feature / target 走，不能放进上面那个统一的 `use`。
-#[cfg(all(feature = "vslib", target_os = "windows"))]
+// 【为什么带 target_arch】`hifishifter_kernel::vslib` 只在 x86_64-Windows 上存在
+// （见内核 `lib.rs` 的 `mod vslib`）。条件少一个 `target_arch` 就是
+// "re-export 了不存在的模块" —— 编译期报错，而不是链接期，但同样是红的。
+#[cfg(all(feature = "vslib", target_os = "windows", target_arch = "x86_64"))]
 pub(crate) use hifishifter_kernel::vslib;
 #[cfg(feature = "onnx")]
 pub(crate) use hifishifter_kernel::{fcpe_onnx, hnsep_onnx, nsf_hifigan_onnx};
@@ -189,6 +195,8 @@ pub(crate) mod alloc_probe {
 #[global_allocator]
 static TEST_ALLOCATOR: alloc_probe::CountingAllocator = alloc_probe::CountingAllocator;
 
+#[path = "import/paths.rs"]
+mod import_paths;
 #[cfg(target_os = "linux")]
 mod linux_clipboard;
 mod project_fragment;
@@ -212,7 +220,10 @@ mod system_clipboard;
 mod vocalshifter_clipboard;
 #[path = "import/vocalshifter_import.rs"]
 mod vocalshifter_import;
-#[cfg(all(feature = "vslib", target_os = "windows", target_arch = "x86_64"))]
+// 【为什么只有 `target_os = "windows"`】此前这里还叠了一条
+// `all(feature = "vslib", target_arch = "x86_64")` —— 于是"关掉 vslib 的 Windows 构建"
+// 与 "Windows ARM64 构建" 都编译不过（调用点在 `platform/window.rs` 里按 windows
+// 判断，模块却不存在）。这个模块只依赖 WebView2 的 COM 接口，与 vslib、与架构无关。
 #[cfg(target_os = "windows")]
 mod webview2_accelerators;
 
@@ -270,6 +281,8 @@ pub mod kernel {
     pub use crate::time_stretch::{time_stretch_interleaved, StretchAlgorithm};
 }
 
+#[cfg(target_os = "macos")]
+use tauri::Emitter;
 use tauri::Manager;
 
 // 模型路径的登记处已迁到 `hifishifter-kernel`：声码器与 FCPE 在内核侧，
@@ -351,6 +364,12 @@ fn apply_app_directories_override(app: &mut tauri::utils::config::AppConfig) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // ── 日志（移动端的唯一初始化点）──────────────────────────────────────────
+    // 桌面的日志在 `main.rs` 就初始化了；但移动端**没有 main.rs** —— Tauri 的移动
+    // 入口就是这里。缺了这一步，移动端一行日志都没有：不建目录、不装 logger、
+    // 不装 panic hook，用户报障时没有任何现场。函数本身幂等（`Once`）。
+    platform::logging::init();
+
     // ── 一次性布局迁移（兜底调用）──────────────────────────────────────────
     // 权威调用点在 main() 的最前面（早于日志初始化）；这里再兜一次是为了让
     // **任何**启动路径（测试、将来的 CLI）也不会漏掉它。标记存在时它是一次
@@ -364,31 +383,51 @@ pub fn run() {
     apply_app_directories_override(&mut context.config_mut().app);
 
     let builder = tauri::Builder::default();
-    #[cfg(target_os = "macos")]
-    let builder = builder.enable_macos_default_menu(false);
+    // macOS 要关掉 Tauri 的默认菜单（我们自建一份带本地化的），其它平台无所谓。
+    // 判断留在收敛层里 —— 见 `platform::window::uses_custom_app_menu`。
+    let builder = if platform::window::uses_custom_app_menu() {
+        builder.enable_macos_default_menu(false)
+    } else {
+        builder
+    };
     builder
         .manage(state::AppState::default())
         .manage(link_bridge::LinkBridge::default())
         .plugin(tauri_plugin_opener::init())
+        /*
+         * 原生桥（Android：系统文件选择器 / 安全区 / 系统栏）。
+         *
+         * 【为什么无条件注册】它在桌面上是一个**空插件** —— 只有
+         * `#[cfg(target_os = "android")]` 分支里才会实例化 Kotlin 类，桌面构建
+         * 既不链接任何原生依赖，也不暴露任何 JS 命令。注册与不注册的差别只有
+         * "句柄是否存在"，而那正是移动端拿不到时应当降级的情形（见
+         * `platform::native` 的说明）。
+         */
+        .plugin(platform::native::init())
         .setup(|app| {
-            #[cfg(target_os = "macos")]
-            {
-                let menu = macos_menu::build(app.handle())?;
-                app.set_menu(menu)?;
-            }
-            // 模型位置由内核统一解析：优先共享模型库（与 ARA 插件共用同一份 152 MB），
+            // macOS 的应用菜单（含"关于/退出"的本地化与位置）。收敛层内部判断平台，
+            // 业务代码不出现 `cfg`。
+            platform::window::install_app_menu(app)?;
+            // 模型位置由内核统一解析：优先共享模型库（与 ARA 插件共用同一份权重），
             // 库里没有就从本 bundle 的副本建立（同卷硬链接，零额外字节），最后才退回
             // bundle 内的副本。此前这里直接登记 `resource_dir()/models`，于是"同时装
             // App 与插件"必然有两份完全相同的模型。
-            if let Ok(res_dir) = app.path().resource_dir() {
-                match hifishifter_kernel::model_store::resolve_and_register(&res_dir.join("models"))
-                {
-                    // 来源描述由内核统一给（来源 + 目录 + 版本 + 是否刚发布）。
-                    Ok(origin) => log::info!("models: {}", origin.describe()),
-                    // 模型不可用不该阻止应用启动：界面要能打开，用户才有机会看到
-                    // 诊断信息；推理相关的操作会各自报错。
-                    Err(error) => log::warn!("models unavailable: {error}"),
+            // 【为什么改走 `platform::resources`】`resource_dir()` 在 Android 上返回的是
+            // `"asset://localhost/"` —— 一个 WebView 协议 URL，不是文件系统路径
+            // （tauri 的 `PathPlugin.kt` 里 `getResourcesDir` 直接返回该常量）。
+            // 拿它 `join("models")` 得到的路径 `exists()` 恒为 false，模型会静默不可用。
+            // 收敛层负责在 Android 上先把随包资源物化成真实文件。
+            match platform::resources::models_root(app.handle()) {
+                Ok(models_dir) => {
+                    match hifishifter_kernel::model_store::resolve_and_register(&models_dir) {
+                        // 来源描述由内核统一给（来源 + 目录 + 版本 + 是否刚发布）。
+                        Ok(origin) => log::info!("models: {}", origin.describe()),
+                        // 模型不可用不该阻止应用启动：界面要能打开，用户才有机会看到
+                        // 诊断信息；推理相关的操作会各自报错。
+                        Err(error) => log::warn!("models unavailable: {error}"),
+                    }
                 }
+                Err(error) => log::warn!("models unavailable: {error}"),
             }
 
             let state = app.state::<state::AppState>();
@@ -396,7 +435,11 @@ pub fn run() {
             // 从进程启动参数中解析工程路径（双击文件关联场景）。
             let startup_project_path =
                 launch_args::extract_project_path_from_args(std::env::args_os());
-            state.set_pending_startup_project_path(startup_project_path);
+            // 只在 argv 真的给出路径时覆盖：macOS 的 RunEvent::Opened 可能早于
+            // setup 到达，此时 pending 已经由 run 回调写入，不能被 None 擦掉。
+            if startup_project_path.is_some() {
+                state.set_pending_startup_project_path(startup_project_path);
+            }
 
             // Expose app handle for background workers.
             let _ = state.app_handle.set(app.handle().clone());
@@ -409,6 +452,9 @@ pub fn run() {
             // 内核找宿主的出口（后台渲染开关 / 请求）。必须在任何内核 worker 启动前装配。
             let _ = app_events::install_host_callbacks();
 
+            // 平台收敛层的一次性准备：音频会话、窗口形态、进程级内存预算。
+            platform::init(app.handle());
+
             // 不再把 app_handle 经命令通道送给 audio engine worker ——
             // `EngineCommand` 已是内核的纯数据类型。worker 会在自己的循环里
             // 惰性从 `app_events::app_handle()` 取（见 engine.rs 的说明）。
@@ -420,9 +466,16 @@ pub fn run() {
             // 全部 IPC 都会被阻塞。这里只**派发**后台预热线程：UI 立即可交互，
             // 三个模型的会话在后台并行/串行构建，首个渲染或播放到来时通常已
             // 就绪（可用性查询 is_available 为非阻塞乐观语义，不触发构建）。
-            crate::nsf_hifigan_onnx::ensure_background_prewarm();
-            crate::fcpe_onnx::ensure_background_prewarm();
-            crate::hnsep_onnx::ensure_background_prewarm();
+            //
+            // 【为什么移动端不预热】预热的代价是**同时**持有三个会话的权重与工作区
+            // （实测桌面峰值 +600 MB 量级）。移动端的内存上限在 1~1.5 GB，三个会话
+            // 一起驻留会让"打开应用"这一步就被系统杀掉。移动端改为**用到哪个建哪个**
+            // （`is_available` 是非阻塞乐观语义，不会因此卡住 UI）。
+            if !platform::is_mobile() {
+                crate::nsf_hifigan_onnx::ensure_background_prewarm();
+                crate::fcpe_onnx::ensure_background_prewarm();
+                crate::hnsep_onnx::ensure_background_prewarm();
+            }
 
             // Prefer the OS-level app cache dir so peaks persist across runs.
             //
@@ -457,13 +510,25 @@ pub fn run() {
             // 否则两个形态各写一份设置 —— 用户在 App 里调好的外观、快捷键、语言
             // 在插件里全部失效。让内核算一次、两边都调用，就没有第二处可以算错。
             // 算出来的路径与 Tauri 的历史布局逐一对应（见 config_location 的模块注释）。
-            if let Ok(cfg_dir) = hifishifter_kernel::config_location::resolve_and_create(None) {
-                let recent = crate::config::load_recent(&cfg_dir);
-                {
-                    let mut p = state.project.lock().unwrap_or_else(|e| e.into_inner());
-                    p.recent = recent;
+            match hifishifter_kernel::config_location::resolve_and_create(None) {
+                Ok(cfg_dir) => {
+                    let recent = crate::config::load_recent(&cfg_dir);
+                    {
+                        let mut p = state.project.lock().unwrap_or_else(|e| e.into_inner());
+                        p.recent = recent;
+                    }
+                    let _ = state.config_dir.set(cfg_dir);
                 }
-                let _ = state.config_dir.set(cfg_dir);
+                /*
+                 * 【为什么必须喊出来】配置目录解析失败时，所有"保存设置"的路径都是
+                 * `if let Some(dir) = state.config_dir.get()` —— 静默跳过。用户看到的是
+                 * "改了什么，重启就还原"，而日志里一个字都没有。移动端真实发生过：
+                 * Android 沙箱根算不出来（见 `app_paths::android_sandbox`），
+                 * 于是首选项全部存不住，连日志详细程度都改不了。
+                 */
+                Err(error) => log::error!(
+                    "user config directory unavailable: {error} — settings will NOT persist in this session"
+                ),
             }
 
             // 启动即同步"为新的音频块启用循环"的进程级默认值：拖放导入、
@@ -479,6 +544,12 @@ pub fn run() {
             }
 
             // 尝试恢复上次运行时保存的窗口状态（非强制性）
+            //
+            // 【为什么移动端整段跳过】移动端的窗口几何由系统给、随旋转变化，
+            // `set_size` / `set_position` 要么被忽略、要么在分屏下造成异常行为；
+            // 而下面那段"与显示器求交集"的算法在没有可枚举显示器的平台上会退化成
+            // "居中"，也就是每次冷启动都做一次无意义的窗口操作。
+            if platform::window::supports_window_state() {
             if let Some(cfg_dir) = state.config_dir.get() {
                 if let Some(win) = app.get_webview_window("main") {
                     let ws = crate::config::load_window_state(cfg_dir);
@@ -593,23 +664,27 @@ pub fn run() {
                         }
                     }
 
-                    if ws.fullscreen.unwrap_or(false) {
-                        let _ = win.set_fullscreen(true);
-                    } else if ws.maximized.unwrap_or(false) {
-                        let _ = win.maximize();
-                    } else {
-                        let _ = win.set_fullscreen(false);
-                    }
+                    // 模式位交给收敛层：`set_fullscreen` / `maximize` 在移动目标上
+                    // 不参与编译（见 `platform::window::apply_window_mode`）。
+                    platform::window::apply_window_mode(
+                        &win,
+                        ws.fullscreen.unwrap_or(false),
+                        ws.maximized.unwrap_or(false),
+                    );
                 }
             }
+            } // `platform::window::supports_window_state()`
 
             // 禁用 WebView2 的浏览器级快捷键（Ctrl+Plus/Minus 缩放、Ctrl+F
             // 查找、F5 刷新等）—— 它们不可被页面取消，会抢占应用快捷键
             // （参数线微调 Ctrl+= / Ctrl+- 等）。与窗口状态恢复相互独立，
             // 因此放在 cfg_dir 块之外。
-            #[cfg(target_os = "windows")]
+            //
+            // 【为什么搬进收敛层】它带着 `cfg(target_os = "windows")`，而业务代码里
+            // 不允许出现平台判断（见 `platform` 模块文档）。收敛层内部做同一件事，
+            // 调用点因此对平台无感知。
             if let Some(win) = app.get_webview_window("main") {
-                webview2_accelerators::disable_browser_accelerator_keys(&win);
+                platform::window::configure_main_webview(&win);
             }
 
             // 启动时清理上次遗留的临时文件（后台线程，不阻塞启动）
@@ -706,217 +781,232 @@ pub fn run() {
             commands::host_link_refresh,
             commands::host_link_submit,
             commands::host_link_release,
-            commands::ping,
-            commands::get_about_info,
-            commands::analyze_clip_formants,
-            commands::get_clip_syllable_spans,
-            commands::analyze_clip_syllables,
-            commands::get_param_block_view,
-            commands::set_param_block_edits,
-            commands::restore_game_param_blocks,
-            commands::get_runtime_info,
-            commands::consume_startup_project_path,
-            commands::set_ui_locale,
-            commands::get_timeline_state,
-            commands::get_timeline_state_lite,
-            commands::set_transport,
-            commands::close_window,
-            commands::undo_timeline,
-            commands::redo_timeline,
-            commands::begin_undo_group,
-            commands::end_undo_group,
-            commands::get_history_state,
-            commands::set_history_position,
-            commands::record_param_selection_step,
-            commands::set_project_save_undo_history,
-            commands::get_project_meta,
-            commands::new_project,
-            commands::open_project_dialog,
-            commands::open_project,
-            commands::import_project_dialog,
-            commands::import_project,
-            commands::set_project_notes,
-            commands::seal_project_notes_history,
-            commands::notebook_put_asset,
-            commands::notebook_read_asset,
-            commands::notebook_list_assets,
-            commands::notebook_remove_asset,
-            commands::notebook_prune_assets,
-            commands::notebook_read_file_base64,
-            commands::notebook_read_clipboard_payload,
-            commands::notebook_write_clipboard_payload,
-            commands::notebook_read_clipboard_image,
-            commands::notebook_export_document,
-            commands::notebook_save_asset_as,
-            commands::save_project,
+            commands::core_commands::ping,
+            commands::core_commands::get_about_info,
+            commands::pitch_progress_commands::get_clip_pitch_data,
+            commands::formant_commands::analyze_clip_formants,
+            commands::syllable_commands::get_clip_syllable_spans,
+            commands::syllable_commands::analyze_clip_syllables,
+            commands::syllable_commands::get_param_block_view,
+            commands::syllable_commands::set_param_block_edits,
+            commands::syllable_commands::restore_game_param_blocks,
+            commands::core_commands::get_runtime_info,
+            commands::core_commands::consume_startup_project_path,
+            commands::core_commands::mark_frontend_ready,
+            commands::core_commands::set_ui_locale,
+            commands::core_commands::get_timeline_state,
+            commands::core_commands::get_timeline_state_lite,
+            commands::core_commands::set_transport,
+            commands::project_commands::close_window,
+            commands::core_commands::undo_timeline,
+            commands::core_commands::redo_timeline,
+            commands::core_commands::begin_undo_group,
+            commands::core_commands::end_undo_group,
+            commands::core_commands::get_history_state,
+            commands::core_commands::set_history_position,
+            commands::core_commands::record_param_selection_step,
+            commands::core_commands::set_project_save_undo_history,
+            commands::project_commands::get_project_meta,
+            commands::project_commands::new_project,
+            commands::project_commands::open_project_dialog,
+            commands::project_commands::open_project,
+            commands::recording_commands::import_project_dialog,
+            commands::recording_commands::import_project,
+            commands::project_commands::set_project_notes,
+            commands::notebook_commands::seal_project_notes_history,
+            commands::notebook_commands::notebook_put_asset,
+            commands::notebook_commands::notebook_read_asset,
+            commands::notebook_commands::notebook_list_assets,
+            commands::notebook_commands::notebook_remove_asset,
+            commands::notebook_commands::notebook_prune_assets,
+            commands::notebook_commands::notebook_read_file_base64,
+            commands::notebook_commands::notebook_read_clipboard_payload,
+            commands::notebook_commands::notebook_write_clipboard_payload,
+            commands::notebook_commands::notebook_read_clipboard_image,
+            commands::notebook_commands::notebook_export_document,
+            commands::notebook_commands::notebook_save_asset_as,
+            commands::project_commands::save_project,
+            commands::project_commands::list_projects,
             commands::project_save_commands::save_project_as,
             commands::project_save_commands::pick_project_save_path,
             commands::project_save_commands::save_project_to_path,
-            commands::get_auto_backup_settings,
-            commands::save_auto_backup_settings,
-            commands::run_timed_auto_backup,
-            commands::get_recording_settings,
-            commands::save_recording_settings,
-            commands::get_recording_devices,
-            commands::get_recording_apps,
-            commands::start_recording,
-            commands::stop_recording,
-            commands::get_recording_state,
-            commands::set_project_base_scale,
-            commands::set_project_custom_scale,
-            commands::set_project_stretch_settings,
-            commands::set_project_timeline_settings,
-            commands::set_timeline_tempo_map,
-            commands::open_audio_dialog,
-            commands::open_audio_dialog_multi,
-            commands::open_audio_dialog_for_source,
-            commands::get_media_audio_streams,
-            commands::pick_output_path,
-            commands::pick_directory,
-            commands::open_midi_dialog,
-            commands::get_root_mix_waveform_peaks_segment,
-            commands::get_track_mix_waveform_peaks_segment,
-            commands::clear_waveform_cache,
-            commands::get_waveform_mipmap_binary,
-            commands::preload_waveform_mipmap,
-            commands::batch_get_waveform_mipmap,
-            commands::import_audio_item,
-            commands::import_audio_bytes,
-            commands::add_track,
-            commands::add_track_tree,
-            commands::remove_track,
-            commands::duplicate_track,
-            commands::move_track,
-            commands::set_track_state,
-            commands::select_track,
-            commands::set_project_length,
-            commands::get_track_summary,
-            commands::get_param_frames,
-            commands::set_param_frames,
-            commands::restore_param_frames,
-            commands::convert_mix_param,
-            commands::stretch_track_linked_params,
-            commands::add_clip,
-            commands::create_clips_bulk,
-            commands::get_static_param,
-            commands::set_static_param,
-            commands::remove_clip,
-            commands::remove_clips,
-            commands::move_clip,
-            commands::move_clips,
-            commands::get_clip_linked_params,
-            commands::apply_clip_linked_params,
-            commands::set_clip_state,
-            commands::set_clips_state_bulk,
-            commands::set_clip_active_take,
-            commands::cycle_clip_takes,
-            commands::pack_clips_into_takes,
-            commands::explode_clip_takes,
-            commands::duplicate_clip_take,
-            commands::remove_clip_take,
-            commands::rename_clip_take,
-            commands::set_clip_take_reversed,
-            commands::set_clip_take_channel_mode,
-            commands::scan_and_convert_fake_stereo,
-            commands::add_clip_take_from_media,
-            commands::import_media_files_as_takes,
-            commands::duplicate_clips_bulk,
-            commands::replace_clip_source,
-            commands::check_source_files_changed,
-            commands::search_source_file_replacements,
-            commands::split_clip,
-            commands::split_clips_at,
-            commands::analyze_clip_silence,
-            commands::remove_clip_silence,
-            commands::close_track_gaps,
-            commands::glue_clips,
-            commands::group_clips,
-            commands::ungroup_clips,
-            commands::toggle_group_disabled,
-            commands::convert_clips_to_pitch_reference,
-            commands::update_pitch_reference,
-            commands::select_clip,
-            commands::copy_timeline_clips,
-            commands::copy_timeline_tracks,
-            commands::paste_timeline_clipboard,
-            commands::has_timeline_clipboard,
-            commands::clipboard_kind,
-            commands::write_system_clipboard_object,
-            commands::read_system_clipboard_object,
-            commands::load_default_model,
-            commands::load_model,
-            commands::set_pitch_shift,
-            commands::process_audio,
-            commands::synthesize,
-            commands::save_synthesized,
-            commands::save_separated,
-            commands::export_audio_advanced,
-            commands::cancel_export_audio,
-            commands::get_export_audio_defaults,
-            commands::preview_export_audio_plan,
-            commands::quick_export_selected_clips,
-            commands::set_metronome,
-            commands::play_original,
-            commands::stop_audio,
-            commands::get_playback_state,
-            commands::start_background_render,
-            commands::cancel_background_render,
-            commands::get_pitch_analysis_progress,
-            commands::get_syllable_analysis_progress,
-            commands::open_log_folder,
-            commands::pick_diagnostics_output_path,
-            commands::export_diagnostics,
-            commands::export_layout_json,
-            commands::export_theme_json,
-            commands::export_vibrato_presets_json,
-            commands::log_frontend_error,
-            commands::get_onnx_status,
-            commands::get_onnx_diagnostic,
-            commands::get_vslib_status,
-            commands::run_vocoder_benchmark,
-            commands::get_gpu_devices,
-            commands::get_dml_adapters,
-            commands::list_directory,
-            commands::stat_paths,
-            commands::collect_folder_media,
-            commands::create_directory,
-            commands::rename_path,
-            commands::delete_paths,
-            commands::get_audio_file_info,
-            commands::read_audio_preview,
-            commands::search_files_recursive,
-            commands::reveal_paths_in_file_manager,
-            commands::open_path_with_default_app,
-            commands::transliterate,
-            commands::open_vocalshifter_dialog,
-            commands::import_vocalshifter_project,
-            commands::paste_vocalshifter_clipboard,
-            commands::open_reaper_dialog,
-            commands::import_reaper_project,
-            commands::paste_reaper_clipboard,
-            commands::has_reaper_clipboard,
-            commands::get_render_cache_stats,
-            commands::clear_render_cache,
-            commands::open_render_cache_dir,
-            commands::reveal_export_paths,
-            commands::get_processor_params,
-            commands::get_midi_tracks,
-            commands::read_midi_clipboard_to_memory,
-            commands::import_midi_to_pitch,
-            commands::import_midi_as_clip,
-            commands::replace_midi_clip_data,
-            commands::pick_midi_output_path,
-            commands::export_pitch_to_midi,
-            commands::get_ui_settings,
-            commands::save_ui_settings,
-            commands::ui_kv_dump,
-            commands::ui_kv_put,
-            commands::ui_kv_delete,
+            commands::notebook_commands::get_auto_backup_settings,
+            commands::notebook_commands::save_auto_backup_settings,
+            commands::notebook_commands::run_timed_auto_backup,
+            commands::recording_commands::get_recording_settings,
+            commands::recording_commands::save_recording_settings,
+            commands::recording_commands::get_recording_devices,
+            commands::recording_commands::get_recording_apps,
+            commands::recording_commands::start_recording,
+            commands::recording_commands::stop_recording,
+            commands::recording_commands::get_recording_state,
+            commands::recording_commands::set_project_base_scale,
+            commands::recording_commands::set_project_custom_scale,
+            commands::recording_commands::set_project_stretch_settings,
+            commands::recording_commands::set_project_timeline_settings,
+            commands::timeline_clipboard_commands::set_timeline_tempo_map,
+            commands::dialogs_commands::open_audio_dialog,
+            commands::dialogs_commands::open_audio_dialog_multi,
+            commands::dialogs_commands::open_audio_dialog_for_source,
+            commands::file_browser_commands::get_media_audio_streams,
+            commands::dialogs_commands::pick_output_path,
+            commands::dialogs_commands::pick_directory,
+            commands::dialogs_commands::open_midi_dialog,
+            commands::waveform_commands::get_root_mix_waveform_peaks_segment,
+            commands::waveform_commands::get_track_mix_waveform_peaks_segment,
+            commands::waveform_commands::clear_waveform_cache,
+            commands::waveform_commands::get_waveform_mipmap_binary,
+            commands::waveform_commands::preload_waveform_mipmap,
+            commands::waveform_commands::batch_get_waveform_mipmap,
+            commands::timeline_commands::import_audio_item,
+            commands::timeline_commands::import_audio_bytes,
+            commands::timeline_commands::add_track,
+            commands::timeline_commands::add_track_tree,
+            commands::timeline_commands::remove_track,
+            commands::timeline_commands::duplicate_track,
+            commands::timeline_commands::move_track,
+            commands::timeline_commands::set_track_state,
+            commands::timeline_commands::select_track,
+            commands::timeline_commands::set_project_length,
+            commands::timeline_commands::get_track_summary,
+            commands::params_commands::get_param_frames,
+            commands::params_commands::set_param_frames,
+            commands::params_commands::restore_param_frames,
+            commands::params_commands::convert_mix_param,
+            commands::params_commands::stretch_track_linked_params,
+            commands::timeline_commands::add_clip,
+            commands::timeline_commands::create_clips_bulk,
+            commands::params_commands::get_static_param,
+            commands::params_commands::set_static_param,
+            commands::timeline_commands::remove_clip,
+            commands::timeline_commands::remove_clips,
+            commands::timeline_commands::move_clip,
+            commands::timeline_commands::move_clips,
+            commands::timeline_commands::get_clip_linked_params,
+            commands::timeline_commands::apply_clip_linked_params,
+            commands::timeline_commands::set_clip_state,
+            commands::timeline_commands::set_clips_state_bulk,
+            commands::gain_preview::set_gain_preview,
+            commands::gain_preview::clear_gain_preview,
+            commands::timeline_commands::set_clip_active_take,
+            commands::timeline_commands::cycle_clip_takes,
+            commands::timeline_commands::pack_clips_into_takes,
+            commands::timeline_commands::explode_clip_takes,
+            commands::timeline_commands::duplicate_clip_take,
+            commands::timeline_commands::remove_clip_take,
+            commands::timeline_commands::rename_clip_take,
+            commands::timeline_commands::set_clip_take_reversed,
+            commands::timeline_commands::set_clip_take_channel_mode,
+            commands::timeline_commands::scan_and_convert_fake_stereo,
+            commands::timeline_commands::add_clip_take_from_media,
+            commands::timeline_commands::import_media_files_as_takes,
+            commands::timeline_commands::duplicate_clips_bulk,
+            commands::timeline_commands::replace_clip_source,
+            commands::timeline_commands::check_source_files_changed,
+            commands::timeline_commands::search_source_file_replacements,
+            commands::timeline_commands::split_clip,
+            commands::timeline_commands::split_clips_at,
+            commands::timeline_commands::analyze_clip_silence,
+            commands::timeline_commands::remove_clip_silence,
+            commands::timeline_commands::close_track_gaps,
+            commands::timeline_commands::glue_clips,
+            commands::timeline_commands::group_clips,
+            commands::timeline_commands::ungroup_clips,
+            commands::timeline_commands::toggle_group_disabled,
+            commands::timeline_commands::convert_clips_to_pitch_reference,
+            commands::timeline_commands::update_pitch_reference,
+            commands::timeline_commands::select_clip,
+            commands::timeline_clipboard_commands::copy_timeline_clips,
+            commands::timeline_clipboard_commands::copy_timeline_tracks,
+            commands::timeline_clipboard_commands::paste_timeline_clipboard,
+            commands::timeline_clipboard_commands::has_timeline_clipboard,
+            commands::timeline_clipboard_commands::clipboard_kind,
+            commands::clipboard::write_clipboard_text,
+            commands::clipboard::write_system_clipboard_object,
+            commands::clipboard::read_system_clipboard_object,
+            commands::synth_commands::load_default_model,
+            commands::synth_commands::load_model,
+            commands::synth_commands::set_pitch_shift,
+            commands::synth_commands::process_audio,
+            commands::synth_commands::synthesize,
+            commands::synth_commands::save_synthesized,
+            commands::synth_commands::save_separated,
+            commands::synth_commands::export_audio_advanced,
+            commands::synth_commands::cancel_export_audio,
+            commands::synth_commands::get_export_audio_defaults,
+            commands::synth_commands::preview_export_audio_plan,
+            commands::synth_commands::quick_export_selected_clips,
+            commands::playback_commands::set_metronome,
+            commands::playback_commands::play_original,
+            commands::playback_commands::stop_audio,
+            commands::playback_commands::get_playback_state,
+            commands::playback_commands::start_background_render,
+            commands::playback_commands::cancel_background_render,
+            commands::pitch_progress_commands::get_pitch_analysis_progress,
+            commands::pitch_progress_commands::get_syllable_analysis_progress,
+            commands::diagnostics_commands::open_log_folder,
+            commands::diagnostics_commands::pick_diagnostics_output_path,
+            commands::diagnostics_commands::export_diagnostics,
+            commands::diagnostics_commands::export_layout_json,
+            commands::diagnostics_commands::export_theme_json,
+            commands::diagnostics_commands::export_vibrato_presets_json,
+            commands::diagnostics_commands::log_frontend_error,
+            commands::onnx_status_commands::get_onnx_status,
+            commands::onnx_status_commands::get_onnx_diagnostic,
+            commands::onnx_status_commands::get_vslib_status,
+            commands::onnx_status_commands::run_vocoder_benchmark,
+            commands::onnx_status_commands::get_gpu_devices,
+            commands::onnx_status_commands::get_dml_adapters,
+            commands::file_browser_commands::list_directory,
+            commands::file_browser_commands::stat_paths,
+            commands::file_browser_commands::collect_folder_media,
+            commands::file_browser_commands::create_directory,
+            commands::file_browser_commands::rename_path,
+            commands::file_browser_commands::delete_paths,
+            commands::file_browser_commands::get_audio_file_info,
+            commands::file_browser_commands::read_audio_preview,
+            commands::file_browser_commands::search_files_recursive,
+            commands::file_browser_commands::reveal_paths_in_file_manager,
+            commands::file_browser_commands::open_path_with_default_app,
+            commands::file_browser_commands::transliterate,
+            commands::vocalshifter_commands::open_vocalshifter_dialog,
+            commands::vocalshifter_commands::import_vocalshifter_project,
+            commands::vocalshifter_commands::paste_vocalshifter_clipboard,
+            commands::reaper_commands::open_reaper_dialog,
+            commands::reaper_commands::import_reaper_project,
+            commands::reaper_commands::paste_reaper_clipboard,
+            commands::reaper_commands::has_reaper_clipboard,
+            commands::cache_commands::get_render_cache_stats,
+            commands::cache_commands::clear_render_cache,
+            commands::cache_commands::open_render_cache_dir,
+            commands::cache_commands::reveal_export_paths,
+            commands::processor_caps_commands::get_processor_params,
+            commands::midi_commands::get_midi_tracks,
+            commands::midi_commands::read_midi_clipboard_to_memory,
+            commands::midi_commands::import_midi_to_pitch,
+            commands::midi_commands::import_midi_as_clip,
+            commands::midi_commands::replace_midi_clip_data,
+            commands::dialogs_commands::pick_midi_output_path,
+    commands::dialogs_commands::save_output_to_location,
+    commands::dialogs_commands::pick_files_bytes,
+            commands::midi_export_commands::export_pitch_to_midi,
+            commands::ui_settings_commands::get_ui_settings,
+            commands::ui_settings_commands::save_ui_settings,
+            commands::ui_settings_commands::ui_kv_dump,
+            commands::ui_settings_commands::ui_kv_put,
+            commands::ui_settings_commands::ui_kv_delete,
+            commands::log_settings_commands::get_log_settings,
+            commands::log_settings_commands::set_log_settings,
+            commands::surface_commands::get_surface_profile,
+    commands::surface_commands::set_system_bars,
+    commands::surface_commands::get_surface_insets,
         ])
         .build(context)
         .expect("error while building tauri application")
-        .run(|app_handle, event| {
-            if let tauri::RunEvent::Exit = event {
+        .run(|app_handle, event| match event {
+            tauri::RunEvent::Exit => {
+                // 会话尾：正常退出也要留一行，才能与"日志被截断"区分开。
+                crate::logging::write_session_footer("shutdown");
                 // 退出前把渲染缓存的待写队列（`onExit` / `manual` 模式以及在途
                 // 写入）排空；带超时，磁盘异常时也不能卡住退出流程。
                 if !crate::render_cache::flush_blocking(std::time::Duration::from_secs(3)) {
@@ -935,6 +1025,48 @@ pub fn run() {
                 crate::fcpe_onnx::drop_shared_session();
                 crate::hnsep_onnx::drop_shared_session();
             }
+            // macOS：Finder 双击 / 右键用 HiFiShifter 打开走 LaunchServices
+            // Apple Event，而不是进程 argv。必须在这里接住，否则应用已运行时
+            // 打开第二个工程完全没有反应；冷启动时则要排队等前端监听就绪。
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Opened { urls } => {
+                let state = app_handle.state::<state::AppState>();
+                log::info!("[open] received {} LaunchServices URL(s)", urls.len());
+                let supported_count = urls
+                    .iter()
+                    .filter(|url| launch_args::path_from_open_url(url).is_some())
+                    .count();
+                if supported_count > 1 {
+                    log::warn!(
+                        "[open] multiple supported files; opening only the first of {supported_count}"
+                    );
+                }
+                let Some(path) = launch_args::pick_supported_open_url(&urls) else {
+                    log::warn!("[open] no supported project/media path in Opened event");
+                    return;
+                };
+                let path = path.to_string_lossy().into_owned();
+                if state.is_frontend_ready() {
+                    if state.pending_startup_project_path_matches(&path) {
+                        log::info!(
+                            "[open] same path already queued; frontend consume will handle it"
+                        );
+                        return;
+                    }
+                    let payload = serde_json::json!({ "path": path });
+                    match app_handle.emit("hs:external-project-open", payload) {
+                        Ok(()) => log::info!("[open] emitted hs:external-project-open"),
+                        Err(error) => {
+                            log::error!("[open] failed to emit external project event: {error}");
+                            state.set_pending_startup_project_path(Some(path));
+                        }
+                    }
+                } else {
+                    log::info!("[open] frontend not ready; queued pending startup path");
+                    state.set_pending_startup_project_path(Some(path));
+                }
+            }
+            _ => {}
         });
 }
 

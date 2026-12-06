@@ -70,8 +70,12 @@ pub mod byte_budget_cache;
 pub mod config_location;
 pub mod engine_command;
 pub mod events;
+// 「另存为 / 打开」对话框的类型过滤词表：插件（COM/GTK/Cocoa）与独立 App（rfd）共用。
+pub mod file_types;
 pub mod host;
 pub mod log_limiter;
+pub mod log_policy;
+pub mod log_settings;
 pub mod logfile;
 pub mod model_paths;
 pub mod model_store;
@@ -84,8 +88,8 @@ pub mod util;
 // `crate::nsf_hifigan_model_dir()` 这类调用，挂到根上就不必改那些调用点。
 pub use model_paths::{fcpe_onnx_path, game_model_dir, hnsep_model_dir, nsf_hifigan_model_dir};
 
-/// 热路径调试日志：经 `log::debug!` 走统一日志管线，release 默认 Info 级别下
-/// 不产生格式化开销；需要诊断时用 `HIFISHIFTER_LOG=debug` 临时打开。
+/// 热路径调试日志：经 `log::debug!` 走统一日志管线；只有用户选择「高」档时
+/// 才产生格式化开销（默认「低」档不会输出）。
 ///
 /// 【为什么内核也要有这份】这些宏原先定义在 app 的 crate 根，而调用点遍布内核模块
 /// （渲染器、音高分析、缓存）。宏是文本作用域的，模块搬走后必须跟着搬 —— 或者像
@@ -135,8 +139,10 @@ pub mod state;
 // ── 曲线与参数 ──────────────────────────────────────────────────────────────
 pub mod fade_axes;
 pub mod fade_curves;
+pub mod frame_grid;
 pub mod gain;
 pub mod models;
+pub mod pitch_bridge;
 pub mod pitch_config;
 pub mod vibrato;
 
@@ -254,8 +260,22 @@ pub mod project;
 pub mod temp_manager;
 pub mod unicode_path;
 
-// ── 可选的原生声码器（闭源、仅 Windows）────────────────────────────────────
-#[cfg(all(feature = "vslib", target_os = "windows"))]
+// ── 可选的原生声码器（闭源、仅 Windows x86_64）──────────────────────────────
+//
+// 【为什么必须带 target_arch】`vslib.rs` 里的 `#[link(name = "vslib_x64")]` 是**链接期**
+// 指令：只要这个模块参与编译，链接器就必须在搜索路径里找到那份导入库。而
+// `build.rs` 只在 x86_64-Windows 上把 `third_party/vslib` 加进搜索路径（那份 .lib
+// 本身就是 x64 机器码，链不进 ARM64）。少了 `target_arch`，Windows ARM64 会一路编译
+// 成功、在最后一步链接时报
+// `LNK1181: cannot open input file 'vslib_x64.lib'` —— 跑 46016687058 的
+// `Build Backend (windows-arm64)` 正是这样红的（在此之前它连 CMake 都没过，所以这
+// 条不一致一直没被暴露）。
+//
+// 这行必须与 `renderer/mod.rs` 的 `pub mod vslib_processor;`、app 侧 `lib.rs` 的
+// `pub(crate) use hifishifter_kernel::vslib;` 逐字一致；三处任何一处少一个
+// `target_arch` 都会得到同一个链接失败，所以由
+// `scripts/checks/check-vslib-arch-gate.py` 逐条核对。
+#[cfg(all(feature = "vslib", target_os = "windows", target_arch = "x86_64"))]
 pub mod vslib;
 
 // ── 节拍器（`EngineCommand` 的载荷类型在这里）──────────────────────────────

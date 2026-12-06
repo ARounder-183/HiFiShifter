@@ -1,7 +1,5 @@
 import type { TimelineState } from "../../../../types/api";
 import type {
-    DragDirection,
-    DrawDragDirection,
     PitchSnapUnit,
     TimelineSnapSettings,
     TimeUnit,
@@ -11,6 +9,7 @@ import type {
 } from "../../sessionTypes";
 import { TOOL_MODES, normalizeSplitTransitionCurve } from "../../sessionTypes";
 import { normalizeSearchSettings } from "../../../search/searchSettings";
+import { isPlayheadTimePlacement, resolvePlayheadTimePlacement } from "../../playheadTimePlacement";
 import {
     migrateLegacyMediaOnly,
     normalizeFileBrowserViewOptions,
@@ -27,6 +26,9 @@ import {
     DEFAULT_PEN_INPUT_SETTINGS,
     DEFAULT_RENDER_CACHE_SETTINGS,
 } from "../../../../services/api/settings";
+import { normalizeAutoScrollMode } from "../../../../utils/autoFollowScroll";
+import { hydrateRippleState } from "../../rippleMode";
+import { isDragDirectionForTool } from "../../dragDirection";
 import { SCALE_KEYS } from "../../../../utils/musicalScales";
 import { normalizeParamAxisUnits } from "../../../../components/layout/pianoRoll/paramAxisUnits";
 import { normalizePanAxisDirections } from "../../../../components/layout/pianoRoll/paramPan";
@@ -149,7 +151,9 @@ export function registerRuntime(builder: ActionReducerMapBuilder<SessionState>) 
 
         .addCase(loadUiSettings.fulfilled, (state, action) => {
             const s = action.payload;
-            state.autoCrossfadeEnabled = s.autoCrossfade;
+            // 配置文件是**运行时不可信输入**（旧版本后端可能不带这一项）：
+            // 与相邻字段的守卫同口径 —— 缺省时保留状态里的默认值，不写 undefined。
+            if (s.autoCrossfade != null) state.autoCrossfadeEnabled = Boolean(s.autoCrossfade);
             state.showAllTakes = Boolean(s.showAllTakes ?? true);
             state.syncEditsAcrossTakes = Boolean(s.syncEditsAcrossTakes ?? true);
             state.loopNewClipsEnabled = s.loopNewClips ?? true;
@@ -199,13 +203,24 @@ export function registerRuntime(builder: ActionReducerMapBuilder<SessionState>) 
             if (Number.isFinite(loadedSpacing)) {
                 state.rulerLabelSpacingPx = Math.max(40, Math.min(320, Math.round(loadedSpacing)));
             }
-            if (s.showPlayheadTimeInTrackHeader != null) {
+            // 【放置策略优先，旧布尔只作迁移来源】
+            // 旧配置里只有 showPlayheadTimeInTrackHeader：true ⇒ 轨道头，false ⇒ auto。
+            // 新字段合法时以它为准；非法值（手改坏的配置 / 旧后端）同样回退到迁移，
+            // 而不是把读数藏起来 —— "看不见"永远不该是脏数据的默认结果。
+            if (isPlayheadTimePlacement(s.playheadTimePlacement)) {
+                state.playheadTimePlacement = s.playheadTimePlacement;
+                state.showPlayheadTimeInTrackHeader =
+                    resolvePlayheadTimePlacement(s.playheadTimePlacement) === "trackHeader";
+            } else if (s.showPlayheadTimeInTrackHeader != null) {
+                state.playheadTimePlacement = s.showPlayheadTimeInTrackHeader
+                    ? "trackHeader"
+                    : "auto";
                 state.showPlayheadTimeInTrackHeader = Boolean(s.showPlayheadTimeInTrackHeader);
             }
             if (s.paramEditorSyncTimeline != null) {
                 state.paramEditorSyncTimeline = Boolean(s.paramEditorSyncTimeline);
             }
-            state.pitchSnapEnabled = s.pitchSnap;
+            if (s.pitchSnap != null) state.pitchSnapEnabled = Boolean(s.pitchSnap);
             // Validate pitchSnapUnit
             const validUnits: PitchSnapUnit[] = ["semitone", "scale"];
             state.pitchSnapUnit = validUnits.includes(s.pitchSnapUnit as PitchSnapUnit)
@@ -231,8 +246,11 @@ export function registerRuntime(builder: ActionReducerMapBuilder<SessionState>) 
             if (s.alwaysShowParamBlocks != null) {
                 state.alwaysShowParamBlocks = Boolean(s.alwaysShowParamBlocks);
             }
-            state.playheadZoomEnabled = s.playheadZoom;
+            if (s.playheadZoom != null) state.playheadZoomEnabled = Boolean(s.playheadZoom);
             if (s.autoScroll != null) state.autoScrollEnabled = s.autoScroll;
+            // 自动滚屏模式：旧配置没有这一项、插件形态返回脏值、mock 返回 undefined，
+            // 全部回落"滚动式"（与升级前的行为逐值一致）。
+            state.autoScrollMode = normalizeAutoScrollMode(s.autoScrollMode);
             if (s.paramEditorSeekPlayhead != null)
                 state.paramEditorSeekPlayheadEnabled = Boolean(s.paramEditorSeekPlayhead);
             if (s.paramEditorTimelineClickSelectTrack != null) {
@@ -245,6 +263,8 @@ export function registerRuntime(builder: ActionReducerMapBuilder<SessionState>) 
                 state.showParamValuePopup = Boolean(s.showParamValuePopup);
             if (s.showClipPitchOverlay != null)
                 state.showClipPitchOverlay = Boolean(s.showClipPitchOverlay);
+            // 自动写入 Take 音高：缺省（旧配置 / mock）一律按"关"，与磁盘上的出厂默认一致。
+            state.reaperAutoTakePitchWrite = Boolean(s.reaperAutoTakePitchWrite);
             // 纵轴单位映射：手改坏配置（未知参数 / 非法取值）在这里被过滤掉。
             state.paramAxisUnits = normalizeParamAxisUnits(s.paramAxisUnits);
             state.paramAxisDirections = normalizePanAxisDirections(s.paramAxisDirections);
@@ -255,12 +275,12 @@ export function registerRuntime(builder: ActionReducerMapBuilder<SessionState>) 
             if (s.scaleHighlightMode != null)
                 state.scaleHighlightMode = s.scaleHighlightMode === "always" ? "always" : "off";
             if (s.ignoreGrouping != null) state.ignoreGrouping = Boolean(s.ignoreGrouping);
-            const loadedRippleMode = s.rippleMode;
-            if (loadedRippleMode === "track" || loadedRippleMode === "all") {
-                state.rippleMode = loadedRippleMode;
-            } else {
-                state.rippleMode = "off";
-            }
+            // 波纹编辑：开关与方向是两根轴，而旧配置里只有一个三值字符串
+            // （off / track / all）—— 由 hydrateRippleState 统一折算。它同时守住
+            // 插件形态与 mock 返回的脏值：认不出旧编码就会把老用户的"开着"读成"关着"。
+            const ripple = hydrateRippleState(s);
+            state.rippleEnabled = ripple.enabled;
+            state.rippleScope = ripple.scope;
             if (s.lockParamLines != null) state.lockParamLinesEnabled = Boolean(s.lockParamLines);
             if (s.metronomeEnabled != null) state.metronomeEnabled = Boolean(s.metronomeEnabled);
             if (s.metronomeGain != null) {
@@ -352,17 +372,19 @@ export function registerRuntime(builder: ActionReducerMapBuilder<SessionState>) 
                     ...s.penInput,
                 };
             }
+            // 拖动方向：三份字段共用同一份模式表（`isDragDirectionForTool`），
+            // 不再各写一遍白名单字面量。
             const selectDir = s.selectDragDirection;
-            if (selectDir != null && ["free", "x-only", "y-only"].includes(selectDir)) {
-                state.selectDragDirection = selectDir as DragDirection;
+            if (isDragDirectionForTool("select", selectDir)) {
+                state.selectDragDirection = selectDir;
             }
             const drawDir = s.drawDragDirection;
-            if (drawDir != null && ["free", "x-only"].includes(drawDir)) {
-                state.drawDragDirection = drawDir as DrawDragDirection;
+            if (isDragDirectionForTool("draw", drawDir)) {
+                state.drawDragDirection = drawDir;
             }
             const lineVibratoDir = s.lineVibratoDragDirection;
-            if (lineVibratoDir != null && ["free", "x-only"].includes(lineVibratoDir)) {
-                state.lineVibratoDragDirection = lineVibratoDir as DrawDragDirection;
+            if (isDragDirectionForTool("vibrato", lineVibratoDir)) {
+                state.lineVibratoDragDirection = lineVibratoDir;
             }
             const smoothness = s.smoothnessPercent ?? s.edgeSmoothnessPercent;
             if (smoothness != null) {

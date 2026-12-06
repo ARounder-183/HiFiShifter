@@ -15,18 +15,18 @@ HiFiShifter 是一个图形化人声编辑与合成工具。它支持多轨道�
 - **三种声码器算法**：nsf-hifigan（PC-NSF-HiFiGAN）、World、VsLib，详见[算法](#算法)。
 - **互操作性**：导入 REAPER（`.rpp`）与 VocalShifter（`.vshp` / `.vsp`）工程，双向读写 REAPER 与 VocalShifter 剪贴板；MIDI 可导入为音高参考块 / 音高参数 / 速度映射，音频块与音高线可导出为 MIDI。
 - **导入导出**：常见音频 / 视频格式导入（视频自动提取音轨），工程与分轨导出为 `wav` / `mp3` / `flac`。
-- **VST3 / ARA 插件**：除独立 App 外，另提供 Windows x64 的 VST3（ARA）插件，可在 REAPER 中直接打开同一套编辑界面：宿主负责片段几何、BPM 与淡变声音，HiFiShifter 负责参数曲线，编辑自动应用回宿主。macOS（arm64 / x86_64）与 Linux（x86_64 / aarch64）的 VST3 产物由独立流水线构建（`vst3-unix.yml`，实验性，随 Release 提供 tar.gz）。详见[使用手册](docs/i18n/USERMANUAL.md#八vst3--ara-插件reaper)的插件章节。
+- **VST3 / ARA 与 CLAP 插件**：三个平台的分发包都包含插件，可在 REAPER 中直接打开同一套编辑界面：宿主负责片段几何、BPM 与淡变声音，HiFiShifter 负责参数曲线，编辑自动应用回宿主。插件随各平台的安装包统一构建，不再单独提供插件构建产物。详见[使用手册](docs/i18n/USERMANUAL.md#八vst3--ara-插件reaper)的插件章节。
 - **其他**：内置文件浏览器与快速搜索、记事本、自动备份、多语言界面（简体中文 / 繁體中文 / English / 日本語 / 한국어）、深浅色主题、推理设备选择与基准测试。
 
 ## 安装
 
 从 [Releases](https://github.com/ARounder-183/HiFiShifter/releases) 页面下载对应操作系统与架构的安装包：
 
-- **Windows**：NSIS 安装包（`installer`）或便携版压缩包（`portable`），提供 x86_64 与 arm64 架构。
-- **macOS**：未签名 dmg（Apple Silicon 装 `arm64`，Intel 装 `x86_64`）。首次安装需要手动放行；若提示"文件已损坏"，请按[使用手册](docs/i18n/USERMANUAL.md#一安装)中的步骤处理。
-- **Linux**：AppImage（x86_64 / arm64）。运行需要系统提供 `webkit2gtk-4.1`（Arch/CachyOS、Ubuntu 24.04+、Fedora 39+、Debian 13+ 等均已提供；Ubuntu 22.04 只有 `webkit2gtk-4.0`，不受支持）。
+- **Windows**：NSIS 安装包（`installer`）或便携版压缩包（`portable`），提供 x86_64 与 arm64 架构。安装包一次装上独立 App、VST3/CLAP 插件与全机共享模型库。
+- **macOS**：一个 `macos-universal` 三合一 `.pkg`（Intel 与 Apple Silicon 通用）装上 `/Applications/HiFiShifter.app`、VST3/CLAP 插件与共享模型库；安装向导里可以只勾选需要的插件格式，App 与模型库必装。装完后 `/Library/Application Support/HiFiShifter` 里有一份卸载包，同版本的 `-uninstaller.pkg` 也会一起发布，一键移除 App、插件、模型库与缓存，不碰工程、音频文件与你的设置。安装包未签名，首次安装需要手动放行；若提示"文件已损坏"，请按[使用手册](docs/i18n/USERMANUAL.md#一安装)中的步骤处理。
+- **Linux**：按发行版提供原生安装包（x86_64 / arm64）。Debian/Ubuntu 用 `.deb`：`sudo apt install ./hifishifter*.deb`，或在文件管理器里双击用软件中心打开；Fedora/RHEL 用 `.rpm`：`sudo dnf install ./hifishifter*.rpm`。下载目录里是四个包 —— `hifishifter`（本体与桌面项）、`hifishifter-models`（共享模型库）、`hifishifter-vst3`、`hifishifter-clap`；一次装齐即可，插件装进 `/usr/lib/vst3` 与 `/usr/lib/clap`，装完在 DAW 里重新扫描插件。卸载用 `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`（模型库随后由 `apt autoremove` 清掉）或对应的 `dnf remove`；设置、工程与你自备的模型（`~/.local/share/HiFiShifter/models-user`）不会被删除。发行版没有对应的包时，用便携包 `HiFiShifter_..._linux-<架构>-portable.tar.xz`：解压后 `./install-user.sh` 全部装进当前用户（`~/.local`、`~/.vst3`、`~/.clap`，`--yes` 无人值守），`~/.local/bin/hifishifter-uninstall` 卸载；包里的 AppImage 也可以直接运行。原生包会声明依赖；AppImage 与便携包需要宿主自备 `webkit2gtk-4.1`（Arch/CachyOS、Ubuntu 24.04+、Fedora 39+、Debian 13+ 等均已提供；Ubuntu 22.04 只有 `webkit2gtk-4.0`，不受支持）。
 
-**VST3 / ARA 插件**：Windows x64 另有 VST3（ARA）插件形态，可在 REAPER 中以嵌入界面使用（目前仅针对 REAPER 验证）。macOS 与 Linux 的 VST3 为实验性产物（见 Release 附件）。安装方式、运行依赖与使用限制见[使用手册](docs/i18n/USERMANUAL.md#八vst3--ara-插件reaper)的插件章节。
+**VST3 / ARA 插件**：Windows、macOS 与 Linux 的三合一安装包都已包含 VST3（ARA）与 CLAP 插件，可在 REAPER 中以嵌入界面使用（目前主要针对 REAPER 验证）。安装方式、运行依赖与使用限制见[使用手册](docs/i18n/USERMANUAL.md#八vst3--ara-插件reaper)的插件章节。
 
 GPU 加速：Windows 使用 DirectML（DirectX 12），macOS（Apple Silicon）使用 CoreML + WebGPU，Linux x86_64 使用 WebGPU（Dawn/Vulkan），其余平台回退 CPU。可在应用内 `选项 → 推理设备` 中切换设备并运行基准测试。
 
@@ -72,7 +72,7 @@ HiFiShifter 大致分为上部的轨道面板和下部的参数面板：轨道�
 
 ## 常用快捷键速查
 
-> 快捷键均可在应用内 `选项 → 快捷键设置` 中自定义，下表为默认值；macOS 上 `Ctrl` 对应 `⌘`、`Alt` 对应 `⌥`。
+> 快捷键均可在应用内 `选项 → 快捷键设置` 中自定义，下表为默认值；macOS 上 `Ctrl` 对应 `⌘`、`Alt` 对应 `⌥`。macOS 的 Delete 键是 `⌫`，默认 Delete / Backspace 快捷键按 `⌫` 使用（`Fn+Delete` 为前向删除）。
 
 | 操作                           | 快捷键 / 鼠标                                        |
 | :----------------------------- | :--------------------------------------------------- |
@@ -209,9 +209,9 @@ $env:HIFISHIFTER_OFFLINE = '1'
 
 #### 模型权重（按需获取）
 
-仓库里只提交清单 `backend/src-tauri/resources/models/models.json`；约 200 MB 的权重
-作为 release 资产 `models-<清单版本>.zip` 分发（版本号是内容哈希，取错版本会在逐文件校验里
-立刻失败）。构建脚本会自动调用取权重脚本 —— 它是幂等的，已完整时只做一次目录扫描：
+仓库里只提交清单 `backend/src-tauri/resources/models/models.json`；权重本身作为 release
+资产 `models-<清单版本>.zip` 分发（体积以清单里的 `bytes` 为准；版本号是内容哈希，取错版本
+会在逐文件校验里立刻失败）。构建脚本会自动调用取权重脚本 —— 它是幂等的，已完整时只做一次目录扫描：
 
 ```bash
 python scripts/setup/fetch-models.py                # 缺就取
@@ -234,8 +234,23 @@ cargo tauri dev
 cargo tauri build
 
 # Linux AppImage（vslib 仅限 Windows，需排除默认 feature）
-cargo tauri build --bundles appimage -- --no-default-features --features onnx
+cargo tauri build --bundles appimage --config tauri.linux.x86_64.conf.json -- --no-default-features --features onnx  # x86_64
+cargo tauri build --bundles appimage -- --no-default-features --features onnx  # arm64 (no dawn resource)
 # 或使用辅助脚本：bash scripts/build/build-linux-appimage.sh
+
+# Linux 原生包（deb + rpm）+ 便携包：
+# HIFISHIFTER_EXTERNAL_MODELS=1 bash scripts/build/linux-appimage.sh package backend/target/release
+# bash scripts/build/unix/package.sh --reuse-frontend \
+#   --appimage backend/target/release/bundle/appimage/HiFiShifter_*.AppImage
+# 产物是 dist/HiFiShifter_v<版本>_<平台>-packages/：四个 deb、四个 rpm、AppImage、便携 tar.xz 与 SHA256SUMS；
+# 包定义在 scripts/release/linux-packages/，便携安装器在 scripts/release/linux-portable/。
+
+# macOS 三合一（.app + VST3/CLAP + 共享模型库）：
+# cargo tauri build --bundles app -- --locked --no-default-features --features onnx
+# bash scripts/build/unix/package.sh --reuse-frontend \
+#   --app-bundle backend/target/release/bundle/macos/HiFiShifter.app
+# 产物两份：-unified.pkg（带组件选择的安装向导）与 -uninstaller.pkg（卸载）；
+# 安装向导的文案与 .lproj 页面由 scripts/release/build-macos-pkg.mjs 从 frontend/src/i18n 生成。
 
 # Windows：合并安装器（App + VST3 + 模型库）+ 便携 ZIP，产物全在 dist\
 .\build.bat
@@ -246,7 +261,7 @@ cargo tauri build --bundles appimage -- --no-default-features --features onnx
 .\build.bat -Target Installer
 ```
 
-AppImage 的打包内容由 `scripts/build/linux-appimage.sh` 统一决定，CI 与本地共用同一份逻辑：先把 WebKitGTK / GStreamer / GL / Wayland 这些**必须由宿主提供**的库从包里剪掉，再用 `ldd` 断言可执行文件确实解析到宿主的副本，然后重新打包并做一次无头启动冒烟。需要单独复用某一步时：`bash scripts/build/linux-appimage.sh package <Tauri 产物目录>`（或 `verify <AppDir>` 只做断言）。
+AppImage 的打包内容由 `scripts/build/linux-appimage.sh` 统一决定，本地与构建流水线共用同一份逻辑：先把 WebKitGTK / GStreamer / GL / Wayland 这些**必须由宿主提供**的库从包里剪掉，再用 `ldd` 断言可执行文件确实解析到宿主的副本，然后重新打包。本地默认还会做一次无头启动冒烟；CI 只构建，通过 `HIFISHIFTER_SKIP_SMOKE=1` 跳过冒烟。需要单独复用某一步时：`bash scripts/build/linux-appimage.sh package <Tauri 产物目录>`（或 `verify <AppDir>` 只做断言）。
 
 双击 `build.bat` 就是一次完整构建（合并安装器 + 便携包）；参数见 `scripts/build/build.ps1`。
 
@@ -301,7 +316,18 @@ ONNX Runtime 二进制文件由 ort crate 在编译时通过 `download-binaries`
 
 ## 日志与故障排查
 
-应用会自动把运行日志写入系统标准日志目录，无需任何命令行参数：
+应用会在**帮助 → 日志详细程度**子菜单里提供四档单选项（无 / 低 / 中 / 高，出厂默认「低」）；一级菜单只显示一行带当前档位，展开后仅有这四项，改动立即生效，不需要重启 App 或重开 DAW。独立 App 与插件共用同一份设置和同一个日志目录，但各自使用不同文件名。
+
+| 档位 | 内容 |
+| --- | --- |
+| 无 | 严格零产出：不创建日志文件/目录、不接管 stderr、不回显控制台、前端不上报错误 |
+| 低（默认） | 故障信号：panic、命令失败、宿主拒绝、资源缺失、前端异常 |
+| 中 | 低 + 会话边界、用户操作、关键生命周期、设置变更、诊断导出 |
+| 高 | 中 + 逐回调/逐块跟踪、ORT/渲染缓存明细、前端开发诊断（仍限流） |
+
+选择「无」后，帮助菜单仍可读取设置并改回来。若档位由启动参数或环境变量覆盖，子菜单里的四个单选项会禁用。
+
+日志文件写入系统标准日志目录：
 
 | 系统    | 日志目录                           |
 | ------- | ---------------------------------- |
@@ -310,14 +336,15 @@ ONNX Runtime 二进制文件由 ort crate 在编译时通过 `download-binaries`
 | Linux   | `$XDG_STATE_HOME/HiFiShifter/logs` |
 
 - 在应用内通过 **帮助 → 打开日志文件夹** 可以直接定位日志；**帮助 → 导出诊断信息** 可以一键生成诊断包（系统信息 + 全部日志 + 推理设备基准测试结果），提交 issue 时附上即可。
-- 日志按大小自动轮转：单个文件上限 8 MiB，默认保留 3 份历史（`hifishifter.1.log` ~ `hifishifter.3.log`）。
+- 日志按大小自动轮转：单个文件上限 8 MiB，「低/中」保留 3 份历史，「高」保留 5 份；每行有长度上限，缓冲写降低 I/O 放大。
   - 高频重复的错误 / 警告会自动限流：同一位置的日志默认每 10 秒最多输出一条，被抑制的条数会在下一条输出前以 `[throttled]` 汇总行补记。
 - 前端与后端的错误都会统一记录在同一份日志文件里，方便按时间轴对照排查。
 
 高级选项：
 
 - 启动参数 `--log-file=<path>`：把日志写到指定路径；`--log-file=-` 显式关闭文件日志。
-- 环境变量 `HIFISHIFTER_LOG=debug`（或 `trace` / `info` / `warn` / `error`）：调整日志详细程度。
+- 启动参数 `--log-verbosity=off|low|medium|high`，或环境变量 `HIFISHIFTER_LOG_VERBOSITY`：排障时覆盖 UI 设置（优先级最高）。
+- 兼容旧环境变量 `HIFISHIFTER_LOG=off|error|warn|info|debug|trace`：依次映射为 无 / 低 / 低 / 中 / 高 / 高。
 - 环境变量 `HIFISHIFTER_LOG_DIR`：覆盖默认日志目录。
 - 环境变量 `HIFISHIFTER_GDK_BACKEND=x11|wayland`：覆盖 AppImage 里默认强制的 `x11`。Wayland 桌面若遇到缩放模糊 / 输入法问题，可以试试 `wayland`。
 - 环境变量 `HIFISHIFTER_SAFE_GL=1`：GPU 驱动有问题、界面起不来时用，关掉 WebKit 合成器并强制软件渲染（能出界面，绘制会变慢）。
@@ -333,7 +360,7 @@ ONNX Runtime 二进制文件由 ort crate 在编译时通过 `download-binaries`
 | 设置 | `%APPDATA%\HiFiShifter` | `~/Library/Application Support/HiFiShifter` | `$XDG_CONFIG_HOME/HiFiShifter`（缺省 `~/.config/HiFiShifter`） |
 | 缓存（波形 / 整段渲染） | `%LOCALAPPDATA%\HiFiShifter\cache` | `~/Library/Caches/HiFiShifter` | `$XDG_CACHE_HOME/HiFiShifter`（缺省 `~/.cache/HiFiShifter`） |
 | 未保存会话的导入素材 | `%LOCALAPPDATA%\HiFiShifter\unsaved\<会话>` | `~/Library/Application Support/HiFiShifter/unsaved/<会话>` | `$XDG_DATA_HOME/HiFiShifter/unsaved/<会话>` |
-| 共享模型库（仅 Windows，由安装器写入） | `%PROGRAMDATA%\HiFiShifter\models\<版本>` | — | — |
+| 共享模型库（由安装器写入） | `%PROGRAMDATA%\HiFiShifter\models\<版本>` | `/Library/Application Support/HiFiShifter/models/<版本>` | `$XDG_DATA_HOME/HiFiShifter/models/<版本>` 或 `/usr/local/share/HiFiShifter/models/<版本>` |
 
 - 已保存工程的导入素材放在工程文件旁边的 `<工程名>_media` 目录里，随工程一起拷走即可。
 - 从旧版本升级时，首次启动会自动把原来的 `com.arounder.hifishifter` 目录搬到新位置；若新旧目录同时存在则**不合并**（两边原样保留），并在日志里记一条说明。

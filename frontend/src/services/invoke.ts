@@ -5,6 +5,7 @@
 import { reportFrontendError } from "./frontendErrorLog";
 import { getPluginHost, PluginInvokeError } from "./pluginHost";
 import { markBackendTerminal, sessionTerminal } from "./sessionGate";
+import { frontendLog } from "./frontendLog";
 
 declare global {
     interface Window {
@@ -239,6 +240,16 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
             return { force: args[0] ?? false };
         case "plugin_refresh":
             return { force: args[0] ?? false };
+        case "plugin_heap":
+        case "import_native_audio_file":
+            // 两条都仅走 PluginHost 桥（后者还携带 File 附件，根本无法进 Tauri
+            // IPC；后端分别在 protocol::PAGE_HEAP / client.rs 的
+            // Some("import_native_audio_file") 与平台改写器处理）：载荷本身就是
+            // 命名参数对象，原样透传。运行时不会经 buildTauriArgs，登记是为
+            // 布线门禁的穷举契约服务 —— 调用点扫描现已覆盖 `?.invoke(` /
+            // 跨行 `.invoke(`，这三处（含 plugin_ready / undo_parameter_edit /
+            // redo_parameter_edit）此前全部漏扫。
+            return { ...((args[0] ?? {}) as Record<string, unknown>) };
         case "emit_ui_event":
             return { event: args[0], payload: args[1] };
 
@@ -292,6 +303,7 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
                 pitchAnalysisAlgo: args[5],
                 color: args[6],
                 name: args[7],
+                ...(args[8] !== undefined ? { previewGestureId: args[8] } : {}),
             };
 
         case "select_track":
@@ -338,6 +350,9 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
         case "get_clip_linked_params":
             return { clipId: args[0] };
 
+        case "get_clip_pitch_data":
+            return { clipIds: args[0] };
+
         case "analyze_clip_formants":
         case "get_clip_syllable_spans":
         case "analyze_clip_syllables":
@@ -362,7 +377,7 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
                 name: args[1],
                 startSec: args[2],
                 lengthSec: args[3],
-                gain: args[4],
+                takeGain: args[4],
                 muted: args[5],
                 sourceStartSec: args[6],
                 sourceEndSec: args[7],
@@ -392,6 +407,7 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
             return {
                 updates: args[0],
                 checkpoint: args[1],
+                ...(args[2] !== undefined ? { previewGestureId: args[2] } : {}),
             };
 
         case "set_clip_active_take":
@@ -531,6 +547,18 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
         case "update_pitch_reference":
             return { clipIds: args[0] };
 
+        case "import_host_take_pitch":
+        case "export_host_take_pitch":
+            // `tolerant` 只给"批量作用域"用（见 `useHostPitchBridge`）：单条片段走
+            // 时间轴右键时，映射不到宿主 take 必须**报错**而不是静默跳过 —— 用户点的是
+            // 那一条，跳过它等于什么都没发生。
+            return args[1] === undefined
+                ? { clipIds: args[0] }
+                : {
+                      clipIds: args[0],
+                      tolerant: (args[1] as { tolerant?: boolean }).tolerant === true,
+                  };
+
         case "select_clip":
             return { clipId: args[0] };
 
@@ -623,6 +651,10 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
         case "read_system_clipboard_object":
             return {};
 
+        // 纯文本剪贴板：位置参数 → Tauri 命名参数。
+        case "write_clipboard_text":
+            return { text: args[0] };
+
         case "write_system_clipboard_object":
             return {
                 payload: args[0],
@@ -675,6 +707,22 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
 
         case "pick_midi_output_path":
             return {};
+
+        case "save_output_to_location":
+            return { path: args[0] };
+
+        case "get_surface_insets":
+            return {};
+
+        case "set_system_bars":
+            return { dark: args[0] === true };
+
+        case "pick_files_bytes":
+            return {
+                extensions: args[0] ?? [],
+                multiple: args[1] === true,
+                ...(args[2] !== undefined ? { maxBytes: args[2] } : {}),
+            };
 
         case "export_pitch_to_midi":
             return { request: args[0] };
@@ -977,6 +1025,11 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
                 ...(args[1] !== undefined ? { frontendSettings: args[1] } : {}),
             };
 
+        case "pick_diagnostics_output_path":
+            // 保存对话框标题由前端按当前语言传入（与 open_audio_dialog_for_source
+            // 的 dialog_title 同一约定）；后端空串时回退系统默认标题。
+            return { dialogTitle: args[0] ?? null };
+
         case "export_layout_json":
             return { json: args[0] };
 
@@ -1020,6 +1073,15 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
         case "host_key_owned_set":
             return { strokes: args[0] };
 
+        // 帮助菜单的四档日志详细程度：唯一的新增带参命令。
+        case "set_log_settings":
+            return { verbosity: args[0] };
+
+        // 增益试听：调用点传的是单个命名参数对象（gestureId / seq / targets）。
+        case "set_gain_preview":
+        case "clear_gain_preview":
+            return { ...((args[0] ?? {}) as Record<string, unknown>) };
+
         default:
             // 无参命令白名单：不携带参数的命令在此统一登记（invoke 时以空
             // args 对象调用，与无 args 调用在 Tauri 侧等价）。新命令若携带
@@ -1044,8 +1106,13 @@ const NO_ARG_COMMANDS: ReadonlySet<string> = new Set([
     "capture_stop",
     "capture_cancel",
     "capture_clear",
+    // 前端就绪握手（无参）。
+    "mark_frontend_ready",
     "plugin_get_apply_state",
     "plugin_health",
+    // 插件形态页面首句话（仅走 PluginHost 桥，见 App.tsx 的 plugin_ready effect；
+    // 后端 protocol::PAGE_READY）。同样无参。
+    "plugin_ready",
     // 插件形态的 UI 就绪信号（无参，见 mount.tsx；后端 client.rs 的
     // plugin_ui_ready 分支）。此前漏登记，靠 invoke 的"零参 __unwired 兜底"
     // 恰好不炸，但违反布线纪律，且带参调用会直接抛 method not wired yet。
@@ -1073,6 +1140,7 @@ const NO_ARG_COMMANDS: ReadonlySet<string> = new Set([
     "get_export_audio_defaults",
     "get_gpu_devices",
     "get_history_state",
+    "get_log_settings",
     "get_onnx_diagnostic",
     "get_onnx_status",
     "get_pitch_analysis_progress",
@@ -1083,6 +1151,8 @@ const NO_ARG_COMMANDS: ReadonlySet<string> = new Set([
     "get_recording_settings",
     "get_recording_state",
     "get_runtime_info",
+    // 形态剖面（能力表）。前端在挂载之前拉一次，见 `services/surfaceProfileStore.ts`。
+    "get_surface_profile",
     "get_timeline_state",
     "get_ui_settings",
     "ui_kv_dump",
@@ -1106,19 +1176,22 @@ const NO_ARG_COMMANDS: ReadonlySet<string> = new Set([
     "open_project_dialog",
     "open_reaper_dialog",
     "open_vocalshifter_dialog",
-    "pick_diagnostics_output_path",
     "pick_directory",
     "pick_midi_output_path",
     "ping",
     // 播放从**引擎当前位置**起播：命令本身不再携带起播点（起播点是引擎事实，
     // 见 commands/playback.rs 的 resolve_play_start_sec），因此是无参命令。
     "play_original",
+    // 参数线撤销 / 重做（仅插件形态走 PluginHost 桥；后端在 editor/commands.rs
+    // 与 undo_timeline 同臂处理）。无参。
+    "redo_parameter_edit",
     "redo_timeline",
     "run_vocoder_benchmark",
     "start_background_render",
     "stop_audio",
     "stop_recording",
     "synthesize",
+    "undo_parameter_edit",
     "undo_timeline",
 ]);
 
@@ -1181,7 +1254,7 @@ export async function invoke<T>(method: string, ...args: unknown[]): Promise<T> 
             try {
                 return await tauriInvoke<T>(method);
             } catch (err) {
-                console.error("Tauri invoke failed", { method, err });
+                frontendLog("error", "Tauri invoke failed", { method, err });
                 reportFrontendError(`Invoke failed: ${method}`, err);
                 const cause = err instanceof Error ? err : new Error(String(err));
                 throw new BackendInvokeError({
@@ -1195,7 +1268,7 @@ export async function invoke<T>(method: string, ...args: unknown[]): Promise<T> 
         try {
             return await tauriInvoke<T>(method, invokeArgs);
         } catch (err) {
-            console.error("Tauri invoke failed", { method, invokeArgs, err });
+            frontendLog("error", "Tauri invoke failed", { method, invokeArgs, err });
             reportFrontendError(`Invoke failed: ${method}`, err);
             const cause = err instanceof Error ? err : new Error(String(err));
             throw new BackendInvokeError({
@@ -1220,7 +1293,7 @@ export async function invoke<T>(method: string, ...args: unknown[]): Promise<T> 
     try {
         return (await api[method](...args)) as T;
     } catch (err) {
-        console.error("pywebview api call failed", { method, args, err });
+        frontendLog("error", "pywebview api call failed", { method, args, err });
         // 与 Tauri 分支同口径：失败也上报前端诊断日志（pywebview 模式下
         // BackendInvokeError 只剩 message，原始 cause 不落盘就丢了）。
         reportFrontendError(`Invoke failed: ${method}`, err);

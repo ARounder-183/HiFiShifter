@@ -22,6 +22,7 @@ import { findMainTabset, normalizeDockLayout } from "./dockSchema";
 import { collectTabsets, findTabsetOfForm, isFormVisible, isPanelForm } from "./dockTree";
 import { displayTitleOf, synthesizePanelDefinition } from "./dockPanel";
 import { getPanel, listPanels } from "./panelRegistry";
+import type { MessageKey } from "../../i18n/messages";
 import type { DockForm } from "./dockTypes";
 import {
     applyDockPreset,
@@ -288,7 +289,9 @@ async function detachFormToWindowInner(
     if (!result.ok) {
         // 回退：保持进程内浮窗（用户仍能看到并使用它）。
         // **必须留日志**：静默回退让"窗口没开出来"看起来像"功能没实现"（实际发生过）。
-        reportFrontendError(`[detach] 独立窗口创建失败，已回退为进程内浮窗：${result.reason}`);
+        reportFrontendError(
+            `[detach] failed to create the detached window; fell back to an in-app floating panel: ${result.reason}`,
+        );
         // 创建"失败"也可能是竞态下另一个调用已把窗口开出来（label 已被占用）。
         // 只有窗口**确实不存在**时才回退进程内浮窗 —— 否则同一名窗体会两处各渲染
         // 一份，而独立窗口从此无人回收。
@@ -391,7 +394,7 @@ export async function restoreDetachedWindows(
         });
         if (!result.ok) {
             reportFrontendError(
-                `[detach] 启动恢复独立窗口失败，已回退为进程内浮窗：${result.reason}`,
+                `[detach] failed to restore the detached window on startup; fell back to an in-app floating panel: ${result.reason}`,
             );
             dispatch(setFormFloatMode({ formId, floatMode: "inApp" }));
         } else {
@@ -649,7 +652,15 @@ export function importLayoutJson(dispatch: AppDispatch, json: string): boolean {
 
 export interface DockPanelEntry {
     panelId: string;
-    titleKey: string;
+    /**
+     * 面板标题的 i18n 键。
+     *
+     * 【为什么从 `string` 收紧成 `MessageKey`】注册表里本来就是 `MessageKey`
+     * （见 `PanelDefinition.titleKey` 的注释），但这条清单把它拓宽成了 `string`，
+     * 于是"菜单标题拼错键名"在编译期无感 —— 而那正是 `undo_history_title` 与
+     * `notebook` 两次线上缺陷的形状。清单是菜单/抽屉的输入，必须守住同一个约束。
+     */
+    titleKey: MessageKey;
     visible: boolean;
     formId: string | null;
 }

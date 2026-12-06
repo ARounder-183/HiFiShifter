@@ -11,6 +11,8 @@
  * 判断"变了没有"，因此 `publish` 会在内容相同时**保留旧引用** —— 250 ms 一次的
  * 轮询里绝大多数回调其实什么都没变，不比较就等于每 250 ms 白重渲染一次。
  */
+import { useSyncExternalStore } from "react";
+
 import { listen } from "../../services/hostEvents";
 import { invoke, invokeErrorCode, invokeErrorKind } from "../../services/invoke";
 
@@ -31,6 +33,38 @@ export interface PluginApplyState {
      * **永久亮着**。轮询快照每 250 ms 重读一次，是这条 UI 状态的自愈来源。
      */
     rendering_active?: boolean;
+    /**
+     * 本次渲染的进度（0..1）；`null` / 缺省 = 没有可报告的进度。
+     *
+     * 【为什么放在快照里】进度此前只走 `playback_rendering_state` 事件，而该事件
+     * 队列满即丢 —— 丢一次就再也看不到百分比。250 ms 轮询把进度一起带回来，
+     * 状态栏因此能从"渲染中"自愈到"渲染中 42%"。
+     */
+    render_progress?: number | null;
+    /**
+     * 这一轮作业的票据（后端 `render_pass`）。
+     *
+     * 【为什么需要它】进度的高水位（`renderProgressRef`）只在"没有任何渲染在活跃"时清零。
+     * 而一次被取消的作业留下的 60% 会挡住下一个作业的 0~59% —— 用户看到的就是
+     * "卡在某个百分比不动"或"一直 100%"。票据一变就说明是**新的一轮**，高水位必须
+     * 跟着清零。它与事件里的 `pass` 是同一个数，两条通道因此不会各说一套。
+     */
+    render_pass?: number;
+    /**
+     * 作业阶段：`preparing` / `synthesizing` / `publishing`（`null` = 没有阶段）。
+     *
+     * 【为什么百分比要跟着它】`publishing` 意味着"混音算完了、还在发布"：此时报
+     * 100% 就是一句会停留上百毫秒的假话（用户报障："一直 100%"）。只有
+     * `synthesizing` 才有真实百分比。
+     */
+    render_stage?: "preparing" | "synthesizing" | "publishing" | null;
+    /**
+     * 宿主是否旁通了本 FX（三态；`null` = 没有文档，例如 Capture）。
+     *
+     * 【为什么要显示出来】`bypassed` 时插件**故意**不渲染（宿主不会来取输出）。
+     * 不说出来，用户看到的是"编辑之后什么都没发生"，与"卡住了"无法区分。
+     */
+    host_bypass?: "active" | "bypassed" | "unknown" | null;
     /**
      * 「你听到的是不是旧版本」（后端 `render_audible_stale`）。
      *
@@ -68,6 +102,18 @@ export interface PluginApplyState {
      * 状态快照每 250ms 轮询一次，是不依赖时序的那条通道。
      */
     mode?: "capture" | "ara";
+    /**
+     * 后端"状态还没算出来"（缓存尚未发布）。
+     *
+     * 【为什么它是独立一位而不是错误】`plugin_get_apply_state` 现在读的是 actor 在
+     * 每次命令收尾写入的**叶子缓存**（见后端 `EditorSession::apply_state` 的说明）。
+     * 会话刚插上、还没有任何命令跑过时缓存是空的 —— 那不是故障，只是"还没轮到算"。
+     * 把它答成 Err，状态栏就会画一条红条（"尚未应用：BackendInvokeError: ..."），
+     * 而用户什么都没做错。
+     *
+     * 【读者怎么用它】当 transient：保持轮询、不写 `failure`、不显示重载按钮。
+     */
+    busy?: boolean;
 }
 
 export interface PluginApplySnapshot {
@@ -122,6 +168,10 @@ function sameState(a: PluginApplyState | null, b: PluginApplyState | null): bool
         a.connected === b.connected &&
         a.ready === b.ready &&
         a.rendering_active === b.rendering_active &&
+        a.render_progress === b.render_progress &&
+        a.render_pass === b.render_pass &&
+        a.render_stage === b.render_stage &&
+        a.host_bypass === b.host_bypass &&
         a.render_audible_stale === b.render_audible_stale &&
         a.analysis_pending === b.analysis_pending &&
         // 【为什么必须在比较表里】`publish` 在"内容相同"时保留旧引用，订阅者因此
@@ -129,6 +179,7 @@ function sameState(a: PluginApplyState | null, b: PluginApplyState | null): bool
         // （`mode` 此前正是这样漏掉的，见 2026-11-11 全仓审查 Q9）。
         a.audible_state === b.audible_state &&
         a.error === b.error &&
+        a.busy === b.busy &&
         a.mode === b.mode
     );
 }
@@ -155,6 +206,15 @@ export function subscribePluginApply(listener: () => void): () => void {
 
 export function getPluginApplySnapshot(): PluginApplySnapshot {
     return snapshot;
+}
+
+/** React subscription for callers that need the live plug-in mode. */
+export function usePluginApplySnapshot(): PluginApplySnapshot {
+    return useSyncExternalStore(
+        subscribePluginApply,
+        getPluginApplySnapshot,
+        getPluginApplySnapshot,
+    );
 }
 
 /** 仅供测试重置模块级状态。 */
@@ -201,15 +261,36 @@ export function startPluginApplyPolling(refreshTimeline: () => Promise<unknown>)
         }
     }
 
+    // 【同一版重复投递只取一次】`plugin_host_changed` 的负载带着这一条通知的
+    // `version`（= `host_version`）。出站桥已经把**同一批**里的重复合并掉了，但跨批
+    // 仍会收到同一个版本两次：多个等待者共用一次提交、事件通道与 250 ms 轮询各自到达、
+    // 以及"通知 → 重取 → 重取推动上游 → 再通知"这个环。同一个版本对应同一份时间线，
+    // 再取一次只是又造一棵同样大小的对象图，而 Chromium 的 GC 追不上它们 —— 页面堆
+    // 在两次 GC 之间冲到 1.3 GB 就是这么来的。
+    //
+    // 【判据是版本，不是"第几条事件"】`lastHostVersion` 是**已取到**的那一版的高水位，
+    // 所以 `announced <= lastHostVersion` 与"这一版我们已经有了"等价；`lastEventVersion`
+    // 补的是另一条缝：取回成功但快照里还没有 `host_version`（首次轮询尚未回来）时，
+    // 高水位推不动，而这一批数据其实已经取到了。
+    let lastEventVersion: number | undefined;
+    //
     // 【事件路径必须同步 `lastHostVersion`】否则紧接着的 250 ms 轮询会认为"版本变了"，
-    // 再取一次整份时间线 —— 一次宿主写入于是产生**两次**全量往返（而每条往返都是一棵
-    // 新的对象图，Chromium 的 GC 追不上，页面堆在两次 GC 之间冲到 1.3 GB 就 OOM）。
+    // 再取一次整份时间线 —— 一次宿主写入于是产生**两次**全量往返。
     //
     // 【为什么取完成时刻的版本号而不是回调入口的】事件到达时 `snapshot.state` 可能还是
     // 上一份；等取回完成再读，读到的一定是"这次刷新对应的那一版"。
-    const hostSubscription = listen("plugin_host_changed", () => {
+    const hostSubscription = listen<{ version?: number }>("plugin_host_changed", (event) => {
+        const announced = event.payload?.version;
+        if (
+            announced !== undefined &&
+            (announced === lastEventVersion ||
+                (lastHostVersion !== undefined && announced <= lastHostVersion))
+        ) {
+            return;
+        }
         void updateTimeline().then((ok) => {
             if (!ok) return;
+            if (announced !== undefined) lastEventVersion = announced;
             const version = snapshot.state?.host_version;
             if (version !== undefined) lastHostVersion = version;
         });
@@ -247,10 +328,15 @@ export function startPluginApplyPolling(refreshTimeline: () => Promise<unknown>)
             //
             // 就绪状态的那一次跳变仍然要取：宿主可能什么都没改，只是终于把音频交付齐了。
             const justBecameReady = current.ready && lastReady === false;
-            if (current.host_version !== lastHostVersion || justBecameReady) {
+            // 【busy 时必须跳过版本比较】降级载荷的 `host_version` 是 0，而真实值
+            // 可能是 7 —— 直接比较会让"缓存还没算出来"的每一拍都被判成"宿主版本变了"，
+            // 于是每 250 ms 重取一次整份时间线（一棵新的对象图），直到缓存就绪为止。
+            if (!current.busy && (current.host_version !== lastHostVersion || justBecameReady)) {
                 if (await updateTimeline()) lastHostVersion = current.host_version;
             }
-            lastReady = current.ready;
+            // 【busy 的 `ready=false` 不是"从就绪退回"】把它写进 lastReady 会让下一次
+            // 真读数看起来像"从未就绪 → 就绪"，多触发一次整份时间线重取。
+            if (!current.busy) lastReady = current.ready;
             schedule(BASE_POLL_MS);
         } catch (error) {
             if (disposed) return;
@@ -317,4 +403,9 @@ export async function reloadPluginHost(
             sessionCode: invokeErrorCode(error),
         });
     }
+}
+
+/** Test-only: publish a host-mode snapshot without invoking the backend. */
+export function publishPluginApplyStateForTests(state: PluginApplyState | null): void {
+    publish({ ...snapshot, state });
 }

@@ -94,20 +94,51 @@ pub fn slow_block_stats() -> (u64, u64) {
     )
 }
 
-/// 输出写满审计是否开启（`HIFISHIFTER_BUFFER_AUDIT=1`）。
-///
-/// 【为什么用环境变量而不是设置项】它是排查工具，不是产品行为；用户永远不会打开它，
-/// 而我们要能在不改构建的情况下让用户跑一遍。读一次就缓存。
+/// 输出写满审计是否开启（由「帮助 → 日志详细程度」的「高」档驱动）。
 ///
 /// 【为什么两种格式共用这一份】审计的对象是**输出平面有没有被写满**，而输出平面
 /// 由共享的 `render_block` 写入 —— 外壳不同，漏写的分支却是同一批。
+/// 音频线程只写原子量，开关本身也在预热时读一次。
 pub fn buffer_audit_enabled() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var("HIFISHIFTER_BUFFER_AUDIT")
-            .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
-            .unwrap_or(false)
-    })
+    // 【测试为什么需要一个覆盖开关】「高」档由用户配置驱动，而进程级配置在并行
+    // 测试里既不好改、也不该改：一条用例打开审计会把同进程的其它用例一起点亮。
+    // 这个 thread-local 只影响当前测试线程，Drop 时自动恢复。
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(value) = test_support::override_value() {
+        return value;
+    }
+    hifishifter_kernel::log_policy::probes_enabled()
+}
+
+/// 测试专用的审计开关覆盖（线程局部；产品构建里整块不存在）。
+///
+/// 【为什么不是 `#[cfg(test)]`】格式外壳的测试（`hifishifter-vst3`）也要开审计；
+/// `test-support` 特性只在测试构建里被启用（判据见 format_feature_boundary）。
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
+    use std::cell::Cell;
+
+    thread_local! {
+        static OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
+    }
+
+    /// 让当前测试线程把写满审计当作已开启；Drop 时恢复原值。
+    pub struct BufferAuditGuard;
+
+    impl Drop for BufferAuditGuard {
+        fn drop(&mut self) {
+            OVERRIDE.with(|value| value.set(None));
+        }
+    }
+
+    pub fn enable_buffer_audit() -> BufferAuditGuard {
+        OVERRIDE.with(|value| value.set(Some(true)));
+        BufferAuditGuard
+    }
+
+    pub fn override_value() -> Option<bool> {
+        OVERRIDE.with(Cell::get)
+    }
 }
 
 #[cfg(test)]

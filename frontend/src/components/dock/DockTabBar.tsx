@@ -13,7 +13,6 @@ import {
     ChevronDownIcon,
     ChevronUpIcon,
     Cross2Icon,
-    DragHandleDots2Icon,
     ExternalLinkIcon,
 } from "@radix-ui/react-icons";
 
@@ -45,8 +44,8 @@ export interface DockTabBarProps {
     onToggleFloat: (formId: string) => void;
     /**
      * 紧凑形态：单标签、未折叠、且用户没要求"总是显示标签条"时，只渲染一条
-     * 极窄抓手（12px）而不是 26px 的完整标签条 —— 时间轴这类面板自带标题栏，
-     * 再顶一条标签条纯属浪费垂直空间。
+     * 6px 的流内安全条 + 左上角 24×6 的抓手，而不是 26px 的完整标签条 ——
+     * 时间轴这类面板自带标题栏，再顶一条标签条纯属浪费垂直空间。
      */
     compact: boolean;
     /** 标签行位置（与 `DockZone` 的 `data-tab-position` 同源）。 */
@@ -150,7 +149,7 @@ export function DockTabBar({ node, onToggleFloat, compact, tabPosition }: DockTa
     );
 
     const onTabPointerDown = useCallback(
-        (event: React.PointerEvent<HTMLDivElement>, formId: string) => {
+        (event: React.PointerEvent<HTMLDivElement>, formId: string, anchorAtPointer = false) => {
             if (event.button !== 0) return;
             // 关闭按钮走自己的 onClick。
             if ((event.target as HTMLElement).closest("[data-dock-tab-close]")) return;
@@ -159,12 +158,25 @@ export function DockTabBar({ node, onToggleFloat, compact, tabPosition }: DockTa
             if (renamingFormId === formId) return;
             dispatch(focusForm(formId));
             const panelId = forms[formId]?.panelId;
+            /*
+             * 【左上角抓手为什么不能沿用标签的 48/12】标签拖拽把指针放在浮窗
+             * 标题栏左侧 48px，像"从标签上拎起来"；而紧凑抓手只有 24px 宽，
+             * 沿用 48 会让浮窗出现在指针左侧甚至屏幕外。抓手传入指针在抓手内
+             * 的偏移，浮窗左上角因此贴住抓手本身。
+             */
+            const rect = anchorAtPointer ? event.currentTarget.getBoundingClientRect() : null;
             beginTabDrag(event, {
                 formId,
                 panelId: panelId ?? formId,
                 tabsetId: node.id,
                 tabCount: node.tabs.length,
                 tabBarElement: barElement,
+                offset: rect
+                    ? {
+                          x: Math.max(0, event.clientX - rect.left),
+                          y: Math.max(0, event.clientY - rect.top),
+                      }
+                    : undefined,
             });
         },
         [barElement, dispatch, forms, node.id, node.tabs.length, renamingFormId],
@@ -260,6 +272,33 @@ export function DockTabBar({ node, onToggleFloat, compact, tabPosition }: DockTa
                     <div className="hs-dock-tabbar-spacer" />
 
                     <div className="hs-dock-tabbar-actions">
+                        {/*
+                         * 关闭当前标签：**触摸形态唯一的关闭入口**（标签上不再有小叉，
+                         * 见 dock.css 的触摸段与下面的说明）。
+                         *
+                         * 【为什么把它放在这里而不是标签里】切换标签时的误触全部来自
+                         * "叉就长在标签上"：手指要点的是标签，落点偏几像素就成了关闭，
+                         * 而关掉的面板此前**没有任何办法重新打开**（现在有了窗口清单，
+                         * 但"别误关"永远比"关错了能找回"更好）。
+                         * 移到这里之后，关闭变成两步：先选中标签，再点这一格 ——
+                         * 两步都发生在同一个明确的按钮上，且它与标签之间有间隔。
+                         *
+                         * 【为什么用 CSS 而不是 JS 判形态】`data-input` 由启动时的
+                         * 形态剖面写入；用 JS 读它会在剖面到达前后渲染出两种结构
+                         * （React 重挂载丢焦点）。`data-touch-only` 让它在桌面隐藏、
+                         * 触摸显示，结构恒定。
+                         */}
+                        <button
+                            type="button"
+                            className="hs-dock-tabbar-action"
+                            data-touch-only="1"
+                            data-dock-tab-close-action="1"
+                            data-tooltip={t("close")}
+                            aria-label={t("close")}
+                            onClick={() => dispatch(closeForm(node.active))}
+                        >
+                            <Cross2Icon />
+                        </button>
                         <button
                             type="button"
                             className="hs-dock-tabbar-action"
@@ -281,10 +320,15 @@ export function DockTabBar({ node, onToggleFloat, compact, tabPosition }: DockTa
                     </div>
                 </div>
             ) : (
-                // 紧凑形态：只留一条极窄的抓手。
+                // 紧凑形态：一条 6px 的流内安全条 + 左上角真正的抓手。
                 //
                 // 【为什么不能什么都不渲染】面板需要一个可拖拽的着力点，否则
                 // 用户再也没法把它拖出去、或与别的面板合并。
+                //
+                // 【为什么只有左边一小段可拖】此前整条 6px 都能起拖：用户点顶部
+                // 边缘时容易误触，而 15px 的图标又被 6px 的条裁得只剩两个点。
+                // 现在条只是**安全间隔**（内容不会被覆盖），可拖的是左上角
+                // 24×6 的抓手；条本身仍可右键打开标签菜单。
                 //
                 // 【为什么这里没有 ARIA 角色】抓手只是**指针**的着力点，不是
                 // 可激活的控件：它不可聚焦、没有键盘等价操作，而紧凑形态下这个
@@ -294,17 +338,22 @@ export function DockTabBar({ node, onToggleFloat, compact, tabPosition }: DockTa
                     ref={setBarElement}
                     className="hs-dock-grip"
                     data-dock-tabbar={node.id}
-                    data-dock-tab={node.active}
                     data-active="true"
                     data-position={tabPosition}
-                    data-tooltip={dragHint}
-                    onPointerDown={(event) => onTabPointerDown(event, node.active)}
                     onContextMenu={(event) => {
                         event.preventDefault();
                         setMenu({ formId: node.active, x: event.clientX, y: event.clientY });
                     }}
                 >
-                    <DragHandleDots2Icon />
+                    <div
+                        className="hs-dock-grip-handle"
+                        data-dock-grip-handle="1"
+                        data-dock-tab={node.active}
+                        data-tooltip={dragHint}
+                        onPointerDown={(event) => onTabPointerDown(event, node.active, true)}
+                    >
+                        <DockGripDots />
+                    </div>
                 </div>
             )}
 
@@ -348,5 +397,27 @@ export function DockTabBar({ node, onToggleFloat, compact, tabPosition }: DockTa
                 />
             ) : null}
         </>
+    );
+}
+
+/**
+ * 6px 条内能完整显示的 2×3 点阵抓手。
+ *
+ * 【为什么不用 `DragHandleDots2Icon`】那个图标按 15px 设计，放进 6px 的条会被
+ * 上下裁掉，只剩中间两个点 —— 用户看不出这是一个抓手。这里按条高画 6px 字形，
+ * 六个点完整可见，也不会有一半图标压在面板顶部。
+ */
+function DockGripDots() {
+    return (
+        <svg width="6" height="6" viewBox="0 0 6 6" aria-hidden="true" focusable="false">
+            <g fill="currentColor">
+                <circle cx="1.5" cy="1.2" r="0.75" />
+                <circle cx="4.5" cy="1.2" r="0.75" />
+                <circle cx="1.5" cy="3" r="0.75" />
+                <circle cx="4.5" cy="3" r="0.75" />
+                <circle cx="1.5" cy="4.8" r="0.75" />
+                <circle cx="4.5" cy="4.8" r="0.75" />
+            </g>
+        </svg>
     );
 }

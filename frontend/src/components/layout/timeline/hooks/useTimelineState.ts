@@ -17,7 +17,6 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "re
 
 import { useAppDispatch, useAppSelector } from "../../../../app/hooks";
 import { store, type RootState } from "../../../../app/store";
-import { shallowEqual } from "react-redux";
 import { timelineViewportBus } from "../../../../utils/timelineViewportBus";
 import { timelineViewportSync } from "../../../../utils/timelineViewportSync";
 import { readUiValue } from "../../../../services/uiStorage";
@@ -121,6 +120,7 @@ export type TimelineSessionSlice = Pick<
     RootState["session"],
     | "autoCrossfadeEnabled"
     | "autoScrollEnabled"
+    | "autoScrollMode"
     | "beats"
     | "bpm"
     | "clips"
@@ -147,7 +147,6 @@ export type TimelineSessionSlice = Pick<
     | "showAllTakes"
     | "tempoMap"
     | "tempoMapVisible"
-    | "trackMeters"
     | "tracks"
 >;
 
@@ -333,45 +332,75 @@ export interface UseTimelineStateArgs {
     readonly kernelHostRef?: React.MutableRefObject<TimelineKernelHost | null>;
 }
 
+/** 面板级会话选集：字段与 [`selectTimelineSession`] 一一对应。 */
+export type TimelineSessionSelection = ReturnType<typeof selectTimelineSession>;
+
+/**
+ * 面板的会话选集。字段清单与参数编辑器的整会话订阅
+ * （`pianoRoll/panel/panelSessionSubscription.ts`）各自维护，剔除口径见
+ * [`timelineSessionEqual`]。
+ */
+const selectTimelineSession = (state: RootState) => ({
+    autoCrossfadeEnabled: state.session.autoCrossfadeEnabled,
+    showAllTakes: state.session.showAllTakes,
+    autoScrollEnabled: state.session.autoScrollEnabled,
+    autoScrollMode: state.session.autoScrollMode,
+    beats: state.session.beats,
+    bpm: state.session.bpm,
+    clips: state.session.clips,
+    clipFormantStatus: state.session.clipFormantStatus,
+    clipFormantToolWindow: state.session.clipFormantToolWindow,
+    customScalePresets: state.session.customScalePresets,
+    grid: state.session.grid,
+    snapEnabled: state.session.snapEnabled,
+    timelineSnap: state.session.timelineSnap,
+    playheadSec: state.session.playheadSec,
+    pendingPlayheadRevealSec: state.session.pendingPlayheadRevealSec,
+    playheadZoomEnabled: state.session.playheadZoomEnabled,
+    paramEditorSyncTimeline: state.session.paramEditorSyncTimeline,
+    projectSec: state.session.projectSec,
+    paramEditorTimelineClickSelectTrackEnabled:
+        state.session.paramEditorTimelineClickSelectTrackEnabled,
+    primaryTimeUnit: state.session.primaryTimeUnit,
+    playbackRateVersion: state.session.playbackRateVersion,
+    project: state.session.project,
+    rulerLabelSpacingPx: state.session.rulerLabelSpacingPx,
+    secondaryTimeUnit: state.session.secondaryTimeUnit,
+    selectedClipId: state.session.selectedClipId,
+    selectedTrackId: state.session.selectedTrackId,
+    multiSelectionIntentional: state.session.multiSelectionIntentional,
+    showPlayheadTimeInTrackHeader: state.session.showPlayheadTimeInTrackHeader,
+    tempoMap: state.session.tempoMap,
+    tempoMapVisible: state.session.tempoMapVisible,
+    tracks: state.session.tracks,
+});
+
+/**
+ * 高频会话字段的剔除口径：`playheadSec` 在播放时约 30Hz 更新（轮询 / 插件形态的
+ * `transportPushed`），面板有数百个 hook 与子树，若随它重渲染，60Hz 的光标与自动
+ * 滚屏会被 React 提交拖慢 —— 与参数编辑器面板（`panelSessionSubscription.ts`）
+ * 同一条纪律。
+ *
+ * 【为什么 `playheadSec` 仍留在选集里】面板对它的消费只接受"提交值"：标尺的
+ * 播放头位置由内核逐帧命令式驱动（`positionPlayheadFromProps={false}`），右键菜单
+ * 的"播放头是否在片段内"在菜单打开的那次渲染里读取（store 触发的更新被这里
+ * 剔除后，菜单打开本身触发的重渲染仍会拿到打开时刻的值）。电平表同理不在这里：
+ * `trackMeters` 由 `TrackList` 自行订阅 —— 电平条是唯一消费方，整面板不必陪跑。
+ */
+const TIMELINE_VOLATILE_SESSION_KEYS = new Set<keyof TimelineSessionSelection>(["playheadSec"]);
+
+const timelineSessionEqual = (left: TimelineSessionSelection, right: TimelineSessionSelection) => {
+    if (left === right) return true;
+    for (const key of Object.keys(left) as Array<keyof TimelineSessionSelection>) {
+        if (TIMELINE_VOLATILE_SESSION_KEYS.has(key)) continue;
+        if (left[key] !== right[key]) return false;
+    }
+    return true;
+};
+
 export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineStateResult {
     const dispatch = useAppDispatch();
-    const s = useAppSelector(
-        (state: RootState) => ({
-            autoCrossfadeEnabled: state.session.autoCrossfadeEnabled,
-            showAllTakes: state.session.showAllTakes,
-            autoScrollEnabled: state.session.autoScrollEnabled,
-            beats: state.session.beats,
-            bpm: state.session.bpm,
-            clips: state.session.clips,
-            clipFormantStatus: state.session.clipFormantStatus,
-            clipFormantToolWindow: state.session.clipFormantToolWindow,
-            customScalePresets: state.session.customScalePresets,
-            grid: state.session.grid,
-            snapEnabled: state.session.snapEnabled,
-            timelineSnap: state.session.timelineSnap,
-            playheadSec: state.session.playheadSec,
-            pendingPlayheadRevealSec: state.session.pendingPlayheadRevealSec,
-            playheadZoomEnabled: state.session.playheadZoomEnabled,
-            paramEditorSyncTimeline: state.session.paramEditorSyncTimeline,
-            projectSec: state.session.projectSec,
-            paramEditorTimelineClickSelectTrackEnabled:
-                state.session.paramEditorTimelineClickSelectTrackEnabled,
-            primaryTimeUnit: state.session.primaryTimeUnit,
-            playbackRateVersion: state.session.playbackRateVersion,
-            project: state.session.project,
-            rulerLabelSpacingPx: state.session.rulerLabelSpacingPx,
-            secondaryTimeUnit: state.session.secondaryTimeUnit,
-            selectedClipId: state.session.selectedClipId,
-            selectedTrackId: state.session.selectedTrackId,
-            multiSelectionIntentional: state.session.multiSelectionIntentional,
-            showPlayheadTimeInTrackHeader: state.session.showPlayheadTimeInTrackHeader,
-            tempoMap: state.session.tempoMap,
-            tempoMapVisible: state.session.tempoMapVisible,
-            trackMeters: state.session.trackMeters,
-            tracks: state.session.tracks,
-        }),
-        shallowEqual,
-    );
+    const s = useAppSelector(selectTimelineSession, timelineSessionEqual);
     const sessionRef = useRef(store.getState().session);
     useEffect(() => {
         sessionRef.current = store.getState().session;
@@ -448,9 +477,6 @@ export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineState
 
     const [viewportWidth, setViewportWidth] = useState(0);
     const viewportWidthRef = useRef(0);
-    // 竖直视口的帧紧来源：sticky 画布层从这里取 scrollTop（经总线），
-    // React state 仅驱动窗口化等非视觉更新。
-    const scrollTopPxRef = useRef(0);
     useEffect(() => {
         viewportWidthRef.current = viewportWidth;
     }, [viewportWidth]);
@@ -512,8 +538,15 @@ export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineState
         },
         scrollLeft: (): number =>
             kernelHostRef.current?.getViewport().scrollLeft ?? scrollLeftRef.current,
+        scrollTop: (): number => kernelHostRef.current?.getViewport().scrollTop ?? 0,
     });
     const livePxPerSec = React.useCallback(() => liveReadersRef.current.pxPerSec(), []);
+    // 总线 emit 的竖直轴读数：内核模式下竖直滚动由内核自绘（原生 scroller 已删），
+    // scrollTop 只存在于内核视口里。此前这里读一个从未被写入的 ref，总线永远
+    // 广播 scrollTopPx=0 —— 今天的 sticky 图层恰好都不消费它，但总线契约承诺
+    // 该字段是活的（timelineViewportBus 的数据流文档），晚挂载的 sticky 层一旦
+    // 订阅就会画在内容顶端。
+    const liveScrollTopPx = React.useCallback(() => liveReadersRef.current.scrollTop(), []);
 
     /**
      * 立刻把实时滚动值提交给 React（只用于手势结束/静默收尾）。
@@ -565,7 +598,7 @@ export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineState
                 // 新缩放排版的标尺错位。
                 livePxPerSec(),
                 viewportWidthRef.current,
-                scrollTopPxRef.current,
+                liveScrollTopPx(),
                 rowHeightRef.current,
             );
             // 背景网格无需在这里单独通知：它已注册为统一帧提交的图层，上面的
@@ -600,7 +633,7 @@ export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineState
                 commitScrollLeftNow();
             }, 120);
         },
-        [livePxPerSec, commitScrollLeftNow],
+        [livePxPerSec, liveScrollTopPx, commitScrollLeftNow],
     );
 
     /**
@@ -627,7 +660,7 @@ export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineState
                 // 同上：与位置同源（内核真值）。
                 livePxPerSec(),
                 viewportWidthRef.current,
-                scrollTopPxRef.current,
+                liveScrollTopPx(),
                 rowHeightRef.current,
             );
             if (paramEditorSyncTimelineRef.current && !timelineSyncApplyingRef.current) {
@@ -640,7 +673,7 @@ export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineState
                 );
             }
         },
-        [livePxPerSec],
+        [livePxPerSec, liveScrollTopPx],
     );
 
     /**
@@ -960,11 +993,10 @@ export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineState
 
     // ── 统一刻度源（标尺刻度 + 背景网格线）────────────────────────
     // 网格与标尺消费同一份 tick，标尺只渲染其中 showLabel 的部分，因此标尺
-    // 刻度天然是网格线的子集，两者不可能错位（此前两者各用一套步长选择：
-    // 网格走 resolveGridLineSamplingPlan、标尺走 buildRulerTicks，Tempo Map
-    // 下 beat 与像素非线性，必然分叉）。
+    // 刻度天然是网格线的子集，两者不可能错位。
     // 刻度窗口量化：见 `rulerScrollLeft` 的注释。
-    // 步长必须**小于**下游消费者的缓冲（标尺为 max(320, viewportWidth*0.5)），
+    // 步长必须**小于**下游消费者的窗口缓冲（共享公式见
+    // `tickWindow.ts` 的 `tickWindowBufferPx`），
     // 这样即使按量化的位置生成刻度，视口也始终被完整覆盖。
     // 从量化锚点起、按「视口 + 一个步长」取刻度：锚点 ≤ scrollLeft <
     // 锚点 + 步长，因此覆盖区间必然包含真实视口 [scrollLeft, scrollLeft +

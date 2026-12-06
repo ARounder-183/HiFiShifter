@@ -1,11 +1,16 @@
 // Session 同步 reducers。拆自 sessionSlice，按原顺序汇总。
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
 import { isPluginMode } from "../../services/hostCapabilities";
+import {
+    beginGestureReducer,
+    endGestureReducer,
+    flushDeferredSnapshot,
+} from "./sessionSlice/gestureReducers";
+import { beginGestureSession, endGestureSession } from "./gestureSession";
 import type { HistoryRecordSummary, TimelineState } from "../../types/api";
+import type { PendingImportRecord } from "./sessionSlice/types";
 import type {
     ClipFormantAnalysisState,
-    DragDirection,
-    DrawDragDirection,
     EditParam,
     GridSize,
     PitchSnapUnit,
@@ -29,6 +34,11 @@ import {
     type FolderImportOptions,
 } from "../fileBrowser/folderImportOptions";
 import { clampGain } from "../../utils/gainDb";
+import {
+    isPlayheadTimePlacement,
+    resolvePlayheadTimePlacement,
+    type PlayheadTimePlacement,
+} from "./playheadTimePlacement";
 import {
     type ChannelImportPolicy,
     type PenInputSettings,
@@ -81,9 +91,13 @@ import {
     MAX_TRACK_VOLUME,
 } from "./sessionSlice/settings";
 import { clamp, normalizeClipColor } from "./sessionSlice/helpersCore";
+import { applyHostFadeAxesPreviewToClip } from "./fadeAxesPreview";
 import { getClipRateMultiplier, updateActiveTakeFromFlat } from "./sessionSlice/helpersTakes";
 import { initialState } from "./sessionSlice/initialState";
 import { applyClipSyllableAnalysisReducer } from "./sessionSlice/syllableMetadata";
+import { setAutoScrollModeReducer, toggleAutoScrollReducer } from "./sessionSlice/autoScroll";
+import { setRippleScopeReducer, toggleRippleEnabledReducer } from "./sessionSlice/ripple";
+import { cycleDragDirectionReducer, setDragDirectionReducer } from "./sessionSlice/dragDirection";
 import { registerRuntime } from "./sessionSlice/extraReducers/runtime";
 import { registerAudio } from "./sessionSlice/extraReducers/audio";
 import { registerTransport } from "./sessionSlice/extraReducers/transport";
@@ -107,7 +121,11 @@ export type {
     ToolMode,
     TrackInfo,
 } from "./sessionTypes";
-export type { ParamSelectionSnapshot, SessionState } from "./sessionSlice/types";
+export type {
+    ParamSelectionSnapshot,
+    PendingImportRecord,
+    SessionState,
+} from "./sessionSlice/types";
 export {
     undoRemote,
     redoRemote,
@@ -232,6 +250,10 @@ const sessionSlice = createSlice({
         beginInteraction(state) {
             state._interactionLockCount = Math.max(0, state._interactionLockCount) + 1;
             if (isPluginMode()) state._pluginTimelineEpoch += 1;
+            // 交互锁与手势会话是**同一段生命周期**的两个视角：前者给「哪些回包要
+            // 跳过」用（轨道列表、插件纪元等旁路），后者给「快照推迟到何时」用。
+            // 一起入账，才不会出现「锁在但会话不在」的半开状态。
+            beginGestureSession(state, { kind: "interaction" }, state.timelineRevision);
         },
         /**
          * 标记连续交互结束。计数器归零后恢复正常的后端状态同步。
@@ -239,7 +261,19 @@ const sessionSlice = createSlice({
         endInteraction(state) {
             state._interactionLockCount = Math.max(0, state._interactionLockCount - 1);
             if (isPluginMode()) state._pluginTimelineEpoch += 1;
+            const deferred = endGestureSession(state);
+            if (deferred) {
+                // 交互锁已归零，此时落地不再被手势会话挡住。
+                flushDeferredSnapshot(state, deferred);
+            }
         },
+        /**
+         * 开始一次手势会话（任意画布）。参数编辑器用它声明「正在画参数线」，
+         * 从而让 `applyTimelineState` 在笔画期间不落地任何后端快照。
+         */
+        beginGesture: beginGestureReducer,
+        /** 结束一次手势会话；深度归零时落地被推迟的最新快照。 */
+        endGesture: endGestureReducer,
         /** 乐观更新轨道名称（立即反映到 UI，不等后端响应） */
         setTrackName(state, action: PayloadAction<{ trackId: string; name: string }>) {
             const track = state.tracks.find((entry) => entry.id === action.payload.trackId);
@@ -281,6 +315,41 @@ const sessionSlice = createSlice({
                 }));
             }
         },
+        /**
+         * 记下一条「item 已建成、等宿主交付音频」的导入。
+         *
+         * 【为什么按 item 去重】回执可能被重投（视图重连、媒体文档重开）；同一个 item
+         * 记两次会让「导入后规格化」执行两遍，用户看到的是增益被叠了两次。
+         */
+        importPendingAdded(state, action: PayloadAction<PendingImportRecord>) {
+            const index = state.pendingImports.findIndex(
+                (entry) => entry.item === action.payload.item,
+            );
+            if (index >= 0) state.pendingImports[index] = action.payload;
+            else state.pendingImports.push(action.payload);
+            state.status = "Import waiting for the host";
+        },
+        /** 宿主终于认领了它：清掉待定记录（此刻 clip 已经能解析出真 clip id）。 */
+        importReady(state, action: PayloadAction<{ item?: string; clipId?: string }>) {
+            if (!action.payload.item) {
+                state.pendingImports = [];
+                return;
+            }
+            state.pendingImports = state.pendingImports.filter(
+                (entry) => entry.item !== action.payload.item,
+            );
+            state.status = "Import done";
+        },
+        /**
+         * 等太久（60 s）：升级成错误条。
+         *
+         * 【为什么不删记录、不删占位】宿主的 Item 是既成事实，插件没有资格替它撤回；
+         * 能做的只有把「音频没来」这件事说出来，让用户去宿主里重做一次编辑或撤销。
+         */
+        importStalled(state, _action: PayloadAction<{ item?: string }>) {
+            state.error = "import_audio_stalled";
+        },
+
         markProjectEdited(state) {
             markProjectDirty(state.project);
         },
@@ -342,8 +411,19 @@ const sessionSlice = createSlice({
                 Math.min(320, Math.round(Number(action.payload) || 110)),
             );
         },
+        setPlayheadTimePlacement(state, action: PayloadAction<PlayheadTimePlacement>) {
+            if (isPlayheadTimePlacement(action.payload)) {
+                state.playheadTimePlacement = action.payload;
+                // 旧字段跟着走：旧后端 / 旧前端读它时才不会与新的放置策略打架。
+                state.showPlayheadTimeInTrackHeader =
+                    resolvePlayheadTimePlacement(action.payload) === "trackHeader";
+            }
+        },
         setShowPlayheadTimeInTrackHeader(state, action: PayloadAction<boolean>) {
             state.showPlayheadTimeInTrackHeader = Boolean(action.payload);
+            // 【迁移入口】旧调用点（设置页的历史复选框、外部脚本）仍然只给一个布尔：
+            // 打开 = 放到轨道头，关闭 = 回到自动（状态栏），而不是"什么都不显示"。
+            state.playheadTimePlacement = action.payload ? "trackHeader" : "auto";
         },
         setParamEditorSyncTimeline(state, action: PayloadAction<boolean>) {
             state.paramEditorSyncTimeline = Boolean(action.payload);
@@ -748,26 +828,13 @@ const sessionSlice = createSlice({
             if (trackId === currentRootId) return;
             state.visibleReferenceRootTrackIds = [...state.visibleReferenceRootTrackIds, trackId];
         },
-        toggleAutoScroll(state) {
-            state.autoScrollEnabled = !state.autoScrollEnabled;
-        },
+        toggleAutoScroll: toggleAutoScrollReducer,
+        setAutoScrollMode: setAutoScrollModeReducer,
         toggleIgnoreGrouping(state) {
             state.ignoreGrouping = !state.ignoreGrouping;
         },
-        /** 循环波纹编辑模式：off → track → all → off（对应 REAPER 波纹编辑按钮的三态切换）。 */
-        cycleRippleMode(state) {
-            state.rippleMode =
-                state.rippleMode === "off" ? "track" : state.rippleMode === "track" ? "all" : "off";
-        },
-        setRippleMode(state, action: PayloadAction<"off" | "track" | "all">) {
-            if (
-                action.payload === "off" ||
-                action.payload === "track" ||
-                action.payload === "all"
-            ) {
-                state.rippleMode = action.payload;
-            }
-        },
+        toggleRippleEnabled: toggleRippleEnabledReducer,
+        setRippleScope: setRippleScopeReducer,
         toggleGroupDisabledLocal(state, action: PayloadAction<string>) {
             const idx = state.disabledGroupIds.indexOf(action.payload);
             if (idx >= 0) {
@@ -800,6 +867,16 @@ const sessionSlice = createSlice({
             state.showClipPitchOverlay = !state.showClipPitchOverlay;
         },
         /**
+         * 切换「自动写入 Take 音高」（参数编辑器工具栏的 Take 音高互转菜单）。
+         *
+         * 【为什么只是一个布尔翻转】真正生效的判据在插件侧：会话 actor 每 100 ms 读一次
+         * 进程级设置副本，而这个字段落盘后由 `ui_settings_apply` 同步过去。前端这份只负责
+         * 画勾选态与把用户的意图写进设置文件。
+         */
+        toggleReaperAutoTakePitchWrite(state) {
+            state.reaperAutoTakePitchWrite = !state.reaperAutoTakePitchWrite;
+        },
+        /**
          * 切换某参数纵轴标尺的展示单位（倍率 ↔ dB）。
          *
          * 只对支持切换的参数生效（音量 / 动态）；其余参数点击纵轴不应有任何反应，
@@ -823,56 +900,31 @@ const sessionSlice = createSlice({
             );
             state.paramAxisDirections = { ...state.paramAxisDirections, [param]: next };
         },
-        cycleDragDirection(state, action: PayloadAction<"select" | "draw" | "vibrato">) {
-            if (action.payload === "select") {
-                const order: DragDirection[] = ["free", "x-only", "y-only"];
-                const idx = order.indexOf(state.selectDragDirection);
-                state.selectDragDirection = order[(idx + 1) % order.length];
-                return;
-            }
-            const order: DrawDragDirection[] = ["free", "x-only"];
-            if (action.payload === "draw") {
-                const idx = order.indexOf(state.drawDragDirection);
-                state.drawDragDirection = order[(idx + 1) % order.length];
-                return;
-            }
-            const idx = order.indexOf(state.lineVibratoDragDirection);
-            state.lineVibratoDragDirection = order[(idx + 1) % order.length];
-        },
-        setDragDirection(
-            state,
-            action: PayloadAction<{
-                tool: "select" | "draw" | "vibrato";
-                direction: DragDirection | DrawDragDirection;
-            }>,
-        ) {
-            const { tool, direction } = action.payload;
-            if (tool === "select") {
-                if (["free", "x-only", "y-only"].includes(direction)) {
-                    state.selectDragDirection = direction as DragDirection;
-                }
-                return;
-            }
-            if (tool === "draw") {
-                if (["free", "x-only"].includes(direction)) {
-                    state.drawDragDirection = direction as DrawDragDirection;
-                }
-                return;
-            }
-            if (["free", "x-only"].includes(direction)) {
-                state.lineVibratoDragDirection = direction as DrawDragDirection;
-            }
-        },
+        /* 拖动方向的循环 / 直设住在 `./sessionSlice/dragDirection`：每个工具的可用
+           方向集不同，规则与"为什么没有开关"一并写在那里。 */
+        cycleDragDirection: cycleDragDirectionReducer,
+        setDragDirection: setDragDirectionReducer,
         setEdgeSmoothnessPercent(state, action: PayloadAction<number>) {
             state.edgeSmoothnessPercent = clamp(Number(action.payload) || 0, 0, 100);
         },
-        setPlayheadSec(state, action: PayloadAction<number>) {
-            // 【为什么这里是全仓的单一闸门】乐观写播放光标只有这一个入口，而"跳转"
-            // 在非 ARA 宿主里必然失败（`set_transport` 需要 ARA 播放请求）。闸在
-            // 入口上，十几处"先写乐观值再打后端"的调用点就一起被覆盖 —— 否则每一处
-            // 都要自己判一次，而漏掉任何一处都会重现"先跳过去再跳回来"。
-            if (!intentPlayheadSec(state, action.payload)) return;
-            state.playheadLocalAtMs = performance.now();
+        setPlayheadSec: {
+            reducer(state, action: PayloadAction<{ sec: number; atMs: number }>) {
+                // 【为什么这里是全仓的单一闸门】乐观写播放光标只有这一个入口，而"跳转"
+                // 在非 ARA 宿主里必然失败（`set_transport` 需要 ARA 播放请求）。闸在
+                // 入口上，十几处"先写乐观值再打后端"的调用点就一起被覆盖 —— 否则每一处
+                // 都要自己判一次，而漏掉任何一处都会重现"先跳过去再跳回来"。
+                if (!intentPlayheadSec(state, action.payload.sec)) return;
+                state.playheadLocalAtMs = action.payload.atMs;
+            },
+            // 【为什么时间戳走 `prepare`】reducer 必须纯：卫星窗口会重放广播动作
+            // （detachBridge），"同一 action 对象必须得到同一新状态"。此前在 reducer
+            // 里读时钟，两个窗口为同一条跳转算出不同的避让窗口。墙钟（而非
+            // performance.now()）是因为它跨窗口可比 —— 比较对象是轮询采样携带的
+            // 到达时刻（见 transport.ts 的 localWriteRecent），两者必须同一时间基
+            // （与 saveDockPreset 的 createdAtMs 同一模式）。
+            prepare(sec: number) {
+                return { payload: { sec, atMs: Date.now() } };
+            },
         },
         /** 设置/清除待执行的“聚焦播放光标”请求（见 pendingPlayheadRevealSec 注释）。 */
         setPendingPlayheadReveal(state, action: PayloadAction<number | null>) {
@@ -1115,6 +1167,10 @@ const sessionSlice = createSlice({
             if (action.payload.fadeOutS !== undefined) {
                 clip.fadeOutS = Math.min(1, Math.max(-1, Number(action.payload.fadeOutS) || 0));
             }
+            // hostFades 是显示投影，不是持久化字段：本地镜像只服务当前编辑，
+            // 下一次权威 TimelineState 快照会整份替换它。形状补丁还会把本地
+            // dir/S 纠正成后端实际写入的预设轴，保证下一次拖拽从画面上的轴起步。
+            applyHostFadeAxesPreviewToClip(clip, action.payload);
         },
         /** 自动交叉淡化长度（与手动 fade 分离，见 autoCrossfade.ts 的模型说明）。 */
         setClipAutoFades(
@@ -1161,7 +1217,7 @@ const sessionSlice = createSlice({
                 }
             }
         },
-        /** 乐观更新 clip 颜色（立即反映到 UI，后端确认前先行生效�?*/
+        /** 乐观更新 clip 颜色（立即反映到 UI，后端确认前先行生效）。*/
         optimisticUpdateClipColor(
             state,
             action: PayloadAction<{ clipId: string; color: ClipColor }>,
@@ -1267,6 +1323,8 @@ export const {
     setParamBlockFollowPitch,
     beginInteraction,
     endInteraction,
+    beginGesture,
+    endGesture,
     setTrackName,
     setTrackMeters,
     clearTrackMeters,
@@ -1283,6 +1341,7 @@ export const {
     setPrimaryTimeUnit,
     setSecondaryTimeUnit,
     setRulerLabelSpacingPx,
+    setPlayheadTimePlacement,
     setShowPlayheadTimeInTrackHeader,
     setParamEditorSyncTimeline,
     toggleAutoCrossfade,
@@ -1305,9 +1364,10 @@ export const {
     setPitchSnapScale,
     togglePlayheadZoom,
     toggleAutoScroll,
+    setAutoScrollMode,
     toggleIgnoreGrouping,
-    cycleRippleMode,
-    setRippleMode,
+    toggleRippleEnabled,
+    setRippleScope,
     toggleAlwaysShowParamBlocks,
     setAlwaysShowParamBlocks,
     toggleParamEditorSeekPlayhead,
@@ -1315,6 +1375,7 @@ export const {
     toggleClipboardPreview,
     toggleParamValuePopup,
     toggleClipPitchOverlay,
+    toggleReaperAutoTakePitchWrite,
     toggleParamAxisUnit,
     toggleParamAxisDirection,
     setProjectLastSaveFormat,
@@ -1392,6 +1453,9 @@ export const {
     setClipFormantToolWindowPosition,
     closeClipFormantToolWindow,
     bumpParamsEpoch,
+    importPendingAdded,
+    importReady,
+    importStalled,
 } = sessionSlice.actions;
 
 export default sessionSlice.reducer;

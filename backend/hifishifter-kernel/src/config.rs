@@ -460,8 +460,17 @@ pub struct UiSettings {
     pub secondary_time_unit: String,
     #[serde(default = "default_ruler_label_spacing_px")]
     pub ruler_label_spacing_px: u32,
+    /// 旧字段：只作为**迁移来源**保留（读盘时仍要能认出旧配置）。
     #[serde(default = "default_true")]
     pub show_playhead_time_in_track_header: bool,
+    /// 播放光标时间读数的放置位置：`auto` / `toolbar` / `statusBar` /
+    /// `trackHeader` / `hidden`。`None` = 旧配置（前端按旧布尔迁移）。
+    ///
+    /// 【为什么是 Option 而不是带默认值的字符串】"没有这个字段"与"用户选了 auto"
+    /// 是两件事：前者要按旧布尔迁移（轨道头 / 自动），后者是用户明确的决定。
+    /// 用默认值填平这个差别，会让所有老用户的读数从轨道头被悄悄挪到状态栏。
+    #[serde(default)]
+    pub playhead_time_placement: Option<String>,
     #[serde(default = "default_true")]
     pub param_editor_sync_timeline: bool,
     #[serde(default = "default_true")]
@@ -485,6 +494,13 @@ pub struct UiSettings {
     pub playhead_zoom: bool,
     #[serde(default)]
     pub auto_scroll: bool,
+    /// 自动滚屏模式：`"scroll"`（滚动式，实时跟随，默认）/ `"page"`（翻页式，越界翻一页）。
+    ///
+    /// 【为什么必须在这里有字段】`save_ui_settings` 是「读-改-写整个配置文件」：
+    /// 本结构缺字段时前端每次保存都会把它**静默丢弃** —— 用户选完模式重开就回到默认，
+    /// 而症状是"设置偶尔丢失"，极难复现（与 `search` / `file_browser` 同一条约束）。
+    #[serde(default = "default_auto_scroll_mode")]
+    pub auto_scroll_mode: String,
     #[serde(default = "default_true")]
     pub param_editor_seek_playhead: bool,
     #[serde(default = "default_true")]
@@ -497,6 +513,22 @@ pub struct UiSettings {
     /// 只有它还能表达「每个 Clip 原本的音高」。纯展示开关，不进工程。
     #[serde(default = "default_true")]
     pub show_clip_pitch_overlay: bool,
+    /// 「自动写入 Take 音高」：插件里**每一次对音高参数的编辑**是否自动写成 REAPER 的
+    /// take 音高包络（`D_PITCH` 归零、`PITCHENV` 整块替换，与手动转换同一条命令）。
+    ///
+    /// 【为什么默认关闭】它是本仓库里唯一会在用户**没点任何东西**的情况下改写宿主工程
+    /// 数据的开关。自动化的边界只能由用户自己划：默认关、明确打开才生效；关着的时候
+    /// 一个字节都不碰宿主，也不留待办（免得打开开关的一瞬间补写历史编辑）。
+    ///
+    /// 【为什么不在这里判断宿主】字段是纯存储：只有 REAPER 能表达 take 音高
+    /// （其他宿主上 `takePitchBridge` 能力位恒假，消费方自己会短路），把宿主判断塞进
+    /// 配置层会让"这个值是什么"依赖"谁在读它"。
+    ///
+    /// 【为什么消费方读进程级副本而不是这个字段】它由会话 actor 的心跳每 100 ms 读一次，
+    /// 而 `UiSettings` 有几十个字段（含若干 `Value` 与 `Vec`）。见
+    /// [`reaper_auto_take_pitch_write`]。
+    #[serde(default)]
+    pub reaper_auto_take_pitch_write: bool,
     /// 纵轴标尺的展示单位（参数 id → `"ratio"` / `"db"`）。
     ///
     /// 只对音量 / 动态这类线性幅值倍率参数有意义（`1× = 0 dB`）：同一个值既能读成
@@ -633,10 +665,22 @@ pub struct UiSettings {
     pub builtin_vibrato_preset_order: Vec<String>,
     #[serde(default)]
     pub ignore_grouping: bool,
-    /// 波纹编辑（自动跟进）模式：off / track / all（对应 REAPER 的 Ripple Editing）。
-    /// - `off`：关闭（默认）。
-    /// - `track`：仅被编辑的轨道上的后续剪辑一起跟进。
-    /// - `all`：所有轨道上位于编辑点之后的剪辑一起跟进。
+    /// 波纹编辑（自动跟进）总开关。
+    ///
+    /// 【为什么是 `Option<bool>` 而不是 `bool`】它是"这个键在文件里根本不存在"的
+    /// 显式表达 —— 那正是旧配置的形状。旧版把开关与方向压成了一个三值字符串
+    /// `rippleMode`（off / track / all）。若这里用 `#[serde(default)] bool`，
+    /// "用户关掉了它"与"没有这个键"就混成一件事：旧配置里 `rippleMode: "track"`
+    /// （用户是**开着**的）会被读成关闭，升级后用户会发现"我什么都没改，波纹编辑
+    /// 却关了"。`None` 专表示后者，由 `normalize_ripple_mode` 推断成 `Some`，
+    /// 此后永远是 `Some`。
+    #[serde(default)]
+    pub ripple_enabled: Option<bool>,
+    /// 波纹编辑方向：`track`（仅被编辑轨道，默认）/ `all`（全部轨道）。
+    ///
+    /// 【与旧版的区别】这里曾是三值（含 `off`），开关与方向压在一起；
+    /// `normalize_ripple_mode` 会把旧值迁移过来（`off` → 关闭 + 按轨道）。
+    /// 引擎读的是"开关 × 方向"的折算结果，见 `commands/timeline.rs::ripple_settings`。
     #[serde(default = "default_ripple_mode")]
     pub ripple_mode: String,
 
@@ -733,6 +777,18 @@ pub struct UiSettings {
     /// 导入媒体时的声道处理策略（假立体声 → 单声道）。
     #[serde(default)]
     pub channel_import_policy: ChannelImportPolicy,
+    /// take 音高包络里**未识别帧**（辅音、气口、静音）的填充策略。
+    ///
+    /// `"zero"` | `"hold"` | `"bridge"` | `"dry"`，缺省 `"bridge"`。语义见
+    /// [`crate::pitch_bridge::UnvoicedFill`]：宿主包络是**连续控制信号**，把逐帧的
+    /// "这一帧没有音高"写成显式 0 点，等于让宿主的移调器在每个辅音处把比率从 +12
+    /// 拉到 0 再拉回 +12。
+    ///
+    /// 【为什么是字符串而不是 serde 枚举】配置是手可编辑的文本，一个拼写错误不该
+    /// 让整份设置加载失败（与 `ExportSettings` 的既有惯例一致）。解析走
+    /// `UnvoicedFill::from_name`，非法值回退 `bridge`。
+    #[serde(default = "default_unvoiced_pitch_policy")]
+    pub unvoiced_pitch_policy: String,
     /// 记事本（Notebook）设置。
     ///
     /// **后端只做透传存储**：字段语义、取值合法性与默认值都在前端收口
@@ -773,6 +829,20 @@ pub struct UiSettings {
     /// 的共享**（locale / 快捷键 / 主题 / 设备选择仍然共用）。
     #[serde(default)]
     pub dock_plugin: serde_json::Value,
+    /// 移动形态的停靠布局（与 `dock` / `dock_plugin` **同形**，三者互不干扰）。
+    ///
+    /// 【为什么需要第三个槽位】移动端不是"更小的桌面"：390×844 上文件浏览器一开就
+    /// 只剩 134px 给时间轴（实测最小可用宽度是 684px），用户必然把面板全关掉、只留
+    /// 一个标签组。那份布局放到桌面上是"只剩一个面板"，放到插件里是"6 个面板全关"，
+    /// 都不是用户想要的。三个形态各留一份，谁也不覆盖谁。
+    ///
+    /// 判据与 `dock_plugin` 完全一致：**凡是"正确取值取决于视口有多少像素"的设置
+    /// 分形态**；locale / 快捷键 / 主题 / 设备选择仍然共用。
+    ///
+    /// 同样必须在 `editor::settings::DEEP_MERGE_KEYS` 里，否则一次"只改一个行为
+    /// 开关"的部分保存会把 `layout` 子键整块抹掉。
+    #[serde(default)]
+    pub dock_mobile: serde_json::Value,
     /// 插件形态的音乐上下文。
     ///
     /// 【为什么必须存在】REAPER **没有工程调号概念**（`src-tauri/src/import/reaper_import.rs`
@@ -833,6 +903,27 @@ pub fn set_sync_edits_across_takes(enabled: bool) {
     SYNC_EDITS_ACROSS_TAKES.store(enabled, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// 「自动写入 Take 音高」的进程级生效值（默认关闭）。
+///
+/// 与 `SYNC_EDITS_ACROSS_TAKES` / `CHANNEL_IMPORT_POLICY` 同款：由
+/// `ui_settings_apply::apply` 在加载与保存设置时同步。
+///
+/// 【为什么不能直接读 `UiSettings`】消费方是**会话 actor 的心跳**（100 ms 一轮），
+/// 每轮克隆整份设置只为读一个布尔，代价与收益完全不成比例（与
+/// `REAPER_AUTO_TAKE_PITCH` 的自动导入同一条理由）。
+pub static REAPER_AUTO_TAKE_PITCH_WRITE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// 当前是否开启「自动写入 Take 音高」。
+pub fn reaper_auto_take_pitch_write() -> bool {
+    REAPER_AUTO_TAKE_PITCH_WRITE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// 同步「自动写入 Take 音高」的进程级生效值。
+pub fn set_reaper_auto_take_pitch_write(enabled: bool) {
+    REAPER_AUTO_TAKE_PITCH_WRITE.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// 导入声道处理策略的进程级生效值（默认"智能转换"）。
 ///
 /// 与 `LOOP_NEW_CLIPS_DEFAULT` / `SYNC_EDITS_ACROSS_TAKES` 同款：由
@@ -861,6 +952,37 @@ pub fn set_channel_import_policy(policy: &ChannelImportPolicy) {
         .unwrap_or_else(|e| e.into_inner()) = normalized;
 }
 
+/// take 音高包络里未识别帧填充策略的进程级生效值（默认 `bridge`）。
+///
+/// 与 `CHANNEL_IMPORT_POLICY` 同款：由 `ui_settings_apply::apply` 下发，供导出边界
+/// （`pitch_editing::take_pitch_fill_policy`）读取。插件与独立 App 共用同一份
+/// `app_config.json`，因此这一个单元格同时决定两侧的导出行为 —— 不需要第二套机制。
+static UNVOICED_PITCH_POLICY: std::sync::OnceLock<
+    std::sync::RwLock<crate::pitch_bridge::UnvoicedFill>,
+> = std::sync::OnceLock::new();
+
+fn unvoiced_pitch_policy_cell() -> &'static std::sync::RwLock<crate::pitch_bridge::UnvoicedFill> {
+    UNVOICED_PITCH_POLICY
+        .get_or_init(|| std::sync::RwLock::new(crate::pitch_bridge::UnvoicedFill::default()))
+}
+
+/// 读取当前生效的未识别帧填充策略。
+pub fn unvoiced_pitch_policy() -> crate::pitch_bridge::UnvoicedFill {
+    *unvoiced_pitch_policy_cell()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+/// 同步未识别帧填充策略的进程级生效值（**宽松解析**，非法值回退默认）。
+///
+/// 【为什么不做去重、不做校验失败上报】它是一次纯赋值，代价为零；而"配置里写了
+/// `dry`、导出却按 `bridge` 跑"这类不一致没有任何别的信号能暴露出来。
+pub fn set_unvoiced_pitch_policy(value: &str) {
+    *unvoiced_pitch_policy_cell()
+        .write()
+        .unwrap_or_else(|e| e.into_inner()) = crate::pitch_bridge::UnvoicedFill::from_name(value);
+}
+
 /// 测试专用：串行化所有会改写**进程级设置**的测试。
 ///
 /// 这些设置（导入声道策略、Loop 默认值、同步编辑所有 Take…）是进程级单例，
@@ -877,6 +999,19 @@ pub fn channel_policy_test_guard() -> std::sync::MutexGuard<'static, ()> {
 
 fn default_ort_ep() -> String {
     "auto".to_string()
+}
+
+/// take 音高包络未识别帧填充的缺省档位。
+///
+/// 【为什么默认 `bridge`】它是"短间隙插值 + 长可闻间隙 hold"的折中：既消掉辅音处
+/// 的比率跳变，又不在长气口里凭空造出一个谁也没画过的中间调。另外三档取决于素材
+/// 与算法，靠本配置项或 `HIFISHIFTER_TAKE_PITCH_UNVOICED` A/B，不需要重新编译。
+///
+/// 名字取自枚举本身（`as_name`）而不是手写字符串：默认值只能有一个来源。
+fn default_unvoiced_pitch_policy() -> String {
+    crate::pitch_bridge::UnvoicedFill::default()
+        .as_name()
+        .to_string()
 }
 
 /// 导出音频设置（持久化到 app_config.json）
@@ -1645,8 +1780,18 @@ fn default_hifigan_mel_stretch() -> bool {
     true
 }
 
+/// 波纹编辑的出厂**方向**：按轨道。
+///
+/// 【为什么不是"全部轨道"】旧版三值循环里"关闭"的下一个状态就是"按轨道"，用户打开
+/// 开关时期待的就是这个最小作用范围；"全部轨道"会一次推动所有轨道，属于需要显式
+/// 选择的更大动作，不该是默认。
 fn default_ripple_mode() -> String {
-    "off".to_string()
+    "track".to_string()
+}
+
+/// 自动滚屏模式的出厂值：滚动式（与引入翻页式之前的行为逐值一致）。
+fn default_auto_scroll_mode() -> String {
+    "scroll".to_string()
 }
 
 fn default_metronome_gain() -> f64 {
@@ -1734,6 +1879,7 @@ impl Default for UiSettings {
             secondary_time_unit: default_secondary_time_unit(),
             ruler_label_spacing_px: default_ruler_label_spacing_px(),
             show_playhead_time_in_track_header: true,
+            playhead_time_placement: None,
             param_editor_sync_timeline: true,
             param_editor_timeline_click_select_track: true,
             pitch_snap: false,
@@ -1744,10 +1890,13 @@ impl Default for UiSettings {
             param_blocks_visible: false,
             playhead_zoom: false,
             auto_scroll: false,
+            auto_scroll_mode: default_auto_scroll_mode(),
             param_editor_seek_playhead: true,
             show_clipboard_preview: true,
             show_param_value_popup: true,
             show_clip_pitch_overlay: true,
+            // 自动改写用户数据的功能默认关（见字段说明）。
+            reaper_auto_take_pitch_write: false,
             param_axis_units: std::collections::HashMap::new(),
             param_axis_directions: std::collections::HashMap::new(),
             last_project_save_format: default_project_save_format(),
@@ -1782,6 +1931,7 @@ impl Default for UiSettings {
             disabled_vibrato_preset_ids: Vec::new(),
             builtin_vibrato_preset_order: Vec::new(),
             ignore_grouping: false,
+            ripple_enabled: Some(false),
             ripple_mode: default_ripple_mode(),
 
             midi_import_position: default_midi_import_position(),
@@ -1808,9 +1958,11 @@ impl Default for UiSettings {
             sync_edits_across_takes: true,
             render_cache: RenderCacheSettings::default(),
             channel_import_policy: ChannelImportPolicy::default(),
+            unvoiced_pitch_policy: default_unvoiced_pitch_policy(),
             notebook: serde_json::Value::Null,
             dock: serde_json::Value::Null,
             dock_plugin: serde_json::Value::Null,
+            dock_mobile: serde_json::Value::Null,
             plugin_musical_context: PluginMusicalContext::default(),
             pen_input: serde_json::Value::Null,
         }
@@ -1819,6 +1971,12 @@ impl Default for UiSettings {
 
 impl UiSettings {
     /// 规范化分割过渡相关设置，避免损坏/越界的持久化值影响编辑行为。
+    ///
+    /// 【历史命名】本函数早已不只是"分割过渡"：它是**整份 `UiSettings` 的规范化
+    /// 总入口**（`get_ui_settings` / `save_ui_settings` / `ui_settings_snapshot`
+    /// 三条读路径都调它），波纹模式、时间显示、时间轴吸附与自动滚屏模式都在这里
+    /// 收口。新增一个需要"读盘即清洗"的字段时，挂在函数末尾即可，不必去改那 6 个
+    /// 调用点；名字保留是因为重命名会把一次纯机械的改动扩散到整个 crate。
     pub fn normalize_split_transition(&mut self) {
         if !["fade", "overlap"].contains(&self.split_transition_mode.as_str()) {
             self.split_transition_mode = default_split_transition_mode();
@@ -1853,14 +2011,62 @@ impl UiSettings {
             self.split_transition_overlap_crossfade = default_split_transition_overlap_crossfade();
         }
         self.normalize_time_display();
+        self.normalize_playhead_time_placement();
         self.timeline_snap.normalize();
         self.normalize_ripple_mode();
+        self.normalize_auto_scroll_mode();
     }
 
-    /// 规范化波纹编辑模式，避免损坏/未知的持久化值影响编辑行为。
+    /// 规范化波纹编辑设置，并把旧版的三值编码迁移成"开关 + 方向"。
+    ///
+    /// 【迁移规则】
+    /// - 没有 `rippleEnabled` 且 `rippleMode` 是 `track` / `all` → 开关为**开**，
+    ///   方向照旧（旧编码里这两个值就代表开着）；
+    /// - 没有 `rippleEnabled` 且 `rippleMode` 是 `off` / 未知值 → 开关为关，
+    ///   方向回到默认；
+    /// - 已有 `rippleEnabled` → 开关照旧，方向只做值域清洗（未知值 → 默认方向，
+    ///   并把开关落到关 —— 手改坏的配置不该让波纹编辑意外开启）。
     pub fn normalize_ripple_mode(&mut self) {
-        if !["off", "track", "all"].contains(&self.ripple_mode.as_str()) {
-            self.ripple_mode = default_ripple_mode();
+        let legacy_scope = match self.ripple_mode.as_str() {
+            "track" => Some("track"),
+            "all" => Some("all"),
+            _ => None,
+        };
+        self.ripple_enabled = Some(match self.ripple_enabled {
+            // 没有这一项 = 旧配置：三值编码里的 "off" 就是关闭。
+            None => legacy_scope.is_some(),
+            Some(enabled) => enabled && legacy_scope.is_some(),
+        });
+        self.ripple_mode = match legacy_scope {
+            Some(scope) => scope.to_string(),
+            None => default_ripple_mode(),
+        };
+    }
+
+    /// 规范化自动滚屏模式，避免损坏 / 未知的持久化值影响跟随行为。
+    ///
+    /// 前端也有一份归一化（`normalizeAutoScrollMode`）：两处职责不同 —— 这里守住
+    /// 磁盘与插件形态，那里守住水合进 Redux 的那一步。任何一侧缺失，脏值都会在
+    /// "保存一次再读回来"的往返里活下来。
+    pub fn normalize_auto_scroll_mode(&mut self) {
+        if !["scroll", "page"].contains(&self.auto_scroll_mode.as_str()) {
+            self.auto_scroll_mode = default_auto_scroll_mode();
+        }
+    }
+
+    /// 规范化播放光标时间读数的放置位置。
+    ///
+    /// 【为什么非法值置 None 而不是默认值】`None` 是"没有这一项"，前端据此走**旧布尔
+    /// 迁移**；把非法值改写成 `"auto"` 会让一份手改坏的配置把老用户的读数从轨道头
+    /// 挪到状态栏 —— 脏数据不该改变用户的既有选择。
+    pub fn normalize_playhead_time_placement(&mut self) {
+        const VALID: [&str; 5] = ["auto", "toolbar", "statusBar", "trackHeader", "hidden"];
+        if self
+            .playhead_time_placement
+            .as_deref()
+            .is_some_and(|value| !VALID.contains(&value))
+        {
+            self.playhead_time_placement = None;
         }
     }
 
@@ -2176,6 +2382,51 @@ mod tests {
         }
     }
 
+    /// 未识别帧填充策略：缺省 `bridge`、宽松解析、`set` 之后 `get` 立刻反映。
+    #[test]
+    fn unvoiced_pitch_policy_defaults_and_parses_loosely() {
+        let _guard = super::channel_policy_test_guard();
+        let original = super::unvoiced_pitch_policy();
+        assert_eq!(
+            super::default_unvoiced_pitch_policy(),
+            "bridge",
+            "缺省档位必须是 bridge（唯一被论证过的折中）"
+        );
+        for (text, expected) in [
+            ("zero", crate::pitch_bridge::UnvoicedFill::Zero),
+            ("HOLD", crate::pitch_bridge::UnvoicedFill::Hold),
+            (" dry ", crate::pitch_bridge::UnvoicedFill::Dry),
+            ("bridge", crate::pitch_bridge::UnvoicedFill::Bridge),
+            // 手改配置写错一个字母不该让整份设置加载失败，也不该静默换到别的档。
+            ("brodge", crate::pitch_bridge::UnvoicedFill::Bridge),
+            ("", crate::pitch_bridge::UnvoicedFill::Bridge),
+        ] {
+            super::set_unvoiced_pitch_policy(text);
+            assert_eq!(
+                super::unvoiced_pitch_policy(),
+                expected,
+                "配置值 {text:?} 解析错"
+            );
+        }
+        super::set_unvoiced_pitch_policy(original.as_name());
+    }
+
+    /// 旧配置（没有这个键）必须落到 `bridge`，而不是空串或 `zero`。
+    ///
+    /// 【为什么这条比看起来重要】`zero` 是"今天的行为"，把它当缺省会让升级后的
+    /// 用户一个字节的变化都看不到 —— 功能等于没上线；而空串会让 `from_name` 之外
+    /// 的所有读取点拿到一个不存在的档位。
+    #[test]
+    fn a_config_without_the_unvoiced_policy_key_defaults_to_bridge() {
+        let settings: super::UiSettings = serde_json::from_str("{}").expect("deserialize");
+        assert_eq!(settings.unvoiced_pitch_policy, "bridge");
+        assert_eq!(
+            settings.unvoiced_pitch_policy,
+            super::UiSettings::default().unvoiced_pitch_policy,
+            "serde 缺省与 Default 必须一致"
+        );
+    }
+
     #[test]
     fn process_level_policy_round_trips_and_normalizes() {
         let _guard = super::channel_policy_test_guard();
@@ -2281,24 +2532,139 @@ mod tests {
         assert_eq!(migrate("bogus"), "keep");
     }
 
+    /// **放置策略的脏值必须回到"没有这一项"，而不是被改写成默认值。**
+    ///
+    /// 【为什么这条重要】`None` 是"旧配置"，前端据此按旧布尔迁移（轨道头 / 自动）；
+    /// 把非法值改写成 `"auto"` 会让一份手改坏的配置把老用户的读数从轨道头悄悄挪到
+    /// 状态栏 —— 脏数据不该改变用户的既有选择。
+    #[test]
+    fn ui_settings_rejects_an_unknown_playhead_time_placement() {
+        let legacy: UiSettings =
+            serde_json::from_value(serde_json::json!({ "autoCrossfade": true }))
+                .expect("旧配置必须能读");
+        assert_eq!(
+            legacy.playhead_time_placement, None,
+            "缺字段必须读成 None（= 交给前端按旧布尔迁移）"
+        );
+
+        let mut bogus = UiSettings {
+            playhead_time_placement: Some("somewhere".to_string()),
+            ..UiSettings::default()
+        };
+        bogus.normalize_split_transition();
+        assert_eq!(bogus.playhead_time_placement, None, "非法值必须置 None");
+
+        for valid in ["auto", "toolbar", "statusBar", "trackHeader", "hidden"] {
+            let mut settings = UiSettings {
+                playhead_time_placement: Some(valid.to_string()),
+                ..UiSettings::default()
+            };
+            settings.normalize_split_transition();
+            assert_eq!(settings.playhead_time_placement.as_deref(), Some(valid));
+        }
+    }
+
+    #[test]
+    fn ui_settings_normalizes_auto_scroll_mode() {
+        let settings = UiSettings::default();
+        assert_eq!(settings.auto_scroll_mode, "scroll");
+
+        let mut bogus = UiSettings {
+            auto_scroll_mode: "teleport".to_string(),
+            ..UiSettings::default()
+        };
+        bogus.normalize_auto_scroll_mode();
+        assert_eq!(bogus.auto_scroll_mode, "scroll");
+
+        let mut page = UiSettings {
+            auto_scroll_mode: "page".to_string(),
+            ..UiSettings::default()
+        };
+        page.normalize_auto_scroll_mode();
+        assert_eq!(page.auto_scroll_mode, "page");
+    }
+
+    /// 旧配置（没有 autoScrollMode）必须能读；新值必须能原样回写。
+    #[test]
+    fn auto_scroll_mode_round_trips_and_tolerates_missing() {
+        let legacy: UiSettings = serde_json::from_value(serde_json::json!({ "autoScroll": true }))
+            .expect("旧配置必须能读");
+        assert_eq!(legacy.auto_scroll_mode, "scroll");
+        assert!(legacy.auto_scroll);
+
+        let page: UiSettings =
+            serde_json::from_value(serde_json::json!({ "autoScrollMode": "page" }))
+                .expect("新字段必须能读");
+        assert_eq!(page.auto_scroll_mode, "page");
+
+        let encoded = serde_json::to_value(&page).expect("serialize");
+        assert_eq!(encoded["autoScrollMode"], serde_json::json!("page"));
+    }
+
     #[test]
     fn ui_settings_normalizes_ripple_mode() {
         let settings = UiSettings::default();
-        assert_eq!(settings.ripple_mode, "off");
+        assert_eq!(settings.ripple_enabled, Some(false));
+        assert_eq!(settings.ripple_mode, "track");
 
+        // 未知方向：方向回默认，开关落到关（手改坏的配置不该让波纹编辑意外开启）。
         let mut bogus = UiSettings {
             ripple_mode: "sideways".to_string(),
+            ripple_enabled: Some(true),
             ..UiSettings::default()
         };
         bogus.normalize_ripple_mode();
-        assert_eq!(bogus.ripple_mode, "off");
+        assert_eq!(bogus.ripple_enabled, Some(false));
+        assert_eq!(bogus.ripple_mode, "track");
 
-        let mut track_mode = UiSettings {
-            ripple_mode: "track".to_string(),
+        // 合法方向原样保留，开关照旧。
+        let mut all_mode = UiSettings {
+            ripple_mode: "all".to_string(),
+            ripple_enabled: Some(true),
             ..UiSettings::default()
         };
-        track_mode.normalize_ripple_mode();
-        assert_eq!(track_mode.ripple_mode, "track");
+        all_mode.normalize_ripple_mode();
+        assert_eq!(all_mode.ripple_enabled, Some(true));
+        assert_eq!(all_mode.ripple_mode, "all");
+    }
+
+    /// 旧配置（只有一个三值 `rippleMode`）必须被迁移成"开关 + 方向"，
+    /// 且**不能**把用户的"开着"读成"关着"。
+    #[test]
+    fn legacy_ripple_mode_migrates_to_enabled_plus_scope() {
+        let migrate = |value: &str| {
+            let mut settings: UiSettings =
+                serde_json::from_value(serde_json::json!({ "rippleMode": value }))
+                    .expect("旧配置必须能读");
+            assert!(
+                settings.ripple_enabled.is_none(),
+                "旧配置里不该有 rippleEnabled"
+            );
+            settings.normalize_ripple_mode();
+            (settings.ripple_enabled, settings.ripple_mode)
+        };
+        assert_eq!(migrate("off"), (Some(false), "track".to_string()));
+        assert_eq!(migrate("track"), (Some(true), "track".to_string()));
+        assert_eq!(migrate("all"), (Some(true), "all".to_string()));
+        // 手改坏的值：关掉，方向回默认。
+        assert_eq!(migrate("sideways"), (Some(false), "track".to_string()));
+    }
+
+    /// 新配置：关闭时仍要记住方向（重启后打开开关不该被重置成"按轨道"）。
+    #[test]
+    fn new_ripple_settings_keep_scope_while_disabled() {
+        let mut settings: UiSettings = serde_json::from_value(
+            serde_json::json!({ "rippleEnabled": false, "rippleMode": "all" }),
+        )
+        .expect("新配置必须能读");
+        settings.normalize_ripple_mode();
+        assert_eq!(settings.ripple_enabled, Some(false));
+        assert_eq!(settings.ripple_mode, "all");
+
+        // 回写时 rippleEnabled 必须是布尔值而不是 null。
+        let encoded = serde_json::to_value(&settings).expect("serialize");
+        assert_eq!(encoded["rippleEnabled"], serde_json::json!(false));
+        assert_eq!(encoded["rippleMode"], serde_json::json!("all"));
     }
 
     // ── 窗口状态：清洗 / 合并 / 显示器交集校验 ────────────────────────────────
@@ -2917,47 +3283,10 @@ fn load_config(config_dir: &Path) -> AppConfig {
     }
 }
 
-/// 把临时文件原子地替换为目标文件。
-///
-/// 【为什么不能直接 `fs::rename`】Windows 上 rename 拒绝覆盖已存在的目标，因此
-/// 原先的写法必须先 `remove_file` 再 rename —— 那中间的窗口里**目标文件是不存在
-/// 的**。两个进程同时保存（独立 App 与 REAPER 里的插件现在共用这一个文件）时，
-/// 恰好落在窗口里的那次读取会拿不到任何配置，等于用户设置被清空。删除也不原子：
-/// 删掉之后 rename 失败（磁盘满、被杀进程）就只剩 `.bak` 能救。
-///
-/// `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` 是同一卷内的原子替换，正是这里要的语义。
-/// 非 Windows 平台的 `fs::rename` 本身就是原子替换，保持原样。
-fn replace_file_atomically(tmp: &Path, target: &Path) -> std::io::Result<()> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        use windows::core::PCWSTR;
-        use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING};
+use crate::util::replace_file_atomically;
 
-        let wide =
-            |path: &Path| -> Vec<u16> { path.as_os_str().encode_wide().chain(Some(0)).collect() };
-        let tmp_wide = wide(tmp);
-        let target_wide = wide(target);
-        // SAFETY: 两个缓冲区都是 NUL 结尾的宽字符串，且在本调用期间存活。
-        let moved = unsafe {
-            MoveFileExW(
-                PCWSTR(tmp_wide.as_ptr()),
-                PCWSTR(target_wide.as_ptr()),
-                MOVEFILE_REPLACE_EXISTING,
-            )
-        };
-        if moved.is_ok() {
-            return Ok(());
-        }
-        // 目标不存在时 MOVEFILE_REPLACE_EXISTING 也可用，但仍回退一次 rename：
-        // 某些网络/可移动卷上的 MoveFileEx 会失败，而那里的 rename 通常可行。
-        fs::rename(tmp, target)
-    }
-    #[cfg(not(windows))]
-    {
-        fs::rename(tmp, target)
-    }
-}
+// `app_config.json` 的原子写与 `log_settings.json` 共用同一份实现：Windows 的
+// `MoveFileExW` 语义只有一处，两个写盘点不会各自漂移。
 
 /// 配置文件的读-改-写串行化锁（进程内）。
 ///
@@ -3161,6 +3490,29 @@ pub fn load_ui_settings(config_dir: &Path) -> UiSettings {
 /// 将 UI 设置写入 config dir；保留现有配置中的其他字段。
 pub fn save_ui_settings(config_dir: &Path, ui: &UiSettings) {
     update_config(config_dir, |cfg| cfg.ui = ui.clone());
+}
+
+/// 在两层串行化锁内做一次 UI 设置的读-改-写，返回写回的最终值。
+///
+/// 【为什么不是调用方 load → 合并 → save_ui_settings】那样合并基准（load）在
+/// 文件锁**之外**读：插件进程在这中间保存过的 UI 字段会被本进程的旧快照盖掉
+/// —— 正是文件锁要消灭的"偶发、无法复现的设置丢失"。`f` 在锁内收到**当前**
+/// 的 `cfg.ui`（而不是调用方启动时的快照），返回要写回的值；返回值把最终值
+/// 带回调用方，供进程内缓存与"这次真的变了什么"检测使用。
+pub fn update_ui_settings_with(
+    config_dir: &Path,
+    f: impl FnOnce(UiSettings) -> UiSettings,
+) -> UiSettings {
+    let mut result: Option<UiSettings> = None;
+    update_config(config_dir, |cfg| {
+        let next = f(cfg.ui.clone());
+        cfg.ui = next.clone();
+        result = Some(next);
+    });
+    // update_config 的闭包一定被调用一次，因此 result 必为 Some。兜底显式失败
+    // 而不是退回 load_ui_settings：后者会把本次补丁整个丢掉，却仍向前端回
+    // `ok: true`（用户看到"保存成功"但值没变），比报错更难排查。
+    result.expect("update_config must invoke its update closure")
 }
 
 /// 从 config dir 读取导出设置。

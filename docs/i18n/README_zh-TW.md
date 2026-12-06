@@ -15,18 +15,18 @@ HiFiShifter 是一個圖形化人聲編輯與合成工具。它支援多軌道�
 - **三種聲碼器演算法**：nsf-hifigan（PC-NSF-HiFiGAN）、World、VsLib，詳見[演算法](#演算法)。
 - **互操作性**：匯入 REAPER（`.rpp`）與 VocalShifter（`.vshp` / `.vsp`）專案，雙向讀寫 REAPER 與 VocalShifter 剪貼簿；MIDI 可匯入為音高參考塊 / 音高參數 / 速度映射，音訊塊與音高線可匯出為 MIDI。
 - **匯入匯出**：常見音訊 / 視訊格式匯入（視訊檔自動提取音訊軌），專案與分軌匯出為 `wav` / `mp3` / `flac`。
-- **VST3 ARA 外掛與 CLAP 外掛**：除獨立 App 外，另提供 Windows x64 的 VST3 與 CLAP 外掛。VST3 外掛可透過 ARA 在 REAPER 中直接開啟同一套編輯介面：宿主負責片段幾何、BPM 與漸變聲音，HiFiShifter 負責參數曲線，編輯自動套用回宿主。CLAP 外掛是同一套編輯器的插入效果器形態（不與 REAPER 建立 ARA 綁定）。詳見使用手冊的 [外掛](USERMANUAL_zh-TW.md#八vst3-ara-外掛與-clap-外掛reaper)章節。
+- **VST3 ARA 外掛與 CLAP 外掛**：除獨立 App 外，三個平台的安裝包都包含 VST3 與 CLAP 外掛。VST3 外掛可透過 ARA 在 REAPER 中直接開啟同一套編輯介面：宿主負責片段幾何、BPM 與漸變聲音，HiFiShifter 負責參數曲線，編輯自動套用回宿主。CLAP 外掛是同一套編輯器的插入效果器形態（不與 REAPER 建立 ARA 綁定）。詳見使用手冊的 [外掛](USERMANUAL_zh-TW.md#八vst3-ara-外掛與-clap-外掛reaper)章節。
 - **其他**：內建檔案瀏覽器與快速搜尋、記事本、自動備份、多語言介面（简体中文 / 繁體中文 / English / 日本語 / 한국어）、深淺色主題、推理裝置選擇與基準測試。
 
 ## 安裝
 
 從 [Releases](https://github.com/ARounder-183/HiFiShifter/releases) 頁面下載對應作業系統與架構的安裝包：
 
-- **Windows**：NSIS 安裝包（`installer`）或可攜版壓縮包（`portable`），提供 x86_64 與 arm64 架構。
-- **macOS**：未簽名 dmg（Apple Silicon 裝 `arm64`，Intel 裝 `x86_64`）。首次安裝需要手動放行；若提示「檔案已損毀」，請按照[使用手冊](USERMANUAL_zh-TW.md#一安裝)中的步驟處理。
-- **Linux**：AppImage（x86_64 / arm64）。執行需要系統提供 `webkit2gtk-4.1`（Arch/CachyOS、Ubuntu 24.04+、Fedora 39+、Debian 13+ 等均已提供；Ubuntu 22.04 僅有 `webkit2gtk-4.0`，不支援）。
+- **Windows**：NSIS 安裝包（`installer`）或可攜版壓縮包（`portable`），提供 x86_64 與 arm64 架構。安裝包包含獨立 App、VST3/CLAP 外掛與共享模型庫。
+- **macOS**：一個 `macos-universal` 三合一 `.pkg`（Intel 與 Apple Silicon 通用）裝上 `/Applications/HiFiShifter.app`、VST3/CLAP 外掛與共享模型庫；安裝精靈裡可以只勾選需要的外掛格式，App 與模型庫必裝。裝完後 `/Library/Application Support/HiFiShifter` 裡有一份解除安裝包，同版本的 `-uninstaller.pkg` 也會一起發布，一鍵移除 App、外掛、模型庫與快取，不碰專案、音訊檔與你的設定。安裝包未簽名，首次安裝需要手動放行；若提示「檔案已損毀」，請按照[使用手冊](USERMANUAL_zh-TW.md#一安裝)中的步驟處理。
+- **Linux**：依發行版提供原生安裝包（x86_64 / arm64）。Debian/Ubuntu 用 `.deb`：`sudo apt install ./hifishifter*.deb`，或在檔案管理器裡雙擊以軟體中心開啟；Fedora/RHEL 用 `.rpm`：`sudo dnf install ./hifishifter*.rpm`。下載目錄裡是四個套件 —— `hifishifter`（本體與桌面項）、`hifishifter-models`（共享模型庫）、`hifishifter-vst3`、`hifishifter-clap`；一次裝齊即可，外掛裝進 `/usr/lib/vst3` 與 `/usr/lib/clap`，裝完在 DAW 裡重新掃描外掛。卸載用 `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`（模型庫隨後由 `apt autoremove` 清掉）或對應的 `dnf remove`；設定、專案與你自備的模型（`~/.local/share/HiFiShifter/models-user`）不會被刪除。發行版沒有對應的套件時，用可攜包 `-portable.tar.xz`：解壓後 `./install-user.sh` 全部裝進目前使用者（`~/.local`、`~/.vst3`、`~/.clap`，`--yes` 無人值守），`~/.local/bin/hifishifter-uninstall` 卸載；包裡的 AppImage 也可以直接執行。原生套件會宣告相依性；AppImage 與可攜包需要系統自備 `webkit2gtk-4.1`（Arch/CachyOS、Ubuntu 24.04+、Fedora 39+、Debian 13+ 等均已提供；Ubuntu 22.04 僅有 `webkit2gtk-4.0`，不支援）。
 
-**VST3 ARA 外掛與 CLAP 外掛**：Windows x64 另有兩種外掛形態。在 REAPER 裡請以 VST3 外掛作為 ARA 嵌入介面使用（目前僅針對 REAPER 驗證），CLAP 外掛則可作為一般插入效果器。安裝方式、執行依賴與使用限制見使用手冊的 [外掛](USERMANUAL_zh-TW.md#八vst3-ara-外掛與-clap-外掛reaper)章節。
+**VST3 ARA 外掛與 CLAP 外掛**：三個平台都包含兩種外掛形態。在 REAPER 裡請以 VST3 外掛作為 ARA 嵌入介面使用（目前主要針對 REAPER 驗證），CLAP 外掛則可作為一般插入效果器。安裝方式、執行依賴與使用限制見使用手冊的 [外掛](USERMANUAL_zh-TW.md#八vst3-ara-外掛與-clap-外掛reaper)章節。
 
 GPU 加速：Windows 使用 DirectML（DirectX 12），macOS（Apple Silicon）使用 CoreML + WebGPU，Linux x86_64 使用 WebGPU（Dawn/Vulkan），其餘平台回退 CPU。可在應用內 `選項 → 推理裝置` 中切換裝置並執行基準測試。
 
@@ -72,7 +72,7 @@ HiFiShifter 大致分為上部的軌道面板和下部的參數面板：軌道�
 
 ## 常用快捷鍵速查
 
-> 快捷鍵均可在應用內 `選項 → 鍵盤快捷鍵...` 中自訂，下表為預設值；macOS 上 `Ctrl` 對應 `⌘`、`Alt` 對應 `⌥`。
+> 快捷鍵均可在應用內 `選項 → 鍵盤快捷鍵...` 中自訂，下表為預設值；macOS 上 `Ctrl` 對應 `⌘`、`Alt` 對應 `⌥`。macOS 的 Delete 鍵是 `⌫`，預設 Delete / Backspace 快速鍵按 `⌫` 使用（`Fn+Delete` 為向前刪除）。
 
 | 操作                           | 快捷鍵 / 滑鼠                                                |
 | :----------------------------- | :----------------------------------------------------------- |
@@ -184,9 +184,9 @@ git -C soundtouch rev-parse HEAD
 
 #### 模型權重（按需取得）
 
-倉庫裡只提交清單 `backend/src-tauri/resources/models/models.json`（1.5 KB）；151.6 MB 的權重
-作為 release 資產 `models-<清單版本>.zip` 分發（版本號是內容雜湊，取錯版本會在逐檔驗證裡
-立刻失敗）。建置腳本會自動呼叫取權重腳本 —— 它是幂等的，已完整時只做一次目錄掃描：
+倉庫裡只提交清單 `backend/src-tauri/resources/models/models.json`；權重本身作為 release 資產
+`models-<清單版本>.zip` 分發（體積以清單的 `bytes` 為準；版本號是內容雜湊，取錯版本會在
+逐檔驗證裡立刻失敗）。建置腳本會自動呼叫取權重腳本 —— 它是幂等的，已完整時只做一次目錄掃描：
 
 ```bash
 python scripts/setup/fetch-models.py                # 缺就取
@@ -208,7 +208,8 @@ cargo tauri dev
 cargo tauri build
 
 # Linux AppImage（vslib 僅限 Windows，需排除預設 feature）
-cargo tauri build --bundles appimage -- --no-default-features --features onnx
+cargo tauri build --bundles appimage --config tauri.linux.x86_64.conf.json -- --no-default-features --features onnx  # x86_64
+cargo tauri build --bundles appimage -- --no-default-features --features onnx  # arm64 (no dawn resource)
 # 或使用輔助腳本：bash scripts/build/build-linux-appimage.sh
 
 # Windows：合併安裝程式（App + VST3 + 模型庫）+ 可攜版 ZIP
@@ -282,7 +283,7 @@ ONNX Runtime 二進位檔案由 ort crate 在編譯時透過 `download-binaries`
 進階選項：
 
 - 啟動參數 `--log-file=<path>`：將日誌寫入指定路徑；`--log-file=-` 明確關閉檔案日誌。
-- 環境變數 `HIFISHIFTER_LOG=debug`（或 `trace` / `info` / `warn` / `error`）：調整日誌詳細程度。
+- **說明 → 日誌詳細程度** 子選單只有四個單選項（無 / 低 / 中 / 高，預設低），一級選單只顯示一行目前檔位；`HIFISHIFTER_LOG_VERBOSITY` / `--log-verbosity` 用於覆寫，舊 `HIFISHIFTER_LOG` 仍對應四檔。
 - 環境變數 `HIFISHIFTER_LOG_DIR`：覆蓋預設日誌目錄。
 - 環境變數 `HIFISHIFTER_GDK_BACKEND=x11|wayland`：覆蓋 AppImage 預設強制的 `x11`。Wayland 桌面若遇到縮放模糊／輸入法問題，可試試 `wayland`。
 - 環境變數 `HIFISHIFTER_SAFE_GL=1`：GPU 驅動有問題、介面起不來時使用，關閉 WebKit 合成器並強制軟體渲染（能出介面，繪製會變慢）。

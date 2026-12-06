@@ -29,6 +29,7 @@ import type { FrameSpan, ParamSelection } from "../../paramSelection";
 import type { ParamViewSegment } from "../../types";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import type { PointerDeps } from "../pointerDeps";
+import { frontendLog } from "../../../../../services/frontendLog";
 
 /** `handleParamLineDrag` 作用域里的局部量。 */
 type ParamLineLocals = {
@@ -460,7 +461,7 @@ export function handleParamLineNearDrag(
         applyPointerPosition(adjusted.clientX, adjusted.clientY, lastEffectiveSnap);
     };
 
-    const onEnd = async () => {
+    const onEnd = async (cancelled: boolean) => {
         edgeScroll?.stop();
         disposeDragDirKey();
         disposeFineAdjustedPointerState(finePointerState);
@@ -482,12 +483,37 @@ export function handleParamLineNearDrag(
         // 右键换向被执行两次。
         window.removeEventListener("contextmenu", onContextMenuDuringDrag, true);
         window.removeEventListener("mousedown", onMouseDownDuringDrag, true);
+        // 与手势开始处的激活条件保持同一组参数：子轨共振峰差也参与 snap 量化
+        // （上方 50 音分步进），若漏掉它，选择拖拽结束后 snap 高亮会一直挂着，
+        // 直到下一次音高族手势收尾才复位。
         if (
             editParam === "pitch" ||
             isChildPitchOffsetCentsParam(editParam) ||
-            isChildPitchOffsetDegreesParam(editParam)
+            isChildPitchOffsetDegreesParam(editParam) ||
+            isChildFormantOffsetCentsParam(editParam)
         ) {
             onPitchSnapGestureActiveChange?.(false);
+        }
+
+        // OS 取消（pointercancel / 失焦登记的 cancel）：手势不可信 —— **回滚**
+        // 而不是把半截变换写进后端，与自由绘制（freehandPointerDown 的
+        // finishCancel）和块拖拽（paramBlockDrag 的 cancel 分支）同一语义。
+        // 预览阶段已把选区平移过（runPreviewStep 里的 shiftSelectionRanges），
+        // 必须一并还原成按下时的选区；live 覆盖层同样丢弃。
+        if (cancelled) {
+            liveEditOverrideRef.current = null;
+            if (liveEditActiveRef) {
+                liveEditActiveRef.current = false;
+            }
+            selectionRef.current = sel;
+            updateSelectionUi(sel);
+            requestWaveformRepaint();
+            if (paramValuePopupEnabled) {
+                onParamValuePreviewChange?.(null);
+            }
+            setCanvasCursor("grab");
+            invalidate();
+            return;
         }
 
         // 单击（未越过点击死区）：这次手势没有改动任何值 ——
@@ -609,7 +635,7 @@ export function handleParamLineNearDrag(
                             );
                             uploaded = true;
                         } catch (err) {
-                            console.error("[pianoRoll] select-drag upload failed", err);
+                            frontendLog("error", "[pianoRoll] select-drag upload failed", err);
                         } finally {
                             if (liveEditActiveRef) liveEditActiveRef.current = false;
                             bumpRefreshToken();
@@ -622,7 +648,7 @@ export function handleParamLineNearDrag(
                     })();
                 }
             } catch (err) {
-                console.error("[pianoRoll] select-drag commit failed", err);
+                frontendLog("error", "[pianoRoll] select-drag commit failed", err);
                 liveEditOverrideRef.current = null;
                 if (liveEditActiveRef) liveEditActiveRef.current = false;
             }
@@ -666,8 +692,8 @@ export function handleParamLineNearDrag(
         pointerId: pid,
         captureTarget: e.currentTarget,
         onMove,
-        onEnd: () => {
-            void onEnd();
+        onEnd: (reason) => {
+            void onEnd(reason === "cancel");
         },
         extra: [
             { type: "contextmenu", listener: onContextMenuDuringDrag, capture: true },

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 
 
 import { ChevronDownIcon, ChevronUpIcon, MagnifyingGlassIcon } from "@radix-ui/react-icons";
 import { useAppDispatch, useAppSelector } from "../../app/hooks";
-import type { RootState } from "../../app/store";
+import { store, type RootState } from "../../app/store";
 import { useI18n } from "../../i18n/I18nProvider";
 import { selectMergedKeybindings, matchesAnyKeybinding } from "../../features/keybindings";
 import type { Keybinding } from "../../features/keybindings";
@@ -55,7 +55,9 @@ export const QuickSearchPopup: React.FC<QuickSearchPopupProps> = ({ open, onClos
 
     const currentPath = useAppSelector((state: RootState) => state.fileBrowser.currentPath);
     const selectedTrackId = useAppSelector((state: RootState) => state.session.selectedTrackId);
-    const playheadSec = useAppSelector((state: RootState) => state.session.playheadSec);
+    // 注意（订阅纪律，与 App.tsx 同一条）：playheadSec 以 ~30Hz 持续变化，唯一消费方
+    // 是 handleConfirm 的放置动作 —— 在回调内经 store.getState() 现读。订阅会让这个
+    // 常驻组件（关闭时渲染 null，但仍挂载）随播放头移动每帧重渲。
     const quickSearchAutoNormalizeEnabled = useAppSelector(
         (state: RootState) => state.session.quickSearchAutoNormalizeEnabled,
     );
@@ -285,6 +287,7 @@ export const QuickSearchPopup: React.FC<QuickSearchPopupProps> = ({ open, onClos
     const handleConfirm = useCallback(
         (entry: FileEntry) => {
             stopPreview();
+            const { playheadSec } = store.getState().session;
             if (isMidiFile(entry)) {
                 emitImportMidiRequest({
                     path: entry.path,
@@ -305,14 +308,7 @@ export const QuickSearchPopup: React.FC<QuickSearchPopupProps> = ({ open, onClos
             );
             onClose();
         },
-        [
-            dispatch,
-            onClose,
-            playheadSec,
-            quickSearchAutoNormalizeEnabled,
-            selectedTrackId,
-            stopPreview,
-        ],
+        [dispatch, onClose, quickSearchAutoNormalizeEnabled, selectedTrackId, stopPreview],
     );
 
     const focusSearchInput = useCallback(() => {
@@ -331,41 +327,50 @@ export const QuickSearchPopup: React.FC<QuickSearchPopupProps> = ({ open, onClos
         [],
     );
 
+    /*
+     * 结果集缩短（换查询 / 换排序 / 过滤后）时把光标夹回有效区间；否则
+     * aria-activedescendant 会指向不存在的选项，回车也没有可确认的条目。
+     * 键盘处理与渲染共用这份派生值，渲染期就地校正 state（React 的派生状态模式）。
+     */
+    const boundedSelectedIndex = Math.min(selectedIndex, Math.max(0, sortedResults.length - 1));
+    if (boundedSelectedIndex !== selectedIndex) setSelectedIndex(boundedSelectedIndex);
+
     // 键盘事件处理
     const handleKeyDown = useCallback(
         (e: React.KeyboardEvent<HTMLInputElement>) => {
             if (matchKey(e, keybindings["quickSearch.navigate.down"])) {
                 e.preventDefault();
-                setSelectedIndex((prev) => {
-                    const next = Math.min(prev + 1, sortedResults.length - 1);
-                    const entry = sortedResults[next];
-                    if (entry && isAudioFile(entry)) {
-                        playPreview(entry.path);
-                    }
-                    return next;
-                });
+                // 【updater 必须纯】预览是有副作用的调用：StrictMode 下 updater 会被
+                // 调用两次（并发渲染也可能重放），副作用放进 updater 会双触发。
+                // 先算好 next，副作用在 setState 之外执行。无结果时不要预览第 0 项，
+                // 也不要把选中项写成 -1（结果回来后会指向不存在的 DOM）。
+                if (sortedResults.length === 0) return;
+                const next = Math.min(boundedSelectedIndex + 1, sortedResults.length - 1);
+                const entry = sortedResults[next];
+                if (next !== boundedSelectedIndex && entry && isAudioFile(entry)) {
+                    playPreview(entry.path);
+                }
+                setSelectedIndex(next);
             } else if (matchKey(e, keybindings["quickSearch.navigate.up"])) {
                 e.preventDefault();
-                setSelectedIndex((prev) => {
-                    const next = Math.max(prev - 1, 0);
-                    const entry = sortedResults[next];
-                    if (entry && isAudioFile(entry)) {
-                        playPreview(entry.path);
-                    }
-                    return next;
-                });
+                if (sortedResults.length === 0) return;
+                const next = Math.max(boundedSelectedIndex - 1, 0);
+                const entry = sortedResults[next];
+                if (next !== boundedSelectedIndex && entry && isAudioFile(entry)) {
+                    playPreview(entry.path);
+                }
+                setSelectedIndex(next);
             } else if (matchKey(e, keybindings["quickSearch.preview"])) {
                 // 预览试听（仅当有结果时）
-                if (sortedResults.length > 0) {
+                const entry = sortedResults[boundedSelectedIndex];
+                if (entry) {
                     e.preventDefault();
-                    const entry = sortedResults[selectedIndex];
-                    if (entry) handlePreview(entry);
+                    handlePreview(entry);
                 }
             } else if (matchKey(e, keybindings["quickSearch.confirm"])) {
                 e.preventDefault();
-                if (sortedResults.length > 0 && sortedResults[selectedIndex]) {
-                    handleConfirm(sortedResults[selectedIndex]);
-                }
+                const entry = sortedResults[boundedSelectedIndex];
+                if (entry) handleConfirm(entry);
             } else if (matchKey(e, keybindings["quickSearch.close"])) {
                 e.preventDefault();
                 stopPreview();
@@ -374,7 +379,7 @@ export const QuickSearchPopup: React.FC<QuickSearchPopupProps> = ({ open, onClos
         },
         [
             sortedResults,
-            selectedIndex,
+            boundedSelectedIndex,
             handlePreview,
             handleConfirm,
             onClose,
@@ -389,9 +394,9 @@ export const QuickSearchPopup: React.FC<QuickSearchPopupProps> = ({ open, onClos
     useEffect(() => {
         if (!listRef.current) return;
         const items = listRef.current.querySelectorAll("[data-qs-item]");
-        const activeItem = items[selectedIndex] as HTMLElement | undefined;
+        const activeItem = items[boundedSelectedIndex] as HTMLElement | undefined;
         activeItem?.scrollIntoView({ block: "nearest" });
-    }, [selectedIndex]);
+    }, [boundedSelectedIndex]);
 
     // 清理 debounce
     useEffect(
@@ -413,7 +418,9 @@ export const QuickSearchPopup: React.FC<QuickSearchPopupProps> = ({ open, onClos
     const hasResults = !noFolder && query.trim() !== "" && !loading && sortedResults.length > 0;
     // 键盘选中项的 aria-activedescendant 指针（无结果时不挂，避免指向不存在的 id）。
     const activeDescendantId =
-        hasResults && sortedResults[selectedIndex] ? optionId(selectedIndex) : undefined;
+        hasResults && sortedResults[boundedSelectedIndex]
+            ? optionId(boundedSelectedIndex)
+            : undefined;
 
     return (
         <>
@@ -432,9 +439,18 @@ export const QuickSearchPopup: React.FC<QuickSearchPopupProps> = ({ open, onClos
                 className="fixed z-99999 flex flex-col"
                 style={{
                     left: position.x,
-                    top: position.y,
+                    /*
+                     * 【为什么 top 是 max() 而不是裸数字】`getQuickSearchInitialPosition`
+                     * 把弹窗夹在 `[0, viewportHeight - 高度]` 之间，于是"贴近顶部"是
+                     * 一个合法结果 —— 而移动端的视口从状态栏底下开始（边到边）。
+                     * 直接用它会让搜索框落在状态栏下方：既被系统栏盖住、又因为系统栏
+                     * 吃掉触摸而点不到输入框。`max()` 让安全区成为下界，桌面形态下
+                     * `--qt-safe-top` 不存在、取 0px，行为与引入这行之前完全相同。
+                     */
+                    top: `max(${position.y}px, var(--qt-safe-top, 0px))`,
                     width: QUICK_SEARCH_POPUP_WIDTH,
-                    maxHeight: QUICK_SEARCH_POPUP_HEIGHT,
+                    // 高度同理：不能超出"可视高度减去上下安全区"。
+                    maxHeight: `min(${QUICK_SEARCH_POPUP_HEIGHT}px, calc(100dvh - var(--qt-safe-top, 0px) - var(--qt-safe-bottom, 0px)))`,
                     background: "var(--qt-panel)",
                     border: "1px solid var(--qt-border)",
                     borderRadius: "var(--qt-radius-lg)",
@@ -567,10 +583,10 @@ export const QuickSearchPopup: React.FC<QuickSearchPopupProps> = ({ open, onClos
                                     data-qs-item
                                     id={optionId(index)}
                                     role="option"
-                                    aria-selected={index === selectedIndex}
+                                    aria-selected={index === boundedSelectedIndex}
                                     className={[
                                         "flex items-center gap-1.5 px-2 py-[4px] cursor-pointer text-qt-xs",
-                                        index === selectedIndex
+                                        index === boundedSelectedIndex
                                             ? "bg-[color-mix(in_oklab,var(--qt-highlight)_25%,transparent)]"
                                             : "hover:bg-[color-mix(in_oklab,var(--qt-highlight)_10%,transparent)]",
                                         previewingPath === entry.path

@@ -351,6 +351,26 @@ export function AppTooltipProvider({
             ) != null;
 
         const tooltipObserver = new MutationObserver((mutations) => {
+            // 【剪枝必须排在菜单早退之前】被跳过的那一批 removedNodes 不会再来
+            // 第二次（发布方从不撤销注册），元素与 ReactNode 就成了永久孤儿 ——
+            // 而"菜单打开着"恰好是编辑密度最高的时刻。先回收，再处理浮标自身。
+            for (const mutation of mutations) {
+                if (mutation.type === "childList" && mutation.removedNodes.length > 0) {
+                    // 富内容注册表的剪枝：发布方只负责"发布"，不负责"撤销"——
+                    // 元素从 DOM 移除（如删除带旗标的 tempo 点）后，注册表里的
+                    // Element 键与 ReactNode 内容就成了强引用的孤儿，持续累积。
+                    // 观察器恰好已经看着整棵树，这里顺带回收。
+                    // 【 isConnected 而非"被移除即删"】同一帧内的"摘下再挂回"
+                    // （reparent）在回调触发时已重新连上，不能误删其注册内容。
+                    for (const node of mutation.removedNodes) {
+                        if (!(node instanceof Element) || node.isConnected) continue;
+                        customContentByElement.delete(node);
+                        for (const child of node.querySelectorAll("[data-hs-rich-tooltip]")) {
+                            customContentByElement.delete(child);
+                        }
+                    }
+                }
+            }
             // 菜单挂载/卸载属于结构变化 —— 浮标必须【立即】消失，
             // 不能等下一次指针移动才触发 updateFromEvent 清理。
             if (currentElement && hasOpenMenuNow()) {

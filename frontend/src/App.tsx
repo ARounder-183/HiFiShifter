@@ -7,16 +7,16 @@ import {
     useRef,
     useState,
     useSyncExternalStore,
-    type ReactNode,
 } from "react";
-import { Flex, Button } from "@radix-ui/themes";
+import { Flex } from "@radix-ui/themes";
 import { MenuBar } from "./components/layout/MenuBar";
 import { ActionBar } from "./components/layout/ActionBar";
+import { ToolbarStrip } from "./components/layout/toolbar/ToolbarStrip";
 import { HostLinkPanel } from "./features/hostLink/HostLinkPanel";
 import { HostAudioNotice } from "./features/ara/HostAudioNotice";
 import { useSyllableAnalysisEvents } from "./features/session/useSyllableAnalysisEvents";
 import { PluginApplyStatus } from "./features/ara/PluginApplyStatus";
-import { HostLinkExportControl } from "./features/hostLink/HostLinkExportControl";
+import { CaptureHostLinkExportControl } from "./features/hostLink/HostLinkExportControl";
 import { getPluginApplySnapshot, subscribePluginApply } from "./features/ara/pluginApplyStore";
 import { listen as listenHostEvent } from "./services/hostEvents";
 import {
@@ -25,6 +25,7 @@ import {
 } from "./features/session/sessionSlice/extraReducers/transport";
 import { getPluginHost } from "./services/pluginHost";
 import {
+    completePendingImport,
     importAudioAtPosition,
     importMultipleAudioAtPosition,
 } from "./features/session/thunks/importThunks";
@@ -55,13 +56,9 @@ import { useSaveProjectAsNotice } from "./features/session/useSaveProjectAsNotic
 import { useSaveVersionConflictActions } from "./features/session/useSaveVersionConflictActions";
 import { webApi } from "./services/webviewApi";
 import { settingsApi } from "./services/api/settings";
-import { fileBrowserApi } from "./services/api/fileBrowser";
 import { clipboardErrorKey } from "./utils/clipboardError";
 import { resolveStatusText } from "./utils/statusText";
 import {
-    closeVocalShifterSkippedFilesDialog,
-    closeReaperSkippedFilesDialog,
-    closeSaveVersionConflictDialog,
     fetchTimeline,
     refreshRuntime,
     loadUiSettings,
@@ -83,6 +80,7 @@ import {
     openReaperFromDialog,
     importAudioFromPath,
     saveProjectRemote,
+    importStalled,
     setTrackMeters,
     setVslibAvailable,
     setPlaybackRenderingState,
@@ -90,12 +88,12 @@ import {
     addTrackRemote,
     duplicateTrackRemote,
     removeTrackRemote,
-    replaceClipSourceRemote,
     setTrackStateRemote,
     cycleDragDirection,
     persistUiSettings,
 } from "./features/session/sessionSlice";
 import { resolveTransportShortcutCommand } from "./features/session/transportShortcuts";
+import { resolveDragDirectionTool } from "./features/session/dragDirection";
 import * as toolModeThunks from "./features/session/thunks/toolModeThunks";
 import { useI18n } from "./i18n/I18nProvider";
 import { useClipPitchDataListener } from "./hooks/useClipPitchDataListener";
@@ -107,6 +105,7 @@ import { ParamDataLoadingChip } from "./components/layout/ParamDataLoadingChip";
 import { AppStatusProgressChips } from "./components/layout/AppStatusProgressChips";
 import { ParamBlockAnalysisStatus } from "./components/layout/pianoRoll/panel/ParamBlockAnalysisStatus";
 import { ParamBlockFeedbackChip } from "./components/layout/pianoRoll/panel/ParamBlockFeedbackChip";
+import { PlayheadTimeReadoutSlot } from "./components/layout/transport/PlayheadTimeReadoutSlot";
 import { appStatusProgressBus } from "./utils/appStatusProgressBus";
 const FileBrowserPanel = lazy(() =>
     import("./components/layout/FileBrowserPanel").then((module) => ({
@@ -120,6 +119,8 @@ const AppearanceSettingsPanel = lazy(() =>
 );
 import { UndoHistoryPanel } from "./components/layout/UndoHistoryPanel";
 import { DockRoot } from "./components/dock/DockRoot";
+import { AppChrome } from "./shell/AppChrome";
+import { DesktopChrome } from "./shell/DesktopChrome";
 import { registerBuiltinPanels } from "./components/dock/registerBuiltinPanels";
 import { attachBuiltinPanelComponents } from "./components/dock/attachBuiltinPanelComponents";
 import {
@@ -165,9 +166,6 @@ const NotebookErrorBoundary = lazy(() =>
     })),
 );
 import { ImportProjectDialog } from "./components/layout/ImportProjectDialog";
-import { AppDialog } from "./ui/Dialog";
-import { useFrameCommitter, useWheelStepAccumulator } from "./ui/useFrameCommit";
-import { useNonPassiveWheel } from "./utils/useNonPassiveWheel";
 import { AppStatusChip } from "./ui";
 import type { AppStatusTone } from "./ui/StatusChip";
 import { QuickSearchPopup } from "./components/layout/QuickSearchPopup";
@@ -175,6 +173,14 @@ import { FolderImportHost } from "./components/layout/FolderImportHost";
 import { useKeybindings } from "./features/keybindings/useKeybindings";
 import { selectMergedKeybindings } from "./features/keybindings/keybindingsSlice";
 import { beginHoldRepeat } from "./features/keybindings/holdRepeat";
+import { ProjectLibrarySheet } from "./components/layout/ProjectLibrarySheet";
+import { useEditTelemetryFlush } from "./shell/useEditTelemetryFlush";
+import { appForm } from "./services/hostDetect";
+import {
+    DEFAULT_DISPATCH,
+    MOBILE_DISPATCH,
+    type ActionDispatchContext,
+} from "./features/keybindings/dispatchContext";
 import {
     ACTION_TO_EDIT_OP,
     PARAM_BLOCK_ACTION_TO_OP,
@@ -184,7 +190,17 @@ import {
     resolvePasteRoute,
     type EditOpChannel,
 } from "./features/keybindings/focusRouting";
-import { installFocusSurfaceTracking, getActiveSurface } from "./features/uiFocus/focusSurface";
+import {
+    installFocusSurfaceTracking,
+    getActiveSurface,
+    type EditSurfaceId,
+} from "./features/uiFocus/focusSurface";
+import {
+    installWindowEventBridge,
+    KEYBINDING_ACTION_EVENT,
+} from "./features/dock/windowEventBridge";
+import { installTimelineViewportBridge } from "./utils/timelineViewportBridge";
+import { setActiveEditorWindow } from "./features/session/interactionSlice";
 import {
     classifyHostKeyRelay,
     collectOwnedStrokes,
@@ -206,19 +222,17 @@ import { runConfirmedExitClose } from "./confirmedExitClose";
 import { createWindowCloseGuard } from "./windowCloseGuard";
 import { paramsApi } from "./services/api";
 import { coreApi } from "./services/api/core";
-import type { SourceFileChange, SourceFileMatchCandidate } from "./services/api/timeline";
+import { AppDialogs } from "./components/layout/AppDialogs";
+import { useSourceFileMonitor } from "./features/session/useSourceFileMonitor";
+import { useExternalFileEvents } from "./features/session/useExternalFileEvents";
+import type {
+    ExternalFileActionKind,
+    ImportMidiRequestDetail,
+} from "./features/session/projectOpenEvents";
 import { waveformMipmapStore } from "./utils/waveformMipmapStore";
 import { projectApi, type AutoBackupSettings } from "./services/api/project";
 import type { ParamFramesPayload, ProcessorParamDescriptor } from "./types/api";
-import {
-    IMPORT_MIDI_PATH_EVENT,
-    IMPORT_PROJECT_PICK_EVENT,
-    OPEN_PROJECT_PATH_EVENT,
-    type ExternalFileActionDetail,
-    type ExternalFileActionKind,
-    type ImportMidiRequestDetail,
-} from "./features/session/projectOpenEvents";
-import { detectExternalPathAction } from "./components/layout/timeline/dnd";
+import { useExternalProjectOpen } from "./features/session/useExternalProjectOpen";
 import type { MessageKey } from "./i18n/messages";
 import { useAutoBackupScheduler } from "./hooks/useAutoBackupScheduler";
 import { useClipFormantStatusListener } from "./hooks/useClipFormantStatusListener";
@@ -265,6 +279,7 @@ const statusKey: Record<string, string> = {
     "VocalShifter imported with skipped files": "vs_import_skipped_header",
     // 播放/停止传输状态
     "Playing original": "status_playing_original",
+    "Playback requested": "status_playback_requested",
     "Play original failed": "status_play_original_failed",
     "Stopping audio...": "status_stopping_audio",
     "Audio stopped": "status_audio_stopped",
@@ -274,7 +289,9 @@ const statusKey: Record<string, string> = {
     "Dropped audio imported": "status_dropped_audio_imported",
     "Clips duplicated": "status_clips_duplicated",
     "Clip edit rejected": "status_clip_edit_rejected",
+    "Track edit rejected": "status_track_edit_rejected",
     "Import done": "status_import_done",
+    "Import waiting for the host": "status_import_waiting_host",
     "Import failed": "status_import_failed",
     "Import audio failed": "status_import_audio_failed",
     "Project imported": "status_project_imported",
@@ -338,6 +355,8 @@ const errorCodeKey: Record<string, string> = {
     import_parse_failed: "vs_import_parse_failed",
     /* 前端合成码：音频导入 fulfilled 但 ok=false（原版只写灰色 status，失败不可辨） */
     import_audio_failed: "status_import_audio_failed",
+    /* 前端合成码：待定导入 60 s 仍未被宿主认领（见 import_stalled 事件） */
+    import_audio_stalled: "status_import_audio_stalled",
     // Take 操作被拒绝 / 失败（sessionSlice 以原文写入 error 通道）
     "Take switch rejected": "status_take_switch_rejected",
     "Take cycle rejected": "status_take_cycle_rejected",
@@ -349,18 +368,14 @@ const errorCodeKey: Record<string, string> = {
     "Remove take failed": "status_remove_take_failed",
     "Rename take failed": "status_rename_take_failed",
     "Take channel mode rejected": "status_take_channel_mode_rejected",
+    // 打开 / 导入工程与通用 thunk 的兜底失败文案（sessionSlice 写入 error 通道的
+    // 原文；payload.error 存在时写的是后端原因，走上面的码映射或原样展示）
+    "Open project failed": "status_open_failed",
+    "Import project failed": "status_import_project_failed",
+    "Import VocalShifter failed": "status_import_vocalshifter_failed",
+    "Import Reaper failed": "status_import_reaper_failed",
+    "Request failed": "status_request_failed",
 };
-
-// 这些状态表示工程内容刚被替换/导入，需立即执行一次缺失媒体检测，
-// 不依赖窗口 focus（例如启动时通过命令行打开工程时窗口可能一直保持聚焦）。
-const SOURCE_FILE_CHECK_TRIGGER_STATUSES = new Set([
-    "Project opened",
-    "Project imported",
-    "VocalShifter project imported",
-    "Reaper project imported",
-    "Pasted VocalShifter clipboard data",
-    "Pasted Reaper clipboard data",
-]);
 
 const DEFAULT_AUTO_BACKUP_SETTINGS: AutoBackupSettings = {
     saveOnSaveEnabled: true,
@@ -370,203 +385,53 @@ const DEFAULT_AUTO_BACKUP_SETTINGS: AutoBackupSettings = {
         "<ProjectFolder>/HiFiShifter Backup/<ProjectName>_%Y-%m-%d-%H-%M-%S.hshp",
 };
 
-type SourceFileChangeAction =
-    "pending" | "processing" | "ignored" | "reloaded" | "replaced" | "failed";
+/**
+ * 两轮电平载荷的内容是否完全一致（键集合与每键三个字段）。
+ *
+ * 【为什么是逐字段比较而不是 JSON.stringify】captureStore 的载荷是定键序的 IPC
+ * 对象，序列化即内容指纹；这里的键来自后端 HashMap 的迭代序（engine.rs 的
+ * `meter_state` 每轮重建），序列化结果随顺序抖动，会把"内容相同"误判成"变了"。
+ * 键数量 + 逐键字段比较与顺序无关。缺少的一侧按"内容变了"处理（undefined ≠ any）。
+ */
+function sameMeterContents(
+    previous: Record<string, import("./features/session/sessionTypes").TrackMeterInfo>,
+    next: Record<string, import("./features/session/sessionTypes").TrackMeterInfo>,
+): boolean {
+    const previousIds = Object.keys(previous);
+    if (previousIds.length !== Object.keys(next).length) {
+        return false;
+    }
+    return previousIds.every((trackId) => {
+        const a = previous[trackId];
+        const b = next[trackId];
+        return (
+            b !== undefined &&
+            a.peakLinear === b.peakLinear &&
+            a.maxPeakLinear === b.maxPeakLinear &&
+            a.clipped === b.clipped
+        );
+    });
+}
 
-type SourceFileChangedItem = SourceFileChange & {
-    action: SourceFileChangeAction;
-    /** 重新加载成功后实际使用的新文件路径。 */
-    reloadedPath?: string;
-    /** 已修改文件是否已经尝试过“重新加载”。之后按钮转为“替换”。 */
-    reloadAttempted?: boolean;
-    /** 搜索得到的候选文件（哈希完全匹配项排在前面）。 */
-    candidates?: SourceFileMatchCandidate[];
-    /** 用户在候选列表中当前选中的路径。 */
-    selectedCandidatePath?: string;
+/**
+ * 移动外壳派发动作时用的**合成按键**。
+ *
+ * 【为什么需要一个假的 stroke】动作的派发器（`handleKeybindingAction`）签名要求一个
+ * 按键，因为它需要知道"用户按的是哪个键"来决定要不要把这次操作让给宿主
+ * （见 `hostKeyRelay`）。移动端没有按键 —— 而这个入口**永远不需要让路**：插件形态
+ * 不可能跑在移动端（插件由 DAW 加载，DAW 只在桌面）。
+ *
+ * 用一个显式的 `"__mobile__"` 而不是随便造一个 `"Space"`：万一将来有按 code 分支的
+ * 逻辑，它读到的会是一个一眼能看出"这不是键盘"的值，而不是一个会被误当成空格键的
+ * 字符串。
+ */
+const MOBILE_ACTION_STROKE: HostKeyStroke = {
+    code: "__mobile__",
+    ctrl: false,
+    shift: false,
+    alt: false,
+    meta: false,
 };
-
-function normalizeSourceFileChanges(rawChanges: SourceFileChange[]): SourceFileChange[] {
-    const seen = new Set<string>();
-    return rawChanges.filter((change) => {
-        if (!change || typeof change.source_path !== "string" || !change.source_path.trim()) {
-            return false;
-        }
-        if (change.change !== "deleted" && change.change !== "modified") return false;
-        const key = `${change.source_path}::${change.change}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-    });
-}
-
-function markMissingSourceFilesUnavailable(changes: SourceFileChange[]): void {
-    for (const change of changes) {
-        if (change.change === "deleted") {
-            waveformMipmapStore.markUnavailable(change.source_path);
-        }
-    }
-}
-
-function resetSourceFileItemToPending(item: SourceFileChangedItem): SourceFileChangedItem {
-    return {
-        ...item,
-        action: "pending",
-        reloadedPath: undefined,
-        reloadAttempted: false,
-    };
-}
-
-interface WheelSelectProps {
-    value: string;
-    onValueChange: (value: string) => void;
-    disabled?: boolean;
-    className?: string;
-    children: ReactNode;
-}
-
-/**
- * 支持滚轮调整选项的下拉框（原生 `<select>` 外观，Qt 风格的表单行用它）。
- *
- * 【为什么不再手写滚轮监听】`ui/Select.tsx` 是滚轮换项能力的**唯一**实现所在地，
- * `ui/useFrameCommit.ts` 记录了真实事故："滚轮每格一次提交 → 同步 Tauri 命令打满
- * UI 线程 → Windows 判定未响应（5s 消息泵饥饿）"。这里的旧实现逐格立即提交、
- * 也没有手势累积，是能力层之外的第二份实现。现在复用同一套
- * `useNonPassiveWheel` + `useFrameCommitter` + `useWheelStepAccumulator`：
- * 每帧最多提交一次，连续 N 格一次走到位，同时保留原生 select 的排版。
- */
-function WheelSelect({ value, onValueChange, disabled, className, children }: WheelSelectProps) {
-    const committer = useFrameCommitter(onValueChange);
-    const accumulator = useWheelStepAccumulator<string>();
-    const setWheelTarget = useNonPassiveWheel<HTMLSelectElement>((event) => {
-        if (disabled) return;
-        const select = event.currentTarget as HTMLSelectElement | null;
-        if (!select) return;
-        const values = Array.from(select.options, (option) => option.value);
-        if (values.length <= 1 || !Number.isFinite(event.deltaY) || event.deltaY === 0) return;
-        // 先接管这次滚轮（阻止祖先滚动），再算值 —— 算不出下一格时也不该滚动容器。
-        event.preventDefault();
-        event.stopPropagation();
-        const next = accumulator.advance(value, (base) => {
-            const from = values.indexOf(base);
-            if (from < 0) return base;
-            const direction = event.deltaY > 0 ? 1 : -1;
-            return values[from + direction] ?? base;
-        });
-        if (next !== value) committer.schedule(next);
-    });
-
-    return (
-        <select
-            ref={setWheelTarget}
-            value={value}
-            disabled={disabled}
-            className={className}
-            onChange={(event) => onValueChange(event.target.value)}
-        >
-            {children}
-        </select>
-    );
-}
-
-/** 若条目保留着候选列表但没有当前选择，则默认选回第一个候选。 */
-function defaultSelectedCandidatePath(item: SourceFileChangedItem): SourceFileChangedItem {
-    if (item.selectedCandidatePath) return item;
-    const first = item.candidates?.[0]?.path;
-    return first ? { ...item, selectedCandidatePath: first } : item;
-}
-
-function mergeLatestSourceFileChanges(
-    items: SourceFileChangedItem[],
-    rawChanges: SourceFileChange[],
-): SourceFileChangedItem[] {
-    const rawByClipId = new Map(rawChanges.map((change) => [change.clip_id, change]));
-    const rawByPath = new Map(rawChanges.map((change) => [change.source_path, change]));
-    const consumedClipIds = new Set<string>();
-
-    const merged: SourceFileChangedItem[] = items.map((item) => {
-        // 优先按 clip_id 匹配：即使替换后路径从 A 变为 B/C，也仍然属于同一项目。
-        const latest =
-            rawByClipId.get(item.clip_id) ??
-            rawByPath.get(item.source_path) ??
-            (item.reloadedPath ? rawByPath.get(item.reloadedPath) : undefined);
-        if (!latest) return item;
-        consumedClipIds.add(latest.clip_id);
-
-        const handled = item.action === "reloaded" || item.action === "replaced";
-        if (latest.change === "deleted") {
-            if (item.action === "ignored") {
-                return { ...item, change: "deleted", reloadedPath: undefined };
-            }
-            if (handled) {
-                // 替换/重新加载后的文件又失效了：回到原始文件缺失状态。
-                return resetSourceFileItemToPending({
-                    ...item,
-                    change: "deleted",
-                });
-            }
-            return {
-                ...item,
-                change: "deleted",
-                action: "pending",
-            };
-        }
-
-        // latest.change === "modified"
-        if (item.action === "ignored") {
-            return { ...item, change: "modified", reloadedPath: undefined };
-        }
-        if (handled) {
-            // 已处理文件再次被修改：重新变为未处理，重载指向**当前**路径。
-            // 【为什么在 reset 之后再补路径】`resetSourceFileItemToPending` 会把
-            // `reloadedPath` 清回 undefined：替换 A→B 后 B 再被修改时，若不补上
-            // `latest.source_path`（= B），「重新加载」会回退到已不存在的 A 并必然
-            // 失败。deleted 分支不补是有意的：文件已消失，重载本就该失败并引导替换。
-            return {
-                ...resetSourceFileItemToPending({ ...item, change: "modified" }),
-                reloadedPath: latest.source_path,
-            };
-        }
-        return {
-            ...item,
-            change: "modified",
-        };
-    });
-
-    const knownPaths = new Set(
-        merged.flatMap((item) => [item.source_path, item.reloadedPath].filter(Boolean) as string[]),
-    );
-    for (const change of rawChanges) {
-        if (consumedClipIds.has(change.clip_id) || knownPaths.has(change.source_path)) {
-            continue;
-        }
-        merged.push({ ...change, action: "pending" as const });
-        knownPaths.add(change.source_path);
-    }
-
-    return merged;
-}
-
-/**
- * 判定路径对应的外部文件动作种类。
- *
- * 【为什么不再内联一份正则】这里原先重写了与 `timeline/dnd` 完全相同的四组正则，
- * 而且**漏掉 MIDI**——于是从启动参数 / 外部文件事件进来的 `.mid` 文件会被判为
- * `null` 而被静默丢弃，与拖放路径的行为不一致（同一文件两种命运）。
- * 现在直接复用 `detectExternalPathAction`：准入判据只剩一份，不可能再分叉。
- *
- * @param path 文件路径。
- * @returns 动作种类；非受支持类型时为 null。
- */
-function detectExternalActionKindFromPath(path: string): ExternalFileActionKind | null {
-    const kind = detectExternalPathAction(path);
-    // `importMidi` 不属于本事件通道的动作集合（`ExternalFileActionKind` 没有它）：
-    // MIDI 走"导入 MIDI clip"的独立流程，而不是"打开/导入工程"。这里显式排除，
-    // 而不是用类型断言硬转——否则 MIDI 路径会被当成工程打开。
-    // `importFolder` 同理：目录导入有自己的入口（拖放 / 右键菜单 → 选项对话框），
-    // 而这条通道只带一个路径，表达不了落点与导入选项。
-    if (kind === null || kind === "importMidi" || kind === "importFolder") return null;
-    return kind;
-}
 
 function AppInner() {
     useSyllableAnalysisEvents();
@@ -582,6 +447,12 @@ function AppInner() {
     const toolMode = useAppSelector((state) => state.session.toolMode);
     const drawToolMode = useAppSelector((state) => state.session.drawToolMode);
     const projectDirty = useAppSelector((state) => state.session.project.dirty);
+    // 移动外壳的顶栏标题：工程名。空名按 "Untitled" 显示（与窗口标题同一口径）。
+    const projectName = useAppSelector((state) => state.session.project.name || "Untitled");
+    // 撤销/重做可用性。移动端没有菜单栏，按钮的置灰状态是**唯一**的可用性提示 ——
+    // 桌面还能靠菜单项灰掉来表达，移动端只能靠这两枚按钮。
+    const historyUndoDepth = useAppSelector((state) => state.session.historyUndoDepth);
+    const historyRedoDepth = useAppSelector((state) => state.session.historyRedoDepth);
     // playheadSec / selectedTrackId 均只在 handleImportMidiFromMenu 打开对话框
     // 的瞬间需要快照，经 store.getState() 读取即可 —— 订阅它们会让 AppInner
     // 随播放头移动 / seek 高频重渲。
@@ -609,15 +480,6 @@ function AppInner() {
     const projectPath = useAppSelector((state) => state.session.project.path);
     const hasExistingTempoMap = useAppSelector((state) => Boolean(state.session.tempoMap));
     // 当前会话中已忽略的缺失媒体路径集合（用户点击"忽略"后不再重复弹窗）
-    const ignoredSourcePathsRef = useRef<Set<string>>(new Set());
-    // 当工程路径变更时（新建/打开/关闭工程），重置已忽略的源文件路径集合
-    useEffect(() => {
-        ignoredSourcePathsRef.current = new Set();
-    }, [projectPath]);
-    // （声明已上移到首个使用点之前：此前 effect 引用了后置声明的 ref，靠
-    // 「effect 在 render 之后才执行」侥幸成立 —— 任何把这些逻辑挪进 render
-    // 路径的重构都会立刻 TDZ 报错。）
-
     const vocalShifterSkippedFilesDialog = useAppSelector(
         (state) => state.session.vocalShifterSkippedFilesDialog,
     );
@@ -628,6 +490,7 @@ function AppInner() {
         (state) => state.session.saveVersionConflictDialog,
     );
 
+    const ignoredSourcePathsRef = useRef<Set<string>>(new Set());
     const [quickSearchOpen, setQuickSearchOpen] = useState(false);
     const dockLayout = useAppSelector((state) => state.dock.layout);
     const dockSettings = useAppSelector((state) => state.dock.settings);
@@ -652,22 +515,6 @@ function AppInner() {
         path: string | null;
     }>({ open: false, path: null });
     // 检测/处理互斥：避免窗口 focus、工程打开、文件选择对话框等事件叠加触发重复检测。
-    const sourceFileCheckBusyRef = useRef(false);
-    const sourceFileChangeHandlingRef = useRef(false);
-    const sourceFileDialogOpenRef = useRef(false);
-    const sourceFileInitialChangesRef = useRef<SourceFileChangedItem[]>([]);
-    // 重新捕获缺失媒体对话框（窗口重新获得焦点或工程内容变更后触发）
-    const [sourceFileChangedDialog, setSourceFileChangedDialog] = useState<{
-        open: boolean;
-        changes: SourceFileChangedItem[];
-    }>({ open: false, changes: [] });
-    const [sourceFileSearchBusy, setSourceFileSearchBusy] = useState(false);
-    const [sourceFileSearchMode, setSourceFileSearchMode] = useState<
-        "file_name" | "extension_hash"
-    >("file_name");
-    useEffect(() => {
-        sourceFileDialogOpenRef.current = sourceFileChangedDialog.open;
-    }, [sourceFileChangedDialog.open]);
     const pendingUnsavedActionRef = useRef<null | (() => Promise<void>)>(null);
     const allowWindowCloseRef = useRef(false);
     const processorParamCacheRef = useRef(new Map<string, ProcessorParamDescriptor[]>());
@@ -813,74 +660,74 @@ function AppInner() {
 
     const handleFillGapsChange = useCallback((v: boolean) => {
         setFillGaps(v);
-        settingsApi.saveUiSettings({ midiFillGaps: v });
+        void settingsApi.saveUiSettings({ midiFillGaps: v }).catch(() => {});
     }, []);
 
     const handleAutoReloadModifiedMediaChange = useCallback((v: boolean) => {
         setAutoReloadModifiedMedia(v);
-        settingsApi.saveUiSettings({ autoReloadModifiedMedia: v });
+        void settingsApi.saveUiSettings({ autoReloadModifiedMedia: v }).catch(() => {});
     }, []);
 
     const handleLoopNewClipsChange = useCallback((v: boolean) => {
         setLoopNewClips(v);
-        settingsApi.saveUiSettings({ loopNewClips: v });
+        void settingsApi.saveUiSettings({ loopNewClips: v }).catch(() => {});
     }, []);
 
     const handleMultiTrackMergeChange = useCallback((v: boolean) => {
         setMultiTrackMerge(v);
-        settingsApi.saveUiSettings({ midiMultiTrackMerge: v });
+        void settingsApi.saveUiSettings({ midiMultiTrackMerge: v }).catch(() => {});
     }, []);
 
     const handleImportBpmAsProjectChange = useCallback((v: boolean) => {
         setImportBpmAsProject(v);
-        settingsApi.saveUiSettings({ midiImportBpmAsProject: v });
+        void settingsApi.saveUiSettings({ midiImportBpmAsProject: v }).catch(() => {});
     }, []);
 
     const handleNoteBpmModeChange = useCallback((v: string) => {
         setNoteBpmMode(v);
-        settingsApi.saveUiSettings({ midiNoteBpmMode: v });
+        void settingsApi.saveUiSettings({ midiNoteBpmMode: v }).catch(() => {});
     }, []);
 
     const handleSpecifiedBpmChange = useCallback((v: number) => {
         setSpecifiedBpm(v);
-        settingsApi.saveUiSettings({ midiSpecifiedBpm: v });
+        void settingsApi.saveUiSettings({ midiSpecifiedBpm: v }).catch(() => {});
     }, []);
 
     const handleImportPositionChange = useCallback((position: string) => {
         setImportPosition(position);
-        settingsApi.saveUiSettings({ midiImportPosition: position });
+        void settingsApi.saveUiSettings({ midiImportPosition: position }).catch(() => {});
     }, []);
 
     const handleCloseLeadingGapChange = useCallback((v: boolean) => {
         setCloseLeadingGap(v);
-        settingsApi.saveUiSettings({ midiCloseLeadingGap: v });
+        void settingsApi.saveUiSettings({ midiCloseLeadingGap: v }).catch(() => {});
     }, []);
 
     const handleImportTempoMapEnabledChange = useCallback((v: boolean) => {
         setImportTempoMapEnabled(v);
-        settingsApi.saveUiSettings({ midiImportAsTempoMap: v });
+        void settingsApi.saveUiSettings({ midiImportAsTempoMap: v }).catch(() => {});
     }, []);
     const handleImportTempoMapTempoChange = useCallback((v: boolean) => {
         setImportTempoMapTempo(v);
-        settingsApi.saveUiSettings({ midiImportTempoMapTempo: v });
+        void settingsApi.saveUiSettings({ midiImportTempoMapTempo: v }).catch(() => {});
     }, []);
     const handleImportTempoMapTimeSignatureChange = useCallback((v: boolean) => {
         setImportTempoMapTimeSignature(v);
-        settingsApi.saveUiSettings({ midiImportTempoMapTimeSignature: v });
+        void settingsApi.saveUiSettings({ midiImportTempoMapTimeSignature: v }).catch(() => {});
     }, []);
     const handleImportTempoMapKeySignatureChange = useCallback((v: boolean) => {
         setImportTempoMapKeySignature(v);
-        settingsApi.saveUiSettings({ midiImportTempoMapKeySignature: v });
+        void settingsApi.saveUiSettings({ midiImportTempoMapKeySignature: v }).catch(() => {});
     }, []);
 
     const handleImportTargetMenuChange = useCallback((v: string) => {
         setMidiImportTargetMenu(v);
-        settingsApi.saveUiSettings({ midiImportTargetMenu: v });
+        void settingsApi.saveUiSettings({ midiImportTargetMenu: v }).catch(() => {});
     }, []);
 
     const handleImportTargetDragDropChange = useCallback((v: string) => {
         setMidiImportTargetDragDrop(v);
-        settingsApi.saveUiSettings({ midiImportTargetDragDrop: v });
+        void settingsApi.saveUiSettings({ midiImportTargetDragDrop: v }).catch(() => {});
     }, []);
 
     /**
@@ -998,6 +845,11 @@ function AppInner() {
     useEffect(() => {
         let disposed = false;
         let unlisten: null | (() => void) = null;
+        // 上一轮电平内容（去重用）：同内容事件不进 Redux。
+        let previousMeters: Record<
+            string,
+            import("./features/session/sessionTypes").TrackMeterInfo
+        > = {};
 
         async function setup() {
             try {
@@ -1051,6 +903,19 @@ function AppInner() {
                             };
                         }
 
+                        // 【内容不变就不派发】电平事件播放中每 33ms 一发，而暂停回落
+                        // 完成后、或全部轨道静音时，连续多次事件的**内容**完全相同；
+                        // 照发会让 Redux 引用必换、两个面板跟着空重渲染（与
+                        // `captureStore.withStatus` 同一条纪律）。
+                        //
+                        // 【为什么逐字段比较而不是 JSON.stringify】captureStore 的载荷
+                        // 是定键序的 IPC 对象；这里的键来自后端 HashMap 的迭代序
+                        // （engine.rs 的 meter_state 每轮重建），序列化结果随顺序抖动，
+                        // 会把"内容相同"误判成"变了"。键数量 + 逐键字段比较与顺序无关。
+                        if (sameMeterContents(previousMeters, next)) {
+                            return;
+                        }
+                        previousMeters = next;
                         dispatch(setTrackMeters(next));
                     },
                 );
@@ -1067,6 +932,52 @@ function AppInner() {
         return () => {
             disposed = true;
             if (unlisten) unlisten();
+        };
+    }, [dispatch]);
+
+    // 宿主终于认领了一条待定导入（`import_ready`），或者等太久（`import_stalled`）。
+    //
+    // 【为什么必须有这条监听】回执的成功判据是「item 存在」，而宿主建 region 在它之后
+    // 几百毫秒。这期间「导入后规格化」不能做（那时还拿不到 source_path），做早了就是
+    // 静默跳过。这条事件是两件事之间唯一的汇合点。
+    useEffect(() => {
+        let disposed = false;
+        const unlisteners: Array<() => void> = [];
+
+        async function setup() {
+            try {
+                const mod = await import("./services/hostEvents");
+                unlisteners.push(
+                    await mod.listen(
+                        "import_ready",
+                        (event: { payload?: { item?: string; clipId?: string } }) => {
+                            if (disposed) return;
+                            const item = event?.payload?.item;
+                            if (typeof item !== "string" || !item) return;
+                            void dispatch(
+                                completePendingImport({ item, clipId: event.payload?.clipId }),
+                            );
+                        },
+                    ),
+                );
+                unlisteners.push(
+                    await mod.listen("import_stalled", (event: { payload?: { item?: string } }) => {
+                        if (disposed) return;
+                        dispatch(importStalled({ item: event?.payload?.item }));
+                    }),
+                );
+                if (disposed) {
+                    for (const off of unlisteners.splice(0)) off();
+                }
+            } catch {
+                // Safe no-op for non-Tauri builds.
+            }
+        }
+
+        void setup();
+        return () => {
+            disposed = true;
+            for (const off of unlisteners.splice(0)) off();
         };
     }, [dispatch]);
 
@@ -1255,16 +1166,19 @@ function AppInner() {
                             target?: string | null;
                             pass?: number | null;
                         };
-                        // 【为什么还要问一次「你听到的是不是旧的」】`active` 回答的是
-                        // 「后台有没有一个渲染任务」，而状态栏那片要回答「我听到的是不是
-                        // 旧的」。一次**刷新**（旧快照仍可服务）在听感上什么都没发生 ——
-                        // 把它点亮就是用户报的「播放时总是先弹出渲染中」。
+                        // 【为什么不再看 `render_audible_stale`】它回答的是「我听到的
+                        // 是不是旧的」，只决定 UI 的**色调**与右侧状态片的文案；「后台
+                        // 有没有任务」由 `active` 单独回答。把两者绑在一起，会让
+                        // "后台在刷新、旧快照仍可服务"这个最常见的插件场景永远不亮灯。
                         // 独立 App 没有这份快照（`state` 为 null）⇒ 行为不变。
-                        const stale = getPluginApplySnapshot().state?.render_audible_stale;
-                        const active = Boolean(payload?.active) && stale !== false;
+                        const active = Boolean(payload?.active);
                         const pRaw = payload?.progress;
+                        // 【结束事件不携带进度】后端在 `active:false` 时如实报 `null`；
+                        // 这里再兜一层：即便某个旧后端仍然带 `1.0`，也一律当成"没有进度"。
+                        // 否则完成事件会把高水位写回 100%，状态片在作业结束后还亮着
+                        // "渲染中 100%"，直到下一次 250 ms 快照才熄。
                         const p =
-                            typeof pRaw === "number" && Number.isFinite(pRaw)
+                            active && typeof pRaw === "number" && Number.isFinite(pRaw)
                                 ? Math.max(0, Math.min(1, pRaw))
                                 : null;
                         const target = typeof payload?.target === "string" ? payload.target : null;
@@ -1343,7 +1257,7 @@ function AppInner() {
                                 dispatch(
                                     syncPlaybackState({
                                         epoch: store.getState().session._transportEpoch,
-                                        dispatchedAtMs: performance.now(),
+                                        dispatchedAtMs: Date.now(),
                                     }),
                                 );
                             }, 200);
@@ -1372,30 +1286,82 @@ function AppInner() {
         // （此前自动浮出的理由是"用户不知道要先播放再录制"，而那件事现在由控件自己的
         // tooltip 与状态说明承担 —— 它就在用户要点的地方。）
 
+        const syncPluginRenderState = () => {
+            const state = getPluginApplySnapshot().state;
+            if (!state) return;
+            const active = state.rendering_active === true;
+            // 【进度也以快照为准】事件只是快速更新；轮询每 250 ms 会把当前进度
+            // 带回来。`rendering_active` 从 false → true 时清掉上一轮的高水位，
+            // 否则新一轮的 0% 会被旧的 100% 挡住。
+            // 【新的一轮作业 ⇒ 高水位清零】`render_pass` 就是后端那张作业票据。
+            // 没有它，一次被取消的作业留下的 60% 会挡住下一个作业的 0~59% ——
+            // 用户看到的就是"卡在某个百分比不动"或"一直 100%"。
+            const pass = typeof state.render_pass === "number" ? state.render_pass : null;
+            const passChanged = pass != null && renderPassRef.current !== pass;
+            if (pass != null) renderPassRef.current = pass;
+            if (!active) {
+                renderProgressRef.current = 0;
+                appStatusProgressBus.setRenderingProgress(null);
+            } else {
+                if (!backgroundRenderActiveRef.current || passChanged) {
+                    renderProgressRef.current = 0;
+                }
+                const raw = state.render_progress;
+                const progress =
+                    typeof raw === "number" && Number.isFinite(raw)
+                        ? Math.max(0, Math.min(1, raw))
+                        : null;
+                if (progress != null && progress >= renderProgressRef.current) {
+                    renderProgressRef.current = progress;
+                    appStatusProgressBus.setRenderingProgress(progress);
+                }
+            }
+            // 【双向同步：快照既负责点亮，也负责熄灭】
+            // 事件用 `try_send`（队列满即丢）：丢一个 active:true 就再也不会亮，
+            // 丢一个 active:false 就会永久亮着。快照每 250 ms 重读一次，两个
+            // 方向都必须由它兜底。
+            if (active) {
+                if (backgroundRenderActiveRef.current) return;
+                backgroundRenderActiveRef.current = true;
+                originalRenderActiveRef.current = false;
+                dispatch(
+                    setPlaybackRenderingState({
+                        active: true,
+                        target: "background",
+                        blocking: false,
+                    }),
+                );
+                return;
+            }
+            // 【stale 不再让位】旧约定是"stale 时右侧 PluginApplyStatus 显示正在合成，
+            // 左侧让位"—— 而 7ce4c0216 之后状态片只读快照的 `rendering_active`
+            // （见 useRenderStatus / AppStatusProgressChips 的说明），stale 只作为
+            // 独立读数保留。这里若仍按 stale 拒绝熄灭，被取消的渲染会让
+            // originalRenderActiveRef 永远为 true —— blocking 镜像不落，下方播放轮询
+            // 的 blocking 守卫就再也不采样传输态，直到下一次渲染成功为止。快照说
+            // "不在渲染"就必须熄灭。
+            if (!originalRenderActiveRef.current && !backgroundRenderActiveRef.current) {
+                return;
+            }
+            originalRenderActiveRef.current = false;
+            backgroundRenderActiveRef.current = false;
+            dispatch(
+                setPlaybackRenderingState({
+                    active: false,
+                    target: "background",
+                    blocking: false,
+                }),
+            );
+        };
         const unsubscribeApply = isPluginMode()
-            ? subscribePluginApply(() => {
-                  const state = getPluginApplySnapshot().state;
-                  // 【为什么两个条件都是「熄灭」】`rendering_active === false` 是「没有任务」；
-                  // `render_audible_stale === false` 是「有任务，但你听到的已经是当前版本」。
-                  // 两者都意味着那片不该亮着。
-                  if (
-                      !state ||
-                      (state.rendering_active !== false && state.render_audible_stale !== false)
-                  )
-                      return;
-                  if (!originalRenderActiveRef.current && !backgroundRenderActiveRef.current) {
-                      return;
-                  }
-                  originalRenderActiveRef.current = false;
-                  backgroundRenderActiveRef.current = false;
-                  dispatch(
-                      setPlaybackRenderingState({
-                          active: false,
-                          target: "background",
-                          blocking: false,
-                      }),
-                  );
-              })
+            ? (() => {
+                  const off = subscribePluginApply(syncPluginRenderState);
+                  // 【订阅时先同步一次】快照可能在本组件挂载前就已经是 active:true，
+                  // 而 `publish` 只在内容变化时通知；不主动读一次，事件丢包后
+                  // 状态栏会一直等到下一次内容变化才亮。
+                  syncPluginRenderState();
+                  return off;
+              })()
             : null;
 
         return () => {
@@ -1778,7 +1744,26 @@ function AppInner() {
         });
     }, [dispatch, runOrPromptUnsavedAction]);
 
+    /**
+     * 工程库（移动端「打开工程」的入口）。
+     *
+     * 【为什么移动端不再走 SAF】保存是写进固定目录、打开却要用户自己找一个
+     * `.hshp` —— 用户看不到那个目录，于是「我保存的工程去哪了」与「我该打开
+     * 哪个文件」两个问题都回答不了。库把打开变成「从列表里点一条」；SAF 保留
+     * 给「从设备导入…」。
+     */
+    const [projectLibraryOpen, setProjectLibraryOpen] = useState(false);
+
+    // 编辑链路埋点的唯一出口（快照被丢弃 / 被推迟都会在这里留下证据）。
+    useEditTelemetryFlush();
+
     const handleOpenProject = useCallback(() => {
+        if (appForm() === "mobile") {
+            // 未保存改动的确认发生在**真正打开**那一步（`handleOpenRecentProject`），
+            // 因此这里只负责把库打开。
+            setProjectLibraryOpen(true);
+            return;
+        }
         runOrPromptUnsavedAction("switch", async () => {
             const result = await dispatch(openProjectFromDialog()).unwrap();
             showProjectVersionConfirmationIfNeeded(result);
@@ -1852,6 +1837,10 @@ function AppInner() {
     const handleExitApp = useCallback(() => {
         runOrPromptUnsavedAction("exit", closeWindowNow);
     }, [closeWindowNow, runOrPromptUnsavedAction]);
+
+    // macOS LaunchServices / 启动参数的统一入口：先注册 Tauri 监听，再报告
+    // 前端就绪，最后消费 pending 路径（详见 useExternalProjectOpen 的时序说明）。
+    useExternalProjectOpen(handleExternalFileAction);
 
     const handleAutoBackupSettingsSaved = useCallback((settings: AutoBackupSettings) => {
         const interval = Number(settings.timedBackupIntervalSec);
@@ -1965,93 +1954,18 @@ function AppInner() {
         return () => clearTimeout(timer);
     }, [paramsEpoch, autoBackgroundRender]);
 
-    // consume 语义只应执行一次：依赖 handleExternalFileAction（其随
-    // projectDirty 翻转而重建）会让该 effect 在首次编辑后重复发起 IPC。
-    const consumeStartupProjectPathRef = useRef(handleExternalFileAction);
-    useEffect(() => {
-        consumeStartupProjectPathRef.current = handleExternalFileAction;
-    }, [handleExternalFileAction]);
-
-    useEffect(() => {
-        let canceled = false;
-
-        async function consumeStartupProjectPath() {
-            try {
-                const result = await projectApi.consumeStartupProjectPath();
-                const startupPath = String(result?.path ?? "").trim();
-                const kind = detectExternalActionKindFromPath(startupPath);
-                if (!canceled && startupPath && kind) {
-                    consumeStartupProjectPathRef.current(kind, startupPath);
-                }
-            } catch {
-                // no-op
-            }
-        }
-
-        void consumeStartupProjectPath();
-        return () => {
-            canceled = true;
-        };
-    }, []);
-
-    useEffect(() => {
-        function onOpenProjectPath(event: Event) {
-            const detail = (event as CustomEvent<ExternalFileActionDetail>).detail;
-            const path = String(detail?.path ?? "").trim();
-            const kind = detail?.kind ?? detectExternalActionKindFromPath(path);
-            if (!path || !kind) return;
-            handleExternalFileAction(kind, path);
-        }
-
-        window.addEventListener(OPEN_PROJECT_PATH_EVENT, onOpenProjectPath as EventListener);
-        return () => {
-            window.removeEventListener(OPEN_PROJECT_PATH_EVENT, onOpenProjectPath as EventListener);
-        };
-    }, [handleExternalFileAction]);
-
-    // 文件浏览器拖拽工程文件 → "导入工程"：携带路径打开导入选项对话框。
-    useEffect(() => {
-        function onImportProjectPick(event: Event) {
-            const path = String(
-                (event as CustomEvent<{ path?: string }>).detail?.path ?? "",
-            ).trim();
-            if (!path) return;
-            setProjectImportPick({ open: true, path });
-        }
-
-        window.addEventListener(IMPORT_PROJECT_PICK_EVENT, onImportProjectPick as EventListener);
-        return () => {
-            window.removeEventListener(
-                IMPORT_PROJECT_PICK_EVENT,
-                onImportProjectPick as EventListener,
-            );
-        };
-    }, []);
-
-    /*
-     * 文件浏览器右键「导入 MIDI…」：MIDI 导入对话框的十余项选项状态都由本组件持有
-     * （见 `midiClip*` 一组 state），只有它能在任何面板布局下渲染那个对话框。
-     * 文件浏览器因此只发一条请求，这里接住并用自己的默认值打开。
-     */
-    useEffect(() => {
-        function onImportMidi(event: Event) {
-            const detail = (event as CustomEvent<ImportMidiRequestDetail>).detail;
-            const path = String(detail?.path ?? "").trim();
-            if (!path) return;
-            setMidiClipPath(path);
-            setMidiClipStartSec(detail?.startSec ?? 0);
-            setMidiClipTrackId(detail?.trackId ?? null);
+    // 外部文件事件（打开工程 / 导入工程 / 导入 MIDI）的窗口接线，见 useExternalFileEvents。
+    useExternalFileEvents({
+        onOpenProjectPath: handleExternalFileAction,
+        onImportProjectPick: (path) => setProjectImportPick({ open: true, path }),
+        onImportMidi: (detail: ImportMidiRequestDetail) => {
+            setMidiClipPath(detail.path);
+            setMidiClipStartSec(detail.startSec ?? 0);
+            setMidiClipTrackId(detail.trackId ?? null);
             setMidiClipClipboardGuid(null);
-            // 插件模式不再需要在这里拦截：对话框自己会把导入目标锁到音高曲线
-            // （见 `MidiTrackSelectDialog` 的 `canImportMidiAsClip`）。
             openMidiClipDialog(true);
-        }
-
-        window.addEventListener(IMPORT_MIDI_PATH_EVENT, onImportMidi as EventListener);
-        return () => {
-            window.removeEventListener(IMPORT_MIDI_PATH_EVENT, onImportMidi as EventListener);
-        };
-    }, [openMidiClipDialog]);
+        },
+    });
 
     useEffect(() => {
         runtimeRef.current = {
@@ -2101,563 +2015,12 @@ function AppInner() {
         };
     }, [closeWindowNow, promptUnsavedAction]);
 
-    // 检测已导入的媒体源文件是否被外部修改或删除。
-    // 触发时机：窗口重新获得焦点，以及工程/导入内容刚替换完成时。
-    const checkSourceFileChanges = useCallback(async () => {
-        if (isPluginMode()) return;
-        if (
-            sourceFileCheckBusyRef.current ||
-            sourceFileChangeHandlingRef.current ||
-            sourceFileDialogOpenRef.current
-        ) {
-            return;
-        }
-        sourceFileCheckBusyRef.current = true;
-        try {
-            const result = (await webApi.checkSourceFilesChanged()) as
-                { changed?: SourceFileChange[] } | undefined;
-            const ignored = ignoredSourcePathsRef.current;
-            const changes = normalizeSourceFileChanges(result?.changed ?? []).filter(
-                (change) => !ignored.has(change.source_path),
-            );
-
-            const modified = changes.filter((change) => change.change === "modified");
-
-            // 设置开启时，后台自动重新加载“已修改”的文件，不弹出确认窗口。
-            if (autoReloadModifiedMedia && modified.length > 0) {
-                sourceFileChangeHandlingRef.current = true;
-                try {
-                    const uniqueByPath = new Map<string, SourceFileChange>();
-                    for (const change of modified) {
-                        if (!uniqueByPath.has(change.source_path)) {
-                            uniqueByPath.set(change.source_path, change);
-                        }
-                    }
-                    for (const item of uniqueByPath.values()) {
-                        try {
-                            await dispatch(
-                                replaceClipSourceRemote({
-                                    clipIds: item.clip_id ? [item.clip_id] : [],
-                                    newSourcePath: item.source_path,
-                                    replaceSameSource: true,
-                                }),
-                            ).unwrap();
-                        } catch {
-                            // 单个文件失败时继续处理其他文件；稍后统一复核。
-                        }
-                    }
-                } finally {
-                    sourceFileChangeHandlingRef.current = false;
-                }
-
-                const refreshed = (await webApi.checkSourceFilesChanged()) as
-                    { changed?: SourceFileChange[] } | undefined;
-                const remaining = normalizeSourceFileChanges(refreshed?.changed ?? []).filter(
-                    (change) => !ignored.has(change.source_path),
-                );
-
-                if (remaining.length > 0) {
-                    markMissingSourceFilesUnavailable(remaining);
-                    const items = remaining.map((change) => ({
-                        ...change,
-                        action: "pending" as const,
-                    }));
-                    sourceFileInitialChangesRef.current = items;
-                    sourceFileDialogOpenRef.current = true;
-                    setSourceFileChangedDialog({ open: true, changes: items });
-                }
-                return;
-            }
-
-            if (changes.length > 0) {
-                markMissingSourceFilesUnavailable(changes);
-                const items = changes.map((change) => ({ ...change, action: "pending" as const }));
-                sourceFileInitialChangesRef.current = items;
-                sourceFileDialogOpenRef.current = true;
-                setSourceFileChangedDialog({
-                    open: true,
-                    changes: items,
-                });
-            }
-        } catch {
-            // 静默失败；此检测为可选增强功能
-        } finally {
-            sourceFileCheckBusyRef.current = false;
-        }
-    }, [autoReloadModifiedMedia, dispatch]);
-
-    // 窗口已打开时执行“刷新”：按 clip_id / 路径匹配后端最新状态。
-    // 现有条目永不删除；已替换文件失效时回退为原始文件的“已删除”状态。
-    const refreshSourceFileChanges = useCallback(async () => {
-        if (sourceFileCheckBusyRef.current || sourceFileChangeHandlingRef.current) {
-            return;
-        }
-        sourceFileCheckBusyRef.current = true;
-        try {
-            const result = (await webApi.checkSourceFilesChanged()) as
-                { changed?: SourceFileChange[] } | undefined;
-            const rawChanges = normalizeSourceFileChanges(result?.changed ?? []);
-
-            // 【为什么副作用不在 setState updater 里】React（StrictMode 下尤甚）
-            // 可能对同一 update 双调 updater。初始变更集的登记是一次性副作用，
-            // 查重以 ref 自身为事实源，放到 updater 外一次完成。
-            const initialChanges = sourceFileInitialChangesRef.current;
-            const additions = rawChanges.filter(
-                (change) => !initialChanges.some((item) => item.clip_id === change.clip_id),
-            );
-            if (additions.length > 0) {
-                sourceFileInitialChangesRef.current = [
-                    ...initialChanges,
-                    ...additions.map((change) => ({ ...change, action: "pending" as const })),
-                ];
-            }
-            setSourceFileChangedDialog((prev) => ({
-                ...prev,
-                open: true,
-                changes: mergeLatestSourceFileChanges(prev.changes, rawChanges),
-            }));
-
-            markMissingSourceFilesUnavailable(rawChanges);
-        } catch {
-            // 刷新失败时保持当前列表，避免误导用户。
-        } finally {
-            sourceFileCheckBusyRef.current = false;
-        }
-    }, []);
-
-    useEffect(() => {
-        function onFocus() {
-            // 窗口仍然打开时执行刷新而不是重新弹窗；窗口未打开时才执行常规检测。
-            if (sourceFileDialogOpenRef.current) {
-                void refreshSourceFileChanges();
-            } else {
-                void checkSourceFileChanges();
-            }
-        }
-        window.addEventListener("focus", onFocus);
-        return () => {
-            window.removeEventListener("focus", onFocus);
-        };
-    }, [checkSourceFileChanges, refreshSourceFileChanges]);
-
-    useEffect(() => {
-        if (SOURCE_FILE_CHECK_TRIGGER_STATUSES.has(status)) {
-            void checkSourceFileChanges();
-        }
-    }, [status, checkSourceFileChanges]);
-
-    // 文件菜单：重新捕获缺失媒体。
-    // 清除本会话的忽略记录，重新拉取所有缺失/修改的媒体并始终打开窗口（列表可为空）。
-    const handleRecaptureMissingMedia = useCallback(async () => {
-        if (sourceFileCheckBusyRef.current || sourceFileChangeHandlingRef.current) return;
-        ignoredSourcePathsRef.current.clear();
-        sourceFileDialogOpenRef.current = false;
-        sourceFileCheckBusyRef.current = true;
-        try {
-            const result = (await webApi.checkSourceFilesChanged()) as
-                { changed?: SourceFileChange[] } | undefined;
-            const changes = normalizeSourceFileChanges(result?.changed ?? []);
-            markMissingSourceFilesUnavailable(changes);
-            const items = changes.map((change) => ({ ...change, action: "pending" as const }));
-            sourceFileInitialChangesRef.current = items;
-            sourceFileDialogOpenRef.current = true;
-            setSourceFileChangedDialog({ open: true, changes: items });
-        } catch {
-            // 读取失败时也打开空窗口，让用户可再次手动操作。
-            sourceFileInitialChangesRef.current = [];
-            sourceFileDialogOpenRef.current = true;
-            setSourceFileChangedDialog({ open: true, changes: [] });
-        } finally {
-            sourceFileCheckBusyRef.current = false;
-        }
-    }, []);
-
-    const updateSourceFileChangeItem = useCallback(
-        (
-            clipId: string,
-            patch: Partial<
-                Pick<
-                    SourceFileChangedItem,
-                    | "action"
-                    | "reloadedPath"
-                    | "reloadAttempted"
-                    | "change"
-                    | "candidates"
-                    | "selectedCandidatePath"
-                >
-            >,
-        ) => {
-            setSourceFileChangedDialog((prev) => ({
-                ...prev,
-                changes: prev.changes.map((item) =>
-                    item.clip_id === clipId ? { ...item, ...patch } : item,
-                ),
-            }));
-        },
-        [],
-    );
-
-    const ignoreSourceFileChangeItem = useCallback(
-        (item: SourceFileChangedItem) => {
-            if (item.action === "processing") return;
-            // 本次会话内不再重复提示该源文件路径。
-            ignoredSourcePathsRef.current.add(item.source_path);
-            // 被忽略的文件不再继续请求/展示波形分析；若已缓存的数据仍可正常显示。
-            waveformMipmapStore.markUnavailable(item.source_path);
-            updateSourceFileChangeItem(item.clip_id, { action: "ignored" });
-        },
-        [updateSourceFileChangeItem],
-    );
-
-    const ignoreAllSourceFileChanges = useCallback(() => {
-        if (sourceFileChangeHandlingRef.current) return;
-        const targets = sourceFileChangedDialog.changes.filter(
-            (item) =>
-                item.action !== "ignored" &&
-                item.action !== "reloaded" &&
-                item.action !== "replaced" &&
-                item.action !== "processing",
-        );
-        if (targets.length === 0) return;
-
-        for (const item of targets) {
-            ignoredSourcePathsRef.current.add(item.source_path);
-            waveformMipmapStore.markUnavailable(item.source_path);
-        }
-        const ignoredClipIds = new Set(targets.map((item) => item.clip_id));
-        setSourceFileChangedDialog((prev) => ({
-            ...prev,
-            changes: prev.changes.map((item) =>
-                ignoredClipIds.has(item.clip_id) ? { ...item, action: "ignored" } : item,
-            ),
-        }));
-    }, [sourceFileChangedDialog.changes]);
-
-    const applySourceFileReplacement = useCallback(
-        async (
-            item: SourceFileChangedItem,
-            replacementPath: string,
-            mode: "reload" | "replace",
-        ) => {
-            if (item.action === "processing" || sourceFileChangeHandlingRef.current) {
-                return false;
-            }
-
-            updateSourceFileChangeItem(item.clip_id, { action: "processing" });
-            sourceFileChangeHandlingRef.current = true;
-            try {
-                await dispatch(
-                    replaceClipSourceRemote({
-                        clipIds: item.clip_id ? [item.clip_id] : [],
-                        newSourcePath: replacementPath,
-                        replaceSameSource: true,
-                    }),
-                ).unwrap();
-                updateSourceFileChangeItem(item.clip_id, {
-                    action: mode === "reload" ? "reloaded" : "replaced",
-                    reloadedPath: replacementPath,
-                    selectedCandidatePath: undefined,
-                });
-                return true;
-            } catch {
-                // 已处理过的条目再次重选失败时保留原状态；未处理条目才显示失败。
-                if (item.action === "reloaded" || item.action === "replaced") {
-                    updateSourceFileChangeItem(item.clip_id, { action: item.action });
-                } else if (item.action === "ignored") {
-                    updateSourceFileChangeItem(item.clip_id, { action: "ignored" });
-                } else {
-                    updateSourceFileChangeItem(item.clip_id, { action: "failed" });
-                }
-                return false;
-            } finally {
-                sourceFileChangeHandlingRef.current = false;
-            }
-        },
-        [dispatch, updateSourceFileChangeItem],
-    );
-
-    const replaceSourceFileChangeItem = useCallback(
-        async (item: SourceFileChangedItem) => {
-            if (item.action === "processing" || sourceFileChangeHandlingRef.current) {
-                return;
-            }
-
-            const dialogTitle = t("recapture_missing_media_replace_dialog_title").replace(
-                "{name}",
-                item.clip_name || item.source_path,
-            );
-            // 对话框 IPC 失败时保持原状态：调用方是 `void`（点击 / 批量按钮），
-            // 未捕获的 rejection 会进全局 unhandledrejection，被当作疑似崩溃
-            // 刷进诊断日志。与 searchSourceFileReplacements 的对话框口径一致。
-            let picked: { ok: boolean; canceled?: boolean; path?: string } | undefined;
-            try {
-                picked = await coreApi.openAudioDialogForSource(item.source_path, dialogTitle);
-            } catch {
-                return;
-            }
-            if (!picked?.ok || picked.canceled || !picked.path) {
-                // 取消时保留原状态（含“已忽略 / 已重新加载 / 已替换”）。
-                return;
-            }
-            await applySourceFileReplacement(item, picked.path, "replace");
-        },
-        [applySourceFileReplacement, t],
-    );
-
-    const reloadSourceFileChangeItem = useCallback(
-        async (item: SourceFileChangedItem) => {
-            if (
-                item.action === "processing" ||
-                item.change !== "modified" ||
-                sourceFileChangeHandlingRef.current
-            ) {
-                return;
-            }
-
-            // 按下“重新加载”后，该按钮语义立即转为“替换”。
-            updateSourceFileChangeItem(item.clip_id, {
-                action: "processing",
-                reloadAttempted: true,
-            });
-            sourceFileChangeHandlingRef.current = true;
-            let becameMissing = false;
-            try {
-                const result = (await webApi.checkSourceFilesChanged()) as
-                    { changed?: SourceFileChange[] } | undefined;
-                const latest = normalizeSourceFileChanges(result?.changed ?? []).find(
-                    (change) =>
-                        change.clip_id === item.clip_id ||
-                        change.source_path === item.source_path ||
-                        (item.reloadedPath && change.source_path === item.reloadedPath),
-                );
-                if (latest?.change === "deleted") {
-                    // 用户在点击后中途删除了文件：状态从“已修改”变为“已删除”，
-                    // 按钮转成“替换”，无需额外弹窗。
-                    updateSourceFileChangeItem(item.clip_id, {
-                        action: "failed",
-                        change: "deleted",
-                    });
-                    becameMissing = true;
-                }
-            } catch {
-                // 检测失败时不中断，继续尝试按原路径重新加载。
-            } finally {
-                sourceFileChangeHandlingRef.current = false;
-            }
-
-            if (!becameMissing) {
-                await applySourceFileReplacement(
-                    item,
-                    item.reloadedPath ?? item.source_path,
-                    "reload",
-                );
-            }
-        },
-        [applySourceFileReplacement, updateSourceFileChangeItem],
-    );
-
-    const reloadAllModifiedSourceFiles = useCallback(async () => {
-        const targets = sourceFileChangedDialog.changes.filter(
-            (item) =>
-                item.change === "modified" &&
-                !item.reloadAttempted &&
-                item.action !== "ignored" &&
-                item.action !== "reloaded" &&
-                item.action !== "replaced" &&
-                item.action !== "processing",
-        );
-        for (const target of targets) {
-            await reloadSourceFileChangeItem(target);
-        }
-    }, [reloadSourceFileChangeItem, sourceFileChangedDialog.changes]);
-
-    const searchSourceFileReplacements = useCallback(async () => {
-        const targets = sourceFileChangedDialog.changes.filter(
-            (item) =>
-                item.action !== "ignored" &&
-                item.action !== "reloaded" &&
-                item.action !== "replaced" &&
-                item.action !== "processing",
-        );
-        if (targets.length === 0 || sourceFileSearchBusy || sourceFileChangeHandlingRef.current) {
-            return;
-        }
-
-        let picked: { ok: boolean; canceled?: boolean; path?: string } | undefined;
-        try {
-            picked = await fileBrowserApi.pickDirectory();
-        } catch {
-            return;
-        }
-        if (!picked?.ok || picked.canceled || !picked.path) return;
-
-        setSourceFileSearchBusy(true);
-        try {
-            const result = await webApi.searchSourceFileReplacements(
-                picked.path,
-                targets.map((item) => item.clip_id),
-                sourceFileSearchMode,
-            );
-            const targetIds = new Set(targets.map((item) => item.clip_id));
-            setSourceFileChangedDialog((prev) => ({
-                ...prev,
-                changes: prev.changes.map((item) => {
-                    if (!targetIds.has(item.clip_id)) return item;
-                    const candidates = result.matches?.[item.clip_id] ?? [];
-                    return {
-                        ...item,
-                        candidates,
-                        selectedCandidatePath: candidates[0]?.path,
-                    };
-                }),
-            }));
-        } catch {
-            // 搜索失败保持现有状态；用户可以重新选择文件夹再试。
-        } finally {
-            setSourceFileSearchBusy(false);
-        }
-    }, [sourceFileChangedDialog.changes, sourceFileSearchBusy, sourceFileSearchMode]);
-
-    const selectSourceFileMatchCandidate = useCallback(
-        (clipId: string, candidatePath: string) => {
-            updateSourceFileChangeItem(clipId, { selectedCandidatePath: candidatePath });
-        },
-        [updateSourceFileChangeItem],
-    );
-
-    const applySelectedSourceFileMatch = useCallback(
-        async (item: SourceFileChangedItem) => {
-            const candidatePath = item.selectedCandidatePath;
-            if (!candidatePath) return;
-            await applySourceFileReplacement(item, candidatePath, "replace");
-        },
-        [applySourceFileReplacement],
-    );
-
-    const applyAllExactSourceFileMatches = useCallback(async () => {
-        const targets = sourceFileChangedDialog.changes.flatMap((item) => {
-            if (
-                item.action === "ignored" ||
-                item.action === "reloaded" ||
-                item.action === "replaced" ||
-                item.action === "processing"
-            ) {
-                return [];
-            }
-            const candidates = item.candidates ?? [];
-            const exactCandidates = candidates.filter((candidate) => candidate.exact_hash);
-            if (exactCandidates.length === 0) return [];
-            // 若用户当前选中的恰是哈希完全匹配项，优先尊重用户的选择；
-            // 否则按候选顺序取第一个哈希完全匹配项。
-            const selected = item.selectedCandidatePath
-                ? candidates.find((candidate) => candidate.path === item.selectedCandidatePath)
-                : undefined;
-            const chosen = selected?.exact_hash ? selected : exactCandidates[0];
-            return [{ item, path: chosen.path }];
-        });
-        for (const target of targets) {
-            await applySourceFileReplacement(target.item, target.path, "replace");
-        }
-    }, [applySourceFileReplacement, sourceFileChangedDialog.changes]);
-
-    const applyAllSelectedSourceFileMatches = useCallback(async () => {
-        const targets = sourceFileChangedDialog.changes.flatMap((item) => {
-            if (
-                item.action === "ignored" ||
-                item.action === "reloaded" ||
-                item.action === "replaced" ||
-                item.action === "processing"
-            ) {
-                return [];
-            }
-            const path = item.selectedCandidatePath;
-            return path ? [{ item, path }] : [];
-        });
-        for (const target of targets) {
-            await applySourceFileReplacement(target.item, target.path, "replace");
-        }
-    }, [applySourceFileReplacement, sourceFileChangedDialog.changes]);
-
-    // 全部重置：先刷新最新状态，再恢复为窗口初始的“未处理”快照。
-    // 重置时保留“搜索文件夹”已搜索到的候选列表与当前选择，方便用户继续操作。
-    const resetAllSourceFileChanges = useCallback(async () => {
-        if (sourceFileCheckBusyRef.current || sourceFileChangeHandlingRef.current) return;
-        const searchResultsByClipId = new Map(
-            sourceFileChangedDialog.changes.map((item) => [
-                item.clip_id,
-                {
-                    candidates: item.candidates,
-                    selectedCandidatePath: item.selectedCandidatePath,
-                },
-            ]),
-        );
-        const attachSearchResults = (item: SourceFileChangedItem): SourceFileChangedItem => {
-            const saved = searchResultsByClipId.get(item.clip_id);
-            if (!saved) return item;
-            return { ...item, ...saved };
-        };
-
-        sourceFileCheckBusyRef.current = true;
-        try {
-            const result = (await webApi.checkSourceFilesChanged()) as
-                { changed?: SourceFileChange[] } | undefined;
-            const rawChanges = normalizeSourceFileChanges(result?.changed ?? []);
-            const baseItems = sourceFileInitialChangesRef.current.map((item) => ({ ...item }));
-            const changes = mergeLatestSourceFileChanges(baseItems, rawChanges)
-                .map((item) => resetSourceFileItemToPending(item))
-                .map(attachSearchResults)
-                .map(defaultSelectedCandidatePath);
-            for (const item of changes) {
-                ignoredSourcePathsRef.current.delete(item.source_path);
-            }
-            sourceFileInitialChangesRef.current = changes.map((item) => ({ ...item }));
-            setSourceFileChangedDialog((prev) => ({ ...prev, open: true, changes }));
-        } catch {
-            // 读取失败时仍恢复到初始快照，避免列表停留在错误状态。
-            const changes = sourceFileInitialChangesRef.current
-                .map((item) => ({
-                    ...resetSourceFileItemToPending(item),
-                }))
-                .map(attachSearchResults)
-                .map(defaultSelectedCandidatePath);
-            for (const item of changes) {
-                ignoredSourcePathsRef.current.delete(item.source_path);
-            }
-            setSourceFileChangedDialog((prev) => ({ ...prev, open: true, changes }));
-        } finally {
-            sourceFileCheckBusyRef.current = false;
-        }
-    }, [sourceFileChangedDialog.changes]);
-
-    // 单条重置：仅将该条目恢复为窗口打开时的初始状态。
-    // 重置时保留该条目“搜索文件夹”搜索到的候选列表与当前选择。
-    const resetSourceFileChangeItem = useCallback((clipId: string) => {
-        setSourceFileChangedDialog((prev) => ({
-            ...prev,
-            changes: prev.changes.map((item) => {
-                if (item.clip_id !== clipId) return item;
-                const initial = sourceFileInitialChangesRef.current.find(
-                    (candidate) => candidate.clip_id === clipId,
-                );
-                const restored = initial
-                    ? resetSourceFileItemToPending({ ...initial })
-                    : resetSourceFileItemToPending(item);
-                const merged = defaultSelectedCandidatePath({
-                    ...restored,
-                    candidates: item.candidates,
-                    selectedCandidatePath: item.selectedCandidatePath,
-                } as SourceFileChangedItem);
-                if (restored.source_path) {
-                    ignoredSourcePathsRef.current.delete(restored.source_path);
-                }
-                return merged;
-            }),
-        }));
-    }, []);
-
-    const closeSourceFileChangedDialog = useCallback(() => {
-        setSourceFileChangedDialog((prev) => ({ ...prev, open: false }));
-    }, []);
+    // 源文件监控（缺失/被外部修改的媒体）：状态、检测触发与对话框动作，见 useSourceFileMonitor。
+    const sourceFileMonitor = useSourceFileMonitor({
+        status,
+        autoReloadModifiedMedia,
+        ignoredSourcePathsRef,
+    });
 
     // 参数线上移/下移的长按重复：上一拍尚未完成（后端请求仍在途中）时
     // 跳过本拍，避免 50ms 节奏下 IPC 与历史检查点堆积。
@@ -2665,8 +2028,20 @@ function AppInner() {
 
     // 统一快捷键处理（通过 keybindings 模块管理，用户可自定义）
     const handleKeybindingAction = useCallback(
-        (actionId: ActionId, stroke: HostKeyStroke) => {
-            if (!pluginAllowsAction(actionId, getActiveSurface())) {
+        (
+            actionId: ActionId,
+            stroke: HostKeyStroke,
+            surfaceOverride?: EditSurfaceId | null,
+            dispatchContext: ActionDispatchContext = DEFAULT_DISPATCH,
+        ) => {
+            // 【长按重复只属于真键盘】合成派发（菜单 / 抽屉 / 快捷面板 / 独立窗口）
+            // 没有 `keyup` 可等，一旦布防就永不停止 —— 用户「点一下撤销」会变成
+            // 「每 50ms 撤一次」。判据集中在 dispatchContext，不散在 8 个调用点。
+            const allowHoldRepeat = dispatchContext.repeat;
+            // 独立窗口交回的快捷键带 sourceSurface：不能再用主窗口自己的 getActiveSurface，
+            // 否则会把卫星参数编辑器的操作误路由到主窗口时间轴。
+            const activeSurface = surfaceOverride ?? getActiveSurface();
+            if (!pluginAllowsAction(actionId, activeSurface)) {
                 // 【为什么不再静默】快捷键被拒此前是彻底的 no-op：菜单项上有 tooltip 说明，
                 // 键盘却没有任何可以挂说明的表面 —— 用户按了没反应，只能当成 bug。
                 // 状态栏是现成的短时效提示位（渲染缓存统计 / 自动声道折叠都在用它），
@@ -2678,7 +2053,7 @@ function AppInner() {
                 // 能还的就还给宿主，还成了就什么都不说。
                 const relay = classifyHostKeyRelay(
                     actionId,
-                    getActiveSurface(),
+                    activeSurface,
                     stroke,
                     hostKeyRelayEnv(),
                 );
@@ -2688,12 +2063,12 @@ function AppInner() {
                         // 其余情况按设计保持沉默 —— 让路成没成的证据在 `[relay]`
                         // 诊断日志与诊断包读数里（提示事件已随 17d6f2cf 删除）。
                         if (outcome !== "unsupported") return;
-                        const text = capabilityDeniedText(actionId, getActiveSurface());
+                        const text = capabilityDeniedText(actionId, activeSurface);
                         if (text) showNotice(text, 4000, "warning");
                     });
                     return false;
                 }
-                const deniedText = capabilityDeniedText(actionId, getActiveSurface());
+                const deniedText = capabilityDeniedText(actionId, activeSurface);
                 if (deniedText) showNotice(deniedText, 4000, "warning");
                 return false;
             }
@@ -2703,7 +2078,7 @@ function AppInner() {
             const blockOp = PARAM_BLOCK_ACTION_TO_OP[actionId];
             if (blockOp) {
                 const channel = resolveParamBlockEditChannel(
-                    getActiveSurface(),
+                    activeSurface,
                     store.getState().session,
                 );
                 if (channel) {
@@ -2738,16 +2113,17 @@ function AppInner() {
                     let channel: EditOpChannel | null = null;
                     const pasteKb = selectMergedKeybindings(store.getState())["clip.paste"];
                     if (pasteKb) {
-                        beginHoldRepeat(pasteKb, () => {
-                            if (
-                                channel === "hifi:timelineEditOp" &&
-                                pluginAllowsEditChannel(channel, "paste")
-                            ) {
-                                window.dispatchEvent(
-                                    new CustomEvent(channel, { detail: { op: "paste" } }),
-                                );
-                            }
-                        });
+                        if (allowHoldRepeat)
+                            beginHoldRepeat(pasteKb, () => {
+                                if (
+                                    channel === "hifi:timelineEditOp" &&
+                                    pluginAllowsEditChannel(channel, "paste")
+                                ) {
+                                    window.dispatchEvent(
+                                        new CustomEvent(channel, { detail: { op: "paste" } }),
+                                    );
+                                }
+                            });
                     }
                     void (async () => {
                         let kind: string | null = null;
@@ -2756,7 +2132,7 @@ function AppInner() {
                         } catch {
                             // 探测失败不阻塞粘贴。
                         }
-                        channel = resolvePasteRoute(kind, getActiveSurface());
+                        channel = resolvePasteRoute(kind, activeSurface);
                         if (pluginAllowsEditChannel(channel, "paste")) {
                             window.dispatchEvent(
                                 new CustomEvent(channel, { detail: { op: "paste" } }),
@@ -2772,7 +2148,7 @@ function AppInner() {
                     // 侧）仲裁；皆空 → 无操作。
                     const session = store.getState().session;
                     const channel = resolveCopyCutRoute({
-                        surface: getActiveSurface(),
+                        surface: activeSurface,
                         clipSelectionActive:
                             session.multiSelectedClipIds.length > 0 || !!session.selectedClipId,
                         paramSelectionActive: session.paramSelectionActive,
@@ -2797,7 +2173,7 @@ function AppInner() {
                     return;
                 }
                 const channel = resolveEditOpRoute(
-                    getActiveSurface(),
+                    activeSurface,
                     editOp,
                     store.getState().session.toolMode,
                 );
@@ -2900,13 +2276,12 @@ function AppInner() {
                         const hasUndoableStep = store.getState().session.historyUndoDepth > 0;
                         void dispatch(
                             undoRemote({
-                                parametersOnly:
-                                    isPluginMode() && getActiveSurface() === "pianoRoll",
+                                parametersOnly: isPluginMode() && activeSurface === "pianoRoll",
                             }),
                         );
                         return hasUndoableStep;
                     };
-                    if (fire()) {
+                    if (fire() && allowHoldRepeat) {
                         beginHoldRepeat(
                             selectMergedKeybindings(store.getState())["edit.undo"],
                             fire,
@@ -2920,13 +2295,12 @@ function AppInner() {
                         const hasRedoableStep = store.getState().session.historyRedoDepth > 0;
                         void dispatch(
                             redoRemote({
-                                parametersOnly:
-                                    isPluginMode() && getActiveSurface() === "pianoRoll",
+                                parametersOnly: isPluginMode() && activeSurface === "pianoRoll",
                             }),
                         );
                         return hasRedoableStep;
                     };
-                    if (fire()) {
+                    if (fire() && allowHoldRepeat) {
                         beginHoldRepeat(
                             selectMergedKeybindings(store.getState())["edit.redo"],
                             fire,
@@ -3039,7 +2413,12 @@ function AppInner() {
                         return true;
                     };
                     fire();
-                    beginHoldRepeat(selectMergedKeybindings(store.getState())["track.add"], fire);
+                    if (allowHoldRepeat) {
+                        beginHoldRepeat(
+                            selectMergedKeybindings(store.getState())["track.add"],
+                            fire,
+                        );
+                    }
                     break;
                 }
                 case "track.clone": {
@@ -3052,7 +2431,7 @@ function AppInner() {
                         void dispatch(duplicateTrackRemote(selectedId));
                         return true;
                     };
-                    if (fire()) {
+                    if (fire() && allowHoldRepeat) {
                         beginHoldRepeat(
                             selectMergedKeybindings(store.getState())["track.clone"],
                             fire,
@@ -3106,15 +2485,10 @@ function AppInner() {
                     break;
                 }
                 case "pianoRoll.cycleDragDirection": {
-                    // 与工具栏方向按钮同源；直线/颤音共用 vibrato 档（同一手势）。
+                    // 与工具栏方向按钮同源（`resolveDragDirectionTool`：直线 / 颤音共用
+                    // vibrato 档，它们是同一条"起点 → 终点"手势）。
                     const ss = store.getState().session;
-                    const tool =
-                        ss.toolMode === "select"
-                            ? ("select" as const)
-                            : ss.drawToolMode === "draw"
-                              ? ("draw" as const)
-                              : ("vibrato" as const);
-                    dispatch(cycleDragDirection(tool));
+                    dispatch(cycleDragDirection(resolveDragDirectionTool(ss)));
                     void dispatch(persistUiSettings());
                     break;
                 }
@@ -3359,7 +2733,7 @@ function AppInner() {
                         })();
                         return true;
                     };
-                    if (fire()) {
+                    if (fire() && allowHoldRepeat) {
                         beginHoldRepeat(selectMergedKeybindings(store.getState())[actionId], fire);
                     }
                     break;
@@ -3400,7 +2774,7 @@ function AppInner() {
                         );
                         return true;
                     };
-                    if (fire()) {
+                    if (fire() && allowHoldRepeat) {
                         beginHoldRepeat(selectMergedKeybindings(store.getState())[actionId], fire);
                     }
                     break;
@@ -3435,10 +2809,12 @@ function AppInner() {
                         return true;
                     };
                     fire();
-                    beginHoldRepeat(
-                        selectMergedKeybindings(store.getState())["edit.pasteTracks"],
-                        fire,
-                    );
+                    if (allowHoldRepeat) {
+                        beginHoldRepeat(
+                            selectMergedKeybindings(store.getState())["edit.pasteTracks"],
+                            fire,
+                        );
+                    }
                     break;
                 }
                 // 注：edit.pasteVocalShifter（文件型剪贴板）未启用长按重复 ——
@@ -3465,6 +2841,34 @@ function AppInner() {
     );
 
     useKeybindings(handleKeybindingAction);
+
+    // 独立窗口的全局快捷键没有在主窗口按下的焦点，卫星只负责识别，执行交回这里。
+    // 事件 detail 带 sourceWindow/surface，保证编辑目标仍按卫星窗口的实际焦点裁决。
+    useEffect(() => {
+        const onDetachedShortcut = (event: Event) => {
+            const detail = (
+                event as CustomEvent<{
+                    actionId?: ActionId;
+                    stroke?: HostKeyStroke;
+                    surface?: EditSurfaceId | null;
+                }>
+            ).detail;
+            if (!detail?.actionId || !detail.stroke) return;
+            // 独立窗口转发：**不布防长按重复**。`holdRepeat` 的终止靠主窗口的
+            // `keyup`，而用户是在**那个**窗口按的键 —— 松手事件永远到不了这里，
+            // 布防就等于一次点击变无限重复（与移动端抽屉同一类缺陷）。
+            handleKeybindingAction(detail.actionId, detail.stroke, detail.surface ?? null, {
+                source: "shortcut",
+                repeat: false,
+            });
+        };
+        window.addEventListener(KEYBINDING_ACTION_EVENT, onDetachedShortcut as EventListener);
+        return () =>
+            window.removeEventListener(
+                KEYBINDING_ACTION_EVENT,
+                onDetachedShortcut as EventListener,
+            );
+    }, [handleKeybindingAction]);
 
     /*
      * 宿主专属快捷键：把"插件自己占用"的按键集合推给原生。
@@ -3629,7 +3033,10 @@ function AppInner() {
             if (paths.length === 0) return;
             const session = store.getState().session;
             const startSec = session.playheadSec ?? 0;
-            const trackId = session.selectedTrackId ?? null;
+            // 【"没选中轨" = 未指定，不是"新建轨"】`null` 在这条链上专指"显式新建"
+            // （见 `importAudioAtPosition` 的三态说明）；拖放落点没有指定轨道时必须留空，
+            // 否则插件里每拖一个文件就多一条宿主轨。
+            const trackId = session.selectedTrackId ?? undefined;
             if (paths.length === 1) {
                 void dispatch(importAudioAtPosition({ audioPath: paths[0], trackId, startSec }));
             } else {
@@ -3658,7 +3065,15 @@ function AppInner() {
     // 为编辑快捷键（复制/剪切/粘贴等）的归属裁决提供单一事实源 —— 捕获
     // 阶段位于传播链最前端，子元素的 preventDefault / stopPropagation 均
     // 无法逃过解析（时间轴正是靠 preventDefault 自管焦点的）。
-    useEffect(() => installFocusSurfaceTracking(), []);
+    useEffect(() => installWindowEventBridge(), []);
+    useEffect(() => installTimelineViewportBridge(), []);
+    useEffect(
+        () =>
+            installFocusSurfaceTracking(() => {
+                dispatch(setActiveEditorWindow("main"));
+            }),
+        [dispatch],
+    );
 
     /*
      * 会话闸门快照：后端编辑会话是否已进入**终态**（文档已关闭 / 宿主从未绑定 ARA）。
@@ -3720,9 +3135,11 @@ function AppInner() {
             const ticket = (playbackSyncTicketRef.current += 1);
             // 派发时刻的传输纪元与时钟读数：响应迟到且期间发生过
             // 播放/停止/seek/isPlaying 翻转时，reducer 把该响应按乱序丢弃；
-            // 时钟读数用于把采样位置外推到处理时刻（消除 IPC 时延滞后/抖动
-            // 造成的视觉跳变）。
-            const dispatchedAtMs = performance.now();
+            // 时钟读数用于把采样位置外推到到达时刻（消除 IPC 时延滞后/抖动
+            // 造成的视觉跳变）。墙钟（而非 performance.now()）：读数随动作
+            // 广播给卫星窗口重放，两窗口的 performance.now() 原点不同、
+            // 不可比较（见 transport.ts 的 receivedAtMs 注释）。
+            const dispatchedAtMs = Date.now();
             const p = dispatch(
                 syncPlaybackState({
                     epoch: store.getState().session._transportEpoch,
@@ -3788,49 +3205,6 @@ function AppInner() {
         recordingStartSec,
         sessionEnded,
     ]);
-
-    const sourceFileSearchMatchTotal = sourceFileChangedDialog.changes.reduce(
-        (total, item) =>
-            item.action === "pending" || item.action === "failed"
-                ? total + (item.candidates?.length ?? 0)
-                : total,
-        0,
-    );
-    const sourceFileSearchExactTotal = sourceFileChangedDialog.changes.reduce(
-        (total, item) =>
-            item.action === "pending" || item.action === "failed"
-                ? total + (item.candidates?.filter((candidate) => candidate.exact_hash).length ?? 0)
-                : total,
-        0,
-    );
-    const sourceFileExactApplyTotal = sourceFileChangedDialog.changes.reduce((total, item) => {
-        if (item.action !== "pending" && item.action !== "failed") {
-            return total;
-        }
-        return total + (item.candidates?.some((candidate) => candidate.exact_hash) ? 1 : 0);
-    }, 0);
-    const sourceFileSelectedApplyTotal = sourceFileChangedDialog.changes.reduce((total, item) => {
-        if (
-            (item.action !== "pending" && item.action !== "failed") ||
-            !item.selectedCandidatePath
-        ) {
-            return total;
-        }
-        return total + 1;
-    }, 0);
-    const sourceFileReloadAllTotal = sourceFileChangedDialog.changes.reduce((total, item) => {
-        if (
-            item.change === "modified" &&
-            !item.reloadAttempted &&
-            (item.action === "pending" || item.action === "failed")
-        ) {
-            return total + 1;
-        }
-        return total;
-    }, 0);
-    const sourceFileAnyProcessing = sourceFileChangedDialog.changes.some(
-        (item) => item.action === "processing",
-    );
 
     // ── 布局持久化 ──────────────────────────────────────────────────
     //
@@ -3945,629 +3319,190 @@ function AppInner() {
         </Suspense>
     ));
 
-    return (
-        <Flex
-            direction="column"
-            className="h-screen w-screen bg-qt-window text-qt-text overflow-hidden font-sans text-qt-md selection:bg-qt-highlight selection:text-white"
+    // ── 外壳装配（见 `shell/AppChrome.tsx`）─────────────────────────────────
+    /**
+     * 移动外壳派发一条动作。
+     *
+     * 【为什么复用 `handleKeybindingAction`】它是全仓**唯一**的动作派发器：
+     * 快捷键、独立窗口的转发、以及现在的移动抽屉，走的都是同一条路径。
+     * 另写一个"执行动作"的 switch 会让移动端与桌面端在某些动作上分叉 ——
+     * 而那类分叉只会表现为"这个功能在手机上行为不一样"，很难被注意到。
+     */
+    const handleMobileAction = useCallback(
+        // 移动端抽屉 / 顶栏按钮：合成派发，**永不**布防长按重复。
+        // 这正是用户报的「点一下撤销，它自己一直撤」的直接成因：抽屉走的是
+        // 同一条派发器，而 `beginHoldRepeat` 只由 `keyup`/`blur` 终止 ——
+        // 触摸屏上没有 `keyup`。
+        (actionId: ActionId) =>
+            handleKeybindingAction(actionId, MOBILE_ACTION_STROKE, null, MOBILE_DISPATCH),
+        [handleKeybindingAction],
+    );
+
+    /*
+     * 状态栏内容。
+     *
+     * 【为什么抽成变量而不是复制两份 JSX】桌面把它放在底部状态条、移动端放在底栏
+     * 最后一行 —— 容器不同、内容相同。复制一份是最容易漂移的写法（改一处忘一处），
+     * 而漂移的症状是"手机上看到的状态和桌面上说的不是一回事"。
+     */
+    const desktopStatusBarContent = (
+        <>
+            <Flex align="center" gap="1" className="truncate min-w-0">
+                {/* 排列规则：**长时效的提示在前，短时效的进度片在后**。
+                    绿色提示位（后台缓存统计 / 自动声道折叠）会挂十几秒，而
+                    紫色进度片（拉伸、波形分析、渲染…）只是几百毫秒的过客。
+                    若把进度片放在前面，它每出现/消失一次，后面所有片就整体
+                    横移一次 —— 用户视线里"提示在乱动"。把长时效的钉在最左，
+                    短的插在它右侧，左侧位置就永远稳定。 */}
+                {noticeText ? (
+                    <AppStatusChip tone={noticeTone} tooltip={noticeTooltip || undefined}>
+                        {noticeText}
+                    </AppStatusChip>
+                ) : null}
+                {importBusy ? (
+                    <AppStatusChip tone="accent">{t("status_importing")}</AppStatusChip>
+                ) : null}
+                <PitchAnalysisStatusChip />
+                <ParamBlockAnalysisStatus enabled />
+                <ParamBlockFeedbackChip />
+                <ParamDataLoadingChip />
+                <AppStatusProgressChips />
+                <span
+                    className="hs-type-label truncate"
+                    style={{
+                        ...(error ? { color: "var(--qt-danger-text)" } : {}),
+                        ...(statusDetailText ? { cursor: "help" } : {}),
+                    }}
+                    title={statusDetailText}
+                    data-status-detail={statusDetailText ? "1" : undefined}
+                >
+                    {errorText}
+                </span>
+            </Flex>
+            <PlayheadTimeReadoutSlot slot="statusBar" />
+            {isPluginMode() ? (
+                <>
+                    <PluginApplyStatus
+                        onTimelineChanged={async () => {
+                            await dispatch(fetchTimeline()).unwrap();
+                        }}
+                    />
+                    <CaptureHostLinkExportControl />
+                </>
+            ) : null}
+        </>
+    );
+
+    /*
+     * 移动端的状态栏：只留**两件事** —— 一条长时效提示、一条错误。
+     *
+     * 【为什么不是同一份内容】桌面状态条有 24px 高、整行宽，能摆 6 个进度片；
+     * 移动端底栏那一行还要容纳修饰键行与传输按钮，390px 宽装不下 6 个片。而进度
+     * 本身在画布上已有反馈（渲染中/分析中会改变光标与波形），这里只留"用户需要
+     * 读一句话才能决定下一步"的两类。
+     */
+    const mobileStatusBar = (
+        <div
+            className="flex items-center gap-1 truncate px-1 text-qt-micro"
+            style={{ minHeight: "var(--qt-bar-status)" }}
         >
-            <AppDialog
-                open={Boolean(vocalShifterSkippedFilesDialog?.length)}
-                onOpenChange={(open) => {
-                    if (!open) {
-                        dispatch(closeVocalShifterSkippedFilesDialog());
-                    }
-                }}
-                title={t("status_error_prefix")}
-                description={t("vs_import_skipped_header")}
-                size="lg"
-                actions={[
-                    {
-                        id: "ok",
-                        label: t("ok"),
-                        intent: "primary",
-                        onClick: () => {
-                            dispatch(closeVocalShifterSkippedFilesDialog());
-                        },
-                    },
-                ]}
-            >
-                {/*
-                 * 外层不滚、内层滚。
-                 *
-                 * 对话框的 body 本身就是 `overflow-y-auto`（见 AppDialog）。这里再放
-                 * 一个带 `max-h-[240px]` 的滚动盒，当"描述 + 列表"超过 body 高度时就会
-                 * 出现**两条竖直滚动条**，而里面那条滚下去什么也看不到 —— 用户只会以为
-                 * 下面还有内容。
-                 *
-                 * 改法：列表参与 body 的 flex 布局（`flex-1 min-h-0`），body 因此永不
-                 * 溢出，只剩一条滚动条。间距用 `pt-2` 而不是 `mt-2`：外边距会把总高撑过
-                 * 容器的 100%，又造出溢出。
-                 */}
-                <div className="flex h-full min-h-0 flex-col pt-2">
-                    <div className="hs-scroll-gutter-flush min-h-0 flex-1 overflow-auto rounded border border-qt-border bg-qt-base p-2 text-qt-xs">
-                        {(vocalShifterSkippedFilesDialog ?? []).map((file) => (
-                            <div key={file} className="truncate" data-tooltip={file}>
-                                • {file}
-                            </div>
-                        ))}
-                    </div>
-                </div>
-            </AppDialog>
+            {noticeText ? <AppStatusChip tone={noticeTone}>{noticeText}</AppStatusChip> : null}
+            <span className="truncate text-qt-text-muted">{errorText}</span>
+        </div>
+    );
 
-            <AppDialog
-                open={Boolean(reaperSkippedFilesDialog?.length)}
-                onOpenChange={(open) => {
-                    if (!open) {
-                        dispatch(closeReaperSkippedFilesDialog());
-                    }
-                }}
-                title={t("status_error_prefix")}
-                description={t("reaper_import_skipped_header")}
-                size="lg"
-                actions={[
-                    {
-                        id: "ok",
-                        label: t("ok"),
-                        intent: "primary",
-                        onClick: () => {
-                            dispatch(closeReaperSkippedFilesDialog());
-                        },
-                    },
-                ]}
-            >
-                {/*
-                 * 外层不滚、内层滚。
-                 *
-                 * 对话框的 body 本身就是 `overflow-y-auto`（见 AppDialog）。这里再放
-                 * 一个带 `max-h-[240px]` 的滚动盒，当"描述 + 列表"超过 body 高度时就会
-                 * 出现**两条竖直滚动条**，而里面那条滚下去什么也看不到 —— 用户只会以为
-                 * 下面还有内容。
-                 *
-                 * 改法：列表参与 body 的 flex 布局（`flex-1 min-h-0`），body 因此永不
-                 * 溢出，只剩一条滚动条。间距用 `pt-2` 而不是 `mt-2`：外边距会把总高撑过
-                 * 容器的 100%，又造出溢出。
-                 */}
-                <div className="flex h-full min-h-0 flex-col pt-2">
-                    <div className="hs-scroll-gutter-flush min-h-0 flex-1 overflow-auto rounded border border-qt-border bg-qt-base p-2 text-qt-xs">
-                        {(reaperSkippedFilesDialog ?? []).map((file) => (
-                            <div key={file} className="truncate" data-tooltip={file}>
-                                • {file}
-                            </div>
-                        ))}
-                    </div>
-                </div>
-            </AppDialog>
+    /*
+     * 菜单栏节点**只构造一次**，桌面与移动共用同一个实例。
+     *
+     * 【为什么必须是同一个实例】`MenuBar` 内部持有十几套对话框的开关状态，并在
+     * `useEffect` 里监听 `hifi:openEditDialog` / `hifi:importMediaFromMenu`。
+     * 渲染两份会让同一个事件触发两次、同一个对话框被打开两次；而移动端此前
+     * `display:none` 挂载它的理由（对话框宿主）也要求它只有一份。
+     *
+     * 桌面把它放进 `DesktopChrome` 的菜单槽位；移动端把它放进菜单 sheet
+     * （见 `AppChrome` 的 `mobileMenu`）—— 同一时刻只会出现在其中一处。
+     */
+    const menuBarNode = (
+        <MenuBar
+            onNewProject={handleNewProject}
+            onOpenProject={handleOpenProject}
+            onOpenRecentProject={handleOpenRecentProject}
+            onRecaptureMissingMedia={sourceFileMonitor.handleRecaptureMissingMedia}
+            onImportProject={handleImportProject}
+            onExit={handleExitApp}
+            onImportMidiFromMenu={handleImportMidiFromMenu}
+            autoBackupSettings={autoBackupSettings}
+            onAutoBackupSettingsSaved={handleAutoBackupSettingsSaved}
+            autoReloadModifiedMedia={autoReloadModifiedMedia}
+            onAutoReloadModifiedMediaChange={handleAutoReloadModifiedMediaChange}
+            loopNewClips={loopNewClips}
+            onLoopNewClipsChange={handleLoopNewClipsChange}
+        />
+    );
 
-            <AppDialog
-                open={unsavedDialog.open}
-                onOpenChange={(open) => {
-                    if (!open) {
-                        cancelUnsavedAction();
+    return (
+        <AppChrome
+            /*
+             * 【为什么外壳只有一个装配点】见 `shell/AppChrome.tsx` 的说明：
+             * 形态分支、根容器度量（dvh / 安全区 / overflow）、抽屉生命周期必须同时
+             * 成立。分散在三处时，漏掉任何一条的症状都是"底部工具栏被手势条盖住 8px"
+             * 这种肉眼要盯很久才发现的问题。
+             */
+            mobileMenu={menuBarNode}
+            /*
+             * 工具栏的两个宿主：桌面在 `DesktopChrome` 的第二层（菜单与宿主提示条之间），
+             * 移动端在工具栏 sheet 里。**同一个组件**，只是 `variant` 不同 —— 控件定义
+             * 只有一份，所以"桌面有、手机没有"这类分叉不可能再长出来。
+             */
+            mobileToolbar={<ToolbarStrip variant="sheet" />}
+            desktopHeader={
+                <DesktopChrome
+                    menuBar={menuBarNode}
+                    actionBar={<ActionBar />}
+                    notice={
+                        isPluginMode() ? (
+                            <HostAudioNotice status={hostAudio} restore={hostAudioRestore} />
+                        ) : null
                     }
-                }}
-                title={t("unsaved_changes_title")}
-                /*
-                 * 主消息走 `message`（13px 正文色），不再借用副标题槽位
-                 * （11px 弱化色）—— 这是全应用最需要被读到的一句话之一。
-                 */
-                message={t(
-                    unsavedDialog.mode === "exit"
-                        ? "unsaved_changes_exit_desc"
-                        : "unsaved_changes_switch_desc",
-                )}
-                tone="danger"
-                size="sm"
-                actions={[
-                    {
-                        id: "cancel",
-                        label: t("progress_cancel"),
-                        onClick: cancelUnsavedAction,
-                    },
-                    {
-                        id: "discard",
-                        label: t("unsaved_changes_discard"),
-                        // 丢弃是本对话框里唯一不可逆的选择：严重度落在后果上。
-                        intent: "danger",
-                        onClick: discardUnsavedAndContinue,
-                    },
-                    {
-                        id: "save",
-                        label: t("menu_save_project"),
-                        intent: "primary",
-                        // 保存取消/失败/命中版本冲突时对话框须保持打开以便重试，
-                        // 关闭由 saveUnsavedAndContinue 内部决定，故不自动关闭。
-                        autoClose: false,
-                        onClick: saveUnsavedAndContinue,
-                    },
-                ]}
+                />
+            }
+            desktopFooter={
+                <Flex
+                    align="center"
+                    justify="between"
+                    className="h-qt-bar-status bg-qt-window border-t border-qt-border px-1 select-none gap-2"
+                >
+                    {desktopStatusBarContent}
+                </Flex>
+            }
+            mobileTitle={projectName}
+            mobileDirty={projectDirty}
+            canUndo={historyUndoDepth > 0}
+            canRedo={historyRedoDepth > 0}
+            isPlaying={Boolean(runtimeIsPlaying)}
+            onTogglePlay={() => handleMobileAction("playback.toggle")}
+            onStop={() => handleMobileAction("playback.stop")}
+            onMobileAction={handleMobileAction}
+            mobileStatusBar={mobileStatusBar}
+        >
+            {/* App 级对话框族（渲染层见 components/layout/AppDialogs.tsx） */}
+            <AppDialogs
+                vocalShifterSkippedFilesDialog={vocalShifterSkippedFilesDialog}
+                reaperSkippedFilesDialog={reaperSkippedFilesDialog}
+                saveVersionConflictDialog={saveVersionConflictDialog}
+                unsavedDialog={unsavedDialog}
+                cancelUnsavedAction={cancelUnsavedAction}
+                discardUnsavedAndContinue={discardUnsavedAndContinue}
+                saveUnsavedAndContinue={saveUnsavedAndContinue}
+                projectVersionDialog={projectVersionDialog}
+                setProjectVersionDialog={setProjectVersionDialog}
+                cancelContinueLoadingNewerProject={cancelContinueLoadingNewerProject}
+                confirmContinueLoadingNewerProject={confirmContinueLoadingNewerProject}
+                cancelSaveVersionConflict={cancelSaveVersionConflict}
+                saveAsFromVersionConflict={saveAsFromVersionConflict}
+                continueForceSave={continueForceSave}
+                sourceFiles={sourceFileMonitor}
             />
-
-            {/* Project file version newer than this build — ask before attempting load */}
-            <AppDialog
-                open={projectVersionDialog.open}
-                onOpenChange={(open) => {
-                    if (!open) {
-                        setProjectVersionDialog((current) => ({ ...current, open: false }));
-                    }
-                }}
-                title={t("project_version_too_new_title")}
-                message={t("project_version_too_new_desc")
-                    .replace("{fileVersion}", String(projectVersionDialog.fileVersion || "?"))
-                    .replace(
-                        "{currentVersion}",
-                        String(projectVersionDialog.currentVersion || "?"),
-                    )}
-                tone="warning"
-                size="sm"
-                actions={[
-                    {
-                        id: "cancel",
-                        label: t("progress_cancel"),
-                        onClick: cancelContinueLoadingNewerProject,
-                    },
-                    {
-                        id: "continue",
-                        label: t("project_version_too_new_continue"),
-                        intent: "primary",
-                        onClick: confirmContinueLoadingNewerProject,
-                    },
-                ]}
-            />
-
-            {/* 保存/另存为目标已存在版本不一致的工程文件 — 覆盖前询问用户 */}
-            <AppDialog
-                open={Boolean(saveVersionConflictDialog)}
-                onOpenChange={(open) => {
-                    if (!open) {
-                        dispatch(closeSaveVersionConflictDialog());
-                    }
-                }}
-                title={t("save_version_conflict_title")}
-                /*
-                 * 这是全应用最长的单条提示（343 字符），而它讲的是"覆盖会降级、
-                 * 可能丢参数"。此前它以 11px 弱化色渲染在 400px 列里 —— 约 7 行
-                 * 全应用最小最淡的字。改走 `message` 并标为 danger。
-                 */
-                message={
-                    saveVersionConflictDialog?.existingIsNewer
-                        ? t("save_version_conflict_desc_higher")
-                              .replace(
-                                  "{existingVersion}",
-                                  String(saveVersionConflictDialog.existingVersion),
-                              )
-                              .replace(
-                                  "{currentVersion}",
-                                  String(saveVersionConflictDialog.currentVersion),
-                              )
-                        : t("save_version_conflict_desc_lower")
-                              .replace(
-                                  "{existingVersion}",
-                                  String(saveVersionConflictDialog?.existingVersion ?? "?"),
-                              )
-                              .replace(
-                                  "{currentVersion}",
-                                  String(saveVersionConflictDialog?.currentVersion ?? "?"),
-                              )
-                }
-                tone="danger"
-                size="md"
-                actions={[
-                    {
-                        id: "cancel",
-                        label: t("progress_cancel"),
-                        onClick: cancelSaveVersionConflict,
-                    },
-                    {
-                        id: "save-as",
-                        label: t("save_version_conflict_save_as"),
-                        onClick: saveAsFromVersionConflict,
-                    },
-                    {
-                        id: "continue",
-                        label: t("save_version_conflict_continue"),
-                        intent: "danger",
-                        onClick: continueForceSave,
-                    },
-                ]}
-            />
-
-            {/* Recapture missing media dialog — grid: file status / file / processing status / ignore / action */}
-            <AppDialog
-                open={sourceFileChangedDialog.open}
-                onOpenChange={(open) => {
-                    if (!open) {
-                        closeSourceFileChangedDialog();
-                    }
-                }}
-                title={t("recapture_missing_media_title")}
-                description={t("recapture_missing_media_desc")}
-                size="xl"
-                actions={[
-                    {
-                        id: "ok",
-                        label: t("ok"),
-                        intent: "primary",
-                        disabled:
-                            sourceFileAnyProcessing ||
-                            sourceFileChangedDialog.changes.some(
-                                (item) => item.action === "pending",
-                            ),
-                        onClick: closeSourceFileChangedDialog,
-                    },
-                ]}
-            >
-                {/*
-                 * 外层不滚、内层滚（见下面列表上的注释）：这一层只是把 body 变成
-                 * flex 列，好让列表用 `flex-1 min-h-0` 吃掉剩余高度。
-                 */}
-                <div className="flex h-full min-h-0 flex-col">
-                    <Flex justify="between" align="center" gap="2" mt="2">
-                        <Flex gap="1" align="center" className="shrink-0">
-                            <span className="shrink-0 text-qt-micro text-qt-text-muted">
-                                {t("recapture_missing_media_search_mode_label")}
-                            </span>
-                            <WheelSelect
-                                className="h-6 shrink-0 rounded border border-qt-border bg-qt-base px-1 py-0.5 text-qt-micro text-qt-text focus:outline-hidden focus:ring-1 focus:ring-qt-highlight/30"
-                                value={sourceFileSearchMode}
-                                disabled={
-                                    sourceFileSearchBusy ||
-                                    sourceFileAnyProcessing ||
-                                    !sourceFileChangedDialog.changes.some(
-                                        (item) =>
-                                            item.action === "pending" || item.action === "failed",
-                                    )
-                                }
-                                onValueChange={(value) =>
-                                    setSourceFileSearchMode(value as "file_name" | "extension_hash")
-                                }
-                            >
-                                <option value="file_name">
-                                    {t("recapture_missing_media_search_mode_file_name")}
-                                </option>
-                                <option value="extension_hash">
-                                    {t("recapture_missing_media_search_mode_extension_hash")}
-                                </option>
-                            </WheelSelect>
-                            <Button
-                                size="1"
-                                variant="soft"
-                                disabled={
-                                    sourceFileSearchBusy ||
-                                    sourceFileAnyProcessing ||
-                                    !sourceFileChangedDialog.changes.some(
-                                        (item) =>
-                                            item.action === "pending" || item.action === "failed",
-                                    )
-                                }
-                                onClick={() => void searchSourceFileReplacements()}
-                            >
-                                {sourceFileSearchBusy
-                                    ? t("recapture_missing_media_searching")
-                                    : t("recapture_missing_media_search_folder")}
-                            </Button>
-                        </Flex>
-                        <Flex gap="1" align="center" className="shrink-0">
-                            <Button
-                                size="1"
-                                variant="soft"
-                                disabled={sourceFileAnyProcessing || sourceFileReloadAllTotal === 0}
-                                onClick={() => void reloadAllModifiedSourceFiles()}
-                            >
-                                {t("recapture_missing_media_reload_all")}
-                            </Button>
-                            <Button
-                                size="1"
-                                variant="soft"
-                                disabled={sourceFileAnyProcessing || sourceFileSearchBusy}
-                                onClick={() => void refreshSourceFileChanges()}
-                            >
-                                {t("recapture_missing_media_refresh")}
-                            </Button>
-                            <Button
-                                size="1"
-                                variant="soft"
-                                color="gray"
-                                disabled={sourceFileAnyProcessing}
-                                onClick={() => void resetAllSourceFileChanges()}
-                            >
-                                {t("recapture_missing_media_reset_all")}
-                            </Button>
-                            <Button
-                                size="1"
-                                variant="soft"
-                                color="gray"
-                                disabled={
-                                    sourceFileAnyProcessing ||
-                                    !sourceFileChangedDialog.changes.some(
-                                        (item) =>
-                                            item.action !== "ignored" &&
-                                            item.action !== "reloaded" &&
-                                            item.action !== "replaced" &&
-                                            item.action !== "processing",
-                                    )
-                                }
-                                onClick={ignoreAllSourceFileChanges}
-                            >
-                                {t("recapture_missing_media_ignore_all")}
-                            </Button>
-                        </Flex>
-                    </Flex>
-
-                    {sourceFileSearchMatchTotal > 0 && (
-                        <Flex
-                            justify="between"
-                            align="center"
-                            gap="2"
-                            mt="1"
-                            className="rounded border border-qt-border bg-qt-base px-2 py-1.5"
-                        >
-                            <span className="hs-type-label min-w-0 truncate">
-                                {t("recapture_missing_media_search_result_summary")
-                                    .replace("{total}", String(sourceFileSearchMatchTotal))
-                                    .replace("{exact}", String(sourceFileSearchExactTotal))
-                                    .replace("{selected}", String(sourceFileSelectedApplyTotal))}
-                            </span>
-                            <Flex gap="1" align="center" className="shrink-0">
-                                {(sourceFileExactApplyTotal > 0 ||
-                                    sourceFileSelectedApplyTotal > 0) && (
-                                    <>
-                                        <Button
-                                            size="1"
-                                            variant="soft"
-                                            color="green"
-                                            disabled={
-                                                sourceFileAnyProcessing ||
-                                                sourceFileExactApplyTotal === 0
-                                            }
-                                            onClick={() => void applyAllExactSourceFileMatches()}
-                                        >
-                                            {t("recapture_missing_media_apply_all_exact")}
-                                        </Button>
-                                        <Button
-                                            size="1"
-                                            variant="soft"
-                                            disabled={
-                                                sourceFileAnyProcessing ||
-                                                sourceFileSelectedApplyTotal === 0
-                                            }
-                                            onClick={() => void applyAllSelectedSourceFileMatches()}
-                                        >
-                                            {t("recapture_missing_media_apply_all_selected")}
-                                        </Button>
-                                    </>
-                                )}
-                            </Flex>
-                        </Flex>
-                    )}
-
-                    {/*
-                     * 对话框 body 已经是 `overflow-y-auto`，这里若再给一个固定的
-                     * `max-h-[320px]` 就会出现两条竖直滚动条，而里面那条滚下去什么
-                     * 也看不到。改为参与上面的 flex 列：`flex-1 min-h-0` 让列表吃
-                     * 掉剩余高度，body 因此永不溢出，只剩一条滚动条。
-                     */}
-                    <div className="hs-scroll-gutter-flush mt-2 min-h-0 flex-1 overflow-auto rounded border border-qt-border bg-qt-base p-1">
-                        <div className="grid grid-cols-[64px_minmax(0,1fr)_76px_64px_84px_48px] items-center gap-2 border-b border-qt-border px-1 py-1 text-qt-micro font-semibold text-qt-text-muted">
-                            <div>{t("recapture_missing_media_col_file_status")}</div>
-                            <div>{t("recapture_missing_media_col_file")}</div>
-                            <div>{t("recapture_missing_media_col_process_status")}</div>
-                            <div />
-                            <div className="text-right">
-                                {t("recapture_missing_media_col_action")}
-                            </div>
-                            <div className="text-right">
-                                {t("recapture_missing_media_reset_item")}
-                            </div>
-                        </div>
-                        {sourceFileChangedDialog.changes.map((item) => {
-                            // 【为什么带 source_path】同一 clip 以两个路径、同种变更
-                            // 出现时（替换后旧/新路径并存），`clip_id::change` 会撞出
-                            // 重复 key，React 列表协调异常。路径参与后 key 唯一。
-                            const itemKey = `${item.clip_id}::${item.source_path}::${item.change}`;
-                            const isBusy = item.action === "processing";
-                            const isProcessed =
-                                item.action === "ignored" ||
-                                item.action === "reloaded" ||
-                                item.action === "replaced";
-                            const statusBadgeClass =
-                                item.action === "ignored"
-                                    ? "border border-qt-border bg-qt-base text-qt-text-muted"
-                                    : item.action === "reloaded" || item.action === "replaced"
-                                      ? "border border-qt-success-border bg-qt-success-bg text-qt-success-text"
-                                      : item.action === "failed"
-                                        ? "border border-qt-danger-border bg-qt-danger-bg text-qt-danger-text"
-                                        : item.action === "processing"
-                                          ? "border border-qt-info-border bg-qt-info-bg text-qt-info-text"
-                                          : "border border-qt-border bg-qt-base text-qt-text-muted";
-                            const statusLabel =
-                                item.action === "ignored"
-                                    ? t("recapture_missing_media_item_ignored")
-                                    : item.action === "reloaded"
-                                      ? t("recapture_missing_media_item_reloaded")
-                                      : item.action === "replaced"
-                                        ? t("recapture_missing_media_item_replaced")
-                                        : item.action === "failed"
-                                          ? t("recapture_missing_media_item_failed")
-                                          : item.action === "processing"
-                                            ? t("recapture_missing_media_item_processing")
-                                            : t("recapture_missing_media_item_pending");
-                            const useReplaceAction =
-                                item.change === "deleted" ||
-                                Boolean(item.reloadAttempted) ||
-                                item.action === "ignored" ||
-                                item.action === "reloaded" ||
-                                item.action === "replaced";
-                            return (
-                                <div
-                                    key={itemKey}
-                                    className="grid grid-cols-[64px_minmax(0,1fr)_76px_64px_84px_48px] items-center gap-2 border-b border-qt-border px-1 py-1.5 text-qt-xs last:border-b-0"
-                                >
-                                    <div
-                                        className={`shrink-0 whitespace-nowrap rounded px-1 py-0.5 text-center text-qt-micro font-semibold leading-none ${
-                                            item.change === "deleted"
-                                                ? "border border-qt-danger-border bg-qt-danger-bg text-qt-danger-text"
-                                                : "border border-qt-warning-border bg-qt-warning-bg text-qt-warning-text"
-                                        }`}
-                                    >
-                                        {item.change === "deleted"
-                                            ? t("recapture_missing_media_status_deleted")
-                                            : t("recapture_missing_media_status_modified")}
-                                    </div>
-                                    <div className="min-w-0">
-                                        <div className="truncate" data-tooltip={item.source_path}>
-                                            <span className="font-medium">{item.clip_name}</span>
-                                            <span className="text-qt-text-muted">
-                                                {" "}
-                                                — {item.source_path}
-                                            </span>
-                                        </div>
-                                        {item.reloadedPath && (
-                                            <div
-                                                className="mt-0.5 flex items-center gap-1 truncate text-qt-micro text-qt-success-text"
-                                                data-tooltip={item.reloadedPath}
-                                            >
-                                                <span className="shrink-0 font-semibold">
-                                                    {item.action === "reloaded"
-                                                        ? t("recapture_missing_media_reloaded_path")
-                                                        : t(
-                                                              "recapture_missing_media_replaced_path",
-                                                          )}
-                                                </span>
-                                                <span className="truncate">
-                                                    {item.reloadedPath}
-                                                </span>
-                                            </div>
-                                        )}
-                                        {!isProcessed &&
-                                            item.candidates &&
-                                            item.candidates.length > 0 && (
-                                                <div className="mt-1 flex items-center gap-1">
-                                                    <WheelSelect
-                                                        className="min-w-0 flex-1 rounded border border-qt-border bg-qt-base px-1 py-0.5 text-qt-micro text-qt-text focus:outline-hidden focus:ring-1 focus:ring-qt-highlight/30"
-                                                        value={item.selectedCandidatePath ?? ""}
-                                                        disabled={isBusy}
-                                                        onValueChange={(value) =>
-                                                            selectSourceFileMatchCandidate(
-                                                                item.clip_id,
-                                                                value,
-                                                            )
-                                                        }
-                                                    >
-                                                        {item.candidates.map((candidate) => (
-                                                            <option
-                                                                key={candidate.path}
-                                                                value={candidate.path}
-                                                            >
-                                                                {candidate.exact_hash
-                                                                    ? tVars(
-                                                                          "recapture_missing_media_exact_option",
-                                                                          { path: candidate.path },
-                                                                      )
-                                                                    : candidate.path}
-                                                            </option>
-                                                        ))}
-                                                    </WheelSelect>
-                                                    <Button
-                                                        size="1"
-                                                        variant="soft"
-                                                        disabled={
-                                                            isBusy || !item.selectedCandidatePath
-                                                        }
-                                                        onClick={() =>
-                                                            void applySelectedSourceFileMatch(item)
-                                                        }
-                                                    >
-                                                        {t("recapture_missing_media_use_selected")}
-                                                    </Button>
-                                                </div>
-                                            )}
-                                        {!isProcessed &&
-                                            item.candidates &&
-                                            item.candidates.length === 0 && (
-                                                <div className="mt-1 truncate text-qt-micro text-qt-text-muted">
-                                                    {t("recapture_missing_media_search_no_matches")}
-                                                </div>
-                                            )}
-                                    </div>
-                                    <div
-                                        className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-center text-qt-micro font-semibold leading-none ${statusBadgeClass}`}
-                                    >
-                                        {statusLabel}
-                                    </div>
-                                    <div className="flex justify-start">
-                                        <Button
-                                            size="1"
-                                            variant="soft"
-                                            color="gray"
-                                            disabled={isBusy || isProcessed}
-                                            onClick={() => void ignoreSourceFileChangeItem(item)}
-                                        >
-                                            {t("recapture_missing_media_ignore")}
-                                        </Button>
-                                    </div>
-                                    <div className="flex justify-end">
-                                        <Button
-                                            size="1"
-                                            variant="soft"
-                                            disabled={isBusy}
-                                            onClick={() =>
-                                                useReplaceAction
-                                                    ? void replaceSourceFileChangeItem(item)
-                                                    : void reloadSourceFileChangeItem(item)
-                                            }
-                                        >
-                                            {useReplaceAction
-                                                ? t("recapture_missing_media_replace")
-                                                : t("recapture_missing_media_reload")}
-                                        </Button>
-                                    </div>
-                                    <div className="flex justify-end">
-                                        <Button
-                                            size="1"
-                                            variant="soft"
-                                            color="gray"
-                                            disabled={isBusy}
-                                            onClick={() => resetSourceFileChangeItem(item.clip_id)}
-                                        >
-                                            {t("recapture_missing_media_reset_item")}
-                                        </Button>
-                                    </div>
-                                </div>
-                            );
-                        })}
-                    </div>
-                    <Flex justify="between" align="center" gap="2" mt="3">
-                        <span className="hs-type-label">
-                            {t("recapture_missing_media_summary")
-                                .replace(
-                                    "{ignored}",
-                                    String(
-                                        sourceFileChangedDialog.changes.filter(
-                                            (item) => item.action === "ignored",
-                                        ).length,
-                                    ),
-                                )
-                                .replace(
-                                    "{reloaded}",
-                                    String(
-                                        sourceFileChangedDialog.changes.filter(
-                                            (item) => item.action === "reloaded",
-                                        ).length,
-                                    ),
-                                )
-                                .replace(
-                                    "{replaced}",
-                                    String(
-                                        sourceFileChangedDialog.changes.filter(
-                                            (item) => item.action === "replaced",
-                                        ).length,
-                                    ),
-                                )
-                                .replace("{total}", String(sourceFileChangedDialog.changes.length))}
-                        </span>
-                    </Flex>
-                </div>
-            </AppDialog>
 
             <ImportProjectDialog
                 key={projectImportPick.open ? (projectImportPick.path ?? "open") : "closed"}
@@ -4578,32 +3513,10 @@ function AppInner() {
                 onConfirm={handleImportProjectConfirmed}
             />
 
-            <MenuBar
-                onNewProject={handleNewProject}
-                onOpenProject={handleOpenProject}
-                onOpenRecentProject={handleOpenRecentProject}
-                onRecaptureMissingMedia={handleRecaptureMissingMedia}
-                onImportProject={handleImportProject}
-                onExit={handleExitApp}
-                onImportMidiFromMenu={handleImportMidiFromMenu}
-                autoBackupSettings={autoBackupSettings}
-                onAutoBackupSettingsSaved={handleAutoBackupSettingsSaved}
-                autoReloadModifiedMedia={autoReloadModifiedMedia}
-                onAutoReloadModifiedMediaChange={handleAutoReloadModifiedMediaChange}
-                loopNewClips={loopNewClips}
-                onLoopNewClipsChange={handleLoopNewClipsChange}
-            />
-            <ActionBar />
-
             {/*
-             * 宿主音频提示条：只在"插件挂在 REAPER 轨道组（folder）父轨上、因此拿不到
-             * 组内子轨音频"时出现（见 `HostAudioNotice`）。放在工作区**之上**而不是
-             * 状态栏里：这条提示要给出原因与下一步，状态栏那个高度装不下；而它出现时
-             * 用户看到的正是一片没有内容的片段，提示必须紧挨着那片区域。
+             * 菜单栏 / 动作栏 / 宿主提示条已经搬到 `desktopHeader`（见 return 处）。
+             * 移动形态根本不渲染它们 —— 移动端的外壳是顶栏 + 抽屉 + 底栏。
              */}
-            {isPluginMode() ? (
-                <HostAudioNotice status={hostAudio} restore={hostAudioRestore} />
-            ) : null}
 
             {/*
              * 工作区：全部可停靠窗体由布局树驱动。
@@ -4623,80 +3536,19 @@ function AppInner() {
               不同位置 —— 只有一份对话框状态，才不会出现"两个面板各弹一个"。
             */}
             <FolderImportHost />
+            {/* 工程库：移动端「打开工程」的列表表面（见 `handleOpenProject`）。 */}
+            <ProjectLibrarySheet
+                open={projectLibraryOpen}
+                onClose={() => setProjectLibraryOpen(false)}
+                onOpenProject={(path) => handleOpenRecentProject(path)}
+                onImportFromDevice={() => {
+                    setProjectLibraryOpen(false);
+                    void handleImportProject();
+                }}
+            />
 
-            {/* Status Bar */}
-            <Flex
-                align="center"
-                justify="between"
-                className="h-qt-bar-status bg-qt-window border-t border-qt-border px-1 select-none gap-2"
-            >
-                <Flex align="center" gap="1" className="truncate min-w-0">
-                    {/* 排列规则：**长时效的提示在前，短时效的进度片在后**。
-                        绿色提示位（后台缓存统计 / 自动声道折叠）会挂十几秒，而
-                        紫色进度片（拉伸、波形分析、渲染…）只是几百毫秒的过客。
-                        若把进度片放在前面，它每出现/消失一次，后面所有片就整体
-                        横移一次 —— 用户视线里"提示在乱动"。把长时效的钉在最左，
-                        短的插在它右侧，左侧位置就永远稳定。 */}
-                    {noticeText ? (
-                        <AppStatusChip tone={noticeTone} tooltip={noticeTooltip || undefined}>
-                            {noticeText}
-                        </AppStatusChip>
-                    ) : null}
-                    {/* 导入等待提示：只在真慢时点亮（见 IMPORT_BUSY_DELAY_MS），
-                        位置紧跟长时效提示位之后、短时效进度片之前。 */}
-                    {importBusy ? (
-                        <AppStatusChip tone="accent">{t("status_importing")}</AppStatusChip>
-                    ) : null}
-                    {/* 音高分析进度片：**独立订阅** PitchAnalysisContext，
-                        逐 clip 的进度事件不参与本组件重渲染
-                        （见 PitchAnalysisStatusChip 的说明）。 */}
-                    <PitchAnalysisStatusChip />
-                    {/* 音符块（GAME / VAD）分析：与音高进度同一状态栏槽位。 */}
-                    <ParamBlockAnalysisStatus enabled />
-                    {/* 参数块编辑反馈：错误 / 拒绝 / 需要用户处置的提示统一走状态栏。 */}
-                    <ParamBlockFeedbackChip />
-                    {/* 参数曲线取数提示：**独立订阅**外部 store，不参与本组件重渲染
-                        （见 ParamDataLoadingChip 的说明）。 */}
-                    <ParamDataLoadingChip />
-                    {/* 高频进度三片（拉伸 / 波形分析 / 渲染进度）：**独立订阅**外部
-                        store，不参与本组件重渲染（见 AppStatusProgressChips 的说明）。 */}
-                    <AppStatusProgressChips />
-                    <span
-                        className="hs-type-label truncate"
-                        style={{
-                            ...(error ? { color: "var(--qt-danger-text)" } : {}),
-                            ...(statusDetailText ? { cursor: "help" } : {}),
-                        }}
-                        title={statusDetailText}
-                        data-status-detail={statusDetailText ? "1" : undefined}
-                    >
-                        {errorText}
-                    </span>
-                </Flex>
-                {/*
-                  状态栏右侧槽位：插件宿主的「自动应用」状态。
-                  它曾经是 `ActionBar` 与工作区之间的一整行横条 —— 在插件那个小窗口里
-                  一整行高度很贵，而这段内容本来就是状态读数，归状态栏。
-                  （见 `PluginApplyStatus`：片独立订阅外部 store，250 ms 的轮询不会
-                  带动本组件重渲染。）
-                */}
-                {isPluginMode() ? (
-                    <>
-                        <PluginApplyStatus
-                            onTimelineChanged={async () => {
-                                await dispatch(fetchTimeline()).unwrap();
-                            }}
-                        />
-                        {/*
-                          「导出到 HiFiShifter」：插件把工作区导出到磁盘，用户再在独立
-                          App 里打开它编辑。它同样是一段状态读数 + 一个动作，归状态栏
-                          （见 `HostLinkExportControl` 的文件头）。
-                        */}
-                        <HostLinkExportControl />
-                    </>
-                ) : null}
-            </Flex>
-        </Flex>
+            {/* 状态栏内容已上移到 `desktopFooter` / `mobileStatusBar`（见 return 处）。 */}
+        </AppChrome>
     );
 }
 

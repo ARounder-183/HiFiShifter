@@ -31,6 +31,13 @@ export const projectApi = {
     consumeStartupProjectPath: () =>
         invoke<{ ok: boolean; path?: string | null }>("consume_startup_project_path"),
 
+    /**
+     * 告诉 Rust：前端已经注册好 hs:external-project-open 监听。
+     * 只有 ready 之后，macOS LaunchServices 的 Opened 事件才直接 emit；
+     * 此前的路径会留在 pending，等 consume 一次性取走，避免冷启动竞态。
+     */
+    markFrontendReady: () => invoke<{ ok: boolean }>("mark_frontend_ready"),
+
     // Project meta
     getProjectMeta: () =>
         invoke<{
@@ -137,6 +144,28 @@ export const projectApi = {
 
     openProject: (projectPath: string, force?: boolean) =>
         invoke<TimelineResult>("open_project", projectPath, force),
+
+    /**
+     * 列出**工程库**（移动端「打开工程」的入口）。
+     *
+     * 【为什么需要它】移动端的「保存 / 打开」此前不对称：保存写死到一个固定
+     * 目录，打开却要用户自己走 SAF 找一个 `.hshp`。用户看不到那个目录，于是
+     * 「我保存的工程去哪了」与「我该打开哪个文件」都回答不了。库把它变成
+     * 一个列表：保存进库、打开看库。SAF 保留给「从设备导入…」。
+     */
+    listProjects: () =>
+        invoke<{
+            ok: boolean;
+            dir?: string;
+            error?: string;
+            projects?: Array<{
+                path: string;
+                name: string;
+                modifiedAtMs: number;
+                sizeBytes: number;
+                isCurrent: boolean;
+            }>;
+        }>("list_projects"),
 
     saveProject: (notesMarkdown?: string) =>
         invoke<SaveProjectResult>("save_project", notesMarkdown),

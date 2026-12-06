@@ -1,4 +1,5 @@
 // Session 状态类型。拆自 sessionSlice，供 reducer / helper / thunk 共享。
+import type { DeferredSnapshot, GestureKind } from "../gestureSession";
 import type { HistoryRecordSummary, HostAudioPayload } from "../../../types/api";
 import type {
     ClipInfo,
@@ -21,6 +22,7 @@ import type {
     TrackInfo,
 } from "../sessionTypes";
 import type { SearchSettings } from "../../search/searchSettings";
+import type { PlayheadTimePlacement } from "../playheadTimePlacement";
 import type { FileBrowserViewOptions } from "../../fileBrowser/fileBrowserViewOptions";
 import type { FolderImportOptions } from "../../fileBrowser/folderImportOptions";
 import type {
@@ -32,6 +34,8 @@ import type { ParamAxisUnits } from "../../../components/layout/pianoRoll/paramA
 import type { PanAxisDirections } from "../../../components/layout/pianoRoll/paramPan";
 import type { ProjectSaveFormat } from "../../../services/api/project";
 import type { CustomScalePreset } from "../../../utils/customScales";
+import type { AutoScrollMode } from "../../../utils/autoFollowScroll";
+import type { RippleScope } from "../rippleMode";
 import type { BaselineMode, VibratoPreset } from "../../vibrato/vibratoTypes";
 
 export type { FadeCurveType } from "../sessionTypes";
@@ -66,6 +70,23 @@ type ClipFormantToolWindowState = {
  */
 export type ParamSelectionSnapshot = Array<{ startFrame: number; frameCount: number }>;
 
+/**
+ * 一条「宿主已建好 item、ARA 还没认领」的导入。
+ *
+ * 【它回答什么】`item` 是回执与 `import_ready` 之间的唯一关联键（GUID 由宿主给出，
+ * 与位置、名字都无关）；`normalizeAfterImport` 是用户勾了但**必须延后**执行的那一步。
+ */
+export interface PendingImportRecord {
+    /** 宿主 item GUID。 */
+    item: string;
+    /** 回执里已经能解析出的 clip id（解析不出来时由 `import_ready` 补上）。 */
+    clipId?: string;
+    /** 导入时勾选的「导入后规格化」：要等到有源音频才做。 */
+    normalizeAfterImport?: boolean;
+    /** 导入的源路径（诊断与规格化都要用）。 */
+    sourcePath?: string;
+}
+
 export interface SessionState {
     toolMode: ToolMode;
     /** 选择族的当前 / 上次子模式；block 只在选择族激活时参与派生。 */
@@ -79,6 +100,15 @@ export interface SessionState {
     primaryTimeUnit: TimeUnit;
     secondaryTimeUnit: TimeUnitChoice;
     rulerLabelSpacingPx: number;
+    /**
+     * 播放光标时间读数放在哪里。
+     *
+     * 【为什么是"放置"而不是一个布尔】旧字段只能表达"轨道头里显不显示"，而读数的
+     * 主实例一直在工具栏 —— 用户既不能把它挪走，也不能关掉。放置策略是一个用户偏好，
+     * 取值见 `playheadTimePlacement.ts`。
+     */
+    playheadTimePlacement: PlayheadTimePlacement;
+    /** 旧字段：只作为**迁移来源**与写回兼容保留，不再是主判据。 */
     showPlayheadTimeInTrackHeader: boolean;
     paramEditorSyncTimeline: boolean;
 
@@ -133,15 +163,33 @@ export interface SessionState {
     playheadZoomEnabled: boolean;
     /** 自动滚动（播放时跟随播放头） */
     autoScrollEnabled: boolean;
+    /**
+     * 自动滚屏模式：
+     * - `scroll`：滚动式（实时跟随，默认）；
+     * - `page`：翻页式（光标越出可见范围才整页翻一次）。
+     *
+     * 与 `autoScrollEnabled` 是**两根正交的轴**：开关决定"要不要滚"，模式决定"怎么滚"。
+     * 取值语义与几何都在 `utils/autoFollowScroll`，这里只存一个枚举。
+     */
+    autoScrollMode: AutoScrollMode;
     /** 忽略编组（启用后编组同步编辑操作不生效） */
     ignoreGrouping: boolean;
     /**
-     * 波纹编辑（自动跟进）模式：
-     * - `"off"`：关闭（默认）。
-     * - `"track"`：仅被编辑的轨道上的后续剪辑一起跟进。
-     * - `"all"`：所有轨道上位于编辑点之后的剪辑一起跟进。
+     * 波纹编辑（自动跟进）总开关。
+     *
+     * 与 `rippleScope` 是**两根正交的轴**（与相邻的"自动滚屏"同构）：开关决定
+     * "要不要跟进"，方向决定"跟进谁"。旧版把两者压成三值的 `rippleMode`，于是
+     * 左键只能在三档之间循环 —— 从"全部轨道"关掉要先绕到"按轨道"。
      */
-    rippleMode: "off" | "track" | "all";
+    rippleEnabled: boolean;
+    /**
+     * 波纹编辑方向（开关打开时才有意义）：
+     * - `"track"`：仅被编辑的轨道上的后续剪辑一起跟进（默认）。
+     * - `"all"`：所有轨道上位于编辑点之后的剪辑一起跟进。
+     *
+     * 关闭时仍然保留 —— 用户下次打开开关应当回到他上次选的方向，而不是被重置。
+     */
+    rippleScope: RippleScope;
     /** 被禁用的编组 ID 列表（禁用后该编组内同步编辑不生效） */
     disabledGroupIds: string[];
     /** 允许参数编辑器点击时调整播放头 */
@@ -159,6 +207,17 @@ export interface SessionState {
      * 只有它还能表达「每个 Clip 原本的音高」。纯展示开关，不进工程、不进 undo。
      */
     showClipPitchOverlay: boolean;
+    /**
+     * 「自动写入 Take 音高」：插件里每一次音高参数的编辑是否自动写成 REAPER 的 take
+     * 音高包络（入口在参数编辑器的「Take 音高互转」按钮右键菜单里）。
+     *
+     * 【为什么它是会话状态而不是纯设置】菜单要画勾选态，而菜单拿不到「设置」——
+     * 仓库里所有用户可见的开关都走这条（读取时由设置水合，切换时落盘）。
+     *
+     * 【默认关】它会在用户没点任何东西的时候改写宿主工程；判据在插件侧（会话 actor
+     * 读的是进程级设置副本），前端这份只负责显示与切换。
+     */
+    reaperAutoTakePitchWrite: boolean;
     /**
      * 纵轴标尺的展示单位（参数 id → `"ratio"` | `"db"`）。
      *
@@ -315,13 +374,17 @@ export interface SessionState {
     playheadSec: number;
     /**
      * playheadSec 最近一次由**本地写入**（拖拽 / seek / 粘贴）设置时的
-     * `performance.now()`；0 表示从未。
+     * 墙钟读数（`Date.now()`，毫秒）；`-Infinity` 表示从未。
      *
      * 【为什么需要它】拖拽播放头时前端连续写 playheadSec，而 4~5 Hz 的
      * `get_playback_state` 轮询同时在读**宿主**的编辑光标 —— 那个光标要等
      * `set_transport` 回写之后才会跟上。于是拖拽期间每一个轮询都会把光标
      * 拽回旧位置，下一帧拖拽又把它拉回鼠标处：用户看到的就是"跳回去再跳回来"。
      * 本地写入之后的一小段窗口内，停止态的轮询不再覆盖光标。
+     *
+     * 【为什么是墙钟并随动作携带】比较对象是轮询采样的"到达时刻"（墙钟，随
+     * 动作携带，见 TransportSample.receivedAtMs），两者必须同一时间基；reducer
+     * 读时钟会让卫星窗口为同一条广播动作算出不同的避让窗口（重放确定性）。
      */
     playheadLocalAtMs: number;
     /**
@@ -350,6 +413,14 @@ export interface SessionState {
     tracks: TrackInfo[];
     trackMeters: Record<string, TrackMeterInfo>;
     clips: ClipInfo[];
+    /**
+     * 还在等宿主交付音频的导入（item 已建成，ARA 还没认领）。
+     *
+     * 【为什么放在会话状态里】它跨越多条命令的生命周期：回执只活几十毫秒，而宿主
+     * 发布 ARA 图要几百毫秒（现场实测 212~299 ms）。这份账本让「导入后规格化」这类
+     * 需要源音频的后续动作等到真正就绪的那一刻再做，而不是在回执里静默跳过。
+     */
+    pendingImports: PendingImportRecord[];
     selectedTrackId: string | null;
     selectedClipId: string | null;
     /** 多选 clip 的 id 列表（框选 / 主修饰键 + 点击） */
@@ -614,6 +685,35 @@ export interface SessionState {
      * 独立 App 从不产生该字段，因此缺省 `null` 即"不显示任何宿主音频提示"。
      */
     hostAudio: HostAudioPayload | null;
+
+    /**
+     * 最近一次**已落地**的时间线载荷版本号（后端 `TimelineStatePayload.revision`）。
+     *
+     * 【为什么需要它】后端给每份时间线载荷盖一个单调版本号（见
+     * `AppState::timeline_payload`）。前端据此判断「这份快照比我手上那份新吗」，
+     * 而不是判断「这份快照是不是我最近一次请求的回包」。旧做法（单槽
+     * `_latestEditRequestId`）把**请求身份**当成**状态新旧**，代价是不同动作
+     * 互相作废：分割的回包会被随后一个改音量的回包挤掉，用户看到「切了但没切」。
+     *
+     * `-1` = 还没落地过任何带版本号的载荷（旧后端 / 插件宿主快照），此时
+     * 仲裁回落到单槽 requestId 的兼容分支。
+     */
+    timelineRevision: number;
+
+    /**
+     * 手势会话深度（可嵌套）。> 0 时到达的时间线快照**不落地**，只保留最新一份
+     * 到 `_deferredSnapshot`，等深度归零时落地一次。见 `features/session/gestureSession.ts`。
+     */
+    _gestureDepth: number;
+
+    /** 当前手势的种类（诊断用；深度为 0 时为 null）。 */
+    _gestureKind: GestureKind | null;
+
+    /** 手势开始时的 `timelineRevision`（诊断用）。 */
+    _gestureBaseRevision: number;
+
+    /** 手势期间被推迟的最新一份快照（深度归零时落地一次后清空）。 */
+    _deferredSnapshot: DeferredSnapshot | null;
 
     /**
      * 最近一次**编辑类**请求的 requestId（setClipState / bulk / move 族）。

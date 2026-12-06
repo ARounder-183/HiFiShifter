@@ -48,6 +48,8 @@ fn error_payload(error: &str) -> crate::models::TimelineStatePayload {
         redo_depth: None,
         notes_markdown: None,
         param_selection_restore: None,
+        // 合成载荷（错误/占位）：不带版本号，前端不会拿它去覆盖真实状态。
+        revision: None,
     }
 }
 
@@ -109,7 +111,7 @@ pub(super) fn import_midi_to_pitch(
 
 /// 导入 MIDI 文件为时间线上的 MIDI clip（无音频源）。
 ///
-/// 创建一���特殊的 clip，其中 `source_path` 为 None，`midi_note_data` 包含
+/// 创建一个特殊的 clip，其中 `source_path` 为 None，`midi_note_data` 包含
 /// 从 MIDI 文件提取的音符事件。clip 的长度由 MIDI 中最后一个音符的结束时间决定。
 ///
 /// 返回完整的 timeline state payload，以便前端更新 Redux store。
@@ -295,6 +297,10 @@ pub(super) fn import_midi_as_clip(
                             }
                             p.dirty = true;
                         }
+                        // 本分支不走 checkpoint_timeline（无撤销步），但 BPM/拍号/音阶
+                        // 已写进时间线与工程：保存流程靠 timeline_version 判断"快照
+                        // 之后内容有没有变"，这里不递增会让该窗口内的保存误清 dirty。
+                        state.bump_timeline_version();
                     }
                     tl.tempo_map = None;
                     midi_log("import_midi_as_clip: no tempo map change (initial values applied to project)");
@@ -425,7 +431,7 @@ pub(super) fn import_midi_as_clip(
         );
         tl.sync_clip_takes_from_flat();
         state.audio_engine.update_timeline(tl.clone());
-        let mut payload = tl.to_payload();
+        let mut payload = state.timeline_payload(&tl);
         payload.created_clip_ids = Some(vec![clip_id]);
         payload.project = Some(state.project_meta_payload());
         drop(tl);
@@ -593,7 +599,7 @@ pub(super) fn import_midi_as_clip(
         }
         tl.sync_clip_takes_from_flat();
         state.audio_engine.update_timeline(tl.clone());
-        let mut payload = tl.to_payload();
+        let mut payload = state.timeline_payload(&tl);
         payload.created_clip_ids = Some(created_clip_ids);
         payload.created_track_ids = Some(created_track_ids);
         payload.project = Some(state.project_meta_payload());
@@ -798,7 +804,7 @@ pub(super) fn replace_midi_clip_data(
     );
     tl.sync_clip_takes_from_flat();
     state.audio_engine.update_timeline(tl.clone());
-    let mut payload = tl.to_payload();
+    let mut payload = state.timeline_payload(&tl);
     payload.project = Some(state.project_meta_payload());
     drop(tl);
     if let Some(root) = root_track_id {

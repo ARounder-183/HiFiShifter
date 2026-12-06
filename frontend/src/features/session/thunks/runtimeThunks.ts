@@ -8,6 +8,7 @@ import { webApi } from "../../../services/webviewApi";
 import { settingsApi } from "../../../services/api";
 import { waveformMipmapStore } from "../../../utils/waveformMipmapStore";
 import type { SessionState } from "../sessionSlice";
+import { resolvePlayheadTimePlacement } from "../playheadTimePlacement";
 
 export const refreshRuntime = createAsyncThunk("session/refreshRuntime", async () => {
     return webApi.getRuntimeInfo();
@@ -63,7 +64,11 @@ export const persistUiSettings = createAsyncThunk(
             primaryTimeUnit: s.primaryTimeUnit,
             secondaryTimeUnit: s.secondaryTimeUnit,
             rulerLabelSpacingPx: s.rulerLabelSpacingPx,
-            showPlayheadTimeInTrackHeader: s.showPlayheadTimeInTrackHeader,
+            playheadTimePlacement: s.playheadTimePlacement,
+            // 【旧字段继续写】旧后端 / 旧前端只认它；取值按放置策略派生，
+            // 两边读到的语义才不会互相矛盾。
+            showPlayheadTimeInTrackHeader:
+                resolvePlayheadTimePlacement(s.playheadTimePlacement) === "trackHeader",
             paramEditorSyncTimeline: s.paramEditorSyncTimeline,
             paramEditorTimelineClickSelectTrack: s.paramEditorTimelineClickSelectTrackEnabled,
             pitchSnap: s.pitchSnapEnabled,
@@ -74,13 +79,18 @@ export const persistUiSettings = createAsyncThunk(
             alwaysShowParamBlocks: s.alwaysShowParamBlocks,
             scaleHighlightMode: s.scaleHighlightMode,
             ignoreGrouping: s.ignoreGrouping,
-            rippleMode: s.rippleMode,
+            rippleEnabled: s.rippleEnabled,
+            // 磁盘上仍然写"方向"而不是"生效模式"：关闭时也要记住用户上次选的方向，
+            // 否则重启后打开开关会莫名其妙回到"按轨道"。
+            rippleMode: s.rippleScope,
             playheadZoom: s.playheadZoomEnabled,
             autoScroll: s.autoScrollEnabled,
+            autoScrollMode: s.autoScrollMode,
             paramEditorSeekPlayhead: s.paramEditorSeekPlayheadEnabled,
             showClipboardPreview: s.showClipboardPreview,
             showParamValuePopup: s.showParamValuePopup,
             showClipPitchOverlay: s.showClipPitchOverlay,
+            reaperAutoTakePitchWrite: s.reaperAutoTakePitchWrite,
             paramAxisUnits: s.paramAxisUnits,
             paramAxisDirections: s.paramAxisDirections,
             lastProjectSaveFormat: s.project.lastSaveFormat,

@@ -155,7 +155,7 @@ pub fn invalidate_chunk_cache_for_clip(clip_id: &str) {
 }
 
 fn debug_enabled() -> bool {
-    std::env::var("HIFISHIFTER_DEBUG_COMMANDS").ok().as_deref() == Some("1")
+    crate::log_policy::probes_enabled()
 }
 
 fn chunk_debug(msg: &str) {
@@ -247,7 +247,7 @@ impl HiFiGanRenderer {
         // 【为什么不是只判 `is_empty`】见 `pitch_curve_is_renderable`：全 0 的曲线
         // 会穿过去，渲出静音或（有分离时）只剩气声 —— 那正是真机报障的形状。
         if !crate::renderer::pitch_curve_is_renderable(clip_midi) {
-            if std::env::var("HIFISHIFTER_DEBUG_COMMANDS").ok().as_deref() == Some("1") {
+            if crate::log_policy::probes_enabled() {
                 log::warn!(
                     "HiFiGanRenderer::render: clip_midi is not renderable (len={}, analysis \
                      missing or all-zero), skipping inference and returning original PCM",
@@ -288,6 +288,13 @@ impl HiFiGanRenderer {
         if let Some(c) = growl_curve {
             extra_curves.push(("hifigan_growl", c));
         }
+
+        // `curves_snapshot.pitch_orig` 是 **clip 本地**曲线（索引 0 ↔ clip 起点，
+        // 见 `build_clip_input_pitch_curve`）；哈希窗口是时间轴绝对秒，必须把
+        // 曲线原点声明出去，切片才能与 `clip_midi_at_time` 的本地化读取对齐。
+        // 此前按绝对索引切本地曲线，块哈希与实际读取的曲线区间错位一个
+        // clip 起点：clip 不在时间轴原点时，改音高会命中渲染旧 F0 的陈旧块。
+        let pitch_orig_origin_sec = ctx.clip_start_sec;
 
         // 【已删除的 per-segment 合成缓存查询】这里曾对整段曲线切片做一次
         // `compute_param_hash`（长 clip 数百 KB~MB 逐字节 FNV）再锁全局缓存查询
@@ -359,6 +366,7 @@ impl HiFiGanRenderer {
                 ctx.channel_index,
                 &renderer_identity,
                 &curves_snapshot,
+                pitch_orig_origin_sec,
                 extra_curves.iter().map(|(k, v)| (*k, *v)),
                 ctx.extra_params,
             )

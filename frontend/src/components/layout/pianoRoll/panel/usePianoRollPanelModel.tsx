@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useAppDispatch, useAppSelector, useAppStore } from "../../../../app/hooks";
+import { emitWindowEvent } from "../../../../features/dock/windowEventBridge";
 import type { RootState } from "../../../../app/store";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import {
@@ -12,18 +13,21 @@ import {
     markProjectEdited,
     toggleAlwaysShowParamBlocks as toggleAlwaysShowParamBlocksAction,
     isParamBlockLayerVisible,
-    seekPlayhead,
-    setPlayheadSec,
     setParamSelectionActive,
 } from "../../../../features/session/sessionSlice";
+import {
+    resolveDragDirection,
+    resolveDragDirectionTool,
+} from "../../../../features/session/dragDirection";
 import { resolveRootTrackId } from "../../../../features/session/trackUtils";
-import type { ClipInfo } from "../../../../features/session/sessionTypes";
+import { resolvePitchBridgeScopes } from "../../../../features/hostPitchBridge/scope";
 import {
     buildPitchAlgoOptions,
     resolveEffectivePitchAlgo,
 } from "../../../../features/tracks/pitchAlgoOptions";
 import { useAppTheme } from "../../../../theme/AppThemeProvider";
 import { timelineApi } from "../../../../services/api";
+import { clipWaveformGain } from "../../timeline/clipGain";
 import { getWaveformColors } from "../../../../theme/waveformColors";
 import { isScaleKey } from "../../../../utils/musicalScales";
 import {
@@ -40,115 +44,63 @@ import { useNonPassiveWheel } from "../../../../utils/useNonPassiveWheel";
 import type { ScaleLike } from "../../../../utils/musicalScales";
 import { clamp } from "../../timeline";
 import { effectiveScaleAtSec } from "../../../../utils/tempoMap";
-import { publishPianoRollSelection } from "../../../../utils/pianoRollSelectionBus";
 import { resolveTimelineScrollRange } from "../../timeline/runtime/timelineScrollRange";
 import { TOOLBAR_MAX_TIER } from "../toolbarOverflow";
 import { useToolbarOverflowTier } from "../useToolbarOverflowTier";
-import {
-    normalizeSelection,
-    removeRangeAtFrame,
-    selectionBoundingSpan,
-    selectionFromFrames,
-    selectionToFrameRanges,
-    type ParamSelection,
-} from "../paramSelection";
+import { selectionBoundingSpan, type ParamSelection } from "../paramSelection";
 import {
     expandParamBlockSelection,
-    logicalFrameRangesFromView,
     paramBlockIdsInSelection,
     paramBlockLogicalFrameRanges,
     paramBlockRestoreRanges,
     selectAllParamBlockRanges,
 } from "../paramBlockSelection";
-import {
-    resolveBlockAnchor,
-    resolveBlockPressPlan,
-    type BlockClickMode,
-    type ParamBlockSelectionAnchor,
-} from "../paramBlockSelectionGesture";
-import { selectionForRangeDrag } from "../paramSelectionDrag";
+import type { ParamBlockSelectionAnchor } from "../paramBlockSelectionGesture";
 import type { ParamBlockCommandContext } from "../paramBlockCommandMenu";
 import { isBlockSelectionActive, isRangeToolActive } from "../../../../features/session/toolMode";
-import {
-    captureParamBlockCreateCurve,
-    enqueueParamBlockCreateCommit,
-} from "../paramBlockCreationTransaction";
 import { usePianoRollData } from "../usePianoRollData";
 import { useParamBlockDragHandoff } from "../useParamBlockDragHandoff";
-import { resolveParamBlockSplitSelection } from "../paramBlockSplitSelection";
 import { HISTORY_JUMP_EVENT } from "../../../../features/session/historyJump";
 import { createSyllableAnalysisQueue } from "../syllableAnalysisQueue";
 import { useParamBlockPersistence } from "../useParamBlockPersistence";
 import { useParamBlockState } from "../useParamBlockState";
 import { useLatestRef, useLatestRefValue } from "../useLatestRef";
-import { trackParamBlockCommit } from "../paramBlockCommitCoordinator";
+import { useParamBlockEditOps } from "./useParamBlockEditOps";
+import { useParamBlockPointerDown } from "./useParamBlockPointerDown";
 import { composeParamBlockView } from "../paramBlockComposition";
 import {
     analysisWindowStatus,
     projectionForClip,
     audibleSourceWindow,
 } from "../paramBlockProjection";
+import { frontendLog } from "../../../../services/frontendLog";
 import { paramBlockStaleAnalysisCandidates } from "../paramBlockAnalysisCandidate";
-import { planParamBlockGesture, type ParamBlockGesturePlan } from "../paramBlockGesture";
 import { reportParamBlockDiagnostic } from "../paramBlockDiagnostics";
 import { publishParamBlockWriteFailure } from "../paramBlockFeedback";
-import { createParamBlockWritePlan } from "./paramBlockCreateWritePlan";
 import { paramBlockStructureToken } from "../paramBlockStructureToken";
-import {
-    reportParamBlockLocalRejection,
-    reportParamBlockWriteFailure,
-} from "./paramBlockFailureReporting";
+import { reportParamBlockWriteFailure } from "./paramBlockFailureReporting";
 import type { ParamBlockWritePreparation } from "../paramBlockWritePlan";
-import {
-    toFrame,
-    toParamBlockSourceClip,
-    type ParamBlockSourceClip,
-} from "../paramBlockProjection";
+import { toParamBlockSourceClip } from "../paramBlockProjection";
 import { logicalBlockId, type ParamBlockView } from "../paramBlockTypes";
 import { resolveParamBlockGeometryClips } from "../paramBlockGeometryFreeze";
-import { fetchFullResCurve, readPvRange } from "../selectionEditData";
+import { fetchFullResCurve } from "../selectionEditData";
 import { useParamBlockTransitionPersistence } from "./useParamBlockTransitionPersistence";
-import { startPointerGesture } from "../gestures/pointerGesture";
-import { armRightDragContextMenuGuard } from "../../../../utils/rightDragContextMenuGuard";
 import { normalizeCssColor } from "../colors";
 import { parseRgbaColor } from "../../timeline/runtime/timelineClipGlRenderer";
 import {
     EMPTY_PARAM_BLOCK_STATE,
     canGroupParamBlocks,
     clearParamBlockValues,
-    deleteParamBlocks,
-    paramBlockEdgeCandidates,
-    hitTestParamBlockEdges,
     hitTestParamBlockTransitionHandles,
     hitTestParamBlocks,
-    hitTestParamBlocksAtPoint,
     materializeParamBlocks,
     logicalBlockKey,
-    blocksFromViewForPanel,
-    groupParamBlocks,
-    applyFullResSegmentsToParamView,
-    projectParamBlockCreatePreviewFromBase,
-    shiftParamBlockCurveValuesToTarget,
     shouldUseParamBlockDragSnapshotForRender,
-    nearestParamBlockByTime,
-    isStrictlyInsideParamBlock,
-    resolveParamBlockSplitSec,
-    resolveParamBlockSplitTarget,
-    resolveSplittableParamBlockAt,
-    resolveParamBlockCreateSpan,
-    resolveParamBlockResizeTarget,
-    ungroupParamBlocks,
-    restoreDeletedParamBlocks,
     splitParamBlock,
     setParamBlockTransition,
-    buildParamBlockTransitionPreview,
     PARAM_BLOCK_TRANSITION_HANDLE_OUTSET_X_PX,
     PARAM_BLOCK_TRANSITION_HANDLE_OUTSET_Y_PX,
     sortParamBlocksByTime,
-    createParamBlock,
-    clipAtParamBlockCreateSpan,
-    resolveCreatedParamBlockValue,
-    newParamBlockId,
     type ParamBlock,
     type ParamBlockState,
 } from "../paramBlocks";
@@ -159,7 +111,6 @@ import {
     type ParamBlockSpecColors,
 } from "../paramBlockRenderSpec";
 import {
-    adoptParamBlockVisualStructureAfterCreate,
     adoptParamBlockVisualStructureAfterEdits,
     isParamBlockVisualEpochCurrent,
     sameParamBlockEpochLayout,
@@ -172,7 +123,6 @@ import {
     PARAM_BLOCK_PREVIEW_RELEASE_TIMEOUT_MS,
     resolveParamBlockRelease,
     shouldReleaseParamBlockPreview,
-    stampParamBlockCurveIntent,
 } from "../paramBlockPreviewRelease";
 import {
     beginParamBlockDrag,
@@ -183,37 +133,20 @@ import {
 } from "../paramBlockDrag";
 import { publishBlockAnalysisProgress } from "../blockAnalysisProgress";
 import { normalizePitchToNearestSemitone } from "../paramBlockPitch";
-import { getDrawPreviewValue } from "../paramValuePreviewLogic";
 import { isDynParam } from "../paramRanges";
-import {
-    resolveParamBlockCreateShape,
-    resolveParamBlockModifierSnapshot,
-    type ParamBlockCreateShape,
-} from "../paramBlockModifierPolicy";
-import {
-    clearParamBlockSnapHighlight,
-    publishParamBlockSnapHighlight,
-    resolveParamBlockPitchSnapDelta,
-    resolveParamBlockTimeSnapResult,
-} from "../paramBlockSnap";
+import { clearParamBlockSnapHighlight, resolveParamBlockPitchSnapDelta } from "../paramBlockSnap";
 import { publishParamBlockFeedback } from "../paramBlockFeedback";
-import { warnDev } from "../devWarn";
-import { backendDetail } from "../../../../services/invoke";
 import { makeLoudnessAmplitudeMap } from "../PianoRollWaveformSurface";
 import { resolveParamAxisUnit, supportsParamAxisUnit } from "../paramAxisUnits";
 import { isPanParam, resolvePanAxisDirection, type PanAxisDirections } from "../paramPan";
 import { supportsParamFlip } from "../paramFlip";
 import { useLoudnessCurves, type LoudnessSnapshot } from "../useLoudnessCurves";
 import { createLiveOverrideReader, type LiveOverrideReader } from "../liveLoudnessOverride";
+import { paramWindowScope } from "../paramWindowKey";
+import { projectLiveEdit } from "../strokeBuffer";
 import { pianoRollViewportBus } from "../pianoRollViewportBus";
 import { pianoRollInteractionViewportBus } from "../pianoRollInteractionViewportBus";
 import { createLoudnessGeometryWarp, type LoudnessGeometryWarp } from "../loudnessGeometryWarp";
-import {
-    getClipGeometryPreviewClips,
-    getClipGeometryPreviewOrigin,
-    subscribeClipGeometryPreview,
-    type ClipGeometrySnapshot,
-} from "../../timeline/clipGeometryPreviewBus";
 import { createRenderLoop, type RenderLoop } from "../../renderKernel/renderLoop.js";
 import {
     createTimelineAxis,
@@ -252,7 +185,14 @@ import {
     selectKeybindings,
     selectMergedKeybindings,
 } from "../../../../features/keybindings/keybindingsSlice";
-import { clearPianoRollLoading, setPianoRollLoading } from "../../../../utils/pianoRollStatusBus";
+import {
+    clearPianoRollLoading,
+    selectClipGeometryPreview,
+    selectClipGeometryPreviewClips,
+    setPianoRollLoading,
+    setPianoRollSelection,
+} from "../../../../features/session/interactionSlice";
+import type { ClipGeometrySnapshot } from "../../../../features/session/clipGeometryTypes";
 import { parseCustomScaleToken } from "../../../../utils/scaleSelection";
 import { type PianoRollKernelHost } from "../kernel/host/pianoRollKernelHost";
 import type { EdgeScrollDriver } from "../kernel/edgeScrollDriver";
@@ -280,6 +220,7 @@ import {
 import { usePianoRollEditCommands } from "./usePianoRollEditCommands";
 import { usePianoRollEditSession } from "./usePianoRollEditSession";
 import { usePianoRollFrameAssembly } from "./usePianoRollFrameAssembly";
+import { useClipPitchHydration } from "./useClipPitchHydration";
 import { usePianoRollScrollKernel } from "./usePianoRollScrollKernel";
 import { useMidiImport } from "./useMidiImport";
 import {
@@ -295,33 +236,7 @@ import { usePianoRollViewport } from "./usePianoRollViewport";
 import { usePianoRollProjection } from "./usePianoRollProjection";
 import { useParamValueFormatter } from "./useParamValueFormatter";
 import { useProcessorParams } from "./useProcessorParams";
-
-/**
- * 空选中集合的**共享实例**：非块模式下用它替代真实选区，避免每次渲染换引用
- * 让 `paramBlockSpec` 的 memo 白跑一次。集合从不被写入，因此可以安全共享。
- */
-const EMPTY_BLOCK_ID_SET: ReadonlySet<string> = new Set<string>();
-/**
- * 高频会话字段：它们由 `PianoRollPlayheadBridge` 单独订阅，面板主体不因它们重渲染。
- *
- * 【为什么必须从面板选择器里剔除】`playheadSec` 与 `runtime` 在播放时约 30Hz 更新；
- * 面板有数百个 hook / 子组件，若随每次轮询重渲染，60Hz 的光标与自动滚屏会被 React
- * 提交拖慢。这里只忽略它们，其余会话字段仍按引用浅比较。
- */
-const PIANO_ROLL_VOLATILE_SESSION_KEYS = new Set<keyof RootState["session"]>([
-    "playheadSec",
-    "playheadSampledAtMs",
-    "runtime",
-]);
-
-function pianoRollSessionEqual(left: RootState["session"], right: RootState["session"]): boolean {
-    if (left === right) return true;
-    for (const key of Object.keys(left) as Array<keyof RootState["session"]>) {
-        if (PIANO_ROLL_VOLATILE_SESSION_KEYS.has(key)) continue;
-        if (left[key] !== right[key]) return false;
-    }
-    return true;
-}
+import { EMPTY_BLOCK_ID_SET, pianoRollSessionEqual } from "./panelSessionSubscription";
 
 /**
  * 装配参数编辑器面板的模型。
@@ -782,11 +697,12 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
      * 置会出现"刻度写 −6、浮窗写 0.501"的自相矛盾读数。
      */
     const editParamAxisUnit = resolveParamAxisUnit(s.paramAxisUnits, editParam);
-    /** 当前参数的左轴是否可切换展示单位（决定光标与角标）。 */
+    /** 当前参数的左轴是否可切换展示单位（决定光标与点击切换提示）。 */
     const axisUnitToggleAvailable = supportsParamAxisUnit(editParam);
     const editParamAxisDirection = resolvePanAxisDirection(s.paramAxisDirections, editParam);
-    const axisPanDirectionToggleAvailable = isPanParam(editParam);
-    const axisToggleAvailable = axisUnitToggleAvailable || axisPanDirectionToggleAvailable;
+    // 声像参数没有单位角标，但整列轴仍可点击切换 L/R 方向；方向变化本身由
+    // 刻度字母上下互换表达，不再额外渲染文字指示。
+    const axisToggleAvailable = axisUnitToggleAvailable || isPanParam(editParam);
 
     const formatParamValuePreview = useParamValueFormatter({
         editParam,
@@ -805,37 +721,26 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
             : currentDrawTool === "line"
               ? tf("line_draw_tool")
               : tf("draw_tool");
-    const activeDragDirection =
-        s.toolMode === "select"
-            ? s.selectDragDirection
-            : currentDrawTool === "draw"
-              ? s.drawDragDirection
-              : s.lineVibratoDragDirection;
-    // 直线与颤音共用同一份拖动方向（`lineVibratoDragDirection`）—— 它们是同一个
-    // "起点 → 终点"手势，拆成两份只会让"在直线下调过、切到颤音又不算"成为新的困惑。
-    const activeDragDirectionTool =
-        s.toolMode === "select"
-            ? ("select" as const)
-            : currentDrawTool === "draw"
-              ? ("draw" as const)
-              : ("vibrato" as const);
+    // 当前工具用哪份方向字段、生效的是哪个方向：由 `features/session/dragDirection`
+    // 统一解析（工具栏按钮与手势层读同一份，测试也不必再抄一遍三目）。
+    const activeDragDirection = resolveDragDirection(s);
+    const activeDragDirectionTool = resolveDragDirectionTool(s);
 
+    /* 绘制 / 选择两个手写菜单的关闭逻辑。音高吸附的菜单是声明式的（items + onClose），
+       关闭由 AppAnchoredMenu 接管 —— 同一个开关状态有两个写者只会让"谁关的"说不清。 */
     useEffect(() => {
-        if (!drawToolMenuOpen && !selectToolMenuOpen && !pitchSnapMenuOpen) return;
+        if (!drawToolMenuOpen && !selectToolMenuOpen) return;
         const onPointerDown = (e: PointerEvent) => {
             const target = e.target as Node | null;
             if (drawToolMenuRef.current?.contains(target)) return;
             if (selectToolMenuRef.current?.contains(target)) return;
-            if (pitchSnapMenuRef.current?.contains(target)) return;
             setDrawToolMenuOpen(false);
             setSelectToolMenuOpen(false);
-            setPitchSnapMenuOpen(false);
         };
         const onKeyDown = (e: KeyboardEvent) => {
             if (e.key === "Escape") {
                 setDrawToolMenuOpen(false);
                 setSelectToolMenuOpen(false);
-                setPitchSnapMenuOpen(false);
             }
         };
         window.addEventListener("pointerdown", onPointerDown, true);
@@ -844,7 +749,7 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
             window.removeEventListener("pointerdown", onPointerDown, true);
             window.removeEventListener("keydown", onKeyDown, true);
         };
-    }, [drawToolMenuOpen, selectToolMenuOpen, pitchSnapMenuOpen]);
+    }, [drawToolMenuOpen, selectToolMenuOpen]);
 
     /** 量一次预设列表的最大高度（锚点 / 面板缺失时返回 null）。 */
     const measurePresetFlyoutMaxHeight = useCallback((): number | null => {
@@ -1581,13 +1486,8 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
      *
      * 特殊说明 3（音阶高亮）：条件与旧 Canvas2D 分支**逐字对齐**——`always` 模式且
      * 存在工程音阶时才给音级集合（`off` / 无音阶时给空数组，等价于不高亮）。
-     *
-     * 【已知限制：Tempo Map 分段音阶未迁移】旧 Canvas2D 路径还支持 Tempo Map 的
-     * **分段音阶**（`buildScaleSegments`：不同时间段用不同音阶，按段画不同 x 范围）。
-     * GL 网格几何是**视口坐标且不含时间轴**——它不知道自己在哪个时间段上，无法表达
-     * 分段。要迁移需要把网格层做成时间相关（或把高亮拆成独立的时间感知图层），
-     * 超出本次改动范围。因此这里只实现**单一工程音阶**的均匀路径：有 Tempo Map
-     * 音阶变化的工程，高亮会按工程音阶（而非各段音阶）绘制。
+     * 有 Tempo Map 音阶变化时走**分段**路径（每段按自己的音阶、全工程范围），宿主
+     * 逐帧投影 + 实例层裁剪负责"哪些段可见"；无分段时退回单一工程音阶的均匀路径。
      *
      * 特殊说明 4（钢琴背景）：黑键行背景带**恒开**、无开关、无持久化设置；它只是
      * 纹理，与音阶高亮（语义）互不影响，后者在 GL 实例顺序上压在它之上。
@@ -1597,6 +1497,7 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
     function buildGridSpec(): PianoRollGridSpec | null {
         return buildGridSpecImpl({
             clampViewport,
+            dynamicProjectSec,
             editParam,
             editParamAxisUnit,
             paramAxisDirectionsRef,
@@ -1604,7 +1505,6 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
             fontFamily,
             getCurrentViewportForScrollbar,
             getParamValueBoundsForScrollbar,
-            prAxis,
             processorParamsRef,
             s,
             themeMode,
@@ -1660,6 +1560,9 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         timelineOffsetPx,
         // 见特殊说明 2：buildGridSpec 读到的主题 / 高亮 / 音阶都必须在此列出。
         themeMode,
+        // 字形字体：buildGridSpec 把它嵌进 spec（宿主据此重建键盘 / 轴文字的字形
+        // 图集）；换字体后漏了它，GL 文字会停留在旧字体上，直到别的输入变化。
+        fontFamily,
         s.scaleHighlightMode,
         effectiveProjectScale,
         // 纵轴展示单位（倍率 / dB）：同样是 buildGridSpec 的输入，漏了就是
@@ -1781,7 +1684,6 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         scrollLeftRef,
         pxPerSecRef,
         invalidate,
-        liveEditActiveRef,
     });
 
     /**
@@ -1825,12 +1727,20 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
     }
 
     /**
-     * 把 live 覆盖读成 LoudnessLiveCurve（按 key 中的参数 id 与窗口对齐）。
+     * 把 live 覆盖读成 LoudnessLiveCurve（按作用域判定参数归属，按**当前窗口**投影）。
      *
-     * 键解析与视图对象由 `createLiveOverrideReader` 按覆盖对象身份缓存。
+     * 【为什么需要窗口】live 覆盖是绝对帧缓冲，投影到哪个窗口由调用方决定；这里用
+     * 当前参数窗口，与曲线层看到的完全是同一份数据（同一个投影缓存条目）。
+     * 视图对象由 `createLiveOverrideReader` 按 (覆盖, 窗口, 缓冲版本) 缓存。
      */
     const readLiveOverrideFor = useCallback((param: "volume" | "dyn") => {
-        return liveOverrideReaderRef.current?.read(param, liveEditOverrideRef.current) ?? null;
+        return (
+            liveOverrideReaderRef.current?.read(
+                param,
+                liveEditOverrideRef.current,
+                paramViewRef.current,
+            ) ?? null
+        );
         // eslint-disable-next-line react-hooks/exhaustive-deps -- 两个 ref 都是稳定引用（reader 在下方惰性创建、live 覆盖由 useLiveParamEditing 持有并就地更新）；加入依赖不会让回调更正确，反而会在每次渲染换掉引用、使幅度映射的几何缓存键失效
     }, []);
 
@@ -1845,16 +1755,23 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
     const loudnessWaveformRevisionRef = useRef(0);
 
     /**
-     * 时间轴几何手势的「按下时几何」快照（见 `clipGeometryPreviewBus`）。
+     * 时间轴几何手势的「按下时几何」快照。
      *
-     * 【为什么用 state 而不是 ref】手势起止是**离散**事件（每只手势各一次），
-     * 而它决定波形的乘数从哪儿来 —— 必须触发一次重渲染，让幅度映射挂上/撤下
-     * 几何映射。手势内部的逐帧变化不走 state（走 `loudnessWarpRef` + LUT 的
-     * 映射身份比较），否则整块面板会以指针频率重渲染。
+     * 状态住在 Redux interaction 切片：内置窗口与独立窗口读同一个 source of
+     * truth，卫星窗口不再依赖自己的模块级总线实例。选择器只订阅 origin，
+     * 不订阅整片 interaction，避免加载状态等变化带动整块面板重渲染。
+     */
+    const clipGeometryPreview = useAppSelector(selectClipGeometryPreview);
+    /**
+     * 本地保留的手势起点快照。
+     *
+     * interaction 里的 preview 在 end 时立刻变 null，但映射必须保留到权威快照
+     * 追上（warpSettled）才能撤下 —— 否则松手瞬间会闪回旧基线。因此这里只把
+     * begin 的值搬进本地 state，end 后保留；warpSettled 那一次渲染再清空。
      */
     const [clipGeometryPreviewOrigin, setClipGeometryPreviewOrigin] = useState<
         readonly ClipGeometrySnapshot[] | null
-    >(() => getClipGeometryPreviewOrigin());
+    >(null);
 
     /**
      * 收尾期的「基线溯源基准」：手势结束**之前**最后落地的那份快照的溯源键。
@@ -1875,25 +1792,32 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
     /** 手势是否已结束、正在等权威快照追上。 */
     const warpSettlingRef = useRef(false);
 
+    /**
+     * 手势结束边沿：`origin` 从非 null 变 null 时进入「等权威快照追上」态。
+     *
+     * 【为什么不在结束回调里直接撤映射】提交之后、权威快照回来之前，映射仍是
+     * 把基线搬到新位置的唯一正确来源；立即撤下会闪回旧基线。撤下交给
+     * `warpSettled`（渲染期判定，与快照落地同批）。
+     *
+     * 【初次挂载 null → null 不置 settling】否则新开的卫星窗口会误以为刚结束
+     * 一场手势，把第一份合法快照当成「已追上」。
+     */
+    const hadClipGeometryPreviewRef = useRef(false);
+    /** 手势结束边沿需要一个额外的渲染来让 warpSettled 读到 settling=true。 */
+    const [, bumpWarpSettlingRender] = useState(0);
     useEffect(() => {
-        setClipGeometryPreviewOrigin(getClipGeometryPreviewOrigin());
-        warpSettlingRef.current = false;
-        return subscribeClipGeometryPreview(() => {
-            const origin = getClipGeometryPreviewOrigin();
-            if (origin !== null) {
-                warpSettlingRef.current = false;
-                setClipGeometryPreviewOrigin(origin);
-                return;
-            }
-            // 手势结束：**不在这里**撤下映射。提交之后、权威快照回来之前，映射仍是
-            // 把基线搬到新位置的唯一正确来源（后端此刻正在算的正是同一件事）。
-            // 撤下交给 `warpSettled`（渲染期判定，与快照落地同批）。
-            //
-            // 【取消手势为什么同样安全】取消会把 Redux 几何还原成按下时的值，
-            // 差分随之退化为空 ⇒ 映射为 `null`，撤不撤在画面上没有区别。
+        const active = clipGeometryPreview !== null;
+        if (active) {
+            warpSettlingRef.current = false;
+            setClipGeometryPreviewOrigin(clipGeometryPreview.origin);
+        } else if (hadClipGeometryPreviewRef.current) {
             warpSettlingRef.current = true;
-        });
-    }, []);
+            // ref 本身不触发渲染；强制一次，让同一帧的 loudnessGeometryWarp 看到
+            // 「手势已结束、等待权威快照」的状态。
+            bumpWarpSettlingRender((value) => value + 1);
+        }
+        hadClipGeometryPreviewRef.current = active;
+    }, [clipGeometryPreview]);
 
     /**
      * 当前生效的几何映射（渲染期同步的 ref 镜像，见文件内既有的同款模式）。
@@ -2079,26 +2003,29 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         specifiedBpm,
     } = useMidiImport({ dispatch, paramEditorRef, refreshNow, s, selectionRef, store });
 
-    // 将当前选区发布到总线，供 MenuBar 等判断“工程音阶”是否受 Tempo Map 影响。
+    // 将当前选区发布到 interaction 切片，供主窗口 MenuBar 判断“工程音阶”是否
+    // 受 Tempo Map 影响。独立窗口里的参数编辑器发布后经 detachBridge 复制到主窗口。
     // 多选区发布**包围区间**（首段起点 → 末段终点）：该提示只关心"选区覆盖的
     // 时间跨度里有没有音阶变化点"，包围区间是它的保守上界。
     useEffect(() => {
         const sel = selectionUi;
         const bounding = selectionBoundingSpan(sel);
         if (!bounding) {
-            publishPianoRollSelection(null);
+            dispatch(setPianoRollSelection(null));
             return;
         }
         // 选区已经是帧制：直接发布，不再有任何换算（此前要经 `secPerBeat` 转一道）。
-        publishPianoRollSelection({
-            startFrame: Math.max(0, bounding.startFrame),
-            frameCount: Math.max(1, bounding.frameCount),
-            framePeriodMs: paramView?.framePeriodMs ?? 5,
-        });
+        dispatch(
+            setPianoRollSelection({
+                startFrame: Math.max(0, bounding.startFrame),
+                frameCount: Math.max(1, bounding.frameCount),
+                framePeriodMs: paramView?.framePeriodMs ?? 5,
+            }),
+        );
         return () => {
-            publishPianoRollSelection(null);
+            dispatch(setPianoRollSelection(null));
         };
-    }, [selectionUi, paramView?.framePeriodMs]);
+    }, [dispatch, selectionUi, paramView?.framePeriodMs]);
 
     // 获取当前 track 下的所 ?clips，用 ?per-clip 波形叠加绘制
     // 获取轨道组内所有 clips（包含 root 轨道及所有子轨道的 clip）
@@ -2112,6 +2039,36 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         return s.clips.filter((c) => c.trackId === rootId);
     }, [s.clips, groupTrackIds, rootTrackId]);
     /**
+     * 「REAPER 音高互转」的三个作用域（工具栏菜单直接读这三份 id 列表）。
+     *
+     * 【为什么在模型里算】作用域的两个输入都在模型内部：当前根轨道**组**的轨道 id
+     * （`groupTrackIds`）与参数选区的**帧区间**（`selectionUi`）。把帧换算成秒、
+     * 把"与选区重叠"算出来，视图层就只拿到 id 列表 —— 菜单组件因此不必认识轨道树，
+     * 也不必知道帧周期。解析本身是纯函数（见 `features/hostPitchBridge/scope`）。
+     *
+     * 【为什么跟着 `s.clips` 重算】计数要实时：用户在菜单开着的时候切轨道、改选区，
+     * 括号里的数字必须跟着变，否则那是一次"看起来对、实际改了另一批片段"的操作。
+     */
+    const pitchBridgeScopes = useMemo(() => {
+        const framePeriodMs = paramView?.framePeriodMs ?? 5;
+        const rangesSec =
+            selectionUi === null
+                ? []
+                : selectionUi.map(
+                      (range) =>
+                          [
+                              (range.startFrame * framePeriodMs) / 1000,
+                              ((range.startFrame + range.frameCount) * framePeriodMs) / 1000,
+                          ] as const,
+                  );
+        return resolvePitchBridgeScopes({
+            clips: s.clips,
+            trackIds: groupTrackIds,
+            rangesSec,
+        });
+    }, [groupTrackIds, paramView?.framePeriodMs, s.clips, selectionUi]);
+
+    /**
      * 参数块的 Clip 来源。
      *
      * 参数编辑器画的是“根轨道组”的一条参数线，而参考音频 Clip 在
@@ -2124,6 +2081,8 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         if (rootTrackId === null) return [];
         return s.clips.filter((clip) => clip.trackId === rootTrackId);
     }, [rootTrackId, s.clips, trackClips]);
+    useClipPitchHydration({ dispatch, editParam, session: s, clips: paramBlockClips });
+
     /** Block spans whose analyzed window still contains the audible window. */
     const paramBlockSyllableSpans = useMemo(() => {
         const byClip = new Map<
@@ -2141,6 +2100,21 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         return byClip;
     }, [paramBlockClips]);
     useEffect(() => {
+        // 【"还没分析"不是缺陷】自动音节分析只在块层可见 + 合成开启时才会被请求
+        // （见下方分析批处理）。图层关着时每一条 clip 都处于 `missing` ——
+        // 那是**设置**，不是诊断信号；逐条上报只会在日志里刷出上百条
+        // `analysis_window_stale`，把真正需要看的 `stale`（有旧结果但窗口
+        // 覆盖不到）淹掉。两层判据与下方批处理取同一来源，声明在更后面，
+        // 这里按值读取（依赖数组同样按值）。
+        if (
+            !isParamBlockLayerVisible({
+                alwaysShowParamBlocks: s.alwaysShowParamBlocks,
+                toolMode: s.toolMode,
+                selectToolMode: s.selectToolMode,
+            }) ||
+            !pitchEnabled
+        )
+            return;
         for (const clip of paramBlockClips) {
             const take =
                 clip.takes?.find((item) => item.id === clip.activeTakeId) ?? clip.takes?.[0];
@@ -2162,7 +2136,14 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
                 });
             }
         }
-    }, [paramBlockClips, rootTrackId]);
+    }, [
+        s.alwaysShowParamBlocks,
+        s.toolMode,
+        s.selectToolMode,
+        paramBlockClips,
+        pitchEnabled,
+        rootTrackId,
+    ]);
 
     /** Drag-time loudness warp from the frozen geometry to the current one. */
     const loudnessSnapshotKey = loudnessSnapshot?.baselineKey ?? null;
@@ -2192,6 +2173,8 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
             clips: trackClips,
             framePeriodMs: loudnessFpMs,
             lockParamLines: s.lockParamLinesEnabled,
+            amplitudeGainOf: (clip) =>
+                clipWaveformGain(clip as { gain?: number; clip_gain?: number }),
         });
     }, [
         clipGeometryPreviewOrigin,
@@ -2204,12 +2187,13 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         warpSettled,
     ]);
 
-    // 收尾完成 ⇒ 可以安全丢掉基准几何：此时映射已是 `null`，且下一次手势会发布新的。
+    // 收尾完成 ⇒ 清掉本地收尾标记。手势快照本身由 interaction.end 统一清空，
+    // 这里不再持有第二份可写的 origin 状态（否则独立窗口会各自清各自的副本）。
     useEffect(() => {
-        if (!warpSettled || clipGeometryPreviewOrigin === null) return;
+        if (!warpSettled) return;
         warpSettlingRef.current = false;
         setClipGeometryPreviewOrigin(null);
-    }, [warpSettled, clipGeometryPreviewOrigin]);
+    }, [warpSettled]);
 
     /**
      * 映射变化 ⇒ **渲染期**推进修订号。
@@ -2451,7 +2435,14 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
                  */
                 values:
                     interactionCurve?.edit ??
-                    (live !== null && live.key === snapshot.key ? live.edit : snapshot.baseValues),
+                    (live !== null && live.scope === paramWindowScope(snapshot.key)
+                        ? projectLiveEdit(live, {
+                              key: snapshot.key,
+                              edit: snapshot.baseValues,
+                              startFrame: snapshot.startFrame,
+                              stride: snapshot.stride,
+                          })
+                        : snapshot.baseValues),
                 startFrame: interactionCurve?.startFrame ?? snapshot.startFrame,
                 stride: interactionCurve?.stride ?? snapshot.stride,
                 framePeriodMs: interactionCurve?.framePeriodMs ?? snapshot.framePeriodMs,
@@ -2718,22 +2709,23 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         setAxisValuePreview,
     });
 
-    // 同步数据加载状态到状态栏。
-    //
-    // 走**外部 store** 而非 Context：这个 boolean 只服务状态栏一处显示，而它随每次
-    // 取数（水平缩放 / 滚动 / 编辑提交）翻转 —— 曾经它住在包裹整个 AppInner 的
-    // Context 里，于是每次翻转都重渲染整棵应用树，把正在进行的绘制笔画打断。
-    // 现在只有状态栏那个小组件会重渲染（见 pianoRollStatusBus）。
+    // 同步数据加载状态到 interaction 切片。状态栏只订阅该字段的派生子集，
+    // 不会因整片 interaction 变化而重渲染；独立窗口的发布经桥复制到主窗口。
     //
     // 按**窗体 id** 记账：参数编辑器可以多开，共用一个 boolean 会让一个实例卸载时
     // 抹掉另一个实例的状态。
     const loadingPublisherId = dockFormId ?? "param-editor";
     useEffect(() => {
-        setPianoRollLoading(loadingPublisherId, isLoading);
-    }, [isLoading, loadingPublisherId]);
+        dispatch(setPianoRollLoading({ publisherId: loadingPublisherId, loading: isLoading }));
+    }, [dispatch, isLoading, loadingPublisherId]);
 
     // 卸载时注销（否则本实例的最后状态会永远粘住，状态栏再也不会收起）。
-    useEffect(() => () => clearPianoRollLoading(loadingPublisherId), [loadingPublisherId]);
+    useEffect(
+        () => () => {
+            dispatch(clearPianoRollLoading(loadingPublisherId));
+        },
+        [dispatch, loadingPublisherId],
+    );
 
     // 编辑命令（全选、命令分发、剪贴板键盘与外部同步接线）整块在
     // `usePianoRollEditCommands` 里（见该文件头）。
@@ -2804,13 +2796,10 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         onParamEditApplied: clearStaleBlockCentersAfterParamEdit,
     });
 
-    // Dispatch helper: context menu dialog ops → open MenuBar dialogs
+    // Dispatch helper: context menu dialog ops → open MenuBar dialogs.
+    // 独立窗口没有 MenuBar；对话框宿主在主窗口，因此以 main 为目标经桥发送。
     const openEditDialog = useCallback((dialog: string) => {
-        window.dispatchEvent(
-            new CustomEvent("hifi:openEditDialog", {
-                detail: { dialog },
-            }),
-        );
+        emitWindowEvent("main", "hifi:openEditDialog", { dialog });
     }, []);
 
     // 以选区为作用域的动作（提取/套用颤音、另存为音高参考、导出 MIDI）整块在
@@ -2884,24 +2873,15 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
      * Redux 乐观更新、参数线要等落库才重取 —— 不冻结就会出现"块跟着 Clip 走、
      * 线原地不动"（块从曲线上滑走）。
      *
-     * 快照来自 `clipGeometryPreviewBus`：它在**任何乐观写入之前**建立（交互锁却
-     * 要等到首个位移帧才 +1，读 `s.clips` 会漏掉第一帧的位移）。松手后发布方
-     * 清空快照，块层在下一帧就跟上权威几何 —— 与 Clip 图层换新同步，只有一次跳变。
+     * 快照来自 interaction.clipGeometryPreview：它在**任何乐观写入之前**建立，
+     * 并经 detachBridge 复制到独立窗口；松手后由 end action 统一清空，块层在
+     * 下一帧跟上权威几何 —— 与 Clip 图层换新同步，只有一次跳变。
      */
-    const [frozenGestureClips, setFrozenGestureClips] = useState<
-        readonly ParamBlockSourceClip[] | null
-    >(null);
+    const frozenGestureClips = useAppSelector(selectClipGeometryPreviewClips);
     useEffect(() => {
-        const sync = () => {
-            const clips = getClipGeometryPreviewClips<ClipInfo>();
-            setFrozenGestureClips(clips === null ? null : clips.map(toParamBlockSourceClip));
-            // 块层换了一份几何 ⇒ 必须重绘（宿主不会因为 state 变化自己提交帧）。
-            invalidate();
-        };
-        // 订阅不补发当前状态（见总线的说明），所以先同步一次再订阅。
-        sync();
-        return subscribeClipGeometryPreview(sync);
-    }, [invalidate]);
+        // 块层换了一份几何 ⇒ 必须重绘（宿主不会因为状态变化自己提交帧）。
+        invalidate();
+    }, [frozenGestureClips, invalidate]);
     const paramBlockSourceClips = useMemo(
         () => resolveParamBlockGeometryClips(paramBlockSourceClipsLive, frozenGestureClips),
         [paramBlockSourceClipsLive, frozenGestureClips],
@@ -3756,2433 +3736,133 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         ],
     );
 
-    const onParamBlockPointerDown = useCallback(
-        (hit: {
-            sec: number;
-            localY: number;
-            clientX: number;
-            clientY: number;
-            contextMenu: boolean;
-            add: boolean;
-            toggle: boolean;
-            multiSelect: boolean;
-            rangeSelect: boolean;
-            pointerFrame?: (clientX: number) => number;
-            clampSelectionFrame?: (frame: number) => number;
-            edgeScroll?: EdgeScrollDriver;
-            pointerType: string;
-            nativeEvent: globalThis.PointerEvent;
-            pointerId: number;
-            captureTarget: HTMLCanvasElement;
-            setActivePointerGestureEnd: (endGesture: () => void) => void;
-            clearActivePointerGestureEnd: (endGesture?: () => void) => void;
-            pointerValue: (clientY: number) => number;
-            secAtClientX: (clientX: number) => number;
-            altKey?: boolean;
-            shiftKey?: boolean;
-            ctrlKey?: boolean;
-            metaKey?: boolean;
-        }): import("../gestures/pointerDeps").ParamBlockPointerDownResult => {
-            if (!paramBlockToolActive) return { handled: false };
-            // 新手势优先：上一笔等待回读的视觉事务不能盖住本次按下。
-            paramBlockVisualTransactionRef.current = null;
-            /*
-             * 块层未就绪 = 此刻做不了任何块操作。返回 `handled: false`，让指针
-             * 落进参数块选择模式的空白分支（按设置移动播放头）—— 用户看到的是"点了一下、
-             * 播放头动了"，而不是一条要读三秒的提示。
-             */
-            if (!blockPersistence.ready || !paramViewRef.current) return { handled: false };
-            const blockModifierActive = (
-                action:
-                    | "modifier.paramBlockSplitAtClick"
-                    | "modifier.paramBlockCreate"
-                    | "modifier.paramBlockCreateFlat",
-            ): boolean => {
-                const binding = firstBinding(mergedKeybindings[action]);
-                return (
-                    binding !== undefined &&
-                    !isNoneBinding(binding) &&
-                    isModifierActive(binding, {
-                        ctrlKey: hit.ctrlKey === true,
-                        shiftKey: hit.shiftKey === true,
-                        altKey: hit.altKey === true,
-                        metaKey: hit.metaKey === true,
-                    })
-                );
-            };
-            const splitAtClick = blockModifierActive("modifier.paramBlockSplitAtClick");
-            const createBlock = blockModifierActive("modifier.paramBlockCreate");
-            const createFlat = blockModifierActive("modifier.paramBlockCreateFlat");
-            if (hit.contextMenu) {
-                const layout = paramBlockViewRef.current;
-                if (!layout) return { handled: true, seekOnClick: false };
-                paramBlockClickCandidateRef.current = null;
-                setParamBlockContextMenu(null);
-                const fp = layout.framePeriodMs;
-                const framedHits = sortParamBlocksByTime(
-                    hostRef.current?.getParamBlockHitRects() ?? [],
-                );
-                const rightHitRect = hitTestParamBlocksAtPoint({
-                    blocks: framedHits,
-                    sec: hit.sec,
-                    localY: hit.localY,
-                    slopPx:
-                        hit.pointerType === "mouse"
-                            ? Math.min(1, paramBlockHitSlopPx)
-                            : paramBlockHitSlopPx,
-                });
-                const axisForRight = hostRef.current?.getAxis();
-                const rightEdgeHit =
-                    axisForRight === undefined
-                        ? null
-                        : hitTestParamBlockEdges({
-                              blocks: framedHits,
-                              clientX: hit.clientX - hit.captureTarget.getBoundingClientRect().left,
-                              localY: hit.localY,
-                              secToX: (sec) =>
-                                  sec * axisForRight.pxPerSec - axisForRight.scrollLeftPx,
-                              hitPx: 8,
-                          });
-                const rightTransition =
-                    axisForRight === undefined
-                        ? null
-                        : hitTestParamBlockTransitionHandles({
-                              blocks: framedHits,
-                              clientX: hit.clientX - hit.captureTarget.getBoundingClientRect().left,
-                              localY: hit.localY,
-                              secToX: (sec) =>
-                                  sec * axisForRight.pxPerSec - axisForRight.scrollLeftPx,
-                              outsetPx: PARAM_BLOCK_TRANSITION_HANDLE_OUTSET_X_PX,
-                              outsetYPx: PARAM_BLOCK_TRANSITION_HANDLE_OUTSET_Y_PX,
-                          });
-                const rightBlockId =
-                    rightHitRect?.id ?? rightEdgeHit?.block.id ?? rightTransition?.leftId ?? null;
-                const rightBlock =
-                    rightBlockId === null
-                        ? null
-                        : (paramBlocksWithValues.find((block) => block.id === rightBlockId) ??
-                          null);
-                if (rightBlock !== null) {
-                    const logicalId = logicalBlockId(rightBlock);
-                    const frame = toFrame(hit.sec, fp);
-                    if (!selectedParamBlockIdSet.has(logicalId)) {
-                        setParamBlockSelection(
-                            normalizeSelection(
-                                paramBlockLogicalFrameRanges(selectionFrameBlocks, rightBlock.id),
-                            ),
-                        );
-                    }
-                    paramBlockAnchorRef.current = { blockId: logicalId, frame };
-                    const rawSelection = selectionRef.current;
-                    const expanded =
-                        rawSelection === null
-                            ? []
-                            : expandParamBlockSelection(layout.blocks, rawSelection);
-                    const morphSelection =
-                        expanded.length > 0 ? normalizeSelection(expanded) : rawSelection;
-                    if (morphSelection !== rawSelection) setParamBlockSelection(morphSelection);
-                    beginParamBlockMorphRef.current({
-                        selection: morphSelection ?? [],
-                        nativeEvent: hit.nativeEvent,
-                        clientX: hit.clientX,
-                        clientY: hit.clientY,
-                        pointerId: hit.pointerId,
-                        captureTarget: hit.captureTarget,
-                        onContextMenu: (x, y) => setParamBlockContextMenu({ x, y }),
-                        commitAmplitude: async (segments, authority) => {
-                            /*
-                             * One backend transaction for both the transformed
-                             * curve and the cleared pitch centers. Splitting this
-                             * into upload + checkpoint=false used to create a
-                             * second write that could land after undo.
-                             */
-                            const state = clearParamBlockValues(paramBlockStateRef.current, [
-                                ...selectedParamBlockIdSet,
-                            ]);
-                            if (state !== paramBlockStateRef.current) {
-                                setParamBlockState(state);
-                            }
-                            await blockPersistence.commit(
-                                state,
-                                true,
-                                segments.map((segment) => ({ ...segment, param: editParam })),
-                                authority,
-                                "amplitude",
-                            );
-                        },
-                    });
-                    return { handled: true, seekOnClick: false };
-                }
-                const originalSelection = selectionRef.current;
-                const anchorFrame = toFrame(hit.sec, fp);
-                let dragging = false;
-                let lastX = hit.clientX;
-                const setRegion = (region: ParamSelection | null) => {
-                    const expanded =
-                        region === null ? null : expandParamBlockSelection(layout.blocks, region);
-                    const next = expanded !== null && expanded.length > 0 ? expanded : region;
-                    setParamBlockSelection(next);
-                };
-                const seekFollowingPointer = (clientX: number) => {
-                    if (!s.paramEditorSeekPlayheadEnabled) return;
-                    const sec = hit.secAtClientX(clientX);
-                    dispatch(setPlayheadSec(sec));
-                    void dispatch(seekPlayhead(sec));
-                };
-                const update = (clientX: number, seek: boolean) => {
-                    lastX = clientX;
-                    if (!dragging && Math.abs(clientX - hit.clientX) < 3) return;
-                    dragging = true;
-                    const pointerFrame = toFrame(hit.secAtClientX(clientX), fp);
-                    setRegion(
-                        selectionForRangeDrag({
-                            base: originalSelection,
-                            anchorFrame,
-                            pointerFrame,
-                            mode: "add",
-                        }),
-                    );
-                    if (seek) seekFollowingPointer(clientX);
-                };
-                startPointerGesture({
-                    pointerId: hit.pointerId,
-                    captureTarget: hit.captureTarget,
-                    onMove: (event) => {
-                        if ((event.buttons & 2) !== 2) return;
-                        hit.edgeScroll?.track(event.clientX, event.clientY, () => {
-                            update(lastX, true);
-                        });
-                        update(event.clientX, true);
-                    },
-                    onEnd: (reason, event) => {
-                        hit.edgeScroll?.stop();
-                        armRightDragContextMenuGuard();
-                        if (reason !== "up") {
-                            setParamBlockSelection(originalSelection);
-                            return;
-                        }
-                        if (event && dragging) update(event.clientX, true);
-                        if (dragging) {
-                            paramBlockAnchorRef.current = resolveBlockAnchor({
-                                blocks: layout.blocks,
-                                anchor: paramBlockAnchorRef.current,
-                                selection: selectionRef.current,
-                                playheadFrame: anchorFrame,
-                            });
-                            if (event) seekFollowingPointer(event.clientX);
-                            return;
-                        }
-                        setParamBlockContextMenu({
-                            x: event?.clientX ?? hit.clientX,
-                            y: event?.clientY ?? hit.clientY,
-                        });
-                    },
-                    registerEnd: hit.setActivePointerGestureEnd,
-                    clearEnd: hit.clearActivePointerGestureEnd,
-                });
-                return { handled: true, seekOnClick: false };
-            }
-            const framedHits = sortParamBlocksByTime(
-                hostRef.current?.getParamBlockHitRects() ?? [],
-            );
-            const edgeCandidateIds = new Set(
-                paramBlockEdgeCandidates(paramBlocksWithValues).map((block) => block.id),
-            );
-            const noSnapKeyHeld = (event: {
-                ctrlKey: boolean;
-                shiftKey: boolean;
-                altKey: boolean;
-                metaKey?: boolean;
-            }): boolean => {
-                const noSnapKb = firstBinding(mergedKeybindings["modifier.clipNoSnap"]);
-                return (
-                    noSnapKb !== undefined &&
-                    !isNoneBinding(noSnapKb) &&
-                    isModifierActive(noSnapKb, event)
-                );
-            };
-            const hitRect = hitTestParamBlocksAtPoint({
-                blocks: framedHits,
-                sec: hit.sec,
-                localY: hit.localY,
-                // 触控笔 / 触摸的指针更容易漂 2~3px；鼠标保持精确命中，避免点空白误选。
-                slopPx:
-                    hit.pointerType === "mouse"
-                        ? Math.min(1, paramBlockHitSlopPx)
-                        : paramBlockHitSlopPx,
-            });
-            /*
-             * 手柄优先于块体：它画在右边界外侧，已经离开块矩形。若先做块体
-             * 命中，手柄区域会被当成空白，后面的手柄手势永远进不去。
-             * 手柄可见时即可拖，不要求块已经选中。
-             */
-            const axisForHandle = hostRef.current?.getAxis();
-            const touchedHandle =
-                axisForHandle === undefined
-                    ? null
-                    : hitTestParamBlockTransitionHandles({
-                          blocks: framedHits,
-                          clientX: hit.clientX - hit.captureTarget.getBoundingClientRect().left,
-                          localY: hit.localY,
-                          secToX: (sec) =>
-                              sec * axisForHandle.pxPerSec - axisForHandle.scrollLeftPx,
-                          outsetPx: PARAM_BLOCK_TRANSITION_HANDLE_OUTSET_X_PX,
-                          outsetYPx: PARAM_BLOCK_TRANSITION_HANDLE_OUTSET_Y_PX,
-                      });
-            const handleEdgeHit =
-                axisForHandle === undefined
-                    ? null
-                    : hitTestParamBlockEdges({
-                          blocks: framedHits.filter((rect) => edgeCandidateIds.has(rect.id)),
-                          clientX: hit.clientX - hit.captureTarget.getBoundingClientRect().left,
-                          localY: hit.localY,
-                          secToX: (sec) =>
-                              sec * axisForHandle.pxPerSec - axisForHandle.scrollLeftPx,
-                          hitPx: 8,
-                      });
-            /*
-             * 手柄圆点与左侧块的右边界共线，横向命中区必然覆盖那条伸缩热区。
-             * 因此不能因为“命中了左块右边界”就放弃手柄；只有指针落在**另一块**
-             * （通常是右邻居）的左边界附近，才应优先让边缘伸缩接管。
-             */
-            const handleStealsEdge =
-                handleEdgeHit !== null &&
-                touchedHandle !== null &&
-                handleEdgeHit.block.id !== touchedHandle.leftId;
-            /*
-             * 手柄在右边界正上方；当它离右块的左边界很近时，用户真正想抓的
-             * 可能是左边界。边缘（左/右边界）在这些位置优先：手柄只在
-             * 不落在任何边缘热区内时才接管。
-             */
-            /*
-             * Alt + 左键点击块内 = 在点击位置分割。它必须优先于边缘伸缩、
-             * 过渡手柄与普通块拖动；拖动越过 3px 死区后由 beginBlockDrag
-             * 自动取消“点击”回调，回到普通块拖动。
-             */
-            const splitBlock =
-                hitRect !== null
-                    ? (paramBlocksWithValues.find((block) => block.id === hitRect.id) ?? null)
-                    : handleEdgeHit !== null
-                      ? (paramBlocksWithValues.find(
-                            (block) => block.id === handleEdgeHit.block.id,
-                        ) ?? null)
-                      : null;
-            if (splitAtClick && !createFlat && splitBlock !== null) {
-                const logicalId = logicalBlockId(splitBlock);
-                const splitFrame = toFrame(hit.sec, paramBlockStateRef.current.framePeriodMs);
-                const splitOriginalSelection = selectionRef.current;
-                const splitOriginalAnchor = paramBlockAnchorRef.current;
-                if (!selectedParamBlockIdSet.has(logicalId)) {
-                    setParamBlockSelection(
-                        normalizeSelection(
-                            paramBlockLogicalFrameRanges(selectionFrameBlocks, splitBlock.id),
-                        ),
-                    );
-                }
-                paramBlockAnchorRef.current = { blockId: logicalId, frame: splitFrame };
-                paramBlockClickCandidateRef.current = null;
-                setParamBlockContextMenu(null);
-                const dragSelection = paramBlockIdsInSelection(
-                    selectionFrameBlocks,
-                    selectionRef.current,
-                );
-                const splitDragStarted = beginBlockDrag({
-                    anchorBlockId: splitBlock.id,
-                    clientX: hit.clientX,
-                    clientY: hit.clientY,
-                    contextMenu: false,
-                    pointerId: hit.pointerId,
-                    captureTarget: hit.captureTarget,
-                    setActivePointerGestureEnd: hit.setActivePointerGestureEnd,
-                    clearActivePointerGestureEnd: hit.clearActivePointerGestureEnd,
-                    pointerValue: hit.pointerValue,
-                    edgeScroll: hit.edgeScroll,
-                    selection: dragSelection,
-                    anchorValue:
-                        framedHits.find((block) => block.id === splitBlock.id)?.averageValue ??
-                        null,
-                    centerValues: new Map(
-                        framedHits.flatMap((block) =>
-                            block.averageValue == null
-                                ? []
-                                : [[block.id, block.averageValue] as const],
-                        ),
-                    ),
-                    shiftKey: hit.shiftKey,
-                    altKey: hit.altKey,
-                    ctrlKey: hit.ctrlKey,
-                    metaKey: hit.metaKey,
-                    onClickWithoutDrag: (event) => {
-                        const modifierEvent = {
-                            ctrlKey: event?.ctrlKey ?? hit.ctrlKey === true,
-                            shiftKey: event?.shiftKey ?? hit.shiftKey === true,
-                            altKey: event?.altKey ?? hit.altKey === true,
-                            metaKey: event?.metaKey ?? hit.metaKey === true,
-                        };
-                        const snapshot = resolveParamBlockModifierSnapshot({
-                            event: modifierEvent,
-                            keybindings: mergedKeybindings,
-                        });
-                        // 分割是“点击意图”：松开分割键后 pointerup 不再分割。
-                        if (!snapshot.splitAtClick) return;
-                        const ok = splitParamBlockAtSecRef.current?.({
-                            rawSec: hit.sec,
-                            targetBlockId: splitBlock.id,
-                            snapToggleHeld: snapshot.snapToggle,
-                            movePlayhead: false,
-                            selectResult: true,
-                            snapMode: "grid",
-                        });
-                        if (ok) {
-                            suppressBlockDoubleClickUntilRef.current = performance.now() + 500;
-                        } else {
-                            setParamBlockSelection(splitOriginalSelection);
-                            paramBlockAnchorRef.current = splitOriginalAnchor;
-                        }
-                    },
-                });
-                if (!splitDragStarted) return { handled: true, seekOnClick: false };
-                return { handled: true, seekOnClick: false };
-            }
-
-            if (touchedHandle !== null && !handleStealsEdge && !hit.contextMenu) {
-                const leftBlock = paramBlocksWithValues.find(
-                    (block) => block.id === touchedHandle.leftId,
-                );
-                const rightBlock = paramBlocksWithValues.find(
-                    (block) => block.id === touchedHandle.rightId,
-                );
-                if (leftBlock !== undefined && rightBlock !== undefined) {
-                    const transitionPress = resolveBlockPressPlan({
-                        blocks: selectionFrameBlocks,
-                        selection: selectionRef.current,
-                        anchor: paramBlockAnchorRef.current,
-                        targetBlockId: leftBlock.id,
-                        targetFrame: toFrame(hit.sec, paramBlockStateRef.current.framePeriodMs),
-                        mode: "replace",
-                    });
-                    if (transitionPress.downSelection !== selectionRef.current) {
-                        setParamBlockSelection(transitionPress.downSelection);
-                    }
-                    if (transitionPress.downAnchor !== null) {
-                        paramBlockAnchorRef.current = transitionPress.downAnchor;
-                    }
-                    hit.captureTarget.setPointerCapture?.(hit.pointerId);
-                    const startX = hit.clientX;
-                    const pointerStartSec = hit.secAtClientX(hit.clientX);
-                    const startWidth = Math.max(0, touchedHandle.widthSec);
-                    let targetWidth = startWidth;
-                    let activated = false;
-                    let lastClientX = startX;
-                    let lastTransitionEvent: globalThis.PointerEvent | null = null;
-                    const transitionFramePeriodMs = paramViewRef.current?.framePeriodMs ?? 5;
-                    /*
-                     * 手柄拖动只改过渡曲线，不改两个块的高度。
-                     * 手势开始时冻结两块代表值与行高，防止 live 主簇变化
-                     * 让块跟随新重心上下漂移；松手后由正式派生值接替。
-                     */
-                    const lockedLeftCenter = leftBlock.averageValue;
-                    const lockedRightCenter = rightBlock.averageValue;
-                    const lockedHeightPx =
-                        hostRef.current
-                            ?.getParamBlockHitRects()
-                            .find((rect) => rect.id === leftBlock.id)?.heightPx ?? null;
-                    const transitionBoundaryFrame = Math.round(
-                        (rightBlock.startSec * 1000) / transitionFramePeriodMs,
-                    );
-                    const transitionStartBase = (() => {
-                        const pv = paramViewRef.current;
-                        if (pv === null) return null;
-                        ensureLiveEditBase(pv);
-                        // 过渡以相接点为对称中心：冻结两侧最大宽度内的原曲线。
-                        const leftMaxFrames = Math.max(
-                            1,
-                            Math.ceil(
-                                ((leftBlock.endSec - leftBlock.startSec) * 1000) /
-                                    transitionFramePeriodMs,
-                            ),
-                        );
-                        const rightMaxFrames = Math.max(
-                            1,
-                            Math.ceil(
-                                ((rightBlock.endSec - rightBlock.startSec) * 1000) /
-                                    transitionFramePeriodMs,
-                            ),
-                        );
-                        const readStart = Math.max(0, transitionBoundaryFrame - leftMaxFrames);
-                        const readEnd = Math.min(
-                            Math.round((rightBlock.endSec * 1000) / transitionFramePeriodMs) - 1,
-                            transitionBoundaryFrame + rightMaxFrames,
-                        );
-                        return {
-                            pv,
-                            base: readPvRange(pv, readStart, readEnd),
-                            readStart,
-                        };
-                    })();
-                    const applyTransitionPreview = (widthSec: number) => {
-                        const frozen = transitionStartBase;
-                        const pv = paramViewRef.current;
-                        if (frozen === null || pv === null) return;
-                        const source = frozen.pv;
-                        const widthFrames = Math.max(
-                            1,
-                            Math.round((widthSec * 1000) / transitionFramePeriodMs),
-                        );
-                        const segments = buildParamBlockTransitionPreview({
-                            boundaryFrame: transitionBoundaryFrame,
-                            widthFrames,
-                            targetValue: rightBlock.averageValue ?? leftBlock.averageValue ?? 60,
-                            leftStartFrame: Math.max(
-                                0,
-                                Math.floor((leftBlock.startSec * 1000) / transitionFramePeriodMs),
-                            ),
-                            rightEndFrame:
-                                Math.round((rightBlock.endSec * 1000) / transitionFramePeriodMs) -
-                                1,
-                            leftValue: leftBlock.averageValue ?? 60,
-                            rightValue: rightBlock.averageValue ?? 60,
-                            paramView: {
-                                startFrame: frozen.readStart,
-                                stride: source.stride,
-                                edit: frozen.base,
-                            },
-                        });
-                        for (const segment of segments) {
-                            applyDenseToLiveEdit(
-                                pv,
-                                segment.startFrame,
-                                segment.values,
-                                pv.startFrame,
-                                segment.startFrame + segment.values.length - 1,
-                                "draw",
-                            );
-                        }
-                        requestWaveformRepaint();
-                    };
-                    const transitionGesture = startPointerGesture({
-                        pointerId: hit.pointerId,
-                        captureTarget: hit.captureTarget,
-                        onMove: (event) => {
-                            if ((event.buttons & 1) !== 1) {
-                                transitionGesture.end();
-                                return;
-                            }
-                            const dx = event.clientX - startX;
-                            lastClientX = event.clientX;
-                            if (!activated) {
-                                if (Math.abs(dx) < 3) return;
-                                activated = true;
-                            }
-                            lastTransitionEvent = event;
-                            const applyTransitionAt = (clientX: number) => {
-                                const pointerNowSec = hit.secAtClientX(clientX);
-                                targetWidth = Math.max(
-                                    0,
-                                    Math.min(
-                                        (rightBlock.endSec - rightBlock.startSec) / 2,
-                                        startWidth + (pointerStartSec - pointerNowSec),
-                                    ),
-                                );
-                                const widthSpec =
-                                    paramBlockSpec ?? kernelDataRef.current.paramBlocks ?? null;
-                                if (widthSpec !== null) {
-                                    kernelDataRef.current.paramBlocks = {
-                                        ...widthSpec,
-                                        blocks: widthSpec.blocks.map((block) =>
-                                            block.id === touchedHandle.leftId ||
-                                            block.id === touchedHandle.rightId
-                                                ? {
-                                                      ...block,
-                                                      displayCenterValue:
-                                                          block.id === touchedHandle.leftId
-                                                              ? lockedLeftCenter
-                                                              : lockedRightCenter,
-                                                      displayHeightPx: lockedHeightPx,
-                                                      centerPolicy: "locked",
-                                                  }
-                                                : block,
-                                        ),
-                                    };
-                                }
-                                applyTransitionPreview(targetWidth);
-                                /*
-                                 * 每次先写冻结块高 / 中心，再把新手柄宽度叠到同一份
-                                 * 规格上；从 ref 重读会在 React 重绘的间隙拿到旧手柄，
-                                 * 拉动时就会在两个宽度之间闪。
-                                 */
-                                const liveSpec =
-                                    kernelDataRef.current.paramBlocks ?? widthSpec ?? null;
-                                if (liveSpec !== null) {
-                                    const nextSpec = {
-                                        ...liveSpec,
-                                        blocks: liveSpec.blocks.map((block) =>
-                                            block.id === touchedHandle.leftId
-                                                ? {
-                                                      ...block,
-                                                      transitionHandle: {
-                                                          ...touchedHandle,
-                                                          widthSec: targetWidth,
-                                                      },
-                                                  }
-                                                : block,
-                                        ),
-                                    };
-                                    kernelDataRef.current.paramBlocks = nextSpec;
-                                    publishParamBlockVisualTransaction("transition", nextSpec);
-                                }
-                                invalidate();
-                            };
-                            hit.edgeScroll?.track(event.clientX, event.clientY, (clientX) => {
-                                applyTransitionAt(clientX);
-                            });
-                            applyTransitionAt(event.clientX);
-                        },
-                        onEnd: (reason, event) => {
-                            hit.edgeScroll?.stop();
-                            if (reason === "up" && !activated) {
-                                const dx = lastClientX - startX;
-                                if (Math.abs(dx) >= 3) {
-                                    activated = true;
-                                    const releaseEvent = event ?? lastTransitionEvent;
-                                    const pointerNowSec =
-                                        releaseEvent === null
-                                            ? pointerStartSec
-                                            : hit.secAtClientX(releaseEvent.clientX);
-                                    targetWidth = Math.max(
-                                        0,
-                                        Math.min(
-                                            (rightBlock.endSec - rightBlock.startSec) / 2,
-                                            startWidth + (pointerStartSec - pointerNowSec),
-                                        ),
-                                    );
-                                }
-                            }
-                            if (reason === "up" && activated) {
-                                const finalSpec = kernelDataRef.current.paramBlocks ?? null;
-                                if (finalSpec !== null) {
-                                    publishParamBlockVisualTransaction("transition", finalSpec);
-                                    // 过渡几何不变：不在此刻宣布"要写曲线"就会被立刻释放。
-                                    stampParamBlockCurveIntent(
-                                        paramBlockVisualTransactionRef.current,
-                                        editParam === "pitch" && targetWidth > 1e-6,
-                                    );
-                                }
-                                paramBlockDragSnapshotRef.current = null;
-                                invalidateParamBlockSpec();
-                                const transitionCommit =
-                                    editParam === "pitch"
-                                        ? targetWidth <= 1e-6
-                                            ? persistPitchTransitionCurve(
-                                                  leftBlock,
-                                                  rightBlock,
-                                                  0,
-                                                  { restoreOriginal: true },
-                                              )
-                                            : persistPitchTransitionCurve(
-                                                  leftBlock,
-                                                  rightBlock,
-                                                  targetWidth,
-                                              )
-                                        : persistBlockTransition(
-                                              leftBlock,
-                                              rightBlock,
-                                              targetWidth,
-                                          );
-                                void transitionCommit.catch((error) => {
-                                    console.error("[pianoRoll] transition commit failed", error);
-                                    reportParamBlockWriteFailure({
-                                        error,
-                                        gesture: "transition",
-                                        rootTrackId,
-                                    });
-                                    const pvNow = paramViewRef.current;
-                                    if (pvNow !== null) resetLiveEditPreview(pvNow);
-                                    bumpRefreshToken();
-                                    invalidate();
-                                });
-                            } else {
-                                const pvNow = paramViewRef.current;
-                                if (pvNow !== null) resetLiveEditPreview(pvNow);
-                            }
-                            invalidate();
-                            clearParamBlockSnapHighlight();
-                        },
-                        registerEnd: hit.setActivePointerGestureEnd,
-                        clearEnd: hit.clearActivePointerGestureEnd,
-                    });
-                    return { handled: true, seekOnClick: false };
-                }
-            }
-            /*
-             * 宿主首帧尚未产出块几何时（工具刚切换 / 数据刚到），不能用空矩形
-             * 集合当成“点在空白”。改为按时间就近命中，保证第一次点击就能选中，
-             * 而不是要点两次。
-             */
-            const fallbackBlock =
-                hitRect === null && framedHits.length === 0
-                    ? nearestParamBlockByTime(
-                          paramBlocksWithValues.map((block) => ({
-                              id: block.id,
-                              startSec: block.startSec,
-                              endSec: block.endSec,
-                          })),
-                          hit.sec,
-                          paramBlockHitSlopPx / Math.max(1, pxPerSecRef.current),
-                      )
-                    : null;
-            const hitId = hitRect?.id ?? fallbackBlock?.id ?? null;
-            if (hitId === null) {
-                /*
-                 * Alt + 左键在空白处拖动 = 快速新建块。普通左键 / Ctrl+左键
-                 * 属于选区手势，不能与创建抢占。
-                 */
-                if (paramBlockToolActive && (createBlock || createFlat) && !hit.contextMenu) {
-                    let createShape: ParamBlockCreateShape = createFlat ? "flat" : "normal";
-                    const createStartSec = hit.sec;
-                    const createStartClientX = hit.clientX;
-                    const createStartClientY = hit.clientY;
-                    const createStartValue = hit.pointerValue(createStartClientY);
-                    const snapCreateResult = (sec: number, toggle: boolean) =>
-                        resolveParamBlockTimeSnapResult({
-                            rawSec: sec,
-                            settings: s.timelineSnap,
-                            grid: s.project.gridSize,
-                            bpm: s.bpm,
-                            beatsPerBar: Math.max(1, Math.round(s.beats || 4)),
-                            tempoMap: s.tempoMap,
-                            pxPerSec: hostRef.current?.getAxis()?.pxPerSec ?? pxPerSecRef.current,
-                            clips: paramBlockClips,
-                            tracks: s.tracks,
-                            selectedClipIds: s.multiSelectedClipIds,
-                            playheadSec: s.playheadSec,
-                            originSec: createStartSec,
-                            toggleModifierActive: toggle,
-                        });
-                    const snapCreateAt = (sec: number, toggle: boolean): number => {
-                        const result = snapCreateResult(sec, toggle);
-                        publishParamBlockSnapHighlight(result);
-                        return result.sec;
-                    };
-                    const noSnapKb = firstBinding(mergedKeybindings["modifier.clipNoSnap"]);
-                    const createNoSnap = (event: {
-                        shiftKey: boolean;
-                        altKey: boolean;
-                        ctrlKey: boolean;
-                        metaKey: boolean;
-                    }) =>
-                        noSnapKb !== undefined &&
-                        !isNoneBinding(noSnapKb) &&
-                        isModifierActive(noSnapKb, event);
-                    const createSnapToggle = createNoSnap({
-                        shiftKey: hit.shiftKey === true,
-                        altKey: hit.altKey === true,
-                        ctrlKey: hit.ctrlKey === true,
-                        metaKey: hit.metaKey === true,
-                    });
-                    const createEffectiveSnap = s.timelineSnap.enabled !== createSnapToggle;
-                    let createSpan = resolveParamBlockCreateSpan({
-                        framePeriodMs: paramBlockStateRef.current.framePeriodMs,
-                        anchorSec: createStartSec,
-                        pointerSec: createStartSec,
-                        snapToGrid: (sec) => snapCreateAt(sec, false),
-                        snapEnabled: createEffectiveSnap,
-                        minBlockSec: paramBlockStateRef.current.framePeriodMs / 1000,
-                    });
-                    let createCommitted = false;
-                    let createActivated = false;
-                    let lastCreateEvent: globalThis.PointerEvent | null = null;
-                    let preserveCreatePreview = false;
-                    const createId = newParamBlockId();
-                    const createToken = ++paramBlockGestureSerialRef.current;
-                    const previousCreateHandoff = paramBlockCreateCommitRef.current;
-                    const previousCreatePreview = paramBlockResizeRef.current;
-                    const previousInteractionCurve = paramBlockInteractionCurveRef.current;
-                    if (paramBlockCreateReleaseRafRef.current !== null) {
-                        cancelAnimationFrame(paramBlockCreateReleaseRafRef.current);
-                        paramBlockCreateReleaseRafRef.current = null;
-                    }
-                    paramBlockCreateCommitRef.current = null;
-                    paramBlockDragActivityRef.current.pointerGestureToken = createToken;
-                    // The new gesture takes over the previous visible curve.
-                    paramBlockActiveGestureTokenRef.current = null;
-                    paramBlockDragSnapshotRef.current = null;
-                    paramBlockDragCommitRef.current = null;
-                    const ownsCreatePreview = () =>
-                        paramBlockResizeRef.current?.createdBlockId === createId;
-                    let createValue = createStartValue;
-                    const resolveCreateBlockValue = (value: number): number =>
-                        s.paramBlockFollowPitch && editParam === "pitch"
-                            ? getDrawPreviewValue({
-                                  editParam: "pitch",
-                                  rawValue: value,
-                                  effectiveSnap: true,
-                                  pitchSnapUnit: s.pitchSnapUnit,
-                                  projectScale:
-                                      s.pitchSnapUnit === "scale"
-                                          ? (projectScaleAtSec(createSpan.startSec) ??
-                                            effectiveProjectScale)
-                                          : undefined,
-                                  pitchSnapToleranceCents: s.pitchSnapToleranceCents,
-                              })
-                            : value;
-                    const createLayoutBasis = paramBlockViewRef.current;
-                    const createBaseSpec = paramBlockSpec ?? kernelDataRef.current.paramBlocks;
-                    const createCurveBase = captureParamBlockCreateCurve(
-                        paramViewRef.current,
-                        kernelDataRef.current.paramEditorFrame?.view?.key ===
-                            paramViewRef.current?.key
-                            ? (kernelDataRef.current.paramEditorFrame?.view ??
-                                  paramBlockInteractionCurveRef.current)
-                            : paramBlockInteractionCurveRef.current,
-                    );
-                    const createBaseBlocks =
-                        createLayoutBasis && rootTrackId
-                            ? resolveParamBlockPanelValues({
-                                  blocks: blocksFromViewForPanel(rootTrackId, createLayoutBasis),
-                                  param: editParam,
-                                  paramView: createCurveBase,
-                                  fallbackValue: 0,
-                                  previousValues: paramBlockValueCacheRef.current,
-                                  allowFallback: false,
-                              }).map((block) => ({ ...block, selected: false, grouped: false }))
-                            : (createBaseSpec?.blocks ?? []);
-                    const createStableValues = new Map(
-                        createBaseBlocks
-                            .filter(
-                                (block) =>
-                                    block.averageValue != null &&
-                                    Number.isFinite(block.averageValue),
-                            )
-                            .map((block) => [
-                                block.id,
-                                {
-                                    startSec: block.startSec,
-                                    endSec: block.endSec,
-                                    value: block.averageValue!,
-                                },
-                            ]),
-                    );
-                    for (const block of hostRef.current?.getParamBlockHitRects() ?? []) {
-                        createStableValues.set(block.id, {
-                            startSec: block.startSec,
-                            endSec: block.endSec,
-                            value: block.averageValue,
-                        });
-                    }
-                    const createAuthorityCurveRevision = paramAuthoritySnapshot.curveRevision;
-                    const createAuthorityRequestSeqAtCommit =
-                        getAuthorityWatermark().issuedRequestSeq;
-                    const updateCreatePreview = (event: {
-                        clientX: number;
-                        clientY: number;
-                        ctrlKey: boolean;
-                        shiftKey: boolean;
-                        altKey: boolean;
-                        metaKey: boolean;
-                    }) => {
-                        const modifierSnapshot = resolveParamBlockModifierSnapshot({
-                            event,
-                            keybindings: mergedKeybindings,
-                        });
-                        createShape = resolveParamBlockCreateShape({
-                            previous: createShape,
-                            snapshot: modifierSnapshot,
-                        });
-                        const flatten = createShape === "flat";
-                        const noSnap = createNoSnap(event);
-                        const axis = hostRef.current?.getAxis();
-                        if (axis === undefined) return;
-                        const canvasRect = hit.captureTarget.getBoundingClientRect();
-                        const pointerSec = viewportPxToSec(axis, event.clientX - canvasRect.left);
-                        createSpan = resolveParamBlockCreateSpan({
-                            framePeriodMs: paramBlockStateRef.current.framePeriodMs,
-                            anchorSec: createStartSec,
-                            pointerSec,
-                            snapToGrid: (sec) => snapCreateAt(sec, false),
-                            snapEnabled: s.timelineSnap.enabled !== noSnap,
-                            minBlockSec: paramBlockStateRef.current.framePeriodMs / 1000,
-                        });
-                        const axisValue = yToValue(
-                            editParam,
-                            event.clientY - canvasRect.top,
-                            canvasRect.height,
-                        );
-                        createValue = resolveCreatedParamBlockValue({
-                            pointerValue: editParam === "pitch" ? axisValue - 0.5 : axisValue,
-                            param: editParam,
-                            pitchSnapEnabled: s.pitchSnapEnabled,
-                            pitchSnapUnit: s.pitchSnapUnit,
-                            pitchSnapToleranceCents: s.pitchSnapToleranceCents,
-                            projectScale:
-                                projectScaleAtSec(createSpan.startSec) ?? effectiveProjectScale,
-                            toggleModifierActive: noSnap,
-                        });
-                        const createBlockValue = resolveCreateBlockValue(createValue);
-                        paramBlockResizeRef.current = {
-                            blockId: "__create__",
-                            edge: "right",
-                            pointerClientX: createStartClientX,
-                            startSec: createSpan.startSec,
-                            endSec: createSpan.endSec,
-                            neighborStartSec: null,
-                            neighborEndSec: null,
-                            resizeCandidates: [],
-                            baseBlockSpans: [],
-                            createBaseBlocks,
-                            createdBlockId: createId,
-                            epoch: paramBlockEpochRef.current,
-                            resizePlan: null,
-                            targetSec: createSpan.endSec,
-                            targetFrame: toFrame(
-                                createSpan.endSec,
-                                paramBlockStateRef.current.framePeriodMs,
-                            ),
-                            value: createBlockValue,
-                        };
-                        /*
-                         * 新建块也要报读数：这一笔把块定在什么值上，与画笔落笔同义。
-                         * 读数入口与拖块共用（同一个合帧 setState），不另写一份。
-                         */
-                        if (s.showParamValuePopup) {
-                            publishParamValuePreview({
-                                clientX: event.clientX,
-                                clientY: event.clientY,
-                                value: createBlockValue,
-                            });
-                        }
-                        if (createBaseSpec !== null) {
-                            const preview = projectParamBlockCreatePreviewFromBase({
-                                framePeriodMs: paramBlockStateRef.current.framePeriodMs,
-                                baseBlocks: createBaseBlocks,
-                                startSec: createSpan.startSec,
-                                endSec: createSpan.endSec,
-                                createId,
-                                value: createBlockValue,
-                            });
-                            const blocks: ParamBlockRenderBlock[] = preview.map((raw) => {
-                                const block = raw as ParamBlockRenderBlock & {
-                                    readonly grouped?: boolean;
-                                    readonly transitionSec?: number;
-                                };
-                                const existing =
-                                    paramBlocksWithValues.find((item) => item.id === block.id) ??
-                                    paramBlocksWithValues.find(
-                                        (item) => item.userBlockId === block.id,
-                                    );
-                                const created = block.id === createId;
-                                return {
-                                    id: block.id,
-                                    userBlockId: block.userBlockId ?? existing?.userBlockId,
-                                    startSec: block.startSec,
-                                    endSec: block.endSec,
-                                    averageValue:
-                                        block.averageValue ??
-                                        existing?.averageValue ??
-                                        createBlockValue,
-                                    logicalCenterValue: existing?.manualValue,
-                                    frameCenterValue: created ? createBlockValue : undefined,
-                                    displayCenterValue: created
-                                        ? createBlockValue
-                                        : (block.displayCenterValue ?? null),
-                                    displayCenterSnapToSemitone: created
-                                        ? false
-                                        : existing?.manualValue == null,
-                                    selected: created,
-                                    grouped: block.grouped === true,
-                                    transitionSec: block.transitionSec ?? existing?.transitionSec,
-                                    centerPolicy: created ? "locked" : "live",
-                                };
-                            });
-                            const previewSpec = buildParamBlockRenderSpec({
-                                blocks,
-                                param: editParam,
-                                valueMin: bounds.min,
-                                valueMax: bounds.max,
-                                valueToY: (value, heightPx) => valueToY(editParam, value, heightPx),
-                                colors: paramBlockSpecColors,
-                                curveOwned: paramBlockViewRef.current !== null,
-                            });
-                            kernelDataRef.current.paramBlocks = previewSpec;
-                            publishParamBlockVisualTransaction("create", previewSpec);
-                        }
-                        if (createCurveBase !== null) {
-                            const fp = Math.max(1e-6, createCurveBase.framePeriodMs);
-                            const stride = Math.max(1, createCurveBase.stride);
-                            const startFrame = Math.max(
-                                0,
-                                (createLayoutBasis ? Math.round : Math.floor)(
-                                    (createSpan.startSec * 1000) / fp,
-                                ),
-                            );
-                            const endFrame = Math.max(
-                                startFrame,
-                                (createLayoutBasis ? Math.round : Math.ceil)(
-                                    (createSpan.endSec * 1000) / fp,
-                                ) - 1,
-                            );
-                            const source: number[] = [];
-                            for (let frame = startFrame; frame <= endFrame; frame += 1) {
-                                const index = Math.round(
-                                    (frame - createCurveBase.startFrame) / stride,
-                                );
-                                const value = createCurveBase.edit[index];
-                                source.push(
-                                    value !== undefined && Number.isFinite(value) ? value : 0,
-                                );
-                            }
-                            resetLiveEditPreview(createCurveBase);
-                            const shiftedValues = shiftParamBlockCurveValuesToTarget({
-                                values: source,
-                                target: resolveCreateBlockValue(createValue),
-                                param: editParam,
-                                flatten,
-                                curveOwned: paramBlockViewRef.current !== null,
-                            });
-                            applyDenseToLiveEdit(
-                                createCurveBase,
-                                startFrame,
-                                shiftedValues,
-                                createCurveBase.startFrame,
-                                endFrame,
-                                "draw",
-                            );
-                            paramBlockInteractionCurveRef.current = {
-                                ...createCurveBase,
-                                preview: {
-                                    base: createCurveBase,
-                                    patches: [{ startFrame, values: shiftedValues }],
-                                    affectedRanges: [{ startFrame, frameCount: source.length }],
-                                    blockValues: createStableValues,
-                                },
-                                edit: applyFullResSegmentsToParamView({
-                                    paramView: createCurveBase,
-                                    segments: [{ startFrame, values: shiftedValues }],
-                                }).edit,
-                            };
-                            requestWaveformRepaint();
-                        }
-                        hostRef.current?.paintNow();
-                        invalidate();
-                    };
-                    if (liveEditActiveRef) liveEditActiveRef.current = true;
-                    startPointerGesture({
-                        pointerId: hit.pointerId,
-                        captureTarget: hit.captureTarget,
-                        onMove: (event) => {
-                            if ((event.buttons & 1) !== 1) return;
-                            const dx = event.clientX - createStartClientX;
-                            const dy = event.clientY - createStartClientY;
-                            if (!createActivated) {
-                                if (Math.abs(dx) < 4 && Math.abs(dy) < 4) return;
-                                createActivated = true;
-                            }
-                            lastCreateEvent = event;
-                            hit.edgeScroll?.track(
-                                event.clientX,
-                                event.clientY,
-                                (clientX, clientY) => {
-                                    const source = lastCreateEvent;
-                                    if (source === null) return;
-                                    /*
-                                     * 直接复用同一份预览逻辑，只替换坐标；
-                                     * 修饰键从最后一次真实事件快照读取。
-                                     */
-                                    updateCreatePreview({
-                                        clientX,
-                                        clientY: clientY ?? source.clientY,
-                                        ctrlKey: source.ctrlKey,
-                                        shiftKey: source.shiftKey,
-                                        altKey: source.altKey,
-                                        metaKey: source.metaKey,
-                                    });
-                                },
-                            );
-                            updateCreatePreview(event);
-                        },
-                        onEnd: (reason, event) => {
-                            hit.edgeScroll?.stop();
-                            if (s.showParamValuePopup) publishParamValuePreview(null);
-                            const activity = paramBlockDragActivityRef.current;
-                            if (activity.pointerGestureToken === createToken)
-                                activity.pointerGestureToken = null;
-                            if (reason === "up" && event !== null) {
-                                const dx = event.clientX - createStartClientX;
-                                const dy = event.clientY - createStartClientY;
-                                if (!createActivated && Math.hypot(dx, dy) >= 4) {
-                                    createActivated = true;
-                                }
-                                if (createActivated) updateCreatePreview(event);
-                            }
-                            if (reason === "up" && createActivated && !createCommitted) {
-                                createCommitted = true;
-                                const finalPreviewSpec = kernelDataRef.current.paramBlocks ?? null;
-                                if (finalPreviewSpec !== null) {
-                                    publishParamBlockVisualTransaction("create", finalPreviewSpec);
-                                    // 盖上「权威水位 + 曲线意图」；否则释放判据只能退回几何相等。
-                                    const createTx = paramBlockVisualTransactionRef.current;
-                                    if (createTx !== null) {
-                                        createTx.curveRevisionAtStart =
-                                            createAuthorityCurveRevision;
-                                        createTx.authorityRequestSeqAtCommit =
-                                            createAuthorityRequestSeqAtCommit;
-                                        stampParamBlockCurveIntent(
-                                            createTx,
-                                            (createCurveBase ?? paramViewRef.current) !== null,
-                                        );
-                                    }
-                                }
-                                const clip =
-                                    clipAtParamBlockCreateSpan({
-                                        clips: paramBlockSourceClipsRef.current,
-                                        startSec: createSpan.startSec,
-                                        endSec: createSpan.endSec,
-                                    }) ?? undefined;
-                                if (clip !== undefined || paramBlockViewRef.current !== null) {
-                                    const created = createParamBlock({
-                                        state: paramBlockStateRef.current,
-                                        clip,
-                                        clips: paramBlockSourceClipsRef.current,
-                                        blockId: createId,
-                                        startSec: createSpan.startSec,
-                                        endSec: createSpan.endSec,
-                                        value: resolveCreateBlockValue(createValue),
-                                    });
-                                    if (created.ok) {
-                                        setParamBlockState(created.state);
-                                        paramBlockVisualTransactionRef.current =
-                                            adoptParamBlockVisualStructureAfterCreate(
-                                                paramBlockVisualTransactionRef.current,
-                                                created.state.editSet,
-                                                createId,
-                                                paramBlockResizeRef,
-                                            );
-                                    } else applyParamBlockEditRef.current?.(created);
-                                    preserveCreatePreview = created.ok;
-                                    /*
-                                     * 显式标注成 ref 的元素类型：字面量推断会漏掉
-                                     * `curveRevisionCommitted`（它只在提交成功后写入）。
-                                     */
-                                    const createHandoff: ParamBlockCreateHandoff | null = created.ok
-                                        ? {
-                                              blockId: createId,
-                                              startedAt: performance.now(),
-                                              curveRevisionAtStart: createAuthorityCurveRevision,
-                                              authorityRequestSeqAtCommit:
-                                                  createAuthorityRequestSeqAtCommit,
-                                              requiresCurveAuthority: rootTrackId !== null,
-                                              committed: rootTrackId === null,
-                                              committedSegments: undefined as
-                                                  | readonly {
-                                                        startFrame: number;
-                                                        values: readonly number[];
-                                                    }[]
-                                                  | undefined,
-                                          }
-                                        : null;
-                                    if (createHandoff !== null) {
-                                        paramBlockCreateCommitRef.current = createHandoff;
-                                    }
-                                    if (created.ok && rootTrackId !== null) {
-                                        const curveBase = createCurveBase ?? paramViewRef.current;
-                                        /**
-                                         * 本槽算出的逐帧补丁（成功后抄进 handoff / 事务）。
-                                         * prepare 在冲突重基时会被再调一次，所以要 mutable。
-                                         */
-                                        let preparedCreateSegments:
-                                            | readonly {
-                                                  readonly startFrame: number;
-                                                  readonly values: readonly number[];
-                                              }[]
-                                            | undefined;
-                                        const prepareCreate = createParamBlockWritePlan({
-                                            state: created.state,
-                                            rootTrackId,
-                                            editParam,
-                                            curveBase,
-                                            layoutBasis: createLayoutBasis,
-                                            span: createSpan,
-                                            value: resolveCreateBlockValue(createValue),
-                                            shape: createShape,
-                                            onSegments: (segments) => {
-                                                preparedCreateSegments = segments;
-                                            },
-                                        });
-                                        void enqueueParamBlockCreateCommit({
-                                            activity: paramBlockDragActivityRef,
-                                            liveActive: liveEditActiveRef,
-                                            run: () =>
-                                                blockPersistence.commitPlan({
-                                                    kind: "create",
-                                                    rootTrackId,
-                                                    prepare: prepareCreate,
-                                                }),
-                                            onSettled: () => {
-                                                blockPersistence.flushReadback();
-                                                bumpRefreshToken();
-                                                bumpParamBlockStructure();
-                                                invalidate();
-                                            },
-                                        })
-                                            .then((result) => {
-                                                if (createHandoff === null) return;
-                                                const createTxNow =
-                                                    paramBlockVisualTransactionRef.current;
-                                                if (preparedCreateSegments !== undefined) {
-                                                    createHandoff.committedSegments =
-                                                        preparedCreateSegments;
-                                                    if (createTxNow !== null) {
-                                                        createTxNow.committedSegments =
-                                                            preparedCreateSegments;
-                                                    }
-                                                }
-                                                /*
-                                                 * 回包里的新曲线代次是释放判据的唯一证据；
-                                                 * 没有它（纯布局提交 / 曲线上传路径）就退回
-                                                 * 「几何已到位」。
-                                                 */
-                                                const committedCurveRevision =
-                                                    result?.curveRevision;
-                                                createHandoff.curveRevisionCommitted =
-                                                    committedCurveRevision;
-                                                if (createTxNow !== null) {
-                                                    createTxNow.curveRevisionCommitted =
-                                                        committedCurveRevision;
-                                                }
-                                                createHandoff.authorityRequestSeqAtCommit =
-                                                    getAuthorityWatermark().issuedRequestSeq;
-                                                createHandoff.committed = true;
-                                                /*
-                                                 * 只有**没有曲线片段**的提交才允许按几何释放。
-                                                 * 无条件置 false 会让新建块也按几何释放 ——
-                                                 * 那就是「先回弹」。
-                                                 */
-                                                createHandoff.requiresCurveAuthority =
-                                                    preparedCreateSegments !== undefined &&
-                                                    createLayoutBasis !== null;
-                                                onParamCommitSucceeded();
-                                            })
-                                            .catch((error) => {
-                                                console.error(
-                                                    "[pianoRoll] create block commit failed",
-                                                    error,
-                                                );
-                                                reportParamBlockWriteFailure(error);
-                                                if (createHandoff !== null) {
-                                                    createHandoff.committed = true;
-                                                    createHandoff.requiresCurveAuthority = false;
-                                                }
-                                                if (ownsCreatePreview()) {
-                                                    paramBlockCreateCommitRef.current = null;
-                                                    paramBlockResizeRef.current = null;
-                                                    paramBlockVisualTransactionRef.current = null;
-                                                    paramBlockInteractionCurveRef.current = null;
-                                                    const pvNow = paramViewRef.current;
-                                                    if (pvNow !== null) resetLiveEditPreview(pvNow);
-                                                }
-                                            });
-                                    }
-                                    {
-                                        const finalFramePeriod =
-                                            paramBlockStateRef.current.framePeriodMs;
-                                        const finalStart = toFrame(
-                                            createSpan.startSec,
-                                            finalFramePeriod,
-                                        );
-                                        const finalEnd = Math.max(
-                                            finalStart + 1,
-                                            toFrame(createSpan.endSec, finalFramePeriod),
-                                        );
-                                        setParamBlockSelection(
-                                            selectionFromFrames(finalStart, finalEnd - finalStart),
-                                        );
-                                    }
-                                    if (!created.ok || rootTrackId === null) {
-                                        if (!created.ok) {
-                                            const pvNow = paramViewRef.current;
-                                            if (pvNow !== null) resetLiveEditPreview(pvNow);
-                                        }
-                                        liveEditActiveRef.current =
-                                            activity.pendingCommits > 0 ||
-                                            activity.pointerGestureToken !== null;
-                                    }
-                                } else {
-                                    const pvNow = paramViewRef.current;
-                                    if (pvNow !== null) resetLiveEditPreview(pvNow);
-                                    if (liveEditActiveRef)
-                                        liveEditActiveRef.current =
-                                            activity.pendingCommits > 0 ||
-                                            activity.pointerGestureToken !== null;
-                                }
-                            } else {
-                                const pvNow = paramViewRef.current;
-                                if (pvNow !== null) resetLiveEditPreview(pvNow);
-                                if (liveEditActiveRef)
-                                    liveEditActiveRef.current =
-                                        activity.pendingCommits > 0 ||
-                                        activity.pointerGestureToken !== null;
-                            }
-                            if (!preserveCreatePreview) {
-                                paramBlockVisualTransactionRef.current = null;
-                                paramBlockCreateCommitRef.current = previousCreateHandoff;
-                                paramBlockResizeRef.current = previousCreatePreview;
-                                paramBlockInteractionCurveRef.current = previousInteractionCurve;
-                                const pvNow = paramViewRef.current;
-                                if (pvNow) resetLiveEditPreview(pvNow);
-                                blockPersistence.flushReadback();
-                            }
-                            bumpParamBlockStructure();
-                            invalidate();
-                            clearParamBlockSnapHighlight();
-                        },
-                        registerEnd: hit.setActivePointerGestureEnd,
-                        clearEnd: hit.clearActivePointerGestureEnd,
-                    });
-                    return { handled: true, seekOnClick: false };
-                }
-                const framePeriodMs = paramBlockStateRef.current.framePeriodMs;
-                const anchorFrame = toFrame(hit.sec, framePeriodMs);
-                const startClientX = hit.clientX;
-                const originalSelection = selectionRef.current;
-                const baseSelection = hit.multiSelect ? originalSelection : null;
-                const mode = hit.multiSelect ? "add" : "replace";
-                let moved = false;
-                let lastX = startClientX;
-                const seekFollowingPointer = (clientX: number) => {
-                    if (!s.paramEditorSeekPlayheadEnabled) return;
-                    const sec = hit.secAtClientX(clientX);
-                    dispatch(setPlayheadSec(sec));
-                    void dispatch(seekPlayhead(sec));
-                };
-                const update = (clientX: number, seek: boolean) => {
-                    lastX = clientX;
-                    if (!moved && Math.abs(clientX - startClientX) < 3) return;
-                    moved = true;
-                    const pointerFrame = toFrame(hit.secAtClientX(clientX), framePeriodMs);
-                    const raw = selectionForRangeDrag({
-                        base: baseSelection,
-                        anchorFrame,
-                        pointerFrame,
-                        mode,
-                    });
-                    const expanded =
-                        raw === null
-                            ? null
-                            : expandParamBlockSelection(
-                                  paramBlockViewRef.current?.blocks ?? [],
-                                  raw,
-                              );
-                    setParamBlockSelection(
-                        expanded !== null && expanded.length > 0 ? expanded : raw,
-                    );
-                    if (seek) seekFollowingPointer(clientX);
-                };
-                startPointerGesture({
-                    pointerId: hit.pointerId,
-                    captureTarget: hit.captureTarget,
-                    onMove: (event) => {
-                        if ((event.buttons & 1) !== 1) return;
-                        hit.edgeScroll?.track(event.clientX, event.clientY, () => {
-                            update(lastX, true);
-                        });
-                        update(event.clientX, true);
-                    },
-                    onEnd: (reason, event) => {
-                        hit.edgeScroll?.stop();
-                        if (reason !== "up") {
-                            setParamBlockSelection(originalSelection);
-                            return;
-                        }
-                        if (event && moved) update(event.clientX, true);
-                        if (!moved) {
-                            if (hit.multiSelect) {
-                                setParamBlockSelection(
-                                    removeRangeAtFrame(originalSelection, anchorFrame),
-                                );
-                            } else {
-                                setParamBlockSelection(null);
-                            }
-                            paramBlockAnchorRef.current = null;
-                        } else {
-                            if (event) seekFollowingPointer(event.clientX);
-                            const startBlock = paramBlockViewRef.current?.blocks.find(
-                                (block) =>
-                                    anchorFrame >= block.startFrame &&
-                                    anchorFrame < block.endFrameExclusive,
-                            );
-                            paramBlockAnchorRef.current =
-                                startBlock !== undefined
-                                    ? {
-                                          blockId: startBlock.userBlockId ?? startBlock.id,
-                                          frame: anchorFrame,
-                                      }
-                                    : resolveBlockAnchor({
-                                          blocks: paramBlockViewRef.current?.blocks ?? [],
-                                          anchor: null,
-                                          selection: selectionRef.current,
-                                          playheadFrame: anchorFrame,
-                                      });
-                        }
-                        setParamBlockContextMenu(null);
-                    },
-                    registerEnd: hit.setActivePointerGestureEnd,
-                    clearEnd: hit.clearActivePointerGestureEnd,
-                });
-                return { handled: true, seekOnClick: true };
-            }
-            const fullBlock = paramBlocksWithValues.find((block) => block.id === hitId);
-            if (fullBlock === undefined) return { handled: false };
-            /* 命中优先级：手柄已在上方入口处理；这里只剩边缘缩放 > 块体。 */
-            const axis = hostRef.current?.getAxis();
-            const edgeHit =
-                axis === undefined
-                    ? null
-                    : hitTestParamBlockEdges({
-                          blocks: framedHits.filter(
-                              (rect) => rect.id === fullBlock.id && edgeCandidateIds.has(rect.id),
-                          ),
-                          clientX: hit.clientX - hit.captureTarget.getBoundingClientRect().left,
-                          localY: hit.localY,
-                          secToX: (sec) => sec * axis.pxPerSec - axis.scrollLeftPx,
-                          hitPx: 8,
-                      });
-            if (edgeHit !== null) {
-                const resizeEdge = edgeHit.edge;
-                const resizePress = resolveBlockPressPlan({
-                    blocks: selectionFrameBlocks,
-                    selection: selectionRef.current,
-                    anchor: paramBlockAnchorRef.current,
-                    targetBlockId: fullBlock.id,
-                    targetFrame: toFrame(hit.sec, paramBlockStateRef.current.framePeriodMs),
-                    mode: "replace",
-                });
-                if (resizePress.downSelection !== selectionRef.current) {
-                    setParamBlockSelection(resizePress.downSelection);
-                }
-                if (resizePress.downAnchor !== null) {
-                    paramBlockAnchorRef.current = resizePress.downAnchor;
-                }
-                const resizeSelectedIds = new Set(resizePress.dragIds);
-                const framePeriodMs =
-                    paramBlockViewRef.current?.framePeriodMs ??
-                    paramBlockStateRef.current.framePeriodMs;
-                const baseBlockSpans = paramBlocksWithValues.map((block) => ({
-                    id: block.id,
-                    startSec: block.startSec,
-                    endSec: block.endSec,
-                    selected: resizeSelectedIds.has(logicalBlockId(block)),
-                }));
-                const valueForBlock = (
-                    blockId: string,
-                    startSec: number,
-                    endSec: number,
-                ): number | null => {
-                    const exact = paramBlocksWithValues.find((block) => block.id === blockId);
-                    if (exact?.averageValue != null) return exact.averageValue;
-                    const cached = paramBlockValueCacheRef.current.get(blockId);
-                    if (
-                        cached !== undefined &&
-                        Math.abs(cached.startSec - startSec) <= 1e-6 &&
-                        Math.abs(cached.endSec - endSec) <= 1e-6 &&
-                        Number.isFinite(cached.value)
-                    ) {
-                        return cached.value;
-                    }
-                    const overlapping = paramBlocksWithValues.find(
-                        (block) => block.startSec < endSec && block.endSec > startSec,
-                    );
-                    return overlapping?.averageValue ?? null;
-                };
-                const previewSpecBlocks = (
-                    plan: ParamBlockGesturePlan,
-                ): ParamBlockRenderBlock[] => {
-                    const fp = plan.viewAfter.framePeriodMs;
-                    return plan.viewAfter.blocks.map((block) => {
-                        const startSec = (block.startFrame * fp) / 1000;
-                        const endSec = (block.endFrameExclusive * fp) / 1000;
-                        const existing =
-                            paramBlocksWithValues.find((item) => item.id === block.id) ??
-                            paramBlocksWithValues.find(
-                                (item) => item.userBlockId === block.userBlockId,
-                            );
-                        return {
-                            id: block.id,
-                            userBlockId: block.userBlockId,
-                            startSec,
-                            endSec,
-                            averageValue:
-                                existing?.averageValue ?? valueForBlock(block.id, startSec, endSec),
-                            logicalCenterValue: existing?.manualValue,
-                            displayCenterValue:
-                                block.id === gestureRef.blockId
-                                    ? (gestureRef.displayCenterValue ?? null)
-                                    : null,
-                            displayCenterSnapToSemitone:
-                                block.id === gestureRef.blockId
-                                    ? false
-                                    : existing?.manualValue == null,
-                            displayHeightPx:
-                                block.id === gestureRef.blockId
-                                    ? (gestureRef.displayHeightPx ?? null)
-                                    : null,
-                            selected:
-                                block.id === gestureRef.blockId ||
-                                (existing !== undefined &&
-                                    resizeSelectedIds.has(logicalBlockId(existing)) &&
-                                    block.id !== gestureRef.blockId),
-                            grouped: block.kind === "grouped",
-                            transitionSec: existing?.transitionSec,
-                            centerPolicy: block.id === gestureRef.blockId ? "locked" : "live",
-                        };
-                    });
-                };
-                const initialTargetFrame =
-                    resizeEdge === "left"
-                        ? toFrame(fullBlock.startSec, framePeriodMs)
-                        : toFrame(fullBlock.endSec, framePeriodMs);
-                const gestureRef = {
-                    blockId: fullBlock.id,
-                    edge: resizeEdge,
-                    epoch: paramBlockEpochRef.current,
-                    pointerClientX: hit.clientX,
-                    pointerStartSec: hit.secAtClientX(hit.clientX),
-                    startSec: fullBlock.startSec,
-                    endSec: fullBlock.endSec,
-                    neighborStartSec: null,
-                    neighborEndSec: null,
-                    resizeCandidates: [],
-                    baseBlockSpans,
-                    framePeriodMsBasis: framePeriodMs,
-                    displayCenterValue: fullBlock.averageValue,
-                    displayHeightPx:
-                        hostRef.current
-                            ?.getParamBlockHitRects()
-                            .find((rect) => rect.id === fullBlock.id)?.heightPx ?? null,
-                    targetSec: resizeEdge === "left" ? fullBlock.startSec : fullBlock.endSec,
-                    targetFrame: initialTargetFrame,
-                    resizePlan: null as ParamBlockGesturePlan | null,
-                };
-                const runResizePlan = (targetFrame: number) =>
-                    planParamBlockGesture({
-                        clips: paramBlockSourceClipsRef.current,
-                        edits: paramBlockStateRef.current.editSet,
-                        framePeriodMs,
-                        gesture: {
-                            kind: "resize",
-                            blockId: gestureRef.blockId,
-                            edge: gestureRef.edge,
-                            targetFrame,
-                        },
-                    });
-                let activateResize = false;
-                let lastResizeEvent: globalThis.PointerEvent | null = null;
-                const applyResizeAt = (event: {
-                    clientX: number;
-                    ctrlKey: boolean;
-                    shiftKey: boolean;
-                    altKey: boolean;
-                    metaKey: boolean;
-                }) => {
-                    /*
-                     * 用“当前指针内容坐标 - 按下时内容坐标”的位移，而不是
-                     * dx / pxPerSec：滚动或缩放后 pxPerSec 与 scrollLeft 都
-                     * 会变，纯像素差会让目标边缘漂移。
-                     */
-                    const pointerNowSec = hit.secAtClientX(event.clientX);
-                    const targetSec =
-                        (gestureRef.edge === "left" ? gestureRef.startSec : gestureRef.endSec) +
-                        (pointerNowSec - gestureRef.pointerStartSec);
-                    const snappedTarget = resolveParamBlockResizeTarget({
-                        edge: gestureRef.edge,
-                        startSec: gestureRef.startSec,
-                        endSec: gestureRef.endSec,
-                        rawTargetSec: targetSec,
-                        unclampedTargetSec: targetSec,
-                        snapToGrid: (sec) => {
-                            const result = resolveParamBlockTimeSnapResult({
-                                rawSec: sec,
-                                settings: s.timelineSnap,
-                                grid: s.project.gridSize,
-                                bpm: s.bpm,
-                                beatsPerBar: Math.max(1, Math.round(s.beats || 4)),
-                                tempoMap: s.tempoMap,
-                                pxPerSec:
-                                    hostRef.current?.getAxis()?.pxPerSec ?? pxPerSecRef.current,
-                                clips: paramBlockClips,
-                                tracks: s.tracks,
-                                selectedClipIds: s.multiSelectedClipIds,
-                                playheadSec: s.playheadSec,
-                                originSec: gestureRef.startSec,
-                                toggleModifierActive: noSnapKeyHeld(event),
-                            });
-                            publishParamBlockSnapHighlight(result);
-                            return result.sec;
-                        },
-                        minBlockSec: framePeriodMs / 1000,
-                    });
-                    const targetFrame = toFrame(snappedTarget, framePeriodMs);
-                    gestureRef.targetSec = snappedTarget;
-                    gestureRef.targetFrame = targetFrame;
-                    const result = runResizePlan(targetFrame);
-                    if (!result.ok) return;
-                    gestureRef.resizePlan = result.plan;
-                    const previewSpec = buildParamBlockRenderSpec({
-                        blocks: previewSpecBlocks(result.plan),
-                        param: editParam,
-                        valueMin: bounds.min,
-                        valueMax: bounds.max,
-                        valueToY: (value, heightPx) => valueToY(editParam, value, heightPx),
-                        colors: paramBlockSpecColors,
-                        curveOwned: paramBlockViewRef.current !== null,
-                    });
-                    kernelDataRef.current.paramBlocks = previewSpec;
-                    publishParamBlockVisualTransaction("resize", previewSpec);
-                    invalidate();
-                };
-                const resizeGesture = startPointerGesture({
-                    pointerId: hit.pointerId,
-                    captureTarget: hit.captureTarget,
-                    onMove: (event) => {
-                        if ((event.buttons & 1) !== 1) {
-                            resizeGesture.end();
-                            return;
-                        }
-                        const dx = event.clientX - gestureRef.pointerClientX;
-                        if (!activateResize) {
-                            if (Math.abs(dx) < 3 && event.pointerType === "mouse") {
-                                return;
-                            }
-                            activateResize = true;
-                        }
-                        lastResizeEvent = event;
-                        hit.edgeScroll?.track(event.clientX, event.clientY, (clientX) => {
-                            const source = lastResizeEvent;
-                            if (source === null) return;
-                            applyResizeAt({
-                                clientX,
-                                ctrlKey: source.ctrlKey,
-                                shiftKey: source.shiftKey,
-                                altKey: source.altKey,
-                                metaKey: source.metaKey,
-                            });
-                        });
-                        applyResizeAt(event);
-                    },
-                    onEnd: (reason) => {
-                        const plan = gestureRef.resizePlan;
-                        if (reason === "up" && activateResize && plan !== null) {
-                            publishParamBlockVisualTransaction(
-                                "resize",
-                                buildParamBlockRenderSpec({
-                                    blocks: previewSpecBlocks(plan),
-                                    param: editParam,
-                                    valueMin: bounds.min,
-                                    valueMax: bounds.max,
-                                    valueToY: (value, heightPx) =>
-                                        valueToY(editParam, value, heightPx),
-                                    colors: paramBlockSpecColors,
-                                    curveOwned: paramBlockViewRef.current !== null,
-                                }),
-                            );
-                            const state = paramBlockStateRef.current;
-                            const next: ParamBlockState = { ...state, editSet: plan.edits };
-                            setParamBlockState(next);
-                            paramBlockVisualTransactionRef.current =
-                                adoptParamBlockVisualStructureAfterEdits(
-                                    paramBlockVisualTransactionRef.current,
-                                    next.editSet,
-                                );
-                            persistParamBlockEdits(next);
-                            if (plan.removedIds.includes(gestureRef.blockId)) {
-                                paramBlockAnchorRef.current = null;
-                            }
-                            const remainingIds = new Set(
-                                plan.viewAfter.blocks.map((block) => logicalBlockId(block)),
-                            );
-                            if ([...resizeSelectedIds].some((id) => !remainingIds.has(id))) {
-                                const ranges = plan.viewAfter.blocks
-                                    .filter((block) => resizeSelectedIds.has(logicalBlockId(block)))
-                                    .flatMap((block) =>
-                                        logicalFrameRangesFromView(plan.viewAfter.blocks, block.id),
-                                    );
-                                setParamBlockSelection(normalizeSelection(ranges));
-                            }
-                            for (const warning of plan.warnings) {
-                                reportParamBlockDiagnostic({
-                                    code: warning,
-                                    gesture: "resize",
-                                    rootTrackId,
-                                    blockId: gestureRef.blockId,
-                                    frame: gestureRef.targetFrame,
-                                    edge: gestureRef.edge,
-                                });
-                            }
-                        }
-                        hit.edgeScroll?.stop();
-                        paramBlockResizeRef.current = null;
-                        bumpParamBlockStructure();
-                        invalidate();
-                        clearParamBlockSnapHighlight();
-                    },
-                    registerEnd: hit.setActivePointerGestureEnd,
-                    clearEnd: hit.clearActivePointerGestureEnd,
-                });
-                return { handled: true, seekOnClick: false };
-            }
-            /*
-             * 按下计划：无修饰键按下已选块时保留整个选区，只有 pointerup
-             * 且没有拖动时才把选区收敛成目标块。这样多选拖动不会在
-             * pointerdown 阶段被 resolveBlockClickSelection 压成单选。
-             */
-            const framePeriodMsForClick =
-                paramBlockViewRef.current?.framePeriodMs ??
-                paramBlockStateRef.current.framePeriodMs;
-            const targetFrame = toFrame(hit.sec, framePeriodMsForClick);
-            const mode: BlockClickMode = hit.rangeSelect
-                ? "range"
-                : hit.multiSelect
-                  ? "toggle"
-                  : "replace";
-            const press = resolveBlockPressPlan({
-                blocks: selectionFrameBlocks,
-                selection: selectionRef.current,
-                anchor: paramBlockAnchorRef.current,
-                targetBlockId: fullBlock.id,
-                targetFrame,
-                mode,
-            });
-            if (press.downSelection !== selectionRef.current) {
-                setParamBlockSelection(press.downSelection);
-            }
-            if (press.downAnchor !== null) paramBlockAnchorRef.current = press.downAnchor;
-            setParamBlockContextMenu(null);
-            bumpParamBlockStructure();
-            if (!hit.contextMenu) {
-                paramBlockClickCandidateRef.current = {
-                    blockId: fullBlock.id,
-                    at: performance.now(),
-                };
-            }
-            if (!press.startsDrag) {
-                /*
-                 * Ctrl 移除在按下时已经生效，不需要再启动拖动；Shift 在空选区上
-                 * 点击则只等待 pointerup 应用范围选择。这里用一个轻量点击手势
-                 * 保证“延迟到松手”的语义，同时不产生任何持久化写入。
-                 */
-                if (press.clickSelection === null) return { handled: true, seekOnClick: false };
-                let clickGesture: ReturnType<typeof startPointerGesture> | null = null;
-                let handedOff = false;
-                const startX = hit.clientX;
-                const startY = hit.clientY;
-                clickGesture = startPointerGesture({
-                    pointerId: hit.pointerId,
-                    captureTarget: hit.captureTarget,
-                    onMove: (event) => {
-                        if (handedOff) return;
-                        if (Math.hypot(event.clientX - startX, event.clientY - startY) < 3) return;
-                        handedOff = true;
-                        clickGesture?.end("cancel");
-                        void beginBlockDrag({
-                            anchorBlockId: fullBlock.id,
-                            clientX: event.clientX,
-                            clientY: event.clientY,
-                            contextMenu: hit.contextMenu,
-                            pointerId: hit.pointerId,
-                            captureTarget: hit.captureTarget,
-                            setActivePointerGestureEnd: hit.setActivePointerGestureEnd,
-                            clearActivePointerGestureEnd: hit.clearActivePointerGestureEnd,
-                            pointerValue: hit.pointerValue,
-                            edgeScroll: hit.edgeScroll,
-                            selection: press.dragIds.length > 0 ? press.dragIds : [fullBlock.id],
-                            anchorValue:
-                                framedHits.find((block) => block.id === hitId)?.averageValue ??
-                                null,
-                            centerValues: new Map(
-                                framedHits.flatMap((block) =>
-                                    block.averageValue == null
-                                        ? []
-                                        : [[block.id, block.averageValue] as const],
-                                ),
-                            ),
-                            shiftKey: hit.shiftKey,
-                            altKey: hit.altKey,
-                            ctrlKey: hit.ctrlKey,
-                            metaKey: hit.metaKey,
-                        });
-                    },
-                    onEnd: (reason) => {
-                        if (handedOff) return;
-                        if (reason === "up") setParamBlockSelection(press.clickSelection);
-                    },
-                    registerEnd: hit.setActivePointerGestureEnd,
-                    clearEnd: hit.clearActivePointerGestureEnd,
-                });
-                return { handled: true, seekOnClick: false };
-            }
-            const dragStarted = beginBlockDrag({
-                anchorBlockId: fullBlock.id,
-                clientX: hit.clientX,
-                clientY: hit.clientY,
-                contextMenu: hit.contextMenu,
-                pointerId: hit.pointerId,
-                captureTarget: hit.captureTarget,
-                setActivePointerGestureEnd: hit.setActivePointerGestureEnd,
-                clearActivePointerGestureEnd: hit.clearActivePointerGestureEnd,
-                pointerValue: hit.pointerValue,
-                edgeScroll: hit.edgeScroll,
-                selection: press.dragIds.length > 0 ? press.dragIds : [fullBlock.id],
-                anchorValue: framedHits.find((block) => block.id === hitId)?.averageValue ?? null,
-                centerValues: new Map(
-                    framedHits.flatMap((block) =>
-                        block.averageValue == null ? [] : [[block.id, block.averageValue] as const],
-                    ),
-                ),
-                shiftKey: hit.shiftKey,
-                altKey: hit.altKey,
-                ctrlKey: hit.ctrlKey,
-                metaKey: hit.metaKey,
-                onClickWithoutDrag:
-                    press.clickSelection === null
-                        ? undefined
-                        : () => setParamBlockSelection(press.clickSelection),
-            });
-            if (!dragStarted && press.clickSelection !== null) {
-                setParamBlockSelection(press.clickSelection);
-            }
-            return { handled: true, seekOnClick: true };
-        },
-        // eslint-disable-next-line react-hooks/exhaustive-deps -- paramBlockSpec 作为事件期几何读取；加入依赖会让手势在预览帧重建。
-        [
-            editParam,
-            beginBlockDrag,
-            clearStaleBlockCentersAfterParamEdit,
-            mergedKeybindings,
-            selectedParamBlockIdSet,
-            bumpParamBlockStructure,
-            invalidate,
-            paramBlockClips,
-            paramBlockToolActive,
-            blockPersistence.ready,
-            paramBlocksWithValues,
-            rootTrackId,
-            pxPerSecRef,
-            selectedParamBlockIds,
-            selectionFrameBlocks,
-            setParamBlockSelection,
-            store,
-            s.bpm,
-            s.paramBlockFollowPitch,
-            s.project.gridSize,
-            s.project.timeSignatureDenominator,
-            s.timelineSnap.enabled,
-            blockPersistence,
-            effectiveProjectScale,
-            projectScaleAtSec,
-            s.pitchSnapEnabled,
-            s.pitchSnapToleranceCents,
-            s.pitchSnapUnit,
-            tf,
-        ],
-    );
-    const groupSelectedParamBlocks = useCallback(() => {
-        if (!requireBlockPersistenceReady()) return;
-        // Read the live command operands, not the render closure: two quick
-        // commands must see the edit set produced by the first one.
-        const state = paramBlockStateRef.current;
-        const blocks = paramBlocksWithValuesRef.current;
-        const clips = paramBlockSourceClipsRef.current;
-        const result = groupParamBlocks({
-            state,
-            blocks,
-            selectedBlockIds: selectedParamBlockIdsNow(),
-            clips,
-        });
-        // 前置条件不满足 = 静默 no-op（与时间轴的 `groupClips` 同一约定）。
-        // 菜单项已经置灰；走到这里只可能是"菜单打开后状态变了"。
-        if (!result.ok) return;
-        invalidateParamBlockVisualPreviews("structure");
-        setParamBlockState(result.state);
-        persistParamBlockEdits(result.state);
-        const previousIds = new Set(state.editSet.blocks.map((block) => block.id));
-        const createdGroup = result.state.editSet.blocks.find(
-            (block) => block.geometry.kind === "group" && !previousIds.has(block.id),
-        );
-        if (createdGroup !== undefined && rootTrackId !== null) {
-            const view = composeParamBlockView(
-                rootTrackId,
-                clips,
-                result.state.editSet,
-                result.state.framePeriodMs,
-            );
-            const ranges = logicalFrameRangesFromView(view.blocks, createdGroup.id);
-            setParamBlockSelection(normalizeSelection(ranges));
-            paramBlockAnchorRef.current =
-                ranges.length > 0
-                    ? { blockId: createdGroup.id, frame: ranges[0]!.startFrame }
-                    : null;
-        } else {
-            clearParamBlockSelection();
-        }
-        setParamBlockContextMenu(null);
-    }, [
-        clearParamBlockSelection,
-        invalidateParamBlockVisualPreviews,
-        persistParamBlockEdits,
-        paramBlockStateRef,
-        rootTrackId,
-        selectedParamBlockIdsNow,
-        setParamBlockSelection,
-        setParamBlockState,
-        requireBlockPersistenceReady,
-    ]);
-    useLatestRefValue(groupSelectedParamBlocksRef, groupSelectedParamBlocks);
-    const ungroupSelectedParamBlocks = useCallback(() => {
-        if (!requireBlockPersistenceReady()) return;
-        const state = paramBlockStateRef.current;
-        const clips = paramBlockSourceClipsRef.current;
-        const selectedIds = selectedParamBlockIdsNow().filter((id) =>
-            paramBlocksWithValuesRef.current.some(
-                (block) => logicalBlockId(block) === id && block.kind === "grouped",
-            ),
-        );
-        // 没有编组块可拆 = 静默；菜单项已经置灰。
-        if (selectedIds.length === 0) return;
-        try {
-            const next = ungroupParamBlocks(state, selectedIds);
-            invalidateParamBlockVisualPreviews("structure");
-            setParamBlockState(next);
-            persistParamBlockEdits(next);
-            if (rootTrackId !== null) {
-                const view = composeParamBlockView(
-                    rootTrackId,
-                    clips,
-                    next.editSet,
-                    next.framePeriodMs,
-                );
-                const childIds = new Set(
-                    selectedIds.flatMap((id) => {
-                        const group = state.editSet.blocks.find(
-                            (block) => block.id === id && block.geometry.kind === "group",
-                        );
-                        return group?.geometry.kind === "group"
-                            ? group.geometry.children.map((child) => child.id)
-                            : [];
-                    }),
-                );
-                const remainingIds = new Set(
-                    next.editSet.blocks
-                        .filter((block) => block.deleted !== true && childIds.has(block.id))
-                        .map((block) => block.id),
-                );
-                const remainingBlocks = view.blocks.filter((block) =>
-                    remainingIds.has(logicalBlockId(block)),
-                );
-                const ranges = remainingBlocks.flatMap((block) =>
-                    logicalFrameRangesFromView(view.blocks, block.id),
-                );
-                setParamBlockSelection(normalizeSelection(ranges));
-                const firstRemaining = remainingBlocks[0];
-                paramBlockAnchorRef.current =
-                    firstRemaining === undefined
-                        ? null
-                        : {
-                              blockId: logicalBlockId(firstRemaining),
-                              frame: firstRemaining.startFrame,
-                          };
-            } else {
-                clearParamBlockSelection();
-            }
-            setParamBlockContextMenu(null);
-        } catch (error) {
-            warnDev("[pianoRoll] ungroup param blocks failed: " + String(error));
-        }
-    }, [
-        clearParamBlockSelection,
-        invalidateParamBlockVisualPreviews,
-        persistParamBlockEdits,
-        paramBlockStateRef,
-        rootTrackId,
-        selectedParamBlockIdsNow,
-        setParamBlockSelection,
-        setParamBlockState,
-        requireBlockPersistenceReady,
-    ]);
-    useLatestRefValue(ungroupSelectedParamBlocksRef, ungroupSelectedParamBlocks);
-    const createParamBlocksFromSelection = useCallback(() => {
-        if (!rootTrackId || !requireBlockPersistenceReady()) return;
-        const ranges = selectionToFrameRanges(selectionRef.current);
-        if (ranges.length === 0) return;
-        const framePeriodMs = paramBlockStateRef.current.framePeriodMs;
-        let working = paramBlockStateRef.current;
-        let changed = false;
-        let lastCreatedId: string | null = null;
-        let lastCreatedFrame = 0;
-        const failures: string[] = [];
-        for (const range of ranges) {
-            const result = createParamBlock({
-                state: working,
-                clips: paramBlockSourceClipsRef.current,
-                startSec: (range.startFrame * framePeriodMs) / 1000,
-                endSec: ((range.startFrame + range.frameCount) * framePeriodMs) / 1000,
-                value: editParam === "pitch" ? 60 : null,
-            });
-            if (!result.ok) {
-                failures.push(result.reason);
-                continue;
-            }
-            working = result.state;
-            changed = true;
-            lastCreatedId = result.blockId;
-            lastCreatedFrame = range.startFrame;
-        }
-        if (!changed) {
-            if (failures.length > 0) {
-                reportParamBlockLocalRejection({
-                    code: "create_block_failed",
-                    detail: failures.join(", "),
-                    gesture: "create",
-                    rootTrackId,
-                    tf,
-                });
-            }
-            return;
-        }
-        if (failures.length > 0) {
-            reportParamBlockLocalRejection({
-                code: "create_block_partially_failed",
-                detail: failures.join(", "),
-                gesture: "create",
-                rootTrackId,
-                tf,
-            });
-        }
-        invalidateParamBlockVisualPreviews("structure");
-        setParamBlockState(working);
-        if (lastCreatedId !== null) {
-            paramBlockAnchorRef.current = {
-                blockId: lastCreatedId,
-                frame: lastCreatedFrame,
-            };
-        }
-        persistParamBlockEdits(working);
-        bumpParamBlockStructure();
-        setParamBlockContextMenu(null);
-    }, [
+    const onParamBlockPointerDown = useParamBlockPointerDown({
+        applyDenseToLiveEdit,
+        applyParamBlockEditRef,
+        beginBlockDrag,
+        beginParamBlockMorphRef,
+        blockPersistence,
+        bounds,
         bumpParamBlockStructure,
+        bumpRefreshToken,
+        clearStaleBlockCentersAfterParamEdit,
+        dispatch,
         editParam,
-        invalidateParamBlockVisualPreviews,
-        persistParamBlockEdits,
+        effectiveProjectScale,
+        ensureLiveEditBase,
+        getAuthorityWatermark,
+        hostRef,
+        invalidate,
+        invalidateParamBlockSpec,
+        kernelDataRef,
+        liveEditActiveRef,
+        mergedKeybindings,
+        onParamCommitSucceeded,
+        paramAuthoritySnapshot,
+        paramBlockActiveGestureTokenRef,
+        paramBlockAnchorRef,
+        paramBlockClickCandidateRef,
+        paramBlockClips,
+        paramBlockCreateCommitRef,
+        paramBlockCreateReleaseRafRef,
+        paramBlockDragActivityRef,
+        paramBlockDragCommitRef,
+        paramBlockDragSnapshotRef,
+        paramBlockEpochRef,
+        paramBlockGestureSerialRef,
+        paramBlockHitSlopPx,
+        paramBlockInteractionCurveRef,
+        paramBlockResizeRef,
+        paramBlockSourceClipsRef,
+        paramBlockSpec: () => paramBlockSpec,
+        paramBlockSpecColors,
         paramBlockStateRef,
-        requireBlockPersistenceReady,
+        paramBlockToolActive,
+        paramBlockValueCacheRef,
+        paramBlockViewRef,
+        paramBlockVisualTransactionRef,
+        paramBlocksWithValues,
+        paramViewRef,
+        persistBlockTransition,
+        persistParamBlockEdits,
+        persistPitchTransitionCurve,
+        projectScaleAtSec,
+        publishParamBlockVisualTransaction,
+        publishParamValuePreview,
+        pxPerSecRef,
+        requestWaveformRepaint,
+        resetLiveEditPreview,
         rootTrackId,
+        s,
+        selectedParamBlockIdSet,
+        selectedParamBlockIds,
+        selectionFrameBlocks,
         selectionRef,
-        setParamBlockState,
-        tf,
-    ]);
-    useLatestRefValue(createParamBlocksFromSelectionRef, createParamBlocksFromSelection);
-
-    const deleteSelectedParamBlocks = useCallback(() => {
-        if (!requireBlockPersistenceReady()) return;
-        const result = deleteParamBlocks({
-            state: paramBlockStateRef.current,
-            blocks: paramBlocksWithValuesRef.current,
-            selectedBlockIds: selectedParamBlockIdsNow(),
-            clips: paramBlockSourceClipsRef.current,
-        });
-        // 没选中块 / 块不可删 = 静默；菜单项已经置灰。
-        if (!result.ok) return;
-        invalidateParamBlockVisualPreviews("structure");
-        setParamBlockState(result.state);
-        persistParamBlockEdits(result.state);
-        clearParamBlockSelection();
-        setParamBlockContextMenu(null);
-    }, [
-        clearParamBlockSelection,
-        invalidateParamBlockVisualPreviews,
-        paramBlockStateRef,
-        persistParamBlockEdits,
-        selectedParamBlockIdsNow,
-        requireBlockPersistenceReady,
-        setParamBlockState,
-    ]);
-    useLatestRefValue(deleteSelectedParamBlocksRef, deleteSelectedParamBlocks);
-    const restoreParamBlocks = useCallback(() => {
-        if (!requireBlockPersistenceReady()) return;
-        const state = paramBlockStateRef.current;
-        const clips = paramBlockSourceClipsRef.current;
-        const deletedSnapshots = state.lastDeletedBlocks ?? [];
-        const result = restoreDeletedParamBlocks({
-            state,
-        });
-        // 没有可恢复的块 = 静默；菜单项已经置灰。
-        if (!result.ok) return;
-        invalidateParamBlockVisualPreviews("structure");
-        setParamBlockState(result.state);
-        persistParamBlockEdits(result.state);
-        if (rootTrackId !== null) {
-            const view = composeParamBlockView(
-                rootTrackId,
-                clips,
-                result.state.editSet,
-                result.state.framePeriodMs,
-            );
-            const restoredIds = new Set(deletedSnapshots.map((snapshot) => snapshot.block.id));
-            const ranges = view.blocks
-                .filter((block) => restoredIds.has(logicalBlockId(block)))
-                .flatMap((block) => logicalFrameRangesFromView(view.blocks, block.id));
-            setParamBlockSelection(normalizeSelection(ranges));
-            paramBlockAnchorRef.current =
-                ranges.length > 0
-                    ? { blockId: result.blockId, frame: ranges[0]!.startFrame }
-                    : null;
-        } else {
-            clearParamBlockSelection();
-        }
-        setParamBlockContextMenu(null);
-    }, [
-        clearParamBlockSelection,
-        invalidateParamBlockVisualPreviews,
-        paramBlockStateRef,
-        persistParamBlockEdits,
-        requireBlockPersistenceReady,
-        rootTrackId,
+        setParamBlockContextMenu,
         setParamBlockSelection,
         setParamBlockState,
-    ]);
-    useLatestRefValue(restoreParamBlocksRef, restoreParamBlocks);
-    const applyParamBlockEdit = useCallback(
-        (result: ReturnType<typeof splitParamBlock>, gesture: "split" | "create" = "split") => {
-            if (!requireBlockPersistenceReady()) return;
-            /*
-             * 能走到这里说明前置条件已经通过（目标块由调用方按位置解析），
-             * 失败属于实现层问题：开发构建打印，生产静默。
-             */
-            if (!result.ok) {
-                reportParamBlockDiagnostic({
-                    code: result.reason,
-                    gesture,
-                    rootTrackId,
-                    blockId: null,
-                    frame: null,
-                });
-                reportParamBlockLocalRejection({
-                    code: result.reason,
-                    gesture,
-                    rootTrackId,
-                    tf,
-                });
-                return;
-            }
-            invalidateParamBlockVisualPreviews("structure");
-            setParamBlockState(result.state);
-            persistParamBlockEdits(result.state);
-            setParamBlockContextMenu(null);
-        },
-        [
-            invalidateParamBlockVisualPreviews,
-            persistParamBlockEdits,
-            requireBlockPersistenceReady,
-            rootTrackId,
-            setParamBlockState,
-            tf,
-        ],
-    );
-    useLatestRefValue(applyParamBlockEditRef, applyParamBlockEdit);
-    /**
-     * 在播放头处分割。
-     *
-     * 【操作数由位置决定】块在时间上互不重叠，播放头最多落在一个块里 —— "切哪个块"
-     * 天然唯一。要求先选中一个块是多余的一步，还会在 Slip 之后拿旧几何当判据
-     * （"切分点离边缘太近"正是这么来的）。与时间轴的 `resolveSplitTargetsAtSec`
-     * 同一条思路：位置解析优先，解析不到就静默。
-     *
-     * 【前置条件不满足 = 静默】没有块 / 编组块 / 切点贴边：没有提示、没有 IPC、
-     * 不改选择。只有后端真的拒绝才进状态栏。
-     */
-    const splitParamBlockAtSec = useCallback(
-        (args: {
-            readonly rawSec: number;
-            readonly targetBlockId?: string;
-            readonly snapToggleHeld?: boolean;
-            readonly movePlayhead?: boolean;
-            readonly selectResult?: boolean;
-            /**
-             * "none" = exact playhead split; "grid" = click split with
-             * grid / clip-edge snapping, but never the playhead itself.
-             */
-            readonly snapMode?: "none" | "grid";
-        }): boolean => {
-            if (rootTrackId === null) return false;
-            const state = paramBlockStateRef.current;
-            const clips = paramBlockSourceClipsRef.current;
-            /*
-             * Compose from the live command operands. React may not have
-             * committed the previous split yet; reading paramBlockViewRef here
-             * would split the pre-previous geometry.
-             */
-            const view = composeParamBlockView(
-                rootTrackId,
-                clips,
-                state.editSet,
-                state.framePeriodMs,
-            );
-            const rawSec = args.rawSec;
-            const framePeriodMs = view.framePeriodMs;
-            const blocks = blocksFromViewForPanel(rootTrackId, view);
-            /*
-             * A target id is only a hint. If it no longer strictly contains the
-             * split position, the gesture must fail rather than silently split
-             * a different block that happens to share an id.
-             */
-            const target =
-                args.targetBlockId === undefined
-                    ? resolveParamBlockSplitTarget(blocks, rawSec, framePeriodMs)
-                    : (blocks.find(
-                          (block) =>
-                              (block.id === args.targetBlockId ||
-                                  logicalBlockId(block) === args.targetBlockId) &&
-                              /*
-                               * 与播放头分支同一口径（整数帧）。旧实现在这里用浮点秒判
-                               * 包含，边界上（rawSec 与块起点相差不到一帧）两个分支会给出
-                               * 不同结论 —— 表现为「位置明显在块内，却提示切分点太靠边」。
-                               */
-                              isStrictlyInsideParamBlock(block, rawSec, framePeriodMs),
-                      ) ?? null);
-            if (target === null) return false;
-            const selectionBefore = selectionRef.current;
-            const snapToggleHeld = args.snapToggleHeld === true;
-            const pxPerSec = hostRef.current?.getAxis()?.pxPerSec ?? pxPerSecRef.current;
-            const snapMode = args.snapMode ?? "grid";
-            let splitSec = rawSec;
-            if (snapMode === "grid") {
-                const snap = resolveParamBlockTimeSnapResult({
-                    rawSec,
-                    settings: s.timelineSnap,
-                    grid: s.project.gridSize,
-                    bpm: s.bpm,
-                    beatsPerBar: Math.max(1, Math.round(s.beats || 4)),
-                    tempoMap: s.tempoMap,
-                    pxPerSec,
-                    clips: paramBlockClips,
-                    tracks: s.tracks,
-                    selectedClipIds: s.multiSelectedClipIds,
-                    playheadSec: rawSec,
-                    originSec: target.startSec,
-                    toggleModifierActive: snapToggleHeld,
-                    includePlayhead: false,
-                });
-                const snapped = resolveParamBlockSplitSec({
-                    sec: rawSec,
-                    snapSec: () => snap.sec,
-                    enabled: s.timelineSnap.enabled !== snapToggleHeld,
-                    pxPerSec,
-                    thresholdPx: 12,
-                });
-                if (isStrictlyInsideParamBlock(target, snapped, framePeriodMs)) splitSec = snapped;
-            }
-            // A split is a click, not a drag: never publish a snap guide here.
-            // The playhead split is exact; the click split may move to a grid /
-            // clip edge, but it never publishes the playhead line.
-            const plan = planParamBlockGesture({
-                clips,
-                edits: state.editSet,
-                framePeriodMs,
-                gesture: {
-                    kind: "split",
-                    blockId: target.id,
-                    frame: toFrame(splitSec, framePeriodMs),
-                },
-            });
-            if (!plan.ok) {
-                reportParamBlockDiagnostic({
-                    code: plan.error.code,
-                    gesture: "split",
-                    rootTrackId,
-                    blockId: target.id,
-                    frame: toFrame(splitSec, framePeriodMs),
-                    ...(plan.error.detail === undefined ? {} : { detail: plan.error.detail }),
-                });
-                if (plan.error.code === "split_too_close_to_edge") {
-                    publishParamBlockFeedback({
-                        text: tf("status_param_block_split_too_close"),
-                        tone: "warning",
-                        holdMs: 3000,
-                    });
-                } else {
-                    reportParamBlockLocalRejection({
-                        code: plan.error.code,
-                        ...(plan.error.detail === undefined ? {} : { detail: plan.error.detail }),
-                        gesture: "split",
-                        rootTrackId,
-                        blockId: target.id,
-                        tf,
-                    });
-                }
-                return false;
-            }
-            const next: ParamBlockState = { ...state, editSet: plan.plan.edits };
-            invalidateParamBlockVisualPreviews("structure");
-            setParamBlockState(next);
-            persistParamBlockEdits(next);
-            if (args.movePlayhead === true) {
-                dispatch(setPlayheadSec(splitSec));
-                void dispatch(seekPlayhead(splitSec));
-            }
-            const leftBlockId = plan.plan.leftBlockId;
-            const rightBlockId = plan.plan.rightBlockId;
-            if (args.selectResult !== false) {
-                const nextSelection = resolveParamBlockSplitSelection({
-                    beforeBlocks: view.blocks,
-                    beforeSelection: selectionBefore,
-                    splitFrame: toFrame(splitSec, framePeriodMs),
-                    targetLogicalId: logicalBlockId(target),
-                    leftBlockId,
-                    rightBlockId,
-                    viewAfter: plan.plan.viewAfter,
-                    rightSpan: plan.plan.rightSpan,
-                });
-                setParamBlockSelection(nextSelection.selection);
-                paramBlockAnchorRef.current = nextSelection.anchor;
-            }
-            bumpParamBlockStructure();
-            setParamBlockContextMenu(null);
-            return true;
-        },
-        [
-            bumpParamBlockStructure,
-            dispatch,
-            invalidateParamBlockVisualPreviews,
-            paramBlockClips,
-            paramBlockStateRef,
-            persistParamBlockEdits,
-            pxPerSecRef,
-            setParamBlockState,
-            rootTrackId,
-            s.bpm,
-            s.beats,
-            s.multiSelectedClipIds,
-            selectionRef,
-            setParamBlockSelection,
-            tf,
-            s.project.gridSize,
-            s.timelineSnap,
-            s.tempoMap,
-            s.tracks,
-        ],
-    );
-    useLatestRefValue(splitParamBlockAtSecRef, splitParamBlockAtSec);
-    const splitParamBlockAtPlayhead = useCallback(
-        (snapToggleHeld = false) => {
-            const rawSec = store.getState().session.playheadSec;
-            splitParamBlockAtSec({
-                rawSec,
-                snapToggleHeld,
-                movePlayhead: false,
-                snapMode: "none",
-            });
-        },
-        [splitParamBlockAtSec, store],
-    );
-    useLatestRefValue(splitParamBlockAtPlayheadRef, splitParamBlockAtPlayhead);
-    /** 实时求值：播放头移动 / 块结构变化后，菜单打开即得到正确可用态。 */
-    const canSplitParamBlockAtPlayhead = useCallback((): boolean => {
-        const view = composeParamBlockViewNow();
-        if (view === null || rootTrackId === null) return false;
-        return (
-            resolveSplittableParamBlockAt(
-                blocksFromViewForPanel(rootTrackId, view),
-                store.getState().session.playheadSec,
-                view.framePeriodMs,
-                {
-                    clips: paramBlockSourceClipsRef.current,
-                    edits: paramBlockStateRef.current.editSet,
-                },
-            ) !== null
-        );
-    }, [composeParamBlockViewNow, paramBlockStateRef, rootTrackId, store]);
+        splitParamBlockAtSecRef,
+        store,
+        suppressBlockDoubleClickUntilRef,
+        tf,
+        valueToY,
+        yToValue,
+    });
     const gameRestoreRanges = paramBlockRestoreRanges(
         paramBlockView?.blocks ?? [],
         selectedParamBlockIds,
         selectionUi,
     );
     const canRestoreGameParamBlocks = gameRestoreRanges.length > 0;
-    const restoreGameParamBlocks = useCallback(() => {
-        if (!requireBlockPersistenceReady()) return;
-        const state = paramBlockStateRef.current;
-        const view = composeParamBlockViewNow();
-        if (view === null || !rootTrackId) return;
-        const ranges = paramBlockRestoreRanges(
-            view.blocks,
-            selectedParamBlockIdsNow(),
-            selectionRef.current,
-        );
-        if (ranges.length === 0) return;
-        const requestRoot = rootTrackId;
-        invalidateParamBlockVisualPreviews("structure");
-        const request = timelineApi.restoreGameParamBlocks({
-            rootTrackId,
-            ranges,
-            checkpoint: true,
-        });
-        void trackParamBlockCommit("restore", requestRoot, request)
-            .then((reply) => {
-                if (rootTrackIdRef.current !== requestRoot) return;
-                /*
-                 * 【必须把回包交回持久化钩子】这条写入绕过了 `commit`，服务端代次
-                 * 已经前进而钩子里的权威镜像还停在旧值 —— 下一次提交就会以过期基准
-                 * 被 CAS 拒绝（表现为"还原之后编辑点了没反应"）。`adopt` 走的是
-                 * 同一条落地路径（含单调闸与手势守卫），不需要多一次 IPC。
-                 */
-                blockPersistence.adopt(rootTrackId, reply);
-                const next: ParamBlockState = {
-                    ...state,
-                    rootTrackId,
-                    editSet: reply.edits,
-                    framePeriodMs: reply.view.framePeriodMs,
-                };
-                setParamBlockState(next);
-                setParamBlockSelection(expandParamBlockSelection(reply.view.blocks, ranges));
-                const restored = reply.view.blocks.find((block) =>
-                    ranges.some(
-                        (range) =>
-                            block.startFrame < range.startFrame + range.frameCount &&
-                            block.endFrameExclusive > range.startFrame,
-                    ),
-                );
-                paramBlockAnchorRef.current =
-                    restored === undefined
-                        ? null
-                        : { blockId: logicalBlockId(restored), frame: restored.startFrame };
-                dispatch(markProjectEdited());
-            })
-            .catch((error) => {
-                console.error("[pianoRoll] restore blocks failed", error);
-                /* 这条命令不走块写入队列（整段还原由后端直接落盘），所以由这里上报。 */
-                publishParamBlockWriteFailure({
-                    failure: "transport",
-                    error: {
-                        code: "restore_failed",
-                        detail: backendDetail(error) ?? String(error),
-                    },
-                    tf,
-                });
-            });
-        setParamBlockContextMenu(null);
-    }, [
-        blockPersistence,
-        composeParamBlockViewNow,
-        dispatch,
-        invalidateParamBlockVisualPreviews,
-        paramBlockStateRef,
+    /*
+     * 参数块编辑命令族（编组/拆组/创建/删除/恢复/分割/GAME 还原）：
+     * 状态与动作见 useParamBlockEditOps；ref 接线留在模型供手势层稳定取用。
+     */
+    const {
+        groupSelectedParamBlocks,
+        ungroupSelectedParamBlocks,
+        createParamBlocksFromSelection,
+        deleteSelectedParamBlocks,
+        restoreParamBlocks,
+        applyParamBlockEdit,
+        splitParamBlockAtSec,
+        splitParamBlockAtPlayhead,
+        canSplitParamBlockAtPlayhead,
+        restoreGameParamBlocks,
+    } = useParamBlockEditOps({
         rootTrackId,
         rootTrackIdRef,
-        selectedParamBlockIdsNow,
-        selectionRef,
-        setParamBlockSelection,
+        editParam,
+        session: s,
+        paramBlockClips,
+        paramBlockStateRef,
         setParamBlockState,
+        paramBlockSourceClipsRef,
+        paramBlocksWithValuesRef,
+        paramBlockAnchorRef,
+        selectionRef,
+        hostRef,
+        pxPerSecRef,
+        selectedParamBlockIdsNow,
+        setParamBlockSelection,
+        clearParamBlockSelection,
+        composeParamBlockViewNow,
+        persistParamBlockEdits,
         requireBlockPersistenceReady,
-        tf,
-    ]);
+        invalidateParamBlockVisualPreviews,
+        bumpParamBlockStructure,
+        setParamBlockContextMenu,
+        blockPersistence,
+        dispatch,
+    });
+    useLatestRefValue(groupSelectedParamBlocksRef, groupSelectedParamBlocks);
+    useLatestRefValue(ungroupSelectedParamBlocksRef, ungroupSelectedParamBlocks);
+    useLatestRefValue(createParamBlocksFromSelectionRef, createParamBlocksFromSelection);
+    useLatestRefValue(deleteSelectedParamBlocksRef, deleteSelectedParamBlocks);
+    useLatestRefValue(restoreParamBlocksRef, restoreParamBlocks);
+    useLatestRefValue(applyParamBlockEditRef, applyParamBlockEdit);
+    useLatestRefValue(splitParamBlockAtSecRef, splitParamBlockAtSec);
+    useLatestRefValue(splitParamBlockAtPlayheadRef, splitParamBlockAtPlayhead);
     useLatestRefValue(restoreGameParamBlocksRef, restoreGameParamBlocks);
 
     /**
@@ -6242,7 +3922,7 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
                 bumpRefreshToken();
                 clearStaleBlockCentersAfterParamEdit("normalizePitch");
             } catch (error) {
-                console.error("[pianoRoll] normalize block pitch failed", error);
+                frontendLog("error", "[pianoRoll] normalize block pitch failed", error);
                 reportParamBlockWriteFailure({ error, gesture: "normalize", rootTrackId });
             }
         },
@@ -6693,13 +4373,16 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         [editParam, invalidate, liveEditOverrideRef, paramBlockInteractionCurveRef, paramViewRef],
     );
     useLayoutEffect(() => {
-        drawParamBlocks(paramBlockSpec);
-    }, [drawParamBlocks, paramBlockSpec]);
-    useLayoutEffect(() => {
         /*
          * 曲线 / 块拖动写在 live override 的原地数组里，不换 React state。
          * 每次数据窗口、参数或可见性变化重建一次采样引用；拖动时宿主读到的
          * 仍是同一数组的最新内容。
+         *
+         * 【为什么只有一个 effect】spec 与 paramView 的重绘共用这一个入口：
+         * 此前还有一个仅依赖 spec 的同体 effect，依赖是这里的子集 —— spec
+         * 变化的提交里两个都跑，块规格写入、帧窗解析与 invalidate 各做两遍。
+         * ref（liveEditOverrideRef / paramBlockDragSnapshotRef）按构造稳定，
+         * 列在这里只为满足依赖完备性，不会额外触发。
          */
         drawParamBlocks(paramBlockSpec);
     }, [
@@ -6735,13 +4418,11 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         paramBlockToolIcon,
     } = buildToolIcons(currentDrawTool, s.selectToolMode);
 
-    // 标尺刻度 / 时间格式 / 单位切换 / 复制播放头时间整块在
-    // `useTimelineDisplayControls` 里（见该文件头）。它们只依赖会话切片与刻度轴。
+    // 标尺刻度 / 时间格式 / 复制播放头时间整块在 `useTimelineDisplayControls` 里
+    // （见该文件头）。它们只依赖会话切片与刻度轴。
     const {
         timelineTicks,
         timeContext,
-        handlePrimaryUnitChange,
-        handleSecondaryUnitChange,
         handleTempoMapChange,
         handleTempoMapCommit,
         handleCopyPlayheadTime,
@@ -6891,6 +4572,7 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         pitchSnapMenuOpen,
         pitchSnapMenuRef,
         pitchSnapOpen,
+        pitchBridgeScopes,
         paramBlocksLayerVisible,
         paramBlockContextMenu,
         paramBlockMenuContext,
@@ -6963,7 +4645,6 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         attachRulerPlayheadLine,
         attachVerticalScrollbarTrack,
         axisCanvasRef,
-        axisPanDirectionToggleAvailable,
         axisToggleAvailable,
         axisUnitToggleAvailable,
         axisValuePreview,
@@ -6987,9 +4668,7 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         gridLayerRef,
         hScrollbarThumbRef,
         handleCopyPlayheadTime,
-        handlePrimaryUnitChange,
         handleRulerWheel,
-        handleSecondaryUnitChange,
         handleTempoMapChange,
         handleTempoMapCommit,
         interactions,
@@ -7114,6 +4793,5 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         paramEditorRef,
     };
 }
-
 /** 模型对象的类型：由实现推出，视图层据此声明 `Pick<>`。 */
 export type PianoRollPanelModel = ReturnType<typeof usePianoRollPanelModel>;

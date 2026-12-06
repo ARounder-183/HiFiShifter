@@ -69,6 +69,17 @@ const _: () = assert!(VOCODER_SMOKE_FRAMES < PITCH_SMOKE_FRAMES);
 /// （差 2000 倍）。烟测只需证明"EP 能跑通一次推理"，不需要真实批量。
 ///
 /// 取值须满足各模型对帧轴的整除约束：HNSEP 要求 `n_frames % 32 == 0`。
+///
+/// 【为什么按目标门控】整族烟测辅助函数只服务于**有 GPU 后端**的构建
+/// （Windows DirectML / linux-x86_64 与 macos-aarch64 的 WebGPU）。在没有 GPU
+/// 后端的目标（如 linux-aarch64）上它们是死代码，不门控就会在 CI 里刷出
+/// `never used` 警告。`test` 也在集合里：帧数约定由单元测试在任何目标上钉住。
+#[cfg(any(
+    test,
+    target_os = "windows",
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 fn smoke_probe_frames(role: OrtSessionRole) -> usize {
     match role {
         // 32 帧 = 一个完整 segment，是模型要求的最小合法长度。
@@ -93,11 +104,23 @@ fn smoke_probe_frames(role: OrtSessionRole) -> usize {
 /// 成功后烟测永不返回），而烟测在构建路径内 —— 超时值直接决定"渲染进度
 /// 卡在 0%"的时长。旧值 60s（且 strict 与回退两次尝试累计 120s）会让用户
 /// 以为应用永久卡死（实测用户在 20s 后强杀应用）。
+///
+/// 与 [`smoke_probe_frames`] 同属 GPU 烟测族：只在有 GPU 后端的目标上被引用。
+#[cfg(any(
+    target_os = "windows",
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 const SMOKE_TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// 各 EP 的烟测超时：CoreML 的 MLProgram 首次推理包含图编译，健康路径也
 /// 可能长达数十秒，必须保持宽松；DirectML/WebGPU 的健康首次推理在秒级，
 /// 挂起必须快速检出。
+#[cfg(any(
+    target_os = "windows",
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 fn smoke_test_timeout(ep_name: &str) -> std::time::Duration {
     if ep_name == "CoreML" {
         std::time::Duration::from_secs(60)
@@ -106,18 +129,17 @@ fn smoke_test_timeout(ep_name: &str) -> std::time::Duration {
     }
 }
 
-/// 各 EP 的会话创建（commit）超时。
+/// DirectML 的会话创建（commit）超时。
 ///
 /// ORT 的 `commit_from_file` 没有超时 API，而实测设备切换后重建 DirectML
 /// 会话时 commit 本身也会挂起（不只是烟测阶段）。超时后放弃本次创建并让
 /// 调用方回退，避免一个挂起的 commit 永久持有全局单飞锁。
-/// CoreML 的首次模型编译（无语料缓存时）可能数十秒，保持宽松。
-fn creation_timeout(ep_name: &str) -> std::time::Duration {
-    if ep_name == "CoreML" {
-        std::time::Duration::from_secs(120)
-    } else {
-        SMOKE_TEST_TIMEOUT
-    }
+///
+/// CoreML 是 macOS 的 GPU 后端，不走这条路径；它的首次推理超时由
+/// [`smoke_test_timeout`] 单独放宽到 60 秒。
+#[cfg(target_os = "windows")]
+fn dml_creation_timeout() -> std::time::Duration {
+    SMOKE_TEST_TIMEOUT
 }
 
 /// Set once a CoreML smoke test times out or fails hard.  The CoreML EP is
@@ -296,7 +318,7 @@ pub fn disable_coreml(reason: &str) {
 ///   axes.  Requiring static shapes here was measured to make the vocoder
 ///   ~1.7x *slower* than the CPU EP (see the module docs).
 /// - A persistent model cache avoids recompiling the CoreML model on every
-///   session creation (can take tens of seconds for this 56 MB model).
+///   session creation (can take tens of seconds for this model).
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn build_coreml_ep(role: OrtSessionRole) -> ort::ep::CoreML {
     use ort::ep::coreml::{ComputeUnits, ModelFormat};
@@ -393,7 +415,20 @@ pub fn set_async_session_prewarm(enabled: bool) {
 }
 
 /// 后台会话预热是否允许启动。
+///
+/// 【本 crate 的测试进程一律关掉】见 [`ASYNC_SESSION_PREWARM`] 的说明：测试进程
+/// 结束时没有收尾钩子，预热线程会在"建会话"的中途被拆掉。宿主侧（插件 / vst3 /
+/// clap）各自显式调 `set_async_session_prewarm(false)`；内核自己的测试二进制没有
+/// 这样的初始化点，于是任何一条**会走下发路径**的用例（例如 `ui_settings_apply` 里
+/// 验证"设置真的落到进程级单元"的那条）都会顺手放出几个构建线程 —— 它们抢的是
+/// `vocoder_ort_session` 的全局构建租约，而租约用例的 5 秒预算正好被一次 DML 会话
+/// 构建吃掉，表现为"空闲时租约必须可得"随机失败。
+///
+/// 关掉它不损失任何覆盖：会话仍然在首次真正使用时**惰性构建**。
 pub fn async_session_prewarm_enabled() -> bool {
+    if cfg!(test) {
+        return false;
+    }
     ASYNC_SESSION_PREWARM.load(std::sync::atomic::Ordering::Acquire)
 }
 
@@ -993,18 +1028,26 @@ pub(crate) fn ensure_ort_backend() {
     register_alternative_backend();
 }
 
-#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "macos", target_arch = "x86_64"),
+    all(target_os = "android", target_arch = "x86_64")
+))]
 fn register_alternative_backend() {
     static BACKEND: std::sync::Once = std::sync::Once::new();
     BACKEND.call_once(|| {
         ort::set_api(ort_tract::api());
-        log::info!("[ort] registered the ort-tract CPU backend (macOS x86_64)");
+        log::info!(
+            "[ort] registered the ort-tract CPU backend (no native ORT binary for this target)"
+        );
     });
 }
 
 /// On every other target `ort` links the native ONNX Runtime directly, so
 /// there is no alternative API to install.
-#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+#[cfg(not(any(
+    all(target_os = "macos", target_arch = "x86_64"),
+    all(target_os = "android", target_arch = "x86_64")
+)))]
 fn register_alternative_backend() {}
 
 /// The global env var, defaulting to `"auto"`.  Only used for diagnostics.
@@ -1347,6 +1390,9 @@ fn build_session_inner(
     ep_override: Option<&str>,
     bypass_disable_latch: bool,
 ) -> Result<(Session, String, Option<i32>), String> {
+    // 非 Windows 没有 DirectML 闩锁；参数保留是为了让调用点与 Windows 同形。
+    #[cfg(not(target_os = "windows"))]
+    let _ = bypass_disable_latch;
     ensure_ort_backend();
     let choice = if cpu_only_mode() {
         // Explicit overrides (the benchmark passes its EP as an argument)
@@ -1386,8 +1432,13 @@ fn build_session_inner(
         if role != OrtSessionRole::Game {
             match build_dml_session_inner(onnx_path, role, &choice, true, device) {
                 Ok((session, ep)) => return Ok((session, ep, device)),
-                Err(e) => log::error!(
-                    "ort_session[{role:?}]: strict DirectML failed (will retry with CPU fallback): {e}"
+                // 【为什么不是 ERROR】这是一次**策略尝试**的结果，不是一次失败：
+                // 严格模式要求整张图都能落在 DirectML 上，而只要图里有一个 CPU-only
+                // 节点，它必然被拒 —— 那是预期形状，紧随其后的回退构建通常就成功了。
+                // 用 ERROR 记它，等于把"失败后立刻成功"写进 ERROR 渠道：现场检索
+                // ERROR 的人会看到一条根本不需要行动的记录，而真正的失败在下面那一条。
+                Err(e) => log::info!(
+                    "ort_session[{role:?}]: strict DirectML unavailable, using DirectML with CPU fallback: {e}"
                 ),
             }
         }
@@ -1514,6 +1565,14 @@ fn build_session_inner(
 /// platforms (WSL2 with Lavapipe, misconfigured drivers, headless
 /// systems) the EP registers successfully but runtime inference fails
 /// — this catches that early so we can fall back to CPU.
+///
+/// 与 [`smoke_probe_frames`] 同一族：调用点全在 GPU 构建分支里，没有 GPU
+/// 后端的目标（如 linux-aarch64）不编译它，免得死代码警告。
+#[cfg(any(
+    target_os = "windows",
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 fn smoke_test_gpu_session(
     mut session: Session,
     role: OrtSessionRole,
@@ -1521,6 +1580,9 @@ fn smoke_test_gpu_session(
     // DirectML 设备序号：超时时要按设备记账（`None` = 非 DirectML 会话）。
     dml_device: Option<i32>,
 ) -> Result<Session, String> {
+    // 非 Windows 没有 DirectML，占位参数仅保持调用签名一致。
+    #[cfg(not(target_os = "windows"))]
+    let _ = dml_device;
     use ort::value::{Tensor, ValueType};
 
     // 分步日志：烟测若卡住（历史上曾永久持有全局构建锁 → 渲染永久卡 0%），
@@ -1820,7 +1882,7 @@ fn build_dml_session_inner(
     // （内部持有裸指针，无法在主线程配置后移交）—— 因此配置必须与创建同在
     // 辅助线程内。实测设备切换后重建 DML 会话时 commit 会挂起；没有超时兜底
     // 就会永久持有全局单飞锁，渲染进度永久卡在 0%。
-    let timeout = creation_timeout("DirectML");
+    let timeout = dml_creation_timeout();
     let path = onnx_path.to_path_buf();
     let choice_owned = choice.to_string();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -2308,12 +2370,9 @@ fn probe_webgpu_ep_available() -> bool {
                     ort::ep::WebGPU::default().build()
                 };
                 match builder.with_execution_providers([wgpu]) {
-                    Ok(_) => {
-                        log::warn!("ort_session: probe_webgpu_ep — AVAILABLE");
-                        true
-                    }
+                    Ok(_) => true,
                     Err(e) => {
-                        log::warn!("ort_session: probe_webgpu_ep — NOT available: {e}");
+                        log::debug!("ort_session: probe_webgpu_ep — NOT available: {e}");
                         false
                     }
                 }
@@ -2344,12 +2403,9 @@ fn probe_coreml_ep_available() -> bool {
             Ok(builder) => {
                 let ep = build_coreml_ep(OrtSessionRole::Vocoder).build();
                 match builder.with_execution_providers([ep]) {
-                    Ok(_) => {
-                        log::warn!("ort_session: probe_coreml_ep - AVAILABLE");
-                        true
-                    }
+                    Ok(_) => true,
                     Err(e) => {
-                        log::warn!("ort_session: probe_coreml_ep - NOT available: {e}");
+                        log::debug!("ort_session: probe_coreml_ep - NOT available: {e}");
                         false
                     }
                 }

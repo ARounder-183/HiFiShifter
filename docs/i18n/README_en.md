@@ -15,18 +15,18 @@ HiFiShifter is a graphical vocal editing and synthesis tool. It supports multi-t
 - **Three vocoder algorithms**: nsf-hifigan (PC-NSF-HiFiGAN), World and VsLib — see [Algorithms](#algorithms).
 - **Interoperability**: import REAPER (`.rpp`) and VocalShifter (`.vshp` / `.vsp`) projects, with two-way read/write of the REAPER and VocalShifter clipboards; MIDI can be imported as pitch reference clips / pitch parameters / tempo maps, and audio clips and pitch lines can be exported to MIDI.
 - **Import & export**: import common audio / video formats (the audio track is extracted from videos automatically); export the project and stems as `wav` / `mp3` / `flac`.
-- **VST3 ARA plug-in and CLAP plug-in**: besides the standalone app, Windows x64 VST3 and CLAP plug-ins are provided. The VST3 plug-in opens the same editing interface directly inside REAPER through ARA: the host handles clip geometry, BPM and fade audio, HiFiShifter handles parameter curves, and edits are applied back to the host automatically. The CLAP plug-in is the insert-effect form of the same editor (no ARA binding with REAPER). See the [plug-in chapter](USERMANUAL_en.md#8-vst3-ara-plug-in-and-clap-plug-in-reaper) of the user manual for details.
+- **VST3 ARA plug-in and CLAP plug-in**: besides the standalone app, the installer packages for all three platforms include VST3 and CLAP plug-ins. The VST3 plug-in opens the same editing interface directly inside REAPER through ARA: the host handles clip geometry, BPM and fade audio, HiFiShifter handles parameter curves, and edits are applied back to the host automatically. The CLAP plug-in is the insert-effect form of the same editor (no ARA binding with REAPER). See the [plug-in chapter](USERMANUAL_en.md#8-vst3-ara-plug-in-and-clap-plug-in-reaper) of the user manual for details.
 - **Miscellaneous**: built-in file browser and quick search, notepad, auto backup, multi-language UI (简体中文 / 繁體中文 / English / 日本語 / 한국어), light and dark themes, inference device selection and benchmarking.
 
 ## Installation
 
 Download the package for your operating system and architecture from the [Releases](https://github.com/ARounder-183/HiFiShifter/releases) page:
 
-- **Windows**: NSIS installer (`installer`) or portable zip archive (`portable`), available for x86_64 and arm64.
-- **macOS**: unsigned dmg (Apple Silicon → `arm64`, Intel → `x86_64`). The first launch requires manual approval; if macOS reports the file as "damaged", follow the steps in the [user manual](USERMANUAL_en.md#1-installation).
-- **Linux**: AppImage (x86_64 / arm64). Requires `webkit2gtk-4.1` from the system (shipped by Arch/CachyOS, Ubuntu 24.04+, Fedora 39+, Debian 13+, …; Ubuntu 22.04 only has `webkit2gtk-4.0` and is not supported).
+- **Windows**: NSIS installer (`installer`) or portable zip archive (`portable`), available for x86_64 and arm64. The installer includes the standalone app, VST3/CLAP plug-ins, and the shared model library.
+- **macOS**: one `macos-universal` unified `pkg` (Intel and Apple Silicon in a single file) that installs `/Applications/HiFiShifter.app`, the VST3/CLAP plug-ins and the shared model library. The wizard lets you leave out the plug-in formats you do not need; the app and the model library are always installed. An uninstaller is placed in `/Library/Application Support/HiFiShifter`, and the same `-uninstaller.pkg` is published with the download — it removes the app, the plug-ins, the model library and the caches, and never touches your projects, audio files or settings. The package is unsigned, so the first install needs manual approval; if macOS reports the file as "damaged", follow the steps in the [user manual](USERMANUAL_en.md#1-installation).
+- **Linux**: native packages for each distribution (x86_64 / arm64). On Debian/Ubuntu install the `.deb` files — `sudo apt install ./hifishifter*.deb`, or double-click them in your file manager to open the software centre; on Fedora/RHEL install the `.rpm` files — `sudo dnf install ./hifishifter*.rpm`. The download holds four packages: `hifishifter` (the app and its desktop entry), `hifishifter-models` (the shared model library), `hifishifter-vst3` and `hifishifter-clap`; installing all four in one command is the normal path. The plug-ins land in `/usr/lib/vst3` and `/usr/lib/clap`, so your DAW finds them after a rescan. Remove them with `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap` (the model package follows with `apt autoremove`) or the matching `dnf remove`; settings, projects and the models you added yourself (`~/.local/share/HiFiShifter/models-user`) are never touched. For a distribution without a package, the `-portable.tar.xz` bundle installs into your home folder (`./install-user.sh`, no root, `--yes` for unattended; `~/.local/bin/hifishifter-uninstall` removes it), and the AppImage inside it also runs on its own. The native packages declare their dependencies; the AppImage and the portable bundle need `webkit2gtk-4.1` from the host (shipped by Arch/CachyOS, Ubuntu 24.04+, Fedora 39+, Debian 13+, …; Ubuntu 22.04 only has webkit2gtk-4.0 and is not supported).
 
-**VST3 ARA plug-in and CLAP plug-in**: Windows x64 has both forms. Use the VST3 plug-in as an embedded ARA interface inside REAPER (currently verified against REAPER only); the CLAP plug-in works as an ordinary insert effect there. See the [plug-in chapter](USERMANUAL_en.md#8-vst3-ara-plug-in-and-clap-plug-in-reaper) of the user manual for installation, runtime dependencies and usage limitations.
+**VST3 ARA plug-in and CLAP plug-in**: all three platforms include both forms. Use the VST3 plug-in as an embedded ARA interface inside REAPER (currently verified primarily against REAPER); the CLAP plug-in works as an ordinary insert effect there. See the [plug-in chapter](USERMANUAL_en.md#8-vst3-ara-plug-in-and-clap-plug-in-reaper) of the user manual for installation, runtime dependencies and usage limitations.
 
 GPU acceleration: Windows uses DirectML (DirectX 12), macOS (Apple Silicon) uses CoreML + WebGPU, and Linux x86_64 uses WebGPU (Dawn/Vulkan); other platforms fall back to CPU. You can switch the device and run the benchmark in-app via `Options → Inference Device`.
 
@@ -72,7 +72,7 @@ For detailed operations on the track and parameter panels (fade editing, snap se
 
 ## Keyboard shortcuts
 
-> All shortcuts can be customized in-app under `Options → Keyboard Shortcuts...`; the table below lists the defaults. On macOS, `Ctrl` corresponds to `⌘` and `Alt` to `⌥`.
+> All shortcuts can be customized in-app under `Options → Keyboard Shortcuts...`; the table below lists the defaults. On macOS, `Ctrl` corresponds to `⌘` and `Alt` to `⌥`. The macOS Delete key is `⌫`; default Delete / Backspace shortcuts use `⌫` (`Fn+Delete` is forward delete).
 
 | Action | Shortcut / Mouse |
 | :----------------------------------- | :----------------------------------------------------------- |
@@ -184,9 +184,10 @@ git -C soundtouch rev-parse HEAD
 
 #### Model weights (fetched on demand)
 
-Only the manifest `backend/src-tauri/resources/models/models.json` (1.5 KB) is committed. The
-151.6 MB of weights ship as the release asset `models-<manifest version>.zip` — the version is a
-content hash, so a stale download fails the per-file check immediately. The build scripts call the
+Only the manifest `backend/src-tauri/resources/models/models.json` is committed. The weights
+themselves ship as the release asset `models-<manifest version>.zip` (their size is whatever the
+manifest's `bytes` fields say) — the version is a content hash, so a stale download fails the
+per-file check immediately. The build scripts call the
 fetch script for you; it is idempotent and only scans the directory when everything is present:
 
 ```bash
@@ -209,7 +210,8 @@ cargo tauri dev
 cargo tauri build
 
 # Linux AppImage (vslib is Windows-only; exclude the default feature)
-cargo tauri build --bundles appimage -- --no-default-features --features onnx
+cargo tauri build --bundles appimage --config tauri.linux.x86_64.conf.json -- --no-default-features --features onnx  # x86_64
+cargo tauri build --bundles appimage -- --no-default-features --features onnx  # arm64 (no dawn resource)
 # Or use the helper script: bash scripts/build/build-linux-appimage.sh
 
 # Windows: merged installer (app + VST3 + model library) and portable ZIP
@@ -285,7 +287,7 @@ The app automatically writes its run log to the platform-standard log directory 
 Advanced options:
 
 - Launch flag `--log-file=<path>`: write the log to a specific path; `--log-file=-` disables file logging.
-- Environment variable `HIFISHIFTER_LOG=debug` (or `trace` / `info` / `warn` / `error`): adjust log verbosity.
+- **Help > Log verbosity** is a submenu with only four radio items (None / Low / Medium / High, default Low); the first-level menu shows one line with the current level. It is the primary control; `HIFISHIFTER_LOG_VERBOSITY` / `--log-verbosity` override it, and legacy `HIFISHIFTER_LOG` maps to the same four levels.
 - Environment variable `HIFISHIFTER_LOG_DIR`: override the default log directory.
 - Environment variable `HIFISHIFTER_GDK_BACKEND=x11|wayland`: overrides the `x11` default baked into the AppImage. On Wayland desktops with blurry scaling or IME trouble, try `wayland`.
 - Environment variable `HIFISHIFTER_SAFE_GL=1`: for broken GPU drivers. Disables the WebKit compositor and forces software rendering (the window appears, drawing is slower).

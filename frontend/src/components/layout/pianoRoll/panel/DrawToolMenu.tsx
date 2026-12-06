@@ -100,10 +100,9 @@ export function DrawToolMenu({ m }: Props) {
                 open={drawToolMenuOpen}
                 anchorRef={drawToolMenuAnchorRef}
                 menuRef={drawToolMenuRef}
-                // 菜单里挂着 `AppSubMenu` 的绝对定位子面板：壳一旦
-                // `overflow-y: auto` 就会把它裁掉（与 `ClipContextMenu`
-                // 同一理由，见 `.hs-menu--submenu` 的说明）。子面板自己滚动。
-                className="hs-menu--no-scroll"
+                // 子菜单面板（`AppSubMenu`）以 fixed 定位相对视口展开，不再被壳的
+                // 滚动裁切（见 `index.css` 的 `.hs-menu--submenu`）—— 壳保持共享
+                // 样式模型的滚动契约，窗口高度不够时整张菜单可滚。
             >
                 {/* 三种绘制工具并列。直线与颤音在这里是**平级**的两项
                                 —— 它们在类型与实现上也是两个工具，只是共用一条
@@ -135,6 +134,7 @@ export function DrawToolMenu({ m }: Props) {
                         <button
                             key={item.mode}
                             type="button"
+                            role="menuitem"
                             className="hs-menu__item"
                             onClick={() => {
                                 void dispatch(setToolModePersistent(item.mode));
@@ -180,7 +180,11 @@ export function DrawToolMenu({ m }: Props) {
                     icon={
                         <VibratoPresetGlyph preset={activeVibratoPreset} width={15} height={15} />
                     }
-                    panelClassName="hs-menu--no-scroll flex flex-col"
+                    // 【布局类落在内容层】内边距搬到 `.hs-menu__content` 之后，
+                    // `flex flex-col` 必须跟着搬 —— 留在壳上就只作用在包装元素上，
+                    // 里面的 `flex: 1 1 auto`（滚动区）再也拿不到剩余高度。
+                    panelClassName="hs-menu--no-scroll"
+                    panelContentClassName="flex flex-col"
                 >
                     <ScrollArea
                         className="hs-scroll-area min-h-0"
@@ -195,6 +199,7 @@ export function DrawToolMenu({ m }: Props) {
                             <button
                                 key={preset.id}
                                 type="button"
+                                role="menuitem"
                                 className="hs-menu__item"
                                 onClick={() => {
                                     // 选中「直线」预设 = 切到直线工具 ——
@@ -231,6 +236,7 @@ export function DrawToolMenu({ m }: Props) {
                     <Box className="hs-menu__separator shrink-0" />
                     <button
                         type="button"
+                        role="menuitem"
                         className="hs-menu__item shrink-0"
                         onClick={() => {
                             setDrawToolMenuOpen(false);

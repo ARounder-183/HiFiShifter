@@ -140,7 +140,7 @@ pub(crate) fn open(
     };
 
     // 准入策略由**来源**决定，`prepare_import` 内部按 `source_kind` 取用。
-    let prepared = prepare_import(&manifest, &workspace)?;
+    let prepared = prepare_import(&manifest, &workspace, MAX_HOST_PCM_BYTES as u64)?;
     if !prepared.report.is_clean() {
         // 用户报障时最需要的一行事实：跳过了什么、为什么。
         log::warn!("[host-link] import degraded: {}", prepared.report.summary());
@@ -211,11 +211,11 @@ pub(crate) fn open(
     for root in roots {
         crate::pitch_analysis::maybe_schedule_pitch_orig(&state.timeline, &root);
     }
-    let mut payload = state
-        .timeline
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .to_payload();
+    let mut payload = {
+        // 版本号必须在**持锁期间**取：见 `AppState::timeline_payload` 的调用约定。
+        let tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+        state.timeline_payload(&tl)
+    };
     payload.project = Some(state.project_meta_payload());
     let mut result = session_payload_open;
     result["timeline"] = serde_json::to_value(payload).map_err(|e| e.to_string())?;
@@ -243,19 +243,39 @@ fn prefix_for(source_kind: SourceKind) -> &'static str {
 fn prepare_import(
     manifest: &LinkManifest,
     workspace: &Workspace,
+    max_bytes: u64,
 ) -> Result<PreparedImport, String> {
     let mut timeline: TimelineState = serde_json::from_value(manifest.timeline.clone())
         .map_err(|error| format!("decode host timeline: {error}"))?;
     let mut report = SanitizeReport::default();
 
-    // 1) 有音频的素材：读进来并**逐字节校验摘要**（工作区侧的 `read_audio` 负责）。
-    //    摘要不符是明确失败，绝不"凑合读" —— 否则会把别的音频当成用户的编辑存进工程。
+    // 1) 有音频的素材：读进来并**逐字节校验摘要**（工作区侧的 `read_audio_bounded`
+    //    负责）。摘要不符是明确失败，绝不"凑合读" —— 否则会把别的音频当成用户的
+    //    编辑存进工程。
+    //
+    // 【为什么每个源带体量上限 + 循环里累计】预算检查（`sanitize_host_timeline` 的
+    // `max_bytes`）原本发生在**全部读完之后**：一份把 `sources[].file` 指向巨型文件
+    // 的恶意/损坏清单，能在任何校验发生之前把整个文件读进内存再解码成 f32 平面，
+    // 且逐源累计、上不封顶。现在读取前先按文件大小挡掉单源超限，循环里再按已解码
+    // 的字节数挡掉累计超限 —— 预算从此在读取路径上生效，而不是事后审计。
     let mut pending: Vec<(String, u32, Vec<Vec<f32>>)> = Vec::new();
+    let mut decoded_bytes: u64 = 0;
     for entry in &manifest.sources {
         if !entry.state.requires_file() {
             continue;
         }
-        let audio = workspace.read_audio(entry)?;
+        let audio = workspace.read_audio_bounded(entry, max_bytes)?;
+        decoded_bytes += audio
+            .planes
+            .iter()
+            .map(|plane| plane.len() as u64 * 4)
+            .sum::<u64>();
+        if decoded_bytes > max_bytes {
+            return Err(format!(
+                "imported audio exceeds the {max_bytes} byte budget at source {}",
+                entry.key
+            ));
+        }
         pending.push((entry.key.clone(), audio.sample_rate, audio.planes));
     }
     let known: std::collections::HashSet<&str> =
@@ -509,6 +529,14 @@ pub(crate) fn refresh(app: &tauri::AppHandle, force: bool) -> Result<serde_json:
         (carried_params, carried_tracks)
     };
     state.bump_timeline_version();
+    // 【搬回了用户编辑就要置脏】refresh 的 open() 已把工程重置成 clean 的默认态，
+    // 随后搬回的参数曲线与轨道增益/静音/独奏是**未提交给宿主的内容**：不清这条
+    // 脏标记，关窗时"未保存修改"提示不会出现，搬回的编辑随进程退出静默丢失。
+    // 与 submit 的语义对齐（宿主接受提交后才清 dirty）；零搬运（宿主工程与本地
+    // 完全一致）不置脏。
+    if carried_params > 0 || carried_tracks > 0 {
+        state.mark_project_dirty_and_retitle();
+    }
     // 【为什么要如实报出"搬过去了多少"】重新导入会重建时间轴，用户最怕的是
     // "我的曲线是不是没了"。搬过去的条数是**事实**，说出来比让他自己数可靠。
     result["carriedParams"] = serde_json::json!(carried_params);
@@ -573,7 +601,22 @@ fn guard_replace(state: &AppState, force: bool) -> Result<(), String> {
 /// 本地工程读数；提交时用它确认"提交之后本地有没有又变了"。
 fn project_projection(project: &crate::state::ProjectState) -> serde_json::Value {
     serde_json::json!({
-        "name": project.name, "path": project.path, "notes": project.notes_markdown,
+        "name": project.name, "path": project.path,
+        "content": project_content_fingerprint(project),
+    })
+}
+
+/// 工程内容指纹：name/path 之外的工程读数。
+///
+/// 【为什么单独存在】保存路径也要问"快照之后内容有没有又变"，但**保存本身就是
+/// 改 name/path 的地方** —— 把这两个字段算进去，刚完成的保存会永远"看起来变了"，
+/// dirty 永远清不掉。此处的字段与工程文件实际写入的内容一一对应（同
+/// `commands::project` 快照构建的读数）；字段增减时两处要一起改。
+pub(crate) fn project_content_fingerprint(
+    project: &crate::state::ProjectState,
+) -> serde_json::Value {
+    serde_json::json!({
+        "notes": project.notes_markdown,
         "assets": project.notebook_assets, "base_scale": project.base_scale,
         "use_custom_scale": project.use_custom_scale, "custom_scale": project.custom_scale,
         "beats_per_bar": project.beats_per_bar, "denominator": project.time_signature_denominator,

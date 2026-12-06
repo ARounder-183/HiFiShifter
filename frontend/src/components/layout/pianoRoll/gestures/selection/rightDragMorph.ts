@@ -24,6 +24,7 @@ import type { ParamSelection } from "../../paramSelection";
 import type { PointerDeps } from "../pointerDeps";
 import { trackParamBlockCommit } from "../../paramBlockCommitCoordinator";
 import type { ParamCurveCommitAuthority } from "../../paramBlockCommitPolicy";
+import { frontendLog } from "../../../../../services/frontendLog";
 
 /** `handleParamLineDrag` 作用域里的局部量。 */
 type ParamLineLocals = {
@@ -166,7 +167,7 @@ export function handleRightDragMorph(deps: Deps, e: ReactPointerEvent<HTMLCanvas
         .catch((err) => {
             // 取数失败只影响预览保真度：保持 pv 近似值，
             // 提交路径会再次尝试并有自己的失败处理。
-            console.error("[pianoRoll] full-res curve fetch failed", err);
+            frontendLog("error", "[pianoRoll] full-res curve fetch failed", err);
         });
 
     // 每段自己的残差放大器：趋势按该段值数组引用缓存，
@@ -302,6 +303,19 @@ export function handleRightDragMorph(deps: Deps, e: ReactPointerEvent<HTMLCanvas
             return;
         }
 
+        // OS 取消（pointercancel / 失焦登记的 cancel）：手势不可信 —— **回滚**
+        // 而不是把半截变形写进后端，与自由绘制 / 块拖拽 / 选区平移的 cancel
+        // 分支同一语义。右键变形不改选区，只需丢弃 live 覆盖层。
+        if (reason === "cancel") {
+            liveEditOverrideRef.current = null;
+            if (liveEditActiveRef) {
+                liveEditActiveRef.current = false;
+            }
+            setCanvasCursor("grab");
+            invalidate();
+            return;
+        }
+
         // 释放后按下的 contextmenu 一律吞掉（右键拖拽
         // 的收尾手势）；先注册再走后续早退分支，避免
         // 异常退出时弹出原生菜单。
@@ -395,7 +409,7 @@ export function handleRightDragMorph(deps: Deps, e: ReactPointerEvent<HTMLCanvas
                         );
                     }
                 } catch (err) {
-                    console.error("[pianoRoll] right-drag upload failed", err);
+                    frontendLog("error", "[pianoRoll] right-drag upload failed", err);
                 } finally {
                     if (liveEditActiveRef) {
                         liveEditActiveRef.current = false;
@@ -404,7 +418,7 @@ export function handleRightDragMorph(deps: Deps, e: ReactPointerEvent<HTMLCanvas
                 }
             })();
         } catch (err) {
-            console.error("[pianoRoll] right-drag commit failed", err);
+            frontendLog("error", "[pianoRoll] right-drag commit failed", err);
             liveEditOverrideRef.current = null;
             if (liveEditActiveRef) {
                 liveEditActiveRef.current = false;
