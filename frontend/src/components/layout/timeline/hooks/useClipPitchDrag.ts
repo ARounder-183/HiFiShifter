@@ -199,7 +199,17 @@ export function useClipPitchDrag(deps: {
                                 new Array<boolean>(values.length).fill(true),
                             ),
                         )
-                        .catch(() => undefined);
+                        .then((result) => {
+                            if (!result?.ok) throw new Error("pitch drag preview rejected");
+                        })
+                        .catch(() => {
+                            /*
+                             * 预览没落库时不能让 `sentCents` 继续冒充"已发送"：
+                             * 收尾比较 `currentCents !== sentCents` 会因此跳过最终
+                             * 写入，后端永久停在旧曲线。置 NaN 强制收尾重写。
+                             */
+                            state.sentCents = Number.NaN;
+                        });
                 }, wait);
             };
 
@@ -304,7 +314,7 @@ export function useClipPitchDrag(deps: {
                     // （拖回原点）时必须显式写回，否则音频与 UI 分叉。
                     if (st.currentCents !== st.sentCents) {
                         const finalValues = shiftPitchFrames(st.base, st.currentCents / 100);
-                        await webApi.setParamFrames(
+                        const writeResult = await webApi.setParamFrames(
                             st.rootTrackId,
                             "pitch",
                             st.startFrame,
@@ -312,6 +322,7 @@ export function useClipPitchDrag(deps: {
                             false,
                             new Array<boolean>(finalValues.length).fill(true),
                         );
+                        if (!writeResult?.ok) throw new Error("pitch drag commit rejected");
                     }
                 } catch {
                     // 后端写入失败时保留现状；epoch 仍需推进以让编辑器回读。
