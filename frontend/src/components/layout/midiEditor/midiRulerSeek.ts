@@ -60,7 +60,7 @@ export interface MidiRulerSeekArgs {
  *
  * 返回一个"结束"函数：调用它等同于一次 pointerup（测试与命令式收尾用）。
  */
-export function startMidiRulerSeek(args: MidiRulerSeekArgs): () => void {
+export function startMidiRulerSeek(args: MidiRulerSeekArgs): (commitRelease?: boolean) => void {
     const isPlayingNow = () => Boolean(args.isPlaying());
     let lastClientX = args.clientX;
     let pendingClientX: number | null = null;
@@ -171,5 +171,5 @@ export function startMidiRulerSeek(args: MidiRulerSeekArgs): () => void {
     window.addEventListener("mouseup", onUp, true);
     window.addEventListener("mouseleave", onLeave, true);
 
-    return () => finish(true);
+    return (commitRelease = true) => finish(commitRelease);
 }

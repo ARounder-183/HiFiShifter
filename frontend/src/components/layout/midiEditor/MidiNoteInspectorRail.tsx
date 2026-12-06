@@ -94,7 +94,11 @@ export function MidiNoteInspectorRail({ roll }: { roll: MidiRollModel }) {
         setDraft(note ? toDraft(note) : null);
     }, [open, note]);
 
-    const close = React.useCallback(() => roll.setInspectorOpen(false), [roll]);
+    // `roll` 是每次 render 重建的门面；依赖整个对象会让 Esc 层在打开期间
+    // 每次渲染都被重新压栈，从而盖到后打开的下拉菜单/对话框之上。
+    // `setInspectorOpen` 本身是 useState 的稳定 setter。
+    const setInspectorOpen = roll.setInspectorOpen;
+    const close = React.useCallback(() => setInspectorOpen(false), [setInspectorOpen]);
 
     /*
      * Esc 只关这一层（见 `midiLayerStack`）。

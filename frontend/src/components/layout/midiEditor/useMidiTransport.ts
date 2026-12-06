@@ -82,6 +82,17 @@ export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
         });
     }, [store]);
 
+    /** 标尺拖动的 disposer：卸载或再次按下时必须释放 window 监听器。 */
+    const rulerSeekDisposeRef = React.useRef<((commitRelease?: boolean) => void) | null>(null);
+    React.useEffect(
+        () => () => {
+            // 卸载不是一次有效松手：只清理监听器，不补写最后位置。
+            rulerSeekDisposeRef.current?.(false);
+            rulerSeekDisposeRef.current = null;
+        },
+        [],
+    );
+
     /**
      * 把播放头移到**源域**的某个位置。
      *
@@ -139,7 +150,9 @@ export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
         (_sec: number, event: React.MouseEvent<HTMLDivElement>) => {
             if (event.button !== 0) return;
             const ruler = event.currentTarget as HTMLDivElement;
-            startMidiRulerSeek({
+            // 上一次拖动若未正常松手，先释放它的监听器，避免两套 mousemove 竞争。
+            rulerSeekDisposeRef.current?.(false);
+            rulerSeekDisposeRef.current = startMidiRulerSeek({
                 clientX: event.clientX,
                 ruler,
                 clip,

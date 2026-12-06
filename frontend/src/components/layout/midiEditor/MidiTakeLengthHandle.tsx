@@ -83,6 +83,22 @@ export function MidiTakeLengthHandle({
     const writable = roll.itemTarget.writable;
 
     /**
+     * 活动拖拽的清理函数。
+     *
+     * 监听器只在 `finish`（pointerup/cancel/blur）里移除；如果面板在拖动中
+     * 卸载，`finish` 永远不会跑，window 监听器和 gestureFocusGuard 的 abort
+     * 回调会残留，之后甚至可能对已卸载组件提交长度。
+     */
+    const dragCleanupRef = React.useRef<(() => void) | null>(null);
+    React.useEffect(
+        () => () => {
+            dragCleanupRef.current?.();
+            dragCleanupRef.current = null;
+        },
+        [],
+    );
+
+    /**
      * 拖动：起点冻结"指针 → 长度"的换算，移动只改草稿。
      *
      * 【为什么按 pxPerSec 反算而不是按 delta 累加】按 delta 累加会把缩放变化
@@ -121,10 +137,8 @@ export function MidiTakeLengthHandle({
             const finish = (pointerEvent: PointerEvent | null) => {
                 if (finished) return;
                 finished = true;
-                unregister();
-                window.removeEventListener("pointermove", move);
-                window.removeEventListener("pointerup", up);
-                window.removeEventListener("pointercancel", cancel);
+                dragCleanupRef.current?.();
+                dragCleanupRef.current = null;
                 const value = draftRef.current;
                 draftRef.current = null;
                 /*
@@ -136,6 +150,13 @@ export function MidiTakeLengthHandle({
             };
             const up = (pointerEvent: PointerEvent) => finish(pointerEvent);
             const cancel = () => finish(null);
+            const cleanup = () => {
+                unregister();
+                window.removeEventListener("pointermove", move);
+                window.removeEventListener("pointerup", up);
+                window.removeEventListener("pointercancel", cancel);
+            };
+            dragCleanupRef.current = cleanup;
             window.addEventListener("pointermove", move);
             window.addEventListener("pointerup", up);
             window.addEventListener("pointercancel", cancel);
