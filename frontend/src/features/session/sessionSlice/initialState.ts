@@ -21,6 +21,7 @@ import { createDefaultTimelineSnapSettings } from "./settings";
 import { SILENCE_DETECT_DEFAULTS } from "../sessionTypes";
 import { DEFAULT_MIDI_EDITOR_SETTINGS } from "../../midiEditor/settings";
 import type { SessionState } from "./types";
+import { EMPTY_CLIP_SELECTION } from "../../selection/clipSelectionModel";
 
 export const initialState: SessionState = {
     toolMode: "draw",
@@ -148,6 +149,7 @@ export const initialState: SessionState = {
     // 还没有任何导入在等宿主交付音频（见 SessionState.pendingImports）。
     pendingImports: [],
     selectedTrackId: "track_main",
+    clipSelection: EMPTY_CLIP_SELECTION,
     selectedClipId: null,
     multiSelectedClipIds: [],
     multiSelectionIntentional: false,

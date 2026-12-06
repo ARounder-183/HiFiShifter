@@ -417,6 +417,13 @@ export const TimelineKernelView: React.FC<TimelineKernelViewProps> = (props) => 
     const swingPercent = timelineSnap.swingEnabled ? timelineSnap.swingPercent : 0;
     const tempoMap = useAppSelector((state) => state.session.tempoMap);
     const playheadZoomEnabled = useAppSelector((state) => state.session.playheadZoomEnabled);
+    /*
+     * Clip 选择只有一个真值：`clipSelection`。两个旧字段是它的**投影**（由同一个
+     * reducer 写入），这里仍然传下去，是因为内核里还有几处旧消费者；描边与命中
+     * 已经改读 `selectedClipIds`。
+     */
+    const selectedClipIds = useAppSelector((state) => state.session.clipSelection.ids);
+    const primaryClipId = useAppSelector((state) => state.session.clipSelection.primaryId);
     const selectedClipId = useAppSelector((state) => state.session.selectedClipId);
     const multiSelectedClipIds = useAppSelector((state) => state.session.multiSelectedClipIds);
     const horizontalZoomKb = useAppSelector((state) =>
@@ -503,6 +510,8 @@ export const TimelineKernelView: React.FC<TimelineKernelViewProps> = (props) => 
         keybindings: keybindingsRef.current,
         playheadZoomEnabled,
         initialPxPerSec,
+        selectedClipIds,
+        primaryClipId,
         selectedClipId,
         multiSelectedClipIds,
         activeGroupIds: activeGroupIds ?? NO_GROUP_IDS,
@@ -962,6 +971,8 @@ export const TimelineKernelView: React.FC<TimelineKernelViewProps> = (props) => 
         tempoMap,
         mode,
         rowHeight,
+        selectedClipIds,
+        primaryClipId,
         selectedClipId,
         multiSelectedClipIds,
         activeGroupIds,

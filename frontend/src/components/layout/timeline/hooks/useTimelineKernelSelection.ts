@@ -15,8 +15,12 @@ import {
     selectClipRemote,
 } from "../../../../features/session/sessionSlice";
 import type { TimelineSessionSlice } from "./useTimelineState";
+import {
+    EMPTY_CLIP_SELECTION,
+    mergeClipSelection,
+    type ClipSelectionSnapshot,
+} from "../../../../features/selection/clipSelectionModel";
 import type { useTimelineClipActions } from "./useTimelineClipActions";
-import { computeTimelineRectSelection } from "../useTimelineSelectionRect";
 import type { TimeValueFormatContext } from "../timeValueText";
 import React from "react";
 import type { useI18n } from "../../../../i18n/I18nProvider";
@@ -24,8 +28,10 @@ import type { AppDispatch } from "../../../../app/store";
 
 type Deps = {
     sessionRef: React.MutableRefObject<TimelineSessionSlice>;
-    multiSelectedClipIds: string[];
-    setMultiSelectedClipIds: (ids: string[]) => void;
+    /** Clip 选择快照（唯一真值）。 */
+    clipSelection: ClipSelectionSnapshot;
+    /** 一次写入完整快照（框选 / Ctrl 翻转 / Shift 范围）。 */
+    setClipSelection: (snapshot: ClipSelectionSnapshot) => void;
     dispatch: AppDispatch;
     clearContextMenu: () => void;
     setContextMenu: ReturnType<typeof useTimelineClipActions>["setContextMenu"];
@@ -42,8 +48,8 @@ type Deps = {
 
 export function useTimelineKernelSelection({
     sessionRef,
-    multiSelectedClipIds,
-    setMultiSelectedClipIds,
+    clipSelection,
+    setClipSelection,
     dispatch,
     clearContextMenu,
     setContextMenu,
@@ -57,51 +63,60 @@ export function useTimelineKernelSelection({
     setRateEditorClipId,
     setRateEditorPosition,
 }: Deps) {
-    const kernelBoxSelectOriginRef = React.useRef<string[] | null>(null);
+    /**
+     * 拖动前的**完整快照**（含焦点与锚点）。
+     *
+     * 【为什么不是只存 id 数组】取消框选要恢复到"拖动前那一刻"：只恢复集合会让
+     * 焦点落在末位上，而用户拖之前的主目标是另一个。
+     */
+    const kernelBoxSelectOriginRef = React.useRef<ClipSelectionSnapshot | null>(null);
     /** 框选期间「已同步为焦点 clip」的去重（避免每帧重复一次同样的后端请求）。 */
     const kernelBoxSelectSingleRef = React.useRef<string | null>(null);
-    const multiSelectedIdsRef = React.useRef<string[]>([]);
-    multiSelectedIdsRef.current = multiSelectedClipIds;
+    const clipSelectionRef = React.useRef<ClipSelectionSnapshot>(EMPTY_CLIP_SELECTION);
+    clipSelectionRef.current = clipSelection;
 
     /**
      * 内核框选预览：复用既有合并语义。
      *
-     * 合并规则（是否保留原有选择、主修饰键切换）由
-     * `computeTimelineRectSelection` 决定——两处各写一份会让「按修饰键框选」
-     * 的行为在两种渲染模式下分叉。
+     * 合并规则由 `mergeClipSelection` 决定（与 MIDI 框选、`computeTimelineRectSelection`
+     * 同一份算术）——两处各写一份会让「按修饰键框选」的行为分叉。
      */
     const handleKernelBoxSelectPreview = React.useCallback(
         (args: { clipIds: readonly string[]; additive: boolean }) => {
             if (kernelBoxSelectOriginRef.current === null) {
-                // 拖动前的基线 = 多选集合（非空时），否则退化为**单选**目标
-                // ——旧实现 `useTimelineSelectionRect` 同一口径。只看多选集合
-                // 会让"单选了 A，再框选一片空白"时 A 的取消/保留判定出错。
-                const multi = multiSelectedIdsRef.current;
-                const single = sessionRef.current.selectedClipId;
-                kernelBoxSelectOriginRef.current =
-                    multi.length > 0 ? [...multi] : single ? [single] : [];
+                kernelBoxSelectOriginRef.current = clipSelectionRef.current;
             }
-            const selected = computeTimelineRectSelection({
-                selectionBeforeDrag: kernelBoxSelectOriginRef.current,
-                selectedInRect: [...args.clipIds],
-                primaryModifierPressedAtStart: args.additive,
+            /*
+             * 合并语义只有一份：`mergeClipSelection`（与 MIDI 框选同构）。
+             * 普通框选 = 替换；按住主修饰键 = **翻转**（对称差）。
+             */
+            const selected = mergeClipSelection({
+                origin: kernelBoxSelectOriginRef.current.ids,
+                hits: args.clipIds,
+                mode: args.additive ? "toggle" : "replace",
             });
-            setMultiSelectedClipIds(selected);
+            setClipSelection(selected);
             // 框内只剩一个 clip 时，顺手把它同步为**焦点 clip**（后端 `selected_clip`
             // 落库）——旧实现 `onSingleSelect` 同源。焦点 clip 决定参数编辑器的编辑
             // 目标，缺了这一步框选出单个 clip 后参数编辑器还停在旧目标上。
             //
             // 去重（同一目标不重复请求）是纯优化：旧实现每帧都发，行为不可见。
-            if (selected.length === 1) {
-                if (kernelBoxSelectSingleRef.current !== selected[0]) {
-                    kernelBoxSelectSingleRef.current = selected[0];
-                    void dispatch(selectClipRemote(selected[0]));
+            if (selected.ids.length === 1) {
+                if (kernelBoxSelectSingleRef.current !== selected.ids[0]) {
+                    kernelBoxSelectSingleRef.current = selected.ids[0]!;
+                    void dispatch(selectClipRemote(selected.ids[0]!));
                 }
             } else {
                 kernelBoxSelectSingleRef.current = null;
+                /*
+                 * 空集合必须把后端的焦点也清掉，否则下一次轮询会把
+                 * `selected_clip_id` 重新装回来 —— 用户看到"框选全取消，
+                 * 过一会儿又亮了一个"。
+                 */
+                if (selected.ids.length === 0) void dispatch(selectClipRemote(null));
             }
         },
-        [dispatch, sessionRef, setMultiSelectedClipIds],
+        [dispatch, setClipSelection],
     );
 
     /** 内核框选收尾：取消时恢复拖动前的选择。 */
@@ -110,16 +125,17 @@ export function useTimelineKernelSelection({
             const origin = kernelBoxSelectOriginRef.current;
             kernelBoxSelectOriginRef.current = null;
             if (args.cancelled) {
-                if (origin !== null) setMultiSelectedClipIds(origin);
+                if (origin !== null) setClipSelection(origin);
                 return;
             }
             kernelBoxSelectSingleRef.current = null;
             // 预览已写入最终选择；这里只补「框内为空且非叠加」应清空选择的语义。
             if (args.clipIds.length === 0 && !args.additive) {
-                setMultiSelectedClipIds([]);
+                setClipSelection(EMPTY_CLIP_SELECTION);
+                void dispatch(selectClipRemote(null));
             }
         },
-        [setMultiSelectedClipIds],
+        [dispatch, setClipSelection],
     );
 
     /**

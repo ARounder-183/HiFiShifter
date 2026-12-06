@@ -124,6 +124,8 @@ beforeEach(() => {
         },
         playheadZoomEnabled: false,
         initialPxPerSec: 100,
+        selectedClipIds: [],
+        primaryClipId: null,
         selectedClipId: null,
         multiSelectedClipIds: [],
         showAllTakes: false,

@@ -71,7 +71,9 @@ import {
     removeClipsRemote,
     closeTrackGapsRemote,
     hydrateMidiTakeNotes,
+    setClipSelection as setClipSelectionAction,
 } from "../../features/session/sessionSlice";
+import type { ClipSelectionSnapshot } from "../../features/selection/clipSelectionModel";
 import { batch } from "react-redux";
 import { NEW_TRACK_SENTINEL } from "./timeline/constants";
 import { getBulkEditableClipIds } from "./timeline/hooks/bulkClipEdit";
@@ -441,6 +443,15 @@ export const TimelinePanel: React.FC = () => {
         setSameSourceConfirmOpen,
         setPlayheadFromClientX,
     });
+    /*
+     * Clip 选择只有一个真值（`session.clipSelection`）。两个旧字段是它的投影，
+     * 仍然从 `clipActions` 拿 —— 但框选写入走下面这个**一次写完整快照**的入口。
+     */
+    const clipSelection = useAppSelector((state) => state.session.clipSelection);
+    const setClipSelection = React.useCallback(
+        (snapshot: ClipSelectionSnapshot) => dispatch(setClipSelectionAction(snapshot)),
+        [dispatch],
+    );
     const {
         multiSelectedClipIds,
         multiSelectedSet,
@@ -728,8 +739,8 @@ export const TimelinePanel: React.FC = () => {
         handleKernelRateBadgeMenu,
     } = useTimelineKernelSelection({
         sessionRef,
-        multiSelectedClipIds,
-        setMultiSelectedClipIds,
+        clipSelection,
+        setClipSelection,
         dispatch,
         clearContextMenu,
         setContextMenu,

@@ -300,10 +300,20 @@ export interface TimelineKernelData {
     readonly playheadZoomEnabled: boolean;
     /** 初始水平缩放（CSS px/秒）：仅用于首次创建滚动内核。 */
     readonly initialPxPerSec: number;
-    /** 单选焦点 clip（选中样式与旧实现同源，由样式模块消费）。 */
-    readonly selectedClipId: string | null;
-    /** 多选集合（与 `selectedClipId` 一起决定描边 / 高亮）。 */
+    /**
+     * **被选中的全部 Clip**（唯一真值，来自 `session.clipSelection.ids`）。
+     *
+     * 【为什么不再用 "selectedClipId || multiSelectedClipIds"】那是两个真值加一个
+     * "或"：Ctrl 框选把 multi 清空之后，最后点击的那条 clip 仍然靠 `selectedClipId`
+     * 留着描边 —— 用户看到的是"框选全取消了，还剩一个"。
+     */
+    readonly selectedClipIds: readonly string[];
+    /** 焦点 / 主目标（只决定焦点环与参数编辑器目标，不决定描边）。 */
+    readonly primaryClipId: string | null;
+    /** @deprecated 投影：= `selectedClipIds`。仅为尚未迁移的消费者保留。 */
     readonly multiSelectedClipIds: readonly string[];
+    /** @deprecated 投影：= `primaryClipId`。 */
+    readonly selectedClipId: string | null;
     /**
      * 静音检测预览区段（`session.silencePreviewSegments`）。
      *
@@ -3987,11 +3997,7 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
     ): void {
         if (selectionMods === null) return;
         const d = data();
-        const inMultiSelection =
-            d.multiSelectedClipIds.length > 0 && d.multiSelectedClipIds.includes(clipId);
-        // 与旧实现同一口径：多选非空时以"是否在多选集合内"为准，否则看单选。
-        const isSelected =
-            d.multiSelectedClipIds.length > 0 ? inMultiSelection : d.selectedClipId === clipId;
+        const isSelected = d.selectedClipIds.includes(clipId);
         if (isSelected) return;
         const ungated = fromOverlapRegion || region === "snap-offset-handle";
         if (!ungated && !selectionMods.shouldPrimeSelection) return;
@@ -4110,7 +4116,9 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
         return buildTimelineClipVisualStyle({
             widthPx: clipWidthPx,
             trackColor: track?.color,
-            selected: d.selectedClipId === clip.id || d.multiSelectedClipIds.includes(clip.id),
+            // 描边只问"是否在选中集合里"。焦点环由 header 的 primary 判定另画，
+            // 因此"焦点仍在 C、但 C 未被选中"不会在视觉上装成选中。
+            selected: d.selectedClipIds.includes(clip.id),
             muted: clip.muted === true,
             gain: clip.gain ?? 0,
             playbackRate: clip.playbackRate ?? 1,
@@ -5646,7 +5654,7 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
         // 多选集合里已有多个 clip 时保留整套选择，否则把右键的那个设为选中。
         // 不这么做的话菜单里"删除 / 编组 / 复制"的作用对象会与用户的右键目标不一致
         // ——右键的直觉就是"我要操作这个东西"。
-        if (hit.kind === "clip" && data().multiSelectedClipIds.length <= 1) {
+        if (hit.kind === "clip" && data().selectedClipIds.length <= 1) {
             interactions?.onSelectClip?.(hit.clip.id, false, false, clientX);
         }
         // 淡变包络 / 交叉点抓手右键 → **淡变专属菜单**（曲率、形状、长度、重置…），

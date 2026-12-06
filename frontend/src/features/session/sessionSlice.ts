@@ -112,6 +112,14 @@ import { registerTimelineEdits } from "./sessionSlice/extraReducers/timelineEdit
 import { registerClipState } from "./sessionSlice/extraReducers/clipState";
 import { registerTrack } from "./sessionSlice/extraReducers/track";
 import { registerMatchers } from "./sessionSlice/extraReducers/matchers";
+import type { SessionState } from "./sessionSlice/types";
+import {
+    clearClipSelection,
+    normalizeClipSelection,
+    replaceClipSelection,
+    selectOnlyClip,
+    type ClipSelectionSnapshot,
+} from "../selection/clipSelectionModel";
 export { rejectedMessage } from "./sessionSlice/helpersCore";
 export type { FadeCurveType } from "./sessionTypes";
 export type {
@@ -242,6 +250,22 @@ export {
     createDefaultTimelineSnapSettings,
     isParamBlockLayerVisible,
 } from "./sessionSlice/settings";
+
+/**
+ * 把一份 Clip 选择快照写进状态，并同步三个**投影**字段。
+ *
+ * 【为什么只能有一个写入口】选择有两个真值的时候，渲染层必然要靠"或"兜底，
+ * 而"或"会让"multi 已清空、selected 还在"变成一条永远擦不掉的描边。这里把
+ * 快照与投影写在同一次 reducer 里：任何一次选择写入之后，三者必然自洽。
+ */
+function writeClipSelection(state: SessionState, next: ClipSelectionSnapshot): void {
+    const snapshot = normalizeClipSelection(next);
+    state.clipSelection = snapshot;
+    state.multiSelectedClipIds = [...snapshot.ids];
+    state.selectedClipId = snapshot.primaryId;
+    state.multiSelectionIntentional = snapshot.intentional;
+    state.selectionContext = "clips";
+}
 
 const sessionSlice = createSlice({
     name: "session",
@@ -1010,9 +1034,23 @@ const sessionSlice = createSlice({
             state.saveVersionConflictDialog = null;
         },
         setSelectedClip(state, action: PayloadAction<string | null>) {
-            state.selectedClipId = action.payload;
-            state.selectionContext = "clips";
-            if (action.payload) {
+            /*
+             * 【语义：设主目标】对象已经在集合里 ⇒ 只挪焦点；不在（或传 null）⇒
+             * 整份替换。这一条让"先 setMulti 再 setSelected"的老写法仍然成立，
+             * 但它写的是**一个**快照，不是第二个真值。
+             */
+            const id = action.payload;
+            if (id == null) {
+                writeClipSelection(state, clearClipSelection());
+                return;
+            }
+            writeClipSelection(
+                state,
+                state.clipSelection.ids.includes(id)
+                    ? { ...state.clipSelection, primaryId: id }
+                    : selectOnlyClip(id),
+            );
+            if (id) {
                 const nextTrackId = resolveTrackIdForClipSelection({
                     currentTrackId: state.selectedTrackId,
                     clips: state.clips,
@@ -1024,15 +1062,32 @@ const sessionSlice = createSlice({
             }
         },
         setSelectedClipPreservingTrack(state, action: PayloadAction<string | null>) {
-            state.selectedClipId = action.payload;
-            state.selectionContext = "clips";
+            // 与 setSelectedClip 同语义，只是不联动"选中轨道"。
+            const id = action.payload;
+            if (id == null) {
+                writeClipSelection(state, clearClipSelection());
+                return;
+            }
+            writeClipSelection(
+                state,
+                state.clipSelection.ids.includes(id)
+                    ? { ...state.clipSelection, primaryId: id }
+                    : selectOnlyClip(id),
+            );
         },
         setMultiSelectedClipIds(state, action: PayloadAction<string[]>) {
-            state.multiSelectedClipIds = action.payload;
             // 本 action 是**用户显式选择**的入口（框选 / 修饰键点击 / 范围选择 /
             // 全选 / 取消选择），因此标记为有意图。
-            state.multiSelectionIntentional = true;
-            state.selectionContext = "clips";
+            writeClipSelection(state, replaceClipSelection(action.payload, { intentional: true }));
+        },
+        /**
+         * 一次写入完整快照（框选 / Ctrl 翻转 / Shift 范围）。
+         *
+         * 【为什么必须有它】`setMultiSelectedClipIds` 只能表达"集合是什么"，
+         * 表达不了"这次是翻转还是替换"，也带不上锚点。框选提交需要三样一起写。
+         */
+        setClipSelection(state, action: PayloadAction<ClipSelectionSnapshot>) {
+            writeClipSelection(state, action.payload);
         },
         /**
          * 动作驱动的批量选中（粘贴 / 复制拖拽 / 分割 / 导入等）。
@@ -1042,9 +1097,7 @@ const sessionSlice = createSlice({
          * 设为当前选中"，用户并未表达"我要整组拖动"，因此内核拖拽起手会收敛选区。
          */
         setMultiSelectedClipIdsFromAction(state, action: PayloadAction<string[]>) {
-            state.multiSelectedClipIds = action.payload;
-            state.multiSelectionIntentional = false;
-            state.selectionContext = "clips";
+            writeClipSelection(state, replaceClipSelection(action.payload, { intentional: false }));
         },
         /** 参数线选区存在性同步（PianoRollPanel 在 selectionUi 变化时派发），
          *  同时把剪贴板上下文标记为参数侧。拖拽期间的重复派发值不变，
@@ -1510,6 +1563,7 @@ export const {
     toggleVisibleReferenceRootTrackId,
     setSelectedClip,
     setSelectedClipPreservingTrack,
+    setClipSelection,
     setMultiSelectedClipIds,
     setMultiSelectedClipIdsFromAction,
     setParamSelectionActive,

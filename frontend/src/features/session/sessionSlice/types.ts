@@ -38,6 +38,7 @@ import type { CustomScalePreset } from "../../../utils/customScales";
 import type { AutoScrollMode } from "../../../utils/autoFollowScroll";
 import type { RippleScope } from "../rippleMode";
 import type { BaselineMode, VibratoPreset } from "../../vibrato/vibratoTypes";
+import type { ClipSelectionSnapshot } from "../../selection/clipSelectionModel";
 
 export type { FadeCurveType } from "../sessionTypes";
 export type {
@@ -440,8 +441,25 @@ export interface SessionState {
      */
     pendingImports: PendingImportRecord[];
     selectedTrackId: string | null;
+    /**
+     * Clip 选择的**唯一真值**。
+     *
+     * 【为什么是一个快照而不是三个字段】`selectedClipId` + `multiSelectedClipIds` +
+     * `multiSelectionIntentional` 可以组合出五种互相矛盾的状态，渲染层只能靠
+     * "或"去兜底 —— 于是 Ctrl 框选把 multi 清空后，最后点击的那条 clip 仍然留着
+     * 描边。快照里 `ids` 是全部被选中的对象，`primaryId` 只是焦点，空集合是合法
+     * 状态（此时 primary 必须为 null）。见 `features/selection/clipSelectionModel`。
+     */
+    clipSelection: ClipSelectionSnapshot;
+    /**
+     * **投影**：主目标（= `clipSelection.primaryId`）。
+     *
+     * 【为什么还留着】尚未迁移的消费者仍在读它。它由同一个 reducer 与快照一起
+     * 写入，因此不可能与 `ids` 打架 —— 但它**不是**真值，新代码请用
+     * `selectPrimaryClipId` / `clipSelection`。
+     */
     selectedClipId: string | null;
-    /** 多选 clip 的 id 列表（框选 / 主修饰键 + 点击） */
+    /** **投影**：= `clipSelection.ids`（框选 / 主修饰键 + 点击）。 */
     multiSelectedClipIds: string[];
     /**
      * 多选集合是否来自**用户显式选择**。
@@ -456,6 +474,7 @@ export interface SessionState {
      * 多个 clip 都在集合里，用户随手抓一个拖，右邻就跟着走——这正是
      * 「拖一个 clip，右边的 clip 也跟着动」的根因（多选描边仅 2px，看不出来）。
      */
+    /** **投影**：= `clipSelection.intentional`（见上）。 */
     multiSelectionIntentional: boolean;
     /** 参数编辑器当前是否存在参数线选区（PianoRollPanel selectionUi 同步；
      *  复制/剪切路由依据之一，见 focusRouting.resolveCopyCutRoute） */
