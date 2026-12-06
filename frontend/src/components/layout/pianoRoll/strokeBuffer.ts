@@ -498,11 +498,30 @@ export function projectLiveEdit(live: LiveEditOverride, window: LiveProjectionWi
 }
 
 /**
+ * 曲线快照比较的 **f32 相对容差**。
+ *
+ * 【为什么绝对容差 1e-9 不够 —— 这是"旧位置参数线擦不掉"的根因】
+ * 后端把曲线存成 `Vec<f32>`，`get_param_frames` 的 PFB2 二进制路径又按
+ * `f32::to_le_bytes` 原样返回（见 `paramFramesBinaryCodec.ts` 的协议说明）。
+ * 前端笔画缓冲里是 JS 双精度：写进去的 `60.3` 回读成 `60.29999923706055`，
+ * 差 7.6e-7。1e-9 的绝对容差因此**永远**判为"还没追上"，已提交的 live 覆盖层
+ * 挂在屏幕上不撤；随后的剪辑移动（锁定参数线）把 `pv.edit` 搬到新位置时，
+ * 覆盖层仍按绝对帧把旧笔画画在旧位置 —— 用户看到"新位置有新线、旧位置旧线还在"。
+ *
+ * 相对项按 f32 的量级给出（≈2⁻²⁰，约 8 个 f32 ulp），既覆盖 `pitch_orig + edit`
+ * 这类后端 f32 合成误差，又远小于任何可听/可见的编辑量。
+ */
+const F32_RELATIVE_TOLERANCE = 1e-6;
+
+/**
  * 覆盖层是否已经把当前窗口的每一帧都兑现（提交后"等快照追上"的判据）。
  *
  * 【为什么不是"引用相等"】覆盖层与快照是两路独立 IPC；判据必须是**内容**：窗口里每一帧
- * 的投影值都等于后端刚给的曲线值，才算追上。容差与旧实现同口径（1e-9），因为快照是
- * f32 往返，逐位比较会把"已经一致"误判成"还没追上"，覆盖层就永远撤不下来。
+ * 的投影值都等于后端刚给的曲线值，才算追上。
+ *
+ * 【为什么先按 f32 量化再比】快照是 f32 往返（见 {@link F32_RELATIVE_TOLERANCE}）：
+ * 本地 `60.3` 与回读 `60.29999923706055` 是同一个存储值，必须先 `Math.fround`
+ * 再看是否逐位相等；后端若在 f32 上做过合成（pitch 的 orig+edit），再用相对容差兜底。
  */
 export function liveEditCaughtUp(
     live: LiveEditOverride,
@@ -517,7 +536,12 @@ export function liveEditCaughtUp(
         const right = base[i];
         if (left === right) continue;
         if (!Number.isFinite(left) || !Number.isFinite(right)) return false;
-        if (Math.abs(left - right) > tolerance) return false;
+        if (Math.fround(left) === right) continue;
+        const scale = Math.max(1, Math.abs(left), Math.abs(right));
+        if (Math.abs(left - right) <= Math.max(tolerance, scale * F32_RELATIVE_TOLERANCE)) {
+            continue;
+        }
+        return false;
     }
     return true;
 }
