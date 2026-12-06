@@ -1087,7 +1087,10 @@ export function usePianoRollData(args: {
                             secondaryReq.secondaryParam,
                             secondaryReq.secondaryStartFrame,
                             secondaryReq.secondaryFrameCount,
-                            stride,
+                            // 必须用**本请求自己的步长**：主参数与副参数的帧周期可能
+                            // 不同（各自缓存），用主 stride 采样却按副 stride 记账
+                            // 会把回包跨度整体缩放成另一段时间。
+                            secondaryReq.secondaryStride,
                         );
                         if (!res?.ok) return null;
                         const secPayload = res as ParamFramesPayload;
@@ -1104,7 +1107,7 @@ export function usePianoRollData(args: {
                                     Number(
                                         secPayload.start_frame ?? secondaryReq.secondaryStartFrame,
                                     ) || secondaryReq.secondaryStartFrame,
-                                stride,
+                                stride: secondaryReq.secondaryStride,
                                 referenceKind: secPayload.reference_kind ?? "source_curve",
                                 orig: (secPayload.orig ?? []).map((v) => Number(v) || 0),
                                 edit: (secPayload.edit ?? []).map((v) => Number(v) || 0),
@@ -1120,7 +1123,9 @@ export function usePianoRollData(args: {
                                   "pitch",
                                   referenceReq.referenceStartFrame,
                                   referenceReq.referenceFrameCount,
-                                  stride,
+                                  // 参考轨的帧周期独立（见 `referenceFpMs`），
+                                  // 用主 stride 请求会取错跨度。
+                                  referenceReq.referenceStride,
                               );
                               if (!res?.ok) return null;
                               const payload = res as ParamFramesPayload;
@@ -1138,7 +1143,7 @@ export function usePianoRollData(args: {
                                               payload.start_frame ??
                                                   referenceReq.referenceStartFrame,
                                           ) || referenceReq.referenceStartFrame,
-                                      stride,
+                                      stride: referenceReq.referenceStride,
                                       referenceKind: payload.reference_kind ?? "source_curve",
                                       orig: (payload.orig ?? []).map((v) => Number(v) || 0),
                                       edit: (payload.edit ?? []).map((v) => Number(v) || 0),
@@ -1266,7 +1271,8 @@ export function usePianoRollData(args: {
                             secondaryReq.secondaryParam,
                             secondaryReq.secondaryStartFrame,
                             secondaryReq.secondaryFrameCount,
-                            req.stride,
+                            // 每个副参数用自己的步长（见 `refreshNow` 同处说明）。
+                            secondaryReq.secondaryStride,
                             true,
                             isDynParam(secondaryReq.secondaryParam),
                         );
@@ -1286,7 +1292,7 @@ export function usePianoRollData(args: {
                                     Number(
                                         payload.start_frame ?? secondaryReq.secondaryStartFrame,
                                     ) || secondaryReq.secondaryStartFrame,
-                                stride: req.stride,
+                                stride: secondaryReq.secondaryStride,
                                 referenceKind: payload.reference_kind ?? "source_curve",
                                 orig: (payload.orig ?? []).map((v) => Number(v) || 0),
                                 edit: (payload.edit ?? []).map((v) => Number(v) || 0),
@@ -1306,7 +1312,7 @@ export function usePianoRollData(args: {
                                   "pitch",
                                   referenceReq.referenceStartFrame,
                                   referenceReq.referenceFrameCount,
-                                  req.stride,
+                                  referenceReq.referenceStride,
                               );
                               if (!res?.ok) return null;
                               const payload = res as ParamFramesPayload;
@@ -1324,7 +1330,7 @@ export function usePianoRollData(args: {
                                               payload.start_frame ??
                                                   referenceReq.referenceStartFrame,
                                           ) || referenceReq.referenceStartFrame,
-                                      stride: req.stride,
+                                      stride: referenceReq.referenceStride,
                                       referenceKind: payload.reference_kind ?? "source_curve",
                                       orig: (payload.orig ?? []).map((v) => Number(v) || 0),
                                       edit: (payload.edit ?? []).map((v) => Number(v) || 0),
