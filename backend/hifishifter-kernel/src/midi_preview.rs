@@ -285,16 +285,39 @@ fn source_time(clip: &MidiPreviewClip, local_sec: f64) -> Option<f64> {
     })
 }
 
-/// 当前源位置落在这条音符内部的“播放年龄”（秒）；不在音符内返回 None。
+/// 一条音符在某一帧的年龄，**两个域各一份**。
+///
+/// 【为什么必须分开】`clip.playback_rate` 是「源时间 → 工程时间」的映射：
+/// rate = 2 表示源域 2 秒的内容在工程域 1 秒内播完。
+///
+/// - 振荡器相位与 ADSR 是**真实听到的时间**，只能用 `play_age`；
+/// - 弯音事件的 offset 存在源域（`MidiExpressionEvent::time_sec`），
+///   查表只能用 `source_age`。
+///
+/// 旧实现只有一个「源域年龄」，并且把它直接乘进了相位：rate = 2 时相位每
+/// 真实秒前进 2 秒 ⇒ 频率翻倍（听上去高八度），rate = 0.5 时低八度。用户拉伸
+/// 片段本意是改时间映射，却被顺手变了调 —— 这正是本轮要修的。
+#[derive(Debug, Clone, Copy)]
+struct NoteAge {
+    /// 源域年龄：用于查弯音事件（bends 的 offset 是源域秒）。
+    source_age: f64,
+    /// 真实播放年龄：用于相位与 ADSR。
+    play_age: f64,
+    /// 真实播放时长：用于 release 与年龄夹取。
+    play_length: f64,
+}
+
+/// 当前源位置落在这条音符内部的“播放年龄”；不在音符内返回 None。
 ///
 /// Loop 使用圆周距离而不是简单的区间包含：一个横跨回绕边界的音符
 /// （例如 9..11 秒、周期 10 秒）在下一圈开头仍应继续响，而不是被边界截断。
-fn note_age(clip: &MidiPreviewClip, src_sec: f64, note: &PreviewNote) -> Option<f64> {
+fn note_age(clip: &MidiPreviewClip, src_sec: f64, note: &PreviewNote) -> Option<NoteAge> {
     let len = note.end_sec - note.start_sec;
     if !(len > 1e-9) {
         return None;
     }
-    if clip.loop_enabled {
+    let rate = clip.playback_rate.max(1e-6);
+    let source_age = if clip.loop_enabled {
         let cycle = clip.loop_period_sec?;
         if !(cycle > 1e-9) {
             return None;
@@ -305,9 +328,9 @@ fn note_age(clip: &MidiPreviewClip, src_sec: f64, note: &PreviewNote) -> Option<
             (src_sec - note.start_sec).rem_euclid(cycle)
         };
         if age < len || len >= cycle - 1e-9 {
-            Some(age)
+            age
         } else {
-            None
+            return None;
         }
     } else {
         let age = if clip.reversed {
@@ -315,33 +338,43 @@ fn note_age(clip: &MidiPreviewClip, src_sec: f64, note: &PreviewNote) -> Option<
         } else {
             src_sec - note.start_sec
         };
-        (age >= 0.0 && age < len).then_some(age)
-    }
+        if age < 0.0 || age >= len {
+            return None;
+        }
+        age
+    };
+    Some(NoteAge {
+        source_age,
+        play_age: source_age / rate,
+        play_length: len / rate,
+    })
 }
 
-fn voice_sample(note: &PreviewNote, age: f64, timbre: MidiPreviewTimbre) -> f32 {
-    let length = (note.end_sec - note.start_sec).max(1e-6);
-    let age = age.clamp(0.0, length);
-    let remain = (length - age).max(0.0);
+fn voice_sample(note: &PreviewNote, age: NoteAge, timbre: MidiPreviewTimbre) -> f32 {
+    let length = age.play_length.max(1e-6);
+    let play_age = age.play_age.clamp(0.0, length);
+    let remain = (length - play_age).max(0.0);
     // ADSR：5ms attack、60ms decay -> 0.7、末 30ms release。全部由时间直接求值。
-    let attack = (age / 0.005).min(1.0) as f32;
-    let decay = if age < 0.065 {
-        1.0 - 0.3 * ((age - 0.005).max(0.0) / 0.06) as f32
+    let attack = (play_age / 0.005).min(1.0) as f32;
+    let decay = if play_age < 0.065 {
+        1.0 - 0.3 * ((play_age - 0.005).max(0.0) / 0.06) as f32
     } else {
         0.7
     };
     let release = (remain / 0.03).min(1.0) as f32;
     let env = attack * decay * release;
     let velocity = (note.velocity as f32 / 127.0).max(0.02);
+    // 弯音表在**源域**：事件时间是源域秒，不能拿真实播放年龄去比。
     let bend = note
         .bends
         .iter()
-        .take_while(|(time, _)| *time <= age + 1e-9)
+        .take_while(|(time, _)| *time <= age.source_age + 1e-9)
         .last()
         .map(|(_, semitones)| *semitones)
         .unwrap_or(note.initial_bend);
     let freq = midi_freq(note.note + bend);
-    let phase = std::f64::consts::TAU * freq as f64 * age;
+    // 相位在**真实播放域**：拉伸只改时长，不改音高。
+    let phase = std::f64::consts::TAU * freq as f64 * play_age;
     let wave = match timbre {
         MidiPreviewTimbre::SoftSine => phase.sin() as f32,
         MidiPreviewTimbre::Triangle => (2.0 / std::f64::consts::PI * phase.sin().asin()) as f32,
@@ -650,6 +683,151 @@ mod tests {
         let first = out[..4_800].iter().any(|v| v.abs() > 1e-6);
         let second = out[4_800..9_600].iter().any(|v| v.abs() > 1e-6);
         assert!(first && second, "each loop cycle must sound");
+    }
+
+    /// 用过零点的间隔中位数估计基频（单音正弦足够）。
+    ///
+    /// 【为什么是间隔中位数】计数法在 1 秒窗口里只有 ±1 个周期的分辨率，
+    /// 而我们要分辨的是「有没有翻八度」（220 / 440 / 880Hz），间隔中位数
+    /// 在小数帧上插值，误差远小于 2Hz。
+    fn estimate_frequency(samples: &[f32], sample_rate: f64) -> f64 {
+        let mut crossings: Vec<f64> = Vec::new();
+        for index in 1..samples.len() {
+            let previous = samples[index - 1] as f64;
+            let current = samples[index] as f64;
+            if previous <= 0.0 && current > 0.0 {
+                let fraction = (0.0 - previous) / (current - previous);
+                crossings.push(index as f64 - 1.0 + fraction);
+            }
+        }
+        assert!(crossings.len() > 8, "过零点太少，无法估计频率");
+        let mut periods: Vec<f64> = crossings.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        periods.sort_by(f64::total_cmp);
+        let median = periods[periods.len() / 2];
+        sample_rate / median
+    }
+
+    fn sustained_note(seconds: f64) -> MidiNoteEvent {
+        MidiNoteEvent {
+            start_sec: 0.0,
+            end_sec: seconds,
+            note: 69.0,
+            velocity: 127,
+            channel: 0,
+            muted: false,
+            release_velocity: 0,
+        }
+    }
+
+    /// **拉伸片段不改变试听音高。**
+    ///
+    /// 【为什么这是硬要求】`clip.playback_rate` 是「源时间 → 工程时间」的映射。
+    /// 用户 Alt+拖片段边缘把 4 秒的内容拉成 8 秒，期待的是「同样的音，慢一倍」；
+    /// 旧实现把源域年龄直接乘进相位，于是听到的是低八度。
+    #[test]
+    fn the_preview_pitch_is_independent_of_the_playback_rate() {
+        for rate in [0.5_f64, 1.0, 2.0] {
+            let mut data = MidiTakeData::new_midi_take(vec![sustained_note(4.0)], 4.0, "x".into());
+            data.preview.enabled = true;
+            data.preview.gain_db = 0.0;
+            let mut clip = clip_for(&data);
+            clip.length_sec = 4.0 / rate;
+            clip.source_start_sec = 0.0;
+            clip.source_end_sec = 4.0;
+            clip.playback_rate = rate;
+            let schedule = MidiPreviewSchedule { clips: vec![clip] };
+            let frames = 48_000usize;
+            let mut out = vec![0.0f32; frames * 2];
+            mix_into_interleaved(&mut out, &schedule, 0, frames as u64, 48_000);
+            let mono: Vec<f32> = out.chunks(2).map(|pair| pair[0]).collect();
+            let frequency = estimate_frequency(&mono, 48_000.0);
+            assert!(
+                (frequency - 440.0).abs() < 2.0,
+                "rate={rate} 时基频 {frequency:.2}Hz 偏离 440Hz：拉伸不该变调"
+            );
+        }
+    }
+
+    /// 拉伸改变的是**时长**：rate = 2 时 1 秒的音符只响 0.5 秒。
+    #[test]
+    fn the_preview_duration_follows_the_playback_rate() {
+        for (rate, sounding_at_sec, silent_at_sec) in [
+            (1.0_f64, 0.5_f64, 1.2_f64),
+            (2.0, 0.25, 0.7),
+            (0.5, 0.5, 2.4),
+        ] {
+            let mut data = MidiTakeData::new_midi_take(vec![sustained_note(1.0)], 1.0, "x".into());
+            data.preview.enabled = true;
+            data.preview.gain_db = 0.0;
+            let mut clip = clip_for(&data);
+            clip.length_sec = 3.0;
+            clip.source_start_sec = 0.0;
+            clip.source_end_sec = 1.0;
+            clip.playback_rate = rate;
+            let schedule = MidiPreviewSchedule { clips: vec![clip] };
+            let frames = 3 * 48_000usize;
+            let mut out = vec![0.0f32; frames * 2];
+            mix_into_interleaved(&mut out, &schedule, 0, frames as u64, 48_000);
+            let mono: Vec<f32> = out.chunks(2).map(|pair| pair[0]).collect();
+            let at = |sec: f64| (sec * 48_000.0) as usize;
+            let sounding = &mono[at(sounding_at_sec)..at(sounding_at_sec) + 480];
+            assert!(
+                sounding.iter().any(|value| value.abs() > 1e-3),
+                "rate={rate} 时 {sounding_at_sec}s 处应当还在响"
+            );
+            let silent = &mono[at(silent_at_sec)..at(silent_at_sec) + 480];
+            assert!(
+                silent.iter().all(|value| value.abs() < 1e-6),
+                "rate={rate} 时 {silent_at_sec}s 处应当已经静音"
+            );
+        }
+    }
+
+    /// 弯音查表用源域年龄、相位用真实播放年龄 —— 两者不能混。
+    #[test]
+    fn the_note_age_splits_the_source_and_the_play_domain() {
+        let mut data = MidiTakeData::new_midi_take(vec![note()], 1.0, "x".into());
+        data.preview.enabled = true;
+        let mut clip = clip_for(&data);
+        clip.playback_rate = 2.0;
+        clip.source_start_sec = 0.0;
+        clip.source_end_sec = 1.0;
+        let preview_note = clip.notes[0].clone();
+        let age = note_age(&clip, 0.1, &preview_note).expect("note is sounding");
+        assert!((age.source_age - 0.1).abs() < 1e-9, "源域年龄");
+        assert!((age.play_age - 0.05).abs() < 1e-9, "真实播放年龄 = 源域 / rate");
+        assert!((age.play_length - 0.1).abs() < 1e-9, "真实播放时长 = 源域 / rate");
+    }
+
+    /// 弯音在 rate ≠ 1 时仍落在正确的**真实**时间点。
+    ///
+    /// 源域 0.1 秒处的弯音，在 rate = 2 时应当在 0.05 秒被听到 —— 相位不变调
+    /// 不代表包络 / 事件不跟着时间映射走。
+    #[test]
+    fn a_pitch_bend_lands_on_the_real_playback_time() {
+        let mut data = MidiTakeData::new_midi_take(vec![sustained_note(1.0)], 1.0, "x".into());
+        data.preview.enabled = true;
+        data.expression.push(crate::midi_take::MidiExpressionEvent {
+            time_sec: 0.1,
+            kind: crate::midi_take::MidiExpressionKind::PitchBend {
+                channel: 0,
+                value: 4096,
+            },
+        });
+        let mut clip = clip_for(&data);
+        clip.playback_rate = 2.0;
+        clip.source_start_sec = 0.0;
+        clip.source_end_sec = 1.0;
+        let preview_note = clip.notes[0].clone();
+        // 真实 0.04 秒 = 源域 0.08 秒（弯音之前）。
+        let before = note_age(&clip, 0.08, &preview_note).expect("sounding");
+        assert!(
+            before.source_age < 0.1,
+            "弯音事件在源域 0.1 秒，源域 0.08 秒时还不该生效"
+        );
+        // 真实 0.06 秒 = 源域 0.12 秒（弯音之后）。
+        let after = note_age(&clip, 0.12, &preview_note).expect("sounding");
+        assert!(after.source_age > 0.1);
     }
 
     #[test]
