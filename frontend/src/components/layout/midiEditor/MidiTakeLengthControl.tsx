@@ -29,20 +29,29 @@ import type { MidiToolbarModel } from "./midiModelFacades";
 export function MidiTakeLengthControl({
     toolbar,
     contentEndSec,
+    writable,
 }: {
     /** 工具条窗口（原长读数 + 唯一写入口）。 */
     toolbar: MidiToolbarModel;
     /** 内容末端（源域秒）：小编辑器里「收口到内容」的目标值。 */
     contentEndSec: number;
+    /**
+     * 现在能不能写。
+     *
+     * 【为什么草稿态必须禁用】草稿还没有片段，`commitTakeLength` 拿不到快照，
+     * 编辑会**静默无效** —— 用户拖了半天什么都没发生。宁可禁用并说明原因。
+     */
+    writable: boolean;
 }) {
     const { t, tVars, takeLengthSec, commitTakeLength, readoutDuration, readoutPosition } = toolbar;
     const [open, setOpen] = React.useState(false);
     const [draft, setDraft] = React.useState(takeLengthSec);
 
     const openEditor = React.useCallback(() => {
+        if (!writable) return;
         setDraft(takeLengthSec);
         setOpen(true);
-    }, [takeLengthSec]);
+    }, [takeLengthSec, writable]);
 
     const apply = React.useCallback(() => {
         commitTakeLength(draft);
@@ -67,8 +76,9 @@ export function MidiTakeLengthControl({
             <span className="hs-type-muted">{t("midi_take_length")}:</span>
             <PanelToolbarTextButton
                 label={readoutDuration(takeLengthSec)}
-                tooltip={t("midi_take_length_hint")}
+                tooltip={writable ? t("midi_take_length_hint") : t("midi_take_length_needs_clip")}
                 onClick={openEditor}
+                className={writable ? undefined : "pointer-events-none opacity-40"}
             />
             <AppDialog
                 open={open}

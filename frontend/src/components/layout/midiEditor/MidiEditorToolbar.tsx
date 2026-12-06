@@ -490,7 +490,11 @@ export function MidiEditorToolbar({
                  * 窄面板下仍可从「⋯」里的原长命令收口。
                  */}
                 <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.noteLength} tier={tier}>
-                    <MidiTakeLengthControl toolbar={toolbar} contentEndSec={contentEndSec} />
+                    <MidiTakeLengthControl
+                        toolbar={toolbar}
+                        contentEndSec={contentEndSec}
+                        writable={shell.itemTarget.kind === "take" && shell.itemTarget.writable}
+                    />
                 </ToolbarSlot>
 
                 <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.snap} tier={tier}>

@@ -2451,6 +2451,7 @@ export const zhCN = {
     midi_editor_source_empty: "没有可编辑的 MIDI 片段",
     midi_take_length: "原长",
     midi_take_length_hint: "原长是这条 take 的内容长度与循环周期；它不改变片段在时间轴上的长度",
+    midi_take_length_needs_clip: "原长需要一条已存在的 MIDI 片段才能修改",
     midi_take_length_editor_title: "编辑 MIDI 原长",
     midi_take_length_to_content: "收口到内容",
     midi_take_length_from_selection: "原长设为选中音符末端",

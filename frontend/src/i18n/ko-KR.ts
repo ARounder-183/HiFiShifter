@@ -2520,6 +2520,7 @@ export const koKR = {
     midi_take_length: "원래 길이",
     midi_take_length_hint:
         "원래 길이는 이 테이크의 내용 길이이자 루프 주기입니다. 타임라인의 아이템 길이는 바뀌지 않습니다",
+    midi_take_length_needs_clip: "원래 길이는 MIDI 클립이 만들어진 뒤에만 편집할 수 있습니다",
     midi_take_length_editor_title: "MIDI 원래 길이 편집",
     midi_take_length_to_content: "내용에 맞추기",
     midi_take_length_from_selection: "선택한 노트 끝을 원래 길이로",

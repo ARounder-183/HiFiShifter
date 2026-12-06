@@ -2553,6 +2553,7 @@ export const jaJP = {
     midi_take_length: "元の長さ",
     midi_take_length_hint:
         "元の長さはこのテイクの内容長とループ周期です。タイムライン上のアイテム長は変わりません",
+    midi_take_length_needs_clip: "元の長さは MIDI クリップが存在してから編集できます",
     midi_take_length_editor_title: "MIDI の元の長さを編集",
     midi_take_length_to_content: "内容に合わせる",
     midi_take_length_from_selection: "選択ノートの末尾を元の長さに",

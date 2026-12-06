@@ -2546,6 +2546,7 @@ export const enUS = {
     midi_take_length: "Length",
     midi_take_length_hint:
         "The length is this take's content length and loop period; it never changes the item length on the timeline",
+    midi_take_length_needs_clip: "The length can only be edited once the MIDI clip exists",
     midi_take_length_editor_title: "Edit MIDI length",
     midi_take_length_to_content: "Fit to content",
     midi_take_length_from_selection: "Length to selected notes",
