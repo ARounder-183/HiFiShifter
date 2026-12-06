@@ -56,9 +56,16 @@ export function ghostNotesFromItems(args: {
             const projectStart = sourceToProject(sourceWindow, note.startSec);
             const projectEnd = sourceToProject(sourceWindow, note.endSec);
             if (projectStart == null || projectEnd == null) continue;
-            const startSec = projectToSource(itemWindow, projectStart);
-            const endSec = projectToSource(itemWindow, projectEnd);
-            if (startSec == null || endSec == null) continue;
+            const mappedA = projectToSource(itemWindow, projectStart);
+            const mappedB = projectToSource(itemWindow, projectEnd);
+            if (mappedA == null || mappedB == null) continue;
+            /*
+             * 反向片段会让 sourceToProject 变成递减映射：note.start 映射到
+             * 更晚的工程时刻，note.end 映射到更早。直接沿用顺序会得到负长度
+             * 鬼影（画成最小宽度点或落到错误位置），因此先按时间排序。
+             */
+            const startSec = Math.min(mappedA, mappedB);
+            const endSec = Math.max(mappedA, mappedB);
             if (
                 endSec <= itemWindow.sourceStartSec - tolerance ||
                 startSec >= itemWindow.sourceEndSec + tolerance

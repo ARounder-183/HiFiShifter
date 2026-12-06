@@ -80,6 +80,25 @@ describe("ghostNotesFromItems", () => {
         expect(ghosts[0]!.startSec).toBeCloseTo(5, 6);
     });
 
+    it("反向邻居的递减映射不会产生负长度鬼影", () => {
+        const neighbour = clip({
+            id: "b",
+            startSec: 0,
+            lengthSec: 8,
+            sourceStartSec: 0,
+            sourceEndSec: 8,
+            reversed: true,
+        });
+        const ghosts = ghostNotesFromItems({
+            sources: [{ clip: neighbour, notes: [note(1, 2)] }],
+            clip: target,
+            itemWindow: targetWindow,
+        });
+        expect(ghosts).toHaveLength(1);
+        expect(ghosts[0]!.startSec).toBeCloseTo(6, 6);
+        expect(ghosts[0]!.endSec).toBeCloseTo(7, 6);
+    });
+
     it("没有本片段（草稿态）⇒ 空：没有坐标可映射", () => {
         expect(
             ghostNotesFromItems({

@@ -487,6 +487,8 @@ function eraseMove(
         xPx: gesture.lastX,
         yPx: gesture.lastY,
         edgeBandPx: edgeBandForInput(event.pointerType === "touch"),
+        // 与初始命中 / 单击删除同一掩码：擦除拖动不能删掉隐藏通道里的音符。
+        channelMask: ctx.midiSettings.visibleChannels,
     });
     if (!hit) return;
     if (!addErasedIndex(gesture.erased, hit.index)) return;
