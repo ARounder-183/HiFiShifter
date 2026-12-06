@@ -125,7 +125,18 @@ export function useTimelineKernelSelection({
             const origin = kernelBoxSelectOriginRef.current;
             kernelBoxSelectOriginRef.current = null;
             if (args.cancelled) {
-                if (origin !== null) setClipSelection(origin);
+                /*
+                 * 去重缓存记录的是「上一次已同步给后端的焦点」，预览期间可能已经
+                 * 被改成框内某个 clip。取消时若只还原本地选择而不复位它，下一次
+                 * 框选恰好又只命中同一个 clip 时会**跳过** selectClipRemote，
+                 * 后端焦点停在旧目标上（参数编辑器编辑的还是别人）。
+                 */
+                kernelBoxSelectSingleRef.current = null;
+                if (origin !== null) {
+                    setClipSelection(origin);
+                    // 后端焦点同样回到拖动前（预览里的 selectClipRemote 已改过它）。
+                    void dispatch(selectClipRemote(origin.primaryId));
+                }
                 return;
             }
             kernelBoxSelectSingleRef.current = null;

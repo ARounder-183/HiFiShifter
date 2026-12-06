@@ -430,6 +430,45 @@ export function useTimelineKernelSeekDrag({
     } | null>(null);
 
     /**
+     * 把参与者还原到按下时的位置（取消 / 从移动切到复制）。
+     *
+     * 乐观预览已经改写了 Redux 里的 `startSec` / `trackId`；复制语义要求原片
+     * 不动，取消要求回到原点。两处都必须同步还原并重算自动交叉淡化，否则
+     * 画面停在半途（或残留移动阶段写下的自动 fade），直到下一次后端快照。
+     */
+    const restoreKernelParticipants = React.useCallback(
+        (origin: NonNullable<typeof kernelDragOriginRef.current>) => {
+            batch(() => {
+                for (const participant of origin.participants) {
+                    dispatch(
+                        moveClipStart({
+                            clipId: participant.clipId,
+                            startSec: participant.startSec,
+                        }),
+                    );
+                    dispatch(
+                        moveClipTrack({
+                            clipId: participant.clipId,
+                            trackId: participant.trackId,
+                        }),
+                    );
+                }
+            });
+            applyRippleFollowerShift(dispatch, origin.rippleFollowers, 0);
+            // 自动交叉淡化按**还原后**的几何重算（移动阶段可能已写过 auto fade）。
+            if (s.autoCrossfadeEnabled) {
+                previewAutoCrossfade(
+                    store.getState().session,
+                    origin.editedXfadeClipIds,
+                    dispatch,
+                    origin.initialCrossfadeSides,
+                );
+            }
+        },
+        [dispatch, s.autoCrossfadeEnabled],
+    );
+
+    /**
      * 内核拖拽预览：写乐观位置（拖拽期间每帧，内核已按值去重）。
      *
      * 特殊说明：内核回调的是**相对按下位置的位移**，而 Redux 里该 clip 的位置
@@ -668,11 +707,18 @@ export function useTimelineKernelSeekDrag({
             }
             // copy 模式判定：复用旧实现的函数（含"已配置绑定为准 + 非 macOS 的 Ctrl
             // 回退"）。**单向**——一旦进入 copy 就不再退回移动，避免松手瞬间语义反转。
+            const wasCopyMode = origin.copyMode;
             origin.copyMode = resolveClipDragCopyMode({
                 existingCopyMode: origin.copyMode,
                 ctrlKey: args.modifiers.ctrlKey,
                 modifierActive: isModifierActive(copyDragKb, args.modifiers),
             });
+            // 拖拽中途才按下复制键：此前的移动预览已经把原片挪走了，而复制语义
+            // 要求原片留在按下时的位置。只恢复波纹跟随集（下方 copy 分支）不够 ——
+            // 参与者自身会一直停在半途，直到松手后的权威快照才弹回。
+            if (origin.copyMode && !wasCopyMode) {
+                restoreKernelParticipants(origin);
+            }
             // 免吸附修饰键（默认 Shift）把吸附总开关临时取反——与旧实现同一函数，
             // 拖拽中途按下/松开即时生效。
             const snapActive = computeEffectiveSnap(
@@ -811,6 +857,7 @@ export function useTimelineKernelSeekDrag({
             s.multiSelectionIntentional,
             noSnapKb,
             pxPerSec,
+            restoreKernelParticipants,
             s.autoCrossfadeEnabled,
             s.snapEnabled,
             sessionRef,
@@ -903,8 +950,11 @@ export function useTimelineKernelSeekDrag({
                     kernelDropToNewTrackRef.current = false;
                     setKernelDropToNewTrack(false);
                 }
-                // copy 模式下原 clip 从未被移动：既不需要回滚，也不走 move 提交。
+                // copy 模式下原 clip 应当停在按下时的位置。拖拽中途才切入复制时，
+                // 之前的移动预览已经把原片挪走 —— 取消必须显式还原（提交路径由
+                // 下方的权威快照收尾，这里同样先还原，避免松手前闪一帧）。
                 if (args.cancelled) {
+                    restoreKernelParticipants(origin);
                     endKernelGestureInteraction();
                     return;
                 }
@@ -1043,14 +1093,28 @@ export function useTimelineKernelSeekDrag({
                     ),
                     // 各成员的初始轨道序号：跨轨选区据此按跨度建多条新轨并各自落位
                     // （与 copy 路径的 `hasMixedTrackSelection` / span 建轨同源）。
+                    // 【键必须是轨道 id】`computeSelectedTrackSpan` /
+                    // `createNewTrackForKernelDrop` 都按 `initialById[clipId].trackId`
+                    // 查这张表（与 copy 路径、`kernelEditSet` 同一口径）。此前按
+                    // clipId 建键，跨轨多选拖到轨道区下方时每次查表都 miss ⇒ 跨度
+                    // 恒为 1 ⇒ 整组塌到同一条新轨上，相对轨道布局静默丢失。
                     trackIndexById: Object.fromEntries(
-                        origin.participants.map((item) => [item.clipId, item.trackIndex] as const),
+                        origin.participants.map((item) => [item.trackId, item.trackIndex] as const),
                     ),
                     dispatch,
                     sessionRef,
                     moveLinkedParams: sessionRef.current.lockParamLinesEnabled,
                 })
-                    .catch(() => undefined)
+                    .then((createdTrackId) => {
+                        // 建轨 / 移动失败：helper 已把参与者还原，波纹跟随集也必须
+                        // 一起回到原位（预览期间已被平移，漏掉会停在半途）。
+                        if (createdTrackId === null) {
+                            applyRippleFollowerShift(dispatch, origin.rippleFollowers, 0);
+                        }
+                    })
+                    .catch(() => {
+                        applyRippleFollowerShift(dispatch, origin.rippleFollowers, 0);
+                    })
                     .finally(endKernelGestureInteraction);
                 return;
             }
@@ -1135,6 +1199,7 @@ export function useTimelineKernelSeekDrag({
         [
             dispatch,
             endKernelGestureInteraction,
+            restoreKernelParticipants,
             s.autoCrossfadeEnabled,
             sessionRef,
             setMultiSelectedClipIds,

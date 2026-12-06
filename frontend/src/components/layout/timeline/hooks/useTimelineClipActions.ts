@@ -43,6 +43,10 @@ import {
     canRewriteParamLinesLocally,
     isPluginMode,
 } from "../../../../services/hostCapabilities";
+import {
+    holdLoudnessFetch,
+    releaseLoudnessFetch,
+} from "../../../../features/session/loudnessFetchGate";
 import { waveformMipmapStore } from "../../../../utils/waveformMipmapStore";
 import { snapTimelinePosition } from "../../../../utils/timelineSnapping";
 import {
@@ -246,6 +250,23 @@ export function useTimelineClipActions(
     // 实时 store：copy/cut 时以 store 最新状态过滤失效 Clip id，
     // 避免闭包/ref 里的过期选区把死 id 传给后端。
     const store = useAppStore();
+
+    /**
+     * 范围选择锚点的**点击现场**（clientX + 当时的视口）。
+     *
+     * `lastClickedClientXRef` 只存屏幕坐标；把它换算成时间必须用**点击时**的
+     * 滚动量与缩放。两次点击之间用户滚了 500px（或缩放）时，用当前视口换算会
+     * 让锚点整体偏移，Shift 范围选择漏选/多选开头那一段。
+     */
+    const lastClickAnchorRef = React.useRef<{
+        clientX: number;
+        scrollLeft: number;
+        pxPerSec: number;
+    } | null>(null);
+    const readAnchorScrollLeft = React.useCallback(
+        () => viewport?.getScrollLeft() ?? scrollRef.current?.scrollLeft ?? 0,
+        [scrollRef, viewport],
+    );
 
     // ── multiSelectedClipIds ─────────────────────────────────
     const multiSelectedClipIds = useAppSelector(
@@ -657,8 +678,13 @@ export function useTimelineClipActions(
     const recordLastClickPosition = React.useCallback(
         (clientX: number) => {
             lastClickedClientXRef.current = clientX;
+            lastClickAnchorRef.current = {
+                clientX,
+                scrollLeft: readAnchorScrollLeft(),
+                pxPerSec,
+            };
         },
-        [lastClickedClientXRef],
+        [lastClickedClientXRef, pxPerSec, readAnchorScrollLeft],
     );
 
     // ── selectClipRangeByRect ────────────────────────────────
@@ -683,6 +709,14 @@ export function useTimelineClipActions(
                 dispatch(setSelectedClip(targetClipId));
                 updateRangeSelectAnchor(targetClipId);
                 lastClickedClientXRef.current = targetClientX ?? null;
+                lastClickAnchorRef.current =
+                    targetClientX == null
+                        ? null
+                        : {
+                              clientX: targetClientX,
+                              scrollLeft: readAnchorScrollLeft(),
+                              pxPerSec,
+                          };
                 return;
             }
 
@@ -698,10 +732,16 @@ export function useTimelineClipActions(
 
             const bounds =
                 viewport?.getRect() ?? scrollRef.current?.getBoundingClientRect() ?? null;
-            const xScroll = viewport?.getScrollLeft() ?? scrollRef.current?.scrollLeft ?? 0;
-            const anchorClientX = lastClickedClientXRef.current;
-            if (bounds !== null && anchorClientX != null && targetClientX != null) {
-                anchorClickSec = Math.max(0, (anchorClientX - bounds.left + xScroll) / pxPerSec);
+            const xScroll = readAnchorScrollLeft();
+            const anchorSnapshot = lastClickAnchorRef.current;
+            if (bounds !== null && anchorSnapshot != null && targetClientX != null) {
+                // 锚点用**点击当时**的滚动量 / 缩放换算；目标点用当前视口换算。
+                // 两者混用同一个「当前」视口时，中间滚动过就会整体偏移。
+                const anchorPps = Math.max(1e-9, anchorSnapshot.pxPerSec);
+                anchorClickSec = Math.max(
+                    0,
+                    (anchorSnapshot.clientX - bounds.left + anchorSnapshot.scrollLeft) / anchorPps,
+                );
                 targetClickSec = Math.max(0, (targetClientX - bounds.left + xScroll) / pxPerSec);
             } else {
                 // 降级：使用 clip 的 startSec 作为点击时间近似
@@ -728,12 +768,19 @@ export function useTimelineClipActions(
             setMultiSelectedClipIds(next);
             dispatch(setSelectedClip(targetClipId));
             updateRangeSelectAnchor(targetClipId);
+            // 下一次 Shift 点击的锚点 = 这一次的落点：现场必须一起更新，
+            // 否则会用上一次锚点的滚动量去换算新锚点。
             lastClickedClientXRef.current = targetClientX ?? null;
+            lastClickAnchorRef.current =
+                targetClientX == null
+                    ? null
+                    : { clientX: targetClientX, scrollLeft: xScroll, pxPerSec };
         },
         [
             dispatch,
             setMultiSelectedClipIds,
             pxPerSec,
+            readAnchorScrollLeft,
             sessionRef,
             lastClickedClipIdRef,
             updateRangeSelectAnchor,
@@ -1146,21 +1193,43 @@ export function useTimelineClipActions(
                 }
                 changesById.set(targetId, change);
             }
+            const rewriteParamLines = canRewriteParamLinesLocally() && mappingsByRootTrack.size > 0;
+            /*
+             * 【闸门必须在落库派发之前合上】落库的 fulfilled 快照会推进
+             * `paramsEpoch`，参数编辑器立刻会取到「新几何 × 旧曲线」的中间态
+             * （见 `loudnessFetchGate`）。改写完成后统一释放并补一次权威取数。
+             */
+            if (rewriteParamLines) holdLoudnessFetch();
             const persistPromise = dispatch(
                 setClipsStateBulkRemote({
                     updates: buildBulkClipStateUpdates({ clipIds: targetIds, changesById }),
                     checkpoint: true,
                 }),
             );
-            // “锁定参数线”：后端应用新长度后，将旧范围的参数线时域映射到
-            // 新范围，并 bump 参数纪元让参数编辑器重新拉取。
-            if (canRewriteParamLinesLocally() && mappingsByRootTrack.size > 0) {
-                const stretchTasks = Array.from(mappingsByRootTrack, ([trackId, mappings]) =>
-                    paramsApi.stretchTrackLinkedParams(trackId, mappings, false),
-                );
-                void Promise.resolve(persistPromise)
-                    .then(() => Promise.allSettled(stretchTasks))
-                    .finally(() => dispatch(bumpParamsEpoch()));
+            // “锁定参数线”：**落库成功之后**才把旧范围的参数线时域映射到新范围。
+            //
+            // 【为什么必须 unwrap】thunk 的 `rejectWithValue` 会让 promise 以
+            // fulfilled 结束（payload 是错误分类），`Promise.resolve(persistPromise).then`
+            // 因此会在写入被拒后照样执行曲线映射 —— 片段长度没变、曲线却被搬走。
+            //
+            // 【为什么不能在 Array.from 里就地发请求】`stretchTrackLinkedParams`
+            // 在构造时立即发 IPC；放在 `.then` 外面会让曲线映射与几何写入并发，
+            // 谁先到后端不确定。
+            if (rewriteParamLines) {
+                void persistPromise
+                    .unwrap()
+                    .then(() =>
+                        Promise.allSettled(
+                            Array.from(mappingsByRootTrack, ([trackId, mappings]) =>
+                                paramsApi.stretchTrackLinkedParams(trackId, mappings, false),
+                            ),
+                        ),
+                    )
+                    .catch(() => undefined)
+                    .finally(() => {
+                        releaseLoudnessFetch();
+                        dispatch(bumpParamsEpoch());
+                    });
             }
         },
         [dispatch, multiSelectedClipIdsRef, multiSelectedSetRef, sessionRef],

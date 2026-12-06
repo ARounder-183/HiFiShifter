@@ -1319,7 +1319,7 @@ const TrackListInner: React.FC<TrackListProps> = ({
 
                                         function onMove(ev: PointerEvent) {
                                             const drag = dragRef.current;
-                                            if (!drag || drag.pointerId !== e.pointerId) return;
+                                            if (!drag || drag.pointerId !== ev.pointerId) return;
 
                                             lastClientX = ev.clientX;
                                             lastClientY = ev.clientY;
@@ -1343,7 +1343,7 @@ const TrackListInner: React.FC<TrackListProps> = ({
 
                                         function applyDragUi(ev: PointerEvent) {
                                             const drag = dragRef.current;
-                                            if (!drag || drag.pointerId !== e.pointerId) return;
+                                            if (!drag || drag.pointerId !== ev.pointerId) return;
                                             // 复制拖动修饰键按住时：预览与放置都按
                                             // “源轨道不剔除”的复制索引计算。
                                             const copyMode = Boolean(
@@ -1401,7 +1401,7 @@ const TrackListInner: React.FC<TrackListProps> = ({
                                             });
                                         }
 
-                                        function finish() {
+                                        function finish(ev?: PointerEvent) {
                                             // 无条件收尾：组件卸载时 unmount effect 会把
                                             // dragRef 置空，若仍以"drag 存在"为收尾前提，
                                             // window 监听与 body 光标将永久残留。因此先做
@@ -1432,13 +1432,16 @@ const TrackListInner: React.FC<TrackListProps> = ({
                                                 return;
                                             }
 
-                                            // 与预览一致：按复制/移动语义计算放置位置
-                                            // （blur 收尾用最后一次已知指针位置；修饰键
-                                            // 以按下瞬间的状态为准 —— 失焦时没有可信的实时按键）。
+                                            // 与预览一致：按复制/移动语义计算放置位置。
+                                            //
+                                            // 【修饰键取**松手时**的状态】预览（`applyDragUi`）
+                                            // 逐帧读 pointermove 的修饰键；提交若只看 pointerdown
+                                            // 的按键，就会"预览显示复制、松手却移动"（或反之）。
+                                            // 失焦收尾没有可信的实时按键，此时才回落到按下时的状态。
                                             const copyActive = Boolean(
                                                 !isPluginMode() &&
                                                 copyDragKb &&
-                                                isModifierActive(copyDragKb, e),
+                                                isModifierActive(copyDragKb, ev ?? e),
                                             );
                                             const spec = computeDropSpec(
                                                 drag.trackId,
@@ -1480,10 +1483,13 @@ const TrackListInner: React.FC<TrackListProps> = ({
                                                 finish();
                                                 return;
                                             }
-                                            if (drag.pointerId !== e.pointerId) return;
+                                            // 用**本轮事件**的 pointerId 判定：用按下事件的
+                                            // `e.pointerId` 会放行第二根手指的 pointerup，让一次
+                                            // 无关抬指提前结束拖动（坐标还取自那根手指）。
+                                            if (drag.pointerId !== ev.pointerId) return;
                                             lastClientX = ev.clientX;
                                             lastClientY = ev.clientY;
-                                            finish();
+                                            finish(ev);
                                         }
 
                                         // 失焦取消：切屏期间 pointerup/pointercancel 不送达

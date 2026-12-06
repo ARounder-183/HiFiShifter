@@ -1177,6 +1177,18 @@ export function useTimelineKernelTrim({
                             }),
                         );
                     });
+                    // 自动交叉淡化也要回到按下时的重叠关系（按已还原的几何重算）。
+                    // 预览期间拉伸会写入 auto fade；漏掉这一步，取消后两段 clip 的
+                    // autoFadeIn/Out 会停在半途值，直到下一次后端快照。
+                    if (s.autoCrossfadeEnabled) {
+                        previewAutoCrossfade(
+                            store.getState().session,
+                            origin.xfadeClipIds,
+                            dispatch,
+                            origin.initialCrossfadeSides,
+                            origin.editSides,
+                        );
+                    }
                     endKernelGestureInteraction();
                     return;
                 }

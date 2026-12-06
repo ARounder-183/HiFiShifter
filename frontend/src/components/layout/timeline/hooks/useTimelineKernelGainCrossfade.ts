@@ -120,6 +120,10 @@ export function useTimelineKernelGainCrossfade({
             modifiers: { ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean };
         }) => {
             if (kernelGainOriginRef.current?.clipId !== args.clipId) {
+                // 宿主不支持 item 增益写入：不开始手势。否则提交路径照样会
+                // `checkpointHistory` + 发一次远程写入 —— 画面毫无变化，却凭空
+                // 多出一步撤销。重置 / 行内编辑入口都已做同一判定。
+                if (!canEditItemGain()) return;
                 const session = sessionRef.current;
                 const participants = resolveKernelEditParticipants({
                     anchorClipId: args.clipId,
@@ -251,6 +255,17 @@ export function useTimelineKernelGainCrossfade({
                 return;
             }
             if (args.cancelled) {
+                audition.cancel();
+                batch(() => {
+                    for (const [clipId, gain] of origin.baseGainById) {
+                        dispatch(setClipGain({ clipId, gain }));
+                    }
+                });
+                endKernelGestureInteraction();
+                return;
+            }
+            // 能力在拖动期间被收回（宿主切换）：归还预览值，不写后端。
+            if (!canEditItemGain()) {
                 audition.cancel();
                 batch(() => {
                     for (const [clipId, gain] of origin.baseGainById) {
