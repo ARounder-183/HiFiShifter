@@ -96,7 +96,6 @@ export function MidiTakeLengthHandle({
             const rect = (
                 event.currentTarget.parentElement ?? event.currentTarget
             ).getBoundingClientRect();
-            const view = kernel.read();
             draftRef.current = readLength();
             let finished = false;
             /*
@@ -106,6 +105,11 @@ export function MidiTakeLengthHandle({
              */
             const unregister = registerDragAbort(() => finish(null));
             const move = (pointerEvent: PointerEvent) => {
+                /*
+                 * 每帧现读视口：拖动中滚轮缩放 / 横向滚动都会改 pxPerSec 与
+                 * scrollLeft，用按下那一刻的快照换算会让线离开指针。
+                 */
+                const view = kernel.read();
                 const x = pointerEvent.clientX - rect.left;
                 const next = Math.min(
                     MIDI_TAKE_LENGTH.max,

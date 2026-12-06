@@ -1050,11 +1050,11 @@ const sessionSlice = createSlice({
                     ? { ...state.clipSelection, primaryId: id }
                     : selectOnlyClip(id),
             );
-            if (id) {
+            {
                 const nextTrackId = resolveTrackIdForClipSelection({
                     currentTrackId: state.selectedTrackId,
                     clips: state.clips,
-                    clipId: action.payload,
+                    clipId: id,
                 });
                 if (nextTrackId !== state.selectedTrackId) {
                     state.selectedTrackId = nextTrackId;
