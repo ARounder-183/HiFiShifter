@@ -186,11 +186,6 @@ export function MidiNoteInspectorRail({ roll }: { roll: MidiRollModel }) {
                 <div className="min-w-0 flex-1 truncate text-qt-sm font-medium text-qt-text">
                     {t("midi_note_properties")}
                 </div>
-                {roll.selectedCount > 1 ? (
-                    <div className="shrink-0 text-qt-xs text-qt-text-muted">
-                        {roll.tVars("midi_inspector_selected", { n: roll.selectedCount })}
-                    </div>
-                ) : null}
                 <AppIconButton
                     icon={<Cross2Icon />}
                     tooltip={t("close")}

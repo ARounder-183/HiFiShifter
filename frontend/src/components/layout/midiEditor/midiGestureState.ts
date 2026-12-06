@@ -32,6 +32,7 @@ import type { MidiExpressionSource } from "../../../features/midiEditor/lanes";
 import type { MidiNoteHandle } from "./midiNoteIdentity";
 import type { MidiSelectionModifierState } from "./midiSelection";
 import type { MidiSnapLatch } from "./midiSnapLatch";
+import type { MarqueeMode } from "../../../features/selection/marqueeMode";
 
 /** 内容坐标点（秒, 音高）。手势的唯一真相。 */
 export interface MidiContentPoint {
@@ -53,6 +54,8 @@ export interface MidiContentPoint {
 export interface MidiMarquee {
     readonly anchor: MidiContentPoint;
     readonly current: MidiContentPoint;
+    /** 本次框选的临时模式（每次手势从 normal 开始）。 */
+    readonly mode: MarqueeMode;
     /** 命中下标；`null` = 还没算过。 */
     readonly hits: ReadonlySet<number> | null;
 }
@@ -66,15 +69,7 @@ export interface MidiMarquee {
  * 的分支比缺一条更坏，因为它让人以为左键也能框选。
  */
 export type MidiGestureKind =
-    | "empty"
-    | "move"
-    | "resize-left"
-    | "resize-right"
-    | "copy-move"
-    | "draw"
-    | "erase"
-    | "pan"
-    | "menu";
+    "empty" | "move" | "resize-left" | "resize-right" | "copy-move" | "draw" | "erase" | "menu";
 
 /**
  * 控制器行手势的种类。
@@ -148,8 +143,7 @@ export type MidiGesture =
     | (MidiGestureBase & { kind: "resize-right"; indices: readonly number[]; primaryIndex: number })
     | (MidiGestureBase & { kind: "copy-move"; indices: readonly number[]; primaryIndex: number })
     | (MidiGestureBase & { kind: "erase"; erased: Set<number> })
-    | (MidiGestureBase & { kind: "menu" })
-    | (MidiGestureBase & { kind: "pan"; panLeft: number; panTop: number });
+    | (MidiGestureBase & { kind: "menu"; marqueeMode: MarqueeMode });
 
 /** 控制器行手势的公共部分：一条曲线、一个写入通道、一份事件表。 */
 export interface MidiLaneGestureBase extends MidiGestureBase {

@@ -1,24 +1,13 @@
 /**
- * 片段边界（**不变量 I14：一个真值**）。
+ * MIDI 编辑器的**目标**（不变量 I14：一个真值）。
  *
- * > MIDI 编辑器画的那条竖线、越界判定、播放范围、时间轴上的矩形宽度、宿主 item
- * > 的右缘，是同一个数：`clip.lengthSec`。
+ * > 编辑器只编辑 Take。片段在工程里怎么摆、取多长、播几遍，全部由时间轴负责。
  *
- * # 旧实现为什么是错的
+ * 这个模块回答**唯一**一个问题："这个编辑器现在作用于哪一条 take？"
  *
- * 两个数互不投影：
- *
- * - `Clip.length_sec` —— 时间轴上的矩形宽度、播放区间、宿主 item 的 `D_LENGTH`；
- * - `MidiTakeData.length_sec` —— MIDI 编辑器画的那条竖线、越界判定、收口目标。
- *
- * 末端手柄改的是后者，而时间轴画的是前者；后端 `set_midi_take` 也不投影到
- * `clip.length_sec`。于是"拖了没反应"在独立 App 里是"只改了编辑器自己那条线"，
- * 在插件里更糟 —— 下一轮 `project_host_item_geometry_locked` 直接拿宿主的
- * `D_LENGTH` 把它覆盖回去。
- *
- * 现在这个模块回答**唯一**一个问题："这个编辑器现在作用于哪一段？"，答案里带着
- * 那条边界。`take.length_sec` 退回它本来的身份：**内容长度**（信息对话框、
- * 导出 SMF 的末事件、收口目标）。
+ * - 已绑定 MIDI 片段：目标是那条 take；`itemWindow` 只用于光标换算与鬼影裁切，
+ *   不参与画布长度、不参与编辑域、不暴露为可拖的边界。
+ * - 空编辑器：目标是一段**草稿 take**。它没有 clipId，第一次写入时才物化。
  *
  * # 为什么是判别联合而不是"一个袋子 + 四个可空字段"
  *
@@ -26,7 +15,6 @@
  * 没有工程域起点。写成联合之后，"草稿态下读 `clipId`"是编译错误，而不是一个
  * 悄悄落进 IPC 的 `null`。
  */
-
 import { clampMidiItemLength } from "../../../features/midiEditor/settings";
 import {
     resolveMidiDraftWindow,
@@ -37,19 +25,15 @@ import {
 /** 片段在 MIDI 编辑器里的角色。 */
 export type MidiItemRole = "midi_take" | "pitch_reference";
 
-/** 已绑定一个真实片段时的目标。 */
-export interface MidiItemTargetItem {
-    readonly kind: "item";
+/** 已绑定一个真实 take 时的目标。 */
+export interface MidiTakeTargetItem {
+    readonly kind: "take";
     readonly clipId: string;
     readonly takeId: string | null;
     readonly trackId: string;
     /** 工程域起点。 */
     readonly startSec: number;
-    /** **片段长度**（工程域；唯一边界，见 I14）。 */
-    readonly projectLengthSec: number;
-    /** @deprecated 读 `projectLengthSec`；保留别名只为逐点迁移。 */
-    readonly lengthSec: number;
-    /** 源域消费窗口（边界 / 越界 / 裁切 / 适配的唯一来源，见 I15）。 */
+    /** 只用于光标换算 / 鬼影裁切；不参与画布、不参与编辑域。 */
     readonly itemWindow: MidiItemWindow;
     readonly role: MidiItemRole;
     /** 能不能写（插件只读 / 非活动 take）。 */
@@ -57,27 +41,24 @@ export interface MidiItemTargetItem {
 }
 
 /**
- * 空编辑器里的**草稿片段**。
+ * 空编辑器里的**草稿 take**。
  *
  * 它没有 clipId —— 物化（第一次写入）时才真的建一个（见 `useMidiDraftItem`）。
- * 长度是"默认 4 小节"，让边界线、标尺与视口有一个真实的内容宽可用。
+ * 长度是"默认 4 小节"，让标尺与视口有一个真实的内容宽可用。
  */
-export interface MidiItemTargetDraft {
+export interface MidiTakeTargetDraft {
     readonly kind: "draft";
     readonly trackId: string | null;
-    readonly projectLengthSec: number;
-    /** @deprecated 读 `projectLengthSec`。 */
-    readonly lengthSec: number;
     /** 草稿窗口（源域与工程域同起点，0..length）。 */
     readonly itemWindow: MidiItemWindow;
     readonly role: "midi_take";
     readonly writable: boolean;
 }
 
-/** 编辑器当前作用于哪一段。 */
-export type MidiItemTarget = MidiItemTargetItem | MidiItemTargetDraft;
+/** 编辑器当前作用于哪一条 take。 */
+export type MidiTakeTarget = MidiTakeTargetItem | MidiTakeTargetDraft;
 
-/** 解析目标时需要的片段字段（只取边界需要的四个，便于纯函数单测）。 */
+/** 解析目标时需要的片段字段（只取窗口需要的字段，便于纯函数单测）。 */
 export interface MidiClipBoundary {
     readonly id: string;
     readonly trackId: string;
@@ -115,55 +96,14 @@ export function midiDraftLengthSec(barSec: number): number {
 }
 
 /**
- * 片段末端把手的**可用性**（`null` = 有把手且能拖）。
+ * 解析"编辑器现在作用于哪一条 take"。
  *
- * | 值 | 判据 | 界面 |
+ * | 绑定 | kind | 能写 |
  * |---|---|---|
- * | `host` | 宿主 / 只读 take 不允许写 | 有把手，禁用 + 一句"宿主不允许" |
- * | `loop` | 片段开了 Loop | **没有把手**（连禁用态都没有） |
- *
- * # 为什么 Loop 上干脆不画
- *
- * 这个把手改的是片段长度。非 Loop 片段上，长度 = 这条片段取用 take 的多长一段，
- * 那是内容侧的事，编辑器可以拖。
- *
- * Loop 片段上，同一个把手改的是「播几遍」：
- *
- * ```text
- * 长度 = 圈数 × 周期 / 速率
- * ```
- *
- * 「播几遍」是**放置**语义 —— 它只在这份 take 被放进片段之后才存在，作者是时间轴。
- * 编辑器既不提供「多播一遍」的控件，也不提供一句"请在时间轴上调整"：一个灰掉的
- * 把手加一句指路，仍然是把放置语义搬进了内容编辑（见方案 §16、§17）。
- *
- * 【为什么倒放仍然能拖】倒放的长度是「从 `sourceEndSec` 往回取多少」—— 仍然是
- * 「取用 take 的哪一段」，与 Loop 的「播几遍」不是同一类东西。
+ * | 有 MIDI 片段 | `take` | 宿主可写 且 take 不是只读 |
+ * | 有音频片段 / 无绑定 | `draft` | 宿主可写 |
  */
-export type MidiItemEndResizeBlock = "host" | "loop";
-
-/** 片段末端能不能拖；不能时给出原因。 */
-export function resolveItemEndResizeBlock(target: MidiItemTarget): MidiItemEndResizeBlock | null {
-    if (!target.writable) return "host";
-    if (target.itemWindow.loopEnabled) return "loop";
-    return null;
-}
-
-/**
- * 解析"编辑器现在作用于哪一段"。
- *
- * 四种绑定状态 → 两个分支：
- *
- * | 绑定 | kind | 边界 | 能写 |
- * |---|---|---|---|
- * | 有 MIDI 片段 | `item` | `clip.lengthSec` | 宿主可写 且 take 不是只读 |
- * | 有音频片段 | `draft` | 4 小节 | 宿主可写 |
- * | 无绑定 | `draft` | 4 小节 | 宿主可写 |
- *
- * "能写"与"有片段"从此正交 —— 旧实现把它们焊死在 `if (!snapshot) return` 里，
- * 于是空编辑器是一个只读海报。
- */
-export function resolveMidiItemTarget(args: {
+export function resolveMidiTakeTarget(args: {
     readonly clip: MidiClipBoundary | null;
     /** 这个片段的内容是不是 MIDI（音频片段不能当 MIDI 编辑器的主体）。 */
     readonly isMidiClip: boolean;
@@ -177,31 +117,28 @@ export function resolveMidiItemTarget(args: {
     readonly fallbackTrackId: string | null;
     /** 草稿长度（秒）；由 `midiDraftLengthSec` 给出。 */
     readonly draftLengthSec: number;
-}): MidiItemTarget {
+}): MidiTakeTarget {
     const { clip, draftLengthSec, fallbackTrackId, hostWritable, isMidiClip, role, takeId } = args;
     if (clip != null && isMidiClip) {
-        const projectLengthSec = clampMidiItemLength(clip.lengthSec);
+        const clipLengthSec = clampMidiItemLength(clip.lengthSec);
         const itemWindow = resolveMidiItemWindow({
             startSec: clip.startSec,
-            lengthSec: projectLengthSec,
+            lengthSec: clipLengthSec,
             sourceStartSec: clip.sourceStartSec ?? 0,
             sourceEndSec:
                 clip.sourceEndSec ??
-                (clip.sourceStartSec ?? 0) + projectLengthSec * (clip.playbackRate ?? 1),
+                (clip.sourceStartSec ?? 0) + clipLengthSec * (clip.playbackRate ?? 1),
             playbackRate: clip.playbackRate ?? 1,
             reversed: clip.reversed ?? false,
             loopEnabled: clip.loopEnabled ?? false,
             loopPeriodSec: clip.loopPeriodSec ?? null,
         });
         return {
-            kind: "item",
+            kind: "take",
             clipId: clip.id,
             takeId,
             trackId: clip.trackId,
             startSec: Math.max(0, clip.startSec),
-            // 边界来自 **clip**，不是 take —— 这就是 I14 的全部内容。
-            projectLengthSec,
-            lengthSec: projectLengthSec,
             itemWindow,
             role: role ?? "midi_take",
             writable: hostWritable && !args.takeReadonly,
@@ -212,8 +149,6 @@ export function resolveMidiItemTarget(args: {
         kind: "draft",
         // 有音频片段时，草稿落在它所在的轨道上（用户是在"这一轨"里工作）。
         trackId: clip?.trackId ?? fallbackTrackId,
-        projectLengthSec: draftLength,
-        lengthSec: draftLength,
         itemWindow: resolveMidiDraftWindow(draftLength),
         role: "midi_take",
         writable: hostWritable,

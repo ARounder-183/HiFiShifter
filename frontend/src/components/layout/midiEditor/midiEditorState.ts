@@ -641,24 +641,6 @@ export function lengthToNextNote(args: {
     });
 }
 
-/** 每枚音符的终点延到**片段末端**（受最小长度约束）。 */
-export function lengthToItemEnd(args: {
-    readonly notes: readonly MidiNote[];
-    readonly indices: readonly number[];
-    readonly minLengthSec: number;
-    readonly itemEndSec: number;
-}): MidiNote[] {
-    const indices = normalizeIndices(args.indices, args.notes.length);
-    if (indices.length === 0) return args.notes.slice();
-    const minLength = Math.max(1e-3, Number(args.minLengthSec) || 1e-3);
-    const itemEnd = Number.isFinite(args.itemEndSec) ? args.itemEndSec : 0;
-    const selected = new Set(indices);
-    return args.notes.map((note, index) => {
-        if (!selected.has(index)) return note;
-        return { ...note, endSec: Math.max(note.startSec + minLength, itemEnd) };
-    });
-}
-
 // ── 变换（P2）────────────────────────────────────────────────────────
 /*
  * 三个变换都只改"写进后端的字段"（起点 / 终点 / 力度），且都保持表长不变 ——

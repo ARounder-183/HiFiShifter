@@ -59,6 +59,8 @@ export interface MidiDialogHostProps extends MidiText {
     readonly patchSettings: (patch: Partial<MidiEditorSettings>) => void;
     readonly scaleHighlightAlways: boolean;
     readonly toggleScaleHighlight: () => void;
+    readonly showMidiLayer: boolean;
+    readonly onToggleMidiLayer: () => void;
     readonly preview: MidiPreviewSettings | null;
     readonly isDark: boolean;
     readonly applyPreview: (draft: MidiPreviewSettings) => void;
@@ -143,6 +145,8 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
                     patchSettings={props.patchSettings}
                     scaleHighlightAlways={props.scaleHighlightAlways}
                     toggleScaleHighlight={props.toggleScaleHighlight}
+                    showMidiLayer={props.showMidiLayer}
+                    onToggleMidiLayer={props.onToggleMidiLayer}
                     onClose={close}
                     t={t}
                     tVars={tVars}

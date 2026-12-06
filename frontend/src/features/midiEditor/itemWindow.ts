@@ -90,33 +90,10 @@ export function resolveMidiItemWindow(input: MidiItemWindowInput): MidiItemWindo
 }
 
 /**
- * 同一个窗口、换一个工程长度（拖动末端手柄的草稿）。
- *
- * 【为什么必须走这里】拖动时"视觉末端"是源域的，而提交值是工程长度。让每个
- * 消费者自己算 `sourceStart + length × rate` 就等于把 Rust 的窗口公式复制到
- * 三处 —— 反向 / 循环片段上必然有一处漏掉分支。
- */
-export function withWindowLength(window: MidiItemWindow, lengthSec: number): MidiItemWindow {
-    return resolveMidiItemWindow({
-        startSec: window.projectStartSec,
-        lengthSec,
-        sourceStartSec: window.sourceStartSec,
-        sourceEndSec: window.sourceEndSec,
-        playbackRate: window.playbackRate,
-        reversed: window.reversed,
-        loopEnabled: window.loopEnabled,
-        loopPeriodSec: window.loopPeriodSec,
-    });
-}
-
-/**
  * 同一个窗口、换一个源域右缘（拖循环括号改周期的草稿）。
  *
- * 【为什么与 `withWindowLength` 分开而不是合成一个 "withWindow(patch)"】
- * 两个草稿改的是**两个不同的数**，而且在 Loop 片段上它们互不投影：
- * 长度是工程域（播多久），源右缘是源域（一份内容多长）。合成一个通用 patch
- * 就等于允许"顺手改第三个字段"，而那个字段在三种方向 / 循环模式下的语义
- * 各不相同 —— 窗口的每一次重算都必须走 `resolveMidiItemWindow` 这一条。
+ * 只换源域右缘，不动工程长度：窗口的每一次重算都必须走
+ * `resolveMidiItemWindow` 这一条。
  */
 export function withWindowSourceEnd(window: MidiItemWindow, sourceEndSec: number): MidiItemWindow {
     return resolveMidiItemWindow({

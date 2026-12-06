@@ -22,6 +22,7 @@ import { timeToFrame } from "../utils";
 import { getCaptureBandsAt } from "../../../../features/capture/captureRange";
 import { resolvePanelRenderViewport } from "../kernel/viewportSource";
 import { publishRenderViewport } from "./renderViewport";
+import { resolvePianoRollSurfaceFrame } from "../../../../features/midiEditor/projection/surfaceFrame";
 import { resolvePlayheadRgba } from "./panelHelpers";
 import type { ModelDeps } from "./modelDeps";
 import { resolveParamBlockFrameView } from "../paramBlockFrame";
@@ -145,6 +146,13 @@ export function drawPianoRollFrame(deps: DrawFrameDeps): void {
         editParam === "pitch"
             ? pitchViewRef.current
             : (paramViewsRef.current[editParam] ?? pitchViewRef.current);
+    const surfaceFrame = resolvePianoRollSurfaceFrame({
+        axis: drawAxis,
+        pitchAxis: { mode: "absolute", valueCenter: valueView.center, valueSpan: valueView.span },
+        widthPx: viewSizeRef.current.w,
+        heightPx: viewSizeRef.current.h,
+        dpr,
+    });
     publishRenderViewport({
         param: editParam,
         pxPerSec: viewport.pxPerSec,
@@ -154,6 +162,7 @@ export function drawPianoRollFrame(deps: DrawFrameDeps): void {
         valueCenter: valueView.center,
         valueSpan: valueView.span,
         dpr,
+        surfaceFrame,
     });
     // 曲线图层（阶段 3）：每帧重建描述符列表。
     //

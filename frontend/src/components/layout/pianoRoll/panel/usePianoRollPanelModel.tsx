@@ -4836,6 +4836,8 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         setMidiDialogSelection,
         setMidiPath,
         setParamView,
+        setPitchView,
+        setParamViewport,
         setSelectionUi,
         store,
         vibratoBaseline,

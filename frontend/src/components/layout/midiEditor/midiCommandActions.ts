@@ -72,7 +72,6 @@ import {
     applyMidiOpsLocally,
     buildOpsForNextNotes,
     indicesByChannel,
-    lengthToItemEnd as lengthToItemEndNotes,
     lengthToNextNote,
     minNoteLengthSec,
     planDrawNote,
@@ -89,7 +88,7 @@ import { handleAt, type MidiNoteHandle } from "./midiNoteIdentity";
 import { latchSnap, type MidiSnapLatch } from "./midiSnapLatch";
 import { stretchNotes, type MidiTimeStretchAnchor } from "./midiTimeStretch";
 import type { MidiEditCommand } from "./midiCommandSpecs";
-import type { MidiItemTarget } from "./midiItemTarget";
+import type { MidiTakeTarget } from "./midiItemTarget";
 import type { MidiItemWindow } from "../../../features/midiEditor/itemWindow";
 import { resolveTakeExtent } from "../../../features/midiEditor/takeExtent";
 import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
@@ -118,9 +117,7 @@ export interface MidiCommandContext {
      * 【为什么命令层要它】"收口到内容"改的是**片段长度**；改它必须知道 clipId。
      * 草稿态下没有 clipId，这条命令就什么都不做（物化之后才成立）。
      */
-    readonly itemTarget: MidiItemTarget;
-    /** 改片段长度（唯一入口；与时间轴拖右缘同一个提交）。 */
-    readonly setItemLength: (lengthSec: number) => void;
+    readonly itemTarget: MidiTakeTarget;
     readonly takeId: string;
     readonly snapshotRef: React.MutableRefObject<MidiTakeSnapshot | null>;
     readonly pendingRef: React.MutableRefObject<
@@ -166,14 +163,10 @@ export interface MidiCommandContext {
     readonly grid: MidiMusicalGrid;
     /** 新音符默认长度的时值网格（按落点所在段换算，见 `planDrawNote`）。 */
     readonly noteLengthGrid: MidiMusicalGrid;
-    /** 片段工程长度（显示 / 收口）。 */
-    readonly lengthSec: number;
     /** 片段源域窗口（边界 / 越界 / fit 的唯一来源）。 */
     readonly itemWindow: MidiItemWindow;
     /** 片段源域边界（plan* 的唯一入参）。 */
     readonly itemBounds: MidiItemBounds;
-    /** 工程一小节秒数（草稿收口 / Page 步进）。 */
-    readonly barSec: number;
     /** 按段音阶（量化到音阶用）。 */
     readonly scaleSegments: readonly MidiScaleSegment[];
     /** take 的音乐 BPM（SMF 往返的 fallback）。 */
@@ -368,54 +361,6 @@ export async function stretchSelection(
     });
     if (!next) return;
     await commitNotes(ctx, next, indices);
-}
-
-/**
- * 把**片段长度**收到内容的最后结束时间。
- *
- * 【为什么不再发 `set_length`】`set_length` 改的是 take 的**内容长度**，而时间轴
- * 上的矩形宽度、播放区间、宿主 item 的 `D_LENGTH` 都由 `clip.lengthSec` 决定。
- * 旧实现"收口"之后片段宽度纹丝不动 —— 用户看到的是"点了没反应"（I14）。
- */
-export async function fitLengthToContent(ctx: MidiCommandContext) {
-    const { barSec, baseNotes, itemTarget, itemWindow, setItemLength } = ctx;
-    if (itemTarget.kind === "draft") {
-        /*
-         * 草稿：长度就是"内容末端 + 一小节"。这里**不再**取 max(当前长度, …) ——
-         * 那会让"收口到内容"在草稿态只会变长，永远收不回来（F-07）。
-         */
-        const base = baseNotes();
-        const maxEnd = base.reduce(
-            (max, note) => Math.max(max, note.endSec),
-            itemWindow.sourceStartSec,
-        );
-        setItemLength(maxEnd + barSec);
-        return;
-    }
-    const rate = Math.max(1e-9, itemWindow.playbackRate);
-    /*
-     * 两种模式各有定义。
-     *
-     * | 模式 | 收口到 |
-     * |---|---|
-     * | 正放 | 内容最晚结束时间 |
-     * | 倒放 | 内容最早开始时间（工程末端在源窗口左缘，见 I23） |
-     *
-     * 【Loop 片段为什么不收口】在 Loop 上"长度"就是"播几遍" —— 那是**放置**语义，
-     * 作者是时间轴。编辑器不承载循环，也就不提供"改成刚好播一遍"这个动作：两个入口
-     * （末端把手、菜单里的"收口到内容"）在 Loop 片段上根本不出现（`itemResizable`）。
-     * 这里再拦一次，只是让"直接调用"同样落空 —— 不写长度、也不弹提示，因为编辑器
-     * 里没有第二个地方能完成它。
-     */
-    if (itemWindow.loopEnabled) return;
-    const base = baseNotes();
-    if (base.length === 0) return;
-    const minStart = base.reduce((min, note) => Math.min(min, note.startSec), Infinity);
-    const maxEnd = base.reduce((max, note) => Math.max(max, note.endSec), -Infinity);
-    const length = itemWindow.reversed
-        ? (itemWindow.sourceEndSec - minStart) / rate
-        : (maxEnd - itemWindow.sourceStartSec) / rate;
-    setItemLength(length);
 }
 
 export async function copySelectionAsSmf(ctx: MidiCommandContext) {
@@ -1176,19 +1121,6 @@ export function lengthToNext(ctx: MidiCommandContext): void {
     const indices = lengthToolScope(ctx);
     if (indices.length === 0) return;
     const next = lengthToNextNote({
-        notes: base,
-        indices,
-        minLengthSec: minNoteLengthSec(ctx.grid.minStepSecAt(ctx.itemWindow.sourceStartSec)),
-        itemEndSec: ctx.itemBounds.endSec,
-    });
-    void commitNotes(ctx, next, indices);
-}
-
-export function lengthToItemEnd(ctx: MidiCommandContext): void {
-    const base = ctx.baseNotes();
-    const indices = lengthToolScope(ctx);
-    if (indices.length === 0) return;
-    const next = lengthToItemEndNotes({
         notes: base,
         indices,
         minLengthSec: minNoteLengthSec(ctx.grid.minStepSecAt(ctx.itemWindow.sourceStartSec)),

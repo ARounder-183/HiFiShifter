@@ -44,7 +44,6 @@ import {
     deleteSelected as deleteSelectedImpl,
     duplicateSelected as duplicateSelectedImpl,
     exportMidi as exportMidiImpl,
-    fitLengthToContent as fitLengthToContentImpl,
     insertNotesAt as insertNotesAtImpl,
     joinSelected as joinSelectedImpl,
     nudgeSelected as nudgeSelectedImpl,
@@ -116,8 +115,6 @@ export interface MidiCommandsApi {
     ) => MidiNote;
     /** 把选区时间伸缩到 `percent`（10–400）。 */
     readonly stretchSelection: (percent: number, anchor: MidiTimeStretchAnchor) => Promise<void>;
-    /** 把片段长度收口到内容的最后结束时间。 */
-    readonly fitLengthToContent: () => Promise<void>;
     /** 复制选区为 SMF（系统剪贴板）。 */
     readonly copySelectionAsSmf: () => Promise<void>;
     /** 从系统剪贴板粘贴 SMF。 */
@@ -192,7 +189,6 @@ export function useMidiCommands(ctx: MidiCommandContext): MidiCommandsApi {
                 createNoteAtImpl(contextRef.current, sec, pitch, endSec, latch),
             stretchSelection: (percent, anchor) =>
                 stretchSelectionImpl(contextRef.current, percent, anchor),
-            fitLengthToContent: () => fitLengthToContentImpl(contextRef.current),
             copySelectionAsSmf: () => copySelectionAsSmfImpl(contextRef.current),
             pasteFromSmf: () => pasteFromSmfImpl(contextRef.current),
             runCommand: (command: MidiEditCommand, payload?: string | number, fromMenu = false) => {

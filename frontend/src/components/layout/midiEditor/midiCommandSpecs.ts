@@ -26,7 +26,6 @@
 import type { MessageKey } from "../../../i18n/messages";
 import type { ActionId } from "../../../features/keybindings/types";
 import type { GridSize } from "../../../features/session/sessionTypes";
-import { setTimelineSnapSettings } from "../../../features/session/sessionSlice";
 import {
     invertScopedSelection,
     scopedSelection,
@@ -59,7 +58,6 @@ import {
     duplicateSelected,
     exportMidi,
     exportSelectionMidi,
-    fitLengthToContent,
     hideUnselectedChannels,
     importMidiFile,
     insertNotesAt,
@@ -81,7 +79,6 @@ import {
     nudgeStepSec,
     openHostEditor,
     pasteAnchorSec,
-    lengthToItemEnd,
     lengthToNext,
     seekByGridStep,
     pasteFromSmf,
@@ -225,14 +222,6 @@ export interface MidiCommandState {
      * 的常量 —— 那不是"设值"，是"破坏"。因此弯音行**没有**这个盒子。
      */
     readonly laneBend: boolean;
-    /**
-     * 片段末端能不能改长度（倒放 / Loop / 只读时为 false）。
-     *
-     * 只有"收口到内容"读它：那是一条改 `clip.lengthSec` 的命令，而倒放片段的
-     * 工程末端对应源窗口右缘、Loop 片段的长度只是裁剪窗（与末端手柄同一判据，
-     * 见 `resolveItemEndResizeBlock`）。
-     */
-    readonly itemResizable: boolean;
     readonly t: (key: MessageKey) => string;
 }
 
@@ -304,9 +293,7 @@ export type MidiEditCommand =
     | "seekByGridLeft"
     | "seekByGridRight"
     | "lengthToNext"
-    | "lengthToItemEnd"
     | "timeStretch"
-    | "fitLength"
     | "copySmf"
     | "pasteSmf"
     | "importMidiFile"
@@ -333,7 +320,6 @@ export type MidiEditCommand =
     | "zoomToFit"
     | "fitPitchRange"
     | "toggleGhosts"
-    | "toggleMidiLayer"
     | "hideUnselectedChannels"
     | "showAllChannels"
     | "pitchSourceEnabled"
@@ -604,27 +590,6 @@ export const MIDI_COMMANDS = {
         disabled: noSelection,
         run: (ctx) => ctx.dialogs.open("timeStretch"),
     },
-    /*
-     * 收口到内容。
-     *
-     * 【为什么 group 是 structure 而 submenu 是 transform】它改的是**片段边界**，
-     * 不是音符 —— 与"分割 / 连接"同一类事。于是同一个 `{ kind: "commands", group:
-     * "structure" }` 槽位在音符菜单里产出"分割 / 连接"（本命令有 submenu，被跳过），
-     * 在空白菜单里产出"收口到内容"（分割 / 连接不在空白菜单）。**一个组、两个表面、
-     * 零条重复声明**。
-     */
-    fitLength: {
-        group: "structure",
-        labelKey: "midi_fit_length",
-        surfaces: ["noteMenu", "emptyMenu"],
-        submenu: "transform",
-        visible: writeOnly,
-        // Loop 片段上"长度"= 圈数，是放置语义（与末端手柄同一判据）。
-        disabled: (state) => !state.itemResizable,
-        run: (ctx) => {
-            void fitLengthToContent(ctx);
-        },
-    },
     copySmf: {
         group: "file",
         labelKey: "midi_copy_smf",
@@ -725,15 +690,6 @@ export const MIDI_COMMANDS = {
         visible: writeOnly,
         disabled: (state) => state.noteCount === 0,
         run: (ctx) => lengthToNext(ctx),
-    },
-    lengthToItemEnd: {
-        group: "transform",
-        labelKey: "midi_length_to_item_end",
-        surfaces: ["noteMenu"],
-        submenu: "transform",
-        visible: writeOnly,
-        disabled: (state) => state.noteCount === 0,
-        run: (ctx) => lengthToItemEnd(ctx),
     },
     velocityScale: {
         group: "value",
@@ -1037,21 +993,6 @@ export const MIDI_COMMANDS = {
         submenu: "view",
         run: (ctx) => showAllChannels(ctx),
     },
-    toggleMidiLayer: {
-        group: "view",
-        labelKey: "midi_show_notes_in_param_editor",
-        surfaces: ["emptyMenu"],
-        submenu: "view",
-        checked: (state) => state.view.showMidiLayer,
-        run: (ctx) => {
-            ctx.dispatch(
-                setTimelineSnapSettings({
-                    showMidiNotesInParamEditor: !ctx.timelineSnap.showMidiNotesInParamEditor,
-                }),
-            );
-        },
-    },
-
     // ── 音高来源（I20）──────────────────────────────────────────
     /*
      * 【为什么是"来源"而不是"角色"】来源是内容上的一个**可选派生**：一条 take

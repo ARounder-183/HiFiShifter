@@ -28,24 +28,17 @@ import { Flex, Box } from "@radix-ui/themes";
 
 import { BackgroundGrid, TimeRuler } from "../timeline";
 import { timeRulerHeightPx } from "../timeline/rulerHeight";
-import {
-    AXIS_W,
-    MIDI_TIME_RANGE_BAND_PX,
-    PARAM_EDITOR_BOTTOM_BAR_PX,
-} from "../pianoRoll/constants";
+import { AXIS_W, PARAM_EDITOR_BOTTOM_BAR_PX } from "../pianoRoll/constants";
 import { attachDomScrollbar, syncDomScrollbar } from "../shared/domScrollbar";
 import { useNonPassiveWheel } from "../../../utils/useNonPassiveWheel";
 import { useAppSelector } from "../../../app/hooks";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { MidiEditorKeys } from "./MidiEditorKeys";
 import { MidiEditorNotesCanvas, type MidiNotesCanvasData } from "./MidiEditorNotesCanvas";
+import { MidiMarqueeOverlay } from "./MidiMarqueeOverlay";
 import { MidiLaneLabel } from "./MidiLaneLabel";
 import { MidiLaneStack } from "./MidiLaneStack";
 import { MidiNoteInspectorRail } from "./MidiNoteInspectorRail";
-import { MidiItemBoundary } from "./MidiItemBoundary";
-import { MidiItemEndBand } from "./MidiItemEndBand";
-import { withWindowLength } from "../../../features/midiEditor/itemWindow";
-import { resolveItemEndResizeBlock } from "./midiItemTarget";
 import { midiScrollbarGeometry } from "./midiScrollbar";
 import { maxScrollLeftPx, maxScrollTopPx } from "./midiViewport";
 import {
@@ -96,11 +89,10 @@ export function MidiEditorArea({
         onCanvasDoubleClick,
         onCanvasContextMenu,
         onRulerPointerDown,
-        onTimeRangePointerDown,
         seekClipEdge,
     } = roll;
 
-    const { t, tf, tVars } = useI18n();
+    const { t, tf } = useI18n();
     const tempoMap = editorTempoMap;
     const tempoMapVisible = useAppSelector((state) => state.session.tempoMapVisible);
     const timelineSnap = useAppSelector((state) => state.session.timelineSnap);
@@ -192,63 +184,6 @@ export function MidiEditorArea({
     /** 控制器行里的播放头竖线（与卷帘同一条，见 MidiEditorLane）。 */
     const lanePlayheadRef = React.useRef<HTMLDivElement | null>(null);
     const visualPlayheadSecRef = React.useRef(0);
-    /**
-     * 片段末端的**拖动草稿**（`null` = 没有在拖）。
-     *
-     * 【为什么是 ref 而不是 state】拖动期间每帧都要改：边界线与末端手柄都得跟着动。
-     * 走 React 等于每个 pointermove 一次全树重渲染 —— 与"手势期间不碰 React"这条
-     * 硬约束直接冲突。
-     */
-    const itemEndDraftRef = React.useRef<number | null>(null);
-    /*
-     * 边界读数：草稿优先，否则就是 **clip 的长度**。
-     *
-     * 【为什么不再有"等回读"的乐观层】`set_clip_state` 的 `pending` reducer 会
-     * 立刻把 `clip.lengthSec` 写成提交值（`applyOptimisticClipState`），因此
-     * `roll.lengthSec` 在下一个渲染就已经是新值。旧实现另存一份"已提交值"，
-     * 它的清空条件是"回读追上提交值" —— 一旦提交失败，那个值就永久挡住真实长度。
-     */
-    const readItemWindow = React.useCallback(() => {
-        const base = roll.itemWindow;
-        return itemEndDraftRef.current == null
-            ? base
-            : withWindowLength(base, itemEndDraftRef.current);
-    }, [roll.itemWindow]);
-    const setItemEndDraft = React.useCallback(
-        (lengthSec: number | null) => {
-            itemEndDraftRef.current = lengthSec;
-            viewportApi.kernel.requestFrame();
-        },
-        [viewportApi.kernel],
-    );
-    /** 一次拖动 / 一次按键 = 一条 `set_clip_state` = 一个撤销单元。 */
-    const commitItemEnd = React.useCallback(
-        (lengthSec: number) => roll.setItemLength(lengthSec),
-        [roll],
-    );
-    /** 草稿态（还没有实体片段）：边界线画虚线。 */
-    const readIsDraftItem = React.useCallback(
-        () => roll.itemTarget.kind === "draft",
-        [roll.itemTarget],
-    );
-    /*
-     * 末端把手的可用性。
-     *
-     * 【判据只有一个】`resolveItemEndResizeBlock`（菜单的"收口到内容"读同一份）：
-     * "能不能拖"与"为什么不能拖"因此不可能分叉。
-     *
-     * 【Loop 片段为什么不是"禁用"】这个把手改的是**片段长度**。在非 Loop 片段上，
-     * 长度 = "取用 take 的多长一段"，那是内容侧的事；在 Loop 片段上，长度 =
-     * "播几遍"，那是放置侧的事 —— 编辑器不承载循环，所以这里**没有**这个控件，
-     * 也没有一句指向时间轴的说明（见下方渲染处的注释）。
-     */
-    const itemEndBlock = React.useMemo(
-        () => resolveItemEndResizeBlock(roll.itemTarget),
-        [roll.itemTarget],
-    );
-    const itemEndTooltip = t("midi_item_end_tooltip");
-    const itemEndDisabledTooltip = t("midi_item_end_disabled");
-
     /*
      * 选区数量的 dev 出口：验收脚本要在不读 React 内部状态的情况下确认
      * [ / ] 真的改变了选择。只写 dataset，不参与绘制。
@@ -394,7 +329,6 @@ export function MidiEditorArea({
             audibleChannels: roll.preview?.channels ?? 0xffff,
             colors,
             showGhosts: midiSettings.showGhosts,
-            readMarquee: () => marqueeRef.current,
             readSnapGuide: () => snapGuideRef.current,
             channelPaint,
             /*
@@ -433,7 +367,6 @@ export function MidiEditorArea({
             timeContext.bpm,
             ghostNotes,
             isDark,
-            marqueeRef,
             midiSettings.showChannelBadge,
             midiSettings.showGhosts,
             roll.quantizePreview,
@@ -463,7 +396,11 @@ export function MidiEditorArea({
     const onScrollerKeyDown = React.useCallback(
         (event: React.KeyboardEvent<HTMLDivElement>) => {
             const view = readViewport();
-            const maxLeft = maxScrollLeftPx(view.pxPerSec, roll.lengthSec, view.viewportWidthPx);
+            const maxLeft = maxScrollLeftPx(
+                view.pxPerSec,
+                roll.contentLengthSec,
+                view.viewportWidthPx,
+            );
             /*
              * 按住「移动播放头」修饰键（`modifier.transportSeek`，默认 Ctrl / ⌘）。
              *
@@ -590,31 +527,6 @@ export function MidiEditorArea({
                 style={{ paddingBottom: PARAM_EDITOR_BOTTOM_BAR_PX }}
             >
                 <div className="relative shrink-0" data-hs-midi-ruler>
-                    {/*
-                     * 时间范围拖动带（M-02）：标尺顶部 6px。
-                     *
-                     * 【为什么必须压在标尺上】标尺其余部分已经是"按住拖 = 播放头
-                     * 跟随"，范围拖动只能占一条专用带；而这条带同时就是范围自身的
-                     * 视觉（顶部 6px band），看到哪就能拖哪。
-                     */}
-                    <div
-                        data-hs-midi-time-range-band
-                        /*
-                         * 【为什么是 `separator` 而不是 `aria-hidden`】它是一条**可拖动的
-                         * 分隔**（把编辑范围切成一段），不是装饰。`aria-hidden` 让读屏
-                         * 完全不知道这里有一条能改变命令作用域的手势带 —— 而那正是它
-                         * 此前"没人发现"的另一半原因（看不见 + 念不到）。
-                         */
-                        role="separator"
-                        aria-label={t("midi_time_range_band")}
-                        data-tooltip={t("midi_time_range_band_hint")}
-                        className="absolute inset-x-0 top-0 z-20 cursor-crosshair"
-                        /* 高度由 CSS 拥有（悬停要长高 2px，行内样式会压住它）。 */
-                        style={{
-                            ["--hs-midi-range-band-h" as string]: `${MIDI_TIME_RANGE_BAND_PX}px`,
-                        }}
-                        onPointerDown={(event) => onTimeRangePointerDown(event)}
-                    />
                     <TimeRuler
                         scrollLeft={viewportApi.viewport.scrollLeftPx}
                         scrollLeftLive={viewportApi.readScrollLeft}
@@ -653,45 +565,6 @@ export function MidiEditorArea({
                         timelineSnap={timelineSnap}
                         fallbackDenominator={project.timeSignatureDenominator}
                     />
-                    {/*
-                     * 片段末端命中带：只在**非 Loop** 片段上出现（判据见 `itemEndBlock`）。
-                     *
-                     * 【为什么 Loop 片段上连禁用态都没有】这个把手改的是片段长度。在
-                     * 非 Loop 片段上，长度 = "取用 take 的多长一段"，那是内容侧的事；
-                     * 在 Loop 片段上，长度 = "播几遍"，那是放置侧的事 —— 作者是时间轴。
-                     * 留一个灰掉的把手加一句"请在时间轴上调整"，等于在编辑器里立一块
-                     * 指向别处的牌子：用户要学会的不是"这里能做什么"，而是"这里为什么
-                     * 不能"。所以它**不存在**。
-                     */}
-                    {itemEndBlock === "loop" ? null : (
-                        <MidiItemEndBand
-                            readViewport={readViewport}
-                            readItemWindow={readItemWindow}
-                            onDraft={setItemEndDraft}
-                            onCommit={commitItemEnd}
-                            onReset={() => {
-                                void roll.fitLengthToContent();
-                            }}
-                            onReadout={(anchor, lengthSec) => {
-                                roll.readout.showPointer(anchor, [
-                                    tVars("midi_readout_length_value", {
-                                        label: t("midi_readout_length"),
-                                        value: roll.readoutDuration(lengthSec),
-                                    }),
-                                ]);
-                            }}
-                            onReadoutEnd={() => roll.readout.hidePointer()}
-                            subscribePaint={subscribePaint}
-                            projectGrid={roll.projectGrid}
-                            snapEnabled={roll.snapEnabled}
-                            label={t("midi_item_end")}
-                            tooltip={itemEndTooltip}
-                            disabledTooltip={itemEndDisabledTooltip}
-                            canResize={itemEndBlock === null}
-                            isNoSnap={roll.isNoSnapEvent}
-                            formatLength={roll.readoutDuration}
-                        />
-                    )}
                 </div>
 
                 {/*
@@ -791,15 +664,6 @@ export function MidiEditorArea({
                                     ticks={viewportApi.timelineTicks}
                                     sticky
                                 />
-                                {/* 片段边界：越界暗区 + 1 物理像素竖线。挂在网格之上、音符之下。 */}
-                                <MidiItemBoundary
-                                    readViewport={readViewport}
-                                    readItemWindow={readItemWindow}
-                                    readIsDraft={readIsDraftItem}
-                                    colors={colors}
-                                    viewportBus={viewportApi.bus}
-                                    subscribePaint={subscribePaint}
-                                />
                                 <MidiEditorNotesCanvas
                                     data={canvasData}
                                     readViewport={readViewport}
@@ -809,6 +673,11 @@ export function MidiEditorArea({
                                     onPointerLeave={onCanvasPointerLeave}
                                     onDoubleClick={onCanvasDoubleClick}
                                     onContextMenu={onCanvasContextMenu}
+                                />
+                                <MidiMarqueeOverlay
+                                    marqueeRef={marqueeRef}
+                                    readViewport={readViewport}
+                                    subscribePaint={subscribePaint}
                                 />
                                 <MidiPlayheadOverlay
                                     readViewport={readViewport}

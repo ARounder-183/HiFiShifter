@@ -21,7 +21,7 @@ import type React from "react";
 import type { MidiEditOp, MidiNote } from "../../../features/midiEditor/types";
 import type { MidiEditorSettings } from "../../../features/midiEditor/settings";
 import type { MessageKey } from "../../../i18n/messages";
-import { isModifierActive } from "../../../features/keybindings/keybindingsSlice";
+import { firstBinding, isModifierActive } from "../../../features/keybindings/keybindingsSlice";
 import type { Keybinding } from "../../../features/keybindings/types";
 import { midiToLabel } from "../pianoRoll/utils";
 import type { MidiEditorViewportApi } from "./useMidiViewportState";
@@ -56,6 +56,7 @@ import type { MidiViewport } from "./midiViewport";
 import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 import type { MidiItemBounds } from "./midiItemBounds";
 import { withMidiSnapTargets } from "../../../features/midiEditor/snapTargets";
+import { installMarqueeModeCycler } from "../../../features/selection/marqueeModeCycler";
 
 /**
  * 手势层需要的全部句柄。
@@ -90,7 +91,7 @@ export interface MidiGestureContext {
         gesture: MidiGestureBase,
         indices: ReadonlySet<number>,
     ) => void;
-    readonly updateMarqueePreview: (gesture: MidiGestureBase, current: MidiContentPoint) => void;
+    readonly updateMarqueePreview: (gesture: MidiGesture, current: MidiContentPoint) => void;
     readonly selectAgainst: (
         table: readonly MidiNote[],
         indices: readonly number[],
@@ -153,6 +154,10 @@ export interface MidiGestureContext {
      * 的原因（D-03）。
      */
     readonly applyCursor: (next: MidiCursor, canvas: HTMLCanvasElement | null) => void;
+    /** 键位表：框选模式的快捷键入口要用它。 */
+    readonly keybindings: Readonly<Record<string, readonly Keybinding[]>>;
+    /** 框选模式的安装/卸载句柄（收口统一 dispose）。 */
+    readonly marqueeCyclerRef: React.RefObject<(() => void) | null>;
 }
 
 /** 一条手势的三个入口。 */
@@ -470,20 +475,8 @@ function eraseMove(
     ctx.repaint();
 }
 
-/** 平移：用**绝对**位置写入（相对累加会在指针回到原点时回不到原点）。 */
-function panMove(gesture: MidiGestureOf<"pan">, ctx: MidiGestureContext): void {
-    ctx.viewportRef.current.scrollToPx(
-        gesture.panLeft - (gesture.lastX - gesture.startX),
-        gesture.panTop - (gesture.lastY - gesture.startY),
-    );
-}
-
 /** 框选（含右键拖动）：手势期间**不碰 React**，只更新预览 ref 并请求一帧。 */
-function marqueeMove(
-    gesture: MidiGestureBase,
-    ctx: MidiGestureContext,
-    point: MidiContentPoint,
-): void {
+function marqueeMove(gesture: MidiGesture, ctx: MidiGestureContext, point: MidiContentPoint): void {
     ctx.updateMarqueePreview(gesture, point);
 }
 
@@ -519,8 +512,22 @@ function collapseSelectionOnDrag(
  * 【为什么要传画布】`applyCursor` 对 null 直接返回 —— 旧实现传 null，等于
  * 什么都没做（D-03）。捕获指针的那块画布才是有光标的那一块。
  */
-function beginRightDrag(gesture: MidiGestureBase, ctx: MidiGestureContext): void {
+function beginRightDrag(gesture: MidiGesture, ctx: MidiGestureContext): void {
     ctx.applyCursor("crosshair", gesture.captureTarget);
+    if (gesture.kind !== "menu") return;
+    ctx.marqueeCyclerRef.current?.();
+    ctx.marqueeCyclerRef.current = installMarqueeModeCycler({
+        cycleKeybinding: firstBinding(ctx.keybindings["selection.cycleMarqueeMode"]),
+        fineAdjust: ctx.kbFineAdjust,
+        getMode: () => (gesture.kind === "menu" ? gesture.marqueeMode : "normal"),
+        setMode: (mode) => {
+            if (gesture.kind !== "menu") return;
+            gesture.marqueeMode = mode;
+            const current = ctx.marqueeRef.current;
+            if (current) ctx.marqueeRef.current = { ...current, mode };
+        },
+        onChanged: () => ctx.repaint(),
+    });
 }
 
 /**
@@ -535,6 +542,7 @@ export const MIDI_GESTURE_TABLE = {
         onRelease: (gesture, ctx) => releaseAsBlankClick(gesture, ctx),
     },
     draw: {
+        onDragStart: (gesture, ctx) => ctx.applyCursor("crosshair", gesture.captureTarget),
         onMove: (gesture, ctx, point, event) => drawMove(gesture, ctx, point, event),
         onRelease: (gesture, ctx) => {
             if (!gesture.dragging) {
@@ -639,10 +647,5 @@ export const MIDI_GESTURE_TABLE = {
             }
             ctx.repaint();
         },
-    },
-    pan: {
-        onMove: (gesture, ctx) => panMove(gesture, ctx),
-        // 光标复位不在这里：收口统一做（否则平移结束后会停在 grabbing，D-03）。
-        onRelease: (_gesture, ctx) => ctx.repaint(),
     },
 } satisfies { readonly [K in MidiGesture["kind"]]: MidiGestureHandler<MidiGestureOf<K>> };

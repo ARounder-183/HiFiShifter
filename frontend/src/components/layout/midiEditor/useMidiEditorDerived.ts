@@ -30,9 +30,7 @@ import type { Keybinding } from "../../../features/keybindings/types";
 import { firstBinding, formatKeybinding } from "../../../features/keybindings/keybindingsSlice";
 import {
     createMidiMusicalGrid,
-    createMidiProjectGrid,
     type MidiMusicalGrid,
-    type MidiProjectGrid,
 } from "../../../features/midiEditor/musicalGrid";
 import { buildScaleSegments, effectiveScaleAtSec } from "../../../utils/tempoMap";
 import { scalePitchClassesAt as pitchClassesInSegments } from "../../../features/midiEditor/scaleTools";
@@ -43,7 +41,6 @@ import { MIDI_COMMAND_ACTION_IDS } from "./midiMenuModel";
 import { buildTempoMapFromTake, takeBeatsPerBar } from "./midiTimeMapping";
 import { resolveScaleNotes, snapToScale, type ScaleLike } from "../../../utils/musicalScales";
 import { resolveMidiEditorColors, type MidiEditorColors } from "./midiEditorColors";
-import type { MidiItemTarget } from "./midiItemTarget";
 import {
     formatCursorTime,
     formatDurationUnit,
@@ -61,7 +58,6 @@ export interface MidiEditorDerivedArgs {
      * 而时间轴画的是 `clip.lengthSec`。两者互不投影 —— 拖末端手柄改的永远是那个
      * 没人看的数（I14）。
      */
-    readonly itemTarget: MidiItemTarget;
     readonly snapshot: MidiTakeSnapshot | null;
     /** confirmed 音符表。 */
     readonly notes: readonly MidiNote[];
@@ -89,8 +85,6 @@ export interface MidiEditorDerivedArgs {
 }
 
 export interface MidiEditorDerived {
-    /** **片段长度**（`clip.lengthSec`）：编辑边界，不是内容长度（见 I14）。 */
-    readonly lengthSec: number;
     readonly editorBpm: number;
     readonly editorBeatsPerBar: number;
     readonly editorTempoMap: TempoMap | null;
@@ -100,8 +94,6 @@ export interface MidiEditorDerived {
     readonly showGhosts: boolean;
     /** 音乐网格（显示 / 吸附 / 绘制 / 量化共用）。 */
     readonly musicalGrid: MidiMusicalGrid;
-    /** 片段末端专用的工程网格（与音符网格分开，见 I18）。 */
-    readonly projectGrid: MidiProjectGrid;
     /** @deprecated 只给尚未迁移的视觉消费者兜底：0 秒处的网格步长。 */
     readonly gridSec: number;
     /** 当前网格的音乐时值（人性化按它的百分比算，见 I32）。 */
@@ -163,7 +155,6 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         bpm,
         beatsPerBar,
         isDark,
-        itemTarget,
         keybindings,
         midiSettings,
         notes,
@@ -176,14 +167,6 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         tempoMap,
         timelineSnap,
     } = args;
-
-    /*
-     * 边界**只**来自片段（I14）。
-     *
-     * take 的 `length_sec` 仍然是内容长度：它出现在信息对话框里、决定导出 SMF 的
-     * 末事件、是"收口到内容"的目标 —— 但它不再是这条竖线。
-     */
-    const lengthSec = itemTarget.projectLengthSec;
 
     /*
      * 编辑器的**音乐时间**来自 take 自己，而不是工程。
@@ -272,24 +255,6 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
             grid,
             midiSettings.swingEnabled,
             midiSettings.swingPercent,
-        ],
-    );
-    const projectGrid = React.useMemo(
-        () =>
-            createMidiProjectGrid({
-                bpm,
-                beatsPerBar,
-                grid: timelineSnap.snapSpacing,
-                tempoMap,
-                swingPercent: timelineSnap.swingEnabled ? timelineSnap.swingPercent : 0,
-            }),
-        [
-            bpm,
-            beatsPerBar,
-            tempoMap,
-            timelineSnap.snapSpacing,
-            timelineSnap.swingEnabled,
-            timelineSnap.swingPercent,
         ],
     );
     const gridSec = React.useMemo(() => musicalGrid.stepSecAt(0), [musicalGrid]);
@@ -437,7 +402,6 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         return labels;
     }, [keybindings]);
     return {
-        lengthSec,
         editorBpm,
         editorBeatsPerBar,
         editorTempoMap,
@@ -446,7 +410,6 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         snapEnabled,
         showGhosts,
         musicalGrid,
-        projectGrid,
         gridSec,
         gridSize: grid,
         stepSecFor,

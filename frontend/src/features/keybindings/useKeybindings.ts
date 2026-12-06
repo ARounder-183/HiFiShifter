@@ -429,6 +429,24 @@ export function useKeybindings(handler: KeybindingActionHandler): void {
                 }
             }
 
+            /*
+             * 框选模式切换期间：这个键由框选自己的监听器消费，全局只放行、
+             * 不派发（与 `data-piano-roll-param-drag-active` 同一条）。
+             */
+            if (document.body.hasAttribute("data-hs-marquee-mode-active")) {
+                const cycleBindings = keybindingsRef.current["selection.cycleMarqueeMode"];
+                const fineAdjustKb = firstBinding(
+                    keybindingsRef.current["modifier.paramFineAdjust"],
+                );
+                if (
+                    cycleBindings &&
+                    !firstBinding(cycleBindings).modifierOnly &&
+                    matchKeybindingAllowingFineModifier(e, cycleBindings, fineAdjustKb)
+                ) {
+                    return;
+                }
+            }
+
             const domain = computeFocusDomain();
             /*
              * `S` 在参数块选择子模式里由块层自己切分“块”。全局 `clip.split`

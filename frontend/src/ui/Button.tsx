@@ -23,6 +23,7 @@
  */
 import { Box, Button, IconButton } from "@radix-ui/themes";
 
+import { MenuCaret } from "./MenuCaret";
 import { useDensity, radixSizeFor } from "./density";
 import {
     cloneElement,
@@ -306,22 +307,7 @@ export function AppIconButton({
                     >
                         {withIconSize(icon, size)}
                     </Box>
-                    <Box
-                        data-hs-menu-caret="1"
-                        aria-hidden="true"
-                        style={{
-                            position: "absolute",
-                            right: -1,
-                            bottom: -1,
-                            width: 6,
-                            height: 6,
-                            opacity: 0.7,
-                        }}
-                    >
-                        <svg width="6" height="6" viewBox="0 0 6 6" fill="none">
-                            <path d="M0 6L6 0V6Z" fill="currentColor" />
-                        </svg>
-                    </Box>
+                    <MenuCaret />
                 </Box>
             ) : (
                 withIconSize(icon, size)

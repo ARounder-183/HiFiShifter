@@ -47,6 +47,9 @@ export interface MidiSettingsDialogProps extends MidiText {
     readonly patchSettings: (patch: Partial<MidiEditorSettings>) => void;
     readonly scaleHighlightAlways: boolean;
     readonly toggleScaleHighlight: () => void;
+    /** 参数编辑器是否绘制 MIDI 背景层（跨面板视图设置）。 */
+    readonly showMidiLayer: boolean;
+    readonly onToggleMidiLayer: () => void;
     readonly onClose: () => void;
 }
 
@@ -59,6 +62,8 @@ export function MidiSettingsDialog({
     patchSettings,
     scaleHighlightAlways,
     toggleScaleHighlight,
+    showMidiLayer,
+    onToggleMidiLayer,
     onClose,
     t,
     tVars,
@@ -361,6 +366,11 @@ export function MidiSettingsDialog({
                         onCheckedChange={(checked) =>
                             patchSettings({ previewFollowsChannelFilter: checked })
                         }
+                    />
+                    <AppSwitchRow
+                        label={t("midi_show_notes_in_param_editor")}
+                        checked={showMidiLayer}
+                        onCheckedChange={onToggleMidiLayer}
                     />
                 </AppFormSection>
 

@@ -7,6 +7,7 @@ import {
     canEditTrackVolume,
 } from "../../../services/hostCapabilities";
 import { registerDragAbort } from "../../../utils/gestureFocusGuard";
+import { beginMiddlePan } from "../shared/middlePan";
 import { formatEditNumber } from "./math";
 import { measureTextWidth } from "./runtime/timelineCanvasStyle";
 import { Flex, Box, IconButton } from "@radix-ui/themes";
@@ -228,11 +229,6 @@ const TrackListInner: React.FC<TrackListProps> = ({
     if (wheelZoomAccumulatorRef.current === null) {
         wheelZoomAccumulatorRef.current = createWheelZoomAccumulator();
     }
-    const panRef = useRef<{
-        pointerId: number | null;
-        startY: number;
-        scrollTop: number;
-    } | null>(null);
     const dragRef = useRef<{
         pointerId: number;
         trackId: string;
@@ -652,69 +648,27 @@ const TrackListInner: React.FC<TrackListProps> = ({
     }
 
     function startPanPointerLocal(e: React.PointerEvent) {
-        // Intercept middle-button mouse to prevent browser native autoscroll
-        if (e.pointerType === "mouse" && e.button === 1) {
-            e.preventDefault();
-            e.stopPropagation();
-        }
-        if (e.pointerType !== "mouse") return;
-        if (e.button !== 1) return;
-        if (isEditableTarget(e.target)) return;
         const el = listRef.current;
         if (!el) return;
-
-        panRef.current = {
-            pointerId: e.pointerId,
-            startY: e.clientY,
-            scrollTop: el.scrollTop,
-        };
-
-        const prevCursor = document.body.style.cursor;
-        const prevSelect = document.body.style.userSelect;
-        document.body.style.cursor = "grabbing";
-        document.body.style.userSelect = "none";
-
-        try {
-            (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-        } catch {
-            // Pointer capture can fail in some WebView/edge cases; panning still works.
-        }
-
-        function onMove(ev: PointerEvent) {
-            const pan = panRef.current;
-            const cur = listRef.current;
-            if (!pan || !cur) return;
-            if (pan.pointerId != null && ev.pointerId !== pan.pointerId) return;
-            cur.scrollTop = pan.scrollTop - (ev.clientY - pan.startY);
-            onScrollTopChange?.(cur.scrollTop);
-        }
-
-        function finish() {
-            const pan = panRef.current;
-            if (!pan) return;
-            panRef.current = null;
-            unregisterAbort(); // 收尾第一步注销失焦守卫（幂等防双触发）
-            document.body.style.cursor = prevCursor;
-            document.body.style.userSelect = prevSelect;
-            window.removeEventListener("pointermove", onMove);
-            window.removeEventListener("pointerup", end);
-            window.removeEventListener("pointercancel", end);
-        }
-
-        function end(ev: PointerEvent) {
-            const pan = panRef.current;
-            if (!pan) return;
-            if (pan.pointerId != null && ev.pointerId !== pan.pointerId) return;
-            finish();
-        }
-
-        // 失焦取消：切屏期间 pointerup/pointercancel 不送达本窗口，blur 时
-        // 走与 end 相同的收尾 —— 关键：复位 body 的 grabbing 光标与 userSelect。
-        const unregisterAbort = registerDragAbort(finish);
-
-        window.addEventListener("pointermove", onMove);
-        window.addEventListener("pointerup", end);
-        window.addEventListener("pointercancel", end);
+        beginMiddlePan({
+            event: e.nativeEvent,
+            root: el,
+            regions: [
+                {
+                    axis: "none",
+                    matches: (target) => target.closest("[data-hs-scrollbar]") != null,
+                    onPan: () => undefined,
+                },
+                {
+                    axis: "y",
+                    matches: () => true,
+                    onPan: ({ dy }) => {
+                        el.scrollTop -= dy;
+                        onScrollTopChange?.(el.scrollTop);
+                    },
+                },
+            ],
+        });
     }
 
     useEffect(() => {
@@ -1342,7 +1296,6 @@ const TrackListInner: React.FC<TrackListProps> = ({
                                         const el = e.currentTarget as HTMLDivElement;
                                         el.setPointerCapture(e.pointerId);
 
-                                        const prevCursor = document.body.style.cursor;
                                         const prevSelect = document.body.style.userSelect;
 
                                         let lastClientX = e.clientX;
@@ -1378,7 +1331,10 @@ const TrackListInner: React.FC<TrackListProps> = ({
                                                     return;
                                                 }
                                                 drag.hasMoved = true;
-                                                document.body.style.cursor = "grabbing";
+                                                document.body.setAttribute(
+                                                    "data-hs-track-drag",
+                                                    "1",
+                                                );
                                                 document.body.style.userSelect = "none";
                                             }
 
@@ -1462,7 +1418,7 @@ const TrackListInner: React.FC<TrackListProps> = ({
                                             }
                                             queuedMoveEvent = null;
 
-                                            document.body.style.cursor = prevCursor;
+                                            document.body.removeAttribute("data-hs-track-drag");
                                             document.body.style.userSelect = prevSelect;
 
                                             if (!drag) {

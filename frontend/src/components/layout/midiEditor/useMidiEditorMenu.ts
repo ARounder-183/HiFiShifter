@@ -130,15 +130,6 @@ export interface MidiEditorMenuArgs {
     readonly shortcuts: MidiMenuShortcuts;
     readonly midiSnapEnabled: boolean;
     readonly midiGrid: GridSize;
-    /**
-     * 片段末端能不能改长度（倒放 / Loop / 只读时为 false）。
-     *
-     * 【为什么菜单要知道它】"收口到内容"改的就是片段长度；倒放片段的工程末端
-     * 对应源窗口右缘、Loop 片段的长度只是裁剪窗 —— 两者都无处可收。让菜单项
-     * 灰掉，比让它点了静默不动诚实（与末端手柄同一份判据，见
-     * `resolveItemEndResizeBlock`）。
-     */
-    readonly itemResizable: boolean;
     /** 某一行是否只读（力度只看能否写音符；控制器还要看往返能力位）。 */
     readonly laneReadonlyFor: (laneId: string) => boolean;
     /**
@@ -162,7 +153,6 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
         caps,
         clip,
         clipboardCount,
-        itemResizable,
         laneReadonlyFor,
         midiGrid,
         midiSnapEnabled,
@@ -291,7 +281,6 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
             shortcuts,
             midiSnapEnabled,
             midiGrid,
-            itemResizable,
             // 卷帘表面没有"命中的控制器值"；控制器行菜单自己覆盖这两项。
             laneValue: null,
             laneBend: false,
@@ -305,7 +294,6 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
         clipboardCount,
         midiGrid,
         midiSnapEnabled,
-        itemResizable,
         noteCount,
         playheadSecRef,
         pitchSource,

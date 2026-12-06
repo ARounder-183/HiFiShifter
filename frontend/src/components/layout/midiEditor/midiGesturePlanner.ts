@@ -46,9 +46,8 @@ export function planEmptyGestureUpgrade(args: {
  * 它是"按了什么 → 开哪种手势"的唯一真源，而它有三条**顺序**规则，写在一串 `if`
  * 里时只能靠读代码确认：
  *
- * 1. **中键优先于一切**：中键永远是平移，即使指针正落在一枚音符上（否则
- *    "在音符上按中键"会变成拖动音符，而用户想的是挪视图）；
- * 2. **右键优先于左键**：右键永远是菜单 / 框选，绝不移动音符；
+ * 1. **右键优先于左键**：右键永远是菜单 / 框选，绝不移动音符；
+ * 2. **中键不进入手势表**：中键平移由共享的 `middlePan` 原语独立管理；
  * 3. **擦除修饰键旁路选择修饰键**：按住 Alt 时即使同时按着多选键，也是擦除。
  *
  * 这三条在 `midiGesturePlanner.test.ts` 里各有一条顺序单测。
@@ -65,7 +64,6 @@ export function resolveMidiGestureKind(args: {
     /** 命中的音符（含命中的边缘）；`null` = 空白。 */
     readonly hit: { readonly edge: "left" | "right" | null } | null;
 }):
-    | "pan"
     | "menu"
     | "erase"
     | "empty"
@@ -75,7 +73,7 @@ export function resolveMidiGestureKind(args: {
     | "resize-right"
     | "move"
     | null {
-    if (args.button === 1) return "pan";
+    if (args.button === 1) return null;
     if (args.button === 2) return "menu";
     if (args.button !== 0) return null;
     if (args.eraseModifier) return "erase";

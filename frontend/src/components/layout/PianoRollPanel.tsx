@@ -26,6 +26,7 @@ import { PianoRollPlayheadBridge } from "./pianoRoll/panel/PianoRollPlayheadBrid
 import { ParamToolbar } from "./pianoRoll/panel/ParamToolbar";
 import { EditorArea } from "./pianoRoll/panel/EditorArea";
 import { PanelOverlays } from "./pianoRoll/panel/PanelOverlays";
+import { beginMiddlePan } from "./shared/middlePan";
 
 /**
  * 参数编辑器面板的 props。
@@ -46,6 +47,66 @@ const PianoRollPanelImpl: React.FC<PianoRollPanelProps> = ({ dockFormId }) => {
     const m = usePianoRollPanelModel(dockFormId);
     const { paramEditorRef } = m;
 
+    /*
+     * 中键平移：挂在面板根节点，区域表决定轴。
+     *
+     * 时间轴横向、参数轴纵向、画布两轴；标尺只横向。光标由根属性
+     * `data-hs-middle-pan` 统一表达，不再被子元素内联 cursor 覆盖。
+     */
+    const onMiddlePanPointerDown = React.useCallback(
+        (event: React.PointerEvent<HTMLDivElement>) => {
+            const scroller = m.scrollerRef.current;
+            if (!scroller) return;
+            const param = m.editParam;
+            const startView =
+                param === "pitch"
+                    ? m.pitchViewRef.current
+                    : (m.paramViewsRef.current[param] ?? { center: 0.5, span: 1 });
+            let center = startView.center;
+            const span = startView.span;
+            const height = Math.max(1, m.viewSizeRef.current.h);
+            const applyVertical = (dy: number) => {
+                center += (dy / height) * span;
+                if (param === "pitch") m.setPitchView({ center, span });
+                else m.setParamViewport(param, { center, span });
+            };
+            beginMiddlePan({
+                event: event.nativeEvent,
+                root: event.currentTarget,
+                regions: [
+                    {
+                        axis: "none",
+                        matches: (target) => target.closest("[data-hs-scrollbar]") != null,
+                        onPan: () => undefined,
+                    },
+                    {
+                        axis: "y",
+                        matches: (target) => target.closest("[data-hs-param-axis]") != null,
+                        onPan: ({ dy }) => applyVertical(dy),
+                    },
+                    {
+                        axis: "x",
+                        matches: (target) => target.closest("[data-hs-time-ruler]") != null,
+                        onPan: ({ dx }) => {
+                            scroller.scrollLeft = Math.max(0, scroller.scrollLeft - dx);
+                            m.invalidate();
+                        },
+                    },
+                    {
+                        axis: "xy",
+                        matches: (target) => target.closest("[data-hs-param-canvas]") != null,
+                        onPan: ({ dx, dy }) => {
+                            scroller.scrollLeft = Math.max(0, scroller.scrollLeft - dx);
+                            applyVertical(dy);
+                            m.invalidate();
+                        },
+                    },
+                ],
+            });
+        },
+        [m],
+    );
+
     return (
         <Flex
             ref={paramEditorRef}
@@ -56,6 +117,7 @@ const PianoRollPanelImpl: React.FC<PianoRollPanelProps> = ({ dockFormId }) => {
             // 剪切/粘贴等编辑快捷键的归属依据（见 focusSurface.ts）。
             data-hs-surface="pianoRoll"
             data-panel-hairline="pianoRoll"
+            onPointerDownCapture={onMiddlePanPointerDown}
         >
             <PianoRollPlayheadBridge
                 visualPlayheadSecRef={m.visualPlayheadSecRef}

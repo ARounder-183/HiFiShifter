@@ -49,8 +49,10 @@ import {
     resolvePitchLattice,
     resolvePreviewWindow,
     type PitchAxisSpec,
+    type PitchLattice,
     type PreviewWindow,
 } from "./projection";
+import { pitchLatticeSignature } from "./projection/surfaceFrame";
 
 /** 预览只读的 clip 窗口字段（`ClipInfo` 与时间轴稀疏模型都满足）。 */
 export type MidiClipPreviewClip = Pick<
@@ -103,6 +105,13 @@ export interface MidiClipPreviewRequest {
      * 一个字段两种含义，正是 E-01 的形态。可辨识联合把这件事写进类型。
      */
     readonly pitchAxis?: PitchAxisSpec;
+    /**
+     * 已解析的音高格栅（参数编辑器传入主画布这一帧的对象）。
+     *
+     * 给了就不再 `resolvePitchLattice` —— 两个 canvas 消费同一个对象，而不是
+     * 各构造一次再"约定相等"。
+     */
+    readonly pitchLattice?: PitchLattice;
     /** 哪个表面在问（缓存分槽）。 */
     readonly surface: MidiPreviewSurface;
     /** 设备像素比（行缝粗细）。缺省 1。 */
@@ -179,6 +188,7 @@ export interface MidiClipPreviewKeyInput {
     readonly heightPx: number;
     readonly axis: TimelineAxis;
     readonly pitchAxis: PitchAxisSpec;
+    readonly pitchLattice?: PitchLattice;
     readonly surface: MidiPreviewSurface;
     readonly frozen: boolean;
     readonly dpr: number;
@@ -236,6 +246,7 @@ export function midiClipPreviewCacheKey(input: MidiClipPreviewKeyInput): string 
         pitchAxis.mode === "absolute"
             ? `abs|${pitchAxis.valueCenter}|${pitchAxis.valueSpan}`
             : `norm|${pitchAxis.pitchRange.min}|${pitchAxis.pitchRange.max}`,
+        input.pitchLattice ? pitchLatticeSignature(input.pitchLattice) : "lattice-auto",
         // 手势冻结会改变 LOD 与音域 ⇒ 改变几何。
         input.frozen ? 1 : 0,
         input.dpr,
@@ -363,6 +374,7 @@ function buildMidiClipPreviewInner(request: MidiClipPreviewRequest): MidiNotePre
         heightPx,
         axis,
         pitchAxis,
+        pitchLattice: request.pitchLattice,
         surface,
         frozen: request.frozen === true,
         dpr,
@@ -402,7 +414,7 @@ function buildMidiClipPreviewInner(request: MidiClipPreviewRequest): MidiNotePre
         maxIterations: budget.maxOccurrenceIterations,
         visibleChannels: request.visibleChannels,
     });
-    const lattice = resolvePitchLattice({ axis: pitchAxis, heightPx, dpr });
+    const lattice = request.pitchLattice ?? resolvePitchLattice({ axis: pitchAxis, heightPx, dpr });
     const preview = planMidiNotePreview({
         occurrences,
         window: previewWindow,

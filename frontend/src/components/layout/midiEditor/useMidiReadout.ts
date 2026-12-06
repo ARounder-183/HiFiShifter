@@ -111,7 +111,10 @@ export function useMidiReadout({ enabled, getContainerRect }: MidiReadoutArgs): 
     enabledRef.current = enabled;
 
     const hideNode = React.useCallback((node: HTMLDivElement | null) => {
-        if (node) node.style.display = "none";
+        if (!node) return;
+        node.style.display = "none";
+        // 隐藏后清空文本：即使某条路径误把节点重新显示，也不会露出上一枚音符。
+        node.textContent = "";
     }, []);
 
     const flush = React.useCallback(() => {
@@ -136,7 +139,7 @@ export function useMidiReadout({ enabled, getContainerRect }: MidiReadoutArgs): 
         // 这里不再需要第二条 suppressed 判据。
         if (pointerNode) {
             if (!rect || pointer == null || pointer.lines.length === 0) {
-                pointerNode.style.display = "none";
+                hideNode(pointerNode);
             } else {
                 pointerNode.textContent = pointer.lines.join("\n");
                 pointerNode.style.transform = readoutTransform(pointer.anchor, rect).transform;
@@ -147,7 +150,7 @@ export function useMidiReadout({ enabled, getContainerRect }: MidiReadoutArgs): 
         // ── 轴列气泡 ────────────────────────────────────────────────
         if (axisNode) {
             if (!rect || axis == null || axis.text.length === 0) {
-                axisNode.style.display = "none";
+                hideNode(axisNode);
             } else {
                 axisNode.textContent = axis.text;
                 axisNode.style.transform = readoutTransform(axis, rect).transform;

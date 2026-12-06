@@ -26,9 +26,14 @@ import {
     type MidiNoteHandle,
 } from "./midiNoteIdentity";
 import { mergeMarqueeSelection, type MidiSelectionAnchor } from "./midiSelection";
-import { hitNotesInContentRect } from "./midiHitTest";
+import { hitNotesInMarquee } from "./midiHitTest";
 import { normalizeContentRect } from "./midiEditorState";
-import type { MidiContentPoint, MidiGestureBase, MidiMarquee } from "./midiGestureState";
+import type {
+    MidiContentPoint,
+    MidiGesture,
+    MidiGestureBase,
+    MidiMarquee,
+} from "./midiGestureState";
 
 export interface MidiEditorSelection {
     readonly selection: ReadonlySet<MidiNoteHandle>;
@@ -56,7 +61,7 @@ export interface MidiEditorSelection {
     /** 框选预览命中的下标（null = 没有预览）。 */
     readSelectionPreview(): ReadonlySet<number> | null;
     /** 框选**预览**：只写 ref + 请求一帧。 */
-    updateMarqueePreview(gesture: MidiGestureBase, current: MidiContentPoint): void;
+    updateMarqueePreview(gesture: MidiGesture, current: MidiContentPoint): void;
     /** 框选**提交**：松手时一次 setState。 */
     commitMarqueeSelection(gesture: MidiGestureBase, indices: ReadonlySet<number>): void;
 }
@@ -162,18 +167,25 @@ export function useMidiEditorSelection(args: {
      * 命中音符各拼一次是每个 move 的主要分配来源。下标在提交时才转成 key。
      */
     const updateMarqueePreview = React.useCallback(
-        (gesture: MidiGestureBase, current: MidiContentPoint) => {
+        (gesture: MidiGesture, current: MidiContentPoint) => {
             const rect = normalizeContentRect(gesture.anchorPoint, current);
-            const hits = hitNotesInContentRect({
+            const mode = gesture.kind === "menu" ? gesture.marqueeMode : "normal";
+            const hits = hitNotesInMarquee({
                 notes: gesture.base,
+                mode,
                 startSec: rect.startSec,
                 endSec: rect.endSec,
                 lowPitch: rect.lowPitch,
                 highPitch: rect.highPitch,
                 channelMask: visibleChannels,
             });
-            // 矩形与命中写在**同一次**赋值里：画布与选区永远看到同一个框。
-            marqueeRef.current = { anchor: gesture.anchorPoint, current, hits: new Set(hits) };
+            // 矩形、模式与命中写在**同一次**赋值里：画布与选区永远看到同一个框。
+            marqueeRef.current = {
+                anchor: gesture.anchorPoint,
+                current,
+                mode,
+                hits: new Set(hits),
+            };
             // 框本身每帧都要动，因此这里每帧请求一次（合并到 rAF）。
             requestFrame();
         },

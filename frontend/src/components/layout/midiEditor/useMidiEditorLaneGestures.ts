@@ -85,7 +85,8 @@ export interface MidiEditorLaneGesturesArgs {
     readonly canWrite: boolean;
     readonly grid: MidiMusicalGrid;
     readonly snapEnabled: boolean;
-    readonly lengthSec: number;
+    /** 编辑域上界（take 范围；控制器事件不能落在它之外）。 */
+    readonly maxTimeSec: number;
     readonly kbNoSnap: Keybinding;
     readonly kbValueOnly: Keybinding;
     readonly kbErase: Keybinding;
@@ -180,7 +181,7 @@ export function useMidiEditorLaneGestures(
         kbVelocityRamp,
         laneMenuRef,
         laneReadonlyFor,
-        lengthSec,
+        maxTimeSec,
         openVelocityFixedDialog,
         readViewport,
         readout,
@@ -238,7 +239,7 @@ export function useMidiEditorLaneGestures(
         kbValueOnly,
         grid,
         snapEnabled,
-        lengthSec,
+        maxTimeSec,
         beginCommit,
         flushCommit,
         commitOps,
@@ -423,7 +424,7 @@ export function useMidiEditorLaneGestures(
             const events = expressionEventsRef.current;
             const point = expressionPointOf(source, event.currentTarget, event, {
                 grid,
-                lengthSec,
+                maxTimeSec,
                 readViewport,
                 snapEnabled,
                 noSnap: isModifierActive(kbNoSnap, event.nativeEvent),
@@ -489,7 +490,7 @@ export function useMidiEditorLaneGestures(
             kbNoSnap,
             kbVelocityRamp,
             laneReadonlyFor,
-            lengthSec,
+            maxTimeSec,
             readViewport,
             requestFrame,
             selectAgainst,
@@ -611,7 +612,7 @@ export function useMidiEditorLaneGestures(
             const source: MidiExpressionSource = spec.source;
             const point = expressionPointOf(source, event.currentTarget, event, {
                 grid,
-                lengthSec,
+                maxTimeSec,
                 readViewport,
                 snapEnabled,
                 noSnap: isModifierActive(kbNoSnap, event.nativeEvent),
@@ -646,7 +647,7 @@ export function useMidiEditorLaneGestures(
             grid,
             kbNoSnap,
             laneReadonlyFor,
-            lengthSec,
+            maxTimeSec,
             openVelocityFixedDialog,
             readViewport,
             selectAgainst,
@@ -683,7 +684,7 @@ export function useMidiEditorLaneGestures(
                 const source: MidiExpressionSource = spec.source;
                 const point = expressionPointOf(source, event.currentTarget, event, {
                     grid,
-                    lengthSec,
+                    maxTimeSec,
                     readViewport,
                     snapEnabled,
                     noSnap: isModifierActive(kbNoSnap, event.nativeEvent),
@@ -718,7 +719,7 @@ export function useMidiEditorLaneGestures(
             grid,
             kbNoSnap,
             laneMenuRef,
-            lengthSec,
+            maxTimeSec,
             readViewport,
             setLaneMenu,
             snapEnabled,
@@ -743,7 +744,7 @@ function expressionPointOf(
     event: { clientX: number; clientY: number },
     options: {
         readonly grid: MidiMusicalGrid;
-        readonly lengthSec: number;
+        readonly maxTimeSec: number;
         readonly snapEnabled: boolean;
         readonly noSnap: boolean;
         readonly readViewport: () => MidiViewport;
@@ -774,7 +775,7 @@ function expressionPointOf(
             grid: options.grid,
             snapEnabled: options.snapEnabled,
             noSnap: options.noSnap,
-            lengthSec: options.lengthSec,
+            lengthSec: options.maxTimeSec,
         }),
         value: midiLaneValueAtY(source, y, rect.height),
         view,

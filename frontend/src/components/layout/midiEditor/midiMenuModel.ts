@@ -92,7 +92,7 @@ export const MIDI_SUBMENU_MIN_MEMBERS = 4;
  */
 export const MIDI_MENU_SHAPE = {
     note: { min: 8, max: 9 },
-    empty: { min: 9, max: 14 },
+    empty: { min: 5, max: 7 },
     /*
      * 控制器行的四处：短，但**不是空的**。
      *
@@ -274,7 +274,6 @@ const MENU_LAYOUT: Readonly<Record<MidiMenuTreeSurface, readonly MidiMenuSlot[]>
         { kind: "commands", group: "structure", separatorBefore: true },
         { kind: "submenu", submenu: "select", separatorBefore: true },
         { kind: "submenu", submenu: "pitchSource" },
-        { kind: "submenu", submenu: "file" },
         { kind: "commands", group: "property", separatorBefore: true },
     ],
     /*
@@ -283,18 +282,14 @@ const MENU_LAYOUT: Readonly<Record<MidiMenuTreeSurface, readonly MidiMenuSlot[]>
      * 【为什么比音符菜单短】空白画布上"没有对象"，逐音符命令（剪切 / 移调 / 连奏）
      * 无处施加。这不是设计偷懒，是**可用命令本来就少**。
      *
-     * 【为什么"收口到内容"在这里是平铺的】它的 group 是 structure、submenu 是
-     * transform：本表面没有 transform 盒，于是它落进 structure 组（见
-     * `midiCommandSpecs` 里 fitLength 的说明）。
+     * 【为什么空白菜单比音符菜单短】画布空白处没有对象，逐音符命令无处施加；
+     * file / info / clip 组已移出画布菜单（工具条「⋯」收容）。
      */
     empty: [
         { kind: "commands", group: "edit" },
         { kind: "submenu", submenu: "select", separatorBefore: true },
         { kind: "submenu", submenu: "view" },
-        { kind: "commands", group: "structure", separatorBefore: true },
-        { kind: "submenu", submenu: "pitchSource" },
-        { kind: "commands", group: "clip", separatorBefore: true },
-        { kind: "commands", group: "info", separatorBefore: true },
+        { kind: "submenu", submenu: "pitchSource", separatorBefore: true },
     ],
     /*
      * 控制器行四处。四处共用**同一组声明**（`group: "lane"`）：每个落点只列出
@@ -502,9 +497,8 @@ export function midiMenuTree(
      * 这个表面**摆出来的**盒子。
      *
      * 【为什么命令槽要问它】一条命令的 `submenu` 说"我属于哪个盒子"，但盒子不一定
-     * 在**每个**表面都存在。`收口到内容` 的 group 是 structure、submenu 是 transform：
-     * 音符菜单有 transform 盒，于是它住在盒子里；空白菜单没有那个盒子，于是它必须
-     * 落进 structure 组（否则它会**消失**）。一个组、两个表面、零条重复声明。
+     * 在**每个**表面都存在。命令槽只铺"这个组里没有 submenu 的顶层命令"，因此
+     * 同一个组可以在不同表面摆出不同长度，零条重复声明。
      */
     const laidOut = new Set<MidiSubmenuKind>(
         MENU_LAYOUT[surface]

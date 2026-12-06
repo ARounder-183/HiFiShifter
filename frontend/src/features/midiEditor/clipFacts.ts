@@ -41,7 +41,6 @@ export const MIDI_CLIP_FACTS_CAPACITY = 512;
 /** 头部读数在这么多像素宽以下整段隐藏（让位给名字）。 */
 export const MIDI_FACTS_MIN_WIDTH_PX = 120;
 /** 到这么多像素宽才加上音符数（再窄只有音域）。 */
-export const MIDI_FACTS_COUNT_MIN_WIDTH_PX = 200;
 
 /** 没有任何音符、也没有历史音域时的兜底：一个八度的中央区。 */
 const FALLBACK_PITCH_RANGE = { min: 48, max: 48 + MIN_PITCH_SPAN_SEMITONES } as const;
@@ -333,14 +332,10 @@ function contentPitchRange(
 }
 
 /**
- * 时间轴 MIDI 片段头部的读数：**音域 · 音符数**（F-5）。
+ * 时间轴 MIDI 片段头部的读数：**只显示音域**（F-5）。
  *
- * 规格（§8.3）：
- *   - 宽度 < 120px：整段隐藏，名字优先；
- *   - 120–200px：只显示音域；
- *   - >= 200px：音域 + 音符数；
- *   - 空片段显示一个破折号（**不是 0** —— "0 个音符"与"还没读出来"是两件事，
- *     而这里只能表达前者）。
+ * 音符数是统计，不是 DAW 片段头部的标准信息；音域是"这条内容大概在哪个音区"
+ * 的一眼信息。宽度 < 120px 整段隐藏；空片段显示破折号。
  *
  * @returns `null` = 这一宽度下不显示。
  */
@@ -348,16 +343,12 @@ export function formatMidiClipFactsLabel(args: {
     readonly facts: MidiClipFacts;
     readonly widthPx: number;
     readonly noteName: (pitch: number) => string;
-    readonly formatCount: (count: number) => string;
 }): string | null {
     const width = Number.isFinite(args.widthPx) ? args.widthPx : 0;
     if (width < MIDI_FACTS_MIN_WIDTH_PX) return null;
     const range = args.facts.contentRange;
     if (range === null || args.facts.noteCount === 0) return "—";
-    const span =
-        range.min === range.max
-            ? args.noteName(range.min)
-            : `${args.noteName(range.min)}–${args.noteName(range.max)}`;
-    if (width < MIDI_FACTS_COUNT_MIN_WIDTH_PX) return span;
-    return `${span} · ${args.formatCount(args.facts.noteCount)}`;
+    return range.min === range.max
+        ? args.noteName(range.min)
+        : `${args.noteName(range.min)}–${args.noteName(range.max)}`;
 }

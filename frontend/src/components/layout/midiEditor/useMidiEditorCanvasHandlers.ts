@@ -174,6 +174,8 @@ export function useMidiEditorCanvasHandlers(
             // 一次只允许一个手势。第二根手指（掌压）、笔尖切换、以及“上一笔的
             // pointerup 丢了”都会走到这里；宁可丢掉这一次按下。
             if (gestureRef.current) return;
+            // 按下瞬间旧悬停必须消失：读数不能停在上一笔的位置。
+            clearHover();
 
             const { x, y } = canvasPoint(native);
             const view = readViewport();
@@ -239,23 +241,13 @@ export function useMidiEditorCanvasHandlers(
             });
             if (pressKind == null) return;
 
-            if (pressKind === "pan") {
-                native.preventDefault();
-                applyCursor("grabbing", target);
-                beginGesture(
-                    makeGesture({ ...noteGestureBase(), dragging: true }, "pan", {
-                        panLeft: view.scrollLeftPx,
-                        panTop: view.scrollTopPx,
-                    }),
-                    target,
-                );
-                return;
-            }
-
             // 右键：按下只记录，拖动升级为框选，松开（未拖动）才开菜单。
             if (pressKind === "menu") {
                 native.preventDefault();
-                beginGesture(makeGesture(noteGestureBase(), "menu", {}), target);
+                beginGesture(
+                    makeGesture(noteGestureBase(), "menu", { marqueeMode: "normal" }),
+                    target,
+                );
                 return;
             }
 
@@ -374,11 +366,11 @@ export function useMidiEditorCanvasHandlers(
             repaint();
         },
         [
-            applyCursor,
             applySelection,
             beginGesture,
             canWrite,
             canvasPoint,
+            clearHover,
             gestureEndRef,
             grid,
             kbCopyDrag,
@@ -412,10 +404,7 @@ export function useMidiEditorCanvasHandlers(
      */
     const onCanvasPointerMove = React.useCallback(
         (event: React.PointerEvent<HTMLCanvasElement>) => {
-            if (gestureRef.current) {
-                applyCursor("grabbing", event.currentTarget);
-                return;
-            }
+            if (gestureRef.current) return;
             const { x, y } = canvasPoint(event.nativeEvent);
             const view = readViewport();
             const base = liveNotes();

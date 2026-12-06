@@ -31,14 +31,19 @@ import React from "react";
 
 import { useAppDispatch, useAppSelector } from "../../../app/hooks";
 import { useI18n } from "../../../i18n/I18nProvider";
-import { setMidiEditorBinding } from "../../../features/session/sessionSlice";
+import {
+    setMidiEditorBinding,
+    setTimelineSnapSettings,
+} from "../../../features/session/sessionSlice";
 import { resolveClipContentKind } from "../../../utils/clipContentKind";
 import { MidiEditorToolbar } from "./MidiEditorToolbar";
 import { MidiEditorArea } from "./MidiEditorArea";
 import { MidiReadout } from "./MidiReadout";
+import { MidiStatusLine } from "./MidiStatusLine";
 import { MidiEditorMenu } from "./MidiEditorMenu";
 import { MidiDialogHost } from "./MidiDialogHost";
 import { setActiveMidiEditorRoot, useMidiEditorModel } from "./useMidiEditorModel";
+import { beginMiddlePan } from "../shared/middlePan";
 
 interface Props {
     dockFormId?: string;
@@ -52,6 +57,9 @@ export function MidiEditorPanel(_props: Props) {
     const selectedClipId = useAppSelector((state) => state.session.selectedClipId);
     const binding = useAppSelector((state) => state.session.midiEditorBinding);
     const followSelection = useAppSelector((state) => state.session.midiEditor.followSelection);
+    const showMidiLayer = useAppSelector(
+        (state) => state.session.timelineSnap.showMidiNotesInParamEditor,
+    );
 
     /*
      * 【绑定只有一个来源：`session.midiEditorBinding`】
@@ -71,6 +79,56 @@ export function MidiEditorPanel(_props: Props) {
      * 它只做一件事 —— 把每个窗口交给唯一该读它的组件。
      */
     const { shell, toolbar, roll, lanes, dialogs, readout } = model;
+
+    /*
+     * 中键平移：卷帘 / 标尺 / 琴键 / lane 各按区域表取轴；光标由
+     * `data-hs-middle-pan` 统一表达。中键不再进入 MIDI 手势表。
+     */
+    const onMiddlePanPointerDown = React.useCallback(
+        (event: React.PointerEvent<HTMLDivElement>) => {
+            beginMiddlePan({
+                event: event.nativeEvent,
+                root: event.currentTarget,
+                regions: [
+                    {
+                        axis: "none",
+                        matches: (target) => target.closest("[data-hs-scrollbar]") != null,
+                        onPan: () => undefined,
+                    },
+                    {
+                        axis: "y",
+                        matches: (target) => target.closest("[data-hs-midi-keys]") != null,
+                        onPan: ({ dy }) => {
+                            const view = roll.readViewport();
+                            roll.viewportApi.scrollToPx(view.scrollLeftPx, view.scrollTopPx - dy);
+                        },
+                    },
+                    {
+                        axis: "x",
+                        matches: (target) => target.closest("[data-hs-midi-ruler]") != null,
+                        onPan: ({ dx }) => {
+                            const view = roll.readViewport();
+                            roll.viewportApi.scrollToPx(view.scrollLeftPx - dx, view.scrollTopPx);
+                        },
+                    },
+                    {
+                        axis: "xy",
+                        matches: (target) =>
+                            target.closest("[data-hs-midi-notes]") != null ||
+                            target.closest("[data-hs-midi-lane-surface]") != null,
+                        onPan: ({ dx, dy }) => {
+                            const view = roll.readViewport();
+                            roll.viewportApi.scrollToPx(
+                                view.scrollLeftPx - dx,
+                                view.scrollTopPx - dy,
+                            );
+                        },
+                    },
+                ],
+            });
+        },
+        [roll],
+    );
 
     /*
      * 绑定失效（片段被删 / take 被删 / 宿主重载后 GUID 变了）⇒ 清空绑定。
@@ -116,7 +174,10 @@ export function MidiEditorPanel(_props: Props) {
             data-hs-surface="midiEditor"
             data-panel-hairline="midiEditor"
             className="relative flex h-full min-h-0 flex-col border-t border-qt-border bg-qt-graph-bg text-qt-text"
-            onPointerDownCapture={() => setActiveMidiEditorRoot(rootRef.current)}
+            onPointerDownCapture={(event) => {
+                setActiveMidiEditorRoot(rootRef.current);
+                onMiddlePanPointerDown(event);
+            }}
             onFocusCapture={() => setActiveMidiEditorRoot(rootRef.current)}
         >
             <MidiEditorToolbar
@@ -125,6 +186,7 @@ export function MidiEditorPanel(_props: Props) {
                 onCreateClip={() => dialogs.open("newClip")}
             />
             <MidiEditorArea roll={roll} lanes={lanes} />
+            <MidiStatusLine shell={shell} />
             {/* 读数气泡：挂在面板根节点，因此卷帘、琴键、lane 共用同一套坐标与样式。 */}
             <MidiReadout api={readout} />
 
@@ -161,6 +223,14 @@ export function MidiEditorPanel(_props: Props) {
                 patchSettings={shell.patchMidiSettings}
                 scaleHighlightAlways={shell.scaleHighlightMode === "always"}
                 toggleScaleHighlight={shell.toggleScaleHighlight}
+                showMidiLayer={showMidiLayer}
+                onToggleMidiLayer={() =>
+                    dispatch(
+                        setTimelineSnapSettings({
+                            showMidiNotesInParamEditor: !showMidiLayer,
+                        }),
+                    )
+                }
                 preview={shell.preview ?? null}
                 isDark={shell.isDark}
                 applyPreview={shell.applyPreview}
@@ -169,7 +239,7 @@ export function MidiEditorPanel(_props: Props) {
                 derivedNoteCount={shell.snapshot?.pitchSourceNotes.length ?? 0}
                 channelTheme={shell.isDark ? "dark" : "light"}
                 snapshotData={shell.snapshot?.data ?? null}
-                itemLengthSec={shell.itemTarget.kind === "item" ? shell.itemTarget.lengthSec : null}
+                itemLengthSec={shell.clip?.lengthSec ?? null}
                 primaryTimeUnit={shell.primaryTimeUnit}
                 timeContext={shell.timeContext}
                 shortcutLabels={shell.shortcutLabels}

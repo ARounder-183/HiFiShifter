@@ -273,6 +273,7 @@ export function MidiSourceMenu({ variant }: { readonly variant: "select" | "icon
             style={{ flex: "0 0 auto", minWidth: 0 }}
             data-toolbar-control="midiSource"
         >
+            <span className="hs-type-muted">{t("midi_editor_source")}:</span>
             <AppSelect
                 value={currentValue}
                 onValueChange={selectClip}

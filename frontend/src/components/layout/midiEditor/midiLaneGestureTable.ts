@@ -76,8 +76,8 @@ export interface MidiLaneGestureContext {
     readonly kbValueOnly: Keybinding;
     readonly grid: MidiMusicalGrid;
     readonly snapEnabled: boolean;
-    /** 片段源域末端（控制器时间上界）。 */
-    readonly lengthSec: number;
+    /** 编辑域末端（take 范围；控制器时间上界）。 */
+    readonly maxTimeSec: number;
     readonly beginCommit: (
         ops: MidiEditOp[],
         keepKeys?: ReadonlySet<MidiNoteHandle> | null,
@@ -249,7 +249,7 @@ function lanePoint(
             grid: ctx.grid,
             snapEnabled: ctx.snapEnabled,
             noSnap,
-            lengthSec: ctx.lengthSec,
+            lengthSec: ctx.maxTimeSec,
         }),
         value: midiLaneValueAtY(gesture.source, y, rect.height),
         view,
@@ -312,7 +312,7 @@ function expressionMoveMove(
             index: gesture.pointIndex,
             timeSec,
             value: point.value,
-            lengthSec: ctx.lengthSec,
+            lengthSec: ctx.maxTimeSec,
         }),
     );
     ctx.readout.showPointer(event, [

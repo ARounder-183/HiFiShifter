@@ -36,6 +36,7 @@ import { registerDragAbort } from "../../../utils/gestureFocusGuard";
 import { startPointerGesture, type GestureEndReason } from "../pianoRoll/gestures/pointerGesture";
 import type { EdgeScrollDriver } from "../pianoRoll/kernel/edgeScrollDriver";
 import { createMidiEdgeScrollDriver } from "./midiGestureEdgeScroll";
+import { resolveMidiEdgeScrollAxes } from "../../../features/midiEditor/drawAxisPolicy";
 import type { MidiCursor } from "./midiCursor";
 import type { MidiInteractionScope } from "./midiInteractionScope";
 import type { MidiGesture, MidiGestureOf } from "./midiGestureState";
@@ -46,6 +47,10 @@ import {
 } from "./midiGestureTable";
 import { MIDI_GESTURE_DRAG_THRESHOLD_PX, planEmptyGestureUpgrade } from "./midiGesturePlanner";
 import { pitchAtY, xToSec } from "./midiViewport";
+import {
+    resolveHoverAfterGesture,
+    type PointerTruth,
+} from "../../../features/midiEditor/hoverTruth";
 
 export interface MidiEditorGesturesApi {
     /** 开始一次手势（window 级 move / up / cancel + 边缘滚屏）。 */
@@ -58,7 +63,10 @@ export interface MidiEditorGesturesApi {
 }
 
 /** 手势层入参 = 手势表的上下文 + 三个"只有状态机自己知道"的 ref。 */
-export interface MidiEditorGesturesArgs extends Omit<MidiGestureContext, "applyCursor"> {
+export interface MidiEditorGesturesArgs extends Omit<
+    MidiGestureContext,
+    "applyCursor" | "marqueeCyclerRef"
+> {
     /**
      * 一次交互的瞬态收口（I13）。
      *
@@ -112,6 +120,7 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
     // ── 边缘自动滚屏 ────────────────────────────────────────────────
     const edgeDriverRef = React.useRef<EdgeScrollDriver | null>(null);
     const lastPointerEventRef = React.useRef<PointerEvent | null>(null);
+    const marqueeCyclerRef = React.useRef<(() => void) | null>(null);
 
     /**
      * 手势表看到的上下文。
@@ -137,6 +146,8 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
         showNotice,
         t,
         viewportRef,
+        keybindings: args.keybindings,
+        marqueeCyclerRef,
     };
     /*
      * 上下文进 ref：`finishGesture` / `handleGestureMove` 因此可以拥有**恒定身份**
@@ -165,6 +176,8 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
             // 边缘滚屏必须在这里停，否则"松手后视图还在滑"。
             edgeDriverRef.current?.stop();
             edgeDriverRef.current = null;
+            marqueeCyclerRef.current?.();
+            marqueeCyclerRef.current = null;
             consumeOnceModifiers();
 
             // (1) 业务收尾：提交 / 回滚。取消不提交（用户看不到窗口时不该发生编辑）。
@@ -252,11 +265,31 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
                      * 已经离开画布（那就必须是 -1）。取消手势不重算 —— 那是异常
                      * 收尾，不该顺手把悬停亮起来。
                      */
-                    if (reason !== "cancel") {
+                    if (current && current.kind !== "menu") {
+                        const scroller = viewportRef.current.scrollerRef.current;
+                        const rect = scroller?.getBoundingClientRect() ?? null;
+                        const insideCanvas =
+                            event != null &&
+                            rect != null &&
+                            event.clientX >= rect.left &&
+                            event.clientX <= rect.right &&
+                            event.clientY >= rect.top &&
+                            event.clientY <= rect.bottom;
                         const last = lastPointerEventRef.current;
-                        if (last && current && current.kind !== "pan" && current.kind !== "menu") {
-                            showNoteHoverAt(last.clientX, last.clientY);
-                        }
+                        const lastMove: PointerTruth | null = last
+                            ? {
+                                  clientX: last.clientX,
+                                  clientY: last.clientY,
+                                  pointerId: last.pointerId,
+                              }
+                            : null;
+                        const hover = resolveHoverAfterGesture({
+                            event,
+                            lastMove,
+                            insideCanvas,
+                            cancelled: reason === "cancel",
+                        });
+                        if (hover) showNoteHoverAt(hover.clientX, hover.clientY);
                     }
                 },
                 extra: [
@@ -275,6 +308,14 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
              */
             edgeDriverRef.current = createMidiEdgeScrollDriver({
                 viewportRef,
+                resolveAxes: () =>
+                    resolveMidiEdgeScrollAxes({
+                        kind: gestureRef.current?.kind ?? "none",
+                        marqueeMode:
+                            gestureRef.current?.kind === "menu"
+                                ? gestureRef.current.marqueeMode
+                                : undefined,
+                    }),
                 onScrolled: () => {
                     // 视图动了：用**同一个**指针位置重算 —— 内容坐标让锚点留在内容上。
                     const last = lastPointerEventRef.current;

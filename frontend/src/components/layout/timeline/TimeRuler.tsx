@@ -784,6 +784,7 @@ const TimeRulerInner: React.FC<{
     return (
         <Box
             ref={attachRulerRoot}
+            data-hs-time-ruler
             className="bg-qt-window border-b border-qt-border relative overflow-hidden shrink-0 select-none"
             style={{ height: rulerHeight }}
             onMouseDown={(e) => {

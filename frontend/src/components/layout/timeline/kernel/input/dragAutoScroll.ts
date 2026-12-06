@@ -31,6 +31,7 @@
  * - 独立性：纯函数，不依赖 DOM / React，可直接单测（本模块的测试即回归锁）。
  */
 
+import type { MarqueeMode } from "../../../../../features/selection/marqueeMode";
 import {
     EDGE_SCROLL_BAND_PX,
     resolveAxisEdgeScrollDeltaPx,
@@ -103,11 +104,24 @@ export function resolveDragEdgeScroll2D(args: {
     };
 }
 
-/** 手势的轴能力：Clip 位置类手势两轴都可滚，增益类不滚。 */
-export function dragAutoScrollAxesForGesture(kind: string): {
+/** 手势的轴能力：Clip 位置类手势两轴都可滚，框选按模式决定轴。 */
+export function dragAutoScrollAxesForGesture(
+    kind: string,
+    marqueeMode?: MarqueeMode,
+): {
     readonly x: boolean;
     readonly y: boolean;
 } {
+    if (kind === "box-select") {
+        switch (marqueeMode ?? "normal") {
+            case "horizontal":
+                return { x: true, y: false };
+            case "vertical":
+                return { x: false, y: true };
+            case "normal":
+                return { x: true, y: true };
+        }
+    }
     return shouldAutoScrollForGesture(kind) ? { x: true, y: true } : { x: false, y: false };
 }
 
@@ -120,8 +134,8 @@ export function dragAutoScrollAxesForGesture(kind: string): {
  * `gain-drag`（增益只跟纵向有关）与 `crossfade-grip`（同轨相邻边缘，横向极短）
  * 不滚屏，否则会在用户只想调增益时把视口带走。
  *
- * 特殊说明：`box-select`（框选）在时间轴由右键触发，其边缘滚屏由框选自身处理，
- * 不在本函数范围内。
+ * 框选也在范围内：右键拖到边缘时框与命中集合必须继续扩展，否则"框选
+ * 只能选到当前视口内的 clip"。
  *
  * @param kind 手势种类（与 `interaction/moveDispatch` 的联合一致）。
  * @returns 需要边缘自动滚屏时为 true。
@@ -131,6 +145,7 @@ export function shouldAutoScrollForGesture(kind: string): boolean {
         kind === "clip-drag" ||
         kind === "clip-trim" ||
         kind === "clip-fade" ||
-        kind === "snap-offset-drag"
+        kind === "snap-offset-drag" ||
+        kind === "box-select"
     );
 }

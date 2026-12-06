@@ -65,6 +65,12 @@ export interface EdgeScrollDriverOptions {
     getBounds: () => EdgeScrollBounds | null;
     /** 本驱动负责的轴。每个轴自带单位、可滚性与手感。 */
     readonly axes: readonly EdgeScrollAxis[];
+    /**
+     * 本帧允许的轴（可选）。返回 `{x:false,y:false}` 时连轴的可滚性都不读。
+     *
+     * 这是"这条手势没有竖直轴"的结构表达，不是把速度调成 0。
+     */
+    readonly resolveAxes?: () => { readonly x: boolean; readonly y: boolean };
     /** 本帧确实滚动了。带指针位置，供调用方按同一位置重算。 */
     onScrolled?: (clientX: number, clientY?: number) => void;
     now?: () => number;
@@ -163,6 +169,12 @@ export function createEdgeScrollDriver(options: EdgeScrollDriverOptions): EdgeSc
         else fn(clientX, clientY);
     };
 
+    const activeAxes = (): readonly EdgeScrollAxis[] => {
+        const allowed = options.resolveAxes?.();
+        if (!allowed) return options.axes;
+        return options.axes.filter((axis) => (axis.id === "x" ? allowed.x : allowed.y));
+    };
+
     const step = (
         clientX: number,
         clientY?: number,
@@ -178,7 +190,7 @@ export function createEdgeScrollDriver(options: EdgeScrollDriverOptions): EdgeSc
         const frameMs = frameMsFor(now(), EDGE_SCROLL_MAX_AXIS_FRAME_MS);
         lastFrameMs = frameMs;
         let moved = false;
-        for (const axis of options.axes) {
+        for (const axis of activeAxes()) {
             if (!axis.canScroll()) continue;
             const ratio = axisRatio(axis, clientX, lastClientY, bounds);
             if (ratio === 0) continue;
@@ -197,7 +209,7 @@ export function createEdgeScrollDriver(options: EdgeScrollDriverOptions): EdgeSc
     ): boolean => {
         const bounds = boundsIn === undefined ? options.getBounds() : boundsIn;
         if (!bounds) return false;
-        return options.axes.some(
+        return activeAxes().some(
             (axis) => axis.canScroll() && axisRatio(axis, clientX, clientY, bounds) !== 0,
         );
     };

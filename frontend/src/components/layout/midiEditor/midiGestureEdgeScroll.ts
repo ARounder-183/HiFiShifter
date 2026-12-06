@@ -17,6 +17,7 @@ import {
     type EdgeScrollAxis,
 } from "../pianoRoll/kernel/edgeScrollAxis";
 import type { MidiEditorViewportApi } from "./useMidiViewportState";
+import type { EdgeScrollAxes } from "../../../features/midiEditor/drawAxisPolicy";
 import { maxScrollTopPx } from "./midiViewport";
 
 /** 边缘自动滚屏的满带速度（CSS px / 秒）。与参数编辑器的 420 / 720 同一量级。 */
@@ -60,8 +61,10 @@ export function createMidiEdgeScrollDriver(args: {
     readonly viewportRef: React.RefObject<MidiEditorViewportApi>;
     /** 滚屏改变了视图：用同一个指针位置重算一次手势。 */
     readonly onScrolled: () => void;
+    /** 本帧允许的轴（绘制手势只有水平轴）。 */
+    readonly resolveAxes: () => EdgeScrollAxes;
 }): EdgeScrollDriver {
-    const { viewportRef, onScrolled } = args;
+    const { viewportRef, onScrolled, resolveAxes } = args;
     return createEdgeScrollDriver({
         getBounds: () => {
             const el = viewportRef.current.scrollerRef.current;
@@ -69,6 +72,7 @@ export function createMidiEdgeScrollDriver(args: {
             const rect = el.getBoundingClientRect();
             return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
         },
+        resolveAxes,
         axes: [
             createHorizontalEdgeScrollAxis({
                 getScrollLeft: () => viewportRef.current.readViewport().scrollLeftPx,

@@ -117,3 +117,35 @@ export function hitIndexed(
     }
     return best;
 }
+
+/** 按起点排序的时间索引（水平框选用）。 */
+export interface MidiTimeIndex {
+    readonly notes: readonly MidiNoteLike[];
+    /** 按 startSec 升序的下标。 */
+    readonly order: readonly number[];
+    /** `order[0..i]` 里的最大 endSec。 */
+    readonly prefixMaxEnd: readonly number[];
+}
+
+const TIME_CACHE = new WeakMap<readonly MidiNoteLike[], MidiTimeIndex>();
+
+export function timeIndexFor(notes: readonly MidiNoteLike[]): MidiTimeIndex {
+    const cached = TIME_CACHE.get(notes);
+    if (cached) return cached;
+    const order = notes
+        .map((_note, index) => index)
+        .filter((index) => {
+            const note = notes[index]!;
+            return finite(note.startSec, note.endSec);
+        })
+        .sort((a, b) => notes[a]!.startSec - notes[b]!.startSec);
+    const prefixMaxEnd: number[] = [];
+    let maxEnd = Number.NEGATIVE_INFINITY;
+    for (const index of order) {
+        maxEnd = Math.max(maxEnd, notes[index]!.endSec);
+        prefixMaxEnd.push(maxEnd);
+    }
+    const built = { notes, order, prefixMaxEnd };
+    TIME_CACHE.set(notes, built);
+    return built;
+}

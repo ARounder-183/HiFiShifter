@@ -91,7 +91,6 @@ import { useMidiTransport } from "./useMidiTransport";
 import { isActiveMidiEditorRoot, subscribeActiveMidiEditorRoot } from "./midiEditorActiveRoot";
 import { indicesOfHandles } from "./midiNoteIdentity";
 import { isMidiEditCommand, type MidiEditCommand, type MidiMenuCaps } from "./midiMenuModel";
-import { resolveItemEndResizeBlock } from "./midiItemTarget";
 import type { MidiLaneSpec } from "../../../features/midiEditor/lanes";
 import { useMidiCommands } from "./useMidiCommands";
 import type { MidiWheelBindings } from "./midiWheelMatrix";
@@ -108,9 +107,8 @@ import { useMidiEditorCanvasHandlers } from "./useMidiEditorCanvasHandlers";
 import { useMidiEditorLaneGestures } from "./useMidiEditorLaneGestures";
 import { useMidiEditorDerived } from "./useMidiEditorDerived";
 import { useMidiDraftItem } from "./useMidiDraftItem";
-import { midiBarSec, midiDraftLengthSec, resolveMidiItemTarget } from "./midiItemTarget";
+import { midiBarSec, midiDraftLengthSec, resolveMidiTakeTarget } from "./midiItemTarget";
 import { resolveTakeExtent } from "../../../features/midiEditor/takeExtent";
-import { clampMidiItemLength } from "../../../features/midiEditor/settings";
 import { planQuantizePreview } from "../../../features/midiEditor/quantizePreview";
 import type { MidiItemBounds } from "./midiItemBounds";
 import { fetchTimeline } from "../../../features/session/sessionSlice";
@@ -127,10 +125,8 @@ import {
     readActiveMidiEditorRoot,
     setActiveMidiEditorRoot,
 } from "./midiEditorActiveRoot";
-import { setClipStateRemote } from "../../../features/session/thunks/timelineThunks";
 import { useMidiGhostNotes } from "./useMidiGhostNotes";
 import { diffTakeNotes } from "../../../features/midiEditor/takeDiff";
-import { useMidiEditorTimeRange } from "./useMidiEditorTimeRange";
 import { useMidiDialogs } from "./useMidiDialogs";
 import {
     readNoteClipboardNotes,
@@ -538,16 +534,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     );
 
     /**
-     * 草稿片段的长度**覆盖值**（`null` = 用默认 4 小节）。
-     *
-     * 【为什么草稿长度必须是可改的】空编辑器里末端手柄此前"线跟手走、松手弹回"
-     * （F-07）：`setItemLength` 对 draft 直接返回，而手柄看起来是可拖的。草稿没有
-     * clip，长度只能住在模型里；物化时它成为新片段的 `lengthSec`。
-     */
-    const [draftLengthOverride, setDraftLengthOverride] = React.useState<number | null>(null);
-    const effectiveDraftLengthSec = draftLengthOverride ?? draftLengthSec;
-
-    /**
      * 编辑器当前作用于哪一段（**片段边界的唯一真值**，见 `midiItemTarget`）。
      *
      * 【为什么在派生值之前】`lengthSec` 就是它给出的那条边界；派生值、视口内容宽、
@@ -555,7 +541,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      */
     const itemTarget = React.useMemo(
         () =>
-            resolveMidiItemTarget({
+            resolveMidiTakeTarget({
                 clip,
                 isMidiClip,
                 takeId: takeId || null,
@@ -563,11 +549,11 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
                 takeReadonly,
                 hostWritable,
                 fallbackTrackId: selectedTrackId ?? tracks[0]?.id ?? null,
-                draftLengthSec: effectiveDraftLengthSec,
+                draftLengthSec,
             }),
         [
             clip,
-            effectiveDraftLengthSec,
+            draftLengthSec,
             hostWritable,
             isMidiClip,
             selectedTrackId,
@@ -576,38 +562,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
             takeReadonly,
             tracks,
         ],
-    );
-
-    /**
-     * 改片段长度（**唯一**提交入口）。
-     *
-     * 【为什么是 `set_clip_state` 而不是 MIDI 编辑操作】片段长度是**时间轴属性**：
-     * 它决定矩形宽度、播放区间、宿主 item 的 `D_LENGTH`。MIDI 的 `set_length`
-     * 改的是 take 的内容长度 —— 那是另一个数（I14）。时间轴拖右缘用的也是这一条。
-     *
-     * 一次拖动 / 一次按键 = 一个 `checkpoint` = 一个撤销单元。
-     */
-    const setItemLength = React.useCallback(
-        (lengthSec: number) => {
-            const next = clampMidiItemLength(lengthSec);
-            if (itemTarget.kind === "item") {
-                void dispatch(
-                    setClipStateRemote({
-                        clipId: itemTarget.clipId,
-                        lengthSec: next,
-                        checkpoint: true,
-                    }),
-                );
-                return;
-            }
-            /*
-             * 草稿：只改本地长度。没有 clip 可提交，也**不该**产生撤销步 ——
-             * 用户的第一次撤销应该撤掉"画的第一枚音符"，而不是撤掉"调过的长度"。
-             * 物化时这个长度随 `createMidiClip` 一起落盘（见 `useMidiDraftItem`）。
-             */
-            setDraftLengthOverride(next);
-        },
-        [dispatch, itemTarget],
     );
 
     /**
@@ -627,7 +581,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * 见 `useMidiEditorDerived` 头注 —— 它们一个都不写状态，只回答"当前是什么"。
      */
     const derived = useMidiEditorDerived({
-        itemTarget,
         snapshot,
         notes,
         pending,
@@ -644,7 +597,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         isDark,
     });
     const {
-        lengthSec,
         editorBpm,
         editorBeatsPerBar,
         editorTempoMap,
@@ -653,7 +605,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         snapEnabled,
         showGhosts,
         musicalGrid,
-        projectGrid,
         gridSec,
         gridSize,
         stepSecFor,
@@ -714,9 +665,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
             }),
         [notes, takeContentLengthSec],
     );
-    /** 工程一小节秒数：草稿收口与 Page 步进用（片段末端走 `projectGrid`）。 */
-    const barSec = React.useMemo(() => projectGrid.barSecAt(0), [projectGrid]);
-
     const cachedSession = React.useMemo(() => readMidiSession(bindingKey), [bindingKey]);
 
     /**
@@ -742,14 +690,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     const draftStartSecRef = React.useRef(0);
     const readDraftStartSec = React.useCallback(() => draftStartSecRef.current, []);
 
-    /*
-     * 换绑定（或换片段）时把草稿长度恢复成默认值：上一段被拖过的长度属于上一段，
-     * 带过去会让"新建的空片段"莫名其妙地比 4 小节长。
-     */
-    React.useEffect(() => {
-        setDraftLengthOverride(null);
-    }, [bindingKey]);
-
     /** 新片段的默认名字（模板键 + 序号：五语言各自一份，不是硬编码 "MIDI 1"）。 */
     const nextDraftName = React.useCallback(
         () =>
@@ -768,7 +708,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     const draftItem = useMidiDraftItem({
         itemTarget,
         readDraftStartSec,
-        draftLengthSec: effectiveDraftLengthSec,
+        draftLengthSec,
         readSnapshot: () => snapshotRef.current,
         bind: (createdClipId) => {
             dispatch(setMidiEditorBinding({ clipId: createdClipId, takeId: null }));
@@ -849,28 +789,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         getContainerRect: () => rootRef.current?.getBoundingClientRect() ?? null,
     });
 
-    /*
-     * 时间范围（M-02）：标尺顶部 6px 的拖动带。
-     *
-     * 【为什么在 transport 之后】范围拖动与 seek 共用同一份视口读数与同一个
-     * "指针 → 内容秒"投影；放在 transport 之后就保证了这一点。
-     */
-    const { onTimeRangePointerDown } = useMidiEditorTimeRange({
-        bindingKey,
-        readViewport,
-        baseNotes,
-        selectionRef,
-        selectAgainst,
-        requestFrame,
-        readout,
-        // 读数只报「这一段是从哪到哪」：范围是时间概念，不是音高概念。
-        describeRange: (startSec, endSec) => [
-            tVars("midi_readout_range", {
-                start: readoutPosition(startSec),
-                end: readoutPosition(endSec),
-            }),
-        ],
-    });
     /*
      * 进入草稿态：把原点冻结在**此刻**的播放头。
      *
@@ -1004,7 +922,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
          * 信息、宿主编辑器全部无处可去。I8：能力不可用 ⇒ **整项消失**，而不是
          * 让用户点了之后静默不动（F-06）。
          */
-        const isItem = itemTarget.kind === "item";
+        const isItem = itemTarget.kind === "take";
         return {
             canWrite,
             canCopyMidi: isItem,
@@ -1173,7 +1091,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         midiSnapEnabled: snapEnabled,
         midiGrid: grid,
         // 与末端手柄同一份判据：能不能改片段长度。
-        itemResizable: resolveItemEndResizeBlock(itemTarget) === null,
         // 菜单只知道"哪一行的 id"（它不持有行栈）；这里把它翻成"这一行是否只读"。
         laneReadonlyFor: (laneId: string) => {
             const spec = laneSpecs.find((lane) => lane.id === laneId);
@@ -1238,7 +1155,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
             derivedNotes: snapshot?.pitchSourceNotes.length ?? 0,
             isPitchSource: snapshot?.pitchSource != null,
         },
-        clipId: itemTarget.kind === "item" ? itemTarget.clipId : null,
+        clipId: itemTarget.kind === "take" ? itemTarget.clipId : null,
         takeId: snapshot?.takeId ?? (takeId || null),
         contentHash: snapshot?.contentHash ?? "",
         busy: bakeBusy,
@@ -1256,7 +1173,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     const commands = useMidiCommands({
         clip,
         itemTarget,
-        setItemLength,
         takeId,
         snapshotRef,
         pendingRef,
@@ -1279,10 +1195,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         timelineSnap,
         grid: musicalGrid,
         noteLengthGrid,
-        lengthSec,
         itemWindow: itemTarget.itemWindow,
         itemBounds,
-        barSec,
         scaleSegments,
         editorBpm,
         snapEnabled,
@@ -1329,7 +1243,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         toggleChannelFilter,
         createNoteAt,
         stretchSelection,
-        fitLengthToContent,
         copySelectionAsSmf,
         pasteFromSmf,
         runCommand,
@@ -1425,6 +1338,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         snapPitchRef,
         kbNoSnap,
         kbFineAdjust,
+        keybindings,
         grid: musicalGrid,
         snapEnabled,
         itemBounds,
@@ -1501,7 +1415,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         canWrite,
         grid: musicalGrid,
         snapEnabled,
-        lengthSec,
+        maxTimeSec: itemBounds.endSec,
         kbNoSnap,
         kbValueOnly,
         kbErase,
@@ -1681,7 +1595,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * 【取用窗口的**读数**不从这里出去】边界线要跟着末端拖动草稿逐帧移动，而模型
      * 只认识已提交的 `itemTarget.itemWindow` —— 作为值传出去，线会停在松手前的
      * 那一刻。因此 `MidiEditorArea` 用**读取器**把它交给边界线与取用窗口带
-     * （`readItemWindow`），三者读同一个函数。
+     * （`readViewport`），三者读同一个函数。
      *
      * 【编辑域不读草稿】`itemBounds` 是**已提交**的 take 范围（见上面的 memo）：
      * 手势期间它不动，用户不会"拖着拖着自己把墙推走"。
@@ -1762,14 +1676,10 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         }, [snapshot]),
         /** 片段边界（I14）：长度、起点、角色、能不能写都从这里来。 */
         itemTarget,
-        /** 改片段长度（与时间轴拖右缘同一个提交入口）。 */
-        setItemLength,
         /** 音高参考提取：上下文快照 + 提交入口（对话框只收参数）。 */
         pitchBake,
         selectionChannels,
-        lengthSec,
-        /** take 的内容长度（读数用；与 `lengthSec` 是两个数，见 I14）。 */
-        takeContentLengthSec,
+        contentLengthSec,
         /** 量化落点预览（F-02）：`null` = 没有在量化。 */
         quantizePreview,
         /** 命令 → 当前生效的键位文本（快捷键参考表与菜单的快捷键列同源）。 */
@@ -1795,7 +1705,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         stepSecFor,
         grid,
         musicalGrid,
-        projectGrid,
         followArrangeGrid: midiSettings.followArrangeGrid,
         snapEnabled,
         snapModifierKeybinding,
@@ -1881,7 +1790,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         onLaneDoubleClick,
         onLaneContextMenu,
         onRulerPointerDown,
-        onTimeRangePointerDown,
         seekClipEdge,
         // 菜单
         menu,
@@ -1910,7 +1818,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         zoomToSelection,
         setVelocityFixed,
         stretchSelection,
-        fitLengthToContent,
         copySelectionAsSmf,
         pasteFromSmf,
         quantizeNotesLocal,

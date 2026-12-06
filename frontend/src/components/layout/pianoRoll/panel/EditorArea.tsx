@@ -466,6 +466,7 @@ export function EditorArea({ m }: Props) {
                                 <canvas
                                     ref={canvasRef}
                                     data-piano-roll-canvas
+                                    data-hs-param-canvas
                                     className="absolute inset-0"
                                     style={{
                                         cursor: canvasCursor,

@@ -91,6 +91,7 @@ import { planEmptyLaneMidiClip } from "../../features/midiEditor/emptyLaneClip";
 import { normalizeMidiTakeSnapshot } from "../../features/midiEditor/types";
 import { store } from "../../app/store";
 import { ClipContextMenu, TrackAreaContextMenu, TimeRuler, TrackList } from "./timeline";
+import { beginMiddlePan } from "./shared/middlePan";
 import { timeRulerHeightPx } from "./timeline/rulerHeight";
 import { requestResetFadeCurvature } from "./timeline/fadeContextMenuBus";
 import { clearSnapHighlights } from "../../utils/snapHighlight";
@@ -1187,6 +1188,56 @@ export const TimelinePanel: React.FC = () => {
         dispatch,
         onDirectMidiImport: handleDirectMidiImport,
     });
+    /*
+     * 中键平移：轨道区两轴、标尺横轴、轨道头纵轴。区域表与参数编辑器 / MIDI
+     * 同一份原语；光标由根属性统一表达。
+     */
+    const onMiddlePanPointerDown = React.useCallback(
+        (event: React.PointerEvent<HTMLDivElement>) => {
+            const host = kernelHostRef.current;
+            beginMiddlePan({
+                event: event.nativeEvent,
+                root: event.currentTarget,
+                regions: [
+                    {
+                        axis: "none",
+                        matches: (target) => target.closest("[data-hs-scrollbar]") != null,
+                        onPan: () => undefined,
+                    },
+                    {
+                        axis: "y",
+                        matches: (target) => target.closest("[data-track-list-panel]") != null,
+                        onPan: ({ dy }) => {
+                            const list = trackListScrollRef.current;
+                            if (!list) return;
+                            list.scrollTop -= dy;
+                        },
+                    },
+                    {
+                        axis: "x",
+                        matches: (target) => target.closest("[data-hs-time-ruler]") != null,
+                        onPan: ({ dx }) => {
+                            if (!host) return;
+                            host.setScrollLeft(host.getViewport().scrollLeft - dx);
+                        },
+                    },
+                    {
+                        axis: "xy",
+                        matches: (target) =>
+                            target.closest("[data-hs-timeline-track-area]") != null,
+                        onPan: ({ dx, dy }) => {
+                            if (!host) return;
+                            const view = host.getViewport();
+                            host.setScrollLeft(view.scrollLeft - dx);
+                            host.setScrollTop(view.scrollTop - dy);
+                        },
+                    },
+                ],
+            });
+        },
+        [kernelHostRef, trackListScrollRef],
+    );
+
     return (
         <Profiler
             id="TimelinePanel"
@@ -1213,6 +1264,7 @@ export const TimelinePanel: React.FC = () => {
                 data-hs-surface="timeline"
                 data-panel-hairline="timeline"
                 onPointerDownCapture={(e) => {
+                    onMiddlePanPointerDown(e);
                     // 点击轨道背景等非输入区域时，主动失焦当前聚焦的输入框，
                     // 让名称/速率/增益/轨道增益等行内编辑器走各自的 onBlur
                     // 提交路径（背景 pointerdown 会 preventDefault，焦点不

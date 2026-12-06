@@ -31,6 +31,10 @@
  * `pianoRollGestureViewportBus`，与绘制无关，也不再有任何绘制层订阅它。
  */
 import { createTimelineAxis, type TimelineAxis } from "../../renderKernel/timelineAxis";
+import {
+    resolvePianoRollSurfaceFrame,
+    type PianoRollSurfaceFrame,
+} from "../../../../features/midiEditor/projection/surfaceFrame";
 
 /** 一帧的渲染视口（含派生轴）。 */
 export interface PianoRollRenderViewport {
@@ -52,12 +56,20 @@ export interface PianoRollRenderViewport {
     readonly dpr: number;
     /** 由上面这些标量派生的唯一轴；消费者不得自行重建。 */
     readonly axis: TimelineAxis;
+    /** 本帧主画布使用的完整表面帧（axis + pitchLattice + 精确尺寸）。 */
+    readonly surfaceFrame: PianoRollSurfaceFrame;
     /** 单调递增：任何字段变化 +1。绘制层可用它做 memo 键。 */
     readonly revision: number;
 }
 
 /** 发布入参：派生字段（axis / revision）由本模块填。 */
-export type PianoRollRenderViewportInput = Omit<PianoRollRenderViewport, "axis" | "revision">;
+export type PianoRollRenderViewportInput = Omit<
+    PianoRollRenderViewport,
+    "axis" | "surfaceFrame" | "revision"
+> & {
+    /** 主画布这一帧的完整表面帧（由 `drawPianoRollFrame` 构造）。 */
+    readonly surfaceFrame?: PianoRollSurfaceFrame;
+};
 
 const EMPTY_INPUT: PianoRollRenderViewportInput = {
     param: "pitch",
@@ -68,17 +80,62 @@ const EMPTY_INPUT: PianoRollRenderViewportInput = {
     valueCenter: 60,
     valueSpan: 24,
     dpr: 1,
+    surfaceFrame: {
+        axis: createTimelineAxis({
+            pxPerSec: 150,
+            scrollLeftPx: 0,
+            viewportWidthPx: 1,
+            dpr: 1,
+        }),
+        pitchLattice: {
+            mode: "absolute",
+            heightPx: 1,
+            dpr: 1,
+            rowHeightPx: 1,
+            rowDevicePx: 1,
+            edgePx: () => 0,
+            topPx: () => 0,
+            bottomPx: () => 1,
+            centerPx: () => 0.5,
+            centerRawPx: () => 0.5,
+            blockHeightPx: 1,
+            rowSpanPx: () => 1,
+            firstPitch: 0,
+            lastPitch: 0,
+            rows: 1,
+            compressed: true,
+        },
+        widthPx: 1,
+        heightPx: 1,
+        dpr: 1,
+    },
 };
 
 function derive(input: PianoRollRenderViewportInput, revision: number): PianoRollRenderViewport {
+    const { surfaceFrame: inputFrame, ...scalars } = input;
+    const axis = createTimelineAxis({
+        pxPerSec: input.pxPerSec,
+        scrollLeftPx: input.scrollLeftPx,
+        viewportWidthPx: input.widthPx,
+        dpr: input.dpr,
+    });
+    const surfaceFrame: PianoRollSurfaceFrame = inputFrame
+        ? { ...inputFrame, axis }
+        : resolvePianoRollSurfaceFrame({
+              axis,
+              pitchAxis: {
+                  mode: "absolute",
+                  valueCenter: input.valueCenter,
+                  valueSpan: input.valueSpan,
+              },
+              widthPx: input.widthPx,
+              heightPx: input.heightPx,
+              dpr: input.dpr,
+          });
     return Object.freeze({
-        ...input,
-        axis: createTimelineAxis({
-            pxPerSec: input.pxPerSec,
-            scrollLeftPx: input.scrollLeftPx,
-            viewportWidthPx: input.widthPx,
-            dpr: input.dpr,
-        }),
+        ...scalars,
+        axis,
+        surfaceFrame,
         revision,
     });
 }

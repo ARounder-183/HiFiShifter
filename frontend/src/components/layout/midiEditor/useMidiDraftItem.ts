@@ -26,7 +26,7 @@ import type { MidiTakeSnapshot } from "../../../features/midiEditor/types";
 import { MIDI_ITEM_LENGTH } from "../../../features/midiEditor/settings";
 import { paramsApi } from "../../../services/api/params";
 import { hostMode } from "../../../services/hostCapabilities";
-import type { MidiItemTarget } from "./midiItemTarget";
+import type { MidiTakeTarget } from "./midiItemTarget";
 
 /**
  * 等新绑定生效的上限（毫秒）。
@@ -44,7 +44,7 @@ const DRAFT_BIND_POLL_MS = 16;
 
 export interface MidiDraftItemArgs {
     /** 编辑器当前作用于哪一段（草稿态才物化）。 */
-    readonly itemTarget: MidiItemTarget;
+    readonly itemTarget: MidiTakeTarget;
     /** 草稿在工程域的起点（冻结值，见模型里的 `draftStartSecRef`）。 */
     readonly readDraftStartSec: () => number;
     /** 草稿长度（秒）：4 小节。 */
@@ -87,7 +87,7 @@ export function useMidiDraftItem(args: MidiDraftItemArgs): MidiDraftItemApi {
 
     const ensureItem = React.useCallback(async (): Promise<string | null> => {
         const current = argsRef.current.itemTarget;
-        if (current.kind === "item") return current.clipId;
+        if (current.kind === "take") return current.clipId;
         if (!current.writable) return null;
         if (inFlightRef.current) return inFlightRef.current;
 

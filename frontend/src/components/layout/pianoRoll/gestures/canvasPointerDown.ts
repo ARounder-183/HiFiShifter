@@ -1,4 +1,4 @@
-import { startPointerGesture, type PointerGesture } from "./pointerGesture";
+import { startPointerGesture } from "./pointerGesture";
 import { seekPlayhead, setPlayheadSec } from "../../../../features/session/sessionSlice";
 import {
     isEraserButton,
@@ -328,80 +328,6 @@ export function handleCanvasPointerDown(
             valueAxis,
         ],
     });
-
-    // 中键平移必须早于块命中：参数块选择模式下中键仍应移动视图，而不是被当成块点击。
-    if (e.button === 1) {
-        e.preventDefault();
-        const scroller = scrollerRef.current;
-        if (!scroller) return;
-        setCanvasCursor("grabbing");
-        const pid = e.pointerId;
-        panRef.current = {
-            pointerId: pid,
-            startClientX: e.clientX,
-            startClientY: e.clientY,
-            startScrollLeft: scroller.scrollLeft,
-            startView:
-                editParam === "pitch"
-                    ? pitchViewRef.current
-                    : (paramViewsRef.current[editParam] ?? {
-                          center: 0.5,
-                          span: 1,
-                      }),
-            startRectH:
-                (canvasRef.current?.getBoundingClientRect().height ?? viewSizeRef.current.h) || 1,
-        };
-        let gesture: PointerGesture | null = null;
-        const onMove = (ev: globalThis.PointerEvent) => {
-            if ((ev.buttons & 4) !== 4) {
-                gesture?.end("up", ev);
-                return;
-            }
-            const pan = panRef.current;
-            if (!pan) return;
-            const dx = ev.clientX - pan.startClientX;
-            const dy = ev.clientY - pan.startClientY;
-            scroller.scrollLeft = Math.max(0, pan.startScrollLeft - dx);
-            syncScrollLeft(scroller);
-            const hPx = Math.max(1, pan.startRectH);
-            const deltaCenter = (dy / hPx) * pan.startView.span;
-            if (editParam === "pitch") {
-                setPitchView(
-                    clampViewport("pitch", {
-                        span: pan.startView.span,
-                        center: centerForPanDelta({
-                            param: editParam,
-                            directions: paramAxisDirectionsRef.current,
-                            center: pan.startView.center,
-                            deltaCenter,
-                        }),
-                    }),
-                );
-            } else {
-                setParamViewport(
-                    editParam,
-                    clampViewport(editParam, {
-                        span: pan.startView.span,
-                        center: pan.startView.center + deltaCenter,
-                    }),
-                );
-            }
-            invalidate();
-        };
-        const onEnd = () => {
-            panRef.current = null;
-            setCanvasCursor(getDefaultCanvasCursor());
-        };
-        gesture = startPointerGesture({
-            pointerId: pid,
-            captureTarget: e.currentTarget,
-            onMove,
-            onEnd,
-            registerEnd: setActivePointerGestureEnd,
-            clearEnd: clearActivePointerGestureEnd,
-        });
-        return;
-    }
 
     /*
      * 参数块选择模式优先于曲线手势。

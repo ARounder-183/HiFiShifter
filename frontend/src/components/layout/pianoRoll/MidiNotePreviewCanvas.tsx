@@ -31,6 +31,8 @@ import { durationToWidthPx, secToViewportPx } from "../renderKernel/timelineAxis
 import { deviceSpan } from "../../../utils/devicePixelRect";
 import { useAppTheme } from "../../../theme/AppThemeProvider";
 import { readRenderViewport, subscribeRenderViewport } from "./panel/renderViewport";
+import { resolvePianoRollSurfaceFrame } from "../../../features/midiEditor/projection/surfaceFrame";
+import { frontendLog } from "../../../services/frontendLog";
 
 interface Props {
     readonly clips: readonly ClipInfo[];
@@ -75,9 +77,43 @@ export function MidiNotePreviewCanvas({
         if (!canvas) return;
         // 唯一投影：主画布这一帧用的那一份（见文件头）。
         const view = readRenderViewport();
-        const width = Math.max(1, Math.round(view.widthPx));
-        const height = Math.max(1, Math.round(view.heightPx));
-        const dpr = window.devicePixelRatio || view.dpr || 1;
+        const frame = view.surfaceFrame;
+        if (!frame) return;
+        const rect = canvas.getBoundingClientRect();
+        /*
+         * 运行期不变量：画布 CSS 尺寸必须等于发布尺寸。差超过 0.5px 说明
+         * "k ≠ 1"，此时按实际 rect 重新投影并记一次遥测 —— 继续用旧 frame
+         * 会让整层偏移，而偏移在截图里看起来"就是那样"。
+         */
+        const rectWidth = rect.width > 0 ? rect.width : frame.widthPx;
+        const rectHeight = rect.height > 0 ? rect.height : frame.heightPx;
+        const sizeMismatch =
+            Math.abs(rectWidth - frame.widthPx) >= 0.5 ||
+            Math.abs(rectHeight - frame.heightPx) >= 0.5;
+        if (sizeMismatch) {
+            frontendLog("warn", "midi.preview.canvas-size-mismatch", {
+                rectWidth,
+                rectHeight,
+                frameWidth: frame.widthPx,
+                frameHeight: frame.heightPx,
+            });
+        }
+        const surface = sizeMismatch
+            ? resolvePianoRollSurfaceFrame({
+                  axis: frame.axis,
+                  pitchAxis: {
+                      mode: "absolute",
+                      valueCenter: view.valueCenter,
+                      valueSpan: view.valueSpan,
+                  },
+                  widthPx: Math.max(1, rectWidth),
+                  heightPx: Math.max(1, rectHeight),
+                  dpr: window.devicePixelRatio || frame.dpr || 1,
+              })
+            : frame;
+        const width = Math.max(1, surface.widthPx);
+        const height = Math.max(1, surface.heightPx);
+        const dpr = surface.dpr;
         if (
             canvas.width !== Math.round(width * dpr) ||
             canvas.height !== Math.round(height * dpr)
@@ -102,7 +138,7 @@ export function MidiNotePreviewCanvas({
          */
         const span = Math.max(1e-6, Math.min(127, view.valueSpan));
         // 轴直接取主画布那一份（同一个冻结对象），不再自行构造。
-        const axis = view.axis;
+        const axis = surface.axis;
         const theme = isDark ? "dark" : "light";
         const mutedFill = midiChannelMutedFill(theme);
         const rootOf = (trackId: string) => resolveRootTrackId([...tracks], trackId);
@@ -209,6 +245,9 @@ export function MidiNotePreviewCanvas({
                     valueCenter: view.valueCenter,
                     valueSpan: view.valueSpan,
                 },
+                // 主画布这一帧的格栅对象；预览层**绝不**重建。
+                pitchLattice: surface.pitchLattice,
+                dpr,
                 surface: "param",
                 visibleChannels,
             });

@@ -8,7 +8,7 @@
  * 2. 鬼影音符（同片段的其他 take）
  * 3b. 派生音高线（音高来源压平后的曲线；**帧曲线**，不是逐段几何）
  * 4. 音符（通道色填充 + 状态描边）
- * 5. 框选矩形 / 吸附提示线 / 时间范围带
+ * 5. 吸附提示线（框选是 DOM overlay，见 MidiMarqueeOverlay）
  *
  * # 这里曾经有"循环重复"层（已删除）
  *
@@ -66,8 +66,6 @@ import {
     type MidiPitchParticipation,
 } from "../../../features/midiEditor/pitchRow";
 import type { MidiPitchSourceOptions } from "../../../features/midiEditor/pitchSource";
-import { readMidiTimeRange } from "../../../features/midiEditor/timeRange";
-import { MIDI_TIME_RANGE_BAND_PX } from "../pianoRoll/constants";
 import { frontendLog } from "../../../services/frontendLog";
 import { noteName } from "../../../features/midiEditor/types";
 import { CANVAS_TEXT_SIZE_PX, canvasFont, ellipsizeCanvasText } from "../shared/canvasText";
@@ -81,13 +79,12 @@ import {
 import type { MidiSnapGuide } from "./midiSnapLatch";
 
 import { takeDiffKey } from "../../../features/midiEditor/takeDiff";
-import { deviceColumnLeftPx, horizontalHairlineGeometry } from "../../../utils/devicePixelLine";
+import { deviceColumnLeftPx } from "../../../utils/devicePixelLine";
 import { deviceSpan } from "../../../utils/devicePixelRect";
 import {
     midiNoteLattice,
     noteRect,
     secToX,
-    yOfPitch,
     visiblePitchBounds,
     type MidiViewport,
 } from "./midiViewport";
@@ -123,16 +120,6 @@ export interface MidiNotesCanvasData {
     readonly fontFamily: string;
     readonly showGhosts: boolean;
 
-    /**
-     * 框选：**内容坐标**。
-     *
-     * 【为什么不是像素】锚点属于内容：滚动只改变它的屏幕投影。旧实现存视口坐标，
-     * 于是“拖到边缘自动滚屏”时锚点留在屏幕上不动，框看起来不跟时间轴走。
-     */
-    readonly readMarquee: () => {
-        readonly anchor: { readonly sec: number; readonly pitch: number };
-        readonly current: { readonly sec: number; readonly pitch: number };
-    } | null;
     readonly readSnapGuide: () => MidiSnapGuide | null;
     /**
      * 按 Tempo Map / 调号分段的音阶行带（**唯一**的音阶真值）。
@@ -710,46 +697,7 @@ export function MidiEditorNotesCanvas({
                 ctx.globalAlpha = 1;
             }
 
-            // ── 5. 框选与吸附线 ───────────────────────────────────────
-            const marquee = d.readMarquee();
-            if (marquee) {
-                // 内容坐标 → 视口投影。滚动 / 缩放后框会跟着内容伸/缩，而不是留在屏幕上。
-                const x0 = secToX(view, marquee.anchor.sec);
-                const x1 = secToX(view, marquee.current.sec);
-                /*
-                 * 框选锚点是**连续音高**（pitchAtY 的返回值），必须用 yOfPitch 投影。
-                 * rowTopAtPitch 只接受整数行（内部再 +1）：把连续值传进去，
-                 * `rowTopAtPitch(pitchAtY(y))` 恒等于 `y - rowHeight`，框会整体上移
-                 * **整整一行** —— 用户看到的就是"实际选择范围比框往下一个半音"。
-                 */
-                const y0 = yOfPitch(view, marquee.anchor.pitch);
-                const y1 = yOfPitch(view, marquee.current.pitch);
-                const left = Math.min(x0, x1);
-                const top = Math.min(y0, y1);
-                const w = Math.abs(x1 - x0);
-                const h = Math.abs(y1 - y0);
-                ctx.fillStyle = colors.selectionBand;
-                const bandX = deviceSpan(left, w, dpr);
-                const bandY = deviceSpan(top, h, dpr);
-                ctx.fillRect(bandX.left, bandY.left, bandX.width, bandY.width);
-                /*
-                 * 【为什么不用 strokeRect + 0.5】半格偏移只在 dpr=1 时等于"一物理像素
-                 * 落在整格上"。dpr=1.5 时它落在 1.5 个物理像素上，被抗锯齿摊成两列
-                 * 半透明的灰 —— 与卷帘网格（严格 1 物理像素）粗细不一致。四条边改用
-                 * 同一套设备像素落笔（见 utils/devicePixelLine）。
-                 */
-                ctx.fillStyle = colors.selectionBorder;
-                const hairline = 1 / dpr;
-                const leftEdge = deviceColumnLeftPx(left, dpr, 1);
-                const rightEdge = deviceColumnLeftPx(left + w, dpr, 1);
-                ctx.fillRect(leftEdge, top, hairline, h);
-                ctx.fillRect(rightEdge, top, hairline, h);
-                const topEdge = horizontalHairlineGeometry(top, 1, dpr);
-                const bottomEdge = horizontalHairlineGeometry(top + h, 1, dpr);
-                const topSpan = deviceSpan(left, w, dpr);
-                ctx.fillRect(topSpan.left, topEdge.top, topSpan.width, topEdge.height);
-                ctx.fillRect(topSpan.left, bottomEdge.top, topSpan.width, bottomEdge.height);
-            }
+            // ── 5. 吸附线 ─────────────────────────────────────────────
             const guide = d.readSnapGuide();
             if (guide) {
                 const drawGuide = (sec: number, color: string) => {
@@ -768,30 +716,6 @@ export function MidiEditorNotesCanvas({
                 };
                 if (guide.startSec != null) drawGuide(guide.startSec, colors.snapGuideLocked);
                 if (guide.endSec != null) drawGuide(guide.endSec, colors.snapGuide);
-            }
-
-            /*
-             * 时间范围（M-02）：顶部 6px band + 两条 1px 竖线。
-             *
-             * 【为什么最后画】它是**作用域**提示，必须盖在音符与选区之上 —— 否则一段
-             * 密集音符会把边线吃掉，用户看不出命令会作用到哪里。
-             */
-            const timeRange = readMidiTimeRange();
-            if (timeRange !== null) {
-                const startX = secToX(view, timeRange.startSec);
-                const endX = secToX(view, timeRange.endSec);
-                const bandLeft = Math.max(0, Math.min(startX, endX));
-                const bandRight = Math.min(width, Math.max(startX, endX));
-                if (bandRight > bandLeft) {
-                    const band = deviceSpan(bandLeft, bandRight - bandLeft, dpr);
-                    ctx.fillStyle = colors.selectionBand;
-                    ctx.fillRect(band.left, 0, band.width, MIDI_TIME_RANGE_BAND_PX);
-                }
-                ctx.fillStyle = colors.selectionBorder;
-                for (const edgeX of [startX, endX]) {
-                    if (edgeX < 0 || edgeX > width) continue;
-                    ctx.fillRect(deviceColumnLeftPx(edgeX, dpr, 1), 0, 1 / dpr, height);
-                }
             }
 
             // 不变式断言：画布 CSS 高度必须等于绘制高度（k ≡ 1）。
@@ -824,6 +748,7 @@ export function MidiEditorNotesCanvas({
         <canvas
             ref={canvasRef}
             data-hs-midi-canvas
+            data-hs-midi-notes
             data-midi-hover-border={data.colors.noteHoverBorder}
             data-midi-inaudible-alpha={data.colors.noteInaudibleAlpha}
             data-midi-audible-channels={data.audibleChannels}

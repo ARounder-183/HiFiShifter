@@ -674,18 +674,9 @@ function buildMidiFactsLabel(args: {
         facts,
         widthPx: args.widthPx,
         noteName: midiNoteName,
-        formatCount: (count) => midiNoteCountFormat.format(count),
     });
     return label ?? undefined;
 }
-
-/**
- * 音符数的千分位格式。
- *
- * 【为什么在模块级建一次】它进的是**每帧、每条片段**的路径；`Intl.NumberFormat`
- * 的构造是这一行里最贵的操作。默认 locale 跟随宿主语言，与其它数字读数一致。
- */
-const midiNoteCountFormat = new Intl.NumberFormat();
 
 function buildMidiLoopMarkerOffsetsPx(args: {
     axis: TimelineAxis;

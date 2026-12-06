@@ -124,6 +124,13 @@ import {
     type TrimEdge,
 } from "../interaction/dragGeometry";
 import { clipIntersectsBox, resolveBoxBounds, type BoxBounds } from "../interaction/boxSelection";
+import {
+    rowBandIntersects,
+    timeBandIntersects,
+} from "../../../../../features/selection/marqueeHit";
+import type { MarqueeMode } from "../../../../../features/selection/marqueeMode";
+import { installMarqueeModeCycler } from "../../../../../features/selection/marqueeModeCycler";
+import { beginMiddlePan } from "../../../shared/middlePan";
 // （拖拽起手的选区收敛判定在面板侧，见 `interaction/primeSelection`：它需要
 // "选区来源"这一 Redux 事实，宿主不持有。）
 // 逐帧手势分派表：穷尽性由 `moveDispatch.test.ts` 守住（漏分支曾是
@@ -272,6 +279,8 @@ export interface TimelineKernelData {
          * 不与任何既有手势冲突。
          */
         readonly clipRangeToParamSelection: Keybinding | null;
+        /** 框选模式循环（`selection.cycleMarqueeMode`）。 */
+        readonly cycleMarqueeMode: Keybinding | null;
         /**
          * 拉伸（`modifier.clipStretch`，默认 Alt）。
          *
@@ -1622,13 +1631,14 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
     // 用 DOM 而不是 canvas 绘制：虚线框是瞬态 chrome，DOM 的 border-dashed 与主题
     // 变量天然一致；它只在拖拽期间可见，且位置每帧只写 4 个属性。
     const boxSelectEl = document.createElement("div");
-    boxSelectEl.style.position = "absolute";
-    boxSelectEl.style.pointerEvents = "none";
+    boxSelectEl.className = "hs-marquee-box";
     boxSelectEl.style.display = "none";
-    boxSelectEl.style.zIndex = "15";
-    boxSelectEl.style.border = "1px dashed var(--qt-highlight, #3b82f6)";
-    boxSelectEl.style.backgroundColor = "rgba(59, 130, 246, 0.12)";
+    boxSelectEl.dataset.mode = "normal";
+    const boxSelectBadge = document.createElement("div");
+    boxSelectBadge.className = "hs-marquee-box__badge";
+    boxSelectEl.appendChild(boxSelectBadge);
     container.appendChild(boxSelectEl);
+    let marqueeModeDispose: (() => void) | null = null;
 
     // ── 淡变浮标：把内核容器本身注册为 AppTooltip 的载体 ──────────────
     //
@@ -3124,11 +3134,7 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
     // ── 输入：中键平移 ───────────────────────────────────────────────
     // 与旧实现一致：仅鼠标中键（pointerType === "mouse"）、按下期间抓取指针，
     // 位移按 1:1 反向映射到滚动位置（抓取内容而不是"推视口"的手感）。
-    let panPointerId: number | null = null;
-    let panStartX = 0;
-    let panStartY = 0;
-    let panStartScrollLeft = 0;
-    let panStartScrollTop = 0;
+    let middlePanDispose: (() => void) | null = null;
 
     // ── 输入：左键手势（选中 / seek）─────────────────────────────────
     /**
@@ -3294,6 +3300,8 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
               active: boolean;
               /** 最近一次命中的 clip 集合（去重：同集合不重复回调）。 */
               lastClipIds: readonly string[];
+              /** 临时框选模式：每次手势从 normal 开始，结束即丢弃。 */
+              mode: MarqueeMode;
               /**
                * 按下时是否按住了 `modifier.clipRangeToParamSelection`（默认 Alt）。
                *
@@ -3475,7 +3483,10 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
      */
     function tickDragAutoScroll(): void {
         dragAutoScrollFrame = null;
-        const axes = dragAutoScrollAxesForGesture(gesture.kind);
+        const axes = dragAutoScrollAxesForGesture(
+            gesture.kind,
+            gesture.kind === "box-select" ? gesture.mode : undefined,
+        );
         if (!axes.x && !axes.y) {
             stopDragAutoScroll();
             return;
@@ -3522,7 +3533,10 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
         // `replayGesturePreviewAtLastPointer`），因此**每个**手势都需要它，
         // 而不只是需要自动滚屏的那些。
         dragAutoScrollEvent = event;
-        const axes = dragAutoScrollAxesForGesture(gesture.kind);
+        const axes = dragAutoScrollAxesForGesture(
+            gesture.kind,
+            gesture.kind === "box-select" ? gesture.mode : undefined,
+        );
         if (!axes.x && !axes.y) return;
         if (dragAutoScrollFrame !== null) return;
         dragAutoScrollLastTs = 0;
@@ -3823,6 +3837,7 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
                 additive: isPrimaryModifierDown(event),
                 active: false,
                 lastClipIds: [],
+                mode: "normal",
                 toParamSelection,
             };
             return;
@@ -3841,16 +3856,43 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
      * @param view 当前视口。
      * @returns 命中的 clip id 列表。
      */
-    function collectClipsInBox(box: BoxBounds, view: TimelineViewportState): string[] {
+    function collectClipsInMarquee(
+        box: BoxBounds,
+        view: TimelineViewportState,
+        mode: MarqueeMode,
+    ): string[] {
         ensureHitIndex();
         const trackIndexById = new Map<string, number>();
         for (let index = 0; index < hitTracks.length; index += 1) {
             trackIndexById.set(hitTracks[index].id, index);
         }
+        const pxPerSec = Math.max(1e-9, view.pxPerSec);
+        const bandStartSec = box.left / pxPerSec;
+        const bandEndSec = box.right / pxPerSec;
         const result: string[] = [];
         for (const clip of data().clips) {
             const trackIndex = trackIndexById.get(clip.trackId);
             if (trackIndex === undefined) continue;
+            const rowTop = trackIndex * view.rowHeight;
+            if (mode === "horizontal") {
+                if (
+                    timeBandIntersects(
+                        clip.startSec,
+                        clip.startSec + Math.max(0, clip.lengthSec),
+                        bandStartSec,
+                        bandEndSec,
+                    )
+                ) {
+                    result.push(clip.id);
+                }
+                continue;
+            }
+            if (mode === "vertical") {
+                if (rowBandIntersects(rowTop, view.rowHeight, box.top, box.bottom)) {
+                    result.push(clip.id);
+                }
+                continue;
+            }
             if (
                 clipIntersectsBox({
                     box,
@@ -3883,6 +3925,7 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
         if (!gesture.active) {
             if (dx * dx + dy * dy < BOX_SELECT_THRESHOLD_PX * BOX_SELECT_THRESHOLD_PX) return;
             gesture.active = true;
+            gesture.mode = "normal";
             // 拖拽已成立：抑制随后的 contextmenu（否则松手会弹右键菜单）。
             // 参数选区模式同样抑制——松手语义是"写入参数选区"，不是弹菜单。
             suppressNextContextMenu = true;
@@ -3890,6 +3933,17 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
             // 只挂在轨道区容器上，若松手发生在兄弟表面（标尺 / 轨道头），
             // 容器收不到那次 contextmenu，那时由全局守卫兜底。
             armRightDragContextMenuGuard();
+            marqueeModeDispose = installMarqueeModeCycler({
+                cycleKeybinding: data().keybindings.cycleMarqueeMode,
+                fineAdjust: null,
+                getMode: () => (gesture.kind === "box-select" ? gesture.mode : "normal"),
+                setMode: (mode) => {
+                    if (gesture.kind === "box-select") gesture.mode = mode;
+                },
+                onChanged: () => {
+                    if (gesture.kind === "box-select") applyBoxSelect(event);
+                },
+            });
         }
         const rect = container.getBoundingClientRect();
         const view = scroll.get();
@@ -3899,13 +3953,16 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
             view.scrollLeft + (event.clientX - rect.left),
             view.scrollTop + (event.clientY - rect.top),
         );
+        const mode = gesture.mode;
         boxSelectEl.style.display = "block";
-        boxSelectEl.style.left = `${box.left - view.scrollLeft}px`;
-        boxSelectEl.style.top = `${box.top - view.scrollTop}px`;
-        boxSelectEl.style.width = `${Math.max(0, box.right - box.left)}px`;
-        boxSelectEl.style.height = `${Math.max(0, box.bottom - box.top)}px`;
+        boxSelectEl.dataset.mode = mode;
+        boxSelectBadge.textContent = mode === "normal" ? "" : mode === "horizontal" ? "↔" : "↕";
+        boxSelectEl.style.left = `${mode === "vertical" ? 0 : box.left - view.scrollLeft}px`;
+        boxSelectEl.style.top = `${mode === "horizontal" ? 0 : box.top - view.scrollTop}px`;
+        boxSelectEl.style.width = `${mode === "vertical" ? container.clientWidth : Math.max(0, box.right - box.left)}px`;
+        boxSelectEl.style.height = `${mode === "horizontal" ? container.clientHeight : Math.max(0, box.bottom - box.top)}px`;
 
-        const ids = collectClipsInBox(box, view);
+        const ids = collectClipsInMarquee(box, view, mode);
         if (ids.length === gesture.lastClipIds.length) {
             let same = true;
             for (let index = 0; index < ids.length; index += 1) {
@@ -4529,7 +4586,7 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
      * @returns 无返回值。
      */
     function updateHoverCursor(event: PointerEvent): void {
-        if (gesture.kind !== "none" || panPointerId !== null) {
+        if (gesture.kind !== "none" || middlePanDispose !== null) {
             // 手势期间的移动不进悬停链；顺手清空指针签名，让手势结束后的第一次
             // 移动必然重算（手势已改变场景，旧签名对应的悬停结果是过期的）。
             // 内容签名同理失效：手势期间发布的浮标是**拖动变体**（增益 / 吸附偏移 /
@@ -5376,6 +5433,8 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
             });
         }
         if (gesture.kind === "box-select") {
+            marqueeModeDispose?.();
+            marqueeModeDispose = null;
             const boxActive = gesture.active;
             if (gesture.toParamSelection) {
                 // ── `modifier.clipRangeToParamSelection`（默认 Alt）模式 ──
@@ -5582,41 +5641,29 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
         onGesturePointerUp(event, true);
     }
 
-    /** 中键平移的按下处理（抓取式：记录起点与当时的滚动位置）。 */
+    /** 中键平移：交给共享原语；这里只提供轨道区的轴与滚动写入。 */
     function startMiddlePan(event: PointerEvent): void {
-        event.preventDefault();
-        const view = scroll.get();
-        panPointerId = event.pointerId;
-        panStartX = event.clientX;
-        panStartY = event.clientY;
-        panStartScrollLeft = view.scrollLeft;
-        panStartScrollTop = view.scrollTop;
-        document.body.style.cursor = "grabbing";
-        document.body.style.userSelect = "none";
-        try {
-            container.setPointerCapture(event.pointerId);
-        } catch {
-            // 指针捕获失败不影响手势（window 上的 move 监听仍会收到事件）。
-        }
-    }
-
-    function onPanPointerMove(event: PointerEvent): void {
-        if (panPointerId === null || event.pointerId !== panPointerId) return;
-        scroll.setScrollLeft(panStartScrollLeft - (event.clientX - panStartX));
-        scroll.setScrollTop(panStartScrollTop - (event.clientY - panStartY));
-    }
-
-    function endPan(event?: PointerEvent): void {
-        if (panPointerId === null) return;
-        if (event !== undefined && event.pointerId !== panPointerId) return;
-        try {
-            container.releasePointerCapture(panPointerId);
-        } catch {
-            // 已释放 / 未捕获：忽略。
-        }
-        panPointerId = null;
-        document.body.style.cursor = "";
-        document.body.style.userSelect = "";
+        middlePanDispose?.();
+        middlePanDispose = beginMiddlePan({
+            event,
+            root: container,
+            regions: [
+                {
+                    axis: "none",
+                    matches: (target) => target.closest("[data-hs-scrollbar]") != null,
+                    onPan: () => undefined,
+                },
+                {
+                    axis: "xy",
+                    matches: () => true,
+                    onPan: ({ dx, dy }) => {
+                        const view = scroll.get();
+                        scroll.setScrollLeft(view.scrollLeft - dx);
+                        scroll.setScrollTop(view.scrollTop - dy);
+                    },
+                },
+            ],
+        });
     }
 
     /** 中键的 auxclick（抬起）与浏览器"自动滚动"：内核自绘滚动，必须全部吞掉。 */
@@ -5826,7 +5873,7 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
 
     /** 指针离开轨道区：清掉自定义光标与所有悬停态。 */
     function onPointerLeave(): void {
-        if (gesture.kind === "none" && panPointerId === null) container.style.cursor = "";
+        if (gesture.kind === "none") container.style.cursor = "";
         // 指针离开轨道区：淡变浮标必须收起，否则它会因为没有后续 move 事件而
         // 永久停在画面上。
         if (lastFadeHoverKey !== "") {
@@ -5853,10 +5900,9 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
     container.addEventListener("contextmenu", onContextMenu);
     container.addEventListener("pointermove", updateHoverCursor);
     container.addEventListener("pointerleave", onPointerLeave);
-    window.addEventListener("pointermove", onPanPointerMove);
+    // 中键平移的监听由 `beginMiddlePan` 自己安装/卸载。
     window.addEventListener("pointermove", onGesturePointerMove);
-    window.addEventListener("pointerup", endPan);
-    window.addEventListener("pointercancel", endPan);
+    window.addEventListener("blur", () => middlePanDispose?.());
     window.addEventListener("pointerup", onGesturePointerUp);
     window.addEventListener("pointercancel", onGesturePointerCancel);
     // 窗口失焦 / 页面隐藏也要中止手势（旧实现 `registerDragAbort` 的等价物）：
@@ -6112,6 +6158,8 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
             return true;
         }
         if (gesture.kind === "box-select") {
+            marqueeModeDispose?.();
+            marqueeModeDispose = null;
             // 框选取消：恢复拖动前的选择，且**不补发**被抑制的右键菜单——Esc /
             // 失焦的语义是「放弃这次交互」，再弹菜单与之相悖。待发菜单一并丢弃，
             // 并抑制紧随的 contextmenu（部分平台在松开右键时才触发），避免它在下
@@ -6159,10 +6207,11 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
         // 重新聚焦后无按键的悬停移动会继续滚动画布。
         endThumbDrag();
         // 中键平移也必须收尾：window 失焦后 pointerup 不会派发到本窗口，
-        // 悬挂的 panPointerId 会在重新聚焦后让"悬停移动"继续平移（没有按键
+        // 悬挂的中键平移会在重新聚焦后继续吃 move（没有按键
         // 却在滚动），grabbing 光标 / 禁选中也会一直挂着 —— 与其他手势统一
-        // 走失焦收尾（endPan 自身有空值守卫，无平移时是空操作）。
-        endPan();
+        // 走失焦收尾（dispose 自身幂等，无平移时是空操作）。
+        middlePanDispose?.();
+        middlePanDispose = null;
         finalizeActiveGesture(
             {
                 clientX: 0,
@@ -6599,6 +6648,8 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
             container.removeEventListener("contextmenu", onContextMenu);
             container.removeEventListener("pointermove", updateHoverCursor);
             container.removeEventListener("pointerleave", onPointerLeave);
+            marqueeModeDispose?.();
+            marqueeModeDispose = null;
             boxSelectEl.remove();
             window.removeEventListener("pointermove", onGesturePointerMove);
             window.removeEventListener("pointerup", onGesturePointerUp);
@@ -6612,13 +6663,10 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
             window.removeEventListener("pointermove", onPointerMove);
             window.removeEventListener("pointerup", onPointerUp);
             window.removeEventListener("pointercancel", onPointerUp);
-            window.removeEventListener("pointermove", onPanPointerMove);
-            window.removeEventListener("pointerup", endPan);
-            window.removeEventListener("pointercancel", endPan);
+            middlePanDispose?.();
+            middlePanDispose = null;
             window.removeEventListener("resize", onWindowResize);
             unsubscribeDpr();
-            // 平移中途卸载：光标 / 选择态是写在 body 上的全局状态，必须复原。
-            endPan();
             detailCanvas.remove();
             // 这两个属性写在**调用方**的容器上（见创建时的 tooltip 锚点说明），
             // 不属于内核自建的 DOM。重挂载（StrictMode / HMR / 面板重建）会复用

@@ -27,7 +27,9 @@ import {
     type MidiRect,
     type MidiViewport,
 } from "./midiViewport";
-import { hitIndexed, indexFor } from "./midiNoteIndex";
+import { hitIndexed, indexFor, timeIndexFor } from "./midiNoteIndex";
+import { timeBandIntersects } from "../../../features/selection/marqueeHit";
+import type { MarqueeMode } from "../../../features/selection/marqueeMode";
 
 /** 一次音符命中：命中的数组下标与落在哪条边缘上。 */
 export interface MidiNoteHit {
@@ -159,4 +161,76 @@ export function hitNotesInContentRect(args: {
         }
     }
     return [...out].sort((left, right) => left - right);
+}
+
+/**
+ * 三模式框选：返回命中的音符下标（升序）。
+ *
+ * - normal：矩形与音符矩形相交（复用 `hitNotesInContentRect`）；
+ * - horizontal：时间区间内的**所有**音符（忽略音高）；
+ * - vertical：音高区间内的**所有**音符（忽略时间）。
+ */
+export function hitNotesInMarquee(args: {
+    readonly notes: readonly MidiNoteLike[];
+    readonly mode: MarqueeMode;
+    readonly startSec: number;
+    readonly endSec: number;
+    readonly lowPitch: number;
+    readonly highPitch: number;
+    readonly channelMask?: number;
+}): number[] {
+    const { notes, mode, channelMask: mask } = args;
+    const startSec = Math.min(args.startSec, args.endSec);
+    const endSec = Math.max(args.startSec, args.endSec);
+    const lowPitch = Math.min(args.lowPitch, args.highPitch);
+    const highPitch = Math.max(args.lowPitch, args.highPitch);
+    if (!finite(startSec, endSec, lowPitch, highPitch)) return [];
+    if (mode === "normal") {
+        return hitNotesInContentRect({
+            notes,
+            startSec,
+            endSec,
+            lowPitch,
+            highPitch,
+            channelMask: mask,
+        });
+    }
+    if (mode === "vertical") {
+        const index = indexFor(notes);
+        const from = Math.ceil(lowPitch - 1);
+        const to = Math.floor(highPitch + 1);
+        const out = new Set<number>();
+        for (let row = from; row <= to; row += 1) {
+            const list = index.rows.get(row);
+            if (!list) continue;
+            for (const noteIndex of list) {
+                const note = notes[noteIndex]!;
+                if (!finite(note.startSec, note.endSec, note.note)) continue;
+                if (note.note + 1 <= lowPitch || note.note >= highPitch) continue;
+                if (mask != null && (mask & (1 << Math.round(note.channel ?? 0))) === 0) continue;
+                out.add(noteIndex);
+            }
+        }
+        return [...out].sort((left, right) => left - right);
+    }
+    const index = timeIndexFor(notes);
+    // 上界：第一个 startSec > endSec 的位置。
+    let low = 0;
+    let high = index.order.length;
+    while (low < high) {
+        const mid = (low + high) >> 1;
+        if (notes[index.order[mid]!]!.startSec <= endSec) low = mid + 1;
+        else high = mid;
+    }
+    const out: number[] = [];
+    for (let at = 0; at < low; at += 1) {
+        // 前缀最大终点都够不到区间左缘 ⇒ 更早的也都不可能相交。
+        if (index.prefixMaxEnd[at]! < startSec) continue;
+        const noteIndex = index.order[at]!;
+        const note = notes[noteIndex]!;
+        if (!timeBandIntersects(note.startSec, note.endSec, startSec, endSec)) continue;
+        if (mask != null && (mask & (1 << Math.round(note.channel ?? 0))) === 0) continue;
+        out.push(noteIndex);
+    }
+    return out.sort((left, right) => left - right);
 }

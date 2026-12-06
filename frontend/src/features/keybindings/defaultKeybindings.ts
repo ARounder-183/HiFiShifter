@@ -7,6 +7,7 @@ import type { ActionId, ActionMeta, KeybindingMap } from "./types";
  */
 export const DEFAULT_KEYBINDINGS: KeybindingMap = {
     // 模式切换
+    "selection.cycleMarqueeMode": [{ key: "m" }],
     "mode.toggle": [{ key: "tab" }],
     "mode.selectTool": [{ key: "f7" }],
     "mode.toggleBlockSelection": [{ key: "`" }, { key: "`", shift: true }],
@@ -381,6 +382,10 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
  * 操作元信息（用于 UI 分组 & 显示）
  */
 export const ACTION_META: Record<ActionId, ActionMeta> = {
+    "selection.cycleMarqueeMode": {
+        labelKey: "kb_selection_cycle_marquee_mode",
+        group: "edit",
+    },
     "mode.toggle": { labelKey: "kb_mode_toggle", group: "mode" },
     "mode.selectTool": { labelKey: "kb_mode_select_tool", group: "mode" },
     "mode.toggleBlockSelection": {

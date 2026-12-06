@@ -453,6 +453,9 @@ export const TimelineKernelView: React.FC<TimelineKernelViewProps> = (props) => 
     const clipRangeToParamKb = useAppSelector((state) =>
         selectKeybinding(state, "modifier.clipRangeToParamSelection"),
     );
+    const cycleMarqueeModeKb = useAppSelector((state) =>
+        selectKeybinding(state, "selection.cycleMarqueeMode"),
+    );
     // 拉伸 / 曲率修饰键：内核只用于**悬停光标**（按住 = 这个拖拽会做别的事）。
     const clipStretchKb = useAppSelector((state) =>
         selectKeybinding(state, "modifier.clipStretch"),
@@ -476,6 +479,7 @@ export const TimelineKernelView: React.FC<TimelineKernelViewProps> = (props) => 
         clipMultiSelectToggle: clipMultiSelectToggleKb,
         clipRangeSelect: clipRangeSelectKb,
         clipRangeToParamSelection: clipRangeToParamKb,
+        cycleMarqueeMode: cycleMarqueeModeKb,
         clipStretch: clipStretchKb,
         fadeCurvatureDrag: fadeCurvatureKb,
     });
@@ -975,6 +979,7 @@ export const TimelineKernelView: React.FC<TimelineKernelViewProps> = (props) => 
             ref={containerRef}
             tabIndex={0}
             data-hs-timeline-kernel="1"
+            data-hs-timeline-track-area
             /* `data-timeline-scroller`：旧实现挂在原生滚动容器上，被
                `measureTimelineViewportOffsetPx()`（参数编辑器同步的左右偏移测量）与
                参数编辑器的 ResizeObserver 当作「时间轴轨道区视口元素」查询。
