@@ -162,6 +162,22 @@ describe("useMidiDraftItem.ensureItem", () => {
         await expect(value.ensureItem()).resolves.toBeNull();
     });
 
+    it("插件模式 createMidiItem 被拒：返回 null，不去按名字误绑旧片段", async () => {
+        host.mode = "plugin";
+        params.createMidiItem.mockResolvedValue({ ok: false, error: "create_failed" });
+        let bound = false;
+        const value = await mount({
+            target: DRAFT,
+            readSnapshot: () => null,
+            bind: () => {
+                bound = true;
+            },
+        });
+        await expect(value.ensureItem()).resolves.toBeNull();
+        expect(params.createMidiItem).toHaveBeenCalledTimes(1);
+        expect(bound).toBe(false);
+    });
+
     it("绑定之后快照一直没到：超时返回 null，而不是拿旧快照去提交", async () => {
         params.createMidiClip.mockResolvedValue({ ok: true, created_clip_ids: ["clip-new"] });
         const value = await mount({

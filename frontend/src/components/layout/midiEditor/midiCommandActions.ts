@@ -751,20 +751,32 @@ export async function setPitchSourceFromSelection(ctx: MidiCommandContext) {
 }
 
 export async function applyPreview(ctx: MidiCommandContext, patch: MidiPreviewSettings) {
-    const { clip, dispatch, refreshTake, setPreviewDraft, takeId } = ctx;
+    const { clip, dispatch, refreshTake, reportFailure, setPreviewDraft, takeId } = ctx;
     if (!clip) return;
     setPreviewDraft(patch);
-    await paramsApi.setMidiPreview(
-        clip.id,
-        takeId || null,
-        patch.enabled,
-        patch.gainDb,
-        patch.timbre,
-        patch.polyphony,
-        patch.channels,
-    );
-    await dispatch(fetchTimeline());
-    await refreshTake({ silent: true });
+    try {
+        const result = await paramsApi.setMidiPreview(
+            clip.id,
+            takeId || null,
+            patch.enabled,
+            patch.gainDb,
+            patch.timbre,
+            patch.polyphony,
+            patch.channels,
+        );
+        // `invoke` 只在传输层抛错；业务拒绝是 `{ok:false}` 的正常回包。
+        // 不检查就会保留一个从未落库的乐观草稿，随后 refresh 再把它静默回滚。
+        if (result?.ok === false) {
+            setPreviewDraft(null);
+            reportFailure(result.error ?? "midi_preview_failed");
+            return;
+        }
+        await dispatch(fetchTimeline());
+        await refreshTake({ silent: true });
+    } catch (cause) {
+        setPreviewDraft(null);
+        reportFailure(cause);
+    }
 }
 
 export function patchPreview(
@@ -1272,7 +1284,9 @@ export function laneSetPointValue(ctx: MidiCommandContext, payload?: string | nu
         events,
         index: context.pointIndex,
         timeSec: event.timeSec,
-        value: Math.max(0, Math.min(127, Math.round(value))),
+        // movePoint 按事件类型夹取（pitch bend 是 -8192..8191，CC 才是 0..127）。
+        // 这里提前按 CC 夹会毁掉弯音点的值。
+        value,
         lengthSec: itemWindow.sourceEndSec,
     });
     void commitOps([{ type: "set_expression", expression: next.map(toBackendExpression) }], null);

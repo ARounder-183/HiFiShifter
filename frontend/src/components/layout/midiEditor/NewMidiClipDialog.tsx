@@ -75,13 +75,17 @@ export function NewMidiClipDialog({ open, onOpenChange, onCreated }: Props) {
         setError("");
         try {
             if (hostMode() === "plugin") {
-                await paramsApi.createMidiItem(
+                const createdResult = await paramsApi.createMidiItem(
                     trackId || null,
                     startSec,
                     lengthSec,
                     name,
                     pitchSource,
                 );
+                if (createdResult?.ok === false) {
+                    setError(String(createdResult.error ?? "create_failed"));
+                    return;
+                }
                 const timeline = await dispatch(fetchTimeline()).unwrap();
                 const created = timeline.clips.find(
                     (clip) =>
@@ -89,7 +93,11 @@ export function NewMidiClipDialog({ open, onOpenChange, onCreated }: Props) {
                         Math.abs(clip.start_sec - startSec) < 1e-3 &&
                         clip.midi_content_kind != null,
                 );
-                onCreated?.(created?.id ?? null);
+                if (!created) {
+                    setError("create_failed");
+                    return;
+                }
+                onCreated?.(created.id);
             } else {
                 const result = await paramsApi.createMidiClip(
                     trackId || null,

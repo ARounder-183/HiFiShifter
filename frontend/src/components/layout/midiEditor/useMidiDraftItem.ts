@@ -103,13 +103,16 @@ export function useMidiDraftItem(args: MidiDraftItemArgs): MidiDraftItemApi {
             const name = nextName();
             try {
                 if (hostMode() === "plugin") {
-                    await paramsApi.createMidiItem(
+                    const createdResult = await paramsApi.createMidiItem(
                         current.trackId,
                         startSec,
                         lengthSec,
                         name,
                         false,
                     );
+                    // 业务回包失败时不能继续按名字/起点搜旧片段：可能绑定到
+                    // 同名的既有片段，把用户的编辑写错对象。
+                    if (createdResult?.ok === false) return null;
                     const timeline = await dispatch(fetchTimeline()).unwrap();
                     const created = timeline.clips.find(
                         (clip) =>
