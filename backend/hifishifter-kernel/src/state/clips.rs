@@ -3025,11 +3025,17 @@ mod slip_guard_tests {
 
         {
             let before = state.clips.iter().find(|c| c.id == clip).unwrap();
-            assert!(before.midi_take.is_some(), "前提：这条片段必须带着 MIDI Take");
+            assert!(
+                before.midi_take.is_some(),
+                "前提：这条片段必须带着 MIDI Take"
+            );
             assert!(before.has_pitch_source(), "前提：这条片段必须已是音高来源");
         }
 
-        for (start, end) in [(1_000_000.0_f64, 1_000_004.0_f64), (-1_000_000.0, -999_996.0)] {
+        for (start, end) in [
+            (1_000_000.0_f64, 1_000_004.0_f64),
+            (-1_000_000.0, -999_996.0),
+        ] {
             state.set_clip_state(
                 &clip,
                 None,

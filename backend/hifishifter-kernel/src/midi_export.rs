@@ -70,18 +70,18 @@ pub fn build_midi_take_bytes(data: &MidiTakeData, fallback_bpm: f64) -> Result<V
             conductor.push((
                 converter.sec_to_tick(point.time_sec),
                 1,
-                TrackEventKind::Meta(MetaMessage::Tempo(midly::num::u24::new(
-                    tempo_us_per_beat(point.bpm),
-                ))),
+                TrackEventKind::Meta(MetaMessage::Tempo(midly::num::u24::new(tempo_us_per_beat(
+                    point.bpm,
+                )))),
             ));
         }
     } else {
         conductor.push((
             0,
             1,
-            TrackEventKind::Meta(MetaMessage::Tempo(midly::num::u24::new(
-                tempo_us_per_beat(bpm),
-            ))),
+            TrackEventKind::Meta(MetaMessage::Tempo(midly::num::u24::new(tempo_us_per_beat(
+                bpm,
+            )))),
         ));
     }
     for signature in &data.time_signatures {
@@ -206,7 +206,11 @@ pub fn build_midi_take_bytes(data: &MidiTakeData, fallback_bpm: f64) -> Result<V
             }
             MidiExpressionKind::Meta { kind, data: bytes } if bytes.len() <= 64 * 1024 => {
                 let leaked: &'static [u8] = Box::leak(bytes.clone().into_boxed_slice());
-                music.push((tick, 2, TrackEventKind::Meta(MetaMessage::Unknown(*kind, leaked))));
+                music.push((
+                    tick,
+                    2,
+                    TrackEventKind::Meta(MetaMessage::Unknown(*kind, leaked)),
+                ));
             }
             _ => {}
         }
@@ -218,9 +222,9 @@ pub fn build_midi_take_bytes(data: &MidiTakeData, fallback_bpm: f64) -> Result<V
         music.push((
             0,
             1,
-            TrackEventKind::Meta(MetaMessage::Tempo(midly::num::u24::new(
-                tempo_us_per_beat(bpm),
-            ))),
+            TrackEventKind::Meta(MetaMessage::Tempo(midly::num::u24::new(tempo_us_per_beat(
+                bpm,
+            )))),
         ));
     }
 
@@ -243,7 +247,10 @@ pub fn build_midi_take_bytes(data: &MidiTakeData, fallback_bpm: f64) -> Result<V
         None => (Format::SingleTrack, vec![music_track]),
     };
     let smf = Smf {
-        header: Header::new(format, Timing::Metrical(midly::num::u15::new(ticks_per_beat))),
+        header: Header::new(
+            format,
+            Timing::Metrical(midly::num::u15::new(ticks_per_beat)),
+        ),
         tracks,
     };
     let mut bytes = Vec::new();

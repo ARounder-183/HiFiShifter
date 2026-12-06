@@ -581,10 +581,7 @@ mod tests {
             crate::editor::errors::FX_PROCESSOR_CLOSED.error(),
             "断开之后必须答终态，前端才会停止轮询"
         );
-        assert_eq!(
-            crate::editor::errors::classify_error(&error),
-            "terminal"
-        );
+        assert_eq!(crate::editor::errors::classify_error(&error), "terminal");
     }
 
     /// 从未绑定过的链路仍然答"还没连上"（可重试）。

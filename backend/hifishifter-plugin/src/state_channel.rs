@@ -146,8 +146,7 @@ pub struct EditState {
     /// 【为什么必须持久化】宿主只保存音符，不保存“用哪条通道当参考”。不存这一份，
     /// 用户选完通道 3 之后下一次刷新就回到全部通道。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub midi_pitch_sources:
-        BTreeMap<String, hifishifter_kernel::midi_take::PitchSourceState>,
+    pub midi_pitch_sources: BTreeMap<String, hifishifter_kernel::midi_take::PitchSourceState>,
     /// 旧存档：MIDI 角色表。读到就折算进 `midi_pitch_sources`，随后清空。
     #[serde(default, skip_serializing, rename = "midi_roles")]
     pub legacy_midi_roles: BTreeMap<String, hifishifter_kernel::midi_take::MidiTakeRole>,

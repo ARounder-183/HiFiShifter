@@ -1777,7 +1777,10 @@ mod stride_contract_tests {
             Some(false),
         );
         assert!(payload.ok);
-        assert!((payload.frame_period_ms - 5.0).abs() < 1e-9, "必须是基础周期");
+        assert!(
+            (payload.frame_period_ms - 5.0).abs() < 1e-9,
+            "必须是基础周期"
+        );
         assert_eq!(payload.start_frame, 2, "起点仍是基础帧号");
         assert_eq!(payload.orig.len(), 4, "回包长度 = 请求的采样点数");
         // 采样帧号：2, 5, 8, 11。

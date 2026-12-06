@@ -335,9 +335,7 @@ impl TimelineState {
             .filter(|other| other.parent_id == track.parent_id)
             .collect();
         siblings.sort_by_key(|other| other.order);
-        let position = siblings
-            .iter()
-            .position(|other| other.id == track_id)?;
+        let position = siblings.iter().position(|other| other.id == track_id)?;
         Some((position, track.parent_id.clone()))
     }
 
@@ -409,9 +407,8 @@ impl TimelineState {
             BakeTarget::SameTrack => source.track_id.clone(),
             BakeTarget::NewTrackAbove | BakeTarget::NewTrackBelow => {
                 let above = matches!(request.target, BakeTarget::NewTrackAbove);
-                let (position, parent) = self
-                    .sibling_index_of(&source.track_id)
-                    .unwrap_or((0, None));
+                let (position, parent) =
+                    self.sibling_index_of(&source.track_id).unwrap_or((0, None));
                 let index = if above { position } else { position + 1 };
                 let id = self.add_track(Some(name.clone()), parent, Some(index));
                 created_track_ids.push(id.clone());
@@ -644,7 +641,18 @@ mod tests {
             .data
             .length_sec;
 
-        state.set_clip_state(&clip, Some(12.0), None, None, None, None, None, None, None, None);
+        state.set_clip_state(
+            &clip,
+            Some(12.0),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
 
         let clip_ref = state.clips.iter().find(|c| c.id == clip).unwrap();
         assert_eq!(clip_ref.length_sec, 12.0);
@@ -681,7 +689,9 @@ mod tests {
         assert!(source.fill_gaps);
 
         // 关掉来源：内容一个音符都不少。
-        state.set_midi_pitch_source(&clip, None, update(None)).unwrap();
+        state
+            .set_midi_pitch_source(&clip, None, update(None))
+            .unwrap();
         let snapshot = state.midi_take_snapshot(&clip, None).unwrap();
         assert!(!snapshot.pitch_source.enabled);
         assert!(snapshot.pitch_source_notes.is_empty());
@@ -701,7 +711,11 @@ mod tests {
         {
             let clip_ref = state.clips.iter_mut().find(|c| c.id == clip).unwrap();
             clip_ref.set_midi_take(MidiTakeData::new_midi_take(
-                vec![note(0.0, 1.0, 60.0), note(1.0, 2.0, 62.0), note(2.0, 3.0, 64.0)],
+                vec![
+                    note(0.0, 1.0, 60.0),
+                    note(1.0, 2.0, 62.0),
+                    note(2.0, 3.0, 64.0),
+                ],
                 4.0,
                 "x".into(),
             ));
@@ -728,7 +742,10 @@ mod tests {
             "只有没被选中的那一枚被静音"
         );
         assert_eq!(
-            next.pitch_source_notes.iter().map(|n| n.note).collect::<Vec<_>>(),
+            next.pitch_source_notes
+                .iter()
+                .map(|n| n.note)
+                .collect::<Vec<_>>(),
             vec![60.0, 64.0],
             "派生行只走没被静音的那两枚"
         );
@@ -832,7 +849,11 @@ mod tests {
         assert_eq!(baked.data.name, "Guide");
         assert!(baked.pitch_source.enabled, "烘焙出来的片段自己也是来源");
         assert!(
-            baked.data.notes.iter().all(|note| (note.note - 72.0).abs() < 1e-6),
+            baked
+                .data
+                .notes
+                .iter()
+                .all(|note| (note.note - 72.0).abs() < 1e-6),
             "内容 = 派生行（取最高音）"
         );
         let source = state.clips.iter().find(|c| c.id == clip).unwrap();
@@ -1013,9 +1034,7 @@ mod tests {
             let validated = state
                 .validate_midi_pitch_source(&clip, None, &case)
                 .unwrap_err();
-            let written = state
-                .set_midi_pitch_source(&clip, None, case)
-                .unwrap_err();
+            let written = state.set_midi_pitch_source(&clip, None, case).unwrap_err();
             assert_eq!(validated, written);
         }
         let missing = state.validate_midi_pitch_source("nope", None, &update(None));
@@ -1107,7 +1126,10 @@ mod tests {
         let enabled = state.midi_take_snapshot(&clip, None).unwrap();
         assert!(enabled.pitch_source.enabled);
         assert_eq!(enabled.pitch_source.options, options);
-        assert_eq!(enabled.content_hash, before.content_hash, "打开来源不是内容变更");
+        assert_eq!(
+            enabled.content_hash, before.content_hash,
+            "打开来源不是内容变更"
+        );
         assert!(!enabled.pitch_source_notes.is_empty());
 
         state
@@ -1123,9 +1145,15 @@ mod tests {
         let disabled = state.midi_take_snapshot(&clip, None).unwrap();
         assert!(!disabled.pitch_source.enabled);
         assert_eq!(disabled.pitch_source.options, options, "关闭不得丢掉规则");
-        assert_eq!(disabled.content_hash, before.content_hash, "关闭来源不是内容变更");
+        assert_eq!(
+            disabled.content_hash, before.content_hash,
+            "关闭来源不是内容变更"
+        );
         assert!(disabled.pitch_source_notes.is_empty());
-        assert_eq!(disabled.data.notes, before.data.notes, "关闭来源不改动任何音符");
+        assert_eq!(
+            disabled.data.notes, before.data.notes,
+            "关闭来源不改动任何音符"
+        );
 
         // 再打开：规则仍是同一份，派生行逐字段相同。
         state

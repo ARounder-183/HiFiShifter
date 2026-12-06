@@ -1304,7 +1304,10 @@ fn midi_summary_cache(
 /// 【为什么键里有 mtime 与 size】拖拽期间同一个文件会被问几十次，而摘要不会变；
 /// 但用户完全可能在两次拖拽之间重新导出一份同名文件。键里带上它们之后，
 /// "文件变了"自然失效 —— 不需要任何"清缓存"入口，也就不会有人忘了清。
-pub fn midi_file_summary(path: &Path, fallback_bpm: Option<f64>) -> Result<MidiFileSummary, String> {
+pub fn midi_file_summary(
+    path: &Path,
+    fallback_bpm: Option<f64>,
+) -> Result<MidiFileSummary, String> {
     let metadata = fs::metadata(path).map_err(|error| format!("io_error: {}", error))?;
     let mtime_ms = metadata
         .modified()
@@ -1405,8 +1408,7 @@ mod summary_tests {
     /// 多轨：合并之后的跨度横跨所有轨道的音符；只有带音符的轨道算"能导入的轨道"。
     #[test]
     fn summary_spans_every_track_with_notes() {
-        let summary = parsed(vec![vec![note(1.0, 2.0)], vec![], vec![note(3.0, 9.0)]])
-            .summary();
+        let summary = parsed(vec![vec![note(1.0, 2.0)], vec![], vec![note(3.0, 9.0)]]).summary();
         assert_eq!(summary.track_count, 2);
         assert_eq!(summary.note_count, 2);
         assert_eq!(summary.duration_sec, 8.0);

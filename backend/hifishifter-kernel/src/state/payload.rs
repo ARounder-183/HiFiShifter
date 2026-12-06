@@ -398,7 +398,10 @@ mod scoped_payload_tests {
         let (state, _) = timeline_with_three_clips();
         let scoped = state.to_payload_scoped(&["does-not-exist".to_string()]);
         assert!(scoped.clips.is_empty());
-        assert_eq!(scoped.scope_clip_ids, Some(vec!["does-not-exist".to_string()]));
+        assert_eq!(
+            scoped.scope_clip_ids,
+            Some(vec!["does-not-exist".to_string()])
+        );
         // 轨道仍是全量：省略它需要一个新的「缺省 = 不变」契约，收益不值得。
         assert_eq!(scoped.tracks.len(), state.tracks.len());
     }

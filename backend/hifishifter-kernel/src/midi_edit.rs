@@ -503,7 +503,10 @@ mod tests {
         let base = data(vec![note(0.0, 1.0, 60.0)]);
         let mut wrong = patch(vec![MidiEditOp::SetLength { length_sec: 8.0 }]);
         wrong.expected_hash = "not-the-hash".into();
-        assert_eq!(apply_patch(&base, &wrong).unwrap_err(), "midi_take_conflict");
+        assert_eq!(
+            apply_patch(&base, &wrong).unwrap_err(),
+            "midi_take_conflict"
+        );
     }
 
     #[test]

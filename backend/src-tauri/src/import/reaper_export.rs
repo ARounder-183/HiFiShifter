@@ -139,9 +139,8 @@ fn midi_source(take: &ClipTake, bpm: f64) -> ReaperSource {
     // 【表情事件必须跟着走】CC/弯音/程序切换/触后是 MIDI 内容的一半；此前只写
     // 音符，RPP 往返后所有表情都消失（用户听到的是“没有揉弦/踏板”的干声）。
     if let Some(data) = data {
-        let tick_at = |sec: f64| -> u64 {
-            (sec.max(0.0) * ppq as f64 * bpm.max(1.0) / 60.0).round() as u64
-        };
+        let tick_at =
+            |sec: f64| -> u64 { (sec.max(0.0) * ppq as f64 * bpm.max(1.0) / 60.0).round() as u64 };
         for event in &data.expression {
             let tick = tick_at(event.time_sec);
             let (status, data1, data2) = match &event.kind {
@@ -150,10 +149,7 @@ fn midi_source(take: &ClipTake, bpm: f64) -> ReaperSource {
                     controller,
                     value,
                 } => (0xB0 | channel.min(&15), *controller & 0x7F, *value & 0x7F),
-                hifishifter_kernel::midi_take::MidiExpressionKind::PitchBend {
-                    channel,
-                    value,
-                } => {
+                hifishifter_kernel::midi_take::MidiExpressionKind::PitchBend { channel, value } => {
                     let raw = (*value as i32 + 8192).clamp(0, 16383) as u16;
                     (
                         0xE0 | channel.min(&15),
@@ -173,11 +169,7 @@ fn midi_source(take: &ClipTake, bpm: f64) -> ReaperSource {
                     channel,
                     key,
                     value,
-                } => (
-                    0xA0 | channel.min(&15),
-                    *key & 0x7F,
-                    *value & 0x7F,
-                ),
+                } => (0xA0 | channel.min(&15), *key & 0x7F, *value & 0x7F),
                 // 3 字节 RPP E 行表达不了 SysEx/Meta；它们仍保留在 Take 里，
                 // 只是不写进这一类事件流（不伪造数据）。
                 _ => continue,

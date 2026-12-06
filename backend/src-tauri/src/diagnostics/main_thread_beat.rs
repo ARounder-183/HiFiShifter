@@ -339,7 +339,10 @@ fn write_hang_dump(command: &str, stage: u64, stage_ms: u64) -> bool {
     body.push_str(&format!("pid: {}\n", std::process::id()));
     body.push_str(&format!("command: {command}\n"));
     // 这一行是本次调查的**主要产出**：命令名回答"哪条命令"，步骤回答"卡在哪一步"。
-    body.push_str(&format!("stage: {stage} ({}) for {stage_ms}ms\n", stage_name(stage)));
+    body.push_str(&format!(
+        "stage: {stage} ({}) for {stage_ms}ms\n",
+        stage_name(stage)
+    ));
     body.push_str(&format!("grace: {}ms\n", HANG_GRACE.as_millis()));
     body.push_str(&format!(
         "beats: {}/{}\n",
@@ -421,7 +424,6 @@ mod tests {
         assert_eq!(current_command_name(), "idle");
         assert_eq!(current_stage().0, STAGE_IDLE);
     }
-
 
     /// 步骤 id 必须都有名字。新增步骤而忘记起名，转储里会出现 `unknown`。
     #[test]

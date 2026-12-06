@@ -4329,7 +4329,10 @@ fn normalize_source_window_repairs_a_collapsed_forward_window() {
     let mut clip = clip_with_window(115.211, 1.0);
     clip.source_start_sec = 99.211;
     clip.source_end_sec = 99.211;
-    assert!(clip.normalize_source_window(), "collapsed window must be repaired");
+    assert!(
+        clip.normalize_source_window(),
+        "collapsed window must be repaired"
+    );
     assert!((clip.source_start_sec - 99.211).abs() < 1e-9);
     // 正放：终点 = 起点 + 长度 × 速率。
     assert!((clip.source_end_sec - (99.211 + 115.211)).abs() < 1e-6);
@@ -4358,7 +4361,10 @@ fn normalize_source_window_leaves_a_healthy_anchor_alone() {
     clip.duration_sec = Some(10.0);
     clip.source_start_sec = 2.0;
     clip.source_end_sec = 7.0; // 跨度 5，而长度 × 速率 = 4 —— 合法。
-    assert!(!clip.normalize_source_window(), "a healthy window must not be touched");
+    assert!(
+        !clip.normalize_source_window(),
+        "a healthy window must not be touched"
+    );
     assert!((clip.source_start_sec - 2.0).abs() < 1e-9);
     assert!((clip.source_end_sec - 7.0).abs() < 1e-9);
 }

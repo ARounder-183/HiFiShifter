@@ -115,10 +115,7 @@ mod fallbacks {
                 playback_target: None,
                 timeline: None,
                 gpu_backend: String::new(),
-                build: hifishifter_kernel::build_info::about_payload(
-                    "",
-                    env!("CARGO_PKG_VERSION"),
-                ),
+                build: hifishifter_kernel::build_info::about_payload("", env!("CARGO_PKG_VERSION")),
             }
         }
     }

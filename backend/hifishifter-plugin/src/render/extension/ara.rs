@@ -1067,7 +1067,10 @@ impl ExtensionOwner {
     fn log_snapshot_integrity(
         snapshots: &[std::sync::Arc<crate::render::snapshot::PlaybackSnapshot>],
         timeline: Option<&hifishifter_kernel::state::TimelineState>,
-        sources: &std::collections::HashMap<String, std::sync::Arc<crate::render::source::SourcePcm>>,
+        sources: &std::collections::HashMap<
+            String,
+            std::sync::Arc<crate::render::source::SourcePcm>,
+        >,
     ) {
         let Some(snapshot) = snapshots.first() else {
             return;
@@ -1179,7 +1182,9 @@ fn source_is_silent_across(
     at_sec: f64,
     dur_sec: f64,
 ) -> bool {
-    let Some(timeline) = timeline else { return false };
+    let Some(timeline) = timeline else {
+        return false;
+    };
     let Some(clip) = timeline
         .clips
         .iter()

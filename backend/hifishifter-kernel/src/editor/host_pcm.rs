@@ -613,9 +613,8 @@ mod tests {
             sample_rate: 44100,
             planes: &planes,
         };
-        let (out, _) = materialize(timeline, &[view], &dir).expect(
-            "一条 MIDI take 不得让整份物化失败：它本来就没有音频源，不是\"缺 PCM\"",
-        );
+        let (out, _) = materialize(timeline, &[view], &dir)
+            .expect("一条 MIDI take 不得让整份物化失败：它本来就没有音频源，不是\"缺 PCM\"");
         let audio = out.clips.iter().find(|clip| clip.id == "audio").unwrap();
         assert!(
             audio.source_path.is_some(),
@@ -626,10 +625,7 @@ mod tests {
             midi.takes.iter().all(|take| take.source_path.is_none()),
             "MIDI take 保持无源：它的内容在 midi_take 里，PCM 与它无关"
         );
-        assert!(
-            midi.takes[0].midi_take.is_some(),
-            "物化不得丢掉 MIDI 内容"
-        );
+        assert!(midi.takes[0].midi_take.is_some(), "物化不得丢掉 MIDI 内容");
     }
 
     /// 倒放的三种策略：独立 App 保持"整份拒绝"；插件在 F-4 之前"逐 clip 隔离"、

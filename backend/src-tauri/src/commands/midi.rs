@@ -144,11 +144,11 @@ pub(super) fn split_midi_clip_tracks(
         )
     };
 
-    let (parse_result, _) = match resolve_midi_source(state, Some(&source_path), None, Some(project_bpm))
-    {
-        Ok(value) => value,
-        Err(error) => return error_payload(&error),
-    };
+    let (parse_result, _) =
+        match resolve_midi_source(state, Some(&source_path), None, Some(project_bpm)) {
+            Ok(value) => value,
+            Err(error) => return error_payload(&error),
+        };
     let indices: Vec<usize> = if track_indices.is_empty() {
         (0..parse_result.track_data.len()).collect()
     } else {
@@ -875,9 +875,9 @@ pub(super) fn import_midi_as_take(
         for (position, &index) in indices.iter().enumerate() {
             let mut data = parse_result.track_data[index].clone();
             data.pitch_source = pitch_source.map_or_else(
-            Default::default,
-            crate::midi_take::PitchSourceState::enabled_with,
-        );
+                Default::default,
+                crate::midi_take::PitchSourceState::enabled_with,
+            );
             data.preview.enabled = pitch_source.is_none();
             if data.notes.is_empty() {
                 continue;
@@ -1130,7 +1130,10 @@ pub(super) fn replace_midi_take(
         clip.clip_playback_rate = 1.0;
         clip.reversed = false;
         clip.pitch_range = Some(crate::models::PitchRange {
-            min: merged.notes.iter().fold(127.0f32, |m, note| m.min(note.note)),
+            min: merged
+                .notes
+                .iter()
+                .fold(127.0f32, |m, note| m.min(note.note)),
             max: merged.notes.iter().fold(0.0f32, |m, note| m.max(note.note)),
         });
     } else {
@@ -1327,11 +1330,8 @@ pub(super) fn copy_midi_notes(
             Err(error) => return serde_json::json!({"ok": false, "error": error}),
         };
         let notes = indices.len();
-        match hifishifter_kernel::midi_clipboard::selection_to_smf(
-            &snapshot.data,
-            &indices,
-            tl.bpm,
-        ) {
+        match hifishifter_kernel::midi_clipboard::selection_to_smf(&snapshot.data, &indices, tl.bpm)
+        {
             Ok(bytes) => (bytes, notes),
             Err(error) => return serde_json::json!({"ok": false, "error": error}),
         }
@@ -1348,13 +1348,8 @@ pub(super) fn paste_midi_notes(state: &AppState, fallback_bpm: Option<f64>) -> s
         Ok(bytes) => bytes,
         Err(error) => return serde_json::json!({"ok": false, "error": error}),
     };
-    let bpm = fallback_bpm.unwrap_or_else(|| {
-        state
-            .timeline
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .bpm
-    });
+    let bpm = fallback_bpm
+        .unwrap_or_else(|| state.timeline.lock().unwrap_or_else(|e| e.into_inner()).bpm);
     match hifishifter_kernel::midi_clipboard::parse_smf_to_take(&bytes, bpm) {
         Ok(data) => serde_json::json!({"ok": true, "data": data}),
         Err(error) => serde_json::json!({"ok": false, "error": error}),
@@ -1378,13 +1373,8 @@ pub(super) fn read_midi_file_notes(
             return serde_json::json!({"ok": false, "error": format!("read failed: {error}")})
         }
     };
-    let bpm = fallback_bpm.unwrap_or_else(|| {
-        state
-            .timeline
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .bpm
-    });
+    let bpm = fallback_bpm
+        .unwrap_or_else(|| state.timeline.lock().unwrap_or_else(|e| e.into_inner()).bpm);
     match hifishifter_kernel::midi_clipboard::parse_smf_to_take(&bytes, bpm) {
         Ok(data) => serde_json::json!({"ok": true, "data": data}),
         Err(error) => serde_json::json!({"ok": false, "error": error}),
@@ -1402,17 +1392,10 @@ pub(super) fn read_midi_file_summary(
     path: String,
     fallback_bpm: Option<f64>,
 ) -> serde_json::Value {
-    let bpm = fallback_bpm.unwrap_or_else(|| {
-        state
-            .timeline
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .bpm
-    });
-    match hifishifter_kernel::midi_import::midi_file_summary(
-        std::path::Path::new(&path),
-        Some(bpm),
-    ) {
+    let bpm = fallback_bpm
+        .unwrap_or_else(|| state.timeline.lock().unwrap_or_else(|e| e.into_inner()).bpm);
+    match hifishifter_kernel::midi_import::midi_file_summary(std::path::Path::new(&path), Some(bpm))
+    {
         Ok(summary) => hifishifter_kernel::midi_import::midi_file_summary_payload(summary),
         Err(error) => serde_json::json!({"ok": false, "error": error}),
     }

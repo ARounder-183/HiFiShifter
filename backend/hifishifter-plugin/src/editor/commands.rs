@@ -2872,16 +2872,17 @@ pub(super) fn dispatch(
                  * 与空内容同义），分三次写会经过两个中间态，而每个中间态都会被
                  * 一次装配看见。
                  */
-                let requested = match input.get("pitchSource") {
-                    None => None,
-                    Some(value) if value.is_null() => Some(None),
-                    Some(value) => Some(Some(
-                        serde_json::from_value::<hifishifter_kernel::midi_take::PitchSourceOptions>(
-                            value.clone(),
-                        )
-                        .map_err(|error| format!("pitchSource invalid: {error}"))?,
-                    )),
-                };
+                let requested =
+                    match input.get("pitchSource") {
+                        None => None,
+                        Some(value) if value.is_null() => Some(None),
+                        Some(value) => Some(Some(
+                            serde_json::from_value::<
+                                hifishifter_kernel::midi_take::PitchSourceOptions,
+                            >(value.clone())
+                            .map_err(|error| format!("pitchSource invalid: {error}"))?,
+                        )),
+                    };
                 let current = tl
                     .clips
                     .iter()
@@ -2918,11 +2919,13 @@ pub(super) fn dispatch(
                     },
                 )
                 .map_err(|error| error.to_string())?;
-                document
-                    .edits
-                    .lock_or_recover()
-                    .midi_pitch_sources
-                    .insert(take_key.clone(), next.map_or_else(Default::default, hifishifter_kernel::midi_take::PitchSourceState::enabled_with));
+                document.edits.lock_or_recover().midi_pitch_sources.insert(
+                    take_key.clone(),
+                    next.map_or_else(
+                        Default::default,
+                        hifishifter_kernel::midi_take::PitchSourceState::enabled_with,
+                    ),
+                );
             } else {
                 // 【补丁语义】只改用户真正动过的字段；音色/复音数等未传字段
                 // 保持原值，不被 MidiPreviewSettings::default() 重置。
@@ -2930,17 +2933,19 @@ pub(super) fn dispatch(
                     enabled: Some(enabled),
                     gain_db: gain_db.filter(|value| value.is_finite()),
                     timbre: input["timbre"].as_str().and_then(|value| match value {
-                        "triangle" => Some(hifishifter_kernel::midi_take::MidiPreviewTimbre::Triangle),
+                        "triangle" => {
+                            Some(hifishifter_kernel::midi_take::MidiPreviewTimbre::Triangle)
+                        }
                         "saw" => Some(hifishifter_kernel::midi_take::MidiPreviewTimbre::Saw),
-                        "soft_sine" => Some(hifishifter_kernel::midi_take::MidiPreviewTimbre::SoftSine),
+                        "soft_sine" => {
+                            Some(hifishifter_kernel::midi_take::MidiPreviewTimbre::SoftSine)
+                        }
                         _ => None,
                     }),
                     polyphony: input["polyphony"]
                         .as_u64()
                         .map(|value| value.clamp(1, 64) as u16),
-                    channels: input["channels"]
-                        .as_u64()
-                        .map(|value| value as u16),
+                    channels: input["channels"].as_u64().map(|value| value as u16),
                 };
                 tl.set_midi_preview_patch(&mutable_id, take_id.as_deref(), patch)
                     .map_err(|error| error.to_string())?;
@@ -2951,9 +2956,7 @@ pub(super) fn dispatch(
                     clip.and_then(|clip| {
                         clip.takes
                             .iter()
-                            .find(|take| {
-                                take_id.as_deref().is_none_or(|id| take.id == id)
-                            })
+                            .find(|take| take_id.as_deref().is_none_or(|id| take.id == id))
                             .and_then(|take| take.midi_take.as_ref().map(|data| data.preview))
                     })
                     .unwrap_or_default()

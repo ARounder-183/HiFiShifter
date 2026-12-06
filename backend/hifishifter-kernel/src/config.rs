@@ -2224,10 +2224,13 @@ mod tests {
     /// 一段普通 MIDI 内容；默认值一变，所有既有工程的打开效果都会跟着变。
     #[test]
     fn reaper_midi_import_defaults_to_a_pitch_source() {
-        let settings: UiSettings = serde_json::from_value(serde_json::json!({}))
-            .expect("空配置必须能读");
+        let settings: UiSettings =
+            serde_json::from_value(serde_json::json!({})).expect("空配置必须能读");
         assert!(settings.timeline_snap.reaper_midi_import_pitch_source());
-        assert!(settings.timeline_snap.legacy_reaper_midi_import_role.is_none());
+        assert!(settings
+            .timeline_snap
+            .legacy_reaper_midi_import_role
+            .is_none());
 
         let explicit: UiSettings = serde_json::from_value(serde_json::json!({
             "timelineSnap": { "reaperMidiImportPitchSource": false }
@@ -2242,7 +2245,10 @@ mod tests {
         .expect("旧配置必须能读");
         legacy.timeline_snap.normalize();
         assert!(!legacy.timeline_snap.reaper_midi_import_pitch_source());
-        assert!(legacy.timeline_snap.legacy_reaper_midi_import_role.is_none());
+        assert!(legacy
+            .timeline_snap
+            .legacy_reaper_midi_import_role
+            .is_none());
 
         // 旧设置：`"pitch_reference"` / 手改坏的值 ⇒ 是来源（默认值优先）。
         for role in ["pitch_reference", "nonsense"] {
@@ -2251,7 +2257,10 @@ mod tests {
             }))
             .expect("旧配置必须能读");
             legacy.timeline_snap.normalize();
-            assert!(legacy.timeline_snap.reaper_midi_import_pitch_source(), "{role}");
+            assert!(
+                legacy.timeline_snap.reaper_midi_import_pitch_source(),
+                "{role}"
+            );
         }
 
         // 迁移是单向的：落盘不再写旧键。
@@ -2261,7 +2270,9 @@ mod tests {
         .expect("旧配置必须能读");
         migrated.timeline_snap.normalize();
         let written = serde_json::to_value(&migrated).unwrap();
-        assert!(written["timelineSnap"].get("reaperMidiImportRole").is_none());
+        assert!(written["timelineSnap"]
+            .get("reaperMidiImportRole")
+            .is_none());
         assert_eq!(
             written["timelineSnap"]["reaperMidiImportPitchSource"],
             serde_json::json!(false)

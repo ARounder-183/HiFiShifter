@@ -156,11 +156,11 @@ pub mod time_stretch;
 pub mod audio_utils;
 pub mod encode;
 pub mod media;
+pub mod midi_clipboard;
+pub mod midi_edit;
 pub mod midi_export;
 pub mod midi_import;
 pub mod midi_preview;
-pub mod midi_clipboard;
-pub mod midi_edit;
 pub mod midi_take;
 
 // ── 渲染与缓存 ──────────────────────────────────────────────────────────────

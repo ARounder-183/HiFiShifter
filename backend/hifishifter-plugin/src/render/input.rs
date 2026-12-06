@@ -1864,10 +1864,7 @@ mod tests {
             window: None,
             gain_scope: hifishifter_kernel::gain::GainScope::HostOwned,
         };
-        assert!(
-            !input.has_audio_content(),
-            "只有 MIDI 的时间线没有音频内容"
-        );
+        assert!(!input.has_audio_content(), "只有 MIDI 的时间线没有音频内容");
         assert!(
             matches!(
                 input.render(Arc::new(AtomicBool::new(false))).unwrap(),

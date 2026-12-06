@@ -1479,8 +1479,11 @@ impl DocumentSession {
          * 2. 其余轨只有"确实有 clip"才保留；`ara-sequence-*` 且无 clip = 别名，删掉。
          *    私有分组根不叫这个名字，因此不受影响。
          */
-        let tracks_with_clips: std::collections::BTreeSet<String> =
-            timeline.clips.iter().map(|clip| clip.track_id.clone()).collect();
+        let tracks_with_clips: std::collections::BTreeSet<String> = timeline
+            .clips
+            .iter()
+            .map(|clip| clip.track_id.clone())
+            .collect();
         {
             let known = self.ui_known_tracks.lock_or_recover();
             let mut dropped_aliases: Vec<String> = Vec::new();
@@ -2022,7 +2025,10 @@ impl DocumentSession {
                 }
                 let settled = ready + midi_ready;
                 if notable.len() < total.saturating_sub(settled) {
-                    notable.push(format!("+{}", total.saturating_sub(settled) - notable.len()));
+                    notable.push(format!(
+                        "+{}",
+                        total.saturating_sub(settled) - notable.len()
+                    ));
                 }
             }
             let line = format!(
@@ -2077,7 +2083,9 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
             .iter()
             // 【MIDI 内容永远不算在途】MIDI item 没有音频源可等；把它计进来会让
             // 左下角的"进行中"永不停转（`EditorSession::state` 的 `inventory_pending`）。
-            .filter(|clip| !clip.muted && clip.source_path.is_none() && clip.midi_content_kind().is_none())
+            .filter(|clip| {
+                !clip.muted && clip.source_path.is_none() && clip.midi_content_kind().is_none()
+            })
             .map(|clip| clip.id.as_str())
             .collect();
         if missing.is_empty() {

@@ -3534,7 +3534,10 @@ mod midi_take_window_tests {
             4.0,
             "take".to_string(),
         ));
-        assert!((take.source_end_sec - 4.0).abs() < 1e-9, "空窗口必须被补成内容长度");
+        assert!(
+            (take.source_end_sec - 4.0).abs() < 1e-9,
+            "空窗口必须被补成内容长度"
+        );
         assert!(take.duration_sec.is_some());
     }
 

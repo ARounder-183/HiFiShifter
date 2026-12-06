@@ -137,10 +137,7 @@ impl ExtensionOwner {
     /// 宿主模型没到、区域分配还在变）。继续等只会把导出拖死；让后续块照常走
     /// `RenderOutcome::NotReady` 并留下读数，比无限期挂着诚实。
     pub(crate) fn await_offline_first_block(&self) {
-        if self
-            .offline_first_block_waited
-            .swap(true, Ordering::AcqRel)
-        {
+        if self.offline_first_block_waited.swap(true, Ordering::AcqRel) {
             return;
         }
         if !self.renders_playback() || self.snapshots.iter().all(|snapshot| snapshot.is_ready()) {
@@ -203,7 +200,8 @@ impl ExtensionOwner {
     /// `setupProcessing` 的 process_mode，CLAP 是 `clap.render.set`。
     pub fn processing_started(self: &Arc<Self>, offline_declared: bool) {
         // 每一次处理 pass 都是一次新的机会：离线首块的等待预算按 pass 重置。
-        self.offline_first_block_waited.store(false, Ordering::Release);
+        self.offline_first_block_waited
+            .store(false, Ordering::Release);
         // 恢复挂起的预览：cursor 与 pass 原样接上。
         if self.resume_processing_preview() {
             return;

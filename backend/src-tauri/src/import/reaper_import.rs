@@ -4,7 +4,6 @@
 
 use crate::audio_utils::try_read_audio_header_only;
 use crate::midi_import::MidiNoteEvent;
-use hifishifter_kernel::midi_take::{MidiExpressionEvent, MidiExpressionKind};
 use crate::models::PitchRange;
 use crate::reaper_parser::{
     self, item_time_to_take_env_u, reaper_fade_auto_length_sec, reaper_fade_effective_length_sec,
@@ -14,6 +13,7 @@ use crate::reaper_parser::{
 use crate::state::{
     Clip, PitchAnalysisAlgo, TempoPointData, TimelineState, Track, TrackParamsState,
 };
+use hifishifter_kernel::midi_take::{MidiExpressionEvent, MidiExpressionKind};
 use hifishifter_kernel::take_geometry::ForwardWindow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -435,10 +435,7 @@ pub struct ReaperImportResult {
 /// 覆盖 pitch 曲线）。**为什么用后置改写而不是把参数一路传下去**：来源只是
 /// `MidiTakeData` 上的一个字段，转换过程对两种情况完全相同；把参数塞进 6 层私有
 /// 函数只会让每个调用点都要多传一个它们并不关心的值。
-pub fn import_rpp(
-    path: &Path,
-    as_pitch_source: bool,
-) -> Result<ReaperImportResult, String> {
+pub fn import_rpp(path: &Path, as_pitch_source: bool) -> Result<ReaperImportResult, String> {
     let data = reaper_parser::parse_rpp_file(path)?;
     let rpp_dir = path.parent().unwrap_or_else(|| Path::new("."));
     let mut result = convert_reaper_data(data, Some(rpp_dir), 120.0)?;
@@ -2338,7 +2335,8 @@ fn process_midi_item(
     let bpm = resolve_midi_bpm(midi_source, project_bpm);
 
     let mut notes = reaper_midi_events_to_notes(&midi_source.events, midi_source.ticks_per_qn, bpm);
-    let mut expression = reaper_midi_events_to_expression(&midi_source.events, midi_source.ticks_per_qn, bpm);
+    let mut expression =
+        reaper_midi_events_to_expression(&midi_source.events, midi_source.ticks_per_qn, bpm);
 
     if notes.is_empty() {
         return;

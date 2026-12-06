@@ -488,13 +488,9 @@ impl NativeHost {
                         return None;
                     }
                 };
-                let midi_is_midi = self
-                    .midi
-                    .as_ref()
-                    .is_some_and(|api| {
-                        checked(authorized, || unsafe { (api.take_is_midi)(take) })
-                            .unwrap_or(false)
-                    });
+                let midi_is_midi = self.midi.as_ref().is_some_and(|api| {
+                    checked(authorized, || unsafe { (api.take_is_midi)(take) }).unwrap_or(false)
+                });
                 /*
                  * 【MIDI 读取失败也是"降级"，不是"不是 MIDI"】
                  *

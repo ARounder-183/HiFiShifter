@@ -245,7 +245,10 @@ pub(super) fn paste_reaper_clipboard(
     };
 
     // 解析并转换
-    let midi_role = state.ui_settings_snapshot().timeline_snap.reaper_midi_import_pitch_source();
+    let midi_role = state
+        .ui_settings_snapshot()
+        .timeline_snap
+        .reaper_midi_import_pitch_source();
     let result = match reaper_import::import_reaper_clipboard(
         &data,
         playhead_sec,
