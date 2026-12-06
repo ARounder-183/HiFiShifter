@@ -80,7 +80,6 @@ describe("MIDI_GESTURE_TABLE 的键", () => {
         "copy-move",
         "erase",
         "menu",
-        "pan",
     ];
 
     it("每一种手势都有条目，一条不多一条不少", () => {
@@ -209,6 +208,7 @@ describe("零改动拖动：不提交，但瞬态一定收干净", () => {
             current: {
                 anchor: { sec: 0, pitch: 60 },
                 current: { sec: 1, pitch: 60 },
+                mode: "normal",
                 hits,
             } as MidiMarquee | null,
         };
@@ -221,7 +221,11 @@ describe("零改动拖动：不提交，但瞬态一定收干净", () => {
             openMenuAt: () => undefined,
         });
 
-        MIDI_GESTURE_TABLE.menu.onRelease({ ...gestureBase(base), kind: "menu" }, ctx, null);
+        MIDI_GESTURE_TABLE.menu.onRelease(
+            { ...gestureBase(base), kind: "menu", marqueeMode: "normal" },
+            ctx,
+            null,
+        );
 
         expect(readMarqueeHits).toHaveBeenCalledTimes(1);
         expect(commitMarqueeSelection).toHaveBeenCalledWith(expect.anything(), hits);
@@ -242,7 +246,7 @@ describe("零改动拖动：不提交，但瞬态一定收干净", () => {
         });
 
         MIDI_GESTURE_TABLE.menu.onRelease(
-            { ...gestureBase(base), kind: "menu", dragging: false },
+            { ...gestureBase(base), kind: "menu", marqueeMode: "normal", dragging: false },
             ctx,
             null,
         );

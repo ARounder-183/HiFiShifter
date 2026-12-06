@@ -92,7 +92,7 @@ describe("按下的优先级", () => {
         ).toBe("erase");
     });
 
-    it("中键优先于左右键：落在音符上也是平移", () => {
+    it("中键不进入手势表：落在音符上也不开始编辑手势", () => {
         expect(
             resolveMidiGestureKind({
                 button: 1,
@@ -100,7 +100,7 @@ describe("按下的优先级", () => {
                 copyModifier: false,
                 hit: onNote,
             }),
-        ).toBe("pan");
+        ).toBeNull();
         // 中键 + 擦除修饰键仍然是平移（修饰键不能改变按键的语义）。
         expect(
             resolveMidiGestureKind({
@@ -109,7 +109,7 @@ describe("按下的优先级", () => {
                 copyModifier: false,
                 hit: onNote,
             }),
-        ).toBe("pan");
+        ).toBeNull();
     });
 
     it("右键优先于左键：落在音符上也是菜单（绝不移动音符）", () => {

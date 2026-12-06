@@ -27,6 +27,7 @@ const NOTE: MidiNote = {
 const MARQUEE: MidiMarquee = {
     anchor: { sec: 0, pitch: 60 },
     current: { sec: 1, pitch: 64 },
+    mode: "normal",
     hits: new Set([0]),
 };
 

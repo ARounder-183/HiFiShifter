@@ -15,10 +15,16 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { MidiNotePreviewCanvas } from "./MidiNotePreviewCanvas";
 import { MIDI_PREVIEW_ALPHA } from "../../../features/midiEditor/midiPreviewAlpha";
-import { publishRenderViewport, resetRenderViewportForTests } from "./panel/renderViewport";
+import {
+    publishRenderViewport,
+    readRenderViewport,
+    resetRenderViewportForTests,
+} from "./panel/renderViewport";
 import { pitchValueToY } from "../../../features/midiEditor/previewProjection";
 import type { ClipInfo, TrackInfo } from "../../../features/session/sessionTypes";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
+import { createTimelineAxis } from "../renderKernel/timelineAxis";
+import { resolvePianoRollSurfaceFrame } from "../../../features/midiEditor/projection/surfaceFrame";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -145,16 +151,30 @@ async function render(props: {
 }
 
 function publish(param = "pitch", overrides: Record<string, number> = {}): void {
+    const pxPerSec = overrides.pxPerSec ?? 150;
+    const scrollLeftPx = overrides.scrollLeftPx ?? 0;
+    const widthPx = overrides.widthPx ?? 400;
+    const heightPx = overrides.heightPx ?? 300;
+    const valueCenter = overrides.valueCenter ?? 60;
+    const valueSpan = overrides.valueSpan ?? 24;
+    const dpr = overrides.dpr ?? 1;
+    const axis = createTimelineAxis({ pxPerSec, scrollLeftPx, viewportWidthPx: widthPx, dpr });
     publishRenderViewport({
-        scrollLeftPx: 0,
-        pxPerSec: 150,
-        widthPx: 400,
-        heightPx: 300,
+        scrollLeftPx,
+        pxPerSec,
+        widthPx,
+        heightPx,
         param,
-        valueCenter: 60,
-        valueSpan: 24,
-        dpr: 1,
-        ...overrides,
+        valueCenter,
+        valueSpan,
+        dpr,
+        surfaceFrame: resolvePianoRollSurfaceFrame({
+            axis,
+            pitchAxis: { mode: "absolute", valueCenter, valueSpan },
+            widthPx,
+            heightPx,
+            dpr,
+        }),
     });
 }
 
@@ -240,6 +260,18 @@ describe("MidiNotePreviewCanvas", () => {
         const center = first!.y + first!.h / 2;
         const dpr = window.devicePixelRatio || 1;
         expect(Math.abs(center - expected)).toBeLessThanOrEqual(1 / dpr + 1e-9);
+    });
+
+    it("分数高度：块心用主画布 surfaceFrame 的同一个 lattice（≤0.5 物理像素）", async () => {
+        publish("pitch", { heightPx: 300.25, dpr: 1.5 });
+        recording.fills.length = 0;
+        await render({ clips: [clip()], enabled: true });
+        const frame = readRenderViewport().surfaceFrame;
+        const note = clip().midiTakeNoteData![0]!;
+        const expected = frame.pitchLattice.centerPx(note.note);
+        const first = recording.fills[0]!;
+        const center = first.y + first.h / 2;
+        expect(Math.abs(center - expected)).toBeLessThanOrEqual(0.5 / frame.dpr + 1e-9);
     });
 
     it("横向位置来自渲染视口的轴（±0.5px）", async () => {

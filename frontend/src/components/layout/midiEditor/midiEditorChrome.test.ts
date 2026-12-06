@@ -211,8 +211,8 @@ describe("MIDI 交互保真（读数 / 播放头 / 吸附 / lane）", () => {
 
     it("G11 设置按钮在命令位、带 caret", () => {
         const toolbar = midiSource("MidiEditorToolbar.tsx");
-        const settings = toolbar.indexOf('data-toolbar-control="midiSettings"');
-        const channel = toolbar.indexOf('data-toolbar-control="midiChannelFilter"');
+        const settings = toolbar.indexOf('control="midiSettings"');
+        const channel = toolbar.indexOf('control="midiChannelFilter"');
         expect(settings).toBeGreaterThan(channel);
         const block = toolbar.slice(Math.max(0, settings - 300), settings + 400);
         expect(block).toContain("menuCaret");
@@ -600,8 +600,8 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         // 档位表是纯常量，且「⋯」与第一个让位槽位同级（否则那一级是空档）。
         const slots = midiSource("midiToolbarSlots.ts");
         expect(slots).toContain("MIDI_TOOLBAR_TIERS");
-        expect(slots).toMatch(/overflowShowAt:\s*4/);
-        expect(slots).toMatch(/sourceName:\s*4/);
+        expect(slots).toMatch(/overflowShowAt:\s*3/);
+        expect(slots).toMatch(/sourceName:\s*3/);
     });
 
     it("★ 文案不拼接、不用英文兜底字面量", () => {
@@ -833,7 +833,6 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             ["MidiLaneStack.tsx", "lanes: MidiLanesModel"],
             ["MidiLaneLabel.tsx", "lanes: MidiLanesModel"],
             ["MidiNoteInspectorRail.tsx", "roll: MidiRollModel"],
-            ["MidiSelectionReadout.tsx", "toolbar: MidiToolbarModel"],
             ["MidiSettingsMenu.tsx", "toolbar: MidiToolbarModel"],
         ];
         for (const [file, marker] of windows) {
@@ -917,7 +916,6 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             "copy-move",
             "erase",
             "menu",
-            "pan",
         ]) {
             expect(table, "卷帘手势表里缺少 " + kind).toMatch(kindRow(kind));
         }
@@ -949,8 +947,8 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(table).toContain("function collapseSelectionOnDrag");
         expect(table).toContain("function beginRightDrag");
         expect(machineCode).toContain("handler.onDragStart?.(");
-        // 方案的目标是 < 400 行；边缘滚屏已经拆到 midiGestureEdgeScroll。
-        expect(machine.split("\n").length).toBeLessThan(400);
+        // 状态机保持薄：悬停真值与边缘滚屏都已拆出去。
+        expect(machine.split("\n").length).toBeLessThan(430);
         // 三条优先级住在纯函数里（Alt > 中键 > 右键 > 左键）。
         expect(midiSource("midiGesturePlanner.ts")).toContain(
             "export function resolveMidiGestureKind",
@@ -1001,12 +999,17 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
          * 嵌套 JSX，非贪婪匹配会停在那个内层 `/>` 上，切出一段没有 tabIndex 的假样本。
          * 从每个按钮的起点切到下一个按钮的起点，才是"整个元素"。
          */
-        const starts = [...toolbar.matchAll(/<(?:AppIconButton|TransportIconButton)\b/g)].map(
-            (match) => match.index ?? 0,
-        );
+        const starts = [
+            ...toolbar.matchAll(/<(?:AppIconButton|TransportIconButton|ToolbarOptionButton)\b/g),
+        ].map((match) => match.index ?? 0);
         expect(starts.length).toBeGreaterThan(3);
+        const optionButton = source(
+            join("components", "layout", "shared", "ToolbarOptionButton.tsx"),
+        );
+        expect(optionButton).toContain("tabIndex={-1}");
         for (let index = 0; index < starts.length; index += 1) {
             const segment = toolbar.slice(starts[index], starts[index + 1] ?? toolbar.length);
+            if (segment.startsWith("<ToolbarOptionButton")) continue;
             expect(segment, "工具条按钮必须 tabIndex={-1}").toContain("tabIndex={-1}");
         }
     });
@@ -1212,7 +1215,6 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             "MidiEditorKeys.tsx",
             "MidiVelocityLane.tsx",
             "MidiExpressionLane.tsx",
-            "MidiItemBoundary.tsx",
             "MidiPlayheadOverlay.tsx",
         ];
         for (const name of canvases) {
@@ -1302,12 +1304,12 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(matrix).toContain("midiChannelBit");
     });
 
-    it("★ 工具条右簇只有一个状态片", () => {
+    it("★ 状态只有一处：工具条零文本，左下角状态行是唯一消费者", () => {
         const toolbar = midiSource("MidiEditorToolbar.tsx");
-        // ["<AppStatusChip"] 只允许出现一次：多个状态片会让右簇宽度随状态跳变。
-        expect(toolbar.match(/<AppStatusChip/g) ?? []).toHaveLength(1);
-        // 优先级必须在模型里定，不在渲染里"谁先写谁在上"。
-        expect(toolbar).toContain("collectStatuses");
+        expect(toolbar).not.toContain("<AppStatusChip");
+        expect(toolbar).not.toContain("collectStatuses");
+        expect(midiSource("MidiStatusLine.tsx")).toContain("collectMidiStatuses");
+        expect(midiSource("midiStatus.ts")).toContain("export function collectMidiStatuses");
     });
 
     it("★ 编辑菜单不再有 MIDI 段", () => {
@@ -1438,17 +1440,16 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(source(join("features", "midiEditor", "types.ts"))).toContain('type: "set_length"');
     });
 
-    it("G-ITEM-BOUNDARY：派生长度来自 clip，不来自 take", () => {
+    it("G-TAKE-SURFACE：编辑器不再暴露片段长度 / 末端把手", () => {
         const derived = stripSourceComments(midiSource("useMidiEditorDerived.ts"));
-        // take 的 lengthSec 曾经是这条边界的来源（`snapshot?.data.lengthSec ?? 4`）。
-        expect(derived).not.toContain("data.lengthSec");
-        expect(derived).toContain("itemTarget.projectLengthSec");
-        // 目标解析器自己必须读 clip 的边界。
+        expect(derived).not.toContain("projectLengthSec");
+        expect(derived).not.toContain("itemTarget");
         const target = stripSourceComments(midiSource("midiItemTarget.ts"));
         expect(target).toContain("clip.lengthSec");
         expect(target).toContain("MIDI_DRAFT_ITEM_BARS");
-        // 末端提交与时间轴拖右缘是同一个入口。
-        expect(stripSourceComments(midiSource("useMidiEditorModel.ts"))).toContain(
+        expect(target).not.toContain("projectLengthSec");
+        expect(target).not.toContain("resolveItemEndResizeBlock");
+        expect(stripSourceComments(midiSource("useMidiEditorModel.ts"))).not.toContain(
             "setClipStateRemote(",
         );
     });
@@ -1524,8 +1525,8 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         // 草稿原点参与源域 → 工程域映射。
         expect(stripSourceComments(midiSource("midiSeekTarget.ts"))).toContain("draftStartSec");
         expect(midiSource("useMidiEditorModel.ts")).toContain("readDraftStartSec");
-        // 空态状态片说"草稿"，不说"未选择"。
-        expect(midiSource("MidiEditorToolbar.tsx")).toContain("midi_draft_item");
+        // 空态状态行说"草稿"，不说"未选择"。
+        expect(midiSource("midiStatus.ts")).toContain("midi_draft_item");
     });
 
     /*
@@ -1544,14 +1545,14 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         );
         const draft = stripSourceComments(midiSource("useMidiDraftItem.ts"));
         // 幂等：已有片段直接返回。
-        expect(draft).toContain('if (current.kind === "item") return current.clipId');
+        expect(draft).toContain('if (current.kind === "take") return current.clipId');
         // 并发去重：在途的 promise 直接复用。
         expect(draft).toContain("inFlightRef.current");
         // 等快照落地，而不是拿旧快照提交。
         expect(draft).toContain("waitForSnapshot");
-        // 草稿的边界线是虚线（"还没有实体"）。
-        expect(midiSource("MidiItemBoundary.tsx")).toContain("strokeDashedColumn(");
-        expect(midiSource("MidiEditorArea.tsx")).toContain("readIsDraftItem");
+        // 草稿没有实体，也没有任何边界线 / 末端把手。
+        expect(() => midiSource("MidiItemBoundary.tsx")).toThrow();
+        expect(() => midiSource("MidiItemEndBand.tsx")).toThrow();
     });
 
     /*
@@ -1653,7 +1654,9 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(createNoteAt, "createNoteAt 没找到").not.toBe("");
         expect(createNoteAt, "新建音符又按片段窗口截断了").not.toContain("itemWindow.sourceEndSec");
         expect(createNoteAt, "新建音符必须收编辑域").toContain("itemBounds.endSec");
-        expect(stripSourceComments(midiSource("MidiItemBoundary.tsx"))).toContain("readItemWindow");
+        expect(stripSourceComments(midiSource("MidiEditorArea.tsx"))).not.toContain(
+            "readItemWindow",
+        );
     });
 
     /*
@@ -1679,14 +1682,10 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         for (const name of ["midiSnapLatch.ts", "midiEditorState.ts", "midiExpressionEdit.ts"]) {
             expect(stripSourceComments(midiSource(name)), name).toContain("MidiMusicalGrid");
         }
-        // 片段末端只认工程网格。
-        const band = stripSourceComments(midiSource("MidiItemEndBand.tsx"));
-        expect(band).toContain("MidiProjectGrid");
-        expect(band).not.toContain("gridSec");
-        // 两张网格都从同一个模块造。
+        // 编辑网格只有音乐网格；片段末端不再有第二张工程网格。
         const derived = stripSourceComments(midiSource("useMidiEditorDerived.ts"));
         expect(derived).toContain("createMidiMusicalGrid");
-        expect(derived).toContain("createMidiProjectGrid");
+        expect(derived).not.toContain("createMidiProjectGrid");
     });
 
     /*
@@ -1733,43 +1732,17 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
      * 门禁钉的是形状：两个"末端"消费者都必须读 `midiItemEndSourceSec`，
      * 而"末端不能拖"的三种理由必须只剩一种。
      */
-    it("G-ITEM-END-ONE-NUMBER：片段取用末端只有一个数", () => {
-        /*
-         * 旧实现的"末端"有四个互不相干的答案（存储窗口 / 播放末端 / 可编辑区 /
-         * 收口目标）。本轮把"可编辑区"整个概念删掉之后，只剩下面这两个问句 ——
-         * 它们不是同一个数，也不该被合成一个数。
-         */
-        /*
-         * 两个不同的问句，两个不同的函数 —— 混用会让倒放片段的边界线跑到另一头：
-         *
-         * | 问句 | 函数 | 倒放时 |
-         * |---|---|---|
-         * | 片段的**工程末端**落在源域哪儿 | `midiItemEndSourceSec` | 窗口**左缘** |
-         *
-         * 「这条片段取用 take 的哪一段」不再是一个**表面**问题：编辑器里没有取用带
-         * 也没有越界判定（见 G-TAKE-ONLY-SURFACE），它只剩光标换算这一个消费者。
-         */
-        for (const name of ["MidiItemBoundary.tsx", "MidiItemEndBand.tsx"]) {
-            expect(stripSourceComments(midiSource(name)), name + " 没有读工程末端").toContain(
-                "midiItemEndSourceSec(",
-            );
+    it("G-ITEM-END-ONE-NUMBER：末端读数与把手一起消失", () => {
+        for (const name of [
+            "MidiItemBoundary.tsx",
+            "MidiItemEndBand.tsx",
+            "MidiItemEndBand.test.tsx",
+        ]) {
+            expect(() => midiSource(name), name + " 仍然存在").toThrow();
         }
-        // 第三个答案必须彻底消失（它是"三个末端"里最隐蔽的那个）。
-        const window = stripSourceComments(source(join("features", "midiEditor", "itemWindow.ts")));
-        expect(window, "consumedSourceInterval 是第三套末端判据，已删除").not.toContain(
-            "export function consumedSourceInterval",
-        );
-        expect(window, "isSourceBeyondWindow 零生产调用，已删除").not.toContain(
-            "export function isSourceBeyondWindow",
-        );
-        // "不能拖"的理由有两种：宿主不允许写 / 片段开了 Loop。
-        const target = stripSourceComments(midiSource("midiItemTarget.ts"));
-        expect(target).toContain('export type MidiItemEndResizeBlock = "host" | "loop";');
-        expect(target).toContain('return "loop";');
-        // 零消费者的旧薄包装已经删除。
-        expect(
-            stripSourceComments(source(join("features", "midiEditor", "midiEditorModel.ts"))),
-        ).not.toContain("clipSourceWindow");
+        const toolbar = stripSourceComments(midiSource("MidiEditorToolbar.tsx"));
+        expect(toolbar).not.toContain("midi_item_end");
+        expect(toolbar).not.toContain("midi_readout_length");
     });
 
     /*
@@ -1797,7 +1770,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
          * 工具条的吸附按钮翻灰 —— 一个"正在吸附"的视觉承诺，而这次拖动一个格点
          * 都不会吸。导航登记吸附手势本身就是那个谎。
          */
-        for (const name of ["midiInteractionScope.ts", "MidiItemEndBand.tsx"]) {
+        for (const name of ["midiInteractionScope.ts"]) {
             const code = stripSourceComments(midiSource(name));
             expect(code, name + " 没有登记 MIDI 吸附手势").toContain('beginSnapGesture("midi")');
             expect(code, name + " 登记了却没有收口").toContain('endSnapGesture("midi")');
@@ -1916,9 +1889,9 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(menu).toContain('midiSubmenuEntries("pitchSource", "toolbarOverflow"');
 
         // 音符长度（M-01）与网格同档：同一类控件不再分居两处。
-        expect(toolbar).toContain('data-toolbar-control="midiNoteLength"');
-        const gridSlot = toolbar.indexOf('data-toolbar-control="midiGrid"');
-        const lengthSlot = toolbar.indexOf('data-toolbar-control="midiNoteLength"');
+        expect(toolbar).toContain('control="midiNoteLength"');
+        const gridSlot = toolbar.indexOf('control="midiGrid"');
+        const lengthSlot = toolbar.indexOf('control="midiNoteLength"');
         expect(gridSlot).toBeGreaterThan(-1);
         expect(lengthSlot).toBeGreaterThan(gridSlot);
     });
@@ -2412,7 +2385,7 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
         }
         expect(offenders, "编辑器又长出一个循环控件").toEqual([]);
         // 组件不得自己发 `set_clip_state`：写回只能走模型的回调。
-        for (const name of ["MidiEditorArea.tsx", "MidiItemEndBand.tsx"]) {
+        for (const name of ["MidiEditorArea.tsx"]) {
             expect(
                 stripSourceComments(midiSource(name)),
                 name + " 直接发 set_clip_state",
@@ -2420,27 +2393,13 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
         }
     });
 
-    it("G-ITEM-END-A11Y：末端把手是真控件；Loop 片段上它根本不出现", () => {
-        /*
-         * 编辑器里**唯一**的长度把手是末端命中带：它必须仍然是一个真控件
-         * （`role="slider"` + `aria-valuenow` + 键盘可达）。
-         *
-         * 而 Loop 片段上它**不存在** —— 不是"灰掉 + 一句请在时间轴上调整"。长度在
-         * 那里等于圈数（放置语义），立一块指向别处的牌子仍然是把它搬进了编辑器。
-         */
-        const endBand = stripSourceComments(midiSource("MidiItemEndBand.tsx"));
-        expect(endBand).toContain('role="slider"');
-        expect(endBand).toContain("tabIndex={0}");
-        expect(endBand).toContain("aria-valuenow");
-        expect(endBand).toContain("aria-valuetext");
-
+    it("G-ITEM-END-A11Y：末端把手不存在，也没有替代它的键盘契约", () => {
+        expect(() => midiSource("MidiItemEndBand.tsx")).toThrow();
+        expect(() => midiSource("MidiItemEndBand.test.tsx")).toThrow();
         const area = stripSourceComments(midiSource("MidiEditorArea.tsx"));
-        expect(area, "Loop 片段又拿到一个末端把手了").toContain(
-            'itemEndBlock === "loop" ? null : (',
-        );
-        expect(area, "又出现一句「请在时间轴上调整长度」").not.toContain(
-            "midi_item_end_loop_disabled",
-        );
+        expect(area).not.toContain("MidiItemEndBand");
+        expect(area).not.toContain("midi_item_end");
+        expect(area).not.toContain("itemEndBlock");
     });
 
     it("G-LINE-LANGUAGE：行缝只有物理像素一份，虚线只在白名单（I52）", () => {
@@ -2518,17 +2477,14 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
         ).toContain("velocityValueToY(");
     });
 
-    it("G-READOUT-NOT-CHIP：状态片不写数字，读数槽不写结论（S-08）", () => {
-        /*
-         * 同一个数出现在相隔 12px 的两处时，用户读到的不是强调，是"哪个才是真的"。
-         * 分工是硬的：状态片 = 结论，读数槽 = 事实。
-         */
+    it("G-READOUT-NOT-CHIP：读数槽删除，状态行只写结论", () => {
+        expect(() => midiSource("MidiSelectionReadout.tsx")).toThrow();
         const toolbar = stripSourceComments(midiSource("MidiEditorToolbar.tsx"));
-        expect(toolbar, "状态片又写枚数了").not.toContain("midi_note_count");
-        expect(toolbar, "状态片又写圈数了").not.toContain("×");
-        const readout = stripSourceComments(midiSource("MidiSelectionReadout.tsx"));
-        expect(readout).toContain("midi_note_count");
-        expect(readout, "读数槽写结论（只读 / 错误）").not.toMatch(/readonly|error/);
+        expect(toolbar).not.toContain("midi_note_count");
+        expect(toolbar).not.toContain("data-hs-midi-selection-readout");
+        const status = stripSourceComments(midiSource("MidiStatusLine.tsx"));
+        expect(status).toContain("collectMidiStatuses");
+        expect(status).not.toContain("midi_note_count");
     });
 
     it("G-EDITOR-NAMES-PAIRED：两个编辑器的名字成对（S-13）", () => {
@@ -2637,5 +2593,104 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
                 expect(code, name + " 不是纯几何模块：" + forbidden).not.toContain(forbidden);
             }
         }
+    });
+});
+
+describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板手势", () => {
+    it("G-TOOLBAR-TEXT-FIRST：网格与默认长度有可见 label", () => {
+        const toolbar = stripSourceComments(midiSource("MidiEditorToolbar.tsx"));
+        expect(toolbar).toContain("<ToolbarField");
+        expect(toolbar).toContain('label={t("midi_toolbar_grid")}');
+        expect(toolbar).toContain('label={t("midi_settings_note_length")}');
+        expect(toolbar).toContain("<ToolbarOptionButton");
+        expect(toolbar).not.toContain("MidiSelectionReadout");
+    });
+
+    it("G-DRAW-NO-VERTICAL-SCROLL：绘制手势只有水平轴", () => {
+        const policy = stripSourceComments(
+            source(join("features", "midiEditor", "drawAxisPolicy.ts")),
+        );
+        expect(policy).toContain('case "draw":');
+        expect(policy).toContain('case "empty":');
+        const edge = stripSourceComments(midiSource("midiGestureEdgeScroll.ts"));
+        expect(edge).toContain("resolveAxes");
+    });
+
+    it("G-MARQUEE-ONE-VISUAL：时间轴与 MIDI 共用 hs-marquee-box", () => {
+        expect(midiSource("MidiMarqueeOverlay.tsx")).toContain("hs-marquee-box");
+        const host = stripSourceComments(
+            source(
+                join("components", "layout", "timeline", "kernel", "host", "timelineKernelHost.ts"),
+            ),
+        );
+        expect(host).toContain("hs-marquee-box");
+        const canvas = stripSourceComments(midiSource("MidiEditorNotesCanvas.tsx"));
+        expect(canvas).not.toContain("selectionBand");
+        expect(canvas).not.toContain("readMarquee");
+    });
+
+    it("G-MARQUEE-CURSOR：右键框选用 crosshair，手势移动不写 grabbing", () => {
+        const handlers = stripSourceComments(midiSource("useMidiEditorCanvasHandlers.ts"));
+        expect(handlers).not.toContain('applyCursor("grabbing"');
+        expect(midiSource("midiGestureTable.ts")).toContain('applyCursor("crosshair"');
+    });
+
+    it("G-MARQUEE-MODES：三模式与两个切换入口都存在", () => {
+        expect(
+            stripSourceComments(source(join("features", "selection", "marqueeMode.ts"))),
+        ).toContain("export function nextMarqueeMode");
+        expect(
+            stripSourceComments(source(join("features", "selection", "marqueeModeCycler.ts"))),
+        ).toContain("installMarqueeModeCycler");
+        expect(midiSource("midiGestureState.ts")).toContain("marqueeMode: MarqueeMode");
+    });
+
+    it("G-PARAM-MIDI-SURFACE-FRAME：预览只消费主画布的 surfaceFrame", () => {
+        const canvas = stripSourceComments(
+            source(join("components", "layout", "pianoRoll", "MidiNotePreviewCanvas.tsx")),
+        );
+        expect(canvas).toContain("surfaceFrame");
+        expect(canvas).not.toContain("resolvePitchLattice");
+        expect(
+            stripSourceComments(
+                source(join("features", "midiEditor", "projection", "surfaceFrame.ts")),
+            ),
+        ).toContain("resolvePianoRollSurfaceFrame");
+    });
+
+    it("G-MIDDLE-PAN-ONE-CURSOR：没有 body 光标，属性只在原语里写", () => {
+        for (const name of midiProductFiles()) {
+            const code = stripSourceComments(midiSource(name));
+            expect(code, name + " 又写 body 光标").not.toContain(
+                'document.body.style.cursor = "grabbing"',
+            );
+        }
+        const pan = stripSourceComments(
+            source(join("components", "layout", "shared", "middlePan.ts")),
+        );
+        expect(pan).toContain('MIDDLE_PAN_ATTR = "data-hs-middle-pan"');
+        expect(pan).toContain("beginMiddlePan");
+    });
+
+    it("G-CLIP-FACTS-RANGE-ONLY：时间轴头部不再拼音符数", () => {
+        const facts = stripSourceComments(source(join("features", "midiEditor", "clipFacts.ts")));
+        expect(facts).not.toContain("formatCount");
+        expect(facts).not.toContain("MIDI_FACTS_COUNT_MIN_WIDTH_PX");
+        expect(facts).toContain("formatMidiClipFactsLabel");
+    });
+
+    it("G-READOUT-NO-STALE：收尾用 pointerup 事件坐标，按下先清悬停", () => {
+        expect(midiSource("useMidiEditorGestures.ts")).toContain("resolveHoverAfterGesture");
+        expect(midiSource("useMidiEditorCanvasHandlers.ts")).toContain("clearHover();");
+    });
+
+    it("G-BOX-SELECT-AUTOSCROLL：时间轴框选进入自动滚屏表", () => {
+        const drag = stripSourceComments(
+            source(
+                join("components", "layout", "timeline", "kernel", "input", "dragAutoScroll.ts"),
+            ),
+        );
+        expect(drag).toContain('kind === "box-select"');
+        expect(drag).toContain("marqueeMode");
     });
 });

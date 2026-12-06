@@ -118,6 +118,7 @@ beforeEach(() => {
             clipMultiSelectToggle: null,
             clipRangeSelect: null,
             clipRangeToParamSelection: null,
+            cycleMarqueeMode: null,
             clipStretch: null,
             fadeCurvatureDrag: null,
         },

@@ -64,6 +64,7 @@ describe("框选对象：矩形与命中预览是同一个东西", () => {
             current: {
                 anchor: { sec: 1, pitch: 60 },
                 current: { sec: 2, pitch: 64 },
+                mode: "normal",
                 hits: new Set([0, 1]),
             } as MidiMarquee | null,
         };

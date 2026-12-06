@@ -49,6 +49,8 @@ function makeProps(overrides: Partial<Record<string, unknown>> = {}) {
         patchSettings: vi.fn(),
         scaleHighlightAlways: false,
         toggleScaleHighlight: vi.fn(),
+        showMidiLayer: false,
+        onToggleMidiLayer: vi.fn(),
         onClose: vi.fn(),
         ...overrides,
     };

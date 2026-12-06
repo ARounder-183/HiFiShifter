@@ -6,10 +6,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import {
-    lengthToItemEnd,
-    lengthToNextNote,
-} from "../../components/layout/midiEditor/midiEditorState";
+import { lengthToNextNote } from "../../components/layout/midiEditor/midiEditorState";
 import type { MidiNote } from "./types";
 
 function note(startSec: number, endSec: number, channel = 0, pitch = 60): MidiNote {
@@ -78,41 +75,5 @@ describe("lengthToNextNote", () => {
         expect(
             lengthToNextNote({ notes, indices: [], minLengthSec: MIN, itemEndSec: 4 })[0]!.endSec,
         ).toBe(0.2);
-    });
-});
-
-describe("lengthToItemEnd", () => {
-    it("全部延到片段末端", () => {
-        const notes = [note(0, 0.2), note(1, 1.5)];
-        const next = lengthToItemEnd({
-            notes,
-            indices: [0, 1],
-            minLengthSec: MIN,
-            itemEndSec: 4,
-        });
-        expect(next.map((entry) => entry.endSec)).toEqual([4, 4]);
-    });
-
-    it("未选中的音符不动", () => {
-        const notes = [note(0, 0.2), note(1, 1.5)];
-        const next = lengthToItemEnd({
-            notes,
-            indices: [1],
-            minLengthSec: MIN,
-            itemEndSec: 4,
-        });
-        expect(next[0]!.endSec).toBe(0.2);
-        expect(next[1]!.endSec).toBe(4);
-    });
-
-    it("片段末端早于起点时仍留 minLength（不会产出负长度）", () => {
-        const notes = [note(3, 3.2)];
-        const next = lengthToItemEnd({
-            notes,
-            indices: [0],
-            minLengthSec: 0.5,
-            itemEndSec: 1,
-        });
-        expect(next[0]!.endSec).toBeCloseTo(3.5, 9);
     });
 });

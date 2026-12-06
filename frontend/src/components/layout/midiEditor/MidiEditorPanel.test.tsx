@@ -79,7 +79,6 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiEditor
         itemTarget: {
             kind: "draft" as const,
             trackId: null,
-            lengthSec: 8,
             role: "midi_take" as const,
             writable: true,
             // 末端可改判据读窗口（倒放 / Loop）；草稿窗口是 0..8 的正放。
@@ -106,6 +105,7 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiEditor
         readSelected: () => new Set<number>(),
         displayNotes: [],
         noteCount: 0,
+        contentLengthSec: 8,
         selectedCount: 0,
         noteClipboard: [] as unknown[],
 

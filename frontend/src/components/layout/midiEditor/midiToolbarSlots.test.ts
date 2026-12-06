@@ -11,10 +11,10 @@ import { MIDI_TOOLBAR_MAX_TIER, MIDI_TOOLBAR_TIERS } from "./midiToolbarSlots";
 
 /** 参与让位的槽位（「⋯」是反向槽位，不在此列）。 */
 const HIDING_SLOTS = [
-    MIDI_TOOLBAR_TIERS.readout,
     MIDI_TOOLBAR_TIERS.sourceName,
     MIDI_TOOLBAR_TIERS.transportLocate,
     MIDI_TOOLBAR_TIERS.grid,
+    MIDI_TOOLBAR_TIERS.noteLength,
     MIDI_TOOLBAR_TIERS.snap,
     MIDI_TOOLBAR_TIERS.laneStack,
     MIDI_TOOLBAR_TIERS.pitchSource,

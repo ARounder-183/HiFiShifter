@@ -14,7 +14,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { MidiTakeSnapshot } from "../../../features/midiEditor/types";
-import type { MidiItemTarget } from "./midiItemTarget";
+import type { MidiTakeTarget } from "./midiItemTarget";
 import { resolveMidiDraftWindow } from "../../../features/midiEditor/itemWindow";
 import { useMidiDraftItem, type MidiDraftItemApi } from "./useMidiDraftItem";
 
@@ -31,24 +31,20 @@ vi.mock("../../../services/hostCapabilities", () => ({
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const DRAFT: MidiItemTarget = {
+const DRAFT: MidiTakeTarget = {
     kind: "draft",
     trackId: "track-1",
-    projectLengthSec: 8,
-    lengthSec: 8,
     itemWindow: resolveMidiDraftWindow(8),
     role: "midi_take",
     writable: true,
 };
 
-const ITEM: MidiItemTarget = {
-    kind: "item",
+const ITEM: MidiTakeTarget = {
+    kind: "take",
     clipId: "clip-existing",
     takeId: null,
     trackId: "track-1",
     startSec: 0,
-    projectLengthSec: 8,
-    lengthSec: 8,
     itemWindow: resolveMidiDraftWindow(8),
     role: "midi_take",
     writable: true,
@@ -74,7 +70,7 @@ afterEach(async () => {
 });
 
 function Harness(props: {
-    target: MidiItemTarget;
+    target: MidiTakeTarget;
     readSnapshot: () => MidiTakeSnapshot | null;
     bind: (clipId: string) => void;
 }) {

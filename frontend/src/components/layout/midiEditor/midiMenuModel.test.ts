@@ -71,7 +71,6 @@ function input(overrides: Partial<MidiMenuInput> = {}): MidiMenuInput {
         view: { ghostNotes: false, showMidiLayer: true },
         midiSnapEnabled: true,
         midiGrid: "1/16",
-        itemResizable: true,
         laneValue: null,
         laneBend: false,
         pitchSource: false,
@@ -143,11 +142,11 @@ describe("能力位决定可见性", () => {
         expect(find(menu, "pitchSource")).toBeUndefined();
     });
 
-    it("能打开宿主编辑器时该项出现", () => {
+    it("能打开宿主编辑器时该项也不在画布菜单（已移到工具条「⋯」）", () => {
         const menu = buildEmptyMenu(
             input({ surface: "empty", caps: { ...input().caps, canOpenHostEditor: true } }),
         );
-        expect(find(menu, "openHostEditor")).toBeDefined();
+        expect(find(menu, "openHostEditor")).toBeUndefined();
     });
 });
 
@@ -243,7 +242,6 @@ describe("勾选态与视图开关", () => {
             }),
         );
         expect(find(menu, "toggleGhosts")!.checked).toBe(true);
-        expect(find(menu, "toggleMidiLayer")!.checked).toBe(false);
     });
 
     it("音高来源子菜单勾选当前规则", () => {
@@ -548,12 +546,6 @@ describe("多选同值的勾选（G-COMMON-CHECK）", () => {
             }),
         );
         expect(find(menu, "setChannel")!.items!.every((item) => item.checked !== true)).toBe(true);
-    });
-
-    it("倒放 / Loop 片段：收口到内容被禁用（与末端手柄同一判据）", () => {
-        const menu = buildNoteMenu(input({ itemResizable: false }));
-        expect(find(menu, "fitLength")!.disabled).toBe(true);
-        expect(find(buildNoteMenu(input()), "fitLength")!.disabled).toBe(false);
     });
 
     it("整批静音时 Mute 带勾，部分静音时不带", () => {

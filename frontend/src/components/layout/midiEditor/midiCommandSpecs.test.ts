@@ -52,7 +52,6 @@ function readyInput(): MidiMenuInput {
         view: { ghostNotes: true, showMidiLayer: true },
         midiSnapEnabled: true,
         midiGrid: "1/16",
-        itemResizable: true,
         laneValue: null,
         laneBend: false,
         pointer: { sec: 1, pitch: 60 },
@@ -208,6 +207,9 @@ describe("菜单确实由注册表生成", () => {
         const declared = MIDI_EDIT_COMMANDS.filter((command) => {
             const spec = midiCommandSpec(command);
             if (!spec.surfaces.includes("noteMenu")) return false;
+            // file / clip / info 组已移出画布菜单（工具条「⋯」收容）。
+            if (spec.group === "file" || spec.group === "clip" || spec.group === "info")
+                return false;
             return !spec.visible || spec.visible(input);
         });
         // 通道子菜单把 setChannel 展开成 16 项，按**命令集合**比较。
@@ -219,6 +221,8 @@ describe("菜单确实由注册表生成", () => {
         const declared = MIDI_EDIT_COMMANDS.filter((command) => {
             const spec = midiCommandSpec(command);
             if (!spec.surfaces.includes("emptyMenu")) return false;
+            if (spec.group === "file" || spec.group === "clip" || spec.group === "info")
+                return false;
             return !spec.visible || spec.visible(input);
         });
         expect([...new Set(flattenCommands(input))].sort()).toEqual([...declared].sort());
