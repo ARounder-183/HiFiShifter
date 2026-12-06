@@ -124,6 +124,7 @@ import { AppChoiceList } from "../../ui/ChoiceList";
 import { togglePanelVisible } from "../../features/dock/dockApi";
 import { PANEL_APPEARANCE, PANEL_HOST_LINK } from "../dock/registerBuiltinPanels";
 import { openCaptureSettings } from "../../features/capture/captureSettingsBus";
+import { openCalibration } from "../../features/voicebank/library";
 import {
     AppBusy,
     AppConfirmDialog,
@@ -1073,6 +1074,15 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             label: tf("menu_appearance_settings"),
             onSelect: () => togglePanelVisible(dispatch, store.getState, PANEL_APPEARANCE),
         },
+        ...(isPluginMode()
+            ? []
+            : [
+                  {
+                      key: "voicebank-calibration",
+                      label: t("vb_calibration_menu"),
+                      onSelect: openCalibration,
+                  },
+              ]),
         /*
          * 宿主链接**只在独立 App** 里出现：插件模式下工作区由插件自己导出，
          * 「打开哪个工作区」这一步属于接收侧。

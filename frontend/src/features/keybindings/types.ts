@@ -152,6 +152,7 @@ export type ActionId =
     | "host.handKeyboardToHost" // 把键盘焦点交还宿主
     | "quickSearch.preview" // 快速搜索：预览/试听
     | "quickSearch.confirm" // 快速搜索：确认放置
+    | "quickSearch.confirmContinue"
     | "quickSearch.close"; // 快速搜索：关闭弹窗
 
 /** 单个快捷键绑定 */

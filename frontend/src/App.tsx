@@ -168,7 +168,8 @@ const NotebookErrorBoundary = lazy(() =>
 import { ImportProjectDialog } from "./components/layout/ImportProjectDialog";
 import { AppStatusChip } from "./ui";
 import type { AppStatusTone } from "./ui/StatusChip";
-import { QuickSearchPopup } from "./components/layout/QuickSearchPopup";
+import { VoicebankQuickSearch } from "./features/voicebank/VoicebankQuickSearch";
+import { VoicebankWorkspace } from "./features/voicebank/VoicebankWorkspace";
 import { FolderImportHost } from "./components/layout/FolderImportHost";
 import { useKeybindings } from "./features/keybindings/useKeybindings";
 import { selectMergedKeybindings } from "./features/keybindings/keybindingsSlice";
@@ -3529,7 +3530,11 @@ function AppInner() {
              */}
             <DockRoot />
             {/* Quick Search Popup */}
-            <QuickSearchPopup open={quickSearchOpen} onClose={() => setQuickSearchOpen(false)} />
+            <VoicebankQuickSearch
+                open={quickSearchOpen}
+                onClose={() => setQuickSearchOpen(false)}
+            />
+            {!isPluginMode() && <VoicebankWorkspace />}
             {/*
               目录导入的宿主：监听"导入文件夹"请求、扫描、必要时弹选项对话框。
               挂在最外层是因为三个入口（系统拖放 / 文件浏览器拖拽 / 右键菜单）分散在

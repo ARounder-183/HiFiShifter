@@ -67,6 +67,8 @@ mod core;
 mod diagnostics;
 mod dialogs;
 mod file_browser;
+mod voicebank;
+pub mod voicebank_commands;
 mod json_export;
 mod log_settings;
 mod midi;

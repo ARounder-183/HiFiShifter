@@ -21,7 +21,8 @@ vi.mock("../clipNormalization", () => ({ computeClipNormalizationGain }));
 import { webApi } from "../../../services/webviewApi";
 import { araOnlyCaps } from "../../../services/pluginBootstrapFixtures";
 import reducer, { applyTimelinePayload, toggleAutoCrossfade } from "../sessionSlice";
-import { completePendingImport, importAudioAtPosition } from "./importThunks";
+import { completePendingImport, importAudioAtPosition, normalizePlacedClips } from "./importThunks";
+import { waveformMipmapStore } from "../../../utils/waveformMipmapStore";
 
 const ITEM = "{IMPORT-1}";
 const EXISTING = "existing-clip";
@@ -121,6 +122,31 @@ beforeEach(() => {
 
 afterEach(() => {
     delete window.__HFS_PLUGIN_BOOTSTRAP__;
+});
+
+test("placement normalizes only the returned clip IDs, loading their source first", async () => {
+    const preload = vi.spyOn(waveformMipmapStore, "preload").mockResolvedValue();
+    try {
+        recordWrites();
+        computeClipNormalizationGain.mockReturnValue(2);
+        await store()
+            .dispatch(
+                normalizePlacedClips({
+                    ...overlappingTimeline(),
+                    created_clip_ids: [CLIP],
+                } as never),
+            )
+            .unwrap();
+        expect(preload).toHaveBeenCalledWith("C:/audio/one.wav");
+        expect(computeClipNormalizationGain).toHaveBeenCalledTimes(1);
+        expect(webApi.setClipState).toHaveBeenCalledWith({
+            clipId: CLIP,
+            itemGain: 2,
+            checkpoint: false,
+        });
+    } finally {
+        preload.mockRestore();
+    }
 });
 
 /**

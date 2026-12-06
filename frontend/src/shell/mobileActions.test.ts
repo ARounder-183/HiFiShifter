@@ -28,6 +28,7 @@ const EXPECTED_ABSENT = new Set<string>([
     "quickSearch.navigate.down",
     "quickSearch.preview",
     "quickSearch.confirm",
+    "quickSearch.confirmContinue",
     "quickSearch.close",
 ]);
 

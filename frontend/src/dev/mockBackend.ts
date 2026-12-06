@@ -227,6 +227,149 @@ const mockParamBlockViews = new Map<
     }
 >();
 
+// ── 音源校准 mock 数据 ─────────────────────────────────────────────
+// 这组数据专门服务 `?mock=1` 的音源校准与搜索链路。它不读写真实文件，所有
+// 标记保存在内存里，因此可以在浏览器中反复拖动、创建、保存、搜索和放置。
+const MOCK_VOICEBANK_DIRECTORY = "/mock/voicebank";
+const MOCK_VOICEBANK_SAMPLE_RATE = 22050;
+const mockVoicebankDocuments = new Map<string, Record<string, unknown>>();
+let mockVoicebankAudioBase64: string | null = null;
+
+function cloneMock<T>(value: T): T {
+    return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function makeMockMarks(index: number): Record<string, unknown> {
+    const phrase = [
+        { text: "kano", labels: ["ka", "no"], tags: ["clear", "front"] },
+        { text: "shiro", labels: ["shi", "ro"], tags: ["bright", "steady"] },
+        { text: "mizu", labels: ["mi", "zu"], tags: ["soft", "breathy"] },
+        { text: "aoi", labels: ["a", "o", "i"], tags: ["open", "long"] },
+        { text: "kaze", labels: ["ka", "ze"], tags: ["clear", "tail"] },
+        { text: "kata", labels: ["ka", "ta"], tags: ["clear"] },
+    ][index];
+    const labels = phrase.labels;
+    const phones: Array<Record<string, unknown>> = [];
+    const syllables: Array<Record<string, unknown>> = [];
+    const duration = 3.2;
+    const step = duration / labels.length;
+    let phoneIndex = 0;
+    for (let i = 0; i < labels.length; i += 1) {
+        const syllableStart = i * step;
+        const syllableEnd = (i + 1) * step;
+        const label = labels[i];
+        const hasOnset = label.length > 1 && !"aeiou".includes(label[0].toLowerCase());
+        const onsetEnd = hasOnset ? syllableStart + step * 0.28 : syllableStart;
+        const nucleusStart = onsetEnd;
+        const hasCoda = i === 0 && labels.length === 2 && phrase.text !== "kata";
+        const nucleusEnd = syllableEnd - (hasCoda ? step * 0.08 : 0);
+        const ids: string[] = [];
+        if (hasOnset) {
+            const id = `p${index + 1}-${phoneIndex++}`;
+            ids.push(id);
+            phones.push({
+                id,
+                label: label[0],
+                role: "onset",
+                start: syllableStart,
+                end: onsetEnd,
+                tags: [phrase.tags[0]],
+                review: "confirmed",
+            });
+        }
+        const vowel = label.at(-1) ?? label;
+        const vowelId = `p${index + 1}-${phoneIndex++}`;
+        ids.push(vowelId);
+        phones.push({
+            id: vowelId,
+            label: vowel,
+            role: "nucleus",
+            start: nucleusStart,
+            end: nucleusEnd,
+            tags: [phrase.tags[1]],
+            review: "confirmed",
+        });
+        if (hasCoda) {
+            const codaId = `p${index + 1}-${phoneIndex++}`;
+            ids.push(codaId);
+            phones.push({
+                id: codaId,
+                label: "n",
+                role: "coda",
+                start: nucleusEnd,
+                end: syllableEnd,
+                tags: ["tail"],
+                review: "confirmed",
+            });
+        }
+        syllables.push({
+            id: `s${index + 1}-${i}`,
+            label,
+            phones: ids,
+            vowelAnchor: nucleusStart + (nucleusEnd - nucleusStart) * 0.62,
+            stableStart: nucleusStart + (nucleusEnd - nucleusStart) * 0.2,
+            stableEnd: nucleusStart + (nucleusEnd - nucleusStart) * 0.8,
+            pitch: 60 + index * 2 + i * 3,
+            tags: phrase.tags,
+            review: "confirmed",
+        });
+    }
+    const base = {
+        version: 1,
+        revision: 0,
+        duration,
+        text: phrase.text,
+        language: "ja",
+        source: "automatic",
+        review: "draft",
+        tags: phrase.tags,
+        phones,
+        syllables,
+        warnings: [],
+    };
+    return { ...base, automatic: { phones: cloneMock(phones), syllables: cloneMock(syllables) } };
+}
+
+for (let index = 0; index < 6; index += 1) {
+    mockVoicebankDocuments.set(
+        `mock-${String(index + 1).padStart(2, "0")}.wav`,
+        makeMockMarks(index),
+    );
+}
+
+function mockVoicebankLibrary(directory: string): Record<string, unknown> {
+    return {
+        directory,
+        files: [...mockVoicebankDocuments.entries()].map(([relative, document]) => ({
+            relative,
+            path: `${directory}/${relative}`,
+            document: cloneMock(document),
+        })),
+        errors: [],
+    };
+}
+
+function mockPcmBase64(): string {
+    if (mockVoicebankAudioBase64) return mockVoicebankAudioBase64;
+    const samples = Math.floor(MOCK_VOICEBANK_SAMPLE_RATE * 3.2);
+    const pcm = new Float32Array(samples);
+    for (let i = 0; i < samples; i += 1) {
+        const t = i / MOCK_VOICEBANK_SAMPLE_RATE;
+        const envelope = Math.min(1, t * 18) * Math.min(1, (3.2 - t) * 18);
+        pcm[i] =
+            envelope *
+            (0.34 * Math.sin(2 * Math.PI * 220 * t) +
+                0.17 * Math.sin(2 * Math.PI * 330 * t) +
+                0.08 * Math.sin(2 * Math.PI * 660 * t));
+    }
+    const bytes = new Uint8Array(pcm.buffer);
+    let binary = "";
+    for (let offset = 0; offset < bytes.length; offset += 8192)
+        binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
+    mockVoicebankAudioBase64 = btoa(binary);
+    return mockVoicebankAudioBase64;
+}
+
 function mockParamWriteKey(trackId: string, param: string): string {
     return `${trackId}\u0000${param}`;
 }
@@ -542,6 +685,35 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
      */
     const timeline = buildMockTimeline();
     return {
+        // ── 音源校准 / 搜索（内存闭环）──────────────────────────────
+        // 让 `?mock=1` 可以直接打开校准器，不需要准备真实 WAV 或 marks.json。
+        pick_directory: () => ({ ok: true, path: MOCK_VOICEBANK_DIRECTORY }),
+        voicebank_scan: (...args: unknown[]) =>
+            mockVoicebankLibrary(String(args[0] || MOCK_VOICEBANK_DIRECTORY)),
+        voicebank_save: (...args: unknown[]) => {
+            const relative = String(args[1] ?? "");
+            const document = cloneMock((args[2] ?? {}) as Record<string, unknown>);
+            const revision = Number(args[3] ?? 0);
+            const saved = {
+                ...document,
+                revision: revision + 1,
+                source: "manual",
+            };
+            mockVoicebankDocuments.set(relative, cloneMock(saved));
+            return saved;
+        },
+        voicebank_audio: () => ({
+            sampleRate: MOCK_VOICEBANK_SAMPLE_RATE,
+            channels: 1,
+            pcmBase64: mockPcmBase64(),
+        }),
+        voicebank_import: (...args: unknown[]) => {
+            const parts = Array.isArray(args[0]) ? args[0] : [];
+            const first = parts[0] as { path?: unknown } | undefined;
+            const selected = first?.path ? String(first.path).split("/").at(-1) : null;
+            if (selected) mockSelectedClipId = selected;
+            return buildMockTimeline();
+        },
         get_clip_syllable_spans: (...args: unknown[]) => {
             const clipId = String(args[0] ?? "");
             const spans = mockSyllableSpans.get(clipId) ?? [];

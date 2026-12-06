@@ -321,6 +321,25 @@ async function normalizeImportedClips(args: {
     return latest;
 }
 
+export const normalizePlacedClips = createAsyncThunk(
+    "session/normalizePlacedClips",
+    async (timeline: TimelineResult, { dispatch }) => {
+        const generation = currentImportGeneration();
+        const clipIds = timeline.created_clip_ids ?? [];
+        const paths = timeline.clips.flatMap((clip) =>
+            clipIds.includes(clip.id) && clip.source_path ? [clip.source_path] : [],
+        );
+        if (!paths.length) return;
+        await Promise.all([...new Set(paths)].map((path) => waveformMipmapStore.preload(path)));
+        await normalizeImportedClips({
+            dispatch: dispatch as unknown as NormalizeDispatch,
+            timeline,
+            clipIds,
+            cancelled: () => isImportCancelled(generation),
+        });
+    },
+);
+
 /** `runPostImportPipeline` 需要的派发形状：两种后处理共用同一份。 */
 type PostImportDispatch = NormalizeDispatch;
 

@@ -1,5 +1,5 @@
-export const QUICK_SEARCH_POPUP_WIDTH = 320;
-export const QUICK_SEARCH_POPUP_HEIGHT = 400;
+export const QUICK_SEARCH_POPUP_WIDTH = 460;
+export const QUICK_SEARCH_POPUP_HEIGHT = 480;
 
 export interface QuickSearchPositionInput {
     viewportWidth: number;
@@ -15,8 +15,10 @@ export function getQuickSearchInitialPosition(input: QuickSearchPositionInput): 
     x: number;
     y: number;
 } {
-    const maxX = Math.max(0, input.viewportWidth - QUICK_SEARCH_POPUP_WIDTH - 20);
-    const maxY = Math.max(0, input.viewportHeight - QUICK_SEARCH_POPUP_HEIGHT);
+    const width = Math.min(input.viewportWidth, QUICK_SEARCH_POPUP_WIDTH);
+    const height = Math.min(input.viewportHeight, QUICK_SEARCH_POPUP_HEIGHT);
+    const maxX = Math.max(0, input.viewportWidth - width - 20);
+    const maxY = input.viewportHeight - height;
 
     if (input.pointer) {
         return {
@@ -26,7 +28,7 @@ export function getQuickSearchInitialPosition(input: QuickSearchPositionInput): 
     }
 
     return {
-        x: Math.max(0, Math.round(input.viewportWidth / 2 - QUICK_SEARCH_POPUP_WIDTH / 2)),
-        y: Math.max(0, Math.round(input.viewportHeight / 2 - QUICK_SEARCH_POPUP_HEIGHT / 2)),
+        x: Math.round((input.viewportWidth - width) / 2),
+        y: Math.round((input.viewportHeight - height) / 2),
     };
 }
