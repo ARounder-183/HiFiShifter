@@ -289,7 +289,13 @@ export function useMidiEditorCanvasHandlers(
                     applySelection(result.selection, true);
                     indices = indicesOfHandles(base, result.selection);
                     intentional = true;
-                } else if (!indices.includes(hit.index)) {
+                } else if (!mods.rangeSelectActive && !indices.includes(hit.index)) {
+                    /*
+                     * 【为什么这里要排除 Shift】范围选择在**松手**时算（见
+                     * `releaseAsRangeSelection`）。按下时若先把选区收成这一枚，
+                     * 用户会看到"闪一下单选、松手才跳到范围" —— 而锚点还在，
+                     * 于是那次闪动纯粹是噪声。
+                     */
                     selectAgainst(base, [hit.index], false);
                     indices = [hit.index];
                     intentional = false;

@@ -18,7 +18,7 @@ import type { MidiEditorColors } from "./midiEditorColors";
 import type { MidiViewport } from "./midiViewport";
 import { velocityBarRects } from "./midiVelocityLayout";
 import { velocityValueToY } from "./midiLaneGeometry";
-import { drawLaneGrid } from "./midiLaneChrome";
+import { drawLaneGrid, drawLaneSelectionBands } from "./midiLaneChrome";
 import type { TimelineTick } from "../timeline/runtime/buildTimelineTicks";
 
 export function MidiVelocityLane({
@@ -105,6 +105,20 @@ export function MidiVelocityLane({
             }
 
             const notes = d.readNotes();
+            /*
+             * 选择带：选中音符的时间区间，画在柱子**之下**。
+             *
+             * 它读的是同一个 `readSelected`（框选期间 = 有效选择），因此用户在
+             * 框选过程中就能看到"这些柱子属于会留下的那几枚音符"。
+             */
+            drawLaneSelectionBands(ctx, {
+                notes,
+                selected,
+                view,
+                heightPx: height,
+                color: d.colors.laneSelectionBand,
+            });
+
             for (const bar of velocityBarRects(notes, view, dpr)) {
                 if (bar.x < -bar.width || bar.x > width) continue;
                 /*

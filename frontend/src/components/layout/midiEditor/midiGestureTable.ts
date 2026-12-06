@@ -242,6 +242,39 @@ function commitDraft(
 }
 
 /**
+ * Shift 点击 = 范围选择（空白与音符两条收尾共用）。
+ *
+ * 【为什么两条都要调它】时间轴上 Shift 点击空白与 Shift 点击对象是同一个动作：
+ * 从锚点到这里的"时间 × 音高"矩形内全部选中，其它选择取消。MIDI 编辑器若只在
+ * 空白分支做，用户 Shift 点音符就什么都不会发生 —— 而那是更常见的用法。
+ *
+ * 【锚点取点击点而不是被点音符的起点】连续 Shift 点击时，"上一次点在哪里"才是
+ * 用户心里的范围端点。取音符起点会让第二次点击的范围莫名其妙地缩短半拍。
+ *
+ * @returns 是否处理了这次点击（true = 调用方不要再 seek / 不要重复重绘）。
+ */
+function releaseAsRangeSelection(gesture: MidiGestureBase, ctx: MidiGestureContext): boolean {
+    if (!gesture.downMods.rangeSelectActive) return false;
+    if (!ctx.snapshotRef.current) return false;
+    const anchor =
+        ctx.selectionAnchorRef.current ??
+        anchorFromPoint(gesture.anchorPoint.sec, gesture.anchorPoint.pitch);
+    const result = applyRangeSelection({
+        notes: gesture.base,
+        anchor,
+        targetSec: gesture.lastPoint.sec,
+        targetPitch: gesture.lastPoint.pitch,
+    });
+    ctx.applySelection(result.selection, true);
+    ctx.selectionAnchorRef.current = anchorFromPoint(
+        gesture.lastPoint.sec,
+        gesture.lastPoint.pitch,
+    );
+    ctx.repaint();
+    return true;
+}
+
+/**
  * **空白**单击（没有越过阈值）的收尾：范围选择或定位播放头。
  *
  * 【空白单击只移动播放光标，绝不创建音符】单击与拖拽的差别不是"做不做"，而是
@@ -253,24 +286,8 @@ function commitDraft(
  */
 function releaseAsBlankClick(gesture: MidiGestureBase, ctx: MidiGestureContext): void {
     ctx.draftRef.current = null;
-    if (gesture.downMods.rangeSelectActive && ctx.snapshotRef.current) {
-        const anchor =
-            ctx.selectionAnchorRef.current ??
-            anchorFromPoint(gesture.anchorPoint.sec, gesture.anchorPoint.pitch);
-        const result = applyRangeSelection({
-            notes: gesture.base,
-            anchor,
-            targetSec: gesture.lastPoint.sec,
-            targetPitch: gesture.lastPoint.pitch,
-        });
-        ctx.applySelection(result.selection, true);
-        ctx.selectionAnchorRef.current = anchorFromPoint(
-            gesture.lastPoint.sec,
-            gesture.lastPoint.pitch,
-        );
-        ctx.repaint();
-        return;
-    }
+    // 范围选择优先：用户在做选择，不是在定位。
+    if (releaseAsRangeSelection(gesture, ctx)) return;
     ctx.repaint();
     ctx.seekToSource(gesture.anchorPoint.sec);
 }
@@ -284,8 +301,10 @@ function releaseAsBlankClick(gesture: MidiGestureBase, ctx: MidiGestureContext):
  *
  * 旧实现把两者合在 `releaseAsClick` 里，7 种手势共用它，其中 5 种是音符手势。
  */
-function releaseAsNoteClick(_gesture: MidiGestureBase, ctx: MidiGestureContext): void {
+function releaseAsNoteClick(gesture: MidiGestureBase, ctx: MidiGestureContext): void {
     ctx.draftRef.current = null;
+    // Shift 点击音符 = 从锚点到这里的范围**替换**（与时间轴同一语义）。
+    if (releaseAsRangeSelection(gesture, ctx)) return;
     ctx.repaint();
 }
 

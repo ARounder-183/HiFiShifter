@@ -26,6 +26,7 @@ import {
     type MidiNoteHandle,
 } from "./midiNoteIdentity";
 import { mergeMarqueeSelection, type MidiSelectionAnchor } from "./midiSelection";
+import { mergeMarqueeIndices } from "../../../features/selection/marqueeSelection";
 import { hitNotesInMarquee } from "./midiHitTest";
 import { normalizeContentRect } from "./midiEditorState";
 import type {
@@ -56,9 +57,20 @@ export interface MidiEditorSelection {
         indices: readonly number[],
         intentional: boolean,
     ): void;
-    /** 画布读的那一份选中下标（ref，手势期间也是最新的）。 */
+    /**
+     * **当前有效选中下标**（ref，手势期间也是最新的）。
+     *
+     * 【它包含框选预览】框选期间返回的是"松手后会得到的集合"（`effective`），
+     * 不是原始命中集。画布、力度行、控制器行读的都是它 —— 因此框选期间三处
+     * 高亮永远一致，而且**预览就是结果**。
+     */
     readSelected(): ReadonlySet<number>;
-    /** 框选预览命中的下标（null = 没有预览）。 */
+    /**
+     * 框选预览命中的下标（null = 没有预览）。
+     *
+     * @deprecated 只给"框选命中统计"这类诊断用。任何"高亮哪几枚"的绘制都必须读
+     * `readSelected()`，否则 Ctrl 框选会把已选中的音符画成未选中。
+     */
     readSelectionPreview(): ReadonlySet<number> | null;
     /** 框选**预览**：只写 ref + 请求一帧。 */
     updateMarqueePreview(gesture: MidiGesture, current: MidiContentPoint): void;
@@ -146,7 +158,16 @@ export function useMidiEditorSelection(args: {
     );
     const selectedIndexSetRef = React.useRef<ReadonlySet<number>>(selectedIndexSet);
     selectedIndexSetRef.current = selectedIndexSet;
-    const readSelected = React.useCallback(() => selectedIndexSetRef.current, []);
+    /*
+     * 【为什么读 `effective` 而不是 `selectedIndexSetRef`】框选期间选区还没有提交，
+     * 但用户已经在看"哪几枚会留下"。`effective` 是 `merge(origin, hits, mode)`
+     * 的结果 —— 与松手后提交的集合逐位相同。旧实现画的是原始命中集，于是
+     * Ctrl 框选时"框内原本已选的音符"反而变成未高亮。
+     */
+    const readSelected = React.useCallback(
+        () => marqueeRef.current?.effective ?? selectedIndexSetRef.current,
+        [marqueeRef],
+    );
 
     /*
      * 【预览从哪来】就是框选对象自己带的命中集合。
@@ -179,12 +200,25 @@ export function useMidiEditorSelection(args: {
                 highPitch: rect.highPitch,
                 channelMask: visibleChannels,
             });
-            // 矩形、模式与命中写在**同一次**赋值里：画布与选区永远看到同一个框。
+            /*
+             * **有效选择** = merge(旧集合, 命中集, 合并方式)。
+             *
+             * 旧集合来自手势起手时冻结的选区（`originSelection`）—— 它必须在
+             * 整个手势里保持不变，否则"翻转"会随着命中集每帧变化而自我累加。
+             */
+            const originIndices = new Set(indicesOfHandles(gesture.base, gesture.originSelection));
+            const effective = mergeMarqueeIndices({
+                origin: originIndices,
+                hits: new Set(hits),
+                mode: gesture.downMods.multiSelectToggleActive ? "toggle" : "replace",
+            });
+            // 矩形、模式、命中与有效选择写在**同一次**赋值里：画布与选区永远看到同一个框。
             marqueeRef.current = {
                 anchor: gesture.anchorPoint,
                 current,
                 mode,
                 hits: new Set(hits),
+                effective,
             };
             // 框本身每帧都要动，因此这里每帧请求一次（合并到 rAF）。
             requestFrame();
@@ -200,11 +234,12 @@ export function useMidiEditorSelection(args: {
                 const handle = handleAt(gesture.base, index);
                 if (handle) hitKeys.add(handle);
             }
-            const mode = gesture.downMods.rangeSelectActive
-                ? "add"
-                : gesture.downMods.multiSelectToggleActive
-                  ? "toggle"
-                  : "replace";
+            /*
+             * Shift 框选 = **范围替换**（与 Shift 点击一致），不是追加。
+             * 追加会让"我想选这一句"变成"我又多选了一句"，而用户看不到自己
+             * 原来选了什么。
+             */
+            const mode = gesture.downMods.multiSelectToggleActive ? "toggle" : "replace";
             applySelection(
                 mergeMarqueeSelection({
                     originSelection: gesture.originSelection,

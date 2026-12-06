@@ -24,10 +24,12 @@ describe("mergeMarqueeSelection", () => {
         ]).toEqual(["b", "c"]);
     });
 
-    it("add：并集", () => {
+    it("Shift 框选 = replace（不是追加）", () => {
+        // Shift 的语义是"取消其它选择、把这一段全选上"。追加会让"我想选这一句"
+        // 变成"我又多选了一句"，而用户看不到自己原来选了什么。
         expect([
-            ...mergeMarqueeSelection({ originSelection: origin, hitKeys: hits, mode: "add" }),
-        ]).toEqual(["a", "b", "c"]);
+            ...mergeMarqueeSelection({ originSelection: origin, hitKeys: hits, mode: "replace" }),
+        ]).toEqual(["b", "c"]);
     });
 
     it("toggle：命中集内逐个翻转", () => {

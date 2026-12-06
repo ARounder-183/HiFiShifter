@@ -117,7 +117,9 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
     return { ...base, ...overrides } as unknown as ToolbarHarness;
 }
 
-const store = configureStore({ reducer: { session: sessionReducer, keybindings: keybindingsReducer } });
+const store = configureStore({
+    reducer: { session: sessionReducer, keybindings: keybindingsReducer },
+});
 let host: HTMLDivElement;
 let root: Root;
 

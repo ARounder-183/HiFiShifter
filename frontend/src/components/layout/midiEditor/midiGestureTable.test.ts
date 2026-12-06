@@ -210,6 +210,7 @@ describe("零改动拖动：不提交，但瞬态一定收干净", () => {
                 current: { sec: 1, pitch: 60 },
                 mode: "normal",
                 hits,
+                effective: hits,
             } as MidiMarquee | null,
         };
         const readMarqueeHits = vi.fn(() => marqueeRef.current?.hits ?? null);

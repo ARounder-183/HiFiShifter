@@ -80,6 +80,8 @@ export function MidiLaneStack({
                         <MidiExpressionLane
                             ticks={ticks}
                             readEvents={() => lanes.readExpressionEvents(spec)}
+                            readNotes={lanes.readDisplayNotes}
+                            readSelected={lanes.readSelected}
                             source={spec.source}
                             channel={spec.channel}
                             colors={lanes.colors}

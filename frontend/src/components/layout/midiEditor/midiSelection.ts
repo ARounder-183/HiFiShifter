@@ -161,23 +161,22 @@ export function shouldCollapseSelectionOnDrag(args: {
 }
 
 /**
- * 框选提交时的选区合并（replace / add / toggle）。
+ * 框选提交时的选区合并（replace / toggle）。
+ *
+ * 【为什么只有两种模式】`replace` = 普通框选与 Shift 范围框选；`toggle` =
+ * Ctrl / ⌘ 框选（对称差）。旧实现还有一个 `add`（追加），只被 Shift 框选用过 ——
+ * 而 Shift 的语义是"范围替换"，不是"追加"。没有正确调用方的模式留着只会被用错。
  *
  * 【为什么单独成函数】它是框选唯一有语义的部分：预览只算下标，松手时把下标转成
- * key 再按修饰键合并。把它写成纯函数，三种模式就能直接用单测钉住，而不是靠
- * 手点（旧实现的 toggle 在"先加后删"顺序上有过两次来回）。
+ * key 再按修饰键合并。纯函数才能用单测钉住"先加后删"这类顺序问题。
  */
 export function mergeMarqueeSelection(args: {
     readonly originSelection: ReadonlySet<MidiNoteHandle>;
     readonly hitKeys: ReadonlySet<MidiNoteHandle>;
-    readonly mode: "replace" | "add" | "toggle";
+    readonly mode: "replace" | "toggle";
 }): Set<MidiNoteHandle> {
     if (args.mode === "replace") return new Set(args.hitKeys);
     const next = new Set(args.originSelection);
-    if (args.mode === "add") {
-        for (const key of args.hitKeys) next.add(key);
-        return next;
-    }
     for (const key of args.hitKeys) {
         if (next.has(key)) next.delete(key);
         else next.add(key);

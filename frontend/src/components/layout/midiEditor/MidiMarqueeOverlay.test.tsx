@@ -41,6 +41,7 @@ async function mount(mode: MidiMarquee["mode"]) {
         current: { sec: 2, pitch: 64 },
         mode,
         hits: null,
+        effective: new Set(),
     };
     await act(async () => {
         root.render(

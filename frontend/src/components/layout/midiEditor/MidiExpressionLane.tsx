@@ -25,15 +25,17 @@ import React from "react";
 import { horizontalHairlineGeometry } from "../../../utils/devicePixelLine";
 import { deviceSpan } from "../../../utils/devicePixelRect";
 import { useCanvasLayer, type CanvasFrame } from "../shared/canvasLayer";
-import type { MidiExpressionEvent } from "../../../features/midiEditor/types";
+import type { MidiExpressionEvent, MidiNote } from "../../../features/midiEditor/types";
 import type { MidiEditorColors } from "./midiEditorColors";
 import { secToX, type MidiViewport } from "./midiViewport";
 import { matchingPoints, type MidiExpressionSource } from "./midiExpressionEdit";
 import { midiLaneReferenceValues, midiLaneValueToY } from "./midiLaneModel";
-import { drawLaneGrid } from "./midiLaneChrome";
+import { drawLaneGrid, drawLaneSelectionBands } from "./midiLaneChrome";
 import type { TimelineTick } from "../timeline/runtime/buildTimelineTicks";
 
 export function MidiExpressionLane({
+    readNotes,
+    readSelected,
     ticks,
     readEvents,
     source,
@@ -52,6 +54,14 @@ export function MidiExpressionLane({
     ticks: readonly TimelineTick[];
     /** 事件表**读取函数**（draft 优先，见头注）。 */
     readEvents: () => readonly MidiExpressionEvent[];
+    /**
+     * 音符表与**有效选中下标**（与卷帘 / 力度行同一份）。
+     *
+     * 【为什么要读音符】控制器行只画事件点，看不出"这些点属于哪几枚音符"。
+     * 选择带把选中音符的时间区间铺在背景上，框选期间实时跟着变。
+     */
+    readNotes: () => readonly MidiNote[];
+    readSelected: () => ReadonlySet<number>;
     source: MidiExpressionSource;
     /** 显示过滤：null = 所有通道。 */
     channel: number | null;
@@ -69,7 +79,7 @@ export function MidiExpressionLane({
     const paint = React.useCallback(
         (frame: CanvasFrame) => {
             const { ctx, width, height, dpr } = frame;
-            const d = { ticks, readEvents, source, channel, colors };
+            const d = { ticks, readEvents, readNotes, readSelected, source, channel, colors };
             const view: MidiViewport = {
                 ...readViewport(),
                 viewportWidthPx: width,
@@ -78,6 +88,15 @@ export function MidiExpressionLane({
 
             ctx.fillStyle = d.colors.laneBackground;
             ctx.fillRect(0, 0, width, height);
+
+            // 选择带：选中音符的时间区间（框选期间实时更新）。
+            drawLaneSelectionBands(ctx, {
+                notes: d.readNotes(),
+                selected: d.readSelected(),
+                view,
+                heightPx: height,
+                color: d.colors.laneSelectionBand,
+            });
 
             // 与卷帘同一份刻度、同一套设备像素落笔（见 drawLaneGrid）。
             drawLaneGrid(ctx, {
@@ -163,7 +182,7 @@ export function MidiExpressionLane({
                 ctx.fillRect(x.left, y.top, x.width, y.height);
             }
         },
-        [channel, colors, readEvents, readViewport, source, ticks],
+        [channel, colors, readEvents, readNotes, readSelected, readViewport, source, ticks],
     );
 
     /** 内容层：每次提交都画（见 `canvasLayer` 头注）。 */

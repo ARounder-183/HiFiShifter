@@ -58,6 +58,14 @@ export interface MidiMarquee {
     readonly mode: MarqueeMode;
     /** 命中下标；`null` = 还没算过。 */
     readonly hits: ReadonlySet<number> | null;
+    /**
+     * **当前有效选择**：`merge(origin, hits, mode)` 的结果。
+     *
+     * 【为什么它与 hits 必须分开】命中集只是中间量。Ctrl 框选的最终结果是
+     * "旧集合与命中集的对称差"，Shift 框选是"替换" —— 两者都不是 hits。
+     * 画布 / 力度行 / 控制器行读的是它，因此**框选期间看到的就是松手后的结果**。
+     */
+    readonly effective: ReadonlySet<number>;
 }
 
 /**

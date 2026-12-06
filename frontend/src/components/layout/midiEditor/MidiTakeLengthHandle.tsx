@@ -150,23 +150,21 @@ export function MidiTakeLengthHandle({
             const step = roll.isFineAdjustEvent(event.nativeEvent)
                 ? 0.01
                 : Math.max(1e-3, roll.stepSecFor(roll.grid, takeLengthSec));
-            let next: number | null = null;
-            switch (event.key) {
-                case "ArrowLeft":
-                    next = takeLengthSec - step;
-                    break;
-                case "ArrowRight":
-                    next = takeLengthSec + step;
-                    break;
-                case "Home":
-                    next = noteContentEndSec(roll.notes);
-                    break;
-                case "End":
-                    next = canvasLengthSec;
-                    break;
-                default:
-                    return;
-            }
+            const next = (() => {
+                switch (event.key) {
+                    case "ArrowLeft":
+                        return takeLengthSec - step;
+                    case "ArrowRight":
+                        return takeLengthSec + step;
+                    case "Home":
+                        return noteContentEndSec(roll.notes);
+                    case "End":
+                        return canvasLengthSec;
+                    default:
+                        return null;
+                }
+            })();
+            if (next == null) return;
             event.preventDefault();
             event.stopPropagation();
             commitTakeLength(Math.min(MIDI_TAKE_LENGTH.max, Math.max(MIDI_TAKE_LENGTH.min, next)));

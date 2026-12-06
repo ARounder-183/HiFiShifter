@@ -106,6 +106,10 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiEditor
         displayNotes: [],
         noteCount: 0,
         canvasLengthSec: 8,
+        takeLengthSec: 8,
+        commitTakeLength: noop,
+        readoutPosition: (sec: number) => sec.toFixed(2) + "s",
+        readoutDuration: (sec: number) => sec.toFixed(2) + "s",
         selectedCount: 0,
         noteClipboard: [] as unknown[],
 
@@ -258,7 +262,6 @@ test("没有 MIDI 内容时仍然渲染完整外壳，不写居中说明", async
      * 画一笔就有一个片段。状态属于应用底部状态栏（见 `utils/appNoticeBus`）。
      */
     expect(host.querySelector("[data-hs-midi-status-line]")).toBeNull();
-    expect(host.textContent ?? "").not.toContain(enUS.midi_take_length);
     // 行动入口在工具条上。
     expect(createButton()).not.toBeNull();
     expect(createButton()!.disabled).toBe(false);

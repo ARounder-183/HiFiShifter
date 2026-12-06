@@ -428,9 +428,12 @@ export function MidiEditorNotesCanvas({
 
             // ── 4. 音符 ───────────────────────────────────────────────
             const notes = d.readNotes();
-            const preview = d.readSelectionPreview();
-            // 框选预览（手势期间的下标集合）优先；否则读模型算好的选中下标。
-            const selectedIndices = preview ?? d.readSelected();
+            /*
+             * **有效选择**：框选期间它已经是"松手后会得到的集合"（见
+             * `readSelected` 的实现）。这里不再拿命中集覆盖它 —— 那会让 Ctrl 框选
+             * 把框内原本已选的音符画成未选中，而松手后又变回来。
+             */
+            const selectedIndices = d.readSelected();
             const hoverIndex = d.readHoverIndex();
 
             /**

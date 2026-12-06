@@ -24,6 +24,39 @@ export const MIDI_LANE_GRIP_BAR = { width: 24, height: 3 } as const;
 /** lane 网格的透明度：比卷帘更淡，它是参考而不是主体。 */
 export const MIDI_LANE_GRID_ALPHA = 0.55;
 
+/**
+ * 控制器行里的**选择带**：选中音符的时间区间，画在网格之上、柱子之下。
+ *
+ * 【为什么要有它】力度柱与控制器点只画"值"，不画"这是哪几枚音符"。用户在框选
+ * 过程中看画布高亮在变，却看不出控制器行里哪些点属于这次选择 —— 两边不同步。
+ * 带子读的是**同一个有效选择**（`readSelected`），因此框选期间实时跟着变。
+ */
+export function drawLaneSelectionBands(
+    ctx: CanvasRenderingContext2D,
+    args: {
+        readonly notes: readonly {
+            readonly startSec: number;
+            readonly endSec: number;
+            readonly channel: number;
+        }[];
+        readonly selected: ReadonlySet<number>;
+        readonly view: { readonly pxPerSec: number; readonly scrollLeftPx: number };
+        readonly heightPx: number;
+        readonly color: string;
+    },
+): void {
+    if (args.selected.size === 0) return;
+    ctx.fillStyle = args.color;
+    for (const index of args.selected) {
+        const note = args.notes[index];
+        if (!note) continue;
+        const left = note.startSec * args.view.pxPerSec - args.view.scrollLeftPx;
+        const right = note.endSec * args.view.pxPerSec - args.view.scrollLeftPx;
+        if (right < 0 || left > 1e9) continue;
+        ctx.fillRect(left, 0, Math.max(1, right - left), args.heightPx);
+    }
+}
+
 /** 手柄矩形：lane 顶部内侧的 6px 带，**永远**不越出 lane。 */
 export function laneGripRect(lane: { readonly topPx: number; readonly heightPx: number }): {
     topPx: number;

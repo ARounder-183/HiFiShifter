@@ -29,6 +29,7 @@ const MARQUEE: MidiMarquee = {
     current: { sec: 1, pitch: 64 },
     mode: "normal",
     hits: new Set([0]),
+    effective: new Set([0]),
 };
 
 const GUIDE: MidiSnapGuide = { startSec: 0, endSec: 0.5 };
