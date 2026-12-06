@@ -2700,7 +2700,6 @@ export const zhCN = {
     midi_notice_resynced: "内容已从宿主重新载入",
     midi_notice_beyond_item: "超出可编辑范围",
     midi_notice_truncated: "部分音符超出可编辑范围，已截断",
-    midi_item_end: "片段末端",
     midi_scale_snap: "吸附到音阶",
     midi_scale_highlight: "音阶高亮",
     midi_velocity_scale: "缩放力度...",

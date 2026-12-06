@@ -2704,7 +2704,6 @@ export const zhTW = {
     midi_notice_resynced: "內容已從宿主重新載入",
     midi_notice_beyond_item: "超出可編輯範圍",
     midi_notice_truncated: "部分音符超出可編輯範圍，已截斷",
-    midi_item_end: "片段末端",
     midi_scale_snap: "吸附到音階",
     midi_scale_highlight: "音階高亮",
     midi_velocity_scale: "縮放力度...",

@@ -2807,7 +2807,6 @@ export const jaJP = {
     midi_notice_resynced: "ホストから内容を再読み込みしました",
     midi_notice_beyond_item: "編集範囲の外側です",
     midi_notice_truncated: "編集範囲外のノートは切り詰められました",
-    midi_item_end: "クリップの終端",
     midi_scale_snap: "スケールにスナップ",
     midi_scale_highlight: "スケールを強調",
     midi_velocity_scale: "ベロシティをスケール...",

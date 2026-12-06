@@ -2774,7 +2774,6 @@ export const koKR = {
     midi_notice_resynced: "호스트에서 내용을 다시 불러왔습니다",
     midi_notice_beyond_item: "편집 범위를 벗어났습니다",
     midi_notice_truncated: "편집 범위를 벗어난 노트가 잘렸습니다",
-    midi_item_end: "클립 끝",
     midi_scale_snap: "스케일에 스냅",
     midi_scale_highlight: "스케일 강조",
     midi_velocity_scale: "벨로시티 스케일...",

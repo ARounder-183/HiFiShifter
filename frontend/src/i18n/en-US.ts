@@ -2798,7 +2798,6 @@ export const enUS = {
     midi_notice_resynced: "Content reloaded from the host",
     midi_notice_beyond_item: "Outside the editable range",
     midi_notice_truncated: "Notes outside the editable range were truncated",
-    midi_item_end: "Item end",
     midi_scale_snap: "Snap to scale",
     midi_scale_highlight: "Scale highlight",
     midi_velocity_scale: "Scale velocity...",
