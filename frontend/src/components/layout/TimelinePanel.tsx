@@ -639,6 +639,7 @@ export const TimelinePanel: React.FC = () => {
             dropRowFractionFromClientY: resolveDropRowFractionAtClientY,
             rowTopForTrackId,
             setDropPreview,
+            dropPreview,
             ensureDropPreviewDuration,
             getDropPreviewWidthPx,
             setImportModeMenu,
