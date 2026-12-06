@@ -525,6 +525,7 @@ function beginRightDrag(gesture: MidiGesture, ctx: MidiGestureContext): void {
             gesture.marqueeMode = mode;
             const current = ctx.marqueeRef.current;
             if (current) ctx.marqueeRef.current = { ...current, mode };
+            ctx.updateMarqueePreview(gesture, gesture.lastPoint);
         },
         onChanged: () => ctx.repaint(),
     });
