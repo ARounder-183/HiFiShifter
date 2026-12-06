@@ -142,7 +142,7 @@ export function startMidiRulerSeek(args: MidiRulerSeekArgs): () => void {
         unsubscribeViewport();
         window.removeEventListener("mousemove", onMove, true);
         window.removeEventListener("mouseup", onUp, true);
-        window.removeEventListener("mouseleave", onUp, true);
+        window.removeEventListener("mouseleave", onLeave, true);
         if (commitRelease && planSeekGesture("release", isPlayingNow()).playhead === "commit") {
             write(lastClientX, true);
         }
@@ -153,11 +153,23 @@ export function startMidiRulerSeek(args: MidiRulerSeekArgs): () => void {
         finish(true);
     };
 
+    /**
+     * 只认「指针离开**标尺本身**」的 mouseleave。
+     *
+     * `mouseleave` 不冒泡，但捕获阶段的 window 监听器会收到**任意子元素**的
+     * 离开事件（刻度 / 播放头等）。把它们当成松手，拖动刚离开起手标签就结束，
+     * 播放头停在半路。
+     */
+    const onLeave = (event: MouseEvent) => {
+        if (event.target !== args.ruler) return;
+        onUp(event);
+    };
+
     const unsubscribeAbort = registerDragAbort(() => finish(false));
 
     window.addEventListener("mousemove", onMove, true);
     window.addEventListener("mouseup", onUp, true);
-    window.addEventListener("mouseleave", onUp, true);
+    window.addEventListener("mouseleave", onLeave, true);
 
     return () => finish(true);
 }

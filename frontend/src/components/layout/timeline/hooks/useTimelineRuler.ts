@@ -135,13 +135,34 @@ export function useTimelineRuler({
             }
             let moved = false;
             let lastClientX = e.clientX;
-
+            /**
+             * 拖动帧的 rAF 合帧。
+             *
+             * 【为什么必须合帧】`updateAt(..., false)` 每次都派发 `setPlayheadSec`；
+             * 所有订阅 session 的组件（标尺、轨道列表、状态栏……）会随 mousemove
+             * 频率整棵重渲，120 Hz 指针下就是每秒上百次全量渲染。参数编辑器的标尺
+             * 早已按帧合并（`rulerPointerDown`），时间轴这里此前漏了同一件事。
+             */
+            let moveRafId: number | null = null;
+            let queuedClientX: number | null = null;
+            const flushMove = () => {
+                moveRafId = null;
+                const clientX = queuedClientX;
+                queuedClientX = null;
+                if (clientX == null) return;
+                if (planSeekGesture("move", isPlayingNow()).playhead !== "preview") return;
+                updateAt(clientX, false);
+            };
+            const queueMove = (clientX: number) => {
+                queuedClientX = clientX;
+                if (moveRafId == null) moveRafId = requestAnimationFrame(flushMove);
+            };
             const onMove = (ev: MouseEvent) => {
                 moved = true;
                 lastClientX = ev.clientX;
                 // 播放中的拖拽帧不写播放头（闪回防护）。
                 if (planSeekGesture("move", isPlayingNow()).playhead === "preview") {
-                    updateAt(ev.clientX, false);
+                    queueMove(ev.clientX);
                 }
             };
 
@@ -155,7 +176,7 @@ export function useTimelineRuler({
             // 而非 React 属性：总线在每次视口提交时**同步**广播，重放与绘制同帧。
             const unsubscribeViewport = timelineViewportBus.subscribe(() => {
                 if (planSeekGesture("move", isPlayingNow()).playhead === "preview") {
-                    updateAt(lastClientX, false);
+                    queueMove(lastClientX);
                 }
             });
 
@@ -167,7 +188,14 @@ export function useTimelineRuler({
                 unsubscribeViewport();
                 window.removeEventListener("mousemove", onMove, true);
                 window.removeEventListener("mouseup", onEnd, true);
-                window.removeEventListener("mouseleave", onEnd, true);
+                window.removeEventListener("mouseleave", onLeave, true);
+                // 悬挂的预览帧必须撤销：否则它会在松手之后才落地，把播放头
+                // 写回拖动途中的位置。
+                if (moveRafId != null) {
+                    cancelAnimationFrame(moveRafId);
+                    moveRafId = null;
+                }
+                queuedClientX = null;
                 // 拖拽松手提交最终落点：播放中这是**唯一**写播放头的一拍
                 // （后端 seek 不改 is_playing —— 即"延续播放状态"）。
                 // 未拖动的单击在未播放时已由按下那一拍提交，此处不重复提交
@@ -185,11 +213,22 @@ export function useTimelineRuler({
                 lastClientX = ev.clientX;
                 finish();
             };
+            /**
+             * 只认「指针离开**标尺本身**」的 mouseleave。
+             *
+             * `mouseleave` 不冒泡，但捕获阶段的 window 监听器会收到**任意子元素**
+             * 的离开事件（刻度文字 / 播放头等）。把它们当成松手，会让拖动刚离开
+             * 起手那个标签就结束 —— 播放头停在半路、后续 mousemove 全部丢失。
+             */
+            const onLeave = (ev: MouseEvent) => {
+                if (ev.target !== ruler) return;
+                onEnd(ev);
+            };
             const unregisterAbort = registerDragAbort(finish);
 
             window.addEventListener("mousemove", onMove, true);
             window.addEventListener("mouseup", onEnd, true);
-            window.addEventListener("mouseleave", onEnd, true);
+            window.addEventListener("mouseleave", onLeave, true);
         },
         [kernelHostRef, setPlayheadFromClientX],
     );
