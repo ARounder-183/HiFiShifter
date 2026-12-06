@@ -1022,6 +1022,7 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
         if (spec == null || view === null) return "";
         return gridGeometrySignature({
             kind: spec.kind,
+            axisDirection: spec.axisDirection,
             view,
             absMin: spec.absMin,
             absMax: spec.absMax,
@@ -1169,6 +1170,7 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
             paramName: spec.paramName,
             axisUnit: spec.axisUnit,
             axisDirection: spec.axisDirection,
+            fontFamily: spec.fontFamily,
             view,
             absMin: spec.absMin,
             absMax: spec.absMax,
@@ -1641,6 +1643,9 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
                     framePeriodMs: layer.framePeriodMs,
                     axis,
                     valueToY,
+                    // 只有虚线图层消费相位；实线图层跳过"曲线起点 → 首个可见点"
+                    // 的前缀扫描（最小缩放下可达数万点/层/帧）。
+                    needsDashPhase: layer.dash != null,
                 });
                 points = projected.points;
                 dashPhasePx = projected.dashPhasePx;

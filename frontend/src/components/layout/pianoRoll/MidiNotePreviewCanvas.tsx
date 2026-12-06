@@ -70,6 +70,33 @@ export function MidiNotePreviewCanvas({
     const isDark = mode === "dark";
     const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
 
+    /**
+     * 与视口无关的绘制顺序（轨道顺序 → 起点，焦点最后）与轨道可听性。
+     *
+     * 此前每次 `draw`（滚动 / 缩放 / 每帧发布）都重建 trackIndex、两次 filter、
+     * 一次 sort 与两份 order 数组 —— 500 条片段的工程每帧白做一次 O(n log n)。
+     * 这些输入只随 clips / tracks / 焦点变化，提到 memo 后滚动热路径零分配。
+     */
+    const orderedClips = React.useMemo(() => {
+        const trackIndex = new Map<string, number>();
+        for (let index = 0; index < tracks.length; index += 1) {
+            trackIndex.set(tracks[index]!.id, index);
+        }
+        const ordered = clips
+            .filter((clip) => !clip.muted)
+            .filter((clip) => (clip.midiTakeNoteData?.length ?? 0) > 0)
+            .sort(
+                (a, b) =>
+                    (trackIndex.get(a.trackId) ?? 0) - (trackIndex.get(b.trackId) ?? 0) ||
+                    a.startSec - b.startSec,
+            );
+        return [
+            ...ordered.filter((clip) => clip.id !== focusedClipId),
+            ...ordered.filter((clip) => clip.id === focusedClipId),
+        ];
+    }, [clips, focusedClipId, tracks]);
+    const trackAudibility = React.useMemo(() => computeTrackAudibility(tracks), [tracks]);
+
     const draw = React.useCallback(() => {
         const canvas = canvasRef.current;
         if (!canvas) return;
@@ -150,7 +177,7 @@ export function MidiNotePreviewCanvas({
          * （看得见、但一眼知道它不出声）。判定规则与后端逐字一致，见
          * `features/session/trackAudibility`。
          */
-        const audibility = computeTrackAudibility(tracks);
+        const audibility = trackAudibility;
         /*
          * **项目级 MIDI 地图**：画工程里**所有** MIDI 片段。
          *
@@ -159,24 +186,10 @@ export function MidiNotePreviewCanvas({
          * 于是"只有被选中的那一条有音符块"—— 用户以为自己丢了内容。
          *
          * 现在：焦点片段只提高**浓度**，不再排除任何片段；绘制顺序按「轨道顺序 →
-         * 起点」，焦点片段最后画（因此永远在最上层）。
+         * 起点」，焦点片段最后画（因此永远在最上层）。顺序的派生在 `orderedClips`
+         * 的 memo 里，滚动热路径不再重算。
          */
-        const trackIndex = new Map<string, number>();
-        for (let index = 0; index < tracks.length; index += 1) {
-            trackIndex.set(tracks[index]!.id, index);
-        }
-        const ordered = clips
-            .filter((clip) => !clip.muted)
-            .filter((clip) => (clip.midiTakeNoteData?.length ?? 0) > 0)
-            .sort(
-                (a, b) =>
-                    (trackIndex.get(a.trackId) ?? 0) - (trackIndex.get(b.trackId) ?? 0) ||
-                    a.startSec - b.startSec,
-            );
-        const drawOrder = [
-            ...ordered.filter((clip) => clip.id !== focusedClipId),
-            ...ordered.filter((clip) => clip.id === focusedClipId),
-        ];
+        const drawOrder = orderedClips;
         /*
          * 视口裁剪 + 预算。
          *
@@ -325,7 +338,7 @@ export function MidiNotePreviewCanvas({
             }
         }
         ctx.globalAlpha = 1;
-    }, [clips, enabled, focusedClipId, isDark, tracks, visibleChannels]);
+    }, [enabled, focusedClipId, isDark, orderedClips, trackAudibility, visibleChannels]);
 
     React.useLayoutEffect(() => {
         draw();
