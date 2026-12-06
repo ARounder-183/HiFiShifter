@@ -140,7 +140,6 @@ export function EditorArea({ m }: Props) {
         pxPerBeat,
         pxPerSec,
         resolvedVibratoPresets,
-        rootTrackId,
         rulerContentRef,
         s,
         scrollLeft,
@@ -424,13 +423,11 @@ export function EditorArea({ m }: Props) {
                                 <MidiNotePreviewCanvas
                                     clips={s.clips}
                                     tracks={s.tracks}
-                                    rootTrackId={rootTrackId}
                                     enabled={
                                         s.timelineSnap.showMidiNotesInParamEditor &&
                                         editParam === "pitch"
                                     }
                                     focusedClipId={s.selectedClipId ?? null}
-                                    previewScope={s.midiEditor.previewScope}
                                     /*
                                      * N-01：预览跟随可见通道过滤（默认），或按用户
                                      * 选择保留全貌。掩码只有一个来源，关掉开关就是

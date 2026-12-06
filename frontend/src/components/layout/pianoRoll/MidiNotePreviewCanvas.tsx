@@ -13,7 +13,6 @@
  */
 import React from "react";
 
-import { resolveRootTrackId } from "../../../features/session/trackUtils";
 import { computeTrackAudibility } from "../../../features/session/trackAudibility";
 import type { ClipInfo, TrackInfo } from "../../../features/session/sessionTypes";
 import {
@@ -26,7 +25,6 @@ import {
 } from "../../../features/midiEditor/clipPreview";
 import { resolveMidiPreviewIdentity } from "../../../features/midiEditor/previewIdentity";
 import { MIDI_PREVIEW_ALPHA } from "../../../features/midiEditor/midiPreviewAlpha";
-import type { MidiPreviewScope } from "../../../features/midiEditor/settings";
 import { durationToWidthPx, secToViewportPx } from "../renderKernel/timelineAxis";
 import { deviceSpan } from "../../../utils/devicePixelRect";
 import { useAppTheme } from "../../../theme/AppThemeProvider";
@@ -34,10 +32,19 @@ import { readRenderViewport, subscribeRenderViewport } from "./panel/renderViewp
 import { resolvePianoRollSurfaceFrame } from "../../../features/midiEditor/projection/surfaceFrame";
 import { frontendLog } from "../../../services/frontendLog";
 
+/**
+ * 可见片段预算。
+ *
+ * 【为什么需要】参数编辑器现在映射**工程里的全部 MIDI 片段**。一个 500 条 MIDI
+ * 片段的工程若每条都做完整的 `buildMidiClipPreview`（含 profile / grid 降级），
+ * 单帧成本会超过一帧预算。超过这个数时按「焦点 → 其余按轨道 / 起点顺序」降级，
+ * 并记一次遥测 —— 焦点片段**永远**在，绝不被预算挤掉。
+ */
+const MAX_PARAM_MIDI_CLIPS = 256;
+
 interface Props {
     readonly clips: readonly ClipInfo[];
     readonly tracks: readonly TrackInfo[];
-    readonly rootTrackId: string | null;
     readonly enabled: boolean;
     readonly focusedClipId: string | null;
     /**
@@ -49,24 +56,15 @@ interface Props {
      * 因此密度统计与可见内容用同一套口径。
      */
     readonly visibleChannels?: number;
-    /**
-     * 画哪些片段（D-13）。缺省 = 只画焦点片段。
-     *
-     * 【为什么由调用方传】这是**用户偏好**（`midiSettings.previewScope`），不是本层
-     * 的固有语义：本层只负责"给定作用域，画出来"。
-     */
-    readonly previewScope?: MidiPreviewScope;
 }
 
 /** 参数编辑器只读 MIDI 音符层：画在波形之上、曲线之下，永不接管指针。 */
 export function MidiNotePreviewCanvas({
     clips,
     tracks,
-    rootTrackId,
     enabled,
     focusedClipId,
     visibleChannels = 0xffff,
-    previewScope = "focused",
 }: Props) {
     const { mode } = useAppTheme();
     const isDark = mode === "dark";
@@ -141,7 +139,6 @@ export function MidiNotePreviewCanvas({
         const axis = surface.axis;
         const theme = isDark ? "dark" : "light";
         const mutedFill = midiChannelMutedFill(theme);
-        const rootOf = (trackId: string) => resolveRootTrackId([...tracks], trackId);
         /*
          * 轨道可听性（N-03）。
          *
@@ -155,38 +152,66 @@ export function MidiNotePreviewCanvas({
          */
         const audibility = computeTrackAudibility(tracks);
         /*
-         * 焦点作用域（D-13）。
+         * **项目级 MIDI 地图**：画工程里**所有** MIDI 片段。
          *
-         * 旧实现把 root track 下**所有** MIDI 片段都按同一浓度画出来，焦点片段
-         * 因此被淹没在邻居里 —— 用户看不出"我正在编辑哪一条"。
+         * 【为什么不再是"只看焦点"】用户打开参数编辑器看的是整段编曲的 MIDI 轮廓，
+         * 不是当前一条片段的孤立轮廓。旧实现按 `focusedClipId` + root track 过滤，
+         * 于是"只有被选中的那一条有音符块"—— 用户以为自己丢了内容。
          *
-         * 现在由 `previewScope` 决定：
-         * - `focused`（默认）：只画焦点片段本身，邻居一律不画；
-         * - `track`：整条 root track 都画，非焦点片段压到 `paramNeighbour`。
-         *
-         * 没有焦点片段（例如焦点在音频片段上）时两种模式都退回"整轨都画" —— 此时
-         * 参数编辑器画的本来就是"这一轨的 MIDI 概况"，没有主次可言。
+         * 现在：焦点片段只提高**浓度**，不再排除任何片段；绘制顺序按「轨道顺序 →
+         * 起点」，焦点片段最后画（因此永远在最上层）。
          */
-        const focusedClip = focusedClipId
-            ? (clips.find((candidate) => candidate.id === focusedClipId) ?? null)
-            : null;
-        const inContext = (candidate: ClipInfo): boolean => {
-            if (!focusedClip) return true;
-            if (candidate.id === focusedClip.id) return true;
-            return previewScope === "track";
-        };
-        for (const clip of clips) {
-            if (clip.muted) continue;
-            const identity = resolveMidiPreviewIdentity(clip);
-            const notes = clip.midiTakeNoteData;
-            if (!notes || notes.length === 0) continue;
-            if (rootTrackId && rootOf(clip.trackId) !== rootTrackId && clip.id !== focusedClipId) {
-                continue;
-            }
-            if (!inContext(clip)) continue;
+        const trackIndex = new Map<string, number>();
+        for (let index = 0; index < tracks.length; index += 1) {
+            trackIndex.set(tracks[index]!.id, index);
+        }
+        const ordered = clips
+            .filter((clip) => !clip.muted)
+            .filter((clip) => (clip.midiTakeNoteData?.length ?? 0) > 0)
+            .sort(
+                (a, b) =>
+                    (trackIndex.get(a.trackId) ?? 0) - (trackIndex.get(b.trackId) ?? 0) ||
+                    a.startSec - b.startSec,
+            );
+        const drawOrder = [
+            ...ordered.filter((clip) => clip.id !== focusedClipId),
+            ...ordered.filter((clip) => clip.id === focusedClipId),
+        ];
+        /*
+         * 视口裁剪 + 预算。
+         *
+         * 【顺序为什么不能反】先裁剪再预算：屏幕外的片段本来就不该占预算。
+         * 预算超限时焦点片段被强制保留（见 `MAX_PARAM_MIDI_CLIPS`）。
+         */
+        const visible: ClipInfo[] = [];
+        const geometry = new Map<string, { leftPx: number; width: number }>();
+        for (const clip of drawOrder) {
             const clipLeftPx = secToViewportPx(axis, clip.startSec);
             const clipWidthPx = durationToWidthPx(axis, clip.lengthSec);
             if (clipLeftPx + clipWidthPx < 0 || clipLeftPx > width) continue;
+            visible.push(clip);
+            geometry.set(clip.id, { leftPx: clipLeftPx, width: clipWidthPx });
+        }
+        let budgeted = visible;
+        if (visible.length > MAX_PARAM_MIDI_CLIPS) {
+            const focused = visible.find((clip) => clip.id === focusedClipId) ?? null;
+            const rest = visible
+                .filter((clip) => clip.id !== focusedClipId)
+                .slice(0, MAX_PARAM_MIDI_CLIPS - (focused ? 1 : 0));
+            budgeted = focused ? [...rest, focused] : rest;
+            frontendLog("warn", "midi.preview.clip-budget", {
+                visible: visible.length,
+                drawn: budgeted.length,
+                limit: MAX_PARAM_MIDI_CLIPS,
+            });
+        }
+        for (const clip of budgeted) {
+            const identity = resolveMidiPreviewIdentity(clip);
+            const notes = clip.midiTakeNoteData;
+            if (!notes || notes.length === 0) continue;
+            const place = geometry.get(clip.id);
+            if (!place) continue;
+            const clipLeftPx = place.leftPx;
             /*
              * 音高来源：画**派生参考线**（M-15）。
              *
@@ -300,7 +325,7 @@ export function MidiNotePreviewCanvas({
             }
         }
         ctx.globalAlpha = 1;
-    }, [clips, enabled, focusedClipId, isDark, previewScope, rootTrackId, tracks, visibleChannels]);
+    }, [clips, enabled, focusedClipId, isDark, tracks, visibleChannels]);
 
     React.useLayoutEffect(() => {
         draw();
