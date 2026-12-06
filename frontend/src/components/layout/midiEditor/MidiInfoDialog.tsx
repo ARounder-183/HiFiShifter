@@ -15,7 +15,10 @@
 
 import React from "react";
 
-import { AppDialog } from "../../../ui/Dialog";
+import { Flex } from "@radix-ui/themes";
+
+import { AppDialog, AppNumberField } from "../../../ui";
+import { MIDI_TAKE_LENGTH } from "../../../features/midiEditor/takeLength";
 import {
     formatCursorUnit,
     formatDurationUnit,
@@ -28,6 +31,10 @@ import type { MidiText } from "./midiTransformScope";
 
 export interface MidiInfoDialogProps extends MidiText {
     readonly data: MidiTakeSnapshot["data"] | null;
+    /** 原长的唯一写路径（见 `commitTakeLength`）。 */
+    readonly commitTakeLength: (lengthSec: number) => void;
+    /** 相对时长格式化（与原长字段同一个）。 */
+    readonly formatDuration: (sec: number) => string;
     /**
      * 片段长度（`clip.lengthSec`）；没有绑定片段时为 null。
      *
@@ -45,6 +52,8 @@ export interface MidiInfoDialogProps extends MidiText {
 export function MidiInfoDialog({
     data,
     itemLengthSec,
+    commitTakeLength,
+    formatDuration,
     primaryTimeUnit,
     timeContext,
     onClose,
@@ -63,12 +72,7 @@ export function MidiInfoDialog({
                             value: formatDurationUnit(primaryTimeUnit, itemLengthSec, timeContext),
                         }),
               ],
-              [
-                  t("midi_info_content_length"),
-                  tVars("midi_info_duration", {
-                      value: formatDurationUnit(primaryTimeUnit, data.lengthSec, timeContext),
-                  }),
-              ],
+
               [t("midi_info_source_bpm"), data.sourceBpm > 0 ? data.sourceBpm.toFixed(2) : "—"],
               [t("midi_info_ticks"), data.ticksPerBeat > 0 ? String(data.ticksPerBeat) : "—"],
               [t("midi_info_notes"), String(data.notes.length)],
@@ -139,6 +143,28 @@ export function MidiInfoDialog({
                                 <span>{value}</span>
                             </React.Fragment>
                         ))}
+                        {/*
+                         * 原长是**唯一**一个可以从这里改的内容属性。
+                         *
+                         * 【为什么它不该只读】"这条 MIDI 到底多长"决定循环周期与
+                         * 导出长度，而它此前只以只读形式出现 —— 用户能看见、不能改，
+                         * 于是"片段明明 20 秒，为什么第 4 秒之后就没声了"永远解释不通。
+                         */}
+                        <span className="text-qt-text-muted">{t("midi_info_content_length")}</span>
+                        <Flex align="center" gap="1">
+                            <AppNumberField
+                                value={data.lengthSec}
+                                unit="seconds"
+                                min={MIDI_TAKE_LENGTH.min}
+                                max={MIDI_TAKE_LENGTH.max}
+                                width={96}
+                                ariaLabel={t("midi_info_content_length")}
+                                onCommit={(next) => commitTakeLength(next)}
+                            />
+                            <span className="text-qt-text-muted">
+                                {formatDuration(data.lengthSec)}
+                            </span>
+                        </Flex>
                     </div>
                     {data.tempoMap.length > 0 ? (
                         <div>

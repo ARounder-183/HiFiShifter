@@ -2701,6 +2701,63 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         expect(canvas).toContain("focusedClipId");
     });
 
+    it("G-SELECTION-ONE-TRUTH：Clip 描边只读选中集合", () => {
+        /*
+         * 旧实现是 `selectedClipId === id || multiSelectedClipIds.includes(id)` ——
+         * 两个真值加一个"或"。Ctrl 框选把 multi 清空之后，最后点击的那条 clip
+         * 仍然靠 `selectedClipId` 留着描边：用户看到的是"框选全取消了，还剩一个"。
+         */
+        const host = stripSourceComments(
+            source(
+                join("components", "layout", "timeline", "kernel", "host", "timelineKernelHost.ts"),
+            ),
+        );
+        expect(host).toContain("selected: d.selectedClipIds.includes(clip.id)");
+        expect(host, "描边又用两个真值做或了").not.toContain("d.selectedClipId === clip.id ||");
+        // 选择只有一份快照；两个旧字段是投影。
+        const types = stripSourceComments(
+            source(join("features", "session", "sessionSlice", "types.ts")),
+        );
+        expect(types).toContain("clipSelection: ClipSelectionSnapshot");
+        const slice = stripSourceComments(source(join("features", "session", "sessionSlice.ts")));
+        expect(slice).toContain("function writeClipSelection(");
+        expect(slice).toContain("state.multiSelectedClipIds = [...snapshot.ids]");
+        expect(slice).toContain("state.selectedClipId = snapshot.primaryId");
+    });
+
+    it("G-MARQUEE-EFFECTIVE：框选预览就是最终选择", () => {
+        /*
+         * 旧实现画的是原始命中集。Ctrl 框选的最终结果是"旧集合与命中集的对称差"，
+         * 于是框选期间**已选中的音符反而变暗、未选中的变亮**，松手后又翻回来。
+         */
+        const selection = stripSourceComments(midiSource("useMidiEditorSelection.ts"));
+        expect(selection).toContain("effective");
+        expect(selection).toContain("mergeMarqueeIndices(");
+        expect(selection).toContain("marqueeRef.current?.effective ?? selectedIndexSetRef.current");
+        const canvas = stripSourceComments(midiSource("MidiEditorNotesCanvas.tsx"));
+        expect(canvas, "画布又拿命中集覆盖有效选择了").not.toContain("preview ?? d.readSelected()");
+        expect(canvas).toContain("d.readSelected()");
+        // 控制器行读同一份（框选期间实时更新）。
+        for (const name of ["MidiVelocityLane.tsx", "MidiExpressionLane.tsx"]) {
+            expect(stripSourceComments(midiSource(name)), name + " 没读有效选择").toContain(
+                "drawLaneSelectionBands(",
+            );
+        }
+    });
+
+    it("G-SHIFT-RANGE：Shift 点击 / 框选都是范围替换", () => {
+        const table = stripSourceComments(midiSource("midiGestureTable.ts"));
+        expect(table).toContain("function releaseAsRangeSelection(");
+        // 两条收尾都必须调它：空白与音符。
+        const blank = table.slice(table.indexOf("function releaseAsBlankClick("));
+        expect(blank.slice(0, 400)).toContain("releaseAsRangeSelection(");
+        const note = table.slice(table.indexOf("function releaseAsNoteClick("));
+        expect(note.slice(0, 400)).toContain("releaseAsRangeSelection(");
+        // 框选提交没有 "add" 分支。
+        expect(stripSourceComments(midiSource("midiSelection.ts"))).not.toContain('"add"');
+        expect(stripSourceComments(midiSource("useMidiEditorSelection.ts"))).not.toContain('"add"');
+    });
+
     it("G-DRAW-NO-VERTICAL-SCROLL：绘制手势只有水平轴", () => {
         const policy = stripSourceComments(
             source(join("features", "midiEditor", "drawAxisPolicy.ts")),

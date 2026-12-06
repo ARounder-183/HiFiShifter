@@ -20,10 +20,16 @@
  * 回答的问题**（这条片段取用了哪儿），代价却是画布会跟着窗口长 —— Slip 几下之后
  * 画布无边无际，里面除了 take 什么都没有。窗口在时间轴上，不在这里。
  *
- * # 三份消费者，同一个数
+ * # 它现在只服务两件事
  *
- * 画布（`canvasLengthSec`）、编辑域（`editBounds`）、缩放适配（`zoomToFit`）
- * 读的都是本函数 —— 「看得见的范围」与「改得动的范围」因此不可能分叉。
+ * - **缩放适配**（`zoomToFit`）：用户按「适配」时想看见的是这份 take，不是整个工程；
+ * - **原长的下界**：`resolveTakeLength` 与它同源，原长永远覆盖最后一个音符。
+ *
+ * 【为什么画布与编辑域不再读它】它们是"能看 / 能画到多远"，而 take 范围只是其中
+ * 一个下界。空 take 的范围是 1 秒（`MIDI_TAKE_MIN_LENGTH_SEC`）—— 拿它当画布，
+ * 用户画的第一枚音符就被一个尚未被创建的原长夹住了。画布现在取
+ * `max(take, 工程, 4 小节) + 1 小节`，编辑域等于画布（见 `useMidiEditorDerived`
+ * 与 `useMidiEditorModel.editBounds`）。
  */
 /** 画布的最小长度（秒）。 */
 export const MIDI_TAKE_MIN_LENGTH_SEC = 1;
