@@ -22,7 +22,7 @@ pub fn selection_to_smf(
     let mut notes = Vec::new();
     for (index, note) in data.notes.iter().enumerate() {
         if wanted.contains(&index) {
-            notes.push(note.clone());
+            notes.push(*note);
         }
     }
     if notes.is_empty() {
@@ -158,7 +158,7 @@ mod tests {
             key_signatures: Vec::new(),
             name: String::new(),
             source_path: String::new(),
-                content_hash: String::new(),
+            content_hash: String::new(),
             preview: MidiPreviewSettings::default(),
         };
         data.refresh_hash();
@@ -187,7 +187,7 @@ mod tests {
             key_signatures: Vec::new(),
             name: String::new(),
             source_path: String::new(),
-                content_hash: String::new(),
+            content_hash: String::new(),
             preview: MidiPreviewSettings::default(),
         };
         assert_eq!(

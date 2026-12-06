@@ -220,7 +220,8 @@ fn preview_bends(
             } if event_channel == channel => Some(semitones(value)),
             _ => None,
         })
-        .last();
+        // `next_back` 从尾部起跳；`last` 在 DoubleEndedIterator 上会扫完整条链。
+        .next_back();
     let initial_bend = before.unwrap_or_else(|| {
         if cycle.is_some() {
             data.expression
@@ -232,7 +233,7 @@ fn preview_bends(
                     } if event_channel == channel => Some(semitones(value)),
                     _ => None,
                 })
-                .last()
+                .next_back()
                 .unwrap_or(0.0)
         } else {
             0.0
@@ -550,8 +551,7 @@ pub fn clip_from_take(
             .map(|note| {
                 // 【与时间线试听同一套弯音语义】只读模式/测试会走这个入口；如果这里
                 // 丢掉 expression，同一份数据在编辑器试听与时间线试听里会差一条弯音。
-                let (bends, initial_bend) =
-                    preview_bends(data, note, false, Some(content_length));
+                let (bends, initial_bend) = preview_bends(data, note, false, Some(content_length));
                 PreviewNote {
                     start_sec: note.start_sec,
                     end_sec: note.end_sec,
@@ -795,8 +795,14 @@ mod tests {
         let preview_note = clip.notes[0].clone();
         let age = note_age(&clip, 0.1, &preview_note).expect("note is sounding");
         assert!((age.source_age - 0.1).abs() < 1e-9, "源域年龄");
-        assert!((age.play_age - 0.05).abs() < 1e-9, "真实播放年龄 = 源域 / rate");
-        assert!((age.play_length - 0.1).abs() < 1e-9, "真实播放时长 = 源域 / rate");
+        assert!(
+            (age.play_age - 0.05).abs() < 1e-9,
+            "真实播放年龄 = 源域 / rate"
+        );
+        assert!(
+            (age.play_length - 0.1).abs() < 1e-9,
+            "真实播放时长 = 源域 / rate"
+        );
     }
 
     /// 弯音在 rate ≠ 1 时仍落在正确的**真实**时间点。
@@ -846,7 +852,8 @@ mod tests {
     #[test]
     fn pitch_source_does_not_change_preview_eligibility() {
         let mut data = MidiTakeData::new_midi_take(vec![note()], 1.0, "x".into());
-        data.pitch_source = PitchSourceState::enabled_with(crate::midi_take::PitchSourceOptions::default());
+        data.pitch_source =
+            PitchSourceState::enabled_with(crate::midi_take::PitchSourceOptions::default());
         data.preview.enabled = true;
         assert!(clip_from_take("c".into(), 0.0, 1.0, &data).is_some());
     }
@@ -895,7 +902,9 @@ mod tests {
             48_000,
         );
         assert!(
-            left.iter().chain(right.iter()).any(|sample| sample.abs() > 1e-6),
+            left.iter()
+                .chain(right.iter())
+                .any(|sample| sample.abs() > 1e-6),
             "试听输出必须非零：Silence 只描述音频快照，不是预览"
         );
     }

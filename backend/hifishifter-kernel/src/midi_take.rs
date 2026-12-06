@@ -90,21 +90,12 @@ pub struct PitchSourceOptions {
 ///
 /// 现在关闭只翻 enabled，options 原样保留。它同时是「关闭来源不改动任何音符」
 /// 的前提：开关不是内容，只是这条内容的一个只读投影开关。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct PitchSourceState {
     /// 是否作为音高来源参与派生 / 装配 / 导出。
     pub enabled: bool,
     /// 派生规则。关闭时仍然保留（见类型说明）。
     pub options: PitchSourceOptions,
-}
-
-impl Default for PitchSourceState {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            options: PitchSourceOptions::default(),
-        }
-    }
 }
 
 impl PitchSourceState {
@@ -208,7 +199,8 @@ impl PitchSourceOptions {
 
     /// 掩码是否为空（与“空内容”同义；菜单里“恢复为全部通道”永远可用）。
     pub fn is_empty(&self) -> bool {
-        self.channels & 0xFFFF == 0
+        // `channels` 是 u16，掩码本身就是 16 位；再 `& 0xFFFF` 是无操作。
+        self.channels == 0
     }
 }
 
@@ -741,7 +733,9 @@ impl MidiTakeData {
                     }
                     _ => None,
                 })
-                .last()
+                // 反向取最后一条匹配：`next_back` 从尾部起跳，`last` 会扫完整条
+                // 迭代器（这里每个音符都要调用一次）。
+                .next_back()
                 .unwrap_or(0.0);
             for (time, next_bend) in points {
                 if time > cursor + 1e-9 {
@@ -910,7 +904,7 @@ impl MidiTakeData {
         for time in times {
             let same_as_last = bounds
                 .last()
-                .map_or(false, |last| (time - *last).abs() <= 1e-9);
+                .is_some_and(|last| (time - *last).abs() <= 1e-9);
             if !same_as_last {
                 bounds.push(time);
             }
@@ -927,7 +921,8 @@ impl MidiTakeData {
             starts_at[bound_index(note.start_sec)].push(index);
             stops_at[bound_index(note.end_sec)].push(index);
         }
-        let mut active: std::collections::BTreeSet<(u32, usize)> = std::collections::BTreeSet::new();
+        let mut active: std::collections::BTreeSet<(u32, usize)> =
+            std::collections::BTreeSet::new();
         let mut out: Vec<MidiNoteEvent> = Vec::new();
         for index in 0..bounds.len() {
             for note_index in &stops_at[index] {
@@ -1259,12 +1254,14 @@ mod tests {
                 continue;
             }
             let selected = match options.flatten {
-                MidiFlattenMode::Lowest => {
-                    active.iter().min_by(|a, b| a.note.total_cmp(&b.note)).copied()
-                }
-                MidiFlattenMode::Highest => {
-                    active.iter().max_by(|a, b| a.note.total_cmp(&b.note)).copied()
-                }
+                MidiFlattenMode::Lowest => active
+                    .iter()
+                    .min_by(|a, b| a.note.total_cmp(&b.note))
+                    .copied(),
+                MidiFlattenMode::Highest => active
+                    .iter()
+                    .max_by(|a, b| a.note.total_cmp(&b.note))
+                    .copied(),
             };
             let Some(selected) = selected else {
                 continue;
@@ -1381,7 +1378,11 @@ mod tests {
         let derived = data.flatten_with(options);
         let elapsed = started.elapsed();
         assert!(!derived.is_empty());
-        let budget_ms = if cfg!(debug_assertions) { 2_000.0 } else { 50.0 };
+        let budget_ms = if cfg!(debug_assertions) {
+            2_000.0
+        } else {
+            50.0
+        };
         assert!(
             elapsed.as_secs_f64() * 1000.0 < budget_ms,
             "20000 枚音符压平用了 {elapsed:?}，超出 {budget_ms}ms 预算"
