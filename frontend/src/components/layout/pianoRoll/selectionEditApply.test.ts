@@ -71,6 +71,22 @@ describe("applySelectionEditWithEdgeSmoothing", () => {
         expect(written[29]).toBe(60); // 右带 u=0 → 原值
     });
 
+    it("后端拒绝写入时返回 false，不谎报成功", async () => {
+        mockedGet.mockResolvedValue(asPayload(new Array<number>(20).fill(60)));
+        mockedSet.mockResolvedValue({ ok: false });
+        const ok = await applySelectionEditWithEdgeSmoothing({
+            trackId: "t1",
+            param: "pitch",
+            startFrame: 10,
+            frameCount: 20,
+            framePeriodMs: 5,
+            smoothnessPercent: 0,
+            editSelection: (vals) => vals.map((v) => (v === 0 ? 0 : v + 2)),
+            isEditable: pitchEditable,
+        });
+        expect(ok).toBe(false);
+    });
+
     it("未浊哨兵：选区边外的 0 帧不被写非零", async () => {
         const edit = new Array<number>(30).fill(60);
         edit[4] = 0; // 绝对帧 9，选区左边界外一帧

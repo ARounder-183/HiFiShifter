@@ -2676,7 +2676,7 @@ function AppInner() {
                                     }
                                 }
 
-                                await paramsApi.setParamFrames(
+                                const writeResult = await paramsApi.setParamFrames(
                                     rootTrkId,
                                     editP,
                                     extStart,
@@ -2685,6 +2685,7 @@ function AppInner() {
                                     // 这一笔整段都改过（选区平滑），每一帧都是显式编辑。
                                     new Array<boolean>(editedDense.length).fill(true),
                                 );
+                                if (!writeResult?.ok) return;
                                 // 通知 PianoRoll 刷新曲线
                                 dispatch(checkpointHistory());
                             } finally {

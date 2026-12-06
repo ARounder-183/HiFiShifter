@@ -175,7 +175,7 @@ export async function applySelectionEditWithEdgeSmoothing(
     if (preserveDynSentinels && isDynParam(param)) {
         restoreDynSentinels(editedDense, (payload as ParamFramesPayload).edit_sentinel);
     }
-    await paramsApi.setParamFrames(
+    const writeResult = await paramsApi.setParamFrames(
         trackId,
         param,
         extStart,
@@ -183,7 +183,9 @@ export async function applySelectionEditWithEdgeSmoothing(
         args.checkpoint ?? true,
         present,
     );
-    return true;
+    // 业务回包 `ok:false` 是失败：不能返回 true，否则调用方会当作已落库
+    // 继续推进撤销点 / 刷新，用户看到的是"操作成功但曲线没变"。
+    return writeResult?.ok === true;
 }
 
 /**
