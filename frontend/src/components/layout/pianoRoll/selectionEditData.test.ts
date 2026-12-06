@@ -10,11 +10,12 @@ vi.mock("../../../services/api", () => ({
 import { paramsApi } from "../../../services/api";
 import {
     buildMultiRangeEditPlan,
+    buildPresentBitmap,
     buildSelectionDragDense,
-    expandStrideSampledDense,
     fetchFullResCurve,
     pvCoversFullRes,
     selectionDragRange,
+    uploadFullResCurve,
     uploadFullResCurveSegments,
 } from "./selectionEditData.js";
 import type { ParamViewSegment } from "./types";
@@ -264,47 +265,6 @@ test("components/layout/pianoRoll/selectionEditData.test.ts scripted checks", as
 });
 
 /**
- * 拉伸边缘拖拽提交路径（stride → 逐帧展开）的不变量：
- * 采样点精确保留、点间按渲染同款线性插值展开、stride=1 原样返回。
- */
-test("components/layout/pianoRoll/selectionEditData.test.ts expandStrideSampledDense checks", () => {
-    function assertEqual(actual: unknown, expected: unknown, label: string): void {
-        if (actual !== expected) {
-            throw new Error(`${label}: expected ${String(expected)}, received ${String(actual)}`);
-        }
-    }
-
-    // stride=1 → 原样返回（同一引用，零开销）
-    const dense = [1, 2, 3];
-    assertEqual(expandStrideSampledDense(dense, 1), dense, "stride1 same ref");
-    // 空输入
-    assertEqual(expandStrideSampledDense([], 4).length, 0, "empty stays empty");
-    // 单样本：无插值可言，长度 1
-    {
-        const out = expandStrideSampledDense([7], 5);
-        assertEqual(out.length, 1, "single sample length");
-        assertEqual(out[0], 7, "single sample value");
-    }
-    // 采样点精确保留 + 点间线性插值：dense[k] ↔ startFrame + k×stride
-    {
-        const out = expandStrideSampledDense([0, 10, 30], 4);
-        assertEqual(out.length, 9, "expanded length");
-        const expected = [0, 2.5, 5, 7.5, 10, 15, 20, 25, 30];
-        for (let i = 0; i < expected.length; i += 1) {
-            if (Math.abs(out[i] - expected[i]) > 1e-9) {
-                throw new Error(`out[${i}]: expected ${expected[i]}, received ${out[i]}`);
-            }
-        }
-    }
-    // 小数 stride 按 Math.floor 收敛（与 pv 读取一致）
-    {
-        const out = expandStrideSampledDense([1, 3], 2.9);
-        assertEqual(out.length, 3, "fractional stride length");
-        assertEqual(out[1], 2, "fractional stride midpoint");
-    }
-});
-
-/**
  * 多段回写的「整批一个撤销点」纪律：
  * 后端 set_param_frames 的 checkpoint 是「写入前先快照时间线」，因此一次
  * 用户操作（可能跨多段、多块）只能有**一个** checkpoint=true —— 否则撤销
@@ -405,6 +365,83 @@ test("fetchFullResCurve forceAuthority bypasses the pv fast path", async () => {
     expect(forced.geometryRevision).toBe(2);
     expect(forced.geometrySignature).toBe("sig");
     expect(forced.values).toEqual([10, 11, 12]);
+});
+
+test("fetchFullResCurve carries the backend edited bitmap", async () => {
+    const mockedGet = vi.mocked(paramsApi.getParamFrames);
+    mockedGet.mockReset();
+    mockedGet.mockResolvedValue({
+        ok: true,
+        edit: [1, 2, 3],
+        edited: [false, true, false],
+        edit_sentinel: [false, false, false],
+        authority_revision: 1,
+        geometry_revision: 1,
+        geometry_signature: "sig",
+    } as never);
+
+    const withoutBitmap = await fetchFullResCurve({
+        trackId: "t1",
+        param: "pitch",
+        startFrame: 10,
+        endFrame: 12,
+        forceAuthority: true,
+    });
+    // 预览取数不请求 `edited`，避免为长选区多分配一份布尔数组。
+    expect(withoutBitmap.edited).toBeUndefined();
+
+    const res = await fetchFullResCurve({
+        trackId: "t1",
+        param: "pitch",
+        startFrame: 10,
+        endFrame: 12,
+        forceAuthority: true,
+        withEdited: true,
+    });
+    expect(res.edited).toEqual([false, true, false]);
+});
+
+test("buildPresentBitmap keeps existing edits and avoids materializing context", () => {
+    const source = [0, 1, 2, 3, 4, 5];
+    const edited = [false, true, false, false, false, false];
+    const values = [0, 1, 2.5, 3, 4, 5];
+    const present = buildPresentBitmap({
+        startFrame: 100,
+        values,
+        sourceAt: (frame) => source[frame - 100],
+        editedAt: (frame) => edited[frame - 100],
+        sentinelAt: (frame) => frame === 105,
+    });
+    // 未改动的基线帧不物化；既有显式编辑保留；值变化的帧写为编辑；
+    // dyn 的未画帧永远不写显式编辑。
+    expect(present).toEqual([false, true, true, false, false, false]);
+});
+
+test("buildPresentBitmap falls back to all-present when the bitmap is missing", () => {
+    const present = buildPresentBitmap({
+        startFrame: 0,
+        values: [1, 2, 3],
+        sourceAt: () => 1,
+        editedAt: () => undefined,
+    });
+    // 缺位无法区分"未编辑"与"已编辑"：保守整窗显式，绝不能删掉既有编辑。
+    expect(present).toEqual([true, true, true]);
+});
+
+test("uploadFullResCurve writes the supplied present bitmap per chunk", async () => {
+    const mockedSet = vi.mocked(paramsApi.setParamFrames);
+    mockedSet.mockReset();
+    mockedSet.mockResolvedValue({ ok: true } as never);
+
+    await uploadFullResCurve({
+        trackId: "t1",
+        param: "pitch",
+        startFrame: 0,
+        values: [1, 2, 3],
+        present: [false, true, false],
+    });
+    expect(mockedSet).toHaveBeenCalledTimes(1);
+    expect(mockedSet.mock.calls[0][5]).toEqual([false, true, false]);
 });
 
 /**

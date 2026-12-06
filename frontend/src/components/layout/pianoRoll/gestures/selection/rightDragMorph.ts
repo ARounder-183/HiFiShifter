@@ -394,7 +394,13 @@ export function handleRightDragMorph(deps: Deps, e: ReactPointerEvent<HTMLCanvas
             // 上传失败同样复位 liveEdit（finally），不让覆盖层冻结。
             void (async () => {
                 try {
-                    const segments = buildUploadSegments(editParam, pieces, commit.sentinelAt);
+                    const segments = buildUploadSegments(
+                        editParam,
+                        pieces,
+                        commit.sentinelAt,
+                        commit.sourceAt,
+                        commit.editedAt,
+                    );
                     if (commitAmplitude !== undefined) {
                         await commitAmplitude(segments, commit.authority);
                     } else {

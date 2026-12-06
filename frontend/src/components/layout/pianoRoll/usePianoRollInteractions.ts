@@ -65,8 +65,10 @@ import {
     editablePitchValue,
 } from "./paramSmoothing";
 import {
+    buildPresentBitmap,
     fetchFullResCurve,
     planSelectionEditWindows,
+    type FullResWriteSegment,
     type MultiRangeEditPiece,
 } from "./selectionEditData";
 import type { ParamCurveCommitAuthority } from "./paramBlockCommitPolicy";
@@ -744,6 +746,7 @@ export function usePianoRollInteractions(args: {
         }): Promise<{
             sourceAt: (frame: number) => number;
             sentinelAt: (frame: number) => boolean | undefined;
+            editedAt: (frame: number) => boolean | undefined;
             authority: ParamCurveCommitAuthority;
         }> => {
             const windows = planSelectionEditWindows({
@@ -760,6 +763,7 @@ export function usePianoRollInteractions(args: {
                         endFrame: window.endFrame,
                         paramView: input.paramView,
                         withSentinel: input.withSentinel,
+                        withEdited: true,
                         // 提交必须拿到权威 watermark；pv 快路径不携带 revision，
                         // 传下去会让带曲线补丁的事务必被后端拒绝。
                         forceAuthority: true,
@@ -806,6 +810,14 @@ export function usePianoRollInteractions(args: {
                     }
                     return undefined;
                 },
+                editedAt: (frame: number) => {
+                    for (let i = 0; i < windows.length; i += 1) {
+                        const window = windows[i];
+                        if (frame < window.startFrame || frame > window.endFrame) continue;
+                        return curves[i]?.edited?.[frame - window.startFrame];
+                    }
+                    return undefined;
+                },
                 authority: {
                     expectedCurveRevision: authorityRevision,
                     ...(geometryRevision === undefined
@@ -831,10 +843,19 @@ export function usePianoRollInteractions(args: {
             param: ParamName,
             pieces: readonly MultiRangeEditPiece[],
             sentinelAt?: (frame: number) => boolean | undefined,
-        ): Array<{ startFrame: number; values: number[] }> =>
+            sourceAt?: (frame: number) => number,
+            editedAt?: (frame: number) => boolean | undefined,
+        ): FullResWriteSegment[] =>
             pieces.map((piece) => {
+                const present = buildPresentBitmap({
+                    startFrame: piece.startFrame,
+                    values: piece.values,
+                    sourceAt,
+                    editedAt,
+                    sentinelAt,
+                });
                 if (!isDynParam(param) || !sentinelAt) {
-                    return { startFrame: piece.startFrame, values: piece.values };
+                    return { startFrame: piece.startFrame, values: piece.values, present };
                 }
                 const sentinels = new Array<boolean>(piece.endFrame - piece.startFrame + 1);
                 for (let f = piece.startFrame; f <= piece.endFrame; f += 1) {
@@ -843,6 +864,7 @@ export function usePianoRollInteractions(args: {
                 return {
                     startFrame: piece.startFrame,
                     values: restoreDynSentinels(piece.values.slice(), sentinels),
+                    present,
                 };
             }),
         [],
@@ -1071,7 +1093,7 @@ export function usePianoRollInteractions(args: {
     }, [editParam, paramViewRef, selectionRef]);
 
     const buildMorphDense = useCallback(
-        (overlay: ParamMorphOverlay, stride: number) => {
+        (overlay: ParamMorphOverlay, stride: number, baselineAt?: (frame: number) => number) => {
             const step = Math.max(1, stride);
             const startFrame = overlay.selectionStartFrame;
             const endFrame = overlay.selectionEndFrame;
@@ -1095,7 +1117,10 @@ export function usePianoRollInteractions(args: {
 
             for (let i = 0; i < len; i += 1) {
                 const frame = startFrame + i * step;
-                const base = Number(overlay.baselineValues[i] ?? 0);
+                const base =
+                    baselineAt !== undefined
+                        ? baselineAt(frame)
+                        : Number(overlay.baselineValues[i] ?? 0);
                 if (editParam === "pitch" && base === 0) {
                     dense[i] = 0;
                     continue;

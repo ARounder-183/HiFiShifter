@@ -21,7 +21,7 @@ import type { TimelineAxis } from "../../renderKernel/timelineAxis";
 import type { FrameSpan, ParamSelection } from "../paramSelection";
 import type { ParamCurveCommitAuthority } from "../paramBlockCommitPolicy";
 import type { PanAxisDirections } from "../paramPan";
-import type { MultiRangeEditPiece } from "../selectionEditData";
+import type { MultiRangeEditPiece, FullResWriteSegment } from "../selectionEditData";
 import type { EdgeScrollDriver } from "../kernel/edgeScrollDriver";
 import type {
     ParamMorphOverlay,
@@ -147,12 +147,15 @@ export type PointerDeps = {
     buildMorphDense: (
         overlay: ParamMorphOverlay,
         stride: number,
+        baselineAt?: (frame: number) => number,
     ) => { startFrame: number; endFrame: number; dense: number[] };
     buildUploadSegments: (
         param: ParamName,
         pieces: readonly MultiRangeEditPiece[],
         sentinelAt?: (frame: number) => boolean | undefined,
-    ) => Array<{ startFrame: number; values: number[] }>;
+        sourceAt?: (frame: number) => number,
+        editedAt?: (frame: number) => boolean | undefined,
+    ) => FullResWriteSegment[];
     buildVibratoDense: (
         startFrame: number,
         startValue: number,
@@ -207,6 +210,7 @@ export type PointerDeps = {
     }) => Promise<{
         sourceAt: (frame: number) => number;
         sentinelAt: (frame: number) => boolean | undefined;
+        editedAt: (frame: number) => boolean | undefined;
         authority: ParamCurveCommitAuthority;
     }>;
     findStretchSelectionEdge: (

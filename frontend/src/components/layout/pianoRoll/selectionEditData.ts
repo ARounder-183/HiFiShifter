@@ -22,7 +22,6 @@ import { paramsApi } from "../../../services/api";
 import type { ParamName, ParamViewSegment } from "./types";
 import { applyEdgeBlend, type EdgeShape } from "./paramSmoothing";
 import { mergeFrameWindows, type FrameSpan } from "./paramSelection";
-import { restoreDynSentinels } from "./paramRanges";
 
 /** 单次 IPC 收发的帧数上限。约 32k 帧 ≈ 190 ms @ fp 5.8ms，单次处理不会掉帧。 */
 const CHUNK_FRAMES = 32_768;
@@ -100,9 +99,9 @@ export function readPvRange(pv: ParamViewSegment, startFrame: number, endFrame: 
  *
  * @param onProgress 可选进度回调，参数为已完成的帧数与总帧数。
  * @param withSentinel 同时取后端 `edit_sentinel`「未画帧」位图（dyn 的读-变换-写回
- *   提交用它把未画帧还原成哨兵，见 `paramRanges::restoreDynSentinels`）。置 true 时
- *   **不走 pv 快路径**：pv 不携带位图，位图缺位会被误当"没有哨兵"，未画帧被静默
- *   物化 —— 比多一次取数严重得多。返回值多带一个与 `values` 逐帧对齐的 `sentinel`。
+ *   提交用它把未画帧还原成哨兵，见 `paramRanges::restoreDynSentinels`）。pv 自带
+ *   同一次取数的位图时可走快路径；位图缺位（旧状态）则回源。返回值多带一个与
+ *   `values` 逐帧对齐的 `sentinel`。
  */
 export async function fetchFullResCurve(args: {
     trackId: string;
@@ -113,6 +112,11 @@ export async function fetchFullResCurve(args: {
     onProgress?: (doneFrames: number, totalFrames: number) => void;
     withSentinel?: boolean;
     /**
+     * 同时取后端 `edited` 显式编辑位图。只有提交路径需要（用它构造
+     * `present`）；预览取数不带，避免为长选区多分配一份布尔数组。
+     */
+    withEdited?: boolean;
+    /**
      * 即使 pv 已以 stride=1 覆盖也强制回源。提交路径需要
      * `authorityRevision` 做 CAS，pv 快路径不携带它；不强制时会把
      * `undefined` 传给后端，必然触发 `Conflict: parameter curve changed`。
@@ -121,15 +125,27 @@ export async function fetchFullResCurve(args: {
 }): Promise<
     FrameCurve & {
         sentinel?: boolean[];
+        /**
+         * 与 `values` 逐帧对齐的显式编辑位图（后端 `edited`）。
+         *
+         * 【为什么取数要带上它】提交窗口不仅包含被编辑的帧，还包含用于
+         * 填充上下文的基线帧。若写回时把整窗都标成 `present=true`，这些
+         * 上下文帧会被物化成显式编辑 —— 之后基线重分析时它们不再跟随。
+         * 后端因此随曲线一起下发 `edited`；旧载荷缺位时返回 undefined，
+         * 调用方应退回"整窗显式"的保守写回。
+         */
+        edited?: boolean[];
         authorityRevision?: number;
         geometryRevision?: number;
         geometrySignature?: string;
     }
 > {
-    const { trackId, param, paramView, onProgress, withSentinel, forceAuthority } = args;
+    const { trackId, param, paramView, onProgress, withSentinel, withEdited, forceAuthority } =
+        args;
     const startFrame = Math.max(0, Math.floor(args.startFrame));
     const endFrame = Math.max(startFrame, Math.floor(args.endFrame));
     const totalFrames = endFrame - startFrame + 1;
+    const wantEdited = withEdited === true;
 
     // 快路径：pv 已以 stride=1 覆盖，直接切片。带哨兵位图时同样可走 ——
     // pv 现在自带 edit_sentinel（见 ParamViewSegment.editSentinel），位图缺位
@@ -140,23 +156,33 @@ export async function fetchFullResCurve(args: {
         const offset = startFrame - pv.startFrame;
         onProgress?.(totalFrames, totalFrames);
         const pvSentinel = pv.editSentinel;
+        const pvEdited = wantEdited ? pv.edited : undefined;
+        const editedReady = !!pvEdited && pvEdited.length === pv.edit.length;
+        const editedSlice = editedReady ? pvEdited.slice(offset, offset + totalFrames) : undefined;
         const bitmapReady = withSentinel && !!pvSentinel && pvSentinel.length === pv.edit.length;
         if (!bitmapReady) {
             // 非 dyn（无位图需求）或位图缺位（旧状态）：照旧切片 / 回源取位图。
             if (!withSentinel) {
-                return { startFrame, values: pv.edit.slice(offset, offset + totalFrames) };
+                return {
+                    startFrame,
+                    values: pv.edit.slice(offset, offset + totalFrames),
+                    ...(editedSlice === undefined ? {} : { edited: editedSlice }),
+                };
             }
         } else {
             return {
                 startFrame,
                 values: pv.edit.slice(offset, offset + totalFrames),
                 sentinel: pvSentinel.slice(offset, offset + totalFrames),
+                ...(editedSlice === undefined ? {} : { edited: editedSlice }),
             };
         }
     }
 
     const values = new Array<number>(totalFrames);
     const sentinel = withSentinel ? new Array<boolean>(totalFrames) : undefined;
+    const edited = wantEdited ? new Array<boolean>(totalFrames) : undefined;
+    let editedAvailable = true;
     let done = 0;
     let authorityRevision: number | undefined;
     let geometryRevision: number | undefined;
@@ -208,10 +234,13 @@ export async function fetchFullResCurve(args: {
                 geometrySignature = res.geometry_signature;
                 const src = res?.ok ? res.edit : undefined;
                 const sent = res?.ok ? res.edit_sentinel : undefined;
+                const srcEdited = wantEdited && res?.ok ? res.edited : undefined;
+                if (wantEdited && srcEdited === undefined) editedAvailable = false;
                 for (let i = 0; i < count; i += 1) {
                     const k = chunkStart - startFrame + i;
                     values[k] = src ? (src[i] ?? 0) : 0;
                     if (sentinel) sentinel[k] = sent?.[i] === true;
+                    if (edited) edited[k] = srcEdited?.[i] === true;
                 }
                 done += count;
                 onProgress?.(done, totalFrames);
@@ -221,6 +250,8 @@ export async function fetchFullResCurve(args: {
             if (!isCurveReadRace(error) || attempt >= CURVE_READ_ATTEMPTS - 1) throw error;
             values.fill(0);
             sentinel?.fill(false);
+            edited?.fill(false);
+            editedAvailable = true;
             done = 0;
             authorityRevision = undefined;
             geometryRevision = undefined;
@@ -233,6 +264,7 @@ export async function fetchFullResCurve(args: {
         startFrame,
         values,
         sentinel,
+        ...(edited && editedAvailable ? { edited } : {}),
         ...(authorityRevision === undefined ? {} : { authorityRevision }),
         ...(geometryRevision === undefined ? {} : { geometryRevision }),
         ...(geometrySignature === undefined ? {} : { geometrySignature }),
@@ -240,26 +272,40 @@ export async function fetchFullResCurve(args: {
 }
 
 /**
- * 把「未画帧」哨兵还原到一段**逐帧**写回值上（数据源 = 参数视图自带的位图）。
+ * 构造写回窗口的**显式编辑位图**。
  *
- * 这是拉伸 / morph 提交的哨兵保留入口：它们的数据源是 pv（而非独立取数），
- * 位图随 pv 走（见 `ParamViewSegment.editSentinel`）。位图按 pv 的 stride 采样，
- * 这里按绝对帧反解回位图下标。位图缺位（非 dyn / 旧状态）时原样返回。
+ * 选区拖拽 / 拉伸 / morph 的提交窗口包含两类帧：真正被变换的帧，以及用于
+ * 填充上下文、边缘淡化的基线帧。旧实现整窗 `present=true`，把后者也烘成
+ * 硬编辑 —— 平时听感不变，但 clip 移动触发基线重分析后它们不再跟随。
+ *
+ * 规则：
+ *   - `editedAt(frame) === true`：该帧原本就是显式编辑，必须保留；
+ *   - 否则只有当值确实偏离基线时才标记为编辑；
+ *   - `editedAt` 返回 undefined（旧载荷缺位）时按"原本就是编辑"处理，
+ *     退回保守的整窗显式写回，绝不因位图缺失而删掉已有编辑；
+ *   - dyn 的「未画」帧永远不写显式编辑（值稍后会被还原成哨兵）。
  */
-export function restoreDynSentinelsFromParamView(
-    values: number[],
-    startFrame: number,
-    pv: ParamViewSegment | null | undefined,
-): number[] {
-    const sentinels = pv?.editSentinel;
-    if (!sentinels || sentinels.length === 0 || !pv) return values;
-    const stride = Math.max(1, Math.floor(pv.stride));
-    const flags = new Array<boolean>(values.length);
+export function buildPresentBitmap(args: {
+    startFrame: number;
+    values: readonly number[];
+    sourceAt?: (frame: number) => number;
+    editedAt?: (frame: number) => boolean | undefined;
+    sentinelAt?: (frame: number) => boolean | undefined;
+}): boolean[] {
+    const { startFrame, values, sourceAt, editedAt, sentinelAt } = args;
+    const present = new Array<boolean>(values.length);
     for (let i = 0; i < values.length; i += 1) {
-        const idx = Math.round((startFrame + i - pv.startFrame) / stride);
-        flags[i] = idx >= 0 && idx < sentinels.length ? sentinels[idx] === true : false;
+        const frame = startFrame + i;
+        if (sentinelAt?.(frame) === true) {
+            present[i] = false;
+            continue;
+        }
+        const edited = editedAt?.(frame);
+        const keepEdited = edited !== false;
+        const changed = sourceAt ? values[i] !== sourceAt(frame) : true;
+        present[i] = keepEdited || changed;
     }
-    return restoreDynSentinels(values, flags);
+    return present;
 }
 
 /**
@@ -377,47 +423,25 @@ export function buildSelectionDragDense(args: {
 }
 
 /**
- * 把 pv 步距采样的 dense 数组展开为逐帧（stride=1）数组。
- *
- * 拉伸边缘拖拽的预览数据是 pv 步距采样（`dense[k]` ↔ `startFrame + k×stride`）。
- * 提交必须逐帧回写：按渲染同款的**线性插值**展开 —— 否则把 stride 间隔采样
- * 当连续帧写入会造成时间压缩，并覆盖未选帧（stride=1 时原样返回，零开销）。
- */
-export function expandStrideSampledDense(dense: number[], stride: number): number[] {
-    const step = Math.max(1, Math.floor(stride));
-    if (step === 1 || dense.length === 0) {
-        return dense;
-    }
-    const out = new Array<number>((dense.length - 1) * step + 1);
-    for (let i = 0; i < dense.length; i += 1) {
-        out[i * step] = dense[i];
-    }
-    for (let i = 0; i < dense.length - 1; i += 1) {
-        const a = dense[i];
-        const b = dense[i + 1];
-        for (let f = 1; f < step; f += 1) {
-            out[i * step + f] = a + ((b - a) * f) / step;
-        }
-    }
-    return out;
-}
-
-/**
  * 把逐帧数组回写到后端，按 `CHUNK_FRAMES` 分块，块之间让出事件循环。
  *
  * 撤销点处理：后端 `set_param_frames` 的 `checkpoint` 是「写入前先快照时间线」，
  * 因此只在**第一块**置 true —— 撤销一次即可回退整段编辑，而不是只回退最后一块。
  *
  * @param values 逐帧数组，`values[k]` 对应第 `startFrame + k` 帧（stride=1）。
+ * @param present 显式编辑位图（与 `values` 逐帧对齐）；缺省整段显式。
+ *   选区变换类提交必须传 `buildPresentBitmap` 的结果，否则上下文帧会被
+ *   物化成硬编辑（见该函数的说明）。
  */
 export async function uploadFullResCurve(args: {
     trackId: string;
     param: ParamName;
     startFrame: number;
     values: number[];
+    present?: readonly boolean[];
     onProgress?: (doneFrames: number, totalFrames: number) => void;
 }): Promise<void> {
-    const { trackId, param, values, onProgress } = args;
+    const { trackId, param, values, present, onProgress } = args;
     const startFrame = Math.max(0, Math.floor(args.startFrame));
     if (values.length === 0) return;
 
@@ -428,14 +452,16 @@ export async function uploadFullResCurve(args: {
     for (let offset = 0; offset < totalFrames; offset += CHUNK_FRAMES) {
         const count = Math.min(CHUNK_FRAMES, totalFrames - offset);
         const chunk = values.slice(offset, offset + count);
+        const chunkPresent = present
+            ? present.slice(offset, offset + count)
+            : new Array<boolean>(chunk.length).fill(true);
         const result = await paramsApi.setParamFrames(
             trackId,
             param,
             startFrame + offset,
             chunk,
             isFirstChunk, // 仅首块打撤销点
-            // 整段都是"改动集合"：块内每一帧都是显式编辑。
-            new Array<boolean>(chunk.length).fill(true),
+            chunkPresent,
         );
         // 与 `uploadFullResCurveSegments` 同一口径：业务回包 `ok:false` 是失败，
         // 不检查会让调用方把"从未落库"的曲线当成成功提交。
@@ -448,7 +474,12 @@ export async function uploadFullResCurve(args: {
 }
 
 /** 多段写入片段：`values[k]` 对应第 `startFrame + k` 帧（stride=1）。 */
-export type FullResWriteSegment = { startFrame: number; values: number[] };
+export type FullResWriteSegment = {
+    startFrame: number;
+    values: number[];
+    /** 显式编辑位图；缺省整段显式。 */
+    present?: boolean[];
+};
 
 /**
  * 多段逐帧回写：把若干互不相连的片段写回后端。
@@ -477,13 +508,16 @@ export async function uploadFullResCurveSegments(args: {
         for (let offset = 0; offset < values.length; offset += CHUNK_FRAMES) {
             const count = Math.min(CHUNK_FRAMES, values.length - offset);
             const chunk = values.slice(offset, offset + count);
+            const chunkPresent = segment.present
+                ? segment.present.slice(offset, offset + count)
+                : new Array<boolean>(chunk.length).fill(true);
             const result = await paramsApi.setParamFrames(
                 trackId,
                 param,
                 startFrame + offset,
                 chunk,
                 isFirstChunk, // 整批仅首个实际写入打撤销点
-                new Array<boolean>(chunk.length).fill(true),
+                chunkPresent,
             );
             if (!result?.ok) throw new Error("Failed to write full-resolution parameter curve");
             isFirstChunk = false;

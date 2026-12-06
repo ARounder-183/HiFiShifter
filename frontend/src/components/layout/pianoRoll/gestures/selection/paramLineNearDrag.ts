@@ -630,6 +630,8 @@ export function handleParamLineNearDrag(
                                         editParam,
                                         pieces,
                                         commit.sentinelAt,
+                                        commit.sourceAt,
+                                        commit.editedAt,
                                     ),
                                 }),
                             );

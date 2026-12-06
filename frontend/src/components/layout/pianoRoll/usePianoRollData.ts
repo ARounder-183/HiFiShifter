@@ -1008,8 +1008,7 @@ export function usePianoRollData(args: {
                         // dyn 的「未画」位图随同一路取数返回（见 ParamViewSegment
                         // 的字段说明）；非 dyn 显式不携带。与 refreshNow 同口径 ——
                         // 本函数是主取数路径（挂载 / 去抖滚动缩放 / 编辑后重取），
-                        // 缺了它 restoreDynSentinelsFromParamView 会成为静默空操作，
-                        // 拉伸 / morph 编辑会把「沿用原声」物化成显式基线。
+                        // 缺了它选区提交取数会把「沿用原声」物化成显式基线。
                         editSentinel: isDynParam(editParam)
                             ? (payload.edit_sentinel ?? undefined)
                             : undefined,
