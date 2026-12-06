@@ -80,7 +80,6 @@ import { getBulkEditableClipIds } from "./timeline/hooks/bulkClipEdit";
 import { collectFadeContextClips } from "./timeline/clipFadeContext";
 import { emitExternalFileAction } from "../../features/session/projectOpenEvents";
 import { webApi } from "../../services/webviewApi";
-import { paramsApi } from "../../services/api/params";
 import { useClipPitchDrag } from "./timeline/hooks/useClipPitchDrag";
 import { AppTooltipBubble } from "../AppTooltip";
 import { formatPitchDragCents } from "./timeline/clipPitchDrag";
@@ -88,7 +87,6 @@ import { QuickClipExportDialog } from "./QuickClipExportDialog";
 import { SilenceDetectionDialog } from "./timeline/SilenceDetectionDialog";
 import { MidiTrackSelectDialog } from "./MidiTrackSelectDialog";
 import { openMidiEditor } from "../../features/midiEditor/openMidiEditor";
-import { normalizeMidiTakeSnapshot } from "../../features/midiEditor/types";
 import { store } from "../../app/store";
 import { ClipContextMenu, TrackAreaContextMenu, TimeRuler, TrackList } from "./timeline";
 import { beginMiddlePan } from "./shared/middlePan";
@@ -125,6 +123,7 @@ import { type ClipFormantMorph } from "../../features/session/sessionTypes";
 import { ClipFormantToolWindow } from "./timeline/clip/ClipFormantToolWindow";
 import { timelineViewportBus } from "../../utils/timelineViewportBus";
 import { frontendLog } from "../../services/frontendLog";
+import { useMidiTakeNoteHydration } from "./pianoRoll/panel/useMidiTakeNoteHydration";
 
 export const TimelinePanel: React.FC = () => {
     const { t, tf, tVars } = useI18n();
@@ -339,33 +338,19 @@ export const TimelinePanel: React.FC = () => {
      * lite 载荷不带 clip 级 MIDI notes（只有 midi_take_note_count / hash）。
      * 冷启动时对缺少音符的 MIDI clip 按需取一次；同一 clip + hash 只请求一次。
      */
-    const midiPreviewHydrationRef = React.useRef(new Set<string>());
-    React.useEffect(() => {
-        for (const clip of s.clips) {
-            if ((clip.midiTakeNoteCount ?? 0) <= 0) continue;
-            if (clip.midiTakeNoteData != null && clip.midiTakeNoteData.length > 0) continue;
-            const hash = clip.midiTakeContentHash;
-            if (!hash) continue;
-            const key = clip.id + "|" + hash;
-            if (midiPreviewHydrationRef.current.has(key)) continue;
-            midiPreviewHydrationRef.current.add(key);
-            void paramsApi
-                .getMidiTake(clip.id, clip.activeTakeId ?? null)
-                .then((result) => {
-                    if (!result.ok || !result.snapshot) return;
-                    const snapshot = normalizeMidiTakeSnapshot(result.snapshot);
-                    if (snapshot.contentHash !== hash || snapshot.data.notes.length === 0) return;
-                    dispatch(
-                        hydrateMidiTakeNotes({
-                            clipId: clip.id,
-                            contentHash: hash,
-                            notes: snapshot.data.notes,
-                        }),
-                    );
-                })
-                .catch(() => undefined);
-        }
-    }, [dispatch, s.clips]);
+    /*
+     * 音符补水：与参数编辑器共用同一个 hook（见 `useMidiTakeNoteHydration`）。
+     * 两处各写一份会让"同一条 clip 被两个面板各请求一次"，而且补水的键
+     * （clip + hash）会在两处各维护一份。
+     */
+    useMidiTakeNoteHydration({
+        clips: s.clips,
+        hydrate: React.useCallback(
+            (payload: Parameters<typeof hydrateMidiTakeNotes>[0]) =>
+                dispatch(hydrateMidiTakeNotes(payload)),
+            [dispatch],
+        ),
+    });
 
     /**
      * 模式无关的视口访问器。

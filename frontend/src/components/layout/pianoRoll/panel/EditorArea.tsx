@@ -34,6 +34,9 @@ import {
 } from "../../../../features/touch/useViewportGestures";
 import { surfaceProfile, subscribeSurfaceProfile } from "../../../../services/surfaceProfileStore";
 import type { PianoRollPanelModel } from "./usePianoRollPanelModel";
+import { useAppDispatch } from "../../../../app/hooks";
+import { hydrateMidiTakeNotes } from "../../../../features/session/sessionSlice";
+import { useMidiTakeNoteHydration } from "./useMidiTakeNoteHydration";
 
 /** 本文件用到的模型字段（AST 扫描得出）；`Pick<>` 保证它不会悄悄变宽。 */
 type Props = {
@@ -154,6 +157,24 @@ export function EditorArea({ m }: Props) {
         viewSize,
         waveformColors,
     } = m;
+
+    /*
+     * 音符补水：lite 载荷里 `midi_take_note_data` 是空的，参数编辑器要画音符
+     * 就必须自己补一次。放在这里（而不是只靠时间轴那个 effect）是因为独立窗口里
+     * 时间轴可能根本没挂载 —— 那时背景层会一条 MIDI 都画不出来。
+     */
+    const dispatch = useAppDispatch();
+    const hydrateMidiNotes = React.useCallback(
+        (payload: {
+            clipId: string;
+            contentHash: string;
+            notes: Parameters<typeof hydrateMidiTakeNotes>[0]["notes"];
+        }) => {
+            dispatch(hydrateMidiTakeNotes(payload));
+        },
+        [dispatch],
+    );
+    useMidiTakeNoteHydration({ clips: s.clips, hydrate: hydrateMidiNotes });
 
     // ── 触摸视口手势（双指捏合 + 平移）──────────────────────────────
     //
