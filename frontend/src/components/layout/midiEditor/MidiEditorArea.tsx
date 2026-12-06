@@ -49,6 +49,7 @@ import {
     type MidiLaneSpec,
 } from "../../../features/midiEditor/lanes";
 import { MidiPlayheadOverlay, type MidiPlayheadCanvasHandle } from "./MidiPlayheadOverlay";
+import { MidiTakeLengthHandle } from "./MidiTakeLengthHandle";
 import { MidiPlayheadDriver } from "./MidiPlayheadDriver";
 import type { MidiLanesModel, MidiRollModel } from "./midiModelFacades";
 import { midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
@@ -109,9 +110,12 @@ export function MidiEditorArea({
     const areaRef = React.useRef<HTMLDivElement | null>(null);
 
     /*
-     * 行栈的高度预算：面板高度减去 chrome，再减卷帘的最小高（见
-     * `midiLaneHeightBudget`）。卷帘永远至少留 160px —— 拖到再高也不该把音符区
-     * 压成一条缝。面板高度是布局事实，只有 ResizeObserver 能可靠地告诉 React。
+     * 行栈的高度预算：面板高度减去 chrome，**不再扣掉一个"卷帘最小高"**。
+     *
+     * 旧实现扣 160px 留给卷帘，于是 220px 的面板只剩约 60px 给整栈控制器行：
+     * 用户想把力度行拖高，手柄却在中途停住，而屏幕上明明还有空间。那条 160px
+     * 是产品限制，不是布局事实。现在唯一的限制是面板的物理高度 —— 超过它左右
+     * 两列就会错位，那才是必须守住的。
      */
     const [maxStackPx, setMaxStackPx] = React.useState<number>(MIDI_LANE_HEIGHT.max);
     const chromePx = rulerHeight + PARAM_EDITOR_BOTTOM_BAR_PX;
@@ -398,7 +402,7 @@ export function MidiEditorArea({
             const view = readViewport();
             const maxLeft = maxScrollLeftPx(
                 view.pxPerSec,
-                roll.contentLengthSec,
+                roll.canvasLengthSec,
                 view.viewportWidthPx,
             );
             /*
@@ -511,7 +515,6 @@ export function MidiEditorArea({
                                 <MidiLaneLabel
                                     lanes={lanes}
                                     spec={spec}
-                                    maxStackPx={maxStackPx}
                                     onLiveHeight={(heightPx) => onLiveLaneHeight(spec.id, heightPx)}
                                 />
                             </div>
@@ -523,9 +526,17 @@ export function MidiEditorArea({
             {/* 右列：标尺 + 卷帘 + lane（滚动条是**外层**的绝对定位浮层，见下） */}
             <Flex
                 direction="column"
-                className="min-w-0 flex-1 select-none"
+                className="relative min-w-0 flex-1 select-none"
                 style={{ paddingBottom: PARAM_EDITOR_BOTTOM_BAR_PX }}
             >
+                {/*
+                 * 原长手柄：整条右列（标尺顶 → 卷帘底）的一条可拖竖线。
+                 *
+                 * 【为什么挂在右列而不是标尺里】它要同时跨过标尺与卷帘；挂在标尺里
+                 * 只能画到标尺底边，用户会以为"线断了"。右列的左缘就是时间轴的 0px，
+                 * 因此 `secToX` 的坐标系与卷帘逐像素一致。
+                 */}
+                <MidiTakeLengthHandle roll={roll} rulerHeightPx={rulerHeight} />
                 <div className="relative shrink-0" data-hs-midi-ruler>
                     <TimeRuler
                         scrollLeft={viewportApi.viewport.scrollLeftPx}
@@ -722,21 +733,12 @@ export function MidiEditorArea({
                      * 打开、每一次提交都闪一下。
                      */}
                     {/*
-                     * 空态：**动作 + 结果**，不是陈述（S-05）。
+                     * 空画布**什么都不写**。
                      *
-                     * "没有音符"回答的是"现在是什么"，而用户此刻要知道的是"怎么开始"。
-                     * 只在可写时出现：只读 take 上提示"双击添加"就是一句谎话。
+                     * 这里曾经有一句「双击添加音符 · 拖动框选」：它既多余（工具条与菜单里
+                     * 都有新建入口），又是**错的** —— 空白双击只做两次 seek，从不创建音符；
+                     * 加音符是左键拖拽。一句写在屏幕中央的错话比没有提示更糟。
                      */}
-                    {!roll.loading && roll.notes.length === 0 && roll.itemTarget.writable ? (
-                        <div
-                            className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center"
-                            data-hs-midi-empty-hint
-                        >
-                            <span className="text-qt-sm text-qt-text-muted">
-                                {t("midi_canvas_empty_hint")}
-                            </span>
-                        </div>
-                    ) : null}
 
                     {roll.loading ? (
                         <div

@@ -36,6 +36,7 @@ import {
     applyPreview as applyPreviewImpl,
     changeVelocity as changeVelocityImpl,
     commitNotes as commitNotesImpl,
+    commitTakeLength as commitTakeLengthImpl,
     copyMidiToClipboard as copyMidiToClipboardImpl,
     copySelected as copySelectedImpl,
     copySelectionAsSmf as copySelectionAsSmfImpl,
@@ -78,6 +79,13 @@ export interface MidiCommandsApi {
     readonly cutSelected: () => Promise<void>;
     readonly duplicateSelected: () => Promise<void>;
     readonly commitNotes: (next: readonly MidiNote[], indices: readonly number[]) => Promise<void>;
+    /**
+     * 原长的**唯一写路径**（工具条字段 / 标尺手柄 / 信息对话框共用）。
+     *
+     * 值会被 `resolveTakeLength` 夹到 `[MIN, max(显式, 内容末端)]`，因此调用方
+     * 不需要自己判断"能不能收得这么短"。
+     */
+    readonly commitTakeLength: (lengthSec: number) => void;
     readonly nudgeSelected: (deltaSec: number, deltaPitch: number) => Promise<void>;
     readonly changeVelocity: (delta: number) => Promise<void>;
     readonly setVelocityFixed: (value: number) => Promise<void>;
@@ -161,6 +169,7 @@ export function useMidiCommands(ctx: MidiCommandContext): MidiCommandsApi {
             cutSelected: () => cutSelectedImpl(contextRef.current),
             duplicateSelected: () => duplicateSelectedImpl(contextRef.current),
             commitNotes: (next, indices) => commitNotesImpl(contextRef.current, next, indices),
+            commitTakeLength: (lengthSec) => commitTakeLengthImpl(contextRef.current, lengthSec),
             nudgeSelected: (deltaSec, deltaPitch) =>
                 nudgeSelectedImpl(contextRef.current, deltaSec, deltaPitch),
             changeVelocity: (delta) => changeVelocityImpl(contextRef.current, delta),

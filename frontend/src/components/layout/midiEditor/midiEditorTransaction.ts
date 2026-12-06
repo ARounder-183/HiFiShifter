@@ -21,6 +21,14 @@ import type { MidiNoteHandle } from "./midiNoteIdentity";
 export interface MidiPendingEditLike {
     readonly before: readonly MidiNote[];
     readonly after: readonly MidiNote[];
+    /**
+     * 这笔编辑顺带写入的**原长**（只有 `set_length` 会带它）。
+     *
+     * 【为什么它在这里】原长拖动松手之后、宿主确认之前有一小段窗口：工具条读数与
+     * 标尺手柄必须立刻显示新值，否则用户会看到"松手了，线又弹回去，过一会儿才跳"
+     * —— 那正是三层状态（draft / pending / confirmed）要消除的闪烁。
+     */
+    readonly afterLengthSec?: number;
 }
 
 /**

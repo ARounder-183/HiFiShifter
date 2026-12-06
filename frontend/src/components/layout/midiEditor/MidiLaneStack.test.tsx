@@ -209,7 +209,6 @@ describe("MidiLaneStack", () => {
                                     <MidiLaneLabel
                                         lanes={model}
                                         spec={spec}
-                                        maxStackPx={800}
                                         onLiveHeight={() => undefined}
                                     />
                                 </div>

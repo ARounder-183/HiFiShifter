@@ -36,13 +36,11 @@ import { createMidiLaneAxis } from "./midiLaneAxis";
 /** 拖高手柄：左列顶边内侧的 6px 带，**永远**不越出这一行。 */
 function LaneGrip({
     spec,
-    maxStackPx,
     onLive,
     onCommit,
     label,
 }: {
     readonly spec: MidiLaneSpec;
-    readonly maxStackPx: number;
     readonly onLive: (heightPx: number) => void;
     readonly onCommit: (heightPx: number) => void;
     readonly label: string;
@@ -59,7 +57,15 @@ function LaneGrip({
                 sign={-1}
                 value={spec.heightPx}
                 min={MIDI_LANE_HEIGHT.min}
-                max={Math.max(MIDI_LANE_HEIGHT.min, maxStackPx)}
+                /*
+                 * 上限是**单行**的物理上限，不是行栈预算。
+                 *
+                 * 【为什么不是预算】预算随面板高度变化：面板矮时它可能只有 60px，
+                 * 于是用户把力度行往上拖，手柄在 60px 处停住 —— 而屏幕下方明明还有
+                 * 空间。超出预算的部分由 `fitMidiLaneHeights` 在渲染时压缩其它行，
+                 * 拖动本身永远不该被拒绝（见 lanes.ts 的 `midiLaneHeightBudget`）。
+                 */
+                max={MIDI_LANE_HEIGHT.max}
                 label={label}
                 onLive={onLive}
                 onCommit={onCommit}
@@ -82,13 +88,10 @@ function LaneGrip({
 export function MidiLaneLabel({
     lanes,
     spec,
-    maxStackPx,
     onLiveHeight,
 }: {
     readonly lanes: MidiLanesModel;
     readonly spec: MidiLaneSpec;
-    /** 行栈能占的最大高度（预算）。 */
-    readonly maxStackPx: number;
     /** 拖动中：把每一行的新高度写进 DOM（不提交）。 */
     readonly onLiveHeight: (heightPx: number) => void;
 }) {
@@ -185,7 +188,6 @@ export function MidiLaneLabel({
             </div>
             <LaneGrip
                 spec={spec}
-                maxStackPx={maxStackPx}
                 onLive={onLiveHeight}
                 onCommit={(heightPx) => lanes.setLaneHeight(spec.id, heightPx)}
                 label={t("midi_lane_resize")}

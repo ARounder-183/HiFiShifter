@@ -35,6 +35,8 @@ import {
 import { buildScaleSegments, effectiveScaleAtSec } from "../../../utils/tempoMap";
 import { scalePitchClassesAt as pitchClassesInSegments } from "../../../features/midiEditor/scaleTools";
 import { resolveTakeExtent } from "../../../features/midiEditor/takeExtent";
+import { resolveTakeLength } from "../../../features/midiEditor/takeLength";
+import { MIDI_DRAFT_ITEM_BARS } from "./midiItemTarget";
 import type { MidiPendingEditLike } from "./midiEditorTransaction";
 import { minNoteLengthSec } from "./midiEditorState";
 import { MIDI_COMMAND_ACTION_IDS } from "./midiMenuModel";
@@ -67,6 +69,14 @@ export interface MidiEditorDerivedArgs {
     readonly beatsPerBar: number;
     readonly tempoMap: TempoMap | null;
     readonly midiSettings: MidiEditorSettings;
+    /**
+     * 工程内容的末端（工程秒）：所有片段 `startSec + lengthSec` 的最大值。
+     *
+     * 【为什么画布要读它】用户要能把第一枚音符画在"片段之外"的任何位置 ——
+     * 那是同一份 take 的后续内容。画布若只按 take 自己展开，右边就永远是一堵
+     * 看不见的墙（见 §3.1 铁律 3）。
+     */
+    readonly projectLengthSec: number;
     readonly timelineSnap: {
         readonly snapSpacing: GridSize;
         readonly swingEnabled: boolean;
@@ -88,7 +98,10 @@ export interface MidiEditorDerived {
     readonly editorBpm: number;
     readonly editorBeatsPerBar: number;
     readonly editorTempoMap: TempoMap | null;
-    readonly contentLengthSec: number;
+    /** take 的**原长**（内容长度 / 循环周期，源域秒）。 */
+    readonly takeLengthSec: number;
+    /** 标尺与卷帘能滚动到的范围（源域秒）—— 不是原长。 */
+    readonly canvasLengthSec: number;
     readonly grid: GridSize;
     readonly snapEnabled: boolean;
     readonly showGhosts: boolean;
@@ -161,6 +174,7 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         pending,
         primaryTimeUnit,
         project,
+        projectLengthSec,
         scaleHighlightMode,
         secondaryTimeUnit,
         snapshot,
@@ -196,35 +210,57 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
     );
 
     /**
-     * **画布长度**（不是 take 的内容长度）。
+     * take 的**原长**（内容长度 / 循环周期）。
      *
-     * 【为什么必须分开】`length_sec` 决定"播到哪里"，不决定"能画到哪里"。音符
-     * 可以落在片段之外 —— 这与 REAPER 的 MIDI item 一致。画布按内容长度 + 一小节
-     * 余量展开，用户才不会"画到边上就看不见"。见方案 §5.5。
+     * 【为什么它不再是画布长度】原长是内容事实（"这份 take 有多长"），画布是
+     * 编辑事实（"用户能看到 / 能画到多远"）。把两者合成一个数，就是本轮要修的
+     * 那条硬墙：空 take 的原长只有 1 秒，于是用户画的第一枚音符被夹在 1 秒内 ——
+     * 而那个"1 秒"是一个尚未被创建的原长，不该有资格限制任何东西。
+     *
+     * 这里走 `resolveTakeLength`，因此 pending 里的 `afterLengthSec`（原长拖动中）
+     * 在提交前就能被读到；内容变长时原长当场跟着长。
      */
-    const takeExtent = React.useMemo(
+    const takeLengthSec = React.useMemo(
         () =>
-            resolveTakeExtent({
+            resolveTakeLength({
+                explicitLengthSec: pending?.afterLengthSec ?? snapshot?.data?.lengthSec ?? 0,
                 notes: pending?.after ?? notes,
-                takeLengthSec: snapshot?.data?.lengthSec ?? null,
             }),
         [notes, pending, snapshot],
     );
 
-    const contentLengthSec = React.useMemo(() => {
+    /** take 自身的时间范围（首尾音符 + 原长）；`zoomToFit` 读它，不读画布。 */
+    const takeExtent = React.useMemo(
+        () => resolveTakeExtent({ notes: pending?.after ?? notes, takeLengthSec }),
+        [notes, pending, takeLengthSec],
+    );
+
+    /**
+     * **画布长度**：标尺与卷帘能滚动到的范围。
+     *
+     * 【三条输入，缺一不可】
+     *
+     * 1. `takeExtent.endSec` —— 内容自己（含原长）；
+     * 2. `projectLengthSec` —— 工程里别的片段伸到多远。用户常常要"接着整段编曲
+     *    往后写"，而那时 take 还短得很；
+     * 3. `MIDI_DRAFT_ITEM_BARS × barSec` —— 空编辑器的最小工作面（4 小节）。
+     *
+     * 再加一小节余量，用户才不会"画到边上就看不见"。
+     *
+     * 【为什么不再用播放边界 / 取用窗口】那是**放置**语义（圈数 × 周期、Slip 之后
+     * 整块移动的窗口）。画布跟着它动，一个 5 圈的片段会把标尺拉到 768 s，而内容
+     * 只占 1/6；Slip 几下之后画布无边无际，里面除了 take 什么都没有。
+     */
+    const canvasLengthSec = React.useMemo(() => {
         const barSec = (60 / Math.max(1, editorBpm)) * Math.max(1, editorBeatsPerBar);
-        /*
-         * 画布 = **take**（见 `resolveTakeExtent`），再加一小节余量。
-         *
-         * 【为什么不再是三条里取最大】那三条里有一条是**播放**的边界（圈数 × 周期）。
-         * 按它展开画布，一个 5 圈的片段会把标尺拉到 768 s，而内容只占 1/6 —— 用户
-         * "适配"之后看到一大片空白，还会以为右边应该有内容。
-         *
-         * 【为什么也不再用取用窗口】窗口在 Loop 片段上是一个周期，在 Slip 之后会整块
-         * 移动。画布跟着它动，用户会以为 take 的内容变了 —— 而 take 一个像素都没动。
-         */
-        return Math.max(0, takeExtent.endSec) + barSec;
-    }, [editorBpm, editorBeatsPerBar, takeExtent]);
+        return (
+            Math.max(
+                takeExtent.endSec,
+                Number.isFinite(projectLengthSec) ? projectLengthSec : 0,
+                MIDI_DRAFT_ITEM_BARS * barSec,
+            ) + barSec
+        );
+    }, [editorBpm, editorBeatsPerBar, projectLengthSec, takeExtent]);
 
     /**
      * MIDI 自己的网格 / 吸附划分。
@@ -312,7 +348,7 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
             editorTempoMap,
             projectScale,
             takeExtent.startSec,
-            Math.max(takeExtent.endSec, contentLengthSec),
+            Math.max(takeExtent.endSec, canvasLengthSec),
         );
         if (built == null) {
             const notes = projectScale ? resolveScaleNotes(projectScale) : [];
@@ -321,7 +357,7 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
                 : [
                       {
                           startSec: takeExtent.startSec,
-                          endSec: Math.max(takeExtent.endSec, contentLengthSec),
+                          endSec: Math.max(takeExtent.endSec, canvasLengthSec),
                           pitchClasses: notes.map((value) => ((value % 12) + 12) % 12),
                       },
                   ];
@@ -338,7 +374,7 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
                     (value) => ((value % 12) + 12) % 12,
                 ),
             }));
-    }, [contentLengthSec, editorTempoMap, projectScale, scaleHighlightMode, takeExtent]);
+    }, [canvasLengthSec, editorTempoMap, projectScale, scaleHighlightMode, takeExtent]);
     /**
      * 某一秒生效的音级集合（琴键列 / 读数 / 任何"这一秒是什么调"的消费者）。
      *
@@ -405,7 +441,8 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         editorBpm,
         editorBeatsPerBar,
         editorTempoMap,
-        contentLengthSec,
+        takeLengthSec,
+        canvasLengthSec,
         grid,
         snapEnabled,
         showGhosts,

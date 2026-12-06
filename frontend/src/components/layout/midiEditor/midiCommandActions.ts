@@ -91,6 +91,7 @@ import type { MidiEditCommand } from "./midiCommandSpecs";
 import type { MidiTakeTarget } from "./midiItemTarget";
 import type { MidiItemWindow } from "../../../features/midiEditor/itemWindow";
 import { resolveTakeExtent } from "../../../features/midiEditor/takeExtent";
+import { noteContentEndSec, resolveTakeLength } from "../../../features/midiEditor/takeLength";
 import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 import type { MidiItemBounds } from "./midiItemBounds";
 import type { MidiScaleSegment } from "../../../features/midiEditor/scaleTools";
@@ -166,7 +167,15 @@ export interface MidiCommandContext {
     /** 片段源域窗口（边界 / 越界 / fit 的唯一来源）。 */
     readonly itemWindow: MidiItemWindow;
     /** 片段源域边界（plan* 的唯一入参）。 */
-    readonly itemBounds: MidiItemBounds;
+    readonly editBounds: MidiItemBounds;
+    /**
+     * take 的**原长**（内容长度 / 循环周期，源域秒）。
+     *
+     * 【为什么命令层要读它】"收口到内容"与"原长设为选中末端"都在这里算；
+     * 而且它已经包含了 pending 的 `afterLengthSec`，所以拖动中的读数与命令
+     * 读到的是同一个数。
+     */
+    readonly takeLengthSec: number;
     /** 按段音阶（量化到音阶用）。 */
     readonly scaleSegments: readonly MidiScaleSegment[];
     /** take 的音乐 BPM（SMF 往返的 fallback）。 */
@@ -245,9 +254,9 @@ export async function commitNotes(
     next: readonly MidiNote[],
     indices: readonly number[],
 ): Promise<void> {
-    const { baseNotes, commitOps, grid, itemBounds, itemWindow, showNotice, t } = ctx;
+    const { baseNotes, commitOps, grid, editBounds, itemWindow, showNotice, t } = ctx;
     const minLengthSec = minNoteLengthSec(grid.minStepSecAt(itemWindow.sourceStartSec));
-    const clamped = pinNotesAt(next, indices, itemBounds, minLengthSec);
+    const clamped = pinNotesAt(next, indices, editBounds, minLengthSec);
     if (clamped !== next) showNotice(t("midi_notice_truncated"));
     const ops = buildOpsForNextNotes(baseNotes(), clamped);
     if (ops.length === 0) return;
@@ -268,9 +277,9 @@ export async function commitNotes(
  */
 export async function insertNotesAt(ctx: MidiCommandContext, inserted: readonly MidiNote[]) {
     if (inserted.length === 0) return;
-    const { baseNotes, grid, itemBounds, itemWindow, showNotice, t } = ctx;
+    const { baseNotes, grid, editBounds, itemWindow, showNotice, t } = ctx;
     const minLengthSec = minNoteLengthSec(grid.minStepSecAt(itemWindow.sourceStartSec));
-    const fitted = clampNotesToBounds(inserted, itemBounds, minLengthSec);
+    const fitted = clampNotesToBounds(inserted, editBounds, minLengthSec);
     if (fitted.length === 0) {
         showNotice(t("midi_notice_beyond_item"));
         return;
@@ -834,15 +843,76 @@ export async function openHostEditor(ctx: MidiCommandContext) {
 export function zoomToFit(ctx: MidiCommandContext) {
     const { baseNotes, viewportRef } = ctx;
     const notes = baseNotes();
+    /*
+     * 适配读的是**内容**（take 首尾 + 原长），不是画布。
+     *
+     * 【为什么原长要走 resolveTakeLength】画布现在是"take / 工程 / 草稿"三者的
+     * 最大值（可能很远），按它适配等于让「适配」把内容缩成一条缝。原长是内容
+     * 事实，`resolveTakeLength` 保证它已经把最后一个音符并进来。
+     */
     const extent = resolveTakeExtent({
         notes,
-        takeLengthSec: ctx.snapshotRef.current?.data?.lengthSec ?? null,
+        takeLengthSec: resolveTakeLength({
+            explicitLengthSec: ctx.snapshotRef.current?.data?.lengthSec ?? 0,
+            notes,
+        }),
     });
     viewportRef.current.zoomToRange(extent.startSec, extent.endSec);
     const pitches = notes.map((note) => note.note);
     if (pitches.length > 0) {
         viewportRef.current.zoomToPitchRange(Math.min(...pitches), Math.max(...pitches));
     }
+}
+
+/**
+ * 原长的**唯一写路径**。
+ *
+ * 工具条字段、标尺手柄、信息对话框、菜单命令都调用这一个函数；没有任何第二处
+ * 拼 `set_length` 补丁。这既是"原长只有一个写入口"的实现，也是它的理由：
+ * 两处各自拼补丁，迟早会有一处忘记走 `resolveTakeLength`，于是用户看到
+ * "我把原长拖到 2 秒，它自己弹回 12 秒"（被内容末端抬高）却没有任何提示。
+ *
+ * 【为什么提交前先夹一次】夹取是**同一份算术**（`resolveTakeLength`），
+ * 与后端 `normalize()` 逐字同构。前端先夹，用户看到的光标位置就是他松手后
+ * 得到的位置；后端再夹一次是幂等的。
+ */
+export function commitTakeLength(ctx: MidiCommandContext, nextLengthSec: number) {
+    const { baseNotes, commitOps, showNotice, snapshotRef, t } = ctx;
+    const current = snapshotRef.current;
+    if (!current) return;
+    const notes = baseNotes();
+    const contentEnd = noteContentEndSec(notes);
+    const length = resolveTakeLength({ explicitLengthSec: nextLengthSec, notes });
+    if (Math.abs(length - current.data.lengthSec) < 1e-9) return;
+    /*
+     * 收短到内容末端之下：明说一次，不静默越界。
+     *
+     * 【为什么是 notice 而不是拒绝】用户拖到了 2 秒，而内容到 12 秒 —— 结果
+     * 一定是 12 秒（否则 12 秒的音符会落在循环之外，永远听不到）。与其让手柄
+     * 停在 2 秒却什么都不发生，不如把它拖到 12 秒并告诉用户为什么。
+     */
+    if (nextLengthSec < contentEnd - 1e-6) {
+        showNotice(t("midi_take_length_short_notice"));
+    }
+    void commitOps([{ type: "set_length", lengthSec: length }]);
+}
+
+/** 原长收口到内容末端（删掉尾部音符之后的一键整理）。 */
+export function takeLengthToContent(ctx: MidiCommandContext) {
+    commitTakeLength(ctx, noteContentEndSec(ctx.baseNotes()));
+}
+
+/** 原长设为选中音符的末端（用一段内容决定循环长度）。 */
+export function takeLengthFromSelection(ctx: MidiCommandContext) {
+    const { baseNotes, selectedIndices } = ctx;
+    const base = baseNotes();
+    let end = 0;
+    for (const index of selectedIndices()) {
+        const note = base[index];
+        if (note && Number.isFinite(note.endSec) && note.endSec > end) end = note.endSec;
+    }
+    if (end <= 0) return;
+    commitTakeLength(ctx, end);
 }
 
 /**
@@ -961,7 +1031,7 @@ export function createNoteAt(
     endSec?: number,
     /** 按下时冻结的吸附判定；缺省时按当前设置现取（菜单 / 双击路径）。 */ latch?: MidiSnapLatch,
 ) {
-    const { grid, itemBounds, midiSettings, noteLengthGrid, snapEnabled } = ctx;
+    const { grid, editBounds, midiSettings, noteLengthGrid, snapEnabled } = ctx;
     const anchorLatch = latch ?? latchSnap({ grid, snapEnabled, noSnapModifier: false });
     return planDrawNote({
         anchorSec: sec,
@@ -975,8 +1045,8 @@ export function createNoteAt(
         channel: midiSettings.defaultChannel,
         snapPitch: ctx.snapPitch,
         // 编辑域是硬边界：新建音符在预览里就已经被截（与手势路径同一份）。
-        itemStartSec: itemBounds.startSec,
-        itemEndSec: itemBounds.endSec,
+        itemStartSec: editBounds.startSec,
+        itemEndSec: editBounds.endSec,
     });
 }
 
@@ -1124,7 +1194,7 @@ export function lengthToNext(ctx: MidiCommandContext): void {
         notes: base,
         indices,
         minLengthSec: minNoteLengthSec(ctx.grid.minStepSecAt(ctx.itemWindow.sourceStartSec)),
-        itemEndSec: ctx.itemBounds.endSec,
+        itemEndSec: ctx.editBounds.endSec,
     });
     void commitNotes(ctx, next, indices);
 }
@@ -1142,7 +1212,7 @@ export function seekByGridStep(ctx: MidiCommandContext, direction: -1 | 1): void
      * 没有绑定片段时（草稿）源域与工程域同坐标系，直接用工程值。
      */
     const current = clip ? projectToSource(clip, playheadSecRef.current) : playheadSecRef.current;
-    const base = current != null && Number.isFinite(current) ? current : ctx.itemBounds.startSec;
+    const base = current != null && Number.isFinite(current) ? current : ctx.editBounds.startSec;
     const step = grid.stepSecAt(base);
     seekToSource(base + direction * Math.max(1e-6, step));
 }

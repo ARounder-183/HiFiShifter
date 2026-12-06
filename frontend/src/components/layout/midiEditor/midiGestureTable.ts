@@ -139,7 +139,7 @@ export interface MidiGestureContext {
     readonly grid: MidiMusicalGrid;
     readonly snapEnabled: boolean;
     /** 片段边界（**源域**秒，见 I15）：移动 / 拉伸 / 绘制的硬边界。 */
-    readonly itemBounds: MidiItemBounds;
+    readonly editBounds: MidiItemBounds;
     /** 新音符默认长度的时值网格（按落点所在段换算）。 */
     readonly noteLengthGrid: MidiMusicalGrid;
     readonly minLengthSec: number;
@@ -297,8 +297,8 @@ function releaseAsNoteClick(_gesture: MidiGestureBase, ctx: MidiGestureContext):
  */
 function snapGridFor(gesture: MidiGestureBase, ctx: MidiGestureContext): MidiMusicalGrid {
     return withMidiSnapTargets(ctx.grid, {
-        itemStartSec: ctx.itemBounds.startSec,
-        itemEndSec: ctx.itemBounds.endSec,
+        itemStartSec: ctx.editBounds.startSec,
+        itemEndSec: ctx.editBounds.endSec,
         // 播放头与音符吸附默认关（见 `DEFAULT_MIDI_SNAP_TARGETS`）；关着时这里
         // 不必花任何成本去取它们的坐标。
         playheadSourceSec: null,
@@ -322,7 +322,7 @@ function moveLike(
     const dxPx = (gesture.lastPoint.sec - gesture.anchorPoint.sec) * view.pxPerSec;
     const dyPx = -(gesture.lastPoint.pitch - gesture.anchorPoint.pitch) * view.rowHeightPx;
     const noSnap = noSnapFor(gesture, ctx, event);
-    const bounds = { ...ctx.itemBounds, minLengthSec: ctx.minLengthSec };
+    const bounds = { ...ctx.editBounds, minLengthSec: ctx.minLengthSec };
 
     if (edge === "move") {
         const plan = planMoveNotes({
@@ -402,8 +402,8 @@ function drawMove(
         channel: ctx.midiSettings.defaultChannel,
         snapPitch: ctx.snapPitchRef.current,
         // 预览即所见：拖到片段外时终点停在片段末端。
-        itemStartSec: ctx.itemBounds.startSec,
-        itemEndSec: ctx.itemBounds.endSec,
+        itemStartSec: ctx.editBounds.startSec,
+        itemEndSec: ctx.editBounds.endSec,
     });
     ctx.draftRef.current = [...gesture.base, drawn];
     ctx.snapGuideRef.current = { startSec: drawn.startSec, endSec: drawn.endSec };
@@ -436,7 +436,7 @@ function copyMove(
         rowHeightPx: view.rowHeightPx,
         grid: snapGridFor(gesture, ctx),
         snapEnabled: ctx.snapEnabled && !noSnapFor(gesture, ctx, event),
-        bounds: { ...ctx.itemBounds, minLengthSec: ctx.minLengthSec },
+        bounds: { ...ctx.editBounds, minLengthSec: ctx.minLengthSec },
         // 音阶吸附：开启时整组落到音级上，和弦不变形（见 planMoveNotes）。
         snapPitch: ctx.snapPitchRef.current,
     });

@@ -114,7 +114,7 @@ export function MidiNoteInspectorRail({ roll }: { roll: MidiRollModel }) {
      * 【为什么这里不再自己拼 update_notes】旧实现把起点夹到 `0`、把终点夹到
      * "下一个字段"，于是同一个片段窗口在画布拖动里成立、在检查器里不成立（F-08）。
      * 现在检查器只回答"用户想改成什么"，夹取与提示都由 `commitNotes` 负责 ——
-     * 它也因此不再需要知道 `itemBounds`。
+     * 它也因此不再需要知道 `editBounds`。
      *
      * 【仍然夹的是什么】音高 / 力度 / 通道的值域是 **MIDI 协议**的限制（0–127 /
      * 0–15），与片段边界无关；它们是字段本身的约束，属于这一层。

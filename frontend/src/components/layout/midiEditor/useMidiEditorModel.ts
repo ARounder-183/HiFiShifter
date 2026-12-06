@@ -108,7 +108,6 @@ import { useMidiEditorLaneGestures } from "./useMidiEditorLaneGestures";
 import { useMidiEditorDerived } from "./useMidiEditorDerived";
 import { useMidiDraftItem } from "./useMidiDraftItem";
 import { midiBarSec, midiDraftLengthSec, resolveMidiTakeTarget } from "./midiItemTarget";
-import { resolveTakeExtent } from "../../../features/midiEditor/takeExtent";
 import { planQuantizePreview } from "../../../features/midiEditor/quantizePreview";
 import type { MidiItemBounds } from "./midiItemBounds";
 import { fetchTimeline } from "../../../features/session/sessionSlice";
@@ -274,6 +273,23 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * 默认是"滚到内容首尾"；按住修饰键才移动播放头。写死之后这条按键在键位设置里
      * 没有任何对应项，用户改不了、也发现不了（I8）。
      */
+    /**
+     * 事件是否按住「精细调整」修饰键（`modifier.noteFineAdjust`）。
+     *
+     * 【为什么由模型回答】原长手柄的键盘步进要在按住它时走 10ms 细调。写死
+     * `event.shiftKey` 的后果与别处一样：用户在键位设置里改绑之后，只有这一处
+     * 不听话 —— 而它恰好是最不容易被发现的那一处（要拖一次原长才知道）。
+     */
+    const isFineAdjustEvent = React.useCallback(
+        (event: {
+            readonly altKey: boolean;
+            readonly ctrlKey: boolean;
+            readonly shiftKey: boolean;
+            readonly metaKey?: boolean;
+        }) => isModifierActive(kbFineAdjust, event),
+        [kbFineAdjust],
+    );
+
     const isTransportSeekEvent = React.useCallback(
         (event: {
             readonly altKey: boolean;
@@ -565,16 +581,23 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     );
 
     /**
-     * take 的**内容长度**（`length_sec`）—— 与片段长度是两个数（I14）。
+     * 工程内容的末端（工程秒）：所有片段 `startSec + lengthSec` 的最大值。
      *
-     * 【为什么它必须能被读到】"我把片段拖长了，右边为什么没有内容"是最高频的困惑，
-     * 而它只有一个解释：**内容**在 12 s 结束，**片段**有 20 s。两个数此前只出现在
-     * 信息对话框里，用户在做那件事的那一刻看不到。
+     * 【为什么编辑器要读工程】画布必须比 take 宽：用户要能把第一枚音符画在
+     * "这条片段之后"，而那时 take 还只有默认原长。工程末端是"用户已经在别处
+     * 用到的最后时刻"，是画布最自然的下界之一（见 `useMidiEditorDerived`）。
      */
-    const takeContentLengthSec = React.useMemo(
-        () => Math.max(0, Number(snapshot?.data?.lengthSec ?? 0) || 0),
-        [snapshot],
-    );
+    const projectLengthSec = React.useMemo(() => {
+        let end = 0;
+        for (const entry of clips) {
+            const start = Number(entry.startSec);
+            const length = Number(entry.lengthSec);
+            if (!Number.isFinite(start) || !Number.isFinite(length)) continue;
+            const clipEnd = start + Math.max(0, length);
+            if (clipEnd > end) end = clipEnd;
+        }
+        return end;
+    }, [clips]);
 
     /*
      * 派生值（长度 / 网格 / 时间上下文 / 音阶 / 读数格式化 / 快捷键列）。
@@ -590,6 +613,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         midiSettings,
         timelineSnap,
         project,
+        projectLengthSec,
         scaleHighlightMode,
         primaryTimeUnit,
         secondaryTimeUnit,
@@ -600,7 +624,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         editorBpm,
         editorBeatsPerBar,
         editorTempoMap,
-        contentLengthSec,
+        takeLengthSec,
+        canvasLengthSec,
         grid,
         snapEnabled,
         showGhosts,
@@ -649,21 +674,21 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     /**
      * 编辑域：所有 `plan*` / 夹取的**唯一**入参（I15）。
      *
-     * 【为什么它必须与画布是同一个数】画布画的是 **take**（`resolveTakeExtent`：
-     * take 的长度、音符首尾）。写入边界若另算一份"片段窗口"，用户就会
-     * 撞上一堵看不见的墙 —— 红色区域里的音符能看见、能选中，一拖却弹回窗口末端。
-     * 看得见的范围与改得动的范围必须是同一个区间，而它只有这一个函数能算。
+     * 【它必须等于画布，不得等于原长】**这是本轮最重要的一条。** 原长是内容事实
+     * （"这份 take 有多长"），编辑域是"手势允许落在哪儿"。用原长当编辑墙，空 take
+     * 的 1 秒最小值就会把用户画的第一枚音符夹在 1 秒内 —— 一个尚未被创建的原长
+     * 限制了它自己的创建。
      *
-     * 【为什么用已提交的 `notes` 而不是 `pending`】预览随指针每帧变，边界跟着变
-     * 就等于"拖着拖着自己把墙推走了"。提交之后范围才长大。
+     * 现在编辑域 = `[0, canvasLengthSec]`：看得见的范围与改得动的范围逐像素相同，
+     * 用户在 10 秒处画一枚音符是合法的，后端 `normalize()` 随后把原长抬到包含它。
+     *
+     * 【为什么不读 `pending`】预览随指针每帧变，边界跟着变就等于"拖着拖着自己把
+     * 墙推走了"。提交之后范围才长大 —— 而它读的 `canvasLengthSec` 本身已经是
+     * take / 工程 / 草稿三者的最大值，一次提交不会让它缩回去。
      */
-    const itemBounds = React.useMemo<MidiItemBounds>(
-        () =>
-            resolveTakeExtent({
-                notes,
-                takeLengthSec: takeContentLengthSec,
-            }),
-        [notes, takeContentLengthSec],
+    const editBounds = React.useMemo<MidiItemBounds>(
+        () => ({ startSec: 0, endSec: canvasLengthSec }),
+        [canvasLengthSec],
     );
     const cachedSession = React.useMemo(() => readMidiSession(bindingKey), [bindingKey]);
 
@@ -723,7 +748,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         playheadZoomEnabled,
         readPlayheadSourceSec: readPlayheadSourceSecForZoom,
         rootRef,
-        lengthSec: contentLengthSec,
+        lengthSec: canvasLengthSec,
         primaryUnit: primaryTimeUnit,
         secondaryUnit: secondaryTimeUnit,
         bpm: editorBpm,
@@ -1196,7 +1221,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         grid: musicalGrid,
         noteLengthGrid,
         itemWindow: itemTarget.itemWindow,
-        itemBounds,
+        editBounds,
+        takeLengthSec,
         scaleSegments,
         editorBpm,
         snapEnabled,
@@ -1245,6 +1271,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         stretchSelection,
         copySelectionAsSmf,
         pasteFromSmf,
+        commitTakeLength,
         runCommand,
     } = commands;
 
@@ -1341,7 +1368,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         keybindings,
         grid: musicalGrid,
         snapEnabled,
-        itemBounds,
+        editBounds,
         noteLengthGrid,
         minLengthSec,
         midiSettings,
@@ -1415,7 +1442,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         canWrite,
         grid: musicalGrid,
         snapEnabled,
-        maxTimeSec: itemBounds.endSec,
+        maxTimeSec: editBounds.endSec,
         kbNoSnap,
         kbValueOnly,
         kbErase,
@@ -1597,7 +1624,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * 那一刻。因此 `MidiEditorArea` 用**读取器**把它交给边界线与取用窗口带
      * （`readViewport`），三者读同一个函数。
      *
-     * 【编辑域不读草稿】`itemBounds` 是**已提交**的 take 范围（见上面的 memo）：
+     * 【编辑域不读草稿】`editBounds` 是**已提交**的 take 范围（见上面的 memo）：
      * 手势期间它不动，用户不会"拖着拖着自己把墙推走"。
      */
     /*
@@ -1679,7 +1706,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         /** 音高参考提取：上下文快照 + 提交入口（对话框只收参数）。 */
         pitchBake,
         selectionChannels,
-        contentLengthSec,
+        canvasLengthSec,
+        takeLengthSec,
         /** 量化落点预览（F-02）：`null` = 没有在量化。 */
         quantizePreview,
         /** 命令 → 当前生效的键位文本（快捷键参考表与菜单的快捷键列同源）。 */
@@ -1710,6 +1738,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         snapModifierKeybinding,
         isNoSnapEvent,
         isTransportSeekEvent,
+        isFineAdjustEvent,
         midiSettings,
         patchMidiSettings,
         colors,
@@ -1811,6 +1840,14 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         // 命令（对话框提交用）
         commitNotes,
         commitOps,
+        /**
+         * 原长的**唯一写路径**（工具条字段 / 标尺手柄 / 信息对话框共用）。
+         *
+         * 【为什么不是 `setLength` 之类的 setter】它不是一次状态写入，而是一次
+         * 内容编辑：走 `commitOps([{type:"set_length"}])`，因此有撤销步、有 CAS、
+         * 有乐观层。名字里的 commit 就是在说这件事。
+         */
+        commitTakeLength,
         applyPreview,
         setPitchSourceOptions,
         copyMidiToClipboard,

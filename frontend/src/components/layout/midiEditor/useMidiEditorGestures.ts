@@ -389,7 +389,7 @@ function upgradeOnThreshold(
     const upgrade = planEmptyGestureUpgrade({
         canWrite: ctx.canWrite,
         anchorSec: gesture.anchorPoint.sec,
-        itemEndSec: ctx.itemBounds.endSec,
+        itemEndSec: ctx.editBounds.endSec,
     });
     if (upgrade === "ignored-readonly") {
         // 只读：手势继续存在（用于收尾），但永远不进入绘制。

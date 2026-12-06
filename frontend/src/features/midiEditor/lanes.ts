@@ -46,9 +46,9 @@ export interface MidiLaneSpec {
 /**
  * 行栈最多几条。
  *
- * 【为什么是 4】§8.3 的高度预算里卷帘至少留 160px；4 条 24px 的折叠行 + 160px 仍然
- * 放得进一个 220px 的面板，第 5 条就会把卷帘压到缝里，而它的信息价值低于它挤掉的
- * 音符面积。
+ * 【为什么是 4】行栈是"同一次编辑的几个侧面"（力度 + 弯音 + 两条 CC），不是
+ * 一张任意长的清单。4 条是"一次能同时对照"的上限；再多就应该拆到参数编辑器，
+ * 那里有整条轨道的曲线。
  */
 export const MAX_MIDI_LANES = 4;
 
@@ -66,8 +66,6 @@ export const MIDI_LANE_HEIGHT = {
     /** 高档：曲线细节（CC 台阶、弯音折点）看得清。 */
     tall: 160,
     max: 320,
-    /** 卷帘至少保留的高度（CSS px）。与 `max` 是同一个约束的两半。 */
-    minRollPx: 160,
 } as const;
 
 /** 出厂行栈：一条力度行。 */
@@ -248,18 +246,22 @@ export function midiLaneStackHeightPx(lanes: readonly MidiLaneSpec[]): number {
 }
 
 /**
- * 高度预算：面板高度减去 chrome，再减卷帘的最小高。
+ * 高度预算：面板高度减去 chrome —— **就是全部可用高度**。
  *
- * 【为什么是一个函数而不是一行减法】`maxStackPx` 同时被拖拽、归一化与门禁使用；
- * 写成三份 `height - 88 - 160` 时，任何一处改了常数，另外两处不会跟着变。
+ * 【为什么不再减一个"卷帘最小高"】旧实现扣掉 160px 留给卷帘，于是 220px 的面板
+ * 只剩约 60px 给整栈控制器行：用户想把力度行拖高，手柄却在中途就停住，而屏幕上
+ * 明明还有空间。那条 160px 是**产品限制**，不是布局事实。
+ *
+ * 现在唯一的限制是面板的物理高度：行栈总和不得超过它（否则左列标签与右列画布
+ * 会错位）。卷帘被压到 0 也允许 —— 用户把行拖回去就恢复了。
+ *
+ * 【为什么仍然是一个函数】`maxStackPx` 同时被拖拽、归一化与门禁使用；写成三份
+ * `height - 88` 时，任何一处改了常数，另外两处不会跟着变。
  */
-export function midiLaneHeightBudget(
-    panelHeightPx: number,
-    chromePx: number,
-    minRollPx: number = MIDI_LANE_HEIGHT.minRollPx,
-): number {
+export function midiLaneHeightBudget(panelHeightPx: number, chromePx: number): number {
     const panel = Number.isFinite(panelHeightPx) ? panelHeightPx : 0;
-    return Math.max(0, Math.floor(panel - chromePx - minRollPx));
+    const chrome = Number.isFinite(chromePx) ? chromePx : 0;
+    return Math.max(0, Math.floor(panel - chrome));
 }
 
 /**

@@ -194,9 +194,22 @@ describe("增删改", () => {
 });
 
 describe("高度预算", () => {
-    it("预算 = 面板高 − chrome − 卷帘最小高", () => {
-        expect(midiLaneHeightBudget(600, 88)).toBe(352);
-        expect(midiLaneHeightBudget(100, 88)).toBe(0);
+    it("预算 = 面板高 − chrome（不再扣掉一个「卷帘最小高」）", () => {
+        // 旧实现扣 160px，600px 的面板只剩 352px；现在整块可用高度都是预算。
+        expect(midiLaneHeightBudget(600, 88)).toBe(512);
+        // 220px 的矮面板：旧实现只剩 4px（手柄几乎拖不动），现在是 132px。
+        expect(midiLaneHeightBudget(220, 88)).toBe(132);
+        // 物理高度不足时仍然是 0，不会给出负预算。
+        expect(midiLaneHeightBudget(100, 88)).toBe(12);
+        expect(midiLaneHeightBudget(40, 88)).toBe(0);
+    });
+
+    it("单行上限仍是 320，与面板高度无关（面板矮时由 fit 压缩）", () => {
+        expect(MIDI_LANE_HEIGHT.max).toBe(320);
+        // 220px 面板：一行 320 仍可被"设置"，渲染时被 fit 压到物理高度。
+        const lanes = [lane("lane-1", { kind: "velocity" }, 320)];
+        const fitted = fitMidiLaneHeights(lanes, midiLaneHeightBudget(220, 88));
+        expect(fitted[0]!.heightPx).toBe(132);
     });
 
     it("总高不超预算时**原样**返回（不改用户设定的高度）", () => {

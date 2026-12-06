@@ -199,7 +199,7 @@ test("起点 / 终点原样交给漏斗：夹取不在这一层（F-08 / I21）"
     expect(commitNotes).toHaveBeenCalledTimes(1);
     const [next, indices] = commitNotes.mock.calls[0] as [MidiNote[], readonly number[]];
     /*
-     * 旧实现把起点夹到 `0`（不是 `itemBounds.startSec`），于是同一个片段窗口
+     * 旧实现把起点夹到 `0`（不是 `editBounds.startSec`），于是同一个片段窗口
      * 在画布拖动里成立、在检查器里不成立。现在检查器把用户输入**原样**交出去，
      * 由 `commitNotes` 用片段窗口钉取 —— 这里钉住"它没有自己再夹一次"。
      */

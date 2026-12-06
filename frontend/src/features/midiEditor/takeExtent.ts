@@ -22,7 +22,7 @@
  *
  * # 三份消费者，同一个数
  *
- * 画布（`contentLengthSec`）、编辑域（`itemBounds`）、缩放适配（`zoomToFit`）
+ * 画布（`canvasLengthSec`）、编辑域（`editBounds`）、缩放适配（`zoomToFit`）
  * 读的都是本函数 —— 「看得见的范围」与「改得动的范围」因此不可能分叉。
  */
 /** 画布的最小长度（秒）。 */

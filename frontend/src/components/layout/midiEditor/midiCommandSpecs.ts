@@ -94,6 +94,8 @@ import {
     setPitchSourceFromSelection,
     fitPitchRange,
     showAllChannels,
+    takeLengthFromSelection,
+    takeLengthToContent,
     zoomToFit,
     zoomToSelection,
     type MidiCommandContext,
@@ -319,6 +321,8 @@ export type MidiEditCommand =
     | "zoomToSelection"
     | "zoomToFit"
     | "fitPitchRange"
+    | "takeLengthToContent"
+    | "takeLengthFromSelection"
     | "toggleGhosts"
     | "hideUnselectedChannels"
     | "showAllChannels"
@@ -448,9 +452,9 @@ export const MIDI_COMMANDS = {
         surfaces: ["emptyMenu"],
         visible: writeOnly,
         run: (ctx) => {
-            const { itemBounds, menuPointerRef, showNotice, t } = ctx;
+            const { editBounds, menuPointerRef, showNotice, t } = ctx;
             // 边界是**编辑域**（take 的范围，源域），不是片段窗口、也不是工程长度（I15）。
-            if (menuPointerRef.current.sec >= itemBounds.endSec) {
+            if (menuPointerRef.current.sec >= editBounds.endSec) {
                 showNotice(t("midi_notice_beyond_item"));
                 return;
             }
@@ -963,6 +967,32 @@ export const MIDI_COMMANDS = {
         submenu: "view",
         disabled: (state) => state.noteCount === 0,
         run: (ctx) => fitPitchRange(ctx),
+    },
+    /*
+     * 原长（take 的内容长度 / 循环周期）。
+     *
+     * 【为什么放在「视图」而不是「变换」】它不是对音符的变换 —— 它改的是这份
+     * take 自己的时间事实。放在视图组与"适配 / 取景"并列，用户在找"这段到底
+     * 有多长"时会先看那里；真正的写入口是工具条字段与标尺手柄，这里只是两条
+     * 常用的一键整理。
+     */
+    takeLengthToContent: {
+        group: "view",
+        labelKey: "midi_take_length_to_content",
+        surfaces: ["emptyMenu"],
+        submenu: "view",
+        visible: writeOnly,
+        disabled: (state) => state.noteCount === 0,
+        run: (ctx) => takeLengthToContent(ctx),
+    },
+    takeLengthFromSelection: {
+        group: "view",
+        labelKey: "midi_take_length_from_selection",
+        surfaces: ["emptyMenu"],
+        submenu: "view",
+        visible: writeOnly,
+        disabled: noSelection,
+        run: (ctx) => takeLengthFromSelection(ctx),
     },
     toggleGhosts: {
         group: "view",

@@ -1,0 +1,275 @@
+/**
+ * 标尺上的**原长手柄**：take 的内容长度（循环周期）的第二个写入口。
+ *
+ * # 为什么标尺上必须有一条线
+ *
+ * 工具条字段回答"原长是多少"，但用户在画音符时想的是"**这里**就是结尾"。
+ * DAW 的惯例是标尺上一条可拖的竖线（REAPER 的 item end、Logic 的 loop end），
+ * 拖它就是改内容长度 —— 不用离开画布、不用开对话框。
+ *
+ * # 为什么这条线不参与 React 渲染循环
+ *
+ * 它的横坐标 = `secToX(viewport, takeLengthSec)`，而视口每帧都在变（滚动、缩放、
+ * 滚轮）。走 React 就意味着每次滚动都重渲染整块面板（工具条、菜单、对话框全在
+ * 树上）。这里改成与自绘滚动条同一条做法：**布局阶段写一次 + 内核每帧同步**，
+ * 只写 `transform`，不碰 React。
+ *
+ * # 为什么拖动只写 ref
+ *
+ * 原长拖动是**一个撤销单元**：拖动中只改本文件的 `draftRef` 并重画手柄，松手
+ * 才调用唯一的写路径 `commitTakeLength`。这与音符拖拽、框选、行高拖动是同一条
+ * 纪律（手势期间不触发 React 重渲染、一个手势一个撤销单元）。
+ */
+import React from "react";
+
+import { AppContextMenu, type AppMenuItemSpec } from "../../../ui/Menu";
+import { MIDI_TAKE_LENGTH, noteContentEndSec } from "../../../features/midiEditor/takeLength";
+import { registerDragAbort } from "../../../utils/gestureFocusGuard";
+import { secToX, xToSec } from "./midiViewport";
+import type { MidiRollModel } from "./midiModelFacades";
+
+/** 手柄命中带宽度（CSS px）。比线宽得多：1px 的线在 4K 上几乎点不到。 */
+const GRIP_WIDTH_PX = 9;
+
+export function MidiTakeLengthHandle({
+    roll,
+    rulerHeightPx,
+}: {
+    roll: MidiRollModel;
+    /** 标尺高度：抓手要盖满整条标尺，三角才落在它的顶边。 */
+    rulerHeightPx: number;
+}) {
+    const { viewportApi, takeLengthSec, commitTakeLength, canvasLengthSec, readPlayheadSourceSec } =
+        roll;
+    const { t } = roll;
+    const kernel = viewportApi.kernel;
+
+    /** 拖动中的草稿（null = 没有在拖）。它优先于 `takeLengthSec`。 */
+    const draftRef = React.useRef<number | null>(null);
+    const liveLengthRef = React.useRef(takeLengthSec);
+    liveLengthRef.current = takeLengthSec;
+
+    const lineRef = React.useRef<HTMLDivElement | null>(null);
+    const gripRef = React.useRef<HTMLDivElement | null>(null);
+    /** 右键菜单的视口坐标（null = 关着）。 */
+    const [menuAt, setMenuAt] = React.useState<{ x: number; y: number } | null>(null);
+
+    /** 当前要显示的长度：拖动中读草稿，否则读已提交值。 */
+    const readLength = React.useCallback(() => draftRef.current ?? liveLengthRef.current, []);
+
+    /**
+     * 把线 / 抓手移到当前长度处。
+     *
+     * 【为什么两个元素都要动】线是标尺顶到卷帘底的整条竖线，抓手只是标尺里的
+     * 命中带；它们必须逐像素重合，否则用户会看到"抓手上有个尖、线在别处"。
+     */
+    const sync = React.useCallback(() => {
+        const view = kernel.read();
+        const x = secToX(view, readLength());
+        const visible = x >= -GRIP_WIDTH_PX && x <= view.viewportWidthPx + GRIP_WIDTH_PX;
+        const transform = `translate3d(${x}px, 0, 0)`;
+        for (const element of [lineRef.current, gripRef.current]) {
+            if (!element) continue;
+            element.style.transform = transform;
+            element.style.visibility = visible ? "visible" : "hidden";
+        }
+    }, [kernel, readLength]);
+
+    React.useEffect(() => {
+        sync();
+        return kernel.subscribe(sync);
+    }, [kernel, sync, takeLengthSec]);
+
+    const writable = roll.itemTarget.writable;
+
+    /**
+     * 拖动：起点冻结"指针 → 长度"的换算，移动只改草稿。
+     *
+     * 【为什么按 pxPerSec 反算而不是按 delta 累加】按 delta 累加会把缩放变化
+     * （拖动中滚轮缩放）累积成误差；按指针位置反算，线永远在指针下。
+     */
+    const onPointerDown = React.useCallback(
+        (event: React.PointerEvent<HTMLDivElement>) => {
+            if (!writable || event.button !== 0) return;
+            event.preventDefault();
+            event.stopPropagation();
+            const rect = (
+                event.currentTarget.parentElement ?? event.currentTarget
+            ).getBoundingClientRect();
+            const view = kernel.read();
+            draftRef.current = readLength();
+            let finished = false;
+            /*
+             * 失焦收尾：用户在拖动中 Alt+Tab 切走并在窗口外松手时，WebView2 不会
+             * 把 pointerup 送回来 —— 不接这条，线会冻在拖到一半的位置，而且切回
+             * 后单纯移动鼠标就继续拖（见 `utils/gestureFocusGuard`）。
+             */
+            const unregister = registerDragAbort(() => finish(null));
+            const move = (pointerEvent: PointerEvent) => {
+                const x = pointerEvent.clientX - rect.left;
+                const next = Math.min(
+                    MIDI_TAKE_LENGTH.max,
+                    Math.max(MIDI_TAKE_LENGTH.min, xToSec(view, x)),
+                );
+                draftRef.current = next;
+                sync();
+            };
+            const finish = (pointerEvent: PointerEvent | null) => {
+                if (finished) return;
+                finished = true;
+                unregister();
+                window.removeEventListener("pointermove", move);
+                window.removeEventListener("pointerup", up);
+                window.removeEventListener("pointercancel", cancel);
+                const value = draftRef.current;
+                draftRef.current = null;
+                /*
+                 * 【为什么 Esc / 失焦不提交】拖动是一个撤销单元，而"取消"必须真的
+                 * 什么都不写：松手才提交，取消只恢复显示。
+                 */
+                if (pointerEvent && value != null) commitTakeLength(value);
+                sync();
+            };
+            const up = (pointerEvent: PointerEvent) => finish(pointerEvent);
+            const cancel = () => finish(null);
+            window.addEventListener("pointermove", move);
+            window.addEventListener("pointerup", up);
+            window.addEventListener("pointercancel", cancel);
+        },
+        [commitTakeLength, kernel, readLength, sync, writable],
+    );
+
+    /** 键盘：左右按网格步进（Shift 细调 10ms），Home = 内容末端，End = 画布末端。 */
+    const onKeyDown = React.useCallback(
+        (event: React.KeyboardEvent<HTMLDivElement>) => {
+            if (!writable) return;
+            /*
+             * 细调修饰键走键位表（`modifier.noteFineAdjust`），不写死 Shift：
+             * 用户改绑之后这里必须跟着变（见 midiEditorChrome 的裸修饰键门禁）。
+             */
+            const step = roll.isFineAdjustEvent(event.nativeEvent)
+                ? 0.01
+                : Math.max(1e-3, roll.stepSecFor(roll.grid, takeLengthSec));
+            let next: number | null = null;
+            switch (event.key) {
+                case "ArrowLeft":
+                    next = takeLengthSec - step;
+                    break;
+                case "ArrowRight":
+                    next = takeLengthSec + step;
+                    break;
+                case "Home":
+                    next = noteContentEndSec(roll.notes);
+                    break;
+                case "End":
+                    next = canvasLengthSec;
+                    break;
+                default:
+                    return;
+            }
+            event.preventDefault();
+            event.stopPropagation();
+            commitTakeLength(Math.min(MIDI_TAKE_LENGTH.max, Math.max(MIDI_TAKE_LENGTH.min, next)));
+        },
+        [canvasLengthSec, commitTakeLength, roll, takeLengthSec, writable],
+    );
+
+    const menuItems = React.useMemo<AppMenuItemSpec[]>(() => {
+        const contentEnd = noteContentEndSec(roll.notes);
+        const playhead = readPlayheadSourceSec();
+        return [
+            {
+                key: "toContent",
+                label: t("midi_take_length_to_content"),
+                disabled: contentEnd <= 0,
+                onSelect: () => commitTakeLength(contentEnd),
+            },
+            {
+                key: "toPlayhead",
+                label: t("midi_take_length_to_playhead"),
+                disabled: playhead == null || playhead <= 0,
+                onSelect: () => {
+                    if (playhead != null && playhead > 0) commitTakeLength(playhead);
+                },
+            },
+        ];
+    }, [commitTakeLength, readPlayheadSourceSec, roll.notes, t]);
+
+    return (
+        <>
+            {/*
+             * 竖线：从标尺顶一直落到卷帘底（父级是右列，已 relative）。
+             * `pointer-events-none` —— 它只是视觉，命中由抓手负责。
+             */}
+            <div
+                ref={lineRef}
+                aria-hidden
+                data-hs-midi-take-length-line
+                className="pointer-events-none absolute top-0 z-20 w-px"
+                style={{
+                    bottom: 0,
+                    left: 0,
+                    background: "color-mix(in srgb, var(--qt-highlight) 45%, transparent)",
+                }}
+            />
+            {/*
+             * 抓手：标尺里的整高命中带 + 顶端三角。
+             *
+             * 【为什么是整高而不是一个小三角】三角只有 8px 高，鼠标必须先精确
+             * 找到它。整条标尺高度的命中带让"在标尺上那条线附近按下"就能拖。
+             */}
+            <div
+                ref={gripRef}
+                role="slider"
+                tabIndex={writable ? 0 : -1}
+                aria-label={t("midi_take_length")}
+                aria-orientation="horizontal"
+                aria-valuemin={MIDI_TAKE_LENGTH.min}
+                aria-valuemax={MIDI_TAKE_LENGTH.max}
+                aria-valuenow={takeLengthSec}
+                aria-valuetext={roll.readoutDuration(takeLengthSec)}
+                aria-disabled={writable ? undefined : true}
+                data-hs-midi-take-length
+                data-tooltip={t("midi_take_length_hint")}
+                className="absolute top-0 z-30"
+                style={{
+                    left: 0,
+                    width: GRIP_WIDTH_PX,
+                    height: rulerHeightPx,
+                    marginLeft: -GRIP_WIDTH_PX / 2,
+                    cursor: writable ? "col-resize" : "default",
+                    pointerEvents: "auto",
+                    touchAction: "none",
+                }}
+                onPointerDown={onPointerDown}
+                onKeyDown={onKeyDown}
+                onContextMenu={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setMenuAt({ x: event.clientX, y: event.clientY });
+                }}
+            >
+                <div
+                    aria-hidden
+                    className="absolute left-1/2 top-0 -translate-x-1/2"
+                    style={{
+                        width: 0,
+                        height: 0,
+                        borderLeft: "5px solid transparent",
+                        borderRight: "5px solid transparent",
+                        borderTop: "6px solid var(--qt-highlight)",
+                    }}
+                />
+            </div>
+            {menuAt ? (
+                <AppContextMenu
+                    x={menuAt.x}
+                    y={menuAt.y}
+                    items={menuItems}
+                    onClose={() => setMenuAt(null)}
+                    ariaLabel={t("midi_take_length")}
+                />
+            ) : null}
+        </>
+    );
+}
