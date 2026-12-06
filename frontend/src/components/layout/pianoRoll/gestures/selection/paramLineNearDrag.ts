@@ -636,6 +636,10 @@ export function handleParamLineNearDrag(
                             uploaded = true;
                         } catch (err) {
                             frontendLog("error", "[pianoRoll] select-drag upload failed", err);
+                            // 上传失败：覆盖层已被标记为"已提交"，不撤下会一直把
+                            // 未落库的值画在屏幕上（等下一次刷新才凭空消失）。
+                            liveEditOverrideRef.current = null;
+                            invalidate();
                         } finally {
                             if (liveEditActiveRef) liveEditActiveRef.current = false;
                             bumpRefreshToken();

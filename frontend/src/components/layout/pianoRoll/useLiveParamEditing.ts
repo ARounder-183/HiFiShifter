@@ -559,7 +559,7 @@ export function useLiveParamEditing(args: {
                     // 这一笔完整覆盖该段的每一帧：present 全 true。显式位图让后端
                     // 不需要从显示数组差分猜测用户改了什么。
                     const present = new Array<boolean>(segment.values.length).fill(true);
-                    await paramsApi.setParamFrames(
+                    const writeResult = await paramsApi.setParamFrames(
                         trackId,
                         editParam,
                         segment.startFrame,
@@ -569,6 +569,12 @@ export function useLiveParamEditing(args: {
                         index === 0,
                         present,
                     );
+                    // 【必须检查 ok】后端拒绝写入时 invoke 本身不会抛（它是业务回包）。
+                    // 不检查就会继续 markLiveEditCommitted：屏幕保留一笔从未落库的
+                    // 曲线，等下一次刷新才"凭空消失"。
+                    if (!writeResult?.ok) {
+                        throw new Error("set_param_frames rejected the stroke");
+                    }
                 }
                 // 同上：不立刻撤下覆盖层，避免波形先退回旧快照再跳到新快照。
                 // 只有缓冲没被下一笔动过，才把它标记为"已提交" —— 否则会把正在画的

@@ -131,6 +131,18 @@ export function usePianoRollData(args: {
     const [referencePitchViews, setReferencePitchViews] = useState<
         Record<string, ParamViewSegment>
     >({});
+    /**
+     * 最新一份副参数 / 参考曲线视图（渲染期镜像）。
+     *
+     * 用于跳过「窗口与已落地视图完全一致」的重复取数：`refreshVisible` 在每次
+     * 笔画提交 / 缩放 / 刷新令牌变化时都会跑，主曲线有 `paramCoversVisible` 闸门，
+     * 副参数与参考线此前**每次都重新取**（同一窗口也取），一笔提交能打出 2~3 倍
+     * IPC，回包还会整体换引用、触发重绘。
+     */
+    const secondaryParamViewsRef = useRef<Partial<Record<ParamName, ParamViewSegment>>>({});
+    secondaryParamViewsRef.current = secondaryParamViews;
+    const referencePitchViewsRef = useRef<Record<string, ParamViewSegment>>({});
+    referencePitchViewsRef.current = referencePitchViews;
     const secondaryFetchReqIdRef = useRef(0);
     const referenceFetchReqIdRef = useRef(0);
 
@@ -258,6 +270,26 @@ export function usePianoRollData(args: {
      */
     const currentParamRef = useRef<ParamName>(editParam);
     currentParamRef.current = editParam;
+
+    /**
+     * 当前作用域（`轨道|参数`），渲染期同步。
+     *
+     * 【为什么响应也要比对轨道】请求 id 只能拦住"被更新的请求取代"的响应；切轨时
+     * 参数往往不变，`currentParamRef` 拦不住。旧请求（或它在 `finally` 里的尾随
+     * 补取，跑的是旧闭包）会把 A 轨的曲线写进 B 轨的 state，直到下一次滚动 / 编辑
+     * 才被替换 —— 用户看到的是"切轨后曲线是另一条轨的"。
+     */
+    const currentScopeRef = useRef(`${rootTrackId ?? ""}|${editParam}`);
+    currentScopeRef.current = `${rootTrackId ?? ""}|${editParam}`;
+
+    /**
+     * 最新一次渲染的取数函数。
+     *
+     * 尾随补取 / 帧周期重试必须在**当下**重新解析窗口，不能复用发起请求那一刻的
+     * 闭包（那时的 trackId / 视口可能已经变了）。与 `viewportFetchRef` 同一手法。
+     */
+    const refreshVisibleRef = useRef<() => void>(() => {});
+    const refreshNowRef = useRef<() => void>(() => {});
 
     /** 上一次取数的「轨道|参数」作用域（用于识别参数/轨道切换并立即取数）。 */
     const lastFetchScopeRef = useRef<string | null>(null);
@@ -644,6 +676,8 @@ export function usePianoRollData(args: {
             trackId,
             /** 本次请求要取的参数（响应落地前用来比对"是否已被切换走"）。 */
             param: editParam,
+            /** 本次请求的作用域（`轨道|参数`）；换轨后旧回包必须整体丢弃。 */
+            scope: `${trackId}|${editParam}`,
             paramCoversVisible,
             paramKey,
             startFrame,
@@ -667,6 +701,7 @@ export function usePianoRollData(args: {
             trackId,
             paramCoversVisible,
             paramKey,
+            scope,
             startFrame,
             frameCount,
             stride,
@@ -689,66 +724,91 @@ export function usePianoRollData(args: {
         const shouldFetchParam = !paramCoversVisible || forceParam;
 
         if (editParam !== "pitch" || req.referenceRequests.length === 0) {
-            setReferencePitchViews({});
+            // 等值短路：空对象每次新建引用会让下游白重绘一帧。
+            setReferencePitchViews((prev) => (Object.keys(prev).length === 0 ? prev : {}));
         } else {
-            void (async () => {
-                const referenceReqId = ++referenceFetchReqIdRef.current;
-                try {
-                    const responses = await Promise.all(
-                        req.referenceRequests.map(async (referenceReq) => {
-                            const res = await paramsApi.getParamFrames(
-                                referenceReq.referenceTrackId,
-                                "pitch",
-                                referenceReq.referenceStartFrame,
-                                referenceReq.referenceFrameCount,
-                                referenceReq.referenceStride,
-                            );
-                            if (!res?.ok) return null;
-                            const payload = res as ParamFramesPayload;
-                            const fpRes =
-                                Number(payload.frame_period_ms ?? referenceReq.referenceFpMs) ||
-                                referenceReq.referenceFpMs;
-                            paramFramePeriodCache.set(referenceReq.referenceFpKey, fpRes);
-                            return [
-                                referenceReq.referenceTrackId,
-                                {
-                                    key: referenceReq.referenceParamKey,
-                                    framePeriodMs: fpRes,
-                                    startFrame:
-                                        Number(
-                                            payload.start_frame ?? referenceReq.referenceStartFrame,
-                                        ) || referenceReq.referenceStartFrame,
-                                    stride: referenceReq.referenceStride,
-                                    referenceKind: payload.reference_kind ?? "source_curve",
-                                    orig: (payload.orig ?? []).map((v) => Number(v) || 0),
-                                    edit: (payload.edit ?? []).map((v) => Number(v) || 0),
-                                } as ParamViewSegment,
-                            ] as const;
-                        }),
-                    );
-                    if (referenceFetchReqIdRef.current !== referenceReqId) return;
-                    // 参数已被切换：这份参考音高属于上一个参数的画面，丢弃。
-                    if (req.param !== currentParamRef.current) return;
-                    const next: Record<string, ParamViewSegment> = {};
-                    for (const entry of responses) {
-                        if (!entry) continue;
-                        next[entry[0]] = entry[1];
+            // 同一窗口已经落地过就不重取（见 `referencePitchViewsRef` 说明）。
+            const cachedReferences = referencePitchViewsRef.current;
+            const pendingReferenceRequests = req.referenceRequests.filter(
+                (referenceReq) =>
+                    cachedReferences[referenceReq.referenceTrackId]?.key !==
+                    referenceReq.referenceParamKey,
+            );
+            if (pendingReferenceRequests.length > 0) {
+                void (async () => {
+                    const referenceReqId = ++referenceFetchReqIdRef.current;
+                    try {
+                        const responses = await Promise.all(
+                            pendingReferenceRequests.map(async (referenceReq) => {
+                                const res = await paramsApi.getParamFrames(
+                                    referenceReq.referenceTrackId,
+                                    "pitch",
+                                    referenceReq.referenceStartFrame,
+                                    referenceReq.referenceFrameCount,
+                                    referenceReq.referenceStride,
+                                );
+                                if (!res?.ok) return null;
+                                const payload = res as ParamFramesPayload;
+                                const fpRes =
+                                    Number(payload.frame_period_ms ?? referenceReq.referenceFpMs) ||
+                                    referenceReq.referenceFpMs;
+                                paramFramePeriodCache.set(referenceReq.referenceFpKey, fpRes);
+                                return [
+                                    referenceReq.referenceTrackId,
+                                    {
+                                        key: referenceReq.referenceParamKey,
+                                        framePeriodMs: fpRes,
+                                        startFrame:
+                                            Number(
+                                                payload.start_frame ??
+                                                    referenceReq.referenceStartFrame,
+                                            ) || referenceReq.referenceStartFrame,
+                                        stride: referenceReq.referenceStride,
+                                        referenceKind: payload.reference_kind ?? "source_curve",
+                                        orig: (payload.orig ?? []).map((v) => Number(v) || 0),
+                                        edit: (payload.edit ?? []).map((v) => Number(v) || 0),
+                                    } as ParamViewSegment,
+                                ] as const;
+                            }),
+                        );
+                        if (referenceFetchReqIdRef.current !== referenceReqId) return;
+                        // 参数 / 轨道已被切换：这份参考音高属于上一个画面，丢弃。
+                        if (req.param !== currentParamRef.current) return;
+                        if (scope !== currentScopeRef.current) return;
+                        setReferencePitchViews((prev) => {
+                            const next = { ...prev };
+                            for (const referenceReq of pendingReferenceRequests) {
+                                delete next[referenceReq.referenceTrackId];
+                            }
+                            for (const entry of responses) {
+                                if (!entry) continue;
+                                next[entry[0]] = entry[1];
+                            }
+                            return next;
+                        });
+                        invalidate();
+                    } catch {
+                        // ignore
                     }
-                    setReferencePitchViews(next);
-                    invalidate();
-                } catch {
-                    // ignore
-                }
-            })();
+                })();
+            }
         }
 
         // 副参数异步加载（独立请求，不影响主参数刷新逻辑）。
         void (async () => {
             if (req.secondaryRequests.length === 0) return;
+            // 同一窗口已经落地过就不重取（见 `secondaryParamViewsRef` 说明）。
+            const cachedSecondary = secondaryParamViewsRef.current;
+            const pendingSecondaryRequests = req.secondaryRequests.filter(
+                (secondaryReq) =>
+                    cachedSecondary[secondaryReq.secondaryParam]?.key !==
+                    secondaryReq.secondaryParamKey,
+            );
+            if (pendingSecondaryRequests.length === 0) return;
             const secReqId = ++secondaryFetchReqIdRef.current;
             try {
                 const responses = await Promise.all(
-                    req.secondaryRequests.map(async (secondaryReq) => {
+                    pendingSecondaryRequests.map(async (secondaryReq) => {
                         const secondaryPitchEnabled =
                             secondaryReq.secondaryParam !== "pitch" ||
                             pitchEnabled ||
@@ -787,12 +847,13 @@ export function usePianoRollData(args: {
                     }),
                 );
                 if (secondaryFetchReqIdRef.current !== secReqId) return;
-                // 参数已被切换：副参数叠加同样属于上一个参数的画面，丢弃
+                // 参数 / 轨道已被切换：副参数叠加同样属于上一个画面，丢弃
                 // （否则它会以旧参数的值、新参数的值域画出来）。
                 if (req.param !== currentParamRef.current) return;
+                if (scope !== currentScopeRef.current) return;
                 setSecondaryParamViews((prev) => {
                     const next = { ...prev };
-                    for (const secondaryReq of req.secondaryRequests) {
+                    for (const secondaryReq of pendingSecondaryRequests) {
                         delete next[secondaryReq.secondaryParam];
                     }
                     for (const entry of responses) {
@@ -873,6 +934,7 @@ export function usePianoRollData(args: {
                     // 一个 —— 若放它落地，清空过的 state 会被旧曲线重新填满，闪动
                     // 依旧。因此这里再比一次参数。
                     if (req.param !== currentParamRef.current) return;
+                    if (scope !== currentScopeRef.current) return;
                     if (!res?.ok) {
                         if (debug) {
                             frontendLog("debug", "[PianoRollData] paramFrames not ok", {
@@ -961,7 +1023,7 @@ export function usePianoRollData(args: {
                         const retryKey = `${fpKey}|${fpMs}`;
                         if (!fpRetryRef.current.has(retryKey)) {
                             fpRetryRef.current.add(retryKey);
-                            void Promise.resolve().then(() => refreshVisible());
+                            void Promise.resolve().then(() => refreshVisibleRef.current());
                         }
                     }
                 } catch {
@@ -974,18 +1036,24 @@ export function usePianoRollData(args: {
                     // 在飞期间被合并掉的那次：现在补发一次（只补一次）。
                     if (pendingParamRefetchRef.current) {
                         pendingParamRefetchRef.current = false;
-                        void Promise.resolve().then(() => refreshVisible());
+                        // 必须走**最新**闭包：发起请求时的 trackId / 视口可能已经
+                        // 变了（切轨 / 缩放），复用旧闭包会把别的轨道的曲线取回来。
+                        void Promise.resolve().then(() => refreshVisibleRef.current());
                     }
                 }
             })();
         }
     }
 
+    // 尾随补取 / 重试一律读最新闭包（见 `refreshVisibleRef` 的说明）。
+    refreshVisibleRef.current = refreshVisible;
+
     async function refreshNow() {
         const req = computeVisibleRequest();
         if (!req) return;
 
-        const { debug, trackId, paramKey, startFrame, frameCount, stride, fpMs, fpKey } = req;
+        const { debug, trackId, paramKey, scope, startFrame, frameCount, stride, fpMs, fpKey } =
+            req;
 
         setIsRefreshing(true);
         const reqId = ++fetchReqIdRef.current;
@@ -1082,8 +1150,10 @@ export function usePianoRollData(args: {
             ]);
 
             if (fetchReqIdRef.current !== reqId) return;
-            // 参数已被切换：这份曲线属于上一个参数，不得落进 state（同 refreshVisible）。
+            // 参数 / 轨道已被切换：这份曲线属于上一个画面，不得落进 state
+            // （同 refreshVisible）。
             if (req.param !== currentParamRef.current) return;
+            if (scope !== currentScopeRef.current) return;
 
             if (shouldFetchParam && paramRes?.ok) {
                 const payload = paramRes as ParamFramesPayload;
@@ -1125,7 +1195,7 @@ export function usePianoRollData(args: {
                     const retryKey = `${fpKey}|${fpMs}`;
                     if (!fpRetryRef.current.has(retryKey)) {
                         fpRetryRef.current.add(retryKey);
-                        void Promise.resolve().then(() => refreshNow());
+                        void Promise.resolve().then(() => refreshNowRef.current());
                     }
                 }
             } else if (shouldFetchParam && debug) {
@@ -1166,6 +1236,8 @@ export function usePianoRollData(args: {
             invalidate();
         }
     }
+
+    refreshNowRef.current = refreshNow;
 
     async function refreshSecondaryNow() {
         const req = computeVisibleRequest();
@@ -1262,6 +1334,9 @@ export function usePianoRollData(args: {
                       )
                     : Promise.resolve([]),
             ]);
+            // 轨道 / 参数已切换：这份副参数与参考曲线属于上一个画面，整体丢弃。
+            if (req.param !== currentParamRef.current) return;
+            if (req.scope !== currentScopeRef.current) return;
             if (secondaryFetchReqIdRef.current === secReqId) {
                 setSecondaryParamViews((prev) => {
                     const next = { ...prev };

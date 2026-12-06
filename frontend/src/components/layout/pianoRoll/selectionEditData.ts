@@ -428,7 +428,7 @@ export async function uploadFullResCurve(args: {
     for (let offset = 0; offset < totalFrames; offset += CHUNK_FRAMES) {
         const count = Math.min(CHUNK_FRAMES, totalFrames - offset);
         const chunk = values.slice(offset, offset + count);
-        await paramsApi.setParamFrames(
+        const result = await paramsApi.setParamFrames(
             trackId,
             param,
             startFrame + offset,
@@ -437,6 +437,9 @@ export async function uploadFullResCurve(args: {
             // 整段都是"改动集合"：块内每一帧都是显式编辑。
             new Array<boolean>(chunk.length).fill(true),
         );
+        // 与 `uploadFullResCurveSegments` 同一口径：业务回包 `ok:false` 是失败，
+        // 不检查会让调用方把"从未落库"的曲线当成成功提交。
+        if (!result?.ok) throw new Error("Failed to write full-resolution parameter curve");
         isFirstChunk = false;
         done += count;
         onProgress?.(done, totalFrames);
