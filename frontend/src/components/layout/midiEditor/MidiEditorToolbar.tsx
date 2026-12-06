@@ -3,14 +3,21 @@
  *
  * # 与项目其余工具条同一套按钮
  *
- * 网格 / 默认长度是**选择器**（`AppSelect`），其余是 `AppIconButton`：
- * 图标 + tooltip + 右侧菜单小三角，与参数编辑器逐像素同构。不在工具条里放
- * 可见的名词标签 —— 32px 的行高不属于表单，名词只进 tooltip / aria-label。
+ * 两类控件，两条规则：
+ *
+ * | 类别 | 规则 |
+ * |---|---|
+ * | **选择器 / 字段**（`AppSelect` / 原长） | 名词 + 值并排，名词用 `hs-type-muted`。用户必须能直接读出"这是什么"，而不是悬停才知道。 |
+ * | **图标按钮**（`AppIconButton` / `TransportIconButton`） | 只有图标与 tooltip。32px 的行里放不下它们的名字，也不该放。 |
+ *
+ * 这条区分是本轮修的：旧实现把"图标按钮不要文字"错误地推广到了 ComboBox，
+ * 于是「默认长度」只有 `1/16` 一个值、没有任何名词 —— 用户只能靠悬停猜它是什么。
+ * 项目里的范例是 `ToolbarStrip` 的 `<span className="hs-type-muted">网格:</span>`。
  *
  * # 右上角零文本
  *
- * 读数与状态片都不在工具条上：状态移到画布左下角的 `MidiStatusLine`，读数删除。
- * 右端只剩「⋯」这一个图标入口。
+ * 读数与状态都不在工具条上：状态属于**应用底部状态栏**（面板里没有常驻状态条），
+ * 读数删除。右端只剩「⋯」这一个图标入口。
  *
  * # 让位：与参数编辑器同一台 gauge
  *
@@ -57,6 +64,7 @@ import { ToolbarSlot } from "../shared/ToolbarSlot";
 import { useToolbarOverflowTier } from "../shared/useToolbarOverflowTier";
 import { TransportIconButton } from "../transport/TransportIconButton";
 import { MIDI_GRID_SIZE_CHOICES } from "../../../features/midiEditor/settings";
+import { noteContentEndSec } from "../../../features/midiEditor/takeLength";
 import { midiLaneLabel } from "../../../features/midiEditor/labels";
 import {
     MIDI_CHANNEL_ALL,
@@ -67,6 +75,7 @@ import { buildMidiLaneStackMenu } from "./midiLaneMenu";
 import { midiChannelMenuItems } from "./midiChannelMenu";
 import { MidiSnapMenu } from "./MidiSnapMenu";
 import { MidiSourceMenu } from "./MidiSourceMenu";
+import { MidiTakeLengthControl } from "./MidiTakeLengthControl";
 import { MidiSettingsMenu } from "./MidiSettingsMenu";
 import { MIDI_TOOLBAR_MAX_TIER, MIDI_TOOLBAR_TIERS } from "./midiToolbarSlots";
 import { dispatchTransportAction } from "./midiTransport";
@@ -86,6 +95,14 @@ export function MidiEditorToolbar({
 }) {
     const { t, tVars } = shell;
     const dpr = useDevicePixelRatio();
+    /*
+     * 内容末端：原长编辑器的「收口到内容」目标。
+     *
+     * 【为什么读 shell.notes 而不是 roll】工具条只拿得到 shell / toolbar 两个门面；
+     * `shell.notes` 与卷帘读到的是同一份 confirmed 表（`displayNotes` 的最后一层），
+     * 因此这里算出的末端与画布上看到的最后一条音符完全一致。
+     */
+    const contentEndSec = React.useMemo(() => noteContentEndSec(shell.notes), [shell.notes]);
 
     const rowRef = React.useRef<HTMLDivElement | null>(null);
     const tier = useToolbarOverflowTier(rowRef, MIDI_TOOLBAR_MAX_TIER);
@@ -400,13 +417,17 @@ export function MidiEditorToolbar({
                 </ToolbarSlot>
 
                 <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.grid} tier={tier}>
-                    <Box
+                    <Flex
+                        align="center"
+                        gap={EDITOR_TOOLBAR_GAP}
                         style={{ flex: "0 0 auto" }}
                         data-toolbar-control="midiGrid"
                         data-tooltip={
                             toolbar.followArrangeGrid ? t("midi_settings_follow_grid") : undefined
                         }
                     >
+                        {/* 名词在行内，不靠悬停（S-12）。 */}
+                        <span className="hs-type-muted">{t("midi_toolbar_grid")}:</span>
                         <AppSelect
                             value={toolbar.grid}
                             onValueChange={(value) => runCommand("setGrid", value)}
@@ -426,7 +447,7 @@ export function MidiEditorToolbar({
                              */
                             disabled={toolbar.followArrangeGrid}
                         />
-                    </Box>
+                    </Flex>
                 </ToolbarSlot>
 
                 {/*
@@ -437,11 +458,13 @@ export function MidiEditorToolbar({
                  * 对话框、改一次网格却只要点一下。让位时两枚一起走，收容在「⋯」里。
                  */}
                 <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.noteLength} tier={tier}>
-                    <Box
+                    <Flex
+                        align="center"
+                        gap={EDITOR_TOOLBAR_GAP}
                         style={{ flex: "0 0 auto" }}
                         data-toolbar-control="midiNoteLength"
-                        data-tooltip={t("midi_settings_note_length")}
                     >
+                        <span className="hs-type-muted">{t("midi_settings_note_length")}:</span>
                         <AppSelect
                             value={toolbar.midiSettings.noteLength}
                             onValueChange={(value) =>
@@ -458,7 +481,16 @@ export function MidiEditorToolbar({
                             density="compact"
                             minWidth={64}
                         />
-                    </Box>
+                    </Flex>
+                </ToolbarSlot>
+
+                {/*
+                 * 原长（take 的内容长度 / 循环周期）：与默认长度同档让位 —— 两者
+                 * 都是"时间值"字段，一起走一起留，用户不会看到半排时值字段。
+                 * 窄面板下仍可从「⋯」里的原长命令收口。
+                 */}
+                <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.noteLength} tier={tier}>
+                    <MidiTakeLengthControl toolbar={toolbar} contentEndSec={contentEndSec} />
                 </ToolbarSlot>
 
                 <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.snap} tier={tier}>

@@ -34,6 +34,7 @@ import type { AppDispatch } from "../../../app/store";
 import { fetchTimeline } from "../../../features/session/sessionSlice";
 import { paramsApi } from "../../../services/api/params";
 import { frontendLog } from "../../../services/frontendLog";
+import { notifyPanel } from "../../../utils/appNoticeBus";
 import {
     normalizeMidiTakeSnapshot,
     type MidiEditOp,
@@ -231,6 +232,12 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
     const showError = React.useCallback((text: string, detail = "") => {
         setError(text);
         setErrorDetail(detail);
+        /*
+         * 错误同时写进**应用底部状态栏**：面板里没有状态条了（见
+         * `utils/appNoticeBus`）。`holdMs: 0` = 不自动消失 —— 一条失败不该在
+         * 用户还没读完时自己消失；下一次成功动作会覆盖它。
+         */
+        notifyPanel(text, { tone: "danger", holdMs: 0, detail });
     }, []);
 
     /**
@@ -253,6 +260,8 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
         setNotice(text);
         if (noticeTimerRef.current != null) window.clearTimeout(noticeTimerRef.current);
         noticeTimerRef.current = window.setTimeout(() => setNotice(""), 2400);
+        // 同一句话也进应用状态栏：面板内不再有常驻状态片。
+        notifyPanel(text, { holdMs: 4000 });
     }, []);
 
     /**

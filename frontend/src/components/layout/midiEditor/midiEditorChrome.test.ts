@@ -1299,12 +1299,24 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(matrix).toContain("midiChannelBit");
     });
 
-    it("★ 状态只有一处：工具条零文本，左下角状态行是唯一消费者", () => {
-        const toolbar = midiSource("MidiEditorToolbar.tsx");
-        expect(toolbar).not.toContain("<AppStatusChip");
-        expect(toolbar).not.toContain("collectStatuses");
-        expect(midiSource("MidiStatusLine.tsx")).toContain("collectMidiStatuses");
-        expect(midiSource("midiStatus.ts")).toContain("export function collectMidiStatuses");
+    it("G-NO-PANEL-STATUS：MIDI 面板里没有常驻状态（状态属于应用底部状态栏）", () => {
+        /*
+         * 旧实现把错误 / 只读 / 隐藏通道 / 来源 / 草稿五类结论塞进左下角一片
+         * `MidiStatusLine`，而且只显示**第一条**。它与应用底部状态栏重复，又长期
+         * 占着画布的一角（面板 220px 高时，那一角就是一条音符）。
+         *
+         * 现在：面板里没有任何状态 chrome；notice / error 走 `utils/appNoticeBus`。
+         */
+        expect(() => midiSource("MidiStatusLine.tsx")).toThrow();
+        expect(() => midiSource("midiStatus.ts")).toThrow();
+        for (const name of midiProductFiles()) {
+            const code = stripSourceComments(midiSource(name));
+            expect(code, name + " 又挂了一片面板状态").not.toContain("MidiStatusLine");
+            expect(code, name + " 又收集了一遍面板状态").not.toContain("collectMidiStatuses");
+            expect(code, name + " 又写了空画布提示").not.toContain("midi_canvas_empty_hint");
+        }
+        // 提示的唯一出口是应用状态栏的总线。
+        expect(stripSourceComments(midiSource("useMidiTakeSession.ts"))).toContain("notifyPanel(");
     });
 
     it("★ 编辑菜单不再有 MIDI 段", () => {
@@ -1424,21 +1436,46 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
      * 这两条门禁钉的是形状：MIDI 目录里不许再**构造** `set_length`，边界也不许
      * 再从 take 里取。
      */
-    it("G-NO-SET-LENGTH：MIDI 目录里不再构造 set_length", () => {
+    it("G-TAKE-LENGTH-SINGLE-WRITE：原长只有一个写入口", () => {
+        /*
+         * `set_length` 写的是 `MidiTakeData.length_sec`（内容长度 / 循环周期），
+         * 与 `clip.length_sec`（放置长度）无关。上一轮为了堵住"用 MIDI 补丁改片段
+         * 长度"把它整条禁掉，代价是原长再也没有写入口 —— 用户只能看着它，改不了。
+         *
+         * 现在它回来了，但只允许出现在**一个**函数里：`commitTakeLength`。
+         * 两处各自拼补丁，迟早会有一处忘记走 `resolveTakeLength`。
+         */
         const offenders: string[] = [];
         for (const name of midiProductFiles()) {
             const code = stripSourceComments(midiSource(name));
-            if (code.includes('type: "set_length"')) offenders.push(name);
+            if (!code.includes('type: "set_length"')) continue;
+            if (name !== "midiCommandActions.ts") offenders.push(name);
         }
-        expect(offenders, "片段长度是 clip 的属性，不再走 MIDI 的内容长度补丁").toEqual([]);
-        // 变体仍然存在于共享类型里（旧撤销记录要能反序列化），只是没人再发它。
+        expect(offenders, "原长只能由 commitTakeLength 写入").toEqual([]);
+
+        const commands = stripSourceComments(midiSource("midiCommandActions.ts"));
+        const at = commands.indexOf("export function commitTakeLength(");
+        expect(at, "找不到原长写入口").toBeGreaterThan(-1);
+        const body = commands.slice(at, at + 1600);
+        expect(body).toContain('type: "set_length"');
+        expect(body).toContain("resolveTakeLength(");
+        // 原长不是片段长度：MIDI 目录不得去写 clip。
+        for (const name of midiProductFiles()) {
+            expect(stripSourceComments(midiSource(name)), name + " 直接改片段长度").not.toContain(
+                "setClipStateRemote(",
+            );
+        }
+        // 变体仍然存在于共享类型里（旧撤销记录要能反序列化）。
         expect(source(join("features", "midiEditor", "types.ts"))).toContain('type: "set_length"');
     });
 
-    it("G-TAKE-SURFACE：编辑器不再暴露片段长度 / 末端把手", () => {
+    it("G-CANVAS-NOT-ITEM：画布域来自 take / 工程 / 草稿，不是片段窗口", () => {
         const derived = stripSourceComments(midiSource("useMidiEditorDerived.ts"));
-        expect(derived).not.toContain("projectLengthSec");
-        expect(derived).not.toContain("itemTarget");
+        // 画布必须比 take 宽：工程末端是"接着往后写"的下界之一。
+        expect(derived).toContain("projectLengthSec");
+        expect(derived).toContain("canvasLengthSec");
+        // 但片段窗口仍然不得进来（那是放置语义）。
+        expect(derived).not.toContain("itemWindow");
         const target = stripSourceComments(midiSource("midiItemTarget.ts"));
         expect(target).toContain("clip.lengthSec");
         expect(target).toContain("MIDI_DRAFT_ITEM_BARS");
@@ -1520,8 +1557,10 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         // 草稿原点参与源域 → 工程域映射。
         expect(stripSourceComments(midiSource("midiSeekTarget.ts"))).toContain("draftStartSec");
         expect(midiSource("useMidiEditorModel.ts")).toContain("readDraftStartSec");
-        // 空态状态行说"草稿"，不说"未选择"。
-        expect(midiSource("midiStatus.ts")).toContain("midi_draft_item");
+        // 空画布没有任何居中说明（旧的那句「双击添加音符」本身就是错的）。
+        for (const name of midiProductFiles()) {
+            expect(stripSourceComments(midiSource(name))).not.toContain("midi_canvas_empty_hint");
+        }
     });
 
     /*
@@ -1634,11 +1673,15 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         // 命令层收的是**已经算好的**边界（模型里过一次 resolveTakeExtent），
         // 而且夹取只发生在漏斗里：插入走"放不下就丢"，变换走"钉进编辑域"。
         const commands = stripSourceComments(midiSource("midiCommandActions.ts"));
-        expect(commands).toContain("itemBounds");
+        expect(commands).toContain("editBounds");
         expect(commands).toContain("pinNotesAt(");
         expect(commands).toContain("clampNotesToBounds(");
+        /*
+         * 【编辑域 = 画布域】模型不再从 take 范围算编辑域：原长是内容事实，
+         * 拿它当手势的墙会让"空 take 的 1 秒最小值"限制用户画第一枚音符。
+         */
         expect(stripSourceComments(midiSource("useMidiEditorModel.ts"))).toContain(
-            "resolveTakeExtent(",
+            "endSec: canvasLengthSec",
         );
         // 画新音符与手势预览必须收同一个边界：两处各读一个（窗口 / 编辑域）就会
         // 出现"双击画不进、拖画得进"这种只有一半能用的入口。
@@ -1648,7 +1691,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         );
         expect(createNoteAt, "createNoteAt 没找到").not.toBe("");
         expect(createNoteAt, "新建音符又按片段窗口截断了").not.toContain("itemWindow.sourceEndSec");
-        expect(createNoteAt, "新建音符必须收编辑域").toContain("itemBounds.endSec");
+        expect(createNoteAt, "新建音符必须收编辑域").toContain("editBounds.endSec");
         expect(stripSourceComments(midiSource("MidiEditorArea.tsx"))).not.toContain(
             "readItemWindow",
         );
@@ -2338,13 +2381,15 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
         const extent = stripSourceComments(source(join("features", "midiEditor", "takeExtent.ts")));
         expect(extent, "takeExtent 又开始读片段窗口了").not.toContain("MidiItemWindow");
         expect(extent).toContain("resolveTakeExtent(");
-        for (const name of ["useMidiEditorDerived.ts", "useMidiEditorModel.ts"]) {
-            const code = stripSourceComments(midiSource(name));
-            const at = code.indexOf("resolveTakeExtent({");
-            expect(at, name + " 没有解析画布域").toBeGreaterThan(-1);
-            // 调用点与它后面紧随的依赖表里都不许出现窗口。
-            expect(code.slice(at, at + 260), name + " 又给画布喂了窗口").not.toContain("window:");
-        }
+        const derivedCode = stripSourceComments(midiSource("useMidiEditorDerived.ts"));
+        const at = derivedCode.indexOf("resolveTakeExtent({");
+        expect(at, "useMidiEditorDerived 没有解析画布域").toBeGreaterThan(-1);
+        // 调用点与它后面紧随的依赖表里都不许出现窗口。
+        expect(derivedCode.slice(at, at + 260), "又给画布喂了窗口").not.toContain("window:");
+        // 模型不再自己解析 take 范围：编辑域 = 画布域（见 G-ONE-WINDOW）。
+        expect(stripSourceComments(midiSource("useMidiEditorModel.ts"))).not.toContain(
+            "resolveTakeExtent(",
+        );
         // 悬停读数只说音符自己的事实。
         expect(stripSourceComments(midiSource("useMidiEditorHover.ts"))).not.toContain(
             "itemWindow",
@@ -2477,9 +2522,8 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
         const toolbar = stripSourceComments(midiSource("MidiEditorToolbar.tsx"));
         expect(toolbar).not.toContain("midi_note_count");
         expect(toolbar).not.toContain("data-hs-midi-selection-readout");
-        const status = stripSourceComments(midiSource("MidiStatusLine.tsx"));
-        expect(status).toContain("collectMidiStatuses");
-        expect(status).not.toContain("midi_note_count");
+        // 状态行整条消失：读数与状态都不在面板里。
+        expect(() => midiSource("MidiStatusLine.tsx")).toThrow();
     });
 
     it("G-EDITOR-NAMES-PAIRED：两个编辑器的名字成对（S-13）", () => {
@@ -2592,19 +2636,69 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
 });
 
 describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板手势", () => {
-    it("G-TOOLBAR-PROJECT-BUTTONS：工具条只用项目标准按钮，没有可见文字标签", () => {
+    it("G-TOOLBAR-SELECT-LABELS：选择器必须有可见名词，图标按钮仍然只有 tooltip", () => {
+        /*
+         * 上一轮把"图标按钮不要文字"错误地推广到了 ComboBox：网格与默认长度只剩
+         * 一个值（`1/16`），没有任何名词，用户只能靠悬停猜它是什么。
+         *
+         * 现在两类控件两条规则：
+         * - 选择器 / 字段：`hs-type-muted` 名词 + 值并排；
+         * - 图标按钮：只有图标与 tooltip。
+         */
         const toolbar = stripSourceComments(midiSource("MidiEditorToolbar.tsx"));
-        // 选择器仍是 AppSelect（网格 / 默认长度），其余是 AppIconButton。
         expect(toolbar).toContain("<AppSelect");
         expect(toolbar).toContain("<AppIconButton");
         expect(toolbar).toContain('emphasis="accent"');
         expect(toolbar).not.toContain("<ToolbarField");
         expect(toolbar).not.toContain("<ToolbarOptionButton");
-        expect(toolbar).not.toContain("hs-type-muted");
         expect(toolbar).not.toContain("MidiSelectionReadout");
-        // 两个选择器仍然带 tooltip / aria-label，不靠可见名词。
+        // 三个选择器 / 字段都带可见名词（原长字段在自己的组件里，同样是行内名词）。
+        const takeLength = stripSourceComments(midiSource("MidiTakeLengthControl.tsx"));
+        expect(takeLength).toContain("hs-type-muted");
+        expect(
+            (toolbar.match(/hs-type-muted/g)?.length ?? 0) +
+                (takeLength.match(/hs-type-muted/g)?.length ?? 0),
+        ).toBeGreaterThanOrEqual(3);
         expect(toolbar).toContain('data-toolbar-control="midiGrid"');
         expect(toolbar).toContain('data-toolbar-control="midiNoteLength"');
+        expect(takeLength).toContain('data-toolbar-control="midiTakeLength"');
+        // 图标按钮仍然不带可见文字：`AppIconButton` 的 label 只在 tooltip / aria。
+        for (const control of ["midiLane", "midiPreview", "midiChannelFilter", "midiSettings"]) {
+            expect(toolbar, control + " 缺了标准图标按钮").toContain(control);
+        }
+        // 吸附 / 音高来源是自带菜单的图标按钮组件（同样只有 tooltip）。
+        expect(toolbar).toContain("<MidiSnapMenu");
+        expect(toolbar).toContain("<MidiPitchSourceButton");
+    });
+
+    it("G-LANE-NO-MIN-ROLL：行高预算不再保留卷帘最小高", () => {
+        /*
+         * 旧实现扣掉 160px 留给卷帘，于是 220px 的面板只剩约 60px 给整栈控制器行：
+         * 用户想把力度行拖高，手柄却在中途停住，而屏幕上明明还有空间。
+         *
+         * 现在唯一的限制是面板的物理高度（否则左右两列会错位）；单行上限 320 仍在。
+         */
+        const lanes = stripSourceComments(source(join("features", "midiEditor", "lanes.ts")));
+        expect(lanes).not.toContain("minRollPx");
+        expect(lanes).toContain(
+            "export function midiLaneHeightBudget(panelHeightPx: number, chromePx: number)",
+        );
+        const label = stripSourceComments(midiSource("MidiLaneLabel.tsx"));
+        expect(label).toContain("max={MIDI_LANE_HEIGHT.max}");
+        expect(label).not.toContain("maxStackPx");
+    });
+
+    it("G-PARAM-ALL-MIDI：参数编辑器映射全部 MIDI 片段", () => {
+        const canvas = stripSourceComments(
+            source(join("components", "layout", "pianoRoll", "MidiNotePreviewCanvas.tsx")),
+        );
+        expect(canvas).not.toContain("rootTrackId");
+        expect(canvas).not.toContain("previewScope");
+        expect(canvas).toContain("MAX_PARAM_MIDI_CLIPS");
+        const settings = stripSourceComments(source(join("features", "midiEditor", "settings.ts")));
+        expect(settings).not.toContain("previewScope");
+        // 焦点仍然被传进来（它只决定浓度与绘制顺序）。
+        expect(canvas).toContain("focusedClipId");
     });
 
     it("G-DRAW-NO-VERTICAL-SCROLL：绘制手势只有水平轴", () => {

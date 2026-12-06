@@ -9,6 +9,7 @@ import { configureStore } from "@reduxjs/toolkit";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import sessionReducer from "../../../features/session/sessionSlice";
+import keybindingsReducer from "../../../features/keybindings/keybindingsSlice";
 import { enUS } from "../../../i18n/en-US";
 import { I18nProvider } from "../../../i18n/I18nProvider";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
@@ -99,6 +100,9 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
         locateClipStart: vi.fn(),
         selectedCount: 0,
         selectedNotes: [] as unknown[],
+        notes: [] as unknown[],
+        takeLengthSec: 8,
+        commitTakeLength: vi.fn(),
         noteCount: 8,
         readoutPosition: (sec: number) => sec.toFixed(2) + "s",
         readoutDuration: (sec: number) => sec.toFixed(2) + "s",
@@ -113,7 +117,7 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
     return { ...base, ...overrides } as unknown as ToolbarHarness;
 }
 
-const store = configureStore({ reducer: { session: sessionReducer } });
+const store = configureStore({ reducer: { session: sessionReducer, keybindings: keybindingsReducer } });
 let host: HTMLDivElement;
 let root: Root;
 
@@ -151,16 +155,36 @@ function byControl(control: string): HTMLElement | null {
     return host.querySelector<HTMLElement>('[data-toolbar-control="' + control + '"]');
 }
 
-test("网格与默认长度是标准下拉，不再有可见名词标签", async () => {
+test("网格 / 默认长度 / 原长都有可见名词（选择器必须能被直接读出来）", async () => {
     await mount(makeModel());
     const text = host.textContent ?? "";
-    expect(text).not.toContain("Grid:");
-    expect(text).not.toContain("Default length:");
-    expect(byControl("midiGrid")?.querySelector(".hs-type-muted")).toBeNull();
-    expect(byControl("midiNoteLength")?.querySelector(".hs-type-muted")).toBeNull();
-    // 语义没有丢：名词进 aria-label。
+    expect(text).toContain(enUS.midi_toolbar_grid + ":");
+    expect(text).toContain(enUS.midi_settings_note_length + ":");
+    expect(text).toContain(enUS.midi_take_length + ":");
+    expect(byControl("midiGrid")?.querySelector(".hs-type-muted")?.textContent).toContain(
+        enUS.midi_toolbar_grid,
+    );
+    expect(byControl("midiNoteLength")?.querySelector(".hs-type-muted")?.textContent).toContain(
+        enUS.midi_settings_note_length,
+    );
+    // 读屏仍然要拿到完整名词。
     expect(byControl("midiGrid")?.querySelector("[aria-label]")).not.toBeNull();
     expect(byControl("midiNoteLength")?.querySelector("[aria-label]")).not.toBeNull();
+});
+
+test("原长字段显示当前原长，并可打开编辑器", async () => {
+    const commitTakeLength = vi.fn();
+    await mount(makeModel({ takeLengthSec: 12.5, commitTakeLength }));
+    const field = byControl("midiTakeLength");
+    expect(field).not.toBeNull();
+    expect(field!.textContent ?? "").toContain("12.50s");
+    const button = field!.querySelector("button");
+    expect(button).not.toBeNull();
+    await act(async () => {
+        button!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    // 编辑器打开：出现「收口到内容」。
+    expect(document.body.textContent ?? "").toContain(enUS.midi_take_length_to_content);
 });
 
 test("右上角没有任何文本 / 读数 / 状态片", async () => {

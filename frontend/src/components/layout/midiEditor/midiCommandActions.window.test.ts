@@ -74,7 +74,7 @@ function harness(initial: readonly MidiNote[], bounds: MidiItemBounds = BOUNDS):
         },
         grid: GRID,
         itemWindow: WINDOW,
-        itemBounds: bounds,
+        editBounds: bounds,
         showNotice: (text: string) => notices.push(text),
         t: (key: string) => key,
     } as unknown as MidiCommandContext;

@@ -11,7 +11,6 @@ import {
     DEFAULT_MIDI_EDITOR_SETTINGS,
     MIDI_ITEM_LENGTH,
     clampMidiItemLength,
-    isPreviewScope,
     normalizeMidiEditorSettings,
     readMidiEditorSettings,
 } from "./settings";
@@ -20,25 +19,6 @@ describe("normalizeMidiEditorSettings", () => {
     it("空载荷 = 出厂默认值", () => {
         expect(readMidiEditorSettings(null)).toEqual(DEFAULT_MIDI_EDITOR_SETTINGS);
         expect(readMidiEditorSettings({})).toEqual(DEFAULT_MIDI_EDITOR_SETTINGS);
-    });
-
-    it("previewScope 只接受 focused / track，其余一律退回 base（D-13）", () => {
-        expect(isPreviewScope("focused")).toBe(true);
-        expect(isPreviewScope("track")).toBe(true);
-        expect(isPreviewScope("all")).toBe(false);
-        expect(isPreviewScope(undefined)).toBe(false);
-        expect(isPreviewScope(1)).toBe(false);
-
-        expect(
-            normalizeMidiEditorSettings(DEFAULT_MIDI_EDITOR_SETTINGS, { previewScope: "track" })
-                .previewScope,
-        ).toBe("track");
-        // 坏值不得穿透：旧版本 / 手改过的 JSON 里什么都可能有。
-        expect(
-            normalizeMidiEditorSettings(DEFAULT_MIDI_EDITOR_SETTINGS, {
-                previewScope: "everything",
-            } as never).previewScope,
-        ).toBe(DEFAULT_MIDI_EDITOR_SETTINGS.previewScope);
     });
 
     it("previewFollowsChannelFilter 缺省为 true，且只认布尔（N-01）", () => {
@@ -56,11 +36,19 @@ describe("normalizeMidiEditorSettings", () => {
     });
 
     it("局部补丁只改给出的字段，其余沿用 base", () => {
-        const base = { ...DEFAULT_MIDI_EDITOR_SETTINGS, previewScope: "track" as const };
+        const base = { ...DEFAULT_MIDI_EDITOR_SETTINGS, showGhosts: true };
         const next = normalizeMidiEditorSettings(base, { previewFollowsChannelFilter: false });
-        expect(next.previewScope).toBe("track");
+        expect(next.showGhosts).toBe(true);
         expect(next.previewFollowsChannelFilter).toBe(false);
         expect(next.grid).toBe(base.grid);
+    });
+
+    it("旧载荷里的 previewScope 被忽略（参数编辑器改为映射全部 MIDI）", () => {
+        // 字段已经不存在；读到它既不能崩，也不能把它带回状态里。
+        const next = normalizeMidiEditorSettings(DEFAULT_MIDI_EDITOR_SETTINGS, {
+            previewScope: "track",
+        } as never);
+        expect("previewScope" in next).toBe(false);
     });
 });
 describe("clampMidiItemLength", () => {

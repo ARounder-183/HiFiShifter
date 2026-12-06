@@ -16,6 +16,7 @@ import { configureStore } from "@reduxjs/toolkit";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import sessionReducer from "../../../features/session/sessionSlice";
+import keybindingsReducer from "../../../features/keybindings/keybindingsSlice";
 import { enUS } from "../../../i18n/en-US";
 import { I18nProvider } from "../../../i18n/I18nProvider";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
@@ -95,6 +96,9 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
         patchPreview: vi.fn(),
         selectedCount: 0,
         selectedNotes: [] as unknown[],
+        notes: [] as unknown[],
+        takeLengthSec: 8,
+        commitTakeLength: vi.fn(),
         noteCount: 0,
         readoutPosition: (sec: number) => sec.toFixed(2) + "s",
         readoutDuration: (sec: number) => sec.toFixed(2) + "s",
@@ -111,7 +115,7 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
     return { ...base, ...overrides } as unknown as ToolbarHarness;
 }
 
-const store = configureStore({ reducer: { session: sessionReducer } });
+const store = configureStore({ reducer: { session: sessionReducer, keybindings: keybindingsReducer } });
 
 let host: HTMLDivElement;
 let root: Root;

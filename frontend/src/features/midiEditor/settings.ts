@@ -35,18 +35,6 @@ import {
     type MidiLaneSpec,
 } from "./lanes";
 
-/**
- * 参数编辑器背景层画**哪些** MIDI 片段（D-13）。
- *
- * - `focused`：只画焦点片段 —— 参数编辑器的主题是"这一段音频"，邻居是噪声；
- * - `track`：整条 root track 都画，非焦点片段压到 `paramNeighbour` 浓度 —— 给
- *   需要"看着整轨上下文调这一句"的人。
- *
- * 【为什么默认 focused】旧实现把整轨都按同一浓度画出来，焦点片段被淹没在邻居里；
- * "我正在改哪一条"必须是第一眼可读的。要看全轨是一个显式选择，不是默认。
- */
-export type MidiPreviewScope = "focused" | "track";
-
 /** MIDI 编辑器自己的设置片（持久化到 UI 设置）。 */
 export interface MidiEditorSettings {
     /** 显示网格 / 吸附划分。 */
@@ -169,10 +157,6 @@ export interface MidiEditorSettings {
      */
     visibleChannels: number;
     /**
-     * 参数编辑器背景层画哪些片段（D-13）。见 {@link MidiPreviewScope}。
-     */
-    previewScope: MidiPreviewScope;
-    /**
      * 参数编辑器的预览是否跟随 {@link visibleChannels}（N-01）。
      *
      * 【为什么是一个开关】"我把弦乐藏了"是**编辑器**里的意图：背景层若照样画它们，
@@ -243,7 +227,6 @@ export const DEFAULT_MIDI_EDITOR_SETTINGS: MidiEditorSettings = {
     showNoteLength: true,
     channelMask: 0xffff,
     visibleChannels: 0xffff,
-    previewScope: "focused",
     previewFollowsChannelFilter: true,
     snapTargets: DEFAULT_MIDI_SNAP_TARGETS,
 };
@@ -251,16 +234,6 @@ export const DEFAULT_MIDI_EDITOR_SETTINGS: MidiEditorSettings = {
 /** 合法的网格划分（与 session 同一份词表，避免两处枚举漂移）。 */
 export function isGridSize(value: unknown): value is GridSize {
     return typeof value === "string" && VALID_GRID_SIZES.has(value as GridSize);
-}
-
-/**
- * 合法的预览作用域。
- *
- * 【为什么要一个判定函数】设置载荷来自磁盘，任何字段都可能是旧类型 / 手改过的值。
- * 逐字段收敛让"读到一份坏设置"退化成默认值，而不是让渲染期拿到一个不存在的模式。
- */
-export function isPreviewScope(value: unknown): value is MidiPreviewScope {
-    return value === "focused" || value === "track";
 }
 
 function clampInt(value: unknown, fallback: number, min: number, max: number): number {
@@ -314,7 +287,6 @@ export function normalizeMidiEditorSettings(
         showNoteLength: bool(input.showNoteLength, base.showNoteLength),
         channelMask: clampMask(input.channelMask, base.channelMask),
         visibleChannels: clampMask(input.visibleChannels, base.visibleChannels),
-        previewScope: isPreviewScope(input.previewScope) ? input.previewScope : base.previewScope,
         previewFollowsChannelFilter: bool(
             input.previewFollowsChannelFilter,
             base.previewFollowsChannelFilter,

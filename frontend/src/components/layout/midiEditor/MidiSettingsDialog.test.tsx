@@ -232,32 +232,20 @@ test("点可见矩阵里的通道立刻 patch visibleChannels", async () => {
 });
 
 /*
- * 参数编辑器预览（D-13 / N-01）：**有字段就必须有入口**。
+ * 参数编辑器预览（N-01）：**有字段就必须有入口**。
  *
- * 这两项此前只存在于"计划里"：`previewScope` 与 `previewFollowsChannelFilter`
- * 如果只写进设置片而没有 UI，等于永远停在出厂值 —— 正是本文件头注说的那种缺陷。
+ * 【为什么"显示片段"下拉没了】参数编辑器现在映射工程里的**全部** MIDI 片段，
+ * 片段范围不再是一个用户可选项（见 `MidiNotePreviewCanvas`）。留下的两项都不是
+ * "片段范围"：跟随开关决定通道掩码要不要跟过来，总开关决定这一层画不画。
  */
-test("参数编辑器预览一节：作用域下拉与跟随通道开关都在", async () => {
+test("参数编辑器预览一节：只剩跟随通道与总开关，没有作用域下拉", async () => {
     await mountDialog(makeProps());
     const text = document.body.textContent ?? "";
     expect(text).toContain("midi_settings_section_preview");
-    expect(text).toContain("midi_settings_preview_scope");
     expect(text).toContain("midi_settings_preview_follow_channels");
-});
-
-test("作用域下拉显示的是设置里的当前值（不是硬编码默认值）", async () => {
-    await mountDialog(
-        makeProps({
-            settings: { ...DEFAULT_MIDI_EDITOR_SETTINGS, previewScope: "track" },
-        }),
-    );
-    // 对话框里不止一个下拉（默认通道、音符长度…）：按"当前值"认出作用域那一个。
-    const triggers = Array.from(document.body.querySelectorAll<HTMLElement>('[role="combobox"]'));
-    const scoped = triggers.filter((node) =>
-        (node.textContent ?? "").includes("midi_settings_preview_scope_"),
-    );
-    expect(scoped, "找不到作用域下拉").toHaveLength(1);
-    expect(scoped[0]!.textContent ?? "").toContain("midi_settings_preview_scope_track");
+    expect(text).toContain("midi_show_notes_in_param_editor");
+    // 作用域已经不是一个设置项：任何形如旧下拉的文本都不该出现。
+    expect(text).not.toContain("midi_settings_preview_scope");
 });
 
 test("关掉「跟随可见通道过滤」立刻 patch previewFollowsChannelFilter", async () => {

@@ -105,7 +105,7 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiEditor
         readSelected: () => new Set<number>(),
         displayNotes: [],
         noteCount: 0,
-        contentLengthSec: 8,
+        canvasLengthSec: 8,
         selectedCount: 0,
         noteClipboard: [] as unknown[],
 
@@ -254,12 +254,11 @@ test("没有 MIDI 内容时仍然渲染完整外壳，不写居中说明", async
     expect(host.querySelector('[data-toolbar-control="midiSnap"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="midi-area"]')).not.toBeNull();
     /*
-     * 状态片表达"这里是草稿"（不是"未选择"），但**没有**页面级标题 / hint。
-     *
-     * 【为什么文案变了】空编辑器现在可以直接编辑：画一笔就有一个片段。
-     * 说"未选择"会让用户以为得先点一个按钮才能开始。
+     * 【面板里没有状态片】"这里是草稿"不再是常驻文案：空编辑器可以直接编辑，
+     * 画一笔就有一个片段。状态属于应用底部状态栏（见 `utils/appNoticeBus`）。
      */
-    expect(host.textContent ?? "").toContain(enUS.midi_draft_item);
+    expect(host.querySelector("[data-hs-midi-status-line]")).toBeNull();
+    expect(host.textContent ?? "").not.toContain(enUS.midi_take_length);
     // 行动入口在工具条上。
     expect(createButton()).not.toBeNull();
     expect(createButton()!.disabled).toBe(false);
@@ -276,14 +275,14 @@ test("宿主不提供 MIDI item 时：新建按钮禁用，原因进 tooltip", a
     );
 });
 
-test("音频片段：状态片说明“不是 MIDI”，外壳仍在", async () => {
+test("音频片段：外壳仍在，且没有任何面板内说明", async () => {
     model.value = makeModel({
         clip: { id: "clip-a", name: "Vox", takes: [] } as never,
         isMidiClip: false,
     });
     await mount();
-    expect(host.textContent ?? "").toContain(enUS.midi_editor_not_midi);
     expect(host.querySelector('[data-testid="midi-area"]')).not.toBeNull();
+    expect(host.querySelector("[data-hs-midi-status-line]")).toBeNull();
 });
 
 test("绑定失效（片段被删）时回到空外壳，不崩", async () => {
@@ -292,7 +291,8 @@ test("绑定失效（片段被删）时回到空外壳，不崩", async () => {
     await mount();
     expect(surfaceRoot()).not.toBeNull();
     // 绑定失效 ⇒ 回到草稿态（仍然可编辑），而不是一张"未选择"的只读海报。
-    expect(host.textContent ?? "").toContain(enUS.midi_draft_item);
+    expect(host.querySelector('[data-testid="midi-area"]')).not.toBeNull();
+    expect(host.querySelector("[data-hs-midi-status-line]")).toBeNull();
 });
 
 test("绑定来自会话：音频片段不会被静默跟随选中项", async () => {
@@ -301,6 +301,5 @@ test("绑定来自会话：音频片段不会被静默跟随选中项", async ()
     store.session.clips = [{ id: "clip-audio", name: "Vox" }];
     await mount();
     // 绑定仍为空 ⇒ 草稿态；关键是它**没有**跟着选中项跳到那条音频片段上。
-    expect(host.textContent ?? "").toContain(enUS.midi_draft_item);
     expect(host.textContent ?? "").not.toContain("Vox");
 });

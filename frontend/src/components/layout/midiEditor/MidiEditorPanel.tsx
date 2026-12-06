@@ -15,11 +15,18 @@
  *
  * 现在的三态：
  *
- * | 绑定 | 外壳 | 状态片 | 行动入口 |
+ * | 绑定 | 外壳 | 面板内状态 | 行动入口 |
  * |---|---|---|---|
- * | 无片段 | 完整 | 无（不写任何居中说明） | 工具条“新建 MIDI 片段” |
- * | 音频片段 | 完整 | 一条“所选片段不是 MIDI”chip | 同上 |
- * | MIDI 片段 | 完整 | 只读 / 保存 / 错误按需 | —— |
+ * | 无片段 | 完整 | **无**（不写任何居中说明） | 工具条“新建 MIDI 片段” |
+ * | 音频片段 | 完整 | **无** | 同上 |
+ * | MIDI 片段 | 完整 | **无**（只读由控件禁用与 tooltip 表达） | —— |
+ *
+ * # 面板里没有状态条
+ *
+ * 这里曾经挂着一个 `MidiStatusLine`：左下角常驻一片状态（错误 / 只读 / 隐藏通道 /
+ * 音高来源 / 草稿），而且只显示**第一条**，其余全被吞掉。它与应用底部状态栏重复，
+ * 又长期占着画布的一角。现在 notice / error 一律走应用全局状态，面板内不再有
+ * 任何常驻状态 chrome。
  *
  * # 为什么根节点声明 `data-hs-surface`
  *
@@ -39,7 +46,6 @@ import { resolveClipContentKind } from "../../../utils/clipContentKind";
 import { MidiEditorToolbar } from "./MidiEditorToolbar";
 import { MidiEditorArea } from "./MidiEditorArea";
 import { MidiReadout } from "./MidiReadout";
-import { MidiStatusLine } from "./MidiStatusLine";
 import { MidiEditorMenu } from "./MidiEditorMenu";
 import { MidiDialogHost } from "./MidiDialogHost";
 import { setActiveMidiEditorRoot, useMidiEditorModel } from "./useMidiEditorModel";
@@ -186,7 +192,6 @@ export function MidiEditorPanel(_props: Props) {
                 onCreateClip={() => dialogs.open("newClip")}
             />
             <MidiEditorArea roll={roll} lanes={lanes} />
-            <MidiStatusLine shell={shell} />
             {/* 读数气泡：挂在面板根节点，因此卷帘、琴键、lane 共用同一套坐标与样式。 */}
             <MidiReadout api={readout} />
 

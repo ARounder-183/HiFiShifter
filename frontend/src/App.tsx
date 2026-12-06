@@ -111,6 +111,7 @@ import { useBrowserDefaultGuards } from "./hooks/useBrowserDefaultGuards";
 import { PitchAnalysisProvider } from "./contexts/PitchAnalysisContext";
 import { PitchAnalysisStatusChip } from "./components/layout/PitchAnalysisStatusChip";
 import { ParamDataLoadingChip } from "./components/layout/ParamDataLoadingChip";
+import { AppPanelNoticeChip } from "./components/layout/AppPanelNoticeChip";
 import { AppStatusProgressChips } from "./components/layout/AppStatusProgressChips";
 import { ParamBlockAnalysisStatus } from "./components/layout/pianoRoll/panel/ParamBlockAnalysisStatus";
 import { ParamBlockFeedbackChip } from "./components/layout/pianoRoll/panel/ParamBlockFeedbackChip";
@@ -3317,6 +3318,8 @@ function AppInner() {
                 {importBusy ? (
                     <AppStatusChip tone="accent">{t("status_importing")}</AppStatusChip>
                 ) : null}
+                {/* 面板提示（MIDI 编辑器等）：它们不再有自己的状态条。 */}
+                <AppPanelNoticeChip />
                 <PitchAnalysisStatusChip />
                 <ParamBlockAnalysisStatus enabled />
                 <ParamBlockFeedbackChip />
@@ -3362,6 +3365,7 @@ function AppInner() {
             style={{ minHeight: "var(--qt-bar-status)" }}
         >
             {noticeText ? <AppStatusChip tone={noticeTone}>{noticeText}</AppStatusChip> : null}
+            <AppPanelNoticeChip />
             <span className="truncate text-qt-text-muted">{errorText}</span>
         </div>
     );

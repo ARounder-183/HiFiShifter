@@ -285,18 +285,23 @@ export function MidiSourceMenu({ variant }: { readonly variant: "select" | "icon
                 className="max-w-[260px]"
             />
             {takeEntries.length > 1 ? (
-                <AppSelect
-                    value={takeId ?? ""}
-                    onValueChange={(next) =>
-                        clip && dispatch(setMidiEditorBinding({ clipId: clip.id, takeId: next }))
-                    }
-                    options={takeEntries}
-                    ariaLabel={t("midi_take")}
-                    fullWidth={false}
-                    density="compact"
-                    minWidth={72}
-                    className="max-w-[140px]"
-                />
+                <>
+                    {/* 名词在行内（S-12）：多 take 时它是第二个选择器，必须能直接读出。 */}
+                    <span className="hs-type-muted">{t("midi_take")}:</span>
+                    <AppSelect
+                        value={takeId ?? ""}
+                        onValueChange={(next) =>
+                            clip &&
+                            dispatch(setMidiEditorBinding({ clipId: clip.id, takeId: next }))
+                        }
+                        options={takeEntries}
+                        ariaLabel={t("midi_take")}
+                        fullWidth={false}
+                        density="compact"
+                        minWidth={72}
+                        className="max-w-[140px]"
+                    />
+                </>
             ) : null}
             {takeEntries.length > 1 && !isActiveTake ? (
                 <AppIconButton

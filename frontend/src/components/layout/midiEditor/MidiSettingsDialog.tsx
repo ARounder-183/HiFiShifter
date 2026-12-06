@@ -24,7 +24,7 @@ import {
     normalizeNoteColorMode,
     noteColorModeLabelKey,
 } from "../../../features/midiEditor/noteColor";
-import type { MidiEditorSettings, MidiPreviewScope } from "../../../features/midiEditor/settings";
+import type { MidiEditorSettings } from "../../../features/midiEditor/settings";
 import { midiChannelOptions } from "../../../features/midiEditor/channels";
 import { formatKeybinding, isNoneBinding } from "../../../features/keybindings/keybindingsSlice";
 import type { Keybinding } from "../../../features/keybindings/types";
@@ -332,34 +332,17 @@ export function MidiSettingsDialog({
                 </AppFormSection>
 
                 {/*
-                 * 参数编辑器预览一节（D-13 / N-01）。
+                 * 参数编辑器预览一节。
                  *
-                 * 【为什么紧跟在通道一节之后】这一节的两项都在回答"参数编辑器的背景层
-                 * 画什么"：作用域决定画**哪些片段**，跟随开关决定通道掩码要不要**跟过来**。
-                 * 后者离开"可见通道"就没有上下文，所以不能挪到别处。
+                 * 【为什么没有"显示片段"这个下拉了】参数编辑器现在**映射工程里的全部
+                 * MIDI 片段**：用户要看的是整段编曲的 MIDI 轮廓，不是当前一条片段的
+                 * 孤立轮廓。焦点片段只提高浓度，不再排除其它片段 —— 一个"只看焦点"
+                 * 的开关只会让用户以为自己丢了内容。
+                 *
+                 * 保留的两项都不是"片段范围"：跟随开关决定通道掩码要不要跟过来，
+                 * 总开关决定这一层要不要画。
                  */}
                 <AppFormSection title={t("midi_settings_section_preview")}>
-                    <AppField
-                        label={t("midi_settings_preview_scope")}
-                        hint={t("midi_settings_preview_scope_hint")}
-                    >
-                        <AppSelect
-                            value={settings.previewScope}
-                            onValueChange={(value) =>
-                                patchSettings({ previewScope: value as MidiPreviewScope })
-                            }
-                            options={[
-                                {
-                                    value: "focused",
-                                    label: t("midi_settings_preview_scope_focused"),
-                                },
-                                {
-                                    value: "track",
-                                    label: t("midi_settings_preview_scope_track"),
-                                },
-                            ]}
-                        />
-                    </AppField>
                     <AppSwitchRow
                         label={t("midi_settings_preview_follow_channels")}
                         checked={settings.previewFollowsChannelFilter}
