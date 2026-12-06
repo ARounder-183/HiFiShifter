@@ -128,7 +128,7 @@ import {
     rowBandIntersects,
     timeBandIntersects,
 } from "../../../../../features/selection/marqueeHit";
-import type { MarqueeMode } from "../../../../../features/selection/marqueeMode";
+import { marqueeModeGlyph, type MarqueeMode } from "../../../../../features/selection/marqueeMode";
 import { installMarqueeModeCycler } from "../../../../../features/selection/marqueeModeCycler";
 import { beginMiddlePan } from "../../../shared/middlePan";
 // （拖拽起手的选区收敛判定在面板侧，见 `interaction/primeSelection`：它需要
@@ -677,20 +677,6 @@ export interface TimelineKernelInteractions {
      * 设置），后者是可选的手势。
      */
     readonly onMidiChipActivate?: (clipId: string) => void;
-    /**
-     * 双击**轨道空白**：面板可在此新建一条 MIDI 片段（M-03）。
-     *
-     * 【为什么由面板决定】"建多长、叫什么、插件模式走哪条 API、建完是否打开
-     * 编辑器"都是面板的知识；内核只负责识别"同一位置连按两次"并给出时间与轨道。
-     *
-     * @param args 指针所在轨道与内容时间（秒）
-     * @returns true = 已接管（内核不再把这次按下当成 seek）
-     */
-    readonly onEmptyLaneDoubleClick?: (args: {
-        readonly trackId: string;
-        readonly timeSec: number;
-    }) => boolean;
-
     readonly onClipPointerDownIntercept?: (args: {
         readonly clipId: string;
         readonly clientX: number;
@@ -3568,22 +3554,6 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
         time: number;
     } | null = null;
 
-    /**
-     * 空白区上一次按下的待定记录（M-03：双击空白 = 新建 MIDI 片段）。
-     *
-     * 【为什么与 clip 分开记】clip 的双击由 header 控件与"打开编辑器"消费，
-     * 空白的双击由"新建片段"消费。合成一条会让"点一下 clip 再点一下空白"在
-     * 时间窗内被误判成双击空白。
-     */
-    let lastLanePress: {
-        pointerId: number;
-        clientX: number;
-        clientY: number;
-        time: number;
-    } | null = null;
-    /** 本次 seek 手势的按下点：拖动超过阈值时用来作废上面的双击待定。 */
-    let lanePressOrigin: { clientX: number; clientY: number } | null = null;
-
     /** trim 允许的最小 clip 长度（秒）：再短会难以命中与选中。 */
 
     /** 框选阈值（CSS px）：与旧实现 `TIMELINE_SELECTION_DRAG_THRESHOLD_PX` 一致。 */
@@ -3918,7 +3888,7 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
      * @param event 指针事件。
      * @returns 无返回值。
      */
-    function applyBoxSelect(event: PointerEvent): void {
+    function applyBoxSelect(event: MouseEvent): void {
         if (gesture.kind !== "box-select") return;
         const dx = event.clientX - gesture.startClientX;
         const dy = event.clientY - gesture.startClientY;
@@ -3940,8 +3910,13 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
                 setMode: (mode) => {
                     if (gesture.kind === "box-select") gesture.mode = mode;
                 },
-                onChanged: () => {
-                    if (gesture.kind === "box-select") applyBoxSelect(event);
+                onChanged: (pointer) => {
+                    if (gesture.kind !== "box-select") return;
+                    // 始终按**当前**指针位置重算：快捷键切换时没有新的指针事件，
+                    // 用最近一次记录的指针；左键切换时则是触发切换的那一次事件。
+                    // 用安装时捕获的 `event` 会把框留在越过阈值那一刻的位置。
+                    const latest = pointer ?? dragAutoScrollEvent ?? event;
+                    applyBoxSelect(latest);
                 },
             });
         }
@@ -3956,7 +3931,7 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
         const mode = gesture.mode;
         boxSelectEl.style.display = "block";
         boxSelectEl.dataset.mode = mode;
-        boxSelectBadge.textContent = mode === "normal" ? "" : mode === "horizontal" ? "↔" : "↕";
+        boxSelectBadge.textContent = marqueeModeGlyph(mode);
         boxSelectEl.style.left = `${mode === "vertical" ? 0 : box.left - view.scrollLeft}px`;
         boxSelectEl.style.top = `${mode === "horizontal" ? 0 : box.top - view.scrollTop}px`;
         boxSelectEl.style.width = `${mode === "vertical" ? container.clientWidth : Math.max(0, box.right - box.left)}px`;
@@ -4523,42 +4498,8 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
                 hit.fromOverlapRegion === true,
             );
         } else {
-            /*
-             * 空白双击 = 在指针处新建一条 MIDI 片段（M-03）。
-             *
-             * 【为什么双击必须由内核识别】原生 dblclick 在 pointerdown 里被
-             * preventDefault 之后不可靠（与 clip 的双击同一条理由，见上方注释），
-             * 因此这里沿用"同一指针、同一位置、同一时间窗"的手动判定。
-             *
-             * 面板返回 false 时**继续走 seek**：双击空白不该在"这一轨这个位置
-             * 已经有片段"时变成一次静默失败 —— 用户至少还能得到播放头跳转。
-             */
-            const previousLanePress = lastLanePress;
-            const isLaneDoubleClick =
-                previousLanePress != null &&
-                previousLanePress.pointerId === event.pointerId &&
-                Math.abs(previousLanePress.clientX - event.clientX) <= DOUBLE_CLICK_MOVE_PX &&
-                Math.abs(previousLanePress.clientY - event.clientY) <= DOUBLE_CLICK_MOVE_PX &&
-                performance.now() - previousLanePress.time <= DOUBLE_CLICK_INTERVAL_MS;
-            lastLanePress = isLaneDoubleClick
-                ? null
-                : {
-                      pointerId: event.pointerId,
-                      clientX: event.clientX,
-                      clientY: event.clientY,
-                      time: performance.now(),
-                  };
-            lanePressOrigin = { clientX: event.clientX, clientY: event.clientY };
-            if (
-                isLaneDoubleClick &&
-                hit.trackId != null &&
-                interactions?.onEmptyLaneDoubleClick?.({
-                    trackId: hit.trackId,
-                    timeSec: hit.sec,
-                }) === true
-            ) {
-                return;
-            }
+            // 空白按下 = seek。双击空白**不再**创建 MIDI 片段：本项目的工作流
+            // 重心是人声编辑，新建片段走显式入口（工具栏 / 菜单 / 对话框）。
             gesture = { kind: "seek" };
             // 空白按下：连同**指针所在轨道**一起交给面板——「清空选中 + 按设置
             // 切换当前轨道」是旧实现 pointerdown 捕获分支的语义，不能在面板侧
@@ -4772,19 +4713,6 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
         // `shouldAutoScrollForGesture`）。必须在分派**之前**调用：循环用的是
         // 最近一次指针事件，晚记录会让本帧按旧位置判定边缘。
         noteDragAutoScrollPointer(event);
-        /*
-         * 空白按下后一旦拖动，双击待定记录作废（M-03）。
-         *
-         * 阈值与 clip 的拖拽阈值同一档：小于它时人不会认为自己"拖了"，
-         * 大于它时这一次按下已经属于 seek 拖动，不能再算双击的第一下。
-         */
-        if (gesture.kind === "seek" && lanePressOrigin !== null) {
-            const laneDx = event.clientX - lanePressOrigin.clientX;
-            const laneDy = event.clientY - lanePressOrigin.clientY;
-            if (laneDx * laneDx + laneDy * laneDy >= DRAG_THRESHOLD_PX * DRAG_THRESHOLD_PX) {
-                lastLanePress = null;
-            }
-        }
         // 手势光标（与旧实现取值一致）：拖拽 grab→grabbing、trim/fade 用 resize、
         // 框选用 crosshair。
         if (gesture.kind === "clip-drag") {

@@ -186,6 +186,14 @@ describe("MidiNotePreviewCanvas", () => {
         expect(canvas).not.toBeNull();
         expect(canvas!.tagName).toBe("CANVAS");
         expect(canvas!.className).toContain("pointer-events-none");
+        /*
+         * canvas 是 replaced element：绝对定位 + inset-0 且 width/height:auto 时
+         * 取**固有尺寸**，不会自动撑满父级。必须显式 h-full w-full，否则
+         * `canvas.width = frame.width * dpr` 会反向放大布局尺寸，下一帧测到更大
+         * 的 rect、再写更大的 width —— 分形增长，音符层整块消失。
+         */
+        expect(canvas!.className).toContain("h-full");
+        expect(canvas!.className).toContain("w-full");
         // 旧实现的 DOM 音符层必须彻底消失。
         expect(dom.querySelector("div.pointer-events-none.absolute.inset-0")).toBeNull();
     });

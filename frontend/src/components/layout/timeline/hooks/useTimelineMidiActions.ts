@@ -256,63 +256,7 @@ export function useTimelineMidiActions({
         [sessionRef],
     );
 
-    /**
-     * 在空轨空白处双击 = 就地建一条空 MIDI 片段并打开编辑器（M-03）。
-     *
-     * # 为什么与「新建 MIDI 片段」对话框共用两条 API 分支
-     *
-     * 插件里的片段是宿主清单的投影，只能通过"在宿主建一个 MIDI item"创建；独立
-     * App 直接建本地片段。两条路径的差别只在 API，UI 语义一致 —— 对话框早就这么
-     * 分了（见 `NewMidiClipDialog`），这里照抄同一条判据，避免"双击建出来的片段
-     * 在插件里是另一类东西"。
-     *
-     * # 失败为什么不弹提示
-     *
-     * 时间轴没有通知通道（MIDI 编辑器有自己的 `showNotice`）。失败时时间轴保持
-     * 原样，用户看得见"什么都没发生"；再双击一次即可重试。比在这里造一个只有
-     * 一条消息的弹窗更诚实。
-     */
-    const handleCreateEmptyMidiClip = React.useCallback(
-        async (args: {
-            readonly trackId: string;
-            readonly startSec: number;
-            readonly lengthSec: number;
-            readonly name: string;
-        }) => {
-            const { trackId, startSec, lengthSec, name } = args;
-            try {
-                if (hostMode() === "plugin") {
-                    await paramsApi.createMidiItem(trackId, startSec, lengthSec, name, false);
-                    const timeline = await dispatch(fetchTimeline()).unwrap();
-                    const created = timeline.clips.find(
-                        (clip) =>
-                            clip.name === name &&
-                            Math.abs(clip.start_sec - startSec) < 1e-3 &&
-                            clip.midi_content_kind != null,
-                    );
-                    if (created) openMidiEditor(dispatch, getState, created.id, null);
-                    return;
-                }
-                const result = await paramsApi.createMidiClip(
-                    trackId,
-                    startSec,
-                    lengthSec,
-                    name,
-                    false,
-                );
-                if (result.ok === false) return;
-                const clipId = result.created_clip_ids?.[0] ?? null;
-                await dispatch(fetchTimeline()).unwrap();
-                if (clipId) openMidiEditor(dispatch, getState, clipId, null);
-            } catch {
-                // 见上方"失败为什么不弹提示"。
-            }
-        },
-        [dispatch, getState],
-    );
-
     return {
-        handleCreateEmptyMidiClip,
         handleDirectMidiImport,
         handleReplaceMidiImport,
         handleSplitMidiTracks,

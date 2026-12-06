@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MARQUEE_MODE_ORDER, marqueeModeLabelKey, nextMarqueeMode } from "./marqueeMode";
+import { MARQUEE_MODE_ORDER, marqueeModeGlyph, nextMarqueeMode } from "./marqueeMode";
 
 describe("marqueeMode", () => {
     it("顺序是 normal → horizontal → vertical → normal", () => {
@@ -10,9 +10,9 @@ describe("marqueeMode", () => {
     });
 
     it("三个模式各有自己的文案键", () => {
-        expect(marqueeModeLabelKey("normal")).toBe("marquee_mode_normal");
-        expect(marqueeModeLabelKey("horizontal")).toBe("marquee_mode_horizontal");
-        expect(marqueeModeLabelKey("vertical")).toBe("marquee_mode_vertical");
+        expect(marqueeModeGlyph("normal")).toBe("");
+        expect(marqueeModeGlyph("horizontal")).toBe("↔");
+        expect(marqueeModeGlyph("vertical")).toBe("↕");
     });
 
     it("循环是纯函数：不改输入、不读全局", () => {

@@ -307,10 +307,16 @@ export function MidiNotePreviewCanvas({
         return subscribeRenderViewport(draw);
     }, [draw]);
 
+    /*
+     * `h-full w-full` 不是装饰：canvas 是 replaced element，绝对定位 +
+     * inset-0 在 width/height 为 auto 时取**固有尺寸**（width/height 属性），
+     * 不会自动撑满父级。漏掉这两个类会让布局尺寸被“上一次 canvas.width”
+     * 反向放大，越画越大（分形），音符层最终整块消失。
+     */
     return (
         <canvas
             ref={canvasRef}
-            className="pointer-events-none absolute inset-0"
+            className="pointer-events-none absolute inset-0 h-full w-full"
             data-hs-midi-note-preview
             aria-hidden
         />

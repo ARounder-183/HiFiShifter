@@ -52,7 +52,7 @@ import type {
     MidiGestureOf,
     MidiMarquee,
 } from "./midiGestureState";
-import type { MidiViewport } from "./midiViewport";
+import { pitchAtY, xToSec, type MidiViewport } from "./midiViewport";
 import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 import type { MidiItemBounds } from "./midiItemBounds";
 import { withMidiSnapTargets } from "../../../features/midiEditor/snapTargets";
@@ -525,9 +525,25 @@ function beginRightDrag(gesture: MidiGesture, ctx: MidiGestureContext): void {
             gesture.marqueeMode = mode;
             const current = ctx.marqueeRef.current;
             if (current) ctx.marqueeRef.current = { ...current, mode };
-            ctx.updateMarqueePreview(gesture, gesture.lastPoint);
         },
-        onChanged: () => ctx.repaint(),
+        onChanged: (pointer) => {
+            if (gesture.kind !== "menu") return;
+            /*
+             * 左键切换时把**触发这次切换的事件**也算进落点：右键拖拽中补按左键
+             * 产生的是 pointermove，若只等手势层的下一次 move，框会短暂停在
+             * 上一次位置。快捷键没有指针事件，用 gesture.lastPoint（它本来就是
+             * 最近一次指针位置）。
+             */
+            if (pointer) {
+                const { x, y } = ctx.canvasPoint(pointer);
+                const view = ctx.readViewport();
+                gesture.lastPoint = { sec: xToSec(view, x), pitch: pitchAtY(view, y) };
+                gesture.lastX = x;
+                gesture.lastY = y;
+            }
+            ctx.updateMarqueePreview(gesture, gesture.lastPoint);
+            ctx.repaint();
+        },
     });
 }
 

@@ -33,9 +33,11 @@
  */
 
 import React from "react";
+import { ViewGridIcon } from "@radix-ui/react-icons";
+
+import { AppIconButton } from "../../../ui";
 import { AppAnchoredMenu, type AppMenuItemSpec } from "../../../ui/Menu";
 import type { GridSize } from "../../../features/session/sessionTypes";
-import { ToolbarOptionButton } from "../shared/ToolbarOptionButton";
 
 export function MidiSnapMenu({
     effective,
@@ -56,7 +58,7 @@ export function MidiSnapMenu({
      */
     effective: boolean;
     grid: GridSize;
-    /** 可见名词（"吸附"）。 */
+    /** 固定文案“MIDI 吸附：1/16”。 */
     label: string;
     /** 右键菜单的无障碍名（同一个 tooltip 即可）。 */
     menuLabel: string;
@@ -80,16 +82,21 @@ export function MidiSnapMenu({
     }));
     return (
         <>
-            <ToolbarOptionButton
+            <AppIconButton
                 ref={anchorRef}
-                label={label}
-                value={grid}
+                className="shrink-0"
+                icon={<ViewGridIcon />}
+                tooltip={label}
                 active={effective}
+                emphasis="accent"
+                // 右下角小三角 = "右键还有东西"（与参数编辑器的 PitchSnapMenu 同一个记号）。
                 menuCaret
-                control="midiSnap"
-                ariaLabel={menuLabel}
+                // 工具条上的按钮一律不进 Tab 序（Tab 从菜单栏直接进入卷帘与琴键）。
+                tabIndex={-1}
+                data-toolbar-control="midiSnap"
                 /* 门禁用：手势中按住免吸附键时这里必须是 "off"，而开关仍是开的。 */
-                dataAttributes={{ "data-hs-midi-snap-effective": effective ? "on" : "off" }}
+                data-hs-midi-snap-effective={effective ? "on" : "off"}
+                aria-pressed={effective}
                 onClick={onToggle}
                 onContextMenu={(event) => {
                     event.preventDefault();

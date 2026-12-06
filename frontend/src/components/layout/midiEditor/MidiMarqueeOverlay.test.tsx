@@ -2,7 +2,6 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { enUS } from "../../../i18n/en-US";
 import { I18nProvider } from "../../../i18n/I18nProvider";
 import { MidiMarqueeOverlay } from "./MidiMarqueeOverlay";
 import type { MidiMarquee } from "./midiGestureState";
@@ -80,12 +79,18 @@ describe("MidiMarqueeOverlay", () => {
         expect(box.style.height).toBe("40px");
     });
 
-    it("共用 hs-marquee-box 与模式 badge", async () => {
-        const box = await mount("horizontal");
-        expect(box.className).toContain("hs-marquee-box");
-        expect(box.querySelector(".hs-marquee-box__badge")?.textContent).toBe(
-            enUS.marquee_mode_horizontal,
-        );
+    it("共用 hs-marquee-box 与时间轴同一套符号 badge（不出现文本）", async () => {
+        const horizontal = await mount("horizontal");
+        expect(horizontal.className).toContain("hs-marquee-box");
+        expect(horizontal.querySelector(".hs-marquee-box__badge")?.textContent).toBe("↔");
+        expect(horizontal.textContent).toBe("↔");
+
+        const vertical = await mount("vertical");
+        expect(vertical.querySelector(".hs-marquee-box__badge")?.textContent).toBe("↕");
+
+        const normal = await mount("normal");
+        expect(normal.querySelector(".hs-marquee-box__badge")?.textContent).toBe("");
+        expect(normal.textContent).toBe("");
     });
 
     it("没有框选时不显示", async () => {

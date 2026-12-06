@@ -5,11 +5,10 @@
  * 因此两个表面的框选视觉逐字一致。画布不再画框 —— 框是瞬态 chrome，不是内容。
  */
 import React from "react";
-import { useI18n } from "../../../i18n/I18nProvider";
 import type { MidiMarquee } from "./midiGestureState";
 import type { MidiViewport } from "./midiViewport";
 import { secToX, yOfPitch } from "./midiViewport";
-import { marqueeModeLabelKey } from "../../../features/selection/marqueeMode";
+import { marqueeModeGlyph } from "../../../features/selection/marqueeMode";
 
 export function MidiMarqueeOverlay({
     marqueeRef,
@@ -20,7 +19,6 @@ export function MidiMarqueeOverlay({
     readonly readViewport: () => MidiViewport;
     readonly subscribePaint: (listener: () => void) => () => void;
 }) {
-    const { t } = useI18n();
     const boxRef = React.useRef<HTMLDivElement | null>(null);
     const badgeRef = React.useRef<HTMLDivElement | null>(null);
 
@@ -44,7 +42,7 @@ export function MidiMarqueeOverlay({
             const width = Math.abs(x1 - x0);
             const height = Math.abs(y1 - y0);
             box.dataset.mode = marquee.mode;
-            badge.textContent = t(marqueeModeLabelKey(marquee.mode));
+            badge.textContent = marqueeModeGlyph(marquee.mode);
             box.style.display = "block";
             if (marquee.mode === "horizontal") {
                 box.style.left = left + "px";
@@ -65,7 +63,7 @@ export function MidiMarqueeOverlay({
         };
         paint();
         return subscribePaint(paint);
-    }, [marqueeRef, readViewport, subscribePaint, t]);
+    }, [marqueeRef, readViewport, subscribePaint]);
 
     return (
         <div className="pointer-events-none absolute inset-0 z-[15]" aria-hidden>

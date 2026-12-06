@@ -776,6 +776,9 @@ textarea {
     border-left-width: 0;
     border-right-width: 0;
 }
+.hs-marquee-box__badge:empty {
+    display: none;
+}
 .hs-marquee-box__badge {
     position: absolute;
     top: 2px;

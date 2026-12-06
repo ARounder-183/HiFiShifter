@@ -151,15 +151,16 @@ function byControl(control: string): HTMLElement | null {
     return host.querySelector<HTMLElement>('[data-toolbar-control="' + control + '"]');
 }
 
-test("网格与默认长度都有可见名词", async () => {
+test("网格与默认长度是标准下拉，不再有可见名词标签", async () => {
     await mount(makeModel());
     const text = host.textContent ?? "";
-    expect(text).toContain("Grid:");
-    expect(text).toContain("Default length:");
-    expect(byControl("midiGrid")?.querySelector(".hs-type-muted")?.textContent).toBe("Grid:");
-    expect(byControl("midiNoteLength")?.querySelector(".hs-type-muted")?.textContent).toBe(
-        "Default length:",
-    );
+    expect(text).not.toContain("Grid:");
+    expect(text).not.toContain("Default length:");
+    expect(byControl("midiGrid")?.querySelector(".hs-type-muted")).toBeNull();
+    expect(byControl("midiNoteLength")?.querySelector(".hs-type-muted")).toBeNull();
+    // 语义没有丢：名词进 aria-label。
+    expect(byControl("midiGrid")?.querySelector("[aria-label]")).not.toBeNull();
+    expect(byControl("midiNoteLength")?.querySelector("[aria-label]")).not.toBeNull();
 });
 
 test("右上角没有任何文本 / 读数 / 状态片", async () => {
@@ -172,16 +173,26 @@ test("右上角没有任何文本 / 读数 / 状态片", async () => {
     expect(row.lastElementChild?.tagName ?? "").not.toBe("SPAN");
 });
 
-test("有值控件用文字选项按钮说出名词与当前值", async () => {
+test("图标按钮与项目其余工具条同一套：按钮内没有可见文字", async () => {
     await mount(makeModel());
-    expect(byControl("midiSnap")?.textContent).toContain("Snap");
-    expect(byControl("midiSnap")?.textContent).toContain("1/16");
-    expect(byControl("midiLane")?.textContent).toContain("Lane");
-    expect(byControl("midiPitchSource")?.textContent).toContain("Pitch Source");
-    expect(byControl("midiPreview")?.textContent).toContain("Enable preview");
-    expect(byControl("midiChannelFilter")?.textContent).toContain("Channel");
-    expect(byControl("midiChannelFilter")?.textContent).toContain("All");
-    expect(byControl("midiSettings")?.textContent).toContain(enUS.midi_settings);
+    for (const control of [
+        "midiSnap",
+        "midiLane",
+        "midiPitchSource",
+        "midiPreview",
+        "midiChannelFilter",
+        "midiSettings",
+    ]) {
+        const button =
+            byControl(control)?.querySelector<HTMLElement>("button") ?? byControl(control);
+        expect(button, control + " 不是按钮").not.toBeNull();
+        expect(
+            button?.classList.contains("app-icon-button"),
+            control + " 不是项目标准图标按钮",
+        ).toBe(true);
+        expect((button?.textContent ?? "").trim(), control + " 仍有可见文字").toBe("");
+        expect(button?.getAttribute("aria-label") ?? "", control + " 缺少 aria-label").not.toBe("");
+    }
 });
 
 test("传输仍是图标按钮（通用符号不需要文字）", async () => {
@@ -202,10 +213,11 @@ test("默认长度与网格不在同一档：它紧随网格让位", async () =>
     expect(MIDI_TOOLBAR_TIERS.noteLength).toBeGreaterThan(MIDI_TOOLBAR_TIERS.grid);
 });
 
-test("试听关闭时按钮文字说关，aria-pressed 为 false", async () => {
+test("试听关闭时图标按钮的 aria-label 说关，aria-pressed 为 false", async () => {
     await mount(makeModel({ preview: { ...makeModel().preview, enabled: false } }));
-    const button = byControl("midiPreview");
-    expect(button?.textContent).toContain(enUS.midi_preview_off);
+    const button =
+        byControl("midiPreview")?.querySelector<HTMLElement>("button") ?? byControl("midiPreview");
+    expect(button?.getAttribute("aria-label")).toContain(enUS.midi_preview_off);
     expect(button?.getAttribute("aria-pressed")).toBe("false");
 });
 

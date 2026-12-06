@@ -999,17 +999,12 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
          * 嵌套 JSX，非贪婪匹配会停在那个内层 `/>` 上，切出一段没有 tabIndex 的假样本。
          * 从每个按钮的起点切到下一个按钮的起点，才是"整个元素"。
          */
-        const starts = [
-            ...toolbar.matchAll(/<(?:AppIconButton|TransportIconButton|ToolbarOptionButton)\b/g),
-        ].map((match) => match.index ?? 0);
-        expect(starts.length).toBeGreaterThan(3);
-        const optionButton = source(
-            join("components", "layout", "shared", "ToolbarOptionButton.tsx"),
+        const starts = [...toolbar.matchAll(/<(?:AppIconButton|TransportIconButton)\b/g)].map(
+            (match) => match.index ?? 0,
         );
-        expect(optionButton).toContain("tabIndex={-1}");
+        expect(starts.length).toBeGreaterThan(3);
         for (let index = 0; index < starts.length; index += 1) {
             const segment = toolbar.slice(starts[index], starts[index + 1] ?? toolbar.length);
-            if (segment.startsWith("<ToolbarOptionButton")) continue;
             expect(segment, "工具条按钮必须 tabIndex={-1}").toContain("tabIndex={-1}");
         }
     });
@@ -2597,13 +2592,19 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
 });
 
 describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板手势", () => {
-    it("G-TOOLBAR-TEXT-FIRST：网格与默认长度有可见 label", () => {
+    it("G-TOOLBAR-PROJECT-BUTTONS：工具条只用项目标准按钮，没有可见文字标签", () => {
         const toolbar = stripSourceComments(midiSource("MidiEditorToolbar.tsx"));
-        expect(toolbar).toContain("<ToolbarField");
-        expect(toolbar).toContain('label={t("midi_toolbar_grid")}');
-        expect(toolbar).toContain('label={t("midi_settings_note_length")}');
-        expect(toolbar).toContain("<ToolbarOptionButton");
+        // 选择器仍是 AppSelect（网格 / 默认长度），其余是 AppIconButton。
+        expect(toolbar).toContain("<AppSelect");
+        expect(toolbar).toContain("<AppIconButton");
+        expect(toolbar).toContain('emphasis="accent"');
+        expect(toolbar).not.toContain("<ToolbarField");
+        expect(toolbar).not.toContain("<ToolbarOptionButton");
+        expect(toolbar).not.toContain("hs-type-muted");
         expect(toolbar).not.toContain("MidiSelectionReadout");
+        // 两个选择器仍然带 tooltip / aria-label，不靠可见名词。
+        expect(toolbar).toContain('data-toolbar-control="midiGrid"');
+        expect(toolbar).toContain('data-toolbar-control="midiNoteLength"');
     });
 
     it("G-DRAW-NO-VERTICAL-SCROLL：绘制手势只有水平轴", () => {
@@ -2635,6 +2636,57 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         expect(midiSource("midiGestureTable.ts")).toContain('applyCursor("crosshair"');
     });
 
+    it("G-MARQUEE-GLYPH：两个表面用同一套符号提示，没有文本", () => {
+        const host = stripSourceComments(
+            source(
+                join("components", "layout", "timeline", "kernel", "host", "timelineKernelHost.ts"),
+            ),
+        );
+        const overlay = stripSourceComments(midiSource("MidiMarqueeOverlay.tsx"));
+        expect(host).toContain("marqueeModeGlyph(");
+        expect(overlay).toContain("marqueeModeGlyph(");
+        expect(host).not.toContain("marquee_mode_");
+        expect(overlay).not.toContain("marquee_mode_");
+        expect(overlay).not.toContain("useI18n");
+        // 普通框选不留空胶囊：样式层用 :empty 收掉 badge。
+        expect(source("index.css")).toContain(".hs-marquee-box__badge:empty");
+    });
+
+    it("G-MARQUEE-LIVE-POINTER：模式切换按当前指针重算", () => {
+        const cycler = stripSourceComments(
+            source(join("features", "selection", "marqueeModeCycler.ts")),
+        );
+        // 左键在右键拖拽中只以 pointermove 的 buttons 跃迁到达。
+        expect(cycler).toContain('addEventListener("pointermove"');
+        expect(cycler).toContain("PRIMARY_BUTTON_BIT");
+        // 装了 pointermove 的手势必须有失焦收尾（见 gestureFocusGuard 门禁）。
+        expect(cycler).toContain("registerDragAbort(");
+        const host = stripSourceComments(
+            source(
+                join("components", "layout", "timeline", "kernel", "host", "timelineKernelHost.ts"),
+            ),
+        );
+        expect(host).toContain("dragAutoScrollEvent ?? event");
+        expect(host).toContain("onChanged: (pointer)");
+        const gestures = stripSourceComments(midiSource("midiGestureTable.ts"));
+        expect(gestures).toContain("onChanged: (pointer)");
+    });
+
+    it("G-NO-EMPTY-LANE-CREATE：双击空白不再创建 MIDI 片段", () => {
+        expect(existsSync(join("features", "midiEditor", "emptyLaneClip.ts"))).toBe(false);
+        for (const name of [
+            join("components", "layout", "TimelinePanel.tsx"),
+            join("components", "layout", "timeline", "kernel", "TimelineKernelView.tsx"),
+            join("components", "layout", "timeline", "kernel", "host", "timelineKernelHost.ts"),
+            join("components", "layout", "timeline", "hooks", "useTimelineMidiActions.ts"),
+        ]) {
+            const code = stripSourceComments(source(name));
+            expect(code, name + " 仍保留空白双击建片段").not.toContain("onEmptyLaneDoubleClick");
+            expect(code, name + " 仍保留空白双击建片段").not.toContain("handleCreateEmptyMidiClip");
+            expect(code, name + " 仍保留空白双击建片段").not.toContain("planEmptyLaneMidiClip");
+        }
+    });
+
     it("G-MARQUEE-MODES：三模式与两个切换入口都存在", () => {
         expect(
             stripSourceComments(source(join("features", "selection", "marqueeMode.ts"))),
@@ -2651,6 +2703,9 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         );
         expect(canvas).toContain("surfaceFrame");
         expect(canvas).not.toContain("resolvePitchLattice");
+        // canvas 是 replaced element：没有 h-full w-full 时布局尺寸会随
+        // canvas.width 反向放大，整层音符分形消失。
+        expect(canvas).toContain("h-full w-full");
         expect(
             stripSourceComments(
                 source(join("features", "midiEditor", "projection", "surfaceFrame.ts")),

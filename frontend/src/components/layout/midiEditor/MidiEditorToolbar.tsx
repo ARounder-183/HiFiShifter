@@ -1,12 +1,11 @@
 /**
  * MIDI 音符编辑器工具条：**一行 32px**，与参数编辑器逐像素同构。
  *
- * # 文本优先
+ * # 与项目其余工具条同一套按钮
  *
- * 有值无名词的控件（网格、默认长度）走 `ToolbarField`：屏幕上永远有
- * `网格:` / `默认长度:`。语义不通用的图标（吸附 / 行 / 音高来源 / 试听 / 通道 /
- * 设置）走 `ToolbarOptionButton`：名词与当前值都在按钮里。传输定位 / 播放 / 停止
- * 是通用符号，保留图标；ToolTip 只作补充。
+ * 网格 / 默认长度是**选择器**（`AppSelect`），其余是 `AppIconButton`：
+ * 图标 + tooltip + 右侧菜单小三角，与参数编辑器逐像素同构。不在工具条里放
+ * 可见的名词标签 —— 32px 的行高不属于表单，名词只进 tooltip / aria-label。
  *
  * # 右上角零文本
  *
@@ -32,7 +31,18 @@
 
 import React from "react";
 import { Box, Flex } from "@radix-ui/themes";
-import { PauseIcon, PlayIcon, PlusIcon, StopIcon, TrackPreviousIcon } from "@radix-ui/react-icons";
+import {
+    GearIcon,
+    MixerVerticalIcon,
+    PauseIcon,
+    PlayIcon,
+    PlusIcon,
+    SliderIcon,
+    SpeakerLoudIcon,
+    SpeakerOffIcon,
+    StopIcon,
+    TrackPreviousIcon,
+} from "@radix-ui/react-icons";
 
 import { AppIconButton, AppSelect } from "../../../ui";
 import { AppAnchoredMenu, type AppMenuItemSpec } from "../../../ui/Menu";
@@ -42,8 +52,6 @@ import { wholeDevicePxLength } from "../../../utils/devicePixelLine";
 import { EDITOR_TOOLBAR_CLASS, EDITOR_TOOLBAR_GAP } from "../shared/editorToolbar";
 import { useMidiSnapVisual } from "./midiSnapVisual";
 import { MidiPitchSourceButton, type MidiPitchSourceMode } from "./MidiPitchSourceButton";
-import { ToolbarField } from "../shared/ToolbarField";
-import { ToolbarOptionButton } from "../shared/ToolbarOptionButton";
 import { ToolbarOverflowButton } from "../shared/ToolbarOverflowButton";
 import { ToolbarSlot } from "../shared/ToolbarSlot";
 import { useToolbarOverflowTier } from "../shared/useToolbarOverflowTier";
@@ -177,14 +185,6 @@ export function MidiEditorToolbar({
 
     const snapLabel = t("midi_toolbar_snap_short");
     /** 通道按钮 tooltip 的前两段（功能名 + 新音符通道），掩码部分按需追加。 */
-    const channelValue =
-        mask === MIDI_CHANNEL_ALL
-            ? t("midi_toolbar_channel_all")
-            : tVars("midi_toolbar_channel_count", {
-                  n: MIDI_CHANNEL_INDICES.filter(
-                      (channel) => (mask & midiChannelBit(channel)) !== 0,
-                  ).length,
-              });
     const channelTooltipBase = tVars("midi_channel_tooltip", {
         filter: t("midi_channel_filter"),
         note: tVars("midi_channel_new_note", {
@@ -400,7 +400,13 @@ export function MidiEditorToolbar({
                 </ToolbarSlot>
 
                 <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.grid} tier={tier}>
-                    <ToolbarField label={t("midi_toolbar_grid")} control="midiGrid">
+                    <Box
+                        style={{ flex: "0 0 auto" }}
+                        data-toolbar-control="midiGrid"
+                        data-tooltip={
+                            toolbar.followArrangeGrid ? t("midi_settings_follow_grid") : undefined
+                        }
+                    >
                         <AppSelect
                             value={toolbar.grid}
                             onValueChange={(value) => runCommand("setGrid", value)}
@@ -420,7 +426,7 @@ export function MidiEditorToolbar({
                              */
                             disabled={toolbar.followArrangeGrid}
                         />
-                    </ToolbarField>
+                    </Box>
                 </ToolbarSlot>
 
                 {/*
@@ -431,7 +437,11 @@ export function MidiEditorToolbar({
                  * 对话框、改一次网格却只要点一下。让位时两枚一起走，收容在「⋯」里。
                  */}
                 <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.noteLength} tier={tier}>
-                    <ToolbarField label={t("midi_settings_note_length")} control="midiNoteLength">
+                    <Box
+                        style={{ flex: "0 0 auto" }}
+                        data-toolbar-control="midiNoteLength"
+                        data-tooltip={t("midi_settings_note_length")}
+                    >
                         <AppSelect
                             value={toolbar.midiSettings.noteLength}
                             onValueChange={(value) =>
@@ -448,7 +458,7 @@ export function MidiEditorToolbar({
                             density="compact"
                             minWidth={64}
                         />
-                    </ToolbarField>
+                    </Box>
                 </ToolbarSlot>
 
                 <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.snap} tier={tier}>
@@ -466,20 +476,25 @@ export function MidiEditorToolbar({
 
                 {/* 控制器行：左键显隐、右键选哪条（见 MidiEditorToolbar 头注）。 */}
                 <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.laneStack} tier={tier}>
-                    <ToolbarOptionButton
-                        ref={laneAnchorRef}
-                        label={t("midi_toolbar_lane_short")}
-                        value={laneLabel}
-                        active={toolbar.laneVisible}
-                        menuCaret
-                        control="midiLane"
-                        ariaLabel={laneTooltip}
-                        onClick={() => setLaneVisible(!toolbar.laneVisible)}
-                        onContextMenu={(event) => {
-                            event.preventDefault();
-                            setLaneOpen(true);
-                        }}
-                    />
+                    <Box data-hs-context-menu style={{ flex: "0 0 auto" }}>
+                        <AppIconButton
+                            ref={laneAnchorRef}
+                            className="shrink-0"
+                            icon={<SliderIcon />}
+                            tooltip={laneTooltip}
+                            active={toolbar.laneVisible}
+                            emphasis="accent"
+                            menuCaret
+                            tabIndex={-1}
+                            data-toolbar-control="midiLane"
+                            aria-pressed={toolbar.laneVisible}
+                            onClick={() => setLaneVisible(!toolbar.laneVisible)}
+                            onContextMenu={(event) => {
+                                event.preventDefault();
+                                setLaneOpen(true);
+                            }}
+                        />
+                    </Box>
                 </ToolbarSlot>
 
                 {/* 音高来源：左键开关、右键规则菜单（D-09）。 */}
@@ -495,53 +510,67 @@ export function MidiEditorToolbar({
 
                 {/* 试听：左键开关、右键设置。 */}
                 <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.preview} tier={tier}>
-                    <ToolbarOptionButton
-                        label={t("midi_preview_toggle")}
-                        value={previewEnabled ? t("midi_preview_on") : t("midi_preview_off")}
-                        active={previewEnabled}
-                        menuCaret
-                        control="midiPreview"
-                        onClick={() => patchPreview((current) => ({ enabled: !current.enabled }))}
-                        onContextMenu={(event) => {
-                            event.preventDefault();
-                            openDialog("preview");
-                        }}
-                    />
+                    <Box data-hs-context-menu style={{ flex: "0 0 auto" }}>
+                        <AppIconButton
+                            className="shrink-0"
+                            icon={previewEnabled ? <SpeakerLoudIcon /> : <SpeakerOffIcon />}
+                            tooltip={previewEnabled ? t("midi_preview_on") : t("midi_preview_off")}
+                            active={previewEnabled}
+                            emphasis="accent"
+                            menuCaret
+                            tabIndex={-1}
+                            data-toolbar-control="midiPreview"
+                            aria-pressed={previewEnabled}
+                            onClick={() =>
+                                patchPreview((current) => ({ enabled: !current.enabled }))
+                            }
+                            onContextMenu={(event) => {
+                                event.preventDefault();
+                                openDialog("preview");
+                            }}
+                        />
+                    </Box>
                 </ToolbarSlot>
 
                 {/* 通道过滤：左键 = 全部 ↔ 上次的掩码，右键 = 16 位矩阵。 */}
                 <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.channel} tier={tier}>
-                    <ToolbarOptionButton
-                        ref={channelAnchorRef}
-                        label={t("midi_toolbar_channel_short")}
-                        value={channelValue}
-                        active={mask !== MIDI_CHANNEL_ALL}
-                        menuCaret
-                        control="midiChannelFilter"
-                        /*
-                         * 三段信息（功能名 / 新音符通道 / 当前掩码）走**模板键**拼装：
-                         * 分隔符各语系不同，`+` 拼出来的东西一翻译就塌（§3.3）。
-                         */
-                        ariaLabel={
-                            mask === MIDI_CHANNEL_ALL
-                                ? channelTooltipBase
-                                : tVars("midi_channel_tooltip_active", {
-                                      base: channelTooltipBase,
-                                      channels: tVars("midi_preview_channels_active", {
-                                          channels: MIDI_CHANNEL_INDICES.filter(
-                                              (channel) => (mask & midiChannelBit(channel)) !== 0,
-                                          )
-                                              .map((channel) => channel + 1)
-                                              .join(", "),
-                                      }),
-                                  })
-                        }
-                        onClick={() => toolbar.toggleChannelFilter()}
-                        onContextMenu={(event) => {
-                            event.preventDefault();
-                            setChannelOpen(true);
-                        }}
-                    />
+                    <Box data-hs-context-menu style={{ flex: "0 0 auto" }}>
+                        <AppIconButton
+                            ref={channelAnchorRef}
+                            className="shrink-0"
+                            icon={<MixerVerticalIcon />}
+                            /*
+                             * 三段信息（功能名 / 新音符通道 / 当前掩码）走**模板键**拼装：
+                             * 分隔符各语系不同，`+` 拼出来的东西一翻译就塌（§3.3）。
+                             */
+                            tooltip={
+                                mask === MIDI_CHANNEL_ALL
+                                    ? channelTooltipBase
+                                    : tVars("midi_channel_tooltip_active", {
+                                          base: channelTooltipBase,
+                                          channels: tVars("midi_preview_channels_active", {
+                                              channels: MIDI_CHANNEL_INDICES.filter(
+                                                  (channel) =>
+                                                      (mask & midiChannelBit(channel)) !== 0,
+                                              )
+                                                  .map((channel) => channel + 1)
+                                                  .join(", "),
+                                          }),
+                                      })
+                            }
+                            active={mask !== MIDI_CHANNEL_ALL}
+                            emphasis="accent"
+                            menuCaret
+                            tabIndex={-1}
+                            data-toolbar-control="midiChannelFilter"
+                            aria-pressed={mask !== MIDI_CHANNEL_ALL}
+                            onClick={() => toolbar.toggleChannelFilter()}
+                            onContextMenu={(event) => {
+                                event.preventDefault();
+                                setChannelOpen(true);
+                            }}
+                        />
+                    </Box>
                 </ToolbarSlot>
 
                 {/* 命令簇：与开关簇用分隔线隔开（设置不是开关）。 */}
@@ -549,17 +578,29 @@ export function MidiEditorToolbar({
                     <AppToolbarSeparator height={18} />
                 </ToolbarSlot>
                 <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.settings} tier={tier}>
-                    <ToolbarOptionButton
-                        ref={settingsAnchorRef}
-                        label={t("midi_settings")}
-                        menuCaret
-                        control="midiSettings"
-                        onClick={() => openDialog("settings")}
-                        onContextMenu={(event) => {
-                            event.preventDefault();
-                            setSettingsOpen(true);
-                        }}
-                    />
+                    <Box data-hs-context-menu style={{ flex: "0 0 auto" }}>
+                        <AppIconButton
+                            ref={settingsAnchorRef}
+                            className="shrink-0"
+                            icon={<GearIcon />}
+                            tooltip={t("midi_settings")}
+                            /*
+                             * 【emphasis 不是装饰】这一排里 `neutral` 与禁用态同属
+                             * 灰档：实测设置按钮是工具条里**唯一**一个 neutral，于是
+                             * 用户读到的不是"另一种按钮"，而是"这枚不能用"。
+                             * 颜色只表达状态（active/disabled），不表达类别。
+                             */
+                            emphasis="accent"
+                            menuCaret
+                            tabIndex={-1}
+                            data-toolbar-control="midiSettings"
+                            onClick={() => openDialog("settings")}
+                            onContextMenu={(event) => {
+                                event.preventDefault();
+                                setSettingsOpen(true);
+                            }}
+                        />
+                    </Box>
                 </ToolbarSlot>
 
                 <ToolbarOverflowButton

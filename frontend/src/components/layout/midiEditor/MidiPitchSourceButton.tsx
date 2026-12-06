@@ -19,8 +19,10 @@
  * 拼字符串会让分隔符跟着翻译塌掉，所以走模板键 —— 与读数槽、通道按钮同一条规矩。
  */
 import React from "react";
+import { ActivityLogIcon } from "@radix-ui/react-icons";
+
+import { AppIconButton } from "../../../ui";
 import { AppAnchoredMenu, type AppMenuItemSpec } from "../../../ui/Menu";
-import { ToolbarOptionButton } from "../shared/ToolbarOptionButton";
 import type { MessageKey } from "../../../i18n/messages";
 
 /** 按钮要报告的三种状态（与 `pitchSourceOptions.flatten` 一一对应）。 */
@@ -56,15 +58,20 @@ export function MidiPitchSourceButton({
 
     return (
         <>
-            <ToolbarOptionButton
+            <AppIconButton
                 ref={anchorRef}
-                label={t("midi_pitch_source")}
-                value={modeLabel}
+                className="shrink-0"
+                icon={<ActivityLogIcon />}
+                tooltip={tooltip}
                 active={active}
+                emphasis="accent"
+                // 右下角小三角 = "右键还有东西"（与吸附 / 通道 / 设置同一个记号）。
                 menuCaret
-                control="midiPitchSource"
-                ariaLabel={tooltip}
-                dataAttributes={{ "data-hs-midi-pitch-source-mode": mode }}
+                // 工具条上的按钮一律不进 Tab 序（Tab 从菜单栏直接进入卷帘与琴键）。
+                tabIndex={-1}
+                data-toolbar-control="midiPitchSource"
+                data-hs-midi-pitch-source-mode={mode}
+                aria-pressed={active}
                 onClick={onToggle}
                 onContextMenu={(event) => {
                     event.preventDefault();

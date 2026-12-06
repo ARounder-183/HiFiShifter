@@ -635,8 +635,6 @@ export const TimelineKernelView: React.FC<TimelineKernelViewProps> = (props) => 
             onClipDoubleClick: (args) =>
                 interactionsRef.current?.onClipDoubleClick?.(args) ?? false,
             onMidiChipActivate: (clipId) => interactionsRef.current?.onMidiChipActivate?.(clipId),
-            onEmptyLaneDoubleClick: (args) =>
-                interactionsRef.current?.onEmptyLaneDoubleClick?.(args) ?? false,
             onGainDragPreview: (args) => interactionsRef.current?.onGainDragPreview?.(args),
             onGainDragCommit: (args) => interactionsRef.current?.onGainDragCommit?.(args),
             onGainReset: (clipId) => interactionsRef.current?.onGainReset?.(clipId),
