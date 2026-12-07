@@ -30,7 +30,7 @@
  */
 
 import React from "react";
-import { ChevronDownIcon, LockClosedIcon } from "@radix-ui/react-icons";
+import { ChevronDownIcon } from "@radix-ui/react-icons";
 
 import { AppAnchoredMenu, type AppMenuItemSpec } from "../../../ui/Menu";
 import { PanelToolbarTextButton } from "../shared/PanelToolbar";
@@ -211,11 +211,12 @@ export function MidiLaneLabel({
                             tooltip={tooltip}
                             active={open}
                             size="micro"
-                            icon={
-                                readonly ? (
-                                    <LockClosedIcon width={10} height={10} aria-hidden />
-                                ) : undefined
-                            }
+                            /*
+                             * 【为什么这里没有锁图标】56px 列减去内边距 / 箭头 / 间距只剩
+                             * 29px 给文字，「力度」「CC 11」刚好放得下；再加一个 10px 的锁
+                             * 就会把名字截成「力...」。只读这件事由 tooltip（含原因）与
+                             * 菜单里的禁用项表达 —— 它们说的是同一件事，而且不占宽度。
+                             */
                             trailing={<ChevronDownIcon width={8} height={8} aria-hidden />}
                             className="h-[18px] w-full justify-start gap-0.5 px-1"
                             onClick={() => setOpen((value) => !value)}
