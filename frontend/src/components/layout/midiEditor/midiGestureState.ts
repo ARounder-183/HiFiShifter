@@ -107,6 +107,16 @@ export const MIDI_LANE_GESTURE_KINDS = [
 
 export type MidiLaneGestureKind = (typeof MIDI_LANE_GESTURE_KINDS)[number];
 
+/**
+ * 两张手势表的键的**并集**。
+ *
+ * 【为什么要有这个名字】有几条判据对两个手势机都要成立 —— "会不会把内容推到
+ * 文档末端之外"（`midiGestureExtendsTime`）、"会不会自己产生指针读数"
+ * （`midiGestureShowsReadout`）。让每个判据各拼一遍联合，就等于让"新增一种手势"
+ * 变成"在 N 个地方各补一行"，而漏掉的那一处不会有任何报错。
+ */
+export type MidiAnyGestureKind = MidiGestureKind | MidiLaneGestureKind;
+
 /** 所有手势共享的、按下那一刻就冻结的事实。 */
 export interface MidiGestureBase {
     readonly pointerId: number;

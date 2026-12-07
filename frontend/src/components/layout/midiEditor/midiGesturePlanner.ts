@@ -12,6 +12,8 @@
  * 写成纯函数之后，"3px / 5px / 只读 / 片段外"这些边界都能在 node 里断言。
  */
 
+import type { MidiAnyGestureKind } from "./midiGestureState";
+
 /** 点击 vs 拖拽的分界（CSS px）。与 Clip 的 4px 同一口径。 */
 export const MIDI_GESTURE_DRAG_THRESHOLD_PX = 4;
 
@@ -103,24 +105,7 @@ export function resolveMidiGestureKind(args: {
  * 上限推来推去。上限本身不进滚动条几何（那是文档宽的事），但"推了又放"会让
  * 原生 spacer 每一帧改一次宽度 —— 那是可见的抖动来源。
  */
-export function midiGestureExtendsTime(
-    kind:
-        | "empty"
-        | "move"
-        | "resize-left"
-        | "resize-right"
-        | "copy-move"
-        | "draw"
-        | "erase"
-        | "menu"
-        | "velocity"
-        | "velocity-ramp"
-        | "velocity-paint"
-        | "expression-empty"
-        | "expression-stroke"
-        | "expression-point"
-        | "expression-erase",
-): boolean {
+export function midiGestureExtendsTime(kind: MidiAnyGestureKind): boolean {
     switch (kind) {
         case "draw":
         case "move":
@@ -133,6 +118,49 @@ export function midiGestureExtendsTime(
         default:
             return false;
     }
+}
+
+/**
+ * 这一种手势**会不会自己产生指针读数**。
+ *
+ * 【为什么需要这条判据】读数气泡只有一个，悬停与手势共用（见 `midiReadoutOwner`）。
+ * 按下的一刻，屏上那枚悬停读数描述的**正是**指针下这一枚东西，而手势读数要到第一次
+ * 移动才产生。于是"按下"必须二选一：
+ *
+ * - **有读数** ⇒ 把悬停读数原地**移交**给手势（不藏、不动内容），第一次移动再换成
+ *   手势读数。若在这里先藏掉，用户看到的就是"按住鼠标读数消失、一动又回来"。
+ * - **没有读数** ⇒ 立刻藏掉。擦除要删的那一枚、右键框选与空白按下都不会产生读数，
+ *   把悬停读数留在屏上等于让一枚已经不存在的东西继续说话。
+ *
+ * 【为什么是穷尽的 Record 而不是一串 case】新增一种手势时必须回答这个问题；写成
+ * switch + default 的话，漏掉的那一种会静默地归入"没有读数"。
+ */
+const MIDI_GESTURE_SHOWS_READOUT: Record<MidiAnyGestureKind, boolean> = {
+    // 空白按下：升级成绘制之后才有读数（那时它已经是 `draw`）。
+    empty: false,
+    move: true,
+    "resize-left": true,
+    "resize-right": true,
+    "copy-move": true,
+    draw: true,
+    // 擦除：读数要描述的那一枚正被删掉 ⇒ 没有读数。
+    erase: false,
+    // 右键：菜单 / 框选都不产生读数。
+    menu: false,
+    velocity: true,
+    "velocity-ramp": true,
+    "velocity-paint": true,
+    // 空白起笔：按下点这一刻的曲线值就是读数（升级成描点之前也成立）。
+    "expression-empty": true,
+    "expression-stroke": true,
+    "expression-point": true,
+    // 擦点：同 `erase`。
+    "expression-erase": false,
+};
+
+/** 这一次手势会不会自己产生指针读数（见上）。 */
+export function midiGestureShowsReadout(kind: MidiAnyGestureKind): boolean {
+    return MIDI_GESTURE_SHOWS_READOUT[kind];
 }
 
 /** 松手时的结局。 */

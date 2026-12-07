@@ -3333,9 +3333,42 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         expect(facts).toContain("formatMidiClipFactsLabel");
     });
 
-    it("G-READOUT-NO-STALE：收尾用 pointerup 事件坐标，按下先清悬停", () => {
+    it("G-READOUT-NO-STALE：收尾用 pointerup 事件坐标", () => {
         expect(midiSource("useMidiEditorGestures.ts")).toContain("resolveHoverAfterGesture");
-        expect(midiSource("useMidiEditorCanvasHandlers.ts")).toContain("clearHover();");
+    });
+
+    /*
+     * ★ 用户报障：**按住鼠标的那一刻读数消失**，拖起来才回来。
+     *
+     * 悬停读数与手势读数共用同一个节点，而手势读数要到第一次移动才产生。按下时
+     * 若先把悬停读数藏掉，屏幕上就出现一个空洞。正确的形状是**移交**：
+     * 收口先 `setGestureActive(true)`（原地接管，不藏），再 `clearHover()`（那一次
+     * hideHover 被持有者表忽略）；没有读数的手势由 `midiGestureShowsReadout` 显式
+     * 藏掉。画布自己再清一次悬停，就绕过了这条顺序。
+     */
+    it("G-READOUT-HANDOFF：按下移交悬停读数，不在画布上先藏", () => {
+        const canvas = stripSourceComments(midiSource("useMidiEditorCanvasHandlers.ts"));
+        // 只切"按下"那一段：离开画布仍然要清悬停（指针已经不在任何音符上了）。
+        const pointerDown = canvas.slice(
+            canvas.indexOf("const onCanvasPointerDown"),
+            canvas.indexOf("const onCanvasPointerMove"),
+        );
+        expect(pointerDown.length).toBeGreaterThan(0);
+        expect(pointerDown).not.toContain("clearHover();");
+        const scope = stripSourceComments(midiSource("midiInteractionScope.ts"));
+        // 顺序承重：先移交（不藏），再清悬停。
+        const handover = scope.indexOf("readout.setGestureActive(true)");
+        expect(handover).toBeGreaterThanOrEqual(0);
+        expect(handover).toBeLessThan(scope.indexOf("clearHover();"));
+        // 没有读数的手势必须显式藏掉（否则屏上会留下一枚已经被删掉的东西）。
+        expect(scope).toContain("midiGestureShowsReadout(gesture.kind)");
+        // 读数层：手势开始只切持有者，不再把悬停气泡藏掉。
+        const readout = stripSourceComments(midiSource("useMidiReadout.ts"));
+        const from = readout.indexOf("const setGestureActive");
+        const to = readout.indexOf("React.useEffect(", from);
+        const setGestureActive = readout.slice(from, to);
+        expect(setGestureActive).not.toContain("hideNode");
+        expect(setGestureActive).toContain('kind: "gesture"');
     });
 
     it("G-BOX-SELECT-AUTOSCROLL：时间轴框选进入自动滚屏表", () => {

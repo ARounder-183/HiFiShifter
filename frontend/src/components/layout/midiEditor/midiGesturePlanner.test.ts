@@ -10,9 +10,11 @@
  */
 import { describe, expect, it } from "vitest";
 
+import { MIDI_LANE_GESTURE_KINDS } from "./midiGestureState";
 import {
     MIDI_GESTURE_DRAG_THRESHOLD_PX,
     midiGestureExtendsTime,
+    midiGestureShowsReadout,
     planEmptyGestureUpgrade,
     planMidiGestureRelease,
     resolveMidiGestureKind,
@@ -52,6 +54,45 @@ describe("midiGestureExtendsTime", () => {
             "expression-erase",
         ] as const) {
             expect(midiGestureExtendsTime(kind), kind).toBe(false);
+        }
+    });
+});
+
+/*
+ * ★ 按下的一刻，读数气泡是**移交**还是**藏掉**。
+ *
+ * 悬停读数与手势读数共用同一个节点，而手势读数要到第一次移动才产生。按下时若把
+ * 悬停读数藏掉，用户看到的就是"按住鼠标气泡消失、一动又回来"（用户报障）。
+ * 判据因此必须按种类回答：会自己产生读数的手势移交，其余显式藏掉。
+ */
+describe("midiGestureShowsReadout", () => {
+    it("会自己产生读数的手势：移交悬停气泡", () => {
+        for (const kind of [
+            "move",
+            "resize-left",
+            "resize-right",
+            "copy-move",
+            "draw",
+            "velocity",
+            "velocity-ramp",
+            "velocity-paint",
+            "expression-empty",
+            "expression-stroke",
+            "expression-point",
+        ] as const) {
+            expect(midiGestureShowsReadout(kind), kind).toBe(true);
+        }
+    });
+
+    it("不产生读数的手势：按下就藏掉（被删掉的那一枚不该继续说话）", () => {
+        for (const kind of ["empty", "erase", "menu", "expression-erase"] as const) {
+            expect(midiGestureShowsReadout(kind), kind).toBe(false);
+        }
+    });
+
+    it("两种手势机都覆盖到了（漏一种 = 那种按下时没有读数）", () => {
+        for (const kind of MIDI_LANE_GESTURE_KINDS) {
+            expect(typeof midiGestureShowsReadout(kind), kind).toBe("boolean");
         }
     });
 });

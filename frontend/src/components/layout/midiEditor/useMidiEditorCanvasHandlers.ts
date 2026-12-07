@@ -174,8 +174,15 @@ export function useMidiEditorCanvasHandlers(
             // 一次只允许一个手势。第二根手指（掌压）、笔尖切换、以及“上一笔的
             // pointerup 丢了”都会走到这里；宁可丢掉这一次按下。
             if (gestureRef.current) return;
-            // 按下瞬间旧悬停必须消失：读数不能停在上一笔的位置。
-            clearHover();
+            /*
+             * 【按下这里不碰悬停】收口（`midiInteractionScope.begin`）会把屏上那枚悬停
+             * 读数**移交**给手势读数，再清掉悬停下标。若在这里先 `clearHover()`，气泡
+             * 会在按下的一刻被藏掉，直到第一次 `showPointer` 才回来 —— 用户看到的就是
+             * "按住鼠标读数消失、一动又出现"。
+             *
+             * 早退路径（只读 take、侧键、选区解析失败）本来就没有开始手势，悬停理应
+             * 留在原处：指针还在那一枚音符上，什么都没发生。
+             */
 
             const { x, y } = canvasPoint(native);
             const view = readViewport();
@@ -375,7 +382,6 @@ export function useMidiEditorCanvasHandlers(
             beginGesture,
             canWrite,
             canvasPoint,
-            clearHover,
             gestureEndRef,
             grid,
             kbCopyDrag,

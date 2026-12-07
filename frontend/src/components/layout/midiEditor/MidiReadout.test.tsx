@@ -135,6 +135,57 @@ describe("MIDI 读数层", () => {
         expect(pointerNode()!.textContent).toBe("hover");
     });
 
+    /*
+     * ★ 用户报障：**按住鼠标的那一刻气泡消失**，拖动之后才回来。
+     *
+     * 悬停读数与手势读数共用同一个节点。手势读数要到第一次移动才产生，而按下时
+     * 的旧实现先把悬停读数藏掉（"它马上就过期了"），于是屏幕上出现一个空洞：
+     * 按下 → 空；第一次 pointermove → 手势读数。用户看到的就是"闪一下"。
+     *
+     * 正确的语义是一次**移交**：按下的一刻，屏上那枚气泡描述的正是指针下这一枚
+     * 东西，内容与位置都不该动；第一次 showPointer 才把它换成手势读数。
+     */
+    it("按下（手势开始）时悬停读数原地移交，不先藏掉", async () => {
+        const readout = await mount(true);
+        await act(async () => {
+            readout.showHover({ clientX: 20, clientY: 20 }, ["E4", "1.2.3 0.25s"]);
+        });
+        await flush();
+        expect(pointerNode()!.style.display).toBe("block");
+
+        await act(async () => {
+            readout.setGestureActive(true);
+        });
+        // 同步断言：不是"下一帧再补回来"，而是**这一帧根本没被藏**。
+        expect(pointerNode()!.style.display).toBe("block");
+        expect(pointerNode()!.textContent).toBe("E4\n1.2.3 0.25s");
+
+        // 第一次移动才把内容换成手势读数。
+        await act(async () => {
+            readout.showPointer({ clientX: 26, clientY: 18 }, ["E4 (+2)"]);
+        });
+        await flush();
+        expect(pointerNode()!.textContent).toBe("E4 (+2)");
+    });
+
+    /*
+     * 同一条移交的**未上屏**分支：指针移动与按下可能落在同一帧里（悬停读数还在
+     * rAF 队列里）。那时收口紧跟着的那次 hideHover 不能把它丢掉 —— 否则用户看到
+     * 的仍然是"按下就空"。
+     */
+    it("还没上屏的悬停读数在按下时不被丢弃", async () => {
+        const readout = await mount(true);
+        await act(async () => {
+            readout.showHover({ clientX: 20, clientY: 20 }, ["E4"]);
+            readout.setGestureActive(true);
+            // 收口在移交之后还会清一次悬停（见 midiInteractionScope.begin）。
+            readout.hideHover();
+        });
+        await flush();
+        expect(pointerNode()!.style.display).toBe("block");
+        expect(pointerNode()!.textContent).toBe("E4");
+    });
+
     it("轴列读数跟随**指针 X/Y**（与参数编辑器同一锚点契约）", async () => {
         const readout = await mount(true);
         await act(async () => {

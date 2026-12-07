@@ -84,7 +84,12 @@ export interface MidiReadoutApi {
      */
     showAxis(anchor: ReadoutAnchor, text: string): void;
     hideAxis(): void;
-    /** 手势开始 / 结束：只切持有者，不重排节点。 */
+    /**
+     * 手势开始 / 结束：只切持有者，**不动节点内容**。
+     *
+     * 开始的那一刻，屏上那枚悬停读数被原地移交成手势读数（不藏、不重排）；
+     * 结束之后持有者回到 `none`，节点由收口里的 `hidePointer` 藏掉。
+     */
     setGestureActive(active: boolean): void;
 }
 
@@ -243,20 +248,29 @@ export function useMidiReadout({ enabled, getContainerRect }: MidiReadoutArgs): 
         axisPendingRef.current = null;
     }, [adopt]);
 
-    const setGestureActive = React.useCallback(
-        (active: boolean) => {
-            if (active) {
-                // 手势一开始就没有"悬停"：还没上屏的那一条要丢掉，已经上屏的那一条
-                // 要立刻藏掉（否则它会一直挂到第一次 showPointer 为止）。
-                if (ownerRef.current === "hover") hideNode(pointerRef.current);
-                if (pointerPendingRef.current?.kind === "hover") pointerPendingRef.current = null;
-                ownerRef.current = "gesture";
-                return;
+    const setGestureActive = React.useCallback((active: boolean) => {
+        if (active) {
+            /*
+             * 【按下不藏气泡，只移交持有者】屏上那枚悬停读数描述的**正是**指针下
+             * 这一枚东西（音符 / 力度柱 / 控制器点），而手势读数要到第一次移动才
+             * 产生。按下就藏 ⇒ 用户看到"按住鼠标读数消失、一动又回来"。
+             *
+             * 移交之后：内容与位置原样留在屏上，第一次 showPointer 把它换成手势
+             * 读数；没有读数的手势由收口显式 hidePointer（见
+             * midiGestureShowsReadout —— 擦除 / 右键 / 空白按下）。
+             *
+             * 还没上屏的那一条同样要**跟着改姓**：它马上就会 flush，若仍是 hover，
+             * 紧随其后的 hideHover 会把它丢掉，用户看到的还是"按下就空"。
+             */
+            const pending = pointerPendingRef.current;
+            if (pending?.kind === "hover") {
+                pointerPendingRef.current = { ...pending, kind: "gesture" };
             }
-            ownerRef.current = "none";
-        },
-        [hideNode],
-    );
+            ownerRef.current = "gesture";
+            return;
+        }
+        ownerRef.current = "none";
+    }, []);
 
     /*
      * 菜单打开 = 读数立即清空。背板已经阻断背景 pointermove；这一条是第二道

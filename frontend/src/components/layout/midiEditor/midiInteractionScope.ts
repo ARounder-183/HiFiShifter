@@ -12,7 +12,7 @@
  * | 2 | 框选矩形 | `marqueeRef` |
  * | 3 | 框选命中预览 | `marqueeRef.hits`（与矩形同一个对象） |
  * | 4 | 吸附提示线 | `snapGuideRef` |
- * | 5 | 指针读数 | `readout.setGestureActive` + `readout.hidePointer` |
+ * | 5 | 指针读数 | 开始：`readout.setGestureActive(true)`（**移交**，不藏）；结束：`setGestureActive(false)` + `hidePointer` |
  * | 6 | 手势光标 | `applyCursor(toolDefaultCursor, …)` |
  * | 7 | 拖动试听去重 | `stopAudition` + `auditionDragNote(null)` |
  *
@@ -43,6 +43,9 @@
  * 2. **`end()` 在悬停重算之前** —— 否则 `hidePointer` 会把刚点亮的悬停气泡也藏掉。
  * 3. **`setGestureActive(false)` 在 `showHover` 之前** —— `showHover` 在持有者是
  *    `gesture` 时会被表直接忽略。
+ * 4. **开始时的 `setGestureActive(true)` 在 `clearHover()` 之前** —— 前者把悬停读数
+ *    原地移交给手势，后者那一次 `hideHover()` 因此被表忽略；顺序颠倒就是"按下
+ *    的一刻气泡消失，直到第一次移动才回来"。
  */
 import React from "react";
 
@@ -50,7 +53,8 @@ import type { MidiNote } from "../../../features/midiEditor/types";
 import { beginSnapGesture, endSnapGesture } from "../../../utils/timelineSnapping";
 import type { GestureEndReason } from "../pianoRoll/gestures/pointerGesture";
 import type { MidiCursor } from "./midiCursor";
-import type { MidiGestureBase, MidiMarquee } from "./midiGestureState";
+import type { MidiAnyGesture, MidiGestureBase, MidiMarquee } from "./midiGestureState";
+import { midiGestureShowsReadout } from "./midiGesturePlanner";
 import type { MidiSnapGuide } from "./midiSnapLatch";
 import type { MidiReadoutApi } from "./useMidiReadout";
 
@@ -126,8 +130,14 @@ export interface MidiInteractionScopeArgs extends MidiTransientSlots {
 
 /** 两个手势机共享的收口。 */
 export interface MidiInteractionScope {
-    /** 一次交互开始：置"手势中"、清悬停。 */
-    begin(gesture: MidiGestureBase): void;
+    /**
+     * 一次交互开始：置"手势中"、**移交**读数、清悬停。
+     *
+     * 【为什么收的是整支手势而不是一个布尔】"这一次要不要读数"是**手势种类**的
+     * 事实（见 `midiGestureShowsReadout`），不是调用点各判一次的事情 —— 两个手势机
+     * 各判一次，就一定有一边忘了判。
+     */
+    begin(gesture: MidiAnyGesture): void;
     /** 一次交互结束：七个瞬态一律清空。 */
     end(reason: GestureEndReason, gesture: MidiGestureBase | null): void;
     /** 光标写入的唯一入口（手势与悬停共用）。 */
@@ -155,10 +165,26 @@ export function useMidiInteractionScope(args: MidiInteractionScopeArgs): MidiInt
     const toolDefaultCursor: MidiCursor = canWrite ? "crosshair" : "default";
 
     const begin = React.useCallback(
-        (_gesture: MidiGestureBase) => {
+        (gesture: MidiAnyGesture) => {
             // 手势开始：登记到 "midi" 这个主人名下（吸附按钮据此翻灰）。
             beginSnapGesture("midi");
+            /*
+             * 【顺序承重：先移交，再清悬停】
+             *
+             * `setGestureActive(true)` 把屏上那枚悬停读数**原地接管**成手势读数（不藏、
+             * 不动内容）。紧随其后的 `clearHover()` 里那一次 `hideHover()` 在持有者
+             * 是手势时本来就被表忽略（见 `MIDI_READOUT_OWNER_TABLE`），于是"按下"对
+             * 气泡而言是一次**无变化**。
+             *
+             * 反过来先清悬停，就等于按下瞬间把气泡藏掉，直到第一次 `showPointer` 才
+             * 回来 —— 那正是用户报的"按住鼠标读数消失、一动又出现"。
+             */
             readout.setGestureActive(true);
+            /*
+             * 没有读数的手势（擦除 / 右键 / 空白）必须显式藏掉：悬停气泡描述的那一枚
+             * 马上就不存在了（或这一笔根本不描述任何东西），留在屏上就是错的。
+             */
+            if (!midiGestureShowsReadout(gesture.kind)) readout.hidePointer();
             clearHover();
         },
         [clearHover, readout],
