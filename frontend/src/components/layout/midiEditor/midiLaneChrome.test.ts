@@ -14,6 +14,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { MIDI_LANE_GRIP_PX, laneGripRect } from "./midiLaneChrome";
+import { LANE_SCALE_INSET_PX, laneSurface } from "./laneSurface";
+import { midiLaneValueToY } from "./midiLaneModel";
 
 describe("laneGripRect", () => {
     it("永远不越出 lane（属性测试）", () => {
@@ -36,6 +38,62 @@ describe("laneGripRect", () => {
     it("lane 比手柄还矮时按 lane 的高度收缩", () => {
         expect(laneGripRect({ topPx: 0, heightPx: 3 }).heightPx).toBe(3);
         expect(laneGripRect({ topPx: 0, heightPx: 0 }).heightPx).toBe(0);
+    });
+});
+
+describe("laneSurface（画布里的值刻度）", () => {
+    it("刻度 y 与柱子 y 是**同一次**计算", () => {
+        const surface = laneSurface({
+            widthPx: 640,
+            heightPx: 96,
+            source: { kind: "velocity" },
+        });
+        expect(surface.labels.length).toBe(3);
+        for (const label of surface.labels) {
+            expect(label.yPx).toBeCloseTo(midiLaneValueToY({ kind: "velocity" }, label.value, 96), 9);
+        }
+    });
+
+    it("行高变化之后刻度跟着变（不是停在旧位置）", () => {
+        const short = laneSurface({ widthPx: 640, heightPx: 96, source: { kind: "velocity" } });
+        const tall = laneSurface({ widthPx: 640, heightPx: 160, source: { kind: "velocity" } });
+        /*
+         * 两端被夹在 LABEL_LINE_HEIGHT/2 之内（127 在两个行高下都是 y=6），
+         * 因此"变没变"要看中间那一项 —— 它随行高线性移动。
+         */
+        const shortMiddle = short.labels[1]!.yPx;
+        const tallMiddle = tall.labels[1]!.yPx;
+        expect(tallMiddle).toBeCloseTo(midiLaneValueToY({ kind: "velocity" }, 64, 160), 9);
+        expect(Math.abs(tallMiddle - shortMiddle)).toBeGreaterThan(20);
+    });
+
+    it("行高 32 时至少两项（最矮的可读高度）", () => {
+        expect(
+            laneSurface({ widthPx: 400, heightPx: 32, source: { kind: "velocity" } }).labels.length,
+        ).toBeGreaterThanOrEqual(2);
+    });
+
+    it("低于 32 一个数字都不画（避免两行字压在一起）", () => {
+        expect(laneSurface({ widthPx: 400, heightPx: 24, source: { kind: "velocity" } }).labels).toEqual(
+            [],
+        );
+    });
+
+    it("右对齐基线 = 画布宽 − 内缩（避开滚动条与边界）", () => {
+        expect(laneSurface({ widthPx: 640, heightPx: 96, source: { kind: "velocity" } }).labelRightPx).toBe(
+            640 - LANE_SCALE_INSET_PX,
+        );
+    });
+
+    it("弯音与 CC 的刻度也走同一份投影", () => {
+        for (const source of [
+            { kind: "pitch_bend" as const },
+            { kind: "control_change" as const, controller: 11 },
+        ]) {
+            for (const label of laneSurface({ widthPx: 400, heightPx: 96, source }).labels) {
+                expect(label.yPx).toBeCloseTo(midiLaneValueToY(source, label.value, 96), 9);
+            }
+        }
     });
 });
 

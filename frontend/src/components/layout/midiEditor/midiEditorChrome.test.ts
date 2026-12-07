@@ -2494,12 +2494,23 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
     it("G-LANE-AXIS-ONE-PROJECTION：控制器行的刻度与柱子共用一套 y（S-03）", () => {
         /*
          * 旧标尺是 `flex flex-1 justify-between`：标签由 DOM 分配位置，柱子按整行高
-         * 画。行越矮差得越多。现在两边都走 `createMidiLaneAxis`。
+         * 画。行越矮差得越多。
+         *
+         * 现在两边都走 `createMidiLaneAxis`，而且**都在画布里**：刻度与柱子同一次
+         * `paint`、同一份投影、同一帧。左列里再出现刻度就是回退 —— 它抢不到拖动
+         * 行高的帧，还会和标签按钮抢同一块像素（见 `laneSurface` 头注）。
          */
         const label = stripSourceComments(midiSource("MidiLaneLabel.tsx"));
-        expect(label).toContain("createMidiLaneAxis(");
+        expect(label, "刻度又搬回左列 DOM 了").not.toContain("createMidiLaneAxis(");
+        expect(label).not.toContain("data-hs-midi-lane-scale");
         // 不得再让 flex 分配位置（那正是旧实现）。
         expect(label, "标签位置又被 flex 接管了").not.toContain("justify-between");
+        // 两条 lane 都必须自己画刻度（同一份 laneSurface）。
+        for (const name of ["MidiVelocityLane.tsx", "MidiExpressionLane.tsx"]) {
+            const code = stripSourceComments(midiSource(name));
+            expect(code, name + " 没有画值刻度").toContain("drawLaneScale(");
+            expect(code, name + " 自己算了刻度几何").toContain("laneSurface(");
+        }
         /*
          * 画布侧：控制器点直接走 `midiLaneValueToY`，力度柱走它的力度分支
          * `velocityValueToY`。两者是**同一个公式**（`midiLaneValueToY` 的

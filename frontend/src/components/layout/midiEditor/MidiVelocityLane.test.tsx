@@ -153,6 +153,7 @@ async function mountLane(
                 readNotes={() => notes}
                 readSelected={() => new Set<number>()}
                 colors={COLORS}
+                fontFamily="sans-serif"
                 readViewport={() => VIEWPORT}
                 subscribePaint={() => () => undefined}
                 onPointerDown={() => undefined}

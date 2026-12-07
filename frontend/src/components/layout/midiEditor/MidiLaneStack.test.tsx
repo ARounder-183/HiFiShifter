@@ -70,6 +70,7 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiLanesM
         readViewport: () => VIEWPORT,
         subscribePaint: () => () => undefined,
         colors: COLORS,
+        fontFamily: "sans-serif",
         isDark: true,
         viewportApi: { timelineTicks: [] },
         onLanePointerDown: () => undefined,
@@ -219,7 +220,11 @@ describe("MidiLaneStack", () => {
             );
         });
         expect(host.querySelectorAll("[data-hs-midi-lane-grip]")).toHaveLength(LANES.length);
-        expect(host.querySelectorAll("[data-hs-midi-lane-scale]")).toHaveLength(LANES.length);
+        /*
+         * 值刻度**不在**左列的 DOM 里（它在画布上，与柱子同一帧）。
+         * 这里钉的是"别搬回来"：DOM 里的刻度永远抢不到拖动的帧。
+         */
+        expect(host.querySelectorAll("[data-hs-midi-lane-scale]")).toHaveLength(0);
         /*
          * 键盘路径：标签必须是**真的按钮**（Tab 可达、Enter/Space 打开菜单）。
          * 用一个 div + onClick 也能"点开"，但它不在 Tab 序里 —— 行栈就只剩鼠标。

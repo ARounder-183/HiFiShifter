@@ -19,6 +19,7 @@ import type { MidiViewport } from "./midiViewport";
 import { velocityBarRects } from "./midiVelocityLayout";
 import { velocityValueToY } from "./midiLaneGeometry";
 import { drawLaneGrid, drawLaneSelectionBands } from "./midiLaneChrome";
+import { drawLaneScale, laneSurface } from "./laneSurface";
 import type { TimelineTick } from "../timeline/runtime/buildTimelineTicks";
 
 export function MidiVelocityLane({
@@ -26,6 +27,7 @@ export function MidiVelocityLane({
     readNotes,
     readSelected,
     colors,
+    fontFamily,
     readViewport,
     subscribePaint,
     onPointerDown,
@@ -47,6 +49,8 @@ export function MidiVelocityLane({
     /** 选中音符的下标集合（与画布同一份，见 MidiNotesCanvasData.readSelected）。 */
     readSelected: () => ReadonlySet<number>;
     colors: MidiEditorColors;
+    /** 用户选择的字体族（刻度文字与卷帘同一份）。 */
+    fontFamily: string;
     readViewport: () => MidiViewport;
     subscribePaint: (listener: () => void) => () => void;
     onPointerDown: (event: React.PointerEvent<HTMLCanvasElement>) => void;
@@ -68,7 +72,7 @@ export function MidiVelocityLane({
     const paint = React.useCallback(
         (frame: CanvasFrame) => {
             const { ctx, width, height, dpr } = frame;
-            const d = { ticks, readNotes, readSelected, colors };
+            const d = { ticks, readNotes, readSelected, colors, fontFamily };
             const selected = d.readSelected();
             const view: MidiViewport = {
                 ...readViewport(),
@@ -103,6 +107,18 @@ export function MidiVelocityLane({
                 const geometry = horizontalHairlineGeometry(yFor(value), 1, dpr);
                 ctx.fillRect(0, geometry.top, width, geometry.height);
             }
+
+            /*
+             * 值刻度：画在网格之后、柱子之前（见 laneSurface 头注）。
+             *
+             * 【为什么在这里而不是左列 DOM】它必须与柱子**同一帧、同一投影**：
+             * 拖动行高时 React 不参与，只有画布在重绘 —— 刻度留在 DOM 里就会
+             * 全程停在旧位置，松手才跳过去。
+             */
+            drawLaneScale(ctx, laneSurface({ widthPx: width, heightPx: height, source: { kind: "velocity" } }), {
+                color: d.colors.laneScaleText,
+                fontFamily: d.fontFamily,
+            });
 
             const notes = d.readNotes();
             /*
@@ -150,7 +166,7 @@ export function MidiVelocityLane({
                 ctx.fillRect(span.left, top, span.width, Math.max(1, bottom - top));
             }
         },
-        [colors, readNotes, readSelected, readViewport, ticks],
+        [colors, fontFamily, readNotes, readSelected, readViewport, ticks],
     );
 
     /** 内容层：每次提交都画（见 `canvasLayer` 头注）。 */

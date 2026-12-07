@@ -250,6 +250,8 @@ export const MIDI_FACADE_FIELDS = {
         "readViewport",
         "subscribePaint",
         "colors",
+        // 刻度文字画在画布里，字体必须与卷帘同一份（见 laneSurface）。
+        "fontFamily",
         "isDark",
         "viewportApi",
         "onLanePointerDown",

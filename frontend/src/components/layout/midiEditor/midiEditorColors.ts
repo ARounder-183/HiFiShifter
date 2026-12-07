@@ -82,6 +82,13 @@ export interface MidiEditorColors {
     /** lane 内的横向参考线。 */
     readonly laneGrid: string;
     /**
+     * 控制器行右缘的**值刻度**文字色。
+     *
+     * 【为什么几乎不透明】它的 alpha 由 `LANE_SCALE_ALPHA`（0.55）在绘制时统一乘上；
+     * 这里再压一次会让两种主题的对比度差出一倍。
+     */
+    readonly laneScaleText: string;
+    /**
      * 控制器行里的**选择带**（选中音符的时间区间）。
      *
      * 与 `selectionBand`（框选矩形）不同：那个画"我正在框的范围"，这个画"这些
@@ -127,6 +134,7 @@ const DARK: MidiEditorColors = {
     expressionPoint: "rgba(190,225,255,1)",
     laneBackground: "rgba(0,0,0,0.18)",
     laneGrid: "rgba(255,255,255,0.08)",
+    laneScaleText: "rgba(255,255,255,0.92)",
     laneSelectionBand: "rgba(147,197,253,0.10)",
     itemBoundary: "rgba(148,163,184,0.95)",
     // 与时间轴"这条 MIDI 在当参考"的青色同源：两处同色才是同一条线。
@@ -157,6 +165,7 @@ const LIGHT: MidiEditorColors = {
     expressionPoint: "rgba(12,74,140,1)",
     laneBackground: "rgba(0,0,0,0.04)",
     laneGrid: "rgba(0,0,0,0.08)",
+    laneScaleText: "rgba(15,23,42,0.85)",
     laneSelectionBand: "rgba(37,99,235,0.10)",
     itemBoundary: "rgba(51,65,85,0.95)",
     pitchSourceLine: "rgba(8,145,178,0.95)",

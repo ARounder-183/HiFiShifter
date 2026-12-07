@@ -68,6 +68,7 @@ export function MidiLaneStack({
                             readNotes={lanes.readDisplayNotes}
                             readSelected={lanes.readSelected}
                             colors={lanes.colors}
+                            fontFamily={lanes.fontFamily}
                             readViewport={lanes.readViewport}
                             subscribePaint={lanes.subscribePaint}
                             onPointerDown={(event) => lanes.onLanePointerDown(spec, event)}
@@ -85,6 +86,7 @@ export function MidiLaneStack({
                             source={spec.source}
                             channel={spec.channel}
                             colors={lanes.colors}
+                            fontFamily={lanes.fontFamily}
                             readViewport={lanes.readViewport}
                             subscribePaint={lanes.subscribePaint}
                             readOnly={lanes.laneReadonlyFor(spec)}

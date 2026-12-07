@@ -31,6 +31,7 @@ import { secToX, type MidiViewport } from "./midiViewport";
 import { matchingPoints, type MidiExpressionSource } from "./midiExpressionEdit";
 import { midiLaneReferenceValues, midiLaneValueToY } from "./midiLaneModel";
 import { drawLaneGrid, drawLaneSelectionBands } from "./midiLaneChrome";
+import { drawLaneScale, laneSurface } from "./laneSurface";
 import type { TimelineTick } from "../timeline/runtime/buildTimelineTicks";
 
 export function MidiExpressionLane({
@@ -41,6 +42,7 @@ export function MidiExpressionLane({
     source,
     channel,
     colors,
+    fontFamily,
     readViewport,
     subscribePaint,
     readOnly = false,
@@ -66,6 +68,8 @@ export function MidiExpressionLane({
     /** 显示过滤：null = 所有通道。 */
     channel: number | null;
     colors: MidiEditorColors;
+    /** 用户选择的字体族（刻度文字与卷帘同一份）。 */
+    fontFamily: string;
     readViewport: () => MidiViewport;
     subscribePaint: (listener: () => void) => () => void;
     readOnly?: boolean;
@@ -79,7 +83,7 @@ export function MidiExpressionLane({
     const paint = React.useCallback(
         (frame: CanvasFrame) => {
             const { ctx, width, height, dpr } = frame;
-            const d = { ticks, readEvents, readNotes, readSelected, source, channel, colors };
+            const d = { ticks, readEvents, readNotes, readSelected, source, channel, colors, fontFamily };
             const view: MidiViewport = {
                 ...readViewport(),
                 viewportWidthPx: width,
@@ -122,6 +126,13 @@ export function MidiExpressionLane({
                 );
                 ctx.fillRect(0, geometry.top, width, geometry.height);
             }
+
+            // 值刻度：与柱子同一帧、同一投影（见 laneSurface 头注）。
+            drawLaneScale(
+                ctx,
+                laneSurface({ widthPx: width, heightPx: height, source: d.source }),
+                { color: d.colors.laneScaleText, fontFamily: d.fontFamily },
+            );
 
             const points = matchingPoints(d.readEvents(), d.source, d.channel)
                 .map((point) => ({
@@ -182,7 +193,17 @@ export function MidiExpressionLane({
                 ctx.fillRect(x.left, y.top, x.width, y.height);
             }
         },
-        [channel, colors, readEvents, readNotes, readSelected, readViewport, source, ticks],
+        [
+            channel,
+            colors,
+            fontFamily,
+            readEvents,
+            readNotes,
+            readSelected,
+            readViewport,
+            source,
+            ticks,
+        ],
     );
 
     /** 内容层：每次提交都画（见 `canvasLayer` 头注）。 */

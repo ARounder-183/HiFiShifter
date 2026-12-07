@@ -31,7 +31,6 @@ import type { MidiLanesModel } from "./midiModelFacades";
 import { midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
 import { MIDI_LANE_GRIP_BAR, laneGripRect } from "./midiLaneChrome";
 import { DockGutter } from "../../dock/DockGutter";
-import { createMidiLaneAxis } from "./midiLaneAxis";
 
 /** 拖高手柄：左列顶边内侧的 6px 带，**永远**不越出这一行。 */
 function LaneGrip({
@@ -167,23 +166,6 @@ export function MidiLaneLabel({
                             onClick={() => setOpen((value) => !value)}
                         />
                     </span>
-                </div>
-                <div
-                    aria-hidden
-                    data-hs-midi-lane-scale
-                    className="pointer-events-none absolute inset-0 text-right text-qt-micro text-qt-text-muted tabular-nums"
-                >
-                    {createMidiLaneAxis(spec.heightPx)
-                        .labels(spec.source, (value) => String(value))
-                        .map((label) => (
-                            <span
-                                key={label.value}
-                                className="absolute right-1 -translate-y-1/2 leading-none"
-                                style={{ top: label.yPx }}
-                            >
-                                {label.text}
-                            </span>
-                        ))}
                 </div>
             </div>
             <LaneGrip
