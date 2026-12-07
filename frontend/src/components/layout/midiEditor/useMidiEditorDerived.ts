@@ -110,7 +110,13 @@ export interface MidiEditorDerived {
     readonly editorTempoMap: TempoMap | null;
     /** take 的**内容长度**（内容长度 / 循环周期，源域秒）。 */
     readonly takeLengthSec: number;
-    /** 标尺与卷帘能滚动到的范围（源域秒）—— 不是内容长度。 */
+    /**
+     * 标尺与卷帘能滚动到的范围（源域秒）—— 不是内容长度，**也不是编辑上界**。
+     *
+     * 【为什么它不再是一条墙】编辑器没有"编辑域"：音符可以画到任意位置，内容长度
+     * 跟着长。画布决定的是"能滚到哪"，滚动范围本身也会在手势期间被
+     * `extendContentTo` 临时推出去（见 `useMidiViewportState`）。
+     */
     readonly canvasLengthSec: number;
     readonly grid: GridSize;
     readonly snapEnabled: boolean;
@@ -258,7 +264,7 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
     );
 
     /**
-     * **画布长度**：标尺与卷帘能滚动到的范围。
+     * **画布长度**：标尺与卷帘能滚动到的范围。**不是**编辑上界（见 `MidiEditorDerived`）。
      *
      * 【三条输入，缺一不可】
      *

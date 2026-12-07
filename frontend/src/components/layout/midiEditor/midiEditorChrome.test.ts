@@ -1205,7 +1205,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         }
     });
 
-    it("★ 六块画布都走同一个图层原语（DPR / 尺寸 / 订阅 / 提交后重绘）", () => {
+    it("★ 七块画布都走同一个图层原语（DPR / 尺寸 / 订阅 / 提交后重绘）", () => {
         /*
          * 旧实现每块画布各写一遍同样的 25–35 行：量尺寸、算设备像素、改 backing
          * store、取上下文、设变换、清屏、注册订阅、在 layout 阶段画第一帧。抄六遍的
@@ -1213,6 +1213,9 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
          * passive effect，于是它永远画上一帧的数据。
          *
          * 现在只有 `shared/canvasLayer` 知道这些事；画布只提供"画什么"。
+         *
+         * 第七块是**值轴**（`MidiLaneAxisCanvas`）：它必须与柱子同帧重绘，因此不能
+         * 是一块"自己取上下文、自己读 dpr"的手工画布。
          */
         const canvases = [
             "MidiEditorNotesCanvas.tsx",
@@ -1220,6 +1223,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             "MidiVelocityLane.tsx",
             "MidiExpressionLane.tsx",
             "MidiPlayheadOverlay.tsx",
+            "MidiLaneAxisCanvas.tsx",
         ];
         for (const name of canvases) {
             const text = midiSource(name);
@@ -1663,47 +1667,30 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         );
 
         /*
-         * 【为什么"边界只能从 take 来"要在这里钉】`itemBoundsOf(window)` 曾经是
-         * 编辑域的答案 —— 于是 Slip 一格，可编辑范围就换一段；窗口之外那些**看得见**
-         * 的音符一拖就被拉回窗口末端。编辑域与画布域必须是同一个函数
-         * （`resolveTakeExtent`），而窗口不得再冒充它。
-         */
-        expect(stripSourceComments(midiSource("midiItemBounds.ts"))).not.toContain(
-            "export function itemBoundsOf",
-        );
-        expect(stripSourceComments(midiSource("midiEditorState.ts"))).toContain("itemStartSec");
-        /*
          * 【为什么这里查的是"没有 readRegion"】画布画的是 **take**，不是"这条片段
          * 取用的那一段"。它一旦读回一个区间，就必然要拿那个区间做压暗 / 打斜线 /
          * 换透明度 —— 而那三件事都在说"这块不属于你"。画布只画音符。
-         *
-         * "夹到哪儿"仍然只有一个答案：`itemBoundsOf`（命令层过它一次）。
          */
         const canvas = stripSourceComments(midiSource("MidiEditorNotesCanvas.tsx"));
         expect(canvas, "画布又读回一个区间了").not.toContain("readRegion");
         expect(canvas, "画布又画区外遮罩了").not.toContain("consumeMask");
-        // 命令层收的是**已经算好的**边界（模型里过一次 resolveTakeExtent），
-        // 而且夹取只发生在漏斗里：插入走"放不下就丢"，变换走"钉进编辑域"。
-        const commands = stripSourceComments(midiSource("midiCommandActions.ts"));
-        expect(commands).toContain("editBounds");
-        expect(commands).toContain("pinNotesAt(");
-        expect(commands).toContain("clampNotesToBounds(");
         /*
-         * 【编辑域 = 画布域】模型不再从 take 范围算编辑域：内容长度是内容事实，
-         * 拿它当手势的墙会让"空 take 的 1 秒最小值"限制用户画第一枚音符。
+         * 夹取只发生在漏斗里：插入走"放不下就丢"，变换走"钉进时间范围"。
+         * 两条都在 `midiEditorState`，因为边界只有 [0, MIDI_TIME_MAX_SEC] 这一处。
          */
-        expect(stripSourceComments(midiSource("useMidiEditorModel.ts"))).toContain(
-            "endSec: canvasLengthSec",
-        );
-        // 画新音符与手势预览必须收同一个边界：两处各读一个（窗口 / 编辑域）就会
-        // 出现"双击画不进、拖画得进"这种只有一半能用的入口。
+        const state = stripSourceComments(midiSource("midiEditorState.ts"));
+        expect(state).toContain("pinNotesToTimeRange(");
+        expect(state).toContain("clampNotesToTimeRange(");
+        expect(state).toContain("MIDI_TIME_MAX_SEC");
+        // 新建音符必须与手势预览收**同一个**边界（没有第二个参数可传）。
+        const commands = stripSourceComments(midiSource("midiCommandActions.ts"));
         const createNoteAt = commands.slice(
             commands.indexOf("export function createNoteAt("),
             commands.indexOf("export function selectAdjacentNote("),
         );
         expect(createNoteAt, "createNoteAt 没找到").not.toBe("");
         expect(createNoteAt, "新建音符又按片段窗口截断了").not.toContain("itemWindow.sourceEndSec");
-        expect(createNoteAt, "新建音符必须收编辑域").toContain("editBounds.endSec");
+        expect(createNoteAt, "新建音符又收了一个派生边界").not.toContain("editBounds");
         expect(stripSourceComments(midiSource("MidiEditorArea.tsx"))).not.toContain(
             "readItemWindow",
         );
@@ -2901,6 +2888,78 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
             "velocityBarValue(",
         );
         expect(layout).toContain("export function velocityBarValue(");
+    });
+
+    it("G-LANE-ONE-NODE：一条行带只有一个 DOM 节点", () => {
+        /*
+         * 旧实现把同一条行拆成**两个**兄弟子树（左列标签 + 右列画布），靠"两边写同一个
+         * heightPx"逐像素对齐。于是一个布局事实要靠"记得写两遍"来成立；只要一边多出
+         * 1px，第 N 行的刻度就与第 N 行的柱子错开。
+         */
+        const offenders: string[] = [];
+        for (const name of midiProductFiles()) {
+            const code = stripSourceComments(midiSource(name));
+            if (!/data-hs-midi-lane-row={/.test(code)) continue;
+            if (name !== "MidiLaneRow.tsx") offenders.push(name);
+        }
+        expect(offenders, "data-hs-midi-lane-row 只允许出现在行带里").toEqual([]);
+        for (const name of midiProductFiles()) {
+            expect(stripSourceComments(midiSource(name)), name + " 还有两列结构").not.toContain(
+                "data-hs-midi-lane-surface",
+            );
+        }
+        // 拖着写 DOM 的那一侧也只写一个节点。
+        const area = stripSourceComments(midiSource("MidiEditorArea.tsx"));
+        expect(area).toContain("querySelector<HTMLElement>(`[data-hs-midi-lane-row=");
+        expect(area, "又遍历两棵树了").not.toContain("querySelectorAll<HTMLElement>");
+    });
+
+    it("G-NO-EDIT-BOUNDS：编辑器没有编辑域上界（I99）", () => {
+        /*
+         * 编辑域曾经是 [0, canvasLengthSec]，而画布长度 = max(内容, 工程, 4 小节) +
+         * 1 小节。用户从没设过它；它还会跟着工程里**别的片段**变长。四处生效：
+         * planDrawNote / planMoveNotes / planResizeNotes / newNoteHere。
+         *
+         * 唯一的边界现在是 MIDI_TIME_MAX_SEC（24 小时，物理）。
+         */
+        for (const name of midiProductFiles()) {
+            const code = stripSourceComments(midiSource(name));
+            expect(code, name + " 又造了一个编辑域").not.toContain("editBounds");
+            expect(code, name + " 又造了一个编辑域").not.toContain("MidiItemBounds");
+            expect(code, name + " 又有了越界提示").not.toContain("ignored-beyond-item");
+            expect(code, name + " 又有了越界提示").not.toContain("midi_notice_beyond_item");
+        }
+        // 上界只有一个数，且它与内容长度的物理上限是同一个。
+        const takeLength = stripSourceComments(
+            source(join("features", "midiEditor", "takeLength.ts")),
+        );
+        expect(takeLength).toContain("export const MIDI_TIME_MAX_SEC = MIDI_TAKE_LENGTH.max");
+        for (const name of midiProductFiles()) {
+            const code = stripSourceComments(midiSource(name));
+            expect(code, name + " 自己发明了时间上界").not.toContain("86_400");
+        }
+    });
+
+    it("G-TAKE-LENGTH-DISPLAY：手柄的显示值有三层（I97）", () => {
+        /*
+         * 只有 `drag ?? committed` 时，松手那一帧读回的是**旧的已提交值**：线先闪回
+         * 原位，等 React 把乐观层渲染出来再跳到新位。第三层（pending）就是那段时间里
+         * 屏幕上的值。
+         */
+        const handle = stripSourceComments(midiSource("MidiTakeLengthHandle.tsx"));
+        expect(handle).toContain("takeLengthDisplayValue");
+        expect(handle).toContain("beginTakeLengthDrag");
+        expect(handle).toContain("endTakeLengthDrag");
+        expect(handle).toContain("settleTakeLengthDisplay");
+        expect(handle).toContain("abandonTakeLengthDisplay");
+        // 两层读取必须绝迹。
+        expect(handle, "两层显示值回来了").not.toContain("draftRef.current ??");
+        // 纯函数那一侧：状态机只有那两个字段。
+        const display = stripSourceComments(
+            source(join("features", "midiEditor", "takeLengthDisplay.ts")),
+        );
+        expect(display).toContain("readonly drag: number | null");
+        expect(display).toContain("readonly pending: number | null");
     });
 
     it("G-LANE-ONE-GRIP：一个可拖区域只有一个可拖元素", () => {

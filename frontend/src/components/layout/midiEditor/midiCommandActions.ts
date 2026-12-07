@@ -76,6 +76,9 @@ import {
     minNoteLengthSec,
     planDrawNote,
     planVelocity,
+    pinNotesToTimeRange,
+    clampNotesToTimeRange,
+    timeRangeChanged,
 } from "./midiEditorState";
 import {
     invertScopedSelection,
@@ -83,7 +86,6 @@ import {
     selectableIndices,
 } from "../../../features/midiEditor/selectionScope";
 import { applyStroke, movePoint, removePoints, snapExpressionTime } from "./midiExpressionEdit";
-import { boundsChanged, clampNotesToBounds, pinNotesAt } from "./midiItemBounds";
 import { handleAt, type MidiNoteHandle } from "./midiNoteIdentity";
 import { latchSnap, type MidiSnapLatch } from "./midiSnapLatch";
 import { stretchNotes, type MidiTimeStretchAnchor } from "./midiTimeStretch";
@@ -93,7 +95,6 @@ import type { MidiItemWindow } from "../../../features/midiEditor/itemWindow";
 import { resolveTakeExtent } from "../../../features/midiEditor/takeExtent";
 import { noteContentEndSec, resolveTakeLength } from "../../../features/midiEditor/takeLength";
 import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
-import type { MidiItemBounds } from "./midiItemBounds";
 import type { MidiScaleSegment } from "../../../features/midiEditor/scaleTools";
 import type { MidiLaneMenuContext } from "./useMidiEditorMenu";
 import { midiNoteNavigationOrder, nextMidiNavigationIndex } from "./midiNoteNavigation";
@@ -167,7 +168,7 @@ export interface MidiCommandContext {
     /** 片段源域窗口（边界 / 越界 / fit 的唯一来源）。 */
     readonly itemWindow: MidiItemWindow;
     /** 片段源域边界（plan* 的唯一入参）。 */
-    readonly editBounds: MidiItemBounds;
+
     /**
      * take 的**内容长度**（循环周期，源域秒）。
      *
@@ -263,9 +264,9 @@ export async function commitNotes(
     next: readonly MidiNote[],
     indices: readonly number[],
 ): Promise<void> {
-    const { baseNotes, commitOps, grid, editBounds, itemWindow, showNotice, t } = ctx;
+    const { baseNotes, commitOps, grid, itemWindow, showNotice, t } = ctx;
     const minLengthSec = minNoteLengthSec(grid.minStepSecAt(itemWindow.sourceStartSec));
-    const clamped = pinNotesAt(next, indices, editBounds, minLengthSec);
+    const clamped = pinNotesToTimeRange(next, indices, minLengthSec);
     if (clamped !== next) showNotice(t("midi_notice_truncated"));
     const ops = buildOpsForNextNotes(baseNotes(), clamped);
     if (ops.length === 0) return;
@@ -286,14 +287,19 @@ export async function commitNotes(
  */
 export async function insertNotesAt(ctx: MidiCommandContext, inserted: readonly MidiNote[]) {
     if (inserted.length === 0) return;
-    const { baseNotes, grid, editBounds, itemWindow, showNotice, t } = ctx;
+    const { baseNotes, grid, itemWindow, showNotice, t } = ctx;
     const minLengthSec = minNoteLengthSec(grid.minStepSecAt(itemWindow.sourceStartSec));
-    const fitted = clampNotesToBounds(inserted, editBounds, minLengthSec);
+    const fitted = clampNotesToTimeRange(inserted, minLengthSec);
+    /*
+     * 【什么时候还会被丢弃】只剩"起点在 0 之前"这一种：UI 里画不出负时间，但导入的
+     * SMF 可以有。提示与"部分截断"共用同一条文案 —— 它说的是同一件事（超出范围的
+     * 部分没有写进去），而这里已经没有"片段边界"这个概念可讲了。
+     */
     if (fitted.length === 0) {
-        showNotice(t("midi_notice_beyond_item"));
+        showNotice(t("midi_notice_truncated"));
         return;
     }
-    if (boundsChanged(inserted, fitted)) showNotice(t("midi_notice_truncated"));
+    if (timeRangeChanged(inserted, fitted)) showNotice(t("midi_notice_truncated"));
     const base = baseNotes();
     const first = base.length;
     await commitNotes(
@@ -1096,7 +1102,7 @@ export function createNoteAt(
     endSec?: number,
     /** 按下时冻结的吸附判定；缺省时按当前设置现取（菜单 / 双击路径）。 */ latch?: MidiSnapLatch,
 ) {
-    const { grid, editBounds, midiSettings, noteLengthGrid, snapEnabled } = ctx;
+    const { grid, midiSettings, noteLengthGrid, snapEnabled } = ctx;
     const anchorLatch = latch ?? latchSnap({ grid, snapEnabled, noSnapModifier: false });
     return planDrawNote({
         anchorSec: sec,
@@ -1109,9 +1115,6 @@ export function createNoteAt(
         velocity: midiSettings.defaultVelocity,
         channel: midiSettings.defaultChannel,
         snapPitch: ctx.snapPitch,
-        // 编辑域是硬边界：新建音符在预览里就已经被截（与手势路径同一份）。
-        itemStartSec: editBounds.startSec,
-        itemEndSec: editBounds.endSec,
     });
 }
 
@@ -1259,7 +1262,7 @@ export function lengthToNext(ctx: MidiCommandContext): void {
         notes: base,
         indices,
         minLengthSec: minNoteLengthSec(ctx.grid.minStepSecAt(ctx.itemWindow.sourceStartSec)),
-        itemEndSec: ctx.editBounds.endSec,
+        contentEndSec: ctx.takeLengthSec,
     });
     void commitNotes(ctx, next, indices);
 }
@@ -1277,7 +1280,7 @@ export function seekByGridStep(ctx: MidiCommandContext, direction: -1 | 1): void
      * 没有绑定片段时（草稿）源域与工程域同坐标系，直接用工程值。
      */
     const current = clip ? projectToSource(clip, playheadSecRef.current) : playheadSecRef.current;
-    const base = current != null && Number.isFinite(current) ? current : ctx.editBounds.startSec;
+    const base = current != null && Number.isFinite(current) ? current : 0;
     const step = grid.stepSecAt(base);
     seekToSource(base + direction * Math.max(1e-6, step));
 }

@@ -16,17 +16,21 @@ import {
     addErasedIndex,
     applyMidiOpsLocally,
     buildOpsForNextNotes,
+    clampNotesToTimeRange,
     diffNoteUpdates,
     minNoteLengthSec,
     normalizeIndices,
     normalizeContentRect,
     notesDiffer,
+    pinNotesToTimeRange,
     planDrawNote,
     planMoveNotes,
     planResizeNotes,
     planVelocity,
     primaryIndexOf,
+    timeRangeChanged,
 } from "./midiEditorState";
+import { MIDI_TIME_MAX_SEC } from "../../../features/midiEditor/takeLength";
 
 function note(overrides: Partial<MidiNote> = {}): MidiNote {
     return {
@@ -528,5 +532,66 @@ describe("框选矩形归一化", () => {
             lowPitch: 60,
             highPitch: 72,
         });
+    });
+});
+
+/*
+ * ★ 时间范围的夹取（I21 / I99）。
+ *
+ * 边界只有 [0, MIDI_TIME_MAX_SEC]。这里的三条对应三个用户能看见的差别：
+ * 负时间不存在、24 小时之外存不下、**内容长度不是墙**（它只是一个结果）。
+ */
+describe("时间范围夹取", () => {
+    it("pinNotesToTimeRange：负数 → 0，越过上限 → 夹回，中间值不动", () => {
+        const notes = [
+            note({ startSec: -2, endSec: -1.5 }),
+            note({ startSec: MIDI_TIME_MAX_SEC + 10, endSec: MIDI_TIME_MAX_SEC + 20 }),
+            note({ startSec: 3, endSec: 3.5 }),
+        ];
+        const pinned = pinNotesToTimeRange(notes, [0, 1, 2], 0.01);
+        expect(pinned[0]!.startSec).toBe(0);
+        expect(pinned[1]!.endSec).toBe(MIDI_TIME_MAX_SEC);
+        // 中间那枚原样返回（同一个对象引用：没有改动就不该新建）。
+        expect(pinned[2]).toBe(notes[2]);
+    });
+
+    it("pinNotesToTimeRange：没动过时返回**同一个数组**（调用方据此决定要不要提示）", () => {
+        const notes = [note({ startSec: 1, endSec: 1.5 })];
+        expect(pinNotesToTimeRange(notes, [0], 0.01)).toBe(notes);
+    });
+
+    it("pinNotesToTimeRange：只钉本次写入触及的那几枚", () => {
+        const outside = note({ startSec: -1, endSec: -0.5 });
+        const notes = [outside, note({ startSec: 1, endSec: 1.5 })];
+        const pinned = pinNotesToTimeRange(notes, [1], 0.01);
+        // 未触及的那一枚原样保留（导入素材不被悄悄改写）。
+        expect(pinned[0]).toBe(outside);
+    });
+
+    it("clampNotesToTimeRange：起点在 0 之前的被丢弃，其余保留", () => {
+        const clamped = clampNotesToTimeRange(
+            [
+                note({ startSec: -1, endSec: -0.5 }),
+                note({ startSec: 2, endSec: 2.5 }),
+                note({ startSec: MIDI_TIME_MAX_SEC + 1, endSec: MIDI_TIME_MAX_SEC + 2 }),
+            ],
+            0.01,
+        );
+        expect(clamped).toHaveLength(1);
+        expect(clamped[0]!.startSec).toBe(2);
+    });
+
+    it("clampNotesToTimeRange：**内容长度之外的落点照样进表**", () => {
+        // take 的内容长度是 1 秒，而 8 秒处的音符必须留下来（长度是结果，不是墙）。
+        const clamped = clampNotesToTimeRange([note({ startSec: 8, endSec: 8.5 })], 0.01);
+        expect(clamped).toHaveLength(1);
+        expect(clamped[0]!.startSec).toBe(8);
+    });
+
+    it("timeRangeChanged：只有真的改了位置才算", () => {
+        const before = [note({ startSec: 1, endSec: 1.5 })];
+        expect(timeRangeChanged(before, [note({ startSec: 1, endSec: 1.5 })])).toBe(false);
+        expect(timeRangeChanged(before, [note({ startSec: 1.2, endSec: 1.5 })])).toBe(true);
+        expect(timeRangeChanged(before, [])).toBe(true);
     });
 });

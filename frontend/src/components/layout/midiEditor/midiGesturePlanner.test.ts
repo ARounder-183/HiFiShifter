@@ -1,8 +1,12 @@
 /**
- * 空手势 / 绘制的三档边界。
+ * 空手势 / 绘制的**两档**边界。
  *
  * 这些用例就是用户报告的那条行为：
  * 单击空白**不创建任何音符**，只移动播放光标；拖过 4px 才创建一枚。
+ *
+ * 【第三档去哪了】这里曾经有一条 `ignored-beyond-item`：按下点在"片段末端"之后
+ * 就不创建。而那个"末端"是画布长度（内容 + 1 小节）—— 用户没设过它。
+ * 现在只剩物理上限，而它由 planner 自己夹（见 `planDrawNote`）。
  */
 import { describe, expect, it } from "vitest";
 
@@ -14,22 +18,12 @@ import {
 } from "./midiGesturePlanner";
 
 describe("planEmptyGestureUpgrade", () => {
-    it("可写 + 起点在片段内 ⇒ 升级为绘制", () => {
-        expect(planEmptyGestureUpgrade({ canWrite: true, anchorSec: 1, itemEndSec: 4 })).toBe(
-            "draw",
-        );
+    it("可写 ⇒ 升级为绘制（没有第二个判据）", () => {
+        expect(planEmptyGestureUpgrade({ canWrite: true })).toBe("draw");
     });
 
     it("只读 ⇒ 不升级（但仍然可以后续 seek）", () => {
-        expect(planEmptyGestureUpgrade({ canWrite: false, anchorSec: 1, itemEndSec: 4 })).toBe(
-            "ignored-readonly",
-        );
-    });
-
-    it("起点在片段末端之后 ⇒ 不创建", () => {
-        expect(planEmptyGestureUpgrade({ canWrite: true, anchorSec: 4, itemEndSec: 4 })).toBe(
-            "ignored-beyond-item",
-        );
+        expect(planEmptyGestureUpgrade({ canWrite: false })).toBe("ignored-readonly");
     });
 });
 
@@ -40,7 +34,7 @@ describe("planMidiGestureRelease", () => {
         ).toBe("seek");
     });
 
-    it("空手势越过了阈值但没升级（只读 / 片段外）⇒ 不 seek 也不创建", () => {
+    it("空手势越过了阈值但没升级（只读）⇒ 不 seek 也不创建", () => {
         expect(planMidiGestureRelease({ kind: "empty", dragging: true, hasDraftNote: false })).toBe(
             "discard",
         );

@@ -29,13 +29,16 @@ import {
     type MidiNote,
 } from "../../../features/midiEditor/types";
 import { snapWithLatch, type MidiSnapLatch } from "./midiSnapLatch";
-import { MIDI_BOUNDS_EPS_SEC, type MidiItemBounds } from "./midiItemBounds";
 import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
+import { MIDI_TIME_MAX_SEC } from "../../../features/midiEditor/takeLength";
 
-/** 片段边界（可选）：给定时所有写入都停在 `[startSec, endSec]` 内。 */
-export interface MidiItemBoundInput extends MidiItemBounds {
-    readonly minLengthSec: number;
-}
+/**
+ * 浮点容差：1ms 以下视为同一点（与内核取整口径一致）。
+ *
+ * 【为什么不导出】它只服务本文件里的"已经贴着边界了吗"这类比较。导出去就会有人
+ * 用它去写第二套边界判断 —— 而边界只有 [0, `MIDI_TIME_MAX_SEC`] 这一处。
+ */
+const MIDI_TIME_EPS_SEC = 1e-6;
 
 /** lane 类型：**同一时刻只有一条**（三条叠起来正是"吃掉半个面板"的来源之一）。 */
 
@@ -106,23 +109,24 @@ function pitchRange(
 }
 
 /**
- * 一组音符里最早的**界内**起点（用于"整组停"的边界夹紧）。
+ * 一组音符里最早的**合法**起点（用于"整组停"的左边夹紧）。
  *
- * 【为什么要跳过已经在片段之前的音符】导入的素材可能本来就越界。它们不参与夹取，
- * 否则"移动一枚界内音符"会顺手把一枚界外音符拽回来 —— 那是改写用户数据。
+ * 【为什么要跳过已经在 0 之前的音符】导入的素材可能本来就越界（有些 SMF 的
+ * 第一个事件在负时间）。它们不参与夹取，否则"移动一枚合法音符"会顺手把一枚
+ * 越界音符拽回来 —— 那是改写用户数据。
  */
 function earliestStart(notes: readonly MidiNote[], indices: readonly number[]): number {
     let min = Infinity;
     for (const index of indices) {
         const note = notes[index];
         if (!note) continue;
-        if (note.startSec < -MIDI_BOUNDS_EPS_SEC) continue;
+        if (note.startSec < -MIDI_TIME_EPS_SEC) continue;
         min = Math.min(min, note.startSec);
     }
     return Number.isFinite(min) ? min : 0;
 }
 
-/** 一组音符里最晚的**界内**终点（同上：已经在片段之后的音符不参与夹取）。 */
+/** 一组音符里最晚的**合法**终点（同上：已经超过物理上限的音符不参与夹取）。 */
 function latestEndWithin(
     notes: readonly MidiNote[],
     indices: readonly number[],
@@ -132,10 +136,91 @@ function latestEndWithin(
     for (const index of indices) {
         const note = notes[index];
         if (!note) continue;
-        if (note.endSec > upperSec + MIDI_BOUNDS_EPS_SEC) continue;
+        if (note.endSec > upperSec + MIDI_TIME_EPS_SEC) continue;
         max = Math.max(max, note.endSec);
     }
     return max;
+}
+
+/**
+ * 把一枚**已有**音符钉进合法时间范围 \`[0, MIDI_TIME_MAX_SEC]\`：夹取，但**永不丢弃**。
+ *
+ * 【为什么与插入是两条规则】两个函数回答两个不同的问题：
+ *
+ * - 插入（画 / 粘贴 / 导入）问"这些**新**音符里有哪些放得下" —— 起点在 0 之前
+ *   就没有位置，丢弃是诚实的；
+ * - 变换（微移 / 伸缩 / 量化 / 连奏…）问"这枚**已经在表里**的音符最多能走到哪里" ——
+ *   丢弃等于"拖动把音符删了"，而用户按的是方向键。
+ *
+ * 【为什么上限要放过已经越界的音符】导入的素材可能有超出上限的音符（极端 SMF）。
+ * 它们不参与夹取：一次与用户意图无关的改写比"它本来就超了"更糟（F-07 的"不做"）。
+ */
+export function pinNoteToTimeRange(note: MidiNote, minLengthSec: number): MidiNote {
+    const min = Math.max(1e-6, Math.min(minLengthSec, MIDI_TIME_MAX_SEC));
+    const startSec = Math.max(0, Math.min(note.startSec, MIDI_TIME_MAX_SEC - min));
+    const endSec = Math.min(MIDI_TIME_MAX_SEC, Math.max(note.endSec, startSec + min));
+    if (startSec === note.startSec && endSec === note.endSec) return note;
+    return { ...note, startSec, endSec };
+}
+
+/**
+ * 只钉**本次写入触及**的那几枚（"夹取只作用于本次写入"）。
+ *
+ * 【为什么必须按下标而不是整表】导入的素材、宿主里已有的越界音符都是用户的素材。
+ * 整表钉取会在"粘贴一枚音符"时把别的越界音符悄悄挪进范围 —— 一次与用户意图无关
+ * 的改写。未触及的音符原样保留，连比较都不做。
+ *
+ * @returns 没有一枚被改动时返回**同一个数组引用**（调用方据此判断要不要提示）。
+ */
+export function pinNotesToTimeRange(
+    notes: readonly MidiNote[],
+    indices: readonly number[],
+    minLengthSec: number,
+): readonly MidiNote[] {
+    let out: MidiNote[] | null = null;
+    for (const index of indices) {
+        const note = notes[index];
+        if (!note) continue;
+        const pinned = pinNoteToTimeRange(note, minLengthSec);
+        if (pinned === note) continue;
+        if (out === null) out = [...notes];
+        out[index] = pinned;
+    }
+    return out ?? notes;
+}
+
+/**
+ * 夹取一组**新**音符（插入路径）。
+ *
+ * 起点落在 0 之前（或夹完长度不足）的音符被丢弃 —— 那是"这些新音符里有哪些放得下"。
+ */
+export function clampNotesToTimeRange(
+    notes: readonly MidiNote[],
+    minLengthSec: number,
+): MidiNote[] {
+    const min = Math.max(1e-6, Math.min(minLengthSec, MIDI_TIME_MAX_SEC));
+    const out: MidiNote[] = [];
+    for (const note of notes) {
+        if (!Number.isFinite(note.startSec)) continue;
+        if (note.startSec < -MIDI_TIME_EPS_SEC) continue;
+        if (note.startSec >= MIDI_TIME_MAX_SEC - 1e-9) continue;
+        const startSec = Math.min(note.startSec, MIDI_TIME_MAX_SEC - min);
+        const endSec = Math.min(MIDI_TIME_MAX_SEC, Math.max(note.endSec, startSec + min));
+        out.push(endSec > startSec + 1e-9 ? { ...note, startSec, endSec } : note);
+    }
+    return out;
+}
+
+/** 两组音符是否因为夹取而不同（用来决定要不要给"已截断"提示）。 */
+export function timeRangeChanged(before: readonly MidiNote[], after: readonly MidiNote[]): boolean {
+    if (before.length !== after.length) return true;
+    for (let index = 0; index < before.length; index += 1) {
+        const a = before[index]!;
+        const b = after[index]!;
+        if (Math.abs(a.startSec - b.startSec) > MIDI_TIME_EPS_SEC) return true;
+        if (Math.abs(a.endSec - b.endSec) > MIDI_TIME_EPS_SEC) return true;
+    }
+    return false;
 }
 
 /**
@@ -154,8 +239,6 @@ export function planMoveNotes(args: {
     /** 音乐网格（I18）：吸附的**唯一**来源。 */
     readonly grid: MidiMusicalGrid;
     readonly snapEnabled: boolean;
-    /** 片段边界：给定时整组停在 `endSec` 上（越界的那一枚不参与夹取）。 */
-    readonly bounds?: MidiItemBoundInput;
     /**
      * 音高吸附（音阶）。给定则先算出主音符的目标音高，再按它修正整组的位移。
      *
@@ -176,15 +259,19 @@ export function planMoveNotes(args: {
     const targetStart = primary.startSec + rawSec;
     const snapped = args.snapEnabled ? args.grid.snapSec(targetStart) : targetStart;
     let deltaSec = snapped - primary.startSec;
-    // 整组停：任一音符越界就整体停在边界上（不逐个夹紧）。
+    /*
+     * 整组停：任一音符越界就整体停在边界上（不逐个夹紧）。
+     *
+     * 【边界只有两个】0 与 `MIDI_TIME_MAX_SEC`。**没有"内容长度"这条边** ——
+     * 内容长度是 `max(显式, 内容末端)` 的**结果**，拖动让它变长，而不是撞上它
+     * （见 takeLength 头注）。
+     */
+    const lower = 0;
     const minStart = earliestStart(args.base, indices);
-    const lower = args.bounds ? args.bounds.startSec : 0;
     if (minStart + deltaSec < lower) deltaSec = lower - minStart;
-    // 右缘同理：整组停在片段末端，而不是把每枚音符各自压扁。
-    if (args.bounds) {
-        const upper = args.bounds.endSec;
-        const latest = latestEndWithin(args.base, indices, upper);
-        if (Number.isFinite(latest) && latest + deltaSec > upper) deltaSec = upper - latest;
+    const latest = latestEndWithin(args.base, indices, MIDI_TIME_MAX_SEC);
+    if (Number.isFinite(latest) && latest + deltaSec > MIDI_TIME_MAX_SEC) {
+        deltaSec = MIDI_TIME_MAX_SEC - latest;
     }
 
     const rawPitch = -(Number.isFinite(args.dyPx) ? args.dyPx : 0) / rowHeight;
@@ -233,8 +320,6 @@ export function planResizeNotes(args: {
     readonly pxPerSec: number;
     readonly grid: MidiMusicalGrid;
     readonly snapEnabled: boolean;
-    /** 片段边界：右缘拉伸停在 `endSec` 上（已越界的音符不被拽回）。 */
-    readonly bounds?: MidiItemBoundInput;
 }): MidiDragPlan | null {
     const indices = normalizeIndices(args.indices, args.base.length);
     if (indices.length === 0) return null;
@@ -247,7 +332,7 @@ export function planResizeNotes(args: {
     const deltaSec = snapped - edgeSec;
     const gridStep = args.grid.minStepSecAt(target);
     const minLength = minNoteLengthSec(gridStep);
-    const lower = args.bounds ? args.bounds.startSec : 0;
+    const lower = 0;
 
     const selected = new Set(indices);
     const notes = args.base.map((note, index) => {
@@ -259,10 +344,13 @@ export function planResizeNotes(args: {
             );
             return { ...note, startSec };
         }
-        let endSec = Math.max(note.startSec + minLength, note.endSec + deltaSec);
-        if (args.bounds && note.endSec <= args.bounds.endSec + MIDI_BOUNDS_EPS_SEC) {
-            endSec = Math.max(note.startSec + minLength, Math.min(endSec, args.bounds.endSec));
-        }
+        const endSec = Math.max(
+            note.startSec + minLength,
+            // 唯一的上界是物理上限（已超过它的音符不被拽回，见 pinNotesToTimeRange）。
+            note.endSec > MIDI_TIME_MAX_SEC + MIDI_TIME_EPS_SEC
+                ? note.endSec + deltaSec
+                : Math.min(note.endSec + deltaSec, MIDI_TIME_MAX_SEC),
+        );
         return { ...note, endSec };
     });
     return { notes, deltaSec, deltaPitch: 0 };
@@ -304,14 +392,6 @@ export function planDrawNote(args: {
     readonly channel: number;
     /** 音阶吸附（可选）：把音高吸到音阶音（±1 半音内才修正）。 */
     readonly snapPitch?: (pitch: number, sec?: number) => number;
-    /**
-     * 片段末端（秒）：给定时终点被截到它。
-     *
-     * 【为什么在**这一个**函数里】预览与落盘必须同一份几何 —— 把截断写进
-     * `planDrawNote` 意味着用户拖到片段外时**看得到**截断发生在哪。
-     */
-    readonly itemStartSec?: number;
-    readonly itemEndSec?: number;
 }): MidiNote {
     let startSec = snapWithLatch(args.anchorLatch, args.anchorSec);
     /*
@@ -333,17 +413,15 @@ export function planDrawNote(args: {
                   snapWithLatch(args.endLatch ?? args.anchorLatch, args.endSec),
               );
     /*
-     * 【片段边界是硬边界】拖到窗口外时终点停在 `itemEndSec`：
-     * - 起点也要跟着退，否则"在末端前 1ms 单击"会得到一枚 1ms 的音符；
-     * - 缩到比最小长度还短的片段里，最小长度按剩余空间截。
+     * 【边界只有物理上限】0 与 `MIDI_TIME_MAX_SEC`。
+     *
+     * 这里曾经有一条"片段末端"：画到窗口外时终点被截在 `itemEndSec` 上。而那个数
+     * 是**画布长度**（max(内容, 工程, 4 小节) + 1 小节）—— 用户从没设过它，它还会
+     * 跟着工程里别的片段变。于是"画一枚音符到内容之外"被一个派生的数拒绝了。
      */
-    const lower = args.itemStartSec ?? 0;
-    const bound = args.itemEndSec;
-    if (bound != null && Number.isFinite(bound) && bound > lower) {
-        const shortest = Math.min(minNoteLengthSec(stepMin), bound - lower);
-        startSec = Math.max(lower, Math.min(startSec, bound - shortest));
-        endSec = Math.max(startSec + shortest, Math.min(endSec, bound));
-    }
+    const shortest = Math.min(minNoteLengthSec(stepMin), MIDI_TIME_MAX_SEC);
+    startSec = Math.max(0, Math.min(startSec, MIDI_TIME_MAX_SEC - shortest));
+    endSec = Math.max(startSec + shortest, Math.min(endSec, MIDI_TIME_MAX_SEC));
     const rawPitch = Math.round(Number.isFinite(args.pitch) ? args.pitch : 60);
     const snappedPitch = args.snapPitch ? args.snapPitch(rawPitch, startSec) : rawPitch;
     return {
@@ -596,21 +674,27 @@ export function indicesByChannel(notes: readonly MidiNote[], channels: Iterable<
  */
 
 /**
- * 每枚音符的终点延到**同通道下一个音符的起点**（没有下一个则到片段末端）。
+ * 每枚音符的终点延到**同通道下一个音符的起点**（没有下一个则到**内容末端**）。
  *
  * 【为什么按通道找】不同通道是不同声部：让长笛的音符延到中提琴的起点，会在
  * 两条声部之间造出一个没人写过的长音。
+ *
+ * 【为什么收口是内容末端】"连奏到下一枚"在没有下一枚时需要一条终点线，而这里
+ * 唯一有意义的终点线是**内容长度**：它既是用户设过的数，也是这条 take 的循环点。
+ * 旧实现用的是画布长度（内容 + 1 小节）—— 又一个用户没设过的派生数。
  */
 export function lengthToNextNote(args: {
     readonly notes: readonly MidiNote[];
     readonly indices: readonly number[];
     readonly minLengthSec: number;
-    readonly itemEndSec: number;
+    readonly contentEndSec: number;
 }): MidiNote[] {
     const indices = normalizeIndices(args.indices, args.notes.length);
     if (indices.length === 0) return args.notes.slice();
     const minLength = Math.max(1e-3, Number(args.minLengthSec) || 1e-3);
-    const itemEnd = Number.isFinite(args.itemEndSec) ? args.itemEndSec : Number.POSITIVE_INFINITY;
+    const contentEnd = Number.isFinite(args.contentEndSec)
+        ? args.contentEndSec
+        : Number.POSITIVE_INFINITY;
     // 每通道的起点表（升序）：一次排序换掉每枚音符一次全扫。
     const startsByChannel = new Map<number, number[]>();
     for (const note of args.notes) {
@@ -633,7 +717,7 @@ export function lengthToNextNote(args: {
         if (!selected.has(index)) return note;
         const channel = Math.round(note.channel) & 15;
         const next = nextStartAfter(channel, note.startSec);
-        const endSec = Math.min(next ?? itemEnd, itemEnd);
+        const endSec = Math.min(next ?? contentEnd, contentEnd);
         return {
             ...note,
             endSec: Math.max(note.startSec + minLength, endSec),

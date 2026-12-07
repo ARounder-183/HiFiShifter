@@ -183,7 +183,10 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
             // (1) 业务收尾：提交 / 回滚。取消不提交（用户看不到窗口时不该发生编辑）。
             if (reason !== "cancel") releaseGesture(gesture, contextRef.current, event);
 
-            // (2) 收口瞬态：七样一律清空，不看原因、不看有没有提交（I13）。
+            // (2) 交还可滚范围（手势期间它被临时推出去过）。
+            contextRef.current.viewportRef.current.releaseContentExtension();
+
+            // (3) 收口瞬态：七样一律清空，不看原因、不看有没有提交（I13）。
             interactionScope.end(reason, gesture);
         },
         [interactionScope, longPressTimerRef],
@@ -236,7 +239,17 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
                 dragStartGesture(gesture, ctx);
             }
 
-            moveGesture(gesture, contextRef.current, point, event);
+            const ctx = contextRef.current;
+            moveGesture(gesture, ctx, point, event);
+            /*
+             * 手势期间把可滚动的右界推到指针之后一小节。
+             *
+             * 【为什么用指针位置而不是草稿的最大末端】撞墙的永远是**指针**：指针在
+             * 60 秒处，可滚范围就该到 60 秒 + 1 小节。草稿里那枚音符的末端最多比
+             * 指针再远一个它自己的长度，而那一截在松手之后由 `resolveTakeLength`
+             * 自动并入内容长度。用指针是 O(1)，用草稿末端是每帧 O(n)。
+             */
+            ctx.viewportRef.current.extendContentTo(point.sec + ctx.barSec);
         },
         [canvasPoint, gestureEndRef, gestureRef, readViewport],
     );
@@ -378,7 +391,7 @@ function releaseGesture(
  *
  * 【为什么单独成函数】它是"单击与拖拽不是两个手势"这条不变量的唯一实现点：
  * 阈值之前什么都不做；越过之后要么升级成 `draw`（返回新状态），要么保持原样
- * （返回 null，只读 / 起点在片段外）。
+ * （返回 null：只读）。
  */
 function upgradeOnThreshold(
     gesture: MidiGesture,
@@ -386,18 +399,9 @@ function upgradeOnThreshold(
     _point: { readonly sec: number; readonly pitch: number },
 ): MidiGestureOf<"draw"> | null {
     if (gesture.kind !== "empty") return null;
-    const upgrade = planEmptyGestureUpgrade({
-        canWrite: ctx.canWrite,
-        anchorSec: gesture.anchorPoint.sec,
-        itemEndSec: ctx.editBounds.endSec,
-    });
+    const upgrade = planEmptyGestureUpgrade({ canWrite: ctx.canWrite });
     if (upgrade === "ignored-readonly") {
         // 只读：手势继续存在（用于收尾），但永远不进入绘制。
-        return null;
-    }
-    if (upgrade === "ignored-beyond-item") {
-        // 起点在片段之外：拖拽尝试才提示；单击定位不提示。
-        ctx.showNotice(ctx.t("midi_notice_beyond_item"));
         return null;
     }
     const created = ctx.createNoteAt(

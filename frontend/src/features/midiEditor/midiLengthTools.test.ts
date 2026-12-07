@@ -30,7 +30,7 @@ describe("lengthToNextNote", () => {
             notes,
             indices: [0],
             minLengthSec: MIN,
-            itemEndSec: 4,
+            contentEndSec: 4,
         });
         expect(next[0]!.endSec).toBe(1);
         expect(next[1]!.endSec).toBe(1.5);
@@ -42,7 +42,7 @@ describe("lengthToNextNote", () => {
             notes,
             indices: [0],
             minLengthSec: MIN,
-            itemEndSec: 4,
+            contentEndSec: 4,
         });
         expect(next[0]!.endSec).toBe(4);
     });
@@ -53,7 +53,7 @@ describe("lengthToNextNote", () => {
             notes,
             indices: [0],
             minLengthSec: MIN,
-            itemEndSec: 4,
+            contentEndSec: 4,
         });
         // 通道 0 的下一个是 2s 的那一枚，不是 0.5s 的通道 3。
         expect(next[0]!.endSec).toBe(2);
@@ -65,7 +65,7 @@ describe("lengthToNextNote", () => {
             notes,
             indices: [0],
             minLengthSec: 0.05,
-            itemEndSec: 4,
+            contentEndSec: 4,
         });
         expect(next[0]!.endSec).toBeCloseTo(0.05, 9);
     });
@@ -73,7 +73,8 @@ describe("lengthToNextNote", () => {
     it("空选区 / 空下标 ⇒ 原表原样返回", () => {
         const notes = [note(0, 0.2)];
         expect(
-            lengthToNextNote({ notes, indices: [], minLengthSec: MIN, itemEndSec: 4 })[0]!.endSec,
+            lengthToNextNote({ notes, indices: [], minLengthSec: MIN, contentEndSec: 4 })[0]!
+                .endSec,
         ).toBe(0.2);
     });
 });

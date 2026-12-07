@@ -54,7 +54,6 @@ import type {
 } from "./midiGestureState";
 import { pitchAtY, xToSec, type MidiViewport } from "./midiViewport";
 import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
-import type { MidiItemBounds } from "./midiItemBounds";
 import { withMidiSnapTargets } from "../../../features/midiEditor/snapTargets";
 import { installMarqueeModeCycler } from "../../../features/selection/marqueeModeCycler";
 
@@ -66,6 +65,14 @@ import { installMarqueeModeCycler } from "../../../features/selection/marqueeMod
  */
 export interface MidiGestureContext {
     readonly canWrite: boolean;
+    /**
+     * 当前速度下**一小节**的秒数（= `midiBarSec(editorBpm, editorBeatsPerBar)`）。
+     *
+     * 【为什么手势层需要它】手势期间要按指针位置把可滚动的右界临时推出去
+     * （`viewportRef.current.extendContentTo`），而"推多远"必须是一个**音乐**尺度：
+     * 用户拖音符时按小节想事情，而"再给一小节"在任何速度下都够用。
+     */
+    readonly barSec: number;
     readonly marqueeRef: React.RefObject<MidiMarquee | null>;
     readonly snapGuideRef: React.RefObject<MidiSnapGuide | null>;
     readonly draftRef: React.RefObject<readonly MidiNote[] | null>;
@@ -139,7 +146,6 @@ export interface MidiGestureContext {
     readonly grid: MidiMusicalGrid;
     readonly snapEnabled: boolean;
     /** 片段边界（**源域**秒，见 I15）：移动 / 拉伸 / 绘制的硬边界。 */
-    readonly editBounds: MidiItemBounds;
     /** 新音符默认长度的时值网格（按落点所在段换算）。 */
     readonly noteLengthGrid: MidiMusicalGrid;
     readonly minLengthSec: number;
@@ -313,20 +319,16 @@ function releaseAsNoteClick(gesture: MidiGestureBase, ctx: MidiGestureContext): 
 /**
  * 带**目标集合**的吸附网格（见 `features/midiEditor/snapTargets`）。
  *
- * 网格本身不带目标；这一层装饰器让"拖到片段末端"变成一次**吸附**而不是"顶住了"。
+ * 网格本身不带目标；这一层装饰器让"拖到内容末端"变成一次**吸附**而不是"顶住了"。
  * 三个 planner 仍然只认识 `grid.snapSec(sec)` —— 它们不需要知道这里发生了什么。
+ *
+ * 【为什么只有一个末端】这条 take 只有一个用户定义过的末端：**内容长度**
+ * （= 循环点）。旧实现还喂进来一个"片段边界"，而那其实是**画布长度**
+ * （max(内容, 工程, 4 小节) + 1 小节）—— 一个用户没设过、还会随工程里别的片段
+ * 变化的派生数。吸到它，等于让音符自己跳到一个没人画过的地方。
  */
 function snapGridFor(gesture: MidiGestureBase, ctx: MidiGestureContext): MidiMusicalGrid {
     return withMidiSnapTargets(ctx.grid, {
-        itemStartSec: ctx.editBounds.startSec,
-        itemEndSec: ctx.editBounds.endSec,
-        /*
-         * 内容长度末端 = take 自己的循环点（见 `snapTargets` 的字段说明）。
-         *
-         * 【为什么读 take 的长度而不是编辑域】编辑域是"能画到多远"（画布），
-         * 内容长度是"这条 take 有多长"。Loop 打开时两者相差很远，而对齐到循环点
-         * 才是用户要的那件事。
-         */
         contentEndSec: ctx.takeLengthSec,
         // 播放头与音符吸附默认关（见 `DEFAULT_MIDI_SNAP_TARGETS`）；关着时这里
         // 不必花任何成本去取它们的坐标。
@@ -351,7 +353,6 @@ function moveLike(
     const dxPx = (gesture.lastPoint.sec - gesture.anchorPoint.sec) * view.pxPerSec;
     const dyPx = -(gesture.lastPoint.pitch - gesture.anchorPoint.pitch) * view.rowHeightPx;
     const noSnap = noSnapFor(gesture, ctx, event);
-    const bounds = { ...ctx.editBounds, minLengthSec: ctx.minLengthSec };
 
     if (edge === "move") {
         const plan = planMoveNotes({
@@ -364,8 +365,6 @@ function moveLike(
             rowHeightPx: view.rowHeightPx,
             grid: snapGridFor(gesture, ctx),
             snapEnabled: ctx.snapEnabled && !noSnap,
-            // 整组停在片段末端（已越界的那一枚不参与夹取）。
-            bounds,
             snapPitch: ctx.snapPitchRef.current,
         });
         if (!plan) return;
@@ -389,7 +388,6 @@ function moveLike(
         pxPerSec: view.pxPerSec,
         grid: snapGridFor(gesture, ctx),
         snapEnabled: ctx.snapEnabled && !noSnap,
-        bounds,
     });
     if (!plan) return;
     ctx.draftRef.current = plan.notes;
@@ -430,9 +428,6 @@ function drawMove(
         velocity: ctx.midiSettings.defaultVelocity,
         channel: ctx.midiSettings.defaultChannel,
         snapPitch: ctx.snapPitchRef.current,
-        // 预览即所见：拖到片段外时终点停在片段末端。
-        itemStartSec: ctx.editBounds.startSec,
-        itemEndSec: ctx.editBounds.endSec,
     });
     ctx.draftRef.current = [...gesture.base, drawn];
     ctx.snapGuideRef.current = { startSec: drawn.startSec, endSec: drawn.endSec };
@@ -465,7 +460,6 @@ function copyMove(
         rowHeightPx: view.rowHeightPx,
         grid: snapGridFor(gesture, ctx),
         snapEnabled: ctx.snapEnabled && !noSnapFor(gesture, ctx, event),
-        bounds: { ...ctx.editBounds, minLengthSec: ctx.minLengthSec },
         // 音阶吸附：开启时整组落到音级上，和弦不变形（见 planMoveNotes）。
         snapPitch: ctx.snapPitchRef.current,
     });

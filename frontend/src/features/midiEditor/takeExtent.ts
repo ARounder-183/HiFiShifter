@@ -25,11 +25,11 @@
  * - **缩放适配**（`zoomToFit`）：用户按「适配」时想看见的是这份 take，不是整个工程；
  * - **内容长度的下界**：`resolveTakeLength` 与它同源，内容长度永远覆盖最后一个音符。
  *
- * 【为什么画布与编辑域不再读它】它们是"能看 / 能画到多远"，而 take 范围只是其中
- * 一个下界。空 take 的范围是 1 秒（`MIDI_TAKE_MIN_LENGTH_SEC`）—— 拿它当画布，
- * 用户画的第一枚音符就被一个尚未被创建的内容长度夹住了。画布现在取
- * `max(take, 工程, 4 小节) + 1 小节`，编辑域等于画布（见 `useMidiEditorDerived`
- * 与 `useMidiEditorModel.editBounds`）。
+ * 【为什么画布不再读它】画布是"能滚到多远"，而 take 范围只是其中一个下界。空 take
+ * 的范围是 1 秒（`MIDI_TAKE_MIN_LENGTH_SEC`）—— 拿它当画布，用户画的第一枚音符就被
+ * 一个尚未被创建的内容长度夹住了。画布现在取 `max(take, 工程, 4 小节) + 1 小节`
+ * （见 `useMidiEditorDerived.canvasLengthSec`），而它**也不再是编辑上界** ——
+ * 编辑器没有编辑域，唯一的时间上界是 `MIDI_TIME_MAX_SEC`。
  */
 /** 画布的最小长度（秒）。 */
 export const MIDI_TAKE_MIN_LENGTH_SEC = 1;

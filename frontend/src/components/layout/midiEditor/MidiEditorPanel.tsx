@@ -121,7 +121,8 @@ export function MidiEditorPanel(_props: Props) {
                         axis: "xy",
                         matches: (target) =>
                             target.closest("[data-hs-midi-notes]") != null ||
-                            target.closest("[data-hs-midi-lane-surface]") != null,
+                            // 一条行带是**一个**节点（值轴 + 绘图区 + 头部都在里面）。
+                            target.closest("[data-hs-midi-lane-row]") != null,
                         onPan: ({ dx, dy }) => {
                             const view = roll.readViewport();
                             roll.viewportApi.scrollToPx(

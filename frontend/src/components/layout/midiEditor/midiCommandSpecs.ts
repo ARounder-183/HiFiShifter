@@ -454,12 +454,13 @@ export const MIDI_COMMANDS = {
         surfaces: ["emptyMenu"],
         visible: writeOnly,
         run: (ctx) => {
-            const { editBounds, menuPointerRef, showNotice, t } = ctx;
-            // 边界是**编辑域**（take 的范围，源域），不是片段窗口、也不是工程长度（I15）。
-            if (menuPointerRef.current.sec >= editBounds.endSec) {
-                showNotice(t("midi_notice_beyond_item"));
-                return;
-            }
+            /*
+             * 【为什么这里没有守卫】它曾经有一条"起点必须在编辑域内"的检查，而那个
+             * 编辑域是**画布长度**（max(内容, 工程, 4 小节) + 1 小节）—— 用户从没设过
+             * 它。右键点在一个"画布之外"的时刻，菜单给出的回答是「超出可编辑范围」，
+             * 而那正是用户想去的地方（把内容接长）。
+             */
+            const { menuPointerRef } = ctx;
             const created = createNoteAt(
                 ctx,
                 menuPointerRef.current.sec,

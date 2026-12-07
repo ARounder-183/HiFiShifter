@@ -69,6 +69,7 @@ import type { MidiInteractionScope } from "./midiInteractionScope";
 import { xToSec, type MidiViewport } from "./midiViewport";
 import type { MidiReadoutApi } from "./useMidiReadout";
 import type { MidiCommitToken } from "./useMidiTakeSession";
+import type { MidiEditorViewportApi } from "./useMidiViewportState";
 
 export interface MidiEditorLaneGesturesApi {
     onLanePointerDown(spec: MidiLaneSpec, event: React.PointerEvent<HTMLCanvasElement>): void;
@@ -85,8 +86,12 @@ export interface MidiEditorLaneGesturesArgs {
     readonly canWrite: boolean;
     readonly grid: MidiMusicalGrid;
     readonly snapEnabled: boolean;
-    /** 编辑域上界（take 范围；控制器事件不能落在它之外）。 */
+    /** 编辑时间的**物理**上界（24 小时，见 `MIDI_TIME_MAX_SEC`）。 */
     readonly maxTimeSec: number;
+    /** 当前速度下一小节的秒数（手势期间延长可滚范围的步长）。 */
+    readonly barSec: number;
+    /** 视口 API（手势期间临时延长可滚范围）。 */
+    readonly viewportRef: React.RefObject<MidiEditorViewportApi>;
     readonly kbNoSnap: Keybinding;
     readonly kbValueOnly: Keybinding;
     readonly kbErase: Keybinding;
@@ -160,6 +165,7 @@ export function useMidiEditorLaneGestures(
 ): MidiEditorLaneGesturesApi {
     const {
         applyCursor,
+        barSec,
         baseNotes,
         beginCommit,
         canWrite,
@@ -193,6 +199,7 @@ export function useMidiEditorLaneGestures(
         setLaneMenu,
         snapEnabled,
         snapshotRef,
+        viewportRef,
         t,
         tVars,
     } = args;
@@ -240,6 +247,8 @@ export function useMidiEditorLaneGestures(
         grid,
         snapEnabled,
         maxTimeSec,
+        barSec,
+        viewportRef,
         beginCommit,
         flushCommit,
         commitOps,
@@ -269,7 +278,10 @@ export function useMidiEditorLaneGestures(
                 const handler = MIDI_LANE_GESTURE_TABLE[gesture.kind] as MidiLaneGestureHandler;
                 handler.onRelease(gesture, ctx, event);
             }
-            // (2) 收口瞬态：七样一律清空（I13）。
+            // (2) 交还可滚范围（手势期间它被临时推出去过）。
+            ctx.viewportRef.current.releaseContentExtension();
+
+            // (3) 收口瞬态：七样一律清空（I13）。
             interactionScope.end(reason, gesture);
         },
         [interactionScope],
@@ -293,6 +305,8 @@ export function useMidiEditorLaneGestures(
             gesture.lastPoint = { sec: xToSec(view, x), pitch: 0 };
             const handler = MIDI_LANE_GESTURE_TABLE[gesture.kind] as MidiLaneGestureHandler;
             handler.onMove(gesture, ctx, gesture.lastPoint, event);
+            // 手势期间把可滚动的右界推到指针之后一小节（与卷帘同一条，见 MidiGestureContext.barSec）。
+            ctx.viewportRef.current.extendContentTo(gesture.lastPoint.sec + ctx.barSec);
         },
         [gestureRef, readViewport],
     );

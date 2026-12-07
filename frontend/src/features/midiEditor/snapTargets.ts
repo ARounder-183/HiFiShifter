@@ -3,8 +3,8 @@
  *
  * # 为什么需要
  *
- * 吸附此前只有"网格"一个目标。于是"把音符拖到片段末端"这件事只能靠**钳制**
- * （`midiItemBounds`）—— 用户感受到的是"拖到那里就拖不动了"，而不是"到了"。
+ * 吸附此前只有"网格"一个目标。于是"把音符拖到内容末端"这件事只能靠**钳制** ——
+ * 用户感受到的是"拖到那里就拖不动了"，而不是"到了"。
  * DAW 里这是**吸附**：到了，并且告诉你到了。
  *
  * # 四条规则
@@ -12,9 +12,19 @@
  * | 项 | 值 | 理由 |
  * |---|---|---|
  * | 判定单位 | **像素**（默认 8px） | 秒阈值在不同缩放下是"有时吸不到、有时到处吸" |
- * | 优先级 | `grid > itemEnd > itemStart > playhead > note` | 同距离时按优先级；不同距离时按距离 |
- * | 默认开启 | `grid` + `item*` | 音符吸附在密集处会"到处吸"，默认关 |
+ * | 优先级 | `grid > contentEnd > playhead > note` | 同距离时按优先级；不同距离时按距离 |
+ * | 默认开启 | `grid` + `contentEnd` | 音符吸附在密集处会"到处吸"，默认关 |
  * | 与钳制的关系 | 吸附在前，钳制在后 | 钳制是物理边界，吸附是心理目标 |
+ *
+ * # 为什么只有一个"末端"
+ *
+ * 这里曾经有两个：`itemStart` / `itemEnd`（片段边界）与 `contentEnd`（内容末端）。
+ * 而喂给 `item*` 的那个数其实是**画布长度**（max(内容, 工程, 4 小节) + 1 小节）——
+ * 一个用户没设过、还会随工程里别的片段变化的派生数。于是把音符拖到内容末端附近时，
+ * 它会先吸到一个"比内容末端晚 1 小节"的位置：用户看到音符自己跳到了一个他没画过的
+ * 地方。真正的目标（内容末端）默认却是**关**的。
+ *
+ * 现在只有内容末端，且默认**开**：它是这条 take 唯一用户定义过的末端。
  *
  * # 为什么是一个"网格装饰器"
  *
@@ -27,8 +37,7 @@ import type { MidiMusicalGrid } from "./musicalGrid";
 import type { MidiNote } from "./types";
 
 /** 吸附目标的种类（顺序即同距离时的优先级）。 */
-export type MidiSnapTargetKind =
-    "grid" | "itemEnd" | "contentEnd" | "itemStart" | "playhead" | "note";
+export type MidiSnapTargetKind = "grid" | "contentEnd" | "playhead" | "note";
 
 /** 一个候选落点。 */
 export interface MidiSnapCandidate {
@@ -39,27 +48,22 @@ export interface MidiSnapCandidate {
 /** 哪几类目标参与吸附。 */
 export interface MidiSnapTargets {
     readonly grid: boolean;
-    readonly item: boolean;
     /**
-     * **内容长度末端**（take 自己的循环周期，见 `takeLength`）。
+     * **内容长度末端**（take 的循环周期，见 `takeLength`）—— 默认**开**。
      *
-     * 【为什么与 `item` 分开】片段边界是"放置"的末端（时间轴上的矩形右缘），
-     * 内容长度末端是"这条 take 的循环点"。Loop 打开时两者常常不重合：一个 4 秒的
-     * 内容放在 12 秒的片段里循环 3 遍，把音符尾巴对到循环点才是用户想要的。
-     *
-     * 【为什么默认关】它只对"内容比片段短"的 take 有意义；默认打开会让绝大多数
-     * 普通片段多出一个用户没要求的吸附点。
+     * 【为什么它必须默认开】它是这条 take 里**唯一**用户定义过的末端。用户把音符
+     * 尾巴拖到"这条 take 到底多长"的那个位置，是这个编辑器里最高频的一次对齐。
+     * 旧默认把它关掉、把一个幻影数（画布长度）打开，是本末倒置。
      */
     readonly contentEnd: boolean;
     readonly playhead: boolean;
     readonly note: boolean;
 }
 
-/** 出厂默认：网格 + 片段边界（音符吸附在密集处会"到处吸"）。 */
+/** 出厂默认：网格 + 内容末端（音符吸附在密集处会"到处吸"）。 */
 export const DEFAULT_MIDI_SNAP_TARGETS: MidiSnapTargets = {
     grid: true,
-    item: true,
-    contentEnd: false,
+    contentEnd: true,
     playhead: false,
     note: false,
 };
@@ -67,11 +71,9 @@ export const DEFAULT_MIDI_SNAP_TARGETS: MidiSnapTargets = {
 /** 同距离时的优先级（数字越小越优先）。 */
 const PRIORITY: Record<MidiSnapTargetKind, number> = {
     grid: 0,
-    itemEnd: 1,
-    contentEnd: 2,
-    itemStart: 3,
-    playhead: 4,
-    note: 5,
+    contentEnd: 1,
+    playhead: 2,
+    note: 3,
 };
 
 /**
@@ -83,8 +85,6 @@ const PRIORITY: Record<MidiSnapTargetKind, number> = {
  */
 export function collectMidiSnapCandidates(args: {
     readonly grid: MidiMusicalGrid;
-    readonly itemStartSec: number;
-    readonly itemEndSec: number;
     /** 内容长度末端（take 的循环点）；`null` = 不提供这个目标。 */
     readonly contentEndSec: number | null;
     readonly playheadSourceSec: number | null;
@@ -98,14 +98,6 @@ export function collectMidiSnapCandidates(args: {
     const radius = Math.max(0, Number.isFinite(args.radiusSec) ? args.radiusSec : 0);
     if (args.targets.grid) {
         out.push({ kind: "grid", sec: args.grid.snapSec(around) });
-    }
-    if (args.targets.item) {
-        if (Number.isFinite(args.itemStartSec)) {
-            out.push({ kind: "itemStart", sec: args.itemStartSec });
-        }
-        if (Number.isFinite(args.itemEndSec)) {
-            out.push({ kind: "itemEnd", sec: args.itemEndSec });
-        }
     }
     if (args.targets.contentEnd && args.contentEndSec != null) {
         if (Number.isFinite(args.contentEndSec)) {
@@ -170,8 +162,6 @@ export function nearestMidiSnap(
 export function withMidiSnapTargets(
     grid: MidiMusicalGrid,
     args: {
-        readonly itemStartSec: number;
-        readonly itemEndSec: number;
         /** 内容长度末端（take 的循环点）；`null` = 不提供这个目标。 */
         readonly contentEndSec: number | null;
         readonly playheadSourceSec: number | null;
@@ -189,17 +179,15 @@ export function withMidiSnapTargets(
         snapSec: (sec: number): number => {
             /*
              * 网格是**兜底**，因此不设阈值：它永远有一个落点，而"有时候吸附什么都不做"
-             * 读起来就是 bug。阈值只用于**新增**的目标（片段边界 / 播放头 / 音符）：
+             * 读起来就是 bug。阈值只用于**新增**的目标（内容末端 / 播放头 / 音符）：
              * 它们只有在"比最近的格点更近、且足够近"时才赢。
              *
-             * 这条差别正是"拖到片段末端"能成立的原因：末端通常不在格上，但它比
+             * 这条差别正是"拖到内容末端"能成立的原因：末端通常不在格上，但它比
              * 最近的格点更近，于是赢；而离得远时（用户只是想把音符挪半格）网格照常吸。
              */
             const gridSec = args.targets.grid ? grid.snapSec(sec) : sec;
             const others = collectMidiSnapCandidates({
                 grid,
-                itemStartSec: args.itemStartSec,
-                itemEndSec: args.itemEndSec,
                 contentEndSec: args.contentEndSec,
                 playheadSourceSec: args.playheadSourceSec,
                 notes: args.notes,

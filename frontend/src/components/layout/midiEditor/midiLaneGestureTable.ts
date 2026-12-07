@@ -27,6 +27,7 @@ import type { Keybinding } from "../../../features/keybindings/types";
 import type { MidiReadoutApi } from "./useMidiReadout";
 import type { MidiCommitToken } from "./useMidiTakeSession";
 import type { MidiViewport } from "./midiViewport";
+import type { MidiEditorViewportApi } from "./useMidiViewportState";
 import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 import { xToSec } from "./midiViewport";
 import { buildOpsForNextNotes, planVelocity } from "./midiEditorState";
@@ -77,8 +78,12 @@ export interface MidiLaneGestureContext {
     readonly kbValueOnly: Keybinding;
     readonly grid: MidiMusicalGrid;
     readonly snapEnabled: boolean;
-    /** 编辑域末端（take 范围；控制器时间上界）。 */
+    /** 编辑时间的**物理**上界（24 小时，见 `MIDI_TIME_MAX_SEC`）。 */
     readonly maxTimeSec: number;
+    /** 当前速度下一小节的秒数（手势期间延长可滚范围的步长，见 `MidiGestureContext.barSec`）。 */
+    readonly barSec: number;
+    /** 视口 API（手势期间临时延长可滚范围）。 */
+    readonly viewportRef: React.RefObject<MidiEditorViewportApi>;
     readonly beginCommit: (
         ops: MidiEditOp[],
         keepKeys?: ReadonlySet<MidiNoteHandle> | null,

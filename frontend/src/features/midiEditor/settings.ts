@@ -328,13 +328,19 @@ interface LegacyMidiLaneSettings {
     readonly laneHeightPx?: unknown;
 }
 
-/** 吸附目标：逐位布尔归一化（缺字段 = 沿用 base）。 */
+/**
+ * 吸附目标：逐位布尔归一化（缺字段 = 沿用 base）。
+ *
+ * 【旧载荷里的 `item` 去哪了】它吸的是一个幻影数（画布长度 = 内容 + 1 小节），
+ * 那个目标已经被删除。旧载荷里的 `item` 被**忽略**（不是迁移到 `contentEnd`：
+ * 用户打开的是"片段边界"，不是"内容末端"，替他改写意图比丢掉一个已经不存在的
+ * 目标更糟）。`contentEnd` 自己的出厂默认已经改成 **true**。
+ */
 function resolveSnapTargets(value: unknown, fallback: MidiSnapTargets): MidiSnapTargets {
     if (value == null || typeof value !== "object") return fallback;
     const record = value as Record<string, unknown>;
     return {
         grid: bool(record.grid, fallback.grid),
-        item: bool(record.item, fallback.item),
         contentEnd: bool(record.contentEnd, fallback.contentEnd),
         playhead: bool(record.playhead, fallback.playhead),
         note: bool(record.note, fallback.note),

@@ -254,15 +254,6 @@ export function MidiSettingsDialog({
                             }
                         />
                         <AppSwitchRow
-                            label={t("midi_snap_target_item")}
-                            checked={settings.snapTargets.item}
-                            onCheckedChange={(checked) =>
-                                patchSettings({
-                                    snapTargets: { ...settings.snapTargets, item: checked },
-                                })
-                            }
-                        />
-                        <AppSwitchRow
                             label={t("midi_snap_target_content_end")}
                             checked={settings.snapTargets.contentEnd}
                             onCheckedChange={(checked) =>

@@ -205,6 +205,20 @@ export interface MidiEditorViewportApi {
     readonly scrollToPx: (leftPx: number, topPx: number) => void;
     readonly captureViewport: () => MidiEditorSessionViewport;
     readonly applyViewport: (state: MidiEditorSessionViewport) => void;
+    /**
+     * 手势期间把可滚动的右界**临时**延到这一秒（只增不减）。
+     *
+     * 【为什么是命令式】它每帧被调用一次，而调用它的地方（手势派发）已经在"不碰
+     * React"的纪律里。走 state 就是每个 pointermove 一次全树重渲染 —— 而那正是
+     * 音符拖动最贵的一帧。
+     *
+     * 【为什么需要它】墙拆掉之后还剩一个**物理**约束：视口只能滚到
+     * `canvasLengthSec`。把音符拖到右缘时，边缘自动滚屏会撞在这个上限上 ——
+     * 于是"能拖多远"仍然取决于**拖动前**的画布长度。
+     */
+    readonly extendContentTo: (sec: number) => void;
+    /** 手势结束：交还给 React 侧的画布长度（下一次渲染会重写内核）。 */
+    readonly releaseContentExtension: () => void;
 }
 
 /**
@@ -403,10 +417,45 @@ export function useMidiViewportState(args: MidiViewportStateArgs): MidiEditorVie
         return kernel.subscribe(sync);
     }, [kernel]);
 
+    /*
+     * React 侧的画布长度（每渲染写入；与 `lengthRef` 同一做法）。
+     *
+     * `extensionRef` 是手势期间的**临时**延长（只增不减），手势结束归零。
+     */
+    const lengthSecRef = React.useRef(lengthSec);
+    lengthSecRef.current = lengthSec;
+    const extensionRef = React.useRef(0);
+
+    const extendContentTo = React.useCallback((sec: number) => {
+        const next = Math.max(extensionRef.current, Number.isFinite(sec) ? sec : 0);
+        if (!(next > extensionRef.current)) return;
+        extensionRef.current = next;
+        kernelRef.current?.setLengthSec(next);
+    }, []);
+
+    const releaseContentExtension = React.useCallback(() => {
+        if (extensionRef.current === 0) return;
+        extensionRef.current = 0;
+        kernelRef.current?.setLengthSec(lengthSecRef.current);
+    }, []);
+
     // 内容宽度变化（换片段 / 改长度）。
     React.useEffect(() => {
-        kernel.setLengthSec(lengthSec);
+        /*
+         * 【为什么要取 max】手势可能已经把内核的右界临时延长了；一次无关的 React
+         * 渲染若把内核写回旧的 `lengthSec`，刚长出来的可滚范围会当场缩回去 ——
+         * 用户会看到"拖到一半画面不跟着走了"。
+         */
+        kernel.setLengthSec(Math.max(lengthSec, extensionRef.current));
     }, [kernel, lengthSec]);
+
+    // 卸载：临时延长必须消失（否则它只活在这个内核里，没有意义也不该留）。
+    React.useEffect(
+        () => () => {
+            extensionRef.current = 0;
+        },
+        [],
+    );
 
     /*
      * 尺寸的**唯一来源是滚动容器**。
@@ -866,5 +915,7 @@ export function useMidiViewportState(args: MidiViewportStateArgs): MidiEditorVie
         scrollToPx,
         captureViewport,
         applyViewport,
+        extendContentTo,
+        releaseContentExtension,
     };
 }

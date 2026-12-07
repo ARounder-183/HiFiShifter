@@ -37,6 +37,22 @@ export const MIDI_TAKE_LENGTH = {
 } as const;
 
 /**
+ * 编辑时间的**唯一**上界（秒）：24 小时。
+ *
+ * # 为什么它是上界，而画布长度不是
+ *
+ * 编辑器**没有"编辑域"**：用户可以在这条 take 的任意位置画、拖、粘贴。上界只剩
+ * 这一个数，理由不是产品限制而是算术 —— `resolveTakeLength` 会把内容长度夹到
+ * `MIDI_TAKE_LENGTH.max`，音符若超过它就会落在内容之外：那是一枚"画得出来、
+ * 听不到"的音符，比拒绝更糟。
+ *
+ * 【为什么与内容长度共用同一个数】它们本来就是同一份物理约束的两个位置：
+ * "这条 take 能有多长"与"这枚音符能落在多晚"。两个数一旦分家，就会出现一段
+ * "可以画、但存不下"的区间。
+ */
+export const MIDI_TIME_MAX_SEC = MIDI_TAKE_LENGTH.max;
+
+/**
  * 内容末端：所有音符 `endSec` 的最大值（空表 / 缺数据为 0）。
  *
  * 【为什么接受 null / undefined】lite 载荷里的 `midi_take_note_data` 可能是 `null`

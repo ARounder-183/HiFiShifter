@@ -15,26 +15,27 @@
 /** 点击 vs 拖拽的分界（CSS px）。与 Clip 的 4px 同一口径。 */
 export const MIDI_GESTURE_DRAG_THRESHOLD_PX = 4;
 
-/** 空手势越过阈值时的结局。 */
-export type MidiEmptyUpgrade = "draw" | "ignored-readonly" | "ignored-beyond-item";
+/**
+ * 空手势越过阈值时的结局。
+ *
+ * 【为什么**只有两态**】这里曾经有第三态 `ignored-beyond-item`：按下点在"片段末端"
+ * 之后就不创建音符，并弹一句「超出可编辑范围」。而那个"末端"是**画布长度**
+ * （max(内容, 工程, 4 小节) + 1 小节）—— 用户从没设过它，它还会跟着工程里别的片段
+ * 变长。于是"把内容接长"这个最正常的动作被一个派生的数拒绝了。
+ *
+ * 上界只剩 `MIDI_TIME_MAX_SEC`（24 小时，物理），而它由 planner 自己夹，不需要
+ * 在手势判定里再判一次。
+ */
+export type MidiEmptyUpgrade = "draw" | "ignored-readonly";
 
 /**
  * 空手势要不要在这一帧升级成绘制。
  *
  * @param args.canWrite 当前 take 是否可写。只读不是"不能移动播放头"，
  *   但确实不能创建音符 —— 手势本身继续存在，只是永远不升级。
- * @param args.anchorSec 按下处的**源域**秒。
- * @param args.itemEndSec 片段末端（源域秒）；起点在它之后时不创建。
  */
-export function planEmptyGestureUpgrade(args: {
-    readonly canWrite: boolean;
-    readonly anchorSec: number;
-    readonly itemEndSec: number;
-}): MidiEmptyUpgrade {
+export function planEmptyGestureUpgrade(args: { readonly canWrite: boolean }): MidiEmptyUpgrade {
     if (!args.canWrite) return "ignored-readonly";
-    if (Number.isFinite(args.anchorSec) && args.anchorSec >= args.itemEndSec) {
-        return "ignored-beyond-item";
-    }
     return "draw";
 }
 
@@ -93,7 +94,7 @@ export type MidiGestureRelease = "seek" | "commit-draw" | "commit-edit" | "disca
  * - 空手势且未越过阈值 ⇒ `seek`（只移动播放光标）；
  * - 绘制且真的有一枚草稿 ⇒ `commit-draw`；
  * - 其他越过了阈值的手势 ⇒ `commit-edit`（移动 / 拉伸 / 擦除各自收尾）；
- * - 空手势却越过了阈值（只读 / 片段外）⇒ `discard`：既不 seek 也不创建。
+ * - 空手势却越过了阈值（只读）⇒ `discard`：既不 seek 也不创建。
  */
 export function planMidiGestureRelease(args: {
     readonly kind: "empty" | "draw" | "other";

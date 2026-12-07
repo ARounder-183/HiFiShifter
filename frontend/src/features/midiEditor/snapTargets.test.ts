@@ -1,11 +1,12 @@
 /**
  * 吸附目标集合：像素阈值 / 优先级 / 与网格的关系。
  *
- * 这四条各对应一个用户能感到的差别：
+ * 这一组钉的是"这条 take 只有一个末端"（I102）：
  * - 阈值按**像素**算，于是"换个缩放就吸不到"不会发生；
  * - 同距离时网格优先（它是用户最常预期的落点）；
- * - 片段边界**更近时**赢（"拖到末端"是吸附，不是顶住）；
- * - 网格是兜底，**不设阈值**（"有时候吸附什么都不做"读起来就是 bug）。
+ * - 内容末端**更近时**赢（"拖到末端"是吸附，不是顶住）；
+ * - 网格是兜底，**不设阈值**（"有时候吸附什么都不做"读起来就是 bug）；
+ * - 旧载荷里的 `item`（片段边界）**不存在**，也默认不可能是它。
  */
 import { describe, expect, it } from "vitest";
 
@@ -17,6 +18,7 @@ import {
     withMidiSnapTargets,
     type MidiSnapTargets,
 } from "./snapTargets";
+import { readMidiEditorSettings } from "./settings";
 import type { MidiNote } from "./types";
 
 const GRID = createMidiMusicalGrid({
@@ -44,17 +46,19 @@ function note(startSec: number, endSec: number): MidiNote {
     };
 }
 
-describe("内容长度末端（take 的循环点）", () => {
-    /*
-     * 【为什么与片段边界是两个目标】片段边界是"放置"的末端（时间轴上的矩形右缘），
-     * 内容长度末端是"这条 take 的循环点"。Loop 打开时两者常常不重合：一个 4 秒的
-     * 内容放在 12 秒的片段里循环 3 遍，把音符尾巴对到循环点才是用户想要的。
-     */
-    it("默认关：不提供时不产生候选", () => {
+describe("只有一个末端：内容长度（默认开）", () => {
+    it("默认值：网格 + 内容末端，其余关", () => {
+        expect(DEFAULT_MIDI_SNAP_TARGETS).toEqual({
+            grid: true,
+            contentEnd: true,
+            playhead: false,
+            note: false,
+        });
+    });
+
+    it("候选里只有 contentEnd 这一个末端（没有 itemEnd / itemStart）", () => {
         const candidates = collectMidiSnapCandidates({
             grid: GRID,
-            itemStartSec: 0,
-            itemEndSec: 8,
             contentEndSec: 4,
             playheadSourceSec: null,
             notes: [],
@@ -62,17 +66,31 @@ describe("内容长度末端（take 的循环点）", () => {
             radiusSec: 0.1,
             targets: targets(),
         });
+        const kinds = candidates.map((entry) => entry.kind);
+        expect(kinds).toContain("contentEnd");
+        expect(kinds).not.toContain("itemEnd");
+        expect(kinds).not.toContain("itemStart");
+    });
+
+    it("关掉之后不产生候选", () => {
+        const candidates = collectMidiSnapCandidates({
+            grid: GRID,
+            contentEndSec: 4,
+            playheadSourceSec: null,
+            notes: [],
+            aroundSec: 4.02,
+            radiusSec: 0.1,
+            targets: targets({ contentEnd: false }),
+        });
         expect(candidates.some((entry) => entry.kind === "contentEnd")).toBe(false);
     });
 
-    it("打开后：在半径内就是一个候选，且比网格更近时赢", () => {
+    it("打开时：在半径内是一个候选，且比网格更近时赢", () => {
         const snap = withMidiSnapTargets(GRID, {
-            itemStartSec: 0,
-            itemEndSec: 8,
             contentEndSec: 4.02,
             playheadSourceSec: null,
             notes: [],
-            targets: targets({ contentEnd: true }),
+            targets: targets(),
             pxPerSec: 100,
         });
         // 4.02 离最近的格点（4.0）0.02、离内容末端 0 —— 内容末端赢。
@@ -81,50 +99,34 @@ describe("内容长度末端（take 的循环点）", () => {
         expect(snap.snapSec(4.5)).toBeCloseTo(4.5, 9);
     });
 
-    it("与片段末端同距离时，片段末端优先（放置事实更硬）", () => {
-        // 两者都在格点之外（4.03），探针在 4.04：距离相同，按优先级取片段末端。
-        const candidates = collectMidiSnapCandidates({
-            grid: GRID,
-            itemStartSec: 0,
-            itemEndSec: 4.03,
-            contentEndSec: 4.03,
-            playheadSourceSec: null,
-            notes: [],
-            aroundSec: 4.04,
-            radiusSec: 0.1,
-            targets: targets({ contentEnd: true }),
+    it("旧设置里的 item 字段被忽略（它吸的是一个幻影数）", () => {
+        const settings = readMidiEditorSettings({
+            snapTargets: { grid: true, item: true, contentEnd: false },
         });
-        const hit = nearestMidiSnap(candidates, 4.04, 0.1);
-        expect(hit?.kind).toBe("itemEnd");
+        expect(settings.snapTargets).not.toHaveProperty("item");
+        // 用户显式关掉 contentEnd 的意图仍然被尊重。
+        expect(settings.snapTargets.contentEnd).toBe(false);
     });
 });
 
 describe("collectMidiSnapCandidates", () => {
-    it("网格 + 片段边界（默认开启的两类）", () => {
+    it("网格 + 内容末端（默认开启的两类）", () => {
         const candidates = collectMidiSnapCandidates({
             grid: GRID,
-            itemStartSec: 0,
-            itemEndSec: 2.03,
-            contentEndSec: null,
+            contentEndSec: 2.03,
             playheadSourceSec: 1,
             notes: [],
             aroundSec: 0.13,
             radiusSec: 0.1,
             targets: targets(),
         });
-        expect(candidates.map((entry) => entry.kind).sort()).toEqual([
-            "grid",
-            "itemEnd",
-            "itemStart",
-        ]);
+        expect(candidates.map((entry) => entry.kind).sort()).toEqual(["contentEnd", "grid"]);
         expect(candidates.find((entry) => entry.kind === "grid")?.sec).toBeCloseTo(0.125, 9);
     });
 
     it("播放头与音符默认不参与", () => {
         const candidates = collectMidiSnapCandidates({
             grid: GRID,
-            itemStartSec: 0,
-            itemEndSec: 2,
             contentEndSec: null,
             playheadSourceSec: 1,
             notes: [note(0.5, 1.5)],
@@ -139,8 +141,6 @@ describe("collectMidiSnapCandidates", () => {
     it("打开音符目标后只收集半径内的起止", () => {
         const candidates = collectMidiSnapCandidates({
             grid: GRID,
-            itemStartSec: 0,
-            itemEndSec: 4,
             contentEndSec: null,
             playheadSourceSec: null,
             notes: [note(0.5, 1.5), note(9, 9.5)],
@@ -159,20 +159,20 @@ describe("nearestMidiSnap", () => {
             nearestMidiSnap(
                 [
                     { kind: "grid", sec: 0.125 },
-                    { kind: "itemEnd", sec: 0.14 },
+                    { kind: "contentEnd", sec: 0.14 },
                 ],
-                // 距片段末端 0.005、距格点 0.01 ⇒ 末端更近，赢。
+                // 距内容末端 0.005、距格点 0.01 ⇒ 末端更近，赢。
                 0.135,
                 0.1,
             ),
-        ).toEqual({ sec: 0.14, kind: "itemEnd" });
+        ).toEqual({ sec: 0.14, kind: "contentEnd" });
     });
 
-    it("同距离时按优先级：网格 > 片段末端 > 片段起点", () => {
+    it("同距离时按优先级：网格 > 内容末端 > 播放头 > 音符", () => {
         expect(
             nearestMidiSnap(
                 [
-                    { kind: "itemStart", sec: 0.5 },
+                    { kind: "contentEnd", sec: 0.5 },
                     { kind: "grid", sec: 0.5 },
                 ],
                 0.5,
@@ -182,13 +182,13 @@ describe("nearestMidiSnap", () => {
         expect(
             nearestMidiSnap(
                 [
-                    { kind: "itemStart", sec: 0.5 },
-                    { kind: "itemEnd", sec: 0.5 },
+                    { kind: "note", sec: 0.5 },
+                    { kind: "contentEnd", sec: 0.5 },
                 ],
                 0.5,
                 0.1,
             )?.kind,
-        ).toBe("itemEnd");
+        ).toBe("contentEnd");
     });
 
     it("全部超出阈值 ⇒ null", () => {
@@ -199,9 +199,7 @@ describe("nearestMidiSnap", () => {
 
 describe("withMidiSnapTargets", () => {
     const decorated = withMidiSnapTargets(GRID, {
-        itemStartSec: 0,
-        itemEndSec: 1.03,
-        contentEndSec: null,
+        contentEndSec: 1.03,
         playheadSourceSec: null,
         notes: [],
         targets: targets(),
@@ -213,7 +211,7 @@ describe("withMidiSnapTargets", () => {
         expect(decorated.stepSecAt(2)).toBeCloseTo(GRID.stepSecAt(2), 12);
     });
 
-    it("离片段末端更近时吸到末端（而不是最近的格点）", () => {
+    it("离内容末端更近时吸到末端（而不是最近的格点）", () => {
         // 末端 1.03；最近的格点 1.0。1.02 距末端 0.01、距格点 0.02。
         expect(decorated.snapSec(1.02)).toBeCloseTo(1.03, 9);
     });
@@ -225,24 +223,20 @@ describe("withMidiSnapTargets", () => {
 
     it("网格**不设阈值**：离得很远也仍然对格（否则读起来就是「吸附坏了」）", () => {
         const far = withMidiSnapTargets(GRID, {
-            itemStartSec: 0,
-            itemEndSec: 100,
             contentEndSec: null,
             playheadSourceSec: null,
             notes: [],
-            targets: targets({ item: false }),
+            targets: targets({ contentEnd: false }),
             pxPerSec: 10,
         });
-        // 10px/s 下阈值是 0.8s。这里把片段目标关掉，只留网格：无论离得多远，
+        // 10px/s 下阈值是 0.8s。内容末端关掉，只留网格：无论离得多远，
         // 网格都给出落点 —— 它是兜底，不是"够近才生效的目标"。
         expect(far.snapSec(0.1)).toBeCloseTo(0.125, 9);
     });
 
-    it("片段目标超出像素阈值时不生效（8px @ 100px/s = 0.08s）", () => {
+    it("内容末端超出像素阈值时不生效（8px @ 100px/s = 0.08s）", () => {
         const wide = withMidiSnapTargets(GRID, {
-            itemStartSec: 0,
-            itemEndSec: 1.2,
-            contentEndSec: null,
+            contentEndSec: 1.2,
             playheadSourceSec: null,
             notes: [],
             targets: targets(),
@@ -252,14 +246,12 @@ describe("withMidiSnapTargets", () => {
         expect(wide.snapSec(1.1)).toBeCloseTo(1.125, 9);
     });
 
-    it("关闭片段目标后只剩网格", () => {
+    it("关闭内容末端后只剩网格", () => {
         const gridOnly = withMidiSnapTargets(GRID, {
-            itemStartSec: 0,
-            itemEndSec: 1.03,
-            contentEndSec: null,
+            contentEndSec: 1.03,
             playheadSourceSec: null,
             notes: [],
-            targets: targets({ item: false }),
+            targets: targets({ contentEnd: false }),
             pxPerSec: 100,
         });
         expect(gridOnly.snapSec(1.02)).toBeCloseTo(1.0, 9);

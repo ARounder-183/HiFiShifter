@@ -114,7 +114,7 @@ import { useMidiEditorDerived } from "./useMidiEditorDerived";
 import { useMidiDraftItem } from "./useMidiDraftItem";
 import { midiBarSec, midiDraftLengthSec, resolveMidiTakeTarget } from "./midiItemTarget";
 import { planQuantizePreview } from "../../../features/midiEditor/quantizePreview";
-import type { MidiItemBounds } from "./midiItemBounds";
+import { MIDI_TIME_MAX_SEC } from "../../../features/midiEditor/takeLength";
 import { fetchTimeline } from "../../../features/session/sessionSlice";
 import { paramsApi } from "../../../services/api/params";
 import type { MidiBakeRequestPayload } from "../../../features/midiEditor/pitchSourceBake";
@@ -721,25 +721,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         return moves.length > 0 ? moves : null;
     }, [dialogs, musicalGrid, notes, selection]);
 
-    /**
-     * 编辑域：所有 `plan*` / 夹取的**唯一**入参（I15）。
-     *
-     * 【它必须等于画布，不得等于内容长度】**这是本轮最重要的一条。** 内容长度是内容事实
-     * （"这份 take 有多长"），编辑域是"手势允许落在哪儿"。用内容长度当编辑墙，空 take
-     * 的 1 秒最小值就会把用户画的第一枚音符夹在 1 秒内 —— 一个尚未被创建的内容长度
-     * 限制了它自己的创建。
-     *
-     * 现在编辑域 = `[0, canvasLengthSec]`：看得见的范围与改得动的范围逐像素相同，
-     * 用户在 10 秒处画一枚音符是合法的，后端 `normalize()` 随后把内容长度抬到包含它。
-     *
-     * 【为什么不读 `pending`】预览随指针每帧变，边界跟着变就等于"拖着拖着自己把
-     * 墙推走了"。提交之后范围才长大 —— 而它读的 `canvasLengthSec` 本身已经是
-     * take / 工程 / 草稿三者的最大值，一次提交不会让它缩回去。
-     */
-    const editBounds = React.useMemo<MidiItemBounds>(
-        () => ({ startSec: 0, endSec: canvasLengthSec }),
-        [canvasLengthSec],
-    );
     const cachedSession = React.useMemo(() => readMidiSession(bindingKey), [bindingKey]);
 
     /**
@@ -1283,7 +1264,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         grid: musicalGrid,
         noteLengthGrid,
         itemWindow: itemTarget.itemWindow,
-        editBounds,
         takeLengthSec,
         draftTakeLengthSec: itemTarget.kind === "draft" ? draftLengthSec : null,
         setDraftTakeLength,
@@ -1432,7 +1412,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         keybindings,
         grid: musicalGrid,
         snapEnabled,
-        editBounds,
+        barSec: midiBarSec(editorBpm, editorBeatsPerBar),
         noteLengthGrid,
         minLengthSec,
         midiSettings,
@@ -1507,7 +1487,9 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         canWrite,
         grid: musicalGrid,
         snapEnabled,
-        maxTimeSec: editBounds.endSec,
+        maxTimeSec: MIDI_TIME_MAX_SEC,
+        barSec: midiBarSec(editorBpm, editorBeatsPerBar),
+        viewportRef,
         kbNoSnap,
         kbValueOnly,
         kbErase,
@@ -1689,9 +1671,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * 那一刻。因此 `MidiEditorArea` 用**读取器**把它交给边界线与取用窗口带
      * （`readViewport`），三者读同一个函数。
      *
-     * 【编辑域不读草稿】`editBounds` 是**已提交**的 take 范围（见上面的 memo）：
-     * 手势期间它不动，用户不会"拖着拖着自己把墙推走"。
-     */
     /*
      * 本实例是否"活跃"（决定菜单栏里有没有 MIDI 段、以及 window 级命令由谁执行）。
      *
