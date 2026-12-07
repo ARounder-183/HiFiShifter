@@ -63,6 +63,7 @@ export function MidiLaneRow({
     readonly onLiveHeight: (heightPx: number) => void;
 }) {
     const ticks = lanes.viewportApi.timelineTicks;
+
     /**
      * 提交一次行高：**先夹到当前预算，再存**。
      *
@@ -82,6 +83,7 @@ export function MidiLaneRow({
         },
         [lanes, maxStackPx, spec.id],
     );
+
     return (
         <div
             data-hs-midi-lane-row={spec.id}

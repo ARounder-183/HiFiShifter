@@ -153,7 +153,13 @@ export function MidiTakeLengthHandle({
                 /*
                  * 没写（无变化 / 只弹了夹取提示 / 被拒）：屏幕必须立刻回到事实，
                  * 否则这条线会停在一个不存在的数上。
+                 *
+                 * 【为什么先比对象身份】方向键连按（或拖动中又按了键）会在上一次回执
+                 * 到达之前就立起**新的** pending。旧回执若无条件清空，就会把新立的
+                 * 那一层一起抹掉 —— 线当场跳回事实，然后等新回执再跳过去。只有
+                 * "这一笔立起的仍是当前那一层"时才允许清。
                  */
+                if (displayRef.current !== pending) return;
                 displayRef.current = abandonTakeLengthDisplay(displayRef.current);
                 sync();
             })();
