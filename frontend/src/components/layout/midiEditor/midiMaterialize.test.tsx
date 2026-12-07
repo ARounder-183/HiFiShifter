@@ -16,7 +16,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { MidiEditOp, MidiNote } from "../../../features/midiEditor/types";
+import type { MidiEditOp, MidiExpressionEvent, MidiNote } from "../../../features/midiEditor/types";
+import { toBackendExpression } from "../../../features/midiEditor/types";
 import { handlesOfIndices, type MidiNoteHandle } from "./midiNoteIdentity";
 import { useMidiEditorContent, type MidiEditorContent } from "./useMidiEditorContent";
 import { useMidiTakeSession, type MidiDraftCreation } from "./useMidiTakeSession";
@@ -105,6 +106,7 @@ interface HarnessApi {
     commitOps: (
         ops: MidiEditOp[],
         keepKeys?: ReadonlySet<MidiNoteHandle> | null,
+        options?: { readonly afterExpression?: readonly MidiExpressionEvent[] },
     ) => Promise<boolean>;
 }
 
@@ -164,7 +166,7 @@ function Harness() {
     });
     api = {
         content,
-        commitOps: (ops, keepKeys) => session.commitOps(ops, keepKeys),
+        commitOps: (ops, keepKeys, options) => session.commitOps(ops, keepKeys, options),
     };
     return null;
 }
@@ -193,6 +195,47 @@ describe("空编辑器物化", () => {
         expect(exact?.snapshot?.clipId).toBe(clipId);
         // 用 null 顶替 takeId 的那个键**必须**是空的（它曾经是唯一的写法）。
         expect(readMidiSession(midiSessionBindingKey(clipId, null))).toBeNull();
+    });
+
+    /*
+     * ★ 空编辑器里**只画一条 CC**：物化同样是一条创建命令。
+     *
+     * 控制器事件可以独立存在（创建命令的 init 本来就支持 notes 为空、expression
+     * 非空）。这条路径此前被"草稿态整条行栈只读"堵死，于是"先画控制器"根本不可能。
+     */
+    it("空编辑器只画一条 CC：创建命令带空 notes + 一个控制器事件", async () => {
+        const clipId = "clip-" + seq;
+        params.createMidiClip.mockResolvedValue({
+            ok: true,
+            clipId,
+            takeId: clipId + "-take-1",
+            snapshot: snapshotWith([], clipId),
+            payload: null,
+        });
+
+        await act(async () => {
+            root.render(<Harness />);
+        });
+
+        const expression: MidiExpressionEvent[] = [
+            { timeSec: 2, kind: { type: "control_change", channel: 0, controller: 11, value: 64 } },
+        ];
+        await act(async () => {
+            await api!.commitOps(
+                [{ type: "set_expression", expression: expression.map(toBackendExpression) }],
+                null,
+                { afterExpression: expression },
+            );
+        });
+
+        expect(params.createMidiClip).toHaveBeenCalledTimes(1);
+        const args = params.createMidiClip.mock.calls[0]![0] as {
+            init?: { notes?: unknown[]; expression?: unknown[] };
+        };
+        expect(args.init?.notes).toEqual([]);
+        expect(args.init?.expression).toHaveLength(1);
+        // 一条命令 = 一条撤销：没有第二条 editMidiTake。
+        expect(params.editMidiTake).not.toHaveBeenCalled();
     });
 
     it("交接保留选区：快照采纳时按 handle 保住画完的那一枚", async () => {

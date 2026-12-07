@@ -299,6 +299,41 @@ test("绑定失效（片段被删）时回到空外壳，不崩", async () => {
     expect(host.querySelector("[data-hs-midi-status-line]")).toBeNull();
 });
 
+/*
+ * ★ takes 还没 hydrate 时**不能**判绑定无效。
+ *
+ * `clip.takes ?? []` 把"没加载"和"加载了但没有这一条"当成同一件事：打开工程的
+ * 瞬间 takes 还是 undefined，一次无关的重渲染就会把一个**有效**的绑定重置到
+ * activeTakeId —— 用户重新打开面板，看到的是另一条 take。
+ */
+test("片段已存在但 takes 尚未加载：不清掉有效绑定", async () => {
+    store.session.midiEditorBinding = { clipId: "clip-1", takeId: "take-7" };
+    // 面板的绑定校验读的是**会话里的片段列表**（不是模型门面）。
+    store.session.clips = [{ id: "clip-1", name: "Bass", activeTakeId: "take-1" }];
+    model.value = makeModel({
+        clip: { id: "clip-1", name: "Bass", activeTakeId: "take-1" } as never,
+        isMidiClip: true,
+    });
+    await mount();
+    const rebound = dispatched.filter((action) => action.type === "session/setMidiEditorBinding");
+    expect(rebound).toEqual([]);
+});
+
+test("takes 已经加载但没有绑定那条：回到 activeTakeId", async () => {
+    store.session.midiEditorBinding = { clipId: "clip-1", takeId: "take-gone" };
+    const clip = {
+        id: "clip-1",
+        name: "Bass",
+        activeTakeId: "take-1",
+        takes: [{ id: "take-1" }, { id: "take-2" }],
+    };
+    store.session.clips = [clip];
+    model.value = makeModel({ clip: clip as never, isMidiClip: true });
+    await mount();
+    const rebound = dispatched.filter((action) => action.type === "session/setMidiEditorBinding");
+    expect(rebound).toHaveLength(1);
+});
+
 test("绑定来自会话：音频片段不会被静默跟随选中项", async () => {
     // 选中一条音频片段，但绑定为空 —— 面板必须停在"未选择"，而不是跟着选中项跳到音频。
     store.session.selectedClipId = "clip-audio";

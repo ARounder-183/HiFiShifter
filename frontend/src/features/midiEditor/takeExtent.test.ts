@@ -49,4 +49,35 @@ describe("画布时间域", () => {
         const extent = resolveTakeExtent({ notes: [], takeLengthSec: Number.NaN });
         expect(extent.lengthSec).toBe(MIDI_TAKE_MIN_LENGTH_SEC);
     });
+
+    /*
+     * ★ 控制器事件同样是内容：只画一个 8 秒处的 CC 时，take 范围必须覆盖到 8 秒 ——
+     * 否则「缩放到片段」会把唯一看得见的东西缩到画面外。
+     */
+    it("只有控制器事件时，范围覆盖到它", () => {
+        const extent = resolveTakeExtent({
+            notes: [],
+            expression: [{ timeSec: 8 }],
+            takeLengthSec: 4,
+        });
+        expect(extent.endSec).toBe(8);
+    });
+
+    it("音符比控制器更远时取音符", () => {
+        const extent = resolveTakeExtent({
+            notes: [note(0, 12)],
+            expression: [{ timeSec: 8 }],
+            takeLengthSec: 4,
+        });
+        expect(extent.endSec).toBe(12);
+    });
+
+    it("非法 / 负的控制器时间被忽略", () => {
+        const extent = resolveTakeExtent({
+            notes: [],
+            expression: [{ timeSec: Number.NaN }, { timeSec: -5 }],
+            takeLengthSec: null,
+        });
+        expect(extent.endSec).toBe(MIDI_TAKE_MIN_LENGTH_SEC);
+    });
 });

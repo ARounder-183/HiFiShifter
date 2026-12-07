@@ -45,10 +45,14 @@ const CC_EVENTS: readonly MidiExpressionEvent[] = [
 interface Recording {
     points: Array<{ x: number; y: number }>;
     lines: Array<{ x: number; y: number }>;
+    /** 每一次 fillRect（含光晕 / 选中环 / 参考线），带当时的填充色。 */
+    rects: Array<{ fill: string; x: number; y: number; width: number; height: number }>;
+    /** 每一次 fillText（空行提示）。 */
+    texts: string[];
 }
 
 function createRecordingContext(): { ctx: CanvasRenderingContext2D; rec: Recording } {
-    const rec: Recording = { points: [], lines: [] };
+    const rec: Recording = { points: [], lines: [], rects: [], texts: [] };
     const noop = () => undefined;
     const ctx = {
         fillStyle: "",
@@ -58,8 +62,10 @@ function createRecordingContext(): { ctx: CanvasRenderingContext2D; rec: Recordi
         font: "",
         textBaseline: "",
         textAlign: "",
-        fillRect(x: number, y: number, width: number) {
-            if (String(this.fillStyle) === COLORS.expressionPoint && width > 0) {
+        fillRect(x: number, y: number, width: number, height: number) {
+            const fill = String(this.fillStyle);
+            rec.rects.push({ fill, x, y, width, height });
+            if (fill === COLORS.expressionPoint && width > 0) {
                 rec.points.push({ x, y });
             }
         },
@@ -75,7 +81,9 @@ function createRecordingContext(): { ctx: CanvasRenderingContext2D; rec: Recordi
         restore: noop,
         rect: noop,
         clip: noop,
-        fillText: noop,
+        fillText(text: string) {
+            rec.texts.push(text);
+        },
         setTransform: noop,
         measureText: () => ({ width: 10 }),
     };
@@ -114,7 +122,14 @@ function stubCanvasRect(): void {
 
 async function mount(
     events: readonly MidiExpressionEvent[],
-    options: { readOnly?: boolean; onPointerDown?: () => void } = {},
+    options: {
+        readOnly?: boolean;
+        onPointerDown?: () => void;
+        readSelectedPointIndex?: () => number | null;
+        readHoverPointIndex?: () => number | null;
+        onKeyDown?: (event: React.KeyboardEvent<HTMLCanvasElement>) => void;
+        emptyHint?: string;
+    } = {},
 ): Promise<Recording> {
     stubCanvasRect();
     const { ctx, rec } = createRecordingContext();
@@ -130,9 +145,13 @@ async function mount(
                 readViewport={() => VIEWPORT}
                 subscribePaint={() => () => undefined}
                 readOnly={options.readOnly}
+                readSelectedPointIndex={options.readSelectedPointIndex}
+                readHoverPointIndex={options.readHoverPointIndex}
                 onPointerDown={options.onPointerDown}
                 onPointerMove={() => undefined}
                 onPointerLeave={() => undefined}
+                onKeyDown={options.onKeyDown}
+                emptyHint={options.emptyHint}
             />,
         );
     });
@@ -152,6 +171,90 @@ describe("MidiExpressionLane", () => {
         expect(Math.abs(horizontal!.x - rec.points[1]!.x)).toBeLessThanOrEqual(2);
         expect(Math.abs(vertical!.x - rec.points[1]!.x)).toBeLessThanOrEqual(2);
         expect(vertical!.y).not.toBeCloseTo(horizontal!.y, 5);
+    });
+
+    /*
+     * ★ 记号：点至少 3 CSS px，悬停 / 选中画在**外面**。
+     *
+     * 1 物理像素的点在 dpr 1.25 的屏幕上几乎不可见，而它是唯一的抓取目标；
+     * 而"把点的颜色换掉"会让"值"与"被选中"共用同一个视觉通道。
+     */
+    it("点是 3 CSS px 的方块（不是 1 物理像素）", async () => {
+        const rec = await mount(CC_EVENTS);
+        const dots = rec.rects.filter((rect) => rect.fill === COLORS.expressionPoint);
+        expect(dots).toHaveLength(2);
+        for (const dot of dots) {
+            expect(dot.width).toBeCloseTo(3, 6);
+            expect(dot.height).toBeCloseTo(3, 6);
+        }
+    });
+
+    it("悬停点画 7px 光晕，选中点画 7px 环（都在点的外面）", async () => {
+        const hovered = await mount(CC_EVENTS, { readHoverPointIndex: () => 0 });
+        expect(
+            hovered.rects.some(
+                (rect) => rect.fill === COLORS.expressionPointHover && rect.width >= 7,
+            ),
+        ).toBe(true);
+
+        const selected = await mount(CC_EVENTS, { readSelectedPointIndex: () => 1 });
+        expect(
+            selected.rects.some(
+                (rect) => rect.fill === COLORS.expressionPointSelected && rect.width >= 7,
+            ),
+        ).toBe(true);
+        // 点本身仍然是 3px：选中不改变"值在哪"。
+        expect(
+            selected.rects.filter((rect) => rect.fill === COLORS.expressionPoint)[0]!.width,
+        ).toBeCloseTo(3, 6);
+    });
+
+    it("没有悬停 / 选中时不画环（默认形态只有点）", async () => {
+        const rec = await mount(CC_EVENTS);
+        expect(rec.rects.some((rect) => rect.fill === COLORS.expressionPointHover)).toBe(false);
+        expect(rec.rects.some((rect) => rect.fill === COLORS.expressionPointSelected)).toBe(false);
+    });
+
+    /*
+     * ★ 键盘：控制器行是可编辑的一等表面。
+     *
+     * 只读时 tabIndex = -1（没有可做的事，不该占 Tab 序），可写时 0 并接 onKeyDown。
+     */
+    it("可写时可聚焦并接键盘；只读时 tabIndex = -1 且不接", async () => {
+        const onKeyDown = vi.fn();
+        await mount(CC_EVENTS, { onKeyDown });
+        let canvas = host.querySelector<HTMLCanvasElement>("[data-hs-midi-expression-lane]")!;
+        expect(canvas.tabIndex).toBe(0);
+        expect(canvas.getAttribute("role")).toBe("application");
+        await act(async () => {
+            canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
+        });
+        expect(onKeyDown).toHaveBeenCalledTimes(1);
+
+        await act(async () => root.unmount());
+        root = createRoot(host);
+        await mount(CC_EVENTS, { readOnly: true, onKeyDown });
+        canvas = host.querySelector<HTMLCanvasElement>("[data-hs-midi-expression-lane]")!;
+        expect(canvas.tabIndex).toBe(-1);
+        expect(canvas.getAttribute("aria-readonly")).toBe("true");
+    });
+
+    /*
+     * ★ 空行提示：手势语法只在这一行还是空的时候出现。
+     *
+     * 它不是 tooltip（G-NO-PROSE-TOOLTIP）：用户需要知道"这块空白能怎么操作"的
+     * 时机，正是"这一行什么都没有"的时候。
+     */
+    it("空行画一句提示；有内容就不画", async () => {
+        const empty = await mount([], { emptyHint: "drag" });
+        expect(empty.texts).toContain("drag");
+        const filled = await mount(CC_EVENTS, { emptyHint: "drag" });
+        expect(filled.texts).not.toContain("drag");
+    });
+
+    it("只读的空行不画提示（没有可做的事）", async () => {
+        const rec = await mount([], { readOnly: true, emptyHint: "drag" });
+        expect(rec.texts).not.toContain("drag");
     });
 
     it("只读形态不接 pointerdown（含 sys_ex / meta 的 take 不能写）", async () => {

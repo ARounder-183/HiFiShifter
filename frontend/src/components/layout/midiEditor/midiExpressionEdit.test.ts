@@ -11,6 +11,8 @@ import { testGrid } from "../../../test/midiGrid";
 import type { MidiExpressionEvent } from "../../../features/midiEditor/types";
 import {
     applyStroke,
+    expressionSourceKey,
+    expressionValueAt,
     matchingPoints,
     movePoint,
     normalizeExpression,
@@ -30,6 +32,59 @@ function cc(
 function bend(timeSec: number, channel: number, value: number): MidiExpressionEvent {
     return { timeSec, kind: { type: "pitch_bend", channel, value } };
 }
+
+/*
+ * ★ 悬停读数的取值方式：**CC 是阶梯、弯音是折线**。
+ *
+ * 【为什么两种】CC 的值一直保持到下一个点；弯音在两点之间线性插值（DAW 的通行
+ * 语义）。旧读数统一取"最后一个点"，于是弯音在两点之间显示的永远是左边那个点的
+ * 值 —— 数字与屏幕上那条斜线对不上。
+ */
+describe("expressionValueAt", () => {
+    const CC = { kind: "control_change", controller: 11 } as const;
+    const BEND = { kind: "pitch_bend" } as const;
+
+    it("CC：取最后一个 timeSec <= sec 的点（阶梯保持）", () => {
+        const events = [cc(1, 0, 11, 10), cc(2, 0, 11, 20), cc(4, 0, 11, 40)];
+        expect(expressionValueAt({ events, source: CC, channel: 0, sec: 0.5 })).toBeNull();
+        expect(expressionValueAt({ events, source: CC, channel: 0, sec: 1 })).toBe(10);
+        expect(expressionValueAt({ events, source: CC, channel: 0, sec: 3.9 })).toBe(20);
+        expect(expressionValueAt({ events, source: CC, channel: 0, sec: 99 })).toBe(40);
+    });
+
+    it("弯音：两点之间线性插值", () => {
+        const events = [bend(0, 0, 0), bend(2, 0, 100)];
+        expect(expressionValueAt({ events, source: BEND, channel: 0, sec: 1 })).toBeCloseTo(50, 9);
+        expect(expressionValueAt({ events, source: BEND, channel: 0, sec: 0.5 })).toBeCloseTo(
+            25,
+            9,
+        );
+    });
+
+    it("弯音：第一个点之前取第一个点的值（不外推）", () => {
+        const events = [bend(1, 0, 200), bend(2, 0, 400)];
+        expect(expressionValueAt({ events, source: BEND, channel: 0, sec: 0 })).toBe(200);
+    });
+
+    it("没有点时为 null", () => {
+        expect(expressionValueAt({ events: [], source: CC, channel: 0, sec: 1 })).toBeNull();
+    });
+
+    it("通道过滤生效", () => {
+        const events = [cc(1, 0, 11, 10), cc(1, 1, 11, 99)];
+        expect(expressionValueAt({ events, source: CC, channel: 0, sec: 1 })).toBe(10);
+        expect(expressionValueAt({ events, source: CC, channel: 1, sec: 1 })).toBe(99);
+        // null = 所有通道：同一时刻最后一个赢（与 normalizeExpression 口径一致）。
+        expect(expressionValueAt({ events, source: CC, channel: null, sec: 1 })).toBe(99);
+    });
+});
+
+describe("expressionSourceKey", () => {
+    it("弯音与 CC 各有稳定键", () => {
+        expect(expressionSourceKey({ kind: "pitch_bend" })).toBe("pitch_bend");
+        expect(expressionSourceKey({ kind: "control_change", controller: 11 })).toBe("cc:11");
+    });
+});
 
 describe("applyStroke", () => {
     it("只替换匹配的 kind + channel，其它事件（含 sysex / meta）原样保留", () => {

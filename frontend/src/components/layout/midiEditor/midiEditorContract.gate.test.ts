@@ -183,6 +183,189 @@ describe("门禁：一次成型", () => {
     });
 });
 
+/*
+ * ★ 2026-12-18：**文档宽 / 手势范围 / 控制器行语法 / 滚轮 / 内容长度**。
+ *
+ * 这一组防的是本轮修掉的五个用户可见缺陷被重新写回来：
+ *
+ * | 门禁 | 防的是 |
+ * |---|---|
+ * | G-SCROLLBAR-DOC-WIDTH | 滚动条又去读"可滚上限"（每次拖拽总长度都在变） |
+ * | G-EXTEND-NO-SHRINK | 扩展又直接写 lengthSec（把文档改短） |
+ * | G-EXTEND-GATED | 每个手势都去推可滚上限（纯纵向手势也抖） |
+ * | G-LANE-WHEEL | 控制器行又没有滚轮监听（矩阵里的死表面） |
+ * | G-LANE-CLICK-NO-CREATE | 空白按下又立刻造点（单击会写事件） |
+ * | G-LANE-ERASE-CLICK | Alt+单击又不提交删除 |
+ * | G-LANE-DOUBLE-CLICK | 双击空白又什么都不做（先建后删） |
+ * | G-LANE-NO-NOTE-COMMANDS | 控制器行菜单里又出现音符命令 |
+ * | G-LANE-CHANNEL-CONCRETE | 控制器行又可以"全部通道"（写入通道是隐藏默认值） |
+ * | G-EXPRESSION-CONTENT-END | 内容长度又只看音符（8 秒的 CC 永远不播） |
+ * | G-WHEEL-ANCHOR | 缩放锚点又直接用 clientX/Y（画面往用户没指的地方跑） |
+ * | G-LANE-POINT-SIZE | 控制器点又退回 1 物理像素 |
+ * | G-LANE-KEYBOARD | 控制器行又没有键盘路径 |
+ */
+describe("门禁：文档宽 / 手势范围 / 控制器行 / 滚轮 / 内容长度", () => {
+    it("G-SCROLLBAR-DOC-WIDTH：水平滚动条只画**文档**", () => {
+        const code = midiCode("midiScrollbar.ts");
+        expect(code).toContain("view.documentWidthPx");
+        // 内容尺寸与上限都不得读"可滚上限"：手势期间它比文档更远。
+        expect(code).not.toContain("view.contentWidthPx");
+    });
+
+    it("G-EXTEND-NO-SHRINK：扩展只推远可滚上限，绝不改文档长度", () => {
+        const code = midiCode("useMidiViewportState.ts");
+        const extend = between(
+            code,
+            "const extendContentTo = React.useCallback(",
+            "const releaseContentExtension = React.useCallback(",
+        );
+        // 必须和**文档**比，否则指针在 2 秒处就把 30 秒的文档改成 4 秒。
+        expect(extend).toContain("lengthSecRef.current");
+        expect(extend).toContain("setGestureScrollExtentSec(");
+        // 不许再写 lengthSec —— 那正是"拖一下文档就变短"的那一行。
+        expect(extend).not.toContain("setLengthSec(");
+    });
+
+    it("G-EXTEND-GATED：只有会产生更远内容的手势才推可滚上限", () => {
+        for (const name of ["useMidiEditorGestures.ts", "useMidiEditorLaneGestures.ts"]) {
+            const code = midiCode(name);
+            const call = code.indexOf("extendContentTo(");
+            expect(call, name + " 没有调用 extendContentTo").toBeGreaterThanOrEqual(0);
+            // 调用点前面必须是一条 midiGestureExtendsTime 判据。
+            expect(code.slice(Math.max(0, call - 400), call), name).toContain(
+                "midiGestureExtendsTime(",
+            );
+        }
+    });
+
+    it("G-LANE-WHEEL：行栈自己挂滚轮（它在滚动容器之外）", () => {
+        const code = midiCode("MidiLaneStack.tsx");
+        expect(code).toContain("useNonPassiveWheel");
+        expect(code).toContain('handleSurfaceWheel("controllerLane"');
+    });
+
+    it("G-LANE-CLICK-NO-CREATE：空白按下**不**写草稿", () => {
+        const code = midiCode("useMidiEditorLaneGestures.ts");
+        const down = between(code, "const onLanePointerDown =", "const onLanePointerMove =");
+        // 空白分支：清空点选择 + 起一个"还没决定"的手势。
+        expect(down).toContain("clearLanePointSelection()");
+        expect(down).toContain('"expression-empty"');
+        // 按下这一刻不许有任何写入原语。
+        expect(down).not.toContain("applyStroke(");
+    });
+
+    it("G-LANE-ERASE-CLICK：Alt+单击点必须提交删除", () => {
+        const down = between(
+            midiCode("useMidiEditorLaneGestures.ts"),
+            "const onLanePointerDown =",
+            "const onLanePointerMove =",
+        );
+        // 按下就写"删掉后的结果"（不是原表）。
+        expect(down).toContain("removePoints({ events, indices: [hit.index] })");
+        const table = midiCode("midiLaneGestureTable.ts");
+        const release = between(
+            table,
+            "function releaseExpression(",
+            "const MIDI_LANE_GESTURE_TABLE",
+        );
+        // 判据是"草稿变了"，不是"草稿是不是同一个引用"——后者对 removePoints 的新数组成立。
+        expect(release).toContain("draft === gesture.baseEvents");
+        expect(release).toContain("afterExpression: draft");
+    });
+
+    it("G-LANE-DOUBLE-CLICK：双击空白插入一个点，双击点删除它", () => {
+        const code = midiCode("useMidiEditorLaneGestures.ts");
+        const dbl = between(code, "const onLaneDoubleClick =", "const onLaneContextMenu =");
+        // 两条分支都在：命中 ⇒ 删除；空白 ⇒ 插入。
+        expect(dbl).toContain("removePoints({");
+        expect(dbl).toContain("applyStroke({");
+        // 插入必须在命中分支 return 之后仍然可达（不是"没命中就返回"）。
+        const insert = dbl.indexOf("applyStroke({");
+        const remove = dbl.indexOf("removePoints({");
+        expect(insert).toBeGreaterThan(remove);
+    });
+
+    it("G-LANE-NO-NOTE-COMMANDS：控制器行菜单里没有音符命令", () => {
+        const specs = midiCode("midiCommandSpecs.ts");
+        for (const command of ["laneSelectAllNotes", "laneSelectChannelNotes"]) {
+            const entry = between(specs, command + ": {", "},");
+            expect(entry, command + " 又出现在控制器行").not.toContain('"laneExprEmpty"');
+        }
+    });
+
+    it("G-LANE-CHANNEL-CONCRETE：控制器行的通道永远是具体值", () => {
+        const lanes = strip(read(join("src", "features", "midiEditor", "lanes.ts")));
+        expect(lanes).toContain("function concreteChannel(");
+        expect(lanes).toContain("midiLaneWritesEvents(source)");
+        // createMidiLane / normalize / add / update 都必须走它。
+        expect(lanes.match(/concreteChannel\(/g)?.length ?? 0).toBeGreaterThanOrEqual(4);
+    });
+
+    it("G-EXPRESSION-CONTENT-END：内容长度包含控制器事件", () => {
+        const length = strip(read(join("src", "features", "midiEditor", "takeLength.ts")));
+        const resolve = between(
+            length,
+            "export function resolveTakeLength(",
+            "export function isTakeLengthAtContent(",
+        );
+        expect(resolve).toContain("contentEndSec({");
+        expect(resolve).not.toContain("noteContentEndSec(");
+        // 画布范围同源。
+        const extent = strip(read(join("src", "features", "midiEditor", "takeExtent.ts")));
+        expect(extent).toContain("expressionContentEndSec(");
+        // 内核同一份规则。
+        const kernel = strip(
+            read(join("..", "backend", "hifishifter-kernel", "src", "midi_take.rs")),
+        );
+        expect(kernel).toContain("last_expression");
+        expect(kernel).toContain("MIDI_TAKE_MAX_SEC");
+    });
+
+    it("G-WHEEL-ANCHOR：缩放锚点按**表面**解析", () => {
+        const code = midiCode("useMidiViewportState.ts");
+        expect(code).toContain("resolveMidiWheelAnchor(");
+        // 缩放必须用解析出来的锚点，而不是裸的 clientX / clientY。
+        expect(code).toContain("zoomVerticalBy(factor, anchor.clientY)");
+        expect(code).toContain("zoomBy(factor, anchor.clientX)");
+        expect(code).not.toContain("zoomBy(factor, event.clientX)");
+        expect(code).not.toContain("zoomVerticalBy(factor, event.clientY)");
+    });
+
+    it("G-LANE-POINT-SIZE：控制器点至少 3 CSS px，且经共享方块原语落笔", () => {
+        const code = midiCode("MidiExpressionLane.tsx");
+        expect(code).toContain("MIDI_EXPRESSION_POINT_PX = 3");
+        expect(code).toContain("MIDI_EXPRESSION_POINT_HALO_PX");
+        expect(code).toContain("centeredSquare(");
+        // 旧的 1 物理像素点不能再出现。
+        expect(code).not.toContain("deviceSpan(point.x, 1");
+    });
+
+    it("G-LANE-KEYBOARD：控制器行是可聚焦、可编辑的表面", () => {
+        const lane = midiCode("MidiExpressionLane.tsx");
+        expect(lane).toContain("tabIndex={readOnly ? -1 : 0}");
+        expect(lane).toContain("onKeyDown={readOnly ? undefined : onKeyDown}");
+        expect(lane).toContain('role="application"');
+        const gestures = midiCode("useMidiEditorLaneGestures.ts");
+        const keydown = between(gestures, "const onLaneKeyDown =", "return {");
+        for (const key of [
+            '"Delete"',
+            '"Backspace"',
+            '"ArrowLeft"',
+            '"ArrowRight"',
+            '"ArrowUp"',
+            '"ArrowDown"',
+            '"Home"',
+            '"End"',
+            '"Enter"',
+            '"Escape"',
+        ]) {
+            expect(keydown, "键表缺少 " + key).toContain(key);
+        }
+        // 接住的键必须拦住冒泡，否则全局 nudge / delete 会先抢走。
+        expect(keydown).toContain("event.stopPropagation()");
+    });
+});
+
 describe("门禁：回声与行栈", () => {
     it("G-ECHO-NOT-REFRESH：自己写的那一份到达时不重读", () => {
         const code = midiCode("useMidiTakeRefresh.ts");

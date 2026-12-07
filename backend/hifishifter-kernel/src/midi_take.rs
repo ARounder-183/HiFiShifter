@@ -1453,6 +1453,74 @@ mod tests {
         assert_eq!(data.length_sec, 13.5);
     }
 
+    /// ★ 控制器事件也是内容：一条远处的 CC 把内容长度抬到它。
+    ///
+    /// 【为什么这条必须与音符那条并列】旧实现只看 `last_note_end`：在 8 秒处画
+    /// 一个 CC，而 take 长度停在 4 秒 —— Loop 周期就是 4 秒，那个 CC **永远不会播**，
+    /// 而它明明画在画布上。
+    #[test]
+    fn a_far_expression_raises_the_length_on_normalize() {
+        let mut data = MidiTakeData::new_midi_take(vec![], 4.0, "x".into());
+        data.expression.push(MidiExpressionEvent {
+            time_sec: 8.0,
+            kind: MidiExpressionKind::ControlChange {
+                channel: 0,
+                controller: 11,
+                value: 64,
+            },
+        });
+        data.normalize();
+        assert_eq!(data.length_sec, 8.0);
+        // 音符更远时仍然取音符（取最大，不是相加）。
+        data.notes.push(note(0.0, 12.0, 60.0, 0));
+        data.normalize();
+        assert_eq!(data.length_sec, 12.0);
+    }
+
+    /// 弯音同样算内容（它不是"音符的附属品"，是一条独立的事件表）。
+    #[test]
+    fn a_far_pitch_bend_raises_the_length_on_normalize() {
+        let mut data = MidiTakeData::new_midi_take(vec![], 2.0, "x".into());
+        data.expression.push(MidiExpressionEvent {
+            time_sec: 6.0,
+            kind: MidiExpressionKind::PitchBend {
+                channel: 0,
+                value: 100,
+            },
+        });
+        data.normalize();
+        assert_eq!(data.length_sec, 6.0);
+    }
+
+    /// ★ 物理上界：24 小时之外的事件是坏数据，normalize 直接丢弃。
+    ///
+    /// 【为什么必须丢】前端把编辑时间夹在同一个数上（`MIDI_TIME_MAX_SEC`）。
+    /// 两个数一旦分家，就会出现一段"画得出来、存不下"的区间。
+    #[test]
+    fn expression_time_is_clamped_to_physical_max() {
+        let mut data = MidiTakeData::new_midi_take(vec![], 1.0, "x".into());
+        data.expression.push(MidiExpressionEvent {
+            time_sec: MIDI_TAKE_MAX_SEC + 1.0,
+            kind: MidiExpressionKind::ControlChange {
+                channel: 0,
+                controller: 7,
+                value: 100,
+            },
+        });
+        data.expression.push(MidiExpressionEvent {
+            time_sec: 2.0,
+            kind: MidiExpressionKind::ControlChange {
+                channel: 0,
+                controller: 7,
+                value: 50,
+            },
+        });
+        data.normalize();
+        assert_eq!(data.expression.len(), 1);
+        assert_eq!(data.expression[0].time_sec, 2.0);
+        assert_eq!(data.length_sec, 2.0);
+    }
+
     /// 非有限的内容长度被当成 0，不会把整个时间轴污染成 NaN。
     #[test]
     fn a_non_finite_length_is_ignored() {

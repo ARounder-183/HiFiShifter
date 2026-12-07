@@ -45,7 +45,11 @@ import {
     type MidiGestureContext,
     type MidiGestureHandler,
 } from "./midiGestureTable";
-import { MIDI_GESTURE_DRAG_THRESHOLD_PX, planEmptyGestureUpgrade } from "./midiGesturePlanner";
+import {
+    MIDI_GESTURE_DRAG_THRESHOLD_PX,
+    midiGestureExtendsTime,
+    planEmptyGestureUpgrade,
+} from "./midiGesturePlanner";
 import { pitchAtY, xToSec } from "./midiViewport";
 import {
     resolveHoverAfterGesture,
@@ -248,8 +252,11 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
              * 60 秒处，可滚范围就该到 60 秒 + 1 小节。草稿里那枚音符的末端最多比
              * 指针再远一个它自己的长度，而那一截在松手之后由 `resolveTakeLength`
              * 自动并入内容长度。用指针是 O(1)，用草稿末端是每帧 O(n)。
+             * 只有"会产生更远内容"的手势才推（判据见 midiGestureExtendsTime）。
              */
-            ctx.viewportRef.current.extendContentTo(point.sec + ctx.barSec);
+            if (midiGestureExtendsTime(gesture.kind)) {
+                ctx.viewportRef.current.extendContentTo(point.sec + ctx.barSec);
+            }
         },
         [canvasPoint, gestureEndRef, gestureRef, readViewport],
     );

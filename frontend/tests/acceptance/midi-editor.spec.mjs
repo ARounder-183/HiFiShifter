@@ -405,14 +405,21 @@ async function parkMidiPointer(page) {
 async function createMidiClipWithNotes(page, args) {
     return page.evaluate(async (payload) => {
         const api = window.pywebview.api;
-        const created = await api.create_midi_clip(
-            payload.trackId,
-            payload.startSec,
-            payload.lengthSec,
-            payload.name,
-            "midi_take",
-        );
-        const clipId = created?.created_clip_ids?.[0] ?? null;
+        /*
+         * 【为什么是一个对象】桥（`services/invoke.ts` 的 pywebview 分支）把
+         * `args[0]` 原样当成请求体透传：位置参数会把 "track-1" 当成整个请求。
+         * 键名与 Tauri 命令的 `rename_all = "camelCase"` 一一对应。
+         */
+        const created = await api.create_midi_clip({
+            trackId: payload.trackId,
+            startSec: payload.startSec,
+            lengthSec: payload.lengthSec,
+            name: payload.name,
+            pitchSource: false,
+            init: null,
+        });
+        // 命令回包给 clipId；作用域载荷里也有一份（两者都认，便于 mock）。
+        const clipId = created?.clipId ?? created?.payload?.created_clip_ids?.[0] ?? null;
         if (!clipId) return null;
         const snapshot = await api.get_midi_take(clipId, null);
         await api.edit_midi_take(clipId, null, {
@@ -3030,10 +3037,17 @@ try {
     {
         const longClipId = await page.evaluate(async () => {
             const api = window.pywebview.api;
-            const created = await api.create_midi_clip("track-1", 0, 600, "Long MIDI", "midi_take");
+            const created = await api.create_midi_clip({
+                trackId: "track-1",
+                startSec: 0,
+                lengthSec: 600,
+                name: "Long MIDI",
+                pitchSource: false,
+                init: null,
+            });
             const timeline = await api.get_timeline_state();
             window.__hfsStore.dispatch({ type: "session/applyTimelinePayload", payload: timeline });
-            return created?.created_clip_ids?.[0] ?? null;
+            return created?.clipId ?? created?.payload?.created_clip_ids?.[0] ?? null;
         });
         check(longClipId !== null, "G-ZOOM-FLOOR 建出 10 分钟片段");
         if (longClipId) {
@@ -5314,14 +5328,15 @@ try {
         const beforeErrors = consoleErrors.length;
         const clipId = await page.evaluate(async () => {
             const api = window.pywebview.api;
-            const created = await api.create_midi_clip(
-                "track_1",
-                120,
-                115.2,
-                "import-long",
-                "midi_take",
-            );
-            const id = created?.created_clip_ids?.[0] ?? null;
+            const created = await api.create_midi_clip({
+                trackId: "track_1",
+                startSec: 120,
+                lengthSec: 115.2,
+                name: "import-long",
+                pitchSource: false,
+                init: null,
+            });
+            const id = created?.clipId ?? created?.payload?.created_clip_ids?.[0] ?? null;
             if (!id) return null;
             const snapshot = await api.get_midi_take(id, null);
             const notes = Array.from({ length: 6000 }, (_, index) => ({

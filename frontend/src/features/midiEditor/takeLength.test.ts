@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
     MIDI_TAKE_LENGTH,
+    contentEndSec,
+    expressionContentEndSec,
     isTakeLengthAtContent,
     noteContentEndSec,
     resolveTakeLength,
@@ -58,6 +60,61 @@ describe("resolveTakeLength", () => {
     it("是幂等的：同一个结果再解析一次不变", () => {
         const first = resolveTakeLength({ explicitLengthSec: 4, notes: notes(12) });
         expect(resolveTakeLength({ explicitLengthSec: first, notes: notes(12) })).toBe(first);
+    });
+});
+
+const cc = (...times: number[]) => times.map((timeSec) => ({ timeSec }));
+
+/*
+ * ★ 控制器事件也是内容。
+ *
+ * 【为什么这条必须单列】旧实现只看音符：在 8 秒处画一个 CC，而 take 长度停在
+ * 4 秒 —— Loop 周期就是 4 秒，那个 CC **永远不会播**，而它明明画在画布上。
+ * 用户看到的是"画完一条 CC，画布松手后又缩回去"。
+ */
+describe("内容末端包含控制器事件", () => {
+    it("expressionContentEndSec 取最大时间，忽略非有限值", () => {
+        expect(expressionContentEndSec([])).toBe(0);
+        expect(expressionContentEndSec(null)).toBe(0);
+        expect(expressionContentEndSec(cc(1, 8, 3))).toBe(8);
+        expect(expressionContentEndSec([{ timeSec: Number.NaN }, { timeSec: 5 }])).toBe(5);
+    });
+
+    it("contentEndSec 是音符与控制器两者的最大", () => {
+        expect(contentEndSec({ notes: notes(4), expression: cc(8) })).toBe(8);
+        expect(contentEndSec({ notes: notes(12), expression: cc(8) })).toBe(12);
+        expect(contentEndSec({ notes: [], expression: [] })).toBe(0);
+        // 缺数据（lite 载荷里的 null）当成空表，而不是崩掉。
+        expect(contentEndSec({ notes: null, expression: null })).toBe(0);
+    });
+
+    it("只有 CC、显式长度 4 秒 ⇒ 抬到 8 秒", () => {
+        expect(resolveTakeLength({ explicitLengthSec: 4, notes: [], expression: cc(8) })).toBe(8);
+    });
+
+    it("只有弯音（同样是 expression）也抬高内容长度", () => {
+        expect(resolveTakeLength({ explicitLengthSec: 4, notes: [], expression: cc(8) })).toBe(8);
+    });
+
+    it("音符 12 秒、控制器 8 秒 ⇒ 12 秒（取最大，不是相加）", () => {
+        expect(
+            resolveTakeLength({ explicitLengthSec: 4, notes: notes(12), expression: cc(8) }),
+        ).toBe(12);
+    });
+
+    it("控制器事件同样被夹在物理上限内", () => {
+        expect(resolveTakeLength({ explicitLengthSec: 1, notes: [], expression: cc(1e9) })).toBe(
+            MIDI_TAKE_LENGTH.max,
+        );
+    });
+
+    it("收口判据同样看控制器事件", () => {
+        expect(isTakeLengthAtContent({ takeLengthSec: 8, notes: [], expression: cc(8) })).toBe(
+            true,
+        );
+        expect(isTakeLengthAtContent({ takeLengthSec: 4, notes: [], expression: cc(8) })).toBe(
+            false,
+        );
     });
 });
 

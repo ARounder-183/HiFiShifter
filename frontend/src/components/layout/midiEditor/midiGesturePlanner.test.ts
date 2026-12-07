@@ -12,10 +12,49 @@ import { describe, expect, it } from "vitest";
 
 import {
     MIDI_GESTURE_DRAG_THRESHOLD_PX,
+    midiGestureExtendsTime,
     planEmptyGestureUpgrade,
     planMidiGestureRelease,
     resolveMidiGestureKind,
 } from "./midiGesturePlanner";
+
+/*
+ * ★ 哪些手势可以把**可滚上限**临时推远。
+ *
+ * 【为什么这条重要】手势期间内核会把可滚上限推到指针之后一小节，好让边缘自动
+ * 滚屏真的能继续走。只有"可能产生更远内容"的手势需要它；拖力度柱（纯纵向）与
+ * 擦除都不该碰 —— 那会让原生 spacer 每一帧改一次宽度，是可见的抖动来源。
+ */
+describe("midiGestureExtendsTime", () => {
+    it("会产生更远内容的手势：扩展", () => {
+        for (const kind of [
+            "draw",
+            "move",
+            "resize-left",
+            "resize-right",
+            "copy-move",
+            "expression-stroke",
+            "expression-point",
+        ] as const) {
+            expect(midiGestureExtendsTime(kind), kind).toBe(true);
+        }
+    });
+
+    it("不会产生更远内容的手势：不扩展", () => {
+        for (const kind of [
+            "empty",
+            "erase",
+            "menu",
+            "velocity",
+            "velocity-ramp",
+            "velocity-paint",
+            "expression-empty",
+            "expression-erase",
+        ] as const) {
+            expect(midiGestureExtendsTime(kind), kind).toBe(false);
+        }
+    });
+});
 
 describe("planEmptyGestureUpgrade", () => {
     it("可写 ⇒ 升级为绘制（没有第二个判据）", () => {

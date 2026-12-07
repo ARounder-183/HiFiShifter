@@ -959,8 +959,16 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(table).toContain("function collapseSelectionOnDrag");
         expect(table).toContain("function beginRightDrag");
         expect(machineCode).toContain("handler.onDragStart?.(");
-        // 状态机保持薄：悬停真值与边缘滚屏都已拆出去。
-        expect(machine.split("\n").length).toBeLessThan(430);
+        /*
+         * 状态机保持薄：悬停真值与边缘滚屏都已拆出去。
+         *
+         * 【为什么是 440 而不是 430】本轮给它加了两样东西：一条
+         * `midiGestureExtendsTime` 判据（只有会产生更远内容的手势才推可滚上限）
+         * 与它的一行说明。真正防"状态机变胖"的是上面那三条**结构性**断言
+         * （没有按 kind 的 if 链 / 只有一张派发表 / onDragStart 也住在表里）——
+         * 行数只是它们的一个粗略代理，别让它拦住一条正确的新判据。
+         */
+        expect(machine.split("\n").length).toBeLessThan(440);
         // 三条优先级住在纯函数里（Alt > 中键 > 右键 > 左键）。
         expect(midiSource("midiGesturePlanner.ts")).toContain(
             "export function resolveMidiGestureKind",

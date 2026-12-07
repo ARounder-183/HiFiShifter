@@ -15,11 +15,21 @@ import type { MessageKey } from "../../../i18n/messages";
 import type { ExpressionRoundTrip } from "../../../features/midiEditor/types";
 import { DEFAULT_MIDI_LANES, type MidiLaneSpec } from "../../../features/midiEditor/lanes";
 
-/** 一份最小词表：只用来确认"哪一项是哪一项"，不测文案。 */
-const t = (key: MessageKey): string => String(key);
+/**
+ * 一份最小词表：只用来确认"哪一项是哪一项"，不测文案。
+ *
+ * 唯一一条真实模板是**行名 + 通道**：它把"两条 CC 11 在 CH 1 / CH 2 上"这件事
+ * 变成两个不同的标签，而"标签一样"正是旧菜单无法区分的缺陷。
+ */
+const TEMPLATES: Partial<Record<MessageKey, string>> = {
+    midi_lane_label_channel: "{lane} · CH {n}",
+};
+const t = (key: MessageKey): string => TEMPLATES[key] ?? String(key);
 /** 模板文案：把占位符按名字替换（与真实实现同一个契约）。 */
 const tVars = (key: MessageKey, vars: Record<string, string | number>): string =>
-    String(key).replace(/\{(\w+)\}/g, (_match, name: string) => String(vars[name] ?? ""));
+    (TEMPLATES[key] ?? String(key)).replace(/\{(\w+)\}/g, (_match, name: string) =>
+        String(vars[name] ?? ""),
+    );
 
 function actions(): MidiLaneMenuActions {
     return {
@@ -170,6 +180,69 @@ describe("行栈菜单", () => {
         const { items, act } = build({ targetLaneId: "lane-1" });
         item(items, "lane-remove").onSelect?.();
         expect(act.removeLane).toHaveBeenCalledWith("lane-1");
+    });
+
+    /*
+     * ★ 通道：控制器行的**写入通道**是这一行的一部分。
+     *
+     * 旧实现里 `channel = null` 表示"全部通道"，而写入通道是一个隐藏的默认值
+     * （选区里唯一的通道，否则 CH 1）。用户看到一条"全部通道"的曲线，画出来的点
+     * 却只属于某一个通道 —— 切一下过滤就"消失"了。
+     */
+    describe("行栈菜单：控制器行的通道是身份", () => {
+        const CC11_CH1: MidiLaneSpec = {
+            id: "lane-2",
+            source: { kind: "control_change", controller: 11 },
+            heightPx: 96,
+            channel: 0,
+        };
+        const CC11_CH2: MidiLaneSpec = { ...CC11_CH1, id: "lane-3", channel: 1 };
+
+        it("控制器行的通道子菜单**没有**「全部通道」（16 项，不是 17）", () => {
+            const { items } = build({ lanes: [CC11_CH1], targetLaneId: "lane-2" });
+            const channel = item(items, "lane-channel");
+            expect(channel.items).toHaveLength(16);
+            expect(channel.items!.some((entry) => entry.key === "lane-channel-all")).toBe(false);
+            // 当前通道被勾上。
+            expect(item(channel.items ?? [], "lane-channel-0").checked).toBe(true);
+        });
+
+        it("力度行保留「全部通道」—— 那是显示过滤，不是写入通道", () => {
+            const { items } = build({ targetLaneId: "lane-1" });
+            const channel = item(items, "lane-channel");
+            expect(channel.items).toHaveLength(17);
+            expect(item(channel.items ?? [], "lane-channel-all").checked).toBe(true);
+        });
+
+        it("同一号 CC 在 CH 2 上已经有一条时，CH 1 仍然可以加", () => {
+            const { items } = build({ lanes: [CC11_CH2] });
+            const add = item(items, "lane-add");
+            const cc = item(add.items ?? [], "lane-source-cc");
+            const page = item(cc.items ?? [], "lane-cc-page-0");
+            const cc11 = item(page.items ?? [], "lane-cc-11");
+            // 新行默认 CH 1，而 CH 1 还没有这条曲线 ⇒ 可以加。
+            expect(cc11.disabled).toBe(false);
+        });
+
+        it("同一条行（源 + 通道都相同）不能再加一次", () => {
+            const { items } = build({ lanes: [CC11_CH1] });
+            const add = item(items, "lane-add");
+            const cc = item(add.items ?? [], "lane-source-cc");
+            const page = item(cc.items ?? [], "lane-cc-page-0");
+            const cc11 = item(page.items ?? [], "lane-cc-11");
+            expect(cc11.disabled).toBe(true);
+            expect(cc11.hint).toBe("midi_lane_duplicate");
+        });
+
+        it("删除项的标签带通道（同一条 CC 可以在两行里）", () => {
+            const { items } = build({ lanes: [CC11_CH1, CC11_CH2] });
+            const remove = item(items, "lane-remove");
+            const labels = (remove.items ?? []).map((entry) => String(entry.label));
+            expect(new Set(labels).size).toBe(labels.length);
+            // 模板键 `midi_lane_label_channel` 展开成 "… · CH n"。
+            expect(labels.some((label) => label.includes("CH 1"))).toBe(true);
+            expect(labels.some((label) => label.includes("CH 2"))).toBe(true);
+        });
     });
 
     it("行栈满了：添加项禁用并给出上限文案", () => {
