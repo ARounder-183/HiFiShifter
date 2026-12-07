@@ -31,6 +31,8 @@
  * （见 `useMidiEditorDerived.canvasLengthSec`），而它**也不再是编辑上界** ——
  * 编辑器没有编辑域，唯一的时间上界是 `MIDI_TIME_MAX_SEC`。
  */
+import { expressionContentEndSec } from "./takeLength";
+
 /** 画布的最小长度（秒）。 */
 export const MIDI_TAKE_MIN_LENGTH_SEC = 1;
 
@@ -48,13 +50,19 @@ export interface MidiTakeExtent {
  * 解析画布时间域（**唯一**答案）。
  *
  * - `startSec` = `min(0, 最早音符起点)`；
- * - `endSec` = `max(take 长度, 最晚音符终点, start + 1s)`。
+ * - `endSec` = `max(take 长度, 最晚音符终点, 最晚控制器事件, start + 1s)`。
+ *
+ * 【为什么控制器事件也进来】它同样是内容（见 `takeLength.contentEndSec`）。
+ * 只画一个 8 秒处的 CC 时，take 范围必须覆盖到 8 秒 —— 否则"缩放到片段"会把
+ * 唯一看得见的东西缩到画面外。
  *
  * @param args.notes 源域音符（只读首尾，O(n)）。
+ * @param args.expression 源域控制器事件（只读时间）。
  * @param args.takeLengthSec take 自己的 `length_sec`（`MidiTakeData` 的内容长度）。
  */
 export function resolveTakeExtent(args: {
     readonly notes: readonly { readonly startSec: number; readonly endSec: number }[];
+    readonly expression?: readonly { readonly timeSec: number }[] | null;
     readonly takeLengthSec?: number | null;
 }): MidiTakeExtent {
     let firstStart = Number.POSITIVE_INFINITY;
@@ -69,6 +77,7 @@ export function resolveTakeExtent(args: {
     const startSec = Math.min(0, Number.isFinite(firstStart) ? firstStart : 0);
     const endSec = Math.max(
         Number.isFinite(lastEnd) ? lastEnd : 0,
+        expressionContentEndSec(args.expression),
         Number.isFinite(takeLength) && takeLength > 0 ? takeLength : 0,
         startSec + MIDI_TAKE_MIN_LENGTH_SEC,
     );

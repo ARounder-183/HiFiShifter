@@ -23,7 +23,11 @@
 import React from "react";
 
 import type { GridSize } from "../../../features/session/sessionTypes";
-import type { MidiNote, MidiTakeSnapshot } from "../../../features/midiEditor/types";
+import type {
+    MidiExpressionEvent,
+    MidiNote,
+    MidiTakeSnapshot,
+} from "../../../features/midiEditor/types";
 import type { MidiEditorSettings } from "../../../features/midiEditor/settings";
 import type { MidiMenuShortcuts, MidiEditCommand } from "./midiMenuModel";
 import type { Keybinding } from "../../../features/keybindings/types";
@@ -64,6 +68,13 @@ export interface MidiEditorDerivedArgs {
     readonly snapshot: MidiTakeSnapshot | null;
     /** confirmed 音符表。 */
     readonly notes: readonly MidiNote[];
+    /**
+     * 显示层的控制器事件表（`hold → pending → confirmed`）。
+     *
+     * 【为什么内容长度要读它】CC / 弯音同样是内容：只画一个 8 秒处的 CC 时，
+     * 内容长度必须长到 8 秒，否则 Loop 周期停在 4 秒、那个 CC 永远不会播。
+     */
+    readonly expression: readonly MidiExpressionEvent[];
     /** 已提交未确认的那一笔（画布长度要跟着它）。 */
     readonly pending: MidiPendingEditLike | null;
     /**
@@ -192,6 +203,7 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         bpm,
         beatsPerBar,
         draftTakeLengthSec,
+        expression,
         isDark,
         keybindings,
         midiSettings,
@@ -253,14 +265,20 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
                 explicitLengthSec:
                     draftTakeLengthSec ?? pending?.afterLengthSec ?? snapshot?.data?.lengthSec ?? 0,
                 notes: pending?.after ?? notes,
+                expression,
             }),
-        [draftTakeLengthSec, notes, pending, snapshot],
+        [draftTakeLengthSec, expression, notes, pending, snapshot],
     );
 
-    /** take 自身的时间范围（首尾音符 + 内容长度）；`zoomToFit` 读它，不读画布。 */
+    /** take 自身的时间范围（首尾音符 + 控制器事件 + 内容长度）；`zoomToFit` 读它，不读画布。 */
     const takeExtent = React.useMemo(
-        () => resolveTakeExtent({ notes: pending?.after ?? notes, takeLengthSec }),
-        [notes, pending, takeLengthSec],
+        () =>
+            resolveTakeExtent({
+                notes: pending?.after ?? notes,
+                expression,
+                takeLengthSec,
+            }),
+        [expression, notes, pending, takeLengthSec],
     );
 
     /**

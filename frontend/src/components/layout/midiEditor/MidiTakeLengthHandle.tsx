@@ -29,7 +29,10 @@
 import React from "react";
 
 import { AppContextMenu, type AppMenuItemSpec } from "../../../ui/Menu";
-import { MIDI_TAKE_LENGTH, noteContentEndSec } from "../../../features/midiEditor/takeLength";
+import {
+    MIDI_TAKE_LENGTH,
+    contentEndSec as contentEndOf,
+} from "../../../features/midiEditor/takeLength";
 import {
     abandonTakeLengthDisplay,
     beginTakeLengthDrag,
@@ -313,7 +316,12 @@ export function MidiTakeLengthHandle({
                         return clampLength(takeLengthSec + direction * stepAt(provisional));
                     }
                     case "Home":
-                        return clampLength(noteContentEndSec(roll.notes));
+                        return clampLength(
+                            contentEndOf({
+                                notes: roll.notes,
+                                expression: roll.expressionEvents,
+                            }),
+                        );
                     default:
                         return null;
                 }
@@ -333,7 +341,11 @@ export function MidiTakeLengthHandle({
      * 而工具条有四条。同一个量两个不同构的菜单，用户看不出哪个才是完整的。
      */
     const menuItems = React.useMemo<AppMenuItemSpec[]>(() => {
-        const contentEnd = noteContentEndSec(roll.notes);
+        // 内容末端含控制器事件：一条 8 秒处的 CC 同样把内容撑到 8 秒。
+        const contentEnd = contentEndOf({
+            notes: roll.notes,
+            expression: roll.expressionEvents,
+        });
         const playhead = readPlayheadSourceSec();
         return buildTakeLengthMenu({
             t,

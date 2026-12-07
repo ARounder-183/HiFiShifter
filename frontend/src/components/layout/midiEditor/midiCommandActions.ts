@@ -93,7 +93,11 @@ import type { MidiEditCommand } from "./midiCommandSpecs";
 import type { MidiTakeTarget } from "./midiItemTarget";
 import type { MidiItemWindow } from "../../../features/midiEditor/itemWindow";
 import { resolveTakeExtent } from "../../../features/midiEditor/takeExtent";
-import { noteContentEndSec, resolveTakeLength } from "../../../features/midiEditor/takeLength";
+import {
+    MIDI_TIME_MAX_SEC,
+    contentEndSec,
+    resolveTakeLength,
+} from "../../../features/midiEditor/takeLength";
 import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 import type { MidiScaleSegment } from "../../../features/midiEditor/scaleTools";
 import type { MidiLaneMenuContext } from "./useMidiEditorMenu";
@@ -197,6 +201,7 @@ export interface MidiCommandContext {
     readonly commitOps: (
         ops: MidiEditOp[],
         keepKeys?: ReadonlySet<MidiNoteHandle> | null,
+        options?: { readonly afterExpression?: readonly MidiExpressionEvent[] },
     ) => Promise<boolean>;
     readonly baseNotes: () => readonly MidiNote[];
     readonly selectedIndices: () => number[];
@@ -895,11 +900,14 @@ export function zoomToFit(ctx: MidiCommandContext) {
      * 最大值（可能很远），按它适配等于让「适配」把内容缩成一条缝。内容长度是内容
      * 事实，`resolveTakeLength` 保证它已经把最后一个音符并进来。
      */
+    const expression = ctx.expressionEventsRef.current;
     const extent = resolveTakeExtent({
         notes,
+        expression,
         takeLengthSec: resolveTakeLength({
             explicitLengthSec: ctx.snapshotRef.current?.data?.lengthSec ?? 0,
             notes,
+            expression,
         }),
     });
     viewportRef.current.zoomToRange(extent.startSec, extent.endSec);
@@ -951,12 +959,15 @@ export async function commitTakeLength(
         t,
     } = ctx;
     const notes = baseNotes();
-    const contentEnd = noteContentEndSec(notes);
+    // 内容末端包含控制器事件：一条 8 秒处的 CC 同样把内容撑到 8 秒。
+    const expression = ctx.expressionEventsRef.current;
+    const contentEnd = contentEndSec({ notes, expression });
     const currentEffective = resolveTakeLength({
         explicitLengthSec: draftTakeLengthSec ?? snapshotRef.current?.data?.lengthSec ?? 0,
         notes,
+        expression,
     });
-    const resolved = resolveTakeLength({ explicitLengthSec: nextLengthSec, notes });
+    const resolved = resolveTakeLength({ explicitLengthSec: nextLengthSec, notes, expression });
 
     // ① 先解释"为什么它不会变成你要的那个数"。
     if (nextLengthSec < contentEnd - 1e-6) showNotice(t("midi_take_length_short_notice"));
@@ -973,7 +984,10 @@ export async function commitTakeLength(
 
 /** 内容长度收口到内容末端（删掉尾部音符之后的一键整理）。 */
 export function takeLengthToContent(ctx: MidiCommandContext) {
-    void commitTakeLength(ctx, noteContentEndSec(ctx.baseNotes()));
+    void commitTakeLength(
+        ctx,
+        contentEndSec({ notes: ctx.baseNotes(), expression: ctx.expressionEventsRef.current }),
+    );
 }
 
 /**
@@ -1340,7 +1354,7 @@ export function laneSelectChannelNotes(ctx: MidiCommandContext): void {
 
 /** 把命中的控制器点设成某个值（值域五档）。 */
 export function laneSetPointValue(ctx: MidiCommandContext, payload?: string | number): void {
-    const { commitOps, expressionEventsRef, itemWindow } = ctx;
+    const { commitOps, expressionEventsRef } = ctx;
     const target = laneTarget(ctx);
     if (!target) return;
     const { context, spec } = target;
@@ -1359,9 +1373,18 @@ export function laneSetPointValue(ctx: MidiCommandContext, payload?: string | nu
         // movePoint 按事件类型夹取（pitch bend 是 -8192..8191，CC 才是 0..127）。
         // 这里提前按 CC 夹会毁掉弯音点的值。
         value,
-        lengthSec: itemWindow.sourceEndSec,
+        /*
+         * 【上界是**物理**上界，不是片段窗口】旧实现用 `itemWindow.sourceEndSec`：
+         * 一个本来就落在 8 秒、而片段 sourceEnd 只有 4 秒的点，改一下值就会被夹到
+         * 4 秒 —— 用户看到点自己往左跳。内容长度由 `contentEndSec` 负责增长。
+         */
+        lengthSec: MIDI_TIME_MAX_SEC,
     });
-    void commitOps([{ type: "set_expression", expression: next.map(toBackendExpression) }], null);
+    void commitOps(
+        [{ type: "set_expression", expression: next.map(toBackendExpression) }],
+        null,
+        { afterExpression: next },
+    );
 }
 
 /** 在指针处插入一个控制器点。 */
@@ -1377,7 +1400,11 @@ export function laneInsertPoint(ctx: MidiCommandContext): void {
         channel: ctx.expressionEditChannelFor(spec),
         samples: [{ timeSec: context.timeSec, value: context.value }],
     });
-    void commitOps([{ type: "set_expression", expression: next.map(toBackendExpression) }], null);
+    void commitOps(
+        [{ type: "set_expression", expression: next.map(toBackendExpression) }],
+        null,
+        { afterExpression: next },
+    );
 }
 
 /** 删除命中的控制器点。 */
@@ -1389,23 +1416,20 @@ export function laneDeletePoint(ctx: MidiCommandContext): void {
     if (spec.source.kind === "velocity" || ctx.laneReadonlyFor(spec) || context.pointIndex < 0) {
         return;
     }
+    const next = removePoints({
+        events: expressionEventsRef.current,
+        indices: [context.pointIndex],
+    });
     void commitOps(
-        [
-            {
-                type: "set_expression",
-                expression: removePoints({
-                    events: expressionEventsRef.current,
-                    indices: [context.pointIndex],
-                }).map(toBackendExpression),
-            },
-        ],
+        [{ type: "set_expression", expression: next.map(toBackendExpression) }],
         null,
+        { afterExpression: next },
     );
 }
 
 /** 把命中的控制器点吸到网格。 */
 export function laneSnapPoint(ctx: MidiCommandContext): void {
-    const { commitOps, expressionEventsRef, grid, itemWindow, snapEnabled } = ctx;
+    const { commitOps, expressionEventsRef, grid, snapEnabled } = ctx;
     const target = laneTarget(ctx);
     if (!target) return;
     const { context, spec } = target;
@@ -1420,7 +1444,8 @@ export function laneSnapPoint(ctx: MidiCommandContext): void {
         grid,
         snapEnabled,
         noSnap: false,
-        lengthSec: itemWindow.sourceEndSec,
+        // 同上：上界是物理上界，不是片段窗口。
+        lengthSec: MIDI_TIME_MAX_SEC,
     });
     const next = movePoint({
         events,
@@ -1430,12 +1455,22 @@ export function laneSnapPoint(ctx: MidiCommandContext): void {
             event.kind.type === "pitch_bend" || event.kind.type === "control_change"
                 ? event.kind.value
                 : 0,
-        lengthSec: itemWindow.sourceEndSec,
+        lengthSec: MIDI_TIME_MAX_SEC,
     });
-    void commitOps([{ type: "set_expression", expression: next.map(toBackendExpression) }], null);
+    void commitOps(
+        [{ type: "set_expression", expression: next.map(toBackendExpression) }],
+        null,
+        { afterExpression: next },
+    );
 }
 
-/** 清空这一行的那条曲线（别的控制器原样保留）。 */
+/**
+ * 清空这一行的那条曲线。
+ *
+ * 【只清**这一条行**】过滤条件是 `源 + 通道`：同一号 CC 在 CH 2 上还有一条曲线时，
+ * 在 CH 1 的行里点"清空"不该把它一起删掉。旧实现只按源过滤，于是"清空 CC 11"
+ * 会把 16 个通道的 CC 11 全部抹掉 —— 而用户只看得见其中一条。
+ */
 export function laneClearController(ctx: MidiCommandContext): void {
     const { commitOps, expressionEventsRef } = ctx;
     const target = laneTarget(ctx);
@@ -1443,11 +1478,19 @@ export function laneClearController(ctx: MidiCommandContext): void {
     const { spec } = target;
     if (spec.source.kind === "velocity" || ctx.laneReadonlyFor(spec)) return;
     const source = spec.source;
+    // 控制器行的通道永远是具体值（见 MidiLaneSpec.channel）。
+    const channel = spec.channel;
     const kept = expressionEventsRef.current.filter((entry) => {
+        const entryChannel = "channel" in entry.kind ? entry.kind.channel : null;
+        if (channel != null && entryChannel !== channel) return true;
         if (source.kind === "pitch_bend") return entry.kind.type !== "pitch_bend";
         return !(
             entry.kind.type === "control_change" && entry.kind.controller === source.controller
         );
     });
-    void commitOps([{ type: "set_expression", expression: kept.map(toBackendExpression) }], null);
+    void commitOps(
+        [{ type: "set_expression", expression: kept.map(toBackendExpression) }],
+        null,
+        { afterExpression: kept },
+    );
 }

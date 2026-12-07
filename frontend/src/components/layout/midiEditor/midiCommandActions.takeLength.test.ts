@@ -49,6 +49,8 @@ function harness(args: {
     const draft: number[] = [];
     const ctx = {
         baseNotes: () => args.notes,
+        // 内容末端同时看音符与控制器事件（见 takeLength.contentEndSec）。
+        expressionEventsRef: { current: [] },
         commitOps: async (next: readonly MidiEditOp[]) => {
             ops.push(...next);
             return true;

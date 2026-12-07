@@ -23,6 +23,10 @@
  *
  * 它可以比内容更长（尾部静音 / 循环留白），但永远不会更短。
  *
+ * 【内容末端包含**控制器事件**】CC / 弯音也是内容：在 8 秒处画一个 CC，而 take
+ * 长度停在 4 秒，Loop 周期就是 4 秒 —— 那个 CC **永远不会播**，而它明明画在画布上。
+ * 旧实现只看音符，于是"画一条 CC，画布松手后又缩回去"是一个稳定可复现的现象。
+ *
  * # 与后端的关系
  *
  * `backend/hifishifter-kernel/src/midi_take.rs` 的 `MidiTakeData::effective_length_sec`
@@ -71,15 +75,44 @@ export function noteContentEndSec(
     return end;
 }
 
+/** 控制器事件的末端：所有 `timeSec` 的最大值（空表 / 缺数据为 0）。 */
+export function expressionContentEndSec(
+    events: readonly { readonly timeSec: number }[] | null | undefined,
+): number {
+    if (!events) return 0;
+    let end = 0;
+    for (const event of events) {
+        const value = Number(event.timeSec);
+        if (Number.isFinite(value) && value > end) end = value;
+    }
+    return end;
+}
+
+/**
+ * 内容末端：音符末端与控制器事件末端的**最大值**。
+ *
+ * 【为什么只有这一个函数】"内容有多长"有四个消费者（内容长度、画布范围、收口到
+ * 内容、缩放适配）。各写一遍就必然分叉 —— 而分叉的表现是"画布上看得见、
+ * Loop 播不到"这种最难查的现象。
+ */
+export function contentEndSec(args: {
+    readonly notes: readonly { readonly endSec: number }[] | null | undefined;
+    readonly expression?: readonly { readonly timeSec: number }[] | null;
+}): number {
+    return Math.max(noteContentEndSec(args.notes), expressionContentEndSec(args.expression));
+}
+
 /**
  * 解析 take 的内容长度。
  *
  * @param args.explicitLengthSec 用户显式设置的内容长度（`MidiTakeData.lengthSec`）。
- * @param args.notes 当前内容（用于算内容末端）。
+ * @param args.notes 当前音符（用于算内容末端）。
+ * @param args.expression 当前控制器事件（同样是内容）。
  */
 export function resolveTakeLength(args: {
     readonly explicitLengthSec: number;
     readonly notes: readonly { readonly endSec: number }[];
+    readonly expression?: readonly { readonly timeSec: number }[] | null;
 }): number {
     const explicit = Number(args.explicitLengthSec);
     return Math.min(
@@ -87,7 +120,7 @@ export function resolveTakeLength(args: {
         Math.max(
             MIDI_TAKE_LENGTH.min,
             Number.isFinite(explicit) ? explicit : 0,
-            noteContentEndSec(args.notes),
+            contentEndSec({ notes: args.notes, expression: args.expression }),
         ),
     );
 }
@@ -96,6 +129,11 @@ export function resolveTakeLength(args: {
 export function isTakeLengthAtContent(args: {
     readonly takeLengthSec: number;
     readonly notes: readonly { readonly endSec: number }[];
+    readonly expression?: readonly { readonly timeSec: number }[] | null;
 }): boolean {
-    return Math.abs(args.takeLengthSec - noteContentEndSec(args.notes)) <= 1e-6;
+    return (
+        Math.abs(
+            args.takeLengthSec - contentEndSec({ notes: args.notes, expression: args.expression }),
+        ) <= 1e-6
+    );
 }

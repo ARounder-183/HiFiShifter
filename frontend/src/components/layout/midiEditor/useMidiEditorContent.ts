@@ -27,9 +27,13 @@
 
 import React from "react";
 
-import type { MidiNote } from "../../../features/midiEditor/types";
+import type { MidiExpressionEvent, MidiNote } from "../../../features/midiEditor/types";
 import { reconcileMidiHoverIndex, MIDI_NO_HOVER } from "./midiHoverState";
-import { displayNotesOf, type MidiPendingEdit } from "./midiEditorTransaction";
+import {
+    displayExpressionOf,
+    displayNotesOf,
+    type MidiPendingEdit,
+} from "./midiEditorTransaction";
 import type { MidiMarquee } from "./midiGestureState";
 import { clearMidiTransients } from "./midiInteractionScope";
 import type { MidiSnapGuide } from "./midiSnapLatch";
@@ -60,6 +64,30 @@ export interface MidiEditorContent {
     readonly holdRef: React.RefObject<readonly MidiNote[] | null>;
     /** 写交接层并重绘（唯一写入口）。 */
     setHold(next: readonly MidiNote[] | null): void;
+    /**
+     * 写入**确认层**（来自快照）。渲染期同步调用，不触发任何重渲染。
+     *
+     * 【为什么是命令式】快照到达时 `commitConfirmed` 已经 repaint 过；这里只把
+     * "确认层是哪一份"换掉并重算显示层，让同一帧的画布读到新事件表。
+     */
+    setConfirmedExpression(next: readonly MidiExpressionEvent[]): void;
+    /**
+     * 控制器事件的**交接层**（物化期间必须继续显示的那一份）。
+     *
+     * 【为什么与音符的 hold 分开】它们的生命周期一样（一次物化），但内容来源不同：
+     * 音符来自 `applyMidiOpsLocally`，事件来自手势的草稿。合成一个字段就要在
+     * 每种写入里同时决定"另一份怎么办"。
+     */
+    setHoldExpression(next: readonly MidiExpressionEvent[] | null): void;
+    /** 读当前应当显示的事件表（命令层用它算"改之前是什么"）。 */
+    readDisplayExpression(): readonly MidiExpressionEvent[];
+    /**
+     * 显示层的**版本号**：交接层一变就 +1。
+     *
+     * 交接层住在 ref 里（每帧都可能写），而内容长度要参与 React 派生 ——
+     * 版本号就是那唯一一条通知路径。
+     */
+    readonly expressionEpoch: number;
     /** 读交接层（绑定切换时据此决定要不要清 confirmed）。 */
     readHold(): readonly MidiNote[] | null;
     /** 框选（矩形 + 命中预览是同一个对象；null = 没有框选）。 */
@@ -89,6 +117,11 @@ export interface MidiEditorContent {
     subscribePaint(listener: () => void): () => void;
 }
 
+/**
+ * 【控制器事件为什么不走 state】确认层由快照决定（`setConfirmedExpression`），
+ * 交接层每帧都可能变。两层都是 ref + 一个版本号；把它们做成 state 就等于让
+ * 每个 pointermove 重渲染整块面板。
+ */
 export function useMidiEditorContent(): MidiEditorContent {
     /** 服务端最后一次确认的音符表（confirmed）。 */
     const [notes, setNotes] = React.useState<MidiNote[]>([]);
@@ -104,6 +137,14 @@ export function useMidiEditorContent(): MidiEditorContent {
     const snapGuideRef = React.useRef<MidiSnapGuide | null>(null);
     const hoverIndexRef = React.useRef(MIDI_NO_HOVER);
     const paintListenersRef = React.useRef(new Set<() => void>());
+    const expressionRef = React.useRef<readonly MidiExpressionEvent[]>([]);
+    const holdExpressionRef = React.useRef<readonly MidiExpressionEvent[] | null>(null);
+    const displayExpressionRef = React.useRef<readonly MidiExpressionEvent[]>([]);
+    /**
+     * 交接层是 ref（每帧写），而 `displayExpression` 要参与 React 派生（内容长度）。
+     * 一个版本号把两者接起来：写交接层时 +1，让"这一段内容变长了"在下一帧可见。
+     */
+    const [expressionEpoch, setExpressionEpoch] = React.useState(0);
 
     const repaint = React.useCallback(() => {
         for (const listener of paintListenersRef.current) listener();
@@ -116,28 +157,41 @@ export function useMidiEditorContent(): MidiEditorContent {
         };
     }, []);
 
+    /** 把三层重新合成一次事件表（写交接层 / 立 pending 之后都要调）。 */
+    const recomputeDisplayExpression = React.useCallback(() => {
+        displayExpressionRef.current = displayExpressionOf({
+            hold: holdExpressionRef.current,
+            pending: pendingRef.current,
+            confirmed: expressionRef.current,
+        });
+        return displayExpressionRef.current;
+    }, []);
+
     const commitConfirmed = React.useCallback(
         (next: MidiNote[], replacePending: MidiPendingEdit | null) => {
             notesRef.current = next;
             pendingRef.current = replacePending;
             displayNotesRef.current = replacePending?.after ?? next;
+            recomputeDisplayExpression();
             // 表变了：悬停下标可能越界（删除 / 更短的快照），统一收口。
             hoverIndexRef.current = reconcileMidiHoverIndex(hoverIndexRef.current, next.length);
             setNotes(next);
             setPending(replacePending);
             repaint();
         },
-        [repaint],
+        [recomputeDisplayExpression, repaint],
     );
 
     const setPendingEdit = React.useCallback(
         (edit: MidiPendingEdit | null) => {
             pendingRef.current = edit;
             displayNotesRef.current = edit?.after ?? notesRef.current;
+            // pending 带着 afterExpression：一立起来，事件表的乐观层就有了。
+            recomputeDisplayExpression();
             setPending(edit);
             repaint();
         },
-        [repaint],
+        [recomputeDisplayExpression, repaint],
     );
 
     const setDraft = React.useCallback(
@@ -157,6 +211,38 @@ export function useMidiEditorContent(): MidiEditorContent {
     );
 
     const readHold = React.useCallback(() => holdRef.current, []);
+
+    /**
+     * 写控制器事件的交接层。
+     *
+     * 【为什么要 repaint + 版本号】repaint 让画布立刻画新内容；版本号让 React 侧
+     * 的"内容长度"（它派生自事件末端）跟着长 —— 少任何一个，用户都会看到"松手
+     * 之后画布缩回去，过一会儿才长出来"。
+     */
+    const setHoldExpression = React.useCallback(
+        (next: readonly MidiExpressionEvent[] | null) => {
+            holdExpressionRef.current = next;
+            recomputeDisplayExpression();
+            setExpressionEpoch((value) => value + 1);
+            repaint();
+        },
+        [recomputeDisplayExpression, repaint],
+    );
+
+    /** 确认层（快照）。渲染期调用；不 repaint —— 快照到达时已经 repaint 过。 */
+    const setConfirmedExpression = React.useCallback(
+        (next: readonly MidiExpressionEvent[]) => {
+            if (expressionRef.current === next) return;
+            expressionRef.current = next;
+            recomputeDisplayExpression();
+        },
+        [recomputeDisplayExpression],
+    );
+
+    const readDisplayExpression = React.useCallback(
+        () => displayExpressionRef.current,
+        [],
+    );
 
     /**
      * 清掉内容层的三个瞬态（草稿 / 框选 / 吸附线）。
@@ -221,6 +307,10 @@ export function useMidiEditorContent(): MidiEditorContent {
         setDraft,
         setHold,
         readHold,
+        setConfirmedExpression,
+        setHoldExpression,
+        readDisplayExpression,
+        expressionEpoch,
         clearTransient,
         baseNotes,
         liveNotes,

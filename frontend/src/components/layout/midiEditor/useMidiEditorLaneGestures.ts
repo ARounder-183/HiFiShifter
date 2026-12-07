@@ -150,6 +150,7 @@ export interface MidiEditorLaneGesturesArgs {
     readonly commitOps: (
         ops: MidiEditOp[],
         keepKeys?: ReadonlySet<MidiNoteHandle> | null,
+        options?: { readonly afterExpression?: readonly MidiExpressionEvent[] },
     ) => Promise<boolean>;
     readonly readout: MidiReadoutApi;
     readonly readoutPosition: (sec: number) => string;

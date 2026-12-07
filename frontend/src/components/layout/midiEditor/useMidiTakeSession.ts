@@ -40,6 +40,7 @@ import {
     normalizeMidiTakeSnapshot,
     toBackendNote,
     type MidiEditOp,
+    type MidiExpressionEvent,
     type MidiNote,
     type MidiPreviewSettings,
     type MidiTakeSnapshot,
@@ -114,6 +115,10 @@ export interface MidiTakeSessionArgs {
      * 各记一次 —— 漏一条就是"画完第一枚音符它消失了"。
      */
     readonly setHold: (next: readonly MidiNote[] | null) => void;
+    /** 控制器事件的交接层（与音符的 hold 同寿，见 MidiEditorContent）。 */
+    readonly setHoldExpression: (next: readonly MidiExpressionEvent[] | null) => void;
+    /** 当前应当显示的事件表（一笔编辑的"改之前"）。 */
+    readonly readDisplayExpression: () => readonly MidiExpressionEvent[];
     /** 读交接层（绑定切换时据此决定要不要清 confirmed）。 */
     readonly readHold: () => readonly MidiNote[] | null;
     /** 当前目标是不是草稿（空编辑器）。读取器，因为目标在本层之后才解析出来。 */
@@ -188,11 +193,22 @@ export interface MidiTakeSession {
     beginCommit(
         ops: MidiEditOp[],
         keepKeys?: ReadonlySet<MidiNoteHandle> | null,
+        options?: { readonly afterExpression?: readonly MidiExpressionEvent[] },
     ): MidiCommitToken | null;
     /** 发出 IPC 并按序号采纳回包。 */
     flushCommit(token: MidiCommitToken, attempt?: number): Promise<boolean>;
-    /** 一次手势的提交：`beginCommit` + `flushCommit`。 */
-    commitOps(ops: MidiEditOp[], keepKeys?: ReadonlySet<MidiNoteHandle> | null): Promise<boolean>;
+    /**
+     * 一次手势的提交：`beginCommit` + `flushCommit`。
+     *
+     * `options.afterExpression` 是**这笔编辑之后**的控制器事件表（前端形状）。
+     * 控制器手势与控制器命令都传它：松手到回包之间画布必须画新的那一份，
+     * 否则 CC 点会先消失、过一会儿再出现。
+     */
+    commitOps(
+        ops: MidiEditOp[],
+        keepKeys?: ReadonlySet<MidiNoteHandle> | null,
+        options?: { readonly afterExpression?: readonly MidiExpressionEvent[] },
+    ): Promise<boolean>;
     /** 节流后的时间轴刷新。 */
     refreshTimeline(): void;
     /**
@@ -233,8 +249,10 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
         selectionIntentionalRef,
         selectionRef,
         readDraftCreation,
+        readDisplayExpression,
         setPendingEdit,
         setHold,
+        setHoldExpression,
         readHold,
         isDraftTarget,
         t,
@@ -626,6 +644,7 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
         (
             ops: MidiEditOp[],
             keepKeys?: ReadonlySet<MidiNoteHandle> | null,
+            options?: { readonly afterExpression?: readonly MidiExpressionEvent[] },
         ): MidiCommitToken | null => {
             const current = snapshotRef.current;
             if (!current || ops.length === 0) return null;
@@ -644,13 +663,19 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
                 ops,
                 keepKeys: keepKeys ?? new Set<MidiNoteHandle>(),
                 baseHash: current.contentHash,
+                /*
+                 * 控制器事件的乐观层：调用方给了就用它的（手势草稿是唯一知道
+                 * "改完之后是什么"的人）；没给就沿用当前显示的那一份 —— 音符类
+                 * 编辑不碰事件表，沿用才是对的。
+                 */
+                afterExpression: options?.afterExpression ?? readDisplayExpression(),
             };
             setPendingEdit(edit);
             setBusy(true);
             showError("");
             return { snapshot: current, edit, writeSeq: writeSeqRef.current.begin() };
         },
-        [notesRef, pendingRef, setPendingEdit, showError],
+        [notesRef, pendingRef, readDisplayExpression, setPendingEdit, showError],
     );
 
     /**
@@ -948,9 +973,13 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
      * 只有 `materialize` 一条路。
      */
     const commitOps = React.useCallback(
-        async (ops: MidiEditOp[], keepKeys?: ReadonlySet<MidiNoteHandle> | null) => {
+        async (
+            ops: MidiEditOp[],
+            keepKeys?: ReadonlySet<MidiNoteHandle> | null,
+            options?: { readonly afterExpression?: readonly MidiExpressionEvent[] },
+        ) => {
             if (!isDraftTarget()) {
-                const token = beginCommit(ops, keepKeys);
+                const token = beginCommit(ops, keepKeys, options);
                 if (!token) return false;
                 return flushCommit(token);
             }
@@ -964,6 +993,11 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
             if (!after) return false;
             draftInFlightRef.current += 1;
             setHold(after);
+            /*
+             * 事件表的交接层同理：物化期间 confirmed 是空的新 take，而用户刚画的
+             * 那条 CC 必须还在屏幕上。没有这一行，CC 点会先消失几百毫秒。
+             */
+            setHoldExpression(options?.afterExpression ?? readDisplayExpression());
             const next = draftChainRef.current.then(() => draftWrite(ops, keepKeys, after));
             // 链上任何一环失败都不能卡死后续：吞掉拒绝，只让这一环返回 false。
             draftChainRef.current = next.catch(() => false);
@@ -974,10 +1008,21 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
                 if (draftInFlightRef.current <= 0) {
                     draftInFlightRef.current = 0;
                     setHold(null);
+                    setHoldExpression(null);
                 }
             }
         },
-        [beginCommit, draftWrite, flushCommit, isDraftTarget, notesRef, readHold, setHold],
+        [
+            beginCommit,
+            draftWrite,
+            flushCommit,
+            isDraftTarget,
+            notesRef,
+            readDisplayExpression,
+            readHold,
+            setHold,
+            setHoldExpression,
+        ],
     );
 
     const invalidateWrites = React.useCallback(() => {

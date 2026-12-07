@@ -31,6 +31,13 @@
 use crate::midi_import::MidiNoteEvent;
 use serde::{Deserialize, Serialize};
 
+/// Take 内容长度的**物理上限**（秒）：24 小时。
+///
+/// 【为什么与前端同一个数】前端 `MIDI_TAKE_LENGTH.max` 与它逐字同构：两个数一旦
+/// 分家，就会出现一段"画得出来、存不下"的区间 —— 用户在 24 小时之后画的东西
+/// 会在下一次 normalize 时被悄悄丢掉。
+pub const MIDI_TAKE_MAX_SEC: f64 = 86_400.0;
+
 /// 旧工程的 MIDI Take 用途（**只读迁移类型**）。
 ///
 /// 【为什么还留着】它是 `MidiTakeData.role` 的反序列化目标：旧工程文件里写着
@@ -536,8 +543,13 @@ impl MidiTakeData {
     /// 就会得到一条「内容长度 4 秒、却有一个 12 秒的音符」的 take：Loop 周期是 4 秒，
     /// 12 秒的音符永远落在循环之外，试听里根本听不到它，而画布上它明明在。
     ///
-    /// 所以这里只有一条规则：内容长度 = max(显式内容长度, 最后一个音符末端, 0)。
+    /// 所以这里只有一条规则：
+    /// 内容长度 = max(显式内容长度, 最后一个音符末端, 最后一个控制器事件, 0)。
     /// 它可以比内容更长（尾部静音 / 循环留白），但永远不会更短。
+    ///
+    /// 【为什么控制器事件也算内容】CC / 弯音同样是内容：在 8 秒处画一个 CC、
+    /// 而 take 长度停在 4 秒，Loop 周期就是 4 秒 —— 那个 CC **永远不会播**，
+    /// 而它明明画在画布上。旧实现只看音符。
     /// [`Self::normalize`] 会把结果写回 length_sec，因此「长度不变量」只有
     /// 一个写入口。前端 features/midiEditor/takeLength.ts 的
     /// resolveTakeLength 与本函数逐字同构（同一组测试向量钉住）。
@@ -553,7 +565,17 @@ impl MidiTakeData {
             .map(|n| n.end_sec)
             .filter(|end| end.is_finite())
             .fold(0.0f64, f64::max);
-        explicit.max(last_note_end).max(0.0)
+        let last_expression = self
+            .expression
+            .iter()
+            .map(|event| event.time_sec)
+            .filter(|time| time.is_finite())
+            .fold(0.0f64, f64::max);
+        explicit
+            .max(last_note_end)
+            .max(last_expression)
+            .max(0.0)
+            .min(MIDI_TAKE_MAX_SEC)
     }
 
     /// 旧版本兼容镜像只允许承载音高来源；普通 MIDI Take 必须显式返回空。
@@ -594,6 +616,8 @@ impl MidiTakeData {
         self.expression.retain(|event| {
             event.time_sec.is_finite()
                 && event.time_sec >= 0.0
+                // 物理上界：超过 24 小时的事件一定是坏数据（前端同样夹在这个数）。
+                && event.time_sec <= MIDI_TAKE_MAX_SEC
                 && match &event.kind {
                     MidiExpressionKind::PitchBend { channel, value } => {
                         *channel < 16 && (-8192..=8191).contains(value)

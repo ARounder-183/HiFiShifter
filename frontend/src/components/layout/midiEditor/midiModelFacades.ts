@@ -169,6 +169,8 @@ export const MIDI_FACADE_FIELDS = {
         "commitTakeLength",
         "selectedCount",
         "noteCount",
+        // 内容末端要含控制器事件（见 takeLength.contentEndSec）。
+        "expressionEvents",
         "t",
         "tVars",
     ],
@@ -207,6 +209,8 @@ export const MIDI_FACADE_FIELDS = {
         "pitchSourceNotes",
         "readPitchSource",
         "readPlayheadSourceSec",
+        // 内容长度手柄的"收口到内容"要含控制器事件。
+        "expressionEvents",
         "onCanvasPointerDown",
         "onCanvasPointerMove",
         "onCanvasPointerLeave",

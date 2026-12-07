@@ -152,6 +152,8 @@ function Harness() {
         clearTransient: content.clearTransient,
         setHold: content.setHold,
         readHold: content.readHold,
+        setHoldExpression: content.setHoldExpression,
+        readDisplayExpression: content.readDisplayExpression,
         isDraftTarget: () => true,
         selectionRef: { current: new Set() },
         selectionIntentionalRef: { current: false },

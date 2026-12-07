@@ -353,6 +353,10 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         subscribePaint,
         setHold,
         readHold,
+        setConfirmedExpression,
+        setHoldExpression,
+        readDisplayExpression,
+        expressionEpoch,
     } = content;
 
     /*
@@ -447,6 +451,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         clearTransient,
         setHold,
         readHold,
+        setHoldExpression,
+        readDisplayExpression,
         isDraftTarget: () => draftTargetRef.current,
         selectionRef,
         selectionIntentionalRef,
@@ -474,6 +480,36 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         commitOps,
         invalidateWrites,
     } = session;
+
+    /** 宿主确认的控制器事件（快照）。 */
+    const confirmedExpression = React.useMemo<readonly MidiExpressionEvent[]>(
+        () => snapshot?.data.expression ?? [],
+        [snapshot],
+    );
+    /*
+     * 把确认层交给内容层。
+     *
+     * 【为什么在渲染期调】快照到达时 `commitConfirmed` 已经 repaint 过一次；
+     * 这一次写入让**同一帧**的下一笔重绘读到新事件表。放进 effect 会晚一帧 ——
+     * 那一帧里音符是新的、CC 点还是旧的。
+     */
+    setConfirmedExpression(confirmedExpression);
+
+    /**
+     * 控制器行画的就是这一份（弯音 / 某一个 CC 号的事件表）。
+     *
+     * 【为什么读的是**显示层**而不是快照】松手到回包之间 confirmed 还是旧表，
+     * pending 才带着新表。读快照会让 CC 点先消失再出现。
+     *
+     * 【为什么必须 memo】它进了 `onExpressionPointerMove` 的依赖数组。裸表达式
+     * 每次渲染都产生一个新数组，那个 useCallback 会跟着每次渲染重建 ——
+     * 悬停监听的 identity 也就跟着变。
+     */
+    const expressionEvents = React.useMemo<readonly MidiExpressionEvent[]>(
+        () => readDisplayExpression(),
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- 显示层在 ref 里，靠这三个信号通知
+        [confirmedExpression, expressionEpoch, pending, readDisplayExpression],
+    );
 
     /*
      * 试听设置**草稿优先**：用户刚在对话框里关掉试听，下一次点击就该是静音，
@@ -659,6 +695,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         snapshot,
         notes,
         pending,
+        expression: expressionEvents,
         // 草稿态的长度是**本地**事实（还没有 take），其余情况读快照 / pending。
         draftTakeLengthSec: itemTarget.kind === "draft" ? draftLengthSec : null,
         takeLengthUnitSuffix: t("midi_take_length_unit_suffix"),
@@ -861,17 +898,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         draftStartSecRef.current = Math.max(0, playheadSecRef.current);
     }, [bindingKey, itemTarget.kind, playheadSecRef]);
 
-    /**
-     * 控制器行画的就是这一份（弯音 / 某一个 CC 号的事件表）。
-     *
-     * 【为什么必须 memo】它进了 `onExpressionPointerMove` 的依赖数组。裸表达式
-     * （`snapshot?.data.expression ?? []`）每次渲染都产生一个新数组，那个 useCallback
-     * 会跟着每次渲染重建 —— 悬停监听的 identity 也就跟着变。
-     */
-    const expressionEvents = React.useMemo<readonly MidiExpressionEvent[]>(
-        () => snapshot?.data.expression ?? [],
-        [snapshot],
-    );
     /*
      * 控制器事件的**同步镜像**。
      *

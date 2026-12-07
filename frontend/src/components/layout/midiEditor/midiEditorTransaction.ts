@@ -14,7 +14,11 @@
  * 放在这里就能用纯函数钉住，而不是靠"读源码里有没有某个字符串"。
  */
 
-import type { MidiEditOp, MidiNote } from "../../../features/midiEditor/types";
+import type {
+    MidiEditOp,
+    MidiExpressionEvent,
+    MidiNote,
+} from "../../../features/midiEditor/types";
 import type { MidiNoteHandle } from "./midiNoteIdentity";
 
 /** 已提交未确认的一笔编辑。 */
@@ -29,6 +33,16 @@ export interface MidiPendingEditLike {
      * —— 那正是三层状态（draft / pending / confirmed）要消除的闪烁。
      */
     readonly afterLengthSec?: number;
+    /**
+     * 这笔编辑之后的**控制器事件表**（前端形状）。
+     *
+     * 【为什么它必须在这里】控制器手势松手时会立刻清掉草稿，而 confirmed 还是旧
+     * 快照、pending 只保存音符。回包到达之前画布没有新事件可读 —— 用户看到的 CC
+     * 点先消失、过一会儿再出现。这不是"回包慢"，是表达式没有乐观层。
+     *
+     * 只有 `set_expression` 会改它；其余 op 沿用 `beforeExpression`。
+     */
+    readonly afterExpression?: readonly MidiExpressionEvent[];
 }
 
 /**
@@ -66,6 +80,24 @@ export function displayNotesOf(args: {
     readonly confirmed: readonly MidiNote[];
 }): readonly MidiNote[] {
     return args.draft ?? args.hold ?? args.pending?.after ?? args.confirmed;
+}
+
+/**
+ * 控制器事件的唯一读取顺序：`hold` → `pending` → `confirmed`。
+ *
+ * 【为什么与音符分开一个函数】音符还有 `draft`（手势进行中），事件表的草稿住在
+ * 手势层（`expressionDraftRef`，带 laneId）。两边的层数不同，写成一个函数会让
+ * "为什么这里少一层"永远说不清。
+ *
+ * 【为什么 hold 排在最前】空编辑器里画一条 CC 要先建片段、再绑定、再等快照。
+ * 这中间 confirmed 是空的新 take，pending 还没立 —— hold 是唯一有内容的那一层。
+ */
+export function displayExpressionOf(args: {
+    readonly hold: readonly MidiExpressionEvent[] | null;
+    readonly pending: MidiPendingEditLike | null;
+    readonly confirmed: readonly MidiExpressionEvent[];
+}): readonly MidiExpressionEvent[] {
+    return args.hold ?? args.pending?.afterExpression ?? args.confirmed;
 }
 
 /** 写请求序号（单调递增；`invalidate` 让在途回包整体作废）。 */

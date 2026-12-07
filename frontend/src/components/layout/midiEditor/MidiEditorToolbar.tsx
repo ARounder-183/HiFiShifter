@@ -64,7 +64,7 @@ import { ToolbarSlot } from "../shared/ToolbarSlot";
 import { useToolbarOverflowTier } from "../shared/useToolbarOverflowTier";
 import { TransportIconButton } from "../transport/TransportIconButton";
 import { MIDI_GRID_SIZE_CHOICES } from "../../../features/midiEditor/settings";
-import { noteContentEndSec } from "../../../features/midiEditor/takeLength";
+import { contentEndSec as contentEnd } from "../../../features/midiEditor/takeLength";
 import { midiLaneLabel } from "../../../features/midiEditor/labels";
 import {
     MIDI_CHANNEL_ALL,
@@ -103,7 +103,14 @@ export function MidiEditorToolbar({
      * `shell.notes` 与卷帘读到的是同一份 confirmed 表（`displayNotes` 的最后一层），
      * 因此这里算出的末端与画布上看到的最后一条音符完全一致。
      */
-    const contentEndSec = React.useMemo(() => noteContentEndSec(shell.notes), [shell.notes]);
+    /*
+     * 内容末端包含**控制器事件**：在 8 秒处画一个 CC，内容长度就该能收到 8 秒。
+     * 只看音符会让"收口到内容"把一个看得见的 CC 切在 Loop 之外。
+     */
+    const contentEndSec = React.useMemo(
+        () => contentEnd({ notes: shell.notes, expression: toolbar.expressionEvents }),
+        [shell.notes, toolbar.expressionEvents],
+    );
 
     /** 选中音符的末端（"把内容长度设为选中末端"的落点与禁用判据）。 */
     const selectionEndSec = React.useMemo(() => {
