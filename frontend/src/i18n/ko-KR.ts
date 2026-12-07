@@ -2658,6 +2658,7 @@ export const koKR = {
     midi_lane_stack_empty: "컨트롤러 레인이 없습니다(도구 모음 버튼을 오른쪽 클릭해 추가)",
     midi_lane_duplicate: "이 데이터 소스는 이미 레인에 있습니다",
     midi_lane_menu: "컨트롤러 레인",
+    midi_lane_readonly_draft: "빈 편집기: 먼저 노트를 그리세요",
     midi_lane_roundtrip_partial:
         "이 테이크에는 호스트가 다시 쓸 수 없는 이벤트(SysEx / Meta)가 있어 컨트롤러 레인이 읽기 전용입니다",
     midi_lane_cc_page: "{from}–{to}",

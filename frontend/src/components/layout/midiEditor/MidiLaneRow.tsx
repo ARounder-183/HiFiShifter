@@ -143,6 +143,7 @@ export function MidiLaneRow({
                             colors={lanes.colors}
                             readViewport={lanes.readViewport}
                             subscribePaint={lanes.subscribePaint}
+                            readOnly={lanes.laneReadonlyFor(spec)}
                             onPointerDown={(event) => lanes.onLanePointerDown(spec, event)}
                             onPointerMove={(event) => lanes.onLanePointerMove(spec, event)}
                             onPointerLeave={() => lanes.onLanePointerLeave(spec)}

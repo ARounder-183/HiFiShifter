@@ -1,5 +1,5 @@
 /**
- * 力度 lane 的**绘图区**（可写）。
+ * 力度 lane 的**绘图区**。
  *
  * 值刻度不在这里：它画在同一条行带左侧的值轴列里（见 `laneAxis`）。这块画布只画
  * 网格、参考线与柱子 —— 一句话，只画**数据**。
@@ -9,6 +9,13 @@
  * 超过四枚并成一根聚合柱。柱宽 3px 是刻意的：再宽会在密集和弦上糊成一片。
  *
  * 拖动改力度由面板模型处理（窗口级手势），本组件只负责画与"按下"。
+ *
+ * # 只读
+ *
+ * 与控制器行**同一形状**（`MidiExpressionLane` 的 `readOnly`）：只读时丢掉
+ * `onPointerDown` / `onDoubleClick`，保留 `onPointerMove` —— **只读 = 不能改，
+ * 不是不能看**（悬停读数仍然要给）。只读的判据在行层（`laneReadonlyFor`），
+ * 不在这块画布：两个绘图区必须用同一条判据。
  */
 
 import React from "react";
@@ -31,6 +38,7 @@ export function MidiVelocityLane({
     colors,
     readViewport,
     subscribePaint,
+    readOnly = false,
     onPointerDown,
     onPointerMove,
     onPointerLeave,
@@ -52,7 +60,9 @@ export function MidiVelocityLane({
     colors: MidiEditorColors;
     readViewport: () => MidiViewport;
     subscribePaint: (listener: () => void) => () => void;
-    onPointerDown: (event: React.PointerEvent<HTMLCanvasElement>) => void;
+    /** 只读（见头注）：丢掉写入入口，保留悬停读数。 */
+    readOnly?: boolean;
+    onPointerDown?: (event: React.PointerEvent<HTMLCanvasElement>) => void;
     /** 悬停：光标在柱子上是 ns-resize（上下拖动改力度），并给出该柱的力度读数。 */
     onPointerMove: (event: React.PointerEvent<HTMLCanvasElement>) => void;
     /** 离开：读数必须跟着消失（否则它会停在最后那个位置上）。 */
@@ -157,10 +167,10 @@ export function MidiVelocityLane({
             data-hs-midi-velocity-lane
             className="absolute inset-0 h-full w-full"
             style={{ touchAction: "none" }}
-            onPointerDown={onPointerDown}
+            onPointerDown={readOnly ? undefined : onPointerDown}
             onPointerMove={onPointerMove}
             onPointerLeave={onPointerLeave}
-            onDoubleClick={onDoubleClick}
+            onDoubleClick={readOnly ? undefined : onDoubleClick}
             onContextMenu={onContextMenu}
         />
     );

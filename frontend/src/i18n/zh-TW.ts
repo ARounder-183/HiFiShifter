@@ -2593,6 +2593,7 @@ export const zhTW = {
     midi_lane_stack_empty: "還沒有控制器列（右鍵工具列按鈕新增）",
     midi_lane_duplicate: "這條資料來源已經在列堆疊裡",
     midi_lane_menu: "控制器列",
+    midi_lane_readonly_draft: "空編輯器：先畫一個音符",
     midi_lane_roundtrip_partial: "這條 Take 含無法寫回的事件（SysEx / Meta），控制器行唯讀",
     midi_lane_cc_page: "{from}–{to}",
     midi_readout_point: "{time} · {value}",

@@ -899,14 +899,26 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * 可写而 CC 不可写是常态。
      */
     const laneReadonlyFor = React.useCallback(
-        (spec: MidiLaneSpec): boolean =>
-            spec.source.kind !== "velocity" && expressionRoundTrip !== "full",
-        [expressionRoundTrip],
+        (spec: MidiLaneSpec): boolean => {
+            /*
+             * 【草稿态整条行栈只读】空编辑器没有 take，控制器行没有内容可编辑 ——
+             * 画一条 CC 曲线之前必须先有音符。这条判据必须**明说**，而不是靠
+             * "没有快照所以按下什么都不发生"：后者外观与可写时一模一样，用户只会
+             * 觉得编辑器坏了（E-12）。
+             */
+            if (itemTarget.kind === "draft") return true;
+            return spec.source.kind !== "velocity" && expressionRoundTrip !== "full";
+        },
+        [expressionRoundTrip, itemTarget.kind],
     );
     const laneReadonlyReasonFor = React.useCallback(
-        (spec: MidiLaneSpec): string | null =>
-            laneReadonlyFor(spec) ? t("midi_lane_roundtrip_partial") : null,
-        [laneReadonlyFor, t],
+        (spec: MidiLaneSpec): string | null => {
+            if (!laneReadonlyFor(spec)) return null;
+            return itemTarget.kind === "draft"
+                ? t("midi_lane_readonly_draft")
+                : t("midi_lane_roundtrip_partial");
+        },
+        [itemTarget.kind, laneReadonlyFor, t],
     );
     /**
      * 新点写进哪个通道。

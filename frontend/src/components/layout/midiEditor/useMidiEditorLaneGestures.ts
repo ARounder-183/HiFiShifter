@@ -373,7 +373,13 @@ export function useMidiEditorLaneGestures(
     // ── 按下 ────────────────────────────────────────────────────────
     const onLanePointerDown = React.useCallback(
         (spec: MidiLaneSpec, event: React.PointerEvent<HTMLCanvasElement>) => {
-            if (!snapshotRef.current || event.button !== 0) return;
+            /*
+             * 【门槛不再问"有没有快照"】空编辑器里 @@snapshotRef.current@@ 恒为 null，
+             * 旧门槛让整条行栈**按下去什么都不发生**，而外观与可写时完全一致。
+             * 现在唯一的门槛是"这一行能不能写" —— 草稿态由 @@laneReadonlyFor@@ 明确
+             * 回答"先画一个音符"，而不是静默失效。
+             */
+            if (event.button !== 0) return;
             if (gestureRef.current) return;
             if (!canWrite || laneReadonlyFor(spec)) return;
             const rect = event.currentTarget.getBoundingClientRect();
@@ -511,7 +517,6 @@ export function useMidiEditorLaneGestures(
             selectAgainst,
             selectionRef,
             snapEnabled,
-            snapshotRef,
             writeExpressionDraft,
         ],
     );
@@ -520,14 +525,29 @@ export function useMidiEditorLaneGestures(
     const onLanePointerMove = React.useCallback(
         (spec: MidiLaneSpec, event: React.PointerEvent<HTMLCanvasElement>) => {
             if (gestureRef.current) {
+                /*
+                 * 拖动中：纵向值拖拽的光标是 `ns-resize`，**不是**抓取手。
+                 *
+                 * 抓取手表达的是"我在搬一个对象"（控制器点就是那种东西）；力度柱拖的是
+                 * "这根柱子的高度"，而高度是上下调的。光标是"这一下会发生什么"的承诺，
+                 * 两个方向相反的承诺不能共用一个符号。
+                 */
                 if (spec.source.kind === "velocity") {
-                    applyCursor("grabbing", event.currentTarget);
+                    applyCursor("ns-resize", event.currentTarget);
                 }
                 return;
             }
             const rect = event.currentTarget.getBoundingClientRect();
             const view = readViewport();
             const base = baseNotes();
+            /*
+             * 【只读行不承诺任何动作】悬停光标此前不看 `laneReadonlyFor`：只读的控制器行
+             * 照样给 `ns-resize` 与力度气泡，按下去却什么都不发生。只读是**行**的属性，
+             * 两个绘图区必须用同一条判据 —— 这里与 `MidiLaneRow` 传给画布的是同一个函数。
+             *
+             * 读数**保留**：只读 = 不能改，不是不能看。
+             */
+            const readonly = laneReadonlyFor(spec);
             if (spec.source.kind === "velocity") {
                 const hit = velocityBarAtPoint({
                     notes: base,
@@ -537,7 +557,7 @@ export function useMidiEditorLaneGestures(
                     heightPx: Math.max(1, Math.round(rect.height)),
                     tolerancePx: 6,
                 });
-                applyCursor(hit == null ? "default" : "ns-resize", event.currentTarget);
+                applyCursor(readonly || hit == null ? "default" : "ns-resize", event.currentTarget);
                 const note = hit == null ? undefined : base[hit.index];
                 if (note) {
                     readout.showHover(event, [
@@ -588,7 +608,17 @@ export function useMidiEditorLaneGestures(
                 ]);
             }
         },
-        [applyCursor, baseNotes, expressionEventsRef, gestureRef, readViewport, readout, t, tVars],
+        [
+            applyCursor,
+            baseNotes,
+            expressionEventsRef,
+            gestureRef,
+            laneReadonlyFor,
+            readViewport,
+            readout,
+            t,
+            tVars,
+        ],
     );
 
     /** 离开一行：读数必须跟着消失（拖动中不隐藏 —— 那时读数由手势层接管）。 */

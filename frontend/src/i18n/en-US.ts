@@ -2684,6 +2684,7 @@ export const enUS = {
     midi_lane_stack_empty: "No controller lanes yet (right-click the toolbar button)",
     midi_lane_duplicate: "That source is already in the lane stack",
     midi_lane_menu: "Controller lane",
+    midi_lane_readonly_draft: "Empty editor: draw a note first",
     midi_lane_roundtrip_partial:
         "This take contains events the host cannot write back (SysEx / Meta); the controller lane is read-only",
     midi_lane_cc_page: "{from}–{to}",

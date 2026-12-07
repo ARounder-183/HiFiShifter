@@ -2589,6 +2589,7 @@ export const zhCN = {
     midi_lane_stack_empty: "还没有控制器行（右键工具条按钮添加）",
     midi_lane_duplicate: "这条数据源已经在行栈里",
     midi_lane_menu: "控制器行",
+    midi_lane_readonly_draft: "空编辑器：先画一个音符",
     midi_lane_roundtrip_partial: "这条 Take 含无法写回的事件（SysEx / Meta），控制器行只读",
     midi_lane_cc_page: "{from}–{to}",
     midi_readout_point: "{time} · {value}",

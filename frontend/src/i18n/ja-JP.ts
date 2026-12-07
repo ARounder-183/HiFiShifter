@@ -2692,6 +2692,7 @@ export const jaJP = {
         "コントローラーレーンがありません（ツールバーのボタンを右クリックで追加）",
     midi_lane_duplicate: "このデータソースは既にレーンにあります",
     midi_lane_menu: "コントローラーレーン",
+    midi_lane_readonly_draft: "空のエディタ：先にノートを描いてください",
     midi_lane_roundtrip_partial:
         "このテイクにはホストが書き戻せないイベント（SysEx / Meta）が含まれるため、コントローラーレーンは読み取り専用です",
     midi_lane_cc_page: "{from}–{to}",
