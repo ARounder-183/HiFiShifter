@@ -2551,7 +2551,7 @@ export const enUS = {
     midi_take_length_to_playhead: "Align to playhead",
     midi_take_length_short_notice: "The content length cannot end before the last note",
     midi_take_length_handle_hint: "Drag to change the content length",
-    midi_take_length_edit: "Edit…",
+    midi_take_length_edit: "Edit...",
     midi_take_length_content_hint: "Content end: {value}",
     midi_source_track_clip: "{track} / {clip}",
     midi_source_with_take: "{source} ({take})",
@@ -2707,6 +2707,7 @@ export const enUS = {
     midi_snap_targets: "Snap targets",
     midi_snap_target_grid: "Grid",
     midi_snap_target_item: "Item boundaries",
+    midi_snap_target_content_end: "Content length end",
     midi_snap_target_playhead: "Playhead",
     midi_snap_target_note: "Note edges",
     midi_quantize_strength_hint:

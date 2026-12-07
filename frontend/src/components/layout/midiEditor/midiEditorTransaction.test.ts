@@ -32,14 +32,17 @@ describe("displayNotesOf", () => {
     });
 
     it("没有 draft 但有 hold 时画 hold（草稿物化交接中）", () => {
-        expect(
-            displayNotesOf({ draft: null, hold: after, pending: null, confirmed }),
-        ).toBe(after);
+        expect(displayNotesOf({ draft: null, hold: after, pending: null, confirmed })).toBe(after);
     });
 
     it("hold 优先于 pending：交接还没结束时不画乐观层", () => {
         expect(
-            displayNotesOf({ draft: null, hold: draft, pending: { before: confirmed, after }, confirmed }),
+            displayNotesOf({
+                draft: null,
+                hold: draft,
+                pending: { before: confirmed, after },
+                confirmed,
+            }),
         ).toBe(draft);
     });
 

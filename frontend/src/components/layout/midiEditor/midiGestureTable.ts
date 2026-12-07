@@ -144,6 +144,8 @@ export interface MidiGestureContext {
     readonly noteLengthGrid: MidiMusicalGrid;
     readonly minLengthSec: number;
     readonly midiSettings: MidiEditorSettings;
+    /** take 的内容长度（源域秒）：内容长度末端吸附的唯一来源。 */
+    readonly takeLengthSec: number;
     readonly showNotice: (text: string) => void;
     /**
      * 拖拽开始时切换光标（右键拖动 = 框选，光标要变成十字）。
@@ -318,6 +320,14 @@ function snapGridFor(gesture: MidiGestureBase, ctx: MidiGestureContext): MidiMus
     return withMidiSnapTargets(ctx.grid, {
         itemStartSec: ctx.editBounds.startSec,
         itemEndSec: ctx.editBounds.endSec,
+        /*
+         * 内容长度末端 = take 自己的循环点（见 `snapTargets` 的字段说明）。
+         *
+         * 【为什么读 take 的长度而不是编辑域】编辑域是"能画到多远"（画布），
+         * 内容长度是"这条 take 有多长"。Loop 打开时两者相差很远，而对齐到循环点
+         * 才是用户要的那件事。
+         */
+        contentEndSec: ctx.takeLengthSec,
         // 播放头与音符吸附默认关（见 `DEFAULT_MIDI_SNAP_TARGETS`）；关着时这里
         // 不必花任何成本去取它们的坐标。
         playheadSourceSec: null,

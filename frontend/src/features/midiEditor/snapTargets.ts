@@ -27,7 +27,8 @@ import type { MidiMusicalGrid } from "./musicalGrid";
 import type { MidiNote } from "./types";
 
 /** 吸附目标的种类（顺序即同距离时的优先级）。 */
-export type MidiSnapTargetKind = "grid" | "itemEnd" | "itemStart" | "playhead" | "note";
+export type MidiSnapTargetKind =
+    "grid" | "itemEnd" | "contentEnd" | "itemStart" | "playhead" | "note";
 
 /** 一个候选落点。 */
 export interface MidiSnapCandidate {
@@ -39,6 +40,17 @@ export interface MidiSnapCandidate {
 export interface MidiSnapTargets {
     readonly grid: boolean;
     readonly item: boolean;
+    /**
+     * **内容长度末端**（take 自己的循环周期，见 `takeLength`）。
+     *
+     * 【为什么与 `item` 分开】片段边界是"放置"的末端（时间轴上的矩形右缘），
+     * 内容长度末端是"这条 take 的循环点"。Loop 打开时两者常常不重合：一个 4 秒的
+     * 内容放在 12 秒的片段里循环 3 遍，把音符尾巴对到循环点才是用户想要的。
+     *
+     * 【为什么默认关】它只对"内容比片段短"的 take 有意义；默认打开会让绝大多数
+     * 普通片段多出一个用户没要求的吸附点。
+     */
+    readonly contentEnd: boolean;
     readonly playhead: boolean;
     readonly note: boolean;
 }
@@ -47,6 +59,7 @@ export interface MidiSnapTargets {
 export const DEFAULT_MIDI_SNAP_TARGETS: MidiSnapTargets = {
     grid: true,
     item: true,
+    contentEnd: false,
     playhead: false,
     note: false,
 };
@@ -55,9 +68,10 @@ export const DEFAULT_MIDI_SNAP_TARGETS: MidiSnapTargets = {
 const PRIORITY: Record<MidiSnapTargetKind, number> = {
     grid: 0,
     itemEnd: 1,
-    itemStart: 2,
-    playhead: 3,
-    note: 4,
+    contentEnd: 2,
+    itemStart: 3,
+    playhead: 4,
+    note: 5,
 };
 
 /**
@@ -71,6 +85,8 @@ export function collectMidiSnapCandidates(args: {
     readonly grid: MidiMusicalGrid;
     readonly itemStartSec: number;
     readonly itemEndSec: number;
+    /** 内容长度末端（take 的循环点）；`null` = 不提供这个目标。 */
+    readonly contentEndSec: number | null;
     readonly playheadSourceSec: number | null;
     readonly notes: readonly MidiNote[];
     readonly aroundSec: number;
@@ -89,6 +105,11 @@ export function collectMidiSnapCandidates(args: {
         }
         if (Number.isFinite(args.itemEndSec)) {
             out.push({ kind: "itemEnd", sec: args.itemEndSec });
+        }
+    }
+    if (args.targets.contentEnd && args.contentEndSec != null) {
+        if (Number.isFinite(args.contentEndSec)) {
+            out.push({ kind: "contentEnd", sec: args.contentEndSec });
         }
     }
     if (args.targets.playhead && args.playheadSourceSec != null) {
@@ -151,6 +172,8 @@ export function withMidiSnapTargets(
     args: {
         readonly itemStartSec: number;
         readonly itemEndSec: number;
+        /** 内容长度末端（take 的循环点）；`null` = 不提供这个目标。 */
+        readonly contentEndSec: number | null;
         readonly playheadSourceSec: number | null;
         readonly notes: readonly MidiNote[];
         readonly targets: MidiSnapTargets;
@@ -177,6 +200,7 @@ export function withMidiSnapTargets(
                 grid,
                 itemStartSec: args.itemStartSec,
                 itemEndSec: args.itemEndSec,
+                contentEndSec: args.contentEndSec,
                 playheadSourceSec: args.playheadSourceSec,
                 notes: args.notes,
                 aroundSec: sec,

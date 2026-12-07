@@ -115,10 +115,14 @@ export function MidiVelocityLane({
              * 拖动行高时 React 不参与，只有画布在重绘 —— 刻度留在 DOM 里就会
              * 全程停在旧位置，松手才跳过去。
              */
-            drawLaneScale(ctx, laneSurface({ widthPx: width, heightPx: height, source: { kind: "velocity" } }), {
-                color: d.colors.laneScaleText,
-                fontFamily: d.fontFamily,
-            });
+            drawLaneScale(
+                ctx,
+                laneSurface({ widthPx: width, heightPx: height, source: { kind: "velocity" } }),
+                {
+                    color: d.colors.laneScaleText,
+                    fontFamily: d.fontFamily,
+                },
+            );
 
             const notes = d.readNotes();
             /*

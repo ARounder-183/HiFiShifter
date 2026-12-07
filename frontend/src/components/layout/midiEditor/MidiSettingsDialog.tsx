@@ -263,6 +263,15 @@ export function MidiSettingsDialog({
                             }
                         />
                         <AppSwitchRow
+                            label={t("midi_snap_target_content_end")}
+                            checked={settings.snapTargets.contentEnd}
+                            onCheckedChange={(checked) =>
+                                patchSettings({
+                                    snapTargets: { ...settings.snapTargets, contentEnd: checked },
+                                })
+                            }
+                        />
+                        <AppSwitchRow
                             label={t("midi_snap_target_playhead")}
                             checked={settings.snapTargets.playhead}
                             onCheckedChange={(checked) =>

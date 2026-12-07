@@ -2768,7 +2768,9 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
          * 裸数字不是"简洁"，是没有本地化：`0.050` 分不清是秒、小节还是毫秒。
          * 读数只允许经 `takeLengthField` 产出（它决定什么时候补后缀）。
          */
-        const field = stripSourceComments(source(join("features", "midiEditor", "takeLengthField.ts")));
+        const field = stripSourceComments(
+            source(join("features", "midiEditor", "takeLengthField.ts")),
+        );
         expect(field).toContain("export function takeLengthFieldLabel(");
         const derived = stripSourceComments(midiSource("useMidiEditorDerived.ts"));
         expect(derived).toContain("takeLengthFieldLabel(");

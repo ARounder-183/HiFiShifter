@@ -44,12 +44,68 @@ function note(startSec: number, endSec: number): MidiNote {
     };
 }
 
+describe("内容长度末端（take 的循环点）", () => {
+    /*
+     * 【为什么与片段边界是两个目标】片段边界是"放置"的末端（时间轴上的矩形右缘），
+     * 内容长度末端是"这条 take 的循环点"。Loop 打开时两者常常不重合：一个 4 秒的
+     * 内容放在 12 秒的片段里循环 3 遍，把音符尾巴对到循环点才是用户想要的。
+     */
+    it("默认关：不提供时不产生候选", () => {
+        const candidates = collectMidiSnapCandidates({
+            grid: GRID,
+            itemStartSec: 0,
+            itemEndSec: 8,
+            contentEndSec: 4,
+            playheadSourceSec: null,
+            notes: [],
+            aroundSec: 4.02,
+            radiusSec: 0.1,
+            targets: targets(),
+        });
+        expect(candidates.some((entry) => entry.kind === "contentEnd")).toBe(false);
+    });
+
+    it("打开后：在半径内就是一个候选，且比网格更近时赢", () => {
+        const snap = withMidiSnapTargets(GRID, {
+            itemStartSec: 0,
+            itemEndSec: 8,
+            contentEndSec: 4.02,
+            playheadSourceSec: null,
+            notes: [],
+            targets: targets({ contentEnd: true }),
+            pxPerSec: 100,
+        });
+        // 4.02 离最近的格点（4.0）0.02、离内容末端 0 —— 内容末端赢。
+        expect(snap.snapSec(4.02)).toBeCloseTo(4.02, 9);
+        // 远离时退回网格。
+        expect(snap.snapSec(4.5)).toBeCloseTo(4.5, 9);
+    });
+
+    it("与片段末端同距离时，片段末端优先（放置事实更硬）", () => {
+        // 两者都在格点之外（4.03），探针在 4.04：距离相同，按优先级取片段末端。
+        const candidates = collectMidiSnapCandidates({
+            grid: GRID,
+            itemStartSec: 0,
+            itemEndSec: 4.03,
+            contentEndSec: 4.03,
+            playheadSourceSec: null,
+            notes: [],
+            aroundSec: 4.04,
+            radiusSec: 0.1,
+            targets: targets({ contentEnd: true }),
+        });
+        const hit = nearestMidiSnap(candidates, 4.04, 0.1);
+        expect(hit?.kind).toBe("itemEnd");
+    });
+});
+
 describe("collectMidiSnapCandidates", () => {
     it("网格 + 片段边界（默认开启的两类）", () => {
         const candidates = collectMidiSnapCandidates({
             grid: GRID,
             itemStartSec: 0,
             itemEndSec: 2.03,
+            contentEndSec: null,
             playheadSourceSec: 1,
             notes: [],
             aroundSec: 0.13,
@@ -69,6 +125,7 @@ describe("collectMidiSnapCandidates", () => {
             grid: GRID,
             itemStartSec: 0,
             itemEndSec: 2,
+            contentEndSec: null,
             playheadSourceSec: 1,
             notes: [note(0.5, 1.5)],
             aroundSec: 1,
@@ -84,6 +141,7 @@ describe("collectMidiSnapCandidates", () => {
             grid: GRID,
             itemStartSec: 0,
             itemEndSec: 4,
+            contentEndSec: null,
             playheadSourceSec: null,
             notes: [note(0.5, 1.5), note(9, 9.5)],
             aroundSec: 1,
@@ -143,6 +201,7 @@ describe("withMidiSnapTargets", () => {
     const decorated = withMidiSnapTargets(GRID, {
         itemStartSec: 0,
         itemEndSec: 1.03,
+        contentEndSec: null,
         playheadSourceSec: null,
         notes: [],
         targets: targets(),
@@ -168,6 +227,7 @@ describe("withMidiSnapTargets", () => {
         const far = withMidiSnapTargets(GRID, {
             itemStartSec: 0,
             itemEndSec: 100,
+            contentEndSec: null,
             playheadSourceSec: null,
             notes: [],
             targets: targets({ item: false }),
@@ -182,6 +242,7 @@ describe("withMidiSnapTargets", () => {
         const wide = withMidiSnapTargets(GRID, {
             itemStartSec: 0,
             itemEndSec: 1.2,
+            contentEndSec: null,
             playheadSourceSec: null,
             notes: [],
             targets: targets(),
@@ -195,6 +256,7 @@ describe("withMidiSnapTargets", () => {
         const gridOnly = withMidiSnapTargets(GRID, {
             itemStartSec: 0,
             itemEndSec: 1.03,
+            contentEndSec: null,
             playheadSourceSec: null,
             notes: [],
             targets: targets({ item: false }),

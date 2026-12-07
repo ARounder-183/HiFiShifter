@@ -17,7 +17,15 @@ import { MIDI_TAKE_LENGTH } from "../../../features/midiEditor/takeLength";
 import { commitTakeLength, type MidiCommandContext } from "./midiCommandActions";
 
 function note(startSec: number, endSec: number): MidiNote {
-    return { startSec, endSec, note: 60, velocity: 100, channel: 0, muted: false, releaseVelocity: 0 };
+    return {
+        startSec,
+        endSec,
+        note: 60,
+        velocity: 100,
+        channel: 0,
+        muted: false,
+        releaseVelocity: 0,
+    };
 }
 
 interface Harness {

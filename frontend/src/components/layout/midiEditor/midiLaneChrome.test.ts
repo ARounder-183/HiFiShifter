@@ -25,7 +25,10 @@ describe("laneSurface（画布里的值刻度）", () => {
         });
         expect(surface.labels.length).toBe(3);
         for (const label of surface.labels) {
-            expect(label.yPx).toBeCloseTo(midiLaneValueToY({ kind: "velocity" }, label.value, 96), 9);
+            expect(label.yPx).toBeCloseTo(
+                midiLaneValueToY({ kind: "velocity" }, label.value, 96),
+                9,
+            );
         }
     });
 
@@ -49,15 +52,15 @@ describe("laneSurface（画布里的值刻度）", () => {
     });
 
     it("低于 32 一个数字都不画（避免两行字压在一起）", () => {
-        expect(laneSurface({ widthPx: 400, heightPx: 24, source: { kind: "velocity" } }).labels).toEqual(
-            [],
-        );
+        expect(
+            laneSurface({ widthPx: 400, heightPx: 24, source: { kind: "velocity" } }).labels,
+        ).toEqual([]);
     });
 
     it("右对齐基线 = 画布宽 − 内缩（避开滚动条与边界）", () => {
-        expect(laneSurface({ widthPx: 640, heightPx: 96, source: { kind: "velocity" } }).labelRightPx).toBe(
-            640 - LANE_SCALE_INSET_PX,
-        );
+        expect(
+            laneSurface({ widthPx: 640, heightPx: 96, source: { kind: "velocity" } }).labelRightPx,
+        ).toBe(640 - LANE_SCALE_INSET_PX);
     });
 
     it("弯音与 CC 的刻度也走同一份投影", () => {

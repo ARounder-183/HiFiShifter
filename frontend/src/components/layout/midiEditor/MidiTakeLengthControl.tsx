@@ -82,12 +82,12 @@ export function MidiTakeLengthControl({
     const apply = React.useCallback(() => {
         commitTakeLength(draft);
         setOpen(false);
-    }, [commitTakeLength, draft]);
+    }, [commitTakeLength, draft, setOpen]);
 
     const toContent = React.useCallback(() => {
         commitTakeLength(contentEndSec);
         setOpen(false);
-    }, [commitTakeLength, contentEndSec]);
+    }, [commitTakeLength, contentEndSec, setOpen]);
 
     const atContent = Math.abs(takeLengthSec - contentEndSec) <= 1e-6;
 

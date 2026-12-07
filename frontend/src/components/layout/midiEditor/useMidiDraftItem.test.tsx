@@ -74,7 +74,12 @@ function Harness(props: {
     target: MidiTakeTarget;
     readSnapshot: () => MidiTakeSnapshot | null;
     bind: (clipId: string) => void;
-    readViewport?: () => { pxPerSec: number; rowHeightPx: number; scrollLeftPx: number; scrollTopPx: number } | null;
+    readViewport?: () => {
+        pxPerSec: number;
+        rowHeightPx: number;
+        scrollLeftPx: number;
+        scrollTopPx: number;
+    } | null;
 }) {
     const value = useMidiDraftItem({
         itemTarget: props.target,
@@ -142,7 +147,12 @@ describe("useMidiDraftItem.ensureItem", () => {
             bind: (clipId) => {
                 snapshot = { clipId } as MidiTakeSnapshot;
             },
-            readViewport: () => ({ pxPerSec: 96, rowHeightPx: 11, scrollLeftPx: 480, scrollTopPx: 96 }),
+            readViewport: () => ({
+                pxPerSec: 96,
+                rowHeightPx: 11,
+                scrollLeftPx: 480,
+                scrollTopPx: 96,
+            }),
         });
         await expect(value.ensureItem()).resolves.toBe("clip-seeded");
         // 新绑定在**绑定那一刻**就已经有视口缓存 ⇒ 会话层不会再中置音高。

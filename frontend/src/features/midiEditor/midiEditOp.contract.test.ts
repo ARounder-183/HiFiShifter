@@ -38,7 +38,12 @@ function allOps(): MidiEditOp[] {
         { type: "replace_notes", notes: [toBackendNote(note)] },
         {
             type: "set_expression",
-            expression: [toBackendExpression({ timeSec: 0, kind: { type: "pitch_bend", channel: 0, value: 0 } })],
+            expression: [
+                toBackendExpression({
+                    timeSec: 0,
+                    kind: { type: "pitch_bend", channel: 0, value: 0 },
+                }),
+            ],
         },
         { type: "set_length", lengthSec: 8 },
         { type: "set_name", name: "Verse" },
@@ -84,9 +89,13 @@ describe("MidiEditOp 的线上形状", () => {
             "muted",
             "release_velocity",
         ]);
-        expect(Object.keys(toBackendExpression({ timeSec: 1, kind: { type: "pitch_bend", channel: 0, value: 0 } }))).toEqual([
-            "time_sec",
-            "kind",
-        ]);
+        expect(
+            Object.keys(
+                toBackendExpression({
+                    timeSec: 1,
+                    kind: { type: "pitch_bend", channel: 0, value: 0 },
+                }),
+            ),
+        ).toEqual(["time_sec", "kind"]);
     });
 });

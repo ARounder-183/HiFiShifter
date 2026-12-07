@@ -906,8 +906,15 @@ export function zoomToFit(ctx: MidiCommandContext) {
  * 逐字相同。
  */
 export function commitTakeLength(ctx: MidiCommandContext, nextLengthSec: number) {
-    const { baseNotes, commitOps, draftTakeLengthSec, setDraftTakeLength, showNotice, snapshotRef, t } =
-        ctx;
+    const {
+        baseNotes,
+        commitOps,
+        draftTakeLengthSec,
+        setDraftTakeLength,
+        showNotice,
+        snapshotRef,
+        t,
+    } = ctx;
     const notes = baseNotes();
     const contentEnd = noteContentEndSec(notes);
     const currentEffective = resolveTakeLength({

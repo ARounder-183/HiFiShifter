@@ -166,10 +166,11 @@ export interface MidiEditorSettings {
      */
     previewFollowsChannelFilter: boolean;
     /**
-     * 吸附**目标集合**（网格 / 片段边界 / 播放头 / 音符）。
+     * 吸附**目标集合**（网格 / 片段边界 / 内容长度末端 / 播放头 / 音符）。
      *
      * 【为什么默认只开网格 + 片段边界】音符吸附在密集处会"到处吸"—— 用户想挪半格，
-     * 结果吸到了隔壁音符的尾巴。它存在，但默认关。
+     * 结果吸到了隔壁音符的尾巴；内容长度末端只对"内容比片段短"的 take 有意义。
+     * 两者都存在，但默认关。
      */
     snapTargets: MidiSnapTargets;
 }
@@ -334,6 +335,7 @@ function resolveSnapTargets(value: unknown, fallback: MidiSnapTargets): MidiSnap
     return {
         grid: bool(record.grid, fallback.grid),
         item: bool(record.item, fallback.item),
+        contentEnd: bool(record.contentEnd, fallback.contentEnd),
         playhead: bool(record.playhead, fallback.playhead),
         note: bool(record.note, fallback.note),
     };

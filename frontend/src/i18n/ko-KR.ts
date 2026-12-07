@@ -2525,7 +2525,7 @@ export const koKR = {
     midi_take_length_to_playhead: "재생 헤드에 맞추기",
     midi_take_length_short_notice: "내용 길이는 마지막 노트 끝보다 짧을 수 없습니다",
     midi_take_length_handle_hint: "드래그하여 내용 길이 조절",
-    midi_take_length_edit: "편집…",
+    midi_take_length_edit: "편집...",
     midi_take_length_content_hint: "내용 끝: {value}",
     midi_source_track_clip: "{track} / {clip}",
     midi_source_with_take: "{source} ({take})",
@@ -2681,6 +2681,7 @@ export const koKR = {
     midi_snap_targets: "스냅 대상",
     midi_snap_target_grid: "그리드",
     midi_snap_target_item: "아이템 경계",
+    midi_snap_target_content_end: "내용 길이 끝",
     midi_snap_target_playhead: "재생 헤드",
     midi_snap_target_note: "노트 끝",
     midi_quantize_strength_hint:

@@ -772,9 +772,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * 画布长度，画布长度要读目标）。与 earlyViewportRef 同一条做法：先给一个
      * 恒定读取器，视口就绪后把实现填进去。
      */
-    const captureViewportForDraftRef = React.useRef<(() => MidiEditorSessionViewport) | null>(
-        null,
-    );
+    const captureViewportForDraftRef = React.useRef<(() => MidiEditorSessionViewport) | null>(null);
 
     /** 新片段的默认名字（模板键 + 序号：五语言各自一份，不是硬编码 "MIDI 1"）。 */
     const nextDraftName = React.useCallback(
@@ -1438,6 +1436,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         noteLengthGrid,
         minLengthSec,
         midiSettings,
+        takeLengthSec,
         showNotice,
         longPressTimerRef,
         gestureRef,
