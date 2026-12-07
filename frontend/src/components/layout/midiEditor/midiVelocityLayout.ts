@@ -51,24 +51,38 @@ export interface VelocityBarRect {
 }
 
 /**
- * 计算当前视口下所有力度柱的矩形。
+ * 计算力度柱的矩形。
  *
  * @param notes 音符表（读取顺序即下标顺序）
  * @param view 当前视口（只用到 `pxPerSec` / `scrollLeftPx`）
+ * @param dpr 设备像素比（分组键是**物理**像素列）
+ * @param range 可见区间（CSS px，缺省 = 全宽）
+ *
+ * 【为什么要 range】柱几何是"全部音符"的函数，但**只有可见的那几十列**会被画出来、
+ * 被点中。5000 枚音符的 take 上，一次悬停要为空白的 4900 多列建 Map —— 而那些柱
+ * 一根都看不见。给定区间之后，输出规模由"屏幕宽度"而不是"工程长度"决定。
+ *
+ * 【为什么区间之外的**和弦**不会被拆开】分组的键是**起点像素列**：同一个和弦的所有
+ * 成员落在同一列（它们的 `startSec` 相同或只差亚像素），因此要么整组进、要么整组出。
  */
 export function velocityBarRects(
     notes: readonly VelocityNoteLike[],
     view: MidiViewport,
     dpr = 1,
+    range?: { readonly fromXPx: number; readonly toXPx: number },
 ): VelocityBarRect[] {
     const ratio = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
     const laneStepPhysical = Math.max(1, Math.round(ratio));
+    const fromXPx = range && Number.isFinite(range.fromXPx) ? range.fromXPx : -Infinity;
+    const toXPx = range && Number.isFinite(range.toXPx) ? range.toXPx : Infinity;
     /** 组键 = **物理像素列**；滚动时不会因为半格相位拆组。 */
     const groups = new Map<number, number[]>();
     for (let index = 0; index < notes.length; index += 1) {
         const note = notes[index]!;
         if (!Number.isFinite(note.startSec)) continue;
-        const column = Math.round(secToX(view, note.startSec) * ratio);
+        const x = secToX(view, note.startSec);
+        if (x < fromXPx || x > toXPx) continue;
+        const column = Math.round(x * ratio);
         const list = groups.get(column);
         if (list) list.push(index);
         else groups.set(column, [index]);
@@ -191,12 +205,19 @@ export function velocityBarAtColumnX(args: {
     readonly xPx: number;
     readonly tolerancePx: number;
     readonly dpr?: number;
+    /**
+     * 预先算好的柱几何（见 @@laneVelocityBars@@）。
+     *
+     * 【为什么要传进来】悬停 / 涂抹是 120Hz 路径，而柱几何是"一帧一份"的。
+     * 不传就每帧重算一次全部音符 —— 那正是这条路径上最大的浪费。
+     */
+    readonly rects?: readonly VelocityBarRect[];
 }): VelocityBarHit | null {
     if (!Number.isFinite(args.xPx)) return null;
     const tolerance = Math.max(1, Number.isFinite(args.tolerancePx) ? args.tolerancePx : 6);
     let best: VelocityBarRect | null = null;
     let bestDistance = Infinity;
-    for (const rect of velocityBarRects(args.notes, args.v, args.dpr)) {
+    for (const rect of args.rects ?? velocityBarRects(args.notes, args.v, args.dpr)) {
         const left = rect.x;
         const right = rect.x + rect.width;
         const distance =
@@ -228,13 +249,15 @@ export function velocityBarAtPoint(args: {
     readonly heightPx: number;
     readonly tolerancePx: number;
     readonly dpr?: number;
+    /** 预先算好的柱几何（见 @@velocityBarAtColumnX@@ 的同名字段）。 */
+    readonly rects?: readonly VelocityBarRect[];
 }): VelocityBarHit | null {
     if (!Number.isFinite(args.xPx) || !Number.isFinite(args.yPx)) return null;
     const tolerance = Math.max(1, Number.isFinite(args.tolerancePx) ? args.tolerancePx : 6);
     const heightPx = Math.max(1, Number.isFinite(args.heightPx) ? args.heightPx : 1);
     let best: VelocityBarRect | null = null;
     let bestDistance = Infinity;
-    for (const rect of velocityBarRects(args.notes, args.v, args.dpr)) {
+    for (const rect of args.rects ?? velocityBarRects(args.notes, args.v, args.dpr)) {
         const left = rect.x;
         const right = rect.x + rect.width;
         const dx = args.xPx < left ? left - args.xPx : args.xPx > right ? args.xPx - right : 0;
@@ -289,6 +312,8 @@ export function planVelocityBarEdit(args: {
     readonly tolerancePx: number;
     readonly selectedIndices: readonly number[];
     readonly dpr?: number;
+    /** 预先算好的柱几何（见 @@velocityBarAtColumnX@@ 的同名字段）。 */
+    readonly rects?: readonly VelocityBarRect[];
 }): VelocityBarEditPlan | null {
     // 双击也走**按点**命中：在柱子上方 20px 的空白里双击不该弹出"固定力度"。
     const hit = velocityBarAtPoint(args);

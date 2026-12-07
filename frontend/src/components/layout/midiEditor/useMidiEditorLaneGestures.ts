@@ -44,6 +44,8 @@ import { startPointerGesture, type GestureEndReason } from "../pianoRoll/gesture
 import { registerDragAbort } from "../../../utils/gestureFocusGuard";
 import type { MidiCursor } from "./midiCursor";
 import { planVelocityBarEdit, velocityBarAtPoint } from "./midiVelocityLayout";
+import { laneVelocityBars } from "./midiLaneProjection";
+import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
 import { applyStroke, snapExpressionTime, type MidiExpressionSource } from "./midiExpressionEdit";
 import {
     isMidiLaneGesture,
@@ -212,6 +214,30 @@ export function useMidiEditorLaneGestures(
             return draft && draft.laneId === spec.id ? draft.events : expressionEventsRef.current;
         },
         [expressionEventsRef],
+    );
+
+    /**
+     * 这一帧的力度柱几何（**带缓存**，见 `midiLaneProjection`）。
+     *
+     * 【为什么每个入口都要它】悬停 / 按下 / 涂抹 / 双击 / 右键是 120Hz 路径上的五条
+     * 入口，它们此前各自完整调用一次 `velocityBarRects`（遍历**全部**音符）。
+     * 柱几何是"一帧一份"的，传同一份进去之后命中与绘制看到的是同一个数组。
+     *
+     * 【为什么视口要补上画布尺寸】`readViewport()` 里的宽高可能是上一帧的；命中
+     * 必须与绘制用同一个宽度，否则可见区间会与画出来的柱子错开一截。
+     */
+    const velocityBarsFor = React.useCallback(
+        (notes: readonly MidiNote[], rect: DOMRect) =>
+            laneVelocityBars({
+                notes,
+                view: {
+                    ...readViewport(),
+                    viewportWidthPx: Math.max(1, Math.round(rect.width)),
+                    viewportHeightPx: Math.max(1, Math.round(rect.height)),
+                },
+                dpr: readDevicePixelRatio(),
+            }),
+        [readViewport],
     );
 
     /** 草稿的唯一读写入口：手势表不需要知道"草稿带 laneId"这件事。 */
@@ -394,6 +420,7 @@ export function useMidiEditorLaneGestures(
                     yPx: baseFields.lastY,
                     heightPx: baseFields.laneHeight,
                     tolerancePx: 6,
+                    rects: velocityBarsFor(base, rect),
                 });
                 if (hit == null) {
                     /*
@@ -517,6 +544,7 @@ export function useMidiEditorLaneGestures(
             selectAgainst,
             selectionRef,
             snapEnabled,
+            velocityBarsFor,
             writeExpressionDraft,
         ],
     );
@@ -556,6 +584,7 @@ export function useMidiEditorLaneGestures(
                     yPx: event.clientY - rect.top,
                     heightPx: Math.max(1, Math.round(rect.height)),
                     tolerancePx: 6,
+                    rects: velocityBarsFor(base, rect),
                 });
                 applyCursor(readonly || hit == null ? "default" : "ns-resize", event.currentTarget);
                 const note = hit == null ? undefined : base[hit.index];
@@ -574,21 +603,18 @@ export function useMidiEditorLaneGestures(
             applyCursor("default", event.currentTarget);
             const sec = xToSec(view, event.clientX - rect.left);
             const source: MidiExpressionSource = spec.source;
-            let found: MidiExpressionEvent | null = null;
-            for (const entry of expressionEventsRef.current) {
-                if (entry.timeSec > sec) break;
-                const entryChannel = "channel" in entry.kind ? entry.kind.channel : null;
-                if (spec.channel != null && entryChannel !== spec.channel) continue;
-                if (source.kind === "pitch_bend") {
-                    if (entry.kind.type !== "pitch_bend") continue;
-                } else if (
-                    entry.kind.type !== "control_change" ||
-                    entry.kind.controller !== source.controller
-                ) {
-                    continue;
-                }
-                found = entry;
-            }
+            /*
+             * 【二分，不是线性扫描】事件表按 `timeSec` 升序（`normalizeExpression` 与
+             * 内核的 `normalize()` 都排序）。旧实现从表头线性走到指针位置 —— 一条
+             * 几千个 CC 点的弯音曲线，每次悬停移动都要走完前面那一段。要的只是
+             * "最后一个 `timeSec <= 指针` 且匹配这条曲线的点"，那是二分。
+             */
+            const found = lastExpressionAtOrBefore({
+                events: expressionEventsRef.current,
+                sec,
+                source,
+                channel: spec.channel,
+            });
             if (!found) {
                 readout.hideHover();
                 return;
@@ -618,6 +644,7 @@ export function useMidiEditorLaneGestures(
             readout,
             t,
             tVars,
+            velocityBarsFor,
         ],
     );
 
@@ -651,6 +678,7 @@ export function useMidiEditorLaneGestures(
                     heightPx: Math.max(1, Math.round(rect.height)),
                     tolerancePx: 6,
                     selectedIndices: indicesOfHandles(base, selectionRef.current),
+                    rects: velocityBarsFor(base, rect),
                 });
                 if (!plan) return;
                 // 双击选区之外的柱 = "我要改的是这一根"；选区内的柱保留整段选区。
@@ -702,6 +730,7 @@ export function useMidiEditorLaneGestures(
             selectAgainst,
             selectionRef,
             snapEnabled,
+            velocityBarsFor,
         ],
     );
 
@@ -724,6 +753,7 @@ export function useMidiEditorLaneGestures(
                     yPx: y,
                     heightPx: Math.max(1, Math.round(rect.height)),
                     tolerancePx: 6,
+                    rects: velocityBarsFor(base, rect),
                 });
                 const note = hit ? base[hit.index] : undefined;
                 context = {
@@ -779,6 +809,7 @@ export function useMidiEditorLaneGestures(
             readViewport,
             setLaneMenu,
             snapEnabled,
+            velocityBarsFor,
             snapshotRef,
         ],
     );
@@ -846,4 +877,47 @@ function removePointAt(
     return events
         .filter((_entry, position) => position !== index)
         .map((entry) => toBackendExpression(entry));
+}
+
+/**
+ * 最后一个 `timeSec <= sec` 且属于这条曲线的控制器事件（二分）。
+ *
+ * 【为什么可以二分】事件表在**每一次**落地时都被排序：前端 `normalizeExpression`
+ * 与内核 `MidiTakeData::normalize()` 是同一条规则（按 `time_sec` 升序）。悬停只
+ * 需要"指针左边最近的那一个点"，那是 `upperBound - 1`。
+ *
+ * 【为什么通道过滤不能放进二分】过滤条件不是单调的（同一时刻可能有多条不同通道的
+ * 事件），因此从命中位置**往回**找第一条匹配的即可 —— 指针正下方的点通常就是它，
+ * 循环几乎总在第一轮退出。
+ */
+function lastExpressionAtOrBefore(args: {
+    readonly events: readonly MidiExpressionEvent[];
+    readonly sec: number;
+    readonly source: MidiExpressionSource;
+    readonly channel: number | null;
+}): MidiExpressionEvent | null {
+    const { channel, events, sec, source } = args;
+    if (!Number.isFinite(sec) || events.length === 0) return null;
+    let low = 0;
+    let high = events.length;
+    while (low < high) {
+        const mid = (low + high) >> 1;
+        if ((events[mid]?.timeSec ?? 0) <= sec) low = mid + 1;
+        else high = mid;
+    }
+    for (let index = low - 1; index >= 0; index -= 1) {
+        const entry = events[index]!;
+        const entryChannel = "channel" in entry.kind ? entry.kind.channel : null;
+        if (channel != null && entryChannel !== channel) continue;
+        if (source.kind === "pitch_bend") {
+            if (entry.kind.type !== "pitch_bend") continue;
+        } else if (
+            entry.kind.type !== "control_change" ||
+            entry.kind.controller !== source.controller
+        ) {
+            continue;
+        }
+        return entry;
+    }
+    return null;
 }

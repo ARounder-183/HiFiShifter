@@ -26,7 +26,8 @@ import { useCanvasLayer, type CanvasFrame } from "../shared/canvasLayer";
 import type { MidiNote } from "../../../features/midiEditor/types";
 import type { MidiEditorColors } from "./midiEditorColors";
 import type { MidiViewport } from "./midiViewport";
-import { velocityBarRects, velocityBarValue } from "./midiVelocityLayout";
+import { velocityBarValue } from "./midiVelocityLayout";
+import { laneVelocityBars } from "./midiLaneProjection";
 import { velocityValueToY } from "./midiLaneGeometry";
 import { drawLaneGrid } from "./midiLaneChrome";
 import type { TimelineTick } from "../timeline/runtime/buildTimelineTicks";
@@ -126,7 +127,8 @@ export function MidiVelocityLane({
              * 选择只改变**被选对象本身**的样式，不铺背景：这是"选择"这一概念的
              * 唯一表达，也是它为什么一眼就看得懂。
              */
-            for (const bar of velocityBarRects(notes, view, dpr)) {
+            // 与命中测试**同一份**几何（见 midiLaneProjection）：一帧算一次。
+            for (const bar of laneVelocityBars({ notes, view, dpr })) {
                 if (bar.x < -bar.width || bar.x > width) continue;
                 let muted = true;
                 let isSelected = false;
