@@ -435,29 +435,52 @@ export function planDrawNote(args: {
     };
 }
 
+/** 力度是 0..127 的整数（**0 合法**：note_off 用的是 release velocity）。 */
+function clampVelocity(value: number): number {
+    return Math.max(0, Math.min(127, Math.round(Number.isFinite(value) ? value : 0)));
+}
+
 /**
- * 力度改动。
+ * 一次力度改动：**位移**或**赋值**，二选一。
  *
- * `relative` = true 时按**相对增量**同步整组（保持原来的力度差），否则整组设为同值。
+ * 【为什么是联合而不是 `value` + `relative` 布尔】布尔让"相对"成为一个可选模式，
+ * 而它其实是力度柱拖动**唯一**正确的语义（抓取点不编码值，见 `midiLaneGeometry`
+ * 头注）。布尔形状下，默认值必然写成 `relative: false` —— 于是"覆盖"成了默认，
+ * "保持差值"成了需要按修饰键才能拿到的特例。联合把两件事变成两个类型：读代码的人
+ * 不可能把"批量覆盖"误当成"批量编辑"。
+ *
+ * 【为什么没有 `primaryIndex`】它唯一的用途是"用主音符算一个 delta 再分给全组"。
+ * 增量现在由手势层直接给出（从按下点量起），因此不再需要选一个锚点音符 ——
+ * 而"锚点"这个概念本身就是旧语义的残留：它让同一批音符的结果取决于你抓了哪一根。
+ */
+export type VelocityEdit =
+    | { readonly kind: "delta"; readonly delta: number }
+    | { readonly kind: "absolute"; readonly value: number };
+
+/**
+ * 力度改动：把 `indices` 指到的音符按同一次编辑写一遍。
+ *
+ * 增量模式（`delta`）：每一枚都加**同一个** `delta`，逐枚夹到 [0,127]。
+ * 因此 100 / 80 / 60 向下 15 得到 85 / 65 / 45（差值保持），而"全选往上推"
+ * 不会因为某一枚已经 127 就卡死其余（夹取发生在**逐枚**上）。
+ *
+ * 绝对模式（`absolute`）：每一枚都设成同一个值。这是"设为力度 0"这类**显式**
+ * 命令的形状，不是拖动。
  */
 export function planVelocity(args: {
     readonly base: readonly MidiNote[];
     readonly indices: readonly number[];
-    readonly primaryIndex: number;
-    readonly value: number;
-    readonly relative: boolean;
+    readonly edit: VelocityEdit;
 }): MidiNote[] {
     const indices = normalizeIndices(args.indices, args.base.length);
     if (indices.length === 0) return args.base.slice();
-    const target = Math.max(0, Math.min(127, Math.round(args.value)));
-    const primary = args.base[args.primaryIndex] ?? args.base[indices[0]!]!;
-    const delta = args.relative ? target - primary.velocity : 0;
     const selected = new Set(indices);
     return args.base.map((note, index) => {
         if (!selected.has(index)) return note;
-        const velocity = args.relative
-            ? Math.max(0, Math.min(127, Math.round(note.velocity + delta)))
-            : target;
+        const velocity =
+            args.edit.kind === "delta"
+                ? clampVelocity(note.velocity + args.edit.delta)
+                : clampVelocity(args.edit.value);
         return note.velocity === velocity ? note : { ...note, velocity };
     });
 }

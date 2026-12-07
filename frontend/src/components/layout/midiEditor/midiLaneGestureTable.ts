@@ -33,7 +33,8 @@ import { xToSec } from "./midiViewport";
 import { buildOpsForNextNotes, planVelocity } from "./midiEditorState";
 import { planVelocityRamp } from "./midiVelocityRamp";
 import { velocityBarAtColumnX } from "./midiVelocityLayout";
-import { velocityValueAtY } from "./midiLaneGeometry";
+import { velocityDeltaAtY, velocityFineDeltaAtY, velocityValueAtY } from "./midiLaneGeometry";
+import { formatSignedIntDelta, withDeltaText } from "../shared/deltaText";
 import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
 import { applyStroke, movePoint, removePoints, snapExpressionTime } from "./midiExpressionEdit";
 import { hitMidiExpressionPoint, midiLaneValueAtY } from "./midiLaneModel";
@@ -141,24 +142,49 @@ function commitVelocity(
     if (token) void ctx.flushCommit(token);
 }
 
-/** 力度：整组设为同一个值（按住精细调整时按相对增量）。 */
+/**
+ * 力度：整组按**同一个增量**移动。
+ *
+ * 【为什么不是"把指针高度当目标值"】柱身是一个 3px 宽、0..值 高的矩形，抓取点可以
+ * 落在其中任意高度 —— 那个高度不编码任何值。把指针高度当目标值意味着"按住柱子
+ * 中部"就等于"把力度改成一半"，于是按下的一瞬间值就跳了；多选时更糟：绝对映射
+ * 只有**一个**目标值，于是 100 / 80 / 60 被压成 50 / 50 / 50 —— 那不是批量编辑，
+ * 是批量覆盖。相对映射才有"一批增量"这种东西。
+ *
+ * 【为什么增量从 `startY` 量起】基准是按下点，不是上一帧。逐帧差分会在每一次移动
+ * 里丢掉累计量（读数永远只显示最后 1px 的位移），夹取还会产生棘轮：推到 127 再
+ * 拖回来时值回不到原处。从按下点量起，`draft` 每帧都是 `base + 总增量` 的函数 ——
+ * 拖回起点就精确回到原值。
+ *
+ * 【为什么读数显示音符的值而不是指针的值】相对拖拽里指针高度不对应任何值。
+ * 读数必须回答"我改成了多少、改了多少"：`力度 96 [+12]`。夹取之后"改了多少"
+ * 与指针位移会不同 —— 那时读数说真话（显示净位移），而不是重复一遍指针。
+ */
 function velocityMove(
     gesture: MidiLaneGestureOf<"velocity">,
     ctx: MidiLaneGestureContext,
     _point: MidiContentPoint,
     event: globalThis.PointerEvent,
 ): void {
-    const value = velocityValueAtY(event.clientY - gesture.laneTop, gesture.laneHeight);
-    ctx.draftRef.current = planVelocity({
+    const delta = isModifierActive(ctx.kbFineAdjust, event)
+        ? velocityFineDeltaAtY(gesture.startY, gesture.lastY)
+        : velocityDeltaAtY(gesture.startY, gesture.lastY, gesture.laneHeight);
+    const draft = planVelocity({
         base: gesture.base,
         indices: gesture.indices,
-        primaryIndex: gesture.primaryIndex,
-        value,
-        // 按住"精细调整"时按相对增量同步整组（保持力度差），否则整组设为同值。
-        relative: isModifierActive(ctx.kbFineAdjust, event),
+        edit: { kind: "delta", delta },
     });
+    ctx.draftRef.current = draft;
+    const before = gesture.base[gesture.primaryIndex];
+    const after = draft[gesture.primaryIndex];
     ctx.readout.showPointer(event, [
-        ctx.tVars("midi_velocity_value", { lane: ctx.t("midi_velocity_lane"), value }),
+        withDeltaText(
+            ctx.tVars("midi_velocity_value", {
+                lane: ctx.t("midi_velocity_lane"),
+                value: after ? Math.round(after.velocity) : 0,
+            }),
+            before && after ? formatSignedIntDelta(after.velocity - before.velocity) : null,
+        ),
     ]);
     ctx.repaint();
 }
@@ -172,7 +198,7 @@ function velocityRampMove(
 ): void {
     const view = ctx.readViewport();
     const fromValue = velocityValueAtY(gesture.startY, gesture.laneHeight);
-    const toValue = velocityValueAtY(event.clientY - gesture.laneTop, gesture.laneHeight);
+    const toValue = velocityValueAtY(gesture.lastY, gesture.laneHeight);
     ctx.draftRef.current = planVelocityRamp({
         notes: gesture.base,
         indices: gesture.indices,
@@ -199,7 +225,7 @@ function velocityPaintMove(
     event: globalThis.PointerEvent,
 ): void {
     const view = ctx.readViewport();
-    const value = velocityValueAtY(event.clientY - gesture.laneTop, gesture.laneHeight);
+    const value = velocityValueAtY(gesture.lastY, gesture.laneHeight);
     /*
      * 【为什么这里可以看列而不看点】涂抹的语义是"我按在空白里，横着扫过去"：扫到
      * 哪一列就刷哪一根柱，与指针高度无关。这是**唯一**允许按列命中的地方

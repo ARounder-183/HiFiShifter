@@ -120,8 +120,15 @@ export interface MidiGestureBase {
     readonly startLatch: MidiSnapLatch;
     /** 手势开始时的音符表（confirmed / pending 视图）。 */
     readonly base: readonly MidiNote[];
-    /** 力度 lane 用：lane 顶边在客户端坐标中的位置（其余手势为 0）。 */
-    readonly laneTop: number;
+    /**
+     * lane 的高度（力度手势把 y 位移换算成力度增量）。
+     *
+     * 【为什么只有高度，没有"顶边"】顶边曾经也在这里（`laneTop`），用途是把
+     * `event.clientY` 换算成"画布相对 y"。而 `startY` / `lastY` **本来就是**
+     * 画布相对坐标（按下与每次移动都算好了），顶边只是把同一件事再说一遍 ——
+     * 一个字段就是一条"两套坐标系"的裂缝：只要有一处忘了减它，指针与值就错开
+     * 一整个面板的高度。
+     */
     readonly laneHeight: number;
     /** 是否已越过 4px 阈值（手势期间由 move 升级）。 */
     dragging: boolean;

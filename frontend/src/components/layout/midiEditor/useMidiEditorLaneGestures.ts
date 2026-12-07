@@ -360,7 +360,6 @@ export function useMidiEditorLaneGestures(
                 originSelection: selectionRef.current,
                 startLatch: latchSnap({ grid, snapEnabled, noSnapModifier: false }),
                 base,
-                laneTop: rect.top,
                 laneHeight: rect.height,
                 dragging: true,
                 lastPoint: { sec: xToSec(view, x), pitch: 0 },

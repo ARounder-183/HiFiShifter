@@ -529,9 +529,7 @@ export async function setVelocityFixed(ctx: MidiCommandContext, value: number) {
     const next = planVelocity({
         base: baseNotes(),
         indices,
-        primaryIndex: indices[0]!,
-        value,
-        relative: false,
+        edit: { kind: "absolute", value },
     });
     await commitNotes(ctx, next, indices);
 }

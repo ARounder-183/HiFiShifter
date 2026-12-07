@@ -206,7 +206,6 @@ export function useMidiEditorCanvasHandlers(
                     noSnapModifier: isModifierActive(kbNoSnap, native),
                 }),
                 base,
-                laneTop: 0,
                 laneHeight: 0,
                 dragging: false,
                 lastPoint: point,

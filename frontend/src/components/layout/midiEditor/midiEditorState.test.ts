@@ -444,18 +444,49 @@ describe("擦除", () => {
     });
 });
 
+/*
+ * ★ 力度：**一个增量，逐枚夹取**（I105）。
+ *
+ * 三条断言对应三个用户能看见的差别：批量编辑保住差值、夹取不卡死别人、
+ * 绝对命令仍然是绝对。
+ */
 describe("力度", () => {
-    it("相对模式保持整组的力度差", () => {
-        const notes = [note({ velocity: 100 }), note({ velocity: 80 })];
+    it("增量模式保持整组的力度差（100/80/60 −15 → 85/65/45）", () => {
+        const notes = [note({ velocity: 100 }), note({ velocity: 80 }), note({ velocity: 60 })];
+        const next = planVelocity({
+            base: notes,
+            indices: [0, 1, 2],
+            edit: { kind: "delta", delta: -15 },
+        });
+        expect(next.map((entry) => entry.velocity)).toEqual([85, 65, 45]);
+    });
+
+    it("增量模式逐枚夹到 [0,127]：满值的那一枚停住，其余继续走", () => {
+        const notes = [note({ velocity: 127 }), note({ velocity: 100 })];
         const next = planVelocity({
             base: notes,
             indices: [0, 1],
-            primaryIndex: 0,
-            value: 110,
-            relative: true,
+            edit: { kind: "delta", delta: 20 },
         });
-        expect(next[0]!.velocity).toBe(110);
-        expect(next[1]!.velocity).toBe(90);
+        // 不是"整组一起停"（那会让 100 也停在 127 之前），而是各自夹取。
+        expect(next.map((entry) => entry.velocity)).toEqual([127, 120]);
+    });
+
+    it("增量模式向下夹到 0，且拖回来时回到原值（无棘轮）", () => {
+        const notes = [note({ velocity: 10 })];
+        const down = planVelocity({
+            base: notes,
+            indices: [0],
+            edit: { kind: "delta", delta: -50 },
+        });
+        expect(down[0]!.velocity).toBe(0);
+        // 增量永远从**按下点**量起，所以"拖回来"是 delta=0，而不是"从 0 再加 50"。
+        const back = planVelocity({
+            base: notes,
+            indices: [0],
+            edit: { kind: "delta", delta: 0 },
+        });
+        expect(back[0]!.velocity).toBe(10);
     });
 
     it("绝对模式整组设为同值", () => {
@@ -463,23 +494,32 @@ describe("力度", () => {
         const next = planVelocity({
             base: notes,
             indices: [0, 1],
-            primaryIndex: 0,
-            value: 40,
-            relative: false,
+            edit: { kind: "absolute", value: 40 },
         });
         expect(next.map((entry) => entry.velocity)).toEqual([40, 40]);
     });
 
-    it("夹到 0..127", () => {
-        const notes = [note({ velocity: 10 })];
+    it("绝对模式夹到 0..127 并取整", () => {
+        const notes = [note({ velocity: 10 }), note({ velocity: 10 })];
+        expect(
+            planVelocity({ base: notes, indices: [0], edit: { kind: "absolute", value: -50 } })[0]!
+                .velocity,
+        ).toBe(0);
+        expect(
+            planVelocity({ base: notes, indices: [1], edit: { kind: "absolute", value: 400 } })[1]!
+                .velocity,
+        ).toBe(127);
+    });
+
+    it("没动过的那一枚返回同一个对象引用（提交补丁据此最小化）", () => {
+        const notes = [note({ velocity: 100 }), note({ velocity: 80 })];
         const next = planVelocity({
             base: notes,
             indices: [0],
-            primaryIndex: 0,
-            value: -50,
-            relative: false,
+            edit: { kind: "delta", delta: 0 },
         });
-        expect(next[0]!.velocity).toBe(0);
+        expect(next[0]).toBe(notes[0]);
+        expect(next[1]).toBe(notes[1]);
     });
 });
 

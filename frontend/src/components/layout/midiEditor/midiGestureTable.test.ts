@@ -51,7 +51,6 @@ function gestureBase(base: readonly MidiNote[]): MidiGestureBase {
         originSelection: new Set(),
         startLatch: { grid: testGrid(0.25), enabled: true, noSnap: false },
         base,
-        laneTop: 0,
         laneHeight: 0,
         dragging: true,
         lastPoint: { sec: 0, pitch: 60 },
