@@ -36,6 +36,7 @@ import { buildScaleSegments, effectiveScaleAtSec } from "../../../utils/tempoMap
 import { scalePitchClassesAt as pitchClassesInSegments } from "../../../features/midiEditor/scaleTools";
 import { resolveTakeExtent } from "../../../features/midiEditor/takeExtent";
 import { resolveTakeLength } from "../../../features/midiEditor/takeLength";
+import { takeLengthFieldLabel } from "../../../features/midiEditor/takeLengthField";
 import { MIDI_DRAFT_ITEM_BARS } from "./midiItemTarget";
 import type { MidiPendingEditLike } from "./midiEditorTransaction";
 import { minNoteLengthSec } from "./midiEditorState";
@@ -65,6 +66,13 @@ export interface MidiEditorDerivedArgs {
     readonly notes: readonly MidiNote[];
     /** 已提交未确认的那一笔（画布长度要跟着它）。 */
     readonly pending: MidiPendingEditLike | null;
+    /**
+     * 草稿态的内容长度（源域秒）；`null` = 已经绑定了一条真实 take。
+     *
+     * 【为什么派生层要它】草稿没有快照，`snapshot.data.lengthSec` 读不到；
+     * 而"这条 take 有多长"在物化之前就必须是一个可显示、可编辑的数。
+     */
+    readonly draftTakeLengthSec: number | null;
     readonly bpm: number;
     readonly beatsPerBar: number;
     readonly tempoMap: TempoMap | null;
@@ -90,6 +98,8 @@ export interface MidiEditorDerivedArgs {
     readonly scaleHighlightMode: string;
     readonly primaryTimeUnit: TimeUnit;
     readonly secondaryTimeUnit: TimeUnitChoice;
+    /** 秒的后缀（已本地化，如 "秒" / "s"）。只有秒读数会用到它。 */
+    readonly takeLengthUnitSuffix: string;
     readonly keybindings: Readonly<Record<string, readonly Keybinding[]>>;
     readonly isDark: boolean;
 }
@@ -153,6 +163,14 @@ export interface MidiEditorDerived {
     /** 相对时长：零基点的时长格式化（淡化长度浮标用的是同一个）。 */
     readonly readoutDuration: (sec: number) => string;
     /**
+     * 内容长度字段的读数（带单位，见 `takeLengthField`）。
+     *
+     * 【为什么与 `readoutDuration` 分开】时长读数回答"这段有多长"，单位由上下文
+     * 决定；内容长度字段是一个**可编辑字段**，它必须让用户一眼看出自己填的是秒
+     * 还是小节。两者共用同一套格式化，只在"补不补后缀"上分叉。
+     */
+    readonly readoutTakeLength: (sec: number) => string;
+    /**
      * 免吸附修饰键的**主绑定**（`modifier.noteNoSnap`）。
      *
      * 【为什么它出现在派生层】工具条的吸附按钮要在"手势中按住它"时翻灰（I24），
@@ -167,6 +185,7 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
     const {
         bpm,
         beatsPerBar,
+        draftTakeLengthSec,
         isDark,
         keybindings,
         midiSettings,
@@ -178,6 +197,7 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         scaleHighlightMode,
         secondaryTimeUnit,
         snapshot,
+        takeLengthUnitSuffix,
         tempoMap,
         timelineSnap,
     } = args;
@@ -210,23 +230,25 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
     );
 
     /**
-     * take 的**原长**（内容长度 / 循环周期）。
+     * take 的**内容长度**（循环周期）。
      *
-     * 【为什么它不再是画布长度】原长是内容事实（"这份 take 有多长"），画布是
-     * 编辑事实（"用户能看到 / 能画到多远"）。把两者合成一个数，就是本轮要修的
-     * 那条硬墙：空 take 的原长只有 1 秒，于是用户画的第一枚音符被夹在 1 秒内 ——
-     * 而那个"1 秒"是一个尚未被创建的原长，不该有资格限制任何东西。
+     * 【为什么它不再是画布长度】内容长度是内容事实（"这份 take 有多长"），画布是
+     * 编辑事实（"用户能看到 / 能画到多远"）。把两者合成一个数，就是那条硬墙：
+     * 空 take 的内容长度只有 1 秒，于是用户画的第一枚音符被夹在 1 秒内 ——
+     * 而那个"1 秒"是一个尚未被创建的长度，不该有资格限制任何东西。
      *
-     * 这里走 `resolveTakeLength`，因此 pending 里的 `afterLengthSec`（原长拖动中）
-     * 在提交前就能被读到；内容变长时原长当场跟着长。
+     * 这里走 `resolveTakeLength`，因此 pending 里的 `afterLengthSec`（拖动中）
+     * 在提交前就能被读到；内容变长时长度当场跟着长。草稿态读本地状态
+     * （`draftTakeLengthSec`），因为它还没有快照。
      */
     const takeLengthSec = React.useMemo(
         () =>
             resolveTakeLength({
-                explicitLengthSec: pending?.afterLengthSec ?? snapshot?.data?.lengthSec ?? 0,
+                explicitLengthSec:
+                    draftTakeLengthSec ?? pending?.afterLengthSec ?? snapshot?.data?.lengthSec ?? 0,
                 notes: pending?.after ?? notes,
             }),
-        [notes, pending, snapshot],
+        [draftTakeLengthSec, notes, pending, snapshot],
     );
 
     /** take 自身的时间范围（首尾音符 + 原长）；`zoomToFit` 读它，不读画布。 */
@@ -418,6 +440,16 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         (sec: number) => formatDurationUnit(primaryTimeUnit, sec, timeContext),
         [primaryTimeUnit, timeContext],
     );
+    const readoutTakeLength = React.useCallback(
+        (sec: number) =>
+            takeLengthFieldLabel({
+                sec,
+                unit: primaryTimeUnit,
+                ctx: timeContext,
+                unitSuffix: takeLengthUnitSuffix,
+            }),
+        [primaryTimeUnit, takeLengthUnitSuffix, timeContext],
+    );
 
     /*
      * 免吸附修饰键的主绑定：与 `isNoSnapEvent` 读同一条（`modifier.noteNoSnap`），
@@ -460,6 +492,7 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         timeContext,
         readoutPosition,
         readoutDuration,
+        readoutTakeLength,
         snapModifierKeybinding,
         shortcutLabels,
     };

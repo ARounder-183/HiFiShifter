@@ -2454,6 +2454,7 @@ export const zhTW = {
     midi_editor_source: "來源",
     midi_editor_source_empty: "沒有可編輯的 MIDI 片段",
     midi_take_length: "原長",
+    midi_take_length_unit_suffix: "秒",
     midi_take_length_hint: "原長是這條 take 的內容長度與循環週期；它不改變片段在時間軸上的長度",
     midi_take_length_needs_clip: "原長需要一條已存在的 MIDI 片段才能修改",
     midi_take_length_editor_title: "編輯 MIDI 原長",

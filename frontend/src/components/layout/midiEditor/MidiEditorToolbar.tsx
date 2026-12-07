@@ -485,15 +485,16 @@ export function MidiEditorToolbar({
                 </ToolbarSlot>
 
                 {/*
-                 * 原长（take 的内容长度 / 循环周期）：与默认长度同档让位 —— 两者
-                 * 都是"时间值"字段，一起走一起留，用户不会看到半排时值字段。
-                 * 窄面板下仍可从「⋯」里的原长命令收口。
+                 * 内容长度（take 的内容总长 / 循环周期）：与默认长度同档让位 ——
+                 * 两者都是"时间值"字段，一起走一起留，用户不会看到半排时值字段。
+                 * 窄面板下仍可从「⋯」里的内容长度子菜单进入。
                  */}
                 <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.noteLength} tier={tier}>
                     <MidiTakeLengthControl
                         toolbar={toolbar}
                         contentEndSec={contentEndSec}
-                        writable={shell.itemTarget.kind === "take" && shell.itemTarget.writable}
+                        /* 草稿也能写：它改的是本地草稿长度，物化时成为新片段的长度。 */
+                        writable={shell.itemTarget.writable}
                     />
                 </ToolbarSlot>
 

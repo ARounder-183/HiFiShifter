@@ -169,13 +169,22 @@ export interface MidiCommandContext {
     /** 片段源域边界（plan* 的唯一入参）。 */
     readonly editBounds: MidiItemBounds;
     /**
-     * take 的**原长**（内容长度 / 循环周期，源域秒）。
+     * take 的**内容长度**（循环周期，源域秒）。
      *
-     * 【为什么命令层要读它】"收口到内容"与"原长设为选中末端"都在这里算；
+     * 【为什么命令层要读它】"收口到内容"与"内容长度设为选中末端"都在这里算；
      * 而且它已经包含了 pending 的 `afterLengthSec`，所以拖动中的读数与命令
      * 读到的是同一个数。
      */
     readonly takeLengthSec: number;
+    /**
+     * 草稿态的内容长度；`null` = 已经绑定了一条真实 take。
+     *
+     * 【为什么命令层要它】草稿没有快照、也没有 IPC 可发，但"这条 take 有多长"
+     * 在物化之前就必须可编辑 —— 否则用户在空编辑器里拖末端会什么都没发生。
+     */
+    readonly draftTakeLengthSec: number | null;
+    /** 改草稿的内容长度（只写本地状态，不碰 IPC）。 */
+    readonly setDraftTakeLength: (sec: number) => void;
     /** 按段音阶（量化到音阶用）。 */
     readonly scaleSegments: readonly MidiScaleSegment[];
     /** take 的音乐 BPM（SMF 往返的 fallback）。 */
@@ -877,36 +886,47 @@ export function zoomToFit(ctx: MidiCommandContext) {
 }
 
 /**
- * 原长的**唯一写路径**。
+ * 内容长度的**唯一写路径**。
  *
- * 工具条字段、标尺手柄、信息对话框、菜单命令都调用这一个函数；没有任何第二处
- * 拼 `set_length` 补丁。这既是"原长只有一个写入口"的实现，也是它的理由：
+ * 工具条字段、标尺手柄、溢出菜单、右键菜单都调用这一个函数；没有任何第二处
+ * 拼 `set_length` 补丁。这既是"内容长度只有一个写入口"的实现，也是它的理由：
  * 两处各自拼补丁，迟早会有一处忘记走 `resolveTakeLength`，于是用户看到
- * "我把原长拖到 2 秒，它自己弹回 12 秒"（被内容末端抬高）却没有任何提示。
+ * "我把内容长度拖到 2 秒，它自己弹回 12 秒"（被内容末端抬高）却没有任何提示。
  *
  * 【为什么提交前先夹一次】夹取是**同一份算术**（`resolveTakeLength`），
  * 与后端 `normalize()` 逐字同构。前端先夹，用户看到的光标位置就是他松手后
  * 得到的位置；后端再夹一次是幂等的。
+ *
+ * 【为什么"先解释、再判无变化"】旧实现先比"夹完的值 == 当前值"就早退，于是
+ * **缩短到内容末端之下**这条最常见的误操作既不写、也不提示 —— 用户拖到 2 秒，
+ * 松手弹回 12 秒，一句话都没有。现在先说清"它不能更短"，再判"这一改有没有意义"。
+ *
+ * 【草稿态没有 IPC】空编辑器里内容长度是一个纯本地状态（物化时成为新片段长度），
+ * 因此这里只 `setDraftTakeLength`。它同样走 `resolveTakeLength`，语义与真 take
+ * 逐字相同。
  */
 export function commitTakeLength(ctx: MidiCommandContext, nextLengthSec: number) {
-    const { baseNotes, commitOps, showNotice, snapshotRef, t } = ctx;
-    const current = snapshotRef.current;
-    if (!current) return;
+    const { baseNotes, commitOps, draftTakeLengthSec, setDraftTakeLength, showNotice, snapshotRef, t } =
+        ctx;
     const notes = baseNotes();
     const contentEnd = noteContentEndSec(notes);
-    const length = resolveTakeLength({ explicitLengthSec: nextLengthSec, notes });
-    if (Math.abs(length - current.data.lengthSec) < 1e-9) return;
-    /*
-     * 收短到内容末端之下：明说一次，不静默越界。
-     *
-     * 【为什么是 notice 而不是拒绝】用户拖到了 2 秒，而内容到 12 秒 —— 结果
-     * 一定是 12 秒（否则 12 秒的音符会落在循环之外，永远听不到）。与其让手柄
-     * 停在 2 秒却什么都不发生，不如把它拖到 12 秒并告诉用户为什么。
-     */
-    if (nextLengthSec < contentEnd - 1e-6) {
-        showNotice(t("midi_take_length_short_notice"));
+    const currentEffective = resolveTakeLength({
+        explicitLengthSec: draftTakeLengthSec ?? snapshotRef.current?.data?.lengthSec ?? 0,
+        notes,
+    });
+    const resolved = resolveTakeLength({ explicitLengthSec: nextLengthSec, notes });
+
+    // ① 先解释"为什么它不会变成你要的那个数"。
+    if (nextLengthSec < contentEnd - 1e-6) showNotice(t("midi_take_length_short_notice"));
+
+    // ② 再判"这一改有没有意义"。
+    if (Math.abs(resolved - currentEffective) < 1e-9) return;
+
+    if (draftTakeLengthSec != null) {
+        setDraftTakeLength(resolved);
+        return;
     }
-    void commitOps([{ type: "set_length", lengthSec: length }]);
+    void commitOps([{ type: "set_length", lengthSec: resolved }]);
 }
 
 /** 原长收口到内容末端（删掉尾部音符之后的一键整理）。 */

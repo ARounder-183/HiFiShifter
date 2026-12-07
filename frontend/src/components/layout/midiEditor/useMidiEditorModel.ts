@@ -544,10 +544,26 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * 【为什么是 4 小节而不是 4 秒】DAW 的默认新片段是"几个小节"——用户下一步
      * 一定是画音符，而音符按小节思考。4 秒在 60 BPM 下是 4 拍、在 180 BPM 下是 12 拍。
      */
-    const draftLengthSec = React.useMemo(
+    const draftLengthDefaultSec = React.useMemo(
         () => midiDraftLengthSec(midiBarSec(bpm, beatsPerBar)),
         [bpm, beatsPerBar],
     );
+    /**
+     * 用户显式改过的草稿长度（`null` = 还没改过，跟默认值走）。
+     *
+     * 【为什么草稿要有**自己的**长度】空编辑器里"这条 take 多长"是一个真实问题：
+     * 用户先想好 8 小节再画，与画完再收口，是两种工作方式。此前草稿的长度是
+     * 常量，工具条字段在草稿态直接禁用 —— 用户能看见一个 `0.050`，改不动。
+     *
+     * 【为什么覆盖值不跟着 BPM 变】它是用户**说过**的一个数（"我要 8 秒"），
+     * 不是一个按拍算出来的默认值。跟着 BPM 走会让"我设了 8 秒"在改速之后变成
+     * 别的数，而那个数用户从没输入过。
+     */
+    const [draftLengthOverrideSec, setDraftLengthOverrideSec] = React.useState<number | null>(null);
+    const draftLengthSec = draftLengthOverrideSec ?? draftLengthDefaultSec;
+    const setDraftTakeLength = React.useCallback((sec: number) => {
+        setDraftLengthOverrideSec(sec);
+    }, []);
 
     /**
      * 编辑器当前作用于哪一段（**片段边界的唯一真值**，见 `midiItemTarget`）。
@@ -580,6 +596,16 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         ],
     );
 
+    /*
+     * 物化之后草稿长度使命结束：覆盖值复位成默认值。
+     *
+     * 【为什么必须复位】否则"我上次在空编辑器里设的 8 秒"会悄悄变成下一条新片段
+     * 的默认长度 —— 一个用户没有在这一刻做出的选择。
+     */
+    React.useEffect(() => {
+        if (itemTarget.kind === "take") setDraftLengthOverrideSec(null);
+    }, [itemTarget.kind]);
+
     /**
      * 工程内容的末端（工程秒）：所有片段 `startSec + lengthSec` 的最大值。
      *
@@ -607,6 +633,9 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         snapshot,
         notes,
         pending,
+        // 草稿态的长度是**本地**事实（还没有 take），其余情况读快照 / pending。
+        draftTakeLengthSec: itemTarget.kind === "draft" ? draftLengthSec : null,
+        takeLengthUnitSuffix: t("midi_take_length_unit_suffix"),
         bpm,
         beatsPerBar,
         tempoMap,
@@ -642,6 +671,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         timeContext,
         readoutPosition,
         readoutDuration,
+        readoutTakeLength,
         snapModifierKeybinding,
         shortcutLabels,
     } = derived;
@@ -1223,6 +1253,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         itemWindow: itemTarget.itemWindow,
         editBounds,
         takeLengthSec,
+        draftTakeLengthSec: itemTarget.kind === "draft" ? draftLengthSec : null,
+        setDraftTakeLength,
         scaleSegments,
         editorBpm,
         snapEnabled,
@@ -1808,6 +1840,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         readout,
         readoutPosition,
         readoutDuration,
+        readoutTakeLength,
         // 交互
         onCanvasPointerDown,
         onCanvasPointerMove,

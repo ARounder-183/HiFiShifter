@@ -156,6 +156,8 @@ export const MIDI_FACADE_FIELDS = {
         "openDialog",
         "readoutPosition",
         "readoutDuration",
+        // 内容长度字段的读数（带单位，见 takeLengthField）。
+        "readoutTakeLength",
         "noteClipboard",
         "takeDiff",
         "selectedNotes",

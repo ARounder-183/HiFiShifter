@@ -2551,6 +2551,7 @@ export const jaJP = {
     midi_editor_source: "ソース",
     midi_editor_source_empty: "編集できる MIDI クリップがありません",
     midi_take_length: "元の長さ",
+    midi_take_length_unit_suffix: "秒",
     midi_take_length_hint:
         "元の長さはこのテイクの内容長とループ周期です。タイムライン上のアイテム長は変わりません",
     midi_take_length_needs_clip: "元の長さは MIDI クリップが存在してから編集できます",

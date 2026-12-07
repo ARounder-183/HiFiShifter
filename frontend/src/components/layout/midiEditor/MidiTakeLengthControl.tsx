@@ -76,7 +76,7 @@ export function MidiTakeLengthControl({
             <span className="hs-type-muted">{t("midi_take_length")}:</span>
             <PanelToolbarTextButton
                 label={readoutDuration(takeLengthSec)}
-                tooltip={writable ? t("midi_take_length_hint") : t("midi_take_length_needs_clip")}
+                tooltip={writable ? t("midi_take_length_hint") : t("midi_fail_take_readonly")}
                 onClick={openEditor}
                 className={writable ? undefined : "pointer-events-none opacity-40"}
             />
