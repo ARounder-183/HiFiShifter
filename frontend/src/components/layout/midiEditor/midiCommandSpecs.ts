@@ -96,6 +96,7 @@ import {
     showAllChannels,
     takeLengthFromSelection,
     takeLengthToContent,
+    takeLengthToPlayhead,
     zoomToFit,
     zoomToSelection,
     type MidiCommandContext,
@@ -323,6 +324,7 @@ export type MidiEditCommand =
     | "fitPitchRange"
     | "takeLengthToContent"
     | "takeLengthFromSelection"
+    | "takeLengthToPlayhead"
     | "toggleGhosts"
     | "hideUnselectedChannels"
     | "showAllChannels"
@@ -993,6 +995,16 @@ export const MIDI_COMMANDS = {
         visible: writeOnly,
         disabled: noSelection,
         run: (ctx) => takeLengthFromSelection(ctx),
+    },
+    takeLengthToPlayhead: {
+        group: "view",
+        labelKey: "midi_take_length_to_playhead",
+        surfaces: ["emptyMenu"],
+        submenu: "view",
+        visible: writeOnly,
+        // 播放头不在片段里时没有"哪一秒"可言。
+        disabled: (state) => !state.playheadInClip,
+        run: (ctx) => takeLengthToPlayhead(ctx),
     },
     toggleGhosts: {
         group: "view",

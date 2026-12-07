@@ -212,6 +212,12 @@ export function MidiEditorToolbar({
     const { runCommand, patchPreview, setLaneVisible, locateClipStart, openDialog } = toolbar;
 
     /*
+     * 内容长度编辑器的开关提到这一层：窄面板下字段本身会让位（档位 ≥ 6），
+     * 而「⋯」里的「内容长度 ▸ 编辑…」必须打开**同一个**编辑器。
+     */
+    const [takeLengthEditorOpen, setTakeLengthEditorOpen] = React.useState(false);
+
+    /*
      * 「⋯」的内容 = 被收走的六个控件各自的**菜单形态**（不是它们的第二份命令清单）。
      *
      * 【为什么依赖数组只列真正读到的字段】旧实现把整个 `model` 放进依赖，
@@ -248,6 +254,42 @@ export function MidiEditorToolbar({
                     checked: noteLength === value,
                     onSelect: () => patchMidiSettings({ noteLength: value }),
                 })),
+            },
+            /*
+             * 内容长度：字段在档位 6 让位，这里必须仍然可达（I83）。
+             *
+             * 【为什么是子菜单而不是三条平铺项】前三条是"把长度对齐到某个东西"，
+             * 最后一条是"我要自己填一个数"—— 它们是同一个量的四种操作，平铺会把
+             * 「⋯」拉长到需要滚动。
+             */
+            {
+                key: "take-length",
+                label: t("midi_take_length"),
+                items: [
+                    {
+                        key: "take-length-to-content",
+                        label: t("midi_take_length_to_content"),
+                        onSelect: () => runCommand("takeLengthToContent"),
+                    },
+                    {
+                        key: "take-length-from-selection",
+                        label: t("midi_take_length_from_selection"),
+                        disabled: toolbar.selectedCount === 0,
+                        onSelect: () => runCommand("takeLengthFromSelection"),
+                    },
+                    {
+                        key: "take-length-to-playhead",
+                        label: t("midi_take_length_to_playhead"),
+                        onSelect: () => runCommand("takeLengthToPlayhead"),
+                    },
+                    {
+                        key: "take-length-edit",
+                        label: t("midi_take_length_edit"),
+                        separatorBefore: true,
+                        disabled: !shell.itemTarget.writable,
+                        onSelect: () => setTakeLengthEditorOpen(true),
+                    },
+                ],
             },
             {
                 key: "snap",
@@ -336,7 +378,9 @@ export function MidiEditorToolbar({
         previewEnabled,
         runCommand,
         setLaneVisible,
+        shell.itemTarget.writable,
         t,
+        toolbar.selectedCount,
     ]);
 
     return (
@@ -495,6 +539,8 @@ export function MidiEditorToolbar({
                         contentEndSec={contentEndSec}
                         /* 草稿也能写：它改的是本地草稿长度，物化时成为新片段的长度。 */
                         writable={shell.itemTarget.writable}
+                        open={takeLengthEditorOpen}
+                        onOpenChange={setTakeLengthEditorOpen}
                     />
                 </ToolbarSlot>
 

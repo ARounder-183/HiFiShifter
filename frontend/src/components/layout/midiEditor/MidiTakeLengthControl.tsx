@@ -35,11 +35,22 @@ export function MidiTakeLengthControl({
     toolbar,
     contentEndSec,
     writable,
+    open: controlledOpen,
+    onOpenChange,
 }: {
     /** 工具条窗口（内容长度读数 + 唯一写入口）。 */
     toolbar: MidiToolbarModel;
     /** 内容末端（源域秒）：小编辑器里「贴合内容」的目标值。 */
     contentEndSec: number;
+    /**
+     * 受控打开（缺省 = 自己管）。
+     *
+     * 【为什么需要】窄面板里字段本身让位了，「⋯」的「内容长度 ▸ 编辑…」必须能
+     * 打开**同一个**编辑器 —— 而不是再造一个。菜单在工具条那一层，编辑器在这里，
+     * 所以把"开着没有"提到工具条上。
+     */
+    open?: boolean;
+    onOpenChange?: (next: boolean) => void;
     /**
      * 现在能不能写。
      *
@@ -50,14 +61,23 @@ export function MidiTakeLengthControl({
 }) {
     const { t, tVars, primaryTimeUnit, readoutTakeLength, takeLengthSec, commitTakeLength } =
         toolbar;
-    const [open, setOpen] = React.useState(false);
+    const [localOpen, setLocalOpen] = React.useState(false);
+    const open = controlledOpen ?? localOpen;
+    const setOpen = onOpenChange ?? setLocalOpen;
     const [draft, setDraft] = React.useState(takeLengthSec);
+
+    /*
+     * 每次打开都从**当前值**开始：编辑器里预填的必须是屏幕上那个数，而不是上一次
+     * 打开时留下的草稿。受控路径（菜单）也要走这里 —— 它没有自己的预填逻辑。
+     */
+    React.useEffect(() => {
+        if (open) setDraft(takeLengthSec);
+    }, [open, takeLengthSec]);
 
     const openEditor = React.useCallback(() => {
         if (!writable) return;
-        setDraft(takeLengthSec);
         setOpen(true);
-    }, [takeLengthSec, writable]);
+    }, [setOpen, writable]);
 
     const apply = React.useCallback(() => {
         commitTakeLength(draft);

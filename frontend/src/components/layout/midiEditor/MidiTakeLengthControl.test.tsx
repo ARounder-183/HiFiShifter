@@ -63,7 +63,11 @@ function makeToolbar(overrides: Partial<Record<string, unknown>> = {}): MidiTool
     return base as unknown as MidiToolbarModel;
 }
 
-async function mount(toolbar: MidiToolbarModel, writable = true): Promise<void> {
+async function mount(
+    toolbar: MidiToolbarModel,
+    writable = true,
+    controlled?: { open: boolean; onOpenChange: (next: boolean) => void },
+): Promise<void> {
     await act(async () => {
         root.render(
             <Provider store={store}>
@@ -73,6 +77,8 @@ async function mount(toolbar: MidiToolbarModel, writable = true): Promise<void> 
                             toolbar={toolbar}
                             contentEndSec={2}
                             writable={writable}
+                            open={controlled?.open}
+                            onOpenChange={controlled?.onOpenChange}
                         />
                     </I18nProvider>
                 </AppThemeProvider>
@@ -108,6 +114,12 @@ describe("MidiTakeLengthControl", () => {
         // 解释（分号 / 句号连成两句）不得出现在弹层里。
         expect(dialog).not.toContain("；");
         expect(dialog).not.toContain("loop period");
+    });
+
+    it("受控打开：「⋯」的「编辑…」用的是同一个编辑器", async () => {
+        // 窄面板里字段本身让位（档位 ≥ 6），菜单必须能打开它 —— 而不是造第二个。
+        await mount(makeToolbar(), true, { open: true, onOpenChange: () => undefined });
+        expect(document.body.textContent ?? "").toContain(enUS.midi_take_length_editor_title);
     });
 
     it("不可写时按钮不打开编辑器，tooltip 说明原因", async () => {

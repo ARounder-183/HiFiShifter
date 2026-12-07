@@ -2778,6 +2778,21 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         expect(control).not.toContain("readoutDuration(");
     });
 
+    it("G-TAKE-LENGTH-REACHABLE：窄面板下内容长度仍可达", () => {
+        /*
+         * 字段本身在让位档位 6 就消失（与"默认长度"同档）。如果「⋯」里没有它，
+         * 窄面板下这个数就**完全不可达** —— 用户能看到标尺上的线，却改不动。
+         */
+        const toolbar = stripSourceComments(midiSource("MidiEditorToolbar.tsx"));
+        expect(toolbar).toContain('key: "take-length"');
+        expect(toolbar).toContain("midi_take_length_to_content");
+        expect(toolbar).toContain("midi_take_length_to_playhead");
+        // 「编辑…」打开的是同一个受控编辑器（不是第二份实现）。
+        expect(toolbar).toContain("midi_take_length_edit");
+        expect(toolbar).toContain("setTakeLengthEditorOpen(true)");
+        expect(toolbar).toContain("onOpenChange={setTakeLengthEditorOpen}");
+    });
+
     it("G-INFO-READONLY：信息对话框只读", () => {
         /*
          * 整张表 13 行全是"这条 take 是什么"的事实，只有"内容长度"一行曾经是

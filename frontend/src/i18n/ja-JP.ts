@@ -2558,6 +2558,7 @@ export const jaJP = {
     midi_take_length_to_playhead: "再生ヘッドに合わせる",
     midi_take_length_short_notice: "内容の長さは最後のノートの末尾より短くできません",
     midi_take_length_handle_hint: "ドラッグで内容の長さを変更",
+    midi_take_length_edit: "編集…",
     midi_take_length_content_hint: "内容の末尾：{value}",
     midi_source_track_clip: "{track} / {clip}",
     midi_source_with_take: "{source}（{take}）",

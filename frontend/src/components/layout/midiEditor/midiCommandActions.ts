@@ -934,6 +934,21 @@ export function takeLengthToContent(ctx: MidiCommandContext) {
     commitTakeLength(ctx, noteContentEndSec(ctx.baseNotes()));
 }
 
+/**
+ * 内容长度对齐到播放头。
+ *
+ * 【为什么与标尺手柄右键的"对齐到播放头"是同一条命令】两者都是"把这条 take 的
+ * 内容长度落在播放头所在的那一秒"。手柄那条写在组件里（它有自己的菜单），菜单栏
+ * 这条走命令层 —— 但落点算术只有一个：`projectToSource` + `commitTakeLength`。
+ */
+export function takeLengthToPlayhead(ctx: MidiCommandContext) {
+    const { clip, playheadSecRef } = ctx;
+    if (!clip) return;
+    const source = projectToSource(clip, playheadSecRef.current);
+    if (source == null || source <= 0) return;
+    commitTakeLength(ctx, source);
+}
+
 /** 内容长度设为选中音符的末端（用一段内容决定循环长度）。 */
 export function takeLengthFromSelection(ctx: MidiCommandContext) {
     const { baseNotes, selectedIndices } = ctx;

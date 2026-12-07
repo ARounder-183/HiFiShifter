@@ -2457,6 +2457,7 @@ export const zhCN = {
     midi_take_length_to_playhead: "对齐到播放头",
     midi_take_length_short_notice: "内容长度不能短于最后一个音符的末端",
     midi_take_length_handle_hint: "拖动调整内容长度",
+    midi_take_length_edit: "编辑…",
     midi_take_length_content_hint: "内容末端：{value}",
     midi_source_track_clip: "{track} / {clip}",
     midi_source_with_take: "{source}（{take}）",
