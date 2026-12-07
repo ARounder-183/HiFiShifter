@@ -49,6 +49,7 @@ import { createWriteSequence, type MidiPendingEdit } from "./midiEditorTransacti
 import type { MidiNoteHandle } from "./midiNoteIdentity";
 import { remapHandles } from "./midiNoteIdentity";
 import { readMidiSession, writeMidiSession } from "./midiEditorSessionCache";
+import { classifyMidiWriteFailure, midiWriteFailureMessage } from "./writeFailure";
 
 /** 时间轴刷新节流：一次手势的提交只需要刷一次时间轴。 */
 const TIMELINE_REFRESH_INTERVAL_MS = 250;
@@ -576,9 +577,24 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
                 // 【过期回包整体丢弃】撤销 / 重做 / 换绑定都会推进 writeSeq。
                 if (!writeSeqRef.current.isCurrent(token.writeSeq)) return false;
                 if (result && result.ok === false) {
+                    const failureText = String(result.error ?? "");
                     const fresh = result.snapshot
                         ? normalizeMidiTakeSnapshot(result.snapshot)
                         : null;
+                    const failure = classifyMidiWriteFailure(failureText, fresh != null);
+                    /*
+                     * 【不可重试的失败必须可见】旧实现在这里只做"丢弃 + 静默重读"：
+                     * 于是内容长度写不进去（补丁键名对不上）这件事，用户点了确定
+                     * 之后什么都不会发生。现在按分类分流：fatal 一定上屏。
+                     */
+                    if (failure === "fatal") {
+                        setPendingEdit(null);
+                        showError(midiWriteFailureMessage(failureText, t), failureText);
+                        if (fresh) applySnapshot(fresh, { keepKeys: new Set<MidiNoteHandle>() });
+                        else await refreshTake({ silent: true });
+                        refreshTimeline();
+                        return false;
+                    }
                     if (!fresh) {
                         setPendingEdit(null);
                         await refreshTake({ silent: true });
@@ -663,6 +679,7 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
             rememberEcho,
             reportFailure,
             setPendingEdit,
+            showError,
             showNotice,
             t,
             takeId,

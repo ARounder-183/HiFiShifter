@@ -2354,30 +2354,38 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                  * `get_midi_take` **同形**的快照：前端直接 applySnapshot 并提示
                  * "内容已在别处改变，已重新载入"，而不是看到一句 BackendInvokeError。
                  */
+                /*
+                 * 【任何失败都回一份快照】前端按"回包里有没有 snapshot"决定
+                 * 下一步：有快照 = 内容变了，可以把这笔编辑重基上去；没有快照 =
+                 * 只能报错。旧实现只在冲突时回快照，其余失败变成一句
+                 * BackendInvokeError —— 前端连"这是非法补丁"都分不出来。
+                 */
+                let failure_value = |error: String| {
+                    let mut fresh = base.clone();
+                    fresh.normalize();
+                    fresh.refresh_hash();
+                    let round_trip = crate::host::reaper::expression_round_trip(&fresh);
+                    let snapshot = hifishifter_kernel::state::MidiTakeSnapshot {
+                        clip_id: clip_id.to_owned(),
+                        take_id: resolved_take.clone(),
+                        pitch_source: fresh.pitch_source,
+                        pitch_source_notes: fresh.pitch_source_notes().unwrap_or_default(),
+                        content_hash: fresh.content_hash.clone(),
+                        expression_round_trip: round_trip,
+                        data: fresh,
+                    };
+                    serde_json::json!({
+                        "ok": false,
+                        "error": error,
+                        "snapshot": snapshot,
+                    })
+                };
                 let mut next = match hifishifter_kernel::midi_edit::apply_patch(&base, &patch) {
                     Ok(next) => next,
-                    Err(error) if error == "midi_take_conflict" => {
-                        let mut fresh = base.clone();
-                        fresh.normalize();
-                        fresh.refresh_hash();
-                        let round_trip = crate::host::reaper::expression_round_trip(&fresh);
-                        let snapshot = hifishifter_kernel::state::MidiTakeSnapshot {
-                            clip_id: clip_id.to_owned(),
-                            take_id: resolved_take,
-                            pitch_source: fresh.pitch_source,
-                            pitch_source_notes: fresh.pitch_source_notes().unwrap_or_default(),
-                            content_hash: fresh.content_hash.clone(),
-                            expression_round_trip: round_trip,
-                            data: fresh,
-                        };
-                        let value = serde_json::json!({
-                            "ok": false,
-                            "error": "midi_take_conflict",
-                            "snapshot": snapshot,
-                        });
+                    Err(error) => {
+                        let value = failure_value(error);
                         return Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:Some(value),jump:None,imported:None,geometry:None,split:None,media:None,action:None});
                     }
-                    Err(error) => return Err(error),
                 };
                 if let Some((source,preview))=base_role {
                     next.pitch_source=source;

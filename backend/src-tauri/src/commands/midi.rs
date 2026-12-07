@@ -962,24 +962,39 @@ pub(super) fn edit_midi_take(
     take_id: Option<String>,
     patch: serde_json::Value,
 ) -> serde_json::Value {
+    /*
+     * 【失败也要回快照】前端按"回包里有没有 snapshot"决定下一步：有快照 =
+     * 内容在别处变了，可以把这笔编辑重基上去；没有快照 = 完全不知道发生了什么。
+     * 曾经每条失败路径都不带快照，于是前端那个"没有快照"的分支把**所有**失败
+     * 都静默丢掉了 —— 用户点确定之后既不成功、也没有任何提示。
+     */
     let patch: crate::midi_edit::MidiEditPatch = match serde_json::from_value(patch) {
         Ok(patch) => patch,
         Err(error) => {
-            return serde_json::json!({"ok": false, "error": format!("invalid_patch: {error}")})
+            let snapshot = {
+                let tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+                tl.midi_take_snapshot(&clip_id, take_id.as_deref()).ok()
+            };
+            return serde_json::json!({
+                "ok": false,
+                "error": format!("invalid_patch: {error}"),
+                "snapshot": snapshot,
+            });
         }
     };
     let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
     let snapshot = match tl.midi_take_snapshot(&clip_id, take_id.as_deref()) {
         Ok(snapshot) => snapshot,
+        // 连快照都读不到：没有可回的内容，前端只能按错误码报错。
         Err(error) => return serde_json::json!({"ok": false, "error": error}),
     };
     if let Err(error) = crate::midi_edit::apply_patch(&snapshot.data, &patch) {
-        return serde_json::json!({"ok": false, "error": error});
+        return serde_json::json!({"ok": false, "error": error, "snapshot": snapshot});
     }
     state.checkpoint_timeline(&tl, crate::state::HistoryOp::EditMidi);
     let data = match tl.edit_midi_take(&clip_id, take_id.as_deref(), patch) {
         Ok(data) => data,
-        Err(error) => return serde_json::json!({"ok": false, "error": error}),
+        Err(error) => return serde_json::json!({"ok": false, "error": error, "snapshot": snapshot}),
     };
     tl.sync_clip_takes_from_flat();
     state.audio_engine.update_timeline(tl.clone());
