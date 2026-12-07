@@ -87,6 +87,19 @@ export interface MidiTakeSnapshot {
     expressionRoundTrip: ExpressionRoundTrip;
     data: MidiTakeData;
 }
+/**
+ * 一条编辑补丁操作。
+ *
+ * 【键名契约】`type` 是 snake_case（serde 的 `rename_all` 作用在**变体名**上），
+ * 变体自身的字段是 camelCase（serde 的 `rename_all_fields`）。两个名字空间由两个
+ * 不同的属性控制，少写后者时**只有字段名含下划线的那一个变体**会坏 —— 历史上
+ * 正是 `set_length` 发 `lengthSec` 而后端要 `length_sec`，于是"改内容长度完全
+ * 没反应"。契约由 `midiEditOp.contract.test.ts`（前端）与
+ * `tests/midi_edit_op_json.rs`（后端）两侧同时钉住。
+ *
+ * `notes` / `expression` 里的**载荷**是后端结构体形状（`start_sec` / `time_sec`），
+ * 由 `toBackendNote` / `toBackendExpression` 换算，与上面的键名规则无关。
+ */
 export type MidiEditOp =
     | { type: "insert_notes"; notes: Record<string, unknown>[] }
     | { type: "remove_notes"; indices: number[] }

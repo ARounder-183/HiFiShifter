@@ -33,8 +33,15 @@ pub struct MidiEditPatch {
 }
 
 /// 一条编辑操作。
+///
+/// 【字段名契约】变体名是 `snake_case`，变体内的字段名是 `camelCase` —— 这两个
+/// 名字空间由 serde 的两个**不同**属性控制：`rename_all` 只作用于**变体名**，
+/// 字段名要靠 `rename_all_fields`。少写后者时，只有字段名含下划线的变体
+/// （当前是 `SetLength { length_sec }`）会拒绝前端发来的 `lengthSec`，而错误
+/// 发生在反序列化阶段、被命令层包装成 `invalid_patch`，看起来像"什么都没发生"。
+/// 这条契约由 `tests/midi_edit_op_json.rs` 逐变体钉住，改字段名必须同时改那个测试。
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum MidiEditOp {
     /// 追加音符（不改变已有音符）。
     InsertNotes { notes: Vec<MidiNoteEvent> },
@@ -48,19 +55,25 @@ pub enum MidiEditOp {
     SetExpression {
         expression: Vec<MidiExpressionEvent>,
     },
-    /// 显式设置 **take 的内容原长**（源域秒）。
+    /// 显式设置 **take 的内容长度**（源域秒）。
     ///
-    /// 这是「原长」唯一的写入口。它写的是 `MidiTakeData.length_sec` ——
-    /// **不是** `clip.length_sec`：原长是内容事实（循环周期 / 内容总长），
-    /// 片段长度是放置事实（时间轴上的矩形宽度）。改原长不移动片段边界，
-    /// 改片段长度也不改原长；两者只在 Loop 播放窗口里通过
+    /// 这是「内容长度」唯一的写入口。它写的是 `MidiTakeData.length_sec` ——
+    /// **不是** `clip.length_sec`：内容长度是内容事实（循环周期 / 内容总长），
+    /// 片段长度是放置事实（时间轴上的矩形宽度）。改内容长度不移动片段边界，
+    /// 改片段长度也不改内容长度；两者只在 Loop 播放窗口里通过
     /// `clip_playback_window_sec` 发生关系。
     ///
-    /// 【为什么低于内容末端会被抬高】`MidiTakeData::normalize` 把原长收敛到
-    /// `max(显式原长, 最后一个音符末端)`。允许更短会造出「原长 4 秒、却有一个
-    /// 12 秒的音符」的 take：Loop 周期 4 秒，12 秒的音符永远落在循环外，试听里
-    /// 听不到，而画布上它明明在。
-    SetLength { length_sec: f64 },
+    /// 【为什么低于内容末端会被抬高】`MidiTakeData::normalize` 把内容长度收敛到
+    /// `max(显式内容长度, 最后一个音符末端)`。允许更短会造出「内容长度 4 秒、
+    /// 却有一个 12 秒的音符」的 take：Loop 周期 4 秒，12 秒的音符永远落在循环外，
+    /// 试听里听不到，而画布上它明明在。
+    ///
+    /// 【两个键名都收】`rename_all_fields` 让序列化只发 `lengthSec`；`alias`
+    /// 让旧调用方（插件、脚本、缓存的补丁）继续能发 `length_sec`。
+    SetLength {
+        #[serde(alias = "length_sec")]
+        length_sec: f64,
+    },
     /// 设置内容名称。
     SetName { name: String },
 }
