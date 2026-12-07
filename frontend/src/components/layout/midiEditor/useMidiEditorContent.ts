@@ -29,11 +29,7 @@ import React from "react";
 
 import type { MidiExpressionEvent, MidiNote } from "../../../features/midiEditor/types";
 import { reconcileMidiHoverIndex, MIDI_NO_HOVER } from "./midiHoverState";
-import {
-    displayExpressionOf,
-    displayNotesOf,
-    type MidiPendingEdit,
-} from "./midiEditorTransaction";
+import { displayExpressionOf, displayNotesOf, type MidiPendingEdit } from "./midiEditorTransaction";
 import type { MidiMarquee } from "./midiGestureState";
 import { clearMidiTransients } from "./midiInteractionScope";
 import type { MidiSnapGuide } from "./midiSnapLatch";
@@ -239,10 +235,7 @@ export function useMidiEditorContent(): MidiEditorContent {
         [recomputeDisplayExpression],
     );
 
-    const readDisplayExpression = React.useCallback(
-        () => displayExpressionRef.current,
-        [],
-    );
+    const readDisplayExpression = React.useCallback(() => displayExpressionRef.current, []);
 
     /**
      * 清掉内容层的三个瞬态（草稿 / 框选 / 吸附线）。

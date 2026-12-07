@@ -552,14 +552,13 @@ export function MidiEditorToolbar({
                 </ToolbarSlot>
 
                 <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.snap} tier={tier}>
+                    {/*
+                     * 纯开关：网格划分只有一个主入口（左边那个下拉），
+                     * 窄面板时由「⋯」里的网格子菜单兜底。见 MidiSnapMenu 头注。
+                     */}
                     <MidiSnapMenu
-                        grid={toolbar.grid}
                         label={snapLabel}
-                        menuLabel={t("midi_snap")}
-                        choices={MIDI_GRID_SIZE_CHOICES}
                         onToggle={() => runCommand("toggleMidiSnap")}
-                        onSelectGrid={(next) => runCommand("setGrid", next)}
-                        gridLocked={toolbar.followArrangeGrid}
                         effective={snapVisual.effective}
                     />
                 </ToolbarSlot>

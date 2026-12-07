@@ -1380,11 +1380,9 @@ export function laneSetPointValue(ctx: MidiCommandContext, payload?: string | nu
          */
         lengthSec: MIDI_TIME_MAX_SEC,
     });
-    void commitOps(
-        [{ type: "set_expression", expression: next.map(toBackendExpression) }],
-        null,
-        { afterExpression: next },
-    );
+    void commitOps([{ type: "set_expression", expression: next.map(toBackendExpression) }], null, {
+        afterExpression: next,
+    });
 }
 
 /** 在指针处插入一个控制器点。 */
@@ -1400,11 +1398,9 @@ export function laneInsertPoint(ctx: MidiCommandContext): void {
         channel: ctx.expressionEditChannelFor(spec),
         samples: [{ timeSec: context.timeSec, value: context.value }],
     });
-    void commitOps(
-        [{ type: "set_expression", expression: next.map(toBackendExpression) }],
-        null,
-        { afterExpression: next },
-    );
+    void commitOps([{ type: "set_expression", expression: next.map(toBackendExpression) }], null, {
+        afterExpression: next,
+    });
 }
 
 /** 删除命中的控制器点。 */
@@ -1420,11 +1416,9 @@ export function laneDeletePoint(ctx: MidiCommandContext): void {
         events: expressionEventsRef.current,
         indices: [context.pointIndex],
     });
-    void commitOps(
-        [{ type: "set_expression", expression: next.map(toBackendExpression) }],
-        null,
-        { afterExpression: next },
-    );
+    void commitOps([{ type: "set_expression", expression: next.map(toBackendExpression) }], null, {
+        afterExpression: next,
+    });
 }
 
 /** 把命中的控制器点吸到网格。 */
@@ -1457,11 +1451,9 @@ export function laneSnapPoint(ctx: MidiCommandContext): void {
                 : 0,
         lengthSec: MIDI_TIME_MAX_SEC,
     });
-    void commitOps(
-        [{ type: "set_expression", expression: next.map(toBackendExpression) }],
-        null,
-        { afterExpression: next },
-    );
+    void commitOps([{ type: "set_expression", expression: next.map(toBackendExpression) }], null, {
+        afterExpression: next,
+    });
 }
 
 /**
@@ -1488,9 +1480,7 @@ export function laneClearController(ctx: MidiCommandContext): void {
             entry.kind.type === "control_change" && entry.kind.controller === source.controller
         );
     });
-    void commitOps(
-        [{ type: "set_expression", expression: kept.map(toBackendExpression) }],
-        null,
-        { afterExpression: kept },
-    );
+    void commitOps([{ type: "set_expression", expression: kept.map(toBackendExpression) }], null, {
+        afterExpression: kept,
+    });
 }

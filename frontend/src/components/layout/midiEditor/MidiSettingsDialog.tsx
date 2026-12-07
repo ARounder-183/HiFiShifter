@@ -357,21 +357,13 @@ export function MidiSettingsDialog({
                     />
                 </AppFormSection>
 
-                <AppFormSection title={t("midi_settings_section_lane")}>
-                    {/*
-                     * 【为什么这里没有"行高"】行高是**每一条** lane 的属性，而且
-                     * 最高频的调法是直接拖它左列顶边的那条手柄（见 MidiLaneLabel）。
-                     * 在对话框里再放一个"行高"数字框，等于给同一件事造第二个入口，
-                     * 而它只能改"某一条"——对话框却不知道用户指的是哪一条。
-                     */}
-                    <div className="grid grid-cols-2 gap-3">
-                        <AppSwitchRow
-                            label={t("midi_settings_lane_visible")}
-                            checked={settings.laneVisible}
-                            onCheckedChange={(checked) => patchSettings({ laneVisible: checked })}
-                        />
-                    </div>
-                </AppFormSection>
+                {/*
+                 * 【为什么没有"控制器行"一节】它此前只有一个"显示行栈"开关 ——
+                 * 与工具条上那个按钮**完全重复**，而一个开关两个入口只会让人怀疑
+                 * 它们不同步。行栈的显隐在工具条按钮 / 溢出菜单；行高在行带抓手；
+                 * 行源 / 通道 / 删除在行头菜单。对话框里没有真正属于"全局"的
+                 * 行栈设置，因此这一节整个不存在，而不是留一个空壳。
+                 */}
             </AppForm>
         </AppDialog>
     );

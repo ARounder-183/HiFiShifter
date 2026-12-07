@@ -346,6 +346,7 @@ export function MidiTakeLengthHandle({
             notes: roll.notes,
             expression: roll.expressionEvents,
         });
+        // 内容末端随控制器事件变：它进了 deps（下面那一行由 prettier 排版）。
         const playhead = readPlayheadSourceSec();
         return buildTakeLengthMenu({
             t,
@@ -360,7 +361,7 @@ export function MidiTakeLengthHandle({
                 if (playhead != null && playhead > 0) applyLength(playhead);
             },
         });
-    }, [applyLength, readPlayheadSourceSec, roll.notes, selectedEndSec, t]);
+    }, [applyLength, readPlayheadSourceSec, roll.expressionEvents, roll.notes, selectedEndSec, t]);
 
     return (
         <>

@@ -1418,7 +1418,12 @@ export const MIDI_COMMANDS = {
     laneSelectAllNotes: {
         group: "lane",
         labelKey: "midi_lane_select_all",
-        surfaces: ["laneVelocityEmpty", "laneExprEmpty"],
+        /*
+         * 【只在力度行】"选择音符"是**音符**命令。控制器行的空白处右键，用户要的是
+         * "在这里插一个点 / 清空这条曲线"，而不是"把画布上所有音符都选上" ——
+         * 那条命令与控制器毫无关系，它出现在这里纯粹是复制粘贴的后果。
+         */
+        surfaces: ["laneVelocityEmpty"],
         separatorBefore: true,
         excludedReason: "控制器行的批量选择，入口在控制器行右键菜单",
         run: (ctx) => laneSelectAllNotes(ctx),
@@ -1433,7 +1438,9 @@ export const MIDI_COMMANDS = {
     laneSelectChannelNotes: {
         group: "lane",
         labelKey: "midi_lane_select_channel",
-        surfaces: ["laneExprEmpty"],
+        // 同样是**音符**命令：它选的是"这条行过滤的那个通道上的音符"，
+        // 因此属于有通道过滤的力度行，不属于控制器行。
+        surfaces: ["laneVelocityEmpty"],
         excludedReason: "同上",
         run: (ctx) => laneSelectChannelNotes(ctx),
     },
@@ -1465,6 +1472,12 @@ export const MIDI_COMMANDS = {
         labelKey: "midi_lane_snap_point",
         surfaces: ["laneExprPoint"],
         separatorBefore: true,
+        /*
+         * 【关闭吸附时这条命令不可用】它调的是 `snapExpressionTime`，而那个函数
+         * 在 `snapEnabled === false` 时**原样返回**。菜单项看起来可用、点下去
+         * 什么都不发生 —— 一个"存在但永远是空操作"的入口比没有更糟。
+         */
+        disabled: (state) => !state.midiSnapEnabled,
         excludedReason: "同上",
         run: (ctx) => laneSnapPoint(ctx),
     },

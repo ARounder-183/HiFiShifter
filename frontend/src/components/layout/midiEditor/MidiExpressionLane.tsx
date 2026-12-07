@@ -66,7 +66,12 @@ function centeredSquare(
     centerY: number,
     sizePx: number,
     dpr: number,
-): { readonly left: number; readonly top: number; readonly width: number; readonly height: number } {
+): {
+    readonly left: number;
+    readonly top: number;
+    readonly width: number;
+    readonly height: number;
+} {
     const horizontal = deviceSpan(centerX - sizePx / 2, sizePx, dpr);
     const vertical = horizontalHairlineGeometry(centerY - sizePx / 2, sizePx, dpr);
     return {

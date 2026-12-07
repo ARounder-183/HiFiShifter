@@ -255,20 +255,14 @@ export function useMidiEditorLaneGestures(
     const pointSelectionRef = React.useRef<LanePointSelectionRecord | null>(null);
     const hoverPointRef = React.useRef<MidiLanePointSelection | null>(null);
 
-    const readSelectedPointIndex = React.useCallback(
-        (spec: MidiLaneSpec): number | null => {
-            const record = pointSelectionRef.current;
-            return record && record.laneId === spec.id ? record.index : null;
-        },
-        [],
-    );
-    const readHoverPointIndex = React.useCallback(
-        (spec: MidiLaneSpec): number | null => {
-            const record = hoverPointRef.current;
-            return record && record.laneId === spec.id ? record.index : null;
-        },
-        [],
-    );
+    const readSelectedPointIndex = React.useCallback((spec: MidiLaneSpec): number | null => {
+        const record = pointSelectionRef.current;
+        return record && record.laneId === spec.id ? record.index : null;
+    }, []);
+    const readHoverPointIndex = React.useCallback((spec: MidiLaneSpec): number | null => {
+        const record = hoverPointRef.current;
+        return record && record.laneId === spec.id ? record.index : null;
+    }, []);
     /**
      * 选中一行里的一个点。
      *
@@ -277,11 +271,7 @@ export function useMidiEditorLaneGestures(
      * 在提交落地之后仍然成立的原因。
      */
     const rememberLanePoint = React.useCallback(
-        (
-            spec: MidiLaneSpec,
-            events: readonly MidiExpressionEvent[],
-            index: number,
-        ) => {
+        (spec: MidiLaneSpec, events: readonly MidiExpressionEvent[], index: number) => {
             const event = events[index];
             if (!event || spec.source.kind === "velocity") return;
             const value =
@@ -863,10 +853,7 @@ export function useMidiEditorLaneGestures(
                 tolerancePx: 7,
             });
             setHoverLanePoint(hit ? spec.id : null, hit ? hit.index : 0);
-            applyCursor(
-                readonly ? "default" : hit ? "move" : "crosshair",
-                event.currentTarget,
-            );
+            applyCursor(readonly ? "default" : hit ? "move" : "crosshair", event.currentTarget);
             /*
              * 读数回答"这一刻的曲线值是多少"。CC 是阶梯、弯音是折线 —— 两者的取值
              * 方式不同（见 `expressionValueAt`），旧实现统一取"最后一个点"，
@@ -913,7 +900,6 @@ export function useMidiEditorLaneGestures(
             readout,
             readoutPosition,
             setHoverLanePoint,
-            snapEnabled,
             t,
             tVars,
             velocityBarsFor,
@@ -1295,10 +1281,10 @@ export function useMidiEditorLaneGestures(
             kbRangeSelect,
             laneReadonlyFor,
             maxTimeSec,
+            snapEnabled,
             readPlayheadSourceSec,
             readSelectedPointIndex,
             rememberLanePoint,
-            snapEnabled,
         ],
     );
 
@@ -1413,5 +1399,3 @@ function expressionPointOf(
         view,
     };
 }
-
-

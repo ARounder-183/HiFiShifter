@@ -545,9 +545,13 @@ function releaseExpression(
      * 回包到达之前画布没有新事件可读 —— CC 点会先消失、过一会儿再出现。
      * 把"改完之后是什么"交给乐观层，松手到回包之间画的就是它。
      */
-    void ctx.commitOps([{ type: "set_expression", expression: draft.map(toBackendExpression) }], null, {
-        afterExpression: draft,
-    });
+    void ctx.commitOps(
+        [{ type: "set_expression", expression: draft.map(toBackendExpression) }],
+        null,
+        {
+            afterExpression: draft,
+        },
+    );
 }
 
 /**

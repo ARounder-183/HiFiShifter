@@ -533,10 +533,7 @@ export function clampScrollLeftPx(
     viewportWidthPx: number,
     value: number,
 ): number {
-    return clampScrollLeftToPx(
-        maxScrollLeftPx(pxPerSec, lengthSec, viewportWidthPx),
-        value,
-    );
+    return clampScrollLeftToPx(maxScrollLeftPx(pxPerSec, lengthSec, viewportWidthPx), value);
 }
 
 /** 缩放锚点的两种策略（与轨道时间轴 / 参数编辑器同一套开关）。 */

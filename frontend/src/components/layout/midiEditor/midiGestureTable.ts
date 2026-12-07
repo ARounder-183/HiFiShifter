@@ -674,7 +674,13 @@ export const MIDI_GESTURE_TABLE = {
     erase: {
         onMove: (gesture, ctx, point, event) => eraseMove(gesture, ctx, point, event),
         onRelease: (gesture, ctx) => {
-            if (!gesture.dragging) {
+            /*
+             * 【判据是"擦掉了几个"，不是"有没有移动"】Alt+**单击**一枚音符同样是擦除：
+             * 按下那一刻它已经被移出草稿（见 eraseMove 的起点处理）。按 dragging 判
+             * 会把这次点击当成"普通单击"，直接丢掉草稿 —— Alt+单击永远不会删除任何
+             * 音符，只有 Alt+拖动才会。两个动作语义相同，不该有两套收尾。
+             */
+            if (!gesture.dragging && gesture.erased.size === 0) {
                 releaseAsNoteClick(gesture, ctx);
                 return;
             }

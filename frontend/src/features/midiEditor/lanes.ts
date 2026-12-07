@@ -224,7 +224,9 @@ export function createMidiLane(
             MIDI_LANE_HEIGHT.default,
         ),
         // 控制器行必须落到一个具体通道（缺省 CH 1）；力度行可以是"全部通道"。
-        channel: midiLaneWritesEvents(source) ? concreteChannel(options.channel) : clampChannel(options.channel),
+        channel: midiLaneWritesEvents(source)
+            ? concreteChannel(options.channel)
+            : clampChannel(options.channel),
     };
 }
 
@@ -445,7 +447,9 @@ export function addMidiLane(
     options: { readonly heightPx?: number; readonly channel?: number | null } = {},
 ): MidiLaneSpec[] {
     if (lanes.length >= MAX_MIDI_LANES) return [...lanes];
-    const channel = midiLaneWritesEvents(source) ? concreteChannel(options.channel) : (clampChannel(options.channel) ?? null);
+    const channel = midiLaneWritesEvents(source)
+        ? concreteChannel(options.channel)
+        : (clampChannel(options.channel) ?? null);
     if (lanes.some((lane) => midiLaneTargetEquals(lane, { source, channel }))) return [...lanes];
     return [
         ...lanes,

@@ -34,10 +34,7 @@ export interface MidiExpressionIndex {
 /** 单条曲线最多缓存多少个事件表引用（超过就整体清空，避免无限增长）。 */
 const INDEX_BUCKET_LIMIT = 64;
 
-const INDEX_CACHE = new WeakMap<
-    readonly MidiExpressionEvent[],
-    Map<string, MidiExpressionIndex>
->();
+const INDEX_CACHE = new WeakMap<readonly MidiExpressionEvent[], Map<string, MidiExpressionIndex>>();
 
 /** 缓存的键：源 + 通道（同一条行只查自己那一条曲线）。 */
 function laneKey(source: MidiExpressionSource, channel: number | null): string {

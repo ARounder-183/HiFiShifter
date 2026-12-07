@@ -1,19 +1,19 @@
 /**
- * MIDI 吸附按钮（左键开关、右键选划分）。
+ * MIDI 吸附按钮（**纯开关**）。
  *
- * # 为什么不是一个普通开关 + 一个下拉
+ * # 为什么不再带一个划分菜单
  *
- * 工具条只有 32px 高，而“吸附”与“吸附到哪一格”是同一个心智模型的两半：
- * 分成两个控件会让“我要 1/16”变成两步（先找下拉、再找开关），而 DAW 里的
- * 惯例是**一个磁铁按钮**：点一下开关，右键改划分。
+ * 它曾经右键弹出 `MIDI_GRID_SIZE_CHOICES` —— 而工具条左侧已经有一个网格下拉，
+ * 溢出菜单里还有第三个。同一个设置三个入口，用户在任一处改了，另外两处**看起来**
+ * 还是旧的（它们共用同一个 state，但界面没说这件事）。
  *
- * # 与网格下拉的分工
+ * 现在职责是干净的：
  *
- * - 网格下拉（工具条左侧）= **显示**网格的划分；
- * - 本按钮（磁铁）= **吸附**开关 + 吸附划分。
+ * - 网格划分 ⇒ 工具条的下拉（窄面板时由「⋯」里的网格子菜单兜底）；
+ * - 吸附开关 ⇒ 这个按钮。
  *
- * 两者默认同步（改任一个都改 `midiEditor.grid`），但开关是独立的：关掉吸附之后
- * 网格仍然显示，只是不再吸。这样“我看到格子但不想吸”和“我不要看格子”是两件事。
+ * 两者共用同一个 `midiEditor.grid`，但开关是独立的：关掉吸附之后网格仍然显示，
+ * 只是不再吸。"我看到格子但不想吸"与"我不要看格子"是两件事。
  *
  * # tooltip 为什么不写“开 / 关”
  *
@@ -32,22 +32,14 @@
  * （"网格与吸附"节），那是"学一次"的地方；工具条是"每天用"的地方。
  */
 
-import React from "react";
 import { ViewGridIcon } from "@radix-ui/react-icons";
 
 import { AppIconButton } from "../../../ui";
-import { AppAnchoredMenu, type AppMenuItemSpec } from "../../../ui/Menu";
-import type { GridSize } from "../../../features/session/sessionTypes";
 
 export function MidiSnapMenu({
     effective,
-    grid,
     label,
-    menuLabel,
-    choices,
     onToggle,
-    onSelectGrid,
-    gridLocked = false,
 }: {
     /**
      * 这一次拖动**实际**会不会吸附（见 `useMidiSnapVisual`）。
@@ -57,60 +49,24 @@ export function MidiSnapMenu({
      * 而这两种情况下用户看到的拖动行为确实一样。
      */
     effective: boolean;
-    grid: GridSize;
     /** 固定文案“MIDI 吸附：1/16”。 */
     label: string;
-    /** 右键菜单的无障碍名（同一个 tooltip 即可）。 */
-    menuLabel: string;
-    choices: readonly GridSize[];
     onToggle: () => void;
-    onSelectGrid: (grid: GridSize) => void;
-    /** 网格跟随时间轴时为真：划分项只读（改了也不会生效）。 */
-    gridLocked?: boolean;
 }) {
-    const anchorRef = React.useRef<HTMLButtonElement | null>(null);
-    const menuRef = React.useRef<HTMLDivElement | null>(null);
-    const [open, setOpen] = React.useState(false);
-
-    const items: AppMenuItemSpec[] = choices.map((choice) => ({
-        key: choice,
-        label: choice,
-        radio: true,
-        checked: choice === grid,
-        disabled: gridLocked,
-        onSelect: () => onSelectGrid(choice),
-    }));
     return (
-        <>
-            <AppIconButton
-                ref={anchorRef}
-                className="shrink-0"
-                icon={<ViewGridIcon />}
-                tooltip={label}
-                active={effective}
-                emphasis="accent"
-                // 右下角小三角 = "右键还有东西"（与参数编辑器的 PitchSnapMenu 同一个记号）。
-                menuCaret
-                // 工具条上的按钮一律不进 Tab 序（Tab 从菜单栏直接进入卷帘与琴键）。
-                tabIndex={-1}
-                data-toolbar-control="midiSnap"
-                /* 门禁用：手势中按住免吸附键时这里必须是 "off"，而开关仍是开的。 */
-                data-hs-midi-snap-effective={effective ? "on" : "off"}
-                aria-pressed={effective}
-                onClick={onToggle}
-                onContextMenu={(event) => {
-                    event.preventDefault();
-                    setOpen(true);
-                }}
-            />
-            <AppAnchoredMenu
-                open={open}
-                anchorRef={anchorRef}
-                menuRef={menuRef}
-                items={items}
-                onClose={() => setOpen(false)}
-                ariaLabel={menuLabel}
-            />
-        </>
+        <AppIconButton
+            className="shrink-0"
+            icon={<ViewGridIcon />}
+            tooltip={label}
+            active={effective}
+            emphasis="accent"
+            // 工具条上的按钮一律不进 Tab 序（Tab 从菜单栏直接进入卷帘与琴键）。
+            tabIndex={-1}
+            data-toolbar-control="midiSnap"
+            /* 门禁用：手势中按住免吸附键时这里必须是 "off"，而开关仍是开的。 */
+            data-hs-midi-snap-effective={effective ? "on" : "off"}
+            aria-pressed={effective}
+            onClick={onToggle}
+        />
     );
 }

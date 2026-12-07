@@ -482,7 +482,13 @@ describe("菜单形状（I19 一条菜单带）", () => {
             "laneExprEmpty",
         ] as const) {
             const nodes = midiMenuTree(surface, full(surface));
-            expect(nodes.length, surface).toBeGreaterThanOrEqual(4);
+            /*
+             * 下界来自 MIDI_MENU_SHAPE（每个表面一条带）。控制器行空白处只有
+             * 两条**控制器**动作（插入一个点 / 清空这条曲线）—— 音符命令
+             * （全选 / 选择同通道）不再出现在这里，它们与一条 CC 曲线无关。
+             */
+            expect(nodes.length, surface).toBeGreaterThanOrEqual(MIDI_MENU_SHAPE[surface].min);
+            expect(nodes.length, surface).toBeLessThanOrEqual(MIDI_MENU_SHAPE[surface].max);
             for (const node of nodes) {
                 if (node.kind !== "submenu") continue;
                 // 值域盒子（设为力度 / 设为值）是唯一的盒子形态。

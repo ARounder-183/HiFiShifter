@@ -102,7 +102,13 @@ export const MIDI_MENU_SHAPE = {
     laneVelocityBar: { min: 5, max: 9 },
     laneVelocityEmpty: { min: 4, max: 7 },
     laneExprPoint: { min: 4, max: 7 },
-    laneExprEmpty: { min: 4, max: 7 },
+    /*
+     * 控制器行空白处只有**控制器**动作：插入一个点 / 清空这条曲线。
+     *
+     * 【为什么从 4 降到 2】旧菜单里还有"全选音符 / 选择同通道音符"—— 两条音符命令
+     * 出现在一条 CC 曲线的右键菜单里。它们不是"多两项"，是**答非所问**。
+     */
+    laneExprEmpty: { min: 2, max: 3 },
 } as const satisfies Record<MidiMenuTreeSurface, { readonly min: number; readonly max: number }>;
 
 /** 能力位：决定"有没有这一项"。 */

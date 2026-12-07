@@ -14,11 +14,7 @@
  * 放在这里就能用纯函数钉住，而不是靠"读源码里有没有某个字符串"。
  */
 
-import type {
-    MidiEditOp,
-    MidiExpressionEvent,
-    MidiNote,
-} from "../../../features/midiEditor/types";
+import type { MidiEditOp, MidiExpressionEvent, MidiNote } from "../../../features/midiEditor/types";
 import type { MidiNoteHandle } from "./midiNoteIdentity";
 
 /** 已提交未确认的一笔编辑。 */

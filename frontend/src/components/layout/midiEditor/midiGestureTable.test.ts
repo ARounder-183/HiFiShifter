@@ -145,6 +145,8 @@ describe("单击：空白定位，音符不定位", () => {
                 dragging: false,
                 indices: [0],
                 primaryIndex: 0,
+                // erase 手势按下那一刻就带着"已擦掉的下标集"（空集 = 没命中任何音符）。
+                erased: new Set<number>(),
             };
             MIDI_GESTURE_TABLE[kind].onRelease(gesture as never, ctx);
             expect(seekToSource, kind + " 不该定位播放头").not.toHaveBeenCalled();

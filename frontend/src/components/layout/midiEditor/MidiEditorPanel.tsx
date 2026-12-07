@@ -151,7 +151,16 @@ export function MidiEditorPanel(_props: Props) {
             dispatch(setMidiEditorBinding(null));
             return;
         }
-        if (binding.takeId && !(clip.takes ?? []).some((entry) => entry.id === binding.takeId)) {
+        /*
+         * 【takes 还没 hydrate 时不能判无效】`clip.takes ?? []` 把"没加载"和
+         * "加载了但没有这一条"当成同一件事：打开工程的瞬间 takes 还是 undefined，
+         * 一次无关的重渲染就会把一个**有效**的绑定重置到 activeTakeId —— 用户
+         * 重新打开面板，看到的是另一条 take。
+         *
+         * 判据改成"只有真的拿到了数组，才允许判无效"。
+         */
+        if (!Array.isArray(clip.takes)) return;
+        if (binding.takeId && !clip.takes.some((entry) => entry.id === binding.takeId)) {
             dispatch(
                 setMidiEditorBinding({
                     clipId: clip.id,

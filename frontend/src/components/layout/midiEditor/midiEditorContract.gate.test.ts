@@ -218,7 +218,11 @@ describe("门禁：回声与行栈", () => {
          * 空闲时给出它就是承诺一个已经发生的动作。
          */
         expect(hover).toContain('readonly ? "default" : hit ? "move" : "crosshair"');
-        const dragBranch = between(hover, "if (active) {", "const readonly = laneReadonlyFor(spec);");
+        const dragBranch = between(
+            hover,
+            "if (active) {",
+            "const readonly = laneReadonlyFor(spec);",
+        );
         expect(dragBranch).toContain('"grabbing"');
         expect(dragBranch).toContain('"ns-resize"');
         // 空闲分支（"拖动中"之外）不得出现 grabbing。
