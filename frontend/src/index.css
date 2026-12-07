@@ -741,6 +741,19 @@ textarea {
 }
 
 /*
+ * MIDI 控制器行：**第三块**可 Tab 进来的键盘表面（Delete / ←→ / ↑↓ / Enter / Esc）。
+ *
+ * 【为什么与上面两条同一条规则】它们同属一个面板；环的宽度、颜色、内嵌方式一致，
+ * "焦点在哪"才不需要靠猜。
+ *
+ * 【为什么内嵌】控制器行的绘图区贴着行带的左右边缘，外扩的环会被行带裁掉。
+ */
+[data-hs-midi-expression-lane]:focus-visible {
+    outline: var(--qt-focus-ring-width) solid var(--qt-focus-ring);
+    outline-offset: calc(-1 * var(--qt-focus-ring-width));
+}
+
+/*
  * 框选矩形：时间轴与 MIDI 编辑器**唯一**的视觉。
  *
  * 虚线表示"这是瞬态的框"，12% 填充让框里的内容仍然可读；模式只改边：

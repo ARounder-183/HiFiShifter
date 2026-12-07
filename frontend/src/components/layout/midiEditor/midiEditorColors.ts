@@ -77,6 +77,20 @@ export interface MidiEditorColors {
     readonly expressionLine: string;
     /** 表情折线拐点。 */
     readonly expressionPoint: string;
+    /**
+     * 拐点的**悬停**光晕：比选中弱一档。
+     *
+     * 【为什么需要它】控制器点只有 3px，没有光晕时"指针在点上"与"指针在空白"
+     * 在屏幕上没有区别 —— 用户不知道按下去会抓到一个点还是开始画。
+     */
+    readonly expressionPointHover: string;
+    /**
+     * 拐点的**选中**环。
+     *
+     * 【为什么是环而不是换颜色】点本身就是值的位置；换掉它的填充色会让"值"与
+     * "被选中"共用同一个视觉通道。环在点的外面，两个事实各占一处。
+     */
+    readonly expressionPointSelected: string;
     /** lane 底色（比卷帘略深/略浅，区分带区）。 */
     readonly laneBackground: string;
     /** lane 内的横向参考线。 */
@@ -125,6 +139,8 @@ const DARK: MidiEditorColors = {
     velocityBarSelected: "rgba(147,197,253,1)",
     expressionLine: "rgba(120,200,255,0.90)",
     expressionPoint: "rgba(190,225,255,1)",
+    expressionPointHover: "rgba(190,225,255,0.35)",
+    expressionPointSelected: "rgba(255,255,255,0.95)",
     laneBackground: "rgba(0,0,0,0.18)",
     laneGrid: "rgba(255,255,255,0.08)",
     laneScaleText: "rgba(255,255,255,0.92)",
@@ -155,6 +171,8 @@ const LIGHT: MidiEditorColors = {
     velocityBarSelected: "rgba(29,78,216,1)",
     expressionLine: "rgba(0,116,200,0.90)",
     expressionPoint: "rgba(12,74,140,1)",
+    expressionPointHover: "rgba(0,116,200,0.30)",
+    expressionPointSelected: "rgba(37,99,235,1)",
     laneBackground: "rgba(0,0,0,0.04)",
     laneGrid: "rgba(0,0,0,0.08)",
     laneScaleText: "rgba(15,23,42,0.85)",

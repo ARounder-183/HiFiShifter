@@ -184,7 +184,9 @@ export function MidiEditorToolbar({
      * 【为什么不在按钮上写"3 条"】按钮是图标（SliderIcon），数字只能进 tooltip；
      * 而"哪几条"正是用户打开菜单前最想知道的事。
      */
-    const laneNames = toolbar.laneSpecs.map((spec) => midiLaneLabel(t, tVars, spec.source));
+    const laneNames = toolbar.laneSpecs.map((spec) =>
+        midiLaneLabel(t, tVars, spec.source, spec.channel),
+    );
     const laneLabel = laneNames[0] ?? t("midi_expression_lane");
     const laneTooltip =
         laneNames.length > 0

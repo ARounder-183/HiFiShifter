@@ -18,13 +18,21 @@ import type { MidiLaneSource } from "./lanes";
  * @param t 翻译函数（内置键）。
  * @param tVars 模板键（带占位符）。
  * @param source 这条 lane 的源。
+ * @param channel 通道（`null` = 不显示通道）。**控制器行永远是具体通道** ——
+ *   同一号 CC 可以在 CH 1 与 CH 2 上各有一条行，行头必须能分开它们。
  */
 export function midiLaneLabel(
     t: (key: MessageKey) => string,
     tVars: (key: MessageKey, vars: Record<string, string | number>) => string,
     source: MidiLaneSource,
+    channel: number | null = null,
 ): string {
-    if (source.kind === "velocity") return t("midi_velocity_lane");
-    if (source.kind === "pitch_bend") return t("midi_expression_pitch_bend");
-    return tVars("midi_lane_cc", { n: source.controller });
+    const base =
+        source.kind === "velocity"
+            ? t("midi_velocity_lane")
+            : source.kind === "pitch_bend"
+              ? t("midi_expression_pitch_bend")
+              : tVars("midi_lane_cc", { n: source.controller });
+    if (channel == null) return base;
+    return tVars("midi_lane_label_channel", { lane: base, n: channel + 1 });
 }

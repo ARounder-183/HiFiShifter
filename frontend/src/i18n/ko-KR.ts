@@ -2662,6 +2662,9 @@ export const koKR = {
     midi_lane_roundtrip_partial:
         "이 테이크에는 호스트가 다시 쓸 수 없는 이벤트(SysEx / Meta)가 있어 컨트롤러 레인이 읽기 전용입니다",
     midi_lane_cc_page: "{from}–{to}",
+    midi_lane_label_channel: "{lane} · CH {n}",
+    midi_lane_editor: "컨트롤러 레인 편집기",
+    midi_lane_edit_hint: "드래그로 그리기 · 더블클릭으로 삽입 · Alt 드래그로 지우기 · 우클릭 메뉴",
     midi_readout_point: "{time} · {value}",
     midi_note_channel: "MIDI 채널",
     midi_expression_readonly: "컨트롤러 레인은 편집할 수 없습니다",
@@ -2726,6 +2729,8 @@ export const koKR = {
     midi_readout_length: "길이",
     midi_readout_cc: "CC {n}: {value}",
     midi_readout_pitch_bend: "피치 벤드 {value}",
+    midi_readout_cc_at: "CC {n} · {time} · {value}",
+    midi_readout_pitch_bend_at: "피치 벤드 · {time} · {value}",
     midi_lane_tooltip: "컨트롤러 행: {lane}",
     midi_readout_note: "{pitch} · 벨로시티 {velocity} · 채널 {channel}",
     midi_readout_note_time: "{time} · 길이 {length}",

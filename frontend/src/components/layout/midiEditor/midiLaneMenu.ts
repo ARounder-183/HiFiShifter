@@ -31,11 +31,14 @@ import type { AppMenuItemSpec } from "../../../ui/Menu";
 import type { MessageKey } from "../../../i18n/messages";
 import {
     MAX_MIDI_LANES,
-    hasMidiLaneSource,
+    hasMidiLaneTarget,
     midiLaneSourceEquals,
+    midiLaneTargetEquals,
+    midiLaneWritesEvents,
     type MidiLaneSource,
     type MidiLaneSpec,
 } from "../../../features/midiEditor/lanes";
+import { midiLaneLabel } from "../../../features/midiEditor/labels";
 import type { ExpressionRoundTrip } from "../../../features/midiEditor/types";
 import { MIDI_CHANNEL_INDICES } from "../../../features/midiEditor/channels";
 
@@ -96,8 +99,16 @@ export function buildMidiLaneStackMenu(
             ? undefined
             : lanes.find((lane) => lane.id === input.targetLaneId);
 
-    /** 一个源能不能加进行栈（满了 / 重复了都不行）。 */
-    const canAdd = (source: MidiLaneSource): boolean => !full && !hasMidiLaneSource(lanes, source);
+    /**
+     * 一个源能不能加进行栈。
+     *
+     * 【判重看"源 + 通道"】CC 11 · CH 1 已经在行栈里，仍然可以再开一条 CC 11 · CH 2
+     * —— 那是两条**不同**的曲线。力度行只比源（它的通道是显示过滤）。
+     */
+    const addChannelFor = (source: MidiLaneSource): number | null =>
+        midiLaneWritesEvents(source) ? 0 : null;
+    const canAdd = (source: MidiLaneSource): boolean =>
+        !full && !hasMidiLaneTarget(lanes, source, addChannelFor(source));
 
     /**
      * 改源时能不能选这个源：**别的行**已经有的不能再选。
@@ -105,8 +116,13 @@ export function buildMidiLaneStackMenu(
      * 【为什么不是一律可选】行栈里出现两条 CC11，用户会以为"一条是旧的"，而它们
      * 画的是同一份数据、改哪条都一样 —— 一个不可能被理解的界面状态。
      */
-    const canReplace = (source: MidiLaneSource): boolean =>
-        !lanes.some((lane) => lane.id !== target?.id && midiLaneSourceEquals(lane.source, source));
+    const canReplace = (source: MidiLaneSource): boolean => {
+        // 改源时这一行保留它自己的通道（控制器行永远有具体通道）。
+        const channel = midiLaneWritesEvents(source) ? (target?.channel ?? 0) : null;
+        return !lanes.some(
+            (lane) => lane.id !== target?.id && midiLaneTargetEquals(lane, { source, channel }),
+        );
+    };
 
     /** 一串"选源"的条目（添加 / 改源共用，只有 onSelect 不同）。 */
     const sourceItems = (
@@ -180,13 +196,25 @@ export function buildMidiLaneStackMenu(
                 label: t("midi_lane_channel"),
                 separatorBefore: true,
                 items: [
-                    {
-                        key: "lane-channel-all",
-                        label: t("midi_lane_all_channels"),
-                        radio: true,
-                        checked: target.channel == null,
-                        onSelect: () => actions.setLaneChannel(target.id, null),
-                    },
+                    /*
+                     * 【控制器行没有「全部通道」】它的通道是**写入通道**：新点必须落到
+                     * 一个具体通道上。一条"全部通道"的曲线无法定义"这个点写进哪个通道"
+                     * —— 旧实现因此藏了一个默认值（选区唯一通道，否则 CH 1），用户画完
+                     * 切一下过滤就"消失"了。
+                     *
+                     * 力度行保留它：那里的通道是**显示过滤**，不是写入通道。
+                     */
+                    ...(target.source.kind === "velocity"
+                        ? [
+                              {
+                                  key: "lane-channel-all",
+                                  label: t("midi_lane_all_channels"),
+                                  radio: true,
+                                  checked: target.channel == null,
+                                  onSelect: () => actions.setLaneChannel(target.id, null),
+                              },
+                          ]
+                        : []),
                     ...MIDI_CHANNEL_INDICES.map((channel) => ({
                         key: "lane-channel-" + String(channel),
                         label: String(channel + 1),
@@ -206,14 +234,11 @@ export function buildMidiLaneStackMenu(
         ];
     }
 
+    // 删除项的标签必须带通道：同一条 CC 11 可以在两行里（CH 1 / CH 2），
+    // 只写 "CC 11" 的话两条菜单项一模一样。
     const removeItems: AppMenuItemSpec[] = lanes.map((lane) => ({
         key: "lane-remove-" + lane.id,
-        label:
-            lane.source.kind === "velocity"
-                ? t("midi_velocity_lane")
-                : lane.source.kind === "pitch_bend"
-                  ? t("midi_expression_pitch_bend")
-                  : tVars("midi_lane_cc", { n: lane.source.controller }),
+        label: midiLaneLabel(t, tVars, lane.source, lane.channel),
         onSelect: () => actions.removeLane(lane.id),
     }));
 

@@ -25,14 +25,15 @@
 
 import type { MidiExpressionEvent } from "../../../features/midiEditor/types";
 import type { MidiExpressionSource, MidiLaneSource } from "../../../features/midiEditor/lanes";
-import { matchingPoints, type MidiExpressionPoint } from "./midiExpressionEdit";
+import type { MidiExpressionPoint } from "./midiExpressionEdit";
+import { expressionIndexFor, expressionWindowPoints } from "./midiExpressionIndex";
 import {
     MIDI_LANE_PADDING_PX,
     laneUsableHeight,
     velocityValueAtY,
     velocityValueToY,
 } from "./midiLaneGeometry";
-import { secToX, type MidiViewport } from "./midiViewport";
+import { secToX, xToSec, type MidiViewport } from "./midiViewport";
 
 /** 一条 lane 在行栈里的位置与可用高度（去掉上下留白）。 */
 export interface MidiLaneGeometry {
@@ -97,6 +98,10 @@ export function midiLaneReferenceValues(source: MidiLaneSource): readonly number
  *
  * 【为什么放在这里】它与 `midiLaneValueToY` 必须用同一个 y 公式；分成两个模块时，
  * 命中测试引用的是**另一份**几何，改了一处不会改另一处。
+ *
+ * 【为什么是**二分窗口**而不是遍历全表】容差只有 6px，换算成秒之后窗口里通常只有
+ * 一两个点。遍历全表在一条 5000 点的 CC 曲线上就是每秒几十万次比较（120Hz 悬停）。
+ * 索引按事件表引用缓存，过滤与排序只在表真的变了时发生一次。
  */
 export function hitMidiExpressionPoint(args: {
     readonly events: readonly MidiExpressionEvent[];
@@ -109,9 +114,16 @@ export function hitMidiExpressionPoint(args: {
     readonly tolerancePx: number;
 }): MidiExpressionPoint | null {
     const tolerance = Math.max(1, args.tolerancePx);
+    const index = expressionIndexFor(args.events, args.source, args.channel);
+    /*
+     * 窗口按**时间**二分：x 容差换算成秒。窗口之外的点不可能命中（dx > tolerance），
+     * 因此这次换算不改变结果，只把候选集缩到 O(log n + k)。
+     */
+    const fromSec = xToSec(args.view, args.xPx - tolerance);
+    const toSec = xToSec(args.view, args.xPx + tolerance);
     let best: MidiExpressionPoint | null = null;
     let bestDistance = Number.POSITIVE_INFINITY;
-    for (const point of matchingPoints(args.events, args.source, args.channel)) {
+    for (const point of expressionWindowPoints(index, fromSec, toSec)) {
         const x = secToX(args.view, point.timeSec);
         const y = midiLaneValueToY(args.source, point.value, args.heightPx);
         const dx = Math.abs(x - args.xPx);

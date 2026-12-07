@@ -37,13 +37,16 @@ import { velocityDeltaAtY, velocityFineDeltaAtY, velocityValueAtY } from "./midi
 import { formatSignedIntDelta, withDeltaText } from "../shared/deltaText";
 import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
 import { applyStroke, movePoint, removePoints, snapExpressionTime } from "./midiExpressionEdit";
+import { MIDI_GESTURE_DRAG_THRESHOLD_PX } from "./midiGesturePlanner";
 import { hitMidiExpressionPoint, midiLaneValueAtY } from "./midiLaneModel";
 import { handleAt, type MidiNoteHandle } from "./midiNoteIdentity";
-import type {
-    MidiContentPoint,
-    MidiLaneGesture,
-    MidiLaneGestureBase,
-    MidiLaneGestureOf,
+import {
+    makeLaneGesture,
+    type MidiContentPoint,
+    type MidiExpressionSample,
+    type MidiLaneGesture,
+    type MidiLaneGestureBase,
+    type MidiLaneGestureOf,
 } from "./midiGestureState";
 
 /**
@@ -85,6 +88,20 @@ export interface MidiLaneGestureContext {
     readonly barSec: number;
     /** 视口 API（手势期间临时延长可滚范围）。 */
     readonly viewportRef: React.RefObject<MidiEditorViewportApi>;
+    /**
+     * 把播放头放到这一秒（源域）。
+     *
+     * 【为什么控制器行需要它】单击空白 = 定位，是**与卷帘音符同一条**语法
+     * （见 `MidiExpressionLane` 头注）。手势层不能自己写传输层状态。
+     */
+    readonly seekToSource: (sourceSec: number) => void;
+    /**
+     * 把 `gestureRef` 里的那一支换成升级后的手势（空白 → 绘制）。
+     *
+     * 【为什么需要它】"按下时什么都不做、越过 4px 才决定"要求手势**换种类**。
+     * 换种类必须换掉守卫里那个对象，否则松手时收尾的还是"空白"那一支。
+     */
+    readonly upgradeGesture: (next: MidiLaneGesture) => void;
     readonly beginCommit: (
         ops: MidiEditOp[],
         keepKeys?: ReadonlySet<MidiNoteHandle> | null,
@@ -294,7 +311,48 @@ function lanePoint(
     };
 }
 
-/** 描点：每 2 CSS px 一个采样（同一个 x 覆盖最后一个）。 */
+/**
+ * 一笔自由画最多保留多少个采样。
+ *
+ * 【为什么需要上限】一次长笔画（按住不放横扫整个面板、或边缘自动滚屏跑了几分钟）
+ * 会产出上万个采样，而它们**每一个都会变成一条事件**：IPC 载荷、撤销快照、内核
+ * 序列化全部按事件数线性增长。4096 已经比任何可见像素列都密（1920px 宽 ÷ 2px =
+ * 960 个采样），再多只是把内存换成看不见的精度。
+ */
+export const MAX_EXPRESSION_STROKE_SAMPLES = 4096;
+
+/** 采样之间的最小像素间隔（同一列覆盖最后一个采样）。 */
+const EXPRESSION_STROKE_STEP_PX = 2;
+
+/**
+ * 把过长的笔画**降采样**（保留首尾 + 等距抽稀）。
+ *
+ * 【为什么保留首尾】笔画的区间 `[min, max]` 就是 `applyStroke` 的替换区间。
+ * 丢掉首尾会把替换区间缩小 —— 用户画过的那一段会残留旧点。
+ */
+export function capExpressionStroke(
+    stroke: MidiExpressionSample[],
+    limit: number = MAX_EXPRESSION_STROKE_SAMPLES,
+): void {
+    if (stroke.length <= limit || limit < 3) return;
+    const step = (stroke.length - 1) / (limit - 1);
+    const kept: MidiExpressionSample[] = [];
+    for (let index = 0; index < limit; index += 1) {
+        const source = stroke[Math.round(index * step)];
+        if (source) kept.push(source);
+    }
+    stroke.length = 0;
+    stroke.push(...kept);
+}
+
+/**
+ * 描点：每 2 CSS px 一个采样（同一列覆盖最后一个）。
+ *
+ * 【为什么基准是 `lastSampleX` 而不是 `lastX`】`lastX` 是"指针现在在哪"，
+ * 它在派发**之前**就被写成了当前 x。拿它当"上一个采样在哪"，差值恒为 0 ——
+ * 于是每一帧都覆盖同一个采样，一笔自由画最终只会产生**一个点**。
+ * `lastSampleX` 只在真的 push 时前进，它才是采样间隔的基准。
+ */
 function expressionStrokeMove(
     gesture: MidiLaneGestureOf<"expression-stroke">,
     ctx: MidiLaneGestureContext,
@@ -303,12 +361,14 @@ function expressionStrokeMove(
 ): void {
     const point = lanePoint(gesture, ctx, event, isModifierActive(ctx.kbNoSnap, event));
     const last = gesture.stroke[gesture.stroke.length - 1];
-    if (last && Math.abs(point.x - gesture.lastX) < 2) {
+    if (last && Math.abs(point.x - gesture.lastSampleX) < EXPRESSION_STROKE_STEP_PX) {
+        // 同一列：覆盖最后一个采样（用户最后画的那一笔赢）。
         last.timeSec = point.timeSec;
         last.value = point.value;
     } else {
         gesture.stroke.push({ timeSec: point.timeSec, value: point.value });
-        gesture.lastX = point.x;
+        gesture.lastSampleX = point.x;
+        capExpressionStroke(gesture.stroke);
     }
     ctx.writeExpressionDraft(
         gesture.laneId,
@@ -328,13 +388,92 @@ function expressionStrokeMove(
     ctx.requestFrame();
 }
 
-/** 拖点：「只改值」时时间锁在原处（微调 CC 时手会横向抖）。 */
-function expressionMoveMove(
-    gesture: MidiLaneGestureOf<"expression-move">,
+/**
+ * 空白按下：**什么都不做**，直到越过 4px 阈值才升级成绘制。
+ *
+ * 这条分支是"单击空白 = 定位"能成立的全部原因。旧实现在 pointerdown 里立刻
+ * 造点，于是单击空白也会写事件；双击空白更糟 —— 先建一个点、再把它删掉。
+ */
+function expressionEmptyMove(
+    gesture: MidiLaneGestureOf<"expression-empty">,
     ctx: MidiLaneGestureContext,
     _point: MidiContentPoint,
     event: globalThis.PointerEvent,
 ): void {
+    if (gesture.dragging) return;
+    const dx = gesture.lastX - gesture.startX;
+    const dy = gesture.lastY - gesture.startY;
+    if (Math.hypot(dx, dy) < MIDI_GESTURE_DRAG_THRESHOLD_PX) return;
+    const point = lanePoint(gesture, ctx, event, isModifierActive(ctx.kbNoSnap, event));
+    gesture.dragging = true;
+    /*
+     * 起点用**按下那一刻**的吸附时间与值，不用第一个 move 的位置：
+     * 否则一笔曲线总比手画的短一截（起点被挪到了第一个 move 事件处）。
+     */
+    const stroke: MidiExpressionSample[] = [
+        { timeSec: gesture.anchorTimeSec, value: gesture.anchorValue },
+        { timeSec: point.timeSec, value: point.value },
+    ];
+    const upgraded = makeLaneGesture(gesture, "expression-stroke", {
+        laneId: gesture.laneId,
+        source: gesture.source,
+        channel: gesture.channel,
+        baseEvents: gesture.baseEvents,
+        stroke,
+        lastSampleX: point.x,
+    });
+    ctx.upgradeGesture(upgraded);
+    ctx.writeExpressionDraft(
+        gesture.laneId,
+        applyStroke({
+            events: gesture.baseEvents,
+            source: gesture.source,
+            channel: gesture.channel,
+            samples: stroke,
+        }),
+    );
+    ctx.readout.showPointer(event, [
+        ctx.tVars("midi_readout_point", {
+            time: ctx.readoutPosition(point.timeSec),
+            value: Math.round(point.value),
+        }),
+    ]);
+    ctx.requestFrame();
+}
+
+/**
+ * 空白按下后**没有**越过阈值就松手：定位播放头。
+ *
+ * 与卷帘音符的"空白单击 = seek"逐字同一条语法 —— 用户不需要记第二套规则。
+ */
+function expressionEmptyRelease(
+    gesture: MidiLaneGestureOf<"expression-empty">,
+    ctx: MidiLaneGestureContext,
+): void {
+    ctx.writeExpressionDraft(gesture.laneId, null);
+    ctx.requestFrame();
+    if (gesture.dragging) return;
+    ctx.seekToSource(gesture.anchorTimeSec);
+}
+
+/**
+ * 拖点：「只改值」时时间锁在原处（微调 CC 时手会横向抖）。
+ *
+ * 【为什么先判阈值】按下一个点 = **选中它**，只有真的拖动才移动。没有这条判据，
+ * "点一下看看"会把它挪到指针所在的像素上 —— 一次单击就是一次不可见的数据改动。
+ */
+function expressionPointMove(
+    gesture: MidiLaneGestureOf<"expression-point">,
+    ctx: MidiLaneGestureContext,
+    _point: MidiContentPoint,
+    event: globalThis.PointerEvent,
+): void {
+    if (!gesture.dragging) {
+        const dx = gesture.lastX - gesture.startX;
+        const dy = gesture.lastY - gesture.startY;
+        if (Math.hypot(dx, dy) < MIDI_GESTURE_DRAG_THRESHOLD_PX) return;
+        gesture.dragging = true;
+    }
     const point = lanePoint(gesture, ctx, event, isModifierActive(ctx.kbNoSnap, event));
     const baseEvent = gesture.baseEvents[gesture.pointIndex];
     /*
@@ -422,13 +561,21 @@ export const MIDI_LANE_GESTURE_TABLE = {
         onMove: (gesture, ctx, point, event) => velocityPaintMove(gesture, ctx, point, event),
         onRelease: (gesture, ctx) => commitVelocity(ctx, gesture, gesture.indices),
     },
+    "expression-empty": {
+        onMove: (gesture, ctx, point, event) => expressionEmptyMove(gesture, ctx, point, event),
+        onRelease: (gesture, ctx) => expressionEmptyRelease(gesture, ctx),
+        onCancel: (gesture, ctx) => {
+            ctx.writeExpressionDraft(gesture.laneId, null);
+            ctx.requestFrame();
+        },
+    },
     "expression-stroke": {
         onMove: (gesture, ctx, point, event) => expressionStrokeMove(gesture, ctx, point, event),
         onRelease: (gesture, ctx) => releaseExpression(gesture, ctx, "commit"),
         onCancel: (gesture, ctx) => releaseExpression(gesture, ctx, "cancel"),
     },
-    "expression-move": {
-        onMove: (gesture, ctx, point, event) => expressionMoveMove(gesture, ctx, point, event),
+    "expression-point": {
+        onMove: (gesture, ctx, point, event) => expressionPointMove(gesture, ctx, point, event),
         onRelease: (gesture, ctx) => releaseExpression(gesture, ctx, "commit"),
         onCancel: (gesture, ctx) => releaseExpression(gesture, ctx, "cancel"),
     },

@@ -30,6 +30,11 @@ export interface MidiExpressionPoint {
     readonly value: number;
 }
 
+/** 源的稳定字符串键（缓存 / 日志 / data 属性用；**不是**行的身份）。 */
+export function expressionSourceKey(source: MidiExpressionSource): string {
+    return source.kind === "pitch_bend" ? "pitch_bend" : "cc:" + String(source.controller);
+}
+
 /** 该源的值域（PB 是 14-bit 有符号，其余是 7-bit）。 */
 export function expressionValueRange(source: MidiExpressionSource): {
     readonly min: number;
@@ -197,6 +202,56 @@ export function movePoint(args: {
         return next;
     }
     return next;
+}
+
+/**
+ * 某一刻的曲线值（悬停读数用）。
+ *
+ * 【为什么两种源取值方式不同】
+ * - **CC 是阶梯**：值一直保持到下一个点，所以答案是"最后一个 `timeSec <= sec` 的点"；
+ * - **弯音是折线**：DAW 在两点之间线性插值，答案是相邻两点的线性插值。
+ *
+ * 旧读数统一取"最后一个点"，于是弯音在两点之间显示的永远是左边那个点的值 ——
+ * 用户看到的数字与屏幕上的斜线对不上。
+ *
+ * @returns 该源在该刻的值；没有可参考的点时为 `null`。
+ */
+export function expressionValueAt(args: {
+    readonly events: readonly MidiExpressionEvent[];
+    readonly source: MidiExpressionSource;
+    readonly channel: number | null;
+    readonly sec: number;
+}): number | null {
+    const { channel, events, sec, source } = args;
+    if (!Number.isFinite(sec)) return null;
+    let previous: MidiExpressionPoint | null = null;
+    let next: MidiExpressionPoint | null = null;
+    for (let index = 0; index < events.length; index += 1) {
+        const event = events[index]!;
+        if (!matchesSource(event.kind, source)) continue;
+        if (channel != null && kindChannel(event.kind) !== channel) continue;
+        const value = kindValue(event.kind);
+        if (value == null) continue;
+        if (event.timeSec <= sec) {
+            // 同一时刻多点：最后一个赢（与 normalizeExpression 的去重口径一致）。
+            if (previous == null || event.timeSec >= previous.timeSec) {
+                previous = { index, timeSec: event.timeSec, value };
+            }
+            continue;
+        }
+        if (next == null || event.timeSec < next.timeSec) {
+            next = { index, timeSec: event.timeSec, value };
+        }
+    }
+    if (source.kind !== "pitch_bend") return previous ? previous.value : null;
+    if (previous && next) {
+        const span = next.timeSec - previous.timeSec;
+        if (!(span > 1e-9)) return previous.value;
+        const ratio = (sec - previous.timeSec) / span;
+        return previous.value + (next.value - previous.value) * ratio;
+    }
+    if (previous) return previous.value;
+    return next ? next.value : null;
 }
 
 /** 删除一批点（去重、忽略越界下标）。 */

@@ -35,8 +35,13 @@ describe("行栈手势表", () => {
         }
     });
 
-    it("三种控制器手势都能被取消（Esc 到达同一个入口）", () => {
-        for (const kind of ["expression-stroke", "expression-move", "expression-erase"]) {
+    it("四种控制器手势都能被取消（Esc 到达同一个入口）", () => {
+        for (const kind of [
+            "expression-empty",
+            "expression-stroke",
+            "expression-point",
+            "expression-erase",
+        ]) {
             const handler = MIDI_LANE_GESTURE_TABLE[
                 kind as keyof typeof MIDI_LANE_GESTURE_TABLE
             ] as { onCancel?: unknown };

@@ -160,11 +160,17 @@ export function MidiLaneRow({
                             readViewport={lanes.readViewport}
                             subscribePaint={lanes.subscribePaint}
                             readOnly={lanes.laneReadonlyFor(spec)}
+                            readSelectedPointIndex={() => lanes.readSelectedPointIndex(spec)}
+                            readHoverPointIndex={() => lanes.readHoverPointIndex(spec)}
                             onPointerDown={(event) => lanes.onLanePointerDown(spec, event)}
                             onPointerMove={(event) => lanes.onLanePointerMove(spec, event)}
                             onPointerLeave={() => lanes.onLanePointerLeave(spec)}
                             onDoubleClick={(event) => lanes.onLaneDoubleClick(spec, event)}
                             onContextMenu={(event) => lanes.onLaneContextMenu(spec, event)}
+                            onKeyDown={(event) => lanes.onLaneKeyDown(spec, event)}
+                            ariaLabel={lanes.t("midi_lane_editor")}
+                            emptyHint={lanes.t("midi_lane_edit_hint")}
+                            fontFamily={lanes.fontFamily}
                         />
                     )}
                 </div>

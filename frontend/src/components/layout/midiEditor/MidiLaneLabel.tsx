@@ -105,11 +105,14 @@ export function MidiLaneHeader({
     const { t, tVars } = lanes;
 
     const readonly = lanes.laneReadonlyFor(spec);
-    const label = midiLaneLabel(t, tVars, spec.source);
+    const label = midiLaneLabel(t, tVars, spec.source, spec.channel);
     /*
-     * 【tooltip 只写"这是什么"】它曾经是「行菜单」—— 一个把"左边那个按钮叫什么"
-     * 再说一遍的空话（可见的 chevron 已经在说"这里能展开"）。可写时因此不显示任何
-     * tooltip；只读时显示**原因**，因为那是用户唯一无法从界面上读出来的事。
+     * 【tooltip 只写"这是什么"与"为什么不能改"】它曾经是「行菜单」—— 一个把"左边
+     * 那个按钮叫什么"再说一遍的空话（可见的 chevron 已经在说"这里能展开"）。
+     *
+     * 手势语法**不写在这里**（G-NO-PROSE-TOOLTIP）：一句 20 字的手势说明是一条
+     * 说明书，而用户读它的时机恰好是他已经在操作的时候。空行里的那行提示（见
+     * `MidiExpressionLane` 的 emptyHint）在他真正需要的时候才出现，且不占 chrome。
      */
     const tooltip = readonly
         ? (lanes.laneReadonlyReasonFor(spec) ?? t("midi_expression_readonly"))

@@ -247,6 +247,9 @@ export const MIDI_FACADE_FIELDS = {
         "expressionRoundTrip",
         "expressionEvents",
         "readExpressionEvents",
+        // 点选 / 悬停：画布读它们画环，键盘读选中项做编辑。
+        "readSelectedPointIndex",
+        "readHoverPointIndex",
         "readDisplayNotes",
         "readSelected",
         "readViewport",
@@ -261,6 +264,8 @@ export const MIDI_FACADE_FIELDS = {
         "onLanePointerLeave",
         "onLaneDoubleClick",
         "onLaneContextMenu",
+        // 控制器行的键盘路径（Delete / 方向键 / Home / End / Enter / Esc）。
+        "onLaneKeyDown",
         "setLaneSource",
         "setLaneChannel",
         "setLaneHeight",

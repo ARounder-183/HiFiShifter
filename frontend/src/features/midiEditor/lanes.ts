@@ -39,7 +39,17 @@ export interface MidiLaneSpec {
     readonly source: MidiLaneSource;
     /** 行高（CSS px，`MIDI_LANE_HEIGHT` 的区间）。 */
     readonly heightPx: number;
-    /** 显示过滤的通道（null = 全部通道）。 */
+    /**
+     * 通道。
+     *
+     * 【控制器行：**写入通道**，必须具体】一条 CC / 弯音曲线写进哪个通道是这一行的
+     * 一部分，不是隐藏的默认值。允许 `null` 就等于允许"这条行画出来的点属于谁"
+     * 由选区或某个默认值决定 —— 用户看到的是一条"全部通道"的曲线，画出来的点却
+     * 只属于某一个通道，切一下过滤就"消失"了。
+     *
+     * 【力度行：**显示过滤**，可以是 `null`】力度属于音符，不写事件；`null` 表示
+     * "所有音符的力度都画在一起"，那是真的。
+     */
     readonly channel: number | null;
 }
 
@@ -104,13 +114,29 @@ export const DEFAULT_MIDI_LANES: MidiLaneSpec[] = [
     },
 ];
 
-/** 两个源是否指向同一条曲线（用于"这条源已经在行栈里了"的判重）。 */
+/** 两个源是否指向同一条曲线（**不含通道**）。 */
 export function midiLaneSourceEquals(a: MidiLaneSource, b: MidiLaneSource): boolean {
     if (a.kind !== b.kind) return false;
     if (a.kind === "control_change" && b.kind === "control_change") {
         return a.controller === b.controller;
     }
     return true;
+}
+
+/**
+ * 两行的**身份**是否相同（源 + 通道）。
+ *
+ * 【为什么力度行只比源】力度行的 `channel` 是**显示过滤**：两条"力度 · CH 1"与
+ * "力度 · CH 2"画的是同一份音符表的两个子集，同时开两条只会让人以为数据重复。
+ * 控制器行不同：CC 11 · CH 1 与 CC 11 · CH 2 是**两条不同的曲线**，必须能同时存在。
+ */
+export function midiLaneTargetEquals(
+    a: MidiLaneSpec,
+    target: { readonly source: MidiLaneSource; readonly channel: number | null },
+): boolean {
+    if (!midiLaneSourceEquals(a.source, target.source)) return false;
+    if (a.source.kind === "velocity") return true;
+    return a.channel === target.channel;
 }
 
 /** 源的稳定字符串键（日志 / 测试 / data 属性用；**不是** lane 的身份）。 */
@@ -131,6 +157,20 @@ function clampChannel(value: unknown): number | null {
     const n = Number(value);
     if (!Number.isFinite(n)) return null;
     return Math.max(0, Math.min(15, Math.round(n)));
+}
+
+/**
+ * 控制器行的通道：**永远是一个具体值**（0..15，缺省 CH 1）。
+ *
+ * 见 `MidiLaneSpec.channel` 的说明 —— 控制器行没有"全部通道"这种状态。
+ */
+function concreteChannel(value: unknown): number {
+    return clampChannel(value) ?? 0;
+}
+
+/** 这个源是不是"写事件"的那一类（需要具体通道）。 */
+export function midiLaneWritesEvents(source: MidiLaneSource): boolean {
+    return source.kind !== "velocity";
 }
 
 /** 源的归一化：坏值退回力度（行栈里唯一永远合法的源）。 */
@@ -183,7 +223,8 @@ export function createMidiLane(
             options.heightPx ?? MIDI_LANE_HEIGHT.default,
             MIDI_LANE_HEIGHT.default,
         ),
-        channel: clampChannel(options.channel ?? null),
+        // 控制器行必须落到一个具体通道（缺省 CH 1）；力度行可以是"全部通道"。
+        channel: midiLaneWritesEvents(source) ? concreteChannel(options.channel) : clampChannel(options.channel),
     };
 }
 
@@ -213,11 +254,19 @@ export function normalizeMidiLanes(
         const id = typeof record.id === "string" && record.id.length > 0 ? record.id : null;
         if (id == null || seen.has(id)) continue;
         seen.add(id);
+        const source = normalizeSource(record.source);
         lanes.push({
             id,
-            source: normalizeSource(record.source),
+            source,
             heightPx: clampHeight(record.heightPx, MIDI_LANE_HEIGHT.default),
-            channel: clampChannel(record.channel),
+            /*
+             * 旧设置里控制器行的 `channel` 可能缺失（那时它只是"显示过滤"）。
+             * 迁移到"写入通道"之后，缺失 / null 一律落 CH 1：旧实现写事件本来就
+             * 是隐藏的 CH 1，因此不丢任何事件，也不改变用户已经看到的曲线。
+             */
+            channel: midiLaneWritesEvents(source)
+                ? concreteChannel(record.channel)
+                : clampChannel(record.channel),
         });
         if (lanes.length >= MAX_MIDI_LANES) break;
     }
@@ -255,7 +304,7 @@ export function migrateLegacyMidiLanes(input: {
         createMidiLane(source, {
             id: "lane-1",
             heightPx,
-            channel: clampChannel(input.expressionChannel),
+            channel: concreteChannel(input.expressionChannel),
         }),
     ];
 }
@@ -396,13 +445,14 @@ export function addMidiLane(
     options: { readonly heightPx?: number; readonly channel?: number | null } = {},
 ): MidiLaneSpec[] {
     if (lanes.length >= MAX_MIDI_LANES) return [...lanes];
-    if (lanes.some((lane) => midiLaneSourceEquals(lane.source, source))) return [...lanes];
+    const channel = midiLaneWritesEvents(source) ? concreteChannel(options.channel) : (clampChannel(options.channel) ?? null);
+    if (lanes.some((lane) => midiLaneTargetEquals(lane, { source, channel }))) return [...lanes];
     return [
         ...lanes,
         createMidiLane(source, {
             id: nextMidiLaneId(lanes),
             heightPx: options.heightPx ?? MIDI_LANE_HEIGHT.default,
-            channel: options.channel ?? null,
+            channel,
         }),
     ];
 }
@@ -426,12 +476,20 @@ export function updateMidiLane(
     const next = lanes.map((lane) => {
         if (lane.id !== id) return lane;
         changed = true;
+        const source = patch.source == null ? lane.source : normalizeSource(patch.source);
+        /*
+         * 改源时通道也要跟着"具体化"：把一条力度行改成 CC 11 时，它原来的
+         * `channel = null` 表示"全部通道"—— 那是显示过滤，不能当写入通道用。
+         */
+        const rawChannel = patch.channel === undefined ? lane.channel : patch.channel;
         return {
             id: lane.id,
-            source: patch.source == null ? lane.source : normalizeSource(patch.source),
+            source,
             heightPx:
                 patch.heightPx == null ? lane.heightPx : clampHeight(patch.heightPx, lane.heightPx),
-            channel: patch.channel === undefined ? lane.channel : clampChannel(patch.channel),
+            channel: midiLaneWritesEvents(source)
+                ? concreteChannel(rawChannel)
+                : clampChannel(rawChannel),
         };
     });
     return changed ? next : [...lanes];
@@ -442,7 +500,21 @@ export function findMidiLane(lanes: readonly MidiLaneSpec[], id: string): MidiLa
     return lanes.find((lane) => lane.id === id);
 }
 
-/** 行栈里是否已经有这条源（菜单据此禁用"添加"）。 */
+/** 行栈里是否已经有这条源（不看通道；"这条源在不在"这类判断用）。 */
 export function hasMidiLaneSource(lanes: readonly MidiLaneSpec[], source: MidiLaneSource): boolean {
     return lanes.some((lane) => midiLaneSourceEquals(lane.source, source));
+}
+
+/**
+ * 行栈里是否已经有这一条**行**（源 + 通道）。
+ *
+ * 菜单的"添加 / 改源"用它判重：CC 11 · CH 1 已经存在时，仍然可以再开一条
+ * CC 11 · CH 2 —— 那是两条不同的曲线。
+ */
+export function hasMidiLaneTarget(
+    lanes: readonly MidiLaneSpec[],
+    source: MidiLaneSource,
+    channel: number | null,
+): boolean {
+    return lanes.some((lane) => midiLaneTargetEquals(lane, { source, channel }));
 }

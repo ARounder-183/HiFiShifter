@@ -208,9 +208,22 @@ describe("门禁：回声与行栈", () => {
         const hover = between(code, "const onLanePointerMove =", "const onLanePointerLeave =");
         expect(hover.length).toBeGreaterThan(0);
         expect(hover).toContain("laneReadonlyFor(spec)");
-        // 纵向值拖拽的光标不是抓取手。
-        expect(hover).not.toContain('"grabbing"');
-        expect(hover).toContain('"ns-resize"');
+        /*
+         * 悬停光标是**这一下会发生什么**的承诺，三种状态各一个符号：
+         * - 只读 ⇒ default（不承诺任何动作）；
+         * - 悬停在点上 ⇒ move（拖动会移动它）；
+         * - 悬停在空白 ⇒ crosshair（拖动会开始画）。
+         *
+         * 【为什么 `grabbing` 只能出现在"拖动中"那一支】它是"我正在搬它"，
+         * 空闲时给出它就是承诺一个已经发生的动作。
+         */
+        expect(hover).toContain('readonly ? "default" : hit ? "move" : "crosshair"');
+        const dragBranch = between(hover, "if (active) {", "const readonly = laneReadonlyFor(spec);");
+        expect(dragBranch).toContain('"grabbing"');
+        expect(dragBranch).toContain('"ns-resize"');
+        // 空闲分支（"拖动中"之外）不得出现 grabbing。
+        const idleBranch = hover.slice(hover.indexOf("const readonly = laneReadonlyFor(spec);"));
+        expect(idleBranch).not.toContain('"grabbing"');
         // 两个绘图区都要接 readOnly。
         expect(midi("MidiVelocityLane.tsx")).toContain("readOnly");
         expect(midi("MidiLaneRow.tsx")).toContain("laneReadonlyFor(spec)");

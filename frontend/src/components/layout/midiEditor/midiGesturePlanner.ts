@@ -85,6 +85,56 @@ export function resolveMidiGestureKind(args: {
     return "move";
 }
 
+/**
+ * 这一种手势**会不会把内容推到文档末端之外**。
+ *
+ * 【为什么必须是一门判据，而不是"每处都调一下"】手势期间内核把可滚上限临时推远
+ * （见 `extendContentTo`），好让边缘自动滚屏真的能继续走。而"推远"这件事只有
+ * **会产生更远内容**的手势才需要：
+ *
+ * - 绘制 / 移动 / 拉伸 / 复制拖动：内容可能被推到右缘之外 ⇒ 需要；
+ * - 描点 / 拖点：控制器点可能被画 / 拖到右缘之外 ⇒ 需要；
+ * - 擦除：删除只会让内容变短 ⇒ 不需要；
+ * - 右键框选：选择不产生内容 ⇒ 不需要；
+ * - 力度（柱 / 斜坡 / 涂抹）：只改纵向值，时间一点不动 ⇒ **完全不需要**；
+ * - 空白按下（还没决定）：决定之后再升级 ⇒ 不需要。
+ *
+ * 旧实现在每一次 move 里无条件调用它，于是"拖力度柱"这种纯纵向手势也会把可滚
+ * 上限推来推去。上限本身不进滚动条几何（那是文档宽的事），但"推了又放"会让
+ * 原生 spacer 每一帧改一次宽度 —— 那是可见的抖动来源。
+ */
+export function midiGestureExtendsTime(
+    kind:
+        | "empty"
+        | "move"
+        | "resize-left"
+        | "resize-right"
+        | "copy-move"
+        | "draw"
+        | "erase"
+        | "menu"
+        | "velocity"
+        | "velocity-ramp"
+        | "velocity-paint"
+        | "expression-empty"
+        | "expression-stroke"
+        | "expression-point"
+        | "expression-erase",
+): boolean {
+    switch (kind) {
+        case "draw":
+        case "move":
+        case "resize-left":
+        case "resize-right":
+        case "copy-move":
+        case "expression-stroke":
+        case "expression-point":
+            return true;
+        default:
+            return false;
+    }
+}
+
 /** 松手时的结局。 */
 export type MidiGestureRelease = "seek" | "commit-draw" | "commit-edit" | "discard";
 

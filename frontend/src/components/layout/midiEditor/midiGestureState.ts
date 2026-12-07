@@ -89,8 +89,19 @@ export const MIDI_LANE_GESTURE_KINDS = [
     "velocity",
     "velocity-ramp",
     "velocity-paint",
+    /*
+     * 控制器行的四种手势与卷帘音符**同一套语法**：
+     * 空白按下 = 还没决定（`expression-empty`），越过 4px 才升级成绘制；
+     * 按在点上 = 选中（`expression-point`），拖动才移动；
+     * Alt = 擦除（`expression-erase`），按下命中就立刻删草稿。
+     *
+     * 【为什么空白要单独一支】旧实现在按下的一瞬间就造点，于是"单击空白"
+     * 会写事件、"双击空白"会先建后删。留一支"还没决定"的状态，才能让
+     * 单击 = 定位、拖动 = 绘制、双击 = 插入这三件事各自成立。
+     */
+    "expression-empty",
     "expression-stroke",
-    "expression-move",
+    "expression-point",
     "expression-erase",
 ] as const;
 
@@ -183,12 +194,47 @@ export type MidiLaneGesture =
     | (MidiGestureBase & { kind: "velocity-ramp"; indices: number[]; primaryIndex: number })
     | (MidiGestureBase & { kind: "velocity-paint"; indices: number[]; primaryIndex: number })
     | (MidiLaneGestureBase & {
+          kind: "expression-empty";
+          /**
+           * 按下点的吸附后时间与值。
+           *
+           * 【为什么现在就存下来】越过阈值时它要成为这一笔的**第一个采样**。
+           * 到那时再按指针位置重算一次，会把起点挪到"第一个 move 事件"的位置 ——
+           * 一笔曲线因此总比手画的短一截。
+           */
+          readonly anchorTimeSec: number;
+          readonly anchorValue: number;
+      })
+    | (MidiLaneGestureBase & {
           kind: "expression-stroke";
           /** 采样：同一个 x 会被覆盖（见 applyStroke）。 */
           stroke: MidiExpressionSample[];
+          /**
+           * **上一个采样**落在哪个 x（CSS px）。
+           *
+           * 【为什么不能用 `lastX`】那个字段是"指针现在在哪"，它在派发之前就被
+           * 写成了当前 x。拿它当采样间隔的基准，差值恒为 0 —— 每一帧都覆盖同一个
+           * 采样，一笔自由画最终只有一个点。
+           */
+          lastSampleX: number;
       })
-    | (MidiLaneGestureBase & { kind: "expression-move"; pointIndex: number })
+    | (MidiLaneGestureBase & { kind: "expression-point"; pointIndex: number })
     | (MidiLaneGestureBase & { kind: "expression-erase"; erased: Set<number> });
+
+/**
+ * 控制器行里"当前选中的那一个点"。
+ *
+ * 【为什么是 (laneId, index) 而不是一个全局下标】每条行画的是不同的曲线，同一个
+ * 下标在两条行里是两个不同的点。带上 laneId 之后，"选中的点属于哪条行"在类型上
+ * 就写全了 —— 换行时不需要记得先清空。
+ *
+ * 【为什么它住在手势层】选中由按下产生、由手势提交或撤销失效；它不参与 React
+ * 渲染（画布读 ref 并 requestFrame），与"手势期间不碰 React"同一条纪律。
+ */
+export interface MidiLanePointSelection {
+    readonly laneId: string;
+    readonly index: number;
+}
 
 /** 一个采样点（描点手势的中间产物）。 */
 export interface MidiExpressionSample {

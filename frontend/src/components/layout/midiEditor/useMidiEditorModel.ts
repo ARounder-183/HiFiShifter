@@ -901,44 +901,38 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     const laneReadonlyFor = React.useCallback(
         (spec: MidiLaneSpec): boolean => {
             /*
-             * 【草稿态整条行栈只读】空编辑器没有 take，控制器行没有内容可编辑 ——
-             * 画一条 CC 曲线之前必须先有音符。这条判据必须**明说**，而不是靠
-             * "没有快照所以按下什么都不发生"：后者外观与可写时一模一样，用户只会
-             * 觉得编辑器坏了（E-12）。
+             * 力度属于**音符**：空编辑器里没有音符，也就没有力度可调。
+             * 控制器事件可以**独立存在**：空编辑器同样可以先把 CC / 弯音画出来，
+             * 创建命令的 init 本来就支持 notes 为空、expression 非空。
+             *
+             * 旧实现把"草稿态"当成整条行栈只读的理由，于是"先画控制器"变成不可能
+             * —— 那正是用户觉得控制器行"坏了"的原因之一。
              */
-            if (itemTarget.kind === "draft") return true;
-            return spec.source.kind !== "velocity" && expressionRoundTrip !== "full";
+            if (spec.source.kind === "velocity") return itemTarget.kind === "draft";
+            return expressionRoundTrip !== "full";
         },
         [expressionRoundTrip, itemTarget.kind],
     );
     const laneReadonlyReasonFor = React.useCallback(
         (spec: MidiLaneSpec): string | null => {
             if (!laneReadonlyFor(spec)) return null;
-            return itemTarget.kind === "draft"
-                ? t("midi_lane_readonly_draft")
-                : t("midi_lane_roundtrip_partial");
+            if (spec.source.kind === "velocity") return t("midi_lane_readonly_draft");
+            return t("midi_lane_roundtrip_partial");
         },
-        [itemTarget.kind, laneReadonlyFor, t],
+        [laneReadonlyFor, t],
     );
     /**
      * 新点写进哪个通道。
      *
-     * 【为什么不是这一行的显示通道】它可以是 null（"全部通道"只用于**显示**）。
-     * 写事件必须有具体通道：优先用这一行选的通道，其次选区里唯一的通道，最后通道 1
-     * —— 与 DAW 里"没选通道就写第一条"的默认一致。
+     * 【就是这一行自己的通道】控制器行没有"全部通道"（见 `MidiLaneSpec.channel`）：
+     * 写入通道是这一行的身份，不是从选区推断出来的隐藏默认值。
+     *
+     * 旧实现会在 `spec.channel == null` 时悄悄用"选区里唯一的通道，否则通道 1" ——
+     * 界面上没有任何地方说过这件事，用户画完切一下过滤，点就"消失"了。
      */
     const expressionEditChannelFor = React.useCallback(
-        (spec: MidiLaneSpec): number => {
-            if (spec.channel != null) return spec.channel;
-            const channels = new Set(
-                indicesOfHandles(notes, selection).map(
-                    (index) => Math.round(notes[index]!.channel) & 15,
-                ),
-            );
-            if (channels.size === 1) return [...channels][0]!;
-            return 0;
-        },
-        [notes, selection],
+        (spec: MidiLaneSpec): number => spec.channel ?? 0,
+        [],
     );
 
     /*
@@ -1525,6 +1519,9 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         laneReadonlyFor,
         expressionEditChannelFor,
         openVelocityFixedDialog,
+        seekToSource,
+        readPlayheadSourceSec: readPlayheadSourceSecForZoom,
+        resetKey: bindingKey,
     });
     const {
         onLanePointerDown,
@@ -1532,7 +1529,10 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         onLanePointerLeave,
         onLaneDoubleClick,
         onLaneContextMenu,
+        onLaneKeyDown,
         readExpressionEvents,
+        readSelectedPointIndex,
+        readHoverPointIndex,
     } = laneGestures;
 
     /*
@@ -1856,6 +1856,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
          */
         readDisplayNotes,
         readExpressionEvents,
+        readSelectedPointIndex,
+        readHoverPointIndex,
         readSelectionPreview,
         readHoverIndex,
         // refs
@@ -1876,6 +1878,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         onLanePointerLeave,
         onLaneDoubleClick,
         onLaneContextMenu,
+        onLaneKeyDown,
         onRulerPointerDown,
         seekClipEdge,
         // 菜单

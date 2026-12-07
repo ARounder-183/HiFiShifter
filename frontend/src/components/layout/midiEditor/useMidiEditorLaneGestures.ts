@@ -46,14 +46,24 @@ import type { MidiCursor } from "./midiCursor";
 import { planVelocityBarEdit, velocityBarAtPoint } from "./midiVelocityLayout";
 import { laneVelocityBars } from "./midiLaneProjection";
 import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
-import { applyStroke, snapExpressionTime, type MidiExpressionSource } from "./midiExpressionEdit";
+import {
+    applyStroke,
+    expressionValueAt,
+    movePoint,
+    removePoints,
+    snapExpressionTime,
+    type MidiExpressionSource,
+} from "./midiExpressionEdit";
 import {
     isMidiLaneGesture,
     makeLaneGesture,
     type MidiAnyGesture,
     type MidiGestureBase,
     type MidiLaneGesture,
+    type MidiLanePointSelection,
 } from "./midiGestureState";
+import { midiGestureExtendsTime } from "./midiGesturePlanner";
+import { expressionIndexFor } from "./midiExpressionIndex";
 import {
     MIDI_LANE_GESTURE_TABLE,
     cancelMidiLaneGesture,
@@ -79,8 +89,19 @@ export interface MidiEditorLaneGesturesApi {
     onLanePointerLeave(spec: MidiLaneSpec): void;
     onLaneDoubleClick(spec: MidiLaneSpec, event: React.MouseEvent<HTMLCanvasElement>): void;
     onLaneContextMenu(spec: MidiLaneSpec, event: React.MouseEvent<HTMLCanvasElement>): void;
+    /**
+     * 键盘：控制器行是**可编辑的一等表面**，鼠标能做的主要动作键盘都要能做。
+     *
+     * 只有这一行真的接住了那个键时才 `preventDefault + stopPropagation` ——
+     * 否则全局的 `midiEditor.nudge` / `delete` 会抢走方向键与 Delete。
+     */
+    onLaneKeyDown(spec: MidiLaneSpec, event: React.KeyboardEvent<HTMLCanvasElement>): void;
     /** 某一行要画的事件（草稿优先）。 */
     readExpressionEvents(spec: MidiLaneSpec): readonly MidiExpressionEvent[];
+    /** 这一行当前选中的点（原表下标）；`null` = 没有选中。 */
+    readSelectedPointIndex(spec: MidiLaneSpec): number | null;
+    /** 这一行当前悬停的点（原表下标）；`null` = 指针不在点上。 */
+    readHoverPointIndex(spec: MidiLaneSpec): number | null;
 }
 
 export interface MidiEditorLaneGesturesArgs {
@@ -143,8 +164,23 @@ export interface MidiEditorLaneGesturesArgs {
     readonly expressionEventsRef: React.RefObject<readonly MidiExpressionEvent[]>;
     /** 这一行是否只读（往返能力位）。 */
     readonly laneReadonlyFor: (spec: MidiLaneSpec) => boolean;
-    /** 新点写进哪个通道。 */
+    /** 新点写进哪个通道（= 这一行自己的通道，见 `MidiLaneSpec.channel`）。 */
     readonly expressionEditChannelFor: (spec: MidiLaneSpec) => number;
+    /**
+     * 把播放头放到这一秒（源域）。
+     *
+     * 【为什么手势层需要它】控制器行空白单击 = **定位**，与卷帘音符同一条语法。
+     */
+    readonly seekToSource: (sourceSec: number) => void;
+    /** 播放头在源域的位置（`Enter` 在播放头处插点）。 */
+    readonly readPlayheadSourceSec: () => number | null;
+    /**
+     * 绑定键（`clipId|takeId`）。
+     *
+     * 【为什么手势层要知道它】点选中的是**原表下标**；换一条 take 之后那个下标
+     * 指向的是另一条曲线上的另一个点。绑定一变就清空选中。
+     */
+    readonly resetKey: string;
     /**
      * 打开"固定力度"对话框，并预填这个值（D-15）。
      *
@@ -191,22 +227,141 @@ export function useMidiEditorLaneGestures(
         laneReadonlyFor,
         maxTimeSec,
         openVelocityFixedDialog,
+        readPlayheadSourceSec,
         readViewport,
         readout,
         readoutPosition,
         repaint,
         requestFrame,
+        resetKey,
+        seekToSource,
         selectAgainst,
         selectionRef,
         setLaneMenu,
         snapEnabled,
-        snapshotRef,
         viewportRef,
         t,
         tVars,
     } = args;
 
     const expressionDraftRef = React.useRef<ExpressionDraft | null>(null);
+    /**
+     * 当前选中的控制器点 / 当前悬停的控制器点。
+     *
+     * 【为什么是 ref 而不是 state】它们每帧都可能变（悬停跟手），而这块面板的硬
+     * 约束是"手势与悬停期间不碰 React"。画布读 ref 并 `requestFrame()`。
+     */
+    const pointSelectionRef = React.useRef<LanePointSelectionRecord | null>(null);
+    const hoverPointRef = React.useRef<MidiLanePointSelection | null>(null);
+
+    const readSelectedPointIndex = React.useCallback(
+        (spec: MidiLaneSpec): number | null => {
+            const record = pointSelectionRef.current;
+            return record && record.laneId === spec.id ? record.index : null;
+        },
+        [],
+    );
+    const readHoverPointIndex = React.useCallback(
+        (spec: MidiLaneSpec): number | null => {
+            const record = hoverPointRef.current;
+            return record && record.laneId === spec.id ? record.index : null;
+        },
+        [],
+    );
+    /**
+     * 选中一行里的一个点。
+     *
+     * 记下**时间与值**（而不只是下标）：一次提交会换掉整张事件表，下标随之失效。
+     * 带着身份就能在新表里把同一个点重新找回来 —— 这也是"插入一个点并选中它"
+     * 在提交落地之后仍然成立的原因。
+     */
+    const rememberLanePoint = React.useCallback(
+        (
+            spec: MidiLaneSpec,
+            events: readonly MidiExpressionEvent[],
+            index: number,
+        ) => {
+            const event = events[index];
+            if (!event || spec.source.kind === "velocity") return;
+            const value =
+                event.kind.type === "pitch_bend" || event.kind.type === "control_change"
+                    ? event.kind.value
+                    : 0;
+            const current = pointSelectionRef.current;
+            if (
+                current &&
+                current.laneId === spec.id &&
+                current.index === index &&
+                Math.abs(current.timeSec - event.timeSec) < 1e-9 &&
+                current.value === value
+            ) {
+                return;
+            }
+            pointSelectionRef.current = {
+                laneId: spec.id,
+                source: spec.source,
+                channel: spec.channel,
+                index,
+                timeSec: event.timeSec,
+                value,
+            };
+            requestFrame();
+        },
+        [requestFrame],
+    );
+    const selectLanePoint = React.useCallback(
+        (spec: MidiLaneSpec, index: number) => {
+            rememberLanePoint(spec, expressionEventsRef.current, index);
+        },
+        [expressionEventsRef, rememberLanePoint],
+    );
+    const clearLanePointSelection = React.useCallback(() => {
+        if (pointSelectionRef.current == null) return;
+        pointSelectionRef.current = null;
+        requestFrame();
+    }, [requestFrame]);
+    const setHoverLanePoint = React.useCallback(
+        (laneId: string | null, index: number) => {
+            const current = hoverPointRef.current;
+            if (laneId == null) {
+                if (current == null) return;
+                hoverPointRef.current = null;
+                requestFrame();
+                return;
+            }
+            if (current && current.laneId === laneId && current.index === index) return;
+            hoverPointRef.current = { laneId, index };
+            requestFrame();
+        },
+        [requestFrame],
+    );
+
+    /*
+     * 事件表一换就**重新定位**选中（不是简单清空）。
+     *
+     * 下标是原表的位置：提交 / 撤销 / 外部回读都会换掉整张表。按 (时间, 值) 重新
+     * 找同一个点 —— 找不到（被删了、被拖到别处了）才清空。悬停环没有身份，直接清掉。
+     */
+    const lastEventsRef = React.useRef<readonly MidiExpressionEvent[] | null>(null);
+    React.useEffect(() => {
+        const next = expressionEventsRef.current;
+        if (lastEventsRef.current === next) return;
+        lastEventsRef.current = next;
+        const record = pointSelectionRef.current;
+        const resolved = record ? resolvePointSelection(next, record) : null;
+        const changed = resolved !== record;
+        pointSelectionRef.current = resolved;
+        const hadHover = hoverPointRef.current != null;
+        hoverPointRef.current = null;
+        if (changed || hadHover) requestFrame();
+    }, [expressionEventsRef, requestFrame]);
+
+    // 换绑（另一条 take）= 完全另一份数据：选中与悬停都作废。
+    React.useEffect(() => {
+        pointSelectionRef.current = null;
+        hoverPointRef.current = null;
+        requestFrame();
+    }, [requestFrame, resetKey]);
 
     const readExpressionEvents = React.useCallback(
         (spec: MidiLaneSpec): readonly MidiExpressionEvent[] => {
@@ -255,6 +410,20 @@ export function useMidiEditorLaneGestures(
         [],
     );
 
+    /**
+     * 把守卫里那一支换成升级后的手势（空白 → 绘制）。
+     *
+     * 只有 `gestureRef` 里的**当前**那一支才允许被换：一次指针交互只升级一次，
+     * 而且升级之后 pointerup 收尾的必须是新的那一支（见 `beginLaneGesture`）。
+     */
+    const upgradeGesture = React.useCallback(
+        (next: MidiLaneGesture) => {
+            if (!isMidiLaneGesture(next)) return;
+            gestureRef.current = next;
+        },
+        [gestureRef],
+    );
+
     /** 手势表看到的上下文（纯数据袋子，每次渲染重建；事件里读 ref 里的那一份）。 */
     const laneContext: MidiLaneGestureContext = {
         draftRef,
@@ -275,6 +444,8 @@ export function useMidiEditorLaneGestures(
         maxTimeSec,
         barSec,
         viewportRef,
+        seekToSource,
+        upgradeGesture,
         beginCommit,
         flushCommit,
         commitOps,
@@ -304,10 +475,25 @@ export function useMidiEditorLaneGestures(
                 const handler = MIDI_LANE_GESTURE_TABLE[gesture.kind] as MidiLaneGestureHandler;
                 handler.onRelease(gesture, ctx, event);
             }
-            // (2) 交还可滚范围（手势期间它被临时推出去过）。
+            /*
+             * (2) 点选中只活到"这一笔写完了"为止。
+             *
+             * 一次单击（没有拖动）留下的选中要**保留** —— 那是用户接下来按 Delete
+             * 的对象。凡是改动了事件表的手势，旧下标已经指向别的点。
+             */
+            if (
+                gesture.kind === "expression-stroke" ||
+                gesture.kind === "expression-erase" ||
+                (gesture.kind === "expression-point" && gesture.dragging)
+            ) {
+                pointSelectionRef.current = null;
+                hoverPointRef.current = null;
+                ctx.requestFrame();
+            }
+            // (3) 交还可滚范围（手势期间它被临时推出去过）。
             ctx.viewportRef.current.releaseContentExtension();
 
-            // (3) 收口瞬态：七样一律清空（I13）。
+            // (4) 收口瞬态：七样一律清空（I13）。
             interactionScope.end(reason, gesture);
         },
         [interactionScope],
@@ -331,8 +517,15 @@ export function useMidiEditorLaneGestures(
             gesture.lastPoint = { sec: xToSec(view, x), pitch: 0 };
             const handler = MIDI_LANE_GESTURE_TABLE[gesture.kind] as MidiLaneGestureHandler;
             handler.onMove(gesture, ctx, gesture.lastPoint, event);
-            // 手势期间把可滚动的右界推到指针之后一小节（与卷帘同一条，见 MidiGestureContext.barSec）。
-            ctx.viewportRef.current.extendContentTo(gesture.lastPoint.sec + ctx.barSec);
+            /*
+             * 手势期间把**可滚上限**推到指针之后一小节 —— 只对"可能产生更远内容"的
+             * 手势。拖力度柱（纯纵向）与擦除都不该碰它：那会让原生 spacer 每一帧
+             * 改一次宽度，是可见的抖动来源。
+             */
+            const live = gestureRef.current;
+            if (live && midiGestureExtendsTime(live.kind)) {
+                ctx.viewportRef.current.extendContentTo(live.lastPoint.sec + ctx.barSec);
+            }
         },
         [gestureRef, readViewport],
     );
@@ -351,8 +544,18 @@ export function useMidiEditorLaneGestures(
                     unregisterAbort?.();
                     unregisterAbort = null;
                     if (gestureEndRef.current === handle.end) gestureEndRef.current = null;
+                    /*
+                     * 【收尾的是**当前**那一支，不是按下时那一支】空白手势越过阈值时
+                     * 会升级成绘制（见 `expressionEmptyMove`）。收尾读按下时的对象，
+                     * 提交的就会是"空白"那一支 —— 画出来的曲线一条都不会落库。
+                     */
+                    const live = gestureRef.current;
                     gestureRef.current = null;
-                    finishLaneGesture(gesture, reason, event);
+                    finishLaneGesture(
+                        live && isMidiLaneGesture(live) ? live : gesture,
+                        reason,
+                        event,
+                    );
                 },
             });
             // Esc / 历史跳转 / 宿主改内容：与卷帘走同一个"取消当前手势"的入口。
@@ -485,26 +688,43 @@ export function useMidiEditorLaneGestures(
                 xPx: point.x,
                 yPx: point.y,
                 heightPx: point.heightPx,
-                tolerancePx: 6,
+                // 点只有 3px，命中容差要比它宽：抓得住才算"能编辑"。
+                tolerancePx: 7,
             });
             const expressionExtra = { laneId: spec.id, source, channel, baseEvents: events };
-            const erase = isModifierActive(kbErase, event);
-            if (erase) {
+            /*
+             * 三种按下，三种**都不写草稿**（Alt 例外：它按下就写"删掉后的结果"）。
+             *
+             * 空白按下不写草稿，是"单击 = 定位、双击 = 插入"能成立的全部原因：
+             * 旧实现在这里立刻造点，于是单击空白会写事件、双击空白会先建后删。
+             */
+            if (isModifierActive(kbErase, event)) {
                 const erased = new Set<number>(hit ? [hit.index] : []);
-                writeExpressionDraft(spec.id, events);
+                /*
+                 * Alt + 点中一个点：草稿**当场**就是"删掉它"的结果。
+                 *
+                 * 旧实现写的是原表，松手时 `releaseExpression` 判定"没有变化"
+                 * 于是什么都不提交 —— Alt+单击一个控制器点永远不会删掉它。
+                 */
+                writeExpressionDraft(
+                    spec.id,
+                    hit ? removePoints({ events, indices: [hit.index] }) : events,
+                );
                 beginLaneGesture(
-                    makeLaneGesture(baseFields, "expression-erase", {
+                    makeLaneGesture({ ...baseFields, dragging: false }, "expression-erase", {
                         ...expressionExtra,
                         erased,
                     }),
                     event.currentTarget,
                 );
+                requestFrame();
                 return;
             }
             if (hit) {
-                writeExpressionDraft(spec.id, events);
+                // 按下一个点 = **选中它**。只有真的拖动才移动（见 expressionPointMove）。
+                selectLanePoint(spec, hit.index);
                 beginLaneGesture(
-                    makeLaneGesture(baseFields, "expression-move", {
+                    makeLaneGesture({ ...baseFields, dragging: false }, "expression-point", {
                         ...expressionExtra,
                         pointIndex: hit.index,
                     }),
@@ -512,22 +732,21 @@ export function useMidiEditorLaneGestures(
                 );
                 return;
             }
-            // 描点：第一个采样立刻出现（否则按下不动时曲线毫无反应）。
-            const stroke = [{ timeSec: point.timeSec, value: point.value }];
-            writeExpressionDraft(
-                spec.id,
-                applyStroke({ events, source, channel, samples: stroke }),
-            );
+            clearLanePointSelection();
             beginLaneGesture(
-                makeLaneGesture(baseFields, "expression-stroke", { ...expressionExtra, stroke }),
+                makeLaneGesture({ ...baseFields, dragging: false }, "expression-empty", {
+                    ...expressionExtra,
+                    anchorTimeSec: point.timeSec,
+                    anchorValue: point.value,
+                }),
                 event.currentTarget,
             );
-            requestFrame();
         },
         [
             baseNotes,
             beginLaneGesture,
             canWrite,
+            clearLanePointSelection,
             draftRef,
             expressionEditChannelFor,
             expressionEventsRef,
@@ -542,6 +761,7 @@ export function useMidiEditorLaneGestures(
             readViewport,
             requestFrame,
             selectAgainst,
+            selectLanePoint,
             selectionRef,
             snapEnabled,
             velocityBarsFor,
@@ -552,7 +772,8 @@ export function useMidiEditorLaneGestures(
     // ── 悬停 ────────────────────────────────────────────────────────
     const onLanePointerMove = React.useCallback(
         (spec: MidiLaneSpec, event: React.PointerEvent<HTMLCanvasElement>) => {
-            if (gestureRef.current) {
+            const active = gestureRef.current;
+            if (active) {
                 /*
                  * 拖动中：纵向值拖拽的光标是 `ns-resize`，**不是**抓取手。
                  *
@@ -562,6 +783,22 @@ export function useMidiEditorLaneGestures(
                  */
                 if (spec.source.kind === "velocity") {
                     applyCursor("ns-resize", event.currentTarget);
+                    return;
+                }
+                if (!isMidiLaneGesture(active)) return;
+                switch (active.kind) {
+                    case "expression-point":
+                        applyCursor("grabbing", event.currentTarget);
+                        break;
+                    case "expression-erase":
+                        applyCursor("not-allowed", event.currentTarget);
+                        break;
+                    case "expression-empty":
+                    case "expression-stroke":
+                        applyCursor("crosshair", event.currentTarget);
+                        break;
+                    default:
+                        break;
                 }
                 return;
             }
@@ -600,61 +837,96 @@ export function useMidiEditorLaneGestures(
                 }
                 return;
             }
-            applyCursor("default", event.currentTarget);
-            const sec = xToSec(view, event.clientX - rect.left);
             const source: MidiExpressionSource = spec.source;
+            const events = expressionEventsRef.current;
             /*
-             * 【二分，不是线性扫描】事件表按 `timeSec` 升序（`normalizeExpression` 与
-             * 内核的 `normalize()` 都排序）。旧实现从表头线性走到指针位置 —— 一条
-             * 几千个 CC 点的弯音曲线，每次悬停移动都要走完前面那一段。要的只是
-             * "最后一个 `timeSec <= 指针` 且匹配这条曲线的点"，那是二分。
+             * 悬停先回答"指针下面有没有一个点" —— 它决定**光标**（能抓 / 能画 / 只读）。
+             * 旧实现无论悬停在哪里都是 `default`，用户没有任何办法知道这一下按下去
+             * 会发生什么。
              */
-            const found = lastExpressionAtOrBefore({
-                events: expressionEventsRef.current,
-                sec,
+            const point = expressionPointOf(source, event.currentTarget, event, {
+                grid,
+                maxTimeSec,
+                readViewport,
+                snapEnabled: false,
+                noSnap: true,
+            });
+            const hit = hitMidiExpressionPoint({
+                events,
                 source,
                 channel: spec.channel,
+                view: point.view,
+                xPx: point.x,
+                yPx: point.y,
+                heightPx: point.heightPx,
+                tolerancePx: 7,
             });
-            if (!found) {
+            setHoverLanePoint(hit ? spec.id : null, hit ? hit.index : 0);
+            applyCursor(
+                readonly ? "default" : hit ? "move" : "crosshair",
+                event.currentTarget,
+            );
+            /*
+             * 读数回答"这一刻的曲线值是多少"。CC 是阶梯、弯音是折线 —— 两者的取值
+             * 方式不同（见 `expressionValueAt`），旧实现统一取"最后一个点"，
+             * 于是弯音在两点之间显示的永远是左边那个点的值。
+             */
+            const sec = xToSec(view, event.clientX - rect.left);
+            const value = expressionValueAt({
+                events,
+                source,
+                channel: spec.channel,
+                sec,
+            });
+            if (value == null) {
                 readout.hideHover();
                 return;
             }
-            if (found.kind.type === "pitch_bend") {
-                const value = found.kind.value;
+            const rounded = Math.round(value);
+            if (source.kind === "pitch_bend") {
                 readout.showHover(event, [
-                    tVars("midi_readout_pitch_bend", {
-                        value: (value > 0 ? "+" : "") + String(value),
+                    tVars("midi_readout_pitch_bend_at", {
+                        time: readoutPosition(sec),
+                        value: (rounded > 0 ? "+" : "") + String(rounded),
                     }),
                 ]);
                 return;
             }
-            if (found.kind.type === "control_change") {
-                readout.showHover(event, [
-                    tVars("midi_readout_cc", { n: found.kind.controller, value: found.kind.value }),
-                ]);
-            }
+            readout.showHover(event, [
+                tVars("midi_readout_cc_at", {
+                    n: source.controller,
+                    time: readoutPosition(sec),
+                    value: rounded,
+                }),
+            ]);
         },
         [
             applyCursor,
             baseNotes,
             expressionEventsRef,
             gestureRef,
+            grid,
             laneReadonlyFor,
+            maxTimeSec,
             readViewport,
             readout,
+            readoutPosition,
+            setHoverLanePoint,
+            snapEnabled,
             t,
             tVars,
             velocityBarsFor,
         ],
     );
 
-    /** 离开一行：读数必须跟着消失（拖动中不隐藏 —— 那时读数由手势层接管）。 */
+    /** 离开一行：读数与悬停环必须跟着消失（拖动中不清 —— 那时读数由手势层接管）。 */
     const onLanePointerLeave = React.useCallback(
         (_spec: MidiLaneSpec) => {
             if (gestureRef.current) return;
+            setHoverLanePoint(null, 0);
             readout.hideHover();
         },
-        [gestureRef, readout],
+        [gestureRef, readout, setHoverLanePoint],
     );
 
     /**
@@ -703,23 +975,49 @@ export function useMidiEditorLaneGestures(
                 xPx: point.x,
                 yPx: point.y,
                 heightPx: point.heightPx,
-                tolerancePx: 6,
+                tolerancePx: 7,
             });
-            if (!hit) return;
+            if (hit) {
+                // 双击一个点 = 删除它（与卷帘双击音符同一条手势语言）。
+                clearLanePointSelection();
+                void commitOps(
+                    [
+                        {
+                            type: "set_expression",
+                            expression: removePoints({
+                                events,
+                                indices: [hit.index],
+                            }).map(toBackendExpression),
+                        },
+                    ],
+                    null,
+                );
+                return;
+            }
+            /*
+             * 双击空白 = **插入一个点**。
+             *
+             * 旧实现到这里直接 return，而"插入"发生在 pointerdown 的立即造点里 ——
+             * 于是双击空白是"先建一个、再删掉"：两条撤销，点闪一下就没了。
+             * 单点创建走双击，与"单击 = 定位、拖动 = 绘制"一起构成一套完整语法。
+             */
+            const inserted = applyStroke({
+                events,
+                source,
+                channel: expressionEditChannelFor(spec),
+                samples: [{ timeSec: point.timeSec, value: point.value }],
+            });
             void commitOps(
-                [
-                    {
-                        type: "set_expression",
-                        expression: removePointAt(events, hit.index),
-                    },
-                ],
+                [{ type: "set_expression", expression: inserted.map(toBackendExpression) }],
                 null,
             );
         },
         [
             baseNotes,
             canWrite,
+            clearLanePointSelection,
             commitOps,
+            expressionEditChannelFor,
             expressionEventsRef,
             grid,
             kbNoSnap,
@@ -738,7 +1036,13 @@ export function useMidiEditorLaneGestures(
     const onLaneContextMenu = React.useCallback(
         (spec: MidiLaneSpec, event: React.MouseEvent<HTMLCanvasElement>) => {
             event.preventDefault();
-            if (!snapshotRef.current) return;
+            /*
+             * 【菜单在草稿态也要能开】旧门槛问的是"有没有快照"，于是空编辑器里
+             * 右键控制器行什么都不发生 —— 而"插入控制器点 / 清空这条控制器"正是
+             * 空编辑器里最需要的两条命令。可写性由 `canWrite` 判，逐项能力由菜单
+             * 自己按 `laneWritable` 隐藏 / 禁用。
+             */
+            if (!canWrite) return;
             const rect = event.currentTarget.getBoundingClientRect();
             const view = readViewport();
             const base = baseNotes();
@@ -785,6 +1089,12 @@ export function useMidiEditorLaneGestures(
                     heightPx: point.heightPx,
                     tolerancePx: 6,
                 });
+                /*
+                 * 右键一个点 = **先选中它，再开菜单**。菜单里的"设值 / 删除 / 吸附"
+                 * 都指向这个点；不先选中，用户看到的菜单与屏幕上高亮的对象不一致。
+                 */
+                if (hit) selectLanePoint(spec, hit.index);
+                else clearLanePointSelection();
                 context = {
                     laneId: spec.id,
                     surface: (hit ? "laneExprPoint" : "laneExprEmpty") as MidiLaneMenuSurface,
@@ -801,16 +1111,193 @@ export function useMidiEditorLaneGestures(
         },
         [
             baseNotes,
+            canWrite,
+            clearLanePointSelection,
             expressionEventsRef,
             grid,
             kbNoSnap,
             laneMenuRef,
             maxTimeSec,
             readViewport,
+            selectLanePoint,
             setLaneMenu,
             snapEnabled,
             velocityBarsFor,
-            snapshotRef,
+        ],
+    );
+
+    /**
+     * 控制器行的**键盘路径**。
+     *
+     * 【为什么必须补齐】控制器行此前只有指针路径：键盘用户无法建点、删点、调值，
+     * 而它在视觉上是一块完全可编辑的表面（上一轮把它登记成未完成项 N-6）。
+     *
+     * 每条 handled 的分支都 `preventDefault + stopPropagation` —— 否则全局的
+     * `midiEditor.nudge`（方向键）与 `midiEditor.delete` 会先一步抢走它们。
+     * 未 handled 的键（Tab / 其它）一律不拦截。
+     */
+    const onLaneKeyDown = React.useCallback(
+        (spec: MidiLaneSpec, event: React.KeyboardEvent<HTMLCanvasElement>) => {
+            if (spec.source.kind === "velocity") return;
+            if (!canWrite || laneReadonlyFor(spec)) return;
+            const source: MidiExpressionSource = spec.source;
+            const events = expressionEventsRef.current;
+            const selectedIndex = readSelectedPointIndex(spec);
+            const selectedEvent = selectedIndex == null ? undefined : events[selectedIndex];
+            const selectedValue = selectedEvent ? laneEventValue(selectedEvent) : null;
+            const handled = () => {
+                event.preventDefault();
+                event.stopPropagation();
+            };
+            /** 选中点的身份跟着一次纯时间 / 纯值的改动走。 */
+            const retarget = (patch: { timeSec?: number; value?: number }) => {
+                const record = pointSelectionRef.current;
+                if (!record) return;
+                pointSelectionRef.current = { ...record, ...patch };
+            };
+
+            switch (event.key) {
+                case "Delete":
+                case "Backspace": {
+                    if (selectedIndex == null) return;
+                    handled();
+                    clearLanePointSelection();
+                    void commitOps(
+                        [
+                            {
+                                type: "set_expression",
+                                expression: removePoints({ events, indices: [selectedIndex] }).map(
+                                    toBackendExpression,
+                                ),
+                            },
+                        ],
+                        null,
+                    );
+                    return;
+                }
+                case "ArrowLeft":
+                case "ArrowRight": {
+                    if (!selectedEvent || selectedIndex == null) return;
+                    handled();
+                    const direction = event.key === "ArrowLeft" ? -1 : 1;
+                    const stepSec = grid.stepSecAt(selectedEvent.timeSec);
+                    const nextTimeSec = snapExpressionTime({
+                        timeSec: selectedEvent.timeSec + direction * stepSec,
+                        grid,
+                        snapEnabled,
+                        noSnap: false,
+                        lengthSec: maxTimeSec,
+                    });
+                    if (Math.abs(nextTimeSec - selectedEvent.timeSec) < 1e-9) return;
+                    retarget({ timeSec: nextTimeSec });
+                    const next = movePoint({
+                        events,
+                        index: selectedIndex,
+                        timeSec: nextTimeSec,
+                        value: selectedValue ?? 0,
+                        lengthSec: maxTimeSec,
+                    });
+                    void commitOps(
+                        [{ type: "set_expression", expression: next.map(toBackendExpression) }],
+                        null,
+                    );
+                    return;
+                }
+                case "ArrowUp":
+                case "ArrowDown": {
+                    if (!selectedEvent || selectedIndex == null) return;
+                    handled();
+                    // ±10 走「范围选择」修饰键（默认 Shift），±1 是常态 —— 与键位设置同源，
+                    // 不在这里写死 Shift。
+                    const magnitude = isModifierActive(kbRangeSelect, event) ? 10 : 1;
+                    const direction = event.key === "ArrowUp" ? 1 : -1;
+                    const range =
+                        source.kind === "pitch_bend"
+                            ? { min: -8192, max: 8191 }
+                            : { min: 0, max: 127 };
+                    const nextValue = Math.max(
+                        range.min,
+                        Math.min(range.max, (selectedValue ?? 0) + direction * magnitude),
+                    );
+                    retarget({ value: nextValue });
+                    const next = movePoint({
+                        events,
+                        index: selectedIndex,
+                        timeSec: selectedEvent.timeSec,
+                        value: nextValue,
+                        lengthSec: maxTimeSec,
+                    });
+                    void commitOps(
+                        [{ type: "set_expression", expression: next.map(toBackendExpression) }],
+                        null,
+                    );
+                    return;
+                }
+                case "Home":
+                case "End": {
+                    const points = expressionIndexFor(events, source, spec.channel).points;
+                    if (points.length === 0) return;
+                    handled();
+                    const target = event.key === "Home" ? points[0]! : points[points.length - 1]!;
+                    rememberLanePoint(spec, events, target.index);
+                    return;
+                }
+                case "Enter": {
+                    handled();
+                    const channel = expressionEditChannelFor(spec);
+                    const playhead = readPlayheadSourceSec();
+                    const timeSec = snapExpressionTime({
+                        timeSec: playhead ?? selectedEvent?.timeSec ?? 0,
+                        grid,
+                        snapEnabled,
+                        noSnap: false,
+                        lengthSec: maxTimeSec,
+                    });
+                    const value = selectedValue ?? (source.kind === "pitch_bend" ? 0 : 64);
+                    const inserted = applyStroke({
+                        events,
+                        source,
+                        channel,
+                        samples: [{ timeSec, value }],
+                    });
+                    const index = inserted.findIndex(
+                        (entry) =>
+                            matchesLaneSource(entry, source) &&
+                            Math.abs(entry.timeSec - timeSec) < 1e-9 &&
+                            laneEventChannel(entry) === channel,
+                    );
+                    if (index >= 0) rememberLanePoint(spec, inserted, index);
+                    void commitOps(
+                        [{ type: "set_expression", expression: inserted.map(toBackendExpression) }],
+                        null,
+                    );
+                    return;
+                }
+                case "Escape": {
+                    // 没有选中时不拦：那一下属于全局的"清空选区"。
+                    if (pointSelectionRef.current == null) return;
+                    handled();
+                    clearLanePointSelection();
+                    return;
+                }
+                default:
+                    return;
+            }
+        },
+        [
+            canWrite,
+            clearLanePointSelection,
+            commitOps,
+            expressionEditChannelFor,
+            expressionEventsRef,
+            grid,
+            kbRangeSelect,
+            laneReadonlyFor,
+            maxTimeSec,
+            readPlayheadSourceSec,
+            readSelectedPointIndex,
+            rememberLanePoint,
+            snapEnabled,
         ],
     );
 
@@ -820,8 +1307,65 @@ export function useMidiEditorLaneGestures(
         onLanePointerLeave,
         onLaneDoubleClick,
         onLaneContextMenu,
+        onLaneKeyDown,
         readExpressionEvents,
+        readSelectedPointIndex,
+        readHoverPointIndex,
     };
+}
+
+/**
+ * 选中的控制器点：**带身份**，不只是下标。
+ *
+ * 见 `rememberLanePoint` 与事件表变化时的那段 effect。
+ */
+interface LanePointSelectionRecord {
+    readonly laneId: string;
+    readonly source: MidiExpressionSource;
+    readonly channel: number | null;
+    readonly index: number;
+    readonly timeSec: number;
+    readonly value: number;
+}
+
+/** 事件是否属于这条曲线（不看通道）。 */
+function matchesLaneSource(event: MidiExpressionEvent, source: MidiExpressionSource): boolean {
+    if (source.kind === "pitch_bend") return event.kind.type === "pitch_bend";
+    return event.kind.type === "control_change" && event.kind.controller === source.controller;
+}
+
+/** 事件的可编辑值（只有弯音与 CC 有）。 */
+function laneEventValue(event: MidiExpressionEvent): number | null {
+    if (event.kind.type === "pitch_bend" || event.kind.type === "control_change") {
+        return event.kind.value;
+    }
+    return null;
+}
+
+/** 事件的通道（所有带通道的种类都有这个字段）。 */
+function laneEventChannel(event: MidiExpressionEvent): number | null {
+    return "channel" in event.kind ? event.kind.channel : null;
+}
+
+/**
+ * 在新事件表里重新找到"同一个点"（同源、同通道、同时间、同值）。
+ *
+ * @returns 找到时的记录（下标已更新）；找不到返回 `null`。
+ */
+function resolvePointSelection(
+    events: readonly MidiExpressionEvent[],
+    record: LanePointSelectionRecord,
+): LanePointSelectionRecord | null {
+    for (let index = 0; index < events.length; index += 1) {
+        const event = events[index]!;
+        if (!matchesLaneSource(event, record.source)) continue;
+        if (record.channel != null && laneEventChannel(event) !== record.channel) continue;
+        if (Math.abs(event.timeSec - record.timeSec) > 1e-9) continue;
+        const value = laneEventValue(event);
+        if (value == null || Math.abs(value - record.value) > 1e-9) continue;
+        return index === record.index ? record : { ...record, index };
+    }
+    return null;
 }
 
 /** 指针 → 这一行的落点（时间已吸附、值已夹到值域）。 */
@@ -869,55 +1413,4 @@ function expressionPointOf(
     };
 }
 
-/** 删掉一个控制器点（返回后端格式的事件表）。 */
-function removePointAt(
-    events: readonly MidiExpressionEvent[],
-    index: number,
-): ReturnType<typeof toBackendExpression>[] {
-    return events
-        .filter((_entry, position) => position !== index)
-        .map((entry) => toBackendExpression(entry));
-}
 
-/**
- * 最后一个 `timeSec <= sec` 且属于这条曲线的控制器事件（二分）。
- *
- * 【为什么可以二分】事件表在**每一次**落地时都被排序：前端 `normalizeExpression`
- * 与内核 `MidiTakeData::normalize()` 是同一条规则（按 `time_sec` 升序）。悬停只
- * 需要"指针左边最近的那一个点"，那是 `upperBound - 1`。
- *
- * 【为什么通道过滤不能放进二分】过滤条件不是单调的（同一时刻可能有多条不同通道的
- * 事件），因此从命中位置**往回**找第一条匹配的即可 —— 指针正下方的点通常就是它，
- * 循环几乎总在第一轮退出。
- */
-function lastExpressionAtOrBefore(args: {
-    readonly events: readonly MidiExpressionEvent[];
-    readonly sec: number;
-    readonly source: MidiExpressionSource;
-    readonly channel: number | null;
-}): MidiExpressionEvent | null {
-    const { channel, events, sec, source } = args;
-    if (!Number.isFinite(sec) || events.length === 0) return null;
-    let low = 0;
-    let high = events.length;
-    while (low < high) {
-        const mid = (low + high) >> 1;
-        if ((events[mid]?.timeSec ?? 0) <= sec) low = mid + 1;
-        else high = mid;
-    }
-    for (let index = low - 1; index >= 0; index -= 1) {
-        const entry = events[index]!;
-        const entryChannel = "channel" in entry.kind ? entry.kind.channel : null;
-        if (channel != null && entryChannel !== channel) continue;
-        if (source.kind === "pitch_bend") {
-            if (entry.kind.type !== "pitch_bend") continue;
-        } else if (
-            entry.kind.type !== "control_change" ||
-            entry.kind.controller !== source.controller
-        ) {
-            continue;
-        }
-        return entry;
-    }
-    return null;
-}

@@ -936,8 +936,11 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             "velocity",
             "velocity-ramp",
             "velocity-paint",
+            // 控制器行与卷帘音符**同一套语法**：空白按下先进入"还没决定"的一支，
+            // 越过 4px 才升级成绘制；按在点上先进入"选中"，拖动才移动。
+            "expression-empty",
             "expression-stroke",
-            "expression-move",
+            "expression-point",
             "expression-erase",
         ]) {
             expect(laneTable, "行栈手势表里缺少 " + kind).toMatch(kindRow(kind));
@@ -2525,10 +2528,20 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
         expect(axis, "刻度又右对齐了").not.toContain('textAlign = "right"');
         expect(axis).not.toContain("labelRightPx");
         expect(axis).not.toContain("LANE_SCALE_INSET_PX");
-        // 两块绘图区画布不得再写文字（刻度在轴列，数据在绘图区）。
+        /*
+         * 两块绘图区画布不得再写**刻度**（刻度在轴列，数据在绘图区）。
+         *
+         * 唯一的例外是控制器行的**空行提示**：它是"这块空白能怎么操作"的一句话，
+         * 只在这一行什么都没有时出现，有内容就消失。它不是刻度，也不参与命中 ——
+         * 因此这里按"最多一次 fillText，且必须是空行提示"来断言，而不是一刀切。
+         */
         for (const name of ["MidiVelocityLane.tsx", "MidiExpressionLane.tsx"]) {
             const code = stripSourceComments(midiSource(name));
-            expect(code, name + " 又在画布里写刻度了").not.toContain("fillText(");
+            const fillTexts = code.match(/fillText[(]/g) ?? [];
+            expect(fillTexts.length, name + " 又在画布里写刻度了").toBeLessThanOrEqual(1);
+            if (fillTexts.length === 1) {
+                expect(code, name + " 里的文字不是空行提示").toContain("fillText(emptyHint");
+            }
             expect(code).not.toContain("drawLaneScale(");
             expect(code).not.toContain("laneSurface(");
         }
@@ -2911,10 +2924,19 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         expect(stripSourceComments(midiSource("MidiVelocityLane.tsx"))).toContain(
             "velocityBarSelected",
         );
-        // 控制器行连 readSelected 都不再接收（它没有可高亮的对象）。
+        /*
+         * 控制器行仍然不接收**音符**选择：一个 CC 点可以跨越十枚音符，"哪些点属于
+         * 选中音符"不是一个可定义的问题。
+         *
+         * 它有自己的**点选择**（readSelectedPointIndex）：那是一个点、一个环，
+         * 不是一条铺满行高的带子 —— 两者不是同一件事，这里分开断言。
+         */
         const expression = stripSourceComments(midiSource("MidiExpressionLane.tsx"));
-        expect(expression).not.toContain("readSelected");
+        expect(expression).not.toContain("readSelected(");
+        expect(expression).not.toContain("readSelectedNotes");
         expect(expression).not.toContain("readNotes");
+        expect(expression).toContain("readSelectedPointIndex");
+        expect(expression).toContain("MIDI_EXPRESSION_POINT_HALO_PX");
     });
 
     it("G-VELOCITY-FLOOR-ZERO：力度增减只有一个实现，下限 0", () => {

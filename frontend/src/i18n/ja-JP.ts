@@ -2696,6 +2696,9 @@ export const jaJP = {
     midi_lane_roundtrip_partial:
         "このテイクにはホストが書き戻せないイベント（SysEx / Meta）が含まれるため、コントローラーレーンは読み取り専用です",
     midi_lane_cc_page: "{from}–{to}",
+    midi_lane_label_channel: "{lane} · CH {n}",
+    midi_lane_editor: "コントローラーレーンエディター",
+    midi_lane_edit_hint: "ドラッグで描画 · ダブルクリックで挿入 · Alt ドラッグで消去 · 右クリックでメニュー",
     midi_readout_point: "{time} · {value}",
     midi_note_channel: "MIDI チャンネル",
     midi_expression_readonly: "コントローラーレーンは編集できません",
@@ -2760,6 +2763,8 @@ export const jaJP = {
     midi_readout_length: "長さ",
     midi_readout_cc: "CC {n}：{value}",
     midi_readout_pitch_bend: "ピッチベンド {value}",
+    midi_readout_cc_at: "CC {n} · {time} · {value}",
+    midi_readout_pitch_bend_at: "ピッチベンド · {time} · {value}",
     midi_lane_tooltip: "コントローラ行：{lane}",
     midi_readout_note: "{pitch} · ベロシティ {velocity} · チャンネル {channel}",
     midi_readout_note_time: "{time} · 長さ {length}",

@@ -2688,6 +2688,9 @@ export const enUS = {
     midi_lane_roundtrip_partial:
         "This take contains events the host cannot write back (SysEx / Meta); the controller lane is read-only",
     midi_lane_cc_page: "{from}–{to}",
+    midi_lane_label_channel: "{lane} · CH {n}",
+    midi_lane_editor: "Controller lane editor",
+    midi_lane_edit_hint: "Drag to draw · Double-click to insert · Alt-drag to erase · Right-click for menu",
     midi_readout_point: "{time} · {value}",
     midi_note_channel: "MIDI channel",
     midi_expression_readonly: "The controller lane is read-only",
@@ -2752,6 +2755,8 @@ export const enUS = {
     midi_readout_length: "Length",
     midi_readout_cc: "CC {n}: {value}",
     midi_readout_pitch_bend: "Bend {value}",
+    midi_readout_cc_at: "CC {n} · {time} · {value}",
+    midi_readout_pitch_bend_at: "Bend · {time} · {value}",
     midi_lane_tooltip: "Controller row: {lane}",
     midi_readout_note: "{pitch} · velocity {velocity} · channel {channel}",
     midi_readout_note_time: "{time} · length {length}",
