@@ -15,6 +15,7 @@
  */
 
 import { secToX, type MidiNoteLike, type MidiViewport } from "./midiViewport";
+import { velocityValueToY } from "./midiLaneGeometry";
 
 /** 单根柱的宽度（CSS px）。 */
 export const VELOCITY_BAR_WIDTH_PX = 3;
@@ -107,35 +108,95 @@ export function velocityBarRects(
     return out;
 }
 
+/**
+ * 纵向命中容差（CSS px）。
+ *
+ * 【为什么纵向要容差、横向不要】柱子只有 3px 宽，横向给 6px 容差才能用指针抓住它；
+ * 而纵向是**值轴** —— 柱子的高度**就是**它的力度，柱子上方那块空白没有值。因此纵向
+ * 只放 2px（触控板上的手指抖动、以及"贴着顶端那一下"），再高就属于"按在了空白里"。
+ */
+export const VELOCITY_BAR_HIT_SLOP_PX = 2;
+
+/**
+ * 柱子的**最小命中高度**（CSS px）。
+ *
+ * 力度 3 的柱子只有 2px 高，不给下限就等于"低力度的柱子点不中"。6px 与
+ * \`MIDI_LANE_PADDING_PX\` 同一档，视觉上仍是"贴着底边的一小段"。
+ */
+export const VELOCITY_BAR_MIN_HIT_PX = 6;
+
 /** 一次力度柱命中。 */
 export interface VelocityBarHit {
     /** 主音符下标（聚合柱取组内第一枚）。 */
     readonly index: number;
     /** 该柱代表的**全部**音符下标。 */
     readonly indices: readonly number[];
+    /**
+     * 命中那根柱的几何（= 画出来的那一根）。
+     *
+     * 【为什么要把几何一起带出来】调用方常常紧接着要问"这根柱的值是多少"
+     * （双击预填、右键菜单读数），而那要 `velocityBarValue(notes, rect)`。
+     * 让它再算一遍 `velocityBarRects` 是第二份几何：多算一次是次要的，真正的
+     * 代价是"命中的那一根"与"取值的那一根"要靠数组引用才连得起来。带来带去之后，
+     * 它们是同一个对象。
+     */
+    readonly rect: VelocityBarRect;
 }
 
 /**
- * 命中一根力度柱。
+ * 一根柱子的力度：单柱 = 它自己；聚合柱 = 组内**最大**（与绘制同一条规则）。
  *
- * 【为什么纵向不参与】lane 的纵轴是力度值（0–127），点哪一行都应该改同一枚音符 ——
- * 用户按住的是"这根柱子"，不是"这个力度值"。
+ * 【为什么必须抽出来】绘制、命中、双击预填三处都要算这个数。三处各写一遍，就会出现
+ * "柱子画到 100、命中按 40 算"这种看不见的分叉 —— 而它恰恰是聚合柱最容易踩的坑。
+ */
+export function velocityBarValue(notes: readonly VelocityNoteLike[], bar: VelocityBarRect): number {
+    let value = 0;
+    for (const index of bar.indices) {
+        const note = notes[index];
+        if (note) value = Math.max(value, Math.round(note.velocity ?? 0));
+    }
+    return Math.max(0, Math.min(127, value));
+}
+
+/**
+ * 一根柱子的纵向矩形 \`[top, bottom]\`（CSS px）。
+ *
+ * \`bottom\` 恒为力度 0 的 y（画布底边内侧），\`top\` 取"柱值对应的 y"与
+ * "底边减去最小命中高度"里**更靠上**的那个 —— 后者保证低力度的柱子仍然抓得住。
+ */
+function velocityBarSpan(
+    notes: readonly VelocityNoteLike[],
+    bar: VelocityBarRect,
+    heightPx: number,
+): { readonly top: number; readonly bottom: number } {
+    const bottom = velocityValueToY(0, heightPx);
+    const valueTop = velocityValueToY(velocityBarValue(notes, bar), heightPx);
+    return { top: Math.min(valueTop, bottom - VELOCITY_BAR_MIN_HIT_PX), bottom };
+}
+
+/**
+ * **按列**命中：只看 x。只允许**涂抹**用它。
+ *
+ * 涂抹的语义是"我按在了空白里，横着扫过去，扫到哪根柱就刷哪根" —— 与指针高度无关，
+ * 因此它必须只看 x。除此之外任何地方按列命中，都会重新长出"柱子上方的空白也能抓住
+ * 柱子"那条缺陷（见 \`velocityBarAtPoint\`）。
  *
  * 【为什么"包含优先、其次最近"】矩形内部的点击距离记 0：指针落在柱身上时它就是那根柱，
  * 不该被旁边 1px 外的另一根抢走。只有落在缝里（距离都 > 0）才按距离取最近。
  * 距离相同时取后画的那一根（与卷帘的倒序命中一致）。
  */
-export function hitVelocityBar(args: {
+export function velocityBarAtColumnX(args: {
     readonly notes: readonly VelocityNoteLike[];
     readonly v: MidiViewport;
     readonly xPx: number;
     readonly tolerancePx: number;
+    readonly dpr?: number;
 }): VelocityBarHit | null {
     if (!Number.isFinite(args.xPx)) return null;
     const tolerance = Math.max(1, Number.isFinite(args.tolerancePx) ? args.tolerancePx : 6);
     let best: VelocityBarRect | null = null;
     let bestDistance = Infinity;
-    for (const rect of velocityBarRects(args.notes, args.v)) {
+    for (const rect of velocityBarRects(args.notes, args.v, args.dpr)) {
         const left = rect.x;
         const right = rect.x + rect.width;
         const distance =
@@ -146,7 +207,48 @@ export function hitVelocityBar(args: {
             best = rect;
         }
     }
-    return best == null ? null : { index: best.index, indices: best.indices };
+    return best == null ? null : { index: best.index, indices: best.indices, rect: best };
+}
+
+/**
+ * **按点**命中：x 与 y **都**要落在柱子的矩形里。
+ *
+ * 按下 / 悬停 / 双击 / 右键一律走它。柱子的矩形见 \`velocityBarSpan\`：横向给
+ * \`tolerancePx\`（3px 宽的柱子要抓得住），纵向只给 \`VELOCITY_BAR_HIT_SLOP_PX\`。
+ *
+ * 【为什么纵向必须有界】lane 的纵轴是力度值 —— 正因为如此，**柱子的高度就是它的
+ * 值**。柱子上方那块空白没有值：指针停在那里时给出 \`ns-resize\` 光标加一个力度读数，
+ * 是在告诉用户"你可以拖这根柱"，而它其实什么都没指着。
+ */
+export function velocityBarAtPoint(args: {
+    readonly notes: readonly VelocityNoteLike[];
+    readonly v: MidiViewport;
+    readonly xPx: number;
+    readonly yPx: number;
+    readonly heightPx: number;
+    readonly tolerancePx: number;
+    readonly dpr?: number;
+}): VelocityBarHit | null {
+    if (!Number.isFinite(args.xPx) || !Number.isFinite(args.yPx)) return null;
+    const tolerance = Math.max(1, Number.isFinite(args.tolerancePx) ? args.tolerancePx : 6);
+    const heightPx = Math.max(1, Number.isFinite(args.heightPx) ? args.heightPx : 1);
+    let best: VelocityBarRect | null = null;
+    let bestDistance = Infinity;
+    for (const rect of velocityBarRects(args.notes, args.v, args.dpr)) {
+        const left = rect.x;
+        const right = rect.x + rect.width;
+        const dx = args.xPx < left ? left - args.xPx : args.xPx > right ? args.xPx - right : 0;
+        if (dx > tolerance) continue;
+        const { top, bottom } = velocityBarSpan(args.notes, rect, heightPx);
+        const dy = args.yPx < top ? top - args.yPx : args.yPx > bottom ? args.yPx - bottom : 0;
+        if (dy > VELOCITY_BAR_HIT_SLOP_PX) continue;
+        const distance = dx + dy;
+        if (distance <= bestDistance) {
+            bestDistance = distance;
+            best = rect;
+        }
+    }
+    return best == null ? null : { index: best.index, indices: best.indices, rect: best };
 }
 
 /** 双击力度柱的编辑计划。 */
@@ -175,31 +277,31 @@ export interface VelocityBarEditPlan {
  * 缩成这一根，那句话就变成假话 —— 用户明明选了 8 枚，界面却说 1 枚。反过来，
  * 双击选区之外的柱意味着"我要改的是这一根"，此时缩小选区才是对的。
  *
- * @param args 音符表、视口、指针 x、命中容差、当前选区下标
+ * @param args 音符表、视口、指针 x / y、画布高、命中容差、当前选区下标
  * @returns 命中失败为 null；否则给出该柱的下标、预填值与是否保留选区
  */
 export function planVelocityBarEdit(args: {
     readonly notes: readonly VelocityNoteLike[];
     readonly v: MidiViewport;
     readonly xPx: number;
+    readonly yPx: number;
+    readonly heightPx: number;
     readonly tolerancePx: number;
     readonly selectedIndices: readonly number[];
+    readonly dpr?: number;
 }): VelocityBarEditPlan | null {
-    const hit = hitVelocityBar(args);
+    // 双击也走**按点**命中：在柱子上方 20px 的空白里双击不该弹出"固定力度"。
+    const hit = velocityBarAtPoint(args);
     if (!hit) return null;
     const chosen = new Set(args.selectedIndices);
     /*
      * 值取组内**最大**力度：与绘制同一条规则（聚合柱的高度就是组内最高那根）。
      * 若这里取平均或首枚，用户双击看到的预填值会和柱子的顶端对不上。
      */
-    let value = 0;
-    for (const index of hit.indices) {
-        const note = args.notes[index];
-        if (note) value = Math.max(value, Math.round(note.velocity ?? 0));
-    }
+    const value = velocityBarValue(args.notes, hit.rect);
     return {
         indices: hit.indices,
-        value: Math.max(0, Math.min(127, value)),
+        value,
         keepSelection: hit.indices.every((index) => chosen.has(index)),
     };
 }

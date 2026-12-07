@@ -4,7 +4,7 @@
  *
  * 【为什么必须钉住】同起点的和弦在旧实现里三根柱画在同一个 x 上：看起来只有一根，
  * 拖它却只能改到"最后一枚"的力度。这里用记录型上下文断言**画出来的 x 互不相同**，
- * 再用**同一份几何**（`velocityBarRects` / `hitVelocityBar`）验证"点第三根柱
+ * 再用**同一份几何**（`velocityBarRects` / `velocityBarAtColumnX`）验证"点第三根柱
  * 命中第三枚音符" —— 画与命中只要分叉，这两条里必有一条失败。
  *
  * jsdom 没有 2D 上下文，也没有布局：画布矩形恒为 0×0，必须桩成真实面板尺寸。
@@ -17,7 +17,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { MidiNote } from "../../../features/midiEditor/types";
 import { resolveMidiEditorColors } from "./midiEditorColors";
 import { MidiVelocityLane } from "./MidiVelocityLane";
-import { hitVelocityBar, velocityBarRects } from "./midiVelocityLayout";
+import { velocityBarAtColumnX, velocityBarRects } from "./midiVelocityLayout";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -186,7 +186,7 @@ describe("MidiVelocityLane", () => {
         const fills = await mountLane(CHORD);
         const bars = fills.filter((fill) => fill.style === COLORS.velocityBar);
         const third = bars[2]!;
-        const hit = hitVelocityBar({
+        const hit = velocityBarAtColumnX({
             notes: CHORD,
             v: VIEWPORT,
             xPx: third.x + 1,

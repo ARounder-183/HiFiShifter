@@ -43,7 +43,7 @@ import type { Keybinding } from "../../../features/keybindings/types";
 import { startPointerGesture, type GestureEndReason } from "../pianoRoll/gestures/pointerGesture";
 import { registerDragAbort } from "../../../utils/gestureFocusGuard";
 import type { MidiCursor } from "./midiCursor";
-import { hitVelocityBar, planVelocityBarEdit } from "./midiVelocityLayout";
+import { planVelocityBarEdit, velocityBarAtPoint } from "./midiVelocityLayout";
 import { applyStroke, snapExpressionTime, type MidiExpressionSource } from "./midiExpressionEdit";
 import {
     isMidiLaneGesture,
@@ -368,10 +368,12 @@ export function useMidiEditorLaneGestures(
             const baseFields = gestureBase(event, rect, base);
 
             if (spec.source.kind === "velocity") {
-                const hit = hitVelocityBar({
+                const hit = velocityBarAtPoint({
                     notes: base,
                     v: readViewport(),
                     xPx: baseFields.lastX,
+                    yPx: baseFields.lastY,
+                    heightPx: baseFields.laneHeight,
                     tolerancePx: 6,
                 });
                 if (hit == null) {
@@ -514,10 +516,12 @@ export function useMidiEditorLaneGestures(
             const view = readViewport();
             const base = baseNotes();
             if (spec.source.kind === "velocity") {
-                const hit = hitVelocityBar({
+                const hit = velocityBarAtPoint({
                     notes: base,
                     v: view,
                     xPx: event.clientX - rect.left,
+                    yPx: event.clientY - rect.top,
+                    heightPx: Math.max(1, Math.round(rect.height)),
                     tolerancePx: 6,
                 });
                 applyCursor(hit == null ? "default" : "ns-resize", event.currentTarget);
@@ -600,6 +604,8 @@ export function useMidiEditorLaneGestures(
                     notes: base,
                     v: readViewport(),
                     xPx: event.clientX - rect.left,
+                    yPx: event.clientY - rect.top,
+                    heightPx: Math.max(1, Math.round(rect.height)),
                     tolerancePx: 6,
                     selectedIndices: indicesOfHandles(base, selectionRef.current),
                 });
@@ -668,7 +674,14 @@ export function useMidiEditorLaneGestures(
             const y = event.clientY - rect.top;
             let context: MidiLaneMenuContext;
             if (spec.source.kind === "velocity") {
-                const hit = hitVelocityBar({ notes: base, v: view, xPx: x, tolerancePx: 6 });
+                const hit = velocityBarAtPoint({
+                    notes: base,
+                    v: view,
+                    xPx: x,
+                    yPx: y,
+                    heightPx: Math.max(1, Math.round(rect.height)),
+                    tolerancePx: 6,
+                });
                 const note = hit ? base[hit.index] : undefined;
                 context = {
                     laneId: spec.id,

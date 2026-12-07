@@ -2865,6 +2865,44 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         expect(expression).not.toContain("readNotes");
     });
 
+    it("G-VELOCITY-HIT-IS-RECT：力度柱的命中是矩形，涂抹是唯一看列的地方", () => {
+        /*
+         * 旧命中只看 x（注释写着「纵向不参与」），于是指针停在柱子**上方**的空白里也
+         * 抓着那根柱：光标是 ns-resize、气泡写着「力度 100」，按下就改值。
+         *
+         * 而 lane 的纵轴是力度值 —— **柱子的高度就是它的值**，柱子上方那块空白没有值。
+         * 现在按下 / 悬停 / 双击 / 右键一律走按点命中；只有"涂抹"可以只看列
+         * （它的语义是"我按在空白里，横着扫过去"）。
+         */
+        const layout = stripSourceComments(midiSource("midiVelocityLayout.ts"));
+        expect(layout).toContain("VELOCITY_BAR_HIT_SLOP_PX");
+        expect(layout).toContain("VELOCITY_BAR_MIN_HIT_PX");
+        expect(layout, "旧的两层命中又回来了").not.toContain("export function hitVelocityBar(");
+
+        // 按列命中只允许出现在一次调用点上：涂抹。
+        const offenders: string[] = [];
+        for (const name of midiProductFiles()) {
+            // 定义文件不算调用点（它当然要写一次自己的名字）。
+            if (name === "midiVelocityLayout.ts") continue;
+            const code = stripSourceComments(midiSource(name));
+            const uses = (code.match(/velocityBarAtColumnX\(/g) ?? []).length;
+            if (uses === 0) continue;
+            const allowed = name === "midiLaneGestureTable.ts" ? 1 : 0;
+            if (uses > allowed) offenders.push(name + " × " + String(uses));
+        }
+        expect(offenders, "按列命中只允许涂抹用").toEqual([]);
+
+        // 手势层四处（按下 / 悬停 / 双击 / 右键）都走按点命中。
+        const gestures = stripSourceComments(midiSource("useMidiEditorLaneGestures.ts"));
+        expect((gestures.match(/velocityBarAtPoint\(/g) ?? []).length).toBeGreaterThanOrEqual(3);
+        expect(gestures).not.toContain("velocityBarAtColumnX(");
+        // 柱子高度、命中、双击预填三处共用同一个"柱子的值"。
+        expect(stripSourceComments(midiSource("MidiVelocityLane.tsx"))).toContain(
+            "velocityBarValue(",
+        );
+        expect(layout).toContain("export function velocityBarValue(");
+    });
+
     it("G-LANE-ONE-GRIP：一个可拖区域只有一个可拖元素", () => {
         /*
          * 行栈里曾经有两个"看起来能拖"的东西：真正起作用的 DockGutter，和旁边

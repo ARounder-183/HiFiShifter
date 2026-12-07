@@ -19,7 +19,7 @@ import { useCanvasLayer, type CanvasFrame } from "../shared/canvasLayer";
 import type { MidiNote } from "../../../features/midiEditor/types";
 import type { MidiEditorColors } from "./midiEditorColors";
 import type { MidiViewport } from "./midiViewport";
-import { velocityBarRects } from "./midiVelocityLayout";
+import { velocityBarRects, velocityBarValue } from "./midiVelocityLayout";
 import { velocityValueToY } from "./midiLaneGeometry";
 import { drawLaneGrid } from "./midiLaneChrome";
 import type { TimelineTick } from "../timeline/runtime/buildTimelineTicks";
@@ -121,21 +121,19 @@ export function MidiVelocityLane({
              */
             for (const bar of velocityBarRects(notes, view, dpr)) {
                 if (bar.x < -bar.width || bar.x > width) continue;
-                /*
-                 * 【为什么柱高取组内**最大**力度】聚合柱代表多枚音符，画平均高度会让它
-                 * 看起来像"另一个值"；取最大值（最矮的那根柱的顶端）保证"柱子里至少有
-                 * 一枚音符的力度"这个事实成立。单柱柱就是它自己的力度。
-                 */
-                let velocity = 0;
                 let muted = true;
                 let isSelected = false;
                 for (const index of bar.indices) {
                     const note = notes[index]!;
-                    velocity = Math.max(velocity, note.velocity);
                     if (!note.muted) muted = false;
                     if (selected.has(index)) isSelected = true;
                 }
-                const top = yFor(velocity);
+                /*
+                 * 柱高 = `velocityBarValue`（单柱是它自己，聚合柱是组内**最大**）。
+                 * 这个数与命中、双击预填是**同一个函数** —— 三处各算一遍的话，
+                 * 聚合柱迟早会画出 100、命中按 40（见该函数的头注）。
+                 */
+                const top = yFor(velocityBarValue(notes, bar));
                 const bottom = yFor(0);
                 ctx.fillStyle = muted
                     ? d.colors.noteMutedFill

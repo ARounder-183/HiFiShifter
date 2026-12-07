@@ -11,11 +11,13 @@
 import { describe, expect, it } from "vitest";
 
 import {
-    hitVelocityBar,
     planVelocityBarEdit,
+    velocityBarAtColumnX,
     velocityBarRects,
+    velocityBarValue,
     VELOCITY_BAR_WIDTH_PX,
 } from "./midiVelocityLayout";
+import { velocityValueToY } from "./midiLaneGeometry";
 import { MIDI_DEFAULT_ROW_HEIGHT_PX, secToX, type MidiViewport } from "./midiViewport";
 
 function view(overrides: Partial<MidiViewport> = {}): MidiViewport {
@@ -81,19 +83,19 @@ describe("力度柱几何", () => {
         expect(velocityBarRects([note(Number.NaN)], view())).toEqual([]);
     });
 
-    it("命中：柱身内部优先于 1px 之外的相邻柱", () => {
+    it("按列命中：柱身内部优先于 1px 之外的相邻柱", () => {
         const v = view();
         const notes = [note(1, 0), note(1, 1)];
         const rects = velocityBarRects(notes, v);
         const second = rects[1]!;
-        const hit = hitVelocityBar({ notes, v, xPx: second.x + 1, tolerancePx: 6 });
+        const hit = velocityBarAtColumnX({ notes, v, xPx: second.x + 1, tolerancePx: 6 });
         expect(hit?.indices).toEqual([second.index]);
     });
 
-    it("命中：聚合柱返回组内全部音符", () => {
+    it("按列命中：聚合柱返回组内全部音符", () => {
         const v = view();
         const notes = [note(1), note(1), note(1), note(1), note(1)];
-        const hit = hitVelocityBar({
+        const hit = velocityBarAtColumnX({
             notes,
             v,
             xPx: Math.round(secToX(v, 1)) + 3,
@@ -102,15 +104,36 @@ describe("力度柱几何", () => {
         expect(hit?.indices).toEqual([0, 1, 2, 3, 4]);
     });
 
-    it("命中：远离与非法输入返回 null", () => {
+    it("按列命中：远离与非法输入返回 null", () => {
         const v = view();
         const notes = [note(1)];
-        expect(hitVelocityBar({ notes, v, xPx: secToX(v, 1) + 40, tolerancePx: 6 })).toBeNull();
-        expect(hitVelocityBar({ notes, v, xPx: Number.NaN, tolerancePx: 6 })).toBeNull();
+        expect(
+            velocityBarAtColumnX({ notes, v, xPx: secToX(v, 1) + 40, tolerancePx: 6 }),
+        ).toBeNull();
+        expect(velocityBarAtColumnX({ notes, v, xPx: Number.NaN, tolerancePx: 6 })).toBeNull();
+    });
+
+    it("velocityBarValue：单柱是它自己，聚合柱是组内最大", () => {
+        const v = view();
+        const single = [{ startSec: 1, endSec: 1.25, note: 60, velocity: 64 }];
+        expect(velocityBarValue(single, velocityBarRects(single, v)[0]!)).toBe(64);
+        const group = [
+            { startSec: 1, endSec: 1.25, note: 60, velocity: 30 },
+            { startSec: 1, endSec: 1.25, note: 62, velocity: 118 },
+            { startSec: 1, endSec: 1.25, note: 64, velocity: 77 },
+            { startSec: 1, endSec: 1.25, note: 65, velocity: 12 },
+            { startSec: 1, endSec: 1.25, note: 67, velocity: 99 },
+        ];
+        expect(velocityBarValue(group, velocityBarRects(group, v)[0]!)).toBe(118);
     });
 });
 
 describe("双击力度柱的编辑计划（D-15）", () => {
+    /** 柱子内部的一个 y：贴着底边往上 4px（每根柱都覆盖这一行）。 */
+    function insideBarY(): number {
+        return velocityValueToY(0, 96) - 4;
+    }
+
     /** 带力度的音符（力度柱的纵轴只读这一个字段）。 */
     function withVelocity(startSec: number, velocity: number, channel = 0) {
         return { startSec, endSec: startSec + 0.25, note: 60, channel, velocity };
@@ -124,6 +147,8 @@ describe("双击力度柱的编辑计划（D-15）", () => {
             notes,
             v,
             xPx: column + 1,
+            yPx: insideBarY(),
+            heightPx: 96,
             tolerancePx: 2,
             selectedIndices: [],
         });
@@ -150,6 +175,8 @@ describe("双击力度柱的编辑计划（D-15）", () => {
             notes,
             v,
             xPx: rect.x + 1,
+            yPx: insideBarY(),
+            heightPx: 96,
             tolerancePx: 2,
             selectedIndices: [],
         });
@@ -165,6 +192,8 @@ describe("双击力度柱的编辑计划（D-15）", () => {
             notes,
             v,
             xPx: column + 1,
+            yPx: insideBarY(),
+            heightPx: 96,
             tolerancePx: 2,
             selectedIndices: [0, 1, 2],
         });
@@ -178,6 +207,8 @@ describe("双击力度柱的编辑计划（D-15）", () => {
             notes: [withVelocity(1, 64)],
             v,
             xPx: 500,
+            yPx: insideBarY(),
+            heightPx: 96,
             tolerancePx: 6,
             selectedIndices: [],
         });

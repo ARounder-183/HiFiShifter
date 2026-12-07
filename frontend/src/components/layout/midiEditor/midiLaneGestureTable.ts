@@ -31,8 +31,9 @@ import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 import { xToSec } from "./midiViewport";
 import { buildOpsForNextNotes, planVelocity } from "./midiEditorState";
 import { planVelocityRamp } from "./midiVelocityRamp";
-import { hitVelocityBar } from "./midiVelocityLayout";
+import { velocityBarAtColumnX } from "./midiVelocityLayout";
 import { velocityValueAtY } from "./midiLaneGeometry";
+import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
 import { applyStroke, movePoint, removePoints, snapExpressionTime } from "./midiExpressionEdit";
 import { hitMidiExpressionPoint, midiLaneValueAtY } from "./midiLaneModel";
 import { handleAt, type MidiNoteHandle } from "./midiNoteIdentity";
@@ -194,11 +195,17 @@ function velocityPaintMove(
 ): void {
     const view = ctx.readViewport();
     const value = velocityValueAtY(event.clientY - gesture.laneTop, gesture.laneHeight);
-    const bar = hitVelocityBar({
+    /*
+     * 【为什么这里可以看列而不看点】涂抹的语义是"我按在空白里，横着扫过去"：扫到
+     * 哪一列就刷哪一根柱，与指针高度无关。这是**唯一**允许按列命中的地方
+     * （见 `velocityBarAtColumnX`）。
+     */
+    const bar = velocityBarAtColumnX({
         notes: gesture.base,
         v: view,
         xPx: gesture.lastX,
         tolerancePx: 1,
+        dpr: readDevicePixelRatio(),
     });
     if (bar) {
         const current = ctx.draftRef.current ?? gesture.base;
