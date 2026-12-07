@@ -206,7 +206,7 @@ export function velocityBarAtColumnX(args: {
     readonly tolerancePx: number;
     readonly dpr?: number;
     /**
-     * 预先算好的柱几何（见 @@laneVelocityBars@@）。
+     * 预先算好的柱几何（见 `laneVelocityBars`）。
      *
      * 【为什么要传进来】悬停 / 涂抹是 120Hz 路径，而柱几何是"一帧一份"的。
      * 不传就每帧重算一次全部音符 —— 那正是这条路径上最大的浪费。
@@ -249,7 +249,7 @@ export function velocityBarAtPoint(args: {
     readonly heightPx: number;
     readonly tolerancePx: number;
     readonly dpr?: number;
-    /** 预先算好的柱几何（见 @@velocityBarAtColumnX@@ 的同名字段）。 */
+    /** 预先算好的柱几何（见 `velocityBarAtColumnX` 的同名字段）。 */
     readonly rects?: readonly VelocityBarRect[];
 }): VelocityBarHit | null {
     if (!Number.isFinite(args.xPx) || !Number.isFinite(args.yPx)) return null;
@@ -312,7 +312,7 @@ export function planVelocityBarEdit(args: {
     readonly tolerancePx: number;
     readonly selectedIndices: readonly number[];
     readonly dpr?: number;
-    /** 预先算好的柱几何（见 @@velocityBarAtColumnX@@ 的同名字段）。 */
+    /** 预先算好的柱几何（见 `velocityBarAtColumnX` 的同名字段）。 */
     readonly rects?: readonly VelocityBarRect[];
 }): VelocityBarEditPlan | null {
     // 双击也走**按点**命中：在柱子上方 20px 的空白里双击不该弹出"固定力度"。

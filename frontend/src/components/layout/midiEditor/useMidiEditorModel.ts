@@ -1508,7 +1508,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      */
     const laneGestures = useMidiEditorLaneGestures({
         interactionScope,
-        snapshotRef,
         canWrite,
         grid: musicalGrid,
         snapEnabled,

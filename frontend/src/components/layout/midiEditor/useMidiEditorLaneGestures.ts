@@ -29,12 +29,7 @@
 
 import React from "react";
 
-import type {
-    MidiEditOp,
-    MidiExpressionEvent,
-    MidiNote,
-    MidiTakeSnapshot,
-} from "../../../features/midiEditor/types";
+import type { MidiEditOp, MidiExpressionEvent, MidiNote } from "../../../features/midiEditor/types";
 import type { MidiLaneSpec } from "../../../features/midiEditor/lanes";
 import type { MessageKey } from "../../../i18n/messages";
 import { toBackendExpression } from "../../../features/midiEditor/types";
@@ -105,7 +100,6 @@ export interface MidiEditorLaneGesturesApi {
 }
 
 export interface MidiEditorLaneGesturesArgs {
-    readonly snapshotRef: React.RefObject<MidiTakeSnapshot | null>;
     readonly canWrite: boolean;
     readonly grid: MidiMusicalGrid;
     readonly snapEnabled: boolean;
@@ -594,9 +588,9 @@ export function useMidiEditorLaneGestures(
     const onLanePointerDown = React.useCallback(
         (spec: MidiLaneSpec, event: React.PointerEvent<HTMLCanvasElement>) => {
             /*
-             * 【门槛不再问"有没有快照"】空编辑器里 @@snapshotRef.current@@ 恒为 null，
+             * 【门槛不再问"有没有快照"】空编辑器里 `snapshotRef.current` 恒为 null，
              * 旧门槛让整条行栈**按下去什么都不发生**，而外观与可写时完全一致。
-             * 现在唯一的门槛是"这一行能不能写" —— 草稿态由 @@laneReadonlyFor@@ 明确
+             * 现在唯一的门槛是"这一行能不能写" —— 草稿态由 `laneReadonlyFor` 明确
              * 回答"先画一个音符"，而不是静默失效。
              */
             if (event.button !== 0) return;

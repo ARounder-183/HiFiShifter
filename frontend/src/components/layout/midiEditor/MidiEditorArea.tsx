@@ -762,9 +762,9 @@ export function MidiEditorArea({
              *
              * 高度由各行自己决定（拖动中直接改 DOM），因此容器不写死高度。
              *
-             * 【为什么这里只判 @@laneSpecs.length@@】预算只该算**一次**，而它的唯一
-             * 消费者是 @@MidiLaneStack@@（它要拿到每一行的最终高度）。此前这里还额外
-             * 算了一整份 @@fitMidiLaneHeights@@ —— 只为了问"有没有行"，等于每次渲染
+             * 【为什么这里只判 `laneSpecs.length`】预算只该算**一次**，而它的唯一
+             * 消费者是 `MidiLaneStack`（它要拿到每一行的最终高度）。此前这里还额外
+             * 算了一整份 `fitMidiLaneHeights` —— 只为了问"有没有行"，等于每次渲染
              * 都白跑一遍压缩算法。
              */}
             {laneVisible && laneSpecs.length > 0 ? (
