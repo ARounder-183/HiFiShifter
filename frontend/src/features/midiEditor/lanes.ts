@@ -37,7 +37,7 @@ export interface MidiLaneSpec {
     /** 稳定 id（`lane-1` / `lane-2` …）。改源不换 id。 */
     readonly id: string;
     readonly source: MidiLaneSource;
-    /** 行高（CSS px，24..320）。 */
+    /** 行高（CSS px，`MIDI_LANE_HEIGHT` 的区间）。 */
     readonly heightPx: number;
     /** 显示过滤的通道（null = 全部通道）。 */
     readonly channel: number | null;
@@ -53,18 +53,31 @@ export interface MidiLaneSpec {
 export const MAX_MIDI_LANES = 4;
 
 /**
+ * 行带**头部**的高度（CSS px）：名字 + chevron。
+ *
+ * 【为什么是 20】它就是 `PanelToolbarTextButton` 的高度（`--qt-ctl-sm`）。写小
+ * 一点不会让按钮变矮 —— 那个高度是**内联样式**，className 压不过它，只会让按钮
+ * 上下各溢出一像素。头部的职责是"装下那一个控件"，那它就等于那个控件。
+ *
+ * 名字从这一行的**整宽**开始，因此它不再与值轴、色条、刻度抢那 56px（旧实现在
+ * 56px 列里把「力度」截成「力...」）。
+ */
+export const MIDI_LANE_HEADER_PX = 20;
+
+/**
  * 行高约束。
  *
- * `min` = 32：再矮就连参考线加标签都放不下；低于 32 的旧设置统一迁移到 32。
- * 折叠一行 = 把它压到 min（内容不画、标签还在），**不等于**关掉行栈。
+ * `min` = 46 = 头部 20 + 上边线 1 + 绘图区 25。绘图区的 25px 是**值轴能放下两端
+ * 刻度**的下限（见 `laneAxis.LANE_AXIS_MIN_HEIGHT_PX`）；比这更矮的行带画不出一条
+ * 可读的值轴，因此下限由"头部 + 轴"共同决定，而不是一个凭空的数。
+ *
+ * 【为什么没有"紧凑 / 高"两档】抓手能拖到 `[min, max]` 的任意高度。给同一条行
+ * 再开一个只有三个取值的菜单入口，拖过一次之后三档一个都不亮 —— 菜单在说谎
+ * （见 R-01）。
  */
 export const MIDI_LANE_HEIGHT = {
-    min: 32,
-    /** 紧凑档：仍画值线/柱，只隐藏文字。 */
-    compact: 40,
+    min: 46,
     default: 96,
-    /** 高档：曲线细节（CC 台阶、弯音折点）看得清。 */
-    tall: 160,
     max: 320,
 } as const;
 

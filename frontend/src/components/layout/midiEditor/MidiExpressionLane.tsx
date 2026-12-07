@@ -1,5 +1,7 @@
 /**
- * 控制器行（可写）：一条 lane 只画一个源（弯音，或某一个 CC 号）。
+ * 控制器行的**绘图区**（可写）：一条 lane 只画一个源（弯音，或某一个 CC 号）。
+ *
+ * 值刻度不在这里：它画在同一条行带左侧的值轴列里（见 `laneAxis`）。
  *
  * # 手势（与卷帘同一条纪律：没有工具模式）
  *
@@ -31,7 +33,6 @@ import { secToX, type MidiViewport } from "./midiViewport";
 import { matchingPoints, type MidiExpressionSource } from "./midiExpressionEdit";
 import { midiLaneReferenceValues, midiLaneValueToY } from "./midiLaneModel";
 import { drawLaneGrid } from "./midiLaneChrome";
-import { drawLaneScale, laneSurface } from "./laneSurface";
 import type { TimelineTick } from "../timeline/runtime/buildTimelineTicks";
 
 export function MidiExpressionLane({
@@ -58,7 +59,7 @@ export function MidiExpressionLane({
     /** 显示过滤：null = 所有通道。 */
     channel: number | null;
     colors: MidiEditorColors;
-    /** 用户选择的字体族（刻度文字与卷帘同一份）。 */
+    /** 用户选择的字体族（与卷帘同一份；这块画布自己不再写文字，值轴负责）。 */
     fontFamily: string;
     readViewport: () => MidiViewport;
     subscribePaint: (listener: () => void) => () => void;
@@ -112,13 +113,6 @@ export function MidiExpressionLane({
                 );
                 ctx.fillRect(0, geometry.top, width, geometry.height);
             }
-
-            // 值刻度：与柱子同一帧、同一投影（见 laneSurface 头注）。
-            drawLaneScale(
-                ctx,
-                laneSurface({ widthPx: width, heightPx: height, source: d.source }),
-                { color: d.colors.laneScaleText, fontFamily: d.fontFamily },
-            );
 
             const points = matchingPoints(d.readEvents(), d.source, d.channel)
                 .map((point) => ({

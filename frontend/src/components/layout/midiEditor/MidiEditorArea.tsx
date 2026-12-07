@@ -36,7 +36,6 @@ import { useI18n } from "../../../i18n/I18nProvider";
 import { MidiEditorKeys } from "./MidiEditorKeys";
 import { MidiEditorNotesCanvas, type MidiNotesCanvasData } from "./MidiEditorNotesCanvas";
 import { MidiMarqueeOverlay } from "./MidiMarqueeOverlay";
-import { MidiLaneLabel } from "./MidiLaneLabel";
 import { MidiLaneStack } from "./MidiLaneStack";
 import { MidiNoteInspectorRail } from "./MidiNoteInspectorRail";
 import { midiScrollbarGeometry } from "./midiScrollbar";
@@ -132,15 +131,16 @@ export function MidiEditorArea({
     /**
      * 拖动中：把预算内重新分配后的每一行高度**直接写进 DOM**。
      *
-     * 【为什么两列都要写】左列是标签、右列是画布，两列各自是一棵子树；只写一边会
-     * 让第 N 行的刻度与柱子错开。行元素用 `data-hs-midi-lane-row` 标记（两列各一个）。
+     * 【为什么一次写入就够】一条行带是**一个** DOM 节点（标签、值轴、绘图区都在
+     * 它里面）。旧实现里同一条行有两个兄弟子树（左列标签 + 右列画布），因此这里
+     * 要遍历两个 surface —— 一个布局事实靠"记得写两遍"来成立。
      */
     const writeLaneHeights = React.useCallback((next: readonly MidiLaneSpec[]) => {
         const root = areaRef.current;
         if (!root) return;
         for (const lane of next) {
-            const rows = root.querySelectorAll<HTMLElement>(`[data-hs-midi-lane-row="${lane.id}"]`);
-            for (const row of rows) row.style.height = lane.heightPx + "px";
+            const row = root.querySelector<HTMLElement>(`[data-hs-midi-lane-row="${lane.id}"]`);
+            if (row) row.style.height = lane.heightPx + "px";
         }
     }, []);
 
@@ -151,7 +151,7 @@ export function MidiEditorArea({
             writeLaneHeights(fitMidiLaneHeights(draft, maxStackPx, id));
             /*
              * 【为什么要请求一帧】行高只写进了 DOM —— React 不参与，因此**没有
-             * 任何重渲染**。而 lane 的值刻度画在画布上（见 laneSurface），画布的
+             * 任何重渲染**。而值轴刻度也是一块画布（见 `MidiLaneAxisCanvas`），它的
              * 重绘只有一个触发点：这个内核帧。少了这一行，拖动时柱子会跟着 DOM
              * 变形（它是 CSS 高度的画布），刻度却停在旧位置 —— 那正是用户报的
              * "拖的时候刻度不动，松手才跳过去"。
@@ -471,337 +471,337 @@ export function MidiEditorArea({
     });
 
     return (
-        <Flex ref={areaRef} className="relative min-h-0 flex-1 overflow-hidden">
-            {/* 左列：角框 + 琴键 + lane 标签。
-                底部预留自绘横向滚动条那一行 —— 不预留的话琴键列会比卷帘高 8px。 */}
-            <Flex
-                direction="column"
-                className="shrink-0"
-                style={{ paddingBottom: PARAM_EDITOR_BOTTOM_BAR_PX }}
-            >
-                <Box
-                    className="bg-qt-window border-b border-r border-qt-border"
-                    style={{ width: AXIS_W, height: rulerHeight }}
-                />
-                <div
-                    className="relative min-h-0 flex-1 border-r border-qt-border bg-qt-window"
-                    style={{ width: AXIS_W }}
-                >
-                    <MidiEditorKeys
-                        isDark={isDark}
-                        fontFamily={fontFamily}
-                        readViewport={readViewport}
-                        subscribePaint={subscribePaint}
-                        onCenterPitch={viewportApi.centerOnPitch}
-                        onZoomPitchRange={viewportApi.zoomToPitchRange}
-                        onResetPitchView={() => {
-                            viewportApi.zoomToPitchRange(48, 72);
-                            viewportApi.centerOnPitch(60);
-                        }}
-                        onWheel={(event) => viewportApi.handleSurfaceWheel("keys", event)}
-                        readout={readout}
-                        audition={roll.audition}
-                        label={t("midi_keys_label")}
-                        scaleNotes={keysScaleNotes}
-                        t={t}
+        <Flex ref={areaRef} direction="column" className="relative min-h-0 flex-1 overflow-hidden">
+            {/*
+             * 上半：两列。
+             *
+             * 【为什么行栈**不在**任何一列里】右列的宽度从 `AXIS_W` 开始，它的子元素
+             * 不可能向左越过自己的左缘去覆盖琴键列下方的那 56px。只要行栈还在右列里，
+             * 值轴就只能"画在画布左缘"（数据下面），永远不可能成为一条真正的轴列。
+             * 因此行栈是下面那条**横贯整宽**的带，左侧自带 56px 值轴。
+             */}
+            <Flex className="min-h-0 flex-1">
+                {/* 左列：角框 + 琴键。 */}
+                <Flex direction="column" className="shrink-0" style={{ width: AXIS_W }}>
+                    <Box
+                        className="bg-qt-window border-b border-r border-qt-border"
+                        style={{ width: AXIS_W, height: rulerHeight }}
                     />
-                </div>
-                {laneVisible && laneRows.length > 0 ? (
                     <div
-                        className="shrink-0 border-r border-qt-border bg-qt-window"
+                        className="relative min-h-0 flex-1 border-r border-qt-border bg-qt-window"
                         style={{ width: AXIS_W }}
                     >
-                        {laneRows.map((spec) => (
-                            <div
-                                key={spec.id}
-                                data-hs-midi-lane-row={spec.id}
-                                data-hs-midi-lane-surface="left"
-                                /* 与右列**同一个** class（含第一条的上边线）。 */
-                                className="relative border-t border-qt-border"
-                                style={{ height: spec.heightPx }}
-                            >
-                                <MidiLaneLabel
-                                    lanes={lanes}
-                                    spec={spec}
-                                    maxStackPx={maxStackPx}
-                                    onLiveHeight={(heightPx) => onLiveLaneHeight(spec.id, heightPx)}
-                                />
-                            </div>
-                        ))}
+                        <MidiEditorKeys
+                            isDark={isDark}
+                            fontFamily={fontFamily}
+                            readViewport={readViewport}
+                            subscribePaint={subscribePaint}
+                            onCenterPitch={viewportApi.centerOnPitch}
+                            onZoomPitchRange={viewportApi.zoomToPitchRange}
+                            onResetPitchView={() => {
+                                viewportApi.zoomToPitchRange(48, 72);
+                                viewportApi.centerOnPitch(60);
+                            }}
+                            onWheel={(event) => viewportApi.handleSurfaceWheel("keys", event)}
+                            readout={readout}
+                            audition={roll.audition}
+                            label={t("midi_keys_label")}
+                            scaleNotes={keysScaleNotes}
+                            t={t}
+                        />
                     </div>
-                ) : null}
-            </Flex>
+                </Flex>
 
-            {/* 右列：标尺 + 卷帘 + lane（滚动条是**外层**的绝对定位浮层，见下） */}
-            <Flex
-                direction="column"
-                className="relative min-w-0 flex-1 select-none"
-                style={{ paddingBottom: PARAM_EDITOR_BOTTOM_BAR_PX }}
-            >
-                {/*
-                 * 内容长度手柄：整条右列（标尺顶 → 卷帘底）的一条可拖竖线。
-                 *
-                 * 【为什么挂在右列而不是标尺里】它要同时跨过标尺与卷帘；挂在标尺里
-                 * 只能画到标尺底边，用户会以为"线断了"。右列的左缘就是时间轴的 0px，
-                 * 因此 `secToX` 的坐标系与卷帘逐像素一致。
-                 */}
-                <MidiTakeLengthHandle roll={roll} rulerHeightPx={rulerHeight} />
-                <div className="relative shrink-0" data-hs-midi-ruler>
-                    <TimeRuler
-                        scrollLeft={viewportApi.viewport.scrollLeftPx}
-                        scrollLeftLive={viewportApi.readScrollLeft}
-                        tickWindowAnchorPx={viewportApi.viewport.scrollLeftPx}
-                        ticks={viewportApi.timelineTicks}
-                        pxPerSec={viewportApi.pxPerSec}
-                        viewportWidth={viewportApi.canvasWidthPx}
-                        /*
-                         * 【不传 playheadSec】标尺的播放头只由 `MidiPlayheadDriver` 逐帧写 ref
-                         * （`positionPlayheadFromProps={false}`）。此前的 `playheadSourceSec`
-                         * 是一个依赖 `[clip]` 却读 `playheadSecRef.current` 的 memo —— 它只在
-                         * 换片段时重算，值却按播放头变，等于一个永远说谎的 prop。
-                         */
-                        playheadSec={Number.NEGATIVE_INFINITY}
-                        positionPlayheadFromProps={false}
-                        playheadLineRef={rulerLineRef}
-                        playheadHeadRef={rulerHeadRef}
-                        contentRef={viewportApi.rulerContentRef}
-                        timeContext={timeContext}
-                        primaryUnit={primaryUnit}
-                        secondaryUnit={secondaryUnit}
-                        onMouseDown={() => {
-                            /* 定位由 onMouseDownAtSec 处理（它拿到的是精确秒）。 */
-                        }}
-                        /*
-                         * 只在这里启动手势：后续 move / up 由 window 监听负责
-                         * （见 midiRulerSeek）。`onMouseDown` 保持 no-op，避免双 seek。
-                         */
-                        onMouseDownAtSec={(sec, event) => onRulerPointerDown(sec, event)}
-                        onRulerWheel={viewportApi.handleRulerWheel}
-                        t={tf}
-                        tempoMap={tempoMap}
-                        tempoMapVisible={tempoMapVisible}
-                        grid={grid}
-                        snapEnabled={snapEnabled}
-                        timelineSnap={timelineSnap}
-                        fallbackDenominator={project.timeSignatureDenominator}
-                    />
-                </div>
+                {/* 右列：标尺 + 卷帘（滚动条是**外层**的绝对定位浮层，见下） */}
+                <Flex direction="column" className="relative min-w-0 flex-1 select-none">
+                    <div className="relative shrink-0" data-hs-midi-ruler>
+                        <TimeRuler
+                            scrollLeft={viewportApi.viewport.scrollLeftPx}
+                            scrollLeftLive={viewportApi.readScrollLeft}
+                            tickWindowAnchorPx={viewportApi.viewport.scrollLeftPx}
+                            ticks={viewportApi.timelineTicks}
+                            pxPerSec={viewportApi.pxPerSec}
+                            viewportWidth={viewportApi.canvasWidthPx}
+                            /*
+                             * 【不传 playheadSec】标尺的播放头只由 `MidiPlayheadDriver` 逐帧写 ref
+                             * （`positionPlayheadFromProps={false}`）。此前的 `playheadSourceSec`
+                             * 是一个依赖 `[clip]` 却读 `playheadSecRef.current` 的 memo —— 它只在
+                             * 换片段时重算，值却按播放头变，等于一个永远说谎的 prop。
+                             */
+                            playheadSec={Number.NEGATIVE_INFINITY}
+                            positionPlayheadFromProps={false}
+                            playheadLineRef={rulerLineRef}
+                            playheadHeadRef={rulerHeadRef}
+                            contentRef={viewportApi.rulerContentRef}
+                            timeContext={timeContext}
+                            primaryUnit={primaryUnit}
+                            secondaryUnit={secondaryUnit}
+                            onMouseDown={() => {
+                                /* 定位由 onMouseDownAtSec 处理（它拿到的是精确秒）。 */
+                            }}
+                            /*
+                             * 只在这里启动手势：后续 move / up 由 window 监听负责
+                             * （见 midiRulerSeek）。`onMouseDown` 保持 no-op，避免双 seek。
+                             */
+                            onMouseDownAtSec={(sec, event) => onRulerPointerDown(sec, event)}
+                            onRulerWheel={viewportApi.handleRulerWheel}
+                            t={tf}
+                            tempoMap={tempoMap}
+                            tempoMapVisible={tempoMapVisible}
+                            grid={grid}
+                            snapEnabled={snapEnabled}
+                            timelineSnap={timelineSnap}
+                            fallbackDenominator={project.timeSignatureDenominator}
+                        />
+                    </div>
 
-                {/*
-                 * 卷帘盒子的宽度变量：检查器与竖直滚动条**共用**同一个值。
-                 *
-                 * 【为什么必须共用】检查器 z-30、滚动条 z-20，两者都在右缘；
-                 * 检查器一开就把滚动条整个盖住 —— 用户只能靠滚轮，而且看不出来
-                 * 还能滚（F-08）。把"检查器占多宽"写成一个变量，滚动条就贴在它左边，
-                 * 始终可见可点；检查器仍然是覆盖而不是挤压（否则 480px 的面板会被
-                 * 压到 180px）。
-                 */}
-                <div
-                    className="relative min-h-0 flex-1"
-                    style={
-                        {
-                            ["--midi-inspector-w" as string]: roll.inspectorOpen
-                                ? "min(300px, 70%)"
-                                : "0px",
-                        } as React.CSSProperties
-                    }
-                >
+                    {/*
+                     * 卷帘盒子的宽度变量：检查器与竖直滚动条**共用**同一个值。
+                     *
+                     * 【为什么必须共用】检查器 z-30、滚动条 z-20，两者都在右缘；
+                     * 检查器一开就把滚动条整个盖住 —— 用户只能靠滚轮，而且看不出来
+                     * 还能滚（F-08）。把"检查器占多宽"写成一个变量，滚动条就贴在它左边，
+                     * 始终可见可点；检查器仍然是覆盖而不是挤压（否则 480px 的面板会被
+                     * 压到 180px）。
+                     */}
                     <div
-                        ref={setScroller}
-                        /*
-                         * `no-scroll-anchor`：**必须**。卷帘的所有绘制都在 sticky 层里按
-                         * 视口坐标完成，DOM 内容只有"提供滚动范围"的 spacer。面板改高时
-                         * 内容盒总高会短暂变化，Chromium 为"保持锚点元素视觉稳定"会自行
-                         * 改写 `scrollTop`（实测 90→130px 时 720→760），随后的 scroll 事件
-                         * 又被回声判据当成用户滚动采纳 —— 用户看到的就是"改高度画面上下漂"。
-                         * 内核是唯一写入者（见 `midiViewportKernel`），浏览器的这次改写必须
-                         * 从源头关掉，而不是在 scroll 事件里抢回来（那会与真实滚动打架）。
-                         */
-                        /*
-                         * 【不写 outline-none】卷帘是 Tab 可达的表面（方向键滚屏、
-                         * PageUp/Down、Home/End）。焦点环由 `[data-hs-midi-scroller]:focus-visible`
-                         * 那条显式规则画（见 index.css），与琴键列同一条 ——
-                         * 在类名里写 `outline-hidden` 会把那条规则整体改写掉。
-                         */
-                        className="absolute inset-0 hide-scrollbar no-scroll-anchor overflow-scroll bg-qt-graph-bg"
-                        data-hs-midi-scroller
-                        // 鬼影数量：浏览器门禁据此确认"同轨道其它片段确实被画了"。
-                        data-midi-ghost-count={ghostNotes.length}
-                        /*
-                         * 调试出口（`data-midi-px-per-sec` / `data-midi-row-height`）由
-                         * 下面的内核订阅**每帧命令式写入**。
-                         *
-                         * 【为什么不是 React 属性】它们此前写的是 `viewportApi.pxPerSec`，
-                         * 也就是**React 时钟**的值 —— 而门禁要断言的是"绘制用的是哪个缩放"。
-                         * 两个时钟并存时，这个出口会替混合帧背书（读到新值、画的是旧值）。
-                         * 现在它读内核，量到的就是绘制真正用的那个数。
-                         */
-                        tabIndex={0}
-                        onScroll={viewportApi.onScroll}
-                        onKeyDown={onScrollerKeyDown}
+                        className="relative min-h-0 flex-1"
+                        style={
+                            {
+                                ["--midi-inspector-w" as string]: roll.inspectorOpen
+                                    ? "min(300px, 70%)"
+                                    : "0px",
+                            } as React.CSSProperties
+                        }
                     >
-                        {/*
-                         * sticky 视口层：**尺寸由 CSS 决定，不由 React state 决定**。
-                         *
-                         * 那两个镜像值来自量测结果，而量测又来自这一层的父节点 —— 循环定义。
-                         * 初值 0 ⇒ 层塌成 1×1 ⇒ 网格、音符、框选全部画在 1×1 里。
-                         */}
                         <div
-                            className="sticky left-0 top-0 h-full w-full overflow-hidden"
-                            /* 防御性：sticky 层本身也可能被浏览器选作锚点。 */
-                            style={{ overflowAnchor: "none" }}
-                            data-hs-midi-viewport
+                            ref={setScroller}
+                            /*
+                             * `no-scroll-anchor`：**必须**。卷帘的所有绘制都在 sticky 层里按
+                             * 视口坐标完成，DOM 内容只有"提供滚动范围"的 spacer。面板改高时
+                             * 内容盒总高会短暂变化，Chromium 为"保持锚点元素视觉稳定"会自行
+                             * 改写 `scrollTop`（实测 90→130px 时 720→760），随后的 scroll 事件
+                             * 又被回声判据当成用户滚动采纳 —— 用户看到的就是"改高度画面上下漂"。
+                             * 内核是唯一写入者（见 `midiViewportKernel`），浏览器的这次改写必须
+                             * 从源头关掉，而不是在 scroll 事件里抢回来（那会与真实滚动打架）。
+                             */
+                            /*
+                             * 【不写 outline-none】卷帘是 Tab 可达的表面（方向键滚屏、
+                             * PageUp/Down、Home/End）。焦点环由 `[data-hs-midi-scroller]:focus-visible`
+                             * 那条显式规则画（见 index.css），与琴键列同一条 ——
+                             * 在类名里写 `outline-hidden` 会把那条规则整体改写掉。
+                             */
+                            className="absolute inset-0 hide-scrollbar no-scroll-anchor overflow-scroll bg-qt-graph-bg"
+                            data-hs-midi-scroller
+                            // 鬼影数量：浏览器门禁据此确认"同轨道其它片段确实被画了"。
+                            data-midi-ghost-count={ghostNotes.length}
+                            /*
+                             * 调试出口（`data-midi-px-per-sec` / `data-midi-row-height`）由
+                             * 下面的内核订阅**每帧命令式写入**。
+                             *
+                             * 【为什么不是 React 属性】它们此前写的是 `viewportApi.pxPerSec`，
+                             * 也就是**React 时钟**的值 —— 而门禁要断言的是"绘制用的是哪个缩放"。
+                             * 两个时钟并存时，这个出口会替混合帧背书（读到新值、画的是旧值）。
+                             * 现在它读内核，量到的就是绘制真正用的那个数。
+                             */
+                            tabIndex={0}
+                            onScroll={viewportApi.onScroll}
+                            onKeyDown={onScrollerKeyDown}
                         >
-                            <div className="relative h-full w-full">
-                                <BackgroundGrid
-                                    layerRef={gridLayerRef}
-                                    contentWidth={viewportApi.viewport.contentWidthPx}
-                                    contentHeight={Math.max(1, viewportApi.canvasHeightPx)}
-                                    viewportWidth={Math.max(1, viewportApi.canvasWidthPx)}
-                                    /*
-                                     * 绘制偏移只来自 `viewportBus`（内核 live 帧）。
-                                     * `scrollLeft` 不再传：那是量化锚点，只服务刻度窗口化。
-                                     *
-                                     * 【为什么这里必须是**真**总线】此前传进来的是一个
-                                     * `register: () => () => {}` 的空壳：网格因此从未
-                                     * 接到帧提交，只在 React 因量化锚点重渲染时才顺带
-                                     * 画一次 —— 标尺平滑滚动、网格每 256px 瞬移。
-                                     */
-                                    viewportBus={viewportApi.bus}
-                                    layerOrder={10}
-                                    onPainted={(axis) => kernel.recordGridOffset(axis.scrollLeftPx)}
-                                    pxPerBeat={Math.max(
-                                        1e-9,
-                                        (60 / Math.max(1, timeContext.bpm)) * viewportApi.pxPerSec,
-                                    )}
-                                    grid={grid}
-                                    beatsPerBar={timeContext.beatsPerBar}
-                                    visible={timelineSnap.gridVisible}
-                                    minSpacingPx={timelineSnap.gridMinSpacingPx}
-                                    swingPercent={
-                                        midiSettings.swingEnabled ? midiSettings.swingPercent : 0
-                                    }
-                                    ticks={viewportApi.timelineTicks}
-                                    sticky
-                                />
-                                <MidiEditorNotesCanvas
-                                    data={canvasData}
-                                    readViewport={readViewport}
-                                    subscribePaint={subscribePaint}
-                                    onPointerDown={onCanvasPointerDown}
-                                    onPointerMove={onCanvasPointerMove}
-                                    onPointerLeave={onCanvasPointerLeave}
-                                    onDoubleClick={onCanvasDoubleClick}
-                                    onContextMenu={onCanvasContextMenu}
-                                />
-                                <MidiMarqueeOverlay
-                                    marqueeRef={marqueeRef}
-                                    readViewport={readViewport}
-                                    subscribePaint={subscribePaint}
-                                />
-                                <MidiPlayheadOverlay
-                                    readViewport={readViewport}
-                                    subscribePaint={subscribePaint}
-                                    colors={colors}
-                                    handleRef={playheadOverlayRef}
-                                />
-                                {/* 读数气泡挂在**面板根节点**（见 MidiEditorPanel 的
+                            {/*
+                             * sticky 视口层：**尺寸由 CSS 决定，不由 React state 决定**。
+                             *
+                             * 那两个镜像值来自量测结果，而量测又来自这一层的父节点 —— 循环定义。
+                             * 初值 0 ⇒ 层塌成 1×1 ⇒ 网格、音符、框选全部画在 1×1 里。
+                             */}
+                            <div
+                                className="sticky left-0 top-0 h-full w-full overflow-hidden"
+                                /* 防御性：sticky 层本身也可能被浏览器选作锚点。 */
+                                style={{ overflowAnchor: "none" }}
+                                data-hs-midi-viewport
+                            >
+                                <div className="relative h-full w-full">
+                                    <BackgroundGrid
+                                        layerRef={gridLayerRef}
+                                        contentWidth={viewportApi.viewport.contentWidthPx}
+                                        contentHeight={Math.max(1, viewportApi.canvasHeightPx)}
+                                        viewportWidth={Math.max(1, viewportApi.canvasWidthPx)}
+                                        /*
+                                         * 绘制偏移只来自 `viewportBus`（内核 live 帧）。
+                                         * `scrollLeft` 不再传：那是量化锚点，只服务刻度窗口化。
+                                         *
+                                         * 【为什么这里必须是**真**总线】此前传进来的是一个
+                                         * `register: () => () => {}` 的空壳：网格因此从未
+                                         * 接到帧提交，只在 React 因量化锚点重渲染时才顺带
+                                         * 画一次 —— 标尺平滑滚动、网格每 256px 瞬移。
+                                         */
+                                        viewportBus={viewportApi.bus}
+                                        layerOrder={10}
+                                        onPainted={(axis) =>
+                                            kernel.recordGridOffset(axis.scrollLeftPx)
+                                        }
+                                        pxPerBeat={Math.max(
+                                            1e-9,
+                                            (60 / Math.max(1, timeContext.bpm)) *
+                                                viewportApi.pxPerSec,
+                                        )}
+                                        grid={grid}
+                                        beatsPerBar={timeContext.beatsPerBar}
+                                        visible={timelineSnap.gridVisible}
+                                        minSpacingPx={timelineSnap.gridMinSpacingPx}
+                                        swingPercent={
+                                            midiSettings.swingEnabled
+                                                ? midiSettings.swingPercent
+                                                : 0
+                                        }
+                                        ticks={viewportApi.timelineTicks}
+                                        sticky
+                                    />
+                                    <MidiEditorNotesCanvas
+                                        data={canvasData}
+                                        readViewport={readViewport}
+                                        subscribePaint={subscribePaint}
+                                        onPointerDown={onCanvasPointerDown}
+                                        onPointerMove={onCanvasPointerMove}
+                                        onPointerLeave={onCanvasPointerLeave}
+                                        onDoubleClick={onCanvasDoubleClick}
+                                        onContextMenu={onCanvasContextMenu}
+                                    />
+                                    <MidiMarqueeOverlay
+                                        marqueeRef={marqueeRef}
+                                        readViewport={readViewport}
+                                        subscribePaint={subscribePaint}
+                                    />
+                                    <MidiPlayheadOverlay
+                                        readViewport={readViewport}
+                                        subscribePaint={subscribePaint}
+                                        colors={colors}
+                                        handleRef={playheadOverlayRef}
+                                    />
+                                    {/* 读数气泡挂在**面板根节点**（见 MidiEditorPanel 的
                                     `MidiReadout`）：lane 在滚动容器之外，只有面板坐标系
                                     能同时服务卷帘、琴键与 lane。 */}
+                                </div>
                             </div>
+
+                            {/*
+                             * spacer：只提供滚动范围，实际绘制固定在 sticky 视口层。
+                             *
+                             * 【为什么高度要减去视口高】position: sticky 的元素**仍占布局位置**
+                             * （不像 fixed）。内容高度 = sticky 层高（= 视口高）+ spacer 高，
+                             * 若 spacer 仍写整份内容高，原生滚动范围就多出整整一屏 ——
+                             * 用户能滚到音高 0 以下的空白区，自绘拇指也会算到 148% 的进度。
+                             */}
+                            <div
+                                ref={viewportApi.setSpacer}
+                                className="relative"
+                                /* spacer 是唯一参与布局的内容盒 —— 它才是锚定的默认候选。 */
+                                style={{ pointerEvents: "none", overflowAnchor: "none" }}
+                                aria-hidden
+                            />
                         </div>
 
                         {/*
-                         * spacer：只提供滚动范围，实际绘制固定在 sticky 视口层。
-                         *
-                         * 【为什么高度要减去视口高】position: sticky 的元素**仍占布局位置**
-                         * （不像 fixed）。内容高度 = sticky 层高（= 视口高）+ spacer 高，
-                         * 若 spacer 仍写整份内容高，原生滚动范围就多出整整一屏 ——
-                         * 用户能滚到音高 0 以下的空白区，自绘拇指也会算到 148% 的进度。
+                         * 音符检查器：**卷帘盒子内**的右轨（`absolute inset-y-0 right-0`）。
+                         * 它绑定的是这个盒子而不是视口 —— 面板只有 220px 高时也永不溢出。
                          */}
+                        <MidiNoteInspectorRail roll={roll} />
+
+                        {/*
+                         * 载入中：画布中央的一行小字。
+                         *
+                         * 【为什么不是工具条状态片】载入是过程，不是结论。右上角那格只留给
+                         * "现在必须知道"的状态（错误 / 只读 / 角色），过程放那里会让每一次
+                         * 打开、每一次提交都闪一下。
+                         */}
+                        {/*
+                         * 空画布**什么都不写**。
+                         *
+                         * 这里曾经有一句「双击添加音符 · 拖动框选」：它既多余（工具条与菜单里
+                         * 都有新建入口），又是**错的** —— 空白双击只做两次 seek，从不创建音符；
+                         * 加音符是左键拖拽。一句写在屏幕中央的错话比没有提示更糟。
+                         */}
+
+                        {roll.loading ? (
+                            <div
+                                className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center"
+                                data-hs-midi-loading
+                            >
+                                <span className="text-qt-sm text-qt-text-muted">
+                                    {t("midi_loading")}
+                                </span>
+                            </div>
+                        ) : null}
+
+                        {/* 竖直滚动条（右缘，覆盖在卷帘上） */}
                         <div
-                            ref={viewportApi.setSpacer}
-                            className="relative"
-                            /* spacer 是唯一参与布局的内容盒 —— 它才是锚定的默认候选。 */
-                            style={{ pointerEvents: "none", overflowAnchor: "none" }}
-                            aria-hidden
-                        />
-                    </div>
-
-                    {/*
-                     * 音符检查器：**卷帘盒子内**的右轨（`absolute inset-y-0 right-0`）。
-                     * 它绑定的是这个盒子而不是视口 —— 面板只有 220px 高时也永不溢出。
-                     */}
-                    <MidiNoteInspectorRail roll={roll} />
-
-                    {/*
-                     * 载入中：画布中央的一行小字。
-                     *
-                     * 【为什么不是工具条状态片】载入是过程，不是结论。右上角那格只留给
-                     * "现在必须知道"的状态（错误 / 只读 / 角色），过程放那里会让每一次
-                     * 打开、每一次提交都闪一下。
-                     */}
-                    {/*
-                     * 空画布**什么都不写**。
-                     *
-                     * 这里曾经有一句「双击添加音符 · 拖动框选」：它既多余（工具条与菜单里
-                     * 都有新建入口），又是**错的** —— 空白双击只做两次 seek，从不创建音符；
-                     * 加音符是左键拖拽。一句写在屏幕中央的错话比没有提示更糟。
-                     */}
-
-                    {roll.loading ? (
-                        <div
-                            className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center"
-                            data-hs-midi-loading
+                            ref={(element) => {
+                                viewportApi.vScrollbarTrackRef.current = element;
+                                attachVerticalScrollbarWheel(element);
+                            }}
+                            data-hs-scrollbar="1"
+                            className="absolute top-0 z-20 w-2 cursor-default"
+                            style={{
+                                bottom: 0,
+                                // 让开检查器：两者共用同一个宽度变量（见卷帘容器的注释）。
+                                right: "var(--midi-inspector-w, 0px)",
+                            }}
                         >
-                            <span className="text-qt-sm text-qt-text-muted">
-                                {t("midi_loading")}
-                            </span>
+                            <div
+                                ref={viewportApi.vScrollbarThumbRef}
+                                data-hs-scrollbar-thumb="vertical"
+                                className="absolute left-0 w-full cursor-grab rounded-full bg-(--qt-scrollbar-thumb)"
+                            />
                         </div>
-                    ) : null}
-
-                    {/* 竖直滚动条（右缘，覆盖在卷帘上） */}
-                    <div
-                        ref={(element) => {
-                            viewportApi.vScrollbarTrackRef.current = element;
-                            attachVerticalScrollbarWheel(element);
-                        }}
-                        data-hs-scrollbar="1"
-                        className="absolute top-0 z-20 w-2 cursor-default"
-                        style={{
-                            bottom: PARAM_EDITOR_BOTTOM_BAR_PX,
-                            // 让开检查器：两者共用同一个宽度变量（见卷帘容器的注释）。
-                            right: "var(--midi-inspector-w, 0px)",
-                        }}
-                    >
-                        <div
-                            ref={viewportApi.vScrollbarThumbRef}
-                            data-hs-scrollbar-thumb="vertical"
-                            className="absolute left-0 w-full cursor-grab rounded-full bg-(--qt-scrollbar-thumb)"
-                        />
                     </div>
-                </div>
-
-                {laneVisible && laneRows.length > 0 ? (
-                    /*
-                     * 行栈：高度由各行自己决定（拖动中直接改 DOM），因此容器不写死高度。
-                     * 手柄只在左列 —— 绘图区顶边不再被"拖高"吃掉（F-11）。
-                     */
-                    <div className="relative shrink-0 bg-qt-window">
-                        <MidiLaneStack
-                            lanes={lanes}
-                            maxStackPx={maxStackPx}
-                            playheadLineRef={lanePlayheadRef}
-                        />
-                    </div>
-                ) : null}
+                </Flex>
             </Flex>
+
+            {/*
+             * 行栈：**横贯整宽**的一条带（左侧自带 56px 值轴，与上面的琴键列同宽）。
+             *
+             * 高度由各行自己决定（拖动中直接改 DOM），因此容器不写死高度。
+             */}
+            {laneVisible && laneRows.length > 0 ? (
+                <div className="relative shrink-0 bg-qt-window">
+                    <MidiLaneStack
+                        lanes={lanes}
+                        maxStackPx={maxStackPx}
+                        onLiveHeight={onLiveLaneHeight}
+                        playheadLineRef={lanePlayheadRef}
+                    />
+                </div>
+            ) : null}
+
+            {/*
+             * 底部：给自绘横向滚动条让出的那一行。
+             *
+             * 【为什么是一块占位而不是两列的 `paddingBottom`】那两份内边距是两条
+             * 约定（"记得给每一列都留 8px"），漏一条就是琴键列比卷帘高 8px。变成一个
+             * 真实的 flex 子项之后，"底部留 8px"是一个事实。
+             */}
+            <div className="shrink-0" style={{ height: PARAM_EDITOR_BOTTOM_BAR_PX }} />
+
+            {/*
+             * 内容长度手柄：整条时间轴区域（标尺顶 → 行栈底）的一条可拖竖线。
+             *
+             * 【为什么挂在面板根节点而不是某一列里】它要同时跨过标尺、卷帘与行栈；
+             * 挂在标尺里只能画到标尺底边。外层盒子的左缘 = `AXIS_W` = 时间轴的 0px，
+             * 因此 `secToX` 的坐标系与卷帘逐像素一致（手柄自己是 0 基坐标）。
+             */}
+            <div
+                className="pointer-events-none absolute inset-y-0 z-20"
+                style={{ left: AXIS_W, right: 0 }}
+            >
+                <MidiTakeLengthHandle roll={roll} rulerHeightPx={rulerHeight} />
+            </div>
 
             {/*
              * 水平滚动条：**整块区域的绝对定位浮层**，横跨琴键列与卷帘列。
              *
-             * 【为什么不是右列里的一个 flex 子项】那样只有右列让出 8px，左列
-             * （角框 + 琴键 + lane 标签）仍占满高度 —— 实测琴键列比卷帘高 8px。
+             * 【为什么不是某一列里的一个 flex 子项】那样只有那一列让出 8px，另一列
+             * 仍占满高度 —— 实测琴键列比卷帘高 8px。占位由上面那个真实的 flex 子项
+             * 提供，因此浮层只需贴住底边。
              */}
             <div
                 ref={(element) => {

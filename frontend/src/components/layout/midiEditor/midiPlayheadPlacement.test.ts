@@ -66,22 +66,35 @@ describe("播放头落点判据（I27）", () => {
         expect(place.leftPx).toBe(250);
     });
 
-    it("写 DOM：可见时先清 display 再写 left", () => {
+    it("线宽 = 1 物理像素（dpr 1 / 1.5 / 2 三档）", () => {
+        for (const dpr of [1, 1.5, 2]) {
+            const place = planMidiPlayhead({ ...VIEW, dpr, sourceSec: 2.5 });
+            expect(place.widthPx, String(dpr)).toBeCloseTo(1 / dpr, 9);
+        }
+    });
+
+    it("写 DOM：可见时先清 display，再写 left **与** width", () => {
         const el = document.createElement("div");
         el.style.display = "none";
-        applyPlayheadDom(el, { visible: true, leftPx: 250 });
+        applyPlayheadDom(el, { visible: true, leftPx: 250, widthPx: 0.5 });
         expect(el.style.display).toBe("");
         expect(el.style.left).toBe("250px");
+        // 宽度与左缘同一次写入：只有 left 的话，跨屏（dpr 变了）之后线宽会停在旧值。
+        expect(el.style.width).toBe("0.5px");
     });
 
     it("写 DOM：不可见时只写 display，不留旧坐标", () => {
         const el = document.createElement("div");
         el.style.left = "250px";
-        applyPlayheadDom(el, { visible: false, leftPx: 0 });
+        applyPlayheadDom(el, { visible: false, leftPx: 0, widthPx: 1 });
         expect(el.style.display).toBe("none");
+        // 不可见分支一个坐标都不写（"在不在"与"在哪"是两件事）。
+        expect(el.style.left).toBe("250px");
     });
 
     it("写 DOM：元素缺席不是错误（卸载与首帧都会发生）", () => {
-        expect(() => applyPlayheadDom(null, { visible: true, leftPx: 1 })).not.toThrow();
+        expect(() =>
+            applyPlayheadDom(null, { visible: true, leftPx: 1, widthPx: 1 }),
+        ).not.toThrow();
     });
 });

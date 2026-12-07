@@ -432,10 +432,15 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         );
     });
 
-    it("★ 两列都让出横向滚动条那一行（否则琴键列高 8px）", () => {
+    it("★ 横向滚动条那一行由**一块占位**让出（不是两列各写一份 padding）", () => {
+        /*
+         * 旧实现给左右两列各写一份 `paddingBottom`：一个布局事实靠"记得写两遍"
+         * 来成立，漏一条就是琴键列比卷帘高 8px。现在它是根节点的**一个真实 flex
+         * 子项** —— 两列之上、行栈之下，谁也不会少让。
+         */
         const area = midiSource("MidiEditorArea.tsx");
-        const paddings = area.match(/paddingBottom: PARAM_EDITOR_BOTTOM_BAR_PX/g) ?? [];
-        expect(paddings.length, "左列与右列都要 padding-bottom（见上方注释 3）").toBe(2);
+        expect(area.match(/paddingBottom: PARAM_EDITOR_BOTTOM_BAR_PX/g) ?? []).toHaveLength(0);
+        expect(area.match(/height: PARAM_EDITOR_BOTTOM_BAR_PX/g) ?? []).toHaveLength(2);
         expect(area).toContain("absolute bottom-0 left-0 right-0 z-20");
     });
 
@@ -2487,8 +2492,8 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
          */
         const viewport = stripSourceComments(midiSource("useMidiViewportState.ts"));
         expect(viewport).toContain("buildTimelineTicks(");
-        // 控制器行不得自建刻度：它读视口的同一份。
-        expect(stripSourceComments(midiSource("MidiLaneStack.tsx"))).toContain(
+        // 控制器行不得自建刻度：它读视口的同一份（行带从模型里取，行栈只负责遍历）。
+        expect(stripSourceComments(midiSource("MidiLaneRow.tsx"))).toContain(
             "viewportApi.timelineTicks",
         );
         // 卷帘目录里不得出现第二份刻度生成（手写循环拼刻度）。
@@ -2498,26 +2503,36 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
         }
     });
 
-    it("G-LANE-AXIS-ONE-PROJECTION：控制器行的刻度与柱子共用一套 y（S-03）", () => {
+    it("G-LANE-AXIS-ON-LEFT：值刻度只在左侧轴列，且与参数编辑器同源（S-03 / I92）", () => {
         /*
-         * 旧标尺是 `flex flex-1 justify-between`：标签由 DOM 分配位置，柱子按整行高
-         * 画。行越矮差得越多。
+         * 问题 2 的整条链路：同一个数曾经画在画布**右缘**、右对齐、内缩 10px，而
+         * 参数编辑器的值刻度在**左列**、左对齐、`x = 6`、10px、0.55。同一个数在
+         * 两个面板里两个位置、两种对齐 —— 用户找不到刻度，只能靠猜。
          *
-         * 现在两边都走 `createMidiLaneAxis`，而且**都在画布里**：刻度与柱子同一次
-         * `paint`、同一份投影、同一帧。左列里再出现刻度就是回退 —— 它抢不到拖动
-         * 行高的帧，还会和标签按钮抢同一块像素（见 `laneSurface` 头注）。
+         * 现在值刻度只在行带左侧的轴列里，而且**规则只有一份**：字号与端点夹取
+         * 直接从参数编辑器的字形模块 import，不复制常量。
          */
-        const label = stripSourceComments(midiSource("MidiLaneLabel.tsx"));
-        expect(label, "刻度又搬回左列 DOM 了").not.toContain("createMidiLaneAxis(");
-        expect(label).not.toContain("data-hs-midi-lane-scale");
-        // 不得再让 flex 分配位置（那正是旧实现）。
-        expect(label, "标签位置又被 flex 接管了").not.toContain("justify-between");
-        // 两条 lane 都必须自己画刻度（同一份 laneSurface）。
+        const axis = stripSourceComments(midiSource("laneAxis.ts"));
+        expect(axis, "字号必须直接引用参数编辑器的那一个").toContain(
+            "AXIS_TICK_LABEL_FONT_SIZE_PX",
+        );
+        expect(axis, "端点夹取必须直接引用参数编辑器的那个函数").toContain(
+            "axisTickLabelAnchorBounds",
+        );
+        expect(axis, "刻度又右对齐了").not.toContain('textAlign = "right"');
+        expect(axis).not.toContain("labelRightPx");
+        expect(axis).not.toContain("LANE_SCALE_INSET_PX");
+        // 两块绘图区画布不得再写文字（刻度在轴列，数据在绘图区）。
         for (const name of ["MidiVelocityLane.tsx", "MidiExpressionLane.tsx"]) {
             const code = stripSourceComments(midiSource(name));
-            expect(code, name + " 没有画值刻度").toContain("drawLaneScale(");
-            expect(code, name + " 自己算了刻度几何").toContain("laneSurface(");
+            expect(code, name + " 又在画布里写刻度了").not.toContain("fillText(");
+            expect(code).not.toContain("drawLaneScale(");
+            expect(code).not.toContain("laneSurface(");
         }
+        // 行带的头部里不得再有刻度（那会与轴列抢同一块像素）。
+        const header = stripSourceComments(midiSource("MidiLaneLabel.tsx"));
+        expect(header).not.toContain("data-hs-midi-lane-scale");
+        expect(header, "标签位置又被 flex 接管了").not.toContain("justify-between");
         /*
          * 画布侧：控制器点直接走 `midiLaneValueToY`，力度柱走它的力度分支
          * `velocityValueToY`。两者是**同一个公式**（`midiLaneValueToY` 的
@@ -2707,9 +2722,11 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         /*
          * 但**提交**要夹到当前预算：否则存进去的是 320，渲染时又被压回预算 ——
          * 用户松手看到行高回弹，而设置里留下一个屏幕从未显示过的数（I85）。
+         * 提交归行带管（它同时知道"这一行"与"整份行栈"）。
          */
-        expect(label).toContain("fitMidiLaneHeights(");
-        expect(label).toContain("maxStackPx");
+        const row = stripSourceComments(midiSource("MidiLaneRow.tsx"));
+        expect(row).toContain("fitMidiLaneHeights(");
+        expect(row).toContain("maxStackPx");
     });
 
     it("G-TAKE-LENGTH-ONE-NAME：一个量只有一个界面名字", () => {
@@ -2924,7 +2941,7 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         const velocity = stripSourceComments(midiSource("MidiVelocityLane.tsx"));
         expect(velocity).toContain("readSelected");
         expect(velocity).toContain("velocityBarSelected");
-        expect(stripSourceComments(midiSource("MidiLaneStack.tsx"))).toContain(
+        expect(stripSourceComments(midiSource("MidiLaneRow.tsx"))).toContain(
             "readSelected={lanes.readSelected}",
         );
     });

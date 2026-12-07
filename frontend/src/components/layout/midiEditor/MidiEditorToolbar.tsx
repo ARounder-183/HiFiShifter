@@ -196,7 +196,6 @@ export function MidiEditorToolbar({
             setLaneSource: toolbar.setLaneSource,
             setLaneChannel: toolbar.setLaneChannel,
             setLaneVisible: toolbar.setLaneVisible,
-            setLaneHeight: toolbar.setLaneHeight,
         },
     );
 

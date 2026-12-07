@@ -1,5 +1,8 @@
 /**
- * 力度 lane（可写）。
+ * 力度 lane 的**绘图区**（可写）。
+ *
+ * 值刻度不在这里：它画在同一条行带左侧的值轴列里（见 `laneAxis`）。这块画布只画
+ * 网格、参考线与柱子 —— 一句话，只画**数据**。
  *
  * 柱子的 x 来自 `midiVelocityLayout.velocityBarRects`（与命中测试**同一份**几何），
  * 因此横向滚动、缩放、改变行高都不会让柱子与音符错位；同起点的和弦按 1px 扇开，
@@ -19,7 +22,6 @@ import type { MidiViewport } from "./midiViewport";
 import { velocityBarRects } from "./midiVelocityLayout";
 import { velocityValueToY } from "./midiLaneGeometry";
 import { drawLaneGrid } from "./midiLaneChrome";
-import { drawLaneScale, laneSurface } from "./laneSurface";
 import type { TimelineTick } from "../timeline/runtime/buildTimelineTicks";
 
 export function MidiVelocityLane({
@@ -49,7 +51,7 @@ export function MidiVelocityLane({
     /** 选中音符的下标集合（与画布同一份，见 MidiNotesCanvasData.readSelected）。 */
     readSelected: () => ReadonlySet<number>;
     colors: MidiEditorColors;
-    /** 用户选择的字体族（刻度文字与卷帘同一份）。 */
+    /** 用户选择的字体族（与卷帘同一份；这块画布自己不再写文字，值轴负责）。 */
     fontFamily: string;
     readViewport: () => MidiViewport;
     subscribePaint: (listener: () => void) => () => void;
@@ -107,22 +109,6 @@ export function MidiVelocityLane({
                 const geometry = horizontalHairlineGeometry(yFor(value), 1, dpr);
                 ctx.fillRect(0, geometry.top, width, geometry.height);
             }
-
-            /*
-             * 值刻度：画在网格之后、柱子之前（见 laneSurface 头注）。
-             *
-             * 【为什么在这里而不是左列 DOM】它必须与柱子**同一帧、同一投影**：
-             * 拖动行高时 React 不参与，只有画布在重绘 —— 刻度留在 DOM 里就会
-             * 全程停在旧位置，松手才跳过去。
-             */
-            drawLaneScale(
-                ctx,
-                laneSurface({ widthPx: width, heightPx: height, source: { kind: "velocity" } }),
-                {
-                    color: d.colors.laneScaleText,
-                    fontFamily: d.fontFamily,
-                },
-            );
 
             const notes = d.readNotes();
             /*

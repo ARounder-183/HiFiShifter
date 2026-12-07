@@ -2,10 +2,11 @@
 /**
  * 行栈的**布局契约**（组件级）。
  *
- * 三条（对应 §8.2 / §8.3 / F-11）：
- * 1. N 条行 ⇒ N 行，左列与右列**逐行同高**（同一个 `heightPx` 写两侧）；
+ * 三条（对应 §3.2 / I89 / I90）：
+ * 1. N 条行 ⇒ N 条**行带**（一条行只有一个 DOM 节点）；
  * 2. 预算不够时先压，不拒绝渲染（行高来自 `fitMidiLaneHeights`）；
- * 3. 拖高手柄**只在左列** —— 绘图区顶边不再被"拖高"吃掉。
+ * 3. 播放头竖线在一个 `left: AXIS_W` 的裁剪盒里 —— 它的坐标是视口坐标，
+ *    而行栈从面板左缘开始（左边 56px 是值轴）。
  *
  * jsdom 没有 2D 上下文与布局：画布矩形要桩，画布上下文给一个记录型空壳。
  */
@@ -17,9 +18,9 @@ import { I18nProvider } from "../../../i18n/I18nProvider";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
 import { resolveMidiEditorColors } from "./midiEditorColors";
 import { MidiLaneStack } from "./MidiLaneStack";
-import { MidiLaneLabel } from "./MidiLaneLabel";
 import type { MidiLanesModel } from "./midiModelFacades";
 import { MIDI_LANE_HEIGHT, type MidiLaneSpec } from "../../../features/midiEditor/lanes";
+import { AXIS_W } from "../pianoRoll/constants";
 import { enUS } from "../../../i18n/en-US";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -100,6 +101,7 @@ let host: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
+    localStorage.setItem("hifishifter.locale", "en-US");
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
@@ -123,6 +125,9 @@ beforeEach(() => {
             strokeStyle: "",
             lineWidth: 1,
             globalAlpha: 1,
+            font: "",
+            textAlign: "start",
+            textBaseline: "alphabetic",
             fillRect: noop,
             clearRect: noop,
             strokeRect: noop,
@@ -151,7 +156,11 @@ async function mount(model: MidiLanesModel, maxStackPx = 800): Promise<void> {
         root.render(
             <AppThemeProvider>
                 <I18nProvider>
-                    <MidiLaneStack lanes={model} maxStackPx={maxStackPx} />
+                    <MidiLaneStack
+                        lanes={model}
+                        maxStackPx={maxStackPx}
+                        onLiveHeight={() => undefined}
+                    />
                 </I18nProvider>
             </AppThemeProvider>,
         );
@@ -159,7 +168,7 @@ async function mount(model: MidiLanesModel, maxStackPx = 800): Promise<void> {
 }
 
 describe("MidiLaneStack", () => {
-    it("三条行 ⇒ 三个行容器，高度就是各自的高度", async () => {
+    it("三条行 ⇒ 三个行带，高度就是各自的高度", async () => {
         await mount(makeModel());
         const rows = [...host.querySelectorAll<HTMLElement>("[data-hs-midi-lane-row]")];
         expect(rows.map((row) => row.dataset.hsMidiLaneRow)).toEqual([
@@ -176,11 +185,16 @@ describe("MidiLaneStack", () => {
         expect(host.querySelectorAll("[data-hs-midi-expression-lane]")).toHaveLength(2);
     });
 
+    it("每条行各一块值轴画布（第 7 块画布）", async () => {
+        await mount(makeModel());
+        expect(host.querySelectorAll("[data-hs-midi-lane-axis-canvas]")).toHaveLength(LANES.length);
+    });
+
     it("预算不够时压缩渲染（不拒绝渲染）", async () => {
-        await mount(makeModel(), 120);
+        await mount(makeModel(), 150);
         const rows = [...host.querySelectorAll<HTMLElement>("[data-hs-midi-lane-row]")];
         const total = rows.reduce((sum, row) => sum + Number.parseFloat(row.style.height), 0);
-        expect(total).toBeLessThanOrEqual(120);
+        expect(total).toBeLessThanOrEqual(150);
         // 压缩后仍不低于 min。
         for (const row of rows) {
             expect(Number.parseFloat(row.style.height)).toBeGreaterThanOrEqual(
@@ -189,52 +203,19 @@ describe("MidiLaneStack", () => {
         }
     });
 
-    it("绘图区里**没有**拖高手柄（手柄只在左列）", async () => {
+    it("没有 data-hs-midi-lane-surface（两列结构已不存在）", async () => {
         await mount(makeModel());
-        expect(host.querySelector("[data-hs-midi-lane-grip]")).toBeNull();
+        expect(host.querySelector("[data-hs-midi-lane-surface]")).toBeNull();
     });
 
-    it("左列每行都有标签与手柄，且与右列同高", async () => {
-        const model = makeModel();
-        await act(async () => {
-            root.render(
-                <AppThemeProvider>
-                    <I18nProvider>
-                        <div>
-                            {LANES.map((spec) => (
-                                <div
-                                    key={spec.id}
-                                    data-hs-midi-lane-row={spec.id}
-                                    style={{ height: spec.heightPx }}
-                                >
-                                    <MidiLaneLabel
-                                        lanes={model}
-                                        spec={spec}
-                                        maxStackPx={800}
-                                        onLiveHeight={() => undefined}
-                                    />
-                                </div>
-                            ))}
-                        </div>
-                    </I18nProvider>
-                </AppThemeProvider>,
-            );
-        });
-        expect(host.querySelectorAll("[data-hs-midi-lane-grip]")).toHaveLength(LANES.length);
-        /*
-         * 值刻度**不在**左列的 DOM 里（它在画布上，与柱子同一帧）。
-         * 这里钉的是"别搬回来"：DOM 里的刻度永远抢不到拖动的帧。
-         */
-        expect(host.querySelectorAll("[data-hs-midi-lane-scale]")).toHaveLength(0);
-        /*
-         * 键盘路径：标签必须是**真的按钮**（Tab 可达、Enter/Space 打开菜单）。
-         * 用一个 div + onClick 也能"点开"，但它不在 Tab 序里 —— 行栈就只剩鼠标。
-         */
-        expect(host.querySelectorAll("button")).toHaveLength(LANES.length);
-        // 每行标签显示的是**这一行**的源名。
-        const text = host.textContent ?? "";
-        expect(text).toContain(enUS.midi_velocity_lane);
-        expect(text).toContain(enUS.midi_expression_pitch_bend);
-        expect(text).toContain("CC 11");
+    it("播放头竖线在一个 left = AXIS_W 的裁剪盒里", async () => {
+        await mount(makeModel());
+        const line = host.querySelector<HTMLElement>("[data-hs-midi-lane-playhead]");
+        expect(line).not.toBeNull();
+        const box = line!.parentElement!;
+        expect(box.style.left).toBe(AXIS_W + "px");
+        expect(box.className).toContain("overflow-hidden");
+        // 线本身不再自己算宽度（宽度由 `applyPlayheadDom` 与左缘同一次写入）。
+        expect(line!.style.width).toBe("");
     });
 });

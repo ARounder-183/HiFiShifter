@@ -1,88 +1,88 @@
 /**
- * 控制器行的手柄与值刻度（G-L1 / S-03）。
+ * 控制器行的**网格与参考线**（G-L4 / S-03）—— 值刻度不在这里。
  *
- * 【为什么手柄那组测试被删掉了】它钉的是"手柄恒在 lane **内**"—— 那条不变量本身
- * 已经被推翻：手柄现在**居中在行的顶边**上（上下各 3px），因为分隔线是两行共有的，
- * 抓的是那条线。留下旧测试等于把一条已经作废的规则钉死。
+ * 【为什么值刻度那一组搬走了】它现在画在行带左侧的**值轴列**里（见 `laneAxis.ts`
+ * 与 `laneAxis.test.ts`）。那份几何的对象是"轴列高度"，不是"画布宽 + 右缘内缩"，
+ * 因此测试的断言对象也跟着换了 —— 留在原处只会钉住一套已经不存在的接口。
  *
- * 【替代它的是门禁】"一个可拖区域只有一个可拖元素"由 `midiEditorChrome.test.ts`
- * 的 G-LANE-ONE-GRIP 检查（`MIDI_LANE_GRIP_BAR` 不得存在）。
+ * 【为什么手柄那组测试不存在】它当年钉的是"手柄恒在 lane **内**"—— 那条不变量
+ * 本身已经被推翻：手柄现在**居中在行带的顶边**上（上下各 3px），因为分隔线是两行
+ * 共有的，抓的是那条线。替代它的是门禁 `G-LANE-GRIP-FULL-WIDTH`。
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { LANE_SCALE_INSET_PX, laneSurface } from "./laneSurface";
-import { midiLaneValueToY } from "./midiLaneModel";
+import { MIDI_LANE_GRID_ALPHA, drawLaneGrid } from "./midiLaneChrome";
 
-describe("laneSurface（画布里的值刻度）", () => {
-    it("刻度 y 与柱子 y 是**同一次**计算", () => {
-        const surface = laneSurface({
-            widthPx: 640,
+/** 记录型 2D 上下文（只要本文件用到的那几个方法）。 */
+function recorder() {
+    const rects: { x: number; y: number; w: number; h: number; alpha: number }[] = [];
+    let alpha = 1;
+    const ctx = {
+        get globalAlpha() {
+            return alpha;
+        },
+        set globalAlpha(next: number) {
+            alpha = next;
+        },
+        fillStyle: "",
+        save() {},
+        restore() {},
+        fillRect(x: number, y: number, w: number, h: number) {
+            rects.push({ x, y, w, h, alpha });
+        },
+    } as unknown as CanvasRenderingContext2D;
+    return { ctx, rects };
+}
+
+describe("drawLaneGrid", () => {
+    it("与卷帘同一份刻度：只画视口内的线，宽度按物理像素落笔", () => {
+        const { ctx, rects } = recorder();
+        drawLaneGrid(ctx, {
+            ticks: [
+                { contentPx: 0, isStrongGridLine: false } as never,
+                { contentPx: 100, isStrongGridLine: true } as never,
+                { contentPx: 10_000, isStrongGridLine: false } as never,
+            ],
+            scrollLeftPx: 0,
+            widthPx: 400,
             heightPx: 96,
-            source: { kind: "velocity" },
+            dpr: 1,
+            color: "#fff",
         });
-        expect(surface.labels.length).toBe(3);
-        for (const label of surface.labels) {
-            expect(label.yPx).toBeCloseTo(
-                midiLaneValueToY({ kind: "velocity" }, label.value, 96),
-                9,
-            );
-        }
+        // 第三条在视口外：不画。
+        expect(rects).toHaveLength(2);
+        expect(rects.every((rect) => rect.alpha === MIDI_LANE_GRID_ALPHA)).toBe(true);
+        // 发丝线 1 物理像素、小节线 2 物理像素（dpr = 1 时就是 1 / 2 CSS px）。
+        expect(rects[0]!.w).toBeCloseTo(1, 9);
+        expect(rects[1]!.w).toBeCloseTo(2, 9);
+        expect(rects[0]!.h).toBe(96);
     });
 
-    it("行高变化之后刻度跟着变（不是停在旧位置）", () => {
-        const short = laneSurface({ widthPx: 640, heightPx: 96, source: { kind: "velocity" } });
-        const tall = laneSurface({ widthPx: 640, heightPx: 160, source: { kind: "velocity" } });
-        /*
-         * 两端被夹在 LABEL_LINE_HEIGHT/2 之内（127 在两个行高下都是 y=6），
-         * 因此"变没变"要看中间那一项 —— 它随行高线性移动。
-         */
-        const shortMiddle = short.labels[1]!.yPx;
-        const tallMiddle = tall.labels[1]!.yPx;
-        expect(tallMiddle).toBeCloseTo(midiLaneValueToY({ kind: "velocity" }, 64, 160), 9);
-        expect(Math.abs(tallMiddle - shortMiddle)).toBeGreaterThan(20);
-    });
-
-    it("行高 32 时至少两项（最矮的可读高度）", () => {
-        expect(
-            laneSurface({ widthPx: 400, heightPx: 32, source: { kind: "velocity" } }).labels.length,
-        ).toBeGreaterThanOrEqual(2);
-    });
-
-    it("低于 32 一个数字都不画（避免两行字压在一起）", () => {
-        expect(
-            laneSurface({ widthPx: 400, heightPx: 24, source: { kind: "velocity" } }).labels,
-        ).toEqual([]);
-    });
-
-    it("右对齐基线 = 画布宽 − 内缩（避开滚动条与边界）", () => {
-        expect(
-            laneSurface({ widthPx: 640, heightPx: 96, source: { kind: "velocity" } }).labelRightPx,
-        ).toBe(640 - LANE_SCALE_INSET_PX);
-    });
-
-    it("弯音与 CC 的刻度也走同一份投影", () => {
-        for (const source of [
-            { kind: "pitch_bend" as const },
-            { kind: "control_change" as const, controller: 11 },
-        ]) {
-            for (const label of laneSurface({ widthPx: 400, heightPx: 96, source }).labels) {
-                expect(label.yPx).toBeCloseTo(midiLaneValueToY(source, label.value, 96), 9);
-            }
-        }
+    it("dpr = 1.5：线宽是 1 个物理像素（不是 1 个 CSS 像素）", () => {
+        const { ctx, rects } = recorder();
+        drawLaneGrid(ctx, {
+            ticks: [{ contentPx: 10, isStrongGridLine: false } as never],
+            scrollLeftPx: 0,
+            widthPx: 400,
+            heightPx: 96,
+            dpr: 1.5,
+            color: "#fff",
+        });
+        expect(rects[0]!.w).toBeCloseTo(1 / 1.5, 9);
     });
 });
 
 describe("lane 参考线", () => {
     /*
-     * 【为什么单独钉】`Math.round(y) + 0.5` 是"CSS 像素半格"的写法：dpr=1.5 时它
+     * 【为什么单独钉】Math.round(y) + 0.5 是"CSS 像素半格"的写法：dpr = 1.5 时它
      * 落在 1.5 个物理像素上，线宽被抗锯齿摊成两行灰 —— 与网格竖线（严格 1 物理像素）
-     * 粗细不一致。两条 lane 都必须走 horizontalHairlineGeometry。
+     * 粗细不一致。两条 lane 与值轴都必须走 horizontalHairlineGeometry。
      */
-    it("两条 lane 都走设备像素横线（不再有 Math.round(y) + 0.5）", () => {
-        for (const file of ["MidiVelocityLane.tsx", "MidiExpressionLane.tsx"]) {
+    it("绘图区与值轴都走设备像素横线（不再有 CSS 半格）", () => {
+        for (const file of ["MidiVelocityLane.tsx", "MidiExpressionLane.tsx", "laneAxis.ts"]) {
             const source = readFileSync(
                 join("src", "components", "layout", "midiEditor", file),
                 "utf8",

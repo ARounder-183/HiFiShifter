@@ -30,7 +30,6 @@
 import type { AppMenuItemSpec } from "../../../ui/Menu";
 import type { MessageKey } from "../../../i18n/messages";
 import {
-    MIDI_LANE_HEIGHT,
     MAX_MIDI_LANES,
     hasMidiLaneSource,
     midiLaneSourceEquals,
@@ -68,14 +67,18 @@ export interface MidiLaneMenuActions {
     setLaneSource(id: string, source: MidiLaneSource): void;
     setLaneChannel(id: string, channel: number | null): void;
     setLaneVisible(visible: boolean): void;
-    setLaneHeight(id: string, heightPx: number): void;
 }
 
 /**
  * 构建行栈菜单。
  *
  * 工具条：显隐 / 添加行 ▸ / 删除行 ▸
- * 标签：  数据源 ▸ / 通道 ▸ / 删除这一行
+ * 头部：  数据源 ▸ / 通道 ▸ / 删除这一行
+ *
+ * 【为什么没有「行高 ▸ 紧凑/标准/高」】行高只有一个入口：行带顶边的抓手。它是一条
+ * 连续可拖的带（`[min, max]` 任意高度），而三档菜单只能表达三个值 —— 用户拖到 73px
+ * 之后打开菜单，三个 `radio` 一个都不亮：菜单在说"这条行的高度不属于这三档里的
+ * 任何一个"，而它同时又不给第四档。同一个量两个入口、其中一个只会说谎（R-01）。
  */
 export function buildMidiLaneStackMenu(
     input: MidiLaneMenuInput,
@@ -191,34 +194,6 @@ export function buildMidiLaneStackMenu(
                         checked: target.channel === channel,
                         onSelect: () => actions.setLaneChannel(target.id, channel),
                     })),
-                ],
-            },
-            {
-                key: "lane-height",
-                label: t("midi_lane_height"),
-                separatorBefore: true,
-                items: [
-                    {
-                        key: "lane-height-compact",
-                        label: t("midi_lane_height_compact"),
-                        radio: true,
-                        checked: target.heightPx === MIDI_LANE_HEIGHT.compact,
-                        onSelect: () => actions.setLaneHeight(target.id, MIDI_LANE_HEIGHT.compact),
-                    },
-                    {
-                        key: "lane-height-standard",
-                        label: t("midi_lane_height_standard"),
-                        radio: true,
-                        checked: target.heightPx === MIDI_LANE_HEIGHT.default,
-                        onSelect: () => actions.setLaneHeight(target.id, MIDI_LANE_HEIGHT.default),
-                    },
-                    {
-                        key: "lane-height-tall",
-                        label: t("midi_lane_height_tall"),
-                        radio: true,
-                        checked: target.heightPx === MIDI_LANE_HEIGHT.tall,
-                        onSelect: () => actions.setLaneHeight(target.id, MIDI_LANE_HEIGHT.tall),
-                    },
                 ],
             },
             {

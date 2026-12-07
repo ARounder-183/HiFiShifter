@@ -42,12 +42,23 @@ import { playheadLineLeftViewportPx } from "../renderKernel/timelineAxis";
  */
 const EDGE_SLACK_PX = 2;
 
-/** 播放头这一帧在哪儿 / 在不在。 */
+/** 播放头这一帧在哪儿 / 在不在 / 多粗。 */
 export interface MidiPlayheadPlacement {
     /** false ⇒ 调用方**必须**写 `display:none`（不是写 left）。 */
     readonly visible: boolean;
     /** 设备像素对齐后的左缘（CSS px）。`visible === false` 时恒为 0，无意义。 */
     readonly leftPx: number;
+    /**
+     * 1 物理像素对应的 CSS 宽度（= 1 / dpr）。`visible === false` 时无意义。
+     *
+     * 【为什么宽度也是落点的一部分】这条线的三个 DOM 片段（标尺线、标尺箭头、
+     * 行栈线）必须**同一个粗细**，而"1 物理像素"是随 dpr 变的。旧实现里行栈那条
+     * 在**渲染时**裸读了一次 `window.devicePixelRatio`：把窗口拖到另一块屏
+     * （dpr 1 → 1.5）之后它的线宽永远停在旧值，而卷帘里的播放头（画布）已经是
+     * 1 物理像素 —— 同一根线两种粗细。宽度与左缘同一次写入、同一帧、同一个 dpr，
+     * 这个问题就不存在了。
+     */
+    readonly widthPx: number;
 }
 
 /**
@@ -75,16 +86,27 @@ export function planMidiPlayhead(args: {
     readonly dpr: number;
 }): MidiPlayheadPlacement {
     const { sourceSec, pxPerSec, scrollLeftPx, viewportWidthPx, dpr } = args;
+    /*
+     * 线宽 = **1 物理像素**（dpr 无效时退回 1 CSS px）。
+     *
+     * 【为什么不是 wholeDevicePxLength(1, dpr)】那个函数回答的是"1 **CSS** 像素
+     * 对应几个整物理像素"，dpr = 1.5 时它给出 2 个物理像素；而左缘
+     * （playheadLineLeftViewportPx）是按"1 个物理像素宽"吸附的。宽度与落点用两个
+     * 口径，线就会向右多压半列 —— 这正是"卷帘（画布）里的播放头比标尺上的细"
+     * 那一类不一致。
+     */
+    const ratio = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+    const widthPx = 1 / ratio;
     if (sourceSec == null || !Number.isFinite(sourceSec)) {
-        return { visible: false, leftPx: 0 };
+        return { visible: false, leftPx: 0, widthPx };
     }
     const leftPx = playheadLineLeftViewportPx({ sec: sourceSec, pxPerSec, scrollLeftPx, dpr });
-    if (!Number.isFinite(leftPx)) return { visible: false, leftPx: 0 };
+    if (!Number.isFinite(leftPx)) return { visible: false, leftPx: 0, widthPx };
     const width = Number.isFinite(viewportWidthPx) ? Math.max(0, viewportWidthPx) : 0;
     if (leftPx < -EDGE_SLACK_PX || leftPx > width + EDGE_SLACK_PX) {
-        return { visible: false, leftPx: 0 };
+        return { visible: false, leftPx: 0, widthPx };
     }
-    return { visible: true, leftPx };
+    return { visible: true, leftPx, widthPx };
 }
 
 /**
@@ -102,4 +124,6 @@ export function applyPlayheadDom(el: HTMLElement | null, place: MidiPlayheadPlac
     }
     el.style.display = "";
     el.style.left = place.leftPx + "px";
+    // 三个片段同一个粗细（见 `MidiPlayheadPlacement.widthPx`）。
+    el.style.width = place.widthPx + "px";
 }
