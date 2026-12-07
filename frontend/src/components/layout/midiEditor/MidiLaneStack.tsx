@@ -24,6 +24,7 @@ import React from "react";
 
 import { AXIS_W } from "../pianoRoll/constants";
 import { fitMidiLaneHeights } from "../../../features/midiEditor/lanes";
+import { useNonPassiveWheel } from "../../../utils/useNonPassiveWheel";
 import type { MidiLanesModel } from "./midiModelFacades";
 import { MidiLaneRow } from "./MidiLaneRow";
 
@@ -42,8 +43,21 @@ export function MidiLaneStack({
     readonly playheadLineRef?: React.RefObject<HTMLDivElement | null>;
 }) {
     const rows = fitMidiLaneHeights(lanes.laneSpecs, maxStackPx);
+    /*
+     * 【行栈必须自己挂滚轮】它整块都在滚动容器**之外**（下半部分横贯面板），
+     * 所以 wheel 事件永远不会冒泡到卷帘的监听器。矩阵里 `controllerLane` 那一组
+     * 规则因此曾经是**死代码**：用户在控制器行上滚动，要么滚动整个页面，要么
+     * 什么都不发生。
+     *
+     * 挂载点选行栈根节点：行头、值轴、绘图区、抓手全在它里面，一处覆盖整块。
+     * 只读行照常滚轮 / 缩放 —— 滚轮不是写入。
+     */
+    const attachWheel = useNonPassiveWheel<HTMLDivElement>((event) => {
+        lanes.viewportApi.handleSurfaceWheel("controllerLane", event);
+    });
+
     return (
-        <div data-hs-midi-lane-stack className="relative w-full">
+        <div ref={attachWheel} data-hs-midi-lane-stack className="relative w-full select-none">
             {rows.map((spec) => (
                 <MidiLaneRow
                     key={spec.id}

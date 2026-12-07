@@ -24,6 +24,7 @@ import { parseRgbaColor } from "../timeline/runtime/timelineClipGlRenderer";
 import type { MidiAuditionController } from "../../../features/midiEditor/audition";
 import { isBlackKey } from "../../../features/midiEditor/types";
 import { useCanvasLayer, type CanvasFrame } from "../shared/canvasLayer";
+import { useNonPassiveWheel } from "../../../utils/useNonPassiveWheel";
 import { buildKeyboardLabelRequests } from "../pianoRoll/kernel/scene/keyboardLabels";
 import { resolveMidiEditorColors } from "./midiEditorColors";
 import { midiToLabel } from "../pianoRoll/utils";
@@ -258,14 +259,28 @@ export function MidiEditorKeys({
         ],
     });
 
-    // 非被动滚轮监听：React 的合成 wheel 在 root 上是 passive，preventDefault 无效。
+    /*
+     * 非被动滚轮监听：React 的合成 wheel 在 root 上是 passive，preventDefault 无效。
+     *
+     * 【为什么改成共享挂载器】旧实现每次渲染都摘一次、挂一次监听（依赖数组里有
+     * `onWheel`，而它每次渲染都是新闭包）—— 与全仓其余滚轮控件分叉成两套写法。
+     * 现在用 `useNonPassiveWheel`（内部经 ref 转发 handler，因此只挂一次），
+     * 并用一个回调 ref 把画布同时交给 `useCanvasLayer` 与它。
+     */
+    const onWheelRef = React.useRef(onWheel);
     React.useEffect(() => {
-        const canvas = canvasRef.current;
-        if (!canvas || !onWheel) return;
-        const listener = (event: WheelEvent) => onWheel(event);
-        canvas.addEventListener("wheel", listener, { passive: false });
-        return () => canvas.removeEventListener("wheel", listener);
-    }, [canvasRef, onWheel]);
+        onWheelRef.current = onWheel;
+    });
+    const attachWheel = useNonPassiveWheel<HTMLCanvasElement>((event) => {
+        onWheelRef.current?.(event);
+    });
+    const setCanvas = React.useCallback(
+        (element: HTMLCanvasElement | null) => {
+            canvasRef.current = element;
+            attachWheel(element);
+        },
+        [attachWheel, canvasRef],
+    );
 
     /*
      * 试听：按下发声、按住拖动换音、抬起 / 离开 / 失焦停止。
@@ -477,7 +492,7 @@ export function MidiEditorKeys({
              * 在这里关掉它，等于让"Tab 到琴键列"完全没有视觉凭据。
              */}
             <canvas
-                ref={canvasRef}
+                ref={setCanvas}
                 data-hs-midi-keys
                 tabIndex={0}
                 className="absolute inset-0 h-full w-full"

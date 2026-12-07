@@ -46,15 +46,19 @@ const VIEWPORT = {
     viewportHeightPx: 120,
 };
 
+/*
+ * 控制器行的 channel 是**写入通道**，必须具体（见 MidiLaneSpec.channel）。
+ * 这里给两条不同的通道：同一号 CC 在 CH 1 / CH 2 上是两条不同的曲线。
+ */
 const LANES: readonly MidiLaneSpec[] = [
     { id: "lane-1", source: { kind: "velocity" }, heightPx: 96, channel: null },
     {
         id: "lane-2",
         source: { kind: "control_change", controller: 11 },
         heightPx: 72,
-        channel: null,
+        channel: 0,
     },
-    { id: "lane-3", source: { kind: "pitch_bend" }, heightPx: 64, channel: null },
+    { id: "lane-3", source: { kind: "pitch_bend" }, heightPx: 64, channel: 1 },
 ];
 
 function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiLanesModel {
@@ -67,6 +71,8 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiLanesM
         expressionRoundTrip: "full",
         expressionEvents: [],
         readExpressionEvents: () => [],
+        readSelectedPointIndex: () => null,
+        readHoverPointIndex: () => null,
         readDisplayNotes: () => [],
         readSelected: () => new Set<number>(),
         readViewport: () => VIEWPORT,
@@ -80,6 +86,7 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiLanesM
         onLanePointerLeave: () => undefined,
         onLaneDoubleClick: () => undefined,
         onLaneContextMenu: () => undefined,
+        onLaneKeyDown: () => undefined,
         setLaneSource: () => undefined,
         setLaneChannel: () => undefined,
         setLaneHeight: () => undefined,
@@ -207,6 +214,45 @@ describe("MidiLaneStack", () => {
     it("没有 data-hs-midi-lane-surface（两列结构已不存在）", async () => {
         await mount(makeModel());
         expect(host.querySelector("[data-hs-midi-lane-surface]")).toBeNull();
+    });
+
+    /*
+     * 【核心回归】行栈整块在滚动容器**之外**，wheel 不会冒泡到卷帘。没有自己的
+     * 监听时，矩阵里的 controllerLane 那一组规则是死代码：用户在控制器行上滚动，
+     * 要么滚动整个页面，要么什么都不发生。
+     */
+    it("行栈自己挂滚轮监听：转发成 controllerLane 表面", async () => {
+        const calls: string[] = [];
+        const model = makeModel({
+            viewportApi: {
+                timelineTicks: [],
+                handleSurfaceWheel: (surface: string) => calls.push(surface),
+            },
+        });
+        await mount(model);
+        const stack = host.querySelector<HTMLElement>("[data-hs-midi-lane-stack]");
+        expect(stack).not.toBeNull();
+        await act(async () => {
+            stack!.dispatchEvent(new WheelEvent("wheel", { deltaY: 100, bubbles: true }));
+        });
+        expect(calls).toEqual(["controllerLane"]);
+    });
+
+    it("在行头上滚动也命中（监听挂在根节点，不是绘图区）", async () => {
+        const calls: string[] = [];
+        const model = makeModel({
+            viewportApi: {
+                timelineTicks: [],
+                handleSurfaceWheel: (surface: string) => calls.push(surface),
+            },
+        });
+        await mount(model);
+        const head = host.querySelector<HTMLElement>("[data-hs-midi-lane-head]");
+        expect(head).not.toBeNull();
+        await act(async () => {
+            head!.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true }));
+        });
+        expect(calls).toEqual(["controllerLane"]);
     });
 
     it("播放头竖线在一个 left = AXIS_W 的裁剪盒里", async () => {

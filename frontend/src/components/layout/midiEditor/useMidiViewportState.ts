@@ -77,6 +77,7 @@ import {
     type MidiViewportKernel,
 } from "./midiViewportKernel";
 import { createMidiViewportBus, type MidiViewportBus } from "./midiViewportBus";
+import { resolveMidiWheelAnchor } from "./midiWheelAnchor";
 import { isActiveMidiEditorRoot } from "./midiEditorActiveRoot";
 import { rulerLayerTranslatePx } from "../renderKernel/timelineAxis";
 import type { TimeUnit, TimeUnitChoice } from "../timeline/timeFormat";
@@ -837,8 +838,18 @@ export function useMidiViewportState(args: MidiViewportStateArgs): MidiEditorVie
                             ? WHEEL_VERTICAL_ZOOM_IN_FACTOR
                             : WHEEL_ZOOM_IN_FACTOR
                         : 1 / (vertical ? WHEEL_VERTICAL_ZOOM_IN_FACTOR : WHEEL_ZOOM_IN_FACTOR);
-                if (vertical) zoomVerticalBy(factor, event.clientY);
-                else zoomBy(factor, event.clientX);
+                /*
+                 * 【锚点必须按**表面**解析】标尺在卷帘上方、琴键列在左侧、控制器行
+                 * 在下方 —— 直接拿 clientX/Y 会把缩放中心推到画面之外（见
+                 * midiWheelAnchor 头注）。解析出来的值已经是滚动容器坐标系里的
+                 * 合法坐标，下面的 zoomBy / zoomVerticalBy 只负责减 rect。
+                 */
+                const rect = scrollerRef.current?.getBoundingClientRect();
+                const anchor = rect
+                    ? resolveMidiWheelAnchor({ surface, event, rect })
+                    : { clientX: event.clientX, clientY: event.clientY };
+                if (vertical) zoomVerticalBy(factor, anchor.clientY);
+                else zoomBy(factor, anchor.clientX);
                 return;
             }
 
@@ -852,7 +863,7 @@ export function useMidiViewportState(args: MidiViewportStateArgs): MidiEditorVie
             }
             scrollBy(0, midiWheelDelta("vertical-scroll", { x: dx, y: dy }));
         },
-        [kernel, scrollBy, wheelBindings, zoomBy, zoomVerticalBy],
+        [kernel, scrollBy, scrollerRef, wheelBindings, zoomBy, zoomVerticalBy],
     );
 
     const handleRulerWheel = React.useCallback(
