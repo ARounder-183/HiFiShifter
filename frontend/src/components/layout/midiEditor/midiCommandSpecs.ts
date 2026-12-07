@@ -62,7 +62,6 @@ import {
     importMidiFile,
     insertNotesAt,
     joinSelected,
-    laneChangeVelocity,
     laneClearController,
     laneDeleteNotes,
     laneDeletePoint,
@@ -73,6 +72,7 @@ import {
     laneSelectChannelNotes,
     laneSelectNotes,
     laneSetPointValue,
+    laneMenuBarIndices,
     laneSetVelocity,
     laneSnapPoint,
     nudgeSelected,
@@ -1376,14 +1376,18 @@ export const MIDI_COMMANDS = {
         labelKey: "midi_lane_velocity_up",
         surfaces: ["laneVelocityBar"],
         excludedReason: "同上",
-        run: (ctx) => laneChangeVelocity(ctx, 10),
+        run: (ctx) => {
+            void changeVelocity(ctx, 10, laneMenuBarIndices(ctx));
+        },
     },
     laneVelocityDown: {
         group: "lane",
         labelKey: "midi_lane_velocity_down",
         surfaces: ["laneVelocityBar"],
         excludedReason: "同上",
-        run: (ctx) => laneChangeVelocity(ctx, -10),
+        run: (ctx) => {
+            void changeVelocity(ctx, -10, laneMenuBarIndices(ctx));
+        },
     },
     laneMuteNotes: {
         group: "lane",

@@ -486,20 +486,40 @@ export async function nudgeSelected(ctx: MidiCommandContext, deltaSec: number, d
     await commitNotes(ctx, next, indices);
 }
 
-export async function changeVelocity(ctx: MidiCommandContext, delta: number) {
+/**
+ * 力度增减（**唯一实现**）。
+ *
+ * @param indices 作用域；缺省 = 当前选区。控制器行的菜单传"命中的那几根柱"
+ *                （见 `laneMenuBarIndices`）。
+ *
+ * 【为什么合成一条】这里曾经有两份实现：卷帘的 `changeVelocity`（下限 0）与
+ * 力度行的 `laneChangeVelocity`（下限 **1**）。同一个量两条规则，其中一条是错的 ——
+ * 在力度行里把力度调到 0 是不可能的（菜单里的「设为力度 0」会静默变成 1）。
+ *
+ * 【为什么 0 是合法的】MIDI 的 note_on 力度 0 在协议上等价于 note_off，但 note_off
+ * 用的是 **release velocity**，两者是不同的字段；力度 0 的音符在 DAW 里就是"听得见
+ * 但几乎不出声"的一个值，用户有正当理由要它（做淡出、做测试）。一个把 0 静默改成 1
+ * 的编辑器，是在替用户决定他的数据。
+ */
+export async function changeVelocity(
+    ctx: MidiCommandContext,
+    delta: number,
+    indices?: readonly number[],
+) {
     const { baseNotes, selectedIndices } = ctx;
-    const indices = selectedIndices();
-    if (indices.length === 0) return;
+    const scope = indices ?? selectedIndices();
+    if (scope.length === 0) return;
     const base = baseNotes();
+    const wanted = new Set(scope);
     const next = base.map((note, index) =>
-        indices.includes(index)
+        wanted.has(index)
             ? {
                   ...note,
                   velocity: Math.max(0, Math.min(127, Math.round(note.velocity + delta))),
               }
             : note,
     );
-    await commitNotes(ctx, next, indices);
+    await commitNotes(ctx, next, scope);
 }
 
 export async function setVelocityFixed(ctx: MidiCommandContext, value: number) {
@@ -1179,27 +1199,25 @@ export function laneSetVelocity(ctx: MidiCommandContext, payload?: string | numb
     // 命中柱子 = 改这几根；空白处右键 = 改选中的音符（否则这是一条空命令）。
     const indices = context.barIndices.length > 0 ? [...context.barIndices] : ctx.selectedIndices();
     if (indices.length === 0) return;
+    const wanted = new Set(indices);
     const next = baseNotes().map((note, index) =>
-        indices.includes(index)
-            ? { ...note, velocity: Math.max(1, Math.min(127, Math.round(value))) }
+        wanted.has(index)
+            ? // 下限 0：0 是合法的力度（见 `changeVelocity` 的头注）。
+              { ...note, velocity: Math.max(0, Math.min(127, Math.round(value))) }
             : note,
     );
     void commitNotes(ctx, next, indices);
 }
 
-/** 命中的力度柱整体 ±delta。 */
-export function laneChangeVelocity(ctx: MidiCommandContext, delta: number): void {
-    const { baseNotes } = ctx;
-    const context = laneContext(ctx);
-    if (!context) return;
-    const indices = context.barIndices;
-    if (indices.length === 0) return;
-    const next = baseNotes().map((note, index) =>
-        indices.includes(index)
-            ? { ...note, velocity: Math.max(1, Math.min(127, Math.round(note.velocity + delta))) }
-            : note,
-    );
-    void commitNotes(ctx, next, [...indices]);
+/**
+ * 菜单上下文里"命中的那几根柱"（没有命中时为空数组）。
+ *
+ * 【为什么单独成函数】力度行那两条"±力度"命令的作用域就是这个数组，而它住在
+ * `laneMenuRef` 里。让两条命令各自去解引用同一个 ref，就会出现第三次"我知道柱在
+ * 哪儿"的写法 —— 而它们本来就只是 `changeVelocity(ctx, ±10, 这几根)`。
+ */
+export function laneMenuBarIndices(ctx: MidiCommandContext): readonly number[] {
+    return ctx.laneMenuRef.current?.barIndices ?? [];
 }
 
 /** 整组静音 / 取消静音。 */

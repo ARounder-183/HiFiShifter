@@ -2852,6 +2852,26 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         expect(expression).not.toContain("readNotes");
     });
 
+    it("G-VELOCITY-FLOOR-ZERO：力度增减只有一个实现，下限 0", () => {
+        /*
+         * 两份实现、两个下限：卷帘的 0 与力度行的 1。用户在力度行里把力度调到 0 是
+         * 不可能的（「设为力度 0」静默变成 1），而在卷帘里可以 —— 同一个量两条规则。
+         */
+        const commands = stripSourceComments(midiSource("midiCommandActions.ts"));
+        // 力度路径上不得再出现"下限 1"。
+        expect(commands, "力度又被夹到 1 了").not.toMatch(/Math\.max\(1,\s*Math\.min\(127/);
+        expect(commands, "第二份 ±力度 实现又回来了").not.toContain(
+            "export function laneChangeVelocity(",
+        );
+        // 唯一的实现收作用域做参数。
+        expect(commands).toContain("export async function changeVelocity(");
+        expect(commands).toContain("indices?: readonly number[]");
+        // 两条菜单命令都只是"作用域 = 命中的柱"的转发。
+        const specs = stripSourceComments(midiSource("midiCommandSpecs.ts"));
+        expect(specs).toContain("laneMenuBarIndices(ctx)");
+        expect(specs).not.toContain("laneChangeVelocity");
+    });
+
     it("G-VELOCITY-HIT-IS-RECT：力度柱的命中是矩形，涂抹是唯一看列的地方", () => {
         /*
          * 旧命中只看 x（注释写着「纵向不参与」），于是指针停在柱子**上方**的空白里也
