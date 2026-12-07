@@ -616,10 +616,13 @@ export const paramsApi = {
     /**
      * 提交一次 MIDI 编辑。
      *
-     * 【三种回包】成功给 `data` + `contentHash`（独立 App）或整份 `payload`（插件）；
-     * **冲突**给 `ok:false, error:"midi_take_conflict", snapshot` —— 那是一份与
-     * `getMidiTake` 同形的快照，前端直接应用即可，不必再往返一次。冲突是**用户可恢复**
-     * 状态，不是命令失败（失败才走 `BackendInvokeError`）。
+     * 【三种回包】
+     * - 成功：`data` + `contentHash` + `snapshot`（整份回读），以及**作用域**
+     *   `payload`（只描述被写的这一条片段，其余由前端按 id 合并）；
+     * - 成功但没有载荷（插件宿主）：只有 `data` + `contentHash`，前端退回节流刷新；
+     * - **冲突**：`ok:false, error:"midi_take_conflict", snapshot` —— 那是一份与
+     *   `getMidiTake` 同形的快照，前端直接应用即可，不必再往返一次。冲突是
+     *   **用户可恢复**状态，不是命令失败（失败才走 `BackendInvokeError`）。
      */
     editMidiTake: (clipId: string, takeId: string | null, patch: Record<string, unknown>) =>
         invoke<{

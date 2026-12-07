@@ -24,6 +24,28 @@ import React from "react";
 import { normalizePitchSourceState } from "../../../features/midiEditor/pitchSource";
 import { frontendLog } from "../../../services/frontendLog";
 
+/**
+ * 重读的触发条件：**我看到的内容 ≠ 工程里的内容**（I117）。
+ *
+ * 【为什么不是"工程里的内容变过"】写回成功之后 store 的哈希立刻变成我们刚写进去的
+ * 那一份 —— "变过"是真的，但画布上已经是对的。按"变过"判定，**每一次编辑**都会
+ * 多出一次 `get_midi_take` + 一次全量 `applySnapshot`（还会顺带取消手势、作废
+ * 在途写），而用户一个键都没按。
+ *
+ * 【两条兜底必须保留】不知道屏幕上是什么（还没有快照）、宿主不给哈希（插件侧老
+ * 版本）时，只能读一次 —— 宁可多读，也不能让画布停在旧内容上。
+ */
+export function shouldRereadTake(args: {
+    /** store 里那条 take 的哈希（宿主清单投影）。 */
+    readonly storeHash: string | undefined;
+    /** 屏幕上这一份的哈希（会话层的 `snapshot.contentHash`）。 */
+    readonly snapshotHash: string | null;
+}): boolean {
+    if (args.snapshotHash == null) return true;
+    if (!args.storeHash) return true;
+    return args.storeHash !== args.snapshotHash;
+}
+
 export function useMidiTakeRefresh(args: {
     /** 历史跳转计数（undo / redo / 操作记录）。 */
     readonly historyRevision: number;
@@ -41,8 +63,24 @@ export function useMidiTakeRefresh(args: {
     readonly cancelGesture: () => void;
     /** 重读一次（静默）。 */
     readonly refreshTake: () => void;
+    /**
+     * 屏幕上这一份内容的哈希（会话层的 `snapshot.contentHash`）。
+     *
+     * 【为什么需要它】重读的触发条件是"**我看到的内容 ≠ 工程里的内容**"，而不是
+     * "工程里的内容变过"。我们自己写出去的那一份到达时两者相等 —— 那时重读
+     * 只会多一次 `get_midi_take` + 一次全量 `applySnapshot`，而用户什么都没改。
+     */
+    readonly readSnapshotHash: () => string | null;
 }): void {
-    const { cancelGesture, historyRevision, invalidateWrites, refreshTake, takeId, takes } = args;
+    const {
+        cancelGesture,
+        historyRevision,
+        invalidateWrites,
+        readSnapshotHash,
+        refreshTake,
+        takeId,
+        takes,
+    } = args;
 
     /*
      * 【为什么不再判 `historyRevision === 0`】版本号从 0 开始，第一次历史跳转之后
@@ -104,8 +142,24 @@ export function useMidiTakeRefresh(args: {
         lastTakeContentKeyRef.current = takeContentKey;
         // 绑定切换的那一帧不算"宿主改了内容"（openBinding 会自己读一次）。
         if (!previous || !takeContentKey) return;
+        /*
+         * **自己写的那一份到达时不重读**（I117）。
+         *
+         * 写回成功之后 store 里的哈希立刻等于屏幕上这一份 —— 那一刻"内容变了"是
+         * 我们自己造成的，画布上已经是对的。旧实现在这里照样重读一次，于是**每一次
+         * 编辑**都多出一次 `get_midi_take` + 一次全量 `applySnapshot`（还会顺带
+         * 取消手势、作废在途写）。判据因此必须落在"我看到的是不是工程里的那一份"。
+         */
+        if (
+            !shouldRereadTake({
+                storeHash: boundTake?.midiTakeContentHash,
+                snapshotHash: readSnapshotHash(),
+            })
+        ) {
+            return;
+        }
         invalidateWrites();
         cancelGesture();
         refreshTake();
-    }, [cancelGesture, invalidateWrites, refreshTake, takeContentKey]);
+    }, [boundTake, cancelGesture, invalidateWrites, readSnapshotHash, refreshTake, takeContentKey]);
 }

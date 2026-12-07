@@ -746,7 +746,16 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
                      */
                     deferredRefreshRef.current = true;
                 }
-                refreshTimeline();
+                /*
+                 * 【一次写回最多一次时间线状态变更】（I118）
+                 *
+                 * 回包自带**作用域**载荷（只描述被写的这一条片段）时就地应用它：
+                 * 其余片段按 id 合并保持引用，因此没有"整条时间线重建"。
+                 * 只有回包没有载荷（插件 / 旧后端）时才退回节流刷新 —— 那是一次
+                 * 全量 IPC，不该出现在正常路径上。
+                 */
+                if (result?.payload) dispatch(applyMidiEditPayload(result.payload));
+                else refreshTimeline();
                 return true;
             } catch (cause) {
                 if (!writeSeqRef.current.isCurrent(token.writeSeq)) return false;
@@ -767,6 +776,7 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
         },
         [
             applySnapshot,
+            dispatch,
             refreshTake,
             refreshTimeline,
             rememberEcho,

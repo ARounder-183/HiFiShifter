@@ -1645,6 +1645,11 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         () => gestureEndRef.current?.("cancel"),
         [gestureEndRef],
     );
+    /** 屏幕上这一份内容的哈希（"自己写的那一份到达了"的判据）。 */
+    const readSnapshotHashForRefresh = React.useCallback(
+        () => snapshotRef.current?.contentHash ?? null,
+        [snapshotRef],
+    );
     useMidiTakeRefresh({
         historyRevision,
         takes: clip?.takes ?? [],
@@ -1654,6 +1659,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         refreshTake: () => {
             void refreshTake({ silent: true });
         },
+        // 自己写出去的那一份到达时不重读（见 useMidiTakeRefresh 的 I117）。
+        readSnapshotHash: readSnapshotHashForRefresh,
     });
 
     // ── 派生 ────────────────────────────────────────────────────────

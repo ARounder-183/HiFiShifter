@@ -1007,7 +1007,16 @@ pub(super) fn edit_midi_take(
         Ok(snapshot) => snapshot,
         Err(error) => return serde_json::json!({"ok": false, "error": error}),
     };
-    let mut payload = state.timeline_payload(&tl);
+    /*
+     * 【载荷只描述被写的那一条】这份回包此前带的是**全量**时间线：一条 5 万音符的
+     * take 序列化出来是 4–6 MB，而前端只改了其中一条片段。载荷在 WebView 主线程上
+     * 反序列化，所以每一次「改一枚音符」都要搬一遍整个工程 —— 用户只是拖了一下。
+     *
+     * 作用域载荷（`to_payload_scoped`）本来就是为这件事准备的：它只带 `clip_id`
+     * 那一条，其余片段由前端按 id 合并保持引用（见 `helpersTimeline` 的
+     * `scope_clip_ids` 分支）。
+     */
+    let mut payload = state.timeline_payload_scoped(&tl, &[clip_id.clone()]);
     payload.project = Some(state.project_meta_payload());
     drop(tl);
     serde_json::json!({
