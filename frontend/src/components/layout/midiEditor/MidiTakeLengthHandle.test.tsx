@@ -2,10 +2,11 @@
 /**
  * 内容长度手柄：**唯一的第二个写入口**。
  *
- * 这里只钉三件用户能感知的事：
+ * 这里只钉四件用户能感知的事：
  * 1. 它是一个可聚焦的 slider，读屏能读出当前值；
  * 2. 键盘左右按网格步进、Home 收口到内容末端；
- * 3. 只读 take 上它不写任何东西。
+ * 3. **没有** End 键（它指向的"画布末端"是一个用户没定义过的派生数）；
+ * 4. 只读 take 上它不写任何东西。
  */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -32,7 +33,8 @@ const NOTES = [
 ];
 
 function makeRoll(overrides: Partial<Record<string, unknown>> = {}) {
-    const commitTakeLength = vi.fn();
+    // 写成功：显示层因此停在"待回执"，不触发 abandon。
+    const commitTakeLength = vi.fn(async () => true);
     const kernel = {
         read: () => ({ pxPerSec: 100, scrollLeftPx: 0, viewportWidthPx: 800 }),
         subscribe: () => () => undefined,
@@ -43,7 +45,6 @@ function makeRoll(overrides: Partial<Record<string, unknown>> = {}) {
             String(enUS[key]).replace(/\{(\w+)\}/g, (_m, name: string) => String(vars[name] ?? "")),
         viewportApi: { kernel, scrollerRef: { current: null } },
         takeLengthSec: 8,
-        canvasLengthSec: 24,
         commitTakeLength,
         readPlayheadSourceSec: () => 5,
         notes: NOTES,
@@ -120,13 +121,13 @@ describe("MidiTakeLengthHandle", () => {
         expect(commitTakeLength).toHaveBeenCalledWith(3);
     });
 
-    it("End 走到画布末端", async () => {
+    it("没有 End 键：那条键指向的是画布末端，不是用户定义过的长度", async () => {
         const { roll, commitTakeLength } = makeRoll();
         await mount(roll);
         await act(async () => {
             grip().dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
         });
-        expect(commitTakeLength).toHaveBeenCalledWith(24);
+        expect(commitTakeLength).not.toHaveBeenCalled();
     });
 
     it("只读：不可聚焦、键盘不写入", async () => {

@@ -904,8 +904,19 @@ export function zoomToFit(ctx: MidiCommandContext) {
  * 【草稿态没有 IPC】空编辑器里内容长度是一个纯本地状态（物化时成为新片段长度），
  * 因此这里只 `setDraftTakeLength`。它同样走 `resolveTakeLength`，语义与真 take
  * 逐字相同。
+ *
+ * 【为什么要有返回值】标尺手柄是一条**位置连续**的线，它的显示值有三层
+ * （拖动 → 待回执 → 事实，见 `takeLengthDisplay`）。而"这一改到底会不会落库"
+ * 只有这里知道：让调用方去重算一遍 `resolveTakeLength` 等于把夹取算术复制一份。
+ *
+ * @returns `true` = 真的发出了一笔写（或写了草稿长度），显示层应当等回执；
+ *          `false` = 什么都没写（无变化 / 只弹了夹取提示 / 写入被拒），
+ *          显示层必须立刻回到事实 —— 否则线会停在一个不存在的数上。
  */
-export function commitTakeLength(ctx: MidiCommandContext, nextLengthSec: number) {
+export async function commitTakeLength(
+    ctx: MidiCommandContext,
+    nextLengthSec: number,
+): Promise<boolean> {
     const {
         baseNotes,
         commitOps,
@@ -927,18 +938,18 @@ export function commitTakeLength(ctx: MidiCommandContext, nextLengthSec: number)
     if (nextLengthSec < contentEnd - 1e-6) showNotice(t("midi_take_length_short_notice"));
 
     // ② 再判"这一改有没有意义"。
-    if (Math.abs(resolved - currentEffective) < 1e-9) return;
+    if (Math.abs(resolved - currentEffective) < 1e-9) return false;
 
     if (draftTakeLengthSec != null) {
         setDraftTakeLength(resolved);
-        return;
+        return true;
     }
-    void commitOps([{ type: "set_length", lengthSec: resolved }]);
+    return commitOps([{ type: "set_length", lengthSec: resolved }]);
 }
 
 /** 内容长度收口到内容末端（删掉尾部音符之后的一键整理）。 */
 export function takeLengthToContent(ctx: MidiCommandContext) {
-    commitTakeLength(ctx, noteContentEndSec(ctx.baseNotes()));
+    void commitTakeLength(ctx, noteContentEndSec(ctx.baseNotes()));
 }
 
 /**
@@ -953,7 +964,7 @@ export function takeLengthToPlayhead(ctx: MidiCommandContext) {
     if (!clip) return;
     const source = projectToSource(clip, playheadSecRef.current);
     if (source == null || source <= 0) return;
-    commitTakeLength(ctx, source);
+    void commitTakeLength(ctx, source);
 }
 
 /** 内容长度设为选中音符的末端（用一段内容决定循环长度）。 */
@@ -966,7 +977,7 @@ export function takeLengthFromSelection(ctx: MidiCommandContext) {
         if (note && Number.isFinite(note.endSec) && note.endSec > end) end = note.endSec;
     }
     if (end <= 0) return;
-    commitTakeLength(ctx, end);
+    void commitTakeLength(ctx, end);
 }
 
 /**

@@ -1458,11 +1458,14 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(offenders, "内容长度只能由 commitTakeLength 写入").toEqual([]);
 
         const commands = stripSourceComments(midiSource("midiCommandActions.ts"));
-        const at = commands.indexOf("export function commitTakeLength(");
+        // 签名是 `async`（返回"这一改真的落库了吗"，见 takeLengthDisplay）。
+        const at = commands.indexOf("export async function commitTakeLength(");
         expect(at, "找不到内容长度写入口").toBeGreaterThan(-1);
-        const body = commands.slice(at, at + 1600);
+        const body = commands.slice(at, at + 2400);
         expect(body).toContain('type: "set_length"');
         expect(body).toContain("resolveTakeLength(");
+        // 返回值是显示层的第三层：`false` = 什么都没写。
+        expect(body, "commitTakeLength 必须回答这一改写没写").toContain("Promise<boolean>");
         // 内容长度不是片段长度：MIDI 目录不得去写 clip。
         for (const name of midiProductFiles()) {
             expect(stripSourceComments(midiSource(name)), name + " 直接改片段长度").not.toContain(

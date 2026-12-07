@@ -16,14 +16,31 @@
  *
  * # 为什么拖动只写 ref
  *
- * 内容长度拖动是**一个撤销单元**：拖动中只改本文件的 `draftRef` 并重画手柄，松手
+ * 内容长度拖动是**一个撤销单元**：拖动中只改本文件的显示状态并重画手柄，松手
  * 才调用唯一的写路径 `commitTakeLength`。这与音符拖拽、框选、行高拖动是同一条
  * 纪律（手势期间不触发 React 重渲染、一个手势一个撤销单元）。
+ *
+ * # 为什么显示值是三层（`takeLengthDisplay`）
+ *
+ * 这条线是**位置连续**的：它晚一帧更新，用户看到的就是"闪回"。而松手到回执之间
+ * 那一段长多少不由我们决定（IPC 往返）。因此屏幕上必须有一个"我刚放下的那个值"
+ * —— 那就是第三层。细节与状态机见 `features/midiEditor/takeLengthDisplay`。
  */
 import React from "react";
 
 import { AppContextMenu, type AppMenuItemSpec } from "../../../ui/Menu";
 import { MIDI_TAKE_LENGTH, noteContentEndSec } from "../../../features/midiEditor/takeLength";
+import {
+    abandonTakeLengthDisplay,
+    beginTakeLengthDrag,
+    beginTakeLengthPending,
+    endTakeLengthDrag,
+    moveTakeLengthDrag,
+    settleTakeLengthDisplay,
+    takeLengthDisplayValue,
+    type TakeLengthDisplay,
+    EMPTY_TAKE_LENGTH_DISPLAY,
+} from "../../../features/midiEditor/takeLengthDisplay";
 import { registerDragAbort } from "../../../utils/gestureFocusGuard";
 import { secToX, xToSec } from "./midiViewport";
 import type { MidiRollModel } from "./midiModelFacades";
@@ -39,13 +56,18 @@ export function MidiTakeLengthHandle({
     /** 标尺高度：抓手要盖满整条标尺，三角才落在它的顶边。 */
     rulerHeightPx: number;
 }) {
-    const { viewportApi, takeLengthSec, commitTakeLength, canvasLengthSec, readPlayheadSourceSec } =
-        roll;
+    const { viewportApi, takeLengthSec, commitTakeLength, readPlayheadSourceSec } = roll;
     const { t } = roll;
     const kernel = viewportApi.kernel;
 
-    /** 拖动中的草稿（null = 没有在拖）。它优先于 `takeLengthSec`。 */
-    const draftRef = React.useRef<number | null>(null);
+    /**
+     * 显示值的三层状态（`drag → pending → committed`）。
+     *
+     * 【为什么是一个 ref 而不是 state】拖动每帧都要改它，而每帧一次 React 更新
+     * 就是每帧一次全树重渲染。它是**屏幕事实**，与 `draftRef` 在音符手势里承担
+     * 的是同一个角色。
+     */
+    const displayRef = React.useRef<TakeLengthDisplay>(EMPTY_TAKE_LENGTH_DISPLAY);
     const liveLengthRef = React.useRef(takeLengthSec);
     liveLengthRef.current = takeLengthSec;
 
@@ -54,15 +76,12 @@ export function MidiTakeLengthHandle({
     /** 右键菜单的视口坐标（null = 关着）。 */
     const [menuAt, setMenuAt] = React.useState<{ x: number; y: number } | null>(null);
 
-    /** 当前要显示的长度：拖动中读草稿，否则读已提交值。 */
-    const readLength = React.useCallback(() => draftRef.current ?? liveLengthRef.current, []);
+    /** 当前要显示的长度：拖动 → 待回执 → 事实（见 `takeLengthDisplay`）。 */
+    const readLength = React.useCallback(
+        () => takeLengthDisplayValue(displayRef.current, liveLengthRef.current),
+        [],
+    );
 
-    /**
-     * 把线 / 抓手移到当前长度处。
-     *
-     * 【为什么两个元素都要动】线是标尺顶到卷帘底的整条竖线，抓手只是标尺里的
-     * 命中带；它们必须逐像素重合，否则用户会看到"抓手上有个尖、线在别处"。
-     */
     /**
      * 读屏的读数。
      *
@@ -72,6 +91,12 @@ export function MidiTakeLengthHandle({
     const readoutDurationRef = React.useRef(roll.readoutDuration);
     readoutDurationRef.current = roll.readoutDuration;
 
+    /**
+     * 把线 / 抓手移到当前长度处。
+     *
+     * 【为什么两个元素都要动】线是标尺顶到卷帘底的整条竖线，抓手只是标尺里的
+     * 命中带；它们必须逐像素重合，否则用户会看到"抓手上有个尖、线在别处"。
+     */
     const sync = React.useCallback(() => {
         const view = kernel.read();
         const length = readLength();
@@ -85,7 +110,7 @@ export function MidiTakeLengthHandle({
         }
         /*
          * 【拖动期间也要同步 aria】`aria-valuenow` 是 React 渲染出来的，而拖动只改
-         * 草稿、不重渲染 —— 读屏用户会一直听到**按下那一刻**的旧值，直到松手。
+         * 显示状态、不重渲染 —— 读屏用户会一直听到**按下那一刻**的旧值，直到松手。
          * 这条写在唯一的同步点上：线在哪，读出来的数就在哪。
          */
         const grip = gripRef.current;
@@ -96,9 +121,44 @@ export function MidiTakeLengthHandle({
     }, [kernel, readLength]);
 
     React.useEffect(() => {
+        /*
+         * 回执到了（`takeLengthSec` 变了）：清掉"待回执"层。
+         *
+         * 【为什么放在这里而不是 `commitTakeLength` 的回调里】宿主也可能在别处改
+         * 内容长度（撤销、原生插件、另一条路径），而那时同样不能有一条"待回执"的线
+         * 挡在前面。这里是**所有** `takeLengthSec` 变化的唯一收口。
+         */
+        displayRef.current = settleTakeLengthDisplay(displayRef.current);
         sync();
         return kernel.subscribe(sync);
     }, [kernel, sync, takeLengthSec]);
+
+    /**
+     * 提交一次内容长度（拖动松手 / 键盘 / 右键菜单都走它）。
+     *
+     * 【为什么先立 pending 再发 IPC】与 `beginCommit` 同一条纪律：屏幕必须**先于**
+     * 回执存在。反过来（先发 IPC、等它改了再同步）就是 E-01 那条闪回。
+     *
+     * @param pending 已经算好的待回执显示。拖动松手路径把它从 `endTakeLengthDrag`
+     *                的返回值直接交过来，避免把同一条转移算两遍。
+     */
+    const applyLength = React.useCallback(
+        (value: number, pending: TakeLengthDisplay = beginTakeLengthPending(value)) => {
+            displayRef.current = pending;
+            sync();
+            void (async () => {
+                const written = await commitTakeLength(value);
+                if (written) return;
+                /*
+                 * 没写（无变化 / 只弹了夹取提示 / 被拒）：屏幕必须立刻回到事实，
+                 * 否则这条线会停在一个不存在的数上。
+                 */
+                displayRef.current = abandonTakeLengthDisplay(displayRef.current);
+                sync();
+            })();
+        },
+        [commitTakeLength, sync],
+    );
 
     const writable = roll.itemTarget.writable;
 
@@ -138,7 +198,7 @@ export function MidiTakeLengthHandle({
             const rect = (
                 event.currentTarget.parentElement ?? event.currentTarget
             ).getBoundingClientRect();
-            draftRef.current = readLength();
+            displayRef.current = beginTakeLengthDrag(displayRef.current, liveLengthRef.current);
             let finished = false;
             /*
              * 失焦收尾：用户在拖动中 Alt+Tab 切走并在窗口外松手时，WebView2 不会
@@ -153,11 +213,7 @@ export function MidiTakeLengthHandle({
                  */
                 const view = kernel.read();
                 const x = pointerEvent.clientX - rect.left;
-                const next = Math.min(
-                    MIDI_TAKE_LENGTH.max,
-                    Math.max(MIDI_TAKE_LENGTH.min, xToSec(view, x)),
-                );
-                draftRef.current = next;
+                displayRef.current = moveTakeLengthDrag(displayRef.current, xToSec(view, x));
                 sync();
             };
             const finish = (pointerEvent: PointerEvent | null) => {
@@ -165,15 +221,24 @@ export function MidiTakeLengthHandle({
                 finished = true;
                 dragCleanupRef.current?.();
                 dragCleanupRef.current = null;
-                const value = draftRef.current;
-                draftRef.current = null;
+                setLineActive(false);
                 /*
                  * 【为什么 Esc / 失焦不提交】拖动是一个撤销单元，而"取消"必须真的
                  * 什么都不写：松手才提交，取消只恢复显示。
                  */
-                if (pointerEvent && value != null) commitTakeLength(value);
-                setLineActive(false);
-                sync();
+                if (!pointerEvent) {
+                    displayRef.current = abandonTakeLengthDisplay(displayRef.current);
+                    sync();
+                    return;
+                }
+                const released = endTakeLengthDrag(displayRef.current, liveLengthRef.current);
+                if (released.commit == null) {
+                    // 按下没动：不提交，线留在原地（它本来就在那儿）。
+                    displayRef.current = released.display;
+                    sync();
+                    return;
+                }
+                applyLength(released.commit, released.display);
             };
             const up = (pointerEvent: PointerEvent) => finish(pointerEvent);
             const cancel = () => finish(null);
@@ -188,10 +253,17 @@ export function MidiTakeLengthHandle({
             window.addEventListener("pointerup", up);
             window.addEventListener("pointercancel", cancel);
         },
-        [commitTakeLength, kernel, readLength, setLineActive, sync, writable],
+        [applyLength, kernel, setLineActive, sync, writable],
     );
 
-    /** 键盘：左右按网格步进（Shift 细调 10ms），Home = 内容末端，End = 画布末端。 */
+    /**
+     * 键盘：左右按网格步进（细调 = 10ms），Home = 内容末端。
+     *
+     * 【为什么没有 End】"跳到最右边"需要一个**用户定义过的**最右边。它曾经是
+     * 画布末端（内容 + 1 小节）—— 一个用户从未设置、而且随工程里别的片段变化的
+     * 派生的数。按 End 再松手，内容长度立刻被 `resolveTakeLength` 抬回内容末端，
+     * 于是"什么都没发生"。宁可没有这个键，也不给一个指向幻影数的键。
+     */
     const onKeyDown = React.useCallback(
         (event: React.KeyboardEvent<HTMLDivElement>) => {
             if (!writable) return;
@@ -210,8 +282,6 @@ export function MidiTakeLengthHandle({
                         return takeLengthSec + step;
                     case "Home":
                         return noteContentEndSec(roll.notes);
-                    case "End":
-                        return canvasLengthSec;
                     default:
                         return null;
                 }
@@ -219,9 +289,9 @@ export function MidiTakeLengthHandle({
             if (next == null) return;
             event.preventDefault();
             event.stopPropagation();
-            commitTakeLength(Math.min(MIDI_TAKE_LENGTH.max, Math.max(MIDI_TAKE_LENGTH.min, next)));
+            applyLength(Math.min(MIDI_TAKE_LENGTH.max, Math.max(MIDI_TAKE_LENGTH.min, next)));
         },
-        [canvasLengthSec, commitTakeLength, roll, takeLengthSec, writable],
+        [applyLength, roll, takeLengthSec, writable],
     );
 
     const menuItems = React.useMemo<AppMenuItemSpec[]>(() => {
@@ -232,18 +302,18 @@ export function MidiTakeLengthHandle({
                 key: "toContent",
                 label: t("midi_take_length_to_content"),
                 disabled: contentEnd <= 0,
-                onSelect: () => commitTakeLength(contentEnd),
+                onSelect: () => applyLength(contentEnd),
             },
             {
                 key: "toPlayhead",
                 label: t("midi_take_length_to_playhead"),
                 disabled: playhead == null || playhead <= 0,
                 onSelect: () => {
-                    if (playhead != null && playhead > 0) commitTakeLength(playhead);
+                    if (playhead != null && playhead > 0) applyLength(playhead);
                 },
             },
         ];
-    }, [commitTakeLength, readPlayheadSourceSec, roll.notes, t]);
+    }, [applyLength, readPlayheadSourceSec, roll.notes, t]);
 
     return (
         <>

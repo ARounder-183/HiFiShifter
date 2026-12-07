@@ -84,8 +84,11 @@ export interface MidiCommandsApi {
      *
      * 值会被 `resolveTakeLength` 夹到 `[MIN, max(显式, 内容末端)]`，因此调用方
      * 不需要自己判断"能不能收得这么短"。
+     *
+     * 返回值 = "这一改真的落库了吗"：标尺手柄的显示值要等它收口（见
+     * `takeLengthDisplay`）。不关心结果的调用点写 `void`。
      */
-    readonly commitTakeLength: (lengthSec: number) => void;
+    readonly commitTakeLength: (lengthSec: number) => Promise<boolean>;
     readonly nudgeSelected: (deltaSec: number, deltaPitch: number) => Promise<void>;
     readonly changeVelocity: (delta: number) => Promise<void>;
     readonly setVelocityFixed: (value: number) => Promise<void>;

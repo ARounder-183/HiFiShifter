@@ -80,12 +80,14 @@ export function MidiTakeLengthControl({
     }, [setOpen, writable]);
 
     const apply = React.useCallback(() => {
-        commitTakeLength(draft);
+        // 字段是一个**文本**读数，晚一帧更新不会"跳"（见 takeLengthDisplay 的说明），
+        // 因此它不需要第三层显示值，只要不落下这条拒绝。
+        void commitTakeLength(draft);
         setOpen(false);
     }, [commitTakeLength, draft, setOpen]);
 
     const toContent = React.useCallback(() => {
-        commitTakeLength(contentEndSec);
+        void commitTakeLength(contentEndSec);
         setOpen(false);
     }, [commitTakeLength, contentEndSec, setOpen]);
 
