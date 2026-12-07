@@ -410,6 +410,36 @@ const sessionSlice = createSlice({
             // 后端直接导入的权威快照（如录音导入）：采纳其后端播放头。
             applyTimelineState(state, action.payload, { force: true, adoptPlayhead: true });
         },
+        /**
+         * MIDI 写回 / 物化带回的**作用域**时间线载荷。
+         *
+         * 【为什么单独一个 action】它有两个与 `applyTimelinePayload` 相反的取舍：
+         *
+         * 1. `preserveSelection`：MIDI 编辑是**编辑器内部**的动作，用户此刻的注意力
+         *    在卷帘里，时间线选中的片段不该跟着换。显式"新建 MIDI 片段"对话框不走
+         *    这里（那是用户的直接意图，采纳后端选区）。
+         * 2. `adoptPlayhead: false`：一次音符编辑不该把光标挪回命令发生时的位置。
+         *
+         * 回包只描述被写的那一条片段（`scope_clip_ids`），其余片段由
+         * `applyTimelineState` 按 id 合并保持引用。
+         */
+        applyMidiEditPayload(state, action: PayloadAction<unknown>) {
+            applyTimelineState(state, action.payload, {
+                force: true,
+                adoptPlayhead: false,
+                preserveSelection: true,
+            });
+        },
+        /**
+         * **显式**新建 MIDI 片段带回的作用域载荷。
+         *
+         * 与 `applyMidiEditPayload` 的唯一差别：它采纳后端选区。用户在对话框里按了
+         * 「新建」，新片段就该被选中 —— 那是他的直接意图，不是编辑器的内部动作。
+         * 播放头仍然不采纳（新建不移动光标）。
+         */
+        applyMidiCreatePayload(state, action: PayloadAction<unknown>) {
+            applyTimelineState(state, action.payload, { force: true, adoptPlayhead: false });
+        },
         bumpParamsEpoch(state) {
             state.paramsEpoch = (Number(state.paramsEpoch) || 0) + 1;
         },
@@ -1467,6 +1497,8 @@ export const {
     checkpointHistory,
     markProjectEdited,
     applyTimelinePayload,
+    applyMidiEditPayload,
+    applyMidiCreatePayload,
     setToolMode,
     setSelectToolMode,
     setEditParam,

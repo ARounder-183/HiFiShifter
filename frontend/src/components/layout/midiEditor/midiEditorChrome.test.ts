@@ -1580,26 +1580,42 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
     });
 
     /*
-     * ★ 草稿在**第一次写入**时物化。
+     * ★ 草稿在**第一次写入**时物化 —— 而物化是**一个命令**。
      *
-     * 顺序是承重的：`beginCommit` 要把这笔编辑套在 `contentHash` 上做 CAS，
-     * 草稿态没有快照 —— 必须先建片段、等它落地，再提交。写在调用点就意味着
-     * 每加一条写入路径都要记得一次。
+     * 旧实现把"画下第一枚音符"拆成两条命令（建片段 + 写音符），于是操作记录里出现
+     * 两条撤销、物化期间画布盖着"载入中"、视图还跳了一下。现在内容跟着创建命令
+     * 一起落库，因此：
+     *
+     * 1. 草稿分支**不得**调 `beginCommit` / `flushCommit`（那两次调用属于"已经有
+     *    一条 take"的路径，草稿态没有快照可做 CAS）；
+     * 2. 物化路径**不得**拉全量时间线，也不得轮询快照（回包自带三样东西）；
+     * 3. 绑定键必须精确到 take（`clipId|takeId`），否则"不中置音高"永远命中不了。
      */
-    it("G-DRAFT-MATERIALIZE：物化在 commitOps 里，且幂等 + 并发去重", () => {
+    it("G-DRAFT-MATERIALIZE：物化在 commitOps 里，且只发一个写命令", () => {
         const session = stripSourceComments(midiSource("useMidiTakeSession.ts"));
-        // 先物化，再立 pending。
-        expect(session).toContain("await ensureItem()");
-        expect(session.indexOf("await ensureItem()")).toBeLessThan(
-            session.indexOf("const token = beginCommit(ops, keepKeys)"),
+        // 草稿分支是一条独立的提交链（串行），而不是"先物化再立 pending"。
+        const draftChain = session.slice(session.indexOf("const draftWrite"));
+        expect(draftChain.length, "找不到草稿提交分支").toBeGreaterThan(0);
+        expect(draftChain).toContain("materialize(");
+        expect(draftChain).not.toContain("await ensureItem()");
+        // 内容随创建命令一起走。
+        expect(session).toContain("init: MidiTakeInit");
+        expect(session).toContain("readDraftCreation");
+        // 零重载：物化函数体内不拉全量时间线、不轮询快照、不按名字猜片段。
+        const materialize = session.slice(
+            session.indexOf("const materialize"),
+            session.indexOf("const adoptCreated"),
         );
-        const draft = stripSourceComments(midiSource("useMidiDraftItem.ts"));
-        // 幂等：已有片段直接返回。
-        expect(draft).toContain('if (current.kind === "take") return current.clipId');
-        // 并发去重：在途的 promise 直接复用。
-        expect(draft).toContain("inFlightRef.current");
-        // 等快照落地，而不是拿旧快照提交。
-        expect(draft).toContain("waitForSnapshot");
+        expect(materialize.length, "找不到物化实现").toBeGreaterThan(0);
+        expect(materialize).not.toContain("fetchTimeline");
+        expect(materialize).not.toContain("clip.name ===");
+        expect(materialize).toContain("imported_clip_id");
+        expect(session).not.toContain("waitForSnapshot");
+        // 绑定键精确到 take。
+        expect(session).toContain("midiSessionBindingKey(created.clipId, created.takeId)");
+        expect(session).not.toContain("midiSessionBindingKey(created.clipId, null)");
+        // 旧 hook 已经并入会话层（物化只有一处实现）。
+        expect(() => midiSource("useMidiDraftItem.ts")).toThrow();
         // 草稿没有实体，也没有任何边界线 / 末端把手。
         expect(() => midiSource("MidiItemBoundary.tsx")).toThrow();
         expect(() => midiSource("MidiItemEndBand.tsx")).toThrow();

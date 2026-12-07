@@ -10,7 +10,7 @@ import React from "react";
 
 import { useAppDispatch, useAppSelector } from "../../../app/hooks";
 import { useI18n } from "../../../i18n/I18nProvider";
-import { fetchTimeline } from "../../../features/session/sessionSlice";
+import { applyMidiCreatePayload } from "../../../features/session/sessionSlice";
 import { paramsApi } from "../../../services/api/params";
 import { hostMode } from "../../../services/hostCapabilities";
 import { AppDialog } from "../../../ui/Dialog";
@@ -74,45 +74,38 @@ export function NewMidiClipDialog({ open, onOpenChange, onCreated }: Props) {
         setBusy(true);
         setError("");
         try {
+            const request = {
+                trackId: trackId || null,
+                startSec,
+                lengthSec,
+                name,
+                pitchSource,
+            };
             if (hostMode() === "plugin") {
-                const createdResult = await paramsApi.createMidiItem(
-                    trackId || null,
-                    startSec,
-                    lengthSec,
-                    name,
-                    pitchSource,
-                );
-                if (createdResult?.ok === false) {
-                    setError(String(createdResult.error ?? "create_failed"));
+                const created = await paramsApi.createMidiItem(request);
+                if (created?.ok === false) {
+                    setError(String(created.error ?? "create_failed"));
                     return;
                 }
-                const timeline = await dispatch(fetchTimeline()).unwrap();
-                const created = timeline.clips.find(
-                    (clip) =>
-                        clip.name === name &&
-                        Math.abs(clip.start_sec - startSec) < 1e-3 &&
-                        clip.midi_content_kind != null,
-                );
-                if (!created) {
+                /*
+                 * 【绝不按名字猜】回包里的 `imported_clip_id` 是刚建出来的那一条的
+                 * **唯一**身份。旧实现去时间线里按"名字 + 起点"找 —— 同名旧片段会让
+                 * 后续编辑写进别人的内容，而且每次都多拉一次全量时间线。
+                 */
+                if (!created.imported_clip_id) {
                     setError("create_failed");
                     return;
                 }
-                onCreated?.(created.id);
+                onCreated?.(created.imported_clip_id);
             } else {
-                const result = await paramsApi.createMidiClip(
-                    trackId || null,
-                    startSec,
-                    lengthSec,
-                    name,
-                    pitchSource,
-                );
-                if (result.ok === false) {
+                const result = await paramsApi.createMidiClip(request);
+                if (!result.ok || !result.clipId) {
                     setError(String(result.error ?? "create_failed"));
                     return;
                 }
-                const clipId = result.created_clip_ids?.[0] ?? null;
-                await dispatch(fetchTimeline()).unwrap();
-                onCreated?.(clipId);
+                // 作用域载荷：只描述新建的这一条片段（按 id 合并，不拉全量）。
+                if (result.payload) dispatch(applyMidiCreatePayload(result.payload));
+                onCreated?.(result.clipId);
             }
             onOpenChange(false);
         } catch (cause) {

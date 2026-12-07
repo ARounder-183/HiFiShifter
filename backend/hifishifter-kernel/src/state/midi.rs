@@ -7,7 +7,9 @@
 use super::model::*;
 use crate::midi_edit::{apply_patch, MidiEditPatch};
 use crate::midi_import::MidiNoteEvent;
-use crate::midi_take::{ExpressionRoundTrip, MidiTakeData, PitchSourceOptions, PitchSourceState};
+use crate::midi_take::{
+    ExpressionRoundTrip, MidiExpressionEvent, MidiTakeData, PitchSourceOptions, PitchSourceState,
+};
 use serde::{Deserialize, Serialize};
 
 /// 设置音高来源的一次请求（I20）。
@@ -33,6 +35,21 @@ pub struct PitchSourceUpdate {
     /// 内容哈希 CAS：菜单打开之后内容被改过就拒绝，绝不按旧下标静音错音符。
     #[serde(default)]
     pub expected_content_hash: Option<String>,
+}
+
+/// 空编辑器**第一次写入**时随创建命令一起交给内核的内容。
+///
+/// 【为什么不是"先建片段、再写内容"】那是把**一个**用户动作拆成两个命令，于是
+/// 操作记录里出现两条：「新建片段」+「编辑 MIDI 数据」。而用户只做了一个动作 ——
+/// 画下第一枚音符。物化是**实现细节**，它不该出现在撤销栈里。
+///
+/// 把内容放进创建命令之后，"建片段"与"写第一笔内容"是同一次状态变更，只经过
+/// **一个** `checkpoint_timeline`，因此只有一条撤销记录。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MidiTakeInit {
+    pub notes: Vec<MidiNoteEvent>,
+    pub expression: Vec<MidiExpressionEvent>,
 }
 
 /// 烘焙出的新片段放在哪里。
@@ -284,6 +301,7 @@ impl TimelineState {
         length_sec: f64,
         name: String,
         pitch_source: Option<PitchSourceOptions>,
+        init: Option<MidiTakeInit>,
     ) -> Result<String, String> {
         if !start_sec.is_finite() || start_sec < 0.0 {
             return Err("invalid_start_sec".into());
@@ -292,7 +310,17 @@ impl TimelineState {
             return Err("invalid_length_sec".into());
         }
         let length = length_sec.clamp(0.01, 86_400.0);
-        let mut data = MidiTakeData::new_midi_take(Vec::new(), length, name.clone());
+        let init = init.unwrap_or_default();
+        let mut data = MidiTakeData::new_midi_take(init.notes, length, name.clone());
+        /*
+         * 【为什么在填完 expression 之后再 normalize 一次】`new_midi_take` 只整理了
+         * 音符；事件表是随后填进去的，同样要过滤非法值、按时间排序。而 `normalize()`
+         * 会顺手把 `length_sec` 重算成 `max(显式长度, 最后一个音符末端)` —— 这正是
+         * "内容长度是结果，不是墙"：第一枚音符画在草稿长度之外时，片段跟着它长，
+         * 而不是把音符截掉。
+         */
+        data.expression = init.expression;
+        data.normalize();
         // 参数是"建出来就是来源"的便捷形状：Some = 启用并带上规则。
         data.pitch_source = match pitch_source {
             Some(options) => PitchSourceState::enabled_with(options),
@@ -465,7 +493,7 @@ mod tests {
         let mut state = TimelineState::default();
         let track = state.tracks[0].id.clone();
         let clip = state
-            .create_midi_clip(Some(track), 0.0, 4.0, "Guide".into(), None)
+            .create_midi_clip(Some(track), 0.0, 4.0, "Guide".into(), None, None)
             .unwrap();
         (state, clip)
     }

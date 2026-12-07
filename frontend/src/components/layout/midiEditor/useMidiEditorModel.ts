@@ -100,7 +100,7 @@ import {
     writeMidiSession,
     type MidiEditorSessionViewport,
 } from "./midiEditorSessionCache";
-import { useMidiTakeSession } from "./useMidiTakeSession";
+import { useMidiTakeSession, type MidiDraftCreation } from "./useMidiTakeSession";
 import { useMidiEditorContent } from "./useMidiEditorContent";
 import { useMidiEditorSelection } from "./useMidiEditorSelection";
 import { useMidiAudition } from "./useMidiAudition";
@@ -111,10 +111,10 @@ import { useMidiInteractionScope } from "./midiInteractionScope";
 import { useMidiEditorCanvasHandlers } from "./useMidiEditorCanvasHandlers";
 import { useMidiEditorLaneGestures } from "./useMidiEditorLaneGestures";
 import { useMidiEditorDerived } from "./useMidiEditorDerived";
-import { useMidiDraftItem } from "./useMidiDraftItem";
 import { midiBarSec, midiDraftLengthSec, resolveMidiTakeTarget } from "./midiItemTarget";
 import { planQuantizePreview } from "../../../features/midiEditor/quantizePreview";
 import { MIDI_TIME_MAX_SEC } from "../../../features/midiEditor/takeLength";
+import { MIDI_ITEM_LENGTH } from "../../../features/midiEditor/settings";
 import { fetchTimeline } from "../../../features/session/sessionSlice";
 import { paramsApi } from "../../../services/api/params";
 import type { MidiBakeRequestPayload } from "../../../features/midiEditor/pitchSourceBake";
@@ -406,25 +406,27 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * 真正的视口在下面就绪后填进 `earlyViewportRef`。
      */
     /**
-     * 提交前的"保证有片段"（空编辑器的草稿物化）。
+     * 草稿物化的创建参数（同步镜像）。
      *
-     * 【为什么是延迟绑定】会话层在 `itemTarget` 之前建立（它要提供快照，而目标要读
-     * 快照的角色），而物化要读目标。与 `earlyViewportRef` 同一条做法：先给一个恒定
-     * 的回调，目标就绪后把实现填进去。
+     * 【为什么是 ref】会话层在 `itemTarget` 之前建立（它要先提供快照，而目标要读
+     * 快照的角色），而物化要读目标。目标解析出来之后把答案写进这里，`materialize`
+     * 在**调用那一刻**读它 —— 与 `earlyViewportRef` 同一条做法。
      */
-    const lateEnsureItemRef = React.useRef<(() => Promise<string | null>) | null>(null);
     /**
-     * "现在是不是草稿态"的同步镜像。
+     * 视口捕获器（延迟绑定）。
      *
-     * 【为什么是 ref】会话层在目标之前建立（它要提供快照，而目标要读快照的角色）。
-     * 目标解析出来之后把答案写进这里，`commitOps` 在**调用那一刻**读它 —— 与
-     * `lateEnsureItemRef` 同一条做法。
+     * 【为什么要一个 ref】物化发生在手势里，而视口 API 在它之后才建立（它要读
+     * 画布长度，画布长度要读目标）。与 earlyViewportRef 同一条做法：先给一个
+     * 恒定读取器，视口就绪后把实现填进去。
+     */
+    const captureViewportForDraftRef = React.useRef<(() => MidiEditorSessionViewport) | null>(null);
+
+    const draftCreationRef = React.useRef<MidiDraftCreation | null>(null);
+    const readDraftCreation = React.useCallback(() => draftCreationRef.current, []);
+    /**
+     * "现在是不是草稿态"的同步镜像（同一条延迟绑定）。
      */
     const draftTargetRef = React.useRef(false);
-    const ensureItemForCommit = React.useCallback(
-        () => lateEnsureItemRef.current?.() ?? Promise.resolve(null),
-        [],
-    );
 
     const session = useMidiTakeSession({
         clipId,
@@ -433,7 +435,11 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         bindingKey,
         dispatch,
         t,
-        ensureItem: ensureItemForCommit,
+        readDraftCreation,
+        bindCreated: (next) => {
+            dispatch(setMidiEditorBinding({ clipId: next.clipId, takeId: next.takeId }));
+        },
+        captureViewport: () => captureViewportForDraftRef.current?.() ?? null,
         notesRef,
         pendingRef,
         commitConfirmed,
@@ -746,15 +752,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     const draftStartSecRef = React.useRef(0);
     const readDraftStartSec = React.useCallback(() => draftStartSecRef.current, []);
 
-    /**
-     * 视口捕获器（延迟绑定）。
-     *
-     * 【为什么要一个 ref】物化发生在手势里，而视口 API 在它之后才建立（它要读
-     * 画布长度，画布长度要读目标）。与 earlyViewportRef 同一条做法：先给一个
-     * 恒定读取器，视口就绪后把实现填进去。
-     */
-    const captureViewportForDraftRef = React.useRef<(() => MidiEditorSessionViewport) | null>(null);
-
     /** 新片段的默认名字（模板键 + 序号：五语言各自一份，不是硬编码 "MIDI 1"）。 */
     const nextDraftName = React.useCallback(
         () =>
@@ -764,26 +761,22 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         [clips, tVars],
     );
 
-    /**
-     * 草稿的**物化**：空编辑器里的第一次写入先建一个真实片段。
+    /*
+     * 草稿物化的创建参数：填进 `draftCreationRef`，供会话层的 `materialize` 现读。
      *
-     * 【为什么在视口之后】它要读 `readDraftStartSec`（延迟绑定），而那个读取器与
-     * 视口共用同一段装配顺序。
+     * 【为什么在渲染期写】与 `viewportRef.current = viewportApi` 同一条：写的是一个
+     * ref，不触发渲染；而 `materialize` 只在用户落笔时读它，那时本次提交早已完成。
+     * 非草稿态写 `null` —— "不是草稿"这件事只有一个表达。
      */
-    const draftItem = useMidiDraftItem({
-        itemTarget,
-        readDraftStartSec,
-        draftLengthSec,
-        readSnapshot: () => snapshotRef.current,
-        readViewport: () => captureViewportForDraftRef.current?.() ?? null,
-        bind: (createdClipId) => {
-            dispatch(setMidiEditorBinding({ clipId: createdClipId, takeId: null }));
-        },
-        nextName: nextDraftName,
-        dispatch,
-    });
-    // 会话层的提交入口从此有了"保证有片段"的那一半（见 `ensureItemForCommit`）。
-    lateEnsureItemRef.current = draftItem.ensureItem;
+    draftCreationRef.current =
+        itemTarget.kind === "draft"
+            ? {
+                  trackId: itemTarget.trackId,
+                  startSec: readDraftStartSec(),
+                  lengthSec: Math.max(MIDI_ITEM_LENGTH.min, draftLengthSec),
+                  name: nextDraftName(),
+              }
+            : null;
 
     const viewportApi = useMidiViewportState({
         playheadZoomEnabled,
@@ -826,7 +819,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         requestFrame: () => viewportApi.kernel.requestFrame(),
         centerOnPitch: viewportApi.centerOnPitch,
     };
-    // 物化要把"此刻的视口"种给新绑定（见 useMidiDraftItem 的 readViewport）。
+    // 物化要把"此刻的视口"种给新绑定（见会话层的 captureViewport）。
     captureViewportForDraftRef.current = () => viewportApi.captureViewport();
 
     /*

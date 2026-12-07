@@ -45,6 +45,8 @@ import { withStage } from "../../../services/mainThreadBeacon";
  *                            也必须让用户看到新工程而不是卡在旧时间线上。
  * @param opts.requestId      兼容分支用的请求身份（`action.meta.requestId`）。
  * @param opts.preserveProjectNotes / adoptPlayhead 语义不变。
+ * @param opts.preserveSelection 保留时间线的选中片段 / 选中轨道（MIDI 写回用：
+ *                            那是**编辑器内部**的动作，不该顺手换掉时间线的选中）。
  */
 export function applyTimelineState(
     ...args: Parameters<typeof applyTimelineStateInner>
@@ -69,6 +71,14 @@ function applyTimelineStateInner(
         preserveProjectNotes?: boolean;
         adoptPlayhead?: boolean;
         requestId?: string;
+        /**
+         * 保留时间线的选中片段 / 选中轨道（缺省 = 采纳载荷里的值）。
+         *
+         * 【为什么需要】MIDI 写回是**编辑器内部**的动作：用户此刻的注意力在卷帘里，
+         * 一次音符编辑不该顺手把时间线的选中片段换掉。而"新建 MIDI 片段"对话框
+         * 是用户的直接意图，它**不**传这一位（新建的片段就该被选中）。
+         */
+        preserveSelection?: boolean;
     },
 ) {
     /*
@@ -140,8 +150,12 @@ function applyTimelineStateInner(
 
     // 补丁没有 `tracks` = 这次载荷与轨道无关：保留现有轨道（旧实现会 `undefined.map`）。
     if (patch.tracks !== undefined) {
-        applyTimelineTracksOnly(state, patch.tracks, patch.selectedTrackId);
-    } else if (patch.selectedTrackId !== undefined) {
+        applyTimelineTracksOnly(
+            state,
+            patch.tracks,
+            opts?.preserveSelection ? undefined : patch.selectedTrackId,
+        );
+    } else if (patch.selectedTrackId !== undefined && !opts?.preserveSelection) {
         state.selectedTrackId = patch.selectedTrackId;
     }
 
@@ -441,7 +455,9 @@ function applyTimelineStateInner(
         state.clipFormantToolWindow.clipId = null;
     }
 
-    if (patch.selectedClipId !== undefined) state.selectedClipId = patch.selectedClipId;
+    if (patch.selectedClipId !== undefined && !opts?.preserveSelection) {
+        state.selectedClipId = patch.selectedClipId;
+    }
     // 与 Tempo Map 变化点一致的 BPM 范围（10-960）。
     if (patch.bpm !== undefined) state.bpm = clamp(patch.bpm, 10, 960);
     // 播放头归传输层（轮询 / seek / stop_audio / 显式跳转）所有。编辑命令

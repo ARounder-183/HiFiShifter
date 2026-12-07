@@ -12,6 +12,44 @@ import {
     paramFramesBinaryToArrays,
 } from "../../components/layout/pianoRoll/paramFramesBinaryCodec";
 
+/**
+ * 空编辑器**第一次写入**的内容：与创建命令一起落地。
+ *
+ * 【为什么内容跟着创建命令走】它是**一个**用户动作（"画下第一枚音符"）。拆成
+ * "建片段 + 写音符"两条命令，操作记录里就会出现两条撤销 —— 而用户只按了一次鼠标。
+ */
+export interface MidiTakeInit {
+    readonly notes: Record<string, unknown>[];
+    readonly expression: Record<string, unknown>[];
+}
+
+/** 新建 MIDI 片段 / item 的请求。 */
+export interface MidiCreateRequest {
+    readonly trackId: string | null;
+    readonly startSec: number;
+    readonly lengthSec: number;
+    readonly name: string;
+    readonly pitchSource?: boolean;
+    /** 第一笔内容（空编辑器物化时给出）。 */
+    readonly init?: MidiTakeInit;
+}
+
+/**
+ * 新建 MIDI 片段的回包。
+ *
+ * 四个字段各自回答一个问题：**建到哪**（`clipId` / `takeId`）、**内容是什么**
+ * （`snapshot`，与 `getMidiTake` 同形）、**时间线怎么变**（作用域 `payload`）。
+ * 前端因此不需要 `fetchTimeline`、不需要轮询 `getMidiTake`、不需要按名字找片段。
+ */
+export interface MidiCreateResult {
+    readonly ok: boolean;
+    readonly error?: string;
+    readonly clipId?: string;
+    readonly takeId?: string;
+    readonly snapshot?: Record<string, unknown>;
+    readonly payload?: TimelineResult;
+}
+
 export const paramsApi = {
     /**
      * 取参数曲线段。
@@ -601,37 +639,31 @@ export const paramsApi = {
             };
         }>("edit_midi_take", clipId, takeId, patch),
 
-    createMidiClip: (
-        trackId: string | null,
-        startSec: number,
-        lengthSec: number,
-        name: string,
-        pitchSource?: boolean,
-    ) =>
-        invoke<TimelineResult & { ok: boolean; error?: string }>(
-            "create_midi_clip",
-            trackId,
-            startSec,
-            lengthSec,
-            name,
-            pitchSource,
-        ),
+    /**
+     * 新建 MIDI 片段。
+     *
+     * 【为什么收**一个对象**而不是五个位置参数】`init` 是这一轮新增的第六个字段，
+     * 而位置参数加到第六个时，调用点读起来已经是一串没有名字的字面量（谁记得第五个
+     * 是 `pitchSource` 还是 `init`）。对象形状让"这次要建什么"自带字段名，
+     * 也让后续再加字段不破坏任何调用点。
+     */
+    createMidiClip: (request: MidiCreateRequest) =>
+        invoke<MidiCreateResult>("create_midi_clip", request),
 
-    createMidiItem: (
-        trackId: string | null,
-        startSec: number,
-        lengthSec: number,
-        name: string,
-        pitchSource?: boolean,
-    ) =>
-        invoke<{ ok: boolean; error?: string }>(
-            "create_midi_item",
-            trackId,
-            startSec,
-            lengthSec,
-            name,
-            pitchSource,
-        ),
+    /**
+     * 在宿主（插件模式）里新建 MIDI item。
+     *
+     * 回包带 `imported_clip_id`：那是"刚建出来的那一条"的**唯一**身份。
+     * 曾经这里只声明 `{ ok, error }`，于是调用方只能靠"名字 + 起点"去时间线里
+     * 猜 —— 猜错就会把用户的编辑写进一条同名的旧片段。
+     */
+    createMidiItem: (request: MidiCreateRequest) =>
+        invoke<{
+            ok: boolean;
+            error?: string;
+            imported_clip_id?: string;
+            imported_item?: string;
+        }>("create_midi_item", request),
 
     replaceMidiTake: (payload: {
         clipId: string;

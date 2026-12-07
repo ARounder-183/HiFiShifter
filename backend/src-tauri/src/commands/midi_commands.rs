@@ -235,10 +235,11 @@ pub fn create_midi_clip(
     length_sec: f64,
     name: String,
     pitch_source: Option<bool>,
-) -> crate::models::TimelineStatePayload {
+    init: Option<crate::state::MidiTakeInit>,
+) -> serde_json::Value {
     common::guard_command(
         "create_midi_clip",
-        common::timeline_error_payload("panic in command: create_midi_clip"),
+        serde_json::json!({"ok": false, "error": "panic in command: create_midi_clip"}),
         || {
             midi::create_midi_clip(
                 state.inner(),
@@ -247,6 +248,7 @@ pub fn create_midi_clip(
                 length_sec,
                 name,
                 pitch_source,
+                init,
             )
         },
     )

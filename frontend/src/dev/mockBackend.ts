@@ -1241,17 +1241,32 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
             return { ok: true, path: record.path };
         },
         create_midi_clip: (...args: unknown[]) => {
+            const request = (args[0] ?? {}) as Record<string, unknown>;
+            const init = request.init as { notes?: Array<Record<string, unknown>> } | undefined;
             const clipId = mockAddMidiClip({
-                trackId: args[0] == null ? null : String(args[0]),
-                startSec: Number(args[1] ?? 0),
-                lengthSec: Number(args[2] ?? 4),
-                name: args[3] == null ? undefined : String(args[3]),
+                trackId: request.trackId == null ? null : String(request.trackId),
+                startSec: Number(request.startSec ?? 0),
+                lengthSec: Number(request.lengthSec ?? 4),
+                name: request.name == null ? undefined : String(request.name),
                 pitchSource:
-                    args[4] === true
+                    request.pitchSource === true
                         ? { enabled: true, options: { ...MOCK_PITCH_OPTIONS_DEFAULT } }
                         : null,
+                // 第一笔内容随创建一起落地（一次命令 = 一条撤销）。
+                notes: init?.notes ?? [],
             });
-            return { ...buildMockTimeline(), created_clip_ids: [clipId] };
+            const takeId = `${clipId}-take-1`;
+            return {
+                ok: true,
+                clipId,
+                takeId,
+                snapshot: mockMidiSnapshot(clipId, takeId),
+                payload: {
+                    ...buildMockTimeline(),
+                    created_clip_ids: [clipId],
+                    scope_clip_ids: [clipId],
+                },
+            };
         },
         import_midi_as_take: (...args: unknown[]) => {
             const clipId = mockAddMidiClip({

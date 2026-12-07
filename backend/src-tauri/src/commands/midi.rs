@@ -1020,7 +1020,22 @@ pub(super) fn edit_midi_take(
     })
 }
 
-/// 新建空白 MIDI Clip（空内容仍是 MIDI Take，长度不因无音符变成 0）。
+/// 新建 MIDI Clip（空内容仍是 MIDI Take，长度不因无音符变成 0）。
+///
+/// # 为什么回包里带 `snapshot` 与 `takeId`
+///
+/// 这条命令也是**空编辑器的物化**入口：用户画下第一枚音符时，前端把那一笔内容
+/// 放进 `init`，于是"建片段"与"写第一笔内容"是同一次状态变更、只经过一个
+/// `checkpoint_timeline` —— 操作记录里因此只有**一条**「新建片段」。
+///
+/// 而前端接着要做的三件事（绑定到哪条 take、内容是什么、时间线怎么变）必须一次
+/// 问清：`takeId` 回答第一件（新片段一定有 active take，猜 null 会让绑定键与
+/// 会话缓存键错开），`snapshot` 回答第二件（省掉一次 `get_midi_take`，也省掉
+/// 轮询），作用域 `payload` 回答第三件（省掉一次全量 `fetchTimeline`）。
+///
+/// 【为什么载荷是**作用域**的】新建片段只改了工程里的一条片段。全量载荷要序列化
+/// 每一条 take 的音符（一条 5 万音符的 take 是 4–6 MB），而前端只需要按 id 合并
+/// 这一条（见 `helpersTimeline` 的 `scope_clip_ids` 分支）。
 pub(super) fn create_midi_clip(
     state: &AppState,
     track_id: Option<String>,
@@ -1028,22 +1043,47 @@ pub(super) fn create_midi_clip(
     length_sec: f64,
     name: String,
     pitch_source: Option<bool>,
-) -> crate::models::TimelineStatePayload {
+    init: Option<crate::state::MidiTakeInit>,
+) -> serde_json::Value {
     let pitch_source = pitch_source
         .unwrap_or(false)
         .then(crate::midi_take::PitchSourceOptions::default);
     let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
     state.checkpoint_timeline(&tl, crate::state::HistoryOp::AddClip);
-    let clip_id = match tl.create_midi_clip(track_id, start_sec, length_sec, name, pitch_source) {
+    let clip_id = match tl.create_midi_clip(
+        track_id,
+        start_sec,
+        length_sec,
+        name,
+        pitch_source,
+        init,
+    ) {
         Ok(clip_id) => clip_id,
-        Err(error) => return error_payload(&error),
+        Err(error) => return serde_json::json!({"ok": false, "error": error}),
     };
     tl.sync_clip_takes_from_flat();
     state.audio_engine.update_timeline(tl.clone());
-    let mut payload = state.timeline_payload(&tl);
-    payload.created_clip_ids = Some(vec![clip_id]);
+    /*
+     * 快照必须在 `drop(tl)` 之前读：它是"这条 take 现在是什么"的唯一权威，
+     * 而前端拿它当下一笔写入的 CAS 基准。读不到就不算成功 —— 建出来的片段没有
+     * 可编辑的内容，比一次明确的失败更难查。
+     */
+    let snapshot = match tl.midi_take_snapshot(&clip_id, None) {
+        Ok(snapshot) => snapshot,
+        Err(error) => return serde_json::json!({"ok": false, "error": error}),
+    };
+    let take_id = snapshot.take_id.clone();
+    let mut payload = state.timeline_payload_scoped(&tl, &[clip_id.clone()]);
+    payload.created_clip_ids = Some(vec![clip_id.clone()]);
     payload.project = Some(state.project_meta_payload());
-    payload
+    drop(tl);
+    serde_json::json!({
+        "ok": true,
+        "clipId": clip_id,
+        "takeId": take_id,
+        "snapshot": snapshot,
+        "payload": payload,
+    })
 }
 
 /// 用新 MIDI 文件替换已有 MIDI Take，保留角色/试听/名称。

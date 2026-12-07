@@ -180,12 +180,22 @@ describe("力度柱拖动是相对手势", () => {
 
         // 按下那一刻指针在 y=50 —— 若按绝对映射，力度会立刻变成 50 左右。
         gesture.lastY = 50;
-        MIDI_LANE_GESTURE_TABLE.velocity.onMove(gesture, ctx, gesture.lastPoint, pointerEvent(false));
+        MIDI_LANE_GESTURE_TABLE.velocity.onMove(
+            gesture,
+            ctx,
+            gesture.lastPoint,
+            pointerEvent(false),
+        );
         expect(draft.current![0]!.velocity).toBe(100);
 
         // 向下 10px：约 −15 力度（84 可用高度 ⇒ 10/84 × 127 ≈ 15.1）。
         gesture.lastY = 60;
-        MIDI_LANE_GESTURE_TABLE.velocity.onMove(gesture, ctx, gesture.lastPoint, pointerEvent(false));
+        MIDI_LANE_GESTURE_TABLE.velocity.onMove(
+            gesture,
+            ctx,
+            gesture.lastPoint,
+            pointerEvent(false),
+        );
         expect(draft.current![0]!.velocity).toBe(85);
     });
 
@@ -205,7 +215,12 @@ describe("力度柱拖动是相对手势", () => {
             );
         }
         gesture.lastY = 50;
-        MIDI_LANE_GESTURE_TABLE.velocity.onMove(gesture, ctx, gesture.lastPoint, pointerEvent(false));
+        MIDI_LANE_GESTURE_TABLE.velocity.onMove(
+            gesture,
+            ctx,
+            gesture.lastPoint,
+            pointerEvent(false),
+        );
         expect(draft.current![0]!.velocity).toBe(100);
     });
 
@@ -216,7 +231,12 @@ describe("力度柱拖动是相对手势", () => {
         const gesture = velocityGesture(base, [0, 1, 2]);
 
         gesture.lastY = 60;
-        MIDI_LANE_GESTURE_TABLE.velocity.onMove(gesture, ctx, gesture.lastPoint, pointerEvent(false));
+        MIDI_LANE_GESTURE_TABLE.velocity.onMove(
+            gesture,
+            ctx,
+            gesture.lastPoint,
+            pointerEvent(false),
+        );
         expect(draft.current!.map((entry) => entry.velocity)).toEqual([85, 65, 45]);
     });
 
@@ -227,7 +247,12 @@ describe("力度柱拖动是相对手势", () => {
         const gesture = velocityGesture(base, [0, 1]);
 
         gesture.lastY = 46;
-        MIDI_LANE_GESTURE_TABLE.velocity.onMove(gesture, ctx, gesture.lastPoint, pointerEvent(true));
+        MIDI_LANE_GESTURE_TABLE.velocity.onMove(
+            gesture,
+            ctx,
+            gesture.lastPoint,
+            pointerEvent(true),
+        );
         expect(draft.current!.map((entry) => entry.velocity)).toEqual([101, 81]);
     });
 
@@ -238,7 +263,12 @@ describe("力度柱拖动是相对手势", () => {
         const gesture = velocityGesture(base, [0]);
 
         gesture.lastY = 60;
-        MIDI_LANE_GESTURE_TABLE.velocity.onMove(gesture, ctx, gesture.lastPoint, pointerEvent(false));
+        MIDI_LANE_GESTURE_TABLE.velocity.onMove(
+            gesture,
+            ctx,
+            gesture.lastPoint,
+            pointerEvent(false),
+        );
         expect(readoutLines.at(-1)).toEqual(["力度 85 [-15]"]);
     });
 
@@ -249,7 +279,12 @@ describe("力度柱拖动是相对手势", () => {
         const gesture = velocityGesture(base, [0]);
 
         gesture.lastY = 40; // 向上拖 = 加力度，但已经 127
-        MIDI_LANE_GESTURE_TABLE.velocity.onMove(gesture, ctx, gesture.lastPoint, pointerEvent(false));
+        MIDI_LANE_GESTURE_TABLE.velocity.onMove(
+            gesture,
+            ctx,
+            gesture.lastPoint,
+            pointerEvent(false),
+        );
         expect(readoutLines.at(-1)).toEqual(["力度 127"]);
     });
 });

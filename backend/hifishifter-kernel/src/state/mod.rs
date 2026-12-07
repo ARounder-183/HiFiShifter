@@ -17,7 +17,8 @@ mod tempo;
 mod tracks;
 
 pub use midi::{
-    BakePitchSourceOutcome, BakePitchSourceRequest, BakeTarget, MidiTakeSnapshot, PitchSourceUpdate,
+    BakePitchSourceOutcome, BakePitchSourceRequest, BakeTarget, MidiTakeInit, MidiTakeSnapshot,
+    PitchSourceUpdate,
 };
 pub use model::*;
 pub use tracks::{compute_track_output_gains, TrackOutputGain};

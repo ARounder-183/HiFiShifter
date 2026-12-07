@@ -2453,7 +2453,32 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 let name=request["args"]["name"].as_str().unwrap_or("MIDI").to_owned();
                 let pitch_source=request["args"]["pitchSource"].as_bool().unwrap_or(false)
                     .then(hifishifter_kernel::midi_take::PitchSourceOptions::default);
-                let mut data=hifishifter_kernel::midi_take::MidiTakeData::new_midi_take(Vec::new(),length_sec,name.clone());
+                /*
+                 * `init` = 空编辑器第一笔写入的内容（见内核 `MidiTakeInit`）。
+                 *
+                 * 【为什么必须在 `create_midi_item` 里写】宿主把"建 item"与"写
+                 * 事件"包在**同一个** undo block 里（见 `create_midi_item` 的
+                 * `begin_request` / `finish_request`），因此用户按一次 Ctrl+Z 就回到
+                 * "没有这条 item"。拆成"先建空 item、再写一笔"会得到两条撤销记录 ——
+                 * 而用户只画了一枚音符。
+                 */
+                let init=request["args"].get("init").cloned().filter(|value|!value.is_null());
+                let (init_notes,init_expression)=match init{
+                    None=>(Vec::new(),Vec::new()),
+                    Some(init)=>{
+                        let notes=serde_json::from_value::<Vec<hifishifter_kernel::midi_import::MidiNoteEvent>>(
+                            init.get("notes").cloned().unwrap_or_else(||serde_json::json!([])),
+                        ).map_err(|error|format!("invalid midi init notes: {error}"))?;
+                        let expression=serde_json::from_value::<Vec<hifishifter_kernel::midi_take::MidiExpressionEvent>>(
+                            init.get("expression").cloned().unwrap_or_else(||serde_json::json!([])),
+                        ).map_err(|error|format!("invalid midi init expression: {error}"))?;
+                        (notes,expression)
+                    }
+                };
+                let mut data=hifishifter_kernel::midi_take::MidiTakeData::new_midi_take(init_notes,length_sec,name.clone());
+                // 事件表是随后填进去的：过滤非法值、按时间排序，并让内容长度跟着第一枚音符走。
+                data.expression=init_expression;
+                data.normalize();
                 data.pitch_source=pitch_source.map_or_else(Default::default,hifishifter_kernel::midi_take::PitchSourceState::enabled_with);
                 data.preview.enabled=pitch_source.is_none();
                 data.refresh_hash();

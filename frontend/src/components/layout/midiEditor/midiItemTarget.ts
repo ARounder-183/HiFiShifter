@@ -43,7 +43,8 @@ export interface MidiTakeTargetItem {
 /**
  * 空编辑器里的**草稿 take**。
  *
- * 它没有 clipId —— 物化（第一次写入）时才真的建一个（见 `useMidiDraftItem`）。
+ * 它没有 clipId —— 物化（第一次写入）时才真的建一个（见 `useMidiTakeSession` 的
+ * `materialize`：内容随创建命令一起落库，因此只产生一条撤销记录）。
  * 长度是"默认 4 小节"，让标尺与视口有一个真实的内容宽可用。
  */
 export interface MidiTakeTargetDraft {

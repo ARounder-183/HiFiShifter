@@ -2959,7 +2959,7 @@ mod slip_guard_tests {
         let mut state = TimelineState::default();
         let track = state.tracks[0].id.clone();
         let clip = state
-            .create_midi_clip(Some(track), 0.0, 4.0, "slip".into(), None)
+            .create_midi_clip(Some(track), 0.0, 4.0, "slip".into(), None, None)
             .unwrap();
         let (before_start, before_end) = {
             let c = state.clips.iter().find(|c| c.id == clip).unwrap();
@@ -3020,6 +3020,7 @@ mod slip_guard_tests {
                 4.0,
                 "slip-midi".into(),
                 Some(crate::midi_take::PitchSourceOptions::default()),
+                None,
             )
             .unwrap();
 

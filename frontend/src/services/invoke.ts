@@ -981,13 +981,9 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
 
         case "create_midi_clip":
         case "create_midi_item":
-            return {
-                trackId: args[0] ?? null,
-                startSec: args[1],
-                lengthSec: args[2],
-                name: args[3],
-                ...(args[4] !== undefined ? { pitchSource: args[4] } : {}),
-            };
+            // 整个请求体原样透传：`init`（第一笔内容）是一个可选的结构，逐字段
+            // 拆开只会让"新增一个字段"变成"两个文件各改一处、漏一处静默丢数据"。
+            return args[0] as BuildArgsResult;
 
         case "replace_midi_take":
             return {
