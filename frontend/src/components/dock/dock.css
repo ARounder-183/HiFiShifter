@@ -568,19 +568,53 @@ body[data-dock-dragging="true"] iframe {
     opacity: 1;
 }
 
+/*
+ * 水平沟槽（纵向尺寸调整）：命中区**居中在分隔线上**，上下各 3px。
+ *
+ * 【为什么从 5px / 偏移 -2 改成 6px / 居中】旧值让命中区整体落在分隔线的**上侧**：
+ * 从线的下方去抓就抓不到。而用户看不出"线"与"命中区"的区别，只会觉得有时候能拖、
+ * 有时候不能（MIDI 行栈里这个感觉乘以行数）。
+ */
 .hs-dock-gutter[data-dir="row"] {
-    height: 5px;
+    height: 6px;
     cursor: row-resize;
-    margin-top: -2px;
+    margin-top: -3px;
     margin-bottom: -3px;
     z-index: 5;
 }
 
-/* 水平方向的沟槽（纵向尺寸调整）保持原来的填充式反馈：它不靠近任何"用户想点击
-   的内容"，没有遮挡问题；只有竖直方向那条需要克制（见上方 1px 细线的说明）。 */
-.hs-dock-gutter[data-dir="row"]:hover,
-.hs-dock-gutter[data-dir="row"][data-dragging="true"] {
-    background: var(--accent-8);
+/*
+ * 悬停反馈与竖直沟槽**同一条语言**：一条 1px 的强调线，不是整条填色。
+ *
+ * 【为什么不再填色】填色把 5px 的命中区整块染成强调色，在行栈里等于"每个分隔线上
+ * 都有一道粗线"，比它标注的分隔线本身还显眼。1px 细线是分隔条这类控件的惯例。
+ */
+.hs-dock-gutter[data-dir="row"]::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 50%;
+    height: 1px;
+    margin-top: -0.5px;
+    background: var(--accent-9);
+    opacity: 0;
+    transition: opacity 90ms linear;
+}
+
+.hs-dock-gutter[data-dir="row"]:hover::after,
+.hs-dock-gutter[data-dir="row"][data-dragging="true"]::after {
+    opacity: 1;
+}
+
+/*
+ * MIDI 行栈的抓手：命中区由外层 6px 带给出（`top: -3px; height: 6px`），
+ * 沟槽在里面铺满它即可 —— 否则两条负外边距会再叠一次，命中区跑到行的上方去。
+ */
+[data-hs-midi-lane-grip] > .hs-dock-gutter[data-dir="row"] {
+    height: 100%;
+    margin-top: 0;
+    margin-bottom: 0;
 }
 
 /* ── 单标签抓手 ─────────────────────────────────────────────────── */

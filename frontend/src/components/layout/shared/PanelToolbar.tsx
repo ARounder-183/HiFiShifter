@@ -89,6 +89,7 @@ export function PanelToolbarTextButton({
     active = false,
     icon,
     trailing,
+    size = "sm",
     className,
     buttonRef,
     onClick,
@@ -96,6 +97,14 @@ export function PanelToolbarTextButton({
     label: string;
     tooltip?: string;
     active?: boolean;
+    /**
+     * 字号档位：`sm` = 面板条默认；`micro` = 极窄的分区标签（MIDI 行栈的 56px 列）。
+     *
+     * 【为什么必须是一个 prop】字号写在内联 style 里（`--qt-fs-sm`），而内联 style
+     * 永远压过 `className` 里的 `text-qt-micro`。MIDI 行标签因此一直按 12px 排版，
+     * 56px 的列里「力度」被截成「力...」—— 调 class 是调不动的。
+     */
+    size?: "sm" | "micro";
     /**
      * 文字前的小图标（可选）。
      *
@@ -127,7 +136,7 @@ export function PanelToolbarTextButton({
             }
             style={{
                 height: "var(--qt-ctl-sm)",
-                fontSize: "var(--qt-fs-sm)",
+                fontSize: size === "micro" ? "var(--qt-fs-micro)" : "var(--qt-fs-sm)",
                 lineHeight: "var(--qt-ctl-sm)",
                 color: active ? "var(--qt-highlight)" : undefined,
                 background: active

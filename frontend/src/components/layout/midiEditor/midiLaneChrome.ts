@@ -15,11 +15,14 @@ import {
 } from "../../../utils/devicePixelLine";
 import type { TimelineTick } from "../timeline/runtime/buildTimelineTicks";
 
-/** 拖拽手柄的高度（CSS px）：贴在 lane **顶边内侧**，不是外侧的独立盒子。 */
+/**
+ * 拖拽手柄的高度（CSS px）。
+ *
+ * 【为什么是"上下各 3px"而不是"顶边内侧 6px"】分隔线是两行**共有**的：用户抓的是
+ * 那条线。命中区只落在上面那一行里时，从线的下侧去抓就抓不到 —— 而用户看不出
+ * 这两者有什么区别，只会觉得"有时候能拖、有时候不能"。
+ */
 export const MIDI_LANE_GRIP_PX = 6;
-
-/** 手柄的短杠尺寸（视觉提示，不是命中区）。 */
-export const MIDI_LANE_GRIP_BAR = { width: 24, height: 3 } as const;
 
 /** lane 网格的透明度：比卷帘更淡，它是参考而不是主体。 */
 export const MIDI_LANE_GRID_ALPHA = 0.55;
@@ -55,17 +58,6 @@ export function drawLaneSelectionBands(
         if (right < 0 || left > 1e9) continue;
         ctx.fillRect(left, 0, Math.max(1, right - left), args.heightPx);
     }
-}
-
-/** 手柄矩形：lane 顶部内侧的 6px 带，**永远**不越出 lane。 */
-export function laneGripRect(lane: { readonly topPx: number; readonly heightPx: number }): {
-    topPx: number;
-    heightPx: number;
-} {
-    return {
-        topPx: lane.topPx,
-        heightPx: Math.min(MIDI_LANE_GRIP_PX, Math.max(0, lane.heightPx)),
-    };
 }
 
 /**

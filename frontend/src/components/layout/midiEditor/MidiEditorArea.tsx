@@ -149,8 +149,16 @@ export function MidiEditorArea({
         (id: string, heightPx: number) => {
             const draft = updateMidiLane(laneSpecs, id, { heightPx });
             writeLaneHeights(fitMidiLaneHeights(draft, maxStackPx, id));
+            /*
+             * 【为什么要请求一帧】行高只写进了 DOM —— React 不参与，因此**没有
+             * 任何重渲染**。而 lane 的值刻度画在画布上（见 laneSurface），画布的
+             * 重绘只有一个触发点：这个内核帧。少了这一行，拖动时柱子会跟着 DOM
+             * 变形（它是 CSS 高度的画布），刻度却停在旧位置 —— 那正是用户报的
+             * "拖的时候刻度不动，松手才跳过去"。
+             */
+            viewportApi.kernel.requestFrame();
         },
-        [laneSpecs, maxStackPx, writeLaneHeights],
+        [laneSpecs, maxStackPx, viewportApi, writeLaneHeights],
     );
 
     /** 渲染用的行高：设置里存的是"意图"，屏幕上的高度还要过一遍预算。 */
@@ -515,6 +523,7 @@ export function MidiEditorArea({
                                 <MidiLaneLabel
                                     lanes={lanes}
                                     spec={spec}
+                                    maxStackPx={maxStackPx}
                                     onLiveHeight={(heightPx) => onLiveLaneHeight(spec.id, heightPx)}
                                 />
                             </div>

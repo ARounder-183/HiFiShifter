@@ -2695,8 +2695,33 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
             "export function midiLaneHeightBudget(panelHeightPx: number, chromePx: number)",
         );
         const label = stripSourceComments(midiSource("MidiLaneLabel.tsx"));
+        // 拖动上限仍是**单行物理上限**：面板矮时也不该拒绝这一次拖动。
         expect(label).toContain("max={MIDI_LANE_HEIGHT.max}");
-        expect(label).not.toContain("maxStackPx");
+        /*
+         * 但**提交**要夹到当前预算：否则存进去的是 320，渲染时又被压回预算 ——
+         * 用户松手看到行高回弹，而设置里留下一个屏幕从未显示过的数（I85）。
+         */
+        expect(label).toContain("fitMidiLaneHeights(");
+        expect(label).toContain("maxStackPx");
+    });
+
+    it("G-LANE-ONE-GRIP：一个可拖区域只有一个可拖元素", () => {
+        /*
+         * 行栈里曾经有两个"看起来能拖"的东西：真正起作用的 DockGutter，和旁边
+         * 一条 24×3 的圆角短杠（pointer-events-none）。实测短杠的下半截落在命中区
+         * 之外 —— 抓住它等于抓空。用户看到"一条短杠 + 一条分隔线"，于是"有时候
+         * 能拖、有时候不能"。
+         */
+        for (const name of midiProductFiles()) {
+            const code = stripSourceComments(midiSource(name));
+            expect(code, name + " 又画了一条装饰短杠").not.toContain("MIDI_LANE_GRIP_BAR");
+            expect(code, name + " 又算了一份抓手矩形").not.toContain("laneGripRect");
+        }
+        const label = stripSourceComments(midiSource("MidiLaneLabel.tsx"));
+        // 抓手带里只有 DockGutter 一个子元素 —— 没有任何 pointer-events-none 的装饰。
+        expect(label).not.toContain("pointer-events-none absolute left-1/2");
+        // 命中区上下各 3px 居中在行的顶边上（视觉的线在哪，命中区就在哪）。
+        expect(label).toContain("top: -MIDI_LANE_GRIP_PX / 2");
     });
 
     it("G-PARAM-ALL-MIDI：参数编辑器映射全部 MIDI 片段", () => {
