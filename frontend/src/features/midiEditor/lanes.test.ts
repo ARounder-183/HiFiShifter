@@ -245,11 +245,14 @@ describe("高度预算", () => {
         expect(fitted[0]!.heightPx).toBe(fitted[1]!.heightPx);
     });
 
-    it("预算连 N × min 都不够时，min 优先（折叠一行 ≠ 把行压成 0）", () => {
+    it("预算连 N × min 都不够时：先到 min，再退到 tight（绝不溢出面板）", () => {
         /*
-         * 3 条行的下限就是 72px。面板再矮也**不能**把某一行压到 0：那等于"这条行
-         * 消失了，但它的配置还在"—— 用户下次拉高面板时会看到一条自己不认识的空行。
-         * 这种退化布局里宁可让卷帘矮一点（它是 flex-1，能缩）。
+         * 3 条行的 min 下限是 138px，而预算只有 60px。此时**不能**死守 min：
+         * 行栈会溢出面板被裁掉，用户看到最后一条行少一截、还抓不到它们的抓手。
+         * 也不能压到 0：那等于"这条行消失了，但配置还在"。
+         *
+         * 两档分工：min 是**拖动**的下限（用户不该把它拖成一条缝），tight 是
+         * **渲染**的下限（面板太小是环境，不是用户的意图）。
          */
         const lanes = [
             lane("lane-1", { kind: "velocity" }, 320),
@@ -257,8 +260,31 @@ describe("高度预算", () => {
             lane("lane-3", { kind: "control_change", controller: 11 }, 320),
         ];
         const fitted = fitMidiLaneHeights(lanes, 60, "lane-1");
-        for (const item of fitted) expect(item.heightPx).toBe(MIDI_LANE_HEIGHT.min);
-        expect(midiLaneStackHeightPx(fitted)).toBe(3 * MIDI_LANE_HEIGHT.min);
+        for (const item of fitted) {
+            expect(item.heightPx).toBeGreaterThanOrEqual(MIDI_LANE_HEIGHT.tight);
+            expect(item.heightPx).toBeLessThanOrEqual(MIDI_LANE_HEIGHT.min);
+        }
+        /*
+         * N × tight = 90 仍然大于 60：面板比"三条行能存在的最小高度"还矮，这已经是
+         * 退化环境（100px 高的面板）。此时压到 tight 就停 —— 再往下就是把行压成 0，
+         * 而那等于"行消失了，配置还在"。
+         */
+        expect(midiLaneStackHeightPx(fitted)).toBe(3 * MIDI_LANE_HEIGHT.tight);
+    });
+
+    it("220px 的面板放得下四条行（V-17：行栈不溢出）", () => {
+        const lanes = [
+            lane("lane-1", { kind: "velocity" }, 96),
+            lane("lane-2", { kind: "pitch_bend" }, 96),
+            lane("lane-3", { kind: "control_change", controller: 11 }, 96),
+            lane("lane-4", { kind: "control_change", controller: 74 }, 96),
+        ];
+        const budget = midiLaneHeightBudget(220, 88);
+        const fitted = fitMidiLaneHeights(lanes, budget);
+        expect(midiLaneStackHeightPx(fitted)).toBeLessThanOrEqual(budget);
+        for (const item of fitted) {
+            expect(item.heightPx).toBeGreaterThanOrEqual(MIDI_LANE_HEIGHT.tight);
+        }
     });
 
     it("每行不低于 min（折叠 ≠ 消失）", () => {

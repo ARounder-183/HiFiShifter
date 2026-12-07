@@ -126,7 +126,6 @@ async function mount(
                 source={{ kind: "control_change", controller: 11 }}
                 channel={0}
                 colors={COLORS}
-                fontFamily="sans-serif"
                 readViewport={() => VIEWPORT}
                 subscribePaint={() => () => undefined}
                 readOnly={options.readOnly}

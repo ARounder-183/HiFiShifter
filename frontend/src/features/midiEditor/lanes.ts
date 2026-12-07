@@ -76,7 +76,20 @@ export const MIDI_LANE_HEADER_PX = 20;
  * （见 R-01）。
  */
 export const MIDI_LANE_HEIGHT = {
+    /** 抓手能拖到的下限，也是"读得出值轴"的下限（头部 20 + 上边线 1 + 轴列 25）。 */
     min: 46,
+    /**
+     * 面板**实在装不下**时的渲染下限：头部 20 + 上边线 1 + 9px 的绘图区。
+     *
+     * 【为什么不是 min】46px 是"读得舒服"的下限，而 220px 高的面板放四条行只有
+     * 132px 可用（chrome 占 88px）：4 × 46 = 184 > 132。此时若死守 min，行栈就会
+     * 溢出面板、被父层的 overflow 裁掉 —— 用户看到最后一条行少一截，还拖不到它的
+     * 抓手。宁可把每条行压到"还能画出一根线"的高度，也不要让行栈超出面板。
+     *
+     * 两个下限的分工：min = **拖动**的下限（用户不该把它拖成一条缝）；tight =
+     * **渲染**的下限（面板太小是环境，不是用户的意图）。
+     */
+    tight: 30,
     default: 96,
     max: 320,
 } as const;
@@ -333,14 +346,20 @@ export function fitMidiLaneHeights(
         }
     }
     if (overflow > 0) {
-        // 所有行都到 min 了还超：只能一起压（面板比 N × min 还矮）。
-        const capacity = result.reduce((sum, lane) => sum + Math.max(0, lane.heightPx - min), 0);
+        /*
+         * 所有行都到 min 了还超：继续往 `tight` 压（面板比 N × min 还矮）。
+         *
+         * 这一档存在的理由只有一个：**行栈不得溢出面板**。溢出会被父层裁掉，
+         * 用户看到的是"最后一条行少一截，而且抓不到它的抓手"。
+         */
+        const tight = Math.min(MIDI_LANE_HEIGHT.tight, min);
+        const capacity = result.reduce((sum, lane) => sum + Math.max(0, lane.heightPx - tight), 0);
         if (capacity > 0) {
             const ratio = Math.min(1, overflow / capacity);
             for (const lane of result) {
                 lane.heightPx = Math.max(
-                    min,
-                    Math.round(lane.heightPx - (lane.heightPx - min) * ratio),
+                    tight,
+                    Math.round(lane.heightPx - (lane.heightPx - tight) * ratio),
                 );
             }
         }

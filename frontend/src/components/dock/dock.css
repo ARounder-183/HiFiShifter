@@ -608,8 +608,12 @@ body[data-dock-dragging="true"] iframe {
 }
 
 /*
- * MIDI 行栈的抓手：命中区由外层 6px 带给出（`top: -3px; height: 6px`），
+ * MIDI 行带的抓手：命中区由外层 6px 带给出（`top: -3px; height: 6px`），
  * 沟槽在里面铺满它即可 —— 否则两条负外边距会再叠一次，命中区跑到行的上方去。
+ *
+ * 【整宽是结构给的，不是这里给的】那条 6px 带的包含块就是**行带**（一个整宽的
+ * DOM 节点），因此 `left: 0; right: 0` 天然横贯面板。它曾经挂在 56px 的标签列里，
+ * 于是抓手只有 56px 长 —— 用户看到的是"左上角一个很短的抓手"。
  */
 [data-hs-midi-lane-grip] > .hs-dock-gutter[data-dir="row"] {
     height: 100%;

@@ -29,7 +29,6 @@ export function MidiVelocityLane({
     readNotes,
     readSelected,
     colors,
-    fontFamily,
     readViewport,
     subscribePaint,
     onPointerDown,
@@ -51,8 +50,6 @@ export function MidiVelocityLane({
     /** 选中音符的下标集合（与画布同一份，见 MidiNotesCanvasData.readSelected）。 */
     readSelected: () => ReadonlySet<number>;
     colors: MidiEditorColors;
-    /** 用户选择的字体族（与卷帘同一份；这块画布自己不再写文字，值轴负责）。 */
-    fontFamily: string;
     readViewport: () => MidiViewport;
     subscribePaint: (listener: () => void) => () => void;
     onPointerDown: (event: React.PointerEvent<HTMLCanvasElement>) => void;
@@ -74,7 +71,7 @@ export function MidiVelocityLane({
     const paint = React.useCallback(
         (frame: CanvasFrame) => {
             const { ctx, width, height, dpr } = frame;
-            const d = { ticks, readNotes, readSelected, colors, fontFamily };
+            const d = { ticks, readNotes, readSelected, colors };
             const selected = d.readSelected();
             const view: MidiViewport = {
                 ...readViewport(),
@@ -148,7 +145,7 @@ export function MidiVelocityLane({
                 ctx.fillRect(span.left, top, span.width, Math.max(1, bottom - top));
             }
         },
-        [colors, fontFamily, readNotes, readSelected, readViewport, ticks],
+        [colors, readNotes, readSelected, readViewport, ticks],
     );
 
     /** 内容层：每次提交都画（见 `canvasLayer` 头注）。 */

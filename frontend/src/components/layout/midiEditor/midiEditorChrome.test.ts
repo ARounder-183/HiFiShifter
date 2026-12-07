@@ -3029,7 +3029,7 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         expect(display).toContain("readonly pending: number | null");
     });
 
-    it("G-LANE-ONE-GRIP：一个可拖区域只有一个可拖元素", () => {
+    it("G-LANE-GRIP-FULL-WIDTH：抓手是行带顶边的**整宽** 6px 带", () => {
         /*
          * 行栈里曾经有两个"看起来能拖"的东西：真正起作用的 DockGutter，和旁边
          * 一条 24×3 的圆角短杠（pointer-events-none）。实测短杠的下半截落在命中区
@@ -3046,6 +3046,41 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         expect(label).not.toContain("pointer-events-none absolute left-1/2");
         // 命中区上下各 3px 居中在行的顶边上（视觉的线在哪，命中区就在哪）。
         expect(label).toContain("top: -MIDI_LANE_GRIP_PX / 2");
+        /*
+         * 【为什么"整宽"要单独钉】`left-0 right-0` 的宽度来自**包含块**。它挂在
+         * 56px 的标签列里时就是"左上角一个很短的抓手"（用户报的原始现象）。
+         */
+        expect(label).toContain("absolute left-0 right-0");
+        const row = stripSourceComments(midiSource("MidiLaneRow.tsx"));
+        expect(row).toContain("<LaneGrip");
+        // 行带不得裁剪：抓手上下各 3px 越界，裁了第一条行就只剩一半。
+        const rowBand = row.slice(
+            row.indexOf("data-hs-midi-lane-row"),
+            row.indexOf("<MidiLaneHeader"),
+        );
+        expect(rowBand, "行带把抓手裁掉了").not.toContain("overflow-hidden");
+    });
+
+    it("G-LANE-NO-HEIGHT-MENU：行高只有抓手一个入口（I96）", () => {
+        /*
+         * 抓手能拖到 [min, max] 的任意高度，而三档菜单只能表达三个值 —— 用户拖到
+         * 73px 之后打开菜单，三个 radio 一个都不亮：菜单在说"这条行的高度不属于这
+         * 三档里的任何一个"，而它同时又不给第四档。
+         */
+        const menu = stripSourceComments(midiSource("midiLaneMenu.ts"));
+        expect(menu).not.toContain("lane-height");
+        expect(menu).not.toContain("setLaneHeight");
+        const actions = stripSourceComments(midiSource("MidiLaneLabel.tsx"));
+        expect(actions).not.toContain("setLaneHeight:");
+        // i18n 那三条文案也不该还活着。
+        for (const key of [
+            "midi_lane_height",
+            "midi_lane_height_compact",
+            "midi_lane_height_standard",
+            "midi_lane_height_tall",
+        ]) {
+            expect(ZH[key], key + " 应该已被删除").toBeUndefined();
+        }
     });
 
     it("G-PARAM-ALL-MIDI：参数编辑器映射全部 MIDI 片段", () => {

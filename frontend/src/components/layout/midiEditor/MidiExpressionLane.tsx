@@ -41,7 +41,6 @@ export function MidiExpressionLane({
     source,
     channel,
     colors,
-    fontFamily,
     readViewport,
     subscribePaint,
     readOnly = false,
@@ -59,8 +58,6 @@ export function MidiExpressionLane({
     /** 显示过滤：null = 所有通道。 */
     channel: number | null;
     colors: MidiEditorColors;
-    /** 用户选择的字体族（与卷帘同一份；这块画布自己不再写文字，值轴负责）。 */
-    fontFamily: string;
     readViewport: () => MidiViewport;
     subscribePaint: (listener: () => void) => () => void;
     readOnly?: boolean;
@@ -74,7 +71,7 @@ export function MidiExpressionLane({
     const paint = React.useCallback(
         (frame: CanvasFrame) => {
             const { ctx, width, height, dpr } = frame;
-            const d = { ticks, readEvents, source, channel, colors, fontFamily };
+            const d = { ticks, readEvents, source, channel, colors };
             const view: MidiViewport = {
                 ...readViewport(),
                 viewportWidthPx: width,
@@ -173,7 +170,7 @@ export function MidiExpressionLane({
                 ctx.fillRect(x.left, y.top, x.width, y.height);
             }
         },
-        [channel, colors, fontFamily, readEvents, readViewport, source, ticks],
+        [channel, colors, readEvents, readViewport, source, ticks],
     );
 
     /** 内容层：每次提交都画（见 `canvasLayer` 头注）。 */
