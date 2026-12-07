@@ -1,15 +1,19 @@
 // @vitest-environment jsdom
 /**
- * 信息对话框里的**原长**必须是可编辑的。
+ * 信息对话框是**只读**的（R-04 / I84）。
  *
- * 【为什么要这条】原长此前只以只读形式出现：用户能看见"内容长度 4.00s"，却没有任何
- * 入口把它改成 8 秒 —— 而它决定循环周期与导出长度。这一条钉的是"有字段就必须有入口"。
+ * 【为什么要这条】整张表 13 行全是"这条 take 是什么"的事实，只有"内容长度"一行
+ * 曾经是个输入框，旁边还并排着同一个数的第二份读数。于是同一个量有三个写入口
+ * （工具条字段 / 标尺手柄 / 这里）、两份读数 —— 而"信息"这个词的意思恰恰是
+ * "你改不了，但你看得见"。
+ *
+ * 写入口只剩两个：工具条字段与标尺手柄。这条门禁钉的是"第三个不要再回来"。
  */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Provider } from "react-redux";
 import { configureStore } from "@reduxjs/toolkit";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import sessionReducer from "../../../features/session/sessionSlice";
 import keybindingsReducer from "../../../features/keybindings/keybindingsSlice";
@@ -58,7 +62,7 @@ afterEach(async () => {
     document.body.innerHTML = "";
 });
 
-async function mount(commitTakeLength = vi.fn()): Promise<ReturnType<typeof vi.fn>> {
+async function mount(): Promise<void> {
     await act(async () => {
         root.render(
             <Provider store={store}>
@@ -67,8 +71,6 @@ async function mount(commitTakeLength = vi.fn()): Promise<ReturnType<typeof vi.f
                         <MidiInfoDialog
                             data={DATA}
                             itemLengthSec={8}
-                            commitTakeLength={commitTakeLength}
-                            formatDuration={(sec) => sec.toFixed(2) + "s"}
                             primaryTimeUnit="seconds"
                             timeContext={{
                                 bpm: 120,
@@ -81,46 +83,45 @@ async function mount(commitTakeLength = vi.fn()): Promise<ReturnType<typeof vi.f
                             tVars={(
                                 key: keyof typeof enUS,
                                 vars: Record<string, string | number>,
-                            ) =>
-                                String(enUS[key]).replace(/\{(\w+)\}/g, (_m, name: string) =>
-                                    String(vars[name] ?? ""),
-                                )
-                            }
+                            ) => {
+                                /*
+                                 * 不用正则替换：模板串里写反斜杠花括号会被 JS 吃掉，
+                                 * 于是正则变成 /(w+)/ 而永远匹配不到 {value} —— 这条
+                                 * 测试自己踩过一次（症状是断言里出现字面量 {value}）。
+                                 */
+                                let out = String(enUS[key]);
+                                for (const [name, value] of Object.entries(vars)) {
+                                    out = out.split("{" + name + "}").join(String(value));
+                                }
+                                return out;
+                            }}
                         />
                     </I18nProvider>
                 </AppThemeProvider>
             </Provider>,
         );
     });
-    return commitTakeLength;
 }
 
-describe("MidiInfoDialog 原长", () => {
-    it("内容长度是输入框，不是只读文本", async () => {
+describe("MidiInfoDialog", () => {
+    it("没有任何输入框（信息 = 只读）", async () => {
         await mount();
-        const label = Array.from(document.querySelectorAll("span")).find(
-            (node) => node.textContent === enUS.midi_info_content_length,
-        );
-        expect(label, "找不到内容长度行").not.toBeUndefined();
-        const input = document.querySelector<HTMLInputElement>("input[type='number']");
-        expect(input, "内容长度没有输入框").not.toBeNull();
-        expect(input!.value).toBe("4");
+        expect(document.querySelector("input")).toBeNull();
+        expect(document.querySelector("textarea")).toBeNull();
     });
 
-    it("提交时调用唯一的写路径", async () => {
-        const commit = await mount();
-        const input = document.querySelector<HTMLInputElement>("input[type='number']")!;
-        await act(async () => {
-            input.focus();
-            const setter = Object.getOwnPropertyDescriptor(
-                HTMLInputElement.prototype,
-                "value",
-            )!.set!;
-            setter.call(input, "12");
-            input.dispatchEvent(new Event("input", { bubbles: true }));
-            input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-        });
-        expect(commit).toHaveBeenCalled();
-        expect(commit.mock.calls[0]![0]).toBe(12);
+    it("内容长度作为一行**事实**出现，且与片段长度并排", async () => {
+        await mount();
+        const labels = Array.from(document.querySelectorAll("span")).map(
+            (node) => node.textContent ?? "",
+        );
+        const clipAt = labels.indexOf(enUS.midi_info_length);
+        const contentAt = labels.indexOf(enUS.midi_info_content_length);
+        expect(clipAt, "找不到片段长度行").toBeGreaterThanOrEqual(0);
+        expect(contentAt, "找不到内容长度行").toBeGreaterThanOrEqual(0);
+        // 两行紧挨着：差值一眼可见（I14 的两个数）。
+        expect(contentAt).toBe(clipAt + 2);
+        // 值走同一个时长格式化器（4 秒 → "4.000"）。
+        expect(labels[contentAt + 1]).toContain("4");
     });
 });

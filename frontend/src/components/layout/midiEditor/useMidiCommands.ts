@@ -80,7 +80,7 @@ export interface MidiCommandsApi {
     readonly duplicateSelected: () => Promise<void>;
     readonly commitNotes: (next: readonly MidiNote[], indices: readonly number[]) => Promise<void>;
     /**
-     * 原长的**唯一写路径**（工具条字段 / 标尺手柄 / 信息对话框共用）。
+     * 内容长度的**唯一写路径**（工具条字段 / 标尺手柄 / 信息对话框共用）。
      *
      * 值会被 `resolveTakeLength` 夹到 `[MIN, max(显式, 内容末端)]`，因此调用方
      * 不需要自己判断"能不能收得这么短"。

@@ -21,7 +21,7 @@ describe("noteContentEndSec", () => {
 });
 
 describe("resolveTakeLength", () => {
-    it("空内容 + 显式原长：保留显式值", () => {
+    it("空内容 + 显式内容长度：保留显式值", () => {
         expect(resolveTakeLength({ explicitLengthSec: 8, notes: [] })).toBe(8);
     });
 
@@ -29,11 +29,11 @@ describe("resolveTakeLength", () => {
         expect(resolveTakeLength({ explicitLengthSec: 0, notes: [] })).toBe(MIDI_TAKE_LENGTH.min);
     });
 
-    it("音符超出显式原长：抬到内容末端", () => {
+    it("音符超出显式内容长度：抬到内容末端", () => {
         expect(resolveTakeLength({ explicitLengthSec: 4, notes: notes(12) })).toBe(12);
     });
 
-    it("显式原长超出内容：保留（尾部静音是合法内容）", () => {
+    it("显式内容长度超出内容：保留（尾部静音是合法内容）", () => {
         expect(resolveTakeLength({ explicitLengthSec: 16, notes: notes(4) })).toBe(16);
     });
 

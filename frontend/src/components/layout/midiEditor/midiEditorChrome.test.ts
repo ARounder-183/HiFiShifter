@@ -25,6 +25,10 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { AXIS_W, PARAM_EDITOR_BOTTOM_BAR_PX } from "../pianoRoll/constants";
+import { messages } from "../../../i18n/messages";
+
+/** 中文词典（门禁检查的是**文案**，不是键名）。 */
+const ZH = messages["zh-CN"] as unknown as Record<string, string>;
 
 // vitest 的 cwd 是 `frontend/`（与 `gestureFocusGuard.adoption.test.ts` 同一口径）；
 // 这里不用 `process.cwd()` —— `src/` 下的测试不依赖 Node 全局类型。
@@ -1436,11 +1440,11 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
      * 这两条门禁钉的是形状：MIDI 目录里不许再**构造** `set_length`，边界也不许
      * 再从 take 里取。
      */
-    it("G-TAKE-LENGTH-SINGLE-WRITE：原长只有一个写入口", () => {
+    it("G-TAKE-LENGTH-SINGLE-WRITE：内容长度只有一个写入口", () => {
         /*
          * `set_length` 写的是 `MidiTakeData.length_sec`（内容长度 / 循环周期），
          * 与 `clip.length_sec`（放置长度）无关。上一轮为了堵住"用 MIDI 补丁改片段
-         * 长度"把它整条禁掉，代价是原长再也没有写入口 —— 用户只能看着它，改不了。
+         * 长度"把它整条禁掉，代价是内容长度再也没有写入口 —— 用户只能看着它，改不了。
          *
          * 现在它回来了，但只允许出现在**一个**函数里：`commitTakeLength`。
          * 两处各自拼补丁，迟早会有一处忘记走 `resolveTakeLength`。
@@ -1451,15 +1455,15 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             if (!code.includes('type: "set_length"')) continue;
             if (name !== "midiCommandActions.ts") offenders.push(name);
         }
-        expect(offenders, "原长只能由 commitTakeLength 写入").toEqual([]);
+        expect(offenders, "内容长度只能由 commitTakeLength 写入").toEqual([]);
 
         const commands = stripSourceComments(midiSource("midiCommandActions.ts"));
         const at = commands.indexOf("export function commitTakeLength(");
-        expect(at, "找不到原长写入口").toBeGreaterThan(-1);
+        expect(at, "找不到内容长度写入口").toBeGreaterThan(-1);
         const body = commands.slice(at, at + 1600);
         expect(body).toContain('type: "set_length"');
         expect(body).toContain("resolveTakeLength(");
-        // 原长不是片段长度：MIDI 目录不得去写 clip。
+        // 内容长度不是片段长度：MIDI 目录不得去写 clip。
         for (const name of midiProductFiles()) {
             expect(stripSourceComments(midiSource(name)), name + " 直接改片段长度").not.toContain(
                 "setClipStateRemote(",
@@ -1677,7 +1681,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(commands).toContain("pinNotesAt(");
         expect(commands).toContain("clampNotesToBounds(");
         /*
-         * 【编辑域 = 画布域】模型不再从 take 范围算编辑域：原长是内容事实，
+         * 【编辑域 = 画布域】模型不再从 take 范围算编辑域：内容长度是内容事实，
          * 拿它当手势的墙会让"空 take 的 1 秒最小值"限制用户画第一枚音符。
          */
         expect(stripSourceComments(midiSource("useMidiEditorModel.ts"))).toContain(
@@ -2663,7 +2667,7 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         expect(toolbar).not.toContain("<ToolbarField");
         expect(toolbar).not.toContain("<ToolbarOptionButton");
         expect(toolbar).not.toContain("MidiSelectionReadout");
-        // 三个选择器 / 字段都带可见名词（原长字段在自己的组件里，同样是行内名词）。
+        // 三个选择器 / 字段都带可见名词（内容长度字段在自己的组件里，同样是行内名词）。
         const takeLength = stripSourceComments(midiSource("MidiTakeLengthControl.tsx"));
         expect(takeLength).toContain("hs-type-muted");
         expect(
@@ -2703,6 +2707,87 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
          */
         expect(label).toContain("fitMidiLaneHeights(");
         expect(label).toContain("maxStackPx");
+    });
+
+    it("G-TAKE-LENGTH-ONE-NAME：一个量只有一个界面名字", () => {
+        /*
+         * 同一个量曾经有两个名字：工具条叫「原长」，信息对话框叫「内容长度」。
+         * 用户看到两个词、以为是两件事 —— 而它们是同一个字段
+         * （`MidiTakeData.lengthSec`）。
+         */
+        expect(ZH.midi_take_length).toBe(ZH.midi_info_content_length);
+        // 旧名字不得再出现在任何 MIDI 源文件里（注释也算：注释会变成下一轮的术语）。
+        const offenders: string[] = [];
+        for (const name of midiProductFiles()) {
+            if (midiSource(name).includes("原长")) offenders.push(name);
+        }
+        for (const name of readdirSync(join(ROOT, "features", "midiEditor"))) {
+            if (!/\.(ts|tsx)$/.test(name) || /\.test\./.test(name)) continue;
+            if (readFileSync(join(ROOT, "features", "midiEditor", name), "utf8").includes("原长")) {
+                offenders.push(name);
+            }
+        }
+        expect(offenders, "「原长」这个旧名字又回来了").toEqual([]);
+        // 三条旧文案已删除（它们要么解释语义、要么描述一个不再存在的状态）。
+        for (const key of [
+            "midi_take_length_hint",
+            "midi_take_length_needs_clip",
+            "midi_take_length_readout",
+        ]) {
+            expect(ZH[key], key + " 应该已被删除").toBeUndefined();
+        }
+    });
+
+    it("G-NO-PROSE-TOOLTIP：tooltip 不写解释", () => {
+        /*
+         * 工具条的 tooltip 只回答"这个控件是什么 / 这一下会发生什么"。曾经有一条
+         * 36 字的解释（"原长是这条 take 的内容长度与循环周期；它不改变片段在时间轴
+         * 上的长度"）—— 那是说明书，不是提示。
+         *
+         * 判据：MIDI 编辑器消费的每一个 tooltip 文案，中文里不得出现分号或句号。
+         * 一句话读完就该结束；需要第二句，说明它不该在 tooltip 里。
+         */
+        const keys = new Set<string>();
+        for (const name of midiProductFiles()) {
+            const text = midiSource(name);
+            for (const hit of text.matchAll(/tooltip/gi)) {
+                // tooltip 的表达式可能跨行：取它后面一小段窗口里的所有 t("…")。
+                const window = text.slice(hit.index, hit.index + 260);
+                for (const key of window.matchAll(/t\("([a-zA-Z0-9_]+)"\)/g)) {
+                    keys.add(key[1]!);
+                }
+            }
+        }
+        expect(keys.size).toBeGreaterThan(10);
+        const offenders = [...keys].filter((key) => /[；。]/.test(ZH[key] ?? ""));
+        expect(offenders, "tooltip 里出现了整句解释").toEqual([]);
+    });
+
+    it("G-TAKE-LENGTH-UNIT：字段读数必须带单位", () => {
+        /*
+         * 裸数字不是"简洁"，是没有本地化：`0.050` 分不清是秒、小节还是毫秒。
+         * 读数只允许经 `takeLengthField` 产出（它决定什么时候补后缀）。
+         */
+        const field = stripSourceComments(source(join("features", "midiEditor", "takeLengthField.ts")));
+        expect(field).toContain("export function takeLengthFieldLabel(");
+        const derived = stripSourceComments(midiSource("useMidiEditorDerived.ts"));
+        expect(derived).toContain("takeLengthFieldLabel(");
+        const control = stripSourceComments(midiSource("MidiTakeLengthControl.tsx"));
+        expect(control).toContain("readoutTakeLength(");
+        // 字段自己不得再退回"裸时长"读数。
+        expect(control).not.toContain("readoutDuration(");
+    });
+
+    it("G-INFO-READONLY：信息对话框只读", () => {
+        /*
+         * 整张表 13 行全是"这条 take 是什么"的事实，只有"内容长度"一行曾经是
+         * 输入框，旁边还并排着同一个数的第二份读数。信息 = 只读；写入口只有两个
+         * （工具条字段、标尺手柄）。
+         */
+        const info = stripSourceComments(midiSource("MidiInfoDialog.tsx"));
+        expect(info).not.toContain("AppNumberField");
+        expect(info).not.toContain("commitTakeLength");
+        expect(info).toContain("midi_info_content_length");
     });
 
     it("G-KEYS-FOCUS-KEYBOARD-ONLY：焦点带只由键盘触发", () => {

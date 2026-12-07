@@ -107,9 +107,10 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiEditor
         noteCount: 0,
         canvasLengthSec: 8,
         takeLengthSec: 8,
-        commitTakeLength: noop,
         readoutPosition: (sec: number) => sec.toFixed(2) + "s",
         readoutDuration: (sec: number) => sec.toFixed(2) + "s",
+        readoutTakeLength: (sec: number) => sec.toFixed(2) + " s",
+        primaryTimeUnit: "seconds" as const,
         selectedCount: 0,
         noteClipboard: [] as unknown[],
 

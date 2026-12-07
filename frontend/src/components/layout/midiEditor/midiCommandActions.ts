@@ -865,10 +865,10 @@ export function zoomToFit(ctx: MidiCommandContext) {
     const { baseNotes, viewportRef } = ctx;
     const notes = baseNotes();
     /*
-     * 适配读的是**内容**（take 首尾 + 原长），不是画布。
+     * 适配读的是**内容**（take 首尾 + 内容长度），不是画布。
      *
-     * 【为什么原长要走 resolveTakeLength】画布现在是"take / 工程 / 草稿"三者的
-     * 最大值（可能很远），按它适配等于让「适配」把内容缩成一条缝。原长是内容
+     * 【为什么内容长度要走 resolveTakeLength】画布现在是"take / 工程 / 草稿"三者的
+     * 最大值（可能很远），按它适配等于让「适配」把内容缩成一条缝。内容长度是内容
      * 事实，`resolveTakeLength` 保证它已经把最后一个音符并进来。
      */
     const extent = resolveTakeExtent({
@@ -929,12 +929,12 @@ export function commitTakeLength(ctx: MidiCommandContext, nextLengthSec: number)
     void commitOps([{ type: "set_length", lengthSec: resolved }]);
 }
 
-/** 原长收口到内容末端（删掉尾部音符之后的一键整理）。 */
+/** 内容长度收口到内容末端（删掉尾部音符之后的一键整理）。 */
 export function takeLengthToContent(ctx: MidiCommandContext) {
     commitTakeLength(ctx, noteContentEndSec(ctx.baseNotes()));
 }
 
-/** 原长设为选中音符的末端（用一段内容决定循环长度）。 */
+/** 内容长度设为选中音符的末端（用一段内容决定循环长度）。 */
 export function takeLengthFromSelection(ctx: MidiCommandContext) {
     const { baseNotes, selectedIndices } = ctx;
     const base = baseNotes();

@@ -1308,19 +1308,19 @@ impl ClipTake {
         data.refresh_hash();
         let content_length = data.effective_length_sec();
         /*
-         * 【为什么要在覆盖之前取旧原长】source_end_sec 有两种身份：
+         * 【为什么要在覆盖之前取旧内容长度】source_end_sec 有两种身份：
          *
-         * 1. **派生投影** —— 它等于旧 take 的原长（新建 / 导入 / 改原长时由本
+         * 1. **派生投影** —— 它等于旧 take 的内容长度（新建 / 导入 / 改内容长度时由本
          *    函数写入）。
-         * 2. **显式窗口** —— Slip / 倒放 / Loop 把锚点写进去之后，它不再等于原长。
+         * 2. **显式窗口** —— Slip / 倒放 / Loop 把锚点写进去之后，它不再等于内容长度。
          *
-         * 只有第 1 种才应该在原长变化时跟着走。判据是「旧 source_end 是否恰好
-         * 等于旧原长」：显式写窗口的路径一定会让它偏离内容长度，所以这个等式
+         * 只有第 1 种才应该在内容长度变化时跟着走。判据是「旧 source_end 是否恰好
+         * 等于旧内容长度」：显式写窗口的路径一定会让它偏离内容长度，所以这个等式
          * 成立就说明它只是内容长度的一个投影。
          *
-         * 【不修会怎样】用户把原长从 4 秒改成 8 秒，source_end_sec 仍停在 4 秒；
+         * 【不修会怎样】用户把内容长度从 4 秒改成 8 秒，source_end_sec 仍停在 4 秒；
          * Loop 的 clip_playback_window_sec / resolveMidiClipWindow 继续读旧窗口，
-         * 于是「原长显示 8 秒、实际还在 4 秒里循环」，画布上的音符与听到的声音错位。
+         * 于是「内容长度显示 8 秒、实际还在 4 秒里循环」，画布上的音符与听到的声音错位。
          */
         let previous_length = self
             .midi_take
@@ -3500,10 +3500,10 @@ mod midi_take_window_tests {
         assert!((take.source_end_sec - 115.2).abs() < 1e-9, "终点不得被改写");
     }
 
-    /// 原长变化时，**派生出来的**窗口跟着走（否则 Loop 还在旧周期里）。
+    /// 内容长度变化时，**派生出来的**窗口跟着走（否则 Loop 还在旧周期里）。
     ///
     /// 【为什么这条与上一条不矛盾】上一条守的是「显式写过的窗口」；这一条守的是
-    /// 「只是内容长度投影的窗口」。两者的判据是「旧 source_end 是否恰好等于旧原长」。
+    /// 「只是内容长度投影的窗口」。两者的判据是「旧 source_end 是否恰好等于旧内容长度」。
     #[test]
     fn set_midi_take_moves_a_derived_window_with_the_length() {
         let mut take = take_with_window(0.0, 0.0);
@@ -3521,7 +3521,7 @@ mod midi_take_window_tests {
         ));
         assert!(
             (take.source_end_sec - 8.0).abs() < 1e-9,
-            "派生的窗口必须跟着原长走，否则 Loop 周期还停在 4 秒"
+            "派生的窗口必须跟着内容长度走，否则 Loop 周期还停在 4 秒"
         );
     }
 

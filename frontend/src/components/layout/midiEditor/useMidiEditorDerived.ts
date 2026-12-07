@@ -108,9 +108,9 @@ export interface MidiEditorDerived {
     readonly editorBpm: number;
     readonly editorBeatsPerBar: number;
     readonly editorTempoMap: TempoMap | null;
-    /** take 的**原长**（内容长度 / 循环周期，源域秒）。 */
+    /** take 的**内容长度**（内容长度 / 循环周期，源域秒）。 */
     readonly takeLengthSec: number;
-    /** 标尺与卷帘能滚动到的范围（源域秒）—— 不是原长。 */
+    /** 标尺与卷帘能滚动到的范围（源域秒）—— 不是内容长度。 */
     readonly canvasLengthSec: number;
     readonly grid: GridSize;
     readonly snapEnabled: boolean;
@@ -251,7 +251,7 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         [draftTakeLengthSec, notes, pending, snapshot],
     );
 
-    /** take 自身的时间范围（首尾音符 + 原长）；`zoomToFit` 读它，不读画布。 */
+    /** take 自身的时间范围（首尾音符 + 内容长度）；`zoomToFit` 读它，不读画布。 */
     const takeExtent = React.useMemo(
         () => resolveTakeExtent({ notes: pending?.after ?? notes, takeLengthSec }),
         [notes, pending, takeLengthSec],
@@ -262,7 +262,7 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
      *
      * 【三条输入，缺一不可】
      *
-     * 1. `takeExtent.endSec` —— 内容自己（含原长）；
+     * 1. `takeExtent.endSec` —— 内容自己（含内容长度）；
      * 2. `projectLengthSec` —— 工程里别的片段伸到多远。用户常常要"接着整段编曲
      *    往后写"，而那时 take 还短得很；
      * 3. `MIDI_DRAFT_ITEM_BARS × barSec` —— 空编辑器的最小工作面（4 小节）。

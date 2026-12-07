@@ -1,24 +1,24 @@
 /**
- * MIDI take 的**原长**（内容长度 / 循环周期）—— 唯一的纯算术。
+ * MIDI take 的**内容长度**（内容长度 / 循环周期）—— 唯一的纯算术。
  *
- * # 原长是什么
+ * # 内容长度是什么
  *
  * `MidiTakeData.lengthSec` 是这份 take 自己的内容总长：它同时是 Loop 的循环
- * 周期、标尺上"原长手柄"的位置、以及时间轴 `midiTakeLengthSec` 的来源。
+ * 周期、标尺上"内容长度手柄"的位置、以及时间轴 `midiTakeLengthSec` 的来源。
  * 它与 `clip.lengthSec`（片段在时间轴上的放置长度）**互不投影**：
  *
- * - 改原长不移动片段边界；
- * - 改片段长度（trim / Alt+拖边缘 / 速率）不改原长。
+ * - 改内容长度不移动片段边界；
+ * - 改片段长度（trim / Alt+拖边缘 / 速率）不改内容长度。
  *
  * # 为什么是 max 而不是"显式值优先"
  *
- * 原长描述的是"这段内容有多长"，而内容的末端由最后一个音符决定。允许显式值
- * **小于**内容末端，就会造出一条"原长 4 秒、却有一个 12 秒的音符"的 take：
+ * 内容长度描述的是"这段内容有多长"，而内容的末端由最后一个音符决定。允许显式值
+ * **小于**内容末端，就会造出一条"内容长度 4 秒、却有一个 12 秒的音符"的 take：
  * Loop 周期 4 秒，12 秒的音符永远落在循环之外，试听里根本听不到它，而画布上
  * 它明明在。所以只有一条规则：
  *
  * ```text
- * 原长 = clamp(max(显式原长, 最后一个音符末端), MIN, MAX)
+ * 内容长度 = clamp(max(显式内容长度, 最后一个音符末端), MIN, MAX)
  * ```
  *
  * 它可以比内容更长（尾部静音 / 循环留白），但永远不会更短。
@@ -30,7 +30,7 @@
  * 必须一起改：前端在提交前就要知道"我这一改会不会被抬高"，后端则是唯一写入者。
  */
 
-/** 原长的物理范围（秒）。上限 24 小时：再长的工程也不该有更长的单条 take。 */
+/** 内容长度的物理范围（秒）。上限 24 小时：再长的工程也不该有更长的单条 take。 */
 export const MIDI_TAKE_LENGTH = {
     min: 0.05,
     max: 86_400,
@@ -56,9 +56,9 @@ export function noteContentEndSec(
 }
 
 /**
- * 解析 take 的原长。
+ * 解析 take 的内容长度。
  *
- * @param args.explicitLengthSec 用户显式设置的原长（`MidiTakeData.lengthSec`）。
+ * @param args.explicitLengthSec 用户显式设置的内容长度（`MidiTakeData.lengthSec`）。
  * @param args.notes 当前内容（用于算内容末端）。
  */
 export function resolveTakeLength(args: {
@@ -76,7 +76,7 @@ export function resolveTakeLength(args: {
     );
 }
 
-/** 原长是否已经等于内容末端（"收口到内容"按钮的禁用判据）。 */
+/** 内容长度是否已经等于内容末端（"收口到内容"按钮的禁用判据）。 */
 export function isTakeLengthAtContent(args: {
     readonly takeLengthSec: number;
     readonly notes: readonly { readonly endSec: number }[];

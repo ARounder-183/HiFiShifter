@@ -3185,7 +3185,7 @@ fn split_clip_with_transition_overlap_grows_into_silence_beyond_material() {
     assert!((left.length_sec - 1.05).abs() < 1e-9);
     assert!((left.source_end_sec - 3.05).abs() < 1e-9);
     assert!((right.start_sec - 0.85).abs() < 1e-9);
-    // 右段原长 0.05 + 头部延伸 0.1 = 0.15（尾部保持在原 clip 末端 1.0，
+    // 右段内容长度 0.05 + 头部延伸 0.1 = 0.15（尾部保持在原 clip 末端 1.0，
     // 延伸只向外侧扩展）。
     assert!((right.length_sec - 0.15).abs() < 1e-9);
     assert!((right.source_start_sec - 2.85).abs() < 1e-9);

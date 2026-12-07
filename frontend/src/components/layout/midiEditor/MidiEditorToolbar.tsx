@@ -7,7 +7,7 @@
  *
  * | 类别 | 规则 |
  * |---|---|
- * | **选择器 / 字段**（`AppSelect` / 原长） | 名词 + 值并排，名词用 `hs-type-muted`。用户必须能直接读出"这是什么"，而不是悬停才知道。 |
+ * | **选择器 / 字段**（`AppSelect` / 内容长度） | 名词 + 值并排，名词用 `hs-type-muted`。用户必须能直接读出"这是什么"，而不是悬停才知道。 |
  * | **图标按钮**（`AppIconButton` / `TransportIconButton`） | 只有图标与 tooltip。32px 的行里放不下它们的名字，也不该放。 |
  *
  * 这条区分是本轮修的：旧实现把"图标按钮不要文字"错误地推广到了 ComboBox，
@@ -96,7 +96,7 @@ export function MidiEditorToolbar({
     const { t, tVars } = shell;
     const dpr = useDevicePixelRatio();
     /*
-     * 内容末端：原长编辑器的「收口到内容」目标。
+     * 内容末端：内容长度编辑器的「收口到内容」目标。
      *
      * 【为什么读 shell.notes 而不是 roll】工具条只拿得到 shell / toolbar 两个门面；
      * `shell.notes` 与卷帘读到的是同一份 confirmed 表（`displayNotes` 的最后一层），

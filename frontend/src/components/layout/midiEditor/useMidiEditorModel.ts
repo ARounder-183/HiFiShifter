@@ -281,9 +281,9 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     /**
      * 事件是否按住「精细调整」修饰键（`modifier.noteFineAdjust`）。
      *
-     * 【为什么由模型回答】原长手柄的键盘步进要在按住它时走 10ms 细调。写死
+     * 【为什么由模型回答】内容长度手柄的键盘步进要在按住它时走 10ms 细调。写死
      * `event.shiftKey` 的后果与别处一样：用户在键位设置里改绑之后，只有这一处
-     * 不听话 —— 而它恰好是最不容易被发现的那一处（要拖一次原长才知道）。
+     * 不听话 —— 而它恰好是最不容易被发现的那一处（要拖一次内容长度才知道）。
      */
     const isFineAdjustEvent = React.useCallback(
         (event: {
@@ -630,7 +630,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * 工程内容的末端（工程秒）：所有片段 `startSec + lengthSec` 的最大值。
      *
      * 【为什么编辑器要读工程】画布必须比 take 宽：用户要能把第一枚音符画在
-     * "这条片段之后"，而那时 take 还只有默认原长。工程末端是"用户已经在别处
+     * "这条片段之后"，而那时 take 还只有默认内容长度。工程末端是"用户已经在别处
      * 用到的最后时刻"，是画布最自然的下界之一（见 `useMidiEditorDerived`）。
      */
     const projectLengthSec = React.useMemo(() => {
@@ -724,13 +724,13 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     /**
      * 编辑域：所有 `plan*` / 夹取的**唯一**入参（I15）。
      *
-     * 【它必须等于画布，不得等于原长】**这是本轮最重要的一条。** 原长是内容事实
-     * （"这份 take 有多长"），编辑域是"手势允许落在哪儿"。用原长当编辑墙，空 take
-     * 的 1 秒最小值就会把用户画的第一枚音符夹在 1 秒内 —— 一个尚未被创建的原长
+     * 【它必须等于画布，不得等于内容长度】**这是本轮最重要的一条。** 内容长度是内容事实
+     * （"这份 take 有多长"），编辑域是"手势允许落在哪儿"。用内容长度当编辑墙，空 take
+     * 的 1 秒最小值就会把用户画的第一枚音符夹在 1 秒内 —— 一个尚未被创建的内容长度
      * 限制了它自己的创建。
      *
      * 现在编辑域 = `[0, canvasLengthSec]`：看得见的范围与改得动的范围逐像素相同，
-     * 用户在 10 秒处画一枚音符是合法的，后端 `normalize()` 随后把原长抬到包含它。
+     * 用户在 10 秒处画一枚音符是合法的，后端 `normalize()` 随后把内容长度抬到包含它。
      *
      * 【为什么不读 `pending`】预览随指针每帧变，边界跟着变就等于"拖着拖着自己把
      * 墙推走了"。提交之后范围才长大 —— 而它读的 `canvasLengthSec` 本身已经是
@@ -1909,7 +1909,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         commitNotes,
         commitOps,
         /**
-         * 原长的**唯一写路径**（工具条字段 / 标尺手柄 / 信息对话框共用）。
+         * 内容长度的**唯一写路径**（工具条字段 / 标尺手柄 / 信息对话框共用）。
          *
          * 【为什么不是 `setLength` 之类的 setter】它不是一次状态写入，而是一次
          * 内容编辑：走 `commitOps([{type:"set_length"}])`，因此有撤销步、有 CAS、

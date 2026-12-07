@@ -539,7 +539,7 @@ export function MidiEditorArea({
                 style={{ paddingBottom: PARAM_EDITOR_BOTTOM_BAR_PX }}
             >
                 {/*
-                 * 原长手柄：整条右列（标尺顶 → 卷帘底）的一条可拖竖线。
+                 * 内容长度手柄：整条右列（标尺顶 → 卷帘底）的一条可拖竖线。
                  *
                  * 【为什么挂在右列而不是标尺里】它要同时跨过标尺与卷帘；挂在标尺里
                  * 只能画到标尺底边，用户会以为"线断了"。右列的左缘就是时间轴的 0px，

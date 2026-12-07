@@ -158,11 +158,13 @@ export const MIDI_FACADE_FIELDS = {
         "readoutDuration",
         // 内容长度字段的读数（带单位，见 takeLengthField）。
         "readoutTakeLength",
+        // 字段用秒输入；工程主单位不是秒时再给一行"主单位读数"（见 MidiTakeLengthControl）。
+        "primaryTimeUnit",
         "noteClipboard",
         "takeDiff",
         "selectedNotes",
         "patchMidiSettings",
-        // 原长：工具条字段要读它、要写它（唯一写路径见 commitTakeLength）。
+        // 内容长度：工具条字段要读它、要写它（唯一写路径见 commitTakeLength）。
         "takeLengthSec",
         "commitTakeLength",
         "selectedCount",
@@ -180,7 +182,7 @@ export const MIDI_FACADE_FIELDS = {
         "readHoverIndex",
         "readSelectionPreview",
         "canvasLengthSec",
-        // 标尺上的原长手柄：读原长、写原长（同一个唯一写路径）。
+        // 标尺上的内容长度手柄：读内容长度、写内容长度（同一个唯一写路径）。
         "takeLengthSec",
         "commitTakeLength",
         "marqueeRef",

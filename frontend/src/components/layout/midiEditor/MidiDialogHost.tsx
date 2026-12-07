@@ -73,15 +73,6 @@ export interface MidiDialogHostProps extends MidiText {
     readonly snapshotData: MidiTakeSnapshot["data"] | null;
     /** 片段长度（`clip.lengthSec`）；没有绑定片段时为 null。 */
     readonly itemLengthSec: number | null;
-    /**
-     * 原长的唯一写路径（信息对话框里的"编辑内容长度"用它）。
-     *
-     * 【为什么从这里进】对话框不持有命令层；组合根把同一个 `commitTakeLength`
-     * 交给工具条、标尺手柄与信息对话框 —— 三个入口，一条写路径。
-     */
-    readonly commitTakeLength: (lengthSec: number) => void;
-    /** 相对时长格式化（原长字段的读数）。 */
-    readonly formatDuration: (sec: number) => string;
     readonly primaryTimeUnit: TimeUnit;
     readonly timeContext: TimeFormatContext;
     /** 快捷键参考的绑定表（`command → "Ctrl+Q"`，来自键位表）。 */
@@ -251,8 +242,6 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
                 <MidiInfoDialog
                     data={props.snapshotData}
                     itemLengthSec={props.itemLengthSec}
-                    commitTakeLength={props.commitTakeLength}
-                    formatDuration={props.formatDuration}
                     primaryTimeUnit={props.primaryTimeUnit}
                     timeContext={props.timeContext}
                     onClose={close}

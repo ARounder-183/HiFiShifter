@@ -102,6 +102,8 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
         noteCount: 0,
         readoutPosition: (sec: number) => sec.toFixed(2) + "s",
         readoutDuration: (sec: number) => sec.toFixed(2) + "s",
+        readoutTakeLength: (sec: number) => sec.toFixed(2) + " s",
+        primaryTimeUnit: "seconds" as const,
         noteClipboard: [] as unknown[],
 
         dialogs: { current: { kind: "none" }, open: openDialog, patch: vi.fn(), close: vi.fn() },

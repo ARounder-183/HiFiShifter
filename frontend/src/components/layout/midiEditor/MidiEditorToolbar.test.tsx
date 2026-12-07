@@ -106,6 +106,8 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
         noteCount: 8,
         readoutPosition: (sec: number) => sec.toFixed(2) + "s",
         readoutDuration: (sec: number) => sec.toFixed(2) + "s",
+        readoutTakeLength: (sec: number) => sec.toFixed(2) + " s",
+        primaryTimeUnit: "seconds" as const,
         noteClipboard: [] as unknown[],
         followArrangeGrid: false,
         midiSettings: { defaultChannel: 0, noteLength: "1/16", visibleChannels: 0xffff },
@@ -157,7 +159,7 @@ function byControl(control: string): HTMLElement | null {
     return host.querySelector<HTMLElement>('[data-toolbar-control="' + control + '"]');
 }
 
-test("网格 / 默认长度 / 原长都有可见名词（选择器必须能被直接读出来）", async () => {
+test("网格 / 默认长度 / 内容长度都有可见名词（选择器必须能被直接读出来）", async () => {
     await mount(makeModel());
     const text = host.textContent ?? "";
     expect(text).toContain(enUS.midi_toolbar_grid + ":");
@@ -174,12 +176,13 @@ test("网格 / 默认长度 / 原长都有可见名词（选择器必须能被�
     expect(byControl("midiNoteLength")?.querySelector("[aria-label]")).not.toBeNull();
 });
 
-test("原长字段显示当前原长，并可打开编辑器", async () => {
+test("内容长度字段显示当前值（带单位），并可打开编辑器", async () => {
     const commitTakeLength = vi.fn();
     await mount(makeModel({ takeLengthSec: 12.5, commitTakeLength }));
     const field = byControl("midiTakeLength");
     expect(field).not.toBeNull();
-    expect(field!.textContent ?? "").toContain("12.50s");
+    // 名词 + 值 + **单位**：裸数字分不清是秒、小节还是毫秒（I82）。
+    expect(field!.textContent ?? "").toContain("12.50 s");
     const button = field!.querySelector("button");
     expect(button).not.toBeNull();
     await act(async () => {

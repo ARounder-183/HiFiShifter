@@ -1,9 +1,9 @@
 /**
- * 标尺上的**原长手柄**：take 的内容长度（循环周期）的第二个写入口。
+ * 标尺上的**内容长度手柄**：take 的内容长度（循环周期）的第二个写入口。
  *
  * # 为什么标尺上必须有一条线
  *
- * 工具条字段回答"原长是多少"，但用户在画音符时想的是"**这里**就是结尾"。
+ * 工具条字段回答"内容长度是多少"，但用户在画音符时想的是"**这里**就是结尾"。
  * DAW 的惯例是标尺上一条可拖的竖线（REAPER 的 item end、Logic 的 loop end），
  * 拖它就是改内容长度 —— 不用离开画布、不用开对话框。
  *
@@ -16,7 +16,7 @@
  *
  * # 为什么拖动只写 ref
  *
- * 原长拖动是**一个撤销单元**：拖动中只改本文件的 `draftRef` 并重画手柄，松手
+ * 内容长度拖动是**一个撤销单元**：拖动中只改本文件的 `draftRef` 并重画手柄，松手
  * 才调用唯一的写路径 `commitTakeLength`。这与音符拖拽、框选、行高拖动是同一条
  * 纪律（手势期间不触发 React 重渲染、一个手势一个撤销单元）。
  */
@@ -63,15 +63,35 @@ export function MidiTakeLengthHandle({
      * 【为什么两个元素都要动】线是标尺顶到卷帘底的整条竖线，抓手只是标尺里的
      * 命中带；它们必须逐像素重合，否则用户会看到"抓手上有个尖、线在别处"。
      */
+    /**
+     * 读屏的读数。
+     *
+     * 【为什么走 ref】`roll` 是门面对象，每次渲染都是新的 —— 把它写进 `sync` 的
+     * 依赖会让"订阅视口"的 effect 每次渲染重跑一次。读数只需要**此刻**的实现。
+     */
+    const readoutDurationRef = React.useRef(roll.readoutDuration);
+    readoutDurationRef.current = roll.readoutDuration;
+
     const sync = React.useCallback(() => {
         const view = kernel.read();
-        const x = secToX(view, readLength());
+        const length = readLength();
+        const x = secToX(view, length);
         const visible = x >= -GRIP_WIDTH_PX && x <= view.viewportWidthPx + GRIP_WIDTH_PX;
         const transform = `translate3d(${x}px, 0, 0)`;
         for (const element of [lineRef.current, gripRef.current]) {
             if (!element) continue;
             element.style.transform = transform;
             element.style.visibility = visible ? "visible" : "hidden";
+        }
+        /*
+         * 【拖动期间也要同步 aria】`aria-valuenow` 是 React 渲染出来的，而拖动只改
+         * 草稿、不重渲染 —— 读屏用户会一直听到**按下那一刻**的旧值，直到松手。
+         * 这条写在唯一的同步点上：线在哪，读出来的数就在哪。
+         */
+        const grip = gripRef.current;
+        if (grip) {
+            grip.setAttribute("aria-valuenow", String(length));
+            grip.setAttribute("aria-valuetext", readoutDurationRef.current(length));
         }
     }, [kernel, readLength]);
 
@@ -81,6 +101,12 @@ export function MidiTakeLengthHandle({
     }, [kernel, sync, takeLengthSec]);
 
     const writable = roll.itemTarget.writable;
+
+    /** 悬停 / 拖动时把那条竖线提亮（见 line 的 opacity 说明）。 */
+    const setLineActive = React.useCallback((active: boolean) => {
+        const line = lineRef.current;
+        if (line) line.style.opacity = active ? "0.9" : "0.45";
+    }, []);
 
     /**
      * 活动拖拽的清理函数。
@@ -146,6 +172,7 @@ export function MidiTakeLengthHandle({
                  * 什么都不写：松手才提交，取消只恢复显示。
                  */
                 if (pointerEvent && value != null) commitTakeLength(value);
+                setLineActive(false);
                 sync();
             };
             const up = (pointerEvent: PointerEvent) => finish(pointerEvent);
@@ -161,7 +188,7 @@ export function MidiTakeLengthHandle({
             window.addEventListener("pointerup", up);
             window.addEventListener("pointercancel", cancel);
         },
-        [commitTakeLength, kernel, readLength, sync, writable],
+        [commitTakeLength, kernel, readLength, setLineActive, sync, writable],
     );
 
     /** 键盘：左右按网格步进（Shift 细调 10ms），Home = 内容末端，End = 画布末端。 */
@@ -232,7 +259,15 @@ export function MidiTakeLengthHandle({
                 style={{
                     bottom: 0,
                     left: 0,
-                    background: "color-mix(in srgb, var(--qt-highlight) 45%, transparent)",
+                    background: "var(--qt-highlight)",
+                    /*
+                     * 静止 45% → hover / 拖动 90%：与行栈抓手的悬停语言一致
+                     * （"我正在抓的那条线会亮起来"）。透明度的切换在 pointerenter /
+                     * pointerleave 里直接写 —— 这条线是命令式定位的，不值得为它加
+                     * 一层 CSS 状态。
+                     */
+                    opacity: 0.45,
+                    transition: "opacity 90ms linear",
                 }}
             />
             {/*
@@ -253,7 +288,8 @@ export function MidiTakeLengthHandle({
                 aria-valuetext={roll.readoutDuration(takeLengthSec)}
                 aria-disabled={writable ? undefined : true}
                 data-hs-midi-take-length
-                data-tooltip={t("midi_take_length_hint")}
+                /* 动作，不是解释：这条 tooltip 只说"这一下会做什么"。 */
+                data-tooltip={t("midi_take_length_handle_hint")}
                 className="absolute top-0 z-30"
                 style={{
                     left: 0,
@@ -266,6 +302,11 @@ export function MidiTakeLengthHandle({
                 }}
                 onPointerDown={onPointerDown}
                 onKeyDown={onKeyDown}
+                onPointerEnter={() => setLineActive(true)}
+                onPointerLeave={() => {
+                    // 拖动中不熄灭：指针可能已经离开这条 8px 的窄带。
+                    if (dragCleanupRef.current == null) setLineActive(false);
+                }}
                 onContextMenu={(event) => {
                     event.preventDefault();
                     event.stopPropagation();
