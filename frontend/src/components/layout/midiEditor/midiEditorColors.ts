@@ -82,9 +82,9 @@ export interface MidiEditorColors {
     /** lane 内的横向参考线。 */
     readonly laneGrid: string;
     /**
-     * 控制器行右缘的**值刻度**文字色。
+     * 控制器行**值轴**的文字色（行带左侧 56px 那一列）。
      *
-     * 【为什么几乎不透明】它的 alpha 由 `LANE_SCALE_ALPHA`（0.55）在绘制时统一乘上；
+     * 【为什么几乎不透明】它的 alpha 由 `LANE_AXIS_ALPHA`（0.55）在绘制时统一乘上；
      * 这里再压一次会让两种主题的对比度差出一倍。
      */
     readonly laneScaleText: string;

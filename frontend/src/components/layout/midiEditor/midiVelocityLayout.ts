@@ -30,9 +30,9 @@ export interface VelocityNoteLike extends MidiNoteLike {
     /**
      * 力度（0–127）。
      *
-     * 【为什么是可选】几何（`velocityBarRects` / `hitVelocityBar`）只关心起点像素列，
-     * 不读力度；把它变成必填会让只画柱位置的调用方（测试夹具、命中测试）被迫编一个
-     * 值。双击预填值读它，缺省按 0 处理。
+     * 【为什么是可选】柱的**几何**（`velocityBarRects`）只关心起点像素列，不读力度；
+     * 把它变成必填会让只画柱位置的调用方（测试夹具、位置测试）被迫编一个值。
+     * 柱的**值**由 `velocityBarValue` 读它，缺省按 0 处理。
      */
     readonly velocity?: number;
 }

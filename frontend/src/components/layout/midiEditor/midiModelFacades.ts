@@ -252,7 +252,7 @@ export const MIDI_FACADE_FIELDS = {
         "readViewport",
         "subscribePaint",
         "colors",
-        // 刻度文字画在画布里，字体必须与卷帘同一份（见 laneSurface）。
+        // 值轴刻度画在轴列画布里，字体必须与卷帘同一份（见 laneAxis）。
         "fontFamily",
         "isDark",
         "viewportApi",
