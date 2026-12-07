@@ -1955,7 +1955,7 @@ export const zhTW = {
     undo_history_save_by_default: "新增專案預設儲存操作記錄",
     history_op_initial: "初始狀態",
     history_op_import_media: "匯入媒體",
-    history_op_add_clip: "新增音訊塊",
+    history_op_add_clip: "新增片段",
     history_op_remove_clip: "刪除音訊塊",
     history_op_move_clip: "移動音訊塊",
     history_op_edit_clip: "編輯音訊塊",

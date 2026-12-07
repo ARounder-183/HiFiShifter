@@ -161,12 +161,6 @@ export function MidiEditorArea({
         [laneSpecs, maxStackPx, viewportApi, writeLaneHeights],
     );
 
-    /** 渲染用的行高：设置里存的是"意图"，屏幕上的高度还要过一遍预算。 */
-    const laneRows = React.useMemo(
-        () => fitMidiLaneHeights(laneSpecs, maxStackPx),
-        [laneSpecs, maxStackPx],
-    );
-
     /*
      * 琴键列的音阶带取**视口中心**那一秒的音阶。
      *
@@ -761,8 +755,13 @@ export function MidiEditorArea({
              * 行栈：**横贯整宽**的一条带（左侧自带 56px 值轴，与上面的琴键列同宽）。
              *
              * 高度由各行自己决定（拖动中直接改 DOM），因此容器不写死高度。
+             *
+             * 【为什么这里只判 @@laneSpecs.length@@】预算只该算**一次**，而它的唯一
+             * 消费者是 @@MidiLaneStack@@（它要拿到每一行的最终高度）。此前这里还额外
+             * 算了一整份 @@fitMidiLaneHeights@@ —— 只为了问"有没有行"，等于每次渲染
+             * 都白跑一遍压缩算法。
              */}
-            {laneVisible && laneRows.length > 0 ? (
+            {laneVisible && laneSpecs.length > 0 ? (
                 <div className="relative shrink-0 bg-qt-window">
                     <MidiLaneStack
                         lanes={lanes}

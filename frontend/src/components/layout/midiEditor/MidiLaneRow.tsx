@@ -5,7 +5,7 @@
  *
  * ```text
  * ┌───────────────────────────────────────────────────────────────┐
- * │ 力度 ⌄                                                        │ ← 头部 18px
+ * │ 力度 ⌄                                                        │ ← 头部（MIDI_LANE_HEADER_PX，与工具条按钮同高）
  * ├───────┬───────────────────────────────────────────────────────┤
  * │ 127 ──┼───────────────────────────────────────────────────────│ ← 值轴 56px + 绘图区
  * │  64 ──┼───────────────────────────────────────────────────────│
@@ -35,7 +35,7 @@ import React from "react";
 
 import { AXIS_W } from "../pianoRoll/constants";
 import {
-    fitMidiLaneHeights,
+    fittedLaneHeight,
     updateMidiLane,
     type MidiLaneSpec,
 } from "../../../features/midiEditor/lanes";
@@ -65,7 +65,7 @@ export function MidiLaneRow({
     const ticks = lanes.viewportApi.timelineTicks;
 
     /**
-     * 提交一次行高：**先夹到当前预算，再存**。
+     * 提交一次行高：**先夹到当前预算，再存**（`fittedLaneHeight` 是唯一算法）。
      *
      * 【为什么不能直接存 320】拖动时手柄只受单行物理上限约束（那是刻意的：面板
      * 矮时也不该拒绝这一次拖动）。但存进去的如果是 320，渲染时又会被
@@ -74,12 +74,12 @@ export function MidiLaneRow({
      */
     const commitHeight = React.useCallback(
         (heightPx: number) => {
-            const fitted = fitMidiLaneHeights(
+            const fitted = fittedLaneHeight(
                 updateMidiLane(lanes.laneSpecs, spec.id, { heightPx }),
                 maxStackPx,
                 spec.id,
-            ).find((lane) => lane.id === spec.id);
-            lanes.setLaneHeight(spec.id, fitted?.heightPx ?? heightPx);
+            );
+            lanes.setLaneHeight(spec.id, fitted ?? heightPx);
         },
         [lanes, maxStackPx, spec.id],
     );

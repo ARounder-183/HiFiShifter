@@ -1952,7 +1952,7 @@ export const zhCN = {
     undo_history_save_by_default: "新建工程默认保存操作历史记录",
     history_op_initial: "初始化状态",
     history_op_import_media: "导入媒体",
-    history_op_add_clip: "新建音频块",
+    history_op_add_clip: "新建片段",
     history_op_remove_clip: "删除音频块",
     history_op_move_clip: "移动音频块",
     history_op_edit_clip: "编辑音频块",

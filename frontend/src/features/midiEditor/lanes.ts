@@ -300,6 +300,23 @@ export function midiLaneHeightBudget(panelHeightPx: number, chromePx: number): n
  *    被拖的那一条保持不动 —— "拖高时不拒绝这一次拖动，优先压缩其它行"；
  * 4. 其它行全到 `min` 仍超 ⇒ 连被拖的那一条一起压（面板实在太小）。
  */
+/**
+ * 一条行在预算内的**最终高度**。
+ *
+ * 【为什么需要它】"存进去的高度 = 屏幕上的高度"这条不变量有三处消费者（拖拽提交、
+ * 渲染、门禁）。三处各自写一遍 `fitMidiLaneHeights(...).find(...)` 就等于三份
+ * 算术：只要有一处忘了传 `pinnedId`，被拖的那一行就会在松手时**回弹**，而设置里
+ * 留下一个屏幕从未显示过的数。
+ */
+export function fittedLaneHeight(
+    lanes: readonly MidiLaneSpec[],
+    maxStackPx: number,
+    id: string,
+): number | null {
+    const fitted = fitMidiLaneHeights(lanes, maxStackPx, id).find((lane) => lane.id === id);
+    return fitted ? fitted.heightPx : null;
+}
+
 export function fitMidiLaneHeights(
     lanes: readonly MidiLaneSpec[],
     maxStackPx: number,

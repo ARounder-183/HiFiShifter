@@ -2728,7 +2728,9 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
          * 提交归行带管（它同时知道"这一行"与"整份行栈"）。
          */
         const row = stripSourceComments(midiSource("MidiLaneRow.tsx"));
-        expect(row).toContain("fitMidiLaneHeights(");
+        // 提交时的预算夹取走**唯一**算法（`fittedLaneHeight`），不再自己写一遍
+        // `fitMidiLaneHeights(...).find(...)`。
+        expect(row).toContain("fittedLaneHeight(");
         expect(row).toContain("maxStackPx");
     });
 

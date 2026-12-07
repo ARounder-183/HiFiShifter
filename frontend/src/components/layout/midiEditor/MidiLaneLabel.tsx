@@ -20,7 +20,7 @@
  *
  * 抓手曾经盖在**绘图区**顶边（`top: 0`），用户想点力度 127 的柱子，点到的是
  * "拖高"。现在它居中在**行带**顶边上，而绘图区从头部之下才开始 —— 两者之间永远
- * 隔着一条 18px 的头部，重叠在结构上不可能。
+ * 隔着一条头部（`MIDI_LANE_HEADER_PX`），重叠在结构上不可能。
  */
 import React from "react";
 import { ChevronDownIcon } from "@radix-ui/react-icons";
