@@ -1,20 +1,20 @@
 // @vitest-environment jsdom
 /**
- * **手势期间的可滚范围延长**（I101）。
+ * **文档宽 / 可滚上限 / 可见滚动条**三者的分离（I101）。
  *
- * 墙拆掉之后还剩一个**物理**约束：视口只能滚到 `canvasLengthSec`。把音符拖到右缘
- * 时，边缘自动滚屏会撞在这个上限上 —— 于是"能拖多远"仍然取决于**拖动前**的画布长度。
+ * 用户报告的"每一次拖拽都会让底部水平滚动条的总长度变化"，根因只有一个：
+ * 手势期间写的是**文档长度**。本文件钉住修复后的三条性质：
  *
- * 三条性质：
- * 1. `extendContentTo` 把可滚动的右界推到这一秒（**只增不减**）；
- * 2. 手势期间一次无关的 React 渲染**不会**把它收回去（内核写的是 max）；
- * 3. `releaseContentExtension` 交还给 React 侧的画布长度。
+ * 1. 扩展**只**推远可滚上限，`documentWidthPx` 一个像素都不动；
+ * 2. 滚动条的 thumb 长度在整个扩展期间完全相同；
+ * 3. 交还是两阶段的：文档真的变了才按新文档重算，没变则下一帧交还。
  */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { useMidiViewportState, type MidiEditorViewportApi } from "./useMidiViewportState";
+import { midiScrollbarGeometry } from "./midiScrollbar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -37,17 +37,18 @@ const WHEEL_BINDINGS = {
 };
 
 const ROOT_REF = { current: null } as React.RefObject<HTMLElement | null>;
-const LENGTH_SEC = 30;
 
 function Harness({
     onReady,
     tick,
+    lengthSec,
 }: {
     onReady: (api: MidiEditorViewportApi) => void;
     tick: number;
+    lengthSec: number;
 }) {
     const api = useMidiViewportState({
-        lengthSec: LENGTH_SEC,
+        lengthSec,
         primaryUnit: "seconds",
         secondaryUnit: "none",
         bpm: 120,
@@ -67,7 +68,7 @@ function Harness({
     onReady(api);
     // `tick` 只用来强制一次无关的 React 提交（模拟"拖动期间别的状态变了"）。
     return (
-        <div data-tick={tick}>
+        <div data-tick={tick} data-length={lengthSec}>
             <div ref={api.setScroller} style={{ width: 800, height: 400 }}>
                 <div ref={api.setSpacer} />
             </div>
@@ -91,58 +92,144 @@ afterEach(async () => {
     document.body.innerHTML = "";
 });
 
-async function mount(tick = 0): Promise<MidiEditorViewportApi> {
+async function mount(lengthSec = 30, tick = 0): Promise<MidiEditorViewportApi> {
     await act(async () => {
-        root.render(<Harness tick={tick} onReady={(next) => (api = next)} />);
+        root.render(<Harness tick={tick} lengthSec={lengthSec} onReady={(next) => (api = next)} />);
     });
     expect(api).not.toBeNull();
     return api!;
 }
 
-/** 内核此刻的右界（秒）：内容宽 ÷ 缩放。 */
-function contentLengthSec(target: MidiEditorViewportApi): number {
-    const frame = target.kernel.read();
-    return frame.contentWidthPx / frame.pxPerSec;
+async function rerender(lengthSec: number, tick: number): Promise<void> {
+    await act(async () => {
+        root.render(<Harness tick={tick} lengthSec={lengthSec} onReady={(next) => (api = next)} />);
+    });
+}
+
+/** 跑一帧 rAF（交还的兜底路径要它）。 */
+async function nextFrame(): Promise<void> {
+    await act(async () => {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    });
+}
+
+/** 内核此刻的**文档**宽（CSS px）。 */
+function documentWidthPx(target: MidiEditorViewportApi): number {
+    return target.kernel.read().documentWidthPx;
+}
+
+/** 内核此刻的**可滚上限**（CSS px）。 */
+function contentWidthPx(target: MidiEditorViewportApi): number {
+    return target.kernel.read().contentWidthPx;
 }
 
 describe("extendContentTo / releaseContentExtension", () => {
-    it("把可滚动的右界推到这一秒（只增不减）", async () => {
-        const viewport = await mount();
-        const before = contentLengthSec(viewport);
-        expect(before).toBeGreaterThanOrEqual(LENGTH_SEC - 1e-6);
+    it("扩展绝不缩短文档：指针在 2 秒处也不会把 30 秒的文档改成 4 秒", async () => {
+        const viewport = await mount(30);
+        const documentBefore = documentWidthPx(viewport);
+        expect(documentBefore).toBeGreaterThanOrEqual(30 * 64 - 1);
 
-        await act(async () => viewport.extendContentTo(before + 40));
-        const extended = contentLengthSec(viewport);
-        expect(extended).toBeGreaterThan(before + 39);
+        // 指针在 2 秒处 + 一小节（2 秒）= 4 秒：远小于文档。
+        await act(async () => viewport.extendContentTo(4));
 
-        // 往回收的请求被忽略（手势只会把边界推得更远）。
-        await act(async () => viewport.extendContentTo(before + 10));
-        expect(contentLengthSec(viewport)).toBeCloseTo(extended, 6);
+        expect(documentWidthPx(viewport)).toBe(documentBefore);
+        expect(contentWidthPx(viewport)).toBe(documentBefore);
+    });
+
+    it("扩展只推远可滚上限：documentWidthPx 不变，contentWidthPx 变大", async () => {
+        const viewport = await mount(30);
+        const documentBefore = documentWidthPx(viewport);
+
+        await act(async () => viewport.extendContentTo(40));
+
+        expect(documentWidthPx(viewport)).toBe(documentBefore);
+        expect(contentWidthPx(viewport)).toBeCloseTo(40 * 64, 0);
+        expect(contentWidthPx(viewport)).toBeGreaterThan(documentBefore);
+
+        // 往回收的请求被忽略（一次手势只会把边界推得更远）。
+        await act(async () => viewport.extendContentTo(35));
+        expect(contentWidthPx(viewport)).toBeCloseTo(40 * 64, 0);
+    });
+
+    it("滚动条的 thumb 长度在整个扩展期间完全相同", async () => {
+        const viewport = await mount(30);
+        const before = midiScrollbarGeometry(viewport.kernel.read(), "x");
+
+        await act(async () => viewport.extendContentTo(40));
+        const during = midiScrollbarGeometry(viewport.kernel.read(), "x");
+
+        expect(during.trackLengthPx).toBe(before.trackLengthPx);
+        expect(during.thumbLengthPx).toBe(before.thumbLengthPx);
+        expect(during.thumbStartPx).toBe(before.thumbStartPx);
     });
 
     it("手势期间一次无关的 React 渲染不会把它收回去", async () => {
-        const viewport = await mount();
+        const viewport = await mount(30);
         await act(async () => viewport.extendContentTo(400));
-        const extended = contentLengthSec(viewport);
-        expect(extended).toBeGreaterThan(300);
+        const extended = contentWidthPx(viewport);
+        expect(extended).toBeGreaterThan(300 * 64);
 
-        // 一次无关提交（内核的长度写入 effect 会重跑）。
-        await act(async () => {
-            root.render(<Harness tick={1} onReady={(next) => (api = next)} />);
-        });
-        expect(contentLengthSec(viewport)).toBeCloseTo(extended, 6);
+        // 一次无关提交（文档长度写入的 layout effect 会重跑）。
+        await rerender(30, 1);
+        expect(contentWidthPx(viewport)).toBeCloseTo(extended, 6);
+        expect(documentWidthPx(viewport)).toBeCloseTo(30 * 64, 6);
     });
 
-    it("release 之后交还给 React 侧的画布长度", async () => {
-        const viewport = await mount();
-        const before = contentLengthSec(viewport);
+    it("文档长度没变：下一帧交还，可滚上限回到文档", async () => {
+        const viewport = await mount(30);
+        const documentBefore = documentWidthPx(viewport);
         await act(async () => viewport.extendContentTo(400));
-        expect(contentLengthSec(viewport)).toBeGreaterThan(before);
+        expect(contentWidthPx(viewport)).toBeGreaterThan(documentBefore);
 
         await act(async () => viewport.releaseContentExtension());
-        expect(contentLengthSec(viewport)).toBeCloseTo(before, 6);
-        // 幂等：再 release 一次什么都不改。
+        await nextFrame();
+
+        expect(contentWidthPx(viewport)).toBeCloseTo(documentBefore, 6);
+        expect(documentWidthPx(viewport)).toBeCloseTo(documentBefore, 6);
+    });
+
+    it("文档长度真的变了：按**新**文档交还，不先缩回旧文档", async () => {
+        const viewport = await mount(30);
+        await act(async () => viewport.extendContentTo(40));
+        expect(contentWidthPx(viewport)).toBeGreaterThan(30 * 64);
+
         await act(async () => viewport.releaseContentExtension());
-        expect(contentLengthSec(viewport)).toBeCloseTo(before, 6);
+        // 同一次提交把文档改到 40 秒（内容被拖远了）。
+        await rerender(40, 1);
+
+        expect(documentWidthPx(viewport)).toBeCloseTo(40 * 64, 6);
+        expect(contentWidthPx(viewport)).toBeCloseTo(40 * 64, 6);
+
+        // 兜底 rAF 不再改变任何东西。
+        const settled = contentWidthPx(viewport);
+        await nextFrame();
+        expect(contentWidthPx(viewport)).toBeCloseTo(settled, 6);
+    });
+
+    it("release 是幂等的", async () => {
+        const viewport = await mount(30);
+        const documentBefore = documentWidthPx(viewport);
+        await act(async () => viewport.extendContentTo(400));
+
+        await act(async () => viewport.releaseContentExtension());
+        await nextFrame();
+        await act(async () => viewport.releaseContentExtension());
+        await nextFrame();
+
+        expect(contentWidthPx(viewport)).toBeCloseTo(documentBefore, 6);
+    });
+
+    it("交还之后仍能再扩展（第二次手势）", async () => {
+        const viewport = await mount(30);
+        const documentBefore = documentWidthPx(viewport);
+
+        await act(async () => viewport.extendContentTo(400));
+        await act(async () => viewport.releaseContentExtension());
+        await nextFrame();
+        expect(contentWidthPx(viewport)).toBeCloseTo(documentBefore, 6);
+
+        await act(async () => viewport.extendContentTo(40));
+        expect(contentWidthPx(viewport)).toBeGreaterThan(documentBefore);
+        expect(documentWidthPx(viewport)).toBeCloseTo(documentBefore, 6);
     });
 });

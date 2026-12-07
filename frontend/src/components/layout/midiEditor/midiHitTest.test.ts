@@ -26,6 +26,7 @@ function view(overrides: Partial<MidiViewport> = {}): MidiViewport {
         pxPerSec: 64,
         scrollLeftPx: 0,
         scrollTopPx: 0,
+        documentWidthPx: 512,
         contentWidthPx: 512,
         paddedContentWidthPx: 1312,
         rowHeightPx: MIDI_DEFAULT_ROW_HEIGHT_PX,

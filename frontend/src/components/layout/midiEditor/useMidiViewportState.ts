@@ -206,7 +206,12 @@ export interface MidiEditorViewportApi {
     readonly captureViewport: () => MidiEditorSessionViewport;
     readonly applyViewport: (state: MidiEditorSessionViewport) => void;
     /**
-     * 手势期间把可滚动的右界**临时**延到这一秒（只增不减）。
+     * 手势期间把**可滚上限**临时推到这一秒。
+     *
+     * 三条语义，缺一条就会回到用户报告的问题：
+     * 1. **只增不减**（同一次手势里往回拉无效）；
+     * 2. **绝不小于文档**（否则就是把文档改短，滚动条 thumb 当场变长）；
+     * 3. **只改可滚上限，不改文档宽**（滚动条几何一个像素都不动）。
      *
      * 【为什么是命令式】它每帧被调用一次，而调用它的地方（手势派发）已经在"不碰
      * React"的纪律里。走 state 就是每个 pointermove 一次全树重渲染 —— 而那正是
@@ -217,7 +222,12 @@ export interface MidiEditorViewportApi {
      * 于是"能拖多远"仍然取决于**拖动前**的画布长度。
      */
     readonly extendContentTo: (sec: number) => void;
-    /** 手势结束：交还给 React 侧的画布长度（下一次渲染会重写内核）。 */
+    /**
+     * 手势结束：**交还**临时可滚上限。
+     *
+     * 不是立刻缩回旧文档，而是登记"待交还"：这一次提交若真的改了内容长度，等新
+     * 长度写进内核后再交还；没改则下一帧交还。见实现处那段注释。
+     */
     readonly releaseContentExtension: () => void;
 }
 
@@ -418,41 +428,93 @@ export function useMidiViewportState(args: MidiViewportStateArgs): MidiEditorVie
     }, [kernel]);
 
     /*
-     * React 侧的画布长度（每渲染写入；与 `lengthRef` 同一做法）。
+     * React 侧的文档长度（每渲染写入；与 `lengthRef` 同一做法）。
      *
-     * `extensionRef` 是手势期间的**临时**延长（只增不减），手势结束归零。
+     * `extensionRef` 是手势期间的**临时可滚范围**（只增不减，且**绝不小于文档**），
+     * 手势结束交还。它写进内核的 `gestureScrollSec`，**不写 lengthSec** ——
+     * 写 lengthSec 就是"拖一下就把文档改短"，也就是用户报告的滚动条总长度乱变。
      */
     const lengthSecRef = React.useRef(lengthSec);
     lengthSecRef.current = lengthSec;
     const extensionRef = React.useRef(0);
+    /** 已登记"待交还"，等文档长度落地（或下一帧）再真正交还。 */
+    const releaseRef = React.useRef<{ readonly docAtRelease: number } | null>(null);
+    /** 交还的兜底 rAF（文档长度没变时，layout effect 不会跑）。 */
+    const releaseRafRef = React.useRef<number | null>(null);
+
+    const clearExtension = React.useCallback(() => {
+        extensionRef.current = 0;
+        releaseRef.current = null;
+        if (releaseRafRef.current != null) {
+            cancelAnimationFrame(releaseRafRef.current);
+            releaseRafRef.current = null;
+        }
+        kernelRef.current?.setGestureScrollExtentSec(0);
+    }, []);
 
     const extendContentTo = React.useCallback((sec: number) => {
-        const next = Math.max(extensionRef.current, Number.isFinite(sec) ? sec : 0);
-        if (!(next > extensionRef.current)) return;
-        extensionRef.current = next;
-        kernelRef.current?.setLengthSec(next);
+        if (!Number.isFinite(sec)) return;
+        const documentSec = lengthSecRef.current;
+        /*
+         * 【关键】目标不能小于文档。
+         *
+         * 旧实现只和 `extensionRef` 比，于是"在 2 秒处按下并拖动"会把 30 秒的文档
+         * 临时改成 4 秒 —— 滚动条的 thumb 立刻按短文档重算，用户看到的是
+         * "每次拖拽，总长度都在变"。这里只允许**推远**可滚上限。
+         */
+        const target = Math.max(extensionRef.current, sec);
+        if (!(target > documentSec) || !(target > extensionRef.current)) return;
+        releaseRef.current = null;
+        if (releaseRafRef.current != null) {
+            cancelAnimationFrame(releaseRafRef.current);
+            releaseRafRef.current = null;
+        }
+        extensionRef.current = target;
+        kernelRef.current?.setGestureScrollExtentSec(target);
     }, []);
 
     const releaseContentExtension = React.useCallback(() => {
         if (extensionRef.current === 0) return;
-        extensionRef.current = 0;
-        kernelRef.current?.setLengthSec(lengthSecRef.current);
-    }, []);
-
-    // 内容宽度变化（换片段 / 改长度）。
-    React.useEffect(() => {
         /*
-         * 【为什么要取 max】手势可能已经把内核的右界临时延长了；一次无关的 React
-         * 渲染若把内核写回旧的 `lengthSec`，刚长出来的可滚范围会当场缩回去 ——
-         * 用户会看到"拖到一半画面不跟着走了"。
+         * 不在这里立刻把内核缩回 `lengthSecRef.current`。
+         *
+         * 原因：`commitOps` 刚刚把新的内容长度排进 React，而这一次提交可能改变
+         * `lengthSec`。此刻缩回**旧**文档，会先看到一次"缩回旧长度"，下一帧再长到
+         * 新长度 —— 那就是"松手时滚动条又跳一下"。
+         *
+         * 于是只登记"待交还"：文档长度真的变了 ⇒ 下面的 layout effect 当场交还；
+         * 没变（取消 / 无 op / 框选 / Alt+点击空）⇒ 下一帧兜底交还。
          */
-        kernel.setLengthSec(Math.max(lengthSec, extensionRef.current));
-    }, [kernel, lengthSec]);
+        releaseRef.current = { docAtRelease: lengthSecRef.current };
+        if (releaseRafRef.current != null) cancelAnimationFrame(releaseRafRef.current);
+        releaseRafRef.current = requestAnimationFrame(() => {
+            releaseRafRef.current = null;
+            if (releaseRef.current == null) return;
+            clearExtension();
+        });
+    }, [clearExtension]);
+
+    /*
+     * 文档长度落地：写进内核，并在"这一次提交真的改了文档"时交还扩展。
+     *
+     * 交还必须发生在**新**长度已经写进内核之后，否则会先画一帧"旧文档 + 旧滚动条"。
+     */
+    React.useLayoutEffect(() => {
+        kernel.setLengthSec(lengthSec);
+        const release = releaseRef.current;
+        if (release == null) return;
+        if (Math.abs(lengthSec - release.docAtRelease) > 1e-9) clearExtension();
+    }, [clearExtension, kernel, lengthSec]);
 
     // 卸载：临时延长必须消失（否则它只活在这个内核里，没有意义也不该留）。
     React.useEffect(
         () => () => {
             extensionRef.current = 0;
+            releaseRef.current = null;
+            if (releaseRafRef.current != null) {
+                cancelAnimationFrame(releaseRafRef.current);
+                releaseRafRef.current = null;
+            }
         },
         [],
     );
@@ -862,20 +924,25 @@ export function useMidiViewportState(args: MidiViewportStateArgs): MidiEditorVie
         ],
     );
 
-    const viewport = React.useMemo<MidiViewport>(
-        () => ({
+    const viewport = React.useMemo<MidiViewport>(() => {
+        const range = midiScrollRange(viewState.pxPerSec, lengthSec, size.w);
+        return {
             pxPerSec: viewState.pxPerSec,
             scrollLeftPx: viewState.scrollLeftAnchorPx,
             scrollTopPx: viewState.scrollTopAnchorPx,
-            contentWidthPx: midiScrollRange(viewState.pxPerSec, lengthSec, size.w).maxScrollLeft,
-            paddedContentWidthPx: midiScrollRange(viewState.pxPerSec, lengthSec, size.w)
-                .paddedContentWidth,
+            /*
+             * React 侧的这份视口只服务**文档级**几何（网格可见范围、滚动条 thumb、
+             * 标尺）。手势的临时扩展是内核的私有事实，不经过 React —— 否则每个
+             * pointermove 都要重渲染整块面板。
+             */
+            documentWidthPx: range.maxScrollLeft,
+            contentWidthPx: range.maxScrollLeft,
+            paddedContentWidthPx: range.paddedContentWidth,
             rowHeightPx: viewState.rowHeightPx,
             viewportWidthPx: Math.max(1, size.w),
             viewportHeightPx: Math.max(1, size.h),
-        }),
-        [viewState, lengthSec, size.h, size.w],
-    );
+        };
+    }, [viewState, lengthSec, size.h, size.w]);
 
     return {
         kernel,

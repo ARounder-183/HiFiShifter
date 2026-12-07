@@ -17,11 +17,20 @@
  *
  * | 轴 | 内容尺寸 | 滚动上限 |
  * |---|---|---|
- * | x | `scrollbarContentSizePx(内容宽, 视口宽)` | 内容宽（= 片段长 × 缩放） |
+ * | x | `scrollbarContentSizePx(文档宽, 视口宽)` | 文档宽（= 片段内容长 × 缩放） |
  * | y | 128 行 × 行高 | 内容高 − 视口高 |
  *
  * x 轴的内容尺寸**不是**裸内容宽：`scrollbarContentSizePx` 的口径是"上限 + 视口"，
  * 与原生 `scrollWidth` 一致。这一条与轨道时间轴、参数编辑器逐字相同。
+ *
+ * # x 轴读的是**文档宽**，不是可滚上限
+ *
+ * 手势期间内核会把可滚上限（`contentWidthPx`）临时推远，好让边缘自动滚屏真的能
+ * 继续走。滚动条若读那个数，thumb 长度就会随每一次拖动变化 —— 用户看到的正是
+ * "拖一下，底部总长度就变了"。**文档是文档，手势是手势**：thumb 只画文档。
+ *
+ * 越界时 `computeScrollbar` 会把 `scrollPx` 夹到上限，thumb 自然贴住轨道末端，
+ * 不需要在这里再夹一次。
  */
 import {
     computeScrollbar,
@@ -33,7 +42,7 @@ import { contentHeightPx, maxScrollTopPx, type MidiViewport } from "./midiViewpo
 /** 某一轴的滚动条几何。 */
 export function midiScrollbarGeometry(view: MidiViewport, axis: "x" | "y"): ScrollbarGeometry {
     if (axis === "x") {
-        const max = Math.max(0, view.contentWidthPx);
+        const max = Math.max(0, view.documentWidthPx);
         return computeScrollbar({
             contentSizePx: scrollbarContentSizePx(max, view.viewportWidthPx),
             viewportSizePx: view.viewportWidthPx,

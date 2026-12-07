@@ -19,6 +19,7 @@ const VIEW = {
     topPitch: 96,
     viewportWidthPx: 900,
     viewportHeightPx: 500,
+    documentWidthPx: 4000,
     contentWidthPx: 4000,
     paddedContentWidthPx: 4900,
 } as unknown as MidiViewport;

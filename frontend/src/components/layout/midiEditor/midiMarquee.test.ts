@@ -30,6 +30,7 @@ function view(scrollLeftPx: number, rowHeightPx = MIDI_DEFAULT_ROW_HEIGHT_PX): M
         pxPerSec: MIDI_DEFAULT_PX_PER_SEC,
         scrollLeftPx,
         scrollTopPx: 0,
+        documentWidthPx: 1000,
         contentWidthPx: 1000,
         paddedContentWidthPx: 1400,
         rowHeightPx,

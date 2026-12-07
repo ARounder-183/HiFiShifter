@@ -112,6 +112,7 @@ describe("水平缩放锚点：指针 / 播放头（与时间轴同一套）", (
         pxPerSec: 64,
         scrollLeftPx: 0,
         scrollTopPx: 0,
+        documentWidthPx: 4096,
         contentWidthPx: 4096,
         paddedContentWidthPx: 4896,
         rowHeightPx: 12,

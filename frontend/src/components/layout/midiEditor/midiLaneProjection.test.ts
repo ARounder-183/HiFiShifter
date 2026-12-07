@@ -24,6 +24,7 @@ function view(): MidiViewport {
         pxPerSec,
         scrollLeftPx: 0,
         scrollTopPx: 0,
+        documentWidthPx: contentWidthPx,
         contentWidthPx,
         paddedContentWidthPx: contentWidthPx + 400,
         rowHeightPx: 12,

@@ -37,6 +37,7 @@ function view(): MidiViewport {
         pxPerSec: MIDI_DEFAULT_PX_PER_SEC,
         scrollLeftPx: 0,
         scrollTopPx: 0,
+        documentWidthPx: 1000,
         contentWidthPx: 1000,
         paddedContentWidthPx: 1400,
         rowHeightPx: ROW,

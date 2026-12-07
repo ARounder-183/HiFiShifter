@@ -10,7 +10,10 @@ import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
 import {
     MIDI_DEFAULT_ROW_HEIGHT_PX,
     MIDI_PITCH_COUNT,
+    applyCommitToView,
     clampPxPerSec,
+    clampScrollLeftToPx,
+    planScrollTo,
     clampRowHeightPx,
     clampScrollTopPx,
     contentHeightPx,
@@ -38,6 +41,7 @@ function view(overrides: Partial<MidiViewport> = {}): MidiViewport {
         pxPerSec: 64,
         scrollLeftPx: 0,
         scrollTopPx: 0,
+        documentWidthPx: 512,
         contentWidthPx: 512,
         paddedContentWidthPx: 1312,
         rowHeightPx: MIDI_DEFAULT_ROW_HEIGHT_PX,
@@ -247,5 +251,103 @@ describe("缩放与派生值", () => {
         // 内容外层宽 = 内容宽 + 视口宽（spacer / 滚动条口径）。
         expect(narrow.paddedContentWidth).toBe(928);
         expect(wide.paddedContentWidth).toBe(3360);
+    });
+});
+
+describe("文档宽与可滚上限是两件事", () => {
+    it("clampScrollLeftToPx 夹在一个**已知**上限内，不重算长度", () => {
+        expect(clampScrollLeftToPx(2560, 9999)).toBe(2560);
+        expect(clampScrollLeftToPx(2560, -5)).toBe(0);
+        expect(clampScrollLeftToPx(2560, Number.NaN)).toBe(0);
+        // 非法上限退化成 0，而不是 NaN 传播出去。
+        expect(clampScrollLeftToPx(Number.NaN, 100)).toBe(0);
+    });
+
+    it("planScrollTo 读 view.contentWidthPx，不按 lengthSec 重算", () => {
+        /*
+         * 手势期间 contentWidthPx 比文档更远。若这里按 lengthSec 重算，
+         * 边缘自动滚屏永远撞在"拖动之前"的文档末端 —— 扩展只改了滚动条几何，
+         * 没真正放开可滚范围。
+         */
+        const view = {
+            pxPerSec: 64,
+            scrollLeftPx: 0,
+            scrollTopPx: 0,
+            documentWidthPx: 1920, // 30s
+            contentWidthPx: 2560, // 手势把上限推到 40s
+            paddedContentWidthPx: 3360,
+            rowHeightPx: MIDI_DEFAULT_ROW_HEIGHT_PX,
+            viewportWidthPx: 800,
+            viewportHeightPx: 400,
+        } satisfies MidiViewport;
+
+        // lengthSec 是文档长度：它**不参与**这次夹取。
+        expect(planScrollTo({ view, lengthSec: 30 }, 2560, 0).scrollLeftPx).toBe(2560);
+        expect(planScrollTo({ view, lengthSec: 30 }, 9999, 0).scrollLeftPx).toBe(2560);
+        expect(planScrollTo({ view, lengthSec: 30 }, -10, 0).scrollLeftPx).toBe(0);
+    });
+
+    it("文档内的滚动与扩展后的滚动都落在同一个夹取公式上", () => {
+        const view = {
+            pxPerSec: 64,
+            scrollLeftPx: 0,
+            scrollTopPx: 0,
+            documentWidthPx: 1920,
+            contentWidthPx: 1920,
+            paddedContentWidthPx: 2720,
+            rowHeightPx: MIDI_DEFAULT_ROW_HEIGHT_PX,
+            viewportWidthPx: 800,
+            viewportHeightPx: 400,
+        } satisfies MidiViewport;
+        // 没有扩展时，上限就是文档宽。
+        expect(planScrollTo({ view, lengthSec: 30 }, 5000, 0).scrollLeftPx).toBe(1920);
+    });
+
+    it("applyCommitToView 同时算文档宽与可滚上限，并保留手势扩展", () => {
+        const view = {
+            pxPerSec: 64,
+            scrollLeftPx: 0,
+            scrollTopPx: 0,
+            documentWidthPx: 1920,
+            contentWidthPx: 2560, // 40s：手势推远的
+            paddedContentWidthPx: 3360,
+            rowHeightPx: MIDI_DEFAULT_ROW_HEIGHT_PX,
+            viewportWidthPx: 800,
+            viewportHeightPx: 400,
+        } satisfies MidiViewport;
+
+        const next = applyCommitToView(
+            view,
+            { pxPerSec: 128, scrollLeftPx: 0, scrollTopPx: 0, reason: "zoom" },
+            30,
+        );
+
+        // 文档宽按新缩放重算（30s × 128）。
+        expect(next.documentWidthPx).toBe(3840);
+        // 手势多出来的那 10 秒按同一个比例换算（10s × 128）。
+        expect(next.contentWidthPx).toBeCloseTo(5120, 0);
+        expect(next.paddedContentWidthPx).toBeCloseTo(5120 + 800, 0);
+    });
+
+    it("没有手势扩展时 applyCommitToView 的两个宽度相等", () => {
+        const view = {
+            pxPerSec: 64,
+            scrollLeftPx: 0,
+            scrollTopPx: 0,
+            documentWidthPx: 1920,
+            contentWidthPx: 1920,
+            paddedContentWidthPx: 2720,
+            rowHeightPx: MIDI_DEFAULT_ROW_HEIGHT_PX,
+            viewportWidthPx: 800,
+            viewportHeightPx: 400,
+        } satisfies MidiViewport;
+        const next = applyCommitToView(
+            view,
+            { scrollLeftPx: 100, scrollTopPx: 0, reason: "scroll" },
+            30,
+        );
+        expect(next.documentWidthPx).toBe(1920);
+        expect(next.contentWidthPx).toBe(1920);
+        expect(next.scrollLeftPx).toBe(100);
     });
 });

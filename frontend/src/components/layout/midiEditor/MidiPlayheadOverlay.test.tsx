@@ -65,6 +65,7 @@ const VIEW: MidiViewport = {
     pxPerSec: 100,
     scrollLeftPx: 0,
     scrollTopPx: 0,
+    documentWidthPx: 4000,
     contentWidthPx: 4000,
     paddedContentWidthPx: 4400,
     viewportWidthPx: 400,

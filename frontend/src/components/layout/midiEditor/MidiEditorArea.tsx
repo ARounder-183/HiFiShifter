@@ -273,8 +273,14 @@ export function MidiEditorArea({
                     getGeometry: () => midiScrollbarGeometry(kernel.read(), "x"),
                     getScroll: () => kernel.read().scrollLeftPx,
                     getViewportSize: () => kernel.read().viewportWidthPx,
-                    // 水平滚动上限**就是**内容宽（共享口径，见 midiScrollRange）。
-                    getMaxScroll: () => kernel.read().contentWidthPx,
+                    /*
+                     * 水平滚动上限 = **文档宽**（不是可滚上限）。
+                     *
+                     * 手势期间可滚上限会比文档更远（见 extendContentTo）；若这里读它，
+                     * 拖拽 thumb 的换算比例会在手势中变化 —— 同一个像素位移对应不同
+                     * 的秒数，拖起来"忽快忽慢"。
+                     */
+                    getMaxScroll: () => kernel.read().documentWidthPx,
                     setScroll: (next) =>
                         kernel.commit({
                             scrollLeftPx: next,
@@ -617,7 +623,7 @@ export function MidiEditorArea({
                                 <div className="relative h-full w-full">
                                     <BackgroundGrid
                                         layerRef={gridLayerRef}
-                                        contentWidth={viewportApi.viewport.contentWidthPx}
+                                        contentWidth={viewportApi.viewport.documentWidthPx}
                                         contentHeight={Math.max(1, viewportApi.canvasHeightPx)}
                                         viewportWidth={Math.max(1, viewportApi.canvasWidthPx)}
                                         /*

@@ -79,7 +79,22 @@ export interface MidiViewport {
     /** 内容坐标的竖直滚动量（= 原生 scrollTop）。 */
     readonly scrollTopPx: number;
     /**
-     * **内容宽**（= 片段长度 × 缩放）。它同时就是**水平滚动上限** ——
+     * **文档宽**（= 片段内容长度 × 缩放）。
+     *
+     * 它是"这份文档有多长"的**唯一**答案：自绘水平滚动条的 thumb 长度、文档边界、
+     * Home/End、网格的可见范围全部读它。
+     *
+     * 【为什么必须与 `contentWidthPx` 分开】手势期间可滚上限会被临时推远
+     * （见 `MidiEditorViewportApi.extendContentTo`）。只要滚动条读的是"可滚上限"，
+     * 每一次拖动都会让 thumb 长度跟着手势变 —— 用户看到的是"拖一下，总长度就变了"。
+     */
+    readonly documentWidthPx: number;
+    /**
+     * **可滚上限**（CSS px）。
+     *
+     * 平时等于 `documentWidthPx`；手势期间可以**大于**它（边缘自动滚屏需要把右界
+     * 推到指针所在的那一秒之外）。它回答的是"能滚多远"，不是"文档有多长"。
+     *
      * 与轨道时间轴、参数编辑器同一口径（见 `midiScrollRange`）。
      */
     readonly contentWidthPx: number;
@@ -493,15 +508,35 @@ export function maxScrollLeftPx(
     return midiScrollRange(pxPerSec, lengthSec, viewportWidthPx).maxScrollLeft;
 }
 
-/** 把水平位置夹进目标缩放下的合法范围。 */
+/**
+ * 把水平位置夹进**一个已知的可滚上限**。
+ *
+ * 【为什么这个重载是承重的】运行时的上限是 `view.contentWidthPx`（手势期间可能比
+ * 文档更远），而"按长度重算一遍上限"的旧写法永远只能得到文档宽度 —— 于是边缘自动
+ * 滚屏被死死钉在拖动**之前**的文档末端，扩展形同虚设。
+ */
+export function clampScrollLeftToPx(maxScrollLeft: number, value: number): number {
+    if (!Number.isFinite(value)) return 0;
+    const max = Number.isFinite(maxScrollLeft) ? Math.max(0, maxScrollLeft) : 0;
+    return Math.max(0, Math.min(max, value));
+}
+
+/**
+ * 把水平位置夹进**文档**给出的合法范围（不含手势扩展）。
+ *
+ * 只用于"这次写入本身就代表文档"的路径（缩放到范围）。运行时的滚动一律走
+ * `clampScrollLeftToPx(view.contentWidthPx, …)`。
+ */
 export function clampScrollLeftPx(
     pxPerSec: number,
     lengthSec: number,
     viewportWidthPx: number,
     value: number,
 ): number {
-    if (!Number.isFinite(value)) return 0;
-    return Math.max(0, Math.min(maxScrollLeftPx(pxPerSec, lengthSec, viewportWidthPx), value));
+    return clampScrollLeftToPx(
+        maxScrollLeftPx(pxPerSec, lengthSec, viewportWidthPx),
+        value,
+    );
 }
 
 /** 缩放锚点的两种策略（与轨道时间轴 / 参数编辑器同一套开关）。 */
@@ -584,15 +619,21 @@ export function planZoomVertical(
     };
 }
 
-/** 绝对滚动（纯位置，不碰缩放）。 */
+/**
+ * 绝对滚动（纯位置，不碰缩放）。
+ *
+ * 【上限读 `view.contentWidthPx`，不按长度重算】它是**当前**可滚上限：平时等于
+ * 文档宽，手势期间是手势推远后的值。按 `lengthSec` 重算会让边缘自动滚屏永远撞在
+ * "拖动之前"的文档末端 —— 扩展只改了滚动条几何，没真正放开可滚范围。
+ */
 export function planScrollTo(
     input: MidiViewportPlanInput,
     leftPx: number,
     topPx: number,
 ): MidiViewportCommit {
-    const { view, lengthSec } = input;
+    const { view } = input;
     return {
-        scrollLeftPx: clampScrollLeftPx(view.pxPerSec, lengthSec, view.viewportWidthPx, leftPx),
+        scrollLeftPx: clampScrollLeftToPx(view.contentWidthPx, leftPx),
         scrollTopPx: clampScrollTopPx(view, topPx),
         reason: "scroll",
     };
@@ -653,20 +694,24 @@ export function applyCommitToView(
         midiMinPxPerSec(lengthSec, view.viewportWidthPx),
     );
     const rowHeightPx = clampRowHeightPx(commit.rowHeightPx ?? view.rowHeightPx);
+    const documentWidthPx = midiContentWidthPx(pxPerSec, lengthSec);
+    /*
+     * 手势期间可滚上限比文档更远。缩放事务既不该把它抹掉（那会让拖动中的边缘滚屏
+     * 撞回旧文档末端），也不能原样搬运 —— 它是像素量，换缩放要按比例换算。
+     */
+    const ratio = pxPerSec / Math.max(1e-9, view.pxPerSec);
+    const gestureExtraPx = Math.max(0, view.contentWidthPx - view.documentWidthPx) * ratio;
+    const contentWidthPx = documentWidthPx + gestureExtraPx;
+    const viewportWidthPx = view.viewportWidthPx;
     return {
         pxPerSec,
         rowHeightPx,
-        scrollLeftPx: clampScrollLeftPx(
-            pxPerSec,
-            lengthSec,
-            view.viewportWidthPx,
-            commit.scrollLeftPx,
-        ),
+        scrollLeftPx: clampScrollLeftToPx(contentWidthPx, commit.scrollLeftPx),
         scrollTopPx: clampScrollTopPx({ ...view, rowHeightPx }, commit.scrollTopPx),
-        contentWidthPx: midiContentWidthPx(pxPerSec, lengthSec),
-        paddedContentWidthPx: midiScrollRange(pxPerSec, lengthSec, view.viewportWidthPx)
-            .paddedContentWidth,
-        viewportWidthPx: view.viewportWidthPx,
+        documentWidthPx,
+        contentWidthPx,
+        paddedContentWidthPx: contentWidthPx + Math.max(1, viewportWidthPx),
+        viewportWidthPx,
         viewportHeightPx: view.viewportHeightPx,
     };
 }

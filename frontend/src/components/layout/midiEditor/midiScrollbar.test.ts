@@ -16,11 +16,13 @@ import { MIDI_DEFAULT_ROW_HEIGHT_PX, midiScrollRange, type MidiViewport } from "
 
 function view(overrides: Partial<MidiViewport> = {}): MidiViewport {
     const contentWidthPx = overrides.contentWidthPx ?? 800;
+    const documentWidthPx = overrides.documentWidthPx ?? contentWidthPx;
     const viewportWidthPx = overrides.viewportWidthPx ?? 800;
     return {
         pxPerSec: 64,
         scrollLeftPx: 0,
         scrollTopPx: 0,
+        documentWidthPx,
         contentWidthPx,
         paddedContentWidthPx: contentWidthPx + viewportWidthPx,
         rowHeightPx: MIDI_DEFAULT_ROW_HEIGHT_PX,
@@ -64,6 +66,47 @@ describe("midiScrollbarGeometry —— 水平", () => {
             );
             expect(geometry.trackLengthPx).toBe(800);
         }
+    });
+
+    /*
+     * 【核心回归】手势期间内核把可滚上限推远（好让边缘自动滚屏真的能继续走）。
+     * 滚动条若读那个数，thumb 长度就会随每一次拖动变化 —— 用户看到的正是
+     * "拖一下，底部总长度就变了"。它必须只画**文档**。
+     */
+    it("可滚上限被手势推远时，thumb 长度与起点完全不变", () => {
+        const documentWidthPx = 1920; // 30s × 64px/s
+        const atRest = view({ documentWidthPx, contentWidthPx: documentWidthPx });
+        const extended = view({ documentWidthPx, contentWidthPx: 40 * 64 });
+
+        const before = midiScrollbarGeometry(atRest, "x");
+        const during = midiScrollbarGeometry(extended, "x");
+
+        expect(during.trackLengthPx).toBe(before.trackLengthPx);
+        expect(during.thumbLengthPx).toBe(before.thumbLengthPx);
+        expect(during.thumbStartPx).toBe(before.thumbStartPx);
+        expect(during.scrollable).toBe(before.scrollable);
+    });
+
+    it("滚动位置越过文档末端时，thumb 贴住轨道末端（不画到轨道外）", () => {
+        const documentWidthPx = 1920;
+        const geometry = midiScrollbarGeometry(
+            view({ documentWidthPx, contentWidthPx: 2560, scrollLeftPx: 2560 }),
+            "x",
+        );
+        expect(geometry.thumbStartPx + geometry.thumbLengthPx).toBeCloseTo(800, 6);
+        expect(geometry.thumbStartPx).toBeGreaterThanOrEqual(0);
+    });
+
+    it("documentWidthPx 而不是 contentWidthPx 决定可滚性", () => {
+        // 文档比视口窄 ⇒ 内容尺寸 = 文档 + 视口；若误读 contentWidthPx（更远），
+        // thumb 会莫名其妙变短。
+        const narrowDoc = view({ documentWidthPx: 100, contentWidthPx: 4000 });
+        const geometry = midiScrollbarGeometry(narrowDoc, "x");
+        const docOnly = midiScrollbarGeometry(
+            view({ documentWidthPx: 100, contentWidthPx: 100 }),
+            "x",
+        );
+        expect(geometry.thumbLengthPx).toBe(docOnly.thumbLengthPx);
     });
 });
 

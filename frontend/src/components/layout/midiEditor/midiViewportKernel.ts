@@ -41,10 +41,10 @@ import { quantizeTickAnchor } from "../timeline/runtime/tickAxis";
 import {
     clampPxPerSec,
     clampRowHeightPx,
-    clampScrollLeftPx,
+    clampScrollLeftToPx,
     clampScrollTopPx,
     contentHeightPx,
-    maxScrollLeftPx,
+    midiContentWidthPx,
     midiMinPxPerSec,
     midiScrollRange,
     MIDI_DEFAULT_PX_PER_SEC,
@@ -110,6 +110,16 @@ export interface MidiViewportKernel {
     read(): MidiFrame;
     /** 片段长度（秒）：内容宽度由它派生。 */
     setLengthSec(lengthSec: number): void;
+    /**
+     * **手势期间**的临时可滚范围（秒）。0 = 没有扩展。
+     *
+     * 它只推远**可滚上限**（`contentWidthPx`），绝不改 `documentWidthPx` ——
+     * 于是滚动条的 thumb 长度在整个拖动过程中一个像素都不动。
+     *
+     * 【为什么是内核方法而不是 React state】它每帧被手势派发调用一次，而调用它的
+     * 地方已经在"不碰 React"的纪律里。走 state 就是每个 pointermove 一次全树重渲染。
+     */
+    setGestureScrollExtentSec(sec: number): void;
     /** 视口尺寸（CSS px）：由**滚动容器**量测，不由画布量。 */
     setSize(widthPx: number, heightPx: number): void;
     /**
@@ -181,6 +191,13 @@ export function createMidiViewportKernel(args: {
      * 存音高之后，"面板变高"只是多看见几行，上缘一个像素都不动。
      */
     let topPitch = topPitchOf({ scrollTopPx, rowHeightPx });
+    /**
+     * **手势期间**的临时可滚范围（秒）。0 = 没有扩展。
+     *
+     * 【为什么它与 lengthSec 分开】`lengthSec` 是**文档**：它一变，滚动条的 thumb
+     * 长度就变。手势只是想把"能滚多远"临时推远，不该让用户看到总长度在拖动时抖动。
+     */
+    let gestureScrollSec = 0;
     let widthPx = 1;
     let heightPx = 1;
     let frameId = 0;
@@ -210,11 +227,16 @@ export function createMidiViewportKernel(args: {
     }
 
     const viewportOf = (): MidiViewport => {
-        const range = midiScrollRange(pxPerSec, lengthSec, widthPx);
+        // 文档宽只由长度决定：手势永远改不到它。
+        const documentWidthPx = midiContentWidthPx(pxPerSec, lengthSec);
+        // 可滚上限由 max(文档长度, 手势扩展) 决定。
+        const effectiveLengthSec = Math.max(lengthSec, gestureScrollSec);
+        const range = midiScrollRange(pxPerSec, effectiveLengthSec, widthPx);
         return {
             pxPerSec,
             scrollLeftPx,
             scrollTopPx,
+            documentWidthPx,
             contentWidthPx: range.maxScrollLeft,
             paddedContentWidthPx: range.paddedContentWidth,
             rowHeightPx,
@@ -316,7 +338,8 @@ export function createMidiViewportKernel(args: {
      */
     const writePosition = (left: number, top: number) => {
         const view = viewportOf();
-        const nextLeft = clampScrollLeftPx(pxPerSec, lengthSec, view.viewportWidthPx, left);
+        // 上限读**当前**可滚范围（手势期间可能比文档更远）。
+        const nextLeft = clampScrollLeftToPx(view.contentWidthPx, left);
         const nextTop = clampScrollTopPx(view, top);
         if (scroller) {
             if (Math.abs(scroller.scrollLeft - nextLeft) >= 0.5) scroller.scrollLeft = nextLeft;
@@ -394,7 +417,22 @@ export function createMidiViewportKernel(args: {
         setLengthSec(next) {
             lengthSec = Number.isFinite(next) && next > 0 ? next : 1;
             writeContentBox();
-            const maxLeft = maxScrollLeftPx(pxPerSec, lengthSec, widthPx);
+            const maxLeft = viewportOf().contentWidthPx;
+            if (scrollLeftPx > maxLeft) {
+                commit({ scrollLeftPx: maxLeft, scrollTopPx, reason: "resize" });
+                return;
+            }
+            notify();
+            requestFrame();
+        },
+
+        setGestureScrollExtentSec(sec) {
+            const next = Number.isFinite(sec) && sec > 0 ? sec : 0;
+            if (next === gestureScrollSec) return;
+            gestureScrollSec = next;
+            // 可滚范围变了 ⇒ 内容盒（spacer）必须跟着变，否则原生滚动范围挡在前面。
+            writeContentBox();
+            const maxLeft = viewportOf().contentWidthPx;
             if (scrollLeftPx > maxLeft) {
                 commit({ scrollLeftPx: maxLeft, scrollTopPx, reason: "resize" });
                 return;
@@ -410,7 +448,7 @@ export function createMidiViewportKernel(args: {
             widthPx = w;
             heightPx = h;
             writeContentBox();
-            const maxLeft = maxScrollLeftPx(pxPerSec, lengthSec, widthPx);
+            const maxLeft = viewportOf().contentWidthPx;
             /*
              * 【高度变化只改"看见多少"，不改"上缘在哪"】按 `topPitch` 重算 scrollTop：
              * 面板变高 ⇒ 下面多露出几行；变矮 ⇒ 少露几行。上缘音高一个像素都不动。
