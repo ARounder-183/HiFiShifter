@@ -417,6 +417,8 @@ export function MidiEditorKeys({
         };
         const onKeyDown = (event: KeyboardEvent) => {
             if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+                // 键盘接管：这时才点亮"停在哪一行"（见 onPointerDown 的说明）。
+                keyboardFocusRef.current = true;
                 const delta = event.key === "ArrowUp" ? 1 : -1;
                 focusedPitchRef.current = Math.max(
                     0,
@@ -429,6 +431,7 @@ export function MidiEditorKeys({
                 return;
             }
             if (event.key === "Enter" || event.key === " ") {
+                keyboardFocusRef.current = true;
                 audition.stopAll();
                 audition.start(focusedPitchRef.current, 100, null);
                 announce();
@@ -441,20 +444,28 @@ export function MidiEditorKeys({
             repaint();
         };
         /*
-         * 焦点进出只改一条带子：写 ref + 重绘一次，不进 React 渲染路径。
-         * 与 `:focus-visible` 的焦点环互补 —— 环说"这一列有焦点"，带子说"哪一行"。
+         * **焦点属于键盘，不属于鼠标。**
+         *
+         * 那条带子的语义是"↑/↓ 现在停在哪一行"。它此前挂在 `focus` 上 ——
+         * 而 Chromium 在 `mousedown` 时就会给可聚焦元素发 focus，于是**点一下
+         * 琴键**（只是想听个音）也会在 128 行里留下一条高亮带，而且它不会自己消失。
+         *
+         * 现在只有真的用键盘时才点亮：方向键 / Enter 里置 true，指针一按下就置
+         * false。"这一列有焦点"由 `:focus-visible` 的焦点环回答（鼠标点击不会
+         * 触发它），两者分工不重叠。
          */
-        const onFocus = () => {
-            keyboardFocusRef.current = true;
+        const onPointerDown = () => {
+            if (!keyboardFocusRef.current) return;
+            keyboardFocusRef.current = false;
             repaint();
         };
         canvas.addEventListener("keydown", onKeyDown);
-        canvas.addEventListener("focus", onFocus);
         canvas.addEventListener("blur", onBlur);
+        canvas.addEventListener("pointerdown", onPointerDown);
         return () => {
             canvas.removeEventListener("keydown", onKeyDown);
-            canvas.removeEventListener("focus", onFocus);
             canvas.removeEventListener("blur", onBlur);
+            canvas.removeEventListener("pointerdown", onPointerDown);
         };
     }, [audition, canvasRef, readout, readViewport, repaint]);
 
