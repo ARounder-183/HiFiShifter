@@ -2768,6 +2768,15 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         expect(keys.size).toBeGreaterThan(10);
         const offenders = [...keys].filter((key) => /[；。]/.test(ZH[key] ?? ""));
         expect(offenders, "tooltip 里出现了整句解释").toEqual([]);
+        /*
+         * 第二刀：**手势说明**也不属于 tooltip。
+         *
+         * 「拖动调整控制器行高度（双击复位）」把两件事说了两遍：拖动是抓手唯一能做的
+         * 事（不需要说），双击复位由 `DockGutter` 的 onReset 承担（写进 tooltip 只是
+         * 把同一个动作再说一遍）。现在它只写「调整行高」。
+         */
+        const gestureProse = [...keys].filter((key) => /拖动|双击|按住|点击/.test(ZH[key] ?? ""));
+        expect(gestureProse, "tooltip 里出现了手势说明").toEqual([]);
     });
 
     it("G-TAKE-LENGTH-UNIT：字段读数必须带单位", () => {
@@ -2794,12 +2803,50 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
          */
         const toolbar = stripSourceComments(midiSource("MidiEditorToolbar.tsx"));
         expect(toolbar).toContain('key: "take-length"');
-        expect(toolbar).toContain("midi_take_length_to_content");
-        expect(toolbar).toContain("midi_take_length_to_playhead");
+        // 条目本身在**共享的那一份**里（见 G-TAKE-LENGTH-MENU-ONE）。
+        expect(toolbar).toContain("buildTakeLengthMenu(");
         // 「编辑…」打开的是同一个受控编辑器（不是第二份实现）。
-        expect(toolbar).toContain("midi_take_length_edit");
+        expect(toolbar).toContain("onEdit: () => setTakeLengthEditorOpen(true)");
         expect(toolbar).toContain("setTakeLengthEditorOpen(true)");
         expect(toolbar).toContain("onOpenChange={setTakeLengthEditorOpen}");
+        const menu = stripSourceComments(midiSource("takeLengthMenu.ts"));
+        expect(menu).toContain('"midi_take_length_to_content"');
+        expect(menu).toContain('"midi_take_length_from_selection"');
+        expect(menu).toContain('"midi_take_length_to_playhead"');
+        expect(menu).toContain('"midi_take_length_edit"');
+    });
+
+    it("G-TAKE-LENGTH-MENU-ONE：内容长度的菜单只有一份（I104）", () => {
+        /*
+         * 手柄右键 2 条、工具条 4 条：同一个量两个不同构的菜单。用户看不出哪个才是
+         * 完整的，而"两处各写一遍"这件事在测试里看不出来 —— 它们都"能打开一个菜单"。
+         */
+        const menu = stripSourceComments(midiSource("takeLengthMenu.ts"));
+        expect(menu).toContain("export function buildTakeLengthMenu(");
+        /*
+         * 允许的非菜单消费者：
+         * - `takeLengthMenu.ts` 自己；
+         * - `MidiTakeLengthControl.tsx` —— 编辑器对话框里那个「收口到内容」**按钮**
+         *   （它是 AppDialog 的 actions，不是菜单项，也不存在第二份形状）。
+         */
+        for (const name of midiProductFiles()) {
+            if (name === "takeLengthMenu.ts" || name === "MidiTakeLengthControl.tsx") continue;
+            const code = stripSourceComments(midiSource(name));
+            /*
+             * 只查**菜单条目**：`MidiTakeLengthControl` 里有一个同名的按钮（编辑器里的
+             * 「收口到内容」），那是另一件事 —— 它不是菜单项，也没有第二份形状。
+             */
+            expect(code, name + " 自己写了内容长度菜单条目").not.toContain(
+                'label: t("midi_take_length_to_content")',
+            );
+        }
+        // 两处都必须调它。
+        expect(stripSourceComments(midiSource("MidiTakeLengthHandle.tsx"))).toContain(
+            "buildTakeLengthMenu(",
+        );
+        expect(stripSourceComments(midiSource("MidiEditorToolbar.tsx"))).toContain(
+            "buildTakeLengthMenu(",
+        );
     });
 
     it("G-INFO-READONLY：信息对话框只读", () => {

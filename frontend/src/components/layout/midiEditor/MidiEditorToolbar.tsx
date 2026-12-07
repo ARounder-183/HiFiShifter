@@ -71,6 +71,7 @@ import {
     MIDI_CHANNEL_INDICES,
     midiChannelBit,
 } from "../../../features/midiEditor/channels";
+import { buildTakeLengthMenu } from "./takeLengthMenu";
 import { buildMidiLaneStackMenu } from "./midiLaneMenu";
 import { midiChannelMenuItems } from "./midiChannelMenu";
 import { MidiSnapMenu } from "./MidiSnapMenu";
@@ -103,6 +104,15 @@ export function MidiEditorToolbar({
      * 因此这里算出的末端与画布上看到的最后一条音符完全一致。
      */
     const contentEndSec = React.useMemo(() => noteContentEndSec(shell.notes), [shell.notes]);
+
+    /** 选中音符的末端（"把内容长度设为选中末端"的落点与禁用判据）。 */
+    const selectionEndSec = React.useMemo(() => {
+        let end = 0;
+        for (const note of shell.selectedNotes) {
+            if (Number.isFinite(note.endSec) && note.endSec > end) end = note.endSec;
+        }
+        return end > 0 ? end : null;
+    }, [shell.selectedNotes]);
 
     const rowRef = React.useRef<HTMLDivElement | null>(null);
     const tier = useToolbarOverflowTier(rowRef, MIDI_TOOLBAR_MAX_TIER);
@@ -264,31 +274,19 @@ export function MidiEditorToolbar({
             {
                 key: "take-length",
                 label: t("midi_take_length"),
-                items: [
-                    {
-                        key: "take-length-to-content",
-                        label: t("midi_take_length_to_content"),
-                        onSelect: () => runCommand("takeLengthToContent"),
-                    },
-                    {
-                        key: "take-length-from-selection",
-                        label: t("midi_take_length_from_selection"),
-                        disabled: toolbar.selectedCount === 0,
-                        onSelect: () => runCommand("takeLengthFromSelection"),
-                    },
-                    {
-                        key: "take-length-to-playhead",
-                        label: t("midi_take_length_to_playhead"),
-                        onSelect: () => runCommand("takeLengthToPlayhead"),
-                    },
-                    {
-                        key: "take-length-edit",
-                        label: t("midi_take_length_edit"),
-                        separatorBefore: true,
-                        disabled: !shell.itemTarget.writable,
-                        onSelect: () => setTakeLengthEditorOpen(true),
-                    },
-                ],
+                items: buildTakeLengthMenu({
+                    t,
+                    contentEndSec,
+                    selectionEndSec: selectionEndSec,
+                    // 播放头不传：工具条只拿得到 render 时刻的镜像（见 takeLengthMenu 头注）。
+
+                    // 三条落点走命令层（命令自己会重算落点）。
+                    onToContent: () => runCommand("takeLengthToContent"),
+                    onFromSelection: () => runCommand("takeLengthFromSelection"),
+                    onToPlayhead: () => runCommand("takeLengthToPlayhead"),
+                    onEdit: () => setTakeLengthEditorOpen(true),
+                    editDisabled: !shell.itemTarget.writable,
+                }),
             },
             {
                 key: "snap",
@@ -378,8 +376,9 @@ export function MidiEditorToolbar({
         runCommand,
         setLaneVisible,
         shell.itemTarget.writable,
+        contentEndSec,
+        selectionEndSec,
         t,
-        toolbar.selectedCount,
     ]);
 
     return (

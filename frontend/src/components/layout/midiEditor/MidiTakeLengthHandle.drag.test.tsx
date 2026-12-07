@@ -53,6 +53,7 @@ function makeRoll(overrides: Partial<Record<string, unknown>> = {}): MidiRollMod
         takeLengthSec: 8,
         commitTakeLength: async () => true,
         readPlayheadSourceSec: () => 5,
+        selectedNotes: [],
         notes: NOTES,
         grid: "1/16",
         stepSecFor: () => 0.25,

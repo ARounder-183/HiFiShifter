@@ -47,6 +47,7 @@ function makeRoll(overrides: Partial<Record<string, unknown>> = {}) {
         takeLengthSec: 8,
         commitTakeLength,
         readPlayheadSourceSec: () => 5,
+        selectedNotes: [],
         notes: NOTES,
         grid: "1/16",
         stepSecFor: () => 0.25,

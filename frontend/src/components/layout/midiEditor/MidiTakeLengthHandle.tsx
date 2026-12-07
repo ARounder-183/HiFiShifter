@@ -41,6 +41,7 @@ import {
     type TakeLengthDisplay,
     EMPTY_TAKE_LENGTH_DISPLAY,
 } from "../../../features/midiEditor/takeLengthDisplay";
+import { buildTakeLengthMenu } from "./takeLengthMenu";
 import { registerDragAbort } from "../../../utils/gestureFocusGuard";
 import { secToX, xToSec } from "./midiViewport";
 import type { MidiRollModel } from "./midiModelFacades";
@@ -160,6 +161,15 @@ export function MidiTakeLengthHandle({
         [commitTakeLength, sync],
     );
 
+    /** 选中音符的末端（shared 菜单的"设为选中末端"落点）。 */
+    const selectedEndSec = React.useMemo(() => {
+        let end = 0;
+        for (const note of roll.selectedNotes) {
+            if (Number.isFinite(note.endSec) && note.endSec > end) end = note.endSec;
+        }
+        return end > 0 ? end : null;
+    }, [roll.selectedNotes]);
+
     const writable = roll.itemTarget.writable;
 
     /** 悬停 / 拖动时把那条竖线提亮（见 line 的 opacity 说明）。 */
@@ -271,17 +281,33 @@ export function MidiTakeLengthHandle({
              * 细调修饰键走键位表（`modifier.noteFineAdjust`），不写死 Shift：
              * 用户改绑之后这里必须跟着变（见 midiEditorChrome 的裸修饰键门禁）。
              */
-            const step = roll.isFineAdjustEvent(event.nativeEvent)
-                ? 0.01
-                : Math.max(1e-3, roll.stepSecFor(roll.grid, takeLengthSec));
+            const fine = roll.isFineAdjustEvent(event.nativeEvent);
+            /*
+             * 【步长取**落点**那一秒的】Tempo Map 在 4 秒从 120 变 60 时，1/16 的步长
+             * 在两段里差一倍 —— 用 0 秒那一段的步长去推 8 秒处的长度，按一次 → 会跳过
+             * 一个与它无关的距离。
+             *
+             * 落点又依赖步长，因此先按当前位置的步长求出方向上的粗略落点，再用**落点**
+             * 的步长算最终值。两级就够：步长只在 Tempo Map 的段边界上跳变，而一次按键
+             * 只会跨过至多一个段边界。
+             */
+            const stepAt = (sec: number) =>
+                fine ? 0.01 : Math.max(1e-3, roll.stepSecFor(roll.grid, sec));
+            const clampLength = (sec: number) =>
+                Math.min(MIDI_TAKE_LENGTH.max, Math.max(MIDI_TAKE_LENGTH.min, sec));
             const next = (() => {
                 switch (event.key) {
                     case "ArrowLeft":
-                        return takeLengthSec - step;
-                    case "ArrowRight":
-                        return takeLengthSec + step;
+                    case "ArrowRight": {
+                        const direction = event.key === "ArrowLeft" ? -1 : 1;
+                        const provisional = clampLength(
+                            takeLengthSec + direction * stepAt(takeLengthSec),
+                        );
+                        // 一步的长度取**落点**所在那一段的，但只走一步。
+                        return clampLength(takeLengthSec + direction * stepAt(provisional));
+                    }
                     case "Home":
-                        return noteContentEndSec(roll.notes);
+                        return clampLength(noteContentEndSec(roll.notes));
                     default:
                         return null;
                 }
@@ -289,31 +315,34 @@ export function MidiTakeLengthHandle({
             if (next == null) return;
             event.preventDefault();
             event.stopPropagation();
-            applyLength(Math.min(MIDI_TAKE_LENGTH.max, Math.max(MIDI_TAKE_LENGTH.min, next)));
+            applyLength(next);
         },
         [applyLength, roll, takeLengthSec, writable],
     );
 
+    /*
+     * 右键菜单：与工具条「⋯」里的那一份**同一份**（见 `takeLengthMenu`）。
+     *
+     * 【为什么手柄这条也必须有「设为选中末端」】它曾经只有两条（贴合内容 / 对齐播放头），
+     * 而工具条有四条。同一个量两个不同构的菜单，用户看不出哪个才是完整的。
+     */
     const menuItems = React.useMemo<AppMenuItemSpec[]>(() => {
         const contentEnd = noteContentEndSec(roll.notes);
         const playhead = readPlayheadSourceSec();
-        return [
-            {
-                key: "toContent",
-                label: t("midi_take_length_to_content"),
-                disabled: contentEnd <= 0,
-                onSelect: () => applyLength(contentEnd),
+        return buildTakeLengthMenu({
+            t,
+            contentEndSec: contentEnd,
+            selectionEndSec: selectedEndSec,
+            playheadSec: playhead,
+            onToContent: () => applyLength(contentEnd),
+            onFromSelection: () => {
+                if (selectedEndSec != null) applyLength(selectedEndSec);
             },
-            {
-                key: "toPlayhead",
-                label: t("midi_take_length_to_playhead"),
-                disabled: playhead == null || playhead <= 0,
-                onSelect: () => {
-                    if (playhead != null && playhead > 0) applyLength(playhead);
-                },
+            onToPlayhead: () => {
+                if (playhead != null && playhead > 0) applyLength(playhead);
             },
-        ];
-    }, [applyLength, readPlayheadSourceSec, roll.notes, t]);
+        });
+    }, [applyLength, readPlayheadSourceSec, roll.notes, selectedEndSec, t]);
 
     return (
         <>

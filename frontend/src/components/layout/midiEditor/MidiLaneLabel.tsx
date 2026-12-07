@@ -106,9 +106,14 @@ export function MidiLaneHeader({
 
     const readonly = lanes.laneReadonlyFor(spec);
     const label = midiLaneLabel(t, tVars, spec.source);
+    /*
+     * 【tooltip 只写"这是什么"】它曾经是「行菜单」—— 一个把"左边那个按钮叫什么"
+     * 再说一遍的空话（可见的 chevron 已经在说"这里能展开"）。可写时因此不显示任何
+     * tooltip；只读时显示**原因**，因为那是用户唯一无法从界面上读出来的事。
+     */
     const tooltip = readonly
         ? (lanes.laneReadonlyReasonFor(spec) ?? t("midi_expression_readonly"))
-        : t("midi_lane_menu");
+        : undefined;
 
     const items: AppMenuItemSpec[] = buildMidiLaneStackMenu(
         {
