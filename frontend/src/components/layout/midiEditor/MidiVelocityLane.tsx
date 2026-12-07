@@ -18,7 +18,7 @@ import type { MidiEditorColors } from "./midiEditorColors";
 import type { MidiViewport } from "./midiViewport";
 import { velocityBarRects } from "./midiVelocityLayout";
 import { velocityValueToY } from "./midiLaneGeometry";
-import { drawLaneGrid, drawLaneSelectionBands } from "./midiLaneChrome";
+import { drawLaneGrid } from "./midiLaneChrome";
 import { drawLaneScale, laneSurface } from "./laneSurface";
 import type { TimelineTick } from "../timeline/runtime/buildTimelineTicks";
 
@@ -122,19 +122,13 @@ export function MidiVelocityLane({
 
             const notes = d.readNotes();
             /*
-             * 选择带：选中音符的时间区间，画在柱子**之下**。
+             * 【这里曾经有一条整行高的"选择带"】它把选中音符的时间区间铺成一块
+             * 半透明矩形。而柱子本身已经按 `velocityBarSelected` 上色了 ——
+             * 同一件事画了两遍，其中一遍（那块带）盖住网格、也不区分是哪一根柱。
              *
-             * 它读的是同一个 `readSelected`（框选期间 = 有效选择），因此用户在
-             * 框选过程中就能看到"这些柱子属于会留下的那几枚音符"。
+             * 选择只改变**被选对象本身**的样式，不铺背景：这是"选择"这一概念的
+             * 唯一表达，也是它为什么一眼就看得懂。
              */
-            drawLaneSelectionBands(ctx, {
-                notes,
-                selected,
-                view,
-                heightPx: height,
-                color: d.colors.laneSelectionBand,
-            });
-
             for (const bar of velocityBarRects(notes, view, dpr)) {
                 if (bar.x < -bar.width || bar.x > width) continue;
                 /*

@@ -75,7 +75,9 @@ const VIEWPORT = {
 interface FillCall {
     readonly style: string;
     readonly x: number;
+    readonly y: number;
     readonly width: number;
+    readonly height: number;
 }
 
 function createRecordingContext(): { ctx: CanvasRenderingContext2D; fills: FillCall[] } {
@@ -89,8 +91,8 @@ function createRecordingContext(): { ctx: CanvasRenderingContext2D; fills: FillC
         font: "",
         textBaseline: "",
         textAlign: "",
-        fillRect(x: number, _y: number, width: number, _height: number) {
-            fills.push({ style: String(this.fillStyle), x, width });
+        fillRect(x: number, y: number, width: number, height: number) {
+            fills.push({ style: String(this.fillStyle), x, y, width, height });
         },
         clearRect: noop,
         strokeRect: noop,
@@ -141,7 +143,10 @@ function stubCanvasRect(): void {
 
 async function mountLane(
     notes: readonly MidiNote[],
-    options: { readonly onDoubleClick?: (event: React.MouseEvent<HTMLCanvasElement>) => void } = {},
+    options: {
+        readonly onDoubleClick?: (event: React.MouseEvent<HTMLCanvasElement>) => void;
+        readonly selected?: ReadonlySet<number>;
+    } = {},
 ): Promise<FillCall[]> {
     stubCanvasRect();
     const recording = createRecordingContext();
@@ -151,7 +156,7 @@ async function mountLane(
             <MidiVelocityLane
                 ticks={[]}
                 readNotes={() => notes}
-                readSelected={() => new Set<number>()}
+                readSelected={() => options.selected ?? new Set<number>()}
                 colors={COLORS}
                 fontFamily="sans-serif"
                 readViewport={() => VIEWPORT}
@@ -193,6 +198,28 @@ describe("MidiVelocityLane", () => {
         // 反向：第三根柱的 x 也确实来自同一份几何。
         const rects = velocityBarRects(CHORD, VIEWPORT);
         expect(rects[2]!.x).toBe(third.x);
+    });
+
+    /*
+     * ★ 选择只改变**被选对象本身**的样式，不铺背景。
+     *
+     * 【这条缺陷长什么样】选中一枚音符，力度行里出现一块整行高的半透明矩形，
+     * 盖住网格、还看不出是哪一根柱属于它。而柱子本身**已经**按选中上色了 ——
+     * 同一件事画了两遍，其中一遍是错的。
+     */
+    it("选中一枚音符：只有那根柱换色，没有任何整行高的矩形", async () => {
+        const fills = await mountLane(CHORD, { selected: new Set([1]) });
+        // 背景是唯一允许的整行高矩形，而且它是底色、不是选择色。
+        const fullHeight = fills.filter((fill) => fill.height === VIEWPORT.viewportHeightPx);
+        expect(fullHeight.map((fill) => fill.style)).toEqual([COLORS.laneBackground]);
+        // 被选中的那根柱用的是选中色，其余两根仍是默认色。
+        expect(fills.filter((fill) => fill.style === COLORS.velocityBarSelected)).toHaveLength(1);
+        expect(fills.filter((fill) => fill.style === COLORS.velocityBar)).toHaveLength(2);
+    });
+
+    it("未选中时一根选中色的柱都没有", async () => {
+        const fills = await mountLane(CHORD);
+        expect(fills.filter((fill) => fill.style === COLORS.velocityBarSelected)).toHaveLength(0);
     });
 
     /**

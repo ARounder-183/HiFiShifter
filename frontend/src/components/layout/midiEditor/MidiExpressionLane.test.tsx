@@ -123,8 +123,6 @@ async function mount(
             <MidiExpressionLane
                 ticks={[]}
                 readEvents={() => events}
-                readNotes={() => []}
-                readSelected={() => new Set()}
                 source={{ kind: "control_change", controller: 11 }}
                 channel={0}
                 colors={COLORS}

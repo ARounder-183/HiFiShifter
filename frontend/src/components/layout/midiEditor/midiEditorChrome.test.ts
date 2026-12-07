@@ -2705,6 +2705,28 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         expect(label).toContain("maxStackPx");
     });
 
+    it("G-LANE-NO-SELECTION-BAND：选择不铺背景", () => {
+        /*
+         * 控制器行曾经按选中音符的时间区间铺**整行高**的半透明矩形。力度柱本身
+         * 已经按选中上色 —— 同一件事画了两遍，其中一遍盖住网格、也答不出"是哪
+         * 一根柱"。控制器行（CC / 弯音）更不该有：一个 CC 点可以跨越十枚音符，
+         * "哪些点属于选中音符"不是一个可定义的问题。
+         */
+        for (const name of midiProductFiles()) {
+            const code = stripSourceComments(midiSource(name));
+            expect(code, name + " 又画了选择带").not.toContain("drawLaneSelectionBands");
+            expect(code, name + " 又声明了选择带颜色").not.toContain("laneSelectionBand");
+        }
+        // 力度行的选择只剩"柱子上色"这一种表达。
+        expect(stripSourceComments(midiSource("MidiVelocityLane.tsx"))).toContain(
+            "velocityBarSelected",
+        );
+        // 控制器行连 readSelected 都不再接收（它没有可高亮的对象）。
+        const expression = stripSourceComments(midiSource("MidiExpressionLane.tsx"));
+        expect(expression).not.toContain("readSelected");
+        expect(expression).not.toContain("readNotes");
+    });
+
     it("G-LANE-ONE-GRIP：一个可拖区域只有一个可拖元素", () => {
         /*
          * 行栈里曾经有两个"看起来能拖"的东西：真正起作用的 DockGutter，和旁边
@@ -2773,12 +2795,17 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         const canvas = stripSourceComments(midiSource("MidiEditorNotesCanvas.tsx"));
         expect(canvas, "画布又拿命中集覆盖有效选择了").not.toContain("preview ?? d.readSelected()");
         expect(canvas).toContain("d.readSelected()");
-        // 控制器行读同一份（框选期间实时更新）。
-        for (const name of ["MidiVelocityLane.tsx", "MidiExpressionLane.tsx"]) {
-            expect(stripSourceComments(midiSource(name)), name + " 没读有效选择").toContain(
-                "drawLaneSelectionBands(",
-            );
-        }
+        /*
+         * 力度行的**选中柱**读同一份有效选择（框选期间实时更新）。
+         *
+         * 控制器行没有这一条：它不表达"选中"（见 G-LANE-NO-SELECTION-BAND）。
+         */
+        const velocity = stripSourceComments(midiSource("MidiVelocityLane.tsx"));
+        expect(velocity).toContain("readSelected");
+        expect(velocity).toContain("velocityBarSelected");
+        expect(stripSourceComments(midiSource("MidiLaneStack.tsx"))).toContain(
+            "readSelected={lanes.readSelected}",
+        );
     });
 
     it("G-SHIFT-RANGE：Shift 点击 / 框选都是范围替换", () => {
