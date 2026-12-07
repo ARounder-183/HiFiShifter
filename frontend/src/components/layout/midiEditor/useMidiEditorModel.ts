@@ -94,7 +94,12 @@ import { isMidiEditCommand, type MidiEditCommand, type MidiMenuCaps } from "./mi
 import type { MidiLaneSpec } from "../../../features/midiEditor/lanes";
 import { useMidiCommands } from "./useMidiCommands";
 import type { MidiWheelBindings } from "./midiWheelMatrix";
-import { midiSessionBindingKey, readMidiSession, writeMidiSession } from "./midiEditorSessionCache";
+import {
+    midiSessionBindingKey,
+    readMidiSession,
+    writeMidiSession,
+    type MidiEditorSessionViewport,
+} from "./midiEditorSessionCache";
 import { useMidiTakeSession } from "./useMidiTakeSession";
 import { useMidiEditorContent } from "./useMidiEditorContent";
 import { useMidiEditorSelection } from "./useMidiEditorSelection";
@@ -346,6 +351,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         applyHoverIndex,
         repaint,
         subscribePaint,
+        setHold,
+        readHold,
     } = content;
 
     /*
@@ -406,6 +413,14 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * 的回调，目标就绪后把实现填进去。
      */
     const lateEnsureItemRef = React.useRef<(() => Promise<string | null>) | null>(null);
+    /**
+     * "现在是不是草稿态"的同步镜像。
+     *
+     * 【为什么是 ref】会话层在目标之前建立（它要提供快照，而目标要读快照的角色）。
+     * 目标解析出来之后把答案写进这里，`commitOps` 在**调用那一刻**读它 —— 与
+     * `lateEnsureItemRef` 同一条做法。
+     */
+    const draftTargetRef = React.useRef(false);
     const ensureItemForCommit = React.useCallback(
         () => lateEnsureItemRef.current?.() ?? Promise.resolve(null),
         [],
@@ -424,6 +439,9 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         commitConfirmed,
         setPendingEdit,
         clearTransient,
+        setHold,
+        readHold,
+        isDraftTarget: () => draftTargetRef.current,
         selectionRef,
         selectionIntentionalRef,
         applySelection,
@@ -596,6 +614,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         ],
     );
 
+    draftTargetRef.current = itemTarget.kind === "draft";
+
     /*
      * 物化之后草稿长度使命结束：覆盖值复位成默认值。
      *
@@ -745,6 +765,17 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     const draftStartSecRef = React.useRef(0);
     const readDraftStartSec = React.useCallback(() => draftStartSecRef.current, []);
 
+    /**
+     * 视口捕获器（延迟绑定）。
+     *
+     * 【为什么要一个 ref】物化发生在手势里，而视口 API 在它之后才建立（它要读
+     * 画布长度，画布长度要读目标）。与 earlyViewportRef 同一条做法：先给一个
+     * 恒定读取器，视口就绪后把实现填进去。
+     */
+    const captureViewportForDraftRef = React.useRef<(() => MidiEditorSessionViewport) | null>(
+        null,
+    );
+
     /** 新片段的默认名字（模板键 + 序号：五语言各自一份，不是硬编码 "MIDI 1"）。 */
     const nextDraftName = React.useCallback(
         () =>
@@ -765,6 +796,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         readDraftStartSec,
         draftLengthSec,
         readSnapshot: () => snapshotRef.current,
+        readViewport: () => captureViewportForDraftRef.current?.() ?? null,
         bind: (createdClipId) => {
             dispatch(setMidiEditorBinding({ clipId: createdClipId, takeId: null }));
         },
@@ -815,6 +847,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         requestFrame: () => viewportApi.kernel.requestFrame(),
         centerOnPitch: viewportApi.centerOnPitch,
     };
+    // 物化要把"此刻的视口"种给新绑定（见 useMidiDraftItem 的 readViewport）。
+    captureViewportForDraftRef.current = () => viewportApi.captureViewport();
 
     /*
      * 传输层（播放头镜像 / 定位 / 标尺拖动）单独成 hook，见 `useMidiTransport`。

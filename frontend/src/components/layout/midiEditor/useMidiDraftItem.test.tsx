@@ -17,6 +17,7 @@ import type { MidiTakeSnapshot } from "../../../features/midiEditor/types";
 import type { MidiTakeTarget } from "./midiItemTarget";
 import { resolveMidiDraftWindow } from "../../../features/midiEditor/itemWindow";
 import { useMidiDraftItem, type MidiDraftItemApi } from "./useMidiDraftItem";
+import { midiSessionBindingKey, readMidiSession } from "./midiEditorSessionCache";
 
 const params = vi.hoisted(() => ({
     createMidiClip: vi.fn(),
@@ -73,12 +74,14 @@ function Harness(props: {
     target: MidiTakeTarget;
     readSnapshot: () => MidiTakeSnapshot | null;
     bind: (clipId: string) => void;
+    readViewport?: () => { pxPerSec: number; rowHeightPx: number; scrollLeftPx: number; scrollTopPx: number } | null;
 }) {
     const value = useMidiDraftItem({
         itemTarget: props.target,
         readDraftStartSec: () => 4,
         draftLengthSec: 8,
         readSnapshot: props.readSnapshot,
+        readViewport: props.readViewport ?? (() => null),
         bind: props.bind,
         nextName: () => "MIDI 1",
         dispatch: (() => ({
@@ -128,6 +131,27 @@ describe("useMidiDraftItem.ensureItem", () => {
         await expect(value.ensureItem()).resolves.toBe("clip-new");
         expect(params.createMidiClip).toHaveBeenCalledWith("track-1", 4, 8, "MIDI 1", false);
         expect(bound).toBe("clip-new");
+    });
+
+    it("物化把当前视口种给新绑定（交接不重置滚动 / 缩放）", async () => {
+        params.createMidiClip.mockResolvedValue({ ok: true, created_clip_ids: ["clip-seeded"] });
+        let snapshot: MidiTakeSnapshot | null = null;
+        const value = await mount({
+            target: DRAFT,
+            readSnapshot: () => snapshot,
+            bind: (clipId) => {
+                snapshot = { clipId } as MidiTakeSnapshot;
+            },
+            readViewport: () => ({ pxPerSec: 96, rowHeightPx: 11, scrollLeftPx: 480, scrollTopPx: 96 }),
+        });
+        await expect(value.ensureItem()).resolves.toBe("clip-seeded");
+        // 新绑定在**绑定那一刻**就已经有视口缓存 ⇒ 会话层不会再中置音高。
+        expect(readMidiSession(midiSessionBindingKey("clip-seeded", null))?.viewport).toEqual({
+            pxPerSec: 96,
+            rowHeightPx: 11,
+            scrollLeftPx: 480,
+            scrollTopPx: 96,
+        });
     });
 
     it("草稿但宿主不允许写：返回 null，不发 IPC", async () => {

@@ -27,6 +27,11 @@ import { MIDI_ITEM_LENGTH } from "../../../features/midiEditor/settings";
 import { paramsApi } from "../../../services/api/params";
 import { hostMode } from "../../../services/hostCapabilities";
 import type { MidiTakeTarget } from "./midiItemTarget";
+import {
+    midiSessionBindingKey,
+    writeMidiSession,
+    type MidiEditorSessionViewport,
+} from "./midiEditorSessionCache";
 
 /**
  * 等新绑定生效的上限（毫秒）。
@@ -51,6 +56,15 @@ export interface MidiDraftItemArgs {
     readonly draftLengthSec: number;
     /** 会话当前的快照（等绑定生效时读它）。 */
     readonly readSnapshot: () => MidiTakeSnapshot | null;
+    /**
+     * 当前视口（物化前**种**给新绑定，让交接不重置滚动 / 缩放）。
+     *
+     * 【为什么必须种】新绑定没有会话缓存时，会话层会走"首次打开"分支：把音高
+     * 重新中置。而用户此刻正看着一个他自己调好的视口 —— 物化是**同一条 take
+     * 的诞生**，不是"打开另一个片段"。把当前视口先写进新绑定的缓存，那条分支
+     * 就不会中置（它只在没有缓存视口时才中置）。
+     */
+    readonly readViewport: () => MidiEditorSessionViewport | null;
     /** 把编辑器绑定到新片段。 */
     readonly bind: (clipId: string) => void;
     /** 新片段的默认名字（模板键 + 序号）。 */
@@ -78,6 +92,12 @@ async function waitForSnapshot(
 
 export function useMidiDraftItem(args: MidiDraftItemArgs): MidiDraftItemApi {
     const { bind, dispatch, nextName, readDraftStartSec, readSnapshot } = args;
+
+    /** 把当前视口种进新绑定的会话缓存（没有缓存时它是"首次打开"的唯一依据）。 */
+    const seedViewport = React.useCallback((clipId: string) => {
+        const viewport = argsRef.current.readViewport();
+        if (viewport) writeMidiSession(midiSessionBindingKey(clipId, null), { viewport });
+    }, []);
 
     // 每次渲染都是最新的一份（`ensureItem` 因此可以拥有恒定身份）。
     const argsRef = React.useRef(args);
@@ -121,6 +141,7 @@ export function useMidiDraftItem(args: MidiDraftItemArgs): MidiDraftItemApi {
                             clip.midi_content_kind != null,
                     );
                     if (!created) return null;
+                    seedViewport(created.id);
                     bind(created.id);
                     return (await waitForSnapshot(readSnapshot, created.id)) ? created.id : null;
                 }
@@ -135,6 +156,7 @@ export function useMidiDraftItem(args: MidiDraftItemArgs): MidiDraftItemApi {
                 const clipId = result.created_clip_ids?.[0] ?? null;
                 await dispatch(fetchTimeline()).unwrap();
                 if (!clipId) return null;
+                seedViewport(clipId);
                 bind(clipId);
                 return (await waitForSnapshot(readSnapshot, clipId)) ? clipId : null;
             } catch {
@@ -154,7 +176,7 @@ export function useMidiDraftItem(args: MidiDraftItemArgs): MidiDraftItemApi {
          * （见上面那行），正是为了"拖过末端再落笔"时不拿到开面板那一刻的旧值；
          * 把它写进依赖只会造出一个"看起来更完整、实际读的不是它"的假依赖。
          */
-    }, [bind, dispatch, nextName, readDraftStartSec, readSnapshot]);
+    }, [bind, dispatch, nextName, readDraftStartSec, readSnapshot, seedViewport]);
 
     return React.useMemo<MidiDraftItemApi>(() => ({ ensureItem }), [ensureItem]);
 }

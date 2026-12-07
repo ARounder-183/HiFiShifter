@@ -78,6 +78,18 @@ export interface MidiTakeSessionArgs {
     readonly commitConfirmed: (next: MidiNote[], replacePending: MidiPendingEdit | null) => void;
     readonly setPendingEdit: (edit: MidiPendingEdit | null) => void;
     readonly clearTransient: () => void;
+    /**
+     * 交接层（见 `useMidiEditorContent`）：物化期间画布必须继续显示的内容。
+     *
+     * 【为什么会话层要能写它】"第一次写入"这件事只发生在 `commitOps` 里，
+     * 而 `commitOps` 住在会话层。让调用方各自立交接层，就等于 20 条写入路径
+     * 各记一次 —— 漏一条就是"画完第一枚音符它消失了"。
+     */
+    readonly setHold: (next: readonly MidiNote[] | null) => void;
+    /** 读交接层（绑定切换时据此决定要不要清 confirmed）。 */
+    readonly readHold: () => readonly MidiNote[] | null;
+    /** 当前目标是不是草稿（空编辑器）。读取器，因为目标在本层之后才解析出来。 */
+    readonly isDraftTarget: () => boolean;
     // ── 选区层（快照到达时要按 handle 保住选区）──
     readonly selectionRef: React.RefObject<ReadonlySet<MidiNoteHandle>>;
     readonly selectionIntentionalRef: React.RefObject<boolean>;
@@ -168,6 +180,9 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
         selectionIntentionalRef,
         selectionRef,
         setPendingEdit,
+        setHold,
+        readHold,
+        isDraftTarget,
         t,
         takeId,
     } = args;
@@ -494,7 +509,12 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
          */
         snapshotRef.current = null;
         setSnapshot(null);
-        commitConfirmed([], null);
+        /*
+         * 【交接期间不清 confirmed】草稿物化时这条 effect 会跑：新绑定还没有缓存。
+         * 若此时把 confirmed 清空，画布就真的空了 —— 而用户刚画的那枚音符正躺在
+         * 交接层里。只有"没有交接"时才允许清（那是真的换了一条 take）。
+         */
+        if (readHold() == null) commitConfirmed([], null);
         applySelection(new Set(), false);
         setPreviewDraft(null);
         void refreshTake({ centerOnFirstOpen: true });
@@ -504,6 +524,7 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
         bindingKey,
         commitConfirmed,
         isMidiClip,
+        readHold,
         refreshTake,
         setPendingEdit,
     ]);
@@ -689,21 +710,44 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
     const commitOps = React.useCallback(
         async (ops: MidiEditOp[], keepKeys?: ReadonlySet<MidiNoteHandle> | null) => {
             /*
-             * 【顺序承重】先物化草稿，再立 pending。
+             * 【顺序承重】草稿态：先立**交接层**，再物化，最后立 pending。
              *
              * `beginCommit` 要把这笔编辑套在 `contentHash` 上做 CAS，并在回包之前
-             * 就画出结果 —— 草稿态没有快照，因此必须先建片段并等它落地。
-             * 建不出来就**不提交**：草稿留在画布上，用户可以再试。
+             * 就画出结果 —— 草稿态没有快照，因此必须先建片段并等它落地。而"建片段
+             * → 绑定 → 等快照"这段时间里 confirmed 是空的，画布会读不到任何东西：
+             * 用户画的第一枚音符先消失几百毫秒再出现。
+             *
+             * 交接层在**同步**的第一段就立起来（`setHold` 在第一个 await 之前），
+             * 因此从 pointerup 到 ack 的每一帧画布都有内容。写结束（成功或失败）
+             * 都释放它 —— 失败时画布要退回 confirmed，而不是继续显示没写进去的东西。
              */
-            if (ensureItem) {
+            const draft = isDraftTarget();
+            if (draft) {
+                const before = readHold() ?? notesRef.current;
+                const after = applyMidiOpsLocally(before, ops);
+                if (!after) return false;
+                setHold(after);
+                if (ensureItem) {
+                    const clipId = await ensureItem();
+                    if (clipId == null) {
+                        setHold(null);
+                        return false;
+                    }
+                }
+            } else if (ensureItem) {
                 const clipId = await ensureItem();
                 if (clipId == null) return false;
             }
             const token = beginCommit(ops, keepKeys);
-            if (!token) return false;
-            return flushCommit(token);
+            if (!token) {
+                if (draft) setHold(null);
+                return false;
+            }
+            const ok = await flushCommit(token);
+            if (draft) setHold(null);
+            return ok;
         },
-        [beginCommit, ensureItem, flushCommit],
+        [beginCommit, ensureItem, flushCommit, isDraftTarget, notesRef, readHold, setHold],
     );
 
     const invalidateWrites = React.useCallback(() => {

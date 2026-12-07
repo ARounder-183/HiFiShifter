@@ -600,10 +600,23 @@ export const MIDI_GESTURE_TABLE = {
                 dragging: true,
                 hasDraftNote: created != null,
             });
+            if (release !== "commit-draw" || !created) {
+                ctx.draftRef.current = null;
+                ctx.repaint();
+                return;
+            }
+            /*
+             * 【顺序：先提交，再清草稿】旧实现先清草稿再提交 —— 清的那一刻画布
+             * 退回 confirmed（空编辑器里就是空），而建片段 + 绑定 + 等快照要几百
+             * 毫秒，用户画下的第一枚音符会**先消失再出现**。
+             *
+             * 现在 `insertNotesAt` 的同步前缀会把结果立进**交接层**
+             * （见 `commitOps` 的草稿分支），画布因此在同一帧里换了个来源继续画
+             * 同一枚音符。草稿这时才可以安全清掉。
+             */
+            void ctx.insertNotesAt([created]);
             ctx.draftRef.current = null;
             ctx.repaint();
-            if (release !== "commit-draw" || !created) return;
-            void ctx.insertNotesAt([created]);
         },
     },
     move: {

@@ -8,8 +8,9 @@
  * | confirmed | 宿主最后确认的音符表 | `commitConfirmed`（快照到达 / 撤销） |
  * | pending | 已发出未确认的一笔编辑 | `setPendingEdit`（松手那一刻） |
  * | draft | 手势进行中的草稿 | `setDraft`（每个 pointermove） |
+ * | hold | 草稿 → 真实 take 交接期间必须继续显示的内容 | `setHold`（`commitOps`） |
  *
- * 画布永远画 `draft ?? pending.after ?? confirmed`（见 `midiEditorTransaction`）。
+ * 画布永远画 `draft ?? hold ?? pending.after ?? confirmed`（见 `midiEditorTransaction`）。
  *
  * # 为什么瞬态层也在这里
  *
@@ -45,6 +46,22 @@ export interface MidiEditorContent {
     readonly displayNotesRef: React.RefObject<MidiNote[]>;
     /** 手势草稿（null = 没有手势）。草稿只整体替换，从不原地改。 */
     readonly draftRef: React.RefObject<readonly MidiNote[] | null>;
+    /**
+     * **交接层**：草稿物化期间必须继续显示的音符表（null = 没有交接）。
+     *
+     * 【为什么需要第四层】空编辑器里第一次写入 = 建片段 → 绑定 → 等快照 →
+     * 再提交。绑定一换，confirmed 变成新 take 的空内容；pending 要等快照才立得起来。
+     * 中间这段时间画布没有内容 —— 用户画的第一枚音符会先消失几百毫秒。
+     *
+     * 【为什么不用 draft 兼任】draft 的语义是"手势还没结束"，松手就要清掉；而交接
+     * 跨越了一次 IPC 往返与一次绑定切换，比手势长得多。两者混用会让"手势收尾清草稿"
+     * 顺手把交接内容也清掉 —— 正是这条缺陷的成因。
+     */
+    readonly holdRef: React.RefObject<readonly MidiNote[] | null>;
+    /** 写交接层并重绘（唯一写入口）。 */
+    setHold(next: readonly MidiNote[] | null): void;
+    /** 读交接层（绑定切换时据此决定要不要清 confirmed）。 */
+    readHold(): readonly MidiNote[] | null;
     /** 框选（矩形 + 命中预览是同一个对象；null = 没有框选）。 */
     readonly marqueeRef: React.RefObject<MidiMarquee | null>;
     /** 吸附提示线（null = 不显示）。 */
@@ -82,6 +99,7 @@ export function useMidiEditorContent(): MidiEditorContent {
     const pendingRef = React.useRef<MidiPendingEdit | null>(null);
     const displayNotesRef = React.useRef<MidiNote[]>([]);
     const draftRef = React.useRef<readonly MidiNote[] | null>(null);
+    const holdRef = React.useRef<readonly MidiNote[] | null>(null);
     const marqueeRef = React.useRef<MidiMarquee | null>(null);
     const snapGuideRef = React.useRef<MidiSnapGuide | null>(null);
     const hoverIndexRef = React.useRef(MIDI_NO_HOVER);
@@ -130,6 +148,16 @@ export function useMidiEditorContent(): MidiEditorContent {
         [repaint],
     );
 
+    const setHold = React.useCallback(
+        (next: readonly MidiNote[] | null) => {
+            holdRef.current = next;
+            repaint();
+        },
+        [repaint],
+    );
+
+    const readHold = React.useCallback(() => holdRef.current, []);
+
     /**
      * 清掉内容层的三个瞬态（草稿 / 框选 / 吸附线）。
      *
@@ -141,7 +169,15 @@ export function useMidiEditorContent(): MidiEditorContent {
         clearMidiTransients({ draftRef, marqueeRef, snapGuideRef });
     }, []);
 
-    const baseNotes = React.useCallback(() => pendingRef.current?.after ?? notesRef.current, []);
+    /*
+     * 【为什么 baseNotes 要读 hold】命令层用它算"改之前是什么"：交接期间
+     * confirmed 是空的新 take，只有 hold 里有用户刚画的东西。少这一层，
+     * 物化时提交的补丁就会基于空表算出来（`insert_notes` 变成 `replace_notes`）。
+     */
+    const baseNotes = React.useCallback(
+        () => pendingRef.current?.after ?? holdRef.current ?? notesRef.current,
+        [],
+    );
 
     const liveNotes = React.useCallback(() => draftRef.current ?? baseNotes(), [baseNotes]);
 
@@ -149,6 +185,7 @@ export function useMidiEditorContent(): MidiEditorContent {
         (): readonly MidiNote[] =>
             displayNotesOf({
                 draft: draftRef.current,
+                hold: holdRef.current,
                 pending: pendingRef.current,
                 confirmed: notesRef.current,
             }),
@@ -176,11 +213,14 @@ export function useMidiEditorContent(): MidiEditorContent {
         pendingRef,
         displayNotesRef,
         draftRef,
+        holdRef,
         marqueeRef,
         snapGuideRef,
         commitConfirmed,
         setPendingEdit,
         setDraft,
+        setHold,
+        readHold,
         clearTransient,
         baseNotes,
         liveNotes,

@@ -48,14 +48,24 @@ export interface MidiPendingEdit extends MidiPendingEditLike {
 /**
  * 画布 / lane / 检查器唯一允许读的音符表。
  *
- * 优先级：`draft`（手势进行中）→ `pending.after`（已发出未确认）→ `confirmed`。
+ * 优先级：`draft`（手势进行中）→ `hold`（草稿物化交接中）→ `pending.after`
+ * （已发出未确认）→ `confirmed`。
+ *
+ * 【`hold` 是什么】空编辑器里第一次写入要先建片段、再绑定、再等快照 —— 这中间
+ * 画布**没有**任何一份属于这条 take 的内容（confirmed 是空的，pending 还没立）。
+ * `hold` 就是这段窗口里"用户在屏幕上已经画好的东西"，由 `commitOps` 在物化之前
+ * 立起、在写结束之后释放。没有它，用户画下的第一枚音符会先消失几百毫秒再出现。
+ *
+ * 【为什么顺序写死在这一处】四条读取路径（画布 / lane / 检查器 / 命令）各写一份
+ * 优先级，就会出现"画布显示新的、命令算旧的"这类只有特定操作顺序才复现的分叉。
  */
 export function displayNotesOf(args: {
     readonly draft: readonly MidiNote[] | null;
+    readonly hold: readonly MidiNote[] | null;
     readonly pending: MidiPendingEditLike | null;
     readonly confirmed: readonly MidiNote[];
 }): readonly MidiNote[] {
-    return args.draft ?? args.pending?.after ?? args.confirmed;
+    return args.draft ?? args.hold ?? args.pending?.after ?? args.confirmed;
 }
 
 /** 写请求序号（单调递增；`invalidate` 让在途回包整体作废）。 */
