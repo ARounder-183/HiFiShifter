@@ -275,13 +275,7 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
                 />
             );
         case "commandIndex":
-            return (
-                <MidiCommandIndexDialog
-                    labels={props.shortcutLabels}
-                    onClose={close}
-                    t={t}
-                />
-            );
+            return <MidiCommandIndexDialog labels={props.shortcutLabels} onClose={close} t={t} />;
         case "info":
             return (
                 <MidiInfoDialog

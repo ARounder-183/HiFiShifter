@@ -20,10 +20,7 @@ import { Provider } from "react-redux";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import keybindingsReducer from "../../../features/keybindings/keybindingsSlice";
-import sessionReducer, {
-    setBpm,
-    setPlayheadSec,
-} from "../../../features/session/sessionSlice";
+import sessionReducer, { setBpm, setPlayheadSec } from "../../../features/session/sessionSlice";
 import { enUS } from "../../../i18n/en-US";
 import { I18nProvider } from "../../../i18n/I18nProvider";
 import { paramsApi } from "../../../services/api/params";
@@ -98,7 +95,8 @@ async function mount(open = true) {
     return { onOpenChange, onCreated, render };
 }
 
-const numbers = () => Array.from(document.querySelectorAll<HTMLInputElement>('input[type="number"]'));
+const numbers = () =>
+    Array.from(document.querySelectorAll<HTMLInputElement>('input[type="number"]'));
 const nameInput = () => document.querySelector<HTMLInputElement>('input[type="text"]')!;
 
 describe("对话框行为", () => {

@@ -120,12 +120,7 @@ export type MidiEditOp =
  * `midiEditStep.contract.test.ts` 与 Rust 侧的单测两侧同时钉住。
  */
 export type MidiEditStep =
-    | "notes"
-    | "velocity"
-    | "expression"
-    | "transform"
-    | "quantize"
-    | "pitch_source";
+    "notes" | "velocity" | "expression" | "transform" | "quantize" | "pitch_source";
 
 export interface MidiEditPatch {
     expectedHash: string;

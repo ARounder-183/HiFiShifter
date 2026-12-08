@@ -181,7 +181,7 @@ export function useMidiCommands(ctx: MidiCommandContext): MidiCommandsApi {
             cutSelected: () => cutSelectedImpl(contextRef.current),
             duplicateSelected: () => duplicateSelectedImpl(contextRef.current),
             commitNotes: (next, indices, step) =>
-        commitNotesImpl(contextRef.current, next, indices, step),
+                commitNotesImpl(contextRef.current, next, indices, step),
             commitTakeLength: (lengthSec) => commitTakeLengthImpl(contextRef.current, lengthSec),
             nudgeSelected: (deltaSec, deltaPitch) =>
                 nudgeSelectedImpl(contextRef.current, deltaSec, deltaPitch),

@@ -42,10 +42,7 @@ import type { MidiNoteHandle } from "./midiNoteIdentity";
  * 改力度同样是 `update_notes`，与"拖一下音符"一模一样。因此力度手势在
  * `midiGestureTable` 里显式标注。
  */
-export function deriveStep(
-    ops: readonly MidiEditOp[],
-    explicit?: MidiEditStep,
-): MidiEditStep {
+export function deriveStep(ops: readonly MidiEditOp[], explicit?: MidiEditStep): MidiEditStep {
     if (explicit) return explicit;
     if (ops.some((op) => op.type === "set_expression")) return "expression";
     return "notes";

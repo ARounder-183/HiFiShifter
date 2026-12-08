@@ -88,9 +88,10 @@ describe("通道试听文案走模板而不是拼接", () => {
         for (const locale of locales) {
             const dict = messages[locale] as unknown as Record<string, string>;
             expect(dict.midi_preview_channels_active, `${String(locale)} 缺键`).toBeDefined();
-            expect(dict.midi_preview_channels_active, `${String(locale)} 丢了 {channels}`).toContain(
-                "{channels}",
-            );
+            expect(
+                dict.midi_preview_channels_active,
+                `${String(locale)} 丢了 {channels}`,
+            ).toContain("{channels}");
         }
     });
 

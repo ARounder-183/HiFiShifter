@@ -29,11 +29,7 @@ import {
     midiCommandIndexSections,
     midiCommandIndexWhere,
 } from "./MidiCommandIndexDialog";
-import {
-    MIDI_EDIT_COMMANDS,
-    midiCommandLabelKey,
-    midiCommandSpec,
-} from "./midiCommandSpecs";
+import { MIDI_EDIT_COMMANDS, midiCommandLabelKey, midiCommandSpec } from "./midiCommandSpecs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -79,15 +75,11 @@ async function mount(labels: Record<string, string> = {}) {
 
 describe("midiCommandIndexWhere", () => {
     it("菜单表面与工具条表面分开计", () => {
-        expect(
-            midiCommandIndexWhere({ surfaces: ["noteMenu"] } as never),
-        ).toBe("menu");
-        expect(
-            midiCommandIndexWhere({ surfaces: ["toolbarOverflow"] } as never),
-        ).toBe("toolbar");
-        expect(
-            midiCommandIndexWhere({ surfaces: ["emptyMenu", "toolbarOverflow"] } as never),
-        ).toBe("both");
+        expect(midiCommandIndexWhere({ surfaces: ["noteMenu"] } as never)).toBe("menu");
+        expect(midiCommandIndexWhere({ surfaces: ["toolbarOverflow"] } as never)).toBe("toolbar");
+        expect(midiCommandIndexWhere({ surfaces: ["emptyMenu", "toolbarOverflow"] } as never)).toBe(
+            "both",
+        );
     });
 
     it("一个表面都没有 = 仅键位", () => {
@@ -113,9 +105,7 @@ describe("midiCommandIndexSections", () => {
     it("每一节都在分组顺序表里，且顺序与它一致", () => {
         const sections = midiCommandIndexSections({}, t as never);
         expect(sections.length).toBeGreaterThan(0);
-        const indices = sections.map((section) =>
-            MIDI_COMMAND_INDEX_GROUPS.indexOf(section.group),
-        );
+        const indices = sections.map((section) => MIDI_COMMAND_INDEX_GROUPS.indexOf(section.group));
         for (let i = 1; i < indices.length; i += 1) {
             expect(indices[i], "分节顺序漂了").toBeGreaterThan(indices[i - 1]!);
         }
@@ -171,9 +161,7 @@ describe("midiCommandIndexSections", () => {
     });
 
     it("只有键位的命令被标成 keys（而不是悄悄消失）", () => {
-        const rows = midiCommandIndexSections({}, t as never).flatMap(
-            (section) => section.rows,
-        );
+        const rows = midiCommandIndexSections({}, t as never).flatMap((section) => section.rows);
         const keysOnly = rows.filter((row) => row.where === "keys");
         expect(keysOnly.length).toBeGreaterThan(0);
         // 注册表里"没有表面"的命令必须带 excludedReason（见 midiCommandSpecs 的契约）。
