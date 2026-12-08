@@ -97,6 +97,20 @@ export function midiDraftLengthSec(barSec: number): number {
 }
 
 /**
+ * 新建片段对话框的**默认长度**（秒）= 4 小节。
+ *
+ * 【为什么抽出来】空编辑器的草稿长度和"新建片段"对话框的默认长度是**同一个
+ * 概念**，此前是两份互不相干的数：草稿走 `midiDraftLengthSec(midiBarSec(...))`，
+ * 对话框写死 `4`（秒）。于是在 60 BPM / 4-4 下，用户先看到的草稿是 16 秒，
+ * 点"新建"建出来的却是 4 秒 —— 同一屏里两个"默认长度"。
+ *
+ * 让两个调用方都走这一个函数，语义就只剩一处：**4 小节**，随速度与拍号变化。
+ */
+export function midiNewClipDefaultLengthSec(bpm: number, beatsPerBar: number): number {
+    return midiDraftLengthSec(midiBarSec(bpm, beatsPerBar));
+}
+
+/**
  * 解析"编辑器现在作用于哪一条 take"。
  *
  * | 绑定 | kind | 能写 |

@@ -112,7 +112,11 @@ import { useMidiInteractionScope } from "./midiInteractionScope";
 import { useMidiEditorCanvasHandlers } from "./useMidiEditorCanvasHandlers";
 import { useMidiEditorLaneGestures } from "./useMidiEditorLaneGestures";
 import { useMidiEditorDerived } from "./useMidiEditorDerived";
-import { midiBarSec, midiDraftLengthSec, resolveMidiTakeTarget } from "./midiItemTarget";
+import {
+    midiBarSec,
+    midiNewClipDefaultLengthSec,
+    resolveMidiTakeTarget,
+} from "./midiItemTarget";
 import { planQuantizePreview } from "../../../features/midiEditor/quantizePreview";
 import { MIDI_TIME_MAX_SEC } from "../../../features/midiEditor/takeLength";
 import { MIDI_ITEM_LENGTH } from "../../../features/midiEditor/settings";
@@ -622,7 +626,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * 一定是画音符，而音符按小节思考。4 秒在 60 BPM 下是 4 拍、在 180 BPM 下是 12 拍。
      */
     const draftLengthDefaultSec = React.useMemo(
-        () => midiDraftLengthSec(midiBarSec(bpm, beatsPerBar)),
+        () => midiNewClipDefaultLengthSec(bpm, beatsPerBar),
         [bpm, beatsPerBar],
     );
     /**
