@@ -8,12 +8,23 @@ import type { ActionId, ActionMeta, KeybindingMap } from "./types";
 export const DEFAULT_KEYBINDINGS: KeybindingMap = {
     // 模式切换
     "selection.cycleMarqueeMode": [{ key: "m" }],
-    "mode.toggle": [{ key: "tab" }],
+    /*
+     * 工具族切换：**不能是 Tab**。
+     *
+     * Tab 是焦点导航键 —— 浏览器靠它走遍每一个可聚焦表面（卷帘、琴键、两条
+     * 行栈）。绑在 Tab 上意味着全局分发器在**捕获阶段**就 `preventDefault`，
+     * 焦点一个像素都不动：键盘用户因此进不去 MIDI 编辑器的力度行（那正是
+     * `G-VELOCITY-LANE-TAB` 量的东西），整个应用的 Tab 序等于不存在。
+     *
+     * F6 与 F7–F10 是同一排：F7 直达选择族、F8–F10 三种绘制工具，F6 回到上一次
+     * 的工具族。
+     */
+    "mode.toggle": [{ key: "f6" }],
     "mode.selectTool": [{ key: "f7" }],
     "mode.toggleBlockSelection": [{ key: "`" }, { key: "`", shift: true }],
     "mode.drawTool": [{ key: "f8" }],
     // F7 是选择族的参数线直达键；F8–F10 是绘制族三种工具。
-    // `~` 负责选择族内部的 range ↔ block，Tab 负责两个工具族之间切换。
+    // `~` 负责选择族内部的 range ↔ block，F6 负责两个工具族之间切换。
     "mode.lineTool": [{ key: "f9" }],
     "mode.vibratoTool": [{ key: "f10" }],
 
