@@ -100,7 +100,7 @@ export type MidiDialog =
           readonly always: boolean;
       }
     /** 快捷键参考（F-09）：只读，没有草稿参数。 */
-    | { readonly kind: "shortcuts" }
+    | { readonly kind: "commandIndex" }
     /** 事件列表（F-04）：只读，没有草稿参数。 */
     | { readonly kind: "eventList" }
     /** 和弦印章（F-03）：只记预设，根音由选中的音符决定。 */
@@ -128,8 +128,8 @@ export function defaultMidiDialog(kind: MidiDialogKind): MidiDialog {
     switch (kind) {
         case "quantize":
             return { kind: "quantize", target: "both", strength: 100 };
-        case "shortcuts":
-            return { kind: "shortcuts" };
+        case "commandIndex":
+            return { kind: "commandIndex" };
         case "eventList":
             return { kind: "eventList" };
         case "chord":

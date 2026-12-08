@@ -461,7 +461,7 @@ describe("三个面板工具有了命令身份", () => {
         const view = menu.find((entry) => entry.key === "view");
         expect(view, "空白菜单没有「视图」盒子").toBeDefined();
         expect(view!.items!.map((entry) => entry.key)).toEqual(
-            expect.arrayContaining(["eventList", "shortcuts"]),
+            expect.arrayContaining(["eventList", "commandIndex"]),
         );
     });
 

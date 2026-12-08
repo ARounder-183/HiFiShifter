@@ -17,7 +17,7 @@
  * 【为什么不用草稿态】草稿态的第一次写入走 `createMidiClip`（创建 + 内容一次
  * 落库），那条路径没有 patch 可发。带种类的提交只发生在**已有 take** 的路径上。
  */
-import React, { act } from "react";
+import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 

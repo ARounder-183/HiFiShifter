@@ -359,7 +359,7 @@ export type MidiEditCommand =
     | "hideUnselectedChannels"
     | "showAllChannels"
     | "eventList"
-    | "shortcuts"
+    | "commandIndex"
     | "pitchSourceEnabled"
     | "pitchSourceHighest"
     | "pitchSourceLowest"
@@ -1152,13 +1152,18 @@ export const MIDI_COMMANDS = {
         submenu: "view",
         run: (ctx) => ctx.dialogs.open("eventList"),
     },
-    shortcuts: {
+    /*
+     * 【为什么它叫"命令索引"而不是"快捷键"】菜单栏删除之后，这张表是**唯一**能
+     * 回答"这个编辑器能做什么"的地方。叫"快捷键"会让人以为它只列能按的键 ——
+     * 而它现在列出全部命令（没有键位的显示破折号）。
+     */
+    commandIndex: {
         group: "view",
-        labelKey: "midi_shortcuts",
+        labelKey: "midi_command_index",
         surfaces: ["emptyMenu"],
         submenu: "view",
         separatorBefore: true,
-        run: (ctx) => ctx.dialogs.open("shortcuts"),
+        run: (ctx) => ctx.dialogs.open("commandIndex"),
     },
     // ── 音高来源（I20）──────────────────────────────────────────
     /*

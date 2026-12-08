@@ -31,7 +31,7 @@ import { MidiPreviewSettingsDialog } from "./MidiPreviewSettingsDialog";
 import { MidiResetSettingsDialog } from "./MidiResetSettingsDialog";
 import { MidiSettingsDialog } from "./MidiSettingsDialog";
 import { MidiTakeLengthDialog } from "./MidiTakeLengthDialog";
-import { MidiShortcutDialog } from "./MidiShortcutDialog";
+import { MidiCommandIndexDialog } from "./MidiCommandIndexDialog";
 import { MidiEventListDialog } from "./MidiEventListDialog";
 import { MidiChordDialog } from "./MidiChordDialog";
 import { MidiTimeStretchDialog } from "./MidiTimeStretchDialog";
@@ -274,13 +274,12 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
                     tVars={tVars}
                 />
             );
-        case "shortcuts":
+        case "commandIndex":
             return (
-                <MidiShortcutDialog
+                <MidiCommandIndexDialog
                     labels={props.shortcutLabels}
                     onClose={close}
                     t={t}
-                    tVars={tVars}
                 />
             );
         case "info":
