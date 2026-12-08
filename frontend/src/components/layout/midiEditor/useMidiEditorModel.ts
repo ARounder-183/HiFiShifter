@@ -580,6 +580,22 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         [openDialogWith],
     );
     /**
+     * 打开内容长度编辑器。
+     *
+     * 【为什么走 `openWith` 而不是 `open`】其余十一个对话框的语义是"取消不丢参数"；
+     * 内容长度恰好相反 —— 它每次打开都必须预填**屏幕上那个数**，否则用户按一次确定
+     * 就会把上一次的草稿写回去。`openWith` 不读记忆。
+     *
+     * 【为什么内容末端也在载荷里】对话框是模态的：它开着的时候画布不可能变，因此
+     * "打开那一刻的内容末端"就是「收口到内容」唯一可能的目标。写进载荷之后，
+     * 对话框不必再认识模型里的任何东西。
+     */
+    const openTakeLengthDialog = React.useCallback(
+        (sec: number, contentEndSec: number) =>
+            openDialogWith({ kind: "takeLength", draftSec: sec, contentEndSec }),
+        [openDialogWith],
+    );
+    /**
      * 音符检查器是**卷帘内的右轨**，不是对话框 —— 它必须与卷帘同时可见、同时可操作，
      * 因此不参与"一次只开一个"的联合。
      */
@@ -1923,6 +1939,13 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         dialogs,
         /** 打开某一种对话框（= `dialogs.open` 的稳定别名，见 `midiModelFacades`）。 */
         openDialog,
+        /**
+         * 打开内容长度编辑器（带着**这一次**的草稿与内容末端）。
+         *
+         * 【为什么不是 `openDialog("takeLength")`】那会带回上一次的草稿，而内容长度
+         * 每次打开都必须预填屏幕上那个数（见 `openTakeLengthDialog` 的说明）。
+         */
+        openTakeLengthDialog,
         /** 音符检查器右轨（不是对话框，见 `inspectorOpen` 的说明）。 */
         inspectorOpen,
         setInspectorOpen,
