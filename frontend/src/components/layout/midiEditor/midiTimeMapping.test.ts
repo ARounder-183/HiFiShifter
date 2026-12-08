@@ -62,7 +62,8 @@ describe("sourceToProject", () => {
         const reversed = clip({ reversed: true, sourceStartSec: 2, sourceEndSec: 6 });
         expect(sourceToProject(reversed, 6)).toBeCloseTo(10, 9);
         expect(sourceToProject(reversed, 2)).toBeCloseTo(14, 9);
-        expect(sourceToProject(reversed, 8)).toBeNull();
+        // 窗口之外仍然有线性外延（换算不是定位，I202）：源 8 s 在工程 8 s。
+        expect(sourceToProject(reversed, 8)).toBeCloseTo(8, 9);
     });
 
     it("folds the offset into one loop cycle", () => {
@@ -79,9 +80,16 @@ describe("sourceToProject", () => {
         expect(sourceToProject(looped, 5)).toBeCloseTo(11, 9);
     });
 
-    it("returns null for a source position before the window", () => {
-        expect(sourceToProject(clip(), 1.5)).toBeNull();
-        expect(sourceToProject(clip(), Number.NaN)).toBeNull();
+    /*
+     * 【为什么不是 null】这是**换算**，不是**定位**。钳制或返回 null 会让
+     * "点哪儿 → 光标在哪儿 → 画在哪儿"这条往返不闭合（用户点 6 秒、光标画在
+     * 4 秒）。窗口之外的源位置给出线性的外延值；"该跳到哪儿"是另一个问题
+     * （`resolveMidiSourceSeek`），而它的答案同样不钳制。
+     */
+    it("keeps the linear extension outside the window", () => {
+        expect(sourceToProject(clip(), 1.5)).toBeCloseTo(9.5, 9);
+        // 非有限输入仍然按源原点处理（不是 NaN 传播）。
+        expect(sourceToProject(clip(), Number.NaN)).toBeCloseTo(8, 9);
     });
 
     /*

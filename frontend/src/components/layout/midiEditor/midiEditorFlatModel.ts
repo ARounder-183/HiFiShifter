@@ -304,7 +304,7 @@ function useMidiEditorFlatFields(parts: MidiEditorFlatParts) {
             },
             [applySelectionIndices, notes.length],
         ),
-        itemWindow: itemTarget.itemWindow,
+        consumption: itemTarget.consumption,
         gridSec,
         gridSize,
         stepSecFor,

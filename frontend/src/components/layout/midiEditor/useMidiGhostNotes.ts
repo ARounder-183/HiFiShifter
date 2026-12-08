@@ -28,7 +28,7 @@ import React from "react";
 import type { MidiNote } from "../../../features/midiEditor/types";
 import { normalizeMidiTakeSnapshot } from "../../../features/midiEditor/types";
 import type { ClipInfo } from "../../../features/session/sessionTypes";
-import type { MidiItemWindow } from "../../../features/midiEditor/itemWindow";
+import type { ClipConsumption } from "../../../features/timeline/clipConsumption";
 import { paramsApi } from "../../../services/api/params";
 import { ghostNotesFromItems, type MidiGhostItemSource } from "./midiGhostItems";
 
@@ -43,9 +43,9 @@ export function useMidiGhostNotes(args: {
     /** 同轨道的其它 MIDI 片段（已由调用方筛过）。 */
     readonly neighbourClips: readonly ClipInfo[];
     /** 本片段源域窗口：用来裁掉越界的鬼影。 */
-    readonly itemWindow: MidiItemWindow;
+    readonly consumption: ClipConsumption;
 }): { readonly notes: MidiNote[]; readonly otherTakeNotes: MidiNote[] } {
-    const { clip, clipId, enabled, itemWindow, neighbourClips, takeId, takes } = args;
+    const { clip, clipId, consumption, enabled, neighbourClips, takeId, takes } = args;
     const [ghostNotes, setGhostNotes] = React.useState<MidiNote[]>([]);
     /*
      * **只有**其他 take 的音符（不含邻居片段）。
@@ -139,14 +139,14 @@ export function useMidiGhostNotes(args: {
                 ...ghostNotesFromItems({
                     sources,
                     clip,
-                    itemWindow,
+                    consumption,
                 }),
             ]);
         })();
         return () => {
             cancelled = true;
         };
-    }, [clip, clipId, enabled, ghostKey, itemWindow, neighbourClips, neighbourKey]);
+    }, [clip, clipId, consumption, enabled, ghostKey, neighbourClips, neighbourKey]);
 
     return { notes: ghostNotes, otherTakeNotes };
 }

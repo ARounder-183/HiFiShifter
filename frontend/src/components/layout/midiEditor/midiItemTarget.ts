@@ -5,7 +5,7 @@
  *
  * 这个模块回答**唯一**一个问题："这个编辑器现在作用于哪一条 take？"
  *
- * - 已绑定 MIDI 片段：目标是那条 take；`itemWindow` 只用于光标换算与鬼影裁切，
+ * - 已绑定 MIDI 片段：目标是那条 take；`consumption` 只用于光标换算与鬼影裁切，
  *   不参与画布长度、不参与编辑域、不暴露为可拖的边界。
  * - 空编辑器：目标是一段**草稿 take**。它没有 clipId，第一次写入时才物化。
  *
@@ -17,10 +17,10 @@
  */
 import { clampMidiItemLength } from "../../../features/midiEditor/settings";
 import {
-    resolveMidiDraftWindow,
-    resolveMidiItemWindow,
-    type MidiItemWindow,
-} from "../../../features/midiEditor/itemWindow";
+    resolveClipConsumption,
+    resolveDraftConsumption,
+    type ClipConsumption,
+} from "../../../features/timeline/clipConsumption";
 
 /** 片段在 MIDI 编辑器里的角色。 */
 export type MidiItemRole = "midi_take" | "pitch_reference";
@@ -33,8 +33,13 @@ export interface MidiTakeTargetItem {
     readonly trackId: string;
     /** 工程域起点。 */
     readonly startSec: number;
-    /** 只用于光标换算 / 鬼影裁切；不参与画布、不参与编辑域。 */
-    readonly itemWindow: MidiItemWindow;
+    /**
+     * 这条 take 怎么被这条片段消费（唯一换算器）。
+     *
+     * 只用于光标换算 / 鬼影裁切；不参与画布、不参与编辑域。它的周期来自
+     * take 的**内容长度**（I201）—— 改内容长度之后，光标立刻按新周期映射。
+     */
+    readonly consumption: ClipConsumption;
     readonly role: MidiItemRole;
     /** 能不能写（插件只读 / 非活动 take）。 */
     readonly writable: boolean;
@@ -50,8 +55,8 @@ export interface MidiTakeTargetItem {
 export interface MidiTakeTargetDraft {
     readonly kind: "draft";
     readonly trackId: string | null;
-    /** 草稿窗口（源域与工程域同起点，0..length）。 */
-    readonly itemWindow: MidiItemWindow;
+    /** 草稿消费描述（源域与工程域同起点，0..length）。 */
+    readonly consumption: ClipConsumption;
     readonly role: "midi_take";
     readonly writable: boolean;
 }
@@ -72,6 +77,14 @@ export interface MidiClipBoundary {
     readonly reversed?: boolean;
     readonly loopEnabled?: boolean;
     readonly loopPeriodSec?: number | null;
+    /**
+     * take 的**内容长度**（秒）。
+     *
+     * 【为什么它必须在这里】循环周期就是它（引擎 `effective_length_sec`）。
+     * 缺了这一个字段，解析出来的周期只能退回"存储的源窗口跨度"—— 那是创建
+     * 那一刻的跨度，改过内容长度之后它就是**旧值**，于是播放头按旧周期映射。
+     */
+    readonly midiTakeLengthSec?: number | null;
 }
 
 /**
@@ -136,17 +149,19 @@ export function resolveMidiTakeTarget(args: {
     const { clip, draftLengthSec, fallbackTrackId, hostWritable, isMidiClip, role, takeId } = args;
     if (clip != null && isMidiClip) {
         const clipLengthSec = clampMidiItemLength(clip.lengthSec);
-        const itemWindow = resolveMidiItemWindow({
+        const sourceStartSec = clip.sourceStartSec ?? 0;
+        const consumption = resolveClipConsumption({
             startSec: clip.startSec,
             lengthSec: clipLengthSec,
-            sourceStartSec: clip.sourceStartSec ?? 0,
+            sourceStartSec,
             sourceEndSec:
-                clip.sourceEndSec ??
-                (clip.sourceStartSec ?? 0) + clipLengthSec * (clip.playbackRate ?? 1),
+                clip.sourceEndSec ?? sourceStartSec + clipLengthSec * (clip.playbackRate ?? 1),
             playbackRate: clip.playbackRate ?? 1,
             reversed: clip.reversed ?? false,
             loopEnabled: clip.loopEnabled ?? false,
             loopPeriodSec: clip.loopPeriodSec ?? null,
+            // 这一行就是「播放头按内容长度回绕」的全部：周期从这里进来。
+            contentLengthSec: clip.midiTakeLengthSec ?? null,
         });
         return {
             kind: "take",
@@ -154,7 +169,7 @@ export function resolveMidiTakeTarget(args: {
             takeId,
             trackId: clip.trackId,
             startSec: Math.max(0, clip.startSec),
-            itemWindow,
+            consumption,
             role: role ?? "midi_take",
             writable: hostWritable && !args.takeReadonly,
         };
@@ -164,7 +179,7 @@ export function resolveMidiTakeTarget(args: {
         kind: "draft",
         // 有音频片段时，草稿落在它所在的轨道上（用户是在"这一轨"里工作）。
         trackId: clip?.trackId ?? fallbackTrackId,
-        itemWindow: resolveMidiDraftWindow(draftLength),
+        consumption: resolveDraftConsumption(draftLength),
         role: "midi_take",
         writable: hostWritable,
     };

@@ -39,7 +39,7 @@ describe("resolveMidiTakeTarget —— 四种绑定状态", () => {
         expect(target.takeId).toBe("take-1");
         expect(target.trackId).toBe("track-1");
         expect(target.startSec).toBe(12);
-        expect(target.itemWindow.projectLengthSec).toBe(8);
+        expect(target.consumption.projectLengthSec).toBe(8);
         expect(target.role).toBe("midi_take");
         expect(target.writable).toBe(true);
         expect("lengthSec" in target).toBe(false);
@@ -57,7 +57,7 @@ describe("resolveMidiTakeTarget —— 四种绑定状态", () => {
         expect(target.kind).toBe("draft");
         if (target.kind !== "draft") throw new Error("unreachable");
         expect(target.trackId).toBe("track-1");
-        expect(target.itemWindow.projectLengthSec).toBe(8);
+        expect(target.consumption.projectLengthSec).toBe(8);
         expect(target.role).toBe("midi_take");
     });
 
@@ -86,7 +86,7 @@ describe("clip 长度的非法值", () => {
     it("走 `clampMidiItemLength` 的同一条夹取（窗口需要真实长度）", () => {
         const target = resolve({ clip: { ...CLIP, lengthSec: Number.NaN } });
         if (target.kind !== "take") throw new Error("unreachable");
-        expect(target.itemWindow.projectLengthSec).toBe(MIDI_ITEM_LENGTH.min);
+        expect(target.consumption.projectLengthSec).toBe(MIDI_ITEM_LENGTH.min);
     });
 });
 

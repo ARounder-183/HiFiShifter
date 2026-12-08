@@ -17,7 +17,7 @@ import { MidiEditorToolbar } from "./MidiEditorToolbar";
 import { MIDI_TOOLBAR_TIERS } from "./midiToolbarSlots";
 import type { MidiShellModel, MidiToolbarModel } from "./midiModelFacades";
 import { DEFAULT_MIDI_LANES } from "../../../features/midiEditor/lanes";
-import { resolveMidiItemWindow } from "../../../features/midiEditor/itemWindow";
+import { resolveClipConsumption } from "../../../features/timeline/clipConsumption";
 
 type ToolbarHarness = MidiToolbarModel & MidiShellModel;
 
@@ -53,7 +53,7 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
             takeId: null,
             trackId: "track",
             startSec: 0,
-            itemWindow: resolveMidiItemWindow({
+            consumption: resolveClipConsumption({
                 startSec: 0,
                 lengthSec: 8,
                 sourceStartSec: 0,

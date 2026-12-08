@@ -23,7 +23,7 @@ import type { ClipInfo } from "../../../features/session/sessionTypes";
 import type { MidiEditorViewportApi } from "./useMidiViewportState";
 import { startMidiRulerSeek } from "./midiRulerSeek";
 import { resolveMidiSourceSeek } from "./midiSeekTarget";
-import { resolveMidiClipWindow } from "../../../features/midiEditor/itemWindow";
+import { resolveClipConsumptionFromClip } from "../../../features/timeline/clipConsumption";
 
 export interface MidiTransportArgs {
     readonly clip: ClipInfo | null;
@@ -97,8 +97,10 @@ export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
      * 把播放头移到**源域**的某个位置。
      *
      * 三条纪律：**不吸附**（导航没有落点，I30）；源域 → 工程域只走
-     * `resolveMidiSourceSeek`；落点钳到片段两端（点在片段外面就是片段的那一端，
-     * 不回绕、也不是"没反应"）。
+     * `resolveMidiSourceSeek`；**不钳制**（点哪儿，光标就在哪儿 —— I202）。
+     *
+     * 传入当前播放头是"保留当前圈"的前提：Loop 片段里同一段内容会响 N 次，
+     * 光标不该因为点了一下就跳回第 1 圈。
      */
     const seekToSource = React.useCallback(
         (sourceSec: number) => {
@@ -106,6 +108,7 @@ export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
                 sourceSec,
                 clip,
                 draftStartSec: readDraftStartSec(),
+                playheadSec: playheadSecRef.current,
             });
             dispatch(setPlayheadSec(project));
             void dispatch(seekPlayhead(project));
@@ -124,7 +127,7 @@ export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
         if (!clip) return;
         dispatch(setPlayheadSec(clip.startSec));
         void dispatch(seekPlayhead(clip.startSec));
-        viewportRef.current.scrollToSec(resolveMidiClipWindow(clip).sourceStartSec);
+        viewportRef.current.scrollToSec(resolveClipConsumptionFromClip(clip).passStartSec);
     }, [clip, dispatch, viewportRef]);
 
     const seekClipEdge = React.useCallback(
@@ -134,7 +137,7 @@ export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
             dispatch(setPlayheadSec(target));
             void dispatch(seekPlayhead(target));
             if (edge === "start") {
-                viewportRef.current.scrollToSec(resolveMidiClipWindow(clip).sourceStartSec);
+                viewportRef.current.scrollToSec(resolveClipConsumptionFromClip(clip).passStartSec);
             }
         },
         [clip, dispatch, viewportRef],

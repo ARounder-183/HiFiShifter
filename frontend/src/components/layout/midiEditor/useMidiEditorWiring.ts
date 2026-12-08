@@ -419,7 +419,7 @@ function useMidiEditorWiring(args: MidiEditorWiringArgs) {
         timelineSnap,
         grid: musicalGrid,
         noteLengthGrid,
-        itemWindow: itemTarget.itemWindow,
+        consumption: itemTarget.consumption,
         takeLengthSec,
         draftTakeLengthSec: itemTarget.kind === "draft" ? draftLengthSec : null,
         setDraftTakeLength,

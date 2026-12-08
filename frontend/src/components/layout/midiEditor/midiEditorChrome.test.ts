@@ -505,13 +505,13 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         const transport = midiSource("useMidiTransport.ts");
         expect(transport).toContain("resolveMidiSourceSeek");
         /*
-         * seek 走 `takeSecToProjectSec`（I23 / D-02 / §16.4）：画布是 take，所以
-         * **先钳后映射**，Loop 恒取第 1 圈。
+         * seek 走 `seekTargetForSource`（I202）：**不钳制**、Loop **保留当前圈**。
          *
-         * 回绕版本 `sourceToProject` 仍在，但它服务的是鬼影（邻居片段的第 2 圈
-         * 音符确实落在第 2 圈的工程位置）—— 两个问题，两个函数。
+         * 旧实现先钳到片段两端再映射，于是"点 6 秒、光标画在 4 秒"—— 往返不闭合。
+         * 现在两个方向都是全域线性的（Loop 取模），钳制这件事在代码里已经不存在，
+         * 所以这里断言的是"没有第二种写法"。
          */
-        expect(midiSource("midiSeekTarget.ts")).toContain("takeSecToProjectSec(");
+        expect(midiSource("midiSeekTarget.ts")).toContain("seekTargetForSource(");
         expect(midiSource("midiSeekTarget.ts")).not.toContain("sourceToProject(");
         expect(midiSource("midiSeekTarget.ts")).not.toContain("sourceToProjectClamped(");
         const model = midiSource("useMidiEditorModel.ts");
@@ -1531,7 +1531,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(derived).toContain("projectLengthSec");
         expect(derived).toContain("canvasLengthSec");
         // 但片段窗口仍然不得进来（那是放置语义）。
-        expect(derived).not.toContain("itemWindow");
+        expect(derived).not.toContain("consumption");
         const target = stripSourceComments(midiSource("midiItemTarget.ts"));
         expect(target).toContain("clip.lengthSec");
         expect(target).toContain("MIDI_DRAFT_ITEM_BARS");
@@ -1703,7 +1703,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
      *
      * 这条门禁钉的是"**只有一个翻译点**"：除 `midiItemTarget`（解析窗口）与
      * `useMidiTransport`（定位播放头，本来就是工程域）之外，任何文件都不许直接读
-     * `clip.lengthSec`；边界必须从 `itemWindow` / `itemBoundsOf` 来。
+     * `clip.lengthSec`；边界必须从 `consumption` / `itemBoundsOf` 来。
      */
     it("G-ONE-WINDOW：工程长度只在两个时间域翻译点出现", () => {
         // useMidiTransport 算的是"播放头跳到片段末尾"的工程位置，从不与音符比较。
@@ -1714,12 +1714,12 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             const code = stripSourceComments(midiSource(name));
             if (/clip\.lengthSec/.test(code)) offenders.push(name);
         }
-        expect(offenders, "clip.lengthSec 必须经 MidiItemWindow 投影（I15）").toEqual([]);
+        expect(offenders, "clip.lengthSec 必须经 ClipConsumption 投影（I15）").toEqual([]);
 
         // 翻译点自己必须仍然读它，否则上面那条是空的。
         expect(stripSourceComments(midiSource("midiItemTarget.ts"))).toContain("clip.lengthSec");
         expect(stripSourceComments(midiSource("midiItemTarget.ts"))).toContain(
-            "resolveMidiItemWindow",
+            "resolveClipConsumption(",
         );
 
         /*
@@ -1745,7 +1745,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             commands.indexOf("export function selectAdjacentNote("),
         );
         expect(createNoteAt, "createNoteAt 没找到").not.toBe("");
-        expect(createNoteAt, "新建音符又按片段窗口截断了").not.toContain("itemWindow.sourceEndSec");
+        expect(createNoteAt, "新建音符又按片段窗口截断了").not.toContain("consumption.passEndSec");
         expect(createNoteAt, "新建音符又收了一个派生边界").not.toContain("editBounds");
         expect(stripSourceComments(midiSource("MidiEditorArea.tsx"))).not.toContain(
             "readItemWindow",
@@ -2434,7 +2434,7 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
          * 下画布整块跳」这一类错位不可能再写出来。
          */
         const extent = stripSourceComments(source(join("features", "midiEditor", "takeExtent.ts")));
-        expect(extent, "takeExtent 又开始读片段窗口了").not.toContain("MidiItemWindow");
+        expect(extent, "takeExtent 又开始读片段窗口了").not.toContain("ClipConsumption");
         expect(extent).toContain("resolveTakeExtent(");
         const derivedCode = stripSourceComments(midiSource("useMidiEditorDerived.ts"));
         const at = derivedCode.indexOf("resolveTakeExtent({");
@@ -2447,7 +2447,7 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
         );
         // 悬停读数只说音符自己的事实。
         expect(stripSourceComments(midiSource("useMidiEditorHover.ts"))).not.toContain(
-            "itemWindow",
+            "consumption",
         );
     });
 

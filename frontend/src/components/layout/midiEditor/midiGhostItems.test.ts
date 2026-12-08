@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 
 import type { MidiNote } from "../../../features/midiEditor/types";
 import type { ClipInfo } from "../../../features/session/sessionTypes";
-import { resolveMidiClipWindow } from "../../../features/midiEditor/itemWindow";
+import { resolveClipConsumptionFromClip } from "../../../features/timeline/clipConsumption";
 import { ghostNotesFromItems } from "./midiGhostItems";
 
 function clip(overrides: Partial<ClipInfo>): ClipInfo {
@@ -42,15 +42,15 @@ function note(startSec: number, endSec: number, pitch = 60): MidiNote {
 
 describe("ghostNotesFromItems", () => {
     const target = clip({ id: "a", startSec: 0, lengthSec: 16 });
-    /** 本片段的源域窗口（唯一转换点：`resolveMidiClipWindow`）。 */
-    const targetWindow = resolveMidiClipWindow(target);
+    /** 本片段的消费描述（唯一转换点：`resolveClipConsumptionFromClip`）。 */
+    const targetWindow = resolveClipConsumptionFromClip(target);
 
     it("邻居的源域秒经工程域映射到本片段源域", () => {
         const neighbour = clip({ id: "b", startSec: 8, lengthSec: 8 });
         const ghosts = ghostNotesFromItems({
             sources: [{ clip: neighbour, notes: [note(1, 2)] }],
             clip: target,
-            itemWindow: targetWindow,
+            consumption: targetWindow,
         });
         // b 的源 1s ⇒ 工程 9s ⇒ 本片段源 9s。
         expect(ghosts).toHaveLength(1);
@@ -64,7 +64,7 @@ describe("ghostNotesFromItems", () => {
             ghostNotesFromItems({
                 sources: [{ clip: neighbour, notes: [note(1, 2)] }],
                 clip: target,
-                itemWindow: targetWindow,
+                consumption: targetWindow,
             }),
         ).toEqual([]);
     });
@@ -74,7 +74,7 @@ describe("ghostNotesFromItems", () => {
         const ghosts = ghostNotesFromItems({
             sources: [{ clip: neighbour, notes: [note(2, 3)] }],
             clip: target,
-            itemWindow: targetWindow,
+            consumption: targetWindow,
         });
         // 源 2s ÷ 2 = 1s ⇒ 工程 5s ⇒ 本片段源 5s。
         expect(ghosts[0]!.startSec).toBeCloseTo(5, 6);
@@ -92,7 +92,7 @@ describe("ghostNotesFromItems", () => {
         const ghosts = ghostNotesFromItems({
             sources: [{ clip: neighbour, notes: [note(1, 2)] }],
             clip: target,
-            itemWindow: targetWindow,
+            consumption: targetWindow,
         });
         expect(ghosts).toHaveLength(1);
         expect(ghosts[0]!.startSec).toBeCloseTo(6, 6);
@@ -104,7 +104,7 @@ describe("ghostNotesFromItems", () => {
             ghostNotesFromItems({
                 sources: [{ clip: clip({ id: "b", startSec: 0 }), notes: [note(0, 1)] }],
                 clip: null,
-                itemWindow: targetWindow,
+                consumption: targetWindow,
             }),
         ).toEqual([]);
     });
@@ -116,7 +116,7 @@ describe("ghostNotesFromItems", () => {
             ghostNotesFromItems({
                 sources: [{ clip: neighbour, notes: [note(0.5, 1)] }],
                 clip: target,
-                itemWindow: targetWindow,
+                consumption: targetWindow,
             }),
         ).toEqual([]);
     });
@@ -127,7 +127,7 @@ describe("ghostNotesFromItems", () => {
         const ghosts = ghostNotesFromItems({
             sources: [{ clip: neighbour, notes }],
             clip: target,
-            itemWindow: targetWindow,
+            consumption: targetWindow,
         });
         expect(ghosts.map((entry) => entry.startSec)).toEqual([2, 4]);
         expect(notes[0]!.startSec).toBe(0);

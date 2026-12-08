@@ -62,57 +62,98 @@ describe("resolveMidiSourceSeek", () => {
     });
 
     /*
-     * ★ 循环**不**回绕（第四轮改判）。
+     * ★ 循环周期 = take 的**内容长度**（I201）。
      *
-     * 旧实现把偏移折进一个周期，于是"点击第 3 圈"会把播放头送回第 1 圈 —— 用户明明
-     * 指着一个位置，播放头跳到别处。回绕是**播放**的语义，不是定位的语义。
+     * 旧实现拿"存储的源窗口跨度"当周期。它是创建那一刻的跨度 —— 改过内容长度之后
+     * 它就是旧值，于是播放头按旧周期映射：点 3 秒落在工程 13 秒，而正确答案是 11 秒
+     * （周期 2 秒 ⇒ 3 秒折到 1 秒）。
      */
-    it("单圈 Loop：周期之外钳到片段末端，不回绕", () => {
-        expect(
-            resolveMidiSourceSeek({
-                sourceSec: 5,
-                clip: clip({ loopEnabled: true, loopPeriodSec: 4 }),
-            }),
-        ).toBe(4);
+    it("Loop 片段按内容长度取模，而不是按存储窗口跨度", () => {
+        const looped = clip({
+            startSec: 10,
+            lengthSec: 8,
+            sourceStartSec: 0,
+            sourceEndSec: 4,
+            loopEnabled: true,
+            midiTakeLengthSec: 2,
+        });
+        expect(resolveMidiSourceSeek({ sourceSec: 3, clip: looped })).toBeCloseTo(11, 9);
     });
 
-    it("★ 多圈 Loop：第 3 圈的源位置钳到「这一圈播完」，不是第 3 圈的工程位置", () => {
-        /*
-         * 周期 4s、工程长度 20s = 5 圈。画布是 **take**，所以源 9s 是 take 里
-         * 第 9 秒的内容 —— 它不在取用窗口 [0,4) 里，这条片段根本不会播到它。
-         *
-         * 旧实现把它映射到第 3 圈的工程位置（9s）。那里播的是 take 的 1s 处，
-         * 不是用户点的那一段 —— 点击与耳朵听到的内容对不上。
-         */
+    /*
+     * ★ Loop 的落点**保留当前圈**（I202）。
+     *
+     * 播放头在第 2 圈时点第 2 圈里的某个音，光标不该跳回第 1 圈 —— 那是"我点哪儿、
+     * 光标去哪儿"唯一能成立的前提。播放头不在片段里时才落第 1 圈。
+     */
+    it("播放头在片段内时保留当前圈", () => {
+        const looped = clip({
+            startSec: 10,
+            lengthSec: 8,
+            sourceStartSec: 0,
+            sourceEndSec: 4,
+            loopEnabled: true,
+            midiTakeLengthSec: 4,
+        });
+        // 播放头 14 s = 第 2 圈（0 基 lap 1）；点源域 2 s ⇒ 工程 16 s（旧实现恒第 1 圈给 12）。
+        expect(resolveMidiSourceSeek({ sourceSec: 2, clip: looped, playheadSec: 14 })).toBeCloseTo(
+            16,
+            9,
+        );
+        // 播放头不在片段里 ⇒ 第 1 圈。
+        expect(resolveMidiSourceSeek({ sourceSec: 2, clip: looped })).toBeCloseTo(12, 9);
+    });
+
+    /*
+     * ★ 不钳制（I202）。
+     *
+     * 钳制把"点在片段之外"折叠成"片段的那一端"，于是 `画(点(x)) ≠ x`：用户点 6 秒、
+     * 光标画在 4 秒，而界面上没有任何东西能解释这件事。落点在片段之外是**事实**，
+     * 不是需要被修掉的错误。
+     */
+    it("跨度之外的源位置按周期取模，不钳到末端", () => {
+        // 周期 4 s、放置 20 s = 5 圈。源 9 s 折到 1 s。
         expect(
             resolveMidiSourceSeek({
                 sourceSec: 9,
-                clip: clip({
-                    loopEnabled: true,
-                    loopPeriodSec: 4,
-                    sourceEndSec: 4,
-                    lengthSec: 20,
-                }),
+                clip: clip({ loopEnabled: true, loopPeriodSec: 4, sourceEndSec: 4, lengthSec: 20 }),
             }),
-        ).toBe(4);
+        ).toBeCloseTo(1, 9);
     });
 
-    it("源位置在窗口之前 ⇒ 钳到片段起点（不是 null，也不是回绕）", () => {
-        expect(resolveMidiSourceSeek({ sourceSec: 0.5, clip: clip({ sourceStartSec: 1 }) })).toBe(
-            0,
+    it("源位置在窗口之前 ⇒ 线性外延（不钳到片段起点）", () => {
+        // 片段起点 10、取用窗口从源 1 s 开始；源 0.5 s 在窗口之前 0.5 s。
+        expect(
+            resolveMidiSourceSeek({
+                sourceSec: 0.5,
+                clip: clip({ startSec: 10, sourceStartSec: 1 }),
+            }),
+        ).toBeCloseTo(9.5, 9);
+    });
+
+    it("源位置在窗口之后 ⇒ 线性外延（不钳到片段末端）", () => {
+        // 片段工程范围 [10, 14]；源 99 远超窗口 ⇒ 工程 109。
+        expect(resolveMidiSourceSeek({ sourceSec: 99, clip: clip({ startSec: 10 }) })).toBeCloseTo(
+            109,
+            9,
         );
     });
 
-    it("源位置在窗口之后 ⇒ 钳到片段末端", () => {
-        // 片段工程范围 [10, 14]；源 99 远超窗口。
-        expect(resolveMidiSourceSeek({ sourceSec: 99, clip: clip({ startSec: 10 }) })).toBe(14);
-    });
-
-    it("倒放：源窗口之前 = 工程**末端**，之后 = 工程起点（映射递减）", () => {
+    it("倒放：源窗口之前 = 工程**更晚**，之后 = 工程**更早**（映射递减）", () => {
         const reversed = clip({ startSec: 10, reversed: true });
         // 窗口 [0,4] 倒放：源 0 ⇒ 工程 14；源 4 ⇒ 工程 10。
-        expect(resolveMidiSourceSeek({ sourceSec: -5, clip: reversed })).toBe(14);
-        expect(resolveMidiSourceSeek({ sourceSec: 9, clip: reversed })).toBe(10);
+        expect(resolveMidiSourceSeek({ sourceSec: 0, clip: reversed })).toBeCloseTo(14, 9);
+        expect(resolveMidiSourceSeek({ sourceSec: 4, clip: reversed })).toBeCloseTo(10, 9);
+        // 窗口之外：源 −5 ⇒ 工程 19；源 9 ⇒ 工程 5。
+        expect(resolveMidiSourceSeek({ sourceSec: -5, clip: reversed })).toBeCloseTo(19, 9);
+        expect(resolveMidiSourceSeek({ sourceSec: 9, clip: reversed })).toBeCloseTo(5, 9);
+    });
+
+    it("工程域没有负时间：唯一的夹取是 0 这个物理下界", () => {
+        // 片段在 0 秒处、取用窗口从源 1 s 开始 ⇒ 线性落点 −0.5 s ⇒ 夹到 0。
+        expect(
+            resolveMidiSourceSeek({ sourceSec: 0.5, clip: clip({ sourceStartSec: 1 }) }),
+        ).toBeCloseTo(0, 9);
     });
 
     it("没有绑定片段：源域即工程域（空面板仍可定位）", () => {

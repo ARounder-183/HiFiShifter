@@ -17,7 +17,7 @@ import { describe, expect, it } from "vitest";
 
 import type { MidiEditOp, MidiNote } from "../../../features/midiEditor/types";
 import { createMidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
-import { resolveMidiItemWindow } from "../../../features/midiEditor/itemWindow";
+import { resolveClipConsumption } from "../../../features/timeline/clipConsumption";
 import type { MidiLaneSpec } from "../../../features/midiEditor/lanes";
 import { changeVelocity, laneSetVelocity, type MidiCommandContext } from "./midiCommandActions";
 import { applyMidiOpsLocally } from "./midiEditorState";
@@ -31,7 +31,7 @@ const GRID = createMidiMusicalGrid({
     swingPercent: 0,
 });
 
-const WINDOW = resolveMidiItemWindow({
+const WINDOW = resolveClipConsumption({
     startSec: 0,
     lengthSec: 4,
     sourceStartSec: 0,
@@ -74,7 +74,7 @@ function harness(initial: readonly MidiNote[], barIndices: readonly number[] = [
         baseNotes: () => table,
         selectedIndices: () => [0],
         grid: GRID,
-        itemWindow: WINDOW,
+        consumption: WINDOW,
         commitNotes: async () => undefined,
         commitOps: async (ops: readonly MidiEditOp[]) => {
             table = applyMidiOpsLocally(table, [...ops]) ?? table;

@@ -1,6 +1,9 @@
 import type { ClipInfo } from "../session/sessionTypes";
 import { clampPitch, type MidiNote } from "./types";
-import { resolveMidiClipWindow, projectToSource as windowProjectToSource } from "./itemWindow";
+import {
+    projectToSource as consumptionProjectToSource,
+    resolveClipConsumptionFromClip,
+} from "../timeline/clipConsumption";
 import type { MidiMusicalGrid } from "./musicalGrid";
 
 /**
@@ -72,9 +75,12 @@ export function legatoNotesLocal(args: {
     });
 }
 
-/** 工程时间 → 源域时间（走唯一窗口翻译层）。 */
+/** 工程时间 → 源域时间（走唯一的消费换算层）。 */
 export function projectToSource(clip: ClipInfo, projectSec: number): number | null {
-    return windowProjectToSource(resolveMidiClipWindow(clip), projectSec);
+    return (
+        consumptionProjectToSource(resolveClipConsumptionFromClip(clip), projectSec)?.sourceSec ??
+        null
+    );
 }
 
 /** 选中音符 → 以最早起点为 0 的剪贴板快照（跨片段粘贴时保持内部相对位置）。 */

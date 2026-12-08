@@ -17,14 +17,14 @@
 import { describe, expect, it } from "vitest";
 
 import { createMidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
-import { resolveMidiItemWindow } from "../../../features/midiEditor/itemWindow";
+import { resolveClipConsumption } from "../../../features/timeline/clipConsumption";
 import { MIDI_TIME_MAX_SEC } from "../../../features/midiEditor/takeLength";
 import type { MidiEditOp, MidiNote } from "../../../features/midiEditor/types";
 import { applyMidiOpsLocally } from "./midiEditorState";
 import { commitNotes, insertNotesAt, type MidiCommandContext } from "./midiCommandActions";
 
 /** 片段从源域 2s 开始、长 2s（窗口 [2, 4)）。窗口**不是**编辑边界。 */
-const WINDOW = resolveMidiItemWindow({
+const WINDOW = resolveClipConsumption({
     startSec: 0,
     lengthSec: 2,
     sourceStartSec: 2,
@@ -72,7 +72,7 @@ function harness(initial: readonly MidiNote[]): Harness {
             return true;
         },
         grid: GRID,
-        itemWindow: WINDOW,
+        consumption: WINDOW,
         takeLengthSec: 2,
         showNotice: (text: string) => notices.push(text),
         t: (key: string) => key,

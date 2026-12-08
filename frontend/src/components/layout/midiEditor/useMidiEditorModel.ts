@@ -386,7 +386,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         enabled: showGhosts || midiSettings.highlightTakeDiff,
         clip,
         neighbourClips: neighbourGhostClips,
-        itemWindow: itemTarget.itemWindow,
+        consumption: itemTarget.consumption,
     });
 
     /**
@@ -496,7 +496,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     // ── 派生 ────────────────────────────────────────────────────────
     /*
      * 【取用窗口的**读数**不从这里出去】边界线要跟着末端拖动草稿逐帧移动，而模型
-     * 只认识已提交的 `itemTarget.itemWindow` —— 作为值传出去，线会停在松手前的
+     * 只认识已提交的 `itemTarget.consumption` —— 作为值传出去，线会停在松手前的
      * 那一刻。因此 `MidiEditorArea` 用**读取器**把它交给边界线与取用窗口带
      * （`readViewport`），三者读同一个函数。
      *

@@ -24,6 +24,7 @@ import { enUS } from "../../../i18n/en-US";
 import { I18nProvider } from "../../../i18n/I18nProvider";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
 import { DEFAULT_MIDI_LANES } from "../../../features/midiEditor/lanes";
+import { resolveDraftConsumption } from "../../../features/timeline/clipConsumption";
 import { MidiEditorPanel } from "./MidiEditorPanel";
 import type {
     MidiLanesModel,
@@ -81,18 +82,8 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiEditor
             trackId: null,
             role: "midi_take" as const,
             writable: true,
-            // 末端可改判据读窗口（倒放 / Loop）；草稿窗口是 0..8 的正放。
-            itemWindow: {
-                projectStartSec: 0,
-                projectLengthSec: 8,
-                sourceStartSec: 0,
-                sourceEndSec: 8,
-                sourceSpanSec: 8,
-                playbackRate: 1,
-                reversed: false,
-                loopEnabled: false,
-                loopPeriodSec: null,
-            },
+            // 末端可改判据读消费描述（倒放 / Loop）；草稿是 0..8 的正放。
+            consumption: resolveDraftConsumption(8),
         },
         isMidiClip: false,
         takeId: "",

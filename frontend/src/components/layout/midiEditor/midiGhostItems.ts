@@ -11,7 +11,9 @@
  *
  * 邻居的音符是它自己的源域秒，画到本片段上必须经过两次映射：
  * 邻居源域 → 工程域（`sourceToProject`）→ 本片段源域（`projectToSource`）。
- * 映射不出来的（邻居被反向 / 循环 / 播放速率推到窗口之外）就**丢掉**，不猜。
+ * 两次映射都是全域线性的（Loop 取模），所以"映射不出来"只有一种情形：本片段
+ * 的取用跨度为零。邻居被反向 / 循环 / 播放速率推到窗口之外的音符**仍然**有
+ * 工程位置 —— 它们由下面的裁切决定画不画，而不是由映射决定存不存在。
  *
  * # 裁切
  *
@@ -22,10 +24,10 @@ import type { MidiNote } from "../../../features/midiEditor/types";
 import type { ClipInfo } from "../../../features/session/sessionTypes";
 import {
     projectToSource,
-    resolveMidiClipWindow,
+    resolveClipConsumptionFromClip,
     sourceToProject,
-    type MidiItemWindow,
-} from "../../../features/midiEditor/itemWindow";
+    type ClipConsumption,
+} from "../../../features/timeline/clipConsumption";
 
 /** 一条邻居片段（只取映射需要的字段 + 它自己的音符）。 */
 export interface MidiGhostItemSource {
@@ -36,28 +38,27 @@ export interface MidiGhostItemSource {
 /**
  * 把同轨道其它片段的音符映射到**本片段的源域**并裁掉越界部分。
  *
- * @param args.itemWindow 本片段的源域窗口 —— 只用来裁切，不参与映射。
+ * @param args.consumption 本片段的消费描述 —— 只用来裁切，不参与映射。
  */
 export function ghostNotesFromItems(args: {
     readonly sources: readonly MidiGhostItemSource[];
     /** 本片段；null = 草稿态（没有坐标可映射，直接返回空）。 */
     readonly clip: ClipInfo | null;
-    readonly itemWindow: MidiItemWindow;
+    readonly consumption: ClipConsumption;
     /** 越界容差（秒）：1ms 以下视为界内，避免浮点把边界上的音符裁掉。 */
     readonly toleranceSec?: number;
 }): MidiNote[] {
-    const { clip, itemWindow, sources } = args;
+    const { clip, consumption, sources } = args;
     if (!clip) return [];
     const tolerance = args.toleranceSec ?? 1e-3;
     const out: MidiNote[] = [];
     for (const source of sources) {
-        const sourceWindow = resolveMidiClipWindow(source.clip);
+        const sourceConsumption = resolveClipConsumptionFromClip(source.clip);
         for (const note of source.notes) {
-            const projectStart = sourceToProject(sourceWindow, note.startSec);
-            const projectEnd = sourceToProject(sourceWindow, note.endSec);
-            if (projectStart == null || projectEnd == null) continue;
-            const mappedA = projectToSource(itemWindow, projectStart);
-            const mappedB = projectToSource(itemWindow, projectEnd);
+            const projectStart = sourceToProject(sourceConsumption, note.startSec).projectSec;
+            const projectEnd = sourceToProject(sourceConsumption, note.endSec).projectSec;
+            const mappedA = projectToSource(consumption, projectStart)?.sourceSec;
+            const mappedB = projectToSource(consumption, projectEnd)?.sourceSec;
             if (mappedA == null || mappedB == null) continue;
             /*
              * 反向片段会让 sourceToProject 变成递减映射：note.start 映射到
@@ -67,15 +68,15 @@ export function ghostNotesFromItems(args: {
             const startSec = Math.min(mappedA, mappedB);
             const endSec = Math.max(mappedA, mappedB);
             if (
-                endSec <= itemWindow.sourceStartSec - tolerance ||
-                startSec >= itemWindow.sourceEndSec + tolerance
+                endSec <= consumption.passStartSec - tolerance ||
+                startSec >= consumption.passEndSec + tolerance
             ) {
                 continue;
             }
             out.push({
                 ...note,
-                startSec: Math.max(itemWindow.sourceStartSec, startSec),
-                endSec: Math.min(itemWindow.sourceEndSec, endSec),
+                startSec: Math.max(consumption.passStartSec, startSec),
+                endSec: Math.min(consumption.passEndSec, endSec),
             });
         }
     }

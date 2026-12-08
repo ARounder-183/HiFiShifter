@@ -29,8 +29,12 @@ import {
 } from "./clipPreview";
 import { resetMidiClipFactsForTests } from "./clipFacts";
 import { resolveTakeExtent } from "./takeExtent";
-import { takeSecToProjectSec } from "./takeCursor";
-import { resolveMidiClipWindow, resolveMidiItemWindow } from "./itemWindow";
+import {
+    projectToSource,
+    resolveClipConsumptionFromClip,
+    seekTargetForSource,
+} from "../timeline/clipConsumption";
+import { floorMod } from "../../utils/floorMod";
 import { resolvePitchLattice } from "./projection";
 import { createTimelineAxis } from "../../components/layout/renderKernel/timelineAxis";
 
@@ -170,13 +174,12 @@ describe("P2 · 参数编辑器的水平对齐", () => {
     it("块左缘是**音符真实左缘**之一（没有单向分桶偏置）", () => {
         const preview = paramPreview();
         if (preview.mode !== "blocks") throw new Error("expected blocks");
-        const clipWindow = resolveMidiClipWindow(PLAIN_CLIP);
+        const clipWindow = resolveClipConsumptionFromClip(PLAIN_CLIP);
         const startPx = new Set(
             NOTES.map(
                 (note) =>
-                    Math.round(
-                        (note.startSec - clipWindow.sourceStartSec) * PARAM_PX_PER_SEC * 1e6,
-                    ) / 1e6,
+                    Math.round((note.startSec - clipWindow.passStartSec) * PARAM_PX_PER_SEC * 1e6) /
+                    1e6,
             ),
         );
         for (const block of preview.blocks) {
@@ -224,29 +227,31 @@ describe("P4 · 卷帘只编辑 take，不承载循环", () => {
         expect(extent.lengthSec).toBeCloseTo(LOOP_PERIOD_SEC - SOURCE_START_SEC, 6);
     });
 
-    it("★ 点击 take 的位置落在**第 1 圈**，不是第 k 圈", () => {
-        const window = resolveMidiItemWindow({
-            startSec: CLIP.startSec,
-            lengthSec: CLIP.lengthSec,
-            sourceStartSec: CLIP.sourceStartSec,
-            sourceEndSec: CLIP.sourceEndSec,
-            playbackRate: CLIP.playbackRate,
-            reversed: CLIP.reversed,
-            loopEnabled: CLIP.loopEnabled,
-            loopPeriodSec: CLIP.loopPeriodSec,
-        });
-        // take 中间的位置：落在第 1 圈里，偏移 = 它在 take 里走过的秒数。
-        expect(takeSecToProjectSec({ window, takeSec: 0 })).toBeCloseTo(
-            CLIP.startSec + (0 - SOURCE_START_SEC),
+    it("★ 点击 take 的位置：保留当前圈、不钳制（I202）", () => {
+        const consumption = resolveClipConsumptionFromClip(CLIP);
+        // 周期 = 宿主 SECTION（= 内容长度），不是"放置长度 ÷ 圈数"。
+        expect(consumption.cycleSec).toBeCloseTo(LOOP_PERIOD_SEC, 6);
+        // take 的 0 秒在第 1 圈里的偏移 = 0 − (−54.855)。
+        expect(seekTargetForSource(consumption, 0, 0)).toBeCloseTo(
+            CLIP.startSec - SOURCE_START_SEC,
             6,
         );
-        // 第 2 圈的内容点下去仍然回到「第 1 圈播完」处，而不是第 2 圈的工程位置。
-        expect(
-            takeSecToProjectSec({ window, takeSec: SOURCE_START_SEC + LOOP_PERIOD_SEC }),
-        ).toBeCloseTo(CLIP.startSec + LOOP_PERIOD_SEC, 6);
-        // 远远超出 take 的内容也一样：钳到跨度末端，绝不跳到第 5 圈。
-        expect(takeSecToProjectSec({ window, takeSec: 9999 })).toBeCloseTo(
-            CLIP.startSec + LOOP_PERIOD_SEC,
+        /*
+         * 播放头在第 2 圈（lap 1）时，同一个 take 位置留在第 2 圈 ——
+         * 旧实现恒第 1 圈，于是"播放头在第 2 圈点一下"会让光标跳回去。
+         */
+        const inSecondLap = CLIP.startSec + LOOP_PERIOD_SEC * 1.5;
+        expect(seekTargetForSource(consumption, 0, inSecondLap)).toBeCloseTo(
+            CLIP.startSec + LOOP_PERIOD_SEC - SOURCE_START_SEC,
+            6,
+        );
+        /*
+         * 远远超出 take 的位置：按周期取模，**不钳到跨度末端**。
+         * 钳制会让"点哪儿 → 光标在哪儿"在每一圈里都错一次。
+         */
+        const far = seekTargetForSource(consumption, 9999, 0);
+        expect(projectToSource(consumption, far)!.sourceSec).toBeCloseTo(
+            SOURCE_START_SEC + floorMod(9999 - SOURCE_START_SEC, LOOP_PERIOD_SEC),
             6,
         );
     });

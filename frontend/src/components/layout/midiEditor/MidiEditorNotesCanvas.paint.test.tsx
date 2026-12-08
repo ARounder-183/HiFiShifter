@@ -28,7 +28,7 @@ import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
 /** 通道 0（测试里所有音符都是它）的选中填充 —— 身份色接管了"选中"这一层。 */
 const SELECTED_FILL = midiChannelPaint(0, "dark").selectedFill;
 import type { MidiNote } from "../../../features/midiEditor/types";
-import { resolveMidiDraftWindow } from "../../../features/midiEditor/itemWindow";
+import { resolveDraftConsumption } from "../../../features/timeline/clipConsumption";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -184,7 +184,7 @@ function makeData(readSelected: () => ReadonlySet<number>) {
         quantizePreview: null,
         takeDiff: null,
         showChannelBadge: false,
-        readItemWindow: () => resolveMidiDraftWindow(4),
+        readItemWindow: () => resolveDraftConsumption(4),
         scaleSegments: [],
         readHoverIndex: () => -1,
         readPitchSource: (): {

@@ -29,10 +29,9 @@
 
 import type { ClipInfo } from "../../../features/session/sessionTypes";
 import {
-    resolveMidiClipWindow,
-    sourceToProject as windowSourceToProject,
-    sourceToProjectClamped as windowSourceToProjectClamped,
-} from "../../../features/midiEditor/itemWindow";
+    resolveClipConsumptionFromClip,
+    sourceToProject as consumptionSourceToProject,
+} from "../../../features/timeline/clipConsumption";
 import type { TempoMap, TempoMapScaleData, TempoPoint } from "../../../utils/tempoMap";
 import { scaleKeyForSignature } from "../../../utils/musicalScales";
 
@@ -69,33 +68,21 @@ const TIME_EPSILON_SEC = 1e-6;
  *
  * 步骤（顺序即语义，与 projectToSource 严格对称）：
  *
- * 1. 取片段实际消费的源窗口 [start, end)；
+ * 1. 取片段实际消费的源窗口 [passStart, passEnd)；
  * 2. 源秒 → 窗口内偏移（反向片段从右端量起）；
- * 3. 偏移小于 0 = 落在窗口**之前**（反向时是之后）⇒ 无法映射，返回 null；
- * 4. 循环片段把偏移折进一个周期（源域里同一个位置可能对应多个工程时刻）；
- * 5. 偏移 ÷ 播放速率 + 片段起点 = 工程秒。
+ * 3. 循环片段把偏移折进一个周期（源域里同一个位置可能对应多个工程时刻）；
+ * 4. 偏移 ÷ 播放速率 + 片段起点 = 工程秒。
  *
- * 【为什么不夹到窗口内】这个函数回答的是"这个源位置**在不在**片段的工程范围里"，
- * 可以返回范围之外的值，也可以返回 null —— **鬼影**需要它：一个 Loop 邻居的第 2 圈
- * 音符确实落在第 2 圈的工程位置上。需要"点在片段外面时该跳到哪儿"的调用方走
- * {@link sourceToProjectClamped}，那是另一个问题。
+ * 【为什么不夹到窗口内】这是**换算**，不是**定位**。换算必须全域线性，否则
+ * `画(点(x)) ≠ x`（用户点 6 秒、光标画在 4 秒）。"点在片段外面时该跳到哪儿"
+ * 是另一个问题，由 `seekTargetForSource` 回答 —— 而它的答案同样不钳制。
  *
- * @returns 工程域秒；源位置无法映射时为 null。
+ * 鬼影需要它保持全域：一个 Loop 邻居的第 2 圈音符确实落在第 2 圈的工程位置上。
+ *
+ * @returns 工程域秒；源位置在窗口之外时给出线性的外延值（不是 null）。
  */
-export function sourceToProject(clip: ClipInfo, sourceSec: number): number | null {
-    return windowSourceToProject(resolveMidiClipWindow(clip), sourceSec);
-}
-
-/**
- * 源域秒 → 工程域秒，**钳制到片段两端**（seek 用）。
- *
- * 与 {@link sourceToProject} 的唯一差别：这里回答"点在片段外面时该跳到哪儿"。
- * "片段外面"没有任何可回绕的位置 —— 回绕是播放的语义，不是定位的语义。
- *
- * @returns 工程域秒，恒在片段范围内。
- */
-export function sourceToProjectClamped(clip: ClipInfo, sourceSec: number): number {
-    return windowSourceToProjectClamped(resolveMidiClipWindow(clip), sourceSec);
+export function sourceToProject(clip: ClipInfo, sourceSec: number): number {
+    return consumptionSourceToProject(resolveClipConsumptionFromClip(clip), sourceSec).projectSec;
 }
 
 /**

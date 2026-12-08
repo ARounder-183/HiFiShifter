@@ -19,7 +19,7 @@ import { resolveMidiEditorColors } from "./midiEditorColors";
 import { midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
 import { noteColorFor } from "../../../features/midiEditor/noteColor";
 import type { MidiNote } from "../../../features/midiEditor/types";
-import { resolveMidiDraftWindow } from "../../../features/midiEditor/itemWindow";
+import { resolveDraftConsumption } from "../../../features/timeline/clipConsumption";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -104,7 +104,7 @@ describe("MidiEditorNotesCanvas 松手不闪回", () => {
             quantizePreview: null,
             takeDiff: null,
             showChannelBadge: false,
-            readItemWindow: () => resolveMidiDraftWindow(4),
+            readItemWindow: () => resolveDraftConsumption(4),
             scaleSegments: [],
             readHoverIndex: () => -1,
         };

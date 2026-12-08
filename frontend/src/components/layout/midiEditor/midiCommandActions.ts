@@ -92,7 +92,7 @@ import { latchSnap, type MidiSnapLatch } from "./midiSnapLatch";
 import { stretchNotes, type MidiTimeStretchAnchor } from "./midiTimeStretch";
 import type { MidiEditCommand } from "./midiCommandSpecs";
 import type { MidiTakeTarget } from "./midiItemTarget";
-import type { MidiItemWindow } from "../../../features/midiEditor/itemWindow";
+import type { ClipConsumption } from "../../../features/timeline/clipConsumption";
 import { resolveTakeExtent } from "../../../features/midiEditor/takeExtent";
 import {
     MIDI_TIME_MAX_SEC,
@@ -171,7 +171,7 @@ export interface MidiCommandContext {
     /** 新音符默认长度的时值网格（按落点所在段换算，见 `planDrawNote`）。 */
     readonly noteLengthGrid: MidiMusicalGrid;
     /** 片段源域窗口（边界 / 越界 / fit 的唯一来源）。 */
-    readonly itemWindow: MidiItemWindow;
+    readonly consumption: ClipConsumption;
     /** 片段源域边界（plan* 的唯一入参）。 */
 
     /**
@@ -282,8 +282,8 @@ export async function commitNotes(
      */
     step?: MidiEditStep,
 ): Promise<void> {
-    const { baseNotes, commitOps, grid, itemWindow, showNotice, t } = ctx;
-    const minLengthSec = minNoteLengthSec(grid.minStepSecAt(itemWindow.sourceStartSec));
+    const { baseNotes, commitOps, consumption, grid, showNotice, t } = ctx;
+    const minLengthSec = minNoteLengthSec(grid.minStepSecAt(consumption.passStartSec));
     const clamped = pinNotesToTimeRange(next, indices, minLengthSec);
     if (clamped !== next) showNotice(t("midi_notice_truncated"));
     const ops = buildOpsForNextNotes(baseNotes(), clamped);
@@ -305,8 +305,8 @@ export async function commitNotes(
  */
 export async function insertNotesAt(ctx: MidiCommandContext, inserted: readonly MidiNote[]) {
     if (inserted.length === 0) return;
-    const { baseNotes, grid, itemWindow, showNotice, t } = ctx;
-    const minLengthSec = minNoteLengthSec(grid.minStepSecAt(itemWindow.sourceStartSec));
+    const { baseNotes, consumption, grid, showNotice, t } = ctx;
+    const minLengthSec = minNoteLengthSec(grid.minStepSecAt(consumption.passStartSec));
     const fitted = clampNotesToTimeRange(inserted, minLengthSec);
     /*
      * 【什么时候还会被丢弃】只剩"起点在 0 之前"这一种：UI 里画不出负时间，但导入的
@@ -1304,7 +1304,7 @@ export function lengthToNext(ctx: MidiCommandContext): void {
     const next = lengthToNextNote({
         notes: base,
         indices,
-        minLengthSec: minNoteLengthSec(ctx.grid.minStepSecAt(ctx.itemWindow.sourceStartSec)),
+        minLengthSec: minNoteLengthSec(ctx.grid.minStepSecAt(ctx.consumption.passStartSec)),
         contentEndSec: ctx.takeLengthSec,
     });
     void commitNotes(ctx, next, indices, "transform");
@@ -1387,7 +1387,7 @@ export function laneSetPointValue(ctx: MidiCommandContext, payload?: string | nu
         // 这里提前按 CC 夹会毁掉弯音点的值。
         value,
         /*
-         * 【上界是**物理**上界，不是片段窗口】旧实现用 `itemWindow.sourceEndSec`：
+         * 【上界是**物理**上界，不是片段窗口】旧实现用 `consumption.passEndSec`：
          * 一个本来就落在 8 秒、而片段 sourceEnd 只有 4 秒的点，改一下值就会被夹到
          * 4 秒 —— 用户看到点自己往左跳。内容长度由 `contentEndSec` 负责增长。
          */
