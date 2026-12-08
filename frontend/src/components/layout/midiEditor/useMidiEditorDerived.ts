@@ -164,6 +164,12 @@ export interface MidiEditorDerived {
      * 的 `scaleNotes`，就等于给每个消费者一次选错的机会 —— 琴键列曾因此永远画
      * 0 秒的调（F-12）。谁需要某一秒的音阶，就调 `scalePitchClassesAt(sec)`。
      */
+    /** 画在卷帘上的音阶行带（高亮关掉时为空）。 */
+    readonly scaleBands: readonly {
+        readonly startSec: number;
+        readonly endSec: number;
+        readonly pitchClasses: readonly number[];
+    }[];
     readonly scaleSegments: readonly {
         readonly startSec: number;
         readonly endSec: number;
@@ -388,8 +394,15 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
                 : project.baseScale,
         [project],
     );
+    /*
+     * 【为什么**不**看 `scaleHighlightMode`】音阶是**音乐事实**，不是显示开关：
+     * 「音高对齐到音阶」读的是同一份分段表，它在高亮关掉时也必须能工作。旧实现
+     * 把两者合成一个 memo，于是关掉高亮就等于把整张音阶表也关掉 —— 用户打开
+     * 对话框、点确定，一枚音符都不动，而且没有任何提示。
+     *
+     * 画在卷帘上的行带由 `scaleBands` 决定（见下）。
+     */
     const scaleSegments = React.useMemo(() => {
-        if (scaleHighlightMode !== "always") return [];
         const built = buildScaleSegments(
             editorTempoMap,
             projectScale,
@@ -420,7 +433,18 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
                     (value) => ((value % 12) + 12) % 12,
                 ),
             }));
-    }, [canvasLengthSec, editorTempoMap, projectScale, scaleHighlightMode, takeExtent]);
+    }, [canvasLengthSec, editorTempoMap, projectScale, takeExtent]);
+
+    /**
+     * 卷帘上**画出来的**音阶行带（"音阶高亮"关掉时为空）。
+     *
+     * 【为什么与 `scaleSegments` 分开】一个是音乐事实（对齐 / 吸附要用），一个是
+     * 显示开关（用户想不想看见行带）。合成一个就等于"关掉高亮 ⇒ 对齐到音阶失效"。
+     */
+    const scaleBands = React.useMemo(
+        () => (scaleHighlightMode === "always" ? scaleSegments : []),
+        [scaleHighlightMode, scaleSegments],
+    );
     /**
      * 某一秒生效的音级集合（琴键列 / 读数 / 任何"这一秒是什么调"的消费者）。
      *
@@ -510,6 +534,7 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         noteLengthGrid,
         projectScale,
         scaleSegments,
+        scaleBands,
         scalePitchClassesAt,
         snapPitchToScale,
         colors,
