@@ -4064,48 +4064,56 @@ try {
         }
     }
 
-    // ── G-ESC-CLOSES-TAKE-LENGTH-DIALOG：Esc 关对话框，但不清选区 ───────
+    // ── G-TAKE-LENGTH-NO-DIALOG：内容长度是字段，不是对话框 ─────────────
+    /*
+     * 【为什么这条改名了】它此前量的是"Esc 关得掉那个对话框、却不清空选区"。
+     * 对话框已经删除：同一个数现在只有"标尺手柄（直接操作）+ 工具条字段（数值
+     * 输入）"两条路。留下要守的东西是：**碰这个字段不会弹出任何模态**，因此
+     * "Esc 属于谁"这个问题本身不再存在。
+     */
     {
         await resetWorld(page, first);
         await sleep(800);
         const selected = await selectOneNote();
-        check(selected, "G-ESC-CLOSES-TAKE-LENGTH-DIALOG 先选中一枚音符");
-        const opened = await page.evaluate(() => {
-            const button = document.querySelector('[data-toolbar-control="midiTakeLength"] button');
-            if (!button) return false;
-            button.click();
-            return true;
+        check(selected, "G-TAKE-LENGTH-NO-DIALOG 先选中一枚音符");
+        const field = await page.evaluate(() => {
+            const box = document.querySelector('[data-toolbar-control="midiTakeLength"]');
+            const input = box ? box.querySelector("input") : null;
+            if (!input) return null;
+            input.focus();
+            return { tag: input.tagName, value: input.value };
         });
-        check(opened, "G-ESC-CLOSES-TAKE-LENGTH-DIALOG 工具条上有内容长度字段");
-        if (opened) {
-            const dialogUp = await waitFor(
-                page,
-                () => document.querySelectorAll('[role="dialog"]').length > 0,
-                2000,
+        check(
+            field !== null && field.tag === "INPUT",
+            "G-TAKE-LENGTH-NO-DIALOG 工具条上是一个数值输入框",
+            JSON.stringify(field),
+        );
+        if (field !== null) {
+            await sleep(300);
+            const afterFocus = {
+                dialogs: await visibleDialogCount(),
+                selected: await selectedNoteCount(),
+            };
+            check(
+                afterFocus.dialogs === 0,
+                "G-TAKE-LENGTH-NO-DIALOG 聚焦字段不打开任何对话框",
+                JSON.stringify(afterFocus),
             );
-            check(dialogUp, "G-ESC-CLOSES-TAKE-LENGTH-DIALOG 点读数打开了对话框");
-            if (dialogUp) {
-                await page.keyboard.press("Escape");
-                await sleep(450);
-                const after = {
-                    dialogs: await visibleDialogCount(),
-                    selected: await selectedNoteCount(),
-                };
-                check(
-                    after.dialogs === 0,
-                    "G-ESC-CLOSES-TAKE-LENGTH-DIALOG Esc 关掉了对话框",
-                    JSON.stringify(after),
-                );
-                check(
-                    after.selected === 1,
-                    "G-ESC-CLOSES-TAKE-LENGTH-DIALOG Esc 没有清空选区",
-                    JSON.stringify(after),
-                );
-            }
+            await page.keyboard.press("Escape");
+            await sleep(350);
+            const afterEsc = {
+                dialogs: await visibleDialogCount(),
+                selected: await selectedNoteCount(),
+            };
+            check(
+                afterEsc.selected === 1,
+                "G-TAKE-LENGTH-NO-DIALOG Esc 没有清空选区",
+                JSON.stringify(afterEsc),
+            );
         }
     }
 
-    // ── G-EMPTY-MENU-HAS-CLIP：空白菜单里有「片段」盒子 ────────────────
+    // ── G-EMPTY-MENU-HAS-FILE：空白菜单里有「文件」盒子 ────────────────
     {
         /*
          * 【为什么自己造夹具，而不是用全局的 `first`】「片段」盒子的成员全部挂在
@@ -4163,22 +4171,22 @@ try {
                 continue;
             }
             top = await menuTopLevel();
-            if (top.includes("片段")) break;
+            if (top.includes("MIDI 文件")) break;
             await page.keyboard.press("Escape");
             await sleep(400);
         }
         check(opened, "G-EMPTY-MENU-HAS-CLIP 右键空白打开了菜单");
         if (opened) {
             check(
-                top.includes("片段"),
-                "G-EMPTY-MENU-HAS-CLIP 顶层有「片段」盒子",
+                top.includes("MIDI 文件"),
+                "G-EMPTY-MENU-HAS-FILE 顶层有「文件」盒子",
                 JSON.stringify({ top, menuDiag, attempts }),
             );
-            const clipBox = await openSubmenuByPointer("片段");
+            const fileBox = await openSubmenuByPointer("MIDI 文件");
             check(
-                clipBox !== null && clipBox.length >= 4,
-                "G-EMPTY-MENU-HAS-CLIP「片段」盒子里至少 4 项",
-                JSON.stringify({ clipBox, menuDiag }),
+                fileBox !== null && fileBox.length >= 4,
+                "G-EMPTY-MENU-HAS-FILE「文件」盒子里至少 4 项",
+                JSON.stringify({ fileBox, menuDiag }),
             );
             await page.keyboard.press("Escape");
             await sleep(250);
@@ -4349,8 +4357,8 @@ try {
              */
             const band = menuShape("empty");
             check(
-                ["选择", "视图", "片段", "音高来源"].every((label) => top.includes(label)),
-                "G-MENU-BAND 顶层含选择 / 视图 / 片段 / 音高来源四个盒子",
+                ["选择", "视图", "MIDI 文件", "音高来源"].every((label) => top.includes(label)),
+                "G-MENU-BAND 顶层含选择 / 视图 / 文件 / 音高来源四个盒子",
                 JSON.stringify(top),
             );
             check(
@@ -5829,7 +5837,7 @@ try {
         }
     }
 
-    // ── G-SEEK-CLAMP：定位钳到片段端点，不回绕 ───────────────────────────
+    // ── G-SEEK-LINEAR：定位是全域线性外延，不回绕 ─────────────────────────
     /*
      * 【为什么排在最后】它要换夹具（一条 4 秒片段）并重设缩放 —— 视口是**会话级**
      * 的，排在 G-PLAYHEAD-OUTSIDE 之前会让那条门禁继承这里的 pxPerSec，量出来的
@@ -5856,7 +5864,7 @@ try {
             ],
         });
         if (!seekFixture) {
-            note("G-SEEK-CLAMP 跳过：没有 __mockMidi 夹具入口（非 ?mock=1）");
+            note("G-SEEK-LINEAR 跳过：没有 __mockMidi 夹具入口（非 ?mock=1）");
         } else {
             await resetWorld(page, seekFixture);
             await sleep(700);
@@ -5874,7 +5882,7 @@ try {
             const seekGeo = await midiGeometry(page);
             const seekClip = await midiClipInfo(page, seekFixture);
             if (!seekRuler || !seekGeo || !seekClip) {
-                note("G-SEEK-CLAMP 跳过：拿不到标尺 / 卷帘几何 / 片段信息");
+                note("G-SEEK-LINEAR 跳过：拿不到标尺 / 卷帘几何 / 片段信息");
             } else {
                 /*
                  * 【坐标系：卷帘横轴是**源域**秒，不是工程秒】标尺上的 0 就是这份 take
@@ -5891,7 +5899,7 @@ try {
                     (targetX - seekGeo.left + seekGeo.scrollLeft) / seekGeo.pxPerSec;
                 if (targetSec <= endSec + 0.02) {
                     note(
-                        "G-SEEK-CLAMP 跳过：适配后片段右侧仍无空白",
+                        "G-SEEK-LINEAR 跳过：适配后片段右侧仍无空白",
                         JSON.stringify({ endX, targetX, width: seekGeo.width }),
                     );
                 } else {
@@ -5915,14 +5923,23 @@ try {
                             ? Number(args[0])
                             : null;
                     });
+                    /*
+                     * 【改判据：不再钳到片段末端】旧实现把落点折进"片段放置范围"，
+                     * 于是"点片段右侧的空白"会让播放头停在片段末端 —— 而标尺线按
+                     * 用户点的位置画，两者对不上（往返不闭合）。现在换算全域线性：
+                     * 点在片段之外，播放头就落在片段之外。
+                     *
+                     * 【为什么仍然断言"不回绕"】"在片段外面"与"回到片段起点"是两个
+                     * 完全不同的答案；后者会让用户点一下就被送回去。
+                     */
                     check(
-                        requested !== null && Math.abs(requested - endSec) <= 0.05,
-                        "G-SEEK-CLAMP 片段右侧点击钳到片段末端（不回绕）",
+                        requested !== null && Math.abs(requested - targetSec) <= 0.05,
+                        "G-SEEK-LINEAR 片段右侧点击落在点上（线性外延，不钳到末端）",
                         JSON.stringify({ target: targetSec, end: endSec, seek: requested }),
                     );
                     check(
                         requested !== null && requested > seekClip.startSec + 0.5,
-                        "G-SEEK-CLAMP 没有回绕到片段起点",
+                        "G-SEEK-LINEAR 没有回绕到片段起点",
                         JSON.stringify({ start: seekClip.startSec, seek: requested }),
                     );
                 }
@@ -6462,6 +6479,413 @@ try {
                 requests.length +
                 " 次）",
         );
+    }
+
+    /*
+     * ════════════════════════════════════════════════════════════════════════
+     * ★ 2026-12-08：**一个时间律**（I200–I203）与"说得比做得多"的三条。
+     *
+     * 这一组全部是**单测量不到**的东西：光标画在哪儿、点击往返闭不闭合、
+     * 真实按键传播、世界有多宽。它们此前全部存在于"291 条检查全绿"的状态下 ——
+     * 不是测试没跑，是没有任何一条检查问过这些问题。
+     * ════════════════════════════════════════════════════════════════════════
+     */
+    {
+        /** 改一条 take 的内容长度（与 `createFixtureClip` 同一条路径）。 */
+        async function setFixtureTakeLength(clipId, lengthSec) {
+            return page.evaluate(
+                async (args) => {
+                    await window.pywebview.api.edit_midi_take(args.clipId, null, {
+                        ops: [{ type: "set_length", lengthSec: args.lengthSec }],
+                    });
+                    const timeline = await window.pywebview.api.get_timeline_state();
+                    window.__hfsStore.dispatch({
+                        type: "session/applyTimelinePayload",
+                        payload: timeline,
+                    });
+                    const clip = window.__hfsStore
+                        .getState()
+                        .session.clips.find((item) => item.id === args.clipId);
+                    return clip?.midiTakeLengthSec ?? null;
+                },
+                { clipId, lengthSec },
+            );
+        }
+
+        /**
+         * 播放头**画在**源域的第几秒。
+         *
+         * 标尺线的落点是 `left = sec * pxPerSec - scrollLeft`（设备像素对齐），
+         * 因此反算要加回 scrollLeft。`present: false` = 这一帧没有画（视口外）。
+         */
+        async function drawnPlayheadSourceSec(geometry) {
+            return page.evaluate(
+                (view) => {
+                    const line = document.querySelector("[data-hs-midi-ruler] [data-hs-playhead]");
+                    if (!line) return { present: false, reason: "no-node" };
+                    if (getComputedStyle(line).display === "none") {
+                        return { present: false, reason: "hidden" };
+                    }
+                    const leftPx = Number.parseFloat(line.style.left);
+                    if (!Number.isFinite(leftPx)) return { present: false, reason: "no-left" };
+                    return {
+                        present: true,
+                        leftPx,
+                        sourceSec: (leftPx + view.scrollLeft) / view.pxPerSec,
+                    };
+                },
+                { scrollLeft: geometry.scrollLeft, pxPerSec: geometry.pxPerSec },
+            );
+        }
+
+        // ── G-PLAYHEAD-CYCLE：周期是 take 的内容长度（I201）────────────────
+        /*
+         * 【为什么用"移动片段"而不是"移动播放头"】假后端的播放头固定在 12.5s
+         * （每次时间线轮询都会写回），所以夹具把**片段**摆到让 12.5s 落在想要的
+         * 圈里。这比覆盖播放头稳，也更接近真实：用户就是在某个位置放片段。
+         */
+        const cycleClipId = await createFixtureClip({
+            trackId: "track-1",
+            startSec: 10,
+            lengthSec: 16,
+            name: "Cycle fixture",
+            loopEnabled: true,
+            sourceStartSec: 0,
+            sourceEndSec: 4,
+            takeLengthSec: 4,
+            notes: [{ start_sec: 0, end_sec: 0.5, note: 60, velocity: 100, channel: 0 }],
+        });
+        if (!cycleClipId) {
+            note("G-PLAYHEAD-CYCLE 跳过：建不出夹具片段");
+        } else {
+            await resetWorld(page, cycleClipId);
+            await setMidiScroll(page, { left: 0, top: 0 });
+            await sleep(500);
+            const cycleGeometry = await midiGeometry(page);
+            const before = await drawnPlayheadSourceSec(cycleGeometry);
+            // 内容长度 4 → 2：周期跟着变，同一个工程位置折到另一处。
+            const writtenLength = await setFixtureTakeLength(cycleClipId, 2);
+            await sleep(600);
+            const afterGeometry = await midiGeometry(page);
+            const after = await drawnPlayheadSourceSec(afterGeometry);
+            check(
+                writtenLength !== null && Math.abs(writtenLength - 2) < 1e-6,
+                "G-PLAYHEAD-CYCLE 夹具：内容长度真的改成 2 s",
+                JSON.stringify({ writtenLength }),
+            );
+            /*
+             * 播放头在 12.5 s、片段在 10 s ⇒ 工程内偏移 2.5 s。
+             * 周期 4 时它落在第 1 圈的 2.5 s；周期 2 时落在第 2 圈的 0.5 s。
+             */
+            check(
+                before.present && Math.abs(before.sourceSec - 2.5) < 0.05,
+                "G-PLAYHEAD-CYCLE 周期 4 s：光标画在源域 2.5 s",
+                JSON.stringify(before),
+            );
+            check(
+                after.present && Math.abs(after.sourceSec - 0.5) < 0.05,
+                "G-PLAYHEAD-CYCLE 改成 2 s 之后：光标按新周期画在 0.5 s",
+                JSON.stringify({ before, after }),
+            );
+        }
+
+        // ── G-SEEK-ROUNDTRIP / G-SEEK-BEYOND-WINDOW：点哪儿、画在哪儿（I202）──
+        /*
+         * 夹具：放置 4 s、内容 12 s 的**非 Loop** 片段。旧实现把落点钳进放置范围，
+         * 于是"点 6 s"得到工程 24 s（片段末端）而标尺线按 4 s 画 —— 往返不闭合。
+         */
+        const seekClipId = await createFixtureClip({
+            trackId: "track-1",
+            startSec: 10,
+            lengthSec: 4,
+            name: "Seek fixture",
+            sourceStartSec: 0,
+            sourceEndSec: 4,
+            takeLengthSec: 12,
+            notes: [{ start_sec: 0, end_sec: 0.5, note: 60, velocity: 100, channel: 0 }],
+        });
+        if (!seekClipId) {
+            note("G-SEEK-ROUNDTRIP 跳过：建不出夹具片段");
+        } else {
+            await resetWorld(page, seekClipId);
+            await setMidiScroll(page, { left: 0, top: 0 });
+            await sleep(500);
+            const seekGeometry = await midiGeometry(page);
+            const rulerBox = await page.evaluate(() => {
+                const node = document.querySelector("[data-hs-midi-ruler]");
+                if (!node) return null;
+                const box = node.getBoundingClientRect();
+                return { left: box.left, top: box.top, height: box.height };
+            });
+            if (!seekGeometry || !rulerBox) {
+                note("G-SEEK-ROUNDTRIP 跳过：读不到标尺几何");
+            } else {
+                for (const sec of [0.5, 2, 4, 6, 8]) {
+                    await page.mouse.click(
+                        rulerBox.left + sec * seekGeometry.pxPerSec - seekGeometry.scrollLeft,
+                        rulerBox.top + rulerBox.height / 2,
+                    );
+                    await sleep(320);
+                    const drawn = await drawnPlayheadSourceSec(seekGeometry);
+                    check(
+                        drawn.present && Math.abs(drawn.sourceSec - sec) <= 0.05,
+                        "G-SEEK-ROUNDTRIP 点 " + sec + " s，光标就画在 " + sec + " s",
+                        JSON.stringify({ sec, drawn }),
+                    );
+                }
+                /*
+                 * 落点在**片段放置范围之外**是事实，不是缺陷：工程 10 + 6 = 16 s。
+                 * 旧实现给 14（= 10 + 4，片段末端）。
+                 */
+                await page.mouse.click(
+                    rulerBox.left + 6 * seekGeometry.pxPerSec - seekGeometry.scrollLeft,
+                    rulerBox.top + rulerBox.height / 2,
+                );
+                await sleep(400);
+                const beyond = await page.evaluate(() => ({
+                    playheadSec: window.__hfsStore.getState().session.playheadSec,
+                }));
+                check(
+                    Math.abs(beyond.playheadSec - 16) <= 0.1,
+                    "G-SEEK-BEYOND-WINDOW 点 6 s ⇒ 工程 16 s（不钳到片段末端 14）",
+                    JSON.stringify(beyond),
+                );
+            }
+        }
+
+        // ── G-CANVAS-LENGTH：世界只由这条 take 决定（I203）──────────────────
+        const worldClipId = await createFixtureClip({
+            trackId: "track-1",
+            startSec: 300,
+            lengthSec: 12,
+            name: "World fixture",
+            takeLengthSec: 12,
+            notes: [{ start_sec: 0, end_sec: 1, note: 60, velocity: 100, channel: 0 }],
+        });
+        if (!worldClipId) {
+            note("G-CANVAS-LENGTH 跳过：建不出夹具片段");
+        } else {
+            await resetWorld(page, worldClipId);
+            await sleep(600);
+            const worldGeometry = await midiGeometry(page);
+            const worldMetrics = await midiScrollMetrics(page, worldClipId);
+            /*
+             * 【量什么】`scrollWidth - clientWidth` 是"视口之外还有多长的世界"，
+             * 也就是这个面板真正需要横向滚动的量。用 `scrollWidth / pxPerSec` 会把
+             * 视口宽度也算进世界（一条不溢出的 12 s take 会量出 21 s 的假读数）。
+             *
+             * 内容 12 s + 至少 4 小节 + 1 小节余量 ⇒ 溢出远小于 25 s。旧实现的世界
+             * 是 320 s（工程里别的片段伸到多远），水平滚动条缩到 4% 宽。
+             */
+            const worldSec =
+                worldMetrics && worldGeometry
+                    ? Math.max(0, worldMetrics.scrollWidth - worldMetrics.viewportWidthPx) /
+                      worldGeometry.pxPerSec
+                    : null;
+            check(
+                worldSec !== null && worldSec < 25,
+                "G-CANVAS-LENGTH 片段在 300 s 处时，12 s 的 take 世界溢出仍 < 25 s",
+                JSON.stringify({ worldSec, metrics: worldMetrics }),
+            );
+        }
+
+        // ── G-WINDOW-MARKS：标尺上的两个记号 ────────────────────────────────
+        const readWindowMarks = () =>
+            page.evaluate(() => {
+                const read = (kind) => {
+                    const node = document.querySelector(
+                        '[data-hs-midi-window-mark="' + kind + '"]',
+                    );
+                    if (!node) return "missing";
+                    return getComputedStyle(node).visibility === "visible" ? "visible" : "hidden";
+                };
+                return { passStart: read("passStart"), wrap: read("wrap") };
+            });
+        const trimmedClipId = await createFixtureClip({
+            trackId: "track-1",
+            startSec: 10,
+            lengthSec: 4,
+            name: "Trimmed fixture",
+            sourceStartSec: 2,
+            sourceEndSec: 6,
+            notes: [{ start_sec: 2, end_sec: 2.5, note: 60, velocity: 100, channel: 0 }],
+        });
+        if (!trimmedClipId) {
+            note("G-WINDOW-MARKS 跳过：建不出夹具片段");
+        } else {
+            await resetWorld(page, trimmedClipId);
+            await sleep(500);
+            const trimmedMarks = await readWindowMarks();
+            check(
+                trimmedMarks.passStart === "visible",
+                "G-WINDOW-MARKS 裁剪过的片段：标尺上出现「播放起点」记号",
+                JSON.stringify(trimmedMarks),
+            );
+            check(
+                trimmedMarks.wrap === "hidden" || trimmedMarks.wrap === "missing",
+                "G-WINDOW-MARKS 非 Loop 片段：没有「循环点」记号",
+                JSON.stringify(trimmedMarks),
+            );
+            // 对照组：未裁剪、循环点与内容末端重合 ⇒ 一条额外记号都没有。
+            const plainClipId = await createFixtureClip({
+                trackId: "track-1",
+                startSec: 10,
+                lengthSec: 8,
+                name: "Plain fixture",
+                loopEnabled: true,
+                sourceStartSec: 0,
+                sourceEndSec: 4,
+                takeLengthSec: 4,
+                notes: [{ start_sec: 0, end_sec: 0.5, note: 60, velocity: 100, channel: 0 }],
+            });
+            if (plainClipId) {
+                await resetWorld(page, plainClipId);
+                await sleep(500);
+                const plainMarks = await readWindowMarks();
+                check(
+                    plainMarks.passStart !== "visible" && plainMarks.wrap !== "visible",
+                    "G-WINDOW-MARKS-ABSENT 未裁剪且循环点 = 内容末端：一条额外记号都没有",
+                    JSON.stringify(plainMarks),
+                );
+            }
+        }
+
+        // ── G-TAKE-LENGTH-INLINE：内容长度是字段，不是对话框 ─────────────────
+        const fieldClipId = await createFixtureClip({
+            trackId: "track-1",
+            startSec: 10,
+            lengthSec: 8,
+            name: "Length field fixture",
+            takeLengthSec: 4,
+            notes: [{ start_sec: 0, end_sec: 0.5, note: 60, velocity: 100, channel: 0 }],
+        });
+        if (!fieldClipId) {
+            note("G-TAKE-LENGTH-INLINE 跳过：建不出夹具片段");
+        } else {
+            await resetWorld(page, fieldClipId);
+            await maximizeMidiPanel(page);
+            await sleep(500);
+            const lengthInput = await page.evaluate(() => {
+                const box = document.querySelector('[data-toolbar-control="midiTakeLength"]');
+                const input = box ? box.querySelector("input") : null;
+                return input ? { found: true, value: input.value } : { found: false };
+            });
+            check(
+                lengthInput.found,
+                "G-TAKE-LENGTH-INLINE 工具条的内容长度是一个可编辑的数值字段",
+                JSON.stringify(lengthInput),
+            );
+            if (lengthInput.found) {
+                await page.evaluate(() => {
+                    const box = document.querySelector('[data-toolbar-control="midiTakeLength"]');
+                    const input = box.querySelector("input");
+                    input.focus();
+                    input.select();
+                });
+                await page.keyboard.type("3.5");
+                await page.keyboard.press("Enter");
+                await sleep(700);
+                const snapshot = await readMidiSnapshot(page, fieldClipId);
+                // 快照里的字段名是后端形状（snake_case），不是时间轴载荷的 camelCase。
+                const lengthSec = snapshot?.snapshot?.data?.length_sec ?? null;
+                check(
+                    lengthSec !== null && Math.abs(lengthSec - 3.5) < 1e-6,
+                    "G-TAKE-LENGTH-INLINE 在字段里输入 3.5 + 回车 ⇒ 内容长度 3.5 s",
+                    JSON.stringify({ lengthSec }),
+                );
+                // 而且**没有**任何对话框被打开（旧实现会弹一个模态框）。
+                const dialogs = await page.evaluate(
+                    () => document.querySelectorAll('[role="dialog"]').length,
+                );
+                check(
+                    dialogs === 0,
+                    "G-TAKE-LENGTH-INLINE 全程没有对话框",
+                    JSON.stringify({ dialogs }),
+                );
+            }
+        }
+
+        // ── G-MUTE-KEY：M 键真的静音（I206）────────────────────────────────
+        const muteClipId = await createFixtureClip({
+            trackId: "track-1",
+            startSec: 8,
+            lengthSec: 8,
+            name: "Mute fixture",
+            takeLengthSec: 8,
+            notes: [{ start_sec: 1, end_sec: 3, note: 60, velocity: 100, channel: 0 }],
+        });
+        if (!muteClipId) {
+            note("G-MUTE-KEY 跳过：建不出夹具片段");
+        } else {
+            await resetWorld(page, muteClipId);
+            await sleep(500);
+            const muteTarget = await pickVisibleNote(page, muteClipId);
+            if (!muteTarget) {
+                note("G-MUTE-KEY 跳过：画面里没有可点的音符");
+            } else {
+                const muteGeometry = await midiGeometry(page);
+                if (!muteGeometry) {
+                    note("G-MUTE-KEY 跳过：读不到卷帘几何");
+                } else {
+                    const point = midiNotePoint(muteGeometry, muteTarget);
+                    await page.mouse.click(point.x, point.y);
+                    await sleep(300);
+                    await focusDockPanel(page, "midiEditor");
+                    await page.keyboard.press("m");
+                    await sleep(600);
+                    const muted = await readMidiSnapshot(page, muteClipId);
+                    const first = muted?.snapshot?.data?.notes?.[0] ?? null;
+                    check(
+                        first !== null && first.muted === true,
+                        "G-MUTE-KEY 选中一枚音符按 M ⇒ 它变静音",
+                        JSON.stringify({ first }),
+                    );
+                }
+            }
+        }
+
+        // ── G-KEYS-ENTER：琴键列拥有自己的激活键（I211）────────────────────
+        const keysClipId = await createFixtureClip({
+            trackId: "track-1",
+            startSec: 8,
+            lengthSec: 8,
+            name: "Keys fixture",
+            takeLengthSec: 8,
+            notes: [{ start_sec: 1, end_sec: 2, note: 60, velocity: 100, channel: 0 }],
+        });
+        if (!keysClipId) {
+            note("G-KEYS-ENTER 跳过：建不出夹具片段");
+        } else {
+            await resetWorld(page, keysClipId);
+            await sleep(500);
+            const playingBefore = await page.evaluate(() =>
+                Boolean(window.__hfsStore.getState().session.runtime.isPlaying),
+            );
+            const focused = await page.evaluate(() => {
+                const keys = document.querySelector("[data-hs-midi-keys]");
+                if (!keys) return false;
+                keys.focus();
+                return document.activeElement === keys;
+            });
+            check(focused, "G-KEYS-ENTER 琴键列拿到了键盘焦点", JSON.stringify({ focused }));
+            if (focused) {
+                await page.keyboard.press("Enter");
+                await sleep(600);
+                const playingAfter = await page.evaluate(() =>
+                    Boolean(window.__hfsStore.getState().session.runtime.isPlaying),
+                );
+                /*
+                 * 裸 Enter 全局绑的是 `playback.stop`（空闲时它**开始播放**）。焦点在
+                 * 琴键列时这个键属于那一列：它发声，不碰传输。旧实现会在捕获阶段
+                 * 把它吃掉，于是"按 Enter 想听那枚音，实际传输动了"。
+                 */
+                check(
+                    playingAfter === playingBefore,
+                    "G-KEYS-ENTER 焦点在琴键列时按 Enter 不改变播放状态",
+                    JSON.stringify({ playingBefore, playingAfter }),
+                );
+            }
+        }
     }
 
     note("原生 Tauri 拖放通道（tauri://drag-drop）仍只能人工验收：它没有 DOM 事件可派发");
