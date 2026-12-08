@@ -463,6 +463,21 @@ async function pickVisibleNote(page, clipId) {
 }
 
 /**
+ * 关掉所有还开着的菜单层（Esc 逐层关，直到一个都不剩）。
+ *
+ * 【为什么需要】菜单是分层挂载的：子菜单打开时父菜单还在。用例结束时少按一次
+ * Esc，下一个用例的点击就会落在菜单上 —— 而失败信息只会说"点了没反应"。
+ */
+async function closeAllMenus(page) {
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+        const open = await page.evaluate(() => document.querySelectorAll(".hs-menu").length);
+        if (open === 0) return;
+        await page.keyboard.press("Escape");
+        await sleep(220);
+    }
+}
+
+/**
  * 右键音符菜单 → 更多 ▸ → 音符属性…。
  *
  * 【为什么不再是顶层项】计划 §11.2 把音符菜单顶层收到 8–9 项，属性跟着"力度 / 通道 /
@@ -4099,17 +4114,39 @@ try {
                 "G-TAKE-LENGTH-NO-DIALOG 聚焦字段不打开任何对话框",
                 JSON.stringify(afterFocus),
             );
-            await page.keyboard.press("Escape");
-            await sleep(350);
-            const afterEsc = {
-                dialogs: await visibleDialogCount(),
-                selected: await selectedNoteCount(),
-            };
+            /*
+             * 【为什么先确认焦点】"Esc 不清空选区"这条契约只在**焦点在输入框里**时
+             * 成立（`isEditableTarget` 让全局分发器让路）。焦点不在那里时 Esc 本来就
+             * 属于面板（取消选区），量到的会是另一条规则 —— 前提写进断言，别让一条
+             * 检查在两种情况下都说自己通过了。
+             */
+            const focusedTag = await page.evaluate(() => {
+                const input = document.querySelector(
+                    '[data-toolbar-control="midiTakeLength"] input',
+                );
+                if (!input) return null;
+                input.focus();
+                const active = document.activeElement;
+                return active ? active.tagName : null;
+            });
             check(
-                afterEsc.selected === 1,
-                "G-TAKE-LENGTH-NO-DIALOG Esc 没有清空选区",
-                JSON.stringify(afterEsc),
+                focusedTag === "INPUT",
+                "G-TAKE-LENGTH-NO-DIALOG 焦点确实在内容长度输入框里",
+                JSON.stringify({ focusedTag }),
             );
+            if (focusedTag === "INPUT") {
+                await page.keyboard.press("Escape");
+                await sleep(350);
+                const afterEsc = {
+                    dialogs: await visibleDialogCount(),
+                    selected: await selectedNoteCount(),
+                };
+                check(
+                    afterEsc.selected === 1,
+                    "G-TAKE-LENGTH-NO-DIALOG 焦点在字段里时 Esc 没有清空选区",
+                    JSON.stringify(afterEsc),
+                );
+            }
         }
     }
 
@@ -4188,10 +4225,7 @@ try {
                 "G-EMPTY-MENU-HAS-FILE「文件」盒子里至少 4 项",
                 JSON.stringify({ fileBox, menuDiag }),
             );
-            await page.keyboard.press("Escape");
-            await sleep(250);
-            await page.keyboard.press("Escape");
-            await sleep(250);
+            await closeAllMenus(page);
         }
     }
 
@@ -4235,6 +4269,12 @@ try {
 
     // ── G-EMPTY-DOUBLE-CLICK-INSERTS：空白双击新建一枚音符 ─────────────
     {
+        /*
+         * 【为什么先清场】这一条量的是"双击空白"，而上一组用例会打开子菜单 ——
+         * 一层还开着的菜单会把双击吃掉，表现成"双击没反应"，而真正的原因是两个
+         * 用例之间的残留状态。清场之后这条只关于双击本身。
+         */
+        await closeAllMenus(page);
         await resetWorld(page, first);
         await sleep(900);
         const before = await midiNoteCount(page, first);
@@ -6823,24 +6863,20 @@ try {
             if (!muteTarget) {
                 note("G-MUTE-KEY 跳过：画面里没有可点的音符");
             } else {
-                const muteGeometry = await midiGeometry(page);
-                if (!muteGeometry) {
-                    note("G-MUTE-KEY 跳过：读不到卷帘几何");
-                } else {
-                    const point = midiNotePoint(muteGeometry, muteTarget);
-                    await page.mouse.click(point.x, point.y);
-                    await sleep(300);
-                    await focusDockPanel(page, "midiEditor");
-                    await page.keyboard.press("m");
-                    await sleep(600);
-                    const muted = await readMidiSnapshot(page, muteClipId);
-                    const first = muted?.snapshot?.data?.notes?.[0] ?? null;
-                    check(
-                        first !== null && first.muted === true,
-                        "G-MUTE-KEY 选中一枚音符按 M ⇒ 它变静音",
-                        JSON.stringify({ first }),
-                    );
-                }
+                // `pickVisibleNote` 返回的是 { note, point, geometry }，不是裸音符。
+                const point = muteTarget.point;
+                await page.mouse.click(point.x, point.y);
+                await sleep(300);
+                await focusDockPanel(page, "midiEditor");
+                await page.keyboard.press("m");
+                await sleep(600);
+                const muted = await readMidiSnapshot(page, muteClipId);
+                const first = muted?.snapshot?.data?.notes?.[0] ?? null;
+                check(
+                    first !== null && first.muted === true,
+                    "G-MUTE-KEY 选中一枚音符按 M ⇒ 它变静音",
+                    JSON.stringify({ first }),
+                );
             }
         }
 
