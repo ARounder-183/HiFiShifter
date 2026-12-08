@@ -2879,7 +2879,24 @@ pub enum HistoryOp {
     /// 参数块的合并 / 解合并。
     ParamBlockEdit,
     ImportMidi,
+    /// 早期的"编辑 MIDI 数据"。
+    ///
+    /// 【为什么保留】历史记录里**已经存在**这类步骤（老工程文件里就写着
+    /// `edit_midi`）。删掉变体等于让老工程读不出来 —— 撤销列表是持久化的，
+    /// 不是内存状态。新代码不再产生它。
     EditMidi,
+    /// 画 / 删 / 拖音符。
+    EditMidiNotes,
+    /// 改力度。
+    EditMidiVelocity,
+    /// 改表情（CC）曲线。
+    EditMidiExpression,
+    /// 变换：移调 / 连奏 / 人性化 / 时值伸缩 / 和弦印章。
+    EditMidiTransform,
+    /// 量化。
+    EditMidiQuantize,
+    /// 人声音高线来源的开关。
+    EditMidiPitchSource,
     /// REAPER take 音高包络 → HiFiShifter 参数线（一次性迁移）。
     HostPitchImport,
     /// HiFiShifter 参数线 → REAPER take 音高包络（一次性迁移）。
@@ -2946,6 +2963,12 @@ impl HistoryOp {
             HistoryOp::ParamBlockEdit => "param_block_edit",
             HistoryOp::ImportMidi => "import_midi",
             HistoryOp::EditMidi => "edit_midi",
+            HistoryOp::EditMidiNotes => "edit_midi_notes",
+            HistoryOp::EditMidiVelocity => "edit_midi_velocity",
+            HistoryOp::EditMidiExpression => "edit_midi_expression",
+            HistoryOp::EditMidiTransform => "edit_midi_transform",
+            HistoryOp::EditMidiQuantize => "edit_midi_quantize",
+            HistoryOp::EditMidiPitchSource => "edit_midi_pitch_source",
             HistoryOp::HostPitchImport => "host_pitch_import",
             HistoryOp::HostPitchExport => "host_pitch_export",
             HistoryOp::ImportVocalShifter => "import_vocalshifter",

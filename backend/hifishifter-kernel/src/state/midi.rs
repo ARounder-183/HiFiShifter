@@ -540,6 +540,7 @@ mod tests {
             ops: vec![MidiEditOp::InsertNotes {
                 notes: vec![note(0.5, 1.0, 60.0)],
             }],
+            ..Default::default()
         };
         let next = state.edit_midi_take(&clip, None, patch).unwrap();
         assert_eq!(next.notes.len(), 1);
@@ -553,6 +554,7 @@ mod tests {
             MidiEditPatch {
                 expected_hash: snapshot.content_hash,
                 ops: vec![MidiEditOp::SetLength { length_sec: 8.0 }],
+                ..Default::default()
             },
         );
         assert_eq!(stale.unwrap_err(), "midi_take_conflict");
@@ -576,6 +578,7 @@ mod tests {
                     ops: vec![MidiEditOp::InsertNotes {
                         notes: vec![note(0.0, 1.0, 60.0)],
                     }],
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -647,6 +650,7 @@ mod tests {
                 MidiEditPatch {
                     expected_hash: snapshot.content_hash,
                     ops: vec![MidiEditOp::SetLength { length_sec: 8.0 }],
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -928,6 +932,7 @@ mod tests {
         let patch = MidiEditPatch {
             expected_hash: canonical.clone(),
             ops: Vec::new(),
+            ..Default::default()
         };
         assert_eq!(
             crate::midi_edit::apply_patch(&data, &patch).unwrap_err(),
@@ -981,6 +986,7 @@ mod tests {
                     ops: vec![MidiEditOp::InsertNotes {
                         notes: vec![note(2.0, 3.0, 64.0)],
                     }],
+                    ..Default::default()
                 },
             )
             .expect("清单轮次之后的第一笔编辑必须成功");

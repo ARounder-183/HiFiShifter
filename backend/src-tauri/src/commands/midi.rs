@@ -28,6 +28,25 @@ fn midi_log(message: impl AsRef<str>) {
     log::error!("[midi_import] {}", message.as_ref());
 }
 
+/// 把前端标注的"这一步是什么"翻译成撤销历史的条目类型。
+///
+/// 【为什么要翻译而不是直接存 key】`HistoryOp` 是内核的封闭枚举（前端不能凭空
+/// 造一个 key 写进历史文件）；这一层只做"受控映射"，未知/缺省一律落到音符编辑。
+///
+/// 【为什么默认是 Notes】不带 `step` 的调用方只有两类：老前端，以及内核自己的
+/// 测试。它们改的都是音符，因此默认值就是最准确的那个。
+fn history_op_for(step: Option<hifishifter_kernel::midi_edit::MidiEditStep>) -> crate::state::HistoryOp {
+    use hifishifter_kernel::midi_edit::MidiEditStep;
+    match step {
+        Some(MidiEditStep::Velocity) => crate::state::HistoryOp::EditMidiVelocity,
+        Some(MidiEditStep::Expression) => crate::state::HistoryOp::EditMidiExpression,
+        Some(MidiEditStep::Transform) => crate::state::HistoryOp::EditMidiTransform,
+        Some(MidiEditStep::Quantize) => crate::state::HistoryOp::EditMidiQuantize,
+        Some(MidiEditStep::PitchSource) => crate::state::HistoryOp::EditMidiPitchSource,
+        Some(MidiEditStep::Notes) | None => crate::state::HistoryOp::EditMidiNotes,
+    }
+}
+
 fn error_payload(error: &str) -> crate::models::TimelineStatePayload {
     crate::models::TimelineStatePayload {
         ok: false,
@@ -991,7 +1010,7 @@ pub(super) fn edit_midi_take(
     if let Err(error) = crate::midi_edit::apply_patch(&snapshot.data, &patch) {
         return serde_json::json!({"ok": false, "error": error, "snapshot": snapshot});
     }
-    state.checkpoint_timeline(&tl, crate::state::HistoryOp::EditMidi);
+    state.checkpoint_timeline(&tl, history_op_for(patch.step));
     let data = match tl.edit_midi_take(&clip_id, take_id.as_deref(), patch) {
         Ok(data) => data,
         Err(error) => return serde_json::json!({"ok": false, "error": error, "snapshot": snapshot}),
@@ -1184,7 +1203,8 @@ pub(super) fn replace_midi_take(
         merged.name = existing.name.clone();
     }
     let length = merged.effective_length_sec().max(0.1);
-    state.checkpoint_timeline(&tl, crate::state::HistoryOp::EditMidi);
+    // 语义是"从文件导入音符"，不是"编辑"—— 撤销列表里应该写「导入 MIDI」。
+    state.checkpoint_timeline(&tl, crate::state::HistoryOp::ImportMidi);
     if let Some(clip) = tl.clips.iter_mut().find(|clip| clip.id == clip_id) {
         clip.set_midi_take(merged.clone());
         clip.length_sec = length;
@@ -1225,7 +1245,7 @@ pub(super) fn set_midi_pitch_source(
     if let Err(error) = tl.validate_midi_pitch_source(&clip_id, take_id.as_deref(), &update) {
         return error_payload(&error);
     }
-    state.checkpoint_timeline(&tl, crate::state::HistoryOp::EditMidi);
+    state.checkpoint_timeline(&tl, crate::state::HistoryOp::EditMidiPitchSource);
     if let Err(error) = tl.set_midi_pitch_source(&clip_id, take_id.as_deref(), update) {
         return error_payload(&error);
     }
@@ -1250,7 +1270,8 @@ pub(super) fn bake_midi_pitch_source(
     if let Err(error) = tl.validate_bake_midi_pitch_source(&request) {
         return error_payload(&error);
     }
-    state.checkpoint_timeline(&tl, crate::state::HistoryOp::EditMidi);
+    // 烘焙也是"来源"这一步：用户看到的是「人声音高线来源」，而不是「编辑 MIDI」。
+    state.checkpoint_timeline(&tl, crate::state::HistoryOp::EditMidiPitchSource);
     let outcome = match tl.bake_midi_pitch_source(&request, "Pitch Source") {
         Ok(outcome) => outcome,
         Err(error) => return error_payload(&error),
@@ -1609,7 +1630,8 @@ pub(super) fn replace_midi_clip_data(
         })
     };
 
-    state.checkpoint_timeline(&tl, crate::state::HistoryOp::EditMidi);
+    // 用文件内容整份替换 = 一次导入（不是"编辑"）。
+    state.checkpoint_timeline(&tl, crate::state::HistoryOp::ImportMidi);
 
     // 找到目标 clip 并替换其 MIDI 数据
     if let Some(clip) = tl.clips.iter_mut().find(|c| c.id == clip_id) {

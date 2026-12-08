@@ -21,8 +21,56 @@ use crate::midi_import::MidiNoteEvent;
 use crate::midi_take::{MidiExpressionEvent, MidiTakeData};
 use serde::{Deserialize, Serialize};
 
+/// 一次编辑的**语义种类**：只用于撤销历史的名字，不参与编辑本身。
+///
+/// ## 为什么由前端给
+///
+/// “这一步是量化还是移调”只有发起命令的那一层知道：patch 里的 op 都是
+/// `ReplaceNotes`，量化、移调、连奏、力度、表情在数据形状上**一模一样**。
+/// 后端无法从 op 反推语义，也不该猜 —— 猜错的代价是撤销列表里出现错误的操作名。
+///
+/// ## 为什么 `Option`
+///
+/// 老前端（以及内核自己的测试）不带这个字段。缺省 = 未标注，命令层按
+/// `EditMidiNotes` 记账 —— 与加入这个字段之前的行为完全一致，因此这是一个
+/// **向后兼容**的加法，不需要迁移历史记录。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MidiEditStep {
+    /// 画 / 删 / 拖音符（未标注时的默认种类）。
+    Notes,
+    /// 改力度。
+    Velocity,
+    /// 改表情（CC）曲线。
+    Expression,
+    /// 变换类：移调、连奏、人性化、时值伸缩、和弦印章。
+    Transform,
+    /// 量化。
+    Quantize,
+    /// 把 take 标成 / 取消人声音高线来源。
+    PitchSource,
+}
+
+impl MidiEditStep {
+    /// 语言无关的历史 key 后缀（前端按 `history_op_<key>` 本地化）。
+    pub fn history_key(self) -> &'static str {
+        match self {
+            MidiEditStep::Notes => "edit_midi_notes",
+            MidiEditStep::Velocity => "edit_midi_velocity",
+            MidiEditStep::Expression => "edit_midi_expression",
+            MidiEditStep::Transform => "edit_midi_transform",
+            MidiEditStep::Quantize => "edit_midi_quantize",
+            MidiEditStep::PitchSource => "edit_midi_pitch_source",
+        }
+    }
+}
+
 /// 一次编辑提交。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// 【为什么 derive `Default`】测试里构造"只关心 ops 的那一份"时写
+/// `MidiEditPatch { expected_hash, ops, ..Default::default() }` —— 之后再给这个
+/// 结构体加字段（比如这里的 `step`），六个测试构造点不用各改一遍。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MidiEditPatch {
     /// 提交者看到的内容哈希。空串 = 不校验（仅限内部/测试调用）。
@@ -30,6 +78,12 @@ pub struct MidiEditPatch {
     pub expected_hash: String,
     #[serde(default)]
     pub ops: Vec<MidiEditOp>,
+    /// 这一步的种类；缺省 = 未标注（命令层按 `EditMidiNotes` 记账）。
+    ///
+    /// 序列化时省略 —— 这样"没有种类"的 patch 与加字段之前**逐字节相同**，
+    /// 任何做快照比对的地方都不会因为多出一个 `null` 而失败。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<MidiEditStep>,
 }
 
 /// 一条编辑操作。
@@ -455,7 +509,58 @@ mod tests {
         MidiEditPatch {
             expected_hash: String::new(),
             ops,
+            step: None,
         }
+    }
+
+    // ── 种类字段 ──
+
+    #[test]
+    fn patch_step_round_trips_through_json() {
+        let patch: MidiEditPatch =
+            serde_json::from_str(r#"{"expectedHash":"","ops":[],"step":"quantize"}"#).unwrap();
+        assert_eq!(patch.step, Some(MidiEditStep::Quantize));
+    }
+
+    #[test]
+    fn a_patch_without_step_still_deserializes() {
+        // 老前端 / 内核测试不带这个字段 —— 必须仍然能解析，否则这是一次破坏性变更。
+        let patch: MidiEditPatch = serde_json::from_str(r#"{"expectedHash":"","ops":[]}"#).unwrap();
+        assert_eq!(patch.step, None);
+    }
+
+    #[test]
+    fn a_patch_without_step_serializes_without_the_field() {
+        // 省略而不是 `null`：让"未标注"的 patch 与加字段之前逐字节相同。
+        let json = serde_json::to_string(&patch(Vec::new())).unwrap();
+        assert!(!json.contains("step"), "{json}");
+    }
+
+    #[test]
+    fn every_step_maps_to_its_own_history_key() {
+        let steps = [
+            MidiEditStep::Notes,
+            MidiEditStep::Velocity,
+            MidiEditStep::Expression,
+            MidiEditStep::Transform,
+            MidiEditStep::Quantize,
+            MidiEditStep::PitchSource,
+        ];
+        let mut keys: Vec<&str> = steps.iter().map(|step| step.history_key()).collect();
+        let total = keys.len();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), total, "两个种类共用了同一个历史 key");
+        // 与旧的兜底 key 区分开：`edit_midi` 只属于历史记录里已有的步骤。
+        assert!(!keys.contains(&"edit_midi"));
+    }
+
+    #[test]
+    fn unknown_step_names_are_rejected() {
+        // 拼错种类名必须响亮地失败，而不是静默当成 Notes。
+        let parsed: Result<MidiEditPatch, _> =
+            serde_json::from_str(r#"{"expectedHash":"","ops":[],"step":"qantize"}"#);
+        assert!(parsed.is_err());
     }
 
     #[test]
