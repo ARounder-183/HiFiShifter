@@ -226,8 +226,7 @@ function useMidiEditorViewportWiring(args: MidiEditorViewportWiringArgs) {
         if (!import.meta.env.DEV || typeof window === "undefined") return;
         const hook = {
             read: () => viewportRef.current.kernel.read(),
-            apply: (state: MidiEditorSessionViewport) =>
-                viewportRef.current.applyViewport(state),
+            apply: (state: MidiEditorSessionViewport) => viewportRef.current.applyViewport(state),
             centerPitch: (pitch: number) => viewportRef.current.centerOnPitch(pitch),
         };
         const target = window as unknown as { __hfsMidiViewport?: typeof hook };
