@@ -50,6 +50,7 @@ import {
 import { MidiPlayheadOverlay, type MidiPlayheadCanvasHandle } from "./MidiPlayheadOverlay";
 import { MidiTakeLengthHandle } from "./MidiTakeLengthHandle";
 import { MidiPlayheadDriver } from "./MidiPlayheadDriver";
+import { MIDI_INSPECTOR_WIDTH_CSS } from "./midiInspector";
 import type { MidiLanesModel, MidiRollModel } from "./midiModelFacades";
 import { midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
 import { noteColorFor, noteLengthLabel } from "../../../features/midiEditor/noteColor";
@@ -572,7 +573,7 @@ export function MidiEditorArea({
                         style={
                             {
                                 ["--midi-inspector-w" as string]: roll.inspectorOpen
-                                    ? "min(300px, 70%)"
+                                    ? MIDI_INSPECTOR_WIDTH_CSS
                                     : "0px",
                             } as React.CSSProperties
                         }

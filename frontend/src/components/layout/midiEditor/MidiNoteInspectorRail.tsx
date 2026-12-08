@@ -43,6 +43,7 @@ import { midiChannelOptions } from "../../../features/midiEditor/channels";
 import { indicesOfHandles } from "./midiNoteIdentity";
 import { midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
 import { pushMidiLayer } from "./midiLayerStack";
+import { MIDI_INSPECTOR_WIDTH_CSS } from "./midiInspector";
 import type { MidiRollModel } from "./midiModelFacades";
 
 interface Draft {
@@ -184,7 +185,7 @@ export function MidiNoteInspectorRail({ roll }: { roll: MidiRollModel }) {
              * 因此检查器打开时滚动条仍然可见可点（F-08）。
              */
             className="absolute inset-y-0 right-0 z-30 flex flex-col border-l border-qt-border bg-qt-panel"
-            style={{ width: "var(--midi-inspector-w, min(300px, 70%))" }}
+            style={{ width: `var(--midi-inspector-w, ${MIDI_INSPECTOR_WIDTH_CSS})` }}
         >
             <header className="flex shrink-0 items-center gap-2 border-b border-qt-border px-3 py-2">
                 <div className="min-w-0 flex-1 truncate text-qt-sm font-medium text-qt-text">
