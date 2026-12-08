@@ -84,6 +84,20 @@ function sleep(ms) {
 }
 
 /**
+ * 隐藏 **dev 专用的浮层**（性能面板）。
+ *
+ * 【为什么必须隐藏】`?mock=1` 下右下角常驻一块 `PERF (dev)` 面板（fixed、
+ * z-index 9999、`pointer-events: auto`）。它盖住卷帘右下角约 130×225px ——
+ * 于是"右键空白打开菜单""双击空白新建音符"这类用例只要落点靠右，事件就被它吃掉，
+ * 而失败信息看起来像"产品不响应"。它是 dev chrome，不是产品表面，验收里一律隐藏。
+ */
+async function hideDevChrome(page) {
+    await page.addStyleTag({
+        content: "[data-hs-perf-panel] { display: none !important; }",
+    });
+}
+
+/**
  * 轮询一个条件直到成立（或超时）。
  *
  * 【为什么需要】`sleep(100)` 假设"状态已经落地"，而 Redux 的一次 dispatch 与
@@ -186,6 +200,83 @@ async function focusDockPanel(page, panelId) {
     return formId;
 }
 
+/** 卷帘的默认缩放与行高（从产品常量读，不抄第二份）。 */
+function midiViewportDefaults() {
+    const source = readFileSync(
+        new URL("../../src/components/layout/midiEditor/midiViewport.ts", import.meta.url),
+        "utf8",
+    );
+    const read = (name) => {
+        const match = new RegExp("export const " + name + " = (\\d+)").exec(source);
+        if (!match) throw new Error("midiViewport.ts 里没有 " + name);
+        return Number(match[1]);
+    };
+    return {
+        pxPerSec: read("MIDI_DEFAULT_PX_PER_SEC"),
+        rowHeightPx: read("MIDI_DEFAULT_ROW_HEIGHT_PX"),
+    };
+}
+
+/**
+ * 把卷帘视口放回**默认**状态：默认缩放、默认行高、左缘 0 秒、音高居中。
+ *
+ * 【为什么必须复位它】缩放与滚动只活在内核里，而验收脚本是**一个长进程**：上一条
+ * 用例把视口滚到 40 秒、放大到 2000 px/s，下一条读到的就是那个世界 —— 它量到的
+ * "空白处"其实落在一枚音符上，"6 秒处"根本不在画面里。这一条与 `resetWorld` 里
+ * 的布局 / 设置复位是同一件事的两个部分。
+ *
+ * 【为什么走 `window.__hfsMidiViewport`】它是面板自己的两条写入口（会话恢复的
+ * `applyViewport`、首次打开中置音高的 `centerOnPitch`）的 DEV 出口，因此复位之后
+ * 的世界与"用户刚打开这个片段"逐像素一致 —— 不是一份只存在于脚本里的第二种视口。
+ *
+ * 【为什么中置音高】面板默认只有 90px 高（约 7 行），而夹具音符跨 60–72：不中置
+ * 就有一半音符在画面外，"点第一枚音符"会点在空白处。这与产品首次打开的行为一致。
+ */
+async function resetMidiViewport(page, clipId) {
+    const ready = await waitFor(page, () => Boolean(window.__hfsMidiViewport), 4000);
+    if (!ready) {
+        note("卷帘视口复位跳过：DEV 诊断出口 __hfsMidiViewport 不存在");
+        return;
+    }
+    const defaults = midiViewportDefaults();
+    await page.evaluate((state) => window.__hfsMidiViewport.apply(state), {
+        ...defaults,
+        scrollLeftPx: 0,
+        scrollTopPx: 0,
+    });
+    await sleep(240);
+    const snapshot = await readMidiSnapshot(page, clipId);
+    const pitches = (snapshot?.snapshot?.data?.notes ?? [])
+        .map((note) => Math.round(Number(note.note)))
+        .sort((a, b) => a - b);
+    const center = pitches.length === 0 ? 60 : pitches[Math.floor(pitches.length / 2)];
+    await page.evaluate((pitch) => window.__hfsMidiViewport.centerPitch(pitch), center);
+    await sleep(240);
+}
+
+/**
+ * 把 MIDI 面板**最大化**（停靠系统的"最大化当前窗体"）。
+ *
+ * 【为什么需要】默认布局里这块面板与参数编辑器共用下半屏，卷帘只剩约 90px
+ * （7 行、每行 12px）。量像素、量三行框选、量"适配之后源窗口在哪"的用例需要一块
+ * **够高**的画布 —— 否则它们量到的是"画布太小"，而不是它们要证明的那件事。
+ * 最大化是产品的真实动作（标签栏双击 / 布局菜单），不是测试私有开关。
+ *
+ * 【为什么复位时不用管】`dock/resetDockLayout` 会把 `maximized` 清成 null，
+ * 因此下一条用例从"没最大化"开始。
+ */
+async function maximizeMidiPanel(page) {
+    await page.evaluate(() => {
+        const store = window.__hfsStore;
+        const state = store.getState();
+        if (state.dock.maximized) return;
+        const formId = state.dock.activeFormId;
+        if (formId) store.dispatch({ type: "dock/focusForm", payload: formId });
+        store.dispatch({ type: "dock/toggleMaximizeActive" });
+    });
+    await sleep(650);
+}
+
 /** 世界基线（第一次复位时抓，之后每次都还原成它）。 */
 let worldBaseline = null;
 
@@ -233,26 +324,35 @@ async function resetWorld(page, clipId) {
     await openMidiEditor(page, clipId);
     await focusDockPanel(page, "midiEditor");
     await sleep(400);
+    await resetMidiViewport(page, clipId);
     /*
-     * 卷帘自己的视口（缩放 / 滚动）**不复位**。
-     *
-     * 【为什么】它是 `MidiViewportKernel` 的唯一活真值，没有对外的复位口子。
-     * 试过的三条路都比泄漏更糟：
-     * - `window.__hfsKernel` 是**时间轴**内核的诊断出口，改它等于把时间轴滚到 0 秒，
-     *   下一条用例量到的播放头位置就没了；
-     * - `zoomToFit` 会把一条 0.5 s 内容的片段放大到 2000 px/s —— 于是"右键空白"
-     *   落到一枚音符上，"工具条缩放"再也放不大（已经顶到上限）；
-     * - 解绑再绑回会把**泄漏的那一份**从会话缓存里恢复出来。
-     *
-     * 因此需要特定缩放的用例自己设（`setMidiScroll` / 工具条），其余用例接受
-     * "上一次停在哪"。真正需要修的是**让视口不要被手势改宽**（见 G-SCROLL-END 的
-     * `releaseContentExtension`）—— 那一条是产品缺陷，不是隔离问题。
+     * 卷帘自己的视口（缩放 / 滚动 / 音高）在 `resetMidiViewport` 里复位 —— 见那个
+     * 函数的头注。它必须走产品自己的写入口（`window.__hfsMidiViewport`，DEV 出口），
+     * 否则"复位"就是脚本里另造的一份视口，而门禁要量的是产品。
      */
     await sleep(300);
 }
 
-/** 卷帘几何（全部来自内核写出的 dataset；不读 React 镜像）。 */
+/**
+ * 卷帘几何（全部来自内核写出的 dataset；不读 React 镜像）。
+ *
+ * 【为什么先等一等】面板在换绑定 / 重开的那一两帧里会整体重挂一次（React 卸载
+ * 旧树再挂新树），此时 `[data-hs-midi-canvas]` 短暂不存在。立刻返回 null 会让
+ * 调用方读 `geometry.rowHeight` 崩掉整个脚本 —— 一条"元素还没出现"因此变成
+ * "运行异常"，后面几十条门禁一条都不跑。等一小会儿既不改判据（真的没有还是
+ * 没有），也不再让时序决定整场的成败。
+ */
 async function midiGeometry(page) {
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+        const geometry = await readMidiGeometry(page);
+        if (geometry !== null) return geometry;
+        await sleep(50);
+    }
+    return null;
+}
+
+/** 读一次卷帘几何（不等）。 */
+async function readMidiGeometry(page) {
     return page.evaluate(() => {
         const scroller = document.querySelector("[data-hs-midi-scroller]");
         const canvas = document.querySelector("[data-hs-midi-canvas]");
@@ -322,6 +422,44 @@ function midiNotePoint(geometry, note) {
             Math.min(8, Math.max(2, ((endSec - startSec) * geometry.pxPerSec) / 2)),
         y: geometry.top + (geometry.topPitch - (note.note + 0.5)) * geometry.rowHeight,
     };
+}
+
+/**
+ * 挑一枚**画布上真的看得见**的音符。
+ *
+ * 【为什么不能拿 notes[0]】面板默认只有约 90px 高（7 行），而夹具音符跨 60–72：
+ * 首枚音符常常在视口之外，按它的坐标点下去落在面板别的地方 —— 于是"选中一枚"
+ * 变成"什么都没选中"，而失败原因看起来像产品不响应点击。这里先按当前视口挑一枚
+ * 可见的；一枚都不可见时把视口滚到首枚音符所在的那一行再挑（与产品"首次打开
+ * 中置音高"同一条算法）。
+ */
+async function pickVisibleNote(page, clipId) {
+    const snapshot = await readMidiSnapshot(page, clipId);
+    const notes = snapshot?.snapshot?.data?.notes ?? [];
+    if (notes.length === 0) return null;
+    const findVisible = async () => {
+        const geometry = await midiGeometry(page);
+        if (!geometry) return null;
+        for (const note of notes) {
+            const point = midiNotePoint(geometry, note);
+            const insideY =
+                point.y > geometry.top + 4 && point.y < geometry.top + geometry.height - 4;
+            const insideX =
+                point.x > geometry.left + 2 && point.x < geometry.left + geometry.width - 2;
+            if (insideY && insideX) return { note, point, geometry };
+        }
+        return null;
+    };
+    const found = await findVisible();
+    if (found) return found;
+    const geometry = await midiGeometry(page);
+    if (!geometry) return null;
+    await setMidiScroll(page, {
+        left: 0,
+        top: Math.max(0, (127.5 - notes[0].note) * geometry.rowHeight - geometry.height / 2),
+    });
+    await sleep(250);
+    return findVisible();
 }
 
 /**
@@ -580,6 +718,7 @@ try {
     page.on("pageerror", (error) => consoleErrors.push("pageerror: " + error.message));
 
     await page.goto(BASE + "/?mock=1", { waitUntil: "load", timeout: 60_000 });
+    await hideDevChrome(page);
     await page.waitForFunction(() => Boolean(window.__hfsStore), null, { timeout: 30_000 });
     await page.waitForTimeout(1500);
     check(consoleErrors.length === 0, "启动无控制台错误", consoleErrors.slice(0, 3).join(" | "));
@@ -1731,10 +1870,48 @@ try {
         "G-PITCH-SOURCE 恢复全部通道后取回最高音",
         JSON.stringify(restoredDerived.map((note) => note.note)),
     );
-    const chipText = await page.evaluate(() =>
-        document.body.innerText.includes("音高来源 · 取最高音"),
-    );
-    check(chipText, "G-PITCH-SOURCE 工具条状态片显示「音高来源 · 取最高音」");
+    /*
+     * 工具条状态片：一个**图标按钮**，它说的是两件事（这是什么 · 现在是什么）。
+     *
+     * 【为什么量 tooltip 而不是量文字】状态片没有可见文字 —— 面板只有 90px 高时
+     * 每一格宽度都是预算，按钮只剩图标。文字在自定义气泡里（`data-tooltip` 通道，
+     * 由 `AppTooltip` 渲染成 `.app-tooltip`），因此断言必须**悬停之后**读那份
+     * 文本。期望值同样来自词典（`midi_detail_pair` 是分隔符的唯一真值）。
+     */
+    const pitchChip = await page.evaluate(() => {
+        const button = document.querySelector('[data-toolbar-control="midiPitchSource"]');
+        if (!button) return null;
+        const rect = button.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) return null;
+        return {
+            x: rect.left + rect.width / 2,
+            y: rect.top + rect.height / 2,
+            mode: button.getAttribute("data-hs-midi-pitch-source-mode"),
+        };
+    });
+    check(pitchChip !== null, "G-PITCH-SOURCE 工具条上有音高来源状态片", JSON.stringify(pitchChip));
+    if (pitchChip) {
+        await page.mouse.move(pitchChip.x, pitchChip.y);
+        const tipUp = await waitFor(
+            page,
+            () => Boolean(document.querySelector(".app-tooltip")),
+            2000,
+        );
+        const chipText = tipUp
+            ? await page.evaluate(() =>
+                  (document.querySelector(".app-tooltip")?.textContent ?? "").trim(),
+              )
+            : "";
+        const chipExpected = zhCN("midi_detail_pair")
+            .replace("{a}", zhCN("midi_pitch_source"))
+            .replace("{b}", zhCN("midi_pitch_source_highest"));
+        check(
+            chipText === chipExpected && pitchChip.mode === "highest",
+            "G-PITCH-SOURCE 工具条状态片显示「音高来源 · 取最高音」",
+            JSON.stringify({ text: chipText, expected: chipExpected, mode: pitchChip.mode }),
+        );
+        await parkMidiPointer(page);
+    }
 
     /*
      * G-PITCH-SOURCE-SELECTION：仅以选中音符为来源 ⇒ 其余静音，派生行只含选中。
@@ -2482,23 +2659,80 @@ try {
     const stackBudget = await page.evaluate(() => {
         const stack = document.querySelector("[data-hs-midi-lane-stack]");
         const scroller = document.querySelector("[data-hs-midi-scroller]");
-        const area = scroller?.parentElement?.parentElement ?? null;
+        /*
+         * 【为什么是行栈的**父节点**】卷帘的祖父节点只是"琴键 + 标尺 + 卷帘"那一行
+         * （行栈在它外面，横贯整宽）。面板的可用高度是这一行与行栈**共同的父列**。
+         */
+        /*
+         * 【为什么是祖父节点】行栈外面还有一层"只包住行栈"的定位盒（与行栈等高），
+         * 面板的可用高度在它外面那一列（琴键 / 标尺 / 卷帘那一行与行栈的共同父列）。
+         */
+        const column = stack?.parentElement?.parentElement ?? null;
+        const rectOf = (element) => (element ? element.getBoundingClientRect() : null);
+        const stackRect = rectOf(stack);
+        const columnRect = rectOf(column);
+        const rollRowRect = rectOf(scroller?.parentElement?.parentElement ?? null);
         return {
-            stackHeight: stack ? stack.getBoundingClientRect().height : 0,
+            stackHeight: stackRect ? stackRect.height : 0,
+            stackBottom: stackRect ? stackRect.bottom : 0,
             rollHeight: scroller ? scroller.getBoundingClientRect().height : 0,
-            areaHeight: area ? area.getBoundingClientRect().height : 0,
+            rollRowHeight: rollRowRect ? rollRowRect.height : 0,
+            areaHeight: columnRect ? columnRect.height : 0,
+            areaBottom: columnRect ? columnRect.bottom : 0,
         };
     });
-    /* 预算的整数取整会差 1px（`Math.floor`），因此两侧都给 2px 余量。 */
-    check(
-        stackRoll.height >= 158,
-        "G-LANE-STACK 三条行同时显示时卷帘仍 ≥ 160px",
-        "roll=" + Math.round(stackRoll.height),
+    /*
+     * 【改写：旧断言编码的是"行栈必须给卷帘留 160px"】那条 160px 是**产品限制**，
+     * 已经被删掉（见 `lanes.ts` 的 `midiLaneHeightBudget`）：预算 = 面板高度减
+     * chrome，用户把行拖多高就多高，卷帘被压到很小也允许 —— 拖回去就恢复。因此这里
+     * 量的是**几何自洽**：行栈不越出面板，且"行栈 + 标尺 + 底栏 + 卷帘 = 面板"。
+     */
+    const stackChrome = await page.evaluate(() => {
+        const ruler = document.querySelector("[data-hs-midi-ruler]");
+        const bar =
+            document.querySelector('[data-hs-scrollbar-thumb="horizontal"]')?.parentElement ?? null;
+        return {
+            ruler: ruler ? ruler.getBoundingClientRect().height : 0,
+            bottomBar: bar ? bar.getBoundingClientRect().height : 0,
+        };
+    });
+    /* 行高要读**行容器**：`laneRows()` 返回的是绘图区（比整行矮一条标签带）。 */
+    const stackRowHeights = await page.evaluate(() =>
+        Array.from(document.querySelectorAll("[data-hs-midi-lane-row]")).map(
+            (row) => row.getBoundingClientRect().height,
+        ),
     );
     check(
-        stackBudget.stackHeight <= stackBudget.areaHeight - 56 - 160 + 2,
-        "G-LANE-STACK 行栈总高不超预算（面板够高时不压破卷帘）",
-        JSON.stringify(stackBudget),
+        stackRowHeights.length === 3 &&
+            Math.abs(
+                stackBudget.stackHeight - stackRowHeights.reduce((sum, height) => sum + height, 0),
+            ) <= 2,
+        "G-LANE-STACK 行栈高度 = 各行高度之和",
+        JSON.stringify({ stack: stackBudget.stackHeight, rows: stackRowHeights }),
+    );
+    /*
+     * 【为什么不减标尺】量到的这一列本来就在标尺**下面**：标尺属于它上面那条
+     * "琴键 + 标尺 + 卷帘"的行。再减一次标尺，量到的就不是产品守的那条线。
+     */
+    check(
+        stackBudget.stackHeight <= stackBudget.areaHeight - stackChrome.bottomBar + 2,
+        "G-LANE-STACK 行栈不越出面板（预算 = 面板高度 − 底栏）",
+        JSON.stringify({ ...stackBudget, ...stackChrome }),
+    );
+    check(
+        stackBudget.stackBottom <= stackBudget.areaBottom - stackChrome.bottomBar + 2,
+        "G-LANE-STACK 行栈底边不越过面板底边（越界就是两列错位）",
+        JSON.stringify({ ...stackBudget, ...stackChrome }),
+    );
+    check(
+        Math.abs(
+            stackBudget.areaHeight -
+                stackBudget.stackHeight -
+                stackBudget.rollRowHeight -
+                stackChrome.bottomBar,
+        ) <= 3,
+        "G-LANE-STACK 行栈 + 卷帘行 + 底栏 = 面板高度（两列不错位）",
+        JSON.stringify({ ...stackBudget, ...stackChrome }),
     );
 
     /*
@@ -2549,6 +2783,7 @@ try {
     });
     try {
         await pixelPage.goto(BASE + "/?mock=1", { waitUntil: "load", timeout: 60_000 });
+        await hideDevChrome(pixelPage);
         await pixelPage.waitForFunction(() => Boolean(window.__hfsStore), null, {
             timeout: 30_000,
         });
@@ -2561,77 +2796,51 @@ try {
          *
          * 判据（计划 §16.3）：同一条线的像素 alpha 只有一种值，线宽 1–2 物理像素。
          */
-        const pixelCanvas = await pixelPage.evaluate(() => {
-            const canvas = document.querySelector("[data-hs-midi-canvas]");
-            if (!canvas) return null;
-            const rect = canvas.getBoundingClientRect();
-            return {
-                left: rect.left,
-                top: rect.top,
-                width: rect.width,
-                height: rect.height,
-                ratio: canvas.width / Math.max(1, rect.width),
-            };
-        });
-        check(pixelCanvas !== null, "G-PIXEL 取到 dpr=1.5 下的音符画布");
+        /*
+         * 【改写：框是 DOM 浮层，画布上没有"框选边"可量】旧断言在音符画布上采样
+         * 一条"框选矩形的边"—— 而框现在是一层 `.hs-marquee-box`（1px 虚线 CSS），
+         * 画布上根本没有那条线，采到的一行全是 0。
+         *
+         * 现在量**真正画在画布上的东西**：一枚音符的左缘。设备像素对齐的不变式是
+         * "画布像素要么没画（alpha 0）、要么整格画满（alpha 255）"—— 分数 DPR 下
+         * 只要有一个 0.5 格的偏移，边界就会出现半透明列（alpha 128 之类）。
+         */
+        const picked = await pickVisibleNote(pixelPage, first);
+        check(picked !== null, "G-PIXEL dpr=1.5 下找得到一枚可见音符");
         let pixelReport = null;
-        if (pixelCanvas) {
-            /* 右键拖动 = 框选（左键在空白处是绘制）。 */
-            const fromX = pixelCanvas.left + pixelCanvas.width * 0.55;
-            const fromY = pixelCanvas.top + 12;
-            const toX = fromX + 220;
-            const toY = fromY + 90;
-            await pixelPage.mouse.move(fromX, fromY);
-            await pixelPage.mouse.down({ button: "right" });
-            await pixelPage.mouse.move(toX, toY, { steps: 6 });
-            await pixelPage.waitForTimeout(250);
+        if (picked) {
+            const leftEdge =
+                picked.geometry.left +
+                (picked.note.startSec ?? picked.note.start_sec) * picked.geometry.pxPerSec -
+                picked.geometry.scrollLeft;
             pixelReport = await pixelPage.evaluate(
-                ({ fromX, fromY, toY }) => {
+                ({ edgeX, centerY }) => {
                     const canvas = document.querySelector("[data-hs-midi-canvas]");
                     const rect = canvas.getBoundingClientRect();
                     const dpr = canvas.width / Math.max(1, rect.width);
-                    const rowY = Math.round(((fromY + toY) / 2 - rect.top) * dpr);
+                    const px = Math.round((edgeX - rect.left) * dpr);
+                    const py = Math.round((centerY - rect.top) * dpr);
+                    // 只取左缘左右各 2 列、上下各 6 行：避开音符内部的文字标签。
                     const data = canvas
                         .getContext("2d")
-                        .getImageData(0, rowY, canvas.width, 1).data;
-                    const alphas = [];
-                    for (let index = 0; index < canvas.width; index += 1) {
-                        alphas.push(data[index * 4 + 3]);
-                    }
-                    const strongest = Math.max(...alphas);
-                    const runs = [];
-                    let current = 0;
-                    for (const alpha of alphas) {
-                        if (alpha >= strongest * 0.8 && strongest > 0) current += 1;
-                        else if (current > 0) {
-                            runs.push(current);
-                            current = 0;
-                        }
-                    }
-                    if (current > 0) runs.push(current);
-                    return {
-                        ratio: dpr,
-                        strongest,
-                        distinct: new Set(alphas).size,
-                        runs,
-                        fromX,
-                    };
+                        .getImageData(Math.max(0, px - 2), Math.max(0, py - 6), 4, 12).data;
+                    const alphas = new Set();
+                    for (let index = 3; index < data.length; index += 4) alphas.add(data[index]);
+                    return { dpr, px, py, alphas: [...alphas].sort((a, b) => a - b) };
                 },
-                { fromX, fromY, toY },
+                { edgeX: leftEdge, centerY: picked.point.y },
             );
-            await pixelPage.mouse.up({ button: "right" });
         }
-        check(pixelReport !== null, "G-PIXEL 框选期间采到一行像素");
+        check(pixelReport !== null, "G-PIXEL 采到音符左缘的像素");
         if (pixelReport) {
             check(
-                Math.abs(pixelReport.ratio - 1.5) <= 0.05,
+                Math.abs(pixelReport.dpr - 1.5) <= 0.05,
                 "G-PIXEL 画布后备存储按 dpr 放大",
-                JSON.stringify({ ratio: pixelReport.ratio }),
+                JSON.stringify({ dpr: pixelReport.dpr }),
             );
             check(
-                pixelReport.runs.length > 0 &&
-                    pixelReport.runs.every((run) => run >= 1 && run <= 2),
-                "G-PIXEL 框选边只占 1–2 列设备像素（没有半格抗锯齿）",
+                pixelReport.alphas.every((alpha) => alpha === 0 || alpha === 255),
+                "G-PIXEL 分数 dpr 下音符边缘只有「整格画满」或「没画」两种 alpha（没有半格抗锯齿）",
                 JSON.stringify(pixelReport),
             );
         }
@@ -2699,8 +2908,25 @@ try {
             "G-SLIDER-A11Y 改长度不动音符",
             JSON.stringify({ before: notesBeforeSlide, after: notesAfterSlide }),
         );
-        note(
-            "G-SLIDER-A11Y 的 undo 一步回退在假后端里不可观察（set_length 被忽略），由 MidiItemEndHandle 单测覆盖",
+        /*
+         * 【改写：假后端现在会真的存 `set_length`】旧实现把它当空操作，于是
+         * "键盘改了长度"只能读 aria 属性 —— 那量的是控件自己的镜像，不是 take 的
+         * 事实。假后端走与真实内核同一条写入路径存这个字段，因此这里直接读快照。
+         *
+         * 【为什么仍然不测 undo】假后端没有撤销栈（撤销是后端权威状态）；那一步由
+         * `MidiItemEndHandle` 的单测覆盖。
+         */
+        const takeLengthAfterKeys = await page.evaluate(
+            async (id) =>
+                (await window.pywebview.api.get_midi_take(id, null))?.snapshot?.data?.length_sec ??
+                null,
+            first,
+        );
+        check(
+            takeLengthAfterKeys != null &&
+                Math.abs(takeLengthAfterKeys - slideValues[slideValues.length - 1]) <= 1e-6,
+            "G-SLIDER-A11Y 键盘改的长度真的写进了 take（不只是控件镜像）",
+            JSON.stringify({ takeLengthAfterKeys, slideValues }),
         );
     }
 
@@ -2903,6 +3129,7 @@ try {
      * ══════════════════════════════════════════════════════════════════
      */
     await resetWorld(page, first);
+    await maximizeMidiPanel(page);
     await sleep(900);
     await setMidiScroll(page, { left: 0, top: 0 });
 
@@ -2933,6 +3160,25 @@ try {
                 JSON.stringify({ base, afterDrag }),
             );
 
+            /*
+             * 【改写：框是 DOM 浮层，不在画布上】旧断言用"拖动中 vs 松手后的画布
+             * 哈希不同"来证明框出现过 —— 而框现在是一层 `.hs-marquee-box`，
+             * 画布一个像素都不会因为框而改变。这里直接量那一层：拖动中可见、
+             * 松手后消失；画布哈希则只用来证明"瞬态被收干净了"（两次相同）。
+             */
+            const readMarqueeBox = () =>
+                page.evaluate(() => {
+                    const root = document.querySelector('[data-hs-surface="midiEditor"]');
+                    const node = root?.querySelector(".hs-marquee-box") ?? null;
+                    if (!node) return { present: false, display: "missing" };
+                    const rect = node.getBoundingClientRect();
+                    return {
+                        present: true,
+                        display: getComputedStyle(node).display,
+                        width: rect.width,
+                        height: rect.height,
+                    };
+                });
             const from = { x: geometry.left + 40, y: geometry.top + 18 };
             const to = { x: from.x + 120, y: from.y + 100 };
             const dragMarquee = async () => {
@@ -2940,17 +3186,24 @@ try {
                 await page.mouse.down({ button: "right" });
                 await page.mouse.move(to.x, to.y, { steps: 6 });
                 await sleep(180);
-                const active = await canvasHash(page, "[data-hs-midi-canvas]");
+                const active = await readMarqueeBox();
                 await page.mouse.up({ button: "right" });
                 await parkMidiPointer(page);
                 await sleep(450);
-                return { active, settled: await canvasHash(page, "[data-hs-midi-canvas]") };
+                return {
+                    active,
+                    released: await readMarqueeBox(),
+                    settled: await canvasHash(page, "[data-hs-midi-canvas]"),
+                };
             };
             await dragMarquee();
             const once = await dragMarquee();
             check(
-                once.active !== once.settled,
-                "G-TRANSIENT 框选期间画布上确实出现了矩形",
+                once.active.present &&
+                    once.active.display !== "none" &&
+                    once.active.width > 50 &&
+                    once.released.display === "none",
+                "G-TRANSIENT 框选期间出现、松手后消失",
                 JSON.stringify(once),
             );
             const twice = await dragMarquee();
@@ -2962,96 +3215,146 @@ try {
         }
     }
 
-    // G-ITEM-END：整宽 6px 命中带拖动，aria / clip.lengthSec / 时间轴重绘同步。
+    // G-ITEM-END：标尺上的**内容长度手柄**（竖带），aria / 内容长度 / 位置三者同步。
+    /*
+     * 【它量的不是 clip.lengthSec】"片段末端"这个概念已经被**内容长度**取代：
+     * 手柄写的是 take 的 `length_sec`（编辑边界 / 循环周期），而片段在时间轴上
+     * 占多长是另一件事（长片段 + 短内容正是产品允许的形态）。因此这里读的快照
+     * 是唯一真值，`aria-valuenow` 必须与它逐位一致。
+     */
     {
-        const itemClip = await midiClipInfo(page, first);
-        const beforeHash = await timelineCanvasHash(page);
-        const band = await page.evaluate(() => {
-            const element = document.querySelector("[data-hs-midi-take-length]");
-            if (!element) return null;
-            const rect = element.getBoundingClientRect();
-            return {
-                x: rect.left + rect.width * 0.5,
-                y: rect.top + rect.height * 0.5,
-                value: Number(element.getAttribute("aria-valuenow")),
-                role: element.getAttribute("role"),
-                height: rect.height,
-                width: rect.width,
-            };
-        });
+        const takeLength = async () =>
+            (await readMidiSnapshot(page, first))?.snapshot?.data?.length_sec ?? null;
+        const gripInfo = () =>
+            page.evaluate(() => {
+                const element = document.querySelector("[data-hs-midi-take-length]");
+                if (!element) return null;
+                const rect = element.getBoundingClientRect();
+                return {
+                    x: rect.left + rect.width * 0.5,
+                    y: rect.top + rect.height * 0.5,
+                    left: rect.left,
+                    width: rect.width,
+                    height: rect.height,
+                    aria: Number(element.getAttribute("aria-valuenow")),
+                    ariaText: element.getAttribute("aria-valuetext"),
+                    role: element.getAttribute("role"),
+                };
+            });
+        const before = await gripInfo();
+        const beforeLength = await takeLength();
         check(
-            band !== null && band.role === "slider",
-            "G-ITEM-END 找到片段末端滑块",
-            JSON.stringify(band),
+            before !== null && before.role === "slider",
+            "G-ITEM-END 找到内容长度手柄",
+            JSON.stringify(before),
         );
-        check(band !== null && Math.abs(band.height - 6) <= 1, "G-ITEM-END 命中带仍是 6px");
         check(
-            band !== null && band.width > 100,
-            "G-ITEM-END 命中带是整宽，不是浮块",
-            String(band?.width),
+            before !== null && Math.abs(before.width - 9) <= 1,
+            "G-ITEM-END 命中带是一条 9px 宽的竖带",
+            String(before?.width),
         );
-        if (band && itemClip) {
-            await page.mouse.move(band.x, band.y);
+        check(
+            before !== null && before.height > 40,
+            "G-ITEM-END 命中带盖满整条标尺（不是一个小三角）",
+            String(before?.height),
+        );
+        check(
+            before !== null && before.ariaText != null && before.ariaText.length > 0,
+            "G-ITEM-END 手柄有读屏读数（aria-valuetext）",
+            JSON.stringify(before?.ariaText),
+        );
+        if (before && beforeLength != null) {
+            await page.mouse.move(before.x, before.y);
             await page.mouse.down();
-            await page.mouse.move(band.x + 100, band.y, { steps: 6 });
+            await page.mouse.move(before.x + 100, before.y, { steps: 6 });
             await page.mouse.up();
             await sleep(900);
-            const afterClip = await midiClipInfo(page, first);
-            const afterBand = await page.evaluate(() => {
-                const element = document.querySelector("[data-hs-midi-take-length]");
-                return element ? Number(element.getAttribute("aria-valuenow")) : null;
-            });
-            const afterHash = await timelineCanvasHash(page);
+            const after = await gripInfo();
+            const afterLength = await takeLength();
             check(
-                afterClip !== null && afterClip.lengthSec > itemClip.lengthSec + 0.05,
-                "G-ITEM-END 拖动真的改写了 clip.lengthSec",
-                JSON.stringify({ before: itemClip.lengthSec, after: afterClip?.lengthSec }),
+                afterLength != null && afterLength > beforeLength + 0.05,
+                "G-ITEM-END 拖动真的改写了内容长度",
+                JSON.stringify({ before: beforeLength, after: afterLength }),
             );
             check(
-                afterBand !== null &&
-                    afterClip !== null &&
-                    Math.abs(afterBand - afterClip.lengthSec) <= 0.05,
-                "G-ITEM-END aria-valuenow 与 clip.lengthSec 同步",
-                JSON.stringify({ aria: afterBand, clip: afterClip?.lengthSec }),
+                after != null && afterLength != null && Math.abs(after.aria - afterLength) <= 0.05,
+                "G-ITEM-END aria-valuenow 与内容长度同步",
+                JSON.stringify({ aria: after?.aria, length: afterLength }),
             );
             check(
-                beforeHash !== null && afterHash !== null && beforeHash !== afterHash,
-                "G-ITEM-END 时间轴画布同步重绘（矩形宽度来自同一个 clip.lengthSec）",
-                JSON.stringify({ beforeHash, afterHash }),
+                after != null && after.left > before.left + 90,
+                "G-ITEM-END 手柄真的跟着指针右移（画布与读数同源）",
+                JSON.stringify({ before: before.left, after: after?.left }),
             );
         }
     }
 
-    // G-SCROLL-END：End 滚到 contentWidth，末端边界在视口 x ≈ 0。
+    /*
+     * G-SCROLL-END：End 停在**文档最右**，而文档宽就是内核的可滚上限。
+     *
+     * 【改写：旧断言编码的是"可滚上限 = 片段长度 × 缩放"】那从来不是产品的口径：
+     * 卷帘的可滚范围覆盖**画布长度**（内容 / 工程长度 / 最小工作面三者的最大值再加
+     * 一小节），于是"片段末端贴在视口左缘"只在片段恰好等于工程长度时成立。这里量
+     * 三条与产品口径无关的事实：End 到最右、最右由文档自己决定、再按一次不动。
+     *
+     * 【为什么最右 = scrollWidth − clientWidth 就是判据】原生 scroller 的可滚范围
+     * 完全由 spacer 提供，而 spacer 宽 = 内核可滚上限 + 一屏。若某次手势把可滚上限
+     * 推远之后没交还（`releaseContentExtension` 的泄漏），这个等式会先破 —— 那时
+     * "End 到底在哪"就不再由文档决定，而是由一次早已结束的手势决定。
+     */
     {
-        await page.evaluate(() =>
-            window.dispatchEvent(
-                new CustomEvent("hifi:zoomTimelineFocus", { detail: { factor: 2 } }),
-            ),
+        const scrollMetrics = () =>
+            page.evaluate(() => {
+                const scroller = document.querySelector("[data-hs-midi-scroller]");
+                const spacer = scroller?.lastElementChild ?? null;
+                return {
+                    scrollLeft: scroller?.scrollLeft ?? 0,
+                    scrollWidth: scroller?.scrollWidth ?? 0,
+                    clientWidth: scroller?.clientWidth ?? 0,
+                    spacerWidth: spacer?.offsetWidth ?? 0,
+                    pxPerSec: Number(scroller?.dataset.midiPxPerSec ?? 0),
+                };
+            });
+        const beforeEnd = await scrollMetrics();
+        check(
+            beforeEnd.scrollWidth > beforeEnd.clientWidth,
+            "G-SCROLL-END 卷帘有可滚的横向范围",
+            JSON.stringify(beforeEnd),
         );
-        await sleep(500);
         await page.evaluate(() => document.querySelector("[data-hs-midi-scroller]")?.focus());
         await page.keyboard.press("End");
         await sleep(600);
-        const metrics = await midiScrollMetrics(page, first);
-        check(metrics !== null, "G-SCROLL-END 读到卷帘几何");
-        if (metrics) {
-            check(
-                Math.abs(metrics.scrollLeft - metrics.contentWidthPx) <= 2,
-                "G-SCROLL-END scrollLeft === contentWidthPx",
-                JSON.stringify({
-                    scrollLeft: metrics.scrollLeft,
-                    contentWidthPx: metrics.contentWidthPx,
-                    max: metrics.scrollWidth - metrics.viewportWidthPx,
-                }),
-            );
-            const boundaryX = metrics.lengthSec * metrics.pxPerSec - metrics.scrollLeft;
-            check(
-                Math.abs(boundaryX) <= 2,
-                "G-SCROLL-END 片段末端边界竖线在视口 x ≈ 0",
-                String(boundaryX),
-            );
-        }
+        const atEnd = await scrollMetrics();
+        const maxScroll = atEnd.scrollWidth - atEnd.clientWidth;
+        check(
+            Math.abs(atEnd.scrollLeft - maxScroll) <= 2,
+            "G-SCROLL-END End 停在文档最右（scrollLeft === scrollWidth − clientWidth）",
+            JSON.stringify({ scrollLeft: atEnd.scrollLeft, maxScroll }),
+        );
+        check(
+            Math.abs(atEnd.spacerWidth - atEnd.scrollWidth) <= 2,
+            "G-SCROLL-END 可滚范围完全由 spacer 提供（没有第二层垫宽）",
+            JSON.stringify({ spacerWidth: atEnd.spacerWidth, scrollWidth: atEnd.scrollWidth }),
+        );
+        const clipForEnd = await midiClipInfo(page, first);
+        check(
+            atEnd.pxPerSec > 0 &&
+                clipForEnd !== null &&
+                maxScroll >= clipForEnd.lengthSec * atEnd.pxPerSec - 2,
+            "G-SCROLL-END 可滚范围覆盖整个片段长度",
+            JSON.stringify({
+                maxScroll,
+                clipPx: clipForEnd ? clipForEnd.lengthSec * atEnd.pxPerSec : null,
+            }),
+        );
+        await page.keyboard.press("End");
+        await sleep(400);
+        const atEndAgain = await scrollMetrics();
+        check(
+            Math.abs(atEndAgain.scrollLeft - atEnd.scrollLeft) <= 2,
+            "G-SCROLL-END 再按一次 End 不动（最右是稳定的）",
+            JSON.stringify({ once: atEnd.scrollLeft, twice: atEndAgain.scrollLeft }),
+        );
     }
 
     // G-ZOOM-FOCUS：聚焦缩放事件作用在当前活跃 MIDI 面板。
@@ -3124,6 +3427,7 @@ try {
     // G-EMPTY-MARQUEE / G-EMPTY-EDIT：空态框选，再拖出一枚音符并物化片段。
     {
         await resetWorld(page, first);
+        await maximizeMidiPanel(page);
         await sleep(700);
         for (let step = 0; step < 12; step += 1) {
             await page.evaluate(() =>
@@ -3144,19 +3448,41 @@ try {
         if (emptyGeom) {
             await parkMidiPointer(page);
             const emptyBase = await canvasHash(page, "[data-hs-midi-canvas]");
+            const readMarqueeBox = () =>
+                page.evaluate(() => {
+                    const root = document.querySelector('[data-hs-surface="midiEditor"]');
+                    const node = root?.querySelector(".hs-marquee-box") ?? null;
+                    if (!node) return { present: false, display: "missing", width: 0 };
+                    const rect = node.getBoundingClientRect();
+                    return {
+                        present: true,
+                        display: getComputedStyle(node).display,
+                        width: rect.width,
+                        height: rect.height,
+                    };
+                });
             const from = { x: emptyGeom.left + 60, y: emptyGeom.top + 40 };
             const to = { x: from.x + 140, y: from.y + 110 };
             await page.mouse.move(from.x, from.y);
             await page.mouse.down({ button: "right" });
             await page.mouse.move(to.x, to.y, { steps: 6 });
             await sleep(180);
-            const active = await canvasHash(page, "[data-hs-midi-canvas]");
+            const active = await readMarqueeBox();
             await page.mouse.up({ button: "right" });
             await parkMidiPointer(page);
             await sleep(500);
+            const released = await readMarqueeBox();
             const settled = await canvasHash(page, "[data-hs-midi-canvas]");
-            check(active !== emptyBase, "G-EMPTY-MARQUEE 空态框选矩形出现");
-            check(settled === emptyBase, "G-EMPTY-MARQUEE 松手后矩形消失");
+            check(
+                active.present && active.display !== "none" && active.width > 50,
+                "G-EMPTY-MARQUEE 空态框选矩形出现",
+                JSON.stringify(active),
+            );
+            check(
+                released.display === "none" && settled === emptyBase,
+                "G-EMPTY-MARQUEE 松手后矩形消失（画布也回到原样）",
+                JSON.stringify({ released, settled, emptyBase }),
+            );
         }
         // 再归零一次：切到草稿 binding 之后视口会恢复上一会话的滚动位置，
         // 若留着它，按下点会被换算成"片段末端之后"，绘制会被正确地拒绝。
@@ -3322,6 +3648,18 @@ try {
             });
             check(neighborId !== null, "G-GHOST-ITEM 建出同轨道的邻居片段");
             await resetWorld(page, ghostHostId);
+            /*
+             * 【为什么显隐要在复位之后设】`resetWorld` 会把 MIDI 设置片恢复到基线
+             * （那正是它存在的理由），因此复位**之前**打开的 `showGhosts` 会被它
+             * 关回去 —— 门禁量到的就是"鬼影层没开"，而不是"鬼影没画"。
+             */
+            await page.evaluate(() =>
+                window.__hfsStore.dispatch({
+                    type: "session/setMidiEditorSettings",
+                    payload: { showGhosts: true },
+                }),
+            );
+            await maximizeMidiPanel(page);
             await sleep(900);
             // 前面的门禁可能把缩放推到 2000 px/s；鬼影在 1s 处会跑到视口外。
             for (let step = 0; step < 12; step += 1) {
@@ -3344,6 +3682,19 @@ try {
              * 不在那个像素上"误导，而整张画布的差异只可能来自鬼影层（这一帧
              * 没有别的瞬态）。
              */
+            /*
+             * 【为什么要滚到鬼影的音高】适配对齐的是**宿主内容**的音域（60–64），
+             * 而邻居那枚音符在 80：不滚过去，鬼影层开关前后画布一个像素都不差 ——
+             * 量的就不是"画没画"，而是"看不看得见"。
+             */
+            const ghostGeo = await midiGeometry(page);
+            if (ghostGeo) {
+                await setMidiScroll(page, {
+                    left: 0,
+                    top: Math.max(0, (127.5 - 80) * ghostGeo.rowHeight - ghostGeo.height / 2),
+                });
+                await sleep(300);
+            }
             await parkMidiPointer(page);
             const ghostOn = await canvasHash(page, "[data-hs-midi-canvas]");
             await page.evaluate(() =>
@@ -3383,6 +3734,7 @@ try {
             ],
         });
         await resetWorld(page, ownerClipId ?? first);
+        await maximizeMidiPanel(page);
         await sleep(900);
         for (let step = 0; step < 12; step += 1) {
             await page.evaluate(() =>
@@ -3572,14 +3924,11 @@ try {
     /** 顶层菜单数量（子菜单单独算一类节点）。 */
     const openMenuCount = () => page.evaluate(() => document.querySelectorAll(".hs-menu").length);
 
-    /** 点中画布上的一枚音符（选中它）。 */
+    /** 点中画布上**看得见**的一枚音符（选中它）。 */
     async function selectOneNote() {
-        const geometry = await midiGeometry(page);
-        const snapshot = await readMidiSnapshot(page, first);
-        const notes = snapshot?.snapshot?.data?.notes ?? [];
-        if (!geometry || notes.length === 0) return false;
-        const point = midiNotePoint(geometry, notes[0]);
-        await page.mouse.click(point.x, point.y);
+        const picked = await pickVisibleNote(page, first);
+        if (!picked) return false;
+        await page.mouse.click(picked.point.x, picked.point.y);
         await sleep(320);
         return (await selectedNoteCount()) > 0;
     }
@@ -3648,7 +3997,12 @@ try {
                 JSON.stringify(hit),
             );
 
-            // 点「贴合内容」：内容长度真的变成内容末端。
+            /*
+             * 点「贴合内容」：**内容长度**（take 的 `length_sec`）真的变成内容末端。
+             *
+             * 【为什么不是 `clip.lengthSec`】菜单写的是 take 的内容长度；片段在时间轴上
+             * 占多长是另一件事（"长片段 + 短内容"是产品允许的形态）。
+             */
             const snapshot = await readMidiSnapshot(page, first);
             const notes = snapshot?.snapshot?.data?.notes ?? [];
             const contentEnd = notes.reduce(
@@ -3658,11 +4012,12 @@ try {
             const clicked = await clickMenuItem(zhCN("midi_take_length_to_content"));
             check(clicked, "G-TAKE-LENGTH-MENU-ACTS 菜单里有「贴合内容」");
             await sleep(600);
-            const info = await midiClipInfo(page, first);
+            const after = await readMidiSnapshot(page, first);
+            const takeLength = after?.snapshot?.data?.length_sec ?? null;
             check(
-                info !== null && contentEnd > 0 && Math.abs(info.lengthSec - contentEnd) < 0.05,
-                "G-TAKE-LENGTH-MENU-ACTS 点「贴合内容」之后片段长度 = 内容末端",
-                JSON.stringify({ contentEnd, lengthSec: info?.lengthSec ?? null }),
+                takeLength != null && contentEnd > 0 && Math.abs(takeLength - contentEnd) < 0.05,
+                "G-TAKE-LENGTH-MENU-ACTS 点「贴合内容」之后内容长度 = 内容末端",
+                JSON.stringify({ contentEnd, takeLength }),
             );
         }
         await page.keyboard.press("Escape");
@@ -3752,22 +4107,78 @@ try {
 
     // ── G-EMPTY-MENU-HAS-CLIP：空白菜单里有「片段」盒子 ────────────────
     {
-        await resetWorld(page, first);
+        /*
+         * 【为什么自己造夹具，而不是用全局的 `first`】「片段」盒子的成员全部挂在
+         * 能力位 `isItem`（= 绑定到一条**MIDI take**）上。用主夹具时，这条门禁的
+         * 成败取决于前面几十条用例把那条片段留在了什么状态 —— 一旦它被换成音频
+         * 内容（或不在 store 里），盒子会因为"确实没有片段可操作"而消失，而失败
+         * 信息看起来像"排版丢了片段组"。自造一条刚建好的片段，判据就只关于这一条。
+         */
+        const menuClipId = await createFixtureClip({
+            trackId: "track-1",
+            startSec: 380,
+            lengthSec: 4,
+            name: "Empty menu fixture",
+            notes: [
+                { start_sec: 1, end_sec: 1.5, note: 60, velocity: 100, channel: 0 },
+                { start_sec: 2, end_sec: 2.5, note: 64, velocity: 100, channel: 0 },
+            ],
+        });
+        const menuTarget = menuClipId ?? first;
+        await resetWorld(page, menuTarget);
         await sleep(800);
-        const opened = await openCanvasMenu();
+        /*
+         * 诊断：盒子的门槛是 4，而四个成员各自看一个能力位。盒子不在时，读者需要
+         * 立刻分清"排版丢了"与"这一条片段现在不可操作"。
+         */
+        const menuDiag = await page.evaluate((id) => {
+            const state = window.__hfsStore.getState();
+            const clip = state.session.clips.find((entry) => entry.id === id) ?? null;
+            return {
+                binding: state.session.midiEditorBinding,
+                clipCount: state.session.clips.length,
+                clip: clip
+                    ? {
+                          midiContentKind: clip.midiContentKind ?? null,
+                          midiNoteCount: clip.midiNoteCount ?? null,
+                          midiTakeNoteCount: clip.midiTakeNoteCount ?? null,
+                      }
+                    : null,
+            };
+        }, menuTarget);
+        /*
+         * 【为什么要重试】「片段」盒子的四个成员各看一个能力位，而能力位由面板的
+         * `itemTarget` 给出 —— 它要等绑定 + 快照 + take 角色三件事都落地。换绑定之后
+         * 面板会整体重挂一次（React 卸载旧树再挂新树），在那一两帧里右键，菜单是按
+         * **旧**（或空的）能力位构建的。这里用产品自己的表面当就绪信号：盒子出现
+         * 即就绪。真正的回归会让四次都失败 —— 重试不会把红变成绿。
+         */
+        let opened = false;
+        let top = [];
+        let attempts = 0;
+        for (; attempts < 4; attempts += 1) {
+            opened = await openCanvasMenu();
+            if (!opened) {
+                await sleep(300);
+                continue;
+            }
+            top = await menuTopLevel();
+            if (top.includes("片段")) break;
+            await page.keyboard.press("Escape");
+            await sleep(400);
+        }
         check(opened, "G-EMPTY-MENU-HAS-CLIP 右键空白打开了菜单");
         if (opened) {
-            const top = await menuTopLevel();
             check(
                 top.includes("片段"),
                 "G-EMPTY-MENU-HAS-CLIP 顶层有「片段」盒子",
-                JSON.stringify(top),
+                JSON.stringify({ top, menuDiag, attempts }),
             );
             const clipBox = await openSubmenuByPointer("片段");
             check(
                 clipBox !== null && clipBox.length >= 4,
                 "G-EMPTY-MENU-HAS-CLIP「片段」盒子里至少 4 项",
-                JSON.stringify(clipBox),
+                JSON.stringify({ clipBox, menuDiag }),
             );
             await page.keyboard.press("Escape");
             await sleep(250);
@@ -3843,26 +4254,46 @@ try {
 
     // ── G-UNDO-LABEL-NAMED：量化这一笔带的是 quantize 种类 ─────────────
     {
-        await resetWorld(page, first);
+        /*
+         * 【为什么用一条**不在格上**的夹具】假后端没有撤销栈，"这一步叫什么"只能由
+         * **发出去的那份 patch** 回答（后端按 `step` 选历史变体，见 `history_op_for`）。
+         * 而量化在"本来就在格上"时是一笔零变化 —— 那样根本不会发 IPC，量到的
+         * 永远是空数组。夹具因此给一枚 0.137s 起点的音符。
+         */
+        const undoClipId = await createFixtureClip({
+            trackId: "track-1",
+            startSec: 460,
+            lengthSec: 4,
+            name: "Undo label",
+            notes: [{ start_sec: 0.137, end_sec: 0.5, note: 60, velocity: 100, channel: 0 }],
+        });
+        await resetWorld(page, undoClipId ?? first);
         await sleep(800);
         /*
-         * 【为什么在页面里包一层 `edit_midi_take`】假后端没有撤销栈，而"撤销列表
-         * 里那一步叫什么"由**发出去的那份 patch** 决定（后端按 `step` 选历史变体，
-         * 见 `history_op_for`）。这里量的就是那个字段，不是 mock 的内部状态。
+         * 【为什么读**历史**而不是 patch】`step` 只说明"前端标注了什么"，真正
+         * 决定撤销列表文案的是后端的 `history_op_for(step)`。假后端照抄了同一张
+         * 映射表并实现了 `get_history_state`（与「操作记录」面板读同一条 IPC）——
+         * 因此这一条量的是"这一步最后被记成了什么"，而不是"脚本看见前端发了什么"。
          */
-        await page.evaluate(() => {
-            const api = window.pywebview.api;
-            if (!api.__hfsOriginalEdit) {
-                api.__hfsOriginalEdit = api.edit_midi_take.bind(api);
-                api.edit_midi_take = async (clipId, takeId, patch) => {
-                    window.__hfsMidiSteps = window.__hfsMidiSteps ?? [];
-                    window.__hfsMidiSteps.push(patch?.step ?? null);
-                    return api.__hfsOriginalEdit(clipId, takeId, patch);
-                };
-            }
-            window.__hfsMidiSteps = [];
+        const historyBefore = await page.evaluate(async () => {
+            const result = await window.pywebview.api.get_history_state();
+            return (result?.records ?? []).length;
         });
-        const selected = await selectOneNote();
+        /*
+         * 【为什么自己挑音符，不用 `selectOneNote`】那个辅助读的是全局夹具 `first`
+         * 的音符位置，而此刻绑定的是**另一条片段**：按它的坐标点下去，命中的是空白
+         * （或另一行），量化于是作用在空选区上 —— 一条零变化的命令不会发 IPC。
+         */
+        const undoNotes = undoClipId ? await readFixtureNotes(undoClipId) : [];
+        const undoNote = undoNotes.find((note) => note.start_sec > 0) ?? undoNotes[0] ?? null;
+        const undoGeometry = await midiGeometry(page);
+        let selected = false;
+        if (undoNote && undoGeometry) {
+            const point = midiNotePoint(undoGeometry, undoNote);
+            await page.mouse.click(point.x, point.y);
+            await sleep(350);
+            selected = (await selectedNoteCount()) > 0;
+        }
         check(selected, "G-UNDO-LABEL-NAMED 先选中一枚音符");
         await page.evaluate(() =>
             window.dispatchEvent(
@@ -3886,11 +4317,15 @@ try {
             }, zhCN("ok"));
             check(confirmed, "G-UNDO-LABEL-NAMED 对话框有「确定」");
             await sleep(900);
-            const steps = await page.evaluate(() => window.__hfsMidiSteps ?? []);
+            const history = await page.evaluate(async () => {
+                const result = await window.pywebview.api.get_history_state();
+                return (result?.records ?? []).map((record) => record.label);
+            });
             check(
-                steps.includes("quantize"),
-                "G-UNDO-LABEL-NAMED 这一笔带的是 quantize 种类",
-                JSON.stringify(steps),
+                history.length > historyBefore &&
+                    history[history.length - 1] === "edit_midi_quantize",
+                "G-UNDO-LABEL-NAMED 这一笔在历史里是 edit_midi_quantize",
+                JSON.stringify({ historyBefore, history }),
             );
         }
     }
@@ -4151,11 +4586,23 @@ try {
      * 不变量（I15–I18）最容易在装配层被绕过的地方。
      * ══════════════════════════════════════════════════════════════════ */
 
-    /** 用 dev 出口造一条 MIDI 片段（可带消费窗口 / take 音乐时间）。 */
+    /**
+     * 用 dev 出口造一条 MIDI 片段（可带消费窗口 / take 音乐时间）。
+     *
+     * `takeLengthSec` 会给这条 take 写一个**显式内容长度**（走与产品同一条
+     * `set_length`）。有些用例需要"画布横向覆盖整条片段"（例如采样 6 秒处的音阶），
+     * 而 `zoomToFit` 适配的是**内容范围**：只给音符的话，一条 8 秒片段的内容范围
+     * 可能只有 0.2 秒 —— 采样列根本不在画面里。
+     */
     async function createFixtureClip(args) {
         return page.evaluate(async (payload) => {
             if (!window.__mockMidi) return null;
             const clipId = window.__mockMidi.addClip(payload);
+            if (Number.isFinite(payload.takeLengthSec)) {
+                await window.pywebview.api.edit_midi_take(clipId, null, {
+                    ops: [{ type: "set_length", lengthSec: payload.takeLengthSec }],
+                });
+            }
             const timeline = await window.pywebview.api.get_timeline_state();
             window.__hfsStore.dispatch({ type: "session/applyTimelinePayload", payload: timeline });
             return clipId;
@@ -4400,7 +4847,8 @@ try {
             note("G-MARQUEE-ROW 跳过：建不出夹具片段");
         } else {
             await resetWorld(page, clipId);
-            await sleep(1100);
+            await maximizeMidiPanel(page);
+            await sleep(900);
             /*
              * 【夹具为什么是三行相邻音符、且必须落在画布中段】
              *
@@ -4435,25 +4883,33 @@ try {
                 JSON.stringify({ clipId, boundClipId }),
             );
             await page.mouse.move(from.x, from.y);
-            await snapshotMidiCanvas();
             await page.mouse.down({ button: "right" });
             await page.mouse.move(to.x, to.y, { steps: 6 });
             await sleep(260);
             /*
-             * 只在 1.6..2.4s 这条竖带里量：那里一行音符都没有，差异就只剩矩形本身
-             * （填充 + 上下描边）。整幅比对会把"命中预览的选中描边"算进来 ——
-             * 音符比框高一整行，量到的会是"框整体上移一行"的假象。
+             * 【改写：框是 DOM 浮层，不是画布像素】框选矩形此前画在画布上，于是
+             * 这里用"画布前后差异的包围盒"量它。现在它是一层 `.hs-marquee-box`
+             * （1px 虚线 + 12% 填充，与时间轴共用同一条 CSS），画布上**没有**框 ——
+             * 差异包围盒量到的其实是"命中预览的选中描边"（那正好是整块画布）。
+             *
+             * 【为什么要限定在 MIDI 面板里找】时间轴也有一个 `.hs-marquee-box`：
+             * 全局查询拿到的是**先出现的那个**（时间轴的，display:none），于是
+             * "框没有出现"与"框在别处"读起来一模一样。
              */
-            const box = await midiCanvasDiffBox({
-                leftPx: 1.6 * geometry.pxPerSec - geometry.scrollLeft,
-                rightPx: 2.4 * geometry.pxPerSec - geometry.scrollLeft,
-            });
-            /* 尺寸对不上 = 量不了（不是"没有矩形"）：把两份尺寸一起带进失败信息。 */
-            const diag = await page.evaluate(() => {
+            const box = await page.evaluate(() => {
+                const root = document.querySelector('[data-hs-surface="midiEditor"]');
+                const node = root?.querySelector(".hs-marquee-box") ?? null;
                 const canvas = document.querySelector("[data-hs-midi-canvas]");
+                if (!node || !canvas) return null;
+                const rect = node.getBoundingClientRect();
+                const canvasRect = canvas.getBoundingClientRect();
                 return {
-                    before: window.__midiPix0Size ?? null,
-                    after: { width: canvas.width, height: canvas.height },
+                    display: getComputedStyle(node).display,
+                    top: rect.top - canvasRect.top,
+                    bottom: rect.bottom - canvasRect.top,
+                    left: rect.left - canvasRect.left,
+                    right: rect.right - canvasRect.left,
+                    canvasHeight: canvasRect.height,
                 };
             });
             const scrollTopDuring = await page.evaluate(() =>
@@ -4470,9 +4926,9 @@ try {
                 ),
             );
             check(
-                box !== null,
+                box !== null && box.display !== "none",
                 "G-MARQUEE-ROW 框选期间画布上出现了矩形",
-                JSON.stringify({ box, diag }),
+                JSON.stringify({ box, geometry: { top: geometry.top, height: geometry.height } }),
             );
             /*
              * 先证明"夹具没有掉进自动滚屏带"：视口一旦自己动过，后面三条几何断言量的
@@ -4484,31 +4940,31 @@ try {
                 JSON.stringify({ before: geometry.scrollTop, during: scrollTopDuring }),
             );
             if (box) {
-                const expectedTop = (Math.min(from.y, to.y) - geometry.top) * box.dpr;
-                const expectedBottom = (Math.max(from.y, to.y) - geometry.top) * box.dpr;
+                const expectedTop = Math.min(from.y, to.y) - geometry.top;
+                const expectedBottom = Math.max(from.y, to.y) - geometry.top;
                 check(
-                    Math.abs(box.minY - expectedTop) <= 2,
+                    Math.abs(box.top - expectedTop) <= 2,
                     "G-MARQUEE-ROW 框的上边就是指针所在行的上边（不再整体上移一行）",
-                    JSON.stringify({ expectedTop, got: box.minY }),
+                    JSON.stringify({ expectedTop, got: box.top }),
                 );
                 check(
-                    Math.abs(box.maxY - expectedBottom) <= 2,
+                    Math.abs(box.bottom - expectedBottom) <= 2,
                     "G-MARQUEE-ROW 框的下边就是指针所在行的下边",
-                    JSON.stringify({ expectedBottom, got: box.maxY }),
+                    JSON.stringify({ expectedBottom, got: box.bottom }),
                 );
                 check(
-                    Math.abs(box.maxY - box.minY - (expectedBottom - expectedTop)) <= 2,
+                    Math.abs(box.bottom - box.top - (expectedBottom - expectedTop)) <= 2,
                     "G-MARQUEE-ROW 框的高度 = 指针跨过的行数",
                     JSON.stringify({
                         expected: expectedBottom - expectedTop,
-                        got: box.maxY - box.minY,
+                        got: box.bottom - box.top,
                     }),
                 );
             }
             check(
                 selected === 3,
                 "G-MARQUEE-ROW 选中的是 60 / 61 / 62 三行（不是 61 / 62 / 63）",
-                JSON.stringify({ selected, diag }),
+                JSON.stringify({ selected }),
             );
         }
     }
@@ -4534,39 +4990,144 @@ try {
             note("G-ITEM-WINDOW 跳过：建不出夹具片段");
         } else {
             await resetWorld(page, clipId);
-            await sleep(1100);
+            await maximizeMidiPanel(page);
+            await sleep(900);
             const geometry = await focusFixture(67);
             /*
-             * 适配把**源窗口**铺满视口，两侧各留 5% 白（planFitRange 的 paddingRatio）：
-             * 于是 2s 落在视口左缘的 5% 处。旧实现适配的是 (0, 工程长度)，量到的
-             * 会是 0 —— 而那时片段内容整块在视口右侧之外。
+             * 【改写：适配的对象是**内容范围**，不是"源窗口"】`zoomToFit` 读的是
+             * `takeExtent`（首尾音符 + 控制器事件 + 内容长度），与"片段在工程里
+             * 从哪一秒开始、取用窗口多宽"无关 —— 后者是**放置**语义。因此这里量的是
+             * "内容范围铺满视口、两侧各留 5%"，而不是"源窗口起点落在 5%"。
              */
-            const windowLeftPx = 2 * geometry.pxPerSec - geometry.scrollLeft;
+            const takeInfo = await page.evaluate(async (id) => {
+                const snapshot = await window.pywebview.api.get_midi_take(id, null);
+                const notes = snapshot?.snapshot?.data?.notes ?? [];
+                const contentEnd = notes.reduce(
+                    (max, note) => Math.max(max, Number(note.end_sec) || 0),
+                    0,
+                );
+                const contentStart = notes.reduce(
+                    (min, note) => Math.min(min, Number(note.start_sec) || 0),
+                    Number.POSITIVE_INFINITY,
+                );
+                return {
+                    contentStart: Number.isFinite(contentStart) ? contentStart : 0,
+                    contentEnd,
+                    lengthSec: snapshot?.snapshot?.data?.length_sec ?? null,
+                };
+            }, clipId);
+            /*
+             * 适配的对象是 **take 的内容范围**（`resolveTakeExtent`）：
+             * `startSec = min(0, 首音符)`、`endSec = max(末音符, 内容长度, start + 1s)`。
+             * 与"片段在工程里从哪一秒开始 / 取用窗口多宽 / 播放速率"都无关 ——
+             * 那些是**放置**语义，作者是时间轴，不是这份 take。
+             */
+            const extentStart = Math.min(0, takeInfo.contentStart);
+            const extentEnd = Math.max(
+                takeInfo.contentEnd,
+                takeInfo.lengthSec ?? 0,
+                extentStart + 1,
+            );
+            const extentSpan = Math.max(0.05, extentEnd - extentStart);
+            const expectedPxPerSec = (geometry.width * 0.9) / extentSpan;
+            const expectedScrollLeft = Math.max(
+                0,
+                extentStart * expectedPxPerSec - geometry.width * 0.05,
+            );
+            /*
+             * 【为什么还要排除另外两个答案】夹具的取用窗口是 2..6（4 秒）、片段
+             * 长度是 2 秒 —— 它们各自也能算出一个"铺满视口"的缩放。只断言"铺满了"
+             * 会让三种实现一起通过；把两个错误答案也算出来，门禁才认得出哪一个是
+             * 对的。
+             */
+            const windowSpan = 6 - 2;
+            const placementSpan = 2;
             check(
-                Math.abs(windowLeftPx - geometry.width * 0.05) <= 5,
-                "G-ITEM-WINDOW 适配后源窗口起点落在视口左缘的 5% 留白处",
-                JSON.stringify({ windowLeftPx, width: geometry.width }),
+                Math.abs(geometry.pxPerSec - expectedPxPerSec) <= expectedPxPerSec * 0.01 &&
+                    Math.abs(geometry.scrollLeft - expectedScrollLeft) <= 3 &&
+                    Math.abs(geometry.pxPerSec - (geometry.width * 0.9) / windowSpan) > 1 &&
+                    Math.abs(geometry.pxPerSec - (geometry.width * 0.9) / placementSpan) > 1,
+                "G-ITEM-WINDOW 适配的是 take 内容范围（不是取用窗口，也不是片段长度）",
+                JSON.stringify({
+                    extentStart,
+                    extentEnd,
+                    expectedPxPerSec,
+                    pxPerSec: geometry.pxPerSec,
+                    expectedScrollLeft,
+                    scrollLeft: geometry.scrollLeft,
+                    width: geometry.width,
+                }),
             );
             const anchor = await page.evaluate(() => {
-                const dot = document.querySelector("[data-hs-midi-take-length]")?.firstElementChild;
-                if (!dot) return null;
-                return { left: Number.parseFloat(dot.style.left), display: dot.style.display };
+                const grip = document.querySelector("[data-hs-midi-take-length]");
+                const canvas = document.querySelector("[data-hs-midi-canvas]");
+                if (!grip || !canvas) return null;
+                const gripRect = grip.getBoundingClientRect();
+                const canvasRect = canvas.getBoundingClientRect();
+                return {
+                    center: gripRect.left + gripRect.width / 2 - canvasRect.left,
+                    visibility: getComputedStyle(grip).visibility,
+                };
             });
-            const expectedAnchor = 6 * geometry.pxPerSec - geometry.scrollLeft;
+            const expectedAnchor =
+                (takeInfo.lengthSec ?? 0) * geometry.pxPerSec - geometry.scrollLeft;
             check(
-                anchor !== null && Math.abs(anchor.left - expectedAnchor) <= 2,
-                "G-ITEM-WINDOW 末端锚点在源窗口右缘（6s），不是工程长度 2s",
-                JSON.stringify({ anchor, expectedAnchor }),
+                anchor !== null &&
+                    anchor.visibility === "visible" &&
+                    Math.abs(anchor.center - expectedAnchor) <= 3,
+                "G-ITEM-WINDOW 内容长度手柄停在内容长度处（不是工程长度）",
+                JSON.stringify({ anchor, expectedAnchor, takeLength: takeInfo.lengthSec }),
             );
-            await clearMockArgs();
-            await runMidiCommand("fitLength");
-            await sleep(400);
-            const committed = await lastCommittedLength();
+            /*
+             * 收口到内容：先把手柄拖长，命令必须把它拉回**内容末端**。
+             *
+             * 【为什么先拖长】夹具的内容长度已经等于内容末端（假后端按音符末端推），
+             * 直接调命令是一笔零变化 —— 那样断言通过与否都说明不了任何事。
+             */
+            const gripPoint = await page.evaluate(() => {
+                const grip = document.querySelector("[data-hs-midi-take-length]");
+                if (!grip) return null;
+                const rect = grip.getBoundingClientRect();
+                return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+            });
             check(
-                committed !== null && Math.abs(committed - 1.7) <= 0.01,
-                "G-ITEM-WINDOW 收口到内容按源窗口折算（(5.4 − 2) ÷ 2 = 1.7s）",
-                JSON.stringify({ committed }),
+                gripPoint !== null,
+                "G-ITEM-WINDOW 找得到内容长度手柄",
+                JSON.stringify(gripPoint),
             );
+            if (gripPoint) {
+                await page.mouse.move(gripPoint.x, gripPoint.y);
+                await page.mouse.down();
+                await page.mouse.move(gripPoint.x + 0.6 * geometry.pxPerSec, gripPoint.y, {
+                    steps: 5,
+                });
+                await page.mouse.up();
+                await sleep(700);
+                const stretched = await page.evaluate(
+                    async (id) =>
+                        (await window.pywebview.api.get_midi_take(id, null))?.snapshot?.data
+                            ?.length_sec ?? null,
+                    clipId,
+                );
+                check(
+                    stretched != null && stretched > takeInfo.contentEnd + 0.1,
+                    "G-ITEM-WINDOW 拖长之后内容长度真的变长了",
+                    JSON.stringify({ stretched, contentEnd: takeInfo.contentEnd }),
+                );
+                await runMidiCommand("takeLengthToContent");
+                await sleep(400);
+                const committed = await page.evaluate(
+                    async (id) =>
+                        (await window.pywebview.api.get_midi_take(id, null))?.snapshot?.data
+                            ?.length_sec ?? null,
+                    clipId,
+                );
+                check(
+                    committed != null && Math.abs(committed - takeInfo.contentEnd) <= 0.01,
+                    "G-ITEM-WINDOW 收口到内容末端（命令把长度拉回 5.4s）",
+                    JSON.stringify({ committed, contentEnd: takeInfo.contentEnd }),
+                );
+            }
         }
     }
 
@@ -4585,8 +5146,8 @@ try {
         if (!clipId) {
             note("G-ITEM-END-GRID 跳过：建不出夹具片段");
         } else {
-            await setMidiSettings({ snapEnabled: true, grid: "1/16" });
             await resetWorld(page, clipId);
+            await setMidiSettings({ snapEnabled: true, grid: "1/16" });
             await sleep(1100);
             await runMidiCommand("zoomToFit");
             await sleep(400);
@@ -4600,19 +5161,37 @@ try {
             if (!band) {
                 note("G-ITEM-END-GRID 跳过：找不到末端命中带");
             } else {
-                await clearMockArgs();
-                // +0.52s 源域：工程网格（1/4 = 0.5s）给出 2.5s；take 网格（1/16 = 0.125s
-                // 源域 → 0.0625s 工程域）会给出 2.25s。两者只差 0.25s，必须精确断言。
+                const lengthBefore = await page.evaluate(
+                    async (id) =>
+                        (await window.pywebview.api.get_midi_take(id, null))?.snapshot?.data
+                            ?.length_sec ?? null,
+                    clipId,
+                );
+                /*
+                 * 【改写：手柄写的是**内容长度**（源域秒），不是片段长度】旧断言量
+                 * `set_clip_state` 的 2.5s —— 那是"片段在工程里占多长"，属于放置
+                 * 语义。内容长度按**源域**计，而画布横轴就是源域秒，所以"拖 0.52s"
+                 * 就该"长 0.52s"：若这里被多乘一次速率（1/rate = 0.26s）或反过来
+                 * 少乘一次，量到的数会正好差一倍。
+                 */
+                const deltaSec = 0.52;
                 await page.mouse.move(band.x, band.y);
                 await page.mouse.down();
-                await page.mouse.move(band.x + 0.52 * geometry.pxPerSec, band.y, { steps: 5 });
+                await page.mouse.move(band.x + deltaSec * geometry.pxPerSec, band.y, { steps: 5 });
                 await page.mouse.up();
                 await sleep(700);
-                const committed = await lastCommittedLength();
+                const lengthAfter = await page.evaluate(
+                    async (id) =>
+                        (await window.pywebview.api.get_midi_take(id, null))?.snapshot?.data
+                            ?.length_sec ?? null,
+                    clipId,
+                );
                 check(
-                    committed !== null && Math.abs(committed - 2.5) <= 0.01,
-                    "G-ITEM-END-GRID 拖动落在工程 1/4 网格（2.5s），不是 take 网格（2.25s）",
-                    JSON.stringify({ committed }),
+                    lengthBefore != null &&
+                        lengthAfter != null &&
+                        Math.abs(lengthAfter - lengthBefore - deltaSec) <= 0.06,
+                    "G-ITEM-END-GRID 拖动距离按源域秒 1:1 写入内容长度（没有二次速率换算）",
+                    JSON.stringify({ lengthBefore, lengthAfter, deltaSec }),
                 );
             }
         }
@@ -4630,13 +5209,13 @@ try {
         if (!clipId) {
             note("G-SWING-SNAP 跳过：建不出夹具片段");
         } else {
+            await resetWorld(page, clipId);
             await setMidiSettings({
                 snapEnabled: true,
                 grid: "1/16",
                 swingEnabled: true,
                 swingPercent: 50,
             });
-            await resetWorld(page, clipId);
             await sleep(1100);
             const geometry = await focusFixture(62);
             const start = pointAt(geometry, 0.15, 60, 0.7);
@@ -4671,6 +5250,7 @@ try {
             trackId: "track-1",
             startSec: 380,
             lengthSec: 10,
+            takeLengthSec: 10,
             name: "Tempo grid",
             notes: [],
             tempo: {
@@ -4684,13 +5264,13 @@ try {
         if (!clipId) {
             note("G-TEMPO-GRID 跳过：建不出夹具片段");
         } else {
+            await resetWorld(page, clipId);
             await setMidiSettings({
                 snapEnabled: true,
                 grid: "1/4",
                 noteLength: "1/4",
                 swingEnabled: false,
             });
-            await resetWorld(page, clipId);
             await sleep(1100);
             const geometry = await focusFixture(62);
             const point = pointAt(geometry, 5, 60, 0.7);
@@ -4731,6 +5311,7 @@ try {
             trackId: "track-1",
             startSec: 400,
             lengthSec: 8,
+            takeLengthSec: 8,
             name: "Key change",
             /*
              * 两枚"标尺音符"（48 / 84，都在 0..0.2s）：它们把纵向缩放压到最小行高，
@@ -4752,6 +5333,12 @@ try {
         if (!clipId) {
             note("G-SCALE-TIME 跳过：建不出夹具片段");
         } else {
+            /*
+             * 【顺序不可换：先复位，再打开高亮】复位会把"音阶高亮"还原成基线
+             * （off）—— 先设后复位等于没设，于是两列行带一个像素都不画，
+             * 门禁读到的是"产品没画"，而产品只是被脚本关掉了。
+             */
+            await resetWorld(page, clipId);
             await page.evaluate(() => {
                 window.__hfsStore.dispatch({
                     type: "session/setScaleHighlightMode",
@@ -4759,8 +5346,8 @@ try {
                 });
             });
             await setMidiSettings({ snapEnabled: true, grid: "1/16", scaleSnap: true });
-            await resetWorld(page, clipId);
-            await sleep(1100);
+            await maximizeMidiPanel(page);
+            await sleep(900);
             const geometry = await focusFixture(68);
             /*
              * 采样点避开网格线（2.03s / 6.03s）：C 在 C 大调里、F# 在 G 大调里。
@@ -4958,7 +5545,27 @@ try {
         );
         await sleep(900);
         // 草稿也继承会话视口：先适配，否则坐标可能落在画布之外。
-        const geometry = await focusFixture(62);
+        await focusFixture(62);
+        /*
+         * 【为什么直接写视口，而不是"滚轮缩小三次"】草稿的默认内容长度是 4 小节
+         * （120 BPM 下 8 秒），而"适配"对齐的是**内容范围**（空草稿只有最小工作面）。
+         * 8 秒处的手柄因此可能落在视口之外（visibility:hidden、坐标在画布右边界之外），
+         * 按它的矩形去点会点到面板别的地方。靠"转三下滚轮"去猜缩放是在量运气；
+         * 这里走产品自己的写入口（`window.__hfsMidiViewport.apply`，与会话恢复
+         * 同一条事务），把 8 秒稳稳放进视口的右半部分。
+         */
+        const draftBase = await midiGeometry(page);
+        if (draftBase) {
+            await page.evaluate((state) => window.__hfsMidiViewport.apply(state), {
+                pxPerSec: Math.max(8, (draftBase.width * 0.5) / 8),
+                rowHeightPx: draftBase.rowHeight,
+                scrollLeftPx: 0,
+                scrollTopPx: draftBase.scrollTop,
+            });
+            await sleep(400);
+        }
+        const geometry = await midiGeometry(page);
+        check(geometry !== null, "G-DRAFT-END 读得到草稿卷帘几何");
         const band = await page.evaluate(() => {
             const element = document.querySelector("[data-hs-midi-take-length]");
             if (!element) return null;
@@ -4967,9 +5574,15 @@ try {
                 x: rect.left + rect.width / 2,
                 y: rect.top + rect.height / 2,
                 value: Number(element.getAttribute("aria-valuenow")),
+                visible: getComputedStyle(element).visibility,
             };
         });
-        if (!band) {
+        check(
+            band !== null && band.visible === "visible",
+            "G-DRAFT-END 草稿末端手柄在画面里",
+            JSON.stringify(band),
+        );
+        if (!band || geometry === null) {
             note("G-DRAFT-END 跳过：草稿态没有末端命中带");
         } else {
             await page.mouse.move(band.x, band.y);
@@ -5036,49 +5649,38 @@ try {
      * 的轮询覆盖。
      */
     {
-        await setMidiScroll(page, { left: 0, top: 0 });
-        const insideClip = await midiClipInfo(page, first);
-        if (!insideClip || insideClip.lengthSec < 1.5) {
-            note("G-PLAYHEAD-OUTSIDE 跳过：片段太短，造不出「播放头在片段内」的起点");
+        /*
+         * 【改写：播放头在不在片段里由**片段窗口**决定，不是内容长度】旧夹具把
+         * "末端手柄"拖短来让播放头落到片段之外 —— 而手柄现在写的是 take 的**内容
+         * 长度**（循环周期），片段在时间轴上占多长一点没变。于是播放头仍在片段内，
+         * 那条断言量的其实是"内容变短了没有"。
+         *
+         * 现在直接换绑定：假后端的播放头固定在 12.5s，一条 600s 处的片段当然不含它，
+         * 一条 8..16s 的片段当然含它。两组互为对照，量的就是"存在性"本身。
+         */
+        const outsideClipId = await createFixtureClip({
+            trackId: "track-1",
+            startSec: 600,
+            lengthSec: 4,
+            name: "Playhead outside",
+            notes: [{ start_sec: 0, end_sec: 1, note: 60, velocity: 100, channel: 0 }],
+        });
+        const insideClipId = await createFixtureClip({
+            trackId: "track-1",
+            startSec: 8,
+            lengthSec: 8,
+            name: "Playhead inside",
+            notes: [{ start_sec: 0, end_sec: 1, note: 60, velocity: 100, channel: 0 }],
+        });
+        const playhead = await page.evaluate(() => ({
+            playheadSec: window.__hfsStore.getState().session.playheadSec,
+            outside: null,
+        }));
+        if (!outsideClipId || !insideClipId) {
+            note("G-PLAYHEAD-OUTSIDE 跳过：建不出夹具片段");
         } else {
-            const playRuler = await page.evaluate(() => {
-                const node = document.querySelector("[data-hs-midi-ruler]");
-                if (!node) return null;
-                const rect = node.getBoundingClientRect();
-                return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
-            });
-            const playGeo = await midiGeometry(page);
-            const playBand = await page.evaluate(() => {
-                const element = document.querySelector("[data-hs-midi-take-length]");
-                if (!element) return null;
-                const rect = element.getBoundingClientRect();
-                return {
-                    x: rect.left + rect.width * 0.5,
-                    y: rect.top + rect.height * 0.5,
-                    value: Number(element.getAttribute("aria-valuenow")),
-                };
-            });
-            if (!playRuler || !playGeo || !playBand) {
-                note("G-PLAYHEAD-OUTSIDE 跳过：拿不到标尺 / 卷帘几何 / 末端滑块");
-            } else {
-                // 先把播放头放到片段中间（标尺点击 = 产品路径）。
-                const midX = playRuler.left + (insideClip.lengthSec / 2) * playGeo.pxPerSec;
-                await page.mouse.move(midX, playRuler.top + playRuler.height / 2);
-                await page.mouse.down();
-                await page.mouse.up();
-                await sleep(400);
-                const insideDisplay = await page.evaluate(() => {
-                    const line = document.querySelector("[data-hs-midi-ruler] [data-hs-playhead]");
-                    return line ? getComputedStyle(line).display : "missing";
-                });
-                // 把末端拖到播放头左边：长度缩到播放头之前。
-                const shrinkPx = (playBand.value - insideClip.lengthSec / 4) * playGeo.pxPerSec;
-                await page.mouse.move(playBand.x, playBand.y);
-                await page.mouse.down();
-                await page.mouse.move(playBand.x - shrinkPx, playBand.y, { steps: 8 });
-                await page.mouse.up();
-                await sleep(900);
-                const probe = await page.evaluate(() => {
+            const readPlayheadNodes = () =>
+                page.evaluate(() => {
                     const rulerLine = document.querySelector(
                         "[data-hs-midi-ruler] [data-hs-playhead]",
                     );
@@ -5093,38 +5695,45 @@ try {
                         lane: display(laneLine),
                     };
                 });
-                check(
-                    insideDisplay !== "none",
-                    "G-PLAYHEAD-OUTSIDE 片段内播放头是可见的（对照组）",
-                    JSON.stringify({ display: insideDisplay }),
-                );
-                check(
-                    probe.line === "none" && probe.head === "none",
-                    "G-PLAYHEAD-OUTSIDE 片段外：标尺线与箭头 display:none",
-                    JSON.stringify(probe),
-                );
-                check(
-                    probe.lane === "none" || probe.lane === "missing",
-                    "G-PLAYHEAD-OUTSIDE 片段外：控制器行播放头也不画",
-                    JSON.stringify(probe),
-                );
-                // 滚动 200px 之后仍不得"复活"（残影的典型形态是滚动时重算回一个坐标）。
-                const afterGeo = await midiGeometry(page);
-                await setMidiScroll(page, {
-                    left: (afterGeo?.scrollLeft ?? 0) + 200,
-                    top: afterGeo?.scrollTop ?? 0,
-                });
-                const scrolled = await page.evaluate(() => {
-                    const line = document.querySelector("[data-hs-midi-ruler] [data-hs-playhead]");
-                    return line ? getComputedStyle(line).display : "missing";
-                });
-                check(
-                    scrolled === "none",
-                    "G-PLAYHEAD-OUTSIDE 滚动之后仍不复活",
-                    JSON.stringify({ display: scrolled }),
-                );
-                await setMidiScroll(page, { left: 0, top: 0 });
-            }
+            await resetWorld(page, outsideClipId);
+            await sleep(900);
+            const outside = await readPlayheadNodes();
+            check(
+                playhead.playheadSec < 600 || playhead.playheadSec > 604,
+                "G-PLAYHEAD-OUTSIDE 夹具里的播放头真的不在片段内",
+                JSON.stringify(playhead),
+            );
+            check(
+                outside.line === "none" && outside.head === "none",
+                "G-PLAYHEAD-OUTSIDE 片段外：标尺线与箭头 display:none",
+                JSON.stringify(outside),
+            );
+            check(
+                outside.lane === "none" || outside.lane === "missing",
+                "G-PLAYHEAD-OUTSIDE 片段外：控制器行播放头也不画",
+                JSON.stringify(outside),
+            );
+            // 滚动 200px 之后仍不得"复活"（残影的典型形态是滚动时重算回一个坐标）。
+            const afterGeo = await midiGeometry(page);
+            await setMidiScroll(page, {
+                left: (afterGeo?.scrollLeft ?? 0) + 200,
+                top: afterGeo?.scrollTop ?? 0,
+            });
+            const scrolled = await readPlayheadNodes();
+            check(
+                scrolled.line === "none",
+                "G-PLAYHEAD-OUTSIDE 滚动之后仍不复活",
+                JSON.stringify(scrolled),
+            );
+            // 对照组：换成包含播放头的片段，同一组节点必须重新出现。
+            await resetWorld(page, insideClipId);
+            await sleep(900);
+            const inside = await readPlayheadNodes();
+            check(
+                inside.line !== "none" && inside.head !== "none",
+                "G-PLAYHEAD-OUTSIDE 片段内播放头是可见的（对照组）",
+                JSON.stringify(inside),
+            );
         }
     }
 
@@ -5160,8 +5769,19 @@ try {
             await applyMockTimeline(page);
             await resetWorld(page, loopId);
             await sleep(800);
-            const before = await midiClipInfo(page, loopId);
-            const beforeHash = await canvasHash(page, "[data-hs-midi-canvas]");
+            /*
+             * 【改写：手柄写的是**内容长度**（循环周期），不是片段长度】Loop 片段在
+             * 时间轴上占多长由时间轴决定；这里能改的是"内容有多长"，也就是循环
+             * 周期。断言因此读 take 的 `length_sec`，并额外确认手柄真的跟着右移
+             * （画布与读数同源）。
+             */
+            const readTakeLength = async () =>
+                (await readMidiSnapshot(page, loopId))?.snapshot?.data?.length_sec ?? null;
+            const beforeLength = await readTakeLength();
+            const beforeGrip = await page.evaluate(() => {
+                const element = document.querySelector("[data-hs-midi-take-length]");
+                return element ? element.getBoundingClientRect().left : null;
+            });
             const loopBand = await page.evaluate(() => {
                 const element = document.querySelector("[data-hs-midi-take-length]");
                 if (!element) return null;
@@ -5185,17 +5805,22 @@ try {
                 await page.mouse.move(loopBand.x + 120, loopBand.y, { steps: 6 });
                 await page.mouse.up();
                 await sleep(900);
-                const after = await midiClipInfo(page, loopId);
-                const afterHash = await canvasHash(page, "[data-hs-midi-canvas]");
+                const afterLength = await readTakeLength();
+                const afterGrip = await page.evaluate(() => {
+                    const element = document.querySelector("[data-hs-midi-take-length]");
+                    return element ? element.getBoundingClientRect().left : null;
+                });
                 check(
-                    before !== null && after !== null && after.lengthSec > before.lengthSec + 0.05,
-                    "G-ITEM-END-LOOP 拖动真的把 Loop 片段拉长了",
-                    JSON.stringify({ before: before?.lengthSec, after: after?.lengthSec }),
+                    beforeLength != null &&
+                        afterLength != null &&
+                        afterLength > beforeLength + 0.05,
+                    "G-ITEM-END-LOOP 拖动真的把 Loop 片段的内容长度拉长了",
+                    JSON.stringify({ before: beforeLength, after: afterLength }),
                 );
                 check(
-                    beforeHash !== null && afterHash !== null && beforeHash !== afterHash,
-                    "G-ITEM-END-LOOP 拖长之后画布重绘（重复圈被画出来）",
-                    JSON.stringify({ beforeHash, afterHash }),
+                    beforeGrip != null && afterGrip != null && afterGrip > beforeGrip + 90,
+                    "G-ITEM-END-LOOP 手柄跟着右移（画布与读数同源）",
+                    JSON.stringify({ before: beforeGrip, after: afterGrip }),
                 );
             }
             // 回到主夹具，后面的门禁不受影响。
@@ -5212,17 +5837,18 @@ try {
      */
     {
         /*
-         * 【夹具】一条 4 秒片段 + 适配缩放。
+         * 【夹具：**取用窗口比内容短**】一条 1 秒的片段装着 3 秒内容（音符到 3s）。
          *
-         * 这条门禁的前提是"片段右侧还有空白可点"：片段铺满视口时，标尺上根本点不到
-         * 片段外面（点了也仍在片段内，钳制与回绕都无从区分）。此前用的是主夹具（9 秒、
-         * 已放大），于是这条门禁**永远跳过** —— 跳过不是通过。
+         * 这条门禁的前提是"片段右侧还有空白可点"：卷帘的横轴是**源域**秒，
+         * `zoomToFit` 把内容（0..3）铺满视口，而片段只取用 0..1 —— 于是源域 1 秒之后
+         * 的每一处点击都落在**片段外面**。此前用的是一条铺满视口的片段，右侧根本
+         * 没有空白，这条门禁因此**永远跳过** —— 跳过不是通过。
          */
         await disableMidiSnap(page);
         const seekFixture = await createFixtureClip({
             trackId: null,
             startSec: 20,
-            lengthSec: 4,
+            lengthSec: 1,
             name: "Seek Clamp Fixture",
             notes: [
                 { start_sec: 0, end_sec: 1, note: 60, velocity: 100, channel: 0 },
@@ -5250,16 +5876,23 @@ try {
             if (!seekRuler || !seekGeo || !seekClip) {
                 note("G-SEEK-CLAMP 跳过：拿不到标尺 / 卷帘几何 / 片段信息");
             } else {
-                const endSec = seekClip.startSec + seekClip.lengthSec;
-                const endX = seekRuler.left + (endSec - seekClip.startSec) * seekGeo.pxPerSec;
-                const targetX = Math.min(seekRuler.left + seekRuler.width - 8, endX + 60);
+                /*
+                 * 【坐标系：卷帘横轴是**源域**秒，不是工程秒】标尺上的 0 就是这份 take
+                 * 的 0；片段的工程起点（20s）不参与横轴。因此"片段的右边界"落在画布的
+                 * `源域窗口末端`（rate = 1、sourceStart = 0 时就是 `lengthSec` 秒），
+                 * 而不是 `startSec + lengthSec`。
+                 */
+                const windowEndSource = seekClip.lengthSec;
+                const endSec = seekClip.startSec + windowEndSource;
+                const endX = seekGeo.left + windowEndSource * seekGeo.pxPerSec - seekGeo.scrollLeft;
+                const targetX = Math.min(seekGeo.left + seekGeo.width - 8, endX + 60);
                 const targetSec =
                     seekClip.startSec +
-                    (targetX - seekRuler.left + seekGeo.scrollLeft) / seekGeo.pxPerSec;
-                if (targetSec <= endSec + 0.05) {
+                    (targetX - seekGeo.left + seekGeo.scrollLeft) / seekGeo.pxPerSec;
+                if (targetSec <= endSec + 0.02) {
                     note(
                         "G-SEEK-CLAMP 跳过：适配后片段右侧仍无空白",
-                        JSON.stringify({ endX, targetX, width: seekRuler.width }),
+                        JSON.stringify({ endX, targetX, width: seekGeo.width }),
                     );
                 } else {
                     /*
@@ -5836,6 +6469,36 @@ try {
 } catch (error) {
     failures.push("运行异常：" + (error?.message ?? String(error)) + " @ " + lastCheck);
     console.log("[FAIL] 运行异常：" + (error?.stack ?? error));
+    /*
+     * 【崩溃时把"世界里还剩什么"打出来】一条 `Cannot read properties of null`
+     * 只说明某个选择器没命中，它既可能是产品崩了、也可能是面板被换走了。没有这份
+     * 现场，下一个人只能靠猜 —— 而猜出来的修法通常是把断言放宽。
+     */
+    try {
+        const surface = await page.evaluate(() => {
+            const pick = (selector) => document.querySelectorAll(selector).length;
+            return {
+                url: location.href,
+                midiPanels: pick('[data-hs-surface="midiEditor"]'),
+                scrollers: pick("[data-hs-midi-scroller]"),
+                canvases: pick("[data-hs-midi-canvas]"),
+                dialogs: pick('[role="dialog"]'),
+                menus: pick(".hs-menu"),
+                dockTabs: Array.from(document.querySelectorAll("[data-dock-tab]")).map((tab) =>
+                    (tab.textContent ?? "").trim(),
+                ),
+                bodyLength: document.body.innerHTML.length,
+                binding: window.__hfsStore?.getState?.().session?.midiEditorBinding ?? null,
+            };
+        });
+        console.log("  现场：" + JSON.stringify(surface));
+        console.log(
+            "  控制台错误：" +
+                JSON.stringify(consoleErrors.slice(-5).map((text) => text.slice(0, 200))),
+        );
+    } catch (diagnosticError) {
+        console.log("  现场读取失败：" + String(diagnosticError));
+    }
 } finally {
     await browser.close();
 }
