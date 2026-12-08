@@ -2791,7 +2791,8 @@ export const enUS = {
     midi_shortcuts_empty: "No shortcuts are bound in this editor",
     midi_shortcuts_hint: "Change them in Settings > Keybindings.",
     midi_settings_reset: "Restore default settings",
-    midi_settings_reset_confirm: "Restore grid, snap, new-note defaults and display preferences? Lanes are kept.",
+    midi_settings_reset_confirm:
+        "Restore grid, snap, new-note defaults and display preferences? Lanes are kept.",
     midi_settings_section_notes: "New notes",
     midi_settings_section_grid: "Grid and snap",
     midi_settings_channel_badge: "Show channel number on notes",
@@ -2836,7 +2837,6 @@ export const enUS = {
     midi_toolbar_grid: "Grid",
     midi_toolbar_snap_short: "Snap",
     kb_selection_cycle_marquee_mode: "Cycle marquee mode",
-    midi_settings_defaults_menu: "New note defaults...",
     midi_settings_note_length: "Default length",
     midi_settings_velocity: "Default velocity",
     midi_settings_channel: "Default channel",

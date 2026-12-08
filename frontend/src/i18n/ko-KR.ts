@@ -2764,7 +2764,8 @@ export const koKR = {
     midi_shortcuts_empty: "이 편집기에 바인딩된 단축키가 없습니다",
     midi_shortcuts_hint: "설정 › 단축키에서 변경할 수 있습니다.",
     midi_settings_reset: "기본 설정으로 복원",
-    midi_settings_reset_confirm: "그리드, 스냅, 새 노트 기본값과 표시 설정을 기본값으로 복원합니다(레인은 유지).",
+    midi_settings_reset_confirm:
+        "그리드, 스냅, 새 노트 기본값과 표시 설정을 기본값으로 복원합니다(레인은 유지).",
     midi_settings_section_notes: "새 노트",
     midi_settings_section_grid: "그리드 및 스냅",
     midi_settings_channel_badge: "노트에 채널 번호 표시",
@@ -2809,7 +2810,6 @@ export const koKR = {
     midi_toolbar_grid: "그리드",
     midi_toolbar_snap_short: "스냅",
     kb_selection_cycle_marquee_mode: "마키 선택 모드 전환",
-    midi_settings_defaults_menu: "새 노트 기본값...",
     midi_settings_note_length: "기본 길이",
     midi_settings_velocity: "기본 벨로시티",
     midi_settings_channel: "기본 채널",

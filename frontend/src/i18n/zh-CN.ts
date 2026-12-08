@@ -2738,7 +2738,6 @@ export const zhCN = {
     midi_toolbar_grid: "网格",
     midi_toolbar_snap_short: "吸附",
     kb_selection_cycle_marquee_mode: "切换框选模式",
-    midi_settings_defaults_menu: "新音符默认值...",
     midi_settings_note_length: "默认长度",
     midi_settings_velocity: "默认力度",
     midi_settings_channel: "默认通道",

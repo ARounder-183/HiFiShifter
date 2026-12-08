@@ -2799,7 +2799,8 @@ export const jaJP = {
     midi_shortcuts_empty: "このエディターにはまだショートカットがありません",
     midi_shortcuts_hint: "「設定 › ショートカット」で変更できます。",
     midi_settings_reset: "既定の設定に戻す",
-    midi_settings_reset_confirm: "グリッド・スナップ・新規ノートの既定値と表示設定を既定に戻します（レーンは保持）。",
+    midi_settings_reset_confirm:
+        "グリッド・スナップ・新規ノートの既定値と表示設定を既定に戻します（レーンは保持）。",
     midi_settings_section_notes: "新しいノート",
     midi_settings_section_grid: "グリッドとスナップ",
     midi_settings_channel_badge: "ノートにチャンネル番号を表示",
@@ -2844,7 +2845,6 @@ export const jaJP = {
     midi_toolbar_grid: "グリッド",
     midi_toolbar_snap_short: "スナップ",
     kb_selection_cycle_marquee_mode: "マーキー選択モードを切り替え",
-    midi_settings_defaults_menu: "新しいノートの既定値...",
     midi_settings_note_length: "既定の長さ",
     midi_settings_velocity: "既定のベロシティ",
     midi_settings_channel: "既定のチャンネル",

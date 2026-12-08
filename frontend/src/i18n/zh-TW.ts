@@ -2742,7 +2742,6 @@ export const zhTW = {
     midi_toolbar_grid: "網格",
     midi_toolbar_snap_short: "吸附",
     kb_selection_cycle_marquee_mode: "切換框選模式",
-    midi_settings_defaults_menu: "新音符預設值...",
     midi_settings_note_length: "預設長度",
     midi_settings_velocity: "預設力度",
     midi_settings_channel: "預設通道",
