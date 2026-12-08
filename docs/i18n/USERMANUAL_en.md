@@ -390,7 +390,7 @@ From left to right:
 
 | Group            | Contents                                                                            |
 | ---------------- | ----------------------------------------------------------------------------------- |
-| Transport        | `Go to clip start` / `Play · Pause` / `Stop`                                        |
+| Panel name       | `MIDI Editor` (yields at tier 1); next to it `Go to clip start` (disabled for drafts) |
 | Grid             | Grid-value dropdown (the division the grid is drawn at)                             |
 | Snap             | Magnet button: left click toggles MIDI snap, right click picks the snap division    |
 | Controller lane  | Icon button: `Hidden` / `Velocity` / `Controller`                                   |
@@ -448,7 +448,11 @@ When no binding matches, the wheel is **not** intercepted — native scrolling k
 
 **Content length**: how long this take is, and the cycle a looped clip wraps on. Two entry points — drag the line in the ruler (`left/right` steps, `Home` fits to content), or type into the numeric field in the toolbar. There is no dialog.
 
-At most two extra ticks appear in the ruler: **playback start** (after a trim or slip, playback does not begin at take 0) and **loop point** (the host's wrap point differs from the content length). They only appear when they really differ from the content end — when they coincide, that line is the content length handle itself.
+**Playback window band**: a 2px band along the bottom of the ruler marks which part of the take this clip plays, with the lap count at its right end (`×4.5`). In the roll, the background *outside* that window is washed slightly — notes keep full contrast: they are still yours, still editable, still exported; this clip simply does not play them.
+
+The most common clip (untrimmed, no loop, rate 1, clip length = content length) gets **nothing extra**: the band coincides with the content end and the wash is zero. Only when the clip and the content are not the same thing does the interface explain it.
+
+The band is **read-only**: to change the clip length drag the clip edge in the timeline; to change the content length drag the content-length handle or edit the toolbar field.
 
 **Ruler unit**: `bar.beat` by default (changeable in the settings dialog). The roll's grid is musical time and the ruler shares its coordinate system, so there is no "bar of grid with second ticks" situation.
 
