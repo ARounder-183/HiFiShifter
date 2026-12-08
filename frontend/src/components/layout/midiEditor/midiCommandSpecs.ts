@@ -324,6 +324,7 @@ export type MidiEditCommand =
     | "seekByGridRight"
     | "lengthToNext"
     | "timeStretch"
+    | "chordStamp"
     | "copySmf"
     | "pasteSmf"
     | "importMidiFile"
@@ -358,6 +359,8 @@ export type MidiEditCommand =
     | "toggleGhosts"
     | "hideUnselectedChannels"
     | "showAllChannels"
+    | "eventList"
+    | "shortcuts"
     | "pitchSourceEnabled"
     | "pitchSourceHighest"
     | "pitchSourceLowest"
@@ -624,6 +627,24 @@ export const MIDI_COMMANDS = {
         visible: writeOnly,
         disabled: noSelection,
         run: (ctx) => ctx.dialogs.open("timeStretch"),
+    },
+    /*
+     * 和弦印章：对选中的音符叠出和弦音。
+     *
+     * 【它此前住在哪里】齿轮按钮的右键菜单里 —— 与"设置"无关，只是"没别处可去"。
+     * 它是一次**音符变换**（读选区、写音符），因此归「变换」盒子。
+     *
+     * 【为什么没有选中时只禁用、不消失】"为什么点不了"比"这里什么都没有"更容易
+     * 理解；而它确实是一个存在的动作，只是现在没有对象。
+     */
+    chordStamp: {
+        group: "transform",
+        labelKey: "midi_chord_stamp",
+        surfaces: ["noteMenu"],
+        submenu: "transform",
+        visible: writeOnly,
+        disabled: noSelection,
+        run: (ctx) => ctx.dialogs.open("chord"),
     },
     copySmf: {
         group: "file",
@@ -1111,6 +1132,32 @@ export const MIDI_COMMANDS = {
         surfaces: ["emptyMenu"],
         submenu: "view",
         run: (ctx) => showAllChannels(ctx),
+    },
+    /*
+     * 两个**查询类**面板工具。
+     *
+     * 【它们此前住在哪里】齿轮按钮的右键菜单里 —— 一个与"设置"毫无关系的位置。
+     * 它们没有键位、没有命令身份，也不进任何覆盖检查。现在它们是「视图」盒子的
+     * 成员：与"我要看什么"同族，而「视图」本来就住在空白右键。
+     *
+     * 【为什么不是工具条按钮】它们都是"偶尔看一眼"的东西（事件列表用来找画布上
+     * 点不到的 3ms 音符；快捷键参考用来查一条命令）。常驻槽位会挤掉每十秒用一次
+     * 的控件。
+     */
+    eventList: {
+        group: "view",
+        labelKey: "midi_event_list",
+        surfaces: ["emptyMenu"],
+        submenu: "view",
+        run: (ctx) => ctx.dialogs.open("eventList"),
+    },
+    shortcuts: {
+        group: "view",
+        labelKey: "midi_shortcuts",
+        surfaces: ["emptyMenu"],
+        submenu: "view",
+        separatorBefore: true,
+        run: (ctx) => ctx.dialogs.open("shortcuts"),
     },
     // ── 音高来源（I20）──────────────────────────────────────────
     /*

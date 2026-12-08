@@ -391,6 +391,37 @@ describe("按表面构建", () => {
  * 没有键位、不进快捷键参考、不进任何"命令覆盖"检查，**也不登记层** —— 选中音符
  * 之后按 Esc，被清空的是选区，菜单还在屏幕上。
  */
+/*
+ * 三个面板工具：**它们此前只住在齿轮右键菜单里**（一个与"设置"无关的位置，
+ * 而且没有键位、没有命令身份、不进任何覆盖检查）。现在各有自己的家。
+ */
+describe("三个面板工具有了命令身份", () => {
+    it("和弦印章在音符菜单的变换盒子里", () => {
+        const menu = buildNoteMenu(input());
+        const more = flatten(menu).find((entry) => entry.key === "more");
+        expect(more, "音符菜单没有「更多」盒子").toBeDefined();
+        const transform = flatten(more!.items!).find((entry) => entry.key === "transform");
+        expect(transform, "「更多」里没有「变换」盒子").toBeDefined();
+        expect(transform!.items!.map((entry) => entry.key)).toContain("chordStamp");
+    });
+
+    it("事件列表与快捷键在空白菜单的视图盒子里", () => {
+        const menu = buildEmptyMenu(input({ surface: "empty" }));
+        const view = menu.find((entry) => entry.key === "view");
+        expect(view, "空白菜单没有「视图」盒子").toBeDefined();
+        expect(view!.items!.map((entry) => entry.key)).toEqual(
+            expect.arrayContaining(["eventList", "shortcuts"]),
+        );
+    });
+
+    it("和弦印章没有选中时只禁用、不消失（'为什么点不了'比'这里什么都没有'好读）", () => {
+        const menu = buildNoteMenu(input({ selectionCount: 0, single: null }));
+        const chord = flatten(menu).find((entry) => entry.key === "chordStamp");
+        expect(chord).toBeDefined();
+        expect(chord!.disabled).toBe(true);
+    });
+});
+
 describe("琴键菜单是注册表的表面", () => {
     it("三项，全部是命令节点（不是手写清单）", () => {
         const nodes = midiMenuTree("keys", input({ surface: "keys", pointerPitch: 64 }));
