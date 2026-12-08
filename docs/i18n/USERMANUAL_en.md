@@ -226,7 +226,7 @@ Settings:
 - `Snap Targets / Objects`: independently configure whether `Clips` (audio clips), `Selection`, and `Cursor` snap to `selection / markers / cursor` or to the grid. For example, clips can snap only to the grid while the playhead snaps to both the grid and clip edges.
 - `Snap Behavior`: `Snap settings follow grid visibility` stops snapping to the grid when grid lines are hidden; `Snap to grid at any distance` is an aggressive mode that always forces the drag to the grid; `Use independent snap spacing` provides a dedicated snap spacing (separate from the display grid) with its own minimum pixel value.
 - `Clip & Special Interactions`: choose whether only clip start/end edges snap or the `snap offset` (content start) also snaps; enable `Snap clips across tracks` and set how many tracks away targets are considered; `Snap razor edits` applies snapping to split operations (`S`).
-- `Advanced`: `Snap to project sample rate` provides sample-accurate snapping; `Snap clip edges to source media start/end` pulls trimmed clip edges back to the original source start/end; `Force selections to be multiples of` rounds marquee selections to the selected grid (the `Selection multiple` dropdown chooses how many grid units to round to); `Use the same grid division in arrange view and MIDI editor` keeps the timeline and parameter editor grid precision synchronized.
+- `Advanced`: `Snap to project sample rate` provides sample-accurate snapping; `Snap clip edges to source media start/end` pulls trimmed clip edges back to the original source start/end; `Force selections to be multiples of` rounds marquee selections to the selected grid (the `Selection multiple` dropdown chooses how many grid units to round to).
 
 ### Split Transition
 
@@ -445,6 +445,14 @@ When no binding matches, the wheel is **not** intercepted — native scrolling k
 **MIDI snap is independent**: the magnet button and grid dropdown only change the MIDI editor, **not** the timeline's snap and grid — and vice versa. With snap off the grid is still drawn; it just stops snapping.
 
 **Playhead**: the roll and the ruler draw the same line — same frame, same pixel mapping, same colour (`--qt-playhead`, theme-aware). Playback does not re-render the whole panel. Auto-scroll is still the global `Auto-scroll` (`F`); there is no second "follow playhead" here.
+
+**Content length**: how long this take is, and the cycle a looped clip wraps on. Two entry points — drag the line in the ruler (`left/right` steps, `Home` fits to content), or type into the numeric field in the toolbar. There is no dialog.
+
+At most two extra ticks appear in the ruler: **playback start** (after a trim or slip, playback does not begin at take 0) and **loop point** (the host's wrap point differs from the content length). They only appear when they really differ from the content end — when they coincide, that line is the content length handle itself.
+
+**Ruler unit**: `bar.beat` by default (changeable in the settings dialog). The roll's grid is musical time and the ruler shares its coordinate system, so there is no "bar of grid with second ticks" situation.
+
+**Drag constraint**: marquee selection and note dragging share one constraint key (default `M`). The marquee cycles "normal / horizontal only / vertical only"; note dragging cycles "free / horizontal only / vertical only". One press per step while dragging, and the readout bubble names the active constraint.
 
 **Audition**: clicking a note plays a short tone; the key column sounds on press, glides while dragging, stops on release; double-clicking a key centres that pitch. Audition is monitoring only — it **never** reaches export, the render cache, or the plugin's offline render.
 
