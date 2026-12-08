@@ -179,9 +179,17 @@ export function MidiEditorArea({
         const pxPerSec = Math.max(1e-9, viewportApi.pxPerSec);
         return (viewportApi.viewport.scrollLeftPx + width / 2) / pxPerSec;
     }, [viewportApi.canvasWidthPx, viewportApi.pxPerSec, viewportApi.viewport.scrollLeftPx]);
+    /*
+     * 琴键列的音阶带：**只在"音阶高亮"打开时**才有。
+     *
+     * 【为什么这里要显式判模式】音阶分段表（`scaleSegments`）现在是**常驻**的
+     * （「对齐到音阶」在高亮关掉时也要能用，见 `useMidiEditorDerived`）。于是
+     * "画不画"必须由显示开关单独回答 —— 否则关掉高亮，琴键列照样亮着。
+     */
+    const scaleHighlightMode = useAppSelector((state) => state.session.scaleHighlightMode);
     const keysScaleNotes = React.useMemo(
-        () => scalePitchClassesAt(viewportCenterSec),
-        [scalePitchClassesAt, viewportCenterSec],
+        () => (scaleHighlightMode === "always" ? scalePitchClassesAt(viewportCenterSec) : []),
+        [scaleHighlightMode, scalePitchClassesAt, viewportCenterSec],
     );
 
     const gridLayerRef = React.useRef<HTMLDivElement | null>(null);
