@@ -348,7 +348,7 @@ describe("菜单不解释原因", () => {
         expect(find(empty, "paste")!.shortcut).toBeUndefined();
         const note = buildNoteMenu(input());
         expect(find(note, "paste")!.shortcut).toBeUndefined();
-        // 菜单栏是播放头语义，那里才显示键位。
+        // 快捷键是播放头语义；右键菜单锚定指针，因此两处都不显示键位。
         expect(
             buildNoteMenu(input({ shortcuts: { paste: "Ctrl+V" } })).find(
                 (entry) => entry.key === "paste",

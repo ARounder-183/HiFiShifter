@@ -69,7 +69,7 @@ export type MidiMenuSurface = "note" | "empty";
 /**
  * 树的表面。
  *
- * 七处：卷帘两处 + 菜单栏一段 + 控制器行四处。**同一棵树、同一条带**（I16 / I19）。
+ * 七处：卷帘两处 + 琴键一处 + 控制器行四处。**同一棵树、同一条带**（I16 / I19）。
  */
 export type MidiMenuTreeSurface =
     | MidiMenuSurface
@@ -516,13 +516,13 @@ function promote(
 /**
  * 构建一棵菜单树。
  *
- * 【为什么先建树、再渲染】三个表面（音符 / 空白 / 菜单栏）与两个渲染目标
- * （AppMenuItemSpec / 菜单栏条目）都需要同一份层级。先建树就把"层级"这件事
+ * 【为什么先建树、再渲染】每个表面（音符 / 空白 / 琴键 / 控制器行四处）与渲染目标
+ * （AppMenuItemSpec）都需要同一份层级。先建树就把"层级"这件事
  * 收敛到一个函数里；两个渲染目标只负责"这一层怎么画"。
  *
  * 【为什么第二参数要带 `tVars`】音高来源盒子的标题行读的是**已经本地化**的两段
  * 文字（模式名 + 通道标签）。把它留给渲染目标去拼，就等于让两个渲染目标各写一次
- * "当前是什么"；而菜单栏与右键菜单会漂移。树只放结果，谁渲染谁 `tVars` 一次。
+ * "当前是什么"；而两个入口会漂移。树只放结果，谁渲染谁 `tVars` 一次。
  */
 export function midiMenuTree(
     surface: MidiMenuTreeSurface,
@@ -725,7 +725,7 @@ function toSpecs(
  * "音高来源有哪几项"——那份清单会在下一次改注册表时悄悄落后。
  *
  * 【为什么要显式给表面】工具条不是菜单：它既不在右键菜单的七个表面里，也不该被
- * 算作菜单栏。表面决定"这条命令在这个入口可见吗"，所以必须由调用方说清楚。
+ * 算作命令索引。表面决定"这条命令在这个入口可见吗"，所以必须由调用方说清楚。
  */
 export function midiSubmenuEntries(
     submenu: MidiSubmenuKind,
@@ -764,7 +764,7 @@ export function buildEmptyMenu(input: MidiMenuInput): AppMenuItemSpec[] {
  *
  * 【为什么不再有 `buildLaneMenu`】控制器行菜单曾经是**第二棵手写树**
  * （`midiLaneContextMenu.ts`，193 行）：键名、标签、顺序、分隔线、禁用条件全部
- * 在注册表之外。那是 I16 的字面违背 —— 上一轮把音符 / 空白 / 菜单栏收敛成一棵树，
+ * 在注册表之外。那是 I16 的字面违背 —— 上一轮把音符 / 空白 / 控制器行收敛成一棵树，
  * 漏掉了控制器行。现在它只是同一棵树的第七个表面。
  */
 export function buildMidiMenu(input: MidiMenuInput): AppMenuItemSpec[] {

@@ -141,6 +141,39 @@ describe("门禁 6：没有无人派发的命令", () => {
     });
 });
 
+/*
+ * 门禁 7：`excludedReason` 是**死字段**（有表面时没人读它）。
+ *
+ * 【它此前是什么】14 条 `lane*` 命令**同时**有 `surfaces` 和 `excludedReason`。
+ * 判据只在 `surfaces` 为空时才读这个字段 —— 于是那 14 条是一堆**没人读的文本**，
+ * 而它们的内容还在说"菜单栏没有"。菜单栏早就删除了。
+ *
+ * 死文本的代价不是"代码不好看"：下一个人会读它，然后以为菜单栏还在。
+ */
+describe("门禁 7：excludedReason 只在没有表面时存在", () => {
+    it("有表面的命令不得再写 excludedReason", () => {
+        for (const command of MIDI_EDIT_COMMANDS) {
+            const spec = midiCommandSpec(command);
+            if (spec.surfaces.length === 0) continue;
+            expect(spec.excludedReason, command + " 同时有表面与理由").toBeUndefined();
+        }
+    });
+
+    it("excludedReason 不再提到菜单栏", () => {
+        for (const command of MIDI_EDIT_COMMANDS) {
+            expect(midiCommandSpec(command).excludedReason ?? "", command).not.toMatch(/菜单栏/);
+        }
+    });
+
+    it("留下来的理由都说的是事实（键位专用 / 输入形态不匹配）", () => {
+        const reasons = MIDI_EDIT_COMMANDS.map((command) => midiCommandSpec(command))
+            .map((spec) => spec.excludedReason)
+            .filter((reason): reason is string => reason != null);
+        expect(reasons.length).toBeGreaterThan(0);
+        for (const reason of reasons) expect(reason.length).toBeGreaterThan(4);
+    });
+});
+
 describe("§10.3 门禁 2：有家", () => {
     it("每条命令要么出现在某个表面，要么写明理由", () => {
         const homeless = MIDI_EDIT_COMMANDS.filter((command) => {

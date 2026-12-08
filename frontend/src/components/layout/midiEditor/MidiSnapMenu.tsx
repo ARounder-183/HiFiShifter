@@ -60,7 +60,7 @@ export function MidiSnapMenu({
             tooltip={label}
             active={effective}
             emphasis="accent"
-            // 工具条上的按钮一律不进 Tab 序（Tab 从菜单栏直接进入卷帘与琴键）。
+            // 工具条上的按钮一律不进 Tab 序（Tab 从面板外直接进入卷帘与琴键）。
             tabIndex={-1}
             data-toolbar-control="midiSnap"
             /* 门禁用：手势中按住免吸附键时这里必须是 "off"，而开关仍是开的。 */

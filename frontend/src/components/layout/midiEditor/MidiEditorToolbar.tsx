@@ -33,7 +33,7 @@
  *
  * # Tab 序只有一套
  *
- * 工具条上的按钮**全部** `tabIndex={-1}`。Tab 从菜单栏直接进入卷帘与琴键。
+ * 工具条上的按钮**全部** `tabIndex={-1}`。Tab 从面板外直接进入卷帘与琴键。
  */
 
 import React from "react";

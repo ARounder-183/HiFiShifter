@@ -67,7 +67,7 @@ export function MidiPitchSourceButton({
                 emphasis="accent"
                 // 右下角小三角 = "右键还有东西"（与吸附 / 通道 / 设置同一个记号）。
                 menuCaret
-                // 工具条上的按钮一律不进 Tab 序（Tab 从菜单栏直接进入卷帘与琴键）。
+                // 工具条上的按钮一律不进 Tab 序（Tab 从面板外直接进入卷帘与琴键）。
                 tabIndex={-1}
                 data-toolbar-control="midiPitchSource"
                 data-hs-midi-pitch-source-mode={mode}

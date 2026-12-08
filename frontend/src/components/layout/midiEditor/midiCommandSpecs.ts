@@ -11,7 +11,7 @@
  * "菜单里能做、快捷键不能""能力关了但按钮还在""新命令只进了右键菜单"这三类缺陷
  * 每加一条命令都会复发一次。
  *
- * 现在只有这一张表：菜单、菜单栏、控制器行菜单、工具条溢出、快捷键全部由它生成
+ * 现在只有这一张表：右键菜单（九个表面）、控制器行菜单、工具条溢出、快捷键全部由它生成
  * 或由它校验。新增一条命令 = 在这里加一行，TypeScript 会强制把六个字段都写全。
  *
  * # 门禁（`midiCommandSpecs.test.ts` 与 `midiEditorChrome.test.ts`）
@@ -176,7 +176,7 @@ export type MidiCommandGroup =
 /**
  * 命令的**情境状态**：菜单可见性、勾选态与禁用态只读它。
  *
- * 【为什么是值而不是句柄】菜单与菜单栏必须在**不渲染面板**的情况下也能构建
+ * 【为什么是值而不是句柄】菜单必须在**不渲染面板**的情况下也能构建
  * （纯模型测试）；它们需要的是"现在选中了几枚""剪贴板里有几枚"，不是
  * "把选区再算一遍"。
  */
@@ -187,8 +187,8 @@ export interface MidiCommandState {
     /**
      * 当前音符表长度。
      *
-     * `null` = 调用方拿不到（菜单栏只有汇总状态）。此时"有没有对象"类判断
-     * **不成立**（不禁用）—— 菜单栏宁可让一条命令在点下之后静默不动，也不要
+     * `null` = 调用方拿不到（例如只做汇总的入口）。此时"有没有对象"类判断
+     * **不成立**（不禁用）—— 宁可让一条命令在点下之后静默不动，也不要
      * 因为读不到总数而永远灰着。
      */
     readonly noteCount: number | null;
@@ -258,7 +258,7 @@ export interface MidiCommandState {
 /**
  * 一条命令的标签键。
  *
- * 【为什么允许按表面覆盖】"粘贴"是唯一一条**入口决定语义**的命令（I22）：菜单栏
+ * 【为什么允许按表面覆盖】"粘贴"是唯一一条**入口决定语义**的命令（I22）：右键菜单
  * 锚定播放头、右键菜单锚定指针。同一条命令、两个入口、两个标签 —— 这是唯一需要
  * 覆盖的字段，所以它是一个带 `menuBar` 的小对象，而不是一套模板系统。
  */
@@ -285,7 +285,7 @@ export interface MidiCommandSpec {
      *
      * 【为什么需要】"粘贴"是唯一一条入口决定锚点的命令（I22）：菜单里贴到指针，
      * 快捷键贴到播放头。在右键菜单里显示 `Ctrl+V` 会让用户以为"按 Ctrl+V 就是
-     * 在这儿粘"——而实际位置差很远。菜单栏里它才是播放头语义，因此只有那里显示。
+     * 在这儿粘"——而实际位置差很远。快捷键才是播放头语义，因此菜单里不显示它。
      */
     readonly shortcutSurfaces?: readonly MidiCommandSurface[];
     readonly danger?: boolean;
@@ -294,7 +294,6 @@ export interface MidiCommandSpec {
     /** 情境不满足 ⇒ 只禁用。 */
     readonly disabled?: (state: MidiCommandState, surface: MidiCommandSurface) => boolean;
     readonly checked?: (state: MidiCommandState) => boolean;
-    /** 不进菜单栏段时的理由（与 `surfaces` 互斥：进了菜单栏就不该有理由）。 */
     /** 一个菜单表面都没有时的理由（例如只由方向键触发的微移）。 */
     readonly excludedReason?: string;
     readonly run: (ctx: MidiCommandContext, payload?: string | number) => void;
@@ -438,7 +437,7 @@ export const MIDI_COMMANDS = {
      * 播放头在 0 秒处，点"粘贴"——音符出现在 0 秒。他刚刚指着 6 秒。
      *
      * 现在锚点由**入口**决定：菜单里锚定指针，快捷键里锚定播放头。标签也跟着
-     * 入口走（菜单栏写"粘贴到播放头"），因此不存在"同一个词、两个意思"。
+     * 入口走（快捷键是"粘贴到播放头"），因此不存在"同一个词、两个意思"。
      */
     paste: {
         group: "edit",
@@ -520,7 +519,7 @@ export const MIDI_COMMANDS = {
         surfaces: ["noteMenu"],
         visible: writeOnly,
         /*
-         * 合并要求"至少两枚、且同音高"。菜单栏拿不到"是否混着不同音高"
+         * 合并要求"至少两枚、且同音高"。只做汇总的入口拿不到"是否混着不同音高"
          * （`MidiEditorUiState` 只有计数），因此它只判数量 —— 与旧实现一致。
          */
         disabled: (state) =>
@@ -727,7 +726,8 @@ export const MIDI_COMMANDS = {
         labelKey: "midi_seek_by_grid",
         actionId: "midiEditor.seekByGridLeft",
         surfaces: [],
-        excludedReason: "只有键位，没有菜单入口",
+        /* 导航不是编辑：菜单里没有"对象"可以指向它。 */
+        excludedReason: "只有键位：网格跳转是导航，菜单里没有可指向的对象",
         run: (ctx) => seekByGridStep(ctx, -1),
     },
     seekByGridRight: {
@@ -735,7 +735,8 @@ export const MIDI_COMMANDS = {
         labelKey: "midi_seek_by_grid",
         actionId: "midiEditor.seekByGridRight",
         surfaces: [],
-        excludedReason: "只有键位，没有菜单入口",
+        /* 同上：两个方向是同一个动作的两侧。 */
+        excludedReason: "只有键位：网格跳转是导航，菜单里没有可指向的对象",
         run: (ctx) => seekByGridStep(ctx, 1),
     },
     lengthToNext: {
@@ -892,7 +893,7 @@ export const MIDI_COMMANDS = {
     selectSameVelocity: {
         group: "select",
         labelKey: "midi_select_same_velocity",
-        // 与 selectSamePitch / selectChannel 同一套表面：音符右键菜单 + 菜单栏。
+        // 与 selectSamePitch / selectChannel 同一套表面：音符右键菜单。
         surfaces: ["noteMenu", "emptyMenu"],
         submenu: "select",
         disabled: noSelection,
@@ -1373,7 +1374,7 @@ export const MIDI_COMMANDS = {
         labelKey: "kb_midi_editor_nudge_left",
         actionId: "midiEditor.nudgeLeft",
         surfaces: [],
-        excludedReason: "方向键专用：菜单里六条微移会把右键菜单撑长两倍",
+        excludedReason: "方向键专用：六条微移进菜单会把右键菜单撑长两倍",
         run: (ctx) => {
             /*
              * 方向键：**有选区 = 微移音符，无选区 = 滚动视图**。
@@ -1393,7 +1394,7 @@ export const MIDI_COMMANDS = {
         labelKey: "kb_midi_editor_nudge_right",
         actionId: "midiEditor.nudgeRight",
         surfaces: [],
-        excludedReason: "同上",
+        excludedReason: "方向键专用：与左移同一条理由（六条微移会把菜单撑长两倍）",
         run: (ctx) => {
             if (ctx.selectionRef.current.size === 0) {
                 ctx.viewportRef.current.scrollBy(MIDI_ARROW_SCROLL_PX, 0);
@@ -1407,7 +1408,7 @@ export const MIDI_COMMANDS = {
         labelKey: "kb_midi_editor_nudge_up",
         actionId: "midiEditor.nudgeUp",
         surfaces: [],
-        excludedReason: "同上",
+        excludedReason: "方向键专用：与左移同一条理由（六条微移会把菜单撑长两倍）",
         run: (ctx) => {
             if (ctx.selectionRef.current.size === 0) {
                 ctx.viewportRef.current.scrollBy(0, -MIDI_ARROW_SCROLL_PX);
@@ -1421,7 +1422,7 @@ export const MIDI_COMMANDS = {
         labelKey: "kb_midi_editor_nudge_down",
         actionId: "midiEditor.nudgeDown",
         surfaces: [],
-        excludedReason: "同上",
+        excludedReason: "方向键专用：与左移同一条理由（六条微移会把菜单撑长两倍）",
         run: (ctx) => {
             if (ctx.selectionRef.current.size === 0) {
                 ctx.viewportRef.current.scrollBy(0, MIDI_ARROW_SCROLL_PX);
@@ -1435,7 +1436,7 @@ export const MIDI_COMMANDS = {
         labelKey: "kb_midi_editor_nudge_octave_up",
         actionId: "midiEditor.nudgeOctaveUp",
         surfaces: [],
-        excludedReason: "同上（八度是 ±12，不受音阶影响）",
+        excludedReason: "方向键专用：八度是 ±12，不受音阶影响，因此只有键位",
         run: (ctx) => {
             if (ctx.selectionRef.current.size === 0) return;
             void nudgeSelected(ctx, 0, 12);
@@ -1446,7 +1447,7 @@ export const MIDI_COMMANDS = {
         labelKey: "kb_midi_editor_nudge_octave_down",
         actionId: "midiEditor.nudgeOctaveDown",
         surfaces: [],
-        excludedReason: "同上",
+        excludedReason: "方向键专用：八度是 ±12，不受音阶影响，因此只有键位",
         run: (ctx) => {
             if (ctx.selectionRef.current.size === 0) return;
             void nudgeSelected(ctx, 0, -12);
@@ -1505,14 +1506,12 @@ export const MIDI_COMMANDS = {
          * 在空白处是一条点了没反应的空命令。
          */
         disabled: (state) => state.selectionCount === 0 && state.laneValue == null,
-        excludedReason: "需要命中的力度柱：输入是指针位置，菜单栏没有",
         run: (ctx, payload) => laneSetVelocity(ctx, payload),
     },
     laneVelocityUp: {
         group: "lane",
         labelKey: "midi_lane_velocity_up",
         surfaces: ["laneVelocityBar"],
-        excludedReason: "同上",
         run: (ctx) => {
             void changeVelocity(ctx, 10, laneMenuBarIndices(ctx));
         },
@@ -1521,7 +1520,6 @@ export const MIDI_COMMANDS = {
         group: "lane",
         labelKey: "midi_lane_velocity_down",
         surfaces: ["laneVelocityBar"],
-        excludedReason: "同上",
         run: (ctx) => {
             void changeVelocity(ctx, -10, laneMenuBarIndices(ctx));
         },
@@ -1532,7 +1530,6 @@ export const MIDI_COMMANDS = {
         surfaces: ["laneVelocityBar"],
         separatorBefore: true,
         disabled: (state) => state.laneValue == null,
-        excludedReason: "同上",
         run: (ctx) => laneMuteNotes(ctx),
     },
     laneSelectNotes: {
@@ -1540,7 +1537,6 @@ export const MIDI_COMMANDS = {
         labelKey: "midi_lane_select_notes",
         surfaces: ["laneVelocityBar"],
         separatorBefore: true,
-        excludedReason: "同上",
         run: (ctx) => laneSelectNotes(ctx),
     },
     laneDeleteNotes: {
@@ -1549,7 +1545,6 @@ export const MIDI_COMMANDS = {
         surfaces: ["laneVelocityBar", "laneVelocityEmpty"],
         danger: true,
         disabled: (state) => state.selectionCount === 0 && state.laneValue == null,
-        excludedReason: "同上",
         run: (ctx) => laneDeleteNotes(ctx),
     },
     laneSelectAllNotes: {
@@ -1562,14 +1557,12 @@ export const MIDI_COMMANDS = {
          */
         surfaces: ["laneVelocityEmpty"],
         separatorBefore: true,
-        excludedReason: "控制器行的批量选择，入口在控制器行右键菜单",
         run: (ctx) => laneSelectAllNotes(ctx),
     },
     laneInvertNotes: {
         group: "lane",
         labelKey: "midi_lane_invert",
         surfaces: ["laneVelocityEmpty"],
-        excludedReason: "同上",
         run: (ctx) => laneInvertNotes(ctx),
     },
     laneSelectChannelNotes: {
@@ -1578,14 +1571,12 @@ export const MIDI_COMMANDS = {
         // 同样是**音符**命令：它选的是"这条行过滤的那个通道上的音符"，
         // 因此属于有通道过滤的力度行，不属于控制器行。
         surfaces: ["laneVelocityEmpty"],
-        excludedReason: "同上",
         run: (ctx) => laneSelectChannelNotes(ctx),
     },
     laneInsertPoint: {
         group: "lane",
         labelKey: "midi_lane_insert_point",
         surfaces: ["laneExprEmpty"],
-        excludedReason: "需要指针时间与值（控制器行空白右键）",
         run: (ctx) => laneInsertPoint(ctx),
     },
     laneSetPointValue: {
@@ -1593,7 +1584,6 @@ export const MIDI_COMMANDS = {
         labelKey: "midi_lane_set_point_value",
         surfaces: ["laneExprPoint"],
         submenu: "controllerValue",
-        excludedReason: "需要命中的控制器点（控制器行右键菜单）",
         run: (ctx, payload) => laneSetPointValue(ctx, payload),
     },
     laneDeletePoint: {
@@ -1601,7 +1591,6 @@ export const MIDI_COMMANDS = {
         labelKey: "midi_lane_delete_point",
         surfaces: ["laneExprPoint"],
         danger: true,
-        excludedReason: "同上",
         run: (ctx) => laneDeletePoint(ctx),
     },
     laneSnapPoint: {
@@ -1615,7 +1604,6 @@ export const MIDI_COMMANDS = {
          * 什么都不发生 —— 一个"存在但永远是空操作"的入口比没有更糟。
          */
         disabled: (state) => !state.midiSnapEnabled,
-        excludedReason: "同上",
         run: (ctx) => laneSnapPoint(ctx),
     },
     laneClearController: {
@@ -1624,7 +1612,6 @@ export const MIDI_COMMANDS = {
         surfaces: ["laneExprPoint", "laneExprEmpty"],
         danger: true,
         separatorBefore: true,
-        excludedReason: "作用于当前 lane 的整条曲线，入口在控制器行右键菜单",
         run: (ctx) => laneClearController(ctx),
     },
 } as const satisfies Record<MidiEditCommand, MidiCommandSpec>;
@@ -1651,7 +1638,7 @@ export function midiCommandSpec(command: MidiEditCommand): MidiCommandSpec {
  * 一条命令在某个表面上的**标签键**（按表面覆盖的那一条只有 `paste`）。
  *
  * 【为什么是一个函数而不是三处各写一遍】"取默认值还是取覆盖值"是一个判据；
- * 三个渲染目标各写一次，就会出现"菜单栏说粘贴到播放头、快捷键帮助说粘贴到指针"。
+ * 三个渲染目标各写一次，就会出现"菜单说粘贴到指针、快捷键帮助说粘贴到播放头"。
  */
 export function midiCommandLabelKey(
     command: MidiEditCommand,

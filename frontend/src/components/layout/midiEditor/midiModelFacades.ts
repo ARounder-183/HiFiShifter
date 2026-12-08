@@ -11,7 +11,7 @@
  *
  * | 门面 | 谁读 | 装什么 |
  * |---|---|---|
- * | shell | 面板根节点 / 状态片 / 菜单栏 | 外壳状态、菜单、命令入口、对话框装配 |
+ * | shell | 面板根节点 / 状态片 / 菜单 | 外壳状态、菜单、命令入口、对话框装配 |
  * | toolbar | `MidiEditorToolbar` / `MidiSelectionReadout` / `MidiSettingsMenu` | 工具条控件与右簇读数 |
  * | roll | `MidiEditorArea` / `MidiEditorNotesCanvas` / `MidiNoteInspectorRail` | 卷帘、命中、读数、检查器 |
  * | lanes | `MidiEditorLane`（行栈） | 力度柱与控制器点 |

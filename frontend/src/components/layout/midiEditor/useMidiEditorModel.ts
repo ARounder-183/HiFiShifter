@@ -20,7 +20,7 @@
  * | 悬停 | `useMidiEditorHover` | 一个下标、一个读数、一条重算路径 |
  * | 试听 | `useMidiAudition` | WebAudio 试听（永不进导出） |
  * | 菜单 | `useMidiEditorMenu` | 两套落点、一条打开路径 |
- * | 命令 | `useMidiCommands` | 菜单 / 快捷键 / 菜单栏的唯一入口 |
+ * | 命令 | `useMidiCommands` | 菜单 / 快捷键的唯一入口 |
  * | 手势状态机 | `useMidiEditorGestures` | 按下 → 移动 → 收尾 |
  * | 画布入口 | `useMidiEditorCanvasHandlers` | 命中什么 → 开哪种手势 |
  * | 控制器行 | `useMidiEditorLaneGestures` | 力度柱 + 控制器点 |
@@ -1161,7 +1161,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     const invokedFromMenuRef = React.useRef(false);
 
     /*
-     * 选区出现的通道：`pitchSourceFromChannels` 的可用性、它的掩码、菜单栏的勾选态，
+     * 选区出现的通道：`pitchSourceFromChannels` 的可用性、它的掩码、菜单的勾选态，
      * 以及"仅以选中音符为来源"写下去的掩码 —— **全都是这一个数组**（I25）。
      *
      * 【为什么从 `selectedNotes` 派生】上一版依赖 `baseNotes()` 与 `selectedIndices()`：
@@ -1275,7 +1275,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
 
     // ── 编辑命令 ────────────────────────────────────────────────────
     /*
-     * 命令层：菜单 / 快捷键 / 菜单栏共用的一条入口（见 useMidiCommands 头注）。
+     * 命令层：菜单 / 快捷键共用的一条入口（见 useMidiCommands 头注）。
      *
      * 【为什么是"上下文对象"而不是几十个位置参数】这里的依赖都是面板的**稳定**
      * 句柄（ref、state setter、已 memo 的回调）。对象字面量每次渲染重建一次，
@@ -1741,7 +1741,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * （`readViewport`），三者读同一个函数。
      *
     /*
-     * 本实例是否"活跃"（决定菜单栏里有没有 MIDI 段、以及 window 级命令由谁执行）。
+     * 本实例是否"活跃"（决定 window 级命令由谁执行、以及谁的播放头算"当前"）。
      *
      * 【为什么读 store 而不是 state】活跃实例是模块级单值：它由 pointerdown 写入，
      * 由另一个面板的 pointerdown 抢走。`useSyncExternalStore` 是唯一能把它变成
@@ -1758,7 +1758,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * 【为什么不再 `useMemo([clip, playheadSecRef])`】ref 的 identity 永远不变，
      * 那个 memo 因此只在换片段时算一次，之后**永远**返回换片段那一刻的答案。
      * 现在它每次渲染现算（两个浮点比较，比 memo 更便宜），并把**读取函数**交给
-     * 菜单栏 —— 菜单栏要的是"打开菜单那一刻"的事实，不是上一次渲染的快照。
+     * 菜单 —— 菜单要的是"打开那一刻"的事实，不是上一次渲染的快照。
      */
     const readPlayheadInClip = React.useCallback(
         () => clip != null && projectToSource(clip, playheadSecRef.current) != null,

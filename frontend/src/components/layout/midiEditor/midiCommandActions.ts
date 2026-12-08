@@ -994,7 +994,7 @@ export function takeLengthToContent(ctx: MidiCommandContext) {
  * 内容长度对齐到播放头。
  *
  * 【为什么与标尺手柄右键的"对齐到播放头"是同一条命令】两者都是"把这条 take 的
- * 内容长度落在播放头所在的那一秒"。手柄那条写在组件里（它有自己的菜单），菜单栏
+ * 内容长度落在播放头所在的那一秒"。手柄那条写在组件里（它有自己的菜单），命令层
  * 这条走命令层 —— 但落点算术只有一个：`projectToSource` + `commitTakeLength`。
  */
 export function takeLengthToPlayhead(ctx: MidiCommandContext) {

@@ -100,7 +100,7 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiEditor
         notes: [],
         selection: new Set<string>(),
         selectedNotes: [],
-        // 音高来源的三件事（I20）：面板逐字段发布给菜单栏。
+        // 音高来源的三件事（I20）：面板逐字段发布给菜单。
         selectionChannels: [] as number[],
         readSelected: () => new Set<number>(),
         displayNotes: [],
@@ -190,7 +190,7 @@ const model = vi.hoisted(() => ({
     value: null as unknown as MidiEditorModel,
 }));
 
-/** 面板派发出去的动作（用来钉住"发布给菜单栏的状态"）。 */
+/** 面板派发出去的动作（用来钉住"发布给菜单的状态"）。 */
 const dispatched = vi.hoisted(() => [] as Array<{ type: string; payload?: unknown }>);
 
 vi.mock("../../../app/hooks", () => ({

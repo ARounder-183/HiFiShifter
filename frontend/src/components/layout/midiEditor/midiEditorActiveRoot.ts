@@ -43,7 +43,7 @@ export function subscribeActiveMidiEditorRoot(listener: () => void): () => void 
 /**
  * 当前活跃实例的根节点（没人认领时返回 null）。
  *
- * 【为什么需要读它】菜单栏要问"活跃那个面板的播放头在不在片段内" —— 那是一个
+ * 【为什么需要读它】命令的可用性要问"活跃那个面板的播放头在不在片段内" —— 那是一个
  * **此刻**的事实，不是上一次渲染时发布到 session 里的快照（见
  * `midiEditorCommandState`）。
  */
