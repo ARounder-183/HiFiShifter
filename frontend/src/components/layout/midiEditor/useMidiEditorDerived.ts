@@ -88,14 +88,6 @@ export interface MidiEditorDerivedArgs {
     readonly beatsPerBar: number;
     readonly tempoMap: TempoMap | null;
     readonly midiSettings: MidiEditorSettings;
-    /**
-     * 工程内容的末端（工程秒）：所有片段 `startSec + lengthSec` 的最大值。
-     *
-     * 【为什么画布要读它】用户要能把第一枚音符画在"片段之外"的任何位置 ——
-     * 那是同一份 take 的后续内容。画布若只按 take 自己展开，右边就永远是一堵
-     * 看不见的墙（见 §3.1 铁律 3）。
-     */
-    readonly projectLengthSec: number;
     readonly timelineSnap: {
         readonly snapSpacing: GridSize;
         readonly swingEnabled: boolean;
@@ -217,7 +209,6 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         pending,
         primaryTimeUnit,
         project,
-        projectLengthSec,
         scaleHighlightMode,
         secondaryTimeUnit,
         snapshot,
@@ -290,29 +281,26 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
     /**
      * **画布长度**：标尺与卷帘能滚动到的范围。**不是**编辑上界（见 `MidiEditorDerived`）。
      *
-     * 【三条输入，缺一不可】
+     * 【两条输入】
      *
      * 1. `takeExtent.endSec` —— 内容自己（含内容长度）；
-     * 2. `projectLengthSec` —— 工程里别的片段伸到多远。用户常常要"接着整段编曲
-     *    往后写"，而那时 take 还短得很；
-     * 3. `MIDI_DRAFT_ITEM_BARS × barSec` —— 空编辑器的最小工作面（4 小节）。
+     * 2. `MIDI_DRAFT_ITEM_BARS × barSec` —— 最小工作面（4 小节）。
      *
      * 再加一小节余量，用户才不会"画到边上就看不见"。
      *
-     * 【为什么不再用播放边界 / 取用窗口】那是**放置**语义（圈数 × 周期、Slip 之后
+     * 【为什么**不**读工程末端】它是这条 take **之外**的事实。在 300 s 处放一条
+     * 音频，会让一条 12 s 的 take 拥有 320 s 的世界：水平滚动条缩到 4% 宽、标尺
+     * 右半边全是空白、"缩放到片段"之后仍停在世界最左端。而"接着往后写"由
+     * `takeExtent + 一小节` 已经满足 —— 画进去之后内容长度跟着长，世界自己会扩展。
+     *
+     * 【为什么不用播放边界 / 取用窗口】那是**放置**语义（圈数 × 周期、Slip 之后
      * 整块移动的窗口）。画布跟着它动，一个 5 圈的片段会把标尺拉到 768 s，而内容
      * 只占 1/6；Slip 几下之后画布无边无际，里面除了 take 什么都没有。
      */
     const canvasLengthSec = React.useMemo(() => {
         const barSec = (60 / Math.max(1, editorBpm)) * Math.max(1, editorBeatsPerBar);
-        return (
-            Math.max(
-                takeExtent.endSec,
-                Number.isFinite(projectLengthSec) ? projectLengthSec : 0,
-                MIDI_DRAFT_ITEM_BARS * barSec,
-            ) + barSec
-        );
-    }, [editorBpm, editorBeatsPerBar, projectLengthSec, takeExtent]);
+        return Math.max(takeExtent.endSec, MIDI_DRAFT_ITEM_BARS * barSec) + barSec;
+    }, [editorBpm, editorBeatsPerBar, takeExtent]);
 
     /**
      * MIDI 自己的网格 / 吸附划分。

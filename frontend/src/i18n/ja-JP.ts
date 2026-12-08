@@ -2566,6 +2566,8 @@ export const jaJP = {
     midi_take_length_handle_hint: "内容の長さ",
     midi_take_length_edit: "編集...",
     midi_take_length_content_hint: "内容の末尾：{value}",
+    midi_window_pass_start: "再生開始点",
+    midi_window_wrap: "ループ点",
     midi_source_track_clip: "{track} / {clip}",
     midi_source_with_take: "{source}（{take}）",
     midi_editor_follow_selection: "選択に追従",

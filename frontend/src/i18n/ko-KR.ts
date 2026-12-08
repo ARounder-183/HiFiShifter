@@ -2533,6 +2533,8 @@ export const koKR = {
     midi_take_length_handle_hint: "내용 길이",
     midi_take_length_edit: "편집...",
     midi_take_length_content_hint: "내용 끝: {value}",
+    midi_window_pass_start: "재생 시작점",
+    midi_window_wrap: "루프 지점",
     midi_source_track_clip: "{track} / {clip}",
     midi_source_with_take: "{source} ({take})",
     midi_editor_follow_selection: "선택 항목 따라가기",

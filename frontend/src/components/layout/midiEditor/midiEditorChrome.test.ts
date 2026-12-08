@@ -1527,11 +1527,14 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
 
     it("G-CANVAS-NOT-ITEM：画布域来自 take / 工程 / 草稿，不是片段窗口", () => {
         const derived = stripSourceComments(midiSource("useMidiEditorDerived.ts"));
-        // 画布必须比 take 宽：工程末端是"接着往后写"的下界之一。
-        expect(derived).toContain("projectLengthSec");
         expect(derived).toContain("canvasLengthSec");
-        // 但片段窗口仍然不得进来（那是放置语义）。
-        expect(derived).not.toContain("consumption");
+        /*
+         * 画布的世界**只由这条 take 决定**（I203）。工程末端与片段窗口都不得进来：
+         * 前者是"别的片段伸到多远"，后者是"这条片段被放在哪"—— 两个都是放置语义，
+         * 而画布画的是内容。
+         */
+        expect(derived, "画布又开始读工程末端了").not.toContain("projectLengthSec");
+        expect(derived, "画布又开始读片段窗口了").not.toContain("consumption");
         const target = stripSourceComments(midiSource("midiItemTarget.ts"));
         expect(target).toContain("clip.lengthSec");
         expect(target).toContain("MIDI_DRAFT_ITEM_BARS");
@@ -3443,5 +3446,109 @@ describe("门禁：面板模型的每一份都读得完", () => {
         // 拆分之后，最大的一份必须显著小于拆分之前（2046 行）。
         const largest = Math.max(...sizes.map((entry) => entry.lines));
         expect(largest, "最大的一份又长回去了").toBeLessThan(900);
+    });
+});
+
+/*
+ * ★ 2026-12-08 的第二组：**一个时间律**（I200–I203）。
+ *
+ * 上一组（G-ONE-WINDOW）钉的是"工程长度只在两个翻译点出现"。这一组钉的是更底下的
+ * 那一层：源域 ↔ 工程域的**换算**本身。
+ *
+ * | 门禁 | 防的是 |
+ * |---|---|
+ * | `G-CLIP-WINDOW-ONE-TRUTH` | 第四份窗口算术（每多一份，就多一个"改完内容长度还按旧的走"） |
+ * | `G-TAKE-CYCLE` | 卷帘的周期又退回"存储的源窗口跨度" |
+ * | `G-WORLD-IS-TAKE` | 画布的世界又由工程里**别的片段**决定 |
+ */
+describe("★ 门禁：一个时间律（I200–I203）", () => {
+    /** 时间模型要扫描的源文件：两个 MIDI 目录 + 时间轴的 Loop 渲染。 */
+    function timeModelFiles(): string[] {
+        const files = midiProductFiles().map((name) => join(MIDI_DIR, name));
+        const features = join(ROOT, "features", "midiEditor");
+        for (const name of readdirSync(features)) {
+            if (/\.(ts|tsx)$/.test(name) && !/\.test\./.test(name))
+                files.push(join(features, name));
+        }
+        files.push(join(ROOT, "utils", "loopRender.ts"));
+        return files;
+    }
+
+    it("G-CLIP-WINDOW-ONE-TRUTH：窗口算术只有一份（I200）", () => {
+        const files = timeModelFiles();
+        /*
+         * 【扫描下界】正则失效时 `offenders` 会恒为空数组 —— 那就是一条永远绿的
+         * 门禁。下界让"扫描本身没跑起来"也变成红。
+         */
+        expect(files.length).toBeGreaterThan(150);
+        /*
+         * 【唯一的例外】`midiCurveDomain` 里的 `srcTotalLen` 是**音高镜像的轴长**
+         * （倒放时 `srcTotalLen − rel`），不是回绕周期。它与后端
+         * `trim_and_resample_midi` 的镜像轴逐字对齐，换成"放置长度 × 速率"会
+         * 在"调用方传进来的是存储窗口而不是派生窗口"时悄悄改行为。
+         */
+        const allowed = new Set([join(ROOT, "features", "midiEditor", "midiCurveDomain.ts")]);
+        const offenders: string[] = [];
+        for (const file of files) {
+            if (allowed.has(file)) continue;
+            const code = strippedSource(file);
+            /*
+             * 自己减出"源窗口跨度"就是第二份周期。唯一允许的地方是
+             * `features/timeline/clipConsumption` —— 它不在扫描集里，因为它就是那份实现。
+             */
+            if (/source(?:Start|End)Sec\s*-\s*[\w.?!]*source(?:Start|End)Sec/.test(code)) {
+                offenders.push(file);
+            }
+        }
+        expect(offenders, "有人在自己减窗口跨度（那是第二份周期）").toEqual([]);
+
+        /*
+         * 退役的符号一个都不许留。留一个就是一个"以前这里有过东西"的钩子，
+         * 而它会被挂回去。
+         */
+        const corpus = sourceCorpus();
+        expect(corpus.length).toBeGreaterThan(100_000);
+        for (const symbol of [
+            "MidiItemWindow",
+            "midiLoopCycleSec",
+            "takeSecToProjectSec",
+            "sourceToProjectClamped",
+        ]) {
+            expect(countMatches(corpus, symbol), symbol + " 应该已经退役").toBe(0);
+        }
+        // 而且唯一实现必须在它该在的地方。
+        expect(strippedSource(join(ROOT, "features", "timeline", "clipConsumption.ts"))).toContain(
+            "export function resolveClipConsumption(",
+        );
+    });
+
+    it("G-TAKE-CYCLE：卷帘的周期来自 take 的内容长度（I201）", () => {
+        const target = strippedSource(join(MIDI_DIR, "midiItemTarget.ts"));
+        expect(target).toContain("resolveClipConsumption(");
+        /*
+         * 这一行就是那条缺陷的全部修复。少了它，周期只能退回"存储的源窗口跨度"
+         * —— 改过内容长度之后它就是旧值，而界面上没有任何东西会说这件事。
+         */
+        expect(target).toContain("contentLengthSec: clip.midiTakeLengthSec");
+        // 目标里带的必须是消费描述（不是某个"窗口"）。
+        expect(target).toContain("readonly consumption: ClipConsumption;");
+    });
+
+    it("G-WORLD-IS-TAKE：画布的世界只由这条 take 决定（I203）", () => {
+        const derived = strippedSource(join(MIDI_DIR, "useMidiEditorDerived.ts"));
+        expect(derived).toContain("canvasLengthSec");
+        /*
+         * 【为什么连能力层也查】算出来就一定会有人用。工程末端留在能力层里，
+         * 下一个需要"一个比 take 大的数"的人会直接拿到它 —— 而那就是 320 秒的
+         * 世界重新长出来的方式。
+         */
+        expect(derived, "画布又读工程末端了").not.toContain("projectLengthSec");
+        expect(
+            strippedSource(join(MIDI_DIR, "useMidiEditorCapabilities.ts")),
+            "工程末端还在能力层里",
+        ).not.toContain("projectLengthSec");
+        // 画布长度的两条输入都必须在（下界：不是空实现）。
+        expect(derived).toContain("MIDI_DRAFT_ITEM_BARS");
+        expect(derived).toContain("takeExtent.endSec");
     });
 });

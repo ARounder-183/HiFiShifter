@@ -41,6 +41,7 @@ import { isTransportAdvancing } from "../../../features/session/selectors/transp
 import { useVisualPlayhead } from "../../../hooks/useVisualPlayhead";
 import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
 import type { AutoScrollMode } from "../../../utils/autoFollowScroll";
+import { projectToSource, type ClipConsumption } from "../../../features/timeline/clipConsumption";
 import { applyPlayheadDom, planMidiPlayhead } from "./midiPlayheadPlacement";
 import type { MidiPlayheadCanvasHandle } from "./MidiPlayheadOverlay";
 import type { MidiViewport } from "./midiViewport";
@@ -55,6 +56,7 @@ export const MidiPlayheadDriver = React.memo(function MidiPlayheadDriver({
     rulerLineRef,
     rulerHeadRef,
     laneLineRef,
+    consumption,
 }: {
     visualPlayheadSecRef: React.MutableRefObject<number>;
     /** 工程域秒 → 源域秒；省略时读 store 镜像（视口重绘路径）。 */
@@ -67,6 +69,18 @@ export const MidiPlayheadDriver = React.memo(function MidiPlayheadDriver({
     rulerHeadRef: React.RefObject<HTMLDivElement | null>;
     /** 控制器行里的播放头竖线（与卷帘同一条线的 DOM 版本）。 */
     laneLineRef?: React.RefObject<HTMLDivElement | null>;
+    /**
+     * 这条 take 怎么被片段消费；`null` = 草稿态（源域即工程域，恒跟随）。
+     *
+     * 【为什么自动滚屏需要它】落点不再钳制（I202），于是播放头跑到工程里很远的
+     * 地方时，"它对应的 take 位置"也会跑到很远 —— 而那一段 take 根本不在这条
+     * 片段的播放范围里。自动滚屏跟随它会把卷帘钉死在最右缘。
+     *
+     * 【为什么只影响滚屏，不影响画线】线画在哪儿是**换算**的答案（线性外延，
+     * 用户点 6 秒就该画在 6 秒）；跟随不跟随是**意图**的答案（"我要一直看见
+     * 播放头"只在播放头真的在播这条 take 时才成立）。
+     */
+    consumption?: ClipConsumption | null;
 }) {
     const transport = useAppSelector(
         (state) => ({
@@ -127,14 +141,22 @@ export const MidiPlayheadDriver = React.memo(function MidiPlayheadDriver({
             sync(visualPlayheadSec);
             if (transport.autoScrollEnabled && transport.isPlaying) {
                 const sourceSec = readPlayheadSourceSec(visualPlayheadSec);
-                // 自动滚屏的秒域必须是**源域**：工程播放头映射不进片段时不滚。
-                if (sourceSec != null) {
+                /*
+                 * 自动滚屏的秒域必须是**源域**：工程播放头映射不进片段时不滚。
+                 * "映射不进片段"现在的判据是 `inClip`（不是"映射为 null"）——
+                 * 换算已经全域有值，只有"在不在播放范围里"才是另一件事。
+                 */
+                const inClip =
+                    consumption == null ||
+                    projectToSource(consumption, visualPlayheadSec)?.inClip === true;
+                if (sourceSec != null && inClip) {
                     autoScrollTo(sourceSec, transport.autoScrollMode);
                 }
             }
         },
         [
             autoScrollTo,
+            consumption,
             readPlayheadSourceSec,
             sync,
             transport.autoScrollEnabled,

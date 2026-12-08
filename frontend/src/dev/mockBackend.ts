@@ -1057,9 +1057,9 @@ function mockAddMidiClip(args: {
     /**
      * 消费窗口（源域）。缺省 = 未裁剪、未变速的正放片段。
      *
-     * 【为什么验收需要它】`MidiItemWindow` 的全部行为（边界线 / 越界 / 收口 /
-     * 缩放适配）只在 rate ≠ 1、sourceStart > 0、倒放、Loop 时才与"工程长度"
-     * 不同。没有这些字段，"一个时间域"那条门禁在浏览器里根本搭不出夹具。
+     * 【为什么验收需要它】消费换算（周期 / 一遍跨度 / 锚点 / 播放头落点）的全部
+     * 行为只在 rate ≠ 1、sourceStart > 0、倒放、Loop 时才与"工程长度"不同。
+     * 没有这些字段，那几条门禁在浏览器里根本搭不出夹具。
      */
     sourceStartSec?: number;
     sourceEndSec?: number;

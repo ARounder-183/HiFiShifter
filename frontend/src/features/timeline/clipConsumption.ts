@@ -93,6 +93,8 @@ export interface ClipConsumption {
     /** 存储的源窗口（Loop 的锚点相位就在这一对里；非 Loop 只有显示意义）。 */
     readonly storedWindowStartSec: number;
     readonly storedWindowEndSec: number;
+    /** take 的内容长度（0 = 未知）。标尺的循环点用它判断"要不要多画一条线"。 */
+    readonly contentLengthSec: number;
     /** 一遍取用跨度的起点（源域）。正放 / Loop = 锚点起点；倒放 = 锚点末端 − span。 */
     readonly passStartSec: number;
     readonly passEndSec: number;
@@ -228,6 +230,7 @@ export function resolveClipConsumption(facts: ClipConsumptionFacts): ClipConsump
         projectLengthSec,
         storedWindowStartSec: storedStart,
         storedWindowEndSec: storedEnd,
+        contentLengthSec: contentKnown ? contentLengthSec : 0,
         passStartSec,
         passEndSec,
         spanSec,
@@ -282,6 +285,7 @@ export function resolveDraftConsumption(lengthSec: number): ClipConsumption {
         projectLengthSec: length,
         storedWindowStartSec: 0,
         storedWindowEndSec: length,
+        contentLengthSec: length,
         passStartSec: 0,
         passEndSec: length,
         spanSec: length,

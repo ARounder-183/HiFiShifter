@@ -49,6 +49,7 @@ import {
 } from "../../../features/midiEditor/lanes";
 import { MidiPlayheadOverlay, type MidiPlayheadCanvasHandle } from "./MidiPlayheadOverlay";
 import { MidiTakeLengthHandle } from "./MidiTakeLengthHandle";
+import { MidiWindowMarks } from "./MidiWindowMarks";
 import { MidiPlayheadDriver } from "./MidiPlayheadDriver";
 import { MIDI_INSPECTOR_WIDTH_CSS } from "./midiInspector";
 import type { MidiLanesModel, MidiRollModel } from "./midiModelFacades";
@@ -91,6 +92,7 @@ export function MidiEditorArea({
         onCanvasContextMenu,
         onRulerPointerDown,
         seekClipEdge,
+        itemTarget,
     } = roll;
 
     const { t, tf } = useI18n();
@@ -565,6 +567,12 @@ export function MidiEditorArea({
                             timelineSnap={timelineSnap}
                             fallbackDenominator={project.timeSignatureDenominator}
                         />
+                        {/*
+                         * 窗口记号：这条片段从 take 的哪儿开始播、在哪儿绕回去。
+                         * 挂在标尺的定位容器里（左缘 = 时间轴 0px），因此与刻度
+                         * 共用同一个 `secToX` 坐标系。
+                         */}
+                        <MidiWindowMarks roll={roll} />
                     </div>
 
                     {/*
@@ -850,6 +858,7 @@ export function MidiEditorArea({
                 rulerLineRef={rulerLineRef}
                 rulerHeadRef={rulerHeadRef}
                 laneLineRef={lanePlayheadRef}
+                consumption={itemTarget.kind === "take" ? itemTarget.consumption : null}
             />
         </Flex>
     );

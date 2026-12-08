@@ -348,25 +348,6 @@ function useMidiEditorItemTarget(args: MidiEditorItemTargetArgs) {
         if (itemTarget.kind === "take") setDraftLengthOverrideSec(null);
     }, [itemTarget.kind]);
 
-    /**
-     * 工程内容的末端（工程秒）：所有片段 `startSec + lengthSec` 的最大值。
-     *
-     * 【为什么编辑器要读工程】画布必须比 take 宽：用户要能把第一枚音符画在
-     * "这条片段之后"，而那时 take 还只有默认内容长度。工程末端是"用户已经在别处
-     * 用到的最后时刻"，是画布最自然的下界之一（见 `useMidiEditorDerived`）。
-     */
-    const projectLengthSec = React.useMemo(() => {
-        let end = 0;
-        for (const entry of clips) {
-            const start = Number(entry.startSec);
-            const length = Number(entry.lengthSec);
-            if (!Number.isFinite(start) || !Number.isFinite(length)) continue;
-            const clipEnd = start + Math.max(0, length);
-            if (clipEnd > end) end = clipEnd;
-        }
-        return end;
-    }, [clips]);
-
     /** 新片段的默认名字（模板键 + 序号：五语言各自一份，不是硬编码 "MIDI 1"）。 */
     const nextDraftName = React.useCallback(
         () =>
@@ -393,7 +374,7 @@ function useMidiEditorItemTarget(args: MidiEditorItemTargetArgs) {
               }
             : null;
 
-    return { itemTarget, draftLengthSec, setDraftTakeLength, projectLengthSec };
+    return { itemTarget, draftLengthSec, setDraftTakeLength };
 }
 
 /** 行栈里某一行能不能写、新点写进哪个通道。 */

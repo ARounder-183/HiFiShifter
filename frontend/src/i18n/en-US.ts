@@ -2559,6 +2559,8 @@ export const enUS = {
     midi_take_length_handle_hint: "Content length",
     midi_take_length_edit: "Edit...",
     midi_take_length_content_hint: "Content end: {value}",
+    midi_window_pass_start: "Playback start",
+    midi_window_wrap: "Loop point",
     midi_source_track_clip: "{track} / {clip}",
     midi_source_with_take: "{source} ({take})",
     midi_editor_follow_selection: "Follow selection",

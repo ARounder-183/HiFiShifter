@@ -2465,6 +2465,8 @@ export const zhCN = {
     midi_take_length_handle_hint: "内容长度",
     midi_take_length_edit: "编辑...",
     midi_take_length_content_hint: "内容末端：{value}",
+    midi_window_pass_start: "播放起点",
+    midi_window_wrap: "循环点",
     midi_source_track_clip: "{track} / {clip}",
     midi_source_with_take: "{source}（{take}）",
     midi_editor_follow_selection: "跟随选择",

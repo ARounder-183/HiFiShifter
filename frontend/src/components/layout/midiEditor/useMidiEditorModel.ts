@@ -221,24 +221,23 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * 编辑器现在作用于**哪一段**（`useMidiEditorCapabilities` 里的
      * `useMidiEditorItemTarget`）：片段边界、草稿长度、草稿物化的创建参数。
      */
-    const { itemTarget, draftLengthSec, setDraftTakeLength, projectLengthSec } =
-        useMidiEditorItemTarget({
-            clip,
-            isMidiClip,
-            takeId,
-            snapshot,
-            takeReadonly,
-            hostWritable,
-            selectedTrackId,
-            tracks,
-            bpm,
-            beatsPerBar,
-            clips,
-            tVars,
-            readDraftStartSec,
-            draftTargetRef,
-            draftCreationRef,
-        });
+    const { itemTarget, draftLengthSec, setDraftTakeLength } = useMidiEditorItemTarget({
+        clip,
+        isMidiClip,
+        takeId,
+        snapshot,
+        takeReadonly,
+        hostWritable,
+        selectedTrackId,
+        tracks,
+        bpm,
+        beatsPerBar,
+        clips,
+        tVars,
+        readDraftStartSec,
+        draftTargetRef,
+        draftCreationRef,
+    });
 
     /** 上一次离开这条绑定时停在哪个视口（见 `midiEditorSessionCache`）。 */
     const cachedSession = React.useMemo(() => readMidiSession(bindingKey), [bindingKey]);
@@ -261,7 +260,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         midiSettings,
         timelineSnap,
         project,
-        projectLengthSec,
         scaleHighlightMode,
         primaryTimeUnit,
         secondaryTimeUnit,
