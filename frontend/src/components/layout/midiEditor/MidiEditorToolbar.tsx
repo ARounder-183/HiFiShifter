@@ -296,6 +296,12 @@ export function MidiEditorToolbar({
                     openSettings: () => openDialog("settings"),
                 },
             }),
+        /*
+         * 【为什么依赖列的是字段而不是 `toolbar`】`toolbar` 是门面对象，每次渲染
+         * 都是新的 —— 把它放进依赖等于宣布"这个 memo 永不命中"，而它内部是四条
+         * 各自稳定的回调 + 一张通道列表。列字段是唯一能让 memo 真的生效的写法。
+         */
+        // eslint-disable-next-line react-hooks/exhaustive-deps
         [
             channelItems,
             laneLabel,

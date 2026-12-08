@@ -621,7 +621,12 @@ describe("门禁：两条行栈是同一等公民", () => {
 
 describe("门禁：一个开关一个入口", () => {
     it("G-SWITCH-ONE-ENTRY：齿轮菜单自己不写任何设置字段", () => {
-        const code = midiCode("MidiSettingsMenu.tsx");
+        /*
+         * 条目表住在 `midiSettingsMenuModel.ts`（纯函数），组件只把结果交给
+         * `AppAnchoredMenu`。门禁要问的是"条目表里有没有第二条写入口"，因此两份
+         * 一起扫 —— 拆到哪里都不该改变答案。
+         */
+        const code = midiCode("MidiSettingsMenu.tsx") + midiCode("midiSettingsMenuModel.ts");
         expect(code).not.toContain("patchMidiSettings");
         expect(code).not.toContain("setMidiEditorSettings");
         // 菜单只发两条命令：打开设置 / 恢复默认（都经对话框联合）。

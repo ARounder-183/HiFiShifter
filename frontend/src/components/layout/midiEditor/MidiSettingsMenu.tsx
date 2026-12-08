@@ -22,32 +22,9 @@
  */
 import React from "react";
 
-import { AppAnchoredMenu, type AppMenuItemSpec } from "../../../ui/Menu";
+import { AppAnchoredMenu } from "../../../ui/Menu";
 import type { MidiToolbarModel } from "./midiModelFacades";
-
-/** 齿轮右键菜单的两项（导出让门禁按结构读，而不是按文案数）。 */
-export function buildMidiSettingsMenu(toolbar: MidiToolbarModel): AppMenuItemSpec[] {
-    const { t } = toolbar;
-    return [
-        {
-            key: "settings",
-            /*
-             * 名词是"MIDI 设置"，不是"新音符默认值" —— 这一项打开的是**整个**设置
-             * 对话框（网格 / 吸附 / 显示 / 新音符默认值都在里面）。旧标签只说了其中
-             * 一节，用户点开之后看到的东西比标签承诺的多。
-             */
-            label: t("midi_settings"),
-            onSelect: () => toolbar.openDialog("settings"),
-        },
-        {
-            key: "reset",
-            label: t("midi_settings_reset"),
-            separatorBefore: true,
-            danger: true,
-            onSelect: () => toolbar.openDialog("resetSettings"),
-        },
-    ];
-}
+import { buildMidiSettingsMenu } from "./midiSettingsMenuModel";
 
 export function MidiSettingsMenu({
     toolbar,

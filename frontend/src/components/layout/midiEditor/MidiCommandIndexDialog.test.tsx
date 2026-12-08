@@ -22,13 +22,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { enUS } from "../../../i18n/en-US";
 import { I18nProvider } from "../../../i18n/I18nProvider";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
+import { MidiCommandIndexDialog } from "./MidiCommandIndexDialog";
 import {
     MIDI_COMMAND_INDEX_GROUPS,
     MIDI_COMMAND_INDEX_NO_KEYS,
-    MidiCommandIndexDialog,
     midiCommandIndexSections,
     midiCommandIndexWhere,
-} from "./MidiCommandIndexDialog";
+} from "./midiCommandIndexModel";
 import { MIDI_EDIT_COMMANDS, midiCommandLabelKey, midiCommandSpec } from "./midiCommandSpecs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

@@ -19,7 +19,7 @@ import { describe, expect, it } from "vitest";
 
 import { enUS } from "../../../i18n/en-US";
 import { midiBarSec, midiDraftLengthSec, midiNewClipDefaultLengthSec } from "./midiItemTarget";
-import { midiDefaultClipName } from "./NewMidiClipDialog";
+import { midiDefaultClipName } from "./midiClipNaming";
 
 const SOURCE = readFileSync(new URL("./NewMidiClipDialog.tsx", import.meta.url), "utf8");
 

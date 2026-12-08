@@ -12,7 +12,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { zhCN } from "../../../i18n/zh-CN";
-import { buildMidiSettingsMenu } from "./MidiSettingsMenu";
+import { buildMidiSettingsMenu } from "./midiSettingsMenuModel";
 import type { MidiToolbarModel } from "./midiModelFacades";
 
 function toolbar(): MidiToolbarModel {

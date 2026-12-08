@@ -1327,6 +1327,7 @@ export function useMidiEditorLaneGestures(
             }
         },
         [
+            baseNotes,
             canWrite,
             clearLanePointSelection,
             commitOps,
@@ -1341,6 +1342,7 @@ export function useMidiEditorLaneGestures(
             readPlayheadSourceSec,
             readSelectedPointIndex,
             rememberLanePoint,
+            selectionRef,
         ],
     );
 
