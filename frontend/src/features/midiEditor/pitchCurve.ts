@@ -31,6 +31,7 @@
  */
 
 import { modEuclid, resolveClipContentDurationSec } from "../../utils/loopRender";
+import { resolveClipConsumption } from "../timeline/clipConsumption";
 import { projectCurveToClip } from "./midiCurveDomain";
 import { withStage } from "../../services/mainThreadBeacon";
 
@@ -125,21 +126,32 @@ export function resolveLoopCycleDescriptor(args: {
     sourceEndSec: number;
 }): LoopCycleDescriptor | null {
     if (!args.loopEnabled) return null;
-    const mediaDur = args.contentDurationSec ?? 0;
-    const windowSpan = Math.abs(Number(args.sourceEndSec ?? 0) - Number(args.sourceStartSec ?? 0));
-    const cycleSec = mediaDur > 1e-9 ? mediaDur : windowSpan;
-    if (!Number.isFinite(cycleSec) || cycleSec <= 1e-9) return null;
-    const srcStart = Number(args.sourceStartSec ?? 0);
-    const srcEnd = Number(args.sourceEndSec ?? 0);
+    /*
+     * 周期与锚点只有一份实现（`features/timeline/clipConsumption`）。这里不推导，
+     * 只把"这一份 take 怎么被消费"的结论翻译成曲线要的形状 —— 曲线、波形、卷帘
+     * 与引擎因此不可能各说一个周期。
+     */
+    const consumption = resolveClipConsumption({
+        startSec: 0,
+        lengthSec: 0,
+        sourceStartSec: args.sourceStartSec,
+        sourceEndSec: args.sourceEndSec,
+        playbackRate: 1,
+        reversed: false,
+        loopEnabled: true,
+        loopPeriodSec: null,
+        contentLengthSec: args.contentDurationSec,
+    });
+    if (!(consumption.cycleSec > 1e-9)) return null;
     return {
-        cycleSec,
-        fwdAnchorSec: srcStart,
+        cycleSec: consumption.cycleSec,
+        fwdAnchorSec: consumption.forwardAnchorSec,
         // 与后端 place_note_occurrence_in_loop / trim_and_resample_midi 同约定：
         // 倒放锚点只 clamp 到媒体时长上界、**不做 max(0)** —— 负 source_end
         // （slip/左延伸可达）由消费端的 modEuclid（floor_mod）统一环绕；
         // 此处若钳到 0 会让曲线/标记与音频出现恒定相位差。
-        revAnchorEndSec: mediaDur > 1e-9 ? Math.min(srcEnd, mediaDur) : srcEnd,
-        cycleFromMedia: mediaDur > 1e-9,
+        revAnchorEndSec: consumption.reverseAnchorSec,
+        cycleFromMedia: consumption.cycleFromContent,
     };
 }
 

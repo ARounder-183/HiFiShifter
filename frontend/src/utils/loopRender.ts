@@ -24,6 +24,9 @@
  * `midiPitchCurve.ts`，那一份已随该分支的组件一并删除。
  */
 
+import { resolveClipConsumption } from "../features/timeline/clipConsumption";
+import { floorMod } from "./floorMod";
+
 /**
  * floor_mod（欧几里得模）：结果始终落在 [0, n)。
  *
@@ -32,8 +35,7 @@
  * 实际播放错位。
  */
 export function modEuclid(a: number, n: number): number {
-    if (!(n > 0)) return a;
-    return ((a % n) + n) % n;
+    return floorMod(a, n);
 }
 
 /**
@@ -81,21 +83,25 @@ export function resolvePlaybackWindowSec(clip: {
     lengthSec: number;
     sourceEndSec: number;
 }): { winStartSec: number; winEndSec: number } {
-    const rate =
-        Number.isFinite(clip.playbackRate) && clip.playbackRate > 1e-6 ? clip.playbackRate : 1;
-    const span = Math.max(0, Number(clip.lengthSec) || 0) * rate;
-    if (clip.loopEnabled) {
-        return {
-            winStartSec: Number(clip.sourceStartSec) || 0,
-            winEndSec: Number(clip.sourceEndSec) || 0,
-        };
-    }
-    if (clip.reversed) {
-        const end = Number(clip.sourceEndSec) || 0;
-        return { winStartSec: end - span, winEndSec: end };
-    }
-    const start = Number(clip.sourceStartSec) || 0;
-    return { winStartSec: start, winEndSec: start + span };
+    const consumption = resolveClipConsumption({
+        startSec: 0,
+        lengthSec: clip.lengthSec,
+        sourceStartSec: clip.sourceStartSec,
+        sourceEndSec: clip.sourceEndSec,
+        playbackRate: clip.playbackRate,
+        reversed: clip.reversed,
+        loopEnabled: clip.loopEnabled,
+    });
+    /*
+     * Loop 的**存储**窗口是锚点相位，不参与"消费区间"的推导 —— 与
+     * clip_playback_window_sec 一样原样返回。其余模式的一遍跨度就是消费窗口。
+     */
+    return clip.loopEnabled
+        ? {
+              winStartSec: consumption.storedWindowStartSec,
+              winEndSec: consumption.storedWindowEndSec,
+          }
+        : { winStartSec: consumption.passStartSec, winEndSec: consumption.passEndSec };
 }
 
 /**
