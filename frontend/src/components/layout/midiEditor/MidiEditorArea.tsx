@@ -533,7 +533,12 @@ export function MidiEditorArea({
                             data-hs-scrollbar="1"
                             className="absolute top-0 z-20 w-2 cursor-default"
                             style={{
-                                bottom: 0,
+                                /*
+                                 * 让开底部那条自绘横向滚动条：两者叠在同一个角上时，
+                                 * 竖直 thumb 会盖住横向轨道的右端，而那块区域属于
+                                 * 另一个控件（点下去滚错轴）。
+                                 */
+                                bottom: PARAM_EDITOR_BOTTOM_BAR_PX,
                                 // 让开检查器：两者共用同一个宽度变量（见卷帘容器的注释）。
                                 right: "var(--midi-inspector-w, 0px)",
                             }}

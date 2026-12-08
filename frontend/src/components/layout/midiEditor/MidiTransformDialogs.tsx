@@ -94,9 +94,7 @@ function ScopeRow({ scope, text }: { scope: MidiTransformScope; text: MidiText }
     return (
         <div
             data-hs-midi-transform-scope={scope.explicit ? "selection" : "all"}
-            className={
-                scope.explicit ? "text-qt-xs text-qt-text-muted" : "text-qt-xs text-qt-warning-text"
-            }
+            className={scope.explicit ? "hs-type-caption" : "text-qt-xs text-qt-warning-text"}
         >
             {scope.explicit
                 ? text.tVars("midi_scope_selected", { n: scope.count })
@@ -228,7 +226,7 @@ export function MidiQuantizeDialog({
                  * "落在格上"的取值 —— 那时这句话是噪声，隐藏。
                  */}
                 {dialog.strength < 100 ? (
-                    <p className="text-qt-xs text-qt-text-muted" data-hs-midi-quantize-hint>
+                    <p className="hs-type-caption" data-hs-midi-quantize-hint>
                         {t("midi_quantize_strength_hint")}
                     </p>
                 ) : null}

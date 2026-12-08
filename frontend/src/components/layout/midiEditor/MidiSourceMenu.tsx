@@ -249,6 +249,7 @@ export function MidiSourceMenu({ variant }: { readonly variant: "select" | "icon
                     icon={<InputIcon />}
                     tooltip={label}
                     active={open}
+                    emphasis="accent"
                     tabIndex={-1}
                     aria-haspopup="menu"
                     aria-expanded={open}

@@ -90,6 +90,7 @@ export function PanelToolbarTextButton({
     icon,
     trailing,
     size = "sm",
+    disabled = false,
     className,
     buttonRef,
     onClick,
@@ -97,6 +98,8 @@ export function PanelToolbarTextButton({
     label: string;
     tooltip?: string;
     active?: boolean;
+    /** 真禁用（不是"看起来灰"）：点不动、键盘跳过、读屏报 disabled。 */
+    disabled?: boolean;
     /**
      * 字号档位：`sm` = 面板条默认；`micro` = 极窄的分区标签（MIDI 行栈的 56px 列）。
      *
@@ -129,15 +132,21 @@ export function PanelToolbarTextButton({
             data-tooltip={tip}
             aria-label={tip}
             aria-pressed={active}
+            aria-disabled={disabled || undefined}
+            disabled={disabled}
             onClick={onClick}
             className={
-                "flex min-w-0 items-center justify-center gap-1 rounded px-1.5 text-qt-text-muted transition-colors hover:bg-qt-hover hover:text-qt-text " +
+                "flex min-w-0 items-center justify-center gap-1 rounded px-1.5 text-qt-text-muted transition-colors hover:bg-qt-hover hover:text-qt-text disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-qt-text-muted " +
                 (className ?? "")
             }
             style={{
-                height: "var(--qt-ctl-sm)",
+                /*
+                 * 高度走**共享档位**（不是字面量）：文字按钮与图标按钮并排时，1px 的差
+                 * 会让那一排看起来是"贴上去的"。`--qt-ctl-md` 是同一套控件档位里的中档。
+                 */
+                height: "var(--qt-ctl-md)",
                 fontSize: size === "micro" ? "var(--qt-fs-micro)" : "var(--qt-fs-sm)",
-                lineHeight: "var(--qt-ctl-sm)",
+                lineHeight: "var(--qt-ctl-md)",
                 color: active ? "var(--qt-highlight)" : undefined,
                 background: active
                     ? "color-mix(in srgb, var(--qt-highlight) 16%, transparent)"

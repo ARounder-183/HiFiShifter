@@ -3539,6 +3539,34 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
  * 屏幕滚动里读完"的经验值，比当时最大的那份（2046 行）小一个数量级。
  */
 describe("门禁：面板模型的每一份都读得完", () => {
+    it("G-TYPOGRAPHY-ROLES：面板不自己拼字号 + 颜色", () => {
+        /*
+         * 旧面板用 `text-qt-xs text-qt-text-muted` 手拼出"说明文字"：字号一档、颜色一档，
+         * 两处各写一次。于是同一句话在检查器里是 12px、在对话框里是 11px，而"说明文字"
+         * 这个角色在代码里根本不存在。`hs-type-caption` 是共享的角色类（见 index.css）。
+         */
+        const files = midiProductTree().map((name) => midiSource(name));
+        expect(files.length).toBeGreaterThan(150);
+        const offenders = files.filter((code) => /text-qt-xs text-qt-text-muted/.test(code));
+        expect(offenders.length, "又手拼了字号 + 颜色").toBeLessThanOrEqual(0);
+        // 命令索引的两处标题/等宽必须走共享角色。
+        const index = midiSource("MidiCommandIndexDialog.tsx");
+        expect(index).toContain("hs-type-section");
+        expect(index).toContain("hs-type-mono");
+    });
+
+    it("G-CONTROL-TIER：文字按钮与图标按钮同一档", () => {
+        /*
+         * 图标按钮是 24px（`--qt-ctl-sm`）；文字按钮此前用同一个档位，于是"图标 + 文字"
+         * 并排时文字那枚矮一截。两者现在都读 `--qt-ctl-md`（同一套控件档位）。
+         */
+        const toolbar = source(join("components", "layout", "shared", "PanelToolbar.tsx"));
+        expect(toolbar).toContain("var(--qt-ctl-md)");
+        // 真禁用：不是"看起来灰"。
+        expect(toolbar).toContain("disabled={disabled}");
+        expect(toolbar).toContain("aria-disabled");
+    });
+
     it("G-MODEL-SIZE：两个 MIDI 目录的每个源文件都不超过 700 行", () => {
         /*
          * 【为什么从"四份装配文件"扩到"两个目录"】上一版只钉了模型的那四份，于是

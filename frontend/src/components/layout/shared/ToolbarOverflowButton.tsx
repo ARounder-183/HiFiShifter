@@ -64,6 +64,7 @@ export function ToolbarOverflowButton({
                     icon={icon ?? <DotsHorizontalIcon />}
                     tooltip={label}
                     active={open}
+                    emphasis="accent"
                     tabIndex={-1}
                     data-toolbar-control={control}
                     aria-haspopup="menu"

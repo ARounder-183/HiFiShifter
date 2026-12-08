@@ -38,9 +38,7 @@ function ScopeRow({ scope, text }: { scope: MidiTransformScope; text: MidiText }
     return (
         <div
             data-hs-midi-transform-scope={scope.explicit ? "selection" : "all"}
-            className={
-                scope.explicit ? "text-qt-xs text-qt-text-muted" : "text-qt-xs text-qt-warning-text"
-            }
+            className={scope.explicit ? "hs-type-caption" : "text-qt-xs text-qt-warning-text"}
         >
             {scope.explicit
                 ? text.tVars("midi_scope_selected", { n: scope.count })

@@ -81,9 +81,7 @@ export function MidiCommandIndexDialog({ labels, onClose, t }: MidiCommandIndexD
                         data-hs-midi-command-index-group={section.group}
                         aria-label={section.label}
                     >
-                        <div className="text-qt-micro font-medium uppercase tracking-wide text-qt-text-muted">
-                            {section.label}
-                        </div>
+                        <div className="hs-type-section">{section.label}</div>
                         {section.rows.map((row) => (
                             <div
                                 key={row.command}
@@ -93,10 +91,10 @@ export function MidiCommandIndexDialog({ labels, onClose, t }: MidiCommandIndexD
                             >
                                 <span className="truncate">{row.label}</span>
                                 <span className="flex shrink-0 items-baseline gap-3">
-                                    <span className="font-mono text-qt-text-muted tabular-nums">
+                                    <span className="hs-type-mono text-qt-text-muted tabular-nums">
                                         {row.keys ?? MIDI_COMMAND_INDEX_NO_KEYS}
                                     </span>
-                                    <span className="w-16 text-right text-qt-micro text-qt-text-muted">
+                                    <span className="w-16 text-right hs-type-caption">
                                         {row.whereLabel}
                                     </span>
                                 </span>
@@ -104,9 +102,7 @@ export function MidiCommandIndexDialog({ labels, onClose, t }: MidiCommandIndexD
                         ))}
                     </section>
                 ))}
-                <div className="mt-1 text-qt-micro text-qt-text-muted">
-                    {t("midi_command_index_hint")}
-                </div>
+                <div className="mt-1 hs-type-caption">{t("midi_command_index_hint")}</div>
             </div>
         </AppDialog>
     );

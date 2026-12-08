@@ -194,7 +194,7 @@ export function MidiSettingsDialog({
                      */}
                     {snapModifierLabel ? (
                         <p
-                            className="text-qt-xs text-qt-text-muted"
+                            className="hs-type-caption"
                             data-hs-midi-snap-modifier-hint={snapModifierLabel}
                         >
                             {tVars("midi_settings_snap_modifier", { key: snapModifierLabel })}

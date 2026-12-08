@@ -82,7 +82,7 @@ export function MidiChordDialog({
                     </AppField>
                 </AppFormSection>
             </AppForm>
-            <p className="mt-2 text-qt-xs text-qt-text-muted" data-hs-midi-chord-summary>
+            <p className="mt-2 hs-type-caption" data-hs-midi-chord-summary>
                 {empty
                     ? t("midi_chord_need_selection")
                     : nothingFits

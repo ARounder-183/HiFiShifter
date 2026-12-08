@@ -64,7 +64,7 @@ export function MidiEventListDialog({
             actions={[{ id: "close", label: t("close"), onClick: onClose }]}
         >
             {rows.length === 0 ? (
-                <div className="text-qt-xs text-qt-text-muted">{t("midi_event_list_empty")}</div>
+                <div className="hs-type-caption">{t("midi_event_list_empty")}</div>
             ) : (
                 /* 【不要自己滚】滚动由 `AppDialog` 的 body 承担（见 Dialog.tsx 的
                    bodyLayout 契约）—— 这里再开一个会让两层滚动条叠在一起。 */

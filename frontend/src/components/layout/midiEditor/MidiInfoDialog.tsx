@@ -140,7 +140,7 @@ export function MidiInfoDialog({
             actions={[{ id: "close", label: t("close"), onClick: onClose }]}
         >
             {!data ? (
-                <div className="text-qt-xs text-qt-text-muted">{t("midi_info_empty")}</div>
+                <div className="hs-type-caption">{t("midi_info_empty")}</div>
             ) : (
                 <div className="flex flex-col gap-2 text-qt-xs">
                     <div className="grid grid-cols-2 gap-x-3 gap-y-1">

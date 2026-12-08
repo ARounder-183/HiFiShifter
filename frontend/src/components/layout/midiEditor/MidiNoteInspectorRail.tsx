@@ -78,7 +78,7 @@ function allEqual(values: readonly number[] | readonly boolean[]): boolean {
 function MixedMark({ show }: { show: boolean }) {
     if (!show) return null;
     return (
-        <span aria-hidden className="text-qt-xs text-qt-text-muted" data-hs-midi-inspector-mixed>
+        <span aria-hidden className="hs-type-caption" data-hs-midi-inspector-mixed>
             —
         </span>
     );
@@ -206,7 +206,7 @@ export function MidiNoteInspectorRail({ roll }: { roll: MidiRollModel }) {
              */}
             <div className="hs-scroll-gutter-flush min-h-0 flex-1 overflow-y-auto px-3 py-2">
                 {!draft ? (
-                    <div className="text-qt-xs text-qt-text-muted">{t("midi_inspector_empty")}</div>
+                    <div className="hs-type-caption">{t("midi_inspector_empty")}</div>
                 ) : (
                     <AppForm>
                         <AppField label={t("midi_inspector_note")}>
@@ -225,7 +225,7 @@ export function MidiNoteInspectorRail({ roll }: { roll: MidiRollModel }) {
                                 disabled={multi}
                                 onCommit={(value) => update({ startSec: value })}
                             />
-                            <div className="text-qt-xs text-qt-text-muted">
+                            <div className="hs-type-caption">
                                 {roll.readoutPosition(draft.startSec)}
                             </div>
                         </AppField>
@@ -236,7 +236,7 @@ export function MidiNoteInspectorRail({ roll }: { roll: MidiRollModel }) {
                                 disabled={multi}
                                 onCommit={(value) => update({ endSec: value })}
                             />
-                            <div className="text-qt-xs text-qt-text-muted">
+                            <div className="hs-type-caption">
                                 {roll.readoutPosition(draft.endSec)}
                             </div>
                         </AppField>
@@ -258,7 +258,7 @@ export function MidiNoteInspectorRail({ roll }: { roll: MidiRollModel }) {
                             />
                             <MixedMark show={mixedRelease} />
                             {roll.releaseVelocityRoundTrip ? null : (
-                                <div className="text-qt-xs text-qt-text-muted">
+                                <div className="hs-type-caption">
                                     {t("midi_inspector_release_velocity_hint")}
                                 </div>
                             )}
