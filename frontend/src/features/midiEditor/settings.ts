@@ -139,18 +139,25 @@ export interface MidiEditorSettings {
      */
     showNoteLength: boolean;
     /**
-     * 试听通道掩码（16 位，1 = 试听该通道）。
+     * 上一次用过的**试听掩码**（16 位）：工具条通道按钮左键的"全开 ↔ 回到上次"记忆位。
      *
-     * 【为什么持久化】通道过滤在 DAW 里是"临时独听某条通道"，最高频的动作是
-     * "全开 ↔ 回到我上次那组"。工具条按钮的左键就做这件事，因此上一次的掩码必须记得住。
+     * 【它不是"试听通道"本身】试听通道住在快照的 `preview.channels`（后端持久化、
+     * 与时间轴播放共用）。这个字段只记住"我上一次把过滤关掉时是哪几路"，让左键
+     * 一次点击就能回到那组。
+     *
+     * 改名前它叫 `channelMask`，注释写的是"试听通道掩码（1 = 试听该通道）" —— 一个
+     * 不存在的语义：试听控制器根本不看通道（`audition.start(pitch, 100, null)`）。
+     *
+     * 【为什么与 `visibleChannels` 是两个字段】后者回答"我想**看**哪几路"。把"我不想听
+     * 弦乐"静默升级成"我看不见弦乐"是一次语义升级 —— 用户会以为音符丢了。
      */
-    channelMask: number;
+    lastAudibleChannels: number;
     /**
      * **可见**通道掩码（16 位，1 = 画出来 / 可选）。
      *
-     * 【为什么与 `channelMask` 是两个字段】后者回答"我想听哪几路"，它回答"我想看
-     * 哪几路"。把"我不想听弦乐"静默升级成"我看不见弦乐"是一次语义升级 —— 用户会
-     * 以为音符丢了。两个开关、两个字段，但共用同一个 16 位矩阵。
+     * 【为什么与 `lastAudibleChannels` 是两个字段】后者是"上一次那组试听掩码"的
+     * 记忆位，它回答"我想**看**哪几路"。把"我不想听弦乐"静默升级成"我看不见弦乐"
+     * 是一次语义升级 —— 用户会以为音符丢了。两个开关、两个字段，但共用同一个 16 位矩阵。
      *
      * 【隐藏即不参与】被隐藏的音符不画、不参与框选与全选 —— 否则用户会"看不见地"
      * 改到它们。这是"隐藏"与"静音"的分界：静音仍然可见、可编辑，只是不发声。
@@ -231,7 +238,7 @@ export const DEFAULT_MIDI_EDITOR_SETTINGS: MidiEditorSettings = {
     highlightTakeDiff: false,
     noteColorMode: "channel",
     showNoteLength: true,
-    channelMask: 0xffff,
+    lastAudibleChannels: 0xffff,
     visibleChannels: 0xffff,
     previewFollowsChannelFilter: true,
     snapTargets: DEFAULT_MIDI_SNAP_TARGETS,
@@ -311,7 +318,7 @@ export function normalizeMidiEditorSettings(
         highlightTakeDiff: bool(input.highlightTakeDiff, base.highlightTakeDiff),
         noteColorMode: normalizeNoteColorMode(input.noteColorMode ?? base.noteColorMode),
         showNoteLength: bool(input.showNoteLength, base.showNoteLength),
-        channelMask: clampMask(input.channelMask, base.channelMask),
+        lastAudibleChannels: clampMask(input.lastAudibleChannels, base.lastAudibleChannels),
         visibleChannels: clampMask(input.visibleChannels, base.visibleChannels),
         previewFollowsChannelFilter: bool(
             input.previewFollowsChannelFilter,

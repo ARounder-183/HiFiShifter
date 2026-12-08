@@ -60,6 +60,36 @@ describe("normalizeMidiEditorSettings", () => {
  * 只说"恢复所有 MIDI 设置"。行栈是**工作区**，不是**偏好**：它没有"默认值"可言，
  * 而且删改它在行头菜单里是一条一行、可撤销的。
  */
+/*
+ * 字段名必须与它的**消费者**一致（I131）。
+ *
+ * 【这条修的是什么】`channelMask` 的注释写的是"**试听**通道掩码（1 = 试听该通道）"，
+ * 而全仓只有一处读它：`toggleChannelFilter` 把它当作"上一次的试听掩码"记忆位。
+ * 试听控制器根本不看通道（`audition.start(pitch, 100, null)`）。
+ *
+ * 一个"注释说 A、代码做 B"的字段比没有这个字段更糟：下一个人会照着注释去写一个
+ * 消费者，然后发现同一个数被两处按两种语义解释。
+ */
+describe("设置字段的真实性", () => {
+    it("记住的试听掩码叫 lastAudibleChannels（不叫 channelMask）", () => {
+        expect(Object.keys(DEFAULT_MIDI_EDITOR_SETTINGS)).toContain("lastAudibleChannels");
+        expect(Object.keys(DEFAULT_MIDI_EDITOR_SETTINGS)).not.toContain("channelMask");
+    });
+
+    it("从磁盘读的也是同一个字段名", () => {
+        // 走真实的读盘路径（`readMidiEditorSettings` 收的是 `unknown`）。
+        expect(readMidiEditorSettings({ lastAudibleChannels: 0b101 }).lastAudibleChannels).toBe(
+            0b101,
+        );
+        // 夹进 16 位。
+        expect(readMidiEditorSettings({ lastAudibleChannels: 0x1ffff }).lastAudibleChannels).toBe(
+            0xffff,
+        );
+        // 旧字段名不再被读（改名的意义就在这里：一个名字对应一个语义）。
+        expect(readMidiEditorSettings({ channelMask: 0b101 }).lastAudibleChannels).toBe(0xffff);
+    });
+});
+
 describe("midiSettingsDefaultsForReset", () => {
     const cc11Lane = {
         id: "lane-cc11",

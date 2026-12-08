@@ -1105,11 +1105,11 @@ export function toggleChannelFilter(ctx: MidiCommandContext) {
     const current = (previewDraft ?? snapshotRef.current?.data.preview)?.channels ?? 0xffff;
     if (current !== 0xffff) {
         // 关掉过滤：记住这一组，下次左键直接回到它。
-        patchMidiSettings(ctx, { channelMask: current & 0xffff });
+        patchMidiSettings(ctx, { lastAudibleChannels: current & 0xffff });
         patchPreview(ctx, { channels: 0xffff });
         return;
     }
-    const remembered = midiSettings.channelMask & 0xffff;
+    const remembered = midiSettings.lastAudibleChannels & 0xffff;
     if (remembered !== 0xffff && remembered !== 0) {
         patchPreview(ctx, { channels: remembered });
         return;
