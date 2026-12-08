@@ -2799,7 +2799,7 @@ export const jaJP = {
     midi_shortcuts_empty: "このエディターにはまだショートカットがありません",
     midi_shortcuts_hint: "「設定 › ショートカット」で変更できます。",
     midi_settings_reset: "既定の設定に戻す",
-    midi_settings_reset_confirm: "すべての MIDI 設定を既定値に戻しますか？",
+    midi_settings_reset_confirm: "グリッド・スナップ・新規ノートの既定値と表示設定を既定に戻します（レーンは保持）。",
     midi_settings_section_notes: "新しいノート",
     midi_settings_section_grid: "グリッドとスナップ",
     midi_settings_channel_badge: "ノートにチャンネル番号を表示",

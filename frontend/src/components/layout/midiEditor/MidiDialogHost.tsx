@@ -13,7 +13,7 @@
  * 会在类型上暴露。
  */
 import {
-    DEFAULT_MIDI_EDITOR_SETTINGS,
+    midiSettingsDefaultsForReset,
     type MidiEditorSettings,
 } from "../../../features/midiEditor/settings";
 import type { MidiPreviewSettings, MidiTakeSnapshot } from "../../../features/midiEditor/types";
@@ -168,7 +168,13 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
         case "resetSettings":
             return (
                 <MidiResetSettingsDialog
-                    onConfirm={() => props.patchSettings({ ...DEFAULT_MIDI_EDITOR_SETTINGS })}
+                    /*
+                     * 只恢复**偏好**，不动行栈（见 `midiSettingsDefaultsForReset`）：
+                     * 行栈是工作区，删改它在行头菜单里、一条一行、可撤销。
+                     */
+                    onConfirm={() =>
+                        props.patchSettings(midiSettingsDefaultsForReset(props.settings))
+                    }
                     onClose={close}
                     t={t}
                     tVars={tVars}

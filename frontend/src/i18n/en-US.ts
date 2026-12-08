@@ -2791,7 +2791,7 @@ export const enUS = {
     midi_shortcuts_empty: "No shortcuts are bound in this editor",
     midi_shortcuts_hint: "Change them in Settings > Keybindings.",
     midi_settings_reset: "Restore default settings",
-    midi_settings_reset_confirm: "Restore all MIDI settings to their defaults?",
+    midi_settings_reset_confirm: "Restore grid, snap, new-note defaults and display preferences? Lanes are kept.",
     midi_settings_section_notes: "New notes",
     midi_settings_section_grid: "Grid and snap",
     midi_settings_channel_badge: "Show channel number on notes",

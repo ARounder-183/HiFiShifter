@@ -2764,7 +2764,7 @@ export const koKR = {
     midi_shortcuts_empty: "이 편집기에 바인딩된 단축키가 없습니다",
     midi_shortcuts_hint: "설정 › 단축키에서 변경할 수 있습니다.",
     midi_settings_reset: "기본 설정으로 복원",
-    midi_settings_reset_confirm: "모든 MIDI 설정을 기본값으로 복원할까요?",
+    midi_settings_reset_confirm: "그리드, 스냅, 새 노트 기본값과 표시 설정을 기본값으로 복원합니다(레인은 유지).",
     midi_settings_section_notes: "새 노트",
     midi_settings_section_grid: "그리드 및 스냅",
     midi_settings_channel_badge: "노트에 채널 번호 표시",

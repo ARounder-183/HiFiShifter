@@ -237,6 +237,26 @@ export const DEFAULT_MIDI_EDITOR_SETTINGS: MidiEditorSettings = {
     snapTargets: DEFAULT_MIDI_SNAP_TARGETS,
 };
 
+/**
+ * 「恢复默认设置」的作用范围：**设置片里的字段**，不含行栈。
+ *
+ * 【为什么不含行栈】行栈是用户一条一条搭出来的布局（源 + 通道 + 高度），它是
+ * **工作区**而不是**偏好** —— 它没有"出厂值"可言。把它一起重置等于用一次点击丢掉
+ * 一个布局，而设置对话框里根本没有"行栈"这一节，用户没有任何地方可以预期这件事。
+ * 行栈的删改在行头菜单里，一条一行，可撤销。
+ *
+ * 【为什么是一个函数而不是 `{...DEFAULT}`】"哪些字段算设置、哪些算工作区"是一条
+ * 需要写下来的判据。散在调用点的展开表达式里，下一个人加字段时不会知道这里还有个
+ * 例外清单；写成一个函数之后，它就是唯一的那份清单。
+ */
+export function midiSettingsDefaultsForReset(current: MidiEditorSettings): MidiEditorSettings {
+    return {
+        ...DEFAULT_MIDI_EDITOR_SETTINGS,
+        lanes: current.lanes,
+        laneVisible: current.laneVisible,
+    };
+}
+
 /** 合法的网格划分（与 session 同一份词表，避免两处枚举漂移）。 */
 export function isGridSize(value: unknown): value is GridSize {
     return typeof value === "string" && VALID_GRID_SIZES.has(value as GridSize);

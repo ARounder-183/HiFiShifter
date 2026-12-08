@@ -11,6 +11,7 @@
  */
 import { describe, expect, it, vi } from "vitest";
 
+import { zhCN } from "../../../i18n/zh-CN";
 import { buildMidiSettingsMenu } from "./MidiSettingsMenu";
 import type { MidiToolbarModel } from "./midiModelFacades";
 
@@ -34,6 +35,15 @@ describe("齿轮右键菜单", () => {
         for (const key of ["swing", "color-mode", "note-length", "follow-grid"]) {
             expect(keys).not.toContain(key);
         }
+    });
+
+    it("确认文案说清楚**恢复哪些节**（行栈不在其中）", () => {
+        /*
+         * 旧文案是"确定把所有 MIDI 设置恢复为默认值？"—— 而它当时真的会连行栈一起
+         * 抹掉。文案与作用范围必须说同一件事：行栈是**工作区**，不是偏好。
+         */
+        expect(zhCN.midi_settings_reset_confirm).toMatch(/网格|音符|通道/);
+        expect(zhCN.midi_settings_reset_confirm).toContain("控制器行");
     });
 
     it("两项都走 openDialog（不在菜单里直接改设置）", () => {

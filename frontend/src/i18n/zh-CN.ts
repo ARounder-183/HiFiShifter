@@ -2693,7 +2693,7 @@ export const zhCN = {
     midi_shortcuts_empty: "这个编辑器还没有绑定快捷键",
     midi_shortcuts_hint: "在「设置 › 快捷键」里修改。",
     midi_settings_reset: "恢复默认设置",
-    midi_settings_reset_confirm: "确定把所有 MIDI 设置恢复为默认值？",
+    midi_settings_reset_confirm: "恢复网格、吸附、新音符默认值与显示偏好（不含控制器行）？",
     midi_settings_section_notes: "新音符",
     midi_settings_section_grid: "网格与吸附",
     midi_settings_channel_badge: "在音符上显示通道号",

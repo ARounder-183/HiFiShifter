@@ -2697,7 +2697,7 @@ export const zhTW = {
     midi_shortcuts_empty: "這個編輯器還沒有綁定快速鍵",
     midi_shortcuts_hint: "在「設定 › 快速鍵」裡修改。",
     midi_settings_reset: "恢復預設設定",
-    midi_settings_reset_confirm: "確定把所有 MIDI 設定恢復為預設值？",
+    midi_settings_reset_confirm: "恢復格線、吸附、新音符預設值與顯示偏好（不含控制器列）？",
     midi_settings_section_notes: "新音符",
     midi_settings_section_grid: "網格與吸附",
     midi_settings_channel_badge: "在音符上顯示通道號",
