@@ -70,7 +70,9 @@ import type { MidiLaneMenuContext, MidiLaneMenuState } from "./useMidiEditorMenu
 import type { MidiLaneMenuSurface } from "./midiMenuModel";
 import { latchSnap } from "./midiSnapLatch";
 import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
-import { indicesOfHandles, type MidiNoteHandle } from "./midiNoteIdentity";
+import { handleAt, indicesOfHandles, type MidiNoteHandle } from "./midiNoteIdentity";
+import { buildOpsForNextNotes } from "./midiEditorState";
+import { velocityKeyEdit, withVelocity } from "./midiVelocityKeyMap";
 import { resolveMidiSelectionModifiers } from "./midiSelection";
 import type { MidiInteractionScope } from "./midiInteractionScope";
 import { xToSec, type MidiViewport } from "./midiViewport";
@@ -1119,17 +1121,67 @@ export function useMidiEditorLaneGestures(
      */
     const onLaneKeyDown = React.useCallback(
         (spec: MidiLaneSpec, event: React.KeyboardEvent<HTMLCanvasElement>) => {
-            if (spec.source.kind === "velocity") return;
             if (!canWrite || laneReadonlyFor(spec)) return;
+            const handled = () => {
+                event.preventDefault();
+                event.stopPropagation();
+            };
+            /*
+             * 力度行：与控制器行**同一份契约**（I126）。
+             *
+             * 【为什么它此前没有这一段】它只能鼠标。同一个行栈里，控制器行可 Tab、
+             * 可 ←→↑↓ / Home / End / Enter，力度行 —— 最常用的那一条 —— 键盘用户
+             * 连焦点都进不来。映射表本身是纯函数（见 `midiVelocityKeyMap`）。
+             */
+            if (spec.source.kind === "velocity") {
+                const edit = velocityKeyEdit(
+                    event.key,
+                    // 细调修饰键与控制器行的"±10"是**同一个绑定**：同一条行栈里
+                    // 同一个语义不能有两个键。
+                    isModifierActive(kbRangeSelect, event),
+                );
+                if (edit == null) return;
+                const base = baseNotes();
+                const indices = indicesOfHandles(base, selectionRef.current);
+                // 没有选中时什么都不做，但也不吃按键（那一下属于别处）。
+                if (indices.length === 0) return;
+                handled();
+                if (edit.kind === "dialog") {
+                    /*
+                     * 预填值 = 选中音符里**最大**的那一个，与聚合柱显示的数同一个
+                     * （见 `velocityBarValue`）：用户看到最高的那根柱，对话框里就是它。
+                     */
+                    let value = 0;
+                    for (const index of indices) {
+                        const note = base[index];
+                        if (note && note.velocity > value) value = note.velocity;
+                    }
+                    openVelocityFixedDialog(value);
+                    return;
+                }
+                const wanted = new Set(indices);
+                const next = base.map((note, index) =>
+                    wanted.has(index)
+                        ? withVelocity(
+                              note,
+                              edit.kind === "delta" ? note.velocity + edit.amount : edit.value,
+                          )
+                        : note,
+                );
+                const keep = new Set<MidiNoteHandle>();
+                for (const index of indices) {
+                    const handle = handleAt(next, index);
+                    if (handle) keep.add(handle);
+                }
+                void commitOps(buildOpsForNextNotes(base, next), keep);
+                return;
+            }
+            // 走到这里只剩下控制器源（力度已在上面 return）—— 类型收窄即证明。
             const source: MidiExpressionSource = spec.source;
             const events = expressionEventsRef.current;
             const selectedIndex = readSelectedPointIndex(spec);
             const selectedEvent = selectedIndex == null ? undefined : events[selectedIndex];
             const selectedValue = selectedEvent ? laneEventValue(selectedEvent) : null;
-            const handled = () => {
-                event.preventDefault();
-                event.stopPropagation();
-            };
             /** 选中点的身份跟着一次纯时间 / 纯值的改动走。 */
             const retarget = (patch: { timeSec?: number; value?: number }) => {
                 const record = pointSelectionRef.current;
@@ -1275,6 +1327,7 @@ export function useMidiEditorLaneGestures(
             kbRangeSelect,
             laneReadonlyFor,
             maxTimeSec,
+            openVelocityFixedDialog,
             snapEnabled,
             readPlayheadSourceSec,
             readSelectedPointIndex,

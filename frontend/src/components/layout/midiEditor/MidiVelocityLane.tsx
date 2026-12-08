@@ -45,6 +45,8 @@ export function MidiVelocityLane({
     onPointerLeave,
     onDoubleClick,
     onContextMenu,
+    onKeyDown,
+    ariaLabel,
 }: {
     /** 与卷帘同一份刻度（见 midiLaneChrome.drawLaneGrid）。 */
     ticks: readonly TimelineTick[];
@@ -78,6 +80,16 @@ export function MidiVelocityLane({
     onDoubleClick?: (event: React.MouseEvent<HTMLCanvasElement>) => void;
     /** 右键：打开项目自己的菜单（不拦会落到 WebView 的默认菜单上）。 */
     onContextMenu?: (event: React.MouseEvent<HTMLCanvasElement>) => void;
+    /**
+     * 键盘路径（与控制器行**同一份契约**，见 I126）。
+     *
+     * 【为什么必须补齐】同一个行栈里，控制器行可 Tab、可 ←→↑↓ / Home / End / Enter，
+     * 而力度行 —— 最常用的那一条 —— 只能用鼠标。它在视觉上完全是一块可编辑的表面，
+     * 键盘用户却连焦点都进不来（实测 `tabIndex = -1`、`role` 与 `aria-label` 皆空）。
+     */
+    onKeyDown?: (event: React.KeyboardEvent<HTMLCanvasElement>) => void;
+    /** 无障碍名称（"力度行"之类）。只读时也要给：它仍然是一个可读的表面。 */
+    ariaLabel?: string;
 }) {
     const paint = React.useCallback(
         (frame: CanvasFrame) => {
@@ -164,11 +176,21 @@ export function MidiVelocityLane({
     const { canvasRef } = useCanvasLayer({ data: null, paint, subscribe: subscribePaint });
 
     return (
+        /*
+         * 与 `MidiExpressionLane` 逐条同构：只读时 `tabIndex = -1`（没有可做的事，
+         * 不该占 Tab 序）、不接 `onKeyDown`（不能让它抢走全局快捷键），但**保留**
+         * `aria-label` 与 `aria-readonly` —— 只读 = 不能改，不是不能看。
+         */
         <canvas
             ref={canvasRef}
             data-hs-midi-velocity-lane
             className="absolute inset-0 h-full w-full"
             style={{ touchAction: "none" }}
+            tabIndex={readOnly ? -1 : 0}
+            role="application"
+            aria-label={ariaLabel}
+            aria-readonly={readOnly || undefined}
+            onKeyDown={readOnly ? undefined : onKeyDown}
             onPointerDown={readOnly ? undefined : onPointerDown}
             onPointerMove={onPointerMove}
             onPointerLeave={onPointerLeave}

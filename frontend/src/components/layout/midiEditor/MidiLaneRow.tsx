@@ -149,6 +149,13 @@ export function MidiLaneRow({
                             onPointerLeave={() => lanes.onLanePointerLeave(spec)}
                             onDoubleClick={(event) => lanes.onLaneDoubleClick(spec, event)}
                             onContextMenu={(event) => lanes.onLaneContextMenu(spec, event)}
+                            /*
+                             * 键盘路径：与控制器行**同一份契约**（I126）。
+                             * 两条行栈的 a11y 属性必须成对出现 —— 只有一条可 Tab
+                             * 的行栈，等于"这个面板有一半能用键盘"。
+                             */
+                            onKeyDown={(event) => lanes.onLaneKeyDown(spec, event)}
+                            ariaLabel={lanes.t("midi_lane_editor")}
                         />
                     ) : (
                         <MidiExpressionLane

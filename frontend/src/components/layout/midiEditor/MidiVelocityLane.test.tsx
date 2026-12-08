@@ -146,7 +146,10 @@ async function mountLane(
     notes: readonly MidiNote[],
     options: {
         readonly onDoubleClick?: (event: React.MouseEvent<HTMLCanvasElement>) => void;
+        readonly onKeyDown?: (event: React.KeyboardEvent<HTMLCanvasElement>) => void;
         readonly selected?: ReadonlySet<number>;
+        readonly readOnly?: boolean;
+        readonly ariaLabel?: string;
     } = {},
 ): Promise<FillCall[]> {
     stubCanvasRect();
@@ -165,6 +168,9 @@ async function mountLane(
                 onPointerMove={() => undefined}
                 onPointerLeave={() => undefined}
                 onDoubleClick={options.onDoubleClick}
+                onKeyDown={options.onKeyDown}
+                readOnly={options.readOnly}
+                ariaLabel={options.ariaLabel}
             />,
         );
     });
@@ -229,6 +235,50 @@ describe("MidiVelocityLane", () => {
      * 这条门禁只回答另一个问题：画布上的 dblclick 有没有被组件吃掉。吃掉的表现是
      * 双击毫无反应 —— 而"毫无反应"在截图里看不出来，只能靠事件计数。
      */
+    /*
+     * ★ 力度行是**一等编辑表面**（I126）。
+     *
+     * 【这条缺陷长什么样】同一个行栈里，控制器行可 Tab 进来、Delete / ←→ / ↑↓ /
+     * Home / End / Enter 都能用；力度行（最常用的那一条）只能鼠标。实测它的画布
+     * `tabIndex = -1`、`role` 与 `aria-label` 皆空 —— 键盘用户到不了这一行。
+     */
+    it("可写时是可聚焦、可编辑的表面", async () => {
+        await mountLane(CHORD, { ariaLabel: "Velocity lane" });
+        const canvas = document.querySelector<HTMLCanvasElement>("[data-hs-midi-velocity-lane]");
+        expect(canvas).not.toBeNull();
+        expect(canvas!.tabIndex).toBe(0);
+        expect(canvas!.getAttribute("role")).toBe("application");
+        expect(canvas!.getAttribute("aria-label")).toBe("Velocity lane");
+        expect(canvas!.getAttribute("aria-readonly")).toBeNull();
+    });
+
+    it("只读时 tabIndex = -1 且 aria-readonly（不能改，但仍然是可读的表面）", async () => {
+        await mountLane(CHORD, { ariaLabel: "Velocity lane", readOnly: true });
+        const canvas = document.querySelector<HTMLCanvasElement>("[data-hs-midi-velocity-lane]")!;
+        expect(canvas.tabIndex).toBe(-1);
+        expect(canvas.getAttribute("aria-readonly")).toBe("true");
+    });
+
+    it("按键转发给 onKeyDown（键盘路径真的接在这一行上）", async () => {
+        const seen: string[] = [];
+        await mountLane(CHORD, { onKeyDown: (event) => seen.push(event.key) });
+        const canvas = document.querySelector<HTMLCanvasElement>("[data-hs-midi-velocity-lane]")!;
+        await act(async () => {
+            canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+        });
+        expect(seen).toEqual(["ArrowUp"]);
+    });
+
+    it("只读时不接按键（没有可做的事，不该抢全局快捷键）", async () => {
+        const seen: string[] = [];
+        await mountLane(CHORD, { onKeyDown: (event) => seen.push(event.key), readOnly: true });
+        const canvas = document.querySelector<HTMLCanvasElement>("[data-hs-midi-velocity-lane]")!;
+        await act(async () => {
+            canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+        });
+        expect(seen).toEqual([]);
+    });
+
     it("双击画布会转发给 onDoubleClick（而不是被组件吞掉）", async () => {
         const seen: number[] = [];
         await mountLane(CHORD, { onDoubleClick: () => seen.push(1) });
