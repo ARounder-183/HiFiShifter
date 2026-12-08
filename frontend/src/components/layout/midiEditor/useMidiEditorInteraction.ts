@@ -63,8 +63,8 @@ export interface MidiEditorInteractionArgs {
     readonly viewportRef: { current: MidiEditorViewportApi };
     readonly commands: ReturnType<typeof useMidiCommands>;
     readonly menuApi: ReturnType<typeof useMidiEditorMenu>;
-    /** 双击力度柱：带着**这一次**的值打开（见 `openVelocityFixedDialog`）。 */
-    readonly openVelocityFixedDialog: (value: number) => void;
+    /** 双击力度柱：带着**这一次**的值打开（见 `openVelocityDialog`）。 */
+    readonly openVelocityDialog: (value: number) => void;
     readonly startAudition: ReturnType<typeof useMidiAudition>["startAudition"];
     readonly stopAudition: ReturnType<typeof useMidiAudition>["stopAudition"];
     readonly auditionDrawNote: ReturnType<typeof useMidiAudition>["auditionDrawNote"];
@@ -104,7 +104,7 @@ function useMidiEditorInteraction(args: MidiEditorInteractionArgs) {
         bindingKey,
         canWrite,
         readout,
-        openVelocityFixedDialog,
+        openVelocityDialog,
         startAudition,
         stopAudition,
         auditionDrawNote,
@@ -366,7 +366,7 @@ function useMidiEditorInteraction(args: MidiEditorInteractionArgs) {
         expressionEventsRef,
         laneReadonlyFor,
         expressionEditChannelFor,
-        openVelocityFixedDialog,
+        openVelocityDialog,
         seekToSource,
         readPlayheadSourceSec: readPlayheadSourceSecForZoom,
         resetKey: bindingKey,

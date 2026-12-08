@@ -194,7 +194,7 @@ export interface MidiEditorLaneGesturesArgs {
      * （见 `planVelocityBarEdit` 的 `keepSelection`），再开对话框。反过来让对话框
      * 自己去找柱子，它就得知道视口、命中容差与柱几何 —— 那是手势层的知识。
      */
-    readonly openVelocityFixedDialog: (value: number) => void;
+    readonly openVelocityDialog: (value: number) => void;
 }
 
 /** 草稿带着 laneId：只有正在拖的那一行读它。 */
@@ -231,7 +231,7 @@ export function useMidiEditorLaneGestures(
         laneMenuRef,
         laneReadonlyFor,
         maxTimeSec,
-        openVelocityFixedDialog,
+        openVelocityDialog,
         readPlayheadSourceSec,
         readViewport,
         readout,
@@ -946,7 +946,7 @@ export function useMidiEditorLaneGestures(
                 if (!plan) return;
                 // 双击选区之外的柱 = "我要改的是这一根"；选区内的柱保留整段选区。
                 if (!plan.keepSelection) selectAgainst(base, plan.indices, false);
-                openVelocityFixedDialog(plan.value);
+                openVelocityDialog(plan.value);
                 return;
             }
             const source: MidiExpressionSource = spec.source;
@@ -1014,7 +1014,7 @@ export function useMidiEditorLaneGestures(
             kbNoSnap,
             laneReadonlyFor,
             maxTimeSec,
-            openVelocityFixedDialog,
+            openVelocityDialog,
             readViewport,
             selectAgainst,
             selectionRef,
@@ -1164,7 +1164,7 @@ export function useMidiEditorLaneGestures(
                         const note = base[index];
                         if (note && note.velocity > value) value = note.velocity;
                     }
-                    openVelocityFixedDialog(value);
+                    openVelocityDialog(value);
                     return;
                 }
                 const wanted = new Set(indices);
@@ -1337,7 +1337,7 @@ export function useMidiEditorLaneGestures(
             kbRangeSelect,
             laneReadonlyFor,
             maxTimeSec,
-            openVelocityFixedDialog,
+            openVelocityDialog,
             snapEnabled,
             readPlayheadSourceSec,
             readSelectedPointIndex,

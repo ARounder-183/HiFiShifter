@@ -46,10 +46,26 @@ export function useMidiDialogs(bindingKey: string): MidiDialogsApi {
         setCurrent((previous) => (previous.kind === "none" ? previous : NO_DIALOG));
     }, [bindingKey]);
 
-    const open = React.useCallback((kind: MidiDialogKind) => {
-        const remembered = memoryRef.current[kind];
-        setCurrent(remembered ?? defaultMidiDialog(kind));
-    }, []);
+    /**
+     * 打开一个 kind，可带**这一次**的预设字段。
+     *
+     * 【为什么合并成一条】"从哪条命令进来"决定的是**方式**（赋值 / 缩放 / 渐变），
+     * 而"用户上次调到多少"是**参数**。两条入口各写一份，就会出现"从缩放进来
+     * 看到的是赋值上一次的值"。这里先取记忆、再叠预设，两件事各归各的。
+     */
+    const open = React.useCallback(
+        <T extends MidiDialogKind>(kind: T, preset?: Partial<Extract<MidiDialog, { kind: T }>>) => {
+            const remembered = memoryRef.current[kind];
+            const next = (remembered ?? defaultMidiDialog(kind)) as MidiDialog as Extract<
+                MidiDialog,
+                { kind: T }
+            >;
+            const merged = (preset ? { ...next, ...preset } : next) as MidiDialog;
+            if (merged.kind !== "none") memoryRef.current[merged.kind] = merged;
+            setCurrent(merged);
+        },
+        [],
+    );
 
     const patch = React.useCallback((next: MidiDialog) => {
         if (next.kind !== "none") memoryRef.current[next.kind] = next;

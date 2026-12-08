@@ -34,14 +34,12 @@ import { MidiCommandIndexDialog } from "./MidiCommandIndexDialog";
 import { MidiEventListDialog } from "./MidiEventListDialog";
 import { MidiChordDialog } from "./MidiChordDialog";
 import { MidiTimeStretchDialog } from "./MidiTimeStretchDialog";
-import { MidiVelocityRampDialog, MidiVelocityScaleDialog } from "./MidiVelocityDialogs";
+import { MidiVelocityDialog } from "./MidiVelocityDialog";
 import {
     MidiHumanizeDialog,
     MidiLegatoDialog,
     MidiQuantizeDialog,
     MidiTransposeDialog,
-    MidiQuantizeToScaleDialog,
-    MidiVelocityFixedDialog,
     type MidiTransformContext,
 } from "./MidiTransformDialogs";
 import { NewMidiClipDialog } from "./NewMidiClipDialog";
@@ -199,15 +197,6 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
                 />
             );
         }
-        case "quantizeToScale":
-            return (
-                <MidiQuantizeToScaleDialog
-                    dialog={dialog}
-                    ctx={props.transform}
-                    onPatch={dialogs.patch}
-                    onClose={close}
-                />
-            );
         case "pitchSource":
             return (
                 <MidiPitchSourceDialog
@@ -308,27 +297,9 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
                     onClose={close}
                 />
             );
-        case "velocityFixed":
+        case "velocity":
             return (
-                <MidiVelocityFixedDialog
-                    dialog={dialog}
-                    ctx={props.transform}
-                    onPatch={dialogs.patch}
-                    onClose={close}
-                />
-            );
-        case "velocityScale":
-            return (
-                <MidiVelocityScaleDialog
-                    dialog={dialog}
-                    ctx={props.transform}
-                    onPatch={dialogs.patch}
-                    onClose={close}
-                />
-            );
-        case "velocityRamp":
-            return (
-                <MidiVelocityRampDialog
+                <MidiVelocityDialog
                     dialog={dialog}
                     ctx={props.transform}
                     onPatch={dialogs.patch}

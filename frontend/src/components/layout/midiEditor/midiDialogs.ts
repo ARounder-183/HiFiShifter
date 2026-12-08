@@ -25,8 +25,26 @@ import type { GridSize } from "../../../features/session/sessionTypes";
 import type { MidiVelocityCurve } from "./midiVelocityRamp";
 import type { ChordPresetId } from "../../../features/midiEditor/chordStamp";
 
-/** 量化的作用点。 */
-export type MidiQuantizeTarget = "start" | "end" | "both";
+/** 量化**动哪一条边**（只对网格量化有意义）。 */
+export type MidiQuantizeEdge = "start" | "end" | "both";
+
+/**
+ * 量化**量化的是什么**。
+ *
+ * 【为什么是一个字段而不是两个 kind】网格量化改**位置**、音阶量化改**音高**，两者
+ * 共享"强度"这一个参数、共享同一条撤销步、共享同一份记忆。分成两个 kind 时，
+ * 用户在两者之间切一次就要重调一遍强度 —— 而它们问的是同一件事："改多少"。
+ */
+export type MidiQuantizeKind = "grid" | "scale";
+
+/**
+ * 力度编辑的三种方式。
+ *
+ * 【为什么合成一支】赋值 / 缩放 / 渐变是同一个量（力度）的三种写法，参数表也互相
+ * 包含（单值 / 百分比 / 起止值）。三个对话框意味着三份校验、三份记忆、三次
+ * "为什么这里没有曲率"。合成之后**切换方式不丢参数**：调好的起止值还在。
+ */
+export type MidiVelocityMode = "set" | "scale" | "ramp";
 
 /** 连奏的三种收尾方式。 */
 export type MidiLegatoMode = "next" | "overlap" | "fixed";
@@ -50,8 +68,13 @@ export type MidiDialog =
     | { readonly kind: "info" }
     | {
           readonly kind: "quantize";
-          readonly target: MidiQuantizeTarget;
+          /** 量化到什么：`grid` 改位置，`scale` 改音高。 */
+          readonly target: MidiQuantizeKind;
+          /** `grid` 时量哪一条边（`scale` 时无意义，但仍然保留 —— 切回去不丢值）。 */
+          readonly edge: MidiQuantizeEdge;
           readonly strength: number;
+          /** `scale` 时 true = 总是吸到音阶；false = 只在 ±1 半音内才动。 */
+          readonly always: boolean;
       }
     | { readonly kind: "transpose"; readonly semitones: number }
     | {
@@ -68,22 +91,24 @@ export type MidiDialog =
           /** 时间抖动半径：**网格步长的百分比**（不是毫秒）。 */
           readonly timingPercent: number;
       }
-    | { readonly kind: "velocityFixed"; readonly value: number }
-    /** 按百分比缩放力度（10–200%）。 */
-    | { readonly kind: "velocityScale"; readonly percent: number }
-    /** 按时间顺序线性渐变（起始 / 结束力度）。 */
+    /**
+     * 力度编辑：赋值 / 缩放 / 渐变。
+     *
+     * 载荷里**保留三种方式的全部字段**（`value` / `percent` / `from` / `to` / `curve`），
+     * 于是切换方式不丢参数 —— 而"只存当前方式的字段"要靠在切换时做一次形状迁移，
+     * 那正是记忆表最容易出错的地方。
+     */
     | {
-          readonly kind: "velocityRamp";
+          readonly kind: "velocity";
+          readonly mode: MidiVelocityMode;
+          /** `set`：目标力度（0–127）。 */
+          readonly value: number;
+          /** `scale`：缩放百分比（10–200）。 */
+          readonly percent: number;
+          /** `ramp`：起始 / 结束力度与曲线。 */
           readonly from: number;
           readonly to: number;
-          /** 曲线类型（M-04：线性 / 缓入缓出 / 随机）。 */
           readonly curve: MidiVelocityCurve;
-      }
-    | {
-          readonly kind: "quantizeToScale";
-          readonly strength: number;
-          /** true = 总是吸到音阶；false = 只在 ±1 半音内才动。 */
-          readonly always: boolean;
       }
     /** 快捷键参考（F-09）：只读，没有草稿参数。 */
     | { readonly kind: "commandIndex" }
@@ -113,7 +138,7 @@ export const NO_DIALOG: MidiDialog = { kind: "none" };
 export function defaultMidiDialog(kind: MidiDialogKind): MidiDialog {
     switch (kind) {
         case "quantize":
-            return { kind: "quantize", target: "both", strength: 100 };
+            return { kind: "quantize", target: "grid", edge: "both", strength: 100, always: true };
         case "commandIndex":
             return { kind: "commandIndex" };
         case "eventList":
@@ -126,12 +151,16 @@ export function defaultMidiDialog(kind: MidiDialogKind): MidiDialog {
             return { kind: "legato", mode: "next", overlapSec: 0.01, fixedSize: "1/8" };
         case "humanize":
             return { kind: "humanize", velocityRange: 12, timingPercent: 15 };
-        case "velocityFixed":
-            return { kind: "velocityFixed", value: 100 };
-        case "velocityScale":
-            return { kind: "velocityScale", percent: 100 };
-        case "velocityRamp":
-            return { kind: "velocityRamp", from: 40, to: 110, curve: "linear" };
+        case "velocity":
+            return {
+                kind: "velocity",
+                mode: "set",
+                value: 100,
+                percent: 100,
+                from: 40,
+                to: 110,
+                curve: "linear",
+            };
         case "timeStretch":
             return { kind: "timeStretch", percent: 100, anchor: "start" };
         case "resetSettings":
@@ -148,16 +177,23 @@ export function defaultMidiDialog(kind: MidiDialogKind): MidiDialog {
             return { kind: "pitchSourceBake" };
         case "info":
             return { kind: "info" };
-        case "quantizeToScale":
-            return { kind: "quantizeToScale", strength: 100, always: true };
     }
 }
 
 export interface MidiDialogsApi {
     /** 当前打开的那一个（`none` = 全关）。 */
     readonly current: MidiDialog;
-    /** 打开一个对话框；**覆盖**当前那一个。再次打开同一个 kind 会带回上次的草稿。 */
-    readonly open: (kind: MidiDialogKind) => void;
+    /**
+     * 打开一个对话框；**覆盖**当前那一个。再次打开同一个 kind 会带回上次的草稿。
+     *
+     * `preset` 只覆盖**这一次**要预设的字段（例如"从缩放力度这条命令进来"要把
+     * `mode` 设成 `scale`），其余字段仍然来自记忆 —— 于是"上次调好的百分比"与
+     * "这次该用哪种方式"两件事各归各的，谁也不清掉谁。
+     */
+    readonly open: <T extends MidiDialogKind>(
+        kind: T,
+        preset?: Partial<Extract<MidiDialog, { kind: T }>>,
+    ) => void;
     /**
      * 带着**这一次的**载荷打开（不读记忆）。
      *

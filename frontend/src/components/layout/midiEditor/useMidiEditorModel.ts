@@ -455,7 +455,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         viewportRef,
         commands: wiring.commands,
         menuApi: wiring.menuApi,
-        openVelocityFixedDialog: wiring.openVelocityFixedDialog,
+        openVelocityDialog: wiring.openVelocityDialog,
         startAudition: layers.startAudition,
         stopAudition: layers.stopAudition,
         auditionDrawNote: layers.auditionDrawNote,

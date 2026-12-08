@@ -537,7 +537,7 @@ export const MIDI_COMMANDS = {
         surfaces: ["noteMenu"],
         visible: writeOnly,
         disabled: noSelection,
-        run: (ctx) => ctx.dialogs.open("quantize"),
+        run: (ctx) => ctx.dialogs.open("quantize", { target: "grid" }),
     },
     /*
      * 音高对齐到音阶（旧名"量化音高到音阶"）。
@@ -552,7 +552,7 @@ export const MIDI_COMMANDS = {
         submenu: "transform",
         visible: writeOnly,
         disabled: noSelection,
-        run: (ctx) => ctx.dialogs.open("quantizeToScale"),
+        run: (ctx) => ctx.dialogs.open("quantize", { target: "scale" }),
     },
     transpose: {
         group: "transform",
@@ -699,7 +699,7 @@ export const MIDI_COMMANDS = {
         submenu: "velocity",
         visible: writeOnly,
         disabled: noSelection,
-        run: (ctx) => ctx.dialogs.open("velocityFixed"),
+        run: (ctx) => ctx.dialogs.open("velocity", { mode: "set" }),
     },
     /*
      * 力度缩放 / 渐变：整批操作。
@@ -755,7 +755,7 @@ export const MIDI_COMMANDS = {
         submenu: "velocity",
         visible: writeOnly,
         disabled: noSelection,
-        run: (ctx) => ctx.dialogs.open("velocityScale"),
+        run: (ctx) => ctx.dialogs.open("velocity", { mode: "scale" }),
     },
     velocityRamp: {
         group: "value",
@@ -764,7 +764,7 @@ export const MIDI_COMMANDS = {
         submenu: "velocity",
         visible: writeOnly,
         disabled: noSelection,
-        run: (ctx) => ctx.dialogs.open("velocityRamp"),
+        run: (ctx) => ctx.dialogs.open("velocity", { mode: "ramp" }),
     },
     setChannel: {
         group: "value",

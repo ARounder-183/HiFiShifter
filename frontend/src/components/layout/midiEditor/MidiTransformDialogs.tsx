@@ -1,8 +1,12 @@
 /**
- * 五个变换对话框（量化 / 移调 / 连奏 / 人性化 / 设置力度）。
+ * 四个**变换**对话框（量化 / 移调 / 连奏 / 人性化）。
+ *
+ * 【为什么力度不在这里】赋值 / 缩放 / 渐变是同一个量的三种写法，有自己的一支
+ * （`MidiVelocityDialog`）；量化把"网格"与"音阶"两个目标合成一支 —— 它们共享
+ * 强度、共享撤销步、共享记忆。
  *
  * 【为什么合在一个文件】它们形状完全相同（AppDialog + 一到两个字段 + 确定/取消），
- * 而且都只是"读参数 → 调既有纯函数 → 提交一次"。拆成五个文件只会让 import 列表
+ * 而且都只是"读参数 → 调既有纯函数 → 提交一次"。拆成四个文件只会让 import 列表
  * 变长，读起来仍要跳五次。
  *
  * 【为什么提交前不写后端】对话框里的每次键入都只改本地草稿；确定时合成**一条**
@@ -18,7 +22,8 @@
 
 import { AppDialog } from "../../../ui/Dialog";
 import { AppField, AppForm } from "../../../ui/Field";
-import { AppNumberField, AppSelect } from "../../../ui";
+import { AppNumberField, AppSegmentedControl, AppSelect } from "../../../ui";
+import { clampNoteVelocity } from "../../../features/midiEditor/clamps";
 import type { MidiEditStep, MidiNote } from "../../../features/midiEditor/types";
 import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 import {
@@ -100,7 +105,17 @@ function ScopeRow({ scope, text }: { scope: MidiTransformScope; text: MidiText }
     );
 }
 
-/** 量化。 */
+/**
+ * 量化：**位置**（到音乐网格）或**音高**（到音阶）。
+ *
+ * 【为什么合成一支】两者问的是同一个问题："改多少"（强度）。分成两支时，用户在
+ * "网格 → 音阶"之间切一次就要重调一遍强度，而它们连撤销步都叫同一个名字
+ * （`quantize`）。合成之后切换目标不丢参数 —— 阈值与"量哪一端"各自留在载荷里。
+ *
+ * 【为什么目标的措辞是"网格 / 音阶"】"量化"在中文里天然指时间；把音高对齐硬叫成
+ * "量化"要靠用户猜（S-08）。选择器直接把两个**对象**写出来：位置对齐到网格、
+ * 音高对齐到音阶。
+ */
 export function MidiQuantizeDialog({
     dialog,
     ctx,
@@ -115,12 +130,29 @@ export function MidiQuantizeDialog({
     const { t } = ctx;
     const scope = resolveTransformScope(ctx.notes, ctx.selectedNotes);
     const apply = () => {
+        if (dialog.target === "scale") {
+            const next = quantizePitchToScale({
+                notes: ctx.notes,
+                indices: scope.indices,
+                segments: ctx.scaleSegments,
+                strength: dialog.strength / 100,
+                maxDistanceSemitones: dialog.always ? null : 1,
+            });
+            /*
+             * 一枚都没变就不提交：那会产生一个空撤销步（"按了没反应，但撤销有东西"）。
+             */
+            if (next && pitchQuantizeChanged(ctx.notes, next)) {
+                void ctx.commitNotes(next, scope.indices, "quantize");
+            }
+            onClose();
+            return;
+        }
         const next = ctx.quantizeNotesLocal({
             notes: ctx.notes,
             indices: scope.indices,
             grid: ctx.grid,
             strength: dialog.strength / 100,
-            target: dialog.target,
+            target: dialog.edge,
         });
         void ctx.commitNotes(next, scope.indices, "quantize");
         onClose();
@@ -131,7 +163,7 @@ export function MidiQuantizeDialog({
             onOpenChange={(next) => {
                 if (!next) onClose();
             }}
-            title={t("midi_quantize")}
+            title={t(dialog.target === "scale" ? "midi_align_pitch_to_scale" : "midi_quantize")}
             size="md"
             actions={[
                 { id: "cancel", label: t("cancel"), onClick: onClose },
@@ -140,21 +172,49 @@ export function MidiQuantizeDialog({
         >
             <AppForm>
                 <AppField label={t("midi_quantize_target")}>
-                    <AppSelect
+                    <AppSegmentedControl
+                        className="w-full"
+                        ariaLabel={t("midi_quantize_target")}
                         value={dialog.target}
-                        onValueChange={(value) =>
-                            onPatch({
-                                ...dialog,
-                                target: value as "start" | "end" | "both",
-                            })
-                        }
+                        onChange={(target) => onPatch({ ...dialog, target })}
                         options={[
-                            { value: "start", label: t("midi_quantize_start") },
-                            { value: "end", label: t("midi_quantize_end") },
-                            { value: "both", label: t("midi_quantize_both") },
+                            { value: "grid", label: t("midi_quantize_target_grid") },
+                            { value: "scale", label: t("midi_quantize_target_scale") },
                         ]}
                     />
                 </AppField>
+                {dialog.target === "grid" ? (
+                    <AppField label={t("midi_quantize_edge")}>
+                        <AppSelect
+                            value={dialog.edge}
+                            onValueChange={(value) =>
+                                onPatch({
+                                    ...dialog,
+                                    edge: value as "start" | "end" | "both",
+                                })
+                            }
+                            options={[
+                                { value: "start", label: t("midi_quantize_start") },
+                                { value: "end", label: t("midi_quantize_end") },
+                                { value: "both", label: t("midi_quantize_both") },
+                            ]}
+                        />
+                    </AppField>
+                ) : null}
+                {dialog.target === "scale" ? (
+                    <AppField label={t("midi_quantize_threshold")}>
+                        <AppSelect
+                            value={dialog.always ? "always" : "within1"}
+                            onValueChange={(value) =>
+                                onPatch({ ...dialog, always: value === "always" })
+                            }
+                            options={[
+                                { value: "within1", label: t("midi_quantize_threshold_1") },
+                                { value: "always", label: t("midi_quantize_threshold_always") },
+                            ]}
+                        />
+                    </AppField>
+                ) : null}
                 <AppField label={t("midi_quantize_strength")}>
                     <AppNumberField
                         value={dialog.strength}
@@ -377,7 +437,7 @@ export function MidiHumanizeDialog({
                         onCommit={(value) =>
                             onPatch({
                                 ...dialog,
-                                velocityRange: Math.max(0, Math.min(127, Math.round(value))),
+                                velocityRange: clampNoteVelocity(value),
                             })
                         }
                     />
@@ -402,135 +462,6 @@ export function MidiHumanizeDialog({
                                 timingPercent: Math.max(0, Math.min(100, value)),
                             })
                         }
-                    />
-                </AppField>
-                <ScopeRow scope={scope} text={ctx} />
-            </AppForm>
-        </AppDialog>
-    );
-}
-
-/** 设置力度（把选中音符的力度设为同一个值）。 */
-export function MidiVelocityFixedDialog({
-    dialog,
-    ctx,
-    onPatch,
-    onClose,
-}: {
-    dialog: Extract<MidiDialog, { kind: "velocityFixed" }>;
-    ctx: MidiTransformContext;
-    onPatch: (next: MidiDialog) => void;
-    onClose: () => void;
-}) {
-    const { t } = ctx;
-    const scope = resolveTransformScope(ctx.notes, ctx.selectedNotes);
-    return (
-        <AppDialog
-            open
-            onOpenChange={(next) => {
-                if (!next) onClose();
-            }}
-            title={t("midi_velocity_fixed")}
-            size="md"
-            actions={[
-                { id: "cancel", label: t("cancel"), onClick: onClose },
-                {
-                    id: "apply",
-                    label: t("ok"),
-                    intent: "primary",
-                    onClick: () => {
-                        void ctx.setVelocityFixed(dialog.value);
-                        onClose();
-                    },
-                },
-            ]}
-        >
-            <AppForm>
-                <AppField label={t("midi_inspector_velocity")}>
-                    <AppNumberField
-                        value={dialog.value}
-                        unit="integer"
-                        onCommit={(value) =>
-                            onPatch({
-                                ...dialog,
-                                value: Math.max(0, Math.min(127, Math.round(value))),
-                            })
-                        }
-                    />
-                </AppField>
-                <ScopeRow scope={scope} text={ctx} />
-            </AppForm>
-        </AppDialog>
-    );
-}
-
-/**
- * 量化到音阶（M-04）。
- *
- * 【为什么阈值只有"±1 半音"和"总是"两档】音阶量化会**改变音高**：把一段半音经过音
- * 全部吸到音阶上，听感就从"爵士"变成"儿歌"。±1 半音是"明显跑调的那些"，"总是"是
- * "我要一条纯音阶线"。中间的阈值（±2、±3）没有可解释的音乐含义，给三档只会让用户
- * 每次都要想一遍。
- */
-export function MidiQuantizeToScaleDialog({
-    dialog,
-    ctx,
-    onPatch,
-    onClose,
-}: {
-    dialog: Extract<MidiDialog, { kind: "quantizeToScale" }>;
-    ctx: MidiTransformContext;
-    onPatch: (next: MidiDialog) => void;
-    onClose: () => void;
-}) {
-    const { t } = ctx;
-    const scope = resolveTransformScope(ctx.notes, ctx.selectedNotes);
-    const apply = () => {
-        const next = quantizePitchToScale({
-            notes: ctx.notes,
-            indices: scope.indices,
-            segments: ctx.scaleSegments,
-            strength: dialog.strength / 100,
-            maxDistanceSemitones: dialog.always ? null : 1,
-        });
-        // 一枚都没变就不提交：那会产生一个空撤销步（"按了没反应，但撤销有东西"）。
-        if (next && pitchQuantizeChanged(ctx.notes, next)) {
-            // 按音阶量化也是量化：撤销列表里应当与「量化」同一类，而不是"变换"。
-            void ctx.commitNotes(next, scope.indices, "quantize");
-        }
-        onClose();
-    };
-    return (
-        <AppDialog
-            open
-            onOpenChange={(next) => {
-                if (!next) onClose();
-            }}
-            title={t("midi_quantize_to_scale")}
-            size="md"
-            actions={[
-                { id: "cancel", label: t("cancel"), onClick: onClose },
-                { id: "apply", label: t("ok"), intent: "primary", onClick: apply },
-            ]}
-        >
-            <AppForm>
-                <AppField label={t("midi_quantize_threshold")}>
-                    <AppSelect
-                        value={dialog.always ? "always" : "within1"}
-                        onValueChange={(value) =>
-                            onPatch({ ...dialog, always: value === "always" })
-                        }
-                        options={[
-                            { value: "within1", label: t("midi_quantize_threshold_1") },
-                            { value: "always", label: t("midi_quantize_threshold_always") },
-                        ]}
-                    />
-                </AppField>
-                <AppField label={t("midi_quantize_strength")}>
-                    <AppNumberField
-                        value={dialog.strength}
-                        unit="percent"
-                        onCommit={(value) => onPatch({ ...dialog, strength: value })}
                     />
                 </AppField>
                 <ScopeRow scope={scope} text={ctx} />

@@ -189,14 +189,14 @@ function useMidiEditorWiring(args: MidiEditorWiringArgs) {
     /**
      * 双击力度柱要用的"带着**这一次**的值打开"（D-15）。
      *
-     * 【为什么不是 `open`】`open("velocityFixed")` 会带回上一次的草稿值 —— 双击一根
-     * 力度是 64 的柱子，对话框却预填 100，用户一按确定就把别的值写进去。`openWith`
-     * 不读记忆，装的永远是这一根柱子的值。
+     * 【为什么带 preset】双击一根力度是 64 的柱子，对话框必须预填 64，否则用户一按
+     * 确定就把记忆里的 100 写进去。`open(kind, preset)` 的 preset 覆盖**这一次**
+     * 的那几个字段，其余仍取记忆 —— 于是"这一根的值"与"上次用的百分比"互不干扰。
      */
     const openDialogWith = dialogs.openWith;
-    const openVelocityFixedDialog = React.useCallback(
-        (value: number) => openDialogWith({ kind: "velocityFixed", value }),
-        [openDialogWith],
+    const openVelocityDialog = React.useCallback(
+        (value: number) => openDialog("velocity", { mode: "set", value }),
+        [openDialog],
     );
     /**
      * 音符检查器是**卷帘内的右轨**，不是对话框 —— 它必须与卷帘同时可见、同时可操作，
@@ -216,6 +216,11 @@ function useMidiEditorWiring(args: MidiEditorWiringArgs) {
     const quantizePreview = React.useMemo(() => {
         const dialog = dialogs.current;
         if (dialog.kind !== "quantize") return null;
+        /*
+         * 预览只对**网格**量化有意义：音阶量化改的是音高，不是落点。目标不是网格时
+         * 没有可画的东西 —— 返回 null，而不是画一条与提交结果不一致的影子。
+         */
+        if (dialog.target !== "grid") return null;
         const indices = indicesOfHandles(notes, selection);
         if (indices.length === 0) return null;
         const moves = planQuantizePreview({
@@ -223,7 +228,7 @@ function useMidiEditorWiring(args: MidiEditorWiringArgs) {
             indices,
             grid: musicalGrid,
             strength: Math.max(0, Math.min(1, dialog.strength / 100)),
-            target: dialog.target,
+            target: dialog.edge,
         });
         return moves.length > 0 ? moves : null;
     }, [dialogs, musicalGrid, notes, selection]);
@@ -569,7 +574,7 @@ function useMidiEditorWiring(args: MidiEditorWiringArgs) {
         dialogs,
         openDialog,
         openDialogWith,
-        openVelocityFixedDialog,
+        openVelocityDialog,
         inspectorOpen,
         setInspectorOpen,
         selectionChannels,

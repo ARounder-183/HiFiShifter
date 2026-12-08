@@ -819,7 +819,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             "MidiTransposeDialog",
             "MidiLegatoDialog",
             "MidiHumanizeDialog",
-            "MidiVelocityFixedDialog",
+            "MidiVelocityDialog",
             "MidiTimeStretchDialog",
             "MidiPitchSourceDialog",
             "MidiPitchSourceBakeDialog",
@@ -2098,7 +2098,7 @@ describe("I30 吸附的作用域", () => {
     it("G-UNITS-DECLARED：三个对话框里的每个数值字段都声明了单位", () => {
         for (const name of [
             "MidiTransformDialogs.tsx",
-            "MidiVelocityDialogs.tsx",
+            "MidiVelocityDialog.tsx",
             "MidiTimeStretchDialog.tsx",
         ]) {
             const code = stripSourceComments(midiSource(name));

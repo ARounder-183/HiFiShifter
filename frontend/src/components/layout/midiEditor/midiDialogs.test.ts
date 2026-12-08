@@ -19,10 +19,44 @@ const KINDS: readonly MidiDialogKind[] = [
     "transpose",
     "legato",
     "humanize",
-    "velocityFixed",
+    "velocity",
     "timeStretch",
     "resetSettings",
+    "commandIndex",
+    "eventList",
+    "chord",
+    "pitchSourceBake",
 ];
+
+/**
+ * 合并之后的两条**形状**契约：一个量只有一支对话框。
+ *
+ * 【为什么钉这个】三个力度对话框、两个量化对话框曾经各有自己的记忆表与校验。合并
+ * 的价值不在"少三个组件"，而在"切换方式不丢参数" —— 载荷里必须同时装着三种写法
+ * 的全部字段，否则切回去就空了。
+ */
+describe("一个量一支对话框", () => {
+    it("力度对话框只有一支，方式由载荷给", () => {
+        expect(defaultMidiDialog("velocity")).toEqual({
+            kind: "velocity",
+            mode: "set",
+            value: 100,
+            percent: 100,
+            from: 40,
+            to: 110,
+            curve: "linear",
+        });
+        expect(KINDS as readonly string[]).not.toContain("velocityFixed");
+        expect(KINDS as readonly string[]).not.toContain("velocityScale");
+        expect(KINDS as readonly string[]).not.toContain("velocityRamp");
+    });
+
+    it("量化对话框只有一支，目标由载荷给", () => {
+        expect(defaultMidiDialog("quantize").kind).toBe("quantize");
+        expect((defaultMidiDialog("quantize") as { target: string }).target).toBe("grid");
+        expect(KINDS as readonly string[]).not.toContain("quantizeToScale");
+    });
+});
 
 describe("defaultMidiDialog", () => {
     it("每一种 kind 都返回同名的那一支", () => {
@@ -33,7 +67,8 @@ describe("defaultMidiDialog", () => {
 
     it("草稿默认值落在合法范围", () => {
         const quantize = defaultMidiDialog("quantize") as Extract<MidiDialog, { kind: "quantize" }>;
-        expect(["start", "end", "both"]).toContain(quantize.target);
+        expect(["grid", "scale"]).toContain(quantize.target);
+        expect(["start", "end", "both"]).toContain(quantize.edge);
         expect(quantize.strength).toBeGreaterThanOrEqual(0);
         expect(quantize.strength).toBeLessThanOrEqual(100);
 
@@ -44,12 +79,11 @@ describe("defaultMidiDialog", () => {
         expect(humanize.timingPercent).toBeGreaterThanOrEqual(0);
         expect(humanize.timingPercent).toBeLessThanOrEqual(100);
 
-        const velocity = defaultMidiDialog("velocityFixed") as Extract<
-            MidiDialog,
-            { kind: "velocityFixed" }
-        >;
+        const velocity = defaultMidiDialog("velocity") as Extract<MidiDialog, { kind: "velocity" }>;
         expect(velocity.value).toBeGreaterThanOrEqual(0);
         expect(velocity.value).toBeLessThanOrEqual(127);
+        expect(velocity.percent).toBeGreaterThanOrEqual(10);
+        expect(velocity.percent).toBeLessThanOrEqual(200);
 
         const stretch = defaultMidiDialog("timeStretch") as Extract<
             MidiDialog,
