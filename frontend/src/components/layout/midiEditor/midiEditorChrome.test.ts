@@ -128,6 +128,61 @@ function midiSource(name: string): string {
 }
 
 /**
+ * 命令注册表的**全部**源文件（装配点 + `midiCommands/` 下的八个主题文件）。
+ *
+ * 【为什么门禁要一组文件而不是一个文件】注册表按主题分成八个文件之后，"某条命令
+ * 住哪一份"是随时可以变的实现细节；门禁要问的是"它还在注册表里吗"。钉死在某一个
+ * 文件名上，下一次拆分就会让门禁红 —— 而它想守的东西其实没变。
+ */
+/** 音符状态层：计划器 + 状态（两者按名字对外是一份）。 */
+function midiStateSource(): string {
+    return midiSource("midiEditorState.ts") + "\n" + midiSource("midiNotePlans.ts");
+}
+
+/** MIDI 目录（含拆分后的子目录）里的**产品**源文件，带相对路径。 */
+function midiProductTree(rel = ""): string[] {
+    const dir = join(MIDI_DIR, rel);
+    const out: string[] = [];
+    for (const entry of readdirSync(dir)) {
+        const child = rel === "" ? entry : join(rel, entry);
+        if (statSync(join(MIDI_DIR, child)).isDirectory()) {
+            out.push(...midiProductTree(child));
+            continue;
+        }
+        if (/\.(ts|tsx)$/.test(entry) && !/\.test\./.test(entry)) out.push(child);
+    }
+    return out.sort();
+}
+
+/**
+ * 命令实现的**全部**源文件（再导出的 barrel + `midiCommandActions/` 的七份）。
+ *
+ * 【为什么门禁要一组文件】实现按主题拆开之后，"某个函数住在哪一份"是随时可以变的
+ * 实现细节；门禁要问的是"它还在命令实现这一组里吗"。与 `commandRegistrySource` 同理。
+ */
+function commandActionsSource(): string {
+    const dir = join(MIDI_DIR, "midiCommandActions");
+    return [
+        midiSource("midiCommandActions.ts"),
+        ...readdirSync(dir)
+            .filter((name) => name.endsWith(".ts"))
+            .sort()
+            .map((name) => readFileSync(join(dir, name), "utf8")),
+    ].join("\n");
+}
+
+function commandRegistrySource(): string {
+    const dir = join(MIDI_DIR, "midiCommands");
+    return [
+        midiSource("midiCommandSpecs.ts"),
+        ...readdirSync(dir)
+            .filter((name) => name.endsWith(".ts"))
+            .sort()
+            .map((name) => readFileSync(join(dir, name), "utf8")),
+    ].join("\n");
+}
+
+/**
  * 剥掉注释后的源码。
  *
  * 【为什么需要】这些门禁防的是"**又写了一遍**旧实现"，而头注里往往正在解释
@@ -546,8 +601,8 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(area).not.toContain('case "ArrowLeft"');
         expect(area).not.toContain('case "ArrowRight"');
         expect(area).not.toContain('case "ArrowUp"');
-        // 无选区时的滚动必须由 nudge 命令自己做（命令声明已拆到 midiCommandSpecs）。
-        expect(midiSource("midiCommandSpecs.ts")).toContain("MIDI_ARROW_SCROLL_PX");
+        // 无选区时的滚动必须由 nudge 命令自己做（命令声明见 `midiCommands/velocity.ts`）。
+        expect(commandRegistrySource()).toContain("MIDI_ARROW_SCROLL_PX");
         expect(midiSource("midiEditorFlatModel.ts")).toContain("seekClipEdge");
     });
 
@@ -893,7 +948,27 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         const stripComments = (text: string) =>
             text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
         const specs = midiSource("midiCommandSpecs.ts");
-        expect(specs).toContain("as const satisfies Record<MidiEditCommand, MidiCommandSpec>");
+        /*
+         * 装配点只负责"齐不齐"：`satisfies Record<…>` 保证联合的每个成员都在。
+         * "有没有多余的键"由每个主题文件各自的 `Partial` 约束在**写下的那一刻**挡住
+         * （对象字面量的多余属性检查），因此两张网各管一个方向。
+         */
+        expect(specs).toContain("satisfies Record<MidiEditCommand, MidiCommandSpec>");
+        for (const group of [
+            "edit",
+            "transform",
+            "file",
+            "velocity",
+            "select",
+            "view",
+            "pitchSource",
+            "lane",
+        ]) {
+            expect(
+                midiSource(join("midiCommands", group + ".ts")),
+                group + " 的命令文件不再逐条校验键名",
+            ).toContain("as const satisfies Partial<Record<MidiEditCommand, MidiCommandSpec>>");
+        }
         // 豁免表与键位映射表由注册表生成（不是第四、第五份清单）。
         expect(specs).toContain("export const MIDI_COMMAND_ACTION_IDS");
 
@@ -907,10 +982,11 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         // 右键菜单由注册表生成：不再手写 command: "…" 清单。
         const menuModel = stripComments(midiSource("midiMenuModel.ts"));
         expect(menuModel).toContain("midiCommandSpec");
+        const menuLayout = stripComments(midiSource("midiMenuLayout.ts"));
         // 唯一允许的字面量是值域表：三条值域（通道 / 力度档 / 控制器值）各自
         // 指向一条命令，取值与标签偏移都写在表里，不在排版表里。
-        expect((menuModel.match(/command: "/g) ?? []).length).toBeLessThanOrEqual(3);
-        expect(menuModel).toContain("const VALUE_SUBMENUS");
+        expect((menuLayout.match(/command: "/g) ?? []).length).toBeLessThanOrEqual(3);
+        expect(menuLayout).toContain("VALUE_SUBMENUS");
 
         // 命令词表只有一处声明。
         for (const name of midiProductFiles()) {
@@ -1499,14 +1575,14 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
          * 两处各自拼补丁，迟早会有一处忘记走 `resolveTakeLength`。
          */
         const offenders: string[] = [];
-        for (const name of midiProductFiles()) {
+        for (const name of midiProductTree()) {
             const code = stripSourceComments(midiSource(name));
             if (!code.includes('type: "set_length"')) continue;
-            if (name !== "midiCommandActions.ts") offenders.push(name);
+            if (name !== join("midiCommandActions", "view.ts")) offenders.push(name);
         }
         expect(offenders, "内容长度只能由 commitTakeLength 写入").toEqual([]);
 
-        const commands = stripSourceComments(midiSource("midiCommandActions.ts"));
+        const commands = stripSourceComments(commandActionsSource());
         // 签名是 `async`（返回"这一改真的落库了吗"，见 takeLengthDisplay）。
         const at = commands.indexOf("export async function commitTakeLength(");
         expect(at, "找不到内容长度写入口").toBeGreaterThan(-1);
@@ -1737,12 +1813,12 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
          * 夹取只发生在漏斗里：插入走"放不下就丢"，变换走"钉进时间范围"。
          * 两条都在 `midiEditorState`，因为边界只有 [0, MIDI_TIME_MAX_SEC] 这一处。
          */
-        const state = stripSourceComments(midiSource("midiEditorState.ts"));
+        const state = stripSourceComments(midiStateSource());
         expect(state).toContain("pinNotesToTimeRange(");
         expect(state).toContain("clampNotesToTimeRange(");
         expect(state).toContain("MIDI_TIME_MAX_SEC");
         // 新建音符必须与手势预览收**同一个**边界（没有第二个参数可传）。
-        const commands = stripSourceComments(midiSource("midiCommandActions.ts"));
+        const commands = stripSourceComments(commandActionsSource());
         const createNoteAt = commands.slice(
             commands.indexOf("export function createNoteAt("),
             commands.indexOf("export function selectAdjacentNote("),
@@ -1775,7 +1851,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             );
         }
         // 三个入口收的是网格对象，不是秒数。
-        for (const name of ["midiSnapLatch.ts", "midiEditorState.ts", "midiExpressionEdit.ts"]) {
+        for (const name of ["midiSnapLatch.ts", "midiNotePlans.ts", "midiExpressionEdit.ts"]) {
             expect(stripSourceComments(midiSource(name)), name).toContain("MidiMusicalGrid");
         }
         // 编辑网格只有音乐网格；片段末端不再有第二张工程网格。
@@ -1930,7 +2006,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
     });
 
     it("G-PITCH-SOURCE-ENTRY：冷启动不是一片灰，掩码与准入同源", () => {
-        const specs = stripSourceComments(midiSource("midiCommandSpecs.ts"));
+        const specs = stripSourceComments(commandRegistrySource());
         /*
          * 取最高音 / 取最低音**没有** disabled：来源关着时点它 = 以这条规则打开来源。
          * 断言看的是条目自身的文本块 —— 整份注册表里其它条目当然有 disabled。
@@ -1945,7 +2021,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         // "仅以选中音符为来源"会改音符 ⇒ 插件里整项消失（能力不可用 ⇒ 整项消失）。
         expect(specs).toContain("state.caps.canMuteOthers");
         // 命令层不再自己扫下标：掩码只来自注入的那个数组。
-        const actions = stripSourceComments(midiSource("midiCommandActions.ts"));
+        const actions = stripSourceComments(commandActionsSource());
         expect(actions).toContain("pitchSourceChannelMask(ctx.selectionChannels)");
         expect(actions, "命令层又自己扫了一遍下标算掩码").not.toContain("notes[index]?.channel");
         // 注入的是**值**，不是读取器。
@@ -2124,7 +2200,7 @@ describe("I30 吸附的作用域", () => {
     });
 
     it("G-SELECTION-SCOPE：六条选择命令都经过作用域判据", () => {
-        const specs = stripSourceComments(midiSource("midiCommandSpecs.ts"));
+        const specs = stripSourceComments(commandRegistrySource());
         const actions = stripSourceComments(midiSource("midiCommandActions.ts"));
         // 全选 / 反选 / 按音高 / 按通道 / 按力度 / 按长度。
         for (const fn of ["selectableIndices(", "scopedSelection(", "invertScopedSelection("]) {
@@ -2994,7 +3070,7 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
          * 两份实现、两个下限：卷帘的 0 与力度行的 1。用户在力度行里把力度调到 0 是
          * 不可能的（「设为力度 0」静默变成 1），而在卷帘里可以 —— 同一个量两条规则。
          */
-        const commands = stripSourceComments(midiSource("midiCommandActions.ts"));
+        const commands = stripSourceComments(commandActionsSource());
         // 力度路径上不得再出现"下限 1"。
         expect(commands, "力度又被夹到 1 了").not.toMatch(/Math\.max\(1,\s*Math\.min\(127/);
         expect(commands, "第二份 ±力度 实现又回来了").not.toContain(
@@ -3004,7 +3080,7 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         expect(commands).toContain("export async function changeVelocity(");
         expect(commands).toContain("indices?: readonly number[]");
         // 两条菜单命令都只是"作用域 = 命中的柱"的转发。
-        const specs = stripSourceComments(midiSource("midiCommandSpecs.ts"));
+        const specs = stripSourceComments(commandRegistrySource());
         expect(specs).toContain("laneMenuBarIndices(ctx)");
         expect(specs).not.toContain("laneChangeVelocity");
     });

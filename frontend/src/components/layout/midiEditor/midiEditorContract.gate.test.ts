@@ -60,6 +60,18 @@ function midiCode(name: string): string {
     return strip(midi(name));
 }
 
+/** 命令注册表的全部源文件（装配点 + `midiCommands/` 的八个主题文件）。 */
+function commandRegistryCode(): string {
+    const dir = join(MIDI_DIR, "midiCommands");
+    return [
+        midiCode("midiCommandSpecs.ts"),
+        ...readdirSync(dir)
+            .filter((name) => name.endsWith(".ts"))
+            .sort()
+            .map((name) => strip(read(join(dir, name)))),
+    ].join("\n");
+}
+
 function rust(name: string): string {
     return strip(read(join(RUST_COMMANDS, name)));
 }
@@ -92,12 +104,9 @@ describe("门禁：相对力度", () => {
     });
 
     it("G-VELOCITY-NO-RELATIVE-FLAG：planVelocity 收的是**编辑**，不是一个 relative 布尔", () => {
-        const code = midiCode("midiEditorState.ts");
-        const plan = between(
-            code,
-            "export function planVelocity(",
-            "export function addErasedIndex(",
-        );
+        const code = midiCode("midiNotePlans.ts");
+        // `planVelocity` 是这一份文件的最后一条计划器，因此截到文件末尾。
+        const plan = code.slice(code.indexOf("export function planVelocity("));
         expect(plan).toContain("edit: VelocityEdit");
         expect(plan).not.toContain("relative:");
         // 联合只有两支：位移 / 赋值。多一支就意味着"两种语义由一个开关切换"回来了。
@@ -298,7 +307,7 @@ describe("门禁：文档宽 / 手势范围 / 控制器行 / 滚轮 / 内容长�
          * 那两条，不再是两份副本）。控制器行的空白处只回答"在这里插一个点 / 清空
          * 这条曲线"—— 音符命令出现在那里是**答非所问**。
          */
-        const specs = midiCode("midiCommandSpecs.ts");
+        const specs = commandRegistryCode();
         for (const command of ["selectAll", "invertSelection", "laneSelectChannelNotes"]) {
             const entry = between(specs, command + ": {", "},");
             expect(entry, command + " 出现在控制器行").not.toContain('"laneExprEmpty"');
