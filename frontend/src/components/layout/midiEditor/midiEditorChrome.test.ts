@@ -3422,3 +3422,26 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         expect(drag).toContain("marqueeMode");
     });
 });
+
+/*
+ * ★ 2026-12-08 的第二组：**面板模型不能再长回两千行**。
+ *
+ * 拆分本身不是目的：目的是"读一层只需要读一个文件"。这条门禁守的是那个结果 ——
+ * 任何一份重新长起来，阅读顺序就又会被淹掉一次。上限 700 是"一份文件能在一次
+ * 屏幕滚动里读完"的经验值，比当时最大的那份（2046 行）小一个数量级。
+ */
+describe("门禁：面板模型的每一份都读得完", () => {
+    it("G-MODEL-SIZE：四份装配文件各不超过 700 行", () => {
+        const sizes = MIDI_MODEL_FILES.map((name) => ({
+            name,
+            lines: midiSource(name).split("\n").length,
+        }));
+        // 扫描下界：七份都要真的读到，否则"文件改名"会让这条门禁静默变绿。
+        expect(sizes.length, "模型文件清单空了：判据失效了").toBeGreaterThanOrEqual(4);
+        for (const entry of sizes)
+            expect(entry.lines, entry.name + " 太长了").toBeLessThanOrEqual(700);
+        // 拆分之后，最大的一份必须显著小于拆分之前（2046 行）。
+        const largest = Math.max(...sizes.map((entry) => entry.lines));
+        expect(largest, "最大的一份又长回去了").toBeLessThan(900);
+    });
+});
