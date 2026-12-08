@@ -29,32 +29,24 @@ import { Flex, Box } from "@radix-ui/themes";
 import { BackgroundGrid, TimeRuler } from "../timeline";
 import { timeRulerHeightPx } from "../timeline/rulerHeight";
 import { AXIS_W, PARAM_EDITOR_BOTTOM_BAR_PX } from "../pianoRoll/constants";
-import { attachDomScrollbar, syncDomScrollbar } from "../shared/domScrollbar";
 import { useNonPassiveWheel } from "../../../utils/useNonPassiveWheel";
 import { useAppSelector } from "../../../app/hooks";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { MidiEditorKeys } from "./MidiEditorKeys";
-import { MidiEditorNotesCanvas, type MidiNotesCanvasData } from "./MidiEditorNotesCanvas";
+import { MidiEditorNotesCanvas } from "./MidiEditorNotesCanvas";
+import { useMidiNotesCanvasData } from "./useMidiNotesCanvasData";
 import { MidiMarqueeOverlay } from "./MidiMarqueeOverlay";
 import { MidiLaneStack } from "./MidiLaneStack";
 import { MidiNoteInspectorRail } from "./MidiNoteInspectorRail";
-import { midiScrollbarGeometry } from "./midiScrollbar";
-import { maxScrollLeftPx, maxScrollTopPx } from "./midiViewport";
-import {
-    MIDI_LANE_HEIGHT,
-    fitMidiLaneHeights,
-    midiLaneHeightBudget,
-    updateMidiLane,
-    type MidiLaneSpec,
-} from "../../../features/midiEditor/lanes";
+import { maxScrollLeftPx } from "./midiViewport";
+import { useMidiAreaScrollbars } from "./useMidiAreaScrollbars";
+import { useMidiLaneStackHeight } from "./useMidiLaneStackHeight";
 import { MidiPlayheadOverlay, type MidiPlayheadCanvasHandle } from "./MidiPlayheadOverlay";
 import { MidiTakeLengthHandle } from "./MidiTakeLengthHandle";
 import { MidiWindowMarks } from "./MidiWindowMarks";
 import { MidiPlayheadDriver } from "./MidiPlayheadDriver";
 import { MIDI_INSPECTOR_WIDTH_CSS } from "./midiInspector";
 import type { MidiLanesModel, MidiRollModel } from "./midiModelFacades";
-import { midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
-import { noteColorFor, noteLengthLabel } from "../../../features/midiEditor/noteColor";
 
 export function MidiEditorArea({
     roll,
@@ -80,11 +72,8 @@ export function MidiEditorArea({
         marqueeRef,
         snapGuideRef,
         readout,
-        ghostNotes,
         readPlayheadSourceSec,
-        readDisplayNotes,
         scalePitchClassesAt,
-        readSelectionPreview,
         onCanvasPointerDown,
         onCanvasPointerMove,
         onCanvasPointerLeave,
@@ -117,58 +106,13 @@ export function MidiEditorArea({
     const laneSpecs = lanes.laneSpecs;
     const areaRef = React.useRef<HTMLDivElement | null>(null);
 
-    /*
-     * 行栈的高度预算：面板高度减去 chrome，**不再扣掉一个"卷帘最小高"**。
-     *
-     * 旧实现扣 160px 留给卷帘，于是 220px 的面板只剩约 60px 给整栈控制器行：
-     * 用户想把力度行拖高，手柄却在中途停住，而屏幕上明明还有空间。那条 160px
-     * 是产品限制，不是布局事实。现在唯一的限制是面板的物理高度 —— 超过它左右
-     * 两列就会错位，那才是必须守住的。
-     */
-    const [maxStackPx, setMaxStackPx] = React.useState<number>(MIDI_LANE_HEIGHT.max);
-    const chromePx = rulerHeight + PARAM_EDITOR_BOTTOM_BAR_PX;
-    React.useEffect(() => {
-        const element = areaRef.current;
-        if (!element || typeof ResizeObserver !== "function") return;
-        const measure = () => setMaxStackPx(midiLaneHeightBudget(element.clientHeight, chromePx));
-        measure();
-        const observer = new ResizeObserver(measure);
-        observer.observe(element);
-        return () => observer.disconnect();
-    }, [chromePx]);
-
-    /**
-     * 拖动中：把预算内重新分配后的每一行高度**直接写进 DOM**。
-     *
-     * 【为什么一次写入就够】一条行带是**一个** DOM 节点（标签、值轴、绘图区都在
-     * 它里面）。旧实现里同一条行有两个兄弟子树（左列标签 + 右列画布），因此这里
-     * 要遍历两个 surface —— 一个布局事实靠"记得写两遍"来成立。
-     */
-    const writeLaneHeights = React.useCallback((next: readonly MidiLaneSpec[]) => {
-        const root = areaRef.current;
-        if (!root) return;
-        for (const lane of next) {
-            const row = root.querySelector<HTMLElement>(`[data-hs-midi-lane-row="${lane.id}"]`);
-            if (row) row.style.height = lane.heightPx + "px";
-        }
-    }, []);
-
-    /** 拖高：被拖的那一行保持，其它行按预算压缩（不拒绝这一次拖动）。 */
-    const onLiveLaneHeight = React.useCallback(
-        (id: string, heightPx: number) => {
-            const draft = updateMidiLane(laneSpecs, id, { heightPx });
-            writeLaneHeights(fitMidiLaneHeights(draft, maxStackPx, id));
-            /*
-             * 【为什么要请求一帧】行高只写进了 DOM —— React 不参与，因此**没有
-             * 任何重渲染**。而值轴刻度也是一块画布（见 `MidiLaneAxisCanvas`），它的
-             * 重绘只有一个触发点：这个内核帧。少了这一行，拖动时柱子会跟着 DOM
-             * 变形（它是 CSS 高度的画布），刻度却停在旧位置 —— 那正是用户报的
-             * "拖的时候刻度不动，松手才跳过去"。
-             */
-            viewportApi.kernel.requestFrame();
-        },
-        [laneSpecs, maxStackPx, viewportApi, writeLaneHeights],
-    );
+    const { maxStackPx, onLiveLaneHeight } = useMidiLaneStackHeight({
+        areaRef,
+        laneSpecs,
+        chromePx: rulerHeight + PARAM_EDITOR_BOTTOM_BAR_PX,
+        viewportApi,
+    });
+    useMidiAreaScrollbars(viewportApi);
 
     /*
      * 琴键列的音阶带取**视口中心**那一秒的音阶。
@@ -219,198 +163,15 @@ export function MidiEditorArea({
     const subscribeViewport = viewportApi.subscribe;
     const kernel = viewportApi.kernel;
 
-    /*
-     * 自绘滚动条：几何来自 `renderKernel/scrollbars`，行为来自 `shared/domScrollbar`。
-     *
-     * 【为什么每帧同步】滚动期间 thumb 必须跟着 live 走；用 React state 会让整块
-     * 面板每帧重渲染（工具条、菜单、对话框全在树上）。
-     */
-    React.useEffect(() => {
-        const sync = () => {
-            const frame = kernel.read();
-            const scroller = viewportApi.scrollerRef.current;
-            if (scroller) {
-                // 调试出口：**内核时钟**（不是 React 的镜像值）。
-                scroller.dataset.midiPxPerSec = String(frame.pxPerSec);
-                scroller.dataset.midiRowHeight = String(frame.rowHeightPx);
-                scroller.dataset.midiScrollLeft = String(frame.scrollLeftPx);
-                scroller.dataset.midiScrollTop = String(frame.scrollTopPx);
-                scroller.dataset.midiTopPitch = String(frame.topPitch);
-            }
-            const hTrack = viewportApi.hScrollbarTrackRef.current;
-            const vTrack = viewportApi.vScrollbarTrackRef.current;
-            const hThumb = viewportApi.hScrollbarThumbRef.current;
-            const vThumb = viewportApi.vScrollbarThumbRef.current;
-            if (hThumb) {
-                syncDomScrollbar({
-                    axis: "x",
-                    track: hTrack,
-                    thumb: hThumb,
-                    insetPx: AXIS_W,
-                    geometry: midiScrollbarGeometry(frame, "x"),
-                });
-            }
-            if (vThumb) {
-                syncDomScrollbar({
-                    axis: "y",
-                    track: vTrack,
-                    thumb: vThumb,
-                    geometry: midiScrollbarGeometry(frame, "y"),
-                });
-            }
-        };
-        sync();
-        return kernel.subscribe(sync);
-    }, [
-        kernel,
-        viewportApi.hScrollbarThumbRef,
-        viewportApi.hScrollbarTrackRef,
-        viewportApi.scrollerRef,
-        viewportApi.vScrollbarThumbRef,
-        viewportApi.vScrollbarTrackRef,
-    ]);
-
-    /*
-     * 滚动条交互：thumb 拖拽 + 轨道翻页。
-     *
-     * 旧实现只写 thumb 的 width/height/transform，从未注册 `pointerdown` ——
-     * 这就是用户报告的"滚动条拖不动"。
-     */
-    React.useEffect(() => {
-        const disposers: Array<() => void> = [];
-        const hTrack = viewportApi.hScrollbarTrackRef.current;
-        const hThumb = viewportApi.hScrollbarThumbRef.current;
-        if (hTrack && hThumb) {
-            disposers.push(
-                attachDomScrollbar({
-                    axis: "x",
-                    track: hTrack,
-                    thumb: hThumb,
-                    insetPx: AXIS_W,
-                    getGeometry: () => midiScrollbarGeometry(kernel.read(), "x"),
-                    getScroll: () => kernel.read().scrollLeftPx,
-                    getViewportSize: () => kernel.read().viewportWidthPx,
-                    /*
-                     * 水平滚动上限 = **文档宽**（不是可滚上限）。
-                     *
-                     * 手势期间可滚上限会比文档更远（见 extendContentTo）；若这里读它，
-                     * 拖拽 thumb 的换算比例会在手势中变化 —— 同一个像素位移对应不同
-                     * 的秒数，拖起来"忽快忽慢"。
-                     */
-                    getMaxScroll: () => kernel.read().documentWidthPx,
-                    setScroll: (next) =>
-                        kernel.commit({
-                            scrollLeftPx: next,
-                            scrollTopPx: kernel.read().scrollTopPx,
-                            reason: "scroll",
-                        }),
-                }),
-            );
-        }
-        const vTrack = viewportApi.vScrollbarTrackRef.current;
-        const vThumb = viewportApi.vScrollbarThumbRef.current;
-        if (vTrack && vThumb) {
-            disposers.push(
-                attachDomScrollbar({
-                    axis: "y",
-                    track: vTrack,
-                    thumb: vThumb,
-                    getGeometry: () => midiScrollbarGeometry(kernel.read(), "y"),
-                    getScroll: () => kernel.read().scrollTopPx,
-                    getViewportSize: () => kernel.read().viewportHeightPx,
-                    getMaxScroll: () => maxScrollTopPx(kernel.read()),
-                    setScroll: (next) =>
-                        kernel.commit({
-                            scrollLeftPx: kernel.read().scrollLeftPx,
-                            scrollTopPx: next,
-                            reason: "scroll",
-                        }),
-                }),
-            );
-        }
-        return () => {
-            for (const dispose of disposers) dispose();
-        };
-    }, [
-        kernel,
-        viewportApi.hScrollbarThumbRef,
-        viewportApi.hScrollbarTrackRef,
-        viewportApi.vScrollbarThumbRef,
-        viewportApi.vScrollbarTrackRef,
-    ]);
-
-    /** 通道身份色（主题相关）：画布与着色模式共用**同一个**函数。 */
-    const channelPaint = React.useCallback(
-        (channel: number) => midiChannelPaint(channel, isDark ? "dark" : "light"),
-        [isDark],
-    );
-
-    const canvasData: MidiNotesCanvasData = React.useMemo(
-        () => ({
-            // 【唯一入口】draft ?? pending.after ?? confirmed —— 见 readDisplayNotes。
-            readNotes: readDisplayNotes,
-            readSelectionPreview,
-            readSelected: roll.readSelected,
-            fontFamily,
-            ghostNotes,
-            // 【草稿优先】连点两个通道时，第二次点击必须在**同一次提交**里看到效果，
-            // 不能等一次 IPC 回读（否则第二次点击像是没反应）。
-            audibleChannels: roll.preview?.channels ?? 0xffff,
-            colors,
-            showGhosts: midiSettings.showGhosts,
-            readSnapGuide: () => snapGuideRef.current,
-            channelPaint,
-            /*
-             * 着色模式（F-06）：三种模式各自回答一个问题，判定在 `noteColorFor`。
-             * 画布只问"这一枚是什么颜色"，因此切模式不需要画布知道有几种模式。
-             */
-            noteColor: (note) =>
-                noteColorFor({
-                    mode: midiSettings.noteColorMode,
-                    note,
-                    channelPaint,
-                    theme: isDark ? "dark" : "light",
-                }),
-            /*
-             * 时值标签（F-05）：关掉时返回空串 —— 画布据此**不写**，而不是写一个
-             * 空标签占位。BPM 用编辑器自己的（take 的速度），否则时值会在导入的
-             * MIDI 上整体错一档。
-             */
-            formatNoteLength: midiSettings.showNoteLength
-                ? (lengthSec: number) => noteLengthLabel(lengthSec, timeContext.bpm)
-                : () => "",
-            quantizePreview: roll.quantizePreview,
-            takeDiff: roll.takeDiff,
-            showChannelBadge: midiSettings.showChannelBadge,
-            readHoverIndex: roll.readHoverIndex,
-            scaleSegments: roll.scaleBands,
-            readPitchSource: roll.readPitchSource,
-            visibleChannels: midiSettings.visibleChannels,
-        }),
-        [
-            colors,
-            channelPaint,
-            fontFamily,
-            midiSettings.noteColorMode,
-            midiSettings.showNoteLength,
-            timeContext.bpm,
-            ghostNotes,
-            isDark,
-            midiSettings.showChannelBadge,
-            midiSettings.showGhosts,
-            roll.quantizePreview,
-            roll.takeDiff,
-            readDisplayNotes,
-            readSelectionPreview,
-            roll.readHoverIndex,
-            roll.readSelected,
-            roll.readPitchSource,
-            midiSettings.visibleChannels,
-            roll.scaleBands,
-            snapGuideRef,
-            roll.preview?.channels,
-        ],
-    );
+    const { canvasData } = useMidiNotesCanvasData({
+        roll,
+        colors,
+        fontFamily,
+        isDark,
+        midiSettings,
+        snapGuideRef,
+        timeContext,
+    });
 
     /*
      * 滚动容器内的按键：**只有翻页与首尾**。
@@ -620,7 +381,7 @@ export function MidiEditorArea({
                             className="absolute inset-0 hide-scrollbar no-scroll-anchor overflow-scroll bg-qt-graph-bg"
                             data-hs-midi-scroller
                             // 鬼影数量：浏览器门禁据此确认"同轨道其它片段确实被画了"。
-                            data-midi-ghost-count={ghostNotes.length}
+                            data-midi-ghost-count={roll.ghostNotes.length}
                             /*
                              * 调试出口（`data-midi-px-per-sec` / `data-midi-row-height`）由
                              * 下面的内核订阅**每帧命令式写入**。

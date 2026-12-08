@@ -212,8 +212,8 @@ describe("调色板被所有表面使用", () => {
     });
 
     it("面板把主题与调色板一起注入画布", () => {
-        const area = readFileSync(join(MIDI_DIR, "MidiEditorArea.tsx"), "utf8");
-        expect(area).toContain('midiChannelPaint(channel, isDark ? "dark" : "light")');
+        const data = readFileSync(join(MIDI_DIR, "useMidiNotesCanvasData.ts"), "utf8");
+        expect(data).toContain('midiChannelPaint(channel, isDark ? "dark" : "light")');
     });
 
     it("参数编辑器的 MIDI 音符层用同一份调色板", () => {

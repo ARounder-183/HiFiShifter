@@ -57,14 +57,16 @@
 
 import React from "react";
 
-import { FRAME_PERIOD_MS, getCachedMidiCurve } from "../../../features/midiEditor/pitchCurve";
-import { planPitchLine } from "../../../features/midiEditor/pitchLinePath";
 import {
-    bakePitchBends,
-    derivePitchRow,
     pitchSourceParticipation,
     type MidiPitchParticipation,
 } from "../../../features/midiEditor/pitchRow";
+import {
+    paintGhostLayer,
+    paintPitchSourceLine,
+    paintQuantizePreview,
+    paintSnapGuide,
+} from "./midiCanvasLayers";
 import type { MidiPitchSourceOptions } from "../../../features/midiEditor/pitchSource";
 import { frontendLog } from "../../../services/frontendLog";
 import { noteName } from "../../../features/midiEditor/types";
@@ -79,7 +81,6 @@ import {
 import type { MidiSnapGuide } from "./midiSnapLatch";
 
 import { takeDiffKey } from "../../../features/midiEditor/takeDiff";
-import { deviceColumnLeftPx } from "../../../utils/devicePixelLine";
 import { deviceSpan } from "../../../utils/devicePixelRect";
 import {
     midiNoteLattice,
@@ -329,102 +330,25 @@ export function MidiEditorNotesCanvas({
 
             // ── 2. 鬼影音符 ───────────────────────────────────────────
             const diff = d.takeDiff;
-            if (d.showGhosts) {
-                ctx.globalAlpha = colors.ghostAlpha;
-                ctx.fillStyle = colors.ghostFill;
-                for (const note of d.ghostNotes) {
-                    /*
-                     * 【为什么鬼影也要过通道掩码】隐藏一个通道之后，鬼影层仍然画它 ——
-                     * 用户看到"藏起来了却还在"，而且点不到（命中判定按掩码过滤）。
-                     * 旧实现里反而只有已删除的循环重复层做了这个过滤，可见漏的不是
-                     * "一处判断"，而是"一处共享判据"。
-                     */
-                    if ((d.visibleChannels & (1 << Math.round(note.channel))) === 0) continue;
-                    const box = noteRect(view, note);
-                    if (box.left > width || box.left + box.width < 0) continue;
-                    const x = deviceSpan(box.left, box.width, dpr);
-                    const y = deviceSpan(box.top, box.height, dpr);
-                    ctx.fillRect(x.left, y.left, x.width, y.width);
-                    /*
-                     * 差异高亮（F-07）：**只有对照 take 才有的**音符描一圈边。
-                     *
-                     * 【为什么描边而不是换色】鬼影的填充已经是"参考"的灰；换色会
-                     * 让"参考"与"差异"两个语义抢同一个通道。边是叠加的、不冲突的。
-                     */
-                    if (diff !== null && diff.added.has(takeDiffKey(note))) {
-                        ctx.globalAlpha = 0.9;
-                        ctx.strokeStyle = colors.noteHoverBorder;
-                        ctx.lineWidth = 1 / dpr;
-                        ctx.strokeRect(
-                            (Math.round(x.left * dpr) + 0.5) / dpr,
-                            (Math.round(y.left * dpr) + 0.5) / dpr,
-                            Math.max(1 / dpr, x.width - 1 / dpr),
-                            Math.max(1 / dpr, y.width - 1 / dpr),
-                        );
-                        ctx.globalAlpha = colors.ghostAlpha;
-                    }
-                }
-                ctx.globalAlpha = 1;
-            }
+            paintGhostLayer(frame, view, {
+                colors,
+                showGhosts: d.showGhosts,
+                ghostNotes: d.ghostNotes,
+                visibleChannels: d.visibleChannels,
+                takeDiff: diff,
+            });
 
             /*
              * ── 3b. 派生音高线 ───────────────────────────────────────
              *
              * 画在音符**之下**：它是"这些音符派生出了什么"的答案，不是可交互对象。
-             * 越界段用 1px 虚线：那些音符在窗口外，时间轴不会装配它们 —— 与音符层
-             * 的越界斜线是同一条语义。
+             * 四步流水线住在 `midiCanvasLayers`（与音频侧同一套规则）。
              */
-            if (pitchSource !== null) {
-                /*
-                 * 四步，每一层都只有一个实现：
-                 * 显示音符 --bakePitchBends--> 已烘焙 --derivePitchRow--> 派生行
-                 *          --getCachedMidiCurve--> 帧曲线 --planPitchLine--> 折线
-                 *
-                 * 【为什么不再有"越界段虚线"】派生线的窗口语义与**装配**同一条
-                 * （内核按窗口裁剪后照常发声）。"整枚在窗口内才算数"是旧的第二套
-                 * 判定，它与装配不符 —— 少一个概念，也少一处说谎的机会。窗口之外
-                 * 的区域由 3. 消费窗口遮罩压暗，那是它本来该表达的事。
-                 */
-                const baked = bakePitchBends(
-                    d.readNotes(),
-                    pitchSource.expression,
-                    pitchSource.pitchBendRanges,
-                );
-                const row = derivePitchRow(baked, pitchSource.options);
-                if (row.length > 0) {
-                    // 卷帘画的是**源域**：帧曲线直接铺在源域秒上（不做窗口/倒放/
-                    // Loop 变换 —— 那些是片段在工程里的播放方式，不是内容）。
-                    const spanSec = Math.max(row[row.length - 1]!.endSec, 1e-3);
-                    const curve = getCachedMidiCurve(
-                        row,
-                        spanSec,
-                        0,
-                        spanSec,
-                        1,
-                        false,
-                        pitchSource.options.fillGaps,
-                        null,
-                    );
-                    const lines = planPitchLine({
-                        view,
-                        curve,
-                        curveStartSec: 0,
-                        framePeriodMs: FRAME_PERIOD_MS,
-                    });
-                    ctx.strokeStyle = colors.pitchSourceLine;
-                    ctx.lineWidth = 2;
-                    ctx.beginPath();
-                    for (const line of lines) {
-                        for (let index = 1; index < line.length; index += 1) {
-                            const previous = line[index - 1]!;
-                            const point = line[index]!;
-                            ctx.moveTo(previous.x, previous.y);
-                            ctx.lineTo(point.x, point.y);
-                        }
-                    }
-                    ctx.stroke();
-                }
-            }
+            paintPitchSourceLine(frame, view, {
+                colors,
+                notes: d.readNotes(),
+                pitchSource,
+            });
 
             // ── 4. 音符 ───────────────────────────────────────────────
             const notes = d.readNotes();
@@ -650,76 +574,12 @@ export function MidiEditorNotesCanvas({
              * ── 4b. 量化落点预览（F-02）───────────────────────────────
              *
              * 只画**会移动的那几枚**：一枚 1 物理像素的目标框 + 一条从原起点到
-             * 新起点的连线。用户看到的不是"整段变了"，而是"这三枚各自往右挪了
-             * 半格"—— 这正是按确定之前唯一需要知道的事。
-             *
-             * 【为什么不用虚线】虚线在本项目里表示"推断 / 草稿"（见 G-LINE-LANGUAGE），
-             * 而这里表达的是"将要发生的编辑"。实线 + 目标框足够，且不会与草稿边界
-             * 抢同一个视觉词。
+             * 新起点的连线（见 `midiCanvasLayers`）。
              */
-            const quantizeMoves = d.quantizePreview;
-            if (quantizeMoves !== null && quantizeMoves.length > 0) {
-                const physical = 1 / dpr;
-                ctx.globalAlpha = 0.95;
-                ctx.strokeStyle = colors.noteHoverBorder;
-                ctx.lineWidth = physical;
-                for (const move of quantizeMoves) {
-                    const target = noteRect(view, {
-                        startSec: move.startSec,
-                        endSec: move.endSec,
-                        note: move.note,
-                    });
-                    if (target.left > width || target.left + target.width < 0) continue;
-                    if (target.top > height || target.top + target.height < 0) continue;
-                    // 目标框：量化到物理像素，1 物理像素的边（与选中描边同一套算术）。
-                    const left = Math.round(target.left * dpr);
-                    const top = Math.round(target.top * dpr);
-                    const right = Math.round((target.left + target.width) * dpr);
-                    const bottom = Math.round((target.top + target.height) * dpr);
-                    ctx.strokeRect(
-                        (left + 0.5) / dpr,
-                        (top + 0.5) / dpr,
-                        Math.max(physical, (right - left - 1) / dpr),
-                        Math.max(physical, (bottom - top - 1) / dpr),
-                    );
-                    // 连线：原起点 → 新起点（在同一行的垂直中心）。
-                    const fromX = secToX(view, move.fromStartSec);
-                    const toX = secToX(view, move.startSec);
-                    if (Math.abs(toX - fromX) < physical * 2) continue;
-                    const midY = Math.round((target.top + target.height / 2) * dpr) / dpr;
-                    ctx.beginPath();
-                    ctx.moveTo(fromX, midY);
-                    ctx.lineTo(toX, midY);
-                    ctx.stroke();
-                    // 落点端一个小竖钩，标明"方向到此为止"。
-                    ctx.beginPath();
-                    ctx.moveTo(toX, midY - 2);
-                    ctx.lineTo(toX, midY + 2);
-                    ctx.stroke();
-                }
-                ctx.globalAlpha = 1;
-            }
+            paintQuantizePreview(frame, view, { colors, moves: d.quantizePreview });
 
             // ── 5. 吸附线 ─────────────────────────────────────────────
-            const guide = d.readSnapGuide();
-            if (guide) {
-                const drawGuide = (sec: number, color: string) => {
-                    // 与框选边同一条契约：1 物理像素，不落在半格上。
-                    const x = secToX(view, sec);
-                    ctx.fillStyle = color;
-                    ctx.fillRect(deviceColumnLeftPx(x, dpr, 1), 0, 1 / dpr, height);
-                    // 顶部 3px 小三角：锁定的那条更暗，实时的那条更亮。
-                    const tip = deviceColumnLeftPx(x, dpr, 1);
-                    ctx.beginPath();
-                    ctx.moveTo(tip - 3, 0);
-                    ctx.lineTo(tip + 3, 0);
-                    ctx.lineTo(tip, 4);
-                    ctx.closePath();
-                    ctx.fill();
-                };
-                if (guide.startSec != null) drawGuide(guide.startSec, colors.snapGuideLocked);
-                if (guide.endSec != null) drawGuide(guide.endSec, colors.snapGuide);
-            }
+            paintSnapGuide(frame, view, { colors, guide: d.readSnapGuide() });
 
             // 不变式断言：画布 CSS 高度必须等于绘制高度（k ≡ 1）。
             //

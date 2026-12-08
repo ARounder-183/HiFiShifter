@@ -38,7 +38,8 @@ describe("监控边界", () => {
 
     it("只有画布 / 试听控制器 / 设置对话框 / 工具条可以读掩码", () => {
         const allowed = [
-            "components/layout/midiEditor/MidiEditorArea.tsx",
+            // 画布的数据袋子（掩码 → 画布的注入点；卷帘的 DOM 结构不再读掩码）。
+            "components/layout/midiEditor/useMidiNotesCanvasData.ts",
             "components/layout/midiEditor/MidiEditorToolbar.tsx",
             "components/layout/midiEditor/MidiPreviewSettingsDialog.tsx",
             "features/midiEditor/audition.ts",

@@ -30,8 +30,7 @@
 
 import React from "react";
 
-import type { AppDispatch } from "../../../app/store";
-import { applyMidiEditPayload, fetchTimeline } from "../../../features/session/sessionSlice";
+import { applyMidiEditPayload } from "../../../features/session/sessionSlice";
 import { paramsApi, type MidiTakeInit } from "../../../services/api/params";
 import { hostMode } from "../../../services/hostCapabilities";
 import { frontendLog } from "../../../services/frontendLog";
@@ -40,200 +39,35 @@ import {
     normalizeMidiTakeSnapshot,
     toBackendNote,
     type MidiEditOp,
-    type MidiEditStep,
-    type MidiExpressionEvent,
     type MidiNote,
     type MidiPreviewSettings,
     type MidiTakeSnapshot,
 } from "../../../features/midiEditor/types";
 import { classifyMidiFailure, describeMidiFailure } from "../../../features/midiEditor/failure";
-import type { MessageKey } from "../../../i18n/messages";
 import { applyMidiOpsLocally } from "./midiEditorState";
 import { createWriteSequence, deriveStep, type MidiPendingEdit } from "./midiEditorTransaction";
 import type { MidiNoteHandle } from "./midiNoteIdentity";
-import { remapHandles } from "./midiNoteIdentity";
-import {
-    midiSessionBindingKey,
-    readMidiSession,
-    writeMidiSession,
-    type MidiEditorSessionViewport,
-} from "./midiEditorSessionCache";
+import { midiSessionBindingKey, writeMidiSession } from "./midiEditorSessionCache";
 import { classifyMidiWriteFailure, midiWriteFailureMessage } from "./writeFailure";
+import { useMidiTakeReads } from "./useMidiTakeReads";
+import type {
+    MidiCommitOptions,
+    MidiCommitToken,
+    MidiCreatedTake,
+    MidiSessionPhase,
+    MidiTakeSession,
+    MidiTakeSessionArgs,
+} from "./midiTakeSessionTypes";
 
-/** 时间轴刷新节流：一次手势的提交只需要刷一次时间轴。 */
-const TIMELINE_REFRESH_INTERVAL_MS = 250;
-
-/** 会话阶段（只影响工具条状态片，不遮挡画布）。 */
-export type MidiSessionPhase = "idle" | "opening" | "ready" | "refreshing";
-
-/** 空编辑器物化时要用到的创建参数（见 `readDraftCreation`）。 */
-export interface MidiDraftCreation {
-    readonly trackId: string | null;
-    readonly startSec: number;
-    readonly lengthSec: number;
-    readonly name: string;
-}
-
-/**
- * 刚建出来的那一条 take。
- *
- * `payload` = 这条命令带回来的**作用域**时间线载荷（只描述新片段）；
- * `null` = 宿主模式没有载荷（插件只回 id 与快照）。
- */
-export interface MidiCreatedTake {
-    readonly clipId: string;
-    readonly takeId: string;
-    readonly snapshot: MidiTakeSnapshot;
-    readonly payload: unknown;
-}
-
-/**
- * 一次提交的可选项。
- *
- * 【为什么 `step` 在这里而不是单独一个参数】提交点有二十多处，每加一个位置参数
- * 都要改全部调用方；而"这一步是什么"只与"改完之后事件表长什么样"一起出现在
- * 少数几个地方（手势与命令层）。
- */
-export interface MidiCommitOptions {
-    /** 这笔编辑之后的控制器事件表（前端形状）。 */
-    readonly afterExpression?: readonly MidiExpressionEvent[];
-    /** 这一步的种类；缺省按 op 形状推导（见 `deriveStep`）。 */
-    readonly step?: MidiEditStep;
-}
-
-/** 一次提交的令牌（序号 + 基准快照 + 这笔编辑）。 */
-export interface MidiCommitToken {
-    readonly snapshot: MidiTakeSnapshot;
-    readonly edit: MidiPendingEdit;
-    readonly writeSeq: number;
-}
-
-export interface MidiTakeSessionArgs {
-    readonly clipId: string | null;
-    readonly takeId: string;
-    readonly isMidiClip: boolean;
-    /** 绑定的稳定键（`clipId` + `takeId`），缓存与"打开一次"都以它为准。 */
-    readonly bindingKey: string;
-    readonly dispatch: AppDispatch;
-    readonly t: (key: MessageKey) => string;
-    // ── 内容层（唯一写入者是它自己，这里只借它的镜像与写入口）──
-    readonly notesRef: React.RefObject<MidiNote[]>;
-    readonly pendingRef: React.RefObject<MidiPendingEdit | null>;
-    readonly commitConfirmed: (next: MidiNote[], replacePending: MidiPendingEdit | null) => void;
-    readonly setPendingEdit: (edit: MidiPendingEdit | null) => void;
-    readonly clearTransient: () => void;
-    /**
-     * 交接层（见 `useMidiEditorContent`）：物化期间画布必须继续显示的内容。
-     *
-     * 【为什么会话层要能写它】"第一次写入"这件事只发生在 `commitOps` 里，
-     * 而 `commitOps` 住在会话层。让调用方各自立交接层，就等于 20 条写入路径
-     * 各记一次 —— 漏一条就是"画完第一枚音符它消失了"。
-     */
-    readonly setHold: (next: readonly MidiNote[] | null) => void;
-    /** 控制器事件的交接层（与音符的 hold 同寿，见 MidiEditorContent）。 */
-    readonly setHoldExpression: (next: readonly MidiExpressionEvent[] | null) => void;
-    /** 当前应当显示的事件表（一笔编辑的"改之前"）。 */
-    readonly readDisplayExpression: () => readonly MidiExpressionEvent[];
-    /** 读交接层（绑定切换时据此决定要不要清 confirmed）。 */
-    readonly readHold: () => readonly MidiNote[] | null;
-    /** 当前目标是不是草稿（空编辑器）。读取器，因为目标在本层之后才解析出来。 */
-    readonly isDraftTarget: () => boolean;
-    // ── 选区层（快照到达时要按 handle 保住选区）──
-    readonly selectionRef: React.RefObject<ReadonlySet<MidiNoteHandle>>;
-    readonly selectionIntentionalRef: React.RefObject<boolean>;
-    readonly applySelection: (next: ReadonlySet<MidiNoteHandle>, intentional: boolean) => void;
-    /** 首次打开且没有任何缓存视口时，把音高中置到这一枚。 */
-    readonly centerOnPitch: (pitch: number) => void;
-    /**
-     * 草稿物化的创建参数（空编辑器才有；返回 `null` = 这一刻不是草稿）。
-     *
-     * 【为什么是一个读取器而不是值】会话层建立在 `itemTarget` 之前（它要先提供
-     * 快照，而目标要读快照的角色）。读取器在**调用那一刻**才取值，于是"这一笔
-     * 该建在哪条轨、多长、叫什么"永远是最新的。
-     */
-    readonly readDraftCreation: () => MidiDraftCreation | null;
-    /**
-     * 把编辑器绑定到刚建出来的那条 take。
-     *
-     * 【为什么必须带 takeId】绑定键是 `clipId|takeId`，而新片段一定有 active take
-     * （后端建完就补一条）。绑成 `clipId|` 会让会话缓存键与真实绑定键错开，
-     * 于是"物化不中置音高"永远命中不了 —— 用户画完第一枚音符，视图跳一下。
-     */
-    readonly bindCreated: (next: { readonly clipId: string; readonly takeId: string }) => void;
-    /**
-     * 当前视口（种给新绑定）。
-     *
-     * 物化是**同一条 take 的诞生**，不是"打开另一个片段"：滚动与缩放一格都不该动。
-     */
-    readonly captureViewport: () => MidiEditorSessionViewport | null;
-}
-
-export interface MidiTakeSession {
-    readonly snapshot: MidiTakeSnapshot | null;
-    readonly snapshotRef: React.RefObject<MidiTakeSnapshot | null>;
-    readonly phase: MidiSessionPhase;
-    /**
-     * 首次载入中（骨架屏）。
-     *
-     * 【为什么与 `phase` 分开】"正在打开"是过程，"还没有内容"是结论 —— 卷帘的
-     * 交互门槛问的是后者：空编辑器（没有绑定）不是载入中，它**可以**直接编辑。
-     */
-    readonly loading: boolean;
-    /** 试听设置的**乐观草稿**（草稿优先，见 `preview`）。 */
-    readonly previewDraft: MidiPreviewSettings | null;
-    readonly setPreviewDraft: React.Dispatch<React.SetStateAction<MidiPreviewSettings | null>>;
-    readonly busy: boolean;
-    readonly error: string;
-    readonly errorDetail: string;
-    readonly notice: string;
-    readonly setError: React.Dispatch<React.SetStateAction<string>>;
-    /** 写一条错误（**已本地化**的文案 + 可选原文）。 */
-    showError(text: string, detail?: string): void;
-    /** 分类一次后端失败并上屏。 */
-    reportFailure(cause: unknown): void;
-    /** 一条 2.4s 的提示（冲突重同步 / 片段外提示）。 */
-    showNotice(text: string): void;
-    /** 应用一份快照（打开 / 静默刷新 / 写回包共用）。 */
-    applySnapshot(
-        next: MidiTakeSnapshot,
-        options?: {
-            keepSelection?: boolean;
-            keepKeys?: ReadonlySet<MidiNoteHandle> | null;
-            keepPending?: boolean;
-        },
-    ): void;
-    /** 重读快照（open / silent refresh 共用）。 */
-    refreshTake(options?: { silent?: boolean; centerOnFirstOpen?: boolean }): Promise<void>;
-    /** 建立一笔 pending（**同步**，不 await）。 */
-    beginCommit(
-        ops: MidiEditOp[],
-        keepKeys?: ReadonlySet<MidiNoteHandle> | null,
-        options?: MidiCommitOptions,
-    ): MidiCommitToken | null;
-    /** 发出 IPC 并按序号采纳回包。 */
-    flushCommit(token: MidiCommitToken, attempt?: number): Promise<boolean>;
-    /**
-     * 一次手势的提交：`beginCommit` + `flushCommit`。
-     *
-     * `options.afterExpression` 是**这笔编辑之后**的控制器事件表（前端形状）。
-     * 控制器手势与控制器命令都传它：松手到回包之间画布必须画新的那一份，
-     * 否则 CC 点会先消失、过一会儿再出现。
-     */
-    commitOps(
-        ops: MidiEditOp[],
-        keepKeys?: ReadonlySet<MidiNoteHandle> | null,
-        options?: MidiCommitOptions,
-    ): Promise<boolean>;
-    /** 节流后的时间轴刷新。 */
-    refreshTimeline(): void;
-    /**
-     * 作废所有在途写（撤销 / 换绑定 / 宿主改了内容）。
-     *
-     * 【为什么必须由会话层提供】序号是私有的；让调用方去碰 `writeSeqRef` 就等于
-     * 让"谁能改 confirmed"重新变成一个开放问题。
-     */
-    invalidateWrites(): void;
-}
+export type {
+    MidiCommitOptions,
+    MidiCommitToken,
+    MidiCreatedTake,
+    MidiDraftCreation,
+    MidiSessionPhase,
+    MidiTakeSession,
+    MidiTakeSessionArgs,
+} from "./midiTakeSessionTypes";
 
 /**
  * 草稿第一笔写入里的控制器内容。
@@ -328,7 +162,6 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
     const inFlightRef = React.useRef(false);
     const deferredRefreshRef = React.useRef(false);
     const noticeTimerRef = React.useRef<number | null>(null);
-    const lastTimelineRefreshRef = React.useRef(0);
 
     const rememberEcho = React.useCallback((hash: string | null | undefined) => {
         if (!hash) return;
@@ -382,72 +215,6 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
     }, []);
 
     /**
-     * 应用一份快照。
-     *
-     * `keepKeys` 优先（提交后"保持选区"），否则按 `keepSelection` 决定是否沿用当前
-     * 选区。两者都按 **handle（值键 + 同值序号）** 映射：被撤销删掉的音符自然掉出选区，
-     * 而不会把选区指到别的音符上。
-     */
-    const applySnapshot = React.useCallback(
-        (
-            next: MidiTakeSnapshot,
-            options: {
-                keepSelection?: boolean;
-                keepKeys?: ReadonlySet<MidiNoteHandle> | null;
-                /**
-                 * 保留在途 pending（重读期间的正常情形）。
-                 *
-                 * 【为什么不能一律清掉】重读可能由宿主 hash 变化触发，而此刻用户刚
-                 * 松手的一笔写还在途中。清掉 pending 会让画布回退到 confirmed ——
-                 * 那正是"松手后闪回"的另一条路径。只有"重读到的内容与 pending 的
-                 * 基准哈希不同"才该丢弃它（见 refreshTake）。
-                 */
-                keepPending?: boolean;
-                /**
-                 * 这份快照**属于哪条 take**（缺省 = 此刻绑定的那一条）。
-                 *
-                 * 【为什么需要】物化时"快照属于新 take"与"编辑器还绑在旧（空）绑定上"
-                 * 是同一瞬间的两件事。按绑定键写缓存会把这份快照写进空键
-                 * （`writeMidiSession("")` 直接返回 null），下一次打开同一条 take 又要
-                 * 重新读一遍。快照必须写到"它属于哪条 take"的键上。
-                 */
-                sessionKey?: string;
-            } = {},
-        ) => {
-            snapshotRef.current = next;
-            setSnapshot(next);
-            const nextNotes = next.data.notes;
-            const keepSource =
-                options.keepKeys != null
-                    ? options.keepKeys
-                    : options.keepSelection
-                      ? selectionRef.current
-                      : null;
-            const kept = keepSource
-                ? remapHandles(nextNotes, keepSource)
-                : new Set<MidiNoteHandle>();
-            clearTransient();
-            commitConfirmed(nextNotes, options.keepPending ? pendingRef.current : null);
-            applySelection(kept, selectionIntentionalRef.current);
-            // 快照到达 = 服务端已确认，试听草稿使命结束。
-            setPreviewDraft(null);
-            writeMidiSession(options.sessionKey ?? bindingKey, {
-                snapshot: next,
-                lastContentHash: next.contentHash,
-            });
-        },
-        [
-            applySelection,
-            bindingKey,
-            clearTransient,
-            commitConfirmed,
-            pendingRef,
-            selectionIntentionalRef,
-            selectionRef,
-        ],
-    );
-
-    /**
      * 重读快照（open / silent refresh 共用）。
      *
      * 【为什么不比较 hash】宿主 undo 之后 MIDI take 的 content hash 可能还是旧值 /
@@ -455,195 +222,6 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
      * 调用方按**原因**决定要不要读（historyRevision / 宿主事件 / 显式重载），
      * 这里只负责读一次、并丢弃过期响应。
      */
-    const refreshTake = React.useCallback(
-        async (options: { silent?: boolean; centerOnFirstOpen?: boolean } = {}) => {
-            /*
-             * 【在途写期间不读】读与写重叠时，"读到的"可能是写之前的内容，
-             * 随后又被写回包覆盖 —— 那是纯竞态。延后到写结束（finally 里再跑）。
-             */
-            if (inFlightRef.current) {
-                deferredRefreshRef.current = true;
-                return;
-            }
-            if (!clipId || !isMidiClip) {
-                // 空绑定也必须推进两个序号：否则上一个 clip 的在途读/写仍会被
-                // 当成"最新"，把已卸载绑定的音符写回画布。
-                requestSeqRef.current += 1;
-                writeSeqRef.current.invalidate();
-                snapshotRef.current = null;
-                commitConfirmed([], null);
-                applySelection(new Set(), false);
-                setSnapshot(null);
-                setPreviewDraft(null);
-                setPendingEdit(null);
-                setBusy(false);
-                setPhase("idle");
-                return;
-            }
-            const requestBinding = bindingKey;
-            const requestId = requestSeqRef.current + 1;
-            requestSeqRef.current = requestId;
-            const currentSnapshot = snapshotRef.current;
-            const hadSnapshot =
-                currentSnapshot?.clipId === clipId &&
-                (currentSnapshot?.takeId ?? "") === (takeId ?? "");
-            setPhase(hadSnapshot || options.silent ? "refreshing" : "opening");
-            if (!options.silent) showError("");
-            try {
-                const result = await paramsApi.getMidiTake(clipId, takeId || null);
-                if (requestSeqRef.current !== requestId || bindingKeyRef.current !== requestBinding)
-                    return;
-                if (!result.ok || !result.snapshot) {
-                    reportFailure(result.error ?? "midi_take_unavailable");
-                    if (!hadSnapshot) {
-                        snapshotRef.current = null;
-                        setSnapshot(null);
-                        commitConfirmed([], null);
-                    }
-                    return;
-                }
-                const normalized = normalizeMidiTakeSnapshot(result.snapshot);
-                const inFlight = pendingRef.current;
-                const echo = writeEchoRef.current.has(normalized.contentHash);
-                const baseMatches =
-                    inFlight != null && inFlight.baseHash === normalized.contentHash;
-                const keepPending = inFlight != null && baseMatches && !echo;
-                if (echo) {
-                    // 读回来的正好是我们刚写的那一份：静默采纳，不提示。
-                    setPendingEdit(null);
-                } else if (inFlight && !baseMatches) {
-                    /*
-                     * 真冲突（用户确实在 REAPER 里同时改了）：丢掉这笔 pending，
-                     * 只给一条 2.4s 的 notice —— 不再有常驻错误片。
-                     */
-                    writeSeqRef.current.invalidate();
-                    setPendingEdit(null);
-                    showNotice(t("midi_notice_resynced"));
-                }
-                applySnapshot(normalized, { keepSelection: hadSnapshot, keepPending });
-                if (!hadSnapshot && options.centerOnFirstOpen) {
-                    // 初始视图：只有**没有任何缓存视口**且首次打开时才中置音高。
-                    // 之后任何刷新 / 撤销都不得重置滚动位置（旧实现每次重载都中置）。
-                    if (!hadCachedViewportAtBindRef.current) {
-                        const pitches = normalized.data.notes.map((note) => Math.round(note.note));
-                        const center =
-                            pitches.length === 0
-                                ? 60
-                                : [...pitches].sort((a, b) => a - b)[
-                                      Math.floor(pitches.length / 2)
-                                  ]!;
-                        centerOnPitch(center);
-                    }
-                }
-            } catch (cause) {
-                if (requestSeqRef.current !== requestId || bindingKeyRef.current !== requestBinding)
-                    return;
-                reportFailure(cause);
-            } finally {
-                if (requestSeqRef.current === requestId && bindingKeyRef.current === requestBinding)
-                    setPhase("ready");
-            }
-        },
-        [
-            applySelection,
-            applySnapshot,
-            bindingKey,
-            centerOnPitch,
-            clipId,
-            commitConfirmed,
-            isMidiClip,
-            pendingRef,
-            reportFailure,
-            setPendingEdit,
-            showError,
-            showNotice,
-            t,
-            takeId,
-        ],
-    );
-    // 旧闭包（在途写收尾）必须调用**当前绑定**的 refreshTake，而不是自己捕获的那份。
-    refreshTakeRef.current = refreshTake;
-
-    /*
-     * 绑定：**打开一次**。
-     *
-     * 缓存命中时先恢复快照 / 选区 / 视口（零等待），再在后台校验一次；
-     * 未命中才走真正的"打开"。绑定切走时把当前视口回写缓存（见模型的节流 effect）。
-     */
-    const openBindingRef = React.useRef<string | null>(null);
-    /**
-     * **绑定那一刻**缓存里有没有视口。
-     *
-     * 【为什么必须在这一刻抓，而不是等快照回来再问一次】视口的会话回写是节流的，
-     * 而面板挂载后的第一次尺寸提交就会写一条缓存 —— 它通常**早于**快照回来。
-     * 快照到达时再问一次"有没有缓存视口"，答案永远是"有"，于是首次打开从不中置
-     * 音高：用户看到的是一块没有任何音符的空卷帘（音符全在可视音域之外），而
-     * 力度行里明明有柱子。
-     */
-    const hadCachedViewportAtBindRef = React.useRef(false);
-    React.useEffect(() => {
-        if (openBindingRef.current === bindingKey) return;
-        openBindingRef.current = bindingKey;
-        hadCachedViewportAtBindRef.current = Boolean(readMidiSession(bindingKey)?.viewport);
-        /*
-         * 绑定切走：旧绑定的在途读/写一律作废。空绑定分支尤其不能只清 UI ——
-         * 它不经过 `refreshTake`，旧请求序号不变，旧响应回来仍会通过检查。
-         */
-        requestSeqRef.current += 1;
-        writeSeqRef.current.invalidate();
-        setBusy(false);
-        setPendingEdit(null);
-        if (!bindingKey || !isMidiClip) {
-            snapshotRef.current = null;
-            commitConfirmed([], null);
-            applySelection(new Set(), false);
-            setSnapshot(null);
-            setPreviewDraft(null);
-            setPhase("idle");
-            return;
-        }
-        const cached = readMidiSession(bindingKey);
-        if (cached?.snapshot) {
-            /*
-             * 【选区跨过交接】切换到**同一份内容**（内容哈希相同）时保留选区 —— 那正是
-             * 物化交接：编辑器从"草稿"换到"刚建出来的那条 take"，而用户刚画完的那一枚
-             * 还该是选中的（下一步他会接着拖它）。判据是内容哈希，不是"是不是刚物化"：
-             * 后者是一个无法在类型上表达的时间概念，而哈希就在手上。
-             */
-            const sameContent = snapshotRef.current?.contentHash === cached.snapshot.contentHash;
-            applySnapshot(cached.snapshot, sameContent ? { keepKeys: selectionRef.current } : {});
-            // 另一份内容 = 真的换了 take：选区是**上一份快照**里的身份，不能带过来。
-            if (!sameContent) applySelection(new Set(), true);
-            setPhase("ready");
-            void refreshTake({ silent: true });
-            return;
-        }
-        /*
-         * 新绑定没有缓存：必须先把旧绑定的快照清掉。否则 `hadSnapshot` 为 true，
-         * 旧音符会继续显示/可编辑，甚至让 `beginCommit` 拿旧快照去提交。
-         */
-        snapshotRef.current = null;
-        setSnapshot(null);
-        /*
-         * 【交接期间不清 confirmed】草稿物化时这条 effect 会跑：新绑定还没有缓存。
-         * 若此时把 confirmed 清空，画布就真的空了 —— 而用户刚画的那枚音符正躺在
-         * 交接层里。只有"没有交接"时才允许清（那是真的换了一条 take）。
-         */
-        if (readHold() == null) commitConfirmed([], null);
-        applySelection(new Set(), false);
-        setPreviewDraft(null);
-        void refreshTake({ centerOnFirstOpen: true });
-    }, [
-        applySelection,
-        applySnapshot,
-        bindingKey,
-        commitConfirmed,
-        isMidiClip,
-        readHold,
-        refreshTake,
-        selectionRef,
-        setPendingEdit,
-    ]);
 
     React.useEffect(
         () => () => {
@@ -652,12 +230,38 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
         [],
     );
 
-    const refreshTimeline = React.useCallback(() => {
-        const now = Date.now();
-        if (now - lastTimelineRefreshRef.current < TIMELINE_REFRESH_INTERVAL_MS) return;
-        lastTimelineRefreshRef.current = now;
-        void dispatch(fetchTimeline());
-    }, [dispatch]);
+    const { applySnapshot, refreshTake, refreshTimeline } = useMidiTakeReads({
+        applySelection,
+        bindingKey,
+        bindingKeyRef,
+        centerOnPitch,
+        clearTransient,
+        clipId,
+        commitConfirmed,
+        deferredRefreshRef,
+        dispatch,
+        inFlightRef,
+        isMidiClip,
+        pendingRef,
+        readHold,
+        refreshTakeRef,
+        reportFailure,
+        requestSeqRef,
+        selectionIntentionalRef,
+        selectionRef,
+        setBusy,
+        setPendingEdit,
+        setPhase,
+        setPreviewDraft,
+        setSnapshot,
+        showError,
+        showNotice,
+        snapshotRef,
+        t,
+        takeId,
+        writeEchoRef,
+        writeSeqRef,
+    });
 
     /**
      * 建立一笔 pending（**同步**，不 await）。

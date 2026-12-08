@@ -134,6 +134,25 @@ function midiSource(name: string): string {
  * 住哪一份"是随时可以变的实现细节；门禁要问的是"它还在注册表里吗"。钉死在某一个
  * 文件名上，下一次拆分就会让门禁红 —— 而它想守的东西其实没变。
  */
+/** 控制器行的六个事件处理器（指针 / 菜单与键盘两份）。 */
+function laneHandlerSource(): string {
+    return (
+        midiSource("useMidiLanePointerHandlers.ts") +
+        "\n" +
+        midiSource("useMidiLaneMenuHandlers.ts")
+    );
+}
+
+/** 卷帘手势：表 + 收尾（两者按名字对外是一份）。 */
+function midiGestureSource(): string {
+    return midiSource("midiGestureTable.ts") + "\n" + midiSource("midiGestureRelease.ts");
+}
+
+/** 视口：投影 + 变更计划（两者按名字对外是一份）。 */
+function midiViewportSource(): string {
+    return midiSource("midiViewport.ts") + "\n" + midiSource("midiViewportPlans.ts");
+}
+
 /** 音符状态层：计划器 + 状态（两者按名字对外是一份）。 */
 function midiStateSource(): string {
     return midiSource("midiEditorState.ts") + "\n" + midiSource("midiNotePlans.ts");
@@ -260,8 +279,10 @@ describe("MIDI 交互保真（读数 / 播放头 / 吸附 / lane）", () => {
         // 高度是每一条 lane 的属性：渲染前按预算压一次（`fitMidiLaneHeights`）。
         const area = midiSource("MidiEditorArea.tsx");
         expect(area).toContain("lanes.laneSpecs");
-        expect(area).toContain("fitMidiLaneHeights");
-        expect(area).toContain("midiLaneHeightBudget");
+        // 预算与压缩住在行栈高度的 hook 里（卷帘的 DOM 结构只剩布局）。
+        const height = midiSource("useMidiLaneStackHeight.ts");
+        expect(height).toContain("fitMidiLaneHeights");
+        expect(height).toContain("midiLaneHeightBudget");
     });
 
     it("G9 lane 内边距字面量只在 midiLaneGeometry", () => {
@@ -382,10 +403,17 @@ describe("音高来源只有一个模型（I20）", () => {
          * `pitchRow`（规则）→ `pitchCurve`（帧）→ `pitchLinePath`（折线）。
          */
         expect(existsSync(join(MIDI_DIR, "midiPitchSourcePaint.ts"))).toBe(false);
+        /*
+         * 三层仍各只有一份：规则（`derivePitchRow`）→ 帧（`getCachedMidiCurve`）→
+         * 折线（`planPitchLine`）。它们现在住在 `midiCanvasLayers` —— 画布的
+         * 非音符图层从 `MidiEditorNotesCanvas` 拆了出去，判据跟着它走。
+         */
+        const layers = read(join(MIDI_DIR, "midiCanvasLayers.ts"));
+        expect(layers).toContain("planPitchLine");
+        expect(layers).toContain("derivePitchRow");
+        expect(layers).toContain("getCachedMidiCurve");
         const canvas = read(join(MIDI_DIR, "MidiEditorNotesCanvas.tsx"));
-        expect(canvas).toContain("planPitchLine");
-        expect(canvas).toContain("derivePitchRow");
-        expect(canvas).toContain("getCachedMidiCurve");
+        expect(canvas).toContain("paintPitchSourceLine(");
     });
 });
 
@@ -1013,6 +1041,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
          * 按 Esc 会怎样"，加一种手势要改两个地方、漏一个也不会有任何报错。
          */
         const table = midiSource("midiGestureTable.ts");
+        const gesture = midiGestureSource();
         // 穷尽性：联合的每一种 kind 都必须有一条，且每条只接受自己那一支的类型。
         expect(table).toContain('satisfies { readonly [K in MidiGesture["kind"]]');
         /*
@@ -1060,7 +1089,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(machineCode).toContain("MIDI_GESTURE_TABLE[gesture.kind]");
         // 越过阈值的那一次副作用（光标 / 多选收拢）也住在表里。
         expect(table).toContain("onDragStart?: (gesture: G");
-        expect(table).toContain("function collapseSelectionOnDrag");
+        expect(gesture).toContain("function collapseSelectionOnDrag");
         expect(table).toContain("function beginRightDrag");
         expect(machineCode).toContain("handler.onDragStart?.(");
         /*
@@ -1207,7 +1236,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
     });
 
     it("★ 缩放的算术在纯函数里（不碰 DOM），且每次写入都带 reason", () => {
-        const viewport = midiSource("midiViewport.ts");
+        const viewport = midiViewportSource();
         for (const name of ["planZoom", "planZoomVertical", "planScrollTo", "planFitRange"]) {
             expect(viewport).toContain(`export function ${name}`);
         }
@@ -1648,9 +1677,11 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         // 滚动条几何三处（写入 / 拖拽 / 点轨道）共用一份，且走共享内容尺寸口径。
         const scrollbar = midiSource("midiScrollbar.ts");
         expect(scrollbar).toContain("scrollbarContentSizePx");
-        expect(midiSource("MidiEditorArea.tsx")).toContain("midiScrollbarGeometry");
+        // 几何的三个消费者（每帧同步 / 水平拖拽 / 竖直拖拽）住在滚动条 hook 里。
+        const areaScrollbars = midiSource("useMidiAreaScrollbars.ts");
+        expect(areaScrollbars).toContain("midiScrollbarGeometry");
         expect(
-            (midiSource("MidiEditorArea.tsx").match(/midiScrollbarGeometry\(/g) ?? []).length,
+            (areaScrollbars.match(/midiScrollbarGeometry\(/g) ?? []).length,
         ).toBeGreaterThanOrEqual(3);
     });
 
@@ -1662,7 +1693,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
      * "面板聚焦在 MIDI 上，缩放的却是别的面板"。
      */
     it("G-SHARED-ZOOM：锚点走共享解析器，聚焦事件真的接上", () => {
-        const viewport = stripSourceComments(midiSource("midiViewport.ts"));
+        const viewport = stripSourceComments(midiViewportSource());
         // 锚点策略（指针 / 播放头 / 画面外校正）只有一份实现。
         expect(viewport).toContain("resolveHorizontalWheelZoom");
         expect(viewport).not.toContain("anchorSec * next");
@@ -2113,7 +2144,7 @@ describe("I30 吸附的作用域", () => {
     });
 
     it("G-NOTE-CLICK-NO-SEEK：seekToSource 只被空白单击调用", () => {
-        const code = stripSourceComments(midiSource("midiGestureTable.ts"));
+        const code = stripSourceComments(midiGestureSource());
         // 唯一的**调用**在 releaseAsBlankClick 里（类型声明不算调用）。
         const calls = code.match(/ctx\.seekToSource\(/g) ?? [];
         expect(calls).toHaveLength(1);
@@ -2755,10 +2786,10 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
         expect(canvas).not.toContain('"1/"');
         expect(canvas).not.toContain("'1/'");
         expect(canvas).toContain("formatNoteLength(");
-        // 面板把它接到设置与 BPM 上（唯一接线点）。
-        const area = stripSourceComments(midiSource("MidiEditorArea.tsx"));
-        expect(area).toContain("noteLengthLabel(");
-        expect(area).toContain("showNoteLength");
+        // 面板把它接到设置与 BPM 上（唯一接线点：画布的数据袋子）。
+        const data = stripSourceComments(midiSource("useMidiNotesCanvasData.ts"));
+        expect(data).toContain("noteLengthLabel(");
+        expect(data).toContain("showNoteLength");
     });
 
     it("G-QUANTIZE-PREVIEW-SAME-MATH：预览与提交是同一份算术（F-02）", () => {
@@ -3113,7 +3144,7 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         expect(offenders, "按列命中只允许涂抹用").toEqual([]);
 
         // 手势层四处（按下 / 悬停 / 双击 / 右键）都走按点命中。
-        const gestures = stripSourceComments(midiSource("useMidiEditorLaneGestures.ts"));
+        const gestures = stripSourceComments(laneHandlerSource());
         expect((gestures.match(/velocityBarAtPoint\(/g) ?? []).length).toBeGreaterThanOrEqual(3);
         expect(gestures).not.toContain("velocityBarAtColumnX(");
         // 柱子高度、命中、双击预填三处共用同一个"柱子的值"。
@@ -3142,9 +3173,9 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
             );
         }
         // 拖着写 DOM 的那一侧也只写一个节点。
-        const area = stripSourceComments(midiSource("MidiEditorArea.tsx"));
-        expect(area).toContain("querySelector<HTMLElement>(`[data-hs-midi-lane-row=");
-        expect(area, "又遍历两棵树了").not.toContain("querySelectorAll<HTMLElement>");
+        const height = stripSourceComments(midiSource("useMidiLaneStackHeight.ts"));
+        expect(height).toContain("querySelector<HTMLElement>(`[data-hs-midi-lane-row=");
+        expect(height, "又遍历两棵树了").not.toContain("querySelectorAll<HTMLElement>");
     });
 
     it("G-NO-EDIT-BOUNDS：编辑器没有编辑域上界（I99）", () => {
@@ -3312,7 +3343,7 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
     });
 
     it("G-SHIFT-RANGE：Shift 点击 / 框选都是范围替换", () => {
-        const table = stripSourceComments(midiSource("midiGestureTable.ts"));
+        const table = stripSourceComments(midiGestureSource());
         expect(table).toContain("function releaseAsRangeSelection(");
         // 两条收尾都必须调它：空白与音符。
         const blank = table.slice(table.indexOf("function releaseAsBlankClick("));
@@ -3508,18 +3539,31 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
  * 屏幕滚动里读完"的经验值，比当时最大的那份（2046 行）小一个数量级。
  */
 describe("门禁：面板模型的每一份都读得完", () => {
-    it("G-MODEL-SIZE：四份装配文件各不超过 700 行", () => {
-        const sizes = MIDI_MODEL_FILES.map((name) => ({
-            name,
-            lines: midiSource(name).split("\n").length,
-        }));
-        // 扫描下界：七份都要真的读到，否则"文件改名"会让这条门禁静默变绿。
-        expect(sizes.length, "模型文件清单空了：判据失效了").toBeGreaterThanOrEqual(4);
-        for (const entry of sizes)
-            expect(entry.lines, entry.name + " 太长了").toBeLessThanOrEqual(700);
-        // 拆分之后，最大的一份必须显著小于拆分之前（2046 行）。
-        const largest = Math.max(...sizes.map((entry) => entry.lines));
-        expect(largest, "最大的一份又长回去了").toBeLessThan(900);
+    it("G-MODEL-SIZE：两个 MIDI 目录的每个源文件都不超过 700 行", () => {
+        /*
+         * 【为什么从"四份装配文件"扩到"两个目录"】上一版只钉了模型的那四份，于是
+         * 注册表、命令实现、手势处理器可以各自长到一千多行而门禁仍然绿 —— 而它们
+         * 正是"改一个禁用条件要翻两千行"的那几份。判据必须是**目录级**的：不点名，
+         * 才不会在拆分 / 改名之后静默失效。
+         */
+        const features = join(ROOT, "features", "midiEditor");
+        const files = [
+            ...midiProductTree().map((name) => join(MIDI_DIR, name)),
+            ...readdirSync(features)
+                .filter((name) => /\.(ts|tsx)$/.test(name) && !/\.test\./.test(name))
+                .map((name) => join(features, name)),
+        ];
+        // 扫描下界：两个目录加起来必须真的读到一百多份文件。
+        expect(files.length, "扫描的文件数不对：判据可能退化了").toBeGreaterThan(150);
+        const offenders = files
+            .map((file) => ({ file, lines: readFileSync(file, "utf8").split("\n").length }))
+            .filter((entry) => entry.lines > 700);
+        expect(offenders, "单文件超过 700 行（项目规范的 2 倍阈值）").toEqual([]);
+
+        // 模型的四份装配文件仍在清单里（否则改名会让上面那条少扫四份）。
+        for (const name of MIDI_MODEL_FILES) {
+            expect(files, name + " 不在扫描范围里").toContain(join(MIDI_DIR, name));
+        }
     });
 });
 

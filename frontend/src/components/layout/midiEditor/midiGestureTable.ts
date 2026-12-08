@@ -13,49 +13,46 @@
  * # 上下文
  *
  * 手势期间不能碰 React：表里的函数只写 ref（草稿、框选、吸附线）、只调稳定句柄
- * （提交、读数、试听）。这些句柄一次性打包成 `MidiGestureContext` —— 与旧实现
- * 的 30 个参数是同一批东西，但按需取用。
+ * （提交、读数、试听）。这些句柄一次性打包成 `MidiGestureContext`。
+ *
+ * # 收尾为什么在另一份文件
+ *
+ * "松手 / Esc 时把草稿变成一次提交"是**一条**路径（见 `midiGestureRelease`），
+ * 它与"移动时怎么算"没有共享逻辑，放在一起只会让两边都读不完。
  */
-import type React from "react";
-
 import type { MidiEditOp, MidiNote } from "../../../features/midiEditor/types";
 import type { MidiEditorSettings } from "../../../features/midiEditor/settings";
 import type { MessageKey } from "../../../i18n/messages";
 import { firstBinding, isModifierActive } from "../../../features/keybindings/keybindingsSlice";
 import type { Keybinding } from "../../../features/keybindings/types";
-import { midiToLabel } from "../pianoRoll/utils";
 import type { MidiEditorViewportApi } from "./useMidiViewportState";
 import type { MidiReadoutApi } from "./useMidiReadout";
 import type { MidiCommitToken } from "./useMidiTakeSession";
-import type { MidiSelectionAnchor } from "./midiSelection";
-import {
-    anchorFromPoint,
-    applyRangeSelection,
-    shouldCollapseSelectionOnDrag,
-} from "./midiSelection";
+import { type MidiSelectionAnchor } from "./midiSelection";
 import type { MidiCursor } from "./midiCursor";
 import { liveEndLatch, type MidiSnapGuide, type MidiSnapLatch } from "./midiSnapLatch";
-import {
-    addErasedIndex,
-    buildOpsForNextNotes,
-    planDrawNote,
-    planMoveNotes,
-    planResizeNotes,
-} from "./midiEditorState";
+import { addErasedIndex, planDrawNote, planMoveNotes, planResizeNotes } from "./midiEditorState";
 import { edgeBandForInput, hitNote } from "./midiHitTest";
-import { handleAt, type MidiNoteHandle } from "./midiNoteIdentity";
+import { type MidiNoteHandle } from "./midiNoteIdentity";
 import { planMidiGestureRelease } from "./midiGesturePlanner";
-import type {
-    MidiContentPoint,
-    MidiGesture,
-    MidiGestureBase,
-    MidiGestureOf,
-    MidiMarquee,
+import {
+    type MidiContentPoint,
+    type MidiGesture,
+    type MidiGestureBase,
+    type MidiGestureOf,
+    type MidiMarquee,
 } from "./midiGestureState";
 import { pitchAtY, xToSec, type MidiViewport } from "./midiViewport";
 import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 import { withMidiSnapTargets } from "../../../features/midiEditor/snapTargets";
 import { installMarqueeModeCycler } from "../../../features/selection/marqueeModeCycler";
+import {
+    showNoteMoveReadout,
+    commitDraft,
+    releaseAsBlankClick,
+    releaseAsNoteClick,
+    collapseSelectionOnDrag,
+} from "./midiGestureRelease";
 
 /**
  * 手势层需要的全部句柄。
@@ -208,120 +205,6 @@ function noSnapFor(
     event: globalThis.PointerEvent,
 ): boolean {
     return gesture.downMods.altKeyDown ? false : isModifierActive(ctx.kbNoSnap, event);
-}
-
-/** 移动读数：音名 + 音程（与绘制读数同一套模板键）。 */
-function showNoteMoveReadout(
-    ctx: MidiGestureContext,
-    event: globalThis.PointerEvent,
-    note: MidiNote | undefined,
-    deltaPitch: number,
-): void {
-    if (!note) return;
-    const label = midiToLabel(Math.round(note.note));
-    ctx.readout.showPointer(event, [
-        deltaPitch === 0
-            ? label
-            : ctx.tVars("midi_note_move_delta", {
-                  pitch: label,
-                  delta: (deltaPitch > 0 ? "+" : "") + String(deltaPitch),
-              }),
-    ]);
-}
-
-/**
- * 收尾：把草稿变成一次提交（移动 / 拉伸 / 力度共用）。
- *
- * 【先立 pending，再清 draft】`beginCommit` 是同步的：它把 pending 写进 ref 并立刻
- * `repaint()`。随后清 draft 再重绘，画布读到的就是 `pending.after` —— 用户看到
- * 音符**停在新位置**，而不是先回到原位。
- */
-function commitDraft(
-    ctx: MidiGestureContext,
-    gesture: MidiGestureBase,
-    indices: readonly number[],
-): void {
-    const draft = ctx.draftRef.current;
-    if (!draft) {
-        ctx.repaint();
-        return;
-    }
-    const keep = new Set<MidiNoteHandle>();
-    for (const index of indices) {
-        const handle = handleAt(draft, index);
-        if (handle) keep.add(handle);
-    }
-    const ops = buildOpsForNextNotes(gesture.base, draft);
-    ctx.draftRef.current = null;
-    ctx.repaint();
-    if (ops.length > 0) void ctx.commitOps(ops, keep);
-}
-
-/**
- * Shift 点击 = 范围选择（空白与音符两条收尾共用）。
- *
- * 【为什么两条都要调它】时间轴上 Shift 点击空白与 Shift 点击对象是同一个动作：
- * 从锚点到这里的"时间 × 音高"矩形内全部选中，其它选择取消。MIDI 编辑器若只在
- * 空白分支做，用户 Shift 点音符就什么都不会发生 —— 而那是更常见的用法。
- *
- * 【锚点取点击点而不是被点音符的起点】连续 Shift 点击时，"上一次点在哪里"才是
- * 用户心里的范围端点。取音符起点会让第二次点击的范围莫名其妙地缩短半拍。
- *
- * @returns 是否处理了这次点击（true = 调用方不要再 seek / 不要重复重绘）。
- */
-function releaseAsRangeSelection(gesture: MidiGestureBase, ctx: MidiGestureContext): boolean {
-    if (!gesture.downMods.rangeSelectActive) return false;
-    if (!ctx.snapshotRef.current) return false;
-    const anchor =
-        ctx.selectionAnchorRef.current ??
-        anchorFromPoint(gesture.anchorPoint.sec, gesture.anchorPoint.pitch);
-    const result = applyRangeSelection({
-        notes: gesture.base,
-        anchor,
-        targetSec: gesture.lastPoint.sec,
-        targetPitch: gesture.lastPoint.pitch,
-    });
-    ctx.applySelection(result.selection, true);
-    ctx.selectionAnchorRef.current = anchorFromPoint(
-        gesture.lastPoint.sec,
-        gesture.lastPoint.pitch,
-    );
-    ctx.repaint();
-    return true;
-}
-
-/**
- * **空白**单击（没有越过阈值）的收尾：范围选择或定位播放头。
- *
- * 【空白单击只移动播放光标，绝不创建音符】单击与拖拽的差别不是"做不做"，而是
- * "拖出来了没有"。
- *
- * 【为什么范围选择在这里才发生】范围修饰键在点击上是"扩展选区"、在拖拽上是"免吸附"。
- * 若按下就做范围选择，用户按住它想拖音符时会先把选区改掉。范围选择也不 seek：
- * 用户在做选择，不是在做定位。
- */
-function releaseAsBlankClick(gesture: MidiGestureBase, ctx: MidiGestureContext): void {
-    ctx.draftRef.current = null;
-    // 范围选择优先：用户在做选择，不是在定位。
-    if (releaseAsRangeSelection(gesture, ctx)) return;
-    ctx.repaint();
-    ctx.seekToSource(gesture.anchorPoint.sec);
-}
-
-/**
- * **音符**单击（没有越过阈值）的收尾：只选择，**不定位**。
- *
- * 【为什么与空白单击分开】点一个对象是"选中它"，不是"从这里开始播"。
- * 时间轴上点一个片段只选中、播放头不动；MIDI 编辑器里点一枚音符却会把播放头
- * 拖走 —— 于是播放中选音符会不断让音频跳位，同一件事在两个面板两个结果。
- *
- * 旧实现把两者合在 `releaseAsClick` 里，7 种手势共用它，其中 5 种是音符手势。
- */
-function releaseAsNoteClick(gesture: MidiGestureBase, ctx: MidiGestureContext): void {
-    ctx.draftRef.current = null;
-    // Shift 点击音符 = 从锚点到这里的范围**替换**（与时间轴同一语义）。
-    if (releaseAsRangeSelection(gesture, ctx)) return;
-    ctx.repaint();
 }
 
 /**
@@ -516,32 +399,6 @@ function marqueeMove(gesture: MidiGesture, ctx: MidiGestureContext, point: MidiC
 }
 
 /**
- * 拖拽开始：把多选收成主音符。
- *
- * 【为什么不是所有拖拽都收】"点到选区里再拖"的意图是移动整组，所以收成一个；
- * 而 Ctrl 复制（`copy-move`）必须保留多选 —— 用户要复制的是整组，收成一个
- * 就只复制一枚。`shouldCollapseSelectionOnDrag` 里那条"故意多选"的判据
- * 是两者共用的。
- */
-function collapseSelectionOnDrag(
-    gesture: MidiGestureOf<"move" | "resize-left" | "resize-right">,
-    ctx: MidiGestureContext,
-): void {
-    const anchorKey = handleAt(gesture.base, gesture.primaryIndex);
-    if (
-        !shouldCollapseSelectionOnDrag({
-            selectionSize: gesture.indices.length,
-            intentional: ctx.selectionIntentionalRef.current,
-            anchorInSelection: anchorKey != null && ctx.selectionRef.current.has(anchorKey),
-            copyModifier: false,
-        })
-    ) {
-        return;
-    }
-    ctx.selectAgainst(gesture.base, [gesture.primaryIndex], false);
-}
-
-/**
  * 拖拽开始：右键拖动 = 框选，光标切成十字。
  *
  * 【为什么要传画布】`applyCursor` 对 null 直接返回 —— 旧实现传 null，等于
@@ -720,3 +577,11 @@ export const MIDI_GESTURE_TABLE = {
         },
     },
 } satisfies { readonly [K in MidiGesture["kind"]]: MidiGestureHandler<MidiGestureOf<K>> };
+
+export {
+    showNoteMoveReadout,
+    commitDraft,
+    releaseAsBlankClick,
+    releaseAsNoteClick,
+    collapseSelectionOnDrag,
+};

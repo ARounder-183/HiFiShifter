@@ -60,6 +60,18 @@ function midiCode(name: string): string {
     return strip(midi(name));
 }
 
+/**
+ * 控制器行的六个事件处理器（指针 / 菜单与键盘两份）。
+ *
+ * 【为什么门禁看一组文件】处理器按"要不要碰手势草稿"拆成两份之后，"某个分支住在
+ * 哪一份"是随时可以变的实现细节；门禁要问的是"这条语义还在处理器里吗"。
+ */
+function laneHandlerCode(): string {
+    return (
+        midiCode("useMidiLanePointerHandlers.ts") + "\n" + midiCode("useMidiLaneMenuHandlers.ts")
+    );
+}
+
 /** 命令注册表的全部源文件（装配点 + `midiCommands/` 的八个主题文件）。 */
 function commandRegistryCode(): string {
     const dir = join(MIDI_DIR, "midiCommands");
@@ -228,7 +240,8 @@ describe("门禁：文档宽 / 手势范围 / 控制器行 / 滚轮 / 内容长�
     });
 
     it("G-EXTEND-NO-SHRINK：扩展只推远可滚上限，绝不改文档长度", () => {
-        const code = midiCode("useMidiViewportState.ts");
+        // 扩展逻辑住在 `useMidiContentExtension`（视口事务与它没有共享状态）。
+        const code = midiCode("useMidiContentExtension.ts");
         const extend = between(
             code,
             "const extendContentTo = React.useCallback(",
@@ -260,7 +273,7 @@ describe("门禁：文档宽 / 手势范围 / 控制器行 / 滚轮 / 内容长�
     });
 
     it("G-LANE-CLICK-NO-CREATE：空白按下**不**写草稿", () => {
-        const code = midiCode("useMidiEditorLaneGestures.ts");
+        const code = laneHandlerCode();
         const down = between(code, "const onLanePointerDown =", "const onLanePointerMove =");
         // 空白分支：清空点选择 + 起一个"还没决定"的手势。
         expect(down).toContain("clearLanePointSelection()");
@@ -271,7 +284,7 @@ describe("门禁：文档宽 / 手势范围 / 控制器行 / 滚轮 / 内容长�
 
     it("G-LANE-ERASE-CLICK：Alt+单击点必须提交删除", () => {
         const down = between(
-            midiCode("useMidiEditorLaneGestures.ts"),
+            laneHandlerCode(),
             "const onLanePointerDown =",
             "const onLanePointerMove =",
         );
@@ -289,7 +302,7 @@ describe("门禁：文档宽 / 手势范围 / 控制器行 / 滚轮 / 内容长�
     });
 
     it("G-LANE-DOUBLE-CLICK：双击空白插入一个点，双击点删除它", () => {
-        const code = midiCode("useMidiEditorLaneGestures.ts");
+        const code = laneHandlerCode();
         const dbl = between(code, "const onLaneDoubleClick =", "const onLaneContextMenu =");
         // 两条分支都在：命中 ⇒ 删除；空白 ⇒ 插入。
         expect(dbl).toContain("removePoints({");
@@ -347,7 +360,8 @@ describe("门禁：文档宽 / 手势范围 / 控制器行 / 滚轮 / 内容长�
     });
 
     it("G-WHEEL-ANCHOR：缩放锚点按**表面**解析", () => {
-        const code = midiCode("useMidiViewportState.ts");
+        // 滚轮矩阵的翻译住在 `useMidiWheelHandlers`（与视口事务分开）。
+        const code = midiCode("useMidiWheelHandlers.ts");
         expect(code).toContain("resolveMidiWheelAnchor(");
         // 缩放必须用解析出来的锚点，而不是裸的 clientX / clientY。
         expect(code).toContain("zoomVerticalBy(factor, anchor.clientY)");
@@ -370,7 +384,7 @@ describe("门禁：文档宽 / 手势范围 / 控制器行 / 滚轮 / 内容长�
         expect(lane).toContain("tabIndex={readOnly ? -1 : 0}");
         expect(lane).toContain("onKeyDown={readOnly ? undefined : onKeyDown}");
         expect(lane).toContain('role="application"');
-        const gestures = midiCode("useMidiEditorLaneGestures.ts");
+        const gestures = laneHandlerCode();
         const keydown = between(gestures, "const onLaneKeyDown =", "return {");
         for (const key of [
             '"Delete"',
@@ -412,7 +426,7 @@ describe("门禁：回声与行栈", () => {
     });
 
     it("G-LANE-READONLY-CURSOR：悬停光标与画布读同一条只读判据", () => {
-        const code = midiCode("useMidiEditorLaneGestures.ts");
+        const code = laneHandlerCode();
         const hover = between(code, "const onLanePointerMove =", "const onLanePointerLeave =");
         expect(hover.length).toBeGreaterThan(0);
         expect(hover).toContain("laneReadonlyFor(spec)");
