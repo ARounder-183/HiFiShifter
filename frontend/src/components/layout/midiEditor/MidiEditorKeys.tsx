@@ -133,6 +133,11 @@ export function MidiEditorKeys({
      */
     const keyboardFocusRef = React.useRef(false);
     const colors = React.useMemo(() => resolvePianoRollColors(isDark), [isDark]);
+    /*
+     * `isDark` 不在**取值**里（颜色来自 CSS 令牌），但它是"该重算"的信号：
+     * 主题切换会换掉令牌的值，而 React 需要这个依赖才知道这一帧要重新读一遍。
+     */
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     const editorColors = React.useMemo(() => resolveMidiEditorColors(), [isDark]);
     const [menu, setMenu] = React.useState<{ x: number; y: number; pitch: number } | null>(null);
     /** 收起菜单（菜单项选中后也走它 —— 注册表生成的 `onSelect` 只负责派发）。 */

@@ -54,28 +54,31 @@ export function useMidiContentExtension(args: {
             releaseRafRef.current = null;
         }
         kernelRef.current?.setGestureScrollExtentSec(0);
-    }, []);
+    }, [kernelRef]);
 
-    const extendContentTo = React.useCallback((sec: number) => {
-        if (!Number.isFinite(sec)) return;
-        const documentSec = lengthSecRef.current;
-        /*
-         * 【关键】目标不能小于文档。
-         *
-         * 旧实现只和 `extensionRef` 比，于是"在 2 秒处按下并拖动"会把 30 秒的文档
-         * 临时改成 4 秒 —— 滚动条的 thumb 立刻按短文档重算，用户看到的是
-         * "每次拖拽，总长度都在变"。这里只允许**推远**可滚上限。
-         */
-        const target = Math.max(extensionRef.current, sec);
-        if (!(target > documentSec) || !(target > extensionRef.current)) return;
-        releaseRef.current = null;
-        if (releaseRafRef.current != null) {
-            cancelAnimationFrame(releaseRafRef.current);
-            releaseRafRef.current = null;
-        }
-        extensionRef.current = target;
-        kernelRef.current?.setGestureScrollExtentSec(target);
-    }, []);
+    const extendContentTo = React.useCallback(
+        (sec: number) => {
+            if (!Number.isFinite(sec)) return;
+            const documentSec = lengthSecRef.current;
+            /*
+             * 【关键】目标不能小于文档。
+             *
+             * 旧实现只和 `extensionRef` 比，于是"在 2 秒处按下并拖动"会把 30 秒的文档
+             * 临时改成 4 秒 —— 滚动条的 thumb 立刻按短文档重算，用户看到的是
+             * "每次拖拽，总长度都在变"。这里只允许**推远**可滚上限。
+             */
+            const target = Math.max(extensionRef.current, sec);
+            if (!(target > documentSec) || !(target > extensionRef.current)) return;
+            releaseRef.current = null;
+            if (releaseRafRef.current != null) {
+                cancelAnimationFrame(releaseRafRef.current);
+                releaseRafRef.current = null;
+            }
+            extensionRef.current = target;
+            kernelRef.current?.setGestureScrollExtentSec(target);
+        },
+        [kernelRef],
+    );
 
     const releaseContentExtension = React.useCallback(() => {
         if (extensionRef.current === 0) return;

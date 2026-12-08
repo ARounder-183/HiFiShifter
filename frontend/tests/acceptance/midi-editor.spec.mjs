@@ -68,10 +68,18 @@ function zhCN(key) {
  * 而这条门禁存在的理由正是"不要有两个真值"。
  */
 function menuShape(surface) {
-    const source = readFileSync(
-        new URL("../../src/components/layout/midiEditor/midiMenuModel.ts", import.meta.url),
-        "utf8",
-    );
+    /*
+     * 排版表住在 `midiMenuLayout`（树的构建在 `midiMenuModel`）。两份都读：
+     * 判据是"注册表自己声明的带"，不是"它住在哪个文件"。
+     */
+    const source = ["midiMenuModel.ts", "midiMenuLayout.ts"]
+        .map((name) =>
+            readFileSync(
+                new URL("../../src/components/layout/midiEditor/" + name, import.meta.url),
+                "utf8",
+            ),
+        )
+        .join("\n");
     const match = new RegExp(
         "\\b" + surface + ":\\s*\\{\\s*min:\\s*(\\d+),\\s*max:\\s*(\\d+)",
     ).exec(source);

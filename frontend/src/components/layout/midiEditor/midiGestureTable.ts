@@ -440,6 +440,8 @@ function beginNoteDrag(
     const cycleBindings = ctx.keybindings["selection.cycleMarqueeMode"];
     ctx.constraintCyclerRef.current = installConstraintCycler<"free" | "x" | "y">({
         modes: ["free", "x", "y"],
+        // 拖拽成立时左键是按着的（见 `buttonsAtInstall` 的说明）。
+        buttonsAtInstall: 1,
         cycleKeybinding: firstBinding(cycleBindings),
         fineAdjust: ctx.kbFineAdjust,
         getMode: () => gesture.axisConstraint ?? "free",
@@ -469,6 +471,8 @@ function beginRightDrag(gesture: MidiGesture, ctx: MidiGestureContext): void {
     ctx.constraintCyclerRef.current?.();
     ctx.constraintCyclerRef.current = installConstraintCycler<MarqueeMode>({
         modes: MARQUEE_MODE_ORDER,
+        // 框选成立时按着的是右键。
+        buttonsAtInstall: 2,
         cycleKeybinding: firstBinding(ctx.keybindings["selection.cycleMarqueeMode"]),
         fineAdjust: ctx.kbFineAdjust,
         getMode: () => (gesture.kind === "menu" ? gesture.marqueeMode : "normal"),

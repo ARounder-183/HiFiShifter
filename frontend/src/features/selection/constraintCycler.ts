@@ -52,6 +52,15 @@ export interface ConstraintCyclerArgs<M extends string> {
     readonly cycleKeybinding: Keybinding | null;
     readonly fineAdjust: Keybinding | null;
     /**
+     * 安装那一刻**已经按着**的按键位掩码。
+     *
+     * 【为什么必须给】循环器通常在"拖拽已经成立"之后才安装，而安装之前的那次
+     * `pointerdown` 不会被它看到。若从 0 开始记，安装后的第一次 `pointermove` 就会
+     * 被当成"左键刚按下"—— 于是音符刚开始拖就被切成了"仅水平"（用户报的现象是
+     * "竖着拖不动"）。框选安装时按着右键（2），音符拖动安装时按着左键（1）。
+     */
+    readonly buttonsAtInstall?: number;
+    /**
      * 模式改变后的回调。
      *
      * `event` 是**触发这次切换的那次指针事件**（左键按下），快捷键切换时为
@@ -70,7 +79,7 @@ export function installConstraintCycler<M extends string>(
      * 只会把状态初始化成"右键按着"，不会被误判成"左键刚按下"。若平台在安装后直接
      * 送来 buttons=3，那说明左键确实是在安装之后才按下的，切换是正确的。
      */
-    let lastButtons = 0;
+    let lastButtons = args.buttonsAtInstall ?? 0;
     let disposed = false;
     let unregisterAbort: (() => void) | null = null;
 

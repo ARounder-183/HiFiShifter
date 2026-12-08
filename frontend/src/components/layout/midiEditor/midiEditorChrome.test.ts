@@ -1304,7 +1304,12 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         };
         const corpus = sourceCorpus();
         const offenders: string[] = [];
-        for (const name of midiProductFiles()) {
+        /*
+         * 目录级扫描（含拆分出来的子目录）：注册表 / 命令实现 / 手势处理器都已经
+         * 搬进 `midiCommands/` 与 `midiCommandActions/`，只扫顶层会让它们整片消失
+         * 在门禁之外 —— 而"拆出去的文件没人管"正是这类门禁最常见的失效方式。
+         */
+        for (const name of midiProductTree()) {
             const text = midiSource(name);
             // 只查**运行时**导出（函数 / 常量 / 类）。类型与接口是编译期契约：
             // 它们常常只在实现里以对象字面量的形式被用到，名字根本不出现。

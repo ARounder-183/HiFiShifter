@@ -373,6 +373,7 @@ export function useMidiLaneMenuHandlers(deps: MidiLaneHandlerDeps) {
             grid,
             kbRangeSelect,
             laneReadonlyFor,
+            pointSelectionRef,
             maxTimeSec,
             openVelocityDialog,
             snapEnabled,

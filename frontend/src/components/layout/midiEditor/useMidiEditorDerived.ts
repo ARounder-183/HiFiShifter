@@ -466,6 +466,8 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         },
         [editorTempoMap, midiSettings.scaleSnap, projectScale],
     );
+    // 同上：`isDark` 是"该重读令牌"的信号，不是取值参数。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     const colors = React.useMemo(() => resolveMidiEditorColors(), [isDark]);
     const timeContext = React.useMemo<TimeFormatContext>(
         () => ({
