@@ -1285,16 +1285,6 @@ export const MIDI_COMMANDS = {
         disabled: (state) => !state.pitchSource,
         run: (ctx) => ctx.dialogs.open("pitchSourceBake"),
     },
-    importMidiFile: {
-        group: "file",
-        labelKey: "midi_import_file",
-        surfaces: ["noteMenu"],
-        submenu: "file",
-        visible: writeOnly,
-        run: (ctx) => {
-            void importMidiFile(ctx);
-        },
-    },
     copyMidiToClipboard: {
         group: "clip",
         labelKey: "ctx_copy_midi",
@@ -1313,6 +1303,28 @@ export const MIDI_COMMANDS = {
         visible: (state) => state.caps.canExportMidi,
         run: (ctx) => {
             void exportMidi(ctx);
+        },
+    },
+    /*
+     * 导入 MIDI 文件：**片段级**动作，与复制 / 导出 / 片段信息同一个盒子。
+     *
+     * 【为什么不在音符菜单里】它不是"对这几枚音符做什么"，而是"往这条片段里装一份
+     * 内容"。放在音符菜单的 `file` 盒子里时，它最终只被"不足 4 项就平铺"的规则推进
+     * 了「更多 ▸」—— 一条与选区无关的命令藏在一个关于选区的菜单里。
+     *
+     * 【它顺便让「片段」盒子**永远成立**】片段盒子有一个成员依赖能力位
+     * （`openHostEditor` 只在插件形态下可用）。没有它时盒子只剩三项，门槛（4）会
+     * 把整个盒子平铺掉 —— 空白菜单于是变成 8 项，与设计形状不一致。加上这一条之后
+     * 盒子最少也是四项，**形状与能力位无关**。
+     */
+    importMidiFile: {
+        group: "clip",
+        labelKey: "midi_import_file",
+        surfaces: ["emptyMenu"],
+        submenu: "clip",
+        visible: writeOnly,
+        run: (ctx) => {
+            void importMidiFile(ctx);
         },
     },
     exportSelectionMidi: {

@@ -158,7 +158,28 @@ describe("能力位决定可见性", () => {
         expect(clip!.items!.map((entry) => entry.key)).toEqual([
             "copyMidiToClipboard",
             "exportMidi",
+            "importMidiFile",
             "openHostEditor",
+            "midiInfo",
+        ]);
+    });
+
+    it("宿主编辑器不可用时盒子仍然成立（导入让成员数不低于门槛）", () => {
+        /*
+         * 【这条防的是什么】`openHostEditor` 只在插件形态下可用。没有它时盒子只剩三项，
+         * 门槛（4）会把整个盒子**平铺**到顶层 —— 空白菜单于是变成 8 项，与设计形状
+         * 不一致，而"能力位变化"是一个用户完全无法预期的触发条件。
+         *
+         * 现在 `importMidiFile` 也是片段级动作（导入一份内容进这条片段），盒子最少
+         * 四项，形状与能力位无关。
+         */
+        const menu = buildEmptyMenu(input({ surface: "empty" }));
+        const clip = menu.find((entry) => entry.key === "clip");
+        expect(clip, "宿主编辑器不可用时「片段」盒子被平铺掉了").toBeDefined();
+        expect(clip!.items!.map((entry) => entry.key)).toEqual([
+            "copyMidiToClipboard",
+            "exportMidi",
+            "importMidiFile",
             "midiInfo",
         ]);
     });
@@ -395,6 +416,36 @@ describe("按表面构建", () => {
  * 三个面板工具：**它们此前只住在齿轮右键菜单里**（一个与"设置"无关的位置，
  * 而且没有键位、没有命令身份、不进任何覆盖检查）。现在各有自己的家。
  */
+/*
+ * 勾选态：**只有真的有勾选态的命令才带 `checked`**。
+ *
+ * 【这条修的是什么】`toSpecs` 曾经写 `checked: spec.checked ? spec.checked(input) : false` ——
+ * 于是每一条普通命令都带上 `checked: false`，共享菜单原语据此把角色判成
+ * `menuitemcheckbox`（它的判据是 `item.checked !== undefined`）。读屏于是对
+ * "剪切""粘贴""量化"逐条播报"未选中复选框"，而它们根本不是开关。
+ */
+describe("勾选态只出现在开关上", () => {
+    it("普通命令没有 checked（否则读屏会念成复选框）", () => {
+        const menu = buildEmptyMenu(input({ surface: "empty" }));
+        const paste = flatten(menu).find((entry) => entry.key === "paste")!;
+        expect(paste.checked).toBeUndefined();
+        const selectAll = flatten(menu).find((entry) => entry.key === "selectAll")!;
+        expect(selectAll.checked).toBeUndefined();
+    });
+
+    it("真正的开关仍然带布尔 checked", () => {
+        const menu = buildEmptyMenu(input({ surface: "empty" }));
+        const ghosts = flatten(menu).find((entry) => entry.key === "toggleGhosts")!;
+        expect(ghosts.checked).toBe(false);
+        const on = flatten(
+            buildEmptyMenu(
+                input({ surface: "empty", view: { ghostNotes: true, showMidiLayer: true } }),
+            ),
+        ).find((entry) => entry.key === "toggleGhosts")!;
+        expect(on.checked).toBe(true);
+    });
+});
+
 describe("三个面板工具有了命令身份", () => {
     it("和弦印章在音符菜单的变换盒子里", () => {
         const menu = buildNoteMenu(input());

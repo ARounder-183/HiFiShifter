@@ -677,7 +677,13 @@ function toSpecs(
                         : input.shortcuts[node.command],
                 danger: spec.danger,
                 disabled: spec.disabled ? spec.disabled(input, surface) : false,
-                checked: spec.checked ? spec.checked(input) : false,
+                /*
+                 * 【必须是 `undefined` 而不是 `false`】共享菜单原语按
+                 * `item.checked !== undefined` 判角色：写了 `false` 的普通命令会被
+                 * 判成 `menuitemcheckbox`，读屏于是对"剪切 / 粘贴 / 量化"逐条播报
+                 * "未选中复选框"。只有真的带勾选态的命令才写这个字段。
+                 */
+                checked: spec.checked ? spec.checked(input) : undefined,
                 separatorBefore: node.separatorBefore,
                 onSelect: () => input.onCommand(node.command),
             });
