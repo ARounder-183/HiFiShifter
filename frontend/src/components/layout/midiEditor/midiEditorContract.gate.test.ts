@@ -773,16 +773,82 @@ describe("门禁：撤销步有名字", () => {
     });
 });
 
-describe("门禁：设置字段名 = 消费者", () => {
-    it("G-SETTINGS-TRUTH：每个 MidiEditorSettings 字段都有产品代码在读", () => {
-        const fields = Object.keys(DEFAULT_MIDI_EDITOR_SETTINGS);
-        expect(fields.length, "字段表是空的：判据失效了").toBeGreaterThan(15);
+describe("门禁：设置字段名 = 消费者 = 能存下来", () => {
+    /** 内核的 `MidiEditorSettings` 在哪个文件里（门禁的第二个语言侧）。 */
+    const KERNEL_CONFIG = join("..", "backend", "hifishifter-kernel", "src", "config.rs");
+
+    /**
+     * 前端字段表：从 `settings.ts` 的 `interface` 里解析。
+     *
+     * 【为什么不读 `DEFAULT_MIDI_EDITOR_SETTINGS`】那是一个**值**：它要求每个字段
+     * 都能在运行期被构造出来。门禁要问的是"类型里有几个字段"，而类型是编译期的
+     * 事实 —— 读值会把"这个字段还没有默认值"变成一次测试崩溃，而不是一条判据。
+     */
+    function frontendMidiFields(): string[] {
+        const text = strip(read(join("src", "features", "midiEditor", "settings.ts")));
+        const start = text.indexOf("export interface MidiEditorSettings {");
+        expect(start, "找不到 MidiEditorSettings 接口").toBeGreaterThan(-1);
+        const body = text.slice(start, text.indexOf("\n}", start));
+        return [...body.matchAll(/^\s{4}([a-zA-Z][\w]*)\??:/gm)].map((hit) => hit[1]!);
+    }
+
+    /** 后端字段表：从 `config.rs` 的 `pub struct MidiEditorSettings` 里解析（snake_case）。 */
+    function backendMidiFields(): string[] {
+        const text = strip(read(KERNEL_CONFIG));
+        const start = text.indexOf("pub struct MidiEditorSettings {");
+        expect(start, "找不到后端的 MidiEditorSettings 结构体").toBeGreaterThan(-1);
+        const body = text.slice(start, text.indexOf("\n}", start));
+        return [...body.matchAll(/^\s{4}pub ([a-z][a-z0-9_]*):/gm)].map((hit) => hit[1]!);
+    }
+
+    /** camelCase → snake_case（与 serde 的 `rename_all` 同一规则）。 */
+    function toSnake(name: string): string {
+        return name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+    }
+
+    /*
+     * ★ 这一条修的是**下一次**。
+     *
+     * 上一版只问"字段有没有被产品代码读过"—— 于是 24 个字段全部通过，而其中
+     * 15 个在保存时被后端静默丢弃。两个语言各有一份字段表，唯一的共同判据就是
+     * "名字集合的包含关系"。
+     *
+     * 【为什么要扫下界】正则失效时两边都会变成空数组，`every` 于是恒真 ——
+     * 那就是一条永远绿的门禁。
+     */
+    it("G-SETTINGS-PERSISTED：前端每个 MIDI 设置字段后端都能存（I204）", () => {
+        const frontend = frontendMidiFields();
+        const backend = backendMidiFields();
+        expect(frontend.length, "前端字段表解析失败").toBeGreaterThanOrEqual(24);
+        expect(backend.length, "后端字段表解析失败").toBeGreaterThanOrEqual(24);
+        const missing = frontend.filter((name) => !backend.includes(toSnake(name)));
+        expect(missing, "后端缺字段（保存时会被静默丢弃）").toEqual([]);
+        /*
+         * 兜底也必须还在：`flatten` 是"前端明天加字段"的唯一保证。
+         * 删掉它，本轮的修复就只是把同一个缺陷推迟到下一次加字段。
+         */
+        expect(backend, "后端没有 unknown 字段兜底").toContain("extra");
+    });
+
+    /*
+     * ★ 这一条修的是**旧判据**。
+     *
+     * 旧判据是 `corpus.includes(field)` —— 注释、interface 声明、归一化函数
+     * 自己都能命中。它既发现不了"字段存在但没人读"，也发现不了 §0.5 那种
+     * "前端读得到、后端存不下"。现在要求的是**属性读取**：`.fieldName`。
+     */
+    it("G-SETTINGS-CONSUMED：每个字段都有产物属性读取（I205）", () => {
+        const fields = frontendMidiFields();
+        expect(fields.length, "字段表是空的：判据失效了").toBeGreaterThanOrEqual(24);
         const corpus = walkSources(join("src"))
             .filter((path) => !path.endsWith(join("features", "midiEditor", "settings.ts")))
             .map((path) => strip(read(path)))
             .join("\n");
-        const dead = fields.filter((field) => !corpus.includes(field));
-        expect(dead, "这些设置字段没有任何产品代码消费者").toEqual([]);
+        expect(corpus.length).toBeGreaterThan(100_000);
+        const dead = fields.filter(
+            (field) => !new RegExp("\\.\\s*" + field + "\\b").test(corpus),
+        );
+        expect(dead, "这些设置字段没有任何产品代码在读").toEqual([]);
     });
 });
 
