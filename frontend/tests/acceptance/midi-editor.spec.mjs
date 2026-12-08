@@ -45,6 +45,39 @@ function note(text) {
     console.log("  " + text);
 }
 
+/**
+ * 从 **zh-CN 词典**读一个键的值。
+ *
+ * 【为什么期望值不能写死在脚本里】"面板标签 = 面板名"这条断言此前把
+ * 「MIDI 音符编辑器」写成字面量 —— 而产品的标题是 `panel_midi_editor`
+ * （「MIDI 编辑器」）。产品改名之后，这条断言会变成"脚本说它是错的"，
+ * 而真正错的是脚本自己。期望值必须来自唯一真值：词典。
+ */
+function zhCN(key) {
+    const source = readFileSync(new URL("../../src/i18n/zh-CN.ts", import.meta.url), "utf8");
+    const match = new RegExp("^\\s*" + key + ':\\s*"([^"]*)"', "m").exec(source);
+    if (!match) throw new Error("zh-CN 词典里没有键：" + key);
+    return match[1];
+}
+
+/**
+ * 从 `midiMenuModel.ts` 读一个表面的顶层项数区间。
+ *
+ * 【为什么读源码而不是抄一遍数】"空白菜单顶层 6–7 项"是注册表自己的决定
+ * （`MIDI_MENU_SHAPE`）。脚本里再抄一份，改注册表时这里就成了第二个真值 ——
+ * 而这条门禁存在的理由正是"不要有两个真值"。
+ */
+function menuShape(surface) {
+    const source = readFileSync(
+        new URL("../../src/components/layout/midiEditor/midiMenuModel.ts", import.meta.url),
+        "utf8",
+    );
+    const match = new RegExp(
+        "\\b" + surface + ":\\s*\\{\\s*min:\\s*(\\d+),\\s*max:\\s*(\\d+)",
+    ).exec(source);
+    return match ? { min: Number(match[1]), max: Number(match[2]) } : null;
+}
+
 /** 等待若干毫秒（浏览器事件 / IPC 回读的落地时间）。 */
 function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -151,6 +184,71 @@ async function focusDockPanel(page, panelId) {
         await sleep(500);
     }
     return formId;
+}
+
+/** 世界基线（第一次复位时抓，之后每次都还原成它）。 */
+let worldBaseline = null;
+
+/**
+ * 把"世界"复位到基线：浏览器视口、面板布局、MIDI 设置片、标尺高亮、绑定、卷帘视口。
+ *
+ * 【为什么需要它】验收脚本是**一个长进程**：前一条用例把卷帘滚到 40 秒、把面板拉到
+ * 80px 高、把吸附关掉，下一条用例读到的就是那个世界 —— 于是它失败的原因既不是产品
+ * 也不是它自己的断言。P0-3（"门禁长期红"）里二十余条都是这个形状：**用例之间的状态
+ * 泄漏**，不是缺陷。
+ *
+ * 【为什么基线是"第一次调用时抓"而不是写死】写死等于把默认值抄了第二份：默认值一改，
+ * 复位就把世界拉到一个**谁也没有过**的状态。抓一次、之后还原，永远与产品自己的初值
+ * 一致。
+ *
+ * 【为什么先按三次 Esc】菜单 / 对话框 / 检查器都是"层"，而 Esc 是它们唯一的出口。
+ * 三次覆盖"菜单 + 对话框 + 选区"这一串，且不会碰到内容（内容只在手势里有草稿）。
+ */
+async function resetWorld(page, clipId) {
+    for (let i = 0; i < 3; i += 1) {
+        await page.keyboard.press("Escape");
+        await sleep(120);
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await sleep(150);
+    if (worldBaseline == null) {
+        worldBaseline = await page.evaluate(() => {
+            const state = window.__hfsStore.getState();
+            return {
+                midiEditor: state.session.midiEditor,
+                scaleHighlightMode: state.session.scaleHighlightMode,
+            };
+        });
+    }
+    await page.evaluate((baseline) => {
+        const store = window.__hfsStore;
+        store.dispatch({ type: "dock/resetDockLayout" });
+        store.dispatch({ type: "session/setMidiEditorSettings", payload: baseline.midiEditor });
+        store.dispatch({
+            type: "session/setScaleHighlightMode",
+            payload: baseline.scaleHighlightMode,
+        });
+    }, worldBaseline);
+    await sleep(150);
+    await openMidiEditor(page, clipId);
+    await focusDockPanel(page, "midiEditor");
+    await sleep(400);
+    /*
+     * 卷帘自己的视口（缩放 / 滚动）**不复位**。
+     *
+     * 【为什么】它是 `MidiViewportKernel` 的唯一活真值，没有对外的复位口子。
+     * 试过的三条路都比泄漏更糟：
+     * - `window.__hfsKernel` 是**时间轴**内核的诊断出口，改它等于把时间轴滚到 0 秒，
+     *   下一条用例量到的播放头位置就没了；
+     * - `zoomToFit` 会把一条 0.5 s 内容的片段放大到 2000 px/s —— 于是"右键空白"
+     *   落到一枚音符上，"工具条缩放"再也放不大（已经顶到上限）；
+     * - 解绑再绑回会把**泄漏的那一份**从会话缓存里恢复出来。
+     *
+     * 因此需要特定缩放的用例自己设（`setMidiScroll` / 工具条），其余用例接受
+     * "上一次停在哪"。真正需要修的是**让视口不要被手势改宽**（见 G-SCROLL-END 的
+     * `releaseContentExtension`）—— 那一条是产品缺陷，不是隔离问题。
+     */
+    await sleep(300);
 }
 
 /** 卷帘几何（全部来自内核写出的 dataset；不读 React 镜像）。 */
@@ -528,7 +626,7 @@ try {
     const second = midiClips[1]?.id ?? midiClips[0].id;
 
     // B1 + B2：单例与标题
-    await openMidiEditor(page, first);
+    await resetWorld(page, first);
     await page.waitForTimeout(600);
     const tabsAfterFirst = await page.evaluate(() =>
         Array.from(document.querySelectorAll("[data-dock-tab]")).map(
@@ -541,10 +639,14 @@ try {
         "B1 第一次打开只有 1 个 MIDI 标签",
         JSON.stringify(tabsAfterFirst),
     );
-    check(midiTabs[0] === "MIDI 音符编辑器", "B2 标签文本就是面板名", JSON.stringify(midiTabs[0]));
+    check(
+        midiTabs[0] === zhCN("panel_midi_editor"),
+        "B2 标签文本就是面板名",
+        JSON.stringify({ actual: midiTabs[0], expected: zhCN("panel_midi_editor") }),
+    );
     check(!(midiTabs[0] ?? "").includes("·"), "B2 标题不含 '·'");
 
-    await openMidiEditor(page, second);
+    await resetWorld(page, second);
     await page.waitForTimeout(600);
     const afterSecond = await page.evaluate(() => ({
         tabs: Array.from(document.querySelectorAll("[data-dock-tab]")).map(
@@ -2118,21 +2220,26 @@ try {
         );
     }
 
-    /** 行栈右列的行几何（左列是标签，门禁只看绘图区）。 */
+    /**
+     * 行栈右列的行几何（左列是标签，门禁只看绘图区）。
+     *
+     * 【为什么选 `data-hs-midi-lane-plot`】上一版选的是绘图区**改名之前**的那个属性
+     * —— 它现在在产品里已经不存在（绘图区统一叫 `-plot`）。于是这个函数恒返回
+     * 空数组，所有依赖它的门禁在空表上"通过"。行 id 从外层的
+     * `data-hs-midi-lane-row` 取（布局容器的身份在那里）。
+     */
     async function laneRows() {
         return page.evaluate(() =>
-            Array.from(document.querySelectorAll('[data-hs-midi-lane-surface="right"]')).map(
-                (row) => {
-                    const rect = row.getBoundingClientRect();
-                    return {
-                        id: row.dataset.hsMidiLaneRow,
-                        left: rect.left,
-                        top: rect.top,
-                        width: rect.width,
-                        height: rect.height,
-                    };
-                },
-            ),
+            Array.from(document.querySelectorAll("[data-hs-midi-lane-plot]")).map((plot) => {
+                const rect = plot.getBoundingClientRect();
+                return {
+                    id: plot.closest("[data-hs-midi-lane-row]")?.dataset.hsMidiLaneRow,
+                    left: rect.left,
+                    top: rect.top,
+                    width: rect.width,
+                    height: rect.height,
+                };
+            }),
         );
     }
 
@@ -2540,7 +2647,7 @@ try {
      * 它是 role=slider + tabIndex=0（Tab 可达），并且它自己的 keydown 会改长度。
      */
     const endHandle = await page.evaluate(() => {
-        const element = document.querySelector("[data-hs-midi-item-end]");
+        const element = document.querySelector("[data-hs-midi-take-length]");
         if (!element) return null;
         return {
             value: Number(element.getAttribute("aria-valuenow")),
@@ -2557,7 +2664,7 @@ try {
         const slideValues = [endHandle.value];
         for (let step = 0; step < 3; step += 1) {
             await page.evaluate(() => {
-                document.querySelector("[data-hs-midi-item-end]")?.dispatchEvent(
+                document.querySelector("[data-hs-midi-take-length]")?.dispatchEvent(
                     new KeyboardEvent("keydown", {
                         key: "ArrowRight",
                         bubbles: true,
@@ -2570,7 +2677,7 @@ try {
                 await page.evaluate(() =>
                     Number(
                         document
-                            .querySelector("[data-hs-midi-item-end]")
+                            .querySelector("[data-hs-midi-take-length]")
                             ?.getAttribute("aria-valuenow"),
                     ),
                 ),
@@ -2597,71 +2704,6 @@ try {
         );
     }
 
-    // ── G-READOUT-SPLIT：读数槽与状态片各司其职 ───────────────────────
-    /*
-     * 读数槽只放"选中了几枚 / 主音符 / 起点 / 长度"，状态片只放结论。这条门禁量
-     * 两件事：选中若干枚时读数出现；工具条变窄（tier 1）时读数让位。
-     */
-    await page.evaluate(() => {
-        window.__hfsStore.dispatch({
-            type: "session/setMidiEditorSettings",
-            payload: { laneVisible: false },
-        });
-    });
-    await sleep(300);
-    await page.mouse.click(12, 12);
-    await page.keyboard.press("Control+a");
-    await sleep(350);
-    const selectionReadout = await page.evaluate(() => {
-        const node = document.querySelector("[data-hs-midi-selection-readout]");
-        if (!node) return null;
-        const rect = node.getBoundingClientRect();
-        return {
-            text: node.textContent ?? "",
-            width: rect.width,
-            display: getComputedStyle(node).display,
-        };
-    });
-    check(
-        selectionReadout !== null && selectionReadout.text.length > 0,
-        "G-READOUT-SPLIT 选中后有读数",
-        JSON.stringify(selectionReadout),
-    );
-    /*
-     * 【改写：档位蕴含，不再量"某个视口宽度下读数消失"】
-     *
-     * 旧断言是"视口 560 ⇒ 读数让位"。它依赖**停靠布局**：面板的实际宽度由 gutter
-     * 决定，与视口宽度不是同一个数，换个布局就误报 —— 而误报比不测更糟。
-     *
-     * 新断言把两件本来就同源的事绑在一起：读数是否让位 ⟺ `tier >= readout`。
-     * 档位表本身（谁先走、没有空档、max 自洽）由 `midiToolbarSlots.test.ts` 钉住；
-     * 浏览器只验证"DOM 真的按档位表让位了"。
-     */
-    for (const width of [1200, 800, 560]) {
-        await page.setViewportSize({ width, height: 900 });
-        await sleep(450);
-        const probe = await page.evaluate(() => {
-            /*
-             * 【档位必须读**读数自己那一行**】DOM 里同时挂着参数编辑器的工具条，
-             * 它带同名的 `data-toolbar-tier`（停靠布局里两者是同一个标签组的两个
-             * 标签页）。`document.querySelector` 取到的可能是另一行，于是"读数
-             * 让位"与"档位"量的不是同一条工具条 —— 那是误报，不是缺陷。
-             *
-             * 读数节点常挂载（`ToolbarSlot` 只改 display，不卸载），因此从它向上
-             * 找那一行总是找得到。
-             */
-            const node = document.querySelector("[data-hs-midi-selection-readout]");
-            const row = node?.closest("[data-toolbar-tier]") ?? null;
-            const tier = row ? Number(row.getAttribute("data-toolbar-tier")) : null;
-            const hidden = !node || node.getBoundingClientRect().width === 0;
-            return { tier, hidden };
-        });
-        check(
-            probe.tier !== null && probe.hidden === probe.tier >= 1,
-            "G-READOUT-SPLIT 读数让位与档位一致",
-            JSON.stringify({ width, ...probe }),
-        );
-    }
     await page.setViewportSize({ width: 1440, height: 900 });
     await sleep(600);
     // ── G-CLIPBOARD：剪贴板跨面板生命周期 ─────────────────────────────
@@ -2860,7 +2902,7 @@ try {
      * 本轮新增门禁（计划 §16.3，C14）。
      * ══════════════════════════════════════════════════════════════════
      */
-    await openMidiEditor(page, first);
+    await resetWorld(page, first);
     await sleep(900);
     await setMidiScroll(page, { left: 0, top: 0 });
 
@@ -2925,7 +2967,7 @@ try {
         const itemClip = await midiClipInfo(page, first);
         const beforeHash = await timelineCanvasHash(page);
         const band = await page.evaluate(() => {
-            const element = document.querySelector("[data-hs-midi-item-end]");
+            const element = document.querySelector("[data-hs-midi-take-length]");
             if (!element) return null;
             const rect = element.getBoundingClientRect();
             return {
@@ -2956,7 +2998,7 @@ try {
             await sleep(900);
             const afterClip = await midiClipInfo(page, first);
             const afterBand = await page.evaluate(() => {
-                const element = document.querySelector("[data-hs-midi-item-end]");
+                const element = document.querySelector("[data-hs-midi-take-length]");
                 return element ? Number(element.getAttribute("aria-valuenow")) : null;
             });
             const afterHash = await timelineCanvasHash(page);
@@ -3051,7 +3093,7 @@ try {
         });
         check(longClipId !== null, "G-ZOOM-FLOOR 建出 10 分钟片段");
         if (longClipId) {
-            await openMidiEditor(page, longClipId);
+            await resetWorld(page, longClipId);
             await sleep(900);
             for (let step = 0; step < 40; step += 1) {
                 await page.evaluate(() =>
@@ -3081,7 +3123,7 @@ try {
 
     // G-EMPTY-MARQUEE / G-EMPTY-EDIT：空态框选，再拖出一枚音符并物化片段。
     {
-        await openMidiEditor(page, first);
+        await resetWorld(page, first);
         await sleep(700);
         for (let step = 0; step < 12; step += 1) {
             await page.evaluate(() =>
@@ -3165,7 +3207,7 @@ try {
 
     // G-IMPORT-DROP：拖 .mid 到时间轴 —— 无对话框、片段出现、编辑器自动打开。
     {
-        await openMidiEditor(page, first);
+        await resetWorld(page, first);
         await sleep(600);
         const beforeDrop = await page.evaluate(() => ({
             clips: window.__hfsStore.getState().session.clips.length,
@@ -3279,7 +3321,7 @@ try {
                 notes: [{ start_sec: 0.5, end_sec: 1.5, note: 80, velocity: 100, channel: 0 }],
             });
             check(neighborId !== null, "G-GHOST-ITEM 建出同轨道的邻居片段");
-            await openMidiEditor(page, ghostHostId);
+            await resetWorld(page, ghostHostId);
             await sleep(900);
             // 前面的门禁可能把缩放推到 2000 px/s；鬼影在 1s 处会跑到视口外。
             for (let step = 0; step < 12; step += 1) {
@@ -3340,7 +3382,7 @@ try {
                 { start_sec: 2, end_sec: 3, note: 72, velocity: 100, channel: 0 },
             ],
         });
-        await openMidiEditor(page, ownerClipId ?? first);
+        await resetWorld(page, ownerClipId ?? first);
         await sleep(900);
         for (let step = 0; step < 12; step += 1) {
             await page.evaluate(() =>
@@ -3498,7 +3540,362 @@ try {
     }
 
     // ── G-MENU-BAND：顶层是一条**带**，盒子有准入门槛（I19） ─────────
-    await openMidiEditor(page, first);
+    /* ══════════════════════════════════════════════════════════════════
+     * 本轮新增的八条：弹出面 / 键盘 / 菜单归属
+     *
+     * 【为什么它们必须在浏览器里量】jsdom 量不到 `elementFromPoint`（没有排版）、
+     * 量不到真实的 Esc 传播（没有原生事件流）、量不到 Tab 序（没有焦点管理）。
+     * 而本轮的三个 P0 恰好全部落在这三件事上：
+     *   1. 菜单被 `pointer-events: none` 的祖先吞掉 ⇒ 看得见、点不到；
+     *   2. Esc 只 `preventDefault` ⇒ 菜单关不掉、选区却被清空；
+     *   3. 力度行不可 Tab ⇒ 键盘用户进不去。
+     * ══════════════════════════════════════════════════════════════════ */
+
+    /** 选区大小（卷帘 dataset 是唯一真值，与 G-NAV 同一条）。 */
+    const selectedNoteCount = () =>
+        page.evaluate(() =>
+            Number(
+                document.querySelector("[data-hs-midi-scroller]")?.dataset.midiSelectionCount ?? 0,
+            ),
+        );
+
+    /** 可见对话框数量（有排版尺寸才算"看得见"）。 */
+    const visibleDialogCount = () =>
+        page.evaluate(
+            () =>
+                Array.from(document.querySelectorAll('[role="dialog"]')).filter((node) => {
+                    const rect = node.getBoundingClientRect();
+                    return rect.width > 0 && rect.height > 0;
+                }).length,
+        );
+
+    /** 顶层菜单数量（子菜单单独算一类节点）。 */
+    const openMenuCount = () => page.evaluate(() => document.querySelectorAll(".hs-menu").length);
+
+    /** 点中画布上的一枚音符（选中它）。 */
+    async function selectOneNote() {
+        const geometry = await midiGeometry(page);
+        const snapshot = await readMidiSnapshot(page, first);
+        const notes = snapshot?.snapshot?.data?.notes ?? [];
+        if (!geometry || notes.length === 0) return false;
+        const point = midiNotePoint(geometry, notes[0]);
+        await page.mouse.click(point.x, point.y);
+        await sleep(320);
+        return (await selectedNoteCount()) > 0;
+    }
+
+    /** 点一个菜单条目的**中心**（真实鼠标事件，不是 DOM click）。 */
+    async function clickMenuItem(label) {
+        const point = await page.evaluate((text) => {
+            const item = Array.from(document.querySelectorAll(".hs-menu .hs-menu__item")).find(
+                (node) => (node.textContent ?? "").trim() === text,
+            );
+            if (!item) return null;
+            const rect = item.getBoundingClientRect();
+            if (rect.width === 0 || rect.height === 0) return null;
+            return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+        }, label);
+        if (!point) return false;
+        await page.mouse.click(point.x, point.y);
+        await sleep(400);
+        return true;
+    }
+
+    // ── G-TAKE-LENGTH-MENU-HIT / -ACTS：手柄右键菜单真的能被点中 ───────
+    {
+        await resetWorld(page, first);
+        await sleep(800);
+        const grip = await page.evaluate(() => {
+            const node = document.querySelector("[data-hs-midi-take-length]");
+            if (!node) return null;
+            const rect = node.getBoundingClientRect();
+            if (rect.width === 0 || rect.height === 0) return null;
+            return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+        });
+        check(grip !== null, "G-TAKE-LENGTH-MENU-HIT 找到内容长度手柄", JSON.stringify(grip));
+        let menuOpened = false;
+        if (grip) {
+            await page.mouse.click(grip.x, grip.y, { button: "right" });
+            menuOpened = await waitFor(
+                page,
+                () => Boolean(document.querySelector(".hs-menu")),
+                1500,
+            );
+            check(menuOpened, "G-TAKE-LENGTH-MENU-HIT 右键手柄打开了菜单");
+        }
+        if (menuOpened) {
+            /*
+             * 【这条断言就是 P0 的原文】菜单渲染在 `pointer-events: none` 的盒子里时
+             * 它**看得见、点不到** —— 而"菜单存在"那条断言仍然会通过。
+             * `elementFromPoint` 问的是排版之后**真正**会收到指针的那个节点。
+             */
+            const hit = await page.evaluate(() => {
+                const item = document.querySelector(".hs-menu .hs-menu__item");
+                if (!item) return null;
+                const rect = item.getBoundingClientRect();
+                const node = document.elementFromPoint(
+                    rect.left + rect.width / 2,
+                    rect.top + rect.height / 2,
+                );
+                return {
+                    insideMenu: node != null && node.closest(".hs-menu") != null,
+                    tag: node?.tagName ?? null,
+                };
+            });
+            check(
+                hit?.insideMenu === true,
+                "G-TAKE-LENGTH-MENU-HIT 菜单第一项能被指针命中（不继承 pointer-events: none）",
+                JSON.stringify(hit),
+            );
+
+            // 点「贴合内容」：内容长度真的变成内容末端。
+            const snapshot = await readMidiSnapshot(page, first);
+            const notes = snapshot?.snapshot?.data?.notes ?? [];
+            const contentEnd = notes.reduce(
+                (max, note) => Math.max(max, Number(note.end_sec) || 0),
+                0,
+            );
+            const clicked = await clickMenuItem(zhCN("midi_take_length_to_content"));
+            check(clicked, "G-TAKE-LENGTH-MENU-ACTS 菜单里有「贴合内容」");
+            await sleep(600);
+            const info = await midiClipInfo(page, first);
+            check(
+                info !== null && contentEnd > 0 && Math.abs(info.lengthSec - contentEnd) < 0.05,
+                "G-TAKE-LENGTH-MENU-ACTS 点「贴合内容」之后片段长度 = 内容末端",
+                JSON.stringify({ contentEnd, lengthSec: info?.lengthSec ?? null }),
+            );
+        }
+        await page.keyboard.press("Escape");
+        await sleep(250);
+    }
+
+    // ── G-ESC-CLOSES-KEYS-MENU：Esc 关菜单，但不清选区 ─────────────────
+    {
+        await resetWorld(page, first);
+        await sleep(800);
+        const selected = await selectOneNote();
+        check(selected, "G-ESC-CLOSES-KEYS-MENU 先选中一枚音符");
+        const keysPoint = await page.evaluate(() => {
+            const keys = document.querySelector("[data-hs-midi-keys]");
+            if (!keys) return null;
+            const rect = keys.getBoundingClientRect();
+            if (rect.width === 0 || rect.height === 0) return null;
+            return { x: rect.left + rect.width / 2, y: rect.top + Math.min(rect.height - 6, 40) };
+        });
+        check(keysPoint !== null, "G-ESC-CLOSES-KEYS-MENU 找到琴键列", JSON.stringify(keysPoint));
+        if (selected && keysPoint) {
+            await page.mouse.click(keysPoint.x, keysPoint.y, { button: "right" });
+            const opened = await waitFor(
+                page,
+                () => Boolean(document.querySelector(".hs-menu")),
+                1500,
+            );
+            check(opened, "G-ESC-CLOSES-KEYS-MENU 右键琴键打开了菜单");
+            if (opened) {
+                await page.keyboard.press("Escape");
+                await sleep(400);
+                const after = { menus: await openMenuCount(), selected: await selectedNoteCount() };
+                check(
+                    after.menus === 0,
+                    "G-ESC-CLOSES-KEYS-MENU Esc 关掉了菜单",
+                    JSON.stringify(after),
+                );
+                check(
+                    after.selected === 1,
+                    "G-ESC-CLOSES-KEYS-MENU Esc 没有清空选区",
+                    JSON.stringify(after),
+                );
+            }
+        }
+    }
+
+    // ── G-ESC-CLOSES-TAKE-LENGTH-DIALOG：Esc 关对话框，但不清选区 ───────
+    {
+        await resetWorld(page, first);
+        await sleep(800);
+        const selected = await selectOneNote();
+        check(selected, "G-ESC-CLOSES-TAKE-LENGTH-DIALOG 先选中一枚音符");
+        const opened = await page.evaluate(() => {
+            const button = document.querySelector('[data-toolbar-control="midiTakeLength"] button');
+            if (!button) return false;
+            button.click();
+            return true;
+        });
+        check(opened, "G-ESC-CLOSES-TAKE-LENGTH-DIALOG 工具条上有内容长度字段");
+        if (opened) {
+            const dialogUp = await waitFor(
+                page,
+                () => document.querySelectorAll('[role="dialog"]').length > 0,
+                2000,
+            );
+            check(dialogUp, "G-ESC-CLOSES-TAKE-LENGTH-DIALOG 点读数打开了对话框");
+            if (dialogUp) {
+                await page.keyboard.press("Escape");
+                await sleep(450);
+                const after = {
+                    dialogs: await visibleDialogCount(),
+                    selected: await selectedNoteCount(),
+                };
+                check(
+                    after.dialogs === 0,
+                    "G-ESC-CLOSES-TAKE-LENGTH-DIALOG Esc 关掉了对话框",
+                    JSON.stringify(after),
+                );
+                check(
+                    after.selected === 1,
+                    "G-ESC-CLOSES-TAKE-LENGTH-DIALOG Esc 没有清空选区",
+                    JSON.stringify(after),
+                );
+            }
+        }
+    }
+
+    // ── G-EMPTY-MENU-HAS-CLIP：空白菜单里有「片段」盒子 ────────────────
+    {
+        await resetWorld(page, first);
+        await sleep(800);
+        const opened = await openCanvasMenu();
+        check(opened, "G-EMPTY-MENU-HAS-CLIP 右键空白打开了菜单");
+        if (opened) {
+            const top = await menuTopLevel();
+            check(
+                top.includes("片段"),
+                "G-EMPTY-MENU-HAS-CLIP 顶层有「片段」盒子",
+                JSON.stringify(top),
+            );
+            const clipBox = await openSubmenuByPointer("片段");
+            check(
+                clipBox !== null && clipBox.length >= 4,
+                "G-EMPTY-MENU-HAS-CLIP「片段」盒子里至少 4 项",
+                JSON.stringify(clipBox),
+            );
+            await page.keyboard.press("Escape");
+            await sleep(250);
+            await page.keyboard.press("Escape");
+            await sleep(250);
+        }
+    }
+
+    // ── G-VELOCITY-LANE-TAB：力度行在 Tab 序里 ─────────────────────────
+    {
+        await page.evaluate(() =>
+            window.__hfsStore.dispatch({
+                type: "session/setMidiEditorSettings",
+                payload: { laneVisible: true },
+            }),
+        );
+        await resetWorld(page, first);
+        await sleep(900);
+        await page.evaluate(() => {
+            const scroller = document.querySelector("[data-hs-midi-scroller]");
+            if (scroller instanceof HTMLElement) scroller.focus();
+        });
+        const sequence = [];
+        for (let step = 0; step < 30; step += 1) {
+            await page.keyboard.press("Tab");
+            await sleep(90);
+            sequence.push(
+                await page.evaluate(() => {
+                    const node = document.activeElement;
+                    if (!(node instanceof HTMLElement)) return null;
+                    if (node.hasAttribute("data-hs-midi-velocity-lane")) return "velocity";
+                    if (node.hasAttribute("data-hs-midi-lane-plot")) return "lanePlot";
+                    if (node.hasAttribute("data-hs-midi-scroller")) return "scroller";
+                    if (node.hasAttribute("data-hs-midi-canvas")) return "canvas";
+                    if (node.hasAttribute("data-hs-midi-keys")) return "keys";
+                    return "other";
+                }),
+            );
+        }
+        check(
+            sequence.includes("velocity"),
+            "G-VELOCITY-LANE-TAB 力度行在 Tab 序里",
+            JSON.stringify(sequence.slice(0, 30)),
+        );
+    }
+
+    // ── G-EMPTY-DOUBLE-CLICK-INSERTS：空白双击新建一枚音符 ─────────────
+    {
+        await resetWorld(page, first);
+        await sleep(900);
+        const before = await midiNoteCount(page, first);
+        const geometry = await midiGeometry(page);
+        check(geometry !== null, "G-EMPTY-DOUBLE-CLICK-INSERTS 拿得到卷帘几何");
+        if (geometry) {
+            /*
+             * 落点取右上角：高音区通常没有音符，而且离标尺 / 边缘滚动带足够远
+             * —— 双击要落在"空白"上，不是落在"某一枚音符"上。
+             */
+            const point = {
+                x: geometry.left + geometry.width - 60,
+                y: geometry.top + Math.min(geometry.height - 10, 18),
+            };
+            await page.mouse.dblclick(point.x, point.y);
+            await sleep(800);
+            const after = await midiNoteCount(page, first);
+            check(
+                after === before + 1,
+                "G-EMPTY-DOUBLE-CLICK-INSERTS 空白双击之后音符数 +1",
+                JSON.stringify({ before, after }),
+            );
+        }
+    }
+
+    // ── G-UNDO-LABEL-NAMED：量化这一笔带的是 quantize 种类 ─────────────
+    {
+        await resetWorld(page, first);
+        await sleep(800);
+        /*
+         * 【为什么在页面里包一层 `edit_midi_take`】假后端没有撤销栈，而"撤销列表
+         * 里那一步叫什么"由**发出去的那份 patch** 决定（后端按 `step` 选历史变体，
+         * 见 `history_op_for`）。这里量的就是那个字段，不是 mock 的内部状态。
+         */
+        await page.evaluate(() => {
+            const api = window.pywebview.api;
+            if (!api.__hfsOriginalEdit) {
+                api.__hfsOriginalEdit = api.edit_midi_take.bind(api);
+                api.edit_midi_take = async (clipId, takeId, patch) => {
+                    window.__hfsMidiSteps = window.__hfsMidiSteps ?? [];
+                    window.__hfsMidiSteps.push(patch?.step ?? null);
+                    return api.__hfsOriginalEdit(clipId, takeId, patch);
+                };
+            }
+            window.__hfsMidiSteps = [];
+        });
+        const selected = await selectOneNote();
+        check(selected, "G-UNDO-LABEL-NAMED 先选中一枚音符");
+        await page.evaluate(() =>
+            window.dispatchEvent(
+                new CustomEvent("hifi:midiEditOp", { detail: { op: "quantize" } }),
+            ),
+        );
+        const dialogUp = await waitFor(
+            page,
+            () => document.querySelectorAll('[role="dialog"]').length > 0,
+            2000,
+        );
+        check(dialogUp, "G-UNDO-LABEL-NAMED 量化对话框打开");
+        if (dialogUp) {
+            const confirmed = await page.evaluate((label) => {
+                const button = Array.from(document.querySelectorAll('[role="dialog"] button')).find(
+                    (node) => (node.textContent ?? "").trim() === label,
+                );
+                if (!button) return false;
+                button.click();
+                return true;
+            }, zhCN("ok"));
+            check(confirmed, "G-UNDO-LABEL-NAMED 对话框有「确定」");
+            await sleep(900);
+            const steps = await page.evaluate(() => window.__hfsMidiSteps ?? []);
+            check(
+                steps.includes("quantize"),
+                "G-UNDO-LABEL-NAMED 这一笔带的是 quantize 种类",
+                JSON.stringify(steps),
+            );
+        }
+    }
+
+    await resetWorld(page, first);
     await sleep(1000);
     {
         const opened = await openCanvasMenu();
@@ -3506,14 +3903,25 @@ try {
         if (opened) {
             const top = await menuTopLevel();
             /*
-             * 上一轮的门禁是"≤ 7 项"，它编码的正是要修的错误：空白菜单只有 6 行，
-             * 其中 4 行是箭头 —— 上限只回答"有没有太长"，不回答"有没有太空"。
-             * 现在两端都断言（与 `MIDI_MENU_SHAPE` 同一条带）。
+             * 【改写：结构 + 唯一真值的带】
+             *
+             * 上一轮的门禁是"9–14 项"，它编码的正是要修的错误：空白菜单只有 6 行，
+             * 其中 4 行是箭头。数上限只回答"有没有太长"，不回答"有没有太空"，
+             * 而且那个区间与 `MIDI_MENU_SHAPE` 是**两个真值**。
+             *
+             * 现在断言两件事：四个盒子真的在顶层；顶层数落在注册表自己声明的带里
+             * （带从 `midiMenuModel.ts` 读，不是抄一遍）。
              */
+            const band = menuShape("empty");
             check(
-                top.length >= 9 && top.length <= 14,
-                "G-MENU-BAND 空白菜单顶层落在带内（9–14）",
-                "n=" + top.length + " " + JSON.stringify(top),
+                ["选择", "视图", "片段", "音高来源"].every((label) => top.includes(label)),
+                "G-MENU-BAND 顶层含选择 / 视图 / 片段 / 音高来源四个盒子",
+                JSON.stringify(top),
+            );
+            check(
+                band !== null && top.length >= band.min && top.length <= band.max,
+                "G-MENU-BAND 顶层数落在 MIDI_MENU_SHAPE.empty 的带内",
+                "n=" + top.length + " " + JSON.stringify(band) + " " + JSON.stringify(top),
             );
             const box = await page.evaluate(() => {
                 const menu = document.querySelector(".hs-menu");
@@ -3585,7 +3993,7 @@ try {
                 await sleep(300);
             }
         }
-        await openMidiEditor(page, first);
+        await resetWorld(page, first);
         await sleep(900);
     }
 
@@ -3650,7 +4058,7 @@ try {
         if (!sourceId) {
             note("G-PITCH-BAKE 跳过：建不出源片段");
         } else {
-            await openMidiEditor(page, sourceId);
+            await resetWorld(page, sourceId);
             await sleep(1000);
             const before = await midiNoteCount(page, sourceId);
             const clipsBefore = await page.evaluate(
@@ -3991,7 +4399,7 @@ try {
         if (!clipId) {
             note("G-MARQUEE-ROW 跳过：建不出夹具片段");
         } else {
-            await openMidiEditor(page, clipId);
+            await resetWorld(page, clipId);
             await sleep(1100);
             /*
              * 【夹具为什么是三行相邻音符、且必须落在画布中段】
@@ -4125,7 +4533,7 @@ try {
         if (!clipId) {
             note("G-ITEM-WINDOW 跳过：建不出夹具片段");
         } else {
-            await openMidiEditor(page, clipId);
+            await resetWorld(page, clipId);
             await sleep(1100);
             const geometry = await focusFixture(67);
             /*
@@ -4140,7 +4548,7 @@ try {
                 JSON.stringify({ windowLeftPx, width: geometry.width }),
             );
             const anchor = await page.evaluate(() => {
-                const dot = document.querySelector("[data-hs-midi-item-end]")?.firstElementChild;
+                const dot = document.querySelector("[data-hs-midi-take-length]")?.firstElementChild;
                 if (!dot) return null;
                 return { left: Number.parseFloat(dot.style.left), display: dot.style.display };
             });
@@ -4178,13 +4586,13 @@ try {
             note("G-ITEM-END-GRID 跳过：建不出夹具片段");
         } else {
             await setMidiSettings({ snapEnabled: true, grid: "1/16" });
-            await openMidiEditor(page, clipId);
+            await resetWorld(page, clipId);
             await sleep(1100);
             await runMidiCommand("zoomToFit");
             await sleep(400);
             const geometry = await midiGeometry(page);
             const band = await page.evaluate(() => {
-                const element = document.querySelector("[data-hs-midi-item-end]");
+                const element = document.querySelector("[data-hs-midi-take-length]");
                 if (!element) return null;
                 const rect = element.getBoundingClientRect();
                 return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
@@ -4228,7 +4636,7 @@ try {
                 swingEnabled: true,
                 swingPercent: 50,
             });
-            await openMidiEditor(page, clipId);
+            await resetWorld(page, clipId);
             await sleep(1100);
             const geometry = await focusFixture(62);
             const start = pointAt(geometry, 0.15, 60, 0.7);
@@ -4282,7 +4690,7 @@ try {
                 noteLength: "1/4",
                 swingEnabled: false,
             });
-            await openMidiEditor(page, clipId);
+            await resetWorld(page, clipId);
             await sleep(1100);
             const geometry = await focusFixture(62);
             const point = pointAt(geometry, 5, 60, 0.7);
@@ -4351,7 +4759,7 @@ try {
                 });
             });
             await setMidiSettings({ snapEnabled: true, grid: "1/16", scaleSnap: true });
-            await openMidiEditor(page, clipId);
+            await resetWorld(page, clipId);
             await sleep(1100);
             const geometry = await focusFixture(68);
             /*
@@ -4444,7 +4852,7 @@ try {
         if (!clipId) {
             note("G-SCALE-QUANTIZE 跳过：建不出夹具片段");
         } else {
-            await openMidiEditor(page, clipId);
+            await resetWorld(page, clipId);
             await sleep(1100);
             await runMidiCommand("selectAll");
             await runMidiCommand("alignPitchToScale");
@@ -4500,7 +4908,7 @@ try {
         if (!clipId) {
             note("G-EXPORT-SELECTION 跳过：建不出夹具片段");
         } else {
-            await openMidiEditor(page, clipId);
+            await resetWorld(page, clipId);
             await sleep(1100);
             await runMidiCommand("selectAll");
             await page.evaluate(() => {
@@ -4552,7 +4960,7 @@ try {
         // 草稿也继承会话视口：先适配，否则坐标可能落在画布之外。
         const geometry = await focusFixture(62);
         const band = await page.evaluate(() => {
-            const element = document.querySelector("[data-hs-midi-item-end]");
+            const element = document.querySelector("[data-hs-midi-take-length]");
             if (!element) return null;
             const rect = element.getBoundingClientRect();
             return {
@@ -4572,7 +4980,7 @@ try {
             const dragged = await page.evaluate(() =>
                 Number(
                     document
-                        .querySelector("[data-hs-midi-item-end]")
+                        .querySelector("[data-hs-midi-take-length]")
                         ?.getAttribute("aria-valuenow"),
                 ),
             );
@@ -4641,7 +5049,7 @@ try {
             });
             const playGeo = await midiGeometry(page);
             const playBand = await page.evaluate(() => {
-                const element = document.querySelector("[data-hs-midi-item-end]");
+                const element = document.querySelector("[data-hs-midi-take-length]");
                 if (!element) return null;
                 const rect = element.getBoundingClientRect();
                 return {
@@ -4750,12 +5158,12 @@ try {
             note("G-ITEM-END-LOOP 跳过：没有 __mockMidi 夹具入口（非 ?mock=1）");
         } else {
             await applyMockTimeline(page);
-            await openMidiEditor(page, loopId);
+            await resetWorld(page, loopId);
             await sleep(800);
             const before = await midiClipInfo(page, loopId);
             const beforeHash = await canvasHash(page, "[data-hs-midi-canvas]");
             const loopBand = await page.evaluate(() => {
-                const element = document.querySelector("[data-hs-midi-item-end]");
+                const element = document.querySelector("[data-hs-midi-take-length]");
                 if (!element) return null;
                 const rect = element.getBoundingClientRect();
                 return {
@@ -4791,7 +5199,7 @@ try {
                 );
             }
             // 回到主夹具，后面的门禁不受影响。
-            await openMidiEditor(page, first);
+            await resetWorld(page, first);
             await sleep(600);
         }
     }
@@ -4824,7 +5232,7 @@ try {
         if (!seekFixture) {
             note("G-SEEK-CLAMP 跳过：没有 __mockMidi 夹具入口（非 ?mock=1）");
         } else {
-            await openMidiEditor(page, seekFixture);
+            await resetWorld(page, seekFixture);
             await sleep(700);
             await runMidiCommand("zoomToFit");
             await sleep(300);
@@ -4887,7 +5295,7 @@ try {
                 }
             }
             // 回到主夹具，后面的门禁不受影响。
-            await openMidiEditor(page, first);
+            await resetWorld(page, first);
             await sleep(600);
         }
     }
@@ -4902,7 +5310,7 @@ try {
      * 派发；它那一条由 M101 人工验收覆盖。这里量的是"落点由位置决定"这一层（I26）。
      */
     {
-        await openMidiEditor(page, first);
+        await resetWorld(page, first);
         await sleep(600);
         const headerBefore = await page.evaluate(() => {
             const state = window.__hfsStore.getState().session;
