@@ -207,6 +207,37 @@ function useMidiEditorViewportWiring(args: MidiEditorViewportWiringArgs) {
     );
 
     /*
+     * 诊断出口（**只在 DEV 构建里存在**）：`window.__hfsMidiViewport`。
+     *
+     * 【为什么需要它】卷帘是自绘的：缩放与滚动只活在内核里，DOM 上只有两个
+     * `data-midi-*` 读数，**没有任何写入口**。于是"把视口放回一个已知状态"
+     * （浏览器验收在用例之间复位世界）只能靠"滚轮转几圈、再猜滚到哪" ——
+     * 那是在量运气，不是量产品。
+     *
+     * 【为什么是这三个方法，而不是一个万能 setter】它们与面板自己的三条入口
+     * 一一对应：`apply` 就是会话恢复（`applyViewport`）用的那一条事务，
+     * `centerPitch` 就是首次打开中置音高的那一条，`read` 就是内核每帧读的那份
+     * 帧。**没有第二套实现**，因此经它写入的视口与用户操作写出的完全同源。
+     *
+     * 【为什么挂在 effect 里】写入发生在提交之后，且卸载时删掉 —— 与时间轴的
+     * `window.__hfsKernel` 同一条纪律。
+     */
+    React.useEffect(() => {
+        if (!import.meta.env.DEV || typeof window === "undefined") return;
+        const hook = {
+            read: () => viewportRef.current.kernel.read(),
+            apply: (state: MidiEditorSessionViewport) =>
+                viewportRef.current.applyViewport(state),
+            centerPitch: (pitch: number) => viewportRef.current.centerOnPitch(pitch),
+        };
+        const target = window as unknown as { __hfsMidiViewport?: typeof hook };
+        target.__hfsMidiViewport = hook;
+        return () => {
+            if (target.__hfsMidiViewport === hook) delete target.__hfsMidiViewport;
+        };
+    }, []);
+
+    /*
      * 视口回写会话缓存（100ms 节流）。
      *
      * 【为什么不 setState】视口是“用户离开时停在哪”的意图，不是渲染输入；写缓存

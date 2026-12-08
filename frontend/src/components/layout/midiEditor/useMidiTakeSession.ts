@@ -524,7 +524,7 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
                 if (!hadSnapshot && options.centerOnFirstOpen) {
                     // 初始视图：只有**没有任何缓存视口**且首次打开时才中置音高。
                     // 之后任何刷新 / 撤销都不得重置滚动位置（旧实现每次重载都中置）。
-                    if (!readMidiSession(bindingKey)?.viewport) {
+                    if (!hadCachedViewportAtBindRef.current) {
                         const pitches = normalized.data.notes.map((note) => Math.round(note.note));
                         const center =
                             pitches.length === 0
@@ -571,9 +571,20 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
      * 未命中才走真正的"打开"。绑定切走时把当前视口回写缓存（见模型的节流 effect）。
      */
     const openBindingRef = React.useRef<string | null>(null);
+    /**
+     * **绑定那一刻**缓存里有没有视口。
+     *
+     * 【为什么必须在这一刻抓，而不是等快照回来再问一次】视口的会话回写是节流的，
+     * 而面板挂载后的第一次尺寸提交就会写一条缓存 —— 它通常**早于**快照回来。
+     * 快照到达时再问一次"有没有缓存视口"，答案永远是"有"，于是首次打开从不中置
+     * 音高：用户看到的是一块没有任何音符的空卷帘（音符全在可视音域之外），而
+     * 力度行里明明有柱子。
+     */
+    const hadCachedViewportAtBindRef = React.useRef(false);
     React.useEffect(() => {
         if (openBindingRef.current === bindingKey) return;
         openBindingRef.current = bindingKey;
+        hadCachedViewportAtBindRef.current = Boolean(readMidiSession(bindingKey)?.viewport);
         /*
          * 绑定切走：旧绑定的在途读/写一律作废。空绑定分支尤其不能只清 UI ——
          * 它不经过 `refreshTake`，旧请求序号不变，旧响应回来仍会通过检查。
