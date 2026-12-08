@@ -2541,6 +2541,7 @@ export const koKR = {
     midi_menu_transform: "변환",
     midi_menu_velocity: "벨로시티",
     midi_menu_select: "선택",
+    midi_menu_clip: "클립",
     midi_menu_file: "MIDI 파일",
     midi_menu_view: "보기",
     midi_preview_on: "미리 듣기: 켜짐",

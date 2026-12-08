@@ -92,7 +92,15 @@ export const MIDI_SUBMENU_MIN_MEMBERS = 4;
  */
 export const MIDI_MENU_SHAPE = {
     note: { min: 8, max: 9 },
-    empty: { min: 5, max: 7 },
+    /*
+     * 空白菜单：六项顶层。
+     *
+     * 【为什么下界从 5 抬到 6】「片段 ▸」回来了 —— 它此前被排版表丢掉，于是四条
+     * 片段级命令（复制 / 导出 / 宿主编辑器 / 片段信息）只能从工具条「⋯」的手写
+     * 清单里点到。注册表声明了 `emptyMenu`，排版表却没摆，而"有家"门禁只查
+     * `surfaces.length > 0`，查不到排版表。
+     */
+    empty: { min: 6, max: 7 },
     /*
      * 控制器行的四处：短，但**不是空的**。
      *
@@ -205,6 +213,8 @@ const SUBMENU_LABEL_KEYS: Readonly<Record<MidiSubmenuKind, MessageKey>> = {
     velocity: "midi_menu_velocity",
     select: "midi_menu_select",
     file: "midi_menu_file",
+    /* 片段级动作的盒子（复制 / 导出 / 宿主编辑器 / 片段信息）。 */
+    clip: "midi_menu_clip",
     view: "midi_menu_view",
     /*
      * 盒子的名字是"音高来源"：成员全部围绕**一条派生规则**（开关 / 取哪个音 /
@@ -278,6 +288,15 @@ const MENU_LAYOUT: Readonly<Record<MidiMenuTreeSurface, readonly MidiMenuSlot[]>
         { kind: "submenu", submenu: "velocity" },
         { kind: "submenu", submenu: "channel" },
         { kind: "commands", group: "structure", separatorBefore: true },
+        /*
+         * 【为什么 note 也有一个 file 槽】`importMidiFile` / `exportSelectionMidi` 声明的是
+         * `surfaces: ["noteMenu"]`，而排版表此前没有 `file` 槽 —— 于是它们"声明了表面、
+         * 却永远摆不出来"，与空白菜单丢掉 `clip` 组是同一类缺陷。
+         *
+         * 只有两个成员，因此盒子门槛会把它们**平铺**到父级，再由下面那段收进
+         * 「更多 ▸」—— 音符菜单的顶层仍是 8–9 项。
+         */
+        { kind: "submenu", submenu: "file" },
         { kind: "submenu", submenu: "select", separatorBefore: true },
         { kind: "submenu", submenu: "pitchSource" },
         { kind: "commands", group: "property", separatorBefore: true },
@@ -295,6 +314,7 @@ const MENU_LAYOUT: Readonly<Record<MidiMenuTreeSurface, readonly MidiMenuSlot[]>
         { kind: "commands", group: "edit" },
         { kind: "submenu", submenu: "select", separatorBefore: true },
         { kind: "submenu", submenu: "view" },
+        { kind: "submenu", submenu: "clip", separatorBefore: true },
         { kind: "submenu", submenu: "pitchSource", separatorBefore: true },
     ],
     /*

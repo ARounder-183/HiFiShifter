@@ -2477,6 +2477,7 @@ export const zhTW = {
     midi_menu_transform: "變換",
     midi_menu_velocity: "力度",
     midi_menu_select: "選擇",
+    midi_menu_clip: "片段",
     midi_menu_file: "MIDI 檔案",
     midi_menu_view: "檢視",
     midi_preview_on: "試聽：開",

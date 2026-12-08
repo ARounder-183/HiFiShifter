@@ -142,11 +142,54 @@ describe("能力位决定可见性", () => {
         expect(find(menu, "pitchSource")).toBeUndefined();
     });
 
-    it("能打开宿主编辑器时该项也不在画布菜单（已移到工具条「⋯」）", () => {
+    it("「片段」盒子把四条片段级命令真的摆出来", () => {
+        /*
+         * 【这条修的是什么】`copyMidiToClipboard` / `exportMidi` / `openHostEditor` /
+         * `midiInfo` 都声明了 `surfaces: ["emptyMenu"]`，但排版表里从来没有它们的
+         * 槽位 —— 注册表在说谎，而"有家"门禁只查 `surfaces.length > 0`，查不到排版表。
+         * 用户看到的是：空白右键只有 5 项，这四条只能从工具条「⋯」的手写清单里点。
+         */
         const menu = buildEmptyMenu(
             input({ surface: "empty", caps: { ...input().caps, canOpenHostEditor: true } }),
         );
-        expect(find(menu, "openHostEditor")).toBeUndefined();
+        const clip = menu.find((entry) => entry.key === "clip");
+        expect(clip, "空白菜单没有「片段」盒子").toBeDefined();
+        expect(clip!.items!.map((entry) => entry.key)).toEqual([
+            "copyMidiToClipboard",
+            "exportMidi",
+            "openHostEditor",
+            "midiInfo",
+        ]);
+    });
+
+    it("片段能力全关时整个盒子消失（没有成员就不该留一个空箭头）", () => {
+        const menu = buildEmptyMenu(
+            input({
+                surface: "empty",
+                caps: {
+                    ...input().caps,
+                    canCopyMidi: false,
+                    canExportMidi: false,
+                    canOpenHostEditor: false,
+                    canShowInfo: false,
+                },
+            }),
+        );
+        expect(find(menu, "clip")).toBeUndefined();
+    });
+
+    it("「片段」盒子过得了 MIDI_SUBMENU_MIN_MEMBERS 的门槛（4 个成员）", () => {
+        /*
+         * 【为什么这条要单独钉】盒子门槛是 4：少一个成员它就会被**平铺**到顶层，
+         * 于是空白菜单长成 9 项 —— 那正是 `MIDI_MENU_SHAPE.empty` 上界要挡的形状。
+         * 这条把"盒子成立"与"成员的数目"绑在一起。
+         */
+        const menu = buildEmptyMenu(
+            input({ surface: "empty", caps: { ...input().caps, canOpenHostEditor: true } }),
+        );
+        const clip = menu.find((entry) => entry.key === "clip");
+        expect(clip!.items!.length).toBeGreaterThanOrEqual(MIDI_SUBMENU_MIN_MEMBERS);
+        expect(submenuAdmitted("clip", clip!.items!.length)).toBe(true);
     });
 });
 
@@ -414,6 +457,24 @@ describe("菜单形状（I19 一条菜单带）", () => {
             single: null,
             common: { channel: 0, muted: false },
             noteCount: 8,
+            /*
+             * 【为什么能力位也必须全开】带的上界是"该收的有没有收"，下界是"该平铺的
+             * 有没有被收走"。能力位关掉时菜单**本来就应该变短**（那是正确行为，不是
+             * 设计缺陷），用那样的夹具量下界只会把"少一项"误报成缺陷。
+             *
+             * 空白菜单尤其明显：`canOpenHostEditor` 关掉时「片段」盒子只剩三个成员，
+             * 门槛（4）会把它平铺到顶层 —— 那不是排版错了，是**确实少了一件事可做**。
+             */
+            caps: {
+                canWrite: true,
+                canCopyMidi: true,
+                canExportMidi: true,
+                canOpenHostEditor: true,
+                canChangePitchSource: true,
+                canMuteOthers: true,
+                canShowInfo: true,
+                canBakePitchSource: true,
+            },
             // 控制器行表面要一个"命中的值"，否则值域盒子没有勾选态。
             laneValue: surface.startsWith("lane") ? 64 : null,
         });

@@ -2567,6 +2567,7 @@ export const enUS = {
     midi_menu_transform: "Transform",
     midi_menu_velocity: "Velocity",
     midi_menu_select: "Select",
+    midi_menu_clip: "Clip",
     midi_menu_file: "MIDI File",
     midi_menu_view: "View",
     midi_preview_on: "Preview: On",

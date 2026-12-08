@@ -2473,6 +2473,7 @@ export const zhCN = {
     midi_menu_transform: "变换",
     midi_menu_velocity: "力度",
     midi_menu_select: "选择",
+    midi_menu_clip: "片段",
     midi_menu_file: "MIDI 文件",
     midi_menu_view: "视图",
     midi_preview_on: "试听：开",

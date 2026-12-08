@@ -114,6 +114,14 @@ export type MidiSubmenuKind =
     | "velocity"
     | "select"
     | "file"
+    /**
+     * **片段级**动作：复制到系统剪贴板 / 导出 .mid / 在宿主编辑器里打开 / 片段信息。
+     *
+     * 【为什么它必须是一个盒子】四条命令都作用于"这条片段本身"，与画布上的音符
+     * 无关。平铺到空白菜单顶层会把菜单撑到 9 项 —— 而那四项每十分钟才用一次。
+     * 四条刚好过 `MIDI_SUBMENU_MIN_MEMBERS`（4）的门槛。
+     */
+    | "clip"
     | "view"
     | "pitchSource"
     | "more"
@@ -148,8 +156,12 @@ export type MidiCommandGroup =
     | "select"
     | "view"
     | "file"
+    /*
+     * 【为什么没有 "info" 组】片段信息是**片段级**动作，与复制 / 导出 / 宿主编辑器
+     * 同一族。一个只有一个成员的组永远不会被排版表摆出来（盒子门槛是 4），于是
+     * `midiInfo` 声明了 `emptyMenu` 却从不出现在任何菜单里 —— 注册表在说谎。
+     */
     | "clip"
-    | "info"
     | "pitchSource"
     | "lane"
     | "toolbar";
@@ -1176,6 +1188,7 @@ export const MIDI_COMMANDS = {
         group: "clip",
         labelKey: "ctx_copy_midi",
         surfaces: ["emptyMenu"],
+        submenu: "clip",
         visible: (state) => state.caps.canCopyMidi,
         run: (ctx) => {
             void copyMidiToClipboard(ctx);
@@ -1185,6 +1198,7 @@ export const MIDI_COMMANDS = {
         group: "clip",
         labelKey: "midi_export",
         surfaces: ["emptyMenu"],
+        submenu: "clip",
         visible: (state) => state.caps.canExportMidi,
         run: (ctx) => {
             void exportMidi(ctx);
@@ -1206,17 +1220,26 @@ export const MIDI_COMMANDS = {
         labelKey: "midi_open_host_editor",
         actionId: "midiEditor.openHostEditor",
         surfaces: ["emptyMenu"],
+        submenu: "clip",
         visible: (state) => state.caps.canOpenHostEditor,
         run: (ctx) => {
             void openHostEditor(ctx);
         },
     },
 
-    // ── 信息 ────────────────────────────────────────────────────
+    /*
+     * 片段信息：**片段级**动作，与复制 / 导出 / 宿主编辑器同族（见 `MidiCommandGroup`）。
+     *
+     * 【它此前为什么从不出现在菜单里】它的组是 `"info"`、没有 `submenu`，而
+     * `MENU_LAYOUT.empty` 既没有 `info` 组的命令槽、也没有同名盒子 —— 于是这条
+     * 命令"声明了表面、却永远摆不出来"。归到 `clip` 盒子里之后它与其他三条
+     * 一起出现，也一起消失（能力位关掉时）。
+     */
     midiInfo: {
-        group: "info",
+        group: "clip",
         labelKey: "midi_info",
         surfaces: ["emptyMenu"],
+        submenu: "clip",
         visible: (state) => state.caps.canShowInfo,
         run: (ctx) => ctx.dialogs.open("info"),
     },

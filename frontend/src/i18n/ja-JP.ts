@@ -2574,6 +2574,7 @@ export const jaJP = {
     midi_menu_transform: "変換",
     midi_menu_velocity: "ベロシティ",
     midi_menu_select: "選択",
+    midi_menu_clip: "クリップ",
     midi_menu_file: "MIDI ファイル",
     midi_menu_view: "表示",
     midi_preview_on: "試聴：オン",

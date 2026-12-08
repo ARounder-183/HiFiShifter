@@ -207,12 +207,15 @@ describe("菜单确实由注册表生成", () => {
         const declared = MIDI_EDIT_COMMANDS.filter((command) => {
             const spec = midiCommandSpec(command);
             if (!spec.surfaces.includes("noteMenu")) return false;
-            // file / clip / info 组已移出画布菜单（工具条「⋯」收容）。
-            if (spec.group === "file" || spec.group === "clip" || spec.group === "info")
-                return false;
             return !spec.visible || spec.visible(input);
         });
-        // 通道子菜单把 setChannel 展开成 16 项，按**命令集合**比较。
+        /*
+         * 【为什么这条不许有"某些组豁免"的例外】豁免是**上一版缺陷的化石**：`clip` /
+         * `info` 两组当时被排版表丢掉，于是测试把这两组排除掉，让红变成绿。现在
+         * 判据是纯粹的"声明了就必须摆出来"——它同时是 G-COMMAND-HOME 的单测形态。
+         *
+         * 通道子菜单把 setChannel 展开成 16 项，按**命令集合**比较。
+         */
         expect([...new Set(flattenCommands(input))].sort()).toEqual([...declared].sort());
     });
 
@@ -221,8 +224,6 @@ describe("菜单确实由注册表生成", () => {
         const declared = MIDI_EDIT_COMMANDS.filter((command) => {
             const spec = midiCommandSpec(command);
             if (!spec.surfaces.includes("emptyMenu")) return false;
-            if (spec.group === "file" || spec.group === "clip" || spec.group === "info")
-                return false;
             return !spec.visible || spec.visible(input);
         });
         expect([...new Set(flattenCommands(input))].sort()).toEqual([...declared].sort());
