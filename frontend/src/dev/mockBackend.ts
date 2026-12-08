@@ -533,11 +533,10 @@ function buildMockTimeline(): Record<string, unknown> {
         const notes = mockMidiNotes.get(clipId);
         if (!notes) continue;
         const meta = mockMidiMetaFor(clipId);
-        const lengthSec = notes.reduce((max, note) => Math.max(max, Number(note.end_sec ?? 0)), 0);
         clip.midi_note_count = notes.length;
         clip.midi_take_note_data = notes.map((note) => ({ ...note }));
         clip.midi_take_note_count = notes.length;
-        clip.midi_take_length_sec = lengthSec > 0 ? lengthSec : 4;
+        clip.midi_take_length_sec = mockMidiLengthSec(clipId, notes);
         clip.midi_take_content_hash = mockMidiHash(notes);
         clip.midi_content_kind = "midi_take";
         clip.midi_pitch_source = {
@@ -593,6 +592,31 @@ function buildMockTimeline(): Record<string, unknown> {
  * `{ ok: true }` —— 它们在浏览器里没有可观察的结果，不假装支持。
  */
 const mockMidiNotes = new Map<string, Array<Record<string, unknown>>>();
+
+/**
+ * MIDI Take 的**显式内容长度**（`data.length_sec`）。
+ *
+ * 【为什么必须记住它】长度是 take 上的一个**字段**，不是音符的派生量：标尺手柄
+ * 拖长之后内容长度可以**超过**最后一个音符的末端，用户也会把长度收口到更短。
+ * 假后端此前把这个字段当成 `max(end_sec)`，于是 `set_length` 变成一条空操作 ——
+ * 浏览器门禁量"拖长之后长度真的变了"时，前后读到的永远是同一个派生数。
+ */
+const mockMidiLength = new Map<string, number>();
+
+/**
+ * 一条 take 的内容长度：**显式写入过就用它**，否则按内容末端推。
+ *
+ * 【为什么两处都要读它】时间轴载荷里的 `midi_take_length_sec` 与快照里的
+ * `length_sec` 是同一个量的两个出口；只改一处会让"拖长之后时间轴上的片段长度
+ * 变了、编辑器里的读数没变"这种假分叉出现在假后端里，而它并不存在于真实后端。
+ */
+function mockMidiLengthSec(clipId: string, notes: Array<Record<string, unknown>>): number {
+    const explicit = mockMidiLength.get(clipId);
+    if (explicit != null) return explicit;
+    const derived = notes.reduce((max, note) => Math.max(max, Number(note.end_sec ?? 0)), 0);
+    // 空 take 的长度不能是 0（空内容仍是 MIDI take），至少给一个 4 秒窗口。
+    return derived > 0 ? derived : 4;
+}
 
 /**
  * MIDI Take 的**角色与音高参考选项**。
@@ -863,8 +887,21 @@ function mockMidiFlatten(
 }
 
 /** 应用一条编辑 op（只覆盖前端实际会发的几种）。 */
-function applyMockMidiOp(notes: Array<Record<string, unknown>>, op: Record<string, unknown>): void {
+function applyMockMidiOp(
+    clipId: string,
+    notes: Array<Record<string, unknown>>,
+    op: Record<string, unknown>,
+): void {
     switch (op.type) {
+        /*
+         * 内容长度：与真实内核一样写进 take 自己的字段（`MidiTakeData.length_sec`），
+         * 而不是靠音符末端推出来。门禁因此读得到"拖动之后长度真的变了"。
+         */
+        case "set_length": {
+            const next = Number(op.lengthSec);
+            if (Number.isFinite(next)) mockMidiLength.set(clipId, Math.max(0, next));
+            return;
+        }
         case "insert_notes": {
             const incoming = (op.notes ?? []) as Array<Record<string, unknown>>;
             notes.push(...incoming.map((note) => ({ ...note })));
@@ -893,7 +930,7 @@ function applyMockMidiOp(notes: Array<Record<string, unknown>>, op: Record<strin
             return;
         }
         default:
-            // set_expression / set_length / set_name：假后端里没有可观察结果。
+            // set_expression / set_name：假后端里没有可观察结果。
             return;
     }
 }
@@ -905,7 +942,7 @@ function mockMidiSnapshot(clipId: string, takeId: string): Record<string, unknow
     const meta = mockMidiMetaFor(clipId);
     const preview = mockMidiPreviewFor(clipId);
     const tempo = mockMidiTempoFor(clipId);
-    const lengthSec = notes.reduce((max, note) => Math.max(max, Number(note.end_sec ?? 0)), 0);
+    const lengthSec = mockMidiLengthSec(clipId, notes);
     const derived = meta.pitchSource.enabled
         ? mockMidiFlatten(notes, meta.pitchSource.options)
         : [];
@@ -927,8 +964,8 @@ function mockMidiSnapshot(clipId: string, takeId: string): Record<string, unknow
             pitch_source: pitchSourcePayload,
             notes,
             expression: [],
-            // 空 take 的长度不能是 0（空内容仍是 MIDI take），至少给一个 4 秒窗口。
-            length_sec: lengthSec > 0 ? lengthSec : 4,
+            // 长度已经由 mockMidiLengthSec 归一（含「空 take 至少 4 秒」）。
+            length_sec: lengthSec,
             source_bpm: tempo.sourceBpm,
             ticks_per_beat: 480,
             pitch_bend_ranges: Array.from({ length: 16 }, () => 2),
@@ -1119,7 +1156,7 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
             if (patch.expectedHash && patch.expectedHash !== mockMidiHash(notes)) {
                 return { ok: false, error: "midi_take_conflict" };
             }
-            for (const op of patch.ops ?? []) applyMockMidiOp(notes, op);
+            for (const op of patch.ops ?? []) applyMockMidiOp(clipId, notes, op);
             sortMockNotes(notes);
             const snapshot = mockMidiSnapshot(clipId, takeId);
             return { ok: true, data: snapshot?.data, contentHash: snapshot?.contentHash };
