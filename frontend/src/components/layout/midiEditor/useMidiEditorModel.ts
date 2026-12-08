@@ -105,6 +105,7 @@ import { useMidiEditorContent } from "./useMidiEditorContent";
 import { useMidiEditorSelection } from "./useMidiEditorSelection";
 import { useMidiAudition } from "./useMidiAudition";
 import { useMidiEditorHover } from "./useMidiEditorHover";
+import { handleMidiEscape } from "./midiEscape";
 import { useMidiEditorMenu } from "./useMidiEditorMenu";
 import { useMidiEditorGestures } from "./useMidiEditorGestures";
 import { useMidiInteractionScope } from "./midiInteractionScope";
@@ -1636,21 +1637,23 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         const onKeyDown = (event: KeyboardEvent) => {
             if (event.key !== "Escape") return;
             if (!isActiveMidiEditorRoot(rootRef.current)) return;
-            if (gestureRef.current) {
-                event.preventDefault();
-                event.stopPropagation();
-                gestureEndRef.current?.("cancel");
-                return;
-            }
-            if (popTopMidiLayer()) {
-                event.preventDefault();
-                event.stopPropagation();
-                return;
-            }
-            if (selectionRef.current.size > 0) {
-                event.preventDefault();
-                applySelection(new Set(), false);
-            }
+            /*
+             * 三条分支的顺序与"消费按键"的定义都在 `midiEscape` 里。
+             *
+             * 【为什么必须走那一个函数】旧实现里选区那一支只 `preventDefault()`、
+             * 不 `stopPropagation()`：`AppContextMenu` 的 Esc 监听第一条就是
+             * `if (event.defaultPrevented) return;`（为子面板让路），于是事件继续
+             * 冒泡到 document、被菜单当成"别人已经处理了"跳过 —— 用户看到的是
+             * "选区被清空，菜单还在"。消费必须是 preventDefault **加** stopPropagation，
+             * 而这件事只在一个地方定义（`midiEscape`）。
+             */
+            handleMidiEscape(event, {
+                hasGesture: gestureRef.current != null,
+                endGesture: () => gestureEndRef.current?.("cancel"),
+                popLayer: popTopMidiLayer,
+                selectionSize: selectionRef.current.size,
+                clearSelection: () => applySelection(new Set(), false),
+            });
         };
         window.addEventListener("keydown", onKeyDown, true);
         return () => {

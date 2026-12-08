@@ -167,6 +167,8 @@ export const MIDI_FACADE_FIELDS = {
         // 内容长度：工具条字段要读它、要写它（唯一写路径见 commitTakeLength）。
         "takeLengthSec",
         "commitTakeLength",
+        // 内容长度编辑器：字段与「⋯」的「编辑…」打开的是**同一个**对话框（openWith）。
+        "openTakeLengthDialog",
         "selectedCount",
         "noteCount",
         // 内容末端要含控制器事件（见 takeLength.contentEndSec）。

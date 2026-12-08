@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
 /**
- * 内容长度字段（工具条）：**名词 + 值 + 单位**，点击打开小编辑器。
+ * 内容长度字段（工具条）：**名词 + 值 + 单位**，点击打开编辑器。
  *
  * 【这条钉的是什么】读数是裸数字（`0.050`）时，用户分不清是秒、小节还是毫秒；
  * 编辑器的正文曾经是一整句解释（"原长是这条 take 的内容长度与循环周期；它不改变
  * 片段在时间轴上的长度"）。工具条回答"现在能做什么"，不回答"这个概念的语义"。
+ *
+ * 【为什么这里不再验编辑器长什么样】编辑器已经搬进 `MidiDialogHost`（它是对话框
+ * 联合里的一支，见 `MidiTakeLengthDialog` 自己的测试）。字段只剩"显示 + 打开"，
+ * 因此这里验的是"它把**哪两个数**交给了那个唯一的入口"。
  */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -50,6 +54,7 @@ function makeToolbar(overrides: Partial<Record<string, unknown>> = {}): MidiTool
         readoutTakeLength: (sec: number) => sec.toFixed(3) + " s",
         readoutDuration: (sec: number) => sec.toFixed(3),
         commitTakeLength: vi.fn(),
+        openTakeLengthDialog: vi.fn(),
         t: (key: keyof typeof enUS) => String(enUS[key] ?? key),
         tVars: (key: keyof typeof enUS, vars: Record<string, string | number>) => {
             let out = String(enUS[key] ?? key);
@@ -63,11 +68,7 @@ function makeToolbar(overrides: Partial<Record<string, unknown>> = {}): MidiTool
     return base as unknown as MidiToolbarModel;
 }
 
-async function mount(
-    toolbar: MidiToolbarModel,
-    writable = true,
-    controlled?: { open: boolean; onOpenChange: (next: boolean) => void },
-): Promise<void> {
+async function mount(toolbar: MidiToolbarModel, writable = true): Promise<void> {
     await act(async () => {
         root.render(
             <Provider store={store}>
@@ -77,8 +78,6 @@ async function mount(
                             toolbar={toolbar}
                             contentEndSec={2}
                             writable={writable}
-                            open={controlled?.open}
-                            onOpenChange={controlled?.onOpenChange}
                         />
                     </I18nProvider>
                 </AppThemeProvider>
@@ -101,34 +100,25 @@ describe("MidiTakeLengthControl", () => {
         expect(text).not.toBe("Content length:4.000");
     });
 
-    it("打开编辑器：没有整句解释（只有字段与一行事实）", async () => {
-        await mount(makeToolbar());
+    it("点读数打开编辑器，交出去的是**当前值 + 内容末端**", async () => {
+        const toolbar = makeToolbar();
+        await mount(toolbar);
         const button = field()?.querySelector("button");
         await act(async () => {
             button!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
         });
-        const dialog = document.body.textContent ?? "";
-        expect(dialog).toContain(enUS.midi_take_length_editor_title);
-        // 事实（内容末端）保留。
-        expect(dialog).toContain("Content end:");
-        // 解释（分号 / 句号连成两句）不得出现在弹层里。
-        expect(dialog).not.toContain("；");
-        expect(dialog).not.toContain("loop period");
-    });
-
-    it("受控打开：「⋯」的「编辑…」用的是同一个编辑器", async () => {
-        // 窄面板里字段本身让位（档位 ≥ 6），菜单必须能打开它 —— 而不是造第二个。
-        await mount(makeToolbar(), true, { open: true, onOpenChange: () => undefined });
-        expect(document.body.textContent ?? "").toContain(enUS.midi_take_length_editor_title);
+        // 两个数都必须来自**屏幕**：草稿是当前长度，"收口到内容"的落点是内容末端。
+        expect(toolbar.openTakeLengthDialog).toHaveBeenCalledWith(4, 2);
     });
 
     it("不可写时按钮不打开编辑器，tooltip 说明原因", async () => {
-        await mount(makeToolbar(), false);
+        const toolbar = makeToolbar();
+        await mount(toolbar, false);
         const button = field()?.querySelector("button");
         expect(button?.getAttribute("data-tooltip")).toBe(enUS.midi_fail_take_readonly);
         await act(async () => {
             button!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
         });
-        expect(document.body.textContent ?? "").not.toContain(enUS.midi_take_length_editor_title);
+        expect(toolbar.openTakeLengthDialog).not.toHaveBeenCalled();
     });
 });

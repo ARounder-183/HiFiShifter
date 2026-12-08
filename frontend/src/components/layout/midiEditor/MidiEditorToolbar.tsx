@@ -230,10 +230,13 @@ export function MidiEditorToolbar({
     const { runCommand, patchPreview, setLaneVisible, locateClipStart, openDialog } = toolbar;
 
     /*
-     * 内容长度编辑器的开关提到这一层：窄面板下字段本身会让位（档位 ≥ 6），
-     * 而「⋯」里的「内容长度 ▸ 编辑…」必须打开**同一个**编辑器。
+     * 内容长度编辑器是**对话框联合里的一支**（`takeLength`），因此这里没有开关
+     * 状态：窄面板下字段本身会让位（档位 ≥ 6），「⋯」里的「内容长度 ▸ 编辑…」
+     * 与字段按钮打开的是同一个对话框（`toolbar.openTakeLengthDialog`）。
+     *
+     * 【为什么不再是本地 `useState`】那个状态让工具条成了面板里**第二处**能开模态
+     * 的地方 —— 而它开的对话框不登记 `midiLayerStack`，Esc 关不掉它却会清空选区。
      */
-    const [takeLengthEditorOpen, setTakeLengthEditorOpen] = React.useState(false);
 
     /*
      * 「⋯」的内容 = 被收走的六个控件各自的**菜单形态**（不是它们的第二份命令清单）。
@@ -293,7 +296,9 @@ export function MidiEditorToolbar({
                     onToContent: () => runCommand("takeLengthToContent"),
                     onFromSelection: () => runCommand("takeLengthFromSelection"),
                     onToPlayhead: () => runCommand("takeLengthToPlayhead"),
-                    onEdit: () => setTakeLengthEditorOpen(true),
+                    // 「编辑…」打开的是对话框联合里的那一支（与字段按钮同一个）。
+                    onEdit: () =>
+                        toolbar.openTakeLengthDialog(toolbar.takeLengthSec, contentEndSec),
                     editDisabled: !shell.itemTarget.writable,
                 }),
             },
@@ -388,6 +393,8 @@ export function MidiEditorToolbar({
         contentEndSec,
         selectionEndSec,
         t,
+        toolbar.openTakeLengthDialog,
+        toolbar.takeLengthSec,
     ]);
 
     return (
@@ -546,8 +553,6 @@ export function MidiEditorToolbar({
                         contentEndSec={contentEndSec}
                         /* 草稿也能写：它改的是本地草稿长度，物化时成为新片段的长度。 */
                         writable={shell.itemTarget.writable}
-                        open={takeLengthEditorOpen}
-                        onOpenChange={setTakeLengthEditorOpen}
                     />
                 </ToolbarSlot>
 

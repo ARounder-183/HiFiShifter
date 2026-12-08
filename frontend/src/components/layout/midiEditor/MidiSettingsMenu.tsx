@@ -1,113 +1,45 @@
 /**
  * 「MIDI 设置」按钮的右键菜单。
  *
- * 与同一排的控制器行 / 试听 / 通道**同构**：左键做那件事（打开对话框），
- * 右键展开它的第二层设置。四项都直接改设置片（立即生效、立即落盘）。
+ * 与同一排的控制器行 / 试听 / 通道**同构**：左键做那件事（打开设置对话框），
+ * 右键展开它的第二层。
+ *
+ * # 为什么只剩两项
+ *
+ * 它此前有九项，其中四项（Swing / 着色模式 / 在音符上显示时值 / 跟随时间轴网格）与
+ * 设置对话框里的开关**完全重复** —— 而本项目在别处已经明确禁止这件事：
+ * 「一个开关只留一个入口，否则'面板里关了、工具条上还亮着'这类分叉迟早出现。」
+ *
+ * 另外三项（和弦印章 / 事件列表 / 快捷键）与"设置"无关，它们只是"没别处可去"才
+ * 落在这里。它们现在各有自己的家：音符菜单的变换盒子与空白菜单的视图盒子
+ * （见 `midiCommandSpecs` 的 `chordStamp` / `eventList` / `shortcuts`）。
+ *
+ * # 为什么「恢复默认设置」也不在这里
+ *
+ * 它是**设置的一部分**（它改的是同一批字段），却住在按钮的第二层里 —— 用户要在
+ * 两个地方理解同一件事。它已经移进设置对话框的页脚，并且只恢复**偏好**、不动行栈
+ * （见 `midiSettingsDefaultsForReset`）。
  */
 import React from "react";
 
-import { AppConfirmDialog } from "../../../ui";
 import { AppAnchoredMenu, type AppMenuItemSpec } from "../../../ui/Menu";
-import { DEFAULT_MIDI_EDITOR_SETTINGS } from "../../../features/midiEditor/settings";
-import {
-    MIDI_NOTE_COLOR_MODES,
-    noteColorModeLabelKey,
-} from "../../../features/midiEditor/noteColor";
 import type { MidiToolbarModel } from "./midiModelFacades";
 
-/**
- * 构建「MIDI 设置」按钮的右键菜单。
- *
- * 【为什么只剩一个"设置…"】旧实现有两条**行为完全相同**的项（"新音符默认值…"与
- * "Swing"都调 `openSettings()`），标签不同、结果一样（F-14）。现在一条打开对话框，
- * 其余是**就地开关** —— 布尔值不需要进对话框再点确定。
- */
-function buildMidiSettingsMenu(
-    toolbar: MidiToolbarModel,
-    requestReset: () => void,
-): AppMenuItemSpec[] {
+/** 齿轮右键菜单的两项（导出让门禁按结构读，而不是按文案数）。 */
+export function buildMidiSettingsMenu(toolbar: MidiToolbarModel): AppMenuItemSpec[] {
     const { t } = toolbar;
-    const openSettings = () => toolbar.openDialog("settings");
-    const swingEnabled = toolbar.midiSettings?.swingEnabled === true;
     return [
         {
             key: "settings",
             label: t("midi_settings_defaults_menu"),
-            onSelect: openSettings,
-        },
-        /*
-         * 和弦印章（F-03）：对选中的音符叠出和弦音。没有选中时只禁用而不隐藏 ——
-         * "为什么点不了"比"这里什么都没有"更容易理解。
-         */
-        {
-            key: "chord-stamp",
-            label: t("midi_chord_stamp"),
-            disabled: toolbar.selectedCount === 0,
-            onSelect: () => toolbar.openDialog("chord"),
-        },
-        /*
-         * 事件列表（F-04）：卷帘上点不到的（3 ms / 力度 1）音符在这里能找到。
-         */
-        {
-            key: "event-list",
-            label: t("midi_event_list"),
-            onSelect: () => toolbar.openDialog("eventList"),
-        },
-        /*
-         * 快捷键参考（F-09）：它是**查**的地方，改绑定在设置里。
-         * 放在菜单而不是工具条：它是偶尔看一眼的东西，不值得一个常驻槽位。
-         */
-        {
-            key: "shortcuts",
-            label: t("midi_shortcuts"),
-            onSelect: () => toolbar.openDialog("shortcuts"),
-        },
-        {
-            key: "swing",
-            label: t("midi_settings_swing"),
-            checked: swingEnabled,
-            keepOpen: true,
-            onSelect: () => toolbar.patchMidiSettings({ swingEnabled: !swingEnabled }),
-        },
-        /*
-         * 着色模式（F-06）：三项**互斥**，所以是 radio 而不是三个复选。
-         * 放进右键菜单而不是工具条：它是"我习惯怎么看"，不是每次编辑都要切换的工具。
-         */
-        {
-            key: "color-mode",
-            label: t("midi_color_mode"),
-            items: MIDI_NOTE_COLOR_MODES.map((mode) => ({
-                key: "color-" + mode,
-                label: t(noteColorModeLabelKey(mode)),
-                checked: toolbar.midiSettings?.noteColorMode === mode,
-                radio: true,
-                onSelect: () => toolbar.patchMidiSettings({ noteColorMode: mode }),
-            })),
-        },
-        {
-            key: "note-length",
-            label: t("midi_show_note_length"),
-            checked: toolbar.midiSettings?.showNoteLength === true,
-            keepOpen: true,
-            onSelect: () =>
-                toolbar.patchMidiSettings({
-                    showNoteLength: toolbar.midiSettings?.showNoteLength !== true,
-                }),
-        },
-        {
-            key: "follow-grid",
-            label: t("midi_settings_follow_grid"),
-            checked: toolbar.followArrangeGrid,
-            keepOpen: true,
-            onSelect: () =>
-                toolbar.patchMidiSettings({ followArrangeGrid: !toolbar.followArrangeGrid }),
+            onSelect: () => toolbar.openDialog("settings"),
         },
         {
             key: "reset",
             label: t("midi_settings_reset"),
             separatorBefore: true,
             danger: true,
-            onSelect: requestReset,
+            onSelect: () => toolbar.openDialog("resetSettings"),
         },
     ];
 }
@@ -125,36 +57,15 @@ export function MidiSettingsMenu({
     readonly menuRef: React.RefObject<HTMLDivElement | null>;
     readonly onClose: () => void;
 }) {
-    const [confirmReset, setConfirmReset] = React.useState(false);
-    const items = React.useMemo(
-        () => buildMidiSettingsMenu(toolbar, () => setConfirmReset(true)),
-        [toolbar],
-    );
+    const items = React.useMemo(() => buildMidiSettingsMenu(toolbar), [toolbar]);
     return (
-        <>
-            <AppAnchoredMenu
-                open={open}
-                anchorRef={anchorRef}
-                menuRef={menuRef}
-                items={items}
-                onClose={onClose}
-                ariaLabel={toolbar.t("midi_settings_menu")}
-            />
-            <AppConfirmDialog
-                open={confirmReset}
-                onOpenChange={(next) => {
-                    if (!next) setConfirmReset(false);
-                }}
-                title={toolbar.t("midi_settings_reset")}
-                message={toolbar.t("midi_settings_reset_confirm")}
-                confirmLabel={toolbar.t("midi_settings_reset")}
-                cancelLabel={toolbar.t("cancel")}
-                intent="danger"
-                onConfirm={() => {
-                    toolbar.patchMidiSettings({ ...DEFAULT_MIDI_EDITOR_SETTINGS });
-                    setConfirmReset(false);
-                }}
-            />
-        </>
+        <AppAnchoredMenu
+            open={open}
+            anchorRef={anchorRef}
+            menuRef={menuRef}
+            items={items}
+            onClose={onClose}
+            ariaLabel={toolbar.t("midi_settings_menu")}
+        />
     );
 }

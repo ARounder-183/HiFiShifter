@@ -2847,10 +2847,16 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         expect(toolbar).toContain('key: "take-length"');
         // 条目本身在**共享的那一份**里（见 G-TAKE-LENGTH-MENU-ONE）。
         expect(toolbar).toContain("buildTakeLengthMenu(");
-        // 「编辑…」打开的是同一个受控编辑器（不是第二份实现）。
-        expect(toolbar).toContain("onEdit: () => setTakeLengthEditorOpen(true)");
-        expect(toolbar).toContain("setTakeLengthEditorOpen(true)");
-        expect(toolbar).toContain("onOpenChange={setTakeLengthEditorOpen}");
+        /*
+         * 「编辑…」打开的是**对话框联合里的那一支**（不是第二份实现，也不是工具条
+         * 自己的一个 useState）—— 后者会让面板里出现第二处能开模态的地方，而那一处
+         * 不登记 `midiLayerStack`（Esc 关不掉它、却会清空选区）。
+         */
+        expect(toolbar).toContain(
+            "toolbar.openTakeLengthDialog(toolbar.takeLengthSec, contentEndSec)",
+        );
+        expect(toolbar).not.toContain("takeLengthEditorOpen");
+        expect(midiSource("MidiTakeLengthControl.tsx")).toContain("openTakeLengthDialog(");
         const menu = stripSourceComments(midiSource("takeLengthMenu.ts"));
         expect(menu).toContain('"midi_take_length_to_content"');
         expect(menu).toContain('"midi_take_length_from_selection"');
@@ -2868,11 +2874,11 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         /*
          * 允许的非菜单消费者：
          * - `takeLengthMenu.ts` 自己；
-         * - `MidiTakeLengthControl.tsx` —— 编辑器对话框里那个「收口到内容」**按钮**
+         * - `MidiTakeLengthDialog.tsx` —— 编辑器对话框里那个「收口到内容」**按钮**
          *   （它是 AppDialog 的 actions，不是菜单项，也不存在第二份形状）。
          */
         for (const name of midiProductFiles()) {
-            if (name === "takeLengthMenu.ts" || name === "MidiTakeLengthControl.tsx") continue;
+            if (name === "takeLengthMenu.ts" || name === "MidiTakeLengthDialog.tsx") continue;
             const code = stripSourceComments(midiSource(name));
             /*
              * 只查**菜单条目**：`MidiTakeLengthControl` 里有一个同名的按钮（编辑器里的

@@ -22,6 +22,7 @@
  */
 
 import type { GridSize } from "../../../features/session/sessionTypes";
+import { MIDI_TAKE_LENGTH } from "../../../features/midiEditor/takeLength";
 import type { MidiVelocityCurve } from "./midiVelocityRamp";
 import type { ChordPresetId } from "../../../features/midiEditor/chordStamp";
 
@@ -38,6 +39,26 @@ export type MidiDialog =
     | { readonly kind: "none" }
     | { readonly kind: "newClip" }
     | { readonly kind: "settings" }
+    /**
+     * 内容长度编辑器。
+     *
+     * 【为什么载荷里同时有"草稿"与"内容末端"】前者是用户要改的那个数，后者是
+     * 「收口到内容」的落点。两者都必须在**打开那一刻**定下来：对话框是模态的，
+     * 它开着的时候画布不可能变，因此"实时的内容末端"与"打开那一刻的内容末端"
+     * 是同一个数 —— 而把它写进载荷之后，对话框不需要再认识模型里的任何东西。
+     */
+    | {
+          readonly kind: "takeLength";
+          readonly draftSec: number;
+          readonly contentEndSec: number;
+      }
+    /**
+     * 「恢复默认设置」的确认。
+     *
+     * 【为什么它必须进联合】它此前内联在齿轮右键菜单里（~B~AppConfirmDialog~B~），
+     * 绕过了唯一挂载点 —— Esc 关不掉它、却会清空选区。
+     */
+    | { readonly kind: "resetSettings" }
     | { readonly kind: "preview" }
     | { readonly kind: "pitchSource" }
     | { readonly kind: "info" }
@@ -127,6 +148,15 @@ export function defaultMidiDialog(kind: MidiDialogKind): MidiDialog {
             return { kind: "velocityRamp", from: 40, to: 110, curve: "linear" };
         case "timeStretch":
             return { kind: "timeStretch", percent: 100, anchor: "start" };
+        case "takeLength":
+            /*
+             * 【只有 openWith 会带真值】编辑器每次打开都必须预填**屏幕上那个数**，
+             * 因此唯一正确的入口是 `openTakeLengthDialog(sec, contentEndSec)`
+             * （它走 openWith，不读记忆）。这个默认值只满足穷尽性。
+             */
+            return { kind: "takeLength", draftSec: MIDI_TAKE_LENGTH.min, contentEndSec: 0 };
+        case "resetSettings":
+            return { kind: "resetSettings" };
         case "newClip":
             return { kind: "newClip" };
         case "settings":

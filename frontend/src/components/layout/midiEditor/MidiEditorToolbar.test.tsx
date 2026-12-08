@@ -177,8 +177,8 @@ test("网格 / 默认长度 / 内容长度都有可见名词（选择器必须�
 });
 
 test("内容长度字段显示当前值（带单位），并可打开编辑器", async () => {
-    const commitTakeLength = vi.fn();
-    await mount(makeModel({ takeLengthSec: 12.5, commitTakeLength }));
+    const openTakeLengthDialog = vi.fn();
+    await mount(makeModel({ takeLengthSec: 12.5, openTakeLengthDialog }));
     const field = byControl("midiTakeLength");
     expect(field).not.toBeNull();
     // 名词 + 值 + **单位**：裸数字分不清是秒、小节还是毫秒（I82）。
@@ -188,8 +188,12 @@ test("内容长度字段显示当前值（带单位），并可打开编辑器",
     await act(async () => {
         button!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
-    // 编辑器打开：出现「收口到内容」。
-    expect(document.body.textContent ?? "").toContain(enUS.midi_take_length_to_content);
+    /*
+     * 编辑器是对话框联合里的一支，因此字段交出去的是**两个数**：屏幕上那个长度，
+     * 以及「收口到内容」的落点。它自己不渲染任何弹层 —— 那样面板里就会多出第二处
+     * 能开模态的地方（见 `MidiTakeLengthDialog` 头注）。
+     */
+    expect(openTakeLengthDialog).toHaveBeenCalledWith(12.5, 0);
 });
 
 test("右上角没有任何文本 / 读数 / 状态片", async () => {

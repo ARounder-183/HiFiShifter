@@ -3,6 +3,8 @@
  *
  * 三条：每一种 kind 都有默认草稿、默认值落在合法范围、`none` 不可被打开。
  */
+import { readFileSync } from "node:fs";
+
 import { describe, expect, it } from "vitest";
 
 import { NO_DIALOG, defaultMidiDialog, type MidiDialog, type MidiDialogKind } from "./midiDialogs";
@@ -19,6 +21,8 @@ const KINDS: readonly MidiDialogKind[] = [
     "humanize",
     "velocityFixed",
     "timeStretch",
+    "takeLength",
+    "resetSettings",
 ];
 
 describe("defaultMidiDialog", () => {
@@ -72,5 +76,31 @@ describe("defaultMidiDialog", () => {
     it("none 是「全关」，不是可打开的 kind", () => {
         expect(NO_DIALOG).toEqual({ kind: "none" });
         expect(KINDS).not.toContain("none" as MidiDialogKind);
+    });
+});
+/**
+ * 【为什么这两条在联合里】它们此前是**游离的弹层**：内容长度编辑器内联在工具条字段里、
+ * "恢复默认设置"的确认框内联在齿轮菜单里。两处都绕过了 `MidiDialogHost` 这个唯一
+ * 挂载点 —— 于是既不登记层（Esc 关不掉它却会清空选区），也让"同一时刻至多一个
+ * 对话框"从结构上不成立。
+ */
+describe("两个游离对话框已经进联合", () => {
+    it("takeLength 与 resetSettings 都是可打开的 kind", () => {
+        expect(defaultMidiDialog("takeLength").kind).toBe("takeLength");
+        expect(defaultMidiDialog("resetSettings").kind).toBe("resetSettings");
+    });
+
+    it("内容长度编辑器不再自己挂 AppDialog", () => {
+        const control = readFileSync(
+            new URL("./MidiTakeLengthControl.tsx", import.meta.url),
+            "utf8",
+        );
+        expect(control).not.toContain("<AppDialog");
+        expect(control).not.toContain("<AppNumberField");
+    });
+
+    it("齿轮菜单不再自己挂确认框", () => {
+        const menu = readFileSync(new URL("./MidiSettingsMenu.tsx", import.meta.url), "utf8");
+        expect(menu).not.toContain("<AppConfirmDialog");
     });
 });

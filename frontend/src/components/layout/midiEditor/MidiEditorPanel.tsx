@@ -284,6 +284,11 @@ export function MidiEditorPanel(_props: Props) {
                     t: shell.t,
                     tVars: shell.tVars,
                 }}
+                takeLength={{
+                    currentSec: toolbar.takeLengthSec,
+                    commit: toolbar.commitTakeLength,
+                    readout: toolbar.readoutTakeLength,
+                }}
                 pitchBake={shell.pitchBake}
                 stretchSelection={shell.stretchSelection}
                 onClipCreated={() => {}}
