@@ -752,7 +752,9 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
          * "打开那一刻的那个片段"。绑定一换，旧菜单里的"删除 / 量化"就会作用到
          * 另一份内容上。
          */
-        expect(midiSource("MidiEditorMenu.tsx")).toContain("pushMidiLayer");
+        // 层栈登记搬进了唯一的菜单入口（MidiContextMenu），不再由每个调用方各写一次。
+        expect(midiSource("MidiContextMenu.tsx")).toContain("pushMidiLayer");
+        expect(midiSource("MidiEditorMenu.tsx")).toContain("<MidiContextMenu");
         const menuHook = midiSource("useMidiEditorMenu.ts");
         expect(menuHook).toContain("[bindingKey]");
         expect(menuHook).toContain("setMenu(null)");
@@ -1003,7 +1005,8 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         // 收敛规则只有一份，住在共享菜单原语里。
         expect(source("ui/menuSpecs.ts")).toContain("export function collapseMenuSeparators");
         // 音符 / 空白 / 控制器行三处菜单走同一个渲染器。
-        expect(midiSource("MidiEditorMenu.tsx")).toContain("AppContextMenu");
+        // 菜单原语只在唯一入口里出现（G-MENU-PORTAL 的判据，见 Task 20）。
+        expect(midiSource("MidiContextMenu.tsx")).toContain("AppContextMenu");
         expect(midiSource("MidiEditorPanel.tsx")).toContain("<MidiEditorMenu");
     });
 

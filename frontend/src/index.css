@@ -1097,8 +1097,14 @@ textarea {
  * `position: fixed`（`.hs-menu--submenu`），任何建立包含块的属性都会把它钉回壳里、
  * 被 `overflow` 裁掉 —— 历史事故：子菜单可见宽度 5px。
  */
+/* 【为什么这里必须写 pointer-events】它是**继承属性**：菜单只要还留在任何一个
+   `pointer-events: none` 的祖先里，自己算出来的值就是 `none` —— 菜单看得见、
+   点不到（实测内容长度手柄的菜单：`elementFromPoint` 在菜单项中心返回的是底下的
+   画布）。portal 到 body 之后那个祖先关系不存在，但这条声明仍然是纵深防御：
+   任何一次"顺手内联渲染"都不会再让整张菜单失去命中。 */
 .hs-menu {
     position: fixed;
+    pointer-events: auto;
     z-index: var(--qt-z-menu);
     min-width: var(--qt-menu-min-w);
     max-height: var(--qt-menu-max-h);

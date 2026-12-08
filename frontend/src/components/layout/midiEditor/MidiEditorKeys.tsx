@@ -11,10 +11,7 @@
 
 import React from "react";
 import { deviceSpan } from "../../../utils/devicePixelRect";
-import { createPortal } from "react-dom";
 
-import { AppContextMenu } from "../../../ui/Menu";
-import { menuPortalContainer } from "../../../ui/portalContainer";
 import type { MessageKey } from "../../../i18n/messages";
 
 import { AXIS_W } from "../pianoRoll/constants";
@@ -26,6 +23,7 @@ import { isBlackKey } from "../../../features/midiEditor/types";
 import { useCanvasLayer, type CanvasFrame } from "../shared/canvasLayer";
 import { useNonPassiveWheel } from "../../../utils/useNonPassiveWheel";
 import { buildKeyboardLabelRequests } from "../pianoRoll/kernel/scene/keyboardLabels";
+import { MidiContextMenu } from "./MidiContextMenu";
 import { resolveMidiEditorColors } from "./midiEditorColors";
 import { midiToLabel } from "../pianoRoll/utils";
 import { pitchAtY, visiblePitchBounds, yOfPitch, type MidiViewport } from "./midiViewport";
@@ -499,43 +497,41 @@ export function MidiEditorKeys({
                 style={{ width: AXIS_W, height: "100%" }}
                 aria-label={label}
             />
-            {menu
-                ? createPortal(
-                      <AppContextMenu
-                          x={menu.x}
-                          y={menu.y}
-                          ariaLabel={t("midi_keys_menu")}
-                          items={[
-                              {
-                                  key: "zoom-pitch",
-                                  label: t("midi_keys_zoom_to_pitch"),
-                                  onSelect: () => {
-                                      onZoomPitchRange?.(menu.pitch - 6, menu.pitch + 6);
-                                      setMenu(null);
-                                  },
-                              },
-                              {
-                                  key: "center-pitch",
-                                  label: t("midi_keys_center_pitch"),
-                                  onSelect: () => {
-                                      onCenterPitch?.(menu.pitch);
-                                      setMenu(null);
-                                  },
-                              },
-                              {
-                                  key: "reset-pitch-view",
-                                  label: t("midi_keys_reset_pitch_view"),
-                                  onSelect: () => {
-                                      onResetPitchView?.();
-                                      setMenu(null);
-                                  },
-                              },
-                          ]}
-                          onClose={() => setMenu(null)}
-                      />,
-                      menuPortalContainer(),
-                  )
-                : null}
+            {menu ? (
+                <MidiContextMenu
+                    id="keysMenu"
+                    x={menu.x}
+                    y={menu.y}
+                    ariaLabel={t("midi_keys_menu")}
+                    items={[
+                        {
+                            key: "zoom-pitch",
+                            label: t("midi_keys_zoom_to_pitch"),
+                            onSelect: () => {
+                                onZoomPitchRange?.(menu.pitch - 6, menu.pitch + 6);
+                                setMenu(null);
+                            },
+                        },
+                        {
+                            key: "center-pitch",
+                            label: t("midi_keys_center_pitch"),
+                            onSelect: () => {
+                                onCenterPitch?.(menu.pitch);
+                                setMenu(null);
+                            },
+                        },
+                        {
+                            key: "reset-pitch-view",
+                            label: t("midi_keys_reset_pitch_view"),
+                            onSelect: () => {
+                                onResetPitchView?.();
+                                setMenu(null);
+                            },
+                        },
+                    ]}
+                    onClose={() => setMenu(null)}
+                />
+            ) : null}
         </>
     );
 }

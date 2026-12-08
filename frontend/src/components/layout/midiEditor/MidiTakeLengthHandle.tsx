@@ -28,7 +28,7 @@
  */
 import React from "react";
 
-import { AppContextMenu, type AppMenuItemSpec } from "../../../ui/Menu";
+import type { AppMenuItemSpec } from "../../../ui/Menu";
 import {
     MIDI_TAKE_LENGTH,
     contentEndSec as contentEndOf,
@@ -44,6 +44,7 @@ import {
     type TakeLengthDisplay,
     EMPTY_TAKE_LENGTH_DISPLAY,
 } from "../../../features/midiEditor/takeLengthDisplay";
+import { MidiContextMenu } from "./MidiContextMenu";
 import { buildTakeLengthMenu } from "./takeLengthMenu";
 import { registerDragAbort } from "../../../utils/gestureFocusGuard";
 import { secToX, xToSec } from "./midiViewport";
@@ -443,8 +444,15 @@ export function MidiTakeLengthHandle({
                     }}
                 />
             </div>
+            {/*
+             * 菜单**必须**经 `MidiContextMenu` 渲染：它 portal 到视口级容器、并登记成
+             * 面板的一层。这条手柄挂在一层 `pointer-events: none` 的浮层里，而
+             * `pointer-events` 是继承属性 —— 内联渲染的菜单会继承到 `none`，
+             * 菜单项**看得见、点不到**（实测 `elementFromPoint` 在项中心返回底下的画布）。
+             */}
             {menuAt ? (
-                <AppContextMenu
+                <MidiContextMenu
+                    id="takeLengthMenu"
                     x={menuAt.x}
                     y={menuAt.y}
                     items={menuItems}
