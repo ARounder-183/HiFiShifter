@@ -1497,6 +1497,18 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         applySelection,
         selectAgainst,
         commitOps,
+        /*
+         * 空白双击 = 在指针处新建一枚音符。
+         *
+         * 【为什么在这里包一层】"新建一枚"要读默认力度 / 通道 / 长度与吸附格，
+         * 再走唯一的写路径（`insertNotesAt`）。画布处理器只回答"点在哪"。
+         */
+        createNoteAtPoint: React.useCallback(
+            (sec: number, pitch: number) => {
+                void insertNotesAt([createNoteAt(sec, pitch)]);
+            },
+            [createNoteAt, insertNotesAt],
+        ),
         startAudition,
         longPressTimerRef,
         kbMultiSelect,

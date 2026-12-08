@@ -18,6 +18,7 @@
  * | 任意位置 | 右键拖 | 框选（Shift 追加、Ctrl 切换） |
  * | 任意位置 | 中键拖 | 平移视图 |
  * | 音符 | 双击 | 删除 |
+ * | 卷帘空白 | 双击 | 在指针处新建一枚音符（默认长度 / 力度 / 通道） |
  *
  * 没有"工具模式"。用户不需要先想"我现在在哪个模式"。
  */
@@ -106,6 +107,14 @@ export interface MidiEditorCanvasHandlersArgs {
         ops: { type: "remove_notes"; indices: number[] }[],
         keepKeys?: ReadonlySet<MidiNoteHandle> | null,
     ) => Promise<boolean>;
+    /**
+     * 在指针处新建一枚音符（源域秒 + 音高）。
+     *
+     * 【为什么由模型给、而不是在这里拼】"新建一枚"要读默认力度 / 默认通道 /
+     * 默认长度 / 吸附格，还要走唯一的写路径（`insertNotesAt`）。那全是命令层的知识；
+     * 画布处理器只回答"点在哪"。
+     */
+    readonly createNoteAtPoint: (sec: number, pitch: number) => void;
     readonly startAudition: (midi: number, velocity: number, channel?: number | null) => void;
     readonly longPressTimerRef: React.RefObject<number | null>;
     readonly kbMultiSelect: Keybinding;
@@ -139,6 +148,7 @@ export function useMidiEditorCanvasHandlers(
         clearHover,
         clearHoverKeepPointer,
         commitOps,
+        createNoteAtPoint,
         draftRef,
         gestureEndRef,
         gestureRef,
@@ -494,11 +504,28 @@ export function useMidiEditorCanvasHandlers(
                 return;
             }
             /*
-             * 空白双击 = 两次「空手势单击」。它们各自 seek 一次，然后什么都不发生 ——
-             * **不创建**。单击不创建之后，这里也不再有"刚建出来又被删掉"的冲突。
+             * 空白双击 = **在指针处新建一枚音符**。
+             *
+             * 【为什么改】它此前是空操作（注释自己写着"两次空手势单击，各自 seek
+             * 一次，然后什么都不发生"），而控制器行的空白双击是"插入一个点" ——
+             * 两个表面自称同一套语法，实际不同。而"双击空白加一枚"是
+             * REAPER / Cubase / Logic 的同一个默认。
+             *
+             * 拖动仍然是主路径（画多长由拖动决定）；双击只回答"就在这一格、
+             * 按默认长度来一枚"。只读时完全不生效。
              */
+            if (!canWrite) return;
+            createNoteAtPoint(xToSec(view, x), pitchAtY(view, y));
         },
-        [baseNotes, canWrite, canvasPoint, commitOps, readViewport, visibleChannels],
+        [
+            baseNotes,
+            canWrite,
+            canvasPoint,
+            commitOps,
+            createNoteAtPoint,
+            readViewport,
+            visibleChannels,
+        ],
     );
 
     /** 右键菜单事件只吞掉浏览器菜单；真正的菜单由 pointerup 决定。 */
