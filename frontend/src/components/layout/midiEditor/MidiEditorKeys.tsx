@@ -500,6 +500,12 @@ export function MidiEditorKeys({
             <canvas
                 ref={setCanvas}
                 data-hs-midi-keys
+                /*
+                 * 这个画布拥有自己的激活键（Enter / Space = 发声）。
+                 * 没有这一条，全局分发器会在捕获阶段把两个键吃掉 —— 用户按 Enter
+                 * 想听那枚音，实际是传输停了（见 useKeybindings 的 I211）。
+                 */
+                data-hs-owns-activation
                 tabIndex={0}
                 className="absolute inset-0 h-full w-full"
                 style={{ width: AXIS_W, height: "100%" }}

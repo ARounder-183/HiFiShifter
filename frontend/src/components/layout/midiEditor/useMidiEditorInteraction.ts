@@ -247,6 +247,12 @@ function useMidiEditorInteraction(args: MidiEditorInteractionArgs) {
         minLengthSec,
         midiSettings,
         takeLengthSec,
+        /*
+         * 吸附到播放头要用**同一个**读取器。它就是视口层那份延迟绑定的实现
+         * （`latePlayheadSourceRef` 在传输层就绪后指向真正的读取器），因此两者
+         * 在调用时刻逐字相同 —— 不存在"吸附用的播放头"和"画出来的播放头"。
+         */
+        readPlayheadSourceSec: readPlayheadSourceSecForZoom,
         showNotice,
         longPressTimerRef,
         gestureRef,

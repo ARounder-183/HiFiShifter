@@ -790,7 +790,7 @@ export const MIDI_COMMANDS = {
     mute: {
         group: "property",
         labelKey: "midi_mute_notes",
-        actionId: "midiEditor.toggleMute",
+        actionId: "midiEditor.mute",
         surfaces: ["noteMenu"],
         /*
          * 静音是**写入**（它改音符、进撤销栈）。旧实现只 `disabled`，于是只读 take

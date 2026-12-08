@@ -72,8 +72,6 @@ pub struct TimelineSnapSettings {
     pub force_selections_to_multiples: bool,
     #[serde(default = "default_grid_size")]
     pub selection_multiple: String,
-    #[serde(default = "default_true")]
-    pub sync_arrange_and_midi_grid: bool,
     /// 双击 MIDI Clip 主体是否打开 MIDI 编辑器（默认开）。
     #[serde(default = "default_true")]
     pub double_click_midi_clip_opens_editor: bool,
@@ -144,7 +142,6 @@ impl Default for TimelineSnapSettings {
             snap_clips_to_source_media: true,
             force_selections_to_multiples: false,
             selection_multiple: default_grid_size(),
-            sync_arrange_and_midi_grid: true,
             double_click_midi_clip_opens_editor: true,
             show_midi_notes_in_param_editor: true,
             midi_pitch_snap_scope: default_midi_pitch_snap_scope(),

@@ -152,6 +152,14 @@ export interface MidiGestureContext {
     readonly midiSettings: MidiEditorSettings;
     /** take 的内容长度（源域秒）：内容长度末端吸附的唯一来源。 */
     readonly takeLengthSec: number;
+    /**
+     * 播放头在**源域**的位置（`null` = 没有片段）。
+     *
+     * 【为什么必须有】"吸附到播放头"是一个用户能勾的设置项。旧实现在这里恒写
+     * `null`，于是勾上之后`collectMidiSnapCandidates` 永远拿不到候选点 ——
+     * 设置项在说谎。读取器由模型给（它已经持有 `playheadSecRef` 与片段）。
+     */
+    readonly readPlayheadSourceSec: () => number | null;
     readonly showNotice: (text: string) => void;
     /**
      * 拖拽开始时切换光标（右键拖动 = 框选，光标要变成十字）。
@@ -330,9 +338,11 @@ function releaseAsNoteClick(gesture: MidiGestureBase, ctx: MidiGestureContext): 
 function snapGridFor(gesture: MidiGestureBase, ctx: MidiGestureContext): MidiMusicalGrid {
     return withMidiSnapTargets(ctx.grid, {
         contentEndSec: ctx.takeLengthSec,
-        // 播放头与音符吸附默认关（见 `DEFAULT_MIDI_SNAP_TARGETS`）；关着时这里
-        // 不必花任何成本去取它们的坐标。
-        playheadSourceSec: null,
+        /*
+         * 播放头与音符吸附默认关（见 `DEFAULT_MIDI_SNAP_TARGETS`）；关着时
+         * `withMidiSnapTargets` 不看这个字段，所以取值本身没有成本。
+         */
+        playheadSourceSec: ctx.readPlayheadSourceSec(),
         notes: gesture.base,
         targets: ctx.midiSettings.snapTargets,
         pxPerSec: ctx.readViewport().pxPerSec,

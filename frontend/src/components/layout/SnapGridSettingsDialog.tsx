@@ -555,15 +555,6 @@ export function SnapGridSettingsDialog({ open, onOpenChange }: Props) {
                     </AppField>
                     <AppSwitchRow
                         control="checkbox"
-                        label={t("snap_sync_grid_views")}
-                        checked={snap.syncArrangeAndMidiGrid}
-                        onCheckedChange={(v) => {
-                            patch({ syncArrangeAndMidiGrid: v });
-                            persist();
-                        }}
-                    />
-                    <AppSwitchRow
-                        control="checkbox"
                         label={t("midi_double_click_opens_editor")}
                         checked={snap.doubleClickMidiClipOpensEditor}
                         onCheckedChange={(v) => {

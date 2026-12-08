@@ -212,7 +212,7 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
      */
     "midiEditor.seekByGridLeft": [{ key: "arrowleft", ctrl: true }],
     "midiEditor.seekByGridRight": [{ key: "arrowright", ctrl: true }],
-    "midiEditor.toggleMute": [{ key: "m" }],
+    "midiEditor.mute": [{ key: "m" }],
     "midiEditor.velocityUp": [{ key: "arrowup", alt: true }],
     "midiEditor.velocityDown": [{ key: "arrowdown", alt: true }],
     "midiEditor.zoomIn": [{ key: "=" }],
@@ -815,7 +815,7 @@ export const ACTION_META: Record<ActionId, ActionMeta> = {
         group: "midiEditor",
         scopedContext: "midiEditorSelect",
     },
-    "midiEditor.toggleMute": {
+    "midiEditor.mute": {
         labelKey: "kb_midi_editor_toggle_mute",
         group: "midiEditor",
         scopedContext: "midiEditorSelect",

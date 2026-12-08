@@ -1381,7 +1381,6 @@ export const jaJP = {
     snap_toggle_inverted: "（モディファイアで一時的に反転中）",
     snap_force_selection_multiples: "選択範囲を倍数に強制",
     snap_selection_multiple: "選択範囲の倍数",
-    snap_sync_grid_views: "アレンジとMIDIエディターで同じグリッド分割を使用",
     pitch_snap: "ピッチスナップ",
     pitch_snap_settings_action: "ピッチスナップ設定...",
     playhead_zoom: "再生ヘッドでズーム",

@@ -1434,7 +1434,6 @@ export const koKR = {
     snap_toggle_inverted: "（모디파이어로 일시 반전됨）",
     snap_force_selection_multiples: "선택 영역을 배수로 강제",
     snap_selection_multiple: "선택 영역 배수",
-    snap_sync_grid_views: "편곡 뷰와 MIDI 편집기에 같은 그리드 분할 사용",
     pitch_snap: "피치 스냅",
     pitch_snap_settings_action: "피치 스냅 설정...",
     playhead_zoom: "재생 헤드 기준 줌",

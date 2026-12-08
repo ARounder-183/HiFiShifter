@@ -24,7 +24,6 @@ import { describe, expect, it } from "vitest";
 
 import { enUS } from "../../../i18n/en-US";
 import { messages } from "../../../i18n/messages";
-import { DEFAULT_MIDI_EDITOR_SETTINGS } from "../../../features/midiEditor/settings";
 import { MIDI_EDIT_COMMANDS, midiCommandSpec } from "./midiCommandSpecs";
 import { buildMidiMenu, type MidiMenuInput, type MidiMenuTreeSurface } from "./midiMenuModel";
 import { MIDI_OVERFLOW_CONTROL_KEYS } from "./midiOverflowMenu";
@@ -845,9 +844,7 @@ describe("门禁：设置字段名 = 消费者 = 能存下来", () => {
             .map((path) => strip(read(path)))
             .join("\n");
         expect(corpus.length).toBeGreaterThan(100_000);
-        const dead = fields.filter(
-            (field) => !new RegExp("\\.\\s*" + field + "\\b").test(corpus),
-        );
+        const dead = fields.filter((field) => !new RegExp("\\.\\s*" + field + "\\b").test(corpus));
         expect(dead, "这些设置字段没有任何产品代码在读").toEqual([]);
     });
 });
@@ -889,5 +886,63 @@ describe("门禁：验收脚本自己不会骗人", () => {
             return !corpus.includes(attr);
         });
         expect(dead, "这些选择器在产品代码里不存在（改名之后静默跳过）").toEqual([]);
+    });
+});
+
+/*
+ * ★ 2026-12-08 的第三组：**说得比做得多**（I206 / I211）。
+ *
+ * 三条缺陷的共同形状是"代码声称支持、实际不支持"：命令表里有键位但派发不到、
+ * 设置项能勾但恒为 null、注释说 Enter 发声而全局分发器先把它吃掉。它们比缺功能
+ * 更糟 —— 用户会反复尝试同一个动作，而界面上没有任何东西解释为什么。
+ */
+describe("门禁：声称与行为一致（I206 / I211）", () => {
+    /*
+     * 派发端（App.tsx）切掉 `midiEditor.` 前缀之后用后缀查命令名。后缀与命令名
+     * 不一致的那一条会被**静默丢弃**：菜单仍然显示快捷键，按下去毫无反应。
+     *
+     * 【为什么这条门禁不能省】它 92 条里只有 1 条错，而单测只覆盖"已经对的那 91 条"
+     * —— 每一条命令自己的测试都调它的 `run`，从不经过字符串派发。
+     */
+    it("G-ACTIONID-MATCH：actionId 后缀 = 命令名（I206）", () => {
+        const checked = MIDI_EDIT_COMMANDS.filter(
+            (command) => midiCommandSpec(command).actionId != null,
+        );
+        expect(checked.length, "一条 actionId 都没扫到：判据失效了").toBeGreaterThanOrEqual(25);
+        const offenders = checked
+            .filter((command) => {
+                const id = midiCommandSpec(command).actionId!;
+                return id.replace(/^midiEditor\./, "") !== command;
+            })
+            .map((command) => command + " → " + midiCommandSpec(command).actionId);
+        expect(offenders, "actionId 后缀与命令名不一致（按键会被静默丢弃）").toEqual([]);
+        // 派发端确实按后缀查表 —— 否则上面那条断言守的是一个不存在的约定。
+        expect(read(join("src", "App.tsx"))).toContain('actionId.slice("midiEditor.".length)');
+    });
+
+    it("G-ACTIVATION-OWNER：焦点表面拥有它的激活键（I211）", () => {
+        const code = strip(read(join("src", "features", "keybindings", "useKeybindings.ts")));
+        // 让路分支必须在（扫描下界：它比"某处出现过一个字符串"更具体）。
+        expect(code).toContain("ACTIVATION_OWNER_SELECTOR");
+        expect(code).toContain("ownsActivationKey(");
+        expect(code).toMatch(/key === "enter" \|\| key === "space"/);
+        // 标记属性必须真的挂在琴键列上，否则那条分支永远不会命中。
+        expect(midiCode("MidiEditorKeys.tsx")).toContain("data-hs-owns-activation");
+        /*
+         * 反面对照：琴键列的 Enter / Space 分支还在（删了它，让路就没有意义 ——
+         * 焦点表面会静默地什么都不做）。
+         */
+        expect(midiCode("MidiEditorKeys.tsx")).toMatch(
+            /event\.key === "Enter" \|\| event\.key === " "/,
+        );
+    });
+
+    it("G-SNAP-PLAYHEAD：吸附到播放头真的接上了", () => {
+        const code = midiCode("midiGestureTable.ts");
+        expect(code).toContain("playheadSourceSec: ctx.readPlayheadSourceSec()");
+        // 恒 null 是那条缺陷的形状：勾上设置项也永远没有候选点。
+        expect(code).not.toContain("playheadSourceSec: null");
+        // 读取器必须由调用方给（手势层没有播放头）。
+        expect(code).toContain("readonly readPlayheadSourceSec: () => number | null;");
     });
 });

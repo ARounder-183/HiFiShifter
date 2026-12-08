@@ -195,8 +195,6 @@ export interface TimelineSnapSettings {
     forceSelectionsToMultiples: boolean;
     /** 强制选区倍数网格。 */
     selectionMultiple: GridSize;
-    /** Arrange 视图与 MIDI/参数编辑器共用同一网格划分。 */
-    syncArrangeAndMidiGrid: boolean;
     /** 双击 MIDI Clip 主体是否打开 MIDI 编辑器。 */
     doubleClickMidiClipOpensEditor: boolean;
     /** 参数编辑器是否绘制只读 MIDI 音符层。 */

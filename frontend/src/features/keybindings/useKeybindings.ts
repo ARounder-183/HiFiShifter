@@ -144,6 +144,27 @@ function ownsTypeAhead(target: EventTarget | null): boolean {
     return el.closest(TYPEAHEAD_OWNER_SELECTOR) !== null;
 }
 
+/**
+ * 「本表面自己拥有激活键（Enter / Space）」的标记属性。
+ *
+ * 【为什么需要】MIDI 的琴键列是一个**可聚焦的画布**：Tab 进去、↑/↓ 移动试听焦点、
+ * Enter 发声。而裸 Enter / Space 全局绑的是 `playback.stop` / `playback.toggle`，
+ * 分发器挂在 window 的**捕获**阶段并 `preventDefault + stopPropagation` —— 画布上的
+ * 监听器**永远收不到**。用户按 Enter，期望听到那枚音，实际是传输停了。
+ *
+ * 这与 `ownsArrowKeys` / `ownsTypeAhead` 是同一条原则（**谁实现谁拥有**），只是覆盖的
+ * 键不同：方向键属于复合控件，可打印字符属于输入式跳转列表，**激活键**属于
+ * 那些"按下去就是激活它自己"的表面。
+ */
+const ACTIVATION_OWNER_SELECTOR = "[data-hs-owns-activation]";
+
+/** 该元素是否位于一个"自己拥有激活键"的表面内。 */
+function ownsActivationKey(target: EventTarget | null): boolean {
+    const el = target as HTMLElement | null;
+    if (!el?.closest) return false;
+    return el.closest(ACTIVATION_OWNER_SELECTOR) !== null;
+}
+
 /** 焦点是否在 type-ahead 列表/行本身（而不是面板工具条按钮等外围控件）。 */
 function isTypeAheadListTarget(target: EventTarget | null): boolean {
     const el = target as HTMLElement | null;
@@ -369,6 +390,18 @@ export function useKeybindings(handler: KeybindingActionHandler): void {
              */
             if (hasOpenPopupSurface() && (key === "enter" || key === "space" || key === "escape")) {
                 return;
+            }
+
+            /*
+             * 焦点所在的表面拥有它的**激活键**（I211）。
+             *
+             * 只让 Enter / Space 两类，而且只在焦点真的落在标记表面内时。比"每个控件
+             * 自己 stopImmediatePropagation"可靠：那会变成第二个判据，下一个加键位的
+             * 人还得再想一次。
+             */
+            if (key === "enter" || key === "space") {
+                if (ownsActivationKey(e.target) || ownsActivationKey(document.activeElement))
+                    return;
             }
 
             /*

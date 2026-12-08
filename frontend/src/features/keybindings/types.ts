@@ -122,7 +122,7 @@ export type ActionId =
     | "midiEditor.nudgeDown" // 降半音
     | "midiEditor.nudgeOctaveUp" // 升八度
     | "midiEditor.nudgeOctaveDown" // 降八度
-    | "midiEditor.toggleMute" // 静音选中音符
+    | "midiEditor.mute" // 静音选中音符
     | "midiEditor.velocityUp" // 力度 +10
     | "midiEditor.velocityDown" // 力度 −10
     | "midiEditor.zoomIn" // 横向放大

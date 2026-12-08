@@ -1333,7 +1333,6 @@ export const zhTW = {
     snap_toggle_inverted: "（已由修飾鍵臨時反轉）",
     snap_force_selection_multiples: "強制選區為網格倍數",
     snap_selection_multiple: "選區倍數",
-    snap_sync_grid_views: "編排視圖與 MIDI 編輯器使用相同網格劃分",
     pitch_snap: "音高吸附",
     pitch_snap_settings_action: "音高吸附設定...",
     playhead_zoom: "基於播放游標縮放",

@@ -1331,7 +1331,6 @@ export const zhCN = {
     snap_toggle_inverted: "（已由修饰键临时反转）",
     snap_force_selection_multiples: "强制选区为网格倍数",
     snap_selection_multiple: "选区倍数",
-    snap_sync_grid_views: "编排视图与 MIDI 编辑器使用相同网格划分",
     pitch_snap: "音高吸附",
     pitch_snap_settings_action: "音高吸附设置...",
     playhead_zoom: "基于播放光标缩放",

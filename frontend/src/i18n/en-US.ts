@@ -1510,7 +1510,6 @@ export const enUS = {
     snap_toggle_inverted: "(snap inverted by modifier)",
     snap_force_selection_multiples: "Force selections to be multiples of",
     snap_selection_multiple: "Selection multiple",
-    snap_sync_grid_views: "Use the same grid division in arrange view and MIDI editor",
     pitch_snap: "Pitch Snap",
     pitch_snap_settings_action: "Pitch Snap Settings...",
     playhead_zoom: "Zoom at Playhead",

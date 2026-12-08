@@ -93,7 +93,6 @@ export function createDefaultTimelineSnapSettings(): TimelineSnapSettings {
         snapClipsToSourceMedia: true,
         forceSelectionsToMultiples: false,
         selectionMultiple: "1/4",
-        syncArrangeAndMidiGrid: true,
         doubleClickMidiClipOpensEditor: true,
         showMidiNotesInParamEditor: true,
         midiPitchSnapScope: "root",
@@ -167,7 +166,6 @@ export function normalizeTimelineSnapSettings(
             base.forceSelectionsToMultiples,
         ),
         selectionMultiple: grid(patch.selectionMultiple ?? base.selectionMultiple),
-        syncArrangeAndMidiGrid: bool(patch.syncArrangeAndMidiGrid, base.syncArrangeAndMidiGrid),
         doubleClickMidiClipOpensEditor: bool(
             patch.doubleClickMidiClipOpensEditor,
             base.doubleClickMidiClipOpensEditor,
