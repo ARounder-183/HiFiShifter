@@ -32,6 +32,7 @@ import type { MidiExpressionEvent } from "../../../features/midiEditor/types";
 import type { MidiGesture } from "./midiGestureState";
 import type { GestureEndReason } from "../pianoRoll/gestures/pointerGesture";
 import { useMidiTransport } from "./useMidiTransport";
+import { isEditableTarget } from "../../../features/keybindings";
 import { isActiveMidiEditorRoot } from "./midiEditorActiveRoot";
 import { indicesOfHandles } from "./midiNoteIdentity";
 import { isMidiEditCommand, type MidiEditCommand, type MidiMenuCaps } from "./midiMenuModel";
@@ -491,6 +492,12 @@ function useMidiEditorWiring(args: MidiEditorWiringArgs) {
         const onKeyDown = (event: KeyboardEvent) => {
             if (event.key !== "Escape") return;
             if (!isActiveMidiEditorRoot(rootRef.current)) return;
+            /*
+             * 【焦点在输入框里时 Esc 不属于面板】全局分发器早就为可编辑元素让路
+             * （`isEditableTarget`），但这一条是**面板自己**挂的监听器，绕过它就会
+             * 出现"用户在工具条的数值字段里按 Esc，选区被清空"。同一个判据两处都要用。
+             */
+            if (isEditableTarget(event.target) || isEditableTarget(document.activeElement)) return;
             /*
              * 三条分支的顺序与"消费按键"的定义都在 `midiEscape` 里。
              *
