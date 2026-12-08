@@ -1,9 +1,10 @@
 /**
  * MIDI 设置对话框：**新音符 + 网格与吸附 + 控制器行**三节。
  *
- * 【为什么必须有】`MidiEditorSettings` 里有多个字段在 UI 上从来没有入口：
- * `noteLength` / `defaultVelocity` / `defaultChannel` / `swingEnabled` /
- * `swingPercent` / `laneHeightPx`。设置项有字段、没入口，等于没有这个设置。
+ * 【为什么必须有】这些字段曾经在 UI 上完全没有入口（`noteLength` / `defaultVelocity` /
+ * `defaultChannel` / `swingEnabled` / `swingPercent`）：设置项有字段、没入口，
+ * 等于没有这个设置。现在本对话框是它们**唯一**的写入口 —— 其余字段各有自己的
+ * 控件（工具条、齿轮菜单、行头菜单），不在这里重复。
  *
  * 【为什么写一次就落盘】走 `patchSettings`（内含 `persistUiSettings`）。对话框没有
  * 「确定 / 取消」：这些都是**视图偏好**，不是一次编辑事务；每次改动立刻生效、立刻记住。

@@ -63,7 +63,6 @@ export interface MidiOverflowActions {
     readonly takeLengthToContent: () => void;
     readonly takeLengthFromSelection: () => void;
     readonly takeLengthToPlayhead: () => void;
-    readonly editTakeLength: () => void;
     readonly toggleSnap: () => void;
     readonly toggleLane: () => void;
     readonly togglePreview: () => void;
@@ -144,8 +143,6 @@ export function buildMidiOverflowMenu(args: MidiOverflowMenuArgs): AppMenuItemSp
                 onToContent: actions.takeLengthToContent,
                 onFromSelection: actions.takeLengthFromSelection,
                 onToPlayhead: actions.takeLengthToPlayhead,
-                onEdit: actions.editTakeLength,
-                editDisabled: !args.takeLengthWritable,
             }),
         },
         {

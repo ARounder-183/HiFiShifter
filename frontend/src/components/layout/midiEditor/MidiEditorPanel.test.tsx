@@ -185,7 +185,13 @@ const model = vi.hoisted(() => ({
 const dispatched = vi.hoisted(() => [] as Array<{ type: string; payload?: unknown }>);
 
 vi.mock("../../../app/hooks", () => ({
-    useAppSelector: (selector: (state: unknown) => unknown) => selector({ session: store.session }),
+    /*
+     * 【为什么要有 keybindings】工具条的内容长度是一个 AppNumberField，而数字字段
+     * 读"精细调整"修饰键（useFineAdjustModifier → selectKeybinding）。少了这一片，
+     * 面板整棵树会在第一次渲染时崩在 overrides 上。
+     */
+    useAppSelector: (selector: (state: unknown) => unknown) =>
+        selector({ session: store.session, keybindings: { overrides: {} } }),
     useAppDispatch: () => (action: { type: string; payload?: unknown }) => {
         dispatched.push(action);
         return action;

@@ -30,7 +30,6 @@ import { MidiPitchSourceDialog } from "./MidiPitchSourceDialog";
 import { MidiPreviewSettingsDialog } from "./MidiPreviewSettingsDialog";
 import { MidiResetSettingsDialog } from "./MidiResetSettingsDialog";
 import { MidiSettingsDialog } from "./MidiSettingsDialog";
-import { MidiTakeLengthDialog } from "./MidiTakeLengthDialog";
 import { MidiCommandIndexDialog } from "./MidiCommandIndexDialog";
 import { MidiEventListDialog } from "./MidiEventListDialog";
 import { MidiChordDialog } from "./MidiChordDialog";
@@ -94,18 +93,6 @@ export interface MidiDialogHostProps extends MidiText {
         readonly formatPosition: (sec: number) => string;
         readonly formatDuration: (sec: number) => string;
     };
-    /**
-     * 内容长度编辑器（`takeLength` 一支）要的那三件事。
-     *
-     * 【为什么是一个小对象而不是三个 prop】它只服务一支对话框，而这三个值必须
-     * 一起来（草稿的读数、写入口、屏幕上当前值）；拆成三个平铺字段之后，"某个
-     * 对话框多读了模型的一个字段"就又变得看不出来了。
-     */
-    readonly takeLength: {
-        readonly currentSec: number;
-        readonly commit: (sec: number) => void;
-        readonly readout: (sec: number) => string;
-    };
     readonly transform: MidiTransformContext;
     readonly stretchSelection: (percent: number, anchor: MidiTimeStretchAnchor) => void;
     /** 烘焙：上下文快照 + 提交入口（见 `useMidiEditorModel` 的 `pitchBake`）。 */
@@ -149,20 +136,6 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
                         if (clipId) close();
                         props.onClipCreated(clipId);
                     }}
-                />
-            );
-        case "takeLength":
-            return (
-                <MidiTakeLengthDialog
-                    dialog={dialog}
-                    patch={dialogs.patch}
-                    commit={props.takeLength.commit}
-                    currentSec={props.takeLength.currentSec}
-                    readout={props.takeLength.readout}
-                    primaryTimeUnit={props.primaryTimeUnit}
-                    onClose={close}
-                    t={t}
-                    tVars={tVars}
                 />
             );
         case "resetSettings":

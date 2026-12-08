@@ -43,7 +43,6 @@ function args(over: Partial<MidiOverflowMenuArgs> = {}): MidiOverflowMenuArgs {
             takeLengthToContent: vi.fn(),
             takeLengthFromSelection: vi.fn(),
             takeLengthToPlayhead: vi.fn(),
-            editTakeLength: vi.fn(),
             toggleSnap: vi.fn(),
             toggleLane: vi.fn(),
             togglePreview: vi.fn(),
@@ -95,11 +94,19 @@ describe("工具条「⋯」", () => {
         expect(grid.items!.every((entry) => entry.disabled === true)).toBe(true);
     });
 
-    it("内容长度可写时才有「编辑…」", () => {
-        const readonly = buildMidiOverflowMenu(args({ takeLengthWritable: false })).find(
+    it("内容长度子菜单只有三条落点（「编辑…」已退役）", () => {
+        /*
+         * 同一个数已经有"直接操作（标尺手柄）+ 数值输入（工具条字段）"。第四项
+         * 「编辑…」打开的是一个只读写同一个值的模态框 —— 它被删掉之后，这个子菜单
+         * 在工具条与标尺右键两处**完全相同**。
+         */
+        const items = buildMidiOverflowMenu(args({ takeLengthWritable: false })).find(
             (entry) => entry.key === "take-length",
         )!;
-        const edit = readonly.items!.find((entry) => entry.key === "take-length-edit")!;
-        expect(edit.disabled).toBe(true);
+        expect(items.items!.map((entry) => entry.key)).toEqual([
+            "take-length-to-content",
+            "take-length-from-selection",
+            "take-length-to-playhead",
+        ]);
     });
 });

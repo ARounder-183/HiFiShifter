@@ -312,10 +312,10 @@ const MENU_LAYOUT: Readonly<Record<MidiMenuTreeSurface, readonly MidiMenuSlot[]>
         /*
          * 【为什么 note 也有一个 file 槽】`importMidiFile` / `exportSelectionMidi` 声明的是
          * `surfaces: ["noteMenu"]`，而排版表此前没有 `file` 槽 —— 于是它们"声明了表面、
-         * 却永远摆不出来"，与空白菜单丢掉 `clip` 组是同一类缺陷。
+         * 却永远摆不出来"。
          *
-         * 只有两个成员，因此盒子门槛会把它们**平铺**到父级，再由下面那段收进
-         * 「更多 ▸」—— 音符菜单的顶层仍是 8–9 项。
+         * 现在音符菜单与空白菜单摆的是**同一个** `file` 盒子（8 条命令），成员由注册表
+         * 决定；"选中范围"由分隔线表达，不再靠"两个盒子各住一棵树"。
          */
         { kind: "submenu", submenu: "file" },
         { kind: "submenu", submenu: "select", separatorBefore: true },

@@ -176,24 +176,23 @@ test("网格 / 默认长度 / 内容长度都有可见名词（选择器必须�
     expect(byControl("midiNoteLength")?.querySelector("[aria-label]")).not.toBeNull();
 });
 
-test("内容长度字段显示当前值（带单位），并可打开编辑器", async () => {
-    const openTakeLengthDialog = vi.fn();
-    await mount(makeModel({ takeLengthSec: 12.5, openTakeLengthDialog }));
+test("内容长度字段是一个可直接编辑的数值输入（不是打开对话框的按钮）", async () => {
+    const commitTakeLength = vi.fn(async () => true);
+    await mount(makeModel({ takeLengthSec: 12.5, commitTakeLength }));
     const field = byControl("midiTakeLength");
     expect(field).not.toBeNull();
-    // 名词 + 值 + **单位**：裸数字分不清是秒、小节还是毫秒（I82）。
-    expect(field!.textContent ?? "").toContain("12.50 s");
-    const button = field!.querySelector("button");
-    expect(button).not.toBeNull();
-    await act(async () => {
-        button!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
+    // 名词 + **单位**并排（值是输入框里的内容，不是文本节点）。
+    expect(field!.textContent ?? "").toContain(enUS.midi_take_length);
+    expect(field!.textContent ?? "").toContain(enUS.midi_take_length_unit_suffix);
     /*
-     * 编辑器是对话框联合里的一支，因此字段交出去的是**两个数**：屏幕上那个长度，
-     * 以及「收口到内容」的落点。它自己不渲染任何弹层 —— 那样面板里就会多出第二处
-     * 能开模态的地方（见 `MidiTakeLengthDialog` 头注）。
+     * 【为什么钉这个形状】它曾经是一个"读数按钮"，点开一个模态对话框 —— 同一个数
+     * 抄两遍，而对话框不提供任何新信息。DAW 的数值字段是就地可编辑的。
      */
-    expect(openTakeLengthDialog).toHaveBeenCalledWith(12.5, 0);
+    const input = field!.querySelector("input");
+    expect(input, "内容长度不是输入框").not.toBeNull();
+    expect(Number(input!.value)).toBeCloseTo(12.5, 6);
+    // 唯一写路径：字段不拼补丁，走 commitTakeLength。
+    expect(field!.textContent ?? "").not.toContain("…");
 });
 
 test("右上角没有任何文本 / 读数 / 状态片", async () => {

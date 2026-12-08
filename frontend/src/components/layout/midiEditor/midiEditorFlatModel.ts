@@ -174,7 +174,6 @@ function useMidiEditorFlatFields(parts: MidiEditorFlatParts) {
         noteClipboard,
         dialogs,
         openDialog,
-        openTakeLengthDialog,
         inspectorOpen,
         setInspectorOpen,
         selectionChannels,
@@ -418,13 +417,6 @@ function useMidiEditorFlatFields(parts: MidiEditorFlatParts) {
         dialogs,
         /** 打开某一种对话框（= `dialogs.open` 的稳定别名，见 `midiModelFacades`）。 */
         openDialog,
-        /**
-         * 打开内容长度编辑器（带着**这一次**的草稿与内容末端）。
-         *
-         * 【为什么不是 `openDialog("takeLength")`】那会带回上一次的草稿，而内容长度
-         * 每次打开都必须预填屏幕上那个数（见 `openTakeLengthDialog` 的说明）。
-         */
-        openTakeLengthDialog,
         /** 音符检查器右轨（不是对话框，见 `inspectorOpen` 的说明）。 */
         inspectorOpen,
         setInspectorOpen,

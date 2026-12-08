@@ -75,7 +75,7 @@ import { buildMidiLaneStackMenu } from "./midiLaneMenu";
 import { midiChannelMenuItems } from "./midiChannelMenu";
 import { MidiSnapMenu } from "./MidiSnapMenu";
 import { MidiSourceMenu } from "./MidiSourceMenu";
-import { MidiTakeLengthControl } from "./MidiTakeLengthControl";
+import { MidiTakeLengthField } from "./MidiTakeLengthField";
 import { buildMidiOverflowMenu } from "./midiOverflowMenu";
 import { MidiSettingsMenu } from "./MidiSettingsMenu";
 import { MIDI_TOOLBAR_MAX_TIER, MIDI_TOOLBAR_TIERS } from "./midiToolbarSlots";
@@ -230,12 +230,12 @@ export function MidiEditorToolbar({
     const { runCommand, patchPreview, setLaneVisible, locateClipStart, openDialog } = toolbar;
 
     /*
-     * 内容长度编辑器是**对话框联合里的一支**（`takeLength`），因此这里没有开关
-     * 状态：窄面板下字段本身会让位（档位 ≥ 6），「⋯」里的「内容长度 ▸ 编辑…」
-     * 与字段按钮打开的是同一个对话框（`toolbar.openTakeLengthDialog`）。
+     * 内容长度是一个**就地可编辑的字段**（`MidiTakeLengthField`），没有对话框、
+     * 也没有开关状态：窄面板下它自己会让位（档位 ≥ 6），「⋯」里保留三条**落点**
+     * 命令（贴合内容 / 选中末端 / 播放头）—— 那是这个数仅有的三个"一次到位"。
      *
-     * 【为什么不再是本地 `useState`】那个状态让工具条成了面板里**第二处**能开模态
-     * 的地方 —— 而它开的对话框不登记 `midiLayerStack`，Esc 关不掉它却会清空选区。
+     * 【为什么删掉「编辑…」】同一个数已经有"直接操作（标尺手柄）+ 数值输入"，
+     * 再开一个模态对话框只是把同一个值抄第三遍。
      */
 
     /*
@@ -279,9 +279,6 @@ export function MidiEditorToolbar({
                     takeLengthToContent: () => runCommand("takeLengthToContent"),
                     takeLengthFromSelection: () => runCommand("takeLengthFromSelection"),
                     takeLengthToPlayhead: () => runCommand("takeLengthToPlayhead"),
-                    // 「编辑…」打开的是对话框联合里的那一支（与字段按钮同一个）。
-                    editTakeLength: () =>
-                        toolbar.openTakeLengthDialog(toolbar.takeLengthSec, contentEndSec),
                     toggleSnap: () => runCommand("toggleMidiSnap"),
                     toggleLane: () => setLaneVisible(!toolbar.laneVisible),
                     /*
@@ -323,7 +320,6 @@ export function MidiEditorToolbar({
             contentEndSec,
             selectionEndSec,
             t,
-            toolbar.openTakeLengthDialog,
             toolbar.takeLengthSec,
         ],
     );
@@ -479,9 +475,8 @@ export function MidiEditorToolbar({
                  * 窄面板下仍可从「⋯」里的内容长度子菜单进入。
                  */}
                 <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.noteLength} tier={tier}>
-                    <MidiTakeLengthControl
+                    <MidiTakeLengthField
                         toolbar={toolbar}
-                        contentEndSec={contentEndSec}
                         /* 草稿也能写：它改的是本地草稿长度，物化时成为新片段的长度。 */
                         writable={shell.itemTarget.writable}
                     />

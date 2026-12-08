@@ -43,15 +43,6 @@ export interface TakeLengthMenuArgs {
     readonly onFromSelection: () => void;
     /** 把内容长度对齐到播放头。 */
     readonly onToPlayhead: () => void;
-    /**
-     * 有值时追加「编辑…」（打开那个数值编辑器）。
-     *
-     * 【为什么是可选】手柄那条路径没有编辑器可开（它自己就是拖拽），而工具条有。
-     * 这一条是两处菜单**唯一**允许不同的项，且它必须显式注入 —— 不是"忘了传"。
-     */
-    readonly onEdit?: () => void;
-    /** 「编辑…」是否可用（只读 / 草稿态）。 */
-    readonly editDisabled?: boolean;
 }
 
 /**
@@ -59,6 +50,10 @@ export interface TakeLengthMenuArgs {
  *
  * 三条"对齐到某个东西"永远按这个顺序：内容末端 → 选中末端 → 播放头。它们是同一个
  * 动作的三条落点，顺序变了就等于换了一套优先级。
+ *
+ * 【为什么只有三条】这里曾经还有第四项「编辑…」（打开数值编辑器）。删掉它是因为
+ * 同一个数已经有"直接操作（标尺手柄）+ 数值输入（工具条字段）"两条路 —— 再开一个
+ * 模态对话框只是把同一个值抄第三遍。菜单因此**两个表面完全相同**，没有注入开关。
  */
 export function buildTakeLengthMenu(args: TakeLengthMenuArgs): AppMenuItemSpec[] {
     const { t } = args;
@@ -87,14 +82,5 @@ export function buildTakeLengthMenu(args: TakeLengthMenuArgs): AppMenuItemSpec[]
             onSelect: args.onToPlayhead,
         },
     ];
-    if (args.onEdit) {
-        items.push({
-            key: "take-length-edit",
-            label: t("midi_take_length_edit"),
-            separatorBefore: true,
-            disabled: args.editDisabled === true,
-            onSelect: args.onEdit,
-        });
-    }
     return items;
 }

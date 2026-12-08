@@ -2742,7 +2742,7 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         expect(toolbar).not.toContain("<ToolbarOptionButton");
         expect(toolbar).not.toContain("MidiSelectionReadout");
         // 三个选择器 / 字段都带可见名词（内容长度字段在自己的组件里，同样是行内名词）。
-        const takeLength = stripSourceComments(midiSource("MidiTakeLengthControl.tsx"));
+        const takeLength = stripSourceComments(midiSource("MidiTakeLengthField.tsx"));
         expect(takeLength).toContain("hs-type-muted");
         expect(
             (toolbar.match(/hs-type-muted/g)?.length ?? 0) +
@@ -2861,10 +2861,16 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         expect(field).toContain("export function takeLengthFieldLabel(");
         const derived = stripSourceComments(midiSource("useMidiEditorDerived.ts"));
         expect(derived).toContain("takeLengthFieldLabel(");
-        const control = stripSourceComments(midiSource("MidiTakeLengthControl.tsx"));
-        expect(control).toContain("readoutTakeLength(");
-        // 字段自己不得再退回"裸时长"读数。
-        expect(control).not.toContain("readoutDuration(");
+        /*
+         * 【字段换成数值输入之后单位从哪来】它是 `AppNumberField`，单位由 `suffix`
+         * 显式给出（`midi_take_length_unit_suffix`）—— 比"读数函数顺手补后缀"更强：
+         * 一个没有后缀的数字字段在类型上就不成立。
+         */
+        const takeLengthField = stripSourceComments(midiSource("MidiTakeLengthField.tsx"));
+        expect(takeLengthField).toContain("<AppNumberField");
+        expect(takeLengthField).toContain('suffix={t("midi_take_length_unit_suffix")}');
+        // 字段自己不得退回"裸时长"读数。
+        expect(takeLengthField).not.toContain("readoutDuration(");
     });
 
     it("G-TAKE-LENGTH-REACHABLE：窄面板下内容长度仍可达", () => {
@@ -2883,20 +2889,21 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         // 条目本身在**共享的那一份**里（见 G-TAKE-LENGTH-MENU-ONE）。
         expect(overflow).toContain("buildTakeLengthMenu(");
         /*
-         * 「编辑…」打开的是**对话框联合里的那一支**（不是第二份实现，也不是工具条
-         * 自己的一个 useState）—— 后者会让面板里出现第二处能开模态的地方，而那一处
-         * 不登记 `midiLayerStack`（Esc 关不掉它、却会清空选区）。
+         * 【为什么"可达"这件事不再需要对话框】同一个数现在有两个直接操作：标尺手柄
+         * 与工具条字段；而窄面板下「⋯」里的三条**落点**命令仍然一次到位。曾经还有
+         * 第四项「编辑…」，它打开一个只读写同一个值的模态框 —— 已删除。
          */
-        expect(toolbar).toContain(
-            "toolbar.openTakeLengthDialog(toolbar.takeLengthSec, contentEndSec)",
-        );
+        expect(toolbar).not.toContain("openTakeLengthDialog");
         expect(toolbar).not.toContain("takeLengthEditorOpen");
-        expect(midiSource("MidiTakeLengthControl.tsx")).toContain("openTakeLengthDialog(");
+        const field = stripSourceComments(midiSource("MidiTakeLengthField.tsx"));
+        expect(field).toContain("commitTakeLength");
+        expect(field).toContain("disabled={!writable}");
         const menu = stripSourceComments(midiSource("takeLengthMenu.ts"));
         expect(menu).toContain('"midi_take_length_to_content"');
         expect(menu).toContain('"midi_take_length_from_selection"');
         expect(menu).toContain('"midi_take_length_to_playhead"');
-        expect(menu).toContain('"midi_take_length_edit"');
+        // 第四项「编辑…」已退役：菜单在两个表面上完全相同，词条也一并删除。
+        expect(menu).not.toContain("onEdit");
     });
 
     it("G-TAKE-LENGTH-MENU-ONE：内容长度的菜单只有一份（I104）", () => {
@@ -2906,19 +2913,10 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
          */
         const menu = stripSourceComments(midiSource("takeLengthMenu.ts"));
         expect(menu).toContain("export function buildTakeLengthMenu(");
-        /*
-         * 允许的非菜单消费者：
-         * - `takeLengthMenu.ts` 自己；
-         * - `MidiTakeLengthDialog.tsx` —— 编辑器对话框里那个「收口到内容」**按钮**
-         *   （它是 AppDialog 的 actions，不是菜单项，也不存在第二份形状）。
-         */
+        /* 允许的非菜单消费者：只有 `takeLengthMenu.ts` 自己。 */
         for (const name of midiProductFiles()) {
-            if (name === "takeLengthMenu.ts" || name === "MidiTakeLengthDialog.tsx") continue;
+            if (name === "takeLengthMenu.ts") continue;
             const code = stripSourceComments(midiSource(name));
-            /*
-             * 只查**菜单条目**：`MidiTakeLengthControl` 里有一个同名的按钮（编辑器里的
-             * 「收口到内容」），那是另一件事 —— 它不是菜单项，也没有第二份形状。
-             */
             expect(code, name + " 自己写了内容长度菜单条目").not.toContain(
                 'label: t("midi_take_length_to_content")',
             );
