@@ -51,7 +51,7 @@ describe("MIDI_TOOLBAR_TIERS", () => {
     it("音高来源排在试听之前：内容属性比低频开关更常看（D-09）", () => {
         expect(MIDI_TOOLBAR_TIERS.pitchSource).toBeGreaterThan(MIDI_TOOLBAR_TIERS.laneStack);
         expect(MIDI_TOOLBAR_TIERS.pitchSource).toBeLessThan(MIDI_TOOLBAR_TIERS.preview);
-        // 它在菜单栏与右键菜单里都有第二个入口，因此可以先于试听让位。
+        // 它在按钮右键与「⋯」里都有第二个入口，因此可以先于试听让位。
         expect(MIDI_TOOLBAR_TIERS.pitchSource).toBeLessThan(MIDI_TOOLBAR_TIERS.channel);
     });
 

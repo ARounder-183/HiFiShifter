@@ -2844,9 +2844,15 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
          * 窄面板下这个数就**完全不可达** —— 用户能看到标尺上的线，却改不动。
          */
         const toolbar = stripSourceComments(midiSource("MidiEditorToolbar.tsx"));
-        expect(toolbar).toContain('key: "take-length"');
+        /*
+         * 「⋯」的条目现在住在 `midiOverflowMenu`（它是纯函数，见 I128）——
+         * 判据本身不变：窄面板下必须仍然有一个"内容长度"盒子。
+         */
+        expect(toolbar).toContain("buildMidiOverflowMenu(");
+        const overflow = stripSourceComments(midiSource("midiOverflowMenu.ts"));
+        expect(overflow).toContain('key: "take-length"');
         // 条目本身在**共享的那一份**里（见 G-TAKE-LENGTH-MENU-ONE）。
-        expect(toolbar).toContain("buildTakeLengthMenu(");
+        expect(overflow).toContain("buildTakeLengthMenu(");
         /*
          * 「编辑…」打开的是**对话框联合里的那一支**（不是第二份实现，也不是工具条
          * 自己的一个 useState）—— 后者会让面板里出现第二处能开模态的地方，而那一处
@@ -2888,11 +2894,11 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
                 'label: t("midi_take_length_to_content")',
             );
         }
-        // 两处都必须调它。
+        // 两处都必须调它：标尺手柄与工具条「⋯」。
         expect(stripSourceComments(midiSource("MidiTakeLengthHandle.tsx"))).toContain(
             "buildTakeLengthMenu(",
         );
-        expect(stripSourceComments(midiSource("MidiEditorToolbar.tsx"))).toContain(
+        expect(stripSourceComments(midiSource("midiOverflowMenu.ts"))).toContain(
             "buildTakeLengthMenu(",
         );
     });

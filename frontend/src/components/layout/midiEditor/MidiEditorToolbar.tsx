@@ -71,12 +71,12 @@ import {
     MIDI_CHANNEL_INDICES,
     midiChannelBit,
 } from "../../../features/midiEditor/channels";
-import { buildTakeLengthMenu } from "./takeLengthMenu";
 import { buildMidiLaneStackMenu } from "./midiLaneMenu";
 import { midiChannelMenuItems } from "./midiChannelMenu";
 import { MidiSnapMenu } from "./MidiSnapMenu";
 import { MidiSourceMenu } from "./MidiSourceMenu";
 import { MidiTakeLengthControl } from "./MidiTakeLengthControl";
+import { buildMidiOverflowMenu } from "./midiOverflowMenu";
 import { MidiSettingsMenu } from "./MidiSettingsMenu";
 import { MIDI_TOOLBAR_MAX_TIER, MIDI_TOOLBAR_TIERS } from "./midiToolbarSlots";
 import { dispatchTransportAction } from "./midiTransport";
@@ -244,158 +244,83 @@ export function MidiEditorToolbar({
      * 【为什么依赖数组只列真正读到的字段】旧实现把整个 `model` 放进依赖，
      * 于是选中一个音符就会重建 16 个通道项 + 10 条菜单项。
      */
-    const overflowItems: AppMenuItemSpec[] = React.useMemo(() => {
-        const gridChoices = MIDI_GRID_SIZE_CHOICES.map((value) => ({
-            key: "grid-" + value,
-            label: value,
-            radio: true,
-            checked: toolbar.grid === value,
-            disabled: toolbar.followArrangeGrid,
-            onSelect: () => runCommand("setGrid", value),
-        }));
-        return [
-            {
-                key: "locate",
-                label: t("midi_transport_locate"),
-                onSelect: () => locateClipStart(),
-            },
-            {
-                key: "grid",
-                label: t("midi_toolbar_grid"),
-                separatorBefore: true,
-                items: gridChoices,
-            },
-            {
-                key: "noteLength",
-                label: t("midi_settings_note_length"),
-                items: MIDI_GRID_SIZE_CHOICES.map((value) => ({
-                    key: "note-length-" + value,
-                    label: value,
-                    radio: true,
-                    checked: noteLength === value,
-                    onSelect: () => patchMidiSettings({ noteLength: value }),
-                })),
-            },
-            /*
-             * 内容长度：字段在档位 6 让位，这里必须仍然可达（I83）。
-             *
-             * 【为什么是子菜单而不是三条平铺项】前三条是"把长度对齐到某个东西"，
-             * 最后一条是"我要自己填一个数"—— 它们是同一个量的四种操作，平铺会把
-             * 「⋯」拉长到需要滚动。
-             */
-            {
-                key: "take-length",
-                label: t("midi_take_length"),
-                items: buildTakeLengthMenu({
-                    t,
-                    contentEndSec,
-                    selectionEndSec: selectionEndSec,
-                    // 播放头不传：工具条只拿得到 render 时刻的镜像（见 takeLengthMenu 头注）。
-
+    /*
+     * 「⋯」的内容 = 被收走的六个控件各自的**菜单形态**（不是它们的第二份命令清单）。
+     *
+     * 【为什么它是一个纯函数】判据（I128）是"里面每一项都必须是某个让位的控件形态，
+     * 命令不进这里"。把它留在 `useMemo` 里，这条判据就只能靠读源码判断；抽出去之后
+     * 测试可以拿白名单逐项比对（见 `midiOverflowMenu.test.ts`）。
+     *
+     * 【为什么依赖数组只列真正读到的字段】旧实现把整个 `model` 放进依赖，
+     * 于是选中一个音符就会重建 16 个通道项 + 10 条菜单项。
+     */
+    const overflowItems: AppMenuItemSpec[] = React.useMemo(
+        () =>
+            buildMidiOverflowMenu({
+                t,
+                grid: toolbar.grid,
+                followArrangeGrid: toolbar.followArrangeGrid,
+                noteLength,
+                snapEnabled: toolbar.snapEnabled,
+                previewEnabled,
+                laneLabel,
+                laneVisible: toolbar.laneVisible,
+                contentEndSec,
+                selectionEndSec,
+                takeLengthWritable: shell.itemTarget.writable,
+                laneStackItems: laneMenuItems,
+                pitchSourceItems,
+                channelItems,
+                actions: {
+                    locate: () => locateClipStart(),
+                    setGrid: (value) => runCommand("setGrid", value),
+                    setNoteLength: (value) => patchMidiSettings({ noteLength: value }),
                     // 三条落点走命令层（命令自己会重算落点）。
-                    onToContent: () => runCommand("takeLengthToContent"),
-                    onFromSelection: () => runCommand("takeLengthFromSelection"),
-                    onToPlayhead: () => runCommand("takeLengthToPlayhead"),
+                    takeLengthToContent: () => runCommand("takeLengthToContent"),
+                    takeLengthFromSelection: () => runCommand("takeLengthFromSelection"),
+                    takeLengthToPlayhead: () => runCommand("takeLengthToPlayhead"),
                     // 「编辑…」打开的是对话框联合里的那一支（与字段按钮同一个）。
-                    onEdit: () =>
+                    editTakeLength: () =>
                         toolbar.openTakeLengthDialog(toolbar.takeLengthSec, contentEndSec),
-                    editDisabled: !shell.itemTarget.writable,
-                }),
-            },
-            {
-                key: "snap",
-                label: t("midi_snap"),
-                checked: toolbar.snapEnabled,
-                onSelect: () => runCommand("toggleMidiSnap"),
-            },
-            {
-                key: "lane",
-                label: laneLabel,
-                checked: toolbar.laneVisible,
-                separatorBefore: true,
-                onSelect: () => setLaneVisible(!toolbar.laneVisible),
-            },
-            { key: "lane-stack", label: t("midi_lane_menu"), items: laneMenuItems },
-            /*
-             * 音高来源盒子：与按钮右键**同一份条目**（`midiSubmenuEntries`）。
-             * 让位之后仍然可达，而且不会出现"菜单里的规则与按钮报告的不一样"。
-             */
-            {
-                key: "pitch-source",
-                label: t("midi_pitch_source"),
-                separatorBefore: true,
-                items: [...pitchSourceItems],
-            },
-            {
-                key: "preview",
-                label: t("midi_preview_toggle"),
-                checked: previewEnabled,
-                separatorBefore: true,
-                onSelect: () => patchPreview((current) => ({ enabled: !current.enabled })),
-            },
-            {
-                key: "preview-settings",
-                label: t("midi_preview_settings"),
-                onSelect: () => openDialog("preview"),
-            },
-            {
-                key: "channels",
-                label: t("midi_channel_filter"),
-                separatorBefore: true,
-                items: channelItems,
-            },
-            {
-                key: "midi-info",
-                label: t("midi_info"),
-                separatorBefore: true,
-                onSelect: () => runCommand("midiInfo"),
-            },
-            {
-                key: "copy-midi",
-                label: t("ctx_copy_midi"),
-                onSelect: () => runCommand("copyMidiToClipboard"),
-            },
-            {
-                key: "export-midi",
-                label: t("midi_export"),
-                onSelect: () => runCommand("exportMidi"),
-            },
-            {
-                key: "open-host-editor",
-                label: t("midi_open_host_editor"),
-                onSelect: () => runCommand("openHostEditor"),
-            },
-            {
-                key: "settings",
-                label: t("midi_settings"),
-                separatorBefore: true,
-                onSelect: () => openDialog("settings"),
-            },
-        ];
-    }, [
-        channelItems,
-        laneLabel,
-        laneMenuItems,
-        locateClipStart,
-        toolbar.followArrangeGrid,
-        toolbar.grid,
-        toolbar.laneVisible,
-        noteLength,
-        patchMidiSettings,
-        pitchSourceItems,
-        toolbar.snapEnabled,
-        openDialog,
-        patchPreview,
-        previewEnabled,
-        runCommand,
-        setLaneVisible,
-        shell.itemTarget.writable,
-        contentEndSec,
-        selectionEndSec,
-        t,
-        toolbar.openTakeLengthDialog,
-        toolbar.takeLengthSec,
-    ]);
+                    toggleSnap: () => runCommand("toggleMidiSnap"),
+                    toggleLane: () => setLaneVisible(!toolbar.laneVisible),
+                    /*
+                     * 试听开关**只有这一份实现**（乐观写）。
+                     *
+                     * 注册表里那两条命令（`togglePreview` / `previewSettings`）是
+                     * 第二份实现 —— 一次 IPC 往返、语义与这里不同，而且从来没有被
+                     * 派发过。它们已经删除（见门禁 6）。
+                     */
+                    togglePreview: () => patchPreview((current) => ({ enabled: !current.enabled })),
+                    openPreviewSettings: () => openDialog("preview"),
+                    openSettings: () => openDialog("settings"),
+                },
+            }),
+        [
+            channelItems,
+            laneLabel,
+            laneMenuItems,
+            locateClipStart,
+            toolbar.followArrangeGrid,
+            toolbar.grid,
+            toolbar.laneVisible,
+            noteLength,
+            patchMidiSettings,
+            pitchSourceItems,
+            toolbar.snapEnabled,
+            openDialog,
+            patchPreview,
+            previewEnabled,
+            runCommand,
+            setLaneVisible,
+            shell.itemTarget.writable,
+            contentEndSec,
+            selectionEndSec,
+            t,
+            toolbar.openTakeLengthDialog,
+            toolbar.takeLengthSec,
+        ],
+    );
 
     return (
         <Flex
