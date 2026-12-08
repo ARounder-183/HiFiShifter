@@ -81,11 +81,7 @@ import {
     clampNotesToTimeRange,
     timeRangeChanged,
 } from "./midiEditorState";
-import {
-    invertScopedSelection,
-    scopedSelection,
-    selectableIndices,
-} from "../../../features/midiEditor/selectionScope";
+import { scopedSelection, selectableIndices } from "../../../features/midiEditor/selectionScope";
 import { clampNoteVelocity } from "../../../features/midiEditor/clamps";
 import { applyStroke, movePoint, removePoints, snapExpressionTime } from "./midiExpressionEdit";
 import { handleAt, type MidiNoteHandle } from "./midiNoteIdentity";
@@ -1279,13 +1275,6 @@ export function laneDeleteNotes(ctx: MidiCommandContext): void {
     void commitOps([{ type: "remove_notes", indices }], new Set());
 }
 
-/** 选中全部音符（控制器行空白的批量入口）。 */
-export function laneSelectAllNotes(ctx: MidiCommandContext): void {
-    const { applySelectionIndices, baseNotes } = ctx;
-    // 与"全选"同一条判据：隐藏通道不参与（见 `selectionScope`）。
-    applySelectionIndices(selectableIndices(baseNotes(), ctx.midiSettings.visibleChannels), false);
-}
-
 /**
  * 长度工具（M-03）：把选区的终点延到**同通道下一个音符**或**片段末端**。
  *
@@ -1327,15 +1316,6 @@ export function seekByGridStep(ctx: MidiCommandContext, direction: -1 | 1): void
     const base = current != null && Number.isFinite(current) ? current : 0;
     const step = grid.stepSecAt(base);
     seekToSource(base + direction * Math.max(1e-6, step));
-}
-
-/** 反选（控制器行空白的批量入口）。 */
-export function laneInvertNotes(ctx: MidiCommandContext): void {
-    const { applySelectionIndices, baseNotes, selectedIndices } = ctx;
-    applySelectionIndices(
-        invertScopedSelection(baseNotes(), ctx.midiSettings.visibleChannels, selectedIndices()),
-        true,
-    );
 }
 
 /**

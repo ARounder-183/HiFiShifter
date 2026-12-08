@@ -63,12 +63,10 @@ import {
     joinSelected,
     laneClearController,
     laneDeleteNotes,
+    laneSelectChannelNotes,
     laneDeletePoint,
     laneInsertPoint,
-    laneInvertNotes,
     laneMuteNotes,
-    laneSelectAllNotes,
-    laneSelectChannelNotes,
     laneSelectNotes,
     laneSetPointValue,
     laneMenuBarIndices,
@@ -112,15 +110,18 @@ export type MidiSubmenuKind =
     | "transform"
     | "velocity"
     | "select"
-    | "file"
     /**
-     * **片段级**动作：复制到系统剪贴板 / 导出 .mid / 在宿主编辑器里打开 / 片段信息。
+     * **片段级**动作：复制 / 粘贴 SMF、复制到系统剪贴板、导入 / 导出 .mid、
+     * 在宿主编辑器里打开、片段信息。
      *
-     * 【为什么它必须是一个盒子】四条命令都作用于"这条片段本身"，与画布上的音符
-     * 无关。平铺到空白菜单顶层会把菜单撑到 9 项 —— 而那四项每十分钟才用一次。
-     * 四条刚好过 `MIDI_SUBMENU_MIN_MEMBERS`（4）的门槛。
+     * 【为什么它必须是一个盒子】八条命令都作用于"这条片段本身"，与画布上的音符
+     * 无关。平铺到菜单顶层会把菜单撑到十几项 —— 而它们每十分钟才用一次。
+     *
+     * 【为什么只有一个】这里曾经还有一个 `clip` 盒子，与它只差"作用于哪一段"。
+     * 同一族命令住在两棵树里，用户看不出哪个才是完整的；现在两个菜单摆的是
+     * **同一个**盒子。
      */
-    | "clip"
+    | "file"
     | "view"
     | "pitchSource"
     | "more"
@@ -162,14 +163,13 @@ export type MidiCommandGroup =
     | "property"
     | "select"
     | "view"
-    | "file"
     /*
-     * 【为什么没有 "info" 组】片段信息是**片段级**动作，与复制 / 导出 / 宿主编辑器
-     * 同一族。它曾经自成一个组 —— 而只有一个成员的组永远不会被排版表摆出来（盒子
-     * 门槛是 4），于是 `midiInfo` 声明了 `emptyMenu` 却从不出现在任何菜单里。合成一族
-     * 之后它随 `file` 盒子一起摆出来（见 G-COMMAND-HOME）。
+     * 【为什么只有一个 "file" 组】片段级动作（复制 / 导出 / 导入 / 宿主编辑器 /
+     * 片段信息）曾经分成 `file` 与 `clip` 两组，只差"作用于哪一段" —— 于是同一族
+     * 命令住在两棵树里，用户看不出哪个才是完整的。现在只有一族，两个菜单摆的是
+     * **同一个盒子**（成员由注册表决定，"选中范围"由分隔线表达）。
      */
-    | "clip"
+    | "file"
     | "pitchSource"
     | "lane"
     | "toolbar";
@@ -391,8 +391,6 @@ export type MidiEditCommand =
     | "laneMuteNotes"
     | "laneSelectNotes"
     | "laneDeleteNotes"
-    | "laneSelectAllNotes"
-    | "laneInvertNotes"
     | "laneSelectChannelNotes"
     | "laneInsertPoint"
     | "laneDeletePoint"
@@ -650,7 +648,7 @@ export const MIDI_COMMANDS = {
     copySmf: {
         group: "file",
         labelKey: "midi_copy_smf",
-        surfaces: ["noteMenu"],
+        surfaces: ["noteMenu", "emptyMenu"],
         submenu: "file",
         visible: writeOnly,
         disabled: noSelection,
@@ -661,7 +659,7 @@ export const MIDI_COMMANDS = {
     pasteSmf: {
         group: "file",
         labelKey: "midi_paste_smf",
-        surfaces: ["noteMenu"],
+        surfaces: ["noteMenu", "emptyMenu"],
         submenu: "file",
         visible: writeOnly,
         run: (ctx) => {
@@ -821,7 +819,7 @@ export const MIDI_COMMANDS = {
         group: "select",
         labelKey: "midi_select_all",
         actionId: "midiEditor.selectAll",
-        surfaces: ["noteMenu", "emptyMenu"],
+        surfaces: ["noteMenu", "emptyMenu", "laneVelocityEmpty"],
         submenu: "select",
         run: (ctx) => {
             /*
@@ -943,7 +941,7 @@ export const MIDI_COMMANDS = {
     invertSelection: {
         group: "select",
         labelKey: "midi_invert_selection",
-        surfaces: ["noteMenu", "emptyMenu"],
+        surfaces: ["noteMenu", "emptyMenu", "laneVelocityEmpty"],
         submenu: "select",
         disabled: (state) => state.noteCount === 0,
         run: (ctx) => {
@@ -1294,20 +1292,20 @@ export const MIDI_COMMANDS = {
         run: (ctx) => ctx.dialogs.open("pitchSourceBake"),
     },
     copyMidiToClipboard: {
-        group: "clip",
+        group: "file",
         labelKey: "ctx_copy_midi",
-        surfaces: ["emptyMenu"],
-        submenu: "clip",
+        surfaces: ["noteMenu", "emptyMenu"],
+        submenu: "file",
         visible: (state) => state.caps.canCopyMidi,
         run: (ctx) => {
             void copyMidiToClipboard(ctx);
         },
     },
     exportMidi: {
-        group: "clip",
+        group: "file",
         labelKey: "midi_export",
-        surfaces: ["emptyMenu"],
-        submenu: "clip",
+        surfaces: ["noteMenu", "emptyMenu"],
+        submenu: "file",
         visible: (state) => state.caps.canExportMidi,
         run: (ctx) => {
             void exportMidi(ctx);
@@ -1326,10 +1324,10 @@ export const MIDI_COMMANDS = {
      * 盒子最少也是四项，**形状与能力位无关**。
      */
     importMidiFile: {
-        group: "clip",
+        group: "file",
         labelKey: "midi_import_file",
-        surfaces: ["emptyMenu"],
-        submenu: "clip",
+        surfaces: ["noteMenu", "emptyMenu"],
+        submenu: "file",
         visible: writeOnly,
         run: (ctx) => {
             void importMidiFile(ctx);
@@ -1338,7 +1336,7 @@ export const MIDI_COMMANDS = {
     exportSelectionMidi: {
         group: "file",
         labelKey: "midi_export_selection",
-        surfaces: ["noteMenu"],
+        surfaces: ["noteMenu", "emptyMenu"],
         submenu: "file",
         visible: writeOnly,
         disabled: noSelection,
@@ -1347,11 +1345,11 @@ export const MIDI_COMMANDS = {
         },
     },
     openHostEditor: {
-        group: "clip",
+        group: "file",
         labelKey: "midi_open_host_editor",
         actionId: "midiEditor.openHostEditor",
-        surfaces: ["emptyMenu"],
-        submenu: "clip",
+        surfaces: ["noteMenu", "emptyMenu"],
+        submenu: "file",
         visible: (state) => state.caps.canOpenHostEditor,
         run: (ctx) => {
             void openHostEditor(ctx);
@@ -1367,10 +1365,10 @@ export const MIDI_COMMANDS = {
      * 一起出现，也一起消失（能力位关掉时）。
      */
     midiInfo: {
-        group: "clip",
+        group: "file",
         labelKey: "midi_info",
-        surfaces: ["emptyMenu"],
-        submenu: "clip",
+        surfaces: ["noteMenu", "emptyMenu"],
+        submenu: "file",
         visible: (state) => state.caps.canShowInfo,
         run: (ctx) => ctx.dialogs.open("info"),
     },
@@ -1554,29 +1552,17 @@ export const MIDI_COMMANDS = {
         disabled: (state) => state.selectionCount === 0 && state.laneValue == null,
         run: (ctx) => laneDeleteNotes(ctx),
     },
-    laneSelectAllNotes: {
-        group: "lane",
-        labelKey: "midi_lane_select_all",
-        /*
-         * 【只在力度行】"选择音符"是**音符**命令。控制器行的空白处右键，用户要的是
-         * "在这里插一个点 / 清空这条曲线"，而不是"把画布上所有音符都选上" ——
-         * 那条命令与控制器毫无关系，它出现在这里纯粹是复制粘贴的后果。
-         */
-        surfaces: ["laneVelocityEmpty"],
-        separatorBefore: true,
-        run: (ctx) => laneSelectAllNotes(ctx),
-    },
-    laneInvertNotes: {
-        group: "lane",
-        labelKey: "midi_lane_invert",
-        surfaces: ["laneVelocityEmpty"],
-        run: (ctx) => laneInvertNotes(ctx),
-    },
+    /*
+     * 选中与**命中的那根力度柱**同通道的音符。
+     *
+     * 【为什么这一条**不**复用 `selectChannel`】音符菜单里的 `selectChannel` 按
+     * **当前选中音符**的通道选；而这一条按"用户刚刚点中的那根柱子"的通道选 ——
+     * 通道身份在行上下文里，不在选区里。两者同名不同义，合并会让"点柱子 → 选同
+     * 通道"变成"选我上一次选中的那批的通道"，而那是另一件事。
+     */
     laneSelectChannelNotes: {
         group: "lane",
         labelKey: "midi_lane_select_channel",
-        // 同样是**音符**命令：它选的是"这条行过滤的那个通道上的音符"，
-        // 因此属于有通道过滤的力度行，不属于控制器行。
         surfaces: ["laneVelocityEmpty"],
         run: (ctx) => laneSelectChannelNotes(ctx),
     },

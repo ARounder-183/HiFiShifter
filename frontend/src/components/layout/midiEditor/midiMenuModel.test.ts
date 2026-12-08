@@ -143,75 +143,108 @@ describe("能力位决定可见性", () => {
         expect(find(menu, "pitchSource")).toBeUndefined();
     });
 
-    it("「片段」盒子把四条片段级命令真的摆出来", () => {
+    it("「文件」盒子把八条片段级命令真的摆出来（两个菜单同一个盒子）", () => {
         /*
-         * 【这条修的是什么】`copyMidiToClipboard` / `exportMidi` / `openHostEditor` /
-         * `midiInfo` 都声明了 `surfaces: ["emptyMenu"]`，但排版表里从来没有它们的
-         * 槽位 —— 注册表在说谎，而"有家"门禁只查 `surfaces.length > 0`，查不到排版表。
-         * 用户看到的是：空白右键只有 5 项，这四条只能从工具条「⋯」的手写清单里点。
+         * 【这条修的是什么】这一族命令曾经分成 `file` 与 `clip` 两个盒子，只差
+         * "作用于哪一段"：音符菜单看见三条、空白菜单看见五条，而两边都以为自己
+         * 看到的是完整的。现在只有一个盒子，成员由注册表决定。
          */
         const menu = buildEmptyMenu(
             input({ surface: "empty", caps: { ...input().caps, canOpenHostEditor: true } }),
         );
-        const clip = menu.find((entry) => entry.key === "clip");
-        expect(clip, "空白菜单没有「片段」盒子").toBeDefined();
-        expect(clip!.items!.map((entry) => entry.key)).toEqual([
+        const file = menu.find((entry) => entry.key === "file");
+        expect(file, "空白菜单没有「文件」盒子").toBeDefined();
+        expect(file!.items!.map((entry) => entry.key)).toEqual([
+            "copySmf",
+            "pasteSmf",
             "copyMidiToClipboard",
             "exportMidi",
             "importMidiFile",
+            "exportSelectionMidi",
             "openHostEditor",
             "midiInfo",
         ]);
+        /*
+         * 而**音符菜单**摆的是同一个盒子（同一个 key、同一份注册表）：它的成员是
+         * 上面那批的**子集** —— 差别只来自能力位（`canCopyMidi` 之类）与可见性，
+         * 不来自"另一个盒子"。
+         */
+        /*
+         * 音符菜单的顶层有上限（9 项），超出的盒子会被收进「更多 ▸」—— 因此这里
+         * 递归找，而不是只看顶层：判据是"盒子在不在"，不是"它在第几层"。
+         */
+        type Entry = ReturnType<typeof buildNoteMenu>[number];
+        const deepFind = (items: readonly Entry[], key: string): Entry | undefined => {
+            for (const entry of items) {
+                if (entry.key === key) return entry;
+                if (entry.items) {
+                    const hit = deepFind(entry.items as readonly Entry[], key);
+                    if (hit) return hit;
+                }
+            }
+            return undefined;
+        };
+        const noteFile = deepFind(
+            buildNoteMenu(
+                input({ surface: "note", caps: { ...input().caps, canOpenHostEditor: true } }),
+            ),
+            "file",
+        );
+        expect(noteFile, "音符菜单没有「文件」盒子").toBeDefined();
+        const all = file!.items!.map((entry) => entry.key);
+        for (const key of noteFile!.items!.map((entry) => entry.key)) {
+            expect(all, "音符菜单的「文件」盒子里出现了一条不属于这一族的命令").toContain(key);
+        }
+        expect(noteFile!.items!.length).toBeGreaterThanOrEqual(MIDI_SUBMENU_MIN_MEMBERS);
     });
 
-    it("宿主编辑器不可用时盒子仍然成立（导入让成员数不低于门槛）", () => {
+    it("宿主编辑器不可用时盒子仍然成立（能力位不改变形状）", () => {
         /*
-         * 【这条防的是什么】`openHostEditor` 只在插件形态下可用。没有它时盒子只剩三项，
-         * 门槛（4）会把整个盒子**平铺**到顶层 —— 空白菜单于是变成 8 项，与设计形状
-         * 不一致，而"能力位变化"是一个用户完全无法预期的触发条件。
-         *
-         * 现在 `importMidiFile` 也是片段级动作（导入一份内容进这条片段），盒子最少
-         * 四项，形状与能力位无关。
+         * 【这条防的是什么】`openHostEditor` 只在插件形态下可用。没有它时盒子少一项，
+         * 而"能力位变化"是一个用户完全无法预期的触发条件 —— 形状不该跟着它变。
          */
         const menu = buildEmptyMenu(input({ surface: "empty" }));
-        const clip = menu.find((entry) => entry.key === "clip");
-        expect(clip, "宿主编辑器不可用时「片段」盒子被平铺掉了").toBeDefined();
-        expect(clip!.items!.map((entry) => entry.key)).toEqual([
+        const file = menu.find((entry) => entry.key === "file");
+        expect(file, "宿主编辑器不可用时「文件」盒子被平铺掉了").toBeDefined();
+        expect(file!.items!.map((entry) => entry.key)).toEqual([
+            "copySmf",
+            "pasteSmf",
             "copyMidiToClipboard",
             "exportMidi",
             "importMidiFile",
+            "exportSelectionMidi",
             "midiInfo",
         ]);
     });
 
-    it("片段能力全关时整个盒子消失（没有成员就不该留一个空箭头）", () => {
+    it("宿主不可写时整个盒子消失（没有成员就不该留一个空箭头）", () => {
+        /*
+         * 【判据从"能力位全关"改成"宿主不可写"】这一族里有一半是**写入**命令
+         * （复制 SMF / 粘贴 SMF / 导入 / 导出选区），它们的可见性只看
+         * `caps.canWrite` —— 与 `canCopyMidi` 之类的能力位无关。于是"把四个能力位
+         * 关掉"不再能清空这个盒子（那正是**形状与能力位无关**的证据）。
+         */
         const menu = buildEmptyMenu(
             input({
                 surface: "empty",
-                caps: {
-                    ...input().caps,
-                    canCopyMidi: false,
-                    canExportMidi: false,
-                    canOpenHostEditor: false,
-                    canShowInfo: false,
-                },
+                caps: { ...input().caps, canWrite: false },
+                canWrite: false,
             }),
         );
-        expect(find(menu, "clip")).toBeUndefined();
+        expect(find(menu, "file")).toBeUndefined();
     });
 
-    it("「片段」盒子过得了 MIDI_SUBMENU_MIN_MEMBERS 的门槛（4 个成员）", () => {
+    it("「文件」盒子过得了 MIDI_SUBMENU_MIN_MEMBERS 的门槛（4 个成员）", () => {
         /*
          * 【为什么这条要单独钉】盒子门槛是 4：少一个成员它就会被**平铺**到顶层，
-         * 于是空白菜单长成 9 项 —— 那正是 `MIDI_MENU_SHAPE.empty` 上界要挡的形状。
-         * 这条把"盒子成立"与"成员的数目"绑在一起。
+         * 于是菜单长成十几项 —— 那正是 `MIDI_MENU_SHAPE` 上界要挡的形状。
          */
         const menu = buildEmptyMenu(
             input({ surface: "empty", caps: { ...input().caps, canOpenHostEditor: true } }),
         );
-        const clip = menu.find((entry) => entry.key === "clip");
-        expect(clip!.items!.length).toBeGreaterThanOrEqual(MIDI_SUBMENU_MIN_MEMBERS);
-        expect(submenuAdmitted("clip", clip!.items!.length)).toBe(true);
+        const file = menu.find((entry) => entry.key === "file");
+        expect(file!.items!.length).toBeGreaterThanOrEqual(MIDI_SUBMENU_MIN_MEMBERS);
+        expect(submenuAdmitted("file", file!.items!.length)).toBe(true);
     });
 });
 
@@ -874,8 +907,18 @@ describe("草稿态的能力位（G-DRAFT-CAPS）", () => {
         expect(find(menu, "copyMidiToClipboard")).toBeUndefined();
         expect(find(menu, "exportMidi")).toBeUndefined();
         expect(find(menu, "midiInfo")).toBeUndefined();
-        // 整个"片段"子菜单随之消失（没有成员就不该留一个空箭头）。
-        expect(find(menu, "clip")).toBeUndefined();
+        /*
+         * 盒子仍然在 —— 但只剩**写入**那几条（草稿态 canWrite 为真）。这一条同时
+         * 钉住"能力位不改变盒子形状"：它不会因为某个能力位关掉就整块消失。
+         */
+        const file = find(menu, "file");
+        expect(file).toBeDefined();
+        expect(file!.items!.map((entry) => entry.key)).toEqual([
+            "copySmf",
+            "pasteSmf",
+            "importMidiFile",
+            "exportSelectionMidi",
+        ]);
     });
 
     it("空白菜单仍然可编辑：在此粘贴 / 在此新建 / 全选 / 鬼影", () => {

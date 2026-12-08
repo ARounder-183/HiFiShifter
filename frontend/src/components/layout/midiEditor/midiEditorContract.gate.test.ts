@@ -291,12 +291,22 @@ describe("门禁：文档宽 / 手势范围 / 控制器行 / 滚轮 / 内容长�
         expect(insert).toBeGreaterThan(remove);
     });
 
-    it("G-LANE-NO-NOTE-COMMANDS：控制器行菜单里没有音符命令", () => {
+    it("G-LANE-NO-NOTE-COMMANDS：音符命令只出现在**力度行**，不进控制器行", () => {
+        /*
+         * 【判据从"没有音符命令"改成"音符命令只出现在力度行"】力度行空白处的下一步
+         * 永远是"改整条通道"，那里摆全选 / 反选是合理的（它们现在复用音符菜单的
+         * 那两条，不再是两份副本）。控制器行的空白处只回答"在这里插一个点 / 清空
+         * 这条曲线"—— 音符命令出现在那里是**答非所问**。
+         */
         const specs = midiCode("midiCommandSpecs.ts");
-        for (const command of ["laneSelectAllNotes", "laneSelectChannelNotes"]) {
+        for (const command of ["selectAll", "invertSelection", "laneSelectChannelNotes"]) {
             const entry = between(specs, command + ": {", "},");
-            expect(entry, command + " 又出现在控制器行").not.toContain('"laneExprEmpty"');
+            expect(entry, command + " 出现在控制器行").not.toContain('"laneExprEmpty"');
+            expect(entry, command + " 没有力度行入口").toContain('"laneVelocityEmpty"');
         }
+        // 两条逐字同义的副本已删除（留着它们就等于同一件事有两条命令）。
+        expect(specs).not.toContain("laneSelectAllNotes");
+        expect(specs).not.toContain("laneInvertNotes");
     });
 
     it("G-LANE-CHANNEL-CONCRETE：控制器行的通道永远是具体值", () => {

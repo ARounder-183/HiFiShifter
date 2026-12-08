@@ -233,9 +233,8 @@ const SUBMENU_LABEL_KEYS: Readonly<Record<MidiSubmenuKind, MessageKey>> = {
     transform: "midi_menu_transform",
     velocity: "midi_menu_velocity",
     select: "midi_menu_select",
+    /* 片段级动作的盒子（复制 / 导入 / 导出 / 宿主编辑器 / 片段信息）。 */
     file: "midi_menu_file",
-    /* 片段级动作的盒子（复制 / 导出 / 宿主编辑器 / 片段信息）。 */
-    clip: "midi_menu_clip",
     view: "midi_menu_view",
     /*
      * 盒子的名字是"音高来源"：成员全部围绕**一条派生规则**（开关 / 取哪个音 /
@@ -335,7 +334,7 @@ const MENU_LAYOUT: Readonly<Record<MidiMenuTreeSurface, readonly MidiMenuSlot[]>
         { kind: "commands", group: "edit" },
         { kind: "submenu", submenu: "select", separatorBefore: true },
         { kind: "submenu", submenu: "view" },
-        { kind: "submenu", submenu: "clip", separatorBefore: true },
+        { kind: "submenu", submenu: "file", separatorBefore: true },
         { kind: "submenu", submenu: "pitchSource", separatorBefore: true },
     ],
     /*
@@ -354,6 +353,13 @@ const MENU_LAYOUT: Readonly<Record<MidiMenuTreeSurface, readonly MidiMenuSlot[]>
     ],
     laneVelocityEmpty: [
         { kind: "submenu", submenu: "velocityValue" },
+        /*
+         * 【为什么这里直接摆 select 组的命令】"全选 / 反选"是**音符**命令，而力度行
+         * 空白处正是"改整条通道"的起点。它们曾经以 `laneSelectAllNotes` /
+         * `laneInvertNotes` 两条**逐字同义**的副本存在 —— 同一件事两条命令、两个
+         * 撤销标签、两处要一起改。现在复用音符菜单那两条。
+         */
+        { kind: "commands", group: "select" },
         { kind: "commands", group: "lane" },
     ],
     laneExprPoint: [
