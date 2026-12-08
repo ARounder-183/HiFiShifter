@@ -560,48 +560,6 @@ describe("门禁：弹出面（I120 / I122）", () => {
     });
 });
 
-describe("门禁：命令有家、有派发", () => {
-    it("G-COMMAND-HOME：声明的每一个菜单表面都必须真的把它摆出来", () => {
-        /*
-         * 【为什么与 G-COMMAND-DISPATCHED 分开】那条量的是**并集**（"至少有一个
-         * 表面摆出它"）。而 P1-4 的形态恰恰是并集看不出来的：`copyMidiToClipboard`
-         * 声明 `emptyMenu`，排版表里却没有 clip 组的槽位 —— 它在 note 菜单里
-         * 有家，于是并集检查全绿，用户在空白处右键却永远看不到它。
-         */
-        const surfaces = [
-            "note",
-            "empty",
-            "keys",
-            "laneVelocityBar",
-            "laneVelocityEmpty",
-            "laneExprPoint",
-            "laneExprEmpty",
-        ] as const;
-        const laidOut = new Map<string, Set<string>>();
-        for (const surface of surfaces) {
-            laidOut.set(surface, new Set(treeCommands(surface)));
-        }
-        /** 命令表面名 → 菜单树表面名（`noteMenu` → `note`）。 */
-        const treeOf = (surface: string): string => surface.replace(/Menu$/, "");
-        const orphans: string[] = [];
-        let checked = 0;
-        for (const command of MIDI_EDIT_COMMANDS) {
-            const spec = midiCommandSpec(command);
-            for (const declared of spec.surfaces) {
-                // 溢出菜单是**控件白名单**，不是菜单树（见 midiOverflowMenu）。
-                if (declared === "toolbarOverflow") continue;
-                const set = laidOut.get(treeOf(declared));
-                if (!set) continue;
-                checked += 1;
-                if (!set.has(command)) orphans.push(command + " → " + declared);
-            }
-        }
-        // 扫描下界：整张注册表的表面声明有几十处，正则 / 映射失效时不许静默变绿。
-        expect(checked, "一处表面声明都没扫到：判据失效了").toBeGreaterThan(50);
-        expect(orphans, "声明了表面却没有被排版表摆出来").toEqual([]);
-    });
-});
-
 describe("门禁：Esc 只有一个出口且真的消费按键", () => {
     it("G-ESC-CONSUMES：三条分支都走同一个 consume()，且它同时 preventDefault + stopPropagation", () => {
         const code = midiCode("midiEscape.ts");
@@ -671,6 +629,46 @@ describe("门禁：命令有家、有派发", () => {
             orphans.push(command);
         }
         expect(orphans, "这些命令既没摆出来，也没写 excludedReason").toEqual([]);
+    });
+
+    it("G-COMMAND-HOME：声明的每一个菜单表面都必须真的把它摆出来", () => {
+        /*
+         * 【为什么与 G-COMMAND-DISPATCHED 分开】那条量的是**并集**（"至少有一个
+         * 表面摆出它"）。而 P1-4 的形态恰恰是并集看不出来的：`copyMidiToClipboard`
+         * 声明 `emptyMenu`，排版表里却没有 clip 组的槽位 —— 它在 note 菜单里
+         * 有家，于是并集检查全绿，用户在空白处右键却永远看不到它。
+         */
+        const surfaces = [
+            "note",
+            "empty",
+            "keys",
+            "laneVelocityBar",
+            "laneVelocityEmpty",
+            "laneExprPoint",
+            "laneExprEmpty",
+        ] as const;
+        const laidOut = new Map<string, Set<string>>();
+        for (const surface of surfaces) {
+            laidOut.set(surface, new Set(treeCommands(surface)));
+        }
+        /** 命令表面名 → 菜单树表面名（`noteMenu` → `note`）。 */
+        const treeOf = (surface: string): string => surface.replace(/Menu$/, "");
+        const orphans: string[] = [];
+        let checked = 0;
+        for (const command of MIDI_EDIT_COMMANDS) {
+            const spec = midiCommandSpec(command);
+            for (const declared of spec.surfaces) {
+                // 溢出菜单是**控件白名单**，不是菜单树（见 midiOverflowMenu）。
+                if (declared === "toolbarOverflow") continue;
+                const set = laidOut.get(treeOf(declared));
+                if (!set) continue;
+                checked += 1;
+                if (!set.has(command)) orphans.push(command + " → " + declared);
+            }
+        }
+        // 扫描下界：整张注册表的表面声明有几十处，正则 / 映射失效时不许静默变绿。
+        expect(checked, "一处表面声明都没扫到：判据失效了").toBeGreaterThan(50);
+        expect(orphans, "声明了表面却没有被排版表摆出来").toEqual([]);
     });
 });
 
