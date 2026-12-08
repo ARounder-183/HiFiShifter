@@ -20,7 +20,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { MidiEditorNotesCanvas } from "./MidiEditorNotesCanvas";
-import { resolveMidiEditorColors } from "./midiEditorColors";
+import { resolveMidiEditorColors } from "./midiCanvasStyle";
 import { MIDI_CHANNEL_COUNT, midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
 import { noteColorFor } from "../../../features/midiEditor/noteColor";
 import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
@@ -39,7 +39,7 @@ class ResizeObserverStub {
 }
 (globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= ResizeObserverStub;
 
-const COLORS = resolveMidiEditorColors(true);
+const COLORS = resolveMidiEditorColors();
 
 /** 只画得出来的一枚音符：音高 120 落在视口顶部那一行。 */
 const NOTE: MidiNote = {

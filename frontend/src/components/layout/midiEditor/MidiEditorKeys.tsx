@@ -25,7 +25,7 @@ import { useCanvasLayer, type CanvasFrame } from "../shared/canvasLayer";
 import { useNonPassiveWheel } from "../../../utils/useNonPassiveWheel";
 import { buildKeyboardLabelRequests } from "../pianoRoll/kernel/scene/keyboardLabels";
 import { MidiContextMenu } from "./MidiContextMenu";
-import { resolveMidiEditorColors } from "./midiEditorColors";
+import { resolveMidiEditorColors } from "./midiCanvasStyle";
 import { midiToLabel } from "../pianoRoll/utils";
 import { pitchAtY, visiblePitchBounds, yOfPitch, type MidiViewport } from "./midiViewport";
 import type { MidiReadoutApi } from "./useMidiReadout";
@@ -133,7 +133,7 @@ export function MidiEditorKeys({
      */
     const keyboardFocusRef = React.useRef(false);
     const colors = React.useMemo(() => resolvePianoRollColors(isDark), [isDark]);
-    const editorColors = React.useMemo(() => resolveMidiEditorColors(isDark), [isDark]);
+    const editorColors = React.useMemo(() => resolveMidiEditorColors(), [isDark]);
     const [menu, setMenu] = React.useState<{ x: number; y: number; pitch: number } | null>(null);
     /** 收起菜单（菜单项选中后也走它 —— 注册表生成的 `onSelect` 只负责派发）。 */
     const closeMenu = React.useCallback(() => setMenu(null), []);

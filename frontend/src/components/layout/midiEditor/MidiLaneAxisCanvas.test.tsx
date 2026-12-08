@@ -11,12 +11,12 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { resolveMidiEditorColors } from "./midiEditorColors";
+import { resolveMidiEditorColors } from "./midiCanvasStyle";
 import { MidiLaneAxisCanvas } from "./MidiLaneAxisCanvas";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const COLORS = resolveMidiEditorColors(true);
+const COLORS = resolveMidiEditorColors();
 
 /** 一次重绘（以 clearRect 为界）画出来的文字纵坐标。 */
 interface FrameRecord {

@@ -243,6 +243,21 @@
     --qt-snap-sample: #94a3b8;
     --qt-snap-loop: #22c55e;
     --qt-snap-origin: #fb7185;
+    /*
+     * MIDI 画布自己的颜色。
+     *
+     * 【为什么它们是令牌而不是画布里的一串 rgba】画布的 23 个颜色值此前全部硬编码在
+     * `midiEditorColors` 里：换主题时画布不跟、同一件事（吸附提示）在时间轴与卷帘里
+     * 是两个颜色。令牌化之后，画布与 DOM 表面读的是同一份主题。
+     */
+    --qt-midi-black-key-band: rgba(0, 0, 0, 0.25);
+    --qt-midi-note-muted-fill: rgba(148, 163, 184, 0.5);
+    --qt-midi-note-muted-text: rgba(15, 23, 42, 0.9);
+    --qt-midi-ghost-fill: rgba(203, 213, 225, 0.75);
+    --qt-midi-selection-band: rgba(100, 200, 255, 0.1);
+    --qt-midi-selection-border: rgba(100, 200, 255, 0.45);
+    --qt-midi-lane-bg: rgba(0, 0, 0, 0.18);
+    --qt-midi-focus-row: rgba(96, 165, 250, 0.28);
 }
 
 .qt-theme.light,
@@ -310,6 +325,14 @@
     --qt-snap-sample: #64748b;
     --qt-snap-loop: #16a34a;
     --qt-snap-origin: #be123c;
+    --qt-midi-black-key-band: rgba(0, 0, 0, 0.06);
+    --qt-midi-note-muted-fill: rgba(120, 130, 145, 0.55);
+    --qt-midi-note-muted-text: rgba(15, 23, 42, 0.9);
+    --qt-midi-ghost-fill: rgba(71, 85, 105, 0.75);
+    --qt-midi-selection-band: rgba(0, 116, 200, 0.1);
+    --qt-midi-selection-border: rgba(0, 116, 200, 0.45);
+    --qt-midi-lane-bg: rgba(0, 0, 0, 0.04);
+    --qt-midi-focus-row: rgba(37, 99, 235, 0.22);
 }
 
 /*

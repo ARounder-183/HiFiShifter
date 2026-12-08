@@ -15,7 +15,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { MidiNote } from "../../../features/midiEditor/types";
-import { resolveMidiEditorColors } from "./midiEditorColors";
+import { resolveMidiEditorColors } from "./midiCanvasStyle";
 import { MidiVelocityLane } from "./MidiVelocityLane";
 import { velocityBarAtColumnX, velocityBarRects } from "./midiVelocityLayout";
 
@@ -28,7 +28,7 @@ class ResizeObserverStub {
 }
 (globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= ResizeObserverStub;
 
-const COLORS = resolveMidiEditorColors(true);
+const COLORS = resolveMidiEditorColors();
 
 /** 三音和弦：同起点、不同音高（DAW 里最典型的"一根柱还是三根柱"场景）。 */
 const CHORD: readonly MidiNote[] = [

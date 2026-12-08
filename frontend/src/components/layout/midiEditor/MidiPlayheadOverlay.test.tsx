@@ -13,7 +13,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MidiPlayheadOverlay, type MidiPlayheadCanvasHandle } from "./MidiPlayheadOverlay";
-import { resolveMidiEditorColors } from "./midiEditorColors";
+import { resolveMidiEditorColors } from "./midiCanvasStyle";
 import type { MidiViewport } from "./midiViewport";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -106,7 +106,7 @@ async function mount(dpr: number) {
             <MidiPlayheadOverlay
                 readViewport={() => VIEW}
                 subscribePaint={() => () => undefined}
-                colors={resolveMidiEditorColors(true)}
+                colors={resolveMidiEditorColors()}
                 handleRef={handleRef}
             />,
         );

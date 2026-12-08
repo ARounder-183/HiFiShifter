@@ -47,7 +47,8 @@ import { minNoteLengthSec } from "./midiEditorState";
 import { MIDI_COMMAND_ACTION_IDS } from "./midiMenuModel";
 import { buildTempoMapFromTake, takeBeatsPerBar } from "./midiTimeMapping";
 import { resolveScaleNotes, snapToScale, type ScaleLike } from "../../../utils/musicalScales";
-import { resolveMidiEditorColors, type MidiEditorColors } from "./midiEditorColors";
+import type { MidiEditorColors } from "./midiEditorColors";
+import { resolveMidiEditorColors } from "./midiCanvasStyle";
 import {
     formatCursorTime,
     formatDurationUnit,
@@ -465,7 +466,7 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         },
         [editorTempoMap, midiSettings.scaleSnap, projectScale],
     );
-    const colors = React.useMemo(() => resolveMidiEditorColors(isDark), [isDark]);
+    const colors = React.useMemo(() => resolveMidiEditorColors(), [isDark]);
     const timeContext = React.useMemo<TimeFormatContext>(
         () => ({
             bpm: editorBpm,

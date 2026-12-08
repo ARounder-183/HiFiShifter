@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { I18nProvider } from "../../../i18n/I18nProvider";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
-import { resolveMidiEditorColors } from "./midiEditorColors";
+import { resolveMidiEditorColors } from "./midiCanvasStyle";
 import { MidiLaneRow } from "./MidiLaneRow";
 import type { MidiLanesModel } from "./midiModelFacades";
 import { MIDI_LANE_HEADER_PX, type MidiLaneSpec } from "../../../features/midiEditor/lanes";
@@ -30,7 +30,7 @@ class ResizeObserverStub {
 }
 (globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= ResizeObserverStub;
 
-const COLORS = resolveMidiEditorColors(true);
+const COLORS = resolveMidiEditorColors();
 
 const SPEC: MidiLaneSpec = {
     id: "lane-1",

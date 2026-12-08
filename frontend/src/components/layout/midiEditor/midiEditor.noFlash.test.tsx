@@ -15,7 +15,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { MidiEditorNotesCanvas } from "./MidiEditorNotesCanvas";
-import { resolveMidiEditorColors } from "./midiEditorColors";
+import { resolveMidiEditorColors } from "./midiCanvasStyle";
 import { midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
 import { noteColorFor } from "../../../features/midiEditor/noteColor";
 import type { MidiNote } from "../../../features/midiEditor/types";
@@ -88,7 +88,7 @@ describe("MidiEditorNotesCanvas 松手不闪回", () => {
             readPitchSource: () => null,
             visibleChannels: 0xffff,
             audibleChannels: 0xffff,
-            colors: resolveMidiEditorColors(true),
+            colors: resolveMidiEditorColors(),
             showGhosts: false,
             readMarquee: () => null,
             readSnapGuide: () => null,

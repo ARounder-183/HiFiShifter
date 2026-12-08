@@ -1,5 +1,11 @@
 /**
- * MIDI 音符编辑器的**编辑器 chrome 配色**（双主题）。
+ * MIDI 音符编辑器的**编辑器 chrome 配色**：字段表 + 令牌表 + 兜底值。
+ *
+ * # 这里只留"数据"，不留"取色过程"
+ *
+ * 取色（读 CSS 变量 → 归一化 → 落到 Canvas2D 能用的写法）住在 `midiCanvasStyle`。
+ * 本文件因此是纯数据：一个字段表、一张"字段 → 令牌"的映射，以及三层兜底值。
+ * 拆开之前，"某个颜色是不是令牌"只能靠通读 193 行常量表来判断。
  *
  * # 这里不存放"通道颜色"
  *
@@ -102,8 +108,6 @@ export interface MidiEditorColors {
      * 这里再压一次会让两种主题的对比度差出一倍。
      */
     readonly laneScaleText: string;
-    /** 片段末端竖线（比网格强线更亮，是"这里就是片段"的那条线）。 */
-    readonly itemBoundary: string;
     /**
      * 派生音高线（音高来源画在音符**之下**的那条 2px 线）。
      *
@@ -111,8 +115,6 @@ export interface MidiEditorColors {
      * 用户才能在时间轴与卷帘之间认出"这是同一条线"。
      */
     readonly pitchSourceLine: string;
-    /** 派生线里落在片段窗口之外的部分（1px 虚线：不参与装配）。 */
-    readonly pitchSourceLineExcluded: string;
 }
 
 /** 深色主题配色。 */
@@ -144,10 +146,8 @@ const DARK: MidiEditorColors = {
     laneBackground: "rgba(0,0,0,0.18)",
     laneGrid: "rgba(255,255,255,0.08)",
     laneScaleText: "rgba(255,255,255,0.92)",
-    itemBoundary: "rgba(148,163,184,0.95)",
     // 与时间轴"这条 MIDI 在当参考"的青色同源：两处同色才是同一条线。
     pitchSourceLine: "rgba(34,211,238,0.95)",
-    pitchSourceLineExcluded: "rgba(34,211,238,0.35)",
 };
 
 /** 浅色主题配色。 */
@@ -176,17 +176,94 @@ const LIGHT: MidiEditorColors = {
     laneBackground: "rgba(0,0,0,0.04)",
     laneGrid: "rgba(0,0,0,0.08)",
     laneScaleText: "rgba(15,23,42,0.85)",
-    itemBoundary: "rgba(51,65,85,0.95)",
     pitchSourceLine: "rgba(8,145,178,0.95)",
-    pitchSourceLineExcluded: "rgba(8,145,178,0.30)",
 };
 
 /**
- * 取当前主题的配色表。
+ * 每个颜色字段读**哪一个**主题令牌。
  *
- * @param isDark 是否深色主题。
- * @returns 配色表；两套主题返回**同一对象引用**（只读，勿改）。
+ * 【为什么令牌与兜底分开】令牌是"用户换主题时应该跟着变的那一份"；兜底只在
+ * 读取不到时（测试环境、被裁掉的样式表）才用。两者写在一起时，很容易把兜底
+ * 当成真值 —— 于是画布又变成一个不跟主题的私有调色板。
  */
-export function resolveMidiEditorColors(isDark: boolean): MidiEditorColors {
-    return isDark ? DARK : LIGHT;
+export type MidiEditorColorField = Exclude<
+    keyof MidiEditorColors,
+    "noteInaudibleAlpha" | "ghostAlpha"
+>;
+
+export interface MidiEditorColorToken {
+    /** CSS 变量名（`--qt-*`）。 */
+    readonly token: string;
+    /** 令牌本身带 alpha 时不需要它；需要额外压透明时给一个 0–1 的乘数。 */
+    readonly alpha?: number;
 }
+
+export const MIDI_EDITOR_COLOR_TOKENS: Readonly<
+    Record<MidiEditorColorField, MidiEditorColorToken>
+> = {
+    blackKeyRowBand: { token: "--qt-midi-black-key-band" },
+    noteMutedFill: { token: "--qt-midi-note-muted-fill" },
+    noteMutedText: { token: "--qt-midi-note-muted-text" },
+    noteBorder: { token: "--qt-graph-grid-strong" },
+    noteHoverBorder: { token: "--qt-text" },
+    ghostFill: { token: "--qt-midi-ghost-fill" },
+    selectionBand: { token: "--qt-midi-selection-band" },
+    selectionBorder: { token: "--qt-midi-selection-border" },
+    snapGuide: { token: "--qt-snap-clip" },
+    snapGuideLocked: { token: "--qt-snap-clip", alpha: 0.4 },
+    scaleRowBand: { token: "--qt-snap-clip", alpha: 0.12 },
+    keyboardFocusRow: { token: "--qt-midi-focus-row" },
+    playheadLine: { token: "--qt-playhead" },
+    velocityBar: { token: "--qt-accent", alpha: 0.85 },
+    velocityBarSelected: { token: "--qt-accent" },
+    expressionLine: { token: "--qt-accent", alpha: 0.9 },
+    expressionPoint: { token: "--qt-accent" },
+    expressionPointHover: { token: "--qt-accent", alpha: 0.3 },
+    expressionPointSelected: { token: "--qt-text", alpha: 0.95 },
+    laneBackground: { token: "--qt-midi-lane-bg" },
+    laneGrid: { token: "--qt-graph-grid-weak" },
+    laneScaleText: { token: "--qt-text", alpha: 0.9 },
+    pitchSourceLine: { token: "--qt-snap-selection" },
+};
+
+/**
+ * 兜底值：**按令牌**给一份（不是按字段）。
+ *
+ * 【为什么按令牌】同一个令牌会被多个字段读（`--qt-accent` 服务力度柱 / 折线 / 拐点），
+ * 而读取器的缓存键就是令牌名 —— 按字段给兜底会出现"第二个字段拿到第一个字段的兜底"。
+ * 同一个令牌只有一个兜底，缓存与兜底才自洽。
+ *
+ * 【为什么只有一套（深色）】兜底只在"令牌读不到"时生效（测试、被裁掉的样式表）；
+ * 真正决定深浅的是 `index.css` 里的两套变量。测试要覆盖两套主题时，由测试自己把
+ * 令牌装到 `documentElement` 上（见 `midiEditorColors.test.ts`）。
+ */
+/**
+ * 两套主题的**完整调色板**（兜底 + 测试的安装源）。
+ *
+ * 令牌表是"字段 → 令牌"，这张表是"主题 → 每个字段应该是什么颜色"。两者都只有一份，
+ * 于是"某个字段漏了令牌"在类型上就红（`MIDI_EDITOR_COLOR_TOKENS` 是完整 Record）。
+ */
+export const MIDI_EDITOR_COLOR_PALETTES: Readonly<Record<"dark" | "light", MidiEditorColors>> = {
+    dark: DARK,
+    light: LIGHT,
+};
+
+export const MIDI_EDITOR_TOKEN_FALLBACKS: Readonly<Record<string, string>> = {
+    "--qt-midi-black-key-band": MIDI_EDITOR_COLOR_PALETTES.dark.blackKeyRowBand,
+    "--qt-midi-note-muted-fill": MIDI_EDITOR_COLOR_PALETTES.dark.noteMutedFill,
+    "--qt-midi-note-muted-text": MIDI_EDITOR_COLOR_PALETTES.dark.noteMutedText,
+    "--qt-midi-ghost-fill": MIDI_EDITOR_COLOR_PALETTES.dark.ghostFill,
+    "--qt-midi-selection-band": MIDI_EDITOR_COLOR_PALETTES.dark.selectionBand,
+    "--qt-midi-selection-border": MIDI_EDITOR_COLOR_PALETTES.dark.selectionBorder,
+    "--qt-midi-lane-bg": MIDI_EDITOR_COLOR_PALETTES.dark.laneBackground,
+    "--qt-midi-focus-row": MIDI_EDITOR_COLOR_PALETTES.dark.keyboardFocusRow,
+    // 这几个是**不透明**的兜底：字段会在它们之上再乘一个 alpha（力度柱 0.85、
+    // 折线 0.9…）。兜底本身带 alpha 会让"选中 / 未选中"算出同一个值。
+    "--qt-graph-grid-strong": "rgba(255, 255, 255, 0.22)",
+    "--qt-text": "#d0d0d0",
+    "--qt-snap-clip": "#f59e0b",
+    "--qt-playhead": "#f05a5a",
+    "--qt-accent": "#3b82f6",
+    "--qt-graph-grid-weak": "rgba(255, 255, 255, 0.1)",
+    "--qt-snap-selection": "#22d3ee",
+};
