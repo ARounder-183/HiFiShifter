@@ -60,13 +60,17 @@ describe("默认长度按小节算", () => {
     });
 
     it("草稿长度与对话框长度只此一处定义", () => {
-        // 面板模型也必须走同一个函数，否则"同一屏两个默认长度"会重新长出来。
-        const model = readFileSync(
-            new URL("./useMidiEditorModel.ts", import.meta.url),
+        /*
+         * 面板模型也必须走同一个函数，否则"同一屏两个默认长度"会重新长出来。
+         * 草稿长度住在能力位那一份（`useMidiEditorCapabilities` 的
+         * `useMidiEditorItemTarget`）—— 拆到哪里都行，但**只能有一处**。
+         */
+        const target = readFileSync(
+            new URL("./useMidiEditorCapabilities.ts", import.meta.url),
             "utf8",
         );
-        expect(model).toContain("midiNewClipDefaultLengthSec");
-        expect(model).not.toMatch(/midiDraftLengthSec\(/);
+        expect(target).toContain("midiNewClipDefaultLengthSec");
+        expect(target).not.toMatch(/midiDraftLengthSec\(/);
     });
 });
 

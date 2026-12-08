@@ -42,6 +42,23 @@ function midiProductFiles(): string[] {
         .sort();
 }
 
+/**
+ * 面板模型的**装配文件**：`useMidiEditorModel.ts` 与它的六份拆分。
+ *
+ * 【为什么门禁要一组文件而不是一个文件】拆分之后"某个事实住在哪一份"是随时可以
+ * 变的实现细节；门禁要问的是"它还在面板模型这一组里吗"。反过来，把门禁钉死在
+ * 某一个文件名上，任何一次拆分都会让门禁红 —— 而它想守的东西其实没变。
+ */
+const MIDI_MODEL_FILES = [
+    "useMidiEditorModel.ts",
+    "useMidiEditorCapabilities.ts",
+    "useMidiEditorSession.ts",
+    "useMidiEditorViewportWiring.ts",
+    "useMidiEditorWiring.ts",
+    "useMidiEditorInteraction.ts",
+    "midiEditorFlatModel.ts",
+];
+
 /** 递归收集 `src/` 下全部 TS 源文件。 */
 function walkSources(dir: string, out: string[] = []): string[] {
     for (const entry of readdirSync(dir)) {
@@ -418,18 +435,21 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
     });
 
     it("★ 视口 API 不得进 effect 依赖（它每次渲染都是新对象）", () => {
-        const model = midiSource("useMidiEditorModel.ts");
-        const offenders = model
-            .split("\n")
-            .map((line, index) => ({ line, number: index + 1 }))
-            .filter((entry) => /\[[^\]]*,\s*viewportApi\s*\]/.test(entry.line));
+        const offenders: string[] = [];
+        for (const name of MIDI_MODEL_FILES) {
+            for (const [index, line] of midiSource(name).split("\n").entries()) {
+                if (/\[[^\]]*,\s*viewportApi\s*\]/.test(line))
+                    offenders.push(name + ":" + (index + 1));
+            }
+        }
         expect(
-            offenders.map((entry) => String(entry.number)),
+            offenders,
             "把 viewportApi 放进依赖数组会让 effect 每次渲染都重跑（见上方注释 2）",
         ).toEqual([]);
-        expect(model.includes("viewportRef.current"), "命令式调用应走 viewportRef.current").toBe(
-            true,
-        );
+        expect(
+            midiSource("useMidiEditorViewportWiring.ts").includes("viewportRef.current"),
+            "命令式调用应走 viewportRef.current",
+        ).toBe(true);
     });
 
     it("★ 横向滚动条那一行由**一块占位**让出（不是两列各写一份 padding）", () => {
@@ -528,7 +548,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(area).not.toContain('case "ArrowUp"');
         // 无选区时的滚动必须由 nudge 命令自己做（命令声明已拆到 midiCommandSpecs）。
         expect(midiSource("midiCommandSpecs.ts")).toContain("MIDI_ARROW_SCROLL_PX");
-        expect(midiSource("useMidiEditorModel.ts")).toContain("seekClipEdge");
+        expect(midiSource("midiEditorFlatModel.ts")).toContain("seekClipEdge");
     });
 
     it("★ 光标、平移、边缘滚屏、试听都接线了", () => {
@@ -725,8 +745,9 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
         const offenders: string[] = [];
         const probes: string[] = [];
+        // 唯一出口：接线层（`useMidiEditorWiring` 里的 Esc 监听）。模型本体不注册监听。
         for (const name of midiProductFiles()) {
-            if (name === "useMidiEditorModel.ts") continue;
+            if (name === "useMidiEditorWiring.ts") continue;
             const source = stripComments(midiSource(name));
             const hits = source.match(/window\.addEventListener\(["']keydown["']/g) ?? [];
             if (hits.length === 0) continue;
@@ -736,9 +757,14 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             else offenders.push(name);
         }
         expect(offenders).toEqual([]);
-        expect(probes).toEqual(["midiSnapVisual.ts"]);
+        /*
+         * 两条探针：吸附按钮（`midiSnapVisual`）与来源旁通（`useMidiEditorViewportWiring`）。
+         * 两者都是"按住 = 一个状态"，都必须成对注册 keyup —— 这是探针的机械特征。
+         * 出现第三条就该问"为什么不共用同一个探针"。
+         */
+        expect(probes).toEqual(["midiSnapVisual.ts", "useMidiEditorViewportWiring.ts"]);
         // 层栈是唯一出口。
-        expect(midiSource("useMidiEditorModel.ts")).toContain("popTopMidiLayer");
+        expect(midiSource("useMidiEditorWiring.ts")).toContain("popTopMidiLayer");
         expect(midiSource("midiLayerStack.ts")).toContain("export function popTopMidiLayer");
     });
 
@@ -1583,7 +1609,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(handlers).toContain("interactive");
         // 载入态是唯一的不交互理由（骨架屏正在画）。
         expect(stripSourceComments(midiSource("useMidiTakeSession.ts"))).toContain("loading");
-        expect(midiSource("useMidiEditorModel.ts")).toContain("interactive: !loading");
+        expect(midiSource("useMidiEditorInteraction.ts")).toContain("interactive: !loading");
         // 草稿原点参与源域 → 工程域映射。
         expect(stripSourceComments(midiSource("midiSeekTarget.ts"))).toContain("draftStartSec");
         expect(midiSource("useMidiEditorModel.ts")).toContain("readDraftStartSec");
@@ -1882,9 +1908,9 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
      * 条路径真的动手了。同一条病还有第二个出口：命令层自己又扫了一遍下标算掩码。
      */
     it("G-SELECTION-CHANNELS-LIVE：通道派生只依赖选中的那几枚音符", () => {
-        const model = stripSourceComments(midiSource("useMidiEditorModel.ts"));
+        const model = stripSourceComments(midiSource("useMidiEditorWiring.ts"));
         const start = model.indexOf("const selectionChannels =");
-        expect(start, "模型里没有 selectionChannels").toBeGreaterThan(-1);
+        expect(start, "接线层里没有 selectionChannels").toBeGreaterThan(-1);
         const rest = model.slice(start);
         const stop = rest.indexOf("\n\n");
         const memo = (stop === -1 ? rest : rest.slice(0, stop)).replace(/\s+/g, " ");
@@ -1920,7 +1946,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(actions).toContain("pitchSourceChannelMask(ctx.selectionChannels)");
         expect(actions, "命令层又自己扫了一遍下标算掩码").not.toContain("notes[index]?.channel");
         // 注入的是**值**，不是读取器。
-        expect(stripSourceComments(midiSource("useMidiEditorModel.ts"))).toContain(
+        expect(stripSourceComments(midiSource("midiEditorFlatModel.ts"))).toContain(
             "        selectionChannels,",
         );
     });
@@ -2041,7 +2067,7 @@ describe("I30 吸附的作用域", () => {
         expect(root).toContain("export function claimMidiEscape");
         expect(root).toContain("export function midiEditorOwnsEscape");
         // 面板必须真的认领，否则声明永远为假。
-        expect(stripSourceComments(midiSource("useMidiEditorModel.ts"))).toContain(
+        expect(stripSourceComments(midiSource("useMidiEditorWiring.ts"))).toContain(
             "claimMidiEscape()",
         );
     });
@@ -2221,7 +2247,7 @@ describe("身份与投影", () => {
     });
 
     it("G-ACTIVE-ROOT-CLAIMED：面板挂载即认领活跃实例", () => {
-        const model = stripSourceComments(midiSource("useMidiEditorModel.ts"));
+        const model = stripSourceComments(midiSource("useMidiEditorWiring.ts"));
         expect(model).toContain("setActiveMidiEditorRoot(root)");
         expect(model).toContain("readActiveMidiEditorRoot() == null");
     });
@@ -2672,7 +2698,7 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
         expect(canvas).not.toContain("quantizeNotesLocal");
         expect(canvas).not.toContain(".snapSec(");
         // 模型是唯一规划点。
-        const model = stripSourceComments(midiSource("useMidiEditorModel.ts"));
+        const model = stripSourceComments(midiSource("useMidiEditorWiring.ts"));
         expect(model).toContain("planQuantizePreview(");
     });
 
