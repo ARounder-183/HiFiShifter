@@ -86,6 +86,7 @@ import {
     scopedSelection,
     selectableIndices,
 } from "../../../features/midiEditor/selectionScope";
+import { clampNoteVelocity } from "../../../features/midiEditor/clamps";
 import { applyStroke, movePoint, removePoints, snapExpressionTime } from "./midiExpressionEdit";
 import { handleAt, type MidiNoteHandle } from "./midiNoteIdentity";
 import { latchSnap, type MidiSnapLatch } from "./midiSnapLatch";
@@ -533,7 +534,7 @@ export async function changeVelocity(
         wanted.has(index)
             ? {
                   ...note,
-                  velocity: Math.max(0, Math.min(127, Math.round(note.velocity + delta))),
+                  velocity: clampNoteVelocity(note.velocity + delta),
               }
             : note,
     );
@@ -1228,7 +1229,7 @@ export function laneSetVelocity(ctx: MidiCommandContext, payload?: string | numb
     const next = baseNotes().map((note, index) =>
         wanted.has(index)
             ? // 下限 0：0 是合法的力度（见 `changeVelocity` 的头注）。
-              { ...note, velocity: Math.max(0, Math.min(127, Math.round(value))) }
+              { ...note, velocity: clampNoteVelocity(value) }
             : note,
     );
     void commitNotes(ctx, next, indices, "velocity");

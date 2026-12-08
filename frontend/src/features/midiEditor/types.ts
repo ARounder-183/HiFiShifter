@@ -1,4 +1,5 @@
 import { normalizePitchSourceState, type MidiPitchSourceState } from "./pitchSource";
+import { clampPitchValue } from "./clamps";
 
 export interface MidiNote {
     startSec: number;
@@ -334,5 +335,5 @@ export function isBlackKey(pitch: number): boolean {
  * 调色板表达（两套主题同色相、只差明度）；velocityAlpha 从未被使用。
  */
 export function clampPitch(pitch: number): number {
-    return Math.max(0, Math.min(127, pitch));
+    return clampPitchValue(pitch);
 }

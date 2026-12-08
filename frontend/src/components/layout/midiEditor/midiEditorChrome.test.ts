@@ -3552,3 +3552,83 @@ describe("★ 门禁：一个时间律（I200–I203）", () => {
         expect(derived).toContain("takeExtent.endSec");
     });
 });
+
+/*
+ * ★ 2026-12-08 的第三组：**一个量一个夹取**（I209）。
+ *
+ * 同一个物理量被两套夹取夹过，是"同一枚音符在两个路径上是两个值"的根源。这一组
+ * 防的不是"某个函数算错了"，而是"**第二份定义又被写回来了**"。
+ */
+describe("★ 门禁：一个量一个夹取（I209）", () => {
+    const CLAMPS = join(ROOT, "features", "midiEditor", "clamps.ts");
+
+    /** 这些符号只允许在 `clamps.ts` 里被**定义**。 */
+    const CANONICAL = ["clampNoteVelocity", "clampPitchValue", "clampChannelMask"];
+
+    /** 这些旧名字不许再有第二份定义（保留的只是委托别名）。 */
+    const RETIRED = ["clampVelocity", "clampPitch", "clampMask", "clampPitchSourceMask"];
+
+    function midiFiles(): string[] {
+        const files = midiProductFiles().map((name) => join(MIDI_DIR, name));
+        const features = join(ROOT, "features", "midiEditor");
+        for (const name of readdirSync(features)) {
+            if (/\.(ts|tsx)$/.test(name) && !/\.test\./.test(name))
+                files.push(join(features, name));
+        }
+        return files;
+    }
+
+    it("G-ONE-CLAMP：夹取函数只有一份定义（I209）", () => {
+        const files = midiFiles();
+        expect(files.length).toBeGreaterThan(150);
+        const offenders: string[] = [];
+        for (const file of files) {
+            if (file === CLAMPS) continue;
+            const code = strippedSource(file);
+            for (const symbol of CANONICAL) {
+                if (new RegExp("export function " + symbol + "\\(").test(code)) {
+                    offenders.push(file + " 又定义了 " + symbol);
+                }
+            }
+        }
+        expect(offenders, "同一个量出现了第二份夹取").toEqual([]);
+
+        /*
+         * 退役的四个名字：允许"委托别名"（一行 return），不允许**函数体里有算术**。
+         * 判据是"花括号里有没有 Math."，而不是"名字出现过没有" —— 名字出现过恰恰
+         * 是我们要的（调用点都改成了它们）。
+         */
+        const withArithmetic: string[] = [];
+        for (const file of files) {
+            const code = strippedSource(file);
+            for (const symbol of RETIRED) {
+                const pattern = new RegExp(
+                    "function " + symbol + "\\s*\\([^)]*\\)\\s*:?[^{]*\\{([\\s\\S]{0,400}?)\\}",
+                );
+                const body = pattern.exec(code)?.[1];
+                if (body != null && /Math\./.test(body)) withArithmetic.push(file + " → " + symbol);
+            }
+        }
+        expect(withArithmetic, "旧名字下面还藏着第二份算术").toEqual([]);
+
+        // 而且那份唯一的实现必须真的在（扫描下界：不是空文件）。
+        const clamps = strippedSource(CLAMPS);
+        for (const symbol of CANONICAL) {
+            expect(clamps, "clamps.ts 缺 " + symbol).toContain("export function " + symbol + "(");
+        }
+    });
+
+    it("G-ONE-GRID-VOCABULARY：UI 能选出的网格 = 归一化接受的网格（I209）", () => {
+        const settings = strippedSource(join(ROOT, "features", "midiEditor", "settings.ts"));
+        /*
+         * session 的词表有 21 档，MIDI 的控件只摆 13 档。用宽词表做归一化，手改过的
+         * 配置可以写进一个**UI 选不出来**的值 —— 下拉框当场显示空白。
+         */
+        expect(settings).toContain("export function isMidiGridChoice(");
+        expect(settings).toContain("grid: isMidiGridChoice(input.grid)");
+        expect(settings).toContain("noteLength: isMidiGridChoice(input.noteLength)");
+        // 两个设置字段都不许再用宽词表。
+        expect(settings).not.toContain("grid: isGridSize(");
+        expect(settings).not.toContain("noteLength: isGridSize(");
+    });
+});

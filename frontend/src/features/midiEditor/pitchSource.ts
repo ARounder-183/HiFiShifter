@@ -27,6 +27,7 @@
  * 为每个通道各建一条片段。
  */
 import type { MessageKey } from "../../i18n/messages";
+import { clampChannelMask } from "./clamps";
 
 /** 同时发声时取哪个音。 */
 export type MidiPitchFlattenMode = "highest" | "lowest";
@@ -66,12 +67,16 @@ export const DEFAULT_MIDI_PITCH_SOURCE: MidiPitchSourceOptions = {
     fillGaps: false,
 };
 
-/** 把任意值夹成合法的 16 位掩码（NaN / 负数 / 越界都能落地）。 */
+/**
+ * 把任意值夹成合法的 16 位掩码。
+ *
+ * 【为什么只是一个别名】掩码的夹取只有一份（`clamps.ts` 的 `clampChannelMask`）。
+ * 这个名字保留下来是因为"音高来源的通道掩码"与"可见通道掩码"是同一张 16 位矩阵
+ * 的两个用法 —— 它们必须逐位一致，否则"我藏了弦乐"与"我从音高来源里排除了弦乐"
+ * 会在同一个工程里给出两个答案。
+ */
 export function clampPitchSourceMask(value: unknown): number {
-    const numeric = Math.round(Number(value));
-    if (!Number.isFinite(numeric)) return MIDI_PITCH_SOURCE_ALL_CHANNELS;
-    if (numeric < 0) return 0;
-    return Math.min(MIDI_PITCH_SOURCE_ALL_CHANNELS, numeric);
+    return clampChannelMask(value);
 }
 
 /**

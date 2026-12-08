@@ -7,7 +7,8 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { clampVelocity, MIDI_VELOCITY_MIN, scaleVelocities } from "./velocity";
+import { MIDI_VELOCITY_MIN, scaleVelocities } from "./velocity";
+import { clampNoteVelocity } from "./clamps";
 import type { MidiNote } from "./types";
 import { planVelocityRamp } from "../../components/layout/midiEditor/midiVelocityRamp";
 
@@ -48,11 +49,11 @@ describe("力度缩放", () => {
         expect(scaleVelocities(notes, [0], Number.NaN)[0]!.velocity).toBe(80);
     });
 
-    it("clampVelocity 夹到 1..127", () => {
-        expect(clampVelocity(-5)).toBe(1);
-        expect(clampVelocity(0)).toBe(1);
-        expect(clampVelocity(127.4)).toBe(127);
-        expect(clampVelocity(200)).toBe(127);
+    it("clampNoteVelocity 夹到 0..127（0 是用户能表达的'最轻'）", () => {
+        expect(clampNoteVelocity(-5)).toBe(0);
+        expect(clampNoteVelocity(0)).toBe(0);
+        expect(clampNoteVelocity(127.4)).toBe(127);
+        expect(clampNoteVelocity(200)).toBe(127);
     });
 });
 

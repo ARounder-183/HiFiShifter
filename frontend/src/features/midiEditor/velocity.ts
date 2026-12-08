@@ -7,13 +7,14 @@
  * 与设置里的 `defaultVelocity`（默认 100）毫无关系，也没有"当前值"这一档。现在
  * 取值表只有一个来源：菜单的值域子菜单、工具条、对话框都从这里取。
  *
- * # 为什么"缩放"夹到 1 而不是 0
+ * # 为什么力度的下界是 1（而不是 0）
  *
- * 力度 0 在 SMF 里是 note-off 的等价物：写进去等于**删掉**这枚音符。拖动把一根柱子
- * 拖到地板是用户看得见的显式手势；而"缩放 10%"把一枚力度 1 的音符算成 0 是一次
- * 静默删除。因此缩放的下界是 1。
+ * 力度 0 在 SMF 里是 note-off 的等价物：写进去等于**删掉**这枚音符。缩放是唯一
+ * 一个"用户没有逐枚确认"的写路径（一次改一整批），所以它保一个 1 的下限；其余
+ * 路径（拖动 / 键盘 / 对话框）都是显式动作，可以到 0。
  */
 import type { MidiNote } from "./types";
+import { clampNoteVelocity } from "./clamps";
 
 /** 力度行右键"设为力度"的四档。 */
 export const MIDI_VELOCITY_PRESETS: readonly number[] = [32, 64, 100, 127];
@@ -21,14 +22,15 @@ export const MIDI_VELOCITY_PRESETS: readonly number[] = [32, 64, 100, 127];
 /** 控制器点右键"设为值"的五档。 */
 export const MIDI_CONTROLLER_VALUE_PRESETS: readonly number[] = [0, 32, 64, 96, 127];
 
-/** 力度下限：0 等于 note-off，命令路径永远不写。 */
+/**
+ * **缩放**能压到的最低力度：1。
+ *
+ * 【为什么它不是一个"夹取"】力度字段的域是 0..127（见 `clampNoteVelocity`）。这条
+ * 常量只保护**相对**编辑：把一枚力度 1 的音符按 10% 缩放，结果是 0 —— 那等于
+ * 在用户只要求"轻一点"的时候**删掉**了它。显式动作（拖到地板、按 Home、输入 0）
+ * 仍然可以到 0：那是用户看着屏幕做的选择。
+ */
 export const MIDI_VELOCITY_MIN = 1;
-
-/** 把任意数字夹成合法力度（1..127）。 */
-export function clampVelocity(value: number): number {
-    if (!Number.isFinite(value)) return MIDI_VELOCITY_MIN;
-    return Math.max(MIDI_VELOCITY_MIN, Math.min(127, Math.round(value)));
-}
 
 /**
  * 按百分比缩放选中音符的力度。
@@ -44,6 +46,11 @@ export function scaleVelocities(
     const factor = Math.max(0, Number.isFinite(percent) ? percent : 100) / 100;
     const selected = new Set(indices);
     return notes.map((note, index) =>
-        selected.has(index) ? { ...note, velocity: clampVelocity(note.velocity * factor) } : note,
+        selected.has(index)
+            ? {
+                  ...note,
+                  velocity: Math.max(MIDI_VELOCITY_MIN, clampNoteVelocity(note.velocity * factor)),
+              }
+            : note,
     );
 }

@@ -31,6 +31,7 @@ import {
 import { snapWithLatch, type MidiSnapLatch } from "./midiSnapLatch";
 import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 import { MIDI_TIME_MAX_SEC } from "../../../features/midiEditor/takeLength";
+import { clampNoteVelocity } from "../../../features/midiEditor/clamps";
 
 /**
  * 浮点容差：1ms 以下视为同一点（与内核取整口径一致）。
@@ -428,16 +429,11 @@ export function planDrawNote(args: {
         startSec,
         endSec,
         note: clampPitch(Math.round(Number.isFinite(snappedPitch) ? snappedPitch : rawPitch)),
-        velocity: Math.max(0, Math.min(127, Math.round(args.velocity))),
+        velocity: clampNoteVelocity(args.velocity),
         channel: Math.max(0, Math.min(15, Math.round(args.channel))),
         muted: false,
         releaseVelocity: 0,
     };
-}
-
-/** 力度是 0..127 的整数（**0 合法**：note_off 用的是 release velocity）。 */
-function clampVelocity(value: number): number {
-    return Math.max(0, Math.min(127, Math.round(Number.isFinite(value) ? value : 0)));
 }
 
 /**
@@ -479,8 +475,8 @@ export function planVelocity(args: {
         if (!selected.has(index)) return note;
         const velocity =
             args.edit.kind === "delta"
-                ? clampVelocity(note.velocity + args.edit.delta)
-                : clampVelocity(args.edit.value);
+                ? clampNoteVelocity(note.velocity + args.edit.delta)
+                : clampNoteVelocity(args.edit.value);
         return note.velocity === velocity ? note : { ...note, velocity };
     });
 }

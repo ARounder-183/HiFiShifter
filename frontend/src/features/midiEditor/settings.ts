@@ -28,6 +28,7 @@ import type { GridSize } from "../session/sessionTypes";
 import { VALID_GRID_SIZES } from "../session/sessionSlice/settings";
 import { DEFAULT_MIDI_SNAP_TARGETS, type MidiSnapTargets } from "./snapTargets";
 import { normalizeNoteColorMode, type MidiNoteColorMode } from "./noteColor";
+import { clampChannelMask } from "./clamps";
 import {
     DEFAULT_MIDI_LANES,
     migrateLegacyMidiLanes,
@@ -269,6 +270,19 @@ export function isGridSize(value: unknown): value is GridSize {
     return typeof value === "string" && VALID_GRID_SIZES.has(value as GridSize);
 }
 
+/**
+ * MIDI 编辑器**自己能选出来**的网格划分（见 {@link MIDI_GRID_SIZE_CHOICES}）。
+ *
+ * 【为什么不是 `isGridSize`】session 的词表有 21 档，MIDI 的控件只摆 13 档（去掉
+ * 1/1d、1/2t 之类在音符编辑里没人用的划分）。用宽词表做归一化，手改过的配置可以
+ * 写进一个 **UI 选不出来**的值：下拉框当场显示空白，用户再也调不回来。
+ *
+ * 判据只有一条：**UI 能选出的值 = 归一化接受的值**。
+ */
+export function isMidiGridChoice(value: unknown): value is GridSize {
+    return typeof value === "string" && MIDI_GRID_SIZE_CHOICES.includes(value as GridSize);
+}
+
 function clampInt(value: unknown, fallback: number, min: number, max: number): number {
     const n = Number(value);
     if (!Number.isFinite(n)) return fallback;
@@ -298,11 +312,11 @@ export function normalizeMidiEditorSettings(
 ): MidiEditorSettings {
     const input = patch ?? {};
     return {
-        grid: isGridSize(input.grid) ? input.grid : base.grid,
+        grid: isMidiGridChoice(input.grid) ? input.grid : base.grid,
         snapEnabled: bool(input.snapEnabled, base.snapEnabled),
         swingEnabled: bool(input.swingEnabled, base.swingEnabled),
         swingPercent: clampNumber(input.swingPercent, base.swingPercent, 0, 100),
-        noteLength: isGridSize(input.noteLength) ? input.noteLength : base.noteLength,
+        noteLength: isMidiGridChoice(input.noteLength) ? input.noteLength : base.noteLength,
         defaultVelocity: clampInt(input.defaultVelocity, base.defaultVelocity, 0, 127),
         defaultChannel: clampInt(input.defaultChannel, base.defaultChannel, 0, 15),
         auditionEnabled: bool(input.auditionEnabled, base.auditionEnabled),
@@ -379,11 +393,17 @@ function resolveSnapTargets(value: unknown, fallback: MidiSnapTargets): MidiSnap
     };
 }
 
-/** 通道掩码：只保留低 16 位；坏值退回 base。 */
+/**
+ * 通道掩码：坏值退回 `fallback`（**这一次合并**的语义），数值域交给唯一夹取。
+ *
+ * 【为什么这里还要一层】`clampChannelMask` 回答"这个数作为掩码是什么意思"
+ * （坏值 ⇒ 全部通道）；而这里是**补丁合并**：一个坏值应当"保持原样"，不是
+ * "变成全部通道"—— 否则改一个无关字段会把用户的通道过滤悄悄打开。
+ */
 function clampMask(value: unknown, fallback: number): number {
     const n = Number(value);
     if (!Number.isFinite(n)) return fallback;
-    return Math.round(n) & 0xffff;
+    return clampChannelMask(n);
 }
 
 /**

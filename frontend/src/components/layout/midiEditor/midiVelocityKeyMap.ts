@@ -8,12 +8,12 @@
  * 一个纯函数之后，这张映射表可以被直接断言，而不必渲染整块面板、伪造视口、
  * 再模拟一次按键。
  *
- * # 为什么 `Home` 是 0
+ * # 为什么 `Home` 是 1（而不是 0）
  *
- * `clampVelocity` 的下界是 1（"缩放把 1 算成 0 是一次静默删除"），但那是**缩放**
- * 的纪律。用户按 Home 是一个**显式**动作，与"把一根柱子拖到地板"同义 ——
- * `changeVelocity` 的增量路径也一直允许 0（它自己的注释写着"用户有正当理由要它"）。
- * 同一个量在同一行栈里不能有两套下界。
+ * 这里曾经写着"下界是 0，因为 Home 是一个显式动作"。那条理由的代价是：按一下 Home，
+ * 这枚音符就变成**看得见但永远不响**（力度 0 = note-off），而界面不会说这件事。
+ * 现在力度只有一个下界（`clampNoteVelocity`），"让它不响"由**静音**表达 ——
+ * 那是可见的、可撤销的、有专门样式的。
  *
  * # 为什么没有 Delete
  *
@@ -21,6 +21,7 @@
  * 那条路径有对象、有上下文、有确认。给一个歧义的键比没有更糟。
  */
 import type { MidiNote } from "../../../features/midiEditor/types";
+import { clampNoteVelocity } from "../../../features/midiEditor/clamps";
 
 /**
  * 把一次键盘编辑**作用到一枚音符上**（纯函数）。
@@ -28,11 +29,11 @@ import type { MidiNote } from "../../../features/midiEditor/types";
  * 【为什么它不写成内联对象字面量】"写一个音符的新力度"是这一行唯一的数据改动，
  * 把它单独写成函数之后，键盘分支里只剩"挑哪几枚、用哪种编辑"。
  *
- * 下界是 **0**，与 `changeVelocity` 的增量路径一致：`clampVelocity` 的 1 是给
- * "缩放"的纪律（把 1 算成 0 是一次静默删除），而按 Home 是一个显式动作。
+ * 夹取只有一份（`clampNoteVelocity`）：键盘、拖动、对话框、缩放、渐变的落点是
+ * 同一个值域。两套下界曾经让"按 Home"与"拖到地板"给出两个不同的数。
  */
 export function withVelocity(note: MidiNote, velocity: number): MidiNote {
-    return { ...note, velocity: Math.max(0, Math.min(127, Math.round(velocity))) };
+    return { ...note, velocity: clampNoteVelocity(velocity) };
 }
 
 /** 一次力度键盘操作。 */

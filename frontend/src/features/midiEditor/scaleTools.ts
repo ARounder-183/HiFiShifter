@@ -17,6 +17,7 @@
  * 分段数据由 `utils/tempoMap.buildScaleSegments` 产出，本模块**不**重新推导它。
  */
 import type { MidiNote } from "./types";
+import { clampPitchValue } from "./clamps";
 
 /** 一段时间内生效的音阶（音级 = 0..11，已归一到一个八度）。 */
 export interface MidiScaleSegment {
@@ -28,11 +29,6 @@ export interface MidiScaleSegment {
 /** 把音高归一到 0..11。 */
 function pitchClassOf(pitch: number): number {
     return ((Math.round(pitch) % 12) + 12) % 12;
-}
-
-/** 把音高夹到 MIDI 合法域。 */
-function clampPitch(pitch: number): number {
-    return Math.max(0, Math.min(127, Math.round(pitch)));
 }
 
 /**
@@ -90,7 +86,7 @@ export function nearestScalePitch(
     pitch: number,
     pitchClasses: readonly number[],
 ): { readonly pitch: number; readonly distance: number } {
-    const target = clampPitch(pitch);
+    const target = clampPitchValue(pitch);
     if (pitchClasses.length === 0) return { pitch: target, distance: 0 };
     const octaveBase = target - pitchClassOf(target);
     let best = target;
@@ -160,7 +156,7 @@ export function quantizePitchToScale(args: {
         ) {
             return note;
         }
-        const next = clampPitch(note.note + (nearest.pitch - note.note) * strength);
+        const next = clampPitchValue(note.note + (nearest.pitch - note.note) * strength);
         return next === note.note ? note : { ...note, note: next };
     });
 }

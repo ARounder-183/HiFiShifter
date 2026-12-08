@@ -5,6 +5,7 @@
  * “Loop 重复 / 倒放镜像 / 速率缩放 / 裁剪窗口”会在几个组件里各算一份。
  */
 import { modEuclid, resolvePlaybackWindowSec } from "../../../../utils/loopRender";
+import { clampNoteVelocity } from "../../../../features/midiEditor/clamps";
 
 /**
  * 平铺迭代的**安全缺省**：任何调用点不传预算都得到这个值。
@@ -259,7 +260,7 @@ export function buildMidiNoteOccurrences(args: {
                 startSec: start,
                 endSec: end,
                 note: Number(repetition.note.note),
-                velocity: Math.max(0, Math.min(127, Number(repetition.note.velocity ?? 100) || 0)),
+                velocity: clampNoteVelocity(Number(repetition.note.velocity ?? 100) || 0),
                 channel: Math.max(0, Math.min(15, Number(repetition.note.channel ?? 0) || 0)),
                 muted: Boolean(repetition.note.muted),
             });
