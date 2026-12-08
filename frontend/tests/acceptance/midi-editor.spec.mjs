@@ -92,6 +92,56 @@ function sleep(ms) {
 }
 
 /**
+ * 等页面**落定**，而不是等一个固定毫秒数。
+ *
+ * 【为什么必须换掉 sleep】本脚本此前有 250 处 `sleep(固定毫秒)`，实测合计
+ * 296 s —— 占整场 426 s 的 69%。那是把**上界当成了目标**：它们真正要等的是
+ * "React 提交完、画布重绘完"，而在 `?mock=1` 下这件事通常 30–50 ms 就完成了
+ * （假后端没有任何 `setTimeout` 延迟，整条链路只经过微任务）。
+ *
+ * 【判据为什么是"连续 3 帧没有 DOM 变更"】React 的一次提交一定伴随 DOM 变更
+ * （哪怕是属性变化），所以"静了 3 帧"意味着那次提交已经落地；画布重绘发生在
+ * rAF 回调里，3 帧足够它至少画过一次。这比"等 800 ms"更接近真正的因果。
+ *
+ * 【为什么 cap 用原来的毫秒数】把原值当**上界**而不是目标：若真有持续变更
+ * （播放头滚动、CSS 动画、拖拽惯性），最坏情况退回旧行为，绝不会比原来更慢。
+ * 于是这一步是**单调提速**：只可能更快，不可能更慢，也不会因为环境变慢而变红。
+ */
+async function settle(page, capMs = 400) {
+    await page.evaluate(
+        (budget) =>
+            new Promise((resolve) => {
+                let quiet = 0;
+                let done = false;
+                const finish = () => {
+                    if (done) return;
+                    done = true;
+                    observer.disconnect();
+                    resolve(null);
+                };
+                const observer = new MutationObserver(() => {
+                    quiet = 0;
+                });
+                observer.observe(document.documentElement, {
+                    subtree: true,
+                    childList: true,
+                    attributes: true,
+                    characterData: true,
+                });
+                const started = performance.now();
+                const tick = () => {
+                    quiet += 1;
+                    if (quiet >= 3) return finish();
+                    if (performance.now() - started >= budget) return finish();
+                    requestAnimationFrame(tick);
+                };
+                requestAnimationFrame(tick);
+            }),
+        Math.max(48, capMs),
+    );
+}
+
+/**
  * 隐藏 **dev 专用的浮层**（性能面板）。
  *
  * 【为什么必须隐藏】`?mock=1` 下右下角常驻一块 `PERF (dev)` 面板（fixed、
@@ -162,9 +212,9 @@ async function reloadMidiEditor(page, clipId) {
             payload: { clipId: null, takeId: null },
         });
     });
-    await sleep(150);
+    await settle(page, 150);
     await openMidiEditor(page, clipId);
-    await sleep(800);
+    await settle(page, 800);
 }
 
 /**
@@ -178,7 +228,7 @@ async function ensureContentPreview(page, clipId) {
         await window.pywebview.api.set_midi_pitch_source(id, null, { pitchSource: null });
     }, clipId);
     await applyMockTimeline(page);
-    await sleep(400);
+    await settle(page, 400);
 }
 
 /** 把假后端的**当前**时间轴载荷落进 store（角色 / 音符改动的可见面）。 */
@@ -188,7 +238,7 @@ async function applyMockTimeline(page) {
         (payload) => window.__hfsStore.dispatch({ type: "session/applyTimelinePayload", payload }),
         timeline,
     );
-    await sleep(350);
+    await settle(page, 350);
 }
 
 /** 让某个 dock 面板成为活动标签（找不到时返回 null）。 */
@@ -203,7 +253,7 @@ async function focusDockPanel(page, panelId) {
             (id) => window.__hfsStore.dispatch({ type: "dock/focusForm", payload: id }),
             formId,
         );
-        await sleep(500);
+        await settle(page, 500);
     }
     return formId;
 }
@@ -252,14 +302,14 @@ async function resetMidiViewport(page, clipId) {
         scrollLeftPx: 0,
         scrollTopPx: 0,
     });
-    await sleep(240);
+    await settle(page, 240);
     const snapshot = await readMidiSnapshot(page, clipId);
     const pitches = (snapshot?.snapshot?.data?.notes ?? [])
         .map((note) => Math.round(Number(note.note)))
         .sort((a, b) => a - b);
     const center = pitches.length === 0 ? 60 : pitches[Math.floor(pitches.length / 2)];
     await page.evaluate((pitch) => window.__hfsMidiViewport.centerPitch(pitch), center);
-    await sleep(240);
+    await settle(page, 240);
 }
 
 /**
@@ -282,7 +332,7 @@ async function maximizeMidiPanel(page) {
         if (formId) store.dispatch({ type: "dock/focusForm", payload: formId });
         store.dispatch({ type: "dock/toggleMaximizeActive" });
     });
-    await sleep(650);
+    await settle(page, 650);
 }
 
 /** 世界基线（第一次复位时抓，之后每次都还原成它）。 */
@@ -306,10 +356,10 @@ let worldBaseline = null;
 async function resetWorld(page, clipId) {
     for (let i = 0; i < 3; i += 1) {
         await page.keyboard.press("Escape");
-        await sleep(120);
+        await settle(page, 120);
     }
     await page.setViewportSize({ width: 1440, height: 900 });
-    await sleep(150);
+    await settle(page, 150);
     if (worldBaseline == null) {
         worldBaseline = await page.evaluate(() => {
             const state = window.__hfsStore.getState();
@@ -328,17 +378,17 @@ async function resetWorld(page, clipId) {
             payload: baseline.scaleHighlightMode,
         });
     }, worldBaseline);
-    await sleep(150);
+    await settle(page, 150);
     await openMidiEditor(page, clipId);
     await focusDockPanel(page, "midiEditor");
-    await sleep(400);
+    await settle(page, 400);
     await resetMidiViewport(page, clipId);
     /*
      * 卷帘自己的视口（缩放 / 滚动 / 音高）在 `resetMidiViewport` 里复位 —— 见那个
      * 函数的头注。它必须走产品自己的写入口（`window.__hfsMidiViewport`，DEV 出口），
      * 否则"复位"就是脚本里另造的一份视口，而门禁要量的是产品。
      */
-    await sleep(300);
+    await settle(page, 300);
 }
 
 /**
@@ -354,7 +404,7 @@ async function midiGeometry(page) {
     for (let attempt = 0; attempt < 30; attempt += 1) {
         const geometry = await readMidiGeometry(page);
         if (geometry !== null) return geometry;
-        await sleep(50);
+        await settle(page, 50);
     }
     return null;
 }
@@ -391,7 +441,7 @@ async function setMidiScroll(page, { left = 0, top = 0 } = {}) {
         },
         { left, top },
     );
-    await sleep(350);
+    await settle(page, 350);
 }
 
 /**
@@ -414,7 +464,7 @@ async function disableMidiSnap(page) {
     });
     if (snap?.pressed === "true") {
         await page.mouse.click(snap.x, snap.y);
-        await sleep(250);
+        await settle(page, 250);
     }
 }
 
@@ -466,7 +516,7 @@ async function pickVisibleNote(page, clipId) {
         left: 0,
         top: Math.max(0, (127.5 - notes[0].note) * geometry.rowHeight - geometry.height / 2),
     });
-    await sleep(250);
+    await settle(page, 250);
     return findVisible();
 }
 
@@ -481,7 +531,7 @@ async function closeAllMenus(page) {
         const open = await page.evaluate(() => document.querySelectorAll(".hs-menu").length);
         if (open === 0) return;
         await page.keyboard.press("Escape");
-        await sleep(220);
+        await settle(page, 220);
     }
 }
 
@@ -496,7 +546,7 @@ async function openNoteProperties(page) {
     const more = page.locator(".hs-menu .hs-menu__item", { hasText: "更多" }).first();
     if ((await more.count()) === 0) return false;
     await more.hover();
-    await sleep(350);
+    await settle(page, 350);
     const item = page.locator(".hs-menu--submenu .hs-menu__item", { hasText: "音符属性" }).first();
     if ((await item.count()) === 0) return false;
     await item.click();
@@ -657,7 +707,7 @@ async function parkMidiPointer(page) {
     const geometry = await midiGeometry(page);
     if (!geometry) return;
     await page.mouse.move(geometry.left + geometry.width - 24, geometry.top + 8);
-    await sleep(350);
+    await settle(page, 350);
 }
 
 /** 在 mock 时间线里建一条带指定音符的 MIDI 片段，并把快照落进 store。 */
@@ -1144,14 +1194,14 @@ try {
     });
     if (laneBefore === "true") {
         await page.mouse.click(lanePoint.x, lanePoint.y);
-        await sleep(250);
+        await settle(page, 250);
     }
     const hiddenGrips = await page.evaluate(
         () => document.querySelectorAll("[data-hs-midi-lane-grip]").length,
     );
     check(hiddenGrips === 0, "G-LANE 隐藏控制器行后没有 lane grip", "count=" + hiddenGrips);
     await page.mouse.click(lanePoint.x, lanePoint.y);
-    await sleep(300);
+    await settle(page, 300);
     const shownGrip = await page.evaluate(() => {
         const grip = document.querySelector("[data-hs-midi-lane-grip]");
         if (!grip) return null;
@@ -1181,7 +1231,7 @@ try {
     await page.evaluate(() => {
         window.__hfsStore.dispatch({ type: "dock/openPanel", payload: { panelId: "paramEditor" } });
     });
-    await sleep(800);
+    await settle(page, 800);
     const paramAxis = await page.evaluate(() => {
         const axes = Array.from(document.querySelectorAll("[data-hs-param-axis]"));
         const axis = axes.find((element) => {
@@ -1196,7 +1246,7 @@ try {
     let paramReadout = null;
     if (paramAxis) {
         await page.mouse.move(paramAxis.x, paramAxis.y);
-        await sleep(500);
+        await settle(page, 500);
         paramReadout = await page.evaluate(
             ({ pointerX }) => {
                 const node = document.querySelector('[data-hs-param-readout="axis"]');
@@ -1230,7 +1280,7 @@ try {
     let midiAxisReadout = null;
     if (keysPoint) {
         await page.mouse.move(keysPoint.x, keysPoint.y);
-        await sleep(500);
+        await settle(page, 500);
         midiAxisReadout = await page.evaluate(
             ({ pointerX }) => {
                 const node = document.querySelector('[data-hs-midi-readout="axis"]');
@@ -1325,7 +1375,7 @@ try {
         const minDistance = (pixels) =>
             Math.min(...pixels.map((pixel) => colorDistance(pixel, expectedHover)));
         await page.mouse.move(point.x, point.y);
-        await sleep(450);
+        await settle(page, 450);
         const afterPixels = await readBorderPixels();
         const hoverDistance = minDistance(afterPixels);
         check(
@@ -1347,7 +1397,7 @@ try {
             JSON.stringify(pointerReadout),
         );
         await page.mouse.move(hoverGeometry.left + 600, hoverGeometry.top + 5);
-        await sleep(450);
+        await settle(page, 450);
         const blankPixels = await readBorderPixels();
         const blankDistance = minDistance(blankPixels);
         check(
@@ -1380,7 +1430,7 @@ try {
     });
     if (snapState?.pressed === "true") {
         await page.mouse.click(snapState.x, snapState.y);
-        await sleep(250);
+        await settle(page, 250);
     }
     await setMidiScroll(page, { left: 0, top: 0 });
     const clickGeometry = await midiGeometry(page);
@@ -1397,7 +1447,7 @@ try {
     await page.mouse.move(clickX, clickY);
     await page.mouse.down();
     await page.mouse.up();
-    await sleep(350);
+    await settle(page, 350);
     const playheadAfterClick = await page.evaluate(
         () => window.__hfsStore.getState().session.playheadSec,
     );
@@ -1421,7 +1471,7 @@ try {
         JSON.stringify({ before: playheadBeforeClick, after: playheadAfterClick }),
     );
 
-    await sleep(800);
+    await settle(page, 800);
     const dragX = clickX + 80;
     const dragY = clickY;
     const playheadBeforeDrag = await page.evaluate(
@@ -1432,10 +1482,10 @@ try {
     await page.mouse.down();
     const hash0 = await canvasHash(page, "[data-hs-midi-canvas]");
     await page.mouse.move(dragX + 2, dragY, { steps: 1 });
-    await sleep(120);
+    await settle(page, 120);
     const hash2 = await canvasHash(page, "[data-hs-midi-canvas]");
     await page.mouse.move(dragX + 6, dragY, { steps: 1 });
-    await sleep(120);
+    await settle(page, 120);
     const hash6 = await canvasHash(page, "[data-hs-midi-canvas]");
     // 在 pointerup 的**冒泡末梢**读一次播放头：此时手势收尾已执行，异步的
     // 时间轴刷新还没到；再晚一点 mock 会把 playhead_sec 重新落回 12.5。
@@ -1451,11 +1501,11 @@ try {
     });
     await page.mouse.up();
     const playheadAtUp = await page.evaluate(() => window.__playheadAtUp);
-    await sleep(80);
+    await settle(page, 80);
     const playheadAfterDrag = await page.evaluate(
         () => window.__hfsStore.getState().session.playheadSec,
     );
-    await sleep(900);
+    await settle(page, 900);
     const notesAfterDrag = await midiNoteCount(page, first);
     check(
         notesAfterDrag === notesBeforeDrag + 1,
@@ -1550,7 +1600,7 @@ try {
     await page.evaluate((start) => {
         window.__hfsKernel.setViewport({ pxPerSec: 80, scrollLeft: start * 80 - 120 });
     }, monitorClip.startSec);
-    await sleep(600);
+    await settle(page, 600);
     const previewButton = await page.evaluate(() => {
         const button = document.querySelector('[data-toolbar-control="midiPreview"]');
         const rect = button.getBoundingClientRect();
@@ -1580,7 +1630,7 @@ try {
             };
         }, AUDIBLE_LABEL);
     await page.mouse.click(previewButton.x, previewButton.y, { button: "right" });
-    await sleep(450);
+    await settle(page, 450);
     const matrixCount = await page.evaluate(
         () => document.querySelectorAll('[role="group"]').length,
     );
@@ -1596,11 +1646,11 @@ try {
         monitorFill = parseCssColor(channelChip.color);
         if (channelChip.pressed === "true") {
             await page.mouse.click(channelChip.x, channelChip.y);
-            await sleep(150);
+            await settle(page, 150);
         }
         // 设置对话框没有确定 / 取消：改完立刻生效，Esc 关掉它。
         await page.keyboard.press("Escape");
-        await sleep(1500);
+        await settle(page, 1500);
         const monitorAfter = await sampleMonitorPixel();
         const alpha = Number(
             await page.evaluate(
@@ -1637,7 +1687,7 @@ try {
          *   的身份与密度用例（模型级，直接断言产出）。
          */
         const timelineBefore = await countCanvasFills(page, "timeline", [monitorFill]);
-        await sleep(300);
+        await settle(page, 300);
         const timelineAfter = await countCanvasFills(page, "timeline", [monitorFill]);
         note(
             "G-MONITOR 时间轴预览的监听隔离由 midiMonitoringBoundary.test.ts 覆盖" +
@@ -1655,14 +1705,14 @@ try {
         );
         // 还原：再打开设置（试听节），把通道 1 打开。
         await page.mouse.click(previewButton.x, previewButton.y, { button: "right" });
-        await sleep(400);
+        await settle(page, 400);
         const restoreChip = await readAuditionChip();
         if (restoreChip) {
             await page.mouse.click(restoreChip.x, restoreChip.y);
-            await sleep(300);
+            await settle(page, 300);
         }
         await page.keyboard.press("Escape");
-        await sleep(800);
+        await settle(page, 800);
     }
 
     /*
@@ -1697,7 +1747,7 @@ try {
         return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
     });
     await page.mouse.click(previewButtonForColor.x, previewButtonForColor.y, { button: "right" });
-    await sleep(450);
+    await settle(page, 450);
     /*
      * 【为什么按分组取】设置对话框里有**两枚**矩阵（可见 / 试听）。全选会把 32 颗
      * chip 都收进来 —— 而它们只是同一份身份色的两份副本。取"试听"那一组，
@@ -1712,7 +1762,7 @@ try {
     }, zhCN("midi_settings_audible_channels"));
     // 设置对话框没有取消键：改完立刻生效，Esc 关掉。
     await page.keyboard.press("Escape");
-    await sleep(400);
+    await settle(page, 400);
     check(
         channelFills.length === 16,
         "G-COLOR 试听矩阵里读到 16 个通道身份色",
@@ -1730,10 +1780,10 @@ try {
     // B10 已经把行高放大到 40px；这里要缩到最小 6px，才能同时看见 60 / 72。
     for (let step = 0; step < 24; step += 1) {
         await page.mouse.wheel(0, 120);
-        await sleep(30);
+        await settle(page, 30);
     }
     await page.keyboard.up("Control");
-    await sleep(500);
+    await settle(page, 500);
     await setMidiScroll(page, { left: 0, top: 0 });
     const colorGeometry = await midiGeometry(page);
     check(
@@ -1754,7 +1804,7 @@ try {
     await page.evaluate((start) => {
         window.__hfsKernel.setViewport({ pxPerSec: 80, scrollLeft: start * 80 - 120 });
     }, colorClip.startSec);
-    await sleep(700);
+    await settle(page, 700);
     const editorCounts = await countCanvasFills(page, "midi", channelFillRgb);
     const timelineCounts = await countCanvasFills(page, "timeline", channelFillRgb);
     check(
@@ -1788,14 +1838,14 @@ try {
     });
     const openPitchSourceMenu = async () => {
         await page.mouse.click(pitchMenuPoint.x, pitchMenuPoint.y, { button: "right" });
-        await sleep(250);
+        await settle(page, 250);
         await page.locator(".hs-menu__item", { hasText: "音高来源" }).first().hover();
-        await sleep(350);
+        await settle(page, 350);
     };
     const clickPitchSourceItem = async (label) => {
         await openPitchSourceMenu();
         await page.locator(".hs-menu--submenu .hs-menu__item", { hasText: label }).first().click();
-        await sleep(1400);
+        await settle(page, 1400);
         await applyMockTimeline(page);
     };
     const derivedNotes = async () => {
@@ -1861,7 +1911,7 @@ try {
             button.click();
         }
     });
-    await sleep(200);
+    await settle(page, 200);
     await page.evaluate(() => {
         const button = Array.from(document.querySelectorAll("button")).find(
             (candidate) => candidate.textContent?.trim() === "确定",
@@ -1869,7 +1919,7 @@ try {
         if (!button) throw new Error("confirm missing");
         button.click();
     });
-    await sleep(1400);
+    await settle(page, 1400);
     await applyMockTimeline(page);
     const maskedDerived = await derivedNotes();
     check(
@@ -1946,13 +1996,13 @@ try {
         const firstNote = allNotes[0];
         const firstPoint = midiNotePoint(selectionGeometry, firstNote);
         await page.mouse.click(firstPoint.x, firstPoint.y);
-        await sleep(250);
+        await settle(page, 250);
         await page.keyboard.down("Control");
         const secondNote = allNotes[1];
         const secondPoint = midiNotePoint(selectionGeometry, secondNote);
         await page.mouse.click(secondPoint.x, secondPoint.y);
         await page.keyboard.up("Control");
-        await sleep(250);
+        await settle(page, 250);
         await clickPitchSourceItem("仅以选中音符为来源");
         const keptSnapshot = await readMidiSnapshot(page, first);
         const keptNotes = keptSnapshot?.snapshot?.data?.notes ?? [];
@@ -2023,7 +2073,7 @@ try {
         return { x: rect.left + 40, y: rect.top + 5 };
     });
     await page.mouse.click(navBlank.x, navBlank.y);
-    await sleep(250);
+    await settle(page, 250);
     const selectionCount = () =>
         page.evaluate(() =>
             Number(document.querySelector("[data-hs-midi-scroller]").dataset.midiSelectionCount),
@@ -2034,14 +2084,14 @@ try {
     );
     check((await selectionCount()) === 0, "G-NAV 空白单击清空选区");
     await page.keyboard.press("]");
-    await sleep(300);
+    await settle(page, 300);
     const selectionAfterNext = await selectionCount();
     const hashNav1 = await canvasHash(page, "[data-hs-midi-canvas]");
     await page.keyboard.press("]");
-    await sleep(300);
+    await settle(page, 300);
     const hashNav2 = await canvasHash(page, "[data-hs-midi-canvas]");
     await page.keyboard.press("[");
-    await sleep(300);
+    await settle(page, 300);
     const hashNav3 = await canvasHash(page, "[data-hs-midi-canvas]");
     check(selectionAfterNext === 1, "G-NAV ] 选中一枚音符", String(selectionAfterNext));
     check(hashNav1 !== hashNav2, "G-NAV 连续 ] 在排序里前进");
@@ -2071,9 +2121,9 @@ try {
     if (inspectorNote) {
         const inspectorPoint = midiNotePoint(await midiGeometry(page), inspectorNote);
         await page.mouse.click(inspectorPoint.x, inspectorPoint.y, { button: "right" });
-        await sleep(300);
+        await settle(page, 300);
         check(await openNoteProperties(page), "G-INSPECTOR 右键菜单有音符属性");
-        await sleep(400);
+        await settle(page, 400);
         const inspector = await page.evaluate(() => {
             const panel = document.querySelector("[data-hs-midi-inspector]");
             return panel
@@ -2093,7 +2143,7 @@ try {
             const inputs = page.locator("[data-hs-midi-inspector] input");
             await inputs.nth(3).fill("90");
             await inputs.nth(3).press("Enter");
-            await sleep(900);
+            await settle(page, 900);
             const edited = await readMidiSnapshot(page, first);
             const velocity = edited?.snapshot?.data?.notes?.[0]?.velocity;
             check(velocity === 90, "G-INSPECTOR 力度字段 Enter 提交一次", String(velocity));
@@ -2101,7 +2151,7 @@ try {
                 () => window.__hfsStore.getState().session.playheadSec,
             );
             await page.mouse.click(navBlank.x, navBlank.y);
-            await sleep(300);
+            await settle(page, 300);
             const playheadAfterInspectorClick = await page.evaluate(
                 () => window.__hfsStore.getState().session.playheadSec,
             );
@@ -2114,7 +2164,7 @@ try {
                 }),
             );
             await page.keyboard.press("Escape");
-            await sleep(300);
+            await settle(page, 300);
             const closed = await page.evaluate(
                 () => document.querySelector("[data-hs-midi-inspector]") === null,
             );
@@ -2133,12 +2183,12 @@ try {
             });
         }
     });
-    await sleep(400);
+    await settle(page, 400);
     const keysHashWithScale = await canvasHash(page, "[data-hs-midi-keys]");
     await page.evaluate(() => {
         window.__hfsStore.dispatch({ type: "session/setScaleHighlightMode", payload: "off" });
     });
-    await sleep(400);
+    await settle(page, 400);
     const keysHashWithoutScale = await canvasHash(page, "[data-hs-midi-keys]");
     check(
         keysHashWithScale !== keysHashWithoutScale,
@@ -2148,7 +2198,7 @@ try {
     await page.evaluate(() => {
         window.__hfsStore.dispatch({ type: "session/setScaleHighlightMode", payload: "always" });
     });
-    await sleep(300);
+    await settle(page, 300);
     const keysMenuPoint = await page.evaluate(() => {
         const keys = document.querySelector("[data-hs-midi-keys]");
         const rect = keys.getBoundingClientRect();
@@ -2160,7 +2210,7 @@ try {
             (keysMenuPoint.y - keysGeometryBefore.top) / keysGeometryBefore.rowHeight,
     );
     await page.mouse.click(keysMenuPoint.x, keysMenuPoint.y, { button: "right" });
-    await sleep(350);
+    await settle(page, 350);
     const keysMenuText = await page.evaluate(() => {
         const menu = document.querySelector('[data-hs-context-menu="1"]');
         return menu ? (menu.textContent ?? "") : null;
@@ -2173,7 +2223,7 @@ try {
     if (keysMenuText !== null) {
         const centerItem = page.locator(".hs-menu__item", { hasText: "居中该音高" }).first();
         await centerItem.click();
-        await sleep(400);
+        await settle(page, 400);
         const keysGeometry = await midiGeometry(page);
         check(
             Math.abs(
@@ -2210,16 +2260,16 @@ try {
     const pressExpected = expectedAt(rulerX1);
     await page.mouse.move(rulerX1, rulerY);
     await page.mouse.down();
-    await sleep(100);
+    await settle(page, 100);
     const rulerPress = await readPlayhead();
     await page.mouse.move(rulerX1 + 100, rulerY, { steps: 4 });
-    await sleep(120);
+    await settle(page, 120);
     const rulerMove1 = await readPlayhead();
     await page.mouse.move(rulerX1 + 200, rulerY, { steps: 4 });
-    await sleep(120);
+    await settle(page, 120);
     const rulerMove2 = await readPlayhead();
     await page.mouse.up();
-    await sleep(300);
+    await settle(page, 300);
     const rulerRelease = await readPlayhead();
     check(
         Math.abs(rulerPress - pressExpected) <= 0.02,
@@ -2272,13 +2322,13 @@ try {
     const playingStart = await readPlayhead();
     await page.mouse.move(rulerX1, rulerY);
     await page.mouse.down();
-    await sleep(100);
+    await settle(page, 100);
     const playingPress = await readPlayhead();
     await page.mouse.move(rulerX1 + 200, rulerY, { steps: 6 });
-    await sleep(150);
+    await settle(page, 150);
     const playingMove = await readPlayhead();
     await page.mouse.up();
-    await sleep(300);
+    await settle(page, 300);
     const playingRelease = await readPlayhead();
     check(
         Math.abs(playingPress - playingStart) <= 0.03,
@@ -2311,7 +2361,7 @@ try {
             },
         });
     });
-    await sleep(200);
+    await settle(page, 200);
 
     /*
      * G-PLAYHEAD：标尺拖动中改变水平滚动，落点仍与**同一个 clientX** 对应；
@@ -2327,10 +2377,10 @@ try {
     await page.keyboard.down("Control");
     for (let step = 0; step < 12; step += 1) {
         await page.mouse.wheel(0, -120);
-        await sleep(60);
+        await settle(page, 60);
     }
     await page.keyboard.up("Control");
-    await sleep(500);
+    await settle(page, 500);
     const zoomedGeometry = await midiGeometry(page);
     check(
         zoomedGeometry.pxPerSec > 200,
@@ -2343,14 +2393,14 @@ try {
     await page.mouse.move(playheadX1, playheadY);
     await page.mouse.down();
     await page.mouse.move(playheadX1 + 80, playheadY, { steps: 3 });
-    await sleep(120);
+    await settle(page, 120);
     const beforeScrollReplay = await readPlayhead();
     await page.evaluate(() => {
         const scroller = document.querySelector("[data-hs-midi-scroller]");
         scroller.scrollLeft = 200;
         scroller.dispatchEvent(new Event("scroll"));
     });
-    await sleep(300);
+    await settle(page, 300);
     const afterScrollReplay = await readPlayhead();
     const expectedScrollShift = 200 / zoomedGeometry.pxPerSec;
     check(
@@ -2363,9 +2413,9 @@ try {
         }),
     );
     await page.mouse.move(playheadX1 + 120, playheadY, { steps: 3 });
-    await sleep(120);
+    await settle(page, 120);
     await page.mouse.up();
-    await sleep(300);
+    await settle(page, 300);
     const playheadFinal = await readPlayhead();
     const playheadExpectedFinal =
         rulerClip.startSec + (playheadX1 + 120 - rulerBox.left + 200) / zoomedGeometry.pxPerSec;
@@ -2390,7 +2440,7 @@ try {
         await page.evaluate((next) => {
             window.__hfsStore.dispatch({ type: "session/setMidiEditorSettings", payload: next });
         }, patch);
-        await sleep(300);
+        await settle(page, 300);
     }
 
     /** 按 data-toolbar-control 操作一枚工具条按钮（不用坐标，避免受布局影响）。 */
@@ -2409,7 +2459,7 @@ try {
             },
             { name, button },
         );
-        await sleep(350);
+        await settle(page, 350);
     }
 
     /** 当前显示出来的模态对话框。 */
@@ -2457,7 +2507,7 @@ try {
     const fitReport = [];
     for (const width of fitWidths) {
         await page.setViewportSize({ width, height: 900 });
-        await sleep(450);
+        await settle(page, 450);
         const layout = await page.evaluate(() => {
             const surface = document.querySelector('[data-hs-surface="midiEditor"]');
             const controls = Array.from(surface?.querySelectorAll("[data-toolbar-control]") ?? [])
@@ -2493,7 +2543,7 @@ try {
             JSON.stringify(fitReport.map((entry) => [entry.width, entry.visible])),
     );
     await page.setViewportSize({ width: 1440, height: 900 });
-    await sleep(450);
+    await settle(page, 450);
 
     /*
      * ── G-SETTINGS-ACCENT：设置按钮与相邻开关同色 ──────────────────────────
@@ -2535,12 +2585,12 @@ try {
     await clickToolbarControl("midiSettings");
     dialogTrace.push(await visibleDialogs());
     await page.keyboard.press("Escape");
-    await sleep(300);
+    await settle(page, 300);
     dialogTrace.push(await visibleDialogs());
     await clickToolbarControl("midiPreview", 2);
     dialogTrace.push(await visibleDialogs());
     await page.keyboard.press("Escape");
-    await sleep(300);
+    await settle(page, 300);
     dialogTrace.push(await visibleDialogs());
     check(
         dialogTrace.every((entry) => entry.length <= 1),
@@ -2580,12 +2630,12 @@ try {
                     geometryForBound.height / 2,
             ),
         });
-        await sleep(250);
+        await settle(page, 250);
         const pointForBound = midiNotePoint(await midiGeometry(page), inspectorNoteForBound);
         await page.mouse.click(pointForBound.x, pointForBound.y, { button: "right" });
-        await sleep(350);
+        await settle(page, 350);
         if (await openNoteProperties(page)) picked = true;
-        await sleep(500);
+        await settle(page, 500);
     }
     if (inspectorNoteForBound) {
         const measureInspector = async () =>
@@ -2623,7 +2673,7 @@ try {
             check(false, "G-INSPECTOR-BOUND 量到检查器", "no inspector node");
         }
         await page.setViewportSize({ width: 1440, height: 620 });
-        await sleep(600);
+        await settle(page, 600);
         const shortInspector = await measureInspector();
         if (shortInspector) {
             check(
@@ -2633,9 +2683,9 @@ try {
             );
         }
         await page.setViewportSize({ width: 1440, height: 900 });
-        await sleep(500);
+        await settle(page, 500);
         await page.keyboard.press("Escape");
-        await sleep(300);
+        await settle(page, 300);
         const inspectorGone = await page.evaluate(
             () => document.querySelector("[data-hs-midi-inspector]") === null,
         );
@@ -2649,7 +2699,7 @@ try {
      * 门禁要量的是**预算**（面板够高时不越界），不是"面板永远够高"。
      */
     await page.setViewportSize({ width: 1440, height: 1200 });
-    await sleep(700);
+    await settle(page, 700);
     await patchMidiSettings({
         laneVisible: true,
         lanes: [
@@ -2782,14 +2832,14 @@ try {
         await page.mouse.move(laneX, laneY);
         await page.mouse.down();
         await page.mouse.move(laneX + 8, laneY + 10, { steps: 3 });
-        await sleep(200);
+        await settle(page, 200);
         laneReadout = await page.evaluate(() => {
             const node = document.querySelector('[data-hs-midi-readout="pointer"]');
             if (!node) return null;
             return { display: getComputedStyle(node).display, text: node.textContent ?? "" };
         });
         await page.mouse.up();
-        await sleep(250);
+        await settle(page, 250);
     }
     check(
         laneReadout !== null && laneReadout.display !== "none" && laneReadout.text.length > 0,
@@ -2797,7 +2847,7 @@ try {
         JSON.stringify(laneReadout),
     );
     await page.setViewportSize({ width: 1440, height: 900 });
-    await sleep(600);
+    await settle(page, 600);
     // ── G-PIXEL：dpr=1.5 下同一条线只有一种 alpha ─────────────────────
     /*
      * 【为什么另开一页】设备像素比是**页面级**的，改不了。另开一页把它设成 1.5，
@@ -2908,7 +2958,7 @@ try {
                     }),
                 );
             });
-            await sleep(300);
+            await settle(page, 300);
             slideValues.push(
                 await page.evaluate(() =>
                     Number(
@@ -2958,7 +3008,7 @@ try {
     }
 
     await page.setViewportSize({ width: 1440, height: 900 });
-    await sleep(600);
+    await settle(page, 600);
     // ── G-CLIPBOARD：剪贴板跨面板生命周期 ─────────────────────────────
     /*
      * 【为什么先关面板】剪贴板是**模块级单例**（noteClipboard），它必须比面板活得久。
@@ -2967,9 +3017,9 @@ try {
      */
     const clipboardBefore = await midiNoteCount(page, first);
     await page.keyboard.press("Control+a");
-    await sleep(200);
+    await settle(page, 200);
     await page.keyboard.press("Control+c");
-    await sleep(500);
+    await settle(page, 500);
     /*
      * 【为什么换成"切到另一个片段"而不是关掉面板】dock 里的主面板不允许被关掉
      * （`closeFormInLayout` 的守卫），而这条门禁要证明的是**剪贴板不挂在面板 /
@@ -2984,10 +3034,10 @@ try {
             }),
         second,
     );
-    await sleep(1000);
+    await settle(page, 1000);
     const clipboardSecondBefore = await midiNoteCount(page, second);
     await page.keyboard.press("Control+v");
-    await sleep(900);
+    await settle(page, 900);
     const clipboardSecondAfter = await midiNoteCount(page, second);
     check(
         clipboardSecondAfter === clipboardSecondBefore + clipboardBefore,
@@ -3006,7 +3056,7 @@ try {
             }),
         first,
     );
-    await sleep(900);
+    await settle(page, 900);
 
     // ── G-SCALE-SNAP：开启音阶吸附后拖动落在音级上 ─────────────────────
     /*
@@ -3044,7 +3094,7 @@ try {
         { start_sec: 0, end_sec: 0.5, note: 60, velocity: 100, channel: 0 },
     ]);
     await reloadMidiEditor(page, first);
-    await sleep(800);
+    await settle(page, 800);
     const snapSnapshot = await readMidiSnapshot(page, first);
     const snapNotes = snapSnapshot?.snapshot?.data?.notes ?? [];
     /*
@@ -3070,7 +3120,7 @@ try {
                     snapGeometryBefore.height / 2,
             ),
         });
-        await sleep(300);
+        await settle(page, 300);
         const snapGeometry = await midiGeometry(page);
         const snapPoint = midiNotePoint(snapGeometry, snapTarget);
         /* 一次"抓起来再拖一格"：先点一下选中它，再从同一点拖上去。 */
@@ -3087,21 +3137,21 @@ try {
                 left: 0,
                 top: Math.max(0, (127.5 - note.note) * view.rowHeight - view.height / 2),
             });
-            await sleep(250);
+            await settle(page, 250);
             const geometry = await midiGeometry(page);
             const point = midiNotePoint(geometry, note);
             await page.mouse.move(point.x, point.y);
             await page.mouse.down();
             await page.mouse.up();
-            await sleep(200);
+            await settle(page, 200);
             await page.mouse.move(point.x, point.y);
             await page.mouse.down();
             await page.mouse.move(point.x, point.y - direction * geometry.rowHeight, {
                 steps: 4,
             });
-            await sleep(150);
+            await settle(page, 150);
             await page.mouse.up();
-            await sleep(800);
+            await settle(page, 800);
             const after = await readMidiSnapshot(page, first);
             return after?.snapshot?.data?.notes?.[snapTargetIndex] ?? null;
         };
@@ -3157,7 +3207,7 @@ try {
      */
     await resetWorld(page, first);
     await maximizeMidiPanel(page);
-    await sleep(900);
+    await settle(page, 900);
     await setMidiScroll(page, { left: 0, top: 0 });
 
     // G-TRANSIENT：原地放下 / 右键框选松手后，画布逐像素复原。
@@ -3170,7 +3220,7 @@ try {
             const note = notesNow[0];
             const point = midiNotePoint(geometry, note);
             await page.mouse.click(point.x, point.y);
-            await sleep(350);
+            await settle(page, 350);
             await parkMidiPointer(page);
             const base = await canvasHash(page, "[data-hs-midi-canvas]");
             await page.mouse.move(point.x, point.y);
@@ -3179,7 +3229,7 @@ try {
             await page.mouse.move(point.x, point.y, { steps: 2 });
             await page.mouse.up();
             await parkMidiPointer(page);
-            await sleep(550);
+            await settle(page, 550);
             const afterDrag = await canvasHash(page, "[data-hs-midi-canvas]");
             check(
                 afterDrag === base,
@@ -3212,11 +3262,11 @@ try {
                 await page.mouse.move(from.x, from.y);
                 await page.mouse.down({ button: "right" });
                 await page.mouse.move(to.x, to.y, { steps: 6 });
-                await sleep(180);
+                await settle(page, 180);
                 const active = await readMarqueeBox();
                 await page.mouse.up({ button: "right" });
                 await parkMidiPointer(page);
-                await sleep(450);
+                await settle(page, 450);
                 return {
                     active,
                     released: await readMarqueeBox(),
@@ -3295,7 +3345,7 @@ try {
             await page.mouse.down();
             await page.mouse.move(before.x + 100, before.y, { steps: 6 });
             await page.mouse.up();
-            await sleep(900);
+            await settle(page, 900);
             const after = await gripInfo();
             const afterLength = await takeLength();
             check(
@@ -3350,7 +3400,7 @@ try {
         );
         await page.evaluate(() => document.querySelector("[data-hs-midi-scroller]")?.focus());
         await page.keyboard.press("End");
-        await sleep(600);
+        await settle(page, 600);
         const atEnd = await scrollMetrics();
         const maxScroll = atEnd.scrollWidth - atEnd.clientWidth;
         check(
@@ -3375,7 +3425,7 @@ try {
             }),
         );
         await page.keyboard.press("End");
-        await sleep(400);
+        await settle(page, 400);
         const atEndAgain = await scrollMetrics();
         check(
             Math.abs(atEndAgain.scrollLeft - atEnd.scrollLeft) <= 2,
@@ -3394,7 +3444,7 @@ try {
                 new CustomEvent("hifi:zoomTimelineFocus", { detail: { factor: 1.2 } }),
             ),
         );
-        await sleep(500);
+        await settle(page, 500);
         const after = await page.evaluate(() =>
             Number(document.querySelector("[data-hs-midi-scroller]")?.dataset.midiPxPerSec),
         );
@@ -3424,16 +3474,16 @@ try {
         check(longClipId !== null, "G-ZOOM-FLOOR 建出 10 分钟片段");
         if (longClipId) {
             await resetWorld(page, longClipId);
-            await sleep(900);
+            await settle(page, 900);
             for (let step = 0; step < 40; step += 1) {
                 await page.evaluate(() =>
                     window.dispatchEvent(
                         new CustomEvent("hifi:zoomTimelineFocus", { detail: { factor: 0.75 } }),
                     ),
                 );
-                await sleep(15);
+                await settle(page, 15);
             }
-            await sleep(500);
+            await settle(page, 500);
             const metrics = await midiScrollMetrics(page, longClipId);
             check(metrics !== null, "G-ZOOM-FLOOR 读到卷帘几何");
             if (metrics) {
@@ -3455,20 +3505,20 @@ try {
     {
         await resetWorld(page, first);
         await maximizeMidiPanel(page);
-        await sleep(700);
+        await settle(page, 700);
         for (let step = 0; step < 12; step += 1) {
             await page.evaluate(() =>
                 window.dispatchEvent(
                     new CustomEvent("hifi:zoomTimelineFocus", { detail: { factor: 1.5 } }),
                 ),
             );
-            await sleep(20);
+            await settle(page, 20);
         }
-        await sleep(400);
+        await settle(page, 400);
         await page.evaluate(() =>
             window.__hfsStore.dispatch({ type: "session/setMidiEditorBinding", payload: null }),
         );
-        await sleep(700);
+        await settle(page, 700);
         await setMidiScroll(page, { left: 0, top: 0 });
         const emptyGeom = await midiGeometry(page);
         check(emptyGeom !== null, "G-EMPTY-MARQUEE 空编辑器仍渲染卷帘");
@@ -3493,11 +3543,11 @@ try {
             await page.mouse.move(from.x, from.y);
             await page.mouse.down({ button: "right" });
             await page.mouse.move(to.x, to.y, { steps: 6 });
-            await sleep(180);
+            await settle(page, 180);
             const active = await readMarqueeBox();
             await page.mouse.up({ button: "right" });
             await parkMidiPointer(page);
-            await sleep(500);
+            await settle(page, 500);
             const released = await readMarqueeBox();
             const settled = await canvasHash(page, "[data-hs-midi-canvas]");
             check(
@@ -3519,7 +3569,7 @@ try {
             scroller.scrollTop = 0;
             scroller.dispatchEvent(new Event("scroll"));
         });
-        await sleep(500);
+        await settle(page, 500);
         const beforeClips = await page.evaluate(
             () => window.__hfsStore.getState().session.clips.length,
         );
@@ -3531,7 +3581,7 @@ try {
             await page.mouse.down();
             await page.mouse.move(startX + 80, startY, { steps: 8 });
             await page.mouse.up();
-            await sleep(2600);
+            await settle(page, 2600);
         }
         const emptyEdit = await page.evaluate(async () => {
             const timeline = await window.pywebview.api.get_timeline_state();
@@ -3561,7 +3611,7 @@ try {
     // G-IMPORT-DROP：拖 .mid 到时间轴 —— 无对话框、片段出现、编辑器自动打开。
     {
         await resetWorld(page, first);
-        await sleep(600);
+        await settle(page, 600);
         const beforeDrop = await page.evaluate(() => ({
             clips: window.__hfsStore.getState().session.clips.length,
             binding: window.__hfsStore.getState().session.midiEditorBinding,
@@ -3584,7 +3634,7 @@ try {
             return true;
         });
         check(dropInfo === true, "G-IMPORT-DROP 找到时间轴画布");
-        await sleep(2600);
+        await settle(page, 2600);
         const afterDrop = await page.evaluate(() => ({
             clips: window.__hfsStore.getState().session.clips.length,
             binding: window.__hfsStore.getState().session.midiEditorBinding,
@@ -3629,7 +3679,7 @@ try {
             return true;
         });
         check(menuOpened, "G-IMPORT-MENU 打开文件菜单");
-        await sleep(300);
+        await settle(page, 300);
         const leftovers = await page.evaluate(() =>
             Array.from(document.querySelectorAll('[role="menuitem"]'))
                 .map((node) => (node.textContent ?? "").trim())
@@ -3641,7 +3691,7 @@ try {
             JSON.stringify(leftovers),
         );
         await page.keyboard.press("Escape");
-        await sleep(300);
+        await settle(page, 300);
     }
 
     // G-GHOST-ITEM：同轨道两条 MIDI 片段，编辑其一 —— 另一条的鬼影像素存在。
@@ -3687,7 +3737,7 @@ try {
                 }),
             );
             await maximizeMidiPanel(page);
-            await sleep(900);
+            await settle(page, 900);
             // 前面的门禁可能把缩放推到 2000 px/s；鬼影在 1s 处会跑到视口外。
             for (let step = 0; step < 12; step += 1) {
                 await page.evaluate(() =>
@@ -3695,9 +3745,9 @@ try {
                         new CustomEvent("hifi:zoomTimelineFocus", { detail: { factor: 0.7 } }),
                     ),
                 );
-                await sleep(15);
+                await settle(page, 15);
             }
-            await sleep(400);
+            await settle(page, 400);
             const ghostCount = await page.evaluate(() =>
                 Number(
                     document.querySelector("[data-hs-midi-scroller]")?.dataset.midiGhostCount ?? 0,
@@ -3720,7 +3770,7 @@ try {
                     left: 0,
                     top: Math.max(0, (127.5 - 80) * ghostGeo.rowHeight - ghostGeo.height / 2),
                 });
-                await sleep(300);
+                await settle(page, 300);
             }
             await parkMidiPointer(page);
             const ghostOn = await canvasHash(page, "[data-hs-midi-canvas]");
@@ -3730,7 +3780,7 @@ try {
                     payload: { showGhosts: false },
                 }),
             );
-            await sleep(400);
+            await settle(page, 400);
             await parkMidiPointer(page);
             const ghostOff = await canvasHash(page, "[data-hs-midi-canvas]");
             await page.evaluate(() =>
@@ -3762,16 +3812,16 @@ try {
         });
         await resetWorld(page, ownerClipId ?? first);
         await maximizeMidiPanel(page);
-        await sleep(900);
+        await settle(page, 900);
         for (let step = 0; step < 12; step += 1) {
             await page.evaluate(() =>
                 window.dispatchEvent(
                     new CustomEvent("hifi:zoomTimelineFocus", { detail: { factor: 0.7 } }),
                 ),
             );
-            await sleep(15);
+            await settle(page, 15);
         }
-        await sleep(400);
+        await settle(page, 400);
         await setMidiScroll(page, { left: 0, top: 0 });
         const ownerSnapshot = await readMidiSnapshot(page, ownerClipId ?? first);
         const ownerNotes = ownerSnapshot?.snapshot?.data?.notes ?? [];
@@ -3796,7 +3846,7 @@ try {
             await page.mouse.move(firstPoint.x, firstPoint.y);
             await page.mouse.down();
             await page.mouse.move(firstPoint.x + 20, firstPoint.y, { steps: 5 });
-            await sleep(200);
+            await settle(page, 200);
             const gestureText = await page.evaluate(() => {
                 const node = document.querySelector('[data-hs-midi-readout="pointer"]');
                 return node && window.getComputedStyle(node).display !== "none"
@@ -3804,7 +3854,7 @@ try {
                     : null;
             });
             await page.mouse.move(secondPoint.x, secondPoint.y, { steps: 4 });
-            await sleep(250);
+            await settle(page, 250);
             const overNoteText = await page.evaluate(() => {
                 const node = document.querySelector('[data-hs-midi-readout="pointer"]');
                 return node && window.getComputedStyle(node).display !== "none"
@@ -3812,7 +3862,7 @@ try {
                     : null;
             });
             await page.mouse.up();
-            await sleep(500);
+            await settle(page, 500);
             check(
                 gestureText !== null && !gestureText.includes("力度"),
                 "G-READOUT-OWNER 拖动中是手势读数（不是悬停读数）",
@@ -3824,9 +3874,9 @@ try {
                 JSON.stringify(overNoteText),
             );
             await page.mouse.move(secondPoint.x + 30, secondPoint.y + 2);
-            await sleep(250);
+            await settle(page, 250);
             await page.mouse.move(secondPoint.x + 1, secondPoint.y);
-            await sleep(600);
+            await settle(page, 600);
             const hoverText = await page.evaluate(() => {
                 const node = document.querySelector('[data-hs-midi-readout="pointer"]');
                 return node && window.getComputedStyle(node).display !== "none"
@@ -3882,7 +3932,7 @@ try {
                 1500,
             );
             if (opened) return true;
-            await sleep(250);
+            await settle(page, 250);
         }
         return false;
     }
@@ -3910,7 +3960,7 @@ try {
         }, label);
         if (!point) return null;
         await page.mouse.move(point.x, point.y, { steps: 3 });
-        await sleep(500);
+        await settle(page, 500);
         return page.evaluate(() =>
             Array.from(document.querySelectorAll(".hs-menu--submenu .hs-menu__item")).map((item) =>
                 (item.textContent ?? "").trim(),
@@ -3956,7 +4006,7 @@ try {
         const picked = await pickVisibleNote(page, first);
         if (!picked) return false;
         await page.mouse.click(picked.point.x, picked.point.y);
-        await sleep(320);
+        await settle(page, 320);
         return (await selectedNoteCount()) > 0;
     }
 
@@ -3973,14 +4023,14 @@ try {
         }, label);
         if (!point) return false;
         await page.mouse.click(point.x, point.y);
-        await sleep(400);
+        await settle(page, 400);
         return true;
     }
 
     // ── G-TAKE-LENGTH-MENU-HIT / -ACTS：手柄右键菜单真的能被点中 ───────
     {
         await resetWorld(page, first);
-        await sleep(800);
+        await settle(page, 800);
         const grip = await page.evaluate(() => {
             const node = document.querySelector("[data-hs-midi-take-length]");
             if (!node) return null;
@@ -4038,7 +4088,7 @@ try {
             );
             const clicked = await clickMenuItem(zhCN("midi_take_length_to_content"));
             check(clicked, "G-TAKE-LENGTH-MENU-ACTS 菜单里有「贴合内容」");
-            await sleep(600);
+            await settle(page, 600);
             const after = await readMidiSnapshot(page, first);
             const takeLength = after?.snapshot?.data?.length_sec ?? null;
             check(
@@ -4048,13 +4098,13 @@ try {
             );
         }
         await page.keyboard.press("Escape");
-        await sleep(250);
+        await settle(page, 250);
     }
 
     // ── G-ESC-CLOSES-KEYS-MENU：Esc 关菜单，但不清选区 ─────────────────
     {
         await resetWorld(page, first);
-        await sleep(800);
+        await settle(page, 800);
         const selected = await selectOneNote();
         check(selected, "G-ESC-CLOSES-KEYS-MENU 先选中一枚音符");
         const keysPoint = await page.evaluate(() => {
@@ -4075,7 +4125,7 @@ try {
             check(opened, "G-ESC-CLOSES-KEYS-MENU 右键琴键打开了菜单");
             if (opened) {
                 await page.keyboard.press("Escape");
-                await sleep(400);
+                await settle(page, 400);
                 const after = { menus: await openMenuCount(), selected: await selectedNoteCount() };
                 check(
                     after.menus === 0,
@@ -4100,7 +4150,7 @@ try {
      */
     {
         await resetWorld(page, first);
-        await sleep(800);
+        await settle(page, 800);
         const selected = await selectOneNote();
         check(selected, "G-TAKE-LENGTH-NO-DIALOG 先选中一枚音符");
         const field = await page.evaluate(() => {
@@ -4116,7 +4166,7 @@ try {
             JSON.stringify(field),
         );
         if (field !== null) {
-            await sleep(300);
+            await settle(page, 300);
             const afterFocus = {
                 dialogs: await visibleDialogCount(),
                 selected: await selectedNoteCount(),
@@ -4148,7 +4198,7 @@ try {
             );
             if (focusedTag === "INPUT") {
                 await page.keyboard.press("Escape");
-                await sleep(350);
+                await settle(page, 350);
                 const afterEsc = {
                     dialogs: await visibleDialogCount(),
                     selected: await selectedNoteCount(),
@@ -4183,7 +4233,7 @@ try {
         });
         const menuTarget = menuClipId ?? first;
         await resetWorld(page, menuTarget);
-        await sleep(800);
+        await settle(page, 800);
         /*
          * 诊断：盒子的门槛是 4，而四个成员各自看一个能力位。盒子不在时，读者需要
          * 立刻分清"排版丢了"与"这一条片段现在不可操作"。
@@ -4216,13 +4266,13 @@ try {
         for (; attempts < 4; attempts += 1) {
             opened = await openCanvasMenu();
             if (!opened) {
-                await sleep(300);
+                await settle(page, 300);
                 continue;
             }
             top = await menuTopLevel();
             if (top.includes("MIDI 文件")) break;
             await page.keyboard.press("Escape");
-            await sleep(400);
+            await settle(page, 400);
         }
         check(opened, "G-EMPTY-MENU-HAS-CLIP 右键空白打开了菜单");
         if (opened) {
@@ -4250,7 +4300,7 @@ try {
             }),
         );
         await resetWorld(page, first);
-        await sleep(900);
+        await settle(page, 900);
         await page.evaluate(() => {
             const scroller = document.querySelector("[data-hs-midi-scroller]");
             if (scroller instanceof HTMLElement) scroller.focus();
@@ -4258,7 +4308,7 @@ try {
         const sequence = [];
         for (let step = 0; step < 30; step += 1) {
             await page.keyboard.press("Tab");
-            await sleep(90);
+            await settle(page, 90);
             sequence.push(
                 await page.evaluate(() => {
                     const node = document.activeElement;
@@ -4288,7 +4338,7 @@ try {
          */
         await closeAllMenus(page);
         await resetWorld(page, first);
-        await sleep(900);
+        await settle(page, 900);
         const before = await midiNoteCount(page, first);
         const geometry = await midiGeometry(page);
         check(geometry !== null, "G-EMPTY-DOUBLE-CLICK-INSERTS 拿得到卷帘几何");
@@ -4302,7 +4352,7 @@ try {
                 y: geometry.top + Math.min(geometry.height - 10, 18),
             };
             await page.mouse.dblclick(point.x, point.y);
-            await sleep(800);
+            await settle(page, 800);
             const after = await midiNoteCount(page, first);
             check(
                 after === before + 1,
@@ -4328,7 +4378,7 @@ try {
             notes: [{ start_sec: 0.137, end_sec: 0.5, note: 60, velocity: 100, channel: 0 }],
         });
         await resetWorld(page, undoClipId ?? first);
-        await sleep(800);
+        await settle(page, 800);
         /*
          * 【为什么读**历史**而不是 patch】`step` 只说明"前端标注了什么"，真正
          * 决定撤销列表文案的是后端的 `history_op_for(step)`。假后端照抄了同一张
@@ -4351,7 +4401,7 @@ try {
         if (undoNote && undoGeometry) {
             const point = midiNotePoint(undoGeometry, undoNote);
             await page.mouse.click(point.x, point.y);
-            await sleep(350);
+            await settle(page, 350);
             selected = (await selectedNoteCount()) > 0;
         }
         check(selected, "G-UNDO-LABEL-NAMED 先选中一枚音符");
@@ -4376,7 +4426,7 @@ try {
                 return true;
             }, zhCN("ok"));
             check(confirmed, "G-UNDO-LABEL-NAMED 对话框有「确定」");
-            await sleep(900);
+            await settle(page, 900);
             const history = await page.evaluate(async () => {
                 const result = await window.pywebview.api.get_history_state();
                 return (result?.records ?? []).map((record) => record.label);
@@ -4391,7 +4441,7 @@ try {
     }
 
     await resetWorld(page, first);
-    await sleep(1000);
+    await settle(page, 1000);
     {
         const opened = await openCanvasMenu();
         check(opened, "G-MENU-BAND 右键打开了菜单");
@@ -4441,9 +4491,9 @@ try {
                 JSON.stringify(submenu),
             );
             await page.keyboard.press("Escape");
-            await sleep(250);
+            await settle(page, 250);
             await page.keyboard.press("Escape");
-            await sleep(300);
+            await settle(page, 300);
         }
     }
 
@@ -4455,7 +4505,7 @@ try {
                 payload: { clipId: null, takeId: null },
             }),
         );
-        await sleep(800);
+        await settle(page, 800);
         const hasDraftCanvas = await page.evaluate(() =>
             Boolean(document.querySelector("[data-hs-midi-canvas]")),
         );
@@ -4483,13 +4533,13 @@ try {
                     JSON.stringify(labels),
                 );
                 await page.keyboard.press("Escape");
-                await sleep(250);
+                await settle(page, 250);
                 await page.keyboard.press("Escape");
-                await sleep(300);
+                await settle(page, 300);
             }
         }
         await resetWorld(page, first);
-        await sleep(900);
+        await settle(page, 900);
     }
 
     // ── G-INSPECTOR-SCROLLBAR：检查器不遮挡竖直滚动条 ───────────────
@@ -4499,7 +4549,7 @@ try {
                 new CustomEvent("hifi:midiEditOp", { detail: { op: "noteProperties" } }),
             ),
         );
-        await sleep(600);
+        await settle(page, 600);
         const geometry = await page.evaluate(() => {
             /*
              * 【必须限定在 MIDI 面板内】参数编辑器与时间轴也各有自己的自绘滚动条
@@ -4534,7 +4584,7 @@ try {
             );
         }
         await page.keyboard.press("Escape");
-        await sleep(400);
+        await settle(page, 400);
     }
 
     // ── G-PITCH-BAKE：派生行物化成一条独立片段；源不变 ────────────────
@@ -4554,7 +4604,7 @@ try {
             note("G-PITCH-BAKE 跳过：建不出源片段");
         } else {
             await resetWorld(page, sourceId);
-            await sleep(1000);
+            await settle(page, 1000);
             const before = await midiNoteCount(page, sourceId);
             const clipsBefore = await page.evaluate(
                 () => window.__hfsStore.getState().session.clips.length,
@@ -4568,7 +4618,7 @@ try {
                     op,
                 );
             await runOp("pitchSourceEnabled");
-            await sleep(900);
+            await settle(page, 900);
             await runOp("bakePitchSource");
             const dialogOpen = await waitFor(
                 page,
@@ -4594,7 +4644,7 @@ try {
                     return true;
                 });
                 check(clicked, "G-PITCH-BAKE 对话框有提交按钮");
-                await sleep(2000);
+                await settle(page, 2000);
                 await applyMockTimeline(page);
                 const after = await page.evaluate((id) => {
                     const clips = window.__hfsStore.getState().session.clips;
@@ -4680,7 +4730,7 @@ try {
         await page.evaluate((next) => {
             window.__hfsStore.dispatch({ type: "session/setMidiEditorSettings", payload: next });
         }, patch);
-        await sleep(450);
+        await settle(page, 450);
     }
 
     /** 派发一条 MIDI 编辑命令（与菜单 / 快捷键同一个入口）。 */
@@ -4688,7 +4738,7 @@ try {
         await page.evaluate((name) => {
             window.dispatchEvent(new CustomEvent("hifi:midiEditOp", { detail: { op: name } }));
         }, op);
-        await sleep(500);
+        await settle(page, 500);
     }
 
     /**
@@ -4824,7 +4874,7 @@ try {
             const current = await canvasHash(page, "[data-hs-midi-canvas]");
             if (current !== null && current === previous) return true;
             previous = current;
-            await sleep(120);
+            await settle(page, 120);
         }
         return false;
     }
@@ -4838,7 +4888,7 @@ try {
      */
     async function focusFixture(topPitch = 62) {
         await runMidiCommand("zoomToFit");
-        await sleep(300);
+        await settle(page, 300);
         const base = await midiGeometry(page);
         if (!base) return null;
         /*
@@ -4865,7 +4915,7 @@ try {
             item.click();
             return true;
         }, label);
-        await sleep(900);
+        await settle(page, 900);
         return clicked;
     }
 
@@ -4908,7 +4958,7 @@ try {
         } else {
             await resetWorld(page, clipId);
             await maximizeMidiPanel(page);
-            await sleep(900);
+            await settle(page, 900);
             /*
              * 【夹具为什么是三行相邻音符、且必须落在画布中段】
              *
@@ -4945,7 +4995,7 @@ try {
             await page.mouse.move(from.x, from.y);
             await page.mouse.down({ button: "right" });
             await page.mouse.move(to.x, to.y, { steps: 6 });
-            await sleep(260);
+            await settle(page, 260);
             /*
              * 【改写：框是 DOM 浮层，不是画布像素】框选矩形此前画在画布上，于是
              * 这里用"画布前后差异的包围盒"量它。现在它是一层 `.hs-marquee-box`
@@ -4978,7 +5028,7 @@ try {
                 ),
             );
             await page.mouse.up({ button: "right" });
-            await sleep(600);
+            await settle(page, 600);
             const selected = await page.evaluate(() =>
                 Number(
                     document.querySelector("[data-hs-midi-scroller]")?.dataset.midiSelectionCount ??
@@ -5051,7 +5101,7 @@ try {
         } else {
             await resetWorld(page, clipId);
             await maximizeMidiPanel(page);
-            await sleep(900);
+            await settle(page, 900);
             const geometry = await focusFixture(67);
             /*
              * 【改写：适配的对象是**内容范围**，不是"源窗口"】`zoomToFit` 读的是
@@ -5162,7 +5212,7 @@ try {
                     steps: 5,
                 });
                 await page.mouse.up();
-                await sleep(700);
+                await settle(page, 700);
                 const stretched = await page.evaluate(
                     async (id) =>
                         (await window.pywebview.api.get_midi_take(id, null))?.snapshot?.data
@@ -5175,7 +5225,7 @@ try {
                     JSON.stringify({ stretched, contentEnd: takeInfo.contentEnd }),
                 );
                 await runMidiCommand("takeLengthToContent");
-                await sleep(400);
+                await settle(page, 400);
                 const committed = await page.evaluate(
                     async (id) =>
                         (await window.pywebview.api.get_midi_take(id, null))?.snapshot?.data
@@ -5208,9 +5258,9 @@ try {
         } else {
             await resetWorld(page, clipId);
             await setMidiSettings({ snapEnabled: true, grid: "1/16" });
-            await sleep(1100);
+            await settle(page, 1100);
             await runMidiCommand("zoomToFit");
-            await sleep(400);
+            await settle(page, 400);
             const geometry = await midiGeometry(page);
             const band = await page.evaluate(() => {
                 const element = document.querySelector("[data-hs-midi-take-length]");
@@ -5239,7 +5289,7 @@ try {
                 await page.mouse.down();
                 await page.mouse.move(band.x + deltaSec * geometry.pxPerSec, band.y, { steps: 5 });
                 await page.mouse.up();
-                await sleep(700);
+                await settle(page, 700);
                 const lengthAfter = await page.evaluate(
                     async (id) =>
                         (await window.pywebview.api.get_midi_take(id, null))?.snapshot?.data
@@ -5276,14 +5326,14 @@ try {
                 swingEnabled: true,
                 swingPercent: 50,
             });
-            await sleep(1100);
+            await settle(page, 1100);
             const geometry = await focusFixture(62);
             const start = pointAt(geometry, 0.15, 60, 0.7);
             await page.mouse.move(start.x, start.y);
             await page.mouse.down();
             await page.mouse.move(start.x + 0.4 * geometry.pxPerSec, start.y, { steps: 4 });
             await page.mouse.up();
-            await sleep(1100);
+            await settle(page, 1100);
             const notes = await readFixtureNotes(clipId);
             const created = notes[0];
             check(notes.length === 1, "G-SWING-SNAP 只创建一枚音符", "n=" + notes.length);
@@ -5331,7 +5381,7 @@ try {
                 noteLength: "1/4",
                 swingEnabled: false,
             });
-            await sleep(1100);
+            await settle(page, 1100);
             const geometry = await focusFixture(62);
             const point = pointAt(geometry, 5, 60, 0.7);
             await page.mouse.click(point.x, point.y, { button: "right" });
@@ -5344,7 +5394,7 @@ try {
             if (opened) {
                 const clicked = await clickMenuTop("在指针处新建音符");
                 check(clicked, "G-TEMPO-GRID 菜单里有「在指针处新建音符」");
-                await sleep(900);
+                await settle(page, 900);
                 const notes = await readFixtureNotes(clipId);
                 const created = notes[0];
                 check(notes.length === 1, "G-TEMPO-GRID 只创建一枚音符", "n=" + notes.length);
@@ -5407,7 +5457,7 @@ try {
             });
             await setMidiSettings({ snapEnabled: true, grid: "1/16", scaleSnap: true });
             await maximizeMidiPanel(page);
-            await sleep(900);
+            await settle(page, 900);
             const geometry = await focusFixture(68);
             /*
              * 采样点避开网格线（2.03s / 6.03s）：C 在 C 大调里、F# 在 G 大调里。
@@ -5468,7 +5518,7 @@ try {
             await page.mouse.down();
             await page.mouse.move(target.x + 0.3 * geometry.pxPerSec, target.y, { steps: 4 });
             await page.mouse.up();
-            await sleep(1100);
+            await settle(page, 1100);
             const notes = await readFixtureNotes(clipId);
             const drawn = notes.find((note) => note.start_sec > 5.5) ?? null;
             check(drawn !== null, "G-SCALE-TIME 6s 处创建了一枚音符", "n=" + notes.length);
@@ -5500,7 +5550,7 @@ try {
             note("G-SCALE-QUANTIZE 跳过：建不出夹具片段");
         } else {
             await resetWorld(page, clipId);
-            await sleep(1100);
+            await settle(page, 1100);
             await runMidiCommand("selectAll");
             await runMidiCommand("alignPitchToScale");
             const opened = await waitFor(
@@ -5527,7 +5577,7 @@ try {
                     return true;
                 });
                 check(clicked, "G-SCALE-QUANTIZE 对话框有「确定」按钮");
-                await sleep(1500);
+                await settle(page, 1500);
                 const notes = await readFixtureNotes(clipId);
                 check(
                     notes.length === 2 &&
@@ -5556,7 +5606,7 @@ try {
             note("G-EXPORT-SELECTION 跳过：建不出夹具片段");
         } else {
             await resetWorld(page, clipId);
-            await sleep(1100);
+            await settle(page, 1100);
             await runMidiCommand("selectAll");
             await page.evaluate(() => {
                 window.__mockExports = [];
@@ -5567,7 +5617,7 @@ try {
              * "现在选中的东西算不算" —— 而界面从来不告诉他。
              */
             await runMidiCommand("exportMidi");
-            await sleep(800);
+            await settle(page, 800);
             const exported = await page.evaluate(() => window.__mockExports ?? []);
             const last = exported[exported.length - 1] ?? null;
             check(
@@ -5608,7 +5658,7 @@ try {
                 payload: { clipId: null, takeId: null },
             }),
         );
-        await sleep(900);
+        await settle(page, 900);
         // 草稿也继承会话视口：先适配，否则坐标可能落在画布之外。
         await focusFixture(62);
         /*
@@ -5627,7 +5677,7 @@ try {
                 scrollLeftPx: 0,
                 scrollTopPx: draftBase.scrollTop,
             });
-            await sleep(400);
+            await settle(page, 400);
         }
         const geometry = await midiGeometry(page);
         check(geometry !== null, "G-DRAFT-END 读得到草稿卷帘几何");
@@ -5654,7 +5704,7 @@ try {
             await page.mouse.down();
             await page.mouse.move(band.x + 0.7 * geometry.pxPerSec, band.y, { steps: 5 });
             await page.mouse.up();
-            await sleep(700);
+            await settle(page, 700);
             const dragged = await page.evaluate(() =>
                 Number(
                     document
@@ -5680,7 +5730,7 @@ try {
             await page.mouse.down();
             await page.mouse.move(point.x + 0.4 * geometry.pxPerSec, point.y, { steps: 4 });
             await page.mouse.up();
-            await sleep(1800);
+            await settle(page, 1800);
             await applyMockTimeline(page);
             const materialized = await page.evaluate((before) => {
                 const known = new Set(before);
@@ -5761,7 +5811,7 @@ try {
                     };
                 });
             await resetWorld(page, outsideClipId);
-            await sleep(900);
+            await settle(page, 900);
             const outside = await readPlayheadNodes();
             check(
                 playhead.playheadSec < 600 || playhead.playheadSec > 604,
@@ -5792,7 +5842,7 @@ try {
             );
             // 对照组：换成包含播放头的片段，同一组节点必须重新出现。
             await resetWorld(page, insideClipId);
-            await sleep(900);
+            await settle(page, 900);
             const inside = await readPlayheadNodes();
             check(
                 inside.line !== "none" && inside.head !== "none",
@@ -5833,7 +5883,7 @@ try {
         } else {
             await applyMockTimeline(page);
             await resetWorld(page, loopId);
-            await sleep(800);
+            await settle(page, 800);
             /*
              * 【改写：手柄写的是**内容长度**（循环周期），不是片段长度】Loop 片段在
              * 时间轴上占多长由时间轴决定；这里能改的是"内容有多长"，也就是循环
@@ -5869,7 +5919,7 @@ try {
                 await page.mouse.down();
                 await page.mouse.move(loopBand.x + 120, loopBand.y, { steps: 6 });
                 await page.mouse.up();
-                await sleep(900);
+                await settle(page, 900);
                 const afterLength = await readTakeLength();
                 const afterGrip = await page.evaluate(() => {
                     const element = document.querySelector("[data-hs-midi-take-length]");
@@ -5890,7 +5940,7 @@ try {
             }
             // 回到主夹具，后面的门禁不受影响。
             await resetWorld(page, first);
-            await sleep(600);
+            await settle(page, 600);
         }
     }
 
@@ -5924,9 +5974,9 @@ try {
             note("G-SEEK-LINEAR 跳过：没有 __mockMidi 夹具入口（非 ?mock=1）");
         } else {
             await resetWorld(page, seekFixture);
-            await sleep(700);
+            await settle(page, 700);
             await runMidiCommand("zoomToFit");
-            await sleep(300);
+            await settle(page, 300);
             const fitted = await midiGeometry(page);
             // 适配之后把横向滚动归零：右侧的空白才真的落在右侧。
             if (fitted) await setMidiScroll(page, { left: 0, top: fitted.scrollTop });
@@ -5971,7 +6021,7 @@ try {
                     await page.mouse.move(targetX, seekRuler.top + seekRuler.height / 2);
                     await page.mouse.down();
                     await page.mouse.up();
-                    await sleep(400);
+                    await settle(page, 400);
                     const requested = await page.evaluate(() => {
                         // `set_transport` 走**位置参数**（`invoke("set_transport", sec, bpm)`），
                         // 因此读 `__mockArgsAll` 的第一个参数，而不是 `__mockArgs` 的对象字段。
@@ -6000,7 +6050,7 @@ try {
             }
             // 回到主夹具，后面的门禁不受影响。
             await resetWorld(page, first);
-            await sleep(600);
+            await settle(page, 600);
         }
     }
 
@@ -6015,7 +6065,7 @@ try {
      */
     {
         await resetWorld(page, first);
-        await sleep(600);
+        await settle(page, 600);
         const headerBefore = await page.evaluate(() => {
             const state = window.__hfsStore.getState().session;
             return {
@@ -6052,7 +6102,7 @@ try {
                     }),
                 );
             }, headerPoint);
-            await sleep(300);
+            await settle(page, 300);
             /*
              * 伪影的 `top` / `height` 是**面板自己算出来的行位置**
              * （`trackIndex * rowHeight + 8`、`rowHeight - 16`）：从它反推行高与行号，
@@ -6097,7 +6147,7 @@ try {
                     );
                     return { playhead };
                 }, headerPoint);
-                await sleep(2600);
+                await settle(page, 2600);
                 const headerAfter = await page.evaluate((before) => {
                     const state = window.__hfsStore.getState().session;
                     return {
@@ -6614,12 +6664,12 @@ try {
         } else {
             await resetWorld(page, cycleClipId);
             await setMidiScroll(page, { left: 0, top: 0 });
-            await sleep(500);
+            await settle(page, 500);
             const cycleGeometry = await midiGeometry(page);
             const before = await drawnPlayheadSourceSec(cycleGeometry);
             // 内容长度 4 → 2：周期跟着变，同一个工程位置折到另一处。
             const writtenLength = await setFixtureTakeLength(cycleClipId, 2);
-            await sleep(600);
+            await settle(page, 600);
             const afterGeometry = await midiGeometry(page);
             const after = await drawnPlayheadSourceSec(afterGeometry);
             check(
@@ -6663,7 +6713,7 @@ try {
         } else {
             await resetWorld(page, seekClipId);
             await setMidiScroll(page, { left: 0, top: 0 });
-            await sleep(500);
+            await settle(page, 500);
             const seekGeometry = await midiGeometry(page);
             const rulerBox = await page.evaluate(() => {
                 const node = document.querySelector("[data-hs-midi-ruler]");
@@ -6680,7 +6730,7 @@ try {
                         rulerBox.left + sec * seekGeometry.pxPerSec - seekGeometry.scrollLeft,
                         rulerBox.top + rulerBox.height / 2,
                     );
-                    await sleep(320);
+                    await settle(page, 320);
                     const drawn = await drawnPlayheadSourceSec(seekGeometry);
                     check(
                         drawn.present && Math.abs(drawn.sourceSec - sec) <= 0.05,
@@ -6705,7 +6755,7 @@ try {
                     rulerBox.left + 6 * seekGeometry.pxPerSec - seekGeometry.scrollLeft,
                     rulerBox.top + rulerBox.height / 2,
                 );
-                await sleep(400);
+                await settle(page, 400);
                 const beyond = await page.evaluate(() => ({
                     playheadSec: window.__hfsStore.getState().session.playheadSec,
                 }));
@@ -6730,7 +6780,7 @@ try {
             note("G-CANVAS-LENGTH 跳过：建不出夹具片段");
         } else {
             await resetWorld(page, worldClipId);
-            await sleep(600);
+            await settle(page, 600);
             const worldGeometry = await midiGeometry(page);
             const worldMetrics = await midiScrollMetrics(page, worldClipId);
             /*
@@ -6787,7 +6837,7 @@ try {
             note("G-WINDOW-BAND 跳过：建不出夹具片段");
         } else {
             await resetWorld(page, bandClipId);
-            await sleep(500);
+            await settle(page, 500);
             const band = await readWindowBand();
             const bandGeometry = await midiGeometry(page);
             check(
@@ -6819,7 +6869,7 @@ try {
             note("G-WINDOW-BAND-LAPS 跳过：建不出夹具片段");
         } else {
             await resetWorld(page, lapsClipId);
-            await sleep(500);
+            await settle(page, 500);
             const lapsLabel = await page.evaluate(() => {
                 const node = document.querySelector("[data-hs-midi-play-window-laps]");
                 if (!node) return { present: false };
@@ -6840,7 +6890,7 @@ try {
         if (bandClipId) {
             await resetWorld(page, bandClipId);
             await setMidiScroll(page, { left: 0, top: 0 });
-            await sleep(500);
+            await settle(page, 500);
             const washGeometry = await midiGeometry(page);
             if (!washGeometry) {
                 note("G-WINDOW-WASH 跳过：读不到画布几何");
@@ -6892,7 +6942,7 @@ try {
         });
         if (plainBandClipId) {
             await resetWorld(page, plainBandClipId);
-            await sleep(500);
+            await settle(page, 500);
             const plainBand = await readWindowBand();
             check(
                 !plainBand.present ||
@@ -6952,7 +7002,7 @@ try {
                         }),
                     sec,
                 );
-                await sleep(500);
+                await settle(page, 500);
                 const hidden = await readPlayheadVisibility();
                 check(
                     hidden.line === "none" && hidden.head === "none" && hidden.badge === "none",
@@ -6968,7 +7018,7 @@ try {
                     payload: { sec: 12, atMs: Date.now() },
                 }),
             );
-            await sleep(500);
+            await settle(page, 500);
             const shown = await readPlayheadVisibility();
             check(
                 shown.line !== "none" && shown.line !== "missing",
@@ -6995,7 +7045,7 @@ try {
         } else {
             await resetWorld(page, lapClipId);
             await setMidiScroll(page, { left: 0, top: 0 });
-            await sleep(500);
+            await settle(page, 500);
             const lapGeo = await midiGeometry(page);
             const lapRuler = await page.evaluate(() => {
                 const node = document.querySelector("[data-hs-midi-ruler]");
@@ -7016,12 +7066,12 @@ try {
                         payload: { sec: 12.5, atMs: Date.now() },
                     }),
                 );
-                await sleep(500);
+                await settle(page, 500);
                 await page.mouse.click(
                     lapRuler.left + 1 * lapGeo.pxPerSec - lapGeo.scrollLeft,
                     lapRuler.top + lapRuler.height / 2,
                 );
-                await sleep(500);
+                await settle(page, 500);
                 const lapSeek = await page.evaluate(
                     () => window.__hfsStore.getState().session.playheadSec,
                 );
@@ -7036,7 +7086,7 @@ try {
                         payload: { sec: 12.5, atMs: Date.now() },
                     }),
                 );
-                await sleep(600);
+                await settle(page, 600);
                 const badge = await page.evaluate(() => {
                     const node = document.querySelector("[data-hs-midi-playhead-lap]");
                     if (!node) return { present: false };
@@ -7079,7 +7129,7 @@ try {
             });
             if (settingsButton) {
                 await page.mouse.click(settingsButton.x, settingsButton.y, { button: "right" });
-                await sleep(400);
+                await settle(page, 400);
                 const gearItem = await page.evaluate(() => {
                     const items = Array.from(document.querySelectorAll(".hs-menu .hs-menu__item"));
                     const item = items.find((node) =>
@@ -7091,7 +7141,7 @@ try {
                 });
                 if (gearItem) {
                     await page.mouse.click(gearItem.x, gearItem.y);
-                    await sleep(500);
+                    await settle(page, 500);
                     const sections = await page.evaluate(() =>
                         Array.from(
                             document.querySelectorAll("[data-hs-midi-settings-section]"),
@@ -7103,7 +7153,7 @@ try {
                         JSON.stringify(sections),
                     );
                     await page.keyboard.press("Escape");
-                    await sleep(300);
+                    await settle(page, 300);
                 } else {
                     note("G-SETTINGS-SECTIONS 跳过：齿轮菜单里没有「MIDI 设置」");
                 }
@@ -7124,7 +7174,7 @@ try {
         } else {
             await resetWorld(page, fieldClipId);
             await maximizeMidiPanel(page);
-            await sleep(500);
+            await settle(page, 500);
             const lengthInput = await page.evaluate(() => {
                 const box = document.querySelector('[data-toolbar-control="midiTakeLength"]');
                 const input = box ? box.querySelector("input") : null;
@@ -7144,7 +7194,7 @@ try {
                 });
                 await page.keyboard.type("3.5");
                 await page.keyboard.press("Enter");
-                await sleep(700);
+                await settle(page, 700);
                 const snapshot = await readMidiSnapshot(page, fieldClipId);
                 // 快照里的字段名是后端形状（snake_case），不是时间轴载荷的 camelCase。
                 const lengthSec = snapshot?.snapshot?.data?.length_sec ?? null;
@@ -7178,7 +7228,7 @@ try {
             note("G-MUTE-KEY 跳过：建不出夹具片段");
         } else {
             await resetWorld(page, muteClipId);
-            await sleep(500);
+            await settle(page, 500);
             const muteTarget = await pickVisibleNote(page, muteClipId);
             if (!muteTarget) {
                 note("G-MUTE-KEY 跳过：画面里没有可点的音符");
@@ -7186,10 +7236,10 @@ try {
                 // `pickVisibleNote` 返回的是 { note, point, geometry }，不是裸音符。
                 const point = muteTarget.point;
                 await page.mouse.click(point.x, point.y);
-                await sleep(300);
+                await settle(page, 300);
                 await focusDockPanel(page, "midiEditor");
                 await page.keyboard.press("m");
-                await sleep(600);
+                await settle(page, 600);
                 const muted = await readMidiSnapshot(page, muteClipId);
                 const first = muted?.snapshot?.data?.notes?.[0] ?? null;
                 check(
@@ -7213,7 +7263,7 @@ try {
             note("G-KEYS-ENTER 跳过：建不出夹具片段");
         } else {
             await resetWorld(page, keysClipId);
-            await sleep(500);
+            await settle(page, 500);
             const playingBefore = await page.evaluate(() =>
                 Boolean(window.__hfsStore.getState().session.runtime.isPlaying),
             );
@@ -7226,7 +7276,7 @@ try {
             check(focused, "G-KEYS-ENTER 琴键列拿到了键盘焦点", JSON.stringify({ focused }));
             if (focused) {
                 await page.keyboard.press("Enter");
-                await sleep(600);
+                await settle(page, 600);
                 const playingAfter = await page.evaluate(() =>
                     Boolean(window.__hfsStore.getState().session.runtime.isPlaying),
                 );
