@@ -254,9 +254,15 @@ describe("插件占用的按键集合", () => {
         const strokes = collectOwnedStrokes(DEFAULT_KEYBINDINGS, PLUGIN_NO_TRANSPORT);
         const codes = strokes.map((item) => item.code);
         // 播放 / 停止 / 节拍器 / 工具键都在里面。
-        for (const code of ["Space", "Enter", "Tab", "F6", "F7", "F8", "F9", "F10"]) {
+        for (const code of ["Space", "Enter", "F6", "F7", "F8", "F9", "F10"]) {
             expect(codes, code).toContain(code);
         }
+        /*
+         * 【为什么 Tab 不在这张表里】工具族切换曾绑在 Tab 上，于是"按 Tab 移动焦点"
+         * 在这块面板里永远做不到 —— window 捕获先把它吃掉了。它已改绑 F6，插件不再
+         * 占用 Tab。这条**反向**断言把那个修复钉住：谁把它绑回 Tab，这里就会红。
+         */
+        expect(codes, "Tab").not.toContain("Tab");
         // 字母键不在可让表里，因此不进集合（它们本来也不可能被让出去）。
         expect(codes).not.toContain("KeyS");
         // 稳定顺序：同一输入两次必须逐项相同（日志与测试都依赖它）。
