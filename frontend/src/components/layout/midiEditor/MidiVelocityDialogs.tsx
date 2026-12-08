@@ -58,7 +58,7 @@ export function MidiVelocityScaleDialog({
     const scope = resolveTransformScope(ctx.notes, ctx.selectedNotes);
     const apply = () => {
         const next = scaleVelocities(ctx.notes, scope.indices, dialog.percent);
-        void ctx.commitNotes(next, scope.indices);
+        void ctx.commitNotes(next, scope.indices, "velocity");
         onClose();
     };
     return (
@@ -124,7 +124,7 @@ export function MidiVelocityRampDialog({
             toValue: dialog.to,
             curve: dialog.curve,
         });
-        void ctx.commitNotes(next, scope.indices);
+        void ctx.commitNotes(next, scope.indices, "velocity");
         onClose();
     };
     return (

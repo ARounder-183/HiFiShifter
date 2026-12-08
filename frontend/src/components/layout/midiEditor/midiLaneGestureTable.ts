@@ -19,7 +19,12 @@
  */
 import type React from "react";
 
-import type { MidiEditOp, MidiExpressionEvent, MidiNote } from "../../../features/midiEditor/types";
+import type {
+    MidiEditOp,
+    MidiEditStep,
+    MidiExpressionEvent,
+    MidiNote,
+} from "../../../features/midiEditor/types";
 import { toBackendExpression } from "../../../features/midiEditor/types";
 import type { MessageKey } from "../../../i18n/messages";
 import { isModifierActive } from "../../../features/keybindings/keybindingsSlice";
@@ -105,6 +110,7 @@ export interface MidiLaneGestureContext {
     readonly beginCommit: (
         ops: MidiEditOp[],
         keepKeys?: ReadonlySet<MidiNoteHandle> | null,
+        options?: { readonly step?: MidiEditStep },
     ) => MidiCommitToken | null;
     readonly flushCommit: (token: MidiCommitToken, attempt?: number) => Promise<boolean>;
     /** 控制器手势：一次手势 = 一条 `set_expression`。 */
@@ -154,7 +160,12 @@ function commitVelocity(
         if (handle) keep.add(handle);
     }
     const ops = buildOpsForNextNotes(gesture.base, draft);
-    const token = ops.length > 0 ? ctx.beginCommit(ops, keep) : null;
+    /*
+     * 【显式标注 `velocity`】力度手势发出去的 op 是 `update_notes`，与"拖一下音符"
+     * 一模一样 —— 后端从形状反推不出来。不标注的话，撤销列表里二十次力度调整会
+     * 全叫「编辑 MIDI 音符」。
+     */
+    const token = ops.length > 0 ? ctx.beginCommit(ops, keep, { step: "velocity" }) : null;
     ctx.draftRef.current = null;
     ctx.repaint();
     if (token) void ctx.flushCommit(token);

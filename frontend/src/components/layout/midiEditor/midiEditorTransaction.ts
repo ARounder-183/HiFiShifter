@@ -14,8 +14,42 @@
  * 放在这里就能用纯函数钉住，而不是靠"读源码里有没有某个字符串"。
  */
 
-import type { MidiEditOp, MidiExpressionEvent, MidiNote } from "../../../features/midiEditor/types";
+import type {
+    MidiEditOp,
+    MidiEditStep,
+    MidiExpressionEvent,
+    MidiNote,
+} from "../../../features/midiEditor/types";
 import type { MidiNoteHandle } from "./midiNoteIdentity";
+
+/**
+ * 这一步是"什么"。
+ *
+ * # 为什么默认按 op 形状推导
+ *
+ * 绝大多数提交点只写一种东西：控制器手势只会是 `set_expression`，音符编辑只会
+ * 是 `replace_notes` / `insert_notes` / `update_notes`。让二十个调用点各写一次
+ * 标签，漏掉一个就得到一条叫「编辑 MIDI 音符」的 CC 编辑 —— 而漏掉的那一个
+ * 恰恰是最不容易被测试覆盖到的分支。
+ *
+ * # 命令层什么时候覆盖
+ *
+ * 量化 / 移调 / 连奏 / 人性化 / 时值伸缩发出去的都是 `replace_notes`，op 形状
+ * 分不出来。那些地方传 `explicit`（见 `midiCommandActions`）。
+ *
+ * # 为什么"力度的 op 形状"也分不出来
+ *
+ * 改力度同样是 `update_notes`，与"拖一下音符"一模一样。因此力度手势在
+ * `midiGestureTable` 里显式标注。
+ */
+export function deriveStep(
+    ops: readonly MidiEditOp[],
+    explicit?: MidiEditStep,
+): MidiEditStep {
+    if (explicit) return explicit;
+    if (ops.some((op) => op.type === "set_expression")) return "expression";
+    return "notes";
+}
 
 /** 已提交未确认的一笔编辑。 */
 export interface MidiPendingEditLike {
@@ -53,6 +87,14 @@ export interface MidiPendingEdit extends MidiPendingEditLike {
     readonly keepKeys: ReadonlySet<MidiNoteHandle>;
     /** 这笔编辑基于哪一份内容哈希（重读时据此判断 pending 是否还成立）。 */
     readonly baseHash: string;
+    /**
+     * 调用方显式标注的种类（缺省 = 由 {@link deriveStep} 按 op 形状推导）。
+     *
+     * 【为什么存在 pending 上而不是只放参数】冲突重基会重建一笔 pending（`retry`），
+     * 那时原始的调用参数已经不在作用域里了 —— 标签必须跟着这笔编辑本身走，
+     * 否则重基之后的那一步会丢掉种类、退回「编辑 MIDI 音符」。
+     */
+    readonly step?: MidiEditStep;
 }
 
 /**

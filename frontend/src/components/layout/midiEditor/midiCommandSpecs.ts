@@ -601,7 +601,7 @@ export const MIDI_COMMANDS = {
                 startSec: Math.min(...picked.map((note) => note.startSec)),
                 endSec: Math.max(...picked.map((note) => note.endSec)),
             });
-            void commitNotes(ctx, next, indices);
+            void commitNotes(ctx, next, indices, "transform");
         },
     },
     removeOverlaps: {
@@ -615,7 +615,7 @@ export const MIDI_COMMANDS = {
             const base = ctx.baseNotes();
             const indices = ctx.selectedIndices();
             if (indices.length === 0) return;
-            void commitNotes(ctx, removeOverlaps(base, indices), indices);
+            void commitNotes(ctx, removeOverlaps(base, indices), indices, "transform");
         },
     },
     timeStretch: {

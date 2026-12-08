@@ -24,7 +24,12 @@
  */
 import React from "react";
 
-import type { MidiEditOp, MidiNote, MidiPreviewSettings } from "../../../features/midiEditor/types";
+import type {
+    MidiEditOp,
+    MidiEditStep,
+    MidiNote,
+    MidiPreviewSettings,
+} from "../../../features/midiEditor/types";
 import type { MidiEditorSettings } from "../../../features/midiEditor/settings";
 import type { MidiLaneSource } from "../../../features/midiEditor/lanes";
 import type { MidiPitchSourceOptions } from "../../../features/midiEditor/pitchSource";
@@ -78,7 +83,11 @@ export interface MidiCommandsApi {
     readonly copySelected: () => void;
     readonly cutSelected: () => Promise<void>;
     readonly duplicateSelected: () => Promise<void>;
-    readonly commitNotes: (next: readonly MidiNote[], indices: readonly number[]) => Promise<void>;
+    readonly commitNotes: (
+        next: readonly MidiNote[],
+        indices: readonly number[],
+        step?: MidiEditStep,
+    ) => Promise<void>;
     /**
      * 内容长度的**唯一写路径**（工具条字段 / 标尺手柄 / 信息对话框共用）。
      *
@@ -171,7 +180,8 @@ export function useMidiCommands(ctx: MidiCommandContext): MidiCommandsApi {
             copySelected: () => copySelectedImpl(contextRef.current),
             cutSelected: () => cutSelectedImpl(contextRef.current),
             duplicateSelected: () => duplicateSelectedImpl(contextRef.current),
-            commitNotes: (next, indices) => commitNotesImpl(contextRef.current, next, indices),
+            commitNotes: (next, indices, step) =>
+        commitNotesImpl(contextRef.current, next, indices, step),
             commitTakeLength: (lengthSec) => commitTakeLengthImpl(contextRef.current, lengthSec),
             nudgeSelected: (deltaSec, deltaPitch) =>
                 nudgeSelectedImpl(contextRef.current, deltaSec, deltaPitch),

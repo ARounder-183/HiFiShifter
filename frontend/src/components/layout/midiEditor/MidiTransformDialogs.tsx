@@ -19,7 +19,7 @@
 import { AppDialog } from "../../../ui/Dialog";
 import { AppField, AppForm } from "../../../ui/Field";
 import { AppNumberField, AppSelect } from "../../../ui";
-import type { MidiNote } from "../../../features/midiEditor/types";
+import type { MidiEditStep, MidiNote } from "../../../features/midiEditor/types";
 import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 import {
     pitchQuantizeChanged,
@@ -66,7 +66,17 @@ export interface MidiTransformContext extends MidiText {
     readonly stepSecFor: (size: GridSize, atSec: number) => number;
     /** 按段音阶（`useMidiEditorDerived` 的 `scaleSegments`）。 */
     readonly scaleSegments: readonly MidiScaleSegment[];
-    readonly commitNotes: (next: readonly MidiNote[], indices: readonly number[]) => Promise<void>;
+    /**
+     * 提交一批音符。
+     *
+     * `step` 是撤销列表里那一步的名字：量化、移调、连奏、人性化、按音阶量化发出去
+     * 的都是同一份 `replace_notes`，后端从 op 形状反推不出来。
+     */
+    readonly commitNotes: (
+        next: readonly MidiNote[],
+        indices: readonly number[],
+        step?: MidiEditStep,
+    ) => Promise<void>;
     readonly quantizeNotesLocal: typeof quantizeNotesLocal;
     readonly transposeNotesLocal: typeof transposeNotesLocal;
     readonly legatoNotesLocal: typeof legatoNotesLocal;
@@ -112,7 +122,7 @@ export function MidiQuantizeDialog({
             strength: dialog.strength / 100,
             target: dialog.target,
         });
-        void ctx.commitNotes(next, scope.indices);
+        void ctx.commitNotes(next, scope.indices, "quantize");
         onClose();
     };
     return (
@@ -189,7 +199,7 @@ export function MidiTransposeDialog({
             onClose();
             return;
         }
-        void ctx.commitNotes(next, scope.indices);
+        void ctx.commitNotes(next, scope.indices, "transform");
         onClose();
     };
     return (
@@ -246,7 +256,7 @@ export function MidiLegatoDialog({
              */
             fixedSec: ctx.stepSecFor(dialog.fixedSize, scope.anchorSec),
         });
-        void ctx.commitNotes(next, scope.indices);
+        void ctx.commitNotes(next, scope.indices, "transform");
         onClose();
     };
     return (
@@ -341,7 +351,7 @@ export function MidiHumanizeDialog({
             ),
             seed: MIDI_HUMANIZE_SEED,
         });
-        void ctx.commitNotes(next, scope.indices);
+        void ctx.commitNotes(next, scope.indices, "transform");
         onClose();
     };
     return (
@@ -485,7 +495,8 @@ export function MidiQuantizeToScaleDialog({
         });
         // 一枚都没变就不提交：那会产生一个空撤销步（"按了没反应，但撤销有东西"）。
         if (next && pitchQuantizeChanged(ctx.notes, next)) {
-            void ctx.commitNotes(next, scope.indices);
+            // 按音阶量化也是量化：撤销列表里应当与「量化」同一类，而不是"变换"。
+            void ctx.commitNotes(next, scope.indices, "quantize");
         }
         onClose();
     };

@@ -29,7 +29,12 @@
 
 import React from "react";
 
-import type { MidiEditOp, MidiExpressionEvent, MidiNote } from "../../../features/midiEditor/types";
+import type {
+    MidiEditOp,
+    MidiEditStep,
+    MidiExpressionEvent,
+    MidiNote,
+} from "../../../features/midiEditor/types";
 import type { MidiLaneSpec } from "../../../features/midiEditor/lanes";
 import type { MessageKey } from "../../../i18n/messages";
 import { toBackendExpression } from "../../../features/midiEditor/types";
@@ -146,7 +151,10 @@ export interface MidiEditorLaneGesturesArgs {
     readonly commitOps: (
         ops: MidiEditOp[],
         keepKeys?: ReadonlySet<MidiNoteHandle> | null,
-        options?: { readonly afterExpression?: readonly MidiExpressionEvent[] },
+        options?: {
+            readonly afterExpression?: readonly MidiExpressionEvent[];
+            readonly step?: MidiEditStep;
+        },
     ) => Promise<boolean>;
     readonly readout: MidiReadoutApi;
     readonly readoutPosition: (sec: number) => string;
@@ -1173,7 +1181,8 @@ export function useMidiEditorLaneGestures(
                     const handle = handleAt(next, index);
                     if (handle) keep.add(handle);
                 }
-                void commitOps(buildOpsForNextNotes(base, next), keep);
+                // 力度调整：op 形状与"拖一下音符"相同，种类必须显式标注。
+                void commitOps(buildOpsForNextNotes(base, next), keep, { step: "velocity" });
                 return;
             }
             // 走到这里只剩下控制器源（力度已在上面 return）—— 类型收窄即证明。

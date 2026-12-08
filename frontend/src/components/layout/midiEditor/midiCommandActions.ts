@@ -55,6 +55,7 @@ import {
     toBackendExpression,
     toBackendNote,
     type MidiEditOp,
+    type MidiEditStep,
     type MidiExpressionEvent,
     type MidiNote,
     type MidiPreviewSettings,
@@ -201,7 +202,11 @@ export interface MidiCommandContext {
     readonly commitOps: (
         ops: MidiEditOp[],
         keepKeys?: ReadonlySet<MidiNoteHandle> | null,
-        options?: { readonly afterExpression?: readonly MidiExpressionEvent[] },
+        options?: {
+            readonly afterExpression?: readonly MidiExpressionEvent[];
+            /** 这一步的种类；缺省按 op 形状推导（见 `deriveStep`）。 */
+            readonly step?: MidiEditStep;
+        },
     ) => Promise<boolean>;
     readonly baseNotes: () => readonly MidiNote[];
     readonly selectedIndices: () => number[];
@@ -268,6 +273,14 @@ export async function commitNotes(
     ctx: MidiCommandContext,
     next: readonly MidiNote[],
     indices: readonly number[],
+    /**
+     * 这一步的种类（撤销列表的名字）。
+     *
+     * 【为什么放在这个漏斗上】19 条写入路径全部经过这里；每条各自 `commitOps(ops, keep, {step})`
+     * 就等于把"这一步叫什么"记 19 次。缺省 = 按 op 形状推导（`deriveStep`），
+     * 于是只有"op 形状分不出来"的那几条（力度 / 变换 / 量化）需要显式标注。
+     */
+    step?: MidiEditStep,
 ): Promise<void> {
     const { baseNotes, commitOps, grid, itemWindow, showNotice, t } = ctx;
     const minLengthSec = minNoteLengthSec(grid.minStepSecAt(itemWindow.sourceStartSec));
@@ -280,7 +293,7 @@ export async function commitNotes(
         const handle = handleAt(clamped, index);
         if (handle) keep.add(handle);
     }
-    await commitOps(ops, keep);
+    await commitOps(ops, keep, step ? { step } : undefined);
 }
 
 /**
@@ -389,7 +402,7 @@ export async function stretchSelection(
         gridSec: grid.minStepSecAt(0),
     });
     if (!next) return;
-    await commitNotes(ctx, next, indices);
+    await commitNotes(ctx, next, indices, "transform");
 }
 
 export async function copySelectionAsSmf(ctx: MidiCommandContext) {
@@ -524,7 +537,7 @@ export async function changeVelocity(
               }
             : note,
     );
-    await commitNotes(ctx, next, scope);
+    await commitNotes(ctx, next, scope, "velocity");
 }
 
 export async function setVelocityFixed(ctx: MidiCommandContext, value: number) {
@@ -536,7 +549,7 @@ export async function setVelocityFixed(ctx: MidiCommandContext, value: number) {
         indices,
         edit: { kind: "absolute", value },
     });
-    await commitNotes(ctx, next, indices);
+    await commitNotes(ctx, next, indices, "velocity");
 }
 
 export async function toggleMuteSelected(ctx: MidiCommandContext) {
@@ -1218,7 +1231,7 @@ export function laneSetVelocity(ctx: MidiCommandContext, payload?: string | numb
               { ...note, velocity: Math.max(0, Math.min(127, Math.round(value))) }
             : note,
     );
-    void commitNotes(ctx, next, indices);
+    void commitNotes(ctx, next, indices, "velocity");
 }
 
 /**
@@ -1294,7 +1307,7 @@ export function lengthToNext(ctx: MidiCommandContext): void {
         minLengthSec: minNoteLengthSec(ctx.grid.minStepSecAt(ctx.itemWindow.sourceStartSec)),
         contentEndSec: ctx.takeLengthSec,
     });
-    void commitNotes(ctx, next, indices);
+    void commitNotes(ctx, next, indices, "transform");
 }
 
 /**

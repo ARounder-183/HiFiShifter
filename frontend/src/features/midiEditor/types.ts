@@ -108,9 +108,35 @@ export type MidiEditOp =
     | { type: "set_expression"; expression: Record<string, unknown>[] }
     | { type: "set_length"; lengthSec: number }
     | { type: "set_name"; name: string };
+/**
+ * 这一步编辑的**语义种类**（只影响撤销列表的名字，不参与编辑本身）。
+ *
+ * 【为什么由前端标注】后端从 op 反推不出来：量化、移调、连奏、人性化、时值伸缩
+ * 发出去的都是 `replace_notes`，形状一模一样。只有发起命令的那一层知道
+ * "我刚才做的是量化"。
+ *
+ * 取值与内核 `MidiEditStep` 的 `snake_case` 序列化名逐字对应
+ * （`midi_edit.rs`）—— 拼错会让后端拒绝整份 patch，因此由
+ * `midiEditStep.contract.test.ts` 与 Rust 侧的单测两侧同时钉住。
+ */
+export type MidiEditStep =
+    | "notes"
+    | "velocity"
+    | "expression"
+    | "transform"
+    | "quantize"
+    | "pitch_source";
+
 export interface MidiEditPatch {
     expectedHash: string;
     ops: MidiEditOp[];
+    /**
+     * 这一步的种类。
+     *
+     * 省略（而不是 `null`）= 未标注：后端按 `notes` 记账，与加入这个字段之前
+     * 的行为完全一致。这也是"老前端仍能写"的兼容口径。
+     */
+    step?: MidiEditStep;
 }
 
 const num = (value: unknown, fallback: number): number =>

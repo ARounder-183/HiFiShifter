@@ -40,6 +40,7 @@ import {
     normalizeMidiTakeSnapshot,
     toBackendNote,
     type MidiEditOp,
+    type MidiEditStep,
     type MidiExpressionEvent,
     type MidiNote,
     type MidiPreviewSettings,
@@ -48,7 +49,7 @@ import {
 import { classifyMidiFailure, describeMidiFailure } from "../../../features/midiEditor/failure";
 import type { MessageKey } from "../../../i18n/messages";
 import { applyMidiOpsLocally } from "./midiEditorState";
-import { createWriteSequence, type MidiPendingEdit } from "./midiEditorTransaction";
+import { createWriteSequence, deriveStep, type MidiPendingEdit } from "./midiEditorTransaction";
 import type { MidiNoteHandle } from "./midiNoteIdentity";
 import { remapHandles } from "./midiNoteIdentity";
 import {
@@ -84,6 +85,20 @@ export interface MidiCreatedTake {
     readonly takeId: string;
     readonly snapshot: MidiTakeSnapshot;
     readonly payload: unknown;
+}
+
+/**
+ * 一次提交的可选项。
+ *
+ * 【为什么 `step` 在这里而不是单独一个参数】提交点有二十多处，每加一个位置参数
+ * 都要改全部调用方；而"这一步是什么"只与"改完之后事件表长什么样"一起出现在
+ * 少数几个地方（手势与命令层）。
+ */
+export interface MidiCommitOptions {
+    /** 这笔编辑之后的控制器事件表（前端形状）。 */
+    readonly afterExpression?: readonly MidiExpressionEvent[];
+    /** 这一步的种类；缺省按 op 形状推导（见 `deriveStep`）。 */
+    readonly step?: MidiEditStep;
 }
 
 /** 一次提交的令牌（序号 + 基准快照 + 这笔编辑）。 */
@@ -193,7 +208,7 @@ export interface MidiTakeSession {
     beginCommit(
         ops: MidiEditOp[],
         keepKeys?: ReadonlySet<MidiNoteHandle> | null,
-        options?: { readonly afterExpression?: readonly MidiExpressionEvent[] },
+        options?: MidiCommitOptions,
     ): MidiCommitToken | null;
     /** 发出 IPC 并按序号采纳回包。 */
     flushCommit(token: MidiCommitToken, attempt?: number): Promise<boolean>;
@@ -207,7 +222,7 @@ export interface MidiTakeSession {
     commitOps(
         ops: MidiEditOp[],
         keepKeys?: ReadonlySet<MidiNoteHandle> | null,
-        options?: { readonly afterExpression?: readonly MidiExpressionEvent[] },
+        options?: MidiCommitOptions,
     ): Promise<boolean>;
     /** 节流后的时间轴刷新。 */
     refreshTimeline(): void;
@@ -644,7 +659,7 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
         (
             ops: MidiEditOp[],
             keepKeys?: ReadonlySet<MidiNoteHandle> | null,
-            options?: { readonly afterExpression?: readonly MidiExpressionEvent[] },
+            options?: MidiCommitOptions,
         ): MidiCommitToken | null => {
             const current = snapshotRef.current;
             if (!current || ops.length === 0) return null;
@@ -669,6 +684,8 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
                  * 编辑不碰事件表，沿用才是对的。
                  */
                 afterExpression: options?.afterExpression ?? readDisplayExpression(),
+                // 标签跟着这笔编辑走：冲突重基会重建 pending，那时调用参数已不在作用域。
+                step: options?.step,
             };
             setPendingEdit(edit);
             setBusy(true);
@@ -691,6 +708,8 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
                 const result = await paramsApi.editMidiTake(current.clipId, takeId || null, {
                     expectedHash: current.contentHash,
                     ops: edit.ops,
+                    // 撤销列表按它命名这一步（见后端 `history_op_for`）。
+                    step: deriveStep(edit.ops, edit.step),
                 });
                 // 【过期回包整体丢弃】撤销 / 重做 / 换绑定都会推进 writeSeq。
                 if (!writeSeqRef.current.isCurrent(token.writeSeq)) return false;
@@ -731,6 +750,8 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
                             ops: edit.ops,
                             keepKeys: edit.keepKeys,
                             baseHash: fresh.contentHash,
+                            // 重基之后仍然是同一步操作，标签必须跟着走。
+                            step: edit.step,
                         };
                         applySnapshot(fresh, { keepSelection: true });
                         setPendingEdit(retry);
@@ -936,9 +957,14 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
             ops: MidiEditOp[],
             keepKeys: ReadonlySet<MidiNoteHandle> | null | undefined,
             after: readonly MidiNote[],
+            options?: MidiCommitOptions,
         ): Promise<boolean> => {
             if (snapshotRef.current) {
-                const token = beginCommit(ops, keepKeys);
+                /*
+                 * 链上排到这一环时 take 已经就位 —— 走普通写路径。`options` 必须
+                 * 透传：草稿态下量化/力度这类显式种类会在这里第一次真正落库。
+                 */
+                const token = beginCommit(ops, keepKeys, options);
                 if (!token) return false;
                 return flushCommit(token);
             }
@@ -976,7 +1002,7 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
         async (
             ops: MidiEditOp[],
             keepKeys?: ReadonlySet<MidiNoteHandle> | null,
-            options?: { readonly afterExpression?: readonly MidiExpressionEvent[] },
+            options?: MidiCommitOptions,
         ) => {
             if (!isDraftTarget()) {
                 const token = beginCommit(ops, keepKeys, options);
@@ -998,7 +1024,9 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
              * 那条 CC 必须还在屏幕上。没有这一行，CC 点会先消失几百毫秒。
              */
             setHoldExpression(options?.afterExpression ?? readDisplayExpression());
-            const next = draftChainRef.current.then(() => draftWrite(ops, keepKeys, after));
+            const next = draftChainRef.current.then(() =>
+                draftWrite(ops, keepKeys, after, options),
+            );
             // 链上任何一环失败都不能卡死后续：吞掉拒绝，只让这一环返回 false。
             draftChainRef.current = next.catch(() => false);
             try {
