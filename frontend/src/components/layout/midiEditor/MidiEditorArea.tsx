@@ -497,11 +497,14 @@ export function MidiEditorArea({
                             readViewport={readViewport}
                             subscribePaint={subscribePaint}
                             onCenterPitch={viewportApi.centerOnPitch}
-                            onZoomPitchRange={viewportApi.zoomToPitchRange}
-                            onResetPitchView={() => {
-                                viewportApi.zoomToPitchRange(48, 72);
-                                viewportApi.centerOnPitch(60);
-                            }}
+                            /*
+                             * 右键菜单的成员来自**命令注册表**（第九个表面）。
+                             *
+                             * 【为什么不再传三个回调】那三个回调曾经与菜单项一一对应地
+                             * 内联在这里 —— 于是琴键菜单既没有键位、也不进快捷键参考、
+                             * 也不登记层（Esc 关不掉它，被清空的却是选区）。
+                             */
+                            keysMenu={roll.midiKeysMenu}
                             onWheel={(event) => viewportApi.handleSurfaceWheel("keys", event)}
                             readout={readout}
                             audition={roll.audition}

@@ -56,6 +56,7 @@ function readyInput(): MidiMenuInput {
         midiGrid: "1/16",
         laneValue: null,
         laneBend: false,
+        pointerPitch: null,
         pointer: { sec: 1, pitch: 60 },
         shortcuts: {},
         onCommand: () => undefined,
@@ -89,6 +90,8 @@ function flattenCommands(input: MidiMenuInput): string[] {
 const SURFACES: readonly MidiCommandSurface[] = [
     "noteMenu",
     "emptyMenu",
+    // 第九个表面：琴键列右键（它此前是手写的三项，不在注册表里）。
+    "keysMenu",
     "laneVelocityBar",
     "laneVelocityEmpty",
     "laneExprPoint",
@@ -147,7 +150,7 @@ describe("§10.3 门禁 2：有家", () => {
         expect(homeless, "这些命令没有任何入口，也没写理由").toEqual([]);
     });
 
-    it("表面名只有五个（拼错一个字母就是一条永远不会出现的命令）", () => {
+    it("表面名都在词表里（拼错一个字母就是一条永远不会出现的命令）", () => {
         for (const command of MIDI_EDIT_COMMANDS) {
             for (const surface of midiCommandSpec(command).surfaces) {
                 expect(SURFACES, command + " 的表面名不合法：" + surface).toContain(surface);

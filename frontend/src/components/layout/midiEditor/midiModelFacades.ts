@@ -240,6 +240,8 @@ export const MIDI_FACADE_FIELDS = {
         "inspectorOpen",
         "setInspectorOpen",
         "releaseVelocityRoundTrip",
+        // 琴键列右键菜单（第九个表面，成员来自注册表）。
+        "midiKeysMenu",
         "t",
         "tVars",
     ],

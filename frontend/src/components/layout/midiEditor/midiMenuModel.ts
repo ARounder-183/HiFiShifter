@@ -72,7 +72,19 @@ export type MidiMenuSurface = "note" | "empty";
  * 七处：卷帘两处 + 菜单栏一段 + 控制器行四处。**同一棵树、同一条带**（I16 / I19）。
  */
 export type MidiMenuTreeSurface =
-    MidiMenuSurface | "laneVelocityBar" | "laneVelocityEmpty" | "laneExprPoint" | "laneExprEmpty";
+    | MidiMenuSurface
+    /**
+     * 琴键列（第九个表面）。
+     *
+     * 【为什么它必须进这棵树】琴键列此前 `createPortal` 了一个手写的三项菜单：
+     * 自带文案、没有键位、不登记层。进树之后它的成员、顺序、文案、可用性全部由
+     * 注册表决定 —— 与其余八个表面**同一条路径**。
+     */
+    | "keys"
+    | "laneVelocityBar"
+    | "laneVelocityEmpty"
+    | "laneExprPoint"
+    | "laneExprEmpty";
 
 /**
  * 一个盒子值得被悬停的最低成员数。
@@ -107,6 +119,14 @@ export const MIDI_MENU_SHAPE = {
      * 【为什么下界是 4 而不是 2】旧实现里"力度行空白"只有两项（全选 / 删除），
      * 用户右键一根柱子旁边的空白，得到的是一张几乎什么都不做的菜单。
      */
+    /*
+     * 琴键列：**恰好三项**。
+     *
+     * 【为什么上下界相同】它不是"多一项也行"的菜单：缩放 / 居中 / 复位是"看这一带"
+     * 的三种落点，多一项就成了另一个表面的事。上下界相同也顺便钉住"没有把
+     * `fitPitchRange` 之类语义相近的命令混进来"。
+     */
+    keys: { min: 3, max: 3 },
     laneVelocityBar: { min: 5, max: 9 },
     laneVelocityEmpty: { min: 4, max: 7 },
     laneExprPoint: { min: 4, max: 7 },
@@ -171,6 +191,7 @@ export interface MidiMenuInput extends MidiCommandState {
 const SURFACE_ID: Readonly<Record<MidiMenuTreeSurface, MidiCommandSurface>> = {
     note: "noteMenu",
     empty: "emptyMenu",
+    keys: "keysMenu",
     laneVelocityBar: "laneVelocityBar",
     laneVelocityEmpty: "laneVelocityEmpty",
     laneExprPoint: "laneExprPoint",
@@ -322,6 +343,11 @@ const MENU_LAYOUT: Readonly<Record<MidiMenuTreeSurface, readonly MidiMenuSlot[]>
      * 自己那几个表面，分隔线由每条命令的 `separatorBefore` 决定，因此四张菜单
      * 长度不同、结构同构。
      */
+    /*
+     * 琴键列：三条命令**平铺**（它们没有盒子可归：三条同族但都过不了 4 的门槛，
+     * 而"缩放 ▸"这种一层盒子只会让右键多一次悬停）。
+     */
+    keys: [{ kind: "commands", group: "view" }],
     laneVelocityBar: [
         { kind: "submenu", submenu: "velocityValue" },
         { kind: "commands", group: "lane" },

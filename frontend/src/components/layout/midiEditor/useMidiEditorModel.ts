@@ -1221,6 +1221,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         laneMenuEntries,
         laneMenuRef,
         closeLaneMenu,
+        midiKeysMenu,
         openMenuAt,
     } = menuApi;
 
@@ -1934,6 +1935,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         setLaneMenu,
         laneMenuEntries,
         closeLaneMenu,
+        /** 琴键列右键菜单（第九个表面，成员来自注册表）。 */
+        midiKeysMenu,
         runCommand,
         // 对话框：一个联合（同一时刻至多一个）
         dialogs,

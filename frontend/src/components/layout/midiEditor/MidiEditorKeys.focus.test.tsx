@@ -121,6 +121,7 @@ async function mount(): Promise<HTMLCanvasElement> {
                     } as never
                 }
                 label="keys"
+                keysMenu={() => []}
                 t={(key: string) => key}
             />,
         );

@@ -73,6 +73,7 @@ function input(overrides: Partial<MidiMenuInput> = {}): MidiMenuInput {
         midiGrid: "1/16",
         laneValue: null,
         laneBend: false,
+        pointerPitch: null,
         pitchSource: false,
         pitchSourceOptions: null,
         selectionChannels: [0],
@@ -379,6 +380,39 @@ describe("按表面构建", () => {
         expect(find(menu, "newNoteHere")).toBeUndefined();
         expect(find(menu, "selectAll")).toBeDefined();
         expect(find(menu, "toggleGhosts")).toBeDefined();
+    });
+});
+
+/*
+ * 琴键菜单：**注册表的第九个表面**（I125）。
+ *
+ * 【它此前是什么】`MidiEditorKeys` 自己 `createPortal` 了一个三项
+ * `AppContextMenu`，三项各带一条 `midi_keys_*` 文案、各写一段内联回调。于是它
+ * 没有键位、不进快捷键参考、不进任何"命令覆盖"检查，**也不登记层** —— 选中音符
+ * 之后按 Esc，被清空的是选区，菜单还在屏幕上。
+ */
+describe("琴键菜单是注册表的表面", () => {
+    it("三项，全部是命令节点（不是手写清单）", () => {
+        const nodes = midiMenuTree("keys", input({ surface: "keys", pointerPitch: 64 }));
+        expect(nodes).toHaveLength(3);
+        for (const node of nodes) expect(node.kind).toBe("command");
+        expect(nodes.map((node) => (node.kind === "command" ? node.command : null))).toEqual([
+            "zoomPitchToPointer",
+            "centerPitchOnPointer",
+            "resetPitchView",
+        ]);
+    });
+
+    it("pointerPitch 为 null 时整张菜单为空（能力不可用 ⇒ 整项消失）", () => {
+        expect(midiMenuTree("keys", input({ surface: "keys", pointerPitch: null }))).toEqual([]);
+    });
+
+    it("琴键表面不掺音符命令（它没有对象可施加）", () => {
+        const keys = midiMenuTree("keys", input({ surface: "keys", pointerPitch: 64 }))
+            .map((node) => (node.kind === "command" ? node.command : ""))
+            .join(" ");
+        expect(keys).not.toContain("cut");
+        expect(keys).not.toContain("quantize");
     });
 });
 

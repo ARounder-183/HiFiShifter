@@ -13,6 +13,7 @@ import React from "react";
 import { deviceSpan } from "../../../utils/devicePixelRect";
 
 import type { MessageKey } from "../../../i18n/messages";
+import type { AppMenuItemSpec } from "../../../ui/Menu";
 
 import { AXIS_W } from "../pianoRoll/constants";
 import { buildKeyboardInstances } from "../pianoRoll/kernel/scene/keyboardInstances";
@@ -60,8 +61,7 @@ export function MidiEditorKeys({
     readViewport,
     subscribePaint,
     onCenterPitch,
-    onZoomPitchRange,
-    onResetPitchView,
+    keysMenu,
     onWheel,
     readout,
     audition,
@@ -76,10 +76,16 @@ export function MidiEditorKeys({
     subscribePaint: (listener: () => void) => () => void;
     /** 双击琴键：把该音高滚到视口中心。 */
     onCenterPitch?: (pitch: number) => void;
-    /** 右键菜单：把该音高附近（±6 半音）铺满视口。 */
-    onZoomPitchRange?: (lowPitch: number, highPitch: number) => void;
-    /** 右键菜单：复位音高视图（两个八度、以 C4 为中心）。 */
-    onResetPitchView?: () => void;
+    /**
+     * 右键菜单的条目（**按音高现造**，成员来自命令注册表）。
+     *
+     * 【为什么是必填】它曾经是本文件里手写的三项：自带 `midi_keys_*` 文案、各写一段
+     * 内联回调、没有键位、不登记层。于是它成了注册表之外的第九处入口 ——
+     * "面板里到底有几张菜单"再也没有一个地方数得清，而 Esc 关不掉它。
+     *
+     * 必填之后，"漏传"在编译期就报错，而不是让右键弹出一张空菜单。
+     */
+    keysMenu: (pitch: number, close: () => void) => AppMenuItemSpec[];
     /**
      * 滚轮：**必须接**。
      *
@@ -129,6 +135,8 @@ export function MidiEditorKeys({
     const colors = React.useMemo(() => resolvePianoRollColors(isDark), [isDark]);
     const editorColors = React.useMemo(() => resolveMidiEditorColors(isDark), [isDark]);
     const [menu, setMenu] = React.useState<{ x: number; y: number; pitch: number } | null>(null);
+    /** 收起菜单（菜单项选中后也走它 —— 注册表生成的 `onSelect` 只负责派发）。 */
+    const closeMenu = React.useCallback(() => setMenu(null), []);
 
     const paint = React.useCallback(
         (frame: CanvasFrame) => {
@@ -498,38 +506,17 @@ export function MidiEditorKeys({
                 aria-label={label}
             />
             {menu ? (
+                /*
+                 * 成员来自注册表（第九个表面）：文案、顺序、可用性全在
+                 * `midiCommandSpecs` 里。这里只剩"放在哪、关掉时做什么"。
+                 */
                 <MidiContextMenu
                     id="keysMenu"
                     x={menu.x}
                     y={menu.y}
                     ariaLabel={t("midi_keys_menu")}
-                    items={[
-                        {
-                            key: "zoom-pitch",
-                            label: t("midi_keys_zoom_to_pitch"),
-                            onSelect: () => {
-                                onZoomPitchRange?.(menu.pitch - 6, menu.pitch + 6);
-                                setMenu(null);
-                            },
-                        },
-                        {
-                            key: "center-pitch",
-                            label: t("midi_keys_center_pitch"),
-                            onSelect: () => {
-                                onCenterPitch?.(menu.pitch);
-                                setMenu(null);
-                            },
-                        },
-                        {
-                            key: "reset-pitch-view",
-                            label: t("midi_keys_reset_pitch_view"),
-                            onSelect: () => {
-                                onResetPitchView?.();
-                                setMenu(null);
-                            },
-                        },
-                    ]}
-                    onClose={() => setMenu(null)}
+                    items={keysMenu(menu.pitch, closeMenu)}
+                    onClose={closeMenu}
                 />
             ) : null}
         </>

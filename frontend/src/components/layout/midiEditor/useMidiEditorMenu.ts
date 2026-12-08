@@ -85,6 +85,18 @@ export interface MidiEditorMenuApi {
     readonly laneMenuEntries: AppMenuItemSpec[];
     readonly laneMenuRef: React.RefObject<MidiLaneMenuContext | null>;
     readonly closeLaneMenu: () => void;
+    /**
+     * 琴键列右键菜单的条目（第九个表面）。
+     *
+     * 【为什么是"按音高现造"而不是一份 state】琴键菜单的落点只有**一个数**（哪根键），
+     * 而它属于琴键组件自己的 UI 状态（与 `menu` / `laneMenu` 的"打开时刻"是同一类
+     * 东西）。把音高作为参数传进来，模型不必为它多存一个 state；而成员、顺序、
+     * 文案、可用性仍然全部来自注册表 —— 与其余八个表面**同一条路径**。
+     *
+     * 【为什么还要传 close】菜单项生成时自带 `onSelect`，选中即派发；"派发之后收起
+     * 菜单"是打开者的事（它才是持有开关的那一层）。`close` 由琴键组件给。
+     */
+    readonly midiKeysMenu: (pitch: number, close: () => void) => AppMenuItemSpec[];
     /** 打开音符菜单（右键点 / 触摸长按共用）。 */
     openMenuAt(clientX: number, clientY: number, point: { sec: number; pitch: number }): void;
 }
@@ -284,6 +296,11 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
             // 卷帘表面没有"命中的控制器值"；控制器行菜单自己覆盖这两项。
             laneValue: null,
             laneBend: false,
+            /*
+             * 卷帘 / 控制器行都没有"命中的琴键音高"：琴键菜单自己覆盖这一项
+             * （见 `keysMenuEntries`）。`null` 让三条琴键命令在别的表面上**整项消失**。
+             */
+            pointerPitch: null,
             t,
             tVars,
         };
@@ -373,6 +390,28 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
         [menuInput, runCommand],
     );
 
+    /**
+     * 琴键列右键菜单的条目：**同一棵树**的第九个表面。
+     *
+     * 【为什么 `pointer` 给 `{sec: 0, pitch}`】琴键列没有时间轴 —— 它的落点只有音高。
+     * 树里需要 `pointer` 只是因为 `MidiMenuInput` 是九个表面共用的一份输入；三条
+     * 琴键命令一条都不读 `sec`（它们只读 `pointerPitch` 与载荷）。
+     */
+    const midiKeysMenu = React.useCallback(
+        (pitch: number, close: () => void): AppMenuItemSpec[] =>
+            buildMidiMenu({
+                ...menuInput,
+                surface: "keys",
+                pointer: { sec: 0, pitch },
+                pointerPitch: pitch,
+                onCommand: (command, payload) => {
+                    runCommand(command, payload);
+                    close();
+                },
+            }),
+        [menuInput, runCommand],
+    );
+
     return {
         menu,
         setMenu,
@@ -384,6 +423,7 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
         laneMenuEntries,
         laneMenuRef,
         closeLaneMenu,
+        midiKeysMenu,
         openMenuAt,
     };
 }

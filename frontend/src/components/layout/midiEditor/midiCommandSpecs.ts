@@ -139,6 +139,14 @@ export type MidiSubmenuKind =
 export type MidiCommandSurface =
     | "noteMenu"
     | "emptyMenu"
+    /**
+     * 琴键列右键菜单。
+     *
+     * 【为什么它必须是一个表面】它此前是**手写**的三项：自带 `midi_keys_*` 文案、
+     * 各写一段内联回调、不登记层、没有键位、不进任何"命令覆盖"检查。于是它成了
+     * 注册表之外的第九处入口，而"面板里到底有几张菜单"再也没有一个地方数得清。
+     */
+    | "keysMenu"
     | "laneVelocityBar"
     | "laneVelocityEmpty"
     | "laneExprPoint"
@@ -236,6 +244,14 @@ export interface MidiCommandState {
      * 的常量 —— 那不是"设值"，是"破坏"。因此弯音行**没有**这个盒子。
      */
     readonly laneBend: boolean;
+    /**
+     * 琴键列右键**命中的那个音高**。
+     *
+     * 【为什么在状态里而不是菜单参数里】三条琴键命令的可用性由它决定（没有音高就
+     * 没有"缩放到这个音高"）。其他表面一律 `null`，此时三条命令**整项消失**
+     * （I8：能力不可用 ⇒ 整项消失，而不是灰着）。
+     */
+    readonly pointerPitch: number | null;
     readonly t: (key: MessageKey) => string;
 }
 
@@ -333,6 +349,9 @@ export type MidiEditCommand =
     | "zoomToSelection"
     | "zoomToFit"
     | "fitPitchRange"
+    | "zoomPitchToPointer"
+    | "centerPitchOnPointer"
+    | "resetPitchView"
     | "takeLengthToContent"
     | "takeLengthFromSelection"
     | "takeLengthToPlayhead"
@@ -979,6 +998,54 @@ export const MIDI_COMMANDS = {
         submenu: "view",
         disabled: (state) => state.noteCount === 0,
         run: (ctx) => fitPitchRange(ctx),
+    },
+    /*
+     * 琴键列的三条（第九个表面）。
+     *
+     * 【为什么它们不是 `fitPitchRange` 的别名】名字很像、语义不同：
+     * `fitPitchRange` 是"把**音符表**的音域铺满视口"（它读音符）；这三条是
+     * "把**指针下的那个音高**放到某个位置"（它读指针）。琴键列上没有音符表可读，
+     * 用户右键一根琴键要的是"看这一带"。
+     *
+     * 【为什么载荷是音高】命令在派发时才知道用户指的是哪一根键（见
+     * `MidiEditorKeys`）。把音高写进状态（`pointerPitch`）是为了**可见性**
+     * —— 没有命中音高时三项整项消失。
+     */
+    zoomPitchToPointer: {
+        group: "view",
+        labelKey: "midi_keys_zoom_to_pitch",
+        surfaces: ["keysMenu"],
+        visible: (state) => state.pointerPitch != null,
+        run: (ctx, payload) => {
+            if (typeof payload !== "number") return;
+            ctx.viewportRef.current.zoomToPitchRange(payload - 6, payload + 6);
+        },
+    },
+    centerPitchOnPointer: {
+        group: "view",
+        labelKey: "midi_keys_center_pitch",
+        surfaces: ["keysMenu"],
+        visible: (state) => state.pointerPitch != null,
+        run: (ctx, payload) => {
+            if (typeof payload !== "number") return;
+            ctx.viewportRef.current.centerOnPitch(payload);
+        },
+    },
+    resetPitchView: {
+        group: "view",
+        labelKey: "midi_keys_reset_pitch_view",
+        surfaces: ["keysMenu"],
+        visible: (state) => state.pointerPitch != null,
+        run: (ctx) => {
+            /*
+             * 复位 = 两个八度、以 C4 为中心。
+             *
+             * 【为什么先缩放再居中】顺序反了会得到"先居中到 C4、再缩放到两个八度"
+             * —— 而缩放会改 rowHeightPx，居中就落在一个刚被改掉的视口上。
+             */
+            ctx.viewportRef.current.zoomToPitchRange(48, 72);
+            ctx.viewportRef.current.centerOnPitch(60);
+        },
     },
     /*
      * 内容长度（take 的内容长度 / 循环周期）。
