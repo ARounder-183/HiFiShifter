@@ -18,9 +18,16 @@
  * | `G-LANE-READONLY-CURSOR` | 只读行又给出 `ns-resize` 的承诺 |
  * | `G-DELTA-ONE-IMPLEMENTATION` | 增量写法又长出第二份 |
  */
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+
+import { enUS } from "../../../i18n/en-US";
+import { messages } from "../../../i18n/messages";
+import { DEFAULT_MIDI_EDITOR_SETTINGS } from "../../../features/midiEditor/settings";
+import { MIDI_EDIT_COMMANDS, midiCommandSpec } from "./midiCommandSpecs";
+import { buildMidiMenu, type MidiMenuInput, type MidiMenuTreeSurface } from "./midiMenuModel";
+import { MIDI_OVERFLOW_CONTROL_KEYS } from "./midiOverflowMenu";
 
 const MIDI_DIR = join("src", "components", "layout", "midiEditor");
 const SHARED_DIR = join("src", "components", "layout", "shared");
@@ -414,5 +421,319 @@ describe("门禁：回声与行栈", () => {
         // 两个绘图区都要接 readOnly。
         expect(midi("MidiVelocityLane.tsx")).toContain("readOnly");
         expect(midi("MidiLaneRow.tsx")).toContain("laneReadonlyFor(spec)");
+    });
+});
+
+/* ═══════════════════════════════════════════════════════════════════════
+ * 门禁：表面 / 命令 / 行栈（本轮修复的那一组）
+ *
+ * 【为什么集中在一个 describe 里】它们防的是同一类事故：**同一个概念长出了
+ * 第二个真值**（第二张手写菜单、第二个对话框挂载点、第二份"这条命令在哪儿"
+ * 的清单）。每一条都对着一个用户报告过的现象，判据是**结构事实**
+ * （import / 调用 / 形状），不是"源码里提到过某个词"。
+ *
+ * 【每一条都自带扫描下界】正则失效时它会红，而不是静默变绿 —— 本仓库已经有过
+ * "永远不可能失败的门禁"（见 designSystemGates.test.ts 的自述）。
+ * ═══════════════════════════════════════════════════════════════════════ */
+
+const MIDI_DIR_FOR_GATES = join("src", "components", "layout", "midiEditor");
+const ACCEPTANCE_SPEC = join("tests", "acceptance", "midi-editor.spec.mjs");
+
+/** MIDI 目录里的产品源文件（测试与门禁自身不算）。 */
+function midiProductFiles(): string[] {
+    return readdirSync(MIDI_DIR_FOR_GATES)
+        .filter((name) => /\.(ts|tsx)$/.test(name) && !/\.test\./.test(name))
+        .sort();
+}
+
+/** 递归收集 `src/` 下全部 TS 源文件（不含测试）。 */
+function walkSources(dir: string, out: string[] = []): string[] {
+    for (const entry of readdirSync(dir)) {
+        const full = join(dir, entry);
+        if (statSync(full).isDirectory()) {
+            if (entry !== "node_modules") walkSources(full, out);
+        } else if (/\.tsx?$/.test(entry) && !/\.test\./.test(entry)) {
+            out.push(full);
+        }
+    }
+    return out;
+}
+
+/** 最乐观的菜单状态（所有能力都开、有选区、剪贴板非空、播放头在片段内）。 */
+function readyMenuInput(): MidiMenuInput {
+    return {
+        surface: "note",
+        canWrite: true,
+        caps: {
+            canWrite: true,
+            canCopyMidi: true,
+            canExportMidi: true,
+            canOpenHostEditor: true,
+            canChangePitchSource: true,
+            canMuteOthers: true,
+            canShowInfo: true,
+            canBakePitchSource: true,
+        },
+        selectionCount: 2,
+        noteCount: 8,
+        clipboardCount: 3,
+        playheadInClip: true,
+        selectionMixed: { pitch: false, channel: false, velocity: false, muted: false },
+        single: { pitch: 60, startSec: 1, lengthSec: 0.5, velocity: 100, channel: 0, muted: false },
+        common: { channel: 0, muted: false },
+        pitchSource: false,
+        pitchSourceOptions: null,
+        selectionChannels: [0],
+        view: { ghostNotes: true, showMidiLayer: true },
+        midiSnapEnabled: true,
+        midiGrid: "1/16",
+        laneValue: null,
+        laneBend: false,
+        /*
+         * 琴键菜单的三条命令在**没有命中音高**时整项消失（I8）。这里给一个音高，
+         * 否则 G-KEYS-SURFACE / G-COMMAND-DISPATCHED 会把"按设计消失"当成"没家"。
+         */
+        pointerPitch: 60,
+        pointer: { sec: 1, pitch: 60 },
+        shortcuts: {},
+        onCommand: () => undefined,
+        t: (key) => String(enUS[key] ?? key),
+        tVars: (key, vars) => String(enUS[key] ?? key) + JSON.stringify(vars),
+    };
+}
+
+/** 一棵菜单树里出现的全部命令名（含子项；值域子项不是命令，被词表过滤掉）。 */
+function treeCommands(surface: MidiMenuTreeSurface): string[] {
+    const items = buildMidiMenu({ ...readyMenuInput(), surface });
+    const out: string[] = [];
+    const known = new Set<string>(MIDI_EDIT_COMMANDS as readonly string[]);
+    const walk = (list: typeof items): void => {
+        for (const item of list) {
+            if (known.has(item.key)) out.push(item.key);
+            if (item.items) walk(item.items);
+        }
+    };
+    walk(items);
+    return out;
+}
+
+describe("门禁：Esc 只有一个出口且真的消费按键", () => {
+    it("G-ESC-CONSUMES：三条分支都走同一个 consume()，且它同时 preventDefault + stopPropagation", () => {
+        const code = midiCode("midiEscape.ts");
+        const consumeDef = between(code, "function consume(", "export function handleMidiEscape(");
+        expect(consumeDef).toContain("preventDefault()");
+        expect(consumeDef).toContain("stopPropagation()");
+        /*
+         * 全文件只有这一处 `preventDefault` / `stopPropagation`：多出来的那一处
+         * 就是"另一条分支自己拦了一下"，而它必然漏掉另一半。
+         */
+        expect(code.match(/preventDefault\(\)/g)?.length).toBe(1);
+        expect(code.match(/stopPropagation\(\)/g)?.length).toBe(1);
+        // 三条分支（手势 / 层栈 / 选区）都必须调它。
+        const handler = code.slice(code.indexOf("export function handleMidiEscape("));
+        expect(handler.match(/consume\(event\)/g)?.length).toBe(3);
+    });
+});
+
+describe("门禁：对话框唯一挂载点", () => {
+    it("G-ONE-DIALOG：<AppDialog / <AppConfirmDialog 只出现在挂载点与 *Dialog.tsx 里", () => {
+        const files = midiProductFiles();
+        // 扫描下界：MIDI 目录至少有 40 个产品文件，否则这条门禁没在扫东西。
+        expect(files.length).toBeGreaterThan(40);
+        const offenders: string[] = [];
+        let hits = 0;
+        for (const name of files) {
+            const code = midiCode(name);
+            const count =
+                (code.match(/<AppDialog/g)?.length ?? 0) +
+                (code.match(/<AppConfirmDialog/g)?.length ?? 0);
+            if (count === 0) continue;
+            hits += count;
+            // 复数形态（`MidiTransformDialogs.tsx`）同样是"对话框自己的文件"。
+            const allowed = name === "MidiDialogHost.tsx" || /Dialogs?\.tsx$/.test(name);
+            if (!allowed) offenders.push(name + " (" + count + ")");
+        }
+        expect(hits, "一个 <AppDialog 都没扫到：正则失效了").toBeGreaterThan(0);
+        expect(offenders, "对话框只能挂在 MidiDialogHost 或自己的 *Dialog.tsx 里").toEqual([]);
+    });
+});
+
+describe("门禁：命令有家、有派发", () => {
+    it("G-COMMAND-DISPATCHED：每条命令要么在某个表面的树里，要么写 excludedReason", () => {
+        const surfaces: readonly MidiMenuTreeSurface[] = [
+            "note",
+            "empty",
+            "keys",
+            "laneVelocityBar",
+            "laneVelocityEmpty",
+            "laneExprPoint",
+            "laneExprEmpty",
+        ];
+        const laidOut = new Set<string>();
+        for (const surface of surfaces)
+            for (const command of treeCommands(surface)) laidOut.add(command);
+        expect(laidOut.size, "一棵树都没摆出命令：判据失效了").toBeGreaterThan(20);
+        const orphans: string[] = [];
+        for (const command of MIDI_EDIT_COMMANDS) {
+            if (laidOut.has(command)) continue;
+            const spec = midiCommandSpec(command);
+            /*
+             * 工具条溢出菜单不是菜单树（它是控件白名单，见 midiOverflowMenu），
+             * 因此那两条命令只要声明了 toolbarOverflow 就算有家。
+             */
+            if (spec.surfaces.includes("toolbarOverflow")) continue;
+            if (spec.excludedReason && spec.excludedReason.trim().length > 0) continue;
+            orphans.push(command);
+        }
+        expect(orphans, "这些命令既没摆出来，也没写 excludedReason").toEqual([]);
+    });
+});
+
+describe("门禁：琴键菜单是注册表表面", () => {
+    it("G-KEYS-SURFACE：MidiEditorKeys 不含手写条目数组，菜单经注册表构建", () => {
+        const code = midiCode("MidiEditorKeys.tsx");
+        expect(code).not.toContain("items={[");
+        // 菜单项由外部（`useMidiEditorMenu` 的 `midiKeysMenu`）给。
+        expect(code).toContain("keysMenu");
+        expect(midiCode("useMidiEditorMenu.ts")).toContain('surface: "keys"');
+        // 注册表里必须真的有三条琴键命令（扫描下界）。
+        const declared = MIDI_EDIT_COMMANDS.filter((command) =>
+            midiCommandSpec(command).surfaces.includes("keysMenu"),
+        );
+        expect(declared.length).toBe(3);
+        // 三条都必须能在树里出现。
+        for (const command of declared) expect(treeCommands("keys")).toContain(command);
+    });
+});
+
+describe("门禁：两条行栈是同一等公民", () => {
+    it("G-LANE-KEYBOARD-BOTH：力度行与控制器行都有同一套键盘契约", () => {
+        for (const name of ["MidiVelocityLane.tsx", "MidiExpressionLane.tsx"]) {
+            const code = midiCode(name);
+            for (const attr of ['role="application"', "tabIndex", "aria-label", "onKeyDown"]) {
+                expect(code, name + " 缺少 " + attr).toContain(attr);
+            }
+            // 只读时不许占 Tab 序（"看不见的东西占了焦点"与"看得见却不能用"是两种缺陷）。
+            expect(code, name + " 的 tabIndex 没有按只读分流").toContain("readOnly ? -1 : 0");
+        }
+    });
+});
+
+describe("门禁：一个开关一个入口", () => {
+    it("G-SWITCH-ONE-ENTRY：齿轮菜单自己不写任何设置字段", () => {
+        const code = midiCode("MidiSettingsMenu.tsx");
+        expect(code).not.toContain("patchMidiSettings");
+        expect(code).not.toContain("setMidiEditorSettings");
+        // 菜单只发两条命令：打开设置 / 恢复默认（都经对话框联合）。
+        const items = code.match(/key: "/g)?.length ?? 0;
+        expect(items, "齿轮菜单的条目数变了：先确认它还是只开对话框的形态").toBe(2);
+        expect(code).toContain('"settings"');
+        expect(code).toContain('"reset"');
+        // 两项都必须是"打开对话框"，不是直接写字段。
+        expect(code.match(/openDialog\(/g)?.length).toBe(2);
+    });
+});
+
+describe("门禁：「⋯」只收控件", () => {
+    it("G-OVERFLOW-CONTROLS-ONLY：白名单与命令集合不相交", () => {
+        const keys = new Set<string>(MIDI_OVERFLOW_CONTROL_KEYS as readonly string[]);
+        expect(keys.size, "白名单是空的：判据失效了").toBeGreaterThan(8);
+        const overlap = MIDI_EDIT_COMMANDS.filter((command) => keys.has(command));
+        expect(overlap, "命令又被塞进「⋯」里了").toEqual([]);
+        // 工具条自己不许再手写溢出条目（那是上一版的写法）。
+        expect(midiCode("MidiEditorToolbar.tsx")).toContain("buildMidiOverflowMenu");
+    });
+});
+
+describe("门禁：空白双击真的新建一枚音符", () => {
+    it("G-EMPTY-DOUBLE-CLICK：空白分支调用 createNoteAtPoint，且带写入守卫", () => {
+        const code = midiCode("useMidiEditorCanvasHandlers.ts");
+        const handler = between(
+            code,
+            "const onCanvasDoubleClick = React.useCallback(",
+            "const onCanvasContextMenu",
+        );
+        expect(handler).toContain("createNoteAtPoint(");
+        // 命中音符的那一支是删除；空白那一支才是新建 —— 两者不许写反。
+        const blank = handler.slice(handler.indexOf("if (hit)"));
+        expect(blank).toContain("createNoteAtPoint(");
+        expect(blank).toContain("if (!canWrite) return;");
+        // 回调体不能是空的（"空操作回来"是这条门禁防的现象）。
+        expect(handler.replace(/\s/g, "").length).toBeGreaterThan(200);
+    });
+});
+
+describe("门禁：撤销步有名字", () => {
+    it("G-UNDO-LABEL：midi.rs 的 checkpoint 不再直接写 HistoryOp::EditMidi", () => {
+        const code = rust("midi.rs");
+        expect(code, "又有人把种类丢了").not.toContain("HistoryOp::EditMidi;");
+        expect(code).not.toContain("HistoryOp::EditMidi)");
+        /*
+         * 扫描下界：MIDI 编辑相关的 checkpoint 至少五处（本轮改的那五处）。
+         * 不写死 `toBe(5)` —— 这个文件里还有其它 MIDI 命令的 checkpoint，
+         * 把它们也算进来会让这条门禁在**无关的改动**上变红。
+         */
+        const checkpoints = code.match(/checkpoint_timeline\(/g)?.length ?? 0;
+        expect(checkpoints, "一处 checkpoint 都没扫到：正则失效了").toBeGreaterThanOrEqual(5);
+        expect(code).toContain("history_op_for(");
+    });
+
+    it("G-UNDO-LABEL：前端每次提交都带 step", () => {
+        expect(midiCode("useMidiTakeSession.ts")).toContain(
+            "step: deriveStep(edit.ops, edit.step)",
+        );
+    });
+});
+
+describe("门禁：设置字段名 = 消费者", () => {
+    it("G-SETTINGS-TRUTH：每个 MidiEditorSettings 字段都有产品代码在读", () => {
+        const fields = Object.keys(DEFAULT_MIDI_EDITOR_SETTINGS);
+        expect(fields.length, "字段表是空的：判据失效了").toBeGreaterThan(15);
+        const corpus = walkSources(join("src"))
+            .filter((path) => !path.endsWith(join("features", "midiEditor", "settings.ts")))
+            .map((path) => strip(read(path)))
+            .join("\n");
+        const dead = fields.filter((field) => !corpus.includes(field));
+        expect(dead, "这些设置字段没有任何产品代码消费者").toEqual([]);
+    });
+});
+
+describe("门禁：验收脚本自己不会骗人", () => {
+    it("G-ACCEPTANCE-GREEN：脚本以失败数决定退出码（红不会被吞掉）", () => {
+        const spec = read(ACCEPTANCE_SPEC);
+        expect(spec).toContain("process.exit(1)");
+        // 退出码必须由 failures 决定，而不是由"跑完了"决定。
+        expect(spec).toMatch(/if \(failures\.length > 0\) \{[\s\S]{0,400}process\.exit\(1\)/);
+        expect(spec, "失败清单必须真的被打印").toContain("项未通过");
+    });
+
+    it("G-ACCEPTANCE-NO-LITERAL：面板名从词典读，不在脚本里写死", () => {
+        const spec = read(ACCEPTANCE_SPEC);
+        const zh = messages["zh-CN"] as unknown as Record<string, string>;
+        expect(String(zh.panel_midi_editor ?? ""), "词典里没有 panel_midi_editor").not.toBe("");
+        /*
+         * 判据是**结构**而不是"整份文件不许出现这个词"：文件头的注释当然可以
+         * 提到「MIDI 编辑器」（它就是在讲这个面板）。要防的是**期望值**被写死。
+         */
+        expect(spec, "面板名必须从 zh-CN.ts 读").toContain("zh-CN.ts");
+        expect(spec, "B2 必须比对词典值").toContain('zhCN("panel_midi_editor")');
+        // 反面：不许把标签文本直接写进 check 的期望值里。
+        expect(spec).not.toMatch(/check\(\s*midiTabs\[0\]\s*===\s*"/);
+    });
+
+    it("G-ACCEPTANCE-NO-DEAD-SELECTOR：脚本里的每个 [data-hs-*] 都在产品代码里存在", () => {
+        const spec = read(ACCEPTANCE_SPEC);
+        const selectors = new Set<string>();
+        for (const match of spec.matchAll(/\[data-hs-[a-z0-9-]+/g))
+            selectors.add(match[0].slice(1));
+        expect(selectors.size, "一个选择器都没扫到：正则失效了").toBeGreaterThan(10);
+        const corpus = walkSources(join("src"))
+            .map((path) => read(path))
+            .join("\n");
+        const dead = [...selectors].filter((selector) => {
+            const attr = selector.replace(/^\[/, "").split("=")[0]!;
+            return !corpus.includes(attr);
+        });
+        expect(dead, "这些选择器在产品代码里不存在（改名之后静默跳过）").toEqual([]);
     });
 });
