@@ -2462,6 +2462,7 @@ export const zhCN = {
     midi_take_length_short_notice: "内容长度不能短于最后一个音符的末端",
     midi_take_length_handle_hint: "内容长度",
     midi_window_pass_start: "播放起点",
+    midi_ruler_unit: "标尺单位",
     midi_window_wrap: "循环点",
     midi_source_track_clip: "{track} / {clip}",
     midi_source_with_take: "{source}（{take}）",

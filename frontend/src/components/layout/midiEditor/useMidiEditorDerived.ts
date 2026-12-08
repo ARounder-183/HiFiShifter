@@ -52,7 +52,6 @@ import {
     formatCursorTime,
     formatDurationUnit,
     type TimeFormatContext,
-    type TimeUnit,
     type TimeUnitChoice,
 } from "../timeline/timeFormat";
 import type { TempoMap } from "../../../utils/tempoMap";
@@ -99,7 +98,12 @@ export interface MidiEditorDerivedArgs {
         readonly baseScale: ScaleLike | undefined;
     };
     readonly scaleHighlightMode: string;
-    readonly primaryTimeUnit: TimeUnit;
+    /**
+     * **卷帘自己的**标尺单位（来自 `midiSettings.rulerUnit`）。
+     *
+     * 【为什么不再读工程的 `primaryTimeUnit`】卷帘的网格是音乐时值；标尺若跟着
+     * 工程单位走（默认秒），同一根尺子上"格子是小节、刻度是秒"就是两个坐标系。
+     */
     readonly secondaryTimeUnit: TimeUnitChoice;
     /** 秒的后缀（已本地化，如 "秒" / "s"）。只有秒读数会用到它。 */
     readonly takeLengthUnitSuffix: string;
@@ -207,7 +211,6 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         midiSettings,
         notes,
         pending,
-        primaryTimeUnit,
         project,
         scaleHighlightMode,
         secondaryTimeUnit,
@@ -216,6 +219,14 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         tempoMap,
         timelineSnap,
     } = args;
+
+    /*
+     * 标尺单位是**卷帘自己的**设置（见 `MidiEditorSettings.rulerUnit`）。
+     *
+     * 它不是一个新概念：`timeContext`（BPM / 拍号 / Tempo Map）本来就是 take 自己的，
+     * 网格也是 take 自己的 —— 只有"刻度写秒还是写小节"曾经跟着工程走。
+     */
+    const primaryTimeUnit = midiSettings.rulerUnit;
 
     /*
      * 编辑器的**音乐时间**来自 take 自己，而不是工程。

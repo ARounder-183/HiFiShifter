@@ -2466,6 +2466,7 @@ export const zhTW = {
     midi_take_length_short_notice: "內容長度不能短於最後一個音符的末端",
     midi_take_length_handle_hint: "內容長度",
     midi_window_pass_start: "播放起點",
+    midi_ruler_unit: "標尺單位",
     midi_window_wrap: "循環點",
     midi_source_track_clip: "{track} / {clip}",
     midi_source_with_take: "{source}（{take}）",

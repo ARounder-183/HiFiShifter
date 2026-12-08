@@ -99,7 +99,13 @@ export function MidiEditorArea({
     const tempoMap = editorTempoMap;
     const tempoMapVisible = useAppSelector((state) => state.session.tempoMapVisible);
     const timelineSnap = useAppSelector((state) => state.session.timelineSnap);
-    const primaryUnit = useAppSelector((state) => state.session.primaryTimeUnit);
+    /*
+     * 标尺单位是**卷帘自己的**（`midiSettings.rulerUnit`，默认"小节.拍"）。
+     *
+     * 卷帘的网格是音乐时值；标尺若跟着工程的单位走（默认秒），同一根尺子上
+     * "格子是小节、刻度是秒"就是两个坐标系 —— 用户在这一格里画的是音符，不是秒数。
+     */
+    const primaryUnit = midiSettings.rulerUnit;
     const secondaryUnit = useAppSelector((state) => state.session.secondaryTimeUnit);
     const project = useAppSelector((state) => state.session.project);
 

@@ -2556,6 +2556,7 @@ export const enUS = {
     midi_take_length_short_notice: "The content length cannot end before the last note",
     midi_take_length_handle_hint: "Content length",
     midi_window_pass_start: "Playback start",
+    midi_ruler_unit: "Ruler unit",
     midi_window_wrap: "Loop point",
     midi_source_track_clip: "{track} / {clip}",
     midi_source_with_take: "{source} ({take})",

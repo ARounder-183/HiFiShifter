@@ -2563,6 +2563,7 @@ export const jaJP = {
     midi_take_length_short_notice: "内容の長さは最後のノートの末尾より短くできません",
     midi_take_length_handle_hint: "内容の長さ",
     midi_window_pass_start: "再生開始点",
+    midi_ruler_unit: "ルーラーの単位",
     midi_window_wrap: "ループ点",
     midi_source_track_clip: "{track} / {clip}",
     midi_source_with_take: "{source}（{take}）",

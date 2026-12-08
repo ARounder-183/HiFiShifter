@@ -261,7 +261,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         timelineSnap,
         project,
         scaleHighlightMode,
-        primaryTimeUnit,
         secondaryTimeUnit,
         keybindings,
         isDark,

@@ -2530,6 +2530,7 @@ export const koKR = {
     midi_take_length_short_notice: "내용 길이는 마지막 노트 끝보다 짧을 수 없습니다",
     midi_take_length_handle_hint: "내용 길이",
     midi_window_pass_start: "재생 시작점",
+    midi_ruler_unit: "눈금자 단위",
     midi_window_wrap: "루프 지점",
     midi_source_track_clip: "{track} / {clip}",
     midi_source_with_take: "{source} ({take})",

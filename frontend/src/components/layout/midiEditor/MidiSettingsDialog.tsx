@@ -19,7 +19,7 @@ import { MIDI_CHANNEL_ALL } from "../../../features/midiEditor/channels";
 import type { MidiChannelTheme } from "../../../features/midiEditor/channelIdentity";
 import type { MidiPreviewSettings } from "../../../features/midiEditor/types";
 import { MidiChannelMatrix } from "./MidiChannelMatrix";
-import { MIDI_GRID_SIZE_CHOICES } from "../../../features/midiEditor/settings";
+import { isTimeUnit, MIDI_GRID_SIZE_CHOICES } from "../../../features/midiEditor/settings";
 import {
     MIDI_NOTE_COLOR_MODES,
     normalizeNoteColorMode,
@@ -200,6 +200,28 @@ export function MidiSettingsDialog({
                             {tVars("midi_settings_snap_modifier", { key: snapModifierLabel })}
                         </p>
                     ) : null}
+                    {/*
+                     * 标尺单位：卷帘自己的一个设置（不是工程的 `primaryTimeUnit`）。
+                     *
+                     * 默认"小节.拍" —— 网格是音乐时值，刻度就该是音乐时值。
+                     */}
+                    <AppField label={t("midi_ruler_unit")}>
+                        <AppSelect
+                            value={settings.rulerUnit}
+                            ariaLabel={t("midi_ruler_unit")}
+                            onValueChange={(value) =>
+                                patchSettings({
+                                    rulerUnit: isTimeUnit(value) ? value : settings.rulerUnit,
+                                })
+                            }
+                            options={[
+                                { value: "barBeats", label: t("time_unit_bar_beats") },
+                                { value: "barDivisions", label: t("time_unit_bar_divisions") },
+                                { value: "seconds", label: t("time_unit_seconds") },
+                                { value: "clock", label: t("time_unit_clock") },
+                            ]}
+                        />
+                    </AppField>
                     <AppSwitchRow
                         label={t("midi_scale_snap")}
                         checked={settings.scaleSnap}

@@ -557,6 +557,12 @@ pub struct MidiEditorSettings {
     /// 吸附目标集合（形状同 `lanes`：`None` = 配置里没有）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snap_targets: Option<serde_json::Value>,
+    /// 标尺单位（`barBeats` / `barDivisions` / `seconds` / `clock`）。
+    ///
+    /// 【为什么 MIDI 有自己的一份】卷帘的网格是**音乐**时值（十六分音符、小节线），
+    /// 而工程的主单位默认是秒 —— 同一根标尺上"格子是小节、刻度是秒"就是两个坐标系。
+    #[serde(default = "default_midi_ruler_unit")]
+    pub ruler_unit: String,
     /// 前端新增、后端还没认识的字段：**原样保留**。
     ///
     /// 【为什么必须有】见类型注释。这一条是"下一次加字段不会再丢"的唯一保证。
@@ -574,6 +580,11 @@ fn default_midi_editor_velocity() -> u8 {
 
 fn default_midi_note_color_mode() -> String {
     "channel".to_string()
+}
+
+/// 卷帘标尺的默认单位：**小节.拍**（与网格同一个坐标系）。
+fn default_midi_ruler_unit() -> String {
+    "barBeats".to_string()
 }
 
 /// 16 位通道掩码的满值（"全部通道"）。
@@ -608,6 +619,7 @@ impl Default for MidiEditorSettings {
             visible_channels: default_channel_mask(),
             preview_follows_channel_filter: true,
             snap_targets: None,
+            ruler_unit: default_midi_ruler_unit(),
             extra: serde_json::Map::new(),
         }
     }
@@ -2333,13 +2345,14 @@ mod tests {
             "lastAudibleChannels": 5,
             "visibleChannels": 3,
             "previewFollowsChannelFilter": false,
-            "snapTargets": { "grid": true, "contentEnd": false, "playhead": true, "note": true }
+            "snapTargets": { "grid": true, "contentEnd": false, "playhead": true, "note": true },
+            "rulerUnit": "barBeats"
         });
         let settings: UiSettings =
             serde_json::from_value(serde_json::json!({ "midiEditor": payload.clone() }))
                 .expect("配置必须能读");
         let back = serde_json::to_value(&settings).expect("配置必须能写");
-        assert_eq!(back["midiEditor"], payload, "24 个字段必须一个不少地回来");
+        assert_eq!(back["midiEditor"], payload, "25 个字段必须一个不少地回来");
     }
 
     /// 前端**明天**加的字段也不能丢（`extra` 兜底）。

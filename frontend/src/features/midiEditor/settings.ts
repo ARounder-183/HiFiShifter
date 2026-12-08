@@ -24,7 +24,8 @@
  *   因此迁移不会改变既有用户的画音符结果。
  */
 
-import type { GridSize } from "../session/sessionTypes";
+import type { GridSize, TimeUnit } from "../session/sessionTypes";
+import { VALID_TIME_UNITS } from "../session/sessionSlice/settings";
 import { VALID_GRID_SIZES } from "../session/sessionSlice/settings";
 import { DEFAULT_MIDI_SNAP_TARGETS, type MidiSnapTargets } from "./snapTargets";
 import { normalizeNoteColorMode, type MidiNoteColorMode } from "./noteColor";
@@ -108,6 +109,17 @@ export interface MidiEditorSettings {
     laneVisible: boolean;
     /** 新音符是否吸附到当前音阶（±1 半音内才修正）。 */
     scaleSnap: boolean;
+    /**
+     * **卷帘标尺的单位**。
+     *
+     * 【为什么 MIDI 有自己的一份】卷帘的网格是**音乐**时值（十六分音符、小节线），
+     * 而工程的主单位默认是秒 —— 于是同一根标尺上"格子是小节、刻度是秒"，两个
+     * 坐标系并排。钢琴卷帘的标尺默认应当是 `小节.拍`：用户在这一格里画的是
+     * 音符，不是秒数。
+     *
+     * 【为什么不提供"跟随工程"】一个开关两个来源就是分叉；想用秒就选秒。
+     */
+    rulerUnit: TimeUnit;
     /**
      * 是否在宽音符右端写通道号。
      *
@@ -235,6 +247,7 @@ export const DEFAULT_MIDI_EDITOR_SETTINGS: MidiEditorSettings = {
     lanes: [...DEFAULT_MIDI_LANES],
     laneVisible: true,
     scaleSnap: false,
+    rulerUnit: "barBeats",
     showChannelBadge: true,
     highlightTakeDiff: false,
     noteColorMode: "channel",
@@ -268,6 +281,11 @@ export function midiSettingsDefaultsForReset(current: MidiEditorSettings): MidiE
 /** 合法的网格划分（与 session 同一份词表，避免两处枚举漂移）。 */
 export function isGridSize(value: unknown): value is GridSize {
     return typeof value === "string" && VALID_GRID_SIZES.has(value as GridSize);
+}
+
+/** 标尺单位：只接受工程认识的那四个（坏值退回上一次的值）。 */
+export function isTimeUnit(value: unknown): value is TimeUnit {
+    return typeof value === "string" && VALID_TIME_UNITS.has(value as TimeUnit);
 }
 
 /**
@@ -328,6 +346,7 @@ export function normalizeMidiEditorSettings(
         lanes: resolveLanes(input, base),
         laneVisible: bool(input.laneVisible, base.laneVisible),
         scaleSnap: bool(input.scaleSnap, base.scaleSnap),
+        rulerUnit: isTimeUnit(input.rulerUnit) ? input.rulerUnit : base.rulerUnit,
         showChannelBadge: bool(input.showChannelBadge, base.showChannelBadge),
         highlightTakeDiff: bool(input.highlightTakeDiff, base.highlightTakeDiff),
         noteColorMode: normalizeNoteColorMode(input.noteColorMode ?? base.noteColorMode),
