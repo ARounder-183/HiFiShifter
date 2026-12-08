@@ -188,7 +188,10 @@ export function planMoveNotes(args: {
      * 这里只吸主音符，整组沿用同一个位移 —— 和弦形状永远不变。
      */
     readonly snapPitch?: (pitch: number, sec?: number) => number;
+    /** 拖动中的方向约束（见 `midiGestureState.axisConstraint`）。 */
+    readonly axis?: "free" | "x" | "y";
 }): MidiDragPlan | null {
+    const axis = args.axis ?? "free";
     const indices = normalizeIndices(args.indices, args.base.length);
     if (indices.length === 0) return null;
     const primary = args.base[args.primaryIndex] ?? args.base[indices[0]!]!;
@@ -196,7 +199,11 @@ export function planMoveNotes(args: {
     const rowHeight =
         Number.isFinite(args.rowHeightPx) && args.rowHeightPx > 0 ? args.rowHeightPx : 1;
 
-    const rawSec = (Number.isFinite(args.dxPx) ? args.dxPx : 0) / pxPerSec;
+    /*
+     * 方向约束先于吸附（顺序是承重的）：先清零，再让网格去吸另一个轴。
+     * 反过来会让"仅竖直"的拖动被水平格点拉走一格。
+     */
+    const rawSec = axis === "y" ? 0 : (Number.isFinite(args.dxPx) ? args.dxPx : 0) / pxPerSec;
     const targetStart = primary.startSec + rawSec;
     const snapped = args.snapEnabled ? args.grid.snapSec(targetStart) : targetStart;
     let deltaSec = snapped - primary.startSec;
@@ -215,7 +222,7 @@ export function planMoveNotes(args: {
         deltaSec = MIDI_TIME_MAX_SEC - latest;
     }
 
-    const rawPitch = -(Number.isFinite(args.dyPx) ? args.dyPx : 0) / rowHeight;
+    const rawPitch = axis === "x" ? 0 : -(Number.isFinite(args.dyPx) ? args.dyPx : 0) / rowHeight;
     let deltaPitch = Math.round(rawPitch);
     /*
      * 音阶吸附：只修正**整组位移**（见 `snapPitch` 的说明）。

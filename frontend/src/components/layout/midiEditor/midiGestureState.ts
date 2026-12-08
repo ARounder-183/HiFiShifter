@@ -158,6 +158,13 @@ export interface MidiGestureBase {
     /** 最近一次指针的视口坐标（读数气泡用）。 */
     lastX: number;
     lastY: number;
+    /**
+     * 拖动中的**方向约束**（约束循环器写它）。
+     *
+     * `free` = 两轴都动；`x` = 只允许改时间；`y` = 只允许改音高。缺省按 `free`。
+     * 它必须**在吸附之前**生效：先吸附再清零会让竖直拖动被水平格点拉走。
+     */
+    axisConstraint?: "free" | "x" | "y";
 }
 
 /**

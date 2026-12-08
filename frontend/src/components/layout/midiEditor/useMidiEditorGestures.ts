@@ -69,7 +69,7 @@ export interface MidiEditorGesturesApi {
 /** 手势层入参 = 手势表的上下文 + 三个"只有状态机自己知道"的 ref。 */
 export interface MidiEditorGesturesArgs extends Omit<
     MidiGestureContext,
-    "applyCursor" | "marqueeCyclerRef"
+    "applyCursor" | "constraintCyclerRef"
 > {
     /**
      * 一次交互的瞬态收口（I13）。
@@ -124,7 +124,7 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
     // ── 边缘自动滚屏 ────────────────────────────────────────────────
     const edgeDriverRef = React.useRef<EdgeScrollDriver | null>(null);
     const lastPointerEventRef = React.useRef<PointerEvent | null>(null);
-    const marqueeCyclerRef = React.useRef<(() => void) | null>(null);
+    const constraintCyclerRef = React.useRef<(() => void) | null>(null);
 
     /**
      * 手势表看到的上下文。
@@ -151,7 +151,7 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
         t,
         viewportRef,
         keybindings: args.keybindings,
-        marqueeCyclerRef,
+        constraintCyclerRef,
     };
     /*
      * 上下文进 ref：`finishGesture` / `handleGestureMove` 因此可以拥有**恒定身份**
@@ -180,8 +180,8 @@ export function useMidiEditorGestures(args: MidiEditorGesturesArgs): MidiEditorG
             // 边缘滚屏必须在这里停，否则"松手后视图还在滑"。
             edgeDriverRef.current?.stop();
             edgeDriverRef.current = null;
-            marqueeCyclerRef.current?.();
-            marqueeCyclerRef.current = null;
+            constraintCyclerRef.current?.();
+            constraintCyclerRef.current = null;
             consumeOnceModifiers();
 
             // (1) 业务收尾：提交 / 回滚。取消不提交（用户看不到窗口时不该发生编辑）。

@@ -466,7 +466,11 @@ export function useKeybindings(handler: KeybindingActionHandler): void {
              * 框选模式切换期间：这个键由框选自己的监听器消费，全局只放行、
              * 不派发（与 `data-piano-roll-param-drag-active` 同一条）。
              */
-            if (document.body.hasAttribute("data-hs-marquee-mode-active")) {
+            /*
+             * 约束循环器（框选模式 / 音符拖动方向）生效期间：那把键由它自己的监听器
+             * 消费，全局只放行、不派发。两个消费者共用一个标记（见 constraintCycler）。
+             */
+            if (document.body.hasAttribute("data-hs-constraint-cycler-active")) {
                 const cycleBindings = keybindingsRef.current["selection.cycleMarqueeMode"];
                 const fineAdjustKb = firstBinding(
                     keybindingsRef.current["modifier.paramFineAdjust"],

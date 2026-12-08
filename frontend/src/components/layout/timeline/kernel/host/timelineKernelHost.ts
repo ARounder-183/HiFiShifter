@@ -128,8 +128,12 @@ import {
     rowBandIntersects,
     timeBandIntersects,
 } from "../../../../../features/selection/marqueeHit";
-import { marqueeModeGlyph, type MarqueeMode } from "../../../../../features/selection/marqueeMode";
-import { installMarqueeModeCycler } from "../../../../../features/selection/marqueeModeCycler";
+import {
+    MARQUEE_MODE_ORDER,
+    marqueeModeGlyph,
+    type MarqueeMode,
+} from "../../../../../features/selection/marqueeMode";
+import { installConstraintCycler } from "../../../../../features/selection/constraintCycler";
 import { beginMiddlePan } from "../../../shared/middlePan";
 // （拖拽起手的选区收敛判定在面板侧，见 `interaction/primeSelection`：它需要
 // "选区来源"这一 Redux 事实，宿主不持有。）
@@ -3913,7 +3917,8 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
             // 只挂在轨道区容器上，若松手发生在兄弟表面（标尺 / 轨道头），
             // 容器收不到那次 contextmenu，那时由全局守卫兜底。
             armRightDragContextMenuGuard();
-            marqueeModeDispose = installMarqueeModeCycler({
+            marqueeModeDispose = installConstraintCycler<MarqueeMode>({
+                modes: MARQUEE_MODE_ORDER,
                 cycleKeybinding: data().keybindings.cycleMarqueeMode,
                 fineAdjust: null,
                 getMode: () => (gesture.kind === "box-select" ? gesture.mode : "normal"),

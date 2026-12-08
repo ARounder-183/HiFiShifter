@@ -2737,6 +2737,8 @@ export const koKR = {
     midi_lane_clear_controller: "이 레인 비우기",
     midi_editor_menu: "MIDI 노트 편집기 메뉴",
     midi_readout_length: "길이",
+    midi_readout_axis_x: "가로만",
+    midi_readout_axis_y: "세로만",
     midi_readout_cc_at: "CC {n} · {time} · {value}",
     midi_readout_pitch_bend_at: "피치 벤드 · {time} · {value}",
     midi_lane_tooltip: "컨트롤러 행: {lane}",

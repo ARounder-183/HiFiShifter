@@ -2670,6 +2670,8 @@ export const zhTW = {
     midi_lane_clear_controller: "清空這條控制器",
     midi_editor_menu: "MIDI 音符編輯器選單",
     midi_readout_length: "時長",
+    midi_readout_axis_x: "僅水平",
+    midi_readout_axis_y: "僅豎直",
     midi_readout_cc_at: "CC {n} · {time} · {value}",
     midi_readout_pitch_bend_at: "彎音 · {time} · {value}",
     midi_lane_tooltip: "控制器行：{lane}",

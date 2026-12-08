@@ -25,17 +25,26 @@ export function showNoteMoveReadout(
     event: globalThis.PointerEvent,
     note: MidiNote | undefined,
     deltaPitch: number,
+    axis: "free" | "x" | "y" = "free",
 ): void {
     if (!note) return;
     const label = midiToLabel(Math.round(note.note));
-    ctx.readout.showPointer(event, [
+    const lines = [
         deltaPitch === 0
             ? label
             : ctx.tVars("midi_note_move_delta", {
                   pitch: label,
                   delta: (deltaPitch > 0 ? "+" : "") + String(deltaPitch),
               }),
-    ]);
+    ];
+    /*
+     * 约束是**当前生效的那一条规则**，不属于"这一枚音符是什么"：因此它是读数气泡的
+     * 第二行，而不是标题的一部分。`free` 时不显示 —— 没有约束就是默认行为，写出来
+     * 只会让每一帧都多一行噪音。
+     */
+    if (axis === "x") lines.push(ctx.t("midi_readout_axis_x"));
+    if (axis === "y") lines.push(ctx.t("midi_readout_axis_y"));
+    ctx.readout.showPointer(event, lines);
 }
 
 /**

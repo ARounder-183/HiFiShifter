@@ -2666,6 +2666,8 @@ export const zhCN = {
     midi_lane_clear_controller: "清空这条控制器",
     midi_editor_menu: "MIDI 音符编辑器菜单",
     midi_readout_length: "时长",
+    midi_readout_axis_x: "仅水平",
+    midi_readout_axis_y: "仅竖直",
     midi_readout_cc_at: "CC {n} · {time} · {value}",
     midi_readout_pitch_bend_at: "弯音 · {time} · {value}",
     midi_lane_tooltip: "控制器行：{lane}",

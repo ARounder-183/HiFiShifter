@@ -2764,6 +2764,8 @@ export const enUS = {
     midi_lane_clear_controller: "Clear this lane",
     midi_editor_menu: "MIDI note editor menu",
     midi_readout_length: "Length",
+    midi_readout_axis_x: "Horizontal only",
+    midi_readout_axis_y: "Vertical only",
     midi_readout_cc_at: "CC {n} · {time} · {value}",
     midi_readout_pitch_bend_at: "Bend · {time} · {value}",
     midi_lane_tooltip: "Controller row: {lane}",

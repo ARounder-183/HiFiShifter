@@ -52,6 +52,53 @@ const CHORD: readonly MidiNote[] = [
     note({ startSec: 0.09, endSec: 0.59, note: 67 }),
 ];
 
+/*
+ * 方向约束（约束循环器写的 `axisConstraint`）。
+ *
+ * 顺序是承重的：**先清零再吸附**。反过来会让"仅竖直"的拖动被水平格点拉走一格 ——
+ * 那是用户按了约束键之后最容易察觉的"没生效"。
+ */
+describe("拖动方向约束", () => {
+    const grid = createMidiMusicalGrid({
+        tempoMap: null as unknown as TempoMap,
+        bpm: 120,
+        beatsPerBar: 4,
+        grid: "1/16",
+        swingPercent: 0,
+    });
+    const args = {
+        base: [note({ startSec: 1, endSec: 2, note: 60 })],
+        indices: [0],
+        primaryIndex: 0,
+        dxPx: 40,
+        dyPx: 36,
+        pxPerSec: 100,
+        rowHeightPx: 12,
+        grid,
+        snapEnabled: true,
+    };
+
+    it("仅水平：dy 被吃掉，音高不动", () => {
+        const plan = planMoveNotes({ ...args, axis: "x" });
+        expect(plan).not.toBeNull();
+        expect(plan!.notes[0]!.startSec).toBeGreaterThan(1);
+        expect(plan!.notes[0]!.note).toBe(60);
+    });
+
+    it("仅竖直：dx 被吃掉，起点不动", () => {
+        const plan = planMoveNotes({ ...args, axis: "y" });
+        expect(plan).not.toBeNull();
+        expect(plan!.notes[0]!.startSec).toBe(1);
+        expect(plan!.notes[0]!.note).not.toBe(60);
+    });
+
+    it("自由：两轴都动", () => {
+        const plan = planMoveNotes({ ...args, axis: "free" });
+        expect(plan!.notes[0]!.startSec).toBeGreaterThan(1);
+        expect(plan!.notes[0]!.note).not.toBe(60);
+    });
+});
+
 describe("选区下标工具", () => {
     /*
      * 【身份键去哪了】`noteId` / `noteKey` / `indicesToSelection` / `selectionToIndices`

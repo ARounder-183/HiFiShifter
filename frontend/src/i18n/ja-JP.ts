@@ -2772,6 +2772,8 @@ export const jaJP = {
     midi_lane_clear_controller: "このレーンをクリア",
     midi_editor_menu: "MIDI ノートエディターのメニュー",
     midi_readout_length: "長さ",
+    midi_readout_axis_x: "水平方向のみ",
+    midi_readout_axis_y: "垂直方向のみ",
     midi_readout_cc_at: "CC {n} · {time} · {value}",
     midi_readout_pitch_bend_at: "ピッチベンド · {time} · {value}",
     midi_lane_tooltip: "コントローラ行：{lane}",

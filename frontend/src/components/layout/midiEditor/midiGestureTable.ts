@@ -33,7 +33,7 @@ import type { MidiCursor } from "./midiCursor";
 import { liveEndLatch, type MidiSnapGuide, type MidiSnapLatch } from "./midiSnapLatch";
 import { addErasedIndex, planDrawNote, planMoveNotes, planResizeNotes } from "./midiEditorState";
 import { edgeBandForInput, hitNote } from "./midiHitTest";
-import { type MidiNoteHandle } from "./midiNoteIdentity";
+import { handleAt, type MidiNoteHandle } from "./midiNoteIdentity";
 import { planMidiGestureRelease } from "./midiGesturePlanner";
 import {
     type MidiContentPoint,
@@ -45,7 +45,9 @@ import {
 import { pitchAtY, xToSec, type MidiViewport } from "./midiViewport";
 import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 import { withMidiSnapTargets } from "../../../features/midiEditor/snapTargets";
-import { installMarqueeModeCycler } from "../../../features/selection/marqueeModeCycler";
+import { installConstraintCycler } from "../../../features/selection/constraintCycler";
+import { MARQUEE_MODE_ORDER, type MarqueeMode } from "../../../features/selection/marqueeMode";
+import { shouldCollapseSelectionOnDrag } from "./midiSelection";
 import {
     showNoteMoveReadout,
     commitDraft,
@@ -170,7 +172,7 @@ export interface MidiGestureContext {
     /** 键位表：框选模式的快捷键入口要用它。 */
     readonly keybindings: Readonly<Record<string, readonly Keybinding[]>>;
     /** 框选模式的安装/卸载句柄（收口统一 dispose）。 */
-    readonly marqueeCyclerRef: React.RefObject<(() => void) | null>;
+    readonly constraintCyclerRef: React.RefObject<(() => void) | null>;
 }
 
 /** 一条手势的三个入口。 */
@@ -259,6 +261,7 @@ function moveLike(
             grid: snapGridFor(gesture, ctx),
             snapEnabled: ctx.snapEnabled && !noSnap,
             snapPitch: ctx.snapPitchRef.current,
+            axis: gesture.axisConstraint ?? "free",
         });
         if (!plan) return;
         ctx.draftRef.current = plan.notes;
@@ -266,7 +269,13 @@ function moveLike(
             startSec: null,
             endSec: plan.notes[gesture.primaryIndex]?.startSec ?? null,
         };
-        showNoteMoveReadout(ctx, event, plan.notes[gesture.primaryIndex], plan.deltaPitch);
+        showNoteMoveReadout(
+            ctx,
+            event,
+            plan.notes[gesture.primaryIndex],
+            plan.deltaPitch,
+            gesture.axisConstraint ?? "free",
+        );
         ctx.auditionDragNote(plan.notes[gesture.primaryIndex] ?? null);
         ctx.repaint();
         return;
@@ -393,6 +402,56 @@ function eraseMove(
     ctx.repaint();
 }
 
+/**
+ * 音符拖动的**方向约束**（与框选同一台循环器）。
+ *
+ * 【为什么按 `selection.cycleMarqueeMode`】框选与音符拖动共享同一个"约束"概念，
+ * 也就共享同一把键 —— 用户学一次。区别只在词表（框选 `normal/horizontal/vertical`，
+ * 拖动 `free/x/y`）与被约束的对象。
+ */
+function beginNoteDrag(
+    gesture: MidiGestureBase & {
+        readonly kind: "move" | "copy-move";
+        readonly indices: readonly number[];
+        readonly primaryIndex: number;
+    },
+    ctx: MidiGestureContext,
+): void {
+    /*
+     * 多选收不收由 `shouldCollapseSelectionOnDrag` 判 —— 复制拖动必须保留整组，
+     * 移动拖动收成主音符。`collapseSelectionOnDrag` 的入参类型只接受三种拉伸手势，
+     * 而这里的判据是同一份：按同样的三个事实（选区大小 / 是否故意多选 / 锚点是否在
+     * 选区里）问一次。
+     */
+    if (
+        gesture.kind === "move" &&
+        shouldCollapseSelectionOnDrag({
+            selectionSize: gesture.indices.length,
+            intentional: ctx.selectionIntentionalRef.current,
+            anchorInSelection:
+                handleAt(gesture.base, gesture.primaryIndex) != null &&
+                ctx.selectionRef.current.has(handleAt(gesture.base, gesture.primaryIndex)!),
+            copyModifier: false,
+        })
+    ) {
+        ctx.selectAgainst(gesture.base, [gesture.primaryIndex], false);
+    }
+    ctx.constraintCyclerRef.current?.();
+    const cycleBindings = ctx.keybindings["selection.cycleMarqueeMode"];
+    ctx.constraintCyclerRef.current = installConstraintCycler<"free" | "x" | "y">({
+        modes: ["free", "x", "y"],
+        cycleKeybinding: firstBinding(cycleBindings),
+        fineAdjust: ctx.kbFineAdjust,
+        getMode: () => gesture.axisConstraint ?? "free",
+        setMode: (mode) => {
+            gesture.axisConstraint = mode;
+        },
+        onChanged: () => {
+            ctx.repaint();
+        },
+    });
+}
+
 /** 框选（含右键拖动）：手势期间**不碰 React**，只更新预览 ref 并请求一帧。 */
 function marqueeMove(gesture: MidiGesture, ctx: MidiGestureContext, point: MidiContentPoint): void {
     ctx.updateMarqueePreview(gesture, point);
@@ -407,8 +466,9 @@ function marqueeMove(gesture: MidiGesture, ctx: MidiGestureContext, point: MidiC
 function beginRightDrag(gesture: MidiGesture, ctx: MidiGestureContext): void {
     ctx.applyCursor("crosshair", gesture.captureTarget);
     if (gesture.kind !== "menu") return;
-    ctx.marqueeCyclerRef.current?.();
-    ctx.marqueeCyclerRef.current = installMarqueeModeCycler({
+    ctx.constraintCyclerRef.current?.();
+    ctx.constraintCyclerRef.current = installConstraintCycler<MarqueeMode>({
+        modes: MARQUEE_MODE_ORDER,
         cycleKeybinding: firstBinding(ctx.keybindings["selection.cycleMarqueeMode"]),
         fineAdjust: ctx.kbFineAdjust,
         getMode: () => (gesture.kind === "menu" ? gesture.marqueeMode : "normal"),
@@ -491,7 +551,7 @@ export const MIDI_GESTURE_TABLE = {
         },
     },
     move: {
-        onDragStart: (gesture, ctx) => collapseSelectionOnDrag(gesture, ctx),
+        onDragStart: (gesture, ctx) => beginNoteDrag(gesture, ctx),
         onMove: (gesture, ctx, _point, event) => moveLike(gesture, ctx, "move", event),
         onRelease: (gesture, ctx) => {
             if (!gesture.dragging) {
@@ -524,6 +584,7 @@ export const MIDI_GESTURE_TABLE = {
         },
     },
     "copy-move": {
+        onDragStart: (gesture, ctx) => beginNoteDrag(gesture, ctx),
         onMove: (gesture, ctx, _point, event) => copyMove(gesture, ctx, event),
         onRelease: (gesture, ctx) => {
             if (!gesture.dragging) {

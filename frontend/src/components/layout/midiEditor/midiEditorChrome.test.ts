@@ -3401,8 +3401,9 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
     });
 
     it("G-MARQUEE-LIVE-POINTER：模式切换按当前指针重算", () => {
+        // 框选与音符拖动共用**一台**约束循环器（见 `constraintCycler`）。
         const cycler = stripSourceComments(
-            source(join("features", "selection", "marqueeModeCycler.ts")),
+            source(join("features", "selection", "constraintCycler.ts")),
         );
         // 左键在右键拖拽中只以 pointermove 的 buttons 跃迁到达。
         expect(cycler).toContain('addEventListener("pointermove"');
@@ -3440,8 +3441,8 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
             stripSourceComments(source(join("features", "selection", "marqueeMode.ts"))),
         ).toContain("export function nextMarqueeMode");
         expect(
-            stripSourceComments(source(join("features", "selection", "marqueeModeCycler.ts"))),
-        ).toContain("installMarqueeModeCycler");
+            stripSourceComments(source(join("features", "selection", "constraintCycler.ts"))),
+        ).toContain("installConstraintCycler");
         expect(midiSource("midiGestureState.ts")).toContain("marqueeMode: MarqueeMode");
     });
 
