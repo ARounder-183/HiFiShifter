@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
     lapAtProject,
     projectToSource,
+    projectToSourceInClip,
     resolveClipConsumption,
     resolveClipConsumptionFromClip,
     resolveDraftConsumption,
@@ -124,8 +125,8 @@ describe("速率与锚点与引擎逐字一致", () => {
     });
 });
 
-describe("往返恒等（I202）", () => {
-    it("点源域 6 s 的工程落点映射回来仍然是 6 s（放置只有 4 s）", () => {
+describe("交互层：窗口之内有位置，窗口之外没有（I300）", () => {
+    it("非 Loop：源 6 s 在放置 4 s 的片段之外 ⇒ 没有落点", () => {
         const c = resolveClipConsumption({
             startSec: 20,
             lengthSec: 4,
@@ -137,11 +138,18 @@ describe("往返恒等（I202）", () => {
             loopPeriodSec: null,
             contentLengthSec: 12,
         });
-        const target = seekTargetForSource(c, 6, 20); // 播放头在 20 s（片段起点）
-        expect(target).toBeCloseTo(26, 9); // 不钳到片段末端 24
-        expect(projectToSource(c, target)!.sourceSec).toBeCloseTo(6, 9);
-        // 落点在片段的**放置范围之外** —— 那是事实，不是缺陷。
-        expect(projectToSource(c, target)!.inClip).toBe(false);
+        /*
+         * 旧实现把"点 6 秒"线性外延成工程 26 秒 —— 一个不在片段放置范围里、
+         * 因而没有这条 take 的声音的位置。正确的答案是"那里没有位置"。
+         */
+        expect(seekTargetForSource(c, 6, 20)).toBeNull();
+        // 总层仍然算得出外延值：鬼影与循环绘制需要它，交互层只是不接受它。
+        expect(projectToSource(c, 26)!.sourceSec).toBeCloseTo(6, 9);
+        expect(projectToSource(c, 26)!.inClip).toBe(false);
+        expect(projectToSourceInClip(c, 26)).toBeNull();
+        // 窗口之内两端都可达。
+        expect(seekTargetForSource(c, 0, 20)).toBeCloseTo(20, 9);
+        expect(seekTargetForSource(c, 4, 20)).toBeCloseTo(24, 9);
     });
 
     it("Loop 里点第 2 圈的内容，落点留在第 2 圈", () => {
@@ -153,13 +161,30 @@ describe("往返恒等（I202）", () => {
         expect(projectToSource(c, 16)!.lap).toBe(1);
     });
 
+    it("Loop 上窗口之外的源秒不折回窗口内", () => {
+        // 放置 18 秒、周期 4 秒、take 8 秒：4.5 圈。
+        const c = resolveClipConsumption({
+            ...base,
+            lengthSec: 18,
+            loopPeriodSec: 4,
+            contentLengthSec: 8,
+        });
+        // 源 6 / 10 秒不在 0..4 的周期里。旧实现把 6 折到 2、把 10 折到 2。
+        expect(seekTargetForSource(c, 6, 12)).toBeNull();
+        expect(seekTargetForSource(c, 10, 12)).toBeNull();
+        // 窗口之内照常。
+        expect(seekTargetForSource(c, 3.9, 12)).toBeCloseTo(13.9, 9);
+        // 总层的取模仍然存在（循环绘制要用），只是不再冒充"位置"。
+        expect(sourceToProject(c, 6, 0).projectSec).toBeCloseTo(12, 9);
+    });
+
     it("播放头不在片段里时落第 1 圈", () => {
         const c = resolveClipConsumption({ ...base, contentLengthSec: 2 });
         expect(seekTargetForSource(c, 1, 0)).toBeCloseTo(11, 9);
         expect(lapAtProject(c, 0)).toBe(0);
     });
 
-    it("倒放片段上点源域更早的位置：工程更晚（两端是反的）", () => {
+    it("倒放片段：窗口两端仍然是窗口两端", () => {
         const c = resolveClipConsumption({
             startSec: 20,
             lengthSec: 4,
@@ -174,20 +199,30 @@ describe("往返恒等（I202）", () => {
         // 倒放消费 [8, 12)：源 12 s 在**工程起点**，源 8 s 在**工程末端**。
         expect(seekTargetForSource(c, 12, 20)).toBeCloseTo(20, 9);
         expect(seekTargetForSource(c, 8, 20)).toBeCloseTo(24, 9);
-        // 点 6 s（窗口之前）⇒ 工程 26（倒放的线性外延就是往工程后方走）。
-        expect(seekTargetForSource(c, 6, 20)).toBeCloseTo(26, 9);
+        // 源 6 s 在窗口之前 —— 倒放的线性外延会往工程后方走，但那里没有位置。
+        expect(seekTargetForSource(c, 6, 20)).toBeNull();
     });
 
-    /*
-     * 【往返恒等只在"一遍取用跨度之内"成立】Loop 片段把同一段内容铺成 N 圈，
-     * 于是跨度之外的源位置（例如 2 秒周期的 take 上点 3 秒）没有唯一原像：
-     * mod 之后它就是 1 秒。那不是缺陷，是回绕的定义 —— 但它必须写清楚，
-     * 否则"往返恒等"会被误当成全域定律，而对应的门禁会在越界点上假红。
-     */
-    it("Loop 上跨度之外的源位置没有唯一原像（回绕的定义）", () => {
+    it("片段末端映射到最后一圈的末端，不是绕回起点", () => {
+        // 放置 18 秒、周期 4 秒 ⇒ 4.5 圈；末端 18 秒的源位置是 2 秒。
+        const c = resolveClipConsumption({
+            ...base,
+            lengthSec: 18,
+            loopPeriodSec: 4,
+            contentLengthSec: 8,
+        });
+        const atEnd = projectToSource(c, 28)!;
+        expect(atEnd.sourceSec).toBeCloseTo(2, 9);
+        expect(atEnd.lap).toBe(4); // 0 基第 4 圈 = 第 5 圈（最后一圈）
+        expect(atEnd.inClip).toBe(true);
+    });
+
+    it("圈号在末端钳到 laps − 1（不出现不存在的圈）", () => {
         const c = resolveClipConsumption({ ...base, contentLengthSec: 2 });
-        expect(sourceToProject(c, 3, 0).projectSec).toBeCloseTo(11, 9);
-        expect(sourceToProject(c, 1, 0).projectSec).toBeCloseTo(11, 9);
+        expect(c.laps).toBe(4);
+        expect(lapAtProject(c, 18)).toBe(3);
+        // 片段之外也不会跑出圈数上界。
+        expect(lapAtProject(c, 40)).toBe(3);
     });
 });
 

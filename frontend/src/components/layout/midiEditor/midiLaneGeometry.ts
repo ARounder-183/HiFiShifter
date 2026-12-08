@@ -1,3 +1,4 @@
+import { clampNoteVelocity } from "../../../features/midiEditor/clamps";
 /**
  * 控制器行的**值 ↔ y** 几何（绘制 / 命中 / 手势三处共用）。
  *
@@ -37,7 +38,7 @@ export function laneUsableHeight(heightPx: number): number {
 /** 力度值（0..127）→ y。 */
 export function velocityValueToY(value: number, heightPx: number): number {
     const usable = laneUsableHeight(heightPx);
-    const clamped = Math.max(0, Math.min(127, Number.isFinite(value) ? value : 0));
+    const clamped = clampNoteVelocity(Number.isFinite(value) ? value : 0);
     return MIDI_LANE_PADDING_PX + (1 - clamped / 127) * usable;
 }
 
@@ -46,7 +47,7 @@ export function velocityValueAtY(y: number, heightPx: number): number {
     const usable = laneUsableHeight(heightPx);
     const value =
         127 * (1 - (Math.max(0, Number.isFinite(y) ? y : 0) - MIDI_LANE_PADDING_PX) / usable);
-    return Math.max(0, Math.min(127, Math.round(value)));
+    return clampNoteVelocity(value);
 }
 
 /**

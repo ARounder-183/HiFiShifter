@@ -232,7 +232,7 @@ test("通道过滤：左键切换全部 ↔ 上次掩码，右键打开 16 位�
     expect(menu!.textContent ?? "").toContain(enUS.midi_channel_all);
 });
 
-test("试听：左键开关；右键**贴按钮**打开设置对话框（不走 runCommand）", async () => {
+test("试听：左键开关；右键**贴按钮**落到设置的试听节（不走 runCommand）", async () => {
     const model = makeModel();
     await mount(model);
     await act(async () => {
@@ -242,5 +242,9 @@ test("试听：左键开关；右键**贴按钮**打开设置对话框（不走 
     await rightClick(control("midiPreview"));
     expect(model.runCommand).not.toHaveBeenCalledWith("previewSettings");
     expect(model.dialogs.open).toHaveBeenCalledTimes(1);
-    expect(model.dialogs.open).toHaveBeenCalledWith("preview");
+    /*
+     * ★ 一个试听表面（I307）：右键打开的是**设置对话框的试听节**，不是第二个对话框。
+     * 节名是载荷的一部分 —— 于是"打开之后滚到哪"与"打开的是哪个表面"是同一个事实。
+     */
+    expect(model.dialogs.open).toHaveBeenCalledWith("settings", { section: "audition" });
 });

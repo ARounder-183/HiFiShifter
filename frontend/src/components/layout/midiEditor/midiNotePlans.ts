@@ -19,7 +19,7 @@
 import { clampPitch, type MidiNote } from "../../../features/midiEditor/types";
 import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 import { MIDI_TIME_MAX_SEC } from "../../../features/midiEditor/takeLength";
-import { clampNoteVelocity } from "../../../features/midiEditor/clamps";
+import { clampNoteVelocity, clampMidiChannel } from "../../../features/midiEditor/clamps";
 import { snapWithLatch, type MidiSnapLatch } from "./midiSnapLatch";
 
 /**
@@ -377,7 +377,7 @@ export function planDrawNote(args: {
         endSec,
         note: clampPitch(Math.round(Number.isFinite(snappedPitch) ? snappedPitch : rawPitch)),
         velocity: clampNoteVelocity(args.velocity),
-        channel: Math.max(0, Math.min(15, Math.round(args.channel))),
+        channel: clampMidiChannel(args.channel),
         muted: false,
         releaseVelocity: 0,
     };

@@ -53,10 +53,14 @@ export function useMidiAudition(args: {
      * 用户以为编辑器坏了。两条语义两条开关（见 MidiEditorSettings.auditionEnabled）。
      */
     readonly enabled: boolean;
-    /** 绘制时是否试听（设置里的一个开关）。 */
-    readonly auditionWhileDrawing: boolean;
-    /** 拖动已有音符时音高变化是否试听（设置项，默认开）。 */
-    readonly auditionWhileDragging: boolean;
+    /**
+     * **编辑时试听**（设置里的一个开关）。
+     *
+     * 【为什么只有一个】画与拖是同一个动作的两个粒度，它们回答同一个问题 ——
+     * "我改内容的时候要不要听见它"。两个开关的后果是"一半有声音"的编辑器，
+     * 而界面上没有任何东西解释为什么（见 `MidiEditorSettings.auditionWhileEditing`）。
+     */
+    readonly auditionWhileEditing: boolean;
     /**
      * 音高来源片段：把「被点的音符」映射成**那一刻实际发声的派生音高**。
      *
@@ -65,7 +69,7 @@ export function useMidiAudition(args: {
      */
     readonly resolvePitch?: (note: MidiNote) => number;
 }): MidiAuditionApi {
-    const { auditionWhileDragging, auditionWhileDrawing, enabled, preview, resolvePitch } = args;
+    const { auditionWhileEditing, enabled, preview, resolvePitch } = args;
 
     /**
      * 每块面板一个试听控制器。
@@ -98,10 +102,10 @@ export function useMidiAudition(args: {
 
     const auditionDrawNote = React.useCallback(
         (note: MidiNote) => {
-            if (!auditionWhileDrawing) return;
+            if (!auditionWhileEditing) return;
             startAudition(pitchOf(note), note.velocity, note.channel);
         },
-        [auditionWhileDrawing, pitchOf, startAudition],
+        [auditionWhileEditing, pitchOf, startAudition],
     );
 
     /**
@@ -118,7 +122,7 @@ export function useMidiAudition(args: {
                 dragAuditionRef.current = null;
                 return;
             }
-            if (!auditionWhileDragging) return;
+            if (!auditionWhileEditing) return;
             const pitch = Math.round(pitchOf(note));
             const now = typeof performance !== "undefined" ? performance.now() : Date.now();
             const previous = dragAuditionRef.current;
@@ -132,7 +136,7 @@ export function useMidiAudition(args: {
             dragAuditionRef.current = { pitch, at: now };
             startAudition(pitch, note.velocity, note.channel);
         },
-        [auditionWhileDragging, pitchOf, startAudition],
+        [auditionWhileEditing, pitchOf, startAudition],
     );
 
     const auditionSettings = React.useMemo<MidiAuditionSettings | null>(() => {

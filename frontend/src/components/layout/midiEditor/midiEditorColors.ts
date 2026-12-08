@@ -73,6 +73,16 @@ export interface MidiEditorColors {
      * 屏幕上没有任何变化。这一条带子就是那个位置本身。
      */
     readonly keyboardFocusRow: string;
+    /**
+     * 播放窗口**之外**的背景洗色（只作用于背景，音符保持全对比）。
+     *
+     * 【为什么它是一个独立的字段而不是给音符加 alpha】窗口之外的音符仍然属于用户：
+     * 可编辑、会导出。洗背景说的是"这一块背景不会被这条片段播放"，压音符说的是
+     * "这块内容不属于你" —— 后者是错的。
+     */
+    readonly outsideWindowWash: string;
+    /** 播放窗口的两条边界线（1 物理像素）。 */
+    readonly windowEdge: string;
     /** 播放头竖线（必须是 CSS 变量，与标尺同源）。 */
     readonly playheadLine: string;
     /** 力度柱（默认）。 */
@@ -136,6 +146,9 @@ const DARK: MidiEditorColors = {
     scaleRowBand: "rgba(255,200,80,0.10)",
     // 与焦点环同一个强调色系（蓝），比音阶带更强一档：它是"光标"，不是"提示"。
     keyboardFocusRow: "rgba(96,165,250,0.28)",
+    // 深色底压暗余量小，8% 才看得出"这块不播"；再深就会盖住黑键带。
+    outsideWindowWash: "rgba(0,0,0,0.08)",
+    windowEdge: "rgba(255,255,255,0.28)",
     playheadLine: PLAYHEAD_COLOR_TOKEN,
     velocityBar: "rgba(96,165,250,0.85)",
     velocityBarSelected: "rgba(147,197,253,1)",
@@ -166,6 +179,8 @@ const LIGHT: MidiEditorColors = {
     snapGuideLocked: "rgba(200,120,20,0.42)",
     scaleRowBand: "rgba(200,120,20,0.12)",
     keyboardFocusRow: "rgba(37,99,235,0.22)",
+    outsideWindowWash: "rgba(0,0,0,0.06)",
+    windowEdge: "rgba(0,0,0,0.18)",
     playheadLine: PLAYHEAD_COLOR_TOKEN,
     velocityBar: "rgba(37,99,235,0.85)",
     velocityBarSelected: "rgba(29,78,216,1)",
@@ -213,6 +228,8 @@ export const MIDI_EDITOR_COLOR_TOKENS: Readonly<
     snapGuideLocked: { token: "--qt-snap-clip", alpha: 0.4 },
     scaleRowBand: { token: "--qt-snap-clip", alpha: 0.12 },
     keyboardFocusRow: { token: "--qt-midi-focus-row" },
+    outsideWindowWash: { token: "--qt-midi-outside-window" },
+    windowEdge: { token: "--qt-midi-window-edge" },
     playheadLine: { token: "--qt-playhead" },
     velocityBar: { token: "--qt-accent", alpha: 0.85 },
     velocityBarSelected: { token: "--qt-accent" },
@@ -257,6 +274,8 @@ export const MIDI_EDITOR_TOKEN_FALLBACKS: Readonly<Record<string, string>> = {
     "--qt-midi-selection-border": MIDI_EDITOR_COLOR_PALETTES.dark.selectionBorder,
     "--qt-midi-lane-bg": MIDI_EDITOR_COLOR_PALETTES.dark.laneBackground,
     "--qt-midi-focus-row": MIDI_EDITOR_COLOR_PALETTES.dark.keyboardFocusRow,
+    "--qt-midi-outside-window": MIDI_EDITOR_COLOR_PALETTES.dark.outsideWindowWash,
+    "--qt-midi-window-edge": MIDI_EDITOR_COLOR_PALETTES.dark.windowEdge,
     // 这几个是**不透明**的兜底：字段会在它们之上再乘一个 alpha（力度柱 0.85、
     // 折线 0.9…）。兜底本身带 alpha 会让"选中 / 未选中"算出同一个值。
     "--qt-graph-grid-strong": "rgba(255, 255, 255, 0.22)",

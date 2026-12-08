@@ -80,3 +80,37 @@ export function clampChannelMask(value: unknown): number {
     if (numeric < 0) return 0;
     return Math.min(MIDI_ALL_CHANNELS, numeric);
 }
+
+/** 通道的合法域（16 个 MIDI 通道）。 */
+export const MIDI_CHANNEL_MIN = 0;
+export const MIDI_CHANNEL_MAX = 15;
+
+/** 控制器值 / 力度的合法域（7 位）。 */
+export const MIDI_CONTROLLER_MIN = 0;
+export const MIDI_CONTROLLER_MAX = 127;
+
+/**
+ * 把任意数字夹成合法**通道号**（0..15，取整）。
+ *
+ * 【为什么它必须在这里】通道号此前在两个目录里有 **9 处** 手写的
+ * `Math.max(0, Math.min(15, …))`。它们的坏值行为各不相同（有的给 0、有的给 NaN），
+ * 而"通道 16"不是"通道 0"，它是**不存在**。一个函数回答一次，就不会有两种答案。
+ */
+export function clampMidiChannel(value: number): number {
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) return MIDI_CHANNEL_MIN;
+    return Math.max(MIDI_CHANNEL_MIN, Math.min(MIDI_CHANNEL_MAX, Math.round(numeric)));
+}
+
+/**
+ * 把任意数字夹成合法**控制器值**（0..127，取整）。
+ *
+ * 与 {@link clampNoteVelocity} 同域不同义：力度是"这一枚音符多响"，控制器值是
+ * "这条曲线在这一刻是多少"。两者的域恰好相同，但**语义**不同 —— 合成一个名字会
+ * 让"把 CC 值当力度夹"看起来是合理的。
+ */
+export function clampControllerValue(value: number): number {
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) return MIDI_CONTROLLER_MIN;
+    return Math.max(MIDI_CONTROLLER_MIN, Math.min(MIDI_CONTROLLER_MAX, Math.round(numeric)));
+}

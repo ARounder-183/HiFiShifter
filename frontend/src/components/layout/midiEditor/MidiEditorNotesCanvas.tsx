@@ -189,6 +189,19 @@ export interface MidiNotesCanvasData {
     /** 是否在宽音符右端写通道号（色觉障碍的唯一冗余编码）。 */
     readonly showChannelBadge: boolean;
     /**
+     * 播放窗口（源域）：这条片段播 take 的哪一段。`null` = 没有窗口可画。
+     *
+     * 【为什么洗色在**背景**上，不在音符上】窗口之外的音符仍然属于用户、仍然可编辑、
+     * 仍然会导出 —— 它们只是不被这条片段播放。给音符降透明是在说"这块内容不属于你"，
+     * 而背景洗色说的是"这一块背景不会被这条片段播放"。两句话的区别就是"编辑"与
+     * "播放"的区别。
+     */
+    readonly playWindow: {
+        readonly startSec: number;
+        readonly endSec: number;
+        readonly showWash: boolean;
+    } | null;
+    /**
      * 当前悬停音符的**下标**（-1 = 没有）。
      *
      * 【为什么是下标】与 `readSelected` 同一条：画布本来就按下标循环，
@@ -299,6 +312,44 @@ export function MidiEditorNotesCanvas({
                 if (top > height || top + span < 0) continue;
                 const row = deviceSpan(top, span, dpr);
                 ctx.fillRect(0, row.left, width, row.width);
+            }
+
+            /*
+             * ── 1a. 播放窗口之外的背景洗色 ─────────────────────────────
+             *
+             * 画在黑键带之后、音阶带**之前**：音阶行带是"这一段是什么调"的音乐事实，
+             * 让它保持全对比；而洗色只说明"这一块背景不会被这条片段播放"。
+             *
+             * 【为什么只画两段矩形】窗口是一个区间，窗口之外就是左右两段。逐行画
+             * 会让 128 行各画两次 —— 而这是一块纯色矩形能表达的全部信息。
+             */
+            const playWindow = d.playWindow;
+            if (playWindow && playWindow.showWash) {
+                const windowLeft = secToX(view, playWindow.startSec);
+                const windowRight = secToX(view, playWindow.endSec);
+                ctx.fillStyle = colors.outsideWindowWash;
+                const leftWidth = Math.max(0, Math.min(width, windowLeft));
+                if (leftWidth >= 1) {
+                    const leftSpan = deviceSpan(0, leftWidth, dpr);
+                    ctx.fillRect(0, 0, leftSpan.width, height);
+                }
+                const rightStart = Math.max(0, Math.min(width, windowRight));
+                const rightWidth = Math.max(0, width - rightStart);
+                if (rightWidth >= 1) {
+                    const rightSpan = deviceSpan(rightStart, rightWidth, dpr);
+                    ctx.fillRect(rightSpan.left, 0, rightSpan.width, height);
+                }
+                /*
+                 * 窗口的两条边界线：1 物理像素。它们回答"窗口从哪儿开始、到哪儿结束"，
+                 * 而洗色回答"哪一块不被播" —— 只有洗色时，边界是模糊的。
+                 */
+                ctx.fillStyle = colors.windowEdge;
+                for (const edgeSec of [playWindow.startSec, playWindow.endSec]) {
+                    const edgeX = secToX(view, edgeSec);
+                    if (edgeX < 0 || edgeX > width) continue;
+                    const line = deviceSpan(edgeX, 0, dpr);
+                    ctx.fillRect(line.left, 0, line.width, height);
+                }
             }
 
             /*

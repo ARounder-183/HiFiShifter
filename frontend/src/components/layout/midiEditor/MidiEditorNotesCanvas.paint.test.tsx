@@ -184,6 +184,7 @@ function makeData(readSelected: () => ReadonlySet<number>) {
         quantizePreview: null,
         takeDiff: null,
         showChannelBadge: false,
+        playWindow: null,
         readItemWindow: () => resolveDraftConsumption(4),
         scaleSegments: [],
         readHoverIndex: () => -1,

@@ -41,7 +41,8 @@ describe("监控边界", () => {
             // 画布的数据袋子（掩码 → 画布的注入点；卷帘的 DOM 结构不再读掩码）。
             "components/layout/midiEditor/useMidiNotesCanvasData.ts",
             "components/layout/midiEditor/MidiEditorToolbar.tsx",
-            "components/layout/midiEditor/MidiPreviewSettingsDialog.tsx",
+            // 试听参数并进设置对话框的「试听」节（一个子系统一个表面）。
+            "components/layout/midiEditor/MidiSettingsDialog.tsx",
             "features/midiEditor/audition.ts",
         ];
         for (const file of allowed) {

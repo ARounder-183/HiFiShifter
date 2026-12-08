@@ -153,21 +153,21 @@ test("打开「跟随时间轴网格」立刻 patch followArrangeGrid", async ()
     expect(patch).toHaveBeenCalledWith({ followArrangeGrid: true });
 });
 
-test("绘制试听开关有入口且立刻 patch", async () => {
+test("编辑时试听开关有入口且立刻 patch", async () => {
     const model = makeProps();
     await mountDialog(model);
     const toggle = Array.from(document.querySelectorAll<HTMLElement>('[role="switch"]')).find(
         (node) => {
             const label = node.id ? document.querySelector(`label[for="${node.id}"]`) : null;
-            return (label?.textContent ?? "") === "midi_settings_audition_while_drawing";
+            return (label?.textContent ?? "") === "midi_settings_audition_while_editing";
         },
     );
-    expect(toggle, "找不到绘制试听开关").not.toBeNull();
+    expect(toggle, "找不到编辑时试听开关").not.toBeNull();
     await act(async () => {
         toggle!.click();
     });
     const patch = model.patchSettings as unknown as ReturnType<typeof vi.fn>;
-    expect(patch).toHaveBeenCalledWith({ auditionWhileDrawing: false });
+    expect(patch).toHaveBeenCalledWith({ auditionWhileEditing: false });
 });
 /*
  * 免吸附修饰键的说明：**只**在设置对话框里说一次（工具条上没有那句提示了）。
@@ -263,4 +263,66 @@ test("关掉「跟随可见通道过滤」立刻 patch previewFollowsChannelFilt
     });
     const patch = model.patchSettings as unknown as ReturnType<typeof vi.fn>;
     expect(patch).toHaveBeenCalledWith({ previewFollowsChannelFilter: false });
+});
+
+/*
+ * ★ G-SETTINGS-SECTIONS：六节，每个字段恰好一个入口（I311）。
+ *
+ * 旧对话框是五节、字段混杂：试听开关散在"音符"节里，标尺单位与音阶混在"网格与
+ * 吸附"里，而试听参数在**另一个对话框**。用户要回答"我在哪儿改这个"只能通读。
+ */
+test("六节按语义分好，且顺序稳定", async () => {
+    await mountDialog(makeProps());
+    const sections = Array.from(
+        document.body.querySelectorAll<HTMLElement>("[data-hs-midi-settings-section]"),
+    ).map((node) => node.getAttribute("data-hs-midi-settings-section"));
+    expect(sections).toEqual(["notes", "grid", "display", "channels", "audition", "preview"]);
+});
+
+test("每节都至少有一个控件，且通道节恰好两枚矩阵", async () => {
+    await mountDialog(makeProps());
+    const sections = Array.from(
+        document.body.querySelectorAll<HTMLElement>("[data-hs-midi-settings-section]"),
+    );
+    for (const section of sections) {
+        const name = section.getAttribute("data-hs-midi-settings-section");
+        const controls = section.querySelectorAll('button, input, [role="switch"], [role="group"]');
+        expect(controls.length, name + " 一节里一个控件都没有").toBeGreaterThan(0);
+    }
+    const channels = document.body.querySelector<HTMLElement>(
+        '[data-hs-midi-settings-section="channels"]',
+    )!;
+    // 可见 + 试听：**两枚**，不多不少（第三枚就是"通道矩阵出现两次"那条缺陷）。
+    expect(channels.querySelectorAll('[role="group"]').length).toBe(2);
+    // 试听节里没有矩阵 —— 它只回答"响不响、多响、什么音色"。
+    const audition = document.body.querySelector<HTMLElement>(
+        '[data-hs-midi-settings-section="audition"]',
+    )!;
+    expect(audition.querySelectorAll('[role="group"]').length).toBe(0);
+    for (const key of ["midi_preview_gain", "midi_preview_timbre", "midi_preview_polyphony"]) {
+        expect(audition.textContent ?? "", key + " 不在试听节").toContain(key);
+    }
+});
+
+test("initialSection 会把焦点落到那一节", async () => {
+    await act(async () => {
+        root.render(
+            <Provider store={makeStore()}>
+                <AppThemeProvider>
+                    <I18nProvider>
+                        <MidiSettingsDialog {...makeProps()} initialSection="audition" />
+                    </I18nProvider>
+                </AppThemeProvider>
+            </Provider>,
+        );
+    });
+    // 焦点延后一帧（Radix 自己的焦点管理会覆盖同步调用）。
+    await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    const section = document.body.querySelector<HTMLElement>(
+        '[data-hs-midi-settings-section="audition"]',
+    );
+    expect(section).not.toBeNull();
+    expect(section!.contains(document.activeElement), "焦点没有落进试听节").toBe(true);
 });

@@ -70,8 +70,9 @@ import { useI18n } from "../../../i18n/I18nProvider";
 import type { ClipInfo } from "../../../features/session/sessionTypes";
 import { selectMergedKeybindings } from "../../../features/keybindings/keybindingsSlice";
 import { resolveClipContentKind } from "../../../utils/clipContentKind";
+import { clampMidiItemLength } from "../../../features/midiEditor/settings";
 import { useAppTheme } from "../../../theme/AppThemeProvider";
-import { projectToSource } from "../../../features/midiEditor/midiEditorModel";
+import { projectToSourceInClip } from "../../../features/timeline/clipConsumption";
 import type { MidiGesture } from "./midiGestureState";
 import type { GestureEndReason } from "../pianoRoll/gestures/pointerGesture";
 import { isActiveMidiEditorRoot, subscribeActiveMidiEditorRoot } from "./midiEditorActiveRoot";
@@ -221,23 +222,23 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      * 编辑器现在作用于**哪一段**（`useMidiEditorCapabilities` 里的
      * `useMidiEditorItemTarget`）：片段边界、草稿长度、草稿物化的创建参数。
      */
-    const { itemTarget, draftLengthSec, setDraftTakeLength } = useMidiEditorItemTarget({
-        clip,
-        isMidiClip,
-        takeId,
-        snapshot,
-        takeReadonly,
-        hostWritable,
-        selectedTrackId,
-        tracks,
-        bpm,
-        beatsPerBar,
-        clips,
-        tVars,
-        readDraftStartSec,
-        draftTargetRef,
-        draftCreationRef,
-    });
+    const { itemTarget, draftLengthSec, setDraftTakeLength, nextDraftName } =
+        useMidiEditorItemTarget({
+            clip,
+            isMidiClip,
+            takeId,
+            snapshot,
+            takeReadonly,
+            hostWritable,
+            selectedTrackId,
+            tracks,
+            bpm,
+            beatsPerBar,
+            clips,
+            tVars,
+            readDraftStartSec,
+            draftTargetRef,
+        });
 
     /** 上一次离开这条绑定时停在哪个视口（见 `midiEditorSessionCache`）。 */
     const cachedSession = React.useMemo(() => readMidiSession(bindingKey), [bindingKey]);
@@ -269,6 +270,28 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     snapPitchRef.current = snapPitchToScale;
 
     /*
+     * 草稿物化的创建参数：填进 `draftCreationRef`，供会话层的 `materialize` 现读。
+     *
+     * 【为什么必须在这里（派生之后）写】长度是 `max(草稿长度, 内容末端)`：
+     * 用户在空编辑器里画到第 5 小节时，建出来的片段必须长到第 5 小节，否则
+     * 后面那些音符**画得出来、听不到**。而"内容末端"只有派生层知道
+     * （`derived.takeLengthSec` 还包含 pending，拖动中就已经正确）。
+     *
+     * 【为什么在渲染期写】与 `viewportRef.current = viewportApi` 同一条：写的是一个
+     * ref，不触发渲染；而 `materialize` 只在用户落笔时读它，那时本次提交早已完成。
+     * 非草稿态写 `null` —— "不是草稿"这件事只有一个表达。
+     */
+    draftCreationRef.current =
+        itemTarget.kind === "draft"
+            ? {
+                  trackId: itemTarget.trackId,
+                  startSec: itemTarget.startSec,
+                  lengthSec: clampMidiItemLength(Math.max(draftLengthSec, derived.takeLengthSec)),
+                  name: nextDraftName(),
+              }
+            : null;
+
+    /*
      * 行栈与菜单的判据：某一行能不能写、新点写进哪个通道、菜单哪些项该出现。
      * 见 `useMidiEditorCapabilities` 头注 —— 判据只在那里定义。
      */
@@ -282,6 +305,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      */
     const viewportWiring = useMidiEditorViewportWiring({
         clip,
+        consumption: itemTarget.consumption,
         rootRef,
         bindingKey,
         derived,
@@ -293,7 +317,6 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         wheelBindings: modifiers.wheelBindings,
         cachedSession,
         playheadZoomEnabled,
-        readDraftStartSec,
         dispatch,
         store,
         repaint,
@@ -510,16 +533,20 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         () => false,
     );
     /**
-     * 播放头是否落在当前片段内（决定「在播放头处分割」是否可用）。
+     * 播放头是否落在**这条片段的播放窗口**里（决定「在播放头处分割」是否可用）。
      *
      * 【为什么不再 `useMemo([clip, playheadSecRef])`】ref 的 identity 永远不变，
      * 那个 memo 因此只在换片段时算一次，之后**永远**返回换片段那一刻的答案。
      * 现在它每次渲染现算（两个浮点比较，比 memo 更便宜），并把**读取函数**交给
      * 菜单 —— 菜单要的是"打开那一刻"的事实，不是上一次渲染的快照。
+     *
+     * 【为什么是 `projectToSourceInClip`】旧判据 `projectToSource(...) != null`
+     * 只在零跨度时为 null，于是"只要绑定了片段就恒为真"：播放头在片段之外时
+     * 「在播放头处分割」仍然可点，点下去静默不动。
      */
     const readPlayheadInClip = React.useCallback(
-        () => clip != null && projectToSource(clip, playheadSecRef.current) != null,
-        [clip, playheadSecRef],
+        () => projectToSourceInClip(itemTarget.consumption, playheadSecRef.current) != null,
+        [itemTarget.consumption, playheadSecRef],
     );
     const playheadInClip = readPlayheadInClip();
 
@@ -545,6 +572,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         playheadInClip,
         readPlayheadInClip,
         readPlayheadSourceSec: viewportWiring.readPlayheadSourceSec,
+        readPlayheadPlacement: viewportWiring.readPlayheadPlacement,
         isDark,
         fontFamily,
         isPlaying,

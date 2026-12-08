@@ -68,6 +68,7 @@ export const MIDI_FACADE_FIELDS = {
         "playheadInClip",
         "readPlayheadInClip",
         "readPlayheadSourceSec",
+        "readPlayheadPlacement",
         "noteCount",
         "selectedCount",
         "selectedNotes",
@@ -212,6 +213,7 @@ export const MIDI_FACADE_FIELDS = {
         "pitchSourceNotes",
         "readPitchSource",
         "readPlayheadSourceSec",
+        "readPlayheadPlacement",
         // 内容长度手柄的"收口到内容"要含控制器事件。
         "expressionEvents",
         "onCanvasPointerDown",

@@ -3,7 +3,7 @@
  *
  * 它们改的是"看见什么"与"偏好是什么"，不动音符 —— 因此没有一条会进撤销栈。
  */
-import { projectToSource } from "../../../../features/midiEditor/midiEditorModel";
+import { projectToSourceInClip } from "../../../../features/timeline/clipConsumption";
 import {
     addMidiLane,
     removeMidiLane,
@@ -160,14 +160,16 @@ export function takeLengthToContent(ctx: MidiCommandContext) {
  *
  * 【为什么与标尺手柄右键的"对齐到播放头"是同一条命令】两者都是"把这条 take 的
  * 内容长度落在播放头所在的那一秒"。手柄那条写在组件里（它有自己的菜单），命令层
- * 这条走命令层 —— 但落点算术只有一个：`projectToSource` + `commitTakeLength`。
+ * 这条走命令层 —— 但落点算术只有一个：`projectToSourceInClip` + `commitTakeLength`。
+ *
+ * 【为什么窗口之外什么都不做】播放头在片段之外时，"播放头那一秒"不是这条 take
+ * 里的一秒 —— 拿它当内容长度就是把内容砍到一段用户没在听的地方。
  */
 export function takeLengthToPlayhead(ctx: MidiCommandContext) {
-    const { clip, playheadSecRef } = ctx;
-    if (!clip) return;
-    const source = projectToSource(clip, playheadSecRef.current);
-    if (source == null || source <= 0) return;
-    void commitTakeLength(ctx, source);
+    const { consumption, playheadSecRef } = ctx;
+    const at = projectToSourceInClip(consumption, playheadSecRef.current);
+    if (!at || at.sourceSec <= 0) return;
+    void commitTakeLength(ctx, at.sourceSec);
 }
 
 /** 内容长度设为选中音符的末端（用一段内容决定循环长度）。 */
@@ -290,16 +292,29 @@ export function toggleChannelFilter(ctx: MidiCommandContext) {
  * 播放头按网格步进（M-07）。
  *
  * 这是**导航**（I30）：它按格走是因为它本身就是"走一格"，不是因为吸附。
- * 落点夹在片段两端 —— 走到头就停在头，不回绕（与 seek 同一条）。
+ *
+ * # 三条语义（旧实现只做到了第一条）
+ *
+ * 1. **窗口之内按格走**；
+ * 2. **走到头就停在头**，不回绕 —— `seekToSource` 自己会做可达性，窗口之外
+ *    没有位置，于是光标原地不动。旧实现的注释写着"夹在片段两端"，代码里却没有
+ *    任何夹取：播放头在片段之外时，它从**外延值**继续步进，越走越远；
+ * 3. **播放头在窗口之外时，第一步落回窗口的入口边缘**。否则这条命令在
+ *    "播放头停在别处"时完全无响应 —— 用户按了键，什么都没发生，而且没有任何
+ *    东西告诉他为什么。
  */
 export function seekByGridStep(ctx: MidiCommandContext, direction: -1 | 1): void {
-    const { clip, grid, playheadSecRef, seekToSource } = ctx;
-    /*
-     * 播放头在**工程域**，而网格在**源域**：先投影回来再按格走。
-     * 没有绑定片段时（草稿）源域与工程域同坐标系，直接用工程值。
-     */
-    const current = clip ? projectToSource(clip, playheadSecRef.current) : playheadSecRef.current;
-    const base = current != null && Number.isFinite(current) ? current : 0;
-    const step = grid.stepSecAt(base);
-    seekToSource(base + direction * Math.max(1e-6, step));
+    const { consumption, grid, playheadSecRef, seekToSource } = ctx;
+    const at = projectToSourceInClip(consumption, playheadSecRef.current);
+    if (!at) {
+        /*
+         * 入口边缘：正放时"向右走"从窗口起点进、"向左走"从窗口末端进；倒放相反
+         * （倒放片段的源域是递减的，右步进落在更早的源秒）。
+         */
+        const entersAtStart = direction > 0 !== consumption.reversed;
+        seekToSource(entersAtStart ? consumption.passStartSec : consumption.passEndSec);
+        return;
+    }
+    const step = grid.stepSecAt(at.sourceSec);
+    seekToSource(at.sourceSec + direction * Math.max(1e-6, step));
 }

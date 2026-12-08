@@ -1,3 +1,8 @@
+import {
+    clampPitchValue,
+    MIDI_PITCH_MAX,
+    MIDI_PITCH_MIN,
+} from "../../../features/midiEditor/clamps";
 /**
  * 左列琴键（与参数编辑器**同一套几何**）。
  *
@@ -311,7 +316,7 @@ export function MidiEditorKeys({
                 ...readViewport(),
                 viewportHeightPx: Math.max(1, Math.round(rect.height)),
             };
-            return Math.max(0, Math.min(127, Math.floor(pitchAtY(view, clientY - rect.top))));
+            return clampPitchValue(Math.floor(pitchAtY(view, clientY - rect.top)));
         };
         const playIfChanged = (pitch: number) => {
             if (pitch === activePitch) return;
@@ -398,7 +403,7 @@ export function MidiEditorKeys({
                 ...readViewport(),
                 viewportHeightPx: Math.max(1, Math.round(rect.height)),
             };
-            return Math.max(0, Math.min(127, Math.floor(pitchAtY(view, clientY - rect.top))));
+            return clampPitchValue(Math.floor(pitchAtY(view, clientY - rect.top)));
         };
         const show = (event: PointerEvent) => {
             const pitch = pitchUnder(event.clientY);
@@ -447,8 +452,8 @@ export function MidiEditorKeys({
                 keyboardFocusRef.current = true;
                 const delta = event.key === "ArrowUp" ? 1 : -1;
                 focusedPitchRef.current = Math.max(
-                    0,
-                    Math.min(127, focusedPitchRef.current + delta),
+                    MIDI_PITCH_MIN,
+                    Math.min(MIDI_PITCH_MAX, focusedPitchRef.current + delta),
                 );
                 audition.stopAll();
                 audition.start(focusedPitchRef.current, 100, null);

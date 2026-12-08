@@ -42,9 +42,7 @@ import {
 import type { MidiMenuCaps } from "./midiMenuModel";
 import type { MidiLaneSpec } from "../../../features/midiEditor/lanes";
 import type { MidiWheelBindings } from "./midiWheelMatrix";
-import type { MidiDraftCreation } from "./useMidiTakeSession";
 import { midiNewClipDefaultLengthSec, resolveMidiTakeTarget } from "./midiItemTarget";
-import { MIDI_ITEM_LENGTH } from "../../../features/midiEditor/settings";
 import type { MidiTakeSnapshot } from "../../../features/midiEditor/types";
 import type { MidiEditorSettings } from "../../../features/midiEditor/settings";
 import type { MidiTakeTarget } from "./midiItemTarget";
@@ -74,8 +72,6 @@ export interface MidiEditorItemTargetArgs {
     readonly readDraftStartSec: () => number;
     /** "现在是不是草稿态"的同步镜像（会话层的 `isDraftTarget` 读它）。 */
     readonly draftTargetRef: { current: boolean };
-    /** 草稿物化的创建参数（会话层的 `materialize` 现读）。 */
-    readonly draftCreationRef: { current: MidiDraftCreation | null };
 }
 
 /** `useMidiEditorLaneAccess` 的输入：一行一判据。 */
@@ -275,7 +271,6 @@ function useMidiEditorItemTarget(args: MidiEditorItemTargetArgs) {
         tVars,
         readDraftStartSec,
         draftTargetRef,
-        draftCreationRef,
     } = args;
 
     /**
@@ -322,10 +317,12 @@ function useMidiEditorItemTarget(args: MidiEditorItemTargetArgs) {
                 hostWritable,
                 fallbackTrackId: selectedTrackId ?? tracks[0]?.id ?? null,
                 draftLengthSec,
+                draftStartSec: readDraftStartSec(),
             }),
         [
             clip,
             draftLengthSec,
+            readDraftStartSec,
             hostWritable,
             isMidiClip,
             selectedTrackId,
@@ -358,23 +355,14 @@ function useMidiEditorItemTarget(args: MidiEditorItemTargetArgs) {
     );
 
     /*
-     * 草稿物化的创建参数：填进 `draftCreationRef`，供会话层的 `materialize` 现读。
+     * 草稿物化的创建参数**不在这里写**：它的长度要 `max(草稿长度, 内容末端)`，
+     * 而"内容末端"是派生层的答案（`derived.takeLengthSec`，含 pending），
+     * 派生层在本钩子**之后**才建立。写在这里就只能读到草稿长度本身 ——
+     * 那正是"画到第 5 小节、建出来的片段只有 4 小节"这条缺陷。
      *
-     * 【为什么在渲染期写】与 `viewportRef.current = viewportApi` 同一条：写的是一个
-     * ref，不触发渲染；而 `materialize` 只在用户落笔时读它，那时本次提交早已完成。
-     * 非草稿态写 `null` —— "不是草稿"这件事只有一个表达。
+     * 现在这里只提供 `nextDraftName`，由模型在派生之后写 `draftCreationRef`。
      */
-    draftCreationRef.current =
-        itemTarget.kind === "draft"
-            ? {
-                  trackId: itemTarget.trackId,
-                  startSec: readDraftStartSec(),
-                  lengthSec: Math.max(MIDI_ITEM_LENGTH.min, draftLengthSec),
-                  name: nextDraftName(),
-              }
-            : null;
-
-    return { itemTarget, draftLengthSec, setDraftTakeLength };
+    return { itemTarget, draftLengthSec, setDraftTakeLength, nextDraftName };
 }
 
 /** 行栈里某一行能不能写、新点写进哪个通道。 */

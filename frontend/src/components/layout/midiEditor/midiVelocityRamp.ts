@@ -1,3 +1,4 @@
+import { clampNoteVelocity, MIDI_NOTE_VELOCITY_MAX } from "../../../features/midiEditor/clamps";
 /**
  * 力度"直线 / 渐变"（纯函数）。
  *
@@ -64,8 +65,8 @@ export function planVelocityRamp(args: {
     const fromSec = Number.isFinite(args.fromSec) ? args.fromSec : 0;
     const toSec = Number.isFinite(args.toSec) ? args.toSec : fromSec;
     const span = Math.abs(toSec - fromSec);
-    const fromValue = Math.max(0, Math.min(127, Math.round(args.fromValue)));
-    const toValue = Math.max(0, Math.min(127, Math.round(args.toValue)));
+    const fromValue = clampNoteVelocity(args.fromValue);
+    const toValue = clampNoteVelocity(args.toValue);
     const curve = normalizeVelocityCurve(args.curve);
     const selected = new Set(indices);
     return args.notes.map((note, index) => {
@@ -82,9 +83,9 @@ export function planVelocityRamp(args: {
             const edge = Math.min(1, Math.min(t, 1 - t) * 6);
             shaped = Math.max(0, Math.min(1, shaped + jitter * edge));
         }
-        const velocity = Math.max(
-            0,
-            Math.min(127, Math.round(fromValue + (toValue - fromValue) * shaped)),
+        const velocity = Math.min(
+            MIDI_NOTE_VELOCITY_MAX,
+            Math.round(fromValue + (toValue - fromValue) * shaped),
         );
         return { ...note, velocity };
     });

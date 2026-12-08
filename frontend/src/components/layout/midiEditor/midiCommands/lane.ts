@@ -1,22 +1,23 @@
 /**
- * 控制器行：力度行与表达式行的菜单动作。
+ * 控制器行：**控制器专属**的那五条动作。
  *
- * 这些命令只在控制器行的表面上出现（`laneVelocity*` / `laneExpr*`），因此它们的 `surfaces` 里没有右键菜单。
+ * # 为什么只有五条
+ *
+ * 这一族曾经有十二条：力度行的"全选 / 删除 / 静音 / 加十 / 减十 / 设为值"与音符
+ * 菜单里的同名命令各写一份，只差"作用于哪几枚"。同一件事两条命令、两个撤销标签、
+ * 两处要一起改 —— 而用户在两个菜单里看到的是**同一个词**。
+ *
+ * 现在力度行的通用动词复用音符命令（作用域由 `laneMenuRef` 决定），这里只留
+ * **控制器事件专属**的五条：插入点 / 设点值 / 删点 / 吸附点 / 清空控制器。
+ * 它们没有音符世界的对应物，因此必须有自己的名字。
  */
 import type { MidiCommandSpec, MidiEditCommand } from "../midiCommandSpecs";
 import {
-    changeVelocity,
     laneClearController,
-    laneDeleteNotes,
-    laneSelectNotes,
     laneDeletePoint,
     laneInsertPoint,
-    laneMuteNotes,
     laneSetPointValue,
-    laneMenuBarIndices,
-    laneSetVelocity,
     laneSnapPoint,
-    laneSelectChannelNotes,
 } from "../midiCommandActions";
 
 /** 这一族的条目。键集合由 `Partial` 约束：拼错一条命令名编译不过。 */
@@ -44,71 +45,6 @@ export const laneCommands = {
      * 【为什么顺序就是语义】组内按本文件声明顺序铺开；`separatorBefore` 决定分段，
      * 因此同一份声明在四个表面上得到四段不同长度、但**同构**的菜单。
      */
-    laneSetVelocity: {
-        group: "lane",
-        labelKey: "midi_lane_set_velocity",
-        surfaces: ["laneVelocityBar", "laneVelocityEmpty"],
-        submenu: "velocityValue",
-        /*
-         * 力度柱命中时改这几根柱；空白处右键时改**选中**的音符 —— 否则"设为力度"
-         * 在空白处是一条点了没反应的空命令。
-         */
-        disabled: (state) => state.selectionCount === 0 && state.laneValue == null,
-        run: (ctx, payload) => laneSetVelocity(ctx, payload),
-    },
-    laneVelocityUp: {
-        group: "lane",
-        labelKey: "midi_lane_velocity_up",
-        surfaces: ["laneVelocityBar"],
-        run: (ctx) => {
-            void changeVelocity(ctx, 10, laneMenuBarIndices(ctx));
-        },
-    },
-    laneVelocityDown: {
-        group: "lane",
-        labelKey: "midi_lane_velocity_down",
-        surfaces: ["laneVelocityBar"],
-        run: (ctx) => {
-            void changeVelocity(ctx, -10, laneMenuBarIndices(ctx));
-        },
-    },
-    laneMuteNotes: {
-        group: "lane",
-        labelKey: "midi_lane_mute",
-        surfaces: ["laneVelocityBar"],
-        separatorBefore: true,
-        disabled: (state) => state.laneValue == null,
-        run: (ctx) => laneMuteNotes(ctx),
-    },
-    laneSelectNotes: {
-        group: "lane",
-        labelKey: "midi_lane_select_notes",
-        surfaces: ["laneVelocityBar"],
-        separatorBefore: true,
-        run: (ctx) => laneSelectNotes(ctx),
-    },
-    laneDeleteNotes: {
-        group: "lane",
-        labelKey: "midi_lane_delete_notes",
-        surfaces: ["laneVelocityBar", "laneVelocityEmpty"],
-        danger: true,
-        disabled: (state) => state.selectionCount === 0 && state.laneValue == null,
-        run: (ctx) => laneDeleteNotes(ctx),
-    },
-    /*
-     * 选中与**命中的那根力度柱**同通道的音符。
-     *
-     * 【为什么这一条**不**复用 `selectChannel`】音符菜单里的 `selectChannel` 按
-     * **当前选中音符**的通道选；而这一条按"用户刚刚点中的那根柱子"的通道选 ——
-     * 通道身份在行上下文里，不在选区里。两者同名不同义，合并会让"点柱子 → 选同
-     * 通道"变成"选我上一次选中的那批的通道"，而那是另一件事。
-     */
-    laneSelectChannelNotes: {
-        group: "lane",
-        labelKey: "midi_lane_select_channel",
-        surfaces: ["laneVelocityEmpty"],
-        run: (ctx) => laneSelectChannelNotes(ctx),
-    },
     laneInsertPoint: {
         group: "lane",
         labelKey: "midi_lane_insert_point",

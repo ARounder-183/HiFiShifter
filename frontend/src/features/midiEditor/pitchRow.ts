@@ -1,3 +1,4 @@
+import { clampMidiChannel, clampPitchValue } from "./clamps";
 /**
  * 音高来源的**派生行**：已烘焙音符 → 逐段音高（纯函数，无 React、无 DOM）。
  *
@@ -160,7 +161,7 @@ export function bakePitchBends(
     } else {
         const out: BakedNoteLike[] = [];
         for (const note of notes) {
-            const channel = Math.min(15, Math.max(0, Math.round(note.channel ?? 0)));
+            const channel = clampMidiChannel(note.channel ?? 0);
             const range = bendRangeFor(pitchBendRanges, channel);
             const bendValue = (value: number): number =>
                 Math.max(-96, Math.min(96, (value / 8192) * range));
@@ -195,7 +196,7 @@ export function bakePitchBends(
                         channel,
                         startSec: cursor,
                         endSec: point.time,
-                        note: Math.max(0, Math.min(127, note.note + bend)),
+                        note: clampPitchValue(note.note + bend),
                     });
                 }
                 cursor = point.time;
@@ -207,7 +208,7 @@ export function bakePitchBends(
                     channel,
                     startSec: cursor,
                     endSec: note.endSec,
-                    note: Math.max(0, Math.min(127, note.note + bend)),
+                    note: clampPitchValue(note.note + bend),
                 });
             }
         }

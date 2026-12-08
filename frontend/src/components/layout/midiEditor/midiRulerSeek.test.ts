@@ -8,6 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { midiRulerSourceSecAt, startMidiRulerSeek } from "./midiRulerSeek";
+import { resolveDraftConsumption } from "../../../features/timeline/clipConsumption";
 import type { ClipInfo } from "../../../features/session/sessionTypes";
 
 const CLIP = {
@@ -54,19 +55,22 @@ let ruler: HTMLDivElement;
 let viewport: { scrollLeftPx: number; pxPerSec: number };
 let listeners: Set<() => void>;
 let writes: Array<{ sec: number; commit: boolean }>;
+/** 播放头此刻的工程域秒（"保留当前圈"的输入）。 */
+let playheadSec = 0;
 
 function notifyViewport(): void {
     for (const listener of listeners) listener();
 }
 
-function start(args: { playing?: boolean; clientX?: number } = {}) {
+function start(args: { playing?: boolean; clientX?: number; clip?: ClipInfo | null } = {}) {
     return startMidiRulerSeek({
         clientX: args.clientX ?? 0,
         ruler,
-        clip: CLIP,
-        // 有片段时草稿原点不参与映射（用例里恒为 0）。
-        draftStartSec: 0,
+        clip: args.clip === undefined ? CLIP : args.clip,
+        // 有片段时草稿消费描述不参与映射。
+        draftConsumption: null,
         isPlaying: () => args.playing ?? false,
+        readPlayheadSec: () => playheadSec,
         readViewport: () => ({ ...viewport }),
         applyPlayhead: (sec, commit) => writes.push({ sec, commit }),
         subscribeViewport: (listener) => {
@@ -97,6 +101,7 @@ beforeEach(() => {
     viewport = { scrollLeftPx: 0, pxPerSec: 100 };
     listeners = new Set();
     writes = [];
+    playheadSec = 0;
 });
 
 afterEach(() => {
@@ -192,5 +197,81 @@ describe("startMidiRulerSeek", () => {
     it("标尺落点是连续的（不吸附）", () => {
         start({ clientX: 113 });
         expect(writes[0]!.sec).toBeCloseTo(11.13, 9);
+    });
+});
+
+/*
+ * ★ 2026-12-09：**标尺与卷帘空白必须给出同一个答案**（I302 / I300）。
+ *
+ * 旧实现没有把播放头传给 seek，于是永远走"播放头不在片段里 ⇒ 第 1 圈"这条分支：
+ * 播放头在第 3 圈时点标尺会跳回第 1 圈，而同样的点在卷帘空白上保留第 3 圈 ——
+ * 同一句话，两个入口，两个答案。
+ */
+describe("startMidiRulerSeek · 圈号与窗口", () => {
+    /** 放置 16 秒、周期 4 秒的 Loop 片段：4 圈。 */
+    const LOOP = {
+        id: "c2",
+        trackId: "t1",
+        startSec: 4,
+        lengthSec: 16,
+        sourceStartSec: 0,
+        sourceEndSec: 4,
+        playbackRate: 1,
+        reversed: false,
+        loopEnabled: true,
+        loopPeriodSec: 4,
+        midiTakeLengthSec: 4,
+    } as unknown as ClipInfo;
+
+    it("播放头在第 3 圈时，标尺点源域 1 秒落在第 3 圈（工程 13，不是 5）", () => {
+        playheadSec = 12.5;
+        start({ clientX: 100, clip: LOOP });
+        expect(writes).toEqual([{ sec: 13, commit: true }]);
+    });
+
+    it("播放头不在片段里时落第 1 圈", () => {
+        playheadSec = 0;
+        start({ clientX: 100, clip: LOOP });
+        expect(writes).toEqual([{ sec: 5, commit: true }]);
+    });
+
+    it("窗口之外的点击不写播放头，但下一次进入窗口的移动照常生效", () => {
+        start({ clientX: 600 }); // 源 6 秒，片段窗口 [0,4]
+        expect(writes).toEqual([]);
+        window.dispatchEvent(new MouseEvent("mousemove", { clientX: 200 }));
+        scheduler.flush();
+        expect(writes.at(-1)).toEqual({ sec: 12, commit: false });
+    });
+
+    it("松手落点在窗口之外时同样不提交", () => {
+        start({ clientX: 100 });
+        writes.length = 0;
+        window.dispatchEvent(new MouseEvent("mouseup", { clientX: 900 }));
+        expect(writes).toEqual([]);
+    });
+
+    it("草稿态：窗口之外不跳，窗口之内相对草稿原点", () => {
+        const draft = resolveDraftConsumption(8, 20);
+        startMidiRulerSeek({
+            clientX: 100,
+            ruler,
+            clip: null,
+            draftConsumption: draft,
+            isPlaying: () => false,
+            readPlayheadSec: () => 0,
+            readViewport: () => ({ ...viewport }),
+            applyPlayhead: (sec, commit) => writes.push({ sec, commit }),
+            subscribeViewport: (listener) => {
+                listeners.add(listener);
+                return () => listeners.delete(listener);
+            },
+        });
+        // 源 1 秒 ⇒ 草稿原点 20 + 1 = 21。
+        expect(writes).toEqual([{ sec: 21, commit: true }]);
+        writes.length = 0;
+        // 源 9 秒在 8 秒的草稿窗口之外 ⇒ 不写。
+        window.dispatchEvent(new MouseEvent("mousemove", { clientX: 900 }));
+        scheduler.flush();
+        expect(writes).toEqual([]);
     });
 });

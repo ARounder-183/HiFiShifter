@@ -17,6 +17,7 @@ import {
     type MidiEditorSettings,
 } from "../../../features/midiEditor/settings";
 import type { MidiPreviewSettings, MidiTakeSnapshot } from "../../../features/midiEditor/types";
+import type { ClipConsumption } from "../../../features/timeline/clipConsumption";
 import type { MidiPitchSourceOptions } from "../../../features/midiEditor/pitchSource";
 import type { MidiChannelTheme } from "../../../features/midiEditor/channelIdentity";
 import type { TimeFormatContext, TimeUnit } from "../timeline/timeFormat";
@@ -27,7 +28,6 @@ import type {
     MidiBakeRequestPayload,
 } from "../../../features/midiEditor/pitchSourceBake";
 import { MidiPitchSourceDialog } from "./MidiPitchSourceDialog";
-import { MidiPreviewSettingsDialog } from "./MidiPreviewSettingsDialog";
 import { MidiResetSettingsDialog } from "./MidiResetSettingsDialog";
 import { MidiSettingsDialog } from "./MidiSettingsDialog";
 import { MidiCommandIndexDialog } from "./MidiCommandIndexDialog";
@@ -75,6 +75,8 @@ export interface MidiDialogHostProps extends MidiText {
     readonly snapshotData: MidiTakeSnapshot["data"] | null;
     /** 片段长度（`clip.lengthSec`）；没有绑定片段时为 null。 */
     readonly itemLengthSec: number | null;
+    /** 这条 take 怎么被片段消费（信息面板的播放事实五行）。 */
+    readonly consumption: ClipConsumption | null;
     readonly primaryTimeUnit: TimeUnit;
     readonly timeContext: TimeFormatContext;
     /** 快捷键参考的绑定表（`command → "Ctrl+Q"`，来自键位表）。 */
@@ -164,17 +166,7 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
                     toggleScaleHighlight={props.toggleScaleHighlight}
                     showMidiLayer={props.showMidiLayer}
                     onToggleMidiLayer={props.onToggleMidiLayer}
-                    onClose={close}
-                    t={t}
-                    tVars={tVars}
-                />
-            );
-        case "preview":
-            return (
-                <MidiPreviewSettingsDialog
-                    preview={props.preview}
-                    isDark={props.isDark}
-                    applyPreview={props.applyPreview}
+                    initialSection={dialog.section}
                     onClose={close}
                     t={t}
                     tVars={tVars}
@@ -243,6 +235,7 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
                 <MidiInfoDialog
                     data={props.snapshotData}
                     itemLengthSec={props.itemLengthSec}
+                    consumption={props.consumption}
                     primaryTimeUnit={props.primaryTimeUnit}
                     timeContext={props.timeContext}
                     onClose={close}

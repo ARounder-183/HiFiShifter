@@ -1726,7 +1726,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(stripSourceComments(midiSource("useMidiTakeSession.ts"))).toContain("loading");
         expect(midiSource("useMidiEditorInteraction.ts")).toContain("interactive: !loading");
         // 草稿原点参与源域 → 工程域映射。
-        expect(stripSourceComments(midiSource("midiSeekTarget.ts"))).toContain("draftStartSec");
+        expect(stripSourceComments(midiSource("midiSeekTarget.ts"))).toContain("draftConsumption");
         expect(midiSource("useMidiEditorModel.ts")).toContain("readDraftStartSec");
         // 空画布没有任何居中说明（旧的那句「双击添加音符」本身就是错的）。
         for (const name of midiProductFiles()) {
@@ -2794,7 +2794,7 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
         // 面板把它接到设置与 BPM 上（唯一接线点：画布的数据袋子）。
         const data = stripSourceComments(midiSource("useMidiNotesCanvasData.ts"));
         expect(data).toContain("noteLengthLabel(");
-        expect(data).toContain("showNoteLength");
+        expect(data).toContain("noteLabelsShowsLength(");
     });
 
     it("G-QUANTIZE-PREVIEW-SAME-MATH：预览与提交是同一份算术（F-02）", () => {
@@ -3715,7 +3715,13 @@ describe("★ 门禁：一个量一个夹取（I209）", () => {
     const CLAMPS = join(ROOT, "features", "midiEditor", "clamps.ts");
 
     /** 这些符号只允许在 `clamps.ts` 里被**定义**。 */
-    const CANONICAL = ["clampNoteVelocity", "clampPitchValue", "clampChannelMask"];
+    const CANONICAL = [
+        "clampNoteVelocity",
+        "clampPitchValue",
+        "clampChannelMask",
+        "clampMidiChannel",
+        "clampControllerValue",
+    ];
 
     /** 这些旧名字不许再有第二份定义（保留的只是委托别名）。 */
     const RETIRED = ["clampVelocity", "clampPitch", "clampMask", "clampPitchSourceMask"];
@@ -3770,6 +3776,37 @@ describe("★ 门禁：一个量一个夹取（I209）", () => {
         }
     });
 
+    /*
+     * ★ 2026-12-09：**字面量**也是第二份夹取（G-ONE-CLAMP-LITERAL）。
+     *
+     * 上一轮的门禁只查"有没有第二个同名函数"。于是 `Math.max(0, Math.min(127, …))`
+     * 在两个 MIDI 目录里又写了 **34 处** —— 它们各自决定坏值怎么办（有的给 0、
+     * 有的给 NaN、有的不取整），而门禁一直是绿的。
+     *
+     * 判据：除了 `clamps.ts`，产品代码里不许出现这三个模式中的任何一个。
+     */
+    it("G-ONE-CLAMP-LITERAL：物理域没有字面量夹取（I308）", () => {
+        const files = midiFiles();
+        const patterns = [
+            /Math\.max\(\s*0\s*,\s*Math\.min\(\s*127/,
+            /Math\.min\(\s*127\s*,\s*Math\.max\(\s*0/,
+            /Math\.min\(\s*15\s*,\s*Math\.max\(\s*0/,
+            /Math\.max\(\s*0\s*,\s*Math\.min\(\s*15/,
+        ];
+        const offenders: string[] = [];
+        for (const file of files) {
+            if (file === CLAMPS) continue;
+            const code = strippedSource(file);
+            for (const pattern of patterns) {
+                const hit = pattern.exec(code);
+                if (hit) offenders.push(file + " → " + hit[0]);
+            }
+        }
+        expect(offenders, "又出现了字面量夹取（应当走 clamps.ts）").toEqual([]);
+        // 扫描下界：两个目录加起来有上百个产品文件，正则失效时不许静默变绿。
+        expect(files.length).toBeGreaterThan(150);
+    });
+
     it("G-ONE-GRID-VOCABULARY：UI 能选出的网格 = 归一化接受的网格（I209）", () => {
         const settings = strippedSource(join(ROOT, "features", "midiEditor", "settings.ts"));
         /*
@@ -3782,5 +3819,136 @@ describe("★ 门禁：一个量一个夹取（I209）", () => {
         // 两个设置字段都不许再用宽词表。
         expect(settings).not.toContain("grid: isGridSize(");
         expect(settings).not.toContain("noteLength: isGridSize(");
+    });
+});
+
+/*
+ * ★ 2026-12-09：**位置真实性、播放窗口与表面收敛**（I300–I313）。
+ *
+ * 这一组的每一条都对应一个用户报过、而 291 条浏览器验收 + 6925 条单测全绿时
+ * 依然存在的缺陷。它们不是"再测一遍"，是**第一次**问"这个位置存不存在"。
+ */
+describe("★ 门禁：位置真实性 / 播放窗口 / 表面收敛（I300–I313）", () => {
+    it("G-REACHABLE-SEEK：可达层存在且被单独测过（I300）", () => {
+        const consumption = strippedSource(
+            join(ROOT, "features", "timeline", "clipConsumption.ts"),
+        );
+        for (const symbol of [
+            "projectToSourceInClip",
+            "sourceToProjectInClip",
+            "nearestReachableLap",
+            "seekTargetForSource",
+        ]) {
+            expect(consumption, "缺 " + symbol).toContain("export function " + symbol + "(");
+        }
+        // 落点是 number | null —— "没有位置"必须能表达。
+        expect(consumption).toContain("): number | null {");
+        // 而且必须有专门的用例文件（扫描下界：判据不是"读了一段源码"）。
+        expect(
+            existsSync(join(ROOT, "features", "timeline", "clipConsumption.reachability.test.ts")),
+            "可达层没有用例",
+        ).toBe(true);
+    });
+
+    it("G-PLAYHEAD-EXISTS：播放头只在窗口之内存在（I301）", () => {
+        const wiring = strippedSource(join(MIDI_DIR, "useMidiEditorViewportWiring.ts"));
+        // 读取器必须走可达层，不许再全域换算。
+        expect(wiring).toContain("projectToSourceInClip(");
+        expect(wiring).not.toContain("projectToSource(clip");
+        // 四个元素 + 徽标共用同一个 placement（见驱动）。
+        const driver = strippedSource(join(MIDI_DIR, "MidiPlayheadDriver.tsx"));
+        expect(driver).toContain("readPlayheadPlacement");
+        expect(driver).toContain("applyLapBadgeDom(");
+        // 用例存在（四个元素 display:none 的判据在那一份里）。
+        expect(existsSync(join(MIDI_DIR, "MidiPlayheadDriver.test.tsx"))).toBe(true);
+    });
+
+    it("G-LAP-ONE-TRUTH：圈号只有一处来源（I302）", () => {
+        /*
+         * 七个调用点：标尺拖动 / 空白单击 / 网格步进 / 分割 / 粘贴锚点 /
+         * 内容长度对齐 / 菜单与模型的 playheadInClip。任何一处退回全域换算，
+         * 就会出现"同一句话两个入口两个答案"。
+         */
+        const callSites: Array<[string, string]> = [
+            ["midiRulerSeek.ts", "resolveMidiSourceSeek"],
+            ["midiSeekTarget.ts", "seekTargetForSource"],
+            ["midiCommandActions/view.ts", "projectToSourceInClip"],
+            ["midiCommandActions/notes.ts", "projectToSourceInClip"],
+            ["midiCommandActions/context.ts", "projectToSourceInClip"],
+            ["useMidiEditorModel.ts", "projectToSourceInClip"],
+            ["useMidiEditorMenu.ts", "projectToSourceInClip"],
+        ];
+        for (const [name, symbol] of callSites) {
+            const path = name.startsWith("midiCommandActions/")
+                ? join(MIDI_DIR, "midiCommandActions", name.slice("midiCommandActions/".length))
+                : join(MIDI_DIR, name);
+            const code = strippedSource(path);
+            expect(code, name + " 没有走可达层").toContain(symbol + "(");
+            // 全域读取（`projectToSource(` 而不是 `projectToSourceInClip(`）不许回来。
+            expect(code, name + " 又读回全域换算").not.toMatch(/[^n]projectToSource\(/);
+        }
+        /*
+         * 【唯一的例外】鬼影层要读**邻居片段**的音符，它们可能落在本片段窗口之外，
+         * 因此它必须用总层 —— 这一条把例外写下来，而不是让下一个人去猜。
+         */
+        const ghosts = strippedSource(join(MIDI_DIR, "midiGhostItems.ts"));
+        expect(ghosts).toContain("projectToSource(");
+    });
+
+    it("G-WINDOW-BAND-ONLY：窗口只有一个表面（I312）", () => {
+        for (const name of ["MidiWindowMarks.tsx", "midiWindowMarkPlan.ts"]) {
+            expect(existsSync(join(MIDI_DIR, name)), name + " 仍然存在").toBe(false);
+        }
+        // 范围带是唯一实现，且由纯规划器驱动。
+        const band = strippedSource(join(MIDI_DIR, "MidiPlayWindowBand.tsx"));
+        expect(band).toContain("planMidiPlayWindow(");
+        expect(band).toContain("data-hs-midi-play-window");
+        // 而且它必须真的**挂在标尺里** —— 一个存在但不挂载的组件不是表面。
+        expect(strippedSource(join(MIDI_DIR, "MidiEditorArea.tsx"))).toContain(
+            "<MidiPlayWindowBand",
+        );
+        // 画布洗色读同一个规划器（不是第二份判据）。
+        const data = strippedSource(join(MIDI_DIR, "useMidiNotesCanvasData.ts"));
+        expect(data).toContain("planMidiPlayWindow(");
+    });
+
+    it("G-NO-DUPLICATE-TRANSPORT：工具条不重复全局传输（I306）", () => {
+        const toolbar = strippedSource(join(MIDI_DIR, "MidiEditorToolbar.tsx"));
+        for (const dead of ["playback.toggle", "playback.stop", "PlayIcon", "StopIcon"]) {
+            expect(toolbar, "工具条又出现了 " + dead).not.toContain(dead);
+        }
+        // 定位留下（它是这个面板自己的动作），并且草稿态禁用。
+        expect(toolbar).toContain("midi_transport_locate");
+        expect(toolbar).toContain("disabled={shell.clip == null}");
+        // 面板名与参数编辑器同一个槽位（第 1 级让位）。
+        expect(toolbar).toContain("panel_midi_editor");
+    });
+
+    it("G-ONE-AUDITION-SURFACE：试听只有一个表面（I307）", () => {
+        expect(existsSync(join(MIDI_DIR, "MidiPreviewSettingsDialog.tsx"))).toBe(false);
+        const settings = strippedSource(join(MIDI_DIR, "MidiSettingsDialog.tsx"));
+        // 六节里有一节叫"试听"，而且通道矩阵只出现在"通道"那一节。
+        expect(settings).toContain('data-hs-midi-settings-section="audition"');
+        expect(settings.match(/<MidiChannelMatrix/g)?.length ?? 0).toBe(2);
+        // 试听参数（增益 / 音色 / 复音）住在这里，不再是第二个对话框。
+        for (const key of ["midi_preview_gain", "midi_preview_timbre", "midi_preview_polyphony"]) {
+            expect(settings).toContain(key);
+        }
+        // 联合里没有 preview 这一支。
+        const dialogs = strippedSource(join(MIDI_DIR, "midiDialogs.ts"));
+        expect(dialogs).not.toContain('kind: "preview"');
+        expect(dialogs).toContain("MidiSettingsSection");
+    });
+
+    it("G-DRAFT-WINDOW：草稿是未来的片段（I305）", () => {
+        const model = strippedSource(join(MIDI_DIR, "useMidiEditorModel.ts"));
+        // 物化长度 = max(草稿长度, 内容末端) —— 不是草稿长度本身。
+        expect(model).toContain(
+            "clampMidiItemLength(Math.max(draftLengthSec, derived.takeLengthSec))",
+        );
+        // 草稿消费描述带自己的工程域起点（定位与物化同一个窗口）。
+        const target = strippedSource(join(MIDI_DIR, "midiItemTarget.ts"));
+        expect(target).toContain("resolveDraftConsumption(draftLength, draftStart)");
+        expect(target).toContain("readonly startSec: number;");
     });
 });

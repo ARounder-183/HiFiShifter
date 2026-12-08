@@ -16,10 +16,7 @@
  * 4. **排版表里不出现任何命令名**：成员由注册表决定，位置只由这里决定。
  */
 import type { MessageKey } from "../../../i18n/messages";
-import {
-    MIDI_CONTROLLER_VALUE_PRESETS,
-    MIDI_VELOCITY_PRESETS,
-} from "../../../features/midiEditor/velocity";
+import { MIDI_CONTROLLER_VALUE_PRESETS } from "../../../features/midiEditor/velocity";
 import { MIDI_CHANNEL_INDICES } from "../../../features/midiEditor/channels";
 import type { MidiCommandGroup, MidiEditCommand, MidiSubmenuKind } from "./midiCommandSpecs";
 import type { MidiMenuSurface } from "./midiMenuModel";
@@ -112,11 +109,6 @@ export interface MidiValueDomain {
 
 export const VALUE_SUBMENUS: Readonly<Record<string, MidiValueDomain>> = {
     channel: { command: "setChannel", values: MIDI_CHANNEL_INDICES, labelOffset: 1 },
-    velocityValue: {
-        command: "laneSetVelocity",
-        values: MIDI_VELOCITY_PRESETS,
-        labelOffset: 0,
-    },
     controllerValue: {
         command: "laneSetPointValue",
         values: MIDI_CONTROLLER_VALUE_PRESETS,
@@ -143,7 +135,6 @@ export const SUBMENU_LABEL_KEYS: Readonly<Record<MidiSubmenuKind, MessageKey>> =
     /* 音符菜单里的收口盒子：菜单本身已经是 MIDI 的，名字再带一次 MIDI 只是噪音。 */
     more: "midi_more",
     channel: "midi_note_channel",
-    velocityValue: "midi_lane_set_velocity",
     controllerValue: "midi_lane_set_point_value",
 };
 
@@ -246,12 +237,26 @@ export const MENU_LAYOUT: Readonly<Record<MidiMenuTreeSurface, readonly MidiMenu
      * 而"缩放 ▸"这种一层盒子只会让右键多一次悬停）。
      */
     keys: [{ kind: "commands", group: "view" }],
+    /*
+     * 力度行：**通用动词复用音符命令**，控制器专属的只剩 `group: "lane"` 那几条
+     * （而它们都只在表达式行出现，因此这里实际为空）。
+     *
+     * 【为什么不再有 `velocityValue` 子菜单】"设为力度"在力度行上曾是一个五档
+     * 子菜单，点一下直接落值；同一个词在音符菜单里却是一个可以精确输入的对话框。
+     * 现在两个作用域都走对话框（行上预填命中的那根柱），于是"能不能精确输入"
+     * 不再取决于你在哪个菜单里点。
+     */
     laneVelocityBar: [
-        { kind: "submenu", submenu: "velocityValue" },
-        { kind: "commands", group: "lane" },
+        { kind: "commands", group: "value" },
+        /*
+         * 「选择」盒子在这里只有 `selectAll` 一个成员（其余选择命令只声明了画布
+         * 表面），因此它会被平铺回顶层 —— 那是同一条规则的正确结果，不是特例。
+         */
+        { kind: "submenu", submenu: "select", separatorBefore: true },
+        { kind: "commands", group: "property", separatorBefore: true },
+        { kind: "commands", group: "edit", separatorBefore: true },
     ],
     laneVelocityEmpty: [
-        { kind: "submenu", submenu: "velocityValue" },
         /*
          * 【为什么这里直接摆 select 组的命令】"全选 / 反选"是**音符**命令，而力度行
          * 空白处正是"改整条通道"的起点。它们曾经以 `laneSelectAllNotes` /
@@ -259,7 +264,7 @@ export const MENU_LAYOUT: Readonly<Record<MidiMenuTreeSurface, readonly MidiMenu
          * 撤销标签、两处要一起改。现在复用音符菜单那两条。
          */
         { kind: "commands", group: "select" },
-        { kind: "commands", group: "lane" },
+        { kind: "commands", group: "edit", separatorBefore: true },
     ],
     laneExprPoint: [
         { kind: "submenu", submenu: "controllerValue" },

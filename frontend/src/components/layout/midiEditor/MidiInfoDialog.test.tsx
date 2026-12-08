@@ -22,6 +22,7 @@ import { enUS } from "../../../i18n/en-US";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
 import { MidiInfoDialog } from "./MidiInfoDialog";
 import type { MidiTakeData } from "../../../features/midiEditor/types";
+import { resolveClipConsumption } from "../../../features/timeline/clipConsumption";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -62,7 +63,9 @@ afterEach(async () => {
     document.body.innerHTML = "";
 });
 
-async function mount(): Promise<void> {
+async function mount(
+    consumption: Parameters<typeof MidiInfoDialog>[0]["consumption"] = null,
+): Promise<void> {
     await act(async () => {
         root.render(
             <Provider store={store}>
@@ -71,6 +74,7 @@ async function mount(): Promise<void> {
                         <MidiInfoDialog
                             data={DATA}
                             itemLengthSec={8}
+                            consumption={consumption}
                             primaryTimeUnit="seconds"
                             timeContext={{
                                 bpm: 120,
@@ -123,5 +127,67 @@ describe("MidiInfoDialog", () => {
         expect(contentAt).toBe(clipAt + 2);
         // 值走同一个时长格式化器（4 秒 → "4.000"）。
         expect(labels[contentAt + 1]).toContain("4");
+    });
+});
+
+/*
+ * ★ 播放事实五行（I303）：范围 / 圈数 / 速率 / 倒放 / Loop。
+ *
+ * 信息面板此前只写"长度 / 内容长度"，于是"为什么光标会回绕""为什么这段不响"
+ * 在界面上没有任何地方能回答。五行补上之后，同一个面板能解释播放窗口本身。
+ */
+describe("MidiInfoDialog · 播放事实", () => {
+    const LOOPED = resolveClipConsumption({
+        startSec: 10,
+        lengthSec: 18,
+        sourceStartSec: 0,
+        sourceEndSec: 4,
+        playbackRate: 2,
+        reversed: false,
+        loopEnabled: true,
+        loopPeriodSec: 4,
+        contentLengthSec: 4,
+    });
+
+    const values = () =>
+        Array.from(document.querySelectorAll("span")).map((node) => node.textContent ?? "");
+
+    it("Loop 片段：五行都有值", async () => {
+        await mount(LOOPED);
+        const cells = values();
+        for (const key of [
+            "midi_info_play_range",
+            "midi_info_laps",
+            "midi_info_rate",
+            "midi_info_reversed",
+            "midi_info_loop",
+        ] as const) {
+            expect(cells, "缺少一行：" + key).toContain(enUS[key]);
+        }
+        // 圈数：18 秒 ÷ (4 秒 ÷ 速率 2) = 9 圈。
+        const lapsAt = cells.indexOf(enUS.midi_info_laps);
+        expect(cells[lapsAt + 1]).toBe("×9");
+        const rateAt = cells.indexOf(enUS.midi_info_rate);
+        expect(cells[rateAt + 1]).toBe("×2.00");
+        const loopAt = cells.indexOf(enUS.midi_info_loop);
+        expect(cells[loopAt + 1]).toBe(enUS.midi_info_yes);
+        const reversedAt = cells.indexOf(enUS.midi_info_reversed);
+        expect(cells[reversedAt + 1]).toBe(enUS.midi_info_no);
+    });
+
+    it("草稿（没有消费描述）：五行都是 —", async () => {
+        await mount(null);
+        const cells = values();
+        for (const key of [
+            "midi_info_play_range",
+            "midi_info_laps",
+            "midi_info_rate",
+            "midi_info_reversed",
+            "midi_info_loop",
+        ] as const) {
+            const at = cells.indexOf(enUS[key]);
+            expect(at, "缺少一行：" + key).toBeGreaterThanOrEqual(0);
+            expect(cells[at + 1]).toBe("—");
+        }
     });
 });

@@ -60,8 +60,7 @@ export interface MidiEditorSessionWiringArgs {
 }
 function useMidiEditorSession(args: MidiEditorSessionWiringArgs) {
     const { clipId, takeId, isMidiClip, bindingKey, dispatch, t, midiSettings } = args;
-    const { visibleChannels, auditionEnabled, auditionWhileDrawing, auditionWhileDragging } =
-        midiSettings;
+    const { visibleChannels, auditionEnabled, auditionWhileEditing } = midiSettings;
 
     /*
      * 内容三层（confirmed / pending / draft）与画布的瞬态层。
@@ -217,8 +216,7 @@ function useMidiEditorSession(args: MidiEditorSessionWiringArgs) {
         useMidiAudition({
             preview,
             enabled: auditionEnabled,
-            auditionWhileDrawing,
-            auditionWhileDragging,
+            auditionWhileEditing,
             /*
              * 来源片段：点音符听到的是**派生行**在这一刻的音高，而不是音符的名义音高。
              * 派生行由内核给出（snapshot.pitchSourceNotes），这里只做时间查表 ——

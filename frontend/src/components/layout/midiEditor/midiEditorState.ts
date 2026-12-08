@@ -1,3 +1,4 @@
+import { clampNoteVelocity, MIDI_NOTE_VELOCITY_MAX } from "../../../features/midiEditor/clamps";
 /**
  * MIDI 音符编辑器的**状态层**（纯逻辑，node 可测）：约束、ops、差异、选择、批量变换。
  *
@@ -378,16 +379,16 @@ export function humanizeNotes(args: {
 }): MidiNote[] {
     const selected = new Set(normalizeIndices(args.indices, args.notes.length));
     const velocityRange = Number.isFinite(args.velocityRange)
-        ? Math.max(0, Math.min(127, Math.round(Math.abs(args.velocityRange))))
+        ? clampNoteVelocity(Math.abs(args.velocityRange))
         : 0;
     const timingRange = Number.isFinite(args.timingRangeSec) ? Math.max(0, args.timingRangeSec) : 0;
     const seed = Number.isFinite(args.seed) ? Math.round(args.seed) : 0;
     return args.notes.map((note, index) => {
         if (!selected.has(index)) return note;
         // 【为什么力度下限是 1】0 在 MIDI 里是 note-off，不是"很轻的音"。
-        const velocity = Math.max(
-            1,
-            Math.min(127, Math.round(note.velocity + unitNoise(seed, index, 1) * velocityRange)),
+        const velocity = Math.min(
+            MIDI_NOTE_VELOCITY_MAX,
+            Math.max(1, Math.round(note.velocity + unitNoise(seed, index, 1) * velocityRange)),
         );
         const shift = timingRange > 0 ? unitNoise(seed, index, 2) * timingRange : 0;
         const start = Math.max(0, note.startSec + shift);

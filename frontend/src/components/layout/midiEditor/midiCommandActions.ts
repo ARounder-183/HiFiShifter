@@ -33,6 +33,7 @@ export {
     applyPreview,
     commitNotes,
     insertNotesAt,
+    isLaneScope,
     nudgeStepSec,
     pasteAnchorSec,
     patchMidiSettings,

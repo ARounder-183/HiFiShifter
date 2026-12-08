@@ -1556,20 +1556,40 @@ try {
         const rect = button.getBoundingClientRect();
         return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
     });
+    /*
+     * ★ 试听参数并进了**设置对话框**（I307）：扬声器右键只是"直接落到试听那一节"。
+     * 因此这里量三件事：只有一个表面、矩阵在"通道"节、改完立刻生效（没有确定键）。
+     */
+    const AUDIBLE_LABEL = zhCN("midi_settings_audible_channels");
+    const readAuditionChip = () =>
+        page.evaluate((AUDIBLE_LABEL) => {
+            const groups = Array.from(document.querySelectorAll('[role="group"]'));
+            const audible = groups.find(
+                (node) => node.getAttribute("aria-label") === AUDIBLE_LABEL,
+            );
+            if (!audible) return null;
+            const chip = audible.querySelector('[data-hs-midi-channel-chip="0"]');
+            if (!chip) return null;
+            const button = chip.closest("button");
+            const rect = button.getBoundingClientRect();
+            return {
+                color: window.getComputedStyle(chip).backgroundColor,
+                pressed: button.getAttribute("aria-pressed"),
+                x: rect.left + rect.width / 2,
+                y: rect.top + rect.height / 2,
+            };
+        }, AUDIBLE_LABEL);
     await page.mouse.click(previewButton.x, previewButton.y, { button: "right" });
     await sleep(450);
-    const channelChip = await page.evaluate(() => {
-        const chip = document.querySelector('[data-hs-midi-channel-chip="0"]');
-        if (!chip) return null;
-        const button = chip.closest("button");
-        const rect = button.getBoundingClientRect();
-        return {
-            color: window.getComputedStyle(chip).backgroundColor,
-            pressed: button.getAttribute("aria-pressed"),
-            x: rect.left + rect.width / 2,
-            y: rect.top + rect.height / 2,
-        };
-    });
+    const matrixCount = await page.evaluate(
+        () => document.querySelectorAll('[role="group"]').length,
+    );
+    check(
+        matrixCount === 2,
+        "G-ONE-AUDITION-SURFACE 设置对话框里只有两枚矩阵（可见 / 试听），没有第二份",
+        "groups=" + matrixCount,
+    );
+    const channelChip = await readAuditionChip();
     check(channelChip !== null, "G-MONITOR 找到通道 1 的试听开关");
     let monitorFill = null;
     if (channelChip) {
@@ -1578,19 +1598,9 @@ try {
             await page.mouse.click(channelChip.x, channelChip.y);
             await sleep(150);
         }
-        const okButton = await page.evaluate(() => {
-            const button = Array.from(document.querySelectorAll("button")).find(
-                (candidate) => candidate.textContent?.trim() === "确定",
-            );
-            if (!button) return null;
-            const rect = button.getBoundingClientRect();
-            return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
-        });
-        check(okButton !== null, "G-MONITOR 试听设置对话框有确定按钮");
-        if (okButton) {
-            await page.mouse.click(okButton.x, okButton.y);
-            await sleep(1500);
-        }
+        // 设置对话框没有确定 / 取消：改完立刻生效，Esc 关掉它。
+        await page.keyboard.press("Escape");
+        await sleep(1500);
         const monitorAfter = await sampleMonitorPixel();
         const alpha = Number(
             await page.evaluate(
@@ -1643,25 +1653,15 @@ try {
             JSON.stringify(clipAfter.midiNoteData) === JSON.stringify(monitorClip.midiNoteData),
             "G-MONITOR 试听掩码不改变内容数据（音高曲线 / 导出源）",
         );
-        // 还原：再打开对话框把通道 1 打开。
+        // 还原：再打开设置（试听节），把通道 1 打开。
         await page.mouse.click(previewButton.x, previewButton.y, { button: "right" });
         await sleep(400);
-        const restoreChip = await page.evaluate(() => {
-            const chip = document.querySelector('[data-hs-midi-channel-chip="0"]');
-            const button = chip.closest("button");
-            const rect = button.getBoundingClientRect();
-            return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
-        });
-        await page.mouse.click(restoreChip.x, restoreChip.y);
-        await sleep(150);
-        const restoreOk = await page.evaluate(() => {
-            const button = Array.from(document.querySelectorAll("button")).find(
-                (candidate) => candidate.textContent?.trim() === "确定",
-            );
-            const rect = button.getBoundingClientRect();
-            return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
-        });
-        await page.mouse.click(restoreOk.x, restoreOk.y);
+        const restoreChip = await readAuditionChip();
+        if (restoreChip) {
+            await page.mouse.click(restoreChip.x, restoreChip.y);
+            await sleep(300);
+        }
+        await page.keyboard.press("Escape");
         await sleep(800);
     }
 
@@ -1698,25 +1698,24 @@ try {
     });
     await page.mouse.click(previewButtonForColor.x, previewButtonForColor.y, { button: "right" });
     await sleep(450);
-    const channelFills = await page.evaluate(() => {
-        const chips = Array.from(document.querySelectorAll("[data-hs-midi-channel-chip]"));
-        return chips.map((chip) => window.getComputedStyle(chip).backgroundColor);
-    });
-    const cancelButton = await page.evaluate(() => {
-        const button = Array.from(document.querySelectorAll("button")).find(
-            (candidate) => candidate.textContent?.trim() === "取消",
+    /*
+     * 【为什么按分组取】设置对话框里有**两枚**矩阵（可见 / 试听）。全选会把 32 颗
+     * chip 都收进来 —— 而它们只是同一份身份色的两份副本。取"试听"那一组，
+     * 既是 16 颗，也是唯一与画布 alpha 相关的那一组。
+     */
+    const channelFills = await page.evaluate((label) => {
+        const group = Array.from(document.querySelectorAll('[role="group"]')).find(
+            (node) => node.getAttribute("aria-label") === label,
         );
-        if (!button) return null;
-        const rect = button.getBoundingClientRect();
-        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
-    });
-    if (cancelButton) {
-        await page.mouse.click(cancelButton.x, cancelButton.y);
-        await sleep(300);
-    }
+        const chips = Array.from(group?.querySelectorAll("[data-hs-midi-channel-chip]") ?? []);
+        return chips.map((chip) => window.getComputedStyle(chip).backgroundColor);
+    }, zhCN("midi_settings_audible_channels"));
+    // 设置对话框没有取消键：改完立刻生效，Esc 关掉。
+    await page.keyboard.press("Escape");
+    await sleep(400);
     check(
         channelFills.length === 16,
-        "G-COLOR 试听设置里读到 16 个通道身份色",
+        "G-COLOR 试听矩阵里读到 16 个通道身份色",
         "n=" + channelFills.length,
     );
     const channelFillRgb = channelFills.map((css) => parseCssColor(css).slice(0, 3));
@@ -2013,10 +2012,15 @@ try {
         left: 0,
         top: Math.max(0, (127.5 - 60) * navGeometry.rowHeight - navGeometry.height / 2),
     });
+    /*
+     * 【为什么是 +40px 而不是 +600px】空白单击现在只在**播放窗口之内**定位
+     * （I300）。+600px 在默认缩放下已经是源域 9 秒 —— 窗口只有 4 秒，那一下
+     * 正确地什么都不做。这里要量的是"空白单击能定位"，所以点窗口之内。
+     */
     const navBlank = await page.evaluate(() => {
         const canvas = document.querySelector("[data-hs-midi-canvas]");
         const rect = canvas.getBoundingClientRect();
-        return { x: rect.left + 600, y: rect.top + 5 };
+        return { x: rect.left + 40, y: rect.top + 5 };
     });
     await page.mouse.click(navBlank.x, navBlank.y);
     await sleep(250);
@@ -5535,7 +5539,7 @@ try {
         }
     }
 
-    // ── G-EXPORT-SELECTION：只导出选中的音符 ────────────────────────
+    // ── G-EXPORT-SELECTION：有选区时只导出选中的音符（一条命令） ──────
     {
         const clipId = await createFixtureClip({
             trackId: "track-1",
@@ -5557,7 +5561,12 @@ try {
             await page.evaluate(() => {
                 window.__mockExports = [];
             });
-            await runMidiCommand("exportSelectionMidi");
+            /*
+             * ★ 一条命令（I309）：`exportMidi` 自己判断"有选区就用选区"。
+             * 旧实现有 `exportMidi` / `exportSelectionMidi` 两条，用户要记住
+             * "现在选中的东西算不算" —— 而界面从来不告诉他。
+             */
+            await runMidiCommand("exportMidi");
             await sleep(800);
             const exported = await page.evaluate(() => window.__mockExports ?? []);
             const last = exported[exported.length - 1] ?? null;
@@ -5885,7 +5894,7 @@ try {
         }
     }
 
-    // ── G-SEEK-LINEAR：定位是全域线性外延，不回绕 ─────────────────────────
+    // ── G-SEEK-UNREACHABLE：定位只落在窗口之内，窗口之外没有位置 ───────────
     /*
      * 【为什么排在最后】它要换夹具（一条 4 秒片段）并重设缩放 —— 视口是**会话级**
      * 的，排在 G-PLAYHEAD-OUTSIDE 之前会让那条门禁继承这里的 pxPerSec，量出来的
@@ -5972,23 +5981,20 @@ try {
                             : null;
                     });
                     /*
-                     * 【改判据：不再钳到片段末端】旧实现把落点折进"片段放置范围"，
-                     * 于是"点片段右侧的空白"会让播放头停在片段末端 —— 而标尺线按
-                     * 用户点的位置画，两者对不上（往返不闭合）。现在换算全域线性：
-                     * 点在片段之外，播放头就落在片段之外。
+                     * ★ 2026-12-09 翻转：**窗口之外没有位置**（I300）。
                      *
-                     * 【为什么仍然断言"不回绕"】"在片段外面"与"回到片段起点"是两个
-                     * 完全不同的答案；后者会让用户点一下就被送回去。
+                     * 旧实现有三个"总给一个答案"的版本：钳到片段末端、线性外延、
+                     * 按周期取模。三者都会把光标送到一个**用户没有点、也没有声音**
+                     * 的位置 —— 可能是一条音频、一段空白，甚至另一条 MIDI 片段。
+                     *
+                     * 现在判据是"后端**没有收到** seek 请求"：那里没有这条 take 的
+                     * 声音，所以那里没有位置。用户的点击**什么都不做**，而不是被
+                     * 折到一个看起来合理的地方。
                      */
                     check(
-                        requested !== null && Math.abs(requested - targetSec) <= 0.05,
-                        "G-SEEK-LINEAR 片段右侧点击落在点上（线性外延，不钳到末端）",
+                        requested === null,
+                        "G-SEEK-UNREACHABLE 片段右侧点击**不跳转**（窗口之外没有位置）",
                         JSON.stringify({ target: targetSec, end: endSec, seek: requested }),
-                    );
-                    check(
-                        requested !== null && requested > seekClip.startSec + 0.5,
-                        "G-SEEK-LINEAR 没有回绕到片段起点",
-                        JSON.stringify({ start: seekClip.startSec, seek: requested }),
                     );
                 }
             }
@@ -6637,7 +6643,7 @@ try {
             );
         }
 
-        // ── G-SEEK-ROUNDTRIP / G-SEEK-BEYOND-WINDOW：点哪儿、画在哪儿（I202）──
+        // ── G-SEEK-ROUNDTRIP / G-SEEK-UNREACHABLE：点哪儿、画在哪儿（I300）──
         /*
          * 夹具：放置 4 s、内容 12 s 的**非 Loop** 片段。旧实现把落点钳进放置范围，
          * 于是"点 6 s"得到工程 24 s（片段末端）而标尺线按 4 s 画 —— 往返不闭合。
@@ -6668,7 +6674,8 @@ try {
             if (!seekGeometry || !rulerBox) {
                 note("G-SEEK-ROUNDTRIP 跳过：读不到标尺几何");
             } else {
-                for (const sec of [0.5, 2, 4, 6, 8]) {
+                // 【只点窗口之内】源域 0..4 是这条片段真的会播的那一段。
+                for (const sec of [0.5, 2, 3.5]) {
                     await page.mouse.click(
                         rulerBox.left + sec * seekGeometry.pxPerSec - seekGeometry.scrollLeft,
                         rulerBox.top + rulerBox.height / 2,
@@ -6682,9 +6689,18 @@ try {
                     );
                 }
                 /*
-                 * 落点在**片段放置范围之外**是事实，不是缺陷：工程 10 + 6 = 16 s。
-                 * 旧实现给 14（= 10 + 4，片段末端）。
+                 * ★ 2026-12-09 翻转：**窗口之外不跳转**（I300）。
+                 *
+                 * 旧实现把"点 6 秒"线性外延成工程 16 秒 —— 一个不在片段放置范围里、
+                 * 因而没有这条 take 的声音的位置。旧断言把它钉成了"正确行为"，于是
+                 * 这条缺陷在 291 条检查全绿的情况下活了很久。
+                 *
+                 * 现在点源域 6 秒（窗口 [0,4] 之外）应当**什么都不发生**：播放头停在
+                 * 用户上一次点的位置。
                  */
+                const beforeBeyond = await page.evaluate(
+                    () => window.__hfsStore.getState().session.playheadSec,
+                );
                 await page.mouse.click(
                     rulerBox.left + 6 * seekGeometry.pxPerSec - seekGeometry.scrollLeft,
                     rulerBox.top + rulerBox.height / 2,
@@ -6694,9 +6710,9 @@ try {
                     playheadSec: window.__hfsStore.getState().session.playheadSec,
                 }));
                 check(
-                    Math.abs(beyond.playheadSec - 16) <= 0.1,
-                    "G-SEEK-BEYOND-WINDOW 点 6 s ⇒ 工程 16 s（不钳到片段末端 14）",
-                    JSON.stringify(beyond),
+                    Math.abs(beyond.playheadSec - beforeBeyond) <= 0.1,
+                    "G-SEEK-UNREACHABLE 点窗口之外的 6 s ⇒ 播放头不动",
+                    JSON.stringify({ before: beforeBeyond, ...beyond }),
                 );
             }
         }
@@ -6737,64 +6753,360 @@ try {
             );
         }
 
-        // ── G-WINDOW-MARKS：标尺上的两个记号 ────────────────────────────────
-        const readWindowMarks = () =>
+        // ── G-WINDOW-BAND：播放范围带（只读的"这一段会不会播"）───────────────
+        /*
+         * 上一轮这里量的是两个 2px 记号。记号解释的是**端点**，而用户的问题是
+         * "这一段会不会播、播几遍" —— 那需要一个**范围**。现在量三件事：
+         * 带的起止（源域秒）、带的像素宽度、以及"最常见的片段一条额外的东西都没有"。
+         */
+        const readWindowBand = () =>
             page.evaluate(() => {
-                const read = (kind) => {
-                    const node = document.querySelector(
-                        '[data-hs-midi-window-mark="' + kind + '"]',
-                    );
-                    if (!node) return "missing";
-                    return getComputedStyle(node).visibility === "visible" ? "visible" : "hidden";
+                const node = document.querySelector("[data-hs-midi-play-window]");
+                if (!node) return { present: false };
+                const style = getComputedStyle(node);
+                const rect = node.getBoundingClientRect();
+                return {
+                    present: true,
+                    display: style.display,
+                    widthPx: Math.round(rect.width),
+                    start: node.getAttribute("data-midi-window-start"),
+                    end: node.getAttribute("data-midi-window-end"),
                 };
-                return { passStart: read("passStart"), wrap: read("wrap") };
             });
-        const trimmedClipId = await createFixtureClip({
+        const bandClipId = await createFixtureClip({
             trackId: "track-1",
             startSec: 10,
             lengthSec: 4,
-            name: "Trimmed fixture",
-            sourceStartSec: 2,
-            sourceEndSec: 6,
-            notes: [{ start_sec: 2, end_sec: 2.5, note: 60, velocity: 100, channel: 0 }],
+            name: "Band fixture",
+            sourceStartSec: 0,
+            sourceEndSec: 4,
+            takeLengthSec: 12,
+            notes: [{ start_sec: 0, end_sec: 0.5, note: 60, velocity: 100, channel: 0 }],
         });
-        if (!trimmedClipId) {
-            note("G-WINDOW-MARKS 跳过：建不出夹具片段");
+        if (!bandClipId) {
+            note("G-WINDOW-BAND 跳过：建不出夹具片段");
         } else {
-            await resetWorld(page, trimmedClipId);
+            await resetWorld(page, bandClipId);
             await sleep(500);
-            const trimmedMarks = await readWindowMarks();
+            const band = await readWindowBand();
+            const bandGeometry = await midiGeometry(page);
             check(
-                trimmedMarks.passStart === "visible",
-                "G-WINDOW-MARKS 裁剪过的片段：标尺上出现「播放起点」记号",
-                JSON.stringify(trimmedMarks),
+                band.present && band.display !== "none" && band.start === "0" && band.end === "4",
+                "G-WINDOW-BAND 裁剪片段：范围带的源域起止是 0 / 4",
+                JSON.stringify(band),
             );
             check(
-                trimmedMarks.wrap === "hidden" || trimmedMarks.wrap === "missing",
-                "G-WINDOW-MARKS 非 Loop 片段：没有「循环点」记号",
-                JSON.stringify(trimmedMarks),
+                bandGeometry != null && Math.abs(band.widthPx - 4 * bandGeometry.pxPerSec) <= 3,
+                "G-WINDOW-BAND 范围带的像素宽度 = 4 秒 × 缩放",
+                JSON.stringify({ band, pxPerSec: bandGeometry?.pxPerSec }),
             );
-            // 对照组：未裁剪、循环点与内容末端重合 ⇒ 一条额外记号都没有。
-            const plainClipId = await createFixtureClip({
-                trackId: "track-1",
-                startSec: 10,
-                lengthSec: 8,
-                name: "Plain fixture",
-                loopEnabled: true,
-                sourceStartSec: 0,
-                sourceEndSec: 4,
-                takeLengthSec: 4,
-                notes: [{ start_sec: 0, end_sec: 0.5, note: 60, velocity: 100, channel: 0 }],
+        }
+
+        // ── G-WINDOW-BAND-LAPS：Loop 片段的 ×4.5 ────────────────────────────
+        const lapsClipId = await createFixtureClip({
+            trackId: "track-1",
+            startSec: 10,
+            lengthSec: 18,
+            name: "Laps fixture",
+            loopEnabled: true,
+            loopPeriodSec: 4,
+            sourceStartSec: 0,
+            sourceEndSec: 4,
+            takeLengthSec: 4,
+            notes: [{ start_sec: 0, end_sec: 0.5, note: 60, velocity: 100, channel: 0 }],
+        });
+        if (!lapsClipId) {
+            note("G-WINDOW-BAND-LAPS 跳过：建不出夹具片段");
+        } else {
+            await resetWorld(page, lapsClipId);
+            await sleep(500);
+            const lapsLabel = await page.evaluate(() => {
+                const node = document.querySelector("[data-hs-midi-play-window-laps]");
+                if (!node) return { present: false };
+                return {
+                    present: true,
+                    display: getComputedStyle(node).display,
+                    text: node.textContent ?? "",
+                };
             });
-            if (plainClipId) {
-                await resetWorld(page, plainClipId);
-                await sleep(500);
-                const plainMarks = await readWindowMarks();
-                check(
-                    plainMarks.passStart !== "visible" && plainMarks.wrap !== "visible",
-                    "G-WINDOW-MARKS-ABSENT 未裁剪且循环点 = 内容末端：一条额外记号都没有",
-                    JSON.stringify(plainMarks),
+            check(
+                lapsLabel.present && lapsLabel.display !== "none" && lapsLabel.text.includes("4.5"),
+                "G-WINDOW-BAND-LAPS 放置 18 秒、周期 4 秒 ⇒ 范围带写着 ×4.5（不是 ×5）",
+                JSON.stringify(lapsLabel),
+            );
+        }
+
+        // ── G-WINDOW-WASH：窗口之外的**背景**变淡，音符不变 ──────────────────
+        if (bandClipId) {
+            await resetWorld(page, bandClipId);
+            await setMidiScroll(page, { left: 0, top: 0 });
+            await sleep(500);
+            const washGeometry = await midiGeometry(page);
+            if (!washGeometry) {
+                note("G-WINDOW-WASH 跳过：读不到画布几何");
+            } else {
+                /*
+                 * 同一行、两个 x：1 秒在窗口之内（未洗），8 秒在窗口之外（洗过）。
+                 * 取画布**最下面**那一行（音高最低处）—— 那里永远没有音符，
+                 * 于是差值是洗色本身，不是"音符被压暗"。
+                 */
+                const rowY = washGeometry.top + washGeometry.height - 4;
+                const inside = await midiPixelAt(
+                    washGeometry.left + 1 * washGeometry.pxPerSec - washGeometry.scrollLeft,
+                    rowY,
                 );
+                const outside = await midiPixelAt(
+                    washGeometry.left + 8 * washGeometry.pxPerSec - washGeometry.scrollLeft,
+                    rowY,
+                );
+                /*
+                 * 【为什么把 alpha 也算进差值】画布是**透明**的（背景由滚动容器的
+                 * `bg-qt-graph-bg` 提供），因此洗色只改 alpha：窗口内 RGBA
+                 * `[0,0,0,0]`、窗口外 `[0,0,0,15]`。只比 RGB 会量出 0。
+                 */
+                const delta =
+                    inside && outside
+                        ? Math.abs(inside[0] - outside[0]) +
+                          Math.abs(inside[1] - outside[1]) +
+                          Math.abs(inside[2] - outside[2]) +
+                          Math.abs(inside[3] - outside[3])
+                        : 0;
+                check(
+                    delta > 0,
+                    "G-WINDOW-WASH 窗口之外的背景被洗过（与窗口内同一行不同色）",
+                    JSON.stringify({ inside, outside, delta }),
+                );
+            }
+        }
+
+        // ── G-WINDOW-BAND-ABSENT：最常见的片段一条额外的东西都没有 ───────────
+        const plainBandClipId = await createFixtureClip({
+            trackId: "track-1",
+            startSec: 10,
+            lengthSec: 4,
+            name: "Plain band fixture",
+            sourceStartSec: 0,
+            sourceEndSec: 4,
+            takeLengthSec: 4,
+            notes: [{ start_sec: 0, end_sec: 0.5, note: 60, velocity: 100, channel: 0 }],
+        });
+        if (plainBandClipId) {
+            await resetWorld(page, plainBandClipId);
+            await sleep(500);
+            const plainBand = await readWindowBand();
+            check(
+                !plainBand.present ||
+                    plainBand.display === "none" ||
+                    (plainBand.start === "0" && plainBand.end === "4" && plainBand.widthPx <= 0),
+                "G-WINDOW-BAND-ABSENT 未裁剪、未 Loop、长度 = 内容：范围带不出现",
+                JSON.stringify(plainBand),
+            );
+        }
+
+        // ── G-PLAYHEAD-HIDDEN-OUTSIDE：片段之外不画播放头（I301）──────────────
+        /*
+         * 旧实现里"源域播放头"是全域换算的结果：Loop 片段把片段之外的工程秒折回
+         * 窗口内，非 Loop 片段把它外延到内容末尾之外 —— 于是**时间轴上根本没播这条
+         * take，卷帘里的光标却在循环动**。现在窗口之外是 `null`，四个元素一起消失。
+         */
+        const outsideClipId = await createFixtureClip({
+            trackId: "track-1",
+            startSec: 10,
+            lengthSec: 8,
+            name: "Outside fixture",
+            loopEnabled: true,
+            loopPeriodSec: 4,
+            sourceStartSec: 0,
+            sourceEndSec: 4,
+            takeLengthSec: 4,
+            notes: [{ start_sec: 0, end_sec: 0.5, note: 60, velocity: 100, channel: 0 }],
+        });
+        if (!outsideClipId) {
+            note("G-PLAYHEAD-HIDDEN-OUTSIDE 跳过：建不出夹具片段");
+        } else {
+            await resetWorld(page, outsideClipId);
+            const readPlayheadVisibility = () =>
+                page.evaluate(() => {
+                    const read = (selector) => {
+                        const node = document.querySelector(selector);
+                        return node ? getComputedStyle(node).display : "missing";
+                    };
+                    return {
+                        line: read("[data-hs-midi-ruler] [data-hs-playhead]"),
+                        head: read("[data-hs-midi-ruler] [data-hs-playhead-head]"),
+                        badge: read("[data-hs-midi-playhead-lap]"),
+                    };
+                });
+            for (const sec of [22, 8]) {
+                /*
+                 * 【为什么载荷是对象】`setPlayheadSec` 是带 `prepare` 的 action：
+                 * reducer 读到的是 `{ sec, atMs }`。直接派发一个数字会被读成
+                 * `undefined` —— 一次"什么都没发生"的 dispatch，而门禁会把它当成
+                 * "播放头不在片段里"。
+                 */
+                await page.evaluate(
+                    (value) =>
+                        window.__hfsStore.dispatch({
+                            type: "session/setPlayheadSec",
+                            payload: { sec: value, atMs: Date.now() },
+                        }),
+                    sec,
+                );
+                await sleep(500);
+                const hidden = await readPlayheadVisibility();
+                check(
+                    hidden.line === "none" && hidden.head === "none" && hidden.badge === "none",
+                    "G-PLAYHEAD-HIDDEN-OUTSIDE 播放头在 " +
+                        sec +
+                        " s（片段之外）时三个元素全部隐藏",
+                    JSON.stringify(hidden),
+                );
+            }
+            await page.evaluate(() =>
+                window.__hfsStore.dispatch({
+                    type: "session/setPlayheadSec",
+                    payload: { sec: 12, atMs: Date.now() },
+                }),
+            );
+            await sleep(500);
+            const shown = await readPlayheadVisibility();
+            check(
+                shown.line !== "none" && shown.line !== "missing",
+                "G-PLAYHEAD-HIDDEN-OUTSIDE 播放头在 12 s（片段之内）时可见",
+                JSON.stringify(shown),
+            );
+        }
+
+        // ── G-RULER-LAP / G-LAP-BADGE：标尺保留当前圈 + 圈号徽标（I302 / I313）──
+        const lapClipId = await createFixtureClip({
+            trackId: "track-1",
+            startSec: 4,
+            lengthSec: 16,
+            name: "Lap fixture",
+            loopEnabled: true,
+            loopPeriodSec: 4,
+            sourceStartSec: 0,
+            sourceEndSec: 4,
+            takeLengthSec: 4,
+            notes: [{ start_sec: 0, end_sec: 0.5, note: 60, velocity: 100, channel: 0 }],
+        });
+        if (!lapClipId) {
+            note("G-RULER-LAP 跳过：建不出夹具片段");
+        } else {
+            await resetWorld(page, lapClipId);
+            await setMidiScroll(page, { left: 0, top: 0 });
+            await sleep(500);
+            const lapGeo = await midiGeometry(page);
+            const lapRuler = await page.evaluate(() => {
+                const node = document.querySelector("[data-hs-midi-ruler]");
+                if (!node) return null;
+                const rect = node.getBoundingClientRect();
+                return { left: rect.left, top: rect.top, height: rect.height };
+            });
+            if (!lapGeo || !lapRuler) {
+                note("G-RULER-LAP 跳过：读不到几何");
+            } else {
+                /*
+                 * 播放头 12.5 s：片段 4..20、周期 4 ⇒ 第 3 圈（0 基 lap 2）。
+                 * 在标尺上点源域 1 秒 ⇒ 第 3 圈的 1 秒 ⇒ 工程 13（不是 5）。
+                 */
+                await page.evaluate(() =>
+                    window.__hfsStore.dispatch({
+                        type: "session/setPlayheadSec",
+                        payload: { sec: 12.5, atMs: Date.now() },
+                    }),
+                );
+                await sleep(500);
+                await page.mouse.click(
+                    lapRuler.left + 1 * lapGeo.pxPerSec - lapGeo.scrollLeft,
+                    lapRuler.top + lapRuler.height / 2,
+                );
+                await sleep(500);
+                const lapSeek = await page.evaluate(
+                    () => window.__hfsStore.getState().session.playheadSec,
+                );
+                check(
+                    Math.abs(lapSeek - 13) <= 0.15,
+                    "G-RULER-LAP 播放头在第 3 圈时，标尺点源域 1 s 落在工程 13 s（不是 5）",
+                    JSON.stringify({ lapSeek }),
+                );
+                await page.evaluate(() =>
+                    window.__hfsStore.dispatch({
+                        type: "session/setPlayheadSec",
+                        payload: { sec: 12.5, atMs: Date.now() },
+                    }),
+                );
+                await sleep(600);
+                const badge = await page.evaluate(() => {
+                    const node = document.querySelector("[data-hs-midi-playhead-lap]");
+                    if (!node) return { present: false };
+                    return {
+                        present: true,
+                        display: getComputedStyle(node).display,
+                        text: node.textContent ?? "",
+                    };
+                });
+                check(
+                    badge.present && badge.display !== "none" && badge.text === "3/4",
+                    "G-LAP-BADGE 播放头 12.5 s、片段 4..20 ⇒ 徽标写着 3/4",
+                    JSON.stringify(badge),
+                );
+            }
+        }
+
+        // ── G-NO-DUPLICATE-TRANSPORT：工具条不重复全局传输（I306）──────────────
+        const toolbarButtons = await page.evaluate(() => {
+            const row = document.querySelector("[data-toolbar-tier]");
+            if (!row) return null;
+            return Array.from(row.querySelectorAll("button")).map(
+                (button) => button.getAttribute("aria-label") ?? "",
+            );
+        });
+        check(
+            toolbarButtons !== null &&
+                !toolbarButtons.some((label) => label.includes("播放") || label.includes("停止")),
+            "G-NO-DUPLICATE-TRANSPORT MIDI 工具条里没有播放 / 停止",
+            JSON.stringify(toolbarButtons),
+        );
+
+        // ── G-SETTINGS-SECTIONS：六节（I311）────────────────────────────────
+        {
+            const settingsButton = await page.evaluate(() => {
+                const button = document.querySelector('[data-toolbar-control="midiSettings"]');
+                if (!button) return null;
+                const rect = button.getBoundingClientRect();
+                return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+            });
+            if (settingsButton) {
+                await page.mouse.click(settingsButton.x, settingsButton.y, { button: "right" });
+                await sleep(400);
+                const gearItem = await page.evaluate(() => {
+                    const items = Array.from(document.querySelectorAll(".hs-menu .hs-menu__item"));
+                    const item = items.find((node) =>
+                        (node.textContent ?? "").trim().includes("MIDI 设置"),
+                    );
+                    if (!item) return null;
+                    const rect = item.getBoundingClientRect();
+                    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+                });
+                if (gearItem) {
+                    await page.mouse.click(gearItem.x, gearItem.y);
+                    await sleep(500);
+                    const sections = await page.evaluate(() =>
+                        Array.from(
+                            document.querySelectorAll("[data-hs-midi-settings-section]"),
+                        ).map((node) => node.getAttribute("data-hs-midi-settings-section")),
+                    );
+                    check(
+                        sections.join(",") === "notes,grid,display,channels,audition,preview",
+                        "G-SETTINGS-SECTIONS 设置对话框有六节，顺序稳定",
+                        JSON.stringify(sections),
+                    );
+                    await page.keyboard.press("Escape");
+                    await sleep(300);
+                } else {
+                    note("G-SETTINGS-SECTIONS 跳过：齿轮菜单里没有「MIDI 设置」");
+                }
             }
         }
 

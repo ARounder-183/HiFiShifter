@@ -23,17 +23,23 @@ import type { ClipInfo } from "../../../features/session/sessionTypes";
 import type { MidiEditorViewportApi } from "./useMidiViewportState";
 import { startMidiRulerSeek } from "./midiRulerSeek";
 import { resolveMidiSourceSeek } from "./midiSeekTarget";
-import { resolveClipConsumptionFromClip } from "../../../features/timeline/clipConsumption";
+import {
+    resolveClipConsumptionFromClip,
+    type ClipConsumption,
+} from "../../../features/timeline/clipConsumption";
 
 export interface MidiTransportArgs {
     readonly clip: ClipInfo | null;
     /**
-     * 草稿片段的工程域起点（空编辑器）。
+     * 草稿片段的消费描述（空编辑器）；`null` = 已绑定真实片段。
      *
-     * 【为什么是一个读取器】它由模型在"进入草稿态"那一刻冻结，之后不再随播放头
-     * 移动 —— 否则"点标尺 → 播放头动 → 原点跟着动 → 再点又动"会形成反馈。
+     * 【为什么是一份消费描述而不是一个起点】草稿是"未来的片段"：它既有起点，也有
+     * 长度。只传起点，窗口就没有右边界，"点标尺能跳到草稿之外"会重新出现 ——
+     * 而那里同样没有位置。起点由模型在"进入草稿态"那一刻冻结（见
+     * `draftStartSecRef`），否则"点标尺 → 播放头动 → 原点跟着动 → 再点又动"
+     * 会形成反馈。
      */
-    readonly readDraftStartSec: () => number;
+    readonly draftConsumption: ClipConsumption | null;
     readonly dispatch: AppDispatch;
     readonly store: { getState: () => RootState; subscribe: (listener: () => void) => () => void };
     readonly readViewport: MidiEditorViewportApi["readViewport"];
@@ -62,7 +68,7 @@ export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
         clip,
         dispatch,
         store,
-        readDraftStartSec,
+        draftConsumption,
         readViewport,
         subscribeViewport,
         viewportRef,
@@ -96,24 +102,24 @@ export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
     /**
      * 把播放头移到**源域**的某个位置。
      *
-     * 三条纪律：**不吸附**（导航没有落点，I30）；源域 → 工程域只走
-     * `resolveMidiSourceSeek`；**不钳制**（点哪儿，光标就在哪儿 —— I202）。
-     *
-     * 传入当前播放头是"保留当前圈"的前提：Loop 片段里同一段内容会响 N 次，
-     * 光标不该因为点了一下就跳回第 1 圈。
+     * 四条纪律：**不吸附**（导航没有落点，I30）；源域 → 工程域只走
+     * `resolveMidiSourceSeek`；**窗口之外不跳**（那里没有位置，I300）；
+     * 传入当前播放头是"保留当前圈"的前提（Loop 片段里同一段内容会响 N 次，
+     * 光标不该因为点了一下就跳回第 1 圈）。
      */
     const seekToSource = React.useCallback(
         (sourceSec: number) => {
             const project = resolveMidiSourceSeek({
                 sourceSec,
                 clip,
-                draftStartSec: readDraftStartSec(),
+                draftConsumption,
                 playheadSec: playheadSecRef.current,
             });
+            if (project == null) return;
             dispatch(setPlayheadSec(project));
             void dispatch(seekPlayhead(project));
         },
-        [clip, dispatch, readDraftStartSec],
+        [clip, dispatch, draftConsumption],
     );
 
     /**
@@ -159,10 +165,12 @@ export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
                 clientX: event.clientX,
                 ruler,
                 clip,
-                draftStartSec: readDraftStartSec(),
+                draftConsumption,
                 // 播放态必须读 store 的实时值：镜像要等一次 effect 提交才更新。
                 isPlaying: () => Boolean(store.getState().session.runtime.isPlaying),
                 readViewport,
+                // 标尺与卷帘空白必须给出同一个答案：同一句话不能有两个圈号。
+                readPlayheadSec: () => playheadSecRef.current,
                 applyPlayhead: (projectSec, commit) => {
                     dispatch(setPlayheadSec(projectSec));
                     if (commit) void dispatch(seekPlayhead(projectSec));
@@ -170,7 +178,7 @@ export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
                 subscribeViewport,
             });
         },
-        [clip, dispatch, readDraftStartSec, readViewport, store, subscribeViewport],
+        [clip, dispatch, draftConsumption, readViewport, store, subscribeViewport],
     );
 
     return React.useMemo<MidiTransportApi>(

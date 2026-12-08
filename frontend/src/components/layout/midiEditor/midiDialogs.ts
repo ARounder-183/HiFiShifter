@@ -46,6 +46,16 @@ export type MidiQuantizeKind = "grid" | "scale";
  */
 export type MidiVelocityMode = "set" | "scale" | "ramp";
 
+/**
+ * 设置对话框的**节**。
+ *
+ * 【为什么是一个可寻址的枚举而不是"一个对话框"}用户从工具条的扬声器右键进来时，
+ * 他要的是"试听"那一节，而不是"从头往下滚"。节名是**跳转目标**，所以它必须
+ * 是数据（进联合载荷），而不是组件内部的一个 useState。
+ */
+export type MidiSettingsSection =
+    "notes" | "grid" | "display" | "channels" | "audition" | "preview";
+
 /** 连奏的三种收尾方式。 */
 export type MidiLegatoMode = "next" | "overlap" | "fixed";
 
@@ -55,7 +65,7 @@ export type MidiTimeStretchAnchorKind = "start" | "end" | "center";
 export type MidiDialog =
     | { readonly kind: "none" }
     | { readonly kind: "newClip" }
-    | { readonly kind: "settings" }
+    | { readonly kind: "settings"; readonly section?: MidiSettingsSection }
     /**
      * 「恢复默认设置」的确认。
      *
@@ -63,7 +73,6 @@ export type MidiDialog =
      * 绕过了唯一挂载点 —— Esc 关不掉它、却会清空选区。
      */
     | { readonly kind: "resetSettings" }
-    | { readonly kind: "preview" }
     | { readonly kind: "pitchSource" }
     | { readonly kind: "info" }
     | {
@@ -169,8 +178,6 @@ export function defaultMidiDialog(kind: MidiDialogKind): MidiDialog {
             return { kind: "newClip" };
         case "settings":
             return { kind: "settings" };
-        case "preview":
-            return { kind: "preview" };
         case "pitchSource":
             return { kind: "pitchSource" };
         case "pitchSourceBake":

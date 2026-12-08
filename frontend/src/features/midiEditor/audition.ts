@@ -1,3 +1,4 @@
+import { clampPitchValue } from "./clamps";
 /**
  * MIDI 面板的**试听控制器**：把"我现在听什么"这条监控状态真正接到每一条发声路径上。
  *
@@ -100,7 +101,7 @@ export class MidiAuditionController {
         const settings = this.settings;
         if (!settings.enabled) return;
         if (channel != null && !isChannelAudible(settings.channels, channel)) return;
-        const pitch = Math.max(0, Math.min(127, Math.round(note)));
+        const pitch = clampPitchValue(note);
         if (this.active.includes(pitch)) return;
 
         const limit = Math.max(
@@ -123,7 +124,7 @@ export class MidiAuditionController {
 
     /** 停一个音（没有在发就什么也不做）。 */
     stop(note: number): void {
-        const pitch = Math.max(0, Math.min(127, Math.round(note)));
+        const pitch = clampPitchValue(note);
         const index = this.active.indexOf(pitch);
         if (index < 0) return;
         this.active.splice(index, 1);

@@ -26,6 +26,7 @@ function resolve(overrides: Partial<Parameters<typeof resolveMidiTakeTarget>[0]>
         hostWritable: true,
         fallbackTrackId: "track-2",
         draftLengthSec: 8,
+        draftStartSec: 0,
         ...overrides,
     });
 }

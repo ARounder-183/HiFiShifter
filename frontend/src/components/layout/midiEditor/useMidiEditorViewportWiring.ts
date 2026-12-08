@@ -24,7 +24,11 @@ import React from "react";
 import { useAppStore } from "../../../app/hooks";
 import type { ClipInfo } from "../../../features/session/sessionTypes";
 import { isModifierActive, selectKeybinding } from "../../../features/keybindings/keybindingsSlice";
-import { projectToSource } from "../../../features/midiEditor/midiEditorModel";
+import {
+    projectToSourceInClip,
+    type ClipConsumption,
+    type SourceAtProject,
+} from "../../../features/timeline/clipConsumption";
 import type { MidiExpressionEvent } from "../../../features/midiEditor/types";
 import { useMidiViewportState } from "./useMidiViewportState";
 import { useMidiReadout } from "./useMidiReadout";
@@ -51,6 +55,15 @@ import type { MidiEditorDerived } from "./useMidiEditorDerived";
 /** `useMidiEditorViewportWiring` 的输入。 */
 export interface MidiEditorViewportWiringArgs {
     readonly clip: ClipInfo | null;
+    /**
+     * 这条 take 怎么被片段消费（**唯一**换算器）；草稿态是草稿自己的消费描述。
+     *
+     * 【为什么由模型传进来，而不是这里再解析一次】"一个模型一个消费描述"：模型已经
+     * 从 `itemTarget` 得到它，视口/传输/播放头再各自 `resolveClipConsumptionFromClip`
+     * 就等于同一份事实有三个副本 —— 而其中任何一个副本都可能在片段变化的那一帧
+     * 落后一帧。
+     */
+    readonly consumption: ClipConsumption | null;
     readonly rootRef: React.RefObject<HTMLDivElement | null>;
     readonly bindingKey: string;
     /** 派生层：画布长度、编辑用 BPM / 拍号 / 网格 / 速度表。 */
@@ -66,7 +79,6 @@ export interface MidiEditorViewportWiringArgs {
     /** 上一次离开时的视口（见 `midiEditorSessionCache`）。 */
     readonly cachedSession: ReturnType<typeof readMidiSession>;
     readonly playheadZoomEnabled: boolean;
-    readonly readDraftStartSec: () => number;
     readonly dispatch: AppDispatch;
     readonly store: ReturnType<typeof useAppStore>;
     readonly repaint: () => void;
@@ -84,6 +96,7 @@ export interface MidiEditorViewportWiringArgs {
 function useMidiEditorViewportWiring(args: MidiEditorViewportWiringArgs) {
     const {
         clip,
+        consumption,
         rootRef,
         bindingKey,
         primaryTimeUnit,
@@ -94,7 +107,6 @@ function useMidiEditorViewportWiring(args: MidiEditorViewportWiringArgs) {
         wheelBindings,
         cachedSession,
         playheadZoomEnabled,
-        readDraftStartSec,
         dispatch,
         store,
         repaint,
@@ -172,7 +184,7 @@ function useMidiEditorViewportWiring(args: MidiEditorViewportWiringArgs) {
      */
     const transport = useMidiTransport({
         clip,
-        readDraftStartSec,
+        draftConsumption: consumption != null && clip == null ? consumption : null,
         dispatch,
         store,
         readViewport,
@@ -294,15 +306,27 @@ function useMidiEditorViewportWiring(args: MidiEditorViewportWiringArgs) {
     React.useEffect(() => subscribeSourceBypass(requestFrame), [requestFrame]);
 
     /**
-     * 播放头在**源域**的秒数（`null` = 不在片段内 / 没有片段）。
+     * 播放头在**源域**的位置（`null` = 这条 take 此刻不在响）。
+     *
+     * 【为什么是 `projectToSourceInClip` 而不是 `projectToSource`】后者对任何工程秒
+     * 都有答案（非 Loop 线性外延、Loop 取模）。用它画线，播放头在片段**之前**会被
+     * 画成片段内部的某个位置、在片段**之后**会被画成内容末尾之外 —— 用户看到的是
+     * "时间轴上根本没播这条 take，卷帘里的光标却在循环动"。
+     *
+     * 四个可见元素（标尺线、标尺箭头、控制器行线、画布叠加层）共用这一个答案：
+     * `null` 就 `display:none`。
      *
      * 【为什么放在这里】它要读 `playheadSecRef`，而播放头归传输层管；传输层又要
      * 读视口。三者在这一份文件里首尾相接，别的层只读答案。
      */
+    const readPlayheadPlacement = React.useCallback(
+        (projectSec: number = playheadSecRef.current): SourceAtProject | null =>
+            consumption ? projectToSourceInClip(consumption, projectSec) : null,
+        [consumption, playheadSecRef],
+    );
     const readPlayheadSourceSec = React.useCallback(
-        (projectSec: number = playheadSecRef.current) =>
-            clip ? projectToSource(clip, projectSec) : null,
-        [clip, playheadSecRef],
+        (projectSec?: number) => readPlayheadPlacement(projectSec)?.sourceSec ?? null,
+        [readPlayheadPlacement],
     );
     // 缩放锚点（见 `readPlayheadSourceSecForZoom`）：此刻起读到的就是真实播放头。
     latePlayheadSourceRef.current = readPlayheadSourceSec;
@@ -318,6 +342,7 @@ function useMidiEditorViewportWiring(args: MidiEditorViewportWiringArgs) {
         seekClipEdge,
         onRulerPointerDown,
         readout,
+        readPlayheadPlacement,
         readPlayheadSourceSec,
         readPlayheadSourceSecForZoom,
         expressionEventsRef,

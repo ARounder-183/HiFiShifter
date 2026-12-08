@@ -69,8 +69,6 @@ export type MidiSubmenuKind =
     | "pitchSource"
     | "more"
     | "channel"
-    /** 值域：力度档（32 / 64 / 100 / 127）。 */
-    | "velocityValue"
     /** 值域：控制器值（0 / 32 / 64 / 96 / 127）。 */
     | "controllerValue";
 
@@ -265,7 +263,7 @@ export type MidiEditCommand =
     | "lengthToNext"
     | "timeStretch"
     | "chordStamp"
-    | "copySmf"
+    | "copyAsMidi"
     | "pasteSmf"
     | "importMidiFile"
     | "velocityUp"
@@ -310,9 +308,7 @@ export type MidiEditCommand =
     | "pitchSourceFillGaps"
     | "pitchSourceSettings"
     | "bakePitchSource"
-    | "copyMidiToClipboard"
     | "exportMidi"
-    | "exportSelectionMidi"
     | "openHostEditor"
     | "midiInfo"
     | "nudgeLeft"
@@ -323,14 +319,7 @@ export type MidiEditCommand =
     | "nudgeOctaveDown"
     | "setGrid"
     | "toggleMidiSnap"
-    | "laneSetVelocity"
     | "laneSetPointValue"
-    | "laneVelocityUp"
-    | "laneVelocityDown"
-    | "laneMuteNotes"
-    | "laneSelectNotes"
-    | "laneDeleteNotes"
-    | "laneSelectChannelNotes"
     | "laneInsertPoint"
     | "laneDeletePoint"
     | "laneSnapPoint"

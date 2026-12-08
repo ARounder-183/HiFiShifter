@@ -10,6 +10,9 @@ import {
     MIDI_ARROW_SCROLL_PX,
     changeVelocity,
     commitNotes,
+    isLaneScope,
+    laneMenuBarIndices,
+    laneMuteNotes,
     nudgeSelected,
     nudgeStepSec,
     patchMidiSettings,
@@ -23,34 +26,50 @@ export const velocityCommands = {
         group: "value",
         labelKey: "midi_velocity_up",
         actionId: "midiEditor.velocityUp",
-        surfaces: ["noteMenu"],
+        surfaces: ["noteMenu", "laneVelocityBar"],
         submenu: "velocity",
         visible: writeOnly,
-        disabled: noSelection,
+        disabled: (state) => state.selectionCount === 0 && state.laneValue == null,
         run: (ctx) => {
-            void changeVelocity(ctx, 10);
+            if (isLaneScope(ctx)) void changeVelocity(ctx, 10, laneMenuBarIndices(ctx));
+            else void changeVelocity(ctx, 10);
         },
     },
     velocityDown: {
         group: "value",
         labelKey: "midi_velocity_down",
         actionId: "midiEditor.velocityDown",
-        surfaces: ["noteMenu"],
+        surfaces: ["noteMenu", "laneVelocityBar"],
         submenu: "velocity",
         visible: writeOnly,
-        disabled: noSelection,
+        disabled: (state) => state.selectionCount === 0 && state.laneValue == null,
         run: (ctx) => {
-            void changeVelocity(ctx, -10);
+            if (isLaneScope(ctx)) void changeVelocity(ctx, -10, laneMenuBarIndices(ctx));
+            else void changeVelocity(ctx, -10);
         },
     },
+    /*
+     * 设为力度：**一个动词，两个作用域**。
+     *
+     * 力度行上预填命中的那根柱的值（用户看到最高的那根柱，对话框里就是它）；
+     * 音符菜单上按选区走对话框自己的默认。旧实现在力度行上是一个五档子菜单
+     * （`velocityValue`），点一下直接落值 —— 同一个词，两种交互，而"能不能
+     * 精确输入"只在其中一边有。
+     */
     velocityFixed: {
         group: "value",
         labelKey: "midi_velocity_fixed",
-        surfaces: ["noteMenu"],
+        surfaces: ["noteMenu", "laneVelocityBar"],
         submenu: "velocity",
         visible: writeOnly,
-        disabled: noSelection,
-        run: (ctx) => ctx.dialogs.open("velocity", { mode: "set" }),
+        disabled: (state) => state.selectionCount === 0 && state.laneValue == null,
+        run: (ctx) =>
+            ctx.dialogs.open(
+                "velocity",
+                isLaneScope(ctx) && ctx.laneMenuRef.current?.value != null
+                    ? { mode: "set", value: ctx.laneMenuRef.current.value }
+                    : { mode: "set" },
+            ),
     },
     velocityScale: {
         group: "value",
@@ -91,23 +110,27 @@ export const velocityCommands = {
     },
 
     // ── 音符属性 ────────────────────────────────────────────────
+    /*
+     * 静音：**一个动词，两个作用域**（力度行 = 命中的那几根柱）。
+     */
     mute: {
         group: "property",
         labelKey: "midi_mute_notes",
         actionId: "midiEditor.mute",
-        surfaces: ["noteMenu"],
+        surfaces: ["noteMenu", "laneVelocityBar"],
         /*
          * 静音是**写入**（它改音符、进撤销栈）。旧实现只 `disabled`，于是只读 take
          * 上编辑族整族消失、静音项独自灰着 —— 用户读到的是"这个功能坏了"，
          * 而不是"这里不能写"（F-06 / I8）。
          */
         visible: writeOnly,
-        disabled: noSelection,
+        disabled: (state) => state.selectionCount === 0 && state.laneValue == null,
         // 勾选问的是"整批都静音了吗"，不是"唯一那一枚静音了吗"（F-21）；
         // mixed 与 common 矛盾时以 mixed 为准（见 midiMenuModel 的通道勾选）。
         checked: (state) => state.common?.muted === true && !state.selectionMixed.muted,
         run: (ctx) => {
-            void toggleMuteSelected(ctx);
+            if (isLaneScope(ctx)) laneMuteNotes(ctx);
+            else void toggleMuteSelected(ctx);
         },
     },
     noteProperties: {

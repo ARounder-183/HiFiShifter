@@ -12,9 +12,9 @@ import {
     joinNotes,
     nudgeNotes,
     pasteNotesRelative,
-    projectToSource,
     splitNotesAt,
 } from "../../../../features/midiEditor/midiEditorModel";
+import { projectToSourceInClip } from "../../../../features/timeline/clipConsumption";
 import {
     normalizeMidiTakeSnapshot,
     toBackendNote,
@@ -132,14 +132,15 @@ export async function nudgeSelected(ctx: MidiCommandContext, deltaSec: number, d
 }
 
 export async function splitAtPlayhead(ctx: MidiCommandContext) {
-    const { baseNotes, clip, commitOps, playheadSecRef, selectedIndices, snapshotRef } = ctx;
+    const { baseNotes, commitOps, consumption, playheadSecRef, selectedIndices, snapshotRef } = ctx;
     const indices = selectedIndices();
     const current = snapshotRef.current;
-    if (indices.length === 0 || !clip || !current) return;
-    const at = projectToSource(clip, playheadSecRef.current);
-    // 播放头不在本片段内 = 这个命令此刻无意义。菜单里它已经是灰的，
+    if (indices.length === 0 || !current) return;
+    const placement = projectToSourceInClip(consumption, playheadSecRef.current);
+    // 播放头不在本片段的播放窗口内 = 这个命令此刻无意义。菜单里它已经是灰的，
     // 快捷键走到这里则**静默不动** —— 不弹一句解释，也不遮挡画布。
-    if (at == null) return;
+    if (!placement) return;
+    const at = placement.sourceSec;
     const base = baseNotes();
     const { updates, inserts } = splitNotesAt(base, indices, at);
     if (updates.length === 0) return;

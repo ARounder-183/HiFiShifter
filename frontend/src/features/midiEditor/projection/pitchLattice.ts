@@ -49,6 +49,7 @@
  * @see midiNotePreview —— 唯一的预览几何消费者。
  * @see midiViewport —— 卷帘的音符矩形同样由这里派生（I50）。
  */
+import { MIDI_PITCH_MAX, MIDI_PITCH_MIN } from "../clamps";
 import { normalizePitchRange, MIN_PITCH_SPAN_SEMITONES } from "../clipFacts";
 import { pitchValueToY } from "../previewProjection";
 import { ROW_GAP_PHYSICAL_PX } from "../../../utils/devicePixelLine";
@@ -142,7 +143,8 @@ export function absolutePitchRange(
 } {
     const span = Math.max(1e-6, Math.min(127, Number.isFinite(valueSpan) ? valueSpan : 1));
     const center = Number.isFinite(valueCenter) ? valueCenter : 60;
-    const min = Math.max(0, Math.min(127 - span, center - span / 2));
+    // 业务范围（不是物理域）：窗口的**上界**要留出整段跨度，因此下界的上限是 127 − span。
+    const min = Math.max(MIDI_PITCH_MIN, Math.min(MIDI_PITCH_MAX - span, center - span / 2));
     return { min, max: min + span };
 }
 

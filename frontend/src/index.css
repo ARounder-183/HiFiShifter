@@ -258,6 +258,17 @@
     --qt-midi-selection-border: rgba(100, 200, 255, 0.45);
     --qt-midi-lane-bg: rgba(0, 0, 0, 0.18);
     --qt-midi-focus-row: rgba(96, 165, 250, 0.28);
+    /*
+     * 播放窗口：这条片段播 take 的哪一段、播几遍。
+     *
+     * 【为什么是三个中性色而不是一个强调色】范围带是**注记**，不是控件：
+     * 它不能与播放头（强调色）或内容末端手柄（高亮色）争注意力。60% 的白色
+     * 在深色底上刚好"看得见但不跳"，浅色主题取 45% 的黑 —— 同一层级，两个方向。
+     */
+    --qt-midi-window-band: rgba(255, 255, 255, 0.6);
+    --qt-midi-window-edge: rgba(255, 255, 255, 0.28);
+    /* 窗口之外的背景洗色：只作用于背景，音符保持 100% 对比。 */
+    --qt-midi-outside-window: rgba(0, 0, 0, 0.08);
 }
 
 .qt-theme.light,
@@ -333,6 +344,9 @@
     --qt-midi-selection-border: rgba(0, 116, 200, 0.45);
     --qt-midi-lane-bg: rgba(0, 0, 0, 0.04);
     --qt-midi-focus-row: rgba(37, 99, 235, 0.22);
+    --qt-midi-window-band: rgba(0, 0, 0, 0.45);
+    --qt-midi-window-edge: rgba(0, 0, 0, 0.18);
+    --qt-midi-outside-window: rgba(0, 0, 0, 0.06);
 }
 
 /*

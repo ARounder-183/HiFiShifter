@@ -40,7 +40,11 @@ import { AppNumberField, AppSelect } from "../../../ui";
 import { Cross2Icon } from "@radix-ui/react-icons";
 import type { MidiNote } from "../../../features/midiEditor/types";
 import { midiChannelOptions } from "../../../features/midiEditor/channels";
-import { clampNoteVelocity } from "../../../features/midiEditor/clamps";
+import {
+    clampNoteVelocity,
+    clampMidiChannel,
+    clampPitchValue,
+} from "../../../features/midiEditor/clamps";
 import { indicesOfHandles } from "./midiNoteIdentity";
 import { midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
 import { pushMidiLayer } from "./midiLayerStack";
@@ -130,9 +134,9 @@ export function MidiNoteInspectorRail({ roll }: { roll: MidiRollModel }) {
         if (targets.length === 0) return;
         const multi = selected.length > 1;
         const velocity = clampNoteVelocity(nextDraft.velocity);
-        const releaseVelocity = Math.max(0, Math.min(127, Math.round(nextDraft.releaseVelocity)));
-        const channel = Math.max(0, Math.min(15, Math.round(nextDraft.channel)));
-        const pitch = Math.max(0, Math.min(127, Math.round(nextDraft.note)));
+        const releaseVelocity = clampNoteVelocity(nextDraft.releaseVelocity);
+        const channel = clampMidiChannel(nextDraft.channel);
+        const pitch = clampPitchValue(nextDraft.note);
         const target = new Set(targets);
 
         const next: MidiNote[] = roll.notes.map((base, index) => {

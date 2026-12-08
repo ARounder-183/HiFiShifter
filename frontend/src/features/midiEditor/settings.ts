@@ -63,21 +63,17 @@ export interface MidiEditorSettings {
      */
     auditionEnabled: boolean;
     /**
-     * 拖动绘制越过阈值后是否发一个短音（试听）。
+     * **编辑时试听**：画音符、拖音符的音高时各发一个短音。
      *
-     * 【为什么默认开】画音符时最直接的反馈是"听到它"。它走 MidiAuditionController，
-     * 因此受试听开关 / 增益 / 音色 / 通道掩码控制；关掉它不影响任何写入。
-     */
-    auditionWhileDrawing: boolean;
-    /**
-     * 拖动**已有音符**时，音高变了是否发一个短音。
+     * 【为什么是一个字段而不是两个】"绘制试听"与"拖动试听"曾经是两个开关，而它们
+     * 回答的是同一个问题 —— "我改内容的时候要不要听见它"。分成两个的后果是：
+     * 想安静地排版的人要关两次，而只关掉其中一个的人得到的是**一半有声音**的
+     * 编辑器，界面上没有任何东西解释为什么。
      *
-     * 【为什么与"绘制试听"分开】它们是两个动作：画的时候每一枚都是新的（用户想听到它），
-     * 拖的时候只关心"我把它挪到哪个音高"—— 拖 100 枚音符时每帧发一个音是噪声。
-     * 因此这里只在**主音符的音高真的变了**时发一个音（去重 + 60ms 节流，见
-     * `useMidiAudition.auditionDragNote`）。
+     * 两条粒度仍然各自存在（画 = 每一枚新音符响一次；拖 = 只在主音符音高真的变了
+     * 时响，去重 + 60ms 节流，见 `useMidiAudition`），只是它们共用一个开关。
      */
-    auditionWhileDragging: boolean;
+    auditionWhileEditing: boolean;
     /** 是否显示同片段其他 take 的鬼影音符。 */
     showGhosts: boolean;
     /**
@@ -121,13 +117,18 @@ export interface MidiEditorSettings {
      */
     rulerUnit: TimeUnit;
     /**
-     * 是否在宽音符右端写通道号。
+     * 音符块上的**标签**：不写 / 通道号 / 时值 / 两者都写。
      *
-     * 【为什么默认开】16 个色相在色觉障碍用户眼里可能塌缩成 3–4 组；一个两位数字
-     * 是**唯一**与色觉无关的冗余编码。它只在放得下时画（宽 ≥ 44px、行高 ≥ 14px），
-     * 因此默认开不会让密集段落变糊。
+     * 【为什么是一个四值枚举而不是两个开关】"通道号"与"时值"写在同一枚音符的
+     * 右端，两个开关能造出四种状态，其中"都关"与"都开"是清楚的，而"只开时值"
+     * 与"只开通道"要靠用户自己记住哪个开关对应哪个数字。一个下拉把四种状态
+     * 变成四个**名字**。
+     *
+     * 默认 `both`：16 个色相在色觉障碍用户眼里可能塌缩成 3–4 组，两位通道号是
+     * **唯一**与色觉无关的冗余编码；而"这枚是十六分还是八分"正是数像素永远数不
+     * 准的那件事。两者都只在"放得下"时出现（宽 ≥ 44px、行高阈值见画布）。
      */
-    showChannelBadge: boolean;
+    noteLabels: MidiNoteLabels;
     /**
      * 与其他 take 的**差异高亮**（F-07）。
      *
@@ -144,13 +145,6 @@ export interface MidiEditorSettings {
      * 回答。默认 `channel`：它是既有的身份编码，也是 16 路 take 最需要的那一维。
      */
     noteColorMode: MidiNoteColorMode;
-    /**
-     * 是否在高缩放下把音符**时值**写在块上（F-05）。
-     *
-     * 【为什么默认开】它只在"放得下"时出现（块宽足够、行高 ≥ 18px），因此默认开
-     * 不会让密集段落变糊；而"这枚是十六分还是八分"正是数像素永远数不准的那件事。
-     */
-    showNoteLength: boolean;
     /**
      * 上一次用过的**试听掩码**（16 位）：工具条通道按钮左键的"全开 ↔ 回到上次"记忆位。
      *
@@ -201,6 +195,32 @@ export interface MidiEditorSettings {
 }
 
 /**
+ * 音符块上的**标签**。
+ *
+ * 四个值而不是两个开关：两个开关能造出四种状态，其中两种（"只开通道" / "只开时值"）
+ * 要靠用户自己记住哪个开关对应哪个数字。一个下拉把四种状态变成四个**名字**。
+ */
+export type MidiNoteLabels = "none" | "channel" | "length" | "both";
+
+/** 标签的合法值（下拉与归一化共用同一份清单）。 */
+export const MIDI_NOTE_LABELS: readonly MidiNoteLabels[] = ["none", "channel", "length", "both"];
+
+/** 是不是一个合法的标签值（坏值一律退回上一次的值）。 */
+export function isMidiNoteLabels(value: unknown): value is MidiNoteLabels {
+    return typeof value === "string" && MIDI_NOTE_LABELS.includes(value as MidiNoteLabels);
+}
+
+/** 标签里要不要写通道号。 */
+export function noteLabelsShowsChannel(labels: MidiNoteLabels): boolean {
+    return labels === "channel" || labels === "both";
+}
+
+/** 标签里要不要写时值。 */
+export function noteLabelsShowsLength(labels: MidiNoteLabels): boolean {
+    return labels === "length" || labels === "both";
+}
+
+/**
  * 片段长度的可拖范围（秒）。
  *
  * `min` = 50ms（比最细网格还短，但仍是"一个片段"）；`max` = 10 分钟
@@ -239,8 +259,7 @@ export const DEFAULT_MIDI_EDITOR_SETTINGS: MidiEditorSettings = {
     defaultVelocity: 100,
     defaultChannel: 0,
     auditionEnabled: true,
-    auditionWhileDrawing: true,
-    auditionWhileDragging: true,
+    auditionWhileEditing: true,
     showGhosts: false,
     followArrangeGrid: false,
     followSelection: false,
@@ -248,10 +267,9 @@ export const DEFAULT_MIDI_EDITOR_SETTINGS: MidiEditorSettings = {
     laneVisible: true,
     scaleSnap: false,
     rulerUnit: "barBeats",
-    showChannelBadge: true,
+    noteLabels: "both",
     highlightTakeDiff: false,
     noteColorMode: "channel",
-    showNoteLength: true,
     lastAudibleChannels: 0xffff,
     visibleChannels: 0xffff,
     previewFollowsChannelFilter: true,
@@ -326,7 +344,10 @@ function bool(value: unknown, fallback: boolean): boolean {
  */
 export function normalizeMidiEditorSettings(
     base: MidiEditorSettings,
-    patch: (Partial<MidiEditorSettings> & LegacyMidiLaneSettings) | null | undefined,
+    patch:
+        | (Partial<MidiEditorSettings> & LegacyMidiLaneSettings & LegacyMidiSettingFields)
+        | null
+        | undefined,
 ): MidiEditorSettings {
     const input = patch ?? {};
     return {
@@ -338,8 +359,8 @@ export function normalizeMidiEditorSettings(
         defaultVelocity: clampInt(input.defaultVelocity, base.defaultVelocity, 0, 127),
         defaultChannel: clampInt(input.defaultChannel, base.defaultChannel, 0, 15),
         auditionEnabled: bool(input.auditionEnabled, base.auditionEnabled),
-        auditionWhileDrawing: bool(input.auditionWhileDrawing, base.auditionWhileDrawing),
-        auditionWhileDragging: bool(input.auditionWhileDragging, base.auditionWhileDragging),
+        auditionWhileEditing: resolveAuditionWhileEditing(input, base),
+
         showGhosts: bool(input.showGhosts, base.showGhosts),
         followArrangeGrid: bool(input.followArrangeGrid, base.followArrangeGrid),
         followSelection: bool(input.followSelection, base.followSelection),
@@ -347,10 +368,9 @@ export function normalizeMidiEditorSettings(
         laneVisible: bool(input.laneVisible, base.laneVisible),
         scaleSnap: bool(input.scaleSnap, base.scaleSnap),
         rulerUnit: isTimeUnit(input.rulerUnit) ? input.rulerUnit : base.rulerUnit,
-        showChannelBadge: bool(input.showChannelBadge, base.showChannelBadge),
         highlightTakeDiff: bool(input.highlightTakeDiff, base.highlightTakeDiff),
         noteColorMode: normalizeNoteColorMode(input.noteColorMode ?? base.noteColorMode),
-        showNoteLength: bool(input.showNoteLength, base.showNoteLength),
+        noteLabels: resolveNoteLabels(input, base),
         lastAudibleChannels: clampMask(input.lastAudibleChannels, base.lastAudibleChannels),
         visibleChannels: clampMask(input.visibleChannels, base.visibleChannels),
         previewFollowsChannelFilter: bool(
@@ -359,6 +379,57 @@ export function normalizeMidiEditorSettings(
         ),
         snapTargets: resolveSnapTargets(input.snapTargets, base.snapTargets),
     };
+}
+
+/**
+ * 旧版本落盘过的**试听 / 标签**字段（**只读**，用于迁移）。
+ *
+ * 【为什么单独一个类型】它们已经从 `MidiEditorSettings` 里删掉了；留在这里是为了
+ * 让"读旧载荷"这件事在类型上可见，而不是在 normalize 里用 `as any` 抹过去。
+ */
+interface LegacyMidiSettingFields {
+    readonly auditionWhileDrawing?: unknown;
+    readonly auditionWhileDragging?: unknown;
+    readonly showChannelBadge?: unknown;
+    readonly showNoteLength?: unknown;
+}
+
+/**
+ * 编辑时试听：新字段优先；否则把**两个旧粒度**折叠成一个。
+ *
+ * 【为什么是"任一为 true ⇒ true"】两个旧开关是同一个动作的两个粒度。用户把它们
+ * 关掉一个，说明他想要"安静一点的编辑"，而不是"一半有声音" —— 折叠成"都关"会
+ * 让他丢掉另一个还开着的意图；折叠成"任一为 true"保留的是"他至少想要一种试听"。
+ * 两者都缺省时沿用 base（不是 false：缺省 ≠ 关掉）。
+ */
+function resolveAuditionWhileEditing(
+    input: Partial<MidiEditorSettings> & LegacyMidiSettingFields,
+    base: MidiEditorSettings,
+): boolean {
+    if (typeof input.auditionWhileEditing === "boolean") return input.auditionWhileEditing;
+    if (input.auditionWhileDrawing === undefined && input.auditionWhileDragging === undefined) {
+        return base.auditionWhileEditing;
+    }
+    return input.auditionWhileDrawing === true || input.auditionWhileDragging === true;
+}
+
+/**
+ * 音符标签：新字段优先；否则把**两个旧开关**映射成四值枚举的笛卡尔积。
+ */
+function resolveNoteLabels(
+    input: Partial<MidiEditorSettings> & LegacyMidiSettingFields,
+    base: MidiEditorSettings,
+): MidiNoteLabels {
+    if (isMidiNoteLabels(input.noteLabels)) return input.noteLabels;
+    if (input.showChannelBadge === undefined && input.showNoteLength === undefined) {
+        return base.noteLabels;
+    }
+    const channel = input.showChannelBadge === true;
+    const length = input.showNoteLength === true;
+    if (channel && length) return "both";
+    if (channel) return "channel";
+    if (length) return "length";
+    return "none";
 }
 
 /**
@@ -434,7 +505,7 @@ export function readMidiEditorSettings(value: unknown): MidiEditorSettings {
     if (value == null || typeof value !== "object") return { ...DEFAULT_MIDI_EDITOR_SETTINGS };
     return normalizeMidiEditorSettings(
         DEFAULT_MIDI_EDITOR_SETTINGS,
-        value as Partial<MidiEditorSettings> & LegacyMidiLaneSettings,
+        value as Partial<MidiEditorSettings> & LegacyMidiLaneSettings & LegacyMidiSettingFields,
     );
 }
 

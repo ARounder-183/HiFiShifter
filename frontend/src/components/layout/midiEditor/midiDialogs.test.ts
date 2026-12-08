@@ -12,7 +12,6 @@ import { NO_DIALOG, defaultMidiDialog, type MidiDialog, type MidiDialogKind } fr
 const KINDS: readonly MidiDialogKind[] = [
     "newClip",
     "settings",
-    "preview",
     "pitchSource",
     "info",
     "quantize",
@@ -135,5 +134,27 @@ describe("游离对话框已经进联合", () => {
     it("齿轮菜单不再自己挂确认框", () => {
         const menu = readFileSync(new URL("./MidiSettingsMenu.tsx", import.meta.url), "utf8");
         expect(menu).not.toContain("<AppConfirmDialog");
+    });
+});
+
+/*
+ * ★ 一个试听表面（I307）。
+ *
+ * 试听参数曾经分居两个对话框：增益 / 音色 / 复音 / 通道在一个，开关在另一个，
+ * 而**通道矩阵出现了两次**。现在只有一个设置对话框，右键扬声器只是"直接落到
+ * 试听那一节" —— 节名是载荷，不是第二个 kind。
+ */
+describe("一个试听表面", () => {
+    it("联合里没有 preview 这一支", () => {
+        expect(KINDS as readonly string[]).not.toContain("preview");
+    });
+
+    it("settings 的载荷可以带一个节名", () => {
+        const dialog: MidiDialog = { kind: "settings", section: "audition" };
+        expect(dialog.kind).toBe("settings");
+        if (dialog.kind !== "settings") throw new Error("unreachable");
+        expect(dialog.section).toBe("audition");
+        // 不带节名 = 从头开始（齿轮菜单那条入口）。
+        expect(defaultMidiDialog("settings")).toEqual({ kind: "settings" });
     });
 });

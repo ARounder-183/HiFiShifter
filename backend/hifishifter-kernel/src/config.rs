@@ -511,12 +511,13 @@ pub struct MidiEditorSettings {
     /// 试听总开关（点击 / 绘制 / 拖动时发一个短音）。
     #[serde(default = "default_true")]
     pub audition_enabled: bool,
-    /// 拖动绘制越过阈值后是否试听。
+    /// **编辑时试听**：画音符 / 拖音符音高时各发一个短音。
+    ///
+    /// 【为什么是一个字段】画与拖是同一个动作的两个粒度，它们回答同一个问题 ——
+    /// "我改内容的时候要不要听见它"。两个字段的后果是"一半有声音"的编辑器，
+    /// 而界面上没有任何东西解释为什么（见前端 `MidiEditorSettings`）。
     #[serde(default = "default_true")]
-    pub audition_while_drawing: bool,
-    /// 拖动**已有音符**且音高变了时是否试听。
-    #[serde(default = "default_true")]
-    pub audition_while_dragging: bool,
+    pub audition_while_editing: bool,
     /// 时间轴选中 MIDI 片段时是否自动换源。
     #[serde(default)]
     pub follow_selection: bool,
@@ -533,18 +534,19 @@ pub struct MidiEditorSettings {
     /// 新音符是否吸附到当前音阶。
     #[serde(default)]
     pub scale_snap: bool,
-    /// 是否在宽音符右端写通道号。
-    #[serde(default = "default_true")]
-    pub show_channel_badge: bool,
     /// 与其他 take 的差异高亮。
     #[serde(default)]
     pub highlight_take_diff: bool,
     /// 音符着色模式（`channel` / `velocity` / `pitch`）。
     #[serde(default = "default_midi_note_color_mode")]
     pub note_color_mode: String,
-    /// 是否在高缩放下把音符时值写在块上。
-    #[serde(default = "default_true")]
-    pub show_note_length: bool,
+    /// 音符块上的**标签**：`none` / `channel` / `length` / `both`。
+    ///
+    /// 【为什么是一个四值枚举而不是两个布尔】"通道号"与"时值"写在同一枚音符的
+    /// 右端，两个布尔能造出四种状态，其中两种要靠用户自己记住哪个开关对应哪个
+    /// 数字。一个枚举把四种状态变成四个**名字**。
+    #[serde(default = "default_midi_note_labels")]
+    pub note_labels: String,
     /// 上一次用过的试听掩码（16 位）。
     #[serde(default = "default_channel_mask")]
     pub last_audible_channels: u32,
@@ -582,6 +584,11 @@ fn default_midi_note_color_mode() -> String {
     "channel".to_string()
 }
 
+/// 音符标签的出厂值：两者都写（见 `MidiEditorSettings::note_labels`）。
+fn default_midi_note_labels() -> String {
+    "both".to_string()
+}
+
 /// 卷帘标尺的默认单位：**小节.拍**（与网格同一个坐标系）。
 fn default_midi_ruler_unit() -> String {
     "barBeats".to_string()
@@ -605,16 +612,14 @@ impl Default for MidiEditorSettings {
             show_ghosts: false,
             follow_arrange_grid: false,
             audition_enabled: true,
-            audition_while_drawing: true,
-            audition_while_dragging: true,
+            audition_while_editing: true,
             follow_selection: false,
             lanes: None,
             lane_visible: true,
             scale_snap: false,
-            show_channel_badge: true,
             highlight_take_diff: false,
             note_color_mode: default_midi_note_color_mode(),
-            show_note_length: true,
+            note_labels: default_midi_note_labels(),
             last_audible_channels: default_channel_mask(),
             visible_channels: default_channel_mask(),
             preview_follows_channel_filter: true,
@@ -640,6 +645,9 @@ impl MidiEditorSettings {
         self.swing_percent = self.swing_percent.clamp(0.0, 100.0);
         self.default_velocity = self.default_velocity.min(127);
         self.default_channel = self.default_channel.min(15);
+        if !["none", "channel", "length", "both"].contains(&self.note_labels.as_str()) {
+            self.note_labels = default_midi_note_labels();
+        }
         // 掩码是 16 位宽：这是**物理**上界，不是业务规则。
         self.last_audible_channels = self.last_audible_channels.min(0xffff);
         self.visible_channels = self.visible_channels.min(0xffff);
@@ -2314,7 +2322,7 @@ mod tests {
     use super::{acquire_config_file_lock, UiSettings};
     use crate::time_stretch::UserStretchAlgorithm;
 
-    /// **前端 24 个 MIDI 字段必须原样往返。**
+    /// **前端 23 个 MIDI 字段必须原样往返。**
     ///
     /// 【为什么钉这一条】这一层是透传存储；字段表两侧不一致时，用户的表现是
     /// "行栈重启就没了"，而没有任何一处日志会说这件事（计划 §0.5：24 个字段里
@@ -2332,16 +2340,14 @@ mod tests {
             "showGhosts": true,
             "followArrangeGrid": false,
             "auditionEnabled": false,
-            "auditionWhileDrawing": false,
-            "auditionWhileDragging": true,
+            "auditionWhileEditing": false,
             "followSelection": true,
             "lanes": [{ "id": "lane-1", "heightPx": 96 }],
             "laneVisible": false,
             "scaleSnap": true,
-            "showChannelBadge": false,
             "highlightTakeDiff": true,
             "noteColorMode": "velocity",
-            "showNoteLength": false,
+            "noteLabels": "channel",
             "lastAudibleChannels": 5,
             "visibleChannels": 3,
             "previewFollowsChannelFilter": false,
@@ -2352,7 +2358,7 @@ mod tests {
             serde_json::from_value(serde_json::json!({ "midiEditor": payload.clone() }))
                 .expect("配置必须能读");
         let back = serde_json::to_value(&settings).expect("配置必须能写");
-        assert_eq!(back["midiEditor"], payload, "25 个字段必须一个不少地回来");
+        assert_eq!(back["midiEditor"], payload, "23 个字段必须一个不少地回来");
     }
 
     /// 前端**明天**加的字段也不能丢（`extra` 兜底）。

@@ -104,6 +104,7 @@ describe("MidiEditorNotesCanvas 松手不闪回", () => {
             quantizePreview: null,
             takeDiff: null,
             showChannelBadge: false,
+            playWindow: null,
             readItemWindow: () => resolveDraftConsumption(4),
             scaleSegments: [],
             readHoverIndex: () => -1,

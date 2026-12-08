@@ -321,14 +321,30 @@ describe("门禁：文档宽 / 手势范围 / 控制器行 / 滚轮 / 内容长�
          * 这条曲线"—— 音符命令出现在那里是**答非所问**。
          */
         const specs = commandRegistryCode();
-        for (const command of ["selectAll", "invertSelection", "laneSelectChannelNotes"]) {
+        /*
+         * 【2026-12-09：判据从"有没有副本"改成"作用域在哪"】力度行的通用动词
+         * 现在与音符菜单**是同一条命令**（作用域由 `laneMenuRef` 决定），因此这里
+         * 钉的是"它们声明了力度行表面、且没有声明控制器行表面"。
+         */
+        for (const command of ["selectAll", "invertSelection", "selectChannel"]) {
             const entry = between(specs, command + ": {", "},");
             expect(entry, command + " 出现在控制器行").not.toContain('"laneExprEmpty"');
             expect(entry, command + " 没有力度行入口").toContain('"laneVelocityEmpty"');
         }
-        // 两条逐字同义的副本已删除（留着它们就等于同一件事有两条命令）。
-        expect(specs).not.toContain("laneSelectAllNotes");
-        expect(specs).not.toContain("laneInvertNotes");
+        // 逐字同义的副本已删除（留着它们就等于同一件事有两条命令）。
+        for (const dead of [
+            "laneSelectAllNotes",
+            "laneInvertNotes",
+            "laneSelectNotes",
+            "laneDeleteNotes",
+            "laneMuteNotes",
+            "laneSelectChannelNotes",
+            "laneVelocityUp",
+            "laneVelocityDown",
+            "laneSetVelocity",
+        ]) {
+            expect(specs, dead + " 又回来了").not.toContain(dead + ": {");
+        }
     });
 
     it("G-LANE-CHANNEL-CONCRETE：控制器行的通道永远是具体值", () => {
@@ -851,8 +867,8 @@ describe("门禁：设置字段名 = 消费者 = 能存下来", () => {
     it("G-SETTINGS-PERSISTED：前端每个 MIDI 设置字段后端都能存（I204）", () => {
         const frontend = frontendMidiFields();
         const backend = backendMidiFields();
-        expect(frontend.length, "前端字段表解析失败").toBeGreaterThanOrEqual(24);
-        expect(backend.length, "后端字段表解析失败").toBeGreaterThanOrEqual(24);
+        expect(frontend.length, "前端字段表解析失败").toBeGreaterThanOrEqual(23);
+        expect(backend.length, "后端字段表解析失败").toBeGreaterThanOrEqual(23);
         const missing = frontend.filter((name) => !backend.includes(toSnake(name)));
         expect(missing, "后端缺字段（保存时会被静默丢弃）").toEqual([]);
         /*
@@ -871,7 +887,7 @@ describe("门禁：设置字段名 = 消费者 = 能存下来", () => {
      */
     it("G-SETTINGS-CONSUMED：每个字段都有产物属性读取（I205）", () => {
         const fields = frontendMidiFields();
-        expect(fields.length, "字段表是空的：判据失效了").toBeGreaterThanOrEqual(24);
+        expect(fields.length, "字段表是空的：判据失效了").toBeGreaterThanOrEqual(23);
         const corpus = walkSources(join("src"))
             .filter((path) => !path.endsWith(join("features", "midiEditor", "settings.ts")))
             .map((path) => strip(read(path)))

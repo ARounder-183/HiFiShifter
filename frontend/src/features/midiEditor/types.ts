@@ -1,5 +1,5 @@
 import { normalizePitchSourceState, type MidiPitchSourceState } from "./pitchSource";
-import { clampPitchValue } from "./clamps";
+import { clampMidiChannel, clampNoteVelocity, clampPitchValue } from "./clamps";
 
 export interface MidiNote {
     startSec: number;
@@ -145,13 +145,11 @@ function normalizeNote(raw: Record<string, unknown>): MidiNote {
         startSec: num(raw.start_sec ?? raw.startSec, 0),
         endSec: num(raw.end_sec ?? raw.endSec, 0.1),
         note: num(raw.note, 60),
-        velocity: Math.max(0, Math.min(127, Math.round(num(raw.velocity, 100)))),
-        channel: Math.max(0, Math.min(15, Math.round(num(raw.channel, 0)))),
+        velocity: clampNoteVelocity(num(raw.velocity, 100)),
+        channel: clampMidiChannel(num(raw.channel, 0)),
         muted: raw.muted === true,
-        releaseVelocity: Math.max(
-            0,
-            Math.min(127, Math.round(num(raw.release_velocity ?? raw.releaseVelocity, 0))),
-        ),
+        // 释放力度是**音符力度**的同域字段（0..127），走同一个夹取。
+        releaseVelocity: clampNoteVelocity(num(raw.release_velocity ?? raw.releaseVelocity, 0)),
     };
 }
 

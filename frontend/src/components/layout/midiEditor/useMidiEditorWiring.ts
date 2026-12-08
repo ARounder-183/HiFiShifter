@@ -288,7 +288,7 @@ function useMidiEditorWiring(args: MidiEditorWiringArgs) {
         selectionRef,
         selectAgainst,
         selectedNotes,
-        clip,
+        consumption: itemTarget.consumption,
         playheadSecRef,
         canWrite,
         caps,

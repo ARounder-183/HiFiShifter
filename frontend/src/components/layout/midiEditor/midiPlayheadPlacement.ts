@@ -3,8 +3,8 @@
  *
  * # 为什么"在不在"也需要一个函数
  *
- * 源域播放头是 `projectToSource(clip, playheadSec)` —— 它可以是 `null`：播放头在片段
- * 之外时，这条片段里根本没有"播放头的位置"这个东西。而 DOM 与 Canvas 只有坐标，
+ * 源域播放头是 `projectToSourceInClip(consumption, playheadSec)` —— 它在片段之外返回
+ * `null`：那时这条片段里根本没有"播放头的位置"这个东西。而 DOM 与 Canvas 只有坐标，
  * 没有"不存在"：把线挪到 0 是"播放头在片段开头"，夹到边缘是"在片段结尾"——
  * 两者都是谎话，而且是用户会立刻发现的那种谎话。
  *
@@ -126,4 +126,33 @@ export function applyPlayheadDom(el: HTMLElement | null, place: MidiPlayheadPlac
     el.style.left = place.leftPx + "px";
     // 三个片段同一个粗细（见 `MidiPlayheadPlacement.widthPx`）。
     el.style.width = place.widthPx + "px";
+}
+
+/**
+ * 把**圈号徽标**写进 DOM（Loop 片段的"第 n / N 圈"）。
+ *
+ * 【为什么与播放头线共用同一个落点】徽标是播放头的一行注记，不是第二个光标：
+ * 它必须跟着同一条线、同一帧、同一个 `visible` 判据出现和消失。分两次算，
+ * 就会出现"线没了、徽标还在左缘"。
+ *
+ * 【为什么非 Loop 恒隐藏】`1/1` 不是信息，是噪音：绝大多数片段只播一遍，
+ * 而"每一枚播放头旁边都写着 1/1"会让"这里有一条循环片段"这件事失去对比。
+ */
+export function applyLapBadgeDom(
+    el: HTMLElement | null,
+    place: MidiPlayheadPlacement,
+    lap: number | null,
+    laps: number,
+): void {
+    if (!el) return;
+    const total = Number.isFinite(laps) ? Math.max(1, Math.ceil(laps)) : 1;
+    if (!place.visible || lap == null || total <= 1) {
+        el.style.display = "none";
+        return;
+    }
+    const current = Math.min(Math.max(0, Math.floor(lap)), total - 1) + 1;
+    el.style.display = "";
+    // 让开线本身（8px ≈ 两个字号的下缘），避免文字压住 1 物理像素的线。
+    el.style.left = place.leftPx + 8 + "px";
+    el.textContent = current + "/" + total;
 }

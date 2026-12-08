@@ -26,6 +26,7 @@
 import React from "react";
 
 import type { ClipInfo } from "../../../features/session/sessionTypes";
+import type { SourceAtProject } from "../../../features/timeline/clipConsumption";
 import { canImportMidiAsClip } from "../../../services/hostCapabilities";
 import {
     legatoNotesLocal,
@@ -78,6 +79,8 @@ export interface MidiEditorFlatParts {
     readonly playheadInClip: boolean;
     readonly readPlayheadInClip: () => boolean;
     readonly readPlayheadSourceSec: (projectSec?: number) => number | null;
+    /** 工程域秒 → 源域**位置**（窗口之外 = `null`）。见 `useMidiEditorViewportWiring`。 */
+    readonly readPlayheadPlacement: (projectSec?: number) => SourceAtProject | null;
     readonly isDark: boolean;
     readonly fontFamily: string;
     readonly isPlaying: boolean;
@@ -109,6 +112,7 @@ function useMidiEditorFlatFields(parts: MidiEditorFlatParts) {
         playheadInClip,
         readPlayheadInClip,
         readPlayheadSourceSec,
+        readPlayheadPlacement,
         isDark,
         fontFamily,
         isPlaying,
@@ -330,6 +334,7 @@ function useMidiEditorFlatFields(parts: MidiEditorFlatParts) {
         playheadInClip,
         readPlayheadInClip,
         readPlayheadSourceSec,
+        readPlayheadPlacement,
         // 能力
         canWrite,
         takeReadonly,

@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
     projectToSource,
+    projectToSourceInClip,
     resolveClipConsumption,
     sourceToProject,
+    sourceToProjectInClip,
     type ClipConsumption,
     type ClipConsumptionFacts,
 } from "./clipConsumption";
@@ -112,4 +114,64 @@ describe("工程域 → 源域在片段内是连续的（没有跳变）", () =>
             expect(Math.abs(b.sourceSec - a.sourceSec)).toBeCloseTo(0.5 * c.rate, 6);
         }
     });
+});
+
+/*
+ * 可达层与总层的关系：**同一个算术，多一条判据**。
+ *
+ * 这条属性同时钉两件事：
+ *   1. 交互层绝不接受总层认为"不在片段里"的位置（不是另一套换算）；
+ *   2. 交互层接受的位置，其源秒与总层给出的完全一致（不是另一套取模）。
+ *
+ * 少了任何一半，都会出现"点这里、线画在那里"——两层各算各的那种缺陷。
+ */
+describe("交互层是总层加一条判据，不是第二套换算", () => {
+    for (const rate of RATES) {
+        for (const reversed of REVERSED) {
+            for (const loop of LOOP) {
+                for (const content of CONTENT) {
+                    it(
+                        "rate=" +
+                            rate +
+                            " reversed=" +
+                            reversed +
+                            " loop=" +
+                            loop +
+                            " content=" +
+                            content,
+                        () => {
+                            const c = resolveClipConsumption({
+                                ...base,
+                                playbackRate: rate,
+                                reversed,
+                                loopEnabled: loop,
+                                contentLengthSec: content,
+                            });
+                            const total = c.projectLengthSec * c.rate;
+                            for (
+                                let index = -8;
+                                index <= Math.ceil(total / c.cycleSec) * 8 + 8;
+                                index += 1
+                            ) {
+                                const projectSec = c.projectStartSec + (index * c.cycleSec) / 8;
+                                const strict = projectToSourceInClip(c, projectSec);
+                                const loose = projectToSource(c, projectSec)!;
+                                if (strict == null) {
+                                    expect(loose.inClip).toBe(false);
+                                    continue;
+                                }
+                                expect(loose.inClip).toBe(true);
+                                expect(strict.sourceSec).toBeCloseTo(loose.sourceSec, 9);
+                                expect(strict.lap).toBe(loose.lap);
+                                // 反向：从源秒回到工程秒，必须回到同一圈。
+                                const back = sourceToProjectInClip(c, strict.sourceSec, strict.lap);
+                                expect(back).not.toBeNull();
+                                expect(back!.projectSec).toBeCloseTo(projectSec, 6);
+                            }
+                        },
+                    );
+                }
+            }
+        }
+    }
 });

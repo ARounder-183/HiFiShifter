@@ -22,6 +22,7 @@
 import { planSeekGesture } from "../timeline/kernel/interaction/seekGesture";
 import { registerDragAbort } from "../../../utils/gestureFocusGuard";
 import type { ClipInfo } from "../../../features/session/sessionTypes";
+import type { ClipConsumption } from "../../../features/timeline/clipConsumption";
 import { resolveMidiSourceSeek } from "./midiSeekTarget";
 
 /**
@@ -45,10 +46,18 @@ export interface MidiRulerSeekArgs {
     /** 标尺宿主元素（按下时捕获；拖动期间量它的 rect）。 */
     readonly ruler: HTMLElement;
     readonly clip: ClipInfo | null;
-    /** 草稿片段的工程域起点（没有绑定片段时用，见 `resolveMidiSourceSeek`）。 */
-    readonly draftStartSec: number;
+    /** 草稿片段的消费描述（没有绑定片段时用，见 `resolveMidiSourceSeek`）。 */
+    readonly draftConsumption: ClipConsumption | null;
     /** 播放态的**实时**判定（store，不是滞后的镜像）。 */
     readonly isPlaying: () => boolean;
+    /**
+     * 播放头此刻的**工程域**秒（实时）。
+     *
+     * 【为什么标尺需要它】Loop 片段里同一段内容响 N 次，而"点这一下该落在第几圈"
+     * 只有知道播放头在哪一圈才能回答。旧实现没有传它，于是标尺永远落第 1 圈、
+     * 卷帘空白永远保留当前圈 —— **同一句话在两个入口两个答案**。
+     */
+    readonly readPlayheadSec: () => number;
     readonly readViewport: () => { readonly scrollLeftPx: number; readonly pxPerSec: number };
     /** 写播放头：true = 同时提交后端 seek。 */
     readonly applyPlayhead: (projectSec: number, commit: boolean) => void;
@@ -67,7 +76,7 @@ export function startMidiRulerSeek(args: MidiRulerSeekArgs): (commitRelease?: bo
     let frame: number | null = null;
     let disposed = false;
 
-    const resolveAt = (clientX: number): number => {
+    const resolveAt = (clientX: number): number | null => {
         const rect = args.ruler.getBoundingClientRect();
         const view = args.readViewport();
         const sourceSec = midiRulerSourceSecAt({
@@ -79,16 +88,20 @@ export function startMidiRulerSeek(args: MidiRulerSeekArgs): (commitRelease?: bo
         return resolveMidiSourceSeek({
             sourceSec,
             clip: args.clip,
-            draftStartSec: args.draftStartSec,
+            draftConsumption: args.draftConsumption,
+            playheadSec: args.readPlayheadSec(),
         });
     };
 
     /*
-     * 落点永远有答案（钳到片段两端，见 `resolveMidiSourceSeek`）：标尺上
-     * 任何一点都对应一个合法的工程位置，所以这里不再有"映射不出来就不动"的分支。
+     * 落点**不是**永远有答案：标尺上的 x 对应一个源域秒，而那个秒可能落在这条
+     * 片段的播放窗口之外 —— 那里没有位置。此时不写播放头（光标留在原处），
+     * 但指针位置照常推进：下一次移动可能进入窗口，那一下就应当生效。
      */
     const write = (clientX: number, commit: boolean) => {
-        args.applyPlayhead(resolveAt(clientX), commit);
+        const target = resolveAt(clientX);
+        if (target == null) return;
+        args.applyPlayhead(target, commit);
     };
 
     const cancelFrame = () => {

@@ -154,13 +154,15 @@ describe("能力位决定可见性", () => {
         );
         const file = menu.find((entry) => entry.key === "file");
         expect(file, "空白菜单没有「文件」盒子").toBeDefined();
+        /*
+         * ★ 六条（不是八条）：复制与导出各只剩一条 —— 有选区就用选区，否则整条。
+         * 用户不再需要记四个名字，也不需要先判断"现在选中的东西算不算"。
+         */
         expect(file!.items!.map((entry) => entry.key)).toEqual([
-            "copySmf",
+            "copyAsMidi",
             "pasteSmf",
-            "copyMidiToClipboard",
             "exportMidi",
             "importMidiFile",
-            "exportSelectionMidi",
             "openHostEditor",
             "midiInfo",
         ]);
@@ -207,12 +209,10 @@ describe("能力位决定可见性", () => {
         const file = menu.find((entry) => entry.key === "file");
         expect(file, "宿主编辑器不可用时「文件」盒子被平铺掉了").toBeDefined();
         expect(file!.items!.map((entry) => entry.key)).toEqual([
-            "copySmf",
+            "copyAsMidi",
             "pasteSmf",
-            "copyMidiToClipboard",
             "exportMidi",
             "importMidiFile",
-            "exportSelectionMidi",
             "midiInfo",
         ]);
     });
@@ -911,14 +911,14 @@ describe("草稿态的能力位（G-DRAFT-CAPS）", () => {
          * 盒子仍然在 —— 但只剩**写入**那几条（草稿态 canWrite 为真）。这一条同时
          * 钉住"能力位不改变盒子形状"：它不会因为某个能力位关掉就整块消失。
          */
-        const file = find(menu, "file");
-        expect(file).toBeDefined();
-        expect(file!.items!.map((entry) => entry.key)).toEqual([
-            "copySmf",
-            "pasteSmf",
-            "importMidiFile",
-            "exportSelectionMidi",
-        ]);
+        /*
+         * ★ 草稿态只剩**两条**片段级命令（粘贴 / 导入），因此盒子被平铺回顶层 ——
+         * 这是"不足 4 项就平铺"这条既有规则的正确结果。复制与导出在草稿态没有
+         * take 可读，能力位直接把它们整项隐藏（I8）。
+         */
+        expect(find(menu, "file")).toBeUndefined();
+        expect(find(menu, "pasteSmf")).toBeDefined();
+        expect(find(menu, "importMidiFile")).toBeDefined();
     });
 
     it("空白菜单仍然可编辑：在此粘贴 / 在此新建 / 全选 / 鬼影", () => {

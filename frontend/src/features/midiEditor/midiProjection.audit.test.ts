@@ -30,9 +30,9 @@ import {
 import { resetMidiClipFactsForTests } from "./clipFacts";
 import { resolveTakeExtent } from "./takeExtent";
 import {
-    projectToSource,
     resolveClipConsumptionFromClip,
     seekTargetForSource,
+    sourceToProject,
 } from "../timeline/clipConsumption";
 import { floorMod } from "../../utils/floorMod";
 import { resolvePitchLattice } from "./projection";
@@ -227,7 +227,7 @@ describe("P4 · 卷帘只编辑 take，不承载循环", () => {
         expect(extent.lengthSec).toBeCloseTo(LOOP_PERIOD_SEC - SOURCE_START_SEC, 6);
     });
 
-    it("★ 点击 take 的位置：保留当前圈、不钳制（I202）", () => {
+    it("★ 点击 take 的位置：保留当前圈；窗口之外没有位置（I300）", () => {
         const consumption = resolveClipConsumptionFromClip(CLIP);
         // 周期 = 宿主 SECTION（= 内容长度），不是"放置长度 ÷ 圈数"。
         expect(consumption.cycleSec).toBeCloseTo(LOOP_PERIOD_SEC, 6);
@@ -246,12 +246,16 @@ describe("P4 · 卷帘只编辑 take，不承载循环", () => {
             6,
         );
         /*
-         * 远远超出 take 的位置：按周期取模，**不钳到跨度末端**。
-         * 钳制会让"点哪儿 → 光标在哪儿"在每一圈里都错一次。
+         * 远远超出 take 的位置：**没有位置**。
+         *
+         * 旧实现按周期取模，于是"点 take 之外 9999 秒"会折回窗口内的某一秒 ——
+         * 光标出现在一个用户没有点、也没有声音的位置。取模是**算术**（鬼影与
+         * 循环绘制要用），不是"可达性"。
          */
-        const far = seekTargetForSource(consumption, 9999, 0);
-        expect(projectToSource(consumption, far)!.sourceSec).toBeCloseTo(
-            SOURCE_START_SEC + floorMod(9999 - SOURCE_START_SEC, LOOP_PERIOD_SEC),
+        expect(seekTargetForSource(consumption, 9999, 0)).toBeNull();
+        // 总层的取模仍然存在，只是不再冒充"位置"。
+        expect(sourceToProject(consumption, 9999, 0).projectSec).toBeCloseTo(
+            CLIP.startSec + floorMod(9999 - SOURCE_START_SEC, LOOP_PERIOD_SEC),
             6,
         );
     });

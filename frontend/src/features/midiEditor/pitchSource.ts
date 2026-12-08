@@ -27,7 +27,7 @@
  * 为每个通道各建一条片段。
  */
 import type { MessageKey } from "../../i18n/messages";
-import { clampChannelMask } from "./clamps";
+import { clampChannelMask, clampMidiChannel } from "./clamps";
 
 /** 同时发声时取哪个音。 */
 export type MidiPitchFlattenMode = "highest" | "lowest";
@@ -110,7 +110,7 @@ export function normalizeMidiPitchSource(value: unknown): MidiPitchSourceOptions
             (rawFlatten as Record<string, unknown>).channel ??
             (rawFlatten as Record<string, unknown>).Channel;
         if (raw !== undefined) {
-            const channel = Math.max(0, Math.min(15, Math.round(Number(raw))));
+            const channel = clampMidiChannel(Number(raw));
             channels = Number.isFinite(channel) ? 1 << channel : channels;
         }
     }
@@ -178,7 +178,7 @@ export function togglePitchSourceChannel(
     options: MidiPitchSourceOptions,
     channel: number,
 ): MidiPitchSourceOptions {
-    const bit = 1 << Math.max(0, Math.min(15, Math.round(channel)));
+    const bit = 1 << clampMidiChannel(channel);
     return { ...options, channels: clampPitchSourceMask(options.channels) ^ bit };
 }
 

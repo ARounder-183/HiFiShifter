@@ -43,7 +43,7 @@ import { useMidiAreaScrollbars } from "./useMidiAreaScrollbars";
 import { useMidiLaneStackHeight } from "./useMidiLaneStackHeight";
 import { MidiPlayheadOverlay, type MidiPlayheadCanvasHandle } from "./MidiPlayheadOverlay";
 import { MidiTakeLengthHandle } from "./MidiTakeLengthHandle";
-import { MidiWindowMarks } from "./MidiWindowMarks";
+import { MidiPlayWindowBand } from "./MidiPlayWindowBand";
 import { MidiPlayheadDriver } from "./MidiPlayheadDriver";
 import { MIDI_INSPECTOR_WIDTH_CSS } from "./midiInspector";
 import type { MidiLanesModel, MidiRollModel } from "./midiModelFacades";
@@ -72,7 +72,7 @@ export function MidiEditorArea({
         marqueeRef,
         snapGuideRef,
         readout,
-        readPlayheadSourceSec,
+        readPlayheadPlacement,
         scalePitchClassesAt,
         onCanvasPointerDown,
         onCanvasPointerMove,
@@ -147,6 +147,8 @@ export function MidiEditorArea({
     const gridLayerRef = React.useRef<HTMLDivElement | null>(null);
     const rulerLineRef = React.useRef<HTMLDivElement | null>(null);
     const rulerHeadRef = React.useRef<HTMLDivElement | null>(null);
+    /** 圈号徽标（"第 3 / 4 圈"）：与播放头线同帧、同判据（见 `MidiPlayheadDriver`）。 */
+    const playheadLapRef = React.useRef<HTMLSpanElement | null>(null);
     const playheadOverlayRef = React.useRef<MidiPlayheadCanvasHandle | null>(null);
     /** 控制器行里的播放头竖线（与卷帘同一条，见 MidiEditorLane）。 */
     const lanePlayheadRef = React.useRef<HTMLDivElement | null>(null);
@@ -335,11 +337,26 @@ export function MidiEditorArea({
                             fallbackDenominator={project.timeSignatureDenominator}
                         />
                         {/*
-                         * 窗口记号：这条片段从 take 的哪儿开始播、在哪儿绕回去。
-                         * 挂在标尺的定位容器里（左缘 = 时间轴 0px），因此与刻度
-                         * 共用同一个 `secToX` 坐标系。
+                         * 播放范围带：这条片段播 take 的哪一段、播几遍。
+                         *
+                         * 【为什么挂在标尺里】范围带的横轴就是标尺的 `secToX`；
+                         * 挂在卷帘里就要再算一次源域偏移，那是第二个坐标系。
                          */}
-                        <MidiWindowMarks roll={roll} />
+                        <MidiPlayWindowBand roll={roll} />
+
+                        {/*
+                         * 圈号徽标：Loop 片段播到第 3 圈时写着 `3/4`。
+                         *
+                         * 【为什么挂在标尺容器里】它与标尺线共用同一个 `secToX` 坐标系
+                         * 与同一个 `visible` 判据；挂到别处就会出现"线没了、徽标还在"。
+                         * `pointer-events: none` —— 它是注记，不是控件。
+                         */}
+                        <span
+                            ref={playheadLapRef}
+                            data-hs-midi-playhead-lap
+                            className="hs-type-caption pointer-events-none absolute top-0 whitespace-nowrap rounded-sm bg-qt-window/80 px-[3px] text-qt-text-muted"
+                            style={{ display: "none" }}
+                        />
                     </div>
 
                     {/*
@@ -622,7 +639,7 @@ export function MidiEditorArea({
 
             <MidiPlayheadDriver
                 visualPlayheadSecRef={visualPlayheadSecRef}
-                readPlayheadSourceSec={readPlayheadSourceSec}
+                readPlayheadPlacement={readPlayheadPlacement}
                 readViewport={readViewport}
                 subscribeViewport={subscribeViewport}
                 autoScrollTo={viewportApi.autoScrollTo}
@@ -630,7 +647,8 @@ export function MidiEditorArea({
                 rulerLineRef={rulerLineRef}
                 rulerHeadRef={rulerHeadRef}
                 laneLineRef={lanePlayheadRef}
-                consumption={itemTarget.kind === "take" ? itemTarget.consumption : null}
+                lapBadgeRef={playheadLapRef}
+                consumption={itemTarget.consumption}
             />
         </Flex>
     );

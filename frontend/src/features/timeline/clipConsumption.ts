@@ -21,10 +21,12 @@
  * 1. **周期 = take 的内容长度**（I201）。宿主给了 SECTION（`loopPeriodSec`）时
  *    用宿主的；都没有时才退回存储窗口跨度 —— 与引擎 `clip_loop_period_sec`
  *    的取值顺序逐字段一致。
- * 2. **换算不钳制**（I202）。工程域与源域之间是线性（Loop 取模）关系，片段之外
- *    的输入给出片段之外的输出；"在不在片段里"是**另一个问题**（`inClip`），
- *    由调用方各自决定要不要在意。钳制会让 `画(点(x)) ≠ x` —— 用户点 6 秒、
- *    光标画在 4 秒。
+ * 2. **两层换算**（I300）。总层（`projectToSource` / `sourceToProject`）保持
+ *    全域：工程域与源域之间是线性（Loop 取模）关系，片段之外的输入给出片段之外的
+ *    输出 —— 鬼影要把邻居片段的音符映射进本片段的源域，循环绘制也要外延，两者都
+ *    需要"窗口之外仍然算得出来"。交互层（`projectToSourceInClip` /
+ *    `sourceToProjectInClip` / `seekTargetForSource`）在同一个答案上加一条判据：
+ *    **这个位置在不在片段的播放窗口里**。窗口之外不是"另一个位置"，是"没有位置"。
  * 3. **一遍取用跨度**（`spanSec`）回答"这条片段播了 take 的哪一段"。非 Loop 是
  *    `放置长度 × 速率`；Loop 是**一个周期**（不是放置长度 —— 放置 8 秒、周期
  *    4 秒的片段播了两圈，不是一遍 8 秒）。
@@ -275,13 +277,14 @@ export function resolveClipConsumptionFromClip(clip: ClipConsumptionSource): Cli
  * 把它也写成 `ClipConsumption` 而不是 `null`，是为了让下游不必写两种分支 ——
  * 旧实现里 `window == null` 这条分支只在草稿上走，于是它从来没有被真实数据验证过。
  */
-export function resolveDraftConsumption(lengthSec: number): ClipConsumption {
+export function resolveDraftConsumption(lengthSec: number, projectStartSec = 0): ClipConsumption {
     const length = Math.max(0, num(lengthSec, 0));
+    const start = Math.max(0, num(projectStartSec, 0));
     return {
         rate: 1,
         reversed: false,
         loop: false,
-        projectStartSec: 0,
+        projectStartSec: start,
         projectLengthSec: length,
         storedWindowStartSec: 0,
         storedWindowEndSec: length,
@@ -303,19 +306,30 @@ export function resolveDraftConsumption(lengthSec: number): ClipConsumption {
  *
  * 【为什么单独导出】"保留当前圈"的定位策略与 `projectToSource` 必须用**同一个**
  * 圈号，否则两者会在周期边界上各说一套（一个说第 2 圈、一个说第 1 圈）。
+ *
+ * 【为什么末端钳到 `laps - 1`】片段末端是一个**只有一条答案**的位置：它属于最后
+ * 一圈，不属于"下一圈的第 0 秒"。不钳制时 `floor(travelled / cycle)` 在末端正好
+ * 给出 `laps` —— 一个不存在的圈号，于是播放头徽标会写 `4/3`，而"保留当前圈"
+ * 会从一个不存在的圈开始往外搜。
  */
 export function lapAtProject(consumption: ClipConsumption, projectSec: number): number {
     if (!consumption.loop) return 0;
     if (!Number.isFinite(projectSec)) return 0;
     const travelled = (projectSec - consumption.projectStartSec) * consumption.rate;
-    return Math.max(0, Math.floor(travelled / consumption.cycleSec + EPS));
+    const raw = Math.max(0, Math.floor(travelled / consumption.cycleSec + EPS));
+    return Math.min(raw, Math.max(0, consumption.laps - 1));
 }
 
 /**
  * 工程秒 → 源域秒（Loop 取模）。
  *
- * 【为什么不钳制】见文件头第 2 条约定。片段之外的工程秒给出**片段之外**的源位置，
- * 由 `inClip` 说明"它在不在片段里"。钳制会让定位往返不闭合。
+ * 这是**总层**：片段之外的工程秒给出片段之外的源位置，由 `inClip` 说明"它在不在
+ * 片段里"。要问"这个位置存不存在"请用 {@link projectToSourceInClip}。
+ *
+ * 【为什么末端要特判】`floorMod(travelled, cycle)` 在片段末端会把最后半圈折回
+ * 起点：一条放置 18 秒、周期 4 秒的片段播 4.5 圈，末端 18 秒的源位置是 2 秒，
+ * 不是 0 秒。不特判时"片段末端"与"片段起点"映射到同一个源位置，播放头在末端
+ * 会突然跳回左边 —— 用户看到的是一条自己跑回开头的线。
  *
  * @returns `null` 只在片段没有可用的取用跨度（零长片段）或输入非有限时。
  */
@@ -329,12 +343,21 @@ export function projectToSource(
     const travelled = local * consumption.rate;
     const inClip = local >= -EPS && local <= consumption.projectLengthSec + EPS;
     if (consumption.loop) {
-        const offset = floorMod(travelled, consumption.cycleSec);
+        const atEnd = Math.abs(local - consumption.projectLengthSec) <= EPS;
+        const lap = atEnd
+            ? Math.max(0, consumption.laps - 1)
+            : lapAtProject(consumption, projectSec);
+        const offset = atEnd
+            ? Math.max(
+                  0,
+                  consumption.projectLengthSec * consumption.rate - lap * consumption.cycleSec,
+              )
+            : floorMod(travelled, consumption.cycleSec);
         return {
             sourceSec: consumption.reversed
                 ? consumption.reverseAnchorSec - offset
                 : consumption.forwardAnchorSec + offset,
-            lap: lapAtProject(consumption, projectSec),
+            lap,
             inClip,
         };
     }
@@ -350,8 +373,8 @@ export function projectToSource(
 /**
  * 源域秒 → 工程秒（{@link projectToSource} 的逆）。
  *
- * Loop 上同一个源位置有 N 个原像（一圈一个）；`lap` 选哪一个，缺省第 1 圈。
- * 非 Loop 是全域线性的 —— 片段之外的源位置给出片段之外的工程位置。
+ * 这是**总层**。Loop 上同一个源位置有 N 个原像（一圈一个）；`lap` 选哪一个，
+ * 缺省第 1 圈。非 Loop 是全域线性的 —— 片段之外的源位置给出片段之外的工程位置。
  */
 export function sourceToProject(
     consumption: ClipConsumption,
@@ -377,8 +400,113 @@ export function sourceToProject(
     return { projectSec: consumption.projectStartSec + offset / consumption.rate, lap: 0 };
 }
 
+/* ────────────────────────────────────────────────────────────────────────
+ * 交互层：这个位置**存不存在**
+ *
+ * 上面两个函数是算术，对任何输入都有答案。但"有答案"不等于"有位置"：一条
+ * 放置 4 秒的片段播到 14 秒就结束了，工程 16 秒那里没有它的声音 —— 可能是一条
+ * 音频、一段空白，甚至另一条 MIDI 片段。把 16 秒当成"6 秒的线性外延"或者
+ * "第 2 圈的第 2 秒"（Loop 取模）都是把**算术**当成了**事实**。
+ *
+ * 下面的四个函数只在"这一段真的会被这条片段播放"的地方给位置，其余一律 `null`。
+ * 这就是"点了这里、光标却去了那里，而界面上没有任何东西能解释为什么"的根治。
+ * ──────────────────────────────────────────────────────────────────────── */
+
 /**
- * 一次点击该落到哪个工程秒。
+ * 工程秒 → 源域；**播放窗口之外返回 `null`**。
+ *
+ * 四个可见元素（标尺线、标尺箭头、控制器行线、画布叠加层）都用它：`null` 表示
+ * "这条 take 此刻不在响"，元素就 `display:none` —— 而不是画在某个折回来的位置。
+ */
+export function projectToSourceInClip(
+    consumption: ClipConsumption,
+    projectSec: number,
+): SourceAtProject | null {
+    const at = projectToSource(consumption, projectSec);
+    return at?.inClip === true ? at : null;
+}
+
+/**
+ * 源域秒 → 工程秒；这个源秒在**这一圈**里不可达时返回 `null`。
+ *
+ * 【为什么不是 `floorMod`】取模会把窗口之外的源秒折回窗口之内 —— 那正是
+ * "点 6 秒、跳到 2 秒"这个缺陷本身。可达层必须先问"它在不在这一段窗口里"，
+ * 再谈第几圈：
+ *
+ * ```text
+ * offset = reversed ? passEnd - source : source - passStart
+ * 非 Loop：可达 ⇔ 0 ≤ offset ≤ span
+ * Loop：   可达 ⇔ 0 ≤ offset ≤ span 且 0 ≤ lap < laps 且 local ≤ 放置长度 × 速率
+ * ```
+ *
+ * 最后一条是**部分末圈**的判据：放置 10 秒、周期 4 秒的片段有 3 圈，最后一圈
+ * 只有 2 秒；源 3 秒在最后一圈不可达，但在前两圈可达。
+ */
+export function sourceToProjectInClip(
+    consumption: ClipConsumption,
+    sourceSec: number,
+    lap = 0,
+): ProjectAtSource | null {
+    if (!Number.isFinite(sourceSec)) return null;
+    if (!(consumption.spanSec > EPS)) return null;
+    const offset = consumption.reversed
+        ? consumption.passEndSec - sourceSec
+        : sourceSec - consumption.passStartSec;
+    if (!(offset >= -EPS && offset <= consumption.spanSec + EPS)) return null;
+    const safeLap = Number.isFinite(lap) ? Math.max(0, Math.floor(lap)) : 0;
+    if (consumption.loop && safeLap >= consumption.laps) return null;
+    const local = consumption.loop ? safeLap * consumption.cycleSec + offset : offset;
+    if (local < -EPS || local > consumption.projectLengthSec * consumption.rate + EPS) {
+        return null;
+    }
+    return {
+        projectSec: consumption.projectStartSec + local / consumption.rate,
+        lap: safeLap,
+    };
+}
+
+/**
+ * 从 `preferredLap` 开始找**最近的可达圈**；都不可达返回 `null`。
+ *
+ * "最近"是圈号距离：先试本圈，再试前后各一圈，逐圈外扩。这样播放头在第 3 圈、
+ * 用户点了只在第 1 圈可达的位置（部分末圈）时，光标落在第 1 圈 —— 那是唯一
+ * 存在的位置，比"什么都不做"更接近用户的意思。
+ */
+export function nearestReachableLap(
+    consumption: ClipConsumption,
+    sourceSec: number,
+    preferredLap: number,
+): number | null {
+    // 窗口之外没有圈可谈：O(1) 拒绝，不去跑 1000 次搜索。
+    if (!Number.isFinite(sourceSec)) return null;
+    const offset = consumption.reversed
+        ? consumption.passEndSec - sourceSec
+        : sourceSec - consumption.passStartSec;
+    if (!(offset >= -EPS && offset <= consumption.spanSec + EPS)) return null;
+    if (!consumption.loop) return sourceToProjectInClip(consumption, sourceSec, 0) ? 0 : null;
+    const maxLap = Math.max(0, consumption.laps - 1);
+    const start = Math.min(Math.max(0, Math.floor(preferredLap)), maxLap);
+    /*
+     * 【为什么要一个搜索上限】24 小时 take + 50ms 周期可以有 170 万圈；逐圈找会
+     * 把一次点击变成一次卡顿。1000 圈已经覆盖任何人类可听的片段；超出时退到
+     * "第 1 圈 / 最后一圈"两个端点。
+     */
+    const limit = Math.min(maxLap, 1000);
+    for (let distance = 0; distance <= limit; distance += 1) {
+        const candidates = distance === 0 ? [start] : [start - distance, start + distance];
+        for (const lap of candidates) {
+            if (lap < 0 || lap > maxLap) continue;
+            if (sourceToProjectInClip(consumption, sourceSec, lap)) return lap;
+        }
+    }
+    for (const lap of [0, maxLap]) {
+        if (sourceToProjectInClip(consumption, sourceSec, lap)) return lap;
+    }
+    return null;
+}
+
+/**
+ * 一次点击该落到哪个工程秒 —— **窗口之外没有落点**。
  *
  * # 为什么"保留当前圈"
  *
@@ -386,11 +514,11 @@ export function sourceToProject(
  * 不该跳回第 1 圈 —— 那是"我点哪儿、光标去哪儿"唯一能成立的前提。播放头**不在**
  * 片段里（或从未进过片段）时没有"当前圈"，此时第 1 圈是唯一可解释的答案。
  *
- * # 为什么**不**钳制到片段两端
+ * # 为什么返回 `null` 而不是钳制 / 取模
  *
- * 旧实现把落点钳进"片段放置范围"，于是"点源域 6 秒"在一条放置 4 秒的片段上
- * 得到工程 24 秒（片段末端），而标尺线按 6 秒画 —— 用户点的地方和光标出现的地方
- * 是两个位置，界面上没有任何东西能解释这件事。
+ * 旧实现有两个"总给一个答案"的版本：钳制（点 6 秒 ⇒ 片段末端）与取模
+ * （点 6 秒 ⇒ 第 2 圈的 2 秒）。两者都会让光标出现在一个**用户没有点**、
+ * 且**没有声音**的位置。窗口之外正确的答案是"那里没有位置"：调用方什么都不做。
  *
  * @param playheadProjectSec 播放头此刻的工程秒（缺省 0 = 不在片段里）。
  */
@@ -398,11 +526,14 @@ export function seekTargetForSource(
     consumption: ClipConsumption,
     sourceSec: number,
     playheadProjectSec: number,
-): number {
-    let lap = 0;
+): number | null {
+    if (!Number.isFinite(sourceSec)) return null;
+    let preferred = 0;
     if (consumption.loop) {
-        const atPlayhead = projectToSource(consumption, playheadProjectSec);
-        if (atPlayhead?.inClip) lap = atPlayhead.lap;
+        const at = projectToSourceInClip(consumption, playheadProjectSec);
+        if (at) preferred = at.lap;
     }
-    return sourceToProject(consumption, sourceSec, lap).projectSec;
+    const lap = nearestReachableLap(consumption, sourceSec, preferred);
+    if (lap == null) return null;
+    return sourceToProjectInClip(consumption, sourceSec, lap)?.projectSec ?? null;
 }

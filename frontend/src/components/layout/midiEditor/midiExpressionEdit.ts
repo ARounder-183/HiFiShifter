@@ -1,3 +1,4 @@
+import { clampControllerValue } from "../../../features/midiEditor/clamps";
 /**
  * 控制器行的**编辑原语**（纯函数，node 可测）。
  *
@@ -196,7 +197,7 @@ export function movePoint(args: {
             timeSec,
             kind: {
                 ...event.kind,
-                value: Math.max(0, Math.min(127, Math.round(args.value))),
+                value: clampControllerValue(args.value),
             },
         };
         return next;

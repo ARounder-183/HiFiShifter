@@ -227,15 +227,34 @@ test("图标按钮与项目其余工具条同一套：按钮内没有可见文�
     }
 });
 
-test("传输仍是图标按钮（通用符号不需要文字）", async () => {
+/*
+ * ★ 传输是**全局的**（I306）：这个面板只留「定位片段头」。
+ *
+ * 播放 / 停止曾经在这里也有一份 —— 而全局工具条每一块面板上都有完整传输组，
+ * 参数编辑器工具条一枚都没有。同一个应用里两个编辑器两种结构，用户会先怀疑
+ * "这个面板坏了"。定位是这个面板**自己的**动作（滚到 take 的窗口起点），
+ * 因此它留下。
+ */
+test("传输只留定位：没有播放 / 停止", async () => {
     await mount(makeModel());
-    for (const label of [
-        enUS.midi_transport_locate,
-        enUS.midi_transport_play,
-        enUS.midi_transport_stop,
-    ]) {
-        expect(host.querySelector('button[aria-label="' + label + '"]')).not.toBeNull();
-    }
+    expect(
+        host.querySelector('button[aria-label="' + enUS.midi_transport_locate + '"]'),
+    ).not.toBeNull();
+    // 播放 / 停止的按钮与它们的文案一起消失（文案本身也已从词典里删除）。
+    expect(host.querySelector('[aria-label*="playback"]')).toBeNull();
+    expect(host.textContent ?? "").not.toContain("Play");
+    expect(host.textContent ?? "").not.toContain("Stop");
+});
+
+test("面板名是第一级让位的槽位", async () => {
+    await mount(makeModel());
+    expect(host.textContent ?? "").toContain(enUS.panel_midi_editor);
+    const title = Array.from(host.querySelectorAll<HTMLElement>("span")).find(
+        (node) => (node.textContent ?? "").trim() === enUS.panel_midi_editor,
+    );
+    expect(title, "工具条里没有面板名").not.toBeUndefined();
+    const slot = title!.closest<HTMLElement>("[data-hide-at]");
+    expect(slot?.dataset.hideAt).toBe("1");
 });
 
 test("默认长度与网格不在同一档：它紧随网格让位", async () => {

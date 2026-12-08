@@ -146,3 +146,83 @@ describe("clampMidiItemLength", () => {
         expect(clampMidiItemLength(0.3006)).toBe(0.301);
     });
 });
+
+/*
+ * ★ 2026-12-09：**25 → 23 字段**的迁移（I311）。
+ *
+ * 四个字段合成两个：`auditionWhileDrawing` + `auditionWhileDragging` ⇒
+ * `auditionWhileEditing`；`showChannelBadge` + `showNoteLength` ⇒ `noteLabels`。
+ * 迁移必须**保住用户的意图**，而不是退回默认值 —— 旧载荷落盘在用户机器上，
+ * 一次"读不懂就重置"等于把他调过的设置悄悄清空。
+ */
+describe("设置字段收敛（25 → 23）", () => {
+    it("旧的绘制 / 拖动试听任一为 true ⇒ 编辑时试听为 true", () => {
+        const base = { ...DEFAULT_MIDI_EDITOR_SETTINGS, auditionWhileEditing: false };
+        expect(
+            normalizeMidiEditorSettings(base, { auditionWhileDrawing: true } as never)
+                .auditionWhileEditing,
+        ).toBe(true);
+        expect(
+            normalizeMidiEditorSettings(base, { auditionWhileDragging: true } as never)
+                .auditionWhileEditing,
+        ).toBe(true);
+        expect(
+            normalizeMidiEditorSettings(base, {
+                auditionWhileDrawing: false,
+                auditionWhileDragging: false,
+            } as never).auditionWhileEditing,
+        ).toBe(false);
+    });
+
+    it("旧字段都缺省时沿用 base（缺省 ≠ 关掉）", () => {
+        const base = { ...DEFAULT_MIDI_EDITOR_SETTINGS, auditionWhileEditing: true };
+        expect(normalizeMidiEditorSettings(base, {}).auditionWhileEditing).toBe(true);
+    });
+
+    it("旧的通道号 / 时值两个开关 ⇒ 四值标签", () => {
+        const base = { ...DEFAULT_MIDI_EDITOR_SETTINGS, noteLabels: "none" as const };
+        const cases: Array<[boolean, boolean, string]> = [
+            [true, true, "both"],
+            [true, false, "channel"],
+            [false, true, "length"],
+            [false, false, "none"],
+        ];
+        for (const [channel, length, expected] of cases) {
+            expect(
+                normalizeMidiEditorSettings(base, {
+                    showChannelBadge: channel,
+                    showNoteLength: length,
+                } as never).noteLabels,
+                String(channel) + "/" + String(length),
+            ).toBe(expected);
+        }
+    });
+
+    it("新字段优先于旧字段", () => {
+        const base = { ...DEFAULT_MIDI_EDITOR_SETTINGS };
+        expect(
+            normalizeMidiEditorSettings(base, {
+                noteLabels: "length",
+                showChannelBadge: true,
+                showNoteLength: true,
+            } as never).noteLabels,
+        ).toBe("length");
+        expect(
+            normalizeMidiEditorSettings(base, {
+                auditionWhileEditing: false,
+                auditionWhileDrawing: true,
+            } as never).auditionWhileEditing,
+        ).toBe(false);
+    });
+
+    it("坏标签值退回 base（不写进一个 UI 选不出来的值）", () => {
+        const base = { ...DEFAULT_MIDI_EDITOR_SETTINGS, noteLabels: "channel" as const };
+        expect(normalizeMidiEditorSettings(base, { noteLabels: "bogus" } as never).noteLabels).toBe(
+            "channel",
+        );
+    });
+
+    it("字段表恰好 23 个（多一个少一个都要改文档与后端）", () => {
+        expect(Object.keys(DEFAULT_MIDI_EDITOR_SETTINGS)).toHaveLength(23);
+    });
+});

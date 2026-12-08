@@ -41,13 +41,10 @@ import { Box, Flex } from "@radix-ui/themes";
 import {
     GearIcon,
     MixerVerticalIcon,
-    PauseIcon,
-    PlayIcon,
     PlusIcon,
     SliderIcon,
     SpeakerLoudIcon,
     SpeakerOffIcon,
-    StopIcon,
     TrackPreviousIcon,
 } from "@radix-ui/react-icons";
 
@@ -79,7 +76,6 @@ import { MidiTakeLengthField } from "./MidiTakeLengthField";
 import { buildMidiOverflowMenu } from "./midiOverflowMenu";
 import { MidiSettingsMenu } from "./MidiSettingsMenu";
 import { MIDI_TOOLBAR_MAX_TIER, MIDI_TOOLBAR_TIERS } from "./midiToolbarSlots";
-import { dispatchTransportAction } from "./midiTransport";
 import type { MidiShellModel, MidiToolbarModel } from "./midiModelFacades";
 
 export function MidiEditorToolbar({
@@ -289,7 +285,8 @@ export function MidiEditorToolbar({
                      * 派发过。它们已经删除（见门禁 6）。
                      */
                     togglePreview: () => patchPreview((current) => ({ enabled: !current.enabled })),
-                    openPreviewSettings: () => openDialog("preview"),
+                    // 「试听设置」= 设置对话框的试听节（一个子系统一个表面）。
+                    openPreviewSettings: () => openDialog("settings", { section: "audition" }),
                     openSettings: () => openDialog("settings"),
                 },
             }),
@@ -338,7 +335,24 @@ export function MidiEditorToolbar({
             }
         >
             <Flex align="center" gap={EDITOR_TOOLBAR_GAP} style={{ flex: "1 1 auto", minWidth: 0 }}>
-                {/* 传输组：它是「这个面板能发声」的第一眼证据，因此放在最左。 */}
+                {/*
+                 * 面板名：与参数编辑器**同一个槽位**（`hideAt={1}`）。
+                 *
+                 * 【为什么它在这里】面板身份已经由 dock 标签表达，这一枚是"我现在在
+                 * 哪个编辑器里"的冗余提示 —— 横向不足时它第一个让位。
+                 *
+                 * 【为什么不再有播放 / 停止】传输是**全局的**：全局工具条已经有完整
+                 * 的播放 / 停止 / 定位，而参数编辑器工具条一枚传输键都没有。同一个
+                 * 应用里两个编辑器两种结构，用户会先怀疑"这个面板坏了"。
+                 * 只留「定位片段头」：它是**这个面板自己的**动作（滚到 take 的窗口起点），
+                 * 全局工具条上没有对应项。
+                 */}
+                <ToolbarSlot hideAt={1} tier={tier}>
+                    <span className="hs-type-label shrink-0 font-semibold">
+                        {t("panel_midi_editor")}
+                    </span>
+                </ToolbarSlot>
+
                 <Flex align="center" gap={EDITOR_TOOLBAR_GAP} style={{ flex: "0 0 auto" }}>
                     <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.transportLocate} tier={tier}>
                         <TransportIconButton
@@ -346,24 +360,14 @@ export function MidiEditorToolbar({
                             icon={<TrackPreviousIcon />}
                             tooltip={t("midi_transport_locate")}
                             tabIndex={-1}
+                            /*
+                             * 草稿态没有片段可定位：禁用而不是"按了没反应"。
+                             * 一个可点但什么都不做的按钮，是这一轮反复清掉的那类缺陷。
+                             */
+                            disabled={shell.clip == null}
                             onClick={() => locateClipStart()}
                         />
                     </ToolbarSlot>
-                    <TransportIconButton
-                        tone="accent"
-                        fill="solid"
-                        icon={toolbar.isPlaying ? <PauseIcon /> : <PlayIcon />}
-                        tooltip={t("midi_transport_play")}
-                        tabIndex={-1}
-                        onClick={() => dispatchTransportAction("playback.toggle")}
-                    />
-                    <TransportIconButton
-                        fill="soft"
-                        icon={<StopIcon />}
-                        tooltip={t("midi_transport_stop")}
-                        tabIndex={-1}
-                        onClick={() => dispatchTransportAction("playback.stop")}
-                    />
                 </Flex>
 
                 <AppToolbarSeparator height={18} />
@@ -544,9 +548,16 @@ export function MidiEditorToolbar({
                             onClick={() =>
                                 patchPreview((current) => ({ enabled: !current.enabled }))
                             }
+                            /*
+                             * 右键 = 设置对话框的**试听**节。
+                             *
+                             * 【为什么不是第二个对话框】试听参数分居两个窗口时，用户要在
+                             * 两个地方拼出一份完整的"试听现在是什么"，而通道矩阵还出现了
+                             * 两次。现在只有一个设置表面，右键只是"直接落到那一节"。
+                             */
                             onContextMenu={(event) => {
                                 event.preventDefault();
-                                openDialog("preview");
+                                openDialog("settings", { section: "audition" });
                             }}
                         />
                     </Box>

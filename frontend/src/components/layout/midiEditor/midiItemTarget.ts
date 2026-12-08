@@ -55,7 +55,16 @@ export interface MidiTakeTargetItem {
 export interface MidiTakeTargetDraft {
     readonly kind: "draft";
     readonly trackId: string | null;
-    /** 草稿消费描述（源域与工程域同起点，0..length）。 */
+    /**
+     * 草稿在**工程域**的起点。
+     *
+     * 【为什么它必须与消费描述里的 `projectStartSec` 是同一个数】草稿是"未来的
+     * 片段"：它的窗口是 `[起点, 起点 + 长度]`。定位、内容长度、物化长度全部走
+     * 这一条窗口；两个数一旦不同源，用户在空编辑器里点标尺就会得到"落点在这里、
+     * 建出来的片段在那里"。
+     */
+    readonly startSec: number;
+    /** 草稿消费描述（源域 0..length 对应工程域 [startSec, startSec + length]）。 */
     readonly consumption: ClipConsumption;
     readonly role: "midi_take";
     readonly writable: boolean;
@@ -145,8 +154,19 @@ export function resolveMidiTakeTarget(args: {
     readonly fallbackTrackId: string | null;
     /** 草稿长度（秒）；由 `midiDraftLengthSec` 给出。 */
     readonly draftLengthSec: number;
+    /** 草稿在工程域的起点（"进入草稿态那一刻"的播放头，由模型冻结）。 */
+    readonly draftStartSec: number;
 }): MidiTakeTarget {
-    const { clip, draftLengthSec, fallbackTrackId, hostWritable, isMidiClip, role, takeId } = args;
+    const {
+        clip,
+        draftLengthSec,
+        draftStartSec,
+        fallbackTrackId,
+        hostWritable,
+        isMidiClip,
+        role,
+        takeId,
+    } = args;
     if (clip != null && isMidiClip) {
         const clipLengthSec = clampMidiItemLength(clip.lengthSec);
         const sourceStartSec = clip.sourceStartSec ?? 0;
@@ -175,11 +195,13 @@ export function resolveMidiTakeTarget(args: {
         };
     }
     const draftLength = clampMidiItemLength(draftLengthSec);
+    const draftStart = Math.max(0, Number.isFinite(draftStartSec) ? draftStartSec : 0);
     return {
         kind: "draft",
         // 有音频片段时，草稿落在它所在的轨道上（用户是在"这一轨"里工作）。
         trackId: clip?.trackId ?? fallbackTrackId,
-        consumption: resolveDraftConsumption(draftLength),
+        startSec: draftStart,
+        consumption: resolveDraftConsumption(draftLength, draftStart),
         role: "midi_take",
         writable: hostWritable,
     };

@@ -1,3 +1,4 @@
+import { clampNoteVelocity } from "../../../features/midiEditor/clamps";
 /**
  * 力度行的**柱几何**：画与命中共用的唯一一份。
  *
@@ -169,7 +170,7 @@ export function velocityBarValue(notes: readonly VelocityNoteLike[], bar: Veloci
         const note = notes[index];
         if (note) value = Math.max(value, Math.round(note.velocity ?? 0));
     }
-    return Math.max(0, Math.min(127, value));
+    return clampNoteVelocity(value);
 }
 
 /**

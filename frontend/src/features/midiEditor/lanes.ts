@@ -1,3 +1,4 @@
+import { clampControllerValue, clampMidiChannel } from "./clamps";
 /**
  * 控制器**行栈**的模型（纯数据 + 纯函数，node 可测）。
  *
@@ -156,7 +157,7 @@ function clampChannel(value: unknown): number | null {
     if (value == null) return null;
     const n = Number(value);
     if (!Number.isFinite(n)) return null;
-    return Math.max(0, Math.min(15, Math.round(n)));
+    return clampMidiChannel(n);
 }
 
 /**
@@ -182,9 +183,7 @@ function normalizeSource(value: unknown): MidiLaneSource {
         const controller = Number(record.controller);
         return {
             kind: "control_change",
-            controller: Number.isFinite(controller)
-                ? Math.max(0, Math.min(127, Math.round(controller)))
-                : 1,
+            controller: Number.isFinite(controller) ? clampControllerValue(controller) : 1,
         };
     }
     return { kind: "velocity" };
@@ -298,7 +297,7 @@ export function migrateLegacyMidiLanes(input: {
             ? {
                   kind: "control_change",
                   controller: Number.isFinite(Number(input.expressionController))
-                      ? Math.max(0, Math.min(127, Math.round(Number(input.expressionController))))
+                      ? clampControllerValue(Number(input.expressionController))
                       : 1,
               }
             : { kind: "pitch_bend" };

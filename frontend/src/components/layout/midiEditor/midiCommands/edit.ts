@@ -10,6 +10,8 @@ import { pasteNotesRelative } from "../../../../features/midiEditor/midiEditorMo
 import {
     copySelected,
     createNoteAt,
+    isLaneScope,
+    laneDeleteNotes,
     cutSelected,
     deleteSelected,
     duplicateSelected,
@@ -81,16 +83,23 @@ export const editCommands = {
             void duplicateSelected(ctx);
         },
     },
+    /*
+     * 删除：**一个动词，两个作用域**。
+     *
+     * 音符菜单里删选区；力度行里删命中的那几根柱（空白处仍删选区 —— 否则"删除"
+     * 在空白右键里是一条点了没反应的空命令）。判据只有一处：`isLaneScope`。
+     */
     delete: {
         group: "edit",
         labelKey: "midi_delete",
         actionId: "midiEditor.delete",
-        surfaces: ["noteMenu"],
+        surfaces: ["noteMenu", "laneVelocityBar", "laneVelocityEmpty"],
         danger: true,
         visible: writeOnly,
-        disabled: noSelection,
+        disabled: (state) => state.selectionCount === 0 && state.laneValue == null,
         run: (ctx) => {
-            void deleteSelected(ctx);
+            if (isLaneScope(ctx)) laneDeleteNotes(ctx);
+            else void deleteSelected(ctx);
         },
     },
     newNoteHere: {

@@ -1,10 +1,16 @@
 /**
- * 片段级（文件）动作：SMF 复制 / 粘贴、系统剪贴板、导入 / 导出 .mid、宿主编辑器、片段信息。
+ * 片段级（文件）动作：复制 / 粘贴 / 导入 / 导出 .mid、宿主编辑器、片段信息。
  *
- * 八条命令都作用于「这条片段本身」，与画布上的音符无关 —— 这也是它们能共用一个盒子的原因。
+ * 六条命令都作用于「这条片段本身」，与画布上的音符无关 —— 这也是它们能共用一个盒子的原因。
+ *
+ * # 为什么"复制"与"导出"各只有一条
+ *
+ * 它们此前各有两条：一条作用于选区、一条作用于整条 take。用户要记四个名字，而
+ * 区别只是"现在有没有选中东西"。现在一条命令自己回答这个问题 —— **有选区就用
+ * 选区，否则整条**。这不是"少两条命令"，是"同一个动词只有一个名字"。
  */
 import type { MidiCommandSpec, MidiEditCommand } from "../midiCommandSpecs";
-import { noSelection, writeOnly } from "./common";
+import { writeOnly } from "./common";
 import {
     copyMidiToClipboard,
     copySelectionAsSmf,
@@ -17,15 +23,24 @@ import {
 
 /** 这一族的条目。键集合由 `Partial` 约束：拼错一条命令名编译不过。 */
 export const fileCommands = {
-    copySmf: {
+    /*
+     * 复制为 MIDI：**有选区就复制选区，否则复制整条**。
+     *
+     * 【为什么两条合成一条】旧实现是 `copySmf`（选区）+ `copyMidiToClipboard`
+     * （整条）。用户要记住"现在选中的东西算不算"，而界面从来不告诉他 —— 两条
+     * 命令各自灰着的时候，唯一能做的判断是"点一下看看"。
+     *
+     * 【为什么能力位读 canCopyMidi】草稿态没有 take 可复制（也就没有 SMF 可写）。
+     */
+    copyAsMidi: {
         group: "file",
-        labelKey: "midi_copy_smf",
+        labelKey: "ctx_copy_midi",
         surfaces: ["noteMenu", "emptyMenu"],
         submenu: "file",
-        visible: writeOnly,
-        disabled: noSelection,
+        visible: (state) => state.caps.canCopyMidi,
         run: (ctx) => {
-            void copySelectionAsSmf(ctx);
+            if (ctx.selectedIndices().length > 0) void copySelectionAsSmf(ctx);
+            else void copyMidiToClipboard(ctx);
         },
     },
     pasteSmf: {
@@ -38,16 +53,9 @@ export const fileCommands = {
             void pasteFromSmf(ctx);
         },
     },
-    copyMidiToClipboard: {
-        group: "file",
-        labelKey: "ctx_copy_midi",
-        surfaces: ["noteMenu", "emptyMenu"],
-        submenu: "file",
-        visible: (state) => state.caps.canCopyMidi,
-        run: (ctx) => {
-            void copyMidiToClipboard(ctx);
-        },
-    },
+    /*
+     * 导出 .mid：**有选区就导出选区，否则导出整条**（与复制同一条规则）。
+     */
     exportMidi: {
         group: "file",
         labelKey: "midi_export",
@@ -55,7 +63,8 @@ export const fileCommands = {
         submenu: "file",
         visible: (state) => state.caps.canExportMidi,
         run: (ctx) => {
-            void exportMidi(ctx);
+            if (ctx.selectedIndices().length > 0) void exportSelectionMidi(ctx);
+            else void exportMidi(ctx);
         },
     },
     /*
@@ -78,17 +87,6 @@ export const fileCommands = {
         visible: writeOnly,
         run: (ctx) => {
             void importMidiFile(ctx);
-        },
-    },
-    exportSelectionMidi: {
-        group: "file",
-        labelKey: "midi_export_selection",
-        surfaces: ["noteMenu", "emptyMenu"],
-        submenu: "file",
-        visible: writeOnly,
-        disabled: noSelection,
-        run: (ctx) => {
-            void exportSelectionMidi(ctx);
         },
     },
     openHostEditor: {

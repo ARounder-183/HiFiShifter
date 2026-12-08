@@ -14,9 +14,14 @@ import { noteColorFor, noteLengthLabel } from "../../../features/midiEditor/note
 import type { MidiEditorColors } from "./midiEditorColors";
 import type { MidiNotesCanvasData } from "./MidiEditorNotesCanvas";
 import type { MidiRollModel } from "./midiModelFacades";
-import type { MidiEditorSettings } from "../../../features/midiEditor/settings";
+import {
+    noteLabelsShowsChannel,
+    noteLabelsShowsLength,
+    type MidiEditorSettings,
+} from "../../../features/midiEditor/settings";
 import type { TimeFormatContext } from "../timeline/timeFormat";
 import type { MidiSnapGuide } from "./midiSnapLatch";
+import { planMidiPlayWindow } from "./midiPlayWindow";
 
 export function useMidiNotesCanvasData(args: {
     readonly roll: MidiRollModel;
@@ -39,8 +44,24 @@ export function useMidiNotesCanvasData(args: {
         [isDark],
     );
 
+    /*
+     * 播放窗口的**背景洗色**：窗口之外淡一层，音符不变（见 `MidiNotesCanvasData.playWindow`）。
+     *
+     * 【为什么由这一层算】它要读内容长度（`roll.takeLengthSec`，含 pending）与消费
+     * 描述（`roll.consumption`）。画布只消费"要不要洗、洗到哪儿"。
+     */
+    const playWindow = React.useMemo(() => {
+        const plan = planMidiPlayWindow({
+            consumption: roll.consumption,
+            contentLengthSec: roll.takeLengthSec,
+        });
+        if (!plan || !plan.showWash) return null;
+        return { startSec: plan.startSec, endSec: plan.endSec, showWash: plan.showWash };
+    }, [roll.consumption, roll.takeLengthSec]);
+
     const canvasData: MidiNotesCanvasData = React.useMemo(
         () => ({
+            playWindow,
             // 【唯一入口】draft ?? pending.after ?? confirmed —— 见 readDisplayNotes。
             readNotes: readDisplayNotes,
             readSelectionPreview,
@@ -70,12 +91,12 @@ export function useMidiNotesCanvasData(args: {
              * 空标签占位。BPM 用编辑器自己的（take 的速度），否则时值会在导入的
              * MIDI 上整体错一档。
              */
-            formatNoteLength: midiSettings.showNoteLength
+            formatNoteLength: noteLabelsShowsLength(midiSettings.noteLabels)
                 ? (lengthSec: number) => noteLengthLabel(lengthSec, timeContext.bpm)
                 : () => "",
             quantizePreview: roll.quantizePreview,
             takeDiff: roll.takeDiff,
-            showChannelBadge: midiSettings.showChannelBadge,
+            showChannelBadge: noteLabelsShowsChannel(midiSettings.noteLabels),
             readHoverIndex: roll.readHoverIndex,
             scaleSegments: roll.scaleBands,
             readPitchSource: roll.readPitchSource,
@@ -85,12 +106,12 @@ export function useMidiNotesCanvasData(args: {
             colors,
             channelPaint,
             fontFamily,
+            playWindow,
             midiSettings.noteColorMode,
-            midiSettings.showNoteLength,
+            midiSettings.noteLabels,
             timeContext.bpm,
             ghostNotes,
             isDark,
-            midiSettings.showChannelBadge,
             midiSettings.showGhosts,
             roll.quantizePreview,
             roll.takeDiff,

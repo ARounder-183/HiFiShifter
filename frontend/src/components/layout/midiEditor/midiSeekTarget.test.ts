@@ -1,8 +1,12 @@
 /**
- * seek 落点：片段形态 + **永不吸附**（I30）。
+ * seek 落点：片段形态 + **永不吸附**（I30）+ **窗口之外没有位置**（I300）。
  *
  * 前半部分覆盖一条真实缺陷：标尺 / 空白单击把**源域秒**直接写进了工程播放头。
  * 片段起点不在 0、反向、循环时，播放头会落在完全不相干的位置。
+ *
+ * 中段是 2026-12-09 翻转的那一组：旧实现把"跨度之外"线性外延或按周期取模，
+ * 于是点 6 秒得到工程 16 秒（而片段只到 14 秒）。现在那些位置返回 `null` ——
+ * 那里没有这条 take 的声音，也就没有位置。
  *
  * 后半部分是第五轮加的：**导航不吸附**。它不靠"记得别传网格"，而是靠签名里没有
  * 网格 —— 这一组用例的存在是为了让"哪天有人把 grid 加回来"当场变红。
@@ -10,6 +14,7 @@
 import { describe, expect, it } from "vitest";
 
 import { resolveMidiSourceSeek } from "./midiSeekTarget";
+import { resolveDraftConsumption } from "../../../features/timeline/clipConsumption";
 import type { ClipInfo } from "../../../features/session/sessionTypes";
 
 /** 只填本模块读的字段；其余按 ClipInfo 的默认语义补齐。 */
@@ -29,7 +34,7 @@ function clip(overrides: Partial<ClipInfo>): ClipInfo {
     } as ClipInfo;
 }
 
-describe("resolveMidiSourceSeek", () => {
+describe("resolveMidiSourceSeek · 片段形态", () => {
     it("普通片段：源秒 + 片段起点", () => {
         expect(resolveMidiSourceSeek({ sourceSec: 1, clip: clip({ startSec: 10 }) })).toBe(11);
     });
@@ -61,14 +66,7 @@ describe("resolveMidiSourceSeek", () => {
         expect(resolveMidiSourceSeek({ sourceSec: 1, clip: clip({ reversed: true }) })).toBe(3);
     });
 
-    /*
-     * ★ 循环周期 = take 的**内容长度**（I201）。
-     *
-     * 旧实现拿"存储的源窗口跨度"当周期。它是创建那一刻的跨度 —— 改过内容长度之后
-     * 它就是旧值，于是播放头按旧周期映射：点 3 秒落在工程 13 秒，而正确答案是 11 秒
-     * （周期 2 秒 ⇒ 3 秒折到 1 秒）。
-     */
-    it("Loop 片段按内容长度取模，而不是按存储窗口跨度", () => {
+    it("Loop 片段的窗口是**一个周期**（内容长度），不是存储的源窗口跨度", () => {
         const looped = clip({
             startSec: 10,
             lengthSec: 8,
@@ -77,15 +75,12 @@ describe("resolveMidiSourceSeek", () => {
             loopEnabled: true,
             midiTakeLengthSec: 2,
         });
-        expect(resolveMidiSourceSeek({ sourceSec: 3, clip: looped })).toBeCloseTo(11, 9);
+        // 周期 = 内容长度 2 秒 ⇒ 窗口是 [0, 2]。
+        expect(resolveMidiSourceSeek({ sourceSec: 1.5, clip: looped })).toBeCloseTo(11.5, 9);
+        // 源 3 秒在窗口之外（旧实现按存储跨度 4 取模，会给出工程 11）。
+        expect(resolveMidiSourceSeek({ sourceSec: 3, clip: looped })).toBeNull();
     });
 
-    /*
-     * ★ Loop 的落点**保留当前圈**（I202）。
-     *
-     * 播放头在第 2 圈时点第 2 圈里的某个音，光标不该跳回第 1 圈 —— 那是"我点哪儿、
-     * 光标去哪儿"唯一能成立的前提。播放头不在片段里时才落第 1 圈。
-     */
     it("播放头在片段内时保留当前圈", () => {
         const looped = clip({
             startSec: 10,
@@ -104,75 +99,84 @@ describe("resolveMidiSourceSeek", () => {
         expect(resolveMidiSourceSeek({ sourceSec: 2, clip: looped })).toBeCloseTo(12, 9);
     });
 
-    /*
-     * ★ 不钳制（I202）。
-     *
-     * 钳制把"点在片段之外"折叠成"片段的那一端"，于是 `画(点(x)) ≠ x`：用户点 6 秒、
-     * 光标画在 4 秒，而界面上没有任何东西能解释这件事。落点在片段之外是**事实**，
-     * 不是需要被修掉的错误。
-     */
-    it("跨度之外的源位置按周期取模，不钳到末端", () => {
-        // 周期 4 s、放置 20 s = 5 圈。源 9 s 折到 1 s。
+    it("Loop 上窗口之外的源秒不折回窗口内", () => {
+        // 周期 4 s、放置 20 s = 5 圈。源 9 s 不在 0..4 的周期里。
         expect(
             resolveMidiSourceSeek({
                 sourceSec: 9,
                 clip: clip({ loopEnabled: true, loopPeriodSec: 4, sourceEndSec: 4, lengthSec: 20 }),
             }),
-        ).toBeCloseTo(1, 9);
+        ).toBeNull();
+        // 窗口之内照常。
+        expect(
+            resolveMidiSourceSeek({
+                sourceSec: 3.5,
+                clip: clip({ loopEnabled: true, loopPeriodSec: 4, sourceEndSec: 4, lengthSec: 20 }),
+            }),
+        ).toBeCloseTo(3.5, 9);
     });
 
-    it("源位置在窗口之前 ⇒ 线性外延（不钳到片段起点）", () => {
-        // 片段起点 10、取用窗口从源 1 s 开始；源 0.5 s 在窗口之前 0.5 s。
+    it("源位置在窗口之前 / 之后 ⇒ 没有落点（不是线性外延）", () => {
+        // 片段起点 10、取用窗口从源 1 s 开始；源 0.5 s 在窗口之前。
         expect(
             resolveMidiSourceSeek({
                 sourceSec: 0.5,
                 clip: clip({ startSec: 10, sourceStartSec: 1 }),
             }),
-        ).toBeCloseTo(9.5, 9);
+        ).toBeNull();
+        // 片段工程范围 [10, 14]；源 99 远超窗口。
+        expect(resolveMidiSourceSeek({ sourceSec: 99, clip: clip({ startSec: 10 }) })).toBeNull();
     });
 
-    it("源位置在窗口之后 ⇒ 线性外延（不钳到片段末端）", () => {
-        // 片段工程范围 [10, 14]；源 99 远超窗口 ⇒ 工程 109。
-        expect(resolveMidiSourceSeek({ sourceSec: 99, clip: clip({ startSec: 10 }) })).toBeCloseTo(
-            109,
-            9,
-        );
-    });
-
-    it("倒放：源窗口之前 = 工程**更晚**，之后 = 工程**更早**（映射递减）", () => {
+    it("倒放：窗口两端仍然是窗口两端，窗口之外没有落点", () => {
         const reversed = clip({ startSec: 10, reversed: true });
         // 窗口 [0,4] 倒放：源 0 ⇒ 工程 14；源 4 ⇒ 工程 10。
         expect(resolveMidiSourceSeek({ sourceSec: 0, clip: reversed })).toBeCloseTo(14, 9);
         expect(resolveMidiSourceSeek({ sourceSec: 4, clip: reversed })).toBeCloseTo(10, 9);
-        // 窗口之外：源 −5 ⇒ 工程 19；源 9 ⇒ 工程 5。
-        expect(resolveMidiSourceSeek({ sourceSec: -5, clip: reversed })).toBeCloseTo(19, 9);
-        expect(resolveMidiSourceSeek({ sourceSec: 9, clip: reversed })).toBeCloseTo(5, 9);
+        // 窗口之外：源 −5 / 9 都在窗口外（旧实现给出工程 19 / 5）。
+        expect(resolveMidiSourceSeek({ sourceSec: -5, clip: reversed })).toBeNull();
+        expect(resolveMidiSourceSeek({ sourceSec: 9, clip: reversed })).toBeNull();
     });
+});
 
-    it("工程域没有负时间：唯一的夹取是 0 这个物理下界", () => {
-        // 片段在 0 秒处、取用窗口从源 1 s 开始 ⇒ 线性落点 −0.5 s ⇒ 夹到 0。
+describe("resolveMidiSourceSeek · 草稿", () => {
+    it("草稿：源域相对**草稿原点**（空编辑器里卷帘的 0 秒不是工程的 0 秒）", () => {
+        const draft = resolveDraftConsumption(8, 12);
         expect(
-            resolveMidiSourceSeek({ sourceSec: 0.5, clip: clip({ sourceStartSec: 1 }) }),
-        ).toBeCloseTo(0, 9);
-    });
-
-    it("没有绑定片段：源域即工程域（空面板仍可定位）", () => {
-        expect(resolveMidiSourceSeek({ sourceSec: 1.13, clip: null })).toBeCloseTo(1.13, 9);
-    });
-
-    it("草稿态：源域相对**草稿原点**（空编辑器里卷帘的 0 秒不是工程的 0 秒）", () => {
-        expect(
-            resolveMidiSourceSeek({ sourceSec: 1.13, clip: null, draftStartSec: 12 }),
+            resolveMidiSourceSeek({ sourceSec: 1.13, clip: null, draftConsumption: draft }),
         ).toBeCloseTo(13.13, 9);
-        // 原点缺失 / 非法 ⇒ 退回 0（空面板仍然可以定位）。
-        expect(resolveMidiSourceSeek({ sourceSec: 2, clip: null })).toBe(2);
         // 原点在工程最前面时不会出现负位置。
-        expect(resolveMidiSourceSeek({ sourceSec: 0, clip: null, draftStartSec: 0 })).toBe(0);
+        const atZero = resolveDraftConsumption(8, 0);
+        expect(resolveMidiSourceSeek({ sourceSec: 0, clip: null, draftConsumption: atZero })).toBe(
+            0,
+        );
     });
 
-    it("非法输入 ⇒ 片段起点（落点永远有答案）", () => {
-        expect(resolveMidiSourceSeek({ sourceSec: Number.NaN, clip: clip({ startSec: 10 }) })).toBe(
-            10,
-        );
+    it("草稿也有窗口：窗口之外没有落点", () => {
+        const draft = resolveDraftConsumption(8, 12);
+        expect(
+            resolveMidiSourceSeek({ sourceSec: 8.5, clip: null, draftConsumption: draft }),
+        ).toBeNull();
+        expect(
+            resolveMidiSourceSeek({ sourceSec: -0.5, clip: null, draftConsumption: draft }),
+        ).toBeNull();
+    });
+
+    it("没有消费描述 ⇒ 没有落点（不再退回「源域即工程域」）", () => {
+        expect(resolveMidiSourceSeek({ sourceSec: 1.13, clip: null })).toBeNull();
+        expect(
+            resolveMidiSourceSeek({ sourceSec: 2, clip: null, draftConsumption: null }),
+        ).toBeNull();
+    });
+});
+
+describe("resolveMidiSourceSeek · 非法输入", () => {
+    it("非有限源秒 ⇒ 没有落点", () => {
+        expect(
+            resolveMidiSourceSeek({ sourceSec: Number.NaN, clip: clip({ startSec: 10 }) }),
+        ).toBeNull();
+        expect(
+            resolveMidiSourceSeek({ sourceSec: Number.POSITIVE_INFINITY, clip: clip({}) }),
+        ).toBeNull();
     });
 });

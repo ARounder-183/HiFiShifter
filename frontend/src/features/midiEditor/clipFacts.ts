@@ -22,6 +22,7 @@
  * 本模块是**纯数据 + 纯函数**：不依赖 React / Redux，因此可以在渲染热路径上调用，
  * 也可以被单测逐条钉住。
  */
+import { MIDI_PITCH_MAX, MIDI_PITCH_MIN } from "./clamps";
 import type { MidiNoteLike } from "../../components/layout/timeline/runtime/midiNoteGeometry";
 
 /**
@@ -244,7 +245,11 @@ export function normalizePitchRange(range: { readonly min: number; readonly max:
     const center = (lo + hi) / 2;
     const half = MIN_PITCH_SPAN_SEMITONES / 2;
     // 夹到 MIDI 的合法值域内；0..127 比任何真实 take 都宽，因此夹取不会截断内容。
-    const min = Math.max(0, Math.min(127 - MIN_PITCH_SPAN_SEMITONES, Math.round(center - half)));
+    // 业务范围（不是物理域）：窗口的**上界**要留出整段跨度，因此下界的上限是 127 − span。
+    const min = Math.max(
+        MIDI_PITCH_MIN,
+        Math.min(MIDI_PITCH_MAX - MIN_PITCH_SPAN_SEMITONES, Math.round(center - half)),
+    );
     return { min, max: min + MIN_PITCH_SPAN_SEMITONES };
 }
 

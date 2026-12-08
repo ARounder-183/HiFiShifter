@@ -19,9 +19,11 @@
 
 import React from "react";
 
-import type { ClipInfo } from "../../../features/session/sessionTypes";
 import type { MidiNote } from "../../../features/midiEditor/types";
-import { projectToSource } from "../../../features/midiEditor/midiEditorModel";
+import {
+    projectToSourceInClip,
+    type ClipConsumption,
+} from "../../../features/timeline/clipConsumption";
 import type { MessageKey } from "../../../i18n/messages";
 import type { GridSize } from "../../../features/session/sessionTypes";
 import type { MidiNoteHandle } from "./midiNoteIdentity";
@@ -123,7 +125,8 @@ export interface MidiEditorMenuArgs {
     ) => void;
     // ── 菜单内容的输入（全是纯数据）──
     readonly selectedNotes: readonly MidiNote[];
-    readonly clip: ClipInfo | null;
+    /** 这条 take 怎么被片段消费（唯一换算器；草稿是草稿自己的窗口）。 */
+    readonly consumption: ClipConsumption;
     readonly playheadSecRef: React.RefObject<number>;
     readonly canWrite: boolean;
     readonly caps: MidiMenuCaps;
@@ -163,8 +166,8 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
         bindingKey,
         canWrite,
         caps,
-        clip,
         clipboardCount,
+        consumption,
         laneReadonlyFor,
         midiGrid,
         midiSnapEnabled,
@@ -281,7 +284,13 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
             common,
             // 【为什么现读 ref】菜单只在打开时渲染一次；播放头由传输层高频更新，
             // 订阅它等于给整块面板加一条 33Hz 重渲染通路（见 playheadSecRef）。
-            playheadInClip: clip != null && projectToSource(clip, playheadSecRef.current) != null,
+            /*
+             * 播放头在不在**播放窗口**里 —— 判据只有一处（`projectToSourceInClip`）。
+             * 旧实现写的是 `clip != null && projectToSource(...) != null`，而后者
+             * 只在零跨度时为 null：于是"在播放头处分割"只要绑定了片段就永远可点，
+             * 点下去在片段之外静默不动。
+             */
+            playheadInClip: projectToSourceInClip(consumption, playheadSecRef.current) != null,
             canWrite,
             caps,
             view: { ghostNotes: showGhosts, showMidiLayer },
@@ -307,7 +316,7 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
     }, [
         canWrite,
         caps,
-        clip,
+        consumption,
         clipboardCount,
         midiGrid,
         midiSnapEnabled,

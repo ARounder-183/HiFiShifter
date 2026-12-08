@@ -255,6 +255,7 @@ export function MidiEditorPanel(_props: Props) {
                 channelTheme={shell.isDark ? "dark" : "light"}
                 snapshotData={shell.snapshot?.data ?? null}
                 itemLengthSec={shell.clip?.lengthSec ?? null}
+                consumption={shell.consumption}
                 primaryTimeUnit={shell.primaryTimeUnit}
                 timeContext={shell.timeContext}
                 shortcutLabels={shell.shortcutLabels}

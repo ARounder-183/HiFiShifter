@@ -13,7 +13,7 @@ import type { ClipInfo, GridSize } from "../../../../features/session/sessionTyp
 import type { MessageKey } from "../../../../i18n/messages";
 import type { MidiDialogsApi } from "../midiDialogs";
 import { paramsApi } from "../../../../services/api/params";
-import { projectToSource } from "../../../../features/midiEditor/midiEditorModel";
+import { projectToSourceInClip } from "../../../../features/timeline/clipConsumption";
 import type { MidiEditorSettings } from "../../../../features/midiEditor/settings";
 import { type MidiLaneSpec } from "../../../../features/midiEditor/lanes";
 import {
@@ -168,6 +168,25 @@ export interface MidiCommandContext {
     readonly t: (key: MessageKey) => string;
 }
 
+/**
+ * 这一次命令是不是从**控制器行菜单**触发的（= 作用域是那一行）。
+ *
+ * # 为什么作用域是一个判据而不是两份命令
+ *
+ * 力度行的"全选 / 删除 / 静音 / ±10"与音符菜单里的同名命令**逐字同义**，只差
+ * "作用于哪几枚"。写成两份的代价是：同一件事两条命令、两个撤销标签、两处要一起改，
+ * 而用户在两个菜单里读到的是同一个词。
+ *
+ * # 为什么读 `laneMenuRef`
+ *
+ * 行菜单的条目在 `onSelect` 里**先执行命令、再关闭菜单**（见 `useMidiEditorMenu`），
+ * 因此命令执行的那一刻 `laneMenuRef.current` 就是"用户右键的那一行"。这条判据
+ * 与菜单自己的 `laneValue` / `laneBend` 同源，不会出现"菜单说在行上、命令说在选区里"。
+ */
+export function isLaneScope(ctx: MidiCommandContext): boolean {
+    return ctx.laneMenuRef.current != null;
+}
+
 /** 未使用的类型在门禁里是"零消费者导出"，这里显式保留给实现文件的签名。 */
 export type { GridSize, MidiEditCommand };
 
@@ -252,12 +271,14 @@ export async function insertNotesAt(ctx: MidiCommandContext, inserted: readonly 
  * 同一个词 —— 右键点在 6 秒处却贴在 0 秒，是这一轮最容易被用户发现的不一致。
  */
 export function pasteAnchorSec(ctx: MidiCommandContext) {
-    const { clip, invokedFromMenuRef, menuPointerRef, playheadSecRef, readViewport } = ctx;
+    const { consumption, invokedFromMenuRef, menuPointerRef, playheadSecRef, readViewport } = ctx;
     if (invokedFromMenuRef.current) return Math.max(0, menuPointerRef.current.sec);
-    if (clip) {
-        const source = projectToSource(clip, playheadSecRef.current);
-        if (source != null) return Math.max(0, source);
-    }
+    /*
+     * 播放头在窗口之外时没有源域落点：退回"视口左缘"而不是某个折回来的位置 ——
+     * 粘贴落在用户正在看的地方，比落在一个凭空算出来的位置更容易理解。
+     */
+    const placement = projectToSourceInClip(consumption, playheadSecRef.current);
+    if (placement) return Math.max(0, placement.sourceSec);
     const view = readViewport();
     return Math.max(0, view.scrollLeftPx / view.pxPerSec);
 }
