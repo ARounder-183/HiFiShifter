@@ -5,6 +5,8 @@
  * 不能；能力关了但按钮还在；新命令只进了右键菜单 —— 这三类缺陷每加一条命令都会
  * 复发一次。这里把"一条命令必须写全六件事"变成机器判据。
  */
+import { readFileSync } from "node:fs";
+
 import { describe, expect, it } from "vitest";
 
 import { enUS } from "../../../i18n/en-US";
@@ -108,6 +110,31 @@ describe("§10.3 门禁 1：覆盖", () => {
         for (const command of MIDI_EDIT_COMMANDS) {
             expect(midiCommandSpec(command)).toBe(MIDI_COMMANDS[command]);
         }
+    });
+});
+
+/*
+ * 门禁 6：**没有"有实现、无人派发"的命令**（I135）。
+ *
+ * 【为什么这条必须存在】`togglePreview` / `previewSettings` 声明了
+ * `surfaces: ["toolbarOverflow"]`，但工具条从来只调 `patchPreview` /
+ * `openDialog("preview")`。注册表里那两条的 `run` 是 **IPC 往返**
+ * （`paramsApi.setMidiPreview(...).then(refreshTake)`），与工具条的乐观写
+ * **语义不同** —— 同一个开关两份实现，其中一份永远不跑。
+ *
+ * 更糟的是"有家"门禁当时是绿的：它只问"有没有表面"，不问"有没有人真的派发它"。
+ */
+describe("门禁 6：没有无人派发的命令", () => {
+    it("注册表里没有 togglePreview / previewSettings", () => {
+        expect(MIDI_EDIT_COMMANDS).not.toContain("togglePreview");
+        expect(MIDI_EDIT_COMMANDS).not.toContain("previewSettings");
+    });
+
+    it("试听开关只有一份实现：工具条的 patchPreview", () => {
+        const toolbar = readFileSync(new URL("./MidiEditorToolbar.tsx", import.meta.url), "utf8");
+        expect(toolbar).toContain("patchPreview(");
+        expect(toolbar).not.toContain('runCommand("togglePreview")');
+        expect(toolbar).not.toContain('runCommand("previewSettings")');
     });
 });
 

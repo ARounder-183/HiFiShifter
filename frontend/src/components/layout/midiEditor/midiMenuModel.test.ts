@@ -265,8 +265,10 @@ describe("情境决定禁用（不写原因）", () => {
 describe("勾选态与视图开关", () => {
     it("空白菜单里没有网格 / 控制器行 / 试听（它们是工具条上的常驻开关）", () => {
         const menu = buildEmptyMenu(input({ surface: "empty" }));
-        expect(find(menu, "togglePreview")).toBeUndefined();
-        expect(find(menu, "previewSettings")).toBeUndefined();
+        /*
+         * 试听开关不在这里出现：它**没有命令身份**（注册表里那两条是"有实现、无人
+         * 派发"的重复实现，已删除 —— 见 `midiCommandSpecs.test.ts` 的门禁 6）。
+         */
         for (const grid of MIDI_GRID_SIZE_CHOICES)
             expect(find(menu, `grid-${grid}`)).toBeUndefined();
         for (const lane of ["none", "velocity", "expression"]) {
@@ -348,7 +350,6 @@ describe("按表面构建", () => {
         const menu = buildNoteMenu(input());
         expect(find(menu, "toggleFollow")).toBeUndefined();
         expect(find(menu, "grid-1/16")).toBeUndefined();
-        expect(find(menu, "previewSettings")).toBeUndefined();
         expect(find(menu, "role")).toBeUndefined();
     });
 

@@ -40,7 +40,6 @@ import {
     reverseNotes,
 } from "./midiEditorState";
 import { readNoteClipboardNotes } from "../../../features/midiEditor/noteClipboard";
-import { paramsApi } from "../../../services/api/params";
 import type { MidiNote } from "../../../features/midiEditor/types";
 import { pasteNotesRelative } from "../../../features/midiEditor/midiEditorModel";
 import type { MidiMenuCaps } from "./midiMenuModel";
@@ -362,8 +361,6 @@ export type MidiEditCommand =
     | "nudgeOctaveDown"
     | "setGrid"
     | "toggleMidiSnap"
-    | "togglePreview"
-    | "previewSettings"
     | "laneSetVelocity"
     | "laneSetPointValue"
     | "laneVelocityUp"
@@ -1349,25 +1346,16 @@ export const MIDI_COMMANDS = {
         checked: (state) => state.midiSnapEnabled,
         run: (ctx) => patchMidiSettings(ctx, { snapEnabled: !ctx.snapEnabled }),
     },
-    togglePreview: {
-        group: "toolbar",
-        labelKey: "midi_preview_toggle",
-        surfaces: ["toolbarOverflow"],
-        run: (ctx) => {
-            const current = ctx.snapshotRef.current;
-            if (!ctx.clip || !current) return;
-            const { clip, takeId, refreshTake } = ctx;
-            void paramsApi
-                .setMidiPreview(clip.id, takeId || null, !current.data.preview.enabled)
-                .then(() => refreshTake({ silent: true }));
-        },
-    },
-    previewSettings: {
-        group: "toolbar",
-        labelKey: "midi_preview_settings",
-        surfaces: ["toolbarOverflow"],
-        run: (ctx) => ctx.dialogs.open("preview"),
-    },
+    /*
+     * 【这里为什么没有试听开关 / 试听设置】它们曾经各是一条命令，声明
+     * `surfaces: ["toolbarOverflow"]` —— 但工具条从来只调 `patchPreview`
+     * 与 `openDialog("preview")`。注册表里那两条的 `run` 是 **IPC 往返**
+     * （`paramsApi.setMidiPreview(...).then(refreshTake)`），与工具条的乐观写
+     * 语义不同：一个是"先改屏幕再发请求"，一个是"发完请求再重读"。
+     *
+     * 同一个开关两份实现，其中一份永远不跑。删掉的是**注册表里那份**，因为工具条
+     * 那一份才是用户看得见的行为（乐观写 = 按下去立刻变色）。
+     */
 
     // ── 控制器行（右键菜单）────────────────────────────────────
     /*
