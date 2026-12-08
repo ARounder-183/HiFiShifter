@@ -704,6 +704,52 @@ interface MockMidiTakeTempo {
 
 const mockMidiTakeTempo = new Map<string, MockMidiTakeTempo>();
 
+/**
+ * 撤销历史里的**一条记录**（与后端 `HistoryRecordSummary` 同形）。
+ *
+ * 【为什么假后端也要有它】「这一步在撤销列表里叫什么」是**后端**决定的事实
+ * （`history_op_for(patch.step)` → `HistoryOp::key()`）。门禁 G-UNDO-LABEL-NAMED
+ * 要断言"量化这一笔带的是 quantize 种类"：只读前端发出去的 patch 只能证明一半
+ * （前端确实标了 step），另一半（后端把它翻成 `edit_midi_quantize`）在浏览器里
+ * 没有任何观察面。假后端因此照抄同一张映射表 —— 它模拟的是**后端**，不是前端。
+ */
+interface MockHistoryRecord {
+    label: string | null;
+    atMs: number | null;
+}
+
+/**
+ * `MidiEditStep` → `HistoryOp::key()`。
+ *
+ * 与 `backend/src-tauri/src/commands/midi.rs` 的 `history_op_for` 逐项一致。
+ * 【为什么默认是 notes】不带 step 的调用方只有老前端与内核测试，它们改的都是音符。
+ */
+function mockHistoryLabelForStep(step: unknown): string {
+    switch (typeof step === "string" ? step : "") {
+        case "velocity":
+            return "edit_midi_velocity";
+        case "expression":
+            return "edit_midi_expression";
+        case "transform":
+            return "edit_midi_transform";
+        case "quantize":
+            return "edit_midi_quantize";
+        case "pitch_source":
+            return "edit_midi_pitch_source";
+        case "notes":
+        default:
+            return "edit_midi_notes";
+    }
+}
+
+/** 撤销历史（第一条恒为"初始状态"，与真实后端的记录表同构）。 */
+const mockHistoryRecords: MockHistoryRecord[] = [{ label: null, atMs: null }];
+
+/** 记一步（时间戳取当下，供「操作记录」的时间列使用）。 */
+function pushMockHistory(label: string): void {
+    mockHistoryRecords.push({ label, atMs: Date.now() });
+}
+
 /** 归一一份 take 音乐时间（缺省 120 BPM、无变化）。 */
 function mockMidiTempoFrom(input: {
     sourceBpm?: number;
@@ -1135,8 +1181,29 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
             if (update.options !== undefined) {
                 state.options = mockMidiPitchOptionsFrom(update.options);
             }
+            // 音高来源开关在后端是**独立的一步**（`EditMidiPitchSource`），不是音符编辑。
+            pushMockHistory("edit_midi_pitch_source");
             return { ok: true };
         },
+        /**
+         * 撤销 / 重做深度 + 「操作记录」。
+         *
+         * 【为什么假后端要答这一条】`useHistoryStateListener` 在挂载时同步一次，
+         * 「操作记录」面板与撤销按钮的置灰都读它。不实现的话 `Proxy` 兜底返回
+         * `{ ok: true }`，记录表永远是空的 —— 门禁因此没有观察面。
+         */
+        get_history_state: () => ({
+            ok: true,
+            backend: "local",
+            undoDepth: Math.max(0, mockHistoryRecords.length - 1),
+            redoDepth: 0,
+            position: Math.max(0, mockHistoryRecords.length - 1),
+            records: mockHistoryRecords.map((record) => ({
+                label: record.label,
+                atMs: record.atMs,
+                backend: "local",
+            })),
+        }),
         get_midi_take: (...args: unknown[]) => {
             const clipId = String(args[0] ?? "");
             const takeId = args[1] == null ? "" : String(args[1]);
@@ -1149,6 +1216,8 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
             const patch = (args[2] ?? {}) as {
                 expectedHash?: string;
                 ops?: Array<Record<string, unknown>>;
+                /** 前端标注的"这一步是什么"（见 `mockHistoryLabelForStep`）。 */
+                step?: string;
             };
             const notes = mockMidiNotesFor(clipId);
             if (!notes) return { ok: false, error: "clip_not_found" };
@@ -1158,6 +1227,8 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
             }
             for (const op of patch.ops ?? []) applyMockMidiOp(clipId, notes, op);
             sortMockNotes(notes);
+            // 与后端同一件事：这一笔按 patch 自报的 step 记进撤销列表。
+            pushMockHistory(mockHistoryLabelForStep(patch.step));
             const snapshot = mockMidiSnapshot(clipId, takeId);
             return { ok: true, data: snapshot?.data, contentHash: snapshot?.contentHash };
         },
@@ -1918,7 +1989,11 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
  * @param args 位置参数。
  */
 function recordWriteArgs(method: string, args: unknown[]): void {
-    if (!/^(set_|move_|update_|save_)/.test(method) || args.length === 0) return;
+    /*
+     * `edit_midi_take` 也记：它是"一笔写"里唯一携带 `step` 的命令，
+     * 是「撤销列表里这一步叫什么」的第一段证据（第二段是 `get_history_state`）。
+     */
+    if (!/^(set_|move_|update_|save_|edit_)/.test(method) || args.length === 0) return;
     const holder = window as unknown as {
         __mockArgs?: Record<string, unknown>;
         __mockArgsAll?: Record<string, unknown[]>;
@@ -2009,6 +2084,7 @@ export function installMockBackend(): void {
             mockMidiPreview.clear();
             mockMidiTakeTempo.clear();
             mockFileSummaries.clear();
+            mockHistoryRecords.length = 1;
         },
     };
 }
