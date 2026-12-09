@@ -447,10 +447,14 @@ export function pruneMidiClipCaches(liveClipIds: ReadonlySet<string>): void {
     pruneMidiClipFacts(liveClipIds);
     // 键是 `clipId|surface`，所以按条目自带的 clipId 判存活（不能直接拿键去比）。
     for (const [cacheKey, entry] of [...previewCache.entries()]) {
-        if (!liveClipIds.has(entry.clipId)) previewCache.delete(cacheKey);
+        const owner = entry.clipId.split("::take::")[0] ?? entry.clipId;
+        if (!liveClipIds.has(entry.clipId) && !liveClipIds.has(owner)) {
+            previewCache.delete(cacheKey);
+        }
     }
     for (const clipId of [...mutedMaskMemo.keys()]) {
-        if (!liveClipIds.has(clipId)) mutedMaskMemo.delete(clipId);
+        const owner = clipId.split("::take::")[0] ?? clipId;
+        if (!liveClipIds.has(clipId) && !liveClipIds.has(owner)) mutedMaskMemo.delete(clipId);
     }
 }
 

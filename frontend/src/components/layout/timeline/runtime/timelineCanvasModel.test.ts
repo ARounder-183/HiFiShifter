@@ -393,6 +393,102 @@ test("components/layout/timeline/runtime/timelineCanvasModel.test.ts 重叠检�
     }
 });
 
+/*
+ * 展开全部 Take：MIDI Take 与音频 Take 平级，各自占一条 lane。
+ * 音频 lane 由波形面铺波形；MIDI lane 由本模型给出音符预览，且**不能**再在
+ * 整个 body 上重复画一份（否则两条 lane 的音符会叠成重影）。
+ */
+test("★ 展开全部 Take 时 MIDI Take 在各自 lane 内画预览", () => {
+    const clip = {
+        id: "mix",
+        trackId: "track",
+        name: "Mix",
+        startSec: 0,
+        lengthSec: 1,
+        gain: 1,
+        clipPlaybackRate: 1,
+        playbackRate: 1,
+        muted: false,
+        fadeInSec: 0,
+        fadeOutSec: 0,
+        fadeInShape: 0,
+        fadeOutShape: 0,
+        fadeInDir: 0,
+        fadeOutDir: 0,
+        loopEnabled: false,
+        sourceStartSec: 0,
+        sourceEndSec: 1,
+        takes: [
+            {
+                id: "audio",
+                name: "Audio",
+                sourcePath: "/a.wav",
+                sourceStartSec: 0,
+                sourceEndSec: 1,
+                playbackRate: 1,
+                reversed: false,
+                loopEnabled: false,
+            },
+            {
+                id: "midi-a",
+                name: "MIDI A",
+                midiContentKind: "midi_take" as const,
+                midiTakeNoteCount: 1,
+                midiTakeLengthSec: 1,
+                midiTakeNoteData: [{ startSec: 0, endSec: 0.5, note: 60 }],
+                sourceStartSec: 0,
+                sourceEndSec: 1,
+                playbackRate: 1,
+                reversed: false,
+                loopEnabled: false,
+            },
+            {
+                id: "midi-b",
+                name: "MIDI B",
+                midiContentKind: "midi_take" as const,
+                midiTakeNoteCount: 1,
+                midiTakeLengthSec: 1,
+                midiTakeNoteData: [{ startSec: 0.2, endSec: 0.7, note: 64 }],
+                sourceStartSec: 0,
+                sourceEndSec: 1,
+                playbackRate: 1,
+                reversed: false,
+                loopEnabled: false,
+            },
+        ],
+        activeTakeId: "midi-a",
+    };
+    const model = buildSparseClipRenderModel({
+        visibleTracks: [{ id: "track" }],
+        startTrackIndex: 0,
+        visibleTrackClipsById: { track: [clip] },
+        axis: createTimelineAxis({ pxPerSec: 100, viewportWidthPx: 600 }),
+        rowHeight: 96,
+        selectedClipId: null,
+        multiSelectedClipIds: [],
+        renamingClipId: null,
+        showAllTakes: true,
+    });
+    const drawClip = model.drawClips[0]!;
+    expect(drawClip.midiNotePreviewPx).toBeUndefined();
+    expect(drawClip.takeLaneSeparatorOffsetsPx).toEqual([25, 50]);
+    const lanes = drawClip.midiTakePreviewLanes;
+    expect(lanes?.map((lane) => [lane.topPx, lane.inactive])).toEqual([
+        [25, false],
+        [50, true],
+    ]);
+    for (const lane of lanes ?? []) {
+        const preview = lane.notePreview;
+        expect(preview?.mode).toBe("blocks");
+        if (preview?.mode !== "blocks") continue;
+        expect(preview.blocks).toHaveLength(1);
+        expect(preview.blocks[0]!.topPx).toBeGreaterThanOrEqual(0);
+        expect(preview.blocks[0]!.topPx + preview.blocks[0]!.heightPx).toBeLessThanOrEqual(
+            lane.heightPx + 1e-6,
+        );
+    }
+});
+
 test("MIDI Take loop renders one note block per cycle", () => {
     const clip = {
         id: "midi",

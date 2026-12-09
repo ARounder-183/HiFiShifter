@@ -97,7 +97,11 @@ import {
 import { normalizeMidiEditorSettings, type MidiEditorSettings } from "../midiEditor/settings";
 import { clamp, normalizeClipColor } from "./sessionSlice/helpersCore";
 import { applyHostFadeAxesPreviewToClip } from "./fadeAxesPreview";
-import { getClipRateMultiplier, updateActiveTakeFromFlat } from "./sessionSlice/helpersTakes";
+import {
+    captureClipTakeSyncBefore,
+    getClipRateMultiplier,
+    syncTakesForClipEdit,
+} from "./sessionSlice/helpersTakes";
 import { initialState } from "./sessionSlice/initialState";
 import { applyClipSyllableAnalysisReducer } from "./sessionSlice/syllableMetadata";
 import { setAutoScrollModeReducer, toggleAutoScrollReducer } from "./sessionSlice/autoScroll";
@@ -1215,15 +1219,12 @@ const sessionSlice = createSlice({
                 : clamp(clip.playbackRate / getClipRateMultiplier(clip), 0.1, 10);
             clip.clipPlaybackRate = clamp(action.payload.clipPlaybackRate, 0.1, 10);
             clip.playbackRate = clamp(clip.clipPlaybackRate * takeRate, 0.1, 10);
-            // "同步编辑所有 Take"开启时，后端会把全部 take 的速率统一为
-            // 有效速率 ÷ 倍率；乐观阶段同步镜像，否则拖拽期间 inactive lane
-            // 按旧速率渲染、persist+fulfilled 才收敛（视觉瞬态失真）。
-            if (state.syncEditsAcrossTakes && takes.length > 1) {
-                const mirrored = clamp(clip.playbackRate / getClipRateMultiplier(clip), 0.1, 10);
-                for (const take of takes) {
-                    take.playbackRate = mirrored;
-                }
-            }
+            /*
+             * Clip 级倍率是**乘数**：它天然作用于每条 Take（有效速率 = 倍率 ×
+             * Take 速率）。这里不能把各 Take 的自身速率改成同一个值 —— 那会
+             * 抹掉多 Take 之间本来就不同的速率，且后端快照又会还原，拖拽期间
+             * 表现为 inactive 波形反复抽搐。
+             */
             state.playbackRateVersion = (Number(state.playbackRateVersion) || 0) + 1;
         },
         setClipSourceRange(
@@ -1236,6 +1237,7 @@ const sessionSlice = createSlice({
         ) {
             const clip = state.clips.find((entry) => entry.id === action.payload.clipId);
             if (!clip) return;
+            const takeSyncBefore = captureClipTakeSyncBefore(clip);
             /*
              * 【两端同时给出时校验跨度】Slip 是唯一同时写两端的调用点，而它曾经
              * 把一条 115 秒 MIDI Take 的窗口写成 `(99.211, 99.211)` —— 零跨度是
@@ -1275,19 +1277,18 @@ const sessionSlice = createSlice({
                 clip.sourceEndSec = Number.isFinite(value) ? value : clip.sourceEndSec;
             }
 
-            // Slip 的实时预览写在 active-take 投影上；展开全部 Take 时，
-            // 必须同步对应 lane，否则拖拽期间波形不会移动。
-            updateActiveTakeFromFlat(clip);
-            if (state.syncEditsAcrossTakes) {
-                for (const take of clip.takes ?? []) {
-                    if (action.payload.sourceStartSec !== undefined) {
-                        take.sourceStartSec = clip.sourceStartSec;
-                    }
-                    if (action.payload.sourceEndSec !== undefined) {
-                        take.sourceEndSec = clip.sourceEndSec;
-                    }
-                }
-            }
+            // active take 的乐观投影 + 其余 Take 的**相对**源窗口位移。
+            // 绝对复制会让 Slip / trim 把 inactive lane 拽到 active 的窗口上
+            // （用户报告的"波形先闪回再闪回"）。
+            syncTakesForClipEdit(
+                state,
+                clip,
+                {
+                    sourceStartSec: action.payload.sourceStartSec,
+                    sourceEndSec: action.payload.sourceEndSec,
+                },
+                takeSyncBefore,
+            );
         },
         setClipFades(
             state,

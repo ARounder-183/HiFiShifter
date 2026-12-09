@@ -1309,7 +1309,7 @@ export const jaJP = {
     // ツールバートグルボタン
     auto_crossfade: "自動クロスフェード",
     sync_edits_across_takes: "すべてのテイクに編集を同期",
-    options_show_all_takes: "すべてのテイクを表示（余裕がある場合）",
+    options_show_all_takes: "すべてのテイクを表示",
     common_ripple: "リップル編集（オートフォロー）",
     ripple_tooltip_track: "リップル編集：トラック単位",
     ripple_tooltip_all: "リップル編集：全トラック",

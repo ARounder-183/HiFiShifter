@@ -1526,6 +1526,103 @@ fn timeline_with_two_takes() -> (TimelineState, String) {
     (tl, clip_id)
 }
 
+/// “同步编辑所有 Take”必须把源窗口编辑当成**相对位移**：
+/// - 只改 Clip 起点 / 长度 / 拉伸，绝不触碰其他 Take 的窗口；
+/// - Slip 两端同移时，其他 Take 按自己的速率平移同样长的时间；
+/// - trim 单端移动时，按该 Take 自己的方向改对应端点（不写绝对窗口）。
+#[test]
+fn sync_edits_apply_source_edits_as_relative_deltas() {
+    let _sync_guard = SYNC_EDITS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let original = crate::config::sync_edits_across_takes();
+    crate::config::set_sync_edits_across_takes(true);
+
+    let (mut tl, clip_id) = timeline_with_two_takes();
+    {
+        let clip = tl.clips.iter_mut().find(|c| c.id == clip_id).unwrap();
+        clip.loop_enabled = false;
+        clip.length_sec = 2.0;
+        clip.source_start_sec = 10.0;
+        clip.source_end_sec = 12.0;
+        clip.playback_rate = 1.0;
+        clip.clip_playback_rate = 1.0;
+        clip.sync_take_from_flat();
+        let second = &mut clip.takes[1];
+        second.playback_rate = 2.0;
+        second.source_start_sec = 100.0;
+        second.source_end_sec = 104.0;
+        second.reversed = false;
+        second.loop_enabled = false;
+    }
+
+    // ① 只移动 Clip 起点：容器级编辑，其他 Take 的源窗口一字不动。
+    tl.patch_clip_state(
+        &clip_id,
+        ClipStatePatch {
+            start_sec: Some(5.0),
+            ..Default::default()
+        },
+    );
+    {
+        let clip = tl.clips.iter().find(|c| c.id == clip_id).unwrap();
+        assert!((clip.takes[1].source_start_sec - 100.0).abs() < 1e-9);
+        assert!((clip.takes[1].source_end_sec - 104.0).abs() < 1e-9);
+    }
+
+    // ② Slip：active 源窗口整体 +0.5s；第二个 Take 速率 2 ⇒ 源域 +1.0s。
+    tl.patch_clip_state(
+        &clip_id,
+        ClipStatePatch {
+            source_start_sec: Some(10.5),
+            source_end_sec: Some(12.5),
+            ..Default::default()
+        },
+    );
+    {
+        let clip = tl.clips.iter().find(|c| c.id == clip_id).unwrap();
+        assert!((clip.source_start_sec - 10.5).abs() < 1e-9);
+        assert!((clip.source_end_sec - 12.5).abs() < 1e-9);
+        assert!((clip.takes[1].source_start_sec - 101.0).abs() < 1e-9);
+        assert!((clip.takes[1].source_end_sec - 105.0).abs() < 1e-9);
+    }
+
+    // ③ 左缘裁切 +0.5s：active 的 ss 10.5→11.0、se 不变；第二个 Take
+    // 速率 2 ⇒ ss +1.0（se 固定），窗口长度仍由新 Clip 长度×速率决定。
+    tl.patch_clip_state(
+        &clip_id,
+        ClipStatePatch {
+            start_sec: Some(5.5),
+            length_sec: Some(1.5),
+            source_start_sec: Some(11.0),
+            source_end_sec: Some(12.5),
+            ..Default::default()
+        },
+    );
+    {
+        let clip = tl.clips.iter().find(|c| c.id == clip_id).unwrap();
+        assert!((clip.takes[1].source_start_sec - 102.0).abs() < 1e-9);
+        assert!((clip.takes[1].source_end_sec - 105.0).abs() < 1e-9);
+    }
+
+    // ④ 拉伸（长度 + Clip 倍率）：仍然不写其他 Take 的源窗口。
+    tl.patch_clip_state(
+        &clip_id,
+        ClipStatePatch {
+            length_sec: Some(1.0),
+            clip_playback_rate: Some(2.0),
+            ..Default::default()
+        },
+    );
+    {
+        let clip = tl.clips.iter().find(|c| c.id == clip_id).unwrap();
+        assert!((clip.takes[1].source_start_sec - 102.0).abs() < 1e-9);
+        assert!((clip.takes[1].source_end_sec - 105.0).abs() < 1e-9);
+    }
+
+    crate::config::set_sync_edits_across_takes(original);
+}
+
 #[test]
 fn bulk_patch_channel_mode_follows_the_global_sync_setting() {
     // 复用本模块既有的同步设置守卫：该全局的其它用例也持有同一把锁。
@@ -2912,6 +3009,90 @@ fn split_transition_keep_preserves_original_fade_curves() {
     assert_eq!(left.fade_out_dir, 0.6);
     assert_eq!(right.fade_in_shape, 5.1);
     assert_eq!(right.fade_in_dir, -0.4);
+}
+
+/// 活跃 Take 为 MIDI 时，分割过渡（淡化 / 延伸重叠）必须被忽略：
+/// 分割照常发生，但不得在 MIDI 块上写 fade / auto fade / 延长几何。
+#[test]
+fn split_transition_is_ignored_for_midi_active_take() {
+    let note = MidiNoteEvent {
+        start_sec: 0.0,
+        end_sec: 1.0,
+        note: 60.0,
+        velocity: 100,
+        channel: 0,
+        muted: false,
+        release_velocity: 0,
+    };
+    let make_clip = |tl: &mut TimelineState| -> String {
+        let track_id = tl.add_track(Some("MIDI".to_string()), None, None);
+        let clip_id = tl
+            .add_clip(
+                Some(track_id),
+                Some("MIDI".into()),
+                Some(0.0),
+                Some(2.0),
+                None,
+            )
+            .clone();
+        let clip = tl.clips.iter_mut().find(|c| c.id == clip_id).unwrap();
+        clip.loop_enabled = false;
+        clip.set_midi_take(crate::midi_take::MidiTakeData::new_midi_take(
+            vec![note],
+            2.0,
+            "MIDI".into(),
+        ));
+        clip_id
+    };
+
+    // ① 淡化模式：不写 fade。
+    let mut tl = TimelineState::default();
+    let clip_id = make_clip(&mut tl);
+    let fade_options = SplitTransitionOptions {
+        enabled: true,
+        mode: SplitTransitionMode::FadeOnly,
+        duration_unit: SplitTransitionDurationUnit::Seconds,
+        duration_sec: 0.2,
+        duration_percent: 1.0,
+        curve: Some("linear".to_string()),
+        overlap_fades: false,
+    };
+    let right_id = tl
+        .split_clip_with_transition(&clip_id, 1.0, &fade_options)
+        .expect("split should create right clip");
+    {
+        let left = tl.clips.iter().find(|c| c.id == clip_id).unwrap();
+        let right = tl.clips.iter().find(|c| c.id == right_id).unwrap();
+        assert!((left.length_sec - 1.0).abs() < 1e-9);
+        assert!((right.length_sec - 1.0).abs() < 1e-9);
+        assert!((left.fade_out_sec - 0.0).abs() < 1e-9);
+        assert!((right.fade_in_sec - 0.0).abs() < 1e-9);
+    }
+
+    // ② 延伸重叠模式：分割几何保持原样，不产生重叠/auto fade。
+    let mut tl2 = TimelineState::default();
+    let clip_id2 = make_clip(&mut tl2);
+    let overlap_options = SplitTransitionOptions {
+        enabled: true,
+        mode: SplitTransitionMode::ExtendOverlap,
+        duration_unit: SplitTransitionDurationUnit::Seconds,
+        duration_sec: 0.5,
+        duration_percent: 1.0,
+        curve: None,
+        overlap_fades: true,
+    };
+    let right_id2 = tl2
+        .split_clip_with_transition(&clip_id2, 1.0, &overlap_options)
+        .expect("split should create right clip");
+    {
+        let left = tl2.clips.iter().find(|c| c.id == clip_id2).unwrap();
+        let right = tl2.clips.iter().find(|c| c.id == right_id2).unwrap();
+        assert!((left.length_sec - 1.0).abs() < 1e-9);
+        assert!((right.start_sec - 1.0).abs() < 1e-9);
+        assert!((right.length_sec - 1.0).abs() < 1e-9);
+        assert!((left.auto_fade_out_sec - 0.0).abs() < 1e-9);
+        assert!((right.auto_fade_in_sec - 0.0).abs() < 1e-9);
+    }
 }
 
 #[test]

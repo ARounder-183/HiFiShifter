@@ -225,7 +225,7 @@ test("timeline/takeLanes.test.ts scripted checks", async () => {
                 activeTakeId: "midi",
             }),
             true,
-            40,
+            45,
         ),
         "midi-active clip",
     );
@@ -272,6 +272,27 @@ test("timeline/takeLanes.test.ts scripted checks", async () => {
             ["h3", true],
         ],
         "host takes without a source path still get lanes",
+    );
+
+    // MIDI Take 与音频 Take 平级：即使一条音频都没有，lane 布局也必须列出全部
+    // MIDI Take（音符预览由时间轴画布细节层绘制，不经过波形面）。
+    assertEqual(
+        resolveTakeLaneLayouts(
+            clip({
+                takes: [
+                    take({ id: "m1", midiContentKind: "midi_take", midiTakeNoteCount: 1 }),
+                    take({ id: "m2", midiContentKind: "midi_take", midiTakeNoteCount: 1 }),
+                ],
+                activeTakeId: "m1",
+            }),
+            true,
+            40,
+        )?.map((lane) => [lane.takeId, lane.inactive]),
+        [
+            ["m1", false],
+            ["m2", true],
+        ],
+        "MIDI-only clips still get take lanes",
     );
 });
 

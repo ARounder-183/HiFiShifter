@@ -1263,7 +1263,7 @@ export const zhCN = {
     // Toolbar toggle buttons
     auto_crossfade: "自动交叉淡化",
     sync_edits_across_takes: "同步编辑所有 Take",
-    options_show_all_takes: "显示所有 Take (如果空间足够)",
+    options_show_all_takes: "显示所有 Take",
     common_ripple: "波纹编辑（自动跟进）",
     ripple_tooltip_track: "波纹编辑：按轨道",
     ripple_tooltip_all: "波纹编辑：全部轨道",

@@ -56,7 +56,8 @@ export interface MidiPreviewIdentityFields {
      * 但**有**这串镜像音符 —— 按历史语义它就是音高参考。判据必须接住这个形状，
      * 否则老工程上的参考线会整条消失（"身份只有一个判据"不等于"只认新字段"）。
      */
-    readonly midiNoteData?: unknown;
+    readonly midiNoteData?: readonly unknown[] | null;
+    readonly midiTakeNoteData?: readonly unknown[] | null;
     /** 载荷形状（规则对象）或旧布尔；由 `normalizeMidiPitchSource` 归一化。 */
     readonly midiPitchSource?: unknown;
 }

@@ -306,11 +306,18 @@ export function readMidiClipFacts(args: {
  * 一个长会话会留下几百条死条目（LRU 只是"最终"会淘汰，不是"及时"）。
  */
 export function pruneMidiClipFacts(liveClipIds: ReadonlySet<string>): void {
+    /*
+     * 多 Take lane 的预览用 `clipId::take::takeId` 作为缓存键（同一 Clip 的
+     * 每一条 MIDI Take 各有独立事实）；存活判据要回到所属 Clip，否则每次
+     * 时间线快照都会把 lane 的缓存全删掉，滚动时反复重算。
+     */
+    const isLive = (clipId: string): boolean =>
+        liveClipIds.has(clipId) || liveClipIds.has(clipId.split("::take::")[0] ?? clipId);
     for (const clipId of [...factsStore.keys()]) {
-        if (!liveClipIds.has(clipId)) factsStore.delete(clipId);
+        if (!isLive(clipId)) factsStore.delete(clipId);
     }
     for (const clipId of [...frozenPitchRanges.keys()]) {
-        if (!liveClipIds.has(clipId)) frozenPitchRanges.delete(clipId);
+        if (!isLive(clipId)) frozenPitchRanges.delete(clipId);
     }
 }
 

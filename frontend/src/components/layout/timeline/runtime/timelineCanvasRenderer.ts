@@ -340,6 +340,15 @@ export function drawTimelineCanvas(
             midiPreviewEnabled?: boolean;
             /** 音符预览（块或密度带）；与参数编辑器同一份几何。 */
             midiNotePreviewPx?: import("../../../../features/midiEditor/midiNotePreview").MidiNotePreview;
+            /** 展开全部 Take 时，每条 MIDI Take 在 lane 内的预览。 */
+            midiTakePreviewLanes?: Array<{
+                topPx: number;
+                heightPx: number;
+                inactive: boolean;
+                notePreview?: import("../../../../features/midiEditor/midiNotePreview").MidiNotePreview;
+                pitchCurvePx?: Array<{ x: number; y: number }>;
+                pitchStroke?: string;
+            }>;
             /**
              * 头部事实读数（音域 · 音符数，F-5）。
              *
@@ -1415,6 +1424,8 @@ export function drawTimelineCanvas(
     const midiNotePreviews: Array<{
         preview: import("../../../../features/midiEditor/midiNotePreview").MidiNotePreview;
         muted: boolean;
+        /** 多 Take lane 的非活跃档（整块 body 预览恒为 false）。 */
+        inactive: boolean;
         clip: { left: number; top: number; width: number; height: number };
     }> = [];
     /** 回绕标记：颜色 + 位置（相对 clip 左缘）+ 所属 clip 的 body 矩形。 */
@@ -1473,39 +1484,80 @@ export function drawTimelineCanvas(
         }
         // MIDI 音高折线：点坐标相对 clip 左缘 / body 顶部，绘制时加回原点。
         // 与静音覆盖一样，**逐条**记录裁剪矩形（一次全局裁剪只能覆盖一个 clip）。
-        if (clip.midiPitchCurvePx !== undefined && clip.midiPitchCurvePx.length >= 2) {
+        const pushPitchCurve = (
+            points: Array<{ x: number; y: number }> | undefined,
+            color: string | undefined,
+            top: number,
+            height: number,
+            inactive: boolean,
+        ): void => {
+            if (points === undefined || points.length < 2) return;
+            const baseAlpha = clip.muted ? 0.4 : 0.85;
             midiPitchCurves.push({
-                points: clip.midiPitchCurvePx,
-                color: clip.midiPitchStroke ?? "rgba(34, 211, 238, 0.78)",
+                points,
+                color: color ?? "rgba(34, 211, 238, 0.78)",
                 // 与搬迁前 MidiPitchTrackCanvas 同一透明度语义：静音整体压暗。
-                alpha: clip.muted ? 0.4 : 0.85,
+                alpha: inactive ? baseAlpha * MIDI_PREVIEW_ALPHA.takeLaneInactive : baseAlpha,
                 clip: {
                     left: item.left,
-                    top: item.bodyTop,
+                    top,
                     width: item.width,
-                    height: item.bodyHeight,
+                    height,
                 },
             });
+        };
+        pushPitchCurve(
+            clip.midiPitchCurvePx,
+            clip.midiPitchStroke,
+            item.bodyTop,
+            item.bodyHeight,
+            false,
+        );
+        for (const lane of clip.midiTakePreviewLanes ?? []) {
+            pushPitchCurve(
+                lane.pitchCurvePx,
+                lane.pitchStroke,
+                item.bodyTop + lane.topPx,
+                lane.heightPx,
+                lane.inactive,
+            );
         }
-        if (clip.midiNotePreviewPx !== undefined) {
+        const pushNotePreview = (
+            preview:
+                | import("../../../../features/midiEditor/midiNotePreview").MidiNotePreview
+                | undefined,
+            top: number,
+            height: number,
+            inactive: boolean,
+        ): void => {
+            if (preview === undefined) return;
             const empty =
-                clip.midiNotePreviewPx.mode === "blocks"
-                    ? clip.midiNotePreviewPx.blocks.length === 0
-                    : clip.midiNotePreviewPx.mode === "grid"
-                      ? clip.midiNotePreviewPx.runs.length === 0
-                      : clip.midiNotePreviewPx.columns.length === 0;
-            if (!empty) {
-                midiNotePreviews.push({
-                    preview: clip.midiNotePreviewPx,
-                    muted: clip.muted,
-                    clip: {
-                        left: item.left,
-                        top: item.bodyTop,
-                        width: item.width,
-                        height: item.bodyHeight,
-                    },
-                });
-            }
+                preview.mode === "blocks"
+                    ? preview.blocks.length === 0
+                    : preview.mode === "grid"
+                      ? preview.runs.length === 0
+                      : preview.columns.length === 0;
+            if (empty) return;
+            midiNotePreviews.push({
+                preview,
+                muted: clip.muted,
+                inactive,
+                clip: {
+                    left: item.left,
+                    top,
+                    width: item.width,
+                    height,
+                },
+            });
+        };
+        pushNotePreview(clip.midiNotePreviewPx, item.bodyTop, item.bodyHeight, false);
+        for (const lane of clip.midiTakePreviewLanes ?? []) {
+            pushNotePreview(
+                lane.notePreview,
+                item.bodyTop + lane.topPx,
+                lane.heightPx,
+                lane.inactive,
+            );
         }
         if (clip.midiLoopMarkerOffsetsPx !== undefined) {
             midiLoopMarkers.push({
@@ -1599,7 +1651,9 @@ export function drawTimelineCanvas(
             ctx.beginPath();
             ctx.rect(entry.clip.left, entry.clip.top, entry.clip.width, entry.clip.height);
             ctx.clip();
-            ctx.globalAlpha = entry.muted ? alpha.muted : alpha.timeline;
+            // 非活跃 lane 与波形面的 inactive take 同一意图：退到背景里。
+            const laneDim = entry.inactive ? alpha.takeLaneInactive : 1;
+            ctx.globalAlpha = (entry.muted ? alpha.muted : alpha.timeline) * laneDim;
             if (entry.preview.mode === "grid") {
                 /*
                  * 占用栅格：每一行是音高，每一段 run 是该行连续被占用的列。
@@ -1609,11 +1663,12 @@ export function drawTimelineCanvas(
                     const paint = midiChannelPaint(run.channel, theme, "preview");
                     const span = deviceSpan(entry.clip.left + run.leftPx, run.widthPx, midiDpr);
                     const vertical = deviceSpan(entry.clip.top + run.topPx, run.heightPx, midiDpr);
-                    ctx.globalAlpha = entry.muted
-                        ? alpha.muted
-                        : run.muted
-                          ? alpha.muted
-                          : alpha.timeline * alpha.run;
+                    ctx.globalAlpha =
+                        (entry.muted
+                            ? alpha.muted
+                            : run.muted
+                              ? alpha.muted
+                              : alpha.timeline * alpha.run) * laneDim;
                     ctx.fillStyle = run.muted ? mutedFill : paint.fill;
                     ctx.fillRect(span.left, vertical.left, span.width, vertical.width);
                 }
@@ -1637,19 +1692,21 @@ export function drawTimelineCanvas(
                         column.heightPx,
                         midiDpr,
                     );
-                    ctx.globalAlpha = entry.muted
-                        ? alpha.muted
-                        : column.muted
-                          ? alpha.muted
-                          : alpha.timeline * alpha.profileBand;
+                    ctx.globalAlpha =
+                        (entry.muted
+                            ? alpha.muted
+                            : column.muted
+                              ? alpha.muted
+                              : alpha.timeline * alpha.profileBand) * laneDim;
                     ctx.fillStyle = column.muted ? mutedFill : paint.fill;
                     ctx.fillRect(span.left, band.left, span.width, band.width);
                     const center = deviceSpan(entry.clip.top + column.centerPx, 1, midiDpr);
-                    ctx.globalAlpha = entry.muted
-                        ? alpha.muted
-                        : column.muted
-                          ? alpha.muted
-                          : alpha.timeline * alpha.profileLine;
+                    ctx.globalAlpha =
+                        (entry.muted
+                            ? alpha.muted
+                            : column.muted
+                              ? alpha.muted
+                              : alpha.timeline * alpha.profileLine) * laneDim;
                     ctx.fillStyle = column.muted ? mutedFill : paint.fill;
                     ctx.fillRect(span.left, center.left, span.width, center.width);
                 }
@@ -1672,11 +1729,9 @@ export function drawTimelineCanvas(
              */
             for (const note of entry.preview.blocks) {
                 const paint = midiChannelPaint(note.channel, theme, "preview");
-                ctx.globalAlpha = entry.muted
-                    ? alpha.muted
-                    : note.muted
-                      ? alpha.muted
-                      : alpha.timeline;
+                ctx.globalAlpha =
+                    (entry.muted ? alpha.muted : note.muted ? alpha.muted : alpha.timeline) *
+                    laneDim;
                 ctx.fillStyle = note.muted ? mutedFill : paint.fill;
                 const span = deviceSpan(entry.clip.left + note.leftPx, note.widthPx, midiDpr);
                 const vertical = deviceSpan(entry.clip.top + note.topPx, note.heightPx, midiDpr);

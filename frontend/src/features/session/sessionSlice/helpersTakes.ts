@@ -247,28 +247,152 @@ export function updateActiveTakeFromFlat(clip: ClipInfo): void {
 }
 
 /**
- * 与后端 `patch_clip_state` 的“同步编辑所有 Take”语义对齐：开启该设置时，
- * 内容级乐观编辑（增益/源窗口/速率/倒放/Loop/声道模式）需要镜像到全部 Take，
- * 否则多 Take 展示下 inactive lane 的拖拽预览与后端口径短暂分叉
- * （fulfilled 快照才会收敛）。`playbackRate` 平铺值是组合有效速率，
- * 写入各 Take 前按倍率反推 —— 与后端 from_clip 口径一致。
+ * “同步编辑所有 Take”的**编辑描述**。
  *
+ * 【为什么必须显式列出改了哪些字段】旧实现只要收到任何 patch，就把 flat 上的
+ * 源窗口 / 速率**绝对值**复制给全部 Take。于是拖动 Clip 起点、拉伸长度这些
+ * 根本不涉及源内容的编辑，也会把 inactive Take 的窗口重置成 active 的窗口 ——
+ * 用户看到的是"非活跃波形先闪回、再被后端快照拉回"的抽搐。
+ *
+ * 只有这里列出的字段才参与同步；未出现的字段保持每条 Take 自己的值。
  */
-export function updateTakesFromFlatWithSync(state: SessionState, clip: ClipInfo): void {
+export interface ClipTakeSyncPatch {
+    /** Take 级增益（状态里的 `clip.gain`）。 */
+    readonly takeGain?: number;
+    /** 组合有效速率（会按 Clip 倍率反推 Take 自身速率）。 */
+    readonly playbackRate?: number;
+    readonly reversed?: boolean;
+    readonly loopEnabled?: boolean;
+    readonly channelMode?: number;
+    readonly sourceStartSec?: number;
+    readonly sourceEndSec?: number;
+}
+
+/** 编辑前的 Clip 投影快照（用于把绝对写入换算成相对位移）。 */
+export interface ClipTakeSyncBefore {
+    readonly sourceStartSec: number;
+    readonly sourceEndSec: number;
+    readonly activeTakeRate: number;
+}
+
+function sanitizeSyncRate(rate: number | undefined): number {
+    return Number.isFinite(rate) && (rate as number) > 1e-6 ? (rate as number) : 1;
+}
+
+/** 在写入 payload 之前拍下 Clip 投影与 active Take 速率。 */
+export function captureClipTakeSyncBefore(clip: ClipInfo): ClipTakeSyncBefore {
+    const takes = clip.takes ?? [];
+    const active = takes.find((take) => take.id === clip.activeTakeId) ?? takes[0];
+    return {
+        sourceStartSec: Number(clip.sourceStartSec) || 0,
+        sourceEndSec: Number(clip.sourceEndSec) || 0,
+        activeTakeRate: active?.playbackRate ?? clip.playbackRate,
+    };
+}
+
+/**
+ * 把一次 Clip 编辑同步到同一 Clip 的其他 Take —— **相对**语义。
+ *
+ * 规则：
+ * - 容器级字段（起点 / 长度 / fade / snapOffset…）永远不触碰 Take；
+ * - 增益 / 速率 / 方向 / Loop / 声道是内容级字段，显式出现时同步；
+ * - 源窗口：把 active Take 的"旧 → 新"位移换算成源域位移，按**每条 Take 自己
+ *   的速率**缩放后平移它自己的窗口。Slip（两端同移）平移两端；trim（单端移动）
+ *   按该 Take 的方向改对应端点，Loop 的右缘裁切不动锚点。
+ *
+ * 这样"相对位置"在所有 Take 上保持，而绝对窗口各自独立。
+ */
+export function syncTakesForClipEdit(
+    state: SessionState,
+    clip: ClipInfo,
+    patch: ClipTakeSyncPatch,
+    before: ClipTakeSyncBefore,
+): void {
     updateActiveTakeFromFlat(clip);
     if (!state.syncEditsAcrossTakes) return;
     const takes = clip.takes ?? [];
     if (takes.length <= 1) return;
-    const rateMultiplier = getClipRateMultiplier(clip);
+    const activeId = clip.activeTakeId ?? takes[0]?.id;
+    if (activeId === undefined) return;
+
+    const clipRate = getClipRateMultiplier(clip);
+    const sourceEdited = patch.sourceStartSec !== undefined || patch.sourceEndSec !== undefined;
+    const deltaStart =
+        patch.sourceStartSec !== undefined
+            ? Number(clip.sourceStartSec) - before.sourceStartSec
+            : 0;
+    const deltaEnd =
+        patch.sourceEndSec !== undefined ? Number(clip.sourceEndSec) - before.sourceEndSec : 0;
+    const hasStart = Math.abs(deltaStart) > 1e-9;
+    const hasEnd = Math.abs(deltaEnd) > 1e-9;
+    const slip = hasStart && hasEnd;
+    // trim 的单端位移 → 被拖的是哪条时间轴边缘（倒放下源字段镜像）。
+    let trimEdge: "left" | "right" | null = null;
+    if (sourceEdited && !slip) {
+        if (hasStart) trimEdge = clip.reversed ? "right" : "left";
+        else if (hasEnd) trimEdge = clip.reversed ? "left" : "right";
+    }
+    const activeRate = sanitizeSyncRate(before.activeTakeRate);
+
     for (const take of takes) {
-        take.gain = clampTakeGain(clip.gain);
-        take.sourceStartSec = clip.sourceStartSec;
-        take.sourceEndSec = clip.sourceEndSec;
-        take.playbackRate = clamp(clip.playbackRate / rateMultiplier, 0.1, 10);
-        take.reversed = clip.reversed;
-        take.channelMode = clip.channelMode;
-        take.sourceChannels = clip.sourceChannels;
-        take.loopEnabled = clip.loopEnabled;
+        if (take.id === activeId) continue;
+        const takeRateBefore = sanitizeSyncRate(take.playbackRate);
+        const takeLoopBefore = take.loopEnabled;
+        const takeReversedBefore = take.reversed;
+        const ratio = takeRateBefore / activeRate;
+
+        if (patch.takeGain !== undefined) {
+            take.gain = clampTakeGain(patch.takeGain);
+        }
+        if (patch.playbackRate !== undefined) {
+            // 请求的是组合有效速率；按 Clip 倍率反推 Take 自身速率。
+            take.playbackRate = clamp(patch.playbackRate / clipRate, 0.1, 10);
+        }
+        if (sourceEdited && (hasStart || hasEnd)) {
+            if (slip) {
+                take.sourceStartSec += deltaStart * ratio;
+                take.sourceEndSec += deltaEnd * ratio;
+            } else if (trimEdge !== null && !(takeLoopBefore && trimEdge === "right")) {
+                const delta =
+                    (hasStart ? deltaStart : deltaEnd) *
+                    ratio *
+                    (takeReversedBefore === clip.reversed ? 1 : -1);
+                if (trimEdge === "left") {
+                    if (takeReversedBefore) take.sourceEndSec += delta;
+                    else take.sourceStartSec += delta;
+                } else if (takeReversedBefore) {
+                    take.sourceStartSec += delta;
+                } else {
+                    take.sourceEndSec += delta;
+                }
+            }
+            if (takeLoopBefore) {
+                const mediaDuration = resolveLoopMediaDurationSec({
+                    durationFrames: take.durationFrames,
+                    sourceSampleRate: take.sourceSampleRate,
+                    durationSec: take.durationSec,
+                });
+                if (mediaDuration > 1e-9) {
+                    take.sourceStartSec =
+                        ((take.sourceStartSec % mediaDuration) + mediaDuration) % mediaDuration;
+                    take.sourceEndSec =
+                        ((take.sourceEndSec % mediaDuration) + mediaDuration) % mediaDuration;
+                }
+            }
+        }
+        if (patch.reversed !== undefined && takeReversedBefore !== patch.reversed) {
+            // 未显式给窗口时，按该 Take 自己的窗口/速率换算方向，保持内容不跳。
+            if (!sourceEdited) {
+                flipTakeSourceWindowForDirection(take, clip.lengthSec, clipRate);
+            }
+            take.reversed = patch.reversed;
+        }
+        if (patch.loopEnabled !== undefined) {
+            take.loopEnabled = patch.loopEnabled;
+        }
+        if (patch.channelMode !== undefined) {
+            take.channelMode = normalizeChannelMode(patch.channelMode);
+        }
     }
 }
 

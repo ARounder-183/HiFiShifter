@@ -4,6 +4,7 @@ import type { ClipInfo, ClipFormantMorph, TrackInfo } from "../sessionTypes";
 import { resolveLoopMediaDurationSec } from "../../../utils/loopRender";
 import { clampGain, clampTakeGain } from "../../../utils/gainDb";
 import { normalizeChannelMode } from "../../../utils/channelMode";
+import { isMidiContentClip } from "../../../utils/clipContentKind";
 import { markProjectDirty } from "../sessionDirtyState";
 import { resolveRootTrackId } from "../trackUtils";
 import type { ClipColor, SessionState } from "./types";
@@ -11,9 +12,10 @@ import { MAX_TRACK_VOLUME } from "./settings";
 import { applyTimelineState } from "./helpersTimeline";
 import { applyHostFadeAxesPreviewToClip } from "../fadeAxesPreview";
 import {
+    captureClipTakeSyncBefore,
     getClipRateMultiplier,
     flipSourceWindowForDirection,
-    updateTakesFromFlatWithSync,
+    syncTakesForClipEdit,
 } from "./helpersTakes";
 export function clamp(value: number, minValue: number, maxValue: number): number {
     return Math.min(maxValue, Math.max(minValue, value));
@@ -91,8 +93,10 @@ export function applyAutoCrossfadeInReducer(state: SessionState, movedIds: strin
     const trackClipsMap: Record<string, ClipInfo[]> = {};
     const clipMap: Record<string, ClipInfo> = {};
 
-    // 一次性建立轨道分组和全局 ID 索引，时间复杂度 O(N)
+    // 一次性建立轨道分组和全局 ID 索引，时间复杂度 O(N)。
+    // MIDI Clip 不参与自动交叉淡化：它没有 PCM，也不需要 auto fade。
     for (const clip of state.clips) {
+        if (isMidiContentClip(clip)) continue;
         clipMap[clip.id] = clip;
         if (!trackClipsMap[clip.trackId]) trackClipsMap[clip.trackId] = [];
         trackClipsMap[clip.trackId].push(clip);
@@ -387,6 +391,7 @@ export function applyOptimisticClipState(
 ) {
     const clip = state.clips.find((entry) => entry.id === payload.clipId);
     if (!clip) return;
+    const takeSyncBefore = captureClipTakeSyncBefore(clip);
     if (payload.name !== undefined) {
         clip.name = String(payload.name || clip.name);
     }
@@ -506,7 +511,7 @@ export function applyOptimisticClipState(
     if (payload.formantMorph !== undefined) {
         clip.formantMorph = payload.formantMorph ? { ...payload.formantMorph } : undefined;
     }
-    updateTakesFromFlatWithSync(state, clip);
+    syncTakesForClipEdit(state, clip, payload, takeSyncBefore);
 
     const clipEnd = clip.startSec + clip.lengthSec;
     if (clipEnd > state.projectSec) {
@@ -551,6 +556,7 @@ export function applyOptimisticBulkClipState(
     for (const update of updates) {
         const clip = clipsById.get(update.clipId);
         if (!clip) continue;
+        const takeSyncBefore = captureClipTakeSyncBefore(clip);
         if (update.itemGain !== undefined) {
             clip.clip_gain = clampGain(Number(update.itemGain));
         }
@@ -661,6 +667,6 @@ export function applyOptimisticBulkClipState(
         if (update.channelMode !== undefined) {
             clip.channelMode = normalizeChannelMode(update.channelMode);
         }
-        updateTakesFromFlatWithSync(state, clip);
+        syncTakesForClipEdit(state, clip, update, takeSyncBefore);
     }
 }

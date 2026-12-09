@@ -20,6 +20,13 @@ export const MIDI_PREVIEW_ALPHA = {
     paramNeighbour: 0.14,
     /** 静音音符：任何表面都压到这一档。 */
     muted: 0.28,
+    /**
+     * 展开多 Take 时的非活跃 lane（在表面基准上再乘）。
+     *
+     * 与波形面的 inactive take 压暗同一意图：并列的 lane 里，只有 active Take
+     * 是"正在响的内容"，其余是上下文。数值取"仍读得清、但明显退后"的中档。
+     */
+    takeLaneInactive: 0.55,
     /** 占用栅格的一段 run（在表面基准上再乘）。 */
     run: 0.72,
     /** 极窄轮廓的带宽。 */

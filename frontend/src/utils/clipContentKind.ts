@@ -16,6 +16,12 @@ export interface ClipContentFields {
     midiContentKind?: "midi_take" | "pitch_reference" | string | null;
     midiNoteCount?: number | null;
     midiTakeNoteCount?: number | null;
+    /**
+     * 音符数组本身也作为兜底判据：lite / 旧载荷有时只有数组、没有计数。
+     * 只看计数会让这类 MIDI 块被当成音频（lane / 交叉淡化 / 命中全错）。
+     */
+    midiNoteData?: readonly unknown[] | null;
+    midiTakeNoteData?: readonly unknown[] | null;
     /** 音高来源的**派生规则**（与内容种类正交）。`null` / 缺省 = 不是来源。 */
     midiPitchSource?: unknown;
 }
@@ -29,7 +35,9 @@ export function resolveClipContentKind(
     // 旧载荷没有 role：有 midi_take 音符计数即新 MIDI Take；否则旧
     // midi_note_data 镜像按历史语义就是音高参考。
     if (clip.midiTakeNoteCount != null) return "midi_take";
+    if ((clip.midiTakeNoteData?.length ?? 0) > 0) return "midi_take";
     if (clip.midiNoteCount != null) return "pitch_reference";
+    if ((clip.midiNoteData?.length ?? 0) > 0) return "pitch_reference";
     return "audio";
 }
 

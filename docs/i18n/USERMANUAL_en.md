@@ -100,7 +100,7 @@ The `View` menu contains options related to the interface display:
 
 - `Window` / `Layout`: manage the visibility of the dock panels and the layout presets, import/export, reset, etc.
 - `Tempo Map`: Show or hide the Tempo Map row (enabled by default; the row is not shown when the project has no Tempo Map data).
-- `Show all takes (when room)`: Toggle the expanded display of multi-take clips.
+- `Show all takes`: Toggle the expanded display of multi-take clips.
 - `Clipboard Preview`: Toggle the parameter editor clipboard preview.
 - `Popup Param Values`: Toggle the parameter value popup.
 - `Time Display`: Lets you choose the primary/secondary time units of the timeline ruler and open `Timeline Display Settings...`.
@@ -186,7 +186,7 @@ An audio clip can contain multiple Takes (similar to Reaper's Takes), for compar
 
 - Adding / managing Takes: right-click a clip and use the `Take` submenu for `Add Take from Media...`, `Duplicate Current Take`, `Rename Take`, `Delete Take`, etc.; when a clip contains multiple Takes, you can also click an entry in the submenu to switch the active Take, or use `Switch to Next Take` / `Switch to Previous Take` (shortcuts `T` / `Shift + T`, which cycle). `Explode Takes into Clips` splits each Take of the clip into separate clips on the timeline. `Replace` also lives in this submenu and swaps the current Take's audio source with a new media file. Each Take row also has its own `Reverse` and `Channel Mode` mini buttons on the right, which act on that single Take.
 - Packing Takes across tracks: after selecting multiple clips on different tracks, the context menu's `Pack Clips into Takes` merges them into multiple Takes under a single clip.
-- `View -> Show all takes (when room)`: when enabled, multi-take clips are laid out showing all Takes when the track is tall enough; otherwise only the active Take is shown.
+- `View -> Show all takes`: when enabled, multi-take clips are laid out showing all Takes when the track is tall enough; otherwise only the active Take is shown.
 - `Options -> Sync Edits Across Takes`: when enabled, edits to any Take (gain, trim, rate, reverse, loop, etc.) are also applied to all other Takes of the same clip.
 
 On the left side of the track view is the track header area, where you can add or delete tracks, adjust track parameters, etc. Right-click a track to clone it; right-click empty track space to paste clips from the clipboard.

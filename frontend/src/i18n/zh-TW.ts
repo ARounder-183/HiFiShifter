@@ -1265,7 +1265,7 @@ export const zhTW = {
     // 工具列切換按鈕
     auto_crossfade: "自動交叉淡化",
     sync_edits_across_takes: "同步編輯所有 Take",
-    options_show_all_takes: "顯示所有 Take (如果空間足夠)",
+    options_show_all_takes: "顯示所有 Take",
     common_ripple: "波紋編輯（自動跟進）",
     ripple_tooltip_track: "波紋編輯：按軌道",
     ripple_tooltip_all: "波紋編輯：全部軌道",

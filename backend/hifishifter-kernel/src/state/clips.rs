@@ -724,6 +724,19 @@ impl TimelineState {
         let content_sync_patch = patch.clone();
         let mut end_sec: Option<f64> = None;
         if let Some(c) = self.clips.iter_mut().find(|c| c.id == clip_id) {
+            /*
+             * “同步编辑所有 Take”的源窗口是**相对**语义：需要知道编辑前的
+             * flat 投影与 active Take 速率，才能把 patch 的绝对写入换算成
+             * 其他 Take 的位移。
+             */
+            let before_source_start_sec = c.source_start_sec;
+            let before_source_end_sec = c.source_end_sec;
+            let before_active_take_rate = c
+                .takes
+                .get(c.active_take_index().min(c.takes.len().saturating_sub(1)))
+                .map(|take| take.playback_rate)
+                .filter(|rate| rate.is_finite() && *rate > 1e-6)
+                .unwrap_or(1.0);
             if let Some(v) = patch.name {
                 c.name = v;
             }
@@ -876,14 +889,18 @@ impl TimelineState {
             // active take 的权威），再在下方按"同步所有 Take"决定是否扩散。
             if let Some(v) = patch.channel_mode {
                 c.channel_mode = crate::channel_mode::TakeChannelMode::normalize_raw(v);
-            } // “同步编辑所有 Take”：内容级编辑（源偏移/速率/倒放/Loop/增益/
-              // 声道模式）同步到该 Clip 的全部 Take；容器级属性（位置/长度/
-              // fade/颜色等）保持 Clip 级语义，不参与同步。
+            }
+            // “同步编辑所有 Take”：内容级编辑（源偏移/速率/倒放/Loop/增益/
+            // 声道模式）同步到该 Clip 的全部 Take；容器级属性（位置/长度/
+            // fade/颜色等）保持 Clip 级语义，不参与同步。
+            //
+            // 【源窗口必须按相对位移同步】patch 里的 source_start/end 是
+            // active Take 的**绝对**窗口。直接把同一个数写进其他 Take，会
+            // 把每条 Take 各自的素材位置与窗口长度一起抹掉 —— 用户拖一下
+            // Clip 起点/长度，inactive 波形就先跳到 active 的窗口、再被后端
+            // 快照拉回。这里只取 active 的“旧 → 新”位移，按每条 Take 自己的
+            // 速率缩放后平移它自己的窗口。
             if crate::config::sync_edits_across_takes() {
-                // playback_rate 请求的是“组合有效速率”（clip 倍率 × take 速率），
-                // 写入各 Take 自身速率前必须按当前倍率反推 —— 否则 inactive take
-                // 在切换后有效速率会被放大 clip_rate 倍（与 from_clip 对 active
-                // take 的口径不一致）。
                 let clip_rate_for_sync =
                     if c.clip_playback_rate.is_finite() && c.clip_playback_rate > 1e-6 {
                         c.clip_playback_rate
@@ -891,34 +908,100 @@ impl TimelineState {
                         1.0
                     };
                 let clip_len_for_sync = c.length_sec;
-                for take in &mut c.takes {
+                let active_reversed = c.reversed;
+                let active_idx = if c.takes.is_empty() {
+                    None
+                } else {
+                    Some(c.active_take_index().min(c.takes.len() - 1))
+                };
+                let source_edited = content_sync_patch.source_start_sec.is_some()
+                    || content_sync_patch.source_end_sec.is_some();
+                let delta_start = c.source_start_sec - before_source_start_sec;
+                let delta_end = c.source_end_sec - before_source_end_sec;
+                let has_start = delta_start.abs() > 1e-9;
+                let has_end = delta_end.abs() > 1e-9;
+                let slip = has_start && has_end;
+                /*
+                 * trim 的单端位移 → 被拖的是哪条时间轴边缘。
+                 * true = 左缘；false = 右缘；None = 无位移 / 无源窗口编辑。
+                 * 倒放下源字段与时间轴边缘镜像（与前端
+                 * `resolveTrimSourceWindow` 同一映射）。
+                 */
+                let trim_edge_left = if source_edited && !slip {
+                    if has_start {
+                        Some(!active_reversed)
+                    } else if has_end {
+                        Some(active_reversed)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                for (idx, take) in c.takes.iter_mut().enumerate() {
+                    // active Take 由下面的 `sync_take_from_flat` 写入权威值；
+                    // 这里再翻一次方向会把它的窗口翻两遍。
+                    if Some(idx) == active_idx {
+                        continue;
+                    }
+                    let take_reversed_before = take.reversed;
+                    let take_loop_before = take.loop_enabled;
+                    let take_rate_before =
+                        if take.playback_rate.is_finite() && take.playback_rate > 1e-6 {
+                            take.playback_rate
+                        } else {
+                            1.0
+                        };
                     if let Some(v) = content_sync_patch.take_gain {
                         take.gain = crate::gain::clamp_take_gain(v);
-                    }
-                    if let Some(v) = content_sync_patch.source_start_sec {
-                        if v.is_finite() {
-                            take.source_start_sec = v.clamp(-1_000_000.0, 1_000_000.0);
-                        }
-                    }
-                    if let Some(v) = content_sync_patch.source_end_sec {
-                        // 与 flat 投影同口径：se<0 合法（倒放负窗口/前导静音），
-                        // 不得钳回 0（详情见 patch_clip_state 中 source_end_sec）。
-                        if v.is_finite() {
-                            take.source_end_sec = v.clamp(-1_000_000.0, 1_000_000.0);
-                        }
                     }
                     if let Some(v) = content_sync_patch.playback_rate {
                         take.playback_rate =
                             (v.clamp(0.1, 10.0) / clip_rate_for_sync).clamp(0.1, 10.0);
                     }
+                    if source_edited && (has_start || has_end) {
+                        let ratio = (take_rate_before / before_active_take_rate) as f64;
+                        if slip {
+                            take.source_start_sec += delta_start * ratio;
+                            take.source_end_sec += delta_end * ratio;
+                        } else if let Some(edge_left) = trim_edge_left {
+                            // Loop 的右缘裁切只改长度：相位锚点决定左端内容，
+                            // 动它会把左端一起带走（与前端 trim 数学同源）。
+                            if !(take_loop_before && !edge_left) {
+                                let delta = (if has_start { delta_start } else { delta_end })
+                                    * ratio
+                                    * if take_reversed_before == active_reversed {
+                                        1.0
+                                    } else {
+                                        -1.0
+                                    };
+                                if edge_left {
+                                    if take_reversed_before {
+                                        take.source_end_sec += delta;
+                                    } else {
+                                        take.source_start_sec += delta;
+                                    }
+                                } else if take_reversed_before {
+                                    take.source_start_sec += delta;
+                                } else {
+                                    take.source_end_sec += delta;
+                                }
+                            }
+                        }
+                        if take_loop_before {
+                            if let Some(duration) = clip_take_media_duration_sec(take)
+                                .filter(|duration| duration.is_finite() && *duration > 1e-9)
+                            {
+                                take.source_start_sec = take.source_start_sec.rem_euclid(duration);
+                                take.source_end_sec = take.source_end_sec.rem_euclid(duration);
+                            }
+                        }
+                    }
                     if let Some(v) = content_sync_patch.reversed {
                         // 与 flat 投影同口径：方向翻转时按各 Take **自身**的
                         // 组合消费速率换算源窗口/锚点，保持每个 Take 的消费
                         // 内容不变（不同 Take 速率/窗口各不相同，不能只翻布尔）。
-                        if take.reversed != v
-                            && content_sync_patch.source_start_sec.is_none()
-                            && content_sync_patch.source_end_sec.is_none()
-                        {
+                        if take_reversed_before != v && !source_edited {
                             flip_take_playback_direction(
                                 take,
                                 clip_len_for_sync,
@@ -1498,7 +1581,26 @@ impl TimelineState {
                 (left_len + right_len) * opts.duration_percent / 100.0
             }
         };
-        if opts.enabled && effective_duration_sec.is_finite() && effective_duration_sec > 0.0 {
+        /*
+         * 分割过渡只服务于音频。活跃 Take 是 MIDI（MIDI Take / 旧音高参考）时，
+         * 淡入淡出与延伸重叠都没有可处理的声音内容 —— 强行写入只会在 MIDI 块上
+         * 留下看不见的 fade / 重叠几何，并让相邻音频块据此错误地产生交叉淡化。
+         * 分割本身照常发生，只是跳过过渡处理。
+         */
+        let midi_involved = [Some(clip_id), Some(right_id.as_str())]
+            .into_iter()
+            .flatten()
+            .any(|id| {
+                self.clips
+                    .iter()
+                    .find(|clip| clip.id == id)
+                    .is_some_and(|clip| clip.midi_content_kind().is_some())
+            });
+        if opts.enabled
+            && !midi_involved
+            && effective_duration_sec.is_finite()
+            && effective_duration_sec > 0.0
+        {
             self.apply_split_transition(clip_id, &right_id, opts, effective_duration_sec);
         }
 

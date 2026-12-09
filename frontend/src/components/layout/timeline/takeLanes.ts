@@ -36,17 +36,22 @@ function isAudioTake(take: ClipTakeInfo): boolean {
     );
 }
 
-/** 计算一个 Clip 的全部波形 lane；空间不足或非多 Take 时返回 null。 */
+/**
+ * 计算一个 Clip 的全部 Take lane；空间不足或非多 Take 时返回 null。
+ *
+ * 【为什么含 MIDI Take】lane 是"这条 Clip 里有哪些 Take"的结构，不是"哪些
+ * Take 有波形"的投影。MIDI Take 与音频 Take 是平级的 —— 过滤掉它会让含 MIDI
+ * 的多 Take Clip 退化成单 Take，用户永远看不到其余 Take。音频 Take 的波形与
+ * MIDI Take 的音符预览各自消费同一份 lane 几何（见本文件底部与
+ * `timelineCanvasModel`）。
+ */
 export function resolveTakeLaneLayouts(
     clip: ClipInfo,
     showAllTakes: boolean,
     bodyHeightPx: number,
 ): TakeLaneLayout[] | null {
     if (!showAllTakes) return null;
-    // 只为音频 take 建 lane（MIDI take 无波形）。判定依据是 take 集合本身
-    // 而非 flat sourcePath —— 混合 MIDI/audio take 的 Clip（active 为 MIDI）
-    // flat 投影无源路径，但其余音频 take 仍应可展开。
-    const takes = (clip.takes ?? []).filter(isAudioTake);
+    const takes = clip.takes ?? [];
     if (takes.length <= 1) return null;
     if (takes.length * MIN_TAKE_LANE_HEIGHT_PX > bodyHeightPx + 1e-6) return null;
 
@@ -123,10 +128,10 @@ function sceneClipProjection(clip: ClipInfo, sourcePath: string): WaveformSceneC
 }
 
 /**
- * 把多 Take Clip 展开为每音频 Take 一个场景 clip：各 lane 携带相对 Clip body
- * 顶部的竖直子区间（laneTopPx/laneHeightPx）与 inactive 压暗标记。开关关闭、
- * 非多音频 Take 或行波形带放不下全部 lane 时返回 null，调用方回退为单
- * active-take 投影渲染。
+ * 把多 Take Clip 展开为每个**音频** Take 一个场景 clip：lane 布局覆盖全部
+ * Take（含 MIDI），场景 clip 只产出有波形源的音频 lane，因此混合 Take 的
+ * Clip 里音频波形仍与 MIDI 音符预览逐 lane 对齐。开关关闭、单 Take 或行波形带
+ * 放不下全部 lane 时返回 null，调用方回退为单 active-take 投影渲染。
  *
  * active take 消费 Clip 上的乐观投影（slip / trim 的实时预览写在 flat
  * sourceStartSec/sourceEndSec 上），inactive take 用 take 自身窗口；播放倍率
@@ -142,7 +147,7 @@ export function expandClipToTakeSceneClips(
     const layouts = resolveTakeLaneLayouts(clip, showAllTakes, bodyHeightPx);
     if (!layouts) return null;
 
-    const takes = (clip.takes ?? []).filter(isAudioTake);
+    const takes = clip.takes ?? [];
     const clipRate =
         Number.isFinite(clip.clipPlaybackRate) && (clip.clipPlaybackRate ?? 0) > 0
             ? Number(clip.clipPlaybackRate)
@@ -151,7 +156,8 @@ export function expandClipToTakeSceneClips(
     const expanded: WaveformSceneClip[] = [];
     for (const [index, take] of takes.entries()) {
         const layout = layouts[index];
-        if (!layout || !take.sourcePath) continue;
+        // MIDI Take 没有波形源；它的音符预览由画布细节层画在同一条 lane 上。
+        if (!layout || !isAudioTake(take) || !take.sourcePath) continue;
         const isActiveTake = take.id === clip.activeTakeId;
         const rate = clipRate * (Number.isFinite(take.playbackRate) ? take.playbackRate : 1);
         expanded.push({

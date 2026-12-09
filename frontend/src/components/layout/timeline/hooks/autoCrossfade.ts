@@ -4,6 +4,7 @@ import type { SessionState } from "../../../../features/session/sessionSlice";
 import { setClipAutoFades } from "../../../../features/session/sessionSlice";
 import { setClipsStateBulkRemote } from "../../../../features/session/thunks/timelineThunks";
 import { frontendLog } from "../../../../services/frontendLog";
+import { resolveClipContentKind } from "../../../../utils/clipContentKind";
 
 /**
  * 编辑前某 clip 每侧是否有同轨重叠。
@@ -28,6 +29,14 @@ export interface AutoFadeUpdate {
     autoFadeOutSec: number;
 }
 
+type AutoCrossfadeContentFields = {
+    midiContentKind?: string | null;
+    midiNoteCount?: number | null;
+    midiTakeNoteCount?: number | null;
+    midiNoteData?: readonly unknown[] | null;
+    midiTakeNoteData?: readonly unknown[] | null;
+};
+
 type AutoCrossfadeClipLike = {
     id: string;
     trackId: string;
@@ -35,7 +44,19 @@ type AutoCrossfadeClipLike = {
     lengthSec: number;
     autoFadeInSec?: number;
     autoFadeOutSec?: number;
-};
+} & AutoCrossfadeContentFields;
+
+/**
+ * 自动交叉淡化只服务于**音频**。
+ *
+ * MIDI Take（以及旧音高参考）没有可交叉淡化的 PCM；让它参与计算会在编辑
+ * MIDI Clip 时写出一份毫无意义的 auto fade，而另一条相邻音频 Clip 也会
+ * 因为"对面是 MIDI"被错误地加上淡化。判据走统一的 `resolveClipContentKind`，
+ * 不在本文件另写一套。
+ */
+function isAutoCrossfadeAudio(clip: AutoCrossfadeContentFields): boolean {
+    return resolveClipContentKind(clip) === "audio";
+}
 
 /** 两个同轨剪辑的重叠长度（秒）；不重叠返回 ≤ 0。 */
 function overlapLengthSec(
@@ -89,7 +110,14 @@ function crossfadeOverlapLengthSec(
  * 不会进入结果，从而保证“只服务因编辑而受影响的淡入淡出包络”。
  */
 export function computeInitialCrossfadeSides(
-    clips: Array<{ id: string; trackId: string; startSec: number; lengthSec: number }>,
+    clips: Array<
+        {
+            id: string;
+            trackId: string;
+            startSec: number;
+            lengthSec: number;
+        } & AutoCrossfadeContentFields
+    >,
     editedIds: string[],
 ): Record<string, CrossfadeAffectedClip> {
     const result: Record<string, CrossfadeAffectedClip> = {};
@@ -99,8 +127,9 @@ export function computeInitialCrossfadeSides(
 
     for (const id of editedIds) {
         const a = clips.find((c) => c.id === id);
-        if (!a) continue;
+        if (!a || !isAutoCrossfadeAudio(a)) continue;
         for (const b of clips) {
+            if (!isAutoCrossfadeAudio(b)) continue;
             if (b.trackId !== a.trackId || b.id === a.id) continue;
             if (overlapLengthSec(a, b) <= 0.001) continue;
             if (!result[a.id]) result[a.id] = { fadeIn: false, fadeOut: false };
@@ -143,9 +172,10 @@ function computeAutoCrossfadeCore(
     editSides: Record<string, CrossfadeAffectedClip> | undefined,
     mode: "full" | "clear-only",
 ): AutoFadeUpdate[] {
-    const clipById = new Map(clips.map((c) => [c.id, c] as const));
-    const movedSet = new Set(movedIds);
-    const affected = new Set<string>(movedIds);
+    const audioClips = clips.filter(isAutoCrossfadeAudio);
+    const clipById = new Map(audioClips.map((c) => [c.id, c] as const));
+    const movedSet = new Set(movedIds.filter((id) => clipById.has(id)));
+    const affected = new Set<string>(movedSet);
     if (affectedSides) {
         for (const id of Object.keys(affectedSides)) {
             if (clipById.has(id)) affected.add(id);
@@ -156,7 +186,7 @@ function computeAutoCrossfadeCore(
     for (const id of movedIds) {
         const a = clipById.get(id);
         if (!a) continue;
-        for (const b of clips) {
+        for (const b of audioClips) {
             if (b.trackId !== a.trackId || b.id === a.id) continue;
             if (overlapLengthSec(a, b) > 0.001) {
                 affected.add(b.id);
@@ -179,7 +209,7 @@ function computeAutoCrossfadeCore(
         let fadeOutOverlap = 0;
         let rawFadeInOverlap = 0;
         let rawFadeOutOverlap = 0;
-        for (const other of clips) {
+        for (const other of audioClips) {
             if (other.trackId !== clip.trackId || other.id === clipId) continue;
             const overlap = overlapLengthSec(clip, other);
             if (overlap <= 0.001) continue;
@@ -200,7 +230,7 @@ function computeAutoCrossfadeCore(
 
         // 是否有“被编辑 clip”当前在本 clip 的某一侧与之重叠，且它的对应侧被本次编辑触碰。
         const movedCurrentlyTouchesSide = (side: "fadeIn" | "fadeOut"): boolean => {
-            for (const other of clips) {
+            for (const other of audioClips) {
                 if (!movedSet.has(other.id) || other.id === clipId) continue;
                 if (other.trackId !== clip.trackId) continue;
                 if (overlapLengthSec(clip, other) <= 0.001) continue;
@@ -290,6 +320,11 @@ function sessionClipsToLike(session: SessionState): AutoCrossfadeClipLike[] {
         lengthSec: Number(c.lengthSec ?? 0),
         autoFadeInSec: c.autoFadeInSec,
         autoFadeOutSec: c.autoFadeOutSec,
+        midiContentKind: c.midiContentKind,
+        midiNoteCount: c.midiNoteCount,
+        midiTakeNoteCount: c.midiTakeNoteCount,
+        midiNoteData: c.midiNoteData,
+        midiTakeNoteData: c.midiTakeNoteData,
     }));
 }
 
@@ -541,6 +576,9 @@ export function computeAutoCrossfadeFromPayload(
         length_sec?: number;
         auto_fade_in_sec?: number;
         auto_fade_out_sec?: number;
+        midi_content_kind?: string | null;
+        midi_note_count?: number | null;
+        midi_take_note_count?: number | null;
     }>,
     movedIds: string[],
 ): AutoFadeUpdate[] {
@@ -553,6 +591,9 @@ export function computeAutoCrossfadeFromPayload(
             lengthSec: Number(c.length_sec ?? 0),
             autoFadeInSec: Number(c.auto_fade_in_sec ?? 0),
             autoFadeOutSec: Number(c.auto_fade_out_sec ?? 0),
+            midiContentKind: c.midi_content_kind,
+            midiNoteCount: c.midi_note_count,
+            midiTakeNoteCount: c.midi_take_note_count,
         }));
     return computeAutoCrossfadeCore(clips, movedIds, undefined, undefined, "full");
 }

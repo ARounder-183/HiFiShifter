@@ -81,14 +81,46 @@ type SparseRenderClip = {
      */
     clip_gain?: number;
     playbackRate: number;
+    /** Clip 级播放倍率（有效速率 = clip 倍率 × take 速率）。 */
+    clipPlaybackRate?: number;
     muted: boolean;
     /**
-     * Take 集合。
+     * Take 集合（音频与 MIDI 平级）。
      *
-     * `sourcePath` 参与 lane 布局判定（只有音频 take 建 lane，见 `takeLanes`），
-     * 因此这里必须保留——只声明 id / name 会让多 Take clip 在模型侧退化成单 Take。
+     * 除了 lane 布局，MIDI Take 的 lane 还需要自己的窗口 / 速率 / 音符数据来
+     * 生成预览；字段与 `ClipTakeInfo` 结构兼容，测试夹具可以只给最小子集。
      */
-    takes?: Array<{ id: string; name: string; sourcePath?: string }>;
+    takes?: Array<{
+        id: string;
+        name: string;
+        sourcePath?: string;
+        sourcePathRelative?: string;
+        durationSec?: number;
+        durationFrames?: number;
+        sourceSampleRate?: number;
+        sourceStartSec?: number;
+        sourceEndSec?: number;
+        playbackRate?: number;
+        reversed?: boolean;
+        loopEnabled?: boolean;
+        channelMode?: number;
+        sourceChannels?: number;
+        midiNoteData?: Array<{ startSec: number; endSec: number; note: number }>;
+        midiFillGaps?: boolean;
+        midiTakeNoteData?: Array<{
+            startSec: number;
+            endSec: number;
+            note: number;
+            velocity?: number;
+            channel?: number;
+            muted?: boolean;
+        }>;
+        midiTakeNoteCount?: number;
+        midiTakeLengthSec?: number;
+        midiContentKind?: "midi_take" | "pitch_reference";
+        midiPitchSource?: unknown;
+        midiTakeContentHash?: string;
+    }>;
     activeTakeId?: string;
     midiNoteCount?: number;
     groupId?: string;
@@ -137,6 +169,8 @@ type SparseRenderClip = {
     }>;
     midiTakeNoteCount?: number;
     midiTakeLengthSec?: number;
+    /** MIDI 内容哈希（预览缓存代次与 lane 取数用）。 */
+    midiTakeContentHash?: string;
     midiContentKind?: "midi_take" | "pitch_reference";
     /** 是否用前一个有效音高填满音符空隙（后端 `fill_gaps_in_pitch_edit`）。 */
     midiFillGaps?: boolean;
@@ -151,6 +185,25 @@ type SparseRenderClip = {
     /** 监听开（`preview.enabled`）：MIDI 身份 chip 的小圆点。 */
     midiPreviewEnabled?: boolean;
 };
+/**
+ * 一条 MIDI Take lane 的预览产物（相对 clip 左缘 / body 顶部）。
+ *
+ * 音频 lane 由波形面自己画；这里只承载 MIDI 内容。`notePreview` 与
+ * `pitchCurvePx` 互斥（身份判据 `resolveMidiPreviewIdentity` 决定），
+ * 与整块 body 的字段同一套几何，只是纵向原点换成 lane 顶部。
+ */
+export interface MidiTakePreviewLane {
+    /** lane 顶部（相对 clip body 顶部，CSS px）。 */
+    readonly topPx: number;
+    /** lane 高度（CSS px）。 */
+    readonly heightPx: number;
+    /** 非活跃 Take：绘制端按与音频 lane 同一档压暗。 */
+    readonly inactive: boolean;
+    readonly notePreview?: MidiNotePreview;
+    readonly pitchCurvePx?: Array<{ x: number; y: number }>;
+    readonly pitchStroke?: string;
+}
+
 export type TimelineCanvasClipModel = {
     id: string;
     trackId: string;
@@ -289,6 +342,14 @@ export type TimelineCanvasClipModel = {
      * `planMidiNotePreview`（与参数编辑器同一份），绘制端只负责落笔。
      */
     midiNotePreviewPx?: MidiNotePreview;
+    /**
+     * 展开全部 Take 时每条 MIDI Take 的 lane 预览。
+     *
+     * 【为什么不在 `midiNotePreviewPx` 里塞 lane 数组】整块 body 预览与 lane
+     * 预览是两种布局：开关关闭 / 单 Take 时后者为空，前者照旧铺满 body；两者
+     * 同时存在会让绘制端不得不判断"哪一份才是这次要画的"。
+     */
+    midiTakePreviewLanes?: MidiTakePreviewLane[];
     /**
      * MIDI 片段头部的事实读数：**音域 · 音符数**（F-5）。
      *
@@ -604,6 +665,129 @@ function buildMidiPitchCurvePx(args: {
 }
 
 /**
+ * 把一个 Take 投影成"只描述该 Take 的 clip"。
+ *
+ * 【为什么需要】预览几何的入参是 clip 形状（窗口 / 速率 / 方向 / 音符）；多 Take
+ * 展开后每条 MIDI lane 各有自己的源窗口与内容。直接复制 clip 再覆盖 Take 字段，
+ * 就能复用**同一套** `buildMidiPitchCurvePx` / `buildMidiNotePreviewPx`，
+ * 而不是在 lane 分支里重写一遍窗口 / Loop / 倒放数学。
+ *
+ * active Take 使用 Clip 上的乐观投影（Slip / trim 的实时值写在 flat 字段上）；
+ * inactive Take 使用自己的窗口 —— 两者都与波形 lane 的取数口径一致。
+ */
+function takePreviewClip(
+    clip: SparseRenderClip,
+    take: NonNullable<SparseRenderClip["takes"]>[number],
+): SparseRenderClip {
+    const activeId = clip.activeTakeId ?? clip.takes?.[0]?.id;
+    const active = take.id === activeId;
+    /*
+     * 直接展开 Take 的字段，再按 active 用 Clip 的乐观投影覆盖。
+     * 这样每一条 MIDI lane 天然带着自己的窗口 / 方向 / 音符；active lane
+     * 则跟随 Slip / trim / 方向翻转的实时值 —— 与波形 lane 同一取数口径。
+     */
+    return {
+        ...clip,
+        ...take,
+        // 预览缓存按 clip id 分槽；lane 必须用独立键，否则多条 Take 会互相踢出。
+        id: `${clip.id}::take::${take.id}`,
+        startSec: clip.startSec,
+        lengthSec: clip.lengthSec,
+        name: take.name,
+        ...(active
+            ? {
+                  playbackRate: Number(clip.playbackRate) || 1,
+                  reversed: Boolean(clip.reversed),
+                  loopEnabled: Boolean(clip.loopEnabled),
+                  sourceStartSec: Number(clip.sourceStartSec) || 0,
+                  sourceEndSec: Number(clip.sourceEndSec) || 0,
+                  sourcePath: clip.sourcePath,
+                  durationSec: clip.durationSec,
+                  durationFrames: clip.durationFrames,
+                  sourceSampleRate: clip.sourceSampleRate,
+                  ...(clip.midiNoteData !== undefined ? { midiNoteData: clip.midiNoteData } : {}),
+                  ...(clip.midiFillGaps !== undefined ? { midiFillGaps: clip.midiFillGaps } : {}),
+                  ...(clip.midiTakeNoteData !== undefined
+                      ? { midiTakeNoteData: clip.midiTakeNoteData }
+                      : {}),
+                  ...(clip.midiTakeNoteCount !== undefined
+                      ? { midiTakeNoteCount: clip.midiTakeNoteCount }
+                      : {}),
+                  ...(clip.midiTakeLengthSec !== undefined
+                      ? { midiTakeLengthSec: clip.midiTakeLengthSec }
+                      : {}),
+                  ...(clip.midiContentKind !== undefined
+                      ? { midiContentKind: clip.midiContentKind }
+                      : {}),
+                  ...(clip.midiTakeContentHash !== undefined
+                      ? { midiTakeContentHash: clip.midiTakeContentHash }
+                      : {}),
+              }
+            : {}),
+        midiNoteCount: take.midiNoteData?.length,
+    };
+}
+
+/**
+ * 展开全部 Take 时，为每条 **MIDI Take** 生成 lane 内的预览。
+ *
+ * 音频 lane 的波形由 `TimelineWaveformSurface` 自己展开；本函数只看 MIDI 身份，
+ * 但使用**同一份** lane 布局，因此混合 Take 的 Clip 里两种内容逐 lane 对齐。
+ * 无音符 / 非 MIDI 的 lane 不产出条目（分隔线与点击命中的 lane 仍然存在）。
+ */
+function buildMidiTakePreviewLanes(args: {
+    axis: TimelineAxis;
+    clip: SparseRenderClip;
+    bodyHeightPx: number;
+}): MidiTakePreviewLane[] | undefined {
+    const clip = args.clip;
+    const layouts = resolveTakeLaneLayouts(clip as unknown as ClipInfo, true, args.bodyHeightPx);
+    if (layouts === null) return undefined;
+    const takes = clip.takes ?? [];
+    const activeId = clip.activeTakeId ?? takes[0]?.id;
+    const lanes: MidiTakePreviewLane[] = [];
+    for (const [index, take] of takes.entries()) {
+        const layout = layouts[index];
+        if (layout === undefined) continue;
+        const view = takePreviewClip(clip, take);
+        const identity = resolveMidiPreviewIdentity(view);
+        if (identity.kind === "midiNotes") {
+            const preview = buildMidiNotePreviewPx({
+                axis: args.axis,
+                clip: view,
+                bodyHeightPx: layout.height,
+            });
+            if (preview !== undefined) {
+                lanes.push({
+                    topPx: layout.top,
+                    heightPx: layout.height,
+                    inactive: take.id !== activeId,
+                    notePreview: preview,
+                });
+            }
+            continue;
+        }
+        if (identity.kind === "midiPitchSource" || identity.kind === "midiPitchReference") {
+            const curve = buildMidiPitchCurvePx({
+                axis: args.axis,
+                clip: view,
+                bodyHeightPx: layout.height,
+            });
+            if (curve !== undefined) {
+                lanes.push({
+                    topPx: layout.top,
+                    heightPx: layout.height,
+                    inactive: take.id !== activeId,
+                    pitchCurvePx: curve,
+                    pitchStroke: resolveMidiPitchStrokeColor(view),
+                });
+            }
+        }
+    }
+    return lanes.length > 0 ? lanes : undefined;
+}
+
+/**
  * MIDI Take 的音符预览（块或密度带）—— 与参数编辑器**同一份几何**（I33）。
  *
  * 流程：
@@ -753,6 +937,7 @@ interface ClipDetailBundle {
     readonly midiPitchCurvePx?: Array<{ x: number; y: number }>;
     readonly midiPitchStroke?: string;
     readonly midiNotePreviewPx?: MidiNotePreview;
+    readonly midiTakePreviewLanes?: MidiTakePreviewLane[];
     readonly midiLoopMarkerOffsetsPx?: number[];
     readonly midiFactsLabel?: string;
 }
@@ -832,6 +1017,7 @@ function resolveClipDetails(args: {
     axis: TimelineAxis;
     widthPx: number;
     bodyHeightPx: number;
+    showAllTakes: boolean;
     detailKey: string;
     editedClipIds?: ReadonlySet<string>;
 }): ClipDetailBundle {
@@ -847,28 +1033,46 @@ function resolveClipDetails(args: {
         return cached.details;
     }
     const identity = args.identity;
+    /*
+     * 展开全部 Take 时，body 的 MIDI 内容按 lane 画；否则仍画整块 body。
+     * 两条路径互斥：同一份音符既铺满 body 又铺一条 lane，会叠出重影。
+     */
+    const midiTakePreviewLanes = args.showAllTakes
+        ? buildMidiTakePreviewLanes({
+              axis: args.axis,
+              clip,
+              bodyHeightPx: args.bodyHeightPx,
+          })
+        : undefined;
+    const expanded = midiTakePreviewLanes !== undefined;
     const details: ClipDetailBundle = {
         midiFactsLabel: buildMidiFactsLabel({
             clip,
             identity,
             widthPx: args.widthPx,
         }),
-        midiPitchCurvePx: buildMidiPitchCurvePx({
-            axis: args.axis,
-            clip,
-            bodyHeightPx: args.bodyHeightPx,
-        }),
+        midiPitchCurvePx: expanded
+            ? undefined
+            : buildMidiPitchCurvePx({
+                  axis: args.axis,
+                  clip,
+                  bodyHeightPx: args.bodyHeightPx,
+              }),
         // 描边色只在真有折线时才产出（与「缺省即不画」的约定一致，
         // 不为音频 clip 白写一个字段）。
         midiPitchStroke:
-            identity.kind === "midiPitchReference" || identity.kind === "midiPitchSource"
+            !expanded &&
+            (identity.kind === "midiPitchReference" || identity.kind === "midiPitchSource")
                 ? resolveMidiPitchStrokeColor(clip)
                 : undefined,
-        midiNotePreviewPx: buildMidiNotePreviewPx({
-            axis: args.axis,
-            clip,
-            bodyHeightPx: args.bodyHeightPx,
-        }),
+        midiNotePreviewPx: expanded
+            ? undefined
+            : buildMidiNotePreviewPx({
+                  axis: args.axis,
+                  clip,
+                  bodyHeightPx: args.bodyHeightPx,
+              }),
+        midiTakePreviewLanes,
         midiLoopMarkerOffsetsPx: buildMidiLoopMarkerOffsetsPx({
             axis: args.axis,
             clip,
@@ -1200,6 +1404,7 @@ function buildSparseClipRenderModelInner(args: {
                         1,
                         args.rowHeight - CLIP_BODY_PADDING_Y - CLIP_HEADER_HEIGHT,
                     ),
+                    showAllTakes: args.showAllTakes === true,
                     detailKey: detailKeyFor(
                         args.axis,
                         args.rowHeight,

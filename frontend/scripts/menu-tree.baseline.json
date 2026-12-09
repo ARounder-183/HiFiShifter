@@ -443,7 +443,7 @@
                 },
                 {
                     "role": "menuitem",
-                    "text": "● 显示所有 Take (如果空间足够)",
+                    "text": "● 显示所有 Take",
                     "disabled": false,
                     "checked": null,
                     "haspopup": null

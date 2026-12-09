@@ -1439,7 +1439,7 @@ export const enUS = {
     // Toolbar toggle buttons
     auto_crossfade: "Auto Crossfade",
     sync_edits_across_takes: "Sync Edits Across Takes",
-    options_show_all_takes: "Show all takes (when room)",
+    options_show_all_takes: "Show all takes",
     common_ripple: "Ripple Editing (Auto Follow)",
     ripple_tooltip_track: "Ripple Editing: Per Track",
     ripple_tooltip_all: "Ripple Editing: All Tracks",

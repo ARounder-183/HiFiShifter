@@ -1364,7 +1364,7 @@ export const koKR = {
     // 도구 모음 토글 버튼
     auto_crossfade: "자동 크로스페이드",
     sync_edits_across_takes: "모든 테이크에 편집 동기화",
-    options_show_all_takes: "모든 테이크 표시(공간이 충분할 때)",
+    options_show_all_takes: "모든 테이크 표시",
     common_ripple: "리플 편집 (자동 추적)",
     ripple_tooltip_track: "리플 편집: 트랙 단위",
     ripple_tooltip_all: "리플 편집: 전체 트랙",
