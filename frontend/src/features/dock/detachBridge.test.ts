@@ -28,13 +28,30 @@ import {
     BRIDGE_SNAPSHOT_EVENT,
     BRIDGE_SNAPSHOT_REQUEST_EVENT,
     createStoreBridgeMiddleware,
-    installBridge,
+    installBridge as installBridgeRaw,
     isSatelliteWindow,
     projectSnapshot,
     resolveWindowLabel,
     satelliteFormId,
     subscribeRemoteAppearance,
 } from "./detachBridge";
+
+/**
+ * 装桥并记账。
+ *
+ * 【为什么必须记账】`installBridge` 在卫星角色下会立刻发一次快照请求，然后
+ * **每 500ms 重发一次**直到收到快照。用例只在 happy path 末尾调用 `teardown()`，
+ * 一旦中途断言失败、或者用例自己忘了收，那条重发链就活到下一条用例里 ——
+ * 于是"请求次数"多出来一次（实测 `expected 2 to be 1`）。用例收尾统一由
+ * `afterEach` 兜底，谁都不必记得。
+ */
+const bridgeTeardowns: Array<() => void> = [];
+
+function installBridge(args: Parameters<typeof installBridgeRaw>[0]): () => void {
+    const off = installBridgeRaw(args);
+    bridgeTeardowns.push(off);
+    return off;
+}
 
 function makeStore(role: "main" | "satellite" = "main") {
     // 极简 store：只需要 dispatch 能穿过中间件链。
@@ -68,10 +85,24 @@ function flushFrame() {
     return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+/*
+ * 【为什么这两个钩子在文件级】它们原本写在第一个 describe 里，于是**其它**
+ * describe 的用例根本不经过它们：`emitted` 不会被清空，上一条用例（甚至上一个
+ * describe）发出的事件还留在数组里。重试用例断言"恰好发了一次请求"时读到 2，
+ * 而它自己的调用明明只有一次 —— 换一次 shuffle 种子就随机红一条。
+ * 收尾（`bridgeTeardowns`）同理：写在 describe 里，外观那条用例的桥就没人兜底。
+ */
+beforeEach(() => {
+    emitted.length = 0;
+    listeners.clear();
+});
+
+afterEach(() => {
+    for (const off of bridgeTeardowns.splice(0)) off();
+});
+
 describe("detachBridge（跨窗口状态桥）", () => {
     beforeEach(() => {
-        emitted.length = 0;
-        listeners.clear();
         // node 环境没有 rAF：装一个立即在下一个宏任务触发的桩，让"帧合并"可确定性
         // 验证（中间件在无 rAF 时会退化为 16ms 定时器）。
         (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame = (

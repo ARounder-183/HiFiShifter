@@ -45,7 +45,10 @@ vi.mock("../../services/webviewApi", () => ({
     },
 }));
 
-import { paramBlockFeedbackStore } from "../../components/layout/pianoRoll/paramBlockFeedback";
+import {
+    paramBlockFeedbackStore,
+    publishParamBlockFeedback,
+} from "../../components/layout/pianoRoll/paramBlockFeedback";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { useHostPitchBridge, type PitchBridgeDirection } from "./useHostPitchBridge";
 
@@ -87,7 +90,20 @@ async function execute(direction: PitchBridgeDirection, clipIds: readonly string
 }
 
 beforeEach(async () => {
-    for (const mock of Object.values(mocks)) mock.mockClear();
+    /*
+     * 【为什么是 mockReset 而不是 mockClear】mockClear 只清调用记录，**不动**
+     * mockImplementationOnce 排下的队列。某个用例排了一次性实现却没有消费掉
+     * （例如它在第一次调用就失败、后面的批次根本没发），那一条会留给**下一个**
+     * 用例 —— 症状是「这一条拿到了上一条的错误串」。mockReset 把队列一起清掉，
+     * 随后两行重新装默认实现。
+     */
+    for (const mock of Object.values(mocks)) mock.mockReset();
+    /*
+     * 反馈槽位是模块级单槽，且对「同文案同 tone」有 500ms 去重窗口。上一个用例
+     * 留下的 danger 会让下一个用例的同文案发布被丢掉 —— 于是断言读到的是上一条
+     * 的 tooltip。显式清空槽位，让每条用例从「什么都没有」开始。
+     */
+    publishParamBlockFeedback(null);
     mocks.importHostTakePitch.mockImplementation(() =>
         Promise.resolve({ ok: true, clipsConverted: 1 }),
     );

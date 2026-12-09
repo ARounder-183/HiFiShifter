@@ -33,6 +33,13 @@ test("components/layout/timeline/gestureFocusGuard.ts scripted checks", async ()
     const doc = makeTarget();
     (globalThis as { window?: unknown }).window = win.target;
     (globalThis as { document?: unknown }).document = doc.target;
+    /*
+     * 【为什么要在这里 resetModules】本文件有两条用例，模块里 `listenersAttached`
+     * 是模块级的一次性开关：后一条用例已经显式 reset 过一次，但如果 shuffle 把它
+     * 排到前面，第一条用例拿到的就是**那个实例**（开关已置位），于是
+     * registerDragAbort 不再挂监听、blur 触发 0 次。每条用例各自要一份新实例。
+     */
+    vi.resetModules();
     const { registerDragAbort } = await import("./gestureFocusGuard");
 
     const fireBlur = () => {

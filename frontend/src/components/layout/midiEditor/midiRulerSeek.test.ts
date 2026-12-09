@@ -62,8 +62,20 @@ function notifyViewport(): void {
     for (const listener of listeners) listener();
 }
 
+/**
+ * 当前用例还没收尾的拖动。
+ *
+ * 【为什么必须记着它】`startMidiRulerSeek` 在 window 上挂三个捕获监听，收尾函数
+ * 是**返回给调用方**的 —— 用例不调用它，监听器就活到文件结束，于是下一条用例
+ * 派发的 mousemove 会被**上一条**的拖动一起处理（它闭包里的 `writes` 读的是
+ * 模块级绑定，写的就是本条用例的数组）。默认顺序下每条用例恰好先 start 再断言，
+ * 掩盖了它；shuffle 换一次种子就变成「凭空多出一次写入」。
+ */
+let dispose: ((commitRelease?: boolean) => void) | null = null;
+
 function start(args: { playing?: boolean; clientX?: number; clip?: ClipInfo | null } = {}) {
-    return startMidiRulerSeek({
+    dispose?.();
+    dispose = startMidiRulerSeek({
         clientX: args.clientX ?? 0,
         ruler,
         clip: args.clip === undefined ? CLIP : args.clip,
@@ -78,6 +90,7 @@ function start(args: { playing?: boolean; clientX?: number; clip?: ClipInfo | nu
             return () => listeners.delete(listener);
         },
     });
+    return dispose;
 }
 
 beforeEach(() => {
@@ -105,6 +118,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    // 收尾（不提交）→ 摘掉 window 上的三个捕获监听，别让它们活到下一条用例。
+    dispose?.(false);
+    dispose = null;
     document.body.innerHTML = "";
 });
 

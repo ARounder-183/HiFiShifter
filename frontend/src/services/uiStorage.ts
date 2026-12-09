@@ -134,10 +134,22 @@ function resolveTransport(): UiStorageTransport | null {
     return transport;
 }
 
-/** 仅供测试：注入替身（传 `null` 恢复自动探测）。 */
+/**
+ * 仅供测试：注入替身（传 null 恢复自动探测）。
+ *
+ * 【为什么顺手清空待提交队列】这个钩子唯一的用途是「换一条干净的后端连接」。
+ * 队列与定时器是模块级的，留着它们等于把上一条用例的待提交项带进下一条 ——
+ * 表现为「这条用例提交了别人的键」。换连接就该换一份待办。
+ */
 export function setUiStorageTransportForTest(next: UiStorageTransport | null): void {
     transport = next;
     transportResolved = next !== null;
+    if (flushTimer !== null) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+    }
+    pendingPut = {};
+    pendingDelete.clear();
 }
 
 // ── localStorage 访问（不可用时静默降级）───────────────────────────────
@@ -209,7 +221,20 @@ export async function flushUiStorage(): Promise<void> {
         flushTimer = null;
     }
     const active = resolveTransport();
-    if (!active) return;
+    if (!active) {
+        /*
+         * 【没有后端时也要清空队列】纯浏览器 dev 形态（无 Tauri、非插件）永远
+         * 没有后端，排进去的键再也没有第二次机会被送出去。留着它们有两个后果：
+         * 一个慢慢变大的字典，和一次「后端突然可用时把几分钟前的旧值一起提交」
+         * 的意外。两件事都不该发生 —— 没有出口就等于没有待办。
+         *
+         * 清空还让调用方可以把它当成「把队列落定」的同步点：测试在 beforeEach
+         * 里先注入 null 传输再调一次，就能拿到一个干净的开始。
+         */
+        pendingPut = {};
+        pendingDelete.clear();
+        return;
+    }
 
     const patch = pendingPut;
     const keys = Array.from(pendingDelete);

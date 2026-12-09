@@ -49,6 +49,17 @@ interface Baseline {
      * 文件之后开始算出完全不同的几何）。node 环境下没有 window，为 null。
      */
     readonly windowDescriptors: ReadonlyMap<string, PropertyDescriptor> | null;
+    /**
+     * DOM 原型的自有属性描述符。
+     *
+     * 【为什么原型也要管】测试给画布喂尺寸的标准写法是
+     * `HTMLCanvasElement.prototype.getBoundingClientRect = () => ({ width: 400, height: 300 })`。
+     * 这类文件几乎都会还原 `getContext`，却几乎都不还原**几何测量** —— 于是
+     * 之后每个文件里的画布都还是 400×300。症状是像素对齐类断言突然差出几十个
+     * 像素（`MidiNotePreviewCanvas` 的块心一度差 85.75px），而且只在特定文件
+     * 顺序下出现。`Element.prototype.scrollIntoView` 之类同理。
+     */
+    readonly prototypes: ReadonlyArray<readonly [object, ReadonlyMap<string, PropertyDescriptor>]>;
     /** 环境初始 URL，用于还原被 history.pushState 改过的地址。 */
     readonly href: string;
 }
@@ -75,6 +86,48 @@ function snapshot(target: object): Map<string, PropertyDescriptor> {
     return descriptors;
 }
 
+/**
+ * 会被测试就地改写的 DOM 原型。
+ *
+ * 【怎么挑的】从几个代表性对象出发沿原型链上溯：document、根元素、body、
+ * 以及画布 / 普通 div / 输入框。这几条链覆盖了 Element、HTMLElement、
+ * HTMLCanvasElement、HTMLInputElement、Document、Node、Window —— 也就是
+ * `getBoundingClientRect` / `getContext` / `scrollIntoView` / `focus` 这些
+ * 被 stub 的成员所在的那几层。
+ *
+ * 【为什么把 EventTarget.prototype 排除在外】那上面挂着**两个**由环境装的钩子：
+ * vitest 自己的 AbortSignal 兼容层，和本模块的监听器记账。把这一层还原成基线
+ * 会把它们一起抹掉，而记账钩子一旦被抹掉，`ensureListenerTracking` 又因为
+ * symbol 已存在而不再重装 —— 记账从此静默空转，比不清理更糟。
+ */
+const PROTOTYPE_ELEMENT_TAGS = ["canvas", "div", "input"] as const;
+
+function snapshotPrototypes(): Array<readonly [object, ReadonlyMap<string, PropertyDescriptor>]> {
+    const doc = (globalThis as { document?: Document }).document;
+    if (!doc) return [];
+    const roots: Array<object | null | undefined> = [doc, doc.documentElement, doc.body];
+    for (const tag of PROTOTYPE_ELEMENT_TAGS) {
+        try {
+            roots.push(doc.createElement(tag));
+        } catch {
+            // 该标签在当前环境里不可创建时跳过。
+        }
+    }
+    const seen = new Set<object>();
+    const out: Array<readonly [object, ReadonlyMap<string, PropertyDescriptor>]> = [];
+    for (const root of roots) {
+        let proto = root ? Object.getPrototypeOf(root) : null;
+        while (proto && proto !== Object.prototype) {
+            if (!seen.has(proto) && proto !== EventTarget.prototype) {
+                seen.add(proto);
+                out.push([proto, snapshot(proto)]);
+            }
+            proto = Object.getPrototypeOf(proto);
+        }
+    }
+    return out;
+}
+
 function readBaseline(): Baseline {
     const host = globalThis as GlobalHost;
     const existing = host[BASELINE_KEY] as Baseline | undefined;
@@ -84,6 +137,7 @@ function readBaseline(): Baseline {
         descriptors: snapshot(globalThis),
         windowDescriptors:
             windowObject && windowObject !== globalThis ? snapshot(windowObject) : null,
+        prototypes: snapshotPrototypes(),
         href: typeof location === "undefined" ? "" : location.href,
     };
     host[BASELINE_KEY] = baseline;
@@ -135,6 +189,9 @@ function restoreGlobals(baseline: Baseline): void {
     if (baseline.windowDescriptors && windowObject) {
         restoreTarget(windowObject, baseline.windowDescriptors);
     }
+    for (const [prototype, descriptors] of baseline.prototypes) {
+        restoreTarget(prototype, descriptors);
+    }
 }
 
 /**
@@ -172,24 +229,47 @@ function captureFlag(options: boolean | AddEventListenerOptions | undefined): bo
 }
 
 /**
- * 这个监听器是**库**（node_modules）注册的吗？
+ * React 合成事件「这个节点已经装过委托」的标记名。
  *
- * 【为什么必须区分】React 的合成事件系统会把 focus/blur、selectionchange 等
- * 委托监听器直接挂在 ownerDocument 上（react-dom-client.development.js 的
- * listenToNativeEvent），而 react-dom 是**优化依赖、整个 worker 只求值一次**，
- * `vi.resetModules()` 动不了它。这类监听器一旦被我们摘掉，后续文件里所有
- * click/keydown 都会静默失灵（React 再也收不到原生事件）。
+ * 【为什么必须和监听器一起重置】React 把**非委托事件**（`selectionchange`）挂在
+ * `ownerDocument` 上，并在 document 与每个 root 容器上打一个
+ * `_reactListening<随机后缀>` 的 expando 防止重复安装
+ * （react-dom-client.development.js 的 listenToAllSupportedEvents）。
  *
- * 而真正要清理的泄漏 —— 组件 useEffect 里挂在 document 上、卸载时忘了摘的
- * keydown —— 一定来自本仓 src/ 或测试文件本身，栈里没有 node_modules。
- * 所以判据就是「**直接调用方**那一帧在不在 node_modules 里」。
+ * 因此「把上一个文件的监听器全摘掉」必须配一个反向动作：**把标记也删掉**。
+ * 否则下一个文件里的第一次 render 认为"已经装过了"，不会重新挂 —— React 再也
+ * 收不到这些原生事件，而症状只在"前面恰好有文件渲染过"时出现。
+ *
+ * 容器元素每次都是新的（测试自己 `document.createElement`），跨文件是同一个
+ * 对象的只有 document / documentElement / body 这三个，所以只清它们。
  */
-function isFromLibrary(): boolean {
-    const stack = new Error().stack ?? "";
-    // 栈：[0]="Error" [1]=isFromLibrary [2]=trackedAdd [3]=真正的调用方。
-    // 只看调用方这一帧：整串匹配会把"调用方是 src/、再上一层是 react-dom"的
-    // 应用监听器误判成库监听器（那样记账会静默空转，什么都清不掉）。
-    return /[\\/]node_modules[\\/]/.test(stack.split("\n")[3] ?? "");
+const REACT_LISTENING_MARKER = /^_reactListening/;
+
+function forgetReactListeningMarkers(): void {
+    const doc = (globalThis as { document?: Document }).document;
+    if (!doc) return;
+    for (const node of [doc, doc.documentElement, doc.body]) {
+        if (!node) continue;
+        for (const name of Object.getOwnPropertyNames(node)) {
+            if (REACT_LISTENING_MARKER.test(name)) Reflect.deleteProperty(node, name);
+        }
+    }
+}
+
+/**
+ * `window` 上的 `error` 通道**不记账**。
+ *
+ * 【为什么单独放过它】vitest 的 jsdom 环境在 window 上装了自己的 error 处理器，
+ * 并把 `window.addEventListener` 换成一个会数"用户有没有自己挂 error"的包装
+ * （dist/chunks/index.k8s…js 的 catchWindowErrors）。我们从原型上摘监听器不会
+ * 经过那个包装，计数就会与事实脱节 —— 一旦计数停在非零，之后真正的未捕获异常
+ * 就不再上报，那比监听器泄漏更难查。而 error 通道不属于"吃掉按键/指针"那一类
+ * 残留，不摘没有代价。
+ */
+function isWindowErrorChannel(target: EventTarget, type: string): boolean {
+    if (type !== "error") return false;
+    const host = globalThis as { window?: EventTarget };
+    return target === (host as unknown as EventTarget) || target === host.window;
 }
 
 /**
@@ -212,7 +292,7 @@ function ensureListenerTracking(): void {
         listener: EventListenerOrEventListenerObject | null,
         options?: boolean | AddEventListenerOptions,
     ): void {
-        if (listener && isDomTarget(this) && !isFromLibrary()) {
+        if (listener && isDomTarget(this) && !isWindowErrorChannel(this, type)) {
             records.push({ target: this, type, listener, capture: captureFlag(options) });
         }
         return originalAdd.call(this, type, listener, options);
@@ -242,21 +322,40 @@ function ensureListenerTracking(): void {
     proto.removeEventListener = trackedRemove as typeof proto.removeEventListener;
 }
 
-/** 摘掉上一个文件遗留的全部 DOM 监听器。 */
+/**
+ * 摘掉上一个文件遗留的全部 DOM 监听器。
+ *
+ * 【为什么不再区分"库注册的"】最初一版按调用栈判断来源，只摘 src/ 与测试文件
+ * 自己挂的那些 —— 理由是 React 的委托监听器由优化依赖（整个 worker 只求值一次）
+ * 挂出，`vi.resetModules()` 动不了它，摘了会让后续文件的 click 静默失灵。
+ *
+ * 那个判据留下了一个真实漏洞：**Radix 的 DismissableLayer 也是从 node_modules
+ * 挂 document keydown 的**。任何一个测试文件只要把菜单 / 对话框留在挂载状态，
+ * 它的 Esc 处理器就永远活着 —— 从此这个 worker 里**所有**文件的 Escape 都会
+ * 被 `preventDefault()`。实测一路毒到 `midiEscapeOrder`（"什么都没有时不吃
+ * 按键"）与 `AppContextMenu`（"Esc 关闭"）这类用例，且换一次 worker 分配就换
+ * 一个文件红 —— 正是最难复现的那种失败。
+ *
+ * 正确的做法不是猜来源，而是**全摘 + 把 React 的已安装标记一并清掉**
+ * （见 `forgetReactListeningMarkers`）：监听器与标记是一对，一起重置之后下一个
+ * 文件的第一次 render 会重新装一遍，React 的委托能力原样恢复。
+ */
 function drainListeners(): void {
     const host = globalThis as unknown as ListenerHost;
     const records = host[LISTENERS_KEY];
-    if (!records?.length) return;
-    // 此刻 EventTarget.prototype.removeEventListener 已经是记账版本，它查不到
-    // 记录时会直接转发给真正的原始实现，因此这里不必额外保存一份。
-    const remove = EventTarget.prototype.removeEventListener;
-    for (const record of records.splice(0)) {
-        try {
-            remove.call(record.target, record.type, record.listener, record.capture);
-        } catch {
-            // 目标已随 DOM 清空而失效时忽略。
+    if (records?.length) {
+        // 此刻 EventTarget.prototype.removeEventListener 已经是记账版本，它查不到
+        // 记录时会直接转发给真正的原始实现，因此这里不必额外保存一份。
+        const remove = EventTarget.prototype.removeEventListener;
+        for (const record of records.splice(0)) {
+            try {
+                remove.call(record.target, record.type, record.listener, record.capture);
+            } catch {
+                // 目标已随 DOM 清空而失效时忽略。
+            }
         }
     }
+    forgetReactListeningMarkers();
 }
 
 /**
@@ -381,6 +480,60 @@ function resetDom(baseline: Baseline): void {
             // 跨源跳转后 replaceState 会抛，保持原样即可。
         }
     }
+}
+
+/**
+ * 一个**用例**的边界：把本用例新挂的监听器与定时器在它结束时摘掉。
+ *
+ * 【为什么文件级清理不够】文件级复位只保证"上一个文件"不漏到"下一个文件"。
+ * 同一个文件里，用例之间同样会漏：一条用例在 window 上开了拖拽（三个捕获监听），
+ * 收尾函数却没被调用，下一条用例派发的 mousemove 就会被**上一条**的拖动一起
+ * 处理 —— 它闭包里读的是同一个模块级数组，于是"凭空多出一次写入"。默认顺序下
+ * 每条用例恰好先 start 再断言，把它掩盖了；shuffle 换一次种子就变成随机失败。
+ *
+ * 【为什么用"水位线"而不是全清】`beforeAll` 里注册的监听器必须活过整组用例。
+ * 记下进入用例时的记录条数，结束时只摘掉之后新增的那些 —— beforeAll 的部分天然
+ * 在水位线之前，不受影响。
+ *
+ * 【为什么不会误伤】此时文件自己的 `afterEach` 已经跑完（vitest 的 afterEach
+ * 按注册逆序执行，setupFiles 的最先注册、最后执行），组件都已卸载、它们自己的
+ * 监听器都已自行摘掉；这里收的是"忘了摘"的那部分。
+ */
+let listenerMark = 0;
+
+/** 由 `setup.ts` 的 `beforeEach` 调用。 */
+export function beginIsolationCase(): void {
+    listenerMark = (globalThis as unknown as ListenerHost)[LISTENERS_KEY]?.length ?? 0;
+}
+
+/** 由 `setup.ts` 的 `afterEach` 调用。 */
+export function endIsolationCase(): void {
+    const listeners = (globalThis as unknown as ListenerHost)[LISTENERS_KEY];
+    let removed = 0;
+    if (listeners && listeners.length > listenerMark) {
+        const remove = EventTarget.prototype.removeEventListener;
+        for (const record of listeners.splice(listenerMark)) {
+            removed += 1;
+            try {
+                remove.call(record.target, record.type, record.listener, record.capture);
+            } catch {
+                // 目标已失效时忽略。
+            }
+        }
+    }
+    /*
+     * 摘了监听器就必须把 React 的"这个节点已经装过委托"标记一起清掉，否则
+     * 下一条用例渲染到**同一个容器**（很多文件直接 createRoot(document.body)）
+     * 时 React 认为委托还在，click 会静默失灵 —— 与文件级清理同一个道理。
+     * 只在真的摘过东西时才清，避免给"没摘任何东西"的用例凭空制造重复安装。
+     */
+    if (removed > 0) forgetReactListeningMarkers();
+    /*
+     * 【定时器**不**在用例边界清理】有些用例的契约本身就是"下一帧才交还"
+     * （`releaseContentExtension` 之类）：回调是这条用例**故意**留下的，
+     * 它跑在下一条用例开始之后，清掉就等于把功能删掉。定时器仍然在**文件**
+     * 边界清理（见 drainTimers）—— 跨文件泄漏才是要治的病。
+     */
 }
 
 /**

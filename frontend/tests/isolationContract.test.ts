@@ -92,11 +92,29 @@ describe("隔离契约：isolate: false 的每一分提速都有对应的复位"
         expect(modulesAt).toBeGreaterThan(domAt);
     });
 
-    test("记账钩子只在库监听器之外记账（否则会把 React 的委托监听器摘掉）", () => {
-        // 这条断言守的是一个真实踩过的坑：最初一版按"整条栈里有没有 node_modules"
-        // 判断，结果应用监听器的栈里总会带上 react-dom 那一帧，于是记账永远为空、
-        // 清理静默空转；修好之后又要防止有人把它改回去。
-        expect(isolation).toContain("node_modules");
-        expect(isolation).toContain('stack.split("\\n")[3]');
+    /*
+     * 监听器记账与 React 的「已安装」标记必须成对重置。
+     *
+     * 【守的是什么】drainListeners 会把**所有** DOM 监听器摘掉（含 Radix 从
+     * node_modules 挂的 document keydown —— 那是"一个文件留下菜单，整个 worker
+     * 的 Escape 从此失灵"的唯一来源）。而 React 用 `_reactListening<随机后缀>`
+     * 这个 expando 判断"这个 document 已经装过委托"，只摘监听器不删标记，下一个
+     * 文件的第一次 render 就不会重装，click / focus 会静默失灵。
+     *
+     * 两件事分开都能通过大部分用例，合在一起才是对的 —— 所以钉在一起。
+     */
+    test("摘监听器时必须同时清掉 React 的 _reactListening 标记", () => {
+        expect(isolation).toContain("_reactListening");
+        expect(isolation).toContain("forgetReactListeningMarkers();");
+        // 必须在 drainListeners 里调用，而不是别处顺手调一次。
+        const drainAt = isolation.indexOf("function drainListeners");
+        const callAt = isolation.indexOf("forgetReactListeningMarkers();", drainAt);
+        expect(callAt).toBeGreaterThan(drainAt);
+    });
+
+    test("window 的 error 通道不参与记账（vitest 自己数着它）", () => {
+        // 从原型上摘监听器不经过 vitest 的 window.addEventListener 包装，
+        // 计数会停在非零，之后真正的未捕获异常就不再上报。
+        expect(isolation).toContain("isWindowErrorChannel");
     });
 });

@@ -16,11 +16,22 @@
  * `./isolation` 在每个文件开始前统一复原，把隔离语义显式重建出来。
  * 该调用在 `isolate: true` 下是幂等的无操作。
  */
-import { resetIsolationState } from "./isolation";
+import { afterEach, beforeEach } from "vitest";
+
+import { beginIsolationCase, endIsolationCase, resetIsolationState } from "./isolation";
 
 // 先立基线再打补丁：这样 IS_REACT_ACT_ENVIRONMENT 会进入全局基线，不会在
 // 下一个文件的清扫里被当成"测试漏出来的全局"删掉。
 resetIsolationState();
+
+/*
+ * 【用例级收尾】文件级复位只管"上一个文件不漏到下一个文件"；同一个文件里
+ * 用例之间同样会漏（一条用例在 window 上开了拖拽却忘了收尾，下一条用例的
+ * mousemove 就会被它一起处理）。这里按"水位线"只摘本用例新增的监听器与定时器，
+ * `beforeAll` 里注册的那些在水位线之前，不受影响。详见 isolation.ts。
+ */
+beforeEach(beginIsolationCase);
+afterEach(endIsolationCase);
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

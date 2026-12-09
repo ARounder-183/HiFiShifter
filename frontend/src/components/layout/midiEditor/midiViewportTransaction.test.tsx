@@ -98,10 +98,24 @@ async function mount(): Promise<MidiEditorViewportApi> {
     return api;
 }
 
-/** 让 rAF 与随后的 React 提交都跑完。 */
+/**
+ * 让 rAF 与随后的 React 提交都跑完。
+ *
+ * 【为什么不是固定睡 32ms】那是在赌"jsdom 的 rAF 定时器一定在 32ms 内跑完"。
+ * 整份套件并行跑、机器满载时这个赌注会输：内核一次都没提交，断言看到
+ * `commits` 为空 —— 失败的样子像"事务没生效"，其实是调度运气。这里改成
+ * **等真实的一帧**（上限 250ms 兜底），再让出一个宏任务给 React 提交。
+ */
 async function settle(): Promise<void> {
     await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 32));
+        await new Promise<void>((resolve) => {
+            const cap = setTimeout(resolve, 250);
+            requestAnimationFrame(() => {
+                clearTimeout(cap);
+                resolve();
+            });
+        });
+        await new Promise((resolve) => setTimeout(resolve, 0));
     });
 }
 

@@ -61,13 +61,20 @@ function advance(next: {
     scrollTopPx?: number;
     rowHeight?: number;
 }): void {
+    /*
+     * 【rowHeight 必须**先**写】bus.patch() 是**同步**派发的：监听器在 patch
+     * 返回之前就已经收到这一帧的全部参数。把赋值放在 patch 之后，监听器读到的
+     * 就是**上一次**的行高 —— 一次 emit 里"行高变了"的那一帧会用旧行高绘制。
+     * 默认顺序下模块初值恰好是 80，所以这个错误在单独跑本文件时看不见；
+     * 一旦前面的用例把行高改成别的值（shuffle 换种子就会），它就立刻显形。
+     */
+    if (next.rowHeight != null) rowHeight = next.rowHeight;
     bus.patch({
         scrollLeftPx: next.scrollLeft,
         pxPerSec: next.pxPerSec,
         viewportWidthPx: next.viewportWidth,
         scrollTopPx: next.scrollTopPx,
     });
-    if (next.rowHeight != null) rowHeight = next.rowHeight;
     revision += 1;
 }
 
