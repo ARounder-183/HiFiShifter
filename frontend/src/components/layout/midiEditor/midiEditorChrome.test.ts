@@ -2218,16 +2218,26 @@ describe("I30 吸附的作用域", () => {
     });
 
     it("G-SNAP-VIA-TARGETS：吸附落点经过目标集合，而不是只认识网格", () => {
-        const gesture = stripSourceComments(midiSource("midiGestureTable.ts"));
         /*
-         * 四个 planner 调用点（移动 / 左拉伸 / 右拉伸 / 复制移动 / 绘制）都必须拿
-         * **装饰过的**网格。漏一个，那条手势就仍然只会吸格点 —— 而用户看不出
-         * "为什么拖动吸到了末端、拉伸却没有"。
+         * 【装饰器住在哪里】`withMidiSnapTargets` 的唯一调用点是 `midiGestureSnap.ts`
+         * 的 `snapGridFor` —— 手势表与时间伸缩两处都从那里取网格。判据因此分两半：
+         * 装饰器只有一份；**没有任何 planner 直接拿裸网格**。
          */
-        expect(gesture).toContain("withMidiSnapTargets(");
-        expect(gesture).toContain("function snapGridFor(");
+        const snap = stripSourceComments(midiSource("midiGestureSnap.ts"));
+        expect(snap).toContain("withMidiSnapTargets(");
+        expect(snap).toContain("export function snapGridFor(");
+        const gesture = stripSourceComments(midiSource("midiGestureTable.ts"));
+        expect(gesture).toContain("snapGridFor(gesture, ctx)");
         expect(gesture.match(/grid: ctx\.grid/g) ?? []).toHaveLength(0);
-        expect((gesture.match(/grid: snapGridFor\(gesture, ctx\)/g) ?? []).length).toBe(4);
+        // 四个 planner 调用点（移动 / 左拉伸 / 右拉伸 / 复制移动）+ 时间伸缩。
+        const consumers =
+            (gesture.match(/grid: snapGridFor\(gesture, ctx\)/g) ?? []).length +
+            (
+                stripSourceComments(midiSource("midiGestureStretch.ts")).match(
+                    /snapGridFor\(gesture, ctx\)/g,
+                ) ?? []
+            ).length;
+        expect(consumers).toBeGreaterThanOrEqual(5);
         // 目标集合只在 `snapTargets` 里构造。
         const targets = stripSourceComments(
             source(join("features", "midiEditor", "snapTargets.ts")),

@@ -74,12 +74,18 @@ export function resolveMidiGestureKind(args: {
     | "copy-move"
     | "resize-left"
     | "resize-right"
+    | "stretch"
     | "move"
     | null {
     if (args.button === 1) return null;
     if (args.button === 2) return "menu";
     if (args.button !== 0) return null;
-    if (args.eraseModifier) return "erase";
+    /*
+     * 【Alt 在右缘上是伸缩，不是擦除】两个动作共用一个修饰键是刻意的：
+     * "我要改这一枚的音符"（擦掉）与"我要改这一段的时间"（拉伸）都是**按住 Alt
+     * 再动**，区别只在按下的位置 —— 边缘是伸缩，主体是擦除。
+     */
+    if (args.eraseModifier) return args.hit?.edge === "right" ? "stretch" : "erase";
     if (args.hit == null) return "empty";
     if (args.copyModifier) return "copy-move";
     if (args.hit.edge === "left") return "resize-left";
@@ -111,6 +117,7 @@ export function midiGestureExtendsTime(kind: MidiAnyGestureKind): boolean {
         case "move":
         case "resize-left":
         case "resize-right":
+        case "stretch":
         case "copy-move":
         case "expression-stroke":
         case "expression-point":
@@ -141,6 +148,7 @@ const MIDI_GESTURE_SHOWS_READOUT: Record<MidiAnyGestureKind, boolean> = {
     move: true,
     "resize-left": true,
     "resize-right": true,
+    stretch: true,
     "copy-move": true,
     draw: true,
     // 擦除：读数要描述的那一枚正被删掉 ⇒ 没有读数。

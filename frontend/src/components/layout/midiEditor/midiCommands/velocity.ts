@@ -136,6 +136,7 @@ export const velocityCommands = {
     noteProperties: {
         group: "property",
         labelKey: "midi_note_properties",
+        actionId: "midiEditor.noteProperties",
         surfaces: ["noteMenu"],
         disabled: noSelection,
         run: (ctx) => ctx.openInspector("note"),

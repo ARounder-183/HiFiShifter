@@ -77,7 +77,22 @@ export interface MidiMarquee {
  * 的分支比缺一条更坏，因为它让人以为左键也能框选。
  */
 export type MidiGestureKind =
-    "empty" | "move" | "resize-left" | "resize-right" | "copy-move" | "draw" | "erase" | "menu";
+    | "empty"
+    | "move"
+    | "resize-left"
+    | "resize-right"
+    /**
+     * **时间伸缩**：`Alt` + 拖音符右缘（与片段边缘的时间伸缩同一条语言）。
+     *
+     * 【为什么它不是一个"模式开关"】DAW 的主路径是拖边缘：按住一个修饰键、
+     * 拖那条边、松手。开一个"时间伸缩工具"意味着用户要先离开音符、点工具、
+     * 再回来 —— 而他要改的正是刚才那枚音符。
+     */
+    | "stretch"
+    | "copy-move"
+    | "draw"
+    | "erase"
+    | "menu";
 
 /**
  * 控制器行手势的种类。
@@ -184,6 +199,7 @@ export type MidiGesture =
     | (MidiGestureBase & { kind: "move"; indices: readonly number[]; primaryIndex: number })
     | (MidiGestureBase & { kind: "resize-left"; indices: readonly number[]; primaryIndex: number })
     | (MidiGestureBase & { kind: "resize-right"; indices: readonly number[]; primaryIndex: number })
+    | (MidiGestureBase & { kind: "stretch"; indices: readonly number[]; primaryIndex: number })
     | (MidiGestureBase & { kind: "copy-move"; indices: readonly number[]; primaryIndex: number })
     | (MidiGestureBase & { kind: "erase"; erased: Set<number> })
     | (MidiGestureBase & { kind: "menu"; marqueeMode: MarqueeMode });

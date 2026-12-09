@@ -76,6 +76,7 @@ describe("MIDI_GESTURE_TABLE 的键", () => {
         "move",
         "resize-left",
         "resize-right",
+        "stretch",
         "copy-move",
         "erase",
         "menu",

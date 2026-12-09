@@ -79,8 +79,26 @@ export const editCommands = {
         surfaces: ["noteMenu"],
         visible: writeOnly,
         disabled: noSelection,
+        // 默认按**网格**走一格（见 `MidiDuplicateMode`）。
         run: (ctx) => {
-            void duplicateSelected(ctx);
+            void duplicateSelected(ctx, "grid");
+        },
+    },
+    /*
+     * 按**选区跨度**重复：只有键位（`Ctrl+Shift+D`），不进菜单。
+     *
+     * 【为什么它是第二条命令而不是 `duplicate` 的一个参数】注册表里一条命令只有
+     * 一个 `actionId`，而两条键位必须映射到两个不同的动作。菜单里也**不该**有
+     * 两条"重复" —— 那条差异只对键盘用户有意义（他要按很多次）。
+     */
+    duplicateSpan: {
+        group: "edit",
+        labelKey: "midi_duplicate_span",
+        actionId: "midiEditor.duplicateSpan",
+        surfaces: [],
+        excludedReason: "快捷键专用：与「重复」是同一个动作，只是落点按选区跨度",
+        run: (ctx) => {
+            void duplicateSelected(ctx, "span");
         },
     },
     /*

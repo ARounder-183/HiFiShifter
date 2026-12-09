@@ -290,6 +290,7 @@ export type MidiEditCommand =
     | "copy"
     | "paste"
     | "duplicate"
+    | "duplicateSpan"
     | "delete"
     | "newNoteHere"
     | "split"

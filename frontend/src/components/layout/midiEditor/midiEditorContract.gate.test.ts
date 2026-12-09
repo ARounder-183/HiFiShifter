@@ -1008,11 +1008,14 @@ describe("门禁：声称与行为一致（I206 / I211）", () => {
     });
 
     it("G-SNAP-PLAYHEAD：吸附到播放头真的接上了", () => {
-        const code = midiCode("midiGestureTable.ts");
+        // 装饰器在 `midiGestureSnap.ts`（手势表与时间伸缩共用同一份）。
+        const code = midiCode("midiGestureSnap.ts");
         expect(code).toContain("playheadSourceSec: ctx.readPlayheadSourceSec()");
         // 恒 null 是那条缺陷的形状：勾上设置项也永远没有候选点。
         expect(code).not.toContain("playheadSourceSec: null");
         // 读取器必须由调用方给（手势层没有播放头）。
-        expect(code).toContain("readonly readPlayheadSourceSec: () => number | null;");
+        expect(midiCode("midiGestureTable.ts")).toContain(
+            "readonly readPlayheadSourceSec: () => number | null;",
+        );
     });
 });

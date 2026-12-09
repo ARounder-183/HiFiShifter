@@ -154,7 +154,7 @@ export function releaseAsNoteClick(gesture: MidiGestureBase, ctx: MidiGestureCon
  * 是两者共用的。
  */
 export function collapseSelectionOnDrag(
-    gesture: MidiGestureOf<"move" | "resize-left" | "resize-right">,
+    gesture: MidiGestureOf<"move" | "resize-left" | "resize-right" | "stretch">,
     ctx: MidiGestureContext,
 ): void {
     const anchorKey = handleAt(gesture.base, gesture.primaryIndex);

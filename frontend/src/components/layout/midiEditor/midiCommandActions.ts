@@ -47,6 +47,7 @@ export {
     cutSelected,
     deleteSelected,
     duplicateSelected,
+    type MidiDuplicateMode,
     importMidiFile,
     joinSelected,
     lengthToNext,

@@ -221,6 +221,22 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
      */
     "midiEditor.commandPalette": [{ key: "k", ctrl: true }],
     "midiEditor.mute": [{ key: "m" }],
+    /*
+     * 音符属性：`F2`（REAPER 的 Note properties）。
+     *
+     * 【为什么必须有一个单键入口】双击是**删除**，右键是菜单 —— 打开属性面板
+     * 此前只有"先选中、再右键、再点第三层"。F2 是 DAW 里这件事的通用键位，
+     * 而且它不与任何既有绑定冲突（`F*` 在这一层此前一个都没绑）。
+     */
+    "midiEditor.noteProperties": [{ key: "f2" }],
+    /*
+     * 按**跨度**重复：`Ctrl+Shift+D`。
+     *
+     * 【为什么不是默认】默认的「重复」按**网格**走（见 `duplicate`）：连按 Ctrl+D
+     * 建出一串等距的音符，而"等距"应当是**网格**而不是"我第一次选多宽"。
+     * 按跨度那一条仍然保留 —— 复刻一段节奏型时它才是对的那个。
+     */
+    "midiEditor.duplicateSpan": [{ key: "d", ctrl: true, shift: true }],
     "midiEditor.velocityUp": [{ key: "arrowup", alt: true }],
     "midiEditor.velocityDown": [{ key: "arrowdown", alt: true }],
     "midiEditor.zoomIn": [{ key: "=" }],
@@ -801,6 +817,16 @@ export const ACTION_META: Record<ActionId, ActionMeta> = {
     "midiEditor.commandPalette": {
         labelKey: "kb_midi_editor_command_palette",
         group: "midiEditor",
+    },
+    "midiEditor.noteProperties": {
+        labelKey: "kb_midi_editor_note_properties",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.duplicateSpan": {
+        labelKey: "kb_midi_editor_duplicate_span",
+        group: "midiEditor",
+        scopedContext: "midiEditorSelect",
     },
     "midiEditor.nudgeRight": {
         labelKey: "kb_midi_editor_nudge_right",

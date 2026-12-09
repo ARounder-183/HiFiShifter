@@ -313,6 +313,31 @@ describe("门禁 8：手写菜单只摆命令（I309）", () => {
     });
 });
 
+/*
+ * 门禁 9：交互补齐的两条键位（I310）。
+ *
+ * 【为什么它们要单独钉】两条都是"一个动作、两种落点"的形状，而注册表里一条命令
+ * 只有一个 `actionId`。写错的表现是"按了 Ctrl+D 什么都没变"或者"菜单里出现两条
+ * 一模一样的「重复」"—— 两种都不会崩。
+ */
+describe("门禁 9：F2 与两条重复键位", () => {
+    it("F2 打开音符属性（检查器的「音符」页）", () => {
+        expect(midiCommandSpec("noteProperties").actionId).toBe("midiEditor.noteProperties");
+        expect(DEFAULT_KEYBINDINGS["midiEditor.noteProperties"]).toEqual([{ key: "f2" }]);
+    });
+
+    it("重复有两条键位：默认按网格，Ctrl+Shift+D 按选区跨度", () => {
+        expect(midiCommandSpec("duplicate").actionId).toBe("midiEditor.duplicate");
+        expect(DEFAULT_KEYBINDINGS["midiEditor.duplicate"]).toEqual([{ key: "d", ctrl: true }]);
+        expect(midiCommandSpec("duplicateSpan").actionId).toBe("midiEditor.duplicateSpan");
+        expect(DEFAULT_KEYBINDINGS["midiEditor.duplicateSpan"]).toEqual([
+            { key: "d", ctrl: true, shift: true },
+        ]);
+        // 按跨度那条**只有键位**：菜单里不许出现两条「重复」。
+        expect(midiCommandSpec("duplicateSpan").surfaces).toEqual([]);
+    });
+});
+
 describe("§10.3 门禁 5：文案齐全", () => {
     it("每条命令的 labelKey 在英文词典里都有文本（含按表面覆盖的那一份）", () => {
         for (const command of MIDI_EDIT_COMMANDS) {

@@ -46,6 +46,7 @@ export interface MidiCursorInput {
  * 2. 拖动中 → grabbing
  * 3. 力度柱 → ns-resize（上下拖动改力度）
  * 4. 擦除修饰键 → not-allowed（按下会删，不是移动）
+ * 4b. 擦除修饰键 + 右缘 → ew-resize（那是**时间伸缩**，不是擦除）
  * 5. 命中边缘 → ew-resize；命中主体 → move
  * 6. 空白且可写 → crosshair（左键按下即画）
  */
@@ -53,7 +54,11 @@ export function midiCursorFor(input: MidiCursorInput): MidiCursor {
     if (!input.canWrite) return "default";
     if (input.dragging) return "grabbing";
     if (input.overVelocityBar) return "ns-resize";
-    if (input.eraseModifier) return "not-allowed";
+    /*
+     * Alt + **右缘** = 时间伸缩（与片段边缘的时间伸缩同一条语言）。
+     * 它承诺的是"拉长 / 缩短"，不是"删除" —— 光标必须说同一句话。
+     */
+    if (input.eraseModifier) return input.hit?.edge === "right" ? "ew-resize" : "not-allowed";
     if (!input.hit) return "crosshair";
     return input.hit.edge ? "ew-resize" : "move";
 }

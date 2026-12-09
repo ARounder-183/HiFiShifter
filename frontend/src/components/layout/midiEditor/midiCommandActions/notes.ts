@@ -63,7 +63,19 @@ export async function cutSelected(ctx: MidiCommandContext) {
     await commitOps([{ type: "remove_notes", indices }], new Set());
 }
 
-export async function duplicateSelected(ctx: MidiCommandContext) {
+/**
+ * 重复的两种落点（I310 的五条交互之一）。
+ *
+ * - `grid`：按**网格**走一格 —— 连按 Ctrl+D 建出一串等距音符，"等距"是网格；
+ * - `span`：按**选区跨度**走 —— 复刻一段节奏型时它才是对的那个。
+ *
+ * 【为什么默认是 grid】旧实现只有 span：选区不必正好一小节时，连按 Ctrl+D 会
+ * 越走越偏（每一份都按"我第一次选多宽"错开）。菜单里的「重复」也走 grid ——
+ * 用户不会为了"复制到下一格"先去把选区拉成一整格。
+ */
+export type MidiDuplicateMode = "grid" | "span";
+
+export async function duplicateSelected(ctx: MidiCommandContext, mode: MidiDuplicateMode = "grid") {
     const { baseNotes, grid, selectedIndices } = ctx;
     const indices = selectedIndices();
     if (indices.length === 0) return;
@@ -72,11 +84,18 @@ export async function duplicateSelected(ctx: MidiCommandContext) {
         .map((index) => base[index])
         .filter((note): note is MidiNote => note != null);
     if (picked.length === 0) return;
-    const span =
-        Math.max(...picked.map((note) => note.endSec)) -
-        Math.min(...picked.map((note) => note.startSec));
+    const first = Math.min(...picked.map((note) => note.startSec));
+    /*
+     * 步长取**选区起点那一秒**的网格：Tempo Map 与 Swing 下"一格"是逐段不同的，
+     * 用 0 秒处的步长会让 4 秒之后的副本落在半格上。
+     */
+    const step = grid.stepSecAt(first);
+    const span = Math.max(...picked.map((note) => note.endSec)) - first;
     // 零跨度选区（同一时刻的几枚音符）按一格后移，格来自音乐网格而不是秒数常量。
-    await insertNotesAt(ctx, duplicateNotes(base, indices, span > 1e-6 ? span : grid.stepSecAt(0)));
+    await insertNotesAt(
+        ctx,
+        duplicateNotes(base, indices, mode === "span" && span > 1e-6 ? span : step),
+    );
 }
 
 export async function stretchSelection(
