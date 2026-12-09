@@ -20,6 +20,10 @@
  * 点了没反应的条目。
  */
 import { MIDI_CHANNEL_ALL, toggleChannelBit } from "../../../../features/midiEditor/channels";
+import {
+    midiChannelStateOf,
+    patchChannelState,
+} from "../../../../features/midiEditor/channelState";
 import type { MidiCommandSpec, MidiEditCommand } from "../midiCommandSpecs";
 import { setClipActiveTakeRemote } from "../../../../features/session/thunks/timelineThunks";
 import { setMidiEditorBinding } from "../../../../features/session/sessionSlice";
@@ -56,19 +60,30 @@ function setChannelState(ctx: MidiCommandContext, payload?: string | number) {
     const decoded = decodeChannelState(payload);
     if (!decoded) return;
     const { column, target } = decoded;
-    if (column === "audible") {
-        // 试听通道是预览草稿的一部分：与工具条的矩阵走同一条乐观写。
-        patchPreview(ctx, (current) => ({ channels: nextChannelMask(current.channels, target) }));
-        return;
-    }
-    if (column === "visible") {
-        patchMidiSettings(ctx, {
-            visibleChannels: nextChannelMask(ctx.midiSettings.visibleChannels, target),
-        });
-        return;
-    }
-    if (typeof target !== "number") return;
-    patchMidiSettings(ctx, { defaultChannel: target });
+    /*
+     * 三列都从**同一个模型**读（I305）：听来自快照的预览草稿，看与写来自设置。
+     * 各自读各自的字段是旧形状 —— 那样"这一格现在是什么"会有三个答案。
+     */
+    const state = midiChannelStateOf({
+        previewChannels:
+            ctx.previewDraft?.channels ?? ctx.snapshotRef.current?.data.preview.channels ?? null,
+        visibleChannels: ctx.midiSettings.visibleChannels,
+        defaultChannel: ctx.midiSettings.defaultChannel,
+    });
+    const next =
+        column === "write"
+            ? typeof target === "number"
+                ? target
+                : null
+            : nextChannelMask(state[column], target);
+    if (next == null) return;
+    /*
+     * 拆分由模型回答（"哪一列属于哪个袋子"），命令只负责把两个袋子各自交出去：
+     * 听走预览的乐观写，看 / 写走 UI 设置。空袋子不发写。
+     */
+    const patch = patchChannelState(state, { [column]: next });
+    if (Object.keys(patch.settings).length > 0) patchMidiSettings(ctx, patch.settings);
+    if (Object.keys(patch.preview).length > 0) patchPreview(ctx, patch.preview);
 }
 
 /** 这一族的条目。键集合由 `Partial` 约束：拼错一条命令名编译不过。 */

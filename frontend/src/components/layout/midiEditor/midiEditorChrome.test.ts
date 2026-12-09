@@ -2596,13 +2596,16 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
         );
     });
 
-    it("G-NO-LOOP-SURFACE：编辑器不承载循环（§16）", () => {
+    it("G-LOOP-ONE-TRUTH：循环只有一个事实（I307）", () => {
         /*
-         * 循环是**放置**语义：它只在这份 take 被放进片段之后才存在，作者是时间轴。
-         * 编辑器里任何「改周期 / 改圈数 / 播几遍」的入口，都是把放置语义搬进内容编辑。
+         * 【这一条本轮反过来了】上一版的门禁叫「编辑器不承载循环」：循环是**放置**
+         * 语义，作者只能是时间轴。方向是对的（编辑器不该发明自己的周期 / 圈数），
+         * 结论错了 —— 用户调循环的时机永远是"我正在这个面板里听它"，回时间轴改一次
+         * 再回来，播放头已经不在原处了。
          *
-         * 这条门禁钉的是**形状**：那一整套符号连出现都不允许出现。删掉实现而不删
-         * 名字，等于给下一个人留了一个「这里以前有东西」的钩子 —— 而它会被挂回去。
+         * 现在的判据是**一个事实**：编辑器可以有一个开关，但它读写的必须是片段自己的
+         * `clip.loopEnabled`（经 `toggleClipLoop` 那条唯一写路径）。"自己发明一套周期"
+         * 仍然一个符号都不许出现。
          */
         const banned = [
             "loopCycle",
@@ -2613,7 +2616,6 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
             "fitCycleToContent",
             "loopAudition",
             "MidiLoopBracket",
-            "midi_loop_",
             "×K",
         ];
         const offenders: string[] = [];
@@ -2623,7 +2625,24 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
                 if (code.includes(marker)) offenders.push(name + ": " + marker);
             }
         }
-        expect(offenders, "编辑器又长出一个循环控件").toEqual([]);
+        expect(offenders, "编辑器又自己发明了一套循环语义").toEqual([]);
+        /*
+         * 一个事实：循环状态**不在设置里**（设置是编辑器自己的偏好，循环属于片段）。
+         * 它在编辑器里只出现两次：读 `clip.loopEnabled`，写 `toggleClipLoop`。
+         */
+        expect(
+            stripSourceComments(source(join("features", "midiEditor", "settings.ts"))),
+        ).not.toContain("loopEnabled");
+        expect(stripSourceComments(midiSource("midiCommands/view.ts"))).toContain(
+            "toggleClipLoop({",
+        );
+        for (const name of midiProductFiles()) {
+            if (name === "midiCommands/view.ts") continue;
+            expect(
+                stripSourceComments(midiSource(name)),
+                name + " 自己写了一份循环写入",
+            ).not.toContain("setClipsStateBulkRemote(");
+        }
         // 组件不得自己发 `set_clip_state`：写回只能走模型的回调。
         for (const name of ["MidiEditorArea.tsx"]) {
             expect(
@@ -4022,7 +4041,12 @@ describe("★ 门禁：位置真实性 / 播放窗口 / 表面收敛（I300–I3
         const settings = strippedSource(join(MIDI_DIR, "MidiSettingsDialog.tsx"));
         // 六节里有一节叫"试听"，而且通道矩阵只出现在"通道"那一节。
         expect(settings).toContain('data-hs-midi-settings-section="audition"');
-        expect(settings.match(/<MidiChannelMatrix/g)?.length ?? 0).toBe(2);
+        /*
+         * 【为什么是**一枚**】通道一节现在是一张**三列表**（听 / 看 / 写，I305）：
+         * 两枚 4×4 是旧形状（可见一枚、试听一枚），它让"第 13 个是哪一位"
+         * 在两枚矩阵之间可以不一致。
+         */
+        expect(settings.match(/<MidiChannelMatrix/g)?.length ?? 0).toBe(1);
         // 试听参数（增益 / 音色 / 复音）住在这里，不再是第二个对话框。
         for (const key of ["midi_preview_gain", "midi_preview_timbre", "midi_preview_polyphony"]) {
             expect(settings).toContain(key);

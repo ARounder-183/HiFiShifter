@@ -45,6 +45,8 @@ export const MIDI_OVERFLOW_CONTROL_KEYS = [
     "noteLength",
     "take-length",
     "snap",
+    // 循环开关（I307）：与吸附同档让位 —— 它也是"偶尔调一次"的开关。
+    "loop",
     "lane",
     "lane-stack",
     "pitch-source",
@@ -67,6 +69,7 @@ export interface MidiOverflowActions {
      */
     readonly runCommand: MidiRunCommand;
     readonly toggleSnap: () => void;
+    readonly toggleLoop: () => void;
     readonly toggleLane: () => void;
     readonly togglePreview: () => void;
     readonly openPreviewSettings: () => void;
@@ -79,6 +82,9 @@ export interface MidiOverflowMenuArgs {
     readonly followArrangeGrid: boolean;
     readonly noteLength: GridSize;
     readonly snapEnabled: boolean;
+    readonly loopEnabled: boolean;
+    /** 循环有没有意义（片段比内容长）。 */
+    readonly loopAvailable: boolean;
     readonly previewEnabled: boolean;
     /** 行按钮的读数（"控制器行 · CC 11"之类）。 */
     readonly laneLabel: string;
@@ -151,6 +157,14 @@ export function buildMidiOverflowMenu(args: MidiOverflowMenuArgs): AppMenuItemSp
             label: t("midi_snap"),
             checked: args.snapEnabled,
             onSelect: actions.toggleSnap,
+        },
+        {
+            key: "loop",
+            label: t("midi_loop"),
+            checked: args.loopEnabled,
+            disabled: !args.loopAvailable,
+            hint: args.loopAvailable ? undefined : t("midi_loop_unavailable"),
+            onSelect: actions.toggleLoop,
         },
         {
             key: "lane",

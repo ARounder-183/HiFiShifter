@@ -124,6 +124,7 @@ import { ClipFormantToolWindow } from "./timeline/clip/ClipFormantToolWindow";
 import { timelineViewportBus } from "../../utils/timelineViewportBus";
 import { frontendLog } from "../../services/frontendLog";
 import { useMidiTakeNoteHydration } from "./pianoRoll/panel/useMidiTakeNoteHydration";
+import { toggleClipLoop } from "../../features/session/clipLoop";
 
 export const TimelinePanel: React.FC = () => {
     const { t, tf, tVars } = useI18n();
@@ -1884,46 +1885,19 @@ export const TimelinePanel: React.FC = () => {
                                               }),
                                           );
                                       }}
-                                      onToggleLoop={(ids, loopEnabled) => {
-                                          const session = sessionRef.current;
-                                          const updates = ids.map((id) => {
-                                              const clip = session.clips.find(
-                                                  (entry) => entry.id === id,
-                                              );
-                                              const update: {
-                                                  clipId: string;
-                                                  loopEnabled: boolean;
-                                                  sourceEndSec?: number;
-                                              } = { clipId: id, loopEnabled };
-                                              // 关闭循环的瞬间：非 Loop 正放 Clip 按
-                                              // 派生窗口模型归一 source_end
-                                              //（= 起点+长度×速率）。循环期间锚点被
-                                              // 回绕/窗口被保持，直接关掉会把陈旧
-                                              // 窗口带入非 Loop 状态 —— 静音区冻结、
-                                              // 音频错位都源于此。
-                                              // 与后端 clip_effective_source_end_sec
-                                              // 一致：不按 midiNoteData 排除 —— 音高
-                                              // 参考块等无源媒体 Clip 的音高曲线
-                                              //（trim_and_resample_midi）同样使用派生
-                                              // 窗口，存储值也必须一并归一。
-                                              if (!loopEnabled && clip && !clip.reversed) {
-                                                  const rate =
-                                                      Number(clip.playbackRate) > 0
-                                                          ? Number(clip.playbackRate)
-                                                          : 1;
-                                                  update.sourceEndSec =
-                                                      (Number(clip.sourceStartSec) || 0) +
-                                                      Math.max(0, clip.lengthSec) * rate;
-                                              }
-                                              return update;
-                                          });
-                                          void dispatch(
-                                              setClipsStateBulkRemote({
-                                                  updates,
-                                                  checkpoint: true,
-                                              }),
-                                          );
-                                      }}
+                                      onToggleLoop={(ids, loopEnabled) =>
+                                          /*
+                                           * 循环开关的**唯一写路径**（I307）：关掉时的窗口归一
+                                           * 与 MIDI 工具条的循环开关共用同一份（见
+                                           * `features/session/clipLoop`）。
+                                           */
+                                          toggleClipLoop({
+                                              clips: sessionRef.current.clips,
+                                              ids,
+                                              loopEnabled,
+                                              dispatch,
+                                          })
+                                      }
                                       onSetChannelMode={(ids, mode) => {
                                           // 批量走 bulk 通道：单次 IPC + 单个撤销步。
                                           // 作用范围（active take / 全部 take）跟随全局的

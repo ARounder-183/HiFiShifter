@@ -33,10 +33,10 @@ import React from "react";
 import { AppDialog } from "../../../ui/Dialog";
 import { AppField, AppForm, AppFormSection, AppSwitchRow } from "../../../ui/Field";
 import { AppNumberField, AppSelect } from "../../../ui";
-import { MIDI_CHANNEL_ALL } from "../../../features/midiEditor/channels";
 import type { MidiChannelTheme } from "../../../features/midiEditor/channelIdentity";
 import type { MidiPreviewSettings } from "../../../features/midiEditor/types";
 import { MidiChannelMatrix } from "./MidiChannelMatrix";
+import { MIDI_CHANNEL_ALL, toggleChannelBit } from "../../../features/midiEditor/channels";
 import {
     isTimeUnit,
     MIDI_GRID_SIZE_CHOICES,
@@ -399,53 +399,75 @@ export function MidiSettingsDialog({
                     </div>
 
                     {/*
-                     * 通道一节（D-12 / S-08）：可见性与试听各一枚矩阵。
+                     * 通道一节（I305）：**一张三列表**。
                      *
-                     * 【为什么两枚而不是一枚】它们是**两件事**：隐藏只影响画什么，试听只影响
-                     * 听什么。合成一枚会造出"我看不见它，所以它也听不见"这条错误推论 ——
-                     * 而这正是用户最常问的那个问题。
+                     * 【为什么合成一张】"听 / 看 / 写"是同一个通道的三列，而它们此前分居
+                     * 两枚 4×4 矩阵（可见 / 试听）与音符属性的一个下拉（写入通道）。用户要
+                     * 回答"这条 take 的通道状态"必须打开三个地方 —— 而三处的"第 13 个是哪
+                     * 一位"还可能不一致。
+                     *
+                     * 【为什么列还是分开的】合成一张表**不**等于合并语义：听仍然只影响响不响，
+                     * 看仍然只影响画不画。表只是让它们并排，让"我看不见它，所以它也听不见"
+                     * 这条错误推论一眼就能被推翻。
                      */}
                     <div data-hs-midi-settings-section="channels">
                         <AppFormSection title={t("midi_settings_section_channels")}>
-                            <AppField
-                                label={t("midi_settings_visible_channels")}
-                                hint={t("midi_settings_visible_channels_hint")}
-                            >
-                                <MidiChannelMatrix
-                                    label={t("midi_settings_visible_channels")}
-                                    value={settings.visibleChannels}
-                                    onPatch={(updater) =>
-                                        patchSettings({
-                                            visibleChannels:
-                                                updater(settings.visibleChannels) &
-                                                MIDI_CHANNEL_ALL,
-                                        })
-                                    }
-                                    t={t}
-                                    tVars={tVars}
-                                    theme={channelTheme}
-                                />
-                            </AppField>
-                            {preview ? (
-                                <AppField
-                                    label={t("midi_settings_audible_channels")}
-                                    hint={t("midi_settings_audible_channels_hint")}
-                                >
-                                    <MidiChannelMatrix
-                                        label={t("midi_settings_audible_channels")}
-                                        value={preview.channels}
-                                        onPatch={(updater) =>
+                            <MidiChannelMatrix
+                                label={t("midi_settings_section_channels")}
+                                columns={[
+                                    {
+                                        key: "audible",
+                                        label: t("midi_settings_audible_channels"),
+                                        mode: "multi",
+                                        value: preview?.channels ?? MIDI_CHANNEL_ALL,
+                                        onToggle: (channel) => {
+                                            if (!preview) return;
                                             patchPreview({
-                                                channels:
-                                                    updater(preview.channels) & MIDI_CHANNEL_ALL,
-                                            })
-                                        }
-                                        t={t}
-                                        tVars={tVars}
-                                        theme={channelTheme}
-                                    />
-                                </AppField>
-                            ) : null}
+                                                channels: toggleChannelBit(
+                                                    preview.channels,
+                                                    channel,
+                                                ),
+                                            });
+                                        },
+                                        onAll: () =>
+                                            preview && patchPreview({ channels: MIDI_CHANNEL_ALL }),
+                                        onNone: () => preview && patchPreview({ channels: 0 }),
+                                    },
+                                    {
+                                        key: "visible",
+                                        label: t("midi_settings_visible_channels"),
+                                        mode: "multi",
+                                        value: settings.visibleChannels,
+                                        onToggle: (channel) =>
+                                            patchSettings({
+                                                visibleChannels: toggleChannelBit(
+                                                    settings.visibleChannels,
+                                                    channel,
+                                                ),
+                                            }),
+                                        onAll: () =>
+                                            patchSettings({ visibleChannels: MIDI_CHANNEL_ALL }),
+                                        onNone: () => patchSettings({ visibleChannels: 0 }),
+                                    },
+                                    {
+                                        key: "write",
+                                        label: t("midi_settings_channel"),
+                                        mode: "single",
+                                        value: settings.defaultChannel,
+                                        onToggle: (channel) =>
+                                            patchSettings({ defaultChannel: channel }),
+                                    },
+                                ]}
+                                t={t}
+                                tVars={tVars}
+                                theme={channelTheme}
+                            />
+                            <div className="hs-type-caption">
+                                {t("midi_settings_visible_channels_hint")}
+                            </div>
+                            <div className="hs-type-caption">
+                                {t("midi_settings_audible_channels_hint")}
+                            </div>
                         </AppFormSection>
                     </div>
 
@@ -458,6 +480,11 @@ export function MidiSettingsDialog({
                      */}
                     <div data-hs-midi-settings-section="audition">
                         <AppFormSection title={t("midi_settings_section_audition")}>
+                            {/*
+                             * **两个开关**（I306）：监听（工具条扬声器）与试听（这里）。
+                             * "编辑时也发声"不是第三个开关 —— 它是**试听的子项**：试听关着
+                             * 的时候，"画的时候要不要响"这个问题不存在。
+                             */}
                             <AppSwitchRow
                                 label={t("midi_settings_audition_enabled")}
                                 checked={settings.auditionEnabled}
@@ -465,9 +492,12 @@ export function MidiSettingsDialog({
                                     patchSettings({ auditionEnabled: checked })
                                 }
                             />
+                            {/* 缩进 + 父项关掉时整行灰掉：层级与可用性说的是同一件事。 */}
                             <AppSwitchRow
+                                className="pl-4"
                                 label={t("midi_settings_audition_while_editing")}
                                 checked={settings.auditionWhileEditing}
+                                disabled={!settings.auditionEnabled}
                                 onCheckedChange={(checked) =>
                                     patchSettings({ auditionWhileEditing: checked })
                                 }

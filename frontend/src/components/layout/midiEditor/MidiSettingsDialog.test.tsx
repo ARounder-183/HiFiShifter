@@ -153,6 +153,32 @@ test("打开「跟随时间轴网格」立刻 patch followArrangeGrid", async ()
     expect(patch).toHaveBeenCalledWith({ followArrangeGrid: true });
 });
 
+/*
+ * ★ 声音两个开关（I306）：试听关掉时，"编辑时也发声"是**灰的**。
+ *
+ * 【为什么它是子项】"画的时候要不要响"这个问题在"试听"关着时不存在。做成两个
+ * 平级开关，用户就会看到两个都关着的行 —— 而它们其实是一个开关加一个修饰。
+ */
+test("试听关掉时「编辑时也发声」整行灰掉", async () => {
+    const model = makeProps({
+        settings: {
+            ...DEFAULT_MIDI_EDITOR_SETTINGS,
+            auditionEnabled: false,
+        } as MidiEditorSettings,
+    });
+    await mountDialog(model);
+    const child = Array.from(document.querySelectorAll<HTMLElement>('[role="switch"]')).find(
+        (node) => {
+            const label = node.id ? document.querySelector(`label[for="${node.id}"]`) : null;
+            return (label?.textContent ?? "") === "midi_settings_audition_while_editing";
+        },
+    );
+    expect(child, "找不到编辑时试听开关").not.toBeNull();
+    expect(child!.hasAttribute("disabled") || child!.getAttribute("data-disabled") != null).toBe(
+        true,
+    );
+});
+
 test("编辑时试听开关有入口且立刻 patch", async () => {
     const model = makeProps();
     await mountDialog(model);
@@ -186,23 +212,30 @@ test("免吸附键绑定为「无」时不写这句话（没有键可按住）",
     expect(document.body.querySelector("[data-hs-midi-snap-modifier-hint]")).toBeNull();
 });
 /*
- * 通道一节（D-12 / S-08）：可见与试听是**两枚**矩阵，而且可见那一条要写清
- * "隐藏 ≠ 静音"。合成一枚会造出"我看不见它，所以它也听不见"这条错误推论。
+ * 通道一节（I305）：**一张三列表**（听 / 看 / 写），而不是两枚 4×4 矩阵。
+ *
+ * 【为什么合成一张】三列是同一个通道的三个问题；分居两枚矩阵（可见 / 试听）
+ * 与音符属性的一个下拉（写入通道）时，用户要回答"这条 take 的通道状态"必须
+ * 打开三个地方 —— 而三处的"第 13 个是哪一位"还可能不一致。
+ *
+ * 【为什么"隐藏 ≠ 静音"的说明还在】合成一张表**不**等于合并语义：两列并排
+ * 恰恰让"我看不见它，所以它也听不见"这条错误推论一眼被推翻。
  */
-test("通道一节：可见与试听两枚矩阵都在，且各有无障碍名", async () => {
+test("通道一节：一张三列表，列头就是听 / 看 / 写", async () => {
     await mountDialog(makeProps());
-    const groups = Array.from(document.body.querySelectorAll<HTMLElement>('[role="group"]'));
-    const labels = groups.map((node) => node.getAttribute("aria-label") ?? "");
-    expect(labels).toContain("midi_settings_visible_channels");
-    expect(labels).toContain("midi_settings_audible_channels");
-    // 16 位矩阵 = 16 颗按钮，两枚共 32 颗。
-    expect(
-        groups
-            .filter(
-                (node) => node.getAttribute("aria-label") === "midi_settings_visible_channels",
-            )[0]!
-            .querySelectorAll("button").length,
-    ).toBe(16);
+    const matrix = document.body.querySelector<HTMLElement>("[data-hs-midi-channel-matrix]");
+    expect(matrix, "找不到通道矩阵").not.toBeNull();
+    for (const column of ["audible", "visible", "write"]) {
+        expect(
+            matrix!.querySelector('[data-hs-midi-channel-column-head="' + column + '"]'),
+            "缺少一列：" + column,
+        ).not.toBeNull();
+        // 每列 16 格 —— 三列共用同一张通道表。
+        expect(
+            matrix!.querySelectorAll('[data-hs-midi-channel-column="' + column + '"]'),
+        ).toHaveLength(16);
+    }
+    expect(matrix!.getAttribute("aria-label")).toBe("midi_settings_section_channels");
 });
 
 test("可见通道的说明写清「隐藏 ≠ 静音」", async () => {
@@ -212,7 +245,7 @@ test("可见通道的说明写清「隐藏 ≠ 静音」", async () => {
     expect(text).toContain("midi_settings_audible_channels_hint");
 });
 
-test("点可见矩阵里的通道立刻 patch visibleChannels", async () => {
+test("点「看」列的一格立刻 patch visibleChannels（不碰试听）", async () => {
     const model = makeProps({
         settings: {
             ...DEFAULT_MIDI_EDITOR_SETTINGS,
@@ -220,15 +253,17 @@ test("点可见矩阵里的通道立刻 patch visibleChannels", async () => {
         } as MidiEditorSettings,
     });
     await mountDialog(model);
-    const group = Array.from(document.body.querySelectorAll<HTMLElement>('[role="group"]')).find(
-        (node) => node.getAttribute("aria-label") === "midi_settings_visible_channels",
+    const cell = document.body.querySelector<HTMLElement>(
+        '[data-hs-midi-channel-column="visible"]',
     );
-    expect(group, "找不到可见通道矩阵").not.toBeNull();
+    expect(cell, "找不到「看」列").not.toBeNull();
     await act(async () => {
-        group!.querySelectorAll("button")[0]!.click();
+        cell!.click();
     });
     const patch = model.patchSettings as unknown as ReturnType<typeof vi.fn>;
     expect(patch).toHaveBeenCalledWith({ visibleChannels: 0xfffe });
+    // 「看」不产生一次试听写：两个袋子各归各的（I305）。
+    expect(model.applyPreview as unknown as ReturnType<typeof vi.fn>).not.toHaveBeenCalled();
 });
 
 /*
@@ -279,7 +314,7 @@ test("六节按语义分好，且顺序稳定", async () => {
     expect(sections).toEqual(["notes", "grid", "display", "channels", "audition", "preview"]);
 });
 
-test("每节都至少有一个控件，且通道节恰好两枚矩阵", async () => {
+test("每节都至少有一个控件，且通道节恰好一张三列表", async () => {
     await mountDialog(makeProps());
     const sections = Array.from(
         document.body.querySelectorAll<HTMLElement>("[data-hs-midi-settings-section]"),
@@ -292,8 +327,12 @@ test("每节都至少有一个控件，且通道节恰好两枚矩阵", async ()
     const channels = document.body.querySelector<HTMLElement>(
         '[data-hs-midi-settings-section="channels"]',
     )!;
-    // 可见 + 试听：**两枚**，不多不少（第三枚就是"通道矩阵出现两次"那条缺陷）。
-    expect(channels.querySelectorAll('[role="group"]').length).toBe(2);
+    /*
+     * **一张**矩阵，不多不少：三列（听 / 看 / 写）在同一个 `role="group"` 里。
+     * 第二张矩阵就是"同一个通道状态有两个入口"那条缺陷（I305）。
+     */
+    expect(channels.querySelectorAll('[role="group"]').length).toBe(1);
+    expect(channels.querySelectorAll("[data-hs-midi-channel-matrix]").length).toBe(1);
     // 试听节里没有矩阵 —— 它只回答"响不响、多响、什么音色"。
     const audition = document.body.querySelector<HTMLElement>(
         '[data-hs-midi-settings-section="audition"]',

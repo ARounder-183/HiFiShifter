@@ -218,7 +218,7 @@ test("设置：左键开对话框、右键开它自己的菜单", async () => {
     expect(menu!.textContent ?? "").toContain(enUS.midi_settings_reset);
 });
 
-test("通道过滤：左键切换全部 ↔ 上次掩码，右键打开 16 位矩阵", async () => {
+test("通道过滤：左键切换全部 ↔ 上次掩码，右键打开**三列**矩阵", async () => {
     const model = makeModel();
     await mount(model);
     await act(async () => {
@@ -229,7 +229,18 @@ test("通道过滤：左键切换全部 ↔ 上次掩码，右键打开 16 位�
     await rightClick(control("midiChannelFilter"));
     const menu = openMenu();
     expect(menu).not.toBeNull();
-    expect(menu!.textContent ?? "").toContain(enUS.midi_channel_all);
+    /*
+     * 三列（听 / 看 / 写）是**三个子菜单**：16 × 3 的网格放进菜单会撑到半屏。
+     * 判据是"三列的列头都在" —— 它们来自同一个 `MidiChannelState`（I305）。
+     */
+    const text = menu!.textContent ?? "";
+    for (const label of [
+        enUS.midi_channel_filter,
+        enUS.midi_settings_visible_channels,
+        enUS.midi_settings_channel,
+    ]) {
+        expect(text, "缺少一列：" + label).toContain(label);
+    }
 });
 
 test("试听：左键开关；右键**贴按钮**落到设置的试听节（不走 runCommand）", async () => {

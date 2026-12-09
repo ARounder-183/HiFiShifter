@@ -178,6 +178,15 @@ export interface MidiCommandState {
     } | null;
     /** 这条 take 是不是音高来源（I20）。 */
     readonly pitchSource: boolean;
+    /** 片段自己的循环开关（I307：编辑器不持有第二份状态）。 */
+    readonly loopEnabled: boolean;
+    /**
+     * 循环**有没有意义**：片段比内容长才可能有第二次。
+     *
+     * 【为什么不是一个算式】片段长度与内容长度各有唯一来源（`clip.lengthSec` /
+     * `takeLengthSec`），在这里再算一遍就是第二份判据。调用方折成一个布尔交进来。
+     */
+    readonly loopAvailable: boolean;
     /** 来源规则（菜单的勾选态与掩码标签读它）；`null` = 不是来源。 */
     readonly pitchSourceOptions: MidiPitchSourceOptions | null;
     /** 选区里出现的通道（"以选中通道为来源"读它）。 */
@@ -369,7 +378,8 @@ export type MidiEditCommand =
     | "laneToggleVisible"
     | "setChannelState"
     | "openSettings"
-    | "resetSettings";
+    | "resetSettings"
+    | "toggleLoop";
 
 /**
  * 快捷键列（由调用方从键位系统实时取）。

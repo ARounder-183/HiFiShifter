@@ -320,6 +320,12 @@ function useMidiEditorWiring(args: MidiEditorWiringArgs) {
         pitchSource: snapshot?.pitchSource != null,
         // 菜单勾选态只认"启用的规则"：关闭时规则仍在，但菜单要显示未勾选。
         pitchSourceOptions: snapshot?.pitchSource.enabled ? snapshot.pitchSource.options : null,
+        /*
+         * 循环（I307）：**片段自己的** `loopEnabled`，编辑器不持有第二份状态。
+         * "有没有意义"在这里折成一个布尔 —— 片段比内容长才可能有第二次。
+         */
+        loopEnabled: clip?.loopEnabled === true,
+        loopAvailable: (clip?.lengthSec ?? 0) > takeLengthSec + 1e-6,
         selectionChannels,
         visibleChannels: midiSettings.visibleChannels,
         clipboardCount: noteClipboard.length,

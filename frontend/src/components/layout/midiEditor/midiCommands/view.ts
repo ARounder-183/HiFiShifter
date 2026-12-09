@@ -4,6 +4,7 @@
  * 它们不改音符，只改「看见什么」。菜单里因此没有一条会进撤销栈。
  */
 import type { MidiCommandSpec, MidiEditCommand } from "../midiCommandSpecs";
+import { toggleClipLoop } from "../../../../features/session/clipLoop";
 import { noSelection, writeOnly } from "./common";
 import {
     hideUnselectedChannels,
@@ -217,6 +218,37 @@ export const viewCommands = {
         surfaces: ["emptyMenu"],
         submenu: "view",
         run: (ctx) => showAllChannels(ctx),
+    },
+    /*
+     * 循环开关（I307）：**一个事实**，两个入口（工具条按钮 + 视图盒子）。
+     *
+     * 【为什么编辑器里要它】改循环此前只能回时间轴的片段右键菜单 —— 而用户调循环
+     * 的时机永远是"我正在这个面板里听它"。
+     *
+     * 【为什么它不持有状态】写的是**片段自己的** `clip.loopEnabled`，走时间轴既有的
+     * 批量写通道（`toggleClipLoop`，同一条撤销步、同一段窗口归一）。编辑器里多一份
+     * `loopEnabled` 就会在时间轴改过之后说谎。
+     */
+    toggleLoop: {
+        group: "view",
+        labelKey: "midi_loop",
+        surfaces: ["emptyMenu", "toolbarOverflow"],
+        submenu: "view",
+        checked: (state) => state.loopEnabled,
+        /*
+         * 片段不比内容长时循环没有第二次 —— 一个"点了什么都不发生"的开关比没有更糟。
+         */
+        disabled: (state) => !state.loopAvailable,
+        run: (ctx) => {
+            const clip = ctx.clip;
+            if (!clip) return;
+            toggleClipLoop({
+                clips: [clip],
+                ids: [clip.id],
+                loopEnabled: !clip.loopEnabled,
+                dispatch: ctx.dispatch,
+            });
+        },
     },
     /*
      * 两个**查询类**面板工具。

@@ -143,6 +143,10 @@ export interface MidiEditorMenuArgs {
     readonly showMidiLayer: boolean;
     /** 这条 take 是不是音高来源（I20）。 */
     readonly pitchSource: boolean;
+    /** 片段自己的循环开关（I307：编辑器不持有第二份状态）。 */
+    readonly loopEnabled: boolean;
+    /** 循环有没有意义（片段比内容长）。 */
+    readonly loopAvailable: boolean;
     /** 来源规则；`null` = 不是来源。 */
     readonly pitchSourceOptions: MidiPitchSourceOptions | null;
     /** 选区出现的通道。 */
@@ -178,6 +182,8 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
         clipboardCount,
         consumption,
         laneReadonlyFor,
+        loopAvailable,
+        loopEnabled,
         midiGrid,
         midiSnapEnabled,
         noteCount,
@@ -305,6 +311,8 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
             view: { ghostNotes: showGhosts, showMidiLayer },
             pitchSource,
             pitchSourceOptions,
+            loopEnabled,
+            loopAvailable,
             selectionChannels,
             clipboardCount,
             noteCount,
@@ -327,6 +335,8 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
         caps,
         consumption,
         clipboardCount,
+        loopAvailable,
+        loopEnabled,
         midiGrid,
         midiSnapEnabled,
         noteCount,

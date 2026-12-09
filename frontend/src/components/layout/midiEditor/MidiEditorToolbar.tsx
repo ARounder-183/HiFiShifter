@@ -69,9 +69,11 @@ import {
     midiChannelBit,
 } from "../../../features/midiEditor/channels";
 import { buildMidiLaneStackMenu } from "./midiLaneMenu";
-import { midiChannelMenuItems } from "./midiChannelMenu";
+import { useMidiToolbarChannelItems } from "./useMidiToolbarChannelItems";
+import { midiChannelStateOf } from "../../../features/midiEditor/channelState";
 import { MidiSnapMenu } from "./MidiSnapMenu";
 import { MidiSourceMenu } from "./MidiSourceMenu";
+import { MidiLoopButton } from "./MidiLoopButton";
 import { MidiTakeLengthField } from "./MidiTakeLengthField";
 import { buildMidiOverflowMenu } from "./midiOverflowMenu";
 import { MidiSettingsMenu } from "./MidiSettingsMenu";
@@ -169,21 +171,28 @@ export function MidiEditorToolbar({
     const preview = toolbar.preview;
     const previewEnabled = preview?.enabled !== false;
     const mask = preview?.channels ?? MIDI_CHANNEL_ALL;
+    /* 循环（I307）：片段自己的属性 + "有没有意义"的一个布尔。 */
+    const loopEnabled = shell.clip?.loopEnabled === true;
+    const loopAvailable = (shell.clip?.lengthSec ?? 0) > contentEndSec + 1e-6;
 
     const theme = shell.isDark ? "dark" : "light";
-    const channelItems = React.useMemo(
-        () =>
-            midiChannelMenuItems({
-                value: mask,
-                // 工具条这一枚矩阵改的是**试听通道**（听），见 I305 的三列。
-                column: "audible",
-                runCommand: toolbar.runMenuCommand,
-                t,
-                tVars,
-                theme,
-            }),
-        [mask, t, tVars, theme, toolbar.runMenuCommand],
-    );
+    /*
+     * 通道矩阵：**三列**（听 / 看 / 写）来自同一个 `MidiChannelState`（I305）。
+     * 工具条按钮的右键摆的就是这三列 —— 它们此前分居工具条、设置、音符属性
+     * 三个入口，用户要拼出"这条 take 的通道状态"必须打开三个地方。
+     */
+    const channelState = midiChannelStateOf({
+        previewChannels: preview?.channels ?? null,
+        visibleChannels: toolbar.midiSettings.visibleChannels,
+        defaultChannel: toolbar.midiSettings.defaultChannel,
+    });
+    const channelItems = useMidiToolbarChannelItems({
+        state: channelState,
+        runCommand: toolbar.runMenuCommand,
+        t,
+        tVars,
+        theme,
+    });
 
     /*
      * 行栈的标签与提示：一条行时就是它的名字，多条时用本语言的列举分隔符串起来。
@@ -261,6 +270,8 @@ export function MidiEditorToolbar({
                 followArrangeGrid: toolbar.followArrangeGrid,
                 noteLength,
                 snapEnabled: toolbar.snapEnabled,
+                loopEnabled: shell.clip?.loopEnabled === true,
+                loopAvailable: (shell.clip?.lengthSec ?? 0) > contentEndSec + 1e-6,
                 previewEnabled,
                 laneLabel,
                 laneVisible: toolbar.laneVisible,
@@ -277,6 +288,8 @@ export function MidiEditorToolbar({
                     // 内容长度的三条落点由 buildTakeLengthMenu 直接写成命令。
                     runCommand: runMenuCommand,
                     toggleSnap: () => runCommand("toggleMidiSnap"),
+                    // 循环（I307）：与工具条那枚开关同一条命令。
+                    toggleLoop: () => runMenuCommand("toggleLoop"),
                     toggleLane: () => setLaneVisible(!toolbar.laneVisible),
                     /*
                      * 试听开关**只有这一份实现**（乐观写）。
@@ -499,6 +512,14 @@ export function MidiEditorToolbar({
                         effective={snapVisual.effective}
                     />
                 </ToolbarSlot>
+
+                <MidiLoopButton
+                    tier={tier}
+                    loopEnabled={loopEnabled}
+                    loopAvailable={loopAvailable}
+                    onToggle={() => runMenuCommand("toggleLoop")}
+                    t={t}
+                />
 
                 {/* 控制器行：左键显隐、右键选哪条（见 MidiEditorToolbar 头注）。 */}
                 <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.laneStack} tier={tier}>

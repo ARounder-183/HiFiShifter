@@ -49,6 +49,9 @@ function readyInput(): MidiMenuInput {
         single: { pitch: 60, startSec: 1, lengthSec: 0.5, velocity: 100, channel: 0, muted: false },
         common: { channel: 0, muted: false },
         pitchSource: false,
+        // 循环：片段比内容长 ⇒ 开关可用（I307）。
+        loopEnabled: false,
+        loopAvailable: true,
         pitchSourceOptions: null,
         selectionChannels: [0],
         view: { ghostNotes: true, showMidiLayer: true },

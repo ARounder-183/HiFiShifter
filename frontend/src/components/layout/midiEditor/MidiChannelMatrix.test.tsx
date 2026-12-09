@@ -1,24 +1,23 @@
 // @vitest-environment jsdom
 /**
- * 16 位通道矩阵：**一份实现，两种形态**。
+ * 16 位通道矩阵：**一份实现，三列**（I305）。
  *
- * 【为什么两种形态都要测】菜单形态与对话框形态共用同一张通道表，但**patch 的语义**
- * 是各自实现的。只测一种，另一种就可以悄悄变成"每次切换都清空其它位"——而那个
- * 症状在界面上表现为"点了没反应"（下一次 IPC 回读把刚点的那位抹掉）。
+ * 【为什么三列都要测】三列共用同一份渲染，但**取值语义**不同：听 / 看是掩码位，
+ * 写是单选值。只测一种，另一种就可以悄悄变成"每次点都清空其它位"——而那个症状
+ * 在界面上表现为"点了没反应"（下一次 IPC 回读把刚点的那位抹掉）。
  *
- * 【为什么用受控壳】菜单形态现在只发命令（`setChannelState` + 「列|通道」载荷），
- * 因此这里把命令真的接到一个掩码上 —— 它同时验证了载荷的编解码。只有把状态
- * 真的接起来，才能证明连续两次点击是**累加**的。
+ * 【为什么用受控壳】矩阵只发"这一格点了"，值由调用方接住。只有把状态真的接起来，
+ * 才能证明连续两次点击是**累加**的、而"写"列是**互斥**的。
  */
 import React from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { enUS } from "../../../i18n/en-US";
 import { I18nProvider } from "../../../i18n/I18nProvider";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
-import { MidiChannelMatrix } from "./MidiChannelMatrix";
+import { MidiChannelMatrix, type MidiChannelMatrixColumn } from "./MidiChannelMatrix";
 import { midiChannelMenuItems } from "./midiChannelMenu";
 import { decodeChannelState } from "./midiCommandPayloads";
 import { MIDI_CHANNEL_ALL, toggleChannelBit } from "../../../features/midiEditor/channels";
@@ -29,57 +28,107 @@ const t = (key: keyof typeof enUS) => String(enUS[key]);
 const tVars = (key: keyof typeof enUS, vars: Record<string, string | number>) =>
     String(enUS[key]).replace(/\{(\w+)\}/g, (_match, name: string) => String(vars[name] ?? ""));
 
-test("菜单形态：逐位切换只翻转那一位", () => {
-    let mask = 0b0000_0000_0000_0101; // 通道 1 与 3
-    /* 命令的**唯一**执行者：解码载荷 → 改掩码（列必须是 audible，即试听通道）。 */
-    const runCommand = (command: string, payload?: string | number) => {
-        expect(command).toBe("setChannelState");
-        const decoded = decodeChannelState(payload);
-        expect(decoded?.column).toBe("audible");
-        if (decoded?.target === "all") mask = MIDI_CHANNEL_ALL;
-        else if (decoded?.target === "none") mask = 0;
-        else if (typeof decoded?.target === "number") mask = toggleChannelBit(mask, decoded.target);
-    };
-    const items = midiChannelMenuItems({
-        value: mask,
-        column: "audible",
-        runCommand,
-        t,
-        tVars,
-        theme: "dark",
+/** 三列的受控壳：听 / 看是掩码，写是单选。 */
+function columns(
+    state: { audible: number; visible: number; write: number },
+    set: (patch: Partial<typeof state>) => void,
+): MidiChannelMatrixColumn[] {
+    return [
+        {
+            key: "audible",
+            label: "audible",
+            mode: "multi",
+            value: state.audible,
+            onToggle: (channel) => set({ audible: toggleChannelBit(state.audible, channel) }),
+            onAll: () => set({ audible: MIDI_CHANNEL_ALL }),
+            onNone: () => set({ audible: 0 }),
+        },
+        {
+            key: "visible",
+            label: "visible",
+            mode: "multi",
+            value: state.visible,
+            onToggle: (channel) => set({ visible: toggleChannelBit(state.visible, channel) }),
+            onAll: () => set({ visible: MIDI_CHANNEL_ALL }),
+            onNone: () => set({ visible: 0 }),
+        },
+        {
+            key: "write",
+            label: "write",
+            mode: "single",
+            value: state.write,
+            onToggle: (channel) => set({ write: channel }),
+        },
+    ];
+}
+
+describe("菜单形态：三个子菜单", () => {
+    it("三列各 16 项；「全部 / 全不选」只在掩码列（写列没有）", () => {
+        const items = midiChannelMenuItems({
+            state: { audible: 0b101, visible: 0b111, write: 2 },
+            columnLabels: { audible: "A", visible: "V", write: "W" },
+            t,
+            tVars,
+            theme: "dark",
+            runCommand: () => undefined,
+        });
+        expect(items.map((item) => item.key)).toEqual(["audible", "visible", "write"]);
+        expect(items[0]!.items).toHaveLength(18);
+        expect(items[1]!.items).toHaveLength(18);
+        expect(items[2]!.items).toHaveLength(16);
     });
 
-    const byKey = new Map(items.map((item) => [item.key, item]));
-    expect(byKey.size).toBe(2 + 16);
-    expect(items[0]!.key).toBe("all");
-    expect(items[1]!.key).toBe("none");
-
-    // 通道 2（下标 1）原本关着：点一次打开，其它位不动。
-    byKey.get("ch-1")!.onSelect!();
-    expect(mask).toBe(0b0000_0000_0000_0111);
-    // 再点一次关掉它，仍然不动其它位。
-    byKey.get("ch-1")!.onSelect!();
-    expect(mask).toBe(0b0000_0000_0000_0101);
-
-    // 全选 / 全不选是同一个掩码的边界值。
-    byKey.get("all")!.onSelect!();
-    expect(mask).toBe(0xffff);
-    byKey.get("none")!.onSelect!();
-    expect(mask).toBe(0);
-
-    // 逐位项必须保持菜单打开（否则连点两个通道要重开两次菜单）。
-    for (const item of items.slice(2)) expect(item.keepOpen).toBe(true);
-    // 勾选态读的是**当前**掩码，不是初始值。
-    const rechecked = midiChannelMenuItems({
-        value: 0b10,
-        column: "audible",
-        runCommand: () => undefined,
-        t,
-        tVars,
-        theme: "dark",
+    it("点一格 = 一条 setChannelState（列 + 通道）", () => {
+        let state = { audible: 0b101, visible: 0, write: 0 };
+        const runCommand = vi.fn((command: string, payload?: string | number) => {
+            expect(command).toBe("setChannelState");
+            const decoded = decodeChannelState(payload)!;
+            if (decoded.target === "all") state = { ...state, [decoded.column]: MIDI_CHANNEL_ALL };
+            else if (decoded.target === "none") state = { ...state, [decoded.column]: 0 };
+            else if (decoded.column === "write")
+                state = { ...state, write: decoded.target as number };
+            else
+                state = {
+                    ...state,
+                    [decoded.column]: toggleChannelBit(
+                        state[decoded.column as "audible" | "visible"],
+                        decoded.target as number,
+                    ),
+                };
+        });
+        const items = midiChannelMenuItems({
+            state,
+            columnLabels: { audible: "A", visible: "V", write: "W" },
+            t,
+            tVars,
+            theme: "dark",
+            runCommand,
+        });
+        const audible = items[0]!.items ?? [];
+        // 通道 2（下标 1）原本关着：点一次打开，其它位不动。
+        audible.find((item) => item.key === "audible-1")!.onSelect!();
+        expect(state.audible).toBe(0b111);
+        // 再点一次关掉它。
+        audible.find((item) => item.key === "audible-1")!.onSelect!();
+        expect(state.audible).toBe(0b101);
+        // 写列是单选：点通道 9 就是 9。
+        (items[2]!.items ?? []).find((item) => item.key === "write-9")!.onSelect!();
+        expect(state.write).toBe(9);
+        // 勾选态读的是**当前**值。
+        const rechecked = midiChannelMenuItems({
+            state: { audible: 0b10, visible: 0, write: 9 },
+            columnLabels: { audible: "A", visible: "V", write: "W" },
+            t,
+            tVars,
+            theme: "dark",
+            runCommand: () => undefined,
+        });
+        expect((rechecked[0]!.items ?? []).find((i) => i.key === "audible-1")!.checked).toBe(true);
+        expect((rechecked[0]!.items ?? []).find((i) => i.key === "audible-0")!.checked).toBe(false);
+        expect((rechecked[2]!.items ?? []).find((i) => i.key === "write-9")!.checked).toBe(true);
+        // 逐位项必须保持菜单打开（否则连点两个通道要重开两次菜单）。
+        for (const item of rechecked[0]!.items!.slice(0, 16)) expect(item.keepOpen).toBe(true);
     });
-    expect(rechecked.find((item) => item.key === "ch-1")!.checked).toBe(true);
-    expect(rechecked.find((item) => item.key === "ch-0")!.checked).toBe(false);
 });
 
 let host: HTMLDivElement;
@@ -97,12 +146,12 @@ afterEach(async () => {
     document.body.innerHTML = "";
 });
 
-function Matrix({ initial }: { initial: number }) {
-    const [mask, setMask] = React.useState(initial);
+function Matrix({ initial }: { initial: { audible: number; visible: number; write: number } }) {
+    const [state, setState] = React.useState(initial);
     return (
         <MidiChannelMatrix
-            value={mask}
-            onPatch={(updater) => setMask((current) => updater(current))}
+            label="channels"
+            columns={columns(state, (patch) => setState((current) => ({ ...current, ...patch })))}
             t={t}
             tVars={tVars}
             theme="dark"
@@ -110,39 +159,88 @@ function Matrix({ initial }: { initial: number }) {
     );
 }
 
-test("对话框形态：4×4 共 16 枚，逐位切换不清空其它位", async () => {
-    await act(async () => {
-        root.render(
-            <AppThemeProvider>
-                <I18nProvider>
-                    <Matrix initial={0b0001} />
-                </I18nProvider>
-            </AppThemeProvider>,
-        );
+describe("对话框形态：三列网格", () => {
+    it("三列各 16 格 + 一个「全部」行；通道号在左列", async () => {
+        await act(async () => {
+            root.render(
+                <AppThemeProvider>
+                    <I18nProvider>
+                        <Matrix initial={{ audible: 0b0001, visible: 0, write: 0 }} />
+                    </I18nProvider>
+                </AppThemeProvider>,
+            );
+        });
+        const cells = [...host.querySelectorAll<HTMLElement>("[data-hs-midi-channel-button]")];
+        expect(cells).toHaveLength(48);
+        for (const column of ["audible", "visible", "write"]) {
+            expect(
+                host.querySelectorAll('[data-hs-midi-channel-column="' + column + '"]'),
+            ).toHaveLength(16);
+        }
+        // 三列的列头都在。
+        for (const column of ["audible", "visible", "write"]) {
+            expect(
+                host.querySelector('[data-hs-midi-channel-column-head="' + column + '"]'),
+            ).not.toBeNull();
+        }
+        // 16 个色块都在（矩阵是唯一的"查表"界面）。
+        expect(host.querySelectorAll("[data-hs-midi-channel-chip]")).toHaveLength(16);
+        // 激活态**不是**整颗刷强调色：填充保持透明，只有通道色描边。
+        const first = host.querySelector<HTMLElement>('[data-hs-midi-channel-column="audible"]')!;
+        expect(first.getAttribute("aria-pressed")).toBe("true");
+        expect(first.className).not.toContain("rt-variant-solid");
     });
-    const buttons = [...host.querySelectorAll("button")];
-    expect(buttons).toHaveLength(16);
-    expect(buttons.map((button) => button.textContent)).toEqual(
-        Array.from({ length: 16 }, (_unused, index) => String(index + 1)),
-    );
-    expect(buttons[0]!.getAttribute("aria-pressed")).toBe("true");
-    expect(buttons[3]!.getAttribute("aria-pressed")).toBe("false");
-    /*
-     * 身份表达：每颗按钮都有"通道 N"的可读名（数字本身读不出含义），
-     * 且激活态**不是**整颗刷强调色 —— 填充保持透明，只有通道色描边与左侧色条。
-     */
-    expect(buttons[0]!.getAttribute("aria-label")).toBe("Channel 1");
-    expect(buttons[15]!.getAttribute("aria-label")).toBe("Channel 16");
-    expect(buttons[0]!.hasAttribute("data-on")).toBe(true);
-    expect(buttons[0]!.className).not.toContain("rt-variant-solid");
-    // 16 个色块都在（矩阵是唯一的"查表"界面）。
-    expect(host.querySelectorAll("[data-hs-midi-channel-chip]")).toHaveLength(16);
 
-    await act(async () => buttons[3]!.click());
-    expect(buttons[0]!.getAttribute("aria-pressed")).toBe("true");
-    expect(buttons[3]!.getAttribute("aria-pressed")).toBe("true");
+    it("逐位切换不清空其它位；「写」列互斥", async () => {
+        await act(async () => {
+            root.render(
+                <AppThemeProvider>
+                    <I18nProvider>
+                        <Matrix initial={{ audible: 0b0001, visible: 0, write: 0 }} />
+                    </I18nProvider>
+                </AppThemeProvider>,
+            );
+        });
+        const audible = () => [
+            ...host.querySelectorAll<HTMLElement>('[data-hs-midi-channel-column="audible"]'),
+        ];
+        const write = () => [
+            ...host.querySelectorAll<HTMLElement>('[data-hs-midi-channel-column="write"]'),
+        ];
+        await act(async () => audible()[3]!.click());
+        expect(audible()[0]!.getAttribute("aria-pressed")).toBe("true");
+        expect(audible()[3]!.getAttribute("aria-pressed")).toBe("true");
+        await act(async () => audible()[0]!.click());
+        expect(audible()[0]!.getAttribute("aria-pressed")).toBe("false");
+        expect(audible()[3]!.getAttribute("aria-pressed")).toBe("true");
+        // 写列：点 5 号之后只有 5 号亮。
+        await act(async () => write()[5]!.click());
+        expect(write()[5]!.getAttribute("aria-checked")).toBe("true");
+        expect(write()[0]!.getAttribute("aria-checked")).toBe("false");
+    });
 
-    await act(async () => buttons[0]!.click());
-    expect(buttons[0]!.getAttribute("aria-pressed")).toBe("false");
-    expect(buttons[3]!.getAttribute("aria-pressed")).toBe("true");
+    it("「全部」行只作用于掩码列（写列那一格是 —）", async () => {
+        await act(async () => {
+            root.render(
+                <AppThemeProvider>
+                    <I18nProvider>
+                        <Matrix initial={{ audible: 0, visible: 0, write: 3 }} />
+                    </I18nProvider>
+                </AppThemeProvider>,
+            );
+        });
+        expect(host.querySelector('[data-hs-midi-channel-all="write"]')).toBeNull();
+        await act(async () =>
+            host.querySelector<HTMLElement>('[data-hs-midi-channel-all="visible"]')!.click(),
+        );
+        const visible = [
+            ...host.querySelectorAll<HTMLElement>('[data-hs-midi-channel-column="visible"]'),
+        ];
+        expect(visible.every((cell) => cell.getAttribute("aria-pressed") === "true")).toBe(true);
+        // 写列没被「全部」影响。
+        const write = [
+            ...host.querySelectorAll<HTMLElement>('[data-hs-midi-channel-column="write"]'),
+        ];
+        expect(write[3]!.getAttribute("aria-checked")).toBe("true");
+    });
 });

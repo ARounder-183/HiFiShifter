@@ -1,20 +1,24 @@
 /**
- * 16 位通道矩阵：**一份实现，两种形态**。
+ * 16 位通道矩阵：**一份实现，三列**（I305）。
  *
  * 【为什么必须只有一份】同一个 16 位掩码此前有两套 UI：工具条右键菜单里 16 个
  * `AppMenuItemSpec`，试听设置对话框里 16 个手写 `<button className="h-6 w-7 …">`。
  * 两份的取值、顺序、`aria` 语义必然漂移，而"第 13 个通道是哪一位"这种错位在
  * 截图上根本看不出来（它只是把 13 拨成了 12）。
  *
+ * 【为什么是 N 列而不是写死三列】三列（听 / 看 / 写）来自 `MidiChannelState`，
+ * 而音高来源对话框要的是**同一张通道表的一列**（"这条规则用哪几路"）。写死三列
+ * 会逼出第二份组件 —— 于是又回到"两份 UI"。
+ *
  * 【为什么不再整颗刷强调色】旧实现 `intent={on ? "primary" : "default"}`：16 颗按钮
  * 全部点亮时是一片同样的强调色，通道身份（16 种色相）在这块唯一的"查表"界面里
  * 完全消失。现在**激活 = 通道色描边 + 左侧 2px 通道色条**，填充保持透明 ——
  * 颜色只表达"是哪个通道"，不表达"开没开"（后者由 `aria-pressed` 与描边承担）。
  *
- * 【为什么通道表不在这里】见 `features/midiEditor/channels.ts`：纯模型也要用它，
- * 而它们不能被拖进组件树。菜单形态的构造器见 `midiChannelMenu.ts`。
+ * 【为什么"写"列是单选】听与看是集合（16 位掩码），写是**一个值**（新音符落到
+ * 哪一路）。同一个矩阵里前两列是多选、第三列是单选 —— 这不是实现细节，是语义。
+ * 单选列的每一格因此是 `role="radio"`，多选列是 `aria-pressed`。
  */
-
 import { AppButton } from "../../../ui";
 import type { MessageKey } from "../../../i18n/messages";
 import {
@@ -24,30 +28,36 @@ import {
 import {
     MIDI_CHANNEL_INDICES,
     midiChannelBit,
-    toggleChannelBit,
+    type MidiChannelColumn,
 } from "../../../features/midiEditor/channels";
 
-export interface MidiChannelMatrixProps {
-    /** 16 位掩码：bit i 置位 = 通道 i 被勾选。 */
+/** 一列。 */
+export interface MidiChannelMatrixColumn {
+    readonly key: MidiChannelColumn;
+    /** 列头文案（已翻译）。 */
+    readonly label: string;
+    /** `multi` = 16 位掩码里的若干位；`single` = 一个通道号。 */
+    readonly mode: "multi" | "single";
+    /** 多选列：当前掩码。单选列：当前通道号（0–15）。 */
     readonly value: number;
-    /**
-     * **函数式** patch：入参是「当前掩码」，出参是新掩码。
-     *
-     * 【为什么不是 onChange(next)】每次切换都要发一次 IPC 并回读快照。连点两个通道
-     * 时第二次点击发生在回包之前，若按渲染闭包里的旧掩码算补集，就会把第一次的结果
-     * 抹掉 —— 用户看到的是「点了没反应」。函数式 patch 读到的是草稿里的最新值。
-     */
-    readonly onPatch: (updater: (current: number) => number) => void;
-    readonly t: (key: MessageKey) => string;
-    /** 模板文案（「通道 {channel}」这类需要插值的标签）。 */
-    readonly tVars: (key: MessageKey, vars: Record<string, string | number>) => string;
+    readonly onToggle: (channel: number) => void;
+    /** 「全部」行：只有多选列有（单选列那一格写 `—`）。 */
+    readonly onAll?: () => void;
+    readonly onNone?: () => void;
+}
+
+export interface MidiChannelMatrixProps {
+    readonly columns: readonly MidiChannelMatrixColumn[];
     /**
      * 这一枚矩阵的**无障碍名**。
      *
-     * 【为什么必须能覆盖】设置对话框里并排两枚（可见 / 试听），它们此前共用一个
+     * 【为什么必须能覆盖】设置对话框里曾经并排两枚（可见 / 试听），它们此前共用一个
      * 名字 —— 屏幕阅读器读到的是两个同名分组，用户分不清哪一个是哪一个。
      */
-    readonly label?: string;
+    readonly label: string;
+    readonly t: (key: MessageKey) => string;
+    /** 模板文案（「通道 {channel}」这类需要插值的标签）。 */
+    readonly tVars: (key: MessageKey, vars: Record<string, string | number>) => string;
     /**
      * 当前主题（决定色块取哪一套身份色）。
      *
@@ -57,58 +67,153 @@ export interface MidiChannelMatrixProps {
     readonly theme: MidiChannelTheme;
 }
 
-/**
- * 对话框里的 4×4 矩阵。
- *
- * 【为什么是 4×4 而不是 16×1】对话框有横向空间、没有纵向空间；16 行会把
- * 试听设置撑成两屏。4×4 也让"通道 1–4 / 5–8"这类分组一眼可数。
- */
+/** 一格是不是"亮着"。 */
+function cellOn(column: MidiChannelMatrixColumn, channel: number): boolean {
+    return column.mode === "multi"
+        ? (column.value & midiChannelBit(channel)) !== 0
+        : column.value === channel;
+}
+
 export function MidiChannelMatrix(props: MidiChannelMatrixProps) {
-    const { value, onPatch, t, tVars, theme, label } = props;
+    const { columns, label, t, tVars, theme } = props;
+    const chip = (channel: number) => midiChannelPaint(channel, theme).chip;
+
     return (
         <div
             role="group"
-            aria-label={label ?? t("midi_preview_channels")}
-            className="grid grid-cols-4 gap-1"
+            aria-label={label}
+            data-hs-midi-channel-matrix
+            /*
+             * 三列宽度固定：通道号 28px + 每列 26px。用 grid 而不是 flex，
+             * 因为行与列必须逐格对齐（一个 flex 行在小数宽度下会错开 1px）。
+             */
+            className="inline-grid items-center gap-x-1 gap-y-0.5"
+            style={{
+                gridTemplateColumns: "1.75rem repeat(" + String(columns.length) + ", 1.5rem)",
+            }}
         >
-            {MIDI_CHANNEL_INDICES.map((channel) => {
-                const on = (value & midiChannelBit(channel)) !== 0;
-                const paint = midiChannelPaint(channel, theme);
+            {/* 列头：高度与行带头部同档（24px）。 */}
+            <span aria-hidden />
+            {columns.map((column) => (
+                <span
+                    key={"head-" + column.key}
+                    data-hs-midi-channel-column-head={column.key}
+                    className="hs-type-caption h-6 text-center leading-6 text-qt-text-muted"
+                >
+                    {column.label}
+                </span>
+            ))}
+            {MIDI_CHANNEL_INDICES.map((channel) => (
+                <ChannelRow
+                    key={channel}
+                    channel={channel}
+                    columns={columns}
+                    chip={chip(channel)}
+                    tVars={tVars}
+                />
+            ))}
+            {/* 「全部」行：多选列给全选 / 全不选，单选列写 —（没有"全部通道"这个写入值）。 */}
+            <span className="hs-type-caption text-qt-text-muted">{t("midi_channel_all")}</span>
+            {columns.map((column) => (
+                <AllCell key={"all-" + column.key} column={column} t={t} />
+            ))}
+        </div>
+    );
+}
+
+function ChannelRow({
+    channel,
+    columns,
+    chip,
+    tVars,
+}: {
+    readonly channel: number;
+    readonly columns: readonly MidiChannelMatrixColumn[];
+    readonly chip: string;
+    readonly tVars: (key: MessageKey, vars: Record<string, string | number>) => string;
+}) {
+    return (
+        <>
+            <span className="flex items-center gap-1 text-qt-micro tabular-nums">
+                {/* 色块 = 通道身份的唯一图例。矩阵是用户"查表"的地方。 */}
+                <span
+                    aria-hidden
+                    data-hs-midi-channel-chip={channel}
+                    className="inline-block size-1.5 shrink-0 rounded-[var(--qt-radius-sm)]"
+                    style={{ background: chip }}
+                />
+                {String(channel + 1)}
+            </span>
+            {columns.map((column) => {
+                const on = cellOn(column, channel);
                 return (
                     <AppButton
-                        key={channel}
+                        key={column.key}
                         size="sm"
                         intent="default"
-                        aria-pressed={on}
-                        /* 数字本身可读，但读屏需要"通道"这个词（「13」是什么？）。 */
-                        aria-label={tVars("midi_channel_number", { channel: channel + 1 })}
+                        {...(column.mode === "multi"
+                            ? { "aria-pressed": on }
+                            : { role: "radio", "aria-checked": on })}
+                        aria-label={tVars("midi_channel_cell", {
+                            channel: channel + 1,
+                            column: column.label,
+                        })}
                         data-hs-midi-channel-button={channel}
+                        data-hs-midi-channel-column={column.key}
                         data-on={on ? "true" : undefined}
-                        className="relative overflow-hidden"
-                        /* 激活态只换描边颜色：填充保持透明，通道色相才是身份。 */
-                        style={on ? { borderColor: paint.chip } : undefined}
-                        onClick={() => onPatch((current) => toggleChannelBit(current, channel))}
+                        className="relative h-[22px] w-6 overflow-hidden px-0"
+                        style={on ? { borderColor: chip } : undefined}
+                        onClick={() => column.onToggle(channel)}
                     >
                         {on ? (
-                            // 左侧 2px 通道色条：与时间轴片段上的通道条同一个记号。
                             <span
                                 aria-hidden
                                 className="absolute left-0 top-0 h-full w-0.5"
-                                style={{ background: paint.chip }}
+                                style={{ background: chip }}
                             />
                         ) : null}
-                        {/* 色块 = 通道身份的唯一图例。矩阵是用户"查表"的地方，
-                            没有它就等于让用户去猜音符颜色。 */}
-                        <span
-                            aria-hidden
-                            data-hs-midi-channel-chip={channel}
-                            className="mr-1 inline-block size-1.5 shrink-0 rounded-[var(--qt-radius-sm)]"
-                            style={{ background: paint.chip }}
-                        />
-                        {String(channel + 1)}
+                        {column.mode === "multi" ? String(channel + 1) : on ? "●" : "○"}
                     </AppButton>
                 );
             })}
-        </div>
+        </>
+    );
+}
+
+function AllCell({
+    column,
+    t,
+}: {
+    readonly column: MidiChannelMatrixColumn;
+    readonly t: (key: MessageKey) => string;
+}) {
+    if (column.mode === "single") {
+        return <span className="hs-type-caption text-center text-qt-text-muted">—</span>;
+    }
+    const all = column.onAll;
+    const none = column.onNone;
+    return (
+        <span className="flex items-center justify-center gap-0.5">
+            <AppButton
+                size="sm"
+                intent="default"
+                aria-label={t("midi_channel_all")}
+                data-hs-midi-channel-all={column.key}
+                className="h-[22px] w-3 px-0"
+                onClick={() => all?.()}
+            >
+                ●
+            </AppButton>
+            <AppButton
+                size="sm"
+                intent="default"
+                aria-label={t("midi_channel_none")}
+                data-hs-midi-channel-none={column.key}
+                className="h-[22px] w-3 px-0"
+                onClick={() => none?.()}
+            >
+                ○
+            </AppButton>
+        </span>
     );
 }

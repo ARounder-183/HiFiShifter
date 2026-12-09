@@ -19,6 +19,7 @@ import { AppDialog } from "../../../ui/Dialog";
 import { AppField, AppForm, AppSwitchRow } from "../../../ui/Field";
 import { AppSelect } from "../../../ui";
 import { MidiChannelMatrix } from "./MidiChannelMatrix";
+import { MIDI_CHANNEL_ALL, toggleChannelBit } from "../../../features/midiEditor/channels";
 import {
     MIDI_PITCH_SOURCE_ALL_CHANNELS,
     normalizePitchSourceState,
@@ -113,10 +114,27 @@ export function MidiPitchSourceDialog({
                     })}
                 >
                     <MidiChannelMatrix
-                        value={draft?.channels ?? MIDI_PITCH_SOURCE_ALL_CHANNELS}
-                        onPatch={(updater) =>
-                            patch((state) => ({ ...state, channels: updater(state.channels) }))
-                        }
+                        label={t("midi_pitch_source_channels")}
+                        /*
+                         * **一列**：音高来源问的是"这条规则用哪几路"，那是同一张通道表
+                         * 的一列 —— 与工具条的三列共用同一个组件（I305 的"一份实现"）。
+                         */
+                        columns={[
+                            {
+                                key: "visible",
+                                label: t("midi_pitch_source_channels"),
+                                mode: "multi",
+                                value: draft?.channels ?? MIDI_PITCH_SOURCE_ALL_CHANNELS,
+                                onToggle: (channel) =>
+                                    patch((state) => ({
+                                        ...state,
+                                        channels: toggleChannelBit(state.channels, channel),
+                                    })),
+                                onAll: () =>
+                                    patch((state) => ({ ...state, channels: MIDI_CHANNEL_ALL })),
+                                onNone: () => patch((state) => ({ ...state, channels: 0 })),
+                            },
+                        ]}
                         t={t}
                         tVars={tVars}
                         theme={theme}
