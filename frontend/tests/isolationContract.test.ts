@@ -112,6 +112,17 @@ describe("隔离契约：isolate: false 的每一分提速都有对应的复位"
         expect(callAt).toBeGreaterThan(drainAt);
     });
 
+    test("用例边界也复位一次监听器（文件级复位管不到同文件内的用例之间）", () => {
+        // 一条用例在 window 上开了拖拽却忘了调用收尾函数，它的监听器会活到
+        // 下一条用例，把那条用例的 mousemove 也处理一遍 —— 症状是"凭空多出
+        // 一次写入"。水位线式清理（beforeAll 里注册的在水位线之前）由
+        // setup.ts 的这两个钩子接上。
+        expect(setup).toContain("beforeEach(beginIsolationCase)");
+        expect(setup).toContain("afterEach(endIsolationCase)");
+        expect(isolation).toContain("export function beginIsolationCase");
+        expect(isolation).toContain("export function endIsolationCase");
+    });
+
     test("window 的 error 通道不参与记账（vitest 自己数着它）", () => {
         // 从原型上摘监听器不经过 vitest 的 window.addEventListener 包装，
         // 计数会停在非零，之后真正的未捕获异常就不再上报。

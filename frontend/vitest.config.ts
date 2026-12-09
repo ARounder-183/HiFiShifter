@@ -30,6 +30,11 @@
  * `mocker.reset()` + `resetModules()`，再补上 DOM 与全局对象）。该重置在
  * `isolate: true` 下是幂等的无操作，所以开关与实现不会失配。
  *
+ * 【顺序无关怎么验】npm run test:shuffled（= --sequence.shuffle）把文件
+ * 与用例顺序都打乱重跑。它抓的是「只在某个顺序下才成立」的用例：模块级一次性
+ * 开关、按注册顺序生效的监听器、beforeAll 与 beforeEach 混用、写在某个 describe
+ * 里而漏掉其它 describe 的清理钩子。换一次种子换一组红，正是这类问题的指纹。
+ *
  * 【判据】开关的正确性由三件事守着：
  * 1. `tests/isolationContract.test.ts` 静态校验本文件的 `isolate` 与
  *    `src/test/isolation.ts` 的复位项一一对应（谁删了复位项就会红）；
@@ -60,13 +65,6 @@ export default mergeConfig(
              * 每个文件开始前重建隔离（src/test/isolation.ts）。
              */
             isolate: false,
-            /*
-             * 【为什么在文件之间清 mock】vitest 只在 isolate: true 时自己清
-             * （dist/chunks/base.*.js: run() 里的 mocker.reset()）。这里由
-             * src/test/isolation.ts 显式做同一件事，避免"上一个文件的 vi.mock
-             * 工厂继续作用于下一个文件"这类跨文件污染。
-             */
-            clearMocks: false,
             /*
              * 【为什么 CI 上允许一次重试】427 个测试文件在 4 核 runner 上并发，
              * 5 s 的超时断言和个别依赖模块级单例的用例会偶发失败 —— 实测两次

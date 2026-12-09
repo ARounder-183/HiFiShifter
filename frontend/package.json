@@ -8,6 +8,7 @@
         "typecheck": "tsc -b && tsc -p tsconfig.sdk.json --noEmit",
         "build": "tsc -b && tsc -p tsconfig.sdk.json --noEmit && vite build && tsc -p tsconfig.sdk.json",
         "test": "vitest run",
+        "test:shuffled": "vitest run --sequence.shuffle",
         "bench": "vitest bench",
         "lint": "eslint . --cache --cache-location=node_modules/.cache/eslint/.eslintcache",
         "lint:budget": "eslint . --max-warnings 0 --cache --cache-location=node_modules/.cache/eslint/.eslintcache",
