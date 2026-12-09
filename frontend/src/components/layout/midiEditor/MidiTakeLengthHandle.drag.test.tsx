@@ -15,6 +15,7 @@
  *
  * 外加一条键盘路径：方向键连按不闪。
  */
+
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -23,6 +24,12 @@ import { I18nProvider } from "../../../i18n/I18nProvider";
 import { enUS } from "../../../i18n/en-US";
 import { MidiTakeLengthHandle } from "./MidiTakeLengthHandle";
 import type { MidiRollModel } from "./midiModelFacades";
+import {
+    abandonTakeLengthDisplay,
+    beginTakeLengthPending,
+    EMPTY_TAKE_LENGTH_DISPLAY,
+    type TakeLengthDisplay,
+} from "../../../features/midiEditor/takeLengthDisplay";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -44,6 +51,40 @@ const kernel = {
     subscribe: () => () => undefined,
 };
 
+/** 显示层（三层状态机）。测试自己持有它，才能观察"屏幕此刻显示什么"。 */
+function display(): { current: TakeLengthDisplay } {
+    return { current: EMPTY_TAKE_LENGTH_DISPLAY };
+}
+
+/**
+ * 写路径的桩：**与真实现同构** —— 立起"待回执"层；没写成时回到事实。
+ *
+ * 这两个动作现在属于 `commitTakeLength`（屏幕先于回执存在，E-01），因此桩也必须
+ * 照做，否则"松手不闪回"测的就不是真实契约。
+ */
+function pendingWrite(displayRef: { current: TakeLengthDisplay }) {
+    let resolveWrite: (written: boolean) => void = () => undefined;
+    const commitTakeLength = vi.fn((value: number) => {
+        const pending = beginTakeLengthPending(value);
+        displayRef.current = pending;
+        return new Promise<boolean>((resolve) => (resolveWrite = resolve)).then((written) => {
+            if (!written && displayRef.current === pending) {
+                displayRef.current = abandonTakeLengthDisplay(pending);
+            }
+            return written;
+        });
+    });
+    return { commitTakeLength, settle: (written: boolean) => resolveWrite(written) };
+}
+
+/** 立即成功的写路径桩。 */
+function instantWrite(displayRef: { current: TakeLengthDisplay }) {
+    return vi.fn(async (value: number) => {
+        displayRef.current = beginTakeLengthPending(value);
+        return true;
+    });
+}
+
 function makeRoll(overrides: Partial<Record<string, unknown>> = {}): MidiRollModel {
     const base = {
         t: (key: keyof typeof enUS) => String(enUS[key]),
@@ -51,6 +92,8 @@ function makeRoll(overrides: Partial<Record<string, unknown>> = {}): MidiRollMod
             String(enUS[key]).replace(/\{(\w+)\}/g, (_m, name: string) => String(vars[name] ?? "")),
         viewportApi: { kernel, scrollerRef: { current: null } },
         takeLengthSec: 8,
+        takeLengthDisplayRef: display(),
+        runMenuCommand: () => undefined,
         commitTakeLength: async () => true,
         readPlayheadSourceSec: () => 5,
         selectedNotes: [],
@@ -149,11 +192,9 @@ async function flush(): Promise<void> {
 
 describe("MidiTakeLengthHandle：松手不闪回", () => {
     it("写成功：线停在放下处，任何一个用户事件之后都没有跳回旧位置", async () => {
-        let resolveWrite: (written: boolean) => void = () => undefined;
-        const commitTakeLength = vi.fn(
-            () => new Promise<boolean>((resolve) => (resolveWrite = resolve)),
-        );
-        await render(makeRoll({ commitTakeLength }));
+        const displayRef = display();
+        const { commitTakeLength, settle } = pendingWrite(displayRef);
+        await render(makeRoll({ commitTakeLength, takeLengthDisplayRef: displayRef }));
 
         expect(lineX()).toBe(800);
         await pointerDownAt(8);
@@ -165,21 +206,23 @@ describe("MidiTakeLengthHandle：松手不闪回", () => {
         expect(lineX()).toBe(500);
         expect(commitTakeLength).toHaveBeenCalledWith(5);
 
-        await act(async () => resolveWrite(true));
+        await act(async () => settle(true));
         await flush();
         expect(lineX()).toBe(500);
 
         // 回执到达：宿主把内容长度变成 5。
-        await render(makeRoll({ commitTakeLength, takeLengthSec: 5 }));
+        await render(
+            makeRoll({ commitTakeLength, takeLengthDisplayRef: displayRef, takeLengthSec: 5 }),
+        );
         expect(lineX()).toBe(500);
     });
 
     it("回执被抬高（拖到 2 秒、内容末端 8 秒）：回执到达时线落在**回执**的位置", async () => {
-        let resolveWrite: (written: boolean) => void = () => undefined;
-        const commitTakeLength = vi.fn(
-            () => new Promise<boolean>((resolve) => (resolveWrite = resolve)),
+        const displayRef = display();
+        const { commitTakeLength, settle } = pendingWrite(displayRef);
+        await render(
+            makeRoll({ commitTakeLength, takeLengthDisplayRef: displayRef, takeLengthSec: 12 }),
         );
-        await render(makeRoll({ commitTakeLength, takeLengthSec: 12 }));
 
         await pointerDownAt(12);
         await moveTo(2);
@@ -187,21 +230,21 @@ describe("MidiTakeLengthHandle：松手不闪回", () => {
         // 请求 2 秒：线停在 2 秒（用户放下的位置），不停在 12 秒。
         expect(lineX()).toBe(200);
 
-        await act(async () => resolveWrite(true));
+        await act(async () => settle(true));
         await flush();
         expect(lineX()).toBe(200);
 
         // 后端 normalize() 把它抬到内容末端 8 秒。
-        await render(makeRoll({ commitTakeLength, takeLengthSec: 8 }));
+        await render(
+            makeRoll({ commitTakeLength, takeLengthDisplayRef: displayRef, takeLengthSec: 8 }),
+        );
         expect(lineX()).toBe(800);
     });
 
     it("提交被拒：回到事实，而不是停在一个不存在的数上", async () => {
-        let rejectWrite: (written: boolean) => void = () => undefined;
-        const commitTakeLength = vi.fn(
-            () => new Promise<boolean>((resolve) => (rejectWrite = resolve)),
-        );
-        await render(makeRoll({ commitTakeLength }));
+        const displayRef = display();
+        const { commitTakeLength, settle } = pendingWrite(displayRef);
+        await render(makeRoll({ commitTakeLength, takeLengthDisplayRef: displayRef }));
 
         await pointerDownAt(8);
         await moveTo(5);
@@ -209,14 +252,15 @@ describe("MidiTakeLengthHandle：松手不闪回", () => {
         // 在途期间停在放下处（屏幕先于回执存在）。
         expect(lineX()).toBe(500);
 
-        await act(async () => rejectWrite(false));
+        await act(async () => settle(false));
         await flush();
         expect(lineX()).toBe(800);
     });
 
     it("取消（pointercancel / 失焦）：回到事实，且不写", async () => {
-        const commitTakeLength = vi.fn(async () => true);
-        await render(makeRoll({ commitTakeLength }));
+        const displayRef = display();
+        const commitTakeLength = instantWrite(displayRef);
+        await render(makeRoll({ commitTakeLength, takeLengthDisplayRef: displayRef }));
 
         await pointerDownAt(8);
         await moveTo(5);
@@ -228,8 +272,9 @@ describe("MidiTakeLengthHandle：松手不闪回", () => {
     });
 
     it("按下没动：不提交，也不移动", async () => {
-        const commitTakeLength = vi.fn(async () => true);
-        await render(makeRoll({ commitTakeLength }));
+        const displayRef = display();
+        const commitTakeLength = instantWrite(displayRef);
+        await render(makeRoll({ commitTakeLength, takeLengthDisplayRef: displayRef }));
 
         await pointerDownAt(8);
         await pointerUpAt(8);
@@ -240,9 +285,10 @@ describe("MidiTakeLengthHandle：松手不闪回", () => {
 
 describe("MidiTakeLengthHandle：键盘连按不闪", () => {
     it("两次 → 逐格前进，中间没有回到起点", async () => {
-        const commitTakeLength = vi.fn(async () => true);
+        const displayRef = display();
+        const commitTakeLength = instantWrite(displayRef);
         const samples: number[] = [];
-        await render(makeRoll({ commitTakeLength }));
+        await render(makeRoll({ commitTakeLength, takeLengthDisplayRef: displayRef }));
         samples.push(lineX());
 
         await act(async () => {
@@ -254,7 +300,9 @@ describe("MidiTakeLengthHandle：键盘连按不闪", () => {
         expect(commitTakeLength).toHaveBeenLastCalledWith(8.25);
 
         // 回执到达：内容长度 = 8.25。
-        await render(makeRoll({ commitTakeLength, takeLengthSec: 8.25 }));
+        await render(
+            makeRoll({ commitTakeLength, takeLengthDisplayRef: displayRef, takeLengthSec: 8.25 }),
+        );
         samples.push(lineX());
 
         await act(async () => {

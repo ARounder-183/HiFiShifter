@@ -36,13 +36,10 @@ import {
 import {
     abandonTakeLengthDisplay,
     beginTakeLengthDrag,
-    beginTakeLengthPending,
     endTakeLengthDrag,
     moveTakeLengthDrag,
     settleTakeLengthDisplay,
     takeLengthDisplayValue,
-    type TakeLengthDisplay,
-    EMPTY_TAKE_LENGTH_DISPLAY,
 } from "../../../features/midiEditor/takeLengthDisplay";
 import { MidiContextMenu } from "./MidiContextMenu";
 import { buildTakeLengthMenu } from "./takeLengthMenu";
@@ -61,7 +58,14 @@ export function MidiTakeLengthHandle({
     /** 标尺高度：抓手要盖满整条标尺，三角才落在它的顶边。 */
     rulerHeightPx: number;
 }) {
-    const { viewportApi, takeLengthSec, commitTakeLength, readPlayheadSourceSec } = roll;
+    const {
+        viewportApi,
+        takeLengthSec,
+        commitTakeLength,
+        readPlayheadSourceSec,
+        runMenuCommand,
+        takeLengthDisplayRef,
+    } = roll;
     const { t } = roll;
     const kernel = viewportApi.kernel;
 
@@ -71,8 +75,12 @@ export function MidiTakeLengthHandle({
      * 【为什么是一个 ref 而不是 state】拖动每帧都要改它，而每帧一次 React 更新
      * 就是每帧一次全树重渲染。它是**屏幕事实**，与 `draftRef` 在音符手势里承担
      * 的是同一个角色。
+     *
+     * 【为什么它由模型持有】第二层（"我刚放下的那个值"）必须由**写路径**立起 ——
+     * 右键菜单里的「贴合内容」也走那条路径，而它不经过这个组件。手柄只是读它、
+     * 画它（见 `commitTakeLength` 与 `takeLengthDisplay`）。
      */
-    const displayRef = React.useRef<TakeLengthDisplay>(EMPTY_TAKE_LENGTH_DISPLAY);
+    const displayRef = takeLengthDisplayRef;
     const liveLengthRef = React.useRef(takeLengthSec);
     liveLengthRef.current = takeLengthSec;
 
@@ -84,7 +92,7 @@ export function MidiTakeLengthHandle({
     /** 当前要显示的长度：拖动 → 待回执 → 事实（见 `takeLengthDisplay`）。 */
     const readLength = React.useCallback(
         () => takeLengthDisplayValue(displayRef.current, liveLengthRef.current),
-        [],
+        [displayRef],
     );
 
     /**
@@ -136,7 +144,7 @@ export function MidiTakeLengthHandle({
         displayRef.current = settleTakeLengthDisplay(displayRef.current);
         sync();
         return kernel.subscribe(sync);
-    }, [kernel, sync, takeLengthSec]);
+    }, [displayRef, kernel, sync, takeLengthSec]);
 
     /**
      * 提交一次内容长度（拖动松手 / 键盘 / 右键菜单都走它）。
@@ -148,25 +156,17 @@ export function MidiTakeLengthHandle({
      *                的返回值直接交过来，避免把同一条转移算两遍。
      */
     const applyLength = React.useCallback(
-        (value: number, pending: TakeLengthDisplay = beginTakeLengthPending(value)) => {
-            displayRef.current = pending;
+        (value: number) => {
+            /*
+             * 【为什么先 sync 再等回执】待回执层由**写路径**立起（见
+             * `commitTakeLength`）—— 它是同步写的，因此在同一个事件里调一次 `sync()`
+             * 就能把线放到"我刚放下的那个值"上。之后的失败回滚由写路径自己收口，
+             * 这里只需要在它没写成时再画一次。
+             */
+            void commitTakeLength(value).then((written) => {
+                if (!written) sync();
+            });
             sync();
-            void (async () => {
-                const written = await commitTakeLength(value);
-                if (written) return;
-                /*
-                 * 没写（无变化 / 只弹了夹取提示 / 被拒）：屏幕必须立刻回到事实，
-                 * 否则这条线会停在一个不存在的数上。
-                 *
-                 * 【为什么先比对象身份】方向键连按（或拖动中又按了键）会在上一次回执
-                 * 到达之前就立起**新的** pending。旧回执若无条件清空，就会把新立的
-                 * 那一层一起抹掉 —— 线当场跳回事实，然后等新回执再跳过去。只有
-                 * "这一笔立起的仍是当前那一层"时才允许清。
-                 */
-                if (displayRef.current !== pending) return;
-                displayRef.current = abandonTakeLengthDisplay(displayRef.current);
-                sync();
-            })();
         },
         [commitTakeLength, sync],
     );
@@ -258,7 +258,7 @@ export function MidiTakeLengthHandle({
                     sync();
                     return;
                 }
-                applyLength(released.commit, released.display);
+                applyLength(released.commit);
             };
             const up = (pointerEvent: PointerEvent) => finish(pointerEvent);
             const cancel = () => finish(null);
@@ -273,7 +273,7 @@ export function MidiTakeLengthHandle({
             window.addEventListener("pointerup", up);
             window.addEventListener("pointercancel", cancel);
         },
-        [applyLength, kernel, setLineActive, sync, writable],
+        [applyLength, displayRef, kernel, setLineActive, sync, writable],
     );
 
     /**
@@ -354,15 +354,24 @@ export function MidiTakeLengthHandle({
             contentEndSec: contentEnd,
             selectionEndSec: selectedEndSec,
             playheadSec: playhead,
-            onToContent: () => applyLength(contentEnd),
-            onFromSelection: () => {
-                if (selectedEndSec != null) applyLength(selectedEndSec);
-            },
-            onToPlayhead: () => {
-                if (playhead != null && playhead > 0) applyLength(playhead);
+            /*
+             * 三条落点是命令（与工具条「⋯」同一份），而命令写完之后线要立刻重画 ——
+             * 命令层只改显示层的 ref，不碰 DOM（见 `takeLengthDisplay`）。
+             */
+            runCommand: (command, payload) => {
+                runMenuCommand(command, payload);
+                sync();
             },
         });
-    }, [applyLength, readPlayheadSourceSec, roll.expressionEvents, roll.notes, selectedEndSec, t]);
+    }, [
+        readPlayheadSourceSec,
+        roll.expressionEvents,
+        roll.notes,
+        runMenuCommand,
+        selectedEndSec,
+        sync,
+        t,
+    ]);
 
     return (
         <>

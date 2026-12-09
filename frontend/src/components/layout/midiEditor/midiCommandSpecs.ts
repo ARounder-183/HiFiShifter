@@ -34,6 +34,7 @@ import { selectCommands } from "./midiCommands/select";
 import { transformCommands } from "./midiCommands/transform";
 import { velocityCommands } from "./midiCommands/velocity";
 import { viewCommands } from "./midiCommands/view";
+import { widgetCommands } from "./midiCommands/widgets";
 
 import type { MessageKey } from "../../../i18n/messages";
 import type { ActionId } from "../../../features/keybindings/types";
@@ -93,7 +94,20 @@ export type MidiCommandSurface =
     | "laneVelocityEmpty"
     | "laneExprPoint"
     | "laneExprEmpty"
-    | "toolbarOverflow";
+    | "toolbarOverflow"
+    /**
+     * **控件菜单**：工具条上的源选择器 / 行栈按钮 / 通道按钮 / 设置按钮，以及
+     * 控制器行的头部 —— 它们的菜单是手写的（不是 `midiMenuModel` 那一棵）。
+     *
+     * 【为什么它必须是一个表面】这些动作此前是内联的 `onSelect` 回调：不进注册表、
+     * 没有键位、不进「有家」检查、对命令带的「位置」列**完全隐形**。用户查
+     * 「添加控制器行」，命令带里根本没有这一条 —— 而它明明存在，只是住在别处。
+     *
+     * 【为什么与 `toolbarOverflow` 分开】两者都是「工具条上的菜单」，但一个是
+     * 让位控件（`⋯`），一个是常驻控件的右键。合成一个值，「位置」列就只能说
+     * 「工具条菜单」，而用户会去 `⋯` 里找一个不在那儿的条目。
+     */
+    | "handwrittenMenu";
 
 /** 菜单分组（决定分隔线与顺序，见 `midiMenuModel` 的组序表）。 */
 export type MidiCommandGroup =
@@ -198,6 +212,15 @@ export interface MidiCommandState {
 }
 
 /**
+ * 命令的**分发入口**（手写菜单与命令带共用）。
+ *
+ * 【为什么单独成一个类型】六个手写菜单只需要「把这一条命令执行掉」，不需要知道
+ * 命令层是谁。类型写成两个参数之后，菜单文件里出现的永远只有
+ * 「runCommand(命令名, 载荷)」这一种形状 —— 这正是 I309 要的「菜单只摆命令」。
+ */
+export type MidiRunCommand = (command: MidiEditCommand, payload?: string | number) => void;
+
+/**
  * 一条命令的标签键。
  *
  * 【为什么是纯 `MessageKey` 而不是"带覆盖的小对象"】这里曾经为了"粘贴"准备过一套
@@ -239,6 +262,17 @@ export interface MidiCommandSpec {
     readonly checked?: (state: MidiCommandState) => boolean;
     /** 一个菜单表面都没有时的理由（例如只由方向键触发的微移）。 */
     readonly excludedReason?: string;
+    /**
+     * 这条命令**必须有载荷**才能执行（值域在菜单里展开，命令带摆不下）。
+     *
+     * 【为什么要有这个字段】「绑定到片段」「加一条行」的载荷是"项目里的某一条
+     * 片段 / 某一个源"——命令带没有值域可摆（片段清单有几十条，摆进去就是一张
+     * 项目清单）。列进命令带而不给载荷，得到的是一个点了没反应的条目；把这句话
+     * 写进注册表，命令带就能**安静地不列它**，而不是让它变成一个假入口。
+     *
+     * 值是一句给读源码的人看的理由（与 `excludedReason` 同一体裁），不进 UI。
+     */
+    readonly payloadOnly?: string;
     readonly run: (ctx: MidiCommandContext, payload?: string | number) => void;
 }
 
@@ -323,7 +357,19 @@ export type MidiEditCommand =
     | "laneInsertPoint"
     | "laneDeletePoint"
     | "laneSnapPoint"
-    | "laneClearController";
+    | "laneClearController"
+    | "bindSource"
+    | "bindTake"
+    | "activateTake"
+    | "toggleFollowSelection"
+    | "laneAdd"
+    | "laneRemove"
+    | "laneSetSource"
+    | "laneSetChannel"
+    | "laneToggleVisible"
+    | "setChannelState"
+    | "openSettings"
+    | "resetSettings";
 
 /**
  * 快捷键列（由调用方从键位系统实时取）。
@@ -351,6 +397,7 @@ export const MIDI_COMMANDS = {
     ...viewCommands,
     ...pitchSourceCommands,
     ...laneCommands,
+    ...widgetCommands,
 } satisfies Record<MidiEditCommand, MidiCommandSpec>;
 
 /**

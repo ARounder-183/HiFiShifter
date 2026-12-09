@@ -10,6 +10,13 @@
  * 因此这里只有一份结构：`targetLaneId == null` 是工具条（增删 + 显隐），
  * 否则是某一行（改源 / 通道 / 删除）。
  *
+ * # 为什么动作是 `runCommand` 而不是回调
+ *
+ * 这一族动作曾经是四个注入的闭包（`addLane` / `removeLane` / `setLaneSource` /
+ * `setLaneChannel`）。闭包让"菜单里有哪些动作"对注册表**隐形**：没有键位、不进
+ * 「有家」检查、命令带的「位置」列里根本没有它们（I309）。现在每一项都只写
+ * 「哪一条命令 + 什么载荷」，动作本身住在 `midiCommands/widgets.ts`。
+ *
  * # 为什么没有「隐藏」
  *
  * "隐藏"不是一条 lane，而是行栈的一个状态。它曾经作为单选组的第一项存在，于是
@@ -41,6 +48,8 @@ import {
 import { midiLaneLabel } from "../../../features/midiEditor/labels";
 import type { ExpressionRoundTrip } from "../../../features/midiEditor/types";
 import { MIDI_CHANNEL_INDICES } from "../../../features/midiEditor/channels";
+import type { MidiRunCommand } from "./midiCommandSpecs";
+import { encodeLaneSource, encodeLaneTarget } from "./midiCommandPayloads";
 
 /** 控制器分页（每页 32 个，闭区间）。 */
 const MIDI_LANE_CC_PAGES: readonly { readonly from: number; readonly to: number }[] = [
@@ -61,15 +70,8 @@ export interface MidiLaneMenuInput {
     readonly t: (key: MessageKey) => string;
     /** 模板文案（CC 号、分页标签这类需要插值的）。 */
     readonly tVars: (key: MessageKey, vars: Record<string, string | number>) => string;
-}
-
-/** 菜单动作（全部落到面板模型的 setter 上）。 */
-export interface MidiLaneMenuActions {
-    addLane(source: MidiLaneSource): void;
-    removeLane(id: string): void;
-    setLaneSource(id: string, source: MidiLaneSource): void;
-    setLaneChannel(id: string, channel: number | null): void;
-    setLaneVisible(visible: boolean): void;
+    /** 命令分发（与右键菜单、命令带同一条路径）。 */
+    readonly runCommand: MidiRunCommand;
 }
 
 /**
@@ -83,11 +85,8 @@ export interface MidiLaneMenuActions {
  * 之后打开菜单，三个 `radio` 一个都不亮：菜单在说"这条行的高度不属于这三档里的
  * 任何一个"，而它同时又不给第四档。同一个量两个入口、其中一个只会说谎（R-01）。
  */
-export function buildMidiLaneStackMenu(
-    input: MidiLaneMenuInput,
-    actions: MidiLaneMenuActions,
-): AppMenuItemSpec[] {
-    const { lanes, t, tVars } = input;
+export function buildMidiLaneStackMenu(input: MidiLaneMenuInput): AppMenuItemSpec[] {
+    const { lanes, runCommand, t, tVars } = input;
     // 只在"写回会丢事件"时标注；可写时一个"只读"字样都不该出现。
     const readonlyHint =
         input.expressionRoundTrip === "notesAndControllersOnly"
@@ -124,14 +123,25 @@ export function buildMidiLaneStackMenu(
         );
     };
 
-    /** 一串"选源"的条目（添加 / 改源共用，只有 onSelect 不同）。 */
+    /**
+     * 一串"选源"的条目（添加 / 改源共用，只有命令不同）。
+     *
+     * 【为什么把命令名当参数】两个表面摆的是**同一份**清单（力度 / 弯音 / 四页 CC），
+     * 只有点下去的那条命令不同：工具条是 `laneAdd`，行头部是 `laneSetSource`。
+     * 写成两份清单的那一天，两处就会开始漂移（"工具条能加 CC 11、标签里没有"）。
+     */
     const sourceItems = (
         selected: MidiLaneSource | null,
-        pick: (source: MidiLaneSource) => void,
         mode: "add" | "replace",
+        laneId: string,
     ): AppMenuItemSpec[] => {
         const pickable = (source: MidiLaneSource): boolean =>
             mode === "add" ? canAdd(source) : canReplace(source);
+        /*
+         * 点一个源 = **一条命令**（I309）：工具条发 `laneAdd`，行头部发
+         * `laneSetSource`（载荷带"哪一行"）。两个分支都写成显式的 `runCommand`，
+         * 而不是一个中间函数 —— 门禁按这个形状判断"菜单里没有内联动作"。
+         */
         const ccPages: AppMenuItemSpec[] = MIDI_LANE_CC_PAGES.map((page) => ({
             key: "lane-cc-page-" + String(page.from),
             // 模板键：分页标签里有两个占位符，`replace` 链在五语系里都会漏一个。
@@ -146,7 +156,13 @@ export function buildMidiLaneStackMenu(
                     checked: selected != null && midiLaneSourceEquals(selected, source),
                     disabled: !pickable(source),
                     hint: pickable(source) ? readonlyHint : t("midi_lane_duplicate"),
-                    onSelect: () => pick(source),
+                    onSelect: () =>
+                        mode === "add"
+                            ? runCommand("laneAdd", encodeLaneSource(source))
+                            : runCommand(
+                                  "laneSetSource",
+                                  encodeLaneTarget(laneId, encodeLaneSource(source)),
+                              ),
                 };
             }),
         }));
@@ -158,7 +174,13 @@ export function buildMidiLaneStackMenu(
                 checked: selected != null && selected.kind === "velocity",
                 disabled: !pickable({ kind: "velocity" }),
                 hint: pickable({ kind: "velocity" }) ? undefined : t("midi_lane_duplicate"),
-                onSelect: () => pick({ kind: "velocity" }),
+                onSelect: () =>
+                    mode === "add"
+                        ? runCommand("laneAdd", encodeLaneSource({ kind: "velocity" }))
+                        : runCommand(
+                              "laneSetSource",
+                              encodeLaneTarget(laneId, encodeLaneSource({ kind: "velocity" })),
+                          ),
             },
             {
                 key: "lane-source-pitch-bend",
@@ -167,7 +189,13 @@ export function buildMidiLaneStackMenu(
                 checked: selected != null && selected.kind === "pitch_bend",
                 disabled: !pickable({ kind: "pitch_bend" }),
                 hint: pickable({ kind: "pitch_bend" }) ? readonlyHint : t("midi_lane_duplicate"),
-                onSelect: () => pick({ kind: "pitch_bend" }),
+                onSelect: () =>
+                    mode === "add"
+                        ? runCommand("laneAdd", encodeLaneSource({ kind: "pitch_bend" }))
+                        : runCommand(
+                              "laneSetSource",
+                              encodeLaneTarget(laneId, encodeLaneSource({ kind: "pitch_bend" })),
+                          ),
             },
             {
                 key: "lane-source-cc",
@@ -183,13 +211,7 @@ export function buildMidiLaneStackMenu(
             {
                 key: "lane-source",
                 label: t("midi_lane_source"),
-                items: sourceItems(
-                    target.source,
-                    (source) => {
-                        actions.setLaneSource(target.id, source);
-                    },
-                    "replace",
-                ),
+                items: sourceItems(target.source, "replace", target.id),
             },
             {
                 key: "lane-channel",
@@ -211,7 +233,9 @@ export function buildMidiLaneStackMenu(
                                   label: t("midi_lane_all_channels"),
                                   radio: true,
                                   checked: target.channel == null,
-                                  onSelect: () => actions.setLaneChannel(target.id, null),
+                                  // 空字符串 = 「全部通道」（见 `laneSetChannel` 的载荷说明）。
+                                  onSelect: () =>
+                                      runCommand("laneSetChannel", encodeLaneTarget(target.id, "")),
                               },
                           ]
                         : []),
@@ -220,7 +244,8 @@ export function buildMidiLaneStackMenu(
                         label: String(channel + 1),
                         radio: true,
                         checked: target.channel === channel,
-                        onSelect: () => actions.setLaneChannel(target.id, channel),
+                        onSelect: () =>
+                            runCommand("laneSetChannel", encodeLaneTarget(target.id, channel)),
                     })),
                 ],
             },
@@ -229,7 +254,7 @@ export function buildMidiLaneStackMenu(
                 label: t("midi_lane_remove"),
                 separatorBefore: true,
                 danger: true,
-                onSelect: () => actions.removeLane(target.id),
+                onSelect: () => runCommand("laneRemove", target.id),
             },
         ];
     }
@@ -239,7 +264,7 @@ export function buildMidiLaneStackMenu(
     const removeItems: AppMenuItemSpec[] = lanes.map((lane) => ({
         key: "lane-remove-" + lane.id,
         label: midiLaneLabel(t, tVars, lane.source, lane.channel),
-        onSelect: () => actions.removeLane(lane.id),
+        onSelect: () => runCommand("laneRemove", lane.id),
     }));
 
     return [
@@ -248,7 +273,7 @@ export function buildMidiLaneStackMenu(
             label: t("midi_lane_menu"),
             checked: input.laneVisible,
             keepOpen: true,
-            onSelect: () => actions.setLaneVisible(!input.laneVisible),
+            onSelect: () => runCommand("laneToggleVisible"),
         },
         {
             key: "lane-add",
@@ -256,13 +281,7 @@ export function buildMidiLaneStackMenu(
             separatorBefore: true,
             disabled: full,
             hint: full ? tVars("midi_lane_stack_full", { n: MAX_MIDI_LANES }) : undefined,
-            items: sourceItems(
-                null,
-                (source) => {
-                    actions.addLane(source);
-                },
-                "add",
-            ),
+            items: sourceItems(null, "add", ""),
         },
         {
             key: "lane-remove",

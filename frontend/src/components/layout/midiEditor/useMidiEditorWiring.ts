@@ -58,6 +58,10 @@ import { clearMidiLayers, popTopMidiLayer } from "./midiLayerStack";
 import { useMidiTakeRefresh } from "./useMidiTakeRefresh";
 import type { AppDispatch } from "../../../app/store";
 import type { MidiEditorSettings } from "../../../features/midiEditor/settings";
+import {
+    EMPTY_TAKE_LENGTH_DISPLAY,
+    type TakeLengthDisplay,
+} from "../../../features/midiEditor/takeLengthDisplay";
 import type { TimelineSnapSettings } from "../../../features/session/sessionTypes";
 import type { ScaleHighlightMode } from "../../../features/session/sessionTypes";
 import type { MessageKey } from "../../../i18n/messages";
@@ -265,6 +269,17 @@ function useMidiEditorWiring(args: MidiEditorWiringArgs) {
     const invokedFromMenuRef = React.useRef(false);
 
     /*
+     * 内容长度的**显示层**（拖动 → 待回执 → 事实，见 `takeLengthDisplay`）。
+     *
+     * 【为什么它住在模型里而不是标尺手柄里】这条线的三层里，第二层（"我刚放下的
+     * 那个值"）必须由**写路径**立起：回执要等一次 IPC，而屏幕不能等（E-01）。
+     * 写路径是 `commitTakeLength`，它住在命令层；手柄只是读它的一个渲染器。
+     * 放在手柄里的话，菜单里的「贴合内容」就绕过了这一层 —— 那条线会先停在旧值上，
+     * 等回执到了再跳过去，正是这条缺陷原本的样子。
+     */
+    const takeLengthDisplayRef = React.useRef<TakeLengthDisplay>(EMPTY_TAKE_LENGTH_DISPLAY);
+
+    /*
      * 选区出现的通道：`pitchSourceFromChannels` 的可用性、它的掩码、菜单的勾选态，
      * 以及"仅以选中音符为来源"写下去的掩码 —— **全都是这一个数组**（I25）。
      *
@@ -412,6 +427,7 @@ function useMidiEditorWiring(args: MidiEditorWiringArgs) {
         noteLengthGrid,
         consumption: itemTarget.consumption,
         takeLengthSec,
+        takeLengthDisplayRef,
         draftTakeLengthSec: itemTarget.kind === "draft" ? draftLengthSec : null,
         setDraftTakeLength,
         scaleSegments,
@@ -593,6 +609,8 @@ function useMidiEditorWiring(args: MidiEditorWiringArgs) {
         pitchBake,
         commands,
         runCommand,
+        runMenuCommand,
+        takeLengthDisplayRef,
         laneVisible,
         toggleScaleHighlight,
         quantizePreview,

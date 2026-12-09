@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { MIDI_EDIT_COMMANDS, type MidiCommandState } from "./midiCommandSpecs";
+import { MIDI_EDIT_COMMANDS, midiCommandSpec, type MidiCommandState } from "./midiCommandSpecs";
 import {
     MIDI_PALETTE_RECENT_SECTION,
     midiPaletteAllRows,
@@ -102,7 +102,7 @@ describe("midiPaletteScore", () => {
 });
 
 describe("midiPaletteRows：空查询", () => {
-    it("列出**全部**命令（一条都不少）", () => {
+    it("列出**全部可执行**命令（除载荷专用的那几条，一条都不少）", () => {
         const rows = midiPaletteRows({
             query: "",
             state: state(),
@@ -110,7 +110,15 @@ describe("midiPaletteRows：空查询", () => {
             recent: [],
             t,
         });
-        expect(commands(rows).sort()).toEqual([...MIDI_EDIT_COMMANDS].sort());
+        /*
+         * 载荷专用命令（`payloadOnly`）不列：它们的值域是"项目里的某一条片段 /
+         * 某一个源"，命令带摆不下 —— 列出来就是一个点了没反应的条目。
+         */
+        const expected = MIDI_EDIT_COMMANDS.filter(
+            (command) => midiCommandSpec(command).payloadOnly == null,
+        );
+        expect(expected.length).toBeGreaterThan(80);
+        expect(commands(rows).sort()).toEqual([...expected].sort());
     });
 
     it("按分组次序分节，且每节非空", () => {

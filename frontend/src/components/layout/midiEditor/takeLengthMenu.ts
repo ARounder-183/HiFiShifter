@@ -9,17 +9,18 @@
  *
  * 与 `buildMidiLaneStackMenu` 同一条纪律：两处各写一遍必然分叉。
  *
- * # 为什么动作是注入的，数值不是
+ * # 为什么动作是命令，数值不是
  *
- * 条目的**形状**（键 / 文案 / 顺序 / 分隔 / 禁用判据）由这里唯一决定；而"点下去做什么"
- * 两处确实不同 —— 工具条走命令层（`runCommand("takeLengthToContent")`，它自己会重算
- * 内容末端），手柄走本地的显示值（`applyLength(内容末端)`，它要立第三层显示值）。
+ * 条目的**形状**（键 / 文案 / 顺序 / 分隔 / 禁用判据）由这里唯一决定；点下去做什么
+ * 也只有一份 —— 三条落点都是注册表里的命令（`takeLengthToContent` /
+ * `FromSelection` / `ToPlayhead`，见 `midiCommands/view.ts`）。
  *
- * 因此这里收的是**四个动作**与**三个数**：数决定"能不能点"（一个判据），动作决定
- * "点了做什么"（两种接线）。
+ * 而**三个数**仍然由调用方给：菜单要能回答"现在能不能点"，而这三个数两个表面
+ * 拿到的来源不同（手柄读自己的显示层，工具条读 render 时刻的镜像）。
  */
 import type { AppMenuItemSpec } from "../../../ui/Menu";
 import type { MessageKey } from "../../../i18n/messages";
+import type { MidiRunCommand } from "./midiCommandSpecs";
 
 export interface TakeLengthMenuArgs {
     readonly t: (key: MessageKey) => string;
@@ -37,12 +38,8 @@ export interface TakeLengthMenuArgs {
      * 会过期的数把菜单项灰掉，比让它可点（点下去没播放头时是空操作）更糟。
      */
     readonly playheadSec?: number | null;
-    /** 把内容长度收口到内容末端。 */
-    readonly onToContent: () => void;
-    /** 把内容长度设为选中音符的末端。 */
-    readonly onFromSelection: () => void;
-    /** 把内容长度对齐到播放头。 */
-    readonly onToPlayhead: () => void;
+    /** 命令分发（与右键菜单、命令带同一条路径）。 */
+    readonly runCommand: MidiRunCommand;
 }
 
 /**
@@ -56,19 +53,19 @@ export interface TakeLengthMenuArgs {
  * 模态对话框只是把同一个值抄第三遍。菜单因此**两个表面完全相同**，没有注入开关。
  */
 export function buildTakeLengthMenu(args: TakeLengthMenuArgs): AppMenuItemSpec[] {
-    const { t } = args;
+    const { runCommand, t } = args;
     const items: AppMenuItemSpec[] = [
         {
             key: "take-length-to-content",
             label: t("midi_take_length_to_content"),
             disabled: !(args.contentEndSec > 0),
-            onSelect: args.onToContent,
+            onSelect: () => runCommand("takeLengthToContent"),
         },
         {
             key: "take-length-from-selection",
             label: t("midi_take_length_from_selection"),
             disabled: args.selectionEndSec == null || !(args.selectionEndSec > 0),
-            onSelect: args.onFromSelection,
+            onSelect: () => runCommand("takeLengthFromSelection"),
         },
         {
             key: "take-length-to-playhead",
@@ -79,7 +76,7 @@ export function buildTakeLengthMenu(args: TakeLengthMenuArgs): AppMenuItemSpec[]
             disabled:
                 args.playheadSec !== undefined &&
                 (args.playheadSec == null || !(args.playheadSec > 0)),
-            onSelect: args.onToPlayhead,
+            onSelect: () => runCommand("takeLengthToPlayhead"),
         },
     ];
     return items;

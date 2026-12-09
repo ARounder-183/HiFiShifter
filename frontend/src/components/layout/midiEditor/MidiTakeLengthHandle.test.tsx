@@ -17,6 +17,10 @@ import { enUS } from "../../../i18n/en-US";
 import { MidiTakeLengthHandle } from "./MidiTakeLengthHandle";
 import type { MidiRollModel } from "./midiModelFacades";
 import { MIDI_TAKE_LENGTH } from "../../../features/midiEditor/takeLength";
+import {
+    beginTakeLengthPending,
+    EMPTY_TAKE_LENGTH_DISPLAY,
+} from "../../../features/midiEditor/takeLengthDisplay";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -34,7 +38,15 @@ const NOTES = [
 
 function makeRoll(overrides: Partial<Record<string, unknown>> = {}) {
     // 写成功：显示层因此停在"待回执"，不触发 abandon。
-    const commitTakeLength = vi.fn(async () => true);
+    /*
+     * 写路径负责立起"待回执"层（见 `commitTakeLength`），因此这里的桩也必须这么
+     * 做 —— 否则"松手不闪回"的断言测的就不是真实契约。
+     */
+    const takeLengthDisplayRef = { current: EMPTY_TAKE_LENGTH_DISPLAY };
+    const commitTakeLength = vi.fn(async (value: number) => {
+        takeLengthDisplayRef.current = beginTakeLengthPending(value);
+        return true;
+    });
     const kernel = {
         read: () => ({ pxPerSec: 100, scrollLeftPx: 0, viewportWidthPx: 800 }),
         subscribe: () => () => undefined,
@@ -46,6 +58,8 @@ function makeRoll(overrides: Partial<Record<string, unknown>> = {}) {
         viewportApi: { kernel, scrollerRef: { current: null } },
         takeLengthSec: 8,
         commitTakeLength,
+        takeLengthDisplayRef,
+        runMenuCommand: () => undefined,
         readPlayheadSourceSec: () => 5,
         selectedNotes: [],
         notes: NOTES,

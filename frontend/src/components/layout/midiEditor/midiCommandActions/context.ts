@@ -39,6 +39,7 @@ import type { MidiMusicalGrid } from "../../../../features/midiEditor/musicalGri
 import type { MidiScaleSegment } from "../../../../features/midiEditor/scaleTools";
 import type { MidiLaneMenuContext } from "../useMidiEditorMenu";
 import type { MidiEditorViewportApi } from "../useMidiViewportState";
+import type { TakeLengthDisplay } from "../../../../features/midiEditor/takeLengthDisplay";
 import { type MidiViewport } from "../midiViewport";
 
 /** 方向键在无选区时的滚动步长（CSS px）。 */
@@ -117,6 +118,14 @@ export interface MidiCommandContext {
      * 读到的是同一个数。
      */
     readonly takeLengthSec: number;
+    /**
+     * 内容长度的**显示层**（拖动 → 待回执 → 事实，见 `takeLengthDisplay`）。
+     *
+     * 【为什么写路径要碰它】"屏幕先于回执存在"这条纪律的落点是**写**，不是画：
+     * 松手之后到回执之前那一段屏幕该显示什么，只有写路径知道（它刚算完夹取后的
+     * 那个值）。手柄只是把它读出来画成一条线。
+     */
+    readonly takeLengthDisplayRef: React.MutableRefObject<TakeLengthDisplay>;
     /**
      * 草稿态的内容长度；`null` = 已经绑定了一条真实 take。
      *

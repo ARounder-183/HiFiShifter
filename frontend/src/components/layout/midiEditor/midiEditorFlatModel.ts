@@ -193,6 +193,8 @@ function useMidiEditorFlatFields(parts: MidiEditorFlatParts) {
         commandState,
         pitchBake,
         runCommand,
+        runMenuCommand,
+        takeLengthDisplayRef,
         laneVisible,
         toggleScaleHighlight,
         quantizePreview,
@@ -426,6 +428,15 @@ function useMidiEditorFlatFields(parts: MidiEditorFlatParts) {
          */
         commandState,
         runCommand,
+        /**
+         * 菜单里的命令入口（`fromMenu = true`，锚点按指针语义，见 I22）。
+         *
+         * 【为什么与 `runCommand` 并存】手写菜单（源 / 行栈 / 通道 / 设置 / 内容长度）
+         * 现在也只摆命令；它们必须走**同一个**锚点语义，而不是各自传 `fromMenu`。
+         */
+        runMenuCommand,
+        /** 内容长度的显示层（标尺手柄读它画线，见 `takeLengthDisplay`）。 */
+        takeLengthDisplayRef,
         // 对话框：一个联合（同一时刻至多一个）
         dialogs,
         /** 打开某一种对话框（= `dialogs.open` 的稳定别名，见 `midiModelFacades`）。 */

@@ -97,6 +97,8 @@ const SURFACES: readonly MidiCommandSurface[] = [
     "laneExprPoint",
     "laneExprEmpty",
     "toolbarOverflow",
+    // 控件菜单：源选择器 / 行栈 / 通道 / 设置按钮的右键（手写菜单，动作在注册表里）。
+    "handwrittenMenu",
 ];
 
 describe("§10.3 门禁 1：覆盖", () => {
@@ -246,6 +248,64 @@ describe("§10.3 门禁 4：共享族同构", () => {
             expect(membersOf("empty", kind), kind + " 在两个右键菜单里不同构").toEqual(
                 membersOf("note", kind),
             );
+        }
+    });
+});
+
+/*
+ * 门禁 8：G-HANDWRITTEN-MENU-ACTIONS（I309）——**手写菜单只能摆命令**。
+ *
+ * 【它防的是什么】工具条上的四个常驻控件（源 / 行栈 / 通道 / 设置）与控制器行头部
+ * 的菜单是手写的：每一项都在 `onSelect` 里内联一段回调。内联之后这些动作对注册表
+ * **隐形** —— 没有键位、不进「有家」检查、命令带的「位置」列里根本没有它们。
+ * 用户查「添加控制器行」，命令带里没有这一条，而它明明就在工具条上。
+ *
+ * 【判据为什么看形状而不是看行为】"这一项点下去会做什么"无法从源码里逐项判断；
+ * 但"它写的是命令名还是内联回调"可以。窗口取到**下一个 onSelect** 为止 —— prettier
+ * 会把长载荷折成四行，而折行不是换了动作。
+ */
+describe("门禁 8：手写菜单只摆命令（I309）", () => {
+    /** 五个手写菜单：每一项的 `onSelect` 必须直接写 `runCommand(…)`。 */
+    const HANDWRITTEN = [
+        "MidiSourceMenu.tsx",
+        "midiLaneMenu.ts",
+        "midiChannelMenu.tsx",
+        "takeLengthMenu.ts",
+        "midiSettingsMenuModel.ts",
+    ];
+    /** 两个「条目由注册表生成」的控件：它们连 `onSelect` 都不该出现。 */
+    const REGISTRY_ONLY = ["MidiPitchSourceButton.tsx", "MidiChannelMatrix.tsx"];
+
+    it("手写菜单的每个 onSelect 都只写 runCommand(命令名, 载荷)", () => {
+        let checked = 0;
+        const offenders: string[] = [];
+        for (const name of HANDWRITTEN) {
+            const code = readFileSync(new URL("./" + name, import.meta.url), "utf8");
+            expect(code, name + " 里一条 runCommand 都没有：动作还是内联的").toContain(
+                "runCommand(",
+            );
+            let from = 0;
+            for (;;) {
+                const at = code.indexOf("onSelect:", from);
+                if (at < 0) break;
+                from = at + 1;
+                checked += 1;
+                const next = code.indexOf("onSelect:", at + 1);
+                const end = next < 0 ? at + 240 : Math.min(next, at + 240);
+                if (!code.slice(at, end).includes("runCommand(")) {
+                    offenders.push(name + ":" + String(code.slice(0, at).split("\n").length));
+                }
+            }
+        }
+        // 扫描下界：五个手写菜单合起来至少 20 项（少于此数说明正则失效了）。
+        expect(checked, "一个 onSelect 都没扫到：判据失效了").toBeGreaterThanOrEqual(20);
+        expect(offenders, "这些菜单项还在内联动作").toEqual([]);
+    });
+
+    it("条目由注册表生成的两个控件里没有 onSelect", () => {
+        for (const name of REGISTRY_ONLY) {
+            const code = readFileSync(new URL("./" + name, import.meta.url), "utf8");
+            expect(code, name + " 自己摆了一份条目清单").not.toContain("onSelect");
         }
     });
 });

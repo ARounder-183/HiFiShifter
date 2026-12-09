@@ -150,15 +150,21 @@ function makeRow(args: {
 /**
  * 全部行（**未过滤、未分组**），按注册表次序。
  *
- * 【为什么单独导出】"命令带覆盖了全部命令"这条判据（I303）要的是行数 = 命令数；
- * 用它写测试比从分节里 flatten 更直接。
+ * 【为什么单独导出】"命令带覆盖了全部可执行命令"这条判据（I303）要的是行数 =
+ * 命令数 − 载荷专用；用它写测试比从分节里 flatten 更直接。
+ *
+ * 【为什么排除载荷专用命令】它们的载荷是"项目里的某一条片段 / 某一个源"，
+ * 命令带摆不下这个值域（见 `MidiCommandSpec.payloadOnly`）。列出来就是一个点了
+ * 没反应的条目 —— 那比不列更糟。
  */
 export function midiPaletteAllRows(args: {
     readonly state: MidiCommandState;
     readonly shortcuts: MidiMenuShortcuts;
     readonly t: Translate;
 }): readonly MidiPaletteRow[] {
-    return MIDI_EDIT_COMMANDS.map((command) => makeRow({ ...args, command }));
+    return MIDI_EDIT_COMMANDS.filter((command) => midiCommandSpec(command).payloadOnly == null).map(
+        (command) => makeRow({ ...args, command }),
+    );
 }
 
 const GROUP_ORDER_INDEX = new Map<MidiCommandGroup, number>(

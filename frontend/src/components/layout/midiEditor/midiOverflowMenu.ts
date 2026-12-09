@@ -30,6 +30,7 @@ import { MIDI_GRID_SIZE_CHOICES } from "../../../features/midiEditor/settings";
 import type { MessageKey } from "../../../i18n/messages";
 import type { AppMenuItemSpec } from "../../../ui/Menu";
 import { buildTakeLengthMenu } from "./takeLengthMenu";
+import type { MidiRunCommand } from "./midiCommandSpecs";
 
 /**
  * 「⋯」里允许出现的条目（**全部是控件形态**）。
@@ -60,9 +61,11 @@ export interface MidiOverflowActions {
     readonly locate: () => void;
     readonly setGrid: (value: GridSize) => void;
     readonly setNoteLength: (value: GridSize) => void;
-    readonly takeLengthToContent: () => void;
-    readonly takeLengthFromSelection: () => void;
-    readonly takeLengthToPlayhead: () => void;
+    /**
+     * 命令分发：内容长度的三条落点由 `buildTakeLengthMenu` 直接写成命令
+     * （见 `takeLengthMenu` 头注）。
+     */
+    readonly runCommand: MidiRunCommand;
     readonly toggleSnap: () => void;
     readonly toggleLane: () => void;
     readonly togglePreview: () => void;
@@ -140,9 +143,7 @@ export function buildMidiOverflowMenu(args: MidiOverflowMenuArgs): AppMenuItemSp
                 contentEndSec: args.contentEndSec,
                 selectionEndSec: args.selectionEndSec,
                 // 播放头不传：工具条只拿得到 render 时刻的镜像（见 takeLengthMenu 头注）。
-                onToContent: actions.takeLengthToContent,
-                onFromSelection: actions.takeLengthFromSelection,
-                onToPlayhead: actions.takeLengthToPlayhead,
+                runCommand: actions.runCommand,
             }),
         },
         {

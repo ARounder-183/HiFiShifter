@@ -36,21 +36,23 @@ import { CheckCircledIcon, InputIcon } from "@radix-ui/react-icons";
 
 import { AppIconButton, AppSelect } from "../../../ui";
 import { AppAnchoredMenu, type AppMenuItemSpec } from "../../../ui/Menu";
-import { useAppDispatch, useAppSelector } from "../../../app/hooks";
+import { useAppSelector } from "../../../app/hooks";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { resolveClipContentKind } from "../../../utils/clipContentKind";
-import {
-    setMidiEditorBinding,
-    setMidiEditorSettings,
-} from "../../../features/session/sessionSlice";
-import { setClipActiveTakeRemote } from "../../../features/session/thunks/timelineThunks";
+import type { MidiRunCommand } from "./midiCommandSpecs";
 
 /** 无绑定时的占位值：它必须出现在选项里，否则 Select 会显示空白。 */
 const NONE_VALUE = "__hfs_midi_none__";
 
-export function MidiSourceMenu({ variant }: { readonly variant: "select" | "icon" }) {
+export function MidiSourceMenu({
+    variant,
+    runCommand,
+}: {
+    readonly variant: "select" | "icon";
+    /** 命令分发（与右键菜单、命令带同一条路径，见 I309）。 */
+    readonly runCommand: MidiRunCommand;
+}) {
     const { t, tVars } = useI18n();
-    const dispatch = useAppDispatch();
     const clips = useAppSelector((state) => state.session.clips);
     const tracks = useAppSelector((state) => state.session.tracks);
     const binding = useAppSelector((state) => state.session.midiEditorBinding);
@@ -83,9 +85,9 @@ export function MidiSourceMenu({ variant }: { readonly variant: "select" | "icon
      */
     const isActiveTake = clip == null || takeId == null || takeId === clip.activeTakeId;
     const activateTake = React.useCallback(() => {
-        if (!clip || takeId == null) return;
-        void dispatch(setClipActiveTakeRemote({ clipId: clip.id, takeId }));
-    }, [clip, dispatch, takeId]);
+        if (takeId == null) return;
+        runCommand("activateTake", takeId);
+    }, [runCommand, takeId]);
 
     const entries = React.useMemo(() => {
         const midiClips = clips.filter((entry) => resolveClipContentKind(entry) !== "audio");
@@ -126,17 +128,21 @@ export function MidiSourceMenu({ variant }: { readonly variant: "select" | "icon
             ? binding.clipId
             : NONE_VALUE;
 
+    /*
+     * 换源 = 一条命令（I309）。
+     *
+     * 【为什么不再在这里拼 binding】"绑到哪条片段"是编辑器状态，而状态只有一个写
+     * 入口（命令层）。拼在组件里的那一份会让"换源"这条动作对命令带隐形 —— 用户
+     * 在命令带里搜"源"，什么都搜不到。
+     *
+     * 【为什么"没有片段"传空串】空串 = 解绑（见 `bindSource`）：下拉里那一项叫
+     * 「没有可编辑的 MIDI 片段」，它唯一合理的语义就是"什么都不绑"。
+     */
     const selectClip = React.useCallback(
         (clipId: string) => {
-            if (clipId === NONE_VALUE) {
-                dispatch(setMidiEditorBinding(null));
-                return;
-            }
-            const next = clips.find((entry) => entry.id === clipId);
-            if (!next) return;
-            dispatch(setMidiEditorBinding({ clipId: next.id, takeId: next.activeTakeId ?? null }));
+            runCommand("bindSource", clipId === NONE_VALUE ? "" : clipId);
         },
-        [clips, dispatch],
+        [runCommand],
     );
 
     const takeEntries = React.useMemo(
@@ -174,7 +180,8 @@ export function MidiSourceMenu({ variant }: { readonly variant: "select" | "icon
                 radio: true,
                 checked: entry.value === currentValue,
                 separatorBefore: pendingSeparator,
-                onSelect: () => selectClip(entry.value),
+                onSelect: () =>
+                    runCommand("bindSource", entry.value === NONE_VALUE ? "" : entry.value),
             });
             pendingSeparator = false;
         }
@@ -188,9 +195,7 @@ export function MidiSourceMenu({ variant }: { readonly variant: "select" | "icon
                     label: entry.label,
                     radio: true,
                     checked: entry.value === takeId,
-                    onSelect: () =>
-                        clip &&
-                        dispatch(setMidiEditorBinding({ clipId: clip.id, takeId: entry.value })),
+                    onSelect: () => runCommand("bindTake", entry.value),
                 })),
             });
         }
@@ -198,7 +203,9 @@ export function MidiSourceMenu({ variant }: { readonly variant: "select" | "icon
             items.push({
                 key: "activate-take",
                 label: t("midi_take_activate"),
-                onSelect: activateTake,
+                onSelect: () => {
+                    if (takeId != null) runCommand("activateTake", takeId);
+                },
             });
         }
         items.push({
@@ -206,19 +213,17 @@ export function MidiSourceMenu({ variant }: { readonly variant: "select" | "icon
             label: t("midi_editor_follow_selection"),
             checked: followSelection,
             separatorBefore: true,
-            onSelect: () => dispatch(setMidiEditorSettings({ followSelection: !followSelection })),
+            onSelect: () => runCommand("toggleFollowSelection"),
         });
         return items;
     }, [
-        activateTake,
         clip,
         clipLabel,
         currentValue,
-        dispatch,
         entries,
         followSelection,
         isActiveTake,
-        selectClip,
+        runCommand,
         t,
         takeEntries,
         takeId,
@@ -291,10 +296,7 @@ export function MidiSourceMenu({ variant }: { readonly variant: "select" | "icon
                     <span className="hs-type-muted">{t("midi_take")}:</span>
                     <AppSelect
                         value={takeId ?? ""}
-                        onValueChange={(next) =>
-                            clip &&
-                            dispatch(setMidiEditorBinding({ clipId: clip.id, takeId: next }))
-                        }
+                        onValueChange={(next) => runCommand("bindTake", next)}
                         options={takeEntries}
                         ariaLabel={t("midi_take")}
                         fullWidth={false}

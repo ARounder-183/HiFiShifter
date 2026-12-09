@@ -679,6 +679,12 @@ describe("门禁：命令有家、有派发", () => {
              * 因此那两条命令只要声明了 toolbarOverflow 就算有家。
              */
             if (spec.surfaces.includes("toolbarOverflow")) continue;
+            /*
+             * 控件菜单（源选择器 / 行栈 / 通道 / 设置按钮的右键）也不是菜单树 ——
+             * 它们由各自的手写构建器产出，成员仍来自注册表（见 `midiCommands/widgets`
+             * 与 G-HANDWRITTEN-MENU-ACTIONS）。
+             */
+            if (spec.surfaces.includes("handwrittenMenu")) continue;
             if (spec.excludedReason && spec.excludedReason.trim().length > 0) continue;
             orphans.push(command);
         }
@@ -771,8 +777,14 @@ describe("门禁：一个开关一个入口", () => {
         expect(items, "齿轮菜单的条目数变了：先确认它还是只开对话框的形态").toBe(2);
         expect(code).toContain('"settings"');
         expect(code).toContain('"reset"');
-        // 两项都必须是"打开对话框"，不是直接写字段。
-        expect(code.match(/openDialog\(/g)?.length).toBe(2);
+        /*
+         * 两项都必须是**命令**（打开设置 / 恢复默认），不是直接写字段、也不是
+         * 内联 `openDialog`（I309：手写菜单只摆命令）。命令自己开对话框，因此
+         * "这两项做什么"只有注册表一处说得清。
+         */
+        expect(code.match(/runCommand\("openSettings"\)/g)?.length).toBe(1);
+        expect(code.match(/runCommand\("resetSettings"\)/g)?.length).toBe(1);
+        expect(code).not.toContain("openDialog(");
     });
 });
 

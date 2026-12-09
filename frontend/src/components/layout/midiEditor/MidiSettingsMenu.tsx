@@ -39,7 +39,14 @@ export function MidiSettingsMenu({
     readonly menuRef: React.RefObject<HTMLDivElement | null>;
     readonly onClose: () => void;
 }) {
-    const items = React.useMemo(() => buildMidiSettingsMenu(toolbar), [toolbar]);
+    /*
+     * 两项都是**命令**（`openSettings` / `resetSettings`），与设置按钮的右键、
+     * 工具条「⋯」里的「MIDI 设置」走同一条路（I309）。
+     */
+    const items = React.useMemo(
+        () => buildMidiSettingsMenu({ t: toolbar.t, runCommand: toolbar.runMenuCommand }),
+        [toolbar.t, toolbar.runMenuCommand],
+    );
     return (
         <AppAnchoredMenu
             open={open}

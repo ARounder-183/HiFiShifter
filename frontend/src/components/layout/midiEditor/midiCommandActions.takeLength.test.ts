@@ -16,6 +16,7 @@ import { describe, expect, it } from "vitest";
 
 import type { MidiEditOp, MidiNote } from "../../../features/midiEditor/types";
 import { MIDI_TAKE_LENGTH } from "../../../features/midiEditor/takeLength";
+import { EMPTY_TAKE_LENGTH_DISPLAY } from "../../../features/midiEditor/takeLengthDisplay";
 import { commitTakeLength, type MidiCommandContext } from "./midiCommandActions";
 
 function note(startSec: number, endSec: number): MidiNote {
@@ -49,6 +50,8 @@ function harness(args: {
     const draft: number[] = [];
     const ctx = {
         baseNotes: () => args.notes,
+        // 写路径要立起"待回执"层（见 `commitTakeLength`）。
+        takeLengthDisplayRef: { current: EMPTY_TAKE_LENGTH_DISPLAY },
         // 内容末端同时看音符与控制器事件（见 takeLength.contentEndSec）。
         expressionEventsRef: { current: [] },
         commitOps: async (next: readonly MidiEditOp[]) => {

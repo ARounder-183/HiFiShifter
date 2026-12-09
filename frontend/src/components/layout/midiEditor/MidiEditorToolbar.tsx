@@ -169,16 +169,20 @@ export function MidiEditorToolbar({
     const preview = toolbar.preview;
     const previewEnabled = preview?.enabled !== false;
     const mask = preview?.channels ?? MIDI_CHANNEL_ALL;
-    const patchChannels = React.useCallback(
-        (updater: (current: number) => number) =>
-            toolbar.patchPreview((current) => ({ channels: updater(current.channels) })),
-        [toolbar],
-    );
 
     const theme = shell.isDark ? "dark" : "light";
     const channelItems = React.useMemo(
-        () => midiChannelMenuItems({ value: mask, onPatch: patchChannels, t, tVars, theme }),
-        [mask, patchChannels, t, tVars, theme],
+        () =>
+            midiChannelMenuItems({
+                value: mask,
+                // 工具条这一枚矩阵改的是**试听通道**（听），见 I305 的三列。
+                column: "audible",
+                runCommand: toolbar.runMenuCommand,
+                t,
+                tVars,
+                theme,
+            }),
+        [mask, t, tVars, theme, toolbar.runMenuCommand],
     );
 
     /*
@@ -196,23 +200,15 @@ export function MidiEditorToolbar({
             ? tVars("midi_lane_tooltip", { lane: laneNames.join(t("midi_list_separator")) })
             : t("midi_lane_stack_empty");
 
-    const laneMenuItems = buildMidiLaneStackMenu(
-        {
-            lanes: toolbar.laneSpecs,
-            laneVisible: toolbar.laneVisible,
-            expressionRoundTrip: toolbar.expressionRoundTrip,
-            targetLaneId: null,
-            t,
-            tVars,
-        },
-        {
-            addLane: toolbar.addLane,
-            removeLane: toolbar.removeLane,
-            setLaneSource: toolbar.setLaneSource,
-            setLaneChannel: toolbar.setLaneChannel,
-            setLaneVisible: toolbar.setLaneVisible,
-        },
-    );
+    const laneMenuItems = buildMidiLaneStackMenu({
+        lanes: toolbar.laneSpecs,
+        laneVisible: toolbar.laneVisible,
+        expressionRoundTrip: toolbar.expressionRoundTrip,
+        targetLaneId: null,
+        t,
+        tVars,
+        runCommand: toolbar.runMenuCommand,
+    });
 
     const snapLabel = t("midi_toolbar_snap_short");
     /** 通道按钮 tooltip 的前两段（功能名 + 新音符通道），掩码部分按需追加。 */
@@ -223,7 +219,14 @@ export function MidiEditorToolbar({
         }),
     });
 
-    const { runCommand, patchPreview, setLaneVisible, locateClipStart, openDialog } = toolbar;
+    const {
+        runCommand,
+        runMenuCommand,
+        patchPreview,
+        setLaneVisible,
+        locateClipStart,
+        openDialog,
+    } = toolbar;
 
     /*
      * 内容长度是一个**就地可编辑的字段**（`MidiTakeLengthField`），没有对话框、
@@ -271,10 +274,8 @@ export function MidiEditorToolbar({
                     locate: () => locateClipStart(),
                     setGrid: (value) => runCommand("setGrid", value),
                     setNoteLength: (value) => patchMidiSettings({ noteLength: value }),
-                    // 三条落点走命令层（命令自己会重算落点）。
-                    takeLengthToContent: () => runCommand("takeLengthToContent"),
-                    takeLengthFromSelection: () => runCommand("takeLengthFromSelection"),
-                    takeLengthToPlayhead: () => runCommand("takeLengthToPlayhead"),
+                    // 内容长度的三条落点由 buildTakeLengthMenu 直接写成命令。
+                    runCommand: runMenuCommand,
                     toggleSnap: () => runCommand("toggleMidiSnap"),
                     toggleLane: () => setLaneVisible(!toolbar.laneVisible),
                     /*
@@ -287,7 +288,8 @@ export function MidiEditorToolbar({
                     togglePreview: () => patchPreview((current) => ({ enabled: !current.enabled })),
                     // 「试听设置」= 设置对话框的试听节（一个子系统一个表面）。
                     openPreviewSettings: () => openDialog("settings", { section: "audition" }),
-                    openSettings: () => openDialog("settings"),
+                    // 「MIDI 设置」= 注册表里的 openSettings（与设置按钮的右键同一条）。
+                    openSettings: () => runMenuCommand("openSettings"),
                 },
             }),
         /*
@@ -376,10 +378,10 @@ export function MidiEditorToolbar({
                     两种形态**都常挂载**、由槽位控制显隐（见 shared/toolbarOverflow 铁律）。 */}
                 <Box style={{ flex: "0 1 auto", minWidth: 0 }}>
                     <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.sourceName} tier={tier}>
-                        <MidiSourceMenu variant="select" />
+                        <MidiSourceMenu variant="select" runCommand={runMenuCommand} />
                     </ToolbarSlot>
                     <ToolbarSlot showAt={MIDI_TOOLBAR_TIERS.sourceName} tier={tier}>
-                        <MidiSourceMenu variant="icon" />
+                        <MidiSourceMenu variant="icon" runCommand={runMenuCommand} />
                     </ToolbarSlot>
                 </Box>
 

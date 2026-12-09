@@ -6,8 +6,9 @@
  * 是各自实现的。只测一种，另一种就可以悄悄变成"每次切换都清空其它位"——而那个
  * 症状在界面上表现为"点了没反应"（下一次 IPC 回读把刚点的那位抹掉）。
  *
- * 【为什么用受控壳】`onPatch` 收到的是「当前掩码」，不是一个补集命令。只有把
- * 状态真的接起来，才能证明连续两次点击是**累加**的。
+ * 【为什么用受控壳】菜单形态现在只发命令（`setChannelState` + 「列|通道」载荷），
+ * 因此这里把命令真的接到一个掩码上 —— 它同时验证了载荷的编解码。只有把状态
+ * 真的接起来，才能证明连续两次点击是**累加**的。
  */
 import React from "react";
 import { act } from "react";
@@ -19,6 +20,8 @@ import { I18nProvider } from "../../../i18n/I18nProvider";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
 import { MidiChannelMatrix } from "./MidiChannelMatrix";
 import { midiChannelMenuItems } from "./midiChannelMenu";
+import { decodeChannelState } from "./midiCommandPayloads";
+import { MIDI_CHANNEL_ALL, toggleChannelBit } from "../../../features/midiEditor/channels";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -28,11 +31,19 @@ const tVars = (key: keyof typeof enUS, vars: Record<string, string | number>) =>
 
 test("菜单形态：逐位切换只翻转那一位", () => {
     let mask = 0b0000_0000_0000_0101; // 通道 1 与 3
+    /* 命令的**唯一**执行者：解码载荷 → 改掩码（列必须是 audible，即试听通道）。 */
+    const runCommand = (command: string, payload?: string | number) => {
+        expect(command).toBe("setChannelState");
+        const decoded = decodeChannelState(payload);
+        expect(decoded?.column).toBe("audible");
+        if (decoded?.target === "all") mask = MIDI_CHANNEL_ALL;
+        else if (decoded?.target === "none") mask = 0;
+        else if (typeof decoded?.target === "number") mask = toggleChannelBit(mask, decoded.target);
+    };
     const items = midiChannelMenuItems({
         value: mask,
-        onPatch: (updater) => {
-            mask = updater(mask);
-        },
+        column: "audible",
+        runCommand,
         t,
         tVars,
         theme: "dark",
@@ -61,7 +72,8 @@ test("菜单形态：逐位切换只翻转那一位", () => {
     // 勾选态读的是**当前**掩码，不是初始值。
     const rechecked = midiChannelMenuItems({
         value: 0b10,
-        onPatch: () => undefined,
+        column: "audible",
+        runCommand: () => undefined,
         t,
         tVars,
         theme: "dark",

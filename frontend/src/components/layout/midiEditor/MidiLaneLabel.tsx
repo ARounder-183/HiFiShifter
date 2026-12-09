@@ -118,23 +118,15 @@ export function MidiLaneHeader({
         ? (lanes.laneReadonlyReasonFor(spec) ?? t("midi_expression_readonly"))
         : undefined;
 
-    const items: AppMenuItemSpec[] = buildMidiLaneStackMenu(
-        {
-            lanes: lanes.laneSpecs,
-            laneVisible: lanes.laneVisible,
-            expressionRoundTrip: lanes.expressionRoundTrip,
-            targetLaneId: spec.id,
-            t,
-            tVars,
-        },
-        {
-            addLane: lanes.addLane,
-            removeLane: lanes.removeLane,
-            setLaneSource: lanes.setLaneSource,
-            setLaneChannel: lanes.setLaneChannel,
-            setLaneVisible: lanes.setLaneVisible,
-        },
-    );
+    const items: AppMenuItemSpec[] = buildMidiLaneStackMenu({
+        lanes: lanes.laneSpecs,
+        laneVisible: lanes.laneVisible,
+        expressionRoundTrip: lanes.expressionRoundTrip,
+        targetLaneId: spec.id,
+        t,
+        tVars,
+        runCommand: lanes.runMenuCommand,
+    });
 
     return (
         <div

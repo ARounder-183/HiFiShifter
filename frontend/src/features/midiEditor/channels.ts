@@ -22,6 +22,18 @@ export const MIDI_CHANNEL_INDICES: readonly number[] = Object.freeze(
     Array.from({ length: MIDI_CHANNEL_COUNT }, (_unused, index) => index),
 );
 
+/**
+ * 通道的**三列**（I305）：听 / 看 / 写。
+ *
+ * 【为什么是一个类型而不是三个字段名】矩阵是三列 × 16 行，每一格的点击都是
+ * 「改这一列的这一位」。列名写成一个联合之后，那条命令的载荷、矩阵的表头、
+ * 与设置里的三个字段名可以共用同一组词 —— 而不是三处各写一遍字符串。
+ *
+ * `write` 不是掩码：它是"新音符写进哪个通道"（单值）。因此同一个矩阵里
+ * 前两列是开关、第三列是单选 —— 这一点由这个类型的分支说明，而不是靠注释。
+ */
+export type MidiChannelColumn = "audible" | "visible" | "write";
+
 /** 通道下拉的选项（值用字符串，与 `AppSelect` 的取值形态一致）。 */
 export function midiChannelOptions(): { readonly value: string; readonly label: string }[] {
     return MIDI_CHANNEL_INDICES.map((channel) => ({

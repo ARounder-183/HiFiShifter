@@ -12,26 +12,26 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { zhCN } from "../../../i18n/zh-CN";
-import { buildMidiSettingsMenu } from "./midiSettingsMenuModel";
-import type { MidiToolbarModel } from "./midiModelFacades";
+import { buildMidiSettingsMenu, type MidiSettingsMenuArgs } from "./midiSettingsMenuModel";
 
-function toolbar(): MidiToolbarModel {
+/** 一份最小输入：文案回落到键名，命令只记账。 */
+function menuArgs(): MidiSettingsMenuArgs {
     return {
-        t: (key: string) => key,
-        openDialog: vi.fn(),
-    } as unknown as MidiToolbarModel;
+        t: (key) => key,
+        runCommand: vi.fn<(command: string, payload?: string | number) => void>(),
+    };
 }
 
 describe("齿轮右键菜单", () => {
     it("只有两项：打开设置 / 恢复默认设置", () => {
-        expect(buildMidiSettingsMenu(toolbar()).map((entry) => entry.key)).toEqual([
+        expect(buildMidiSettingsMenu(menuArgs()).map((entry) => entry.key)).toEqual([
             "settings",
             "reset",
         ]);
     });
 
     it("没有任何就地开关（那些只住在设置对话框里）", () => {
-        const keys = buildMidiSettingsMenu(toolbar()).map((entry) => entry.key);
+        const keys = buildMidiSettingsMenu(menuArgs()).map((entry) => entry.key);
         for (const key of ["swing", "color-mode", "note-length", "follow-grid"]) {
             expect(keys).not.toContain(key);
         }
@@ -46,12 +46,12 @@ describe("齿轮右键菜单", () => {
         expect(zhCN.midi_settings_reset_confirm).toContain("控制器行");
     });
 
-    it("两项都走 openDialog（不在菜单里直接改设置）", () => {
-        const model = toolbar();
-        const items = buildMidiSettingsMenu(model);
+    it("两项都走 runCommand（菜单里只有命令，没有内联动作）", () => {
+        const input = menuArgs();
+        const items = buildMidiSettingsMenu(input);
         items[0]!.onSelect!();
         items[1]!.onSelect!();
-        expect(model.openDialog).toHaveBeenNthCalledWith(1, "settings");
-        expect(model.openDialog).toHaveBeenNthCalledWith(2, "resetSettings");
+        expect(input.runCommand).toHaveBeenNthCalledWith(1, "openSettings");
+        expect(input.runCommand).toHaveBeenNthCalledWith(2, "resetSettings");
     });
 });

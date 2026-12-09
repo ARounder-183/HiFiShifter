@@ -15,8 +15,14 @@
 import type { MessageKey } from "../../../i18n/messages";
 import { type MidiCommandGroup, type MidiCommandSpec } from "./midiCommandSpecs";
 
-/** 这条命令**在哪里**能找到。 */
-export type MidiCommandIndexWhere = "menu" | "toolbar" | "both" | "keys";
+/**
+ * 这条命令**在哪里**能找到。
+ *
+ * `widget` = 常驻控件的菜单（源选择器 / 行栈按钮 / 通道按钮 / 设置按钮 /
+ * 控制器行头部）。它与 `menu` 必须分开：用户读到「右键菜单」会去画布上点右键，
+ * 而那一族命令从来不在画布菜单里。
+ */
+export type MidiCommandIndexWhere = "menu" | "toolbar" | "widget" | "both" | "keys";
 
 /**
  * 分组次序（用户的工作顺序：先编辑 → 再变换 → 再看 → 最后是入口位置）。
@@ -79,21 +85,26 @@ export function midiCommandGroupLabel(group: MidiCommandGroup, t: Translate): st
  * 表面"= 至少一个非 `toolbarOverflow` 的 surface。两者都没有 ⇒ 只能靠键位。
  */
 export function midiCommandWhere(spec: MidiCommandSpec): MidiCommandIndexWhere {
-    let menu = false;
-    let toolbar = false;
+    const kinds = new Set<MidiCommandIndexWhere>();
     for (const surface of spec.surfaces) {
-        if (surface === "toolbarOverflow") toolbar = true;
-        else menu = true;
+        if (surface === "toolbarOverflow") kinds.add("toolbar");
+        else if (surface === "handwrittenMenu") kinds.add("widget");
+        else kinds.add("menu");
     }
-    if (menu && toolbar) return "both";
-    if (toolbar) return "toolbar";
-    if (menu) return "menu";
-    return "keys";
+    /*
+     * 【为什么是"三类里出现几类"而不是三个布尔】布尔三件套的判据要写七种组合，
+     * 而其中五种在今天就存在；漏掉一种的表现是「位置」列说「右键菜单」，而那条
+     * 命令其实只在控件里。集合的基数让组合数量不再是判据的一部分。
+     */
+    if (kinds.size > 1) return "both";
+    const [only] = [...kinds];
+    return only ?? "keys";
 }
 
 const WHERE_LABEL_KEYS: Record<MidiCommandIndexWhere, MessageKey> = {
     menu: "midi_command_where_menu",
     toolbar: "midi_command_where_toolbar",
+    widget: "midi_command_where_widget",
     both: "midi_command_where_both",
     keys: "midi_command_where_keys",
 };

@@ -10,7 +10,8 @@
  */
 import { describe, expect, it, vi } from "vitest";
 
-import { buildMidiLaneStackMenu, type MidiLaneMenuActions } from "./midiLaneMenu";
+import { buildMidiLaneStackMenu } from "./midiLaneMenu";
+import { encodeLaneTarget } from "./midiCommandPayloads";
 import type { MessageKey } from "../../../i18n/messages";
 import type { ExpressionRoundTrip } from "../../../features/midiEditor/types";
 import { DEFAULT_MIDI_LANES, type MidiLaneSpec } from "../../../features/midiEditor/lanes";
@@ -31,15 +32,8 @@ const tVars = (key: MessageKey, vars: Record<string, string | number>): string =
         String(vars[name] ?? ""),
     );
 
-function actions(): MidiLaneMenuActions {
-    return {
-        addLane: vi.fn(),
-        removeLane: vi.fn(),
-        setLaneSource: vi.fn(),
-        setLaneChannel: vi.fn(),
-        setLaneVisible: vi.fn(),
-    };
-}
+/** 菜单只发命令：这里收所有 (命令名, 载荷) 对（I309）。 */
+type RunSpy = ReturnType<typeof vi.fn<(command: string, payload?: string | number) => void>>;
 
 function build(
     options: {
@@ -48,19 +42,17 @@ function build(
         readonly expressionRoundTrip?: ExpressionRoundTrip;
     } = {},
 ) {
-    const act = actions();
-    const items = buildMidiLaneStackMenu(
-        {
-            lanes: options.lanes ?? DEFAULT_MIDI_LANES,
-            laneVisible: true,
-            expressionRoundTrip: options.expressionRoundTrip ?? "full",
-            targetLaneId: options.targetLaneId ?? null,
-            t,
-            tVars,
-        },
-        act,
-    );
-    return { items, act };
+    const runCommand: RunSpy = vi.fn();
+    const items = buildMidiLaneStackMenu({
+        lanes: options.lanes ?? DEFAULT_MIDI_LANES,
+        laneVisible: true,
+        expressionRoundTrip: options.expressionRoundTrip ?? "full",
+        targetLaneId: options.targetLaneId ?? null,
+        t,
+        tVars,
+        runCommand,
+    });
+    return { items, runCommand };
 }
 
 /** 在二级子菜单里按 key 找一项（找不到就抛错，避免断言静默通过）。 */
@@ -81,10 +73,10 @@ describe("行栈菜单", () => {
         expect(JSON.stringify(items)).not.toContain("midi_lane_none");
     });
 
-    it("显隐是勾选项，点一下就是取反（不是一条命令）", () => {
-        const { items, act } = build();
+    it("显隐是勾选项，点一下就是 laneToggleVisible 命令", () => {
+        const { items, runCommand } = build();
         item(items, "lane-visible").onSelect?.();
-        expect(act.setLaneVisible).toHaveBeenCalledWith(false);
+        expect(runCommand).toHaveBeenCalledWith("laneToggleVisible");
     });
 
     it("添加子菜单：弯音 + 四页 0–127，可写时**没有**只读标注", () => {
@@ -135,13 +127,13 @@ describe("行栈菜单", () => {
     });
 
     it("添加一条 CC11 = 一次 addLane（不再有「切 lane + 设源」的三步）", () => {
-        const { items, act } = build();
+        const { items, runCommand } = build();
         const add = item(items, "lane-add");
         const cc = item(add.items ?? [], "lane-source-cc");
         const page = item(cc.items ?? [], "lane-cc-page-0");
         const cc11 = item(page.items ?? [], "lane-cc-11");
         cc11.onSelect?.();
-        expect(act.addLane).toHaveBeenCalledWith({ kind: "control_change", controller: 11 });
+        expect(runCommand).toHaveBeenCalledWith("laneAdd", "cc:11");
     });
 
     it("标签菜单：数据源 + 通道 + 删除这一行（行高只有抓手）", () => {
@@ -159,11 +151,14 @@ describe("行栈菜单", () => {
         expect(channel.items![0]!.checked).toBe(true);
     });
 
-    it("改源不换 id：setLaneSource(这一行的 id, 新源)", () => {
-        const { items, act } = build({ targetLaneId: "lane-1" });
+    it("改源不换 id：laneSetSource(这一行的 id + 新源)", () => {
+        const { items, runCommand } = build({ targetLaneId: "lane-1" });
         const source = item(items, "lane-source");
         item(source.items ?? [], "lane-source-pitch-bend").onSelect?.();
-        expect(act.setLaneSource).toHaveBeenCalledWith("lane-1", { kind: "pitch_bend" });
+        expect(runCommand).toHaveBeenCalledWith(
+            "laneSetSource",
+            encodeLaneTarget("lane-1", "pitch_bend"),
+        );
     });
 
     it("没有行高子菜单：行高只有抓手一个入口（R-01）", () => {
@@ -176,10 +171,10 @@ describe("行栈菜单", () => {
         expect(items.some((entry) => entry.key.startsWith("lane-height"))).toBe(false);
     });
 
-    it("删除这一行走 removeLane(这一行的 id)", () => {
-        const { items, act } = build({ targetLaneId: "lane-1" });
+    it("删除这一行走 laneRemove(这一行的 id)", () => {
+        const { items, runCommand } = build({ targetLaneId: "lane-1" });
         item(items, "lane-remove").onSelect?.();
-        expect(act.removeLane).toHaveBeenCalledWith("lane-1");
+        expect(runCommand).toHaveBeenCalledWith("laneRemove", "lane-1");
     });
 
     /*

@@ -16,6 +16,10 @@ import { pitchSourceChannelMask } from "../../../../features/midiEditor/pitchSou
 import { resolveTakeExtent } from "../../../../features/midiEditor/takeExtent";
 import { contentEndSec, resolveTakeLength } from "../../../../features/midiEditor/takeLength";
 
+import {
+    abandonTakeLengthDisplay,
+    beginTakeLengthPending,
+} from "../../../../features/midiEditor/takeLengthDisplay";
 import { patchMidiSettings, patchPreview, type MidiCommandContext } from "./context";
 
 /**
@@ -122,6 +126,7 @@ export async function commitTakeLength(
         showNotice,
         snapshotRef,
         t,
+        takeLengthDisplayRef,
     } = ctx;
     const notes = baseNotes();
     // 内容末端包含控制器事件：一条 8 秒处的 CC 同样把内容撑到 8 秒。
@@ -140,11 +145,29 @@ export async function commitTakeLength(
     // ② 再判"这一改有没有意义"。
     if (Math.abs(resolved - currentEffective) < 1e-9) return false;
 
+    /*
+     * 立起"待回执"层：屏幕**先于**回执存在（E-01）。
+     *
+     * 【为什么在写路径而不是在标尺手柄】这条线的第二层回答的是"我刚放下的那个值"，
+     * 而"放下"这件事只有一个定义点 —— 这里。手柄、工具条字段、右键菜单三条入口
+     * 因此共享同一层，不会出现"菜单改的那一次没有待回执层、线先停在旧值上"。
+     */
+    const pending = beginTakeLengthPending(resolved);
+    takeLengthDisplayRef.current = pending;
+
     if (draftTakeLengthSec != null) {
         setDraftTakeLength(resolved);
         return true;
     }
-    return commitOps([{ type: "set_length", lengthSec: resolved }]);
+    const written = await commitOps([{ type: "set_length", lengthSec: resolved }]);
+    /*
+     * 没写（被拒 / 被夹回同一个值）：屏幕必须回到事实，否则线会停在一个不存在的数上。
+     * 只在"这一笔立起的仍是当前那一层"时才清 —— 连按时旧回执不能抹掉新的一层。
+     */
+    if (!written && takeLengthDisplayRef.current === pending) {
+        takeLengthDisplayRef.current = abandonTakeLengthDisplay(pending);
+    }
+    return written;
 }
 
 /** 内容长度收口到内容末端（删掉尾部音符之后的一键整理）。 */

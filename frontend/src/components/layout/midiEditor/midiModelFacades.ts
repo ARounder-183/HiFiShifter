@@ -86,6 +86,8 @@ export const MIDI_FACADE_FIELDS = {
         "laneMenuEntries",
         "closeLaneMenu",
         "runCommand",
+        // 手写菜单（源 / 行栈 / 通道 / 设置）只摆命令：它们走同一个入口（I309）。
+        "runMenuCommand",
         "openDialog",
         "dialogs",
         "readout",
@@ -157,6 +159,8 @@ export const MIDI_FACADE_FIELDS = {
         "isPlaying",
         "locateClipStart",
         "runCommand",
+        // 工具条上四个常驻控件的菜单（源 / 行栈 / 通道 / 设置）都是手写菜单。
+        "runMenuCommand",
         "openDialog",
         "readoutPosition",
         "readoutDuration",
@@ -192,6 +196,10 @@ export const MIDI_FACADE_FIELDS = {
         // 标尺上的内容长度手柄：读内容长度、写内容长度（同一个唯一写路径）。
         "takeLengthSec",
         "commitTakeLength",
+        // 标尺手柄画的线读它（三层显示值的唯一来源，见 takeLengthDisplay）。
+        "takeLengthDisplayRef",
+        // 标尺手柄的右键菜单只摆命令（内容长度的三条落点，I309）。
+        "runMenuCommand",
         "marqueeRef",
         "snapGuideRef",
         "readout",
@@ -279,6 +287,8 @@ export const MIDI_FACADE_FIELDS = {
         "onLaneContextMenu",
         // 控制器行的键盘路径（Delete / 方向键 / Home / End / Enter / Esc）。
         "onLaneKeyDown",
+        // 行头部的菜单只摆命令（改源 / 改通道 / 删除都走注册表，I309）。
+        "runMenuCommand",
         "setLaneSource",
         "setLaneChannel",
         "setLaneHeight",
