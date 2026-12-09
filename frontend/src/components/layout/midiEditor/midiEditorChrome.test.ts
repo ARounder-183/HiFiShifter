@@ -935,7 +935,8 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             "MidiTimeStretchDialog",
             "MidiPitchSourceDialog",
             "MidiPitchSourceBakeDialog",
-            "MidiInfoDialog",
+            // 「片段」页由右轨承载（见 G-NO-READONLY-MODAL），面板不直接挂它。
+            "MidiClipInfoPanel",
         ]) {
             expect(panel, "面板不该直接挂 " + component).not.toContain("<" + component);
         }
@@ -3080,16 +3081,70 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         );
     });
 
-    it("G-INFO-READONLY：信息对话框只读", () => {
+    it("G-INFO-READONLY：片段信息只读（而且不再是一个对话框）", () => {
         /*
          * 整张表 13 行全是"这条 take 是什么"的事实，只有"内容长度"一行曾经是
          * 输入框，旁边还并排着同一个数的第二份读数。信息 = 只读；写入口只有两个
          * （工具条字段、标尺手柄）。
+         *
+         * 【为什么它现在叫「片段信息」而不是「信息对话框」】它已经搬进右轨的
+         * 「片段」页（I304）：只读内容不该用模态挡住它描述的东西。
          */
-        const info = stripSourceComments(midiSource("MidiInfoDialog.tsx"));
+        const info = stripSourceComments(midiSource("MidiClipInfoPanel.tsx"));
         expect(info).not.toContain("AppNumberField");
         expect(info).not.toContain("commitTakeLength");
         expect(info).toContain("midi_info_content_length");
+        // 面板里不许出现对话框（它由右轨承载）。
+        expect(info).not.toContain("AppDialog");
+        // 旧的两个只读模态已经删除：文件不存在，引用也不存在。
+        expect(existsSync(join(MIDI_DIR, "MidiInfoDialog.tsx"))).toBe(false);
+        expect(existsSync(join(MIDI_DIR, "MidiEventListDialog.tsx"))).toBe(false);
+    });
+
+    it("G-NO-READONLY-MODAL：面板里没有只读模态（I304）", () => {
+        /*
+         * 【它防的是什么】「片段信息」与「事件列表」曾经各是一个**只有一个关闭按钮**
+         * 的 `AppDialog`：整张表全是只读事实，却要用一个模态挡住它描述的画布。
+         * 用户在模态里读到"播放窗口只到 8 秒"，抬头却看不见标尺。
+         *
+         * 【判据】面板目录里不存在 `actions` 恰好只有一项、且那一项是 `close` 的
+         * 对话框。判据看的是**形状**，不是文件名：下一个"只读对话框"换个名字也拦得住。
+         *
+         * 【为什么要再问"里面有没有可编辑控件"】设置对话框也是"只有一个关闭按钮"
+         * —— 它的每个字段**就地生效**（改完即写、没有确定 / 取消），因此那个关闭
+         * 按钮不是"唯一能做的事"，而是"离开"。只读模态的形状是"只有一个关闭按钮
+         * **且**没有任何可编辑控件"，两者缺一不可。
+         */
+        const offenders: string[] = [];
+        let scanned = 0;
+        for (const name of midiProductFiles()) {
+            const code = stripSourceComments(midiSource(name));
+            let from = 0;
+            for (;;) {
+                const at = code.indexOf("actions={[", from);
+                if (at < 0) break;
+                from = at + 1;
+                const end = code.indexOf("]}", at);
+                if (end < 0) continue;
+                scanned += 1;
+                const body = code.slice(at, end);
+                const ids = body.match(/id:\s*"[^"]+"/g) ?? [];
+                if (ids.length !== 1 || !ids[0]!.includes('"close"')) continue;
+                // 有可编辑控件 ⇒ 它是"就地生效"的编辑对话框，不是只读模态。
+                const EDITABLE = [
+                    "AppNumberField",
+                    "AppTextField",
+                    "AppSelect",
+                    "AppSwitchRow",
+                    "AppSegmentedControl",
+                    "AppSlider",
+                ];
+                if (EDITABLE.some((primitive) => code.includes(primitive))) continue;
+                offenders.push(name + ":" + String(code.slice(0, at).split("\n").length));
+            }
+        }
+        expect(scanned, "一个对话框动作表都没扫到：判据失效了").toBeGreaterThan(5);
+        expect(offenders, "这些对话框只有一个关闭按钮 —— 只读内容应当进右轨").toEqual([]);
     });
 
     it("G-KEYS-FOCUS-KEYBOARD-ONLY：焦点带只由键盘触发", () => {

@@ -74,7 +74,6 @@ export type MidiDialog =
      */
     | { readonly kind: "resetSettings" }
     | { readonly kind: "pitchSource" }
-    | { readonly kind: "info" }
     | {
           readonly kind: "quantize";
           /** 量化到什么：`grid` 改位置，`scale` 改音高。 */
@@ -127,8 +126,6 @@ export type MidiDialog =
      * 占据那一层 —— 于是它必须在这里，否则"命令带开着又打开设置"就会叠两层。
      */
     | { readonly kind: "commandPalette" }
-    /** 事件列表（F-04）：只读，没有草稿参数。 */
-    | { readonly kind: "eventList" }
     /** 和弦印章（F-03）：只记预设，根音由选中的音符决定。 */
     | { readonly kind: "chord"; readonly preset: ChordPresetId }
     | { readonly kind: "pitchSourceBake" }
@@ -137,6 +134,16 @@ export type MidiDialog =
           readonly percent: number;
           readonly anchor: MidiTimeStretchAnchorKind;
       };
+
+/*
+ * 【为什么 `tempoMapImport` 不在这里】它看起来"住在 MIDI 目录里"，但它是**工程级**
+ * 命令：入口在「文件 → 从 MIDI 导入速度映射」，对话框由 `App.tsx` 挂载。
+ *
+ * 把它搬进这个联合会让它**只在 MIDI 面板打开时可达** —— 而"导入速度映射"与
+ * "这条 take 是什么"没有关系（用户可能只是想把一个 MIDI 文件的速度搬进工程）。
+ * 唯一挂载点的判据因此按**面板**算：本面板的每一支都在这张联合里，而这一支不属于
+ * 本面板。
+ */
 
 /** 除 `none` 之外的每一种（= 可被打开的那些）。 */
 export type MidiDialogKind = Exclude<MidiDialog["kind"], "none">;
@@ -156,8 +163,6 @@ export function defaultMidiDialog(kind: MidiDialogKind): MidiDialog {
             return { kind: "quantize", target: "grid", edge: "both", strength: 100, always: true };
         case "commandPalette":
             return { kind: "commandPalette" };
-        case "eventList":
-            return { kind: "eventList" };
         case "chord":
             return { kind: "chord", preset: "major" };
         case "transpose":
@@ -188,8 +193,6 @@ export function defaultMidiDialog(kind: MidiDialogKind): MidiDialog {
             return { kind: "pitchSource" };
         case "pitchSourceBake":
             return { kind: "pitchSourceBake" };
-        case "info":
-            return { kind: "info" };
     }
 }
 

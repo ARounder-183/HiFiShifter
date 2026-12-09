@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * 信息对话框是**只读**的（R-04 / I84）。
+ * 「片段」页的只读事实表（R-04 / I84 / I304）。
  *
  * 【为什么要这条】整张表 13 行全是"这条 take 是什么"的事实，只有"内容长度"一行
  * 曾经是个输入框，旁边还并排着同一个数的第二份读数。于是同一个量有三个写入口
@@ -8,27 +8,21 @@
  * "你改不了，但你看得见"。
  *
  * 写入口只剩两个：工具条字段与标尺手柄。这条门禁钉的是"第三个不要再回来"。
+ * 它同时钉住"它不再是对话框"：只读内容住在右轨里（I304），因此这里不渲染任何
+ * `role="dialog"`。
  */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { Provider } from "react-redux";
-import { configureStore } from "@reduxjs/toolkit";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import sessionReducer from "../../../features/session/sessionSlice";
-import keybindingsReducer from "../../../features/keybindings/keybindingsSlice";
 import { I18nProvider } from "../../../i18n/I18nProvider";
 import { enUS } from "../../../i18n/en-US";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
-import { MidiInfoDialog } from "./MidiInfoDialog";
+import { MidiClipInfoPanel } from "./MidiClipInfoPanel";
 import type { MidiTakeData } from "../../../features/midiEditor/types";
 import { resolveClipConsumption } from "../../../features/timeline/clipConsumption";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-const store = configureStore({
-    reducer: { session: sessionReducer, keybindings: keybindingsReducer },
-});
 
 const DATA = {
     pitchSource: {
@@ -64,54 +58,44 @@ afterEach(async () => {
 });
 
 async function mount(
-    consumption: Parameters<typeof MidiInfoDialog>[0]["consumption"] = null,
+    consumption: Parameters<typeof MidiClipInfoPanel>[0]["consumption"] = null,
 ): Promise<void> {
     await act(async () => {
         root.render(
-            <Provider store={store}>
-                <AppThemeProvider>
-                    <I18nProvider>
-                        <MidiInfoDialog
-                            data={DATA}
-                            itemLengthSec={8}
-                            consumption={consumption}
-                            primaryTimeUnit="seconds"
-                            timeContext={{
-                                bpm: 120,
-                                beatsPerBar: 4,
-                                grid: "1/16",
-                                tempoMap: null,
-                            }}
-                            onClose={() => undefined}
-                            t={(key: keyof typeof enUS) => enUS[key]}
-                            tVars={(
-                                key: keyof typeof enUS,
-                                vars: Record<string, string | number>,
-                            ) => {
-                                /*
-                                 * 不用正则替换：模板串里写反斜杠花括号会被 JS 吃掉，
-                                 * 于是正则变成 /(w+)/ 而永远匹配不到 {value} —— 这条
-                                 * 测试自己踩过一次（症状是断言里出现字面量 {value}）。
-                                 */
-                                let out = String(enUS[key]);
-                                for (const [name, value] of Object.entries(vars)) {
-                                    out = out.split("{" + name + "}").join(String(value));
-                                }
-                                return out;
-                            }}
-                        />
-                    </I18nProvider>
-                </AppThemeProvider>
-            </Provider>,
+            <AppThemeProvider>
+                <I18nProvider>
+                    <MidiClipInfoPanel
+                        data={DATA}
+                        itemLengthSec={8}
+                        consumption={consumption}
+                        primaryTimeUnit="seconds"
+                        timeContext={{ bpm: 120, beatsPerBar: 4, grid: "1/16", tempoMap: null }}
+                        t={(key: keyof typeof enUS) => enUS[key]}
+                        tVars={(key: keyof typeof enUS, vars: Record<string, string | number>) => {
+                            /*
+                             * 不用正则替换：模板串里写反斜杠花括号会被 JS 吃掉，
+                             * 于是正则变成 /(w+)/ 而永远匹配不到 {value} —— 这条
+                             * 测试自己踩过一次（症状是断言里出现字面量 {value}）。
+                             */
+                            let out = String(enUS[key]);
+                            for (const [name, value] of Object.entries(vars)) {
+                                out = out.split("{" + name + "}").join(String(value));
+                            }
+                            return out;
+                        }}
+                    />
+                </I18nProvider>
+            </AppThemeProvider>,
         );
     });
 }
 
-describe("MidiInfoDialog", () => {
-    it("没有任何输入框（信息 = 只读）", async () => {
+describe("MidiClipInfoPanel", () => {
+    it("没有任何输入框（信息 = 只读），也不是对话框", async () => {
         await mount();
         expect(document.querySelector("input")).toBeNull();
         expect(document.querySelector("textarea")).toBeNull();
+        expect(document.querySelector('[role="dialog"]')).toBeNull();
     });
 
     it("内容长度作为一行**事实**出现，且与片段长度并排", async () => {
@@ -136,7 +120,7 @@ describe("MidiInfoDialog", () => {
  * 信息面板此前只写"长度 / 内容长度"，于是"为什么光标会回绕""为什么这段不响"
  * 在界面上没有任何地方能回答。五行补上之后，同一个面板能解释播放窗口本身。
  */
-describe("MidiInfoDialog · 播放事实", () => {
+describe("MidiClipInfoPanel · 播放事实", () => {
     const LOOPED = resolveClipConsumption({
         startSec: 10,
         lengthSec: 18,

@@ -27,3 +27,20 @@
  * 左偏移读同一个变量，因此三者永远一致。
  */
 export const MIDI_INSPECTOR_WIDTH_CSS = "min(300px, 70%)";
+
+/**
+ * 右轨的两个**页签**。
+ *
+ * 【为什么只读的内容也住进来】「片段信息」与「事件列表」曾经各是一个模态对话框，
+ * 而它们回答的都是"这条 take 是什么"—— 用户要一边看画布一边读它（I304）。
+ * 页签把它们放进同一个右轨：打开的那一个仍然是"看着画布读事实"。
+ *
+ * `note` = 选中音符的七个可编辑字段；`clip` = 片段与 take 的只读事实 + 事件列表。
+ */
+export type MidiInspectorTab = "note" | "clip";
+
+/** 页签条上的顺序（也是 `aria` 顺序）。 */
+export const MIDI_INSPECTOR_TABS: readonly MidiInspectorTab[] = ["note", "clip"];
+
+/** 页签条的高度（与行带头部同档）。 */
+export const MIDI_INSPECTOR_TAB_STRIP_PX = 24;

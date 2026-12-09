@@ -40,6 +40,7 @@ import type { MidiScaleSegment } from "../../../../features/midiEditor/scaleTool
 import type { MidiLaneMenuContext } from "../useMidiEditorMenu";
 import type { MidiEditorViewportApi } from "../useMidiViewportState";
 import type { TakeLengthDisplay } from "../../../../features/midiEditor/takeLengthDisplay";
+import type { MidiInspectorTab } from "../midiInspector";
 import { type MidiViewport } from "../midiViewport";
 
 /** 方向键在无选区时的滚动步长（CSS px）。 */
@@ -171,8 +172,13 @@ export interface MidiCommandContext {
     readonly showNotice: (text: string) => void;
     /** 对话框联合：命令只负责"打开哪一个"，草稿与提交都在对话框里。 */
     readonly dialogs: MidiDialogsApi;
-    /** 音符检查器右轨（它不是对话框，见 `midiDialogs` 头注）。 */
-    readonly openInspector: () => void;
+    /**
+     * 音符检查器右轨（它不是对话框，见 `midiDialogs` 头注）。
+     *
+     * 【为什么带页签参数】三条命令（音符属性 / 片段信息 / 事件列表）开的是**同一个**
+     * 右轨，只有落点不同。传页签而不是"开哪个对话框"，是因为右轨只有一个。
+     */
+    readonly openInspector: (tab: MidiInspectorTab) => void;
     readonly dispatch: AppDispatch;
     readonly t: (key: MessageKey) => string;
 }

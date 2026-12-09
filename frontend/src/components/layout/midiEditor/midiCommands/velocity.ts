@@ -138,7 +138,7 @@ export const velocityCommands = {
         labelKey: "midi_note_properties",
         surfaces: ["noteMenu"],
         disabled: noSelection,
-        run: (ctx) => ctx.openInspector(),
+        run: (ctx) => ctx.openInspector("note"),
     },
 
     // ── 微移（只有键位，没有菜单）───────────────────────────────

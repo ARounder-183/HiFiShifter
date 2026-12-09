@@ -108,6 +108,10 @@ export const fileCommands = {
      * `MENU_LAYOUT.empty` 既没有 `info` 组的命令槽、也没有同名盒子 —— 于是这条
      * 命令"声明了表面、却永远摆不出来"。归到 `clip` 盒子里之后它与其他三条
      * 一起出现，也一起消失（能力位关掉时）。
+     *
+     * 【为什么它打开的是右轨而不是对话框】整张表 13 行全是"这条 take 是什么"的
+     * 事实 —— 只读的内容不该用模态挡住它描述的东西（I304）。右轨的「片段」页
+     * 与事件列表共用同一个落点：`openInspector("clip")`。
      */
     midiInfo: {
         group: "file",
@@ -115,6 +119,6 @@ export const fileCommands = {
         surfaces: ["noteMenu", "emptyMenu"],
         submenu: "file",
         visible: (state) => state.caps.canShowInfo,
-        run: (ctx) => ctx.dialogs.open("info"),
+        run: (ctx) => ctx.openInspector("clip"),
     },
 } as const satisfies Partial<Record<MidiEditCommand, MidiCommandSpec>>;

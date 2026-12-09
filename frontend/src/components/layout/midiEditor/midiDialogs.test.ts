@@ -13,7 +13,6 @@ const KINDS: readonly MidiDialogKind[] = [
     "newClip",
     "settings",
     "pitchSource",
-    "info",
     "quantize",
     "transpose",
     "legato",
@@ -22,7 +21,6 @@ const KINDS: readonly MidiDialogKind[] = [
     "timeStretch",
     "resetSettings",
     "commandPalette",
-    "eventList",
     "chord",
     "pitchSourceBake",
 ];

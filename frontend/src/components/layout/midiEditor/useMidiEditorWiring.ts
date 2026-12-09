@@ -36,6 +36,7 @@ import { isEditableTarget } from "../../../features/keybindings";
 import { isActiveMidiEditorRoot } from "./midiEditorActiveRoot";
 import { indicesOfHandles } from "./midiNoteIdentity";
 import { isMidiEditCommand, type MidiEditCommand, type MidiMenuCaps } from "./midiMenuModel";
+import type { MidiInspectorTab } from "./midiInspector";
 import type { MidiLaneSpec } from "../../../features/midiEditor/lanes";
 import { useMidiCommands } from "./useMidiCommands";
 import { handleMidiEscape } from "./midiEscape";
@@ -207,6 +208,13 @@ function useMidiEditorWiring(args: MidiEditorWiringArgs) {
      * 因此不参与"一次只开一个"的联合。
      */
     const [inspectorOpen, setInspectorOpen] = React.useState(false);
+    /*
+     * 右轨的**页签**：音符（可编辑）/ 片段（只读事实 + 事件列表）。
+     *
+     * 【为什么它也是模型状态】「片段信息」与「事件列表」两条命令都打开同一个右轨，
+     * 只是落在不同页签上 —— 页签因此是**命令的落点**，而不是组件内部的开关。
+     */
+    const [inspectorTab, setInspectorTab] = React.useState<MidiInspectorTab>("note");
 
     /**
      * 量化对话框打开时的**落点预览**（F-02）。
@@ -445,7 +453,16 @@ function useMidiEditorWiring(args: MidiEditorWiringArgs) {
         showError,
         showNotice,
         dialogs,
-        openInspector: () => setInspectorOpen(true),
+        /*
+         * 打开右轨并切到指定页签。
+         *
+         * 【为什么带页签参数】`noteProperties` / `info` / `eventList` 三条命令都开同一个
+         * 右轨，只有落点不同。分成三个开关就是三份"开着还是关着"的真值。
+         */
+        openInspector: (tab) => {
+            setInspectorTab(tab);
+            setInspectorOpen(true);
+        },
         dispatch,
         t,
     });
@@ -594,6 +611,8 @@ function useMidiEditorWiring(args: MidiEditorWiringArgs) {
         openVelocityDialog,
         inspectorOpen,
         setInspectorOpen,
+        inspectorTab,
+        setInspectorTab,
         selectionChannels,
         menu,
         setMenu,

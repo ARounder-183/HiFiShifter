@@ -13,7 +13,7 @@ import { combineReducers, configureStore } from "@reduxjs/toolkit";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Provider } from "react-redux";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import keybindingsReducer from "../../../features/keybindings/keybindingsSlice";
 import interactionReducer from "../../../features/session/interactionSlice";
@@ -53,6 +53,16 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiRollMo
         tVars: (key: string, vars: Record<string, unknown>) => key + JSON.stringify(vars),
         inspectorOpen: true,
         setInspectorOpen: vi.fn(),
+        inspectorTab: "note",
+        setInspectorTab: vi.fn(),
+        /* 「片段」页要的只读事实（草稿态没有快照 ⇒ 一句说明）。 */
+        snapshot: null,
+        clip: null,
+        consumption: null,
+        primaryTimeUnit: "seconds",
+        timeContext: { bpm: 120, beatsPerBar: 4, grid: "1/16", tempoMap: null },
+        selectNoteIndex: vi.fn(),
+        centerOnNote: vi.fn(),
         notes: [NOTE],
         selectedNotes: [NOTE],
         selectedCount: 1,
@@ -294,4 +304,53 @@ test("没有选中音符时给一句说明，而不是一排灰输入框", async
     await mountPanel(makeModel({ notes: [], selectedNotes: [], selectedCount: 0 }));
     expect(panel()!.textContent ?? "").toContain("midi_inspector_empty");
     expect(panel()!.textContent ?? "").not.toContain("midi_inspector_note");
+});
+
+/*
+ * ★ 两个页签（I304）。
+ *
+ * 「片段信息」与「事件列表」曾经各是一个模态对话框 —— 只读的内容挡住了它描述的
+ * 东西。现在它们共用这一个右轨的「片段」页。
+ */
+describe("检查器的两个页签", () => {
+    test("页签条在打开时出现，两个页签都可点", async () => {
+        const model = makeModel();
+        await mountPanel(model);
+        const tabs = Array.from(
+            document.querySelectorAll<HTMLElement>("[data-hs-midi-inspector-tab]"),
+        );
+        expect(tabs.map((tab) => tab.getAttribute("data-hs-midi-inspector-tab"))).toEqual([
+            "note",
+            "clip",
+        ]);
+        // 默认在「音符」页。
+        expect(tabs[0]!.getAttribute("aria-selected")).toBe("true");
+        await act(async () => tabs[1]!.click());
+        expect(model.setInspectorTab as unknown as ReturnType<typeof vi.fn>).toHaveBeenCalledWith(
+            "clip",
+        );
+    });
+
+    test("「片段」页：只读事实 + 事件列表，且没有输入框", async () => {
+        const model = makeModel({ inspectorTab: "clip" });
+        await mountPanel(model);
+        const element = panel()!;
+        expect(element.querySelector("[data-hs-midi-clip-info]")).not.toBeNull();
+        expect(element.querySelector("[data-hs-midi-event-list]")).not.toBeNull();
+        expect(element.querySelector("input")).toBeNull();
+        // 没有快照 ⇒ 一句说明，而不是一排 — 号。
+        expect(element.textContent ?? "").toContain("midi_info_empty");
+    });
+
+    test("点事件列表的一行：选中它 + 把视口滚过去", async () => {
+        const model = makeModel({ inspectorTab: "clip", notes: [NOTE], selectedNotes: [NOTE] });
+        await mountPanel(model);
+        const row = document.querySelector<HTMLElement>("[data-hs-midi-event-row]");
+        expect(row).not.toBeNull();
+        await act(async () => row!.click());
+        expect(model.selectNoteIndex as unknown as ReturnType<typeof vi.fn>).toHaveBeenCalledWith(
+            0,
+        );
+        expect(model.centerOnNote as unknown as ReturnType<typeof vi.fn>).toHaveBeenCalledWith(0);
+    });
 });

@@ -180,6 +180,8 @@ function useMidiEditorFlatFields(parts: MidiEditorFlatParts) {
         openDialog,
         inspectorOpen,
         setInspectorOpen,
+        inspectorTab,
+        setInspectorTab,
         selectionChannels,
         menu,
         setMenu,
@@ -310,6 +312,29 @@ function useMidiEditorFlatFields(parts: MidiEditorFlatParts) {
             },
             [applySelectionIndices, notes.length],
         ),
+        /**
+         * 把视口滚到某一枚音符，并把它放到画面中间（事件列表的"带我去那儿"）。
+         *
+         * 【为什么"居中"而不是"滚到左缘"】事件列表回答的是"它在哪儿"：左缘意味着
+         * 用户还要再往右找；居中之后，前后邻居同时在画面上 —— 那才是"看懂了"。
+         * 纵向用 `centerOnPitch`，与琴键列的双击是同一个动作。
+         */
+        /*
+         * 【为什么它不是 `useCallback`】视口 API 每次渲染都是新对象，把它写进依赖
+         * 会让这个 memo 永不命中（正是 G-VIEWPORT-API-DEPS 那条门禁拦下的形状）。
+         * 它只被一个点击处理器读，不值得为它维持身份 —— 与 `selectNoteIndex`
+         * 不同，它不在任何 `useMemo` 的依赖里。
+         */
+        centerOnNote: (index: number) => {
+            const note = notes[index];
+            if (!note) return;
+            const view = readViewport();
+            viewportApi.scrollToPx(
+                Math.max(0, note.startSec * view.pxPerSec - view.viewportWidthPx / 2),
+                view.scrollTopPx,
+            );
+            viewportApi.centerOnPitch(note.note);
+        },
         consumption: itemTarget.consumption,
         gridSec,
         gridSize,
@@ -444,6 +469,9 @@ function useMidiEditorFlatFields(parts: MidiEditorFlatParts) {
         /** 音符检查器右轨（不是对话框，见 `inspectorOpen` 的说明）。 */
         inspectorOpen,
         setInspectorOpen,
+        /** 右轨的页签：音符（可编辑）/ 片段（只读事实 + 事件列表）。 */
+        inspectorTab,
+        setInspectorTab,
         // 命令（对话框提交用）
         commitNotes,
         commitOps,

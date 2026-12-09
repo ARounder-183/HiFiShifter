@@ -200,6 +200,8 @@ export const MIDI_FACADE_FIELDS = {
         "takeLengthDisplayRef",
         // 标尺手柄的右键菜单只摆命令（内容长度的三条落点，I309）。
         "runMenuCommand",
+        // 「片段」页的时长格式化读它（与工具条、标尺同一套单位）。
+        "primaryTimeUnit",
         "marqueeRef",
         "snapGuideRef",
         "readout",
@@ -252,6 +254,14 @@ export const MIDI_FACADE_FIELDS = {
         "audition",
         "inspectorOpen",
         "setInspectorOpen",
+        // 右轨的两个页签（「片段」页要有片段长度与快照，见 MidiClipInfoPanel）。
+        "inspectorTab",
+        "setInspectorTab",
+        "snapshot",
+        "clip",
+        // 事件列表点一行：选中它 + 把视口滚过去（I304 才有的价值）。
+        "selectNoteIndex",
+        "centerOnNote",
         "releaseVelocityRoundTrip",
         // 琴键列右键菜单（第九个表面，成员来自注册表）。
         "midiKeysMenu",

@@ -228,13 +228,17 @@ export const viewCommands = {
      * 【为什么不是工具条按钮】它们都是"偶尔看一眼"的东西（事件列表用来找画布上
      * 点不到的 3ms 音符；快捷键参考用来查一条命令）。常驻槽位会挤掉每十秒用一次
      * 的控件。
+     *
+     * 【为什么打开的是右轨而不是对话框】只读的内容不该用模态挡住它描述的东西
+     * （I304）：用户读「事件列表」时，判断"这一行是不是我要找的那一枚"的唯一办法
+     * 就是看画布。两条命令因此落在同一个右轨的「片段」页上。
      */
     eventList: {
         group: "view",
         labelKey: "midi_event_list",
         surfaces: ["emptyMenu"],
         submenu: "view",
-        run: (ctx) => ctx.dialogs.open("eventList"),
+        run: (ctx) => ctx.openInspector("clip"),
     },
     /*
      * 命令带：菜单栏删除之后，"这个编辑器能做什么"的唯一**可执行**答案。

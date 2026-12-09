@@ -16,12 +16,9 @@ import {
     midiSettingsDefaultsForReset,
     type MidiEditorSettings,
 } from "../../../features/midiEditor/settings";
-import type { MidiPreviewSettings, MidiTakeSnapshot } from "../../../features/midiEditor/types";
-import type { ClipConsumption } from "../../../features/timeline/clipConsumption";
+import type { MidiPreviewSettings } from "../../../features/midiEditor/types";
 import type { MidiPitchSourceOptions } from "../../../features/midiEditor/pitchSource";
 import type { MidiChannelTheme } from "../../../features/midiEditor/channelIdentity";
-import type { TimeFormatContext, TimeUnit } from "../timeline/timeFormat";
-import { MidiInfoDialog } from "./MidiInfoDialog";
 import { MidiPitchSourceBakeDialog } from "./MidiPitchSourceBakeDialog";
 import type {
     MidiBakeContext,
@@ -31,7 +28,6 @@ import { MidiPitchSourceDialog } from "./MidiPitchSourceDialog";
 import { MidiResetSettingsDialog } from "./MidiResetSettingsDialog";
 import { MidiSettingsDialog } from "./MidiSettingsDialog";
 import { MidiCommandPalette } from "./MidiCommandPalette";
-import { MidiEventListDialog } from "./MidiEventListDialog";
 import { MidiChordDialog } from "./MidiChordDialog";
 import { MidiTimeStretchDialog } from "./MidiTimeStretchDialog";
 import { MidiVelocityDialog } from "./MidiVelocityDialog";
@@ -73,13 +69,7 @@ export interface MidiDialogHostProps extends MidiText {
     /** 通道矩阵的配色主题（与卷帘同一套身份色）。 */
     readonly channelTheme: MidiChannelTheme;
     readonly setPitchSourceOptions: (options: MidiPitchSourceOptions) => void;
-    readonly snapshotData: MidiTakeSnapshot["data"] | null;
-    /** 片段长度（`clip.lengthSec`）；没有绑定片段时为 null。 */
-    readonly itemLengthSec: number | null;
-    /** 这条 take 怎么被片段消费（信息面板的播放事实五行）。 */
-    readonly consumption: ClipConsumption | null;
-    readonly primaryTimeUnit: TimeUnit;
-    readonly timeContext: TimeFormatContext;
+
     /** 快捷键参考的绑定表（`command → "Ctrl+Q"`，来自键位表）。 */
     readonly shortcutLabels: MidiMenuShortcuts;
     /**
@@ -98,13 +88,7 @@ export interface MidiDialogHostProps extends MidiText {
         readonly selected: readonly MidiNote[];
         readonly insert: (added: readonly MidiNote[]) => void;
     };
-    /** 事件列表（F-04）：音符表、选中入口与两个格式化器。 */
-    readonly eventList: {
-        readonly notes: readonly MidiNote[];
-        readonly select: (index: number) => void;
-        readonly formatPosition: (sec: number) => string;
-        readonly formatDuration: (sec: number) => string;
-    };
+
     readonly transform: MidiTransformContext;
     readonly stretchSelection: (percent: number, anchor: MidiTimeStretchAnchor) => void;
     /** 烘焙：上下文快照 + 提交入口（见 `useMidiEditorModel` 的 `pitchBake`）。 */
@@ -225,21 +209,7 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
                     tVars={tVars}
                 />
             );
-        case "eventList":
-            return (
-                <MidiEventListDialog
-                    notes={props.eventList.notes}
-                    onSelect={(index) => {
-                        props.eventList.select(index);
-                        close();
-                    }}
-                    formatPosition={props.eventList.formatPosition}
-                    formatDuration={props.eventList.formatDuration}
-                    onClose={close}
-                    t={t}
-                    tVars={tVars}
-                />
-            );
+
         case "commandPalette":
             return (
                 <MidiCommandPalette
@@ -254,19 +224,7 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
                     t={t}
                 />
             );
-        case "info":
-            return (
-                <MidiInfoDialog
-                    data={props.snapshotData}
-                    itemLengthSec={props.itemLengthSec}
-                    consumption={props.consumption}
-                    primaryTimeUnit={props.primaryTimeUnit}
-                    timeContext={props.timeContext}
-                    onClose={close}
-                    t={t}
-                    tVars={tVars}
-                />
-            );
+
         case "timeStretch":
             return (
                 <MidiTimeStretchDialog

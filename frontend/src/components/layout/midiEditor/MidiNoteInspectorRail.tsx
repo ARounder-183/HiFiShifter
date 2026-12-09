@@ -26,6 +26,13 @@
  * 每个字段在 blur / Enter 时提交一次（AppNumberField 的 onCommit），一次提交
  * 只发一条 update_notes = 一个撤销单元。Esc 经层栈关闭（见 `midiLayerStack`）。
  *
+ * # 两个页签
+ *
+ * 「音符」页是七个可编辑字段；「片段」页是片段与 take 的**只读事实**加事件列表。
+ * 后者此前各是一个模态对话框（`MidiInfoDialog` / `MidiEventListDialog`）——
+ * 只读的内容不该用模态挡住它描述的东西（I304）。两条命令（`midiInfo` /
+ * `eventList`）因此都落到这一个右轨上，只是切到不同页签。
+ *
  * # 多选
  *
  * 只开放力度 / 释放力度 / 通道 / 静音这些可批量字段。音高与起止时间是逐音符的，
@@ -48,7 +55,14 @@ import {
 import { indicesOfHandles } from "./midiNoteIdentity";
 import { midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
 import { pushMidiLayer } from "./midiLayerStack";
-import { MIDI_INSPECTOR_WIDTH_CSS } from "./midiInspector";
+import {
+    MIDI_INSPECTOR_TABS,
+    MIDI_INSPECTOR_TAB_STRIP_PX,
+    MIDI_INSPECTOR_WIDTH_CSS,
+    type MidiInspectorTab,
+} from "./midiInspector";
+import { MidiClipInfoPanel } from "./MidiClipInfoPanel";
+import { MidiEventListPanel } from "./MidiEventListPanel";
 import type { MidiRollModel } from "./midiModelFacades";
 
 interface Draft {
@@ -91,6 +105,8 @@ function MixedMark({ show }: { show: boolean }) {
 export function MidiNoteInspectorRail({ roll }: { roll: MidiRollModel }) {
     const t = roll.t;
     const open = roll.inspectorOpen;
+    const currentTab = roll.inspectorTab;
+    const setInspectorTab = roll.setInspectorTab;
     const selected = roll.selectedNotes;
     const note = selected[0] ?? null;
     const [draft, setDraft] = React.useState<Draft | null>(null);
@@ -192,10 +208,47 @@ export function MidiNoteInspectorRail({ roll }: { roll: MidiRollModel }) {
             className="absolute inset-y-0 right-0 z-30 flex flex-col border-l border-qt-border bg-qt-panel"
             style={{ width: `var(--midi-inspector-w, ${MIDI_INSPECTOR_WIDTH_CSS})` }}
         >
-            <header className="flex shrink-0 items-center gap-2 border-b border-qt-border px-3 py-2">
-                <div className="min-w-0 flex-1 truncate text-qt-sm font-medium text-qt-text">
-                    {t("midi_note_properties")}
+            {/*
+             * 页签条高 24px（与行带头部同档）。两个页签按内容自适应、不铺满：
+             * 它们只有两个词，铺满会让"选中态"看起来像一整条状态栏。
+             */}
+            <header
+                className="flex shrink-0 items-stretch gap-1 border-b border-qt-border px-2"
+                style={{ height: MIDI_INSPECTOR_TAB_STRIP_PX }}
+            >
+                <div
+                    role="tablist"
+                    aria-label={t("midi_inspector_tabs")}
+                    className="flex items-stretch gap-0.5"
+                >
+                    {MIDI_INSPECTOR_TABS.map((tab: MidiInspectorTab) => {
+                        const active = tab === currentTab;
+                        return (
+                            <button
+                                key={tab}
+                                type="button"
+                                role="tab"
+                                aria-selected={active}
+                                data-hs-midi-inspector-tab={tab}
+                                data-active={active ? "true" : undefined}
+                                className={
+                                    "hs-type-caption h-full cursor-pointer border-b-2 px-1.5 " +
+                                    (active
+                                        ? "border-qt-accent text-qt-text"
+                                        : "border-transparent text-qt-text-muted hover:text-qt-text")
+                                }
+                                onClick={() => setInspectorTab(tab)}
+                            >
+                                {t(
+                                    tab === "note"
+                                        ? "midi_inspector_tab_note"
+                                        : "midi_inspector_tab_clip",
+                                )}
+                            </button>
+                        );
+                    })}
                 </div>
+                <div className="min-w-0 flex-1" />
                 <AppIconButton
                     icon={<Cross2Icon />}
                     tooltip={t("close")}
@@ -208,88 +261,123 @@ export function MidiNoteInspectorRail({ roll }: { roll: MidiRollModel }) {
              * 用 `hs-scroll-gutter-flush` 而不是 `hs-scroll-gutter`：面板本来就有
              * `px-3` 的右侧留白，只预留槽位即可，再叠 padding 会让输入框比标题栏窄一截。
              */}
-            <div className="hs-scroll-gutter-flush min-h-0 flex-1 overflow-y-auto px-3 py-2">
-                {!draft ? (
-                    <div className="hs-type-caption">{t("midi_inspector_empty")}</div>
-                ) : (
-                    <AppForm>
-                        <AppField label={t("midi_inspector_note")}>
-                            <AppNumberField
-                                value={draft.note}
-                                unit="semitone"
-                                disabled={multi}
-                                onCommit={(value) => update({ note: value })}
-                            />
-                            <MixedMark show={multi} />
-                        </AppField>
-                        <AppField label={t("midi_inspector_start")}>
-                            <AppNumberField
-                                value={draft.startSec}
-                                unit="seconds"
-                                disabled={multi}
-                                onCommit={(value) => update({ startSec: value })}
-                            />
-                            <div className="hs-type-caption">
-                                {roll.readoutPosition(draft.startSec)}
-                            </div>
-                        </AppField>
-                        <AppField label={t("midi_inspector_end")}>
-                            <AppNumberField
-                                value={draft.endSec}
-                                unit="seconds"
-                                disabled={multi}
-                                onCommit={(value) => update({ endSec: value })}
-                            />
-                            <div className="hs-type-caption">
-                                {roll.readoutPosition(draft.endSec)}
-                            </div>
-                        </AppField>
-                        <AppField label={t("midi_inspector_velocity")}>
-                            <AppNumberField
-                                value={draft.velocity}
-                                unit="integer"
-                                onCommit={(value) => update({ velocity: value })}
-                            />
-                            <MixedMark show={mixedVelocity} />
-                        </AppField>
-                        <AppField label={t("midi_inspector_release_velocity")}>
-                            <AppNumberField
-                                value={draft.releaseVelocity}
-                                unit="integer"
-                                min={0}
-                                max={127}
-                                onCommit={(value) => update({ releaseVelocity: value })}
-                            />
-                            <MixedMark show={mixedRelease} />
-                            {roll.releaseVelocityRoundTrip ? null : (
+            {currentTab === "note" ? (
+                <div className="hs-scroll-gutter-flush min-h-0 flex-1 overflow-y-auto px-3 py-2">
+                    {!draft ? (
+                        <div className="hs-type-caption">{t("midi_inspector_empty")}</div>
+                    ) : (
+                        <AppForm>
+                            <AppField label={t("midi_inspector_note")}>
+                                <AppNumberField
+                                    value={draft.note}
+                                    unit="semitone"
+                                    disabled={multi}
+                                    onCommit={(value) => update({ note: value })}
+                                />
+                                <MixedMark show={multi} />
+                            </AppField>
+                            <AppField label={t("midi_inspector_start")}>
+                                <AppNumberField
+                                    value={draft.startSec}
+                                    unit="seconds"
+                                    disabled={multi}
+                                    onCommit={(value) => update({ startSec: value })}
+                                />
                                 <div className="hs-type-caption">
-                                    {t("midi_inspector_release_velocity_hint")}
+                                    {roll.readoutPosition(draft.startSec)}
                                 </div>
-                            )}
-                        </AppField>
-                        <AppField label={t("midi_inspector_channel")}>
-                            <span
-                                aria-hidden
-                                data-hs-midi-inspector-channel={draft.channel}
-                                className="mb-1 inline-block size-1.5 rounded-[var(--qt-radius-sm)]"
-                                style={{ background: channelColor }}
+                            </AppField>
+                            <AppField label={t("midi_inspector_end")}>
+                                <AppNumberField
+                                    value={draft.endSec}
+                                    unit="seconds"
+                                    disabled={multi}
+                                    onCommit={(value) => update({ endSec: value })}
+                                />
+                                <div className="hs-type-caption">
+                                    {roll.readoutPosition(draft.endSec)}
+                                </div>
+                            </AppField>
+                            <AppField label={t("midi_inspector_velocity")}>
+                                <AppNumberField
+                                    value={draft.velocity}
+                                    unit="integer"
+                                    onCommit={(value) => update({ velocity: value })}
+                                />
+                                <MixedMark show={mixedVelocity} />
+                            </AppField>
+                            <AppField label={t("midi_inspector_release_velocity")}>
+                                <AppNumberField
+                                    value={draft.releaseVelocity}
+                                    unit="integer"
+                                    min={0}
+                                    max={127}
+                                    onCommit={(value) => update({ releaseVelocity: value })}
+                                />
+                                <MixedMark show={mixedRelease} />
+                                {roll.releaseVelocityRoundTrip ? null : (
+                                    <div className="hs-type-caption">
+                                        {t("midi_inspector_release_velocity_hint")}
+                                    </div>
+                                )}
+                            </AppField>
+                            <AppField label={t("midi_inspector_channel")}>
+                                <span
+                                    aria-hidden
+                                    data-hs-midi-inspector-channel={draft.channel}
+                                    className="mb-1 inline-block size-1.5 rounded-[var(--qt-radius-sm)]"
+                                    style={{ background: channelColor }}
+                                />
+                                <AppSelect
+                                    value={String(draft.channel)}
+                                    onValueChange={(value) => update({ channel: Number(value) })}
+                                    options={midiChannelOptions()}
+                                />
+                                <MixedMark show={mixedChannel} />
+                            </AppField>
+                            <AppSwitchRow
+                                label={t("midi_inspector_muted")}
+                                checked={draft.muted}
+                                onCheckedChange={(checked) => update({ muted: checked })}
                             />
-                            <AppSelect
-                                value={String(draft.channel)}
-                                onValueChange={(value) => update({ channel: Number(value) })}
-                                options={midiChannelOptions()}
-                            />
-                            <MixedMark show={mixedChannel} />
-                        </AppField>
-                        <AppSwitchRow
-                            label={t("midi_inspector_muted")}
-                            checked={draft.muted}
-                            onCheckedChange={(checked) => update({ muted: checked })}
+                            <MixedMark show={mixedMuted} />
+                        </AppForm>
+                    )}
+                </div>
+            ) : (
+                /*
+                 * 「片段」页：只读事实在上、事件列表在下。两段各有自己的滚动条 ——
+                 * 元数据与列表是两个问题（"这条 take 是什么" / "某一枚在哪儿"），
+                 * 合成一条滚动条会让读列表时把元数据滚出视野。
+                 */
+                <div className="flex min-h-0 flex-1 flex-col">
+                    <div className="hs-scroll-gutter-flush min-h-0 flex-1 overflow-y-auto px-3 py-2">
+                        <MidiClipInfoPanel
+                            data={roll.snapshot?.data ?? null}
+                            itemLengthSec={roll.clip?.lengthSec ?? null}
+                            consumption={roll.consumption}
+                            primaryTimeUnit={roll.primaryTimeUnit}
+                            timeContext={roll.timeContext}
+                            t={t}
+                            tVars={roll.tVars}
                         />
-                        <MixedMark show={mixedMuted} />
-                    </AppForm>
-                )}
-            </div>
+                    </div>
+                    <MidiEventListPanel
+                        notes={roll.notes}
+                        onSelect={(index) => {
+                            roll.selectNoteIndex(index);
+                            /*
+                             * 点一行 = 选中 + 把视口滚过去。这正是它作为**非模态**
+                             * 才可能有的价值：选中之后画布上立刻能看见那一枚。
+                             */
+                            roll.centerOnNote(index);
+                        }}
+                        formatPosition={roll.readoutPosition}
+                        formatDuration={roll.readoutDuration}
+                        t={t}
+                    />
+                </div>
+            )}
         </aside>
     );
 }

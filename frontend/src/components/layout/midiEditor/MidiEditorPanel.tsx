@@ -254,11 +254,6 @@ export function MidiEditorPanel(_props: Props) {
                 setPitchSourceOptions={shell.setPitchSourceOptions}
                 derivedNoteCount={shell.snapshot?.pitchSourceNotes.length ?? 0}
                 channelTheme={shell.isDark ? "dark" : "light"}
-                snapshotData={shell.snapshot?.data ?? null}
-                itemLengthSec={shell.clip?.lengthSec ?? null}
-                consumption={shell.consumption}
-                primaryTimeUnit={shell.primaryTimeUnit}
-                timeContext={shell.timeContext}
                 shortcutLabels={shell.shortcutLabels}
                 /*
                  * 命令带：禁用判据读**同一份** `commandState`（I303），
@@ -281,12 +276,7 @@ export function MidiEditorPanel(_props: Props) {
                     selected: shell.selectedNotes,
                     insert: (added) => void shell.insertNotesAt(added),
                 }}
-                eventList={{
-                    notes: shell.notes,
-                    select: shell.selectNoteIndex,
-                    formatPosition: shell.readoutPosition,
-                    formatDuration: shell.readoutDuration,
-                }}
+
                 transform={{
                     notes: shell.notes,
                     selectedNotes: shell.selectedNotes,
