@@ -373,6 +373,46 @@ pub struct LoopNotePlacement {
     pub cycle_frames: usize,
 }
 
+impl LoopNotePlacement {
+    /// 片段内**全部**出现位置（相对片段起点的帧区间，左闭右开，已裁到
+    /// `[0, total_frames)`）。
+    ///
+    /// 【为什么第一段可能从 0 开始，而不是从 `first_start_frame` 开始】判据是
+    /// **源位置落在音符内部就发声** —— 与试听（`midi_preview::note_age` 的
+    /// "年龄 ∈ [0, 长度)"）同一把尺子。于是当 `first + len` 越过一个周期时，
+    /// **上一圈**那次出现仍有尾音压在片段起点之后，它必须被写出来。
+    ///
+    /// 漏掉它的症状极其具体：把片段左缘向右修剪一点点，恰好落在"刚被越过"的
+    /// 那一段里的音符会**整块从预览 / 渲染 / 导出里消失**，而试听照常在响。
+    /// 只补 `k = -1` 这一圈就够：更早的圈次都结束在它之前。
+    ///
+    /// 【为什么是迭代器】四个调用点（音高回退曲线、实时引擎、MIDI 导出、分析
+    /// 调度）都要"平铺 + 逐帧取最大"，而它们此前各写了一份平铺循环 —— 于是
+    /// 这条判据要改四次，漏一次就是一条表面与声音不一致。收口到这里之后，
+    /// "怎么平铺"只剩一个实现。
+    pub fn write_ranges(&self, total_frames: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let cycle = (self.cycle_frames as i64).max(1);
+        let first = self.first_start_frame as i64;
+        let len = self.len_frames as i64;
+        let total = total_frames as i64;
+        // 上一圈那次出现压在片段起点之后的长度（> 0 才需要补）。
+        let lead = (first + len - cycle).max(0);
+        let from = if lead > 0 { -1 } else { 0 };
+        // 起点已经越过片段末端之后不会再有任何可见区间。
+        let to = if total <= 0 { 0 } else { total / cycle + 1 };
+        (from..=to).filter_map(move |k| {
+            let raw_start = k * cycle + first;
+            let raw_end = raw_start + len;
+            if raw_end <= 0 || raw_start >= total {
+                return None;
+            }
+            let start = raw_start.max(0) as usize;
+            let end = raw_end.min(total) as usize;
+            (end > start).then_some((start, end))
+        })
+    }
+}
+
 /// `place_note_occurrence_in_loop` 的原始参数核心：供无法直接持有 `&Clip`
 /// 的调用方（如 `build_fallback_pitch_from_midi`）复用同一套锚点数学。
 /// 返回 `(首个出现的起始帧, 单次出现长度帧, 重复周期帧)`。

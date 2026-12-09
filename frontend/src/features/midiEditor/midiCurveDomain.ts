@@ -184,9 +184,12 @@ function positiveRate(value: number): number {
  * 帧索引一律 `round(sec / rate × 1000 / fp)`；Loop 按锚点回绕；倒放在窗口内镜像；
  * `fillGaps` 用前一个有效音高填满首尾之间的空隙。
  *
- * 【Loop 为什么要「两个周期 + 平铺」】旧实现的写入是线性的：跨周期边界的音符
- * 会写到下一周期的开头。于是第 0 个周期没有「上一周期溢回」的那一段，而第 1 个
- * 周期及之后都有 —— 两个周期之后就完全周期化了。
+ * 【Loop 为什么要「一个环 + 平铺」】旧实现的写入是线性的：跨周期边界的音符会写到
+ * 下一周期的开头。于是第 0 个周期没有「上一周期溢回」的那一段，而第 1 个周期及之后
+ * 都有 —— 旧实现把这当成"第 0 圈本来就没有上一圈"而保留下来，但**片段的起点不是
+ * 内容的起点**（正放是 `fwdAnchorSec`、倒放是 `revAnchorEndSec`）：跨越锚点的
+ * 音符在片段第一帧就已经在响。那一段正是"左缘修剪之后整块消失"的那一段，所以现在
+ * 每一圈（含第 0 圈）都读同一个环。
  */
 export function projectCurveToClip(args: CurveProjectionArgs): number[] {
     const budgetPeriod = Number(args.framePeriodMs);
@@ -258,7 +261,19 @@ function projectLinear(
     return fillCurveFromIntervals(targetFrames, intervals, args.stats);
 }
 
-/** Loop：一个周期内写完（含跨边界溢出），第 0 周期单独一份，然后平铺。 */
+/**
+ * Loop：把每一枚音符写进**一个周期**的环，然后把环平铺满整条片段。
+ *
+ * 【为什么第 0 圈也读同一个环】旧实现给第 0 圈单独一份"不环绕"的内容，理由是
+ * "第 0 圈没有上一圈"。但**片段的起点不是内容的起点**：正放时片段起点对应源域的
+ * `fwdAnchorSec`，倒放对应 `revAnchorEndSec` —— 跨越锚点的那枚音符在片段起点的
+ * 第一帧就已经在响（与试听 `midi_preview::note_age` 的"年龄 ∈ [0, 长度)"同一
+ * 判据）。于是"不环绕的第 0 圈"少掉的是**真实的、正在响的**那一段，而它恰好是
+ * 用户把片段左缘向右修剪一点点之后整块消失的那一段。
+ *
+ * 环本身已经把"跨回绕边界"折成两段（`pushWrapped`），所以每一圈——包括第 0 圈
+ * ——的正确内容都是同一个环。这样"怎么平铺"只剩一个答案，也不再有"首圈特例"。
+ */
 function projectLoop(
     args: CurveProjectionArgs,
     fp: number,
@@ -268,32 +283,25 @@ function projectLoop(
     const loopCycle = args.loopCycle!;
     const { cycleSec, fwdAnchorSec, revAnchorEndSec } = loopCycle;
     const period = Math.max(1, Math.round(((cycleSec / pr) * 1000) / fp));
-    const head: CurveInterval[] = [];
-    const pattern: CurveInterval[] = [];
+    const ring: CurveInterval[] = [];
     for (const note of args.notes) {
         if (!(note.endSec - note.startSec > 1e-9)) continue;
         const u0 = args.reversed
             ? modEuclid(revAnchorEndSec - note.endSec, cycleSec)
             : modEuclid(note.startSec - fwdAnchorSec, cycleSec);
         const firstStartFrame = Math.round(((u0 / pr) * 1000) / fp);
-        if (firstStartFrame >= targetFrames) continue;
         const lenFrames = Math.max(
             1,
             Math.round((((note.endSec - note.startSec) / pr) * 1000) / fp),
         );
         const offset = ((firstStartFrame % period) + period) % period;
-        pushWrapped(pattern, offset, lenFrames, period, note.note);
-        if (firstStartFrame < period) {
-            patternPushLinear(head, offset, lenFrames, period, note.note);
-        }
+        pushWrapped(ring, offset, lenFrames, period, note.note);
     }
-    const headCurve = fillCurveFromIntervals(period, head, args.stats);
-    const patternCurve = fillCurveFromIntervals(period, pattern, args.stats);
+    const ringCurve = fillCurveFromIntervals(period, ring, args.stats);
     const curve = new Array<number>(targetFrames).fill(Number.NaN);
     for (let offset = 0; offset < targetFrames; offset += period) {
-        const source = offset === 0 ? headCurve : patternCurve;
         const count = Math.min(period, targetFrames - offset);
-        for (let index = 0; index < count; index += 1) curve[offset + index] = source[index]!;
+        for (let index = 0; index < count; index += 1) curve[offset + index] = ringCurve[index]!;
     }
     return curve;
 }
@@ -317,17 +325,4 @@ function pushWrapped(
     }
     out.push({ startFrame: offset, endFrame: period, value });
     out.push({ startFrame: 0, endFrame: end - period, value });
-}
-
-/** 把一段长度线性写进 `[0, period)`（不环绕；用于第 0 个周期）。 */
-function patternPushLinear(
-    out: CurveInterval[],
-    offset: number,
-    length: number,
-    period: number,
-    value: number,
-): void {
-    const end = Math.min(period, offset + length);
-    if (end <= offset) return;
-    out.push({ startFrame: offset, endFrame: end, value });
 }

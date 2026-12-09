@@ -2357,6 +2357,54 @@ describe("身份与投影", () => {
         expect(preview).toContain('mode: "profile"');
     });
 
+    /*
+     * ── G-LOOP-HEAD：片段起点已在响的尾音，判据只有一处 ────────────────────
+     *
+     * 现场：一条 Loop 片段（周期 = 内容长度）左缘向右修剪 0.3s。相位落在
+     * [0, 0.3) 的音符随之回绕到周期末端 —— 越过片段末端，于是整块从预览里消失；
+     * 而试听（`midi_preview::note_age` 的"年龄 ∈ [0, 长度)"）里它们照常在响。
+     *
+     * 判据只有一条：**源位置落在音符内部就发声**。它此前被写了两遍（前端音符
+     * 几何一次、内核四个平铺点各一次），每一份都只看"这一圈从哪儿开始"，于是
+     * 五处一起漏掉了"上一圈溢回"的那一段。现在：
+     *
+     * 1. 前端音符几何补上 `lead`（相位 + 长度越过周期 ⇒ 上一圈还有尾音）；
+     * 2. 前端曲线只剩**一个环**（不再有"第 0 圈不环绕"的特例）；
+     * 3. 内核四个平铺点（音高回退 / 实时引擎 / MIDI 导出 / 分析调度）全部走
+     *    `LoopNotePlacement::write_ranges`，谁也不许自己再写一遍平铺。
+     */
+    it("G-LOOP-HEAD：Loop 平铺包含「上一圈溢回」，且判据只有一处", () => {
+        const geometry = stripSourceComments(
+            source(join("components", "layout", "timeline", "runtime", "midiNoteGeometry.ts")),
+        );
+        expect(geometry).toContain("phase - period + duration");
+
+        const curve = stripSourceComments(
+            source(join("features", "midiEditor", "midiCurveDomain.ts")),
+        );
+        // 首圈特例已经删除：每一圈（含第 0 圈）读同一个环。
+        expect(curve).not.toContain("patternPushLinear");
+        expect(curve).toContain("pushWrapped(ring");
+
+        for (const file of [
+            join("..", "backend", "hifishifter-kernel", "src", "state", "clips.rs"),
+            join("..", "backend", "hifishifter-kernel", "src", "midi_export.rs"),
+            join("..", "backend", "hifishifter-kernel", "src", "pitch_analysis", "schedule.rs"),
+            join("..", "backend", "src-tauri", "src", "audio_engine", "engine.rs"),
+        ]) {
+            const text = readFileSync(file, "utf8");
+            expect(text, file + " 没有走 write_ranges").toContain("placement.write_ranges(");
+            expect(text, file + " 还在自己平铺").not.toContain("placement.first_start_frame");
+        }
+        // 判据本身住在 model.rs：少了 `lead` 就等于少了上一圈。
+        const model = readFileSync(
+            join("..", "backend", "hifishifter-kernel", "src", "state", "model.rs"),
+            "utf8",
+        );
+        expect(model).toContain("pub fn write_ranges");
+        expect(model).toContain("let lead = (first + len - cycle).max(0);");
+    });
+
     it("G-PARTICIPATION-PAINTED：画布用同一个判据决定参与状态", () => {
         const canvas = stripSourceComments(midiSource("MidiEditorNotesCanvas.tsx"));
         expect(canvas).toContain("pitchSourceParticipation(");

@@ -2831,22 +2831,13 @@ pub(crate) fn build_clip_pitch_data_payload(
                 crate::state::place_note_occurrence_in_loop(clip, note.start_sec, note.end_sec, fp)
             {
                 let note_value = note.note;
-                let mut cycle_offset = 0usize;
-                while cycle_offset < clip_visible_frames {
-                    let write_start = cycle_offset + placement.first_start_frame;
-                    let write_end =
-                        (cycle_offset + placement.first_start_frame + placement.len_frames)
-                            .min(clip_visible_frames);
-                    if write_start >= write_end {
-                        break;
-                    }
+                for (write_start, write_end) in placement.write_ranges(clip_visible_frames) {
                     for frame in write_start..write_end {
                         let current = midi_curve[frame];
                         if note_value > current || current <= 0.0 {
                             midi_curve[frame] = note_value;
                         }
                     }
-                    cycle_offset += placement.cycle_frames;
                 }
                 continue;
             }

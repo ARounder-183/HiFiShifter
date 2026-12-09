@@ -128,18 +128,9 @@ pub fn assemble_pitch_orig_from_cache(
                     fp,
                 ) {
                     let note_value = note.note;
-                    let mut cycle_offset = 0usize;
-                    while cycle_offset < clip_visible_frames {
-                        let write_start =
-                            clip_start_frame + cycle_offset + placement.first_start_frame;
-                        let write_end = (clip_start_frame
-                            + cycle_offset
-                            + placement.first_start_frame
-                            + placement.len_frames)
-                            .min(clip_start_frame + clip_visible_frames);
-                        if write_start >= write_end {
-                            break;
-                        }
+                    for (rel_start, rel_end) in placement.write_ranges(clip_visible_frames) {
+                        let write_start = clip_start_frame + rel_start;
+                        let write_end = clip_start_frame + rel_end;
                         for frame in write_start..write_end {
                             let current = out[frame];
                             if note_value > current || current <= 0.0 {
@@ -147,7 +138,6 @@ pub fn assemble_pitch_orig_from_cache(
                             }
                         }
                         note_ranges.push((write_start, write_end, note_value));
-                        cycle_offset += placement.cycle_frames;
                     }
                     continue;
                 }

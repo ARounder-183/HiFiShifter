@@ -4,7 +4,9 @@
  * 【为什么这是本模块唯一的准入条件】这条路径是「重写数学」。任何等价性假设
  * 一旦不成立（首帧偏移、末周期截断、倒放镜像、速率缩放、fillGaps），曲线就会
  * 与音频相位错开 —— 而错开在界面上看起来「就是这样」，没有人会怀疑。
- * 因此参照实现逐字保留了旧的双层循环，用组合矩阵对拍，NaN 视为相等。
+ * 因此参照实现保留**逐圈写入**的双层循环（不做任何平铺），用组合矩阵对拍，
+ * NaN 视为相等。参照实现本身必须是正确的那一个 —— 它从 −1 圈开始，因为上一圈
+ * 那次出现的尾音可能压在片段起点之后（详见 `projectLoop` 的说明）。
  */
 import { describe, expect, it } from "vitest";
 
@@ -59,10 +61,20 @@ function reference(args: {
             );
             const cycleFrames = Math.max(1, Math.round(((cycleSec / pr) * 1000) / fp));
             const noteValue = note.note;
-            for (let cycleOffset = 0; cycleOffset < targetFrames; cycleOffset += cycleFrames) {
-                const writeStart = cycleOffset + firstStartFrame;
+            /*
+             * 【为什么从 −1 圈开始】"源位置落在音符内部就发声"是唯一判据（与试听
+             * `midi_preview::note_age` 同一把尺子）。`first + len` 越过一个周期
+             * 时，**上一圈**那次出现的尾音压在片段起点之后 —— 那是正在响的内容，
+             * 参照实现漏掉它就等于把缺陷当成标准。
+             */
+            for (
+                let cycleOffset = -cycleFrames;
+                cycleOffset < targetFrames;
+                cycleOffset += cycleFrames
+            ) {
+                const writeStart = Math.max(0, cycleOffset + firstStartFrame);
                 const writeEnd = Math.min(cycleOffset + firstStartFrame + lenFrames, targetFrames);
-                if (writeStart >= writeEnd) break;
+                if (writeStart >= writeEnd) continue;
                 for (let frame = writeStart; frame < writeEnd; frame += 1) {
                     if (!Number.isFinite(curve[frame]) || noteValue > curve[frame]!)
                         curve[frame] = noteValue;
@@ -205,7 +217,7 @@ describe("projectCurveToClip · 代价结构", () => {
         expect(short.frames).toBe(20_000);
     });
 
-    it("Loop 下区间数 ≤ 音符数 × 3（跨周期折成两段 + 第 0 周期一段）", () => {
+    it("Loop 下区间数 ≤ 音符数 × 2（跨回绕边界折成两段，一个环就够）", () => {
         const notes: CurveNote[] = Array.from({ length: 300 }, (_, index) => ({
             startSec: index * 0.01,
             endSec: index * 0.01 + 0.9,
@@ -223,9 +235,9 @@ describe("projectCurveToClip · 代价结构", () => {
             loopCycle: { cycleSec: 1, fwdAnchorSec: 0, revAnchorEndSec: 1, cycleFromMedia: true },
             stats,
         });
-        expect(stats.intervals).toBeLessThanOrEqual(notes.length * 3);
-        // 只扫两个周期（head + pattern），不是「每帧 × 轮数」。
-        expect(stats.frames).toBe(200 + 200);
+        expect(stats.intervals).toBeLessThanOrEqual(notes.length * 2);
+        // 只扫**一个**环（一个周期），不是「每帧 × 轮数」，也不再是「首圈 + 环」两份。
+        expect(stats.frames).toBe(200);
     });
 });
 

@@ -1128,6 +1128,40 @@ fn loop_note_placement_uses_media_cycle_for_trimmed_windows() {
     assert_eq!(pr.first_start_frame, 100);
 }
 
+/// Loop 平铺必须包含**上一圈溢回**的那一段：源位置落在音符内部就发声
+/// （与试听 `note_age` 同一判据）。
+///
+/// 现场：一条 Loop 片段（周期 = 内容长度 20 s、放置 20 s）左缘向右修剪 0.3 s。
+/// 相位随之回绕到 ~19.7 s —— 越过片段末端。旧实现据此**什么都不写**，于是"刚被
+/// 越过"的那几枚音符整块从渲染 / 导出里消失，而试听里它们的年龄仍是 0.22 s，
+/// 照常在响。
+#[test]
+fn loop_note_write_ranges_include_the_tail_wrapped_in_from_the_previous_cycle() {
+    let cycle = 20.0f64;
+    let fp = 5.0f64;
+    // 修剪后：锚点 0.3，音符源 0.08~20。
+    let p = place_note_occurrence_frames(false, 1.0, fp, 0.3, 20.0, cycle, 0.08, 20.0)
+        .expect("valid placement");
+    assert_eq!(p.first_start_frame, 3956, "相位回绕到周期末端");
+    assert_eq!(p.cycle_frames, 4000);
+
+    // 片段放置 19.7 s = 3940 帧：唯一可见区间是整条片段（上一圈的尾音）。
+    let ranges: Vec<(usize, usize)> = p.write_ranges(3940).collect();
+    assert_eq!(ranges, vec![(0, 3940)]);
+
+    // 更长的片段：先铺上一圈的尾音，再铺这一圈与下一圈的起点（末端裁到片段长）。
+    let ranges: Vec<(usize, usize)> = p.write_ranges(8000).collect();
+    assert_eq!(ranges, vec![(0, 3940), (3956, 7940), (7956, 8000)]);
+
+    // 不越过周期时没有溢回：区间就是"从相位开始"。
+    let plain = place_note_occurrence_frames(false, 1.0, fp, 0.0, 20.0, cycle, 1.0, 2.0)
+        .expect("valid placement");
+    assert_eq!(
+        plain.write_ranges(4000).collect::<Vec<_>>(),
+        vec![(200, 400)]
+    );
+}
+
 #[test]
 fn clip_loop_cycle_span_prefers_media_duration_and_falls_back_to_window() {
     let mut tl = TimelineState::default();

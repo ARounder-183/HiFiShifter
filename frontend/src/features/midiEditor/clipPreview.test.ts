@@ -252,6 +252,74 @@ describe("buildMidiClipPreview · 音域与缓存（v2）", () => {
     });
 });
 
+/*
+ * ── G-LOOP-HEAD：左缘修剪不许丢"片段起点已在响"的尾音 ────────────────────
+ *
+ * 现场：一条 Loop 片段（周期 = 内容长度 20s）左缘向右修剪 0.3s。相位落在
+ * [0, 0.3) 的那几枚音符随之回绕到 ~19.7s —— 越过片段末端，于是整块从预览里
+ * 消失。而试听（内核 `note_age`）里它们的年龄仍是 0.22s，照常在响：
+ * **预览与声音不一致**，而用户看到的是"修一下左缘，音符就没了"。
+ */
+describe("buildMidiClipPreview · Loop 左缘修剪（G-LOOP-HEAD）", () => {
+    const loopNotes = [
+        { startSec: 0.08, endSec: 20, note: 60, velocity: 100, channel: 0 },
+        { startSec: 0.08, endSec: 2.85, note: 64, velocity: 100, channel: 0 },
+        { startSec: 5.0, endSec: 6.0, note: 67, velocity: 100, channel: 0 },
+    ];
+    const loopClip = (overrides: Partial<MidiClipPreviewClip> = {}) =>
+        clip({
+            id: "loop-trim",
+            lengthSec: 20,
+            sourceStartSec: 0,
+            sourceEndSec: 20,
+            loopEnabled: true,
+            loopPeriodSec: null,
+            midiTakeLengthSec: 20,
+            midiTakeContentHash: undefined,
+            ...overrides,
+        });
+
+    it("修剪 0.3s 之后，起点那一段仍然画得出来（不是空）", () => {
+        const before = previewAt({
+            clip: loopClip(),
+            notes: loopNotes,
+            widthPx: 800,
+            heightPx: 60,
+        });
+        const after = previewAt({
+            clip: loopClip({ sourceStartSec: 0.3, lengthSec: 19.7 }),
+            notes: loopNotes,
+            widthPx: 800,
+            heightPx: 60,
+        });
+        if (before.mode !== "blocks" || after.mode !== "blocks") throw new Error("expected blocks");
+        expect(before.blocks).toHaveLength(3);
+        // 三枚音符全都还在（此前只有相位 ≥ 0.3 的那一枚活下来）。
+        expect(after.blocks).toHaveLength(3);
+        // 溢回的两枚从片段左缘画起。
+        const fromLeft = after.blocks.filter((block) => block.leftPx <= 0.5);
+        expect(fromLeft.length).toBe(2);
+        // 第一枚覆盖整条片段（它本来就有 20s 长，只是起点被修剪掉了）。
+        const longest = fromLeft.reduce((a, b) => (a.widthPx >= b.widthPx ? a : b));
+        // 块宽比几何宽度少 0.6px（块之间的行缝），所以只断言"铺满到片段右缘"。
+        expect(longest.leftPx).toBeCloseTo(0, 3);
+        expect(longest.leftPx + longest.widthPx).toBeGreaterThan(795);
+    });
+
+    it("没有越过周期时不多画：区间仍然从相位开始", () => {
+        const notes = [{ startSec: 5, endSec: 6, note: 67, velocity: 100, channel: 0 }];
+        const preview = previewAt({
+            clip: loopClip({ sourceStartSec: 0.3, lengthSec: 19.7 }),
+            notes,
+            widthPx: 800,
+            heightPx: 60,
+        });
+        if (preview.mode !== "blocks") throw new Error("expected blocks");
+        expect(preview.blocks).toHaveLength(1);
+        expect(preview.blocks[0]!.leftPx).toBeCloseTo(((5 - 0.3) / 19.7) * 800, 0);
+    });
+});
+
 describe("buildMidiClipPreview · 片段事实（I-P3）", () => {
     const single = [{ startSec: 0, endSec: 1, note: 60, velocity: 100, channel: 0 }];
 

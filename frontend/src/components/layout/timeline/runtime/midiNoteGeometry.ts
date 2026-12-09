@@ -65,7 +65,10 @@ export interface MidiNoteLoopCycle {
  *
  * - 非 Loop：按真实消费窗口投影，倒放从窗口末端反向镜像；
  * - Loop：每个音符按回绕锚点求首个出现位置，再以 cycle/rate 重复；
- *   横跨回绕边界的音符保持为一段连续块（听到的也是连续尾音）。
+ *   横跨回绕边界的音符保持为一段连续块（听到的也是连续尾音）；
+ *   **片段起点已在响的尾音也算一次出现**（相位 + 长度越过周期 ⇒ 上一圈溢回）
+ *   —— 判据是"源位置落在音符内部就发声"，与试听 `midi_preview::note_age`
+ *   同一把尺子。少了它，左缘修剪一点点就会让"刚被越过"的音符整块消失。
  */
 export function buildMidiNoteOccurrences(args: {
     notes: ReadonlyArray<MidiNoteLike>;
@@ -170,18 +173,35 @@ export function buildMidiNoteOccurrences(args: {
         if (!Number.isFinite(Number(note.note))) continue;
         if (loopCycle && cycle != null && period > 1e-9) {
             const duration = (nEnd - nStart) / rate;
-            const first = args.reversed
+            // 一枚音符在**一个周期内**的相位（正放 / 倒放同一条式子）。
+            const phase = args.reversed
                 ? modEuclid(loopCycle.revAnchorEndSec - nEnd, cycle) / rate
                 : modEuclid(nStart - loopCycle.fwdAnchorSec, cycle) / rate;
+            /*
+             * 【上一圈溢回】相位回答的是"这一圈它从哪儿开始"，**不是**"片段起点
+             * 有没有在响"。判据是源位置落不落在音符内部 —— 与内核试听的
+             * `note_age`（年龄 ∈ [0, 长度) 即发声）逐字同一条。
+             *
+             * 于是当"相位 + 长度"越过周期时，**上一圈**的那一次出现仍有尾音压在
+             * 片段起点之后，必须一起铺出来。漏掉它的症状极其具体：把片段左缘向
+             * 右修剪一点点，恰好落在"刚被越过"的那一段里的音符会**整块从预览里
+             * 消失**，而试听照常在响（它的年龄仍然 < 长度）。那不是"画少了"，
+             * 是预览与声音不一致。
+             *
+             * 只补 k = -1 这一圈就够：更早的圈次都结束在它之前，而它与后面的
+             * k ≥ 0 圈次拼起来正好覆盖整条片段。
+             */
+            const lead = phase - period + duration > 1e-9 ? 1 : 0;
+            const firstSec = phase - lead * period;
             const count =
-                first < clipLength - 1e-9
-                    ? Math.max(0, Math.ceil((clipLength - first) / period - 1e-9))
+                firstSec < clipLength - 1e-9
+                    ? Math.max(0, Math.ceil((clipLength - firstSec) / period - 1e-9))
                     : 0;
             if (count > 0) {
                 const iterations = Math.min(count, perNoteBudget);
                 repetitions.push({
                     note,
-                    firstSec: first,
+                    firstSec,
                     count,
                     iterations,
                     durationSec: duration,

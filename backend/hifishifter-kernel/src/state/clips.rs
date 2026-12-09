@@ -2378,21 +2378,12 @@ impl TimelineState {
                     note.start_sec,
                     note.end_sec,
                 ) {
-                    let mut cycle_offset = 0usize;
-                    while cycle_offset < total_frames {
-                        let write_start = cycle_offset + placement.first_start_frame;
-                        let write_end =
-                            (cycle_offset + placement.first_start_frame + placement.len_frames)
-                                .min(total_frames);
-                        if write_start >= write_end {
-                            break;
-                        }
+                    for (write_start, write_end) in placement.write_ranges(total_frames) {
                         for f in write_start..write_end {
                             if note_value > curve[f] || curve[f] <= 0.0 {
                                 curve[f] = note_value;
                             }
                         }
-                        cycle_offset += placement.cycle_frames;
                     }
                     continue;
                 }

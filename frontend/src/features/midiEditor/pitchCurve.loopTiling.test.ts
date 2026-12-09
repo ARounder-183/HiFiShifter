@@ -1,11 +1,15 @@
 /**
- * Loop 曲线的「一个周期 + 平铺」必须与旧实现**逐帧相同**。
+ * Loop 曲线的「一个环 + 平铺」必须与**逐圈写入**的朴素实现逐帧相同。
  *
  * 【为什么这条测试是这次改造的准入条件】平铺是纯优化：它把
  * 「每枚音符 × 每个回绕周期」的写入换成「一个周期 + 一次 memcpy」。任何
  * 语义偏差（首帧偏移、末周期截断、跨周期长音符）都会让曲线与音频相位错开，
- * 而错开在界面上看起来「就是这样」—— 没有人会怀疑。因此参照实现逐字保留了
- * 旧的双层循环，用随机 fixture 对拍。
+ * 而错开在界面上看起来「就是这样」—— 没有人会怀疑。因此参照实现保留逐圈写入
+ * 的双层循环（它不做任何平铺），用随机 fixture 对拍。
+ *
+ * 【参照实现为什么从 −1 圈开始】"源位置落在音符内部就发声"是唯一判据（与试听
+ * `midi_preview::note_age` 同一把尺子）。上一圈那次出现的尾音可能压在片段
+ * 起点之后 —— 那是**正在响**的内容，参照实现漏掉它就等于把缺陷当成标准。
  */
 import { describe, expect, it } from "vitest";
 
@@ -56,10 +60,20 @@ function referenceCurve(args: {
             );
             const cycleFrames = Math.max(1, Math.round(((cycleSec / pr) * 1000) / fp));
             const noteValue = note.note;
-            for (let cycleOffset = 0; cycleOffset < targetFrames; cycleOffset += cycleFrames) {
-                const writeStart = cycleOffset + firstStartFrame;
+            /*
+             * 【为什么从 −1 圈开始】判据是"源位置落在音符内部就发声"。`first + len`
+             * 越过一个周期时，**上一圈**那次出现仍有尾音压在片段起点之后 ——
+             * 漏掉它，左缘修剪一点点就会让那几枚音符从曲线上整块消失，而试听照常
+             * 在响。参照实现必须是**正确**的那个，否则对拍只会把缺陷钉死。
+             */
+            for (
+                let cycleOffset = -cycleFrames;
+                cycleOffset < targetFrames;
+                cycleOffset += cycleFrames
+            ) {
+                const writeStart = Math.max(0, cycleOffset + firstStartFrame);
                 const writeEnd = Math.min(cycleOffset + firstStartFrame + lenFrames, targetFrames);
-                if (writeStart >= writeEnd) break;
+                if (writeStart >= writeEnd) continue;
                 for (let frame = writeStart; frame < writeEnd; frame++) {
                     if (!Number.isFinite(curve[frame]) || noteValue > curve[frame]!) {
                         curve[frame] = noteValue;
