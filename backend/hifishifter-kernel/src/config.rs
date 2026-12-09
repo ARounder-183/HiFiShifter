@@ -565,6 +565,9 @@ pub struct MidiEditorSettings {
     /// 而工程的主单位默认是秒 —— 同一根标尺上"格子是小节、刻度是秒"就是两个坐标系。
     #[serde(default = "default_midi_ruler_unit")]
     pub ruler_unit: String,
+    /// 打开 MIDI 编辑器时，面板太矮就自动最大化一次（前端 I300 / I311）。
+    #[serde(default = "default_true")]
+    pub maximize_on_open: bool,
     /// 前端新增、后端还没认识的字段：**原样保留**。
     ///
     /// 【为什么必须有】见类型注释。这一条是"下一次加字段不会再丢"的唯一保证。
@@ -623,6 +626,7 @@ impl Default for MidiEditorSettings {
             last_audible_channels: default_channel_mask(),
             visible_channels: default_channel_mask(),
             preview_follows_channel_filter: true,
+            maximize_on_open: true,
             snap_targets: None,
             ruler_unit: default_midi_ruler_unit(),
             extra: serde_json::Map::new(),

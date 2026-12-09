@@ -306,7 +306,12 @@ describe("MIDI 交互保真（读数 / 播放头 / 吸附 / lane）", () => {
         // 预算与压缩住在行栈高度的 hook 里（卷帘的 DOM 结构只剩布局）。
         const height = midiSource("useMidiLaneStackHeight.ts");
         expect(height).toContain("fitMidiLaneHeights");
-        expect(height).toContain("midiLaneHeightBudget");
+        // 预算必须走空间契约（I301），而不是"面板减 chrome"的裸算术：
+        // 后者允许行栈吃掉整个面板，卷帘被压成 0。
+        expect(height).toContain("laneStackBudget");
+        // 判据本身也只有一份（浏览器验收读这个 dataset，不重算 0.4）。
+        expect(height).toContain("laneStackFitsRoll");
+        expect(midiSource("MidiEditorArea.tsx")).toContain("data-hs-midi-lane-budget");
     });
 
     it("G9 lane 内边距字面量只在 midiLaneGeometry", () => {

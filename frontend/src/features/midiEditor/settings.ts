@@ -192,6 +192,14 @@ export interface MidiEditorSettings {
      * 边界差一截。这条目标已删除（见 `snapTargets`）。
      */
     snapTargets: MidiSnapTargets;
+    /**
+     * 打开 MIDI 编辑器时，面板太矮就**自动最大化一次**（I300 / I311）。
+     *
+     * 【为什么默认开】默认布局给这个面板 296px，而卷帘只剩 90px。要求每个新用户
+     * 先去设置里打开一个开关，等于让"打开就能用"变成"配一次才能用"。
+     * 关掉它的人得到的是"打开时不改我的布局"，那是明确的偏好，必须尊重。
+     */
+    maximizeOnOpen: boolean;
 }
 
 /**
@@ -274,6 +282,7 @@ export const DEFAULT_MIDI_EDITOR_SETTINGS: MidiEditorSettings = {
     visibleChannels: 0xffff,
     previewFollowsChannelFilter: true,
     snapTargets: DEFAULT_MIDI_SNAP_TARGETS,
+    maximizeOnOpen: true,
 };
 
 /**
@@ -378,6 +387,7 @@ export function normalizeMidiEditorSettings(
             base.previewFollowsChannelFilter,
         ),
         snapTargets: resolveSnapTargets(input.snapTargets, base.snapTargets),
+        maximizeOnOpen: bool(input.maximizeOnOpen, base.maximizeOnOpen),
     };
 }
 

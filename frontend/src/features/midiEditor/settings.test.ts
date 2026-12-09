@@ -222,7 +222,25 @@ describe("设置字段收敛（25 → 23）", () => {
         );
     });
 
-    it("字段表恰好 23 个（多一个少一个都要改文档与后端）", () => {
-        expect(Object.keys(DEFAULT_MIDI_EDITOR_SETTINGS)).toHaveLength(23);
+    it("字段表恰好 24 个（多一个少一个都要改文档与后端）", () => {
+        /*
+         * 23 → 24：新增 `maximizeOnOpen`（打开即给足，I300/I311）。它不是"又加了
+         * 一个开关"，而是把一个**原本写死在 `openMidiEditor` 里**的决定变成偏好 ——
+         * 此前用户既改不了它，也发现不了它。
+         */
+        expect(Object.keys(DEFAULT_MIDI_EDITOR_SETTINGS)).toHaveLength(24);
+    });
+
+    it("maximizeOnOpen 缺省为 true（否则新用户要先配一次才看得见音符）", () => {
+        expect(DEFAULT_MIDI_EDITOR_SETTINGS.maximizeOnOpen).toBe(true);
+        expect(
+            normalizeMidiEditorSettings(DEFAULT_MIDI_EDITOR_SETTINGS, {
+                maximizeOnOpen: "no",
+            } as never).maximizeOnOpen,
+        ).toBe(true);
+        expect(
+            normalizeMidiEditorSettings(DEFAULT_MIDI_EDITOR_SETTINGS, { maximizeOnOpen: false })
+                .maximizeOnOpen,
+        ).toBe(false);
     });
 });

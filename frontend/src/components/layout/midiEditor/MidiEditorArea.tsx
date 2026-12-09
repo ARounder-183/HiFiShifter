@@ -106,7 +106,7 @@ export function MidiEditorArea({
     const laneSpecs = lanes.laneSpecs;
     const areaRef = React.useRef<HTMLDivElement | null>(null);
 
-    const { maxStackPx, onLiveLaneHeight } = useMidiLaneStackHeight({
+    const { maxStackPx, laneBudgetOk, onLiveLaneHeight } = useMidiLaneStackHeight({
         areaRef,
         laneSpecs,
         chromePx: rulerHeight + PARAM_EDITOR_BOTTOM_BAR_PX,
@@ -251,7 +251,19 @@ export function MidiEditorArea({
     });
 
     return (
-        <Flex ref={areaRef} direction="column" className="relative min-h-0 flex-1 overflow-hidden">
+        <Flex
+            ref={areaRef}
+            direction="column"
+            className="relative min-h-0 flex-1 overflow-hidden"
+            /*
+             * I301 的**外部可读出口**：行栈有没有把卷帘吃掉。
+             *
+             * 浏览器验收据此断言"四条行没有压过卷帘"，而不需要在脚本里把
+             * `stack ≤ roll × 0.4` 再实现一遍 —— 判据只有一份（见
+             * `midiEditorGeometry.laneStackFitsRoll`）。
+             */
+            data-hs-midi-lane-budget={laneBudgetOk ? "ok" : "over"}
+        >
             {/*
              * 上半：两列。
              *

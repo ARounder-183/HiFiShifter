@@ -1,11 +1,17 @@
 /**
- * 控制器行栈的**高度预算**：面板物理高度减去 chrome，再按预算分配每一行。
+ * 控制器行栈的**高度预算**：面板物理高度减去 chrome，再解一次固定点，得到
+ * "行栈最多占卷帘的 `MIDI_LANE_MAX_SHARE`"（I301）。
  *
- * # 为什么没有"卷帘最小高"
+ * # 为什么不再只减 chrome
  *
  * 旧实现扣 160px 留给卷帘，于是 220px 的面板只剩约 60px 给整栈控制器行：用户想把
- * 力度行拖高，手柄却在中途停住，而屏幕上明明还有空间。那条 160px 是产品限制，
- * 不是布局事实。现在唯一的限制是面板的物理高度 —— 超过它左右两列就会错位。
+ * 力度行拖高，手柄却在中途停住。改成"只减 chrome"之后那个限制确实没了，但换来了
+ * 另一个极端：**行栈可以吃掉整个面板**，卷帘被压成 0 —— 用户看到一条空行比他的
+ * 音符还大，而且没有任何东西阻止他拖到那一步。
+ *
+ * 现在上限由 `laneStackBudget` 给：行栈 ≤ 卷帘 × 0.4。它既不是"产品限制"（那个
+ * 160px 是拍出来的），也不是"什么都不管"（那会让卷帘消失），而是从
+ * "卷帘是主体、行栈是附属"这条关系里解出来的。
  *
  * # 为什么拖动时直接写 DOM
  *
@@ -19,14 +25,30 @@ import {
     MIDI_LANE_HEIGHT,
     fitMidiLaneHeights,
     midiLaneHeightBudget,
+    midiLaneStackHeightPx,
     updateMidiLane,
     type MidiLaneSpec,
 } from "../../../features/midiEditor/lanes";
+import { laneStackBudget, laneStackFitsRoll } from "./midiEditorGeometry";
 import type { MidiEditorViewportApi } from "./useMidiViewportState";
 
 export interface MidiLaneStackHeight {
     /** 行栈可用的最大高度（CSS px）。 */
     readonly maxStackPx: number;
+    /**
+     * 面板减 chrome 之后的可分配高度（卷帘 + 行栈）。
+     *
+     * 【为什么要暴露它】I301 的判据两侧都在这条式子里；把它藏起来，判据就只能
+     * 在别处用面板高度重算一遍 —— 那会变成第二份 `panel − chrome`。
+     */
+    readonly availablePx: number;
+    /**
+     * 当前行栈是否仍满足 `stack ≤ roll × 0.4`（I301）。
+     *
+     * 面板矮到 `laneCount × tight` 都放不下时它是 `false` —— 那不是缺陷，
+     * 是"这个面板装不下四条行"的事实；浏览器验收据此区分两种情况。
+     */
+    readonly laneBudgetOk: boolean;
     /** 拖动中把每一行的高度直接写进 DOM。 */
     readonly writeLaneHeights: (next: readonly MidiLaneSpec[]) => void;
     /** 拖高：被拖的那一行保持，其它行按预算压缩（不拒绝这一次拖动）。 */
@@ -42,15 +64,36 @@ export function useMidiLaneStackHeight(args: {
 }): MidiLaneStackHeight {
     const { areaRef, chromePx, laneSpecs, viewportApi } = args;
     const [maxStackPx, setMaxStackPx] = React.useState<number>(MIDI_LANE_HEIGHT.max);
+    const [availablePx, setAvailablePx] = React.useState<number>(0);
     React.useEffect(() => {
         const element = areaRef.current;
         if (!element || typeof ResizeObserver !== "function") return;
-        const measure = () => setMaxStackPx(midiLaneHeightBudget(element.clientHeight, chromePx));
+        const measure = () => {
+            const panelHeightPx = element.clientHeight;
+            setAvailablePx(midiLaneHeightBudget(panelHeightPx, chromePx));
+            setMaxStackPx(laneStackBudget({ panelHeightPx, chromePx }));
+        };
         measure();
         const observer = new ResizeObserver(measure);
         observer.observe(element);
         return () => observer.disconnect();
     }, [areaRef, chromePx]);
+
+    /*
+     * I301 的**唯一**判据在这里算一次。
+     *
+     * 【为什么在 hook 里而不是渲染侧】渲染侧拿到的每一行高度已经是被压过的结果，
+     * 那时再判断"压得对不对"要重新累加一遍；而这里刚好同时握着 available 与
+     * 预算 —— 一次算术，一个结论。
+     *
+     * 未量到（`availablePx === 0`）时回答 `true`：首帧不该报"超了"。
+     */
+    const laneBudgetOk =
+        availablePx <= 0 ||
+        laneStackFitsRoll(
+            availablePx,
+            midiLaneStackHeightPx(fitMidiLaneHeights(laneSpecs, maxStackPx)),
+        );
 
     const writeLaneHeights = React.useCallback(
         (next: readonly MidiLaneSpec[]) => {
@@ -80,5 +123,5 @@ export function useMidiLaneStackHeight(args: {
         [laneSpecs, maxStackPx, viewportApi, writeLaneHeights],
     );
 
-    return { maxStackPx, writeLaneHeights, onLiveLaneHeight };
+    return { maxStackPx, availablePx, laneBudgetOk, writeLaneHeights, onLiveLaneHeight };
 }
