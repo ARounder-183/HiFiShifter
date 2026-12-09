@@ -29,6 +29,7 @@ import type { MidiViewport } from "./midiViewport";
 import { velocityBarValue } from "./midiVelocityLayout";
 import { laneVelocityBars } from "./midiLaneProjection";
 import { velocityValueToY } from "./midiLaneGeometry";
+import { laneReferenceLines } from "./laneAxis";
 import { drawLaneGrid } from "./midiLaneChrome";
 import type { TimelineTick } from "../timeline/runtime/buildTimelineTicks";
 
@@ -125,8 +126,8 @@ export function MidiVelocityLane({
              * 与网格竖线（严格 1 物理像素）粗细不一致。这里与卷帘共用同一套落笔。
              */
             ctx.fillStyle = d.colors.laneGrid;
-            for (const value of [127, 64, 0]) {
-                const geometry = horizontalHairlineGeometry(yFor(value), 1, dpr);
+            for (const line of laneReferenceLines({ kind: "velocity" }, height)) {
+                const geometry = horizontalHairlineGeometry(line.yPx, 1, dpr);
                 ctx.fillRect(0, geometry.top, width, geometry.height);
             }
 
@@ -162,8 +163,13 @@ export function MidiVelocityLane({
                       ? d.colors.velocityBarSelected
                       : d.colors.velocityBar;
                 /*
-                 * 柱子的左缘与宽度都按**设备像素**取整：只 `Math.round(x)` 是取整到
-                 * CSS 像素，dpr=1.5 时柱缘落在半格上，同一排柱子粗细不一。
+                 * `bar.x` / `bar.width` **已经是**设备像素几何（`velocityBarRects` 用
+                 * `deviceSpan` 算好，命中读的也是同一份），这里再落一次笔是幂等的 ——
+                 * 保留它是为了让"面积一律经 `deviceSpan` 落笔"这条规则只有一种写法。
+                 *
+                 * 【为什么不能只 `Math.round(x)`】那是取整到 CSS 像素：dpr=1.5 时柱缘
+                 * 落在半格上，同一排柱子粗细不一；而命中按 3 CSS px 算，右缘会系统性
+                 * 差 0.33px。
                  */
                 const span = deviceSpan(bar.x, bar.width, dpr);
                 ctx.fillRect(span.left, top, span.width, Math.max(1, bottom - top));

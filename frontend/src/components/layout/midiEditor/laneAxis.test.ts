@@ -133,8 +133,8 @@ describe("drawLaneAxis", () => {
             fontFamily: "sans-serif",
             dpr: 1,
         });
-        expect(calls.slice(0, surface.labels.length)).toEqual(surface.labels.map(() => "line"));
-        expect(calls.slice(surface.labels.length)).toEqual(surface.labels.map(() => "text"));
+        expect(calls.slice(0, surface.lines.length)).toEqual(surface.lines.map(() => "line"));
+        expect(calls.slice(surface.lines.length)).toEqual(surface.labels.map(() => "text"));
         // 左对齐 + 固定的 x 内缩（与参数编辑器同一个数）。
         expect(texts.map((entry) => entry.x)).toEqual(
             surface.labels.map(() => LANE_AXIS_LABEL_X_PX),
@@ -146,7 +146,7 @@ describe("drawLaneAxis", () => {
         expect(textAlpha).toEqual(surface.labels.map(() => 0.55));
     });
 
-    it("轴列太矮 ⇒ 一条线、一个字都不画", () => {
+    it("轴列太矮 ⇒ 一个字都不画，但参考线仍然画（否则线在 x = 56 处凭空断开）", () => {
         const calls: string[] = [];
         const ctx = {
             save() {
@@ -160,12 +160,19 @@ describe("drawLaneAxis", () => {
                 calls.push("text");
             },
         } as unknown as CanvasRenderingContext2D;
-        drawLaneAxis(ctx, laneAxisSurface({ heightPx: 1, source: SOURCES[0]! }), {
+        const surface = laneAxisSurface({ heightPx: 1, source: SOURCES[0]! });
+        drawLaneAxis(ctx, surface, {
             color: "#999",
             lineColor: "#333",
             fontFamily: "sans-serif",
             dpr: 1,
         });
-        expect(calls).toEqual([]);
+        expect(surface.labels).toEqual([]);
+        // 线恒为全部参考值：绘图区那三条线在轴列里各有一段落点。
+        expect(surface.lines.map((line) => line.value)).toEqual(
+            midiLaneReferenceValues(SOURCES[0]!),
+        );
+        expect(calls.filter((call) => call === "line")).toHaveLength(surface.lines.length);
+        expect(calls).not.toContain("text");
     });
 });

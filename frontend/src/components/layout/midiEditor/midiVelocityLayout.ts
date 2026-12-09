@@ -16,6 +16,7 @@ import { clampNoteVelocity } from "../../../features/midiEditor/clamps";
  */
 
 import { secToX, type MidiNoteLike, type MidiViewport } from "./midiViewport";
+import { deviceSpan } from "../../../utils/devicePixelRect";
 import { velocityValueToY } from "./midiLaneGeometry";
 
 /** 单根柱的宽度（CSS px）。 */
@@ -24,6 +25,15 @@ export const VELOCITY_BAR_WIDTH_PX = 3;
 export const VELOCITY_BAR_MAX_FAN = 4;
 /** 聚合柱的宽度：比单柱宽 1px，提示"这一根代表多枚"。 */
 export const VELOCITY_BAR_AGGREGATE_WIDTH_PX = 4;
+/**
+ * 同一和弦里相邻两根柱的错开量（**CSS** px）。
+ *
+ * 【为什么是 CSS px 而不是"一个物理像素"】上一版按 `Math.max(1, round(dpr))` 个
+ * **物理**像素错开，于是同一个和弦在 dpr 1 / 1.25 / 1.5 下分别错开 1 / 0.8 / 1.33
+ * CSS px —— 同一个手势在三块屏幕上三种手感。柱子是 CSS 尺寸的图形，错开量就该是
+ * CSS 尺寸的量；落到设备像素由 `deviceSpan` 统一取整。
+ */
+export const VELOCITY_BAR_FAN_STEP_PX = 1;
 
 /** 力度柱需要的最小音符形状（多一个可选通道，用于组内排序）。 */
 export interface VelocityNoteLike extends MidiNoteLike {
@@ -73,7 +83,6 @@ export function velocityBarRects(
     range?: { readonly fromXPx: number; readonly toXPx: number },
 ): VelocityBarRect[] {
     const ratio = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
-    const laneStepPhysical = Math.max(1, Math.round(ratio));
     const fromXPx = range && Number.isFinite(range.fromXPx) ? range.fromXPx : -Infinity;
     const toXPx = range && Number.isFinite(range.toXPx) ? range.toXPx : Infinity;
     /** 组键 = **物理像素列**；滚动时不会因为半格相位拆组。 */
@@ -101,22 +110,34 @@ export function velocityBarRects(
                   });
         if (sorted.length <= VELOCITY_BAR_MAX_FAN) {
             for (let lane = 0; lane < sorted.length; lane += 1) {
+                const span = deviceSpan(
+                    column / ratio + lane * VELOCITY_BAR_FAN_STEP_PX,
+                    VELOCITY_BAR_WIDTH_PX,
+                    ratio,
+                );
                 out.push({
                     index: sorted[lane]!,
                     indices: [sorted[lane]!],
-                    x: (column + lane * laneStepPhysical) / ratio,
-                    width: VELOCITY_BAR_WIDTH_PX,
+                    x: span.left,
+                    width: span.width,
                     lane,
                 });
             }
             continue;
         }
+        /*
+         * 聚合柱画在最右：它代表"这一列还有更多"，放在扇开区的末端才不会挡住前四根。
+         */
+        const aggregate = deviceSpan(
+            column / ratio + (VELOCITY_BAR_MAX_FAN - 1) * VELOCITY_BAR_FAN_STEP_PX,
+            VELOCITY_BAR_AGGREGATE_WIDTH_PX,
+            ratio,
+        );
         out.push({
             index: sorted[0]!,
             indices: sorted,
-            // 聚合柱画在最右：它代表"这一列还有更多"，放在扇开区的末端才不会挡住前四根。
-            x: (column + (VELOCITY_BAR_MAX_FAN - 1) * laneStepPhysical) / ratio,
-            width: VELOCITY_BAR_AGGREGATE_WIDTH_PX,
+            x: aggregate.left,
+            width: aggregate.width,
             lane: -1,
         });
     }

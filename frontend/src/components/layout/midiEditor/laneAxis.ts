@@ -64,6 +64,38 @@ export const LANE_AXIS_MIN_HEIGHT_PX = 24;
 /** 三档刻度（127 / 64 / 0）需要的高度：两个 12px 槽位 + 中间一格。 */
 export const LANE_AXIS_THREE_VALUES_MIN_HEIGHT_PX = 56;
 
+/** 一条参考线（值 + 它在行里的 y）。 */
+export interface MidiLaneReferenceLine {
+    readonly value: number;
+    /** 与绘图区里的横向参考线**逐像素同一个** y。 */
+    readonly yPx: number;
+}
+
+/**
+ * 一条行里要画的**参考线**：绘图区与值轴共用这一份。
+ *
+ * 【为什么线与数字必须分开决定】线回答"值在这一行的哪里"，数字回答"这条线是多少"。
+ * 两者共用同一个高度预算，但**降级方式不同**：数字放不下时应当消失（两个 10px 的字
+ * 压在一起谁都读不出），而线放不下时**仍然必须画** —— 绘图区那几条线是画在画布上的，
+ * 轴列若因为"放不下数字"就一条线都不画，`x = AXIS_W` 处就会凭空断开。
+ *
+ * 上一版把两件事绑在 `labels.length === 0 ⇒ return` 上，于是行带被压到 `tight`
+ * （30px ⇒ 轴列 5px）时，左边一列全空、右边三条线照画。
+ *
+ * 因此：**线恒为全部参考值，数字按高度降级**。力度行、控制器行与轴列三处都读
+ * 这一个函数，参考值表因此只有一份（力度行此前硬写着 `[127, 64, 0]`）。
+ */
+export function laneReferenceLines(
+    source: MidiLaneSource,
+    heightPx: number,
+): readonly MidiLaneReferenceLine[] {
+    const height = Math.max(1, Number.isFinite(heightPx) ? heightPx : 1);
+    return midiLaneReferenceValues(source).map((value) => ({
+        value,
+        yPx: midiLaneValueToY(source, value, height),
+    }));
+}
+
 /** 轴列上的一条刻度。 */
 export interface MidiLaneAxisLabel {
     readonly value: number;
@@ -77,6 +109,13 @@ export interface MidiLaneAxisLabel {
 /** 一条行的值轴几何。 */
 export interface MidiLaneAxisSurface {
     readonly heightPx: number;
+    /**
+     * 参考线（**恒为全部参考值**，与绘图区同源）。
+     *
+     * 【为什么不跟着 `labels` 一起降级】见 `laneReferenceLines` 的头注：线断了，
+     * 绘图区那几条线就成了"从 x = 56 开始的凭空横线"。
+     */
+    readonly lines: readonly MidiLaneReferenceLine[];
     /** 该高度下应该显示的刻度（轴列 < 24px 时为空）。 */
     readonly labels: readonly MidiLaneAxisLabel[];
 }
@@ -93,22 +132,20 @@ export function laneAxisSurface(args: {
     readonly source: MidiLaneSource;
 }): MidiLaneAxisSurface {
     const heightPx = Math.max(1, Number.isFinite(args.heightPx) ? args.heightPx : 1);
-    if (heightPx < LANE_AXIS_MIN_HEIGHT_PX) return { heightPx, labels: [] };
-    const values = midiLaneReferenceValues(args.source);
+    const lines = laneReferenceLines(args.source, heightPx);
+    if (heightPx < LANE_AXIS_MIN_HEIGHT_PX) return { heightPx, lines, labels: [] };
     const three = heightPx >= LANE_AXIS_THREE_VALUES_MIN_HEIGHT_PX;
-    const shown = three ? values : [values[0]!, values[values.length - 1]!];
+    const shown = three ? lines : [lines[0]!, lines[lines.length - 1]!];
     const bounds = axisTickLabelAnchorBounds(AXIS_TICK_LABEL_FONT_SIZE_PX, heightPx);
     return {
         heightPx,
-        labels: shown.map((value) => {
-            const yPx = midiLaneValueToY(args.source, value, heightPx);
-            return {
-                value,
-                text: String(value),
-                yPx,
-                labelYPx: Math.min(bounds.maxY, Math.max(bounds.minY, yPx)),
-            };
-        }),
+        lines,
+        labels: shown.map((line) => ({
+            value: line.value,
+            text: String(line.value),
+            yPx: line.yPx,
+            labelYPx: Math.min(bounds.maxY, Math.max(bounds.minY, line.yPx)),
+        })),
     };
 }
 
@@ -139,20 +176,21 @@ export function drawLaneAxis(
         readonly dpr: number;
     },
 ): void {
-    if (surface.labels.length === 0) return;
     ctx.save();
     ctx.fillStyle = args.lineColor;
-    for (const label of surface.labels) {
-        const geometry = horizontalHairlineGeometry(label.yPx, 1, args.dpr);
+    for (const line of surface.lines) {
+        const geometry = horizontalHairlineGeometry(line.yPx, 1, args.dpr);
         ctx.fillRect(0, geometry.top, AXIS_W, geometry.height);
     }
-    ctx.globalAlpha = LANE_AXIS_ALPHA;
-    ctx.fillStyle = args.color;
-    ctx.font = canvasFont(args.fontFamily, AXIS_TICK_LABEL_FONT_SIZE_PX);
-    ctx.textAlign = "left";
-    ctx.textBaseline = "middle";
-    for (const label of surface.labels) {
-        ctx.fillText(label.text, LANE_AXIS_LABEL_X_PX, label.labelYPx);
+    if (surface.labels.length > 0) {
+        ctx.globalAlpha = LANE_AXIS_ALPHA;
+        ctx.fillStyle = args.color;
+        ctx.font = canvasFont(args.fontFamily, AXIS_TICK_LABEL_FONT_SIZE_PX);
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        for (const label of surface.labels) {
+            ctx.fillText(label.text, LANE_AXIS_LABEL_X_PX, label.labelYPx);
+        }
     }
     ctx.restore();
 }

@@ -38,7 +38,7 @@ import type { MidiExpressionEvent } from "../../../features/midiEditor/types";
 import type { MidiEditorColors } from "./midiEditorColors";
 import type { MidiViewport } from "./midiViewport";
 import type { MidiExpressionSource } from "./midiExpressionEdit";
-import { midiLaneReferenceValues, midiLaneValueToY } from "./midiLaneModel";
+import { laneReferenceLines } from "./laneAxis";
 import { laneExpressionProjection } from "./midiExpressionProjection";
 import { drawLaneGrid } from "./midiLaneChrome";
 import type { TimelineTick } from "../timeline/runtime/buildTimelineTicks";
@@ -167,12 +167,8 @@ export function MidiExpressionLane({
              * 【设备像素】与力度行、卷帘网格同一条落笔契约（见 horizontalHairlineGeometry）。
              */
             ctx.fillStyle = d.colors.laneGrid;
-            for (const value of midiLaneReferenceValues(d.source)) {
-                const geometry = horizontalHairlineGeometry(
-                    midiLaneValueToY(d.source, value, height),
-                    1,
-                    dpr,
-                );
+            for (const line of laneReferenceLines(d.source, height)) {
+                const geometry = horizontalHairlineGeometry(line.yPx, 1, dpr);
                 ctx.fillRect(0, geometry.top, width, geometry.height);
             }
 

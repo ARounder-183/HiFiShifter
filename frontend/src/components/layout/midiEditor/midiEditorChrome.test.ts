@@ -2726,13 +2726,22 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
         expect(header).not.toContain("data-hs-midi-lane-scale");
         expect(header, "标签位置又被 flex 接管了").not.toContain("justify-between");
         /*
-         * 画布侧：控制器点直接走 `midiLaneValueToY`，力度柱走它的力度分支
-         * `velocityValueToY`。两者是**同一个公式**（`midiLaneValueToY` 的
-         * `velocity` 分支就是转调 `velocityValueToY`），而不是第二份实现。
+         * 画布侧：**参考线只有一份**（`laneReferenceLines`），力度行、控制器行与
+         * 轴列三处都读它 —— 于是"左边一条线都没有、右边三条线照画"在结构上不可能。
+         *
+         * 上一版三处各说一套：力度行写死 `[127, 64, 0]`，控制器行走
+         * `midiLaneReferenceValues`，轴列按高度把线一起降级掉（轴列 < 24px 时
+         * `labels.length === 0 ⇒ return`），行带被压到 `tight` 时轴列整列空白。
          */
-        expect(stripSourceComments(midiSource("MidiExpressionLane.tsx"))).toContain(
-            "midiLaneValueToY(",
-        );
+        for (const name of ["MidiVelocityLane.tsx", "MidiExpressionLane.tsx"]) {
+            const code = stripSourceComments(midiSource(name));
+            expect(code, name + " 没有读唯一的参考线表").toContain("laneReferenceLines(");
+            expect(code, name + " 又写死了参考值").not.toMatch(/\[\s*127\s*,\s*64\s*,\s*0\s*\]/);
+        }
+        expect(
+            stripSourceComments(midiSource("laneAxis.ts")),
+            "参考线的 y 必须来自同一个公式",
+        ).toContain("midiLaneValueToY(");
         expect(stripSourceComments(midiSource("MidiVelocityLane.tsx"))).toContain(
             "velocityValueToY(",
         );
