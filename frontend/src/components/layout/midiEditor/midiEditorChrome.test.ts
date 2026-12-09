@@ -95,6 +95,30 @@ function countMatches(text: string, name: string): number {
 }
 
 /**
+ * 语料里每个标识符出现多少次（一次扫描建表）。
+ *
+ * 【为什么不能逐个符号去扫语料】零消费者门禁要为约两百个导出各扫一遍全仓
+ * （几兆字符）。两百次正则扫下来单条用例就要 4.7 秒 —— 而它要的只是"这个
+ * 名字在别处出现过没有"。扫一遍建表、之后 O(1) 查，成本从 O(符号数 × 语料)
+ * 降到 O(语料 + 符号数)。
+ *
+ * 【等价性】`\b名字\b` 与"按 [A-Za-z0-9_] 切词后计数"对标识符是同一件事：
+ * JS 的 \b 只在 \w 与非 \w 之间成立，而导出名本身只含 \w 字符。
+ */
+let corpusCountsCache: Map<string, number> | null = null;
+
+function corpusTokenCounts(): Map<string, number> {
+    if (corpusCountsCache === null) {
+        const counts = new Map<string, number>();
+        for (const token of sourceCorpus().match(/[A-Za-z0-9_]+/g) ?? []) {
+            counts.set(token, (counts.get(token) ?? 0) + 1);
+        }
+        corpusCountsCache = counts;
+    }
+    return corpusCountsCache;
+}
+
+/**
  * 全部源文件路径（记忆一次）。
  *
  * 【为什么要记】有两条门禁要**遍历全部源文件**做形状扫描（身份判据、零消费者
@@ -1302,7 +1326,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
             // 读者是门禁 `midiMenuBarSection.test.ts`（G9 的完备性断言）与下一个
             // 加命令的人；产品代码里再有一个读者反而是错的（它不该影响渲染）。
         };
-        const corpus = sourceCorpus();
+        const corpusCounts = corpusTokenCounts();
         const offenders: string[] = [];
         /*
          * 目录级扫描（含拆分出来的子目录）：注册表 / 命令实现 / 手势处理器都已经
@@ -1321,7 +1345,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
                 // 本文件里除声明之外还有引用 ⇒ 模块内部自用，不算死代码。
                 if (countMatches(text, symbol) > 1) continue;
                 // 语料里的出现次数减去本文件里的声明与自用；剩下的才是"别人在用"。
-                const elsewhere = countMatches(corpus, symbol) - countMatches(text, symbol);
+                const elsewhere = (corpusCounts.get(symbol) ?? 0) - countMatches(text, symbol);
                 if (elsewhere > 0) continue;
                 offenders.push(name + ": " + symbol);
             }

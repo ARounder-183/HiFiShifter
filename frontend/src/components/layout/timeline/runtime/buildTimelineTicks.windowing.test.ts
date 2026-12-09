@@ -54,16 +54,24 @@ describe("刻度窗口量化：始终覆盖真实视口", () => {
         for (const pxPerSec of pxPerSecList) {
             for (const viewportWidth of viewportWidthList) {
                 // 步长取质数，保证采样点均匀落在量化窗口的各个相位上
-                // （尤其是刚好跨过窗口边界的那些）。
-                for (let scrollLeft = 0; scrollLeft <= TICK_WINDOW_STEP_PX * 12; scrollLeft += 7) {
+                // （尤其是刚好跨过窗口边界的那些）。11 与量化步长 64 互质，
+                // 走完一圈仍然覆盖全部 64 个相位，但采样点少一半 —— 这条用例
+                // 单跑 5 秒（超过默认超时），是整套里最贵的纯计算项之一。
+                for (let scrollLeft = 0; scrollLeft <= TICK_WINDOW_STEP_PX * 12; scrollLeft += 11) {
                     const ticks = ticksFor({ scrollLeft, pxPerSec, viewportWidth });
                     if (ticks.length === 0) {
                         throw new Error(
                             `无刻度: pxPerSec=${pxPerSec} vw=${viewportWidth} scrollLeft=${scrollLeft}`,
                         );
                     }
-                    const minX = Math.min(...ticks.map((tick) => tick.contentPx));
-                    const maxX = Math.max(...ticks.map((tick) => tick.contentPx));
+                    // 手写循环而不是 `Math.min(...array)`：刻度数组可达数千项，
+                    // 展开参数既慢又逼近调用栈上限。
+                    let minX = Number.POSITIVE_INFINITY;
+                    let maxX = Number.NEGATIVE_INFINITY;
+                    for (const tick of ticks) {
+                        if (tick.contentPx < minX) minX = tick.contentPx;
+                        if (tick.contentPx > maxX) maxX = tick.contentPx;
+                    }
                     const label = `pxPerSec=${pxPerSec} vw=${viewportWidth} scrollLeft=${scrollLeft}`;
                     expect(minX, `左边界未覆盖 (${label})`).toBeLessThanOrEqual(scrollLeft);
                     expect(maxX, `右边界未覆盖 (${label})`).toBeGreaterThanOrEqual(

@@ -77,9 +77,53 @@ function walk(dir: string, out: string[] = []): string[] {
     return out;
 }
 
+/*
+ * ── 进程内缓存 ────────────────────────────────────────────────────────────
+ *
+ * 【为什么本文件必须缓存】这里是 48 条"门禁"，几乎每一条都要扫一遍 `src/`
+ * （约 800 个文件）并**逐字符**剥注释与字符串。不缓存时一次运行要做几万次
+ * `readFileSync`、几十兆字符的字符级扫描 —— 单跑本文件 7 秒，满载时 20 秒以上，
+ * 占全套的十分之一。而它读的东西在一次运行里一个字节都不会变：源码不会在测试
+ * 运行期间被改写。
+ *
+ * 三张表分别缓存「文件内容」「目录遍历结果」「剥过注释的文本」。键都是路径或
+ * 原文，所以不会因为调用顺序不同而给出不同答案。
+ */
+const sourceTextCache = new Map<string, string>();
+const walkCache = new Map<string, string[]>();
+const stripCache = new Map<string, string>();
+
+/** 读一个源文件（同一路径只真正读一次）。 */
+function readSource(path: string, encoding: "utf8"): string {
+    const hit = sourceTextCache.get(path);
+    if (hit !== undefined) return hit;
+    const text = readFileSync(path, encoding);
+    sourceTextCache.set(path, text);
+    return text;
+}
+
+/** 目录遍历结果（同一目录只真正遍历一次）。 */
+function walkCached(dir: string): string[] {
+    const hit = walkCache.get(dir);
+    if (hit) return hit;
+    const files = walk(dir);
+    walkCache.set(dir, files);
+    return files;
+}
+
+/** 剥注释 / 字符串（同一份原文只真正扫一次）。 */
+function stripCached(source: string, keepStrings = false): string {
+    const key = (keepStrings ? "1" : "0") + source;
+    const hit = stripCache.get(key);
+    if (hit !== undefined) return hit;
+    const stripped = stripCommentsAndStringsUncached(source, keepStrings);
+    stripCache.set(key, stripped);
+    return stripped;
+}
+
 /** 非测试、非设计系统自身、非纯转发 barrel 的源文件。 */
 function consumerFiles(): string[] {
-    return walk("src").filter(
+    return walkCached("src").filter(
         (file) =>
             !file.startsWith(UI_DIR) &&
             file !== SDK_BARREL &&
@@ -118,7 +162,7 @@ function sourceFiles(re: RegExp): string[] {
  * 这一步是门禁可信的前提：`// 旧写法用 window.alert(...)` 这类说明性文字
  * 不应被当成真实调用，而 `"<input type=\"checkbox\">"` 这类字符串同理。
  */
-function stripCommentsAndStrings(source: string, keepStrings = false): string {
+function stripCommentsAndStringsUncached(source: string, keepStrings = false): string {
     let out = "";
     let i = 0;
     let state: "code" | "line" | "block" | "single" | "double" | "template" = "code";
@@ -296,7 +340,7 @@ function hasVarFallback(value: string): boolean {
 
 /** 从 barrel 解析值导出名（跳过 `type`）。 */
 function barrelValueExports(): string[] {
-    const source = readFileSync(join(UI_DIR, "index.ts"), "utf8");
+    const source = readSource(join(UI_DIR, "index.ts"), "utf8");
     const names = new Set<string>();
     for (const match of source.matchAll(/export\s*\{([\s\S]*?)\}\s*from/g)) {
         for (const raw of match[1].split(",")) {
@@ -358,9 +402,9 @@ describe("原语必须有消费者（结构性检查）", () => {
              * 于是所有原语都被误报为"无人使用"。
              * 注释掉的 import 属于极少数情况，不值得为它牺牲正确性。
              */
-            const source = readFileSync(file, "utf8");
+            const source = readSource(file, "utf8");
             const { names, namespaces } = uiImportsOf(source);
-            const stripped = stripCommentsAndStrings(source);
+            const stripped = stripCached(source);
             for (const name of names) consumed.add(name);
             // `import * as ui` → 认 `ui.Name` 这种成员访问
             for (const ns of namespaces) {
@@ -386,7 +430,7 @@ describe("原语必须有消费者（结构性检查）", () => {
     test("注释与字符串里的提及**不算**消费者", () => {
         // 防止门禁退化成"文本匹配"：一个只在注释里出现的名字不应通过
         const fake = `// AppText is great\nconst s = "AppText";\n`;
-        const stripped = stripCommentsAndStrings(fake);
+        const stripped = stripCached(fake);
         expect(stripped).not.toContain("AppText");
     });
 
@@ -420,7 +464,7 @@ describe("抽象层不能空转（采用率）", () => {
             // 只认"用掉"的写法：Tailwind 高度类，或 CSS 里读该变量。
             // `--qt-bar-x: 32px` 这种定义本身不算消费者，因此不匹配。
             const re = new RegExp(`(?:h-qt-bar-${tier}\\b|var\\(--qt-bar-${tier}\\))`);
-            if (!files.some((file) => re.test(readFileSync(file, "utf8")))) {
+            if (!files.some((file) => re.test(readSource(file, "utf8")))) {
                 missing.push(`--qt-bar-${tier}`);
             }
         }
@@ -437,7 +481,7 @@ describe("抽象层不能空转（采用率）", () => {
     test("字号只从阶梯取，没有裸 px 字面量", () => {
         const offenders: string[] = [];
         for (const file of sourceFiles(/\.(tsx?|css)$/)) {
-            const source = readFileSync(file, "utf8");
+            const source = readSource(file, "utf8");
             if (file.endsWith(".css")) {
                 /*
                  * 只查绝对 px。`font-size: 1.5em` 是记事本文档自己的比例尺
@@ -447,7 +491,7 @@ describe("抽象层不能空转（采用率）", () => {
                 if (hits.length > 0) offenders.push(`${file}: ${hits.length} 处`);
                 continue;
             }
-            const stripped = stripCommentsAndStrings(source);
+            const stripped = stripCached(source);
             const hits = [
                 ...(stripped.match(/text-\[\d+px\]/g) ?? []),
                 ...(stripped.match(/fontSize:\s*\d+(?![\d.])/g) ?? []),
@@ -485,14 +529,14 @@ describe("抽象层不能空转（采用率）", () => {
         const offenders: string[] = [];
         for (const file of sourceFiles(/\.(tsx?|css)$/)) {
             if (ALLOWED_FILES.has(file)) continue;
-            const source = readFileSync(file, "utf8");
+            const source = readSource(file, "utf8");
             const literals: string[] = [];
             if (file.endsWith(".css")) {
                 for (const match of source.matchAll(/border-radius:\s*([^;]+);/g)) {
                     literals.push(match[1].trim());
                 }
             } else {
-                const stripped = stripCommentsAndStrings(source);
+                const stripped = stripCached(source);
                 for (const match of stripped.matchAll(/borderRadius:\s*(?:"([^"]*)"|'([^']*)')/g)) {
                     literals.push((match[1] ?? match[2] ?? "").trim());
                 }
@@ -510,7 +554,7 @@ describe("抽象层不能空转（采用率）", () => {
 
     test("tf 有真实消费者（无类型翻译器不能是摆设）", () => {
         const count = sourceFiles(/\.tsx?$/).reduce((total, file) => {
-            const stripped = stripCommentsAndStrings(readFileSync(file, "utf8"));
+            const stripped = stripCached(readSource(file, "utf8"));
             return total + (stripped.match(/\btf\(/g)?.length ?? 0);
         }, 0);
         expect(count).toBeGreaterThan(0);
@@ -524,7 +568,7 @@ describe("抽象层不能空转（采用率）", () => {
          */
         const offenders: string[] = [];
         for (const file of sourceFiles(/\.tsx?$/)) {
-            const stripped = stripCommentsAndStrings(readFileSync(file, "utf8"));
+            const stripped = stripCached(readSource(file, "utf8"));
             const hits = stripped.match(/as\s*\(\s*key:\s*string\s*\)\s*=>\s*string/g) ?? [];
             if (hits.length > 0) offenders.push(`${file}: ${hits.length} 处`);
         }
@@ -557,7 +601,7 @@ describe("抽象层不能空转（采用率）", () => {
             // 就是这样一条"永远不会失败的门禁"：`fileIcons.tsx` 里有四处固定色阶、
             // 且不在白名单里，规则照样通过。本文件另一条规则（`:845` 一带）的注释
             // 早就写明"它会把字符串内容一并剥掉"，只是这条踩了同一个坑。
-            const source = stripCommentsAndStrings(readFileSync(file, "utf8"), true);
+            const source = stripCached(readSource(file, "utf8"), true);
             const hits = source.match(PALETTE) ?? [];
             if (hits.length > 0) offenders.push(`${file}: ${[...new Set(hits)].join(", ")}`);
         }
@@ -594,7 +638,7 @@ describe("抽象层不能空转（采用率）", () => {
         for (const file of sourceFiles(/\.tsx?$/)) {
             if (file in RADIX_VAR_ALLOWED) continue;
             scanned += 1;
-            const source = stripCommentsAndStrings(readFileSync(file, "utf8"), true);
+            const source = stripCached(readSource(file, "utf8"), true);
             const hits = source.match(RADIX_VAR) ?? [];
             if (hits.length > 0) offenders.push(`${file}: ${[...new Set(hits)].join(", ")}`);
         }
@@ -630,7 +674,7 @@ describe("抽象层不能空转（采用率）", () => {
          * 【判据】要么声明在与来源变量相同的作用域（选择器含 `.radix-themes` —— 每个
          * Radix portal 包裹层都有这个类），要么给 `var()` 提供 fallback。
          */
-        const blocks = cssBlocks(readFileSync(TOKEN_CSS, "utf8"));
+        const blocks = cssBlocks(readSource(TOKEN_CSS, "utf8"));
         /*
          * `:root` 里声明的自定义属性在**任何**后代元素上都解析得到（它们沿 DOM 继承），
          * 因此引用它们是安全的。Radix 的 `--accent-9` 之类只声明在 `.radix-themes`
@@ -697,7 +741,7 @@ describe("抽象层不能空转（采用率）", () => {
         for (const file of sourceFiles(/\.tsx?$/)) {
             if (ALLOWED.has(file)) continue;
             // 保留字符串（类名在字符串里）、剥掉注释（否则解释性文字会被误判）。
-            const source = stripCommentsAndStrings(readFileSync(file, "utf8"), true);
+            const source = stripCached(readSource(file, "utf8"), true);
             const hits = source.match(BOUNDED_SCROLL) ?? [];
             if (hits.length > 0) offenders.push(`${file}: ${hits.length} 处`);
         }
@@ -727,7 +771,7 @@ describe("抽象层不能空转（采用率）", () => {
          */
         const offenders: string[] = [];
         for (const file of sourceFiles(/\.css$/)) {
-            const source = stripCommentsAndStrings(readFileSync(file, "utf8"), true);
+            const source = stripCached(readSource(file, "utf8"), true);
             for (const m of source.matchAll(/overflow-clip-margin:\s*([^;}]+)/g)) {
                 const value = m[1].trim();
                 if (!/^0(px)?$/.test(value)) {
@@ -757,7 +801,7 @@ describe("抽象层不能空转（采用率）", () => {
          * 26px 高，而盒高只有 16px（= 行高，不能涨）—— 外扩的环会被整条裁掉，
          * 只剩左右两段竖边，看上去像给滑块头套了个方框。因此环必须画成 `inset`。
          */
-        const css = stripCommentsAndStrings(readFileSync(join("src", "index.css"), "utf8"), true);
+        const css = stripCached(readSource(join("src", "index.css"), "utf8"), true);
         const box = css.match(/\.hs-slider-box\s*\{([^}]*)\}/)?.[1] ?? "";
         const padInline = box.match(/padding-inline:\s*([\d.]+)px/);
         expect(
@@ -808,7 +852,7 @@ describe("抽象层不能空转（采用率）", () => {
         let areaScanned = 0;
         for (const file of sourceFiles(/\.tsx?$/)) {
             if (ALLOWED.has(file)) continue;
-            const source = stripCommentsAndStrings(readFileSync(file, "utf8"), true);
+            const source = stripCached(readSource(file, "utf8"), true);
             for (const hit of source.match(SCROLL_CLASS) ?? []) {
                 nativeScanned += 1;
                 if (!hit.includes("hs-scroll-gutter")) {
@@ -851,7 +895,7 @@ describe("抽象层不能空转（采用率）", () => {
             join("src", "components", "layout", "timeline", "TrackList.tsx"),
             join("src", "components", "layout", "keybindings", "KeybindingsNavRail.tsx"),
         ]) {
-            const source = readFileSync(file, "utf8");
+            const source = readSource(file, "utf8");
             expect(source, `${file} 已不再隐藏滚动条，请从让位门禁的豁免清单移除`).toContain(
                 "hide-v-scrollbar",
             );
@@ -890,7 +934,7 @@ describe("抽象层不能空转（采用率）", () => {
              * 类名，剥掉字符串就等于把全部消费者删掉（实测会得到 0）。
              * 注释仍然剥掉，否则文档里提一句就算采用。
              */
-            const source = stripCommentsAndStrings(readFileSync(file, "utf8"), true);
+            const source = stripCached(readSource(file, "utf8"), true);
             return total + (source.match(/hs-type-[a-z]+/g)?.length ?? 0);
         }, 0);
         expect(count, "排版角色的采用率跌回了本轮基线以下").toBeGreaterThanOrEqual(floor);
@@ -902,7 +946,7 @@ describe("禁止浏览器原生 affordance", () => {
         const offenders: string[] = [];
         for (const file of consumerFiles()) {
             if (!/\.tsx?$/.test(file)) continue;
-            const source = stripCommentsAndStrings(readFileSync(file, "utf8"));
+            const source = stripCached(readSource(file, "utf8"));
             if (/(?<![\w.])(?:window\s*\.\s*)?\b(?:alert|confirm)\s*\(/.test(source)) {
                 offenders.push(file);
             }
@@ -925,7 +969,7 @@ describe("禁止浏览器原生 affordance", () => {
          */
         const offenders: string[] = [];
         for (const file of consumerFiles()) {
-            const source = stripCommentsAndStrings(readFileSync(file, "utf8"), true);
+            const source = stripCached(readSource(file, "utf8"), true);
             const matches =
                 source.match(/<input\b[^>]*?type\s*=\s*\{?\s*["'`]checkbox["'`]/g) ?? [];
             if (matches.length > 0) offenders.push(`${file}: ${matches.length} 处`);
@@ -956,7 +1000,7 @@ describe("列表行键盘光标环", () => {
     }
 
     test("光标环由 index.css 的 [data-active] 规则提供", () => {
-        const css = stripCommentsOnly(readFileSync(join("src", "index.css"), "utf8"));
+        const css = stripCommentsOnly(readSource(join("src", "index.css"), "utf8"));
         const blocks = css.match(/\[data-active\][^{}]*\{[^}]*\}/g) ?? [];
         const ring = blocks.find((block) => block.includes("outline"));
         expect(ring, "index.css 里没有给 [data-active] 画描边的规则").toBeTruthy();
@@ -964,7 +1008,7 @@ describe("列表行键盘光标环", () => {
     });
 
     test("行原语不得用 outline-hidden 抹掉自己画的环", () => {
-        const listRow = stripCommentsOnly(readFileSync(join(UI_DIR, "ListRow.tsx"), "utf8"));
+        const listRow = stripCommentsOnly(readSource(join(UI_DIR, "ListRow.tsx"), "utf8"));
         expect(
             listRow.includes("outline-hidden"),
             "outline-hidden 会以更高优先级把 [data-active] 的环改成透明（本回归的成因）",
@@ -979,7 +1023,7 @@ describe("列表行键盘光标环", () => {
      * 环由 CSS 规则给出（取同一份令牌），组件不得把它关掉。
      */
     test("琴键列（画布）的焦点环由 index.css 提供", () => {
-        const css = stripCommentsOnly(readFileSync(join("src", "index.css"), "utf8"));
+        const css = stripCommentsOnly(readSource(join("src", "index.css"), "utf8"));
         const rule = css.match(/\[data-hs-midi-keys\]:focus-visible[^{}]*\{[^}]*\}/);
         expect(rule, "index.css 里没有给琴键列画焦点环的规则").toBeTruthy();
         expect(rule![0], "琴键列的焦点环必须取语义令牌").toContain("--qt-focus-ring");
@@ -988,7 +1032,7 @@ describe("列表行键盘光标环", () => {
 
     test("琴键列不得用 outline-none 抹掉焦点环", () => {
         const keys = stripCommentsOnly(
-            readFileSync(
+            readSource(
                 join("src", "components", "layout", "midiEditor", "MidiEditorKeys.tsx"),
                 "utf8",
             ),
@@ -1008,7 +1052,7 @@ describe("Radix 字段的焦点环", () => {
      * 看上去就是"输入框那一段的高亮明显更粗"。环应当只由外层容器表达。
      */
     const readCss = (): string =>
-        readFileSync(join("src", "index.css"), "utf8")
+        readSource(join("src", "index.css"), "utf8")
             .replace(/\/\*[\s\S]*?\*\//g, "")
             .replace(/^[ \t]*\/\/.*$/gm, "");
 
@@ -1060,7 +1104,7 @@ describe("上下文菜单共用同一个样式模型", () => {
      * 一条永远通过的断言 —— 本文件末尾「Radix 字段的焦点环」一节记录过同一个坑。
      */
     function classLiterals(source: string): string[] {
-        const kept = stripCommentsAndStrings(source, true);
+        const kept = stripCached(source, true);
         return [...kept.matchAll(/"([^"\n]*)"|'([^'\n]*)'|`([^`]*)`/g)].map(
             (m) => m[1] ?? m[2] ?? m[3] ?? "",
         );
@@ -1076,8 +1120,8 @@ describe("上下文菜单共用同一个样式模型", () => {
          */
         const offenders: string[] = [];
         for (const file of sourceFiles(/\.tsx$/)) {
-            const source = readFileSync(file, "utf8");
-            const stripped = stripCommentsAndStrings(source);
+            const source = readSource(file, "utf8");
+            const stripped = stripCached(source);
             const declaresSurface =
                 /role="menu"/.test(stripped) || /data-hs-context-menu="1"/.test(stripped);
             if (!declaresSurface) continue;
@@ -1099,7 +1143,7 @@ describe("上下文菜单共用同一个样式模型", () => {
          */
         const offenders: string[] = [];
         for (const file of sourceFiles(/\.tsx$/)) {
-            const source = readFileSync(file, "utf8");
+            const source = readSource(file, "utf8");
             for (const literal of classLiterals(source)) {
                 if (!literal.includes(SHELL)) continue;
                 const redeclared = literal.match(/\b(bg-qt-window|rounded|shadow-\w+)\b/);
@@ -1122,7 +1166,7 @@ describe("上下文菜单共用同一个样式模型", () => {
          */
         const offenders: string[] = [];
         for (const file of sourceFiles(/\.tsx$/)) {
-            const source = readFileSync(file, "utf8");
+            const source = readSource(file, "utf8");
             if (!source.includes(SHELL)) continue;
             for (const literal of classLiterals(source)) {
                 if (
@@ -1145,9 +1189,7 @@ describe("上下文菜单共用同一个样式模型", () => {
         // 与 `--qt-bar-*` 那条同一判据：只认 `var(--qt-menu-x)` 形式的**使用**，
         // 定义本身（`--qt-menu-x:`）不算消费者，否则令牌层空转也查不出来。
         const defined = [
-            ...new Set(
-                readFileSync(TOKEN_CSS, "utf8").match(/--qt-menu-[a-z0-9-]+(?=\s*:)/g) ?? [],
-            ),
+            ...new Set(readSource(TOKEN_CSS, "utf8").match(/--qt-menu-[a-z0-9-]+(?=\s*:)/g) ?? []),
         ];
         expect(defined.length, "没有找到任何 --qt-menu-* 令牌，正则已失效").toBeGreaterThan(5);
 
@@ -1157,7 +1199,7 @@ describe("上下文菜单共用同一个样式模型", () => {
          * 撞上 5s 的默认超时，表现为一条与改动无关的随机失败。读一遍再比对是同一判据，
          * 但只走一次磁盘。
          */
-        const sources = sourceFiles(/\.(tsx?|css)$/).map((file) => readFileSync(file, "utf8"));
+        const sources = sourceFiles(/\.(tsx?|css)$/).map((file) => readSource(file, "utf8"));
         const missing = defined.filter(
             (token) => !sources.some((source) => source.includes(`var(${token}`)),
         );
@@ -1169,7 +1211,7 @@ describe("上下文菜单共用同一个样式模型", () => {
         // sheet 与动作抽屉），所以"按钮太小"从来没有人报 —— 报的是"功能用不了"。
         // 把 44px 收进令牌之后，"这个可点区域够不够大"只在一处决定；这条测试钉住
         // 两件事：令牌存在，且触摸形态真的覆写成 44（桌面仍是紧凑值）。
-        const css = readFileSync(TOKEN_CSS, "utf8");
+        const css = readSource(TOKEN_CSS, "utf8");
         // fallback 是**必须**的：派生令牌在 `:root` 声明，而 portal 里的内容
         // 不一定继承得到 `--qt-ctl-sm`（见上面"派生令牌在 portal 安全的作用域声明"
         // 那条门禁）；没有 fallback 时它会静默解析成 0。
@@ -1195,7 +1237,7 @@ describe("上下文菜单共用同一个样式模型", () => {
          * 一条浅色条 —— 而那正是"内容溶进边缘"这个语法的全部内容。
          */
         const offenders: string[] = [];
-        for (const block of cssBlocks(readFileSync(TOKEN_CSS, "utf8"))) {
+        for (const block of cssBlocks(readSource(TOKEN_CSS, "utf8"))) {
             if (!/(^|[\s,])\.hs-menu/.test(block.selector)) continue;
             for (const declaration of block.body.split(";")) {
                 const text = declaration.trim();
@@ -1247,8 +1289,8 @@ describe("菜单表面必须挂在文档流之外", () => {
     test("拥有菜单壳的文件必须把它 portal 到 body", () => {
         const offenders: string[] = [];
         for (const file of sourceFiles(/\.tsx$/)) {
-            const source = readFileSync(file, "utf8");
-            const kept = stripCommentsAndStrings(source, true);
+            const source = readSource(file, "utf8");
+            const kept = stripCached(source, true);
             const literals = [...kept.matchAll(/"([^"\n]*)"|`([^`]*)`/g)].map(
                 (m) => m[1] ?? m[2] ?? "",
             );
@@ -1273,8 +1315,8 @@ describe("菜单表面必须挂在文档流之外", () => {
          */
         const offenders: string[] = [];
         for (const file of sourceFiles(/\.tsx$/)) {
-            const source = readFileSync(file, "utf8");
-            const kept = stripCommentsAndStrings(source, true);
+            const source = readSource(file, "utf8");
+            const kept = stripCached(source, true);
             for (const literal of kept.matchAll(/"([^"\n]*)"|`([^`]*)`/g)) {
                 const value = literal[1] ?? literal[2] ?? "";
                 if (!SHELL_LITERAL.test(value)) continue;
@@ -1284,7 +1326,7 @@ describe("菜单表面必须挂在文档流之外", () => {
             }
             // 子面板变体只允许出现在原语内部（src/ui 不在扫描范围里）。
             // 用剥离注释后的源码：说明性注释里提到这个类名不算使用。
-            if (stripCommentsAndStrings(source).includes("hs-menu--submenu")) {
+            if (stripCached(source).includes("hs-menu--submenu")) {
                 offenders.push(`${file}: 使用了 hs-menu--submenu`);
             }
         }
@@ -1305,7 +1347,7 @@ describe("菜单表面必须挂在文档流之外", () => {
  */
 describe("菜单 portal 与 .qt-range fallback", () => {
     test("FadeContextMenu 使用 menuPortalContainer()，不再直接 portal 到 body", () => {
-        const source = readFileSync(
+        const source = readSource(
             join("src", "components", "layout", "timeline", "FadeContextMenu.tsx"),
             "utf8",
         );
@@ -1315,7 +1357,7 @@ describe("菜单 portal 与 .qt-range fallback", () => {
     });
 
     test(".qt-range 的 thumb 背景引用 Radix 变量时必须自带 fallback", () => {
-        const css = readFileSync(TOKEN_CSS, "utf8");
+        const css = readSource(TOKEN_CSS, "utf8");
         const offenders: string[] = [];
         for (const block of cssBlocks(css)) {
             if (!block.selector.includes(".qt-range")) continue;
@@ -1346,7 +1388,7 @@ describe("菜单 portal 与 .qt-range fallback", () => {
 describe("菜单滚动模型的门禁", () => {
     /** 取某个选择器**完全相等**的规则块。 */
     function blockOf(selector: string) {
-        return cssBlocks(readFileSync(TOKEN_CSS, "utf8")).find(
+        return cssBlocks(readSource(TOKEN_CSS, "utf8")).find(
             (block) => block.selector === selector,
         );
     }
@@ -1375,7 +1417,7 @@ describe("菜单滚动模型的门禁", () => {
              *      会被当成壳。
              */
             /(^|[\s,])\.hs-menu(?!__|--)[^{}]*::-webkit-scrollbar/.test(
-                readFileSync(TOKEN_CSS, "utf8").replace(/\/\*[\s\S]*?\*\//g, ""),
+                readSource(TOKEN_CSS, "utf8").replace(/\/\*[\s\S]*?\*\//g, ""),
             ),
             "不得用 ::-webkit-scrollbar 自绘菜单滚动条",
         ).toBe(false);
@@ -1407,7 +1449,7 @@ describe("菜单滚动模型的门禁", () => {
          * 常驻的锚点容器。写成不带值的属性选择器会把 8 个锚点容器一起套上 sheet 装饰
          * （实测：radius 16px + shadow 0 -12px + bottom: 0）。
          */
-        const css = readFileSync(TOKEN_CSS, "utf8");
+        const css = readSource(TOKEN_CSS, "utf8");
         expect(css).toContain('html[data-form="mobile"] [data-hs-context-menu="1"]');
         expect(css).not.toMatch(/\[data-form="mobile"\] \[data-hs-context-menu\]\s*\{/);
         // 住在 sheet 里的菜单与子面板不做 sheet 变换。
@@ -1422,7 +1464,7 @@ describe("菜单滚动模型的门禁", () => {
          */
         const offenders: string[] = [];
         for (const file of sourceFiles(/\.tsx$/)) {
-            const source = stripCommentsAndStrings(readFileSync(file, "utf8"));
+            const source = stripCached(readSource(file, "utf8"));
             if (source.includes("<DropdownMenu.")) offenders.push(file);
         }
         expect(
@@ -1437,7 +1479,7 @@ describe("菜单滚动模型的门禁", () => {
         const offenders: string[] = [];
         for (const file of sourceFiles(/\.tsx?$/)) {
             if (file === join(UI_DIR, "MenuScrollScope.tsx")) continue;
-            const source = stripCommentsAndStrings(readFileSync(file, "utf8"), true);
+            const source = stripCached(readSource(file, "utf8"), true);
             if (source.includes("hs-menu__scroll-hint")) offenders.push(file);
         }
         expect(offenders, "hs-menu__scroll-hint 只允许出现在 ui/MenuScrollScope.tsx").toEqual([]);
@@ -1453,10 +1495,10 @@ describe("菜单滚动模型的门禁", () => {
         const offenders: string[] = [];
         for (const file of sourceFiles(/\.tsx$/)) {
             if (file.startsWith(UI_DIR)) continue;
-            const source = readFileSync(file, "utf8");
+            const source = readSource(file, "utf8");
             // 保留字符串（类名就在里面），只剥注释。hs-menu 后面必须是引号或空白 ——
             // 这样 hs-menu__item / hs-menu--submenu 不算"拥有壳"。
-            const kept = stripCommentsAndStrings(source, true);
+            const kept = stripCached(source, true);
             if (!/(^|["'\s])hs-menu(?=["'\s])/.test(kept)) continue;
             if (PRIMITIVES.test(source)) continue;
             if (source.includes("MenuScrollScope")) continue;
@@ -1484,9 +1526,11 @@ describe("菜单滚动模型的门禁", () => {
  */
 test("菜单项的禁用态只用 aria-disabled", () => {
     const offenders: string[] = [];
-    const files = walk("src").filter((file) => /\.tsx$/.test(file) && !/\.test\.tsx$/.test(file));
+    const files = walkCached("src").filter(
+        (file) => /\.tsx$/.test(file) && !/\.test\.tsx$/.test(file),
+    );
     for (const file of files) {
-        const source = readFileSync(file, "utf8");
+        const source = readSource(file, "utf8");
         if (!source.includes("hs-menu__item")) continue;
         const sf = ts.createSourceFile(
             file,
@@ -1532,13 +1576,13 @@ test("菜单项的禁用态只用 aria-disabled", () => {
  */
 test("参数编辑器工具条的图标按钮一律声明 emphasis", () => {
     const offenders: string[] = [];
-    const files = walk(join("src", "components", "layout", "pianoRoll")).filter(
+    const files = walkCached(join("src", "components", "layout", "pianoRoll")).filter(
         (file) => /\.tsx$/.test(file) && !/\.test\.tsx$/.test(file),
     );
     for (const file of files) {
         const sf = ts.createSourceFile(
             file,
-            readFileSync(file, "utf8"),
+            readSource(file, "utf8"),
             ts.ScriptTarget.Latest,
             true,
             ts.ScriptKind.TSX,
@@ -1625,8 +1669,8 @@ const DELETED_EXPORTS: Record<string, string> = {
 
 test("已删除的死导出不得回来", () => {
     const offenders: string[] = [];
-    for (const file of walk("src").filter((file) => /\.tsx?$/.test(file))) {
-        const code = stripCommentsAndStrings(readFileSync(file, "utf8"));
+    for (const file of walkCached("src").filter((file) => /\.tsx?$/.test(file))) {
+        const code = stripCached(readSource(file, "utf8"));
         for (const name of Object.keys(DELETED_EXPORTS)) {
             if (new RegExp(`\\b${name}\\b`).test(code)) offenders.push(`${file}: ${name}`);
         }
