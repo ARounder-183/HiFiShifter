@@ -93,6 +93,16 @@ function start(args: { playing?: boolean; clientX?: number; clip?: ClipInfo | nu
     return dispose;
 }
 
+/**
+ * 真帧调度器的引用。
+ *
+ * 【为什么必须自己记】这个文件把 `requestAnimationFrame` 换成 `FrameScheduler`（只在
+ * 用例显式 `flush()` 时推进）。文件结束时不放回去，同一个 worker 里后面的用例就再也
+ * 等不到一帧 —— 这类残留只在单 worker / 乱序跑时显形，排查成本极高。
+ */
+const realRequestAnimationFrame = globalThis.requestAnimationFrame;
+const realCancelAnimationFrame = globalThis.cancelAnimationFrame;
+
 beforeEach(() => {
     scheduler = new FrameScheduler();
     (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame = scheduler.request;
@@ -122,6 +132,8 @@ afterEach(() => {
     dispose?.(false);
     dispose = null;
     document.body.innerHTML = "";
+    globalThis.requestAnimationFrame = realRequestAnimationFrame;
+    globalThis.cancelAnimationFrame = realCancelAnimationFrame;
 });
 
 describe("midiRulerSourceSecAt", () => {

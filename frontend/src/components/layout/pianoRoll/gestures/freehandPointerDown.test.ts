@@ -29,6 +29,17 @@ function flushFrames(): void {
     for (const callback of pending) callback();
 }
 
+/*
+ * 真帧调度器的引用。
+ *
+ * 【为什么必须自己记】`vi.restoreAllMocks()` 只还原 **spy / mock**，而这里是裸赋值。
+ * 这个文件把 rAF 换成一个**永不执行**的队列（用例自己 `flushFrames()`），文件结束时
+ * 不放回去，同一个 worker 里后面所有依赖真 rAF 的用例都会永远等不到帧 ——
+ * `paramBlockDrag` 就是这么红的（它按 250ms 上限等一帧，等不到就断言失败）。
+ */
+const realRequestAnimationFrame = globalThis.requestAnimationFrame;
+const realCancelAnimationFrame = globalThis.cancelAnimationFrame;
+
 beforeEach(() => {
     frames.length = 0;
     globalThis.requestAnimationFrame = ((callback: () => void) => {
@@ -41,6 +52,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    globalThis.requestAnimationFrame = realRequestAnimationFrame;
+    globalThis.cancelAnimationFrame = realCancelAnimationFrame;
     vi.restoreAllMocks();
 });
 

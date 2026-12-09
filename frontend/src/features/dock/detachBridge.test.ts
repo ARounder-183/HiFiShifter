@@ -92,6 +92,17 @@ function flushFrame() {
  * 而它自己的调用明明只有一次 —— 换一次 shuffle 种子就随机红一条。
  * 收尾（`bridgeTeardowns`）同理：写在 describe 里，外观那条用例的桥就没人兜底。
  */
+/**
+ * 真帧调度器的引用。
+ *
+ * 【为什么必须自己记】这个 describe 会把 `requestAnimationFrame` 换成「立即在下一个
+ * 宏任务触发」的桩，`afterEach` 里原本用 `delete` 收尾 —— 那是**删掉**而不是**还原**：
+ * jsdom 的 rAF 是从 window 上继承来的访问器，删掉之后同一个 worker 里后面的用例要么
+ * 没有 rAF、要么拿到上一条用例留下的桩。两种都会让「等一帧」的断言在单 worker 下变红。
+ */
+const realRequestAnimationFrame = globalThis.requestAnimationFrame;
+const realCancelAnimationFrame = globalThis.cancelAnimationFrame;
+
 beforeEach(() => {
     emitted.length = 0;
     listeners.clear();
@@ -111,7 +122,8 @@ describe("detachBridge（跨窗口状态桥）", () => {
     });
 
     afterEach(() => {
-        delete (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
+        globalThis.requestAnimationFrame = realRequestAnimationFrame;
+        globalThis.cancelAnimationFrame = realCancelAnimationFrame;
         vi.restoreAllMocks();
     });
 
