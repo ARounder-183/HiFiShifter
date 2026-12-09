@@ -77,7 +77,11 @@ import { MidiLoopButton } from "./MidiLoopButton";
 import { MidiTakeLengthField } from "./MidiTakeLengthField";
 import { buildMidiOverflowMenu } from "./midiOverflowMenu";
 import { MidiSettingsMenu } from "./MidiSettingsMenu";
-import { MIDI_TOOLBAR_MAX_TIER, MIDI_TOOLBAR_TIERS } from "./midiToolbarSlots";
+import {
+    MIDI_TOOLBAR_CONTROLS,
+    MIDI_TOOLBAR_MAX_TIER,
+    MIDI_TOOLBAR_TIERS,
+} from "./midiToolbarSlots";
 import type { MidiShellModel, MidiToolbarModel } from "./midiModelFacades";
 
 export function MidiEditorToolbar({
@@ -343,6 +347,7 @@ export function MidiEditorToolbar({
             justify="between"
             className={EDITOR_TOOLBAR_CLASS}
             data-toolbar-tier={tier}
+            data-hs-midi-toolbar-controls={MIDI_TOOLBAR_CONTROLS.length}
             style={
                 {
                     "--hs-toolbar-hairline": wholeDevicePxLength(1, dpr) + "px",

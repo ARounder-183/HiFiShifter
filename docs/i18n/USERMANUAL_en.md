@@ -378,36 +378,43 @@ A MIDI clip has no audio file. An empty `source file` is normal — do not go lo
 
 **Open**: double-click a MIDI clip (you can turn off "double-click MIDI clip opens editor" in `Snap / Grid Settings`), pick `Edit MIDI` from the clip context menu, or open `View → MIDI Note Editor` and select a clip. In plugin mode, double-clicking the host's MIDI item works too.
 
-**Title**: derived from content, e.g. `MIDI Note Editor · Fn`; with several takes the take name is appended: `MIDI Note Editor · Fn (Take 2)`. **A name you typed always wins**; clear it to get the derived title back.
+**Title**: the window title is always the **panel name** (`MIDI Editor`); *what* is inside is answered by the `Source` picker on the left of the toolbar, which shows `track / clip` plus a second picker when the clip has several takes. The title never derives from content: renaming, multiple takes and duplicate names cannot turn it into a half-automatic `MIDI Editor · Fn` (a name you can neither edit nor trust after the clip is renamed).
 
 **One instance per clip**: re-opening the same clip (same take) focuses the existing instance. Different clips get their own instance, and each keeps its own scroll position, zoom and selection — switch away and back and the viewport and selection are restored.
 
-**An empty window is an empty window**: with no MIDI clip bound, the panel still renders the full shell (toolbar + ruler + piano keys + empty grid) and writes **no centred prose**. State appears only as a status chip on the right of the toolbar: `No MIDI clip selected` or `The selected clip is not a MIDI clip`, next to the "New MIDI clip" button (disabled when the host does not support MIDI items, with the reason in its tooltip).
+**An empty window is an empty window**: with no MIDI clip bound, the panel still renders the full shell (toolbar + ruler + piano keys + empty grid) and writes **no centred prose**, and there is no status strip inside the panel — every conclusion (`No MIDI clip selected` / `The selected clip is not a MIDI clip` / read-only / load failure) lives in the **application's bottom status bar**. Next to the source picker is the "New MIDI clip" button (disabled when the host does not support MIDI items, with the reason in its tooltip).
 
 **Layout**: a **single 32px toolbar** that shares its shell with the parameter editor, and a ruler / grid / key column / scrollbars that are pixel-for-pixel identical to it.
 
 From left to right:
 
-| Group            | Contents                                                                            |
-| ---------------- | ----------------------------------------------------------------------------------- |
-| Panel name       | `MIDI Editor` (yields at tier 1); next to it `Go to clip start` (disabled for drafts) |
-| Grid             | Grid-value dropdown (the division the grid is drawn at)                             |
-| Snap             | Magnet button: left click toggles MIDI snap, right click picks the snap division    |
-| Controller lane  | Icon button: `Hidden` / `Velocity` / `Controller`                                   |
-| Readout          | `N notes`; becomes `M of N selected` with a selection                               |
-| Status chips     | `Loading` / `Saving` / `Pitch reference` / `Read-only` / host read failure / errors |
-| Preview          | Preview toggle (right click = preview settings)                                     |
-| Preview channels | 16-channel preview filter                                                           |
+| Control             | Contents                                                                          |
+| ------------------- | --------------------------------------------------------------------------------- |
+| `MIDI Editor`       | panel name (yields first: the dock tab already says it)                            |
+| `Go to clip start`  | locate button (disabled for drafts)                                               |
+| `Source`            | clip and take pickers; the icon form takes over on narrow panels, name in tooltip  |
+| `Grid`              | grid-value dropdown (the division the grid is drawn at)                            |
+| `Default length`    | default duration for new notes                                                     |
+| `Content length`    | how long this take is (typed here, or dragged on the ruler)                        |
+| `MIDI snap`         | magnet button: left click toggles snap, right click picks the division             |
+| `Loop`              | loop switch of the clip itself (disabled when the clip is not longer than its content) |
+| `Controller lane`   | icon button: left click toggles, right click picks / adds / removes lanes          |
+| `Pitch Source`      | role button: left click enables, right click picks flattening and channels         |
+| `Audition`          | audition toggle (right click = the Audition section of the settings dialog)        |
+| `Audition channels` | entry to the 16 × 3 channel matrix (right click opens it; left = all to last set)  |
+| `MIDI settings`     | settings dialog (right click = open settings / restore defaults)                   |
+| `More MIDI actions` | `⋯`: menu forms of the controls that yielded on narrow panels                      |
 
 **There is no tool mode**: the toolbar has no Select / Draw / Erase buttons. As in REAPER, **mouse modifiers** decide what happens:
 
 | Where      | Input                 | Action                                                                 |
 | ---------- | --------------------- | ---------------------------------------------------------------------- |
-| Empty roll | left click            | Insert a note of the default length at the grid position and select it |
+| Empty roll | left click            | Move the playhead (does not create a note)                            |
 | Empty roll | left drag             | Draw a note: horizontal sets the end, vertical sets the pitch          |
 | Note body  | left click            | Select (`Ctrl` toggles, `Shift` selects a range)                       |
 | Note body  | left drag             | Move (`Ctrl` copy-drags, `Shift` ignores snap)                         |
 | Note edge  | left drag             | Change start / end (`Shift` ignores snap)                              |
+| Note right edge | `Alt` + left drag | Time stretch: the group scales by a ratio (anchor = selection start) |
 | Anywhere   | right click (no drag) | Context menu                                                           |
 | Anywhere   | right drag            | Marquee select (`Shift` adds, `Ctrl` toggles)                          |
 | Anywhere   | middle drag           | Pan the view                                                           |
@@ -460,7 +467,26 @@ The band is **read-only**: to change the clip length drag the clip edge in the t
 
 **Audition**: clicking a note plays a short tone; the key column sounds on press, glides while dragging, stops on release; double-clicking a key centres that pitch. Audition is monitoring only — it **never** reaches export, the render cache, or the plugin's offline render.
 
-**Controller lane** (one at a time): `Hidden` / `Velocity` (writable) / `Controller` (read-only for now, with a lock icon and "the controller lane is not editable yet; use the host's MIDI editor").
+**Controller lanes** (at most **4**, one shown at a time):
+
+- `Hidden`: takes no roll height;
+- `Velocity`: writable — drag up/down to change velocity (`Ctrl` for fine steps, relative differences kept across a selection);
+- `Controller`: **writable** — pitch bend and any CC (0–127 in four pages). Left click draws a point, drag changes its value, `Delete` removes it, `Enter` inserts one at the playhead; the left end switches source and channel.
+
+**"Read-only" appears in exactly one situation**: the take's round-trip capability is limited (it contains sys_ex / meta events that would be lost on write-back). The lane tooltip then says why and the write commands grey out — when the take is writable there is no "read-only" text anywhere.
+
+**Command palette (`Ctrl + K`)**: the **executable** index of this editor. Typing filters (labels and command names both match, so `quantize` and `Quantize` find the same row), `up` / `down` select, `Enter` runs, `Esc` closes. Every row carries three things: its keybinding, its location (context menu / widget menu / keys only) and whether it can run **right now** — disabled rows are still listed, because "what this editor can do" and "what it can do now" are two different questions. The palette, the context menus, the toolbar and the keybindings are four projections of **one** command table: a command says the same thing in all four.
+
+**Inspector rail (two tabs)**: the rail on the right of the roll is the **inspector** — not a floating layer, not a dialog.
+
+- **Notes** tab: the seven editable fields of the selected note (pitch / start / end / velocity / release velocity / channel / muted). With a multi-selection the per-note fields are disabled and marked `—`;
+- **Clip** tab: the clip and take **facts** (length / content length / playback window / laps / rate / reversed / loop / source BPM / ticks per beat / notes / density / controller events), and below them the **event list**.
+
+The event list is the only precise entry point for notes you cannot click: a 3 ms note is 0.3 pixels wide. Clicking a row selects that note and scrolls the viewport to it — something only a **non-modal** rail can offer, since a dialog would cover the canvas you need to look at.
+
+**Channel matrix (16 × 3)**: right-click the toolbar's channel button. The three columns are three questions about one channel — **audible** (which channels sound during playback and audition), **visible** (which are drawn and selectable) and **write** (which channel new notes land on). The first two are switches, the third is a single choice. They share one table so that "I cannot see it, therefore it cannot be heard" is refuted at a glance: they are three independent columns.
+
+**Loop switch**: the loop button in the toolbar changes the **clip's own** loop — the same command and the same undo step as `Loop` in the timeline's clip menu. It is disabled when the clip is not longer than its content, because then looping would not repeat.
 
 **Context menus**: notes / empty space / ruler each have their own, and none of them explain why an item is unavailable — structurally impossible commands simply do not appear, temporarily impossible ones are greyed out.
 
@@ -473,13 +499,14 @@ The band is **read-only**: to change the clip length drag the clip edge in the t
 | Change pitch / time            | drag the note body                                                                         |
 | Change length                  | drag either edge                                                                           |
 | Change velocity                | drag up/down in the velocity lane                                                          |
-| Precise editing                | right click → `Note properties...`, or `Alt + Enter` (double-click deletes)                |
+| Precise editing                | `F2` (double-click deletes), or right click → `Note properties...`                         |
 | Quantize / transpose / legato  | `Q` / `T` / `L`                                                                            |
-| Copy / cut / paste / duplicate | `Ctrl + C` / `X` / `V` / `D`                                                               |
+| Copy / cut / paste / duplicate | `Ctrl + C` / `X` / `V` / `D` (duplicates one grid step; `Ctrl + Shift + D` by span)        |
 | Split / join                   | `S` / `J`                                                                                  |
 | Nudge                          | arrow keys nudge the selection; with **no** selection they scroll the view                 |
 | Zoom                           | `=` / `-`, or `Shift + Z`                                                                  |
 | Undo / redo                    | global `Ctrl + Z` / `Ctrl + Shift + Z` (the canvas snaps back immediately)                 |
+| Command palette                | `Ctrl + K` (searchable, executable command index)                                          |
 
 **Plugin-mode boundaries**: track FX covers this track and its folder descendants and can read / create / write host MIDI items; take FX covers only the bound take (host semantics) and **can still edit MIDI** but cannot create items; a project with only MIDI and no audio plays as **silence** — that is expected, not an error; edits made in REAPER's MIDI editor show up in the plugin within about a second.
 

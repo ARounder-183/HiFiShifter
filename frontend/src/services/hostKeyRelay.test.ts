@@ -270,14 +270,19 @@ describe("插件占用的按键集合", () => {
     });
 
     test("用户改键之后集合跟着变", () => {
+        /*
+         * 【为什么用 F3 而不是 F2】F2 自 2026-12-09 起是 MIDI 编辑器的「音符属性」
+         * 默认键位 —— 拿它当夹具，默认表里本来就有 F2，改键后的集合与默认表相同，
+         * 这条用例就会在"产品其实工作正常"时变红。F3 仍然空闲，才量得到"改键传导"。
+         */
         const keybindings: KeybindingMap = {
             ...DEFAULT_KEYBINDINGS,
-            "playback.toggle": [{ key: "f2" }],
+            "playback.toggle": [{ key: "f3" }],
         };
         const codes = collectOwnedStrokes(keybindings, PLUGIN_NO_TRANSPORT).map(
             (item) => item.code,
         );
-        expect(codes).toContain("F2");
+        expect(codes).toContain("F3");
         // Space 仍被占用 —— 快速搜索的试听键也是它。这正是"按物理键记账"的意义：
         // 集合回答的是"插件占用了哪些键"，不是"哪个动作用了它"。
         expect(codes).toContain("Space");

@@ -1610,17 +1610,20 @@ try {
      * ★ 试听参数并进了**设置对话框**（I307）：扬声器右键只是"直接落到试听那一节"。
      * 因此这里量三件事：只有一个表面、矩阵在"通道"节、改完立刻生效（没有确定键）。
      */
-    const AUDIBLE_LABEL = zhCN("midi_settings_audible_channels");
+    /*
+     * 【为什么不再按 aria-label 找两枚分组】I305 之后"听 / 看 / 写"是**一张**三列
+     * 矩阵：通道色块只有一份，按钮按列定位。旧脚本找"试听"那一组、再从 chip 往上
+     * 找 button 的写法，在新 DOM 里 chip 与 button 是兄弟节点，永远找不到。
+     */
     const readAuditionChip = () =>
-        page.evaluate((AUDIBLE_LABEL) => {
-            const groups = Array.from(document.querySelectorAll('[role="group"]'));
-            const audible = groups.find(
-                (node) => node.getAttribute("aria-label") === AUDIBLE_LABEL,
+        page.evaluate(() => {
+            const matrix = document.querySelector("[data-hs-midi-channel-matrix]");
+            if (!matrix) return null;
+            const chip = matrix.querySelector('[data-hs-midi-channel-chip="0"]');
+            const button = matrix.querySelector(
+                '[data-hs-midi-channel-column="audible"][data-hs-midi-channel-button="0"]',
             );
-            if (!audible) return null;
-            const chip = audible.querySelector('[data-hs-midi-channel-chip="0"]');
-            if (!chip) return null;
-            const button = chip.closest("button");
+            if (!chip || !button) return null;
             const rect = button.getBoundingClientRect();
             return {
                 color: window.getComputedStyle(chip).backgroundColor,
@@ -1628,16 +1631,16 @@ try {
                 x: rect.left + rect.width / 2,
                 y: rect.top + rect.height / 2,
             };
-        }, AUDIBLE_LABEL);
+        });
     await page.mouse.click(previewButton.x, previewButton.y, { button: "right" });
     await settle(page, 450);
     const matrixCount = await page.evaluate(
-        () => document.querySelectorAll('[role="group"]').length,
+        () => document.querySelectorAll("[data-hs-midi-channel-matrix]").length,
     );
     check(
-        matrixCount === 2,
-        "G-ONE-AUDITION-SURFACE 设置对话框里只有两枚矩阵（可见 / 试听），没有第二份",
-        "groups=" + matrixCount,
+        matrixCount === 1,
+        "G-ONE-AUDITION-SURFACE 设置对话框里只有一张三列通道矩阵，没有第二份",
+        "matrices=" + matrixCount,
     );
     const channelChip = await readAuditionChip();
     check(channelChip !== null, "G-MONITOR 找到通道 1 的试听开关");
@@ -1645,7 +1648,18 @@ try {
     if (channelChip) {
         monitorFill = parseCssColor(channelChip.color);
         if (channelChip.pressed === "true") {
-            await page.mouse.click(channelChip.x, channelChip.y);
+            /*
+             * 【为什么用 DOM click 而不是坐标】设置对话框从"试听"节打开，通道矩阵
+             * 在它上面的"通道"节里；按钮的 rect 可能在滚动容器之外，坐标点击会落到
+             * 遮罩上。`click()` 走的是同一条 onClick，不依赖滚动位置。
+             */
+            await page.evaluate(() => {
+                document
+                    .querySelector(
+                        '[data-hs-midi-channel-matrix] [data-hs-midi-channel-column="audible"][data-hs-midi-channel-button="0"]',
+                    )
+                    ?.click();
+            });
             await settle(page, 150);
         }
         // 设置对话框没有确定 / 取消：改完立刻生效，Esc 关掉它。
@@ -1749,17 +1763,14 @@ try {
     await page.mouse.click(previewButtonForColor.x, previewButtonForColor.y, { button: "right" });
     await settle(page, 450);
     /*
-     * 【为什么按分组取】设置对话框里有**两枚**矩阵（可见 / 试听）。全选会把 32 颗
-     * chip 都收进来 —— 而它们只是同一份身份色的两份副本。取"试听"那一组，
-     * 既是 16 颗，也是唯一与画布 alpha 相关的那一组。
+     * 【为什么只取一张矩阵】I305 之后"听 / 看 / 写"共用**一份**通道身份色：
+     * 矩阵里只有 16 颗 chip，不再是两份副本。全选就是那 16 颗。
      */
-    const channelFills = await page.evaluate((label) => {
-        const group = Array.from(document.querySelectorAll('[role="group"]')).find(
-            (node) => node.getAttribute("aria-label") === label,
-        );
-        const chips = Array.from(group?.querySelectorAll("[data-hs-midi-channel-chip]") ?? []);
+    const channelFills = await page.evaluate(() => {
+        const matrix = document.querySelector("[data-hs-midi-channel-matrix]");
+        const chips = Array.from(matrix?.querySelectorAll("[data-hs-midi-channel-chip]") ?? []);
         return chips.map((chip) => window.getComputedStyle(chip).backgroundColor);
-    }, zhCN("midi_settings_audible_channels"));
+    });
     // 设置对话框没有取消键：改完立刻生效，Esc 关掉。
     await page.keyboard.press("Escape");
     await settle(page, 400);
@@ -2083,19 +2094,44 @@ try {
         () => window.__hfsStore.getState().session.playheadSec,
     );
     check((await selectionCount()) === 0, "G-NAV 空白单击清空选区");
+    /*
+     * 【为什么用检查器读"选中了哪一枚"】选区高亮是 DOM 浮层，不在画布像素里；
+     * 画布哈希只能量到滚动（旧脚本因此把"滚了一格"误当成"换了选区"）。
+     * 检查器「音符」页的字段直接来自选中的那一枚，是选区的可读出口。
+     */
+    const selectionFields = async () => {
+        await page.keyboard.press("F2");
+        await settle(page, 400);
+        const values = await page.evaluate(() =>
+            Array.from(document.querySelectorAll("[data-hs-midi-inspector] input")).map(
+                (input) => input.value,
+            ),
+        );
+        await page.keyboard.press("Escape");
+        await settle(page, 250);
+        return values;
+    };
     await page.keyboard.press("]");
     await settle(page, 300);
     const selectionAfterNext = await selectionCount();
-    const hashNav1 = await canvasHash(page, "[data-hs-midi-canvas]");
+    const navFirst = await selectionFields();
     await page.keyboard.press("]");
     await settle(page, 300);
-    const hashNav2 = await canvasHash(page, "[data-hs-midi-canvas]");
+    const navSecond = await selectionFields();
     await page.keyboard.press("[");
     await settle(page, 300);
-    const hashNav3 = await canvasHash(page, "[data-hs-midi-canvas]");
+    const navBack = await selectionFields();
     check(selectionAfterNext === 1, "G-NAV ] 选中一枚音符", String(selectionAfterNext));
-    check(hashNav1 !== hashNav2, "G-NAV 连续 ] 在排序里前进");
-    check(hashNav3 === hashNav1, "G-NAV [ 回到上一枚");
+    check(
+        JSON.stringify(navSecond) !== JSON.stringify(navFirst),
+        "G-NAV 连续 ] 在排序里前进",
+        JSON.stringify({ first: navFirst, second: navSecond }),
+    );
+    check(
+        JSON.stringify(navBack) === JSON.stringify(navFirst),
+        "G-NAV [ 回到上一枚",
+        JSON.stringify({ first: navFirst, back: navBack }),
+    );
     check((await midiNoteCount(page, first)) === notesBeforeNav, "G-NAV 导航不写音符");
     check(
         Math.abs(
@@ -2724,10 +2760,21 @@ try {
         "G-LANE-STACK 三条行同时渲染",
         JSON.stringify(stackRows.map((row) => row.id)),
     );
+    /*
+     * 【为什么读行容器而不是绘图区】一条行带现在是一个 DOM 节点：24px 的标签带
+     * 与绘图区同住一行。`laneRows()` 返回的是绘图区（比整行矮一条标签带），
+     * 在 30px 的压缩行里只剩 5px —— 那不是"行被压没了"，是量错了元素。
+     */
+    const stackRowHeights = await page.evaluate(() =>
+        Array.from(document.querySelectorAll("[data-hs-midi-lane-row]")).map(
+            (row) => row.getBoundingClientRect().height,
+        ),
+    );
     check(
-        stackRows.every((row) => row.height >= 23) && stackRows.every((row) => row.height <= 97),
+        stackRowHeights.every((height) => height >= 23) &&
+            stackRowHeights.every((height) => height <= 97),
         "G-LANE-STACK 行高在 [24, 96] 之间（预算压缩而不是溢出）",
-        JSON.stringify(stackRows.map((row) => Math.round(row.height))),
+        JSON.stringify(stackRowHeights.map((height) => Math.round(height))),
     );
     /*
      * 预算：三条行 + 卷帘下限 + chrome 必须塞得进面板。这里把"塞得进"翻译成可量的
@@ -2773,12 +2820,7 @@ try {
             bottomBar: bar ? bar.getBoundingClientRect().height : 0,
         };
     });
-    /* 行高要读**行容器**：`laneRows()` 返回的是绘图区（比整行矮一条标签带）。 */
-    const stackRowHeights = await page.evaluate(() =>
-        Array.from(document.querySelectorAll("[data-hs-midi-lane-row]")).map(
-            (row) => row.getBoundingClientRect().height,
-        ),
-    );
+    /* 行高已在上面从行容器读过（`laneRows()` 量的是绘图区）。 */
     check(
         stackRowHeights.length === 3 &&
             Math.abs(
@@ -7291,6 +7333,579 @@ try {
                     JSON.stringify({ playingBefore, playingAfter }),
                 );
             }
+        }
+        /* ══════════════════════════════════════════════════════════════════
+         * 2026-12-09 的第三批：空间契约、命令带、检查器页签、通道矩阵、循环开关。
+         *
+         * 这八条全部是"装配层才看得见"的判据：面板从默认布局打开后到底有多高、
+         * 四条控制器行会不会把卷帘吃掉、命令带里的一行能不能真的执行 —— 单元测试
+         * 能证明模型，证明不了"面板打开时它真的这么排版"。
+         * ══════════════════════════════════════════════════════════════════ */
+
+        /** 读一个工具条控件的 DOM 事实（禁用 / 按下 / 循环状态）。 */
+        async function readToolbarControl(name) {
+            return page.evaluate((key) => {
+                const node = document.querySelector('[data-toolbar-control="' + key + '"]');
+                if (!node) return null;
+                return {
+                    disabled:
+                        node.disabled === true || node.getAttribute("aria-disabled") === "true",
+                    pressed: node.getAttribute("aria-pressed"),
+                    state: node.getAttribute("data-hs-midi-loop"),
+                    text: (node.textContent ?? "").trim(),
+                };
+            }, name);
+        }
+
+        /** 当前可见的对话框，以及"里面有没有可编辑控件"（I304 的浏览器判据）。 */
+        async function visibleDialogFacts() {
+            return page.evaluate(() =>
+                Array.from(document.querySelectorAll('[role="dialog"]'))
+                    .filter((node) => {
+                        const rect = node.getBoundingClientRect();
+                        return rect.width > 0 && rect.height > 0;
+                    })
+                    .map((node) => ({
+                        label: node.getAttribute("aria-label") ?? "",
+                        buttons: node.querySelectorAll("button").length,
+                        interactive: node.querySelectorAll(
+                            'input, select, textarea, [role="switch"], [role="radio"], [role="tab"], [role="option"], button:not([aria-label="关闭"])',
+                        ).length,
+                        text: (node.textContent ?? "").slice(0, 40),
+                    })),
+            );
+        }
+
+        /** 打开命令带并输入查询；返回第一行的事实。 */
+        async function openPalette(query) {
+            await focusDockPanel(page, "midiEditor");
+            await page.keyboard.press("Control+k");
+            await settle(page, 400);
+            const opened = await page.evaluate(
+                () => document.querySelector("[data-hs-midi-command-palette]") !== null,
+            );
+            if (!opened) return { opened: false, row: null };
+            await page.keyboard.type(query);
+            await settle(page, 400);
+            const row = await page.evaluate(() => {
+                const node = document.querySelector("[data-hs-midi-palette-row]");
+                if (!node) return null;
+                return {
+                    command: node.getAttribute("data-hs-midi-palette-row"),
+                    disabled: node.getAttribute("data-disabled") === "true",
+                    selected: node.getAttribute("aria-selected") === "true",
+                    text: (node.textContent ?? "").trim(),
+                };
+            });
+            return { opened: true, row };
+        }
+
+        // ── G-OPEN-SPACE：从默认布局双击打开 ⇒ 面板 ≥ 420 或已最大化；卷帘 ≥ 240 ──
+        {
+            for (let index = 0; index < 3; index += 1) {
+                await page.keyboard.press("Escape");
+                await settle(page, 120);
+            }
+            await page.setViewportSize({ width: 1440, height: 900 });
+            await settle(page, 200);
+            await page.evaluate(() => {
+                window.__hfsStore.dispatch({ type: "dock/resetDockLayout" });
+            });
+            await settle(page, 800);
+            const clipStart = await page.evaluate(
+                (id) =>
+                    window.__hfsStore.getState().session.clips.find((clip) => clip.id === id)
+                        ?.startSec ?? 0,
+                first,
+            );
+            await page.evaluate((start) => {
+                const host = window.__hfsKernel;
+                if (host && typeof host.setViewport === "function") {
+                    host.setViewport({ pxPerSec: 80, scrollLeft: Math.max(0, start * 80 - 100) });
+                }
+            }, clipStart);
+            await settle(page, 500);
+            const hit = await page.evaluate((targetId) => {
+                const host = window.__hfsKernel;
+                const root = document.querySelector('[data-hs-timeline-kernel="1"]');
+                if (!host || !root) return null;
+                const rect = root.getBoundingClientRect();
+                for (let y = rect.top + 12; y < rect.bottom - 12; y += 10) {
+                    for (let x = rect.left + 12; x < rect.right - 12; x += 10) {
+                        const result = host.debugHitAt(x, y);
+                        if (result && result.clipId === targetId) {
+                            return { x, y, region: result.region ?? "" };
+                        }
+                    }
+                }
+                return null;
+            }, first);
+            check(
+                hit !== null,
+                "G-OPEN-SPACE 在时间轴上找得到第一枚 MIDI 片段",
+                JSON.stringify(hit),
+            );
+            if (hit) {
+                await page.mouse.dblclick(hit.x, hit.y);
+                await settle(page, 1200);
+                const space = await page.evaluate(() => {
+                    const state = window.__hfsStore.getState();
+                    const surface = document.querySelector('[data-hs-surface="midiEditor"]');
+                    const scroller = document.querySelector("[data-hs-midi-scroller]");
+                    const surfaceRect = surface ? surface.getBoundingClientRect() : null;
+                    const scrollerRect = scroller ? scroller.getBoundingClientRect() : null;
+                    return {
+                        maximized: state.dock.maximized != null,
+                        panelHeight: surfaceRect ? surfaceRect.height : 0,
+                        rollHeight: scrollerRect ? scrollerRect.height : 0,
+                        binding: state.session.midiEditorBinding?.clipId ?? null,
+                    };
+                });
+                check(
+                    space.binding === first,
+                    "G-OPEN-SPACE 双击 MIDI 片段打开了它",
+                    JSON.stringify(space),
+                );
+                check(
+                    space.maximized || space.panelHeight >= 420,
+                    "G-OPEN-SPACE 默认布局下打开 ⇒ 已最大化或面板高度 ≥ 420",
+                    JSON.stringify(space),
+                );
+                check(
+                    space.rollHeight >= 240,
+                    "G-OPEN-SPACE 卷帘高度 ≥ 240（20 行 × 12px）",
+                    JSON.stringify(space),
+                );
+            }
+        }
+
+        // ── G-LANE-BUDGET：四条行 ⇒ 行栈总高 ≤ 卷帘 × 0.4（I301）────────────
+        {
+            await resetWorld(page, first);
+            await maximizeMidiPanel(page);
+            await patchMidiSettings({
+                laneVisible: true,
+                lanes: [
+                    {
+                        id: "budget-velocity",
+                        source: { kind: "velocity" },
+                        heightPx: 96,
+                        channel: null,
+                    },
+                    {
+                        id: "budget-cc1",
+                        source: { kind: "control_change", controller: 1 },
+                        heightPx: 96,
+                        channel: null,
+                    },
+                    {
+                        id: "budget-cc11",
+                        source: { kind: "control_change", controller: 11 },
+                        heightPx: 96,
+                        channel: null,
+                    },
+                    {
+                        id: "budget-bend",
+                        source: { kind: "pitch_bend" },
+                        heightPx: 96,
+                        channel: null,
+                    },
+                ],
+            });
+            await settle(page, 700);
+            const budget = await page.evaluate(() => {
+                const area = document.querySelector("[data-hs-midi-lane-budget]");
+                const stack = document.querySelector("[data-hs-midi-lane-stack]");
+                const scroller = document.querySelector("[data-hs-midi-scroller]");
+                return {
+                    marker: area ? area.getAttribute("data-hs-midi-lane-budget") : null,
+                    rows: document.querySelectorAll("[data-hs-midi-lane-row]").length,
+                    stackHeight: stack ? stack.getBoundingClientRect().height : 0,
+                    rollHeight: scroller ? scroller.getBoundingClientRect().height : 0,
+                };
+            });
+            const geometrySource = readFileSync(
+                new URL(
+                    "../../src/components/layout/midiEditor/midiEditorGeometry.ts",
+                    import.meta.url,
+                ),
+                "utf8",
+            );
+            const shareMatch = /export const MIDI_LANE_MAX_SHARE = ([\d.]+)/.exec(geometrySource);
+            const share = shareMatch ? Number(shareMatch[1]) : NaN;
+            check(budget.rows === 4, "G-LANE-BUDGET 四条控制器行同时渲染", JSON.stringify(budget));
+            check(
+                budget.marker === "ok",
+                "G-LANE-BUDGET 产品自己的判据说行栈没有压过卷帘",
+                JSON.stringify(budget),
+            );
+            check(
+                Number.isFinite(share) &&
+                    budget.rollHeight > 0 &&
+                    budget.stackHeight <= budget.rollHeight * share + 1,
+                "G-LANE-BUDGET 行栈总高 ≤ 卷帘 × " + String(share),
+                JSON.stringify(budget),
+            );
+        }
+
+        // ── G-COMMAND-PALETTE：Ctrl+K 打开；输入「量化」；Enter 执行；对话框出现 ──
+        {
+            await resetWorld(page, first);
+            /*
+             * 【为什么先选中一枚】量化是"对选区做"的命令；空选区时它在注册表里就是
+             * 禁用的（命令带如实列出、灰着）。这条门禁要量的是"能执行的行真的能执行"，
+             * 所以先给它一个对象 —— 否则量到的是禁用态，而不是执行链。
+             */
+            const selectedForPalette = await selectOneNote();
+            check(selectedForPalette, "G-COMMAND-PALETTE 先选中一枚音符");
+            const palette = await openPalette("量化");
+            check(palette.opened, "G-COMMAND-PALETTE Ctrl+K 打开命令带");
+            check(
+                palette.row !== null && palette.row.command === "quantize",
+                "G-COMMAND-PALETTE 输入「量化」后第一行是 quantize",
+                JSON.stringify(palette.row),
+            );
+            if (palette.opened && palette.row?.command === "quantize") {
+                await page.keyboard.press("Enter");
+                await settle(page, 700);
+                const after = await page.evaluate(() => ({
+                    palette: document.querySelector("[data-hs-midi-command-palette]") !== null,
+                    dialogs: Array.from(document.querySelectorAll('[role="dialog"]')).map((node) =>
+                        (node.textContent ?? "").slice(0, 60),
+                    ),
+                }));
+                check(
+                    !after.palette,
+                    "G-COMMAND-PALETTE Enter 之后命令带关闭",
+                    JSON.stringify(after),
+                );
+                check(
+                    after.dialogs.some((text) => text.includes("量化")),
+                    "G-COMMAND-PALETTE Enter 执行量化并打开对话框",
+                    JSON.stringify(after.dialogs),
+                );
+                await page.keyboard.press("Escape");
+                await settle(page, 300);
+            }
+        }
+
+        // ── G-PALETTE-DISABLED：空选区时「剪切」灰着且 Enter 不执行 ────────────
+        {
+            await resetWorld(page, first);
+            const palette = await openPalette("剪切");
+            check(palette.opened, "G-PALETTE-DISABLED 命令带打开");
+            check(
+                palette.row !== null && palette.row.command === "cut" && palette.row.disabled,
+                "G-PALETTE-DISABLED 空选区时「剪切」是禁用的",
+                JSON.stringify(palette.row),
+            );
+            if (palette.opened) {
+                const notesBefore = await midiNoteCount(page, first);
+                await page.keyboard.press("Enter");
+                await settle(page, 500);
+                const after = await page.evaluate(() => ({
+                    palette: document.querySelector("[data-hs-midi-command-palette]") !== null,
+                    dialogs: document.querySelectorAll('[role="dialog"]').length,
+                }));
+                const notesAfter = await midiNoteCount(page, first);
+                check(
+                    after.palette,
+                    "G-PALETTE-DISABLED Enter 不执行禁用行（命令带仍在）",
+                    JSON.stringify(after),
+                );
+                check(
+                    notesAfter === notesBefore,
+                    "G-PALETTE-DISABLED Enter 没有改动任何音符",
+                    JSON.stringify({ notesBefore, notesAfter }),
+                );
+                await page.keyboard.press("Escape");
+                await settle(page, 300);
+            }
+        }
+
+        // ── G-INSPECTOR-TABS：两个页签；info 打开「片段」页；事件列表点一行 ⇒ 选中 ──
+        {
+            await resetWorld(page, first);
+            await maximizeMidiPanel(page);
+            const palette = await openPalette("MIDI 信息");
+            check(
+                palette.row !== null && palette.row.command === "midiInfo",
+                "G-INSPECTOR-TABS 命令带里找到 MIDI 信息",
+                JSON.stringify(palette.row),
+            );
+            if (palette.opened) {
+                await page.keyboard.press("Enter");
+                await settle(page, 700);
+            }
+            const tabs = await page.evaluate(() => {
+                const inspector = document.querySelector("[data-hs-midi-inspector]");
+                return {
+                    open: inspector !== null,
+                    tabs: Array.from(document.querySelectorAll("[data-hs-midi-inspector-tab]")).map(
+                        (node) => ({
+                            tab: node.getAttribute("data-hs-midi-inspector-tab"),
+                            active: node.getAttribute("data-active") === "true",
+                        }),
+                    ),
+                    rows: document.querySelectorAll("[data-hs-midi-event-row]").length,
+                };
+            });
+            check(
+                tabs.open && tabs.tabs.length === 2,
+                "G-INSPECTOR-TABS 检查器有两个页签",
+                JSON.stringify(tabs),
+            );
+            check(
+                tabs.tabs.some((entry) => entry.tab === "clip" && entry.active),
+                "G-INSPECTOR-TABS info 打开「片段」页",
+                JSON.stringify(tabs.tabs),
+            );
+            check(tabs.rows > 0, "G-INSPECTOR-TABS 事件列表有行", JSON.stringify(tabs));
+            if (tabs.rows > 0) {
+                await page.evaluate(() => {
+                    const row = document.querySelector("[data-hs-midi-event-row]");
+                    if (row) row.click();
+                });
+                await settle(page, 500);
+                const selected = await selectedNoteCount();
+                check(
+                    selected === 1,
+                    "G-INSPECTOR-TABS 点事件列表一行 ⇒ 画布选中一枚音符",
+                    String(selected),
+                );
+            }
+            await page.keyboard.press("Escape");
+            await settle(page, 300);
+        }
+
+        // ── G-CHANNEL-MATRIX：三列 16 行；「写」列互斥；改「看」不影响「听」────
+        {
+            await resetWorld(page, first);
+            await clickToolbarControl("midiSettings");
+            await settle(page, 500);
+            const matrix = await page.evaluate(() => {
+                const node = document.querySelector("[data-hs-midi-channel-matrix]");
+                if (!node) return null;
+                const counts = {};
+                for (const column of ["audible", "visible", "write"]) {
+                    counts[column] = node.querySelectorAll(
+                        '[data-hs-midi-channel-button][data-hs-midi-channel-column="' +
+                            column +
+                            '"]',
+                    ).length;
+                }
+                return {
+                    heads: Array.from(
+                        node.querySelectorAll("[data-hs-midi-channel-column-head]"),
+                    ).map((head) => head.getAttribute("data-hs-midi-channel-column-head")),
+                    counts,
+                };
+            });
+            check(
+                matrix !== null &&
+                    matrix.heads.join(",") === "audible,visible,write" &&
+                    matrix.counts.audible === 16 &&
+                    matrix.counts.visible === 16 &&
+                    matrix.counts.write === 16,
+                "G-CHANNEL-MATRIX 三列 × 16 行",
+                JSON.stringify(matrix),
+            );
+            const readChannelState = () =>
+                page.evaluate(async (clipId) => {
+                    const state = window.__hfsStore.getState().session;
+                    const snapshot = await window.pywebview.api.get_midi_take(clipId, null);
+                    return {
+                        visible: state.midiEditor.visibleChannels,
+                        write: state.midiEditor.defaultChannel,
+                        audible: snapshot?.snapshot?.data?.preview?.channels ?? null,
+                    };
+                }, first);
+            const before = await readChannelState();
+            await page.evaluate(() => {
+                document
+                    .querySelector(
+                        '[data-hs-midi-channel-column="write"][data-hs-midi-channel-button="1"]',
+                    )
+                    ?.click();
+            });
+            await settle(page, 400);
+            const writeOne = await page.evaluate(() => ({
+                on: Array.from(
+                    document.querySelectorAll(
+                        '[data-hs-midi-channel-column="write"][data-on="true"]',
+                    ),
+                ).map((node) => node.getAttribute("data-hs-midi-channel-button")),
+            }));
+            check(
+                writeOne.on.length === 1 && writeOne.on[0] === "1",
+                "G-CHANNEL-MATRIX 点「写」列第 2 路 ⇒ 只有它是写入通道",
+                JSON.stringify(writeOne),
+            );
+            await page.evaluate(() => {
+                document
+                    .querySelector(
+                        '[data-hs-midi-channel-column="write"][data-hs-midi-channel-button="2"]',
+                    )
+                    ?.click();
+            });
+            await settle(page, 400);
+            const writeTwo = await page.evaluate(() => ({
+                on: Array.from(
+                    document.querySelectorAll(
+                        '[data-hs-midi-channel-column="write"][data-on="true"]',
+                    ),
+                ).map((node) => node.getAttribute("data-hs-midi-channel-button")),
+                write: window.__hfsStore.getState().session.midiEditor.defaultChannel,
+            }));
+            check(
+                writeTwo.on.length === 1 && writeTwo.on[0] === "2" && writeTwo.write === 2,
+                "G-CHANNEL-MATRIX 改「写」列是单选（第 3 路替换第 2 路）",
+                JSON.stringify(writeTwo),
+            );
+            const audibleBefore = await page.evaluate(() =>
+                Array.from(
+                    document.querySelectorAll(
+                        '[data-hs-midi-channel-column="audible"][data-on="true"]',
+                    ),
+                ).map((node) => node.getAttribute("data-hs-midi-channel-button")),
+            );
+            await page.evaluate(() => {
+                document
+                    .querySelector(
+                        '[data-hs-midi-channel-column="visible"][data-hs-midi-channel-button="0"]',
+                    )
+                    ?.click();
+            });
+            await settle(page, 400);
+            const afterVisible = await page.evaluate(() => ({
+                visible: window.__hfsStore.getState().session.midiEditor.visibleChannels,
+                audible: Array.from(
+                    document.querySelectorAll(
+                        '[data-hs-midi-channel-column="audible"][data-on="true"]',
+                    ),
+                ).map((node) => node.getAttribute("data-hs-midi-channel-button")),
+            }));
+            check(
+                afterVisible.visible !== before.visible,
+                "G-CHANNEL-MATRIX 改「看」列真的改了可见掩码",
+                JSON.stringify({ before: before.visible, after: afterVisible.visible }),
+            );
+            check(
+                JSON.stringify(afterVisible.audible) === JSON.stringify(audibleBefore),
+                "G-CHANNEL-MATRIX 改「看」不影响「听」",
+                JSON.stringify({ before: audibleBefore, after: afterVisible.audible }),
+            );
+            await page.keyboard.press("Escape");
+            await settle(page, 300);
+        }
+
+        // ── G-LOOP-TOGGLE：片段比内容短时禁用；拉长后可用；点击写 clip.loopEnabled ──
+        {
+            const loopNotes = [{ start_sec: 0, end_sec: 4, note: 60, velocity: 100, channel: 0 }];
+            const shortId = await createFixtureClip({
+                trackId: "track-1",
+                startSec: 40,
+                lengthSec: 4,
+                name: "Loop short fixture",
+                takeLengthSec: 4,
+                notes: loopNotes,
+            });
+            if (!shortId) {
+                note("G-LOOP-TOGGLE 跳过：建不出短片段");
+            } else {
+                await resetWorld(page, shortId);
+                const short = await readToolbarControl("midiLoop");
+                check(
+                    short !== null && short.disabled && short.state === "off",
+                    "G-LOOP-TOGGLE 片段不比内容长时循环按钮禁用",
+                    JSON.stringify(short),
+                );
+            }
+            const longId = await createFixtureClip({
+                trackId: "track-1",
+                startSec: 50,
+                lengthSec: 8,
+                name: "Loop long fixture",
+                takeLengthSec: 4,
+                notes: loopNotes,
+            });
+            if (!longId) {
+                note("G-LOOP-TOGGLE 跳过：建不出长片段");
+            } else {
+                await resetWorld(page, longId);
+                const before = await readToolbarControl("midiLoop");
+                check(
+                    before !== null && !before.disabled && before.state === "off",
+                    "G-LOOP-TOGGLE 拉长后循环按钮可用",
+                    JSON.stringify(before),
+                );
+                if (before && !before.disabled) {
+                    await clickToolbarControl("midiLoop");
+                    await settle(page, 600);
+                    const after = await readToolbarControl("midiLoop");
+                    const clipLoop = await page.evaluate(
+                        (id) =>
+                            window.__hfsStore
+                                .getState()
+                                .session.clips.find((clip) => clip.id === id)?.loopEnabled ?? null,
+                        longId,
+                    );
+                    check(
+                        after !== null && after.state === "on" && after.pressed === "true",
+                        "G-LOOP-TOGGLE 点击后按钮亮起",
+                        JSON.stringify(after),
+                    );
+                    check(
+                        clipLoop === true,
+                        "G-LOOP-TOGGLE 点击写 clip.loopEnabled",
+                        JSON.stringify({ clipLoop }),
+                    );
+                }
+            }
+        }
+
+        // ── G-NO-READONLY-MODAL：面板内没有任何「只有一个关闭按钮」的对话框 ──
+        {
+            await resetWorld(page, first);
+            const openedInfo = await openPalette("MIDI 信息");
+            if (openedInfo.opened) {
+                await page.keyboard.press("Enter");
+                await settle(page, 600);
+            }
+            const infoDialogs = await visibleDialogFacts();
+            check(
+                infoDialogs.length === 0,
+                "G-NO-READONLY-MODAL 「MIDI 信息」不再是一个对话框",
+                JSON.stringify(infoDialogs),
+            );
+            await page.keyboard.press("Escape");
+            await settle(page, 300);
+
+            const offenders = [];
+            const collect = async (surface) => {
+                const dialogs = await visibleDialogFacts();
+                for (const dialog of dialogs) {
+                    if (dialog.interactive === 0) offenders.push({ surface, ...dialog });
+                }
+            };
+            await clickToolbarControl("midiSettings");
+            await settle(page, 500);
+            await collect("settings");
+            await page.keyboard.press("Escape");
+            await settle(page, 300);
+            const quantize = await openPalette("量化");
+            if (quantize.opened) {
+                await page.keyboard.press("Enter");
+                await settle(page, 600);
+                await collect("quantize");
+                await page.keyboard.press("Escape");
+                await settle(page, 300);
+            }
+            check(
+                offenders.length === 0,
+                "G-NO-READONLY-MODAL 打开的对话框都有可编辑控件（没有只剩关闭的）",
+                JSON.stringify(offenders),
+            );
         }
     }
 

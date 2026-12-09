@@ -35,6 +35,8 @@
  * 没有按钮了"。让位表因此必须与「⋯」的出现层级对齐：**第一个槽位离开行的位置，
  * 就是「⋯」出现的位置**。
  */
+import type { MessageKey } from "../../../i18n/messages";
+
 export const MIDI_TOOLBAR_TIERS = {
     /** 面板名（第 1 级就让位：它是最纯粹的冗余提示）。 */
     panelTitle: 1,
@@ -72,3 +74,37 @@ export const MIDI_TOOLBAR_TIERS = {
 
 /** 让位档位的合法范围（供门禁断言）。 */
 export const MIDI_TOOLBAR_MAX_TIER = MIDI_TOOLBAR_TIERS.max;
+
+/**
+ * 工具条上的**控件清单**（显示顺序）。
+ *
+ * 【为什么它必须存在】用户手册的「面板长什么样」一节要逐行列出这 14 个控件。
+ * 手写那份清单的代价是它会在下一次加控件时静默落后 —— 而"手册少一个按钮"
+ * 这类缺陷没人会报，用户只会以为那个功能不存在（I312）。
+ *
+ * 因此：这里是**唯一**的清单，手册的表逐行与它比对（见
+ * `tests/manualMidiChapter.test.ts`），标签文案取自同一份词典。
+ */
+export interface MidiToolbarControl {
+    /** 稳定键（门禁与测试用它，不进 UI）。 */
+    readonly key: string;
+    /** 这一枚控件叫什么（词典键；手册的表读同一份文案）。 */
+    readonly labelKey: MessageKey;
+}
+
+export const MIDI_TOOLBAR_CONTROLS: readonly MidiToolbarControl[] = [
+    { key: "panelTitle", labelKey: "panel_midi_editor" },
+    { key: "transportLocate", labelKey: "midi_transport_locate" },
+    { key: "source", labelKey: "midi_editor_source" },
+    { key: "grid", labelKey: "midi_toolbar_grid" },
+    { key: "noteLength", labelKey: "midi_settings_note_length" },
+    { key: "takeLength", labelKey: "midi_take_length" },
+    { key: "snap", labelKey: "midi_snap" },
+    { key: "loop", labelKey: "midi_loop" },
+    { key: "laneStack", labelKey: "midi_lane_menu" },
+    { key: "pitchSource", labelKey: "midi_pitch_source" },
+    { key: "preview", labelKey: "midi_settings_section_audition" },
+    { key: "channel", labelKey: "midi_channel_filter" },
+    { key: "settings", labelKey: "midi_settings" },
+    { key: "overflow", labelKey: "midi_more_actions" },
+];
