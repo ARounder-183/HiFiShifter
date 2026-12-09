@@ -378,6 +378,8 @@ A MIDI clip has no audio file. An empty `source file` is normal — do not go lo
 
 **Open**: double-click a MIDI clip (you can turn off "double-click MIDI clip opens editor" in `Snap / Grid Settings`), pick `Edit MIDI` from the clip context menu, or open `View → MIDI Note Editor` and select a clip. In plugin mode, double-clicking the host's MIDI item works too.
 
+**Opening never touches your layout**: opening the editor only switches the tab group to it (next to the parameter editor) — it does **not** maximise, and it changes no split ratio, so the timeline stays exactly where it is. Want more room? Drag the splitter, or use the maximise button in the title bar.
+
 **Title**: the window title is always the **panel name** (`MIDI Editor`); *what* is inside is answered by the `Source` picker on the left of the toolbar, which shows `track / clip` plus a second picker when the clip has several takes. The title never derives from content: renaming, multiple takes and duplicate names cannot turn it into a half-automatic `MIDI Editor · Fn` (a name you can neither edit nor trust after the clip is renamed).
 
 **One instance per clip**: re-opening the same clip (same take) focuses the existing instance. Different clips get their own instance, and each keeps its own scroll position, zoom and selection — switch away and back and the viewport and selection are restored.

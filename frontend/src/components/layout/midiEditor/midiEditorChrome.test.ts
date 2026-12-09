@@ -4034,6 +4034,42 @@ describe("★ 门禁：位置真实性 / 播放窗口 / 表面收敛（I300–I3
         expect(data).toContain("planMidiPlayWindow(");
     });
 
+    it("G-NO-LAYOUT-TAKEOVER：打开编辑器不改写布局（2026-12-10）", () => {
+        /*
+         * 2026-12-09 的版本在这里派发过 `toggleMaximizeActive`：目标窗体低于 420px
+         * 就把整棵布局树换成编辑器自己 —— 时间轴因此从工作区里消失。用户报的现象是
+         * 「一导入 MIDI 就关掉时间轴、把编辑器放大」，而根因不是导入：是"打开即给足"。
+         *
+         * 本产品是人声编辑工具：时间轴是主表面，MIDI 编辑器是副表面。**打开任何面板
+         * 都不许改写工作台** —— 布局是用户排的，只有他能动（标题栏按钮 / 快捷键）。
+         */
+        const opener = strippedSource(join(ROOT, "features", "midiEditor", "openMidiEditor.ts"));
+        for (const banned of ["toggleMaximizeActive", "maximizeActive", "maximized"]) {
+            expect(opener, "openMidiEditor 又去动最大化了：" + banned).not.toContain(banned);
+        }
+        // 三步仍在：写绑定 → 开面板 → 聚焦。
+        for (const step of ["setMidiEditorBinding(", "openPanel(", "focusForm("]) {
+            expect(opener, "缺 " + step).toContain(step);
+        }
+        // 整片 MIDI 表面（面板产品文件 + features 层）都不许碰停靠系统的最大化。
+        const surfaces = [
+            ...midiProductFiles().map((name) => join(MIDI_DIR, name)),
+            ...walkSources(join(ROOT, "features", "midiEditor")),
+        ];
+        for (const file of surfaces) {
+            const text = strippedSource(file);
+            expect(
+                text.includes("toggleMaximizeActive") || text.includes("maximizeActive("),
+                file + " 动了停靠系统的最大化 —— 打开面板不是改写布局的理由",
+            ).toBe(false);
+        }
+        // 量高度的模块已经删掉：它唯一的用途就是上面那个判断。
+        expect(
+            existsSync(join(ROOT, "features", "dock", "formGeometry.ts")),
+            "formGeometry 又回来了 —— 它是为「打开时量面板高度」而生的",
+        ).toBe(false);
+    });
+
     it("G-NO-DUPLICATE-TRANSPORT：工具条不重复全局传输（I306）", () => {
         const toolbar = strippedSource(join(MIDI_DIR, "MidiEditorToolbar.tsx"));
         for (const dead of ["playback.toggle", "playback.stop", "PlayIcon", "StopIcon"]) {

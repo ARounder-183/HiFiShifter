@@ -335,6 +335,47 @@ async function maximizeMidiPanel(page) {
     await settle(page, 650);
 }
 
+/**
+ * 读「布局事实」：有没有最大化、时间轴多高、分割骨架长什么样。
+ *
+ * 【为什么骨架要逐节点签名】打开一个面板必然会往某个标签组里加一个 tab —— 那是
+ * 这一步的**目的**。要钉的是"除了多一个标签页，树一个数都没动"：方向、比例、固定
+ * 像素只要有一项变了，就说明有人替用户改了他的工作台。
+ */
+async function readLayoutFacts(page) {
+    return page.evaluate(() => {
+        const state = window.__hfsStore.getState();
+        const root = state.dock.layout.roots.main;
+        const signature = (node) => {
+            if (!node) return "";
+            if (node.t === "tabset") return "tabset";
+            const fixed = node.fixed ? node.fixed.side + ":" + String(node.fixed.px) : "-";
+            return (
+                "split(" +
+                node.dir +
+                "|" +
+                Number(node.ratio).toFixed(6) +
+                "|" +
+                fixed +
+                ")[" +
+                signature(node.a) +
+                "," +
+                signature(node.b) +
+                "]"
+            );
+        };
+        const timeline = document.querySelector('[data-hs-timeline-kernel="1"]');
+        const scroller = document.querySelector("[data-hs-midi-scroller]");
+        return {
+            maximized: state.dock.maximized != null,
+            binding: state.session.midiEditorBinding?.clipId ?? null,
+            timelineHeight: timeline ? Math.round(timeline.getBoundingClientRect().height) : 0,
+            rollHeight: scroller ? Math.round(scroller.getBoundingClientRect().height) : 0,
+            splits: signature(root),
+        };
+    });
+}
+
 /** 世界基线（第一次复位时抓，之后每次都还原成它）。 */
 let worldBaseline = null;
 
@@ -3650,7 +3691,13 @@ try {
         );
     }
 
-    // G-IMPORT-DROP：拖 .mid 到时间轴 —— 无对话框、片段出现、编辑器自动打开。
+    /*
+     * G-IMPORT-DROP：拖 .mid 到时间轴 —— 无对话框、片段出现、编辑器打开，而**布局
+     * 分毫不动**。
+     *
+     * 【为什么这里也要量布局】用户报的那条缺陷就是从这条路径撞上的：「一导入 MIDI
+     * 就关掉时间轴、把编辑器放大」。导入是**数据操作**，它没有资格改写工作台。
+     */
     {
         await resetWorld(page, first);
         await settle(page, 600);
@@ -3658,6 +3705,7 @@ try {
             clips: window.__hfsStore.getState().session.clips.length,
             binding: window.__hfsStore.getState().session.midiEditorBinding,
         }));
+        const layoutBeforeDrop = await readLayoutFacts(page);
         const dropInfo = await page.evaluate(() => {
             const target = document.querySelector('[data-hs-timeline-kernel="1"]');
             if (!target) return null;
@@ -3685,6 +3733,7 @@ try {
                 (tab.textContent ?? "").includes("MIDI"),
             ).length,
         }));
+        const layoutAfterDrop = await readLayoutFacts(page);
         check(
             afterDrop.clips > beforeDrop.clips,
             "G-IMPORT-DROP 拖入 .mid 后片段出现",
@@ -3701,6 +3750,22 @@ try {
             afterDrop.midiTabs === 1,
             "G-IMPORT-DROP 仍然是单例 MIDI 面板",
             String(afterDrop.midiTabs),
+        );
+        check(
+            layoutAfterDrop.maximized === false,
+            "G-IMPORT-DROP 导入不最大化（时间轴没被换掉）",
+            JSON.stringify({ before: layoutBeforeDrop, after: layoutAfterDrop }),
+        );
+        check(
+            layoutBeforeDrop.timelineHeight > 0 &&
+                layoutAfterDrop.timelineHeight === layoutBeforeDrop.timelineHeight,
+            "G-IMPORT-DROP 导入之后时间轴高度分毫不动",
+            JSON.stringify({ before: layoutBeforeDrop, after: layoutAfterDrop }),
+        );
+        check(
+            layoutAfterDrop.splits === layoutBeforeDrop.splits,
+            "G-IMPORT-DROP 导入不改写分割比例",
+            JSON.stringify({ before: layoutBeforeDrop, after: layoutAfterDrop }),
         );
     }
 
@@ -7400,7 +7465,17 @@ try {
             return { opened: true, row };
         }
 
-        // ── G-OPEN-SPACE：从默认布局双击打开 ⇒ 面板 ≥ 420 或已最大化；卷帘 ≥ 240 ──
+        /*
+         * ── G-OPEN-KEEPS-TIMELINE：双击 MIDI 片段只换源，不改写布局 ────────────
+         *
+         * 【为什么这条在 2026-12-10 被翻过来】它此前钉的是"打开即给足"：默认布局
+         * 下双击片段 ⇒ 已最大化或面板 ≥ 420。那条判据本身就是缺陷 —— 停靠系统的
+         * 最大化是"整棵树只留当前窗体"，也就是**把时间轴从工作区里拿掉**。用户报的
+         * 「一导入 MIDI 就关掉时间轴」正是它。
+         *
+         * 现在钉的是相反的三件事：布局一个数都没动、时间轴还在原位、而编辑器**不靠
+         * 最大化**也看得清（行栈预算把 71% 的可分配高度留给卷帘）。
+         */
         {
             for (let index = 0; index < 3; index += 1) {
                 await page.keyboard.press("Escape");
@@ -7412,6 +7487,7 @@ try {
                 window.__hfsStore.dispatch({ type: "dock/resetDockLayout" });
             });
             await settle(page, 800);
+            const before = await readLayoutFacts(page);
             const clipStart = await page.evaluate(
                 (id) =>
                     window.__hfsStore.getState().session.clips.find((clip) => clip.id === id)
@@ -7442,39 +7518,37 @@ try {
             }, first);
             check(
                 hit !== null,
-                "G-OPEN-SPACE 在时间轴上找得到第一枚 MIDI 片段",
+                "G-OPEN-KEEPS-TIMELINE 在时间轴上找得到第一枚 MIDI 片段",
                 JSON.stringify(hit),
             );
             if (hit) {
                 await page.mouse.dblclick(hit.x, hit.y);
                 await settle(page, 1200);
-                const space = await page.evaluate(() => {
-                    const state = window.__hfsStore.getState();
-                    const surface = document.querySelector('[data-hs-surface="midiEditor"]');
-                    const scroller = document.querySelector("[data-hs-midi-scroller]");
-                    const surfaceRect = surface ? surface.getBoundingClientRect() : null;
-                    const scrollerRect = scroller ? scroller.getBoundingClientRect() : null;
-                    return {
-                        maximized: state.dock.maximized != null,
-                        panelHeight: surfaceRect ? surfaceRect.height : 0,
-                        rollHeight: scrollerRect ? scrollerRect.height : 0,
-                        binding: state.session.midiEditorBinding?.clipId ?? null,
-                    };
-                });
+                const after = await readLayoutFacts(page);
                 check(
-                    space.binding === first,
-                    "G-OPEN-SPACE 双击 MIDI 片段打开了它",
-                    JSON.stringify(space),
+                    after.binding === first,
+                    "G-OPEN-KEEPS-TIMELINE 双击 MIDI 片段打开了它",
+                    JSON.stringify(after),
                 );
                 check(
-                    space.maximized || space.panelHeight >= 420,
-                    "G-OPEN-SPACE 默认布局下打开 ⇒ 已最大化或面板高度 ≥ 420",
-                    JSON.stringify(space),
+                    after.maximized === false,
+                    "G-OPEN-KEEPS-TIMELINE 打开编辑器没有最大化（时间轴没被换掉）",
+                    JSON.stringify({ before, after }),
                 );
                 check(
-                    space.rollHeight >= 240,
-                    "G-OPEN-SPACE 卷帘高度 ≥ 240（20 行 × 12px）",
-                    JSON.stringify(space),
+                    before.timelineHeight > 0 && after.timelineHeight === before.timelineHeight,
+                    "G-OPEN-KEEPS-TIMELINE 时间轴高度分毫不动",
+                    JSON.stringify({ before, after }),
+                );
+                check(
+                    after.splits === before.splits,
+                    "G-OPEN-KEEPS-TIMELINE 分割方向 / 比例 / 固定像素一个都没动",
+                    JSON.stringify({ before, after }),
+                );
+                check(
+                    after.rollHeight >= 120,
+                    "G-OPEN-KEEPS-TIMELINE 不靠最大化也有 ≥ 10 行卷帘",
+                    JSON.stringify({ before, after }),
                 );
             }
         }

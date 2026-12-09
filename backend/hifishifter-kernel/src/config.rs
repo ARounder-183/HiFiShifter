@@ -572,9 +572,6 @@ pub struct MidiEditorSettings {
     /// （前端 `midiCommandPaletteModel`）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub palette_recent: Vec<String>,
-    /// 打开 MIDI 编辑器时，面板太矮就自动最大化一次（前端 I300 / I311）。
-    #[serde(default = "default_true")]
-    pub maximize_on_open: bool,
     /// 前端新增、后端还没认识的字段：**原样保留**。
     ///
     /// 【为什么必须有】见类型注释。这一条是"下一次加字段不会再丢"的唯一保证。
@@ -634,7 +631,6 @@ impl Default for MidiEditorSettings {
             visible_channels: default_channel_mask(),
             preview_follows_channel_filter: true,
             palette_recent: Vec::new(),
-            maximize_on_open: true,
             snap_targets: None,
             ruler_unit: default_midi_ruler_unit(),
             extra: serde_json::Map::new(),

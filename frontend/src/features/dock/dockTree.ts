@@ -17,7 +17,6 @@ import type { CSSProperties } from "react";
 import {
     type DockLayout,
     type DockNode,
-    type DockRect,
     type DockSplitDir,
     type DockSplitNode,
     type DockTabsetNode,
@@ -852,71 +851,4 @@ export function moveTabWithin(
     index: number,
 ): DockNode {
     return addFormToTabset(tree, tabsetId, formId, index);
-}
-
-/**
- * 计算 Zone 的矩形分割结果。
- *
- * 纯几何，供渲染与落点判定共用 —— 渲染层不该自己再算一遍，否则"看到的落点"
- * 与"实际落点"会漂移。
- */
-export function splitRect(
-    rect: DockRect,
-    node: Pick<DockSplitNode, "dir" | "ratio" | "fixed">,
-    splitterPx: number,
-): [DockRect, DockRect] {
-    const horizontal = node.dir === "row";
-    const available = Math.max(0, (horizontal ? rect.w : rect.h) - splitterPx);
-
-    let aSize: number;
-    if (node.fixed === null) {
-        aSize = available * clampRatio(node.ratio);
-    } else {
-        const px = Math.min(available, Math.max(0, node.fixed.px));
-        aSize = node.fixed.side === "a" ? px : available - px;
-    }
-    const bSize = Math.max(0, available - aSize);
-
-    if (horizontal) {
-        return [
-            { x: rect.x, y: rect.y, w: aSize, h: rect.h },
-            { x: rect.x + aSize + splitterPx, y: rect.y, w: bSize, h: rect.h },
-        ];
-    }
-    return [
-        { x: rect.x, y: rect.y, w: rect.w, h: aSize },
-        { x: rect.x, y: rect.y + aSize + splitterPx, w: rect.w, h: bSize },
-    ];
-}
-
-/**
- * 某个窗体在它那棵根里的矩形（纯几何，**不读 DOM**）。
- *
- * 【为什么需要它】"打开 MIDI 编辑器时面板有多高"必须在**dispatch 之后、React
- * 重渲染之前**回答 —— 而那一刻 DOM 还是旧的。用 `getBoundingClientRect` 量到的
- * 是上一次布局的高度，于是"矮面板自动最大化"会在第二次打开时才生效。
- *
- * 树 + 根矩形是布局的**唯一事实**：根矩形由停靠宿主给出（`[data-dock-root]`，
- * 打开一个标签**不会**改变它），树由 `splitRect` 逐层切分 —— 与渲染侧 flex
- * 分配等价（见 `DockNodeView` 的注释）。因此这个函数与画面上量到的是同一个数。
- *
- * 折叠的标签组只占 `collapsedPx`：它的内容不可见，把整段高度算给窗体是错的。
- */
-export function formRectInRoot(
-    node: DockNode,
-    rootRect: DockRect,
-    formId: string,
-    splitterPx: number,
-): DockRect | null {
-    if (node.t === "tabset") {
-        if (!node.tabs.includes(formId)) return null;
-        if (!node.collapsed) return rootRect;
-        const height = Math.max(0, Math.min(rootRect.h, node.collapsedPx ?? 0));
-        return { x: rootRect.x, y: rootRect.y, w: rootRect.w, h: height };
-    }
-    const [a, b] = splitRect(rootRect, node, splitterPx);
-    return (
-        formRectInRoot(node.a, a, formId, splitterPx) ??
-        formRectInRoot(node.b, b, formId, splitterPx)
-    );
 }
