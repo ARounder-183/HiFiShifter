@@ -21,8 +21,14 @@
  */
 
 interface MenuDismissLayer {
-    /** 这一层的表面元素。 */
-    element: HTMLElement;
+    /**
+     * 这一层的表面元素；`null` = 没有 DOM 锚点的弹层。
+     *
+     * 【为什么允许 null】Radix 的 `Select.Content` 自己管"点外面关掉"，但它同样
+     * 是一层**模态表面**：它打开时背景不该继续响应悬停、读数与提示。把它登记进
+     * 来只需要"有人在上面"这一个事实，不需要它的 DOM 节点。
+     */
+    element: HTMLElement | null;
     /** 关闭这一层。必须幂等（重复调用不应产生副作用）。 */
     dismiss: () => void;
 }
@@ -54,7 +60,7 @@ export function isMenuDismissOpen(): boolean {
  * @returns 注销函数。调用方在卸载 / 关闭时调用它 —— 不注销的层会永远留在栈里，
  * 之后每一次"点外面"都会试图关一个已经关掉的菜单。
  */
-export function pushMenuDismissLayer(element: HTMLElement, dismiss: () => void): () => void {
+export function pushMenuDismissLayer(element: HTMLElement | null, dismiss: () => void): () => void {
     const layer: MenuDismissLayer = { element, dismiss };
     layers.push(layer);
     notify();
@@ -77,7 +83,7 @@ export function pushMenuDismissLayer(element: HTMLElement, dismiss: () => void):
 export function handleMenuDismissPointerDown(target: Node | null): void {
     let deepest = -1;
     for (let index = layers.length - 1; index >= 0; index -= 1) {
-        if (target !== null && layers[index].element.contains(target)) {
+        if (target !== null && layers[index].element?.contains(target) === true) {
             deepest = index;
             break;
         }

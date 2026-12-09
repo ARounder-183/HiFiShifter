@@ -187,9 +187,19 @@ export function useMidiReadout({ enabled, getContainerRect }: MidiReadoutArgs): 
         [hideNode],
     );
 
+    /*
+     * 【三个写入口统一在**入口**判"有没有弹层"】
+     *
+     * 读数有三个写入者（卷帘悬停、琴键轴列、力度柱 / 控制器点悬停），而"弹层打开时
+     * 不许写"此前只由**背板**保证：菜单有背板，`AppSelect` 没有 —— 于是下拉打开时
+     * 划过画布，下面那枚音符照样报读数。背板是 DOM 的事实，不是语义的事实。
+     *
+     * 判据放在这里而不是每个写入者身上：新增第四个写入者时它自动继承，漏写不可能。
+     */
     const showPointer = React.useCallback(
         (anchor: { clientX: number; clientY: number }, lines: readonly string[]) => {
             if (!enabledRef.current) return;
+            if (isMenuDismissOpen()) return;
             if (!adopt("showGesture")) return;
             pointerPendingRef.current = { kind: "gesture", anchor, lines };
             schedule();
@@ -200,6 +210,7 @@ export function useMidiReadout({ enabled, getContainerRect }: MidiReadoutArgs): 
     const showHover = React.useCallback(
         (anchor: { clientX: number; clientY: number }, lines: readonly string[]) => {
             if (!enabledRef.current) return;
+            if (isMenuDismissOpen()) return;
             if (!adopt("showHover")) return;
             pointerPendingRef.current = { kind: "hover", anchor, lines };
             schedule();
@@ -227,6 +238,11 @@ export function useMidiReadout({ enabled, getContainerRect }: MidiReadoutArgs): 
 
     const showAxis = React.useCallback(
         (anchor: ReadoutAnchor, text: string) => {
+            if (isMenuDismissOpen()) {
+                axisPendingRef.current = null;
+                hideNode(axisRef.current);
+                return;
+            }
             if (!enabledRef.current || text.length === 0) {
                 axisPendingRef.current = null;
                 hideNode(axisRef.current);

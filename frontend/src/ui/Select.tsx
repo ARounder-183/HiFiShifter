@@ -14,12 +14,13 @@
  * 换项两件事，因此二者不可能不一致。
  */
 import { Select } from "@radix-ui/themes";
-import type { ReactNode } from "react";
+import React, { type ReactNode } from "react";
 
 import { cx } from "./cx";
 import { radixSizeFor, useDensity, type AppDensity } from "./density";
 import { useNonPassiveWheel } from "../utils/useNonPassiveWheel";
 import { useFrameCommitter, useWheelStepAccumulator } from "./useFrameCommit";
+import { pushMenuDismissLayer } from "./menuDismissStack";
 
 export interface AppSelectItem {
     value: string;
@@ -97,6 +98,24 @@ export function AppSelect({
     const committer = useFrameCommitter(onValueChange);
     const accumulator = useWheelStepAccumulator<string>();
 
+    /*
+     * 【下拉也是一层模态表面】
+     *
+     * 打开中的下拉有自己的浮层与键盘归属，它和菜单一样"盖住了面板"。但 Radix 的
+     * `Select` 不在 `menuDismissStack` 里，于是 `isMenuDismissOpen()` 在下拉打开
+     * 期间恒为 false —— 背景的悬停高亮、读数气泡、tooltip 全部继续响应：用户把指针
+     * 从下拉上划过画布，下面那枚音符一边亮一边报读数。
+     *
+     * 这里只登记"有一层在上面"这一个事实（`element` 传 null：点外面由 Radix 自己
+     * 关）。所有"弹层打开时应当安静"的判据（`useMidiReadout` / `useMidiEditorHover`
+     * / 参数编辑器轴列 / `AppTooltip`）因此一次修好，不必各自再补一遍守卫。
+     */
+    const [open, setOpen] = React.useState(false);
+    React.useEffect(() => {
+        if (!open) return;
+        return pushMenuDismissLayer(null, () => setOpen(false));
+    }, [open]);
+
     const setWheelTarget = useNonPassiveWheel<HTMLButtonElement>((event) => {
         if (disabled) return;
         if (!Number.isFinite(event.deltaY) || event.deltaY === 0) return;
@@ -117,6 +136,8 @@ export function AppSelect({
 
     return (
         <Select.Root
+            open={open}
+            onOpenChange={setOpen}
             value={value}
             /*
              * 手动选择（点菜单项）不经过滚轮，直接提交；无需节流。
