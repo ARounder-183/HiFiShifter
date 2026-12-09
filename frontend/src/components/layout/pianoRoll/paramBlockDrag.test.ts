@@ -173,8 +173,19 @@ describe("block drag value readout", () => {
         window.dispatchEvent(event);
     }
 
+    /*
+     * 【为什么带兜底】只等 rAF 时，一旦帧没有来（机器满载、或前一个文件留下的
+     * rAF 桩还没被还原），用例会一直挂到 5 秒超时，失败信息只说「超时」，看不出
+     * 是帧没来还是逻辑错了。给一个 250ms 上限，超时变成一条明确的断言失败。
+     */
     function nextFrame(): Promise<void> {
-        return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+        return new Promise<void>((resolve) => {
+            const cap = setTimeout(resolve, 250);
+            requestAnimationFrame(() => {
+                clearTimeout(cap);
+                resolve();
+            });
+        });
     }
 
     function release() {

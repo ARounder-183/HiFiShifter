@@ -464,6 +464,16 @@ function resetDom(baseline: Baseline): void {
     for (const attribute of Array.from(body.attributes)) body.removeAttribute(attribute.name);
     doc.title = "";
 
+    /*
+     * 【document 上的影子属性】`hidden` / `visibilityState` / `readyState` 是
+     * jsdom 原型上的 getter，但用例经常直接改写它们（"模拟窗口被遮挡"）。
+     * 改写会在 document 上留下一个**自有属性**，盖住 getter 且此后一直有效 ——
+     * 后面所有文件都以为页面不可见。清掉影子，getter 自然回来。
+     */
+    for (const name of ["hidden", "visibilityState", "readyState"] as const) {
+        if (Object.getOwnPropertyDescriptor(doc, name)) Reflect.deleteProperty(doc, name);
+    }
+
     for (const key of ["localStorage", "sessionStorage"] as const) {
         try {
             (globalThis as unknown as Record<string, Storage | undefined>)[key]?.clear();
