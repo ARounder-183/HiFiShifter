@@ -190,6 +190,7 @@ function useMidiEditorFlatFields(parts: MidiEditorFlatParts) {
         laneMenuEntries,
         closeLaneMenu,
         midiKeysMenu,
+        commandState,
         pitchBake,
         runCommand,
         laneVisible,
@@ -417,6 +418,13 @@ function useMidiEditorFlatFields(parts: MidiEditorFlatParts) {
         closeLaneMenu,
         /** 琴键列右键菜单（第九个表面，成员来自注册表）。 */
         midiKeysMenu,
+        /**
+         * 命令的情境状态（菜单与命令带**同一份**，I303）。
+         *
+         * 【为什么它出现在模型里】命令带要在打开的那一刻算一次"哪些行禁用"，
+         * 而那份判断只有 `MidiCommandState` 说得清；让命令带自己拼一份就是第二套判据。
+         */
+        commandState,
         runCommand,
         // 对话框：一个联合（同一时刻至多一个）
         dialogs,

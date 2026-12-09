@@ -39,6 +39,7 @@ import {
     type MidiMenuShortcuts,
 } from "./midiMenuModel";
 import type { AppMenuItemSpec } from "../../../ui/Menu";
+import type { MidiCommandState } from "./midiCommandSpecs";
 import type { MidiPitchSourceOptions } from "../../../features/midiEditor/pitchSource";
 
 /** 音符菜单的落点（客户端坐标 + 内容坐标 + 命中面）。 */
@@ -99,6 +100,14 @@ export interface MidiEditorMenuApi {
      * 菜单"是打开者的事（它才是持有开关的那一层）。`close` 由琴键组件给。
      */
     readonly midiKeysMenu: (pitch: number, close: () => void) => AppMenuItemSpec[];
+    /**
+     * 菜单输入里**与渲染无关**的那一半：命令的情境状态。
+     *
+     * 【为什么要暴露它】命令带（`Ctrl+K`）要的禁用判据与右键菜单**逐字相同**
+     * （I303）。它是 `MidiMenuInput` 去掉指针/表面之后的同一份对象 ——
+     * 让命令带自己再拼一份，就是第二套判据。
+     */
+    readonly commandState: MidiCommandState;
     /** 打开音符菜单（右键点 / 触摸长按共用）。 */
     openMenuAt(clientX: number, clientY: number, point: { sec: number; pitch: number }): void;
 }
@@ -422,6 +431,7 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
     );
 
     return {
+        commandState: menuInput,
         menu,
         setMenu,
         menuEntries,

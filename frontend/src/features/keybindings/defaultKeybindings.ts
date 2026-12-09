@@ -212,6 +212,14 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
      */
     "midiEditor.seekByGridLeft": [{ key: "arrowleft", ctrl: true }],
     "midiEditor.seekByGridRight": [{ key: "arrowright", ctrl: true }],
+    /*
+     * 命令带：`Ctrl+K`。
+     *
+     * 【为什么是它】`Ctrl+K` 在这个应用里此前**没有绑定**（唯一带 k 的是裸 `k`
+     * = 节拍器），而它是"命令 / 搜索"这个动作在桌面软件里最通用的键位。
+     * macOS 由平台层把 Ctrl 换成 ⌘（与其余绑定同一条路径）。
+     */
+    "midiEditor.commandPalette": [{ key: "k", ctrl: true }],
     "midiEditor.mute": [{ key: "m" }],
     "midiEditor.velocityUp": [{ key: "arrowup", alt: true }],
     "midiEditor.velocityDown": [{ key: "arrowdown", alt: true }],
@@ -789,6 +797,10 @@ export const ACTION_META: Record<ActionId, ActionMeta> = {
         labelKey: "kb_midi_editor_seek_by_grid_right",
         group: "midiEditor",
         scopedContext: "midiEditorSelect",
+    },
+    "midiEditor.commandPalette": {
+        labelKey: "kb_midi_editor_command_palette",
+        group: "midiEditor",
     },
     "midiEditor.nudgeRight": {
         labelKey: "kb_midi_editor_nudge_right",

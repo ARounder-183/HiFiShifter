@@ -119,8 +119,14 @@ export type MidiDialog =
           readonly to: number;
           readonly curve: MidiVelocityCurve;
       }
-    /** 快捷键参考（F-09）：只读，没有草稿参数。 */
-    | { readonly kind: "commandIndex" }
+    /**
+     * 命令带（`Ctrl+K`）。
+     *
+     * 【为什么它进这个联合】联合的语义是"同一时刻至多一个**弹出面**"，而不是
+     * "至多一个模态对话框"。命令带不是模态（点外面就关、选中就关），但它确实
+     * 占据那一层 —— 于是它必须在这里，否则"命令带开着又打开设置"就会叠两层。
+     */
+    | { readonly kind: "commandPalette" }
     /** 事件列表（F-04）：只读，没有草稿参数。 */
     | { readonly kind: "eventList" }
     /** 和弦印章（F-03）：只记预设，根音由选中的音符决定。 */
@@ -148,8 +154,8 @@ export function defaultMidiDialog(kind: MidiDialogKind): MidiDialog {
     switch (kind) {
         case "quantize":
             return { kind: "quantize", target: "grid", edge: "both", strength: 100, always: true };
-        case "commandIndex":
-            return { kind: "commandIndex" };
+        case "commandPalette":
+            return { kind: "commandPalette" };
         case "eventList":
             return { kind: "eventList" };
         case "chord":

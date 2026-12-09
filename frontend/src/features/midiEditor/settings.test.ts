@@ -10,6 +10,8 @@ import { describe, expect, it } from "vitest";
 import {
     DEFAULT_MIDI_EDITOR_SETTINGS,
     MIDI_ITEM_LENGTH,
+    MIDI_PALETTE_RECENT_MAX,
+    pushPaletteRecent,
     clampMidiItemLength,
     midiSettingsDefaultsForReset,
     normalizeMidiEditorSettings,
@@ -222,13 +224,33 @@ describe("设置字段收敛（25 → 23）", () => {
         );
     });
 
-    it("字段表恰好 24 个（多一个少一个都要改文档与后端）", () => {
+    it("字段表恰好 25 个（多一个少一个都要改文档与后端）", () => {
         /*
-         * 23 → 24：新增 `maximizeOnOpen`（打开即给足，I300/I311）。它不是"又加了
-         * 一个开关"，而是把一个**原本写死在 `openMidiEditor` 里**的决定变成偏好 ——
-         * 此前用户既改不了它，也发现不了它。
+         * 23 → 25：新增 `maximizeOnOpen`（打开即给足，I300/I311）与
+         * `paletteRecent`（命令带的 MRU）。两者都不是"又加了一个开关"，而是把两个
+         * **此前无处表达的偏好**落成数据：一个原本写死在 `openMidiEditor` 里
+         * （用户改不了），一个原本根本不存在（MRU 只能记在内存里，重启就没了）。
          */
-        expect(Object.keys(DEFAULT_MIDI_EDITOR_SETTINGS)).toHaveLength(24);
+        expect(Object.keys(DEFAULT_MIDI_EDITOR_SETTINGS)).toHaveLength(25);
+    });
+
+    it("paletteRecent 归一化：去重、截断、丢掉非字符串", () => {
+        const next = normalizeMidiEditorSettings(DEFAULT_MIDI_EDITOR_SETTINGS, {
+            paletteRecent: ["quantize", "quantize", 3 as never, "", "transpose"],
+        });
+        expect(next.paletteRecent).toEqual(["quantize", "transpose"]);
+        const long = normalizeMidiEditorSettings(DEFAULT_MIDI_EDITOR_SETTINGS, {
+            paletteRecent: Array.from({ length: 20 }, (_value, index) => "cmd-" + String(index)),
+        });
+        expect(long.paletteRecent).toHaveLength(MIDI_PALETTE_RECENT_MAX);
+    });
+
+    it("pushPaletteRecent 把命令提到最前，且不重复", () => {
+        expect(pushPaletteRecent(["a", "b", "c"], "b")).toEqual(["b", "a", "c"]);
+        expect(pushPaletteRecent(["a"], "b")).toEqual(["b", "a"]);
+        const full = Array.from({ length: MIDI_PALETTE_RECENT_MAX }, (_v, i) => "c" + String(i));
+        expect(pushPaletteRecent(full, "new")).toHaveLength(MIDI_PALETTE_RECENT_MAX);
+        expect(pushPaletteRecent(full, "new")[0]).toBe("new");
     });
 
     it("maximizeOnOpen 缺省为 true（否则新用户要先配一次才看得见音符）", () => {

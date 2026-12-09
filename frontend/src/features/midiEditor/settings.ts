@@ -193,6 +193,18 @@ export interface MidiEditorSettings {
      */
     snapTargets: MidiSnapTargets;
     /**
+     * 命令带（`Ctrl+K`）的**最近使用**：最多 `MIDI_PALETTE_RECENT_MAX` 条。
+     *
+     * 【为什么是字符串而不是 `MidiEditCommand[]`】设置片是**持久化格式**，它不该
+     * 依赖组件层的命令联合 —— 那个联合每加一条命令都会让"读一份旧设置"多一个
+     * 类型边界。这里只存字符串，读出时由命令带用 `isMidiEditCommand` 过滤：
+     * 已删除的命令**自然消失**，不需要迁移。
+     *
+     * 【为什么它算设置而不是会话状态】"我常用哪几条命令"是跨工程、跨重启的偏好，
+     * 与"我上次滚到第几秒"不是一类东西。
+     */
+    paletteRecent: string[];
+    /**
      * 打开 MIDI 编辑器时，面板太矮就**自动最大化一次**（I300 / I311）。
      *
      * 【为什么默认开】默认布局给这个面板 296px，而卷帘只剩 90px。要求每个新用户
@@ -282,6 +294,7 @@ export const DEFAULT_MIDI_EDITOR_SETTINGS: MidiEditorSettings = {
     visibleChannels: 0xffff,
     previewFollowsChannelFilter: true,
     snapTargets: DEFAULT_MIDI_SNAP_TARGETS,
+    paletteRecent: [],
     maximizeOnOpen: true,
 };
 
@@ -387,6 +400,7 @@ export function normalizeMidiEditorSettings(
             base.previewFollowsChannelFilter,
         ),
         snapTargets: resolveSnapTargets(input.snapTargets, base.snapTargets),
+        paletteRecent: resolvePaletteRecent(input.paletteRecent, base.paletteRecent),
         maximizeOnOpen: bool(input.maximizeOnOpen, base.maximizeOnOpen),
     };
 }
@@ -491,6 +505,47 @@ function resolveSnapTargets(value: unknown, fallback: MidiSnapTargets): MidiSnap
         playhead: bool(record.playhead, fallback.playhead),
         note: bool(record.note, fallback.note),
     };
+}
+
+/**
+ * 命令带「最近使用」最多记几条。
+ *
+ * 【为什么是 8】命令带的默认视图是「最近 + 全部（按组）」；最近那一段必须短到
+ * 一屏能看完，否则它就不是"最近"而是第二份全表。8 条约等于"我这两天在反复用的
+ * 那几件事"。
+ */
+export const MIDI_PALETTE_RECENT_MAX = 8;
+
+/**
+ * 把一条命令提到最近使用表的最前（去重 + 截断）。
+ *
+ * 【为什么是纯函数】写入口有两处（命令带执行后、将来菜单执行后若也要记），
+ * 而"去重 + 截断"两件事写两遍必然有一处漏掉截断 —— 那会让设置文件随使用无限增长。
+ */
+export function pushPaletteRecent(recent: readonly string[], command: string): string[] {
+    const next = [command, ...recent.filter((entry) => entry !== command)];
+    return next.slice(0, MIDI_PALETTE_RECENT_MAX);
+}
+
+/**
+ * 最近使用表的归一化：只留**非空字符串**、去重、截断。
+ *
+ * 【为什么不在这里校验"是不是一条真命令"】那需要命令联合，而它在组件层。
+ * 已删除的命令在读出时由 `midiCommandPaletteModel` 过滤 —— 顺序反了的话，
+ * 每删一条命令都要给设置片加一条迁移。
+ */
+function resolvePaletteRecent(value: unknown, fallback: readonly string[]): string[] {
+    if (!Array.isArray(value)) return [...fallback];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const entry of value) {
+        if (typeof entry !== "string" || entry.length === 0) continue;
+        if (seen.has(entry)) continue;
+        seen.add(entry);
+        out.push(entry);
+        if (out.length >= MIDI_PALETTE_RECENT_MAX) break;
+    }
+    return out;
 }
 
 /**

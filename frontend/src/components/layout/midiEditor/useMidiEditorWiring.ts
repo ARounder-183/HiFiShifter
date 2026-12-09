@@ -326,6 +326,7 @@ function useMidiEditorWiring(args: MidiEditorWiringArgs) {
         laneMenuRef,
         closeLaneMenu,
         midiKeysMenu,
+        commandState,
     } = menuApi;
 
     /*
@@ -588,6 +589,7 @@ function useMidiEditorWiring(args: MidiEditorWiringArgs) {
         laneMenuEntries,
         closeLaneMenu,
         midiKeysMenu,
+        commandState,
         pitchBake,
         commands,
         runCommand,

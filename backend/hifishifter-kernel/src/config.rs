@@ -565,6 +565,13 @@ pub struct MidiEditorSettings {
     /// 而工程的主单位默认是秒 —— 同一根标尺上"格子是小节、刻度是秒"就是两个坐标系。
     #[serde(default = "default_midi_ruler_unit")]
     pub ruler_unit: String,
+    /// 命令带（`Ctrl+K`）的最近使用：命令名，最多 8 条。
+    ///
+    /// 【为什么是字符串数组而不是枚举】它跨版本读写：删掉一条命令之后，旧配置里
+    /// 的那一项必须**安静地消失**，而不是让整份配置反序列化失败。过滤在读出时做
+    /// （前端 `midiCommandPaletteModel`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub palette_recent: Vec<String>,
     /// 打开 MIDI 编辑器时，面板太矮就自动最大化一次（前端 I300 / I311）。
     #[serde(default = "default_true")]
     pub maximize_on_open: bool,
@@ -626,6 +633,7 @@ impl Default for MidiEditorSettings {
             last_audible_channels: default_channel_mask(),
             visible_channels: default_channel_mask(),
             preview_follows_channel_filter: true,
+            palette_recent: Vec::new(),
             maximize_on_open: true,
             snap_targets: None,
             ruler_unit: default_midi_ruler_unit(),

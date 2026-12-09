@@ -30,7 +30,7 @@ import type {
 import { MidiPitchSourceDialog } from "./MidiPitchSourceDialog";
 import { MidiResetSettingsDialog } from "./MidiResetSettingsDialog";
 import { MidiSettingsDialog } from "./MidiSettingsDialog";
-import { MidiCommandIndexDialog } from "./MidiCommandIndexDialog";
+import { MidiCommandPalette } from "./MidiCommandPalette";
 import { MidiEventListDialog } from "./MidiEventListDialog";
 import { MidiChordDialog } from "./MidiChordDialog";
 import { MidiTimeStretchDialog } from "./MidiTimeStretchDialog";
@@ -51,6 +51,7 @@ import type { MidiTimeStretchAnchor } from "./midiTimeStretch";
 import type { Keybinding } from "../../../features/keybindings/types";
 import type { MidiText } from "./midiTransformScope";
 import type { MidiMenuShortcuts } from "./midiMenuModel";
+import type { MidiCommandState, MidiEditCommand } from "./midiCommandSpecs";
 import type { MidiNote } from "../../../features/midiEditor/types";
 
 export interface MidiDialogHostProps extends MidiText {
@@ -81,6 +82,17 @@ export interface MidiDialogHostProps extends MidiText {
     readonly timeContext: TimeFormatContext;
     /** 快捷键参考的绑定表（`command → "Ctrl+Q"`，来自键位表）。 */
     readonly shortcutLabels: MidiMenuShortcuts;
+    /**
+     * 命令带（`Ctrl+K`）。
+     *
+     * 【为什么禁用判据也传进来】它与右键菜单**同一份** `MidiCommandState`
+     * （I303）—— 让命令带自己算一份就是第二套判据，而两套判据必然在某次改动后分叉。
+     */
+    readonly palette: {
+        readonly state: MidiCommandState;
+        readonly recent: readonly string[];
+        readonly run: (command: MidiEditCommand) => void;
+    };
     /** 和弦印章（F-03）：选中的音符（根音集合）与插入入口。 */
     readonly chord: {
         readonly selected: readonly MidiNote[];
@@ -228,8 +240,20 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
                     tVars={tVars}
                 />
             );
-        case "commandIndex":
-            return <MidiCommandIndexDialog labels={props.shortcutLabels} onClose={close} t={t} />;
+        case "commandPalette":
+            return (
+                <MidiCommandPalette
+                    state={props.palette.state}
+                    shortcuts={props.shortcutLabels}
+                    recent={props.palette.recent}
+                    onRun={(command) => {
+                        close();
+                        props.palette.run(command);
+                    }}
+                    onClose={close}
+                    t={t}
+                />
+            );
         case "info":
             return (
                 <MidiInfoDialog

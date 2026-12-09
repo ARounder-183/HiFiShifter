@@ -3593,10 +3593,10 @@ describe("门禁：面板模型的每一份都读得完", () => {
         expect(files.length).toBeGreaterThan(150);
         const offenders = files.filter((code) => /text-qt-xs text-qt-text-muted/.test(code));
         expect(offenders.length, "又手拼了字号 + 颜色").toBeLessThanOrEqual(0);
-        // 命令索引的两处标题/等宽必须走共享角色。
-        const index = midiSource("MidiCommandIndexDialog.tsx");
-        expect(index).toContain("hs-type-section");
-        expect(index).toContain("hs-type-mono");
+        // 命令带的两处标题 / 等宽必须走共享角色（它是命令索引的替代品）。
+        const palette = midiSource("MidiCommandPalette.tsx");
+        expect(palette).toContain("hs-type-section");
+        expect(palette).toContain("hs-type-mono");
     });
 
     it("G-CONTROL-TIER：文字按钮与图标按钮同一档", () => {

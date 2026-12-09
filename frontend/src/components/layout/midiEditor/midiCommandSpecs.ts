@@ -298,7 +298,7 @@ export type MidiEditCommand =
     | "hideUnselectedChannels"
     | "showAllChannels"
     | "eventList"
-    | "commandIndex"
+    | "commandPalette"
     | "pitchSourceEnabled"
     | "pitchSourceHighest"
     | "pitchSourceLowest"

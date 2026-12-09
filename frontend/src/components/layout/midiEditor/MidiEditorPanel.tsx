@@ -49,6 +49,7 @@ import { MidiReadout } from "./MidiReadout";
 import { MidiEditorMenu } from "./MidiEditorMenu";
 import { MidiDialogHost } from "./MidiDialogHost";
 import { setActiveMidiEditorRoot, useMidiEditorModel } from "./useMidiEditorModel";
+import { pushPaletteRecent } from "../../../features/midiEditor/settings";
 import { beginMiddlePan } from "../shared/middlePan";
 
 interface Props {
@@ -259,6 +260,23 @@ export function MidiEditorPanel(_props: Props) {
                 primaryTimeUnit={shell.primaryTimeUnit}
                 timeContext={shell.timeContext}
                 shortcutLabels={shell.shortcutLabels}
+                /*
+                 * 命令带：禁用判据读**同一份** `commandState`（I303），
+                 * 执行走 `runCommand`（与菜单同一条路径），执行后写 MRU。
+                 */
+                palette={{
+                    state: shell.commandState,
+                    recent: shell.midiSettings.paletteRecent,
+                    run: (command) => {
+                        shell.runCommand(command);
+                        shell.patchMidiSettings({
+                            paletteRecent: pushPaletteRecent(
+                                shell.midiSettings.paletteRecent,
+                                command,
+                            ),
+                        });
+                    },
+                }}
                 chord={{
                     selected: shell.selectedNotes,
                     insert: (added) => void shell.insertNotesAt(added),

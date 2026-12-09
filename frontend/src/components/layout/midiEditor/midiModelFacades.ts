@@ -79,6 +79,8 @@ export const MIDI_FACADE_FIELDS = {
         "menu",
         "setMenu",
         "menuEntries",
+        // 命令带与右键菜单共用同一份情境状态（I303）。
+        "commandState",
         "laneMenu",
         "setLaneMenu",
         "laneMenuEntries",

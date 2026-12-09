@@ -602,7 +602,13 @@ describe("门禁：弹出面（I120 / I122）", () => {
         const portals = midiProductFiles().filter((name) =>
             midiCode(name).includes("createPortal"),
         );
-        expect(portals, "整个面板只允许 MidiContextMenu 一处 portal").toEqual([
+        /*
+         * 两处，都是**弹出面**：右键菜单（MidiContextMenu）与命令带
+         * （MidiCommandPalette）。判据是"渲染到 `menuPortalContainer()`，不留在
+         * 布局盒里" —— 一个全屏居中的命令带留在面板盒里会被 `overflow:hidden` 裁掉。
+         */
+        expect(portals, "面板里只允许右键菜单与命令带两处 portal").toEqual([
+            "MidiCommandPalette.tsx",
             "MidiContextMenu.tsx",
         ]);
     });
