@@ -2623,12 +2623,12 @@ try {
     await settle(page, 450);
 
     /*
-     * ── G-SETTINGS-ACCENT：设置按钮与相邻开关同色 ──────────────────────────
+     * ── G-SETTINGS-NEUTRAL：设置按钮是中性，不是"开着的开关" ──────────────
      *
-     * 【为什么这条值得一条浏览器门禁】它已经回退过一次，而回退它的提交标题是
-     * "align editor chrome" —— "对齐"可以指向两个相反的方向。单元门禁断言的是
-     * `data-emphasis`（声明了什么），这里量的是**算出来的颜色**（真的同色吗）：
-     * 前者防漏写，后者防"声明对了但颜色没跟上"。
+     * 【为什么这条值得一条浏览器门禁】它已经来回改过两次，而每次的提交标题都
+     * 说得通（"太灰了看不清" / "与相邻按钮同色"）。判据只有一条：**accent 在
+     * 这一排只表达"这个开关开着"**。齿轮不表达任何状态 —— 给它 accent，用户读到
+     * 的就是"设置已启用"。单元门禁断言 `data-emphasis`，这里量**算出来的颜色**。
      */
     const accentProbe = await page.evaluate(() => {
         const read = (name) => {
@@ -2643,17 +2643,17 @@ try {
     });
     check(
         accentProbe.settings !== null && accentProbe.snap !== null,
-        "G-SETTINGS-ACCENT 找得到设置与吸附两枚按钮",
+        "G-SETTINGS-NEUTRAL 找得到设置与吸附两枚按钮",
         JSON.stringify(accentProbe),
     );
     check(
-        accentProbe.settings?.emphasis === "accent",
-        "G-SETTINGS-ACCENT 设置按钮声明了 accent",
+        accentProbe.settings?.emphasis === "neutral",
+        "G-SETTINGS-NEUTRAL 设置按钮声明了 neutral",
         JSON.stringify(accentProbe.settings),
     );
     check(
-        accentProbe.settings?.color === accentProbe.snap?.color,
-        "G-SETTINGS-ACCENT 设置按钮与相邻吸附按钮计算色相同",
+        accentProbe.settings?.color !== accentProbe.snap?.color,
+        "G-SETTINGS-NEUTRAL 设置按钮不与「开着的开关」同色",
         JSON.stringify([accentProbe.settings?.color, accentProbe.snap?.color]),
     );
 
@@ -7716,10 +7716,18 @@ try {
                 return {
                     open: inspector !== null,
                     tabs: Array.from(document.querySelectorAll("[data-hs-midi-inspector-tab]")).map(
-                        (node) => ({
-                            tab: node.getAttribute("data-hs-midi-inspector-tab"),
-                            active: node.getAttribute("data-active") === "true",
-                        }),
+                        (node) => {
+                            /*
+                             * 页签是**共享分段控件**：选中态在 role=radio 的按钮上，
+                             * 由 aria-checked 表达。页签本身不再挂 data-active
+                             * （那会触发全局 [data-active]:focus 焦点环）。
+                             */
+                            const radio = node.closest('[role="radio"]');
+                            return {
+                                tab: node.getAttribute("data-hs-midi-inspector-tab"),
+                                active: radio?.getAttribute("aria-checked") === "true",
+                            };
+                        },
                     ),
                     rows: document.querySelectorAll("[data-hs-midi-event-row]").length,
                 };
