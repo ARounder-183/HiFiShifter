@@ -26,7 +26,7 @@ export const pitchSourceCommands = {
     pitchSourceEnabled: {
         group: "pitchSource",
         labelKey: "midi_pitch_source_enabled",
-        surfaces: ["noteMenu", "emptyMenu", "toolbarOverflow"],
+        surfaces: ["emptyMenu", "toolbarOverflow"],
         submenu: "pitchSource",
         visible: (state) => state.caps.canChangePitchSource,
         checked: (state) => state.pitchSource,
@@ -41,7 +41,7 @@ export const pitchSourceCommands = {
     pitchSourceHighest: {
         group: "pitchSource",
         labelKey: "midi_pitch_source_highest",
-        surfaces: ["noteMenu", "emptyMenu", "toolbarOverflow"],
+        surfaces: ["emptyMenu", "toolbarOverflow"],
         submenu: "pitchSource",
         separatorBefore: true,
         visible: (state) => state.caps.canChangePitchSource,
@@ -54,7 +54,7 @@ export const pitchSourceCommands = {
     pitchSourceLowest: {
         group: "pitchSource",
         labelKey: "midi_pitch_source_lowest",
-        surfaces: ["noteMenu", "emptyMenu", "toolbarOverflow"],
+        surfaces: ["emptyMenu", "toolbarOverflow"],
         submenu: "pitchSource",
         visible: (state) => state.caps.canChangePitchSource,
         // 同上：没有 disabled。
@@ -71,7 +71,7 @@ export const pitchSourceCommands = {
     pitchSourceFromSelection: {
         group: "pitchSource",
         labelKey: "midi_pitch_source_from_selection",
-        surfaces: ["noteMenu", "emptyMenu", "toolbarOverflow"],
+        surfaces: ["emptyMenu", "toolbarOverflow"],
         submenu: "pitchSource",
         separatorBefore: true,
         /*
@@ -87,7 +87,7 @@ export const pitchSourceCommands = {
     pitchSourceFromChannels: {
         group: "pitchSource",
         labelKey: "midi_pitch_source_from_channels",
-        surfaces: ["noteMenu", "emptyMenu", "toolbarOverflow"],
+        surfaces: ["emptyMenu", "toolbarOverflow"],
         submenu: "pitchSource",
         visible: (state) => state.caps.canChangePitchSource,
         disabled: (state) => state.selectionChannels.length === 0,
@@ -98,7 +98,7 @@ export const pitchSourceCommands = {
     pitchSourceAllChannels: {
         group: "pitchSource",
         labelKey: "midi_pitch_source_all_channels",
-        surfaces: ["noteMenu", "emptyMenu", "toolbarOverflow"],
+        surfaces: ["emptyMenu", "toolbarOverflow"],
         submenu: "pitchSource",
         visible: (state) => state.caps.canChangePitchSource,
         disabled: (state) => !state.pitchSource,
@@ -109,7 +109,7 @@ export const pitchSourceCommands = {
     pitchSourceFillGaps: {
         group: "pitchSource",
         labelKey: "midi_pitch_source_fill_gaps",
-        surfaces: ["noteMenu", "emptyMenu", "toolbarOverflow"],
+        surfaces: ["emptyMenu", "toolbarOverflow"],
         submenu: "pitchSource",
         separatorBefore: true,
         visible: (state) => state.caps.canChangePitchSource,
@@ -122,7 +122,7 @@ export const pitchSourceCommands = {
     pitchSourceSettings: {
         group: "pitchSource",
         labelKey: "midi_pitch_source_settings",
-        surfaces: ["noteMenu", "emptyMenu", "toolbarOverflow"],
+        surfaces: ["emptyMenu", "toolbarOverflow"],
         submenu: "pitchSource",
         separatorBefore: true,
         visible: (state) => state.caps.canChangePitchSource,
@@ -136,7 +136,7 @@ export const pitchSourceCommands = {
     bakePitchSource: {
         group: "pitchSource",
         labelKey: "midi_pitch_source_bake",
-        surfaces: ["noteMenu", "emptyMenu", "toolbarOverflow"],
+        surfaces: ["emptyMenu", "toolbarOverflow"],
         submenu: "pitchSource",
         visible: (state) => state.caps.canBakePitchSource,
         disabled: (state) => !state.pitchSource,

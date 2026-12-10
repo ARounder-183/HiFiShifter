@@ -247,11 +247,28 @@ describe("§10.3 门禁 4：共享族同构", () => {
                 member.kind === "command" ? member.command : member.kind,
             );
         };
-        for (const kind of ["select", "pitchSource"] as const) {
+        /*
+         * 【只在**两个菜单都有**这个盒子时要求同构】2026-12-10 起，「文件」与
+         * 「音高来源」两族只住在空白菜单（音符右键里再摆一份会把「更多」撑长，
+         * 并把"导出"推成三级路径）。"成员一致"对一个不存在的盒子没有意义 ——
+         * 但**只要两边都有**，成员就必须逐项相同。
+         */
+        const families = ["select", "pitchSource", "file", "view"] as const;
+        let shared = 0;
+        for (const kind of families) {
+            const inNote = findSubmenu(midiMenuTree("note", ready), kind);
+            const inEmpty = findSubmenu(midiMenuTree("empty", ready), kind);
+            if (!inNote || !inEmpty) continue;
+            shared += 1;
             expect(membersOf("empty", kind), kind + " 在两个右键菜单里不同构").toEqual(
                 membersOf("note", kind),
             );
         }
+        // 至少有一族两边都有 —— 否则上面那条循环是空转。
+        expect(shared, "没有任何共享盒子：门禁失效了").toBeGreaterThan(0);
+        // 而这两族确实只住在空白菜单（"消失"必须是**被决定**的，不是被漏掉的）。
+        expect(membersOf("note", "pitchSource")).toEqual([]);
+        expect(membersOf("empty", "pitchSource").length).toBeGreaterThan(0);
     });
 });
 

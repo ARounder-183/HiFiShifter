@@ -35,7 +35,7 @@ export const fileCommands = {
     copyAsMidi: {
         group: "file",
         labelKey: "ctx_copy_midi",
-        surfaces: ["noteMenu", "emptyMenu"],
+        surfaces: ["emptyMenu"],
         submenu: "file",
         visible: (state) => state.caps.canCopyMidi,
         run: (ctx) => {
@@ -46,7 +46,7 @@ export const fileCommands = {
     pasteSmf: {
         group: "file",
         labelKey: "midi_paste_smf",
-        surfaces: ["noteMenu", "emptyMenu"],
+        surfaces: ["emptyMenu"],
         submenu: "file",
         visible: writeOnly,
         run: (ctx) => {
@@ -59,7 +59,7 @@ export const fileCommands = {
     exportMidi: {
         group: "file",
         labelKey: "midi_export",
-        surfaces: ["noteMenu", "emptyMenu"],
+        surfaces: ["emptyMenu"],
         submenu: "file",
         visible: (state) => state.caps.canExportMidi,
         run: (ctx) => {
@@ -82,7 +82,7 @@ export const fileCommands = {
     importMidiFile: {
         group: "file",
         labelKey: "midi_import_file",
-        surfaces: ["noteMenu", "emptyMenu"],
+        surfaces: ["emptyMenu"],
         submenu: "file",
         visible: writeOnly,
         run: (ctx) => {
@@ -93,7 +93,7 @@ export const fileCommands = {
         group: "file",
         labelKey: "midi_open_host_editor",
         actionId: "midiEditor.openHostEditor",
-        surfaces: ["noteMenu", "emptyMenu"],
+        surfaces: ["emptyMenu"],
         submenu: "file",
         visible: (state) => state.caps.canOpenHostEditor,
         run: (ctx) => {
@@ -116,7 +116,7 @@ export const fileCommands = {
     midiInfo: {
         group: "file",
         labelKey: "midi_info",
-        surfaces: ["noteMenu", "emptyMenu"],
+        surfaces: ["emptyMenu"],
         submenu: "file",
         visible: (state) => state.caps.canShowInfo,
         run: (ctx) => ctx.openInspector("clip"),

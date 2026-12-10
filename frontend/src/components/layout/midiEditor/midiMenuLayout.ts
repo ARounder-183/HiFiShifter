@@ -199,16 +199,19 @@ export const MENU_LAYOUT: Readonly<Record<MidiMenuTreeSurface, readonly MidiMenu
         { kind: "submenu", submenu: "channel" },
         { kind: "commands", group: "structure", separatorBefore: true },
         /*
-         * 【为什么 note 也有一个 file 槽】`importMidiFile` / `exportSelectionMidi` 声明的是
-         * `surfaces: ["noteMenu"]`，而排版表此前没有 `file` 槽 —— 于是它们"声明了表面、
-         * 却永远摆不出来"。
+         * 【为什么音符右键里没有「文件」盒子】文件族（复制为 MIDI / 粘贴 SMF /
+         * 导入 / 导出 / 宿主编辑器 / 片段信息）是**片段级**动作，与"对这几枚音符
+         * 做什么"无关。它们此前被"成员不足 4 项就平铺"的规则推进「更多 ▸」，
+         * 于是"导出"变成 更多 → 文件 → 导出 的三级路径 —— 一条最该一步到位的
+         * 命令，藏在了两层箭头后面。
          *
-         * 现在音符菜单与空白菜单摆的是**同一个** `file` 盒子（8 条命令），成员由注册表
-         * 决定；"选中范围"由分隔线表达，不再靠"两个盒子各住一棵树"。
+         * 它们的家现在是：检查器「片段」页的按钮组 + 源菜单 + 命令带。
+         *
+         * 【为什么也没有「音高来源」盒子】同一族动作在工具条的来源按钮右键、空白
+         * 菜单与命令带三处可达；音符右键里再摆一份，只会把「更多」撑长。
          */
-        { kind: "submenu", submenu: "file" },
         { kind: "submenu", submenu: "select", separatorBefore: true },
-        { kind: "submenu", submenu: "pitchSource" },
+        { kind: "submenu", submenu: "view" },
         { kind: "commands", group: "property", separatorBefore: true },
     ],
     /*

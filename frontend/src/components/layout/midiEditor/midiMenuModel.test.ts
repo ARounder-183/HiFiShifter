@@ -146,7 +146,7 @@ describe("能力位决定可见性", () => {
         expect(find(menu, "pitchSource")).toBeUndefined();
     });
 
-    it("「文件」盒子把八条片段级命令真的摆出来（两个菜单同一个盒子）", () => {
+    it("「文件」盒子只在空白菜单里（音符右键不再有它）", () => {
         /*
          * 【这条修的是什么】这一族命令曾经分成 `file` 与 `clip` 两个盒子，只差
          * "作用于哪一段"：音符菜单看见三条、空白菜单看见五条，而两边都以为自己
@@ -170,13 +170,11 @@ describe("能力位决定可见性", () => {
             "midiInfo",
         ]);
         /*
-         * 而**音符菜单**摆的是同一个盒子（同一个 key、同一份注册表）：它的成员是
-         * 上面那批的**子集** —— 差别只来自能力位（`canCopyMidi` 之类）与可见性，
-         * 不来自"另一个盒子"。
-         */
-        /*
-         * 音符菜单的顶层有上限（9 项），超出的盒子会被收进「更多 ▸」—— 因此这里
-         * 递归找，而不是只看顶层：判据是"盒子在不在"，不是"它在第几层"。
+         * 【音符右键里**没有**这个盒子（2026-12-10）】文件族是**片段级**动作，
+         * 与"对这几枚音符做什么"无关。它此前被"成员不足 4 项就平铺"的规则推进
+         * 「更多 ▸」，于是"导出"变成 更多 → 文件 → 导出 的三级路径。
+         *
+         * 它的家现在是：检查器「片段」页的按钮组 + 源菜单 + 命令带。
          */
         type Entry = ReturnType<typeof buildNoteMenu>[number];
         const deepFind = (items: readonly Entry[], key: string): Entry | undefined => {
@@ -189,18 +187,13 @@ describe("能力位决定可见性", () => {
             }
             return undefined;
         };
-        const noteFile = deepFind(
-            buildNoteMenu(
-                input({ surface: "note", caps: { ...input().caps, canOpenHostEditor: true } }),
-            ),
-            "file",
+        const noteMenu = buildNoteMenu(
+            input({ surface: "note", caps: { ...input().caps, canOpenHostEditor: true } }),
         );
-        expect(noteFile, "音符菜单没有「文件」盒子").toBeDefined();
-        const all = file!.items!.map((entry) => entry.key);
-        for (const key of noteFile!.items!.map((entry) => entry.key)) {
-            expect(all, "音符菜单的「文件」盒子里出现了一条不属于这一族的命令").toContain(key);
-        }
-        expect(noteFile!.items!.length).toBeGreaterThanOrEqual(MIDI_SUBMENU_MIN_MEMBERS);
+        expect(deepFind(noteMenu, "file"), "音符右键里又出现了「文件」盒子").toBeUndefined();
+        expect(deepFind(noteMenu, "exportMidi"), "导出又回到了音符右键").toBeUndefined();
+        // 但它在命令带里仍然可达（可发现性不能靠右键菜单）。
+        expect(noteMenu.length).toBeGreaterThan(0);
     });
 
     it("宿主编辑器不可用时盒子仍然成立（能力位不改变形状）", () => {
@@ -818,13 +811,14 @@ describe("只读 take 的角色项（G-READONLY-ROLE）", () => {
     });
 
     it("可写形态下这些项都在（否则上面两条断言是空的）", () => {
-        const note = buildNoteMenu(input());
-        expect(find(note, "pitchSourceFromSelection")).toBeDefined();
-        expect(find(note, "pitchSourceFromChannels")).toBeDefined();
-        expect(find(note, "bakePitchSource")).toBeDefined();
         const empty = buildEmptyMenu(input({ surface: "empty" }));
+        expect(find(empty, "pitchSourceFromSelection")).toBeDefined();
+        expect(find(empty, "pitchSourceFromChannels")).toBeDefined();
+        expect(find(empty, "bakePitchSource")).toBeDefined();
         expect(find(empty, "pitchSourceEnabled")).toBeDefined();
         expect(find(empty, "pitchSourceLowest")).toBeDefined();
+        // 音符右键里一条都没有（片段级动作不混进逐音符菜单）。
+        expect(find(buildNoteMenu(input()), "pitchSource")).toBeUndefined();
     });
 });
 
@@ -840,15 +834,21 @@ describe("只读 take 的角色项（G-READONLY-ROLE）", () => {
  * 唯一出路是先去点"启用"。
  */
 describe("音高来源盒子", () => {
+    /*
+     * 【为什么用**空白菜单**而不是音符菜单】音高来源族是片段级动作，2026-12-10
+     * 起不再出现在音符右键里（见 midiMenuLayout 的 note 槽位表）。它的家是
+     * 工具条来源按钮右键 + 空白菜单 + 命令带 —— 这里测的是"盒子本身"。
+     */
     const asSource = (overrides: Partial<MidiMenuInput> = {}) =>
         input({
+            surface: "empty",
             pitchSource: true,
             pitchSourceOptions: { channels: 0b0101, flatten: "lowest", fillGaps: false },
             ...overrides,
         });
 
     it("第一行说清「现在是什么」：模式名 + 通道标签，都是本地化片段", () => {
-        const menu = buildNoteMenu(asSource());
+        const menu = buildEmptyMenu(asSource());
         const heading = find(menu, "heading:midi_pitch_source_state");
         expect(heading?.heading).toBe(true);
         expect(heading?.label).toContain("midi_pitch_source_lowest");
@@ -856,12 +856,16 @@ describe("音高来源盒子", () => {
     });
 
     it("来源关着时没有标题行（没有「当前」可说）", () => {
-        const menu = buildNoteMenu(input({ pitchSource: false, pitchSourceOptions: null }));
+        const menu = buildEmptyMenu(
+            input({ surface: "empty", pitchSource: false, pitchSourceOptions: null }),
+        );
         expect(find(menu, "heading:midi_pitch_source_state")).toBeUndefined();
     });
 
     it("取最高音 / 取最低音永远可点：一次点击即以这条规则打开来源", () => {
-        const menu = buildNoteMenu(input({ pitchSource: false, pitchSourceOptions: null }));
+        const menu = buildEmptyMenu(
+            input({ surface: "empty", pitchSource: false, pitchSourceOptions: null }),
+        );
         expect(find(menu, "pitchSourceHighest")?.disabled).toBe(false);
         expect(find(menu, "pitchSourceLowest")?.disabled).toBe(false);
         // 反过来，"恢复全部通道"在关着时无处可恢复，仍然灰着。
@@ -869,7 +873,7 @@ describe("音高来源盒子", () => {
     });
 
     it("插件形态（canMuteOthers=false）里「仅以选中音符为来源」整项消失", () => {
-        const menu = buildNoteMenu(asSource({ caps: { ...input().caps, canMuteOthers: false } }));
+        const menu = buildEmptyMenu(asSource({ caps: { ...input().caps, canMuteOthers: false } }));
         expect(find(menu, "pitchSourceFromSelection")).toBeUndefined();
         // 其余来源命令不改音符，照旧出现。
         expect(find(menu, "pitchSourceHighest")).toBeDefined();
@@ -881,10 +885,10 @@ describe("音高来源盒子", () => {
      * 若它们各自维护一份条目清单，下一次改注册表就会有一处悄悄落后 ——
      * 这正是 I16 要禁的"第二棵树"。
      */
-    it("工具条的右键菜单与音符菜单里的盒子成员完全一致（不是第二份清单）", () => {
+    it("工具条的右键菜单与空白菜单里的盒子成员完全一致（不是第二份清单）", () => {
         const ready = asSource();
-        const box = find(buildNoteMenu(ready), "pitchSource");
-        expect(box, "音符菜单里没有音高来源盒子").toBeDefined();
+        const box = find(buildEmptyMenu(ready), "pitchSource");
+        expect(box, "空白菜单里没有音高来源盒子").toBeDefined();
         const toolbar = midiSubmenuEntries("pitchSource", "toolbarOverflow", ready);
         expect(keys(toolbar)).toEqual(keys(box!.items ?? []));
     });
