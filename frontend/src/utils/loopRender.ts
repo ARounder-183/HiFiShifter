@@ -105,6 +105,82 @@ export function resolvePlaybackWindowSec(clip: {
 }
 
 /**
+ * Loop（循环源）回绕描述 —— 与后端 clip_loop_cycle_span_sec /
+ * place_note_occurrence_frames 的锚点数学逐帧一致。
+ */
+export interface LoopCycleDescriptor {
+    /** 回绕周期 D（源域秒）：音频 clip = 整个媒体文件时长；纯 MIDI clip = 窗口跨度。 */
+    cycleSec: number;
+    /** 正放锚点（原始 sourceStartSec，可为负，floor_mod 环绕）。 */
+    fwdAnchorSec: number;
+    /**
+     * 倒放锚点末端：周期来自媒体时长时 clamp 到 D；周期退化为窗口跨度时
+     * 保持原始 sourceEndSec（与后端 place_note_occurrence_in_loop 一致 ——
+     * 否则 slip 窗口 [2,7] 的跨度 clamp 会把倒放相位错误平移 ss=2s）。
+     */
+    revAnchorEndSec: number;
+    /**
+     * 周期是否来自真实媒体时长：
+     * - true：坐标是**文件域**，首个回绕点在 headDur = 进入段耗尽处；
+     * - false（纯 MIDI 窗口跨度）：坐标是**窗口相对域**，入口即窗口起点，
+     *   首个回绕点在一个完整窗口周期之后。
+     */
+    cycleFromMedia: boolean;
+}
+
+/**
+ * 解析 Loop 回绕描述。
+ *
+ * 关键语义：所有可发声内容（带源媒体的 clip、以及纯音高参考块）的实际
+ * 声音/音高按**整个内容** floor_mod 回绕（与 WaveformTrackCanvas / 后端
+ * 引擎一致），音高曲线与回绕标记必须使用同一周期，否则相位错位；
+ * contentDurationSec 为 null（连音符内容都无法确定）时退化为窗口跨度。
+ *
+ * @param args.loopEnabled 是否开启循环源。
+ * @param args.contentDurationSec 内容时长（秒）：`resolveClipContentDurationSec`
+ *        的结果；null = 退化。
+ * @param args.sourceStartSec 存储的源起点（可为负）。
+ * @param args.sourceEndSec 存储的源终点（可为负 / 超界）。
+ * @returns 回绕描述；未开启循环或周期非正时为 null（调用方走非循环路径）。
+ */
+export function resolveLoopCycleDescriptor(args: {
+    loopEnabled: boolean;
+    /** 内容时长（秒）：resolveClipContentDurationSec 的结果；null = 退化。 */
+    contentDurationSec: number | null;
+    sourceStartSec: number;
+    sourceEndSec: number;
+}): LoopCycleDescriptor | null {
+    if (!args.loopEnabled) return null;
+    /*
+     * 周期与锚点只有一份实现（`features/timeline/clipConsumption`）。这里不推导，
+     * 只把"这一份 take 怎么被消费"的结论翻译成曲线要的形状 —— 曲线、波形、卷帘
+     * 与引擎因此不可能各说一个周期。
+     */
+    const consumption = resolveClipConsumption({
+        startSec: 0,
+        lengthSec: 0,
+        sourceStartSec: args.sourceStartSec,
+        sourceEndSec: args.sourceEndSec,
+        playbackRate: 1,
+        reversed: false,
+        loopEnabled: true,
+        loopPeriodSec: null,
+        contentLengthSec: args.contentDurationSec,
+    });
+    if (!(consumption.cycleSec > 1e-9)) return null;
+    return {
+        cycleSec: consumption.cycleSec,
+        fwdAnchorSec: consumption.forwardAnchorSec,
+        // 与后端 place_note_occurrence_in_loop / trim_and_resample_midi 同约定：
+        // 倒放锚点只 clamp 到媒体时长上界、**不做 max(0)** —— 负 source_end
+        // （slip/左延伸可达）由消费端的 modEuclid（floor_mod）统一环绕；
+        // 此处若钳到 0 会让曲线/标记与音频出现恒定相位差。
+        revAnchorEndSec: consumption.reverseAnchorSec,
+        cycleFromMedia: consumption.cycleFromContent,
+    };
+}
+
+/**
  * 解析 Loop 回绕使用的**媒体总时长**（秒）。
  *
  * 统一取值顺序：`durationFrames / sourceSampleRate`（精确）优先，

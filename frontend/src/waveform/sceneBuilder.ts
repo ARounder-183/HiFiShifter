@@ -24,6 +24,7 @@ import {
     resolveLoopMediaDurationSec,
     resolvePlaybackWindowSec,
 } from "../utils/loopRender.ts";
+import { resolveLoopMarkerSpecs } from "../utils/loopMarkers.ts";
 import {
     secToViewportPx,
     viewportEndSec as axisViewportEndSec,
@@ -176,8 +177,6 @@ const validIntervalScratch = new Float64Array(2);
 const sourceRangeScratch = new Float64Array(2);
 /** 段边界（最多 3 个：有效区间两端 + 可选的前导重叠点）。 */
 const boundaryScratch = new Float64Array(3);
-/** 媒体边界标记的两个位置（0 与媒体时长）。 */
-const mediaBoundaryScratch = new Float64Array(2);
 
 /**
  * source tile 复用 scratch（模块级一次分配，配合 `tileScratchCount` 计数使用）。
@@ -391,30 +390,6 @@ export function buildWaveformScene(args: {
                         );
                     }
                 }
-
-                const firstMarker = Math.max(
-                    0,
-                    Math.ceil((visibleLocalStartSec - headDurationSec - 1e-9) / periodSec),
-                );
-                for (
-                    let markerLocalSec = headDurationSec + firstMarker * periodSec, guard = 0;
-                    markerLocalSec < Math.min(clip.lengthSec, visibleLocalEndSec) - 1e-9 &&
-                    guard < 4096;
-                    markerLocalSec += periodSec, guard += 1
-                ) {
-                    if (markerLocalSec <= 1e-9) continue;
-                    markers.push({
-                        clipId: clip.id,
-                        timelineSec: clip.startSec + markerLocalSec,
-                        xPx: secToViewportPx(axis, clip.startSec + markerLocalSec),
-                        yPx: rowTopCanvasPx + bandTopPx,
-                        heightPx: bandHeightPx,
-                        kind: "loop",
-                        clipLeftPx: secToViewportPx(axis, clip.startSec),
-                        clipRightPx: secToViewportPx(axis, clipEndSec),
-                        inactive: Boolean(clip.inactive),
-                    });
-                }
             }
 
             const leadingOverlapSec = Math.max(
@@ -539,37 +514,41 @@ export function buildWaveformScene(args: {
                 }
             }
 
-            if (!loopEnabled) {
-                // 媒体边界标记：源数据的起点与终点在 clip 本地时间上的位置。
-                // 位置列表用 scratch 而非数组字面量 `[0, mediaDurationSec]`
-                // ——后者每个非 loop clip 每帧分配一次。
-                mediaBoundaryScratch[0] = 0;
-                mediaBoundaryScratch[1] = mediaDurationSec;
-                for (let boundaryIndex = 0; boundaryIndex < 2; boundaryIndex += 1) {
-                    const boundarySec = mediaBoundaryScratch[boundaryIndex];
-                    const localSec = reversed
-                        ? (window.winEndSec - boundarySec) / playbackRate
-                        : (boundarySec - window.winStartSec) / playbackRate;
-                    if (
-                        localSec <= visibleLocalStartSec + 1e-9 ||
-                        localSec >= visibleLocalEndSec - 1e-9 ||
-                        localSec <= 1e-9 ||
-                        localSec >= clip.lengthSec - 1e-9
-                    ) {
-                        continue;
-                    }
-                    markers.push({
-                        clipId: clip.id,
-                        timelineSec: clip.startSec + localSec,
-                        xPx: secToViewportPx(axis, clip.startSec + localSec),
-                        yPx: rowTopCanvasPx + bandTopPx,
-                        heightPx: bandHeightPx,
-                        kind: "media-boundary",
-                        clipLeftPx: secToViewportPx(axis, clip.startSec),
-                        clipRightPx: secToViewportPx(axis, clipEndSec),
-                        inactive: Boolean(clip.inactive),
-                    });
-                }
+            /*
+             * 回绕 / 媒体边界标记：**与细节层同一份数学**
+             * （`utils/loopMarkers.resolveLoopMarkerSpecs`）。
+             *
+             * 【为什么必须共用】此前这里自己算"头部进入段 + k 个周期"，
+             * 而 MIDI 侧另有一份 `resolveClipLoopMarkerOffsetsSec`。两份**恰好**
+             * 相等，但没有任何门禁保证 —— 一边改了锚点语义（倒放 / slip / 宿主
+             * loop period），另一边的三角就整体错位一个周期。
+             */
+            for (const spec of resolveLoopMarkerSpecs({
+                loopEnabled,
+                reversed,
+                lengthSec: clip.lengthSec,
+                playbackRate,
+                sourceStartSec,
+                sourceEndSec,
+                sourcePath: clip.sourcePath,
+                durationFrames: clip.durationFrames,
+                sourceSampleRate: clip.sourceSampleRate,
+                durationSec: clip.durationSec,
+                fromLocalSec: visibleLocalStartSec,
+                toLocalSec: visibleLocalEndSec,
+            })) {
+                const localSec = spec.localSec;
+                markers.push({
+                    clipId: clip.id,
+                    timelineSec: clip.startSec + localSec,
+                    xPx: secToViewportPx(axis, clip.startSec + localSec),
+                    yPx: rowTopCanvasPx + bandTopPx,
+                    heightPx: bandHeightPx,
+                    kind: spec.kind,
+                    clipLeftPx: secToViewportPx(axis, clip.startSec),
+                    clipRightPx: secToViewportPx(axis, clipEndSec),
+                    inactive: Boolean(clip.inactive),
+                });
             }
         }
     }

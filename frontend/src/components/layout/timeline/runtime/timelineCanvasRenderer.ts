@@ -342,12 +342,16 @@ export function drawTimelineCanvas(
             midiNotePreviewPx?: import("../../../../features/midiEditor/midiNotePreview").MidiNotePreview;
             /** 展开全部 Take 时，每条 MIDI Take 在 lane 内的预览。 */
             midiTakePreviewLanes?: Array<{
+                /** 这条 lane 属于哪条 Take。 */
+                takeId: string;
                 topPx: number;
                 heightPx: number;
                 inactive: boolean;
                 notePreview?: import("../../../../features/midiEditor/midiNotePreview").MidiNotePreview;
                 pitchCurvePx?: Array<{ x: number; y: number }>;
                 pitchStroke?: string;
+                /** 这条 lane 自己的回绕 / 媒体边界标记（相对 clip 左缘）。 */
+                loopMarkersPx?: number[];
             }>;
             /**
              * 头部事实读数（音域 · 音符数，F-5）。
@@ -1428,16 +1432,18 @@ export function drawTimelineCanvas(
         inactive: boolean;
         clip: { left: number; top: number; width: number; height: number };
     }> = [];
-    /** 回绕标记：颜色 + 位置（相对 clip 左缘）+ 所属 clip 的 body 矩形。 */
+    /** 回绕标记：颜色 + 位置（相对 clip 左缘）+ 所属区域（body 或某条 lane）。 */
     const midiLoopMarkers: Array<{
         xs: number[];
         color: string;
-        /** body 顶部（内容坐标 y）：标记贴在该 clip 的 body 上缘。 */
+        /** 标记贴附区域的上缘（内容坐标 y）：body 顶或某条 lane 的顶。 */
         top: number;
         height: number;
         /** 所属 clip 的左右缘（内容坐标）：标记水平方向按 clip 裁剪。 */
         left: number;
         right: number;
+        /** 非活跃 lane：与音符预览同一档压暗。 */
+        alpha: number;
     }> = [];
 
     /**
@@ -1567,6 +1573,26 @@ export function drawTimelineCanvas(
                 height: item.bodyHeight,
                 left: item.left,
                 right: item.left + item.width,
+                alpha: 1,
+            });
+        }
+        /*
+         * **逐 lane 的循环节标记**。
+         *
+         * 展开全部 Take 时 body 级标记被模型层抑制（否则三角横跨所有 lane），
+         * 每条 lane 自己带一份 `loopMarkersPx`：它按**这条 Take** 的窗口 / 速率 /
+         * Loop 算出来，因此"MIDI A 循环 1 秒、MIDI B 不循环"能同时正确显示。
+         */
+        for (const lane of clip.midiTakePreviewLanes ?? []) {
+            if (lane.loopMarkersPx === undefined || lane.loopMarkersPx.length === 0) continue;
+            midiLoopMarkers.push({
+                xs: lane.loopMarkersPx,
+                color: lane.pitchStroke ?? "rgba(34, 211, 238, 0.78)",
+                top: item.bodyTop + lane.topPx,
+                height: lane.heightPx,
+                left: item.left,
+                right: item.left + item.width,
+                alpha: lane.inactive ? MIDI_PREVIEW_ALPHA.takeLaneInactive : 1,
             });
         }
     }
@@ -1801,9 +1827,10 @@ export function drawTimelineCanvas(
             ctx.rect(marker.left, marker.top, marker.right - marker.left, marker.height);
             ctx.clip();
             ctx.translate(marker.left, marker.top);
-            // 标记恒为不透明（与搬迁前 `MidiPitchTrackCanvas` 一致：只有折线受
-            // `muted` 压暗，回绕标记不受影响）。显式赋值以免受上游环境 alpha 影响。
-            ctx.globalAlpha = 1;
+            // 标记本身不随 muted 压暗（与搬迁前 `MidiPitchTrackCanvas` 一致），
+            // 但**非活跃 lane** 的标记要跟着那条 lane 一起退后 —— 否则一排里只有
+            // 三角是满亮的，看起来像"这三条都在响"。
+            ctx.globalAlpha = marker.alpha;
             drawLoopMarkers(ctx, marker.xs, marker.height, marker.color);
             ctx.restore();
         }

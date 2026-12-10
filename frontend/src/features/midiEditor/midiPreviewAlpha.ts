@@ -23,10 +23,13 @@ export const MIDI_PREVIEW_ALPHA = {
     /**
      * 展开多 Take 时的非活跃 lane（在表面基准上再乘）。
      *
-     * 与波形面的 inactive take 压暗同一意图：并列的 lane 里，只有 active Take
-     * 是"正在响的内容"，其余是上下文。数值取"仍读得清、但明显退后"的中档。
+     * 【为什么是 0.61】波形面对 inactive lane 的压暗是**两级相乘**：
+     * `INACTIVE_TAKE_LANE_ALPHA (0.78) × INACTIVE_TAKE_COLOR_ALPHA (0.78) ≈ 0.61`
+     * （再叠一层 `INACTIVE_TAKE_RGB_SCALE (0.42)` 的 RGB 压暗，Canvas 端没有
+     * 逐通道压暗的能力，只能对齐 alpha）。取同一个数，同一排 lane 里音频与 MIDI
+     * 的"退后程度"才一致 —— 此前是 0.55，肉眼能看出 MIDI 那条更淡。
      */
-    takeLaneInactive: 0.55,
+    takeLaneInactive: 0.61,
     /** 占用栅格的一段 run（在表面基准上再乘）。 */
     run: 0.72,
     /** 极窄轮廓的带宽。 */

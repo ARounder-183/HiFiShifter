@@ -30,8 +30,8 @@
  *   `runtime/timelineCanvasRenderer.ts`（细节层落笔）。
  */
 
-import { modEuclid, resolveClipContentDurationSec } from "../../utils/loopRender";
-import { resolveClipConsumption } from "../timeline/clipConsumption";
+import { resolveLoopMarkerSpecs } from "../../utils/loopMarkers";
+import type { LoopCycleDescriptor } from "../../utils/loopRender";
 import { projectCurveToClip } from "./midiCurveDomain";
 import { withStage } from "../../services/mainThreadBeacon";
 
@@ -79,81 +79,14 @@ export function strokeColorForClip(clip: { color: string }): string {
     return CLIP_COLOR_TO_STROKE[clip.color] ?? "rgba(34, 211, 238, 0.78)";
 }
 
-/**
- * Loop（循环源）回绕描述 —— 与后端 clip_loop_cycle_span_sec /
- * place_note_occurrence_frames 的锚点数学逐帧一致。
+/*
+ * Loop 回绕描述（`LoopCycleDescriptor` / `resolveLoopCycleDescriptor`）已搬到
+ * `utils/loopRender` —— 它与 `modEuclid` / `resolveClipContentDurationSec` 是
+ * 同一套锚点数学，而 Loop 标记的共享实现（`utils/loopMarkers`）也要用它。
+ * 这里只做**转发**，调用方不必改 import。
  */
-export interface LoopCycleDescriptor {
-    /** 回绕周期 D（源域秒）：音频 clip = 整个媒体文件时长；纯 MIDI clip = 窗口跨度。 */
-    cycleSec: number;
-    /** 正放锚点（原始 sourceStartSec，可为负，floor_mod 环绕）。 */
-    fwdAnchorSec: number;
-    /**
-     * 倒放锚点末端：周期来自媒体时长时 clamp 到 D；周期退化为窗口跨度时
-     * 保持原始 sourceEndSec（与后端 place_note_occurrence_in_loop 一致 ——
-     * 否则 slip 窗口 [2,7] 的跨度 clamp 会把倒放相位错误平移 ss=2s）。
-     */
-    revAnchorEndSec: number;
-    /**
-     * 周期是否来自真实媒体时长：
-     * - true：坐标是**文件域**，首个回绕点在 headDur = 进入段耗尽处；
-     * - false（纯 MIDI 窗口跨度）：坐标是**窗口相对域**，入口即窗口起点，
-     *   首个回绕点在一个完整窗口周期之后。
-     */
-    cycleFromMedia: boolean;
-}
-
-/**
- * 解析 Loop 回绕描述。
- *
- * 关键语义：所有可发声内容（带源媒体的 clip、以及纯音高参考块）的实际
- * 声音/音高按**整个内容** floor_mod 回绕（与 WaveformTrackCanvas / 后端
- * 引擎一致），音高曲线与回绕标记必须使用同一周期，否则相位错位；
- * contentDurationSec 为 null（连音符内容都无法确定）时退化为窗口跨度。
- *
- * @param args.loopEnabled 是否开启循环源。
- * @param args.contentDurationSec 内容时长（秒）：`resolveClipContentDurationSec`
- *        的结果；null = 退化。
- * @param args.sourceStartSec 存储的源起点（可为负）。
- * @param args.sourceEndSec 存储的源终点（可为负 / 超界）。
- * @returns 回绕描述；未开启循环或周期非正时为 null（调用方走非循环路径）。
- */
-export function resolveLoopCycleDescriptor(args: {
-    loopEnabled: boolean;
-    /** 内容时长（秒）：resolveClipContentDurationSec 的结果；null = 退化。 */
-    contentDurationSec: number | null;
-    sourceStartSec: number;
-    sourceEndSec: number;
-}): LoopCycleDescriptor | null {
-    if (!args.loopEnabled) return null;
-    /*
-     * 周期与锚点只有一份实现（`features/timeline/clipConsumption`）。这里不推导，
-     * 只把"这一份 take 怎么被消费"的结论翻译成曲线要的形状 —— 曲线、波形、卷帘
-     * 与引擎因此不可能各说一个周期。
-     */
-    const consumption = resolveClipConsumption({
-        startSec: 0,
-        lengthSec: 0,
-        sourceStartSec: args.sourceStartSec,
-        sourceEndSec: args.sourceEndSec,
-        playbackRate: 1,
-        reversed: false,
-        loopEnabled: true,
-        loopPeriodSec: null,
-        contentLengthSec: args.contentDurationSec,
-    });
-    if (!(consumption.cycleSec > 1e-9)) return null;
-    return {
-        cycleSec: consumption.cycleSec,
-        fwdAnchorSec: consumption.forwardAnchorSec,
-        // 与后端 place_note_occurrence_in_loop / trim_and_resample_midi 同约定：
-        // 倒放锚点只 clamp 到媒体时长上界、**不做 max(0)** —— 负 source_end
-        // （slip/左延伸可达）由消费端的 modEuclid（floor_mod）统一环绕；
-        // 此处若钳到 0 会让曲线/标记与音频出现恒定相位差。
-        revAnchorEndSec: consumption.reverseAnchorSec,
-        cycleFromMedia: consumption.cycleFromContent,
-    };
-}
+export { resolveLoopCycleDescriptor } from "../../utils/loopRender";
+export type { LoopCycleDescriptor } from "../../utils/loopRender";
 
 /**
  * 从 MIDI note data 即时生成音高曲线。
@@ -317,38 +250,6 @@ export function getCachedMidiCurve(
     return curve;
 }
 
-/**
- * Loop 回绕标记 / 媒体边界标记的 **clip 局部时间**（秒，相对 clip 起点）。
- *
- * 流程（与搬迁前 `MidiPitchTrackCanvas` 的标记段逐行一致）：
- * 1. 用 `resolveClipContentDurationSec` 取内容时长 D，解析"曲线用"源终点
- *    （`resolveSourceEndSec`：非 Loop 正放为 `ss + len·r` 派生窗口）；
- * 2. **Loop**：周期 `D/|rate|` 的每个回绕点。头部进入段耗尽处 headDur
- *    （周期来自媒体时 = `(D − floor_mod(anchor, D)) / rate`，倒放取锚点末端；
- *    退化为窗口跨度时 = 一个完整周期）及此后每个整周期；
- * 3. **非 Loop**：源媒体 / 音符内容在本 clip 内的真实起止位置
- *    （`b ∈ {0, D}` 按消费方向投影：正放 `(b − ss)/r`、倒放 `(se − b)/r`）；
- * 4. 两端点（`t ≈ 0` 与 `t ≈ lengthSec`）不产出——与 `loopRender` 的
- *    "恰好在 clip 起点/终点的回绕点不绘制"约定一致。
- *
- * 特殊说明：
- * - 一律用 `modEuclid`（floor_mod）而不是 clamp 归一化锚点：存储在域外的
- *   锚点（slip / 左延伸）必须环绕，否则标记与音频相位错开。
- * - `fromLocalSec` 供调用方跳过视口左侧的整周期（避免长循环 clip 逐周期空转）；
- *   默认 0 = 从 clip 入口开始，与搬迁前传视图起点时的行为一致。
- * - 标记数量上限 4096（与搬迁前同值），防止极端循环周期下产出爆炸。
- *
- * @param args.loopEnabled 是否循环源。
- * @param args.reversed 是否倒放。
- * @param args.lengthSec clip 长度（秒）。
- * @param args.playbackRate 播放倍率（非有限值 / 0 按 1）。
- * @param args.sourceStartSec / args.sourceEndSec 存储的源窗口（可为负 / 超界）。
- * @param args.sourcePath / args.midiNoteData / args.durationFrames /
- *        args.sourceSampleRate / args.durationSec 内容时长 D 的取值链输入
- *        （与 `resolveClipContentDurationSec` 同签名）。
- * @param args.fromLocalSec 只从该 clip 局部时间开始产出（默认 0）。
- * @returns clip 局部秒数组（升序）；无标记时为空数组。
- */
 export function resolveClipLoopMarkerOffsetsSec(args: {
     loopEnabled: boolean;
     reversed: boolean;
@@ -365,82 +266,12 @@ export function resolveClipLoopMarkerOffsetsSec(args: {
     sourceSampleRate?: number | null;
     durationSec?: number | null;
     fromLocalSec?: number;
+    toLocalSec?: number;
 }): number[] {
-    const lengthSec = Math.max(0, Number(args.lengthSec) || 0);
-    if (!(lengthSec > 1e-9)) return [];
-    const markers: number[] = [];
-    const resolvedContentDurSec = resolveClipContentDurationSec({
-        sourcePath: args.sourcePath,
-        midiNoteData: args.midiNoteData ?? null,
-        midiTakeNoteData: args.midiTakeNoteData ?? null,
-        midiTakeLengthSec: args.midiTakeLengthSec ?? null,
-        durationFrames: args.durationFrames,
-        sourceSampleRate: args.sourceSampleRate,
-        durationSec: args.durationSec,
-    });
-    const hostLoopPeriod = Number(args.loopPeriodSec);
-    const contentDurSec =
-        Number.isFinite(hostLoopPeriod) && hostLoopPeriod > 1e-9
-            ? hostLoopPeriod
-            : resolvedContentDurSec;
-    const rateRaw = Math.abs(Number(args.playbackRate ?? 1) || 1);
-    const rate = rateRaw < 1e-6 ? 1 : rateRaw;
-
-    // ── Loop：按回绕周期铺标记 ──
-    // 周期与曲线平铺一致：内容时长 D（标记描述用**存储**的 sourceEndSec，
-    // 与曲线消费窗口的派生 se 是两回事，见搬迁前的注释）。
-    const markerCycle = resolveLoopCycleDescriptor({
-        loopEnabled: Boolean(args.loopEnabled),
-        contentDurationSec: contentDurSec,
-        sourceStartSec: args.sourceStartSec,
-        sourceEndSec: Number(args.sourceEndSec) || 0,
-    });
-    const markerBodyDur = markerCycle ? markerCycle.cycleSec / rate : 0;
-    if (markerBodyDur > 0 && lengthSec > markerBodyDur + 1e-6) {
-        // 标记必须锚定在**实际回绕点**：与 WaveformTrackCanvas 的分段边界一致 ——
-        // - 周期来自媒体：头部进入段耗尽处（headDur）及此后每个整文件周期边界；
-        // - 纯 MIDI 窗口跨度（窗口相对域）：入口即窗口起点，首个回绕点在一个
-        //   完整周期之后。
-        // 不能一律用 k·周期：窗口不从文件原点进入时（trim/split），标记会与
-        // 音频/曲线相位错开。
-        const desc = markerCycle;
-        const headDur = !desc
-            ? 0
-            : desc.cycleFromMedia
-              ? (args.reversed
-                    ? desc.revAnchorEndSec
-                    : desc.cycleSec - modEuclid(desc.fwdAnchorSec, desc.cycleSec)) / rate
-              : markerBodyDur;
-        // 直接跳到起点之后的第一个回绕点：既避免从 clip 入口逐周期空转数千次，
-        // 也修复"深入长循环 clip 后标记消失"（旧实现受 guard<8192 限制）。
-        const fromLocalSec = Math.max(0, Number(args.fromLocalSec ?? 0) || 0);
-        const k0 = Math.max(0, Math.ceil((fromLocalSec - headDur - 1e-6) / markerBodyDur));
-        for (
-            let markerT = headDur + k0 * markerBodyDur;
-            markerT < lengthSec - 1e-6 && markers.length < 4096;
-            markerT += markerBodyDur
-        ) {
-            // 恰好在 clip 起点的回绕点不绘制（loopRender 约定；倒放整文件
-            // Loop 的 revAnchor=D 时 headDur=0 会命中）。
-            if (markerT <= 1e-6) continue;
-            markers.push(markerT);
-        }
-        return markers;
-    }
-
-    // ── 非 Loop：媒体/内容边界标记 ──
-    // 循环节 = 源媒体（或音符内容）在该 Clip 内的真实起始/终止位置（音频与
-    // 静音的分界线），落在 Clip 内部时绘制。投影按**消费方向**：正放
-    // t=(b−ss)/r；倒放 t=(se−b)/r（倒放锚定窗口终点，与 WaveformTrackCanvas
-    // 一致）。
-    if (contentDurSec == null) return markers;
-    const srcEndResolved = Number(args.sourceEndSec) || 0;
-    for (const b of [0, contentDurSec]) {
-        const tLocal = args.reversed
-            ? (srcEndResolved - b) / rate
-            : (b - (Number(args.sourceStartSec) || 0)) / rate;
-        if (tLocal <= 1e-6 || tLocal >= lengthSec - 1e-6) continue;
-        markers.push(tLocal);
-    }
-    return markers;
+    /*
+     * 【薄包装】锚点数学只有一份：`utils/loopMarkers.resolveLoopMarkerSpecs`。
+     * 波形面（WebGL）与细节层（Canvas2D）都调它，这里只把 spec 投影成秒数组，
+     * 保持既有调用方的签名。
+     */
+    return resolveLoopMarkerSpecs(args).map((marker) => marker.localSec);
 }

@@ -27,7 +27,10 @@
 import { clipItemGain } from "../clipGain";
 import { CLIP_BODY_PADDING_Y, CLIP_HEADER_HEIGHT } from "../constants.js";
 import { clipDisplayName, type ClipInfo } from "../../../../features/session/sessionTypes";
-import { resolveTakeLaneLayouts } from "../takeLanes";
+import { resolveTakeLaneLayouts, resolveTakeLaneProjections } from "../takeLanes";
+import { resolveTakeLanePitchAxis } from "../../../../features/midiEditor/takeLanePitchAxis.js";
+import { resolveLoopMarkerSpecs } from "../../../../utils/loopMarkers.js";
+import type { MidiClipBoundary } from "../../midiEditor/midiItemTarget.js";
 import {
     resolveClipContentDurationSec,
     resolveSourceEndSec,
@@ -41,6 +44,7 @@ import {
 import type { MidiNotePreview } from "../../../../features/midiEditor/midiNotePreview.js";
 import { buildMidiClipPreview } from "../../../../features/midiEditor/clipPreview.js";
 import { resolvePitchLattice } from "../../../../features/midiEditor/projection/index.js";
+import type { PitchAxisSpec } from "../../../../features/midiEditor/projection/index.js";
 import { planPreviewBudget } from "../../../../features/midiEditor/midiPreviewBudget.js";
 import {
     formatMidiClipFactsLabel,
@@ -193,15 +197,25 @@ type SparseRenderClip = {
  * 与整块 body 的字段同一套几何，只是纵向原点换成 lane 顶部。
  */
 export interface MidiTakePreviewLane {
+    /** 这条 lane 属于哪条 Take（与波形面 / 点击命中同一个 id）。 */
+    readonly takeId: string;
     /** lane 顶部（相对 clip body 顶部，CSS px）。 */
     readonly topPx: number;
-    /** lane 高度（CSS px）。 */
+    /** lane 高度（CSS px）。**与所有其它 lane 相等**（等高，见 takeLaneProjection）。 */
     readonly heightPx: number;
     /** 非活跃 Take：绘制端按与音频 lane 同一档压暗。 */
     readonly inactive: boolean;
     readonly notePreview?: MidiNotePreview;
     readonly pitchCurvePx?: Array<{ x: number; y: number }>;
     readonly pitchStroke?: string;
+    /**
+     * 这条 lane 自己的回绕 / 媒体边界标记的 x 偏移（相对 clip 左缘，CSS px）。
+     *
+     * 【为什么逐 lane】循环周期是**这条 Take** 的属性：两条 MIDI Take 可以一条
+     * Loop 1 秒、一条不 Loop。body 级的一份标记只能表达"某一条"，而它横跨
+     * 全部 lane 时连垂直位置都是错的。
+     */
+    readonly loopMarkersPx?: number[];
 }
 
 export type TimelineCanvasClipModel = {
@@ -466,6 +480,8 @@ function buildMidiPitchCurvePx(args: {
     axis: TimelineAxis;
     clip: SparseRenderClip;
     bodyHeightPx: number;
+    /** 共享音高轴（同一 Clip 的多条 MIDI lane 必须用同一根）。 */
+    pitchAxis?: PitchAxisSpec | null;
 }): Array<{ x: number; y: number }> | undefined {
     const clip = args.clip;
     /*
@@ -603,7 +619,7 @@ function buildMidiPitchCurvePx(args: {
         contentDurSec: resolvedContentDurSec,
     });
     const lattice = resolvePitchLattice({
-        axis: { mode: "normalized", pitchRange: facts.pitchRange },
+        axis: args.pitchAxis ?? { mode: "normalized", pitchRange: facts.pitchRange },
         heightPx: displayH,
         dpr: args.axis.dpr,
     });
@@ -678,13 +694,18 @@ function buildMidiPitchCurvePx(args: {
 function takePreviewClip(
     clip: SparseRenderClip,
     take: NonNullable<SparseRenderClip["takes"]>[number],
+    boundary: MidiClipBoundary,
 ): SparseRenderClip {
     const activeId = clip.activeTakeId ?? clip.takes?.[0]?.id;
     const active = take.id === activeId;
     /*
-     * 直接展开 Take 的字段，再按 active 用 Clip 的乐观投影覆盖。
-     * 这样每一条 MIDI lane 天然带着自己的窗口 / 方向 / 音符；active lane
-     * 则跟随 Slip / trim / 方向翻转的实时值 —— 与波形 lane 同一取数口径。
+     * 窗口 / 速率 / 方向 / Loop **全部来自 `boundary`**（`projectClipForTake`）：
+     * 与波形 lane、点击命中、编辑器目标同一个投影。曾经这里对 active Take 直接
+     * 抄 `clip.playbackRate`、对 inactive Take 抄 `take.playbackRate` ——
+     * 后者漏掉了 `clipPlaybackRate`，于是 Clip 一拉伸，MIDI lane 与音频 lane
+     * 的横向比例就分家（F1）。
+     *
+     * active Take 的**音符数组**仍然取扁平字段：lite 载荷下它是唯一被补水的那份。
      */
     return {
         ...clip,
@@ -694,13 +715,16 @@ function takePreviewClip(
         startSec: clip.startSec,
         lengthSec: clip.lengthSec,
         name: take.name,
+        playbackRate: boundary.playbackRate ?? 1,
+        reversed: boundary.reversed ?? false,
+        loopEnabled: boundary.loopEnabled ?? false,
+        sourceStartSec: boundary.sourceStartSec ?? 0,
+        sourceEndSec: boundary.sourceEndSec ?? 0,
+        ...(boundary.midiTakeLengthSec != null
+            ? { midiTakeLengthSec: boundary.midiTakeLengthSec }
+            : {}),
         ...(active
             ? {
-                  playbackRate: Number(clip.playbackRate) || 1,
-                  reversed: Boolean(clip.reversed),
-                  loopEnabled: Boolean(clip.loopEnabled),
-                  sourceStartSec: Number(clip.sourceStartSec) || 0,
-                  sourceEndSec: Number(clip.sourceEndSec) || 0,
                   sourcePath: clip.sourcePath,
                   durationSec: clip.durationSec,
                   durationFrames: clip.durationFrames,
@@ -712,9 +736,6 @@ function takePreviewClip(
                       : {}),
                   ...(clip.midiTakeNoteCount !== undefined
                       ? { midiTakeNoteCount: clip.midiTakeNoteCount }
-                      : {}),
-                  ...(clip.midiTakeLengthSec !== undefined
-                      ? { midiTakeLengthSec: clip.midiTakeLengthSec }
                       : {}),
                   ...(clip.midiContentKind !== undefined
                       ? { midiContentKind: clip.midiContentKind }
@@ -739,52 +760,117 @@ function buildMidiTakePreviewLanes(args: {
     axis: TimelineAxis;
     clip: SparseRenderClip;
     bodyHeightPx: number;
+    /** 共享音高轴（同一 Clip 的所有 MIDI lane 同一根）。 */
+    pitchAxis: PitchAxisSpec | null;
 }): MidiTakePreviewLane[] | undefined {
     const clip = args.clip;
-    const layouts = resolveTakeLaneLayouts(clip as unknown as ClipInfo, true, args.bodyHeightPx);
-    if (layouts === null) return undefined;
+    /*
+     * **lane 几何与内容分类只有一份**（`takeLaneProjection`）：波形面、本细节层
+     * 与点击命中共用同一份 top / height / 消费窗口。这里不再自己
+     * `resolveTakeLaneLayouts` + 自己拼窗口 —— 那正是"MIDI lane 漏乘
+     * clipPlaybackRate"的成因。
+     */
+    const lanes = resolveTakeLaneProjections({
+        clip: clip as unknown as ClipInfo,
+        showAllTakes: true,
+        bodyHeightPx: args.bodyHeightPx,
+    });
+    if (lanes === null) return undefined;
     const takes = clip.takes ?? [];
-    const activeId = clip.activeTakeId ?? takes[0]?.id;
-    const lanes: MidiTakePreviewLane[] = [];
-    for (const [index, take] of takes.entries()) {
-        const layout = layouts[index];
-        if (layout === undefined) continue;
-        const view = takePreviewClip(clip, take);
+    const out: MidiTakePreviewLane[] = [];
+    for (const lane of lanes) {
+        if (lane.contentKind === "audio") continue;
+        const take = takes.find((entry) => entry.id === lane.takeId);
+        if (!take) continue;
+        const view = takePreviewClip(clip, take, lane.boundary);
         const identity = resolveMidiPreviewIdentity(view);
+        const loopMarkersPx = buildLaneLoopMarkerOffsetsPx({
+            axis: args.axis,
+            clip,
+            boundary: lane.boundary,
+            notes: lane.notes,
+        });
         if (identity.kind === "midiNotes") {
             const preview = buildMidiNotePreviewPx({
                 axis: args.axis,
                 clip: view,
-                bodyHeightPx: layout.height,
+                bodyHeightPx: lane.heightPx,
+                pitchAxis: args.pitchAxis,
             });
-            if (preview !== undefined) {
-                lanes.push({
-                    topPx: layout.top,
-                    heightPx: layout.height,
-                    inactive: take.id !== activeId,
-                    notePreview: preview,
-                });
-            }
+            // 有标记也要产出 lane：空 MIDI Take 的循环节同样要看得见。
+            if (preview === undefined && loopMarkersPx === undefined) continue;
+            out.push({
+                takeId: lane.takeId,
+                topPx: lane.topPx,
+                heightPx: lane.heightPx,
+                inactive: lane.inactive,
+                ...(preview !== undefined ? { notePreview: preview } : {}),
+                ...(loopMarkersPx !== undefined ? { loopMarkersPx } : {}),
+            });
             continue;
         }
         if (identity.kind === "midiPitchSource" || identity.kind === "midiPitchReference") {
             const curve = buildMidiPitchCurvePx({
                 axis: args.axis,
                 clip: view,
-                bodyHeightPx: layout.height,
+                bodyHeightPx: lane.heightPx,
+                pitchAxis: args.pitchAxis,
             });
-            if (curve !== undefined) {
-                lanes.push({
-                    topPx: layout.top,
-                    heightPx: layout.height,
-                    inactive: take.id !== activeId,
-                    pitchCurvePx: curve,
-                    pitchStroke: resolveMidiPitchStrokeColor(view),
-                });
-            }
+            if (curve === undefined && loopMarkersPx === undefined) continue;
+            out.push({
+                takeId: lane.takeId,
+                topPx: lane.topPx,
+                heightPx: lane.heightPx,
+                inactive: lane.inactive,
+                ...(curve !== undefined ? { pitchCurvePx: curve } : {}),
+                pitchStroke: resolveMidiPitchStrokeColor(view),
+                ...(loopMarkersPx !== undefined ? { loopMarkersPx } : {}),
+            });
         }
     }
-    return lanes.length > 0 ? lanes : undefined;
+    return out.length > 0 ? out : undefined;
+}
+
+/**
+ * 一条 **MIDI lane** 自己的回绕 / 媒体边界标记（相对 clip 左缘的像素）。
+ *
+ * 与波形面共用 `resolveLoopMarkerSpecs`：音频 lane 与 MIDI lane 的三角位置
+ * 因此是同一个函数算出来的，而不是两份"恰好相等"的实现。
+ */
+function buildLaneLoopMarkerOffsetsPx(args: {
+    axis: TimelineAxis;
+    clip: SparseRenderClip;
+    boundary: MidiClipBoundary;
+    notes: readonly unknown[];
+}): number[] | undefined {
+    const clip = args.clip;
+    const lengthSec = Number(clip.lengthSec) || 0;
+    if (!(lengthSec > 1e-9)) return undefined;
+    const clipStartSec = Number(clip.startSec) || 0;
+    // 只从视口左缘之前一点开始产出标记（长循环 clip 否则会逐周期空转）。
+    const marginSec = 512 / Math.max(1e-9, args.axis.pxPerSec);
+    const fromLocalSec = Math.max(0, viewportStartSec(args.axis) - marginSec - clipStartSec);
+    const midiNotes = args.notes as ReadonlyArray<{ endSec: number }>;
+    const specs = resolveLoopMarkerSpecs({
+        loopEnabled: Boolean(args.boundary.loopEnabled),
+        reversed: Boolean(args.boundary.reversed),
+        lengthSec,
+        playbackRate: Number(args.boundary.playbackRate) || 1,
+        sourceStartSec: Number(args.boundary.sourceStartSec) || 0,
+        sourceEndSec: Number(args.boundary.sourceEndSec) || 0,
+        // MIDI lane 没有音频源：周期 D 走"内容长度 / 音符末端"这条取值链。
+        sourcePath: null,
+        midiTakeNoteData: midiNotes,
+        midiTakeLengthSec: args.boundary.midiTakeLengthSec ?? null,
+        loopPeriodSec: args.boundary.loopPeriodSec ?? null,
+        durationFrames: clip.durationFrames,
+        sourceSampleRate: clip.sourceSampleRate,
+        durationSec: clip.durationSec,
+        fromLocalSec,
+    });
+    return specs.length > 0
+        ? specs.map((spec) => secToSpanPx(args.axis, spec.localSec))
+        : undefined;
 }
 
 /**
@@ -807,6 +893,13 @@ function buildMidiNotePreviewPx(args: {
     axis: TimelineAxis;
     clip: SparseRenderClip;
     bodyHeightPx: number;
+    /**
+     * 共享音高轴（同一 Clip 的多条 MIDI lane 必须用同一根）。
+     *
+     * 缺省 = 这条 clip 自己的音域。展开全部 Take 时**必须**传：否则两条音域不同
+     * 的 lane 各用一把尺子，同一个音高落在不同 y。
+     */
+    pitchAxis?: PitchAxisSpec | null;
 }): MidiNotePreview | undefined {
     const clip = args.clip;
     if (resolveMidiPreviewIdentity(clip).kind !== "midiNotes") return undefined;
@@ -826,6 +919,7 @@ function buildMidiNotePreviewPx(args: {
         clipLeftPx: secToViewportPx(args.axis, Number(clip.startSec) || 0),
         viewportWidthPx: args.axis.viewportWidthPx,
         surface: "timeline",
+        ...(args.pitchAxis != null ? { pitchAxis: args.pitchAxis } : {}),
     });
     if (preview.mode === "blocks" && preview.blocks.length === 0) return undefined;
     return preview;
@@ -1004,6 +1098,12 @@ function detailKeyFor(
          * 存在**（不是画错，是没有）；回绕标记则整体消失（标记上限按旧起点算完了）。
          */
         Math.round(axis.scrollLeftPx),
+        /*
+         * 【视口宽度必须进键】MIDI 预览的横向分辨率由**视口**决定（一列 = 一个
+         * 物理像素，见 `projection/previewWindow`）。漏掉它时，把面板拖宽之后
+         * 预览仍按旧列数铺，音符块的位置与宽度都停在上一个尺寸上。
+         */
+        Math.round(axis.viewportWidthPx * 100),
         Math.round(rowHeight * 100),
         showAllTakes ? 1 : 0,
         Math.round(widthPx * 100),
@@ -1034,6 +1134,16 @@ function resolveClipDetails(args: {
     }
     const identity = args.identity;
     /*
+     * **共享音高轴**：同一 Clip 的所有 MIDI lane 用同一根。
+     *
+     * 【为什么未展开时也用它】Clip 里有 ≥2 条 MIDI Take 时，展开与未展开会换轴
+     * —— 那条 active Take 的音符会整体上下跳一次。展开前后用同一根轴，"显示
+     * 所有 Take"就只是**多看见几条**，而不是"整个片段跳了一下"。
+     */
+    const lanePitchAxis = resolveTakeLanePitchAxis({
+        clip: clip as unknown as ClipInfo,
+    });
+    /*
      * 展开全部 Take 时，body 的 MIDI 内容按 lane 画；否则仍画整块 body。
      * 两条路径互斥：同一份音符既铺满 body 又铺一条 lane，会叠出重影。
      */
@@ -1042,6 +1152,7 @@ function resolveClipDetails(args: {
               axis: args.axis,
               clip,
               bodyHeightPx: args.bodyHeightPx,
+              pitchAxis: lanePitchAxis,
           })
         : undefined;
     const expanded = midiTakePreviewLanes !== undefined;
@@ -1057,6 +1168,7 @@ function resolveClipDetails(args: {
                   axis: args.axis,
                   clip,
                   bodyHeightPx: args.bodyHeightPx,
+                  pitchAxis: lanePitchAxis,
               }),
         // 描边色只在真有折线时才产出（与「缺省即不画」的约定一致，
         // 不为音频 clip 白写一个字段）。
@@ -1071,12 +1183,20 @@ function resolveClipDetails(args: {
                   axis: args.axis,
                   clip,
                   bodyHeightPx: args.bodyHeightPx,
+                  pitchAxis: lanePitchAxis,
               }),
         midiTakePreviewLanes,
-        midiLoopMarkerOffsetsPx: buildMidiLoopMarkerOffsetsPx({
-            axis: args.axis,
-            clip,
-        }),
+        /*
+         * **展开时不画 body 级标记**：每条 lane 已经有自己的 `loopMarkersPx`。
+         * body 级标记横跨全部 lane —— 三角会出现在错误的垂直位置，并与 lane 级
+         * 标记叠成两排。
+         */
+        midiLoopMarkerOffsetsPx: expanded
+            ? undefined
+            : buildMidiLoopMarkerOffsetsPx({
+                  axis: args.axis,
+                  clip,
+              }),
     };
     clipDetailMemo.set(clip.id, { clipRef: clip, key: args.detailKey, details });
     return details;

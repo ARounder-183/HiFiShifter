@@ -131,14 +131,18 @@ test("timeline/takeLanes.test.ts scripted checks", async () => {
         ),
         "three-take clip",
     );
+    /*
+     * **等高**（I406）：50px / 3 条 = 16px 一条，余下的 2px 留在 body 底部。
+     * 旧实现把最后一条拉高到 18px —— 那会让同一音高在不同 lane 落在不同 y。
+     */
     assertEqual(
         remainder.map((entry) => [entry.laneTopPx, entry.laneHeightPx]),
         [
             [0, 16],
             [16, 16],
-            [32, 18],
+            [32, 16],
         ],
-        "the last lane absorbs the body height remainder",
+        "all lanes are the same height; the remainder stays at the bottom",
     );
 
     const slipped = requireExpanded(

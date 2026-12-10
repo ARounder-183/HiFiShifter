@@ -55,24 +55,42 @@ function finitePositive(value: unknown, fallback: number): number {
  * - 容器事实（id / trackId / startSec / lengthSec）来自 Clip —— Take 不拥有它们；
  * - 消费事实（源窗口 / 速率 / 方向 / Loop / 内容长度）来自 Take；
  * - `take == null` 时退回 Clip 的扁平投影（旧载荷 / 纯音频片段）。
+ *
+ * # 只有 **源窗口 / 内容长度** 在 active Take 上读扁平字段
+ *
+ * 扁平字段就是 active Take 的投影（`applyActiveTakeToFlat` 物化、
+ * `updateActiveTakeFromFlat` 回收）。**Slip / trim 的实时预览**写在扁平字段上，
+ * 而 Take 条目要等 reducer 同步后才跟上；若这里也读 Take 条目，拖动中的波形会
+ * **慢一帧**（"松手之后才跳到位"）。
+ *
+ * 速率不在此列：它是 `clipPlaybackRate × take.playbackRate` 两个独立量的合成，
+ * 而扁平 `playbackRate` 只是 active Take 那一个组合结果。读扁平会让"Clip 拉伸"
+ * 在 active lane 上生效、在 inactive lane 上失效 —— 也就是这一轮要修的 F1。
+ * 方向 / Loop 同理：它们逐 Take 独立，扁平值只代表 active。
  */
 export function projectClipForTake(clip: ClipInfo, take: ClipTakeInfo | null): MidiClipBoundary {
     const clipRate = finitePositive(clip.clipPlaybackRate, 1);
     const takeRate = finitePositive(take?.playbackRate, 1);
+    /** 源窗口是否取 Clip 的乐观投影（active Take / 无 Take 条目）。 */
+    const optimisticWindow = take == null || take.id === clip.activeTakeId;
     return {
         id: clip.id,
         trackId: clip.trackId,
         startSec: clip.startSec,
         lengthSec: clip.lengthSec,
-        sourceStartSec: take ? Number(take.sourceStartSec) || 0 : Number(clip.sourceStartSec) || 0,
-        sourceEndSec: take ? Number(take.sourceEndSec) || 0 : Number(clip.sourceEndSec) || 0,
+        sourceStartSec: optimisticWindow
+            ? Number(clip.sourceStartSec) || 0
+            : Number(take!.sourceStartSec) || 0,
+        sourceEndSec: optimisticWindow
+            ? Number(clip.sourceEndSec) || 0
+            : Number(take!.sourceEndSec) || 0,
         playbackRate: take ? clipRate * takeRate : finitePositive(clip.playbackRate, 1),
         reversed: take ? Boolean(take.reversed) : Boolean(clip.reversed),
         loopEnabled: take ? Boolean(take.loopEnabled) : Boolean(clip.loopEnabled),
         loopPeriodSec: clip.loopPeriodSec ?? null,
-        midiTakeLengthSec: take
-            ? (take.midiTakeLengthSec ?? null)
-            : (clip.midiTakeLengthSec ?? null),
+        midiTakeLengthSec: optimisticWindow
+            ? (clip.midiTakeLengthSec ?? null)
+            : (take!.midiTakeLengthSec ?? null),
     };
 }
 
