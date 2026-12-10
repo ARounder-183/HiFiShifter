@@ -392,7 +392,6 @@ From left to right:
 
 | Control             | Contents                                                                          |
 | ------------------- | --------------------------------------------------------------------------------- |
-| `MIDI Editor`       | panel name (yields first: the dock tab already says it)                            |
 | `Go to clip start`  | locate button (disabled for drafts)                                               |
 | `Source`            | clip and take pickers; the icon form takes over on narrow panels, name in tooltip  |
 | `Grid`              | grid-value dropdown (the division the grid is drawn at)                            |
@@ -402,8 +401,8 @@ From left to right:
 | `Loop`              | loop switch of the clip itself (disabled when the clip is not longer than its content) |
 | `Controller lane`   | icon button: left click toggles, right click picks / adds / removes lanes          |
 | `Pitch Source`      | role button: left click enables, right click picks flattening and channels         |
-| `Audition`          | audition toggle (right click = the Audition section of the settings dialog)        |
-| `Audition channels` | entry to the 16 × 3 channel matrix (right click opens it; left = all to last set)  |
+| `Monitoring`          | audition toggle (right click = the Audition section of the settings dialog)        |
+| `Monitor channels` | entry to the 16 × 3 channel matrix (right click opens it; left = all to last set)  |
 | `MIDI settings`     | settings dialog (right click = open settings / restore defaults)                   |
 | `More MIDI actions` | `⋯`: menu forms of the controls that yielded on narrow panels                      |
 
