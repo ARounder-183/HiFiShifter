@@ -54,6 +54,11 @@ export function MidiTakeLengthField({
                 min={MIDI_TAKE_LENGTH.min}
                 max={MIDI_TAKE_LENGTH.max}
                 width={88}
+                /*
+                 * 工具条是 32px 行、控件 24px：不显式给 compact 时字段按默认
+                 * 密度渲染成 32px —— 行里唯一的"高个子"，上下都会顶到分隔线。
+                 */
+                density="compact"
                 suffix={t("midi_take_length_unit_suffix")}
                 ariaLabel={t("midi_take_length")}
                 disabled={!writable}

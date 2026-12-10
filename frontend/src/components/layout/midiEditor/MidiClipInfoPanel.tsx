@@ -168,7 +168,7 @@ export function MidiClipInfoPanel({
     ];
 
     return (
-        <div className="flex flex-col gap-2 text-qt-micro" data-hs-midi-clip-info>
+        <div className="flex flex-col gap-2 hs-type-caption" data-hs-midi-clip-info>
             {/*
              * 两个长度的**区别**写在表下：并排放只能让差值可见，说清"它们各自是什么"
              * 还需要一句话（见 `midi_info_length_hint`）。

@@ -246,15 +246,20 @@ test("传输只留定位：没有播放 / 停止", async () => {
     expect(host.textContent ?? "").not.toContain("Stop");
 });
 
-test("面板名是第一级让位的槽位", async () => {
+test("工具条里没有面板名：窗口身份由 dock 标签回答", async () => {
     await mount(makeModel());
-    expect(host.textContent ?? "").toContain(enUS.panel_midi_editor);
-    const title = Array.from(host.querySelectorAll<HTMLElement>("span")).find(
-        (node) => (node.textContent ?? "").trim() === enUS.panel_midi_editor,
-    );
-    expect(title, "工具条里没有面板名").not.toBeUndefined();
-    const slot = title!.closest<HTMLElement>("[data-hide-at]");
-    expect(slot?.dataset.hideAt).toBe("1");
+    /*
+     * 面板名是"我现在在哪个编辑器里"的重复提示：dock 标签已经回答了同一个问题，
+     * 而它又是横向不足时第一个让位的槽位 —— 一个永远先消失的标题不值得存在。
+     */
+    expect(host.textContent ?? "").not.toContain(enUS.panel_midi_editor);
+});
+
+test("内容长度有独立档位：比默认长度更晚让位", async () => {
+    await mount(makeModel());
+    const slot = byControl("midiTakeLength")?.closest<HTMLElement>("[data-hide-at]");
+    expect(slot?.dataset.hideAt).toBe(String(MIDI_TOOLBAR_TIERS.takeLength));
+    expect(MIDI_TOOLBAR_TIERS.takeLength).toBeGreaterThan(MIDI_TOOLBAR_TIERS.noteLength);
 });
 
 test("默认长度与网格不在同一档：它紧随网格让位", async () => {

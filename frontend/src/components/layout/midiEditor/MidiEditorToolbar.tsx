@@ -253,12 +253,6 @@ export function MidiEditorToolbar({
     /*
      * 「⋯」的内容 = 被收走的六个控件各自的**菜单形态**（不是它们的第二份命令清单）。
      *
-     * 【为什么依赖数组只列真正读到的字段】旧实现把整个 `model` 放进依赖，
-     * 于是选中一个音符就会重建 16 个通道项 + 10 条菜单项。
-     */
-    /*
-     * 「⋯」的内容 = 被收走的六个控件各自的**菜单形态**（不是它们的第二份命令清单）。
-     *
      * 【为什么它是一个纯函数】判据（I128）是"里面每一项都必须是某个让位的控件形态，
      * 命令不进这里"。把它留在 `useMemo` 里，这条判据就只能靠读源码判断；抽出去之后
      * 测试可以拿白名单逐项比对（见 `midiOverflowMenu.test.ts`）。
@@ -344,7 +338,6 @@ export function MidiEditorToolbar({
         <Flex
             ref={rowRef}
             align="center"
-            justify="between"
             className={EDITOR_TOOLBAR_CLASS}
             data-toolbar-tier={tier}
             data-hs-midi-toolbar-controls={MIDI_TOOLBAR_CONTROLS.length}
@@ -356,10 +349,7 @@ export function MidiEditorToolbar({
         >
             <Flex align="center" gap={EDITOR_TOOLBAR_GAP} style={{ flex: "1 1 auto", minWidth: 0 }}>
                 {/*
-                 * 面板名：与参数编辑器**同一个槽位**（`hideAt={1}`）。
-                 *
-                 * 【为什么它在这里】面板身份已经由 dock 标签表达，这一枚是"我现在在
-                 * 哪个编辑器里"的冗余提示 —— 横向不足时它第一个让位。
+                 * 【没有面板名控件】窗口身份由 dock 标签回答，这一枚是纯粹的重复。
                  *
                  * 【为什么不再有播放 / 停止】传输是**全局的**：全局工具条已经有完整
                  * 的播放 / 停止 / 定位，而参数编辑器工具条一枚传输键都没有。同一个
@@ -367,12 +357,6 @@ export function MidiEditorToolbar({
                  * 只留「定位片段头」：它是**这个面板自己的**动作（滚到 take 的窗口起点），
                  * 全局工具条上没有对应项。
                  */}
-                <ToolbarSlot hideAt={1} tier={tier}>
-                    <span className="hs-type-label shrink-0 font-semibold">
-                        {t("panel_midi_editor")}
-                    </span>
-                </ToolbarSlot>
-
                 <Flex align="center" gap={EDITOR_TOOLBAR_GAP} style={{ flex: "0 0 auto" }}>
                     <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.transportLocate} tier={tier}>
                         <TransportIconButton
@@ -494,11 +478,13 @@ export function MidiEditorToolbar({
                 </ToolbarSlot>
 
                 {/*
-                 * 内容长度（take 的内容总长 / 循环周期）：与默认长度同档让位 ——
-                 * 两者都是"时间值"字段，一起走一起留，用户不会看到半排时值字段。
-                 * 窄面板下仍可从「⋯」里的内容长度子菜单进入。
+                 * 内容长度（take 的内容总长 / 循环周期）：**独立一档**。
+                 *
+                 * 【为什么不与默认长度同档】它是"这条 take 多长"的片段属性，而默认
+                 * 长度是"新画的音符多长"的编辑偏好 —— 前者比后者重要得多。同档
+                 * 让位会让窄面板下先丢掉的是那个更重要的数。
                  */}
-                <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.noteLength} tier={tier}>
+                <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.takeLength} tier={tier}>
                     <MidiTakeLengthField
                         toolbar={toolbar}
                         /* 草稿也能写：它改的是本地草稿长度，物化时成为新片段的长度。 */
@@ -644,12 +630,15 @@ export function MidiEditorToolbar({
                             icon={<GearIcon />}
                             tooltip={t("midi_settings")}
                             /*
-                             * 【emphasis 不是装饰】这一排里 `neutral` 与禁用态同属
-                             * 灰档：实测设置按钮是工具条里**唯一**一个 neutral，于是
-                             * 用户读到的不是"另一种按钮"，而是"这枚不能用"。
-                             * 颜色只表达状态（active/disabled），不表达类别。
+                             * 【齿轮是 neutral，不是开关】这一排的 accent 只表达
+                             * "这个开关是开着的"（吸附 / 循环 / 行栈 / 音高来源 / 监听）。
+                             * 设置按钮不表达任何状态 —— 给它 accent，用户读到的就是
+                             * "设置已经启用"，而它永远只是"打开设置"。
+                             *
+                             * 全应用的齿轮（文件浏览器 / 笔记本 / 时间轴）都是
+                             * neutral；这里跟随它们，而不是自创一种"更醒目"。
                              */
-                            emphasis="accent"
+                            emphasis="neutral"
                             menuCaret
                             tabIndex={-1}
                             data-toolbar-control="midiSettings"

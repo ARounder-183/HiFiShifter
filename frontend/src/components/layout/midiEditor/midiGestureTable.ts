@@ -148,7 +148,6 @@ export interface MidiGestureContext {
     /** 片段边界（**源域**秒，见 I15）：移动 / 拉伸 / 绘制的硬边界。 */
     /** 新音符默认长度的时值网格（按落点所在段换算）。 */
     readonly noteLengthGrid: MidiMusicalGrid;
-    readonly minLengthSec: number;
     readonly midiSettings: MidiEditorSettings;
     /** take 的内容长度（源域秒）：内容长度末端吸附的唯一来源。 */
     readonly takeLengthSec: number;

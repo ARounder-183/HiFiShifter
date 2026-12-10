@@ -141,7 +141,6 @@ function useMidiEditorFlatFields(parts: MidiEditorFlatParts) {
         canvasLengthSec,
         takeLengthSec,
         grid,
-        gridSec,
         gridSize,
         stepSecFor,
         musicalGrid,
@@ -336,7 +335,6 @@ function useMidiEditorFlatFields(parts: MidiEditorFlatParts) {
             viewportApi.centerOnPitch(note.note);
         },
         consumption: itemTarget.consumption,
-        gridSec,
         gridSize,
         stepSecFor,
         grid,

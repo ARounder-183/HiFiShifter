@@ -84,7 +84,7 @@ export function MidiEventListPanel({
     return (
         <section data-hs-midi-event-list className="flex min-h-0 flex-1 flex-col">
             {/* 表头：五列的宽度与下面每一行**逐列对齐**（同一组宽度类）。 */}
-            <div className="flex shrink-0 items-center gap-1 border-y border-qt-border bg-qt-window px-2 py-1 text-qt-micro text-qt-text-muted">
+            <div className="flex shrink-0 items-center gap-1 border-y border-qt-border bg-qt-window px-2 py-1 hs-type-caption text-qt-text-muted">
                 <span className="min-w-0 flex-1 truncate">{t("midi_inspector_start")}</span>
                 <span className="w-12 shrink-0 text-right">{t("midi_readout_length")}</span>
                 <span className="w-8 shrink-0">{t("midi_inspector_note")}</span>
@@ -97,7 +97,7 @@ export function MidiEventListPanel({
                 data-hs-midi-event-scroller
             >
                 {rows.length === 0 ? (
-                    <div className="px-2 py-2 text-qt-micro text-qt-text-muted">
+                    <div className="px-2 py-2 hs-type-caption text-qt-text-muted">
                         {t("midi_event_list_empty")}
                     </div>
                 ) : (
@@ -108,7 +108,7 @@ export function MidiEventListPanel({
                                 key={index}
                                 type="button"
                                 data-hs-midi-event-row={index}
-                                className="flex w-full items-center gap-1 px-2 text-left text-qt-micro tabular-nums hover:bg-qt-hover"
+                                className="flex w-full items-center gap-1 px-2 text-left hs-type-caption tabular-nums hover:bg-qt-hover"
                                 style={{ height: MIDI_EVENT_ROW_PX }}
                                 onClick={() => onSelect(index)}
                             >
@@ -129,7 +129,7 @@ export function MidiEventListPanel({
                     </>
                 )}
             </div>
-            <div className="shrink-0 px-2 py-1 text-qt-micro text-qt-text-muted">
+            <div className="shrink-0 px-2 py-1 hs-type-caption text-qt-text-muted">
                 {t("midi_event_list_hint")}
             </div>
         </section>

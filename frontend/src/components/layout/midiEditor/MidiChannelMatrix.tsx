@@ -134,7 +134,7 @@ function ChannelRow({
 }) {
     return (
         <>
-            <span className="flex items-center gap-1 text-qt-micro tabular-nums">
+            <span className="flex items-center gap-1 hs-type-caption tabular-nums">
                 {/* 色块 = 通道身份的唯一图例。矩阵是用户"查表"的地方。 */}
                 <span
                     aria-hidden

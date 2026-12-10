@@ -106,12 +106,22 @@ export async function stretchSelection(
     const { baseNotes, grid, selectedIndices } = ctx;
     const indices = selectedIndices();
     if (indices.length === 0) return;
+    const base = baseNotes();
+    /*
+     * 【最小长度按**选区起点**取，不是按 0 秒取】网格步长在 Tempo Map 下是位置的
+     * 函数：4 秒处的一次变速之后，1/16 已经不是同一个秒数。用 0 秒处的步长去夹
+     * 后段的音符，会把它们压到一段不该有的短长度上。
+     */
+    const anchorSec = indices.reduce(
+        (min, index) => Math.min(min, base[index]?.startSec ?? Number.POSITIVE_INFINITY),
+        Number.POSITIVE_INFINITY,
+    );
     const next = stretchNotes({
-        notes: baseNotes(),
+        notes: base,
         indices,
         factor: percent / 100,
         anchor,
-        gridSec: grid.minStepSecAt(0),
+        gridSec: grid.minStepSecAt(Number.isFinite(anchorSec) ? anchorSec : 0),
     });
     if (!next) return;
     await commitNotes(ctx, next, indices, "transform");

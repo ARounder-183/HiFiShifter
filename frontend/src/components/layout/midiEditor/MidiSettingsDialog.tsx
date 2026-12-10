@@ -50,6 +50,7 @@ import {
     noteColorModeLabelKey,
 } from "../../../features/midiEditor/noteColor";
 import { midiChannelOptions } from "../../../features/midiEditor/channels";
+import { DEFAULT_MIDI_AUDITION_SETTINGS } from "../../../features/midiEditor/audition";
 import { clampNoteVelocity } from "../../../features/midiEditor/clamps";
 import { formatKeybinding, isNoneBinding } from "../../../features/keybindings/keybindingsSlice";
 import type { Keybinding } from "../../../features/keybindings/types";
@@ -505,7 +506,9 @@ export function MidiSettingsDialog({
                             <div className="grid grid-cols-2 gap-3">
                                 <AppField label={t("midi_preview_gain")}>
                                     <AppNumberField
-                                        value={preview?.gainDb ?? -12}
+                                        value={
+                                            preview?.gainDb ?? DEFAULT_MIDI_AUDITION_SETTINGS.gainDb
+                                        }
                                         unit="gainDb"
                                         disabled={!preview}
                                         onCommit={(value) => patchPreview({ gainDb: value })}
@@ -513,7 +516,10 @@ export function MidiSettingsDialog({
                                 </AppField>
                                 <AppField label={t("midi_preview_polyphony")}>
                                     <AppNumberField
-                                        value={preview?.polyphony ?? 32}
+                                        value={
+                                            preview?.polyphony ??
+                                            DEFAULT_MIDI_AUDITION_SETTINGS.polyphony
+                                        }
                                         unit="integer"
                                         disabled={!preview}
                                         onCommit={(value) =>
@@ -529,7 +535,7 @@ export function MidiSettingsDialog({
                             </div>
                             <AppField label={t("midi_preview_timbre")}>
                                 <AppSelect
-                                    value={preview?.timbre ?? "soft_sine"}
+                                    value={preview?.timbre ?? DEFAULT_MIDI_AUDITION_SETTINGS.timbre}
                                     disabled={!preview}
                                     onValueChange={(value) =>
                                         patchPreview({

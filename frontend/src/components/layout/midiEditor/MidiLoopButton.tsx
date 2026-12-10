@@ -40,12 +40,18 @@ export function MidiLoopButton({
     readonly t: (key: MessageKey) => string;
 }) {
     return (
-        <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.snap} tier={tier}>
+        <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.loop} tier={tier}>
             <AppIconButton
                 className="shrink-0"
                 icon={<LoopIcon />}
                 tooltip={loopAvailable ? t("midi_loop") : t("midi_loop_unavailable")}
                 active={loopEnabled}
+                /*
+                 * 【accent】工具条上另外两个开关（吸附 / 音高来源）激活时都是
+                 * accent 蓝；只有循环此前是"实心灰"—— 同一个"开着"的状态在
+                 * 一排按钮里长得不一样，用户会以为它只是被按下过。
+                 */
+                emphasis="accent"
                 disabled={!loopAvailable}
                 tabIndex={-1}
                 data-toolbar-control="midiLoop"

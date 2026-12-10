@@ -3731,10 +3731,19 @@ describe("门禁：面板模型的每一份都读得完", () => {
         expect(files.length).toBeGreaterThan(150);
         const offenders = files.filter((code) => /text-qt-xs text-qt-text-muted/.test(code));
         expect(offenders.length, "又手拼了字号 + 颜色").toBeLessThanOrEqual(0);
-        // 命令带的两处标题 / 等宽必须走共享角色（它是命令索引的替代品）。
+        /*
+         * 命令带的分组标题 / 等宽必须走共享角色（它是命令索引的替代品）。
+         *
+         * 【为什么标题是 hs-menu__label 而不是 hs-type-section】它是一张**菜单形态**
+         * 的浮层，分组标题就该与菜单里的分组标题同一个规格（11px / 600 / 弱化）。
+         * hs-type-section 是面板分节标题（12px / 600），比菜单标题大一档 ——
+         * 浮层里用面板标题会让"这一组"看起来比"这一项"重。
+         */
         const palette = midiSource("MidiCommandPalette.tsx");
-        expect(palette).toContain("hs-type-section");
+        expect(palette).toContain("hs-menu__label");
         expect(palette).toContain("hs-type-mono");
+        // 行标签与"禁用 / 位置"列也必须走角色类，不得回到 hs-type-xs（不存在）。
+        expect(palette).not.toContain("hs-type-xs");
     });
 
     it("G-CONTROL-TIER：文字按钮与图标按钮同一档", () => {
@@ -4132,8 +4141,11 @@ describe("★ 门禁：位置真实性 / 播放窗口 / 表面收敛（I300–I3
         // 定位留下（它是这个面板自己的动作），并且草稿态禁用。
         expect(toolbar).toContain("midi_transport_locate");
         expect(toolbar).toContain("disabled={shell.clip == null}");
-        // 面板名与参数编辑器同一个槽位（第 1 级让位）。
-        expect(toolbar).toContain("panel_midi_editor");
+        /*
+         * 【没有面板名控件】窗口身份由 dock 标签回答；工具条里再写一次是纯重复，
+         * 而且它是横向不足时第一个让位的东西 —— 一个永远先消失的标题不值得存在。
+         */
+        expect(toolbar, "工具条又出现了面板名控件").not.toContain("panel_midi_editor");
     });
 
     it("G-ONE-AUDITION-SURFACE：试听只有一个表面（I307）", () => {

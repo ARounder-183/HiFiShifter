@@ -150,7 +150,7 @@ export function MidiEditorArea({
     /** 圈号徽标（"第 3 / 4 圈"）：与播放头线同帧、同判据（见 `MidiPlayheadDriver`）。 */
     const playheadLapRef = React.useRef<HTMLSpanElement | null>(null);
     const playheadOverlayRef = React.useRef<MidiPlayheadCanvasHandle | null>(null);
-    /** 控制器行里的播放头竖线（与卷帘同一条，见 MidiEditorLane）。 */
+    /** 控制器行里的播放头竖线（与卷帘同一条，见 MidiLaneStack）。 */
     const lanePlayheadRef = React.useRef<HTMLDivElement | null>(null);
     const visualPlayheadSecRef = React.useRef(0);
     /*

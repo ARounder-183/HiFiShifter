@@ -17,17 +17,18 @@
  *
  * | 级 | 收走 | 为什么它先走 |
  * |---|---|---|
- * | 1 | 面板名 | 身份已由 dock 标签表达，这一枚是冗余提示 |
  * | 3 | 源的**名字形态** | 源换成图标形态仍然常挂 |
  * | 4 | 定位键 | 定位键在「⋯」与片段右键里都有 |
  * | 5 | 网格字段 | 吸附菜单里有同一份划分 |
  * | 6 | 默认长度字段 | 设置对话框与「⋯」里有 |
- * | 7 | 吸附 | 「⋯」里有开关与划分 |
- * | 8 | 行栈 | 「⋯」里有行菜单 |
- * | 9 | 音高来源 | 按钮右键 / 「⋯」/ 空白右键的「音高来源」盒子三处可达 |
- * | 10 | 试听 | 「⋯」里有 |
- * | 11 | 通道 | 「⋯」里有矩阵 |
- * | 12 | 设置 | 最后一个 |
+ * | 7 | 内容长度字段 | 标尺手柄 + 「⋯」的三个落点仍然可达 |
+ * | 8 | 吸附 | 「⋯」里有开关与划分 |
+ * | 9 | 循环 | 「⋯」与片段右键里都有 |
+ * | 10 | 行栈 | 「⋯」里有行菜单 |
+ * | 11 | 音高来源 | 按钮右键 / 「⋯」/ 空白右键的「音高来源」盒子三处可达 |
+ * | 12 | 试听 | 「⋯」里有 |
+ * | 13 | 通道 | 「⋯」里有矩阵 |
+ * | 14 | 设置 | 最后一个 |
  *
  * # 为什么「⋯」从第 3 级起就在
  *
@@ -38,8 +39,6 @@
 import type { MessageKey } from "../../../i18n/messages";
 
 export const MIDI_TOOLBAR_TIERS = {
-    /** 面板名（第 1 级就让位：它是最纯粹的冗余提示）。 */
-    panelTitle: 1,
     /** 源的名字形态（图标形态常挂）。 */
     sourceName: 3,
     /**
@@ -54,8 +53,12 @@ export const MIDI_TOOLBAR_TIERS = {
     grid: 5,
     /** 默认长度：与网格同属时值设置，紧随其后让位。 */
     noteLength: 6,
-    snap: 7,
-    laneStack: 8,
+    /** 内容长度：第三个时值字段；标尺手柄与「⋯」是它的第二个入口。 */
+    takeLength: 7,
+    snap: 8,
+    /** 循环是片段属性，与吸附同级；「⋯」与片段右键都有。 */
+    loop: 9,
+    laneStack: 10,
     /**
      * 音高来源（D-09）。
      *
@@ -63,13 +66,13 @@ export const MIDI_TOOLBAR_TIERS = {
      * "现在挑哪条线"是编辑时一直在看的事；试听与通道过滤是偶尔调一次的开关。
      * 让位顺序因此按"多久看一次"排，而不是按控件类型排。
      */
-    pitchSource: 9,
-    preview: 10,
-    channel: 11,
-    settings: 12,
+    pitchSource: 11,
+    preview: 12,
+    channel: 13,
+    settings: 14,
     /** 「⋯」出现层级（见模块头最后一段）。 */
     overflowShowAt: 3,
-    max: 12,
+    max: 14,
 } as const;
 
 /** 让位档位的合法范围（供门禁断言）。 */
@@ -78,7 +81,7 @@ export const MIDI_TOOLBAR_MAX_TIER = MIDI_TOOLBAR_TIERS.max;
 /**
  * 工具条上的**控件清单**（显示顺序）。
  *
- * 【为什么它必须存在】用户手册的「面板长什么样」一节要逐行列出这 14 个控件。
+ * 【为什么它必须存在】用户手册的「面板长什么样」一节要逐行列出这 13 个控件。
  * 手写那份清单的代价是它会在下一次加控件时静默落后 —— 而"手册少一个按钮"
  * 这类缺陷没人会报，用户只会以为那个功能不存在（I312）。
  *
@@ -93,7 +96,6 @@ export interface MidiToolbarControl {
 }
 
 export const MIDI_TOOLBAR_CONTROLS: readonly MidiToolbarControl[] = [
-    { key: "panelTitle", labelKey: "panel_midi_editor" },
     { key: "transportLocate", labelKey: "midi_transport_locate" },
     { key: "source", labelKey: "midi_editor_source" },
     { key: "grid", labelKey: "midi_toolbar_grid" },

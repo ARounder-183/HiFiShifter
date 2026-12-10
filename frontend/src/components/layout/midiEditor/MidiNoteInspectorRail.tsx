@@ -43,7 +43,7 @@ import React from "react";
 
 import { AppIconButton } from "../../../ui";
 import { AppField, AppForm, AppSwitchRow } from "../../../ui/Field";
-import { AppNumberField, AppSelect } from "../../../ui";
+import { AppNumberField, AppSegmentedControl, AppSelect } from "../../../ui";
 import { Cross2Icon } from "@radix-ui/react-icons";
 import type { MidiNote } from "../../../features/midiEditor/types";
 import { midiChannelOptions } from "../../../features/midiEditor/channels";
@@ -216,38 +216,34 @@ export function MidiNoteInspectorRail({ roll }: { roll: MidiRollModel }) {
                 className="flex shrink-0 items-stretch gap-1 border-b border-qt-border px-2"
                 style={{ height: MIDI_INSPECTOR_TAB_STRIP_PX }}
             >
-                <div
-                    role="tablist"
-                    aria-label={t("midi_inspector_tabs")}
-                    className="flex items-stretch gap-0.5"
-                >
-                    {MIDI_INSPECTOR_TABS.map((tab: MidiInspectorTab) => {
-                        const active = tab === currentTab;
-                        return (
-                            <button
-                                key={tab}
-                                type="button"
-                                role="tab"
-                                aria-selected={active}
-                                data-hs-midi-inspector-tab={tab}
-                                data-active={active ? "true" : undefined}
-                                className={
-                                    "hs-type-caption h-full cursor-pointer border-b-2 px-1.5 " +
-                                    (active
-                                        ? "border-qt-accent text-qt-text"
-                                        : "border-transparent text-qt-text-muted hover:text-qt-text")
-                                }
-                                onClick={() => setInspectorTab(tab)}
-                            >
+                {/*
+                 * 页签用**共享分段控件**，不再手写第三套选中语言（下划线 + 文字色）。
+                 *
+                 * 【为什么是 sm 而不是 md】页签条本身只有 24px（与行带头部同档），
+                 * md 的 py-1.5 是 28px，会顶出条外。
+                 *
+                 * 【为什么不再挂 data-active】全局 [data-active]:focus 会给它套一圈
+                 * 焦点环 —— 于是"当前页签"与"键盘焦点"在同一颗按钮上叠成两个框。
+                 * 分段控件自己表达选中态。
+                 */}
+                <AppSegmentedControl<MidiInspectorTab>
+                    value={currentTab}
+                    size="sm"
+                    ariaLabel={t("midi_inspector_tabs")}
+                    onChange={(next) => setInspectorTab(next)}
+                    options={MIDI_INSPECTOR_TABS.map((tab) => ({
+                        value: tab,
+                        label: (
+                            <span data-hs-midi-inspector-tab={tab}>
                                 {t(
                                     tab === "note"
                                         ? "midi_inspector_tab_note"
                                         : "midi_inspector_tab_clip",
                                 )}
-                            </button>
-                        );
-                    })}
-                </div>
+                            </span>
+                        ),
+                    }))}
+                />
                 <div className="min-w-0 flex-1" />
                 <AppIconButton
                     icon={<Cross2Icon />}

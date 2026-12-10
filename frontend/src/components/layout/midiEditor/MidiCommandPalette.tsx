@@ -117,12 +117,21 @@ export function MidiCommandPalette(props: MidiCommandPaletteProps) {
             <MenuBackdrop />
             <div
                 ref={panelRef}
+                /*
+                 * 【没有 aria-modal】它不是模态：没有焦点陷阱、没有 inert 背景，
+                 * Tab 可以走到面板外面。声称 modal 会让读屏用户以为背景不可达，
+                 * 而那与事实相反 —— 它是"一个浮起来的列表"，与菜单同级。
+                 */
                 role="dialog"
-                aria-modal="true"
                 aria-label={t("midi_palette_title")}
                 data-hs-midi-command-palette
-                className="fixed left-1/2 flex w-[520px] max-w-[92vw] -translate-x-1/2 flex-col overflow-hidden rounded-[var(--qt-radius-md)] border border-qt-border bg-qt-panel shadow-lg"
-                style={{ top: "12vh", maxHeight: "min(60vh, 520px)", zIndex: "var(--qt-z-menu)" }}
+                className="fixed left-1/2 flex w-[520px] max-w-[92vw] -translate-x-1/2 flex-col overflow-hidden rounded-[var(--qt-radius-md)] border border-qt-border bg-qt-panel"
+                style={{
+                    top: "12vh",
+                    maxHeight: "min(60vh, 520px)",
+                    zIndex: "var(--qt-z-menu)",
+                    boxShadow: "var(--qt-menu-shadow)",
+                }}
                 onKeyDown={onKeyDown}
             >
                 <div
@@ -157,7 +166,8 @@ export function MidiCommandPalette(props: MidiCommandPaletteProps) {
                                 }
                             >
                                 {section.label ? (
-                                    <div className="hs-type-section px-2 pb-1 pt-2">
+                                    // 分组标题 = 菜单 label 规格（11px / 600 / 弱化）。
+                                    <div className="hs-menu__label px-2 pb-1 pt-2">
                                         {section.label}
                                     </div>
                                 ) : null}
@@ -181,11 +191,11 @@ export function MidiCommandPalette(props: MidiCommandPaletteProps) {
                                                     : "text-qt-text ") +
                                                 (selected && !row.disabled ? "bg-qt-hover " : "")
                                             }
-                                            style={{ height: 28 }}
+                                            style={{ height: "var(--qt-menu-item-h)" }}
                                             onPointerEnter={() => setActive(index)}
                                             onClick={() => runAt(index)}
                                         >
-                                            <span className="min-w-0 flex-1 truncate hs-type-xs">
+                                            <span className="min-w-0 flex-1 truncate hs-type-body">
                                                 {row.label}
                                             </span>
                                             {row.disabled ? (
@@ -197,7 +207,7 @@ export function MidiCommandPalette(props: MidiCommandPaletteProps) {
                                                     {row.whereLabel}
                                                 </span>
                                             )}
-                                            <span className="w-16 shrink-0 text-right hs-type-mono hs-type-caption tabular-nums">
+                                            <span className="w-16 shrink-0 text-right hs-type-mono tabular-nums">
                                                 {row.keys ?? ""}
                                             </span>
                                         </button>

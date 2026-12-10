@@ -43,7 +43,7 @@ import { resolveTakeLength } from "../../../features/midiEditor/takeLength";
 import { takeLengthFieldLabel } from "../../../features/midiEditor/takeLengthField";
 import { MIDI_DRAFT_ITEM_BARS } from "./midiItemTarget";
 import type { MidiPendingEditLike } from "./midiEditorTransaction";
-import { minNoteLengthSec } from "./midiEditorState";
+
 import { MIDI_COMMAND_ACTION_IDS } from "./midiMenuModel";
 import { buildTempoMapFromTake, takeBeatsPerBar } from "./midiTimeMapping";
 import { resolveScaleNotes, snapToScale, type ScaleLike } from "../../../utils/musicalScales";
@@ -132,7 +132,8 @@ export interface MidiEditorDerived {
     /** 音乐网格（显示 / 吸附 / 绘制 / 量化共用）。 */
     readonly musicalGrid: MidiMusicalGrid;
     /** @deprecated 只给尚未迁移的视觉消费者兜底：0 秒处的网格步长。 */
-    readonly gridSec: number;
+    /* 【没有 gridSec】"一格多少秒"由 `musicalGrid.stepSecAt(sec)` 回答 ——
+     * Tempo Map 下它是位置的函数。缓存成常量就是 F47：后段的最小长度按 0 秒算。 */
     /** 当前网格的音乐时值（人性化按它的百分比算，见 I32）。 */
     readonly gridSize: GridSize;
     /**
@@ -143,7 +144,8 @@ export interface MidiEditorDerived {
      * 分档，Tempo Map / BPM / 拍号变化时整表失效（那会让**所有**档的步长都变）。
      */
     readonly stepSecFor: (size: GridSize, atSec: number) => number;
-    readonly minLengthSec: number;
+    /* 【没有 minLengthSec】同上：它是"落点处一格 / 8"，不是常量。需要它的地方
+     * 直接调 `minNoteLengthSec(grid.minStepSecAt(sec))`。 */
     /**
      * 新音符默认长度的**音乐时值网格**（`midiSettings.noteLength`）。
      *
@@ -345,7 +347,7 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
             midiSettings.swingPercent,
         ],
     );
-    const gridSec = React.useMemo(() => musicalGrid.stepSecAt(0), [musicalGrid]);
+
     const stepSecFor = React.useMemo(() => {
         /*
          * 缓存与解析器**一起**建：缓存的生命周期就是这份解析器的生命周期，所以
@@ -368,7 +370,7 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
             return stepGrid.stepSecAt(atSec);
         };
     }, [editorBpm, editorBeatsPerBar, editorTempoMap]);
-    const minLengthSec = React.useMemo(() => minNoteLengthSec(gridSec), [gridSec]);
+
     /**
      * 新音符默认长度的时值网格（见 `noteLengthGrid` 的说明）。
      *
@@ -529,10 +531,10 @@ export function useMidiEditorDerived(args: MidiEditorDerivedArgs): MidiEditorDer
         snapEnabled,
         showGhosts,
         musicalGrid,
-        gridSec,
+
         gridSize: grid,
         stepSecFor,
-        minLengthSec,
+
         noteLengthGrid,
         projectScale,
         scaleSegments,

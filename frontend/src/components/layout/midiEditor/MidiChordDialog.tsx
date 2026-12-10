@@ -10,7 +10,7 @@
 import React from "react";
 
 import { AppDialog } from "../../../ui/Dialog";
-import { AppField, AppForm, AppFormSection } from "../../../ui/Field";
+import { AppField, AppForm } from "../../../ui/Field";
 import { AppSelect } from "../../../ui";
 import {
     CHORD_PRESETS,
@@ -54,10 +54,18 @@ export function MidiChordDialog({
             }}
             title={t("midi_chord_stamp")}
             size="sm"
+            /*
+             * 【顺序 = 语义】桌面端对话框是 `[取消] [确认]`，而 Enter 落在
+             * **最后一个 end 动作**（见 `Dialog.defaultActionId`）。此前插入排在
+             * 前面、取消排在后面 —— 于是 Enter 执行的是**取消**：用户按最自然的键，
+             * 得到的是"什么都没发生"。
+             */
             actions={[
+                { id: "cancel", label: t("cancel"), onClick: onClose },
                 {
                     id: "insert",
                     label: t("midi_chord_insert"),
+                    intent: "primary",
                     disabled: added.length === 0,
                     onClick: () => {
                         if (added.length === 0) return;
@@ -65,22 +73,23 @@ export function MidiChordDialog({
                         onClose();
                     },
                 },
-                { id: "cancel", label: t("cancel"), onClick: onClose },
             ]}
         >
+            {/*
+             * 只有一个控件：**不要再包一层 AppFormSection** —— 分节标题与字段
+             * 标签会写同一个词，界面上看起来像"预设 / 预设"。
+             */}
             <AppForm>
-                <AppFormSection title={t("midi_chord_preset")}>
-                    <AppField label={t("midi_chord_preset")}>
-                        <AppSelect
-                            value={preset}
-                            onValueChange={(value) => onPatch(value as ChordPresetId)}
-                            options={CHORD_PRESETS.map((entry) => ({
-                                value: entry.id,
-                                label: t(chordPresetLabelKey(entry.id)),
-                            }))}
-                        />
-                    </AppField>
-                </AppFormSection>
+                <AppField label={t("midi_chord_preset")}>
+                    <AppSelect
+                        value={preset}
+                        onValueChange={(value) => onPatch(value as ChordPresetId)}
+                        options={CHORD_PRESETS.map((entry) => ({
+                            value: entry.id,
+                            label: t(chordPresetLabelKey(entry.id)),
+                        }))}
+                    />
+                </AppField>
             </AppForm>
             <p className="mt-2 hs-type-caption" data-hs-midi-chord-summary>
                 {empty

@@ -323,8 +323,16 @@ describe("检查器的两个页签", () => {
             "note",
             "clip",
         ]);
-        // 默认在「音符」页。
-        expect(tabs[0]!.getAttribute("aria-selected")).toBe("true");
+        /*
+         * 页签是**共享分段控件**（role=radio + aria-checked），不是手写 tab。
+         * 选中态由控件自己表达 —— 页签上不再挂 data-active（那会触发全局
+         * [data-active]:focus 焦点环，与"当前页签"叠成两个框）。
+         */
+        const radios = Array.from(document.querySelectorAll<HTMLElement>('[role="radio"]'));
+        expect(radios).toHaveLength(2);
+        expect(radios[0]!.getAttribute("aria-checked")).toBe("true");
+        expect(radios[1]!.getAttribute("aria-checked")).toBe("false");
+        expect(document.querySelector("[data-hs-midi-inspector-tab][data-active]")).toBeNull();
         await act(async () => tabs[1]!.click());
         expect(model.setInspectorTab as unknown as ReturnType<typeof vi.fn>).toHaveBeenCalledWith(
             "clip",

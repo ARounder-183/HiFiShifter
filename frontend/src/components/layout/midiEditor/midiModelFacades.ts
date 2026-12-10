@@ -12,9 +12,9 @@
  * | 门面 | 谁读 | 装什么 |
  * |---|---|---|
  * | shell | 面板根节点 / 状态片 / 菜单 | 外壳状态、菜单、命令入口、对话框装配 |
- * | toolbar | `MidiEditorToolbar` / `MidiSelectionReadout` / `MidiSettingsMenu` | 工具条控件与右簇读数 |
+ * | toolbar | `MidiEditorToolbar` / `MidiSettingsMenu` | 工具条控件 |
  * | roll | `MidiEditorArea` / `MidiEditorNotesCanvas` / `MidiNoteInspectorRail` | 卷帘、命中、读数、检查器 |
- * | lanes | `MidiEditorLane`（行栈） | 力度柱与控制器点 |
+ * | lanes | `MidiLaneStack`（行栈） | 力度柱与控制器点 |
  * | dialogs | `MidiDialogHost` | 对话框联合 |
  * | readout | 读数气泡 | 共享读数原语 |
  *
@@ -111,7 +111,6 @@ export const MIDI_FACADE_FIELDS = {
         "toggleScaleHighlight",
         "primaryTimeUnit",
         "timeContext",
-        "gridSec",
         "gridSize",
         "stepSecFor",
         "musicalGrid",
@@ -211,7 +210,6 @@ export const MIDI_FACADE_FIELDS = {
         "isDark",
         "fontFamily",
         "grid",
-        "gridSec",
         "gridSize",
         "stepSecFor",
         "musicalGrid",

@@ -152,7 +152,8 @@ export function MidiLaneHeader({
                      * 禁用项表达 —— 它们说的是同一件事，而且不占宽度。头部虽然已经
                      * 横贯整宽，也没有理由为一条重复的信息付出一枚图标的位置。
                      */
-                    trailing={<ChevronDownIcon width={10} height={10} aria-hidden />}
+                    /* 12px 是图标档的下限：10px 的 chevron 在 24px 行里读成一个点。 */
+                    trailing={<ChevronDownIcon width={12} height={12} aria-hidden />}
                     className="max-w-full justify-start gap-1 px-1"
                     onClick={() => setOpen((value) => !value)}
                 />

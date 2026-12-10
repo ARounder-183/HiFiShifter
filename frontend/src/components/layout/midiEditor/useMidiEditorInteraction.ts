@@ -154,7 +154,6 @@ function useMidiEditorInteraction(args: MidiEditorInteractionArgs) {
         musicalGrid,
         snapEnabled,
         noteLengthGrid,
-        minLengthSec,
         takeLengthSec,
         readoutPosition,
         readoutDuration,
@@ -244,7 +243,6 @@ function useMidiEditorInteraction(args: MidiEditorInteractionArgs) {
         snapEnabled,
         barSec: midiBarSec(editorBpm, editorBeatsPerBar),
         noteLengthGrid,
-        minLengthSec,
         midiSettings,
         takeLengthSec,
         /*
