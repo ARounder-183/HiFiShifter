@@ -303,7 +303,7 @@ export function MidiEditorPanel(_props: Props) {
                     transposeNotesLocal: shell.transposeNotesLocal,
                     legatoNotesLocal: shell.legatoNotesLocal,
                     setVelocityFixed: shell.setVelocityFixed,
-                    setError: shell.setError,
+                    showError: shell.showError,
                     t: shell.t,
                     tVars: shell.tVars,
                 }}

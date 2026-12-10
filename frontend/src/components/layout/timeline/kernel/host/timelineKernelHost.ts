@@ -1385,6 +1385,49 @@ export interface TimelineKernelHost {
         readonly sec?: number;
     };
     /**
+     * 调试用：读某个 clip 的**细节层模型**（lane 几何 / 循环标记 / 音符块）。
+     *
+     * 【为什么需要】混合 Take 的 lane 对齐、共享音高轴、逐 lane 循环三角都是
+     * canvas 里的几何，DOM 上没有任何可读事实。验收要量"三条 lane 是否等高、
+     * 同一音高是否同一 y"，只能读模型侧已经算好的那一份 —— 而不是在测试里
+     * 重新实现一遍投影（那会变成第二个真值）。
+     *
+     * @param clipId 目标 clip。
+     * @returns 细节模型；clip 不在当前可见窗口时返回 null。
+     */
+    debugClipDetails(clipId: string): {
+        readonly id: string;
+        readonly leftPx: number;
+        readonly topPx: number;
+        readonly widthPx: number;
+        readonly heightPx: number;
+        readonly bodyTopPx: number;
+        readonly bodyHeightPx: number;
+        readonly midiLoopMarkerOffsetsPx: readonly number[] | null;
+        readonly takeLaneSeparatorOffsetsPx: readonly number[] | null;
+        readonly midiTakePreviewLanes: ReadonlyArray<{
+            readonly takeId: string;
+            readonly topPx: number;
+            readonly heightPx: number;
+            readonly inactive: boolean;
+            readonly loopMarkersPx: readonly number[] | null;
+            readonly noteMode: string | null;
+            readonly noteBlocks: ReadonlyArray<{
+                readonly leftPx: number;
+                readonly topPx: number;
+                readonly widthPx: number;
+                readonly heightPx: number;
+            }>;
+            readonly pitchCurvePx: ReadonlyArray<{ readonly x: number; readonly y: number }>;
+        }> | null;
+        readonly midiNotePreviewBlocks: ReadonlyArray<{
+            readonly leftPx: number;
+            readonly topPx: number;
+            readonly widthPx: number;
+            readonly heightPx: number;
+        }>;
+    } | null;
+    /**
      * 注册独立画布图层：内核在每次视口提交（滚动 / 缩放 / 重建）后按 order 调用其 paint。
      *
      * 特殊说明：只在**视口变化或几何重建**时调用，播放头移动这类纯 DOM 更新不触发
@@ -6546,6 +6589,55 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
                 null,
                 true,
             );
+        },
+
+        debugClipDetails(clipId: string) {
+            const clip = detailDrawClips.find((entry) => entry.id === clipId);
+            if (!clip) return null;
+            const headerHeight = Math.max(1, Math.min(clip.heightPx, clip.headerHeightPx));
+            const noteBlocks = (preview: unknown) => {
+                const value = preview as
+                    | {
+                          mode?: string;
+                          blocks?: readonly {
+                              leftPx: number;
+                              topPx: number;
+                              widthPx: number;
+                              heightPx: number;
+                          }[];
+                      }
+                    | undefined;
+                if (value?.mode !== "blocks" || value.blocks == null) return [];
+                return value.blocks.slice(0, 256).map((block) => ({
+                    leftPx: block.leftPx,
+                    topPx: block.topPx,
+                    widthPx: block.widthPx,
+                    heightPx: block.heightPx,
+                }));
+            };
+            return {
+                id: clip.id,
+                leftPx: clip.leftPx,
+                topPx: clip.topPx,
+                widthPx: clip.widthPx,
+                heightPx: clip.heightPx,
+                bodyTopPx: clip.topPx + headerHeight,
+                bodyHeightPx: Math.max(1, clip.heightPx - headerHeight),
+                midiLoopMarkerOffsetsPx: clip.midiLoopMarkerOffsetsPx ?? null,
+                takeLaneSeparatorOffsetsPx: clip.takeLaneSeparatorOffsetsPx ?? null,
+                midiTakePreviewLanes:
+                    clip.midiTakePreviewLanes?.map((lane) => ({
+                        takeId: lane.takeId,
+                        topPx: lane.topPx,
+                        heightPx: lane.heightPx,
+                        inactive: lane.inactive,
+                        loopMarkersPx: lane.loopMarkersPx ?? null,
+                        noteMode: lane.notePreview?.mode ?? null,
+                        noteBlocks: noteBlocks(lane.notePreview),
+                        pitchCurvePx: (lane.pitchCurvePx ?? []).slice(0, 256),
+                    })) ?? null,
+                midiNotePreviewBlocks: noteBlocks(clip.midiNotePreviewPx),
+            };
         },
 
         debugHitAt(clientX: number, clientY: number) {

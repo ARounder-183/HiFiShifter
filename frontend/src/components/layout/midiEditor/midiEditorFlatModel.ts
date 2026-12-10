@@ -123,8 +123,7 @@ function useMidiEditorFlatFields(parts: MidiEditorFlatParts) {
         tVars,
     } = parts;
     const { content, session, expressionEvents, preview, audition } = parts.layers;
-    const { snapshot, phase, loading, busy, error, errorDetail, notice, setError, commitOps } =
-        session;
+    const { snapshot, phase, loading, busy, showError, commitOps } = session;
     const {
         notes,
         displayNotes,
@@ -370,10 +369,8 @@ function useMidiEditorFlatFields(parts: MidiEditorFlatParts) {
         phase,
         loading,
         busy,
-        error,
-        errorDetail,
-        notice,
-        setError,
+        // 错误只走应用底部状态栏（见 `utils/appNoticeBus`）
+        showError,
         // 试听（草稿优先，见 previewDraft）
         preview,
         audition,

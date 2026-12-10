@@ -86,7 +86,8 @@ export interface MidiTransformContext extends MidiText {
     readonly transposeNotesLocal: typeof transposeNotesLocal;
     readonly legatoNotesLocal: typeof legatoNotesLocal;
     readonly setVelocityFixed: (value: number) => void;
-    readonly setError: (text: string) => void;
+    /** 一条已本地化的失败文案；只写应用底部状态栏。 */
+    readonly showError: (text: string) => void;
 }
 
 /** 作用域行：有选区说"选中那几枚"，无选区说"全部"并给一条 warning 色调的说明。 */
@@ -253,7 +254,7 @@ export function MidiTransposeDialog({
     const apply = () => {
         const next = ctx.transposeNotesLocal(ctx.notes, scope.indices, dialog.semitones);
         if (!next) {
-            ctx.setError(t("midi_transpose_out_of_range"));
+            ctx.showError(t("midi_transpose_out_of_range"));
             onClose();
             return;
         }

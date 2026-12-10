@@ -105,7 +105,7 @@ export const MIDI_TOOLBAR_CONTROLS: readonly MidiToolbarControl[] = [
     { key: "loop", labelKey: "midi_loop" },
     { key: "laneStack", labelKey: "midi_lane_menu" },
     { key: "pitchSource", labelKey: "midi_pitch_source" },
-    { key: "preview", labelKey: "midi_settings_section_audition" },
+    { key: "preview", labelKey: "midi_monitor" },
     { key: "channel", labelKey: "midi_channel_filter" },
     { key: "settings", labelKey: "midi_settings" },
     { key: "overflow", labelKey: "midi_more_actions" },

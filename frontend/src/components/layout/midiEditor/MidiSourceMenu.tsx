@@ -38,11 +38,9 @@ import { AppIconButton, AppSelect } from "../../../ui";
 import { AppAnchoredMenu, type AppMenuItemSpec } from "../../../ui/Menu";
 import { useAppSelector } from "../../../app/hooks";
 import { useI18n } from "../../../i18n/I18nProvider";
-import { clipHasMidiTake, listMidiTakes } from "../../../utils/takeContentKind";
+import { listMidiTakes } from "../../../utils/takeContentKind";
+import { buildMidiSourceEntries, NONE_VALUE } from "./midiSourceEntries";
 import type { MidiRunCommand } from "./midiCommandSpecs";
-
-/** 无绑定时的占位值：它必须出现在选项里，否则 Select 会显示空白。 */
-const NONE_VALUE = "__hfs_midi_none__";
 
 export function MidiSourceMenu({
     variant,
@@ -89,40 +87,10 @@ export function MidiSourceMenu({
         runCommand("activateTake", takeId);
     }, [runCommand, takeId]);
 
-    const entries = React.useMemo(() => {
-        // 【判据是"这条 Clip 里有没有 MIDI Take"】扁平判据会把混合 Take 的 Clip
-        // 在 active 是音频时判成音频 —— 用户在源列表里找不到它。
-        const midiClips = clips.filter((entry) => clipHasMidiTake(entry));
-        const trackName = (trackId: string) =>
-            tracks.find((entry) => entry.id === trackId)?.name ?? "";
-        /*
-         * 【按轨道分组，但不提供"整轨 MIDI"】本轮不做多 item 同时编辑：一个源永远是
-         * 一条 clip。分组只是让"同一个轨道上的三段"在长列表里挨在一起。
-         *
-         * 【组内按起点排序】时间轴重排之后，Redux 里的数组顺序不再是时间顺序 ——
-         * 按数组顺序渲染会让"下一段"出现在上一段前面。
-         */
-        const grouped = new Map<string, typeof midiClips>();
-        for (const entry of midiClips) {
-            const key = trackName(entry.trackId) || entry.trackId;
-            const list = grouped.get(key);
-            if (list) list.push(entry);
-            else grouped.set(key, [entry]);
-        }
-        const out: Array<{ value: string; label: string } | { separator: true }> = [];
-        if (midiClips.length === 0) {
-            return [{ value: NONE_VALUE, label: t("midi_editor_source_empty") }];
-        }
-        let first = true;
-        for (const [group, list] of grouped) {
-            if (!first) out.push({ separator: true });
-            first = false;
-            for (const entry of [...list].sort((a, b) => a.startSec - b.startSec)) {
-                out.push({ value: entry.id, label: clipLabel(entry.name, group) });
-            }
-        }
-        return out;
-    }, [clipLabel, clips, t, tracks]);
+    const entries = React.useMemo(
+        () => buildMidiSourceEntries({ clips, tracks, t, clipLabel }),
+        [clipLabel, clips, t, tracks],
+    );
 
     const currentValue =
         binding &&

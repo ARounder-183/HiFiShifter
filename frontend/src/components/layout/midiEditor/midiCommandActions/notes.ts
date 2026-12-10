@@ -122,6 +122,8 @@ export async function stretchSelection(
         factor: percent / 100,
         anchor,
         gridSec: grid.minStepSecAt(Number.isFinite(anchorSec) ? anchorSec : 0),
+        // 最小长度按**锚点**取：Tempo Map 下同一音乐时值在前后段长度不同。
+        minLengthSecAt: (atSec) => minNoteLengthSec(grid.minStepSecAt(atSec)),
     });
     if (!next) return;
     await commitNotes(ctx, next, indices, "transform");

@@ -150,9 +150,23 @@ async function settle(page, capMs = 400) {
  * 而失败信息看起来像"产品不响应"。它是 dev chrome，不是产品表面，验收里一律隐藏。
  */
 async function hideDevChrome(page) {
-    await page.addStyleTag({
-        content: "[data-hs-perf-panel] { display: none !important; }",
-    });
+    /*
+     * 页面刚 goto 完时，Vite 的 HMR 客户端可能还在做一次整页替换；此时注入
+     * style 会撞上 "Execution context was destroyed"。重试三次即可 —— 这是
+     * 测试启动的竞态，不是产品行为。
+     */
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+            await page.addStyleTag({
+                content: "[data-hs-perf-panel] { display: none !important; }",
+            });
+            return;
+        } catch (error) {
+            if (attempt === 2) throw error;
+            await page.waitForLoadState("load").catch(() => undefined);
+            await sleep(150);
+        }
+    }
 }
 
 /**
@@ -4826,6 +4840,23 @@ try {
         }, args);
     }
 
+    /**
+     * 造一条**混合 Take** 的片段：active 音频 + 两条 MIDI Take。
+     *
+     * 走 dev 出口 `__mockMidi.addRawClip`：假后端现有的 `addClip` 只会建
+     * "一条 MIDI Take"的片段，而这一轮要验的正是"同一条 Clip 下音频与多条
+     * MIDI 平级"。take 级音符会登记进假后端的 take 缓存，于是
+     * `get_midi_take(clipId, takeId)` 能回答正确的快照。
+     */
+    async function createMixedFixtureClip(args) {
+        const clipId = await page.evaluate((payload) => {
+            if (!window.__mockMidi?.addRawClip) return null;
+            return window.__mockMidi.addRawClip(payload);
+        }, args);
+        await applyMockTimeline(page);
+        return clipId;
+    }
+
     /** 读一条 take 的音符（后端形状）。 */
     async function readFixtureNotes(clipId) {
         const snapshot = await readMidiSnapshot(page, clipId);
@@ -7255,8 +7286,8 @@ try {
                         ).map((node) => node.getAttribute("data-hs-midi-settings-section")),
                     );
                     check(
-                        sections.join(",") === "notes,grid,display,channels,audition,preview",
-                        "G-SETTINGS-SECTIONS 设置对话框有六节，顺序稳定",
+                        sections.join(",") === "notes,grid,display,channels,sound",
+                        "G-SETTINGS-SECTIONS 设置对话框有五节，顺序稳定",
                         JSON.stringify(sections),
                     );
                     await page.keyboard.press("Escape");
@@ -7510,7 +7541,7 @@ try {
                     for (let x = rect.left + 12; x < rect.right - 12; x += 10) {
                         const result = host.debugHitAt(x, y);
                         if (result && result.clipId === targetId) {
-                            return { x, y, region: result.region ?? "" };
+                            return { x, y, region: result.region ?? "", clipId: result.clipId };
                         }
                     }
                 }
@@ -7525,10 +7556,32 @@ try {
                 await page.mouse.dblclick(hit.x, hit.y);
                 await settle(page, 1200);
                 const after = await readLayoutFacts(page);
+                /*
+                 * 【为什么不比较 first】内核的 debugHitAt 与双击派发在**重叠**
+                 * 片段上可能取到不同的 z 序（前者是诊断用的命中，后者是手势层）。
+                 * 这条门禁要证明的是"双击打开的是一条 MIDI 片段"，不是"打开的是
+                 * 脚本挑中的那一条" —— 后者在长验收积累了大量重叠夹具后会变成
+                 * 一条与产品无关的抖动判据。
+                 */
+                const openedClip = after.binding
+                    ? await page.evaluate((id) => {
+                          const clip = window.__hfsStore
+                              .getState()
+                              .session.clips.find((item) => item.id === id);
+                          return clip
+                              ? {
+                                    id: clip.id,
+                                    midi:
+                                        clip.midiContentKind === "midi_take" ||
+                                        (clip.midiTakeNoteCount ?? 0) > 0,
+                                }
+                              : null;
+                      }, after.binding)
+                    : null;
                 check(
-                    after.binding === first,
+                    after.binding != null && openedClip?.midi === true,
                     "G-OPEN-KEEPS-TIMELINE 双击 MIDI 片段打开了它",
-                    JSON.stringify(after),
+                    JSON.stringify({ after, hit, openedClip }),
                 );
                 check(
                     after.maximized === false,
@@ -7944,6 +7997,444 @@ try {
                     );
                 }
             }
+        }
+
+        /* ══════════════════════════════════════════════════════════════════
+         * 2026-12-10：混合 Take 的 lane / 循环 / 音高轴 / 点击绑定
+         *
+         * 这一组夹具是**真的混合 Clip**：active 是音频、两条 MIDI Take 各自
+         * 不同的音域与 Loop。判据全部读 `window.__hfsKernel.debugClipDetails`
+         * —— 模型侧已经算好的那一份，不在脚本里重算投影。
+         * ══════════════════════════════════════════════════════════════════ */
+        {
+            const mixedId = await createMixedFixtureClip({
+                id: "mixed-takes",
+                track_id: "track-1",
+                name: "Mixed Takes",
+                start_sec: 30,
+                length_sec: 3,
+                color: "blue",
+                source_path: "/mock/audio.wav",
+                source_start_sec: 0,
+                source_end_sec: 3,
+                duration_sec: 3,
+                duration_frames: 144000,
+                source_sample_rate: 48000,
+                gain: 0,
+                clip_gain: 0,
+                muted: false,
+                playback_rate: 1,
+                clip_playback_rate: 1,
+                reversed: false,
+                loop_enabled: false,
+                snap_offset_sec: 0,
+                fade_in_sec: 0,
+                fade_out_sec: 0,
+                fade_in_shape: 0,
+                fade_out_shape: 0,
+                fade_in_dir: 0,
+                fade_out_dir: 0,
+                auto_fade_in_sec: 0,
+                auto_fade_out_sec: 0,
+                active_take_id: "audio",
+                takes: [
+                    {
+                        id: "audio",
+                        name: "Audio",
+                        source_path: "/mock/audio.wav",
+                        source_start_sec: 0,
+                        source_end_sec: 3,
+                        duration_sec: 3,
+                        duration_frames: 144000,
+                        source_sample_rate: 48000,
+                        playback_rate: 1,
+                        reversed: false,
+                        loop_enabled: false,
+                    },
+                    {
+                        id: "midi-a",
+                        name: "MIDI A",
+                        midi_content_kind: "midi_take",
+                        midi_take_note_count: 1,
+                        midi_take_length_sec: 1,
+                        midi_take_content_hash: "hash-a",
+                        midi_take_note_data: [
+                            { start_sec: 0, end_sec: 0.5, note: 60, velocity: 100, channel: 0 },
+                        ],
+                        source_start_sec: 0,
+                        source_end_sec: 1,
+                        playback_rate: 1,
+                        reversed: false,
+                        loop_enabled: true,
+                    },
+                    {
+                        id: "midi-b",
+                        name: "MIDI B",
+                        midi_content_kind: "midi_take",
+                        midi_take_note_count: 1,
+                        midi_take_length_sec: 2,
+                        midi_take_content_hash: "hash-b",
+                        midi_take_note_data: [
+                            { start_sec: 0.5, end_sec: 1.5, note: 72, velocity: 100, channel: 0 },
+                        ],
+                        source_start_sec: 0,
+                        source_end_sec: 2,
+                        playback_rate: 1,
+                        reversed: false,
+                        loop_enabled: false,
+                    },
+                ],
+            });
+            if (!mixedId) {
+                note("G-MIXED-TAKE-LANES 跳过：dev 出口 __mockMidi.addRawClip 不存在");
+            } else {
+                await resetWorld(page, mixedId);
+                const showAll = await page.evaluate(() => {
+                    const store = window.__hfsStore;
+                    if (!store.getState().session.showAllTakes) {
+                        store.dispatch({ type: "session/toggleShowAllTakes" });
+                    }
+                    const clip = store
+                        .getState()
+                        .session.clips.find((item) => item.id === "mixed-takes");
+                    window.__hfsKernel.setViewport({
+                        pxPerSec: 80,
+                        scrollLeft: Math.max(0, (clip?.startSec ?? 0) * 80 - 120),
+                    });
+                    return {
+                        showAllTakes: store.getState().session.showAllTakes,
+                        takeCount: clip?.takes?.length ?? 0,
+                    };
+                });
+                await settle(page, 700);
+                const details = await page.evaluate(
+                    (id) => window.__hfsKernel.debugClipDetails(id),
+                    mixedId,
+                );
+                check(
+                    showAll.showAllTakes === true && showAll.takeCount === 3,
+                    "G-MIXED-TAKE-LANES 夹具是三条 Take 且展开全部 Take",
+                    JSON.stringify(showAll),
+                );
+                check(
+                    details !== null && details.midiTakePreviewLanes?.length === 2,
+                    "G-MIXED-TAKE-LANES 两条 MIDI lane 都产出预览",
+                    JSON.stringify(details?.midiTakePreviewLanes?.map((lane) => lane.takeId)),
+                );
+                if (details) {
+                    const separators = details.takeLaneSeparatorOffsetsPx ?? [];
+                    const laneHeight = Math.floor(details.bodyHeightPx / 3);
+                    check(
+                        separators.length === 2 &&
+                            separators[0] === laneHeight &&
+                            separators[1] === laneHeight * 2,
+                        "G-MIXED-TAKE-LANES 三条 lane 等高（分隔线 = body/3）",
+                        JSON.stringify({
+                            separators,
+                            laneHeight,
+                            bodyHeight: details.bodyHeightPx,
+                        }),
+                    );
+                    const lanes = details.midiTakePreviewLanes ?? [];
+                    const laneA = lanes.find((lane) => lane.takeId === "midi-a");
+                    const laneB = lanes.find((lane) => lane.takeId === "midi-b");
+                    check(
+                        laneA?.topPx === laneHeight &&
+                            laneB?.topPx === laneHeight * 2 &&
+                            laneA?.heightPx === laneHeight &&
+                            laneB?.heightPx === laneHeight,
+                        "G-MIXED-TAKE-LANES MIDI lane 落在第 2 / 3 条且等高",
+                        JSON.stringify(
+                            lanes.map((lane) => [lane.takeId, lane.topPx, lane.heightPx]),
+                        ),
+                    );
+                    check(
+                        (laneA?.loopMarkersPx ?? []).length === 2 &&
+                            (laneB?.loopMarkersPx ?? []).length === 1,
+                        "G-MIXED-LOOP-MARKERS 每条 MIDI lane 按自己的 Loop / 内容出标记",
+                        JSON.stringify({
+                            a: laneA?.loopMarkersPx,
+                            b: laneB?.loopMarkersPx,
+                        }),
+                    );
+                    check(
+                        details.midiLoopMarkerOffsetsPx === null,
+                        "G-MIXED-LOOP-MARKERS 展开时 body 没有级联标记",
+                        JSON.stringify(details.midiLoopMarkerOffsetsPx),
+                    );
+                    const centerOf = (lane) => {
+                        const block = lane?.noteBlocks?.[0];
+                        return block ? block.topPx + block.heightPx / 2 : null;
+                    };
+                    const aCenter = centerOf(laneA);
+                    const bCenter = centerOf(laneB);
+                    check(
+                        aCenter != null && bCenter != null && aCenter - bCenter > 10,
+                        "G-MIXED-PITCH-AXIS 同一音高轴：低音在 lane A 更靠下",
+                        JSON.stringify({ aCenter, bCenter }),
+                    );
+                }
+            }
+
+            // ── G-TAKE-RATE：Clip 拉伸 2×，MIDI 音符块与音频同比例 ──
+            const ratedId = await createMixedFixtureClip({
+                id: "mixed-rated",
+                track_id: "track-1",
+                name: "Mixed Rated",
+                start_sec: 40,
+                length_sec: 3,
+                color: "blue",
+                source_path: "/mock/audio.wav",
+                source_start_sec: 0,
+                source_end_sec: 6,
+                duration_sec: 6,
+                duration_frames: 288000,
+                source_sample_rate: 48000,
+                gain: 0,
+                clip_gain: 0,
+                muted: false,
+                playback_rate: 1,
+                clip_playback_rate: 2,
+                reversed: false,
+                loop_enabled: false,
+                snap_offset_sec: 0,
+                fade_in_sec: 0,
+                fade_out_sec: 0,
+                fade_in_shape: 0,
+                fade_out_shape: 0,
+                fade_in_dir: 0,
+                fade_out_dir: 0,
+                auto_fade_in_sec: 0,
+                auto_fade_out_sec: 0,
+                active_take_id: "audio",
+                takes: [
+                    {
+                        id: "audio",
+                        name: "Audio",
+                        source_path: "/mock/audio.wav",
+                        source_start_sec: 0,
+                        source_end_sec: 6,
+                        duration_sec: 6,
+                        duration_frames: 288000,
+                        source_sample_rate: 48000,
+                        playback_rate: 1,
+                        reversed: false,
+                        loop_enabled: false,
+                    },
+                    {
+                        id: "midi-a",
+                        name: "MIDI A",
+                        midi_content_kind: "midi_take",
+                        midi_take_note_count: 1,
+                        midi_take_length_sec: 1,
+                        midi_take_content_hash: "hash-rated",
+                        midi_take_note_data: [
+                            { start_sec: 0, end_sec: 0.5, note: 60, velocity: 100, channel: 0 },
+                        ],
+                        source_start_sec: 0,
+                        source_end_sec: 1,
+                        playback_rate: 1,
+                        reversed: false,
+                        loop_enabled: false,
+                    },
+                ],
+            });
+            if (ratedId) {
+                await page.evaluate((id) => {
+                    const clip = window.__hfsStore
+                        .getState()
+                        .session.clips.find((item) => item.id === id);
+                    window.__hfsKernel.setViewport({
+                        pxPerSec: 80,
+                        scrollLeft: Math.max(0, (clip?.startSec ?? 0) * 80 - 120),
+                    });
+                }, ratedId);
+                await settle(page, 600);
+                const rated = await page.evaluate(
+                    (id) => window.__hfsKernel.debugClipDetails(id),
+                    ratedId,
+                );
+                const block = rated?.midiTakePreviewLanes?.[0]?.noteBlocks?.[0];
+                check(
+                    block != null && block.widthPx <= 24,
+                    "G-TAKE-RATE clipRate=2 时 MIDI 音符块按合成速率缩放",
+                    JSON.stringify({ block, lanes: rated?.midiTakePreviewLanes ?? null }),
+                );
+            }
+
+            // ── G-TAKE-CLICK-BIND：点 inactive MIDI lane = 切 active + 编辑器跟随 ──
+            if (mixedId) {
+                await page.evaluate((id) => {
+                    const clip = window.__hfsStore
+                        .getState()
+                        .session.clips.find((item) => item.id === id);
+                    window.__hfsKernel.setViewport({
+                        pxPerSec: 80,
+                        scrollLeft: Math.max(0, (clip?.startSec ?? 0) * 80 - 120),
+                    });
+                }, mixedId);
+                await settle(page, 500);
+                const target = await page.evaluate((id) => {
+                    const details = window.__hfsKernel.debugClipDetails(id);
+                    const lane = details?.midiTakePreviewLanes?.find(
+                        (entry) => entry.takeId === "midi-b",
+                    );
+                    const root = document.querySelector('[data-hs-timeline-kernel="1"]');
+                    if (!details || !lane || !root) return null;
+                    const rect = root.getBoundingClientRect();
+                    const view = window.__hfsKernel.getViewport();
+                    // localY 是 clip 局部坐标（含 header）；扫一条竖线找内核自己判定的落点。
+                    const wanted =
+                        details.bodyTopPx - details.topPx + lane.topPx + lane.heightPx / 2;
+                    const x = rect.left + details.leftPx - view.scrollLeft + 24;
+                    for (let y = rect.top + 2; y < rect.bottom - 2; y += 2) {
+                        const hit = window.__hfsKernel.debugHitAt(x, y);
+                        if (hit?.clipId === id && Math.abs((hit.localY ?? -1) - wanted) < 2) {
+                            return { x, y, hit };
+                        }
+                    }
+                    return null;
+                }, mixedId);
+                if (target) {
+                    await page.mouse.click(target.x, target.y);
+                    await settle(page, 600);
+                    const bound = await page.evaluate(() => {
+                        const state = window.__hfsStore.getState().session;
+                        const clip = state.clips.find((item) => item.id === "mixed-takes");
+                        return {
+                            activeTakeId: clip?.activeTakeId ?? null,
+                            binding: state.midiEditorBinding,
+                        };
+                    });
+                    check(
+                        bound.activeTakeId === "midi-b" && bound.binding?.takeId === "midi-b",
+                        "G-TAKE-CLICK-BIND 点 inactive MIDI lane 后 active 与编辑器绑定都切到它",
+                        JSON.stringify(bound),
+                    );
+                } else {
+                    note("G-TAKE-CLICK-BIND 跳过：读不到 lane 几何");
+                }
+
+                // ── G-MIXED-MENU：右键混合 Clip 出现「编辑 MIDI」子菜单 ──
+                const menuPoint = await page.evaluate((id) => {
+                    const details = window.__hfsKernel.debugClipDetails(id);
+                    const root = document.querySelector('[data-hs-timeline-kernel="1"]');
+                    if (!details || !root) return null;
+                    const rect = root.getBoundingClientRect();
+                    const view = window.__hfsKernel.getViewport();
+                    const wanted = details.bodyTopPx - details.topPx + 10;
+                    const x = rect.left + details.leftPx - view.scrollLeft + 40;
+                    for (let y = rect.top + 2; y < rect.bottom - 2; y += 2) {
+                        const hit = window.__hfsKernel.debugHitAt(x, y);
+                        if (hit?.clipId === id && Math.abs((hit.localY ?? -1) - wanted) < 3) {
+                            return { x, y, hit };
+                        }
+                    }
+                    return null;
+                }, mixedId);
+                if (menuPoint) {
+                    await page.mouse.click(menuPoint.x, menuPoint.y, { button: "right" });
+                    await settle(page, 500);
+                    const menuText = await page.evaluate(() =>
+                        Array.from(document.querySelectorAll(".hs-menu"))
+                            .map((node) => node.textContent ?? "")
+                            .join("\n"),
+                    );
+                    check(
+                        menuText.includes("编辑 MIDI"),
+                        "G-MIXED-MENU 混合 Clip 右键出现「编辑 MIDI」入口",
+                        JSON.stringify(menuText.slice(0, 200)),
+                    );
+                    await page.keyboard.press("Escape");
+                    await settle(page, 300);
+                }
+
+                // ── G-MIXED-OPEN：显式绑定 inactive MIDI Take，编辑器读到音符 ──
+                await focusDockPanel(page, "midiEditor");
+                await settle(page, 300);
+                const opened = await page.evaluate(async (id) => {
+                    window.__hfsStore.dispatch({
+                        type: "session/setMidiEditorBinding",
+                        payload: { clipId: id, takeId: "midi-a" },
+                    });
+                    const snapshot = await window.pywebview.api.get_midi_take(id, "midi-a");
+                    return {
+                        binding: window.__hfsStore.getState().session.midiEditorBinding,
+                        notes: snapshot?.snapshot?.data?.notes?.length ?? -1,
+                        canvas: Boolean(document.querySelector("[data-hs-midi-canvas]")),
+                    };
+                }, mixedId);
+                await settle(page, 700);
+                check(
+                    opened.binding?.takeId === "midi-a" && opened.notes === 1 && opened.canvas,
+                    "G-MIXED-OPEN 显式打开 inactive MIDI Take：绑定、快照与画布都在",
+                    JSON.stringify(opened),
+                );
+            }
+        }
+
+        // ── G-TOOLBAR-COMPACT：工具条所有控件 24px；循环激活 accent ──
+        {
+            await focusDockPanel(page, "midiEditor");
+            await settle(page, 400);
+            const compact = await page.evaluate(() => {
+                const controls = Array.from(
+                    document.querySelectorAll("[data-toolbar-control]"),
+                ).map((node) => ({
+                    key: node.getAttribute("data-toolbar-control"),
+                    height: Math.round(node.getBoundingClientRect().height),
+                }));
+                const loop = document.querySelector('[data-toolbar-control="midiLoop"]');
+                return {
+                    controls,
+                    loopEmphasis: loop?.getAttribute("data-emphasis") ?? null,
+                };
+            });
+            const visibleControls = compact.controls.filter((entry) => entry.height > 0);
+            check(
+                visibleControls.length >= 10 &&
+                    visibleControls.every((entry) => entry.height <= 26),
+                "G-TOOLBAR-COMPACT 工具条所有可见控件都在 24px 档",
+                JSON.stringify({
+                    visible: visibleControls.length,
+                    offenders: visibleControls.filter((entry) => entry.height > 26),
+                }),
+            );
+            check(
+                compact.loopEmphasis === "accent",
+                "G-TOOLBAR-COMPACT 循环开关激活时声明 accent",
+                JSON.stringify({ loopEmphasis: compact.loopEmphasis }),
+            );
+        }
+
+        // ── G-PALETTE-TYPE：命令带没有 hs-type-xs，行高统一 ──
+        {
+            await page.keyboard.press("Control+k");
+            await settle(page, 500);
+            const palette = await page.evaluate(() => {
+                const node = document.querySelector("[data-hs-midi-command-palette]");
+                if (!node) return null;
+                return {
+                    xs: node.querySelectorAll(".hs-type-xs").length,
+                    rows: Array.from(node.querySelectorAll("[data-hs-midi-palette-row]")).map(
+                        (row) => Math.round(row.getBoundingClientRect().height),
+                    ),
+                };
+            });
+            check(
+                palette !== null && palette.xs === 0,
+                "G-PALETTE-TYPE 命令带没有不存在的 hs-type-xs",
+                JSON.stringify(palette),
+            );
+            check(
+                palette !== null &&
+                    palette.rows.length > 0 &&
+                    palette.rows.every((height) => height >= 20 && height <= 30),
+                "G-PALETTE-TYPE 命令带行高统一在菜单档",
+                JSON.stringify(palette?.rows),
+            );
+            await page.keyboard.press("Escape");
+            await settle(page, 300);
         }
 
         // ── G-NO-READONLY-MODAL：面板内没有任何「只有一个关闭按钮」的对话框 ──

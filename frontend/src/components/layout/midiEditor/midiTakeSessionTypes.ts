@@ -143,10 +143,6 @@ export interface MidiTakeSession {
     readonly previewDraft: MidiPreviewSettings | null;
     readonly setPreviewDraft: React.Dispatch<React.SetStateAction<MidiPreviewSettings | null>>;
     readonly busy: boolean;
-    readonly error: string;
-    readonly errorDetail: string;
-    readonly notice: string;
-    readonly setError: React.Dispatch<React.SetStateAction<string>>;
     /** 写一条错误（**已本地化**的文案 + 可选原文）。 */
     showError(text: string, detail?: string): void;
     /** 分类一次后端失败并上屏。 */

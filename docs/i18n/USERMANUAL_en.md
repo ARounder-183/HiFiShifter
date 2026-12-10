@@ -401,7 +401,7 @@ From left to right:
 | `Loop`              | loop switch of the clip itself (disabled when the clip is not longer than its content) |
 | `Controller lane`   | icon button: left click toggles, right click picks / adds / removes lanes          |
 | `Pitch Source`      | role button: left click enables, right click picks flattening and channels         |
-| `Monitoring`          | audition toggle (right click = the Audition section of the settings dialog)        |
+| `Monitoring`          | monitoring toggle (right click = the Sound section of the settings dialog)         |
 | `Monitor channels` | entry to the 16 × 3 channel matrix (right click opens it; left = all to last set)  |
 | `MIDI settings`     | settings dialog (right click = open settings / restore defaults)                   |
 | `More MIDI actions` | `⋯`: menu forms of the controls that yielded on narrow panels                      |
@@ -490,6 +490,8 @@ The event list is the only precise entry point for notes you cannot click: a 3 m
 **Loop switch**: the loop button in the toolbar changes the **clip's own** loop — the same command and the same undo step as `Loop` in the timeline's clip menu. It is disabled when the clip is not longer than its content, because then looping would not repeat.
 
 **Context menus**: notes / empty space / ruler each have their own, and none of them explain why an item is unavailable — structurally impossible commands simply do not appear, temporarily impossible ones are greyed out.
+
+**Note menu**: Cut / Copy / Paste / Duplicate / Delete, then `More ▸` with the Transform / Velocity / Select / View submenus plus Split / Join / Mute / Note properties. File commands (Copy as MIDI / Paste SMF / Import / Export / Open in host editor / Clip info) are **not** in the note menu — they live in the inspector's Clip tab, the source menu and the command palette; menus never go deeper than two levels.
 
 | Action                         | How                                                                                        |
 | ------------------------------ | ------------------------------------------------------------------------------------------ |

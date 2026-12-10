@@ -257,5 +257,5 @@ test("试听：左键开关；右键**贴按钮**落到设置的试听节（不�
      * ★ 一个试听表面（I307）：右键打开的是**设置对话框的试听节**，不是第二个对话框。
      * 节名是载荷的一部分 —— 于是"打开之后滚到哪"与"打开的是哪个表面"是同一个事实。
      */
-    expect(model.dialogs.open).toHaveBeenCalledWith("settings", { section: "audition" });
+    expect(model.dialogs.open).toHaveBeenCalledWith("settings", { section: "sound" });
 });

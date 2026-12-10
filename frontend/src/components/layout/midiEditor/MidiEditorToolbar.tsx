@@ -73,6 +73,7 @@ import { useMidiToolbarChannelItems } from "./useMidiToolbarChannelItems";
 import { midiChannelStateOf } from "../../../features/midiEditor/channelState";
 import { MidiSnapMenu } from "./MidiSnapMenu";
 import { MidiSourceMenu } from "./MidiSourceMenu";
+import { clipLoopEnabled } from "../../../features/session/clipLoop";
 import { MidiLoopButton } from "./MidiLoopButton";
 import { MidiTakeLengthField } from "./MidiTakeLengthField";
 import { buildMidiOverflowMenu } from "./midiOverflowMenu";
@@ -176,8 +177,13 @@ export function MidiEditorToolbar({
     const previewEnabled = preview?.enabled !== false;
     const mask = preview?.channels ?? MIDI_CHANNEL_ALL;
     /* 循环（I307）：片段自己的属性 + "有没有意义"的一个布尔。 */
-    const loopEnabled = shell.clip?.loopEnabled === true;
-    const loopAvailable = (shell.clip?.lengthSec ?? 0) > contentEndSec + 1e-6;
+    const loopEnabled = clipLoopEnabled(shell.clip);
+    /*
+     * 循环写的是**片段容器**的开关。绑定在非活跃 Take 上时它改不到那条 Take，
+     * 只会悄悄改到 active —— 因此按"不可用"处理，而不是给一个会撒谎的开关。
+     */
+    const loopEditable = shell.takeId == null || shell.takeId === shell.clip?.activeTakeId;
+    const loopAvailable = loopEditable && (shell.clip?.lengthSec ?? 0) > contentEndSec + 1e-6;
 
     const theme = shell.isDark ? "dark" : "light";
     /*
@@ -268,8 +274,8 @@ export function MidiEditorToolbar({
                 followArrangeGrid: toolbar.followArrangeGrid,
                 noteLength,
                 snapEnabled: toolbar.snapEnabled,
-                loopEnabled: shell.clip?.loopEnabled === true,
-                loopAvailable: (shell.clip?.lengthSec ?? 0) > contentEndSec + 1e-6,
+                loopEnabled: clipLoopEnabled(shell.clip),
+                loopAvailable: loopEditable && (shell.clip?.lengthSec ?? 0) > contentEndSec + 1e-6,
                 previewEnabled,
                 laneLabel,
                 laneVisible: toolbar.laneVisible,
@@ -298,7 +304,7 @@ export function MidiEditorToolbar({
                      */
                     togglePreview: () => patchPreview((current) => ({ enabled: !current.enabled })),
                     // 「试听设置」= 设置对话框的试听节（一个子系统一个表面）。
-                    openPreviewSettings: () => openDialog("settings", { section: "audition" }),
+                    openPreviewSettings: () => openDialog("settings", { section: "sound" }),
                     // 「MIDI 设置」= 注册表里的 openSettings（与设置按钮的右键同一条）。
                     openSettings: () => runMenuCommand("openSettings"),
                 },
@@ -571,7 +577,7 @@ export function MidiEditorToolbar({
                              */
                             onContextMenu={(event) => {
                                 event.preventDefault();
-                                openDialog("settings", { section: "audition" });
+                                openDialog("settings", { section: "sound" });
                             }}
                         />
                     </Box>

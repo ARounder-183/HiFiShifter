@@ -22,6 +22,19 @@ import type { AppDispatch } from "../../app/store";
 import type { ClipInfo } from "./sessionTypes";
 import { setClipsStateBulkRemote } from "./thunks/timelineThunks";
 
+/**
+ * 片段的循环开关（**Clip 级事实**，不是 Take 投影）。
+ *
+ * 循环属于片段容器：开关一次改的是整条片段（与时间轴片段右键同一条命令）。
+ * 编辑器目录不直接读 `clip.loopEnabled`，统一走这里 —— 它同时提醒读代码的人
+ * "这不是绑定 Take 的属性"，避免有人把它塞进 `projectClipForTake`。
+ */
+export function clipLoopEnabled(
+    clip: { readonly loopEnabled?: boolean | null } | null | undefined,
+): boolean {
+    return clip?.loopEnabled === true;
+}
+
 /** 一条批量更新（与 `setClipsStateBulkRemote` 的载荷同形）。 */
 export interface ClipLoopUpdate {
     readonly clipId: string;

@@ -233,6 +233,7 @@ export function AppNumberField({
     return (
         <div
             ref={setWheelTarget}
+            data-density={resolvedDensity}
             className={cx("flex items-center gap-1", className)}
             style={{ width: suffix || resolvedWidth === undefined ? undefined : resolvedWidth }}
         >

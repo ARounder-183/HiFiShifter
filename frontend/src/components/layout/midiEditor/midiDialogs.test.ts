@@ -148,10 +148,10 @@ describe("一个试听表面", () => {
     });
 
     it("settings 的载荷可以带一个节名", () => {
-        const dialog: MidiDialog = { kind: "settings", section: "audition" };
+        const dialog: MidiDialog = { kind: "settings", section: "sound" };
         expect(dialog.kind).toBe("settings");
         if (dialog.kind !== "settings") throw new Error("unreachable");
-        expect(dialog.section).toBe("audition");
+        expect(dialog.section).toBe("sound");
         // 不带节名 = 从头开始（齿轮菜单那条入口）。
         expect(defaultMidiDialog("settings")).toEqual({ kind: "settings" });
     });

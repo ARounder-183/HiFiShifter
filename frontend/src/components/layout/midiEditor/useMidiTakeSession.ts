@@ -121,10 +121,6 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
      */
     const [previewDraft, setPreviewDraft] = React.useState<MidiPreviewSettings | null>(null);
     const [busy, setBusy] = React.useState(false);
-    const [error, setError] = React.useState("");
-    /** 失败的原文（只在 tooltip 与日志里出现，绝不直接上屏）。 */
-    const [errorDetail, setErrorDetail] = React.useState("");
-    const [notice, setNotice] = React.useState("");
 
     const snapshotRef = React.useRef<MidiTakeSnapshot | null>(null);
     const requestSeqRef = React.useRef(0);
@@ -161,7 +157,6 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
     /** 是否有一次写请求在途（期间的重读必须延后，避免写读重叠）。 */
     const inFlightRef = React.useRef(false);
     const deferredRefreshRef = React.useRef(false);
-    const noticeTimerRef = React.useRef<number | null>(null);
 
     const rememberEcho = React.useCallback((hash: string | null | undefined) => {
         if (!hash) return;
@@ -180,10 +175,8 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
      * 直接当文案上屏 —— 那是 `BackendInvokeError: Backend invoke failed: ...` 的来源。
      */
     const showError = React.useCallback((text: string, detail = "") => {
-        setError(text);
-        setErrorDetail(detail);
         /*
-         * 错误同时写进**应用底部状态栏**：面板里没有状态条了（见
+         * 错误只写进**应用底部状态栏**：面板里没有状态条（见
          * `utils/appNoticeBus`）。`holdMs: 0` = 不自动消失 —— 一条失败不该在
          * 用户还没读完时自己消失；下一次成功动作会覆盖它。
          */
@@ -207,10 +200,7 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
     );
 
     const showNotice = React.useCallback((text: string) => {
-        setNotice(text);
-        if (noticeTimerRef.current != null) window.clearTimeout(noticeTimerRef.current);
-        noticeTimerRef.current = window.setTimeout(() => setNotice(""), 2400);
-        // 同一句话也进应用状态栏：面板内不再有常驻状态片。
+        // 提示只进应用状态栏：面板内不再有常驻状态片。
         notifyPanel(text, { holdMs: 4000 });
     }, []);
 
@@ -222,13 +212,6 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
      * 调用方按**原因**决定要不要读（historyRevision / 宿主事件 / 显式重载），
      * 这里只负责读一次、并丢弃过期响应。
      */
-
-    React.useEffect(
-        () => () => {
-            if (noticeTimerRef.current != null) window.clearTimeout(noticeTimerRef.current);
-        },
-        [],
-    );
 
     const { applySnapshot, refreshTake, refreshTimeline } = useMidiTakeReads({
         applySelection,
@@ -680,10 +663,6 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
         previewDraft,
         setPreviewDraft,
         busy,
-        error,
-        errorDetail,
-        notice,
-        setError,
         showError,
         reportFailure,
         showNotice,

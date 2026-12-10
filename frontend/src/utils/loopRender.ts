@@ -25,6 +25,7 @@
  */
 
 import { resolveClipConsumption } from "../features/timeline/clipConsumption";
+import { loopMarkerRows } from "../components/layout/timeline/loopMarkerGeometry.ts";
 import { floorMod } from "./floorMod";
 
 /**
@@ -280,18 +281,21 @@ export function drawLoopMarkers(
     color: string,
 ): void {
     if (markers.length === 0) return;
-    const size = Math.min(7, Math.max(4.5, displayH * 0.16));
-    const halfWidth = size * 0.62;
+    /*
+     * 与 WebGL 波形面**同一份**扫描线几何（`loopMarkerRows`）：Canvas 把每行
+     * 填成 1 个设备像素高的矩形。此前这里画的是路径三角形，两条斜边在低 DPR
+     * 下有抗锯齿，而波形面是设备行实心扫描 —— 同一条 Clip 上音频 lane 与 MIDI
+     * lane 的三角看起来像两种标记。行几何共享之后，尺寸、半宽、贴边裁剪与
+     * 行高只有一处定义。
+     */
+    const dpr =
+        typeof window !== "undefined" && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
     ctx.save();
     ctx.fillStyle = color;
     for (const x of markers) {
-        // 三角形顶边贴着波形区顶部，尖端向下指向波形中心方向。
-        ctx.beginPath();
-        ctx.moveTo(x - halfWidth, 0.5);
-        ctx.lineTo(x + halfWidth, 0.5);
-        ctx.lineTo(x, size);
-        ctx.closePath();
-        ctx.fill();
+        for (const row of loopMarkerRows({ xPx: x, topPx: 0, heightPx: displayH, dpr })) {
+            ctx.fillRect(row.x0, row.y - 0.5 / dpr, row.x1 - row.x0, 1 / dpr);
+        }
     }
     ctx.restore();
 }

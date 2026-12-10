@@ -1676,7 +1676,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(derived, "画布又开始读工程末端了").not.toContain("projectLengthSec");
         expect(derived, "画布又开始读片段窗口了").not.toContain("consumption");
         const target = stripSourceComments(midiSource("midiItemTarget.ts"));
-        expect(target).toContain("clip.lengthSec");
+        expect(target).toContain("boundary.lengthSec");
         expect(target).toContain("MIDI_DRAFT_ITEM_BARS");
         expect(target).not.toContain("projectLengthSec");
         expect(target).not.toContain("resolveItemEndResizeBlock");
@@ -1868,7 +1868,9 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         expect(offenders, "clip.lengthSec 必须经 ClipConsumption 投影（I15）").toEqual([]);
 
         // 翻译点自己必须仍然读它，否则上面那条是空的。
-        expect(stripSourceComments(midiSource("midiItemTarget.ts"))).toContain("clip.lengthSec");
+        expect(stripSourceComments(midiSource("midiItemTarget.ts"))).toContain(
+            "boundary.lengthSec",
+        );
         expect(stripSourceComments(midiSource("midiItemTarget.ts"))).toContain(
             "resolveClipConsumption(",
         );
@@ -3866,7 +3868,7 @@ describe("★ 门禁：一个时间律（I200–I203）", () => {
          * 这一行就是那条缺陷的全部修复。少了它，周期只能退回"存储的源窗口跨度"
          * —— 改过内容长度之后它就是旧值，而界面上没有任何东西会说这件事。
          */
-        expect(target).toContain("contentLengthSec: clip.midiTakeLengthSec");
+        expect(target).toContain("contentLengthSec: boundary.midiTakeLengthSec");
         // 目标里带的必须是消费描述（不是某个"窗口"）。
         expect(target).toContain("readonly consumption: ClipConsumption;");
     });
@@ -4152,7 +4154,7 @@ describe("★ 门禁：位置真实性 / 播放窗口 / 表面收敛（I300–I3
         expect(existsSync(join(MIDI_DIR, "MidiPreviewSettingsDialog.tsx"))).toBe(false);
         const settings = strippedSource(join(MIDI_DIR, "MidiSettingsDialog.tsx"));
         // 六节里有一节叫"试听"，而且通道矩阵只出现在"通道"那一节。
-        expect(settings).toContain('data-hs-midi-settings-section="audition"');
+        expect(settings).toContain('data-hs-midi-settings-section="sound"');
         /*
          * 【为什么是**一枚**】通道一节现在是一张**三列表**（听 / 看 / 写，I305）：
          * 两枚 4×4 是旧形状（可见一枚、试听一枚），它让"第 13 个是哪一位"

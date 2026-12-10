@@ -40,6 +40,7 @@ import type { MidiInspectorTab } from "./midiInspector";
 import type { MidiLaneSpec } from "../../../features/midiEditor/lanes";
 import { useMidiCommands } from "./useMidiCommands";
 import { handleMidiEscape } from "./midiEscape";
+import { clipLoopEnabled } from "../../../features/session/clipLoop";
 import { useMidiEditorMenu } from "./useMidiEditorMenu";
 import { planQuantizePreview } from "../../../features/midiEditor/quantizePreview";
 import { fetchTimeline } from "../../../features/session/sessionSlice";
@@ -324,8 +325,11 @@ function useMidiEditorWiring(args: MidiEditorWiringArgs) {
          * 循环（I307）：**片段自己的** `loopEnabled`，编辑器不持有第二份状态。
          * "有没有意义"在这里折成一个布尔 —— 片段比内容长才可能有第二次。
          */
-        loopEnabled: clip?.loopEnabled === true,
-        loopAvailable: (clip?.lengthSec ?? 0) > takeLengthSec + 1e-6,
+        loopEnabled: clipLoopEnabled(clip),
+        loopAvailable:
+            (clip?.lengthSec ?? 0) > takeLengthSec + 1e-6 &&
+            // 循环写的是**片段容器**的开关；绑定在非活跃 Take 上时不要改到别人。
+            (snapshot?.takeId == null || snapshot.takeId === clip?.activeTakeId),
         selectionChannels,
         visibleChannels: midiSettings.visibleChannels,
         clipboardCount: noteClipboard.length,

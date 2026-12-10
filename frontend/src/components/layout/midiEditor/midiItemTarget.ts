@@ -160,37 +160,31 @@ export function resolveMidiTakeTarget(args: {
     /** 草稿在工程域的起点（"进入草稿态那一刻"的播放头，由模型冻结）。 */
     readonly draftStartSec: number;
 }): MidiTakeTarget {
-    const {
-        boundary: clip,
-        draftLengthSec,
-        draftStartSec,
-        fallbackTrackId,
-        hostWritable,
-        role,
-        takeId,
-    } = args;
-    if (clip != null) {
-        const clipLengthSec = clampMidiItemLength(clip.lengthSec);
-        const sourceStartSec = clip.sourceStartSec ?? 0;
+    const { boundary, draftLengthSec, draftStartSec, fallbackTrackId, hostWritable, role, takeId } =
+        args;
+    if (boundary != null) {
+        const clipLengthSec = clampMidiItemLength(boundary.lengthSec);
+        const sourceStartSec = boundary.sourceStartSec ?? 0;
         const consumption = resolveClipConsumption({
-            startSec: clip.startSec,
+            startSec: boundary.startSec,
             lengthSec: clipLengthSec,
             sourceStartSec,
             sourceEndSec:
-                clip.sourceEndSec ?? sourceStartSec + clipLengthSec * (clip.playbackRate ?? 1),
-            playbackRate: clip.playbackRate ?? 1,
-            reversed: clip.reversed ?? false,
-            loopEnabled: clip.loopEnabled ?? false,
-            loopPeriodSec: clip.loopPeriodSec ?? null,
+                boundary.sourceEndSec ??
+                sourceStartSec + clipLengthSec * (boundary.playbackRate ?? 1),
+            playbackRate: boundary.playbackRate ?? 1,
+            reversed: boundary.reversed ?? false,
+            loopEnabled: boundary.loopEnabled ?? false,
+            loopPeriodSec: boundary.loopPeriodSec ?? null,
             // 这一行就是「播放头按内容长度回绕」的全部：周期从这里进来。
-            contentLengthSec: clip.midiTakeLengthSec ?? null,
+            contentLengthSec: boundary.midiTakeLengthSec ?? null,
         });
         return {
             kind: "take",
-            clipId: clip.id,
+            clipId: boundary.id,
             takeId,
-            trackId: clip.trackId,
-            startSec: Math.max(0, clip.startSec),
+            trackId: boundary.trackId,
+            startSec: Math.max(0, boundary.startSec),
             consumption,
             role: role ?? "midi_take",
             writable: hostWritable && !args.takeReadonly,

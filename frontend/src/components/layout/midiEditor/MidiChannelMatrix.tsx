@@ -172,7 +172,17 @@ function ChannelRow({
                                 style={{ background: chip }}
                             />
                         ) : null}
-                        {column.mode === "multi" ? String(channel + 1) : on ? "●" : "○"}
+                        {column.mode === "multi" ? (
+                            on ? (
+                                <CheckGlyph />
+                            ) : (
+                                String(channel + 1)
+                            )
+                        ) : on ? (
+                            <DotGlyph />
+                        ) : (
+                            <RingGlyph />
+                        )}
                     </AppButton>
                 );
             })}
@@ -202,7 +212,7 @@ function AllCell({
                 className="h-[22px] w-3 px-0"
                 onClick={() => all?.()}
             >
-                ●
+                <CheckGlyph />
             </AppButton>
             <AppButton
                 size="sm"
@@ -212,8 +222,51 @@ function AllCell({
                 className="h-[22px] w-3 px-0"
                 onClick={() => none?.()}
             >
-                ○
+                <SlashGlyph />
             </AppButton>
         </span>
+    );
+}
+
+/*
+ * 选中态用**几何**表达，不用 `●` / `○` 字符：字符的字形随字体、字号与
+ * 回退链变化，同一个"开"在 Windows / macOS / 日文字体下会变成三种大小。
+ * 这三个 SVG 只吃 `currentColor`，颜色仍由通道身份色与文字色决定。
+ */
+function CheckGlyph() {
+    return (
+        <svg aria-hidden viewBox="0 0 12 12" width="12" height="12" fill="none">
+            <path
+                d="M2.5 6.2 5 8.6 9.6 3.4"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+            />
+        </svg>
+    );
+}
+
+function DotGlyph() {
+    return (
+        <svg aria-hidden viewBox="0 0 12 12" width="12" height="12">
+            <circle cx="6" cy="6" r="3" fill="currentColor" />
+        </svg>
+    );
+}
+
+function RingGlyph() {
+    return (
+        <svg aria-hidden viewBox="0 0 12 12" width="12" height="12" fill="none">
+            <circle cx="6" cy="6" r="2.6" stroke="currentColor" strokeWidth="1.2" />
+        </svg>
+    );
+}
+
+function SlashGlyph() {
+    return (
+        <svg aria-hidden viewBox="0 0 12 12" width="12" height="12" fill="none">
+            <path d="M3 9 9 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        </svg>
     );
 }

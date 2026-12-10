@@ -320,7 +320,7 @@ test("五节按语义分好，且顺序稳定", async () => {
     const sections = Array.from(
         document.body.querySelectorAll<HTMLElement>("[data-hs-midi-settings-section]"),
     ).map((node) => node.getAttribute("data-hs-midi-settings-section"));
-    expect(sections).toEqual(["notes", "grid", "display", "channels", "audition"]);
+    expect(sections).toEqual(["notes", "grid", "display", "channels", "sound"]);
 });
 
 test("默认通道只有一个入口（通道矩阵的「写」列）", async () => {
@@ -360,7 +360,7 @@ test("每节都至少有一个控件，且通道节恰好一张三列表", async
     expect(channels.querySelectorAll("[data-hs-midi-channel-matrix]").length).toBe(1);
     // 试听节里没有矩阵 —— 它只回答"响不响、多响、什么音色"。
     const audition = document.body.querySelector<HTMLElement>(
-        '[data-hs-midi-settings-section="audition"]',
+        '[data-hs-midi-settings-section="sound"]',
     )!;
     expect(audition.querySelectorAll('[role="group"]').length).toBe(0);
     for (const key of ["midi_preview_gain", "midi_preview_timbre", "midi_preview_polyphony"]) {
@@ -374,7 +374,7 @@ test("initialSection 会把焦点落到那一节", async () => {
             <Provider store={makeStore()}>
                 <AppThemeProvider>
                     <I18nProvider>
-                        <MidiSettingsDialog {...makeProps()} initialSection="audition" />
+                        <MidiSettingsDialog {...makeProps()} initialSection="sound" />
                     </I18nProvider>
                 </AppThemeProvider>
             </Provider>,
@@ -385,7 +385,7 @@ test("initialSection 会把焦点落到那一节", async () => {
         await new Promise((resolve) => setTimeout(resolve, 20));
     });
     const section = document.body.querySelector<HTMLElement>(
-        '[data-hs-midi-settings-section="audition"]',
+        '[data-hs-midi-settings-section="sound"]',
     );
     expect(section).not.toBeNull();
     expect(section!.contains(document.activeElement), "焦点没有落进试听节").toBe(true);

@@ -35,7 +35,16 @@ export function stretchNotes(args: {
     /** 10%–400%（0.1–4）。非法值按 1 处理。 */
     readonly factor: number;
     readonly anchor: MidiTimeStretchAnchor;
+    /** 锚点处的网格步长（兼容旧调用方）。 */
     readonly gridSec: number;
+    /**
+     * 锚点处的最小长度（秒）。
+     *
+     * 【为什么优先于 gridSec】Tempo Map 下同一音乐时值在不同秒处长度不同：
+     * 4 秒前 1/16 = 0.25s、4 秒后 = 0.5s。调用方拿**锚点所在位置**的步长算
+     * 最小长度；传 `gridSec` 一个常数会把后段的最小长度按前段算。
+     */
+    readonly minLengthSecAt?: (atSec: number) => number;
 }): MidiNote[] | null {
     const indices = normalizeIndices(args.indices, args.notes.length);
     if (indices.length === 0) return null;
@@ -58,7 +67,10 @@ export function stretchNotes(args: {
             : args.anchor === "end"
               ? maxEnd
               : (minStart + maxEnd) / 2;
-    const minLength = minNoteLengthSec(args.gridSec);
+    const minLength =
+        args.minLengthSecAt != null
+            ? Math.max(0.005, args.minLengthSecAt(anchorSec))
+            : minNoteLengthSec(args.gridSec);
     const selected = new Set(indices);
     return args.notes.map((note, index) => {
         if (!selected.has(index)) return note;

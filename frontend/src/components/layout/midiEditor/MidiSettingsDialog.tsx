@@ -492,8 +492,8 @@ export function MidiSettingsDialog({
                      * 怎么样"，与"点音符要不要响"是同一件事的五个参数。分成两个窗口之后，
                      * 用户要在两个地方拼出一份完整的试听状态，而通道矩阵还出现了两次。
                      */}
-                    <div data-hs-midi-settings-section="audition">
-                        <AppFormSection title={t("midi_settings_section_audition")}>
+                    <div data-hs-midi-settings-section="sound">
+                        <AppFormSection title={t("midi_settings_section_sound")}>
                             {/*
                              * **两个开关**（I306）：监听（工具条扬声器）与试听（这里）。
                              * "编辑时也发声"不是第三个开关 —— 它是**试听的子项**：试听关着

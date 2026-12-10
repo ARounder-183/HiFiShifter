@@ -594,6 +594,15 @@ function buildMockTimeline(): Record<string, unknown> {
 const mockMidiNotes = new Map<string, Array<Record<string, unknown>>>();
 
 /**
+ * Take 级音符（混合 Take 夹具用）：key = `clipId::takeId`。
+ *
+ * 现有假后端按 clip 存一条 MIDI；混合 Take 的 Clip 需要"同一条 Clip 下两条
+ * MIDI Take 各自一份内容"，而 active 那条又可能是音频。take 级键让
+ * `get_midi_take(clipId, takeId)` 能回答正确的音符，同时不改变 clip 级路径。
+ */
+const mockMidiTakeNotes = new Map<string, Array<Record<string, unknown>>>();
+
+/**
  * MIDI Take 的**显式内容长度**（`data.length_sec`）。
  *
  * 【为什么必须记住它】长度是 take 上的一个**字段**，不是音符的派生量：标尺手柄
@@ -835,7 +844,15 @@ function sortMockNotes(notes: Array<Record<string, unknown>>): void {
 }
 
 /** 取（或惰性播种）某条 clip 的音符表；不是 MIDI clip 时返回 null。 */
-function mockMidiNotesFor(clipId: string): Array<Record<string, unknown>> | null {
+function mockMidiNotesFor(
+    clipId: string,
+    takeId?: string | null,
+): Array<Record<string, unknown>> | null {
+    const takeKey = takeId ? clipId + "::" + takeId : null;
+    if (takeKey) {
+        const takeNotes = mockMidiTakeNotes.get(takeKey);
+        if (takeNotes) return takeNotes;
+    }
     const existing = mockMidiNotes.get(clipId);
     if (existing) return existing;
     const timeline = buildMockTimeline() as {
@@ -983,7 +1000,7 @@ function applyMockMidiOp(
 
 /** 组装一条快照（字段名用后端的 snake_case，前端归一化器两种都认）。 */
 function mockMidiSnapshot(clipId: string, takeId: string): Record<string, unknown> | null {
-    const notes = mockMidiNotesFor(clipId);
+    const notes = mockMidiNotesFor(clipId, takeId);
     if (!notes) return null;
     const meta = mockMidiMetaFor(clipId);
     const preview = mockMidiPreviewFor(clipId);
@@ -1219,7 +1236,7 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
                 /** 前端标注的"这一步是什么"（见 `mockHistoryLabelForStep`）。 */
                 step?: string;
             };
-            const notes = mockMidiNotesFor(clipId);
+            const notes = mockMidiNotesFor(clipId, takeId);
             if (!notes) return { ok: false, error: "clip_not_found" };
             // 与内核同一判据：哈希不符就**整体拒绝**，绝不部分应用。
             if (patch.expectedHash && patch.expectedHash !== mockMidiHash(notes)) {
@@ -2059,6 +2076,31 @@ export function installMockBackend(): void {
      */
     (window as unknown as { __mockMidi?: unknown }).__mockMidi = {
         addClip: (args: Parameters<typeof mockAddMidiClip>[0]) => mockAddMidiClip(args),
+        /**
+         * 直接注入一条**完整后端形状**的 clip（混合 Take 夹具）。
+         *
+         * 【为什么不能复用 addClip】addClip 只建"一条 MIDI Take"的片段；
+         * 混合 Take 需要 takes[] 里同时有音频与多条 MIDI，且 active 是音频。
+         * 这里只把 take 级音符登记进 `mockMidiTakeNotes`，其余字段原样透传。
+         */
+        addRawClip: (clip: Record<string, unknown>) => {
+            const id = String(clip.id ?? "");
+            if (!id) throw new Error("addRawClip: id required");
+            const takes = Array.isArray(clip.takes) ? clip.takes : [];
+            for (const take of takes) {
+                const entry = take as Record<string, unknown>;
+                const takeId = String(entry.id ?? "");
+                const notes = entry.midi_take_note_data;
+                if (!takeId || !Array.isArray(notes)) continue;
+                mockMidiTakeNotes.set(
+                    id + "::" + takeId,
+                    notes.map((note) => ({ ...(note as Record<string, unknown>) })),
+                );
+            }
+            mockAddedClips.push({ ...clip });
+            mockSelectedClipId = id;
+            return id;
+        },
         setNotes: (clipId: string, notes: Array<Record<string, unknown>>) => {
             const next = notes.map((note) => ({ ...note }));
             sortMockNotes(next);
@@ -2080,6 +2122,7 @@ export function installMockBackend(): void {
             mockAddedClips.length = 0;
             mockAddedTracks.length = 0;
             mockMidiNotes.clear();
+            mockMidiTakeNotes.clear();
             mockMidiTakeMeta.clear();
             mockMidiPreview.clear();
             mockMidiTakeTempo.clear();

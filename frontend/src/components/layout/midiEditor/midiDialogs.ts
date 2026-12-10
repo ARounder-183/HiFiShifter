@@ -53,8 +53,7 @@ export type MidiVelocityMode = "set" | "scale" | "ramp";
  * 他要的是"试听"那一节，而不是"从头往下滚"。节名是**跳转目标**，所以它必须
  * 是数据（进联合载荷），而不是组件内部的一个 useState。
  */
-export type MidiSettingsSection =
-    "notes" | "grid" | "display" | "channels" | "audition" | "preview";
+export type MidiSettingsSection = "notes" | "grid" | "display" | "channels" | "sound" | "preview";
 
 /** 连奏的三种收尾方式。 */
 export type MidiLegatoMode = "next" | "overlap" | "fixed";

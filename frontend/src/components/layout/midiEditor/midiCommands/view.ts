@@ -4,7 +4,7 @@
  * 它们不改音符，只改「看见什么」。菜单里因此没有一条会进撤销栈。
  */
 import type { MidiCommandSpec, MidiEditCommand } from "../midiCommandSpecs";
-import { toggleClipLoop } from "../../../../features/session/clipLoop";
+import { clipLoopEnabled, toggleClipLoop } from "../../../../features/session/clipLoop";
 import { noSelection, writeOnly } from "./common";
 import {
     hideUnselectedChannels,
@@ -245,7 +245,7 @@ export const viewCommands = {
             toggleClipLoop({
                 clips: [clip],
                 ids: [clip.id],
-                loopEnabled: !clip.loopEnabled,
+                loopEnabled: !clipLoopEnabled(clip),
                 dispatch: ctx.dispatch,
             });
         },
