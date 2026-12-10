@@ -29,7 +29,56 @@ export function parseSelectClipRemoteArg(
     };
 }
 
-export function parseTimelineClipTake(take: TimelineClipTake): ClipTakeInfo {
+/**
+ * 一条 Take 的音符数组：**按内容哈希复用上一份**。
+ *
+ * lite 载荷会剥掉 `midi_take_note_data`，只留 count 与 hash（见后端
+ * `payload.rs`）。旧实现每次都 `take.midi_take_note_data?.map(...)`，载荷没有就是
+ * undefined —— 任何一次轮询之后，**非活跃** MIDI Take 的 lane 预览就整段消失。
+ *
+ * 复用规则（与顶层 Clip 的 `midiTakeNoteData` 同一口径）：
+ * - 有数组：哈希相同且长度相同 ⇒ 复用上一份数组（保住引用身份，几何缓存才命中）；
+ * - 没数组：哈希相同 ⇒ 复用；哈希变了 ⇒ undefined（绝不借旧内容画新内容）。
+ */
+function parseTakeMidiNotes(
+    raw: TimelineClipTake["midi_take_note_data"],
+    hash: string | undefined,
+    previous: ClipTakeInfo | undefined,
+): ClipTakeInfo["midiTakeNoteData"] {
+    if (raw) {
+        if (
+            previous?.midiTakeNoteData != null &&
+            hash != null &&
+            previous.midiTakeContentHash === hash &&
+            previous.midiTakeNoteData.length === raw.length
+        ) {
+            return previous.midiTakeNoteData;
+        }
+        return raw.map((n) => ({
+            startSec: n.start_sec,
+            endSec: n.end_sec,
+            note: n.note,
+            velocity: n.velocity,
+            channel: n.channel ?? 0,
+            muted: n.muted ?? false,
+            releaseVelocity: n.release_velocity ?? 0,
+        }));
+    }
+    if (previous == null) return undefined;
+    if (
+        hash != null &&
+        previous.midiTakeContentHash != null &&
+        hash !== previous.midiTakeContentHash
+    ) {
+        return undefined;
+    }
+    return previous.midiTakeNoteData;
+}
+
+export function parseTimelineClipTake(
+    take: TimelineClipTake,
+    previous?: ClipTakeInfo,
+): ClipTakeInfo {
     // 后端（插件 actor / 独立 App）把音节区间保存在 Take 上；mock 也走同一个
     // camelCase 投影。漏掉这一层会让自动分析的结果在 `fetchTimeline` 后消失，
     // 于是自动分析 effect 再次看到“没有区间”的 Clip —— 在 mock 里就是无限分析
@@ -63,15 +112,11 @@ export function parseTimelineClipTake(take: TimelineClipTake): ClipTakeInfo {
             channel: n.channel ?? 0,
         })),
         midiFillGaps: take.midi_fill_gaps ?? false,
-        midiTakeNoteData: take.midi_take_note_data?.map((n) => ({
-            startSec: n.start_sec,
-            endSec: n.end_sec,
-            note: n.note,
-            velocity: n.velocity,
-            channel: n.channel ?? 0,
-            muted: n.muted ?? false,
-            releaseVelocity: n.release_velocity ?? 0,
-        })),
+        midiTakeNoteData: parseTakeMidiNotes(
+            take.midi_take_note_data,
+            take.midi_take_content_hash,
+            previous,
+        ),
         midiTakeNoteCount: take.midi_take_note_count,
         midiTakeLengthSec: take.midi_take_length_sec,
         midiContentKind: take.midi_content_kind,
@@ -114,9 +159,22 @@ export function parseTimelineClipTake(take: TimelineClipTake): ClipTakeInfo {
     };
 }
 
-export function parseClipTakes(clip: TimelineClip, flat: ClipInfo): ClipTakeInfo[] {
+/**
+ * Clip → Take 列表。
+ *
+ * @param previousClip 上一次解析出的同一条 Clip：用来按「Take id + 内容哈希」复用
+ *        音符数组。没有它，lite 载荷的每一次轮询都会把非活跃 Take 的音符抹掉。
+ */
+export function parseClipTakes(
+    clip: TimelineClip,
+    flat: ClipInfo,
+    previousClip?: ClipInfo,
+): ClipTakeInfo[] {
     if (Array.isArray(clip.takes) && clip.takes.length > 0) {
-        return clip.takes.map(parseTimelineClipTake);
+        const previousById = new Map(
+            (previousClip?.takes ?? []).map((take) => [take.id, take] as const),
+        );
+        return clip.takes.map((take) => parseTimelineClipTake(take, previousById.get(take.id)));
     }
     // 旧后端/过渡载荷：用 flat 投影合成一个 take。
     const clipRate = clamp(Number(clip.clip_playback_rate ?? 1) || 1, 0.1, 10);
@@ -139,6 +197,16 @@ export function parseClipTakes(clip: TimelineClip, flat: ClipInfo): ClipTakeInfo
             sourceChannels: flat.sourceChannels,
             midiNoteData: flat.midiNoteData,
             midiFillGaps: flat.midiFillGaps ?? false,
+            // 【F54】旧载荷 fallback 漏了这四个字段：合成出来的那一条 Take 于是
+            // 看起来是音频，MIDI 身份 / 内容长度 / 哈希全部丢失。
+            midiTakeNoteData: flat.midiTakeNoteData,
+            midiTakeNoteCount: flat.midiTakeNoteCount,
+            midiTakeLengthSec: flat.midiTakeLengthSec,
+            midiContentKind: flat.midiContentKind,
+            midiTakeContentHash: flat.midiTakeContentHash,
+            midiPitchSource: flat.midiPitchSource ?? null,
+            midiPreviewEnabled: flat.midiPreviewEnabled,
+            midiPreviewGainDb: flat.midiPreviewGainDb,
             syllableSpansSec: flat.syllableSpansSec,
             syllableNotes: flat.syllableNotes,
             syllableAnalysisWindowSec: flat.syllableAnalysisWindowSec,

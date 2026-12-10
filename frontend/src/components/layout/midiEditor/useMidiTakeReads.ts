@@ -14,7 +14,7 @@
  */
 import React from "react";
 
-import { fetchTimeline } from "../../../features/session/sessionSlice";
+import { fetchTimeline, syncTakeMidiNotes } from "../../../features/session/sessionSlice";
 import { paramsApi } from "../../../services/api/params";
 import type { MidiNote, MidiTakeSnapshot } from "../../../features/midiEditor/types";
 import type { MidiNoteHandle } from "./midiNoteIdentity";
@@ -56,7 +56,7 @@ export function useMidiTakeReads(args: {
     readonly deferredRefreshRef: React.RefObject<boolean>;
     readonly dispatch: AppDispatch;
     readonly inFlightRef: React.RefObject<boolean>;
-    readonly isMidiClip: boolean;
+    readonly isMidiTarget: boolean;
     readonly pendingRef: React.RefObject<MidiPendingEdit | null>;
     readonly readHold: () => unknown;
     readonly refreshTakeRef: React.RefObject<
@@ -90,7 +90,7 @@ export function useMidiTakeReads(args: {
         deferredRefreshRef,
         dispatch,
         inFlightRef,
-        isMidiClip,
+        isMidiTarget,
         pendingRef,
         readHold,
         refreshTakeRef,
@@ -161,6 +161,25 @@ export function useMidiTakeReads(args: {
                 : new Set<MidiNoteHandle>();
             clearTransient();
             commitConfirmed(nextNotes, options.keepPending ? pendingRef.current : null);
+            /*
+             * **权威内容回流时间轴**：编辑一条非活跃 MIDI Take 之后，那条 lane 的
+             * 预览必须立刻跟着变。写的是"这份快照属于哪条 take"（`sessionKey`），
+             * 不是"此刻绑定哪条 take" —— 物化交接时两者恰好不同。
+             */
+            const ownerKey = options.sessionKey ?? bindingKey;
+            const sep = ownerKey.indexOf("|");
+            const ownerClipId = sep > 0 ? ownerKey.slice(0, sep) : clipId;
+            const ownerTakeId = sep > 0 ? ownerKey.slice(sep + 1) || null : takeId || null;
+            if (ownerClipId) {
+                dispatch(
+                    syncTakeMidiNotes({
+                        clipId: ownerClipId,
+                        takeId: ownerTakeId,
+                        contentHash: next.contentHash,
+                        notes: nextNotes,
+                    }),
+                );
+            }
             applySelection(kept, selectionIntentionalRef.current);
             // 快照到达 = 服务端已确认，试听草稿使命结束。
             setPreviewDraft(null);
@@ -173,13 +192,16 @@ export function useMidiTakeReads(args: {
             applySelection,
             bindingKey,
             clearTransient,
+            clipId,
             commitConfirmed,
+            dispatch,
             pendingRef,
             selectionIntentionalRef,
             selectionRef,
             setPreviewDraft,
             setSnapshot,
             snapshotRef,
+            takeId,
         ],
     );
 
@@ -193,7 +215,7 @@ export function useMidiTakeReads(args: {
                 deferredRefreshRef.current = true;
                 return;
             }
-            if (!clipId || !isMidiClip) {
+            if (!clipId || !isMidiTarget) {
                 // 空绑定也必须推进两个序号：否则上一个 clip 的在途读/写仍会被
                 // 当成"最新"，把已卸载绑定的音符写回画布。
                 requestSeqRef.current += 1;
@@ -282,7 +304,7 @@ export function useMidiTakeReads(args: {
             commitConfirmed,
             deferredRefreshRef,
             inFlightRef,
-            isMidiClip,
+            isMidiTarget,
             pendingRef,
             reportFailure,
             requestSeqRef,
@@ -332,7 +354,7 @@ export function useMidiTakeReads(args: {
         writeSeqRef.current.invalidate();
         setBusy(false);
         setPendingEdit(null);
-        if (!bindingKey || !isMidiClip) {
+        if (!bindingKey || !isMidiTarget) {
             snapshotRef.current = null;
             commitConfirmed([], null);
             applySelection(new Set(), false);
@@ -377,7 +399,7 @@ export function useMidiTakeReads(args: {
         applySnapshot,
         bindingKey,
         commitConfirmed,
-        isMidiClip,
+        isMidiTarget,
         readHold,
         refreshTake,
         requestSeqRef,

@@ -403,7 +403,7 @@ export function MidiEditorToolbar({
                     </ToolbarSlot>
                 </Box>
 
-                {!shell.isMidiClip && onCreateClip ? (
+                {!shell.isMidiTarget && onCreateClip ? (
                     <AppIconButton
                         className="shrink-0"
                         icon={<PlusIcon />}

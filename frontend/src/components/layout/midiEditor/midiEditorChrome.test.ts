@@ -1846,13 +1846,19 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
      * 与 `note.startSec` 比较，于是变速 / 裁剪 / 倒放 / Loop 的片段上边界线、
      * 越界阴影、fitLength、zoomToFit 全部错位。
      *
-     * 这条门禁钉的是"**只有一个翻译点**"：除 `midiItemTarget`（解析窗口）与
-     * `useMidiTransport`（定位播放头，本来就是工程域）之外，任何文件都不许直接读
-     * `clip.lengthSec`；边界必须从 `consumption` / `itemBoundsOf` 来。
+     * 这条门禁钉的是"**只有一个翻译点**"：除 `midiItemTarget`（解析窗口）、
+     * `midiEditorTarget`（把绑定 Take 投影成窗口）与 `useMidiTransport`（定位
+     * 播放头，本来就是工程域）之外，任何文件都不许直接读 `clip.lengthSec`；
+     * 边界必须从 `consumption` / `itemBoundsOf` 来。
      */
-    it("G-ONE-WINDOW：工程长度只在两个时间域翻译点出现", () => {
-        // useMidiTransport 算的是"播放头跳到片段末尾"的工程位置，从不与音符比较。
-        const allowed = new Set(["midiItemTarget.ts", "useMidiTransport.ts"]);
+    it("G-ONE-WINDOW：工程长度只在三个时间域翻译点出现", () => {
+        // useMidiTransport 算的是"播放头跳到片段末尾"的工程位置，从不与音符比较；
+        // midiEditorTarget 是**唯一**把 Clip 字段翻译成 Take 窗口的地方。
+        const allowed = new Set([
+            "midiEditorTarget.ts",
+            "midiItemTarget.ts",
+            "useMidiTransport.ts",
+        ]);
         const offenders: string[] = [];
         for (const name of midiProductFiles()) {
             if (allowed.has(name)) continue;

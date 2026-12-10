@@ -55,7 +55,7 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
         grid: "1/16",
         snapEnabled: true,
         phase: "ready",
-        isMidiClip: true,
+        isMidiTarget: true,
         itemTarget: {
             kind: "take" as const,
             clipId: "clip",

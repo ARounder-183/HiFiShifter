@@ -4,6 +4,7 @@ import {
     replaceMidiClipDataRemote,
     fetchTimeline,
     importMidiDirectRemote,
+    setClipActiveTakeRemote,
 } from "../../../../features/session/sessionSlice";
 import { openMidiEditor } from "../../../../features/midiEditor/openMidiEditor";
 import { webApi } from "../../../../services/webviewApi";
@@ -11,7 +12,7 @@ import { hostMode } from "../../../../services/hostCapabilities";
 import { coreApi } from "../../../../services/api/core";
 import { paramsApi } from "../../../../services/api/params";
 import { resolveRootTrackId } from "../../../../features/session/trackUtils";
-import { isMidiTakeClip } from "../../../../utils/clipContentKind";
+import { clipHasMidiTake, resolveActiveMidiTake } from "../../../../utils/takeContentKind";
 import { SCALE_NOTES } from "../../../../utils/musicalScales";
 import type { TimelineSessionSlice } from "./useTimelineState";
 import type { AppDispatch, RootState } from "../../../../app/store";
@@ -196,7 +197,23 @@ export function useTimelineMidiActions({
             // 不碰宿主任何写接口；此前按 `!isPluginMode()` 整段跳过，于是插件里点
             // 「导出 MIDI」会落到"音高曲线导出"那条路，而 MIDI Take 没有可压平的
             // 曲线 —— 结果是一个空文件或一条错误。
-            if (single && isMidiTakeClip(single)) {
+            /*
+             * 【判据是"这条 Clip 里有没有 MIDI Take"】混合 Take 的 Clip 在 active 是
+             * 音频时，旧判据会落到"按音高曲线导出"那条路 —— 用户点的是「导出 MIDI」，
+             * 拿到的却是一段曲线（或者空文件）。
+             *
+             * 【为什么要先切 active】内核的 `export_midi_take` 读的是 Clip 上的
+             * MIDI Take（= active 的那一条），没有"按 takeId 导出"的入口。因此这里
+             * 先把要导出的 MIDI Take 切成 active —— 与用户手动切一次完全同一条路径，
+             * 同样是一条可撤销的编辑。
+             */
+            if (single && clipHasMidiTake(single)) {
+                const midiTake = resolveActiveMidiTake(single);
+                if (midiTake && single.activeTakeId !== midiTake.id) {
+                    await dispatch(
+                        setClipActiveTakeRemote({ clipId: single.id, takeId: midiTake.id }),
+                    );
+                }
                 await paramsApi.exportMidiTake(single.id, saveResult.path);
                 return;
             }
@@ -253,7 +270,7 @@ export function useTimelineMidiActions({
                 projectScaleNotes: scaleNotes,
             });
         },
-        [sessionRef],
+        [dispatch, sessionRef],
     );
 
     return {

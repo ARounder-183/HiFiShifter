@@ -53,7 +53,7 @@ import type { MidiEditorViewportWiringResult } from "./useMidiEditorViewportWiri
 /** `useMidiEditorFlatFields` 的输入：一组**已完成**的层。 */
 export interface MidiEditorFlatParts {
     readonly clip: ClipInfo | null;
-    readonly isMidiClip: boolean;
+    readonly isMidiTarget: boolean;
     readonly takeId: string;
     readonly itemTarget: MidiTakeTarget;
     /** 三层内容 + 选区 + 会话 + 试听（`useMidiEditorSession` 的返回）。 */
@@ -93,7 +93,7 @@ export interface MidiEditorFlatParts {
 function useMidiEditorFlatFields(parts: MidiEditorFlatParts) {
     const {
         clip,
-        isMidiClip,
+        isMidiTarget,
         takeId,
         itemTarget,
         derived,
@@ -247,7 +247,7 @@ function useMidiEditorFlatFields(parts: MidiEditorFlatParts) {
     return {
         // 数据
         clip,
-        isMidiClip,
+        isMidiTarget,
         takeId,
         snapshot,
         notes: visibleNotes,

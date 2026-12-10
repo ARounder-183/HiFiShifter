@@ -18,8 +18,7 @@ const CLIP = { id: "clip-1", trackId: "track-1", startSec: 12, lengthSec: 8 };
 
 function resolve(overrides: Partial<Parameters<typeof resolveMidiTakeTarget>[0]> = {}) {
     return resolveMidiTakeTarget({
-        clip: CLIP,
-        isMidiClip: true,
+        boundary: CLIP,
         takeId: "take-1",
         role: "midi_take",
         takeReadonly: false,
@@ -53,17 +52,18 @@ describe("resolveMidiTakeTarget —— 四种绑定状态", () => {
         expect(target.role).toBe("pitch_reference");
     });
 
-    it("有音频片段：草稿落在它所在的轨道上", () => {
-        const target = resolve({ isMidiClip: false });
+    it("有音频片段（没有 MIDI 目标）：草稿落在调用方给的轨道上", () => {
+        const target = resolve({ boundary: null });
         expect(target.kind).toBe("draft");
         if (target.kind !== "draft") throw new Error("unreachable");
-        expect(target.trackId).toBe("track-1");
+        // 模型层按「绑定片段所在轨 → 选中轨 → 第一轨」算好这个值再传进来。
+        expect(target.trackId).toBe("track-2");
         expect(target.consumption.projectLengthSec).toBe(8);
         expect(target.role).toBe("midi_take");
     });
 
     it("无绑定：草稿落在 fallback 轨道上", () => {
-        const target = resolve({ clip: null, isMidiClip: false });
+        const target = resolve({ boundary: null });
         expect(target.kind).toBe("draft");
         if (target.kind !== "draft") throw new Error("unreachable");
         expect(target.trackId).toBe("track-2");
@@ -78,14 +78,14 @@ describe("resolveMidiTakeTarget —— 四种绑定状态", () => {
     });
 
     it("宿主不可写：草稿也不可写（不能假装能建片段）", () => {
-        const target = resolve({ clip: null, isMidiClip: false, hostWritable: false });
+        const target = resolve({ boundary: null, hostWritable: false });
         expect(target.writable).toBe(false);
     });
 });
 
 describe("clip 长度的非法值", () => {
     it("走 `clampMidiItemLength` 的同一条夹取（窗口需要真实长度）", () => {
-        const target = resolve({ clip: { ...CLIP, lengthSec: Number.NaN } });
+        const target = resolve({ boundary: { ...CLIP, lengthSec: Number.NaN } });
         if (target.kind !== "take") throw new Error("unreachable");
         expect(target.consumption.projectLengthSec).toBe(MIDI_ITEM_LENGTH.min);
     });

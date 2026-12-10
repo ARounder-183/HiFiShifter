@@ -387,7 +387,7 @@ function applyTimelineStateInner(
             groupId: clip.group_id ?? undefined,
         };
 
-        const takes = parseClipTakes(clip, parsed);
+        const takes = parseClipTakes(clip, parsed, oldClipsById.get(clip.id));
         return {
             ...parsed,
             takes,

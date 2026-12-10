@@ -48,7 +48,7 @@ import { DEFAULT_GUTTER_SIZES, GUTTER_LIMITS } from "../../features/dock/dockSch
 import { setGutterSize } from "../../features/dock/dockSlice";
 import { isModifierActive } from "../../features/keybindings/keybindingsSlice";
 import { isClipSplittableAtSec, resolveSplitTargetsAtSec } from "./timeline/splitTargets";
-import { resolveClipContentKind } from "../../utils/clipContentKind";
+import { clipHasMidiTake } from "../../utils/takeContentKind";
 import { normalizedTrackColorCss } from "./timeline/runtime/timelineCanvasStyle";
 import { defaultFadeDirFor, FADE_PRESETS } from "./timeline/reaperFade";
 import { hostFadeDisplayShape } from "./timeline/hostFadeDisplay";
@@ -71,6 +71,7 @@ import {
     removeClipsRemote,
     closeTrackGapsRemote,
     hydrateMidiTakeNotes,
+    setMidiEditorBinding,
     setClipSelection as setClipSelectionAction,
 } from "../../features/session/sessionSlice";
 import type { ClipSelectionSnapshot } from "../../features/selection/clipSelectionModel";
@@ -346,6 +347,9 @@ export const TimelinePanel: React.FC = () => {
      */
     useMidiTakeNoteHydration({
         clips: s.clips,
+        // 展开全部 Take 时，非活跃 MIDI Take 的 lane 才有内容要画 —— 也只有那时
+        // 才值得为它补一次音符。
+        includeInactiveTakes: s.showAllTakes,
         hydrate: React.useCallback(
             (payload: Parameters<typeof hydrateMidiTakeNotes>[0]) =>
                 dispatch(hydrateMidiTakeNotes(payload)),
@@ -503,7 +507,19 @@ export const TimelinePanel: React.FC = () => {
     const activateTrackLaneTake = React.useCallback(
         (clipId: string, takeId: string) => {
             void dispatch(setClipActiveTakeRemote({ clipId, takeId }));
+            /*
+             * **切 Take 要把编辑器带过去**。
+             *
+             * 点一条非活跃 lane 的语义是"我要看/改这一条"，而 MIDI 编辑器此刻可能
+             * 还绑在同一个 Clip 的另一条 Take 上 —— 只切 active 会让"时间轴上高亮
+             * 的是 B、编辑器里改的是 A"。只在这条 Clip 已经被绑定时才跟，避免用户
+             * 在时间轴上随手点一下就把编辑器换源。
+             */
+            if (store.getState().session.midiEditorBinding?.clipId === clipId) {
+                dispatch(setMidiEditorBinding({ clipId, takeId }));
+            }
         },
+        // `store` 是模块级单例（不是 state），不参与依赖比较。
         [dispatch],
     );
     /**
@@ -788,23 +804,21 @@ export const TimelinePanel: React.FC = () => {
             onClipDoubleClick: ({ clipId }: { clipId: string }) => {
                 const current = sessionRef.current;
                 const target = current.clips.find((entry) => entry.id === clipId);
-                if (!target || resolveClipContentKind(target) === "audio") return false;
+                // 【判据是"这条 Clip 里有没有 MIDI Take"】混合 Take 的 Clip 在
+                // active 是音频时也必须能双击打开 —— 否则用户以为它没有 MIDI。
+                if (!target || !clipHasMidiTake(target)) return false;
                 if (!current.timelineSnap.doubleClickMidiClipOpensEditor) return false;
-                const take =
-                    target.takes?.find((entry) => entry.id === target.activeTakeId) ??
-                    target.takes?.[0];
-                openMidiEditor(dispatch, store.getState, clipId, take?.id ?? null);
+                // takeId = null ⇒ 跟随 active；目标解析器会把"active 是音频"的
+                // 混合 Clip 解析到它的第一条 MIDI Take。
+                openMidiEditor(dispatch, store.getState, clipId, null);
                 return true;
             },
             // MIDI 身份 chip：左键永远打开编辑器（不读"双击打开"设置）。
             onMidiChipActivate: (clipId: string) => {
                 const current = sessionRef.current;
                 const target = current.clips.find((entry) => entry.id === clipId);
-                if (!target || resolveClipContentKind(target) === "audio") return;
-                const take =
-                    target.takes?.find((entry) => entry.id === target.activeTakeId) ??
-                    target.takes?.[0];
-                openMidiEditor(dispatch, store.getState, clipId, take?.id ?? null);
+                if (!target || !clipHasMidiTake(target)) return;
+                openMidiEditor(dispatch, store.getState, clipId, null);
             },
             onClipPointerDownIntercept: (args: {
                 clipId: string;

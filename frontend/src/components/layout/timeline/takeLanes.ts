@@ -1,6 +1,7 @@
 // 原/插件共享take波形投影；宿主淡化元数据只影响UI，不能重复处理声音。
 import { clipTakeWaveformGain, clipWaveformGain } from "./clipGain";
-import type { ClipInfo, ClipTakeInfo } from "../../../features/session/sessionTypes";
+import type { ClipInfo } from "../../../features/session/sessionTypes";
+import { isAudioTake } from "../../../utils/takeContentKind";
 import type { WaveformSceneClip } from "../../../waveform/sceneBuilder";
 
 export interface TakeLaneLayout {
@@ -15,26 +16,14 @@ export interface TakeLaneLayout {
 
 export const MIN_TAKE_LANE_HEIGHT_PX = 14;
 
-/**
- * 音频 Take 判据：没有音符内容即为音频。
+/*
+ * 音频 Take 判据统一在 `utils/takeContentKind`（`resolveTakeContentKind === "audio"`）。
  *
  * 【为什么不看 `sourcePath`】插件里的 Take 由宿主枚举得到，**从不携带** `sourcePath`
  * （PCM 只能经 ARA 授权取得，见后端 `present_host_inventory` 的安全不变式）。用
  * `sourcePath` 当判据会让插件里的多 Take item 一条 lane 都展不开 —— 而"这个 item 有
  * 3 个 take、哪个是 active、哪个倒放"恰恰是宿主已经告诉我们、用户最想看到的信息。
- *
- * 音符判据同时覆盖 `midiNoteData`（旧音高参考镜像）与 `midiTakeNoteData`（新 MIDI Take），
- * 并显式拒绝带 MIDI 角色/内容长度的空 take；空 MIDI item 不能退化成音频 lane。
  */
-function isAudioTake(take: ClipTakeInfo): boolean {
-    return (
-        take.midiContentKind !== "pitch_reference" &&
-        take.midiContentKind !== "midi_take" &&
-        (!take.midiNoteData || take.midiNoteData.length === 0) &&
-        (!take.midiTakeNoteData || take.midiTakeNoteData.length === 0) &&
-        (take.midiTakeLengthSec ?? 0) <= 1e-9
-    );
-}
 
 /**
  * 计算一个 Clip 的全部 Take lane；空间不足或非多 Take 时返回 null。

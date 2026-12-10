@@ -38,7 +38,7 @@ import { AppIconButton, AppSelect } from "../../../ui";
 import { AppAnchoredMenu, type AppMenuItemSpec } from "../../../ui/Menu";
 import { useAppSelector } from "../../../app/hooks";
 import { useI18n } from "../../../i18n/I18nProvider";
-import { resolveClipContentKind } from "../../../utils/clipContentKind";
+import { clipHasMidiTake, listMidiTakes } from "../../../utils/takeContentKind";
 import type { MidiRunCommand } from "./midiCommandSpecs";
 
 /** 无绑定时的占位值：它必须出现在选项里，否则 Select 会显示空白。 */
@@ -90,7 +90,9 @@ export function MidiSourceMenu({
     }, [runCommand, takeId]);
 
     const entries = React.useMemo(() => {
-        const midiClips = clips.filter((entry) => resolveClipContentKind(entry) !== "audio");
+        // 【判据是"这条 Clip 里有没有 MIDI Take"】扁平判据会把混合 Take 的 Clip
+        // 在 active 是音频时判成音频 —— 用户在源列表里找不到它。
+        const midiClips = clips.filter((entry) => clipHasMidiTake(entry));
         const trackName = (trackId: string) =>
             tracks.find((entry) => entry.id === trackId)?.name ?? "";
         /*
@@ -145,13 +147,18 @@ export function MidiSourceMenu({
         [runCommand],
     );
 
+    /*
+     * Take 子菜单只列 **MIDI Take**：这个编辑器编辑的是 MIDI，把音频 Take 列进来
+     * 只会让用户点进一块空画布。要切 active Take 仍然有下面那条「设为活动 Take」。
+     */
+    const midiTakes = React.useMemo(() => listMidiTakes(clip), [clip]);
     const takeEntries = React.useMemo(
         () =>
-            takes.map((entry) => ({
+            midiTakes.map((entry) => ({
                 value: entry.id,
                 label: entry.name || entry.id,
             })),
-        [takes],
+        [midiTakes],
     );
 
     /* 图标形态的菜单：片段清单（单选）+ Take 子菜单 + 跟随选择。 */

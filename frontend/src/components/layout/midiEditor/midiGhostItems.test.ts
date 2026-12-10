@@ -48,7 +48,7 @@ describe("ghostNotesFromItems", () => {
     it("邻居的源域秒经工程域映射到本片段源域", () => {
         const neighbour = clip({ id: "b", startSec: 8, lengthSec: 8 });
         const ghosts = ghostNotesFromItems({
-            sources: [{ clip: neighbour, notes: [note(1, 2)] }],
+            sources: [{ window: neighbour, notes: [note(1, 2)] }],
             clip: target,
             consumption: targetWindow,
         });
@@ -62,7 +62,7 @@ describe("ghostNotesFromItems", () => {
         const neighbour = clip({ id: "b", startSec: 20, lengthSec: 8 });
         expect(
             ghostNotesFromItems({
-                sources: [{ clip: neighbour, notes: [note(1, 2)] }],
+                sources: [{ window: neighbour, notes: [note(1, 2)] }],
                 clip: target,
                 consumption: targetWindow,
             }),
@@ -72,7 +72,7 @@ describe("ghostNotesFromItems", () => {
     it("播放速率参与映射（邻居被拉快一倍 ⇒ 工程位置减半）", () => {
         const neighbour = clip({ id: "b", startSec: 4, lengthSec: 8, playbackRate: 2 });
         const ghosts = ghostNotesFromItems({
-            sources: [{ clip: neighbour, notes: [note(2, 3)] }],
+            sources: [{ window: neighbour, notes: [note(2, 3)] }],
             clip: target,
             consumption: targetWindow,
         });
@@ -90,7 +90,7 @@ describe("ghostNotesFromItems", () => {
             reversed: true,
         });
         const ghosts = ghostNotesFromItems({
-            sources: [{ clip: neighbour, notes: [note(1, 2)] }],
+            sources: [{ window: neighbour, notes: [note(1, 2)] }],
             clip: target,
             consumption: targetWindow,
         });
@@ -102,7 +102,7 @@ describe("ghostNotesFromItems", () => {
     it("没有本片段（草稿态）⇒ 空：没有坐标可映射", () => {
         expect(
             ghostNotesFromItems({
-                sources: [{ clip: clip({ id: "b", startSec: 0 }), notes: [note(0, 1)] }],
+                sources: [{ window: clip({ id: "b", startSec: 0 }), notes: [note(0, 1)] }],
                 clip: null,
                 consumption: targetWindow,
             }),
@@ -114,7 +114,7 @@ describe("ghostNotesFromItems", () => {
         const neighbour = clip({ id: "b", startSec: 0, sourceStartSec: 4, sourceEndSec: 16 });
         expect(
             ghostNotesFromItems({
-                sources: [{ clip: neighbour, notes: [note(0.5, 1)] }],
+                sources: [{ window: neighbour, notes: [note(0.5, 1)] }],
                 clip: target,
                 consumption: targetWindow,
             }),
@@ -125,7 +125,7 @@ describe("ghostNotesFromItems", () => {
         const neighbour = clip({ id: "b", startSec: 2, lengthSec: 8 });
         const notes = [note(0, 1), note(2, 3)];
         const ghosts = ghostNotesFromItems({
-            sources: [{ clip: neighbour, notes }],
+            sources: [{ window: neighbour, notes }],
             clip: target,
             consumption: targetWindow,
         });

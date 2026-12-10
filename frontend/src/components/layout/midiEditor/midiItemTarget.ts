@@ -135,15 +135,18 @@ export function midiNewClipDefaultLengthSec(bpm: number, beatsPerBar: number): n
 /**
  * 解析"编辑器现在作用于哪一条 take"。
  *
- * | 绑定 | kind | 能写 |
+ * | 输入 | kind | 能写 |
  * |---|---|---|
- * | 有 MIDI 片段 | `take` | 宿主可写 且 take 不是只读 |
- * | 有音频片段 / 无绑定 | `draft` | 宿主可写 |
+ * | 有 MIDI 目标（`boundary` 非空） | `take` | 宿主可写 且 take 不是只读 |
+ * | 音频片段 / 无绑定 | `draft` | 宿主可写 |
+ *
+ * 【为什么入参叫 `boundary` 而不是 `clip`】它是**一条 Take 的投影**
+ * （`midiEditorTarget.projectClipForTake`），不是 Clip 的扁平字段。名字必须不同，
+ * 否则下一个人会顺手把 `clip.sourceStartSec` 又读回来 —— 那正是"标尺按另一条
+ * Take 解释"的成因。
  */
 export function resolveMidiTakeTarget(args: {
-    readonly clip: MidiClipBoundary | null;
-    /** 这个片段的内容是不是 MIDI（音频片段不能当 MIDI 编辑器的主体）。 */
-    readonly isMidiClip: boolean;
+    readonly boundary: MidiClipBoundary | null;
     readonly takeId: string | null;
     readonly role: MidiItemRole | null;
     /** 非活动 take（插件里的只读 take）。 */
@@ -158,16 +161,15 @@ export function resolveMidiTakeTarget(args: {
     readonly draftStartSec: number;
 }): MidiTakeTarget {
     const {
-        clip,
+        boundary: clip,
         draftLengthSec,
         draftStartSec,
         fallbackTrackId,
         hostWritable,
-        isMidiClip,
         role,
         takeId,
     } = args;
-    if (clip != null && isMidiClip) {
+    if (clip != null) {
         const clipLengthSec = clampMidiItemLength(clip.lengthSec);
         const sourceStartSec = clip.sourceStartSec ?? 0;
         const consumption = resolveClipConsumption({
@@ -198,8 +200,8 @@ export function resolveMidiTakeTarget(args: {
     const draftStart = Math.max(0, Number.isFinite(draftStartSec) ? draftStartSec : 0);
     return {
         kind: "draft",
-        // 有音频片段时，草稿落在它所在的轨道上（用户是在"这一轨"里工作）。
-        trackId: clip?.trackId ?? fallbackTrackId,
+        // 调用方已按「绑定片段所在轨 → 选中轨 → 第一轨」排好优先级。
+        trackId: fallbackTrackId,
         startSec: draftStart,
         consumption: resolveDraftConsumption(draftLength, draftStart),
         role: "midi_take",

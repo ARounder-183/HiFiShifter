@@ -33,7 +33,7 @@ import React from "react";
 import { useAppSelector } from "../../../app/hooks";
 import type { ClipInfo } from "../../../features/session/sessionTypes";
 import { isModifierActive, selectKeybinding } from "../../../features/keybindings/keybindingsSlice";
-import { resolveClipContentKind } from "../../../utils/clipContentKind";
+import { clipHasMidiTake } from "../../../utils/takeContentKind";
 import {
     canReadHostMidi,
     canWriteHostMidi,
@@ -43,6 +43,7 @@ import type { MidiMenuCaps } from "./midiMenuModel";
 import type { MidiLaneSpec } from "../../../features/midiEditor/lanes";
 import type { MidiWheelBindings } from "./midiWheelMatrix";
 import { midiNewClipDefaultLengthSec, resolveMidiTakeTarget } from "./midiItemTarget";
+import type { MidiClipBoundary } from "./midiItemTarget";
 import type { MidiTakeSnapshot } from "../../../features/midiEditor/types";
 import type { MidiEditorSettings } from "../../../features/midiEditor/settings";
 import type { MidiTakeTarget } from "./midiItemTarget";
@@ -56,8 +57,15 @@ export interface MidiEditorHostAccessArgs {
 
 /** `useMidiEditorItemTarget` 的输入（见 `midiItemTarget.resolveMidiTakeTarget`）。 */
 export interface MidiEditorItemTargetArgs {
-    readonly clip: ClipInfo | null;
-    readonly isMidiClip: boolean;
+    /**
+     * 绑定 Take 的**窗口投影**（`midiEditorTarget.projectClipForTake`）。
+     *
+     * 【为什么不是 `ClipInfo`】编辑器只该看见一条 Take 的窗口；传整条 Clip 进来，
+     * 下一个人就会顺手读 `clip.sourceStartSec`，而那是 **active Take** 的。
+     */
+    readonly boundary: MidiClipBoundary | null;
+    /** 绑定片段所在轨道（草稿态回退用；`boundary` 为空时也能拿到）。 */
+    readonly boundClipTrackId: string | null;
     readonly takeId: string;
     readonly snapshot: MidiTakeSnapshot | null;
     readonly takeReadonly: boolean;
@@ -257,8 +265,8 @@ function useMidiEditorHostAccess(args: MidiEditorHostAccessArgs) {
 /** 编辑器现在作用于**哪一段**：片段边界 + 草稿长度。 */
 function useMidiEditorItemTarget(args: MidiEditorItemTargetArgs) {
     const {
-        clip,
-        isMidiClip,
+        boundary,
+        boundClipTrackId,
         takeId,
         snapshot,
         takeReadonly,
@@ -309,22 +317,22 @@ function useMidiEditorItemTarget(args: MidiEditorItemTargetArgs) {
     const itemTarget = React.useMemo(
         () =>
             resolveMidiTakeTarget({
-                clip,
-                isMidiClip,
+                boundary,
                 takeId: takeId || null,
                 role: snapshot?.pitchSource ? "pitch_reference" : null,
                 takeReadonly,
                 hostWritable,
-                fallbackTrackId: selectedTrackId ?? tracks[0]?.id ?? null,
+                // 草稿落在「绑定片段所在轨 → 选中轨 → 第一轨」。
+                fallbackTrackId: boundClipTrackId ?? selectedTrackId ?? tracks[0]?.id ?? null,
                 draftLengthSec,
                 draftStartSec: readDraftStartSec(),
             }),
         [
-            clip,
+            boundClipTrackId,
+            boundary,
             draftLengthSec,
             readDraftStartSec,
             hostWritable,
-            isMidiClip,
             selectedTrackId,
             snapshot?.pitchSource,
             takeId,
@@ -349,7 +357,7 @@ function useMidiEditorItemTarget(args: MidiEditorItemTargetArgs) {
     const nextDraftName = React.useCallback(
         () =>
             tVars("midi_default_clip_name", {
-                n: clips.filter((entry) => resolveClipContentKind(entry) !== "audio").length + 1,
+                n: clips.filter((entry) => clipHasMidiTake(entry)).length + 1,
             }),
         [clips, tVars],
     );

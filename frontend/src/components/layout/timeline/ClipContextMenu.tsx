@@ -53,6 +53,7 @@ import {
 } from "../../../utils/channelMode";
 import { webApi } from "../../../services/webviewApi";
 import { paramsApi } from "../../../services/api/params";
+import { resolveActiveMidiTake } from "../../../utils/takeContentKind";
 import { fetchTimeline } from "../../../features/session/thunks/transportThunks";
 import {
     buildClipMenuModel,
@@ -548,15 +549,16 @@ export const ClipContextMenu: React.FC<{
         "replace-midi": () => onReplaceMidi?.(midiContentIds),
         "replace-midi-all": () => onReplaceMidi?.(midiContentIds),
         "split-midi-tracks": () => onSplitMidiTracks?.(clip.id),
+        /*
+         * MIDI 动作一律指向**活跃的 MIDI Take**（active 是 MIDI 就是它，否则第一条
+         * MIDI Take）。旧实现取的是 `clip.takes[0]` —— 混合 Take 的 Clip 里那可能
+         * 是一条音频 Take，于是"编辑 MIDI"打开的是空画布。
+         */
         "edit-midi": () => {
-            const active =
-                clip.takes?.find((take) => take.id === clip.activeTakeId) ?? clip.takes?.[0];
-            onEditMidi?.(clip.id, active?.id ?? null);
+            onEditMidi?.(clip.id, resolveActiveMidiTake(clip)?.id ?? null);
         },
         "copy-midi": () => {
-            const active =
-                clip.takes?.find((take) => take.id === clip.activeTakeId) ?? clip.takes?.[0];
-            onCopyMidi?.(clip.id, active?.id ?? null);
+            onCopyMidi?.(clip.id, resolveActiveMidiTake(clip)?.id ?? null);
         },
         "host-midi-editor": () => onOpenHostMidiEditor?.(clip.id),
         "scan-fake-stereo": () => onScanFakeStereo?.(ids),
@@ -583,25 +585,27 @@ export const ClipContextMenu: React.FC<{
             if (pitchOnlyIds.length > 0) onUpdatePitchRef?.(pitchOnlyIds);
         },
         "midi-preview": () => {
-            const active =
-                clip.takes?.find((take) => take.id === clip.activeTakeId) ?? clip.takes?.[0];
             void paramsApi
-                .setMidiPreview(clip.id, active?.id ?? null, clip.midiPreviewEnabled === false)
+                .setMidiPreview(
+                    clip.id,
+                    resolveActiveMidiTake(clip)?.id ?? null,
+                    clip.midiPreviewEnabled === false,
+                )
                 .then(() => void dispatch(fetchTimeline()));
         },
         "midi-as-pitch-ref": () => {
-            const active =
-                clip.takes?.find((take) => take.id === clip.activeTakeId) ?? clip.takes?.[0];
             void paramsApi
                 // 只打开开关：已选好的规则（通道 / 压平）必须原样保留。
-                .setMidiPitchSource(clip.id, active?.id ?? null, { enabled: true })
+                .setMidiPitchSource(clip.id, resolveActiveMidiTake(clip)?.id ?? null, {
+                    enabled: true,
+                })
                 .then(() => void dispatch(fetchTimeline()));
         },
         "midi-clear-pitch-ref": () => {
-            const active =
-                clip.takes?.find((take) => take.id === clip.activeTakeId) ?? clip.takes?.[0];
             void paramsApi
-                .setMidiPitchSource(clip.id, active?.id ?? null, { enabled: false })
+                .setMidiPitchSource(clip.id, resolveActiveMidiTake(clip)?.id ?? null, {
+                    enabled: false,
+                })
                 .then(() => void dispatch(fetchTimeline()));
         },
         "quick-export": () => onQuickExport(anyPitch ? audioOnlyIds : ids),
@@ -614,6 +618,11 @@ export const ClipContextMenu: React.FC<{
     };
     // 声道模式是一族同形项：按前缀解析出模式号，避免在模型里塞 5 个闭包。
     const runAction = (key: string) => {
+        if (key.startsWith("edit-midi-take:")) {
+            onEditMidi?.(clip.id, key.slice("edit-midi-take:".length));
+            close();
+            return;
+        }
         if (key.startsWith("channel-mode-")) {
             const mode = Number(key.slice("channel-mode-".length));
             onSetChannelMode?.(ids, mode);

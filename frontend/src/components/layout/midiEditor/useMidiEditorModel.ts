@@ -69,7 +69,7 @@ import { useAppDispatch, useAppSelector, useAppStore } from "../../../app/hooks"
 import { useI18n } from "../../../i18n/I18nProvider";
 import type { ClipInfo } from "../../../features/session/sessionTypes";
 import { selectMergedKeybindings } from "../../../features/keybindings/keybindingsSlice";
-import { resolveClipContentKind } from "../../../utils/clipContentKind";
+import { clipHasMidiTake } from "../../../utils/takeContentKind";
 import { clampMidiItemLength } from "../../../features/midiEditor/settings";
 import { useAppTheme } from "../../../theme/AppThemeProvider";
 import { projectToSourceInClip } from "../../../features/timeline/clipConsumption";
@@ -77,6 +77,7 @@ import type { MidiGesture } from "./midiGestureState";
 import type { GestureEndReason } from "../pianoRoll/gestures/pointerGesture";
 import { isActiveMidiEditorRoot, subscribeActiveMidiEditorRoot } from "./midiEditorActiveRoot";
 import { midiSessionBindingKey, readMidiSession } from "./midiEditorSessionCache";
+import { resolveMidiEditorTarget, resolveMidiTargetTake } from "./midiEditorTarget";
 import { useMidiEditorHover } from "./useMidiEditorHover";
 import { useMidiEditorDerived } from "./useMidiEditorDerived";
 import { useMidiGhostNotes } from "./useMidiGhostNotes";
@@ -117,7 +118,7 @@ export type { MidiPendingEdit } from "./midiEditorTransaction";
 /** 会话阶段（只影响工具条状态片，不遮挡画布）。 */
 export type MidiSessionPhase = "idle" | "opening" | "ready" | "refreshing";
 function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
-    const { clipId, takeId, rootRef } = args;
+    const { clipId, rootRef } = args;
     const dispatch = useAppDispatch();
     const store = useAppStore();
     const { t, tVars } = useI18n();
@@ -158,12 +159,40 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
         () => (clipId ? (clips.find((entry) => entry.id === clipId) ?? null) : null),
         [clipId, clips],
     );
-    const isMidiClip = clip != null && resolveClipContentKind(clip) !== "audio";
+    /*
+     * 【绑定解析是**唯一**的 Take 身份判据】`args.takeId` 是绑定的原始值（可能为空
+     * = 跟随 active，也可能指向一条音频 Take —— 混合 Clip 的 active 常常就是音频）。
+     * 这里先把它解析成"真正要编辑的那条 MIDI Take"，之后整棵子树（读取 / 写入 /
+     * 视口缓存 / 鬼影 / 补水）都只认这个 id。
+     */
+    const takeId = React.useMemo(
+        () => resolveMidiTargetTake(clip, args.takeId || null)?.id ?? args.takeId ?? "",
+        [clip, args.takeId],
+    );
+    /** 这个绑定到底有没有 MIDI 可编辑（音频片段 / 空绑定为 false）。 */
+    const isMidiTarget = clip != null && clipHasMidiTake(clip);
     const bindingKey = midiSessionBindingKey(clipId, takeId || null);
 
     /* 宿主允不允许写这一条 take（插件里只有活动 take 可写）。 */
     const { takeReadonly, hostWritable, canWrite, releaseVelocityRoundTrip } =
         useMidiEditorHostAccess({ clip, takeId });
+
+    /**
+     * 编辑器目标的**唯一解析**：绑定 Take 的窗口 / 速率 / Loop / 可写性。
+     *
+     * 从这里往下，任何"这条 take 多长、从哪开始、播多快"的问题都读 `midiTarget`，
+     * 不再读 Clip 的扁平字段 —— 那些是 **active Take** 的投影。
+     */
+    const midiTarget = React.useMemo(
+        () =>
+            resolveMidiEditorTarget({
+                clip,
+                takeId: takeId || null,
+                hostWritable,
+                takeReadonly,
+            }),
+        [clip, hostWritable, takeId, takeReadonly],
+    );
 
     /*
      * 三层内容 + 选区 + 会话 + 试听（见 `useMidiEditorSession` 头注）。
@@ -173,7 +202,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
     const layers = useMidiEditorSession({
         clipId,
         takeId,
-        isMidiClip,
+        isMidiTarget,
         bindingKey,
         dispatch,
         t,
@@ -224,8 +253,8 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
      */
     const { itemTarget, draftLengthSec, setDraftTakeLength, nextDraftName } =
         useMidiEditorItemTarget({
-            clip,
-            isMidiClip,
+            boundary: midiTarget?.boundary ?? null,
+            boundClipTrackId: clip?.trackId ?? null,
             takeId,
             snapshot,
             takeReadonly,
@@ -389,7 +418,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
                       (entry) =>
                           entry.id !== clip.id &&
                           entry.trackId === clip.trackId &&
-                          resolveClipContentKind(entry) !== "audio",
+                          clipHasMidiTake(entry),
                   ),
         [clip, clips],
     );
@@ -552,7 +581,7 @@ function useMidiEditorModelFlat(args: MidiEditorModelArgs) {
 
     return useMidiEditorFlatFields({
         clip,
-        isMidiClip,
+        isMidiTarget,
         takeId,
         itemTarget,
         layers,

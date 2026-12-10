@@ -126,7 +126,7 @@ function Harness() {
     const session = useMidiTakeSession({
         clipId: null,
         takeId: "",
-        isMidiClip: false,
+        isMidiTarget: false,
         bindingKey: "",
         dispatch: (() => undefined) as never,
         t: (key: string) => key,

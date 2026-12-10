@@ -46,7 +46,7 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
         grid: "1/16",
         snapEnabled: true,
         phase: "ready",
-        isMidiClip: true,
+        isMidiTarget: true,
         itemTarget: {
             kind: "take" as const,
             clipId: "clip",
@@ -273,14 +273,14 @@ test("试听关闭时图标按钮的 aria-label 说关，aria-pressed 为 false"
 });
 
 test("没有 MIDI 片段时新建入口可用；宿主不支持时禁用", async () => {
-    await mount(makeModel({ isMidiClip: false }));
+    await mount(makeModel({ isMidiTarget: false }));
     const create = byControl("midiNewClip") as HTMLButtonElement | null;
     expect(create).not.toBeNull();
     expect(create!.disabled).toBe(false);
 });
 
 test("宿主不提供 MIDI item 时新建按钮禁用，原因进 aria-label", async () => {
-    await mount(makeModel({ isMidiClip: false, canImportMidiAsClip: () => false }));
+    await mount(makeModel({ isMidiTarget: false, canImportMidiAsClip: () => false }));
     const create = byControl("midiNewClip") as HTMLButtonElement | null;
     expect(create).not.toBeNull();
     expect(create!.disabled).toBe(true);

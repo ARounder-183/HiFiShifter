@@ -42,7 +42,7 @@ import {
     setMidiEditorBinding,
     setTimelineSnapSettings,
 } from "../../../features/session/sessionSlice";
-import { resolveClipContentKind } from "../../../utils/clipContentKind";
+import { clipHasMidiTake, resolveActiveMidiTake } from "../../../utils/takeContentKind";
 import { MidiEditorToolbar } from "./MidiEditorToolbar";
 import { MidiEditorArea } from "./MidiEditorArea";
 import { MidiReadout } from "./MidiReadout";
@@ -77,7 +77,13 @@ export function MidiEditorPanel(_props: Props) {
      */
     const clipId = binding?.clipId ?? null;
     const clip = clipId ? (clips.find((entry) => entry.id === clipId) ?? null) : null;
-    const takeId = String(binding?.takeId ?? clip?.activeTakeId ?? "");
+    /*
+     * 绑定没指定 Take = 跟随 active；但混合 Clip 的 active 可能是**音频**，而这是
+     * MIDI 编辑器。这里先解析成"真正要编辑的那条 MIDI Take"，模型层再兜一次底。
+     */
+    const takeId = String(
+        binding?.takeId ?? resolveActiveMidiTake(clip)?.id ?? clip?.activeTakeId ?? "",
+    );
 
     const rootRef = React.useRef<HTMLDivElement | null>(null);
     const model = useMidiEditorModel({ clipId, takeId, rootRef });
@@ -178,10 +184,18 @@ export function MidiEditorPanel(_props: Props) {
     React.useEffect(() => {
         if (!followSelection || !selectedClipId) return;
         const selected = clips.find((entry) => entry.id === selectedClipId);
-        if (!selected || resolveClipContentKind(selected) === "audio") return;
+        if (!selected || !clipHasMidiTake(selected)) return;
         if (binding?.clipId === selected.id) return;
+        /*
+         * 跟随选择要跟到**能编辑的那条 Take**：混合 Clip 的 active 可能是音频，
+         * 直接写 `activeTakeId` 会让编辑器绑到一条音频 Take 上（整块画布空白）。
+         * 绑 null = 跟随 active，而"跟随"由目标解析器解析成第一条 MIDI Take。
+         */
         dispatch(
-            setMidiEditorBinding({ clipId: selected.id, takeId: selected.activeTakeId ?? null }),
+            setMidiEditorBinding({
+                clipId: selected.id,
+                takeId: resolveActiveMidiTake(selected)?.id ?? null,
+            }),
         );
     }, [binding?.clipId, clips, dispatch, followSelection, selectedClipId]);
 

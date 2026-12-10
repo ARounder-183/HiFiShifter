@@ -71,7 +71,7 @@ export interface MidiCommitToken {
 export interface MidiTakeSessionArgs {
     readonly clipId: string | null;
     readonly takeId: string;
-    readonly isMidiClip: boolean;
+    readonly isMidiTarget: boolean;
     /** 绑定的稳定键（`clipId` + `takeId`），缓存与"打开一次"都以它为准。 */
     readonly bindingKey: string;
     readonly dispatch: AppDispatch;

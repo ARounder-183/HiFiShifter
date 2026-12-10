@@ -99,7 +99,7 @@ function Harness() {
     session = useMidiTakeSession({
         clipId: "clip-1",
         takeId: "take-1",
-        isMidiClip: true,
+        isMidiTarget: true,
         bindingKey: "clip-1|take-1",
         dispatch: (() => undefined) as never,
         t: (key: string) => key,

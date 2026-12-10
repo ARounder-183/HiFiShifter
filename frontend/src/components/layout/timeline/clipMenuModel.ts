@@ -18,6 +18,7 @@ import {
 } from "../../../utils/channelMode";
 import { sharedFadeShape, sortAndFilterFadedClips } from "./clipFadeContext";
 import { resolveClipContentKind } from "../../../utils/clipContentKind";
+import { clipHasMidiTake, listMidiTakes } from "../../../utils/takeContentKind";
 
 // ── 条目类型 ────────────────────────────────────────────────────────────────
 
@@ -614,20 +615,42 @@ export function buildClipMenuModel(input: ClipMenuInput): ClipMenuEntry[] {
     // ── MIDI Take / 音高参考 ───────────────────────────────────────────────
     section(() => {
         const out: ClipMenuEntry[] = [];
-        if (!isMulti && isMidiContentClip(clip) && available.editMidi) {
-            out.push(item("edit-midi", t("midi_context_edit")));
+        /*
+         * 【判据是 `clipHasMidiTake`，不是 `isMidiContentClip`】后者读的是 Clip 的
+         * **active-take 投影**：混合 Take 的 Clip 在 active 是音频时会被判成音频，
+         * 于是右键里根本没有"编辑 MIDI"。用户以为这条 Clip 没有 MIDI。
+         */
+        const midiTakes = !isMulti && clipHasMidiTake(clip) ? listMidiTakes(clip) : [];
+        if (!isMulti && clipHasMidiTake(clip) && available.editMidi) {
+            if (midiTakes.length > 1) {
+                // 多条 MIDI Take：直接给出「编辑哪一条」，不必先切 active 再右键。
+                out.push({
+                    kind: "submenu",
+                    key: "edit-midi-take",
+                    label: t("midi_context_edit"),
+                    children: midiTakes.map((take) =>
+                        item(
+                            "edit-midi-take:" + take.id,
+                            (take.id === clip.activeTakeId ? "\u2713 " : "\u2003 ") +
+                                (take.name || take.id),
+                        ),
+                    ),
+                });
+            } else {
+                out.push(item("edit-midi", t("midi_context_edit")));
+            }
         }
         // 【复制 MIDI 不需要宿主写能力】它只读快照、写系统剪贴板，与「导出 MIDI」
         // 同一类纯数据变换。因此判据只是"这个片段有 MIDI 内容"，不挂宿主能力位。
-        if (!isMulti && isMidiContentClip(clip) && available.copyMidi) {
+        if (!isMulti && clipHasMidiTake(clip) && available.copyMidi) {
             out.push(item("copy-midi", t("ctx_copy_midi")));
         }
         // 【宿主原生编辑器只在插件里存在】它是"回到 REAPER 改 MPE/articulation"
         // 的出口；独立 App 没有宿主，这一条自然不出现。
-        if (!isMulti && isMidiContentClip(clip) && available.openHostMidiEditor) {
+        if (!isMulti && clipHasMidiTake(clip) && available.openHostMidiEditor) {
             out.push(item("host-midi-editor", t("ctx_open_host_midi_editor")));
         }
-        if (!isMulti && isMidiTakeClip(clip) && available.midiTake) {
+        if (!isMulti && clipHasMidiTake(clip) && available.midiTake) {
             out.push(
                 item(
                     "midi-preview",

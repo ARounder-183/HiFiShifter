@@ -27,11 +27,19 @@ import {
     resolveClipConsumptionFromClip,
     sourceToProject,
     type ClipConsumption,
+    type ClipConsumptionSource,
 } from "../../../features/timeline/clipConsumption";
 
-/** 一条邻居片段（只取映射需要的字段 + 它自己的音符）。 */
+/**
+ * 一条邻居片段（只取映射需要的窗口 + 它自己的音符）。
+ *
+ * 【为什么是 `window` 而不是 `clip`】邻居也可能是一条**混合 Take** 的片段：它的
+ * 扁平字段是 active Take（常常是音频）的窗口，而鬼影画的是 MIDI Take 的音符。
+ * 用扁平窗口做映射，鬼影会整体错位到另一个时间位置。窗口必须由调用方按
+ * `projectClipForTake(neighbour, midiTake)` 投影好再传进来。
+ */
 export interface MidiGhostItemSource {
-    readonly clip: ClipInfo;
+    readonly window: ClipConsumptionSource;
     readonly notes: readonly MidiNote[];
 }
 
@@ -53,7 +61,7 @@ export function ghostNotesFromItems(args: {
     const tolerance = args.toleranceSec ?? 1e-3;
     const out: MidiNote[] = [];
     for (const source of sources) {
-        const sourceConsumption = resolveClipConsumptionFromClip(source.clip);
+        const sourceConsumption = resolveClipConsumptionFromClip(source.window);
         for (const note of source.notes) {
             const projectStart = sourceToProject(sourceConsumption, note.startSec).projectSec;
             const projectEnd = sourceToProject(sourceConsumption, note.endSec).projectSec;

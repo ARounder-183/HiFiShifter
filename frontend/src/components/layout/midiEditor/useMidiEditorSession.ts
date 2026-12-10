@@ -50,7 +50,7 @@ import type { MessageKey } from "../../../i18n/messages";
 export interface MidiEditorSessionWiringArgs {
     readonly clipId: string | null;
     readonly takeId: string;
-    readonly isMidiClip: boolean;
+    readonly isMidiTarget: boolean;
     /** 绑定键（`clipId + takeId`，见 `midiEditorSessionCache`）。 */
     readonly bindingKey: string;
     readonly dispatch: AppDispatch;
@@ -59,7 +59,7 @@ export interface MidiEditorSessionWiringArgs {
     readonly midiSettings: MidiEditorSettings;
 }
 function useMidiEditorSession(args: MidiEditorSessionWiringArgs) {
-    const { clipId, takeId, isMidiClip, bindingKey, dispatch, t, midiSettings } = args;
+    const { clipId, takeId, isMidiTarget, bindingKey, dispatch, t, midiSettings } = args;
     const { visibleChannels, auditionEnabled, auditionWhileEditing } = midiSettings;
 
     /*
@@ -150,7 +150,7 @@ function useMidiEditorSession(args: MidiEditorSessionWiringArgs) {
     const session = useMidiTakeSession({
         clipId,
         takeId,
-        isMidiClip,
+        isMidiTarget,
         bindingKey,
         dispatch,
         t,

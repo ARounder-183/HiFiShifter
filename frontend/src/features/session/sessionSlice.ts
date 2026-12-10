@@ -572,21 +572,83 @@ const sessionSlice = createSlice({
                 takeId: next.takeId ?? null,
             };
         },
-        /** 把可见 MIDI clip 的按需音符缓存写回会话（lite 载荷不带 note data）。 */
+        /**
+         * 把可见 MIDI Take 的按需音符缓存写回会话（lite 载荷不带 note data）。
+         *
+         * `takeId` 缺省 = 旧的扁平写法（active Take 的投影）；给了 `takeId` 就写**那一条
+         * Take** —— 混合 Clip 里非活跃 MIDI Take 的 lane 预览只能靠这份缓存存在。
+         */
         hydrateMidiTakeNotes(
             state,
             action: PayloadAction<{
                 clipId: string;
+                takeId?: string | null;
                 contentHash: string;
                 notes: MidiNoteEvent[];
             }>,
         ) {
             const clip = state.clips.find((entry) => entry.id === action.payload.clipId);
             if (!clip) return;
-            if (clip.midiTakeContentHash !== action.payload.contentHash) return;
+            const { contentHash, notes, takeId } = action.payload;
+            if (takeId) {
+                const take = clip.takes?.find((entry) => entry.id === takeId);
+                if (take) {
+                    if (take.midiTakeContentHash !== contentHash) return;
+                    if (take.midiTakeNoteData != null && take.midiTakeNoteData.length > 0) return;
+                    take.midiTakeNoteData = notes;
+                }
+                if (clip.activeTakeId === takeId) {
+                    if (clip.midiTakeContentHash !== contentHash) return;
+                    if (clip.midiTakeNoteData != null && clip.midiTakeNoteData.length > 0) return;
+                    clip.midiTakeNoteData = notes;
+                }
+                return;
+            }
+            if (clip.midiTakeContentHash !== contentHash) return;
             if (clip.midiTakeNoteData != null && clip.midiTakeNoteData.length > 0) return;
             // 只补音符；count 是服务端权威值，不在这里改写。
-            clip.midiTakeNoteData = action.payload.notes;
+            clip.midiTakeNoteData = notes;
+        },
+        /**
+         * **编辑器权威快照 → 时间轴缓存**（覆盖写，不只在空的时候补）。
+         *
+         * 编辑一条非活跃 MIDI Take 之后，时间轴上的那条 lane 必须立刻跟着变；而
+         * `hydrateMidiTakeNotes` 是"只补空"的语义，正好写不进去。两者分工：
+         *
+         * | 动作 | 语义 |
+         * |---|---|
+         * | `hydrateMidiTakeNotes` | lite 载荷缺数组时**补一次** |
+         * | `syncTakeMidiNotes` | 编辑器拿到了**权威内容**，覆盖缓存 |
+         */
+        syncTakeMidiNotes(
+            state,
+            action: PayloadAction<{
+                clipId: string;
+                takeId?: string | null;
+                contentHash: string;
+                notes: MidiNoteEvent[];
+            }>,
+        ) {
+            const clip = state.clips.find((entry) => entry.id === action.payload.clipId);
+            if (!clip) return;
+            const { contentHash, notes, takeId } = action.payload;
+            const take = takeId ? clip.takes?.find((entry) => entry.id === takeId) : undefined;
+            const unchanged = (
+                hash: string | undefined,
+                data: readonly unknown[] | undefined,
+            ): boolean => hash === contentHash && data != null && data.length === notes.length;
+            if (take) {
+                if (unchanged(take.midiTakeContentHash, take.midiTakeNoteData)) return;
+                take.midiTakeNoteData = notes;
+                take.midiTakeNoteCount = notes.length;
+                take.midiTakeContentHash = contentHash;
+            }
+            if (takeId == null || clip.activeTakeId === takeId) {
+                if (unchanged(clip.midiTakeContentHash, clip.midiTakeNoteData)) return;
+                clip.midiTakeNoteData = notes;
+                clip.midiTakeNoteCount = notes.length;
+                clip.midiTakeContentHash = contentHash;
+            }
         },
         togglePitchSnap(state) {
             state.pitchSnapEnabled = !state.pitchSnapEnabled;
@@ -1527,6 +1589,7 @@ export const {
     setMidiEditorSettings,
     setMidiEditorBinding,
     hydrateMidiTakeNotes,
+    syncTakeMidiNotes,
     setTempoMap,
     setTempoMapVisible,
     toggleTempoMapVisible,

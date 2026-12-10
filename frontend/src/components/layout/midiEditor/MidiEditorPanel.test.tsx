@@ -85,7 +85,7 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiEditor
             // 末端可改判据读消费描述（倒放 / Loop）；草稿是 0..8 的正放。
             consumption: resolveDraftConsumption(8),
         },
-        isMidiClip: false,
+        isMidiTarget: false,
         takeId: "",
         snapshot: null,
         notes: [],
@@ -279,7 +279,7 @@ test("宿主不提供 MIDI item 时：新建按钮禁用，原因进 tooltip", a
 test("音频片段：外壳仍在，且没有任何面板内说明", async () => {
     model.value = makeModel({
         clip: { id: "clip-a", name: "Vox", takes: [] } as never,
-        isMidiClip: false,
+        isMidiTarget: false,
     });
     await mount();
     expect(host.querySelector('[data-testid="midi-area"]')).not.toBeNull();
@@ -309,7 +309,7 @@ test("片段已存在但 takes 尚未加载：不清掉有效绑定", async () =
     store.session.clips = [{ id: "clip-1", name: "Bass", activeTakeId: "take-1" }];
     model.value = makeModel({
         clip: { id: "clip-1", name: "Bass", activeTakeId: "take-1" } as never,
-        isMidiClip: true,
+        isMidiTarget: true,
     });
     await mount();
     const rebound = dispatched.filter((action) => action.type === "session/setMidiEditorBinding");
@@ -325,7 +325,7 @@ test("takes 已经加载但没有绑定那条：回到 activeTakeId", async () =
         takes: [{ id: "take-1" }, { id: "take-2" }],
     };
     store.session.clips = [clip];
-    model.value = makeModel({ clip: clip as never, isMidiClip: true });
+    model.value = makeModel({ clip: clip as never, isMidiTarget: true });
     await mount();
     const rebound = dispatched.filter((action) => action.type === "session/setMidiEditorBinding");
     expect(rebound).toHaveLength(1);

@@ -31,6 +31,7 @@ import type { ClipInfo } from "../../../features/session/sessionTypes";
 import type { ClipConsumption } from "../../../features/timeline/clipConsumption";
 import { paramsApi } from "../../../services/api/params";
 import { ghostNotesFromItems, type MidiGhostItemSource } from "./midiGhostItems";
+import { projectClipForTake, resolveMidiTargetTake } from "./midiEditorTarget";
 
 export function useMidiGhostNotes(args: {
     readonly clipId: string | null;
@@ -69,25 +70,27 @@ export function useMidiGhostNotes(args: {
      *
      * 片段一旦移动 / 改长度 / 换活动 take，映射关系就变了 —— 三者任一变化都要重读。
      */
-    const neighbourKey = React.useMemo(
+    /*
+     * 邻居的**投影**：先按 Take 身份选 MIDI Take，再投影成窗口。
+     *
+     * 【为什么在这里算】映射（邻居源域 → 工程域）与读取（`getMidiTake` 的 takeId）
+     * 必须是同一条 Take；分两处算就会出现"读的是 MIDI Take、映射按音频窗口"。
+     */
+    const neighbourTargets = React.useMemo(
         () =>
-            neighbourClips
-                .map((entry) =>
-                    JSON.stringify({
-                        id: entry.id,
-                        startSec: entry.startSec,
-                        lengthSec: entry.lengthSec,
-                        sourceStartSec: entry.sourceStartSec,
-                        sourceEndSec: entry.sourceEndSec,
-                        playbackRate: entry.playbackRate,
-                        reversed: entry.reversed,
-                        loopEnabled: entry.loopEnabled,
-                        loopPeriodSec: entry.loopPeriodSec ?? null,
-                        activeTakeId: entry.activeTakeId ?? null,
-                    }),
-                )
-                .join(","),
+            neighbourClips.map((entry) => {
+                const take = resolveMidiTargetTake(entry, null);
+                return {
+                    id: entry.id,
+                    takeId: take?.id ?? null,
+                    window: projectClipForTake(entry, take),
+                };
+            }),
         [neighbourClips],
+    );
+    const neighbourKey = React.useMemo(
+        () => neighbourTargets.map((entry) => JSON.stringify(entry)).join(","),
+        [neighbourTargets],
     );
 
     React.useEffect(() => {
@@ -118,13 +121,13 @@ export function useMidiGhostNotes(args: {
                 }
             }
             const sources: MidiGhostItemSource[] = [];
-            for (const neighbour of neighbourClips) {
+            for (const neighbour of neighbourTargets) {
                 try {
-                    const result = await paramsApi.getMidiTake(neighbour.id, null);
+                    const result = await paramsApi.getMidiTake(neighbour.id, neighbour.takeId);
                     if (cancelled) return;
                     if (result?.ok && result.snapshot) {
                         sources.push({
-                            clip: neighbour,
+                            window: neighbour.window,
                             notes: normalizeMidiTakeSnapshot(result.snapshot).data.notes,
                         });
                     }
@@ -146,7 +149,7 @@ export function useMidiGhostNotes(args: {
         return () => {
             cancelled = true;
         };
-    }, [clip, clipId, consumption, enabled, ghostKey, neighbourClips, neighbourKey]);
+    }, [clip, clipId, consumption, enabled, ghostKey, neighbourKey, neighbourTargets]);
 
     return { notes: ghostNotes, otherTakeNotes };
 }

@@ -52,7 +52,7 @@ export const MIDI_FACADE_FIELDS = {
         "itemTarget",
         "takeId",
         "snapshot",
-        "isMidiClip",
+        "isMidiTarget",
         "phase",
         "loading",
         "busy",
