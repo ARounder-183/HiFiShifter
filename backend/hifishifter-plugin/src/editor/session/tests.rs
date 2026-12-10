@@ -38,7 +38,7 @@ fn authority_curve_has(bytes: &[u8], key: &str, value: f64) -> bool {
 /// 两者不整除时落不到整数源帧上。断言"这一笔有没有落盘"因此要看"有没有接近它的
 /// 取值"，而不是逐位相等。
 fn authority_curve_has_near(bytes: &[u8], key: &str, value: f64, tolerance: f64) -> bool {
-    let saved: Value = serde_json::from_slice(bytes).unwrap();
+    let saved: Value = crate::state_codec::decode_component_state_json(bytes);
     if let Some(roots) = saved["edits"]["authority"]["roots"].as_object() {
         if roots.values().any(|root| {
             root["runs"][key].as_array().is_some_and(|runs| {
@@ -1809,7 +1809,7 @@ fn goal_feedback_private_group_actor_edit_and_state_roundtrip() {
     let mut restored = crate::state_channel::EditState::default();
     restored.restore(&encoded).unwrap();
     assert_eq!(
-        serde_json::from_slice::<Value>(&encoded).unwrap()["version"].as_u64(),
+        crate::state_codec::decode_component_state_json(&encoded)["version"].as_u64(),
         Some(crate::state_channel::EditState::STATE_VERSION)
     );
     assert_eq!(
@@ -2125,7 +2125,8 @@ fn task34_tail_and_shared_undo_save_restore_both_world_tracks_without_gui() {
                 (hz - target).abs() < 8.,
                 "cold WORLD pitch mismatch {hz} vs {target}"
             );
-            let local: Value = serde_json::from_slice(&owner.encode_state().unwrap()).unwrap();
+            let local: Value =
+                crate::state_codec::decode_component_state_json(&owner.encode_state().unwrap());
             assert_eq!(local["edits"]["tracks"].as_array().unwrap().len(), 1);
             assert_eq!(local["edits"]["params"].as_object().unwrap().len(), 1);
             // v11 起显示数组不再入档；权威 runs 才是唯一可恢复的编辑真相。
@@ -2876,7 +2877,7 @@ fn actor_accepts_original_curve_and_save_flush_keeps_tail_after_ui_closed() {
     sink.closed.store(true, Ordering::Release);
     editor.enqueue(UiRequest {id:3,command:"set_param_frames".into(),args:json!({"trackId":track,"param":"pitch","startFrame":1,"values":[64.0],"checkpoint":false}),sink,link:None}).unwrap();
     let encoded = owner.encode_state().unwrap(); // 真getState路径会flush，不只测手工barrier。
-    let saved: Value = serde_json::from_slice(&encoded).unwrap();
+    let saved: Value = crate::state_codec::decode_component_state_json(&encoded);
     assert_eq!(
         saved["version"].as_u64(),
         Some(crate::state_channel::EditState::STATE_VERSION),

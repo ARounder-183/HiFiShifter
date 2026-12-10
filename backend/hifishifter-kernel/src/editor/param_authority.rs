@@ -642,6 +642,60 @@ impl ParamAuthority {
         Ok(spans)
     }
 
+    /// 把一份"只有显示数组"的旧载荷折算成稀疏 run。
+    ///
+    /// # 为什么需要它
+    ///
+    /// v4 及更早的存档把用户曲线存在 `params.pitch_edit` / `tension_edit` /
+    /// `extra_curves` 里，`authority` 可能是空的。v5 只写权威；读旧档时那一份
+    /// **唯一**的用户数据必须先搬进权威，否则"打开旧工程 → 存档一次 → 用户画的线
+    /// 消失"。这不是兼容性洁癖：那条曲线没有任何别的副本可以重建。
+    ///
+    /// # 三条判据
+    ///
+    /// 1. 只搬**可编辑**曲线（分析派生数组永不参与）；
+    /// 2. 帧率不一致就**不搬**：显示数组的下标只有在"一帧 = `frame_period_ms` 毫秒"
+    ///    成立时才是工程位置，帧率不同意味着这份载荷来自别的构建，猜位置比丢掉更糟；
+    /// 3. `write_range` 是唯一写入口：它自己会把"回到默认值的帧"切成 run 边界。
+    ///
+    /// 返回搬进去的曲线条数。
+    pub fn adopt_legacy_display(
+        &mut self,
+        root: &str,
+        params: &TrackParamsState,
+    ) -> Result<usize, String> {
+        let source_period = params.frame_period_ms;
+        if !source_period.is_finite() || (source_period - self.frame_period_ms).abs() > 1e-6 {
+            return Err(format!(
+                "legacy params frame period {source_period} ms does not match the authority's {} ms",
+                self.frame_period_ms
+            ));
+        }
+        let mut adopted = 0usize;
+        for (key, values) in editable_display_curves(params) {
+            if values.is_empty() {
+                continue;
+            }
+            let default = default_value_for_key(&key);
+            // 【为什么按 1M 帧切窗】`write_range` 单次最多收 `MAX_RUN_VALUES` 个样本。
+            // 不切窗时一条 83 分钟以上的旧曲线会整条搬不进来 —— 而"搬不进来"在这里
+            // 只有一个后果：存档把它丢掉。宁可变成一串 run，也不能静默丢数据。
+            for (window, chunk) in values.chunks(MAX_RUN_VALUES).enumerate() {
+                let present = vec![true; chunk.len()];
+                self.write_range(
+                    root,
+                    &key,
+                    window.saturating_mul(MAX_RUN_VALUES),
+                    chunk,
+                    &present,
+                    default,
+                )?;
+            }
+            adopted += 1;
+        }
+        Ok(adopted)
+    }
+
     /// 把一批**工程时间**曲线切片搬到另一个工程窗口（复制 / 粘贴）。
     ///
     /// 【为什么入参是切片而不是窗口】粘贴的源窗口可能已经不存在了（跨工程、源片段已

@@ -287,7 +287,7 @@ mod tests {
         }
         let selected = std::collections::BTreeSet::from(["a".to_owned()]);
         let bytes = document.encode_partial(Some(&selected), false).unwrap();
-        let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let payload: serde_json::Value = crate::state_codec::decode(&bytes).unwrap();
         // 【为什么解码回 `EditState` 而不是直接读 JSON 路径】断言的是"哪些根活下来"，
         // 不是某个字段叫什么名字。按名字读会让一次重命名把测试变成假绿。
         let trimmed: crate::state_channel::EditState =

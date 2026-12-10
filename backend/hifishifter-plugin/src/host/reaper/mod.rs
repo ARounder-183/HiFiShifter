@@ -11,6 +11,7 @@ mod write;
 pub(crate) use write::{HostClipTarget, HostUndoBlock};
 mod media;
 mod midi;
+mod midi_time;
 pub(crate) use media::HostTrackTarget;
 pub(crate) use midi::{expression_round_trip, MidiTakeSnapshot};
 mod ui_inventory;

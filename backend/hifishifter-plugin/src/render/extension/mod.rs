@@ -145,6 +145,17 @@ pub struct ExtensionOwner {
     restore_status: std::sync::atomic::AtomicU8,
     /// 最近一次恢复失败的真因（有界；成功时清空）。
     restore_error: Mutex<Option<String>>,
+    /// 组件通道已经写出过一份**完整**状态（本实例）。
+    ///
+    /// 【为什么控制器要问它】`IComponent::getState` 与 `IEditController::getState`
+    /// 写的是同一份文档：宿主会把两份都放进工程文件，于是同一个 payload 被写了两遍
+    /// （真机取证：同一份 251 KB 的 JSON 在 `<VST>` 块里出现两次，SHA-1 相同）。
+    /// 控制器侧那份只是 VST3 的兼容性要求，不是第二份数据 —— 组件写完时控制器只回
+    /// 一个 1 字节标记，读回来认出它就 no-op。
+    ///
+    /// 【为什么放在 owner 上而不是控制器自己】标记必须属于**实例**。放在进程全局
+    /// 会让"工程 A 刚存过"变成"工程 B 的控制器也不用写"，而那是两个实例、两份工程。
+    component_state_saved: std::sync::atomic::AtomicBool,
     /// 恢复载荷仍挂着、但还没到可合并时机的可读原因（成功/失败时清空）。
     ///
     /// 【为什么需要它】`host timeline unavailable` 这类"文档还没就绪"不是失败；

@@ -1,5 +1,7 @@
 //! 插件侧编辑状态；客户端只能提交参数，宿主的clip几何始终权威。
-use hifishifter_kernel::editor::param_authority::ParamAuthority;
+use hifishifter_kernel::editor::param_authority::{
+    compose_root_view, ParamAuthority, RootBaseline,
+};
 use hifishifter_kernel::state::{TimelineState, Track, TrackParamsState};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -761,6 +763,39 @@ impl EditState {
                 entry.param_block_view = None;
             }
         }
+        /*
+         * 【存档只带权威，时间线要的是显示数组】v5 的载荷里没有曲线数组，权威是
+         * 唯一的事实。不在这里铺一次，冷恢复之后时间线上的曲线就是空的 —— 用户
+         * 看到"工程打开，画的线全没了"，哪怕权威里 run 一条不少。
+         *
+         * 【为什么用 entry 自己的基线】`merged` 里那一条来自宿主时间线（带着分析
+         * 结果），`compose_root_view` 拿它算出来的才是**绝对音高** —— 与卷帘读到
+         * 的是同一份。用空基线算会得到一串只含哨兵值的数组，下游会把它读成
+         * "用户把这些线擦掉了"。
+         *
+         * 【为什么不覆盖已有的数组】非空数组说明这次合并已经给了**更近**的事实
+         * （客户端刚提交的曲线）；权威只是它上一轮的影子。
+         */
+        for (root, authority) in &self.authority.roots {
+            if authority.is_empty()
+                || self.unbound.contains(root)
+                || !timeline.tracks.iter().any(|track| track.id == *root)
+            {
+                continue;
+            }
+            let Some(entry) = merged.get_mut(root) else {
+                continue;
+            };
+            if !entry.pitch_edit.is_empty() {
+                continue;
+            }
+            let baseline = RootBaseline::from_params(entry);
+            let view = compose_root_view(root, &self.authority, &baseline, 0);
+            entry.pitch_edit = view.params.pitch_edit;
+            entry.tension_edit = view.params.tension_edit;
+            entry.extra_curves = view.params.extra_curves;
+            entry.pitch_edit_user_modified = view.params.pitch_edit_user_modified;
+        }
         timeline.params_by_root_track = merged;
         for track in &mut timeline.tracks {
             if self.unbound.contains(&track.id) {
@@ -961,7 +996,12 @@ impl EditState {
     ///
     /// 【音节缓存不升代际】`take_syllables` 缺省为空，是**可选缓存**；升代会让已经
     /// 写出的第 2 代载荷被整份拒绝，而缺少缓存最多回退成整段 / MIDI 音符。
-    pub(crate) const STATE_VERSION: u64 = 4;
+    /// 【为什么从 4 升到 5】第 4 代是**裸 JSON**，曲线以显示数组的形式写在 `params` 里：
+    /// 一份 96.5 秒的工程里三个默认数组就占 251 KB，而它们一条用户编辑都没有。
+    /// 第 5 代把载荷封进 `HFS5` 容器（deflate），并且**只写权威**。读的一侧同时
+    /// 接受 v4 裸 JSON（`adopt_legacy_curves` 把唯一的用户数据搬进权威），
+    /// 写的一侧只有 v5 —— 单向迁移，没有"双写"的中间态。
+    pub(crate) const STATE_VERSION: u64 = 5;
 
     /// 有版本且有界的组件state；旧空state保持默认编辑。
     pub fn encode(&self) -> Result<Vec<u8>, String> {
@@ -983,33 +1023,36 @@ impl EditState {
         // 【存档只带权威】曲线只有一份（`authority`，工程时间的稀疏 run）。
         // `params` 里的显示数组是**派生缓存**：写进去，读回来就会被当成"用户编辑"，
         // 那正是"存档一次、参数线回退一次"的来源。
+        //
+        // 【为什么不再区分"权威在不在"】此前只在 `authority` 非空时才清曲线，因为
+        // "权威为空时显示数组是唯一的一份数据"。那条判断把**迁移**塞进了写路径 ——
+        // 结果是未编辑工程的三个默认数组被完整写进存档（一份 96.5 秒的工程里
+        // 251 KB，没有一条用户编辑）。迁移现在发生在读的一侧
+        // （`adopt_legacy_curves`）：读进来就搬进权威，写出去只有权威。
         let mut trimmed = self.clone();
-        let authority_present = !trimmed.authority.is_pristine();
+        // 【存之前先把"只在显示数组里"的用户曲线搬进权威】`merge_params` 是客户端提交
+        // 曲线的入口，它写的是 `params`；`authority` 可能还是空的。直接丢掉数组就是
+        // "用户画的线存档一次就消失"。搬进权威之后曲线变成稀疏 run —— 体积由**编辑量**
+        // 决定，不再由工程长度决定。
+        trimmed.absorb_display_only_curves()?;
+        // 【搬完再看一眼】`absorb_display_only_curves` 刚把一批显示数组折成了 run，
+        // 那些根此刻**已经**有权威了 —— 它们的分析基线必须留着（见 `persisted_params`）。
+        let roots_with_runs: BTreeSet<String> = trimmed
+            .authority
+            .roots
+            .iter()
+            .filter(|(_, authority)| !authority.is_empty())
+            .map(|(root, _)| root.clone())
+            .collect();
         trimmed.params = trimmed
             .params
             .into_iter()
             .map(|(root, params)| {
-                // 保留根的存在性（空轨也要能被认回），只清派生数组：
-                // 用户曲线不能按"标记是否存在"推断丢弃（旧载荷没有那个标记）。
-                // 权威存在时保留分析基线（pitch_orig/dyn_orig），它是渲染“原始值”
-                // 的缓存；只清显示编辑数组。缺少基线的冷恢复会退回源 PCM 原始音高。
-                // 【T2：权威在时 params 只是显示缓存】把整条显示数组写进存档，
-                // 读回来会被当成"用户编辑"—— 那正是"存档一次、参数线回退一次"。
-                //
-                // 【权威**不在**时不能清】此时显示数组就是**唯一**的一份数据（旧载荷、
-                // 或还没迁移到权威的编辑）。此前这一句无条件执行，于是"曲线只在显示
-                // 数组里"的工程存档一次就永久丢掉它 —— 用户画了线、保存、重开就没了。
-                // 只剥真正的派生缓存（分析基线），那是可以重算的。
-                let mut params = if authority_present {
-                    let mut params = params;
-                    params.pitch_edit.clear();
-                    params.tension_edit.clear();
-                    params.extra_curves.clear();
-                    params.pitch_edit_user_modified = false;
-                    params
-                } else {
-                    crate::editor::capture_edits::strip_derived_curves(&params)
-                };
+                // 保留根的存在性（空轨也要能被认回），清掉全部曲线。
+                let mut params = crate::editor::capture_edits::persisted_params(
+                    &params,
+                    roots_with_runs.contains(&root),
+                );
                 // The root map is authoritative; params is only a view cache.
                 if trimmed.param_block_edits.contains_key(&root) {
                     params.param_block_edits = Default::default();
@@ -1018,8 +1061,8 @@ impl EditState {
                 (root, params)
             })
             .collect();
-        let bytes = serde_json::to_vec(&serde_json::json!({"version":version,"edits":trimmed}))
-            .map_err(|e| e.to_string())?;
+        let json = serde_json::json!({"version":version,"edits":trimmed});
+        let bytes = crate::state_codec::encode(&json)?;
         if bytes.len() > hifishifter_host_link::MAX_COMPONENT_STATE {
             return Err("state exceeds transport budget".into());
         }
@@ -1080,6 +1123,59 @@ impl EditState {
         }
     }
 
+    /// 把旧载荷里"只有显示数组"的用户曲线搬进权威。
+    ///
+    /// # 为什么必须搬
+    ///
+    /// v4 的存档把用户曲线存在 `params.pitch_edit` / `tension_edit` / `extra_curves`。
+    /// v5 只写 `authority`。不搬的话，用户打开的旧工程只要保存一次，那条手画的线
+    /// 就永久消失 —— 它的**唯一副本**就在这个数组里。
+    ///
+    /// # 什么情况下不搬
+    ///
+    /// - `authority` 非空：曲线只是它的视图缓存，搬进去会把同一段编辑写两遍；
+    /// - 帧率对不上：数组下标只有在"一帧 = `frame_period_ms`"成立时才是工程位置，
+    ///   帧率不同说明这份载荷来自别的构建 —— 猜位置比丢掉更糟。此时记一行日志，
+    ///   不阻断整份恢复。
+    ///
+    /// # 为什么要逐个根做
+    ///
+    /// 权威按根（轨）组织，一份"没有身份"的根也会被搬：它的数据留着、不套用
+    /// （见 `restore` 的 `unbound` 处置），但至少不会在保存时被静默抹掉。
+    fn adopt_legacy_curves(&mut self) {
+        // 读的一侧不能因为一条曲线搬不动就拒收整份工程：记一行日志，其余照常。
+        if let Err(reason) = self.absorb_display_only_curves() {
+            crate::log_line(&format!("[state] legacy curves not adopted: {reason}"));
+        }
+    }
+
+    /// 把 `params` 里"只在显示数组里"的用户曲线搬进权威（幂等）。
+    ///
+    /// 只在权威为空时搬：权威非空说明曲线已经是它的视图缓存，再搬一次会把同一段
+    /// 编辑写成两份。搬完 `params` 保持不变 —— 读的一侧还要靠它物化视图，
+    /// 写的一侧紧接着就会把数组丢掉。
+    fn absorb_display_only_curves(&mut self) -> Result<(), String> {
+        for (root, params) in self.params.clone() {
+            // 【判据必须按根，不能按整份载荷】"权威为空"是一个**逐根**的事实：
+            // 一条轨已经画过线、另一条轨刚通过 `merge_params` 提交了显示数组时，
+            // 整份判据会跳过第二条 —— 它的曲线随即被写出去的一侧丢掉。真机表现是
+            // "只画一条轨没问题，画第二条轨就丢"。
+            if self
+                .authority
+                .root(&root)
+                .is_some_and(|authority| !authority.is_empty())
+            {
+                continue;
+            }
+            // 【为什么写存档时失败要报错】`encode` 的调用方把错误降级成空载荷 ——
+            // 但"搬不进来"意味着这条曲线**只**存在于显示数组里，而写出去的一侧
+            // 只有权威。静默丢一条曲线比报一句"参数帧超预算"严重得多。
+            self.authority.adopt_legacy_display(&root, &params)?;
+        }
+        self.authority.sanitize();
+        Ok(())
+    }
+
     /// 恢复使乐观并发revision前进，防止旧GUI再次覆盖宿主undo/恢复。
     pub fn restore(&mut self, bytes: &[u8]) -> Result<(), String> {
         if bytes.is_empty() {
@@ -1088,17 +1184,22 @@ impl EditState {
         if bytes.len() > hifishifter_host_link::MAX_COMPONENT_STATE {
             return Err("state too large".into());
         }
-        let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        let value: serde_json::Value = crate::state_codec::decode(bytes)?;
         // 【为什么区分"更新版保存"与"损坏"】两者此前都报同一句
         // `unsupported state version`，用户看到"编辑全没了"却不知道原因。版本高于本
         // 构建时明确说明"由更新的插件保存"，让人知道该升级而不是以为档坏了。
         let version = value["version"].as_u64().unwrap_or(0);
         // 【单一版本，不做迁移】读到别的代际一律拒绝，并把"为什么没有迁移"说清楚 ——
         // 用户（开发者）看到的是一句可行动的话，而不是一条 serde 报错或静默丢数据。
-        if version != Self::STATE_VERSION {
+        //
+        // 【v4 是例外，而且只在读的一侧】v4 是**已经写出来**的工程文件（裸 JSON，
+        // 曲线在 `params` 里）。它不需要"代际迁移"，只需要 `adopt_legacy_curves`
+        // 把唯一的那份用户数据搬进权威 —— 见下面。写出去的一律是 v5。
+        let legacy_json = version == 4;
+        if version != Self::STATE_VERSION && !legacy_json {
             return Err(format!(
-                "plugin state v{version} cannot be read by this build (it reads v{} only); \
-                 the VST plug-in has not shipped yet, so no migration is provided",
+                "plugin state v{version} cannot be read by this build (it reads v4 legacy JSON \
+                 and v{}); the VST plug-in has not shipped yet, so no migration is provided",
                 Self::STATE_VERSION
             ));
         }
@@ -1107,6 +1208,9 @@ impl EditState {
         restored.groups.validate()?;
         restored.validate_fades()?;
         restored.authority.sanitize();
+        // 【v4 的曲线只有一份副本】搬进权威之后 `params` 里的数组就只是缓存，
+        // 下一次 `encode` 会把它丢掉 —— 这是"读旧、写新"的唯一时点。
+        restored.adopt_legacy_curves();
         // 【加载即修复】历史存档可能带着层内重叠（旧版本能写进去）。`sanitize` 在
         // 上面已经跑过：无效 run 被丢弃、重叠被规范化 —— 读回来就是一份合法权威。
         restored.authority.sanitize();
@@ -1147,6 +1251,14 @@ impl EditState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 测试用的"改一份存档再读回"：走容器编码，而不是手搓 JSON。
+    ///
+    /// 【为什么不能 `serde_json::to_vec`】v5 的载荷是 `HFS5` 容器；直接写 JSON 会
+    /// 被当成 v4 旧档（version 4 才按裸 JSON 读），而这些夹具的版本号是 5。
+    fn repack(value: &serde_json::Value) -> Vec<u8> {
+        crate::state_codec::encode(value).unwrap()
+    }
     fn host() -> TimelineState {
         serde_json::from_value(serde_json::json!({"tracks":[{"id":"track","name":"host","order":0}],"clips":[],"bpm":120,"project_sec":1})).unwrap()
     }
@@ -1241,7 +1353,7 @@ mod tests {
         };
         assert_eq!(edits.take_syllables.get(&keys), Some(&syllable_analysis()));
         let bytes = edits.encode().expect("encode");
-        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let value = crate::state_codec::decode(&bytes).unwrap();
         assert_eq!(value["version"], EditState::STATE_VERSION);
         let mut restored = EditState::default();
         restored.restore(&bytes).expect("restore");
@@ -1712,12 +1824,9 @@ mod tests {
         // 第 1 代（按会话轨序号索引、没有持久身份）必须被明确拒绝 —— 它现在走的是
         // "版本不等于当前代际"那一条，而不是一条单独的 legacy 分支（那条分支永远
         // 到不了：版本检查在它之前就返回了）。
-        let mut legacy =
-            serde_json::from_slice::<serde_json::Value>(&state.encode().unwrap()).unwrap();
+        let mut legacy = crate::state_codec::decode(&state.encode().unwrap()).unwrap();
         legacy["version"] = serde_json::json!(1);
-        let error = state
-            .restore(&serde_json::to_vec(&legacy).unwrap())
-            .unwrap_err();
+        let error = state.restore(&repack(&legacy)).unwrap_err();
         assert!(error.contains("cannot be read"), "{error}");
         assert_eq!(state.revision, 1, "拒绝旧state保留现有编辑");
     }
@@ -1734,7 +1843,7 @@ mod tests {
     #[test]
     fn a_foreign_state_version_is_rejected_with_an_actionable_message() {
         let mut state = EditState::default();
-        let value: serde_json::Value = serde_json::from_slice(&state.encode().unwrap()).unwrap();
+        let value = crate::state_codec::decode(&state.encode().unwrap()).unwrap();
         assert_eq!(
             value["version"].as_u64(),
             Some(EditState::STATE_VERSION),
@@ -1743,16 +1852,14 @@ mod tests {
         // 旧 v11 载荷（开发者机子上可能存在）：明确拒绝，且**不覆盖**在线状态。
         let mut legacy = value.clone();
         legacy["version"] = serde_json::json!(11);
-        let error = state
-            .restore(&serde_json::to_vec(&legacy).unwrap())
-            .unwrap_err();
+        let error = state.restore(&repack(&legacy)).unwrap_err();
         assert!(error.contains("cannot be read"), "{error}");
         assert!(error.contains("no migration"), "{error}");
         // 缺版本：同样是拒绝（version 0 != STATE_VERSION）。
         let mut missing = value.clone();
         missing.as_object_mut().unwrap().remove("version");
         assert!(state
-            .restore(&serde_json::to_vec(&missing).unwrap())
+            .restore(&repack(&missing))
             .unwrap_err()
             .contains("cannot be read"));
     }
@@ -1879,7 +1986,7 @@ mod tests {
             },
         );
         let bytes = state.encode().unwrap();
-        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let value = crate::state_codec::decode(&bytes).unwrap();
         assert_eq!(value["version"].as_u64(), Some(EditState::STATE_VERSION));
         assert!(
             value["edits"]["atlas"]["authorities"]
@@ -1916,8 +2023,7 @@ mod tests {
         state
             .reconcile(&BTreeMap::from([("track".into(), identity.clone())]))
             .unwrap();
-        let mut saved =
-            serde_json::from_slice::<serde_json::Value>(&state.encode().unwrap()).unwrap();
+        let mut saved = crate::state_codec::decode(&state.encode().unwrap()).unwrap();
         let mut duplicate = saved["edits"]["tracks"][0].clone();
         duplicate["id"] = serde_json::json!("other-old-track");
         saved["edits"]["tracks"]
@@ -1926,9 +2032,7 @@ mod tests {
             .push(duplicate);
         saved["edits"]["bindings"]["other-old-track"] = serde_json::to_value(&identity).unwrap();
         let mut restored = EditState::default();
-        restored
-            .restore(&serde_json::to_vec(&saved).unwrap())
-            .unwrap();
+        restored.restore(&repack(&saved)).unwrap();
         assert!(
             restored
                 .reconcile(&BTreeMap::from([("new-track".into(), identity)]))
@@ -1936,5 +2040,118 @@ mod tests {
             "保存数据中的重复身份不能合并串轨"
         );
         assert!(restored.needs_rebind);
+    }
+}
+
+/// 存档体积与**编辑量**成正比，与工程长度无关。
+///
+/// # 这三个预算为什么必须断言
+///
+/// 旧载荷里三个 19,300 样本的默认数组占了 251 KB（一份 96.5 秒的工程）。
+/// 没有预算就一定会再长回去：任何"顺手把某个缓存也存一下"的改动都不会有人拦住。
+/// 预算写成断言，越界的那一刻就有一条失败的测试指着它。
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    /// 10 分钟 × 5 毫秒 = 120,000 帧 —— 正是"整份工程长度的默认数组"。
+    const TEN_MINUTE_FRAMES: usize = 120_000;
+
+    fn silent_ten_minute_state(points: Option<usize>) -> EditState {
+        let mut state = EditState::default();
+        let mut params = TrackParamsState {
+            frame_period_ms: 5.0,
+            // 【旧载荷的形状】三条曲线都是**满长度**，值全是默认值。
+            pitch_edit: vec![0.0; TEN_MINUTE_FRAMES],
+            tension_edit: vec![0.0; TEN_MINUTE_FRAMES],
+            ..Default::default()
+        };
+        params
+            .extra_curves
+            .insert("dyn".to_owned(), vec![-1.0; TEN_MINUTE_FRAMES]);
+        if let Some(points) = points {
+            // 用户在 10 分钟里画了 `points` 个音高帧。
+            for frame in 0..points.min(TEN_MINUTE_FRAMES) {
+                params.pitch_edit[frame] = 60.0 + (frame % 12) as f32;
+            }
+        }
+        state.params.insert("track".into(), params);
+        state
+    }
+
+    /// **S1**：10 分钟、无用户编辑 ⇒ < 8 KiB。
+    #[test]
+    fn an_unedited_ten_minute_project_saves_under_eight_kib() {
+        let bytes = silent_ten_minute_state(None).encode().unwrap();
+        assert!(
+            bytes.len() < 8 * 1024,
+            "默认曲线不得进入存档，实际 {} 字节",
+            bytes.len()
+        );
+    }
+
+    /// **S2**：10 分钟、10,000 个用户音高点 ⇒ < 256 KiB。
+    #[test]
+    fn ten_thousand_user_points_save_under_a_quarter_megabyte() {
+        let bytes = silent_ten_minute_state(Some(10_000)).encode().unwrap();
+        assert!(
+            bytes.len() < 256 * 1024,
+            "一万个用户点必须装得下，实际 {} 字节",
+            bytes.len()
+        );
+    }
+
+    /// **S3**：超过 4 MiB 返回可操作错误，不静默截断。
+    #[test]
+    fn an_oversized_payload_is_refused_instead_of_truncated() {
+        let mut state = EditState::default();
+        let mut params = TrackParamsState {
+            frame_period_ms: 5.0,
+            ..Default::default()
+        };
+        // 500 万个随机点：deflate 压不动，必然越界。
+        params.pitch_edit = (0..5_000_000)
+            .map(|index| ((index as f32) * 0.618_034).sin() * 12.0)
+            .collect();
+        state.params.insert("track".into(), params);
+        let error = state.encode().unwrap_err();
+        assert!(error.contains("budget"), "{error}");
+    }
+
+    /// 空载荷小、且是**当前**版本。
+    #[test]
+    fn an_empty_payload_is_small_and_current() {
+        let bytes = empty_state_payload();
+        assert!(!bytes.is_empty());
+        // 容器头 9 字节 + 一份最小 JSON（`{"version":5,"edits":…}`）。
+        assert!(
+            bytes.len() < 256,
+            "空载荷不应超过 256 字节，实际 {}",
+            bytes.len()
+        );
+        let value = crate::state_codec::decode(&bytes).unwrap();
+        assert_eq!(value["version"].as_u64(), Some(EditState::STATE_VERSION));
+    }
+
+    /// 默认数组不进存档；用户曲线以**稀疏 run**进。
+    #[test]
+    fn default_curves_are_dropped_and_user_curves_become_runs() {
+        let state = silent_ten_minute_state(Some(4));
+        let bytes = state.encode().unwrap();
+        let value = crate::state_codec::decode(&bytes).unwrap();
+        let params = &value["edits"]["params"]["track"];
+        assert!(
+            params["pitch_edit"].as_array().is_none_or(Vec::is_empty),
+            "显示数组不得进入存档"
+        );
+        assert!(
+            params["extra_curves"]["dyn"]
+                .as_array()
+                .is_none_or(Vec::is_empty),
+            "默认的 dyn 不得进入存档"
+        );
+        let runs = &value["edits"]["authority"]["roots"]["track"]["runs"]["pitch_edit"];
+        assert_eq!(runs.as_array().map(Vec::len), Some(1), "四个点是一条 run");
+        assert_eq!(runs[0]["values"].as_array().map(Vec::len), Some(4));
     }
 }

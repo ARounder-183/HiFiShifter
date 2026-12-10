@@ -332,6 +332,46 @@ pub(crate) fn strip_derived_curves(params: &TrackParamsState) -> TrackParamsStat
     stripped
 }
 
+/// 存档里的参数表：只留**用户设置**，所有曲线都不写。
+///
+/// # 为什么连用户曲线也不写
+///
+/// 用户曲线的唯一权威是 `target.authority`（工程时间的稀疏 run）。显示数组是它的
+/// **视图缓存**：写进存档，读回来就会被当成"用户编辑"—— 那正是"存档一次、参数线
+/// 回退一次"的来源。存档里同时带两份时，两份谁赢取决于读出顺序，而不是用户。
+///
+/// 分析基线（`pitch_orig` / `dyn_orig` / `tension_orig`）同理：它们由源 PCM 重新
+/// 分析得到，长工程里比用户曲线大一个数量级。
+///
+/// 【为什么必须显式清空而不是"让它空着"】旧载荷里这两个数组可能装了 19,300 个
+/// 默认值（96.5 秒 ÷ 5 毫秒）。"没编辑过"在存档里的表示是**没有 run**，不是
+/// "一万九千个 `-1.0`"。
+pub(crate) fn persisted_params(
+    params: &TrackParamsState,
+    keep_analysis_baseline: bool,
+) -> TrackParamsState {
+    let mut persisted = if keep_analysis_baseline {
+        // 【为什么有编辑时要留分析基线】`pitch_orig` / `dyn_orig` 是渲染"原始值"
+        // 的参照：冷恢复时渲染层要把`pitch_edit`（绝对音高）折成"相对原始音高的
+        // 偏移"。丢掉它，恢复出来的曲线没有参照系，渲染会退回源 PCM 的原始音高 ——
+        // 真机表现是"工程重开，画的音高线整条不生效"。它们只有一轨、只在有编辑
+        // 时才写，代价是一份工程几 KB，而不是"什么都没编辑也写 251 KB"。
+        let mut keep = params.clone();
+        keep.pitch_edit.clear();
+        keep.tension_edit.clear();
+        keep.extra_curves.clear();
+        keep.pitch_edit_user_modified = false;
+        keep
+    } else {
+        strip_derived_curves(params)
+    };
+    persisted.pitch_edit.clear();
+    persisted.tension_edit.clear();
+    persisted.extra_curves.clear();
+    persisted.pitch_edit_user_modified = false;
+    persisted
+}
+
 pub(crate) fn compact_params(params: &TrackParamsState) -> Option<TrackParamsState> {
     let mut compact = params.clone();
     compact.pitch_orig.clear();

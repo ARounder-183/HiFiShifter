@@ -144,6 +144,16 @@ impl ExtensionOwner {
         self.restore_applied_generation
             .fetch_add(1, Ordering::Relaxed);
     }
+    /// 记下"组件通道已经写出过一份完整状态"（见 `component_state_saved` 字段）。
+    pub fn mark_component_state_saved(&self) {
+        self.component_state_saved
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+    /// 本实例的组件通道是否已经写出过完整状态。
+    pub fn component_state_saved(&self) -> bool {
+        self.component_state_saved
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
     /// 记录"持久化状态合并失败"。
     pub fn note_restore_failed(&self, error: &str) {
         self.restore_status.store(RESTORE_FAILED, Ordering::Release);

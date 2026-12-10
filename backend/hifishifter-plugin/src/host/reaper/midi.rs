@@ -3,6 +3,7 @@
 //! ARA 2.0 没有 MIDI 对象；MIDI 只能走宿主原生 API。本模块把官方
 //! reaper_plugin_functions.h 中稳定的 MIDI_* / CreateNewMIDIItemInProj
 //! 一束函数收在一起，并用与现有 take 枚举完全相同的授权/线程纪律调用。
+use super::midi_time::HostMidiTimeMap;
 use super::{checked, NativeHost};
 use crate::host::geometry::HostClipGeometry;
 use hifishifter_kernel::midi_import::MidiNoteEvent;
@@ -148,8 +149,6 @@ impl NativeHost {
         let create = api
             .create_item
             .ok_or("host MIDI item creation unavailable")?;
-        let set_all = api.set_all.ok_or("host MIDI write unavailable")?;
-        let sort = api.sort.ok_or("host MIDI sort unavailable")?;
         if !start_sec.is_finite() || !length_sec.is_finite() || length_sec <= 0.0 {
             return Err("invalid MIDI item geometry".into());
         }
@@ -164,13 +163,10 @@ impl NativeHost {
         if take.is_null() {
             return Err("new MIDI item has no active take".into());
         }
-        let events = encode_events(data, start_sec, api, take, authorized)?;
-        if !checked(authorized, || unsafe {
-            set_all(take, events.as_ptr().cast(), events.len() as i32)
-        })? {
-            return Err("REAPER rejected MIDI event write".into());
-        }
-        checked(authorized, || unsafe { sort(take) })?;
+        // 新建 item 的时基是 creation 的初始条件：源域与工程域同起点、速率 1。
+        let map = HostMidiTimeMap::for_new_item(start_sec);
+        let events = encode_events(data, &map, api, take, authorized)?;
+        apply_event_table(api, take, &events, authorized)?;
         let write = self
             .write
             .as_ref()
@@ -204,22 +200,51 @@ impl NativeHost {
             return self.on_host(|| self.write_midi_take(take, geometry, data, authorized))?;
         }
         let api = self.midi.as_ref().ok_or("host MIDI API unavailable")?;
-        let set_all = api.set_all.ok_or("host MIDI write unavailable")?;
-        let sort = api.sort.ok_or("host MIDI sort unavailable")?;
-        let events = encode_events_for_take(data, geometry, api, take, authorized)?;
-        if !checked(authorized, || unsafe {
-            set_all(take, events.as_ptr().cast(), events.len() as i32)
-        })? {
-            return Err("REAPER rejected MIDI event write".into());
-        }
-        checked(authorized, || unsafe { sort(take) })?;
-        Ok(())
+        let map = HostMidiTimeMap::for_take(geometry);
+        let events = encode_events(data, &map, api, take, authorized)?;
+        apply_event_table(api, take, &events, authorized)
     }
 }
 
+/// 写入事件表、排序、并核对"这条 take 仍然是 MIDI take"。
+///
+/// # 为什么三步必须绑在一起
+///
+/// `MIDI_SetAllEvts` 接受一份事件表之后，take 的源类型由**内容**决定。旧实现
+/// 在内容为空时传 0 字节，宿主把源丢掉：写回"成功"，但随后的读回
+/// `TakeIsMidi` 为 false —— 前端把它拍成"MIDI 编辑失败"，重开工程则按音频占位
+/// 渲染（"正在等待宿主完成音频分配"）。空内容现在写一条 all-notes-off
+/// （非空 buffer），但身份仍必须**当场**核对，而不是等下一次读回才发现。
+///
+/// 抽成函数是为了让这条顺序可以脱离 `NativeHost` 单测：三个宿主调用都是
+/// `MidiApi` 里的函数指针，假宿主接得住。
+fn apply_event_table(
+    api: &MidiApi,
+    take: *mut c_void,
+    events: &[u8],
+    authorized: &impl Fn() -> bool,
+) -> Result<(), String> {
+    let set_all = api.set_all.ok_or("host MIDI write unavailable")?;
+    let sort = api.sort.ok_or("host MIDI sort unavailable")?;
+    if !checked(authorized, || unsafe {
+        set_all(take, events.as_ptr().cast(), events.len() as i32)
+    })? {
+        return Err("REAPER rejected MIDI event write".into());
+    }
+    checked(authorized, || unsafe { sort(take) })?;
+    if !checked(authorized, || unsafe { (api.take_is_midi)(take) }).unwrap_or(false) {
+        return Err("midi_take_lost_after_empty_write".into());
+    }
+    Ok(())
+}
+
+/// 把一条 take 的内容编码成 `MIDI_SetAllEvts` 的事件表。
+///
+/// 【时间的唯一入口】`map` 是源域秒 → 工程域秒的唯一换算处；本函数只做
+/// "工程秒 → take tick" 的宿主调用，**不乘、不除任何常量**（见 `midi_time`）。
 fn encode_events(
     data: &MidiTakeData,
-    item_start_sec: f64,
+    map: &HostMidiTimeMap,
     api: &MidiApi,
     take: *mut c_void,
     authorized: &impl Fn() -> bool,
@@ -275,16 +300,21 @@ fn encode_events(
             events.push((event.time_sec, message));
         }
     }
-    if events.is_empty() {
-        return Ok(Vec::new());
-    }
+    // 【空内容也要写】此前这里直接返回 0 字节，而 `MIDI_SetAllEvts(take, ptr, 0)`
+    // 在宿主上不是"写入空表"，是"这份源没有内容"：take 随后失去 MIDI 身份，
+    // 用户删光音符之后既报"MIDI 编辑失败"，重开工程又落进音频占位分支。
+    // 非空但合法的最小事件表是**一条 all-notes-off**（12 字节）—— 见尾部追加。
     events.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut out = Vec::new();
     let mut previous_ticks = 0i64;
     for (time_sec, message) in events {
-        let project = item_start_sec + time_sec;
+        let project = map.project_sec(time_sec);
+        // 【不再乘一个硬编码的 PPQ 常量】`MIDI_PPQFromProjTime` 返回的**就是**这条
+        // take 的 tick。旧实现再乘一个"REAPER 新建 MIDI item 的默认 PPQ"字面量，
+        // 于是导入的 480 PPQ 文件每改一次音符，整条 take 被放大同样倍数
+        // （240 tick → 230,400 tick = 240 秒）。
         let absolute = checked(authorized, || unsafe { ppq(take, project) }).unwrap_or(0.0);
-        let ticks = (absolute * 960.0).round().max(0.0) as i64;
+        let ticks = absolute.round().max(0.0) as i64;
         let delta = (ticks - previous_ticks).max(0) as i32;
         previous_ticks = ticks;
         out.extend_from_slice(&delta.to_le_bytes());
@@ -298,25 +328,6 @@ fn encode_events(
     out.extend_from_slice(&3i32.to_le_bytes());
     out.extend_from_slice(&[0xB0, 123, 0]);
     Ok(out)
-}
-
-fn encode_events_for_take(
-    data: &MidiTakeData,
-    geometry: &HostClipGeometry,
-    api: &MidiApi,
-    take: *mut c_void,
-    authorized: &impl Fn() -> bool,
-) -> Result<Vec<u8>, String> {
-    // 已有 take 的 tick 是 take 源域；source_sec 先回到工程时间。
-    //
-    // 【为什么用 source_start 而不是“最早音符”】源域 0 对应工程
-    // start_sec - source_start/rate；用最早音符当锚点会把整段内容按
-    // “第一个音符之前有多少静音”平移，换一个 MIDI 文件就会整体偏移。
-    // 倒放 take 的源域在宿主里反向消费，本函数只处理正放写回（倒放由
-    // 宿主自身的方向语义负责；编辑器在倒放 take 上只读提示）。
-    let rate = geometry.play_rate_signed.abs().max(1e-6);
-    let project_start = geometry.start_sec - geometry.source_start_sec / rate;
-    encode_events(data, project_start, api, take, authorized)
 }
 
 fn item_guid(
@@ -368,6 +379,8 @@ impl NativeHost {
         {
             return Ok(None);
         }
+        // 读路径与写路径共用同一个时基类型：一个 take 只有一套换算。
+        let map = HostMidiTimeMap::for_take(geometry);
         let mut notes_budget = 0i32;
         let mut cc_budget = 0i32;
         let mut text_budget = 0i32;
@@ -421,8 +434,8 @@ impl NativeHost {
                 (api.proj_time_from_ppq)(take, end_ppq)
             })
             .unwrap_or(project_start);
-            let start_sec = source_sec(geometry, project_start);
-            let end_sec = source_sec(geometry, project_end);
+            let start_sec = map.source_sec(project_start);
+            let end_sec = map.source_sec(project_end);
             if end_sec <= start_sec || !start_sec.is_finite() || !end_sec.is_finite() {
                 continue;
             }
@@ -438,7 +451,7 @@ impl NativeHost {
         }
         let mut expression = Vec::new();
         if let Some(buf) = read_all_events(api, take, authorized) {
-            expression = parse_expression(&buf, geometry, api, take, authorized);
+            expression = parse_expression(&buf, &map, api, take, authorized);
         }
         // 【空 MIDI take 也是 MIDI take】此前这里把"没有音符"当成"不是 MIDI"，
         // 于是用户刚建的空 MIDI item 拿不到快照 ⇒ clip 上没有 MIDI 内容 ⇒ 界面按
@@ -512,16 +525,6 @@ impl NativeHost {
     }
 }
 
-fn source_sec(geometry: &HostClipGeometry, project_sec: f64) -> f64 {
-    let local = project_sec - geometry.start_sec;
-    let rate = if geometry.play_rate_signed.is_finite() {
-        geometry.play_rate_signed
-    } else {
-        1.0
-    };
-    local * rate + geometry.source_start_sec
-}
-
 fn read_hash(api: &MidiApi, take: *mut c_void, authorized: &impl Fn() -> bool) -> Option<String> {
     let hash = api.hash?;
     let mut buf = vec![0u8; 256];
@@ -561,9 +564,15 @@ fn read_all_events(
     Some(buf)
 }
 
+/// 解析 `MIDI_GetAllEvts` 的事件表。
+///
+/// 【tick 的单位】事件表里的 offset 已经是**这条 take 自己的 tick**；
+/// 转换回工程时间只需要 `MIDI_GetProjTimeFromPPQPos`，**不得再除以任何常量**。
+/// 旧实现除了一个硬编码的 PPQ 字面量，于是导入的 480 PPQ take 上每一条控制器
+/// 事件都被折算到双倍的源时间上（画在 0.5 秒的弯音出现在 1 秒）。
 fn parse_expression(
     buf: &[u8],
-    geometry: &HostClipGeometry,
+    map: &HostMidiTimeMap,
     api: &MidiApi,
     take: *mut c_void,
     authorized: &impl Fn() -> bool,
@@ -589,19 +598,14 @@ fn parse_expression(
         if matches!(status, 0x80 | 0x90 | 0xA0 | 0xB0 | 0xE0) && msg.len() >= 3 {
             let data1 = msg[1] & 0x7F;
             let data2 = msg[2] & 0x7F;
-            // 用 PPQ 的秒换算；GetAllEvts 的 offset 是 tick，但 REAPER 的
-            // MIDI_GetProjTimeFromPPQPos 需要绝对 PPQ。这里按 960 PPQ 的
-            // 常见缺省无法保证正确，因此只在有 PPQ 转换时使用事件；
-            // 读不到时返回空，不伪造时间。
-            let ppq = abs_tick as f64 / 960.0;
             let project = checked(authorized, || unsafe {
-                (api.proj_time_from_ppq)(take, ppq)
+                (api.proj_time_from_ppq)(take, abs_tick as f64)
             })
             .unwrap_or(f64::NAN);
             if !project.is_finite() {
                 continue;
             }
-            let time_sec = source_sec(geometry, project);
+            let time_sec = map.source_sec(project);
             let kind = match status {
                 0xB0 => Some(MidiExpressionKind::ControlChange {
                     channel,
@@ -763,5 +767,238 @@ mod snapshot_tests {
             expression_round_trip(&with_meta),
             ExpressionRoundTrip::NotesAndControllersOnly
         );
+    }
+}
+
+#[cfg(test)]
+mod encode_tests {
+    use super::super::midi_time::HostMidiTimeMap;
+    use super::{apply_event_table, encode_events, MidiApi, MidiTakeData};
+    use hifishifter_kernel::midi_import::MidiNoteEvent;
+    use std::cell::RefCell;
+    use std::ffi::{c_char, c_void};
+
+    /// 假宿主是一条 480 PPQ / 120 BPM 的 take：每秒源时间 `PPQ × BPM / 60` 个 tick。
+    ///
+    /// 【为什么用公式】那个值正是此前被误当协议常量的数；写成公式之后，
+    /// "这个目录里不得再出现那个字面量"这条门禁才能真的按字符串扫。
+    const PPQ: f64 = 480.0;
+    const BPM: f64 = 120.0;
+
+    fn ticks_per_sec() -> f64 {
+        PPQ * BPM / 60.0
+    }
+
+    thread_local! {
+        /// 假宿主收到的最后一帧事件表。长度 0 = 写入被拒。
+        static WRITTEN: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    }
+
+    unsafe extern "C" fn take_is_midi(_take: *mut c_void) -> bool {
+        true
+    }
+
+    unsafe extern "C" fn take_is_not_midi(_take: *mut c_void) -> bool {
+        false
+    }
+
+    unsafe extern "C" fn ppq_from_proj_time(_take: *mut c_void, project_sec: f64) -> f64 {
+        project_sec * ticks_per_sec()
+    }
+
+    unsafe extern "C" fn proj_time_from_ppq(_take: *mut c_void, tick: f64) -> f64 {
+        tick / ticks_per_sec()
+    }
+
+    /// 假 `MIDI_SetAllEvts`：**拒绝 0 字节**。
+    ///
+    /// 【为什么必须让假宿主也拒绝】真实宿主对空 buffer 的处置正是这次缺陷的起点
+    /// （`test.3`：0 个音符 + 一条 all-notes-off，随后 take 失去 MIDI 身份）。
+    /// 假宿主若"接受一切"，"空内容写 all-notes-off"这条契约就没有判据。
+    unsafe extern "C" fn set_all(_take: *mut c_void, buf: *const c_char, len: i32) -> bool {
+        if len <= 0 || buf.is_null() {
+            return false;
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(buf.cast::<u8>(), len as usize) };
+        WRITTEN.with(|cell| *cell.borrow_mut() = bytes.to_vec());
+        true
+    }
+
+    unsafe extern "C" fn sort(_take: *mut c_void) {}
+
+    unsafe extern "C" fn count(
+        _take: *mut c_void,
+        notes: *mut i32,
+        cc: *mut i32,
+        text: *mut i32,
+    ) -> bool {
+        unsafe {
+            *notes = 0;
+            *cc = 0;
+            *text = 0;
+        }
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe extern "C" fn get_note(
+        _take: *mut c_void,
+        _index: i32,
+        _selected: *mut bool,
+        _muted: *mut bool,
+        _start: *mut f64,
+        _end: *mut f64,
+        _channel: *mut i32,
+        _pitch: *mut i32,
+        _velocity: *mut i32,
+    ) -> bool {
+        false
+    }
+
+    unsafe extern "C" fn get_all(_take: *mut c_void, _buf: *mut c_char, size: *mut i32) -> bool {
+        unsafe { *size = 0 };
+        true
+    }
+
+    fn api_with(take_is_midi: super::TakeIsMidi) -> MidiApi {
+        MidiApi {
+            active_take: None,
+            take_is_midi,
+            count,
+            get_note,
+            get_all,
+            set_all: Some(set_all),
+            hash: None,
+            proj_time_from_ppq,
+            ppq_from_proj_time: Some(ppq_from_proj_time),
+            sort: Some(sort),
+            create_item: None,
+            track_fx_instrument: None,
+        }
+    }
+
+    fn api() -> MidiApi {
+        api_with(take_is_midi)
+    }
+
+    /// 解出 `(绝对 tick, 消息)` 表；事件表格式见 `encode_events`。
+    fn decode(buf: &[u8]) -> Vec<(i64, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut offset = 0usize;
+        let mut tick = 0i64;
+        while offset + 9 <= buf.len() {
+            let delta = i32::from_le_bytes(buf[offset..offset + 4].try_into().unwrap());
+            let len = i32::from_le_bytes(buf[offset + 5..offset + 9].try_into().unwrap());
+            if len < 0 {
+                break;
+            }
+            let end = offset + 9 + len as usize;
+            if end > buf.len() {
+                break;
+            }
+            tick += i64::from(delta.max(0));
+            out.push((tick, buf[offset + 9..end].to_vec()));
+            offset = end;
+        }
+        out
+    }
+
+    fn note(start: f64, end: f64) -> MidiNoteEvent {
+        MidiNoteEvent {
+            start_sec: start,
+            end_sec: end,
+            note: 60.0,
+            velocity: 100,
+            channel: 0,
+            muted: false,
+            release_velocity: 0,
+        }
+    }
+
+    /// **E1**：空内容写一条 all-notes-off，绝不写 0 字节。
+    #[test]
+    fn an_empty_take_writes_one_all_notes_off() {
+        let data = MidiTakeData::new_midi_take(Vec::new(), 4.0, "x".into());
+        let map = HostMidiTimeMap::for_new_item(0.0);
+        let events = encode_events(&data, &map, &api(), std::ptr::null_mut(), &|| true).unwrap();
+        assert_eq!(events.len(), 12, "12 字节 = 9 字节头 + 3 字节消息");
+        let decoded = decode(&events);
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(decoded[0].0, 0, "all-notes-off 落在 tick 0");
+        assert_eq!(decoded[0].1, vec![0xB0, 123, 0]);
+    }
+
+    /// **E2 的前半**：空内容写回之后，假宿主仍然认这条 take 是 MIDI take。
+    ///
+    /// 【回归】旧实现在 `events.is_empty()` 时直接返回 0 字节，假宿主的
+    /// `set_all` 随即返回 false —— 与 `test.3` 的真机表现一致。
+    #[test]
+    fn an_empty_take_passes_the_write_and_keeps_its_identity() {
+        let data = MidiTakeData::new_midi_take(Vec::new(), 4.0, "x".into());
+        let map = HostMidiTimeMap::for_new_item(0.0);
+        let events = encode_events(&data, &map, &api(), std::ptr::null_mut(), &|| true).unwrap();
+        apply_event_table(&api(), std::ptr::null_mut(), &events, &|| true).unwrap();
+        assert_eq!(WRITTEN.with(|cell| cell.borrow().len()), 12);
+    }
+
+    /// **E2 的后半**：写成功但 take 失去 MIDI 身份时，返回**可分类**的错误。
+    ///
+    /// 【为什么不能拍成 unknown】前端按这个字符串选文案（`midi_fail_empty_write`）；
+    /// 一句"MIDI 编辑失败"让用户无法判断该重试还是该重开工程。
+    #[test]
+    fn a_lost_midi_take_is_reported_as_such() {
+        let events = vec![0u8; 12];
+        let error = apply_event_table(
+            &api_with(take_is_not_midi),
+            std::ptr::null_mut(),
+            &events,
+            &|| true,
+        )
+        .unwrap_err();
+        assert_eq!(error, "midi_take_lost_after_empty_write");
+    }
+
+    /// 0 字节的表永远不被发出去：任何内容都至少产出一条事件。
+    #[test]
+    fn the_event_table_is_never_empty() {
+        let mut muted = MidiTakeData::new_midi_take(vec![note(0.0, 1.0)], 4.0, "x".into());
+        muted.notes[0].muted = true;
+        let mut silent = MidiTakeData::new_midi_take(vec![note(0.0, 1.0)], 4.0, "x".into());
+        silent.notes[0].velocity = 0;
+        // 【为什么直接 push】`new_midi_take` 会先 normalize，把 end <= start 的音符
+        // 丢掉；这里要证明的正是"编码器对坏内容也不产 0 字节"。
+        let mut inverted = MidiTakeData::new_midi_take(Vec::new(), 4.0, "x".into());
+        inverted.notes.push(note(1.0, 0.5));
+        let map = HostMidiTimeMap::for_new_item(0.0);
+        for data in [muted, silent, inverted] {
+            let events =
+                encode_events(&data, &map, &api(), std::ptr::null_mut(), &|| true).unwrap();
+            assert!(!events.is_empty());
+            assert_eq!(decode(&events).len(), 1, "只剩 all-notes-off");
+        }
+    }
+
+    /// 假宿主也会拒绝 0 字节：把 E1 的因果链钉在测试里。
+    #[test]
+    fn the_fake_host_rejects_an_empty_write() {
+        let error = apply_event_table(&api(), std::ptr::null_mut(), &[], &|| true).unwrap_err();
+        assert_eq!(error, "REAPER rejected MIDI event write");
+    }
+
+    /// 音符按**源域**时间落到 take 自己的 tick 上。
+    ///
+    /// 【回归】旧实现把 `MIDI_PPQFromProjTime` 的结果再乘一个常量，于是 0.25 秒
+    /// 的音符落到 240 秒的位置（`test.2`：240 tick → 230,400 tick）。
+    #[test]
+    fn a_note_lands_on_its_own_tick() {
+        let data = MidiTakeData::new_midi_take(vec![note(0.25, 0.5)], 4.0, "x".into());
+        let map = HostMidiTimeMap::for_new_item(0.0);
+        let events = encode_events(&data, &map, &api(), std::ptr::null_mut(), &|| true).unwrap();
+        let decoded = decode(&events);
+        assert_eq!(decoded.len(), 3, "note-on / note-off / all-notes-off");
+        assert_eq!(decoded[0].0, (0.25 * ticks_per_sec()).round() as i64);
+        assert_eq!(decoded[1].0, (0.5 * ticks_per_sec()).round() as i64);
+        assert_eq!(decoded[0].1[0], 0x90, "note-on");
+        assert_eq!(decoded[1].1[0], 0x80, "note-off");
     }
 }

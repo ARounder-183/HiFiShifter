@@ -93,19 +93,24 @@ impl HostClipTarget {
         self.host
             .write_midi_take(self.take as *mut c_void, &self.geometry, data, authorized)?;
         /*
-         * 【item 长度跟随内容】take 的 `length_sec` 是**源域**内容长度，item 的
-         * `D_LENGTH` 是**工程域**播放长度，两者相差一个播放速率。把音符画到片段
-         * 之外时，若不写 item 长度，超出部分在宿主里不会发声 —— 用户会以为"画上去
-         * 丢了"。写长度与写事件在同一个 undo block 内，一次撤销一起回退。
+         * 【item 长度跟随内容，但只增不减】take 的 `length_sec` 是**源域**内容长度，
+         * item 的 `D_LENGTH` 是**工程域**播放长度，两者相差一个播放速率。把音符画到
+         * 片段之外时，若不写 item 长度，超出部分在宿主里不会发声 —— 用户会以为
+         * "画上去丢了"。写长度与写事件在同一个 undo block 内，一次撤销一起回退。
+         *
+         * 【为什么必须封顶在现有长度】长度是**放置**语义，不是**内容**语义：一次
+         * 音符编辑不该改变片段在时间轴上的宽度。旧实现无条件写 `length_sec / rate`，
+         * 于是删光音符（内容长度退化成 0）会把 item 压到 1 毫秒 —— 用户看到的是
+         * "片段被删掉了"。空内容（0 个音符、0 条控制器）在这里**不写** `D_LENGTH`。
          */
-        let rate = self.geometry.playback_rate.abs();
-        let item_length = if rate > 1e-9 {
-            data.length_sec / rate
-        } else {
-            data.length_sec
+        match item_length_for_content(
+            self.geometry.duration_sec,
+            data.length_sec,
+            self.geometry.playback_rate.abs(),
+        ) {
+            Some(item_length) => self.set_item(c"D_LENGTH", item_length, authorized),
+            None => Ok(()),
         }
-        .max(0.001);
-        self.set_item(c"D_LENGTH", item_length, authorized)
     }
 
     /// 读取本 target 绑定 take 的 MIDI 快照（用于写回前 CAS 校验）。
@@ -1468,5 +1473,70 @@ impl HostClipTarget {
             (api.1.update)(self.item as *mut c_void)
         })?;
         checked(authorized, || unsafe { (api.1.arrange)() })
+    }
+}
+
+/// 写完 MIDI 内容之后 `D_LENGTH` 应该是多少；`None` = 不写。
+///
+/// # 三条判据
+///
+/// 1. `content_sec` 是**源域**长度，`D_LENGTH` 是**工程域**播放长度 —— 相差一个速率；
+/// 2. 只增不减：长度是**放置**语义，一次音符编辑不该改变片段在时间轴上的宽度；
+/// 3. 值没变就不写：省一次宿主调用，也省一条撤销项。
+///
+/// 【为什么抽成纯函数】它是"编辑不该改宽度"这条不变式的唯一实现处，因此可以脱离
+/// `HostClipTarget` 单测 —— 假宿主无论如何都测不到"宿主拒绝缩短"这种行为，
+/// 只有判据本身可以被证明。
+fn item_length_for_content(current_sec: f64, content_sec: f64, rate: f64) -> Option<f64> {
+    if !(rate > 1e-9) {
+        return None;
+    }
+    let current = if current_sec.is_finite() {
+        current_sec.max(0.001)
+    } else {
+        0.001
+    };
+    let desired = (content_sec / rate).max(0.001);
+    let item_length = desired.max(current);
+    (item_length > current).then_some(item_length)
+}
+
+#[cfg(test)]
+mod length_tests {
+    use super::item_length_for_content;
+
+    /// **E3**：删光音符不缩短片段。
+    ///
+    /// 【回归】旧实现无条件写 `length_sec / rate`，内容长度退化到 0 时 item 被压到
+    /// 1 毫秒 —— 用户看到的是"片段被删掉了"。
+    #[test]
+    fn an_empty_take_never_shrinks_the_item() {
+        assert_eq!(item_length_for_content(96.5, 0.0, 1.0), None);
+        assert_eq!(item_length_for_content(96.5, 12.0, 1.0), None);
+        // 内容变短也不写：宽度是放置语义。
+        assert_eq!(item_length_for_content(8.0, 2.0, 1.0), None);
+    }
+
+    /// 把音符画到片段之外时，片段跟着变长 —— 否则超出的部分不发声。
+    #[test]
+    fn drawing_past_the_end_grows_the_item() {
+        assert_eq!(item_length_for_content(8.0, 12.0, 1.0), Some(12.0));
+        // 2 倍速下 12 秒源内容只占 6 秒工程时间 —— 比现有 8 秒短，不写。
+        assert_eq!(item_length_for_content(8.0, 12.0, 2.0), None);
+        assert_eq!(item_length_for_content(2.0, 12.0, 2.0), Some(6.0));
+    }
+
+    /// 速率读坏（0 / 非有限）时**不写**：宁可不改宽度，也不要写一个非有限值。
+    #[test]
+    fn a_broken_rate_skips_the_write() {
+        assert_eq!(item_length_for_content(4.0, 8.0, 0.0), None);
+        assert_eq!(item_length_for_content(4.0, 8.0, f64::NAN), None);
+    }
+
+    /// 现有长度读坏时按 1 毫秒兜底，而不是把 `NaN` 传播给宿主。
+    #[test]
+    fn a_broken_current_length_falls_back_to_one_millisecond() {
+        assert_eq!(item_length_for_content(f64::NAN, 4.0, 1.0), Some(4.0));
+        assert_eq!(item_length_for_content(0.0, 0.0, 1.0), None);
     }
 }

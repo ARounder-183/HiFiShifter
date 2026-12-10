@@ -91,6 +91,7 @@ pub mod runtime;
 mod settings_store;
 pub mod startup;
 pub mod state_channel;
+mod state_codec;
 pub mod state_stream;
 pub use hifishifter_plugin_core::sync;
 #[cfg(any(test, feature = "test-support"))]

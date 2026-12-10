@@ -3678,6 +3678,40 @@ mod tests {
         assert!(payload["clips"][0].get("wait_seconds").is_none());
     }
 
+    /// **判据是 `midi_role`，不是音符数。**
+    ///
+    /// 【为什么必须单独钉一条】"0 个音符 ⇒ 空 ⇒ 不是 MIDI"是最容易写出来的错误
+    /// 推断：用户删光音符之后那条 take **仍然**是 MIDI take（宿主 `TakeIsMidi`
+    /// 为真，见 `host/reaper/midi.rs` 的读回校验），只是内容为空。把判据换成
+    /// `midi_take_note_count > 0` 会让"删除全部音符"重新落进音频占位分支 ——
+    /// 正是 `test.3` 的症状（重开工程显示「正在等待宿主完成音频分配」）。
+    ///
+    /// 两条断言合起来才有判据作用：有 role ⇒ `midi_ready`，没有 role ⇒ 仍是
+    /// 音频占位（哪怕同样写着 0 个音符）。
+    #[test]
+    fn the_midi_role_decides_not_the_note_count() {
+        let document = DocumentSession::new(40_006);
+        let mut with_role = serde_json::json!({
+            "clips": [{ "id": "ara-item-{midi}", "track_id": "t",
+                "start_sec": 0.0, "length_sec": 2.0,
+                "midi_role": "midi_take", "midi_take_note_count": 0 }],
+        });
+        document.decorate_host_media_locked(&mut with_role, "");
+        assert_eq!(with_role["clips"][0]["host_media"], "midi_ready");
+
+        let document = DocumentSession::new(40_007);
+        let mut without_role = serde_json::json!({
+            "clips": [{ "id": "ara-item-{other}", "track_id": "t",
+                "start_sec": 0.0, "length_sec": 2.0,
+                "midi_take_note_count": 0 }],
+        });
+        document.decorate_host_media_locked(&mut without_role, "");
+        assert_eq!(
+            without_role["clips"][0]["host_media"], "pending",
+            "没有 MIDI role 的 item 仍是音频占位 —— 音符数不是判据"
+        );
+    }
+
     /// **不变量：一个宿主 item 只呈现一条 clip —— 身份升级窗口内也一样。**
     ///
     /// 【为什么这条是回归】宿主里移动 / 分割 / Slip 之后，时间轴上会同时出现

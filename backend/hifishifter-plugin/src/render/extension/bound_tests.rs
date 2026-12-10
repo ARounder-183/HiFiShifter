@@ -292,7 +292,7 @@ fn owned_fade_shape_changes_kernel_pcm_and_state_roundtrip_and_undo_clears_it() 
     assert!((updated[0].left[index] as f64 - 0.25).abs() < 0.001);
     assert!((updated[0].left[index] - original[0].left[index]).abs() > 0.1);
     let saved = owners[0].encode_state().unwrap();
-    let value: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    let value: serde_json::Value = crate::state_codec::decode_component_state_json(&saved);
     // 【为什么断言常量而不是字面量】与 `state_channel` 自己的用例同一口径：
     // 字面量会在下一次提升代际时悄悄变成"测试要求旧格式"。
     assert_eq!(
@@ -890,7 +890,7 @@ fn task34_component_state_restore_is_scoped_by_the_real_assignment() {
         .all(|track| track.id == "track" || track.id == "b"));
     for (index, id) in ["track", "b"].into_iter().enumerate() {
         let bytes = cold_owners[index].encode_state().unwrap();
-        let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let saved: serde_json::Value = crate::state_codec::decode_component_state_json(&bytes);
         // 【单一版本】组件状态只有一个代际（`EditState::STATE_VERSION`），内容不再
         // 决定版本号 —— 此前那个"没有曲线 ⇒ 2 / 有曲线 ⇒ 3"的阶梯与全部迁移一起删掉了。
         assert_eq!(

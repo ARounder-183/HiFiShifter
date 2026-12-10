@@ -38,6 +38,13 @@ use std::sync::Arc;
 /// `PClassInfo::kManyInstances`。
 const K_MANY_INSTANCES: i32 = 0x7FFF_FFFF;
 
+/// 控制器 `getState` 的占位标记：组件那一份已经写出了完整文档。
+///
+/// 【为什么是 1 字节】它必须**不可能**被误认成一份真载荷：状态容器以 `HFS5` 开头、
+/// v4 旧档以 `{` 开头，两者都不是大写 `C`。同时它足够小 —— 宿主把两份 state
+/// 都塞进工程文件时，第二份的代价从一个完整文档降到 1 字节。
+const CONTROLLER_STATE_MARKER: &[u8] = b"C";
+
 /// 处理器 / 控制器 / ARA 工厂的身份**字**（四个 32 位字，与 C++ 侧 `DECLARE_CLASS_IID` 同形）。
 ///
 /// 【为什么存"字"而不是存"字节"】宿主把类 ID 写进工程时用的是**平台自己的文本化规则**：
@@ -1376,6 +1383,11 @@ unsafe extern "system" fn component_get_state(this: *mut c_void, state: *mut c_v
             log::error!("[state] component getState degraded to an empty payload: {error}");
             Vec::new()
         });
+        // 【只在真的写出了一份完整载荷之后才置标记】失败时载荷是空的，控制器仍然
+        // 应该拿到一份完整的那一份（它会自己再编码一次）。
+        if !bytes.is_empty() {
+            owner.mark_component_state_saved();
+        }
         unsafe { hifishifter_plugin::state_stream::write_state(state, &bytes) }
     }));
     if matches!(outcome, Ok(Ok(()))) {
@@ -1915,8 +1927,22 @@ impl EditController {
     }
 
     /// 控制器通道的状态载荷：owner 可用时镜像组件状态，否则用暂存/空状态。
+    ///
+    /// # 组件已经写过时只回一个标记
+    ///
+    /// VST3 要求组件与控制器各自 `getState`，而宿主会把两份字节都放进工程文件。
+    /// 两份内容逐字节相同时，工程体积里有一半是同一份文档 —— 真机取证：`<VST>`
+    /// 块里两份 251 KB 的 JSON，SHA-1 相同。组件已经写完时控制器只需回
+    /// [`CONTROLLER_STATE_MARKER`]，读回来被认出就是 no-op。
+    ///
+    /// 【为什么这样是安全的】标记是"组件那一份已经在了"的断言，而宿主调
+    /// `getState` 的顺序永远是组件在前（VST3 的保存顺序）。若宿主只保存控制器
+    /// （不调组件 `getState`），标记不会被置上，控制器照旧写完整载荷。
     fn state_bytes(&self) -> Vec<u8> {
         if let Ok(owner) = self.editor_link.owner() {
+            if owner.component_state_saved() {
+                return CONTROLLER_STATE_MARKER.to_vec();
+            }
             return owner.encode_state().unwrap_or_else(|error| {
                 log::error!("[state] controller getState degraded to an empty payload: {error}");
                 Vec::new()
@@ -1932,6 +1958,12 @@ impl EditController {
     /// 控制器通道的恢复：owner 可用就直接应用，否则暂存。
     fn restore_bytes(&self, bytes: Vec<u8>) {
         if bytes.is_empty() {
+            return;
+        }
+        // 组件那一份已经恢复过了（见 `state_bytes`）：这是它的占位标记，不是数据。
+        if bytes == CONTROLLER_STATE_MARKER {
+            // 标记的含义就是"组件那一份已经在了"。这里不再置位：读到标记说明这次
+            // 加载的工程里组件载荷确实存在，而组件自己的 `setState` 会把标记置上。
             return;
         }
         match self.editor_link.owner() {

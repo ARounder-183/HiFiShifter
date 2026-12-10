@@ -336,7 +336,7 @@ fn diagnostic_grouped_state_round_trip_without_host_history() {
     );
     call(4, "end_undo_group", json!({}));
     let after = owner.encode_state().unwrap();
-    let saved: Value = serde_json::from_slice(&after).unwrap();
+    let saved: Value = crate::state_codec::decode_component_state_json(&after);
     assert_eq!(saved["edits"]["tracks"][0]["volume"], json!(0.5));
     assert_ne!(before, after, "未等待音频渲染，组件state已包含分组编辑");
     owner.restore_state(&before).unwrap();
