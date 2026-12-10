@@ -49,7 +49,7 @@ import {
     normalizeNoteColorMode,
     noteColorModeLabelKey,
 } from "../../../features/midiEditor/noteColor";
-import { midiChannelOptions } from "../../../features/midiEditor/channels";
+
 import { DEFAULT_MIDI_AUDITION_SETTINGS } from "../../../features/midiEditor/audition";
 import { clampNoteVelocity } from "../../../features/midiEditor/clamps";
 import { formatKeybinding, isNoneBinding } from "../../../features/keybindings/keybindingsSlice";
@@ -172,30 +172,24 @@ export function MidiSettingsDialog({
                 <AppForm>
                     <div data-hs-midi-settings-section="notes">
                         <AppFormSection title={t("midi_settings_section_notes")}>
-                            <div className="grid grid-cols-2 gap-3">
-                                <AppField label={t("midi_settings_velocity")}>
-                                    <AppNumberField
-                                        value={settings.defaultVelocity}
-                                        unit="integer"
-                                        min={0}
-                                        max={127}
-                                        onCommit={(value) =>
-                                            patchSettings({
-                                                defaultVelocity: clampNoteVelocity(value),
-                                            })
-                                        }
-                                    />
-                                </AppField>
-                                <AppField label={t("midi_settings_channel")}>
-                                    <AppSelect
-                                        value={String(settings.defaultChannel)}
-                                        onValueChange={(value) =>
-                                            patchSettings({ defaultChannel: Number(value) })
-                                        }
-                                        options={midiChannelOptions()}
-                                    />
-                                </AppField>
-                            </div>
+                            {/*
+                             * 【为什么这里没有「默认通道」下拉】写入通道只有一个入口：
+                             * 通道矩阵的「写」列（见下面那一节）。同一个字段两个下拉时，
+                             * 用户永远无法判断"我改的是不是生效的那一个"。
+                             */}
+                            <AppField label={t("midi_settings_velocity")}>
+                                <AppNumberField
+                                    value={settings.defaultVelocity}
+                                    unit="integer"
+                                    min={0}
+                                    max={127}
+                                    onCommit={(value) =>
+                                        patchSettings({
+                                            defaultVelocity: clampNoteVelocity(value),
+                                        })
+                                    }
+                                />
+                            </AppField>
                             <AppField label={t("midi_settings_note_length")}>
                                 <AppSelect
                                     value={settings.noteLength}
@@ -396,6 +390,25 @@ export function MidiSettingsDialog({
                                     patchSettings({ highlightTakeDiff: checked })
                                 }
                             />
+                            {/*
+                             * 参数编辑器预览的两个开关并进「显示」节。
+                             *
+                             * 【为什么不是独立一节】它们都是"画什么"：一个问"参数编辑器
+                             * 要不要跟着通道过滤"，一个问"要不要画 MIDI 层"。为两个开关
+                             * 开一节，等于让"显示"这个语义被拆成两处回答。
+                             */}
+                            <AppSwitchRow
+                                label={t("midi_settings_preview_follow_channels")}
+                                checked={settings.previewFollowsChannelFilter}
+                                onCheckedChange={(checked) =>
+                                    patchSettings({ previewFollowsChannelFilter: checked })
+                                }
+                            />
+                            <AppSwitchRow
+                                label={t("midi_show_notes_in_param_editor")}
+                                checked={showMidiLayer}
+                                onCheckedChange={onToggleMidiLayer}
+                            />
                         </AppFormSection>
                     </div>
 
@@ -549,31 +562,6 @@ export function MidiSettingsDialog({
                                     ]}
                                 />
                             </AppField>
-                        </AppFormSection>
-                    </div>
-
-                    {/*
-                     * 参数编辑器预览一节。
-                     *
-                     * 【为什么没有"显示片段"这个下拉了】参数编辑器现在**映射工程里的全部
-                     * MIDI 片段**：用户要看的是整段编曲的 MIDI 轮廓，不是当前一条片段的
-                     * 孤立轮廓。焦点片段只提高浓度，不再排除其它片段 —— 一个"只看焦点"
-                     * 的开关只会让用户以为自己丢了内容。
-                     */}
-                    <div data-hs-midi-settings-section="preview">
-                        <AppFormSection title={t("midi_settings_section_preview")}>
-                            <AppSwitchRow
-                                label={t("midi_settings_preview_follow_channels")}
-                                checked={settings.previewFollowsChannelFilter}
-                                onCheckedChange={(checked) =>
-                                    patchSettings({ previewFollowsChannelFilter: checked })
-                                }
-                            />
-                            <AppSwitchRow
-                                label={t("midi_show_notes_in_param_editor")}
-                                checked={showMidiLayer}
-                                onCheckedChange={onToggleMidiLayer}
-                            />
                         </AppFormSection>
                     </div>
 

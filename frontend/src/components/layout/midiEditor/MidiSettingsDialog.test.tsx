@@ -273,12 +273,19 @@ test("点「看」列的一格立刻 patch visibleChannels（不碰试听）", a
  * 片段范围不再是一个用户可选项（见 `MidiNotePreviewCanvas`）。留下的两项都不是
  * "片段范围"：跟随开关决定通道掩码要不要跟过来，总开关决定这一层画不画。
  */
-test("参数编辑器预览一节：只剩跟随通道与总开关，没有作用域下拉", async () => {
+test("参数编辑器预览的两项住在「显示」节里，没有作用域下拉", async () => {
     await mountDialog(makeProps());
     const text = document.body.textContent ?? "";
-    expect(text).toContain("midi_settings_section_preview");
-    expect(text).toContain("midi_settings_preview_follow_channels");
-    expect(text).toContain("midi_show_notes_in_param_editor");
+    /*
+     * 【为什么不再有自己的节】两个开关都是"画什么"，与「显示」节其余项同义。
+     * 为两个开关开一节，等于让"显示"这个语义被拆成两处回答。
+     */
+    expect(text).not.toContain("midi_settings_section_preview");
+    const display = document.body.querySelector<HTMLElement>(
+        '[data-hs-midi-settings-section="display"]',
+    )!;
+    expect(display.textContent ?? "").toContain("midi_settings_preview_follow_channels");
+    expect(display.textContent ?? "").toContain("midi_show_notes_in_param_editor");
     // 作用域已经不是一个设置项：任何形如旧下拉的文本都不该出现。
     expect(text).not.toContain("midi_settings_preview_scope");
 });
@@ -301,17 +308,35 @@ test("关掉「跟随可见通道过滤」立刻 patch previewFollowsChannelFilt
 });
 
 /*
- * ★ G-SETTINGS-SECTIONS：六节，每个字段恰好一个入口（I311）。
+ * ★ G-SETTINGS-SECTIONS：**五节**，每个字段恰好一个入口（I311）。
  *
- * 旧对话框是五节、字段混杂：试听开关散在"音符"节里，标尺单位与音阶混在"网格与
- * 吸附"里，而试听参数在**另一个对话框**。用户要回答"我在哪儿改这个"只能通读。
+ * 2026-12-10 从六节收到五节：
+ * - 「参数编辑器预览」只剩两个"画什么"的开关，并进「显示」—— 为两个开关开一节，
+ *   等于让"显示"这个语义被拆成两处回答；
+ * - 音符节里的「默认通道」下拉删掉：写入通道的唯一入口是通道矩阵的「写」列。
  */
-test("六节按语义分好，且顺序稳定", async () => {
+test("五节按语义分好，且顺序稳定", async () => {
     await mountDialog(makeProps());
     const sections = Array.from(
         document.body.querySelectorAll<HTMLElement>("[data-hs-midi-settings-section]"),
     ).map((node) => node.getAttribute("data-hs-midi-settings-section"));
-    expect(sections).toEqual(["notes", "grid", "display", "channels", "audition", "preview"]);
+    expect(sections).toEqual(["notes", "grid", "display", "channels", "audition"]);
+});
+
+test("默认通道只有一个入口（通道矩阵的「写」列）", async () => {
+    await mountDialog(makeProps());
+    /*
+     * 音符节里不再有「默认通道」下拉：同一个字段两个下拉时，用户无法判断
+     * "我改的是不是生效的那一个"。矩阵的「写」列是唯一写入口。
+     */
+    const notes = document.body.querySelector<HTMLElement>(
+        '[data-hs-midi-settings-section="notes"]',
+    )!;
+    expect(notes.textContent ?? "").not.toContain("midi_settings_channel");
+    const channels = document.body.querySelector<HTMLElement>(
+        '[data-hs-midi-settings-section="channels"]',
+    )!;
+    expect(channels.querySelectorAll("[data-hs-midi-channel-matrix]").length).toBe(1);
 });
 
 test("每节都至少有一个控件，且通道节恰好一张三列表", async () => {
