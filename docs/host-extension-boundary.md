@@ -132,7 +132,7 @@ MIDI 编辑器不自己猜"能不能写"：它读宿主能力表，并把结论*
 |---|---|---|---|
 | 独立版 / 本地工程 | 本地 `midi_take` | 可写 | 全功能 |
 | 轨道 FX（REAPER 原生扩展可用） | `MIDI_GetAllEvts` | `MIDI_SetAllEvts` | 全功能 |
-| take FX | `MIDI_GetAllEvts` | **不可写**：写回要重写 item state chunk，而挂着在线 ARA FX 的 item 会拒绝 `SetItemStateChunk` | 工具条右簇显示 `只读`（`midi_readonly_host` / `midi_readonly_host_hint`），全部写入项禁用；看 / 选 / 缩放 / 试听照常 |
+| take FX | `MIDI_GetAllEvts` | **不可写**：写回要重写 item state chunk，而挂着在线 ARA FX 的 item 会拒绝 `SetItemStateChunk` | 目标面包屑（工具条最左）末尾多一枚**锁图标**（`midi_readonly_badge_hint` 是它的 tooltip），全部写入项禁用；看 / 选 / 缩放 / 试听照常 |
 | 任何只读形态 | — | — | 光标恒为默认箭头（不给做不到的动作承诺光标），琴键 / 音符试听仍可用（读操作） |
 | 纯 ARA 宿主 | 无 | 无 | 空态直接说明"此宿主不提供 MIDI item"，不摆一个点了就报错的按钮 |
 

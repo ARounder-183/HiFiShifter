@@ -26,12 +26,20 @@
  * 每个字段在 blur / Enter 时提交一次（AppNumberField 的 onCommit），一次提交
  * 只发一条 update_notes = 一个撤销单元。Esc 经层栈关闭（见 `midiLayerStack`）。
  *
- * # 两个页签
+ * # 四个页签
  *
- * 「音符」页是七个可编辑字段；「片段」页是片段与 take 的**只读事实**加事件列表。
- * 后者此前各是一个模态对话框（`MidiInfoDialog` / `MidiEventListDialog`）——
- * 只读的内容不该用模态挡住它描述的东西（I304）。两条命令（`midiInfo` /
- * `eventList`）因此都落到这一个右轨上，只是切到不同页签。
+ * 每页只回答一个问题（见 `midiInspector` 的页签表）：
+ *
+ * - 「音符」：选中音符的可编辑字段；
+ * - 「片段」：片段与 take 的事实 + **内容长度**（这个数唯一的数值入口）；
+ * - 「来源」：音高来源规则（即时生效，与来源对话框共用同一个表单）；
+ * - 「列表」：窗口化的事件列表。
+ *
+ * 【为什么"片段"与"列表"分开了】两页合一时，读事件列表会把片段事实滚出视野；
+ * 而它们回答的是两个不同的问题（"这条片段是什么" / "某枚音符在哪"）。
+ *
+ * 【为什么内容长度在这里】标尺手柄是它的**直接操作**，这里是它的**数值输入**——
+ * 一个数一个字段加一个直接操作，工具条上不再有第三个入口。
  *
  * # 多选
  *
@@ -41,7 +49,7 @@
  */
 import React from "react";
 
-import { AppIconButton } from "../../../ui";
+import { AppButton, AppIconButton } from "../../../ui";
 import { AppField, AppForm, AppSwitchRow } from "../../../ui/Field";
 import { AppNumberField, AppSegmentedControl, AppSelect } from "../../../ui";
 import { Cross2Icon } from "@radix-ui/react-icons";
@@ -57,13 +65,17 @@ import { midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
 import { pushMidiLayer } from "./midiLayerStack";
 import {
     MIDI_INSPECTOR_TABS,
+    MIDI_INSPECTOR_TAB_LABELS,
     MIDI_INSPECTOR_TAB_STRIP_PX,
     MIDI_INSPECTOR_WIDTH_CSS,
     type MidiInspectorTab,
 } from "./midiInspector";
 import { MidiClipInfoPanel } from "./MidiClipInfoPanel";
 import { MidiEventListPanel } from "./MidiEventListPanel";
-import type { MidiRollModel } from "./midiModelFacades";
+import { MidiPitchSourceForm } from "./MidiPitchSourceForm";
+import { MidiTakeLengthField } from "./MidiTakeLengthField";
+import { normalizePitchSourceState } from "../../../features/midiEditor/pitchSource";
+import type { MidiRollModel, MidiToolbarModel } from "./midiModelFacades";
 
 interface Draft {
     note: number;
@@ -102,7 +114,14 @@ function MixedMark({ show }: { show: boolean }) {
     );
 }
 
-export function MidiNoteInspectorRail({ roll }: { roll: MidiRollModel }) {
+export function MidiNoteInspectorRail({
+    roll,
+    toolbar,
+}: {
+    roll: MidiRollModel;
+    /** 内容长度字段读它（唯一的写路径是 `commitTakeLength`）。 */
+    toolbar: MidiToolbarModel;
+}) {
     const t = roll.t;
     const open = roll.inspectorOpen;
     const currentTab = roll.inspectorTab;
@@ -110,6 +129,11 @@ export function MidiNoteInspectorRail({ roll }: { roll: MidiRollModel }) {
     const selected = roll.selectedNotes;
     const note = selected[0] ?? null;
     const [draft, setDraft] = React.useState<Draft | null>(null);
+    /** 当前来源规则；`null` = 这条 take 还不是音高来源。 */
+    const sourceOptions = React.useMemo(() => {
+        const state = roll.snapshot?.pitchSource;
+        return state == null ? null : normalizePitchSourceState(state).options;
+    }, [roll.snapshot?.pitchSource]);
 
     React.useEffect(() => {
         if (!open) return;
@@ -235,11 +259,7 @@ export function MidiNoteInspectorRail({ roll }: { roll: MidiRollModel }) {
                         value: tab,
                         label: (
                             <span data-hs-midi-inspector-tab={tab}>
-                                {t(
-                                    tab === "note"
-                                        ? "midi_inspector_tab_note"
-                                        : "midi_inspector_tab_clip",
-                                )}
+                                {t(MIDI_INSPECTOR_TAB_LABELS[tab])}
                             </span>
                         ),
                     }))}
@@ -340,32 +360,74 @@ export function MidiNoteInspectorRail({ roll }: { roll: MidiRollModel }) {
                         </AppForm>
                     )}
                 </div>
-            ) : (
+            ) : currentTab === "clip" ? (
                 /*
-                 * 「片段」页：只读事实在上、事件列表在下。两段各有自己的滚动条 ——
-                 * 元数据与列表是两个问题（"这条 take 是什么" / "某一枚在哪儿"），
-                 * 合成一条滚动条会让读列表时把元数据滚出视野。
+                 * 「片段」页：take 的事实 + **内容长度**（这个数唯一的数值入口）。
+                 *
+                 * 【为什么长度字段在事实列表之上】它是这一页唯一可写的字段；
+                 * 埋在只读事实后面会让"改长度"变成一次寻找。
                  */
-                <div className="flex min-h-0 flex-1 flex-col">
-                    <div className="hs-scroll-gutter-flush min-h-0 flex-1 overflow-y-auto px-3 py-2">
-                        <MidiClipInfoPanel
-                            data={roll.snapshot?.data ?? null}
-                            itemLengthSec={roll.clip?.lengthSec ?? null}
-                            consumption={roll.consumption}
-                            primaryTimeUnit={roll.primaryTimeUnit}
-                            timeContext={roll.timeContext}
+                <div className="hs-scroll-gutter-flush min-h-0 flex-1 overflow-y-auto px-3 py-2">
+                    <div className="mb-2" data-hs-midi-inspector-length>
+                        <MidiTakeLengthField
+                            toolbar={toolbar}
+                            writable={roll.itemTarget.writable}
+                        />
+                    </div>
+                    <MidiClipInfoPanel
+                        data={roll.snapshot?.data ?? null}
+                        itemLengthSec={roll.clip?.lengthSec ?? null}
+                        consumption={roll.consumption}
+                        primaryTimeUnit={roll.primaryTimeUnit}
+                        timeContext={roll.timeContext}
+                        t={t}
+                        tVars={roll.tVars}
+                    />
+                </div>
+            ) : currentTab === "source" ? (
+                /*
+                 * 「来源」页：**即时生效**（与来源对话框共用同一个表单）。
+                 *
+                 * 【为什么这里没有"确定"】用户在这一页是"一边听一边试"：每次改动
+                 * 立刻生效，否则听不到自己刚改的东西。对话框那条路保留草稿 + 一次
+                 * 落盘，因为它是"进来一次性改三条规则"。
+                 */
+                <div className="hs-scroll-gutter-flush min-h-0 flex-1 overflow-y-auto px-3 py-2">
+                    {sourceOptions ? (
+                        <MidiPitchSourceForm
+                            options={sourceOptions}
+                            derivedNotes={roll.pitchSourceNotes.length}
+                            theme={roll.isDark ? "dark" : "light"}
+                            onChange={(next) => roll.setPitchSourceOptions(next)}
                             t={t}
                             tVars={roll.tVars}
                         />
+                    ) : (
+                        <div className="hs-type-caption" data-hs-midi-inspector-source-off>
+                            {t("midi_pitch_source_off_hint")}
+                        </div>
+                    )}
+                    <div className="mt-2">
+                        <AppButton
+                            size="sm"
+                            onClick={() => roll.runMenuCommand("pitchSourceSettings")}
+                        >
+                            {t("midi_pitch_source_settings")}
+                        </AppButton>
                     </div>
+                </div>
+            ) : (
+                /*
+                 * 「列表」页：窗口化的事件列表。
+                 *
+                 * 点一行 = 选中 + 把视口滚过去。这正是它作为**非模态**才可能有的
+                 * 价值：选中之后画布上立刻能看见那一枚。
+                 */
+                <div className="flex min-h-0 flex-1 flex-col">
                     <MidiEventListPanel
                         notes={roll.notes}
                         onSelect={(index) => {
                             roll.selectNoteIndex(index);
-                            /*
-                             * 点一行 = 选中 + 把视口滚过去。这正是它作为**非模态**
-                             * 才可能有的价值：选中之后画布上立刻能看见那一枚。
-                             */
                             roll.centerOnNote(index);
                         }}
                         formatPosition={roll.readoutPosition}

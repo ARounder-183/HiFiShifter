@@ -34,13 +34,10 @@ export function hideUnselectedChannels(ctx: MidiCommandContext) {
     if (mask === 0) return;
     patchMidiSettings(ctx, { visibleChannels: mask });
     /*
-     * 藏起来之后必须说一句（D-12）。
-     *
-     * 【为什么这条反馈不是装饰】这条命令的**直接效果是让音符从屏幕上消失**。
-     * 用户看到一条空卷帘时，唯一合理的推断是"导入失败 / 数据丢了"；而它其实只是
-     * 被过滤掉了。状态片还会常驻一条"已隐藏 N 个通道"，这句是一次性确认。
+     * 【为什么不报一句"已隐藏 N 个通道"】工具条的通道按钮自己就是读数：
+     * `aria-pressed` 与图标实心底表达"现在有过滤"，tooltip 逐条列出被隐藏的通道。
+     * 状态栏是"需要读一句话才能决定下一步"的位置，而这里用户刚做完一个决定。
      */
-    ctx.showNotice(ctx.t("midi_hidden_channels_notice"));
 }
 
 /** 恢复"全部通道可见"。 */
@@ -284,8 +281,7 @@ export function setLaneVisible(ctx: MidiCommandContext, next: boolean) {
 }
 
 export function toggleChannelFilter(ctx: MidiCommandContext) {
-    const { baseNotes, midiSettings, snapshotRef, previewDraft, selectedIndices, showNotice, t } =
-        ctx;
+    const { baseNotes, midiSettings, snapshotRef, previewDraft, selectedIndices } = ctx;
     const current = (previewDraft ?? snapshotRef.current?.data.preview)?.channels ?? 0xffff;
     if (current !== 0xffff) {
         // 关掉过滤：记住这一组，下次左键直接回到它。
@@ -304,10 +300,12 @@ export function toggleChannelFilter(ctx: MidiCommandContext) {
         const note = base[index];
         if (note) mask |= 1 << (Math.round(note.channel) & 15);
     }
-    if (mask === 0) {
-        showNotice(t("midi_channel_filter_no_selection"));
-        return;
-    }
+    /*
+     * 没有选中音符 ⇒ 没有可推断的掩码。这里是**静默不动**：菜单项本身在没有
+     * 选区时就不出现（`selectionChannels` 为空），所以这条分支只在"选区刚被
+     * 清空"的竞态里可达 —— 报一句"请先选中音符"是在替用户解释一个他没做的动作。
+     */
+    if (mask === 0) return;
     patchPreview(ctx, { channels: mask });
 }
 

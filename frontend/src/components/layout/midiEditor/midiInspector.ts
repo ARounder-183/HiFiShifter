@@ -29,18 +29,34 @@
 export const MIDI_INSPECTOR_WIDTH_CSS = "min(300px, 70%)";
 
 /**
- * 右轨的两个**页签**。
+ * 右轨的四个**页签**。
+ *
+ * 【为什么是四页而不是两页】两页时「来源」只能挤在工具条上、把事件列表塞进
+ * 「片段」页底部 —— 于是"这条 take 的来源是什么"与"某枚音符在哪儿"共用一条
+ * 滚动条。四页之后每页只回答一个问题：
+ *
+ * | 页 | 回答 |
+ * |---|---|
+ * | `note` | 这枚音符是什么 |
+ * | `clip` | 这条片段是什么（长度 / 源窗 / 速率 / 统计） |
+ * | `source` | 这条 take 的来源规则是什么 |
+ * | `list` | 我找不到的那枚音符在哪 |
  *
  * 【为什么只读的内容也住进来】「片段信息」与「事件列表」曾经各是一个模态对话框，
  * 而它们回答的都是"这条 take 是什么"—— 用户要一边看画布一边读它（I304）。
- * 页签把它们放进同一个右轨：打开的那一个仍然是"看着画布读事实"。
- *
- * `note` = 选中音符的七个可编辑字段；`clip` = 片段与 take 的只读事实 + 事件列表。
  */
-export type MidiInspectorTab = "note" | "clip";
+export type MidiInspectorTab = "note" | "clip" | "source" | "list";
 
 /** 页签条上的顺序（也是 `aria` 顺序）。 */
-export const MIDI_INSPECTOR_TABS: readonly MidiInspectorTab[] = ["note", "clip"];
+export const MIDI_INSPECTOR_TABS: readonly MidiInspectorTab[] = ["note", "clip", "source", "list"];
 
 /** 页签条的高度（与行带头部同档）。 */
 export const MIDI_INSPECTOR_TAB_STRIP_PX = 24;
+
+/** 页签文案的词典键（页签条与手册读同一份）。 */
+export const MIDI_INSPECTOR_TAB_LABELS = {
+    note: "midi_inspector_tab_note",
+    clip: "midi_inspector_tab_clip",
+    source: "midi_inspector_tab_source",
+    list: "midi_inspector_tab_list",
+} as const satisfies Record<MidiInspectorTab, string>;

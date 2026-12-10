@@ -363,7 +363,7 @@ test("每节都至少有一个控件，且通道节恰好一张三列表", async
         '[data-hs-midi-settings-section="sound"]',
     )!;
     expect(audition.querySelectorAll('[role="group"]').length).toBe(0);
-    for (const key of ["midi_preview_gain", "midi_preview_timbre", "midi_preview_polyphony"]) {
+    for (const key of ["midi_monitor_gain", "midi_monitor_timbre", "midi_monitor_polyphony"]) {
         expect(audition.textContent ?? "", key + " 不在试听节").toContain(key);
     }
 });

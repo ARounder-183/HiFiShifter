@@ -1,9 +1,13 @@
 // @vitest-environment jsdom
 /**
- * 循环开关：激活态必须是 accent，而不是"实心灰"（F25 / I307）。
+ * 循环开关：激活态必须是 accent，而且**永远可用**（F25 / I307 / I513）。
  *
- * 同一排工具条上的吸附 / 音高来源激活时都是主题强调色。循环此前是唯一一个
+ * 同一排工具条上的吸附 / 行栈 / 监听激活时都是主题强调色。循环此前是唯一一个
  * 用默认灰实心的开关 —— 用户读到的不是"另一种按钮"，而是"这枚不能用"。
+ *
+ * 【为什么有一条"恒可用"的用例】旧实现拿 `clip.lengthSec > contentEndSec` 当
+ * 可用判据，于是"片段不比内容长"时按钮被禁用并附一句"循环不会有第二次"。
+ * 循环是片段容器的**状态** —— 用户画满内容、再打开循环是完全正常的顺序。
  */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -32,18 +36,12 @@ afterEach(() => {
     host.remove();
 });
 
-function render(loopEnabled: boolean, loopAvailable = true, onToggle = vi.fn()) {
+function render(loopEnabled: boolean, onToggle = vi.fn()) {
     act(() => {
         root.render(
             <I18nProvider>
                 <AppThemeProvider>
-                    <MidiLoopButton
-                        tier={0}
-                        loopEnabled={loopEnabled}
-                        loopAvailable={loopAvailable}
-                        onToggle={onToggle}
-                        t={t}
-                    />
+                    <MidiLoopButton tier={0} loopEnabled={loopEnabled} onToggle={onToggle} t={t} />
                 </AppThemeProvider>
             </I18nProvider>,
         );
@@ -67,15 +65,15 @@ describe("MIDI 循环开关", () => {
         expect(button.dataset.hsMidiLoop).toBe("off");
     });
 
-    it("片段不比内容长时禁用，并把原因写进 tooltip", () => {
-        const button = render(false, false);
-        expect(button.disabled).toBe(true);
-        expect(button.getAttribute("aria-label")).toBe(t("midi_loop_unavailable"));
+    it("**恒可用**：没有 disabled，也没有'为什么不能'的 tooltip", () => {
+        const button = render(false);
+        expect(button.disabled).toBe(false);
+        expect(button.getAttribute("aria-label")).toBe(t("midi_loop"));
     });
 
     it("点击发出唯一一次 toggle", () => {
         const onToggle = vi.fn();
-        const button = render(false, true, onToggle);
+        const button = render(false, onToggle);
         act(() => button.click());
         expect(onToggle).toHaveBeenCalledTimes(1);
     });

@@ -44,7 +44,7 @@ export async function deleteSelected(ctx: MidiCommandContext) {
 }
 
 export function copySelected(ctx: MidiCommandContext) {
-    const { baseNotes, selectedIndices, showNotice, snapshotRef, t } = ctx;
+    const { baseNotes, selectedIndices, snapshotRef } = ctx;
     const clipboard = copyNotesRelative(baseNotes(), selectedIndices());
     if (clipboard.length === 0) return;
     /*
@@ -52,7 +52,6 @@ export function copySelected(ctx: MidiCommandContext) {
      * 面板卸载也不该丢（见 `features/midiEditor/noteClipboard`）。
      */
     writeNoteClipboard({ notes: clipboard, sourceTakeId: snapshotRef.current?.takeId ?? null });
-    showNotice(t("midi_copied"));
 }
 
 export async function cutSelected(ctx: MidiCommandContext) {
@@ -315,7 +314,6 @@ export async function importMidiFile(ctx: MidiCommandContext) {
         return;
     }
     await insertNotesAt(ctx, pasteNotesRelative(snapshot.data.notes, pasteAnchorSec(ctx)));
-    showNotice(t("midi_imported"));
 }
 
 /**

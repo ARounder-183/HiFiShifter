@@ -631,7 +631,6 @@ export const TimelinePanel: React.FC = () => {
         handleExportMidi,
     } = useTimelineMidiActions({
         dispatch,
-        getState: store.getState,
         s,
         sessionRef,
         replaceMidiDialog,

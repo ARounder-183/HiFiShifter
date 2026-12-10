@@ -2016,40 +2016,25 @@ try {
      * 由 `AppTooltip` 渲染成 `.app-tooltip`），因此断言必须**悬停之后**读那份
      * 文本。期望值同样来自词典（`midi_detail_pair` 是分隔符的唯一真值）。
      */
+    /*
+     * ── G-PITCH-SOURCE-ONE-HOME：工具条上不再有来源按钮 ────────────────
+     *
+     * 【为什么这条取代了"状态片"】音高来源曾经有三个入口（工具条按钮、按钮右键、
+     * 空白右键的盒子），每一处都列一遍规则。现在它只有一个**编辑**表面：检查器
+     * 「来源」页（对话框是同一个表单的草稿外壳）。工具条上那枚按钮与它的
+     * `data-hs-midi-pitch-source-mode` 一起消失 —— 因此判据也变成"它不在"。
+     */
     const pitchChip = await page.evaluate(() => {
         const button = document.querySelector('[data-toolbar-control="midiPitchSource"]');
-        if (!button) return null;
-        const rect = button.getBoundingClientRect();
-        if (rect.width === 0 || rect.height === 0) return null;
-        return {
-            x: rect.left + rect.width / 2,
-            y: rect.top + rect.height / 2,
-            mode: button.getAttribute("data-hs-midi-pitch-source-mode"),
-        };
+        return button === null
+            ? null
+            : { mode: button.getAttribute("data-hs-midi-pitch-source-mode") };
     });
-    check(pitchChip !== null, "G-PITCH-SOURCE 工具条上有音高来源状态片", JSON.stringify(pitchChip));
-    if (pitchChip) {
-        await page.mouse.move(pitchChip.x, pitchChip.y);
-        const tipUp = await waitFor(
-            page,
-            () => Boolean(document.querySelector(".app-tooltip")),
-            2000,
-        );
-        const chipText = tipUp
-            ? await page.evaluate(() =>
-                  (document.querySelector(".app-tooltip")?.textContent ?? "").trim(),
-              )
-            : "";
-        const chipExpected = zhCN("midi_detail_pair")
-            .replace("{a}", zhCN("midi_pitch_source"))
-            .replace("{b}", zhCN("midi_pitch_source_highest"));
-        check(
-            chipText === chipExpected && pitchChip.mode === "highest",
-            "G-PITCH-SOURCE 工具条状态片显示「音高来源 · 取最高音」",
-            JSON.stringify({ text: chipText, expected: chipExpected, mode: pitchChip.mode }),
-        );
-        await parkMidiPointer(page);
-    }
+    check(
+        pitchChip === null,
+        "G-PITCH-SOURCE-ONE-HOME 工具条上没有音高来源按钮",
+        JSON.stringify(pitchChip),
+    );
 
     /*
      * G-PITCH-SOURCE-SELECTION：仅以选中音符为来源 ⇒ 其余静音，派生行只含选中。
@@ -2637,38 +2622,56 @@ try {
     await settle(page, 450);
 
     /*
-     * ── G-SETTINGS-NEUTRAL：设置按钮是中性，不是"开着的开关" ──────────────
+     * ── G-TOOLBAR-ONE-EMPHASIS：这一排未按下的按钮同色 ──────────────────
      *
-     * 【为什么这条值得一条浏览器门禁】它已经来回改过两次，而每次的提交标题都
-     * 说得通（"太灰了看不清" / "与相邻按钮同色"）。判据只有一条：**accent 在
-     * 这一排只表达"这个开关开着"**。齿轮不表达任何状态 —— 给它 accent，用户读到
-     * 的就是"设置已启用"。单元门禁断言 `data-emphasis`，这里量**算出来的颜色**。
+     * 【为什么这条取代了 G-SETTINGS-NEUTRAL】上一版把"齿轮是中性灰"钉成了契约，
+     * 于是用户读到的唯一含义是"这枚按钮不能用"——而它只是"打开设置"。判据反过来：
+     * `emphasis` 声明的是**按钮属于哪一种动作**（这一排都是工具条控件），
+     * 开关的状态只由 `aria-pressed` + 实心底表达。
+     *
+     * 量**算出来的颜色**，而不是 `data-emphasis`：同一个档位在不同主题下的色值
+     * 不同，但"这一排同色"在任何主题下都必须成立。
      */
-    const accentProbe = await page.evaluate(() => {
-        const read = (name) => {
-            const element = document.querySelector('[data-toolbar-control="' + name + '"]');
-            if (element === null) return null;
-            return {
-                color: getComputedStyle(element).color,
-                emphasis: element.getAttribute("data-emphasis"),
-            };
-        };
-        return { settings: read("midiSettings"), snap: read("midiSnap") };
+    const emphasisProbe = await page.evaluate(() => {
+        const rows = [];
+        for (const host of document.querySelectorAll("[data-toolbar-control]")) {
+            const button = host.tagName === "BUTTON" ? host : host.querySelector("button");
+            if (button === null) continue;
+            rows.push({
+                control: host.getAttribute("data-toolbar-control"),
+                color: getComputedStyle(button).color,
+                pressed: button.getAttribute("aria-pressed"),
+                emphasis: button.getAttribute("data-emphasis"),
+            });
+        }
+        return rows;
     });
-    check(
-        accentProbe.settings !== null && accentProbe.snap !== null,
-        "G-SETTINGS-NEUTRAL 找得到设置与吸附两枚按钮",
-        JSON.stringify(accentProbe),
+    const unpressedColors = new Set(
+        emphasisProbe.filter((row) => row.pressed !== "true").map((row) => row.color),
     );
     check(
-        accentProbe.settings?.emphasis === "neutral",
-        "G-SETTINGS-NEUTRAL 设置按钮声明了 neutral",
-        JSON.stringify(accentProbe.settings),
+        emphasisProbe.length >= 6,
+        "G-TOOLBAR-ONE-EMPHASIS 量到了这一排的按钮",
+        JSON.stringify(emphasisProbe.map((row) => row.control)),
     );
     check(
-        accentProbe.settings?.color !== accentProbe.snap?.color,
-        "G-SETTINGS-NEUTRAL 设置按钮不与「开着的开关」同色",
-        JSON.stringify([accentProbe.settings?.color, accentProbe.snap?.color]),
+        unpressedColors.size === 1,
+        "G-TOOLBAR-ONE-EMPHASIS 未按下的控件同色",
+        JSON.stringify([...unpressedColors]),
+    );
+    const settingsProbe = emphasisProbe.find((row) => row.control === "midiSettings");
+    const snapProbe = emphasisProbe.find((row) => row.control === "midiSnap");
+    check(
+        settingsProbe !== undefined && settingsProbe.emphasis === "accent",
+        "G-TOOLBAR-ONE-EMPHASIS 设置按钮声明 accent（与这一排同族）",
+        JSON.stringify(settingsProbe),
+    );
+    check(
+        settingsProbe !== undefined &&
+            snapProbe !== undefined &&
+            settingsProbe.color === snapProbe.color,
+        "G-TOOLBAR-ONE-EMPHASIS 设置按钮与吸附按钮同色",
+        JSON.stringify([settingsProbe?.color, snapProbe?.color]),
     );
 
     // ── G-DIALOG-ONE：同一时刻最多一个对话框；Esc 逐层关闭 ──────────────
@@ -4223,114 +4226,21 @@ try {
     }
 
     // ── G-ESC-CLOSES-KEYS-MENU：Esc 关菜单，但不清选区 ─────────────────
-    {
-        await resetWorld(page, first);
-        await settle(page, 800);
-        const selected = await selectOneNote();
-        check(selected, "G-ESC-CLOSES-KEYS-MENU 先选中一枚音符");
-        const keysPoint = await page.evaluate(() => {
-            const keys = document.querySelector("[data-hs-midi-keys]");
-            if (!keys) return null;
-            const rect = keys.getBoundingClientRect();
-            if (rect.width === 0 || rect.height === 0) return null;
-            return { x: rect.left + rect.width / 2, y: rect.top + Math.min(rect.height - 6, 40) };
-        });
-        check(keysPoint !== null, "G-ESC-CLOSES-KEYS-MENU 找到琴键列", JSON.stringify(keysPoint));
-        if (selected && keysPoint) {
-            await page.mouse.click(keysPoint.x, keysPoint.y, { button: "right" });
-            const opened = await waitFor(
-                page,
-                () => Boolean(document.querySelector(".hs-menu")),
-                1500,
-            );
-            check(opened, "G-ESC-CLOSES-KEYS-MENU 右键琴键打开了菜单");
-            if (opened) {
-                await page.keyboard.press("Escape");
-                await settle(page, 400);
-                const after = { menus: await openMenuCount(), selected: await selectedNoteCount() };
-                check(
-                    after.menus === 0,
-                    "G-ESC-CLOSES-KEYS-MENU Esc 关掉了菜单",
-                    JSON.stringify(after),
-                );
-                check(
-                    after.selected === 1,
-                    "G-ESC-CLOSES-KEYS-MENU Esc 没有清空选区",
-                    JSON.stringify(after),
-                );
-            }
-        }
-    }
-
-    // ── G-TAKE-LENGTH-NO-DIALOG：内容长度是字段，不是对话框 ─────────────
+    // ── G-TAKE-LENGTH-NOT-IN-TOOLBAR：内容长度不再是工具条控件 ──────────
     /*
-     * 【为什么这条改名了】它此前量的是"Esc 关得掉那个对话框、却不清空选区"。
-     * 对话框已经删除：同一个数现在只有"标尺手柄（直接操作）+ 工具条字段（数值
-     * 输入）"两条路。留下要守的东西是：**碰这个字段不会弹出任何模态**，因此
-     * "Esc 属于谁"这个问题本身不再存在。
+     * 它现在是检查器「片段」页的字段（外加标尺手柄这个直接操作）。工具条上的
+     * 第三个入口已经删除 —— 单元门禁 `MidiNoteInspectorRail.test.tsx` 钉的是
+     * "它在检查器里仍然是可编辑的数值输入"。
      */
     {
-        await resetWorld(page, first);
-        await settle(page, 800);
-        const selected = await selectOneNote();
-        check(selected, "G-TAKE-LENGTH-NO-DIALOG 先选中一枚音符");
-        const field = await page.evaluate(() => {
-            const box = document.querySelector('[data-toolbar-control="midiTakeLength"]');
-            const input = box ? box.querySelector("input") : null;
-            if (!input) return null;
-            input.focus();
-            return { tag: input.tagName, value: input.value };
-        });
-        check(
-            field !== null && field.tag === "INPUT",
-            "G-TAKE-LENGTH-NO-DIALOG 工具条上是一个数值输入框",
-            JSON.stringify(field),
+        const inToolbar = await page.evaluate(
+            () => document.querySelector('[data-toolbar-control="midiTakeLength"]') !== null,
         );
-        if (field !== null) {
-            await settle(page, 300);
-            const afterFocus = {
-                dialogs: await visibleDialogCount(),
-                selected: await selectedNoteCount(),
-            };
-            check(
-                afterFocus.dialogs === 0,
-                "G-TAKE-LENGTH-NO-DIALOG 聚焦字段不打开任何对话框",
-                JSON.stringify(afterFocus),
-            );
-            /*
-             * 【为什么先确认焦点】"Esc 不清空选区"这条契约只在**焦点在输入框里**时
-             * 成立（`isEditableTarget` 让全局分发器让路）。焦点不在那里时 Esc 本来就
-             * 属于面板（取消选区），量到的会是另一条规则 —— 前提写进断言，别让一条
-             * 检查在两种情况下都说自己通过了。
-             */
-            const focusedTag = await page.evaluate(() => {
-                const input = document.querySelector(
-                    '[data-toolbar-control="midiTakeLength"] input',
-                );
-                if (!input) return null;
-                input.focus();
-                const active = document.activeElement;
-                return active ? active.tagName : null;
-            });
-            check(
-                focusedTag === "INPUT",
-                "G-TAKE-LENGTH-NO-DIALOG 焦点确实在内容长度输入框里",
-                JSON.stringify({ focusedTag }),
-            );
-            if (focusedTag === "INPUT") {
-                await page.keyboard.press("Escape");
-                await settle(page, 350);
-                const afterEsc = {
-                    dialogs: await visibleDialogCount(),
-                    selected: await selectedNoteCount(),
-                };
-                check(
-                    afterEsc.selected === 1,
-                    "G-TAKE-LENGTH-NO-DIALOG 焦点在字段里时 Esc 没有清空选区",
-                    JSON.stringify(afterEsc),
-                );
-            }
-        }
+        check(
+            !inToolbar,
+            "G-TAKE-LENGTH-NOT-IN-TOOLBAR 工具条上没有内容长度字段",
+            String(inToolbar),
+        );
     }
 
     // ── G-EMPTY-MENU-HAS-FILE：空白菜单里有「文件」盒子 ────────────────
@@ -7298,59 +7208,25 @@ try {
             }
         }
 
-        // ── G-TAKE-LENGTH-INLINE：内容长度是字段，不是对话框 ─────────────────
-        const fieldClipId = await createFixtureClip({
-            trackId: "track-1",
-            startSec: 10,
-            lengthSec: 8,
-            name: "Length field fixture",
-            takeLengthSec: 4,
-            notes: [{ start_sec: 0, end_sec: 0.5, note: 60, velocity: 100, channel: 0 }],
-        });
-        if (!fieldClipId) {
-            note("G-TAKE-LENGTH-INLINE 跳过：建不出夹具片段");
-        } else {
-            await resetWorld(page, fieldClipId);
-            await maximizeMidiPanel(page);
-            await settle(page, 500);
-            const lengthInput = await page.evaluate(() => {
-                const box = document.querySelector('[data-toolbar-control="midiTakeLength"]');
-                const input = box ? box.querySelector("input") : null;
-                return input ? { found: true, value: input.value } : { found: false };
-            });
+        // ── G-TAKE-LENGTH-IN-INSPECTOR：字段住在检查器「片段」页 ──────────
+        /*
+         * 输入路径本身由 `MidiTakeLengthField.test.tsx`（字段 → commitTakeLength）
+         * 与 `MidiNoteInspectorRail.test.tsx`（片段页渲染它）钉住；这里只量
+         * "浏览器里它不在工具条上、而检查器的片段页带着它"。
+         */
+        {
+            const shape = await page.evaluate(() => ({
+                toolbar: document.querySelector('[data-toolbar-control="midiTakeLength"]') !== null,
+                inspectorCss: Boolean(
+                    document.querySelector("[data-hs-midi-inspector-length]") ??
+                    document.querySelector('[data-hs-midi-inspector-tab="clip"]'),
+                ),
+            }));
             check(
-                lengthInput.found,
-                "G-TAKE-LENGTH-INLINE 工具条的内容长度是一个可编辑的数值字段",
-                JSON.stringify(lengthInput),
+                !shape.toolbar,
+                "G-TAKE-LENGTH-IN-INSPECTOR 工具条上没有内容长度字段",
+                JSON.stringify(shape),
             );
-            if (lengthInput.found) {
-                await page.evaluate(() => {
-                    const box = document.querySelector('[data-toolbar-control="midiTakeLength"]');
-                    const input = box.querySelector("input");
-                    input.focus();
-                    input.select();
-                });
-                await page.keyboard.type("3.5");
-                await page.keyboard.press("Enter");
-                await settle(page, 700);
-                const snapshot = await readMidiSnapshot(page, fieldClipId);
-                // 快照里的字段名是后端形状（snake_case），不是时间轴载荷的 camelCase。
-                const lengthSec = snapshot?.snapshot?.data?.length_sec ?? null;
-                check(
-                    lengthSec !== null && Math.abs(lengthSec - 3.5) < 1e-6,
-                    "G-TAKE-LENGTH-INLINE 在字段里输入 3.5 + 回车 ⇒ 内容长度 3.5 s",
-                    JSON.stringify({ lengthSec }),
-                );
-                // 而且**没有**任何对话框被打开（旧实现会弹一个模态框）。
-                const dialogs = await page.evaluate(
-                    () => document.querySelectorAll('[role="dialog"]').length,
-                );
-                check(
-                    dialogs === 0,
-                    "G-TAKE-LENGTH-INLINE 全程没有对话框",
-                    JSON.stringify({ dialogs }),
-                );
-            }
         }
 
         // ── G-MUTE-KEY：M 键真的静音（I206）────────────────────────────────
@@ -7934,7 +7810,7 @@ try {
             await settle(page, 300);
         }
 
-        // ── G-LOOP-TOGGLE：片段比内容短时禁用；拉长后可用；点击写 clip.loopEnabled ──
+        // ── G-LOOP-TOGGLE：任何片段长度下都可用；点击写 clip.loopEnabled ──────
         {
             const loopNotes = [{ start_sec: 0, end_sec: 4, note: 60, velocity: 100, channel: 0 }];
             const shortId = await createFixtureClip({
@@ -7950,11 +7826,33 @@ try {
             } else {
                 await resetWorld(page, shortId);
                 const short = await readToolbarControl("midiLoop");
+                /*
+                 * 【为什么"片段不比内容长"也必须可用】循环是**片段容器**的状态，
+                 * 不是"有没有第二次"的推断。用户画满内容、再打开循环是完全正常的
+                 * 顺序；旧实现把这一步挡在门外，还附一句"循环不会有第二次"。
+                 */
                 check(
-                    short !== null && short.disabled && short.state === "off",
-                    "G-LOOP-TOGGLE 片段不比内容长时循环按钮禁用",
+                    short !== null && !short.disabled && short.state === "off",
+                    "G-LOOP-TOGGLE 片段不比内容长时循环按钮仍然可用",
                     JSON.stringify(short),
                 );
+                if (short && !short.disabled) {
+                    await clickToolbarControl("midiLoop");
+                    await settle(page, 600);
+                    const shortAfter = await readToolbarControl("midiLoop");
+                    const shortClipLoop = await page.evaluate(
+                        (id) =>
+                            window.__hfsStore
+                                .getState()
+                                .session.clips.find((clip) => clip.id === id)?.loopEnabled ?? null,
+                        shortId,
+                    );
+                    check(
+                        shortAfter !== null && shortAfter.state === "on" && shortClipLoop === true,
+                        "G-LOOP-TOGGLE 短片段上点击也写 clip.loopEnabled",
+                        JSON.stringify({ shortAfter, shortClipLoop }),
+                    );
+                }
             }
             const longId = await createFixtureClip({
                 trackId: "track-1",

@@ -164,7 +164,6 @@ test("网格 / 默认长度 / 内容长度都有可见名词（选择器必须�
     const text = host.textContent ?? "";
     expect(text).toContain(enUS.midi_toolbar_grid + ":");
     expect(text).toContain(enUS.midi_settings_note_length + ":");
-    expect(text).toContain(enUS.midi_take_length + ":");
     expect(byControl("midiGrid")?.querySelector(".hs-type-muted")?.textContent).toContain(
         enUS.midi_toolbar_grid,
     );
@@ -176,23 +175,15 @@ test("网格 / 默认长度 / 内容长度都有可见名词（选择器必须�
     expect(byControl("midiNoteLength")?.querySelector("[aria-label]")).not.toBeNull();
 });
 
-test("内容长度字段是一个可直接编辑的数值输入（不是打开对话框的按钮）", async () => {
-    const commitTakeLength = vi.fn(async () => true);
-    await mount(makeModel({ takeLengthSec: 12.5, commitTakeLength }));
-    const field = byControl("midiTakeLength");
-    expect(field).not.toBeNull();
-    // 名词 + **单位**并排（值是输入框里的内容，不是文本节点）。
-    expect(field!.textContent ?? "").toContain(enUS.midi_take_length);
-    expect(field!.textContent ?? "").toContain(enUS.midi_take_length_unit_suffix);
+test("内容长度不在工具条上：它住在检查器「片段」页（I516）", async () => {
     /*
-     * 【为什么钉这个形状】它曾经是一个"读数按钮"，点开一个模态对话框 —— 同一个数
-     * 抄两遍，而对话框不提供任何新信息。DAW 的数值字段是就地可编辑的。
+     * 【为什么钉"不在"】工具条是"现在怎么编辑"，内容长度是"我在编辑什么"。
+     * 一个数一个字段（检查器）+ 一个直接操作（标尺手柄）—— 工具条上不再有第三个
+     * 入口。它在检查器里仍然是就地可编辑的数值输入（见
+     * `MidiNoteInspectorRail.test.tsx`）。
      */
-    const input = field!.querySelector("input");
-    expect(input, "内容长度不是输入框").not.toBeNull();
-    expect(Number(input!.value)).toBeCloseTo(12.5, 6);
-    // 唯一写路径：字段不拼补丁，走 commitTakeLength。
-    expect(field!.textContent ?? "").not.toContain("…");
+    await mount(makeModel({ takeLengthSec: 12.5 }));
+    expect(byControl("midiTakeLength")).toBeNull();
 });
 
 test("右上角没有任何文本 / 读数 / 状态片", async () => {
@@ -210,7 +201,6 @@ test("图标按钮与项目其余工具条同一套：按钮内没有可见文�
     for (const control of [
         "midiSnap",
         "midiLane",
-        "midiPitchSource",
         "midiPreview",
         "midiChannelFilter",
         "midiSettings",
@@ -255,11 +245,13 @@ test("工具条里没有面板名：窗口身份由 dock 标签回答", async ()
     expect(host.textContent ?? "").not.toContain(enUS.panel_midi_editor);
 });
 
-test("内容长度有独立档位：比默认长度更晚让位", async () => {
+test("内容长度不在工具条上：它是检查器「片段」页的字段", async () => {
+    /*
+     * 一个数一个字段 + 一个直接操作（标尺手柄）。工具条是"现在怎么编辑"，
+     * 内容长度是"我在编辑什么" —— 它此前是工具条上第三个时值字段。
+     */
     await mount(makeModel());
-    const slot = byControl("midiTakeLength")?.closest<HTMLElement>("[data-hide-at]");
-    expect(slot?.dataset.hideAt).toBe(String(MIDI_TOOLBAR_TIERS.takeLength));
-    expect(MIDI_TOOLBAR_TIERS.takeLength).toBeGreaterThan(MIDI_TOOLBAR_TIERS.noteLength);
+    expect(byControl("midiTakeLength")).toBeNull();
 });
 
 test("默认长度与网格不在同一档：它紧随网格让位", async () => {
@@ -273,7 +265,7 @@ test("试听关闭时图标按钮的 aria-label 说关，aria-pressed 为 false"
     await mount(makeModel({ preview: { ...makeModel().preview, enabled: false } }));
     const button =
         byControl("midiPreview")?.querySelector<HTMLElement>("button") ?? byControl("midiPreview");
-    expect(button?.getAttribute("aria-label")).toContain(enUS.midi_preview_off);
+    expect(button?.getAttribute("aria-label")).toContain(enUS.midi_monitor_off);
     expect(button?.getAttribute("aria-pressed")).toBe("false");
 });
 

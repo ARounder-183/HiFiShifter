@@ -1,52 +1,54 @@
 /**
- * MIDI 编辑器的**源**选择器：窗口只有一个，"里面是谁"由这里决定。
+ * MIDI 编辑器的**目标**按钮：这一排唯一的"我们在编辑什么"。
  *
- * # 为什么它在工具条里，而不在窗口标题里
+ * # 为什么是一个面包屑，而不是两个下拉
  *
- * 窗口标题回答"这是什么窗口"（= 面板名）。一旦标题包含内容，就必须处理改名 / 多 take /
- * 重名 / 截断 / 五语言括号 —— 而每一个都是持久化陷阱：旧版本把派生标题写进了
- * `form.title`（用户改名位），于是"函数 · 函数"永远上屏，改多少遍派生逻辑都没用。
+ * 旧实现把"片段"与"Take"拆成两个选择器（再加一枚"设为活动 Take"）。用户要在
+ * 两个控件之间拼出"我现在编辑的是哪一条"，而两者其实是**同一件事的三个层级**：
+ * 轨道 › 片段 › Take。一个面包屑把这件事说完整，也把工具条的控件数从 13 降到 10。
  *
- * # 两个维度：片段 + Take
+ * # 为什么它同时是**唯一**的换源入口
  *
- * 旧实现把 take 名拼进片段名（`Track 3 / 函数 (take-2)`），于是**换 take 只能换片段**：
- * 用户在同一个片段的两个 take 之间切换，等于把编辑器切到另一条内容上再切回来。
- * 现在两件事各有一个下拉：片段（按轨道分组）与 Take（仅当片段真的有多个 take 时出现）。
+ * 菜单里有：同一 Clip 的 Take、其它 MIDI Clip（按轨道分组）、"设为活动 Take"、
+ * "跟随选择"。这四件事都是"目标是谁"，而一个控件只能有一个家 —— 分成两个下拉时，
+ * "换片段"与"换 Take"会在两个不同的地方各写一份绑定。
  *
- * # 两种形态，由让位档位决定
+ * # 为什么两种形态都常挂载
  *
- * 窄面板下片段名读不出来（实测被压到约 120px），于是让位档位 ≥ 4 时换成"图标"形态：
- * 完整名字进 tooltip 与菜单。**不是**隐藏这个控件 —— 换源是面板的入口，任何宽度下都
- * 必须可达，因此两种形态都由 `ToolbarSlot` 常挂载、只改 `display`。
+ * 窄面板下面包屑读不出来（实测被压到约 120px），于是让位档位到 3 时换成图标形态：
+ * 完整路径进 tooltip 与菜单。换目标是编辑器的入口，任何宽度下都必须可达 ——
+ * 因此两种形态都由 `ToolbarSlot` 常挂载、只改 `display`。
  *
- * # 跟随选择只留一个入口
+ * # 只读不写"状态片"，写锁图标
  *
- * 它是低频设置，本轮起只住在源菜单里（工具条上不再有第三个按钮）—— 一个开关只留一个
- * 入口，否则"面板里关了、工具条上还亮着"这类分叉迟早出现。
+ * 绑定在**非活动** Take 上时，宿主只允许写活动 take，整个编辑器变成只读。此前
+ * 那里挂一片"只读"文字；现在面包屑末尾多一枚锁，tooltip 说明原因。一个状态一个
+ * 记号，不再在一排按钮中间塞一段文字。
  *
  * # 文案一律走模板键
  *
- * 轨道名与片段名之间、片段名与 take 名之间的分隔符各语系不同（英文是 ` / `，
- * 中文习惯全角括号），因此三者组合**不得**在组件里用 `+` 拼（见 i18n 风格指南 §3.3）。
+ * 层级之间的分隔符各语系不同，因此三者组合**不得**在组件里用 `+` 拼
+ * （见 i18n 风格指南 §3.3）。
  */
-
 import React from "react";
 import { Flex } from "@radix-ui/themes";
-import { CheckCircledIcon, InputIcon } from "@radix-ui/react-icons";
+import { ChevronDownIcon, InputIcon, LockClosedIcon } from "@radix-ui/react-icons";
 
-import { AppIconButton, AppSelect } from "../../../ui";
-import { AppAnchoredMenu, type AppMenuItemSpec } from "../../../ui/Menu";
+import { AppAnchoredMenu, AppButton, AppIconButton, type AppMenuItemSpec } from "../../../ui";
 import { useAppSelector } from "../../../app/hooks";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { listMidiTakes } from "../../../utils/takeContentKind";
 import { buildMidiSourceEntries, NONE_VALUE } from "./midiSourceEntries";
 import type { MidiRunCommand } from "./midiCommandSpecs";
 
-export function MidiSourceMenu({
+/** 面包屑的两种形态（由让位档位决定，见模块头）。 */
+export type MidiTargetVariant = "breadcrumb" | "icon";
+
+export function MidiTargetButton({
     variant,
     runCommand,
 }: {
-    readonly variant: "select" | "icon";
+    readonly variant: MidiTargetVariant;
     /** 命令分发（与右键菜单、命令带同一条路径，见 I309）。 */
     readonly runCommand: MidiRunCommand;
 }) {
@@ -67,7 +69,7 @@ export function MidiSourceMenu({
     const take = takes.find((entry) => entry.id === takeId) ?? null;
     const track = clip ? tracks.find((entry) => entry.id === clip.trackId) : undefined;
 
-    /** 轨道名 + 片段名（走模板键，不拼字符串）。 */
+    /** 轨道名下的一段路径（走模板键，不拼字符串）。 */
     const clipLabel = React.useCallback(
         (name: string, trackName: string) =>
             trackName ? tVars("midi_source_track_clip", { track: trackName, clip: name }) : name,
@@ -76,17 +78,11 @@ export function MidiSourceMenu({
 
     /*
      * 【为什么"活动 Take"要在这里出现】宿主（REAPER / ARA）只允许写**活动 take**：
-     * 切到非活动 take 时整个编辑器变成只读，而此前唯一能把某条 take 变成活动的入口
-     * 在时间轴的片段右键菜单里 —— 用户在这个面板里看到一个只读的 take，却没有任何
-     * 办法让它可写。切换本身必须走 `setClipActiveTakeRemote`（带落库与撤销步），
-     * 不能只改本地绑定。
+     * 切到非活动 take 时整个编辑器变成只读，而把某条 take 变成活动的入口在这里 ——
+     * 用户在这个面板里看到一个只读的 take，必须能在同一个地方让它可写。切换本身走
+     * `setClipActiveTakeRemote`（带落库与撤销步），不能只改本地绑定。
      */
     const isActiveTake = clip == null || takeId == null || takeId === clip.activeTakeId;
-    const activateTake = React.useCallback(() => {
-        if (takeId == null) return;
-        runCommand("activateTake", takeId);
-    }, [runCommand, takeId]);
-
     const entries = React.useMemo(
         () => buildMidiSourceEntries({ clips, tracks, t, clipLabel }),
         [clipLabel, clips, t, tracks],
@@ -99,25 +95,8 @@ export function MidiSourceMenu({
             : NONE_VALUE;
 
     /*
-     * 换源 = 一条命令（I309）。
-     *
-     * 【为什么不再在这里拼 binding】"绑到哪条片段"是编辑器状态，而状态只有一个写
-     * 入口（命令层）。拼在组件里的那一份会让"换源"这条动作对命令带隐形 —— 用户
-     * 在命令带里搜"源"，什么都搜不到。
-     *
-     * 【为什么"没有片段"传空串】空串 = 解绑（见 `bindSource`）：下拉里那一项叫
-     * 「没有可编辑的 MIDI 片段」，它唯一合理的语义就是"什么都不绑"。
-     */
-    const selectClip = React.useCallback(
-        (clipId: string) => {
-            runCommand("bindSource", clipId === NONE_VALUE ? "" : clipId);
-        },
-        [runCommand],
-    );
-
-    /*
      * Take 子菜单只列 **MIDI Take**：这个编辑器编辑的是 MIDI，把音频 Take 列进来
-     * 只会让用户点进一块空画布。要切 active Take 仍然有下面那条「设为活动 Take」。
+     * 只会让用户点进一块空画布。
      */
     const midiTakes = React.useMemo(() => listMidiTakes(clip), [clip]);
     const takeEntries = React.useMemo(
@@ -129,13 +108,27 @@ export function MidiSourceMenu({
         [midiTakes],
     );
 
-    /* 图标形态的菜单：片段清单（单选）+ Take 子菜单 + 跟随选择。 */
+    /** 面包屑上的一整行：轨道 › 片段 › Take（含"没有目标"的空态）。 */
+    const breadcrumb = React.useMemo(() => {
+        if (!clip) return t("midi_editor_source_empty");
+        const trackName = track?.name ?? "";
+        if (take && take.name && take.name !== clip.name) {
+            return tVars("midi_target_breadcrumb", {
+                track: trackName,
+                clip: clip.name,
+                take: take.name,
+            });
+        }
+        return tVars("midi_target_breadcrumb_no_take", { track: trackName, clip: clip.name });
+    }, [clip, t, tVars, take, track?.name]);
+
+    /* 菜单：片段清单（单选）+ Take 子菜单 + 设为活动 + 跟随选择。 */
     const menuItems: AppMenuItemSpec[] = React.useMemo(() => {
         const items: AppMenuItemSpec[] = [];
         if (clip) {
             items.push({
-                key: "source-current",
-                label: clipLabel(clip.name, track?.name ?? ""),
+                key: "target-current",
+                label: breadcrumb,
                 heading: true,
             });
         }
@@ -178,9 +171,7 @@ export function MidiSourceMenu({
             items.push({
                 key: "activate-take",
                 label: t("midi_take_activate"),
-                onSelect: () => {
-                    if (takeId != null) runCommand("activateTake", takeId);
-                },
+                onSelect: () => runCommand("activateTake", takeId ?? ""),
             });
         }
         items.push({
@@ -192,8 +183,8 @@ export function MidiSourceMenu({
         });
         return items;
     }, [
+        breadcrumb,
         clip,
-        clipLabel,
         currentValue,
         entries,
         followSelection,
@@ -202,32 +193,36 @@ export function MidiSourceMenu({
         t,
         takeEntries,
         takeId,
-        track?.name,
     ]);
 
     const anchorRef = React.useRef<HTMLButtonElement | null>(null);
     const menuRef = React.useRef<HTMLDivElement | null>(null);
     const [open, setOpen] = React.useState(false);
 
+    /** 只读记号：绑定在非活动 Take 上时，宿主不会接受写入。 */
+    const readonly = clip != null && !isActiveTake;
+
+    const lock = readonly ? (
+        <LockClosedIcon
+            aria-label={t("midi_readonly_badge_hint")}
+            data-hs-midi-readonly="1"
+            style={{ flex: "0 0 auto", opacity: 0.75 }}
+        />
+    ) : null;
+
     if (variant === "icon") {
-        const trackName = track?.name ?? "";
-        const base = clip ? clipLabel(clip.name, trackName) : t("midi_editor_source_empty");
-        const label =
-            clip && take && take.name && take.name !== clip.name
-                ? tVars("midi_source_with_take", { source: base, take: take.name })
-                : base;
         return (
             <Flex
                 align="center"
                 gap="1"
                 style={{ flex: "0 0 auto" }}
-                data-toolbar-control="midiSource"
+                data-toolbar-control="midiTarget"
             >
                 <AppIconButton
                     ref={anchorRef}
                     className="shrink-0"
                     icon={<InputIcon />}
-                    tooltip={label}
+                    tooltip={breadcrumb}
                     active={open}
                     emphasis="accent"
                     tabIndex={-1}
@@ -241,7 +236,7 @@ export function MidiSourceMenu({
                     menuRef={menuRef}
                     items={menuItems}
                     onClose={() => setOpen(false)}
-                    ariaLabel={t("midi_editor_source")}
+                    ariaLabel={t("midi_editor_target")}
                 />
             </Flex>
         );
@@ -251,47 +246,33 @@ export function MidiSourceMenu({
         <Flex
             align="center"
             gap="1"
-            style={{ flex: "0 0 auto", minWidth: 0 }}
-            data-toolbar-control="midiSource"
+            style={{ flex: "0 1 auto", minWidth: 0 }}
+            data-toolbar-control="midiTarget"
         >
-            <span className="hs-type-muted">{t("midi_editor_source")}:</span>
-            <AppSelect
-                value={currentValue}
-                onValueChange={selectClip}
-                options={entries}
-                ariaLabel={t("midi_editor_source")}
-                fullWidth={false}
-                density="compact"
-                minWidth={160}
-                className="max-w-[260px]"
+            <AppButton
+                ref={anchorRef}
+                intent="subtle"
+                size="sm"
+                className="min-w-0 shrink"
+                title={breadcrumb}
+                aria-haspopup="menu"
+                aria-expanded={open}
+                aria-label={t("midi_editor_target")}
+                data-hs-midi-target={readonly ? "readonly" : "writable"}
+                onClick={() => setOpen((value) => !value)}
+            >
+                <span className="truncate">{breadcrumb}</span>
+                <ChevronDownIcon aria-hidden="true" style={{ flex: "0 0 auto", opacity: 0.7 }} />
+            </AppButton>
+            {lock}
+            <AppAnchoredMenu
+                open={open}
+                anchorRef={anchorRef}
+                menuRef={menuRef}
+                items={menuItems}
+                onClose={() => setOpen(false)}
+                ariaLabel={t("midi_editor_target")}
             />
-            {takeEntries.length > 1 ? (
-                <>
-                    {/* 名词在行内（S-12）：多 take 时它是第二个选择器，必须能直接读出。 */}
-                    <span className="hs-type-muted">{t("midi_take")}:</span>
-                    <AppSelect
-                        value={takeId ?? ""}
-                        onValueChange={(next) => runCommand("bindTake", next)}
-                        options={takeEntries}
-                        ariaLabel={t("midi_take")}
-                        fullWidth={false}
-                        density="compact"
-                        minWidth={72}
-                        className="max-w-[140px]"
-                    />
-                </>
-            ) : null}
-            {takeEntries.length > 1 && !isActiveTake ? (
-                <AppIconButton
-                    className="shrink-0"
-                    icon={<CheckCircledIcon />}
-                    tooltip={t("midi_take_activate")}
-                    emphasis="accent"
-                    tabIndex={-1}
-                    data-toolbar-control="midiActivateTake"
-                    onClick={activateTake}
-                />
-            ) : null}
         </Flex>
     );
 }

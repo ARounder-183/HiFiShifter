@@ -60,6 +60,22 @@ const RULES: ReadonlyArray<{
         needles: ["invalid_patch"],
         messageKey: "midi_fail_invalid_patch",
     },
+    /*
+     * 【这两条为什么必须分开】"宿主拒绝了这次写入"与"写完这条 take 不再是 MIDI
+     * take"是两种完全不同的处境：前者重试一次有意义，后者重试一万次也一样 ——
+     * 需要的是重新打开工程 / 换一条 take。旧实现把它们都拍成"MIDI 编辑失败"，
+     * 用户唯一能做的只有反复重试。
+     */
+    {
+        code: "host_write_rejected",
+        needles: ["reaper rejected midi event write", "host midi take is unavailable after write"],
+        messageKey: "midi_fail_host_write",
+    },
+    {
+        code: "take_lost",
+        needles: ["midi_take_lost_after_empty_write"],
+        messageKey: "midi_fail_empty_write",
+    },
 ];
 
 /** 把任意失败值拍成一段可搜索的文本（不抛）。 */

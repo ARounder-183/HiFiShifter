@@ -216,7 +216,7 @@ export function MidiEditorPanel(_props: Props) {
                 shell={shell}
                 onCreateClip={() => dialogs.open("newClip")}
             />
-            <MidiEditorArea roll={roll} lanes={lanes} />
+            <MidiEditorArea roll={roll} lanes={lanes} toolbar={toolbar} />
             {/* 读数气泡：挂在面板根节点，因此卷帘、琴键、lane 共用同一套坐标与样式。 */}
             <MidiReadout api={readout} />
 

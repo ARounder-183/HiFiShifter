@@ -60,7 +60,7 @@ function walkSources(dir: string): string[] {
 describe("G-TAKE-CONTENT-ONE-RESOLVER", () => {
     it("「有没有 MIDI Take」只走 clipHasMidiTake，不走扁平投影", () => {
         const files = [
-            "components/layout/midiEditor/MidiSourceMenu.tsx",
+            "components/layout/midiEditor/MidiTargetButton.tsx",
             "components/layout/midiEditor/MidiEditorPanel.tsx",
             "components/layout/midiEditor/useMidiEditorModel.ts",
             "components/layout/TimelinePanel.tsx",
@@ -153,20 +153,18 @@ describe("G-PREVIEW-DETAIL-KEY", () => {
 });
 
 describe("G-TOOLBAR-COMPACT", () => {
-    it("13 个控件，每个常驻控件都有自己的让位档位", () => {
-        expect(MIDI_TOOLBAR_CONTROLS).toHaveLength(13);
+    it("10 个控件 + 「⋯」，每个常驻控件都有自己的让位档位", () => {
+        expect(MIDI_TOOLBAR_CONTROLS).toHaveLength(11);
         const tierByControl: Record<string, number> = {
-            source: MIDI_TOOLBAR_TIERS.sourceName,
+            target: MIDI_TOOLBAR_TIERS.targetName,
             transportLocate: MIDI_TOOLBAR_TIERS.transportLocate,
             grid: MIDI_TOOLBAR_TIERS.grid,
             noteLength: MIDI_TOOLBAR_TIERS.noteLength,
-            takeLength: MIDI_TOOLBAR_TIERS.takeLength,
             snap: MIDI_TOOLBAR_TIERS.snap,
             loop: MIDI_TOOLBAR_TIERS.loop,
             laneStack: MIDI_TOOLBAR_TIERS.laneStack,
-            pitchSource: MIDI_TOOLBAR_TIERS.pitchSource,
-            preview: MIDI_TOOLBAR_TIERS.preview,
             channel: MIDI_TOOLBAR_TIERS.channel,
+            monitor: MIDI_TOOLBAR_TIERS.monitor,
             settings: MIDI_TOOLBAR_TIERS.settings,
         };
         const seen = new Set<number>();
@@ -192,7 +190,7 @@ describe("G-SOUND-VOCAB", () => {
 
     it("监听不叫试听，试听不叫监听", () => {
         for (const [name, dict] of dictionaries) {
-            const monitoring = String((dict as Record<string, string>).midi_preview_on ?? "");
+            const monitoring = String((dict as Record<string, string>).midi_monitor_on ?? "");
             expect(monitoring, name + " 的监听文案丢了").not.toBe("");
             expect(monitoring, name + " 的监听文案混进了「试听」").not.toMatch(
                 /试听|試聽|Audition|미리듣기/i,

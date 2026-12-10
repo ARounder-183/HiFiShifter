@@ -49,9 +49,8 @@ function readyInput(): MidiMenuInput {
         single: { pitch: 60, startSec: 1, lengthSec: 0.5, velocity: 100, channel: 0, muted: false },
         common: { channel: 0, muted: false },
         pitchSource: false,
-        // 循环：片段比内容长 ⇒ 开关可用（I307）。
+        // 循环是片段容器的状态，恒可用（I513）。
         loopEnabled: false,
-        loopAvailable: true,
         pitchSourceOptions: null,
         selectionChannels: [0],
         view: { ghostNotes: true, showMidiLayer: true },
@@ -287,14 +286,14 @@ describe("§10.3 门禁 4：共享族同构", () => {
 describe("门禁 8：手写菜单只摆命令（I309）", () => {
     /** 五个手写菜单：每一项的 `onSelect` 必须直接写 `runCommand(…)`。 */
     const HANDWRITTEN = [
-        "MidiSourceMenu.tsx",
+        "MidiTargetButton.tsx",
         "midiLaneMenu.ts",
         "midiChannelMenu.tsx",
         "takeLengthMenu.ts",
         "midiSettingsMenuModel.ts",
     ];
     /** 两个「条目由注册表生成」的控件：它们连 `onSelect` 都不该出现。 */
-    const REGISTRY_ONLY = ["MidiPitchSourceButton.tsx", "MidiChannelMatrix.tsx"];
+    const REGISTRY_ONLY = ["MidiChannelMatrix.tsx"];
 
     it("手写菜单的每个 onSelect 都只写 runCommand(命令名, 载荷)", () => {
         let checked = 0;

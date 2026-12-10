@@ -354,7 +354,7 @@ function applyTimelineStateInner(
             midiTakeContentHash: clip.midi_take_content_hash,
             midiSourcePath: clip.midi_source_path,
             midiPreviewEnabled: clip.midi_preview_enabled,
-            midiPreviewGainDb: clip.midi_preview_gain_db,
+            midiPreviewGainDb: clip.midi_monitor_gain_db,
             syllableSpansSec: activeTake?.syllable_spans_sec?.map(([startSec, endSec], index) => ({
                 startSec,
                 endSec,

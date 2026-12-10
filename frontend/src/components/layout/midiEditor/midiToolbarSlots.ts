@@ -17,30 +17,28 @@
  *
  * | 级 | 收走 | 为什么它先走 |
  * |---|---|---|
- * | 3 | 源的**名字形态** | 源换成图标形态仍然常挂 |
+ * | 3 | 目标的**面包屑形态** | 换成图标形态仍然常挂 |
  * | 4 | 定位键 | 定位键在「⋯」与片段右键里都有 |
  * | 5 | 网格字段 | 吸附菜单里有同一份划分 |
  * | 6 | 默认长度字段 | 设置对话框与「⋯」里有 |
- * | 7 | 内容长度字段 | 标尺手柄 + 「⋯」的三个落点仍然可达 |
- * | 8 | 吸附 | 「⋯」里有开关与划分 |
- * | 9 | 循环 | 「⋯」与片段右键里都有 |
- * | 10 | 行栈 | 「⋯」里有行菜单 |
- * | 11 | 音高来源 | 按钮右键 / 「⋯」/ 空白右键的「音高来源」盒子三处可达 |
- * | 12 | 试听 | 「⋯」里有 |
- * | 13 | 通道 | 「⋯」里有矩阵 |
- * | 14 | 设置 | 最后一个 |
+ * | 7 | 吸附 | 「⋯」里有开关与划分 |
+ * | 8 | 循环 | 「⋯」与片段右键里都有 |
+ * | 9 | 行栈 | 「⋯」里有行菜单 |
+ * | 10 | 通道 | 「⋯」里有矩阵 |
+ * | 11 | 监听 | 「⋯」里有 |
+ * | 12 | 设置 | 最后一个 |
  *
  * # 为什么「⋯」从第 3 级起就在
  *
- * 第 3 级收走的是源的**名字形态** —— 从这一级开始，行里第一次出现"某个命令
+ * 第 3 级收走的是目标的**面包屑形态** —— 从这一级开始，行里第一次出现"某个命令
  * 没有按钮了"。让位表因此必须与「⋯」的出现层级对齐：**第一个槽位离开行的位置，
  * 就是「⋯」出现的位置**。
  */
 import type { MessageKey } from "../../../i18n/messages";
 
 export const MIDI_TOOLBAR_TIERS = {
-    /** 源的名字形态（图标形态常挂）。 */
-    sourceName: 3,
+    /** 目标的面包屑形态（图标形态常挂）。 */
+    targetName: 3,
     /**
      * 定位到片段头。
      *
@@ -53,26 +51,23 @@ export const MIDI_TOOLBAR_TIERS = {
     grid: 5,
     /** 默认长度：与网格同属时值设置，紧随其后让位。 */
     noteLength: 6,
-    /** 内容长度：第三个时值字段；标尺手柄与「⋯」是它的第二个入口。 */
-    takeLength: 7,
-    snap: 8,
+    snap: 7,
     /** 循环是片段属性，与吸附同级；「⋯」与片段右键都有。 */
-    loop: 9,
-    laneStack: 10,
+    loop: 8,
+    laneStack: 9,
     /**
-     * 音高来源（D-09）。
+     * 通道过滤。
      *
-     * 【为什么排在试听 / 通道之前】它是**内容属性**："这条 take 是不是参考"与
-     * "现在挑哪条线"是编辑时一直在看的事；试听与通道过滤是偶尔调一次的开关。
-     * 让位顺序因此按"多久看一次"排，而不是按控件类型排。
+     * 【为什么比监听更早让位】它是**内容属性**："现在听/看哪几个通道"是编辑时
+     * 一直在看的事；监听是偶尔关一次的开关。让位顺序按"多久看一次"排，而不是
+     * 按控件类型排。
      */
-    pitchSource: 11,
-    preview: 12,
-    channel: 13,
-    settings: 14,
+    channel: 10,
+    monitor: 11,
+    settings: 12,
     /** 「⋯」出现层级（见模块头最后一段）。 */
     overflowShowAt: 3,
-    max: 14,
+    max: 12,
 } as const;
 
 /** 让位档位的合法范围（供门禁断言）。 */
@@ -81,7 +76,8 @@ export const MIDI_TOOLBAR_MAX_TIER = MIDI_TOOLBAR_TIERS.max;
 /**
  * 工具条上的**控件清单**（显示顺序）。
  *
- * 【为什么它必须存在】用户手册的「面板长什么样」一节要逐行列出这 13 个控件。
+ * 【为什么它必须存在】用户手册的「面板长什么样」一节要逐行列出这 11 行（10 个控件
+ * 加「⋯」）。
  * 手写那份清单的代价是它会在下一次加控件时静默落后 —— 而"手册少一个按钮"
  * 这类缺陷没人会报，用户只会以为那个功能不存在（I312）。
  *
@@ -96,17 +92,15 @@ export interface MidiToolbarControl {
 }
 
 export const MIDI_TOOLBAR_CONTROLS: readonly MidiToolbarControl[] = [
+    { key: "target", labelKey: "midi_editor_target" },
     { key: "transportLocate", labelKey: "midi_transport_locate" },
-    { key: "source", labelKey: "midi_editor_source" },
     { key: "grid", labelKey: "midi_toolbar_grid" },
     { key: "noteLength", labelKey: "midi_settings_note_length" },
-    { key: "takeLength", labelKey: "midi_take_length" },
     { key: "snap", labelKey: "midi_snap" },
     { key: "loop", labelKey: "midi_loop" },
     { key: "laneStack", labelKey: "midi_lane_menu" },
-    { key: "pitchSource", labelKey: "midi_pitch_source" },
-    { key: "preview", labelKey: "midi_monitor" },
     { key: "channel", labelKey: "midi_channel_filter" },
+    { key: "monitor", labelKey: "midi_monitor" },
     { key: "settings", labelKey: "midi_settings" },
     { key: "overflow", labelKey: "midi_more_actions" },
 ];

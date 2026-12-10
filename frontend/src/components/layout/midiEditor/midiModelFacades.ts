@@ -249,9 +249,15 @@ export const MIDI_FACADE_FIELDS = {
         "audition",
         "inspectorOpen",
         "setInspectorOpen",
-        // 右轨的两个页签（「片段」页要有片段长度与快照，见 MidiClipInfoPanel）。
+        // 右轨的四个页签（「片段」页要有片段长度与快照，「来源」页要能改规则）。
         "inspectorTab",
         "setInspectorTab",
+        // 「来源」页与来源对话框共用同一份规则与同一个写入口。
+        "setPitchSourceOptions",
+        "pitchSourceNotes",
+        "runMenuCommand",
+        // 通道矩阵要画通道色（与卷帘同一份主题）。
+        "isDark",
         "snapshot",
         "clip",
         // 事件列表点一行：选中它 + 把视口滚过去（I304 才有的价值）。

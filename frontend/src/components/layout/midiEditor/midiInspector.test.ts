@@ -87,9 +87,9 @@ describe("通道试听文案走模板而不是拼接", () => {
         expect(locales.length).toBe(5);
         for (const locale of locales) {
             const dict = messages[locale] as unknown as Record<string, string>;
-            expect(dict.midi_preview_channels_active, `${String(locale)} 缺键`).toBeDefined();
+            expect(dict.midi_monitor_channels_active, `${String(locale)} 缺键`).toBeDefined();
             expect(
-                dict.midi_preview_channels_active,
+                dict.midi_monitor_channels_active,
                 `${String(locale)} 丢了 {channels}`,
             ).toContain("{channels}");
         }
@@ -107,7 +107,7 @@ describe("通道试听文案走模板而不是拼接", () => {
 
     it("工具栏用 tVars 传入通道列表，没有手拼分隔符", () => {
         const toolbar = read("./MidiEditorToolbar.tsx");
-        expect(toolbar).toContain('tVars("midi_preview_channels_active"');
+        expect(toolbar).toContain('tVars("midi_monitor_channels_active"');
         expect(toolbar).toContain('tVars("midi_channel_tooltip_active"');
         // 手拼的典型形状：base + " · " + ...；分隔符属于语系，不属于代码。
         expect(toolbar).not.toMatch(/channelTooltipBase\s*\+/);

@@ -1,5 +1,5 @@
 /**
- * MIDI 设置对话框：**六节**，每个字段恰好一个入口。
+ * MIDI 设置对话框：**五节**，每个字段恰好一个入口。
  *
  * | 节 | 装什么 |
  * |---|---|
@@ -517,7 +517,7 @@ export function MidiSettingsDialog({
                                 }
                             />
                             <div className="grid grid-cols-2 gap-3">
-                                <AppField label={t("midi_preview_gain")}>
+                                <AppField label={t("midi_monitor_gain")}>
                                     <AppNumberField
                                         value={
                                             preview?.gainDb ?? DEFAULT_MIDI_AUDITION_SETTINGS.gainDb
@@ -527,7 +527,7 @@ export function MidiSettingsDialog({
                                         onCommit={(value) => patchPreview({ gainDb: value })}
                                     />
                                 </AppField>
-                                <AppField label={t("midi_preview_polyphony")}>
+                                <AppField label={t("midi_monitor_polyphony")}>
                                     <AppNumberField
                                         value={
                                             preview?.polyphony ??
@@ -546,7 +546,7 @@ export function MidiSettingsDialog({
                                     />
                                 </AppField>
                             </div>
-                            <AppField label={t("midi_preview_timbre")}>
+                            <AppField label={t("midi_monitor_timbre")}>
                                 <AppSelect
                                     value={preview?.timbre ?? DEFAULT_MIDI_AUDITION_SETTINGS.timbre}
                                     disabled={!preview}

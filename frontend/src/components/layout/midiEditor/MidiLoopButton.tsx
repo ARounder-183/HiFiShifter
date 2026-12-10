@@ -12,10 +12,17 @@
  * `toggleClipLoop`，时间轴那段窗口归一也在里面）。编辑器里存第二份就会在时间轴
  * 改过之后说谎 —— 那正是 I307 要消灭的形状。
  *
- * # 为什么"没意义时"是禁用而不是隐藏
+ * # 为什么它**永远可用**
  *
- * 片段不比内容长时循环不会有第二次。隐藏会让用户以为"这个编辑器不能循环"；
- * 禁用 + tooltip 说的是同一件事，而且告诉他为什么。
+ * 循环是**片段容器**的状态，不是"有没有第二次"的推断。片段比内容短、正好等长、
+ * 甚至内容为空时，这个开关都表达同一件事："这一段要不要绕回去重来"。用户画一个
+ * 音符、把内容填满、再打开循环，是完全正常的顺序 —— 而"片段不比内容长"这个
+ * 条件会在那一步之前把开关锁死，用户读到的是"这个编辑器不能循环"。
+ *
+ * 【为什么不再有"为什么不能用"的 tooltip】能力不可用 ⇒ 整项消失；情境不可用 ⇒
+ * 只灰。循环两种都不是：它一直是可用的。旧实现给了一枚禁用按钮加一句
+ * "片段不比内容长：循环不会有第二次" —— 既把用户的判断替他做了，又违反了"菜单
+ * 不承载为什么不能"这条风格纪律。
  */
 import { LoopIcon } from "@radix-ui/react-icons";
 
@@ -27,15 +34,12 @@ import { MIDI_TOOLBAR_TIERS } from "./midiToolbarSlots";
 export function MidiLoopButton({
     tier,
     loopEnabled,
-    loopAvailable,
     onToggle,
     t,
 }: {
     /** 当前让位档位（与工具条同一台 gauge）。 */
     readonly tier: number;
     readonly loopEnabled: boolean;
-    /** 片段比内容长才可能有第二次。 */
-    readonly loopAvailable: boolean;
     readonly onToggle: () => void;
     readonly t: (key: MessageKey) => string;
 }) {
@@ -44,15 +48,14 @@ export function MidiLoopButton({
             <AppIconButton
                 className="shrink-0"
                 icon={<LoopIcon />}
-                tooltip={loopAvailable ? t("midi_loop") : t("midi_loop_unavailable")}
+                tooltip={t("midi_loop")}
                 active={loopEnabled}
                 /*
-                 * 【accent】工具条上另外两个开关（吸附 / 音高来源）激活时都是
+                 * 【accent】工具条上别的开关（吸附 / 行栈 / 监听）激活时都是
                  * accent 蓝；只有循环此前是"实心灰"—— 同一个"开着"的状态在
                  * 一排按钮里长得不一样，用户会以为它只是被按下过。
                  */
                 emphasis="accent"
-                disabled={!loopAvailable}
                 tabIndex={-1}
                 data-toolbar-control="midiLoop"
                 data-hs-midi-loop={loopEnabled ? "on" : "off"}

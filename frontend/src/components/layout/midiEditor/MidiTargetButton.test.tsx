@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 /**
- * 源选择器：**混合 Take 的 Clip 必须在列表里**（F16 / I403）。
+ * 目标选择器：**混合 Take 的 Clip 必须在列表里**（F16 / I403）。
  *
  * 旧判据是扁平投影：active Take 是音频时，整个 Clip 被判成音频 —— 用户在源
- * 列表里根本找不到那条 MIDI Take。这里直接量清单本身（纯函数），再补一条
- * 渲染断言：绑定到混合 Clip 时触发器显示它的名字。
+ * 列表里根本找不到那条 MIDI Take。这里直接量清单本身（纯函数），再补两条
+ * 渲染断言：面包屑显示"轨道 › 片段 › Take"，以及非活动 Take 上多一枚只读锁。
  */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -16,7 +16,7 @@ import sessionReducer from "../../../features/session/sessionSlice";
 import { enUS } from "../../../i18n/en-US";
 import { I18nProvider } from "../../../i18n/I18nProvider";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
-import { MidiSourceMenu } from "./MidiSourceMenu";
+import { MidiTargetButton } from "./MidiTargetButton";
 import { buildMidiSourceEntries } from "./midiSourceEntries";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -92,7 +92,7 @@ function payload() {
     };
 }
 
-describe("MIDI 源选择器 · 混合 Take", () => {
+describe("MIDI 目标选择器 · 混合 Take", () => {
     it("清单只收「有 MIDI Take」的 Clip", () => {
         const store = configureStore({ reducer: { session: sessionReducer } });
         store.dispatch({ type: "session/applyTimelinePayload", payload: payload() } as never);
@@ -134,26 +134,53 @@ describe("MIDI 源选择器 · 混合 Take", () => {
         host.remove();
     });
 
-    it("绑定混合 Clip 时触发器显示它的名字", () => {
+    function mount(takeId: string | null) {
         const store = configureStore({ reducer: { session: sessionReducer } });
         store.dispatch({ type: "session/applyTimelinePayload", payload: payload() } as never);
         store.dispatch({
             type: "session/setMidiEditorBinding",
-            payload: { clipId: "mix", takeId: null },
+            payload: { clipId: "mix", takeId },
         });
         act(() => {
             root.render(
                 <Provider store={store}>
                     <I18nProvider>
                         <AppThemeProvider>
-                            <MidiSourceMenu variant="select" runCommand={() => undefined} />
+                            <MidiTargetButton variant="breadcrumb" runCommand={() => undefined} />
                         </AppThemeProvider>
                     </I18nProvider>
                 </Provider>,
             );
         });
-        const trigger = document.querySelector('[role="combobox"]') as HTMLElement;
+    }
+
+    it("面包屑显示「轨道 › 片段 › Take」三段", () => {
+        mount("midi-a");
+        const trigger = document.querySelector('[data-toolbar-control="midiTarget"] button');
         expect(trigger).toBeTruthy();
-        expect((trigger.textContent ?? "").trim()).toContain("Mix");
+        const label = (trigger!.textContent ?? "").trim();
+        expect(label).toContain("Track 1");
+        expect(label).toContain("Mix");
+        // Take 名与片段名不同 ⇒ 第三段出现。
+        expect(label).toContain("MIDI A");
+        expect(label).toContain("›");
+    });
+
+    it("绑定到活动 Take 时不显示只读锁", () => {
+        // takeId = null ⇒ 跟随 active take ⇒ 可写。
+        mount(null);
+        const trigger = document.querySelector("[data-hs-midi-target]") as HTMLElement;
+        expect(trigger.dataset.hsMidiTarget).toBe("writable");
+        expect(document.querySelector("[data-hs-midi-readonly]")).toBeNull();
+    });
+
+    it("绑定到非活动 Take 时面包屑末尾多一枚只读锁", () => {
+        // 宿主只接受写活动 take：非活动 take 上的编辑只能看。
+        mount("midi-a");
+        const trigger = document.querySelector("[data-hs-midi-target]") as HTMLElement;
+        expect(trigger.dataset.hsMidiTarget).toBe("readonly");
+        const lock = document.querySelector("[data-hs-midi-readonly]") as HTMLElement | null;
+        expect(lock).toBeTruthy();
+        expect(lock!.getAttribute("aria-label")).toBe(String(enUS.midi_readonly_badge_hint));
     });
 });

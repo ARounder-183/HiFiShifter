@@ -6,7 +6,6 @@ import {
     importMidiDirectRemote,
     setClipActiveTakeRemote,
 } from "../../../../features/session/sessionSlice";
-import { openMidiEditor } from "../../../../features/midiEditor/openMidiEditor";
 import { webApi } from "../../../../services/webviewApi";
 import { hostMode } from "../../../../services/hostCapabilities";
 import { coreApi } from "../../../../services/api/core";
@@ -15,15 +14,13 @@ import { resolveRootTrackId } from "../../../../features/session/trackUtils";
 import { clipHasMidiTake, resolveActiveMidiTake } from "../../../../utils/takeContentKind";
 import { SCALE_NOTES } from "../../../../utils/musicalScales";
 import type { TimelineSessionSlice } from "./useTimelineState";
-import type { AppDispatch, RootState } from "../../../../app/store";
+import type { AppDispatch } from "../../../../app/store";
 import React from "react";
 
 type ReplaceMidiDialog = { open: boolean; clipId: string | null; midiPath: string | null };
 
 type Deps = {
     dispatch: AppDispatch;
-    /** 打开面板需要读 dock 的活动表单（与双击片段同一条三步路径）。 */
-    getState: () => RootState;
     s: TimelineSessionSlice;
     sessionRef: React.MutableRefObject<TimelineSessionSlice>;
     replaceMidiDialog: ReplaceMidiDialog;
@@ -34,7 +31,6 @@ type Deps = {
 
 export function useTimelineMidiActions({
     dispatch,
-    getState,
     s,
     sessionRef,
     replaceMidiDialog,
@@ -136,6 +132,10 @@ export function useTimelineMidiActions({
      * `MIDI_DIRECT_IMPORT`，轨道集取"文件里所有含音符的轨道"，角色是
      * `midi_take` —— 角色是一个**内容**属性，随时可以在片段右键菜单里改。
      *
+     * 【为什么导入后**不**打开 MIDI 编辑器】导入的反馈是"片段出现在时间轴上"。
+     * 自动打开会丢掉用户当前的布局与焦点，而用户并没有要求编辑 —— REAPER 导入
+     * MIDI 也不会打开编辑器。想编辑就双击那条片段。
+     *
      * @returns 是否真的导入了（文件里没有音符时 false，不会建出空片段）。
      */
     const handleDirectMidiImport = React.useCallback(
@@ -143,16 +143,9 @@ export function useTimelineMidiActions({
             const result = await dispatch(
                 importMidiDirectRemote({ midiPath, trackId, startSec }),
             ).unwrap();
-            if (!result.ok) return false;
-            /*
-             * 导入之后**自动打开 MIDI 编辑器**：用户拖一个 .mid 进来的目的就是编辑它。
-             * 走 `openMidiEditor` 的三步（写绑定 → openPanel → focusForm），与双击
-             * 片段是同一条路径 —— 只写绑定不会让面板出现。
-             */
-            if (result.clipId) openMidiEditor(dispatch, getState, result.clipId);
-            return true;
+            return result.ok;
         },
-        [dispatch, getState],
+        [dispatch],
     );
 
     const openReplaceMidiForClip = React.useCallback(

@@ -73,24 +73,13 @@ describe("toggleLoop", () => {
             pointerPitch: null,
             t: (key: string) => key,
         } as unknown as Parameters<NonNullable<typeof spec.checked>>[0];
-        expect(spec.checked!({ ...base, loopEnabled: true, loopAvailable: true } as never)).toBe(
-            true,
-        );
-        expect(spec.checked!({ ...base, loopEnabled: false, loopAvailable: true } as never)).toBe(
-            false,
-        );
-        // 片段不比内容长 ⇒ 禁用（"点了什么都不发生"的开关比没有更糟）。
-        expect(
-            spec.disabled!(
-                { ...base, loopEnabled: false, loopAvailable: false } as never,
-                "emptyMenu",
-            ),
-        ).toBe(true);
-        expect(
-            spec.disabled!(
-                { ...base, loopEnabled: false, loopAvailable: true } as never,
-                "emptyMenu",
-            ),
-        ).toBe(false);
+        expect(spec.checked!({ ...base, loopEnabled: true } as never)).toBe(true);
+        expect(spec.checked!({ ...base, loopEnabled: false } as never)).toBe(false);
+        /*
+         * 【循环没有 disabled】它是片段容器的状态，不是"有没有第二次"的推断。
+         * 旧实现拿"片段比内容长"当判据，于是"内容正好填满片段"时这个开关点不动 ——
+         * 而"先画满内容、再打开循环"是完全正常的顺序。
+         */
+        expect(spec.disabled).toBeUndefined();
     });
 });

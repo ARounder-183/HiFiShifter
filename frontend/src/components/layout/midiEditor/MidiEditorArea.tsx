@@ -46,16 +46,24 @@ import { MidiTakeLengthHandle } from "./MidiTakeLengthHandle";
 import { MidiPlayWindowBand } from "./MidiPlayWindowBand";
 import { MidiPlayheadDriver } from "./MidiPlayheadDriver";
 import { MIDI_INSPECTOR_WIDTH_CSS } from "./midiInspector";
-import type { MidiLanesModel, MidiRollModel } from "./midiModelFacades";
+import type { MidiLanesModel, MidiRollModel, MidiToolbarModel } from "./midiModelFacades";
 
 export function MidiEditorArea({
     roll,
     lanes,
+    toolbar,
 }: {
     /** 卷帘窗口（画布、命中、读数、检查器）。 */
     roll: MidiRollModel;
     /** 控制器行窗口（行栈高度与标签）。 */
     lanes: MidiLanesModel;
+    /**
+     * 工具条窗口：只被检查器的「片段」页借去一样东西 —— **内容长度字段**。
+     *
+     * 【为什么这个数不留在工具条上】它是"这条 take 多长"的片段属性，属于片段，
+     * 不属于传输。工具条是"现在怎么编辑"，检查器是"我在编辑什么"。
+     */
+    toolbar: MidiToolbarModel;
 }) {
     const {
         colors,
@@ -521,7 +529,7 @@ export function MidiEditorArea({
                          * 音符检查器：**卷帘盒子内**的右轨（`absolute inset-y-0 right-0`）。
                          * 它绑定的是这个盒子而不是视口 —— 面板只有 220px 高时也永不溢出。
                          */}
-                        <MidiNoteInspectorRail roll={roll} />
+                        <MidiNoteInspectorRail roll={roll} toolbar={toolbar} />
 
                         {/*
                          * 载入中：画布中央的一行小字。

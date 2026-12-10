@@ -260,7 +260,7 @@ test("MIDI take role and preview stay usable without any host MIDI capability", 
         midiPreviewEnabled: true,
     } as ClipInfo;
     await mountMenu({ clip, selectedClips: [clip] });
-    expect(entryByLabel(enUS.ctx_midi_preview_off)?.disabled).toBe(false);
+    expect(entryByLabel(enUS.ctx_midi_monitor_off)?.disabled).toBe(false);
     expect(entryByLabel(enUS.ctx_midi_as_pitch_ref)?.disabled).toBe(false);
 });
 

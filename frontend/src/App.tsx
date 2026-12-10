@@ -57,7 +57,6 @@ const MidiEditorPanel = lazy(() =>
 import { useAppDispatch, useAppSelector } from "./app/hooks";
 import { runSaveAsFormatAction } from "./features/session/saveProjectCommands";
 import { useSaveProjectAsNotice } from "./features/session/useSaveProjectAsNotice";
-import { openMidiEditor } from "./features/midiEditor/openMidiEditor";
 import { useSaveVersionConflictActions } from "./features/session/useSaveVersionConflictActions";
 import { webApi } from "./services/webviewApi";
 import { MidiTempoMapImportDialog } from "./components/layout/midiEditor/MidiTempoMapImportDialog";
@@ -323,7 +322,6 @@ const statusKey: Record<string, string> = {
     "Load model failed": "status_load_model_failed",
     "Audio processed": "status_audio_processed",
     "Process audio failed": "status_process_audio_failed",
-    "MIDI clip created": "status_midi_clip_created",
     "MIDI import failed": "status_midi_import_failed",
     "Pitch shift applied": "status_pitch_shift_applied",
     "Pitch shift failed": "status_pitch_shift_failed",
@@ -625,16 +623,17 @@ function AppInner() {
     /**
      * 没有对话框的 MIDI 导入（菜单 / 文件关联 / 默认拖放共用）。
      *
-     * 默认值集中在 `MIDI_DIRECT_IMPORT`；导入后自动打开 MIDI 编辑器并报一条
-     * 4 秒事实提示。一次导入 = 一个撤销步，所以"做错了"有全局撤销。
+     * 默认值集中在 `MIDI_DIRECT_IMPORT`。一次导入 = 一个撤销步，所以"做错了"
+     * 有全局撤销。
+     *
+     * 【为什么导入后**不**打开 MIDI 编辑器】用户拖一个 .mid 进来，想要的是时间轴上
+     * 多出一条片段；不是丢掉当前布局、把焦点切到一个他还没选中的编辑器上。
+     * REAPER 导入 MIDI 也不会打开 MIDI 编辑器。真正的反馈是片段出现在时间轴上，
+     * 而"想编辑它"有它自己的入口（双击片段）。
      */
     const importMidiDirectly = useCallback(
         async (midiPath: string, trackId: string | null, startSec: number) => {
-            const result = await dispatch(
-                importMidiDirectRemote({ midiPath, trackId, startSec }),
-            ).unwrap();
-            if (!result.ok) return;
-            if (result.clipId) openMidiEditor(dispatch, store.getState, result.clipId);
+            await dispatch(importMidiDirectRemote({ midiPath, trackId, startSec })).unwrap();
         },
         [dispatch],
     );

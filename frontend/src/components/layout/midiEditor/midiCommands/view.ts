@@ -236,9 +236,10 @@ export const viewCommands = {
         submenu: "view",
         checked: (state) => state.loopEnabled,
         /*
-         * 片段不比内容长时循环没有第二次 —— 一个"点了什么都不发生"的开关比没有更糟。
+         * 【为什么没有 `disabled`】循环是片段容器的**状态**：开不开是用户的事。
+         * 旧实现拿"片段比内容长"当判据，于是"内容正好填满片段"时这个开关点不动 ——
+         * 而"先画满内容、再打开循环"是完全正常的顺序。用户自己会判断有没有第二次。
          */
-        disabled: (state) => !state.loopAvailable,
         run: (ctx) => {
             const clip = ctx.clip;
             if (!clip) return;

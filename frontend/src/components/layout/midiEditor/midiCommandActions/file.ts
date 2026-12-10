@@ -17,22 +17,14 @@ export async function copySelectionAsSmf(ctx: MidiCommandContext) {
         return;
     }
     const result = await paramsApi.copyMidiNotes(clipId, takeId || null, indices);
-    if (!result?.ok) {
-        showNotice(t("midi_smf_empty"));
-        return;
-    }
-    showNotice(t("midi_copy_smf"));
+    if (!result?.ok) showNotice(t("midi_smf_empty"));
 }
 
 export async function copyMidiToClipboard(ctx: MidiCommandContext) {
-    const { clip, reportFailure, showNotice, t, takeId } = ctx;
+    const { clip, reportFailure, takeId } = ctx;
     if (!clip) return;
     const result = await paramsApi.copyMidiTake(clip.id, takeId || null);
-    if (result && result.ok === false) {
-        reportFailure(result.error ?? "midi_copy_failed");
-        return;
-    }
-    showNotice(t("midi_copied"));
+    if (result && result.ok === false) reportFailure(result.error ?? "midi_copy_failed");
 }
 
 export async function exportMidi(ctx: MidiCommandContext) {

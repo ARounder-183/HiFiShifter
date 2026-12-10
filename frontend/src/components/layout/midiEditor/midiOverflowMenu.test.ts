@@ -28,15 +28,10 @@ function args(over: Partial<MidiOverflowMenuArgs> = {}): MidiOverflowMenuArgs {
         noteLength: "1/16",
         snapEnabled: true,
         loopEnabled: false,
-        loopAvailable: true,
         previewEnabled: true,
         laneLabel: "Lane",
         laneVisible: true,
-        contentEndSec: 8,
-        selectionEndSec: 6,
-        takeLengthWritable: true,
         laneStackItems: [{ key: "lane-0", label: "lane" }],
-        pitchSourceItems: [{ key: "pitchSourceEnabled", label: "src" }],
         channelItems: [{ key: "channel-0", label: "ch" }],
         actions: {
             locate: vi.fn(),
@@ -95,19 +90,14 @@ describe("工具条「⋯」", () => {
         expect(grid.items!.every((entry) => entry.disabled === true)).toBe(true);
     });
 
-    it("内容长度子菜单只有三条落点（「编辑…」已退役）", () => {
+    it("内容长度与音高来源不在溢出里（它们搬进了检查器）", () => {
         /*
-         * 同一个数已经有"直接操作（标尺手柄）+ 数值输入（工具条字段）"。第四项
-         * 「编辑…」打开的是一个只读写同一个值的模态框 —— 它被删掉之后，这个子菜单
-         * 在工具条与标尺右键两处**完全相同**。
+         * 溢出只收"在工具条上有一个控件、但在这一档让位了"的东西。内容长度是
+         * 检查器「片段」页的字段（外加标尺手柄这个直接操作），音高来源是「来源」
+         * 页的表单 —— 两者都不再是工具条控件，因此也不该有菜单形态。
          */
-        const items = buildMidiOverflowMenu(args({ takeLengthWritable: false })).find(
-            (entry) => entry.key === "take-length",
-        )!;
-        expect(items.items!.map((entry) => entry.key)).toEqual([
-            "take-length-to-content",
-            "take-length-from-selection",
-            "take-length-to-playhead",
-        ]);
+        const keys = buildMidiOverflowMenu(args()).map((entry) => entry.key);
+        expect(keys).not.toContain("take-length");
+        expect(keys).not.toContain("pitch-source");
     });
 });

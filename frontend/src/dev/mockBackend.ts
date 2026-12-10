@@ -545,7 +545,7 @@ function buildMockTimeline(): Record<string, unknown> {
         };
         const preview = mockMidiPreviewFor(clipId);
         clip.midi_preview_enabled = preview.enabled;
-        clip.midi_preview_gain_db = preview.gainDb;
+        clip.midi_monitor_gain_db = preview.gainDb;
         clip.midi_note_data = meta.pitchSource.enabled
             ? mockMidiFlatten(notes, meta.pitchSource.options)
             : notes.map((note) => ({ ...note }));

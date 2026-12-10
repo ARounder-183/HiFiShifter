@@ -25,7 +25,7 @@ import { MidiNoteInspectorRail } from "./MidiNoteInspectorRail";
 import { buildOpsForNextNotes } from "./midiEditorState";
 import { handlesOfIndices } from "./midiNoteIdentity";
 import { clearMidiLayers, popTopMidiLayer } from "./midiLayerStack";
-import type { MidiRollModel } from "./midiModelFacades";
+import type { MidiRollModel, MidiToolbarModel } from "./midiModelFacades";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -55,6 +55,13 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiRollMo
         setInspectorOpen: vi.fn(),
         inspectorTab: "note",
         setInspectorTab: vi.fn(),
+        /* 「片段」页的内容长度字段要问"现在能不能写"。 */
+        itemTarget: { writable: true },
+        /* 「来源」页要读当前规则、派生行数，以及一个写入口。 */
+        snapshotPitchSource: undefined,
+        setPitchSourceOptions: vi.fn(),
+        pitchSourceNotes: [],
+        runMenuCommand: vi.fn(),
         /* 「片段」页要的只读事实（草稿态没有快照 ⇒ 一句说明）。 */
         snapshot: null,
         clip: null,
@@ -121,6 +128,15 @@ function makeStore() {
     });
 }
 
+/** 工具条窗口：检查器只借它的内容长度字段（唯一写路径 `commitTakeLength`）。 */
+function makeToolbar(): MidiToolbarModel {
+    return {
+        t: (key: string) => key,
+        takeLengthSec: 2,
+        commitTakeLength: vi.fn(),
+    } as unknown as MidiToolbarModel;
+}
+
 async function mountPanel(model: MidiRollModel) {
     const store = makeStore();
     await act(async () => {
@@ -128,7 +144,7 @@ async function mountPanel(model: MidiRollModel) {
             <Provider store={store}>
                 <AppThemeProvider>
                     <I18nProvider>
-                        <MidiNoteInspectorRail roll={model} />
+                        <MidiNoteInspectorRail roll={model} toolbar={makeToolbar()} />
                     </I18nProvider>
                 </AppThemeProvider>
             </Provider>,
@@ -322,6 +338,8 @@ describe("检查器的两个页签", () => {
         expect(tabs.map((tab) => tab.getAttribute("data-hs-midi-inspector-tab"))).toEqual([
             "note",
             "clip",
+            "source",
+            "list",
         ]);
         /*
          * 页签是**共享分段控件**（role=radio + aria-checked），不是手写 tab。
@@ -329,9 +347,11 @@ describe("检查器的两个页签", () => {
          * [data-active]:focus 焦点环，与"当前页签"叠成两个框）。
          */
         const radios = Array.from(document.querySelectorAll<HTMLElement>('[role="radio"]'));
-        expect(radios).toHaveLength(2);
+        expect(radios).toHaveLength(4);
         expect(radios[0]!.getAttribute("aria-checked")).toBe("true");
-        expect(radios[1]!.getAttribute("aria-checked")).toBe("false");
+        for (const radio of radios.slice(1)) {
+            expect(radio.getAttribute("aria-checked")).toBe("false");
+        }
         expect(document.querySelector("[data-hs-midi-inspector-tab][data-active]")).toBeNull();
         await act(async () => tabs[1]!.click());
         expect(model.setInspectorTab as unknown as ReturnType<typeof vi.fn>).toHaveBeenCalledWith(
@@ -339,19 +359,21 @@ describe("检查器的两个页签", () => {
         );
     });
 
-    test("「片段」页：只读事实 + 事件列表，且没有输入框", async () => {
+    test("「片段」页：长度字段 + 只读事实，没有事件列表", async () => {
         const model = makeModel({ inspectorTab: "clip" });
         await mountPanel(model);
         const element = panel()!;
         expect(element.querySelector("[data-hs-midi-clip-info]")).not.toBeNull();
-        expect(element.querySelector("[data-hs-midi-event-list]")).not.toBeNull();
-        expect(element.querySelector("input")).toBeNull();
+        // 内容长度的**数值入口**（另一个是标尺手柄这个直接操作）。
+        expect(element.querySelector("[data-hs-midi-inspector-length] input")).not.toBeNull();
+        // 事件列表搬到「列表」页：两页回答两个不同的问题。
+        expect(element.querySelector("[data-hs-midi-event-list]")).toBeNull();
         // 没有快照 ⇒ 一句说明，而不是一排 — 号。
         expect(element.textContent ?? "").toContain("midi_info_empty");
     });
 
-    test("点事件列表的一行：选中它 + 把视口滚过去", async () => {
-        const model = makeModel({ inspectorTab: "clip", notes: [NOTE], selectedNotes: [NOTE] });
+    test("「列表」页：事件列表 + 点一行选中并滚过去", async () => {
+        const model = makeModel({ inspectorTab: "list", notes: [NOTE], selectedNotes: [NOTE] });
         await mountPanel(model);
         const row = document.querySelector<HTMLElement>("[data-hs-midi-event-row]");
         expect(row).not.toBeNull();

@@ -380,11 +380,11 @@ A MIDI clip has no audio file. An empty `source file` is normal — do not go lo
 
 **Opening never touches your layout**: opening the editor only switches the tab group to it (next to the parameter editor) — it does **not** maximise, and it changes no split ratio, so the timeline stays exactly where it is. Want more room? Drag the splitter, or use the maximise button in the title bar.
 
-**Title**: the window title is always the **panel name** (`MIDI Editor`); *what* is inside is answered by the `Source` picker on the left of the toolbar, which shows `track / clip` plus a second picker when the clip has several takes. The title never derives from content: renaming, multiple takes and duplicate names cannot turn it into a half-automatic `MIDI Editor · Fn` (a name you can neither edit nor trust after the clip is renamed).
+**Title**: the window title is always the **panel name** (`MIDI Editor`); *what* is inside is answered by the `Target` breadcrumb at the left of the toolbar, which reads `track › clip › take` and folds every target action (switch clip, switch take, make a take active, follow selection) into one menu. The title never derives from content: renaming, multiple takes and duplicate names cannot turn it into a half-automatic `MIDI Editor · Fn` (a name you can neither edit nor trust after the clip is renamed).
 
 **One instance per clip**: re-opening the same clip (same take) focuses the existing instance. Different clips get their own instance, and each keeps its own scroll position, zoom and selection — switch away and back and the viewport and selection are restored.
 
-**An empty window is an empty window**: with no MIDI clip bound, the panel still renders the full shell (toolbar + ruler + piano keys + empty grid) and writes **no centred prose**, and there is no status strip inside the panel — every conclusion (`No MIDI clip selected` / `The selected clip is not a MIDI clip` / read-only / load failure) lives in the **application's bottom status bar**. Next to the source picker is the "New MIDI clip" button (disabled when the host does not support MIDI items, with the reason in its tooltip).
+**An empty window is an empty window**: with no MIDI clip bound, the panel still renders the full shell (toolbar + ruler + piano keys + empty grid) and writes **no centred prose**, and there is no status strip inside the panel — every conclusion (`No MIDI clip selected` / `The selected clip is not a MIDI clip` / read-only / load failure) lives in the **application's bottom status bar**. Next to the target breadcrumb is the "New MIDI clip" button (disabled when the host does not support MIDI items, with the reason in its tooltip).
 
 **Layout**: a **single 32px toolbar** that shares its shell with the parameter editor, and a ruler / grid / key column / scrollbars that are pixel-for-pixel identical to it.
 
@@ -392,19 +392,17 @@ From left to right:
 
 | Control             | Contents                                                                          |
 | ------------------- | --------------------------------------------------------------------------------- |
-| `Go to clip start`  | locate button (disabled for drafts)                                               |
-| `Source`            | clip and take pickers; the icon form takes over on narrow panels, name in tooltip  |
-| `Grid`              | grid-value dropdown (the division the grid is drawn at)                            |
-| `Default length`    | default duration for new notes                                                     |
-| `Content length`    | how long this take is (typed here, or dragged on the ruler)                        |
-| `MIDI snap`         | magnet button: left click toggles snap, right click picks the division             |
-| `Loop`              | loop switch of the clip itself (disabled when the clip is not longer than its content) |
-| `Controller lane`   | icon button: left click toggles, right click picks / adds / removes lanes          |
-| `Pitch Source`      | role button: left click enables, right click picks flattening and channels         |
-| `Monitoring`          | monitoring toggle (right click = the Sound section of the settings dialog)         |
-| `Monitor channels` | entry to the 16 × 3 channel matrix (right click opens it; left = all to last set)  |
-| `MIDI settings`     | settings dialog (right click = open settings / restore defaults)                   |
-| `More MIDI actions` | `⋯`: menu forms of the controls that yielded on narrow panels                      |
+| `Target` | Breadcrumb `track › clip › take`: click to switch clip or take, right-click for follow-selection; a lock appears while a non-active take is bound |
+| `Go to clip start` | Locate button (disabled while drafting) |
+| `Grid` | Grid value dropdown (shows the grid division, `1/1` … `1/16d`) |
+| `Default length` | Default duration of a new note |
+| `MIDI snap` | Magnet button: click to toggle snapping, right-click for the snap division |
+| `Loop` | The clip's own loop switch (always available: whether a second pass is useful is your call) |
+| `Controller lane` | Icon button: click to show or hide the lanes, right-click to pick lanes / add / remove |
+| `Monitor channels` | Entry to the 16 × 3 channel matrix (right-click opens it; click = all ↔ last set) |
+| `Monitoring` | Monitoring switch (right-click = the Sound section of the settings dialog) |
+| `MIDI settings` | Settings dialog (right-click = open settings / restore defaults) |
+| `More MIDI actions` | "⋯": menu form of the controls that yielded on a narrow panel |
 
 **There is no tool mode**: the toolbar has no Select / Draw / Erase buttons. As in REAPER, **mouse modifiers** decide what happens:
 
@@ -454,7 +452,7 @@ When no binding matches, the wheel is **not** intercepted — native scrolling k
 
 **Playhead**: the roll and the ruler draw the same line — same frame, same pixel mapping, same colour (`--qt-playhead`, theme-aware). Playback does not re-render the whole panel. Auto-scroll is still the global `Auto-scroll` (`F`); there is no second "follow playhead" here.
 
-**Content length**: how long this take is, and the cycle a looped clip wraps on. Two entry points — drag the line in the ruler (`left/right` steps, `Home` fits to content), or type into the numeric field in the toolbar. There is no dialog.
+**Content length**: how long this take is, and the cycle a looped clip wraps on. Two entry points — drag the line in the ruler (`left/right` steps, `Home` fits to content), or type into the numeric field on the inspector's Clip page. There is no dialog, and no third entry point in the toolbar.
 
 **Playback window band**: a 2px band along the bottom of the ruler marks which part of the take this clip plays, with the lap count at its right end (`×4.5`). In the roll, the background *outside* that window is washed slightly — notes keep full contrast: they are still yours, still editable, still exported; this clip simply does not play them.
 

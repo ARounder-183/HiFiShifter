@@ -8,9 +8,13 @@
  * 命令索引对话框。
  *
  * 【为什么这条判据值得写下来】它此前是一张 16 项的手写清单，混着两类完全不同的
- * 东西：让位的控件（网格、吸附、行栈、试听…）与**没有别处可去的命令**（复制 MIDI /
+ * 东西：让位的控件（网格、吸附、行栈、监听…）与**没有别处可去的命令**（复制 MIDI /
  * 导出 / 在宿主编辑器里打开 / 片段信息）。后一类是注册表缺家，却在这里被当成了家
  * —— 于是"这条命令到底在哪"只能靠通读工具条的 JSX 回答。
+ *
+ * 【内容长度与音高来源为什么不在表里】它们是**检查器**的字段（片段页 / 来源页），
+ * 不再是工具条控件 —— 一个数一个字段，一个直接操作（标尺手柄）。让位菜单只收
+ * "在工具条上有一个控件、但在这一档让位了"的东西。
  *
  * # 为什么它必须是一个纯函数
  *
@@ -20,8 +24,8 @@
  *
  * # 为什么子菜单的内容是注入的
  *
- * 网格 / 默认长度 / 内容长度 / 行栈 / 音高来源 / 通道六个盒子各有自己的构建器
- * （`buildTakeLengthMenu` / `buildMidiLaneStackMenu` / `midiSubmenuEntries`…）。
+ * 网格 / 默认长度 / 行栈 / 通道四个盒子各有自己的构建器
+ * （`buildMidiLaneStackMenu` / `midiSubmenuEntries`…）。
  * 在这里再拼一遍就等于给每个盒子写第二份成员清单 —— 而"两份清单"正是本项目反复
  * 踩过的那个坑。这里只回答"先摆哪个盒子"。
  */
@@ -29,7 +33,6 @@ import type { GridSize } from "../../../features/session/sessionTypes";
 import { MIDI_GRID_SIZE_CHOICES } from "../../../features/midiEditor/settings";
 import type { MessageKey } from "../../../i18n/messages";
 import type { AppMenuItemSpec } from "../../../ui/Menu";
-import { buildTakeLengthMenu } from "./takeLengthMenu";
 import type { MidiRunCommand } from "./midiCommandSpecs";
 
 /**
@@ -43,15 +46,13 @@ export const MIDI_OVERFLOW_CONTROL_KEYS = [
     "locate",
     "grid",
     "noteLength",
-    "take-length",
     "snap",
     // 循环开关（I307）：与吸附同档让位 —— 它也是"偶尔调一次"的开关。
     "loop",
     "lane",
     "lane-stack",
-    "pitch-source",
-    "preview",
-    "preview-settings",
+    "monitor",
+    "monitor-settings",
     "channels",
     "settings",
 ] as const;
@@ -64,7 +65,7 @@ export interface MidiOverflowActions {
     readonly setGrid: (value: GridSize) => void;
     readonly setNoteLength: (value: GridSize) => void;
     /**
-     * 命令分发：内容长度的三条落点由 `buildTakeLengthMenu` 直接写成命令
+     * 命令分发：网格 / 默认长度 / 行栈由这里写成命令
      * （见 `takeLengthMenu` 头注）。
      */
     readonly runCommand: MidiRunCommand;
@@ -83,20 +84,11 @@ export interface MidiOverflowMenuArgs {
     readonly noteLength: GridSize;
     readonly snapEnabled: boolean;
     readonly loopEnabled: boolean;
-    /** 循环有没有意义（片段比内容长）。 */
-    readonly loopAvailable: boolean;
     readonly previewEnabled: boolean;
     /** 行按钮的读数（"控制器行 · CC 11"之类）。 */
     readonly laneLabel: string;
     readonly laneVisible: boolean;
-    /** 内容末端（秒）：决定「收口到内容」能不能点。 */
-    readonly contentEndSec: number;
-    /** 选中音符的末端；`null` = 没有选中。 */
-    readonly selectionEndSec: number | null;
-    /** 内容长度可写（只读 take 时「编辑…」禁用）。 */
-    readonly takeLengthWritable: boolean;
     readonly laneStackItems: readonly AppMenuItemSpec[];
-    readonly pitchSourceItems: readonly AppMenuItemSpec[];
     readonly channelItems: readonly AppMenuItemSpec[];
     readonly actions: MidiOverflowActions;
 }
@@ -134,24 +126,6 @@ export function buildMidiOverflowMenu(args: MidiOverflowMenuArgs): AppMenuItemSp
                 onSelect: () => actions.setNoteLength(value),
             })),
         },
-        /*
-         * 内容长度：字段在档位 6 让位，这里必须仍然可达（I83）。
-         *
-         * 【为什么是子菜单而不是四条平铺】前三条是"把长度对齐到某个东西"，最后一条
-         * 是"我要自己填一个数"—— 它们是同一个量的四种操作，平铺会把「⋯」拉长到
-         * 需要滚动。
-         */
-        {
-            key: "take-length",
-            label: t("midi_take_length"),
-            items: buildTakeLengthMenu({
-                t,
-                contentEndSec: args.contentEndSec,
-                selectionEndSec: args.selectionEndSec,
-                // 播放头不传：工具条只拿得到 render 时刻的镜像（见 takeLengthMenu 头注）。
-                runCommand: actions.runCommand,
-            }),
-        },
         {
             key: "snap",
             label: t("midi_snap"),
@@ -162,8 +136,6 @@ export function buildMidiOverflowMenu(args: MidiOverflowMenuArgs): AppMenuItemSp
             key: "loop",
             label: t("midi_loop"),
             checked: args.loopEnabled,
-            disabled: !args.loopAvailable,
-            hint: args.loopAvailable ? undefined : t("midi_loop_unavailable"),
             onSelect: actions.toggleLoop,
         },
         {
@@ -174,26 +146,16 @@ export function buildMidiOverflowMenu(args: MidiOverflowMenuArgs): AppMenuItemSp
             onSelect: actions.toggleLane,
         },
         { key: "lane-stack", label: t("midi_lane_menu"), items: [...args.laneStackItems] },
-        /*
-         * 音高来源盒子：与按钮右键**同一份条目**（`midiSubmenuEntries`）。
-         * 让位之后仍然可达，而且不会出现"菜单里的规则与按钮报告的不一样"。
-         */
         {
-            key: "pitch-source",
-            label: t("midi_pitch_source"),
-            separatorBefore: true,
-            items: [...args.pitchSourceItems],
-        },
-        {
-            key: "preview",
-            label: t("midi_preview_toggle"),
+            key: "monitor",
+            label: t("midi_monitor_toggle"),
             checked: args.previewEnabled,
             separatorBefore: true,
             onSelect: actions.togglePreview,
         },
         {
-            key: "preview-settings",
-            label: t("midi_preview_settings"),
+            key: "monitor-settings",
+            label: t("midi_monitor_settings"),
             onSelect: actions.openPreviewSettings,
         },
         {

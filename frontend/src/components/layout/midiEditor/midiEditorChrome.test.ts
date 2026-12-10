@@ -732,8 +732,8 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         // 铁律：内容与档位无关。允许出现的只有 `tier={tier}` 与 `data-toolbar-tier`；
         // 出现 `tier < N` / `tier > N` 就说明有地方按档位决定"渲染什么"。
         expect(toolbar).not.toMatch(/tier\s*[<>]=?\s*\d/);
-        // 源的两种形态都常挂载（不是"窄了才渲染另一个组件"）。
-        expect(toolbar).toContain('variant="select"');
+        // 目标的两种形态都常挂载（不是"窄了才渲染另一个组件"）。
+        expect(toolbar).toContain('variant="breadcrumb"');
         expect(toolbar).toContain('variant="icon"');
         // 旧的两级实现必须彻底消失（含它的测试与专用溢出组件）。
         expect(() => midiSource("midiToolbarTier.ts")).toThrow();
@@ -742,7 +742,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
         const slots = midiSource("midiToolbarSlots.ts");
         expect(slots).toContain("MIDI_TOOLBAR_TIERS");
         expect(slots).toMatch(/overflowShowAt:\s*3/);
-        expect(slots).toMatch(/sourceName:\s*3/);
+        expect(slots).toMatch(/targetName:\s*3/);
     });
 
     it("★ 文案不拼接、不用英文兜底字面量", () => {
@@ -2111,45 +2111,39 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源", () => {
      * 那样一来注册表改一次（比如新增"烘焙"），工具条就悄悄落后一格，而没有任何东西
      * 会报错。门禁钉的是形状：左键走注册表命令，右键渲染 `midiSubmenuEntries`。
      */
-    it("G-PITCH-SOURCE-BUTTON：按钮不列第二份清单", () => {
-        const button = stripSourceComments(midiSource("MidiPitchSourceButton.tsx"));
-        // 它只负责画：条目由调用方给，命令名一个都不许出现。
-        expect(button).toContain("items");
+    it("G-PITCH-SOURCE-ONE-HOME：来源规则只有一个家（检查器「来源」页）", () => {
+        /*
+         * 音高来源曾经有三个入口：工具条按钮、按钮右键的规则菜单、空白右键的
+         * 来源盒子。三处各自列一遍规则 → 注册表改一次就落后两格。
+         *
+         * 现在它只有一个**编辑**表面：检查器「来源」页（`MidiPitchSourceForm`），
+         * 对话框是同一个表单的草稿外壳。工具条上不再有按钮 —— 换目标之外的一切
+         * 都是"我在编辑什么"，属于检查器。
+         */
+        const toolbar = stripSourceComments(midiSource("MidiEditorToolbar.tsx"));
+        expect(toolbar).not.toContain("<MidiPitchSourceButton");
+        expect(toolbar).not.toContain("pitchSourceMenuEntries");
+
+        const form = stripSourceComments(midiSource("MidiPitchSourceForm.tsx"));
         for (const command of [
             "pitchSourceHighest",
             "pitchSourceLowest",
             "pitchSourceFromChannels",
             "pitchSourceEnabled",
         ]) {
-            expect(button, "按钮里出现了命令名 " + command).not.toContain(command);
+            expect(form, "表单里出现了命令名 " + command).not.toContain(command);
         }
-
-        const toolbar = stripSourceComments(midiSource("MidiEditorToolbar.tsx"));
-        expect(toolbar).toContain("<MidiPitchSourceButton");
-        // 左键 = 注册表命令（与磁铁按钮之于 toggleMidiSnap 同一条规矩）。
-        expect(toolbar).toContain('runCommand("pitchSourceEnabled")');
-        // 右键 = 同一个盒子。
-        expect(toolbar).toContain("toolbar.pitchSourceMenuEntries");
-
-        const menu = stripSourceComments(midiSource("useMidiEditorMenu.ts"));
-        expect(menu).toContain('midiSubmenuEntries("pitchSource", "toolbarOverflow"');
-
+        // 两个表面共用同一个表单：对话框与检查器各调一次。
+        expect(stripSourceComments(midiSource("MidiPitchSourceDialog.tsx"))).toContain(
+            "<MidiPitchSourceForm",
+        );
+        expect(stripSourceComments(midiSource("MidiNoteInspectorRail.tsx"))).toContain(
+            "<MidiPitchSourceForm",
+        );
         // 音符长度（M-01）与网格同档：同一类控件不再分居两处。
         expect(toolbar).toContain('control="midiNoteLength"');
-        const gridSlot = toolbar.indexOf('control="midiGrid"');
-        const lengthSlot = toolbar.indexOf('control="midiNoteLength"');
-        expect(gridSlot).toBeGreaterThan(-1);
-        expect(lengthSlot).toBeGreaterThan(gridSlot);
     });
-});
 
-/*
- * ★ 第五轮：**吸附只作用于编辑，导航永远连续**（I30）。
- *
- * 这一组门禁的共同形状是"类型里没有，所以写不出来"。它们不检查行为，检查的是
- * **判据的形状**：一旦有人把网格塞回导航函数的签名，这里当场变红。
- */
-describe("I30 吸附的作用域", () => {
     it("G-SEEK-NEVER-SNAPS：导航函数不读网格，也不读吸附开关", () => {
         for (const name of ["midiSeekTarget.ts", "midiRulerSeek.ts"]) {
             const code = stripSourceComments(midiSource(name));
@@ -2993,7 +2987,7 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         }
         // 吸附 / 音高来源是自带菜单的图标按钮组件（同样只有 tooltip）。
         expect(toolbar).toContain("<MidiSnapMenu");
-        expect(toolbar).toContain("<MidiPitchSourceButton");
+        expect(toolbar).not.toContain("<MidiPitchSourceButton");
     });
 
     it("G-LANE-NO-MIN-ROLL：行高预算不再保留卷帘最小高", () => {
@@ -3109,36 +3103,26 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         expect(takeLengthField).not.toContain("readoutDuration(");
     });
 
-    it("G-TAKE-LENGTH-REACHABLE：窄面板下内容长度仍可达", () => {
+    it("G-TAKE-LENGTH-REACHABLE：任何宽度下内容长度都可达", () => {
         /*
-         * 字段本身在让位档位 6 就消失（与"默认长度"同档）。如果「⋯」里没有它，
-         * 窄面板下这个数就**完全不可达** —— 用户能看到标尺上的线，却改不动。
+         * 它曾经是工具条上的一个字段：窄面板下随档位让位，靠「⋯」里的三条落点
+         * 兜底。现在它是检查器「片段」页的字段 —— 检查器是覆盖层，与宽度无关，
+         * 因此"窄了就改不动"这个缺陷从形状上消失了。
          */
         const toolbar = stripSourceComments(midiSource("MidiEditorToolbar.tsx"));
-        /*
-         * 「⋯」的条目现在住在 `midiOverflowMenu`（它是纯函数，见 I128）——
-         * 判据本身不变：窄面板下必须仍然有一个"内容长度"盒子。
-         */
-        expect(toolbar).toContain("buildMidiOverflowMenu(");
+        expect(toolbar).not.toContain("midiTakeLength");
         const overflow = stripSourceComments(midiSource("midiOverflowMenu.ts"));
-        expect(overflow).toContain('key: "take-length"');
-        // 条目本身在**共享的那一份**里（见 G-TAKE-LENGTH-MENU-ONE）。
-        expect(overflow).toContain("buildTakeLengthMenu(");
-        /*
-         * 【为什么"可达"这件事不再需要对话框】同一个数现在有两个直接操作：标尺手柄
-         * 与工具条字段；而窄面板下「⋯」里的三条**落点**命令仍然一次到位。曾经还有
-         * 第四项「编辑…」，它打开一个只读写同一个值的模态框 —— 已删除。
-         */
-        expect(toolbar).not.toContain("openTakeLengthDialog");
-        expect(toolbar).not.toContain("takeLengthEditorOpen");
+        // 「⋯」只收"在工具条上有一个控件、但让位了"的东西 —— 内容长度不再是其一。
+        expect(overflow).not.toContain('key: "take-length"');
+        const rail = stripSourceComments(midiSource("MidiNoteInspectorRail.tsx"));
+        expect(rail).toContain("<MidiTakeLengthField");
+        // 唯一写路径仍然是 `commitTakeLength`。
         const field = stripSourceComments(midiSource("MidiTakeLengthField.tsx"));
         expect(field).toContain("commitTakeLength");
         expect(field).toContain("disabled={!writable}");
-        const menu = stripSourceComments(midiSource("takeLengthMenu.ts"));
-        expect(menu).toContain('"midi_take_length_to_content"');
-        expect(menu).toContain('"midi_take_length_from_selection"');
-        expect(menu).toContain('"midi_take_length_to_playhead"');
         // 第四项「编辑…」已退役：菜单在两个表面上完全相同，词条也一并删除。
+        const menu = stripSourceComments(midiSource("takeLengthMenu.ts"));
+        expect(menu).toContain('"midi_take_length_to_playhead"');
         expect(menu).not.toContain("onEdit");
     });
 
@@ -3161,7 +3145,12 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         expect(stripSourceComments(midiSource("MidiTakeLengthHandle.tsx"))).toContain(
             "buildTakeLengthMenu(",
         );
-        expect(stripSourceComments(midiSource("midiOverflowMenu.ts"))).toContain(
+        /*
+         * 【为什么只剩一个消费者】工具条「⋯」里的那一份随控件一起搬走了（内容长度
+         * 现在是检查器的字段）。剩下的唯一消费者是标尺手柄的右键 —— 那是这个数的
+         * **直接操作**。
+         */
+        expect(stripSourceComments(midiSource("midiOverflowMenu.ts"))).not.toContain(
             "buildTakeLengthMenu(",
         );
     });
@@ -4162,7 +4151,7 @@ describe("★ 门禁：位置真实性 / 播放窗口 / 表面收敛（I300–I3
          */
         expect(settings.match(/<MidiChannelMatrix/g)?.length ?? 0).toBe(1);
         // 试听参数（增益 / 音色 / 复音）住在这里，不再是第二个对话框。
-        for (const key of ["midi_preview_gain", "midi_preview_timbre", "midi_preview_polyphony"]) {
+        for (const key of ["midi_monitor_gain", "midi_monitor_timbre", "midi_monitor_polyphony"]) {
             expect(settings).toContain(key);
         }
         // 联合里没有 preview 这一支。

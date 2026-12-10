@@ -87,7 +87,7 @@ export interface TimelineClipTake {
         release_velocity?: number;
     }>;
     midi_preview_enabled?: boolean;
-    midi_preview_gain_db?: number;
+    midi_monitor_gain_db?: number;
     midi_take_content_hash?: string;
     /** MIDI 内容的源文件路径（仅文件导入的 Take 有值；供「按轨道拆分」重读）。 */
     midi_source_path?: string;
@@ -210,7 +210,7 @@ export interface TimelineClip {
         release_velocity?: number;
     }>;
     midi_preview_enabled?: boolean;
-    midi_preview_gain_db?: number;
+    midi_monitor_gain_db?: number;
     midi_take_content_hash?: string;
     /** MIDI 内容的源文件路径（仅文件导入的 Take 有值；供「按轨道拆分」重读）。 */
     midi_source_path?: string;

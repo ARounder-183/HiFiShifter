@@ -73,7 +73,6 @@ async function applyPitchSource(
         const preview = snapshotRef.current?.data?.preview;
         if (preview && !preview.enabled) {
             await applyPreview(ctx, { ...preview, enabled: true });
-            ctx.showNotice(t("midi_pitch_source_monitor_on"));
         }
     }
 }

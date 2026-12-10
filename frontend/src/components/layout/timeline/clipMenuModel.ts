@@ -655,8 +655,8 @@ export function buildClipMenuModel(input: ClipMenuInput): ClipMenuEntry[] {
                 item(
                     "midi-preview",
                     clip.midiPreviewEnabled === false
-                        ? t("ctx_midi_preview_on")
-                        : t("ctx_midi_preview_off"),
+                        ? t("ctx_midi_monitor_on")
+                        : t("ctx_midi_monitor_off"),
                     { disabled: available.midiPreview === false },
                 ),
                 item("midi-as-pitch-ref", t("ctx_midi_as_pitch_ref")),

@@ -55,13 +55,11 @@ import { useDevicePixelRatio } from "../../../hooks/useDevicePixelRatio";
 import { wholeDevicePxLength } from "../../../utils/devicePixelLine";
 import { EDITOR_TOOLBAR_CLASS, EDITOR_TOOLBAR_GAP } from "../shared/editorToolbar";
 import { useMidiSnapVisual } from "./midiSnapVisual";
-import { MidiPitchSourceButton, type MidiPitchSourceMode } from "./MidiPitchSourceButton";
 import { ToolbarOverflowButton } from "../shared/ToolbarOverflowButton";
 import { ToolbarSlot } from "../shared/ToolbarSlot";
 import { useToolbarOverflowTier } from "../shared/useToolbarOverflowTier";
 import { TransportIconButton } from "../transport/TransportIconButton";
 import { MIDI_GRID_SIZE_CHOICES } from "../../../features/midiEditor/settings";
-import { contentEndSec as contentEnd } from "../../../features/midiEditor/takeLength";
 import { midiLaneLabel } from "../../../features/midiEditor/labels";
 import {
     MIDI_CHANNEL_ALL,
@@ -72,10 +70,9 @@ import { buildMidiLaneStackMenu } from "./midiLaneMenu";
 import { useMidiToolbarChannelItems } from "./useMidiToolbarChannelItems";
 import { midiChannelStateOf } from "../../../features/midiEditor/channelState";
 import { MidiSnapMenu } from "./MidiSnapMenu";
-import { MidiSourceMenu } from "./MidiSourceMenu";
+import { MidiTargetButton } from "./MidiTargetButton";
 import { clipLoopEnabled } from "../../../features/session/clipLoop";
 import { MidiLoopButton } from "./MidiLoopButton";
-import { MidiTakeLengthField } from "./MidiTakeLengthField";
 import { buildMidiOverflowMenu } from "./midiOverflowMenu";
 import { MidiSettingsMenu } from "./MidiSettingsMenu";
 import {
@@ -99,31 +96,6 @@ export function MidiEditorToolbar({
 }) {
     const { t, tVars } = shell;
     const dpr = useDevicePixelRatio();
-    /*
-     * 内容末端：内容长度编辑器的「收口到内容」目标。
-     *
-     * 【为什么读 shell.notes 而不是 roll】工具条只拿得到 shell / toolbar 两个门面；
-     * `shell.notes` 与卷帘读到的是同一份 confirmed 表（`displayNotes` 的最后一层），
-     * 因此这里算出的末端与画布上看到的最后一条音符完全一致。
-     */
-    /*
-     * 内容末端包含**控制器事件**：在 8 秒处画一个 CC，内容长度就该能收到 8 秒。
-     * 只看音符会让"收口到内容"把一个看得见的 CC 切在 Loop 之外。
-     */
-    const contentEndSec = React.useMemo(
-        () => contentEnd({ notes: shell.notes, expression: toolbar.expressionEvents }),
-        [shell.notes, toolbar.expressionEvents],
-    );
-
-    /** 选中音符的末端（"把内容长度设为选中末端"的落点与禁用判据）。 */
-    const selectionEndSec = React.useMemo(() => {
-        let end = 0;
-        for (const note of shell.selectedNotes) {
-            if (Number.isFinite(note.endSec) && note.endSec > end) end = note.endSec;
-        }
-        return end > 0 ? end : null;
-    }, [shell.selectedNotes]);
-
     const rowRef = React.useRef<HTMLDivElement | null>(null);
     const tier = useToolbarOverflowTier(rowRef, MIDI_TOOLBAR_MAX_TIER);
 
@@ -152,38 +124,24 @@ export function MidiEditorToolbar({
     });
 
     /*
-     * 音高来源按钮的三种状态：关 / 取最高音 / 取最低音。
-     *
-     * 【为什么读快照而不读命令状态】工具条读的是"这条 take 现在是什么"；命令状态
-     * 是菜单的输入（它还要回答勾选、禁用）。两者同源（`snapshot.pitchSource`），
-     * 因此按钮与菜单永远说同一句话。
-     */
-    const pitchSource = shell.snapshot?.pitchSource ?? null;
-    const pitchSourceMode: MidiPitchSourceMode =
-        pitchSource == null || !pitchSource.enabled
-            ? "off"
-            : pitchSource.options.flatten === "lowest"
-              ? "lowest"
-              : "highest";
-    /*
-     * 三个**稳定引用**提到 memo 外面：`exhaustive-deps` 无法穿透 `[...a.b]` 这种
+     * 两个**稳定引用**提到 memo 外面：`exhaustive-deps` 无法穿透 `[...a.b]` 这种
      * 展开表达式，只能退化成"依赖整个 toolbar"（于是选中一枚音符就重建整张「⋯」）。
      */
-    const pitchSourceItems = toolbar.pitchSourceMenuEntries;
     const noteLength = toolbar.midiSettings.noteLength;
     const patchMidiSettings = toolbar.patchMidiSettings;
 
     const preview = toolbar.preview;
     const previewEnabled = preview?.enabled !== false;
     const mask = preview?.channels ?? MIDI_CHANNEL_ALL;
-    /* 循环（I307）：片段自己的属性 + "有没有意义"的一个布尔。 */
-    const loopEnabled = clipLoopEnabled(shell.clip);
     /*
-     * 循环写的是**片段容器**的开关。绑定在非活跃 Take 上时它改不到那条 Take，
-     * 只会悄悄改到 active —— 因此按"不可用"处理，而不是给一个会撒谎的开关。
+     * 循环（I307）：**片段容器**自己的属性，恒可用。
+     *
+     * 【为什么没有"可用性"布尔】循环是状态，不是"有没有第二次"的推断。旧实现
+     * 拿 `clip.lengthSec > contentEndSec` 当判据，于是"片段不比内容长"时按钮
+     * 被禁用并附一句"循环不会有第二次" —— 用户画满内容、再打开循环这个完全
+     * 正常的顺序被一个伪条件挡在门外。用户自己会判断要不要循环。
      */
-    const loopEditable = shell.takeId == null || shell.takeId === shell.clip?.activeTakeId;
-    const loopAvailable = loopEditable && (shell.clip?.lengthSec ?? 0) > contentEndSec + 1e-6;
+    const loopEnabled = clipLoopEnabled(shell.clip);
 
     const theme = shell.isDark ? "dark" : "light";
     /*
@@ -248,15 +206,6 @@ export function MidiEditorToolbar({
     } = toolbar;
 
     /*
-     * 内容长度是一个**就地可编辑的字段**（`MidiTakeLengthField`），没有对话框、
-     * 也没有开关状态：窄面板下它自己会让位（档位 ≥ 6），「⋯」里保留三条**落点**
-     * 命令（贴合内容 / 选中末端 / 播放头）—— 那是这个数仅有的三个"一次到位"。
-     *
-     * 【为什么删掉「编辑…」】同一个数已经有"直接操作（标尺手柄）+ 数值输入"，
-     * 再开一个模态对话框只是把同一个值抄第三遍。
-     */
-
-    /*
      * 「⋯」的内容 = 被收走的六个控件各自的**菜单形态**（不是它们的第二份命令清单）。
      *
      * 【为什么它是一个纯函数】判据（I128）是"里面每一项都必须是某个让位的控件形态，
@@ -275,35 +224,29 @@ export function MidiEditorToolbar({
                 noteLength,
                 snapEnabled: toolbar.snapEnabled,
                 loopEnabled: clipLoopEnabled(shell.clip),
-                loopAvailable: loopEditable && (shell.clip?.lengthSec ?? 0) > contentEndSec + 1e-6,
                 previewEnabled,
                 laneLabel,
                 laneVisible: toolbar.laneVisible,
-                contentEndSec,
-                selectionEndSec,
-                takeLengthWritable: shell.itemTarget.writable,
                 laneStackItems: laneMenuItems,
-                pitchSourceItems,
                 channelItems,
                 actions: {
                     locate: () => locateClipStart(),
                     setGrid: (value) => runCommand("setGrid", value),
                     setNoteLength: (value) => patchMidiSettings({ noteLength: value }),
-                    // 内容长度的三条落点由 buildTakeLengthMenu 直接写成命令。
                     runCommand: runMenuCommand,
                     toggleSnap: () => runCommand("toggleMidiSnap"),
                     // 循环（I307）：与工具条那枚开关同一条命令。
                     toggleLoop: () => runMenuCommand("toggleLoop"),
                     toggleLane: () => setLaneVisible(!toolbar.laneVisible),
                     /*
-                     * 试听开关**只有这一份实现**（乐观写）。
+                     * 监听开关**只有这一份实现**（乐观写）。
                      *
                      * 注册表里那两条命令（`togglePreview` / `previewSettings`）是
                      * 第二份实现 —— 一次 IPC 往返、语义与这里不同，而且从来没有被
                      * 派发过。它们已经删除（见门禁 6）。
                      */
                     togglePreview: () => patchPreview((current) => ({ enabled: !current.enabled })),
-                    // 「试听设置」= 设置对话框的试听节（一个子系统一个表面）。
+                    // 「监听设置」= 设置对话框的声音节（一个子系统一个表面）。
                     openPreviewSettings: () => openDialog("settings", { section: "sound" }),
                     // 「MIDI 设置」= 注册表里的 openSettings（与设置按钮的右键同一条）。
                     openSettings: () => runMenuCommand("openSettings"),
@@ -325,18 +268,13 @@ export function MidiEditorToolbar({
             toolbar.laneVisible,
             noteLength,
             patchMidiSettings,
-            pitchSourceItems,
             toolbar.snapEnabled,
             openDialog,
             patchPreview,
             previewEnabled,
             runCommand,
             setLaneVisible,
-            shell.itemTarget.writable,
-            contentEndSec,
-            selectionEndSec,
             t,
-            toolbar.takeLengthSec,
         ],
     );
 
@@ -354,6 +292,18 @@ export function MidiEditorToolbar({
             }
         >
             <Flex align="center" gap={EDITOR_TOOLBAR_GAP} style={{ flex: "1 1 auto", minWidth: 0 }}>
+                {/*
+                 * 目标：轨道 › 片段 › Take，一个面包屑回答"我们在编辑什么"（见
+                 * `MidiTargetButton` 头注）。两种形态**都常挂载**、由槽位控制显隐
+                 * （见 shared/toolbarOverflow 铁律）。
+                 */}
+                <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.targetName} tier={tier}>
+                    <MidiTargetButton variant="breadcrumb" runCommand={runMenuCommand} />
+                </ToolbarSlot>
+                <ToolbarSlot showAt={MIDI_TOOLBAR_TIERS.targetName} tier={tier}>
+                    <MidiTargetButton variant="icon" runCommand={runMenuCommand} />
+                </ToolbarSlot>
+
                 {/*
                  * 【没有面板名控件】窗口身份由 dock 标签回答，这一枚是纯粹的重复。
                  *
@@ -381,17 +331,6 @@ export function MidiEditorToolbar({
                 </Flex>
 
                 <AppToolbarSeparator height={18} />
-
-                {/* 源：窗口只有一个，「里面是谁」由这里决定（见 MidiSourceMenu 头注）。
-                    两种形态**都常挂载**、由槽位控制显隐（见 shared/toolbarOverflow 铁律）。 */}
-                <Box style={{ flex: "0 1 auto", minWidth: 0 }}>
-                    <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.sourceName} tier={tier}>
-                        <MidiSourceMenu variant="select" runCommand={runMenuCommand} />
-                    </ToolbarSlot>
-                    <ToolbarSlot showAt={MIDI_TOOLBAR_TIERS.sourceName} tier={tier}>
-                        <MidiSourceMenu variant="icon" runCommand={runMenuCommand} />
-                    </ToolbarSlot>
-                </Box>
 
                 {!shell.isMidiTarget && onCreateClip ? (
                     <AppIconButton
@@ -483,21 +422,6 @@ export function MidiEditorToolbar({
                     </Flex>
                 </ToolbarSlot>
 
-                {/*
-                 * 内容长度（take 的内容总长 / 循环周期）：**独立一档**。
-                 *
-                 * 【为什么不与默认长度同档】它是"这条 take 多长"的片段属性，而默认
-                 * 长度是"新画的音符多长"的编辑偏好 —— 前者比后者重要得多。同档
-                 * 让位会让窄面板下先丢掉的是那个更重要的数。
-                 */}
-                <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.takeLength} tier={tier}>
-                    <MidiTakeLengthField
-                        toolbar={toolbar}
-                        /* 草稿也能写：它改的是本地草稿长度，物化时成为新片段的长度。 */
-                        writable={shell.itemTarget.writable}
-                    />
-                </ToolbarSlot>
-
                 <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.snap} tier={tier}>
                     {/*
                      * 纯开关：网格划分只有一个主入口（左边那个下拉），
@@ -513,7 +437,6 @@ export function MidiEditorToolbar({
                 <MidiLoopButton
                     tier={tier}
                     loopEnabled={loopEnabled}
-                    loopAvailable={loopAvailable}
                     onToggle={() => runMenuCommand("toggleLoop")}
                     t={t}
                 />
@@ -541,24 +464,13 @@ export function MidiEditorToolbar({
                     </Box>
                 </ToolbarSlot>
 
-                {/* 音高来源：左键开关、右键规则菜单（D-09）。 */}
-                <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.pitchSource} tier={tier}>
-                    <MidiPitchSourceButton
-                        mode={pitchSourceMode}
-                        items={toolbar.pitchSourceMenuEntries}
-                        onToggle={() => runCommand("pitchSourceEnabled")}
-                        t={t}
-                        tVars={tVars}
-                    />
-                </ToolbarSlot>
-
                 {/* 试听：左键开关、右键设置。 */}
-                <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.preview} tier={tier}>
+                <ToolbarSlot hideAt={MIDI_TOOLBAR_TIERS.monitor} tier={tier}>
                     <Box data-hs-context-menu style={{ flex: "0 0 auto" }}>
                         <AppIconButton
                             className="shrink-0"
                             icon={previewEnabled ? <SpeakerLoudIcon /> : <SpeakerOffIcon />}
-                            tooltip={previewEnabled ? t("midi_preview_on") : t("midi_preview_off")}
+                            tooltip={previewEnabled ? t("midi_monitor_on") : t("midi_monitor_off")}
                             active={previewEnabled}
                             emphasis="accent"
                             menuCaret
@@ -599,7 +511,7 @@ export function MidiEditorToolbar({
                                     ? channelTooltipBase
                                     : tVars("midi_channel_tooltip_active", {
                                           base: channelTooltipBase,
-                                          channels: tVars("midi_preview_channels_active", {
+                                          channels: tVars("midi_monitor_channels_active", {
                                               channels: MIDI_CHANNEL_INDICES.filter(
                                                   (channel) =>
                                                       (mask & midiChannelBit(channel)) !== 0,
@@ -636,15 +548,16 @@ export function MidiEditorToolbar({
                             icon={<GearIcon />}
                             tooltip={t("midi_settings")}
                             /*
-                             * 【齿轮是 neutral，不是开关】这一排的 accent 只表达
-                             * "这个开关是开着的"（吸附 / 循环 / 行栈 / 音高来源 / 监听）。
-                             * 设置按钮不表达任何状态 —— 给它 accent，用户读到的就是
-                             * "设置已经启用"，而它永远只是"打开设置"。
+                             * 【齿轮与这一排同色】`emphasis` 声明的是"按钮属于哪一种
+                             * 动作"（这一排都是工具条控件），不是"它现在是开着的"——
+                             * 开关的状态只由 `aria-pressed` + 实心底表达。
                              *
-                             * 全应用的齿轮（文件浏览器 / 笔记本 / 时间轴）都是
-                             * neutral；这里跟随它们，而不是自创一种"更醒目"。
+                             * 【为什么这条注释写得这么重】它被改回 neutral 过一次
+                             * （提交 `4a13db292`），之后一条验收脚本又把"齿轮是灰的"
+                             * 固化成契约。用户读到的只有一件事：这枚按钮不能用。
+                             * 一排里只有一枚灰按钮，本身就是界面在说假话。
                              */
-                            emphasis="neutral"
+                            emphasis="accent"
                             menuCaret
                             tabIndex={-1}
                             data-toolbar-control="midiSettings"

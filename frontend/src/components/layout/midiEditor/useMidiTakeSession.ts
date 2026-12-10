@@ -199,8 +199,22 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
         [showError, t],
     );
 
+    /**
+     * 状态栏上的**一句话**。
+     *
+     * # 只给两种情况
+     *
+     * 1. **冲突**：内容已在别处改动、已重新载入（`midi_notice_resynced`）；
+     * 2. **拒绝**：用户要求的动作没有发生（例如没有音符可导出）。
+     *
+     * # 为什么成功动作不说话
+     *
+     * 复制、粘贴、删除、导入、打开监听、隐藏通道 —— 这些动作的结果用户**看得见**
+     * （音符变了、片段出现了、按钮实心了）。把"你刚按了 Ctrl+C"写进状态栏，是把
+     * 一个需要读一句话才能决定下一步的位置，用成了操作回执。项目其余面板都不这么
+     * 做，MIDI 编辑器此前是唯一的例外。
+     */
     const showNotice = React.useCallback((text: string) => {
-        // 提示只进应用状态栏：面板内不再有常驻状态片。
         notifyPanel(text, { holdMs: 4000 });
     }, []);
 
