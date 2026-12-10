@@ -1961,7 +1961,7 @@ impl EditController {
             return;
         }
         // 组件那一份已经恢复过了（见 `state_bytes`）：这是它的占位标记，不是数据。
-        if bytes == CONTROLLER_STATE_MARKER {
+        if bytes.as_slice() == CONTROLLER_STATE_MARKER {
             // 标记的含义就是"组件那一份已经在了"。这里不再置位：读到标记说明这次
             // 加载的工程里组件载荷确实存在，而组件自己的 `setState` 会把标记置上。
             return;
