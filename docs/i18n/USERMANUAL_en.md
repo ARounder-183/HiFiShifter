@@ -394,13 +394,14 @@ From left to right:
 | ------------------- | --------------------------------------------------------------------------------- |
 | `Target` | Breadcrumb `track › clip › take`: click to switch clip or take, right-click for follow-selection; a lock appears while a non-active take is bound |
 | `Go to clip start` | Locate button (disabled while drafting) |
+| `New MIDI Clip` | Only shown while no clip is bound: create a MIDI clip (disabled when the host does not support MIDI items, with the reason in its tooltip) |
 | `Grid` | Grid value dropdown (shows the grid division, `1/1` … `1/16d`) |
 | `Default length` | Default duration of a new note |
 | `MIDI snap` | Magnet button: click to toggle snapping, right-click for the snap division |
 | `Loop` | The clip's own loop switch (always available: whether a second pass is useful is your call) |
 | `Controller lane` | Icon button: click to show or hide the lanes, right-click to pick lanes / add / remove |
-| `Monitor channels` | Entry to the 16 × 3 channel matrix (right-click opens it; click = all ↔ last set) |
 | `Monitoring` | Monitoring switch (right-click = the Sound section of the settings dialog) |
+| `Monitor channels` | Entry to the 16 × 3 channel matrix (right-click opens it; click = all ↔ last set) |
 | `MIDI settings` | Settings dialog (right-click = open settings / restore defaults) |
 | `More MIDI actions` | "⋯": menu form of the controls that yielded on a narrow panel |
 
