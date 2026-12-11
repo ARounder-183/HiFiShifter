@@ -176,10 +176,6 @@ function useMidiEditorFlatFields(parts: MidiEditorFlatParts) {
         noteClipboard,
         dialogs,
         openDialog,
-        inspectorOpen,
-        setInspectorOpen,
-        inspectorTab,
-        setInspectorTab,
         selectionChannels,
         menu,
         setMenu,
@@ -461,12 +457,11 @@ function useMidiEditorFlatFields(parts: MidiEditorFlatParts) {
         dialogs,
         /** 打开某一种对话框（= `dialogs.open` 的稳定别名，见 `midiModelTypes`）。 */
         openDialog,
-        /** 音符检查器右轨（不是对话框，见 `inspectorOpen` 的说明）。 */
-        inspectorOpen,
-        setInspectorOpen,
-        /** 右轨的页签：音符（可编辑）/ 片段（只读事实 + 事件列表）。 */
-        inspectorTab,
-        setInspectorTab,
+        /*
+         * 【这里曾经是检查器的四个字段】`inspectorOpen` / `setInspectorOpen` /
+         * `inspectorTab` / `setInspectorTab`。面板的用户可见表面只有画布、菜单与
+         * 对话框三层（D1 / I701），右轨不再存在，因此这四个字段没有读者。
+         */
         // 命令（对话框提交用）
         commitNotes,
         commitOps,

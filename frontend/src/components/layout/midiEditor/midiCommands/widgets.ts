@@ -91,6 +91,7 @@ export const widgetCommands = {
     // ── 源选择器（`MidiSourceMenu`）──────────────────────────────
     bindSource: {
         group: "view",
+        scope: "canvas",
         labelKey: "midi_cmd_bind_source",
         surfaces: ["handwrittenMenu"],
         payloadOnly: "值域是「项目里的每一条 MIDI 片段」，摆进命令带就是一张项目清单",
@@ -115,6 +116,7 @@ export const widgetCommands = {
     },
     bindTake: {
         group: "view",
+        scope: "canvas",
         labelKey: "midi_cmd_bind_take",
         surfaces: ["handwrittenMenu"],
         payloadOnly: "值域是「当前片段的每一条 take」",
@@ -126,6 +128,7 @@ export const widgetCommands = {
     },
     activateTake: {
         group: "view",
+        scope: "canvas",
         labelKey: "midi_take_activate",
         surfaces: ["handwrittenMenu"],
         payloadOnly: "值域是「当前片段的每一条 take」",
@@ -141,6 +144,7 @@ export const widgetCommands = {
     },
     toggleFollowSelection: {
         group: "view",
+        scope: "canvas",
         labelKey: "midi_editor_follow_selection",
         surfaces: ["handwrittenMenu"],
         run: (ctx) =>
@@ -150,6 +154,7 @@ export const widgetCommands = {
     // ── 行栈（`midiLaneMenu`）────────────────────────────────────
     laneAdd: {
         group: "lane",
+        scope: "canvas",
         labelKey: "midi_lane_add",
         surfaces: ["handwrittenMenu"],
         payloadOnly: "值域是「源 × 通道」，而菜单已经把它展开成四页 CC 子菜单",
@@ -161,6 +166,7 @@ export const widgetCommands = {
     },
     laneRemove: {
         group: "lane",
+        scope: "canvas",
         labelKey: "midi_lane_remove",
         surfaces: ["handwrittenMenu"],
         payloadOnly: "载荷是行 id：删哪一行只有菜单知道",
@@ -171,6 +177,7 @@ export const widgetCommands = {
     },
     laneSetSource: {
         group: "lane",
+        scope: "canvas",
         labelKey: "midi_cmd_set_lane_source",
         surfaces: ["handwrittenMenu"],
         payloadOnly: "载荷是「行 id + 源」：改哪一行只有行菜单知道",
@@ -184,6 +191,7 @@ export const widgetCommands = {
     },
     laneSetChannel: {
         group: "lane",
+        scope: "canvas",
         labelKey: "midi_cmd_set_lane_channel",
         surfaces: ["handwrittenMenu"],
         payloadOnly: "载荷是「行 id + 通道」：改哪一行只有行菜单知道",
@@ -201,6 +209,7 @@ export const widgetCommands = {
     },
     laneToggleVisible: {
         group: "lane",
+        scope: "canvas",
         labelKey: "midi_cmd_lane_visible",
         surfaces: ["handwrittenMenu"],
         run: (ctx) => setLaneVisible(ctx, !ctx.midiSettings.laneVisible),
@@ -209,6 +218,7 @@ export const widgetCommands = {
     // ── 通道矩阵（`midiChannelMenu`）────────────────────────────
     setChannelState: {
         group: "view",
+        scope: "canvas",
         labelKey: "midi_cmd_channel_state",
         surfaces: ["handwrittenMenu"],
         payloadOnly: "载荷是「列 + 通道」：矩阵把 16 位展开成 16 项，命令带没有这一格",
@@ -218,12 +228,14 @@ export const widgetCommands = {
     // ── 设置按钮（`midiSettingsMenuModel`）──────────────────────
     openSettings: {
         group: "toolbar",
+        scope: "canvas",
         labelKey: "midi_settings",
         surfaces: ["handwrittenMenu", "toolbarOverflow"],
         run: (ctx) => ctx.dialogs.open("settings"),
     },
     resetSettings: {
         group: "toolbar",
+        scope: "canvas",
         labelKey: "midi_settings_reset",
         surfaces: ["handwrittenMenu"],
         run: (ctx) => ctx.dialogs.open("resetSettings"),

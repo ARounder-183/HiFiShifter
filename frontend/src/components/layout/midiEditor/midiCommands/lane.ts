@@ -47,12 +47,14 @@ export const laneCommands = {
      */
     laneInsertPoint: {
         group: "lane",
+        scope: "clip",
         labelKey: "midi_lane_insert_point",
         surfaces: ["laneExprEmpty"],
         run: (ctx) => laneInsertPoint(ctx),
     },
     laneSetPointValue: {
         group: "lane",
+        scope: "clip",
         labelKey: "midi_lane_set_point_value",
         surfaces: ["laneExprPoint"],
         submenu: "controllerValue",
@@ -60,6 +62,7 @@ export const laneCommands = {
     },
     laneDeletePoint: {
         group: "lane",
+        scope: "clip",
         labelKey: "midi_lane_delete_point",
         surfaces: ["laneExprPoint"],
         danger: true,
@@ -67,6 +70,7 @@ export const laneCommands = {
     },
     laneSnapPoint: {
         group: "lane",
+        scope: "clip",
         labelKey: "midi_lane_snap_point",
         surfaces: ["laneExprPoint"],
         separatorBefore: true,
@@ -80,6 +84,7 @@ export const laneCommands = {
     },
     laneClearController: {
         group: "lane",
+        scope: "clip",
         labelKey: "midi_lane_clear_controller",
         surfaces: ["laneExprPoint", "laneExprEmpty"],
         danger: true,

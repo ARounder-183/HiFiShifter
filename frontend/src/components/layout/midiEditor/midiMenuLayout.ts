@@ -44,11 +44,12 @@ export type MidiMenuTreeSurface =
 /**
  * 一个盒子值得被悬停的最低成员数。
  *
- * 【为什么是 4 而不是 2】2 项的箭头不是层级，是多一次点击（实测"结构 ▸ [2]"与
- * "音高参考 ▸ [2]"）。3 项仍然可以平铺；4 项开始平铺会挤掉更常用的邻居，那时
- * 盒子才是"分类"而不是"藏起来"。
+ * 【为什么从 4 降到 3】4 是一道**形状**判据，不是可用性判据：它把「力度 ▸」压在
+ * 门槛下，于是三条同族命令被平铺进顶层，音符菜单因此比设计长两行，而"力度"这个
+ * 概念反而看不见了。3 项开始才像一个族（改强 / 改弱 / 精确输入）；2 项仍然是
+ * "多一次点击"，门槛不该低于 3。
  */
-export const MIDI_SUBMENU_MIN_MEMBERS = 4;
+export const MIDI_SUBMENU_MIN_MEMBERS = 3;
 
 /**
  * 每个表面的**顶层项数区间**（I19）。
@@ -58,7 +59,13 @@ export const MIDI_SUBMENU_MIN_MEMBERS = 4;
  * 区间两端都由门禁断言：低于 min 说明该平铺的收了，高于 max 说明该收的没收。
  */
 export const MIDI_MENU_SHAPE = {
-    note: { min: 8, max: 9 },
+    /*
+     * 音符右键：**17 行、3 个盒子、0 个收容盒**（D2 / I703）。
+     *
+     * 五行编辑 + 四行变换 + 三个盒子 + 两行结构 + 一行参考 + 两行属性。区间取
+     * [15, 18]：下界挡住"又把东西收进盒子"，上界挡住"又把盒子摊开"。
+     */
+    note: { min: 15, max: 18 },
     /*
      * 空白菜单：六项顶层。
      *
@@ -67,7 +74,7 @@ export const MIDI_MENU_SHAPE = {
      * 清单里点到。注册表声明了 `emptyMenu`，排版表却没摆，而"有家"门禁只查
      * `surfaces.length > 0`，查不到排版表。
      */
-    empty: { min: 6, max: 7 },
+    empty: { min: 4, max: 6 },
     /*
      * 控制器行的四处：短，但**不是空的**。
      *
@@ -132,8 +139,6 @@ export const SUBMENU_LABEL_KEYS: Readonly<Record<MidiSubmenuKind, MessageKey>> =
      * 用哪几路 / 填充 / 设置 / 烘焙）。它不是"角色"，因此没有"转换"。
      */
     pitchSource: "midi_pitch_source",
-    /* 音符菜单里的收口盒子：菜单本身已经是 MIDI 的，名字再带一次 MIDI 只是噪音。 */
-    more: "midi_more",
     channel: "midi_note_channel",
     controllerValue: "midi_lane_set_point_value",
 };
@@ -192,26 +197,36 @@ export const MENU_LAYOUT: Readonly<Record<MidiMenuTreeSurface, readonly MidiMenu
      * 体感倒退（F-01）。
      */
     note: [
+        /* ① 编辑：五条每分钟都用一次的动作，平铺。 */
         { kind: "commands", group: "edit" },
+        /*
+         * ② 规则：四条"套一条规则"的动词，平铺。
+         *
+         * 【为什么量化不进「变换 ▸」】它是这四条里最常用的一条，与移调 / 连奏 /
+         * 人性化同频；把它们压进盒子等于让最高频的四次操作各多一次悬停
+         * （上一轮 F-01 的同一个错误）。
+         */
         { kind: "commands", group: "transform", separatorBefore: true },
+        /*
+         * ③ 族：三个盒子，全部通过"值域"或"同一动词的多种形态"的判据。
+         *
+         * 「变换」装的是**结构性**变换（反转 / 消除重叠 / 时间伸缩 / 和弦印章）——
+         * 它们改的是音符之间的相对关系，而不是某一个参数。
+         */
         { kind: "submenu", submenu: "transform" },
         { kind: "submenu", submenu: "velocity" },
         { kind: "submenu", submenu: "channel" },
+        /* ④ 结构：分割 / 合并。 */
         { kind: "commands", group: "structure", separatorBefore: true },
         /*
-         * 【为什么音符右键里没有「文件」盒子】文件族（复制为 MIDI / 粘贴 SMF /
-         * 导入 / 导出 / 宿主编辑器 / 片段信息）是**片段级**动作，与"对这几枚音符
-         * 做什么"无关。它们此前被"成员不足 4 项就平铺"的规则推进「更多 ▸」，
-         * 于是"导出"变成 更多 → 文件 → 导出 的三级路径 —— 一条最该一步到位的
-         * 命令，藏在了两层箭头后面。
+         * ⑤ 参考：「以选中音符为参考」一行。
          *
-         * 它们的家现在是：检查器「片段」页的按钮组 + 源菜单 + 命令带。
-         *
-         * 【为什么也没有「音高来源」盒子】同一族动作在工具条的来源按钮右键、空白
-         * 菜单与命令带三处可达；音符右键里再摆一份，只会把「更多」撑长。
+         * 【为什么它是一级菜单】用户指着几枚音符问的是"这几枚能不能当音高参考"——
+         * 那是关于**这几枚**的动作，不是一个需要先展开的分类。完整的规则盒子在
+         * 空白右键与工具条的源按钮右键。
          */
-        { kind: "submenu", submenu: "select", separatorBefore: true },
-        { kind: "submenu", submenu: "view" },
+        { kind: "commands", group: "pitchSource", separatorBefore: true },
+        /* ⑥ 属性：静音 / 音符属性…。 */
         { kind: "commands", group: "property", separatorBefore: true },
     ],
     /*

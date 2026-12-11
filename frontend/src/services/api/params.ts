@@ -506,6 +506,31 @@ export const paramsApi = {
             expectedContentHash,
         ),
 
+    /**
+     * 把**另一条片段**的一条 take 挂成本片段的音高参考（独立 App 的「取自」）。
+     *
+     * 【为什么不是"复制一份音符"】复制之后改源不再联动，而用户以为它们是一份数据。
+     * 这一条写的是**目标 take 自己**（音频 + MIDI 同一 take，与 ARA 同构，I707）：
+     * 不新建片段、不新建轨道、不新建 take。
+     *
+     * 【为什么规则要一起传】用户可能已经调过通道掩码与压平方式；换一条来源不该
+     * 把它重置成出厂默认。
+     */
+    attachMidiPitchSource: (
+        clipId: string,
+        sourceClipId: string,
+        /** **源**片段的 take；`null` = 源片段的 active take。目标 take 由后端取 active。 */
+        takeId: string | null,
+        options?: { channels: number; flatten: "highest" | "lowest"; fill_gaps: boolean },
+    ) =>
+        invoke<TimelineResult & { ok: boolean; error?: string }>(
+            "attach_midi_pitch_source",
+            clipId,
+            sourceClipId,
+            takeId,
+            options ?? null,
+        ),
+
     setMidiPreview: (
         clipId: string,
         takeId: string | null,

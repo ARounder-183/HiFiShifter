@@ -473,7 +473,12 @@ function useMidiEditorCaps(args: MidiEditorCapsArgs) {
             // keepIndices 现在写的是宿主 mute flags（GUI client 的 set_midi_pitch_source），
             // 不再是“只有独立 App 能做”的半套操作。
             canMuteOthers: isItem && canWrite,
-            canShowInfo: isItem,
+            /*
+             * 「取自 MIDI 片段」是**跨片段**的：候选清单来自同一组里的其它片段。
+             * 插件形态下不存在这个动作 —— 宿主 item 的 take 同时持有音频与 MIDI，
+             * 参考恒来自自身（§3.5 / I8）。
+             */
+            canAttachPitchReference: isItem && canWrite && !isPluginMode(),
             // 烘焙要建新片段：草稿态无处可建，且派生行里至少要有一枚音符；
             // 后端没有 midiBake 时整项消失。
             canBakePitchSource:

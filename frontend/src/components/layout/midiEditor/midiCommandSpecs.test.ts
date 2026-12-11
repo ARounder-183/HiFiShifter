@@ -38,7 +38,7 @@ function readyInput(): MidiMenuInput {
             canOpenHostEditor: true,
             canChangePitchSource: true,
             canMuteOthers: true,
-            canShowInfo: true,
+            canAttachPitchReference: true,
             canBakePitchSource: true,
         },
         selectionCount: 2,
@@ -247,27 +247,24 @@ describe("§10.3 门禁 4：共享族同构", () => {
             );
         };
         /*
-         * 【只在**两个菜单都有**这个盒子时要求同构】2026-12-10 起，「文件」与
-         * 「音高来源」两族只住在空白菜单（音符右键里再摆一份会把「更多」撑长，
-         * 并把"导出"推成三级路径）。"成员一致"对一个不存在的盒子没有意义 ——
-         * 但**只要两边都有**，成员就必须逐项相同。
+         * 【2026-12-12：两个右键菜单**不再共享任何盒子**】音符右键只摆"对这几枚
+         * 音符做什么"（scope 为 note），空白右键摆"看见什么 / 选中什么 / 片段级
+         * 动作"（scope 为 canvas 或 clip）。于是「选择」「视图」「文件」「音高参考」
+         * 四个盒子全部只住在空白菜单 —— 而音符右键里那一条「以选中音符为参考」是
+         * **顶层命令**，不是盒子。
+         *
+         * 这条门禁因此改成断言"共享盒子恰好为零"，并要求这个零是**被决定**的：
+         * 四个盒子在音符菜单里确实不存在，而在空白菜单里确实存在。哪天有人把其中
+         * 一个塞回音符右键，这条会立刻红。
          */
-        const families = ["select", "pitchSource", "file", "view"] as const;
-        let shared = 0;
+        const families = ["select", "view", "file", "pitchSource"] as const;
         for (const kind of families) {
-            const inNote = findSubmenu(midiMenuTree("note", ready), kind);
-            const inEmpty = findSubmenu(midiMenuTree("empty", ready), kind);
-            if (!inNote || !inEmpty) continue;
-            shared += 1;
-            expect(membersOf("empty", kind), kind + " 在两个右键菜单里不同构").toEqual(
-                membersOf("note", kind),
-            );
+            expect(membersOf("note", kind), kind + " 盒子又回到了音符右键").toEqual([]);
+            expect(
+                membersOf("empty", kind).length,
+                kind + " 盒子在空白菜单里不见了",
+            ).toBeGreaterThan(0);
         }
-        // 至少有一族两边都有 —— 否则上面那条循环是空转。
-        expect(shared, "没有任何共享盒子：门禁失效了").toBeGreaterThan(0);
-        // 而这两族确实只住在空白菜单（"消失"必须是**被决定**的，不是被漏掉的）。
-        expect(membersOf("note", "pitchSource")).toEqual([]);
-        expect(membersOf("empty", "pitchSource").length).toBeGreaterThan(0);
     });
 });
 

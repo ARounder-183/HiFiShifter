@@ -22,6 +22,14 @@ const KINDS: readonly MidiDialogKind[] = [
     "commandPalette",
     "chord",
     "pitchSourceBake",
+    /*
+     * 2026-12-12 新增的三支：它们接住了被删掉的检查器的全部**可写**能力
+     * （音符属性 / 内容长度 / 音高参考规则）。每一支都是"一次精确输入 = 一次提交
+     * = 一个撤销步"，而不是"一边看画布一边拖"。
+     */
+    "noteProperties",
+    "takeLength",
+    "pitchSourceRules",
 ];
 
 /**
@@ -117,15 +125,22 @@ describe("游离对话框已经进联合", () => {
         expect(defaultMidiDialog("resetSettings").kind).toBe("resetSettings");
     });
 
-    it("内容长度**没有**对话框：它是一个就地可编辑的数值字段", () => {
-        /*
-         * 同一个数曾经有五个入口，其中"对话框"是唯一一个只读写同一个值、不提供
-         * 任何新信息的地方。现在只剩"直接操作（标尺手柄）+ 数值输入（工具条字段）"。
-         */
-        expect(KINDS as readonly string[]).not.toContain("takeLength");
-        const field = readFileSync(new URL("./MidiTakeLengthField.tsx", import.meta.url), "utf8");
-        expect(field).toContain("<AppNumberField");
-        expect(field).not.toContain("<AppDialog");
+    /*
+     * 【这一条在 2026-12-12 反了过来】内容长度曾经**没有**对话框，理由是"同一个数
+     * 已经有直接操作（标尺手柄）+ 数值输入（检查器里的常驻字段）"。检查器删除之后
+     * 常驻字段没有了，而手柄拖不到"正好 8 小节" —— 于是这个数重新回到三条入口：
+     * 手柄（直接操作）+ 对话框（精确输入）+ 工具条（读数），**没有一条是常驻字段**
+     * （D4）。现在断言的是"它必须有对话框"，以及"它不再是一个常驻字段组件"。
+     */
+    it("内容长度有一个对话框（而不是一列常驻字段）", () => {
+        expect(KINDS as readonly string[]).toContain("takeLength");
+        const dialog = readFileSync(new URL("./MidiTakeLengthDialog.tsx", import.meta.url), "utf8");
+        expect(dialog).toContain("<AppNumberField");
+        expect(dialog).toContain("<AppDialog");
+        // 常驻字段组件已经删除：它在检查器里住了整整一轮。
+        expect(() =>
+            readFileSync(new URL("./MidiTakeLengthField.tsx", import.meta.url), "utf8"),
+        ).toThrow();
     });
 
     it("齿轮菜单不再自己挂确认框", () => {

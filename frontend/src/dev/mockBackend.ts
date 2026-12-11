@@ -533,6 +533,7 @@ function buildMockTimeline(): Record<string, unknown> {
         const notes = mockMidiNotes.get(clipId);
         if (!notes) continue;
         const meta = mockMidiMetaFor(clipId);
+        mockClipNames.set(clipId, String(clip.name ?? clipId));
         clip.midi_note_count = notes.length;
         clip.midi_take_note_data = notes.map((note) => ({ ...note }));
         clip.midi_take_note_count = notes.length;
@@ -543,6 +544,10 @@ function buildMockTimeline(): Record<string, unknown> {
             enabled: meta.pitchSource.enabled,
             options: { ...meta.pitchSource.options },
         };
+        clip.midi_pitch_reference =
+            meta.pitchSource.enabled && meta.pitchReference
+                ? { ...meta.pitchReference }
+                : undefined;
         const preview = mockMidiPreviewFor(clipId);
         clip.midi_preview_enabled = preview.enabled;
         clip.midi_monitor_gain_db = preview.gainDb;
@@ -655,9 +660,29 @@ const MOCK_PITCH_OPTIONS_DEFAULT: MockMidiPitchSource = {
 interface MockMidiTakeMeta {
     /** 关闭时 `options` 仍然保留（重开不需要重新选规则）。 */
     pitchSource: MockMidiPitchState;
+    /**
+     * 「取自 MIDI 片段」的出处（`null` = 音高线来自本 take 自己的音符）。
+     *
+     * 【为什么假后端要记它】横幅的「取自「Bass」」与片段头部的徽标都读它；
+     * 不记的话，"挂上参考之后界面有什么变化"在浏览器里没有观察面。
+     */
+    pitchReference: { clipId: string; takeId?: string; sourceName?: string } | null;
 }
 
 const mockMidiTakeMeta = new Map<string, MockMidiTakeMeta>();
+
+/**
+ * 上一次构造出的 MIDI 片段名。
+ *
+ * 【为什么需要它】「取自「Bass」」里的那个名字来自**源片段**，而这条命令的参数只有
+ * 一个 id。真实后端由内核解析名字；假后端只能记住它自己刚构造过的那份夹具。
+ */
+const mockClipNames = new Map<string, string>();
+
+/** 片段 id → 显示名（未知 id 退回 id 本身，横幅不会写出空名字）。 */
+function mockClipName(clipId: string): string {
+    return mockClipNames.get(clipId) ?? clipId;
+}
 
 /** MIDI Take 的**试听设置**（监听状态；与角色/音符内容正交）。 */
 interface MockMidiPreview {
@@ -691,6 +716,7 @@ function mockMidiMetaFor(clipId: string): MockMidiTakeMeta {
     if (existing) return existing;
     const created: MockMidiTakeMeta = {
         pitchSource: { enabled: false, options: { ...MOCK_PITCH_OPTIONS_DEFAULT } },
+        pitchReference: null,
     };
     mockMidiTakeMeta.set(clipId, created);
     return created;
@@ -1200,12 +1226,45 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
                 });
             }
             // 补丁语义：只改传入的字段（开关与规则互不牵连）。
-            const state = mockMidiMetaFor(clipId).pitchSource;
-            if (typeof update.enabled === "boolean") state.enabled = update.enabled;
+            const meta = mockMidiMetaFor(clipId);
+            const state = meta.pitchSource;
+            if (typeof update.enabled === "boolean") {
+                state.enabled = update.enabled;
+                // 关掉来源 = 回到自己的音符；出处随之消失（与内核 normalize 同口径）。
+                if (!state.enabled) meta.pitchReference = null;
+            }
             if (update.options !== undefined) {
                 state.options = mockMidiPitchOptionsFrom(update.options);
             }
             // 音高来源开关在后端是**独立的一步**（`EditMidiPitchSource`），不是音符编辑。
+            pushMockHistory("edit_midi_pitch_source");
+            return { ok: true };
+        },
+        /**
+         * 取自 MIDI 片段：把源片段的音符写进目标片段（音频 + MIDI 同一 take）。
+         *
+         * 【为什么假后端要答这一条】它与 `set_midi_pitch_source` 是两条不同的写入：
+         * 这一条**搬内容**（源 take 的音符 → 目标 take），那一条只改派生规则。混成
+         * 一条的话，"换一条来源"在假后端里会静默变成"什么都不变"。
+         */
+        attach_midi_pitch_source: (...args: unknown[]) => {
+            const clipId = String(args[0] ?? "");
+            const sourceClipId = String(args[1] ?? "");
+            const targetNotes = mockMidiNotesFor(clipId);
+            const sourceNotes = mockMidiNotesFor(sourceClipId);
+            if (!targetNotes || !sourceNotes) return { ok: false, error: "clip_not_found" };
+            const options = args[3];
+            targetNotes.splice(0, targetNotes.length, ...sourceNotes.map((note) => ({ ...note })));
+            const meta = mockMidiMetaFor(clipId);
+            const state = meta.pitchSource;
+            state.enabled = true;
+            if (options !== undefined && options !== null) {
+                state.options = mockMidiPitchOptionsFrom(options);
+            }
+            meta.pitchReference = {
+                clipId: sourceClipId,
+                sourceName: mockClipName(sourceClipId),
+            };
             pushMockHistory("edit_midi_pitch_source");
             return { ok: true };
         },

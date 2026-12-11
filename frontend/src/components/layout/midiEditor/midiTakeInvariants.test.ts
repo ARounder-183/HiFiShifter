@@ -153,8 +153,13 @@ describe("G-PREVIEW-DETAIL-KEY", () => {
 });
 
 describe("G-TOOLBAR-COMPACT", () => {
-    it("10 个控件 + 「⋯」，每个常驻控件都有自己的让位档位", () => {
-        expect(MIDI_TOOLBAR_CONTROLS).toHaveLength(11);
+    it("11 个控件 + 「⋯」，每个常驻控件都有自己的让位档位", () => {
+        /*
+         * 【为什么是 12 项】清单此前漏了「新建 MIDI 片段」—— 于是手册少写一个按钮，
+         * 而"手册少一个按钮"这类缺陷没人会报（D16 / I712）。补上之后：10 个让位控件
+         * + 新建 + 「⋯」。
+         */
+        expect(MIDI_TOOLBAR_CONTROLS).toHaveLength(12);
         const tierByControl: Record<string, number> = {
             target: MIDI_TOOLBAR_TIERS.targetName,
             transportLocate: MIDI_TOOLBAR_TIERS.transportLocate,
@@ -169,7 +174,13 @@ describe("G-TOOLBAR-COMPACT", () => {
         };
         const seen = new Set<number>();
         for (const control of MIDI_TOOLBAR_CONTROLS) {
-            if (control.key === "overflow") continue;
+            /*
+             * 【两枚控件没有让位档位，而且不该有】
+             * - 「⋯」自己就是让位的**出口**；
+             * - 「新建」只在**没有绑定片段**时出现 —— 那时面板里没有画布、没有工具条
+             *   控件，收走它等于让空面板没有任何行动入口。
+             */
+            if (control.key === "overflow" || control.key === "newClip") continue;
             const tier = tierByControl[control.key];
             expect(tier, control.key + " 没有独立档位").toBeTypeOf("number");
             expect(seen.has(tier), control.key + " 与别的控件共用档位 " + tier).toBe(false);
@@ -218,11 +229,19 @@ describe("G-CHORD-PRIMARY", () => {
     });
 });
 
-describe("G-INSPECTOR-TABS", () => {
-    it("页签是 AppSegmentedControl，不再手写 data-active", () => {
-        const text = midiSource("MidiNoteInspectorRail.tsx");
-        expect(text).toContain("AppSegmentedControl");
-        expect(text).not.toContain("data-active");
+/*
+ * 【G-INSPECTOR-TABS 已随检查器删除（D1）】它断言"右轨的页签用共享分段控件、不手写
+ * data-active"。右轨整层没有了，页签也就不存在 —— 这条门禁的**判据**（"选中态只有
+ * 一套语言"）改由下面这条守：面板里不许再出现第二套选中态写法。
+ */
+describe("G-SELECTION-LANGUAGE", () => {
+    it("面板不手写 data-active 的选中态", () => {
+        const offenders = walkSources(MIDI_DIR).filter(
+            (file) =>
+                !/\.test\.(ts|tsx)$/.test(file) &&
+                readFileSync(file, "utf8").includes("data-active"),
+        );
+        expect(offenders, "选中态只有一套语言（共享分段控件 / AppMenuItemSpec）").toEqual([]);
     });
 });
 

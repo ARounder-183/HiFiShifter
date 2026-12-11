@@ -43,6 +43,7 @@ export const viewCommands = {
      */
     seekByGridLeft: {
         group: "view",
+        scope: "canvas",
         labelKey: "midi_seek_by_grid",
         actionId: "midiEditor.seekByGridLeft",
         surfaces: [],
@@ -52,6 +53,7 @@ export const viewCommands = {
     },
     seekByGridRight: {
         group: "view",
+        scope: "canvas",
         labelKey: "midi_seek_by_grid",
         actionId: "midiEditor.seekByGridRight",
         surfaces: [],
@@ -63,6 +65,7 @@ export const viewCommands = {
     // ── 视图 ────────────────────────────────────────────────────
     zoomIn: {
         group: "view",
+        scope: "canvas",
         labelKey: "midi_zoom_in",
         actionId: "midiEditor.zoomIn",
         surfaces: ["emptyMenu"],
@@ -71,6 +74,7 @@ export const viewCommands = {
     },
     zoomOut: {
         group: "view",
+        scope: "canvas",
         labelKey: "midi_zoom_out",
         actionId: "midiEditor.zoomOut",
         surfaces: ["emptyMenu"],
@@ -79,6 +83,7 @@ export const viewCommands = {
     },
     zoomToSelection: {
         group: "view",
+        scope: "canvas",
         labelKey: "midi_zoom_to_selection",
         surfaces: ["emptyMenu"],
         submenu: "view",
@@ -87,6 +92,7 @@ export const viewCommands = {
     },
     zoomToFit: {
         group: "view",
+        scope: "canvas",
         labelKey: "midi_zoom_to_fit",
         actionId: "midiEditor.zoomToFit",
         surfaces: ["emptyMenu"],
@@ -99,6 +105,7 @@ export const viewCommands = {
      */
     fitPitchRange: {
         group: "view",
+        scope: "canvas",
         labelKey: "midi_fit_pitch_range",
         actionId: "midiEditor.fitPitchRange",
         surfaces: ["emptyMenu"],
@@ -120,6 +127,7 @@ export const viewCommands = {
      */
     zoomPitch: {
         group: "view",
+        scope: "canvas",
         labelKey: "midi_keys_zoom_to_pitch",
         surfaces: ["keysMenu"],
         visible: (state) => state.pointerPitch != null,
@@ -140,6 +148,7 @@ export const viewCommands = {
     },
     resetPitchView: {
         group: "view",
+        scope: "canvas",
         labelKey: "midi_keys_reset_pitch_view",
         surfaces: ["keysMenu"],
         visible: (state) => state.pointerPitch != null,
@@ -164,6 +173,7 @@ export const viewCommands = {
      */
     takeLengthToContent: {
         group: "view",
+        scope: "clip",
         labelKey: "midi_take_length_to_content",
         surfaces: ["emptyMenu"],
         submenu: "view",
@@ -173,6 +183,7 @@ export const viewCommands = {
     },
     takeLengthFromSelection: {
         group: "view",
+        scope: "clip",
         labelKey: "midi_take_length_from_selection",
         surfaces: ["emptyMenu"],
         submenu: "view",
@@ -182,6 +193,7 @@ export const viewCommands = {
     },
     takeLengthToPlayhead: {
         group: "view",
+        scope: "clip",
         labelKey: "midi_take_length_to_playhead",
         surfaces: ["emptyMenu"],
         submenu: "view",
@@ -192,6 +204,7 @@ export const viewCommands = {
     },
     toggleGhosts: {
         group: "view",
+        scope: "canvas",
         labelKey: "midi_ghost_notes",
         surfaces: ["emptyMenu"],
         submenu: "view",
@@ -206,6 +219,7 @@ export const viewCommands = {
      */
     hideUnselectedChannels: {
         group: "view",
+        scope: "canvas",
         labelKey: "midi_hide_unselected_channels",
         surfaces: ["emptyMenu"],
         submenu: "view",
@@ -214,6 +228,7 @@ export const viewCommands = {
     },
     showAllChannels: {
         group: "view",
+        scope: "canvas",
         labelKey: "midi_show_all_channels",
         surfaces: ["emptyMenu"],
         submenu: "view",
@@ -231,6 +246,7 @@ export const viewCommands = {
      */
     toggleLoop: {
         group: "view",
+        scope: "canvas",
         labelKey: "midi_loop",
         surfaces: ["emptyMenu", "toolbarOverflow"],
         submenu: "view",
@@ -252,27 +268,11 @@ export const viewCommands = {
         },
     },
     /*
-     * 两个**查询类**面板工具。
-     *
-     * 【它们此前住在哪里】齿轮按钮的右键菜单里 —— 一个与"设置"毫无关系的位置。
-     * 它们没有键位、没有命令身份，也不进任何覆盖检查。现在它们是「视图」盒子的
-     * 成员：与"我要看什么"同族，而「视图」本来就住在空白右键。
-     *
-     * 【为什么不是工具条按钮】它们都是"偶尔看一眼"的东西（事件列表用来找画布上
-     * 点不到的 3ms 音符；快捷键参考用来查一条命令）。常驻槽位会挤掉每十秒用一次
-     * 的控件。
-     *
-     * 【为什么打开的是右轨而不是对话框】只读的内容不该用模态挡住它描述的东西
-     * （I304）：用户读「事件列表」时，判断"这一行是不是我要找的那一枚"的唯一办法
-     * 就是看画布。两条命令因此落在同一个右轨的「片段」页上。
+     * 【这里曾经有「事件列表」】它是一张只读的窗口化表格，用来找画布上点不到的
+     * 3ms 音符。它随检查器一起删除（D5）：它列的每一类事件要么已经画在画布上，
+     * 要么在行头已标注"不可写回"；真要排查宿主侧的事实，宿主自己的事件表才是工具。
+     * 一条只能看、只能用来"找"的清单，占掉的是整条右轨。
      */
-    eventList: {
-        group: "view",
-        labelKey: "midi_event_list",
-        surfaces: ["emptyMenu"],
-        submenu: "view",
-        run: (ctx) => ctx.openInspector("clip"),
-    },
     /*
      * 命令带：菜单栏删除之后，"这个编辑器能做什么"的唯一**可执行**答案。
      *
@@ -286,6 +286,7 @@ export const viewCommands = {
      */
     commandPalette: {
         group: "view",
+        scope: "canvas",
         labelKey: "midi_command_palette",
         actionId: "midiEditor.commandPalette",
         surfaces: ["emptyMenu"],

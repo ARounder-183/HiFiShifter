@@ -34,6 +34,7 @@ export const fileCommands = {
      */
     copyAsMidi: {
         group: "file",
+        scope: "clip",
         labelKey: "ctx_copy_midi",
         surfaces: ["emptyMenu"],
         submenu: "file",
@@ -45,6 +46,7 @@ export const fileCommands = {
     },
     pasteSmf: {
         group: "file",
+        scope: "clip",
         labelKey: "midi_paste_smf",
         surfaces: ["emptyMenu"],
         submenu: "file",
@@ -58,6 +60,7 @@ export const fileCommands = {
      */
     exportMidi: {
         group: "file",
+        scope: "clip",
         labelKey: "midi_export",
         surfaces: ["emptyMenu"],
         submenu: "file",
@@ -81,6 +84,7 @@ export const fileCommands = {
      */
     importMidiFile: {
         group: "file",
+        scope: "clip",
         labelKey: "midi_import_file",
         surfaces: ["emptyMenu"],
         submenu: "file",
@@ -91,6 +95,7 @@ export const fileCommands = {
     },
     openHostEditor: {
         group: "file",
+        scope: "clip",
         labelKey: "midi_open_host_editor",
         actionId: "midiEditor.openHostEditor",
         surfaces: ["emptyMenu"],
@@ -102,23 +107,33 @@ export const fileCommands = {
     },
 
     /*
-     * 片段信息：**片段级**动作，与复制 / 导出 / 宿主编辑器同族（见 `MidiCommandGroup`）。
+     * 取自 MIDI 片段：把**另一条片段的一条 take** 挂到这条片段上，作为音高参考
+     * （§3.4 / D8）。
      *
-     * 【它此前为什么从不出现在菜单里】它的组是 `"info"`、没有 `submenu`，而
-     * `MENU_LAYOUT.empty` 既没有 `info` 组的命令槽、也没有同名盒子 —— 于是这条
-     * 命令"声明了表面、却永远摆不出来"。归到 `clip` 盒子里之后它与其他三条
-     * 一起出现，也一起消失（能力位关掉时）。
+     * 【为什么它是片段级】它的主语是"这条片段"，宾语是"另一条片段"；音符一个都
+     * 不参与。载荷是**片段清单**，因此它 `payloadOnly`：命令带没有值域可摆
+     * （项目里可能有几十条 MIDI 片段）。
      *
-     * 【为什么它打开的是右轨而不是对话框】整张表 13 行全是"这条 take 是什么"的
-     * 事实 —— 只读的内容不该用模态挡住它描述的东西（I304）。右轨的「片段」页
-     * 与事件列表共用同一个落点：`openInspector("clip")`。
+     * 【为什么不是"把参考块放到上面那条轨"】那条规则隐式、不可见、重叠时谁赢
+     * 不可预测。参考必须是指名的。
      */
-    midiInfo: {
+    pitchReferenceFromClip: {
         group: "file",
-        labelKey: "midi_info",
-        surfaces: ["emptyMenu"],
-        submenu: "file",
-        visible: (state) => state.caps.canShowInfo,
-        run: (ctx) => ctx.openInspector("clip"),
+        scope: "clip",
+        labelKey: "midi_reference_attach_from",
+        /*
+         * 【它的表面在**时间轴**上，不在面板里】入口是片段右键菜单的
+         * 「音高参考 ▸ 取自 MIDI 片段 ▸ …」—— 那张菜单提供候选片段作为载荷，
+         * 而 MIDI 面板的命令面没有片段清单可摆。因此它声明"面板内没有表面"，
+         * 而不是在文件盒子里放一个点了没反应的条目。
+         */
+        surfaces: [],
+        excludedReason: "入口在时间轴的片段右键菜单（它提供候选片段作为载荷）",
+        payloadOnly: "值域是「同一组里每一条含 MIDI 的片段」，摆进命令带就是一张项目清单",
+        visible: (state) => state.caps.canAttachPitchReference,
+        run: (ctx, payload) => {
+            if (typeof payload !== "string" || payload.length === 0) return;
+            void ctx.attachPitchReference(payload);
+        },
     },
 } as const satisfies Partial<Record<MidiEditCommand, MidiCommandSpec>>;

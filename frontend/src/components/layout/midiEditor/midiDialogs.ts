@@ -24,6 +24,27 @@
 import type { GridSize } from "../../../features/session/sessionTypes";
 import type { MidiVelocityCurve } from "./midiVelocityRamp";
 import type { ChordPresetId } from "../../../features/midiEditor/chordStamp";
+import {
+    DEFAULT_MIDI_PITCH_SOURCE,
+    type MidiPitchSourceOptions,
+} from "../../../features/midiEditor/pitchSource";
+
+/**
+ * 「音符属性」的七枚字段。
+ *
+ * 【为什么是一份草稿而不是七个 useState】七枚字段必须在**同一次提交**里落盘：
+ * 一次提交 = 一次写入 = 一个撤销步（D3）。逐字段即时提交是检查器那条路的语义，
+ * 它把"改一个和弦的音高与力度"拆成两步撤销，用户按一次 Ctrl+Z 只退一半。
+ */
+export interface MidiNotePropertiesDraft {
+    readonly note: number;
+    readonly startSec: number;
+    readonly endSec: number;
+    readonly velocity: number;
+    readonly releaseVelocity: number;
+    readonly channel: number;
+    readonly muted: boolean;
+}
 
 /** 量化**动哪一条边**（只对网格量化有意义）。 */
 export type MidiQuantizeEdge = "start" | "end" | "both";
@@ -131,7 +152,29 @@ export type MidiDialog =
           readonly kind: "timeStretch";
           readonly percent: number;
           readonly anchor: MidiTimeStretchAnchorKind;
-      };
+      }
+    /**
+     * 「音符属性」：七枚字段一次提交（D3）。
+     *
+     * 【它接住了检查器「音符」页的全部能力】那个页签是常驻右轨，用户要"看着画布改
+     * 一个数"；而改音高与起止本来就是一次精确输入，不是一次拖拽。改成对话框之后，
+     * 面板里少了一整列常驻字段，而"改一个和弦的音高"仍然是一次提交。
+     */
+    | { readonly kind: "noteProperties"; readonly draft: MidiNotePropertiesDraft }
+    /**
+     * 「内容长度」：一个数值 + 三个预设。
+     *
+     * 【为什么它必须存在】手柄能拖，但拖不到"正好 8 小节"。一个数、一个直接操作
+     * （手柄）、一个对话框 —— 三条入口对同一个值，而没有一条是常驻字段（D4）。
+     */
+    | { readonly kind: "takeLength"; readonly seconds: number }
+    /**
+     * 「音高参考规则」：通道掩码 / 压平策略 / 填充空隙，一次提交。
+     *
+     * 【开关不在这里】"这条 take 是不是参考"由画布顶部的横幅回答（见 I706）——
+     * 把开关放进对话框等于让"关掉参考"必须先开一个对话框。
+     */
+    | { readonly kind: "pitchSourceRules"; readonly options: MidiPitchSourceOptions };
 
 /*
  * 【为什么 `tempoMapImport` 不在这里】它看起来"住在 MIDI 目录里"，但它是**工程级**
@@ -189,6 +232,29 @@ export function defaultMidiDialog(kind: MidiDialogKind): MidiDialog {
             return { kind: "settings" };
         case "pitchSourceBake":
             return { kind: "pitchSourceBake" };
+        /*
+         * 【这三支的默认值只是"形状"】三条命令都用 `openWith` 打开它们（载荷来自
+         * 此刻的选区 / 内容长度 / 规则），因此下面这些数永远不会被用户看到；
+         * 它们存在的理由只有一个：`defaultMidiDialog` 必须对每一种 kind 都返回
+         * 一个合法对象（类型上的穷尽性检查）。
+         */
+        case "noteProperties":
+            return {
+                kind: "noteProperties",
+                draft: {
+                    note: 60,
+                    startSec: 0,
+                    endSec: 0.25,
+                    velocity: 100,
+                    releaseVelocity: 0,
+                    channel: 0,
+                    muted: false,
+                },
+            };
+        case "takeLength":
+            return { kind: "takeLength", seconds: 0 };
+        case "pitchSourceRules":
+            return { kind: "pitchSourceRules", options: DEFAULT_MIDI_PITCH_SOURCE };
     }
 }
 

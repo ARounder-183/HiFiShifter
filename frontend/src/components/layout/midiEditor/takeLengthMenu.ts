@@ -48,9 +48,11 @@ export interface TakeLengthMenuArgs {
  * 三条"对齐到某个东西"永远按这个顺序：内容末端 → 选中末端 → 播放头。它们是同一个
  * 动作的三条落点，顺序变了就等于换了一套优先级。
  *
- * 【为什么只有三条】这里曾经还有第四项「编辑…」（打开数值编辑器）。删掉它是因为
- * 同一个数已经有"直接操作（标尺手柄）+ 数值输入（工具条字段）"两条路 —— 再开一个
- * 模态对话框只是把同一个值抄第三遍。菜单因此**两个表面完全相同**，没有注入开关。
+ * 【为什么第四条「长度...」回来了】它此前被删掉，理由是"同一个数已经有直接操作
+ * （标尺手柄）+ 数值输入（检查器里的常驻字段）两条路"。检查器删除之后（D1），
+ * 常驻字段没有了 —— 而手柄拖不到"正好 8 小节"。于是这个数重新回到三条入口：
+ * **一个直接操作（手柄）+ 一个对话框（这一条）+ 一个读数（工具条）**，
+ * 而没有一条是常驻字段（D4）。菜单仍然**两个表面完全相同**，没有注入开关。
  */
 export function buildTakeLengthMenu(args: TakeLengthMenuArgs): AppMenuItemSpec[] {
     const { runCommand, t } = args;
@@ -77,6 +79,12 @@ export function buildTakeLengthMenu(args: TakeLengthMenuArgs): AppMenuItemSpec[]
                 args.playheadSec !== undefined &&
                 (args.playheadSec == null || !(args.playheadSec > 0)),
             onSelect: () => runCommand("takeLengthToPlayhead"),
+        },
+        {
+            key: "take-length-edit",
+            label: t("midi_take_length_edit"),
+            separatorBefore: true,
+            onSelect: () => runCommand("takeLengthEdit"),
         },
     ];
     return items;

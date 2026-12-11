@@ -33,7 +33,7 @@ import { MenuScrollScope } from "../../../ui/MenuScrollScope";
 import { useMenuKeyboard } from "../../../ui/useMenuKeyboard";
 import { useI18n } from "../../../i18n/I18nProvider";
 import type { MessageKey } from "../../../i18n/messages";
-import { useAppDispatch } from "../../../app/hooks";
+import { useAppDispatch, useAppSelector } from "../../../app/hooks";
 import { useMenuShortcut } from "../../../ui/useMenuShortcut";
 import {
     addClipTakeFromMediaRemote,
@@ -54,7 +54,8 @@ import {
 } from "../../../utils/channelMode";
 import { webApi } from "../../../services/webviewApi";
 import { paramsApi } from "../../../services/api/params";
-import { resolveActiveMidiTake } from "../../../utils/takeContentKind";
+import { clipHasMidiTake, resolveActiveMidiTake } from "../../../utils/takeContentKind";
+import { formatSecondsCursor } from "./timeFormat";
 import { fetchTimeline } from "../../../features/session/thunks/transportThunks";
 import {
     buildClipMenuModel,
@@ -63,6 +64,7 @@ import {
     isPitchClip,
     type ClipMenuEntry,
     type ClipMenuFadeRow,
+    type ClipMenuPitchReferenceCandidate,
     type ClipMenuTakeRow,
 } from "./clipMenuModel";
 
@@ -377,6 +379,32 @@ export const ClipContextMenu: React.FC<{
     const allReversed = isMulti ? selectedClips.every((c) => c.reversed) : clip.reversed;
     const allLooped = isMulti ? selectedClips.every((c) => c.loopEnabled) : clip.loopEnabled;
 
+    /*
+     * 「取自 MIDI 片段」的候选清单：**同一组里所有含 MIDI 的片段**（不含自己）。
+     *
+     * 【为什么按组而不是按轨道】一个编曲组里通常有贝斯、铺底、旋律三条 MIDI 轨，
+     * 而人声要跟的是它们合起来的和声走向。按轨道筛会逼用户先想"我要的是哪条轨"，
+     * 而他要回答的问题其实是"我要跟哪一段"。
+     *
+     * 【为什么没有组时退化成全部】没编组的工程是最常见的第一种状态。此时"同组"
+     * 无意义，退化成"工程里所有 MIDI 片段" —— 比整条入口消失好得多。
+     */
+    const allClips = useAppSelector((state) => state.session.clips);
+    const trackNames = useAppSelector((state) => state.session.tracks);
+    const pitchReferenceCandidates = React.useMemo<ClipMenuPitchReferenceCandidate[]>(() => {
+        const trackNameById = new Map(trackNames.map((track) => [track.id, track.name] as const));
+        const groupId = clip.groupId ?? null;
+        return allClips
+            .filter((candidate) => candidate.id !== clip.id)
+            .filter((candidate) => clipHasMidiTake(candidate))
+            .filter((candidate) => (groupId == null ? true : candidate.groupId === groupId))
+            .map((candidate) => ({
+                clipId: candidate.id,
+                // 名字 + 起点：两条同名片段（复制出来的）只能靠起点区分。
+                label: `${candidate.name || candidate.id}  ${formatSecondsCursor(candidate.startSec)}`,
+                trackName: trackNameById.get(candidate.trackId) ?? candidate.trackId,
+            }));
+    }, [allClips, trackNames, clip.groupId, clip.id]);
     const audioOnlyIds = selectedClips
         .filter((c) => !isPitchClip(c) && !isMidiTakeClip(c))
         .map((c) => c.id);
@@ -472,6 +500,9 @@ export const ClipContextMenu: React.FC<{
             ungroup: onUngroup != null,
             convertToPitchRef: onConvertToPitchRef != null,
             updatePitchRef: onUpdatePitchRef != null,
+            // 「取自 MIDI 片段」是**独立 App 独有**的入口（插件里 take 同时持有音频与
+            // MIDI，没有"另一条片段"这个概念，I8）。
+            attachPitchReference: !pluginMode,
             exportMidi: onExportMidi != null,
             // 【角色转换与试听都是**插件私有**状态】`set_midi_take_role` /
             // `set_midi_preview` 只写插件自己的 `EditState`（宿主只提供音符，不知道
@@ -492,6 +523,7 @@ export const ClipContextMenu: React.FC<{
             editRate: onEditRate != null,
             fadeShape: onFadeShapeChange != null,
         },
+        pitchReferenceCandidates,
         shortcuts,
         t,
     });
@@ -603,6 +635,14 @@ export const ClipContextMenu: React.FC<{
                 })
                 .then(() => void dispatch(fetchTimeline()));
         },
+        "pitch-reference-clear": () => {
+            // 只翻开关：规则与音符原样保留，重开时用户拿到的是同一份参考。
+            void paramsApi
+                .setMidiPitchSource(clip.id, resolveActiveMidiTake(clip)?.id ?? null, {
+                    enabled: false,
+                })
+                .then(() => void dispatch(fetchTimeline()));
+        },
         "midi-clear-pitch-ref": () => {
             void paramsApi
                 .setMidiPitchSource(clip.id, resolveActiveMidiTake(clip)?.id ?? null, {
@@ -620,6 +660,19 @@ export const ClipContextMenu: React.FC<{
     };
     // 声道模式是一族同形项：按前缀解析出模式号，避免在模型里塞 5 个闭包。
     const runAction = (key: string) => {
+        if (key.startsWith("pitch-reference-attach:")) {
+            const sourceClipId = key.slice("pitch-reference-attach:".length);
+            /*
+             * 【为什么 take 传 null】内核签名里的 take 是**源**片段的 take；空 = 源片段
+             * 的 active take。目标片段的 take 由内核自己取 active —— 用户刚右键的那条
+             * 片段，它的 active take 就是屏幕上那一条，没有第二个答案。
+             */
+            void paramsApi
+                .attachMidiPitchSource(clip.id, sourceClipId, null)
+                .then(() => void dispatch(fetchTimeline()));
+            close();
+            return;
+        }
         if (key.startsWith("edit-midi-take:")) {
             onEditMidi?.(clip.id, key.slice("edit-midi-take:".length));
             close();

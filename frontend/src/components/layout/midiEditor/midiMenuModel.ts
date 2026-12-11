@@ -108,12 +108,13 @@ export interface MidiMenuCaps {
      */
     readonly canMuteOthers: boolean;
     /**
-     * 能否查看片段信息。
+     * 能否把**另一条片段**挂成这条片段的音高参考（独立 App 的「取自 MIDI 片段」）。
      *
-     * 【为什么单列一位】信息对话框读的是 take 元数据；草稿态（空编辑器 / 音频片段）
-     * 还没有 take，打开它只会显示一排"没有"。I8 要求能力不可用 ⇒ 整项消失。
+     * 【为什么单列一位】它是唯一一条"跨片段"的命令：候选清单来自同一组里的其它
+     * 片段，而插件形态下**不存在**这个动作（宿主 item 的 take 同时持有音频与 MIDI，
+     * 参考恒来自自身，见 I8 / §3.5）。
      */
-    readonly canShowInfo: boolean;
+    readonly canAttachPitchReference: boolean;
     /**
      * 能否把音高来源烘焙成独立片段。
      *
@@ -426,36 +427,16 @@ export function midiMenuTree(
             separatorBefore: slot.separatorBefore,
         });
     }
-    if (surface === "note") {
-        /*
-         * 顶层只留最高频的编辑命令（5）、量化/移调（2）、More（1）与静音（1）。
-         * 其它所有容器与命令原样收进 More —— 功能不删，只少一次视觉扫描。
-         */
-        const edit = out.filter(
-            (node) => node.kind === "command" && midiCommandSpec(node.command).group === "edit",
-        );
-        const transform = out.filter(
-            (node) =>
-                node.kind === "command" && midiCommandSpec(node.command).group === "transform",
-        );
-        const heading = out.filter((node) => node.kind === "heading");
-        const topLevel = new Set([...edit, ...transform]);
-        const more = out.filter((node) => !topLevel.has(node) && node.kind !== "heading");
-        if (more.length > 0) {
-            return [
-                ...heading,
-                ...edit,
-                ...transform,
-                {
-                    kind: "submenu",
-                    submenu: "more",
-                    labelKey: "midi_more",
-                    members: more,
-                    separatorBefore: true,
-                },
-            ];
-        }
-    }
+    /*
+     * 【这里曾经有一段"音符菜单重组"】它在排版表之外又建了一棵树：把编辑与变换命令
+     * 提回顶层，其余全部塞进一个「更多 ▸」收容盒 —— 于是音符菜单实际是 8 项，
+     * 「更多」里 8 个节点、3 层深（更多 ▸ 变换 ▸ 量化），而排版表 `note` 里写的
+     * structure / select / view / property 四段**一条都没有出现在顶层**。
+     *
+     * 那是"一棵树、一张排版表"这条不变量的唯一破口：`MENU_LAYOUT` 与真实层级脱钩
+     * 之后，谁也说不清"这条命令到底摆在哪"。现在音符菜单完全由排版表决定，
+     * 收容盒这个类型也已经从联合里删掉（D2 / I702 / I703）。
+     */
     return out;
 }
 

@@ -9,11 +9,13 @@ import {
     MIDI_PITCH_SOURCE_ALL_CHANNELS,
     normalizePitchSourceState,
     pitchSourceChannelMask,
+    toBackendPitchSource,
     toBackendPitchSourceUpdate,
     type MidiPitchSourceOptions,
     type MidiPitchSourceState,
 } from "../../../../features/midiEditor/pitchSource";
 
+import { countParticipatingNotes } from "../midiReferenceScope";
 import { applyPreview, type MidiCommandContext } from "./context";
 
 /**
@@ -39,7 +41,8 @@ async function applyPitchSource(
     update: { readonly enabled?: boolean; readonly options?: MidiPitchSourceOptions },
     keepIndices?: readonly number[],
 ) {
-    const { clip, dispatch, refreshTake, showError, snapshotRef, t, takeId } = ctx;
+    const { clip, dispatch, refreshTake, showError, showNotice, snapshotRef, t, tVars, takeId } =
+        ctx;
     if (!clip) return;
     const result = await paramsApi.setMidiPitchSource(
         clip.id,
@@ -63,6 +66,21 @@ async function applyPitchSource(
     await dispatch(fetchTimeline());
     await refreshTake({ silent: true });
     /*
+     * 【成功也发言 —— 本面板唯一的例外（I706）】参考的结果在**画布之外**（另一条
+     * 片段的声音）。不说一句"已作为音高参考 · 12 枚音符"，用户唯一能得出的结论是
+     * "没生效"。这句话只在这条路径上出现，且 1.6 s 后自动消失。
+     */
+    if (update.enabled === false) {
+        showNotice(t("midi_reference_cleared"));
+    } else {
+        const options = update.options ?? currentPitchSourceState(ctx).options;
+        showNotice(
+            tVars("midi_reference_set", {
+                n: keepIndices?.length ?? countParticipatingNotes(options, ctx.baseNotes()),
+            }),
+        );
+    }
+    /*
      * 首次打开来源时把**监听**打开一次（Q4 的答案）。
      *
      * 【为什么只做一次】打开来源的语义是「这条 MIDI 现在是别的东西的音高来源」。
@@ -80,6 +98,60 @@ async function applyPitchSource(
 /** 当前来源**状态**（开关 + 规则；关闭时规则仍然在）。 */
 export function currentPitchSourceState(ctx: MidiCommandContext): MidiPitchSourceState {
     return normalizePitchSourceState(ctx.snapshotRef.current?.pitchSource);
+}
+
+/**
+ * 取自 MIDI 片段：把**另一条片段的一条 take** 挂到这条片段上（§3.4 / D8 / I707）。
+ *
+ * # 它写的是什么
+ *
+ * 目标 take **自己**：`attach_midi_pitch_source` 把源 take 的音符写进目标 take 的
+ * MIDI 数据（音频 + MIDI 同一 take），并打开音高参考。这正是 ARA 里宿主 item 的形状。
+ * 不新建片段、不新建轨道、不新建 take —— 复制出来的第二份数据在用户改源时不会联动，
+ * 而用户以为它们是一份。
+ *
+ * # 为什么规则取"当前的那一份"
+ *
+ * 用户可能已经调过通道掩码与压平方式。换一条来源不该把它重置成出厂默认 —— 那是
+ * 一次"我只想换个人唱"的操作，不是"重新配置规则"。
+ */
+export async function attachPitchReference(ctx: MidiCommandContext, sourceClipId: string) {
+    const { clip, dispatch, refreshTake, showError, showNotice, t, tVars } = ctx;
+    if (!clip || sourceClipId.length === 0) return;
+    /*
+     * `takeId` 是**源**片段的 take：空 = 源片段的 active take。目标 take 由内核自己
+     * 取 active —— 用户右键的那条片段，它的 active take 就是屏幕上那一条。
+     */
+    const result = await paramsApi.attachMidiPitchSource(
+        clip.id,
+        sourceClipId,
+        null,
+        toBackendPitchSource(currentPitchSourceState(ctx).options),
+    );
+    if (result && result.ok === false) {
+        const code = String(result.error ?? "");
+        showError(
+            t(
+                code === "midi_pitch_source_stale"
+                    ? "midi_pitch_source_stale"
+                    : "midi_pitch_source_failed",
+            ),
+            code,
+        );
+        return;
+    }
+    await dispatch(fetchTimeline());
+    await refreshTake({ silent: true });
+    /*
+     * 一次性读数（I706 的唯一例外）：参考的结果在画布之外（另一条片段的声音），
+     * 不给一句话用户无法确认它生效了。数字取**刷新之后**的派生行数 —— 与横幅
+     * 上的「N 枚参与」是同一个来源，不会出现"读数说 12、横幅说 15"。
+     */
+    showNotice(
+        tVars("midi_reference_set", {
+            n: ctx.snapshotRef.current?.pitchSourceNotes.length ?? 0,
+        }),
+    );
 }
 
 /**

@@ -216,7 +216,7 @@ export function MidiEditorPanel(_props: Props) {
                 shell={shell}
                 onCreateClip={() => dialogs.open("newClip")}
             />
-            <MidiEditorArea roll={roll} lanes={lanes} toolbar={toolbar} />
+            <MidiEditorArea roll={roll} lanes={lanes} />
             {/* 读数气泡：挂在面板根节点，因此卷帘、琴键、lane 共用同一套坐标与样式。 */}
             <MidiReadout api={readout} />
 
@@ -303,6 +303,30 @@ export function MidiEditorPanel(_props: Props) {
                     showError: shell.showError,
                     t: shell.t,
                     tVars: shell.tVars,
+                }}
+                noteProperties={{
+                    /*
+                     * 选区是**handle 集合**（`midiNoteIdentity`），只有卷帘窗口持有它：
+                     * 对话框用它换算"这次改哪几枚"，而不是自己再算一遍选区。
+                     */
+                    selection: roll.selection,
+                    readoutPosition: shell.readoutPosition,
+                    releaseVelocityRoundTrip: shell.releaseVelocityRoundTrip,
+                }}
+                takeLength={{
+                    seconds: toolbar.takeLengthSec,
+                    commit: toolbar.commitTakeLength,
+                    /*
+                     * 草稿**可以**写（它改的是本地草稿长度，物化时成为新片段的长度）；
+                     * 只有"宿主不允许写"或"这条 take 只读"时才禁用。
+                     */
+                    writable: shell.itemTarget.writable,
+                    readout: toolbar.readoutTakeLength,
+                    runCommand: shell.runCommand,
+                }}
+                pitchSource={{
+                    derivedNotes: roll.pitchSourceNotes.length,
+                    setOptions: shell.setPitchSourceOptions,
                 }}
                 pitchBake={shell.pitchBake}
                 stretchSelection={shell.stretchSelection}

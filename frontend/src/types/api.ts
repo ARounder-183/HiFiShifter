@@ -75,6 +75,12 @@ export interface TimelineClipTake {
      */
     midi_pitch_source?:
         { channels?: number; flatten?: "highest" | "lowest"; fill_gaps?: boolean } | boolean | null;
+    /** 「取自 MIDI 片段」的出处（缺省 = 音高线来自本 take 自己的音符）。 */
+    midi_pitch_reference?: {
+        clip_id: string;
+        take_id?: string;
+        source_name?: string;
+    } | null;
     midi_take_note_count?: number;
     midi_take_length_sec?: number;
     midi_take_note_data?: Array<{
@@ -198,6 +204,12 @@ export interface TimelineClip {
      */
     midi_pitch_source?:
         { channels?: number; flatten?: "highest" | "lowest"; fill_gaps?: boolean } | boolean | null;
+    /** 「取自 MIDI 片段」的出处（缺省 = 音高线来自本 take 自己的音符）。 */
+    midi_pitch_reference?: {
+        clip_id: string;
+        take_id?: string;
+        source_name?: string;
+    } | null;
     midi_take_note_count?: number;
     midi_take_length_sec?: number;
     midi_take_note_data?: Array<{

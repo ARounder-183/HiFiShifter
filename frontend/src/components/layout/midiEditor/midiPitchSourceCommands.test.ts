@@ -27,9 +27,27 @@ function context(pitchSource: MidiPitchSourceState): MidiCommandContext {
         dispatch: async () => undefined,
         refreshTake: async () => undefined,
         showError: () => undefined,
+        /*
+         * 成功也要发言（I706 的唯一例外）：参考的结果在画布之外，不给一句话用户
+         * 无法确认。这里只断言"它被调用了"，文案由词典门禁保证。
+         */
+        showNotice: () => undefined,
         t: (key: string) => key,
+        tVars: (key: string) => key,
         snapshotRef: { current: { pitchSource, contentHash: "hash-1" } as never },
         selectionChannels: [2],
+        // 参与音符数由 countParticipatingNotes 算；这里只要一份非空的音符表。
+        baseNotes: () => [
+            {
+                startSec: 0,
+                endSec: 1,
+                note: 60,
+                velocity: 100,
+                channel: 2,
+                muted: false,
+                releaseVelocity: 0,
+            },
+        ],
     } as unknown as MidiCommandContext;
 }
 

@@ -36,16 +36,14 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         expect(toolbar).not.toContain("<ToolbarField");
         expect(toolbar).not.toContain("<ToolbarOptionButton");
         expect(toolbar).not.toContain("MidiSelectionReadout");
-        // 三个选择器 / 字段都带可见名词（内容长度字段在自己的组件里，同样是行内名词）。
-        const takeLength = stripSourceComments(midiSource("MidiTakeLengthField.tsx"));
-        expect(takeLength).toContain("hs-type-muted");
-        expect(
-            (toolbar.match(/hs-type-muted/g)?.length ?? 0) +
-                (takeLength.match(/hs-type-muted/g)?.length ?? 0),
-        ).toBeGreaterThanOrEqual(3);
+        /*
+         * 【内容长度不再是工具条字段】它搬进对话框之后（D4），工具条上只剩两个
+         * 名词 + 值的控件：网格与音符长度。断言随之收窄 —— 数量变了，规则没变。
+         */
+        expect(toolbar.match(/hs-type-muted/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
         expect(toolbar).toContain('data-toolbar-control="midiGrid"');
         expect(toolbar).toContain('data-toolbar-control="midiNoteLength"');
-        expect(takeLength).toContain('data-toolbar-control="midiTakeLength"');
+        expect(toolbar).not.toContain('data-toolbar-control="midiTakeLength"');
         // 图标按钮仍然不带可见文字：`AppIconButton` 的 label 只在 tooltip / aria。
         for (const control of ["midiLane", "midiPreview", "midiChannelFilter", "midiSettings"]) {
             expect(toolbar, control + " 缺了标准图标按钮").toContain(control);
@@ -163,11 +161,16 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
          * 显式给出（`midi_take_length_unit_suffix`）—— 比"读数函数顺手补后缀"更强：
          * 一个没有后缀的数字字段在类型上就不成立。
          */
-        const takeLengthField = stripSourceComments(midiSource("MidiTakeLengthField.tsx"));
-        expect(takeLengthField).toContain("<AppNumberField");
-        expect(takeLengthField).toContain('suffix={t("midi_take_length_unit_suffix")}');
-        // 字段自己不得退回"裸时长"读数。
-        expect(takeLengthField).not.toContain("readoutDuration(");
+        /*
+         * 【字段换成对话框之后单位从哪来】它仍然是 `AppNumberField`，单位由
+         * `suffix` 显式给出（`midi_take_length_unit_suffix`）—— 比"读数函数顺手
+         * 补后缀"更强：一个没有后缀的数字字段在类型上就不成立。
+         */
+        const dialog = stripSourceComments(midiSource("MidiTakeLengthDialog.tsx"));
+        expect(dialog).toContain("<AppNumberField");
+        expect(dialog).toContain('suffix={t("midi_take_length_unit_suffix")}');
+        // 对话框自己不得退回"裸时长"读数。
+        expect(dialog).not.toContain("readoutDuration(");
     });
 
     it("G-TAKE-LENGTH-REACHABLE：任何宽度下内容长度都可达", () => {
@@ -181,15 +184,23 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         const overflow = stripSourceComments(midiSource("midiOverflowMenu.ts"));
         // 「⋯」只收"在工具条上有一个控件、但让位了"的东西 —— 内容长度不再是其一。
         expect(overflow).not.toContain('key: "take-length"');
-        const rail = stripSourceComments(midiSource("MidiNoteInspectorRail.tsx"));
-        expect(rail).toContain("<MidiTakeLengthField");
+        /*
+         * 【三条入口，没有一条是常驻字段（D4）】
+         * 1. 手柄：直接操作（拖动）；
+         * 2. 手柄右键 →「长度...」：精确输入（对话框）；
+         * 3. 工具条「⋯」：三条一键对齐。
+         * 常驻字段（`MidiTakeLengthField`）随检查器一起删除，因此"窄了就改不动"
+         * 这个缺陷从形状上消失了 —— 对话框与宽度无关。
+         */
+        expect(existsSync(join(MIDI_DIR, "MidiTakeLengthField.tsx"))).toBe(false);
         // 唯一写路径仍然是 `commitTakeLength`。
-        const field = stripSourceComments(midiSource("MidiTakeLengthField.tsx"));
-        expect(field).toContain("commitTakeLength");
-        expect(field).toContain("disabled={!writable}");
-        // 第四项「编辑…」已退役：菜单在两个表面上完全相同，词条也一并删除。
+        const dialog = stripSourceComments(midiSource("MidiTakeLengthDialog.tsx"));
+        expect(dialog).toContain("commitTakeLength");
+        expect(dialog).toContain("disabled={!ctx.writable}");
+        // 菜单里必须有精确输入那一条（它此前被删掉，理由是"已经有常驻字段"）。
         const menu = stripSourceComments(midiSource("takeLengthMenu.ts"));
         expect(menu).toContain('"midi_take_length_to_playhead"');
+        expect(menu).toContain('runCommand("takeLengthEdit")');
         expect(menu).not.toContain("onEdit");
     });
 
@@ -231,14 +242,16 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
          * 【为什么它现在叫「片段信息」而不是「信息对话框」】它已经搬进右轨的
          * 「片段」页（I304）：只读内容不该用模态挡住它描述的东西。
          */
-        const info = stripSourceComments(midiSource("MidiClipInfoPanel.tsx"));
-        expect(info).not.toContain("AppNumberField");
-        expect(info).not.toContain("commitTakeLength");
-        // 内容长度只在检查器「片段」页有一个可写字段；只读事实表不再重复它。
-        expect(info).not.toContain("midi_info_content_length");
-        // 面板里不许出现对话框（它由右轨承载）。
-        expect(info).not.toContain("AppDialog");
-        // 旧的两个只读模态已经删除：文件不存在，引用也不存在。
+        /*
+         * 【2026-12-12：只读事实表整个删除了（D5）】它列的 13 行里，"名字 / 起点 /
+         * 长度 / 速率"时间轴已经显示，"音符数"由参考横幅与工具条读数回答。剩下的
+         * 只是"这条 take 是什么"的调试视图 —— 而调试视图不属于用户。
+         *
+         * 因此判据从"这张表只读"变成"这张表不存在"：文件不在，且没有第二个只读
+         * 面板接手它。
+         */
+        expect(existsSync(join(MIDI_DIR, "MidiClipInfoPanel.tsx"))).toBe(false);
+        expect(existsSync(join(MIDI_DIR, "MidiEventListPanel.tsx"))).toBe(false);
         expect(existsSync(join(MIDI_DIR, "MidiInfoDialog.tsx"))).toBe(false);
         expect(existsSync(join(MIDI_DIR, "MidiEventListDialog.tsx"))).toBe(false);
     });
@@ -846,13 +859,18 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源 · 四", () => {
         ]) {
             expect(form, "表单里出现了命令名 " + command).not.toContain(command);
         }
-        // 来源规则只有一个编辑表面：检查器的「来源」页（对话框已删除）。
-        expect(existsSync(join(MIDI_DIR, "MidiPitchSourceDialog.tsx"))).toBe(false);
-        expect(stripSourceComments(midiSource("MidiPitchSourcePanel.tsx"))).toContain(
+        /*
+         * 【2026-12-12：唯一的编辑表面从"检查器那一页"变成"规则对话框"】检查器删除
+         * 之后，「来源」页没有了；规则仍然只有**一个**编辑表面 —— `MidiPitchSourceDialog`
+         * 里的 `MidiPitchSourceForm`。开关与"谁驱动谁"在画布顶部的参考横幅上。
+         */
+        expect(stripSourceComments(midiSource("MidiPitchSourceDialog.tsx"))).toContain(
             "<MidiPitchSourceForm",
         );
-        expect(stripSourceComments(midiSource("MidiNoteInspectorRail.tsx"))).toContain(
-            "<MidiPitchSourcePanel",
+        expect(existsSync(join(MIDI_DIR, "MidiPitchSourcePanel.tsx"))).toBe(false);
+        // 表单本身仍然不写命令名：它只摆控件、把改动交给调用方。
+        expect(stripSourceComments(midiSource("MidiReferenceBanner.tsx"))).toContain(
+            "MidiReferenceBanner",
         );
         // 音符长度（M-01）与网格同档：同一类控件不再分居两处。
         expect(toolbar).toContain('control="midiNoteLength"');

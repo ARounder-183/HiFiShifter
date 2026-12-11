@@ -91,16 +91,29 @@ export interface MidiToolbarControl {
     readonly labelKey: MessageKey;
 }
 
+/**
+ * 顺序 = 渲染顺序（从左到右）。手册那张表逐行与它比对，因此顺序也是契约的一部分。
+ *
+ * 【为什么 newClip 在第三位】它紧跟在"这条片段是谁"后面：没有绑定时它是**唯一**
+ * 的出路（没有片段就没有画布），有绑定时它不出现。位置与"目标的右侧、编辑控件的
+ * 左侧"一致 —— 它是"换一个对象"，不是"改这个对象"。
+ */
 export const MIDI_TOOLBAR_CONTROLS: readonly MidiToolbarControl[] = [
     { key: "target", labelKey: "midi_editor_target" },
     { key: "transportLocate", labelKey: "midi_transport_locate" },
+    /*
+     * 【它是有条件的】只在没有绑定 MIDI 片段时出现（面板外壳永远渲染，而"新建"
+     * 是空外壳唯一的行动入口）。清单仍然列它：手册必须写"没有片段时这里有一个
+     * 新建按钮"，而"清单漏一个按钮"正是这条不变量要防的那类缺陷（D16 / I712）。
+     */
+    { key: "newClip", labelKey: "midi_new_clip_title" },
     { key: "grid", labelKey: "midi_toolbar_grid" },
     { key: "noteLength", labelKey: "midi_settings_note_length" },
     { key: "snap", labelKey: "midi_snap" },
     { key: "loop", labelKey: "midi_loop" },
     { key: "laneStack", labelKey: "midi_lane_menu" },
-    { key: "channel", labelKey: "midi_channel_filter" },
     { key: "monitor", labelKey: "midi_monitor" },
+    { key: "channel", labelKey: "midi_channel_filter" },
     { key: "settings", labelKey: "midi_settings" },
     { key: "overflow", labelKey: "midi_more_actions" },
 ];

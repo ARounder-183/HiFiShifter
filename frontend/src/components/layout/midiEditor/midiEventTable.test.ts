@@ -1,27 +1,17 @@
 // 事件表的**表面契约**：宿主事件表里读到的每一条，要么被画出来，要么原样写回去 ——
-// 任何一条都不许在"去重 / 排序 / 列行"这三步里静默消失。
+// 任何一条都不许在"去重 / 排序"这两步里静默消失。
 //
-// 【为什么这组用例在前端】去重与列行都发生在这里（`normalizeExpression` 是写回前
+// 【为什么这组用例在前端】去重与排序都发生在这里（`normalizeExpression` 是写回前
 // 必做的一步）。后端已经把事件表读全了（见 `midi_event_table_tests.rs`），前端再
 // 把它合掉一条，用户看到的就是"宿主里的一段私有状态自己没了"——而日志里一个字
 // 都不会有。
+//
+// 【这里曾经还有「事件列表」那一半】它断言 `midiEventRows` 的行序与窗口化。那个
+// 只读列表随检查器一起删除了（D5）：它列的每一类事件要么画在画布上，要么在行头
+// 已标注"不可写回"；真要排查宿主侧的事实，宿主自己的事件表才是工具。
 import { describe, expect, test } from "vitest";
-import type { MidiExpressionEvent, MidiNote } from "../../../features/midiEditor/types";
+import type { MidiExpressionEvent } from "../../../features/midiEditor/types";
 import { normalizeExpression } from "./midiExpressionEdit";
-import { midiEventRows, midiEventListWindow } from "./midiEventListModel";
-
-function note(overrides: Partial<MidiNote> = {}): MidiNote {
-    return {
-        startSec: 0,
-        endSec: 0.5,
-        note: 60,
-        velocity: 100,
-        channel: 0,
-        muted: false,
-        releaseVelocity: 0,
-        ...overrides,
-    };
-}
 
 describe("normalizeExpression：写回前不许合掉任何一条系统消息", () => {
     test("同一时刻的两条未知 message 都留下（Raw 不是可去重的语义事件）", () => {
@@ -67,27 +57,5 @@ describe("normalizeExpression：写回前不许合掉任何一条系统消息", 
             { timeSec: 1, kind: { type: "pitch_bend", channel: 0, value: -100 } },
         ];
         expect(normalizeExpression(events).map((event) => event.timeSec)).toEqual([1, 2]);
-    });
-});
-
-describe("事件列表：mute 是标记，不是删除", () => {
-    test("空表是正常状态：0 行，不是错误", () => {
-        expect(midiEventRows([])).toEqual([]);
-        expect(midiEventListWindow({ rowCount: 0, scrollTopPx: 0, viewportHeightPx: 240 })).toEqual(
-            { start: 0, end: 0, padTopPx: 0, padBottomPx: 0 },
-        );
-    });
-
-    test("被 mute 的音符仍然占一行", () => {
-        const rows = midiEventRows([note({ muted: true })]);
-        expect(rows).toHaveLength(1);
-        expect(rows[0].note.muted).toBe(true);
-    });
-
-    test("同起点的和弦按音高排（列表与卷帘同一个阅读顺序）", () => {
-        const rows = midiEventRows([note({ note: 67 }), note({ note: 60 }), note({ note: 64 })]);
-        expect(rows.map((row) => row.note.note)).toEqual([60, 64, 67]);
-        // 原下标必须跟着走：点击要按**原表下标**选中，按排好的位置选会选错音符。
-        expect(rows.map((row) => row.index)).toEqual([1, 2, 0]);
     });
 });

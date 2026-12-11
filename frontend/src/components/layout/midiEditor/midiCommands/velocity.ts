@@ -24,6 +24,7 @@ export const velocityCommands = {
     // ── 力度与通道 ──────────────────────────────────────────────
     velocityUp: {
         group: "value",
+        scope: "note",
         labelKey: "midi_velocity_up",
         actionId: "midiEditor.velocityUp",
         surfaces: ["noteMenu", "laneVelocityBar"],
@@ -37,6 +38,7 @@ export const velocityCommands = {
     },
     velocityDown: {
         group: "value",
+        scope: "note",
         labelKey: "midi_velocity_down",
         actionId: "midiEditor.velocityDown",
         surfaces: ["noteMenu", "laneVelocityBar"],
@@ -49,16 +51,21 @@ export const velocityCommands = {
         },
     },
     /*
-     * 设为力度：**一个动词，两个作用域**。
+     * 力度：**一个动词，三种形态，一个对话框**。
      *
-     * 力度行上预填命中的那根柱的值（用户看到最高的那根柱，对话框里就是它）；
-     * 音符菜单上按选区走对话框自己的默认。旧实现在力度行上是一个五档子菜单
-     * （`velocityValue`），点一下直接落值 —— 同一个词，两种交互，而"能不能
-     * 精确输入"只在其中一边有。
+     * 【为什么三条合成一条】赋值 / 缩放 / 渐变打开的是**同一个对话框**，只差一个
+     * `mode` 预设；对话框内部本来就有三段切换。三条命令的代价是三份"有家"检查、
+     * 三条键位（其中两条没人绑），以及一个用户要读三遍才发现"它们是同一件事"的
+     * 菜单。合成之后**切换形态不丢参数**，因为参数本来就在同一份草稿里。
+     *
+     * 【为什么不再预设 mode】记忆表会带回用户上次用的形态 —— 那正是他要的。真正
+     * 需要预设的只有一处：力度行上预填命中的那根柱的值（用户看到最高的那根柱，
+     * 对话框里就该是它）。
      */
-    velocityFixed: {
+    velocity: {
         group: "value",
-        labelKey: "midi_velocity_fixed",
+        scope: "note",
+        labelKey: "midi_velocity_dialog",
         surfaces: ["noteMenu", "laneVelocityBar"],
         submenu: "velocity",
         visible: writeOnly,
@@ -68,29 +75,12 @@ export const velocityCommands = {
                 "velocity",
                 isLaneScope(ctx) && ctx.laneMenuRef.current?.value != null
                     ? { mode: "set", value: ctx.laneMenuRef.current.value }
-                    : { mode: "set" },
+                    : {},
             ),
-    },
-    velocityScale: {
-        group: "value",
-        labelKey: "midi_velocity_scale",
-        surfaces: ["noteMenu"],
-        submenu: "velocity",
-        visible: writeOnly,
-        disabled: noSelection,
-        run: (ctx) => ctx.dialogs.open("velocity", { mode: "scale" }),
-    },
-    velocityRamp: {
-        group: "value",
-        labelKey: "midi_velocity_ramp",
-        surfaces: ["noteMenu"],
-        submenu: "velocity",
-        visible: writeOnly,
-        disabled: noSelection,
-        run: (ctx) => ctx.dialogs.open("velocity", { mode: "ramp" }),
     },
     setChannel: {
         group: "value",
+        scope: "note",
         labelKey: "midi_note_channel",
         surfaces: ["noteMenu"],
         submenu: "channel",
@@ -115,6 +105,7 @@ export const velocityCommands = {
      */
     mute: {
         group: "property",
+        scope: "note",
         labelKey: "midi_mute_notes",
         actionId: "midiEditor.mute",
         surfaces: ["noteMenu", "laneVelocityBar"],
@@ -133,18 +124,62 @@ export const velocityCommands = {
             else void toggleMuteSelected(ctx);
         },
     },
+    /*
+     * 音符属性：**一个对话框**，七枚字段一次提交（D3）。
+     *
+     * 【为什么载荷是"第一枚音符的七枚字段"】多选时对话框只开放可批量字段，音高与
+     * 起止会禁用并标 `—`；草稿里仍然带着第一枚的值，因为"用户想改哪一枚"没有别的
+     * 答案 —— 而禁用之后那个值不会被写回去。
+     */
     noteProperties: {
         group: "property",
+        scope: "note",
         labelKey: "midi_note_properties",
         actionId: "midiEditor.noteProperties",
         surfaces: ["noteMenu"],
         disabled: noSelection,
-        run: (ctx) => ctx.openInspector("note"),
+        run: (ctx) => {
+            const indices = ctx.selectedIndices();
+            const first = indices.length > 0 ? ctx.baseNotes()[indices[0]!] : undefined;
+            if (!first) return;
+            ctx.dialogs.openWith({
+                kind: "noteProperties",
+                draft: {
+                    note: first.note,
+                    startSec: first.startSec,
+                    endSec: first.endSec,
+                    velocity: first.velocity,
+                    releaseVelocity: first.releaseVelocity,
+                    channel: first.channel,
+                    muted: first.muted,
+                },
+            });
+        },
+    },
+    /*
+     * 内容长度：**数值入口**（D4）。
+     *
+     * 【为什么它属于「片段」而不是「音符」】它改的是这条 take 自己的时间事实，
+     * 与哪几枚音符被选中无关。入口是标尺上那根手柄的右键菜单 —— 用户要精确输入时
+     * 已经把手放在那个数上了。
+     */
+    takeLengthEdit: {
+        group: "property",
+        scope: "clip",
+        labelKey: "midi_take_length_edit",
+        surfaces: ["handwrittenMenu"],
+        visible: writeOnly,
+        run: (ctx) =>
+            ctx.dialogs.openWith({
+                kind: "takeLength",
+                seconds: ctx.draftTakeLengthSec ?? ctx.takeLengthSec,
+            }),
     },
 
     // ── 微移（只有键位，没有菜单）───────────────────────────────
     nudgeLeft: {
         group: "value",
+        scope: "note",
         labelKey: "kb_midi_editor_nudge_left",
         actionId: "midiEditor.nudgeLeft",
         surfaces: [],
@@ -165,6 +200,7 @@ export const velocityCommands = {
     },
     nudgeRight: {
         group: "value",
+        scope: "note",
         labelKey: "kb_midi_editor_nudge_right",
         actionId: "midiEditor.nudgeRight",
         surfaces: [],
@@ -179,6 +215,7 @@ export const velocityCommands = {
     },
     nudgeUp: {
         group: "value",
+        scope: "note",
         labelKey: "kb_midi_editor_nudge_up",
         actionId: "midiEditor.nudgeUp",
         surfaces: [],
@@ -193,6 +230,7 @@ export const velocityCommands = {
     },
     nudgeDown: {
         group: "value",
+        scope: "note",
         labelKey: "kb_midi_editor_nudge_down",
         actionId: "midiEditor.nudgeDown",
         surfaces: [],
@@ -207,6 +245,7 @@ export const velocityCommands = {
     },
     nudgeOctaveUp: {
         group: "value",
+        scope: "note",
         labelKey: "kb_midi_editor_nudge_octave_up",
         actionId: "midiEditor.nudgeOctaveUp",
         surfaces: [],
@@ -218,6 +257,7 @@ export const velocityCommands = {
     },
     nudgeOctaveDown: {
         group: "value",
+        scope: "note",
         labelKey: "kb_midi_editor_nudge_octave_down",
         actionId: "midiEditor.nudgeOctaveDown",
         surfaces: [],
@@ -231,6 +271,7 @@ export const velocityCommands = {
     // ── 工具条（常驻控件，不进任何菜单）─────────────────────────
     setGrid: {
         group: "toolbar",
+        scope: "canvas",
         labelKey: "midi_toolbar_grid",
         surfaces: ["toolbarOverflow"],
         run: (ctx, payload) => {
@@ -242,6 +283,7 @@ export const velocityCommands = {
     },
     toggleMidiSnap: {
         group: "toolbar",
+        scope: "canvas",
         labelKey: "midi_snap",
         surfaces: ["toolbarOverflow"],
         checked: (state) => state.midiSnapEnabled,

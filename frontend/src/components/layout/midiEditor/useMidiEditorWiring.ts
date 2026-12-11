@@ -36,9 +36,10 @@ import { isEditableTarget } from "../../../features/keybindings";
 import { isActiveMidiEditorRoot } from "./midiEditorActiveRoot";
 import { indicesOfHandles } from "./midiNoteIdentity";
 import { isMidiEditCommand, type MidiEditCommand, type MidiMenuCaps } from "./midiMenuModel";
-import { MIDI_INSPECTOR_AUTO_OPEN_PX, type MidiInspectorTab } from "./midiInspector";
 import type { MidiLaneSpec } from "../../../features/midiEditor/lanes";
 import { useMidiCommands } from "./useMidiCommands";
+import { attachPitchReference as attachPitchReferenceImpl } from "./midiCommandActions";
+import type { MidiCommandContext } from "./midiCommandActions";
 import { handleMidiEscape } from "./midiEscape";
 import { clipLoopEnabled } from "../../../features/session/clipLoop";
 import { useMidiEditorMenu } from "./useMidiEditorMenu";
@@ -204,46 +205,12 @@ function useMidiEditorWiring(args: MidiEditorWiringArgs) {
         (value: number) => openDialog("velocity", { mode: "set", value }),
         [openDialog],
     );
-    /**
-     * 音符检查器是**卷帘内的右轨**，不是对话框 —— 它必须与卷帘同时可见、同时可操作，
-     * 因此不参与"一次只开一个"的联合。
-     */
-    const [inspectorOpen, setInspectorOpenState] = React.useState(true);
-    /**
-     * 用户是否亲手开/关过检查器。
-     *
-     * 【为什么需要】默认可见性由**面板宽度**决定；但用户一旦关掉，窗口再变宽
-     * 也不该把它抢回来。自动判据只写"没被用户碰过"的那一次。
-     */
-    const inspectorTouchedRef = React.useRef(false);
-    const setInspectorOpen = React.useCallback((open: boolean) => {
-        inspectorTouchedRef.current = true;
-        setInspectorOpenState(open);
-    }, []);
-    React.useEffect(() => {
-        const root = rootRef.current;
-        if (!root) return;
-        const apply = (width: number) => {
-            if (inspectorTouchedRef.current) return;
-            setInspectorOpenState(width >= MIDI_INSPECTOR_AUTO_OPEN_PX);
-        };
-        apply(root.getBoundingClientRect().width);
-        // jsdom 没有 ResizeObserver：测试里按首次测量值决定，不引入假实现。
-        if (typeof ResizeObserver === "undefined") return;
-        const observer = new ResizeObserver((entries) => {
-            const width = entries[0]?.contentRect.width;
-            if (width != null) apply(width);
-        });
-        observer.observe(root);
-        return () => observer.disconnect();
-    }, [rootRef]);
     /*
-     * 右轨的**页签**：音符（可编辑）/ 片段（只读事实 + 事件列表）。
-     *
-     * 【为什么它也是模型状态】「片段信息」与「事件列表」两条命令都打开同一个右轨，
-     * 只是落在不同页签上 —— 页签因此是**命令的落点**，而不是组件内部的开关。
+     * 【这里曾经是检查器的三个状态】`inspectorOpen`（默认可见性由面板宽度推出的
+     * ResizeObserver 决定）、`inspectorTouchedRef`（用户碰过就不再自动改）与
+     * `inspectorTab`（四条命令的落点）。整套东西在 D1 之后不存在：面板的用户可见
+     * 表面只有画布、菜单与对话框，而"面板够宽就常驻一列字段"正是那个第四层。
      */
-    const [inspectorTab, setInspectorTab] = React.useState<MidiInspectorTab>("note");
 
     /**
      * 量化对话框打开时的**落点预览**（F-02）。
@@ -439,7 +406,13 @@ function useMidiEditorWiring(args: MidiEditorWiringArgs) {
      * 句柄（ref、state setter、已 memo 的回调）。对象字面量每次渲染重建一次，
      * 但字段本身的 identity 不变 —— 与直接闭包捕获的语义完全一致。
      */
-    const commands = useMidiCommands({
+    /*
+     * 【为什么先取一个名字再交出去】命令层拿到的是一份**显式对象**；把它绑到一个
+     * const 之后，同一个对象还能被接线层自己复用一次 —— 例如「取自 MIDI 片段」的
+     * 写入路径（它需要 `clip` / `dispatch` / `refreshTake` 等同一批句柄）。
+     * 写成内联字面量就只能有命令层一个读者。
+     */
+    const commandContext: MidiCommandContext = {
         clip,
         itemTarget,
         takeId,
@@ -485,18 +458,18 @@ function useMidiEditorWiring(args: MidiEditorWiringArgs) {
         showNotice,
         dialogs,
         /*
-         * 打开右轨并切到指定页签。
+         * 取自 MIDI 片段：命令层只交出"哪一条源片段"，写入路径在这里。
          *
-         * 【为什么带页签参数】`noteProperties` / `info` / `eventList` 三条命令都开同一个
-         * 右轨，只有落点不同。分成三个开关就是三份"开着还是关着"的真值。
+         * 【为什么不把 API 直接给命令】命令层的职责是"读上下文、算出要做什么"；
+         * 一次跨片段写入要带着错误分类、时间线刷新与 take 重读，那是接线层的事。
          */
-        openInspector: (tab) => {
-            setInspectorTab(tab);
-            setInspectorOpen(true);
-        },
+        attachPitchReference: (sourceClipId) =>
+            attachPitchReferenceImpl(commandContext, sourceClipId),
         dispatch,
         t,
-    });
+        tVars,
+    };
+    const commands = useMidiCommands(commandContext);
     /*
      * 命令层就绪：把菜单项的 `onSelect` 接到唯一的派发入口上。
      * 与 `viewportRef.current = …` 同一条做法 —— 写 ref 不触发渲染。
@@ -642,10 +615,6 @@ function useMidiEditorWiring(args: MidiEditorWiringArgs) {
         openDialog,
         openDialogWith,
         openVelocityDialog,
-        inspectorOpen,
-        setInspectorOpen,
-        inspectorTab,
-        setInspectorTab,
         selectionChannels,
         menu,
         setMenu,

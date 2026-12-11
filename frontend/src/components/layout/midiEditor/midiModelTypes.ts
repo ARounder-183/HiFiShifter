@@ -194,10 +194,6 @@ export interface MidiRollModel {
     readonly loading: MidiEditorModelFlat["loading"];
     readonly preview: MidiEditorModelFlat["preview"];
     readonly audition: MidiEditorModelFlat["audition"];
-    readonly inspectorOpen: MidiEditorModelFlat["inspectorOpen"];
-    readonly setInspectorOpen: MidiEditorModelFlat["setInspectorOpen"];
-    readonly inspectorTab: MidiEditorModelFlat["inspectorTab"];
-    readonly setInspectorTab: MidiEditorModelFlat["setInspectorTab"];
     readonly setPitchSourceOptions: MidiEditorModelFlat["setPitchSourceOptions"];
     readonly snapshot: MidiEditorModelFlat["snapshot"];
     readonly clip: MidiEditorModelFlat["clip"];

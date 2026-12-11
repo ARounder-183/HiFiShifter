@@ -29,7 +29,7 @@ function state(overrides: Partial<MidiCommandState> = {}): MidiCommandState {
             canOpenHostEditor: false,
             canChangePitchSource: true,
             canMuteOthers: true,
-            canShowInfo: true,
+            canAttachPitchReference: true,
             canBakePitchSource: true,
         },
         selectionCount: 1,

@@ -15,7 +15,10 @@ import {
     importedClipId,
     basenameFromPath,
 } from "./helpersCore";
-import { normalizePitchSourceState } from "../../midiEditor/pitchSource";
+import {
+    normalizeMidiPitchReference,
+    normalizePitchSourceState,
+} from "../../midiEditor/pitchSource";
 import { pruneMidiClipCaches } from "../../midiEditor/clipPreview";
 import { parseClipTakes } from "./helpersTakes";
 import { intentPlayheadSec } from "./playheadIntent";
@@ -351,6 +354,7 @@ function applyTimelineStateInner(
             midiTakeLengthSec: clip.midi_take_length_sec,
             midiContentKind: clip.midi_content_kind,
             midiPitchSource: normalizePitchSourceState(clip.midi_pitch_source),
+            midiPitchReference: normalizeMidiPitchReference(clip.midi_pitch_reference),
             midiTakeContentHash: clip.midi_take_content_hash,
             midiSourcePath: clip.midi_source_path,
             midiPreviewEnabled: clip.midi_preview_enabled,

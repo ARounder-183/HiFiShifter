@@ -54,6 +54,43 @@ export interface MidiPitchSourcePayload {
     readonly fill_gaps?: boolean;
 }
 
+/**
+ * 「取自 MIDI 片段」的出处（`null` = 音高线来自这条 take 自己的音符）。
+ *
+ * 【为什么前端也要一份】横幅要写「取自「Bass」」，片段头部要显示 `◇ 参考`。
+ * 两者读同一个字段，因此它必须与 `pitchSource` 一起被归一化、一起进 take 快照 ——
+ * 否则"打开 MIDI 编辑器之后徽标消失"就是必然的回归。
+ */
+export interface MidiPitchReferenceInfo {
+    /** 源片段 id。 */
+    readonly clipId: string;
+    /** 源 take id；`null` = 源片段的 active take。 */
+    readonly takeId: string | null;
+    /** 源片段名（后端解析后的显示名）；源片段已不存在时为 `null`。 */
+    readonly sourceName: string | null;
+}
+
+/**
+ * 归一化「取自」的出处。
+ *
+ * 接受后端的 snake_case 形状（`{ clip_id, take_id?, source_name? }`）与已经归一化过的
+ * camelCase 形状；缺 id 一律当作"没有出处"——一条指不到任何片段的出处只会让横幅
+ * 写出一个空名字。
+ */
+export function normalizeMidiPitchReference(value: unknown): MidiPitchReferenceInfo | null {
+    if (value == null || typeof value !== "object") return null;
+    const record = value as Record<string, unknown>;
+    const clipId = record.clipId ?? record.clip_id;
+    if (typeof clipId !== "string" || clipId.length === 0) return null;
+    const takeId = record.takeId ?? record.take_id;
+    const sourceName = record.sourceName ?? record.source_name;
+    return {
+        clipId,
+        takeId: typeof takeId === "string" && takeId.length > 0 ? takeId : null,
+        sourceName: typeof sourceName === "string" && sourceName.length > 0 ? sourceName : null,
+    };
+}
+
 /** 通道数（与声道身份板同一个数字）。 */
 export const MIDI_PITCH_SOURCE_CHANNEL_COUNT = 16;
 

@@ -65,7 +65,7 @@ function input(overrides: Partial<MidiMenuInput> = {}): MidiMenuInput {
             canOpenHostEditor: false,
             canChangePitchSource: true,
             canMuteOthers: true,
-            canShowInfo: true,
+            canAttachPitchReference: true,
             canBakePitchSource: true,
         },
         view: { ghostNotes: false, showMidiLayer: true },
@@ -109,8 +109,12 @@ describe("能力位决定可见性", () => {
         expect(find(menu, "velocityUp")).toBeUndefined();
         // 属性对话框仍可用：它不写数据（提交时才写）。
         expect(find(menu, "noteProperties")).toBeDefined();
-        // 读操作照常（S-04：选择族在三个表面**同构**，成员完全一致）。
-        expect(find(menu, "selectAll")).toBeDefined();
+        /*
+         * 【选择族不在音符菜单里（D14）】「全选 / 反选 / 选同类」的主语是**画布**，
+         * 不是被点中的那几枚音符。它们的新家是空白右键的「选择 ▸」与快捷键 ——
+         * 因此这里反过来断言：只读形态下音符菜单里既没有写入项，也没有选择项。
+         */
+        expect(find(menu, "selectAll")).toBeUndefined();
     });
 
     it("只读形态下静音**消失**（它是写入，不是属性）", () => {
@@ -132,7 +136,7 @@ describe("能力位决定可见性", () => {
                     canOpenHostEditor: false,
                     canChangePitchSource: false,
                     canMuteOthers: false,
-                    canShowInfo: false,
+                    canAttachPitchReference: false,
                     canBakePitchSource: false,
                 },
             }),
@@ -166,7 +170,6 @@ describe("能力位决定可见性", () => {
             "exportMidi",
             "importMidiFile",
             "openHostEditor",
-            "midiInfo",
         ]);
         /*
          * 【音符右键里**没有**这个盒子（2026-12-10）】文件族是**片段级**动作，
@@ -208,7 +211,6 @@ describe("能力位决定可见性", () => {
             "pasteSmf",
             "exportMidi",
             "importMidiFile",
-            "midiInfo",
         ]);
     });
 
@@ -475,22 +477,31 @@ describe("勾选态只出现在开关上", () => {
 });
 
 describe("三个面板工具有了命令身份", () => {
-    it("和弦印章在音符菜单的变换盒子里", () => {
+    /*
+     * 【这里曾经断言"和弦印章在 更多 ▸ 变换 ▸ 里"】那个「更多」收容盒已经删除
+     * （D2 / I702）。和弦印章现在就在音符菜单**顶层**的「变换 ▸」盒子里 ——
+     * 一次悬停，而不是两次。
+     */
+    it("和弦印章在音符菜单的变换盒子里（而且盒子在顶层）", () => {
         const menu = buildNoteMenu(input());
-        const more = flatten(menu).find((entry) => entry.key === "more");
-        expect(more, "音符菜单没有「更多」盒子").toBeDefined();
-        const transform = flatten(more!.items!).find((entry) => entry.key === "transform");
-        expect(transform, "「更多」里没有「变换」盒子").toBeDefined();
+        expect(
+            flatten(menu).find((entry) => entry.key === "more"),
+            "「更多」收容盒又出现了",
+        ).toBeUndefined();
+        const transform = menu.find((entry) => entry.key === "transform");
+        expect(transform, "音符菜单顶层没有「变换」盒子").toBeDefined();
         expect(transform!.items!.map((entry) => entry.key)).toContain("chordStamp");
     });
 
-    it("事件列表与快捷键在空白菜单的视图盒子里", () => {
+    it("命令带在空白菜单的视图盒子里", () => {
         const menu = buildEmptyMenu(input({ surface: "empty" }));
         const view = menu.find((entry) => entry.key === "view");
         expect(view, "空白菜单没有「视图」盒子").toBeDefined();
         expect(view!.items!.map((entry) => entry.key)).toEqual(
-            expect.arrayContaining(["eventList", "commandPalette"]),
+            expect.arrayContaining(["commandPalette"]),
         );
+        // 事件列表随检查器一起删除（D5）：它不再出现在任何菜单里。
+        expect(view!.items!.map((entry) => entry.key)).not.toContain("eventList");
     });
 
     it("和弦印章没有选中时只禁用、不消失（'为什么点不了'比'这里什么都没有'好读）", () => {
@@ -617,7 +628,7 @@ describe("菜单形状（I19 一条菜单带）", () => {
                 canOpenHostEditor: true,
                 canChangePitchSource: true,
                 canMuteOthers: true,
-                canShowInfo: true,
+                canAttachPitchReference: true,
                 canBakePitchSource: true,
             },
             // 控制器行表面要一个"命中的值"，否则值域盒子没有勾选态。
@@ -645,12 +656,17 @@ describe("菜单形状（I19 一条菜单带）", () => {
         }
     });
 
-    it("submenuAdmitted：不足 4 项不成盒子，值域豁免", () => {
-        expect(submenuAdmitted("transform", 3)).toBe(false);
-        expect(submenuAdmitted("transform", 4)).toBe(true);
+    /*
+     * 【门槛从 4 降到 3（D13）】4 是**形状**判据，不是可用性判据：它把「力度 ▸」
+     * 压在门槛下，于是三条同族命令被平铺进顶层，音符菜单因此比设计长两行，而
+     * "力度"这个概念反而看不见了。3 项开始才像一个族；2 项仍然是"多一次点击"。
+     */
+    it("submenuAdmitted：不足 3 项不成盒子，值域豁免", () => {
+        expect(submenuAdmitted("transform", 2)).toBe(false);
+        expect(submenuAdmitted("transform", 3)).toBe(true);
         // 值域不是"族"，是一个枚举：16 个通道平铺会把顶层撑成 16 行。
         expect(submenuAdmitted("channel", 1)).toBe(true);
-        expect(MIDI_SUBMENU_MIN_MEMBERS).toBe(4);
+        expect(MIDI_SUBMENU_MIN_MEMBERS).toBe(3);
     });
 
     it("层级不超过两层", () => {
@@ -788,7 +804,7 @@ describe("只读 take 的角色项（G-READONLY-ROLE）", () => {
         canOpenHostEditor: false,
         canChangePitchSource: false,
         canMuteOthers: false,
-        canShowInfo: true,
+        canAttachPitchReference: true,
         canBakePitchSource: false,
     };
 
@@ -811,13 +827,20 @@ describe("只读 take 的角色项（G-READONLY-ROLE）", () => {
 
     it("可写形态下这些项都在（否则上面两条断言是空的）", () => {
         const empty = buildEmptyMenu(input({ surface: "empty" }));
-        expect(find(empty, "pitchSourceFromSelection")).toBeDefined();
         expect(find(empty, "pitchSourceFromChannels")).toBeDefined();
+        expect(find(empty, "pitchSourceRules")).toBeDefined();
         expect(find(empty, "bakePitchSource")).toBeDefined();
         expect(find(empty, "pitchSourceEnabled")).toBeDefined();
         expect(find(empty, "pitchSourceLowest")).toBeDefined();
-        // 音符右键里一条都没有（片段级动作不混进逐音符菜单）。
-        expect(find(buildNoteMenu(input()), "pitchSource")).toBeUndefined();
+        /*
+         * 【「以选中音符为参考」只在音符右键里】它没有 submenu，因此作为**顶层命令**
+         * 出现在音符菜单（"就这几枚"是关于被点中的那几枚的动作），而不是规则盒子里
+         * 的一项。空白菜单里那一条在盒子里读起来与"改整条规则"没有区别。
+         */
+        expect(find(empty, "pitchSourceFromSelection")).toBeUndefined();
+        const note = buildNoteMenu(input());
+        expect(find(note, "pitchSourceFromSelection")).toBeDefined();
+        expect(find(note, "pitchSource")).toBeUndefined();
     });
 });
 
@@ -901,7 +924,7 @@ describe("草稿态的能力位（G-DRAFT-CAPS）", () => {
         canOpenHostEditor: false,
         canChangePitchSource: false,
         canMuteOthers: false,
-        canShowInfo: false,
+        canAttachPitchReference: false,
         canBakePitchSource: false,
     };
 

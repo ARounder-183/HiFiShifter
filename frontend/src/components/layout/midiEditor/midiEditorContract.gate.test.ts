@@ -515,7 +515,7 @@ function readyMenuInput(): MidiMenuInput {
             canOpenHostEditor: true,
             canChangePitchSource: true,
             canMuteOthers: true,
-            canShowInfo: true,
+            canAttachPitchReference: true,
             canBakePitchSource: true,
         },
         selectionCount: 2,
@@ -1014,5 +1014,90 @@ describe("门禁：声称与行为一致（I206 / I211）", () => {
         expect(midiCode("midiGestureTable.ts")).toContain(
             "readonly readPlayheadSourceSec: () => number | null;",
         );
+    });
+});
+
+describe("门禁：三层表面（画布 / 命令面 / 对话框）", () => {
+    it("G-NO-INSPECTOR：检查器（右轨）整条不存在", () => {
+        const files = midiProductFiles();
+        expect(files.length).toBeGreaterThan(40);
+        /*
+         * 【为什么按字符串扫】检查器不是"某一行写错了"，而是一整块表面。它回归时不会
+         * 让任何一条行为测试变红 —— 它只是**多出**一个面板。唯一可靠的判据是"那些
+         * 名字一个都不在了"：DOM 钩子、状态位、组件名、模型文件。
+         */
+        const banned = [
+            "data-hs-midi-inspector",
+            "openInspector",
+            "inspectorOpen",
+            "inspectorTab",
+            "MidiNoteInspectorRail",
+            "MidiClipInfoPanel",
+            "MidiEventListPanel",
+            "MidiTakeLengthField",
+            "MidiPitchSourcePanel",
+        ];
+        const offenders: string[] = [];
+        for (const name of files) {
+            /*
+             * 【为什么扫剥掉注释的源码】那两个名字必须能从**代码**里消失（字段、钩子、
+             * DOM 属性）；而头注里写着"这里曾经是检查器的四个字段"恰恰是要保留的
+             * 历史 —— 下一轮想加回来的人应当先读到为什么删。
+             */
+            const code = midiCode(name);
+            for (const token of banned) {
+                if (code.includes(token)) offenders.push(name + " → " + token);
+            }
+        }
+        expect(offenders, "检查器的痕迹还在（见计划 D1 / I701）").toEqual([]);
+    });
+
+    it("G-NO-MORE-BOX：「更多」容器整条不存在", () => {
+        const code = midiCode("midiMenuModel.ts");
+        /*
+         * 【判据是子菜单种类，不是文案】`more` 曾经是一个 `MidiSubmenuKind`，模型按它把
+         * 排不下的项重新装箱。文案换成「其他」不会让这个回归消失，因此扫的是种类名与
+         * 装箱分支本身。
+         */
+        expect(code).not.toContain('"more"');
+        expect(midiCode("midiCommandSpecs.ts")).not.toContain('"more"');
+        expect(midiCode("midiMenuLayout.ts")).not.toContain("more:");
+        // 一级项不再被截断成"前 N 条 + 更多"：排版表直接给出全部槽位。
+        expect(midiCode("midiMenuLayout.ts")).not.toContain("MIDI_MORE_MIN_MEMBERS");
+    });
+
+    it("G-REFERENCE-BANNER：横幅只在参考态出现，且两个按钮都接上", () => {
+        const code = midiCode("MidiEditorArea.tsx");
+        // 条件渲染：`reference.enabled ? <div> : null`（横幅是状态出口，不是一个常驻面板）。
+        expect(code).toContain("{reference.enabled ? (");
+        expect(code).toContain("<MidiReferenceBanner");
+        // 「规则...」与「关闭参考」都必须真的发命令，而不是占位按钮。
+        expect(code).toContain('runMenuCommand("pitchSourceRules")');
+        expect(code).toContain('runMenuCommand("pitchSourceEnabled")');
+        // 「取自「X」」那一段读的是片段级出处（不是快照）。
+        expect(code).toContain("midiPitchReference");
+    });
+});
+
+describe("门禁：宿主 MIDI 真话", () => {
+    it("G-HOST-MIDI-NO-NULL-QUERY：读事件表只给真实缓冲区", () => {
+        const source = read(
+            join("..", "backend", "hifishifter-plugin", "src", "host", "reaper", "midi.rs"),
+        );
+        /*
+         * 【为什么是"同一行"】REAPER 7.85 的插件上下文里 `MIDI_GetAllEvts(take, NULL, &size)`
+         * 恒返回 false（真机实证）。它唯一合法的用法是 `apply_event_table` 写回时的空指针，
+         * 而那是**另一个**函数。同一行同时出现 `get_all` 与 `null_mut()` 就只能是那次
+         * 尺寸查询又被写回来了。
+         */
+        const offenders = source
+            .split(/\r?\n/)
+            .map((line, index) => ({ line, index: index + 1 }))
+            .filter(({ line }) => line.includes("get_all") && line.includes("null_mut()"))
+            .map(({ line, index }) => index + ": " + line.trim());
+        expect(offenders, "`MIDI_GetAllEvts(take, NULL, …)` 又回来了").toEqual([]);
+        // 扫描下界：函数名在，否则上面那条断言扫的是空文件。
+        expect(source).toContain("fn read_all_events(");
+        expect(source).toContain("INITIAL_EVENT_TABLE_BYTES");
     });
 });

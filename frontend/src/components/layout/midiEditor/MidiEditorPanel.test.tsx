@@ -161,8 +161,16 @@ function makeModel(overrides: Partial<Record<string, unknown>> = {}): MidiEditor
         setMenu: noop,
         menuEntries: [],
         dialogs: { current: { kind: "none" }, open: noop, patch: noop, close: noop },
-        inspectorOpen: false,
-        setInspectorOpen: noop,
+        /*
+         * 参考横幅与三支新对话框读的字段（它们取代了检查器的四个状态）。
+         *
+         * 【为什么每个都必须显式给】面板是组合根：少一个字段，整棵树在第一次渲染
+         * 就崩在 `undefined.length` 上 —— 而那正是"新增一个字段"最容易漏掉的地方。
+         */
+        pitchSourceNotes: [],
+        releaseVelocityRoundTrip: true,
+        commitTakeLength: async () => true,
+        setPitchSourceOptions: noop,
         t: (key: keyof typeof enUS) => String(enUS[key] ?? key),
         tVars: (key: keyof typeof enUS) => String(enUS[key] ?? key),
         ...overrides,

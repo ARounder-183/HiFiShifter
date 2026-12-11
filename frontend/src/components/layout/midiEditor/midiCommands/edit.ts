@@ -26,6 +26,7 @@ export const editCommands = {
     // ── 编辑（剪贴板 / 结构 / 新建）──────────────────────────────
     cut: {
         group: "edit",
+        scope: "note",
         labelKey: "midi_cut",
         actionId: "midiEditor.cut",
         surfaces: ["noteMenu"],
@@ -37,6 +38,7 @@ export const editCommands = {
     },
     copy: {
         group: "edit",
+        scope: "note",
         labelKey: "midi_copy",
         actionId: "midiEditor.copy",
         surfaces: ["noteMenu"],
@@ -58,6 +60,7 @@ export const editCommands = {
      */
     paste: {
         group: "edit",
+        scope: "note",
         labelKey: "midi_paste_here",
         actionId: "midiEditor.paste",
         surfaces: ["noteMenu", "emptyMenu"],
@@ -74,6 +77,7 @@ export const editCommands = {
     },
     duplicate: {
         group: "edit",
+        scope: "note",
         labelKey: "midi_duplicate",
         actionId: "midiEditor.duplicate",
         surfaces: ["noteMenu"],
@@ -96,6 +100,7 @@ export const editCommands = {
      */
     delete: {
         group: "edit",
+        scope: "note",
         labelKey: "midi_delete",
         actionId: "midiEditor.delete",
         surfaces: ["noteMenu", "laneVelocityBar", "laneVelocityEmpty"],
@@ -109,6 +114,7 @@ export const editCommands = {
     },
     newNoteHere: {
         group: "edit",
+        scope: "note",
         labelKey: "midi_new_note_here",
         surfaces: ["emptyMenu"],
         visible: writeOnly,
@@ -132,6 +138,7 @@ export const editCommands = {
     // ── 结构（分割 / 合并）──────────────────────────────────────
     split: {
         group: "structure",
+        scope: "note",
         labelKey: "midi_split_at_playhead",
         actionId: "midiEditor.split",
         surfaces: ["noteMenu"],
@@ -143,6 +150,7 @@ export const editCommands = {
     },
     join: {
         group: "structure",
+        scope: "note",
         labelKey: "midi_join_notes",
         actionId: "midiEditor.join",
         surfaces: ["noteMenu"],

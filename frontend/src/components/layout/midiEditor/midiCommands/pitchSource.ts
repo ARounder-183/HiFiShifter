@@ -4,6 +4,7 @@
  * 九条命令共同描述一件东西 —— 这条 take 的音高从哪里来。
  */
 import type { MidiCommandSpec, MidiEditCommand } from "../midiCommandSpecs";
+import { normalizePitchSourceState } from "../../../../features/midiEditor/pitchSource";
 import { noSelection } from "./common";
 import {
     setPitchSourceAllChannels,
@@ -25,6 +26,7 @@ export const pitchSourceCommands = {
      */
     pitchSourceEnabled: {
         group: "pitchSource",
+        scope: "note",
         labelKey: "midi_pitch_source_enabled",
         surfaces: ["emptyMenu", "toolbarOverflow"],
         submenu: "pitchSource",
@@ -40,6 +42,7 @@ export const pitchSourceCommands = {
      */
     pitchSourceHighest: {
         group: "pitchSource",
+        scope: "note",
         labelKey: "midi_pitch_source_highest",
         surfaces: ["emptyMenu", "toolbarOverflow"],
         submenu: "pitchSource",
@@ -53,6 +56,7 @@ export const pitchSourceCommands = {
     },
     pitchSourceLowest: {
         group: "pitchSource",
+        scope: "note",
         labelKey: "midi_pitch_source_lowest",
         surfaces: ["emptyMenu", "toolbarOverflow"],
         submenu: "pitchSource",
@@ -70,9 +74,15 @@ export const pitchSourceCommands = {
      */
     pitchSourceFromSelection: {
         group: "pitchSource",
+        scope: "note",
         labelKey: "midi_pitch_source_from_selection",
-        surfaces: ["emptyMenu", "toolbarOverflow"],
-        submenu: "pitchSource",
+        /*
+         * 【为什么它没有 submenu】它是音符右键里唯一一条参考动作："就这几枚"是
+         * 用户指着几枚音符问的问题，不是"我要改一条规则"。没有 submenu ⇒ 它作为
+         * 顶层命令出现在音符菜单，而空白菜单里的完整规则盒子不受影响（同一族里
+         * 其余成员仍然住在盒子里）。
+         */
+        surfaces: ["noteMenu", "toolbarOverflow"],
         separatorBefore: true,
         /*
          * 它**改动音符**（把其余音符静音），而插件形态下音符的权威在宿主 ——
@@ -86,6 +96,7 @@ export const pitchSourceCommands = {
     },
     pitchSourceFromChannels: {
         group: "pitchSource",
+        scope: "note",
         labelKey: "midi_pitch_source_from_channels",
         surfaces: ["emptyMenu", "toolbarOverflow"],
         submenu: "pitchSource",
@@ -97,6 +108,7 @@ export const pitchSourceCommands = {
     },
     pitchSourceAllChannels: {
         group: "pitchSource",
+        scope: "note",
         labelKey: "midi_pitch_source_all_channels",
         surfaces: ["emptyMenu", "toolbarOverflow"],
         submenu: "pitchSource",
@@ -108,6 +120,7 @@ export const pitchSourceCommands = {
     },
     pitchSourceFillGaps: {
         group: "pitchSource",
+        scope: "note",
         labelKey: "midi_pitch_source_fill_gaps",
         surfaces: ["emptyMenu", "toolbarOverflow"],
         submenu: "pitchSource",
@@ -119,8 +132,35 @@ export const pitchSourceCommands = {
             void togglePitchSourceFillGaps(ctx);
         },
     },
+    /*
+     * 规则：**一次提交三条**（D3）。
+     *
+     * 【为什么它必须存在】掩码 / 压平 / 填充是三个互相独立的开关，而它们只在
+     * 一起才有意义（"取最高音 + 只要通道 3 + 填充"）。逐条即时生效会把一次调整
+     * 拆成三个撤销步，而用户在中间那一步听到的是错的。
+     */
+    pitchSourceRules: {
+        group: "pitchSource",
+        scope: "note",
+        labelKey: "midi_pitch_source_rules",
+        /*
+         * 【为什么不在音符菜单里】规则盒子住在空白右键与工具条的源按钮右键；
+         * 音符菜单里那一条是「以选中音符为参考」（`pitchSourceFromSelection`，
+         * 它没有 submenu，因此作为顶层命令出现）。把「规则...」也塞进音符菜单，
+         * 等于让两条参考动作并排，而它们一个是"就这几枚"、一个是"改整条规则"。
+         */
+        surfaces: ["emptyMenu", "toolbarOverflow"],
+        submenu: "pitchSource",
+        visible: (state) => state.caps.canChangePitchSource,
+        run: (ctx) =>
+            ctx.dialogs.openWith({
+                kind: "pitchSourceRules",
+                options: normalizePitchSourceState(ctx.snapshotRef.current?.pitchSource).options,
+            }),
+    },
     bakePitchSource: {
         group: "pitchSource",
+        scope: "note",
         labelKey: "midi_pitch_source_bake",
         surfaces: ["emptyMenu", "toolbarOverflow"],
         submenu: "pitchSource",

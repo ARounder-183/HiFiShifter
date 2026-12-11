@@ -25,7 +25,6 @@
 
 import React from "react";
 import { Flex, Box } from "@radix-ui/themes";
-import { InfoCircledIcon } from "@radix-ui/react-icons";
 
 import { BackgroundGrid, TimeRuler } from "../timeline";
 import { timeRulerHeightPx } from "../timeline/rulerHeight";
@@ -33,13 +32,13 @@ import { AXIS_W, PARAM_EDITOR_BOTTOM_BAR_PX } from "../pianoRoll/constants";
 import { useNonPassiveWheel } from "../../../utils/useNonPassiveWheel";
 import { useAppSelector } from "../../../app/hooks";
 import { useI18n } from "../../../i18n/I18nProvider";
-import { AppIconButton } from "../../../ui";
 import { MidiEditorKeys } from "./MidiEditorKeys";
 import { MidiEditorNotesCanvas } from "./MidiEditorNotesCanvas";
 import { useMidiNotesCanvasData } from "./useMidiNotesCanvasData";
 import { MidiMarqueeOverlay } from "./MidiMarqueeOverlay";
 import { MidiLaneStack } from "./MidiLaneStack";
-import { MidiNoteInspectorRail } from "./MidiNoteInspectorRail";
+import { MidiReferenceBanner, MIDI_REFERENCE_BANNER_PX } from "./MidiReferenceBanner";
+import { resolveMidiReferenceScope } from "./midiReferenceScope";
 import { maxScrollLeftPx } from "./midiViewport";
 import { useMidiAreaScrollbars } from "./useMidiAreaScrollbars";
 import { useMidiLaneStackHeight } from "./useMidiLaneStackHeight";
@@ -47,25 +46,16 @@ import { MidiPlayheadOverlay, type MidiPlayheadCanvasHandle } from "./MidiPlayhe
 import { MidiTakeLengthHandle } from "./MidiTakeLengthHandle";
 import { MidiPlayWindowBand } from "./MidiPlayWindowBand";
 import { MidiPlayheadDriver } from "./MidiPlayheadDriver";
-import { MIDI_INSPECTOR_WIDTH_CSS } from "./midiInspector";
-import type { MidiLanesModel, MidiRollModel, MidiToolbarModel } from "./midiModelTypes";
+import type { MidiLanesModel, MidiRollModel } from "./midiModelTypes";
 
 export function MidiEditorArea({
     roll,
     lanes,
-    toolbar,
 }: {
-    /** 卷帘窗口（画布、命中、读数、检查器）。 */
+    /** 卷帘窗口（画布、命中、读数、参考横幅）。 */
     roll: MidiRollModel;
     /** 控制器行窗口（行栈高度与标签）。 */
     lanes: MidiLanesModel;
-    /**
-     * 工具条窗口：只被检查器的「片段」页借去一样东西 —— **内容长度字段**。
-     *
-     * 【为什么这个数不留在工具条上】它是"这条 take 多长"的片段属性，属于片段，
-     * 不属于传输。工具条是"现在怎么编辑"，检查器是"我在编辑什么"。
-     */
-    toolbar: MidiToolbarModel;
 }) {
     const {
         colors,
@@ -92,7 +82,23 @@ export function MidiEditorArea({
         onRulerPointerDown,
         seekClipEdge,
         itemTarget,
+        snapshot,
+        notes,
+        pitchSourceNotes,
+        runMenuCommand,
+        clip,
     } = roll;
+
+    /*
+     * 音高参考横幅要的四个数（见 `midiReferenceScope`）。
+     *
+     * 【为什么在这里算一次】横幅、卷帘让位与竖直滚动条三处都读同一个 `enabled` ——
+     * 各算一遍就会在某一处用旧值，表现为"横幅出现了但画布没让位"。
+     */
+    const reference = React.useMemo(
+        () => resolveMidiReferenceScope(snapshot?.pitchSource, notes, pitchSourceNotes.length),
+        [snapshot?.pitchSource, notes, pitchSourceNotes.length],
+    );
 
     const { t, tf } = useI18n();
     const tempoMap = editorTempoMap;
@@ -381,32 +387,18 @@ export function MidiEditorArea({
                         />
                     </div>
 
-                    {/*
-                     * 卷帘盒子的宽度变量：检查器与竖直滚动条**共用**同一个值。
-                     *
-                     * 【为什么必须共用】检查器 z-30、滚动条 z-20，两者都在右缘；
-                     * 检查器一开就把滚动条整个盖住 —— 用户只能靠滚轮，而且看不出来
-                     * 还能滚（F-08）。把"检查器占多宽"写成一个变量，滚动条就贴在它左边，
-                     * 始终可见可点；检查器仍然是覆盖而不是挤压（否则 480px 的面板会被
-                     * 压到 180px）。
-                     */}
-                    <div
-                        className="relative min-h-0 flex-1"
-                        style={
-                            {
-                                ["--midi-inspector-w" as string]: roll.inspectorOpen
-                                    ? MIDI_INSPECTOR_WIDTH_CSS
-                                    : "0px",
-                            } as React.CSSProperties
-                        }
-                    >
+                    <div className="relative min-h-0 flex-1">
                         <div
                             ref={setScroller}
                             /*
-                             * 检查器打开时画布**让位**而不是被盖住：右缘留出与右轨等宽的
-                             * 空白，用户仍然能看见并操作整段内容（H5 / I627）。
+                             * 参考横幅占走画布顶部 24px。
+                             *
+                             * 【为什么是"让位"而不是"覆盖"】横幅是一条**状态**：它说的
+                             * 是"这条 take 现在在驱动别的东西"。盖住画布最上面那几行
+                             * 音符等于让用户改不了自己刚设为参考的那一段。让位之后
+                             * 视口自己变矮 24px，内核照常重算 —— 与标尺同一手法。
                              */
-                            style={{ marginRight: "var(--midi-inspector-w, 0px)" }}
+                            style={{ top: reference.enabled ? MIDI_REFERENCE_BANNER_PX : 0 }}
                             /*
                              * `no-scroll-anchor`：**必须**。卷帘的所有绘制都在 sticky 层里按
                              * 视口坐标完成，DOM 内容只有"提供滚动范围"的 spacer。面板改高时
@@ -532,25 +524,34 @@ export function MidiEditorArea({
                             />
                         </div>
 
-                        {/* 检查器开关：面板级控件，不占工具条 10 个槽位。 */}
-                        <div
-                            className="absolute right-1 top-1 z-40"
-                            style={{ right: "calc(var(--midi-inspector-w, 0px) + 4px)" }}
-                        >
-                            <AppIconButton
-                                icon={<InfoCircledIcon />}
-                                tooltip={t("midi_inspector_toggle")}
-                                aria-label={t("midi_inspector_toggle")}
-                                data-hs-midi-inspector-toggle
-                                onClick={() => roll.setInspectorOpen(!roll.inspectorOpen)}
-                            />
-                        </div>
-
                         {/*
-                         * 音符检查器：**卷帘盒子内**的右轨（`absolute inset-y-0 right-0`）。
-                         * 它绑定的是这个盒子而不是视口 —— 面板只有 220px 高时也永不溢出。
+                         * 音高参考横幅：画布顶部那一行（见 `MidiReferenceBanner`）。
+                         *
+                         * 【为什么它在这里而不是工具条】它回答"谁在驱动谁" —— 那是关于
+                         * **这条 take** 的事实，与"现在怎么编辑"（工具条）不是同一类。
+                         * 它只在参考开着时存在，因此默认零占用（I706）。
                          */}
-                        <MidiNoteInspectorRail roll={roll} toolbar={toolbar} />
+                        {reference.enabled ? (
+                            <div
+                                className="absolute inset-x-0 top-0 z-30"
+                                style={{ height: MIDI_REFERENCE_BANNER_PX }}
+                            >
+                                <MidiReferenceBanner
+                                    scope={reference}
+                                    /*
+                                     * 「取自「Bass」」那一段的输入：**片段级**的出处
+                                     * （后端载荷已经解析好源片段名）。读 clip 而不是
+                                     * 快照，是因为出处描述的是"哪条片段在喂这条 take"，
+                                     * 而快照只描述 take 自己的内容。
+                                     */
+                                    sourceName={clip?.midiPitchReference?.sourceName ?? null}
+                                    onOpenRules={() => runMenuCommand("pitchSourceRules")}
+                                    onDisable={() => runMenuCommand("pitchSourceEnabled")}
+                                    t={roll.t}
+                                    tVars={roll.tVars}
+                                />
+                            </div>
+                        ) : null}
 
                         {/*
                          * 载入中：画布中央的一行小字。
@@ -597,8 +598,8 @@ export function MidiEditorArea({
                                  * 另一个控件（点下去滚错轴）。
                                  */
                                 bottom: PARAM_EDITOR_BOTTOM_BAR_PX,
-                                // 让开检查器：两者共用同一个宽度变量（见卷帘容器的注释）。
-                                right: "var(--midi-inspector-w, 0px)",
+                                // 让开参考横幅：它与画布顶部占用同一条 24px 带。
+                                top: reference.enabled ? MIDI_REFERENCE_BANNER_PX : 0,
                             }}
                         >
                             <div

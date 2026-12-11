@@ -591,21 +591,35 @@ async function closeAllMenus(page) {
 }
 
 /**
- * 右键音符菜单 → 更多 ▸ → 音符属性…。
+ * 右键音符菜单 → 音符属性…。
  *
- * 【为什么不再是顶层项】计划 §11.2 把音符菜单顶层收到 8–9 项，属性跟着"力度 / 通道 /
- * 选择 / 音高来源"一起住进「更多」。功能没删，只是少一次视觉扫描 —— 这条门禁跟着
- * 菜单结构走，量的是"还够得着"，而不是"它排第几"。
+ * 【为什么它现在是一级项】「更多 ▸」收容盒已经删除（D2 / I702）：音符右键是 17 行、
+ * 3 个盒子、0 个收容盒，而「音符属性…」就在最后一段（属性）。因此这条门禁不再需要
+ * 一次悬停 —— 它也顺带证明"收容盒真的没有了"。
  */
 async function openNoteProperties(page) {
-    const more = page.locator(".hs-menu .hs-menu__item", { hasText: "更多" }).first();
-    if ((await more.count()) === 0) return false;
-    await more.hover();
-    await settle(page, 350);
-    const item = page.locator(".hs-menu--submenu .hs-menu__item", { hasText: "音符属性" }).first();
+    const item = page.locator(".hs-menu .hs-menu__item", { hasText: "音符属性" }).first();
     if ((await item.count()) === 0) return false;
     await item.click();
     return true;
+}
+
+/**
+ * 点掉当前对话框的「确定」。
+ *
+ * 【为什么按文案找】`AppDialog` 的 action 按钮没有稳定的 data 属性（它们是通用原语），
+ * 而这条脚本一直在 zh-CN 下跑；找文案是这里唯一稳定的判据。找不到返回 false，由调用
+ * 方断言 —— 悄悄跳过会让"对话框没有确定键"变成一条永远为真的检查。
+ */
+async function confirmDialog(page) {
+    return page.evaluate(() => {
+        const button = Array.from(document.querySelectorAll('[role="dialog"] button')).find(
+            (candidate) => (candidate.textContent ?? "").trim() === "确定",
+        );
+        if (!button) return false;
+        button.click();
+        return true;
+    });
 }
 
 /** 画布像素哈希（FNV-1a；只用于"有没有变化"）。 */
@@ -1981,39 +1995,26 @@ try {
      * 掩码 = 通道 3（0 基的通道 2）：派生行只剩那一路的 60。
      */
     /*
-     * 来源规则只有检查器一个编辑表面（I629）：打开「来源」页，直接在矩阵里改。
-     * 这里不再有"来源设置"对话框，也没有"确定"——每次点击立即生效、一个撤销步。
+     * 来源规则只有一个编辑表面：**音高参考规则对话框**（D3）。它从画布顶部的
+     * 参考横幅进入 —— 开关与"谁驱动谁"在横幅上，规则在对话框里。
+     *
+     * 掩码是 16 个**开关**（不是"点一下选中它"）：默认全开，所以"只留通道 3"
+     * 要把其余 15 个关掉。对话框里的矩阵与工具条那张是同一个组件（I305）。
      */
-    const inspectorWasOpen = await page.evaluate(() =>
-        Boolean(document.querySelector("[data-hs-midi-inspector]")),
-    );
-    if (!inspectorWasOpen) {
-        await page.evaluate(() => {
-            const toggle = document.querySelector("[data-hs-midi-inspector-toggle]");
-            if (!toggle) throw new Error("inspector toggle missing");
-            toggle.click();
-        });
-        await settle(page, 300);
-    }
-    await page.evaluate(() => {
-        const sourceTab = document.querySelector(
-            '[data-hs-midi-inspector] [data-hs-midi-inspector-tab="source"]',
-        );
-        if (!sourceTab) throw new Error("source tab missing");
-        sourceTab.click();
+    const rulesButton = await page.evaluate(() => {
+        const button = document.querySelector("[data-hs-midi-reference-rules]");
+        if (!button) return false;
+        button.click();
+        return true;
     });
-    await settle(page, 300);
-    /*
-     * 矩阵是 4×4 的**开关**（不是"点一下选中它"）：默认全开，所以"只留通道 3"
-     * 要把其余 15 个关掉。`onPatch` 是函数式更新，15 次同步点击会依次叠加。
-     */
+    check(rulesButton, "G-PITCH-SOURCE 参考横幅上有「规则...」");
+    await settle(page, 400);
     for (let channel = 0; channel < 16; channel += 1) {
         if (channel === 2) continue;
         // 每次重新定位：矩阵在每次点击后重渲染，缓存的 DOM 节点会失效。
-        await page
-            .locator(`[data-hs-midi-inspector] [data-hs-midi-channel-button="${channel}"]`)
-            .click();
+        await page.locator(`[role="dialog"] [data-hs-midi-channel-button="${channel}"]`).click();
     }
+    check(await confirmDialog(page), "G-PITCH-SOURCE 规则对话框有「确定」");
     await settle(page, 1400);
     await applyMockTimeline(page);
     const maskedDerived = await derivedNotes();
@@ -2164,15 +2165,16 @@ try {
     );
     check((await selectionCount()) === 0, "G-NAV 空白单击清空选区");
     /*
-     * 【为什么用检查器读"选中了哪一枚"】选区高亮是 DOM 浮层，不在画布像素里；
-     * 画布哈希只能量到滚动（旧脚本因此把"滚了一格"误当成"换了选区"）。
-     * 检查器「音符」页的字段直接来自选中的那一枚，是选区的可读出口。
+     * 【为什么用音符属性对话框读"选中了哪一枚"】选区高亮是 DOM 浮层，不在画布像素里；
+     * 画布哈希只能量到滚动（旧脚本因此把"滚了一格"误当成"换了选区"）。音符属性对话框
+     * 的字段直接来自选中的那一枚，是选区的可读出口 —— 而它现在是一支**对话框**
+     * （D3），因此读法与旧检查器一样：打开、读 input、Esc 关掉（不提交）。
      */
     const selectionFields = async () => {
         await page.keyboard.press("F2");
         await settle(page, 400);
         const values = await page.evaluate(() =>
-            Array.from(document.querySelectorAll("[data-hs-midi-inspector] input")).map(
+            Array.from(document.querySelectorAll('[role="dialog"] input')).map(
                 (input) => input.value,
             ),
         );
@@ -2211,69 +2213,83 @@ try {
     );
 
     /*
-     * G-INSPECTOR：非模态浮层。打开后卷帘仍可点击；字段 blur / Enter 提交；
-     * Esc 关闭且不再写一次。
+     * G-NOTE-PROPERTIES：音符属性是**一个对话框**（D3），一次提交 = 一个撤销步。
+     *
+     * 【这一块此前量的是"检查器是非模态 region"】那个右轨已经删除（D1 / I701）。
+     * 现在量三件事：菜单里点得到、打开的是对话框（面板里没有常驻右轨）、
+     * 键入不写而后端只在「确定」时写一次。
      */
     await setMidiScroll(page, { left: 0, top: 0 });
-    const inspectorGeometry = await midiGeometry(page);
+    const propertiesGeometry = await midiGeometry(page);
     await setMidiScroll(page, {
         left: 0,
-        top: Math.max(0, (127.5 - 60) * inspectorGeometry.rowHeight - inspectorGeometry.height / 2),
+        top: Math.max(
+            0,
+            (127.5 - 60) * propertiesGeometry.rowHeight - propertiesGeometry.height / 2,
+        ),
     });
-    const inspectorSnapshot = await readMidiSnapshot(page, first);
-    const inspectorNote = inspectorSnapshot?.snapshot?.data?.notes?.[0] ?? null;
-    check(inspectorNote !== null, "G-INSPECTOR 取到一枚音符");
-    if (inspectorNote) {
-        const inspectorPoint = midiNotePoint(await midiGeometry(page), inspectorNote);
-        await page.mouse.click(inspectorPoint.x, inspectorPoint.y, { button: "right" });
+    const propertiesSnapshot = await readMidiSnapshot(page, first);
+    const propertiesNote = propertiesSnapshot?.snapshot?.data?.notes?.[0] ?? null;
+    check(propertiesNote !== null, "G-NOTE-PROPERTIES 取到一枚音符");
+    if (propertiesNote) {
+        const propertiesPoint = midiNotePoint(await midiGeometry(page), propertiesNote);
+        await page.mouse.click(propertiesPoint.x, propertiesPoint.y, { button: "right" });
         await settle(page, 300);
-        check(await openNoteProperties(page), "G-INSPECTOR 右键菜单有音符属性");
+        check(await openNoteProperties(page), "G-NOTE-PROPERTIES 右键菜单有音符属性");
         await settle(page, 400);
-        const inspector = await page.evaluate(() => {
-            const panel = document.querySelector("[data-hs-midi-inspector]");
-            return panel
+        const propertiesDialog = await page.evaluate(() => {
+            const node = document.querySelector('[role="dialog"]');
+            return node
                 ? {
-                      role: panel.getAttribute("role"),
-                      text: panel.textContent ?? "",
-                      dialogs: document.querySelectorAll('[role="dialog"]').length,
+                      inputs: node.querySelectorAll("input").length,
+                      // 常驻右轨必须不存在（它是被删掉的第四层）。
+                      // 常驻右轨必须不存在：它是被删掉的第四层（判据是"面板里没有 aside"）。
+                      rail: document.querySelector("[data-hs-surface='midiEditor'] aside") !== null,
                   }
                 : null;
         });
         check(
-            inspector !== null && inspector.role === "region" && inspector.dialogs === 0,
-            "G-INSPECTOR 检查器是非模态 region，不是 dialog",
-            JSON.stringify(inspector),
+            propertiesDialog !== null && propertiesDialog.rail === false,
+            "G-NOTE-PROPERTIES 打开的是对话框，面板里没有常驻右轨",
+            JSON.stringify(propertiesDialog),
         );
-        if (inspector) {
-            const inputs = page.locator("[data-hs-midi-inspector] input");
+        if (propertiesDialog) {
+            /*
+             * 力度是第 4 个数字字段（音高 / 起点 / 终点 / 力度 / 释放力度）。
+             * 键入**不写**：一次提交 = 一个撤销步，写发生在「确定」。
+             */
+            const inputs = page.locator('[role="dialog"] input');
             await inputs.nth(3).fill("90");
             await inputs.nth(3).press("Enter");
+            await settle(page, 500);
+            const beforeApply = await readMidiSnapshot(page, first);
+            check(
+                beforeApply?.snapshot?.data?.notes?.[0]?.velocity !== 90,
+                "G-NOTE-PROPERTIES 键入不写后端（确定才写）",
+            );
+            check(await confirmDialog(page), "G-NOTE-PROPERTIES 对话框有「确定」");
             await settle(page, 900);
             const edited = await readMidiSnapshot(page, first);
-            const velocity = edited?.snapshot?.data?.notes?.[0]?.velocity;
-            check(velocity === 90, "G-INSPECTOR 力度字段 Enter 提交一次", String(velocity));
-            const playheadBeforeInspectorClick = await page.evaluate(
-                () => window.__hfsStore.getState().session.playheadSec,
-            );
-            await page.mouse.click(navBlank.x, navBlank.y);
-            await settle(page, 300);
-            const playheadAfterInspectorClick = await page.evaluate(
-                () => window.__hfsStore.getState().session.playheadSec,
-            );
             check(
-                Math.abs(playheadAfterInspectorClick - playheadBeforeInspectorClick) > 0.01,
-                "G-INSPECTOR 打开时卷帘仍可点击定位",
-                JSON.stringify({
-                    before: playheadBeforeInspectorClick,
-                    after: playheadAfterInspectorClick,
-                }),
+                edited?.snapshot?.data?.notes?.[0]?.velocity === 90,
+                "G-NOTE-PROPERTIES 确定之后力度写入一次",
+                String(edited?.snapshot?.data?.notes?.[0]?.velocity),
             );
-            await page.keyboard.press("Escape");
+            // Esc 取消不写：改一个值、Esc，值必须还是 90。
+            await page.mouse.click(propertiesPoint.x, propertiesPoint.y, { button: "right" });
             await settle(page, 300);
-            const closed = await page.evaluate(
-                () => document.querySelector("[data-hs-midi-inspector]") === null,
-            );
-            check(closed, "G-INSPECTOR Esc 关闭浮层");
+            if (await openNoteProperties(page)) {
+                await settle(page, 400);
+                await page.locator('[role="dialog"] input').nth(3).fill("40");
+                await page.keyboard.press("Escape");
+                await settle(page, 500);
+                const afterEscape = await readMidiSnapshot(page, first);
+                check(
+                    afterEscape?.snapshot?.data?.notes?.[0]?.velocity === 90,
+                    "G-NOTE-PROPERTIES Esc 取消不写",
+                    String(afterEscape?.snapshot?.data?.notes?.[0]?.velocity),
+                );
+            }
         }
     }
 
@@ -2788,59 +2804,96 @@ try {
         if (await openNoteProperties(page)) picked = true;
         await settle(page, 500);
     }
-    if (inspectorNoteForBound) {
-        const measureInspector = async () =>
-            page.evaluate(() => {
-                const panel = document.querySelector("[data-hs-midi-inspector]");
-                const scroller = document.querySelector("[data-hs-midi-scroller]");
-                if (!panel || !scroller) return null;
-                const p = panel.getBoundingClientRect();
-                const s = scroller.getBoundingClientRect();
-                return {
-                    panel: { top: p.top, bottom: p.bottom, height: p.height },
-                    scroller: { top: s.top, bottom: s.bottom, height: s.height },
-                    innerScrollbars: panel.querySelectorAll("[data-hs-scrollbar]").length,
-                    overflow: panel.scrollHeight - panel.clientHeight,
-                };
-            });
-        const tallInspector = await measureInspector();
-        check(picked, "G-INSPECTOR-BOUND 从右键菜单打开检查器");
-        if (tallInspector) {
-            check(
-                tallInspector.panel.bottom <= tallInspector.scroller.bottom + 1 &&
-                    tallInspector.panel.top >= tallInspector.scroller.top - 1,
-                "G-INSPECTOR-BOUND 右轨上下边都在卷帘盒子内",
-                JSON.stringify(tallInspector),
-            );
-            check(
-                tallInspector.innerScrollbars === 0 && tallInspector.overflow <= 1,
-                "G-INSPECTOR-BOUND 右轨不产生第二条滚动条",
-                JSON.stringify({
-                    innerScrollbars: tallInspector.innerScrollbars,
-                    overflow: tallInspector.overflow,
-                }),
-            );
-        } else {
-            check(false, "G-INSPECTOR-BOUND 量到检查器", "no inspector node");
-        }
-        await page.setViewportSize({ width: 1440, height: 620 });
-        await settle(page, 600);
-        const shortInspector = await measureInspector();
-        if (shortInspector) {
-            check(
-                shortInspector.panel.bottom <= shortInspector.scroller.bottom + 1,
-                "G-INSPECTOR-BOUND 面板变矮后右轨底边仍然不越界",
-                JSON.stringify(shortInspector),
-            );
-        }
-        await page.setViewportSize({ width: 1440, height: 900 });
-        await settle(page, 500);
-        await page.keyboard.press("Escape");
-        await settle(page, 300);
-        const inspectorGone = await page.evaluate(
-            () => document.querySelector("[data-hs-midi-inspector]") === null,
+    /*
+     * G-REFERENCE-BANNER：参考横幅是**卷帘盒子里的一条 24px 带**（I706）。
+     *
+     * 【它取代了 G-INSPECTOR-BOUND】那块量的是"右轨上下边都在卷帘盒子内、不产生
+     * 第二条滚动条"。右轨删除之后，同一组判据落在唯一还在的那条带上：横幅必须是
+     * 卷帘盒子里的固定高度条，不许溢出、不许带自己的滚动条，关掉之后零占用。
+     */
+    const measureBanner = async () =>
+        page.evaluate(() => {
+            const banner = document.querySelector("[data-hs-midi-reference-banner]");
+            const scroller = document.querySelector("[data-hs-midi-scroller]");
+            if (!banner || !scroller) return null;
+            const b = banner.getBoundingClientRect();
+            const s = scroller.getBoundingClientRect();
+            return {
+                height: Math.round(b.height),
+                top: b.top,
+                bottom: b.bottom,
+                scrollerTop: s.top,
+                scrollerHeight: Math.round(s.height),
+                innerScrollbars: banner.querySelectorAll("[data-hs-scrollbar]").length,
+            };
+        });
+    const banner = await measureBanner();
+    check(banner !== null, "G-REFERENCE-BANNER 参考开着时画布顶部有一条横幅");
+    if (banner) {
+        check(banner.height === 24, "G-REFERENCE-BANNER 横幅恰好 24px", String(banner.height));
+        check(
+            banner.bottom <= banner.scrollerTop + 1,
+            "G-REFERENCE-BANNER 横幅在卷帘之上，不压住画布",
+            JSON.stringify(banner),
         );
-        check(inspectorGone, "G-INSPECTOR-BOUND 关闭后零占用");
+        check(
+            banner.innerScrollbars === 0,
+            "G-REFERENCE-BANNER 横幅不带自己的滚动条",
+            String(banner.innerScrollbars),
+        );
+    }
+    // 「规则...」打开音高参考规则对话框（不是常驻面板）。
+    const rulesOpened = await page.evaluate(() => {
+        const button = document.querySelector("[data-hs-midi-reference-rules]");
+        if (!button) return false;
+        button.click();
+        return true;
+    });
+    check(rulesOpened, "G-REFERENCE-BANNER 横幅上有「规则...」");
+    await settle(page, 400);
+    const rulesDialog = await page.evaluate(() => {
+        const node = document.querySelector('[role="dialog"]');
+        return node
+            ? {
+                  channels: node.querySelectorAll("[data-hs-midi-channel-button]").length,
+                  rail: document.querySelector("[data-hs-surface='midiEditor'] aside") !== null,
+              }
+            : null;
+    });
+    check(
+        rulesDialog !== null && rulesDialog.channels === 16 && rulesDialog.rail === false,
+        "G-REFERENCE-BANNER 「规则...」打开 16 位通道矩阵的对话框",
+        JSON.stringify(rulesDialog),
+    );
+    await page.keyboard.press("Escape");
+    await settle(page, 300);
+    // 「关闭参考」之后横幅消失、画布拿回那 24px。
+    const disabled = await page.evaluate(() => {
+        const button = document.querySelector("[data-hs-midi-reference-disable]");
+        if (!button) return false;
+        button.click();
+        return true;
+    });
+    check(disabled, "G-REFERENCE-BANNER 横幅上有「关闭参考」");
+    await settle(page, 900);
+    const afterDisable = await page.evaluate(() => {
+        const scroller = document.querySelector("[data-hs-midi-scroller]");
+        return {
+            banner: document.querySelector("[data-hs-midi-reference-banner]") !== null,
+            scrollerTop: scroller ? scroller.getBoundingClientRect().top : null,
+        };
+    });
+    check(
+        afterDisable.banner === false,
+        "G-REFERENCE-BANNER 关掉参考之后横幅消失（零占用）",
+        JSON.stringify(afterDisable),
+    );
+    if (banner && afterDisable.scrollerTop != null) {
+        check(
+            Math.abs(afterDisable.scrollerTop - banner.scrollerTop) > 1,
+            "G-REFERENCE-BANNER 关掉之后画布拿回顶部那 24px",
+            JSON.stringify({ withBanner: banner.scrollerTop, without: afterDisable.scrollerTop }),
+        );
     }
 
     // ── G-LANE-STACK：三条行同时可见、受预算约束、顶边可点 ──────────────
@@ -7275,25 +7328,65 @@ try {
             }
         }
 
-        // ── G-TAKE-LENGTH-IN-INSPECTOR：字段住在检查器「片段」页 ──────────
+        // ── G-TAKE-LENGTH-DIALOG：数值入口是一支对话框，不是常驻字段 ──────
         /*
-         * 输入路径本身由 `MidiTakeLengthField.test.tsx`（字段 → commitTakeLength）
-         * 与 `MidiNoteInspectorRail.test.tsx`（片段页渲染它）钉住；这里只量
-         * "浏览器里它不在工具条上、而检查器的片段页带着它"。
+         * 输入路径本身由 `MidiTakeLengthDialog.test.tsx`（对话框 → commitTakeLength）
+         * 与 `takeLengthMenu.test.ts`（手柄右键 → 这条命令）钉住；这里只量
+         * "浏览器里它不在工具条上，而且手柄右键能打开它"。
          */
         {
             const shape = await page.evaluate(() => ({
                 toolbar: document.querySelector('[data-toolbar-control="midiTakeLength"]') !== null,
-                inspectorCss: Boolean(
-                    document.querySelector("[data-hs-midi-inspector-length]") ??
-                    document.querySelector('[data-hs-midi-inspector-tab="clip"]'),
-                ),
+                rail: document.querySelector("[data-hs-surface='midiEditor'] aside") !== null,
             }));
             check(
-                !shape.toolbar,
-                "G-TAKE-LENGTH-IN-INSPECTOR 工具条上没有内容长度字段",
+                !shape.toolbar && !shape.rail,
+                "G-TAKE-LENGTH-DIALOG 工具条上没有内容长度字段，面板里也没有常驻右轨",
                 JSON.stringify(shape),
             );
+            /*
+             * 手柄右键 →「长度...」→ 对话框里有一个带秒后缀的数字字段。
+             * 手柄挂在整条时间轴区域上（`MidiTakeLengthHandle`），命中点取它的
+             * 实际 x 坐标、y 取标尺下方 2px。
+             */
+            const handlePoint = await page.evaluate(() => {
+                const handle = document.querySelector("[data-hs-midi-take-length]");
+                if (!handle) return null;
+                const rect = handle.getBoundingClientRect();
+                return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+            });
+            if (!handlePoint) {
+                note("G-TAKE-LENGTH-DIALOG 跳过：没有内容长度手柄");
+            } else {
+                await page.mouse.click(handlePoint.x, handlePoint.y, { button: "right" });
+                await settle(page, 300);
+                const menuItem = page
+                    .locator(".hs-menu .hs-menu__item", { hasText: "长度" })
+                    .first();
+                if ((await menuItem.count()) === 0) {
+                    check(false, "G-TAKE-LENGTH-DIALOG 手柄右键菜单里有「长度...」");
+                } else {
+                    await menuItem.click();
+                    await settle(page, 400);
+                    const dialog = await page.evaluate(() => {
+                        const node = document.querySelector('[role="dialog"]');
+                        if (!node) return null;
+                        const input = node.querySelector("input");
+                        return {
+                            inputs: node.querySelectorAll("input").length,
+                            suffix: node.textContent?.includes("秒") === true,
+                            value: input ? input.value : null,
+                        };
+                    });
+                    check(
+                        dialog !== null && dialog.inputs === 1 && dialog.suffix,
+                        "G-TAKE-LENGTH-DIALOG 打开的是带秒后缀的数字字段对话框",
+                        JSON.stringify(dialog),
+                    );
+                    await page.keyboard.press("Escape");
+                    await settle(page, 300);
+                }
+            }
         }
 
         // ── G-MUTE-KEY：M 键真的静音（I206）────────────────────────────────
@@ -7693,78 +7786,39 @@ try {
             }
         }
 
-        // ── G-INSPECTOR-TABS：两个页签；info 打开「片段」页；事件列表点一行 ⇒ 选中 ──
+        // ── G-NO-INSPECTOR：面板里没有第四层（I701）────────────────────────
+        /*
+         * 这一块此前量的是"检查器有四个页签、info 打开片段页、事件列表点一行 ⇒ 选中"。
+         * 右轨与事件列表都已删除（D1 / D5），于是判据从"它长什么样"变成"它不存在"：
+         *
+         * 1. 命令带里不再有「MIDI 信息」与「事件列表」（它们是那两页的入口）；
+         * 2. 面板里没有 `aside`（右轨的形状），也没有任何常驻侧栏节点；
+         * 3. 面板里只有三层：画布 / 菜单 / 对话框。
+         */
         {
             await resetWorld(page, first);
             await maximizeMidiPanel(page);
-            const palette = await openPalette("MIDI 信息");
+            const gone = await page.evaluate(() => ({
+                // 右轨是那一层唯一的形状：它不存在，事件列表与只读事实表也就不存在。
+                rail: document.querySelector("[data-hs-surface='midiEditor'] aside") !== null,
+                // 面板里同一时刻至多一个对话框（它不是常驻表面）。
+                dialogs: document.querySelectorAll('[role="dialog"]').length,
+            }));
             check(
-                palette.row !== null && palette.row.command === "midiInfo",
-                "G-INSPECTOR-TABS 命令带里找到 MIDI 信息",
-                JSON.stringify(palette.row),
+                gone.rail === false && gone.dialogs === 0,
+                "G-NO-INSPECTOR 面板里没有常驻右轨，也没有常开的对话框",
+                JSON.stringify(gone),
             );
-            if (palette.opened) {
-                await page.keyboard.press("Enter");
-                await settle(page, 700);
-            }
-            const tabs = await page.evaluate(() => {
-                const inspector = document.querySelector("[data-hs-midi-inspector]");
-                return {
-                    open: inspector !== null,
-                    tabs: Array.from(document.querySelectorAll("[data-hs-midi-inspector-tab]")).map(
-                        (node) => {
-                            /*
-                             * 页签是**共享分段控件**：选中态在 role=radio 的按钮上，
-                             * 由 aria-checked 表达。页签本身不再挂 data-active
-                             * （那会触发全局 [data-active]:focus 焦点环）。
-                             */
-                            const radio = node.closest('[role="radio"]');
-                            return {
-                                tab: node.getAttribute("data-hs-midi-inspector-tab"),
-                                active: radio?.getAttribute("aria-checked") === "true",
-                            };
-                        },
-                    ),
-                    rows: document.querySelectorAll("[data-hs-midi-event-row]").length,
-                };
-            });
-            check(
-                tabs.open && tabs.tabs.length === 4,
-                "G-INSPECTOR-TABS 检查器有四个页签",
-                JSON.stringify(tabs),
-            );
-            check(
-                tabs.tabs.some((entry) => entry.tab === "clip" && entry.active),
-                "G-INSPECTOR-TABS info 打开「片段」页",
-                JSON.stringify(tabs.tabs),
-            );
-            // 事件列表在「列表」页（四页之后它不再和片段事实共用滚动条）。
-            await page.evaluate(() => {
-                const tab = document.querySelector(
-                    '[data-hs-midi-inspector] [data-hs-midi-inspector-tab="list"]',
-                );
-                if (tab) tab.click();
-            });
-            await settle(page, 400);
-            const listRows = await page.evaluate(
-                () => document.querySelectorAll("[data-hs-midi-event-row]").length,
-            );
-            check(listRows > 0, "G-INSPECTOR-TABS 事件列表有行", String(listRows));
-            if (listRows > 0) {
-                await page.evaluate(() => {
-                    const row = document.querySelector("[data-hs-midi-event-row]");
-                    if (row) row.click();
-                });
-                await settle(page, 500);
-                const selected = await selectedNoteCount();
+            for (const query of ["MIDI 信息", "事件列表"]) {
+                const palette = await openPalette(query);
                 check(
-                    selected === 1,
-                    "G-INSPECTOR-TABS 点事件列表一行 ⇒ 画布选中一枚音符",
-                    String(selected),
+                    palette.row === null,
+                    "G-NO-INSPECTOR 命令带里不再有「" + query + "」",
+                    JSON.stringify(palette.row),
                 );
+                await page.keyboard.press("Escape");
+                await settle(page, 250);
             }
-            await page.keyboard.press("Escape");
-            await settle(page, 300);
         }
 
         // ── G-CHANNEL-MATRIX：三列 16 行；「写」列互斥；改「看」不影响「听」────

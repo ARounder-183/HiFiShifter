@@ -1,7 +1,14 @@
 /**
- * 选择：全选 / 取消 / 按音高 / 按通道 / 按力度 / 按长度 / 反选 / 前后一枚。
+ * 选择：全选 / 取消 / 按音高 / 按通道 / 反选 / 前后一枚。
  *
- * 九条命令共享同一份作用域判据（见 `selectionScope`），因此「选中了哪些」只有一个答案。
+ * 七条命令共享同一份作用域判据（见 `selectionScope`），因此「选中了哪些」只有一个答案。
+ *
+ * # 为什么它们**不在**音符右键里（D14）
+ *
+ * 「全选 / 反选 / 选同类」的主语是**画布**，不是被点中的那几枚音符。右键点在一枚
+ * 音符上，菜单该回答"对这一枚做什么"；把"全选"摆在那一行旁边，等于在一个关于
+ * 选区的菜单里放一条与选区无关的命令 —— 而它的效果会**替换**掉用户刚指着的那一枚。
+ * 它们的家是空白右键的「选择 ▸」与快捷键。
  */
 import type { MidiCommandSpec, MidiEditCommand } from "../midiCommandSpecs";
 import { noSelection } from "./common";
@@ -10,12 +17,7 @@ import {
     scopedSelection,
     selectableIndices,
 } from "../../../../features/midiEditor/selectionScope";
-import {
-    indicesByChannel,
-    indicesByLength,
-    indicesByPitch,
-    indicesByVelocity,
-} from "../midiEditorState";
+import { indicesByChannel, indicesByPitch } from "../midiEditorState";
 import {
     isLaneScope,
     laneSelectChannelNotes,
@@ -35,9 +37,10 @@ export const selectCommands = {
      */
     selectAll: {
         group: "select",
+        scope: "canvas",
         labelKey: "midi_select_all",
         actionId: "midiEditor.selectAll",
-        surfaces: ["noteMenu", "emptyMenu", "laneVelocityBar", "laneVelocityEmpty"],
+        surfaces: ["emptyMenu", "laneVelocityBar", "laneVelocityEmpty"],
         submenu: "select",
         run: (ctx) => {
             if (isLaneScope(ctx)) {
@@ -57,17 +60,19 @@ export const selectCommands = {
     },
     deselect: {
         group: "select",
+        scope: "canvas",
         labelKey: "midi_deselect_all",
         actionId: "midiEditor.deselect",
-        surfaces: ["noteMenu", "emptyMenu"],
+        surfaces: ["emptyMenu"],
         submenu: "select",
         disabled: noSelection,
         run: (ctx) => ctx.applySelectionIndices([], false),
     },
     selectSamePitch: {
         group: "select",
+        scope: "canvas",
         labelKey: "midi_select_same_pitch",
-        surfaces: ["noteMenu", "emptyMenu"],
+        surfaces: ["emptyMenu"],
         submenu: "select",
         disabled: noSelection,
         run: (ctx) => {
@@ -94,8 +99,9 @@ export const selectCommands = {
      */
     selectChannel: {
         group: "select",
+        scope: "canvas",
         labelKey: "midi_select_same_channel",
-        surfaces: ["noteMenu", "emptyMenu", "laneVelocityEmpty"],
+        surfaces: ["emptyMenu", "laneVelocityEmpty"],
         submenu: "select",
         disabled: (state) => state.selectionCount === 0 && state.laneValue == null,
         run: (ctx) => {
@@ -118,63 +124,16 @@ export const selectCommands = {
         },
     },
     /*
-     * 「选择相同力度 / 相同长度」是与 selectSamePitch / selectChannel 对称的两条。
-     *
-     * 【为什么值得有】用户最常做的一批操作是"把这一撮同样力度的高亮出来一起调"
-     * 和"把同样时值的挑出来一起拉伸"。手点 20 枚音符不是选择，是体力活。
+     * 【这里曾经还有「选同力度」「选同长度」两条】它们与 `selectSamePitch` /
+     * `selectChannel` 同族，但"同族"不等于"同频"：实际使用率极低，而它们各自
+     * 占掉一行菜单（音符右键与空白右键两处）。同族只留两条 —— 按音高（和弦的
+     * 直觉）与按通道（分轨的直觉）—— 才是这个盒子该有的密度。
      */
-    selectSameVelocity: {
-        group: "select",
-        labelKey: "midi_select_same_velocity",
-        // 与 selectSamePitch / selectChannel 同一套表面：音符右键菜单。
-        surfaces: ["noteMenu", "emptyMenu"],
-        submenu: "select",
-        disabled: noSelection,
-        run: (ctx) => {
-            const base = ctx.baseNotes();
-            const indices = ctx.selectedIndices();
-            if (indices.length === 0) return;
-            const velocities = new Set(indices.map((index) => base[index]!.velocity));
-            ctx.applySelectionIndices(
-                scopedSelection(
-                    base,
-                    ctx.midiSettings.visibleChannels,
-                    indicesByVelocity(base, velocities),
-                ),
-                true,
-            );
-        },
-    },
-    selectSameLength: {
-        group: "select",
-        labelKey: "midi_select_same_length",
-        surfaces: ["noteMenu", "emptyMenu"],
-        submenu: "select",
-        disabled: noSelection,
-        run: (ctx) => {
-            const base = ctx.baseNotes();
-            const indices = ctx.selectedIndices();
-            if (indices.length === 0) return;
-            const lengths = new Set(
-                indices.map((index) => {
-                    const note = base[index]!;
-                    return Math.max(0, note.endSec - note.startSec);
-                }),
-            );
-            ctx.applySelectionIndices(
-                scopedSelection(
-                    base,
-                    ctx.midiSettings.visibleChannels,
-                    indicesByLength(base, lengths),
-                ),
-                true,
-            );
-        },
-    },
     invertSelection: {
         group: "select",
+        scope: "canvas",
         labelKey: "midi_invert_selection",
-        surfaces: ["noteMenu", "emptyMenu", "laneVelocityEmpty"],
+        surfaces: ["emptyMenu", "laneVelocityEmpty"],
         submenu: "select",
         disabled: (state) => state.noteCount === 0,
         run: (ctx) => {
@@ -191,18 +150,20 @@ export const selectCommands = {
     },
     selectPreviousNote: {
         group: "select",
+        scope: "canvas",
         labelKey: "midi_select_previous_note",
         actionId: "midiEditor.selectPreviousNote",
-        surfaces: ["noteMenu", "emptyMenu"],
+        surfaces: ["emptyMenu"],
         submenu: "select",
         disabled: (state) => state.noteCount === 0,
         run: (ctx) => selectAdjacentNote(ctx, -1),
     },
     selectNextNote: {
         group: "select",
+        scope: "canvas",
         labelKey: "midi_select_next_note",
         actionId: "midiEditor.selectNextNote",
-        surfaces: ["noteMenu", "emptyMenu"],
+        surfaces: ["emptyMenu"],
         submenu: "select",
         disabled: (state) => state.noteCount === 0,
         run: (ctx) => selectAdjacentNote(ctx, 1),

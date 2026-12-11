@@ -126,7 +126,7 @@ export function MidiVelocityDialog({
                     />
                 </AppField>
                 {dialog.mode === "set" ? (
-                    <AppField label={t("midi_inspector_velocity")}>
+                    <AppField label={t("midi_note_velocity")}>
                         <AppNumberField
                             value={dialog.value}
                             unit="integer"

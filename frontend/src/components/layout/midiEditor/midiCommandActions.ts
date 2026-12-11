@@ -73,6 +73,7 @@ export {
 } from "./midiCommandActions/velocity";
 
 export {
+    attachPitchReference,
     currentPitchSourceState,
     setPitchSourceAllChannels,
     setPitchSourceFlatten,

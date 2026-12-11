@@ -40,7 +40,7 @@ function state(overrides: Partial<MidiCommandState> = {}): MidiCommandState {
             canOpenHostEditor: false,
             canChangePitchSource: true,
             canMuteOthers: true,
-            canShowInfo: true,
+            canAttachPitchReference: true,
             canBakePitchSource: true,
         },
         selectionCount: 1,
@@ -117,7 +117,14 @@ describe("midiPaletteRows：空查询", () => {
         const expected = MIDI_EDIT_COMMANDS.filter(
             (command) => midiCommandSpec(command).payloadOnly == null,
         );
-        expect(expected.length).toBeGreaterThan(80);
+        /*
+         * 【为什么是 65 而不是 80】这一轮删掉了九条同义 / 低频命令（音高对齐到音阶
+         * 等价于音阶量化、长度接下一枚等价于连奏的 next 模式、三条力度合并成一条、
+         * 两条"选同力度/长度"、事件列表与片段信息），并新增了四条（力度…、长度…、
+         * 规则…、取自片段）。命令带因此从 81 条降到 70 条出头 —— 而"更短"正是目标：
+         * 命令带是"这个编辑器能做什么"的答案，重复的答案只会让人读三遍。
+         */
+        expect(expected.length).toBeGreaterThan(65);
         expect(commands(rows).sort()).toEqual([...expected].sort());
     });
 
@@ -232,7 +239,7 @@ describe("禁用态与右键菜单同源（I303）", () => {
                 canOpenHostEditor: false,
                 canChangePitchSource: true,
                 canMuteOthers: true,
-                canShowInfo: true,
+                canAttachPitchReference: true,
                 canBakePitchSource: true,
             },
         });

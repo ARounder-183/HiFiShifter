@@ -966,6 +966,20 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
                 ...(args[4] !== undefined ? { expectedContentHash: args[4] } : {}),
             };
 
+        case "attach_midi_pitch_source":
+            /*
+             * 取自 MIDI 片段：目标片段 + 源片段 + 目标 take + 规则。
+             *
+             * 【为什么规则是可选的】"换一条来源"不该重置用户调过的通道掩码与压平
+             * 方式；省略 = 沿用目标 take 现有的规则。
+             */
+            return {
+                clipId: args[0],
+                sourceClipId: args[1],
+                takeId: args[2] ?? null,
+                ...(args[3] != null ? { options: args[3] } : {}),
+            };
+
         case "set_midi_preview":
             return {
                 clipId: args[0],

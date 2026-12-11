@@ -6,7 +6,7 @@
  */
 export type DrawToolMode = "draw" | "line" | "vibrato";
 
-import type { MidiPitchSourceState } from "../midiEditor/pitchSource";
+import type { MidiPitchReferenceInfo, MidiPitchSourceState } from "../midiEditor/pitchSource";
 
 /** 选择工具族的子模式：参数线范围选择 / 参数块选择。 */
 export type SelectToolMode = "range" | "block";
@@ -279,6 +279,8 @@ export interface ClipTakeInfo {
     midiContentKind?: "midi_take" | "pitch_reference";
     /** 音高来源的**派生规则**（与内容种类正交）。`null` = 不是来源。 */
     midiPitchSource?: MidiPitchSourceState | null;
+    /** 「取自 MIDI 片段」的出处；`null` = 音高线来自本 take 自己的音符。 */
+    midiPitchReference?: MidiPitchReferenceInfo | null;
     midiPreviewEnabled?: boolean;
     midiPreviewGainDb?: number;
     /** MIDI 内容哈希（lite 载荷也携带；编辑器判断缓存是否失效用）。 */
@@ -408,6 +410,8 @@ export interface ClipInfo {
     midiContentKind?: "midi_take" | "pitch_reference";
     /** 音高来源的**派生规则**（与内容种类正交）。`null` = 不是来源。 */
     midiPitchSource?: MidiPitchSourceState | null;
+    /** 「取自 MIDI 片段」的出处；`null` = 音高线来自本 take 自己的音符。 */
+    midiPitchReference?: MidiPitchReferenceInfo | null;
     midiPreviewEnabled?: boolean;
     midiPreviewGainDb?: number;
     /** MIDI 内容哈希（lite 载荷也携带；编辑器判断缓存是否失效用）。 */

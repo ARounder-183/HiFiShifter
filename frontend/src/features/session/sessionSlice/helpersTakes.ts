@@ -5,7 +5,10 @@ import { modEuclid, resolveLoopMediaDurationSec } from "../../../utils/loopRende
 import { clampTakeGain } from "../../../utils/gainDb";
 import { normalizeChannelMode } from "../../../utils/channelMode";
 import { clamp } from "./helpersCore";
-import { normalizePitchSourceState } from "../../midiEditor/pitchSource";
+import {
+    normalizeMidiPitchReference,
+    normalizePitchSourceState,
+} from "../../midiEditor/pitchSource";
 import { applyTimelineState } from "./helpersTimeline";
 import type { SessionState } from "./types";
 export function parseSelectClipRemoteArg(
@@ -121,6 +124,7 @@ export function parseTimelineClipTake(
         midiTakeLengthSec: take.midi_take_length_sec,
         midiContentKind: take.midi_content_kind,
         midiPitchSource: normalizePitchSourceState(take.midi_pitch_source),
+        midiPitchReference: normalizeMidiPitchReference(take.midi_pitch_reference),
         midiPreviewEnabled: take.midi_preview_enabled,
         midiPreviewGainDb: take.midi_monitor_gain_db,
         midiTakeContentHash: take.midi_take_content_hash,
@@ -205,6 +209,7 @@ export function parseClipTakes(
             midiContentKind: flat.midiContentKind,
             midiTakeContentHash: flat.midiTakeContentHash,
             midiPitchSource: flat.midiPitchSource ?? null,
+            midiPitchReference: flat.midiPitchReference ?? null,
             midiPreviewEnabled: flat.midiPreviewEnabled,
             midiPreviewGainDb: flat.midiPreviewGainDb,
             syllableSpansSec: flat.syllableSpansSec,
@@ -486,6 +491,7 @@ export function applyActiveTakeToFlat(clip: ClipInfo, take: ClipTakeInfo): void 
     clip.midiTakeLengthSec = take.midiTakeLengthSec;
     clip.midiContentKind = take.midiContentKind;
     clip.midiPitchSource = take.midiPitchSource;
+    clip.midiPitchReference = take.midiPitchReference;
     clip.midiPreviewEnabled = take.midiPreviewEnabled;
     clip.midiPreviewGainDb = take.midiPreviewGainDb;
     clip.midiTakeContentHash = take.midiTakeContentHash;
@@ -583,6 +589,7 @@ export type TakeOptimisticFlat = Pick<
     | "midiTakeLengthSec"
     | "midiContentKind"
     | "midiPitchSource"
+    | "midiPitchReference"
     | "midiPreviewEnabled"
     | "midiPreviewGainDb"
     | "midiTakeContentHash"
@@ -629,6 +636,7 @@ export const TAKE_FLAT_KEYS = [
     "midiTakeLengthSec",
     "midiContentKind",
     "midiPitchSource",
+    "midiPitchReference",
     "midiPreviewEnabled",
     "midiPreviewGainDb",
     "midiTakeContentHash",

@@ -68,7 +68,6 @@ export type MidiSubmenuKind =
     | "file"
     | "view"
     | "pitchSource"
-    | "more"
     | "channel"
     /** 值域：控制器值（0 / 32 / 64 / 96 / 127）。 */
     | "controllerValue";
@@ -257,9 +256,28 @@ export interface MidiCommandVariant {
     readonly separatorBefore?: boolean;
 }
 
+/**
+ * 一条命令的**作用域**：它在回答"对谁做什么"。
+ *
+ * 【为什么需要它】此前"这条命令属于谁"由 `surfaces` 与 `group` 两个字段**间接**
+ * 表达，于是"片段信息"（片段级）能出现在 `file` 盒子里与音符命令并列，而门禁
+ * 只能检查"有没有表面"，检查不了"摆错了表面"。加上这一个字段之后，门禁可以断言
+ * 「音符菜单里不得出现 `scope: "clip"` 的命令」—— 那是"这条命令答非所问"的
+ * 唯一机械判据。
+ *
+ * | 取值 | 回答的问题 | 住在哪里 |
+ * |---|---|---|
+ * | `note` | 对**这几枚音符**做什么 | 音符右键 |
+ * | `clip` | 对**这条 take / 片段**做什么 | 空白右键的盒子、标尺手柄、片段菜单 |
+ * | `canvas` | **看见什么 / 选中什么 / 工具条怎么摆** | 空白右键、琴键列、控制器行 |
+ */
+export type MidiCommandScope = "note" | "clip" | "canvas";
+
 /** 一条命令的全部声明。 */
 export interface MidiCommandSpec {
     readonly group: MidiCommandGroup;
+    /** 这条命令对谁施加（见 [`MidiCommandScope`]）。 */
+    readonly scope: MidiCommandScope;
     readonly labelKey: MidiCommandLabelKey;
     /** 键位表里的动作（有键位的命令必须写，见门禁 3）。 */
     readonly actionId?: ActionId;
@@ -315,7 +333,6 @@ export type MidiEditCommand =
     | "split"
     | "join"
     | "quantize"
-    | "alignPitchToScale"
     | "transpose"
     | "legato"
     | "humanize"
@@ -323,7 +340,6 @@ export type MidiEditCommand =
     | "removeOverlaps"
     | "seekByGridLeft"
     | "seekByGridRight"
-    | "lengthToNext"
     | "timeStretch"
     | "chordStamp"
     | "copyAsMidi"
@@ -331,9 +347,7 @@ export type MidiEditCommand =
     | "importMidiFile"
     | "velocityUp"
     | "velocityDown"
-    | "velocityFixed"
-    | "velocityScale"
-    | "velocityRamp"
+    | "velocity"
     | "setChannel"
     | "mute"
     | "noteProperties"
@@ -341,8 +355,6 @@ export type MidiEditCommand =
     | "deselect"
     | "selectSamePitch"
     | "selectChannel"
-    | "selectSameVelocity"
-    | "selectSameLength"
     | "invertSelection"
     | "selectPreviousNote"
     | "selectNextNote"
@@ -356,10 +368,10 @@ export type MidiEditCommand =
     | "takeLengthToContent"
     | "takeLengthFromSelection"
     | "takeLengthToPlayhead"
+    | "takeLengthEdit"
     | "toggleGhosts"
     | "hideUnselectedChannels"
     | "showAllChannels"
-    | "eventList"
     | "commandPalette"
     | "pitchSourceEnabled"
     | "pitchSourceHighest"
@@ -368,10 +380,11 @@ export type MidiEditCommand =
     | "pitchSourceFromChannels"
     | "pitchSourceAllChannels"
     | "pitchSourceFillGaps"
+    | "pitchSourceRules"
     | "bakePitchSource"
+    | "pitchReferenceFromClip"
     | "exportMidi"
     | "openHostEditor"
-    | "midiInfo"
     | "nudgeLeft"
     | "nudgeRight"
     | "nudgeUp"

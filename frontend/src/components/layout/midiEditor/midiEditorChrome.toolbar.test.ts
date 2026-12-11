@@ -529,25 +529,22 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源 · 一", () => {
         expect(css).toContain("[data-hs-midi-scroller]:focus-visible");
     });
 
-    it("★ 检查器是卷帘内的右轨，不是无界浮层", () => {
+    it("★ 面板没有第四层：检查器（右轨）已经删除（D1 / I701）", () => {
         /*
-         * 旧实现是 `absolute top-14 right-3` + `max-h-[60vh]`：60vh 是**视口**高度的
-         * 比例，面板 220px 高时浮层会溢出到面板之外。而且它恰好绕过了"禁止有界滚动盒"
-         * 那条门禁（正则只匹配 px）。现在它绑定卷帘盒子（inset-y-0）并参与 flex 布局。
+         * 它曾经是一个"卷帘内右轨"，再往前是一个无界浮层（`top-14` + `max-h-[60vh]`）。
+         * 两次修的都是**怎么摆**，而问题在**要不要有**：右轨把"改一个精确值"（属于
+         * 对话框）、"读一条只读事实"（属于时间轴）与"调试视图"（不属于用户）三件事
+         * 混成一层常驻 chrome。
+         *
+         * 现在整层消失。判据是"文件不在、引用不在、CSS 变量不在"，而不是"它摆得对不对"。
          */
-        const rail = midiSource("MidiNoteInspectorRail.tsx");
-        // 头注里**解释**了旧写法，因此断言必须看剥掉注释的代码。
-        const railCode = rail.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
-        expect(railCode).toContain("inset-y-0");
-        expect(railCode).toContain("min-h-0");
-        expect(railCode).toContain("flex-1");
-        expect(railCode).not.toContain("max-h-[");
-        expect(railCode).not.toContain("top-14");
-        // 它必须挂在**卷帘盒子**里（MidiEditorArea），不是面板根节点。
-        expect(midiSource("MidiEditorArea.tsx")).toContain("<MidiNoteInspectorRail");
-        expect(midiSource("MidiEditorPanel.tsx")).not.toContain("<MidiNoteInspectorRail");
-        // 旧的浮层组件必须彻底消失。
-        expect(() => midiSource("MidiNoteInspectorDialog.tsx")).toThrow();
+        expect(() => midiSource("MidiNoteInspectorRail.tsx")).toThrow();
+        expect(() => midiSource("midiInspector.ts")).toThrow();
+        for (const name of midiProductFiles()) {
+            const code = stripSourceComments(midiSource(name));
+            expect(code, name + " 仍然引用检查器").not.toContain("midi-inspector");
+            expect(code, name + " 仍然引用检查器").not.toContain("MidiNoteInspectorRail");
+        }
     });
 
     it("★ Esc 只有一个出口：window 级 keydown 只允许面板模型注册", () => {
@@ -690,7 +687,12 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源 · 一", () => {
             ["MidiEditorArea.tsx", "lanes: MidiLanesModel"],
             ["MidiLaneStack.tsx", "lanes: MidiLanesModel"],
             ["MidiLaneStack.tsx", "lanes: MidiLanesModel"],
-            ["MidiNoteInspectorRail.tsx", "roll: MidiRollModel"],
+            /*
+             * 检查器删除之后，卷帘窗口的第二个读者是**参考横幅**（它读 `snapshot` /
+             * `notes` / `pitchSourceNotes`，全部来自 `MidiRollModel`）。它挂在
+             * `MidiEditorArea` 里，与卷帘同一个盒子 —— 因此门面断言仍然成立，
+             * 只是那一行从 `MidiNoteInspectorRail.tsx` 换成了 `MidiEditorArea.tsx`。
+             */
             ["MidiSettingsMenu.tsx", "toolbar: MidiToolbarModel"],
         ];
         for (const [file, marker] of windows) {

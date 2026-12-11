@@ -40,7 +40,6 @@ import type { MidiScaleSegment } from "../../../../features/midiEditor/scaleTool
 import type { MidiLaneMenuContext } from "../useMidiEditorMenu";
 import type { MidiEditorViewportApi } from "../useMidiViewportState";
 import type { TakeLengthDisplay } from "../../../../features/midiEditor/takeLengthDisplay";
-import type { MidiInspectorTab } from "../midiInspector";
 import { type MidiViewport } from "../midiViewport";
 
 /** 方向键在无选区时的滚动步长（CSS px）。 */
@@ -173,14 +172,23 @@ export interface MidiCommandContext {
     /** 对话框联合：命令只负责"打开哪一个"，草稿与提交都在对话框里。 */
     readonly dialogs: MidiDialogsApi;
     /**
-     * 音符检查器右轨（它不是对话框，见 `midiDialogs` 头注）。
+     * 把**另一条片段**的一条 take 挂成这条片段的音高参考（独立 App 的「取自」）。
      *
-     * 【为什么带页签参数】三条命令（音符属性 / 片段信息 / 事件列表）开的是**同一个**
-     * 右轨，只有落点不同。传页签而不是"开哪个对话框"，是因为右轨只有一个。
+     * 【为什么它必须经过命令层】它是一条命令（`pitchReferenceFromClip`），而
+     * 命令层是"写"的唯一入口。载荷是源片段 id，规则取当前快照里的那份 —— 用户
+     * 改过的通道掩码不该因为"换了一条来源"被重置。
      */
-    readonly openInspector: (tab: MidiInspectorTab) => void;
+    readonly attachPitchReference: (sourceClipId: string) => Promise<void>;
     readonly dispatch: AppDispatch;
     readonly t: (key: MessageKey) => string;
+    /**
+     * 带变量的文案（与 `t` 同一份词典）。
+     *
+     * 【为什么命令层需要它】唯一一处"成功也发言"的读数在这里：音高参考的结果在
+     * 画布之外（另一条片段的声音），不给一句话用户无法确认（I706 的唯一例外）。
+     * 那句话带一个数，而拼字符串是禁止的（见 style-guide §3.3）。
+     */
+    readonly tVars: (key: MessageKey, vars: Record<string, string | number>) => string;
 }
 
 /**

@@ -94,6 +94,20 @@ export type ClipMenuEntry =
     | ClipMenuTakeRow
     | ClipMenuFadeRow;
 
+/**
+ * 「取自 MIDI 片段」的一个候选（同一组里所有含 MIDI 的片段）。
+ *
+ * 【为什么 label 由调用方拼好】模型是纯函数、不认识时间单位；而"两条同名片段"
+ * 只能靠起点区分。把时间换算留在有 `TimeContext` 的那一层，模型只排序与分组。
+ */
+export interface ClipMenuPitchReferenceCandidate {
+    readonly clipId: string;
+    /** 已经拼好的显示名（片段名 + 起点）。 */
+    readonly label: string;
+    /** 所在轨道名（多于一条轨道时用作分组标题）。 */
+    readonly trackName: string;
+}
+
 // ── 输入 ────────────────────────────────────────────────────────────────────
 
 /**
@@ -140,6 +154,14 @@ export interface ClipMenuAvailability {
     ungroup?: boolean;
     convertToPitchRef?: boolean;
     updatePitchRef?: boolean;
+    /**
+     * 「取自 MIDI 片段」（独立 App 的显式参考）。
+     *
+     * 【为什么挂在可用性上而不是能力位上】插件里恒不可用 —— 宿主 item 的 take 同时
+     * 持有音频与 MIDI，没有"另一条片段"这个概念（I8）。这是**形态**差异，不是宿主
+     * 能力位。
+     */
+    attachPitchReference?: boolean;
     exportMidi?: boolean;
     midiTake?: boolean;
     midiPreview?: boolean;
@@ -189,6 +211,8 @@ export interface ClipMenuInput {
     pluginMode: boolean;
     caps: ClipMenuCaps;
     available: ClipMenuAvailability;
+    /** 「取自 MIDI 片段」的候选清单（独立 App 由调用方按同组筛好）。 */
+    pitchReferenceCandidates?: readonly ClipMenuPitchReferenceCandidate[];
     shortcuts?: ClipMenuShortcuts;
     t: (key: MessageKey) => string;
 }
@@ -272,6 +296,7 @@ export function buildClipMenuModel(input: ClipMenuInput): ClipMenuEntry[] {
         pluginMode,
         caps,
         available,
+        pitchReferenceCandidates = [],
         shortcuts = {},
         t,
     } = input;
@@ -681,6 +706,61 @@ export function buildClipMenuModel(input: ClipMenuInput): ClipMenuEntry[] {
         return [];
     });
 
+    // ── 取自 MIDI 片段（独立 App 的显式音高参考） ────────────────────────────
+    section(() => {
+        if (isMulti || !available.attachPitchReference) return [];
+        const candidates = pitchReferenceCandidates;
+        const current = clip.midiPitchReference ?? null;
+        const children: ClipMenuEntry[] = [];
+        if (candidates.length === 0) {
+            /*
+             * 空清单**要说话**：这一条出现就说明"这条片段可以挂参考"，而同一组里
+             * 一条 MIDI 都没有。静默隐藏会让人以为菜单里根本没有这个功能。
+             */
+            children.push({
+                kind: "heading",
+                key: "pitch-reference-empty",
+                text: t("midi_reference_attach_empty"),
+            });
+        } else {
+            /*
+             * 【为什么按轨道分组】候选是"同组里所有含 MIDI 的片段"：一个编曲组里可能
+             * 同时有贝斯、铺底、旋律三条 MIDI 轨。不分组时用户看到的是十几个名字，
+             * 而他要找的往往只是"我那条贝斯"。
+             */
+            const trackNames = [...new Set(candidates.map((candidate) => candidate.trackName))];
+            for (const trackName of trackNames) {
+                if (trackNames.length > 1) {
+                    children.push({
+                        kind: "heading",
+                        key: "pitch-reference-track-" + trackName,
+                        text: trackName,
+                    });
+                }
+                for (const candidate of candidates) {
+                    if (candidate.trackName !== trackName) continue;
+                    children.push(
+                        item(
+                            "pitch-reference-attach:" + candidate.clipId,
+                            (current?.clipId === candidate.clipId ? "\u2713 " : "\u2003 ") +
+                                candidate.label,
+                        ),
+                    );
+                }
+            }
+        }
+        if (current != null) {
+            children.push(item("pitch-reference-clear", t("midi_reference_attach_clear")));
+        }
+        return [
+            {
+                kind: "submenu",
+                key: "pitch-reference",
+                label: t("midi_reference_attach_from"),
+                children,
+            },
+        ];
+    });
     // ── 导出 ───────────────────────────────────────────────────────────────
     section(() => {
         const out: ClipMenuEntry[] = [];

@@ -7,13 +7,14 @@ import type { MidiCommandSpec, MidiEditCommand } from "../midiCommandSpecs";
 import type { MidiNote } from "../../../../features/midiEditor/types";
 import { noSelection, writeOnly } from "./common";
 import { removeOverlaps, reverseNotes } from "../midiEditorState";
-import { commitNotes, lengthToNext } from "../midiCommandActions";
+import { commitNotes } from "../midiCommandActions";
 
 /** 这一族的条目。键集合由 `Partial` 约束：拼错一条命令名编译不过。 */
 export const transformCommands = {
     // ── 变换 ────────────────────────────────────────────────────
     quantize: {
         group: "transform",
+        scope: "note",
         labelKey: "midi_quantize",
         actionId: "midiEditor.quantize",
         surfaces: ["noteMenu"],
@@ -21,23 +22,9 @@ export const transformCommands = {
         disabled: noSelection,
         run: (ctx) => ctx.dialogs.open("quantize", { target: "grid" }),
     },
-    /*
-     * 音高对齐到音阶（旧名"量化音高到音阶"）。
-     *
-     * 【为什么改名】"量化"在同一个菜单里已经指**时间**量化。两个不同的操作共用
-     * 一个词，用户只能靠"音高"两个字猜（S-08）。
-     */
-    alignPitchToScale: {
-        group: "transform",
-        labelKey: "midi_align_pitch_to_scale",
-        surfaces: ["noteMenu"],
-        submenu: "transform",
-        visible: writeOnly,
-        disabled: noSelection,
-        run: (ctx) => ctx.dialogs.open("quantize", { target: "scale" }),
-    },
     transpose: {
         group: "transform",
+        scope: "note",
         labelKey: "midi_transpose",
         actionId: "midiEditor.transpose",
         surfaces: ["noteMenu"],
@@ -47,25 +34,33 @@ export const transformCommands = {
     },
     legato: {
         group: "transform",
+        scope: "note",
         labelKey: "midi_legato",
         actionId: "midiEditor.legato",
+        /*
+         * 【为什么它平铺在音符菜单顶层】连奏与量化 / 移调 / 人性化是同一频次的四条
+         * "套一条规则"的动词。把它们压进「变换 ▸」等于让最高频的四次操作各多一次
+         * 悬停 —— 而「变换」盒子装的是**结构性**变换（反转 / 去重叠 / 时间伸缩 /
+         * 和弦印章），那是另一类问题（改音符之间的关系，不是改一个参数）。
+         */
         surfaces: ["noteMenu"],
-        submenu: "transform",
         visible: writeOnly,
         disabled: noSelection,
         run: (ctx) => ctx.dialogs.open("legato"),
     },
     humanize: {
         group: "transform",
+        scope: "note",
         labelKey: "midi_humanize",
+        // 同上：与量化 / 移调 / 连奏同频，平铺。
         surfaces: ["noteMenu"],
-        submenu: "transform",
         visible: writeOnly,
         disabled: noSelection,
         run: (ctx) => ctx.dialogs.open("humanize"),
     },
     reverse: {
         group: "transform",
+        scope: "note",
         labelKey: "midi_reverse",
         surfaces: ["noteMenu"],
         submenu: "transform",
@@ -88,6 +83,7 @@ export const transformCommands = {
     },
     removeOverlaps: {
         group: "transform",
+        scope: "note",
         labelKey: "midi_remove_overlaps",
         surfaces: ["noteMenu"],
         submenu: "transform",
@@ -102,6 +98,7 @@ export const transformCommands = {
     },
     timeStretch: {
         group: "transform",
+        scope: "note",
         labelKey: "midi_time_stretch",
         surfaces: ["noteMenu"],
         submenu: "transform",
@@ -120,20 +117,12 @@ export const transformCommands = {
      */
     chordStamp: {
         group: "transform",
+        scope: "note",
         labelKey: "midi_chord_stamp",
         surfaces: ["noteMenu"],
         submenu: "transform",
         visible: writeOnly,
         disabled: noSelection,
         run: (ctx) => ctx.dialogs.open("chord"),
-    },
-    lengthToNext: {
-        group: "transform",
-        labelKey: "midi_length_to_next",
-        surfaces: ["noteMenu"],
-        submenu: "transform",
-        visible: writeOnly,
-        disabled: (state) => state.noteCount === 0,
-        run: (ctx) => lengthToNext(ctx),
     },
 } as const satisfies Partial<Record<MidiEditCommand, MidiCommandSpec>>;

@@ -37,6 +37,11 @@ import {
     type MidiTransformContext,
 } from "./MidiTransformDialogs";
 import { NewMidiClipDialog } from "./NewMidiClipDialog";
+import { MidiNotePropertiesDialog } from "./MidiNotePropertiesDialog";
+import { MidiTakeLengthDialog } from "./MidiTakeLengthDialog";
+import { MidiPitchSourceDialog } from "./MidiPitchSourceDialog";
+import type { MidiNoteHandle } from "./midiNoteIdentity";
+import type { MidiPitchSourceOptions } from "../../../features/midiEditor/pitchSource";
 import React from "react";
 
 import type { MidiDialogsApi } from "./midiDialogs";
@@ -96,6 +101,33 @@ export interface MidiDialogHostProps extends MidiText {
         readonly submit: (request: MidiBakeRequestPayload) => void;
     };
     readonly onClipCreated: (clipId: string | null) => void;
+    /**
+     * 「音符属性」要的三样东西（其余句柄来自 `transform`：那是同一份音符表与
+     * 同一个写漏斗，再传一遍就是两个真值）。
+     */
+    readonly noteProperties: {
+        readonly selection: ReadonlySet<MidiNoteHandle>;
+        readonly readoutPosition: (sec: number) => string;
+        readonly releaseVelocityRoundTrip: boolean;
+    };
+    /**
+     * 「内容长度」：读数、唯一的写路径、三个预设要的命令入口。
+     *
+     * 【为什么写路径单独传】对话框不该知道"内容长度是怎么夹取的"（`resolveTakeLength`），
+     * 它只回答"用户想要多少"。
+     */
+    readonly takeLength: {
+        readonly seconds: number;
+        readonly commit: (lengthSec: number) => Promise<boolean>;
+        readonly writable: boolean;
+        readonly readout: (sec: number) => string;
+        readonly runCommand: (command: MidiEditCommand) => void;
+    };
+    /** 「音高参考规则」：派生段数（快照给出）+ 唯一的写路径。 */
+    readonly pitchSource: {
+        readonly derivedNotes: number;
+        readonly setOptions: (next: MidiPitchSourceOptions) => void;
+    };
 }
 
 export function MidiDialogHost(props: MidiDialogHostProps) {
@@ -260,6 +292,57 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
                 <MidiVelocityDialog
                     dialog={dialog}
                     ctx={props.transform}
+                    onPatch={dialogs.patch}
+                    onClose={close}
+                />
+            );
+        /*
+         * 下面三支接住了被删掉的检查器的全部**可写**能力。它们与变换对话框共用
+         * 同一个写漏斗（`commitNotes` / `commitTakeLength` / `setPitchSourceOptions`），
+         * 因此"一次提交 = 一个撤销步"这条语义在两条入口上是同一件事。
+         */
+        case "noteProperties":
+            return (
+                <MidiNotePropertiesDialog
+                    dialog={dialog}
+                    ctx={{
+                        ...props.transform,
+                        selection: props.noteProperties.selection,
+                        readoutPosition: props.noteProperties.readoutPosition,
+                        releaseVelocityRoundTrip: props.noteProperties.releaseVelocityRoundTrip,
+                    }}
+                    onPatch={dialogs.patch}
+                    onClose={close}
+                />
+            );
+        case "takeLength":
+            return (
+                <MidiTakeLengthDialog
+                    dialog={dialog}
+                    ctx={{
+                        t,
+                        tVars,
+                        takeLengthSec: props.takeLength.seconds,
+                        commitTakeLength: props.takeLength.commit,
+                        writable: props.takeLength.writable,
+                        runCommand: props.takeLength.runCommand,
+                        readoutTakeLength: props.takeLength.readout,
+                    }}
+                    onPatch={dialogs.patch}
+                    onClose={close}
+                />
+            );
+        case "pitchSourceRules":
+            return (
+                <MidiPitchSourceDialog
+                    dialog={dialog}
+                    ctx={{
+                        t,
+                        tVars,
+                        derivedNotes: props.pitchSource.derivedNotes,
+                        theme: props.channelTheme,
+                        setPitchSourceOptions: props.pitchSource.setOptions,
+                    }}
                     onPatch={dialogs.patch}
                     onClose={close}
                 />
