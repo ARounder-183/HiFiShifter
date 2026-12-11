@@ -77,9 +77,22 @@ impl Executor {
         (cores / 2).clamp(1, 4)
     }
 
+    /// 就绪队列可能深到多少条时仍然「每条都有自己的线程」。
+    ///
+    /// 【为什么需要上限】池太小会被**一条坏作业**饿死：任何一次卡在宿主调用里的
+    /// 准备任务都会占住一条线程，而其余 mailbox 只能在队列里等。实测形状是
+    /// 「52 个实例、4 条线程、其中一个作业在等宿主 5 秒」⇒ 其余 51 个实例的准备全部
+    /// 延后。上界 16 让「积压很深」时自动加线程，又保持「线程数不随实例数线性增长」。
+    const MAX_POOL_THREADS: usize = 16;
+
     /// 惰性起线程：第一次有人 `request` 才真正 spawn（空会话一条都不起）。
-    fn ensure_started(self: &Arc<Self>) {
-        let desired = Self::desired_threads();
+    ///
+    /// 【`backlog` 是这一拍预计的并发深度】线程数取 max(基础值, backlog)，夹在
+    /// `MAX_POOL_THREADS` 以内 —— 空闲时仍然只有基础值那几条。
+    fn ensure_started(self: &Arc<Self>, backlog: usize) {
+        let desired = Self::desired_threads()
+            .max(backlog)
+            .min(Self::MAX_POOL_THREADS);
         let mut started = self.threads.lock_or_recover();
         while *started < desired {
             let executor = Arc::clone(self);
@@ -95,11 +108,15 @@ impl Executor {
     }
 
     fn enqueue(self: &Arc<Self>, state: Arc<State>) {
-        self.ensure_started();
         if state.queued.swap(true, Ordering::AcqRel) {
             return;
         }
-        self.ready.lock_or_recover().push_back(state);
+        let depth = {
+            let mut ready = self.ready.lock_or_recover();
+            ready.push_back(state);
+            ready.len()
+        };
+        self.ensure_started(depth);
         self.signal.notify_one();
     }
 
@@ -324,6 +341,10 @@ impl PreparationQueue {
             }
             self.state.wake.notify_all();
         }
+        // 池化形态下这个 mailbox 可能正躺在就绪队列里：叫醒一条线程把它取走（取到
+        // 之后会因为 `closed` 直接跳过），否则整份 `Arc<State>` 要等下一次有人请求
+        // 才会被回收。
+        executor().signal.notify_all();
         if let Some(worker) = self.worker.lock_or_recover().take() {
             if worker.thread().id() != std::thread::current().id() {
                 let _ = worker.join();
@@ -526,10 +547,13 @@ mod tests {
         }
         let threads = *executor().threads.lock_or_recover();
         assert!(
-            threads <= Executor::desired_threads(),
-            "执行器线程数必须与实例数无关，实际 {threads}"
+            threads <= Executor::MAX_POOL_THREADS,
+            "执行器线程数必须有上界，实际 {threads}"
         );
-        assert_eq!(threads, Executor::desired_threads());
+        assert!(
+            threads < QUEUES,
+            "线程数不得随实例数线性增长：{threads} 条线程 / {QUEUES} 个队列"
+        );
         for queue in &queues {
             queue.close();
         }
