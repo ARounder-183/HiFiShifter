@@ -1253,6 +1253,53 @@ pub(super) fn set_midi_pitch_source(
     payload
 }
 
+/// 「取自 MIDI 片段」：把源片段的 MIDI 内容挂到目标片段的 active take 上（§3.4）。
+///
+/// 【为什么是一条命令】写 take 内容、打开音高参考、刷新派生镜像必须落在**一个**
+/// checkpoint 里。拆成多次 IPC 就是多个撤销步，而用户只做了一次点击。
+///
+/// 【为什么规则是可选的】换一条来源不该把用户调过的通道掩码与压平方式重置成出厂
+/// 默认 —— 那是「我只想换个人唱」，不是「重新配置规则」。
+pub(super) fn attach_midi_pitch_source(
+    state: &AppState,
+    clip_id: String,
+    source_clip_id: String,
+    take_id: Option<String>,
+    options: Option<hifishifter_kernel::midi_take::PitchSourceOptions>,
+) -> crate::models::TimelineStatePayload {
+    let request = hifishifter_kernel::state::AttachPitchSourceRequest {
+        clip_id,
+        source_clip_id,
+        take_id,
+        options,
+    };
+    let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+    // 【先校验、后 checkpoint】失败（片段不存在 / 源不是 MIDI）不得留下空的撤销步。
+    if let Err(error) = tl.validate_attach_midi_pitch_source(&request) {
+        return error_payload(&error);
+    }
+    state.checkpoint_timeline(&tl, crate::state::HistoryOp::EditMidiPitchSource);
+    let outcome = match tl.attach_midi_pitch_source(
+        &request.clip_id,
+        &request.source_clip_id,
+        request.take_id.as_deref(),
+        request.options.unwrap_or_default(),
+    ) {
+        Ok(outcome) => outcome,
+        Err(error) => return error_payload(&error),
+    };
+    log::info!(
+        "[midi_import] pitch reference attached: {} notes from {:?}",
+        outcome.note_count,
+        outcome.source_name
+    );
+    tl.sync_clip_takes_from_flat();
+    state.audio_engine.update_timeline(tl.clone());
+    let mut payload = state.timeline_payload(&tl);
+    payload.project = Some(state.project_meta_payload());
+    payload
+}
+
 ///
 /// 把音高来源**烘焙**成一条独立片段。
 ///

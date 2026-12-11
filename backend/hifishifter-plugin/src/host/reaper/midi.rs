@@ -793,6 +793,7 @@ fn midi_take_data(
 ) -> MidiTakeData {
     MidiTakeData {
         pitch_source: hifishifter_kernel::midi_take::PitchSourceState::default(),
+        pitch_target: hifishifter_kernel::midi_take::PitchSourceTarget::default(),
         legacy_role: None,
         legacy_pitch_reference: None,
         notes,

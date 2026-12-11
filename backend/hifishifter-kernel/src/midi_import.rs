@@ -537,7 +537,7 @@ fn build_track_data(
 ) -> Vec<crate::midi_take::MidiTakeData> {
     use crate::midi_take::{
         MidiExpressionEvent, MidiExpressionKind, MidiKeySignatureEvent, MidiTakeData,
-        MidiTempoEvent, MidiTimeSignatureEvent, PitchSourceState,
+        MidiTempoEvent, MidiTimeSignatureEvent, PitchSourceState, PitchSourceTarget,
     };
 
     let to_sec = |tick: u64| tick_to_sec(tick, ticks_per_beat, tempo_events, is_smpte);
@@ -754,6 +754,7 @@ fn build_track_data(
             notes.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
             let mut data = MidiTakeData {
                 pitch_source: PitchSourceState::default(),
+                pitch_target: PitchSourceTarget::default(),
                 legacy_role: None,
                 legacy_pitch_reference: None,
                 notes,

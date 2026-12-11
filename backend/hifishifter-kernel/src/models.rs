@@ -95,6 +95,9 @@ pub struct TimelineClipTake {
     /// 发规则（3 个标量）比发结果（压平后上万段）小三个数量级。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub midi_pitch_source: Option<crate::midi_take::PitchSourceState>,
+    /// 「取自 MIDI 片段」的出处（`None` = 音高线来自本 take 自己的音符）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi_pitch_reference: Option<MidiPitchReferencePayload>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub midi_take_note_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -163,6 +166,13 @@ impl TimelineClipTake {
                 crate::state::MidiContentKind::PitchReference => "pitch_reference".to_string(),
             }),
             midi_pitch_source: take.midi_take.as_ref().map(|data| data.pitch_source),
+            // 单个 take 不知道自己被哪条片段引用，因此名字留空；片段级载荷
+            // （`state::payload`）会把它解析成源片段名。
+            midi_pitch_reference: take
+                .midi_take
+                .as_ref()
+                .and_then(|data| data.pitch_reference())
+                .and_then(|target| MidiPitchReferencePayload::from_target(target, None)),
             midi_take_note_count: take.midi_take.as_ref().map(|data| data.notes.len()),
             midi_take_length_sec: take
                 .midi_take
@@ -302,6 +312,9 @@ pub struct TimelineClip {
     /// 发规则（3 个标量）比发结果（压平后上万段）小三个数量级。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub midi_pitch_source: Option<crate::midi_take::PitchSourceState>,
+    /// 「取自 MIDI 片段」的出处（`None` = 音高线来自本 take 自己的音符）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi_pitch_reference: Option<MidiPitchReferencePayload>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub midi_take_note_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -324,6 +337,36 @@ pub struct TimelineClip {
     pub midi_source_path: Option<String>,
 }
 
+/// 「取自 MIDI 片段」的出处（片段级载荷）。
+///
+/// 【为什么单独一份载荷】横幅要写「取自「Bass」」，片段头部要显示 `◇ 参考` 徽标。
+/// 两者是「这条 take 的音高线来自别处」这同一个事实的两种画法，因此只有一份载荷 ——
+/// 前端不该为了写一个名字去翻片段数组。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub struct MidiPitchReferencePayload {
+    pub clip_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub take_id: Option<String>,
+    /// 源片段名（解析后的显示名）。源片段已被删除时为 `None`。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_name: Option<String>,
+}
+
+impl MidiPitchReferencePayload {
+    /// 由 take 上的出处构造载荷；`source_name` 由调用方解析（内核知道片段名，
+    /// 单个 take 不知道自己被谁引用）。
+    pub fn from_target(
+        target: &crate::midi_take::PitchSourceTarget,
+        source_name: Option<String>,
+    ) -> Option<Self> {
+        Some(Self {
+            clip_id: target.clip_id()?.to_string(),
+            take_id: target.take_id().map(str::to_string),
+            source_name,
+        })
+    }
+}
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub struct ClipFormantMorphPayload {

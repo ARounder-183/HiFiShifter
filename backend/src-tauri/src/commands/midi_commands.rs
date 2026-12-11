@@ -392,6 +392,21 @@ pub fn set_midi_pitch_source(
 }
 
 #[tauri::command(rename_all = "camelCase")]
+pub fn attach_midi_pitch_source(
+    state: State<'_, AppState>,
+    clip_id: String,
+    source_clip_id: String,
+    take_id: Option<String>,
+    options: Option<hifishifter_kernel::midi_take::PitchSourceOptions>,
+) -> crate::models::TimelineStatePayload {
+    common::guard_command(
+        "attach_midi_pitch_source",
+        common::timeline_error_payload("panic in command: attach_midi_pitch_source"),
+        || midi::attach_midi_pitch_source(state.inner(), clip_id, source_clip_id, take_id, options),
+    )
+}
+
+#[tauri::command(rename_all = "camelCase")]
 pub fn bake_midi_pitch_source(
     state: State<'_, AppState>,
     request: hifishifter_kernel::state::BakePitchSourceRequest,

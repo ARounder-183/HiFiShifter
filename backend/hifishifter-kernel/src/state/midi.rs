@@ -91,6 +91,32 @@ pub struct BakePitchSourceOutcome {
     pub note_count: usize,
 }
 
+/// 「取自 MIDI 片段」的结果。
+///
+/// 【为什么把音符数带回来】这个动作的结果在画布之外（另一条片段的声音变了），
+/// 而横幅只说明「现在取自谁」。读数气泡要写「已作为音高参考 · 12 枚音符」，
+/// 那个 12 必须是这次真正写进去的数目，不能让前端再数一遍。
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachPitchSourceOutcome {
+    pub note_count: usize,
+    pub source_name: String,
+}
+
+/// 「取自 MIDI 片段」的一次请求（独立 App 的时间轴片段菜单）。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AttachPitchSourceRequest {
+    /// 目标片段（人声）。它的 active take 接收音符。
+    pub clip_id: String,
+    /// 源片段（MIDI）。
+    pub source_clip_id: String,
+    /// 源片段的哪条 take；空 = active take。
+    pub take_id: Option<String>,
+    /// 参考规则；`None` = 默认规则（全部通道 / 最高音）。
+    pub options: Option<PitchSourceOptions>,
+}
+
 /// 编辑器加载所需的完整 MIDI 快照。
 ///
 /// 常规时间线载荷只带音符数组（用于画块），不带 expression / tempo map；编辑器
@@ -193,6 +219,35 @@ impl TimelineState {
         }
         if data.flatten_with(options).is_empty() {
             return Err("midi_pitch_source_empty".into());
+        }
+        Ok(())
+    }
+
+    /// 校验一次「取自 MIDI 片段」是否会成功（不改任何状态）。
+    ///
+    /// 三条前置，全部在 `checkpoint_timeline` 之前跑完：目标片段存在、源片段存在、
+    /// 源 take 真的是 MIDI 内容。判据必须与
+    /// [`Self::attach_midi_pitch_source`] 逐条一致，否则会出现「校验通过、写入失败」
+    /// 的空撤销步。
+    ///
+    /// 【为什么不要求目标已经有 MIDI take】那正是这个入口的用途：一条只有音频的
+    /// 人声片段本来就没有 MIDI take，挂上参考才第一次有内容。要求它先有内容，
+    /// 等于要求用户先手工做一遍他正想做的事。
+    pub fn validate_attach_midi_pitch_source(
+        &self,
+        request: &AttachPitchSourceRequest,
+    ) -> Result<(), String> {
+        if request.clip_id == request.source_clip_id {
+            return Err("midi_pitch_reference_self".into());
+        }
+        self.midi_take_content(&request.source_clip_id, request.take_id.as_deref())?;
+        let target = self
+            .clips
+            .iter()
+            .find(|clip| clip.id == request.clip_id)
+            .ok_or_else(|| format!("clip_not_found: {}", request.clip_id))?;
+        if target.takes.get(target.active_take_index()).is_none() {
+            return Err("take_not_found".into());
         }
         Ok(())
     }
@@ -1203,6 +1258,206 @@ mod tests {
         let reopened = state.midi_take_snapshot(&clip, None).unwrap();
         assert_eq!(reopened.pitch_source.options, options);
         assert_eq!(reopened.pitch_source_notes, enabled.pitch_source_notes);
+    }
+
+    // ── 取自 MIDI 片段（§3.4 / I707） ──
+
+    /// 造一条「只有音频、没有 MIDI」的人声片段（挂参考之前它就是这种形状）。
+    fn state_with_a_vocal_target() -> (TimelineState, String, String) {
+        let mut state = TimelineState::default();
+        let track = state.tracks[0].id.clone();
+        let source = state
+            .create_midi_clip(Some(track.clone()), 8.0, 4.0, "Bass".into(), None, None)
+            .unwrap();
+        let target = state.add_clip(
+            Some(track),
+            Some("Vocal".into()),
+            Some(0.0),
+            Some(4.0),
+            None,
+        );
+        (state, target, source)
+    }
+
+    fn fill(notes: Vec<MidiNoteEvent>) -> MidiEditPatch {
+        MidiEditPatch {
+            expected_hash: String::new(),
+            ops: vec![MidiEditOp::InsertNotes { notes }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn attach_writes_the_target_take_itself() {
+        let (mut state, target, source) = state_with_a_vocal_target();
+        state
+            .edit_midi_take(&source, None, fill(vec![note(0.0, 1.0, 48.0)]))
+            .unwrap();
+        let outcome = state
+            .attach_midi_pitch_source(&target, &source, None, PitchSourceOptions::default())
+            .unwrap();
+        assert_eq!(outcome.note_count, 1);
+        assert_eq!(outcome.source_name, "Bass");
+        let clip = state.clips.iter().find(|c| c.id == target).unwrap();
+        let data = clip.midi_take.as_ref().expect("目标 take 必须拿到内容");
+        assert_eq!(data.notes.len(), 1, "音符写进目标 take 自己（I707）");
+        assert!(data.pitch_source.enabled, "挂上参考就等于打开来源");
+        assert!(!data.preview.enabled, "参考不是用来听的");
+        assert_eq!(data.name, "参考 · Bass");
+        assert_eq!(
+            data.pitch_target,
+            crate::midi_take::PitchSourceTarget::Clip {
+                clip_id: source.clone(),
+                take_id: None,
+            }
+        );
+        // 不新建片段 / 轨道 / take。
+        assert_eq!(state.clips.len(), 2);
+        assert_eq!(clip.takes.len(), 1);
+        // 片段的兼容镜像也跟着来源走（时间轴画曲线读它）。
+        assert_eq!(clip.midi_note_data.as_ref().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn attach_refuses_a_source_that_is_not_a_midi_take() {
+        let (mut state, target, source) = state_with_a_vocal_target();
+        // 把源片段的 MIDI 内容清掉：它变成一条「只有音频」的片段。
+        if let Some(clip) = state.clips.iter_mut().find(|clip| clip.id == source) {
+            clip.clear_midi_take();
+        }
+        let request = crate::state::AttachPitchSourceRequest {
+            clip_id: target,
+            source_clip_id: source,
+            take_id: None,
+            options: None,
+        };
+        assert_eq!(
+            state
+                .validate_attach_midi_pitch_source(&request)
+                .unwrap_err(),
+            "not_a_midi_take"
+        );
+        assert_eq!(
+            state
+                .attach_midi_pitch_source(
+                    &request.clip_id,
+                    &request.source_clip_id,
+                    None,
+                    PitchSourceOptions::default(),
+                )
+                .unwrap_err(),
+            "not_a_midi_take"
+        );
+    }
+
+    #[test]
+    fn attach_refuses_the_same_clip_and_a_missing_clip() {
+        let (state, target, _source) = state_with_a_vocal_target();
+        let same = crate::state::AttachPitchSourceRequest {
+            clip_id: target.clone(),
+            source_clip_id: target.clone(),
+            take_id: None,
+            options: None,
+        };
+        assert_eq!(
+            state.validate_attach_midi_pitch_source(&same).unwrap_err(),
+            "midi_pitch_reference_self"
+        );
+        let missing = crate::state::AttachPitchSourceRequest {
+            clip_id: "nope".into(),
+            source_clip_id: "also-nope".into(),
+            take_id: None,
+            options: None,
+        };
+        assert!(state
+            .validate_attach_midi_pitch_source(&missing)
+            .unwrap_err()
+            .starts_with("clip_not_found"));
+    }
+
+    #[test]
+    fn attach_keeps_an_explicit_source_window() {
+        let (mut state, target, source) = state_with_a_vocal_target();
+        state
+            .edit_midi_take(&source, None, fill(vec![note(0.0, 8.0, 48.0)]))
+            .unwrap();
+        /*
+         * 人声片段：**有音频源**、窗口是显式的 1.0 → 3.0（与 MIDI 的 8 秒内容长度无关）。
+         *
+         * 【为什么必须写在 take 上】`set_midi_take` 只碰 take，随后 `apply_to_clip`
+         * 把 take 的窗口投影回片段；只改 `clip` 会被这次投影覆盖 —— 那正是「源窗口
+         * 只有一个写入口」的纪律。
+         */
+        if let Some(clip) = state.clips.iter_mut().find(|clip| clip.id == target) {
+            let index = clip.active_take_index();
+            if let Some(take) = clip.takes.get_mut(index) {
+                take.source_path = Some("E:/virtual/vocal.wav".into());
+                take.source_start_sec = 1.0;
+                take.source_end_sec = 3.0;
+            }
+            let active = clip.active_take().clone();
+            active.apply_to_clip(clip);
+        }
+        state
+            .attach_midi_pitch_source(&target, &source, None, PitchSourceOptions::default())
+            .unwrap();
+        let clip = state.clips.iter().find(|c| c.id == target).unwrap();
+        assert_eq!(clip.source_start_sec, 1.0);
+        assert_eq!(clip.source_end_sec, 3.0, "显式源窗口不得被内容长度覆盖");
+        assert_eq!(clip.source_path.as_deref(), Some("E:/virtual/vocal.wav"));
+    }
+
+    #[test]
+    fn a_dangling_reference_falls_back_to_its_own_notes() {
+        let (mut state, target, source) = state_with_a_vocal_target();
+        state
+            .edit_midi_take(&source, None, fill(vec![note(0.0, 1.0, 48.0)]))
+            .unwrap();
+        state
+            .attach_midi_pitch_source(&target, &source, None, PitchSourceOptions::default())
+            .unwrap();
+        state.remove_clips(&[source]);
+        // 音符是用户看得见、可撤销的内容：删源不该删掉它。
+        let clip = state.clips.iter().find(|c| c.id == target).unwrap();
+        let data = clip.midi_take.as_ref().unwrap();
+        assert_eq!(data.notes.len(), 1);
+        assert!(
+            data.pitch_reference().is_none(),
+            "源片段没了，出处必须回落成自己的音符"
+        );
+        assert!(data.pitch_source.enabled, "回落不关闭来源");
+    }
+
+    #[test]
+    fn project_pitch_references_repairs_a_reference_whose_take_disappeared() {
+        let (mut state, target, source) = state_with_a_vocal_target();
+        state
+            .edit_midi_take(&source, None, fill(vec![note(0.0, 1.0, 48.0)]))
+            .unwrap();
+        let source_take = state
+            .clips
+            .iter()
+            .find(|clip| clip.id == source)
+            .unwrap()
+            .takes[0]
+            .id
+            .clone();
+        state
+            .attach_midi_pitch_source(
+                &target,
+                &source,
+                Some(&source_take),
+                PitchSourceOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(state.project_pitch_references(), 0, "出处仍然有效");
+        // 把源 take 的 MIDI 内容清掉 ⇒ 出处指向一条不再是 MIDI 的 take。
+        if let Some(clip) = state.clips.iter_mut().find(|clip| clip.id == source) {
+            clip.clear_midi_take();
+        }
+        assert_eq!(state.project_pitch_references(), 1);
+        let clip = state.clips.iter().find(|c| c.id == target).unwrap();
+        assert!(clip.midi_take.as_ref().unwrap().pitch_reference().is_none());
     }
 }
 /// 设置音高来源的一次**完整请求**。

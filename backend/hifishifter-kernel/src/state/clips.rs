@@ -546,6 +546,9 @@ impl TimelineState {
                 self.selected_clip_id = None;
             }
         }
+        // 删掉一条 MIDI 片段会让挂在它上面的「取自」出处悬空：立刻回落成
+        // 自己的音符，别让横幅继续宣称「取自 Bass」而那条片段已经不在了。
+        self.project_pitch_references();
     }
 
     pub fn move_clips(&mut self, moves: &[MoveClipPayload], move_linked_params: bool) {

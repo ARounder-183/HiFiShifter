@@ -3020,6 +3020,8 @@ fn clip_pitch_data_needs_emit(old: Option<&crate::state::Clip>, new: &crate::sta
         || old.muted != new.muted
         || old.midi_note_data != new.midi_note_data
         || old.midi_fill_gaps != new.midi_fill_gaps
+        // `midi_take` 的整份比较已经覆盖「取自 MIDI 片段」的出处（`pitch_target`）：
+        // 挂上 / 清除参考都会换掉这条 take 的内容，曲线必须跟着重发。
         || old.midi_take != new.midi_take
         || old.source_path != new.source_path
         || old.source_file_mtime != new.source_file_mtime

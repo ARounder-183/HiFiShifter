@@ -67,6 +67,18 @@ impl TimelineState {
                 crate::state::MidiContentKind::PitchReference => "pitch_reference".to_string(),
             }),
             midi_pitch_source: c.midi_take.as_ref().map(|data| data.pitch_source),
+            // 出处带源片段名：横幅要写「取自「Bass」」，前端不该为此翻片段数组。
+            midi_pitch_reference: c
+                .midi_take
+                .as_ref()
+                .and_then(|data| data.pitch_reference())
+                .and_then(|target| {
+                    let name = target
+                        .clip_id()
+                        .and_then(|id| self.clips.iter().find(|clip| clip.id == id))
+                        .map(|clip| clip.name.clone());
+                    crate::models::MidiPitchReferencePayload::from_target(target, name)
+                }),
             midi_take_note_count: c.midi_take.as_ref().map(|data| data.notes.len()),
             midi_take_length_sec: c.midi_take.as_ref().map(|data| data.effective_length_sec()),
             midi_take_note_data: c.midi_take.as_ref().map(|data| data.notes.clone()),
@@ -219,6 +231,18 @@ impl TimelineState {
                     crate::state::MidiContentKind::PitchReference => "pitch_reference".to_string(),
                 }),
                 midi_pitch_source: c.midi_take.as_ref().map(|data| data.pitch_source),
+                // 出处带源片段名：横幅要写「取自「Bass」」，前端不该为此翻片段数组。
+                midi_pitch_reference: c
+                    .midi_take
+                    .as_ref()
+                    .and_then(|data| data.pitch_reference())
+                    .and_then(|target| {
+                        let name = target
+                            .clip_id()
+                            .and_then(|id| self.clips.iter().find(|clip| clip.id == id))
+                            .map(|clip| clip.name.clone());
+                        crate::models::MidiPitchReferencePayload::from_target(target, name)
+                    }),
                 midi_take_note_count: c.midi_take.as_ref().map(|data| data.notes.len()),
                 midi_take_length_sec: c.midi_take.as_ref().map(|data| data.effective_length_sec()),
                 midi_take_note_data: None, // skip — 由内容哈希按需加载,

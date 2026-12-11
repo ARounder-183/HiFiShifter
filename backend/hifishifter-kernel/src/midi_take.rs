@@ -211,6 +211,55 @@ impl PitchSourceOptions {
     }
 }
 
+/// 音高线**取自哪里**（独立 App 的「取自 MIDI 片段」出处）。
+///
+/// 【为什么独立于 [`PitchSourceState`]】`PitchSourceState` 是 `Copy` 的三个标量规则，
+/// 而「取自哪条片段」带一个 id 字符串。把 id 塞进规则会让规则不再是 `Copy` ——
+/// 而 `Copy` 是 `options == PitchSourceOptions::default()` 这类判据与试听热路径的
+/// 前提。
+///
+/// 【为什么是「出处」而不是「再算一遍」】`attach_midi_pitch_source` 把源音符
+/// **写进目标 take 本身**（I707，与 ARA 同构：一个 item 的 take 同时持有音频与
+/// MIDI）。因此压平只有一条路径（[`MidiTakeData::flatten_with`]，I705），本字段
+/// 不参与压平 —— 它只回答两个问题：横幅上的「取自「Bass」」写谁，以及源片段被
+/// 删掉之后这条参考还算不算数。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PitchSourceTarget {
+    /// 自己的音符（默认值；插件里恒为它）。
+    #[default]
+    Own,
+    /// 独立 App 的「取自 MIDI 片段」：音符已经写进本 take，这里只留出处。
+    Clip {
+        clip_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        take_id: Option<String>,
+    },
+}
+
+impl PitchSourceTarget {
+    /// 是不是「自己的音符」——落盘时省略该状态。
+    pub fn is_own(&self) -> bool {
+        matches!(self, Self::Own)
+    }
+
+    /// 出处片段 id（自己的音符没有出处）。
+    pub fn clip_id(&self) -> Option<&str> {
+        match self {
+            Self::Own => None,
+            Self::Clip { clip_id, .. } => Some(clip_id),
+        }
+    }
+
+    /// 出处 take id（空 = 源片段的 active take）。
+    pub fn take_id(&self) -> Option<&str> {
+        match self {
+            Self::Own => None,
+            Self::Clip { take_id, .. } => take_id.as_deref().filter(|id| !id.is_empty()),
+        }
+    }
+}
+
 /// 旧压平方式（含已删除的 `Channel(u8)`）。只用于读旧工程。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -423,6 +472,12 @@ pub struct MidiTakeData {
     #[serde(default, skip_serializing_if = "PitchSourceState::is_default")]
     pub pitch_source: PitchSourceState,
 
+    /// 这条 take 的音高线**取自哪里**（出处，不参与压平）。见 [`PitchSourceTarget`]。
+    ///
+    /// 只在 `pitch_source.enabled` 时有意义：关闭来源就回到自己的音符。
+    #[serde(default, skip_serializing_if = "PitchSourceTarget::is_own")]
+    pub pitch_target: PitchSourceTarget,
+
     /// 旧工程迁移：读到 `role` 就折算进 `pitch_source`，随后清空，永不落盘。
     #[serde(default, skip_serializing, rename = "role")]
     pub legacy_role: Option<MidiTakeRole>,
@@ -497,6 +552,7 @@ impl MidiTakeData {
                 fill_gaps,
                 ..PitchSourceOptions::default()
             }),
+            pitch_target: PitchSourceTarget::default(),
             legacy_role: None,
             legacy_pitch_reference: None,
             notes,
@@ -542,6 +598,17 @@ impl MidiTakeData {
     /// 只是音符内容、不是来源（旧二态入口读它）。
     pub fn is_pure_midi_take(&self) -> bool {
         !self.pitch_source.enabled
+    }
+
+    /// 音高线是否**取自另一条片段**（独立 App 的「取自 MIDI 片段」）。
+    ///
+    /// 【为什么与 `has_pitch_source` 分开】「是不是来源」与「音符从哪来」是两个
+    /// 问题：插件里永远只有前者（恒为自己的音符），独立 App 才有后者。
+    pub fn pitch_reference(&self) -> Option<&PitchSourceTarget> {
+        if !self.pitch_source.enabled {
+            return None;
+        }
+        (!self.pitch_target.is_own()).then_some(&self.pitch_target)
     }
 
     /// Take 的**内容长度**（内容长度 / 循环周期，源域秒）。
@@ -603,6 +670,12 @@ impl MidiTakeData {
     /// `skip_serializing` 抹掉 —— 工程文件因此是单向升级，不产生新旧两份字段。
     pub fn normalize(&mut self) {
         self.migrate_legacy_pitch_source();
+        // 出处只在「来源开着」时有意义：关掉来源就回到自己的音符（参考横幅与
+        // 片段头部的徽标随之消失）。留一条悬空出处会让 UI 显示「取自 X」，
+        // 而实际压平的是自己 —— 那是两个互相矛盾的说法。
+        if !self.pitch_source.enabled {
+            self.pitch_target = PitchSourceTarget::Own;
+        }
         self.notes.retain(|n| {
             n.start_sec.is_finite()
                 && n.end_sec.is_finite()
@@ -1008,6 +1081,7 @@ impl Default for MidiTakeData {
     fn default() -> Self {
         Self {
             pitch_source: PitchSourceState::default(),
+            pitch_target: PitchSourceTarget::default(),
             legacy_role: None,
             legacy_pitch_reference: None,
             notes: Vec::new(),
