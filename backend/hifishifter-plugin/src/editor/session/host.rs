@@ -123,6 +123,24 @@ impl EditorSession {
         self.host_midi.find(clip_id)
     }
 
+    /// 这条片段最近一次 MIDI 读取走的路径。
+    ///
+    /// 【为什么它属于会话而不是快照】内核的 `MidiTakeSnapshot.expression_round_trip`
+    /// 是**能力位**，而能力位由宿主读路径决定（`EventTable` 才允许写回控制器）。
+    /// 时间线里只存 `MidiTakeData`，读路径只存在于宿主清单的快照上 —— 因此
+    /// `get_midi_take` 必须回到这里问一次。ARA 形态没有这条工作区，恒返回 `None`
+    /// （ARA 的 take 由清单投影，能力位保持内核默认的 Full）。
+    pub(crate) fn host_midi_read_path(
+        &self,
+        clip_id: &str,
+    ) -> Option<crate::host::reaper::MidiReadPath> {
+        let bare = clip_id.strip_prefix(&self.namespace).unwrap_or(clip_id);
+        self.host_midi
+            .find(bare)
+            .and_then(|target| target.snapshot)
+            .map(|snapshot| snapshot.read_path)
+    }
+
     /// 非 ARA 工作区里的**写**目标：宿主没报可写时给出与能力位同一句错误。
     ///
     /// 【为什么单独一个入口】"这个宿主有没有 MIDI 写口"（能力位）与"这条 take 可不可写"

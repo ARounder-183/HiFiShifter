@@ -2918,6 +2918,8 @@ export const enUS = {
     midi_fail_host_write: "The host rejected this MIDI write",
     midi_fail_empty_write: "The take stopped being a MIDI take after the write",
     midi_fail_unknown: "MIDI editing failed",
+    midi_fail_host_empty: "The host reports no events, but the count still lists notes — reopen the project",
+    midi_fail_read_degraded: "The host event table is unreadable, so only notes are visible; editing is paused to protect controller data",
     midi_info_duration: "Duration {value}",
     midi_info_major: "major",
     midi_info_minor: "minor",

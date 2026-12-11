@@ -85,6 +85,27 @@ const RULES: ReadonlyArray<{
         needles: ["host midi event table", "host midi events unavailable"],
         messageKey: "midi_fail_host_events",
     },
+    /*
+     * 【空表 + 非零计数是一条独立的故障】宿主说"这张表没有事件"，而它自己的
+     * 计数说"还有三个音符" —— 两者不可能同时为真。它不是"读不出来"（重试没用），
+     * 也不是"空"（当空处理会让下一次写回删掉用户看不见的音符），唯一该做的是
+     * 重开工程。读协议修好之后，这句话只会出现在真故障里，因此它值得一条自己的文案。
+     */
+    {
+        code: "host_empty",
+        needles: ["host_midi_events_empty_but_counted"],
+        messageKey: "midi_fail_host_empty",
+    },
+    /*
+     * 兜底读取（只有音符）下**拒绝写入**：我们看不见这张表里的 CC / PB / SysEx，
+     * 整表写回会把它们删掉。文案必须说清"这是保护，不是故障" —— 否则用户会去
+     * 反复重试一件永远不会成功的事。
+     */
+    {
+        code: "read_degraded",
+        needles: ["midi_take_read_degraded"],
+        messageKey: "midi_fail_read_degraded",
+    },
 ];
 
 /** 把任意失败值拍成一段可搜索的文本（不抛）。 */

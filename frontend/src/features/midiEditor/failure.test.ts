@@ -13,7 +13,7 @@ import { enUS } from "../../i18n/en-US";
 import { zhCN } from "../../i18n/zh-CN";
 
 describe("MIDI 失败分类", () => {
-    it("五种已知失败各自落到自己的键，未知失败落到通用键", () => {
+    it("每种已知失败各自落到自己的键，未知失败落到通用键", () => {
         const cases: ReadonlyArray<[unknown, string, keyof typeof enUS]> = [
             [
                 new Error("backend: midi_take_conflict: stale hash"),
@@ -36,6 +36,21 @@ describe("MIDI 失败分类", () => {
                 "invalid_patch",
                 "midi_fail_invalid_patch",
             ],
+            /*
+             * 【空表 + 非零计数必须自成一类】它不是"读不出来"（重试没用），也不是
+             * "空"（当空处理会让下一次写回删掉用户看不见的音符）。
+             */
+            [
+                new Error(
+                    "host_midi_events_empty_but_counted: event table is empty but MIDI_CountEvts reports 3 notes",
+                ),
+                "host_empty",
+                "midi_fail_host_empty",
+            ],
+            /*
+             * 【兜底读取下拒绝写入是保护，不是故障】文案必须让用户知道不用重试。
+             */
+            [new Error("midi_take_read_degraded"), "read_degraded", "midi_fail_read_degraded"],
             [new Error("disk full"), "unknown", "midi_fail_unknown"],
         ];
         for (const [input, code, key] of cases) {

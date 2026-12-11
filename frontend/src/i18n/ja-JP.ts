@@ -2925,6 +2925,8 @@ export const jaJP = {
     midi_fail_host_write: "ホストがこの MIDI 書き込みを拒否しました",
     midi_fail_empty_write: "書き込み後、このテイクは MIDI テイクではなくなりました",
     midi_fail_unknown: "MIDI 編集に失敗しました",
+    midi_fail_host_empty: "ホストはイベントが無いと答えましたが、カウントにはノートが残っています — プロジェクトを開き直してください",
+    midi_fail_read_degraded: "ホストのイベントテーブルを読み取れないため、ノートだけが表示されます。コントローラーデータを上書きしないよう編集を停止しました",
     midi_info_duration: "長さ {value}",
     midi_info_major: "長調",
     midi_info_minor: "短調",

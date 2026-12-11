@@ -2710,9 +2710,16 @@ pub(super) fn dispatch(
             /*
              * 能力位由**插件侧**填：内核的快照默认 Full（独立 App 的写回无损），
              * 而这里要回答的是"宿主能不能把我们改的控制器事件原样写回去"。
+             *
+             * 【判据是读路径，不是内容】旧实现是一个返回常量的函数
+             * （`expression_round_trip(_data) -> Full`），于是插件一直在用
+             * `MIDI_GetNote` 兜底读取（一个 CC 都没读到），却告诉前端"写回无损"。
+             * 现在由 `MidiReadPath` 回答：只有事件表读出来的内容才允许写回控制器。
              */
-            snapshot.expression_round_trip =
-                crate::host::reaper::expression_round_trip(&snapshot.data);
+            snapshot.expression_round_trip = session.host_midi_read_path(clip_id).map_or(
+                hifishifter_kernel::midi_take::ExpressionRoundTrip::Full,
+                |path| path.expression_round_trip(),
+            );
             Ok(serde_json::json!({"ok": true, "snapshot": snapshot}))
         }
         // "复制 MIDI"：把快照编码成 Standard MIDI File 写进系统剪贴板。

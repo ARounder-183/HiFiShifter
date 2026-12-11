@@ -2816,6 +2816,8 @@ export const zhCN = {
     midi_fail_host_write: "宿主拒绝了这次 MIDI 写入",
     midi_fail_empty_write: "写入之后这条 Take 不再是 MIDI Take",
     midi_fail_unknown: "MIDI 编辑失败",
+    midi_fail_host_empty: "宿主说没有事件，但计数说还有音符 —— 请重开工程",
+    midi_fail_read_degraded: "宿主事件表读不出来，只能看到音符；为避免覆盖控制器数据，编辑已暂停",
     midi_info_duration: "时长 {value}",
     midi_info_major: "大调",
     midi_info_minor: "小调",

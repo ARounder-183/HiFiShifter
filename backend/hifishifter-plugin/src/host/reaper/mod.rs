@@ -13,7 +13,7 @@ mod media;
 mod midi;
 mod midi_time;
 pub(crate) use media::HostTrackTarget;
-pub(crate) use midi::{expression_round_trip, MidiTakeSnapshot};
+pub(crate) use midi::{MidiReadPath, MidiTakeSnapshot};
 mod ui_inventory;
 pub(crate) use ui_inventory::{inventory_content_matches, UiItem, UiTake, UiTrack};
 mod folder;

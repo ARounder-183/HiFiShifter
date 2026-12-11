@@ -2891,6 +2891,8 @@ export const koKR = {
     midi_fail_host_write: "호스트가 이 MIDI 쓰기를 거부했습니다",
     midi_fail_empty_write: "쓰기 후 이 테이크는 더 이상 MIDI 테이크가 아닙니다",
     midi_fail_unknown: "MIDI 편집에 실패했습니다",
+    midi_fail_host_empty: "호스트는 이벤트가 없다고 하지만 개수에는 노트가 남아 있습니다 — 프로젝트를 다시 여십시오",
+    midi_fail_read_degraded: "호스트 이벤트 테이블을 읽을 수 없어 노트만 표시됩니다. 컨트롤러 데이터를 덮어쓰지 않도록 편집을 멈췄습니다",
     midi_info_duration: "길이 {value}",
     midi_info_major: "장조",
     midi_info_minor: "단조",

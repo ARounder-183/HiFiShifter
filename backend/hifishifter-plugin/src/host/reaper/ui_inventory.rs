@@ -508,6 +508,16 @@ impl NativeHost {
                         (None, Some(format!("midi: {reason}")))
                     }
                 };
+                // 兜底读取（只有音符）也必须自报家门：控制器面在这一轮是只读的。
+                if let Some(snapshot) = midi
+                    .as_ref()
+                    .filter(|snapshot| snapshot.read_path.write_is_lossy())
+                {
+                    log::debug!(
+                        "[host] take MIDI read path={} (notes only): controller lanes are read-only",
+                        snapshot.read_path.as_str()
+                    );
+                }
                 let (name, name_degraded) = match read_name(take) {
                     Ok(name) => (name, None),
                     Err(reason) => {
@@ -838,6 +848,7 @@ mod tests {
         Arc::new(MidiTakeSnapshot {
             host_token: host_token.map(str::to_owned),
             data,
+            read_path: crate::host::reaper::MidiReadPath::EventTable,
         })
     }
 

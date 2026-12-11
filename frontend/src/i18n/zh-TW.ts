@@ -2820,6 +2820,8 @@ export const zhTW = {
     midi_fail_host_write: "宿主拒絕了這次 MIDI 寫入",
     midi_fail_empty_write: "寫入之後這條 Take 不再是 MIDI Take",
     midi_fail_unknown: "MIDI 編輯失敗",
+    midi_fail_host_empty: "宿主說沒有事件，但計數說還有音符 —— 請重開專案",
+    midi_fail_read_degraded: "宿主事件表讀不出來，只能看到音符；為避免覆蓋控制器資料，編輯已暫停",
     midi_info_duration: "時長 {value}",
     midi_info_major: "大調",
     midi_info_minor: "小調",

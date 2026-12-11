@@ -2350,6 +2350,14 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 next.normalize();
                 next.refresh_hash();
                 let needs_write=update.keep_indices.is_some();
+                /*
+                 * 同上：兜底读取（`NotesOnly`）下这张表里有多少控制器我们并不知道，
+                 * 整表写回会把它们删掉。只有"保留这几枚音符"这条需要落盘的命令
+                 * 受影响 —— 纯会话内的开关不受它约束。
+                 */
+                if needs_write && host_snapshot.read_path.write_is_lossy() {
+                    return Err("midi_take_read_degraded".into());
+                }
                 let host=owner.project_history_host().ok_or("host project history missing")?;
                 if needs_write {
                     if let Some(document)=&document {
@@ -2440,11 +2448,19 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                     base.pitch_source=source;
                     base.preview=preview;
                 }
+                /*
+                 * 【兜底读取不许写回】`NotesOnly` 意味着 CC / PB / SysEx / Meta
+                 * 一条都没读到。此时整表写回会把用户在这些 lane 上的内容删掉 ——
+                 * 宁可不编辑，也不能静默毁掉看不见的数据。
+                 */
+                if host_snapshot.read_path.write_is_lossy() {
+                    return Err("midi_take_read_degraded".into());
+                }
                 let failure_value = |error: String| {
                     let mut fresh = base.clone();
                     fresh.normalize();
                     fresh.refresh_hash();
-                    let round_trip = crate::host::reaper::expression_round_trip(&fresh);
+                    let round_trip = host_snapshot.read_path.expression_round_trip();
                     let snapshot = hifishifter_kernel::state::MidiTakeSnapshot {
                         clip_id: clip_id.to_owned(),
                         take_id: resolved_take.clone(),
@@ -2488,7 +2504,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 data.normalize();
                 data.refresh_hash();
                 let content_hash=data.content_hash.clone();
-                let round_trip=crate::host::reaper::expression_round_trip(&data);
+                let round_trip=readback.read_path.expression_round_trip();
                 if document.is_some(){
                     owner.refresh_ui_inventory();
                     if let Some(document)=&document {document.note_presentation_changed();}

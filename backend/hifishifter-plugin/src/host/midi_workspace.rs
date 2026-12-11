@@ -157,6 +157,7 @@ mod tests {
         Arc::new(MidiTakeSnapshot {
             host_token: None,
             data,
+            read_path: crate::host::reaper::MidiReadPath::EventTable,
         })
     }
 
