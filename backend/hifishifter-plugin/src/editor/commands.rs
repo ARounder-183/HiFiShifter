@@ -51,6 +51,18 @@ pub(crate) enum Lane {
 /// `every_slow_command_is_dispatchable` 会立刻发现漏加。
 const SLOW_COMMANDS: &[&str] = &["run_vocoder_benchmark", "analyze_clip_syllables"];
 
+/// 一级波形 mipmap 的**原始字节**上限。
+///
+/// 【为什么不是 8 MiB】出站预算（`RESPONSE_BUDGET`）量的是**整条 JSON**，而波形走
+/// base64（膨胀 4/3）再加引号与转义。5 MiB 原始字节 ⇒ 约 6.7 MiB 的字符串，给回执
+/// 的其余字段留出了余量。
+///
+/// 【为什么必须有这条闸】超限的响应在 `gui::client` 里会被**整条**替换成一句笼统的
+/// `native response budget exceeded`，前端只能把它记成「这个级别永久失败」—— 用户
+/// 在那个缩放级别下再也看不到波形。有了这条闸，后端给的是**可据以行动**的答复
+/// （`waveform_mipmap_too_large` + 建议级别），前端据此降级到粗一级。
+pub(crate) const MAX_MIPMAP_PAYLOAD: usize = 5 * 1024 * 1024;
+
 /// 某条命令该走哪条线。
 pub(crate) fn lane(command: &str) -> Lane {
     if SLOW_COMMANDS.contains(&command) {
@@ -3199,8 +3211,24 @@ pub(super) fn dispatch(
             let Some(data) = peaks(session, path)? else {
                 return Ok(Value::String(String::new()));
             };
+            let bytes = data.to_binary_level(level);
+            // 【为什么在这里就拦住】出站预算（8 MiB）到不了前端：超限的响应会被整条
+            // 替换成一句笼统的 `native response budget exceeded`，而前端除了「这个
+            // 级别失败了」读不出第二种信息 —— 于是它把这个级别记成永久失败，用户在
+            // 那个缩放级别下**再也看不到波形**。
+            //
+            // 332 s 的立体声素材在 L0（除数 16）是 14.7 MB 二进制、base64 之后 19.6 MB，
+            // 必然超限。所以这里给一个**可以据以行动**的答复：一个专用错误码 + 建议的
+            // 级别。前端据此降级到粗一级，而不是把这一档拉黑。
+            if bytes.len() > MAX_MIPMAP_PAYLOAD {
+                return Err(format!(
+                    "waveform_mipmap_too_large: level={level} bytes={} limit={MAX_MIPMAP_PAYLOAD} suggested_level={}",
+                    bytes.len(),
+                    (level + 1).min(2)
+                ));
+            }
             Ok(Value::String(
-                base64::engine::general_purpose::STANDARD.encode(data.to_binary_level(level)),
+                base64::engine::general_purpose::STANDARD.encode(bytes),
             ))
         }
         "preload_waveform_mipmap" => {
@@ -3225,9 +3253,37 @@ pub(super) fn dispatch(
             // 它自己。`pending` 与 `error` 必须分开 —— 前者是瞬时（宿主尚未授权这条刚导入
             // 的源、峰值还没算完），前端对它有冷却与有界重试；后者是终态，不该重试。
             let mut results = Vec::with_capacity(paths.len());
+            // 【按**字节**预算切批，而不是按源数】64 条源 × 3 级同样会把出站预算打穿，
+            // 而超限的响应会被整条替换成一句笼统的错误 —— 同批**所有**源一起退化成
+            // 「加载中」。这里给整批一个共享的原始字节额度；超出的条目如实回答
+            // `pending: true`（+ 建议的重试间隔），前端下一拍继续。
+            let mut batch_budget = MAX_MIPMAP_PAYLOAD;
             for path in paths {
                 let entry = match peaks(session, &path) {
                     Ok(Some(data)) => {
+                        let wanted: Vec<usize> = (0..3)
+                            .filter(|level| {
+                                levels
+                                    .as_ref()
+                                    .is_none_or(|l| l.is_empty() || l.contains(level))
+                            })
+                            .collect();
+                        let needed: usize = wanted
+                            .iter()
+                            .map(|level| data.to_binary_level(*level as usize).len())
+                            .sum();
+                        if needed > batch_budget {
+                            results.push(json!({
+                                "path": path,
+                                "ok": false,
+                                "pending": true,
+                                "retryAfterMs": 500,
+                                "data": null,
+                                "error": null,
+                            }));
+                            continue;
+                        }
+                        batch_budget -= needed;
                         let encoded: Vec<_> = (0..3)
                             .map(|level| {
                                 if levels

@@ -167,6 +167,19 @@ function isSourceNotAuthorizedYet(message: string): boolean {
     return message.includes("not authorized by this ARA session");
 }
 
+/**
+ * 后端回答「这一级的整级载荷超过了出站预算」（`waveform_mipmap_too_large`）。
+ *
+ * 【为什么必须与「损坏」分开】超限不是这条源有问题，而是这一级太细：332 s 的
+ * 立体声素材在 L0 是 14.7 MB 二进制、base64 之后 19.6 MB，**结构上**不可能塞进
+ * 8 MiB 的出站预算。把它按损坏处理会让用户在那个缩放级别下**永远**看不到波形。
+ * 正确的处置是记住这一级不可用，然后**降到粗一级**—— 波形会以更粗的分辨率出现，
+ * 而不是整段消失。
+ */
+function isMipmapPayloadTooLarge(message: string): boolean {
+    return message.includes("waveform_mipmap_too_large");
+}
+
 class WaveformMipmapStoreImpl {
     /** sourcePath → FileMipmapCache */
     private cache = new Map<string, FileMipmapCache>();
@@ -1166,6 +1179,17 @@ class WaveformMipmapStoreImpl {
                 }
             } catch (err) {
                 const msg = err instanceof Error ? err.message : String(err);
+                if (isMipmapPayloadTooLarge(msg)) {
+                    // 这一级太大，不是这条源坏了：拉黑**这一级**（不再重犯），并立刻
+                    // 请求粗一级。降级之后用户仍然看得到波形，只是分辨率更粗。
+                    const current = this.cache.get(sourcePath);
+                    if (current) current.failedLevels.add(level);
+                    this.notify(sourcePath, "error", msg);
+                    if (level < 2) {
+                        void this.loadLevel(sourcePath, (level + 1) as 0 | 1 | 2);
+                    }
+                    return;
+                }
                 if (isSourceNotAuthorizedYet(msg)) {
                     // 旧后端用一条**错误**回答"这条源还没被授权"。它与"文件真的不可用"
                     // 不是一回事：写成 failedLevels 会让波形永久消失到重载为止 —— 用户

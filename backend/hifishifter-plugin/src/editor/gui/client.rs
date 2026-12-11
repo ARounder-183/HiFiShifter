@@ -1516,10 +1516,22 @@ pub(crate) fn pump(state: &Rc<RefCell<EditorClient>>) {
         }
     }
     for response in replies {
-        let oversized = response.to_string().len() > RESPONSE_BUDGET;
-        let response = if oversized {
-            serde_json::json!({"version":1,"viewId":response["viewId"],"id":response["id"],
-                "ok":false,"error":"native response budget exceeded"})
+        let bytes = response.to_string().len();
+        let response = if bytes > RESPONSE_BUDGET {
+            // 【为什么回执要带上 command 与 bytes】旧回执只有一句
+            // `native response budget exceeded`：现场定位变成「猜哪条命令」。
+            // 真有用户为了一条波形把整个日志翻一遍。三个字段把这一步变成读一行。
+            serde_json::json!({
+                "version": 1,
+                "viewId": response["viewId"],
+                "id": response["id"],
+                "command": response["command"],
+                "ok": false,
+                "error": "native response budget exceeded",
+                "code": "payload_too_large",
+                "bytes": bytes,
+                "limit": RESPONSE_BUDGET,
+            })
         } else {
             response
         };
