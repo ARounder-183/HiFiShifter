@@ -4180,12 +4180,18 @@ fn two_long_tracks_update_atomically_with_old_ready_audio_inside_pcm_budget() {
     }
     // 【只渲一档】两个发布器共享同一份 PCM，预算只按 44100 那一档记账。
     let ready_bytes = 44100 * 180 * 4 * 2;
+    // 【源的交错视图也在这里记一次账】它是「整份源」量级的副本，由**文档**持有
+    // （见 `render::interleaved`）。旧实现每次渲染都临时复制一份、渲完即还 —— N 个
+    // 并发实例因此同时压着 N 份（这正是 `render PCM budget exceeded` 的成因）；
+    // 现在只有一份，代价是它**长期在场**。这笔差额必须在读数里看得见，否则「预算被
+    // 谁吃掉」又变成一个需要读源码才能回答的问题。
+    let interleaved_bytes = frames * 4 * 2;
     // 【曲线不再占这份预算】图集的源域曲线是它自己的一份内存；现在曲线只以
     // `ParamAuthority` 的 run 存在，而那份预算由内核自己的上限管着。
     let curve_bytes = 0_usize;
     assert_eq!(
         budget.used() - baseline,
-        frames * 4 * 2 + ready_bytes + curve_bytes
+        frames * 4 * 2 + interleaved_bytes + ready_bytes + curve_bytes
     );
     assert_eq!(editor.state()["error"], Value::Null);
     eprintln!("two-long-tracks seconds=180 tracks=2 ready_bytes={ready_bytes} curve_bytes={curve_bytes} accounted_peak={} hard_limit={} automatic_other_track=true",budget.peak(),budget.limit());

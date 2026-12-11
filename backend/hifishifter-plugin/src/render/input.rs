@@ -351,6 +351,24 @@ impl RenderInput {
         cancel: Arc<AtomicBool>,
         progress: Option<hifishifter_kernel::mixdown::ProgressCallback>,
     ) -> Result<RenderOutcome, String> {
+        self.render_with_progress_and_cache(cancel, progress, None)
+    }
+
+    /// 与 [`Self::render_with_progress`] 相同，但可以**借用文档级的交错视图缓存**。
+    ///
+    /// 【为什么是一个参数而不是 `RenderInput` 的字段】`RenderInput` 的契约是
+    /// 「冻结的 Rust 值，不借文档锁」。把缓存句柄做成字段会把它变成第二种形状；
+    /// 做成参数则让「谁借了文档的缓存」在调用点上一目了然。
+    ///
+    /// 【为什么缓存命中的渲染不需要为源付预算】那份交错副本已经在文档里记过一次账
+    /// （见 `render::interleaved`），本次渲染只是借了它的 `Arc`。这正是「52 个实例
+    /// 同时渲染同一份源」从 5.7 GiB 降到几百 KB 的地方。
+    pub(crate) fn render_with_progress_and_cache(
+        &self,
+        cancel: Arc<AtomicBool>,
+        progress: Option<hifishifter_kernel::mixdown::ProgressCallback>,
+        cache: Option<&super::interleaved::InterleavedCache>,
+    ) -> Result<RenderOutcome, String> {
         if cancel.load(Ordering::Acquire) {
             return Err("host preparation cancelled".into());
         }
@@ -484,26 +502,60 @@ impl RenderInput {
         if !(end.is_finite() && end > start) {
             return Ok(RenderOutcome::Nothing);
         }
+        // 【源交错视图：优先借文档里那一份，缺失才本地构建】
+        //
+        // `required` 此后只算「这一轮真的新分配的东西」：输出平面 + 工作区。旧实现把
+        // **整份源**算进来（而且每次渲染都真的复制一份），于是 52 个实例 × 112 MiB
+        // 直接把 4 GiB 的显式预算打穿，而每个实例真正需要的只有它那段 region 的切片。
         let mut input = HashMap::new();
-        let source_bytes = timeline
+        let mut source_bytes = 0_usize;
+        for id in timeline
             .clips
             .iter()
             .filter_map(|clip| clip.source_path.as_ref())
             .collect::<BTreeSet<_>>()
-            .into_iter()
-            .try_fold(0_usize, |total, id| {
-                let pcm = self.sources.get(id).ok_or_else(|| {
-                    format!("{}: {id}", crate::editor::errors::HOST_PCM_UNAVAILABLE)
-                })?;
-                total
-                    .checked_add(
-                        pcm.planes
-                            .iter()
-                            .map(|plane| plane.len() * 4)
-                            .sum::<usize>(),
-                    )
-                    .ok_or_else(|| "host interleaved PCM size overflow".to_owned())
-            })?;
+        {
+            let pcm = self
+                .sources
+                .get(id)
+                .ok_or_else(|| format!("{}: {id}", crate::editor::errors::HOST_PCM_UNAVAILABLE))?;
+            if let Some(shared) = cache.and_then(|cache| cache.view(id, pcm).ok()) {
+                input.insert(
+                    id.clone(),
+                    MixdownPcm {
+                        sample_rate: shared.sample_rate,
+                        channels: shared.channels,
+                        // 零拷贝：与文档缓存共享同一份交错样本。
+                        samples: Arc::clone(&shared.samples),
+                    },
+                );
+                continue;
+            }
+            // 【没有缓存 = 这一轮真的要为源付一次】导出通路与用例走这里；它必须
+            // 照常记账，否则「没有文档缓存」的形状会变成一条**不计费**的旁路。
+            let channels = pcm.planes.len();
+            let frames = pcm.planes.first().map_or(0, Vec::len);
+            let total = frames
+                .checked_mul(channels)
+                .ok_or("host interleaved PCM size overflow")?;
+            source_bytes = source_bytes
+                .checked_add(total * 4)
+                .ok_or("host interleaved PCM size overflow")?;
+            let mut samples = Vec::with_capacity(total);
+            for frame in 0..frames {
+                for plane in &pcm.planes {
+                    samples.push(plane[frame]);
+                }
+            }
+            input.insert(
+                id.clone(),
+                MixdownPcm {
+                    sample_rate: pcm.sample_rate,
+                    channels: channels as u16,
+                    samples: Arc::new(samples),
+                },
+            );
+        }
         // 只预检**一档**最终PCM：第二档采样率不再物化（见 `native_sample_rate`）。
         let sample_rate = Self::native_sample_rate(project_rate);
         let frames = ((end - start) * sample_rate as f64).round();
@@ -550,32 +602,6 @@ impl RenderInput {
         let _working = batch
             .split_off(working)
             .ok_or("invalid render budget partition")?;
-        for id in timeline
-            .clips
-            .iter()
-            .filter_map(|clip| clip.source_path.as_ref())
-            .collect::<BTreeSet<_>>()
-        {
-            let pcm = self
-                .sources
-                .get(id)
-                .ok_or_else(|| format!("{}: {id}", crate::editor::errors::HOST_PCM_UNAVAILABLE))?;
-            let channels = pcm.planes.len();
-            let mut samples = Vec::with_capacity(pcm.planes[0].len() * channels);
-            for frame in 0..pcm.planes[0].len() {
-                for plane in &pcm.planes {
-                    samples.push(plane[frame]);
-                }
-            }
-            input.insert(
-                id.clone(),
-                MixdownPcm {
-                    sample_rate: pcm.sample_rate,
-                    channels: channels as u16,
-                    samples: Arc::new(samples),
-                },
-            );
-        }
         let reservation = batch
             .split_off(frames * 8)
             .ok_or("invalid render budget partition")?;
@@ -620,14 +646,15 @@ impl RenderInput {
             return 0;
         }
         let rate = f64::from(Self::native_sample_rate(self.project_rate()));
-        // 输出（left+right，8 字节/帧）+ 工作区（交错 samples，8 字节/帧）
-        // + 每个源的整份交错副本（按源率 × 声道 × 4）。
-        let source_per_sec: f64 = self
-            .sources
-            .values()
-            .map(|pcm| f64::from(pcm.sample_rate) * (pcm.planes.len().max(1) as f64) * 4.0)
-            .sum();
-        let per_sec = rate * 8.0 + rate * 8.0 + source_per_sec;
+        // 输出（left+right，8 字节/帧）+ 工作区（交错 samples，8 字节/帧）。
+        //
+        // 【源项为什么是 0】源的交错视图由**文档级缓存**持有并记过一次账
+        // （`render::interleaved`），单次渲染只是借它的 `Arc`。这条估算必须与
+        // `render_with_progress` 的 `required` **同口径** —— 口径不一致时
+        // `plan_render_window` 会永远判「整段装得下」，于是窗口回退从不生效：
+        // 真实 `required` 是 117 MB、估算是 345 KB（低估约 340 倍），而现场日志里
+        // `[render] span=… does not fit in the PCM budget` **一行都没有**。
+        let per_sec = rate * 8.0 + rate * 8.0;
         let bytes = per_sec * span_sec;
         if !bytes.is_finite() || bytes >= usize::MAX as f64 {
             return usize::MAX;
@@ -887,6 +914,128 @@ impl RenderInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 一条 0.1 s 的片段 + 一份可指定长度的立体声源（交错视图测试夹具）。
+    fn shared_view_fixture(source_frames: usize) -> RenderInput {
+        let mut timeline: TimelineState = serde_json::from_value(serde_json::json!({
+            "tracks": [{"id": "t", "name": "t", "order": 0}],
+            "clips": [{
+                "id": "c", "track_id": "t", "name": "c",
+                "start_sec": 0.0, "length_sec": 0.1,
+                "takes": [{
+                    "id": "k", "name": "k", "source_path": "source",
+                    "source_start_sec": 0.0, "source_end_sec": 0.1
+                }]
+            }],
+            "bpm": 120.0, "project_sec": 1.0
+        }))
+        .unwrap();
+        timeline.clips[0].normalize_takes();
+        let source = Arc::new(SourcePcm {
+            covered: Vec::new(),
+            sample_rate: 44100,
+            planes: vec![vec![0.25; source_frames], vec![0.25; source_frames]],
+            version: 5,
+            _reservation: None,
+        });
+        RenderInput {
+            timeline: Some(timeline),
+            regions: vec![AraPlaybackRegion {
+                audio_source_persistent_id: "source".into(),
+                duration_in_modification_time: 0.1,
+                duration_in_playback_time: 0.1,
+                ..Default::default()
+            }],
+            sources: HashMap::from([("source".into(), source)]),
+            project_sample_rate: Some(44100.0),
+            clip_parameters: BTreeMap::new(),
+            window: None,
+            gain_scope: hifishifter_kernel::gain::GainScope::HostOwned,
+        }
+    }
+
+    /// **不变量 I2：N 个 renderer 并发渲染同一份源时，源在进程内只有一份。**
+    ///
+    /// 【为什么钉这条】旧实现每次渲染都从平面视图现场复制一份**整份源**：52 个实例
+    /// 同醒 ⇒ 52 × 112 MiB ⇒ 4 GiB 的显式预算被打穿 ⇒ `render PCM budget exceeded`，
+    /// 而且是**永久失败**（跨度没变，重试多少次都一样）。
+    ///
+    /// 判据两条：缓存里始终**只有一条**视图；并发渲染期间进程预算的增量只有输出平面
+    /// （若某一次偷偷复制了整份源，增量会立刻多出 `RENDERERS × 源字节`）。
+    #[test]
+    fn n_renderers_share_one_source_copy_and_the_budget_stays_bounded() {
+        const SOURCE_FRAMES: usize = 441_000; // 10 s 立体声 ≈ 3.4 MiB
+        const RENDERERS: usize = 8;
+        let budget = super::super::budget::global_budget();
+        let cache = super::super::interleaved::InterleavedCache::default();
+        let input = shared_view_fixture(SOURCE_FRAMES);
+        let source_bytes = SOURCE_FRAMES * 2 * 4;
+        let baseline = budget.used();
+        let before = cache
+            .view("source", input.sources.get("source").unwrap())
+            .unwrap();
+        assert_eq!(before.total_frames, SOURCE_FRAMES);
+        assert_eq!(cache.readout().0, 1, "每份源只能有一条交错视图");
+        let after_view = budget.used();
+        assert!(
+            after_view >= baseline + source_bytes,
+            "交错视图必须真的记过一次账（否则「一份源」只是名义上的）"
+        );
+        // 并发渲染：每个 renderer 只借 `Arc`，不复制源。
+        let snapshots = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..RENDERERS {
+                let input = shared_view_fixture(SOURCE_FRAMES);
+                let cache = &cache;
+                let snapshots = &snapshots;
+                scope.spawn(move || {
+                    let outcome = input
+                        .render_with_progress_and_cache(
+                            Arc::new(AtomicBool::new(false)),
+                            None,
+                            Some(cache),
+                        )
+                        .expect("并发渲染必须成功");
+                    snapshots.lock().unwrap().extend(outcome.into_snapshots());
+                });
+            }
+        });
+        assert_eq!(
+            cache.readout(),
+            (1, source_bytes),
+            "并发渲染不得再建第二条视图"
+        );
+        let held = snapshots.lock().unwrap().len();
+        assert!(
+            held >= RENDERERS,
+            "每个 renderer 都必须产出快照，实际 {held}"
+        );
+        // 还在场的只有「一份源 + N 份输出平面」。多一份源就立刻越过这条上界。
+        let per_render_ceiling = 2 * 4800 * 8; // 0.1 s @48k：outputs + working
+        assert!(
+        budget.used() <= after_view + RENDERERS * per_render_ceiling,
+        "并发渲染的预算增量超出了「输出平面」，说明源又被复制了一遍：used={} after_view={after_view}",
+        budget.used()
+    );
+        drop(snapshots);
+    }
+
+    /// **不变量：`estimate_bytes` 不把源算进单次渲染。**
+    ///
+    /// 【为什么钉这条】`plan_render_window` 拿它与真实 `required` 比口径。旧实现把
+    /// 源成本乘上**跨度**，而真实计费是**常量整份源** ⇒ 低估约 340 倍 ⇒ 「整段装得下」
+    /// 永远为真 ⇒ 窗口回退一次都没生效（现场日志里 `does not fit in the PCM budget`
+    /// 零行）。
+    #[test]
+    fn the_render_estimate_is_independent_of_the_source_length() {
+        let short = shared_view_fixture(4_410).estimate_bytes(0.1);
+        let long = shared_view_fixture(4_410_000).estimate_bytes(0.1);
+        assert_eq!(
+            short, long,
+            "源的长度不得进入单次渲染的估算：交错视图由文档级缓存记过一次账"
+        );
+        assert!(short > 0, "空估算会让窗口回退永远认为「装得下」");
+    }
 
     /// 跑一次渲染，只要**块**。
     ///

@@ -698,6 +698,12 @@ pub struct DocumentSession {
     empty_rounds: AtomicU32,
     empty_since_ms: AtomicU64,
     empty_reported: AtomicBool,
+    /// 本文档每份源的**交错视图**（一份源一份，见 `render::interleaved`）。
+    ///
+    /// 【为什么在文档上】文档是「这份工程里有哪些源」的权威，也是多个 renderer
+    /// 实例唯一的共同归属。放在源上会污染捕获运行时的 `CapturePcm`；放在实例上则
+    /// 等于每个实例各复制一份 —— 那正是 `render PCM budget exceeded` 的成因。
+    pub interleaved: super::interleaved::InterleavedCache,
     pub sources: Mutex<HashMap<String, Arc<super::source::SourcePcm>>>,
     pub edit_sources: Mutex<HashMap<String, Arc<super::source::SourcePcm>>>,
     /// 每个宿主 item 最近一次观察到的**媒体事实**（item GUID → 源身份）。**只增不减**。
@@ -3951,7 +3957,11 @@ impl DocumentSession {
                     callback.call((index as f64 + value) / owners as f64);
                 })
             });
-            match input.render_with_progress(cancel.clone(), slice)? {
+            match input.render_with_progress_and_cache(
+                cancel.clone(),
+                slice,
+                Some(&self.interleaved),
+            )? {
                 crate::render::input::RenderOutcome::Snapshots(snapshots) => {
                     prepared.push((owner, assignment, keys, snapshots))
                 }
@@ -5304,6 +5314,9 @@ impl DocumentSession {
             }
             self.scope_revision.fetch_add(1, Ordering::AcqRel);
         }
+        // 【交错视图随文档关闭一并释放】它是「整份源」量级的副本；留着等 `Arc` 计数
+        // 归零会把几百 MB 的显式额度扣在进程预算上，而这份文档已经不渲染了。
+        self.interleaved.prune(&HashSet::new());
         // 不持transaction join：actor可能正在收尾短事务；先停止全部编辑/分析再清宿主图。
         self.host_undo.close();
         if let Some(Ok(editor)) = self.editor.get() {
@@ -6145,6 +6158,9 @@ impl DocumentSession {
         // 就是"通知了但没有人算"（准备队列已死 / 版本闸永远失配）。
         let owners = self.renderer_owners();
         let dirty = owners.iter().filter(|owner| owner.render_dirty()).count();
+        // 【源交错视图的读数】一份源一份交错副本，`required` 里已不再计它；
+        // 这两个数回答「缓存里到底压着多少字节」，也是预算被谁吃掉的直接证据。
+        let (interleaved_count, interleaved_bytes) = self.interleaved.readout();
         let dirty_reason = owners
             .iter()
             .find(|owner| owner.render_dirty())
@@ -6152,7 +6168,8 @@ impl DocumentSession {
         format!(
             "[hfs] diag v1 ara{{regions={regions} items={items} authorized={authorized} \
 pcm={pcm} facts={facts} published={published} failed={failed} clips={clips} \
-clips_src={clips_src} dupes={dupes} dirty={dirty}/{instances} dirty_reason={dirty_reason}}}",
+clips_src={clips_src} dupes={dupes} interleaved={interleaved_count}/{interleaved_bytes}B \
+ dirty={dirty}/{instances} dirty_reason={dirty_reason}}}",
             instances = owners.len()
         )
     }

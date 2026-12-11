@@ -17,6 +17,8 @@ pub(crate) mod crossfade;
 pub mod document;
 pub mod extension;
 pub(crate) mod input;
+/// 文档级的源交错视图缓存（见模块文档：N 个 renderer 共享一份源）。
+pub(crate) mod interleaved;
 pub(crate) mod link;
 pub(crate) mod ownership;
 pub(crate) mod preparation;

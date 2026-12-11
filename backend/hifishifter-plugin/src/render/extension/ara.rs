@@ -985,7 +985,13 @@ impl ExtensionOwner {
         // regions=0`）。旧实现把这份空输入渲成**空快照**再发布：`is_ready()` 变真、
         // 播放侧逐样本返回 0 —— 整条轨静音，直到下一次真正的分配把快照换回来。
         // 现在它有一个自己的名字：什么都不发布，上一份好快照继续可听。
-        let snapshots = match input.render(cancel.clone())? {
+        // 【借文档级交错视图】见 `render::interleaved`：52 个实例渲染同一份源时，
+        // 源在进程内只有一份，本次渲染不再为它付预算。
+        let snapshots = match input.render_with_progress_and_cache(
+            cancel.clone(),
+            None,
+            Some(&document.interleaved),
+        )? {
             crate::render::input::RenderOutcome::Snapshots(snapshots) => snapshots,
             crate::render::input::RenderOutcome::Nothing => {
                 hifishifter_kernel::log_limiter::emit_limited_key(
