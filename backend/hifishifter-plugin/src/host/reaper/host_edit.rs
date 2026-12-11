@@ -2322,6 +2322,12 @@ mod tests {
     /// 此前规划器用 `(end − start) / rate` 反推长度，对回绕窗口必然得出负数 ⇒
     /// 一次 slip 提交整批被拒："source trim window must have positive length"。
     /// 修复后 Loop 分支不动长度（长度只能来自补丁或编辑前的值）。
+    ///
+    /// 【回绕窗口的落点】规划器接受它，但内核的 `normalize_source_window` 把
+    /// `loop && end < start` 判成**内翻**（跨度变负，回绕数学整体反向），并按
+    /// "起点 + 长度 × 速率"重写成一条跨度一致的正向窗口。于是这里钉的是
+    /// "起点原样、跨度等于本片段真正消费掉的素材"，而不是"终点逐字等于送进来的
+    /// 那个回绕值" —— 后者与片段长度无关，本来就不是一条自洽的窗口。
     #[test]
     fn a_loop_slip_with_a_wrapped_window_keeps_its_length() {
         let (_model, owner, _id) = crate::editor::session::tests::fixture();
@@ -2350,9 +2356,14 @@ mod tests {
             edit.after.length_sec
         );
         assert!(
-            (edit.after.source_start_sec - 1.6).abs() < 1e-9
-                && (edit.after.source_end_sec - 0.4).abs() < 1e-9,
+            (edit.after.source_start_sec - 1.6).abs() < 1e-9,
             "回绕锚点必须原样入库：{:?}",
+            edit.after.source_start_sec
+        );
+        let consumed = clip.length_sec * f64::from(clip.playback_rate);
+        assert!(
+            (edit.after.source_end_sec - (1.6 + consumed)).abs() < 1e-9,
+            "回绕窗口必须被修成一条跨度一致的正向窗口：{:?}",
             (edit.after.source_start_sec, edit.after.source_end_sec)
         );
         editor.close();
