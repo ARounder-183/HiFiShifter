@@ -14,7 +14,7 @@
  */
 import React from "react";
 
-import type { MidiViewportKernel } from "./midiViewportKernel";
+import type { MidiViewportKernel } from "./midiViewportController";
 
 export interface MidiContentExtension {
     /** 读取当前的文档长度（React 每渲染写入）。 */

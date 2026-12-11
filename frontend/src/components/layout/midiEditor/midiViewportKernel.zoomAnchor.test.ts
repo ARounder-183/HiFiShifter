@@ -12,7 +12,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { createMidiViewportKernel } from "./midiViewportKernel";
+import { createMidiViewportKernel } from "./midiViewportController";
 import { applyCommitToView, planZoom, xToSec, type MidiViewport } from "./midiViewport";
 
 function fakeScroller(width = 800, height = 400) {

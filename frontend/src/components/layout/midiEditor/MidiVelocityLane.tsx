@@ -27,10 +27,10 @@ import type { MidiNote } from "../../../features/midiEditor/types";
 import type { MidiEditorColors } from "./midiEditorColors";
 import type { MidiViewport } from "./midiViewport";
 import { velocityBarValue } from "./midiVelocityLayout";
-import { laneVelocityBars } from "./midiLaneProjection";
+import { laneVelocityBars } from "./midiLaneModel";
 import { velocityValueToY } from "./midiLaneGeometry";
 import { laneReferenceLines } from "./laneAxis";
-import { drawLaneGrid } from "./midiLaneChrome";
+import { drawLaneGrid } from "./midiLaneGeometry";
 import type { TimelineTick } from "../timeline/runtime/buildTimelineTicks";
 
 export function MidiVelocityLane({

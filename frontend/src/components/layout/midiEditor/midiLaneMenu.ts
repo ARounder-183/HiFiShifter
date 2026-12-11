@@ -1,39 +1,11 @@
 /**
- * 控制器**行栈**菜单的纯数据。
+ * 控制器**行栈菜单**与**手势表**：用户在一条 lane 上能做的全部动作。
  *
- * # 为什么一个构建函数、两种目标
- *
- * 同一个菜单有两个锚点：工具条上的行栈按钮（右键 = 增删）与每行左侧 56px 的标签
- * （= 改这一行的源 / 通道 / 删除）。两处各写一遍必然分叉（"工具条能加 CC 11、
- * 标签里没有"），而这类分叉在测试里看不出来 —— 它们都"能打开一个菜单"。
- *
- * 因此这里只有一份结构：`targetLaneId == null` 是工具条（增删 + 显隐），
- * 否则是某一行（改源 / 通道 / 删除）。
- *
- * # 为什么动作是 `runCommand` 而不是回调
- *
- * 这一族动作曾经是四个注入的闭包（`addLane` / `removeLane` / `setLaneSource` /
- * `setLaneChannel`）。闭包让"菜单里有哪些动作"对注册表**隐形**：没有键位、不进
- * 「有家」检查、命令带的「位置」列里根本没有它们（I309）。现在每一项都只写
- * 「哪一条命令 + 什么载荷」，动作本身住在 `midiCommands/widgets.ts`。
- *
- * # 为什么没有「隐藏」
- *
- * "隐藏"不是一条 lane，而是行栈的一个状态。它曾经作为单选组的第一项存在，于是
- * 用户要隐藏只能打开菜单点一次 —— 而工具条按钮的左键也只能用来打开菜单。
- * 显隐由按钮左键负责（见 `MidiEditorToolbar`），菜单里只有一行显式勾选项。
- *
- * # CC 清单为什么是 0–127 分四页
- *
- * 只列 1 / 7 / 11 / 64 等于替用户决定"你只会用这四个"。完整的 128 个控制器放进
- * 一层菜单会有 128 行（超过屏幕高度），因此按 32 个一页分成四组二级子菜单 ——
- * 与 DAW 的 CC 选择器同一种组织方式。
- *
- * # 只读标注
- *
- * 只在**往返能力位**为 `notesAndControllersOnly` 时出现：那条 take 含 sys_ex / meta，
- * 宿主写回会丢事件。可写时不该出现任何"只读"字样 —— 那会让用户以为功能没做。
+ * 菜单是纯数据（"哪一条命令 + 什么载荷"），手势表是"每种手势移动 / 松手做什么"。
+ * 两者共享同一份 `MidiLaneGestureContext` 与同一条命令注册表。
  */
+import type React from "react";
+
 import type { AppMenuItemSpec } from "../../../ui/Menu";
 import type { MessageKey } from "../../../i18n/messages";
 import {
@@ -46,8 +18,41 @@ import {
     type MidiLaneSpec,
 } from "../../../features/midiEditor/lanes";
 import { midiLaneLabel } from "../../../features/midiEditor/labels";
-import type { ExpressionRoundTrip } from "../../../features/midiEditor/types";
+import type {
+    ExpressionRoundTrip,
+    MidiEditOp,
+    MidiEditStep,
+    MidiExpressionEvent,
+    MidiNote,
+} from "../../../features/midiEditor/types";
 import { MIDI_CHANNEL_INDICES } from "../../../features/midiEditor/channels";
+import { isModifierActive } from "../../../features/keybindings/keybindingsSlice";
+import type { Keybinding } from "../../../features/keybindings/types";
+import type { MidiEditorViewportApi } from "./useMidiViewportState";
+import type { MidiReadoutApi } from "./useMidiReadout";
+import type { MidiCommitToken } from "./useMidiTakeSession";
+import { buildOpsForNextNotes, planVelocity } from "./midiEditorState";
+import { planVelocityRamp } from "./midiVelocityRamp";
+import { velocityBarAtColumnX } from "./midiVelocityLayout";
+import { velocityDeltaAtY, velocityFineDeltaAtY, velocityValueAtY } from "./midiLaneGeometry";
+import {
+    expressionEmptyMove,
+    expressionEmptyRelease,
+    expressionEraseMove,
+    expressionPointMove,
+    expressionStrokeMove,
+    releaseExpression,
+} from "./midiLaneModel";
+import { formatSignedIntDelta, withDeltaText } from "../shared/deltaText";
+import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
+import { handleAt, type MidiNoteHandle } from "./midiNoteIdentity";
+import {
+    type MidiContentPoint,
+    type MidiLaneGesture,
+    type MidiLaneGestureOf,
+} from "./midiGestureState";
+import { xToSec, type MidiViewport } from "./midiViewport";
+import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
 import type { MidiRunCommand } from "./midiCommandSpecs";
 import { encodeLaneSource, encodeLaneTarget } from "./midiCommandPayloads";
 
@@ -290,4 +295,291 @@ export function buildMidiLaneStackMenu(input: MidiLaneMenuInput): AppMenuItemSpe
             items: removeItems,
         },
     ];
+}
+
+/**
+ * 行栈手势层需要的全部句柄。
+ *
+ * 两组字段各服务一种数据：上半段写音符表（力度），下半段写事件表（控制器）。
+ * 一次性打包，是因为手势期间不能碰 React —— 表里的函数只写 ref、只调稳定句柄。
+ */
+export interface MidiLaneGestureContext {
+    /** 力度手势的草稿（音符表）。 */
+    readonly draftRef: React.RefObject<readonly MidiNote[] | null>;
+    /**
+     * 控制器手势的草稿（事件表）。
+     *
+     * 【为什么是读写函数而不是一个 ref】草稿带着 `laneId`：只有正在拖的那一行读它，
+     * 其余行照旧读 confirmed。把"带 laneId"这件事关在这两个函数里，表就不必知道
+     * 草稿的形状，也不会有人绕过 laneId 直接写 ref。
+     */
+    readonly readExpressionDraft: (laneId: string) => readonly MidiExpressionEvent[] | null;
+    readonly writeExpressionDraft: (
+        laneId: string,
+        events: readonly MidiExpressionEvent[] | null,
+    ) => void;
+    readonly repaint: () => void;
+    readonly requestFrame: () => void;
+    readonly readViewport: () => MidiViewport;
+    readonly readout: MidiReadoutApi;
+    readonly readoutPosition: (sec: number) => string;
+    readonly t: (key: MessageKey) => string;
+    readonly tVars: (key: MessageKey, vars: Record<string, string | number>) => string;
+    readonly kbFineAdjust: Keybinding;
+    readonly kbNoSnap: Keybinding;
+    readonly kbValueOnly: Keybinding;
+    readonly grid: MidiMusicalGrid;
+    readonly snapEnabled: boolean;
+    /** 编辑时间的**物理**上界（24 小时，见 `MIDI_TIME_MAX_SEC`）。 */
+    readonly maxTimeSec: number;
+    /** 当前速度下一小节的秒数（手势期间延长可滚范围的步长，见 `MidiGestureContext.barSec`）。 */
+    readonly barSec: number;
+    /** 视口 API（手势期间临时延长可滚范围）。 */
+    readonly viewportRef: React.RefObject<MidiEditorViewportApi>;
+    /**
+     * 把播放头放到这一秒（源域）。
+     *
+     * 【为什么控制器行需要它】单击空白 = 定位，是**与卷帘音符同一条**语法
+     * （见 `MidiExpressionLane` 头注）。手势层不能自己写传输层状态。
+     */
+    readonly seekToSource: (sourceSec: number) => void;
+    /**
+     * 把 `gestureRef` 里的那一支换成升级后的手势（空白 → 绘制）。
+     *
+     * 【为什么需要它】"按下时什么都不做、越过 4px 才决定"要求手势**换种类**。
+     * 换种类必须换掉守卫里那个对象，否则松手时收尾的还是"空白"那一支。
+     */
+    readonly upgradeGesture: (next: MidiLaneGesture) => void;
+    readonly beginCommit: (
+        ops: MidiEditOp[],
+        keepKeys?: ReadonlySet<MidiNoteHandle> | null,
+        options?: { readonly step?: MidiEditStep },
+    ) => MidiCommitToken | null;
+    readonly flushCommit: (token: MidiCommitToken, attempt?: number) => Promise<boolean>;
+    /** 控制器手势：一次手势 = 一条 `set_expression`。 */
+    readonly commitOps: (
+        ops: MidiEditOp[],
+        keepKeys?: ReadonlySet<MidiNoteHandle> | null,
+        options?: { readonly afterExpression?: readonly MidiExpressionEvent[] },
+    ) => Promise<boolean>;
+}
+
+/** 一条行栈手势的两个入口。 */
+export interface MidiLaneGestureHandler<G extends MidiLaneGesture = MidiLaneGesture> {
+    readonly onMove: (
+        gesture: G,
+        ctx: MidiLaneGestureContext,
+        point: MidiContentPoint,
+        event: globalThis.PointerEvent,
+    ) => void;
+    readonly onRelease: (
+        gesture: G,
+        ctx: MidiLaneGestureContext,
+        event: globalThis.PointerEvent | null,
+    ) => void;
+    /**
+     * 取消（Esc / 窗口失焦）：草稿丢弃，一个字节都不写。
+     *
+     * 【为什么在表里】"取消时要不要清理别的东西"是这一种手势的知识：控制器手势
+     * 还要把读数与 gesture-active 一起收掉。写在派发点就又是一条 kind 分支。
+     */
+    readonly onCancel?: (gesture: G, ctx: MidiLaneGestureContext) => void;
+}
+
+/** 力度手势收尾：把草稿变成一次 `update_notes`。 */
+function commitVelocity(
+    ctx: MidiLaneGestureContext,
+    gesture: MidiLaneGesture,
+    indices: readonly number[],
+): void {
+    const draft = ctx.draftRef.current;
+    if (!draft) {
+        ctx.repaint();
+        return;
+    }
+    const keep = new Set<MidiNoteHandle>();
+    for (const index of indices) {
+        const handle = handleAt(draft, index);
+        if (handle) keep.add(handle);
+    }
+    const ops = buildOpsForNextNotes(gesture.base, draft);
+    /*
+     * 【显式标注 `velocity`】力度手势发出去的 op 是 `update_notes`，与"拖一下音符"
+     * 一模一样 —— 后端从形状反推不出来。不标注的话，撤销列表里二十次力度调整会
+     * 全叫「编辑 MIDI 音符」。
+     */
+    const token = ops.length > 0 ? ctx.beginCommit(ops, keep, { step: "velocity" }) : null;
+    ctx.draftRef.current = null;
+    ctx.repaint();
+    if (token) void ctx.flushCommit(token);
+}
+
+/**
+ * 力度：整组按**同一个增量**移动。
+ *
+ * 【为什么不是"把指针高度当目标值"】柱身是一个 3px 宽、0..值 高的矩形，抓取点可以
+ * 落在其中任意高度 —— 那个高度不编码任何值。把指针高度当目标值意味着"按住柱子
+ * 中部"就等于"把力度改成一半"，于是按下的一瞬间值就跳了；多选时更糟：绝对映射
+ * 只有**一个**目标值，于是 100 / 80 / 60 被压成 50 / 50 / 50 —— 那不是批量编辑，
+ * 是批量覆盖。相对映射才有"一批增量"这种东西。
+ *
+ * 【为什么增量从 `startY` 量起】基准是按下点，不是上一帧。逐帧差分会在每一次移动
+ * 里丢掉累计量（读数永远只显示最后 1px 的位移），夹取还会产生棘轮：推到 127 再
+ * 拖回来时值回不到原处。从按下点量起，`draft` 每帧都是 `base + 总增量` 的函数 ——
+ * 拖回起点就精确回到原值。
+ *
+ * 【为什么读数显示音符的值而不是指针的值】相对拖拽里指针高度不对应任何值。
+ * 读数必须回答"我改成了多少、改了多少"：`力度 96 [+12]`。夹取之后"改了多少"
+ * 与指针位移会不同 —— 那时读数说真话（显示净位移），而不是重复一遍指针。
+ */
+function velocityMove(
+    gesture: MidiLaneGestureOf<"velocity">,
+    ctx: MidiLaneGestureContext,
+    _point: MidiContentPoint,
+    event: globalThis.PointerEvent,
+): void {
+    const delta = isModifierActive(ctx.kbFineAdjust, event)
+        ? velocityFineDeltaAtY(gesture.startY, gesture.lastY)
+        : velocityDeltaAtY(gesture.startY, gesture.lastY, gesture.laneHeight);
+    const draft = planVelocity({
+        base: gesture.base,
+        indices: gesture.indices,
+        edit: { kind: "delta", delta },
+    });
+    ctx.draftRef.current = draft;
+    const before = gesture.base[gesture.primaryIndex];
+    const after = draft[gesture.primaryIndex];
+    ctx.readout.showPointer(event, [
+        withDeltaText(
+            ctx.tVars("midi_velocity_value", {
+                lane: ctx.t("midi_velocity_lane"),
+                value: after ? Math.round(after.velocity) : 0,
+            }),
+            before && after ? formatSignedIntDelta(after.velocity - before.velocity) : null,
+        ),
+    ]);
+    ctx.repaint();
+}
+
+/** 力度斜坡：按下点到当前位置画一条线性斜坡。 */
+function velocityRampMove(
+    gesture: MidiLaneGestureOf<"velocity-ramp">,
+    ctx: MidiLaneGestureContext,
+    _point: MidiContentPoint,
+    event: globalThis.PointerEvent,
+): void {
+    const view = ctx.readViewport();
+    const fromValue = velocityValueAtY(gesture.startY, gesture.laneHeight);
+    const toValue = velocityValueAtY(gesture.lastY, gesture.laneHeight);
+    ctx.draftRef.current = planVelocityRamp({
+        notes: gesture.base,
+        indices: gesture.indices,
+        fromSec: xToSec(view, gesture.startX),
+        toSec: xToSec(view, gesture.lastX),
+        fromValue,
+        toValue,
+    });
+    ctx.readout.showPointer(event, [
+        ctx.tVars("midi_velocity_ramp_values", {
+            label: ctx.t("midi_velocity_ramp"),
+            from: fromValue,
+            to: toValue,
+        }),
+    ]);
+    ctx.repaint();
+}
+
+/** 力度涂抹：扫过的柱子刷成当前高度。 */
+function velocityPaintMove(
+    gesture: MidiLaneGestureOf<"velocity-paint">,
+    ctx: MidiLaneGestureContext,
+    _point: MidiContentPoint,
+    event: globalThis.PointerEvent,
+): void {
+    const view = ctx.readViewport();
+    const value = velocityValueAtY(gesture.lastY, gesture.laneHeight);
+    /*
+     * 【为什么这里可以看列而不看点】涂抹的语义是"我按在空白里，横着扫过去"：扫到
+     * 哪一列就刷哪一根柱，与指针高度无关。这是**唯一**允许按列命中的地方
+     * （见 `velocityBarAtColumnX`）。
+     */
+    const bar = velocityBarAtColumnX({
+        notes: gesture.base,
+        v: view,
+        xPx: gesture.lastX,
+        tolerancePx: 1,
+        dpr: readDevicePixelRatio(),
+    });
+    if (bar) {
+        const current = ctx.draftRef.current ?? gesture.base;
+        const next = current.map((note, index) =>
+            bar.indices.includes(index) ? { ...note, velocity: value } : note,
+        );
+        ctx.draftRef.current = next;
+        // 触摸到的柱都记进 indices：收尾时选区保持在"被刷过的那几枚"上。
+        const touched = new Set([...gesture.indices, ...bar.indices]);
+        gesture.indices = [...touched];
+    }
+    ctx.readout.showPointer(event, [
+        ctx.tVars("midi_velocity_value", { lane: ctx.t("midi_velocity_lane"), value }),
+    ]);
+    ctx.repaint();
+}
+
+/**
+ * 每种行栈手势的移动 / 收尾。
+ *
+ * 【为什么力度与控制器在**同一张**表里】它们共享"一次手势 = 一次提交"与同一个
+ * 守卫；分成两张表就等于承认"行栈里可以同时有两种手势"，而那不是真的。
+ */
+export const MIDI_LANE_GESTURE_TABLE = {
+    velocity: {
+        onMove: (gesture, ctx, point, event) => velocityMove(gesture, ctx, point, event),
+        onRelease: (gesture, ctx) => commitVelocity(ctx, gesture, gesture.indices),
+    },
+    "velocity-ramp": {
+        onMove: (gesture, ctx, point, event) => velocityRampMove(gesture, ctx, point, event),
+        onRelease: (gesture, ctx) => commitVelocity(ctx, gesture, gesture.indices),
+    },
+    "velocity-paint": {
+        onMove: (gesture, ctx, point, event) => velocityPaintMove(gesture, ctx, point, event),
+        onRelease: (gesture, ctx) => commitVelocity(ctx, gesture, gesture.indices),
+    },
+    "expression-empty": {
+        onMove: (gesture, ctx, point, event) => expressionEmptyMove(gesture, ctx, point, event),
+        onRelease: (gesture, ctx) => expressionEmptyRelease(gesture, ctx),
+        onCancel: (gesture, ctx) => {
+            ctx.writeExpressionDraft(gesture.laneId, null);
+            ctx.requestFrame();
+        },
+    },
+    "expression-stroke": {
+        onMove: (gesture, ctx, point, event) => expressionStrokeMove(gesture, ctx, point, event),
+        onRelease: (gesture, ctx) => releaseExpression(gesture, ctx, "commit"),
+        onCancel: (gesture, ctx) => releaseExpression(gesture, ctx, "cancel"),
+    },
+    "expression-point": {
+        onMove: (gesture, ctx, point, event) => expressionPointMove(gesture, ctx, point, event),
+        onRelease: (gesture, ctx) => releaseExpression(gesture, ctx, "commit"),
+        onCancel: (gesture, ctx) => releaseExpression(gesture, ctx, "cancel"),
+    },
+    "expression-erase": {
+        onMove: (gesture, ctx, point, event) => expressionEraseMove(gesture, ctx, point, event),
+        onRelease: (gesture, ctx) => releaseExpression(gesture, ctx, "commit"),
+        onCancel: (gesture, ctx) => releaseExpression(gesture, ctx, "cancel"),
+    },
+} satisfies {
+    readonly [K in MidiLaneGesture["kind"]]: MidiLaneGestureHandler<MidiLaneGestureOf<K>>;
+};
+
+/** 取消一条行栈手势（Esc / 失焦）：草稿丢弃，一个字节都不写。 */
+export function cancelMidiLaneGesture(gesture: MidiLaneGesture, ctx: MidiLaneGestureContext): void {
+    const handler = MIDI_LANE_GESTURE_TABLE[gesture.kind] as MidiLaneGestureHandler;
+    if (handler.onCancel) {
+        handler.onCancel(gesture, ctx);
+        return;
+    }
+    // 力度手势：草稿就是音符表，丢掉即可（与卷帘的取消同一条）。
+    ctx.draftRef.current = null;
+    ctx.repaint();
 }

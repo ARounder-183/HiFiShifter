@@ -292,7 +292,7 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
         const viewport = stripSourceComments(midiSource("useMidiViewportState.ts"));
         expect(viewport).toContain("buildTimelineTicks(");
         // 控制器行不得自建刻度：它读视口的同一份（行带从模型里取，行栈只负责遍历）。
-        expect(stripSourceComments(midiSource("MidiLaneRow.tsx"))).toContain(
+        expect(stripSourceComments(midiSource("MidiLaneStack.tsx"))).toContain(
             "viewportApi.timelineTicks",
         );
         // 卷帘目录里不得出现第二份刻度生成（手写循环拼刻度）。
@@ -339,7 +339,7 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
             expect(code).not.toContain("laneSurface(");
         }
         // 行带的头部里不得再有刻度（那会与轴列抢同一块像素）。
-        const header = stripSourceComments(midiSource("MidiLaneLabel.tsx"));
+        const header = stripSourceComments(midiSource("MidiLaneStack.tsx"));
         expect(header).not.toContain("data-hs-midi-lane-scale");
         expect(header, "标签位置又被 flex 接管了").not.toContain("justify-between");
         /*
@@ -586,7 +586,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源 · 三", () => {
         expect(viewport).toContain("export function midiScrollRange");
         expect(viewport).toContain("export function midiContentWidthPx");
         // 三个消费者都走它。
-        for (const name of ["midiViewportKernel.ts", "useMidiViewportState.ts"]) {
+        for (const name of ["midiViewportController.ts", "useMidiViewportState.ts"]) {
             expect(midiSource(name), name + " 没有走共享范围").toContain("midiScrollRange");
         }
         // 滚动条几何三处（写入 / 拖拽 / 点轨道）共用一份，且走共享内容尺寸口径。

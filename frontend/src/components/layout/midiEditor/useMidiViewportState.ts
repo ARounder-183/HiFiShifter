@@ -41,13 +41,13 @@ import type {
     MidiEditorViewportApi,
     MidiViewportReactState,
     MidiViewportStateArgs,
-} from "./midiViewportApi";
+} from "./midiViewportController";
 
 export type {
     MidiEditorViewportApi,
     MidiLiveViewport,
     MidiViewportStateArgs,
-} from "./midiViewportApi";
+} from "./midiViewportController";
 
 import { resolveAutoScrollTarget, type AutoScrollMode } from "../../../utils/autoFollowScroll";
 import { buildTimelineTicks } from "../timeline/runtime/buildTimelineTicks";
@@ -72,8 +72,8 @@ import {
     createMidiViewportKernel,
     quantizeMidiAnchor,
     type MidiViewportKernel,
-} from "./midiViewportKernel";
-import { createMidiViewportBus } from "./midiViewportBus";
+} from "./midiViewportController";
+import { createMidiViewportBus } from "./midiViewportController";
 import { useMidiContentExtension } from "./useMidiContentExtension";
 import { useMidiWheelHandlers } from "./useMidiWheelHandlers";
 import { isActiveMidiEditorRoot } from "./midiEditorActiveRoot";

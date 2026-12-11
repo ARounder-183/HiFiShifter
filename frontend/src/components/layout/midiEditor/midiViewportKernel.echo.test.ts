@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { createMidiViewportKernel } from "./midiViewportKernel";
+import { createMidiViewportKernel } from "./midiViewportController";
 
 function fakeScroller(width = 400, height = 300) {
     const element = document.createElement("div");

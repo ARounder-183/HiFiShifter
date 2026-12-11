@@ -18,7 +18,7 @@ import {
     planEmptyGestureUpgrade,
     planMidiGestureRelease,
     resolveMidiGestureKind,
-} from "./midiGesturePlanner";
+} from "./midiGestureState";
 
 /*
  * ★ 哪些手势可以把**可滚上限**临时推远。

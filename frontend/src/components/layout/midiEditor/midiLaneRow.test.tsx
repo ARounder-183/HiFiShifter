@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { I18nProvider } from "../../../i18n/I18nProvider";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
 import { resolveMidiEditorColors } from "./midiCanvasStyle";
-import { MidiLaneRow } from "./MidiLaneRow";
+import { MidiLaneRow } from "./MidiLaneStack";
 import type { MidiLanesModel } from "./midiModelTypes";
 import { MIDI_LANE_HEADER_PX, type MidiLaneSpec } from "../../../features/midiEditor/lanes";
 import { AXIS_W } from "../pianoRoll/constants";

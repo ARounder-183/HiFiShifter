@@ -300,7 +300,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源 · 一", () => {
         // spacer 必须减去视口高：sticky 元素仍占布局位置（否则多出一整屏可滚范围）。
         // 尺寸由视口内核写入（它是唯一知道 live 内容高度的地方）。
         expect(area).toContain("viewportApi.setSpacer");
-        const kernel = readFileSync(join(MIDI_DIR, "midiViewportKernel.ts"), "utf8");
+        const kernel = readFileSync(join(MIDI_DIR, "midiViewportController.ts"), "utf8");
         expect(kernel).toContain("contentHeightPx(view) - view.viewportHeightPx");
     });
 
@@ -376,7 +376,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源 · 一", () => {
         // 手势状态机：光标策略、边缘滚屏、中键平移的滚动写入。
         const machine = midiSource("useMidiEditorGestures.ts");
         // 边缘滚屏的装配已经拆到 midiGestureEdgeScroll（状态机只关心"这一帧"）。
-        const edgeScroll = midiSource("midiGestureEdgeScroll.ts");
+        const edgeScroll = midiSource("midiGestureRelease.ts");
         expect(edgeScroll).toContain("export function createMidiEdgeScrollDriver");
         // 视口写入只有这一处（状态机拿到的是"要不要滚"，不是"滚到哪"）。
         expect(edgeScroll).toContain("scrollToPx");
@@ -393,7 +393,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源 · 一", () => {
         expect(audition).toContain("MidiAuditionController");
         expect(model).toContain("useMidiAudition");
         // 中键平移：button === 1 且不改数据（判定在纯函数里，见 resolveMidiGestureKind）。
-        expect(midiSource("midiGesturePlanner.ts")).toContain("args.button === 1");
+        expect(midiSource("midiGestureState.ts")).toContain("args.button === 1");
         // 琴键试听五条收尾（含窗口失焦）。
         const keys = midiSource("MidiEditorKeys.tsx");
         // 琴键发声走面板的试听控制器（设置开关 / 增益 / 音色都对它生效）。
@@ -689,7 +689,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源 · 一", () => {
             ["MidiEditorArea.tsx", "roll: MidiRollModel"],
             ["MidiEditorArea.tsx", "lanes: MidiLanesModel"],
             ["MidiLaneStack.tsx", "lanes: MidiLanesModel"],
-            ["MidiLaneLabel.tsx", "lanes: MidiLanesModel"],
+            ["MidiLaneStack.tsx", "lanes: MidiLanesModel"],
             ["MidiNoteInspectorRail.tsx", "roll: MidiRollModel"],
             ["MidiSettingsMenu.tsx", "toolbar: MidiToolbarModel"],
         ];

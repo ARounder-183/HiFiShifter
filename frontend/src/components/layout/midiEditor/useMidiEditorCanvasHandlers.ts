@@ -38,7 +38,7 @@ import {
 import type { MidiNoteHandle } from "./midiNoteIdentity";
 import type { MidiEditorViewportApi } from "./useMidiViewportState";
 import { midiCursorFor } from "./midiCursor";
-import { resolveMidiGestureKind } from "./midiGesturePlanner";
+import { resolveMidiGestureKind } from "./midiGestureState";
 import { latchSnap } from "./midiSnapLatch";
 import { addErasedIndex, primaryIndexOf } from "./midiEditorState";
 import { indicesOfHandles } from "./midiNoteIdentity";

@@ -30,8 +30,8 @@ import {
     laneEventChannel,
     laneEventValue,
     matchesLaneSource,
-} from "./midiLanePointGeometry";
-import type { MidiLaneHandlerDeps } from "./midiLaneHandlerDeps";
+} from "./midiLaneModel";
+import type { MidiLaneHandlerDeps } from "./midiLaneModel";
 
 export function useMidiLaneMenuHandlers(deps: MidiLaneHandlerDeps) {
     const {

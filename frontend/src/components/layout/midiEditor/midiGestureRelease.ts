@@ -1,11 +1,8 @@
 /**
- * 手势的**收尾**：松手时把草稿变成一次提交，或把"没有位移的按下"变成一次点击。
+ * 手势的**收尾与装配**：松手时把草稿变成一次提交，以及手势期间的边缘自动滚屏。
  *
- * # 为什么单独一份
- *
- * "拖动到一半松手"与"拖动到一半按 Esc"必须走**同一条**路径 —— 否则会出现"Esc 之后
- * 选区被换了，但音符没动"。这条路径的每一步（有没有位移、要不要换选区、提交哪一种
- * 补丁）都与"移动时怎么算"无关，因此它不该和移动分支挤在同一份文件里。
+ * 两者都只关心"手势开始之后、结束之前"的生命周期：收尾决定这一次交互的结局，
+ * 边缘滚屏决定指针停在边缘时视图怎么继续走。移动时怎么算住在 `midiGestureTable`。
  */
 import type { MidiNote } from "../../../features/midiEditor/types";
 import { midiToLabel } from "../pianoRoll/utils";
@@ -18,6 +15,20 @@ import { buildOpsForNextNotes } from "./midiEditorState";
 import { handleAt, type MidiNoteHandle } from "./midiNoteIdentity";
 import type { MidiGestureBase, MidiGestureOf } from "./midiGestureState";
 import type { MidiGestureContext } from "./midiGestureTable";
+import {
+    createEdgeScrollDriver,
+    type EdgeScrollDriver,
+} from "../pianoRoll/kernel/edgeScrollDriver";
+import {
+    DEFAULT_EDGE_SCROLL_AXIS_POLICY,
+    EDGE_SCROLL_MAX_AXIS_FRAME_MS,
+    EDGE_SCROLL_MIN_STEP,
+    createHorizontalEdgeScrollAxis,
+    type EdgeScrollAxis,
+} from "../pianoRoll/kernel/edgeScrollAxis";
+import type { MidiEditorViewportApi } from "./useMidiViewportState";
+import type { EdgeScrollAxes } from "../../../features/midiEditor/drawAxisPolicy";
+import { maxScrollTopPx } from "./midiViewport";
 
 /** 移动读数：音名 + 音程（与绘制读数同一套模板键）。 */
 export function showNoteMoveReadout(
@@ -191,4 +202,83 @@ export function collapseSelectionOnDrag(
         return;
     }
     ctx.selectAgainst(gesture.base, [gesture.primaryIndex], false);
+}
+
+/** 边缘自动滚屏的满带速度（CSS px / 秒）。与参数编辑器的 420 / 720 同一量级。 */
+const MIDI_EDGE_SCROLL_X_PX_PER_SEC = 1080;
+const MIDI_EDGE_SCROLL_Y_PX_PER_SEC = 720;
+
+/**
+ * 竖直边缘滚屏轴（像素域）。
+ *
+ * 【为什么不用 createHorizontalEdgeScrollAxis】那一支的语义是"时间轴横向"，
+ * 名字与下界（可为负）都是为参数编辑器的值域代理设计的。音高轴的 scrollTop
+ * 恒在 [0, max] 内，直接用像素域更清楚。
+ */
+function createVerticalEdgeScrollAxis(options: {
+    getScrollTop: () => number;
+    setScrollTop: (next: number) => void;
+    getMaxScrollTop: () => number;
+    maxSpeedPxPerSec: number;
+}): EdgeScrollAxis {
+    return {
+        id: "y",
+        policy: DEFAULT_EDGE_SCROLL_AXIS_POLICY,
+        maxFrameMs: EDGE_SCROLL_MAX_AXIS_FRAME_MS,
+        canScroll: () => options.getMaxScrollTop() > 0,
+        apply: (ratio, frameMs) => {
+            const max = options.getMaxScrollTop();
+            if (!(max > 0)) return false;
+            const before = options.getScrollTop();
+            const delta = (ratio * options.maxSpeedPxPerSec * Math.max(0, frameMs)) / 1000;
+            if (!Number.isFinite(delta) || Math.abs(delta) < EDGE_SCROLL_MIN_STEP) return false;
+            const next = Math.min(max, Math.max(0, before + delta));
+            if (Math.abs(next - before) < EDGE_SCROLL_MIN_STEP) return false;
+            options.setScrollTop(next);
+            return true;
+        },
+    };
+}
+
+/** 一条手势一个驱动：两条轴共用同一份矩形（每帧只取一次 getBoundingClientRect）。 */
+export function createMidiEdgeScrollDriver(args: {
+    readonly viewportRef: React.RefObject<MidiEditorViewportApi>;
+    /** 滚屏改变了视图：用同一个指针位置重算一次手势。 */
+    readonly onScrolled: () => void;
+    /** 本帧允许的轴（绘制手势只有水平轴）。 */
+    readonly resolveAxes: () => EdgeScrollAxes;
+}): EdgeScrollDriver {
+    const { viewportRef, onScrolled, resolveAxes } = args;
+    return createEdgeScrollDriver({
+        getBounds: () => {
+            const el = viewportRef.current.scrollerRef.current;
+            if (!el) return null;
+            const rect = el.getBoundingClientRect();
+            return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
+        },
+        resolveAxes,
+        axes: [
+            createHorizontalEdgeScrollAxis({
+                getScrollLeft: () => viewportRef.current.readViewport().scrollLeftPx,
+                setScrollLeft: (next) => {
+                    const view = viewportRef.current.readViewport();
+                    viewportRef.current.scrollToPx(next, view.scrollTopPx);
+                },
+                // 上限**就是**内容宽（与时间轴 / 参数编辑器同一个数，见 midiScrollRange）。
+                getMaxScrollLeft: () => viewportRef.current.readViewport().contentWidthPx,
+                getMinScrollLeft: () => 0,
+                maxSpeedPxPerSec: MIDI_EDGE_SCROLL_X_PX_PER_SEC,
+            }),
+            createVerticalEdgeScrollAxis({
+                getScrollTop: () => viewportRef.current.readViewport().scrollTopPx,
+                setScrollTop: (next) => {
+                    const view = viewportRef.current.readViewport();
+                    viewportRef.current.scrollToPx(view.scrollLeftPx, next);
+                },
+                getMaxScrollTop: () => maxScrollTopPx(viewportRef.current.readViewport()),
+                maxSpeedPxPerSec: MIDI_EDGE_SCROLL_Y_PX_PER_SEC,
+            }),
+        ],
+        onScrolled,
+    });
 }

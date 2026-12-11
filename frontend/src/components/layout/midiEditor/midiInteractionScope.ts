@@ -54,7 +54,7 @@ import { beginSnapGesture, endSnapGesture } from "../../../utils/timelineSnappin
 import type { GestureEndReason } from "../pianoRoll/gestures/pointerGesture";
 import type { MidiCursor } from "./midiCursor";
 import type { MidiAnyGesture, MidiGestureBase, MidiMarquee } from "./midiGestureState";
-import { midiGestureShowsReadout } from "./midiGesturePlanner";
+import { midiGestureShowsReadout } from "./midiGestureState";
 import type { MidiSnapGuide } from "./midiSnapLatch";
 import type { MidiReadoutApi } from "./useMidiReadout";
 

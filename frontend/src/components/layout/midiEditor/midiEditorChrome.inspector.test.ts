@@ -184,7 +184,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源 · 二", () => {
         ]) {
             expect(table, "卷帘手势表里缺少 " + kind).toMatch(kindRow(kind));
         }
-        const laneTable = midiSource("midiLaneGestureTable.ts");
+        const laneTable = midiSource("midiLaneMenu.ts");
         // Prettier 会把 `satisfies {` 拆行，因此只钉"按 kind 穷尽的映射"这一句。
         expect(laneTable).toContain("satisfies {");
         expect(laneTable).toContain('[K in MidiLaneGesture["kind"]]');
@@ -226,7 +226,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源 · 二", () => {
          */
         expect(machine.split("\n").length).toBeLessThan(440);
         // 三条优先级住在纯函数里（Alt > 中键 > 右键 > 左键）。
-        expect(midiSource("midiGesturePlanner.ts")).toContain(
+        expect(midiSource("midiGestureState.ts")).toContain(
             "export function resolveMidiGestureKind",
         );
         expect(midiSource("midiGesturePlanner.test.ts")).toContain("按下的优先级");
@@ -351,7 +351,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源 · 二", () => {
     });
 
     it("★ 内核只有一个写入者：没有 zoomBy / scrollBy / setScroll", () => {
-        const kernel = midiSource("midiViewportKernel.ts");
+        const kernel = midiSource("midiViewportController.ts");
         expect(kernel).toContain("commit(target: MidiViewportCommit): MidiFrame;");
         for (const symbol of ["zoomBy", "zoomVerticalBy", "scrollBy", "setScroll"]) {
             expect(kernel, `内核不该再有策略入口 ${symbol}`).not.toContain(symbol + "(");
@@ -496,7 +496,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源 · 二", () => {
             "MidiVelocityLane.tsx",
             "MidiExpressionLane.tsx",
             "MidiPlayheadOverlay.tsx",
-            "MidiLaneAxisCanvas.tsx",
+            "MidiLaneStack.tsx",
         ];
         for (const name of canvases) {
             const text = midiSource(name);
@@ -516,7 +516,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源 · 二", () => {
     });
 
     it("★ 内容盒由四个入口写：attach / setSize / setLengthSec / commit", () => {
-        const kernel = midiSource("midiViewportKernel.ts");
+        const kernel = midiSource("midiViewportController.ts");
         expect(kernel).toContain("const writeContentBox = ()");
         /*
          * 从一个签名切到它之后的一段代码。
@@ -559,7 +559,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源 · 二", () => {
     it("★ lane 名只有一处计算（工具条与标签都调 midiLaneLabel）", () => {
         const labels = source(join("features", "midiEditor", "labels.ts"));
         expect(labels).toContain("export function midiLaneLabel(");
-        for (const name of ["MidiEditorToolbar.tsx", "MidiLaneLabel.tsx"]) {
+        for (const name of ["MidiEditorToolbar.tsx", "MidiLaneStack.tsx"]) {
             const text = midiSource(name);
             expect(text, name + " 没有调 midiLaneLabel").toContain("midiLaneLabel(");
             // 两个分支的文案键不得在调用点重新出现（那就是第二份三元式）。
@@ -646,7 +646,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源 · 二", () => {
             "useMidiEditorGestures.ts",
             "useMidiEditorLaneGestures.ts",
             "midiGestureTable.ts",
-            "midiLaneGestureTable.ts",
+            "midiLaneMenu.ts",
             "useMidiEditorSelection.ts",
             "useMidiEditorContent.ts",
         ];

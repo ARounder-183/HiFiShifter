@@ -11,7 +11,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { createMidiViewportKernel } from "./midiViewportKernel";
+import { createMidiViewportKernel } from "./midiViewportController";
 import {
     pitchTopAt,
     planZoom,

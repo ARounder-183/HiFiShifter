@@ -105,7 +105,7 @@ function between(source: string, startMarker: string, endMarker: string): string
 
 describe("门禁：相对力度", () => {
     it("G-VELOCITY-RELATIVE：力度拖拽按**增量**，不按指针高度", () => {
-        const code = midiCode("midiLaneGestureTable.ts");
+        const code = midiCode("midiLaneMenu.ts");
         // 力度那一支不许再出现"把 y 当成值"的换算。
         const velocityMove = between(code, "function velocityMove(", "function velocityRampMove(");
         expect(velocityMove).not.toContain("velocityValueAtY(");
@@ -127,7 +127,7 @@ describe("门禁：相对力度", () => {
     });
 
     it("G-VELOCITY-READOUT-DELTA：读数走共享增量原语，模板不变", () => {
-        const code = midiCode("midiLaneGestureTable.ts");
+        const code = midiCode("midiLaneMenu.ts");
         const velocityMove = between(code, "function velocityMove(", "function velocityRampMove(");
         expect(velocityMove).toContain("withDeltaText(");
         expect(velocityMove).toContain("formatSignedIntDelta(");
@@ -142,7 +142,7 @@ describe("门禁：相对力度", () => {
         // 另外两处必须是 **import**，不是自己的实现。
         for (const file of [
             join(TIMELINE_DIR, "fadeTooltipText.ts"),
-            join(MIDI_DIR, "midiLaneGestureTable.ts"),
+            join(MIDI_DIR, "midiLaneMenu.ts"),
         ]) {
             const code = strip(read(file));
             expect(code, file + " 自己又写了一份 withDelta").not.toContain(
@@ -290,12 +290,8 @@ describe("门禁：文档宽 / 手势范围 / 控制器行 / 滚轮 / 内容长�
         );
         // 按下就写"删掉后的结果"（不是原表）。
         expect(down).toContain("removePoints({ events, indices: [hit.index] })");
-        const table = midiCode("midiLaneGestureTable.ts");
-        const release = between(
-            table,
-            "function releaseExpression(",
-            "const MIDI_LANE_GESTURE_TABLE",
-        );
+        const table = midiCode("midiLaneModel.ts");
+        const release = table.slice(table.indexOf("export function releaseExpression("));
         // 判据是"草稿变了"，不是"草稿是不是同一个引用"——后者对 removePoints 的新数组成立。
         expect(release).toContain("draft === gesture.baseEvents");
         expect(release).toContain("afterExpression: draft");
@@ -468,7 +464,7 @@ describe("门禁：回声与行栈", () => {
         expect(idleBranch).not.toContain('"grabbing"');
         // 两个绘图区都要接 readOnly。
         expect(midi("MidiVelocityLane.tsx")).toContain("readOnly");
-        expect(midi("MidiLaneRow.tsx")).toContain("laneReadonlyFor(spec)");
+        expect(midi("MidiLaneStack.tsx")).toContain("laneReadonlyFor(spec)");
     });
 });
 
@@ -1010,7 +1006,7 @@ describe("门禁：声称与行为一致（I206 / I211）", () => {
 
     it("G-SNAP-PLAYHEAD：吸附到播放头真的接上了", () => {
         // 装饰器在 `midiGestureSnap.ts`（手势表与时间伸缩共用同一份）。
-        const code = midiCode("midiGestureSnap.ts");
+        const code = midiCode("midiGestureState.ts");
         expect(code).toContain("playheadSourceSec: ctx.readPlayheadSourceSec()");
         // 恒 null 是那条缺陷的形状：勾上设置项也永远没有候选点。
         expect(code).not.toContain("playheadSourceSec: null");

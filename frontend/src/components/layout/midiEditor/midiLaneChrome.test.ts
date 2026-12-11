@@ -14,7 +14,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { MIDI_LANE_GRID_ALPHA, drawLaneGrid } from "./midiLaneChrome";
+import { MIDI_LANE_GRID_ALPHA, drawLaneGrid } from "./midiLaneGeometry";
 
 /** 记录型 2D 上下文（只要本文件用到的那几个方法）。 */
 function recorder() {

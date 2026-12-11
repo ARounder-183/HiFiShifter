@@ -14,10 +14,9 @@ import { testGrid } from "../../../test/midiGrid";
 import {
     MIDI_LANE_GESTURE_TABLE,
     cancelMidiLaneGesture,
-    capExpressionStroke,
-    MAX_EXPRESSION_STROKE_SAMPLES,
     type MidiLaneGestureContext,
-} from "./midiLaneGestureTable";
+} from "./midiLaneMenu";
+import { capExpressionStroke, MAX_EXPRESSION_STROKE_SAMPLES } from "./midiLaneModel";
 import {
     MIDI_LANE_GESTURE_KINDS,
     makeLaneGesture,

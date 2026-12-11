@@ -1,4 +1,17 @@
+/**
+ * 控制器行的**值 ↔ y 几何**与网格绘制。
+ *
+ * 值↔y 只有这一份：绘制、命中、手势三处读同一个函数。网格绘制与卷帘共享刻度源
+ * （`buildTimelineTicks`），lane 自己采样必然与卷帘错开。
+ */
 import { clampNoteVelocity } from "../../../features/midiEditor/clamps";
+import {
+    BAR_LINE_PHYSICAL_PX,
+    HAIRLINE_PHYSICAL_PX,
+    deviceColumnLeftPx,
+} from "../../../utils/devicePixelLine";
+import type { TimelineTick } from "../timeline/runtime/buildTimelineTicks";
+
 /**
  * 控制器行的**值 ↔ y** 几何（绘制 / 命中 / 手势三处共用）。
  *
@@ -83,4 +96,56 @@ export function velocityFineDeltaAtY(fromY: number, toY: number): number {
     const from = Number.isFinite(fromY) ? fromY : 0;
     const to = Number.isFinite(toY) ? toY : 0;
     return (from - to) / MIDI_VELOCITY_FINE_PX_PER_UNIT;
+}
+
+/**
+ * 拖拽手柄的高度（CSS px）。
+ *
+ * 【为什么是"上下各 3px"而不是"顶边内侧 6px"】分隔线是两行**共有**的：用户抓的是
+ * 那条线。命中区只落在上面那一行里时，从线的下侧去抓就抓不到 —— 而用户看不出
+ * 这两者有什么区别，只会觉得"有时候能拖、有时候不能"。
+ */
+export const MIDI_LANE_GRIP_PX = 6;
+
+/** lane 网格的透明度：比卷帘更淡，它是参考而不是主体。 */
+export const MIDI_LANE_GRID_ALPHA = 0.55;
+
+/**
+ * 在 lane 画布上画**与卷帘同一份**的竖向网格。
+ *
+ * 【为什么要传 ticks 而不是自己采样】采样步长、swing、Tempo Map 都在
+ * `buildTimelineTicks` 里；lane 自己再算一遍必然与卷帘错开 —— 而"把 CC 点对到
+ * 小节线"正是控制器行存在的理由。
+ *
+ * @param ctx 2D 上下文（已按 dpr 设好 transform）。
+ * @param args.ticks 统一刻度源（与卷帘、标尺同一份）。
+ * @param args.scrollLeftPx 内容坐标的水平偏移（内核 live 值）。
+ * @param args.widthPx 画布宽（CSS px）。
+ * @param args.heightPx 画布高（CSS px）。
+ * @param args.dpr 设备像素比。
+ * @param args.color 网格色（rgba 字面量，Canvas2D 不解析 CSS 变量）。
+ */
+export function drawLaneGrid(
+    ctx: CanvasRenderingContext2D,
+    args: {
+        readonly ticks: readonly TimelineTick[];
+        readonly scrollLeftPx: number;
+        readonly widthPx: number;
+        readonly heightPx: number;
+        readonly dpr: number;
+        readonly color: string;
+    },
+): void {
+    const dpr = Number.isFinite(args.dpr) && args.dpr > 0 ? args.dpr : 1;
+    ctx.save();
+    ctx.globalAlpha = MIDI_LANE_GRID_ALPHA;
+    ctx.fillStyle = args.color;
+    for (const tick of args.ticks) {
+        const viewportX = tick.contentPx - args.scrollLeftPx;
+        if (viewportX < -4 || viewportX > args.widthPx + 4) continue;
+        const physical = tick.isStrongGridLine ? BAR_LINE_PHYSICAL_PX : HAIRLINE_PHYSICAL_PX;
+        const left = deviceColumnLeftPx(viewportX, dpr, physical);
+        ctx.fillRect(left, 0, physical / dpr, args.heightPx);
+    }
+    ctx.restore();
 }

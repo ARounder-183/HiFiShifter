@@ -28,7 +28,7 @@ import {
 } from "../timeline/kernel/input/wheelZoomIntent";
 import { normalizeWheelDelta } from "../timeline/kernel/input/normalizeWheel";
 import { resolveMidiWheelAnchor } from "./midiWheelAnchor";
-import type { MidiViewportKernel } from "./midiViewportKernel";
+import type { MidiViewportKernel } from "./midiViewportController";
 
 /** 一次滚轮 = 一步的缩放倍率。 */
 const WHEEL_ZOOM_IN_FACTOR = 1.15;

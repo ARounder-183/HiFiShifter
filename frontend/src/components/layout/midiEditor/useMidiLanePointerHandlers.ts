@@ -20,8 +20,8 @@ import { indicesOfHandles } from "./midiNoteIdentity";
 import { hitMidiExpressionPoint } from "./midiLaneModel";
 import { planVelocityBarEdit, velocityBarAtPoint } from "./midiVelocityLayout";
 import { xToSec } from "./midiViewport";
-import { expressionPointOf } from "./midiLanePointGeometry";
-import type { MidiLaneHandlerDeps } from "./midiLaneHandlerDeps";
+import { expressionPointOf } from "./midiLaneModel";
+import type { MidiLaneHandlerDeps } from "./midiLaneModel";
 
 export function useMidiLanePointerHandlers(deps: MidiLaneHandlerDeps) {
     const {

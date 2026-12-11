@@ -171,7 +171,7 @@ export function midiGestureSource(): string {
 
 /** 视口：投影 + 变更计划（两者按名字对外是一份）。 */
 export function midiViewportSource(): string {
-    return midiSource("midiViewport.ts") + "\n" + midiSource("midiViewportPlans.ts");
+    return midiSource("midiViewport.ts");
 }
 
 /** 音符状态层：计划器 + 状态（两者按名字对外是一份）。 */

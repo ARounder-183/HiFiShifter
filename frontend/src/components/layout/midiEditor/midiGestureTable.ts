@@ -1,24 +1,8 @@
 /**
  * 卷帘手势的**唯一一张表**：每种手势"移动时做什么、松手时做什么"。
  *
- * # 为什么是表
- *
- * 旧实现是 900 多行 hook 里的一条 `if (gesture.kind === …)` 长链 —— 移动一条、
- * 收尾一条，两处各自 10 个分支。读的人要同时记住两张分支表才知道"拖到一半按 Esc
- * 会怎样"，而加一种手势要改两个地方、漏一个也不会有任何报错。
- *
- * 现在**种类是联合的判别式、表是穷尽的映射**（`satisfies` 对键做检查）：
- * 新增一种手势，联合里加一支，表里不加就编译失败。
- *
- * # 上下文
- *
- * 手势期间不能碰 React：表里的函数只写 ref（草稿、框选、吸附线）、只调稳定句柄
- * （提交、读数、试听）。这些句柄一次性打包成 `MidiGestureContext`。
- *
- * # 收尾为什么在另一份文件
- *
- * "松手 / Esc 时把草稿变成一次提交"是**一条**路径（见 `midiGestureRelease`），
- * 它与"移动时怎么算"没有共享逻辑，放在一起只会让两边都读不完。
+ * 表只负责把 `kind` 映射到两个入口；判定、吸附、伸缩的纯函数住在
+ * `midiGestureState`，收尾住在 `midiGestureRelease`。
  */
 import type { MidiEditOp, MidiNote } from "../../../features/midiEditor/types";
 import type { MidiEditorSettings } from "../../../features/midiEditor/settings";
@@ -34,11 +18,12 @@ import { liveEndLatch, type MidiSnapGuide, type MidiSnapLatch } from "./midiSnap
 import { addErasedIndex, planDrawNote, planMoveNotes, planResizeNotes } from "./midiEditorState";
 import { edgeBandForInput, hitNote } from "./midiHitTest";
 import { handleAt, type MidiNoteHandle } from "./midiNoteIdentity";
-import { planMidiGestureRelease } from "./midiGesturePlanner";
 import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
-import { noSnapFor, snapGridFor } from "./midiGestureSnap";
-import { stretchMove } from "./midiGestureStretch";
 import {
+    noSnapFor,
+    planMidiGestureRelease,
+    snapGridFor,
+    stretchMove,
     type MidiContentPoint,
     type MidiGesture,
     type MidiGestureBase,

@@ -10,7 +10,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { createMidiViewportKernel } from "./midiViewportKernel";
+import { createMidiViewportKernel } from "./midiViewportController";
 import { planZoom } from "./midiViewport";
 
 function clampingScroller(width: number, height: number, readContentWidth: () => number) {

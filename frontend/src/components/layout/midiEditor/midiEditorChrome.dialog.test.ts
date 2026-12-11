@@ -67,7 +67,7 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         expect(lanes).toContain(
             "export function midiLaneHeightBudget(panelHeightPx: number, chromePx: number)",
         );
-        const label = stripSourceComments(midiSource("MidiLaneLabel.tsx"));
+        const label = stripSourceComments(midiSource("MidiLaneStack.tsx"));
         // 拖动上限仍是**单行物理上限**：面板矮时也不该拒绝这一次拖动。
         expect(label).toContain("max={MIDI_LANE_HEIGHT.max}");
         /*
@@ -75,7 +75,7 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
          * 用户松手看到行高回弹，而设置里留下一个屏幕从未显示过的数（I85）。
          * 提交归行带管（它同时知道"这一行"与"整份行栈"）。
          */
-        const row = stripSourceComments(midiSource("MidiLaneRow.tsx"));
+        const row = stripSourceComments(midiSource("MidiLaneStack.tsx"));
         // 提交时的预算夹取走**唯一**算法（`fittedLaneHeight`），不再自己写一遍
         // `fitMidiLaneHeights(...).find(...)`。
         expect(row).toContain("fittedLaneHeight(");
@@ -378,7 +378,7 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
             const code = stripSourceComments(midiSource(name));
             const uses = (code.match(/velocityBarAtColumnX\(/g) ?? []).length;
             if (uses === 0) continue;
-            const allowed = name === "midiLaneGestureTable.ts" ? 1 : 0;
+            const allowed = name === "midiLaneMenu.ts" ? 1 : 0;
             if (uses > allowed) offenders.push(name + " × " + String(uses));
         }
         expect(offenders, "按列命中只允许涂抹用").toEqual([]);
@@ -404,7 +404,7 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         for (const name of midiProductFiles()) {
             const code = stripSourceComments(midiSource(name));
             if (!/data-hs-midi-lane-row={/.test(code)) continue;
-            if (name !== "MidiLaneRow.tsx") offenders.push(name);
+            if (name !== "MidiLaneStack.tsx") offenders.push(name);
         }
         expect(offenders, "data-hs-midi-lane-row 只允许出现在行带里").toEqual([]);
         for (const name of midiProductFiles()) {
@@ -478,7 +478,7 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
             expect(code, name + " 又画了一条装饰短杠").not.toContain("MIDI_LANE_GRIP_BAR");
             expect(code, name + " 又算了一份抓手矩形").not.toContain("laneGripRect");
         }
-        const label = stripSourceComments(midiSource("MidiLaneLabel.tsx"));
+        const label = stripSourceComments(midiSource("MidiLaneStack.tsx"));
         // 抓手带里只有 DockGutter 一个子元素 —— 没有任何 pointer-events-none 的装饰。
         expect(label).not.toContain("pointer-events-none absolute left-1/2");
         // 命中区上下各 3px 居中在行的顶边上（视觉的线在哪，命中区就在哪）。
@@ -488,7 +488,7 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
          * 56px 的标签列里时就是"左上角一个很短的抓手"（用户报的原始现象）。
          */
         expect(label).toContain("absolute left-0 right-0");
-        const row = stripSourceComments(midiSource("MidiLaneRow.tsx"));
+        const row = stripSourceComments(midiSource("MidiLaneStack.tsx"));
         expect(row).toContain("<LaneGrip");
         // 行带不得裁剪：抓手上下各 3px 越界，裁了第一条行就只剩一半。
         const rowBand = row.slice(
@@ -507,7 +507,7 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         const menu = stripSourceComments(midiSource("midiLaneMenu.ts"));
         expect(menu).not.toContain("lane-height");
         expect(menu).not.toContain("setLaneHeight");
-        const actions = stripSourceComments(midiSource("MidiLaneLabel.tsx"));
+        const actions = stripSourceComments(midiSource("MidiLaneStack.tsx"));
         expect(actions).not.toContain("setLaneHeight:");
         // i18n 那三条文案也不该还活着。
         for (const key of [
@@ -577,7 +577,7 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         const velocity = stripSourceComments(midiSource("MidiVelocityLane.tsx"));
         expect(velocity).toContain("readSelected");
         expect(velocity).toContain("velocityBarSelected");
-        expect(stripSourceComments(midiSource("MidiLaneRow.tsx"))).toContain(
+        expect(stripSourceComments(midiSource("MidiLaneStack.tsx"))).toContain(
             "readSelected={lanes.readSelected}",
         );
     });
@@ -601,7 +601,7 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         );
         expect(policy).toContain('case "draw":');
         expect(policy).toContain('case "empty":');
-        const edge = stripSourceComments(midiSource("midiGestureEdgeScroll.ts"));
+        const edge = stripSourceComments(midiSource("midiGestureRelease.ts"));
         expect(edge).toContain("resolveAxes");
     });
 
@@ -939,7 +939,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源 · 四", () => {
          * 的 `snapGridFor` —— 手势表与时间伸缩两处都从那里取网格。判据因此分两半：
          * 装饰器只有一份；**没有任何 planner 直接拿裸网格**。
          */
-        const snap = stripSourceComments(midiSource("midiGestureSnap.ts"));
+        const snap = stripSourceComments(midiSource("midiGestureState.ts"));
         expect(snap).toContain("withMidiSnapTargets(");
         expect(snap).toContain("export function snapGridFor(");
         const gesture = stripSourceComments(midiSource("midiGestureTable.ts"));
@@ -949,7 +949,7 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源 · 四", () => {
         const consumers =
             (gesture.match(/grid: snapGridFor\(gesture, ctx\)/g) ?? []).length +
             (
-                stripSourceComments(midiSource("midiGestureStretch.ts")).match(
+                stripSourceComments(midiSource("midiGestureState.ts")).match(
                     /snapGridFor\(gesture, ctx\)/g,
                 ) ?? []
             ).length;

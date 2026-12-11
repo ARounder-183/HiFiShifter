@@ -13,8 +13,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 import { BackgroundGrid } from "../timeline/BackgroundGrid";
-import { createMidiViewportKernel } from "./midiViewportKernel";
-import { axisOfFrame, createMidiViewportBus } from "./midiViewportBus";
+import { createMidiViewportKernel } from "./midiViewportController";
+import { axisOfFrame, createMidiViewportBus } from "./midiViewportController";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

@@ -14,7 +14,7 @@ import { describe, expect, it } from "vitest";
 
 import type { MidiNote } from "../../../features/midiEditor/types";
 import type { MidiViewport } from "./midiViewport";
-import { laneVelocityBars } from "./midiLaneProjection";
+import { laneVelocityBars } from "./midiLaneModel";
 import { velocityBarAtPoint } from "./midiVelocityLayout";
 
 function view(): MidiViewport {

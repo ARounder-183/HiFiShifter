@@ -40,7 +40,7 @@ import type { MidiViewport } from "./midiViewport";
 import type { MidiExpressionSource } from "./midiExpressionEdit";
 import { laneReferenceLines } from "./laneAxis";
 import { laneExpressionProjection } from "./midiExpressionProjection";
-import { drawLaneGrid } from "./midiLaneChrome";
+import { drawLaneGrid } from "./midiLaneGeometry";
 import type { TimelineTick } from "../timeline/runtime/buildTimelineTicks";
 
 /**

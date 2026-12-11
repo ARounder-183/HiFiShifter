@@ -41,7 +41,7 @@ import type { Keybinding } from "../../../features/keybindings/types";
 import { startPointerGesture, type GestureEndReason } from "../pianoRoll/gestures/pointerGesture";
 import { registerDragAbort } from "../../../utils/gestureFocusGuard";
 import type { MidiCursor } from "./midiCursor";
-import { laneVelocityBars } from "./midiLaneProjection";
+import { laneVelocityBars } from "./midiLaneModel";
 import { readDevicePixelRatio } from "../../../utils/devicePixelLine";
 import {
     isMidiLaneGesture,
@@ -50,13 +50,13 @@ import {
     type MidiLaneGesture,
     type MidiLanePointSelection,
 } from "./midiGestureState";
-import { midiGestureExtendsTime } from "./midiGesturePlanner";
+import { midiGestureExtendsTime } from "./midiGestureState";
 import {
     MIDI_LANE_GESTURE_TABLE,
     cancelMidiLaneGesture,
     type MidiLaneGestureContext,
     type MidiLaneGestureHandler,
-} from "./midiLaneGestureTable";
+} from "./midiLaneMenu";
 import type { MidiLaneMenuContext, MidiLaneMenuState } from "./useMidiEditorMenu";
 import { latchSnap } from "./midiSnapLatch";
 import type { MidiMusicalGrid } from "../../../features/midiEditor/musicalGrid";
@@ -67,8 +67,8 @@ import { xToSec, type MidiViewport } from "./midiViewport";
 import type { MidiReadoutApi } from "./useMidiReadout";
 import type { MidiCommitToken } from "./useMidiTakeSession";
 import type { MidiEditorViewportApi } from "./useMidiViewportState";
-import type { MidiLaneHandlerDeps } from "./midiLaneHandlerDeps";
-import { resolvePointSelection, type LanePointSelectionRecord } from "./midiLanePointGeometry";
+import type { MidiLaneHandlerDeps } from "./midiLaneModel";
+import { resolvePointSelection, type LanePointSelectionRecord } from "./midiLaneModel";
 import { useMidiLanePointerHandlers } from "./useMidiLanePointerHandlers";
 import { useMidiLaneMenuHandlers } from "./useMidiLaneMenuHandlers";
 

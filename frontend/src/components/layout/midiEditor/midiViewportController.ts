@@ -1,41 +1,21 @@
 /**
- * MIDI 卷帘的**唯一视口真值**。
+ * MIDI 卷帘视口的**运行时**：公开形状（API）、帧总线与内核。
  *
- * # 为什么需要内核，而不是"再小心一点的 React state"
- *
- * 旧实现有三份滚动位置：
- *
- * | 名字 | 谁写 | 用途 |
- * |---|---|---|
- * | 原生 scroller 的 `scrollLeft/Top` | 浏览器 / 程序化写入 | 真正的滚动 |
- * | 一对 ref 镜像 | `onScroll` | 绘制 |
- * | React 的量化锚点（256px） | `onScroll` / `applyScroll` | 刻度窗口化 **与绘制** |
- *
- * 第三份被当成绘制偏移传给了网格，于是缩放时"先跳到旧偏移、再被命令式重绘纠偏"；
- * `onScroll` 又没有回声判据，程序化写入触发的 `scroll` 事件被当成用户滚动采纳，
- * 夹取后的值再写回内核 —— 位置就永久漂移了。
- *
- * 本内核把三者收敛成两条：
- *
- * 1. **live**（`read()`）= 绘制 / 命中 / 标尺 / 播放头的唯一来源，值永远等于原生
- *    scroller 的实际偏移（写回后立刻回读，浏览器夹取多少就是多少）；
- * 2. **anchored**（React state，量化到 256px）= 只服务"刻度窗口化"，**不参与绘制**。
- *
- * # 写入顺序是承重的
- *
- * 缩放时 `contentWidth = pxPerSec × length` 会变。若先写 `scrollLeft` 再写 spacer
- * 宽度，浏览器会按**旧**的 `scrollWidth` 夹取目标值；紧接着的 `scroll` 事件又把这个
- * 被夹取的值当成用户滚动 —— 用户看到的是"缩放后位置漂了"。因此 `commitScroll` 的
- * 顺序固定为：**spacer 尺寸 → 滚动位置 → 记镜像 → 更新 live → 同步重绘**。
- *
- * # 回声判据比的是"上次写进去的值"
- *
- * 与 `timeline/scrollEcho.isMirrorEcho` 同一条：拿事件值和**上次镜像写入值**比，
- * 不拿它和内核当前值比。连续滚动时内核每帧都在前进，事件报来的是上一帧的值 ——
- * 后者必然"不等"，回声会被稳定误收。
+ * 投影与变更计划是纯函数，住在 `midiViewport.ts`；这一份只做"把目标写进 DOM、
+ * 把一帧广播给图层"。
  */
+import type React from "react";
 
+import type { AutoScrollMode } from "../../../utils/autoFollowScroll";
+import type { GridSize } from "../../../features/session/sessionTypes";
+import type { TempoMap } from "../../../utils/tempoMap";
+import type { TimelineTick } from "../timeline/runtime/buildTimelineTicks";
+import type { MidiWheelBindings, MidiWheelSurface } from "./midiWheelMatrix";
+import type { MidiEditorSessionViewport } from "./midiEditorSessionCache";
+import type { TimeUnit, TimeUnitChoice } from "../timeline/timeFormat";
 import { frontendLog } from "../../../services/frontendLog";
+import { createTimelineAxis, type TimelineAxis } from "../renderKernel/timelineAxis";
+import { createViewportBus, type ViewportBus } from "../timeline/runtime/viewportBus";
 import { isMirrorEcho } from "../timeline/scrollEcho";
 import { quantizeTickAnchor } from "../timeline/runtime/tickAxis";
 import {
@@ -55,6 +35,177 @@ import {
     type MidiViewportCommit,
     type MidiViewportReason,
 } from "./midiViewport";
+
+/** 卷帘的实时视口（绘制读它，不经过 React）。 */
+export type MidiLiveViewport = MidiFrame;
+
+export interface MidiViewportStateArgs {
+    /** 片段长度（源域秒），用于内容宽度。 */
+    readonly lengthSec: number;
+    readonly primaryUnit: TimeUnit;
+    readonly secondaryUnit: TimeUnitChoice;
+    readonly bpm: number;
+    readonly beatsPerBar: number;
+    readonly grid: GridSize;
+    readonly minLabelSpacingPx: number;
+    readonly minGridSpacingPx: number;
+    readonly swingPercent: number;
+    readonly tempoMap: TempoMap | null;
+    /** 滚轮语义的修饰键绑定（来自键位设置，见 midiWheelMatrix）。 */
+    readonly wheelBindings: MidiWheelBindings;
+    /** 打开绑定时要恢复的视口（会话缓存）。 */
+    readonly initialViewport?: MidiEditorSessionViewport | null;
+    /** 只在"换了一条绑定"时恢复一次。 */
+    readonly restoreKey?: string;
+    /**
+     * 会话里的「基于播放光标缩放」（与时间轴 / 参数编辑器同一个字段）。
+     *
+     * 【为什么 MIDI 必须读它】它是工具条上的一个开关。旧实现只在时间轴与参数编辑器
+     * 里生效 —— 用户在 MIDI 面板打开它，滚轮缩放仍然锚在指针上。
+     */
+    readonly playheadZoomEnabled: boolean;
+    /** 播放头在源域的位置；读取器逐帧写 ref，不走 React 渲染。 */
+    readonly readPlayheadSourceSec: () => number | null;
+    /** 面板根节点；多实例时只有活跃面板响应工具条缩放。 */
+    readonly rootRef: React.RefObject<HTMLElement | null>;
+}
+
+/**
+ * React 侧的视口状态。
+ *
+ * 四个字段各有唯一写者：前两个由**事务**写（一次不可中断的提交），后两个由内核的
+ * 量化通知写。**没有任何字段被两处写过** —— 这是 I1 在类型上可读的那一半。
+ */
+export interface MidiViewportReactState {
+    /** 精确值（事务写）。 */
+    readonly pxPerSec: number;
+    /** 精确值（事务写）。 */
+    readonly rowHeightPx: number;
+    /** 量化到 256px，**只**服务刻度窗口化。 */
+    readonly scrollLeftAnchorPx: number;
+    /** 量化到 64px，只服务纵向窗口化。 */
+    readonly scrollTopAnchorPx: number;
+}
+
+export interface MidiEditorViewportApi {
+    /** 视口内核（唯一真值；滚动条、网格总线、帧日志都读它）。 */
+    readonly kernel: MidiViewportKernel;
+    /**
+     * 视口总线：内核每帧提交一次投影，sticky 图层（网格 / 片段边界）注册在它上面。
+     *
+     * 【为什么图层必须走总线】内容变化（选区 / 草稿）走 `subscribePaint`；
+     * 视口变化必须让**每一层**都在同一帧里按同一投影重画 —— 少一层就是可
+     * 见的错位（网格停在旧偏移正是这么来的）。两条通道不重叠，见总线头注。
+     */
+    readonly bus: MidiViewportBus;
+    /** React 侧的视口：`pxPerSec` / `rowHeightPx` 是精确值，滚动位置是量化锚点。 */
+    readonly viewport: MidiViewport;
+    readonly canvasWidthPx: number;
+    readonly canvasHeightPx: number;
+    readonly pxPerSec: number;
+    readonly rowHeightPx: number;
+    readonly timelineTicks: readonly TimelineTick[];
+    readonly scrollerRef: React.RefObject<HTMLDivElement | null>;
+    readonly spacerRef: React.RefObject<HTMLDivElement | null>;
+    /** 挂载原生 scroller（同时通知内核）。 */
+    readonly setScroller: (element: HTMLDivElement | null) => void;
+    /** 挂载 spacer（同时通知内核）。 */
+    readonly setSpacer: (element: HTMLDivElement | null) => void;
+    readonly rulerContentRef: React.RefObject<HTMLDivElement | null>;
+    readonly hScrollbarThumbRef: React.RefObject<HTMLDivElement | null>;
+    readonly vScrollbarThumbRef: React.RefObject<HTMLDivElement | null>;
+    readonly hScrollbarTrackRef: React.RefObject<HTMLDivElement | null>;
+    readonly vScrollbarTrackRef: React.RefObject<HTMLDivElement | null>;
+    /** 读取**精确**视口（绘制、命中、读数都用它）。 */
+    readonly readViewport: () => MidiLiveViewport;
+    /** 读取精确滚动位置（标尺的 `scrollLeftLive`）。 */
+    readonly readScrollLeft: () => number;
+    /** 订阅"视口变了"（滚动 / 缩放 / 尺寸变化）。 */
+    readonly subscribe: (listener: () => void) => () => void;
+    /** 画布上报自己的 CSS 尺寸（与滚动容器同尺寸，正常路径由 ResizeObserver 量）。 */
+    readonly reportCanvasSize: (widthPx: number, heightPx: number) => void;
+    readonly onScroll: () => void;
+    readonly handleSurfaceWheel: (
+        surface: MidiWheelSurface,
+        event: WheelEvent,
+        scrollbarZone?: "horizontal" | "vertical" | null,
+    ) => void;
+    readonly handleRulerWheel: (event: WheelEvent) => void;
+    readonly handleRollWheel: (event: WheelEvent) => void;
+    readonly handleScrollbarWheel: (zone: "horizontal" | "vertical", event: WheelEvent) => void;
+    /** 水平缩放（一次事务）。 */
+    readonly zoomBy: (factor: number, anchorClientX?: number | null) => void;
+    /** 纵向缩放（一次事务）。 */
+    readonly zoomVerticalBy: (factor: number, anchorClientY?: number | null) => void;
+    readonly zoomToRange: (startSec: number, endSec: number) => void;
+    readonly zoomToPitchRange: (lowPitch: number, highPitch: number) => void;
+    readonly scrollToSec: (sec: number) => void;
+    readonly autoScrollTo: (sec: number, mode: AutoScrollMode) => void;
+    readonly centerOnPitch: (pitch: number) => void;
+    readonly scrollBy: (deltaLeftPx: number, deltaTopPx: number) => void;
+    readonly scrollToPx: (leftPx: number, topPx: number) => void;
+    readonly captureViewport: () => MidiEditorSessionViewport;
+    readonly applyViewport: (state: MidiEditorSessionViewport) => void;
+    /**
+     * 手势期间把**可滚上限**临时推到这一秒（只增不减、绝不小于文档、只改可滚上限）。
+     * 命令式：它每帧被手势派发调用，走 state 就是每个 pointermove 一次全树重渲染。
+     */
+    readonly extendContentTo: (sec: number) => void;
+    /** 手势结束：登记"待交还"临时可滚上限，等新长度写进内核后再交还。 */
+    readonly releaseContentExtension: () => void;
+}
+
+/** MIDI 视口总线（在通用总线之上多一个显式释放）。 */
+export interface MidiViewportBus extends ViewportBus {
+    /** 摘掉内核订阅。重复调用无副作用。 */
+    dispose(): void;
+}
+
+/**
+ * 把一帧内核快照投影成时间轴 axis。
+ *
+ * 【为什么就是直接搬字段】MIDI 的时间域与时间轴同为"源域秒 → px"，没有任何
+ * 偏移或缩放补偿；抄一遍字段比让消费方各自拼一个对象更不容易分叉。
+ *
+ * @param frame 内核的 live 帧。
+ */
+export function axisOfFrame(frame: MidiFrame): TimelineAxis {
+    return createTimelineAxis({
+        pxPerSec: frame.pxPerSec,
+        scrollLeftPx: frame.scrollLeftPx,
+        scrollTopPx: frame.scrollTopPx,
+        viewportWidthPx: frame.viewportWidthPx,
+        dpr: frame.dpr,
+    });
+}
+
+/**
+ * 创建 MIDI 视口总线。
+ *
+ * @param kernel 视口内核（唯一时钟）。
+ * @returns 总线实例；内核每帧通知一次，总线同步提交一次投影。
+ */
+export function createMidiViewportBus(kernel: MidiViewportKernel): MidiViewportBus {
+    const bus = createViewportBus(axisOfFrame(kernel.read()));
+    let disposed = false;
+    const unsubscribe = kernel.subscribe(() => {
+        if (disposed) return;
+        try {
+            bus.commit(axisOfFrame(kernel.read()));
+        } catch (error) {
+            // 一个图层的绘制异常不该让整帧停摆（与 timelineFrameCommitter 同一纪律）。
+            frontendLog("error", "[midiViewportBus] commit failed", error);
+        }
+    });
+    return {
+        ...bus,
+        dispose() {
+            if (disposed) return;
+            disposed = true;
+            unsubscribe();
+        },
+    };
+}
 
 /** 竖直锚点的量化步长（CSS px）：只为让"内容层跟随"不逐像素重渲。 */
 export const MIDI_VERTICAL_ANCHOR_STEP_PX = 64;
@@ -110,25 +261,11 @@ export interface MidiViewportKernel {
     read(): MidiFrame;
     /** 片段长度（秒）：内容宽度由它派生。 */
     setLengthSec(lengthSec: number): void;
-    /**
-     * **手势期间**的临时可滚范围（秒）。0 = 没有扩展。
-     *
-     * 它只推远**可滚上限**（`contentWidthPx`），绝不改 `documentWidthPx` ——
-     * 于是滚动条的 thumb 长度在整个拖动过程中一个像素都不动。
-     *
-     * 【为什么是内核方法而不是 React state】它每帧被手势派发调用一次，而调用它的
-     * 地方已经在"不碰 React"的纪律里。走 state 就是每个 pointermove 一次全树重渲染。
-     */
+    /** 手势期间的临时可滚范围（秒）；只推远可滚上限，不改文档宽。 */
     setGestureScrollExtentSec(sec: number): void;
     /** 视口尺寸（CSS px）：由**滚动容器**量测，不由画布量。 */
     setSize(widthPx: number, heightPx: number): void;
-    /**
-     * **唯一**的视口写入入口。
-     *
-     * 策略（"缩放到多少"）在 `midiViewport.ts` 的纯函数里，事务（"什么时候写"）在
-     * `useMidiViewportState` 里；内核只负责"把目标写进 DOM 并重绘"。
-     * 见文件头注与 `MidiViewportCommit`。
-     */
+    /** 唯一的视口写入入口：策略在 `midiViewport.ts`，事务在 hook，这里只写 DOM。 */
     commit(target: MidiViewportCommit): MidiFrame;
     /** 原生 `scroll` 事件入口（内含回声判据）。 */
     onNativeScroll(): void;

@@ -35,7 +35,7 @@ import { consumeOnceModifiers } from "../../../features/keybindings/modifierStat
 import { registerDragAbort } from "../../../utils/gestureFocusGuard";
 import { startPointerGesture, type GestureEndReason } from "../pianoRoll/gestures/pointerGesture";
 import type { EdgeScrollDriver } from "../pianoRoll/kernel/edgeScrollDriver";
-import { createMidiEdgeScrollDriver } from "./midiGestureEdgeScroll";
+import { createMidiEdgeScrollDriver } from "./midiGestureRelease";
 import { resolveMidiEdgeScrollAxes } from "../../../features/midiEditor/drawAxisPolicy";
 import type { MidiCursor } from "./midiCursor";
 import type { MidiInteractionScope } from "./midiInteractionScope";
@@ -49,7 +49,7 @@ import {
     MIDI_GESTURE_DRAG_THRESHOLD_PX,
     midiGestureExtendsTime,
     planEmptyGestureUpgrade,
-} from "./midiGesturePlanner";
+} from "./midiGestureState";
 import { pitchAtY, xToSec } from "./midiViewport";
 import {
     resolveHoverAfterGesture,

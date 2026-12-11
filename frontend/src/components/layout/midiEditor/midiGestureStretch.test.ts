@@ -11,7 +11,7 @@ import { createMidiMusicalGrid } from "../../../features/midiEditor/musicalGrid"
 import type { MidiNote } from "../../../features/midiEditor/types";
 import type { MidiGestureOf } from "./midiGestureState";
 import type { MidiGestureContext } from "./midiGestureTable";
-import { stretchMove } from "./midiGestureStretch";
+import { stretchMove } from "./midiGestureState";
 
 const GRID = createMidiMusicalGrid({
     bpm: 120,

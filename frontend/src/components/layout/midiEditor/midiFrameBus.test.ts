@@ -47,7 +47,7 @@ describe("MidiViewportKernel 帧总线", () => {
         }) as typeof globalThis.cancelAnimationFrame;
         try {
             // 内核在模块求值期捕获 rAF，因此必须在装好泵之后再 import。
-            const { createMidiViewportKernel } = await import("./midiViewportKernel");
+            const { createMidiViewportKernel } = await import("./midiViewportController");
             const kernel = createMidiViewportKernel({ lengthSec: 10 });
             kernel.attach({ scroller: fakeScroller(), spacer: null });
             kernel.setSize(400, 300);
