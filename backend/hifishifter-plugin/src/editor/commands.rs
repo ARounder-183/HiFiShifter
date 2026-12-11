@@ -2154,6 +2154,7 @@ pub(super) fn dispatch(
                         // 否则倒放窗口在这里会被重新打回镜像。
                         document.project_host_take_facts_locked(&mut timeline);
                     }
+                    session.publish_host_tracks();
                     return payload(session, command == "get_timeline_state_lite");
                 }
             }

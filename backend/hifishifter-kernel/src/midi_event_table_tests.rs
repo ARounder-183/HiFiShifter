@@ -62,10 +62,7 @@ fn mute_flags_survive_the_round_trip() {
 fn sysex_and_meta_bytes_are_preserved_verbatim() {
     let sysex = vec![0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7];
     let meta = vec![0xFF, 0x03, 0x05, b'h', b'e', b'l', b'l', b'o'];
-    let table = MidiEventTable::new(vec![
-        event(10, 0, &sysex),
-        event(20, 0, &meta),
-    ]);
+    let table = MidiEventTable::new(vec![event(10, 0, &sysex), event(20, 0, &meta)]);
     let bytes = table.encode().unwrap();
     let decoded = MidiEventTable::decode(&bytes).unwrap();
     assert_eq!(decoded.events[0].message, sysex);

@@ -202,6 +202,7 @@ impl EditorSession {
                         let mut metadata = timeline;
                         self.rewrite_ids(&mut metadata, true);
                         document.present_host_inventory(&mut metadata, &self.namespace);
+                        self.publish_host_tracks();
                         self.project_host_facts(&mut metadata);
                         for clip in &mut metadata.clips {
                             clip.source_path = None;
@@ -270,6 +271,7 @@ impl EditorSession {
         self.rewrite_ids(&mut timeline, true);
         self.retain_display_waveforms(&mut timeline, false);
         document.present_host_inventory(&mut timeline, &self.namespace);
+        self.publish_host_tracks();
         document.present_private_groups(&mut timeline, &self.namespace);
         // 【必须成对】清单写的是宿主**镜像**坐标，这一步把倒放窗口翻回正向 ——
         // 少了它，界面上的倒放窗口就与真实声音不一致（见 `project_host_facts`）。
@@ -429,7 +431,11 @@ impl EditorSession {
             log::debug!("[midi] host MIDI workspace unavailable: {error}");
         } else {
             self.host_midi.with_workspace(|workspace| {
-                crate::editor::workspace::present_host_midi(&mut timeline, workspace, &self.namespace);
+                crate::editor::workspace::present_host_midi(
+                    &mut timeline,
+                    workspace,
+                    &self.namespace,
+                );
             });
         }
         // 【内容身份跟着 PCM 走】Capture 的分析缓存键优先读 content_id；这里再写

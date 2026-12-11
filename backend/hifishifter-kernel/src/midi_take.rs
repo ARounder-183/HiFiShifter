@@ -280,7 +280,9 @@ pub enum MidiExpressionKind {
     /// 【为什么不是丢弃】SysEx / Meta / 私有状态一旦被翻译成语义事件，就必然
     /// 在“重新编码”时丢掉一部分字节。Raw 保存完整 message，事件列表可以只读，
     /// 但写回是逐字节无损的。
-    Raw { data: Vec<u8> },
+    Raw {
+        data: Vec<u8>,
+    },
 }
 
 /// 控制器事件能否**无损**写回宿主。
@@ -577,11 +579,12 @@ impl MidiTakeData {
             .map(|event| event.time_sec)
             .filter(|time| time.is_finite())
             .fold(0.0f64, f64::max);
+        // 所有输入都已过滤成有限值（显式值非有限时归零、音符末端与控制器时间
+        // 都先经 is_finite 过滤），因此这里与 max(0.0) 再 min(上限) 逐字等价。
         explicit
             .max(last_note_end)
             .max(last_expression)
-            .max(0.0)
-            .min(MIDI_TAKE_MAX_SEC)
+            .clamp(0.0, MIDI_TAKE_MAX_SEC)
     }
 
     /// 旧版本兼容镜像只允许承载音高来源；普通 MIDI Take 必须显式返回空。

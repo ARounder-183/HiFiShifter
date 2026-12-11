@@ -85,6 +85,36 @@ impl EditorSession {
         self.ui_index.lock_or_recover().clone()
     }
 
+    /// 发布宿主轨道快照：**清单投影之后**调用（无文档时为空表）。
+    ///
+    /// 【为什么单独发布、不塞进 `publish_ui_index`】后者的调用频率是"派生数据变了"，
+    /// 而这份快照的输入是 `document.ui_tracks` —— 它只在清单被重新投影时变。塞进
+    /// 高频路径会每轮克隆一次整份清单（含 items / takes），而读者一次也用不上。
+    ///
+    /// 【为什么重新按 `track.id` 建键】`ui_tracks` 的主键是**宿主 GUID**，而所有调用方
+    /// 手上拿的是编辑器轨道 id（`host-track-{guid}`，见 `UiTrack::id`）。照抄那张表等于
+    /// 让每次查找都落空 —— 而落空的表现是"目标轨不在宿主清单里"，不是编译错误。
+    pub(in crate::editor) fn publish_host_tracks(&self) {
+        let tracks = match self.document() {
+            Some(document) => document
+                .ui_tracks
+                .lock_or_recover()
+                .values()
+                .map(|track| (track.id.clone(), track.clone()))
+                .collect(),
+            None => Default::default(),
+        };
+        *self.host_tracks.lock_or_recover() = Arc::new(tracks);
+    }
+
+    /// 宿主清单里的一条轨道（克隆返回；`None` = 这条轨不在本实例的清单里）。
+    ///
+    /// 【为什么按 id 查而不是给整张表】调用方只要"这条轨的写目标 / 排序"，而表本身
+    /// 属于会话；给引用等于把锁活多久交给调用方（与 `with_workspace` 同一理由）。
+    pub(crate) fn host_track(&self, id: &str) -> Option<crate::host::UiTrack> {
+        self.host_tracks.lock_or_recover().get(id).cloned()
+    }
+
     /// 把文档合成出来的显示数组装进本会话的时间线（**只读**，不提交任何编辑）。
     pub(super) fn refresh_display_from_document(&self) {
         let Some(document) = self.document() else {
@@ -222,6 +252,8 @@ impl EditorSession {
             self.publish_duration(timeline.project_sec);
             self.publish_ui_index(&timeline);
         }
+        // 清单刚被重写过 ⇒ 立刻发布轨道快照（宿主线程读它，不读 `ui_tracks`）。
+        self.publish_host_tracks();
         // 【读数必须在释放时间线之后写】`emit_limited_key` 自己有一把锁，而这里已经
         // 踩过一次「在时间线作用域里再取一把锁」的亏（见 `sync` 的模块文档）。
         if let Some(readout) = fade_readout {

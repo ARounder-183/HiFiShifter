@@ -152,28 +152,40 @@ pub(crate) fn derive_split_media(
     }
 }
 
-/// 覆盖的属性（`channel_mode`、`reversed`、take 名、源窗口、倍率）改了之后这里会早退，
-/// 界面停在旧值 —— 用户报的"改了声道模式，闪一下又变回去"就是它（乐观更新先亮，下一份
-/// 权威 payload 又发旧值）。枚举永远补不完，所以现在**每次都重建**，并把宿主不报告的
-/// 插件自有字段（MIDI 音符、声道判定档案、包络、拉伸标记）从旧 take **合并**过来。
+/// 一次清单重建要用的**授权媒体**事实。
+///
+/// 【为什么收成一个结构体】这四个值回答的是同一个问题 —— "这条 item 的采样在哪、
+/// 算不算已授权" —— 且只在重建 take 列表时一起使用。分成四个位置参数会让调用点出现
+/// 一串 `Option<&_>`，读者无法判断哪个是哪个（其中两个还都是 `Option<&str>`）。
+struct HostTakeMedia<'a> {
+    /// ARA 授权那一刻 active take 的 GUID。
+    authorized_take: Option<&'a str>,
+    /// ARA 授权那一刻 active take 的**源文件路径**（`authorized_sources`）。
+    /// 只在 GUID 对不上时作为回退身份（见 `granted`）。
+    authorized_source: Option<&'a str>,
+    /// 分割出来的右半段：父段已被授权的媒体身份（见 `present_host_inventory`）。
+    /// 右半段没有自己的 region，所以 `authorized_take` 是 `None`；但它的源与父段是
+    /// 同一个文件、父段已授权 ⇒ 可以借用。这是**显示**的补位，不是新的授权。
+    inherited_media: Option<&'a hifishifter_kernel::state::ClipTake>,
+    /// 本实例**手里有 PCM** 的那份身份（活着的 region 指向它，且它在 `edit_sources` 里）。
+    ///
+    /// 【为什么这一环比"保留上一轮"更强】它每一轮都能**重新求值**：clip 被整份重建
+    /// （`ara-region-*` 升级成 `ara-item-*`）时"上一轮"已经不存在了，而 region → source →
+    /// PCM 这条链仍然在。这正是"重开工程后全部 Clip 都在等音频"的那条断链。
+    pcm_media: Option<&'a crate::editor::media_identity::PcmFacts>,
+}
+
+/// 重建一条 clip 的 take 列表（**每次**都重建，不做增量比对）。
+///
+/// 覆盖的属性（`channel_mode`、`reversed`、take 名、源窗口、倍率）改了之后增量比对会
+/// 早退，界面停在旧值 —— 用户报的"改了声道模式，闪一下又变回去"就是它（乐观更新先亮，
+/// 下一份权威 payload 又发旧值）。枚举永远补不完，所以现在**每次都重建**，并把宿主不
+/// 报告的插件自有字段（MIDI 音符、声道判定档案、包络、拉伸标记）从旧 take **合并**过来。
 fn sync_host_takes(
     clip: &mut hifishifter_kernel::state::Clip,
     item: &crate::host::UiItem,
     prefix: &impl Fn(&str) -> String,
-    authorized_take: Option<&str>,
-    // ARA 授权那一刻 active take 的**源文件路径**（`authorized_sources`）。
-    // 只在 GUID 对不上时作为回退身份（见下面的 `granted`）。
-    authorized_source: Option<&str>,
-    // 分割出来的右半段：父段已被授权的媒体身份（见 `present_host_inventory`）。
-    // 右半段没有自己的 region，所以 `authorized_take` 是 `None`；但它的源与父段是
-    // 同一个文件、父段已授权 ⇒ 可以借用。这是**显示**的补位，不是新的授权。
-    inherited_media: Option<&hifishifter_kernel::state::ClipTake>,
-    // 本实例**手里有 PCM** 的那份身份（活着的 region 指向它，且它在 `edit_sources` 里）。
-    //
-    // 【为什么这一环比"保留上一轮"更强】它每一轮都能**重新求值**：clip 被整份重建
-    // （`ara-region-*` 升级成 `ara-item-*`）时"上一轮"已经不存在了，而 region → source →
-    // PCM 这条链仍然在。这正是"重开工程后全部 Clip 都在等音频"的那条断链。
-    pcm_media: Option<&crate::editor::media_identity::PcmFacts>,
+    media: HostTakeMedia<'_>,
     track_has_instrument: bool,
 ) {
     let expected: Vec<String> = item
@@ -197,7 +209,8 @@ fn sync_host_takes(
     // 授权媒体只挂到 GUID 与记录相等的那一个 take 上：用户在 REAPER 里换了 active take
     // 而 ARA 尚未重新认领时，GUID 对不上 ⇒ 一个都不挂（宁可显示占位，也不把上一个 take
     // 的采样挂到新 take 上）。
-    let granted = authorized_take
+    let granted = media
+        .authorized_take
         .and_then(|guid| {
             item.takes
                 .iter()
@@ -208,7 +221,7 @@ fn sync_host_takes(
         // 文件名相同即证明"同一份已授权 PCM"，可以安全地把授权媒体挂上去 —— 否则明明
         // 有音频的片段会显示占位。路径为空（读不到）时不回退，保持"宁可不挂"。
         .or_else(|| {
-            let wanted = authorized_source.filter(|name| !name.is_empty())?;
+            let wanted = media.authorized_source.filter(|name| !name.is_empty())?;
             item.takes
                 .iter()
                 .position(|take| take.geometry.source_file_name.as_deref() == Some(wanted))
@@ -300,12 +313,12 @@ fn sync_host_takes(
     //
     // 【搬到哪一个】判据收敛在 `media_identity::choose_link`（单一入口，可单测）：
     // - 宿主这一次的观察与 item 对得上（`granted`）→ 挂到 GUID 相等的那一个 take；
-    // - 分割出来的右半段（`inherited_media`）→ 挂到自己的 active take；
-    // - **本实例手里有 PCM**（`pcm_media`）→ 挂到 active take；
+    // - 分割出来的右半段（`media.inherited_media`）→ 挂到自己的 active take；
+    // - **本实例手里有 PCM**（`media.pcm_media`）→ 挂到 active take；
     // - 前三环都缺席 → 保留上一轮已有的身份；
     // - 宿主换了 take → 一个都不挂（宁可占位，也不挂错的采样）。
     let host_switched_take =
-        granted.is_none() && (authorized_take.is_some() || authorized_source.is_some());
+        granted.is_none() && (media.authorized_take.is_some() || media.authorized_source.is_some());
     // 授权媒体的来源取现有 active take（`normalize_takes` 保证它与扁平投影一致）；
     // 无 take 的扁平 clip 退回投影本身。
     let owned_media = || {
@@ -316,17 +329,18 @@ fn sync_host_takes(
         }
     };
     let active_index = || item.takes.iter().position(|take| take.active);
-    let inherited =
-        inherited_media.and_then(|media| active_index().map(|index| (index, media.clone())));
+    let inherited = media
+        .inherited_media
+        .and_then(|media| active_index().map(|index| (index, media.clone())));
     // 【T-C1】"知道它是哪个源"与"这一轮有采样"分开：前者永远成立，后者看 has_pcm。
-    let pcm = pcm_media.and_then(|facts| {
+    let pcm = media.pcm_media.and_then(|facts| {
         active_index().map(|index| {
             let mut media = owned_media();
             facts.apply(&mut media);
             (index, media)
         })
     });
-    let has_pcm = pcm_media.is_some_and(|facts| facts.has_pcm);
+    let has_pcm = media.pcm_media.is_some_and(|facts| facts.has_pcm);
     // 【T22：**没有记录**不等于**没有授权**】
     //
     // `authorized_takes` / `authorized_sources` 是"某一刻观察到的授权事实"，
@@ -1313,10 +1327,12 @@ impl DocumentSession {
                     clip,
                     item,
                     &prefix,
-                    authorized_takes.get(&g.item_id).map(String::as_str),
-                    authorized_sources.get(&g.item_id).map(String::as_str),
-                    inherited_media.get(&g.item_id),
-                    media_by_item.get(&g.item_id),
+                    HostTakeMedia {
+                        authorized_take: authorized_takes.get(&g.item_id).map(String::as_str),
+                        authorized_source: authorized_sources.get(&g.item_id).map(String::as_str),
+                        inherited_media: inherited_media.get(&g.item_id),
+                        pcm_media: media_by_item.get(&g.item_id),
+                    },
                     host.has_instrument,
                 );
                 // 【只增不减】把这一轮学到的身份记进事实表（没有 PCM 时 has_pcm=false）。
@@ -5202,14 +5218,14 @@ pub(crate) fn present_host_midi(
         }
         let track_id = prefix(&format!("host-track-{}", host_track.guid));
         if !timeline.tracks.iter().any(|track| track.id == track_id) {
-            if let Ok(mut track) = serde_json::from_value::<hifishifter_kernel::state::Track>(
-                serde_json::json!({
+            if let Ok(mut track) =
+                serde_json::from_value::<hifishifter_kernel::state::Track>(serde_json::json!({
                     "id": track_id,
                     "name": host_track.name,
                     "order": host_track.order,
                     "compose_enabled": false,
-                }),
-            ) {
+                }))
+            {
                 track.parent_id = host_track
                     .parent_guid
                     .as_ref()
@@ -5255,8 +5271,9 @@ pub(crate) fn present_host_midi(
             if let Some(data) = target.data() {
                 clip.set_midi_take(data.clone());
             }
-            timeline.project_sec = timeline.project_sec.max(target.start_sec + target.length_sec);
+            timeline.project_sec = timeline
+                .project_sec
+                .max(target.start_sec + target.length_sec);
         }
     }
 }
-

@@ -49,9 +49,10 @@ fn editor_payload() -> serde_json::Value {
 
 #[test]
 fn every_op_accepts_the_camel_case_payload_the_editor_sends() {
-    let patch: MidiEditPatch =
-        serde_json::from_value(serde_json::json!({ "expectedHash": "abc", "ops": editor_payload() }))
-            .expect("every op must accept the payload the editor actually sends");
+    let patch: MidiEditPatch = serde_json::from_value(
+        serde_json::json!({ "expectedHash": "abc", "ops": editor_payload() }),
+    )
+    .expect("every op must accept the payload the editor actually sends");
 
     assert_eq!(patch.expected_hash, "abc");
     assert_eq!(patch.ops.len(), 7);
@@ -61,7 +62,9 @@ fn every_op_accepts_the_camel_case_payload_the_editor_sends() {
     assert!(matches!(&patch.ops[1], MidiEditOp::RemoveNotes { indices } if indices == &[0]));
     assert!(matches!(&patch.ops[2], MidiEditOp::UpdateNotes { updates } if updates.len() == 1));
     assert!(matches!(&patch.ops[3], MidiEditOp::ReplaceNotes { notes } if notes.len() == 1));
-    assert!(matches!(&patch.ops[4], MidiEditOp::SetExpression { expression } if expression.len() == 1));
+    assert!(
+        matches!(&patch.ops[4], MidiEditOp::SetExpression { expression } if expression.len() == 1)
+    );
     assert!(
         matches!(&patch.ops[5], MidiEditOp::SetLength { length_sec } if (length_sec - 8.0).abs() < 1e-9),
         "set_length must read the length from the camelCase lengthSec key"
@@ -89,8 +92,11 @@ fn set_length_serializes_with_the_same_key_it_deserializes() {
 /// 旧调用方（插件、脚本、缓存补丁）继续发 `length_sec` 也不能炸。
 #[test]
 fn set_length_still_accepts_the_legacy_snake_case_key() {
-    let patch: MidiEditPatch =
-        serde_json::from_value(serde_json::json!({ "ops": [{ "type": "set_length", "length_sec": 2.5 }] }))
-            .expect("legacy snake_case payload must keep working");
-    assert!(matches!(&patch.ops[0], MidiEditOp::SetLength { length_sec } if (length_sec - 2.5).abs() < 1e-9));
+    let patch: MidiEditPatch = serde_json::from_value(
+        serde_json::json!({ "ops": [{ "type": "set_length", "length_sec": 2.5 }] }),
+    )
+    .expect("legacy snake_case payload must keep working");
+    assert!(
+        matches!(&patch.ops[0], MidiEditOp::SetLength { length_sec } if (length_sec - 2.5).abs() < 1e-9)
+    );
 }

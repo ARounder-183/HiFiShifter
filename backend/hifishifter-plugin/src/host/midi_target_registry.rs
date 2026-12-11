@@ -32,13 +32,6 @@ pub(crate) fn bare_clip_id(clip_id: &str) -> &str {
     }
 }
 
-/// clip id → 宿主 item GUID；不是非 ARA 的宿主 item 时返回 `None`。
-pub(crate) fn item_guid_of(clip_id: &str) -> Option<&str> {
-    bare_clip_id(clip_id)
-        .strip_prefix(HOST_ITEM_PREFIX)
-        .filter(|guid| !guid.is_empty())
-}
-
 /// target 表的解析失败。
 ///
 /// 【为什么只有一个变体】"找不到"是唯一可能的失败：换算本身不会失败（任何字符串
@@ -83,29 +76,19 @@ mod tests {
     #[test]
     fn both_id_shapes_resolve_to_the_same_key() {
         assert_eq!(bare_clip_id("host-item-{A}"), "host-item-{A}");
-        assert_eq!(
-            bare_clip_id("hfs-ui-4242-7-host-item-{A}"),
-            "host-item-{A}"
-        );
-        assert_eq!(item_guid_of("host-item-{A}"), Some("{A}"));
-        assert_eq!(item_guid_of("hfs-ui-4242-7-host-item-{A}"), Some("{A}"));
+        assert_eq!(bare_clip_id("hfs-ui-4242-7-host-item-{A}"), "host-item-{A}");
     }
 
     /// 命名空间里**也**含 `host-item-` 字样时，身份仍然只取最后一段。
     #[test]
     fn a_namespace_that_mentions_the_prefix_does_not_steal_the_identity() {
-        assert_eq!(
-            item_guid_of("host-item-old-host-item-{B}"),
-            Some("{B}")
-        );
+        assert_eq!(bare_clip_id("host-item-old-host-item-{B}"), "host-item-{B}");
     }
 
     /// 不是宿主 MIDI item 的 id 原样返回 —— 查表查不到就是"不属于这个工作区"。
     #[test]
     fn an_ara_id_is_not_a_capture_id() {
         assert_eq!(bare_clip_id("ara-item-{C}"), "ara-item-{C}");
-        assert_eq!(item_guid_of("ara-item-{C}"), None);
-        assert_eq!(item_guid_of("host-item-"), None);
     }
 
     /// 不存在的 id 必须给出**协议码**，而不是一句含混的"失败"。

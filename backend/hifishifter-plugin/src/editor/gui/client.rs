@@ -17,7 +17,6 @@
 use super::port::{EditorPort, NativeWindow};
 use super::protocol;
 use crate::editor::host_key_relay;
-use crate::sync::MutexExt;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -2322,7 +2321,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                     let bare=clip_id.strip_prefix(&editor.namespace).unwrap_or(&clip_id);
                     owner.host_edit_target(bare)?
                 }else{
-                    editor.host_midi_target(&clip_id).map(|target|target.target).ok_or("host MIDI target unavailable")?
+                    editor.host_midi_write_target(&clip_id)?
                 };
                 let host_snapshot=target.read_midi_take(&allowed)?.ok_or("host MIDI take is unavailable")?;
                 let mut base=host_snapshot.data.clone();
@@ -2346,7 +2345,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                         return Ok(HostReply {editor,document:document.as_ref().map(Arc::downgrade).unwrap_or_else(std::sync::Weak::new),lease:lease.unwrap_or(0),until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:Some(serde_json::json!({"ok":false,"error":"midi_pitch_source_invalid_index"})),jump:None,imported:None,geometry:None,split:None,media:None,action:None});
                     }
                     let keep:std::collections::BTreeSet<usize>=keep.iter().copied().collect();
-                    for (index,note) in next.notes.iter_mut().enumerate(){note.muted=!keep.contains(&index);}
+                    for (index,note) in next.notes.iter_mut().enumerate(){note.muted = !keep.contains(&index);}
                 }
                 next.normalize();
                 next.refresh_hash();
@@ -2419,10 +2418,8 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                         .or_else(|| clip.active_take_id.clone())
                         .unwrap_or_default();
                     (
-                        match clip.midi_preview {
-                            Some(preview) => Some((clip.midi_pitch_source, preview)),
-                            None => None,
-                        },
+                        clip.midi_preview
+                            .map(|preview| (clip.midi_pitch_source, preview)),
                         take,
                     )
                 };
@@ -2435,9 +2432,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                     let bare=clip_id.strip_prefix(&editor.namespace).unwrap_or(clip_id);
                     owner.host_edit_target(bare)?
                 } else {
-                    editor.host_midi_target(clip_id)
-                        .map(|target|target.target)
-                        .ok_or("host MIDI target unavailable")?
+                    editor.host_midi_write_target(clip_id)?
                 };
                 let host_snapshot=target.read_midi_take(&allowed)?.ok_or("host MIDI take is unavailable")?;
                 let mut base=host_snapshot.data.clone();
@@ -2526,7 +2521,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                     _=>!owner.is_closed(),
                 };
                 let host=owner.project_history_host().ok_or("host project history missing")?;
-                if host.capabilities_for(host.placement()).midi_create != true {return Err("host MIDI item creation is unavailable".into());}
+                if !host.capabilities_for(host.placement()).midi_create {return Err("host MIDI item creation is unavailable".into());}
                 if document.is_none(){let _=editor.refresh_host_midi_workspace(&owner);}
                 let requested_track=request["args"]["trackId"].as_str().map(str::to_owned).or_else(||{
                     editor.ui_index().selected_track_id.clone()
@@ -2556,8 +2551,8 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 data.pitch_source=pitch_source.map_or_else(Default::default,hifishifter_kernel::midi_take::PitchSourceState::enabled_with);
                 data.preview.enabled=pitch_source.is_none();
                 data.refresh_hash();
-                let target=if let Some(document)=&document{
-                    document.ui_tracks.lock_or_recover().values().find(|track|track.id==track_id).map(|track|track.target.clone()).ok_or("MIDI target track not in host inventory")?
+                let target=if document.is_some(){
+                    editor.host_track(&track_id).map(|track|track.target).ok_or("MIDI target track not in host inventory")?
                 }else{
                     editor.host_midi_track_target(&track_id).ok_or("MIDI target track not in host inventory")?
                 };
@@ -2571,12 +2566,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 drop(non_ara_undo);
                 let guid=result?;
                 if let Some(source)=pitch_source{
-                    if let Some(document)=&document{
-                        document.edits.lock_or_recover().midi_pitch_sources.insert(
-                            crate::state_channel::midi_clip_pitch_source_key(&format!("ara-item-{guid}")),
-                            hifishifter_kernel::midi_take::PitchSourceState::enabled_with(source),
-                        );
-                    }
+                    editor.seed_midi_pitch_source(&guid,hifishifter_kernel::midi_take::PitchSourceState::enabled_with(source));
                 }
                 if document.is_some(){owner.refresh_ui_inventory();if let Some(document)=&document{document.note_presentation_changed();}}
                 else {let _=editor.refresh_host_midi_workspace(&owner);}
@@ -2600,7 +2590,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                     _=>!owner.is_closed(),
                 };
                 let host=owner.project_history_host().ok_or("host project history missing")?;
-                if host.capabilities_for(host.placement()).midi_create != true {return Err("host MIDI item creation is unavailable".into());}
+                if !host.capabilities_for(host.placement()).midi_create {return Err("host MIDI item creation is unavailable".into());}
                 if document.is_none(){let _=editor.refresh_host_midi_workspace(&owner);}
                 let request:hifishifter_kernel::state::BakePitchSourceRequest=serde_json::from_value(request["args"].clone()).map_err(|error|format!("invalid bake request: {error}"))?;
                 let source_clip=request.source_clip_id.clone();
@@ -2627,12 +2617,12 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 baked.refresh_hash();
                 let source_track_id=editor.ui_index().clip(&source_clip).map(|clip|clip.track_id.clone()).ok_or("clip_not_found")?;
                 let source_track_bare=source_track_id.strip_prefix(&editor.namespace).unwrap_or(&source_track_id).to_owned();
-                let track_target=if let Some(document)=&document{
-                    document.ui_tracks.lock_or_recover().values().find(|track|track.id==source_track_bare).map(|track|track.target.clone())
+                let track_target=if document.is_some(){
+                    editor.host_track(&source_track_bare).map(|track|track.target)
                 }else{editor.host_midi_track_target(&source_track_id)};
                 let track_target=track_target.ok_or("MIDI target track not in host inventory")?;
-                let order=if let Some(document)=&document{
-                    document.ui_tracks.lock_or_recover().values().find(|track|track.id==source_track_bare).map(|track|track.order)
+                let order=if document.is_some(){
+                    editor.host_track(&source_track_bare).map(|track|track.order)
                 }else{None};
                 if let Some(document)=&document {
                     state.borrow_mut().undo_document=Some(Arc::downgrade(document));
@@ -2679,7 +2669,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                     _=>!owner.is_closed(),
                 };
                 let host=owner.project_history_host().ok_or("host project history missing")?;
-                if host.capabilities_for(host.placement()).midi_create != true {return Err("host MIDI item creation is unavailable".into());}
+                if !host.capabilities_for(host.placement()).midi_create {return Err("host MIDI item creation is unavailable".into());}
                 if document.is_none(){let _=editor.refresh_host_midi_workspace(&owner);}
                 let clip_id=request["args"]["clipId"].as_str().ok_or("clipId missing")?;
                 let source_target=if document.is_some(){
@@ -2699,8 +2689,8 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 let source_start=source_target.geometry.start_sec;
                 let source_track_id=editor.ui_index().clip(clip_id).map(|clip|clip.track_id.clone()).ok_or("clip_not_found")?;
                 let source_track_bare=source_track_id.strip_prefix(&editor.namespace).unwrap_or(&source_track_id).to_owned();
-                let source_track=if let Some(document)=&document{
-                    document.ui_tracks.lock_or_recover().values().find(|track|track.id==source_track_bare).map(|track|track.target.clone())
+                let source_track=if document.is_some(){
+                    editor.host_track(&source_track_bare).map(|track|track.target)
                 }else{editor.host_midi_track_target(&source_track_id)};
                 let source_track=source_track.ok_or("MIDI target track not in host inventory")?;
                 if let Some(document)=&document {
@@ -2715,7 +2705,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                         let mut data=parsed.track_data.get(*index).cloned().ok_or("MIDI track missing")?;
                         if data.notes.is_empty(){continue;}
                         data.pitch_source=source.pitch_source;
-                        data.preview.enabled=!source.pitch_source.enabled;
+                        data.preview.enabled = !source.pitch_source.enabled;
                         let label=if data.name.trim().is_empty(){format!("{} {}",clip_id,"MIDI")}else{format!("{} - {}",clip_id,data.name)};
                         if position>0{
                             let mut track=host.create_audio_track(&label,None,&allowed)?;
@@ -2785,8 +2775,8 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 let parsed=if !midi_path.is_empty() {
                     hifishifter_kernel::midi_import::parse_midi_file(std::path::Path::new(midi_path),Some(fallback_bpm))?
                 } else if !clipboard_guid.is_empty() {
-                    let bytes={let cache=editor.clipboard_midi.lock_or_recover();cache.iter().find(|(guid,_)|guid==clipboard_guid).map(|(_,bytes)|bytes.clone())};
-                    hifishifter_kernel::midi_import::parse_midi_bytes(&bytes.ok_or("MIDI clipboard payload missing")?,Some(fallback_bpm))?
+                    let bytes=editor.clipboard_midi_payload(clipboard_guid).ok_or("MIDI clipboard payload missing")?;
+                    hifishifter_kernel::midi_import::parse_midi_bytes(&bytes,Some(fallback_bpm))?
                 } else {return Err("MIDI path missing".into());};
                 let index=request["args"]["trackIndices"].as_array().and_then(|values|values.first()).and_then(|v|v.as_u64()).unwrap_or(0) as usize;
                 let mut data=parsed.track_data.get(index).cloned().ok_or("MIDI track missing")?;
@@ -2830,7 +2820,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                     _=>!owner.is_closed(),
                 };
                 let host=owner.project_history_host().ok_or("host project history missing")?;
-                if host.capabilities_for(host.placement()).midi_create != true {return Err("host MIDI item creation is unavailable".into());}
+                if !host.capabilities_for(host.placement()).midi_create {return Err("host MIDI item creation is unavailable".into());}
                 if document.is_none(){let _=editor.refresh_host_midi_workspace(&owner);}
                 let midi_path=request["args"]["midiPath"].as_str().unwrap_or_default();
                 let clipboard_guid=request["args"]["clipboardGuid"].as_str().unwrap_or_default();
@@ -2857,8 +2847,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                         std::path::Path::new(midi_path), Some(fallback_bpm)
                     )?
                 } else if !clipboard_guid.is_empty() {
-                    let bytes={let cache=editor.clipboard_midi.lock_or_recover();cache.iter().find(|(guid,_)|guid==clipboard_guid).map(|(_,bytes)|bytes.clone())};
-                    let bytes=bytes.ok_or("MIDI clipboard payload missing")?;
+                    let bytes=editor.clipboard_midi_payload(clipboard_guid).ok_or("MIDI clipboard payload missing")?;
                     hifishifter_kernel::midi_import::parse_midi_bytes(&bytes, Some(fallback_bpm))?
                 } else {
                     return Err("MIDI path missing".into());
@@ -2896,8 +2885,8 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                     }
                 }
                 if close_gap { for data in &mut track_data { data.trim_leading_silence(); } }
-                let target=if let Some(document)=&document{
-                    document.ui_tracks.lock_or_recover().values().find(|track|track.id==track_id).map(|track|track.target.clone()).ok_or("MIDI target track not in host inventory")?
+                let target=if document.is_some(){
+                    editor.host_track(&track_id).map(|track|track.target).ok_or("MIDI target track not in host inventory")?
                 }else{
                     editor.host_midi_track_target(&track_id).ok_or("MIDI target track not in host inventory")?
                 };
@@ -2933,16 +2922,13 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 // 这里按**片段级默认角色**记进插件私有表（键用 clip 身份，见
                 // `midi_clip_role_key`）—— 装配与呈现随后都会按它播种。
                 if requested_source==Some(true){
-                    if let Some(document)=&document{
-                        let mut edits=document.edits.lock_or_recover();
-                        for guid in &created{
-                            edits.midi_pitch_sources.insert(
-                                crate::state_channel::midi_clip_pitch_source_key(&format!("ara-item-{guid}")),
-                                hifishifter_kernel::midi_take::PitchSourceState::enabled_with(
-                                    hifishifter_kernel::midi_take::PitchSourceOptions::default(),
-                                ),
-                            );
-                        }
+                    for guid in &created{
+                        editor.seed_midi_pitch_source(
+                            guid,
+                            hifishifter_kernel::midi_take::PitchSourceState::enabled_with(
+                                hifishifter_kernel::midi_take::PitchSourceOptions::default(),
+                            ),
+                        );
                     }
                 }
                 if document.is_some(){owner.refresh_ui_inventory();if let Some(document)=&document{document.note_presentation_changed();}}

@@ -18,15 +18,12 @@ use std::sync::Arc;
 pub(crate) struct HostMidiTarget {
     pub clip_id: String,
     pub track_guid: String,
-    pub item_guid: String,
-    pub take_guid: String,
     pub item_name: String,
     pub take_name: String,
     pub start_sec: f64,
     pub length_sec: f64,
     pub playback_rate: f64,
     pub reversed: bool,
-    pub active: bool,
     pub writable: bool,
     pub item: UiItem,
     pub target: HostClipTarget,
@@ -37,10 +34,6 @@ impl HostMidiTarget {
     pub(crate) fn data(&self) -> Option<&MidiTakeData> {
         self.snapshot.as_ref().map(|snapshot| &snapshot.data)
     }
-
-    pub(crate) fn stable_key(&self) -> String {
-        format!("{}\u{001f}{}", self.item_guid, self.take_guid)
-    }
 }
 
 /// 非 ARA 的宿主 MIDI 工作区。
@@ -48,14 +41,9 @@ impl HostMidiTarget {
 pub(crate) struct HostMidiWorkspace {
     tracks: Vec<UiTrack>,
     targets: BTreeMap<String, HostMidiTarget>,
-    revision: u64,
 }
 
 impl HostMidiWorkspace {
-    pub(crate) fn revision(&self) -> u64 {
-        self.revision
-    }
-
     pub(crate) fn tracks(&self) -> &[UiTrack] {
         &self.tracks
     }
@@ -67,16 +55,6 @@ impl HostMidiWorkspace {
     /// target 表本身（`midi_target_registry::resolve` 的输入）。
     pub(crate) fn targets_map(&self) -> &BTreeMap<String, HostMidiTarget> {
         &self.targets
-    }
-
-    pub(crate) fn target_for_clip(&self, clip_id: &str) -> Option<&HostMidiTarget> {
-        super::midi_target_registry::resolve(&self.targets, clip_id).ok()
-    }
-
-    pub(crate) fn target_for_item(&self, item_guid: &str) -> Option<&HostMidiTarget> {
-        self.targets
-            .values()
-            .find(|target| target.item_guid == item_guid)
     }
 
     /// 轨道写目标（新建 MIDI item 用）。`bare_track_id` 是宿主身份，不带命名空间。
@@ -93,14 +71,13 @@ impl HostMidiWorkspace {
         authorized: &impl Fn() -> bool,
         adopted: &[String],
     ) -> Result<(), String> {
+        // 每一轮都**整份重建**：清单是宿主对"现在有什么"的回答，缓存差异只会让
+        // "用户在宿主里改了音符"这种变化被漏掉（快照参与比较才看得见，而比较一旦
+        // 写漏一个字段，界面就永远停在上一轮）。重建之后所有读者看到的都是这一轮
+        // 的事实。
         let tracks = host.ui_scope(authorized, adopted)?;
-        let targets = targets_for_tracks(&tracks, host.can_write_midi());
-        let changed = targets_changed(&self.targets, &targets);
+        self.targets = targets_for_tracks(&tracks, host.can_write_midi());
         self.tracks = tracks;
-        self.targets = targets;
-        if changed {
-            self.revision = self.revision.wrapping_add(1);
-        }
         Ok(())
     }
 }
@@ -129,15 +106,12 @@ fn targets_for_tracks(tracks: &[UiTrack], writable: bool) -> BTreeMap<String, Ho
                 HostMidiTarget {
                     clip_id,
                     track_guid: track.guid.clone(),
-                    item_guid: item.geometry.item_id.clone(),
-                    take_guid: take.geometry.take_id.clone(),
                     item_name: item.name.clone(),
                     take_name: take.name.clone(),
                     start_sec: item.geometry.start_sec,
                     length_sec: item.geometry.duration_sec,
                     playback_rate: item.geometry.play_rate_signed,
                     reversed: take.reversed,
-                    active: take.active,
                     writable,
                     item: item.clone(),
                     target: item.target.clone(),
@@ -158,28 +132,6 @@ fn active_or_first_take(takes: &[UiTake]) -> Option<&UiTake> {
         .iter()
         .find(|take| take.active)
         .or_else(|| takes.first())
-}
-
-/// 两轮清单是否"内容不同"。
-///
-/// 【为什么比较要包含快照】用户在 REAPER 的 MIDI 编辑器里改了一个音符时，几何 /
-/// 名字 / active / 方向**一字未改**；只比那些字段会判"逐字相同"，于是永远不重读
-/// MIDI —— 用户看到的是"插件里的 MIDI 块不反映宿主的修改"。
-fn targets_changed(
-    previous: &BTreeMap<String, HostMidiTarget>,
-    next: &BTreeMap<String, HostMidiTarget>,
-) -> bool {
-    previous.len() != next.len()
-        || next.iter().any(|(id, target)| {
-            previous.get(id).is_none_or(|old| {
-                old.take_guid != target.take_guid
-                    || old.start_sec != target.start_sec
-                    || old.length_sec != target.length_sec
-                    || old.playback_rate != target.playback_rate
-                    || old.snapshot.as_ref().map(|s| s.data.content_hash.as_str())
-                        != target.snapshot.as_ref().map(|s| s.data.content_hash.as_str())
-            })
-        })
 }
 
 #[cfg(test)]
@@ -252,48 +204,32 @@ mod tests {
         fixture.enable_takes(1);
         let host = Arc::new(fixture.client());
         let mut track = host.ui_track(&|| true).expect("track");
-        for take in &mut track.items[0].takes {
+        // 每条 take 的音符各不相同：选错了 take，读回来的音高就不是 active 那条的。
+        for (index, take) in track.items[0].takes.iter_mut().enumerate() {
             take.midi_is_midi = true;
-            take.midi = Some(midi_snapshot(&[60.0]));
+            take.midi = Some(midi_snapshot(&[60.0 + index as f64]));
         }
-        let active = track.items[0]
+        let active_pitch = track.items[0]
             .takes
             .iter()
-            .find(|take| take.active)
-            .expect("active take")
-            .geometry
-            .take_id
-            .clone();
+            .position(|take| take.active)
+            .expect("active take") as f64
+            + 60.0;
 
         let targets = targets_for_tracks(&[track], false);
         assert_eq!(targets.len(), 1);
-        assert_eq!(targets.values().next().unwrap().take_guid, active);
+        let data = targets.values().next().unwrap().data().expect("midi data");
+        assert_eq!(data.notes.len(), 1);
+        assert_eq!(data.notes[0].note, active_pitch as f32);
     }
 
-    /// 内容不变的两轮清单不得推进代次；内容变了必须推进。
-    #[test]
-    fn the_revision_only_moves_when_the_inventory_changes() {
-        let (_host, mut track) = track_from_host();
-        track.items[0].takes[0].midi_is_midi = true;
-        track.items[0].takes[0].midi = Some(midi_snapshot(&[60.0]));
-        let first = targets_for_tracks(&[track.clone()], true);
-        let same = targets_for_tracks(&[track.clone()], true);
-        assert!(!targets_changed(&first, &same), "逐字相同的两轮是同一份清单");
-
-        let mut changed = track;
-        changed.items[0].takes[0].midi = Some(midi_snapshot(&[60.0, 64.0]));
-        let changed = targets_for_tracks(&[changed], true);
-        assert!(targets_changed(&first, &changed), "音符变了必须重读");
-    }
-
-    /// 刷新一次真实（假宿主）清单：没有 MIDI API 时工作区为空且代次不动。
+    /// 刷新一次真实（假宿主）清单：没有 MIDI API 时工作区为空。
     #[test]
     fn refreshing_without_midi_api_keeps_an_empty_workspace() {
         let (host, _track) = track_from_host();
         let mut workspace = HostMidiWorkspace::default();
         workspace.refresh(&host, &|| true, &[]).expect("refresh");
         assert_eq!(workspace.targets().count(), 0);
-        assert_eq!(workspace.revision(), 0);
-        assert!(workspace.target_for_clip("host-item-{A}").is_none());
+        assert!(workspace.targets_map().is_empty());
     }
 }

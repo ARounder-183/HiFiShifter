@@ -13,12 +13,10 @@ impl EditorSession {
         let bare = id
             .strip_prefix(&self.namespace)
             .ok_or_else(|| "import track belongs to another editor".to_owned())?;
-        let in_timeline = self
-            .timeline
-            .lock_or_recover()
-            .tracks
-            .iter()
-            .any(|track| track.id == id);
+        // 【为什么读发布快照而不是 timeline】本函数在宿主 UI 线程上被调用
+        // （MIDI 新建 / 导入），而 timeline 会被 actor 在整份投影期间持有 ——
+        // 在宿主线程上等它，就是"宿主未响应"。快照由清单投影发布，读它只克隆一个 Arc。
+        let in_timeline = self.host_track(bare).is_some();
         // 非 ARA 的宿主轨道可能还没有任何 MIDI item，因此不在时间线投影里；
         // 工作区仍然知道它，创建 MIDI item 必须能用这条轨。
         let in_workspace = self.host_midi.track_target(bare).is_some();
@@ -121,6 +119,7 @@ impl EditorSession {
             last_revision_report: Mutex::new(None),
             clip_count: AtomicU64::new(0),
             ui_index: Mutex::new(Arc::new(UiIndex::default())),
+            host_tracks: Mutex::new(Arc::new(Default::default())),
             analysis_abandoned: Mutex::new(std::collections::BTreeSet::new()),
             auto_pitch_write: Mutex::new(AutoPitchWrite::default()),
             suppress_auto_pitch_write: AtomicBool::new(false),
@@ -442,6 +441,9 @@ impl EditorSession {
         // MIDI 剪贴板此前只增不减、连 close 都不清 —— 每次"读 MIDI 剪贴板"都往
         // 队列尾部追加一份字节，长会话里就是一条无界增长。
         self.clipboard_midi.lock_or_recover().clear();
+        // 宿主轨道快照随会话一起作废：文档关闭会先清空 `ui_tracks`，而这份快照是它的
+        // 副本 —— 不清的话，关闭之后仍会有人从这里读到已经不存在的轨道。
+        *self.host_tracks.lock_or_recover() = Arc::new(Default::default());
     }
 
     fn run(weak: Weak<Self>, receiver: mpsc::Receiver<Job>) {

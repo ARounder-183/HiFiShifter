@@ -123,23 +123,62 @@ impl EditorSession {
         self.host_midi.find(clip_id)
     }
 
+    /// 非 ARA 工作区里的**写**目标：宿主没报可写时给出与能力位同一句错误。
+    ///
+    /// 【为什么单独一个入口】"这个宿主有没有 MIDI 写口"（能力位）与"这条 take 可不可写"
+    /// （宿主自己报的）是两件事；命令层只该看到结论，不该自己拼两个判据。
+    pub(crate) fn host_midi_write_target(
+        &self,
+        clip_id: &str,
+    ) -> Result<crate::host::HostClipTarget, String> {
+        let target = self
+            .host_midi
+            .find(clip_id)
+            .ok_or("host MIDI target unavailable")?;
+        if !target.writable {
+            return Err("host MIDI write is unavailable".into());
+        }
+        Ok(target.target)
+    }
+
+    /// 剪贴板里那一段 MIDI 载荷（按 GUID）。锁只覆盖一次克隆。
+    ///
+    /// 【为什么收成方法】宿主 UI 线程上的导入命令要读它；把锁留在会话里，命令层就只剩
+    /// "要一段字节"，而这段临界区从不跨宿主回调（见 `check-host-thread-locks`）。
+    pub(crate) fn clipboard_midi_payload(&self, guid: &str) -> Option<Vec<u8>> {
+        let cache = self.clipboard_midi.lock_or_recover();
+        cache
+            .iter()
+            .find(|(id, _)| id == guid)
+            .map(|(_, bytes)| bytes.clone())
+    }
+
+    /// 把"这条新 item 的音高来源"种进文档编辑表。
+    ///
+    /// 【为什么必须同步种】宿主不保存音高来源；下一轮清单投影会用宿主快照覆盖
+    /// `midi_take`，只有编辑表里先有这一条，投影才知道来源是开的。锁只覆盖一次
+    /// `BTreeMap` 插入，与 `ui_index` 同级的短临界区。
+    pub(crate) fn seed_midi_pitch_source(
+        &self,
+        item_guid: &str,
+        state: hifishifter_kernel::midi_take::PitchSourceState,
+    ) {
+        let Some(document) = self.document() else {
+            return;
+        };
+        document.edits.lock_or_recover().midi_pitch_sources.insert(
+            crate::state_channel::midi_clip_pitch_source_key(&format!("ara-item-{item_guid}")),
+            state,
+        );
+    }
+
     /// 非 ARA 工作区里的轨道写目标。
     pub(crate) fn host_midi_track_target(
         &self,
         track_id: &str,
     ) -> Option<crate::host::HostTrackTarget> {
-        let bare = track_id
-            .strip_prefix(&self.namespace)
-            .unwrap_or(track_id);
+        let bare = track_id.strip_prefix(&self.namespace).unwrap_or(track_id);
         self.host_midi.track_target(bare)
-    }
-
-    /// 当前非 ARA 工作区里的一条快照（空 take 也返回 `Some`）。
-    pub(crate) fn host_midi_snapshot(
-        &self,
-        clip_id: &str,
-    ) -> Option<Arc<crate::host::reaper::MidiTakeSnapshot>> {
-        self.host_midi.snapshot(clip_id)
     }
 
     /// 时间线上是否有**可保存的用户内容**（不要求 `is_loaded`）。

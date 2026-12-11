@@ -130,7 +130,12 @@ fn decode_container(rest: &[u8]) -> Result<serde_json::Value, String> {
 ///
 /// 组件 state 可能是 `HFSSTATE` 容器（有 Capture 清单时），也可能就是裸的
 /// `EditState` 字节（没有 Capture 数据时，见 `encode_state` 的注释）。两层都要剥。
-#[cfg(test)]
+///
+/// 【为什么不是 `#[cfg(test)]`】调用方是 `editor::session::tests`，而那个模块按
+/// `test-support` 特性编译 —— 外壳（`hifishifter-vst3`）的测试构建会打开这个特性，
+/// 此时插件 crate 自己并不是 `cfg(test)`。两边的判据必须同一口径，否则
+/// "特性开着、cfg 没开"的构建里这个函数凭空消失（E0425）。
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn decode_component_state_json(bytes: &[u8]) -> serde_json::Value {
     let state = crate::component_state::ComponentState::decode(bytes)
         .expect("component state should decode");

@@ -90,9 +90,12 @@ impl HostClipTarget {
         authorized: &impl Fn() -> bool,
     ) -> Result<(), String> {
         self.verify(authorized)?;
-        let outcome = self
-            .host
-            .write_midi_take(self.take as *mut c_void, &self.geometry, data, authorized)?;
+        let outcome = self.host.write_midi_take(
+            self.take as *mut c_void,
+            &self.geometry,
+            data,
+            authorized,
+        )?;
         if outcome.used_empty_fallback {
             log::debug!("[midi] empty take kept alive with the all-notes-off fallback");
         }
@@ -1492,7 +1495,9 @@ impl HostClipTarget {
 /// `HostClipTarget` 单测 —— 假宿主无论如何都测不到"宿主拒绝缩短"这种行为，
 /// 只有判据本身可以被证明。
 fn item_length_for_content(current_sec: f64, content_sec: f64, rate: f64) -> Option<f64> {
-    if !(rate > 1e-9) {
+    // 速率未知（NaN）或接近 0 时**不写**：除以它会把长度放大成无穷，
+    // 而"读不到速率"不等于"速率是 1"。
+    if rate.is_nan() || rate <= 1e-9 {
         return None;
     }
     let current = if current_sec.is_finite() {

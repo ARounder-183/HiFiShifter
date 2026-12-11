@@ -60,7 +60,6 @@ impl MidiEvent {
             _ => 3,
         }
     }
-
 }
 
 /// 一张宿主 MIDI 事件表。
@@ -334,7 +333,11 @@ pub fn expression_message(kind: &MidiExpressionKind) -> Option<Vec<u8>> {
             channel,
             controller,
             value,
-        } => Some(vec![0xB0 | channel.min(&15), *controller & 0x7F, *value & 0x7F]),
+        } => Some(vec![
+            0xB0 | channel.min(&15),
+            *controller & 0x7F,
+            *value & 0x7F,
+        ]),
         MidiExpressionKind::PitchBend { channel, value } => {
             let raw = (*value as i32 + 8192).clamp(0, 16383) as u16;
             Some(vec![

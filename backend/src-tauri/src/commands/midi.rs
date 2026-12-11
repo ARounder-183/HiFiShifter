@@ -35,7 +35,9 @@ fn midi_log(message: impl AsRef<str>) {
 ///
 /// 【为什么默认是 Notes】不带 `step` 的调用方只有两类：老前端，以及内核自己的
 /// 测试。它们改的都是音符，因此默认值就是最准确的那个。
-fn history_op_for(step: Option<hifishifter_kernel::midi_edit::MidiEditStep>) -> crate::state::HistoryOp {
+fn history_op_for(
+    step: Option<hifishifter_kernel::midi_edit::MidiEditStep>,
+) -> crate::state::HistoryOp {
     use hifishifter_kernel::midi_edit::MidiEditStep;
     match step {
         Some(MidiEditStep::Velocity) => crate::state::HistoryOp::EditMidiVelocity,
@@ -1035,7 +1037,7 @@ pub(super) fn edit_midi_take(
      * 那一条，其余片段由前端按 id 合并保持引用（见 `helpersTimeline` 的
      * `scope_clip_ids` 分支）。
      */
-    let mut payload = state.timeline_payload_scoped(&tl, &[clip_id.clone()]);
+    let mut payload = state.timeline_payload_scoped(&tl, std::slice::from_ref(&clip_id));
     payload.project = Some(state.project_meta_payload());
     drop(tl);
     serde_json::json!({
@@ -1078,17 +1080,11 @@ pub(super) fn create_midi_clip(
         .then(crate::midi_take::PitchSourceOptions::default);
     let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
     state.checkpoint_timeline(&tl, crate::state::HistoryOp::AddClip);
-    let clip_id = match tl.create_midi_clip(
-        track_id,
-        start_sec,
-        length_sec,
-        name,
-        pitch_source,
-        init,
-    ) {
-        Ok(clip_id) => clip_id,
-        Err(error) => return serde_json::json!({"ok": false, "error": error}),
-    };
+    let clip_id =
+        match tl.create_midi_clip(track_id, start_sec, length_sec, name, pitch_source, init) {
+            Ok(clip_id) => clip_id,
+            Err(error) => return serde_json::json!({"ok": false, "error": error}),
+        };
     tl.sync_clip_takes_from_flat();
     state.audio_engine.update_timeline(tl.clone());
     /*
@@ -1101,7 +1097,7 @@ pub(super) fn create_midi_clip(
         Err(error) => return serde_json::json!({"ok": false, "error": error}),
     };
     let take_id = snapshot.take_id.clone();
-    let mut payload = state.timeline_payload_scoped(&tl, &[clip_id.clone()]);
+    let mut payload = state.timeline_payload_scoped(&tl, std::slice::from_ref(&clip_id));
     payload.created_clip_ids = Some(vec![clip_id.clone()]);
     payload.project = Some(state.project_meta_payload());
     drop(tl);

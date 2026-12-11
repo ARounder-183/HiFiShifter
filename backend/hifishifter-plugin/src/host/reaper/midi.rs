@@ -235,7 +235,9 @@ fn apply_event_table(
     }
     checked(authorized, || unsafe { sort(take) })?;
     if checked(authorized, || unsafe { (api.take_is_midi)(take) }).unwrap_or(false) {
-        return Ok(MidiWriteOutcome { used_empty_fallback });
+        return Ok(MidiWriteOutcome {
+            used_empty_fallback,
+        });
     }
     if events.is_empty() && !used_empty_fallback {
         let fallback = all_notes_off_table();
@@ -614,9 +616,7 @@ fn midi_take_data(
         length_sec: geometry
             .source_length_sec
             .filter(|length| length.is_finite() && *length > 0.0)
-            .unwrap_or_else(|| {
-                geometry.duration_sec * geometry.play_rate_signed.abs().max(1e-6)
-            })
+            .unwrap_or_else(|| geometry.duration_sec * geometry.play_rate_signed.abs().max(1e-6))
             .max(0.0),
         source_bpm: 0.0,
         ticks_per_beat: 0,
@@ -742,7 +742,10 @@ mod snapshot_tests {
                 data: vec![0x7e, 0x7f],
             },
         });
-        assert_eq!(expression_round_trip(&with_sysex), ExpressionRoundTrip::Full);
+        assert_eq!(
+            expression_round_trip(&with_sysex),
+            ExpressionRoundTrip::Full
+        );
 
         let mut with_meta = MidiTakeData::new_midi_take(Vec::new(), 4.0, "x".into());
         with_meta.expression.push(MidiExpressionEvent {
@@ -756,43 +759,43 @@ mod snapshot_tests {
     }
 }
 
-    /// 宿主追加的 all-notes-off 不是用户内容。
-    ///
-    /// 【回归】REAPER 对每条 MIDI source 都在末尾补一条 `B0 7B 00`。旧读路径把它
-    /// 投影成 `ControlChange { controller: 123 }`，于是“清空全部音符”之后画布上
-    /// 永远留着一个没人画过的控制器点，空 take 也不再是空。
-    #[test]
-    fn the_hosts_trailing_all_notes_off_is_not_user_content() {
-        let mut table = MidiEventTable::new(vec![
-            MidiEvent::new(0, 0, vec![0x90, 60, 100]),
-            MidiEvent::new(960, 0, vec![0x80, 60, 0]),
-            MidiEvent::new(960, 0, vec![0xB0, 123, 0]),
-        ]);
-        strip_host_all_notes_off(&mut table);
-        assert_eq!(table.events.len(), 2);
-        assert!(table
-            .expression(|tick| Some(tick as f64 / 960.0))
-            .is_empty());
-    }
+/// 宿主追加的 all-notes-off 不是用户内容。
+///
+/// 【回归】REAPER 对每条 MIDI source 都在末尾补一条 `B0 7B 00`。旧读路径把它
+/// 投影成 `ControlChange { controller: 123 }`，于是“清空全部音符”之后画布上
+/// 永远留着一个没人画过的控制器点，空 take 也不再是空。
+#[test]
+fn the_hosts_trailing_all_notes_off_is_not_user_content() {
+    let mut table = MidiEventTable::new(vec![
+        MidiEvent::new(0, 0, vec![0x90, 60, 100]),
+        MidiEvent::new(960, 0, vec![0x80, 60, 0]),
+        MidiEvent::new(960, 0, vec![0xB0, 123, 0]),
+    ]);
+    strip_host_all_notes_off(&mut table);
+    assert_eq!(table.events.len(), 2);
+    assert!(table
+        .expression(|tick| Some(tick as f64 / 960.0))
+        .is_empty());
+}
 
-    /// 用户自己写在**中间**的 CC123 必须保留（只有末尾那一条是宿主标记）。
-    #[test]
-    fn a_user_cc123_in_the_middle_survives() {
-        let mut table = MidiEventTable::new(vec![
-            MidiEvent::new(100, 0, vec![0xB0, 123, 0]),
-            MidiEvent::new(960, 0, vec![0x80, 60, 0]),
-        ]);
-        strip_host_all_notes_off(&mut table);
-        assert_eq!(table.events.len(), 2);
-    }
+/// 用户自己写在**中间**的 CC123 必须保留（只有末尾那一条是宿主标记）。
+#[test]
+fn a_user_cc123_in_the_middle_survives() {
+    let mut table = MidiEventTable::new(vec![
+        MidiEvent::new(100, 0, vec![0xB0, 123, 0]),
+        MidiEvent::new(960, 0, vec![0x80, 60, 0]),
+    ]);
+    strip_host_all_notes_off(&mut table);
+    assert_eq!(table.events.len(), 2);
+}
 
-    /// 空表仍然是空表（没有标记可丢）。
-    #[test]
-    fn stripping_an_empty_table_is_a_no_op() {
-        let mut table = MidiEventTable::new(Vec::new());
-        strip_host_all_notes_off(&mut table);
-        assert!(table.is_empty());
-    }
+/// 空表仍然是空表（没有标记可丢）。
+#[test]
+fn stripping_an_empty_table_is_a_no_op() {
+    let mut table = MidiEventTable::new(Vec::new());
+    strip_host_all_notes_off(&mut table);
+    assert!(table.is_empty());
+}
 
 #[cfg(test)]
 mod encode_tests {

@@ -95,7 +95,11 @@ pub struct MidiEditPatch {
 /// 发生在反序列化阶段、被命令层包装成 `invalid_patch`，看起来像"什么都没发生"。
 /// 这条契约由 `tests/midi_edit_op_json.rs` 逐变体钉住，改字段名必须同时改那个测试。
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum MidiEditOp {
     /// 追加音符（不改变已有音符）。
     InsertNotes { notes: Vec<MidiNoteEvent> },

@@ -154,7 +154,7 @@ REQUIRED = (
         "the waveform reader must be |item × take|",
     ),
     (
-        "frontend/src/components/layout/timeline/takeLanes.ts",
+        "frontend/src/components/layout/timeline/takeLaneProjection.ts",
         r"clipWaveformGain\(clip\)",
         "single-lane waveform must include the item layer",
     ),
@@ -184,7 +184,7 @@ REQUIRED = (
         "the waveform scene segment must expose amplitudeGain",
     ),
     (
-        "frontend/src/components/layout/timeline/takeLanes.ts",
+        "frontend/src/components/layout/timeline/takeLaneProjection.ts",
         r"clipTakeWaveformGain\(clip,\s*take\.gain\)",
         "multi-lane waveform must include item × its own take",
     ),
@@ -263,7 +263,7 @@ FORBIDDEN = (
         "the parameter-editor waveform must not read the take projection",
     ),
     (
-        "frontend/src/components/layout/timeline/takeLanes.ts",
+        "frontend/src/components/layout/timeline/takeLaneProjection.ts",
         r"gain:\s*take\.gain",
         "take lanes must include the item layer, not take alone",
     ),

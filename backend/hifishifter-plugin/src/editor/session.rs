@@ -835,6 +835,14 @@ pub struct EditorSession {
     /// 不是"不取任何锁"，而是**不等待长临界区**。写方只在发布时构造一次索引，读方
     /// 只克隆一个 `Arc` —— 两个方向的持有时间都是纳秒级，且**永不跨** `post_message`。
     ui_index: Mutex<Arc<UiIndex>>,
+    /// 宿主清单里**已发布**的轨道快照（键 = 宿主轨道 id）。
+    ///
+    /// 【为什么不是直接读 `document.ui_tracks`】那把锁在**整轮**清单投影期间被持有
+    /// （见 `present_host_inventory`）。宿主 UI 线程上的命令（新建 / 烘焙 / 拆分 MIDI
+    /// item）恰恰要问"这条轨的写目标是谁"：在宿主线程上等那把锁，等于等 actor 把投影
+    /// 做完，而 actor 的回执又要宿主泵消息 —— 这正是现场那条 ABBA 挂死。这里发布的是
+    /// 同一份表的克隆，读方只克隆一个 `Arc`，与 `ui_index` 同一纪律。
+    host_tracks: Mutex<Arc<std::collections::BTreeMap<String, crate::host::UiTrack>>>,
     /// 已经**放弃等待**原线分析的根轨道（见 [`RetryState::classify`] 的上限分支）。
     ///
     /// 【为什么需要这份状态】等待本身是对的（原线是渲染的输入之一），但等待必须**有界**：
