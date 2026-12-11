@@ -37,8 +37,15 @@ import { ChevronDownIcon, InputIcon, LockClosedIcon } from "@radix-ui/react-icon
 import { AppAnchoredMenu, AppButton, AppIconButton, type AppMenuItemSpec } from "../../../ui";
 import { useAppSelector } from "../../../app/hooks";
 import { useI18n } from "../../../i18n/I18nProvider";
+import { canReadHostMidi, isPluginMode } from "../../../services/hostCapabilities";
 import { listMidiTakes } from "../../../utils/takeContentKind";
 import { buildMidiSourceEntries, NONE_VALUE } from "./midiSourceEntries";
+import {
+    isInternalMidiName,
+    midiClipDisplayName,
+    midiTakeDisplayName,
+    midiTrackDisplayName,
+} from "./midiDisplayName";
 import type { MidiRunCommand } from "./midiCommandSpecs";
 
 /** 面包屑的两种形态（由让位档位决定，见模块头）。 */
@@ -69,13 +76,6 @@ export function MidiTargetButton({
     const take = takes.find((entry) => entry.id === takeId) ?? null;
     const track = clip ? tracks.find((entry) => entry.id === clip.trackId) : undefined;
 
-    /** 轨道名下的一段路径（走模板键，不拼字符串）。 */
-    const clipLabel = React.useCallback(
-        (name: string, trackName: string) =>
-            trackName ? tVars("midi_source_track_clip", { track: trackName, clip: name }) : name,
-        [tVars],
-    );
-
     /*
      * 【为什么"活动 Take"要在这里出现】宿主（REAPER / ARA）只允许写**活动 take**：
      * 切到非活动 take 时整个编辑器变成只读，而把某条 take 变成活动的入口在这里 ——
@@ -84,8 +84,8 @@ export function MidiTargetButton({
      */
     const isActiveTake = clip == null || takeId == null || takeId === clip.activeTakeId;
     const entries = React.useMemo(
-        () => buildMidiSourceEntries({ clips, tracks, t, clipLabel }),
-        [clipLabel, clips, t, tracks],
+        () => buildMidiSourceEntries({ clips, tracks, t, tVars }),
+        [clips, t, tVars, tracks],
     );
 
     const currentValue =
@@ -101,26 +101,43 @@ export function MidiTargetButton({
     const midiTakes = React.useMemo(() => listMidiTakes(clip), [clip]);
     const takeEntries = React.useMemo(
         () =>
-            midiTakes.map((entry) => ({
+            midiTakes.map((entry, index) => ({
                 value: entry.id,
-                label: entry.name || entry.id,
+                label: midiTakeDisplayName(entry, index, tVars),
             })),
-        [midiTakes],
+        [midiTakes, tVars],
     );
 
     /** 面包屑上的一整行：轨道 › 片段 › Take（含"没有目标"的空态）。 */
     const breadcrumb = React.useMemo(() => {
-        if (!clip) return t("midi_editor_source_empty");
-        const trackName = track?.name ?? "";
-        if (take && take.name && take.name !== clip.name) {
+        if (!clip) {
+            /*
+             * 【插件里"没有目标"分两种】宿主根本没有 MIDI 接口时，说"没有可编辑的
+             * MIDI 片段"会把用户引向"去建一个片段"——而他建不出来。非 ARA 形态
+             * 因此必须说清"这个宿主没有可用的 MIDI 目标"。
+             */
+            return isPluginMode() && !canReadHostMidi()
+                ? t("midi_host_midi_unavailable")
+                : t("midi_editor_source_empty");
+        }
+        const trackIndex = tracks.findIndex((entry) => entry.id === clip.trackId);
+        const clipIndex = clips.findIndex((entry) => entry.id === clip.id);
+        const trackLabel = midiTrackDisplayName(track, trackIndex < 0 ? null : trackIndex, tVars);
+        const clipLabel = midiClipDisplayName(clip, clipIndex < 0 ? null : clipIndex, tVars);
+        /*
+         * 【第三段只在"确实有第二个名字"时出现】单 Take 的片段不需要把 Take 名
+         * 再念一遍；无名 Take 也不该编一个序号来冒充身份。用户要选 Take 时，
+         * 菜单里仍然有完整清单。
+         */
+        if (take && !isInternalMidiName(take.name) && take.name.trim() !== clip.name.trim()) {
             return tVars("midi_target_breadcrumb", {
-                track: trackName,
-                clip: clip.name,
-                take: take.name,
+                track: trackLabel,
+                clip: clipLabel,
+                take: midiTakeDisplayName(take, midiTakes.indexOf(take), tVars),
             });
         }
-        return tVars("midi_target_breadcrumb_no_take", { track: trackName, clip: clip.name });
-    }, [clip, t, tVars, take, track?.name]);
+        return tVars("midi_target_breadcrumb_no_take", { track: trackLabel, clip: clipLabel });
+    }, [clip, clips, midiTakes, t, tVars, take, track, tracks]);
 
     /* 菜单：片段清单（单选）+ Take 子菜单 + 设为活动 + 跟随选择。 */
     const menuItems: AppMenuItemSpec[] = React.useMemo(() => {

@@ -72,7 +72,6 @@ export type MidiDialog =
      * 绕过了唯一挂载点 —— Esc 关不掉它、却会清空选区。
      */
     | { readonly kind: "resetSettings" }
-    | { readonly kind: "pitchSource" }
     | {
           readonly kind: "quantize";
           /** 量化到什么：`grid` 改位置，`scale` 改音高。 */
@@ -188,8 +187,6 @@ export function defaultMidiDialog(kind: MidiDialogKind): MidiDialog {
             return { kind: "newClip" };
         case "settings":
             return { kind: "settings" };
-        case "pitchSource":
-            return { kind: "pitchSource" };
         case "pitchSourceBake":
             return { kind: "pitchSourceBake" };
     }

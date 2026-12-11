@@ -34,7 +34,7 @@ import {
     type MidiLaneSpec,
 } from "../../../features/midiEditor/lanes";
 import { buildMidiLaneStackMenu } from "./midiLaneMenu";
-import type { MidiLanesModel } from "./midiModelFacades";
+import type { MidiLanesModel } from "./midiModelTypes";
 import { MIDI_LANE_GRIP_PX } from "./midiLaneChrome";
 import { DockGutter } from "../../dock/DockGutter";
 

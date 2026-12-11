@@ -421,8 +421,10 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
      * 琴键命令一条都不读 `sec`（它们只读 `pointerPitch` 与载荷）。
      */
     const midiKeysMenu = React.useCallback(
-        (pitch: number, close: () => void): AppMenuItemSpec[] =>
-            buildMidiMenu({
+        (pitch: number, close: () => void): AppMenuItemSpec[] => {
+            // 琴键命令读 `menuPointerRef`：它必须与菜单同一刻指向被右键的那根键。
+            menuPointerRef.current = { sec: 0, pitch };
+            return buildMidiMenu({
                 ...menuInput,
                 surface: "keys",
                 pointer: { sec: 0, pitch },
@@ -431,8 +433,9 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
                     runCommand(command, payload);
                     close();
                 },
-            }),
-        [menuInput, runCommand],
+            });
+        },
+        [menuInput, menuPointerRef, runCommand],
     );
 
     return {

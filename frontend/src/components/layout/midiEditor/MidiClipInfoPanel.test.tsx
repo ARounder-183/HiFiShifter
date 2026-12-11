@@ -98,19 +98,14 @@ describe("MidiClipInfoPanel", () => {
         expect(document.querySelector('[role="dialog"]')).toBeNull();
     });
 
-    it("内容长度作为一行**事实**出现，且与片段长度并排", async () => {
+    it("只读事实表不重复内容长度（它只有检查器里的一个可写字段）", async () => {
         await mount();
         const labels = Array.from(document.querySelectorAll("span")).map(
             (node) => node.textContent ?? "",
         );
-        const clipAt = labels.indexOf(enUS.midi_info_length);
-        const contentAt = labels.indexOf(enUS.midi_info_content_length);
-        expect(clipAt, "找不到片段长度行").toBeGreaterThanOrEqual(0);
-        expect(contentAt, "找不到内容长度行").toBeGreaterThanOrEqual(0);
-        // 两行紧挨着：差值一眼可见（I14 的两个数）。
-        expect(contentAt).toBe(clipAt + 2);
-        // 值走同一个时长格式化器（4 秒 → "4.000"）。
-        expect(labels[contentAt + 1]).toContain("4");
+        expect(labels.indexOf(enUS.midi_info_length), "找不到片段长度行").toBeGreaterThanOrEqual(0);
+        // 内容长度是「片段」页唯一可写字段；只读事实表里不许再出现第二份。
+        expect(labels.indexOf(enUS.midi_take_length)).toBe(-1);
     });
 });
 

@@ -289,6 +289,9 @@ function pointKey(event: MidiExpressionEvent, unique: number): string {
             return time + "|sysex|" + unique;
         case "meta":
             return time + "|meta|" + kind.kind + "|" + unique;
+        // 【未知 message 同 sysex / meta】去重就是丢事件；序号让它们永远唯一。
+        case "raw":
+            return time + "|raw|" + unique;
     }
 }
 

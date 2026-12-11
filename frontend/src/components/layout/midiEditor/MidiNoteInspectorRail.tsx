@@ -49,7 +49,7 @@
  */
 import React from "react";
 
-import { AppButton, AppIconButton } from "../../../ui";
+import { AppIconButton } from "../../../ui";
 import { AppField, AppForm, AppSwitchRow } from "../../../ui/Field";
 import { AppNumberField, AppSegmentedControl, AppSelect } from "../../../ui";
 import { Cross2Icon } from "@radix-ui/react-icons";
@@ -72,10 +72,9 @@ import {
 } from "./midiInspector";
 import { MidiClipInfoPanel } from "./MidiClipInfoPanel";
 import { MidiEventListPanel } from "./MidiEventListPanel";
-import { MidiPitchSourceForm } from "./MidiPitchSourceForm";
+import { MidiPitchSourcePanel } from "./MidiPitchSourcePanel";
 import { MidiTakeLengthField } from "./MidiTakeLengthField";
-import { normalizePitchSourceState } from "../../../features/midiEditor/pitchSource";
-import type { MidiRollModel, MidiToolbarModel } from "./midiModelFacades";
+import type { MidiRollModel, MidiToolbarModel } from "./midiModelTypes";
 
 interface Draft {
     note: number;
@@ -129,12 +128,6 @@ export function MidiNoteInspectorRail({
     const selected = roll.selectedNotes;
     const note = selected[0] ?? null;
     const [draft, setDraft] = React.useState<Draft | null>(null);
-    /** 当前来源规则；`null` = 这条 take 还不是音高来源。 */
-    const sourceOptions = React.useMemo(() => {
-        const state = roll.snapshot?.pitchSource;
-        return state == null ? null : normalizePitchSourceState(state).options;
-    }, [roll.snapshot?.pitchSource]);
-
     React.useEffect(() => {
         if (!open) return;
         setDraft(note ? toDraft(note) : null);
@@ -393,28 +386,7 @@ export function MidiNoteInspectorRail({
                  * 落盘，因为它是"进来一次性改三条规则"。
                  */
                 <div className="hs-scroll-gutter-flush min-h-0 flex-1 overflow-y-auto px-3 py-2">
-                    {sourceOptions ? (
-                        <MidiPitchSourceForm
-                            options={sourceOptions}
-                            derivedNotes={roll.pitchSourceNotes.length}
-                            theme={roll.isDark ? "dark" : "light"}
-                            onChange={(next) => roll.setPitchSourceOptions(next)}
-                            t={t}
-                            tVars={roll.tVars}
-                        />
-                    ) : (
-                        <div className="hs-type-caption" data-hs-midi-inspector-source-off>
-                            {t("midi_pitch_source_off_hint")}
-                        </div>
-                    )}
-                    <div className="mt-2">
-                        <AppButton
-                            size="sm"
-                            onClick={() => roll.runMenuCommand("pitchSourceSettings")}
-                        >
-                            {t("midi_pitch_source_settings")}
-                        </AppButton>
-                    </div>
+                    <MidiPitchSourcePanel roll={roll} />
                 </div>
             ) : (
                 /*

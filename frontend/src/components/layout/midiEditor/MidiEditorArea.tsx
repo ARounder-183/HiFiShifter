@@ -25,6 +25,7 @@
 
 import React from "react";
 import { Flex, Box } from "@radix-ui/themes";
+import { InfoCircledIcon } from "@radix-ui/react-icons";
 
 import { BackgroundGrid, TimeRuler } from "../timeline";
 import { timeRulerHeightPx } from "../timeline/rulerHeight";
@@ -32,6 +33,7 @@ import { AXIS_W, PARAM_EDITOR_BOTTOM_BAR_PX } from "../pianoRoll/constants";
 import { useNonPassiveWheel } from "../../../utils/useNonPassiveWheel";
 import { useAppSelector } from "../../../app/hooks";
 import { useI18n } from "../../../i18n/I18nProvider";
+import { AppIconButton } from "../../../ui";
 import { MidiEditorKeys } from "./MidiEditorKeys";
 import { MidiEditorNotesCanvas } from "./MidiEditorNotesCanvas";
 import { useMidiNotesCanvasData } from "./useMidiNotesCanvasData";
@@ -46,7 +48,7 @@ import { MidiTakeLengthHandle } from "./MidiTakeLengthHandle";
 import { MidiPlayWindowBand } from "./MidiPlayWindowBand";
 import { MidiPlayheadDriver } from "./MidiPlayheadDriver";
 import { MIDI_INSPECTOR_WIDTH_CSS } from "./midiInspector";
-import type { MidiLanesModel, MidiRollModel, MidiToolbarModel } from "./midiModelFacades";
+import type { MidiLanesModel, MidiRollModel, MidiToolbarModel } from "./midiModelTypes";
 
 export function MidiEditorArea({
     roll,
@@ -401,6 +403,11 @@ export function MidiEditorArea({
                         <div
                             ref={setScroller}
                             /*
+                             * 检查器打开时画布**让位**而不是被盖住：右缘留出与右轨等宽的
+                             * 空白，用户仍然能看见并操作整段内容（H5 / I627）。
+                             */
+                            style={{ marginRight: "var(--midi-inspector-w, 0px)" }}
+                            /*
                              * `no-scroll-anchor`：**必须**。卷帘的所有绘制都在 sticky 层里按
                              * 视口坐标完成，DOM 内容只有"提供滚动范围"的 spacer。面板改高时
                              * 内容盒总高会短暂变化，Chromium 为"保持锚点元素视觉稳定"会自行
@@ -522,6 +529,20 @@ export function MidiEditorArea({
                                 /* spacer 是唯一参与布局的内容盒 —— 它才是锚定的默认候选。 */
                                 style={{ pointerEvents: "none", overflowAnchor: "none" }}
                                 aria-hidden
+                            />
+                        </div>
+
+                        {/* 检查器开关：面板级控件，不占工具条 10 个槽位。 */}
+                        <div
+                            className="absolute right-1 top-1 z-40"
+                            style={{ right: "calc(var(--midi-inspector-w, 0px) + 4px)" }}
+                        >
+                            <AppIconButton
+                                icon={<InfoCircledIcon />}
+                                tooltip={t("midi_inspector_toggle")}
+                                aria-label={t("midi_inspector_toggle")}
+                                data-hs-midi-inspector-toggle
+                                onClick={() => roll.setInspectorOpen(!roll.inspectorOpen)}
                             />
                         </div>
 

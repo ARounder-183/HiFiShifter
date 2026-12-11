@@ -21,7 +21,7 @@ import { enUS } from "../../../i18n/en-US";
 import { I18nProvider } from "../../../i18n/I18nProvider";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
 import { MidiEditorToolbar } from "./MidiEditorToolbar";
-import type { MidiShellModel, MidiToolbarModel } from "./midiModelFacades";
+import type { MidiShellModel, MidiToolbarModel } from "./midiModelTypes";
 import { DEFAULT_MIDI_LANES } from "../../../features/midiEditor/lanes";
 
 /** 工具条读到的两个窗口（外壳状态片 + 控件）。 */
@@ -39,7 +39,7 @@ class ResizeObserverStub {
 function makeModel(overrides: Partial<Record<string, unknown>> = {}) {
     /*
      * `openDialog` 与 `dialogs.open` 是**同一个函数**：模型里前者就是后者的
-     * 稳定别名（见 `midiModelFacades`）。测试断言其一即可，两者必须一致 ——
+     * 稳定别名（见 `midiModelTypes`）。测试断言其一即可，两者必须一致 ——
      * 否则"右键开了设置"这条断言会在换了入口之后静默失效。
      */
     const openDialog = vi.fn();

@@ -22,7 +22,7 @@ import { Flex } from "@radix-ui/themes";
 
 import { AppNumberField } from "../../../ui";
 import { MIDI_TAKE_LENGTH } from "../../../features/midiEditor/takeLength";
-import type { MidiToolbarModel } from "./midiModelFacades";
+import type { MidiToolbarModel } from "./midiModelTypes";
 
 export function MidiTakeLengthField({
     toolbar,

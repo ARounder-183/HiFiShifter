@@ -3,7 +3,7 @@
  *
  * # 为什么它单独成文件
  *
- * 这一份是**契约**，不是逻辑：门面（`midiModelFacades`）从它 `Pick` 出六个窗口，
+ * 这一份是**契约**，不是逻辑：门面（`midiModelTypes`）从它 `Pick` 出六个窗口，
  * 视图只从窗口读。它有一百多个字段、每一个都带"为什么在这里"的说明，因此它
  * 自己就占两百多行 —— 留在装配文件里会把"谁依赖谁"的阅读顺序淹掉。
  *
@@ -459,7 +459,7 @@ function useMidiEditorFlatFields(parts: MidiEditorFlatParts) {
         takeLengthDisplayRef,
         // 对话框：一个联合（同一时刻至多一个）
         dialogs,
-        /** 打开某一种对话框（= `dialogs.open` 的稳定别名，见 `midiModelFacades`）。 */
+        /** 打开某一种对话框（= `dialogs.open` 的稳定别名，见 `midiModelTypes`）。 */
         openDialog,
         /** 音符检查器右轨（不是对话框，见 `inspectorOpen` 的说明）。 */
         inspectorOpen,

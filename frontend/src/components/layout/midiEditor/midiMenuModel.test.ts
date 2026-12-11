@@ -507,8 +507,8 @@ describe("琴键菜单是注册表的表面", () => {
         expect(nodes).toHaveLength(3);
         for (const node of nodes) expect(node.kind).toBe("command");
         expect(nodes.map((node) => (node.kind === "command" ? node.command : null))).toEqual([
-            "zoomPitchToPointer",
-            "centerPitchOnPointer",
+            "zoomPitch",
+            "zoomPitch",
             "resetPitchView",
         ]);
     });

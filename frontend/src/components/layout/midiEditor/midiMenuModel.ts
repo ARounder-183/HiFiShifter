@@ -46,6 +46,7 @@ import {
     MIDI_EDIT_COMMANDS,
     midiCommandLabelKey,
     midiCommandSpec,
+    type MidiCommandSpec,
     type MidiCommandState,
     type MidiCommandSurface,
     type MidiEditCommand,
@@ -147,7 +148,14 @@ const SURFACE_ID: Readonly<Record<MidiMenuTreeSurface, MidiCommandSurface>> = {
 
 /** 树节点（渲染层只读它）。 */
 export type MidiMenuNode = (
-    | { readonly kind: "command"; readonly command: MidiEditCommand }
+    | {
+          readonly kind: "command";
+          readonly command: MidiEditCommand;
+          /** 同一条命令的菜单变体（见 `MidiCommandVariant`）；普通命令没有。 */
+          readonly variantId?: string;
+          readonly labelKey?: MessageKey;
+          readonly payload?: string | number;
+      }
     | {
           readonly kind: "values";
           readonly command: MidiEditCommand;
@@ -224,6 +232,35 @@ function pitchSourceHeading(state: MidiCommandState, text: MidiText): MidiMenuNo
     };
 }
 
+/**
+ * 一条命令在当前状态下的菜单节点。
+ *
+ * 普通命令是一个节点；带 `variants` 的命令按变体展开（琴键菜单的两项就是同一个
+ * `zoomPitch` 的两种落点）。顶层与盒子内部共用这一份展开，避免"顶层只出一个、
+ * 盒子里出两个"的两套行为。
+ */
+function commandNodes(
+    command: MidiEditCommand,
+    spec: MidiCommandSpec,
+    state: MidiCommandState,
+    separatorBefore: boolean | undefined,
+): MidiMenuNode[] {
+    if (!spec.variants) return [{ kind: "command", command, separatorBefore }];
+    const out: MidiMenuNode[] = [];
+    for (const variant of spec.variants) {
+        if (variant.visible && !variant.visible(state)) continue;
+        out.push({
+            kind: "command",
+            command,
+            variantId: variant.id,
+            labelKey: variant.labelKey,
+            payload: variant.payload,
+            separatorBefore: variant.separatorBefore ?? separatorBefore,
+        });
+    }
+    return out;
+}
+
 /** 一个容器在当前状态下的成员（已按注册表声明顺序排列）。 */
 function membersOf(
     kind: MidiSubmenuKind,
@@ -262,7 +299,7 @@ function membersOf(
         if (!commandVisible(command, surface, state)) continue;
         // 盒子内部的分段来自注册表（`separatorBefore`），不是排版表 ——
         // "这一条换了主语"是命令自身的语义，不该随表面变化（§6.7）。
-        out.push({ kind: "command", command, separatorBefore: spec.separatorBefore });
+        out.push(...commandNodes(command, spec, state, spec.separatorBefore));
     }
     if (kind === "pitchSource" && out.length > 0) {
         const heading = pitchSourceHeading(state, text);
@@ -347,11 +384,14 @@ export function midiMenuTree(
                 if (spec.group !== slot.group) continue;
                 if (spec.submenu != null && laidOut.has(spec.submenu)) continue;
                 if (!commandVisible(command, surfaceId, state)) continue;
-                out.push({
-                    kind: "command",
-                    command,
-                    separatorBefore: first ? slot.separatorBefore : spec.separatorBefore,
-                });
+                out.push(
+                    ...commandNodes(
+                        command,
+                        spec,
+                        state,
+                        first ? slot.separatorBefore : spec.separatorBefore,
+                    ),
+                );
                 first = false;
             }
             continue;
@@ -450,24 +490,42 @@ function toSpecs(
         }
         if (node.kind === "command") {
             const spec = midiCommandSpec(node.command);
+            const variant =
+                node.variantId != null
+                    ? spec.variants?.find((entry) => entry.id === node.variantId)
+                    : undefined;
             out.push({
-                key: node.command,
-                label: input.t(midiCommandLabelKey(node.command, surface)),
+                key: node.variantId != null ? node.command + ":" + node.variantId : node.command,
+                label: input.t(node.labelKey ?? midiCommandLabelKey(node.command, surface)),
                 shortcut:
-                    spec.shortcutSurfaces && !spec.shortcutSurfaces.includes(surface)
+                    variant != null
                         ? undefined
-                        : input.shortcuts[node.command],
+                        : spec.shortcutSurfaces && !spec.shortcutSurfaces.includes(surface)
+                          ? undefined
+                          : input.shortcuts[node.command],
                 danger: spec.danger,
-                disabled: spec.disabled ? spec.disabled(input, surface) : false,
+                disabled: variant
+                    ? variant.disabled
+                        ? variant.disabled(input, surface)
+                        : false
+                    : spec.disabled
+                      ? spec.disabled(input, surface)
+                      : false,
                 /*
                  * 【必须是 `undefined` 而不是 `false`】共享菜单原语按
                  * `item.checked !== undefined` 判角色：写了 `false` 的普通命令会被
                  * 判成 `menuitemcheckbox`，读屏于是对"剪切 / 粘贴 / 量化"逐条播报
                  * "未选中复选框"。只有真的带勾选态的命令才写这个字段。
                  */
-                checked: spec.checked ? spec.checked(input) : undefined,
+                checked: variant
+                    ? variant.checked
+                        ? variant.checked(input)
+                        : undefined
+                    : spec.checked
+                      ? spec.checked(input)
+                      : undefined,
                 separatorBefore: node.separatorBefore,
-                onSelect: () => input.onCommand(node.command),
+                onSelect: () => input.onCommand(node.command, node.payload),
             });
             continue;
         }

@@ -13,7 +13,7 @@ import { midiChannelPaint } from "../../../features/midiEditor/channelIdentity";
 import { noteColorFor, noteLengthLabel } from "../../../features/midiEditor/noteColor";
 import type { MidiEditorColors } from "./midiEditorColors";
 import type { MidiNotesCanvasData } from "./MidiEditorNotesCanvas";
-import type { MidiRollModel } from "./midiModelFacades";
+import type { MidiRollModel } from "./midiModelTypes";
 import {
     noteLabelsShowsChannel,
     noteLabelsShowsLength,

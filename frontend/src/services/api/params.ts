@@ -404,7 +404,7 @@ export const paramsApi = {
         closeLeadingGap?: boolean,
         midiPitchSource?: boolean,
     ) =>
-        invoke<TimelineResult & { ok: boolean; error?: string }>(
+        invoke<TimelineResult & { ok: boolean; error?: string; imported_clip_id?: string }>(
             "import_midi_as_host_take",
             midiPath,
             trackIndices,
@@ -501,12 +501,9 @@ export const paramsApi = {
             "set_midi_pitch_source",
             clipId,
             takeId,
-            {
-                enabled: update.enabled,
-                options: update.options,
-                keepIndices,
-                expectedContentHash,
-            },
+            update,
+            keepIndices,
+            expectedContentHash,
         ),
 
     setMidiPreview: (

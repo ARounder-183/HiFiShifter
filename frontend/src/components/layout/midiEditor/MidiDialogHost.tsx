@@ -17,14 +17,12 @@ import {
     type MidiEditorSettings,
 } from "../../../features/midiEditor/settings";
 import type { MidiPreviewSettings } from "../../../features/midiEditor/types";
-import type { MidiPitchSourceOptions } from "../../../features/midiEditor/pitchSource";
 import type { MidiChannelTheme } from "../../../features/midiEditor/channelIdentity";
 import { MidiPitchSourceBakeDialog } from "./MidiPitchSourceBakeDialog";
 import type {
     MidiBakeContext,
     MidiBakeRequestPayload,
 } from "../../../features/midiEditor/pitchSourceBake";
-import { MidiPitchSourceDialog } from "./MidiPitchSourceDialog";
 import { MidiResetSettingsDialog } from "./MidiResetSettingsDialog";
 import { MidiSettingsDialog } from "./MidiSettingsDialog";
 import { MidiCommandPalette } from "./MidiCommandPalette";
@@ -63,12 +61,9 @@ export interface MidiDialogHostProps extends MidiText {
     readonly preview: MidiPreviewSettings | null;
     readonly isDark: boolean;
     readonly applyPreview: (draft: MidiPreviewSettings) => void;
-    readonly pitchSource: unknown;
     /** 派生行里有几枚音符（快照给出；设置对话框的摘要读它）。 */
-    readonly derivedNoteCount: number;
     /** 通道矩阵的配色主题（与卷帘同一套身份色）。 */
     readonly channelTheme: MidiChannelTheme;
-    readonly setPitchSourceOptions: (options: MidiPitchSourceOptions) => void;
 
     /** 快捷键参考的绑定表（`command → "Ctrl+Q"`，来自键位表）。 */
     readonly shortcutLabels: MidiMenuShortcuts;
@@ -185,18 +180,6 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
                 />
             );
         }
-        case "pitchSource":
-            return (
-                <MidiPitchSourceDialog
-                    pitchSource={props.pitchSource}
-                    derivedNotes={props.derivedNoteCount}
-                    theme={props.channelTheme}
-                    setOptions={props.setPitchSourceOptions}
-                    onClose={close}
-                    t={t}
-                    tVars={tVars}
-                />
-            );
         case "chord":
             return (
                 <MidiChordDialog

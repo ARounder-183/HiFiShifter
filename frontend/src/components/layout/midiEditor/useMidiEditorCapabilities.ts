@@ -35,6 +35,7 @@ import type { ClipInfo } from "../../../features/session/sessionTypes";
 import { isModifierActive, selectKeybinding } from "../../../features/keybindings/keybindingsSlice";
 import { clipHasMidiTake } from "../../../utils/takeContentKind";
 import {
+    canBakeHostMidi,
     canReadHostMidi,
     canWriteHostMidi,
     isPluginMode,
@@ -469,10 +470,17 @@ function useMidiEditorCaps(args: MidiEditorCapsArgs) {
              * `hifishifter-plugin` 的 `keep_indices: None`）。I8：能力不可用 ⇒ 整项消失，
              * 而不是点下去只写半套。
              */
-            canMuteOthers: isItem && canWrite && !isPluginMode(),
+            // keepIndices 现在写的是宿主 mute flags（GUI client 的 set_midi_pitch_source），
+            // 不再是“只有独立 App 能做”的半套操作。
+            canMuteOthers: isItem && canWrite,
             canShowInfo: isItem,
-            // 烘焙要建新片段：草稿态无处可建，且派生行里至少要有一枚音符。
-            canBakePitchSource: isItem && canWrite && (snapshot?.pitchSourceNotes.length ?? 0) > 0,
+            // 烘焙要建新片段：草稿态无处可建，且派生行里至少要有一枚音符；
+            // 后端没有 midiBake 时整项消失。
+            canBakePitchSource:
+                isItem &&
+                canWrite &&
+                (isPluginMode() ? canBakeHostMidi() : true) &&
+                (snapshot?.pitchSourceNotes.length ?? 0) > 0,
         };
     }, [canWrite, itemTarget.kind, snapshot]);
 

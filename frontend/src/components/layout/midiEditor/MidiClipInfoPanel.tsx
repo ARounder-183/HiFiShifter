@@ -25,7 +25,6 @@ import {
     type TimeFormatContext,
     type TimeUnit,
 } from "../timeline/timeFormat";
-import { pitchSourceMaskLabel } from "../../../features/midiEditor/pitchSource";
 import type { ClipConsumption } from "../../../features/timeline/clipConsumption";
 import type { MidiTakeSnapshot } from "../../../features/midiEditor/types";
 import type { MidiText } from "./midiTransformScope";
@@ -82,21 +81,6 @@ export function MidiClipInfoPanel({
                   }),
         ],
         /*
-         * 内容长度：**只读**，紧挨着片段长度。
-         *
-         * 【为什么这里不能再改】写入口只有两个（工具条字段、标尺手柄），第三个入口
-         * 意味着"同一个数有三个归属地"。
-         *
-         * 【为什么两行必须并排】它们是**两个数**（I14）：片段长度是时间轴上的矩形
-         * 宽度，内容长度是内容自己的总长 / 循环周期。并排放，差值一眼可见。
-         */
-        [
-            t("midi_info_content_length"),
-            tVars("midi_info_duration", {
-                value: formatDurationUnit(primaryTimeUnit, data.lengthSec, timeContext),
-            }),
-        ],
-        /*
          * 播放事实五行（I303）：范围 / 圈数 / 速率 / 倒放 / Loop。
          *
          * 【为什么在"长度"之后、"BPM"之前】它们解释的是上两行：片段长度与内容长度
@@ -139,32 +123,6 @@ export function MidiClipInfoPanel({
                 : "—",
         ],
         [t("midi_info_expression"), String(data.expression.length)],
-        /*
-         * 音高参考的三行只在角色是 pitch_reference 时出现：普通 MIDI Take 上显示
-         * "最高音"只会让用户以为自己已经转了。
-         */
-        ...(data.pitchSource?.enabled === true
-            ? ([
-                  [
-                      t("midi_pitch_source_flatten"),
-                      t(
-                          data.pitchSource.options.flatten === "lowest"
-                              ? "midi_pitch_source_lowest"
-                              : "midi_pitch_source_highest",
-                      ),
-                  ],
-                  [
-                      t("midi_pitch_source_channels"),
-                      pitchSourceMaskLabel(data.pitchSource.options, { t, tVars }),
-                  ],
-                  [
-                      t("midi_pitch_source_fill_gaps"),
-                      data.pitchSource.options.fillGaps
-                          ? t("midi_pitch_source_on")
-                          : t("midi_pitch_source_off"),
-                  ],
-              ] as Array<[string, string]>)
-            : []),
     ];
 
     return (

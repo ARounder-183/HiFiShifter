@@ -25,7 +25,7 @@ import React from "react";
 import { AXIS_W } from "../pianoRoll/constants";
 import { fitMidiLaneHeights } from "../../../features/midiEditor/lanes";
 import { useNonPassiveWheel } from "../../../utils/useNonPassiveWheel";
-import type { MidiLanesModel } from "./midiModelFacades";
+import type { MidiLanesModel } from "./midiModelTypes";
 import { MidiLaneRow } from "./MidiLaneRow";
 
 export function MidiLaneStack({

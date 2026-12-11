@@ -80,7 +80,7 @@ import {
     MIDI_TOOLBAR_MAX_TIER,
     MIDI_TOOLBAR_TIERS,
 } from "./midiToolbarSlots";
-import type { MidiShellModel, MidiToolbarModel } from "./midiModelFacades";
+import type { MidiShellModel, MidiToolbarModel } from "./midiModelTypes";
 
 export function MidiEditorToolbar({
     toolbar,

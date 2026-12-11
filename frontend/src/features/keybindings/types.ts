@@ -134,7 +134,6 @@ export type ActionId =
     | "midiEditor.seekByGridRight" // 播放头按网格右移（导航，不吸附）
     | "midiEditor.commandPalette" // 命令带（可搜索、可执行的命令索引）
     | "midiEditor.noteProperties" // 音符属性（打开检查器的「音符」页）
-    | "midiEditor.duplicateSpan" // 按选区跨度重复（默认那条按网格）
     // 选择
     | "selection.cycleMarqueeMode" // 框选：普通 / 水平 / 竖直循环
     // 模式切换

@@ -185,7 +185,11 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
     "midiEditor.copy": [{ key: "c", ctrl: true }],
     "midiEditor.cut": [{ key: "x", ctrl: true }],
     "midiEditor.paste": [{ key: "v", ctrl: true }],
-    "midiEditor.duplicate": [{ key: "d", ctrl: true }],
+    "midiEditor.duplicate": [
+        { key: "d", ctrl: true },
+        // Shift = 按选区跨度重复（同一个动作，载荷不同，见 App 的分发）。
+        { key: "d", ctrl: true, shift: true },
+    ],
     "midiEditor.delete": [{ key: "delete" }, { key: "backspace" }],
     "midiEditor.selectAll": [{ key: "a", ctrl: true }],
     "midiEditor.deselect": [{ key: "escape" }],
@@ -236,7 +240,6 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
      * 建出一串等距的音符，而"等距"应当是**网格**而不是"我第一次选多宽"。
      * 按跨度那一条仍然保留 —— 复刻一段节奏型时它才是对的那个。
      */
-    "midiEditor.duplicateSpan": [{ key: "d", ctrl: true, shift: true }],
     "midiEditor.velocityUp": [{ key: "arrowup", alt: true }],
     "midiEditor.velocityDown": [{ key: "arrowdown", alt: true }],
     "midiEditor.zoomIn": [{ key: "=" }],
@@ -820,11 +823,6 @@ export const ACTION_META: Record<ActionId, ActionMeta> = {
     },
     "midiEditor.noteProperties": {
         labelKey: "kb_midi_editor_note_properties",
-        group: "midiEditor",
-        scopedContext: "midiEditorSelect",
-    },
-    "midiEditor.duplicateSpan": {
-        labelKey: "kb_midi_editor_duplicate_span",
         group: "midiEditor",
         scopedContext: "midiEditorSelect",
     },

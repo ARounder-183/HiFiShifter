@@ -27,7 +27,7 @@
 import React from "react";
 
 import { AppAnchoredMenu } from "../../../ui/Menu";
-import type { MidiToolbarModel } from "./midiModelFacades";
+import type { MidiToolbarModel } from "./midiModelTypes";
 import { buildMidiSettingsMenu } from "./midiSettingsMenuModel";
 
 export function MidiSettingsMenu({

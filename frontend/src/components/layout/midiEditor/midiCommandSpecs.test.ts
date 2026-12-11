@@ -342,15 +342,14 @@ describe("门禁 9：F2 与两条重复键位", () => {
         expect(DEFAULT_KEYBINDINGS["midiEditor.noteProperties"]).toEqual([{ key: "f2" }]);
     });
 
-    it("重复有两条键位：默认按网格，Ctrl+Shift+D 按选区跨度", () => {
+    it("重复有两条键位：默认按网格，Shift 按选区跨度（同一个动作）", () => {
         expect(midiCommandSpec("duplicate").actionId).toBe("midiEditor.duplicate");
-        expect(DEFAULT_KEYBINDINGS["midiEditor.duplicate"]).toEqual([{ key: "d", ctrl: true }]);
-        expect(midiCommandSpec("duplicateSpan").actionId).toBe("midiEditor.duplicateSpan");
-        expect(DEFAULT_KEYBINDINGS["midiEditor.duplicateSpan"]).toEqual([
+        expect(DEFAULT_KEYBINDINGS["midiEditor.duplicate"]).toEqual([
+            { key: "d", ctrl: true },
             { key: "d", ctrl: true, shift: true },
         ]);
-        // 按跨度那条**只有键位**：菜单里不许出现两条「重复」。
-        expect(midiCommandSpec("duplicateSpan").surfaces).toEqual([]);
+        // 菜单里只有一条「重复」；跨度是键位载荷，不是第二条命令。
+        expect(midiCommandSpec("duplicate").surfaces).toEqual(["noteMenu"]);
     });
 });
 

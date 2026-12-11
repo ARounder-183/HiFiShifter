@@ -228,7 +228,7 @@ describe("G-INSPECTOR-TABS", () => {
 
 describe("G-NO-STALE-MIDI-MODEL", () => {
     it("门面不再引用已删除的组件", () => {
-        const text = midiSource("midiModelFacades.ts");
+        const text = midiSource("midiModelTypes.ts");
         expect(text).not.toContain("MidiSelectionReadout");
         expect(text).not.toContain("MidiEditorLane");
     });

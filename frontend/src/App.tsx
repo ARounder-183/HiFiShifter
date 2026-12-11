@@ -2118,8 +2118,16 @@ function AppInner() {
             if (actionId.startsWith("midiEditor.")) {
                 const command = actionId.slice("midiEditor.".length);
                 if (isMidiEditCommand(command)) {
+                    /*
+                     * 【Shift 是"重复"的第二个落点】键位表里 `Ctrl+D` 与
+                     * `Ctrl+Shift+D` 映射到同一个动作；把修饰键翻译成载荷之后，
+                     * 命令层仍然只有一条"重复"。
+                     */
+                    const payload = command === "duplicate" && stroke.shift ? "span" : undefined;
                     window.dispatchEvent(
-                        new CustomEvent("hifi:midiEditOp", { detail: { op: command } }),
+                        new CustomEvent("hifi:midiEditOp", {
+                            detail: payload == null ? { op: command } : { op: command, payload },
+                        }),
                     );
                 }
                 return;

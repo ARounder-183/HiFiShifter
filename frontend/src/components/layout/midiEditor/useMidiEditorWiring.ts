@@ -36,7 +36,7 @@ import { isEditableTarget } from "../../../features/keybindings";
 import { isActiveMidiEditorRoot } from "./midiEditorActiveRoot";
 import { indicesOfHandles } from "./midiNoteIdentity";
 import { isMidiEditCommand, type MidiEditCommand, type MidiMenuCaps } from "./midiMenuModel";
-import type { MidiInspectorTab } from "./midiInspector";
+import { MIDI_INSPECTOR_AUTO_OPEN_PX, type MidiInspectorTab } from "./midiInspector";
 import type { MidiLaneSpec } from "../../../features/midiEditor/lanes";
 import { useMidiCommands } from "./useMidiCommands";
 import { handleMidiEscape } from "./midiEscape";
@@ -190,7 +190,7 @@ function useMidiEditorWiring(args: MidiEditorWiringArgs) {
      * 草稿按 kind 记忆；不再是 11 个布尔 + 14 个 useState。
      */
     const dialogs = useMidiDialogs(bindingKey);
-    /** 稳定的「打开某一种对话框」句柄（见 `midiModelFacades` 的 toolbar 门面）。 */
+    /** 稳定的「打开某一种对话框」句柄（见 `midiModelTypes` 的 toolbar 门面）。 */
     const openDialog = dialogs.open;
     /**
      * 双击力度柱要用的"带着**这一次**的值打开"（D-15）。
@@ -208,7 +208,35 @@ function useMidiEditorWiring(args: MidiEditorWiringArgs) {
      * 音符检查器是**卷帘内的右轨**，不是对话框 —— 它必须与卷帘同时可见、同时可操作，
      * 因此不参与"一次只开一个"的联合。
      */
-    const [inspectorOpen, setInspectorOpen] = React.useState(false);
+    const [inspectorOpen, setInspectorOpenState] = React.useState(true);
+    /**
+     * 用户是否亲手开/关过检查器。
+     *
+     * 【为什么需要】默认可见性由**面板宽度**决定；但用户一旦关掉，窗口再变宽
+     * 也不该把它抢回来。自动判据只写"没被用户碰过"的那一次。
+     */
+    const inspectorTouchedRef = React.useRef(false);
+    const setInspectorOpen = React.useCallback((open: boolean) => {
+        inspectorTouchedRef.current = true;
+        setInspectorOpenState(open);
+    }, []);
+    React.useEffect(() => {
+        const root = rootRef.current;
+        if (!root) return;
+        const apply = (width: number) => {
+            if (inspectorTouchedRef.current) return;
+            setInspectorOpenState(width >= MIDI_INSPECTOR_AUTO_OPEN_PX);
+        };
+        apply(root.getBoundingClientRect().width);
+        // jsdom 没有 ResizeObserver：测试里按首次测量值决定，不引入假实现。
+        if (typeof ResizeObserver === "undefined") return;
+        const observer = new ResizeObserver((entries) => {
+            const width = entries[0]?.contentRect.width;
+            if (width != null) apply(width);
+        });
+        observer.observe(root);
+        return () => observer.disconnect();
+    }, [rootRef]);
     /*
      * 右轨的**页签**：音符（可编辑）/ 片段（只读事实 + 事件列表）。
      *
@@ -485,11 +513,13 @@ function useMidiEditorWiring(args: MidiEditorWiringArgs) {
     // ── 快捷键通道 ──────────────────────────────────────────────────
     React.useEffect(() => {
         const onMidiEditOp = (event: Event) => {
-            const op = (event as CustomEvent<{ op?: string }>).detail?.op;
+            const detail = (event as CustomEvent<{ op?: string; payload?: string | number }>)
+                .detail;
+            const op = detail?.op;
             if (typeof op !== "string") return;
             if (!isMidiEditCommand(op)) return;
             if (!isActiveMidiEditorRoot(rootRef.current)) return;
-            runCommand(op);
+            runCommand(op, detail?.payload);
         };
         window.addEventListener("hifi:midiEditOp", onMidiEditOp);
         return () => window.removeEventListener("hifi:midiEditOp", onMidiEditOp);

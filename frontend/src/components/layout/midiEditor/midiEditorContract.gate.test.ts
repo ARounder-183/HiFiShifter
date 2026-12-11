@@ -559,7 +559,9 @@ function treeCommands(surface: MidiMenuTreeSurface): string[] {
     const known = new Set<string>(MIDI_EDIT_COMMANDS as readonly string[]);
     const walk = (list: typeof items): void => {
         for (const item of list) {
-            if (known.has(item.key)) out.push(item.key);
+            // 变体的渲染 key 是 `command:variant`；命令身份仍取冒号前那一段。
+            const key = item.key.split(":")[0]!;
+            if (known.has(key)) out.push(key);
             if (item.items) walk(item.items);
         }
     };
@@ -741,13 +743,13 @@ describe("门禁：琴键菜单是注册表表面", () => {
         // 菜单项由外部（`useMidiEditorMenu` 的 `midiKeysMenu`）给。
         expect(code).toContain("keysMenu");
         expect(midiCode("useMidiEditorMenu.ts")).toContain('surface: "keys"');
-        // 注册表里必须真的有三条琴键命令（扫描下界）。
+        // 注册表里是两条琴键命令；`zoomPitch` 用变体摆出两个落点，因此树里仍是三项。
         const declared = MIDI_EDIT_COMMANDS.filter((command) =>
             midiCommandSpec(command).surfaces.includes("keysMenu"),
         );
-        expect(declared.length).toBe(3);
-        // 三条都必须能在树里出现。
+        expect(declared.length).toBe(2);
         for (const command of declared) expect(treeCommands("keys")).toContain(command);
+        expect(treeCommands("keys")).toHaveLength(3);
     });
 });
 

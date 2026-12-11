@@ -17,7 +17,16 @@ export type MidiExpressionKind =
     | { type: "channel_aftertouch"; channel: number; value: number }
     | { type: "poly_aftertouch"; channel: number; key: number; value: number }
     | { type: "sys_ex"; data: number[] }
-    | { type: "meta"; kind: number; data: number[] };
+    | { type: "meta"; kind: number; data: number[] }
+    /**
+     * 宿主事件表里无法语义化、但必须**逐字节原样写回**的 message。
+     *
+     * 【为什么前端也要有这一支】后端从这一轮起把"读不懂的 message"保存成
+     * `Raw { data }`，而不是丢掉（见 `midi_event_table.rs`）。前端若不认识
+     * `"raw"`，它在写回前的去重/排序里就会落进"没有键"的分支 —— 同一时刻的
+     * 两条未知消息会被合并成一条，用户看到的是"宿主里的一段私有状态自己没了"。
+     */
+    | { type: "raw"; data: number[] };
 export interface MidiExpressionEvent {
     timeSec: number;
     kind: MidiExpressionKind;

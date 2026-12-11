@@ -45,7 +45,7 @@ import { MidiContextMenu } from "./MidiContextMenu";
 import { buildTakeLengthMenu } from "./takeLengthMenu";
 import { registerDragAbort } from "../../../utils/gestureFocusGuard";
 import { secToX, xToSec } from "./midiViewport";
-import type { MidiRollModel } from "./midiModelFacades";
+import type { MidiRollModel } from "./midiModelTypes";
 
 /** 手柄命中带宽度（CSS px）。比线宽得多：1px 的线在 4K 上几乎点不到。 */
 const GRIP_WIDTH_PX = 9;

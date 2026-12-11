@@ -300,6 +300,9 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
                 step: options?.step,
             };
             setPendingEdit(edit);
+            // 【顺序承重】pending 已经写进 ref 并同步重绘；调用方现在才可以清
+            // draft。旧实现先清 draft 再 repaint，第一帧画的是 confirmed 旧位置。
+            options?.onStaged?.();
             setBusy(true);
             showError("");
             return { snapshot: current, edit, writeSeq: writeSeqRef.current.begin() };
@@ -636,6 +639,8 @@ export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
              * 那条 CC 必须还在屏幕上。没有这一行，CC 点会先消失几百毫秒。
              */
             setHoldExpression(options?.afterExpression ?? readDisplayExpression());
+            // 两层都立好之后才允许清 draft（见 MidiCommitOptions.onStaged）。
+            options?.onStaged?.();
             const next = draftChainRef.current.then(() =>
                 draftWrite(ops, keepKeys, after, options),
             );

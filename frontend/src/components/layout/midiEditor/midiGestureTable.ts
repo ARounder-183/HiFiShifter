@@ -27,7 +27,7 @@ import { firstBinding, isModifierActive } from "../../../features/keybindings/ke
 import type { Keybinding } from "../../../features/keybindings/types";
 import type { MidiEditorViewportApi } from "./useMidiViewportState";
 import type { MidiReadoutApi } from "./useMidiReadout";
-import type { MidiCommitToken } from "./useMidiTakeSession";
+import type { MidiCommitOptions, MidiCommitToken } from "./useMidiTakeSession";
 import { type MidiSelectionAnchor } from "./midiSelection";
 import type { MidiCursor } from "./midiCursor";
 import { liveEndLatch, type MidiSnapGuide, type MidiSnapLatch } from "./midiSnapLatch";
@@ -124,6 +124,7 @@ export interface MidiGestureContext {
     readonly commitOps: (
         ops: MidiEditOp[],
         keepKeys?: ReadonlySet<MidiNoteHandle> | null,
+        options?: MidiCommitOptions,
     ) => Promise<boolean>;
     readonly flushCommit: (token: MidiCommitToken, attempt?: number) => Promise<boolean>;
     readonly insertNotesAt: (notes: readonly MidiNote[]) => Promise<unknown>;

@@ -12,7 +12,6 @@ import { NO_DIALOG, defaultMidiDialog, type MidiDialog, type MidiDialogKind } fr
 const KINDS: readonly MidiDialogKind[] = [
     "newClip",
     "settings",
-    "pitchSource",
     "quantize",
     "transpose",
     "legato",

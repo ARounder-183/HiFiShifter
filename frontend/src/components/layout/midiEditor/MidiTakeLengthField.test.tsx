@@ -17,7 +17,7 @@ import keybindingsReducer from "../../../features/keybindings/keybindingsSlice";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
 import { MidiTakeLengthField } from "./MidiTakeLengthField";
 import { MIDI_TAKE_LENGTH } from "../../../features/midiEditor/takeLength";
-import type { MidiToolbarModel } from "./midiModelFacades";
+import type { MidiToolbarModel } from "./midiModelTypes";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

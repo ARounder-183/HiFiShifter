@@ -14,6 +14,7 @@ import {
     canEditHostClips,
     canEditFadeShape,
     canImportMidiAsClip,
+    canSplitHostMidiTracks,
     canEditHostTakes,
     canGlueClips,
     canDetectSilence,
@@ -460,6 +461,7 @@ export const ClipContextMenu: React.FC<{
                 canBridgeHostTakePitch() &&
                 (onImportHostPitch != null || onExportHostPitch != null),
             midiAsClip: canImportMidiAsClip(),
+            midiSplitTracks: canSplitHostMidiTracks(),
             midiWrite: canWriteHostMidi(),
             fadeShape: canEditFadeShape(),
         },

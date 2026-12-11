@@ -119,20 +119,6 @@ export const pitchSourceCommands = {
             void togglePitchSourceFillGaps(ctx);
         },
     },
-    pitchSourceSettings: {
-        group: "pitchSource",
-        labelKey: "midi_pitch_source_settings",
-        surfaces: ["emptyMenu", "toolbarOverflow"],
-        submenu: "pitchSource",
-        separatorBefore: true,
-        visible: (state) => state.caps.canChangePitchSource,
-        /*
-         * 规则只在"是来源"时有意义；不是来源时灰着，但**不隐藏** ——
-         * 用户需要知道"打开来源之后就能设"。
-         */
-        disabled: (state) => !state.pitchSource,
-        run: (ctx) => ctx.dialogs.open("pitchSource"),
-    },
     bakePitchSource: {
         group: "pitchSource",
         labelKey: "midi_pitch_source_bake",

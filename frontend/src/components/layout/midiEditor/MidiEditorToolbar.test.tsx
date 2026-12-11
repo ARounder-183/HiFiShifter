@@ -15,7 +15,7 @@ import { I18nProvider } from "../../../i18n/I18nProvider";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
 import { MidiEditorToolbar } from "./MidiEditorToolbar";
 import { MIDI_TOOLBAR_TIERS } from "./midiToolbarSlots";
-import type { MidiShellModel, MidiToolbarModel } from "./midiModelFacades";
+import type { MidiShellModel, MidiToolbarModel } from "./midiModelTypes";
 import { DEFAULT_MIDI_LANES } from "../../../features/midiEditor/lanes";
 import { resolveClipConsumption } from "../../../features/timeline/clipConsumption";
 

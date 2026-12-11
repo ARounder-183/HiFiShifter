@@ -124,6 +124,8 @@ export interface ClipMenuCaps {
     pitchBridge: boolean;
     /** 能把 MIDI 建成片段（决定「替换 MIDI」是否出现）。 */
     midiAsClip: boolean;
+    /** 能按源文件把 MIDI 拆成多条宿主 item（midiCreate && source_path）。 */
+    midiSplitTracks?: boolean;
     midiWrite?: boolean;
     /** 淡变形状轴可写。 */
     fadeShape: boolean;
@@ -471,7 +473,7 @@ export function buildClipMenuModel(input: ClipMenuInput): ClipMenuEntry[] {
              * 之后才决定。它要建新片段，因此与"替换 MIDI"共用 `caps.midiAsClip`
              * —— 插件里片段归宿主，拆不出来（该能力位在插件里恒为 false）。
              */
-            if (anyMidiContent && available.splitMidi && caps.midiAsClip) {
+            if (anyMidiContent && available.splitMidi && caps.midiSplitTracks === true) {
                 takeChildren.push(item("split-midi-tracks", t("ctx_split_midi_tracks")));
             }
         }

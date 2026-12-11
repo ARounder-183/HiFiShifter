@@ -76,6 +76,15 @@ const RULES: ReadonlyArray<{
         needles: ["midi_take_lost_after_empty_write"],
         messageKey: "midi_fail_empty_write",
     },
+    /*
+     * 事件表读不出来与"这条 take 不是 MIDI"不同：前者是宿主接口失败，后者是
+     * 内容种类。混成一句"不是 MIDI"会让用户去换 take，而真正该做的是重开工程。
+     */
+    {
+        code: "host_events",
+        needles: ["host midi event table", "host midi events unavailable"],
+        messageKey: "midi_fail_host_events",
+    },
 ];
 
 /** 把任意失败值拍成一段可搜索的文本（不抛）。 */

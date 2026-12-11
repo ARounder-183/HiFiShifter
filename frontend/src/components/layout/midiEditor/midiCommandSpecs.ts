@@ -238,6 +238,25 @@ export type MidiRunCommand = (command: MidiEditCommand, payload?: string | numbe
  */
 export type MidiCommandLabelKey = MessageKey;
 
+/**
+ * 同一条命令在菜单里的**多个形态**。
+ *
+ * 【为什么需要】琴键菜单的两项（缩放到音高 / 居中到音高）是同一个动作的两种
+ * 落点，差别只在载荷。做成两条命令会让联合、键位表、命令带各多一条只差一个
+ * 参数的记录；做成一条命令又只能摆一个标签。变体把"一个动作、多个菜单项"
+ * 写进注册表，渲染端仍然只认命令名。
+ */
+export interface MidiCommandVariant {
+    /** 稳定后缀（渲染 key 与测试定位用），不是命令名。 */
+    readonly id: string;
+    readonly labelKey: MidiCommandLabelKey;
+    readonly payload?: string | number;
+    readonly visible?: (state: MidiCommandState) => boolean;
+    readonly disabled?: (state: MidiCommandState, surface: MidiCommandSurface) => boolean;
+    readonly checked?: (state: MidiCommandState) => boolean;
+    readonly separatorBefore?: boolean;
+}
+
 /** 一条命令的全部声明。 */
 export interface MidiCommandSpec {
     readonly group: MidiCommandGroup;
@@ -281,6 +300,8 @@ export interface MidiCommandSpec {
      * 值是一句给读源码的人看的理由（与 `excludedReason` 同一体裁），不进 UI。
      */
     readonly payloadOnly?: string;
+    /** 菜单里的多个形态；有它时 labelKey 只作为命令带 / 无障碍的兜底。 */
+    readonly variants?: readonly MidiCommandVariant[];
     readonly run: (ctx: MidiCommandContext, payload?: string | number) => void;
 }
 
@@ -289,7 +310,6 @@ export type MidiEditCommand =
     | "copy"
     | "paste"
     | "duplicate"
-    | "duplicateSpan"
     | "delete"
     | "newNoteHere"
     | "split"
@@ -331,8 +351,7 @@ export type MidiEditCommand =
     | "zoomToSelection"
     | "zoomToFit"
     | "fitPitchRange"
-    | "zoomPitchToPointer"
-    | "centerPitchOnPointer"
+    | "zoomPitch"
     | "resetPitchView"
     | "takeLengthToContent"
     | "takeLengthFromSelection"
@@ -349,7 +368,6 @@ export type MidiEditCommand =
     | "pitchSourceFromChannels"
     | "pitchSourceAllChannels"
     | "pitchSourceFillGaps"
-    | "pitchSourceSettings"
     | "bakePitchSource"
     | "exportMidi"
     | "openHostEditor"

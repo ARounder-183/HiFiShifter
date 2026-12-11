@@ -239,7 +239,7 @@ async function reloadMidiEditor(page, clipId) {
  */
 async function ensureContentPreview(page, clipId) {
     await page.evaluate(async (id) => {
-        await window.pywebview.api.set_midi_pitch_source(id, null, { pitchSource: null });
+        await window.pywebview.api.set_midi_pitch_source(id, null, { enabled: false });
     }, clipId);
     await applyMockTimeline(page);
     await settle(page, 400);
@@ -845,6 +845,22 @@ try {
     });
     page.on("pageerror", (error) => consoleErrors.push("pageerror: " + error.message));
 
+    /*
+     * 【为什么在导航前就注入隐藏样式】右下角那块 `PERF (dev)` 面板是 fixed、
+     * z-index 9999 的浮层，会盖住面板右下角约 130×225px。它**在首屏之后才挂载**，
+     * 而 Vite 的 HMR 客户端还可能整页替换一次文档 —— 那两种情况下 `addStyleTag`
+     * 注入的样式都会失效，于是后续点击被它吃掉，Playwright 报的是"点不到"，
+     * 看起来像产品不响应。initScript 跟着每一次文档加载跑，位置无关。
+     */
+    await page.addInitScript(() => {
+        const apply = () => {
+            const style = document.createElement("style");
+            style.textContent = "[data-hs-perf-panel]{display:none !important}";
+            document.head.appendChild(style);
+        };
+        if (document.head) apply();
+        else document.addEventListener("DOMContentLoaded", apply, { once: true });
+    });
     await page.goto(BASE + "/?mock=1", { waitUntil: "load", timeout: 60_000 });
     await hideDevChrome(page);
     await page.waitForFunction(() => Boolean(window.__hfsStore), null, { timeout: 30_000 });
@@ -1964,27 +1980,40 @@ try {
     /*
      * 掩码 = 通道 3（0 基的通道 2）：派生行只剩那一路的 60。
      */
-    await clickPitchSourceItem("音高来源设置");
+    /*
+     * 来源规则只有检查器一个编辑表面（I629）：打开「来源」页，直接在矩阵里改。
+     * 这里不再有"来源设置"对话框，也没有"确定"——每次点击立即生效、一个撤销步。
+     */
+    const inspectorWasOpen = await page.evaluate(() =>
+        Boolean(document.querySelector("[data-hs-midi-inspector]")),
+    );
+    if (!inspectorWasOpen) {
+        await page.evaluate(() => {
+            const toggle = document.querySelector("[data-hs-midi-inspector-toggle]");
+            if (!toggle) throw new Error("inspector toggle missing");
+            toggle.click();
+        });
+        await settle(page, 300);
+    }
+    await page.evaluate(() => {
+        const sourceTab = document.querySelector(
+            '[data-hs-midi-inspector] [data-hs-midi-inspector-tab="source"]',
+        );
+        if (!sourceTab) throw new Error("source tab missing");
+        sourceTab.click();
+    });
+    await settle(page, 300);
     /*
      * 矩阵是 4×4 的**开关**（不是"点一下选中它"）：默认全开，所以"只留通道 3"
      * 要把其余 15 个关掉。`onPatch` 是函数式更新，15 次同步点击会依次叠加。
      */
-    await page.evaluate(() => {
-        for (let channel = 0; channel < 16; channel += 1) {
-            if (channel === 2) continue;
-            const button = document.querySelector(`[data-hs-midi-channel-button="${channel}"]`);
-            if (!button) throw new Error("channel button missing: " + channel);
-            button.click();
-        }
-    });
-    await settle(page, 200);
-    await page.evaluate(() => {
-        const button = Array.from(document.querySelectorAll("button")).find(
-            (candidate) => candidate.textContent?.trim() === "确定",
-        );
-        if (!button) throw new Error("confirm missing");
-        button.click();
-    });
+    for (let channel = 0; channel < 16; channel += 1) {
+        if (channel === 2) continue;
+        // 每次重新定位：矩阵在每次点击后重渲染，缓存的 DOM 节点会失效。
+        await page
+            .locator(`[data-hs-midi-inspector] [data-hs-midi-channel-button="${channel}"]`)
+            .click();
+    }
     await settle(page, 1400);
     await applyMockTimeline(page);
     const maskedDerived = await derivedNotes();
@@ -2634,20 +2663,36 @@ try {
      */
     const emphasisProbe = await page.evaluate(() => {
         const rows = [];
-        for (const host of document.querySelectorAll("[data-toolbar-control]")) {
-            const button = host.tagName === "BUTTON" ? host : host.querySelector("button");
-            if (button === null) continue;
+        for (const host of document.querySelectorAll(
+            "[data-hs-midi-toolbar-controls] [data-toolbar-control]",
+        )) {
+            /*
+             * 【只量"按钮"本身】`data-toolbar-control` 也挂在两类**组合控件**上：
+             * 目标面包屑（DIV 里包一个按钮）与网格 / 音符长度（带名词标签的
+             * `<select>`）。它们不是"这一排按钮"：下拉的文字色是表单控件的令牌
+             * （实测 `rgb(33,31,38)`），面包屑是导航控件 —— 拿它们跟图标按钮比色，
+             * 量到的是"另一类控件存在"，而不是"这一排里有人掉了队"。
+             */
+            if (host.tagName !== "BUTTON") continue;
+            const rect = host.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) continue;
             rows.push({
                 control: host.getAttribute("data-toolbar-control"),
-                color: getComputedStyle(button).color,
-                pressed: button.getAttribute("aria-pressed"),
-                emphasis: button.getAttribute("data-emphasis"),
+                color: getComputedStyle(host).color,
+                pressed: host.getAttribute("aria-pressed"),
+                disabled: host.disabled === true,
+                emphasis: host.getAttribute("data-emphasis"),
             });
         }
         return rows;
     });
     const unpressedColors = new Set(
-        emphasisProbe.filter((row) => row.pressed !== "true").map((row) => row.color),
+        emphasisProbe
+            // 空态的「新建 MIDI 片段」是 CTA（accent），不属于"这一排常驻控件"；
+            // 禁用态是另一个维度（不可用），不与可用态比颜色。
+            .filter((row) => row.control !== "midiNewClip" && !row.disabled)
+            .filter((row) => row.pressed !== "true")
+            .map((row) => row.color),
     );
     check(
         emphasisProbe.length >= 6,
@@ -2657,7 +2702,11 @@ try {
     check(
         unpressedColors.size === 1,
         "G-TOOLBAR-ONE-EMPHASIS 未按下的控件同色",
-        JSON.stringify([...unpressedColors]),
+        JSON.stringify(
+            emphasisProbe
+                .filter((row) => row.pressed !== "true" && !row.disabled)
+                .map((row) => [row.control, row.color]),
+        ),
     );
     const settingsProbe = emphasisProbe.find((row) => row.control === "midiSettings");
     const snapProbe = emphasisProbe.find((row) => row.control === "midiSnap");
@@ -2666,12 +2715,20 @@ try {
         "G-TOOLBAR-ONE-EMPHASIS 设置按钮声明 accent（与这一排同族）",
         JSON.stringify(settingsProbe),
     );
+    /*
+     * 【为什么拿"这一排的未按下色"比，而不是拿吸附按钮**当前**的色比】吸附是开关：
+     * 开着时它是实心（白字 + 实心底），关着时是强调色文字。拿它当参照，量到的是
+     * "吸附现在开没开"，而这条门禁要钉的是"齿轮没有掉回中性灰"。参照取上面那条
+     * 已经断言过唯一性的集合 —— 齿轮恒不是开关，永远落在"未按下"里。
+     */
     check(
-        settingsProbe !== undefined &&
-            snapProbe !== undefined &&
-            settingsProbe.color === snapProbe.color,
-        "G-TOOLBAR-ONE-EMPHASIS 设置按钮与吸附按钮同色",
-        JSON.stringify([settingsProbe?.color, snapProbe?.color]),
+        settingsProbe !== undefined && unpressedColors.has(settingsProbe.color),
+        "G-TOOLBAR-ONE-EMPHASIS 设置按钮与这一排未按下的按钮同色",
+        JSON.stringify({
+            settings: settingsProbe?.color,
+            row: [...unpressedColors],
+            snap: { color: snapProbe?.color, pressed: snapProbe?.pressed },
+        }),
     );
 
     // ── G-DIALOG-ONE：同一时刻最多一个对话框；Esc 逐层关闭 ──────────────
@@ -3709,8 +3766,8 @@ try {
     }
 
     /*
-     * G-IMPORT-DROP：拖 .mid 到时间轴 —— 无对话框、片段出现、编辑器打开，而**布局
-     * 分毫不动**。
+     * G-IMPORT-DROP：拖 .mid 到时间轴 —— 无对话框、片段出现、编辑器**不**被抢走，
+     * 而**布局分毫不动**。
      *
      * 【为什么这里也要量布局】用户报的那条缺陷就是从这条路径撞上的：「一导入 MIDI
      * 就关掉时间轴、把编辑器放大」。导入是**数据操作**，它没有资格改写工作台。
@@ -3757,10 +3814,14 @@ try {
             JSON.stringify(afterDrop),
         );
         check(afterDrop.dialog === false, "G-IMPORT-DROP 没有弹出对话框");
+        /*
+         * 【反向门禁：导入**不**改写绑定】D3 / R8 / I514：导入是数据操作，它的反馈
+         * 是"片段出现在时间轴上"。自动换源会丢掉用户当前的编辑目标，而他并没有
+         * 要求编辑。这条同时钉住"没有人偷偷调 openMidiEditor"。
+         */
         check(
-            afterDrop.binding?.clipId != null &&
-                afterDrop.binding.clipId !== beforeDrop.binding?.clipId,
-            "G-IMPORT-DROP 自动打开并绑定新的 MIDI 片段",
+            (afterDrop.binding?.clipId ?? null) === (beforeDrop.binding?.clipId ?? null),
+            "G-IMPORT-DROP 导入不改写 MIDI 编辑器的绑定（不自动打开）",
             JSON.stringify({ before: beforeDrop.binding, after: afterDrop.binding }),
         );
         check(
@@ -6119,6 +6180,7 @@ try {
             return {
                 clipIds: state.clips.map((clip) => clip.id),
                 tracks: state.tracks.map((track) => track.id),
+                binding: state.midiEditorBinding?.clipId ?? null,
             };
         });
         const headerPoint = await page.evaluate(() => {
@@ -6233,10 +6295,15 @@ try {
                     "G-DROP-HEADER 起点是播放头",
                     JSON.stringify({ playhead: dropped.playhead, startSec: landed?.startSec }),
                 );
+                // 反向门禁：导入不改写绑定（与 G-IMPORT-DROP 同一条产品决定）。
                 check(
-                    landed !== null && headerAfter.binding === landed.id,
-                    "G-DROP-HEADER 编辑器自动打开并绑定新片段",
-                    JSON.stringify({ binding: headerAfter.binding, landed: landed?.id ?? null }),
+                    landed !== null && headerAfter.binding === headerBefore.binding,
+                    "G-DROP-HEADER 导入不改写 MIDI 编辑器的绑定（不自动打开）",
+                    JSON.stringify({
+                        before: headerBefore.binding,
+                        after: headerAfter.binding,
+                        landed: landed?.id ?? null,
+                    }),
                 );
                 check(headerAfter.dialogs === 0, "G-DROP-HEADER 没有弹出对话框");
             }
@@ -7662,8 +7729,8 @@ try {
                 };
             });
             check(
-                tabs.open && tabs.tabs.length === 2,
-                "G-INSPECTOR-TABS 检查器有两个页签",
+                tabs.open && tabs.tabs.length === 4,
+                "G-INSPECTOR-TABS 检查器有四个页签",
                 JSON.stringify(tabs),
             );
             check(
@@ -7671,8 +7738,19 @@ try {
                 "G-INSPECTOR-TABS info 打开「片段」页",
                 JSON.stringify(tabs.tabs),
             );
-            check(tabs.rows > 0, "G-INSPECTOR-TABS 事件列表有行", JSON.stringify(tabs));
-            if (tabs.rows > 0) {
+            // 事件列表在「列表」页（四页之后它不再和片段事实共用滚动条）。
+            await page.evaluate(() => {
+                const tab = document.querySelector(
+                    '[data-hs-midi-inspector] [data-hs-midi-inspector-tab="list"]',
+                );
+                if (tab) tab.click();
+            });
+            await settle(page, 400);
+            const listRows = await page.evaluate(
+                () => document.querySelectorAll("[data-hs-midi-event-row]").length,
+            );
+            check(listRows > 0, "G-INSPECTOR-TABS 事件列表有行", String(listRows));
+            if (listRows > 0) {
                 await page.evaluate(() => {
                     const row = document.querySelector("[data-hs-midi-event-row]");
                     if (row) row.click();

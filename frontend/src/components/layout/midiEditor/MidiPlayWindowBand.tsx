@@ -28,7 +28,7 @@
 import React from "react";
 
 import { secToX } from "./midiViewport";
-import type { MidiRollModel } from "./midiModelFacades";
+import type { MidiRollModel } from "./midiModelTypes";
 import { planMidiPlayWindow } from "./midiPlayWindow";
 
 /** 范围带的高度（CSS px）：2px 是"一条注记"，再高就会被误读成可拖的手柄。 */

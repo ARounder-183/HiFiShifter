@@ -18,7 +18,7 @@ import { I18nProvider } from "../../../i18n/I18nProvider";
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
 import { resolveMidiEditorColors } from "./midiCanvasStyle";
 import { MidiLaneStack } from "./MidiLaneStack";
-import type { MidiLanesModel } from "./midiModelFacades";
+import type { MidiLanesModel } from "./midiModelTypes";
 import { MIDI_LANE_HEIGHT, type MidiLaneSpec } from "../../../features/midiEditor/lanes";
 import { AXIS_W } from "../pianoRoll/constants";
 import { enUS } from "../../../i18n/en-US";

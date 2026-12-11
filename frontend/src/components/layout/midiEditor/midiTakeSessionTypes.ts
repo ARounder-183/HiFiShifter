@@ -59,6 +59,14 @@ export interface MidiCommitOptions {
     readonly afterExpression?: readonly MidiExpressionEvent[];
     /** 这一步的种类；缺省按 op 形状推导（见 `deriveStep`）。 */
     readonly step?: MidiEditStep;
+    /**
+     * 交接层已经立好（pending / hold 同步可见）时调用一次。
+     *
+     * 【为什么是回调而不是返回值】`beginCommit` 必须在**同一个 tick** 里先写
+     * pending，再允许调用方清 draft。返回值要等函数返回，中间已经隔了一次
+     * 重绘；回调把“staged”变成可观察事件，顺序不再靠注释。
+     */
+    readonly onStaged?: () => void;
 }
 
 /** 一次提交的令牌（序号 + 基准快照 + 这笔编辑）。 */

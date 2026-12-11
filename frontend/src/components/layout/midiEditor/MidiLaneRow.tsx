@@ -39,7 +39,7 @@ import {
     updateMidiLane,
     type MidiLaneSpec,
 } from "../../../features/midiEditor/lanes";
-import type { MidiLanesModel } from "./midiModelFacades";
+import type { MidiLanesModel } from "./midiModelTypes";
 import { MidiLaneAxisCanvas } from "./MidiLaneAxisCanvas";
 import { LaneGrip, MidiLaneHeader } from "./MidiLaneLabel";
 import { MidiVelocityLane } from "./MidiVelocityLane";

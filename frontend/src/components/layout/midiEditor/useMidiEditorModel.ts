@@ -4,7 +4,7 @@
  * # 它现在只做两件事
  *
  * 1. **装配**：按依赖顺序建立各层，并把它们的读写口子接起来；
- * 2. **门面**：把扁平模型收成六个有类型的窗口（见 `midiModelFacades`）。
+ * 2. **门面**：把扁平模型收成六个有类型的窗口（见 `midiModelTypes`）。
  *
  * 字段表本身在 `midiEditorFlatModel`：一百多个字段各带"为什么在这里"的说明，
  * 留在装配文件里会把"谁依赖谁"的阅读顺序淹掉。
@@ -88,7 +88,7 @@ import type {
     MidiRollModel,
     MidiShellModel,
     MidiToolbarModel,
-} from "./midiModelFacades";
+} from "./midiModelTypes";
 import { useMidiEditorFlatFields } from "./midiEditorFlatModel";
 import {
     useMidiEditorCaps,
@@ -625,7 +625,7 @@ export type { MidiEditorModelFlat } from "./midiEditorFlatModel";
 /**
  * 面板模型 = **六个有类型的窗口**，不是一百多个字段的袋子。
  *
- * 见 `midiModelFacades` 头注：门面是同一个活对象的受限视图，不复制字段。
+ * 见 `midiModelTypes` 头注：门面是同一个活对象的受限视图，不复制字段。
  */
 export type MidiEditorModel = MidiEditorFacades;
 

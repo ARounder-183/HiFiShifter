@@ -427,6 +427,16 @@ export function canWriteHostMidi(): boolean {
     return isPluginMode() && caps()?.midiWrite === true;
 }
 
+/** 插件能不能把音高来源烘焙成独立宿主 MIDI item。 */
+export function canBakeHostMidi(): boolean {
+    return isPluginMode() && caps()?.midiBake === true;
+}
+
+/** 插件能不能按源文件轨道拆分宿主 MIDI item。 */
+export function canSplitHostMidiTracks(): boolean {
+    return isPluginMode() && caps()?.midiSplitTracks === true;
+}
+
 /**
  * 宿主接管范围的说明文案（被禁用项的 tooltip、以及"该窗口在插件里不可用"的异常）。
  *

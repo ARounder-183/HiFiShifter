@@ -31,7 +31,7 @@ import type {
     MidiRollModel,
     MidiShellModel,
     MidiToolbarModel,
-} from "./midiModelFacades";
+} from "./midiModelTypes";
 import type { MidiEditorModel } from "./useMidiEditorModel";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -62,7 +62,7 @@ const store = vi.hoisted(() => ({
  *
  * 【为什么先造"扁平"再包一层门面】面板是组合根，它读的字段横跨全部六个窗口；
  * 测试关心的是"面板拿到这些值之后做什么"，不是门面的切分本身 —— 因此同一份假数据
- * 同时充当六个窗口，切分由 `midiModelFacades` 的类型与源码门禁保证。
+ * 同时充当六个窗口，切分由 `midiModelTypes` 的类型与源码门禁保证。
  */
 /** 一份假数据同时充当六个窗口（见上方注释）。 */
 type FacadeHarness = MidiShellModel & MidiToolbarModel & MidiRollModel & MidiLanesModel;

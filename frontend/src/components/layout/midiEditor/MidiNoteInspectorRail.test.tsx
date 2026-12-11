@@ -25,7 +25,7 @@ import { MidiNoteInspectorRail } from "./MidiNoteInspectorRail";
 import { buildOpsForNextNotes } from "./midiEditorState";
 import { handlesOfIndices } from "./midiNoteIdentity";
 import { clearMidiLayers, popTopMidiLayer } from "./midiLayerStack";
-import type { MidiRollModel, MidiToolbarModel } from "./midiModelFacades";
+import type { MidiRollModel, MidiToolbarModel } from "./midiModelTypes";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

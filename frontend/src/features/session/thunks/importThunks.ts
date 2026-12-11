@@ -1535,7 +1535,9 @@ export const importMidiAsClip = createAsyncThunk(
  * 角色是 `midi_take`：**音高参考是一个内容角色，不是导入目标**。想改随时可以在
  * 片段右键菜单里转，不需要在导入前决定。
  *
- * @returns `clipId`（独立 App 新建的那一条）；插件路径返回 null（宿主自己造 item）。
+ * @returns `clipId` —— 这次导入新建的那一条。独立 App 由回包里的 clip 列表算出；
+ * 插件用宿主回执的 `imported_clip_id`（宿主自己造 item，身份只有它知道）。调用方
+ * **不得**拿它去改写 MIDI 编辑器的绑定：导入是数据操作，不是「打开某物」。
  */
 export const importMidiDirectRemote = createAsyncThunk(
     "session/importMidiDirectRemote",
@@ -1558,7 +1560,7 @@ export const importMidiDirectRemote = createAsyncThunk(
         }
 
         if (hostMode() === "plugin") {
-            await webApi.importMidiAsHostTake(
+            const created = await webApi.importMidiAsHostTake(
                 plan.midiPath,
                 plan.trackIndices,
                 plan.trackId ?? undefined,
@@ -1571,9 +1573,16 @@ export const importMidiDirectRemote = createAsyncThunk(
                 MIDI_DIRECT_IMPORT.closeLeadingGap,
                 MIDI_DIRECT_IMPORT.midiPitchSource,
             );
+            /*
+             * 【只带回身份，不碰工作台】宿主已经在自己的工程里造出了 item，并会
+             * 把新清单推给我们（这条命令在宿主侧会追加一次 `get_timeline_state`）。
+             * 这里只把「新建的是哪一条」如实交出去 —— 打开编辑器是用户的动作
+             * （双击片段），不是导入的副作用（产品决定：导入不自动打开编辑器）。
+             */
+            const createdClipId = (created as { imported_clip_id?: string }).imported_clip_id;
             return {
                 ok: true as const,
-                clipId: null,
+                clipId: createdClipId ?? null,
                 trackCount: plan.trackIndices.length,
                 notesCount: plan.notesCount,
             };

@@ -23,7 +23,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../../../i18n/I18nProvider";
 import { enUS } from "../../../i18n/en-US";
 import { MidiTakeLengthHandle } from "./MidiTakeLengthHandle";
-import type { MidiRollModel } from "./midiModelFacades";
+import type { MidiRollModel } from "./midiModelTypes";
 import {
     abandonTakeLengthDisplay,
     beginTakeLengthPending,

@@ -29,6 +29,8 @@ if ((globalThis as { ResizeObserver?: unknown }).ResizeObserver === undefined) {
 }
 
 const t = (key: keyof typeof enUS) => String(enUS[key]);
+const tVars = (key: keyof typeof enUS, vars: Record<string, string | number>) =>
+    String(enUS[key]).replace(/\{(\w+)\}/g, (_, name: string) => String(vars[name] ?? ""));
 
 const MIXED_CLIP = {
     id: "mix",
@@ -101,7 +103,7 @@ describe("MIDI 目标选择器 · 混合 Take", () => {
             clips: state.clips,
             tracks: state.tracks,
             t,
-            clipLabel: (name, trackName) => (trackName ? trackName + " / " + name : name),
+            tVars,
         });
         const values = entries.flatMap((entry) => ("separator" in entry ? [] : [entry.value]));
         expect(values).toContain("mix");
@@ -113,7 +115,7 @@ describe("MIDI 目标选择器 · 混合 Take", () => {
             clips: [AUDIO_ONLY_CLIP] as never,
             tracks: payload().tracks as never,
             t,
-            clipLabel: (name) => name,
+            tVars,
         });
         expect(entries).toEqual([
             { value: "__hfs_midi_none__", label: t("midi_editor_source_empty") },

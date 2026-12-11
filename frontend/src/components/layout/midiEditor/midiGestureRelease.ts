@@ -70,9 +70,31 @@ export function commitDraft(
         if (handle) keep.add(handle);
     }
     const ops = buildOpsForNextNotes(gesture.base, draft);
-    ctx.draftRef.current = null;
-    ctx.repaint();
-    if (ops.length > 0) void ctx.commitOps(ops, keep);
+    if (ops.length === 0) {
+        ctx.draftRef.current = null;
+        ctx.repaint();
+        return;
+    }
+    /*
+     * 【顺序承重】只有 commitOps 明确报告“pending / hold 已立好”之后才清
+     * draft。清早了，第一帧会按 confirmed 的旧位置重绘 —— 用户看到音符先闪回
+     * 原位，等回包再跳回来。`onStaged` 把这条顺序变成 API 形状，而不是注释。
+     */
+    let staged = false;
+    void ctx
+        .commitOps(ops, keep, {
+            onStaged: () => {
+                staged = true;
+                ctx.draftRef.current = null;
+                ctx.repaint();
+            },
+        })
+        .then((ok) => {
+            if (ok || staged) return;
+            // 没有 stage 成功（例如快照已失效）：保留 draft，下一次移动仍可重试；
+            // 但手势已经结束，至少让读数/画布保持一致。
+            ctx.repaint();
+        });
 }
 
 /**

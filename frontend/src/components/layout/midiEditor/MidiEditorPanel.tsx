@@ -88,7 +88,7 @@ export function MidiEditorPanel(_props: Props) {
     const rootRef = React.useRef<HTMLDivElement | null>(null);
     const model = useMidiEditorModel({ clipId, takeId, rootRef });
     /*
-     * 组合根是**唯一**同时拿到全部六个门面的文件（见 `midiModelFacades`）：
+     * 组合根是**唯一**同时拿到全部六个门面的文件（见 `midiModelTypes`）：
      * 它只做一件事 —— 把每个窗口交给唯一该读它的组件。
      */
     const { shell, toolbar, roll, lanes, dialogs, readout } = model;
@@ -264,9 +264,6 @@ export function MidiEditorPanel(_props: Props) {
                 preview={shell.preview ?? null}
                 isDark={shell.isDark}
                 applyPreview={shell.applyPreview}
-                pitchSource={shell.snapshot?.data.pitchSource}
-                setPitchSourceOptions={shell.setPitchSourceOptions}
-                derivedNoteCount={shell.snapshot?.pitchSourceNotes.length ?? 0}
                 channelTheme={shell.isDark ? "dark" : "light"}
                 shortcutLabels={shell.shortcutLabels}
                 /*

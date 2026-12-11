@@ -955,11 +955,15 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
             return { request: args[0] };
 
         case "set_midi_pitch_source":
-            // 第三个参数是"整份更新"：`{ pitchSource, keepIndices, expectedContentHash }`。
+            // 唯一请求形状：clipId / takeId / update / keepIndices / expectedContentHash。
+            // keepIndices 与 expectedContentHash 是**顶层字段**，不是 update 的私货 ——
+            // 后端只认这一种，避免两套形状各自返回 ok:true。
             return {
                 clipId: args[0],
                 takeId: args[1] ?? null,
                 update: args[2],
+                ...(args[3] !== undefined ? { keepIndices: args[3] } : {}),
+                ...(args[4] !== undefined ? { expectedContentHash: args[4] } : {}),
             };
 
         case "set_midi_preview":

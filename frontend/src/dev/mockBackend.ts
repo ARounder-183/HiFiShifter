@@ -1180,12 +1180,19 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
                 keepIndices?: number[];
                 expectedContentHash?: string;
             };
-            if (update.expectedContentHash && update.expectedContentHash !== mockMidiHash(notes)) {
+            /*
+             * 位置参数是 clipId / takeId / update / keepIndices / expectedContentHash；
+             * 后两者是顶层字段（见 `services/invoke.ts`），不能只从 update 里找。
+             */
+            const keepIndices = (args[3] as number[] | undefined) ?? update.keepIndices;
+            const expectedContentHash =
+                (args[4] as string | undefined) ?? update.expectedContentHash;
+            if (expectedContentHash && expectedContentHash !== mockMidiHash(notes)) {
                 return { ok: false, error: "midi_pitch_source_stale" };
             }
-            if (update.keepIndices) {
-                const wanted = new Set(update.keepIndices);
-                if (update.keepIndices.some((index) => index >= notes.length)) {
+            if (keepIndices) {
+                const wanted = new Set(keepIndices);
+                if (keepIndices.some((index) => index >= notes.length)) {
                     return { ok: false, error: "midi_pitch_source_invalid_index" };
                 }
                 notes.forEach((note, index) => {
@@ -1365,6 +1372,35 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
             holder.__mockExports = [...(holder.__mockExports ?? []), record];
             return { ok: true, path: record.path };
         },
+        /*
+         * 非 ARA 的"新建宿主 MIDI item"。
+         *
+         * 【为什么与 `create_midi_clip` 分开】回包形状不同：宿主自己造 item，身份只有
+         * 它知道 —— `imported_clip_id` 是**唯一**能指向"刚建出来的那一条"的字段。
+         * 缺了它，前端只能靠"名字 + 起点"去时间线里猜（见 `NewMidiClipDialog` 的注释）。
+         */
+        create_midi_item: (...args: unknown[]) => {
+            const request = (args[0] ?? {}) as Record<string, unknown>;
+            const init = request.init as { notes?: Array<Record<string, unknown>> } | undefined;
+            const clipId = mockAddMidiClip({
+                trackId: request.trackId == null ? null : String(request.trackId),
+                startSec: Number(request.startSec ?? 0),
+                lengthSec: Number(request.lengthSec ?? 4),
+                name: request.name == null ? undefined : String(request.name),
+                pitchSource:
+                    request.pitchSource === true
+                        ? { enabled: true, options: { ...MOCK_PITCH_OPTIONS_DEFAULT } }
+                        : null,
+                notes: init?.notes ?? [],
+            });
+            return {
+                ...buildMockTimeline(),
+                ok: true,
+                imported_clip_id: clipId,
+                imported_item: `mock-item-${clipId}`,
+                created_clip_ids: [clipId],
+            };
+        },
         create_midi_clip: (...args: unknown[]) => {
             const request = (args[0] ?? {}) as Record<string, unknown>;
             const init = request.init as { notes?: Array<Record<string, unknown>> } | undefined;
@@ -1391,6 +1427,29 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
                     created_clip_ids: [clipId],
                     scope_clip_ids: [clipId],
                 },
+            };
+        },
+        import_midi_as_host_take: (...args: unknown[]) => {
+            const clipId = mockAddMidiClip({
+                trackId: args[2] == null ? null : String(args[2]),
+                startSec: Number(args[3] ?? 0),
+                lengthSec: 4,
+                name: "Imported MIDI",
+                pitchSource:
+                    args[10] === true
+                        ? { enabled: true, options: { ...MOCK_PITCH_OPTIONS_DEFAULT } }
+                        : null,
+                notes: [
+                    { start_sec: 0, end_sec: 1, note: 60, velocity: 100, channel: 0 },
+                    { start_sec: 1, end_sec: 2, note: 64, velocity: 100, channel: 0 },
+                    { start_sec: 2, end_sec: 3, note: 67, velocity: 100, channel: 0 },
+                    { start_sec: 3, end_sec: 4, note: 72, velocity: 100, channel: 0 },
+                ],
+            });
+            return {
+                ...buildMockTimeline(),
+                imported_clip_id: clipId,
+                created_clip_ids: [clipId],
             };
         },
         import_midi_as_take: (...args: unknown[]) => {

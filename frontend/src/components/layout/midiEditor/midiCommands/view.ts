@@ -118,24 +118,24 @@ export const viewCommands = {
      * `MidiEditorKeys`）。把音高写进状态（`pointerPitch`）是为了**可见性**
      * —— 没有命中音高时三项整项消失。
      */
-    zoomPitchToPointer: {
+    zoomPitch: {
         group: "view",
         labelKey: "midi_keys_zoom_to_pitch",
         surfaces: ["keysMenu"],
         visible: (state) => state.pointerPitch != null,
+        /*
+         * 【一个动作，两个落点】"缩放到这一带"与"把这一带放到中间"读的是同
+         * 一根琴键、同一个视口，只有最后一步不同。两条命令会让键位表、命令带
+         * 与联合各多一条只差一个参数的记录；变体把差异留在菜单层。
+         */
+        variants: [
+            { id: "fit", labelKey: "midi_keys_zoom_to_pitch" },
+            { id: "center", labelKey: "midi_keys_center_pitch" },
+        ],
         run: (ctx, payload) => {
-            if (typeof payload !== "number") return;
-            ctx.viewportRef.current.zoomToPitchRange(payload - 6, payload + 6);
-        },
-    },
-    centerPitchOnPointer: {
-        group: "view",
-        labelKey: "midi_keys_center_pitch",
-        surfaces: ["keysMenu"],
-        visible: (state) => state.pointerPitch != null,
-        run: (ctx, payload) => {
-            if (typeof payload !== "number") return;
-            ctx.viewportRef.current.centerOnPitch(payload);
+            const pitch = ctx.menuPointerRef.current.pitch;
+            if (payload === "center") ctx.viewportRef.current.centerOnPitch(pitch);
+            else ctx.viewportRef.current.zoomToPitchRange(pitch - 6, pitch + 6);
         },
     },
     resetPitchView: {

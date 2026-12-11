@@ -476,7 +476,12 @@ The band is **read-only**: to change the clip length drag the clip edge in the t
 
 **Command palette (`Ctrl + K`)**: the **executable** index of this editor. Typing filters (labels and command names both match, so `quantize` and `Quantize` find the same row), `up` / `down` select, `Enter` runs, `Esc` closes. Every row carries three things: its keybinding, its location (context menu / widget menu / keys only) and whether it can run **right now** — disabled rows are still listed, because "what this editor can do" and "what it can do now" are two different questions. The palette, the context menus, the toolbar and the keybindings are four projections of **one** command table: a command says the same thing in all four.
 
-**Inspector rail (two tabs)**: the rail on the right of the roll is the **inspector** — not a floating layer, not a dialog.
+**Inspector rail (four tabs)**: the rail on the right of the roll is the **inspector** — not a floating layer, not a dialog. It is **visible by default**; the ⓘ button at the right of the panel header opens and closes it (there is no eleventh control on the toolbar). Collapsed, the canvas gets the full width; reopened, it gets the same width back. Each tab answers exactly one question:
+
+- **Notes** tab: the seven editable fields of the selected note (pitch / start / end / velocity / release velocity / channel / muted). With a multi-selection the per-note fields are disabled and marked `—`;
+- **Clip** tab: **content length** (**the only editable field on this page**) plus the clip and take **facts** (length / playback window / laps / rate / reversed / loop / source BPM / ticks per beat / notes / density / controller events);
+- **Source** tab: the **“Use as pitch source” switch** at the top (clickable even when off); once on, the rules appear — channel mask (16 cells), flatten mode, fill gaps, derived-row statistics. Every change applies **immediately**, one click per undo step;
+- **List** tab: the **event list**.
 
 - **Notes** tab: the seven editable fields of the selected note (pitch / start / end / velocity / release velocity / channel / muted). With a multi-selection the per-note fields are disabled and marked `—`;
 - **Clip** tab: the clip and take **facts** (length / content length / playback window / laps / rate / reversed / loop / source BPM / ticks per beat / notes / density / controller events), and below them the **event list**.
@@ -510,6 +515,8 @@ The event list is the only precise entry point for notes you cannot click: a 3 m
 | Command palette                | `Ctrl + K` (searchable, executable command index)                                          |
 
 **Plugin-mode boundaries**: track FX covers this track and its folder descendants and can read / create / write host MIDI items; take FX covers only the bound take (host semantics) and **can still edit MIDI** but cannot create items; a project with only MIDI and no audio plays as **silence** — that is expected, not an error; edits made in REAPER's MIDI editor show up in the plugin within about a second.
+
+**Non-ARA works too**: a plain VST3 / CLAP insert has no ARA document, so the plug-in recognises the MIDI items on its own track from the host's UI inventory instead — read / create / write all go through the same commands. When the host exposes no MIDI API the MIDI surface is honestly disabled by capability; a pure-ARA host has no MIDI item layer, so the MIDI surface stays unavailable.
 
 ## 4. File Browser
 

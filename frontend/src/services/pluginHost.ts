@@ -96,6 +96,8 @@ export type PluginBootstrap = {
         midiRead?: boolean;
         midiCreate?: boolean;
         midiWrite?: boolean;
+        midiBake?: boolean;
+        midiSplitTracks?: boolean;
     };
     /**
      * Capture 通路的**观察位**（`hostKind === "capture"` 时才有值，否则 `null`）。
