@@ -109,9 +109,12 @@ end
 local is_midi = reaper.TakeIsMIDI(take)
 check(truthy(is_midi), "R1 空 take 的 TakeIsMIDI 为 true")
 local count_ok, note_count, cc_count, text_count = reaper.MIDI_CountEvts(take)
+--[[【为什么不断言 count_ok 为 true】REAPER 7.85 对"没有事件的 take"返回 false
+（同一条 take 在别的上下文里可能返回 true / n=0）。返回值只说明"计数 API 这一
+次有没有给出结果"，不说明内容。判据必须是三个计数为 0。 ]]
 check(
-    truthy(count_ok) and note_count == 0,
-    "R1 空 take 的 MIDI_CountEvts 返回 true 且 n=0",
+    note_count == 0 and cc_count == 0 and text_count == 0,
+    "R1 空 take 的 MIDI_CountEvts 报 0 条事件（返回值本身可为 false）",
     string.format("ok=%s notes=%s cc=%s text=%s", tostring(count_ok), tostring(note_count), tostring(cc_count), tostring(text_count))
 )
 local empty_buffer, empty_len = read_events(take)
@@ -139,11 +142,30 @@ check(
 ----------------------------------------------------------------------
 check(write_events(take, ""), "R2 用 0 字节写回空内容被宿主接受")
 local after_empty_buffer, after_empty_len = read_events(take)
-check(after_empty_len == 0, "R2 写回后事件表真的是 0 字节", "len=" .. tostring(after_empty_len))
-check(truthy(reaper.TakeIsMIDI(take)), "R2 0 字节写回后仍然是 MIDI take")
+local after_empty_events = after_empty_buffer and parse_events(after_empty_buffer) or {}
+local after_empty_is_marker = false
+if after_empty_len == 12 and #after_empty_events == 1 then
+    local only = after_empty_events[1]
+    after_empty_is_marker = only.len == 3
+        and (string.byte(only.message, 1) or 0) == 0xB0
+        and (string.byte(only.message, 2) or 0) == 123
+        and (string.byte(only.message, 3) or -1) == 0
+end
+--[[【为什么 0 与 12 都算通过】REAPER 7.85 把"没有事件"表示成一张 12 字节的表：
+末尾一条 CC123。0 字节写回被接受之后，读回的就是这条宿主复位标记 —— 它不是
+用户内容（产品的读路径会把它丢掉，见 strip_host_all_notes_off）。判据是"没有
+音符 / 没有用户控制器"，不是"表长度恰好为 0"。 ]]
 check(
-    truthy((reaper.MIDI_CountEvts(take))),
-    "R2 0 字节写回后 MIDI_CountEvts 仍然可用"
+    after_empty_len == 0 or after_empty_is_marker,
+    "R2 写回后事件表是 0 字节，或只剩宿主补的一条 all-notes-off",
+    "len=" .. tostring(after_empty_len)
+)
+check(truthy(reaper.TakeIsMIDI(take)), "R2 0 字节写回后仍然是 MIDI take")
+local after_count_ok, after_notes = reaper.MIDI_CountEvts(take)
+check(
+    after_notes == 0,
+    "R2 0 字节写回后没有音符（MIDI_CountEvts 的返回值可为 false）",
+    string.format("ok=%s notes=%s", tostring(after_count_ok), tostring(after_notes))
 )
 
 ----------------------------------------------------------------------
@@ -172,44 +194,59 @@ check(#muted_events >= 2, "R3 静音音符仍然**在**事件表里（mute 不�
 
 ----------------------------------------------------------------------
 -- R4 SysEx / Meta 原样写回
+--
+-- 【为什么用 MIDI_SetAllEvts 而不是 MIDI_InsertTextSysexEvt】后者在 REAPER 7.85
+-- 里返回 true 却什么都不插入（实测事件表不变）。产品写回走的是**字节级**的
+-- SetAllEvts，所以探针也必须走同一条路 —— 那才是"我们写进去的字节，宿主还回来
+-- 什么"。
 ----------------------------------------------------------------------
 local TEXT_EVENT_TYPE = 0x01 -- text event（meta）
 local SYSEX_EVENT_TYPE = 0xF0
 local text_payload = "HFS-PROBE-TEXT"
 local sysex_payload = string.char(0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7)
-reaper.MIDI_InsertTextSysexEvt(take, false, false, tick(0.25), TEXT_EVENT_TYPE, text_payload)
-reaper.MIDI_InsertTextSysexEvt(take, false, false, tick(0.75), SYSEX_EVENT_TYPE, sysex_payload)
-reaper.MIDI_Sort(take)
+local text_message = string.char(0xFF, TEXT_EVENT_TYPE, #text_payload) .. text_payload
 
-local function find_text_event(payload)
-    local ok, index = reaper.MIDI_GetTextSysexEvt(take, -1)
-    local found = 0
-    local total = 0
-    -- 【为什么要遍历】`idx=-1` 只是拿总数；逐条读才知道内容有没有变。
-    local scan = 0
-    while true do
-        local got, _selected, _muted, _ppq, evt_type, text = reaper.MIDI_GetTextSysexEvt(take, scan)
-        if not truthy(got) then break end
-        total = total + 1
-        if text == payload then found = found + 1 end
-        scan = scan + 1
-        if scan > 10000 then break end
+local function build_table(events)
+    local parts = {}
+    for _, event in ipairs(events) do
+        parts[#parts + 1] = string.pack("<i4i1i4", event.delta, event.flags or 0, #event.message)
+            .. event.message
     end
-    return found, total
+    return table.concat(parts)
 end
 
-local text_found, text_total = find_text_event(text_payload)
-check(text_found == 1, "R4 写入的 text(meta) 事件读回逐字节一致", "found=" .. tostring(text_found) .. " total=" .. tostring(text_total))
-local sysex_found = find_text_event(sysex_payload)
-check(sysex_found == 1, "R4 写入的 SysEx 事件读回逐字节一致", "found=" .. tostring(sysex_found))
+local function has_message(events, message)
+    for _, event in ipairs(events) do
+        if event.message == message then return true end
+    end
+    return false
+end
 
-local before_write_buffer = read_events(take)
-check(write_events(take, before_write_buffer), "R4 整表原样写回被宿主接受")
-local after_write_buffer, after_write_len = read_events(take)
+local crafted = build_table({
+    { delta = 0, message = string.char(0x90, 60, 100) },
+    { delta = 480, message = string.char(0x80, 60, 0) },
+    { delta = 0, message = text_message },
+    { delta = 0, message = sysex_payload },
+})
+check(write_events(take, crafted), "R4 含 text(meta) / SysEx 的事件表被宿主接受")
+local r4_buffer, r4_len = read_events(take)
+local r4_events = r4_buffer and parse_events(r4_buffer) or {}
 check(
-    after_write_buffer == before_write_buffer,
+    has_message(r4_events, text_message),
+    "R4 写入的 text(meta) 事件读回逐字节一致",
+    "len=" .. tostring(r4_len)
+)
+check(
+    has_message(r4_events, sysex_payload),
+    "R4 写入的 SysEx 事件读回逐字节一致",
+    "len=" .. tostring(r4_len)
+)
+check(write_events(take, r4_buffer), "R4 整表原样写回被宿主接受")
+local r4_again_buffer, r4_again_len = read_events(take)
+check(
+    r4_again_buffer == r4_buffer,
     "R4 写回后事件表逐字节相同（SysEx / Meta 没有丢）",
-    "before=" .. tostring(#before_write_buffer) .. " after=" .. tostring(after_write_len)
+    "before=" .. tostring(#r4_buffer) .. " after=" .. tostring(r4_again_len)
 )
 
 ----------------------------------------------------------------------
@@ -217,7 +254,7 @@ check(
 ----------------------------------------------------------------------
 local hash_before = read_hash(take)
 check(hash_before ~= nil and #hash_before > 0, "R5 写回前 MIDI_GetHash 可读", hex_hash(hash_before))
-check(write_events(take, after_write_buffer), "R5 第二次原样写回被接受")
+check(write_events(take, r4_buffer), "R5 第二次原样写回被接受")
 local hash_after = read_hash(take)
 check(
     hash_before ~= nil and hash_after == hash_before,

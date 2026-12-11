@@ -389,7 +389,8 @@ impl NativeHost {
          */
         let data = match read_all_events(api, take, authorized) {
             Ok(bytes) => {
-                let table = MidiEventTable::decode(&bytes)?;
+                let mut table = MidiEventTable::decode(&bytes)?;
+                strip_host_all_notes_off(&mut table);
                 midi_take_data(
                     table.notes(tick_to_sec),
                     table.expression(tick_to_sec),
@@ -571,6 +572,31 @@ fn read_notes_from_count(
     Ok(notes)
 }
 
+/// 丢掉 REAPER 在每条 MIDI source 末尾追加的 all-notes-off。
+///
+/// 【为什么读路径必须做这件事】宿主把“没有事件”表示成一张恰好 12 字节的表：
+/// tick 0（或最后一个事件之后）一条 `B0 7B 00`。它是宿主的复位标记，不是用户
+/// 画过的控制器。若原样投影成 `ControlChange { controller: 123 }`：
+///
+/// - 空 take 不再是空的 —— 清空全部音符之后画布上会留下一个没人画过的点；
+/// - 每一次读回都比写进去的多一条事件，内容哈希因此永远对不上；
+/// - 用户把 CC123 当成一条普通控制器去编辑，撤销栈里会多出宿主自己写的那一步。
+///
+/// 【为什么只丢最后一条】用户可能在中间画过 CC123（那是真实内容，必须保留）；
+/// 宿主追加的那一条永远在排序后的末尾。只丢一条也避免把损坏数据里的多条
+/// 复位标记当成用户内容。
+fn strip_host_all_notes_off(table: &mut MidiEventTable) {
+    let is_host_marker = table.events.last().is_some_and(|event| {
+        event.message.len() == 3
+            && event.message[0] & 0xF0 == 0xB0
+            && event.message[1] == 123
+            && event.message[2] == 0
+    });
+    if is_host_marker {
+        table.events.pop();
+    }
+}
+
 fn midi_take_data(
     notes: Vec<MidiNoteEvent>,
     expression: Vec<hifishifter_kernel::midi_take::MidiExpressionEvent>,
@@ -729,6 +755,44 @@ mod snapshot_tests {
         assert_eq!(expression_round_trip(&with_meta), ExpressionRoundTrip::Full);
     }
 }
+
+    /// 宿主追加的 all-notes-off 不是用户内容。
+    ///
+    /// 【回归】REAPER 对每条 MIDI source 都在末尾补一条 `B0 7B 00`。旧读路径把它
+    /// 投影成 `ControlChange { controller: 123 }`，于是“清空全部音符”之后画布上
+    /// 永远留着一个没人画过的控制器点，空 take 也不再是空。
+    #[test]
+    fn the_hosts_trailing_all_notes_off_is_not_user_content() {
+        let mut table = MidiEventTable::new(vec![
+            MidiEvent::new(0, 0, vec![0x90, 60, 100]),
+            MidiEvent::new(960, 0, vec![0x80, 60, 0]),
+            MidiEvent::new(960, 0, vec![0xB0, 123, 0]),
+        ]);
+        strip_host_all_notes_off(&mut table);
+        assert_eq!(table.events.len(), 2);
+        assert!(table
+            .expression(|tick| Some(tick as f64 / 960.0))
+            .is_empty());
+    }
+
+    /// 用户自己写在**中间**的 CC123 必须保留（只有末尾那一条是宿主标记）。
+    #[test]
+    fn a_user_cc123_in_the_middle_survives() {
+        let mut table = MidiEventTable::new(vec![
+            MidiEvent::new(100, 0, vec![0xB0, 123, 0]),
+            MidiEvent::new(960, 0, vec![0x80, 60, 0]),
+        ]);
+        strip_host_all_notes_off(&mut table);
+        assert_eq!(table.events.len(), 2);
+    }
+
+    /// 空表仍然是空表（没有标记可丢）。
+    #[test]
+    fn stripping_an_empty_table_is_a_no_op() {
+        let mut table = MidiEventTable::new(Vec::new());
+        strip_host_all_notes_off(&mut table);
+        assert!(table.is_empty());
+    }
 
 #[cfg(test)]
 mod encode_tests {
