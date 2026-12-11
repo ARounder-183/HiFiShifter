@@ -65,10 +65,10 @@ P0.1–P0.6 是同步的：脚本一跑就出结论。P0.7 开始需要**真实�
 
 | 段落 | 验证什么 | 通过判据 |
 | --- | --- | --- |
-| R1 | 空 take 是不是"空" | `TakeIsMIDI` 为 true；`MIDI_CountEvts` 返回 true 且 `n=0`；`MIDI_GetAllEvts` 是 0 字节**或**恰好一条 12 字节 all-notes-off |
-| R2 | 空内容写回 | `MIDI_SetAllEvts(take, "")` 被接受；写回后事件表 **0 字节**；仍然是 MIDI take |
+| R1 | 空 take 是不是"空" | `TakeIsMIDI` 为 true；`MIDI_CountEvts` 的三个计数为 0（REAPER 7.85 的返回值本身可为 `false`）；`MIDI_GetAllEvts` 是 0 字节**或**恰好一条 12 字节 all-notes-off |
+| R2 | 空内容写回 | `MIDI_SetAllEvts(take, "")` 被接受；写回后事件表是 **0 字节，或只剩宿主补的一条 all-notes-off**；仍然是 MIDI take 且没有音符 |
 | R3 | mute 是 flags 位 | note-on 事件的 `flags == 2`，且音符**仍然在**事件表里 |
-| R4 | SysEx / Meta 无损 | 写入的 text 与 sysex 读回逐字节一致；整表原样写回后逐字节相同 |
+| R4 | SysEx / Meta 无损 | 经 `MIDI_SetAllEvts` 写入的 text 与 sysex 读回逐字节一致；整表原样写回后逐字节相同（`MIDI_InsertTextSysexEvt` 在 7.85 里是 no-op，不能用来测） |
 | R5 | 哈希稳定 | 原样写回后 `MIDI_GetHash` 不变；插入音符后变化 |
 | R6 | tick 不被缩放 | 音符起点 tick 等于写入值；音高与力度一致 |
 
@@ -102,6 +102,10 @@ node scripts/checks/verify-reaper-midi-probe.mjs --nonara docs/probes/reaper-hos
 ```
 
 `--cdp <url>` 可以改调试端口（默认 `http://127.0.0.1:9222`）。
+
+【真机实测补充】REAPER 7.85 把"没有事件"表示成一张恰好 12 字节的表：末尾一条
+`B0 7B 00`（all-notes-off）。它是宿主的复位标记，不是用户内容；产品的读路径会丢掉
+末尾这一条（见 `strip_host_all_notes_off`），所以"清空全部音符"之后插件里仍然是空的。
 ## 尚未覆盖
 
 - **离线渲染**（"预览不进入 Render / Save live output"）：需要真实渲染一段音频再
