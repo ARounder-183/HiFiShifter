@@ -271,7 +271,12 @@ export function MidiTargetButton({
                 intent="subtle"
                 size="sm"
                 className="min-w-0 shrink"
-                title={breadcrumb}
+                /*
+                 * 走项目自己的 tooltip 通道（`data-tooltip` → AppTooltip），不用浏览器原生
+                 * `title`：原生气泡延迟 ~1s、不可换主题、也不受禁用态控制。面包屑本身
+                 * 已经写在按钮里，这一条只是给被截断的尾巴一个完整读数。
+                 */
+                data-tooltip={breadcrumb}
                 aria-haspopup="menu"
                 aria-expanded={open}
                 aria-label={t("midi_editor_target")}

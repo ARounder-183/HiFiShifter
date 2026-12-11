@@ -1927,20 +1927,62 @@ try {
      * 这里断言的是新模型的四条性质：原地、片段数不变、派生行跟随掩码、关掉不删音符。
      */
     await focusDockPanel(page, "midiEditor");
-    const pitchMenuPoint = await page.evaluate(() => {
-        const canvas = document.querySelector("[data-hs-midi-canvas]");
-        const rect = canvas.getBoundingClientRect();
-        return { x: rect.left + 600, y: rect.top + 5 };
-    });
+    /*
+     * 打开**空白**右键里的「音高来源」盒子。
+     *
+     * 【为什么不再用固定一个点】音符菜单与空白菜单是两张不同的菜单：前者把
+     * 「以选中音符为参考」摆成一级项，后者才有完整的规则盒子。而"这个点是空白吗"
+     * 取决于当前滚动位置与夹具里的音符分布 —— 固定点会在某一步之后悄悄落到一枚
+     * 音符上，于是失败信息变成"菜单里没有「音高来源」"，而不是"点到了音符"。
+     *
+     * 因此这里逐个试点，直到真的开出带那个盒子的菜单；一个都开不出来才算失败。
+     */
+    const pitchMenuPoints = async () => {
+        const rect = await page.evaluate(() => {
+            const canvas = document.querySelector("[data-hs-midi-canvas]");
+            const box = canvas.getBoundingClientRect();
+            return { left: box.left, top: box.top, bottom: box.bottom };
+        });
+        const xs = [rect.left + 600, rect.left + 240, rect.left + 120];
+        const ys = [rect.bottom - 8, rect.top + 8, (rect.top + rect.bottom) / 2];
+        const points = [];
+        for (const y of ys) for (const x of xs) points.push({ x, y });
+        return points;
+    };
     const openPitchSourceMenu = async () => {
-        await page.mouse.click(pitchMenuPoint.x, pitchMenuPoint.y, { button: "right" });
-        await settle(page, 250);
-        await page.locator(".hs-menu__item", { hasText: "音高来源" }).first().hover();
-        await settle(page, 350);
+        const submenuLabel = zhCN("midi_pitch_source");
+        for (const point of await pitchMenuPoints()) {
+            await closeAllMenus(page);
+            await page.mouse.click(point.x, point.y, { button: "right" });
+            await settle(page, 250);
+            const item = page.locator(".hs-menu__item", { hasText: submenuLabel }).first();
+            if ((await item.count()) === 0) continue;
+            await item.hover();
+            await settle(page, 350);
+            return;
+        }
+        throw new Error("空白右键里找不到「" + submenuLabel + "」子菜单");
     };
     const clickPitchSourceItem = async (label) => {
         await openPitchSourceMenu();
         await page.locator(".hs-menu--submenu .hs-menu__item", { hasText: label }).first().click();
+        await settle(page, 1400);
+        await applyMockTimeline(page);
+    };
+    /*
+     * 「以选中音符为参考」是**音符菜单的一级项**，不在空白菜单的「音高来源」盒子里
+     * （D2：那是"就这几枚"的动作，不是"我要改一条规则"）。因此它要经过音符右键，
+     * 而这条路径同时证明"收容盒真的没有了"—— 它一次悬停都不需要。
+     */
+    const clickNoteMenuPitchSourceItem = async (label) => {
+        const geometry = await midiGeometry(page);
+        const notes = (await readMidiSnapshot(page, first))?.snapshot?.data?.notes ?? [];
+        // 右键**选区里**的那一枚：右键选中项不会重置选区（DAW 的通行做法）。
+        const target = notes[1] ?? notes[0];
+        const point = midiNotePoint(geometry, target);
+        await page.mouse.click(point.x, point.y, { button: "right" });
+        await settle(page, 300);
+        await page.locator(".hs-menu .hs-menu__item", { hasText: label }).first().click();
         await settle(page, 1400);
         await applyMockTimeline(page);
     };
@@ -1958,7 +2000,7 @@ try {
     );
     const notesBeforeSource = await midiNoteCount(page, first);
 
-    await clickPitchSourceItem("作为音高来源");
+    await clickPitchSourceItem(zhCN("midi_pitch_source_enabled"));
     const sourceClip = await page.evaluate((id) => {
         const clip = window.__hfsStore.getState().session.clips.find((item) => item.id === id);
         return { pitchSource: clip.midiPitchSource, noteCount: clip.midiTakeNoteCount };
@@ -2031,7 +2073,7 @@ try {
         JSON.stringify(maskedSource),
     );
 
-    await clickPitchSourceItem("恢复为全部通道");
+    await clickPitchSourceItem(zhCN("midi_pitch_source_all_channels"));
     const restoredDerived = await derivedNotes();
     check(
         restoredDerived.some((note) => note.note === 72),
@@ -2050,9 +2092,10 @@ try {
      * ── G-PITCH-SOURCE-ONE-HOME：工具条上不再有来源按钮 ────────────────
      *
      * 【为什么这条取代了"状态片"】音高来源曾经有三个入口（工具条按钮、按钮右键、
-     * 空白右键的盒子），每一处都列一遍规则。现在它只有一个**编辑**表面：检查器
-     * 「来源」页（对话框是同一个表单的草稿外壳）。工具条上那枚按钮与它的
-     * `data-hs-midi-pitch-source-mode` 一起消失 —— 因此判据也变成"它不在"。
+     * 空白右键的盒子），每一处都列一遍规则。现在它只有一个**编辑**表面：规则对话框
+     * （`MidiPitchSourceDialog` 里的同一个表单）。开关与"谁驱动谁"在画布顶部的参考
+     * 横幅上。工具条上那枚按钮与它的 `data-hs-midi-pitch-source-mode` 一起消失 ——
+     * 因此判据也变成"它不在"。
      */
     const pitchChip = await page.evaluate(() => {
         const button = document.querySelector('[data-toolbar-control="midiPitchSource"]');
@@ -2084,7 +2127,7 @@ try {
         await page.mouse.click(secondPoint.x, secondPoint.y);
         await page.keyboard.up("Control");
         await settle(page, 250);
-        await clickPitchSourceItem("仅以选中音符为来源");
+        await clickNoteMenuPitchSourceItem(zhCN("midi_pitch_source_from_selection"));
         const keptSnapshot = await readMidiSnapshot(page, first);
         const keptNotes = keptSnapshot?.snapshot?.data?.notes ?? [];
         const muted = keptNotes.filter((note) => note.muted).length;
@@ -2115,7 +2158,7 @@ try {
     /*
      * G-PITCH-SOURCE-OFF：关掉来源，音符一枚都不少（旧实现的真实用户期待）。
      */
-    await clickPitchSourceItem("作为音高来源");
+    await clickPitchSourceItem(zhCN("midi_pitch_source_enabled"));
     const offClip = await page.evaluate((id) => {
         const clip = window.__hfsStore.getState().session.clips.find((item) => item.id === id);
         return { pitchSource: clip.midiPitchSource, noteCount: clip.midiTakeNoteCount };
@@ -2827,6 +2870,28 @@ try {
                 innerScrollbars: banner.querySelectorAll("[data-hs-scrollbar]").length,
             };
         });
+    /*
+     * 【前置：先把参考打开】横幅在 ⟺ 参考开着（I706）。而上一段 G-PITCH-SOURCE-OFF
+     * 恰好把它关掉了 —— 不先打开，这里量的就是"横幅不在"，而那条断言本该由
+     * "关掉之后横幅消失"来回答。
+     *
+     * 【为什么走命令通道而不是右键菜单】这里要的是**状态**，不是"菜单里有没有那一项"
+     * —— 后者已经由 G-PITCH-SOURCE 量过。而右键菜单需要"点在一个空白点上"，
+     * 那件事取决于当前滚动位置与夹具分布，会让一条几何门禁变成命中测试的牺牲品。
+     * `hifi:midiEditOp` 是面板自己的命令入口（与快捷键同一条），不猜坐标。
+     */
+    const referenceBannerVisible = () =>
+        page.evaluate(() => document.querySelector("[data-hs-midi-reference-banner]") !== null);
+    if (!(await referenceBannerVisible())) {
+        await page.evaluate(() =>
+            window.dispatchEvent(
+                new CustomEvent("hifi:midiEditOp", { detail: { op: "pitchSourceEnabled" } }),
+            ),
+        );
+        await settle(page, 900);
+        await applyMockTimeline(page);
+        await settle(page, 400);
+    }
     const banner = await measureBanner();
     check(banner !== null, "G-REFERENCE-BANNER 参考开着时画布顶部有一条横幅");
     if (banner) {
@@ -4051,14 +4116,12 @@ try {
         await resetWorld(page, ownerClipId ?? first);
         await maximizeMidiPanel(page);
         await settle(page, 900);
-        for (let step = 0; step < 12; step += 1) {
-            await page.evaluate(() =>
-                window.dispatchEvent(
-                    new CustomEvent("hifi:zoomTimelineFocus", { detail: { factor: 0.7 } }),
-                ),
-            );
-            await settle(page, 15);
-        }
+        /*
+         * 【为什么不在这里缩到最小】这一组量的是"拖动中读数归手势所有"，与缩放无关。
+         * 而连续 12 次 0.7 倍会把这枚 1 秒的音符压到**不到 1 个像素**宽 —— 于是
+         * `midiNotePoint` 给出的落点落在音符之外，"拖动"从空白处开始，手势根本没起，
+         * 三条断言一起读到 null。夹具只有 3 秒内容，默认缩放下本来就整段可见。
+         */
         await settle(page, 400);
         await setMidiScroll(page, { left: 0, top: 0 });
         const ownerSnapshot = await readMidiSnapshot(page, ownerClipId ?? first);
@@ -4687,51 +4750,58 @@ try {
         await settle(page, 900);
     }
 
-    // ── G-INSPECTOR-SCROLLBAR：检查器不遮挡竖直滚动条 ───────────────
+    // ── G-NO-INSPECTOR-RAIL：面板里没有常驻右轨，滚动条就贴在面板右缘 ──
+    /*
+     * 【它取代了 G-INSPECTOR-SCROLLBAR】那条量的是"滚动条右缘 ≤ 检查器左缘" ——
+     * 它成立的前提恰恰是那条右轨存在。检查器删除之后（D1 / I701），同一份"没有
+     * 第二层遮挡"的判据变成：面板里没有 `<aside>`，且竖直滚动条回到面板右缘。
+     *
+     * 【为什么判据是 aside 而不是某个 class】`<aside>` 是那条右轨的**语义**形状。
+     * 下一个"常驻侧栏"换个文件名、换套样式也仍然是 aside —— 而按 class 名判，
+     * 改名就绕过去了。
+     */
     {
-        await page.evaluate(() =>
-            window.dispatchEvent(
-                new CustomEvent("hifi:midiEditOp", { detail: { op: "noteProperties" } }),
-            ),
-        );
-        await settle(page, 600);
         const geometry = await page.evaluate(() => {
-            /*
-             * 【必须限定在 MIDI 面板内】参数编辑器与时间轴也各有自己的自绘滚动条
-             * （同一个 data 属性），querySelector 在整页范围内取到的"第一个"可能是
-             * 别人的 —— 那样量到的 1440 与检查器毫无关系。
-             */
             const surface = document.querySelector('[data-hs-surface="midiEditor"]');
-            const scope = surface ?? document;
-            const rail = Array.from(scope.querySelectorAll('[role="region"]')).find(
-                (node) => node.getBoundingClientRect().width > 0,
+            if (!surface) return null;
+            /*
+             * 【为什么按 thumb 的方向挑】面板里有**两条**自绘滚动条（横向在底部、
+             * 竖向在右缘），同一个 data 属性。取第一个量到的是底部那条（它的
+             * right 只有 64px），于是"滚动条回到面板右缘"会被一条横向滚动条判红。
+             */
+            const bar = Array.from(surface.querySelectorAll('[data-hs-scrollbar="1"]')).find(
+                (node) => node.querySelector('[data-hs-scrollbar-thumb="vertical"]') !== null,
             );
-            const bar = scope.querySelector('[data-hs-scrollbar="1"]');
-            if (!rail || !bar) return null;
-            const railRect = rail.getBoundingClientRect();
+            if (!bar) return null;
+            const surfaceRect = surface.getBoundingClientRect();
             const barRect = bar.getBoundingClientRect();
             return {
-                railLeft: Math.round(railRect.left),
+                surfaceRight: Math.round(surfaceRect.right),
                 barRight: Math.round(barRect.right),
                 barWidth: Math.round(barRect.width),
+                aside: surface.querySelector("aside") !== null,
             };
         });
         check(
             geometry !== null && geometry.barWidth > 0,
-            "G-INSPECTOR-SCROLLBAR 检查器与竖直滚动条同时存在",
+            "G-NO-INSPECTOR-RAIL 竖直滚动条仍然存在",
             JSON.stringify(geometry),
         );
         if (geometry) {
             check(
-                geometry.barRight <= geometry.railLeft + 1,
-                "G-INSPECTOR-SCROLLBAR 滚动条右缘 ≤ 检查器左缘",
+                geometry.aside === false,
+                "G-NO-INSPECTOR-RAIL 面板里没有常驻右轨",
+                JSON.stringify(geometry),
+            );
+            check(
+                geometry.barRight >= geometry.surfaceRight - 12,
+                "G-NO-INSPECTOR-RAIL 滚动条回到面板右缘（不再为右轨让位）",
                 JSON.stringify(geometry),
             );
         }
         await page.keyboard.press("Escape");
         await settle(page, 400);
     }
-
     // ── G-PITCH-BAKE：派生行物化成一条独立片段；源不变 ────────────────
     {
         const sourceId = await createMidiClipWithNotes(page, {
@@ -5714,7 +5784,12 @@ try {
             await resetWorld(page, clipId);
             await settle(page, 1100);
             await runMidiCommand("selectAll");
-            await runMidiCommand("alignPitchToScale");
+            /*
+             * 【量化到音阶不再是独立命令】「对齐到音阶」与「对齐到网格」是**同一个**
+             * 量化对话框的两个目标档（`MidiQuantizeKind`）。因此这里走用户真实的两步：
+             * 打开量化对话框，再把目标切到「音阶」。
+             */
+            await runMidiCommand("quantize");
             const opened = await waitFor(
                 page,
                 () =>
@@ -5727,6 +5802,19 @@ try {
             );
             check(opened, "G-SCALE-QUANTIZE 量化对话框打开");
             if (opened) {
+                const switched = await page.evaluate((label) => {
+                    const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find(
+                        (node) => node.getBoundingClientRect().width > 0,
+                    );
+                    const button = Array.from(dialog.querySelectorAll("button")).find(
+                        (candidate) => (candidate.textContent ?? "").trim() === label,
+                    );
+                    if (!button) return false;
+                    button.click();
+                    return true;
+                }, zhCN("midi_quantize_target_scale"));
+                check(switched, "G-SCALE-QUANTIZE 目标可以切到「音阶」");
+                await settle(page, 400);
                 const clicked = await page.evaluate(() => {
                     const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find(
                         (node) => node.getBoundingClientRect().width > 0,
@@ -8471,18 +8559,28 @@ try {
         {
             await resetWorld(page, first);
             const openedInfo = await openPalette("MIDI 信息");
-            if (openedInfo.opened) {
-                await page.keyboard.press("Enter");
-                await settle(page, 600);
-            }
-            const infoDialogs = await visibleDialogFacts();
+            /*
+             * 【判据从"打开之后没有只读对话框"变成"命令带里搜不到它"】「MIDI 信息」
+             * 整条命令已删除（D5：那张只读事实表不属于用户）。因此真正要钉的是"它不再
+             * 是可达的" —— 命令带里一行都没有。而命令带本身**不是**只读模态（它有一个
+             * 输入框），所以先把它收掉再问"有没有只剩关闭按钮的对话框"。
+             */
+            const infoRows = await page.evaluate(
+                () => document.querySelectorAll("[data-hs-midi-palette-row]").length,
+            );
             check(
-                infoDialogs.length === 0,
-                "G-NO-READONLY-MODAL 「MIDI 信息」不再是一个对话框",
-                JSON.stringify(infoDialogs),
+                openedInfo.opened && infoRows === 0,
+                "G-NO-READONLY-MODAL 命令带里搜不到「MIDI 信息」",
+                JSON.stringify({ opened: openedInfo.opened, rows: infoRows }),
             );
             await page.keyboard.press("Escape");
             await settle(page, 300);
+            const infoDialogs = await visibleDialogFacts();
+            check(
+                infoDialogs.length === 0,
+                "G-NO-READONLY-MODAL 收掉命令带之后没有只读对话框",
+                JSON.stringify(infoDialogs),
+            );
 
             const offenders = [];
             const collect = async (surface) => {

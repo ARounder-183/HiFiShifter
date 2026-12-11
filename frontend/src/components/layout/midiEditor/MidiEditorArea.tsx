@@ -590,7 +590,9 @@ export function MidiEditorArea({
                                 attachVerticalScrollbarWheel(element);
                             }}
                             data-hs-scrollbar="1"
-                            className="absolute top-0 z-20 w-2 cursor-default"
+                            /* `right-0` 承重：右轨删除时这条轨道的 `right` 一起被删，
+                               绝对定位元素没有它就会退回静态位置（画到左缘）。 */
+                            className="absolute top-0 right-0 z-20 w-2 cursor-default"
                             style={{
                                 /*
                                  * 让开底部那条自绘横向滚动条：两者叠在同一个角上时，
