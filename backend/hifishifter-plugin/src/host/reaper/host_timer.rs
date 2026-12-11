@@ -39,6 +39,10 @@ static TIMERS: std::sync::Mutex<TimerState> = std::sync::Mutex::new(TimerState {
 /// `marshal::Ticket::run` 里被拦成一次"任务失败"，这里再兜一层是为了**泵本身**。
 extern "C" fn host_timer_tick() {
     let _ = std::panic::catch_unwind(|| {
+        // 【这条线程是宿主线程】`plugin_register("timer")` 把我们挂到宿主主线程的节拍上。
+        // 打上角色之后，「宿主线程不许等」这条纪律对它也成立 —— 这一轮的全部等待都已
+        // 删除，但**未来**任何新增的等待都必须被结构性挡住（见 host::on_host_thread）。
+        let _host_thread = crate::host::RoleGuard::enter(crate::host::HostThreadRole::ViewTimer);
         // 【为什么不再逐拍打点】曾经在这里按第 1/200 拍各记一行，用来证明
         // "注册成功"之外节拍真的在跑。它只在排查期间有用；稳态下每次会话多两行、
         // 却回答不了任何新问题。"挂上/摘掉"各一行已经足够定位。

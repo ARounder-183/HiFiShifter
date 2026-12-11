@@ -145,7 +145,9 @@ impl ExtensionOwner {
         }
         // 【为什么还要这一道】音频线程在极端情况下也可能是宿主同步调进来的（某些宿主
         // 会在 UI 线程上驱动一次离线预卷）。那种线程上睡满预算是又一次消息泵冻结。
-        if crate::host::in_host_call() {
+        // 同 `prepare_offline_blocking`：视图节拍与 ARA 模型回调都是宿主主线程，
+        // 但它们不在任何 `HostCallGuard` 里 —— 判据必须是「任何宿主线程」。
+        if crate::host::on_host_thread() {
             return;
         }
         let started = std::time::Instant::now();

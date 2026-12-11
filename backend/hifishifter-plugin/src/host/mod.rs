@@ -35,7 +35,7 @@ pub(crate) use reaper::{
     clipboard, host_edit, host_split, undo, HostClipTarget, HostTrackTarget, NativeHost, UiItem,
     UiTake, UiTrack,
 };
-pub(crate) use reentrancy::{in_host_call, AraCallbackGuard, HostCallGuard};
+pub(crate) use reentrancy::{in_host_call, on_host_thread, AraCallbackGuard, HostCallGuard};
 /// 记录"本线程这次宿主调用现在走到哪个阶段"（见 `stall_watch`）。
 pub(crate) use stall_watch::mark as mark_progress;
 pub(crate) use thread_mark::{host_thread_may_not_lock, HostThreadRole, LongLock, RoleGuard};

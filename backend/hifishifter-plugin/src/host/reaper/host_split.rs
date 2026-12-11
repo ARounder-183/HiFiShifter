@@ -2,7 +2,10 @@
 use super::HostClipTarget;
 use crate::editor::session::EditorSession;
 use crate::host::geometry::{host_value_compatible, HostClipGeometry};
-use crate::render::{document::DocumentSession, extension::ExtensionOwner};
+use crate::render::{
+    document::DocumentSession,
+    extension::{ExtensionOwner, RenderDirtyReason},
+};
 use crate::sync::MutexExt;
 use hifishifter_kernel::state::Clip;
 use serde_json::{json, Value};
@@ -179,9 +182,7 @@ pub(crate) fn execute(
     // （`split_media_from`）也只有在呈现代次推进后才会被投影出来。
     ExtensionOwner::note_host_write_completed(&document);
     owner.refresh_host_transport();
-    for owner in document.renderer_owners() {
-        owner.prepare();
-    }
+    document.notify_render_input_changed(RenderDirtyReason::UserEdit);
     Ok(SplitReceipt { pairs })
 }
 

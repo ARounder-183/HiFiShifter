@@ -439,9 +439,9 @@ impl ExtensionOwner {
                 log::warn!("[ara] instance state unresolved: {error}");
             }
         }
-        for owner in owners {
-            owner.prepare();
-        }
+        // 【只通知】同 `DocumentSession::notify_render_input_changed` 的说明：这里是
+        // "宿主交回了一份要合入的状态"，不是"现在就把 53 个实例各算一遍"。
+        document.notify_render_input_changed(RenderDirtyReason::ModelSettled);
     }
 
     /// setState只暂存本组件恢复；宿主明确分配区域且模型ready后再合入共享权威。

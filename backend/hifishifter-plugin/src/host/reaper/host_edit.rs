@@ -2,7 +2,7 @@
 use super::{checked, HostClipTarget};
 use crate::editor::session::EditorSession;
 use crate::host::geometry::host_value_compatible;
-use crate::render::extension::ExtensionOwner;
+use crate::render::extension::{ExtensionOwner, RenderDirtyReason};
 use crate::sync::MutexExt;
 use hifishifter_kernel::state::{Clip, ClipStatePatch, TimelineState};
 use serde_json::Value;
@@ -1729,9 +1729,7 @@ pub(crate) fn execute_managed(
                 .checked_add(1)
                 .ok_or("edit revision exhausted")?;
         }
-        for owner in document.renderer_owners() {
-            owner.prepare();
-        }
+        document.notify_render_input_changed(RenderDirtyReason::UserEdit);
     }
     // 本地属性与几何写回同一提交点：宿主写回失败时一并回滚（`locals` 被丢弃）。
     // 这里**不** bump revision —— 几何已经 bump 过；只带本地属性的批次不写宿主，
@@ -1757,9 +1755,7 @@ pub(crate) fn execute_managed(
             changed
         };
         if changed {
-            for owner in document.renderer_owners() {
-                owner.prepare();
-            }
+            document.notify_render_input_changed(RenderDirtyReason::UserEdit);
         }
     }
     let result = match result {

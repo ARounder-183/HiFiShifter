@@ -1220,10 +1220,11 @@ impl ExtensionOwner {
         }
         self.refresh_host_geometry();
         self.refresh_ui_inventory();
+        // 【只通知，不扇出 prepare】前台恢复的这条调用链就在 20 ms 的视图节拍上：
+        // 遍历全部实例去 prepare 是 O(N) 次投递，而每次旧 prepare 还带着一次等待预算。
+        // 现在每个实例自己决定要不要算（版本闸在它自己的事务里）。
         if let Ok(document) = self.editor_document() {
-            for owner in document.renderer_owners() {
-                owner.prepare();
-            }
+            document.notify_render_input_changed(RenderDirtyReason::HostResync);
         }
     }
 

@@ -377,13 +377,23 @@ pub struct ExtensionOwner {
     /// 位置判据（`emit_allowed`）成立时门必须开，所以这个数应当恒为 0；一旦非零，
     /// 就是又出现了一条"记 bookkeeping 而制造静音"的路径。
     gate_cleared_rolling: AtomicU64,
-    /// 是否已经尝试过"在宿主问到第一块音频之前就把第一份快照发布出去"。
+    /// 首快照的「抢一拍」闸门：成功归零、失败指数退避（见 [`FirstSnapshotGate`]）。
+    first_snapshot_gate: Mutex<FirstSnapshotGate>,
+    /// 已经有一个**本实例的** `prepare_job` 在跑或待跑（通知合并闸）。
     ///
-    /// 【为什么需要一次性闸门】它只在"这个实例还没有任何可听快照"的那一刻抢一拍
-    /// （见 `request_first_snapshot`）。抢过之后后续的排队由 `prepare()` 末尾的
-    /// `worker.request` 负责 —— 那里的判据是"版本变了没有"，与这一位无关。
-    /// 抢失败（素材还没到）时把闸门放回去，让下一拍再试。
-    first_snapshot_inlined: AtomicBool,
+    /// 【为什么不用 `worker.state().0`】那是**邮箱**的忙闲：它把任何排队者都算进来
+    /// （离线一次性准备、测试夹具的手工作业、上一轮的清理）。拿它做合并闸会让一次真实
+    /// 的置脏在"别人正在用这个邮箱"时被**静默丢弃**，而那位占位者干完之后不会替我们
+    /// 重算。只有自己的作业才算数。
+    prepare_inflight: AtomicBool,
+    /// 本实例的渲染输入被标记为脏（待重算）。
+    ///
+    /// 【为什么需要这个读数】「文档级变化只**通知**、不**等待**」是这一轮的核心纪律，
+    /// 而它的可观测后果就是这一位：置真 ⇒ 有人会为这一轮重算；一直假 ⇒ 这一轮不必
+    /// 重算（版本闸会判「已是最新」）。诊断行与测试都读它。
+    render_dirty: AtomicBool,
+    /// 最近一次置脏的原因（[`RenderDirtyReason`] 的编码；诊断用）。
+    render_dirty_reason: AtomicU8,
     /// 离线 pass 的"首块等待"是否已经花过（每次 `setProcessing(true)` 重置一次）。
     ///
     /// 【为什么需要它】离线渲染线程比实时快一到两个数量级，而离线准备是**异步**的
@@ -760,6 +770,132 @@ impl PrepareRetryGate {
     }
 }
 
+/// 一次「渲染输入被标记为脏」的原因。
+///
+/// 【为什么把它做成枚举而不是若干布尔】`prepare()` 曾经被当成「排队干这件事」的动作，
+/// 于是每一个发现变化的地方都要亲自遍历全部实例去调它 —— 52 个实例的工程里那是一次
+/// O(N²)。现在文档级变化只**通知**（[`DocumentSession::notify_render_input_changed`]），
+/// 由每个实例自己决定这一轮要不要算。原因因此必须跟着通知走：诊断要能回答
+/// 「这一轮是被谁叫起来的」，限流日志也要能按键分流。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RenderDirtyReason {
+    /// 本实例的 assignment 变了（宿主重发分配）。
+    Assignment,
+    /// 宿主侧重新同步（前台恢复 / `setActive`）。
+    HostResync,
+    /// 文档模型收口（`endEditing` / 存档合入）。
+    ModelSettled,
+    /// 宿主重新发布了源 PCM（或撤销了访问）。
+    SourcePublished,
+    /// `render_epoch` 推进（宿主改了会改变渲染结果的清单事实）。
+    RenderEpoch,
+    /// 用户编辑（写回 / 分割 / 剪贴板 / 参数提交）。
+    UserEdit,
+    /// 本实例自己的补排（版本被取代后重新排队）。
+    Requeue,
+}
+
+impl RenderDirtyReason {
+    /// 诊断行与日志里的短名。
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Assignment => "assignment",
+            Self::HostResync => "host-resync",
+            Self::ModelSettled => "model-settled",
+            Self::SourcePublished => "source-published",
+            Self::RenderEpoch => "render-epoch",
+            Self::UserEdit => "user-edit",
+            Self::Requeue => "requeue",
+        }
+    }
+
+    /// `AtomicU8` 里的编码（诊断用；`0` = 从未置脏）。
+    pub(crate) fn code(self) -> u8 {
+        match self {
+            Self::Assignment => 1,
+            Self::HostResync => 2,
+            Self::ModelSettled => 3,
+            Self::SourcePublished => 4,
+            Self::RenderEpoch => 5,
+            Self::UserEdit => 6,
+            Self::Requeue => 7,
+        }
+    }
+}
+
+/// 首快照「抢一拍」的闸门：成功即归零，失败按指数退避。
+///
+/// 【为什么不是一次性布尔】旧实现是 `swap(true)` 的一次性闸门，失败（素材还没到、
+/// 后台那次算失败）就把它放回去 —— 于是每一轮 20 ms 的视图节拍都会重新抢一次、重新
+/// 失败一次、重新写一行 WARN。现场 7 秒里 4 134 行「did not finish within 250 ms」
+/// 就是这条。退避之后同一个失败只留一行（限流键另有一层），而**成功**会立刻归零。
+///
+/// 【为什么最小间隔不是 0】`has_pending_render_sources()` 要取三张表；把它挂在 20 ms
+/// 节拍上没有必要。250 ms 与「宿主预渲染窗口」（REAPER 实测约 225 ms）同一量级，
+/// 既能在第一块之前抢到，又不会每一拍都去问一遍。
+pub(crate) struct FirstSnapshotGate {
+    last_attempt: Option<std::time::Instant>,
+    backoff: std::time::Duration,
+}
+
+impl Default for FirstSnapshotGate {
+    fn default() -> Self {
+        Self {
+            last_attempt: None,
+            backoff: std::time::Duration::ZERO,
+        }
+    }
+}
+
+impl FirstSnapshotGate {
+    /// 最短间隔：`HFS_FIRST_SNAPSHOT_MS` 可覆盖（`0` = 不节流，只在通知时抢）。
+    ///
+    /// 【为什么保留这个环境变量】旧语义是「在宿主线程上等这么久」，新语义是「两次抢拍
+    /// 之间至少隔这么久」。同名变量换了一种意思会很危险，所以它的新含义写在这里，
+    /// 并且**不再**影响任何等待 —— 这条线程上已经没有任何等待了。
+    fn minimum_interval() -> std::time::Duration {
+        static INTERVAL: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
+        *INTERVAL.get_or_init(|| {
+            std::env::var("HFS_FIRST_SNAPSHOT_MS")
+                .ok()
+                .and_then(|raw| raw.trim().parse::<u64>().ok())
+                .map_or(std::time::Duration::from_millis(250), |ms| {
+                    std::time::Duration::from_millis(ms.min(4_000))
+                })
+        })
+    }
+
+    /// 退避上限：失败之后最多等这么久再试一次。
+    const MAX_BACKOFF: std::time::Duration = std::time::Duration::from_secs(2);
+
+    /// 这一次允不允许抢。`true` 会登记这次尝试并把退避翻倍。
+    pub(crate) fn allow(&mut self, now: std::time::Instant) -> bool {
+        let wait = if self.backoff.is_zero() {
+            Self::minimum_interval()
+        } else {
+            self.backoff.max(Self::minimum_interval())
+        };
+        if self
+            .last_attempt
+            .is_some_and(|at| now.duration_since(at) < wait)
+        {
+            return false;
+        }
+        self.last_attempt = Some(now);
+        self.backoff = if self.backoff.is_zero() {
+            Self::minimum_interval().max(std::time::Duration::from_millis(250))
+        } else {
+            (self.backoff * 2).min(Self::MAX_BACKOFF)
+        };
+        true
+    }
+
+    /// 成功发布了快照：闸门归零，下一次失败从最短间隔重新开始。
+    pub(crate) fn satisfied(&mut self) {
+        self.last_attempt = None;
+        self.backoff = std::time::Duration::ZERO;
+    }
+}
 /// 一份合法的空 `EditState` 字节；编码失败时返回空块（`restore` 把空块当 no-op）。
 fn default_edit_state_bytes() -> Vec<u8> {
     crate::state_channel::EditState::default()

@@ -120,6 +120,19 @@ pub(crate) fn in_host_call() -> bool {
     HOST_CALL_DEPTH.with(Cell::get) > 0
 }
 
+/// 本线程是不是**任何**意义上的宿主线程（宿主调用里，或带宿主线程角色）。
+///
+/// 【为什么不是把 `in_host_call` 直接放宽成这个】两者回答的问题不同，且已有读者依赖
+/// 精确的那个：`kick_peaks`（`host::reaper::media`）用 `in_host_call()` 判断「现在是
+/// 不是另一次宿主调用内部」，而视图节拍线程**正是**它想拒绝的那种场合 —— 但 ARA 模型
+/// 回调不是。把它们并成一个函数会让「导入后建峰值」在节拍线程上被静默跳过。
+///
+/// 【谁该用这个】所有**会等待**的入口：它们要的是「这条线程上不许等」，而不是
+/// 「我们正处在一次宿主调用里」。
+pub(crate) fn on_host_thread() -> bool {
+    in_host_call() || crate::host::thread_mark::host_thread_role().is_some()
+}
+
 /// 一次 ARA 回调的 RAII 守卫（与 HostCallGuard 同一形状，独立阈值与限流键）。
 ///
 /// 【为什么与宿主调用分开】两者的成因不同：宿主调用慢 = 宿主 API 慢；ARA 回调慢 =

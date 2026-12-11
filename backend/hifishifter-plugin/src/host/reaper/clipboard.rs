@@ -3,7 +3,7 @@ use super::{HostClipTarget, HostTrackTarget, NativeHost, RewrittenItem};
 use crate::editor::session::EditorSession;
 use crate::host::geometry::{host_value_compatible, HostClipGeometry};
 use crate::render::document::DocumentSession;
-use crate::render::extension::ExtensionOwner;
+use crate::render::extension::{ExtensionOwner, RenderDirtyReason};
 use crate::sync::MutexExt;
 use hifishifter_kernel::editor::param_authority::PlacedRun;
 use hifishifter_kernel::state::{Clip, TimelineState};
@@ -644,9 +644,7 @@ pub(crate) fn execute_paste(
     for track in &mut new_tracks {
         track.commit();
     }
-    for renderer in document.renderer_owners() {
-        renderer.prepare();
-    }
+    document.notify_render_input_changed(RenderDirtyReason::UserEdit);
     Ok(MediaReceipt {
         created,
         deleted: Vec::new(),

@@ -1,6 +1,6 @@
 //! 按真实 controller 身份索引文档生命周期，不从最后一个创建的文档猜测归属。
 
-use super::extension::ExtensionOwner;
+use super::extension::{ExtensionOwner, RenderDirtyReason};
 use super::ownership::DocumentId;
 use crate::sync::{try_lock_or_recover, MutexExt};
 use ara2_bridge::companion::CompanionControllerBinding;
@@ -2118,9 +2118,7 @@ impl DocumentSession {
             editor.wake_for_source();
         }
         if self.ready.load(Ordering::Acquire) {
-            for owner in self.renderer_owners() {
-                owner.prepare();
-            }
+            self.notify_render_input_changed(RenderDirtyReason::SourcePublished);
         }
     }
 
@@ -5482,12 +5480,12 @@ impl DocumentSession {
         self.log_diag_if_changed();
         for owner in owners {
             owner.refresh_host_state_for_model();
-            // 【这里**绝不**能等】本函数的主要调用者是 ARA 的 `end_editing`（`remap_and_log`
-            // 的尾巴）与存档回调 —— 两者都在宿主线程上，且都是宿主**同步**进入我们的代码。
-            // 传 `None` 让首快照只排队：等它就是把宿主的消息泵扣在这里，现场 REAPER 因此
-            // 被判 `AppHangB1`（`reaper.exe stopped interacting with Windows`）。
-            owner.prepare_with_budget(None);
         }
+        // 【这里**绝不**能等】本函数的主要调用者是 ARA 的 `end_editing`（`remap_and_log`
+        // 的尾巴）与存档回调 —— 两者都在宿主线程上，且都是宿主**同步**进入我们的代码。
+        // 等首快照就是把宿主的消息泵扣在这里，现场 REAPER 因此被判 `AppHangB1`
+        // （`reaper.exe stopped interacting with Windows`）。现在通知本身也不等待。
+        self.notify_render_input_changed(RenderDirtyReason::ModelSettled);
     }
 
     /// 记一次"宿主交回了存档"（证据，不是数据）。
@@ -6142,10 +6140,20 @@ impl DocumentSession {
         // 几条重复 clip。渲染时间线里永远只有一条，所以这个数此前完全不可观测 ——
         // 而"同一个 item 被画成两条 clip"正是用户报的那条症状。
         let dupes = self.presentation_dupes.load(Ordering::Acquire);
+        // 【dirty 是本轮"通知"纪律的读数】"文档级变化只通知、不等待"意味着一次变化
+        // 之后会有一批实例标脏、各自异步算完再清位。稳态下这个数应当归零；一直非零
+        // 就是"通知了但没有人算"（准备队列已死 / 版本闸永远失配）。
+        let owners = self.renderer_owners();
+        let dirty = owners.iter().filter(|owner| owner.render_dirty()).count();
+        let dirty_reason = owners
+            .iter()
+            .find(|owner| owner.render_dirty())
+            .map_or(0, |owner| owner.render_dirty_reason());
         format!(
             "[hfs] diag v1 ara{{regions={regions} items={items} authorized={authorized} \
 pcm={pcm} facts={facts} published={published} failed={failed} clips={clips} \
-clips_src={clips_src} dupes={dupes}}}"
+clips_src={clips_src} dupes={dupes} dirty={dirty}/{instances} dirty_reason={dirty_reason}}}",
+            instances = owners.len()
         )
     }
 
@@ -6266,19 +6274,29 @@ clips_src={clips_src} dupes={dupes}}}"
     pub fn invalidate_render_input(&self) {
         self.render_epoch.fetch_add(1, Ordering::AcqRel);
         self.note_render_epoch_pressure();
-        let owners = self
-            .renderers
-            .lock_or_recover()
-            .iter()
-            .filter_map(|lease| lease.owner.upgrade())
-            .filter(|owner| !owner.is_closed())
-            .collect::<Vec<_>>();
-        for owner in owners {
-            // 【先刷新旁通缓存，再通知重排】重排是否真的发生取决于各 owner 自己缓存里的
-            // 旁通读数；缓存还是旧的时，刚被解除旁通的那个实例会以"我被旁通了"为由
-            // 直接返回，用户解除旁通后仍然没有声音。
+        self.notify_render_input_changed(RenderDirtyReason::RenderEpoch);
+    }
+
+    /// 文档级变化只**通知**：每个实例置脏并唤醒**它自己的** worker。
+    ///
+    /// # 为什么不再是「遍历全部 owner 去 prepare」
+    ///
+    /// 那是 O(N) 次投递，而 N 由宿主决定 —— REAPER 为每个 playback region 建一个实例，
+    /// 单轨 52 个 item 就是 53 个。更要紧的是旧 `prepare()` 会**在调用者线程上等**
+    /// 首快照：一次 `endEditing` 于是变成 53 × 250 ms 的"等待预算"，而这条调用链
+    /// 就在宿主的消息泵上。现场一次导入卡 5.67 s、被判 `AppHangB1`，就是这笔账。
+    ///
+    /// 现在通知是 O(N) 的两次原子写与一次条件投递（已有在跑/待跑作业时不重复排队），
+    /// 且**任何**路径都不等待。谁真的需要重算由每个实例自己的版本闸决定。
+    ///
+    /// # 为什么要先刷新旁通缓存
+    ///
+    /// 重排是否真的发生取决于各 owner 自己缓存里的旁通读数；缓存还是旧的时，刚被解除
+    /// 旁通的那个实例会以"我被旁通了"为由直接返回，用户解除旁通后仍然没有声音。
+    pub(crate) fn notify_render_input_changed(&self, reason: RenderDirtyReason) {
+        for owner in self.renderer_owners() {
             owner.refresh_host_bypass_cache();
-            owner.prepare();
+            owner.mark_render_dirty(reason);
         }
     }
 

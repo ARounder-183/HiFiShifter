@@ -41,6 +41,36 @@ impl OfflineReadiness {
     }
 }
 
+/// 合并闸的**所有权票据**：谁把它交给作业，谁就不再持有"在途"声明；作业被丢弃
+/// （邮箱只保留最新一条待办）时票据随闭包一起 drop，闸同样被还回去。
+///
+/// 【为什么票据必须被**移进闭包**】`PreparationQueue` 只保留最新一条待办：后一个
+/// `request` 会**直接丢弃**前一条待办，而那条闭包里的代码一行都不会执行。任何"在
+/// 闭包里才建立"的守卫于是永远建立不了，而一个在**外面**建立、只由作业结束负责归还
+/// 的闸就会永久卡在"在途" —— 本实例此后再也不重算，且完全安静。
+struct FlightTicket(Arc<ExtensionOwner>);
+
+impl Drop for FlightTicket {
+    fn drop(&mut self) {
+        self.0.prepare_inflight.store(false, Ordering::Release);
+    }
+}
+/// 让一个实例只刷新**它自己**的宿主几何与清单（绝不遍历文档上的其它实例）。
+///
+/// 【为什么必须收窄成「自己」】这一对动作的代价是**一整次宿主工程枚举**（folder 树 +
+/// 每条后代轨道的 item × take）。让每一个实例的绑定/分配回调去遍历全部 owner，等于把这个
+/// 代价乘以实例数：第 k 个实例绑定时要枚举 k 次，插入 52 个实例总计约 1 352 次完整枚举，
+/// 而它们全部跑在宿主同步进入的 `bindDocumentToExtension` 栈上（实测插入阻塞 5.67 s）。
+///
+/// 【为什么不是「什么都不做」】几何与清单是**本实例写回指向**的依据：它的 take FX 位置、
+/// `parent(2)` 指向哪条 take、清单里哪条 item 属于它 —— 这些必须在绑定/分配变化后的第一
+/// 拍就正确，否则用户拖一下 FX 就会写到别人的 take 上。文档级的那份清单由 20 ms 的视图
+/// 定时器负责，它本来就有节流与令牌闸。
+fn owner_refresh_self(owner: &ExtensionOwner) {
+    owner.refresh_host_geometry();
+    owner.refresh_ui_inventory();
+}
+
 /// 给本实例发一个一次性 writer 身份（详见 [`NEXT_WRITER_ID`]）。
 fn assign_writer_id(owner: &ExtensionOwner) {
     if owner.writer_id.load(Ordering::Acquire) != 0 {
@@ -228,10 +258,14 @@ impl ExtensionOwner {
                     // playback 角色交给某个实例。报一次读数，便于从日志判断
                     // "到底有没有实例在渲染"。
                     document.report_playback_ownership();
-                    for renderer in owners {
-                        renderer.refresh_host_geometry();
-                        renderer.prepare();
-                    }
+                    // 【只做自己的那三件事】旧实现让**每一个**实例的分配回调去遍历
+                    // 全部 owner 做「刷几何 + 刷清单 + prepare」：第 k 个实例绑定时要
+                    // 枚举 k 次宿主工程，插入 52 个实例总计约 1 352 次完整枚举，全部
+                    // 跑在宿主的 `bindDocumentToExtension` 栈上（实测插入阻塞 5.67 s）。
+                    // 现在：自己的几何/清单立刻刷新（它关乎本实例的写回指向），其余
+                    // 交给 20 ms 的视图定时器 —— 那条路径本来就有节流与令牌闸。
+                    owner_refresh_self(&owner);
+                    document.notify_render_input_changed(RenderDirtyReason::Assignment);
                 }
             },
         );
@@ -296,11 +330,10 @@ impl ExtensionOwner {
         // 【新文档必须从一次完整枚举开始】`ui_tracks` / `region_items` 是文档级
         // 缓存，重绑后是一份空表；只靠 20ms 定时器要等到节流窗口过期才会填。
         // 这里同步采一次，界面在绑定成功的当帧就能看到 item 与授权媒体。
-        for renderer in document.renderer_owners() {
-            renderer.refresh_host_geometry();
-            renderer.refresh_ui_inventory();
-            renderer.prepare();
-        }
+        // 【同上：只做自己的】见分配观察器里那段说明 —— 逐实例扇出是 O(N²) 次宿主
+        // 枚举，而它们全在宿主同步进入的绑定栈上。
+        owner_refresh_self(self);
+        document.notify_render_input_changed(RenderDirtyReason::Assignment);
         // 【触发点②：实例绑定】重开工程时"先给存档、再交付模型"，而存档到达那一刻
         // 还没有任何 owner —— 于是合并的唯一入口（`prepare_renderers`）要等宿主收口。
         // 绑定是**图已经长出来**的第一个确定时刻，在这里补一次尝试。
@@ -416,58 +449,64 @@ impl ExtensionOwner {
         }
     }
 
-    /// 首快照同步发布的等待预算。
+    /// 让本实例排一次渲染准备。
     ///
-    /// 【为什么从 2 s 降到 250 ms】那个上界的本意是"第一块之前必须有内容"，但它支付
-    /// 的是**宿主消息泵**的时间。现场一次导入的挂起里，2 s 的上界意味着宿主每问一次
-    /// 就卡满两秒，Windows 直接判 `AppHangB1`。250 ms 覆盖实测的宿主预渲染窗口
-    /// （REAPER ≈225 ms），超过它的合成本来也不可能在宿主问第一块之前完成 —— 继续等
-    /// 只会把宿主拖死，而实时通路的 `layered` 回退已经保证那一段不是静音。
-    pub(crate) const FIRST_SNAPSHOT_BUDGET: std::time::Duration =
-        std::time::Duration::from_millis(250);
-
-    /// 首快照的等待预算，可用 `HFS_FIRST_SNAPSHOT_MS` 覆盖（0 = 只排队，不等待）。
+    /// # 这一轮改了什么
     ///
-    /// 【为什么必须可配置】250 ms 是"宿主预渲染窗口"的实测值（REAPER ≈225 ms），
-    /// 但那个窗口随工程规模、磁盘与插件数变化。现场一条 8 实例的会话里它连续 6 次
-    /// 不够（`the first snapshot did not finish within 250 ms`），而每次不够都意味着
-    /// 宿主在这条线程上白等了 250 ms。把它做成旋钮，用户/支持人员可以按自己的机器
-    /// 调，而不是改代码重编译。
+    /// 旧实现有一个"首快照等待预算"（默认 250 ms，`HFS_FIRST_SNAPSHOT_MS` 可调）：
+    /// 排完队之后**在调用者线程上** `wait_idle_until(deadline)`。而这条函数几乎总是
+    /// 被宿主线程调用（ARA 模型回调、写回、分割、剪贴板、视图节拍），于是那 250 ms
+    /// 花掉的是**宿主的消息泵**。现场 REAPER 一次导入就因此被判 `AppHangB1`
+    /// （"stopped interacting with Windows and was closed"）。
     ///
-    /// 【为什么有上限】它是**宿主消息泵**的时间：4 s 已经是"用户能感觉到的卡顿"
-    /// 的量级。再大就不是调参而是换一种故障。
-    pub(crate) fn first_snapshot_wait() -> std::time::Duration {
-        Self::first_snapshot_wait_from(std::env::var("HFS_FIRST_SNAPSHOT_MS").ok().as_deref())
-    }
-
-    /// 预算解析本体（纯函数：环境变量只在 `first_snapshot_wait` 里读一次）。
+    /// 更糟的是它被**放大**了：文档级变化会扇出到本文档的每一个实例（REAPER 一个
+    /// playback region 一个实例，单轨 52 个 item ⇒ 53 个实例），于是一次 `endEditing`
+    /// 就是 53 × 250 ms 的等待预算，而且每个实例还可能再扇出一次。
     ///
-    /// 【为什么抽出来】"0 = 只排队"、"非法值回退默认"、"上限 4 s" 是三条会被
-    /// 悄悄改坏的边界，而它们不该只能靠"设一个环境变量再跑一遍"来验证。
-    pub(crate) fn first_snapshot_wait_from(raw: Option<&str>) -> std::time::Duration {
-        let default = Self::FIRST_SNAPSHOT_BUDGET;
-        let Some(raw) = raw else { return default };
-        match raw.trim().parse::<u64>() {
-            Ok(ms) => std::time::Duration::from_millis(ms.min(4_000)),
-            Err(_) => default,
-        }
-    }
-
+    /// 现在：**只排队，绝不等待**。第一块之前有没有内容由两件事保证 ——
+    ///   * 实时通路的 `layered` 回退：快照没就绪时输出宿主原声总线（`input_at`），
+    ///     比一串零诚实，也不会被烘进宿主的 ARA 缓存；
+    ///   * 离线/导出通路的 `prepare_offline_blocking`：它显式地等，且**只在专用
+    ///     worker 上**被允许（`in_host_call()`/宿主线程角色为真时直接拒绝）。
     pub fn prepare(&self) {
-        let budget = Self::first_snapshot_wait();
-        // 0 表示"只排队"：与宿主回调上同一条路径（见 `first_snapshot_budget`）。
-        let budget = (!budget.is_zero()).then_some(budget);
-        self.prepare_with_budget(budget);
-    }
-
-    /// 与 [`Self::prepare`] 相同，但可以指定首快照的等待预算（`None` = 只排队）。
-    ///
-    /// 【谁传 `None`】所有**宿主回调链**：`DocumentSession::prepare_renderers` 从
-    /// `end_editing` 进来，写回/分割/剪贴板从宿主命令进来。那些线程上一律不许等 ——
-    /// 这是本轮的主题（见 `host::reentrancy` 的模块文档）。
-    pub(crate) fn prepare_with_budget(&self, budget: Option<std::time::Duration>) {
         // 【B0】先报告上一批可疑块。放在早退**之前**：Capture 实例在没有素材时
         // `renders()` 为假，而那正是"刚录完、播放中"这个最需要读数的时刻。
+        self.log_click_report();
+        self.log_capture_report();
+        self.log_snapshot_readout();
+        self.wake_prepare(RenderDirtyReason::UserEdit);
+    }
+
+    /// 置脏并**只**唤醒本实例的 worker（不等待、不扇出、可合并）。
+    ///
+    /// 【为什么所有"该重算了"的入口都收敛到这一条】见 [`RenderDirtyReason`]：扇出
+    /// 本身是 O(N)，而 N 可以是 52。文档级变化只负责通知（
+    /// [`super::document::DocumentSession::notify_render_input_changed`]），每个实例
+    /// 自己决定这一轮要不要算。
+    ///
+    /// 【为什么重复通知是安全的】`wake_prepare` 在"已经有一个在跑/待跑"时直接返回；
+    /// 那一轮结束时会在自己的事务里看到最新版本，因此合并不会漏掉任何一次变化。
+    pub(crate) fn mark_render_dirty(&self, reason: RenderDirtyReason) {
+        if self.is_closed() || !self.renders() {
+            return;
+        }
+        self.render_dirty.store(true, Ordering::Release);
+        self.render_dirty_reason
+            .store(reason.code(), Ordering::Release);
+        self.wake_prepare(reason);
+    }
+
+    /// 本实例的渲染输入是否被标记为脏。
+    pub(crate) fn render_dirty(&self) -> bool {
+        self.render_dirty.load(Ordering::Acquire)
+    }
+
+    /// 最近一次置脏的原因（`0` = 从未）。
+    pub(crate) fn render_dirty_reason(&self) -> u8 {
+        self.render_dirty_reason.load(Ordering::Acquire)
+    }
+
+    fn wake_prepare(&self, reason: RenderDirtyReason) {
         self.log_click_report();
         self.log_capture_report();
         self.log_snapshot_readout();
@@ -479,9 +518,9 @@ impl ExtensionOwner {
         // 判据只认宿主自己报的读数（见 `sample_host_bypass`）：非 REAPER 宿主恒为
         // Unknown，走的是改动前的行为。
         //
-        // 【为什么用 `fresh_host_bypass`】`host_bypass` 给的是"最后一次确定读到的
-        // 结论"，它可能已经过期（宿主换轨 / 切工程 / 卸载 FX）。拿过期读数挡渲染，
-        // 用户解除旁通后就没有声音了；而"从没读到过"更不是旁通。两者都必须回到
+        // 【为什么用 `fresh_host_bypass`】`host_bypass` 给的是「最后一次确定读到的
+        // 结论」，它可能已经过期（宿主换轨 / 切工程 / 卸载 FX）。拿过期读数挡渲染，
+        // 用户解除旁通后就没有声音了；而「从没读到过」更不是旁通。两者都必须回到
         // 改动前的行为（照常渲染）。
         if self.fresh_host_bypass() == Some(crate::host::reaper::FxBypass::Bypassed) {
             return;
@@ -489,8 +528,7 @@ impl ExtensionOwner {
         // 源/assignment撤销在文档事务内清理；此函数只排队，不能在事务外clear旧任务刚发布的音频。
         #[cfg(test)]
         self.prepare_requests.fetch_add(1, Ordering::AcqRel);
-        let weak = self.prepare_owner.lock_or_recover().clone();
-        let Some(weak) = weak else {
+        let Some(weak) = self.prepare_owner.lock_or_recover().clone() else {
             return;
         };
         if self.is_bound() {
@@ -509,18 +547,67 @@ impl ExtensionOwner {
                 return;
             }
         }
-        // 【第一次只是"抢一拍"，不再同步】见 `request_first_snapshot`。
-        self.request_first_snapshot(budget);
-        self.ensure_preparation();
-        if let Some(worker) = self.preparation() {
-            if let Err(error) = worker.request(Box::new(move |cancel| {
-                weak.upgrade()
-                    .ok_or("renderer closed".to_owned())?
-                    .prepare_job(cancel)
-            })) {
-                log::warn!("[ara] preparation unavailable: {error}");
-            }
+        // 【合并】已经有一个**本实例的**作业在途 ⇒ 不再排队。
+        //
+        // 那一轮结束时会重新看 `render_dirty`：若期间又有人置脏，它自己补排一次
+        // （见 `FlightTicket` 与 `requeue_dirty`）。因此合并不会漏掉变化，而每条通知都排一次队会在
+        // 52 实例的工程里堆出 52 条互相争预算的作业。
+        if self.prepare_inflight.swap(true, Ordering::AcqRel) {
+            return;
         }
+        self.note_first_snapshot_attempt();
+        self.ensure_preparation();
+        let Some(worker) = self.preparation() else {
+            // 【闸门必须在这里还回去】`prepare_inflight` 是合并闸，漏还一次就等于
+            // 本实例此后**再也不重算** —— 一个安静的永久停摆。
+            self.prepare_inflight.store(false, Ordering::Release);
+            return;
+        };
+        let Some(owner) = weak.upgrade() else {
+            self.prepare_inflight.store(false, Ordering::Release);
+            return;
+        };
+        let ticket = FlightTicket(owner.clone());
+        if let Err(error) = worker.request(Box::new(move |cancel| {
+            let ticket = ticket;
+            let result = owner.prepare_job(cancel);
+            if result.is_ok() {
+                owner.render_dirty.store(false, Ordering::Release);
+            }
+            // 【先还闸再补排】顺序反了的话 `requeue_dirty` 会看到 `prepare_inflight`
+            // 仍为真、于是自己的补排被自己挡掉。
+            drop(ticket);
+            owner.requeue_dirty();
+            result
+        })) {
+            self.prepare_inflight.store(false, Ordering::Release);
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "ara.prepare.queue-failed",
+                format_args!(
+                    "[ara] preparation unavailable ({}): {error}",
+                    reason.as_str()
+                ),
+            );
+        }
+    }
+    /// 置脏之后补排一次（版本被取代 / 作业结束时仍有新置脏）。
+    ///
+    /// 【为什么补排要过重试闸】持久失败（源永远读不出、模型永远不收敛）会让
+    /// 「失败 ⇒ 仍有脏 ⇒ 补排 ⇒ 失败」变成一条自旋。`PrepareRetryGate` 把它钉在
+    /// 每个窗口最多三次，并把"没有收敛"如实写进日志。
+    fn requeue_dirty(&self) {
+        if !self.render_dirty.load(Ordering::Acquire) {
+            return;
+        }
+        let allowed = self
+            .prepare_retry
+            .lock_or_recover()
+            .allow(std::time::Instant::now());
+        if !allowed {
+            return;
+        }
+        self.wake_prepare(RenderDirtyReason::Requeue);
     }
     /// 调用者持document事务；完整两输出率发布成功后才登记，不额外持有源或快照。
     ///
@@ -636,7 +723,11 @@ impl ExtensionOwner {
         self: &Arc<Self>,
         deadline: std::time::Instant,
     ) -> Result<(), String> {
-        if crate::host::in_host_call() {
+        // 【判据是「任何宿主线程」，不只是「正在一次宿主调用里」】这条线程会 `sleep` 满
+        // 15 s 的预算。视图节拍（`plugin_register("timer")`）与 ARA 模型回调都是宿主
+        // 主线程，但它们**不是**一次 `HostCallGuard` 的作用域 —— 只看 `in_host_call()`
+        // 会把它们漏掉，而那正是旧 `AppHangB1` 的发生地。
+        if crate::host::on_host_thread() {
             return Err(
                 "offline preparation must not block a host callback; it belongs on a worker".into(),
             );
@@ -728,116 +819,64 @@ impl ExtensionOwner {
             worker.wait_idle_until(deadline)?;
         }
     }
-    /// 宿主拿到 region 之后**立刻**开始渲染，而渲染线程不会等后台队首的任务。
+    /// 首快照的「抢一拍」记一步：**只是读数与限流，不排队**。
     ///
-    /// 【为什么要在 `prepare()` 里抢这一拍】实测（REAPER，48 kHz）：实例建好到第一份
-    /// 快照发布之间，宿主已经渲染了 21 个块（≈225 ms），那段窗口里 `copy_block_at`
-    /// 没有快照。抢一拍的价值是把这段窗口尽量压短。
+    /// 【为什么它不再自己排队】旧实现从 `prepare()` 里直接 `worker.request` 抢一个
+    /// 首快照作业，而 `prepare()` 末尾又会排一个 —— 两条路径都只是排队，看起来无害，
+    /// 但它们让「这一轮到底排了几次队」变成不可判定的。现在排队只有一个出口
+    /// （`wake_prepare`），这里只负责回答两个问题：这次抢拍该不该记一笔（退避闸），
+    /// 以及上一轮失败的真因是什么（读数）。
     ///
-    /// 【为什么**不再**在调用线程上等它做完】旧实现在这里 `wait_idle_until(2 s)`，理由是
-    /// "第一块之前必须有内容"。那个理由本身没错，但代价选错了支付方：`prepare()` 的调用者
-    /// 几乎全部在**宿主线程**上（ARA 模型回调、写回、视图节拍），于是那 2 秒花掉的是
-    /// 宿主的消息泵。现场（2026-11-25，REAPER 7.8.5）`文件 → 导入媒体` 之后主线程就停在
-    /// 这里，Windows 记录 `AppHangB1` ——"stopped interacting with Windows and was closed"。
-    ///
-    /// 【那"第一块之前必须有内容"怎么办】它有两个**不需要阻塞宿主**的替代：
-    ///
-    ///   1. 实时通路：快照未就绪时 `CaptureOutput::Untouched` 以 `layered: true` 输出，
-    ///      回退取宿主输入总线（`snapshot.rs` 的 `input_at`）—— 那是宿主本来会播的东西，
-    ///      比一串零诚实得多，也不会被烘进宿主的 ARA 缓存；
-    ///   2. 离线/导出通路：`prepare_offline_until` 显式地等（它有一次性的预算与自己的
-    ///      收敛判据），那条路不在宿主的消息泵上。
-    ///
-    /// 【为什么保留一次性闸门】`has_pending_render_sources()` 要取三张表；把它挂在 20 ms
-    /// 节拍上没有必要。抢过一拍之后，后续的排队由 `prepare()` 末尾那次 `worker.request`
-    /// 负责 —— 它本来就是每拍都在做的。
-    /// 首快照这一次允许等多久（`None` = 只排队）。
-    ///
-    /// 【判据只有一条】**宿主回调链上不许等**。`in_host_call()` 为真说明这条线程是
-    /// 宿主同步进入我们的（`UpdateItem` / `UpdateArrange` / `SetItemStateChunk` /
-    /// 撤销跳转 / 导入……），它此刻唯一的职责是把控制权还给宿主的消息泵。
-    ///
-    /// 【为什么抽成纯函数】它是这一轮的核心纪律，必须能被直接断言 —— 藏在
-    /// `request_first_snapshot` 里就只能靠"跑一遍再量耗时"来间接证明。
-    pub(crate) fn first_snapshot_budget(
-        requested: Option<std::time::Duration>,
-    ) -> Option<std::time::Duration> {
-        if crate::host::in_host_call() {
-            None
-        } else {
-            requested
-        }
-    }
-
-    fn request_first_snapshot(&self, budget: Option<std::time::Duration>) {
+    /// 【为什么仍然需要退避闸】它会去读三张表（regions → sources → edit_sources）
+    /// 判断素材在不在。素材可能几十毫秒后才到（宿主授权是异步的），而通知可能连着来
+    /// 好几条 —— 没有闸时每一条都会走一遍这三张表，并在失败时重复写同一行读数。
+    fn note_first_snapshot_attempt(&self) {
         if !self.is_bound() {
             return;
         }
         // 【为什么只在有原生扩展时做】会提前渲染的宿主，就是会按 region 抢在播放头
         // 之前把音频烘进自己缓存的宿主（REAPER 的 ARA 渲染器实测 100% 走 prefetch）。
-        // 没有原生扩展就没有这条渲染通路，"第一块之前必须有内容"也就无从谈起 —— 那
+        // 没有原生扩展就没有这条渲染通路，「第一块之前必须有内容」也就无从谈起 —— 那
         // 一侧保持改动前的行为，别为一条用不上的前提在别处多算一次完整合成。
         if self.native_host().is_none() {
             return;
         }
-        if self.first_snapshot_inlined.swap(true, Ordering::AcqRel) {
-            return;
-        }
+        // 【成功即归零】快照已经齐了：下一次真的失去它时，应该从最短间隔重新开始，
+        // 而不是继承上一次失败留下的长退避。
         if self.snapshots.iter().all(|snapshot| snapshot.is_ready()) {
+            self.first_snapshot_gate.lock_or_recover().satisfied();
             return;
         }
-        // 【素材还没到就别把这一次机会用掉】宿主授权源 PCM 是异步的（实测 32 ms），
-        // 而 `prepare_job` 在源还没到时会以 `MissingSource` 失败。这一拍只允许抢一次 ——
-        // 在素材到达之前就花掉，等于等宿主真正开始问音频时我们再没有机会。
+        // 【素材还没到就别把这一拍算失败】没有源 PCM 时 `prepare_job` 必然
+        // `MissingSource`。这一拍不登记、不推进退避 —— 它什么都还没试。
         if !self.has_pending_render_sources() {
-            self.first_snapshot_inlined.store(false, Ordering::Release);
             return;
         }
-        let Some(weak) = self.prepare_owner.lock_or_recover().clone() else {
-            self.first_snapshot_inlined.store(false, Ordering::Release);
-            return;
-        };
-        self.ensure_preparation();
-        let Some(worker) = self.preparation() else {
-            self.first_snapshot_inlined.store(false, Ordering::Release);
-            return;
-        };
-        // 【为什么是排队而不是直接调 `prepare_job`】它会在这条线程上跑一次完整合成，
-        // 而这条线程是宿主的。让 worker 做；`prepare()` 末尾还会再排一次，两处都只是
-        // 排队，不会叠加成"每问一次就阻塞一次"。
-        if let Err(error) = worker.request(Box::new(move |cancel| {
-            weak.upgrade()
-                .ok_or("renderer closed".to_owned())?
-                .prepare_job(cancel)
-        })) {
-            log::warn!("[ara] the first snapshot could not be queued: {error}");
-            self.first_snapshot_inlined.store(false, Ordering::Release);
+        if !self
+            .first_snapshot_gate
+            .lock_or_recover()
+            .allow(std::time::Instant::now())
+        {
             return;
         }
-        // 【纪律的读数】`in_host_call()` 为真 = 我们正处在一次宿主调用里（宿主 API
-        // 同步回调进来的）。那种线程上**任何**等待都是在扣宿主的消息泵，所以只排队。
-        // `HFS_HOST_WATCHDOG=0` 只关掉看门狗日志，不影响这条判据。
-        let budget = Self::first_snapshot_budget(budget);
-        let Some(budget) = budget else {
-            log::debug!(
-                "[ara] the first snapshot was queued; in_host_call={} (this thread must not wait)",
-                crate::host::in_host_call()
-            );
-            return;
-        };
-        let deadline = std::time::Instant::now() + budget;
-        let _ = worker.wait_idle_until(deadline);
-        if self.snapshots.iter().all(|snapshot| snapshot.is_ready()) {
-            log::info!("[ara] the first snapshot is ready before the host can ask for audio");
-            return;
+        // 【失败原因要如实说出来】首块没有内容时，现场唯一可查的线索就是上一轮 job
+        // 的失败原因。旧实现只写「did not finish within 250 ms」—— 那是一个与事实
+        // 无关的常量（实测只等了 3–8 ms，因为 `wait_idle_until` 等的是**邮箱空闲**）。
+        if let Some(error) = self.preparation().and_then(|worker| worker.state().1) {
+            Self::note_first_snapshot_miss(&format!("worker_error: {error}"));
         }
-        self.first_snapshot_inlined.store(false, Ordering::Release);
-        log::warn!(
-            "[ara] the first snapshot did not finish within {} ms; the background worker keeps going (raise HFS_FIRST_SNAPSHOT_MS to wait longer on this machine, 0 = queue only)",
-            budget.as_millis()
-        );
     }
 
+    /// 首快照没抢到的那一行。**必须按限流键发**，否则一次失败会被每一拍重报一遍。
+    fn note_first_snapshot_miss(reason: &str) {
+        hifishifter_kernel::log_limiter::emit_limited_key(
+            log::Level::Debug,
+            "ara.first-snapshot.missed",
+            format_args!(
+                "[ara] the first snapshot is not ready yet ({reason}); the background worker keeps going and the realtime path falls back to the host bus until it is"
+            ),
+        );
+    }
     /// 已分配的 region 里，是否至少有一条的源 PCM 已经在手上。
     ///
     /// 【为什么这件事要单独判】见 `request_first_snapshot`：没有源 PCM 的
@@ -1021,6 +1060,9 @@ impl ExtensionOwner {
                         .map_err(|e| format!("snapshot publish failed: {e:?}"))?;
                 }
                 self.record_prepared(model, edit, epoch, assignment, keys.clone());
+                // 【发布成功 ⇒ 首快照闸门归零】下一次真的失去快照时从最短间隔重新开始，
+                // 而不是继承失败留下的长退避。（脏位由 `prepare_job` 统一清。）
+                self.first_snapshot_gate.lock_or_recover().satisfied();
                 log::info!(
                 "[ara] background snapshot ready role={} revision={edit} model={model} regions={}",
                 self.role.load(Ordering::Relaxed),
@@ -1068,7 +1110,7 @@ impl ExtensionOwner {
             }
             return;
         }
-        self.prepare();
+        self.mark_render_dirty(RenderDirtyReason::Requeue);
     }
 
     /// 发布前扫一遍快照**内容**：短洞（2 ~ 250 ms、两侧都有信号）是"断断续续"的直接证据。

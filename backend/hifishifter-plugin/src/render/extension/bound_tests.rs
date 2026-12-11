@@ -1725,39 +1725,40 @@ fn one_instance_assignment_does_not_invalidate_another_prepared_version() {
     second.document_closed();
     document.close();
 }
-/// **同步发布第一份快照的前提：源 PCM 必须已经在手上。**
+/// **首快照闸门：第一次放行、窗口内拒绝、失败翻倍退避、成功归零。**
 ///
-/// 【为什么这条是"每隔一小会儿一个静音断点"的一半】**宿主不会等我们的后台队列**：
-/// 实例建好之后 REAPER 立刻按 region 一块块渲染（实测 21 个块 ≈225 ms 里我们还没有
-/// 快照，于是逐样本写零，而宿主把那些零烘进自己的 ARA 缓存）。所以第一份快照必须在
-/// **首快照预算的三条边界。**
-///
-/// 【为什么钉死】`HFS_FIRST_SNAPSHOT_MS` 是"这台机器等多久"的唯一旋钮，而它的三个
-/// 边界各自会以不同方式坏掉：
-/// - `0` 必须等于"只排队"（否则用户以为关掉了等待，其实还是卡 250 ms）；
-/// - 非法值必须回退默认（否则一次手误让首块永远等不到）；
-/// - 上限 4 s 必须生效（它是宿主消息泵的时间，没有上限就不是调参）。
+/// 【为什么这条取代了「等待预算的三条边界」】旧实现把预算当**等待时长**
+/// （`HFS_FIRST_SNAPSHOT_MS`），于是「这台机器等多久」直接等于「宿主消息泵被按住多久」
+/// —— 现场 REAPER 一次导入就因此被判 `AppHangB1`。等待已经整条删除；同一份配置现在
+/// 只决定**两次抢拍之间的最短间隔**，而闸门本身还负责「失败之后别再每一拍重抢一次」
+/// （现场 7 秒里 4 134 行 `did not finish within 250 ms` 就是缺了它）。
 #[test]
-fn the_first_snapshot_budget_is_configurable_and_bounded() {
-    let default = ExtensionOwner::FIRST_SNAPSHOT_BUDGET;
-    assert_eq!(ExtensionOwner::first_snapshot_wait_from(None), default);
-    assert_eq!(
-        ExtensionOwner::first_snapshot_wait_from(Some("0")),
-        std::time::Duration::ZERO
+fn the_first_snapshot_gate_backs_off_and_resets_on_success() {
+    let mut gate = super::FirstSnapshotGate::default();
+    let start = std::time::Instant::now();
+    assert!(gate.allow(start), "第一次必须放行");
+    assert!(
+        !gate.allow(start + std::time::Duration::from_millis(1)),
+        "最短间隔之内不得重抢"
     );
-    assert_eq!(
-        ExtensionOwner::first_snapshot_wait_from(Some(" 900 ")),
-        std::time::Duration::from_millis(900)
+    // 第一次失败之后退避翻倍：窗口 1 里放行一次，窗口 2 必须更长。
+    let first_window = start + std::time::Duration::from_millis(300);
+    assert!(gate.allow(first_window), "首个窗口到期必须重试");
+    assert!(
+        !gate.allow(first_window + std::time::Duration::from_millis(300)),
+        "第二次失败之后退避必须翻倍"
     );
-    assert_eq!(
-        ExtensionOwner::first_snapshot_wait_from(Some("60000")),
-        std::time::Duration::from_millis(4_000),
-        "上限必须生效：这是宿主消息泵的时间"
-    );
-    assert_eq!(
-        ExtensionOwner::first_snapshot_wait_from(Some("nonsense")),
-        default,
-        "非法值必须回退默认，而不是变成 0"
+    // 退避有上限：再怎么失败也不会超过两秒。
+    let mut later = first_window;
+    for _ in 0..8 {
+        later += std::time::Duration::from_secs(2);
+        assert!(gate.allow(later), "上限之内必须每两秒重试一次");
+    }
+    // 成功发布 ⇒ 归零：下一次从最短间隔重新开始。
+    gate.satisfied();
+    assert!(
+        gate.allow(later + std::time::Duration::from_millis(300)),
+        "成功之后闸门必须归零"
     );
 }
 /// 宿主问第一块之前就发布 —— 这也意味着"什么时候可以同步发布"必须判准：源 PCM 由
@@ -1866,35 +1867,34 @@ fn the_ara_render_fact_fallback_merges_with_native_facts_instead_of_replacing_th
     assert!(entry.timestretch, "ARA 能给出的字段必须照实更新");
 }
 
-/// **不变量：宿主回调链上的首快照只排队，绝不等待 worker。**
+/// **不变量：`prepare()` 在任何线程上都不等待。**
 ///
 /// 【为什么钉死】现场 REAPER 7.8.5 的 `AppHangB1` 就是这条：`endEditing` 里等了 2 s
-/// 的 `wait_idle_until`，Windows 判主线程"不再与窗口交互"并关掉它。上界不是零 ——
+/// 的 `wait_idle_until`，Windows 判主线程「不再与窗口交互」并关掉它。上界不是零 ——
 /// 只要宿主在必须立刻返回的回调里等，它就已经在挂起的路上了。
+///
+/// 判据直接读 `PreparationQueue::waits()`：等待次数必须**恒为 0**，与是否在宿主调用里、
+/// 是否有素材、是否已经就绪全都无关。
 #[test]
-fn a_host_callback_never_asks_the_worker_to_wait() {
-    let budget = std::time::Duration::from_millis(250);
-    // 守卫外：预算照用（离线/测试这类非宿主线程可以等一个有界的时间）。
+fn prepare_never_asks_the_worker_to_wait() {
+    let (model, owner, _identity) = crate::editor::session::tests::fixture();
+    let document = model.session();
+    let baseline = owner.preparation().map_or(0, |queue| queue.waits());
     assert_eq!(
-        ExtensionOwner::first_snapshot_budget(Some(budget)),
-        Some(budget)
+        baseline, 0,
+        "夹具建立过程不得有等待（否则本用例对缺陷不敏感）"
     );
-    assert_eq!(ExtensionOwner::first_snapshot_budget(None), None);
+    owner.prepare();
     {
         let _call = crate::host::HostCallGuard::enter("test");
-        assert_eq!(
-            ExtensionOwner::first_snapshot_budget(Some(budget)),
-            None,
-            "宿主调用里必须降级成\"只排队\""
-        );
+        owner.prepare();
     }
-    // 守卫退出后立刻恢复：一次宿主调用不能永久关掉这条能力。
-    assert_eq!(
-        ExtensionOwner::first_snapshot_budget(Some(budget)),
-        Some(budget)
-    );
+    owner.prepare();
+    document.prepare_renderers();
+    let waits = owner.preparation().map_or(0, |queue| queue.waits());
+    assert_eq!(waits, 0, "准备入口不得在任何线程上等待 worker");
+    document.close();
 }
-
 /// **不变量：`prepare_renderers` 走的是"只排队"那条。**
 ///
 /// 【为什么单独一条】`DocumentSession::prepare_renderers` 的主要调用者是 ARA 的
