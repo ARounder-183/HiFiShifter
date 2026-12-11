@@ -481,10 +481,17 @@ impl NativeHost {
             let read_take = |take: *mut c_void, is_active: bool| -> Option<UiTake> {
                 let geometry = match self.geometry_for_take(take, authorized) {
                     Ok(geometry) => geometry,
+                    // 【为什么必须限流】这一行是「授权在枚举中途被撤销」的唯一指纹，
+                    // 而撤销是**常态**：REAPER 按 region 建实例，一个实例的分配抖动会
+                    // 让另一个实例正在进行的枚举整轮读不出任何 take。现场实测 136 秒
+                    // 里这条会跟着每一次枚举重放一遍。限流之后「发生过」仍然可数，
+                    // 而日志不再被它淹没。
                     Err(reason) => {
-                        crate::log_line(&format!(
-                            "[host] take skipped from UI inventory: {reason}"
-                        ));
+                        hifishifter_kernel::log_limiter::emit_limited_key(
+                            log::Level::Warn,
+                            "reaper.inventory.take-unreadable",
+                            format_args!("[host] take skipped from UI inventory: {reason}"),
+                        );
                         return None;
                     }
                 };
@@ -502,9 +509,11 @@ impl NativeHost {
                 let (midi, midi_degraded) = match self.read_midi_take(take, &geometry, authorized) {
                     Ok(snapshot) => (snapshot, None),
                     Err(reason) => {
-                        crate::log_line(&format!(
-                            "[host] take MIDI degraded in UI inventory: {reason}"
-                        ));
+                        hifishifter_kernel::log_limiter::emit_limited_key(
+                            log::Level::Debug,
+                            "reaper.inventory.take-midi-degraded",
+                            format_args!("[host] take MIDI degraded in UI inventory: {reason}"),
+                        );
                         (None, Some(format!("midi: {reason}")))
                     }
                 };
@@ -521,9 +530,11 @@ impl NativeHost {
                 let (name, name_degraded) = match read_name(take) {
                     Ok(name) => (name, None),
                     Err(reason) => {
-                        crate::log_line(&format!(
-                            "[host] take name degraded in UI inventory: {reason}"
-                        ));
+                        hifishifter_kernel::log_limiter::emit_limited_key(
+                            log::Level::Debug,
+                            "reaper.inventory.take-name-degraded",
+                            format_args!("[host] take name degraded in UI inventory: {reason}"),
+                        );
                         (String::new(), Some(reason))
                     }
                 };
@@ -598,15 +609,46 @@ impl NativeHost {
                 }
                 None => takes.iter().position(|(take, _)| take.active).unwrap_or(0),
             };
-            let g = takes[bound_index].0.geometry.clone();
-            let name = takes[bound_index].0.name.clone();
+            // 【为什么必须在这里再判一次空】read_take 的契约是「读不出就返回 None」，
+            // 而它唯一的上游判据是**本实例的授权令牌**。REAPER 的 ARA 文档上同时挂着
+            // 几十个实例（每个 playback region 一个），任何一个实例的 assignment 抖动
+            // 都会让别处的授权在**一次枚举的中途**失效 —— 于是上面那个循环可以一条
+            // take 都收不到。旧实现直接写下标访问：bound_index 在 bound 为 None 时取自
+            // position(..).unwrap_or(0)，空表 + 0 就是一次
+            // index out of bounds: the len is 0 but the index is 0 panic。
+            //
+            // 【为什么是「跳过这一条 item」而不是「整轮失败」】一条 take 读不出只说明
+            // **这一条**这一轮看不到内容；让整份清单失败会把同一轨道上其余全部 item
+            // 一起变成占位（用户看到「什么都没了」）。I4：枚举是全函数，任何一步读失败
+            // 都只产出「这一条降级/跳过」，绝不产出 panic。
+            if takes.is_empty() {
+                hifishifter_kernel::log_limiter::emit_limited_key(
+                    log::Level::Warn,
+                    "reaper.inventory.no-take",
+                    format_args!(
+                        "[host] item #{index} produced no readable take this round; it is \
+                         omitted from the UI inventory (host authorization changed mid-enumeration)"
+                    ),
+                );
+                continue;
+            }
+            // 空表已在上面被挡掉：这句是对「结构不变量」的可执行陈述，而不是一条
+            // 可能被优化掉的注释。
+            debug_assert!(!takes.is_empty(), "empty take table must be skipped above");
+            let Some((take_entry, take_pointer)) = takes.get(bound_index) else {
+                // bound_index 只可能来自本表（position 命中）或插入后的下标 0，
+                // 越界即「本轮数据自相矛盾」。跳过而不是 panic —— 同上，I4。
+                continue;
+            };
+            let g = take_entry.geometry.clone();
+            let name = take_entry.name.clone();
             let bound_take = (bound.is_some()).then(|| g.take_id.clone());
             let target = super::write::inventory_target(
                 self.clone(),
                 project as usize,
                 track as usize,
                 item as usize,
-                takes[bound_index].1,
+                *take_pointer,
                 g.clone(),
                 authorized,
             )?;
@@ -646,6 +688,48 @@ impl NativeHost {
 mod tests {
     use super::*;
     use crate::sync::MutexExt;
+
+    /// **不变量 I4：一条 take 都读不出来时，这一条 item 降级，清单绝不 panic。**
+    ///
+    /// 【为什么钉这条】现场（REAPER，单轨 52 个 item）每份日志里都有
+    /// `index out of bounds: the len is 0 but the index is 0`，而它前面恰好是两行
+    /// `take skipped from UI inventory: host query authorization revoked by reentry`。
+    /// 也就是说：授权在**一次枚举的中途**被撤销 ⇒ `read_take` 对每条 take 都返回
+    /// `None` ⇒ 这张表为空 ⇒ 旧实现拿 `bound_index`（默认 0）去索引它。
+    ///
+    /// 触发条件是常态而不是异常：REAPER 为每个 playback region 建一个实例，任何一个
+    /// 实例的 assignment 抖动都会撤销别处的枚举授权。
+    ///
+    /// 判据：返回 `Ok`（这一条 item 缺席），而不是 `Err`（整条轨、整份清单消失），
+    /// 更不是 panic。
+    #[test]
+    fn ui_inventory_never_indexes_an_empty_take_table() {
+        let fixture = super::super::MockHost::new();
+        fixture.enable_media();
+        fixture.inventory_enabled.set(true);
+        let host = Arc::new(fixture.client());
+        // 形状一：没有多 take 枚举接口（老宿主 / take FX 之外的常态），active take
+        // 那一次补读也失败。
+        fixture.bad_guid.set(true);
+        let single = host.ui_track(&|| true);
+        // 形状二：有多 take 枚举接口，但每一条 take 都读不出来。
+        fixture.enable_takes(2);
+        let multi = host.ui_track(&|| true);
+        fixture.bad_guid.set(false);
+        for (label, outcome) in [("single-take", single), ("multi-take", multi)] {
+            let track = outcome.unwrap_or_else(|error| {
+                panic!("{label}: 一份读不出 take 的清单必须降级，而不是整轨失败: {error}")
+            });
+            assert!(
+                track.items.is_empty(),
+                "{label}: 读不出内容的 item 必须被跳过，而不是拿别人的几何顶替"
+            );
+        }
+        // 同一个夹具恢复后仍然完整枚举 —— 降级不得留下粘性状态。
+        let recovered = host.ui_track(&|| true).expect("授权恢复后清单必须重新完整");
+        assert_eq!(recovered.items.len(), 1, "恢复后那一条 item 必须回来");
+    }
+
     /// 不依赖ARA assignment的显示清单必须保留mute item及空轨，不产生音频source读取。
     #[test]
     fn ui_inventory_keeps_muted_item_and_empty_track_without_audio_assignments() {

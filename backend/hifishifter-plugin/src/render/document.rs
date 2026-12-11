@@ -651,6 +651,12 @@ pub struct DocumentSession {
     pub skipped_regions: Mutex<Vec<(usize, String)>>,
     /// 上一次打印的诊断行（去重用；见 `log_diag_if_changed`）。
     last_diag: Mutex<Option<String>>,
+    /// 上一次打印的 `item map` 读数（去重用；见 `log_item_map`）。
+    ///
+    /// 【为什么与 `last_diag` 分开】两行描述的是两张不同的表（装配的 spans 与身份
+    /// 链的计数），一行变了不代表另一行也变。共用一个槽位会让"换了一行"被另一行
+    /// 挤掉，两行的去重同时失效。
+    last_item_map: Mutex<Option<String>>,
     /// 上一次打印的逐 clip 媒体读数（去重用；见 `decorate_host_media_locked`）。
     pub(crate) last_media_diag: Mutex<Option<String>>,
     /// 上一轮呈现里被**收敛掉**的重复 clip 数（见 `present_host_inventory` 的 T-S2-2）。
@@ -2473,11 +2479,23 @@ impl DocumentSession {
             .map(|(_, streak, _)| *streak)
             .max()
             .unwrap_or(0);
-        log::info!(
-            "[ara] item map: items={items} regions={} attached={attached} unbound={}                  multi={multi} max_regions_per_item={max} loops={loops} unmatched_max_streak={max_streak}",
+        // 【为什么这里也要去重】本函数在每次装配后调用，而一次拖动 item 会连续装配
+        // 二十几轮、内容逐字相同。相邻两行完全相同是纯噪声：它既不能回答"这一轮变了
+        // 什么"，又和真正的变化共用同一个检索前缀。
+        let line = format!(
+            "[ara] item map: items={items} regions={} attached={attached} unbound={} multi={multi} max_regions_per_item={max} loops={loops} unmatched_max_streak={max_streak}",
             rows.len(),
             assembly.unbound.len()
         );
+        if self
+            .last_item_map
+            .lock_or_recover()
+            .replace(line.clone())
+            .as_deref()
+            != Some(line.as_str())
+        {
+            log::info!("{line}");
+        }
         // 【为什么这条读数必须出现在默认档】`verbosity=low` ⇒ `LevelFilter::Warn`
         // （`kernel/log_policy.rs`），所以上面那行 `info!` 在真机上**一行都没有**。
         // 而"一个 item 到底吃掉了几条 region、有几条挂不上"正是"粘贴出来的片段一直

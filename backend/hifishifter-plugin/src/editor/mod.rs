@@ -71,11 +71,40 @@ pub use routing::RouteLease;
 /// `clap.timer-support` 的 `on_timer` 与 `on_main_thread` 上 —— 驱动方式不同，但
 /// **每次节拍要做的事**完全相同。此前这段顺序写在 `host/reaper/host_timer.rs` 里，
 /// CLAP 没有对应物，于是它的宿主侧周期工作一个环节都不跑。
-pub fn host_main_thread_tick() {
+pub fn host_main_thread_tick() -> TickPhase {
     // 1) 先排空投递队列：编辑器命令要回到这条线程上执行。
+    let pump_started = std::time::Instant::now();
     crate::host::marshal::pump();
+    let pump = pump_started.elapsed();
     // 2) 再跑宿主侧周期工作（时钟采样、Undo 收口、setDirty 冲刷）。
+    let heartbeat_started = std::time::Instant::now();
     gui::client::host_heartbeat();
+    let heartbeat = heartbeat_started.elapsed();
+    TickPhase {
+        slowest: if pump >= heartbeat {
+            ("marshal_pump", pump)
+        } else {
+            ("heartbeat", heartbeat)
+        },
+        total: pump_started.elapsed(),
+    }
+}
+
+/// 一次宿主节拍里「哪一段最慢、慢到什么程度」。
+///
+/// 【为什么要把阶段带回来】此前 `[host] timer callback took 44ms` 只说「这一拍慢了」，
+/// 而这一拍里有**两件毫不相干的事**：排空编辑器命令投递（marshal_pump）与宿主机周期
+/// 工作（heartbeat，含时钟采样、几何/清单枚举、JSON）。前者慢是「某条编辑器命令在宿主
+/// 线程上跑久了」，后者慢是「我们自己在这条线程上枚举了太多东西」—— 处置方向完全相反，
+/// 而旧读数让排查必须回去读源码。
+///
+/// 【为什么只报最慢的一段而不是两段】要回答的是「这一拍被谁吃掉」；两段相加已经由
+/// total 给出，而一次慢拍只产出一行，日志才不会被它自己撑大。
+pub struct TickPhase {
+    /// 最慢阶段的静态名字（marshal_pump / heartbeat）与它花掉的时间。
+    pub slowest: (&'static str, std::time::Duration),
+    /// 整拍耗时。
+    pub total: std::time::Duration,
 }
 
 /// 只排空宿主线程投递队列（不跑心跳）。

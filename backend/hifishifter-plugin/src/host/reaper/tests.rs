@@ -95,7 +95,13 @@ pub struct Fixture {
     markers: RefCell<Vec<(f64, f64, f64)>>,
     count_override: Cell<Option<i32>>,
     bad_marker: Cell<bool>,
-    bad_guid: Cell<bool>,
+    /// `GUID`（item 与 take 共用这一条通路）是否返回畸形字符串。
+    ///
+    /// 【为什么需要跨模块可见】"每一条 take 的几何都读不出来"是清单枚举在**授权
+    /// 中途被撤销**时的真实形状（见 `ui_inventory` 的空表守卫）：那一步的唯一可观测
+    /// 后果就是 `geometry_for_take` 对每一条 take 都返回 `Err`。用例要在清单层钉住
+    /// "这种形状只让这一条 item 降级、绝不 panic"，就必须能从清单模块里把它打开。
+    pub bad_guid: Cell<bool>,
     change: Cell<i32>,
     /// 轨道级 `GetMediaTrackInfo_Value` 的读数。
     ///
