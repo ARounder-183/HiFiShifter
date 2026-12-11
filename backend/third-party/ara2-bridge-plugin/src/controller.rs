@@ -17,6 +17,14 @@ use std::ffi::{CStr, CString};
 use std::mem::offset_of;
 use std::ptr::null_mut;
 
+/// 已经报过 `getAudioSourceContentGrade` 的内容类型名（每进程每种一次）。
+///
+/// 【为什么要这张表】那是一句**常量事实**（本工厂广告哪些可分析内容 ⇒ 某个类型的
+/// 等级必然是什么），而宿主会为每条音频源逐个问一遍 —— 现场 136 秒 624 行。第一次
+/// 仍要说清楚：它是「插件不生产速度映射」这件事唯一的可读证据。
+static CONTENT_GRADE_REPORTED: std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeSet<&'static str>>> =
+    std::sync::OnceLock::new();
+
 const fn ffi_bool(value: bool) -> ARABool {
     if value {
         kARATrue
@@ -505,7 +513,9 @@ impl<P: PluginModel> ControllerDelegate for ControllerAdapter<P> {
         // 【本地补丁 11】宿主用它让插件把待发的更新推回去（ARA 2.0 起替代旧的归档路径），
         // 并且规定"宿主不编辑时须周期性调用"。早退条件与宿主拿不到我们的更新直接相关，
         // 因此把三条早退原因都记下来。
-        log::info!("[ara] host notifyModelUpdates");
+        // 【为什么是 debug】宿主在一次编辑里会调它几十次（现场 136 秒 677 行）。它描述
+    // 的是**心跳**，不是事件；默认档看不见它，需要时把详略调到「高」。
+    log::debug!("[ara] host notifyModelUpdates");
         // 【T23】这是宿主空闲时最可靠的一次到达：先把插件侧置位的强制收口消费掉，
         // 再走下面既有的收口/补跑逻辑。
         self.service_forced_settle();
@@ -1643,6 +1653,16 @@ impl<P: PluginModel> ControllerDelegate for ControllerAdapter<P> {
                 .as_raw()
         });
         let advertised = self.factory_analyzable_content.contains(&content_type);
+        // 【每进程每种内容类型只报一次】它是**常量事实**（本工厂广告哪些可分析内容、
+        // 于是某个类型的等级必然是什么），而宿主会为每条音频源逐个问一遍 —— 现场
+        // 136 秒 624 行。第一次仍然要说清楚（它是「插件不生产速度映射」这件事唯一
+        // 的可读证据），重复就没有新信息了。
+        let first_time = CONTENT_GRADE_REPORTED
+            .get_or_init(Default::default)
+            .lock()
+            .map(|mut seen| seen.insert(content_type_name(content_type)))
+            .unwrap_or(true);
+        if first_time {
         log::info!(
             "[ara] host getAudioSourceContentGrade(type={} {}) -> {} ({})",
             content_type,
@@ -1654,6 +1674,7 @@ impl<P: PluginModel> ControllerDelegate for ControllerAdapter<P> {
                 "this factory does not advertise this content type; the host's own data stays authoritative"
             }
         );
+        }
         grade
     }
 

@@ -1260,7 +1260,9 @@ impl ExtensionOwner {
             resumed
         };
         if resumed {
-            log::info!(
+            // 【为什么是 debug】后台→前台是**常态**（窗口失焦、宿主降频），而这条
+            // 每次恢复都会打一行；现场 136 秒 994 行。它描述的是心跳，不是事件。
+            log::debug!(
                 "[ara] the view timer resumed after a long gap; resyncing host geometry and inventory"
             );
             self.resume_resync();

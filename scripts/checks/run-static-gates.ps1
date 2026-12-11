@@ -25,6 +25,11 @@ function Invoke-Gate([string]$name, [scriptblock]$body) {
 # (a panic crossing the FFI boundary = abort = DAW crash). Discipline: docs/thread-model.md.
 Invoke-Gate 'FFI panic-guard gate' { python scripts/checks/check-ffi-guards.py }
 
+# Host enumeration must be total: the UI inventory walks a live host project, and any
+# read can fail mid-walk (the host revokes sample access or reassigns regions while we
+# look). A bare `takes[bound_index]` on the resulting empty table panicked 40 times in
+# 136 s of the reference session, each panic truncating a whole enumeration half-way.
+Invoke-Gate 'Host enumeration indexing gate' { python scripts/checks/check-host-enumeration-indexing.py }
 # Rate-limited logging allows only Warn / Error. Info/Debug under a limiter becomes a silent
 # black hole at the default log level: the code looks like it emits diagnostics but prints none.
 Invoke-Gate 'Log level gate' { python scripts/checks/check-log-levels.py }

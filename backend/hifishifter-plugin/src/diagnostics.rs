@@ -116,6 +116,9 @@ impl log::Log for FileLogger {
         let policy = log_policy::policy();
         let message = logfile::log_field(&record.args().to_string(), policy.detail_cap_chars);
         let line = logfile::format_record(record.level(), record.target(), &message);
+        // 【取证环的唯一写入点】只收 Error / Warn —— 它的大小是固定的，收 Info 会
+        // 让真正的故障信号被读数挤掉（见 `logfile::record_evidence`）。
+        logfile::record_evidence(record.level(), &line);
         // 【先交宿主，再写文件】宿主面板是实时的，文件是事后取证的；两路都无条件走，
         // 互不阻塞对方的判断。
         if policy.host_sink {
@@ -436,6 +439,9 @@ fn install_panic_hook() {
             "hifishifter_plugin::panic",
             &logfile::log_field(&text, 4000),
         );
+        // 【panic 必须先取证】它是「最后一次故障的上下文」里最要紧的一条，而主日志
+        // 此刻可能已经写不进去（`WRITER` 被持有 / 缓冲未落盘）。
+        logfile::record_evidence(log::Level::Error, &line);
         if log_policy::policy().host_sink {
             if let Some(sink) = HOST_SINK.get() {
                 sink(log::Level::Error, &line);

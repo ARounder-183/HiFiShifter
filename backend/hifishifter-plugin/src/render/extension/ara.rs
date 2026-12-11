@@ -217,9 +217,16 @@ impl ExtensionOwner {
                         sequences.iter().map(|key| *key as u64).collect(),
                     );
                     if valid {
-                        log::info!(
-                            "[ara] renderer assignment role={} regions={count}",
-                            role.bits()
+                        // 【为什么降级 + 限流】宿主在一次编辑里会把同一份分配重发很多遍
+                        // （实测 1 ms 内三次）；现场 136 秒 1 090 行。它是心跳，不是事件 ——
+                        // 「分配变了」这件事由下面的 `changed` 分支负责失效与通知。
+                        hifishifter_kernel::log_limiter::emit_limited_key(
+                            log::Level::Debug,
+                            "ara.assignment",
+                            format_args!(
+                                "[ara] renderer assignment role={} regions={count}",
+                                role.bits()
+                            ),
                         );
                     } else {
                         log::warn!(
@@ -1087,11 +1094,16 @@ impl ExtensionOwner {
                 // 【发布成功 ⇒ 首快照闸门归零】下一次真的失去快照时从最短间隔重新开始，
                 // 而不是继承失败留下的长退避。（脏位由 `prepare_job` 统一清。）
                 self.first_snapshot_gate.lock_or_recover().satisfied();
-                log::info!(
-                "[ara] background snapshot ready role={} revision={edit} model={model} regions={}",
-                self.role.load(Ordering::Relaxed),
-                keys.len()
-            );
+                // 【为什么降级】每发布一份快照一行；52 个实例的工程里它是纯心跳。
+                hifishifter_kernel::log_limiter::emit_limited_key(
+                    log::Level::Debug,
+                    "ara.snapshot.ready",
+                    format_args!(
+                        "[ara] background snapshot ready role={} revision={edit} model={model} regions={}",
+                        self.role.load(Ordering::Relaxed),
+                        keys.len()
+                    ),
+                );
                 false
             }
         };
@@ -1241,7 +1253,9 @@ impl ExtensionOwner {
                 "[ara] snapshot integrity: {from_source} short silent run(s) inside signal are also silent in the source material ({silent_frames} frames total); first at {places:?}s — nothing was introduced by the mixdown",
             );
         } else {
-            log::info!(
+            // 【为什么「没有洞」降到 debug】它是每一份快照的**阴性**读数：稳态下恒为真，
+            // 没有任何信息量；而「有洞」那一条仍然是 info（它是结论，且能指认位置）。
+            log::debug!(
                 "[ara] snapshot integrity: no short silent run inside signal ({} frames @ {} Hz, origin={})",
                 frames,
                 snapshot.sample_rate,

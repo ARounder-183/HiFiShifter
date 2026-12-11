@@ -36,7 +36,9 @@ impl StartupTrace {
         if self.stages.fetch_or(bit, Ordering::Relaxed) & bit != 0 {
             return;
         }
-        log::warn!(
+        // 【为什么是 debug】启动追踪是**排障读数**，不是事件：一次会话里每条实例
+        // 各打一遍（现场 431 行），而默认档（Low = Warn）下它们把真正的故障盖住。
+        log::debug!(
             "[startup] pid={} startup={} doc={} stage={stage:?} elapsed_ms={} thread={:?}",
             std::process::id(),
             self.id,

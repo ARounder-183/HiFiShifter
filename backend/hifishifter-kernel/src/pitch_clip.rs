@@ -1752,14 +1752,21 @@ pub fn trim_and_resample_midi(
     }
 
     if src_start_frame >= src_end_frame {
-        log::warn!(
-            "[pitch:trim] EMPTY: src_start={:.3}s src_end={:.3}s full_midi_len={} \
-             start_frame={} end_frame={} → empty",
-            source_start_sec,
-            source_end_sec,
-            full_midi.len(),
-            src_start_frame,
-            src_end_frame,
+        // 【为什么降级 + 限流】这条是**逐 clip** 打点：一次整段渲染会把同一形状
+        // 重复上百遍（现场 136 秒 1 840 行），而它描述的是一件通常**正确**的事
+        // （这一段源窗口本来就是空的）。判据不变、级别降到「高」档，并按 10 秒窗口
+        // 限流 —— 数得清「发生过几次」，又不至于把日志额度烧光。
+        crate::log_limiter::emit_limited_key(
+            log::Level::Debug,
+            "pitch.trim.empty",
+            format_args!(
+                "[pitch:trim] EMPTY: src_start={:.3}s src_end={:.3}s full_midi_len={}                  start_frame={} end_frame={} → empty",
+                source_start_sec,
+                source_end_sec,
+                full_midi.len(),
+                src_start_frame,
+                src_end_frame,
+            ),
         );
         return Vec::new();
     }
@@ -1789,17 +1796,24 @@ pub fn trim_and_resample_midi(
     // 防御性 clamp：当 playback_rate ≈ 1.0 时，target_frames 不应超过 trimmed 长度，
     // 避免前端 sourceEndSec 超出源文件实际时长导致曲线被不合理拉伸。
     let rate_near_one = (playback_rate - 1.0).abs() <= 0.01;
-    let target_frames =
-        if !loop_enabled && rate_near_one && target_frames > trimmed.len() && !trimmed.is_empty() {
-            log::warn!(
-            "[pitch:trim] CLAMP: target_frames {} > trimmed {} (rate≈1), clamping to trimmed.len()",
-            target_frames,
-            trimmed.len(),
-        );
-            trimmed.len()
-        } else {
-            target_frames
-        };
+    let target_frames = if !loop_enabled
+        && rate_near_one
+        && target_frames > trimmed.len()
+        && !trimmed.is_empty()
+    {
+        crate::log_limiter::emit_limited_key(
+                log::Level::Debug,
+                "pitch.trim.clamp",
+                format_args!(
+                    "[pitch:trim] CLAMP: target_frames {} > trimmed {} (rate≈1), clamping to trimmed.len()",
+                    target_frames,
+                    trimmed.len(),
+                ),
+            );
+        trimmed.len()
+    } else {
+        target_frames
+    };
 
     // 【为什么必须在这里校验比例】`trimmed.len() / target_frames` 就是**时间伸缩比**：
     // 窗口里有多少源帧、时间线上要铺多少帧，两者的商必须等于 `rate`。任何系统性偏差
@@ -1810,14 +1824,17 @@ pub fn trim_and_resample_midi(
         let expected = target_frames as f64 * rate;
         let delta = trimmed.len() as f64 - expected;
         if delta.abs() > 1.0 {
-            log::warn!(
-                "[pitch:trim] MISMATCH: trimmed={} target_frames={} rate={:.6} \
-                 expected_trimmed={:.1} delta={:.1} (窗口帧数与时间伸缩比对不上)",
-                trimmed.len(),
-                target_frames,
-                rate,
-                expected,
-                delta,
+            crate::log_limiter::emit_limited_key(
+                log::Level::Debug,
+                "pitch.trim.mismatch",
+                format_args!(
+                    "[pitch:trim] MISMATCH: trimmed={} target_frames={} rate={:.6}                      expected_trimmed={:.1} delta={:.1} (窗口帧数与时间伸缩比对不上)",
+                    trimmed.len(),
+                    target_frames,
+                    rate,
+                    expected,
+                    delta,
+                ),
             );
         }
     }

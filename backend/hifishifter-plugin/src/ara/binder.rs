@@ -175,7 +175,10 @@ impl AraBinder {
             );
             return std::ptr::null();
         };
-        log::warn!(
+        // 【为什么是 info】这是一条**正常生命周期**读数（每次绑定一行），不是异常。
+        // 它在默认档看不见，需要时用户把详略调到「中」即可 —— 而"默认档只留真故障"
+        // 正是四档位的存在理由。
+        log::info!(
             "[ara] bind request: document={} controller={:#x} owner_bound_document={:?} \
              closed={} has_binding={}",
             document.id,
@@ -277,7 +280,7 @@ impl AraBinder {
                 // SAFETY: 记录由 owner 持有到实例销毁，本调用期间有效；紧凑结构整份拷出
                 // 再读字段（对 packed 字段取引用是 UB）。
                 let instance = unsafe { raw.read_unaligned() };
-                log::warn!(
+                log::info!(
                     "[ara] extension instance: playback={} editor={} view={}",
                     !instance.playbackRendererInterface.is_null(),
                     !instance.editorRendererInterface.is_null(),

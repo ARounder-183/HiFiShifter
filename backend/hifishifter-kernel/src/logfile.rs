@@ -19,9 +19,11 @@
 //!
 //! 两者产出的**最终行格式完全一致**。
 
+use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 /// 覆盖日志目录的环境变量（两个宿主同名同义）。
 pub use crate::app_paths::LOG_DIR_ENV;
@@ -225,16 +227,22 @@ pub fn session_banner_with_policy(
     )
 }
 
-/// 会话尾：正常退出与 panic 都写它，用户才能区分"日志被截断"和"会话结束了"。
+/// 会话尾：正常退出与 panic 都写它，用户才能区分「日志被截断」和「会话结束了」。
+///
+/// 【为什么要带 `bytes` 与 `lines_per_sec`】「日志被噪声撑爆」此前是一个**不可见**
+/// 的事实：用户只看到日志轮转得很快，却没有任何一行说「本次会话写了多少」。有了
+/// 这两个数，`lines_per_sec > 50` 就是一条可判定的告警（见 `RotatingLog::write_line`）。
 pub fn session_footer(
     session_id: &str,
     reason: &str,
     lines: u64,
     rotations: u64,
     verbosity: &str,
+    bytes: u64,
+    lines_per_sec: f64,
 ) -> String {
     format!(
-        "==== HiFiShifter session {session_id} ended at {} | reason={reason} | lines={lines} | rotations={rotations} | verbosity={verbosity} ====",
+        "==== HiFiShifter session {session_id} ended at {} | reason={reason} | lines={lines} | bytes={bytes} | lines_per_sec={lines_per_sec:.1} | rotations={rotations} | verbosity={verbosity} ====",
         now_timestamp()
     )
 }
@@ -296,6 +304,112 @@ pub fn rotated_files_with_limit(current: &Path, max_files: usize) -> Vec<PathBuf
     files
 }
 
+/// 取证环的容量（条）。
+///
+/// 【为什么是 512】一次故障的上下文通常只有几十条（一串告警 + 几条读数）；512 条
+/// 足够覆盖它，又不至于把内存当缓冲用（每行上限 4 KiB ⇒ 最坏 2 MiB）。
+pub const EVIDENCE_CAPACITY: usize = 512;
+/// 取证文件的大小上限。
+pub const MAX_EVIDENCE_BYTES: u64 = 2 * 1024 * 1024;
+/// 取证文件保留的历史份数（`.1` 起）。
+pub const MAX_ROTATED_EVIDENCE: usize = 1;
+
+static EVIDENCE: OnceLock<Mutex<VecDeque<String>>> = OnceLock::new();
+
+fn evidence_ring() -> &'static Mutex<VecDeque<String>> {
+    EVIDENCE.get_or_init(|| Mutex::new(VecDeque::with_capacity(EVIDENCE_CAPACITY)))
+}
+
+/// 记一条取证行（**只收 Error / Warn** 与调用方显式要求留证的事件）。
+///
+/// # 为什么需要它
+///
+/// 主日志会被自己的噪声冲掉：现场实测 116 行/秒，8 MiB × 3 的轮转在 17 分钟内就被
+/// 写满 —— 也就是说**崩溃现场会比崩溃本身先消失**。取证环是一份固定大小的、只留
+/// 故障信号的副本，随主日志轮转 / panic / 会话尾整份落盘到 `<日志名>.evidence.log`。
+/// 于是即使主日志被冲掉，最后一次故障的上下文仍然在。
+///
+/// 【为什么不依赖「下一条日志到达」】与 `FLUSH_MAX_AGE` 同一条纪律：取证不能等下一次
+/// 事件，因为下一次事件可能永远不会来（进程已经挂了）。
+pub fn record_evidence(level: log::Level, line: &str) {
+    if !matches!(level, log::Level::Error | log::Level::Warn) {
+        return;
+    }
+    let Ok(mut ring) = evidence_ring().lock() else {
+        return;
+    };
+    if ring.len() >= EVIDENCE_CAPACITY {
+        ring.pop_front();
+    }
+    ring.push_back(log_field(line, DEFAULT_MAX_LINE_CHARS));
+}
+
+/// 取证文件的路径：与主日志同目录、同 stem，后缀 `.evidence.log`。
+pub fn evidence_path(main: &Path) -> PathBuf {
+    let file_name = main
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("hifishifter.log");
+    let stem = file_name
+        .split_once('.')
+        .map_or(file_name, |(stem, _)| stem);
+    main.with_file_name(format!("{stem}.evidence.log"))
+}
+
+/// 取证环里的行（诊断包与用例读它）。
+pub fn evidence_lines() -> Vec<String> {
+    evidence_ring()
+        .lock()
+        .map(|ring| ring.iter().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// 把取证环整份落盘（主日志轮转 / panic / 会话尾时调用）。
+///
+/// 【为什么每次都整份重写】它是一条**环形**副本，增量追加需要一个跨进程的偏移账本，
+/// 而它的体积上界只有 2 MiB。整份重写让「文件内容 = 环内容」这条不变式永远成立，
+/// 读的人不必考虑追加点。
+pub fn write_evidence(main: &Path) -> std::io::Result<()> {
+    let lines = evidence_lines();
+    if lines.is_empty() {
+        return Ok(());
+    }
+    let path = evidence_path(main);
+    let mut body = String::new();
+    let mut bytes = 0_usize;
+    // 从**尾部**往上取：环满时最老的行先被丢掉，落盘时也一样（最近的最重要）。
+    for line in lines.iter().rev() {
+        if bytes + line.len() + 1 > MAX_EVIDENCE_BYTES as usize {
+            break;
+        }
+        bytes += line.len() + 1;
+        body.insert_str(0, &format!("{line}\n"));
+    }
+    let header = format!(
+        "==== HiFiShifter evidence ring | {} line(s) | captured at {} ====\n",
+        lines.len(),
+        now_timestamp()
+    );
+    // 旧的一代整体后移一位（只保留 `MAX_ROTATED_EVIDENCE` 份）。
+    for index in (1..MAX_ROTATED_EVIDENCE).rev() {
+        let from = rotated_path(&path, index);
+        if from.exists() {
+            let _ = std::fs::rename(&from, rotated_path(&path, index + 1));
+        }
+    }
+    if path.exists() {
+        let _ = std::fs::rename(&path, rotated_path(&path, 1));
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&path)?;
+    file.write_all(header.as_bytes())?;
+    file.write_all(body.as_bytes())?;
+    file.flush()
+}
+
 /// 追加写入的日志文件，带按大小轮转、单行截断与缓冲写。
 ///
 /// 【为什么两个宿主共用它】轮转策略（上限、份数、检查间隔、命名）是"日志"这件事的
@@ -327,6 +441,10 @@ pub struct RotatingLog {
     max_bytes: u64,
     max_files: usize,
     max_line_chars: usize,
+    /// 本次会话的起点（`lines_per_sec` 的分母）。
+    session_started: std::time::Instant,
+    /// 是否已经报过「日志增长太快」（会话中只报一行）。
+    budget_reported: bool,
 }
 
 impl RotatingLog {
@@ -416,6 +534,8 @@ impl RotatingLog {
             max_bytes,
             max_files,
             max_line_chars,
+            session_started: std::time::Instant::now(),
+            budget_reported: false,
         })
     }
 
@@ -477,6 +597,27 @@ impl RotatingLog {
         {
             self.flush_now()?;
         }
+        // 【日志预算：会话中期就报一次】`lines_per_sec` 进会话尾只能事后回答「这次
+        // 会话烧了多少」；而真正需要被看见的是「照这个速度，8 MiB × 3 的轮转还有
+        // 几分钟」。超过阈值（默认 50 行/秒）时打一行，并把每条日志的格式化
+        // 细节留在「高」档 —— 这一行本身就是「日志被噪声撑爆」的可行动证据。
+        if !self.budget_reported && self.lines_written >= 2_000 {
+            let elapsed = self.session_started.elapsed().as_secs_f64().max(0.001);
+            let rate = self.lines_written as f64 / elapsed;
+            if rate > 50.0 {
+                self.budget_reported = true;
+                let capacity = self.max_bytes.saturating_mul(self.max_files as u64 + 1);
+                let minutes = (capacity as f64 / (rate * 96.0)).max(0.0);
+                let notice = format!(
+                    "[log] this session wrote {} lines in {:.0}s ({rate:.0}/s); at this rate the {:.0} MiB x {} rotation budget lasts about {minutes:.0} min",
+                    self.lines_written,
+                    elapsed,
+                    self.max_bytes as f64 / (1024.0 * 1024.0),
+                    self.max_files,
+                );
+                self.write_line(&notice)?;
+            }
+        }
         if self.lines_since_check >= ROTATION_CHECK_INTERVAL && self.bytes_written >= self.max_bytes
         {
             self.flush_now()?;
@@ -499,6 +640,9 @@ impl RotatingLog {
             // 轮转后是新文件（仅含会话头），同样按真实长度重置计数。
             self.bytes_written = self.file.metadata().map(|m| m.len()).unwrap_or(0);
             self.rotations += 1;
+            // 【轮转 = 主日志里那段被移走了】取证环在这里落一次盘，"上次轮转之前
+            // 发生了什么"于是仍然可读。
+            let _ = write_evidence(&self.path);
         }
         Ok(())
     }
@@ -517,15 +661,22 @@ impl RotatingLog {
 
     /// 写一行会话尾并强制落盘（供 `RunEvent::Exit` / `entry_deinit` / panic hook）。
     pub fn write_session_footer(&mut self, reason: &str) -> std::io::Result<()> {
+        let elapsed = self.session_started.elapsed().as_secs_f64().max(0.001);
         let footer = session_footer(
             &self.session_id,
             reason,
             self.lines_written,
             self.rotations,
             crate::log_policy::current().as_str(),
+            self.bytes_written,
+            self.lines_written as f64 / elapsed,
         );
         self.write_line(&footer)?;
-        self.flush_now()
+        self.flush_now()?;
+        // 【会话尾是最后机会】取证环整份落盘，否则主日志一被轮转冲掉，这次会话
+        // 的故障上下文就再也没有副本了。
+        let _ = write_evidence(&self.path);
+        Ok(())
     }
 
     /// 测试专用：把"缓冲最长存活多久"缩短到毫秒级。
@@ -700,7 +851,7 @@ mod tests {
         assert!(banner.contains("verbosity=low"), "{banner}");
         assert!(banner.contains("source=persisted"), "{banner}");
         assert!(banner.ends_with("===="), "{banner}");
-        let footer = session_footer("abcd1234", "shutdown", 12, 1, "medium");
+        let footer = session_footer("abcd1234", "shutdown", 12, 1, "medium", 4096, 3.5);
         assert!(footer.contains("session abcd1234 ended"), "{footer}");
         assert!(footer.contains("reason=shutdown"), "{footer}");
         assert!(footer.contains("lines=12"), "{footer}");
@@ -731,6 +882,65 @@ mod tests {
         assert!(text.contains("first line"), "超时之后必须已经落盘：{text}");
         assert!(text.contains("second line"));
         drop(log);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **不变量：取证环只收 Warn/Error，且满员时丢最老的。**
+    ///
+    /// 【为什么钉这条】它是「主日志被 116 行/秒的噪声在 17 分钟内冲掉、而最后一次故障
+    /// 的上下文仍然在」这条承诺的实现基础。收 Info 会让真正的故障被读数挤掉；不丢最老
+    /// 的则会变成无界内存。
+    #[test]
+    fn the_evidence_ring_keeps_only_the_newest_diagnostics() {
+        let marker = format!("evidence-marker-{}", std::process::id());
+        for index in 0..(EVIDENCE_CAPACITY + 40) {
+            record_evidence(log::Level::Warn, &format!("{marker}-{index}"));
+        }
+        // Info 一律不收。
+        record_evidence(log::Level::Info, "evidence-info-must-not-land");
+        let lines = evidence_lines();
+        assert_eq!(lines.len(), EVIDENCE_CAPACITY, "环必须有界");
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.contains("evidence-info-must-not-land")),
+            "Info 不得进取证环"
+        );
+        assert!(
+            !lines.iter().any(|line| line.ends_with("-0")),
+            "满员之后最老的一条必须被丢掉"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.ends_with(&format!("-{}", EVIDENCE_CAPACITY + 39))),
+            "最新的一条必须在环里"
+        );
+    }
+
+    /// **不变量：取证环整份落盘到主日志旁边的独立文件。**
+    #[test]
+    fn the_evidence_ring_is_written_next_to_the_main_log() {
+        let dir = std::env::temp_dir().join(format!(
+            "hfs-log-evidence-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("plugin-vst3-reaper.log");
+        let marker = format!("evidence-file-marker-{}", std::process::id());
+        record_evidence(log::Level::Error, &format!("{marker}: native crash"));
+        write_evidence(&path).unwrap();
+        let evidence = evidence_path(&path);
+        assert_eq!(
+            evidence.file_name().and_then(|name| name.to_str()),
+            Some("plugin-vst3-reaper.evidence.log"),
+            "取证文件必须与主日志同目录、同 stem"
+        );
+        let text = std::fs::read_to_string(&evidence).unwrap();
+        assert!(text.contains("evidence ring"), "{text}");
+        assert!(text.contains(&marker), "最后一次故障必须落盘：{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

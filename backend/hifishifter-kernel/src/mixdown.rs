@@ -2101,7 +2101,10 @@ fn render_mixdown_internal(
                 max_abs = a;
             }
         }
-        log::warn!(
+        // 【为什么是 debug】它是**逐窗口**的合成读数，一次拖动就能产出几十行，
+        // 而默认档（Low = Warn）下用户被它淹没、崩溃现场被它冲掉。真正需要它的人
+        // 会把详略调到「高」—— 那一档本来就该看得见这些。
+        log::debug!(
             "mixdown: rendered window start_sec={:.3} end_sec={:.3} sr={} frames={} max_abs={:.6} clips_considered={} clips_decoded={} clips_mixed={} cache_reused={} cache_stored={}",
             start_sec,
             end_sec,
