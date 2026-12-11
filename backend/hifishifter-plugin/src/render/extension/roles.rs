@@ -85,7 +85,16 @@ impl ExtensionOwner {
         if slot.as_ref().is_some_and(|queue| !queue.is_closed()) {
             return;
         }
-        match super::preparation::PreparationQueue::new() {
+        // 【回滚阀】池化是这一轮最大的一处结构改动，出问题时要能一行切回去：
+        // `HFS_PREPARE_DEDICATED=1` 让每个实例回到「自己一条线程」的旧形态。
+        let dedicated = std::env::var("HFS_PREPARE_DEDICATED")
+            .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
+        let built = if dedicated {
+            super::preparation::PreparationQueue::new_dedicated()
+        } else {
+            super::preparation::PreparationQueue::new()
+        };
+        match built {
             Ok(queue) => *slot = Some(Arc::new(queue)),
             Err(error) => {
                 // 【为什么只记日志】绑定本身仍然有效；没有准备队列只会让快照停在

@@ -985,13 +985,31 @@ impl ExtensionOwner {
         // regions=0`）。旧实现把这份空输入渲成**空快照**再发布：`is_ready()` 变真、
         // 播放侧逐样本返回 0 —— 整条轨静音，直到下一次真正的分配把快照换回来。
         // 现在它有一个自己的名字：什么都不发布，上一份好快照继续可听。
+        // 【准入：同时进行的整段合成有上界】并发度由宿主决定（REAPER 一个 playback
+        // region 一个实例），所以「N 个实例同时醒着」必须被收敛成「最多 K 个整段合成
+        // 同时在跑」。拿不到名额时它做**有界退让**然后照常渲染 —— 正确性永远高于这条
+        // 良性指标（见 `render::admission`）。
+        let admitted = crate::render::admission::global_admission().acquire();
+        if !admitted.admitted() {
+            // 【超时放行必须留痕】它是「上界没生效」的唯一证据；静默放行会让
+            // 「并发真的有界吗」永远无法从日志回答。
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "ara.render.admission-overflow",
+                format_args!(
+                    "[ara] the render admission ceiling was exhausted for 2 s; this round renders anyway (ceiling={})",
+                    crate::render::admission::global_admission().ceiling()
+                ),
+            );
+        }
         // 【借文档级交错视图】见 `render::interleaved`：52 个实例渲染同一份源时，
         // 源在进程内只有一份，本次渲染不再为它付预算。
-        let snapshots = match input.render_with_progress_and_cache(
-            cancel.clone(),
-            None,
-            Some(&document.interleaved),
-        )? {
+        let rendered =
+            input.render_with_progress_and_cache(cancel.clone(), None, Some(&document.interleaved));
+        // 【名额在渲染一结束就归还】后面的发布与日志不需要它，而 52 个实例的
+        // 等待时间直接取决于这里占了多久。
+        drop(admitted);
+        let snapshots = match rendered? {
             crate::render::input::RenderOutcome::Snapshots(snapshots) => snapshots,
             crate::render::input::RenderOutcome::Nothing => {
                 hifishifter_kernel::log_limiter::emit_limited_key(

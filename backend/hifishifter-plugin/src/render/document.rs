@@ -6161,6 +6161,10 @@ impl DocumentSession {
         // 【源交错视图的读数】一份源一份交错副本，`required` 里已不再计它；
         // 这两个数回答「缓存里到底压着多少字节」，也是预算被谁吃掉的直接证据。
         let (interleaved_count, interleaved_bytes) = self.interleaved.readout();
+        // 【准入读数】`active/ceiling` 回答「同时有几个整段合成在跑」；它是这条
+        // 「并发度由宿主决定」的链上唯一一个由**我们**决定的上界。
+        let admission = crate::render::admission::global_admission();
+        let admission_readout = format!("{}/{}", admission.active(), admission.ceiling());
         let dirty_reason = owners
             .iter()
             .find(|owner| owner.render_dirty())
@@ -6169,7 +6173,7 @@ impl DocumentSession {
             "[hfs] diag v1 ara{{regions={regions} items={items} authorized={authorized} \
 pcm={pcm} facts={facts} published={published} failed={failed} clips={clips} \
 clips_src={clips_src} dupes={dupes} interleaved={interleaved_count}/{interleaved_bytes}B \
- dirty={dirty}/{instances} dirty_reason={dirty_reason}}}",
+ admission={admission_readout} dirty={dirty}/{instances} dirty_reason={dirty_reason}}}",
             instances = owners.len()
         )
     }

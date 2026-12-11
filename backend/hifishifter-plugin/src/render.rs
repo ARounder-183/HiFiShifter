@@ -11,6 +11,7 @@ use hifishifter_kernel::encode::OutputSpec;
 use hifishifter_kernel::mixdown::{render_mixdown_interleaved, MixdownOptions, QualityPreset};
 use hifishifter_kernel::state::TimelineState;
 
+pub(crate) mod admission;
 pub(crate) mod budget;
 pub(crate) mod click;
 pub(crate) mod crossfade;
