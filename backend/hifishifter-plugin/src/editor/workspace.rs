@@ -1500,12 +1500,21 @@ impl DocumentSession {
             .iter()
             .map(|clip| clip.track_id.clone())
             .collect();
+        // 【本轮清单的身份集合（含空轨）】`owned` 只有"这一轮真的有 item"的轨，
+        // 而空 folder 父轨也在清单里 —— 判"还报不报"必须用这一份。
+        let current: std::collections::BTreeSet<String> =
+            tracks.values().map(|host| prefix(&host.id)).collect();
         {
             let known = self.ui_known_tracks.lock_or_recover();
             let mut dropped_aliases: Vec<String> = Vec::new();
             timeline.tracks.retain(|track| {
+                // 【上一轮报过 ⇒ 只按"这一轮还报不报"判】`known` 在这里读到的仍是
+                // **上一轮**的清单（下面才推进），所以这条分支就是"它刚离开清单"
+                // 那一刻。旧实现无条件 `return true`，于是"离开清单的轨道"永远
+                // 留一条空行，而 `known` 又已经推进 —— 它再也不会被剔掉。
+                // 有 clip 的轨道仍然留住：剔除一条还挂着片段的轨只会让片段失去宿主。
                 if known.iter().any(|id| prefix(id) == track.id) {
-                    return true;
+                    return current.contains(&track.id) || tracks_with_clips.contains(&track.id);
                 }
                 if owned.contains(&track.id) || tracks_with_clips.contains(&track.id) {
                     return true;
